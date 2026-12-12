@@ -191,7 +191,8 @@ TEST_CASE("query() calls that cannot be inlined are left to the binder", "[api]"
 	REQUIRE_NO_FAIL(con.Query("SET VARIABLE q = 'FROM query(getvariable(''q''))'"));
 	RequireErrorNotPushed(con, "FROM query(getvariable('q'))", "Max expression depth limit of 50 exceeded");
 	// a string that calls itself twice stops as well, instead of expanding exponentially
-	REQUIRE_NO_FAIL(con.Query("SET VARIABLE q2 = 'SELECT * FROM query(getvariable(''q2'')), query(getvariable(''q2''))'"));
+	REQUIRE_NO_FAIL(
+	    con.Query("SET VARIABLE q2 = 'SELECT * FROM query(getvariable(''q2'')), query(getvariable(''q2''))'"));
 	RequireErrorNotPushed(con, "SELECT * FROM query(getvariable('q2'))", "Max expression depth limit of 50 exceeded");
 	REQUIRE_NO_FAIL(con.Query("RESET max_expression_depth"));
 

@@ -330,7 +330,7 @@ public:
 	}
 	unique_ptr<ArrowArrayStreamWrapper> ProduceStream(ArrowStreamParameters &parameters) override {
 		if (parameters.filters) {
-			for (auto &entry : *parameters.filters) {
+			for (auto &entry : parameters.filters->ColumnFilters()) {
 				received_filters.push_back(parameters.projected_columns.projection_map.at(entry.GetIndex().GetIndex()));
 			}
 		}

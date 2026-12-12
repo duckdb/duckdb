@@ -359,6 +359,7 @@ bool MarkJoinSimplifier::TrySimplify(unique_ptr<LogicalOperator> &op, NotNullExp
 		                        nullability, replacements, [&](unique_ptr<LogicalOperator> &child) {
 			                        auto &converted_join = child->Cast<LogicalComparisonJoin>();
 			                        converted_join.join_type = target_type;
+			                        converted_join.mark_index = TableIndex();
 			                        converted_join.mark_types.clear();
 		                        });
 		return true;

@@ -59,7 +59,7 @@ void StandardVectorBuffer::SetVectorType(VectorType new_vector_type) {
 
 void StandardVectorBuffer::ResetCapacity(idx_t capacity_p) {
 	capacity = capacity_p;
-	validity.Reset(capacity);
+	validity.ResetForCache(capacity);
 }
 
 idx_t StandardVectorBuffer::GetAllocationSize() const {

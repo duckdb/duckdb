@@ -1,3 +1,4 @@
+#include "duckdb/main/extension/extension_loader.hpp"
 #include "debug_fs_extension.hpp"
 
 #include "debug_file_system.hpp"

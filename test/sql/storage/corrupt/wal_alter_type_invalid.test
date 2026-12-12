@@ -1,0 +1,22 @@
+# name: test/sql/storage/corrupt/wal_alter_type_invalid.test
+# description: Reject a WAL entry that changes the type of a column to a type that no column can have
+# group: [corrupt]
+
+require vector_size 2048
+
+# the database holds s(i INTEGER, st STRUCT(x INTEGER, y VARCHAR)), the WAL is ALTER TABLE s ALTER i TYPE BIGINT with
+# the target type changed to INTEGER_LITERAL
+unzip data/storage/corrupt/wal_alter_type.db.gz {TEST_DIR}/wal_alter_type_invalid_target.db
+
+unzip data/storage/corrupt/wal_alter_type_invalid_target.db.wal.gz {TEST_DIR}/wal_alter_type_invalid_target.db.wal
+
+statement error
+ATTACH '{TEST_DIR}/wal_alter_type_invalid_target.db' AS corrupt_db
+----
+Corrupt WAL file: alter type entry with a type that no column can have
+
+# the instance is still usable
+query I
+SELECT 42
+----
+42

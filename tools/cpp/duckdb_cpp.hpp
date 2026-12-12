@@ -110,6 +110,8 @@ class PragmaFunction;
 class LogSink;
 class MacroFunction;
 class ReplacementScan;
+class VirtualCatalog;
+class VirtualScanFunction;
 class QualifiedName;
 class TableDescription;
 class ColumnDescription;
@@ -117,7 +119,16 @@ class QueryMetrics;
 class QueryMetricsNode;
 class FileSystem;
 class FileHandle;
-class FileOpenOptions;
+class FileMetadataView;
+class FileMetadata;
+class FileListingView;
+class FileListing;
+class VirtualFile;
+class VirtualFileSystem;
+class Secret;
+class SecretFunction;
+class ContextState;
+class Context;
 class MultiFileFunction;
 class ScalarFunction;
 class AggregateFunction;
@@ -200,6 +211,10 @@ struct HandleFactory {
 		return T(std::forward<ARGS>(args)...);
 	}
 };
+
+/// @internal
+/// Detaches what a virtual file system's callback returns, for the engine to take ownership of.
+struct VfsReport;
 
 template <class T>
 struct always_false : std::false_type {};
@@ -343,6 +358,81 @@ public:
 	explicit InterruptException(const std::string &message, std::string raw_message = {});
 };
 
+/// A value could not be converted, e.g. a text that is not a date, or a date outside the range of a type.
+class ConversionException : public Exception {
+public:
+	explicit ConversionException(const std::string &message, std::string raw_message = {});
+};
+
+/// A value is out of the range an operation accepts or can produce.
+class OutOfRangeException : public Exception {
+public:
+	explicit OutOfRangeException(const std::string &message, std::string raw_message = {});
+};
+
+/// An operation or a value is not supported, e.g. an unknown time zone.
+class NotImplementedException : public Exception {
+public:
+	explicit NotImplementedException(const std::string &message, std::string raw_message = {});
+};
+
+/// A query cannot be bound, e.g. a function called with arguments it refuses.
+class BinderException : public Exception {
+public:
+	explicit BinderException(const std::string &message, std::string raw_message = {});
+};
+
+/// Memory could not be allocated.
+class OutOfMemoryException : public Exception {
+public:
+	explicit OutOfMemoryException(const std::string &message, std::string raw_message = {});
+};
+
+/// Data that should be valid is not, e.g. a stored string that is not valid UTF-8.
+class DataCorruptionException : public Exception {
+public:
+	explicit DataCorruptionException(const std::string &message, std::string raw_message = {});
+};
+
+/// An internal error: a state that should never be reached.
+class InternalException : public Exception {
+public:
+	explicit InternalException(const std::string &message, std::string raw_message = {});
+};
+
+/// A file that does not exist: thrown by file operations on a missing path, and what a virtual file system callback
+/// throws to report one, which lets callers that asked for it receive no file instead of an error.
+class FileNotFoundException : public Exception {
+public:
+	explicit FileNotFoundException(const std::string &message, std::string raw_message = {});
+};
+
+/// A file that already exists where it was to be created exclusively. A file system reports it from its open callback
+/// for `FileFlags::EXCLUSIVE_CREATE`, and a caller that asked to get no file in that case gets none.
+class FileExistsException : public Exception {
+public:
+	explicit FileExistsException(const std::string &message, std::string raw_message = {});
+};
+
+/// An I/O failure other than a missing file: a read, write or request that did not go through.
+class IOException : public Exception {
+public:
+	explicit IOException(const std::string &message, std::string raw_message = {});
+};
+
+/// A configuration that is not valid, e.g. a setting or a secret option whose value cannot be used.
+class InvalidConfigurationException : public Exception {
+public:
+	explicit InvalidConfigurationException(const std::string &message, std::string raw_message = {});
+};
+
+/// An operation the configuration does not allow, e.g. one that needs external access while `enable_external_access`
+/// is off.
+class PermissionException : public Exception {
+public:
+	explicit PermissionException(const std::string &message, std::string raw_message = {});
+};
+
 //----------------------------------------------------------------------------------------------------------------------
 // Instance Option
 //----------------------------------------------------------------------------------------------------------------------
@@ -464,6 +554,16 @@ enum class LogLevel : uint32_t {
 	LOG_FATAL = 60,
 };
 
+/// What `CreateSecret` does when a secret of the same name exists. The names stay clear of the `<windows.h>` macros.
+enum class SecretOnConflict : uint8_t {
+	/// Fail, as a plain `CREATE SECRET` does.
+	FAIL = 0,
+	/// Keep the existing secret and succeed, as `CREATE SECRET IF NOT EXISTS` does.
+	KEEP = 1,
+	/// Replace the existing secret, as `CREATE OR REPLACE SECRET` does.
+	REPLACE = 2,
+};
+
 /// A borrowed handle to the scope values, types and data chunks are created in: taken from an `Instance`, a
 /// `Connection` or a `Context`, and valid for as long as its source is. A factory resolves in the scope of its source:
 /// a connection's or a context's factory reaches the catalog and the client's settings, while an instance's factory
@@ -481,6 +581,12 @@ public:
 	/// @return The parsed type.
 	/// @throws Exception When the text does not name a type.
 	auto ParseType(std::string_view text) const -> LogicalType;
+
+	/// The cost the binder assigns to converting `source` to `target` on its own, or -1 when it does not convert them
+	/// implicitly. A cast that implements a conversion the engine already knows, e.g. one that applies a time zone,
+	/// passes this to `CastFunction::SetImplicitCastCost` to keep the binder's choices between implicit casts as they
+	/// are. Includes the casts registered on the factory's database so far.
+	auto GetImplicitCastCost(const LogicalType &source, const LogicalType &target) const -> int64_t;
 
 	/// Builds a type from a type name plus parameters. Like a structured version of `ParseType`
 	/// @param name The type's unqualified name, e.g. "LIST" or "DECIMAL".
@@ -526,6 +632,82 @@ private:
 	explicit Factory(void *impl);
 };
 
+//----------------------------------------------------------------------------------------------------------------------
+// Context State
+//----------------------------------------------------------------------------------------------------------------------
+
+/// State of your own that lives as long as a connection does: an object of an extension's, registered on a connection
+/// under a key with `Context::GetOrCreateState`. It is told when queries and transactions begin and end, can add to
+/// the text rendering of a query profile, and is destroyed with the connection. Derive from it and override the
+/// events you care about; the others do nothing.
+///
+/// The events of one connection arrive one at a time, but a state is reached from the threads of a query too: guard
+/// what they share. Unstable API.
+class ContextState {
+	friend class Context;
+
+public:
+	/// Receives the text a state adds to the profile of a query. Borrowed, valid only for the profiling event.
+	class ProfileWriter {
+		friend detail::HandleFactory;
+
+	public:
+		/// Appends text to the profile, next to what other states wrote.
+		auto Write(std::string_view text) -> void;
+
+	private:
+		explicit ProfileWriter(void *profile) : profile(profile) {
+		}
+
+		void *profile;
+	};
+
+	virtual ~ContextState() = default;
+
+	/// A query starts on the connection, before any of it runs; also for the queries DuckDB runs on behalf of another.
+	/// No transaction is guaranteed to be active. Throwing fails the query, which still ends: every state, this one
+	/// included, receives the error in `OnQueryEnd`.
+	virtual void OnQueryBegin(Context &context) {
+		(void)context;
+	}
+	/// A query ends on the connection, whether it succeeded, failed or was canceled: the place to drop what was only
+	/// meant to last for one query. Must not throw.
+	/// @param error The message of the error that ended the query, or empty if it succeeded.
+	virtual void OnQueryEnd(Context &context, std::optional<std::string_view> error) {
+		(void)context;
+		(void)error;
+	}
+	/// A transaction starts on the connection, explicitly or automatically, and is active. Throwing fails the
+	/// statement starting it and rolls the transaction back.
+	virtual void OnTransactionBegin(Context &context) {
+		(void)context;
+	}
+	/// A transaction committed. No transaction is active any longer. Must not throw.
+	virtual void OnTransactionCommit(Context &context) {
+		(void)context;
+	}
+	/// A transaction was rolled back, explicitly or because its statement failed, or because its commit failed. Must
+	/// not throw.
+	virtual void OnTransactionRollback(Context &context) {
+		(void)context;
+	}
+	/// The text rendering of the profile of a query is written, as `EXPLAIN ANALYZE` does; what is written comes out
+	/// next to what other states wrote. An exception is dropped.
+	virtual void OnProfile(ProfileWriter &writer) {
+		(void)writer;
+	}
+
+private:
+	template <class T>
+	static auto TypeTag() -> const void * {
+		static const char tag = 0;
+		return &tag;
+	}
+
+	/// The type the state was registered as, standing in for RTTI.
+	const void *type_tag = nullptr;
+};
+
 /// A borrowed handle to a client context: the one a callback is handed, valid only for the duration of that callback.
 class Context final : public detail::Handle<Context> {
 	friend detail::HandleFactory;
@@ -561,6 +743,10 @@ public:
 	/// @throws Exception When the context has no active transaction or the transaction was aborted.
 	auto ConnectInTransaction() const -> Connection;
 
+	/// Throws `InterruptException` when the query of this context was interrupted, e.g. canceled or past the
+	/// `max_execution_time` setting. A callback that runs long without returning calls it now and then. Cheap.
+	auto InterruptCheck() const -> void;
+
 	/// Writes a message to DuckDB's log, readable through `SELECT * FROM duckdb_logs`.
 	/// Whether the entry is recorded is up to the database's log configuration; a message it filters out is dropped
 	/// without error.
@@ -569,8 +755,67 @@ public:
 	/// @param log_type The log type to record under, matched case-sensitively. Empty selects the default type.
 	auto Log(LogLevel level, std::string_view message, std::string_view log_type = {}) const -> void;
 
+	/// Looks up the secret of a type that applies best to a path, the way DuckDB resolves the credentials of a file it
+	/// opens: of the secrets of the type visible to this context's transaction, the one whose scope is the longest
+	/// prefix of the path wins, and a secret without scope matches every path with the lowest score. Also sees the
+	/// secrets created in the transaction with the `transaction` persist type.
+	/// @return A copy of the secret, or nothing when none matches.
+	auto LookupSecret(std::string_view path, std::string_view type) const -> std::optional<Secret>;
+	/// Looks up a secret by its name, across all storages.
+	/// @return A copy of the secret, or nothing when none has the name.
+	/// @throws Exception When more than one storage holds a secret of the name.
+	auto GetSecretByName(std::string_view name) const -> std::optional<Secret>;
+	/// Creates a secret as the equivalent `CREATE SECRET` statement would, in this context's transaction. The keys of
+	/// the secret are the named parameters of the statement, and its provider decides which keys of the stored secret
+	/// are redacted. Fails when `enable_external_access` is off, as `CREATE SECRET` does.
+	/// @return A copy of the secret that exists now, which with `SecretOnConflict::KEEP` is the existing one.
+	/// @throws Exception When the secret cannot be created, e.g. its name is taken and `on_conflict` is `FAIL`.
+	auto CreateSecret(const Secret &secret, SecretOnConflict on_conflict = SecretOnConflict::FAIL) const -> Secret;
+
+	/// Gets the state of your own registered under a key on this context's connection, creating it with `create` first
+	/// when there is none. `T` must derive from `ContextState`. The state lives until `RemoveState` or until the
+	/// connection is destroyed. When threads race to create the same key each may run `create`, but only one state is
+	/// registered, and all of them receive it. Valid for as long as the state is registered.
+	/// @param key The key of the state, which has to be used with one type only: the state is registered as exactly
+	/// `T`, and only `T` finds it again, not a base or another derived class.
+	/// @param create Makes a new state, run outside the lock of the connection's states, so it may use the context.
+	/// @throws InvalidInputException When the key holds a state registered as another type than `T`, or `create`
+	/// returns null.
+	template <class T, class CREATE>
+	auto GetOrCreateState(std::string_view key, CREATE &&create) const -> T & {
+		std::function<std::unique_ptr<ContextState>(Context &)> factory = [&create](Context &context) {
+			std::unique_ptr<ContextState> state(create(context));
+			if (state) {
+				state->type_tag = ContextState::TypeTag<T>();
+			}
+			return state;
+		};
+		auto &state = GetOrCreateStateInternal(key, factory);
+		if (state.type_tag != ContextState::TypeTag<T>()) {
+			throw InvalidInputException("the state under this key is not of the requested type");
+		}
+		return static_cast<T &>(state);
+	}
+	/// Gets the state registered under a key on this context's connection.
+	/// @return The state, or null when there is none or it was registered as another type than exactly `T`.
+	template <class T>
+	auto GetState(std::string_view key) const -> T * {
+		auto *state = GetStateInternal(key);
+		if (!state || state->type_tag != ContextState::TypeTag<T>()) {
+			return nullptr;
+		}
+		return static_cast<T *>(state);
+	}
+	/// Unregisters and destroys the state under a key; nothing happens when there is none. Do not remove a state
+	/// from one of its own callbacks.
+	auto RemoveState(std::string_view key) const -> void;
+
 private:
 	explicit Context(void *impl);
+	auto GetOrCreateStateInternal(std::string_view key,
+	                              std::function<std::unique_ptr<ContextState>(Context &)> &create) const
+	    -> ContextState &;
+	auto GetStateInternal(std::string_view key) const -> ContextState *;
 
 	Factory factory;
 	Config config;
@@ -986,12 +1231,39 @@ public:
 	/// data set via `SetUserData` is consumed by the first registration.
 	/// @throws InvalidInputException When the name, or both the type and the default value, are missing, the default
 	/// value does not cast to the type, the scopes are inconsistent, or an option of the same name already exists.
+	/// Registers the secret function, defining its secret type when it is the type's first provider. Not
+	/// transactional: it is visible to every connection at once, and a rollback does not undo it. The function object
+	/// remains valid; user data set via `SetUserData` is consumed by the first registration.
+	/// @throws InvalidInputException When the type, provider or create callback is missing, or the type and provider
+	/// are already registered.
+	auto Register(SecretFunction &secret_function) -> void;
+
+	/// Looks up the secret of a type that applies best to a path, the way DuckDB resolves the credentials of a file it
+	/// opens: of the secrets of the type visible to the connection's transaction, the one whose scope is the longest
+	/// prefix of the path wins, and a secret without scope matches every path with the lowest score.
+	/// @return A copy of the secret, or nothing when none matches.
+	auto LookupSecret(std::string_view path, std::string_view type) const -> std::optional<Secret>;
+	/// Looks up a secret by its name, across all storages.
+	/// @return A copy of the secret, or nothing when none has the name.
+	/// @throws Exception When more than one storage holds a secret of the name.
+	auto GetSecretByName(std::string_view name) const -> std::optional<Secret>;
+	/// Creates a secret as the equivalent `CREATE SECRET` statement would. The keys of the secret are the named
+	/// parameters of the statement and its provider decides which keys of the stored secret are redacted.
+	/// @return A copy of the secret that exists now, which with `SecretOnConflict::KEEP` is the existing one.
+	/// @throws Exception When the secret cannot be created, e.g. its name is taken and `on_conflict` is `FAIL`.
+	auto CreateSecret(const Secret &secret, SecretOnConflict on_conflict = SecretOnConflict::FAIL) const -> Secret;
+
 	auto Register(CustomOption &custom_option) -> void;
 	/// Registers the scan. Scans are consulted in registration order within
 	/// their scope, connection-scoped ones before database-wide ones, and the first to claim a name wins. A scan can
 	/// be registered only once.
 	/// @throws InvalidInputException When the callback is missing, or the scan is already registered.
 	auto Register(ReplacementScan &replacement_scan) -> void;
+	/// Registers the virtual catalog, making `ATTACH ... (TYPE <name>)` create its databases. Not transactional; the
+	/// virtual catalog lives as long as the database instance. User data set via `SetUserData` is consumed by
+	/// registration. Unstable API.
+	/// @throws InvalidInputException When the name is missing or taken.
+	auto Register(VirtualCatalog &virtual_catalog) -> void;
 
 	/// The config of this connection: its own cascade.
 	auto GetConfig() -> Config & {
@@ -1462,11 +1734,22 @@ public:
 	/// be registered only once.
 	/// @throws InvalidInputException When the callback is missing, or the scan is already registered.
 	auto Register(ReplacementScan &replacement_scan) -> void;
+	/// Registers the virtual catalog, making `ATTACH ... (TYPE <name>)` create its databases. Not transactional; the
+	/// virtual catalog lives as long as the database instance. User data set via `SetUserData` is consumed by
+	/// registration. Unstable API.
+	/// @throws InvalidInputException When the name is missing or taken.
+	auto Register(VirtualCatalog &virtual_catalog) -> void;
 	/// Registers the log sink, making it available to the logging configuration under its name. Not transactional;
 	/// the sink lives as long as the database. User data set via `SetUserData` is consumed by registration.
 	/// @throws InvalidInputException When the name or write callback is missing, or the name is taken, by a sink
 	/// DuckDB provides itself or by one registered before.
 	auto Register(LogSink &log_sink) -> void;
+	/// Registers the secret function, defining its secret type when it is the type's first provider. Not
+	/// transactional; the function lives as long as the database. The function object remains valid; user data set via
+	/// `SetUserData` is consumed by the first registration.
+	/// @throws InvalidInputException When the type, provider or create callback is missing, or the type and provider
+	/// are already registered.
+	auto Register(SecretFunction &secret_function) -> void;
 
 private:
 	explicit Extension(void *impl);
@@ -3640,6 +3923,15 @@ enum class FunctionStability : uint8_t {
 	CONSISTENT_WITHIN_QUERY = 2,
 };
 
+/// How the rows of a table function are named in a query.
+enum class TableFunctionReturnType : uint8_t {
+	/// The function returns a table: an alias names the table, as in `FROM f() t`.
+	TABLE = 0,
+	/// The function returns a set of values, as PostgreSQL's set-returning functions: an alias of a function with a
+	/// single column names that column, so `FROM f() t` lets `t` refer to the value.
+	SET = 1,
+};
+
 /// Whether a function handles NULL inputs itself.
 enum class FunctionNullHandling : uint8_t {
 	/// If any argument is NULL the result is NULL and the function is not invoked for that row.
@@ -4114,6 +4406,13 @@ public:
 
 		/// The statistics of the result, for the callback to narrow.
 		auto GetResultStats() const -> Stats;
+
+		/// Narrows the statistics of the result as the engine does for a function without a stats callback: from
+		/// the bounds of the arguments, through the monotonicity declared with `SetArgumentMonotonicity`. For a
+		/// callback that rules out the cases where that is wrong, then calls this.
+		/// @return Whether the statistics were narrowed: not when an argument has no bounds, its monotonicity is
+		/// unknown, or a corner of the bounds evaluates to NULL.
+		auto PropagateMonotoneBounds() -> bool;
 
 		/// The query's context. Borrowed, valid only for the callback duration.
 		auto GetContext() -> Context &;
@@ -4724,6 +5023,7 @@ class TableFunction final : public detail::Handle<TableFunction> {
 	friend detail::HandleFactory;
 	friend class Connection;
 	friend class Extension;
+	friend class VirtualScanFunction;
 
 public:
 	class BindInput;
@@ -4801,6 +5101,10 @@ public:
 		/// `file_row_number`, a BIGINT holding the position of the row within the file it was read from, counting
 		/// from 0. Produced by a function that reads a single file when it is wrapped in a `MultiFileFunction`.
 		FILE_ROW_NUMBER = 0,
+		/// Stands in for the columns of the table when a query reads none of them (e.g. `count(*)`). Its vector of the
+		/// output chunk carries only the number of rows: set the size of the chunk and write no values, so none of
+		/// the data behind the columns needs to be read. Without it, the scan produces its first column instead.
+		EMPTY = 1,
 	};
 
 	/// The first column index that stands for a virtual column rather than a declared one. The index the inputs'
@@ -4830,6 +5134,8 @@ public:
 	/// How stable the function's results are within and across queries. Defaults to `VOLATILE`; declare
 	/// `CONSISTENT_WITHIN_QUERY` to let the optimizer share identical scans.
 	auto SetStability(FunctionStability value) & -> TableFunction &;
+	/// How the function's rows are named in a query. Defaults to `TABLE`.
+	auto SetReturnType(TableFunctionReturnType value) & -> TableFunction &;
 	/// The documentation of this overload, borrowed for in-place mutation.
 	auto GetDocs() -> FunctionDocs;
 
@@ -4910,10 +5216,12 @@ public:
 	/// Makes the function a table in-out function: instead of scanning a data source, it transforms an input into its
 	/// rows with `op`. The bind callback still runs first and declares the result columns, and may inspect the input
 	/// columns with `BindInput::GetInputColumnCount` and its siblings; the operator reaches the bind data via its
-	/// inputs' `GetBindData`. The operator's configuration is copied, so `op` may be destroyed, or handed to another
-	/// function. Calling this again replaces the operator. Registration rejects the callbacks that are part of
-	/// scanning (init, exec, progress, metrics, filter pushdown, partition data, partitioning and claim batch
-	/// callbacks, projection pushdown and virtual columns); the operator carries its own init and finalize callbacks.
+	/// inputs' `GetBindData`. The operator's callbacks are copied as they are at this call, and its user data is
+	/// shared (see `Operator`), so `op` may be changed, destroyed, or handed to another function afterwards. Calling
+	/// this again replaces the operator. Registration rejects the callbacks that are part of scanning (init, exec,
+	/// metrics, filter pushdown, partition data, partitioning and claim batch callbacks, projection pushdown and
+	/// virtual columns); the operator carries its own init and finalize callbacks. A progress callback still applies,
+	/// and reads the operator's global state.
 	/// With `OperatorInput::TABLE` the signature must not declare positional parameters, the table is the only one.
 	/// Unstable API.
 	/// @param op The operator producing the function's rows.
@@ -5695,13 +6003,17 @@ public:
 
 /// A custom streaming operator: it receives its input as a stream of chunks and produces chunks of output, the way
 /// the engine's own physical operators do. Create one through a `Factory`, set its callbacks, and hand it to the
-/// object that places it in a query plan: today `TableFunction::SetOperator`, which makes a table in-out function. The
-/// operator object may be destroyed after that; the function keeps a copy of its configuration.
+/// object that places it in a query plan: today `TableFunction::SetOperator`, which makes a table in-out function.
+/// Every handover copies the callbacks as they are at that moment: setting or clearing a callback afterwards only
+/// affects later handovers. The user data is not copied: every handover shares the object set at that moment and
+/// keeps it alive, so the operator object may be destroyed after it was handed over.
 ///
 /// The engine may run an operator on several threads at once: every thread processes a part of the input with a local
 /// state of its own, next to a global state all threads share. Between them, the callbacks run in this order: init
 /// global once, init local once per thread, execute once per input chunk (or more, with `Result::HAVE_MORE_OUTPUT`),
-/// and finalize once per thread when its input is exhausted. A callback reports failure by throwing. Unstable API.
+/// and finalize on every thread once its input is exhausted, even if it received none, and again for as long as it
+/// reports more output with `FinalizeInput::SetHaveMoreOutput`. A thread whose execute returns `Result::FINISHED` gets
+/// no finalize call. A callback reports failure by throwing. Unstable API.
 class Operator final : public detail::Handle<Operator> {
 	friend detail::HandleFactory;
 	friend class TableFunction;
@@ -5719,7 +6031,8 @@ public:
 		/// The output chunk is full but the operator is not done with the input chunk: the next call gets the same
 		/// input chunk again, once the output is consumed.
 		HAVE_MORE_OUTPUT = 1,
-		/// The operator needs no more input at all. The engine stops feeding it, and calls the finalize callback.
+		/// The operator needs no more input at all. The engine stops feeding it, and does not call the finalize
+		/// callback on this thread.
 		FINISHED = 2,
 	};
 
@@ -5729,7 +6042,8 @@ public:
 	using InitLocalCallback = void (*)(InitLocalInput &input);
 	/// Called for every input chunk: reads the input and writes the output. Required.
 	using ExecCallback = void (*)(ExecInput &input);
-	/// Called on a thread whose input is exhausted, to write the output the operator held back. Optional.
+	/// Called on a thread whose input is exhausted, to write the output the operator held back; called again, with an
+	/// empty output chunk, after it set `FinalizeInput::SetHaveMoreOutput`. Optional.
 	using FinalizeCallback = void (*)(FinalizeInput &input);
 
 	Operator(Operator &&) noexcept = default;
@@ -5740,8 +6054,8 @@ public:
 	/// Creates an empty operator through `factory`. It can only be handed to functions of the factory's database.
 	static auto Create(Factory &factory) -> Operator;
 
-	/// Constructs user data of type `T`, kept alive by every function the operator is handed to, and readable from
-	/// every callback via the inputs' `GetUserData<T>`. Set it before handing the operator over.
+	/// Constructs user data of type `T`, readable from every callback via the inputs' `GetUserData<T>`. The object is
+	/// not copied: every later handover shares it and keeps it alive. Setting it again only affects later handovers.
 	template <class T, class... ARGS>
 	auto SetUserData(ARGS &&...args) & -> Operator & {
 		auto ptr = new T(std::forward<ARGS>(args)...);
@@ -5761,7 +6075,7 @@ private:
 	auto PrepareHandover() const -> void;
 	auto SetUserDataInternal(void *data, void (*destructor)(void *)) -> void;
 
-	//! The callback table and user data of the operator, shared with the functions it is handed to
+	//! The callback table and user data of the operator; every handover takes a copy of it
 	std::shared_ptr<void> info;
 
 public:
@@ -5963,7 +6277,8 @@ public:
 		auto GetOutputChunk() const -> DataChunk;
 
 		/// Reports whether the callback has more output after this call. Defaults to false: the operator is done on
-		/// this thread. With true, the engine calls the finalize callback again once it consumed the output.
+		/// this thread. With true, the engine calls the finalize callback again, with an empty output chunk, once it
+		/// consumed the output.
 		auto SetHaveMoreOutput(bool have_more_output) -> void;
 
 		/// The execution context. Borrowed, valid only for the callback duration.
@@ -5993,7 +6308,7 @@ public:
 /// The single-file function takes the file to read as its only positional parameter, of type ANY, and is bound and
 /// scanned once for every file that is read. It receives the file as a VARCHAR path, or as a file struct that also
 /// carries the options to open the file with: what a file system reported about it while globbing, or the options a
-/// caller passed along with it. Open the file with `GetFilePath` and `FileOpenOptions::SetValues` to make use of
+/// caller passed along with it. Open the file with `GetFilePath` and `FileMetadata::SetValues` to make use of
 /// them. A single-file function that takes a VARCHAR parameter instead only receives the path. The multi-file function
 /// adds everything that involves several files: globbing, lists of files, hive partitioning, the `filename` column,
 /// `union_by_name` and the like. Every named parameter of the single-file function is also a named parameter of the
@@ -6111,6 +6426,7 @@ public:
 	class CopyToFlushInput;
 	class CopyToFinalizeInput;
 	class CopyToStatisticsInput;
+	class CopyToFileSizeInput;
 	class CopyFromBindInput;
 	class CopyFromInitGlobalInput;
 	class CopyFromInitLocalInput;
@@ -6134,6 +6450,9 @@ public:
 	/// Called once per output file after its finalize callback, to report the statistics of the written file when the
 	/// statement asks for them (`RETURN_STATS`). Optional: without it, `RETURN_STATS` is rejected. Unstable API.
 	using CopyToStatisticsCallback = void (*)(CopyToStatisticsInput &input);
+	/// Called while writing a file to learn its current size, which `FILE_SIZE_BYTES` uses to rotate to a new file;
+	/// must call `SetFileSize`. Optional: without it, `FILE_SIZE_BYTES` is rejected. Unstable API.
+	using CopyToFileSizeCallback = void (*)(CopyToFileSizeInput &input);
 
 	/// Called once per `COPY ... FROM` statement while it is bound. Required for the side.
 	using CopyFromBindCallback = void (*)(CopyFromBindInput &input);
@@ -6180,6 +6499,7 @@ public:
 	auto SetCopyToFlushCallback(CopyToFlushCallback callback) & -> CopyFunction &;
 	auto SetCopyToFinalizeCallback(CopyToFinalizeCallback callback) & -> CopyFunction &;
 	auto SetCopyToStatisticsCallback(CopyToStatisticsCallback callback) & -> CopyFunction &;
+	auto SetCopyToFileSizeCallback(CopyToFileSizeCallback callback) & -> CopyFunction &;
 
 	auto SetCopyFromBindCallback(CopyFromBindCallback callback) & -> CopyFunction &;
 	auto SetCopyFromInitGlobalCallback(CopyFromInitGlobalCallback callback) & -> CopyFunction &;
@@ -6203,6 +6523,7 @@ private:
 	CopyToFlushCallback copy_to_flush_callback = nullptr;
 	CopyToFinalizeCallback copy_to_finalize_callback = nullptr;
 	CopyToStatisticsCallback copy_to_statistics_callback = nullptr;
+	CopyToFileSizeCallback copy_to_file_size_callback = nullptr;
 	CopyFromBindCallback copy_from_bind_callback = nullptr;
 	CopyFromInitGlobalCallback copy_from_init_global_callback = nullptr;
 	CopyFromInitLocalCallback copy_from_init_local_callback = nullptr;
@@ -6553,6 +6874,12 @@ public:
 		/// Reports the size of the file in bytes. Reported as 0 when not set.
 		auto SetFileSize(idx_t file_size_bytes) -> void;
 
+		/// Reports the size of the footer of the file in bytes. Reported as NULL when not set.
+		auto SetFooterSize(idx_t footer_size_bytes) -> void;
+
+		/// Reports a named unsigned integer in the extra information of the file. Setting a name again replaces it.
+		auto SetExtraInfo(const std::string &name, idx_t value) -> void;
+
 		/// The query context. Borrowed, valid only for the callback duration.
 		auto GetContext() -> Context &;
 
@@ -6563,6 +6890,44 @@ public:
 
 		void *args;
 		Context context;
+
+		void *GetBindDataInternal() const;
+		void *GetInitDataInternal() const;
+		void *GetUserDataInternal() const;
+	};
+
+	/// What the `COPY ... TO` file size callback works with. Borrowed, valid only for the callback duration. Unstable
+	/// API.
+	class CopyToFileSizeInput {
+		friend detail::HandleFactory;
+
+	public:
+		/// The bind data set via `CopyToBindInput::SetBindData`.
+		template <class T>
+		auto GetBindData() const -> const T & {
+			return *static_cast<const T *>(GetBindDataInternal());
+		}
+
+		/// The init data set via `CopyToInitInput::SetInitData` for the file being written.
+		template <class T>
+		auto GetInitData() const -> T & {
+			return *static_cast<T *>(GetInitDataInternal());
+		}
+
+		/// The user data set via `CopyFunction::SetUserData`.
+		template <class T>
+		auto GetUserData() const -> T & {
+			return *static_cast<T *>(GetUserDataInternal());
+		}
+
+		/// Reports the current size of the file in bytes.
+		auto SetFileSize(idx_t file_size_bytes) -> void;
+
+	private:
+		explicit CopyToFileSizeInput(void *args) : args(args) {
+		}
+
+		void *args;
 
 		void *GetBindDataInternal() const;
 		void *GetInitDataInternal() const;
@@ -7292,8 +7657,7 @@ public:
 // File System
 //----------------------------------------------------------------------------------------------------------------------
 
-/// How `FileSystem::OpenFile` opens a file. Not a bitmask -- apply these one at a time with
-/// `FileOpenOptions::SetFlag`, or pass several as a braced list to `FileSystem::OpenFile`.
+/// How `FileSystem::OpenFile` opens a file. Not a bitmask -- pass several as a list to `FileSystem::OpenFile`.
 enum class FileFlags : uint8_t {
 	/// Not a flag. The zero value, so an uninitialized variable does not name a behaviour; applying it is an error.
 	INVALID = 0,
@@ -7319,6 +7683,210 @@ enum class FileFlags : uint8_t {
 	/// reads - also by later queries. Whether a local file is cached is decided by the `cache_local_files` setting.
 	/// Only for reading. Unstable API.
 	EXTERNAL_FILE_CACHE = 8,
+	/// Hold a shared lock on the file for as long as it is open: other shared holders may open it too, an exclusive
+	/// holder may not. Advisory: a file system that cannot lock may still open the file. `EXCLUSIVE_LOCK` wins when
+	/// both are applied. Unstable API.
+	SHARED_LOCK = 9,
+	/// Hold an exclusive lock on the file for as long as it is open: no other holder, shared or exclusive, may open
+	/// it. Advisory, like `SHARED_LOCK`; a file system that cannot lock is trusted to be the only writer. Unstable
+	/// API.
+	EXCLUSIVE_LOCK = 10,
+	/// Create the file readable and writable by its owner only, and fail if it already exists. A file system without
+	/// permissions may ignore it. Unstable API.
+	PRIVATE = 11,
+	/// Do not log the file's operations to the `FileSystem` log, as for the engine's own log files. A file system that
+	/// forwards to another passes it on. Unstable API.
+	DISABLE_LOGGING = 12,
+};
+
+/// What a path refers to, as a stat or a listing reports it. Unstable API.
+enum class FileType : uint8_t {
+	/// Not a type. The zero value, so that an uninitialized variable does not name one.
+	INVALID = 0,
+	/// A regular file, which can be opened.
+	REGULAR = 1,
+	/// A directory, which can be listed.
+	DIRECTORY = 2,
+	/// A pipe or other stream: readable from start to end, but with no size and no positions to seek to.
+	PIPE = 3,
+	/// Something that exists but is none of the above, such as a socket or a device.
+	OTHER = 4,
+};
+
+/// A read-only view of what is known about a file: what it is, and when known its size, modification time and
+/// version tag, plus any named values. Borrowed: obtained from `FileMetadata::AsView`, from
+/// `FileListingView::GetEntryMetadata`, or handed to a virtual file system's open callback, and valid only as long as
+/// what it views. Copying a view copies the reference, not the metadata. Unstable API.
+class FileMetadataView final : public detail::Handle<FileMetadataView> {
+	friend detail::HandleFactory;
+
+public:
+	FileMetadataView(const FileMetadataView &other) : detail::Handle<FileMetadataView>(other.impl) {
+	}
+	FileMetadataView &operator=(const FileMetadataView &other) {
+		impl = other.impl;
+		return *this;
+	}
+	FileMetadataView(FileMetadataView &&) noexcept = default;
+	FileMetadataView &operator=(FileMetadataView &&) noexcept = default;
+	~FileMetadataView() override = default;
+
+	/// What the path refers to. A type that was never set reads as a regular file.
+	auto GetType() const -> FileType;
+	/// The size in bytes, when known.
+	auto GetSize() const -> std::optional<idx_t>;
+	/// When the file was last modified, when known.
+	auto GetLastModified() const -> std::optional<timestamp_t>;
+	/// The tag identifying this version of the file's contents, such as an ETag, when known.
+	auto GetVersionTag() const -> std::optional<std::string>;
+	/// A named value: what a file system reported or attached to a listing entry, or a hint set for an open.
+	auto GetValue(std::string_view name) const -> std::optional<Value>;
+
+private:
+	explicit FileMetadataView(void *impl);
+};
+
+/// What is known about a file, owned and to fill in: obtained from `Create`, `FileSystem::Stat` or
+/// `FileHandle::Stat`, and what a virtual file system's stat callbacks return to report a file. Read through
+/// `AsView`, or the getters, which read through it. Unstable API.
+class FileMetadata final : public detail::Handle<FileMetadata> {
+	friend detail::HandleFactory;
+	friend detail::VfsReport;
+
+public:
+	FileMetadata(FileMetadata &&) noexcept = default;
+	FileMetadata &operator=(FileMetadata &&) noexcept = default;
+
+	~FileMetadata() override;
+
+	/// Creates empty metadata, to fill in.
+	static auto Create() -> FileMetadata;
+
+	/// A read-only view, valid as long as this is, reading what this holds at the time of each call.
+	auto AsView() const -> FileMetadataView;
+	/// What the path refers to. A type that was never set reads as a regular file.
+	auto GetType() const -> FileType;
+	/// The size in bytes, when known.
+	auto GetSize() const -> std::optional<idx_t>;
+	/// When the file was last modified, when known.
+	auto GetLastModified() const -> std::optional<timestamp_t>;
+	/// The tag identifying this version of the file's contents, such as an ETag, when known.
+	auto GetVersionTag() const -> std::optional<std::string>;
+	/// A named value, or nothing when there is none under that name.
+	auto GetValue(std::string_view name) const -> std::optional<Value>;
+
+	/// Reports what the path refers to.
+	auto SetType(FileType type) -> FileMetadata &;
+	/// Reports the size in bytes.
+	auto SetSize(idx_t size) -> FileMetadata &;
+	/// Reports when the file was last modified.
+	auto SetLastModified(timestamp_t time) -> FileMetadata &;
+	/// Reports the tag identifying this version of the file's contents.
+	auto SetVersionTag(std::string_view tag) -> FileMetadata &;
+	/// Attaches a named value, replacing any under the same name. What a name means is up to the file system that
+	/// handles the file.
+	/// @throws InvalidInputException When the name is one of the typed fields' (`type`, `file_size`,
+	/// `last_modified`, `etag`).
+	auto SetValue(std::string_view name, const Value &value) -> FileMetadata &;
+	/// Replaces everything this holds with a copy of what `source` holds, named values included.
+	auto CopyFrom(const FileMetadataView &source) -> FileMetadata &;
+	/// Attaches the options a file is specified with, as table functions that read files take it: a STRUCT holding
+	/// the path of the file in its `filename` field, and an option to open the file with in every other field - e.g.
+	/// `{'filename': 'f.parquet', 'file_size': 42}`. A field set to NULL is an option that was not specified. A
+	/// VARCHAR path carries no options, and attaches nothing. See `GetFilePath`.
+	/// @param file The file, a VARCHAR path or a file struct.
+	/// @throws InvalidInputException When the file is neither, or a file struct has no VARCHAR `filename` field.
+	auto SetValues(const Value &file) -> FileMetadata &;
+
+private:
+	explicit FileMetadata(void *impl);
+
+	//! For `detail::VfsReport`: leaves this empty, for a callback that hands the handle to the engine.
+	auto Detach() noexcept -> void * {
+		return release();
+	}
+};
+
+/// A read-only view of the entries of a directory listing or a glob expansion, in the order they were added.
+/// Borrowed: obtained from `FileListing::AsView`, and valid only as long as the listing is. Copying a view copies the
+/// reference, not the listing. Unstable API.
+class FileListingView final : public detail::Handle<FileListingView> {
+	friend detail::HandleFactory;
+
+public:
+	FileListingView(const FileListingView &other) : detail::Handle<FileListingView>(other.impl) {
+	}
+	FileListingView &operator=(const FileListingView &other) {
+		impl = other.impl;
+		return *this;
+	}
+	FileListingView(FileListingView &&) noexcept = default;
+	FileListingView &operator=(FileListingView &&) noexcept = default;
+	~FileListingView() override = default;
+
+	/// How many entries the listing holds.
+	auto GetEntryCount() const -> idx_t;
+	/// The path of an entry: a name relative to the listed directory for a listing, a full path for a glob.
+	/// @throws InvalidInputException When the index is out of range.
+	auto GetEntryPath(idx_t index) const -> std::string;
+	/// What an entry is.
+	/// @throws InvalidInputException When the index is out of range.
+	auto GetEntryType(idx_t index) const -> FileType;
+	/// What is known about an entry, borrowed and valid as long as the listing is. Pass it to `FileSystem::OpenFile`
+	/// to open the entry.
+	/// @throws InvalidInputException When the index is out of range.
+	auto GetEntryMetadata(idx_t index) const -> FileMetadataView;
+
+private:
+	explicit FileListingView(void *impl);
+};
+
+/// The entries of a directory listing or a glob expansion, owned and to fill in: obtained from `Create` or
+/// `FileSystem::List`, and what a virtual file system's list and glob callbacks return. Read through `AsView`, or the
+/// getters, which read through it. Unstable API.
+class FileListing final : public detail::Handle<FileListing> {
+	friend detail::HandleFactory;
+	friend detail::VfsReport;
+
+public:
+	FileListing(FileListing &&) noexcept = default;
+	FileListing &operator=(FileListing &&) noexcept = default;
+
+	~FileListing() override;
+
+	/// Creates an empty listing, to fill in.
+	static auto Create() -> FileListing;
+
+	/// Adds an entry: a name relative to the listed directory for a listing, which the caller joins onto it, and
+	/// a full path for a glob, which the engine opens as given. Every entry of a glob is a file to open, so its
+	/// type is `REGULAR`, or `PIPE` for a stream.
+	auto AddEntry(std::string_view path, FileType type) -> FileListing &;
+	/// Adds an entry along with what is already known about it, such as its size, which the engine hands back to
+	/// the open callback when it opens the entry. The metadata is copied, and the entry's type is `type` whatever
+	/// type the metadata holds.
+	auto AddEntry(std::string_view path, FileType type, const FileMetadataView &metadata) -> FileListing &;
+
+	/// A read-only view, valid as long as this is, reading the entries this holds at the time of each call.
+	auto AsView() const -> FileListingView;
+	/// How many entries the listing holds.
+	auto GetEntryCount() const -> idx_t;
+	/// The path of an entry.
+	/// @throws InvalidInputException When the index is out of range.
+	auto GetEntryPath(idx_t index) const -> std::string;
+	/// What an entry is.
+	/// @throws InvalidInputException When the index is out of range.
+	auto GetEntryType(idx_t index) const -> FileType;
+	/// What is known about an entry, borrowed and valid as long as the listing is.
+	/// @throws InvalidInputException When the index is out of range.
+	auto GetEntryMetadata(idx_t index) const -> FileMetadataView;
+
+private:
+	explicit FileListing(void *impl);
+
+	//! For `detail::VfsReport`: leaves this empty, for a callback that hands the handle to the engine.
+	auto Detach() noexcept -> void * {
+		return release();
+	}
 };
 
 /// An open file, obtained from `FileSystem::OpenFile`. Closes on destruction.
@@ -7333,12 +7901,21 @@ public:
 	~FileHandle() override;
 
 	/// Flushes buffered writes to persistent storage, which is what makes them durable across a crash. Closing or
-	/// destroying the handle flushes as well.
+	/// destroying the handle hands buffered writes to the file system but does not make them durable. Unstable API.
 	void Sync();
 
 	/// Closes the file, releasing its operating-system resources. The handle stays valid but can no longer be used
 	/// to read, write or seek.
 	void Close();
+
+	/// Abandons a file being written, without publishing what was written. Use it instead of `Close` when a write
+	/// fails part-way; a file system with nothing to abandon closes the file as usual. The handle is closed
+	/// afterwards. Unstable API.
+	void Abort();
+
+	/// Truncates the file to a size no larger than its current one. Unstable API.
+	/// @throws Exception When the file system cannot truncate.
+	void Truncate(idx_t size);
 
 	/// Moves the read/write position to an absolute byte offset from the start of the file. Seeking past the end is
 	/// allowed; reading from there yields nothing.
@@ -7350,6 +7927,10 @@ public:
 	/// The total size of the file in bytes.
 	auto Size() const -> idx_t;
 
+	/// What is known about the open file: its size, and when the file system knows them, its modification time and
+	/// version tag. Owned. Unstable API.
+	auto Stat() const -> FileMetadata;
+
 	/// Reads up to `size` bytes from the current position, advancing it by however many were read.
 	/// @return How many bytes were read. Fewer than asked for is normal at the end of the file, and zero means
 	/// there is nothing left; neither is an error.
@@ -7359,58 +7940,24 @@ public:
 	/// @return How many bytes were written.
 	auto Write(const void *buffer, idx_t size) -> idx_t;
 
-	/// Reads exactly `size` bytes from `location`, leaving the file's position alone. Unlike `Read`, a short read is
-	/// an error rather than a result, so there is no count to return. Safe to call from several threads at once when
-	/// the file was opened with `FileFlags::PARALLEL_ACCESS`.
-	/// @throws Exception When the file ends before `size` bytes have been read.
-	void ReadAt(void *buffer, idx_t size, idx_t location);
+	/// Reads up to `size` bytes from `location`, leaving the file's position alone. Safe to call from several
+	/// threads at once when the file was opened with `FileFlags::PARALLEL_ACCESS`. Unstable API.
+	/// @return How many bytes were read. Fewer than asked for means the end of the file was reached, and zero means
+	/// `location` is at or past it; neither is an error.
+	auto ReadAt(void *buffer, idx_t size, idx_t location) -> idx_t;
 
-	/// Writes exactly `size` bytes at `location`, leaving the file's position alone and extending the file when the
+	/// Writes up to `size` bytes at `location`, leaving the file's position alone and extending the file when the
 	/// offset is past its end. Safe to call from several threads at once when the file was opened with
-	/// `FileFlags::PARALLEL_ACCESS` and the threads write disjoint ranges.
-	void WriteAt(const void *buffer, idx_t size, idx_t location);
+	/// `FileFlags::PARALLEL_ACCESS` and the threads write disjoint ranges. Unstable API.
+	/// @return How many bytes were written.
+	auto WriteAt(const void *buffer, idx_t size, idx_t location) -> idx_t;
 
 private:
 	explicit FileHandle(void *impl);
 };
 
-/// How a file is opened: the flags, plus any values the file system handling the path cares about.
-/// Created from the `FileSystem` it will be used with, and reusable across any number of opens.
-class FileOpenOptions final : public detail::Handle<FileOpenOptions> {
-	friend detail::HandleFactory;
-
-public:
-	FileOpenOptions(FileOpenOptions &&) noexcept = default;
-	FileOpenOptions &operator=(FileOpenOptions &&) noexcept = default;
-
-	~FileOpenOptions() override;
-
-	/// Creates an empty set of options for `fs`. Flags must be set before they can open anything.
-	static auto Create(const FileSystem &fs) -> FileOpenOptions;
-
-	/// Applies one flag. Additive, and applying the same flag twice is harmless; at least one flag is required
-	/// before the options can open anything. There is no way to take a flag back -- build a fresh set instead.
-	/// @throws InvalidInputException When the value is `FileFlags::INVALID` or not a flag at all.
-	auto SetFlag(FileFlags flag) & -> FileOpenOptions &;
-
-	/// Attaches a named value, a hint for whichever file system ends up handling the path. What a name means is that
-	/// file system's business, and one it does not recognize is ignored. Setting the same name again replaces it.
-	auto SetValue(std::string_view name, const Value &value) & -> FileOpenOptions &;
-
-	/// Attaches the options a file is specified with, as table functions that read files take it: a STRUCT holding
-	/// the path of the file in its `filename` field, and an option to open the file with in every other field - e.g.
-	/// `{'filename': 'f.parquet', 'file_size': 42}`. A field set to NULL is an option that was not specified. A
-	/// VARCHAR path carries no options, and attaches nothing. See `GetFilePath`.
-	/// @param file The file, a VARCHAR path or a file struct.
-	/// @throws InvalidInputException When the file is neither, or a file struct has no VARCHAR `filename` field.
-	auto SetValues(const Value &file) & -> FileOpenOptions &;
-
-private:
-	explicit FileOpenOptions(void *impl);
-};
-
 /// The path of a file, as table functions that read files take it: a VARCHAR path, or a STRUCT holding the path in
-/// its `filename` field and the options to open the file with in its other fields. See `FileOpenOptions::SetValues`.
+/// its `filename` field and the options to open the file with in its other fields. See `FileMetadata::SetValues`.
 /// @param file The file, a VARCHAR path or a file struct.
 /// @throws InvalidInputException When the file is neither, or a file struct has no VARCHAR `filename` field.
 auto GetFilePath(const Value &file) -> std::string;
@@ -7427,18 +7974,30 @@ public:
 
 	~FileSystem() override;
 
-	/// Opens a file with nothing but flags, which is what most opens need.
+	/// Opens a file with nothing but flags, which is what most opens need. Unstable API.
 	/// @param path The path to open, routed the way the engine would route it.
 	/// @param flags How to open it, e.g. `{FileFlags::WRITE, FileFlags::FILE_CREATE}`; at least one is required.
+	/// @throws FileNotFoundException When the file does not exist.
 	/// @throws Exception When the file cannot be opened.
-	auto OpenFile(const std::string &path, std::initializer_list<FileFlags> flags) const -> FileHandle;
+	auto OpenFile(const std::string &path, const std::vector<FileFlags> &flags) const -> FileHandle;
 
-	/// Opens a file with a prepared set of options, for when the file system needs values as well as flags.
-	/// @throws Exception When the file cannot be opened, or the options carry no flags.
-	auto OpenFile(const std::string &path, const FileOpenOptions &options) const -> FileHandle;
+	/// Opens a file along with what is already known about it, such as the metadata of the listing entry the path
+	/// came from, and any hints set on it as named values for the file system that handles the path. Unstable API.
+	/// @throws FileNotFoundException When the file does not exist.
+	/// @throws Exception When the file cannot be opened.
+	auto OpenFile(const std::string &path, const std::vector<FileFlags> &flags, const FileMetadataView &metadata) const
+	    -> FileHandle;
 
-	/// Creates an empty set of options for this file system, the same as `FileOpenOptions::Create(*this)`.
-	auto CreateOpenOptions() const -> FileOpenOptions;
+	/// What a path refers to, without opening it. Unstable API.
+	/// @return The metadata, or nothing when the path does not exist.
+	auto Stat(const std::string &path) const -> std::optional<FileMetadata>;
+	/// Lists the entries directly inside a directory, by name relative to it. Unstable API.
+	/// @throws Exception When the path is not a directory that can be listed.
+	auto List(const std::string &path) const -> FileListing;
+	/// Creates a directory, including any missing parents. An existing directory is not an error. Unstable API.
+	void CreateDirectory(const std::string &path) const;
+	/// Removes a directory and everything inside it. Unstable API.
+	void RemoveDirectory(const std::string &path) const;
 
 	/// Whether a file exists at `path`, routed the way `OpenFile` routes it. A directory is not a file.
 	auto Exists(const std::string &path) const -> bool;
@@ -7462,6 +8021,431 @@ public:
 
 private:
 	explicit FileSystem(void *impl);
+};
+
+//----------------------------------------------------------------------------------------------------------------------
+// Virtual File System
+//----------------------------------------------------------------------------------------------------------------------
+// A user-defined file system: once registered, every reader and writer in the engine -- read_parquet, read_csv,
+// COPY TO, ATTACH -- opens the paths it claims through it. A `VirtualFileSystem` is a builder configured with
+// callbacks and registered on a connection or an extension; the open callback returns the per-file state, an object
+// deriving from `VirtualFile`, which the file callbacks then receive.
+//
+// All I/O is positional: the "read at" and "write at" callbacks name an absolute offset in every call, with
+// `pread`/`pwrite` semantics, and on a file opened with `FileFlags::PARALLEL_ACCESS` happen from several threads at
+// once. A file system keeps no cursor. Where the engine reads or writes a file sequentially it keeps the position
+// itself and passes it along, and a file reported as not seekable is only ever read or written from where the
+// previous call ended.
+
+/// The per-file state of a virtual file system: whatever the open callback returns, handed to every file callback
+/// for that file and destroyed by the engine once it is done with the file, after the close or abort callback.
+/// Derive from it and keep in it what the file callbacks need -- the path, a descriptor, a buffer. Unstable API.
+class VirtualFile {
+public:
+	virtual ~VirtualFile() = default;
+
+	template <class T>
+	T &As() {
+		static_assert(std::is_base_of_v<VirtualFile, T>, "T must derive from VirtualFile");
+		return *static_cast<T *>(this);
+	}
+	template <class T>
+	const T &As() const {
+		static_assert(std::is_base_of_v<VirtualFile, T>, "T must derive from VirtualFile");
+		return *static_cast<T *>(this);
+	}
+};
+
+/// A user-defined file system: a configuration of callbacks, built up here and then registered on a connection or an
+/// extension with `Register`. Registration is permanent -- the file system lasts for the life of the database and its
+/// name stays taken -- and consumes the user data; the object itself is done with afterwards.
+///
+/// Which file system handles a path is decided by registration order: of all the registered file systems that claim
+/// it, built-in and extension ones included, the most recently registered wins. A file system claims a path by
+/// prefix (`AddPrefix`) or by callback (`SetClaimCallback`), and needs at least one of the two. Which callbacks are
+/// set is what decides its capabilities: whether it is writable, whether it can truncate, list or glob.
+///
+/// Unstable API.
+class VirtualFileSystem {
+public:
+	class Info;
+	class OpenInput;
+
+	/// Decides whether this file system handles a path. Consulted only for paths no prefix matched. Throwing fails
+	/// the operation the engine was routing, whichever file system would have handled the path, so a callback that
+	/// merely cannot decide returns false.
+	using ClaimCallback = bool (*)(Info &info, std::string_view path);
+	/// Opens a file, returning its per-file state. Required. Report a missing file by throwing an `Exception` with
+	/// the `IO_FILE_NOT_FOUND` code, which lets callers that asked for it receive no file instead of an error.
+	using OpenCallback = std::unique_ptr<VirtualFile> (*)(OpenInput &input);
+	/// Reports whether a path exists, and what it refers to. A path without a type is a regular file. A path that
+	/// does not exist is not an error.
+	/// @return What is known about the path, or nothing when it does not exist.
+	using StatCallback = std::optional<FileMetadata> (*)(Info &info, std::string_view path);
+	/// Lists a directory: one entry per file and subdirectory directly inside it, by name relative to it. Report a
+	/// directory that does not exist by throwing an `Exception` with the `IO_FILE_NOT_FOUND` code; a backend
+	/// without directories cannot tell it from an empty one and returns no entries instead.
+	using ListCallback = FileListing (*)(Info &info, std::string_view path);
+	/// Resolves a path to the full path of every file it names. Globbing is opt-in: without this callback every
+	/// path names exactly one file, and with it every path the engine reads goes through here as written, so the
+	/// pattern syntax is the file system's own. A path naming one existing file is returned as its own single match,
+	/// and a pattern or path matching nothing returns no entries.
+	using GlobCallback = FileListing (*)(Info &info, std::string_view pattern);
+	/// Removes a file, or creates or removes a directory. Removing a file or directory that does not exist throws
+	/// an `Exception` with the `IO_FILE_NOT_FOUND` code; a backend without directories cannot tell a missing
+	/// directory from an empty one and succeeds instead. Creating a directory that exists, or whose parents are
+	/// missing, is not an error.
+	using PathCallback = void (*)(Info &info, std::string_view path);
+	/// Moves or renames a file, replacing the target if it exists. Report a missing source by throwing an
+	/// `Exception` with the `IO_FILE_NOT_FOUND` code.
+	using MoveCallback = void (*)(Info &info, std::string_view source, std::string_view target);
+
+	/// Fills the buffer with up to `size` bytes starting at `location` and returns how many. Fewer than asked for is
+	/// allowed, and zero means the offset is at or past the end of the file. Required for a file system that reads.
+	/// On a file reported as not seekable, `location` is always where the previous read ended.
+	using FileReadAtCallback = idx_t (*)(Info &info, VirtualFile &file, void *buffer, idx_t size, idx_t location);
+	/// Writes up to `size` bytes starting at `location`, extending the file when the offset is past its end, and
+	/// returns how many. Fewer than asked for is allowed, and the engine calls again for the rest; zero means
+	/// nothing could be written.
+	/// It writes at `location` even on a file opened with `FileFlags::APPEND`, for which the engine passes the end
+	/// of the file itself. Setting it makes the file system writable. On a file reported as not seekable,
+	/// `location` is always where the previous write ended, which makes this an append.
+	using FileWriteAtCallback = idx_t (*)(Info &info, VirtualFile &file, const void *buffer, idx_t size,
+	                                      idx_t location);
+	/// Reports the file's size, and when known its modification time and version tag. Optional: without it the
+	/// engine reports what the open callback set with `OpenInput::SetMetadata`, or else what `OpenInput::GetMetadata`
+	/// held, and no longer knows the size of a file once it is written.
+	using FileStatCallback = FileMetadata (*)(Info &info, VirtualFile &file);
+	/// Flushes buffered writes to durable storage. The engine calls it where it needs durability, and not before
+	/// a close, which means publishing and nothing more.
+	using FileSyncCallback = void (*)(Info &info, VirtualFile &file);
+	/// Cuts the file down to `size` bytes, which is no larger than its current size. Needed to attach a database on
+	/// the file system.
+	using FileTruncateCallback = void (*)(Info &info, VirtualFile &file, idx_t size);
+	/// Closes the file, before its state is destroyed. Called once, never concurrently with other file callbacks.
+	using FileCloseCallback = void (*)(Info &info, VirtualFile &file);
+	/// Discards a written file instead of closing it, when the write that produced it failed. Called instead of the
+	/// close callback; without it, such a file is closed.
+	using FileAbortCallback = void (*)(Info &info, VirtualFile &file);
+
+	VirtualFileSystem() = default;
+	VirtualFileSystem(VirtualFileSystem &&) noexcept = default;
+	VirtualFileSystem &operator=(VirtualFileSystem &&) noexcept = default;
+
+	/// Names the file system; required, and unique among the registered ones.
+	auto SetName(std::string_view name) & -> VirtualFileSystem &;
+	/// Claims every path starting with the prefix, such as a URI scheme like `mem://`. May be called several times.
+	auto AddPrefix(std::string_view prefix) & -> VirtualFileSystem &;
+
+	/// Constructs user data of type `T`, carried by the registered file system and freed when the database closes;
+	/// read it from a callback via `Info::GetUserData<T>`. Consumed by `Register`.
+	template <class T, class... ARGS>
+	auto SetUserData(ARGS &&...args) & -> VirtualFileSystem & {
+		auto ptr = new T(std::forward<ARGS>(args)...);
+		user_data = detail::UserData(ptr, detail::TypedDelete<T>);
+		return *this;
+	}
+
+	auto SetClaimCallback(ClaimCallback callback) & -> VirtualFileSystem &;
+	auto SetStatCallback(StatCallback callback) & -> VirtualFileSystem &;
+	auto SetListCallback(ListCallback callback) & -> VirtualFileSystem &;
+	auto SetGlobCallback(GlobCallback callback) & -> VirtualFileSystem &;
+	auto SetRemoveFileCallback(PathCallback callback) & -> VirtualFileSystem &;
+	auto SetCreateDirectoryCallback(PathCallback callback) & -> VirtualFileSystem &;
+	auto SetRemoveDirectoryCallback(PathCallback callback) & -> VirtualFileSystem &;
+	auto SetMoveCallback(MoveCallback callback) & -> VirtualFileSystem &;
+
+	auto SetFileOpenCallback(OpenCallback callback) & -> VirtualFileSystem &;
+	auto SetFileReadAtCallback(FileReadAtCallback callback) & -> VirtualFileSystem &;
+	auto SetFileWriteAtCallback(FileWriteAtCallback callback) & -> VirtualFileSystem &;
+	auto SetFileStatCallback(FileStatCallback callback) & -> VirtualFileSystem &;
+	auto SetFileSyncCallback(FileSyncCallback callback) & -> VirtualFileSystem &;
+	auto SetFileTruncateCallback(FileTruncateCallback callback) & -> VirtualFileSystem &;
+	auto SetFileCloseCallback(FileCloseCallback callback) & -> VirtualFileSystem &;
+	auto SetFileAbortCallback(FileAbortCallback callback) & -> VirtualFileSystem &;
+
+	/// Registers the file system on the connection's database, permanently. Validates the configuration: a name, a
+	/// prefix or claim callback and the open callback are required, and "read at" unless the file system is a
+	/// write-only sink.
+	/// @throws InvalidInputException When the configuration is incomplete or inconsistent.
+	auto Register(const Connection &conn) -> void;
+	/// Registers the file system through the loading extension, permanently; see the connection overload.
+	auto Register(const Extension &extension) -> void;
+
+private:
+	auto RegisterInternal(void *vfs) -> void;
+
+	std::string name;
+	std::vector<std::string> prefixes;
+	ClaimCallback claim = nullptr;
+	OpenCallback open = nullptr;
+	StatCallback stat = nullptr;
+	ListCallback list = nullptr;
+	GlobCallback glob = nullptr;
+	PathCallback remove_file = nullptr;
+	PathCallback create_directory = nullptr;
+	PathCallback remove_directory = nullptr;
+	MoveCallback move = nullptr;
+	FileReadAtCallback file_read_at = nullptr;
+	FileWriteAtCallback file_write_at = nullptr;
+	FileStatCallback file_stat = nullptr;
+	FileSyncCallback file_sync = nullptr;
+	FileTruncateCallback file_truncate = nullptr;
+	FileCloseCallback file_close = nullptr;
+	FileAbortCallback file_abort = nullptr;
+	detail::UserData user_data;
+
+public:
+	/// What every callback shares about the operation it serves. Borrowed, valid only for the callback duration.
+	class Info {
+		friend detail::HandleFactory;
+
+	public:
+		/// The user data set via `VirtualFileSystem::SetUserData`.
+		/// @throws InvalidInputException When none was set.
+		template <class T>
+		auto GetUserData() const -> T & {
+			return *static_cast<T *>(GetUserDataInternal());
+		}
+
+		/// The file system of the database this file system is registered on, to delegate to whichever file system
+		/// claims another path. It carries the database's settings and secrets but no query state, so a callback
+		/// with a context available should prefer `Context::GetFileSystem`. Borrowed.
+		auto GetFileSystem() const -> FileSystem;
+
+		/// The context of the client performing the operation, or null if there is none. A query's operations,
+		/// also those as it ends, receive the query's context, and an operation through a connection's file system
+		/// receives the connection's. Opening a file shared between clients, such as a database being attached, has
+		/// none, and so do an operation no client performs and the file operations, which the engine does not yet
+		/// pass a context to. A call through a connection's context takes its lock, so hold no lock of the file
+		/// system's own across one. Borrowed, valid only for the callback duration.
+		auto TryGetContext() -> Context *;
+
+	protected:
+		explicit Info(void *info);
+
+		void *info;
+		std::optional<Context> context;
+
+	private:
+		void *GetUserDataInternal() const;
+	};
+
+	/// What the open callback works with: the shared info plus the open request. Borrowed, valid only for the
+	/// callback duration, as is the path view it hands out.
+	class OpenInput : public Info {
+		friend detail::HandleFactory;
+		friend detail::VfsReport;
+
+	public:
+		/// The path of the file to open.
+		auto GetPath() const -> std::string_view;
+		/// The flags the file is being opened with, in `FileFlags` order. The list is complete, so a file system can
+		/// refuse an open carrying a flag it does not know rather than silently ignoring it.
+		auto GetFlags() const -> const std::vector<FileFlags> &;
+		/// Whether the file is being opened with the given flag.
+		auto HasFlag(FileFlags flag) const -> bool;
+		/// What accompanies the open, read-only: what a listing of this file system reported, so the backend need
+		/// not fetch it again, and the hints the caller set as named values. An overlay passes it on to
+		/// `FileSystem::OpenFile` with the flags. Borrowed.
+		auto GetMetadata() const -> const FileMetadataView &;
+		/// Reports what the open learned about the file, which the engine reports about it when there is no file
+		/// stat callback. Without it, the engine reports what `GetMetadata` holds. Start from a copy of that with
+		/// `FileMetadata::CopyFrom` to complete it rather than replace it.
+		auto SetMetadata(FileMetadata metadata) -> void;
+		/// Reports whether the file can be read and written at arbitrary offsets; true unless reported otherwise.
+		/// A file that cannot, such as a stream or an upload to an object store, is only ever read or written from
+		/// where the previous call ended.
+		auto SetSeekable(bool seekable) -> void;
+		/// Reports whether the file lives on local disk; false unless reported otherwise.
+		auto SetOnDisk(bool on_disk) -> void;
+
+	private:
+		OpenInput(void *info, void *open_info, std::string_view path, std::vector<FileFlags> flags, void *metadata)
+		    : Info(info), open_info(open_info), metadata(detail::HandleFactory::Make<FileMetadataView>(metadata)),
+		      path(path), flags(std::move(flags)) {
+		}
+
+		void *open_info;
+		FileMetadataView metadata;
+		std::optional<FileMetadata> reported;
+		std::string_view path;
+		std::vector<FileFlags> flags;
+	};
+};
+
+//----------------------------------------------------------------------------------------------------------------------
+// Secret
+//----------------------------------------------------------------------------------------------------------------------
+
+/// A key/value secret: a few string properties (type, provider, name, storage, persist type), scopes, and a set of keys
+/// with values of any type, some of which are marked as redacted. It is what a lookup returns, what a secret
+/// function's create callback receives and fills, and what `Context::CreateSecret` stores. DuckDB stores, persists and
+/// drops it like any other secret.
+///
+/// Owned when built with `Create` or returned by a lookup: a copy, so a secret dropped or replaced afterwards does not
+/// change it, and changing it does not change the stored secret. Borrowed when a create callback receives it, and then
+/// valid only for the duration of the callback; its input is read-only. Unstable API.
+class Secret final : public detail::Handle<Secret> {
+	friend detail::HandleFactory;
+
+public:
+	Secret(Secret &&) noexcept = default;
+	Secret &operator=(Secret &&) noexcept = default;
+
+	~Secret() override;
+
+	/// Creates a new, empty secret through `factory`, to fill in and hand to `Context::CreateSecret`.
+	static auto Create(Factory &factory) -> Secret;
+
+	/// The secret type, e.g. `s3`.
+	auto GetType() const -> std::string;
+	/// The provider the secret is created with, e.g. `config`.
+	auto GetProvider() const -> std::string;
+	/// The name of the secret. A secret created without one is named `__default_<type>`; only a secret built with
+	/// `Create` and not named yet reads back empty.
+	auto GetName() const -> std::string;
+	/// The name of the storage the secret lives in, e.g. `memory` or `local_file`. Empty when DuckDB chooses.
+	auto GetStorage() const -> std::string;
+	/// Where the secret lives, one of `default`, `temporary`, `persistent` or `transaction`, in lower case.
+	auto GetPersistType() const -> std::string;
+
+	/// Sets the secret type.
+	auto SetType(std::string_view type) -> Secret &;
+	/// Sets the provider.
+	auto SetProvider(std::string_view provider) -> Secret &;
+	/// Sets the name.
+	auto SetName(std::string_view name) -> Secret &;
+	/// Sets the name of the storage to store the secret in.
+	auto SetStorage(std::string_view storage) -> Secret &;
+	/// Sets where the secret lives: `default`, `temporary`, `persistent` or `transaction`, matched case-insensitively.
+	auto SetPersistType(std::string_view persist_type) -> Secret &;
+
+	/// The path prefixes the secret applies to. Empty for a secret that applies to every path.
+	auto GetScopes() const -> std::vector<std::string>;
+	/// Adds a path prefix the secret applies to.
+	auto AddScope(std::string_view scope) -> Secret &;
+	/// Removes all scopes. In a create callback, the output keeps the scope of the statement until this is called.
+	auto ClearScopes() -> Secret &;
+
+	/// The keys of the secret, in the order the secret keeps them.
+	auto GetKeys() const -> std::vector<std::string>;
+	/// The value of a key.
+	/// @return The value, or nothing when the secret has no such key.
+	auto GetValue(std::string_view key) const -> std::optional<Value>;
+	/// Sets the value of a key, replacing any.
+	auto SetValue(std::string_view key, const Value &value) -> Secret &;
+	/// Marks a key as sensitive: DuckDB shows its value as `redacted`, while `GetValue` still returns it. The key does
+	/// not have to hold a value yet.
+	auto AddRedactedKey(std::string_view key) -> Secret &;
+	/// Whether a key is marked as redacted.
+	auto IsKeyRedacted(std::string_view key) const -> bool;
+
+private:
+	Secret(void *impl, bool owned);
+
+	bool owned;
+};
+
+/// One provider of a secret type, which `CREATE SECRET (TYPE <type>, PROVIDER <provider>, ...)` runs to turn the
+/// options of the statement into a secret. Create one through a `Factory` of the database it will be registered in,
+/// describe it (type, provider, named parameters, create callback), then register it with `Extension::Register` or
+/// `Connection::Register`. Registering the first function of a type defines the type; the function marked with
+/// `SetDefault` is the provider used when the statement names none. A type DuckDB or one of its extensions defines
+/// (e.g. `s3`) is never defined here: registering a provider for it loads that extension first. The function object
+/// may be destroyed after registration.
+///
+/// Registration is not transactional: a registered secret function is visible to every connection at once, is not
+/// undone by a rollback, and lives for as long as the database does. Custom secret storages are not part of this API.
+/// Unstable API.
+class SecretFunction final : public detail::Handle<SecretFunction> {
+	friend detail::HandleFactory;
+	friend class Connection;
+	friend class Extension;
+
+public:
+	class CreateInput;
+
+	/// Builds the secret of a `CREATE SECRET` statement. Runs on the thread running the statement, with a transaction
+	/// active. Throwing fails the statement and creates no secret.
+	using CreateCallback = void (*)(CreateInput &input);
+
+	SecretFunction(SecretFunction &&) noexcept = default;
+	SecretFunction &operator=(SecretFunction &&) noexcept = default;
+
+	~SecretFunction() override;
+
+	/// Creates an empty secret function through `factory`.
+	static auto Create(Factory &factory) -> SecretFunction;
+
+	/// Sets the secret type, as `TYPE` of the statement names it.
+	auto SetType(std::string_view type) & -> SecretFunction &;
+	/// Sets the provider, as `PROVIDER` of the statement names it.
+	auto SetProvider(std::string_view provider) & -> SecretFunction &;
+	/// Marks this function as the provider that `CREATE SECRET (TYPE <type>)` uses when no provider is named.
+	auto SetDefault(bool is_default = true) & -> SecretFunction &;
+	/// Declares an option the statement accepts, cast to `type` before the create callback sees it.
+	auto AddNamedParameter(std::string_view name, const LogicalType &type) & -> SecretFunction &;
+	/// Sets the callback that builds the secret. Required.
+	auto SetCreateCallback(CreateCallback callback) & -> SecretFunction &;
+
+	/// Constructs user data of type `T`, carried by the registered function and freed when the database closes; read
+	/// it from the callback via `CreateInput::GetUserData<T>`. Consumed by registration.
+	template <class T, class... ARGS>
+	auto SetUserData(ARGS &&...args) & -> SecretFunction & {
+		auto ptr = new T(std::forward<ARGS>(args)...);
+		SetUserDataInternal(ptr, detail::TypedDelete<T>);
+		return *this;
+	}
+
+private:
+	explicit SecretFunction(void *impl);
+	//! Moves what the callbacks need into the C handle, right before it is registered.
+	auto PrepareRegistration() -> void;
+
+	auto SetUserDataInternal(void *data, void (*destructor)(void *)) -> void;
+
+	CreateCallback create_callback = nullptr;
+	detail::UserData user_data;
+
+public:
+	/// What the create callback works with. Borrowed, valid only for the callback duration.
+	class CreateInput {
+		friend detail::HandleFactory;
+
+	public:
+		/// The `CREATE SECRET` statement, read-only: its type, provider, name, storage, persist type and scope, and the
+		/// options the user gave as keys with their values, each already cast to the type its named parameter declares.
+		auto GetInput() const -> const Secret & {
+			return input;
+		}
+		/// The secret to fill. It starts out with the type, provider, name and scope of the input and no keys: set its
+		/// keys with `SetValue` and mark sensitive ones with `AddRedactedKey`. Its scope can be changed, its other
+		/// properties cannot. When the callback returns without throwing, the secret is stored.
+		auto GetOutput() -> Secret & {
+			return output;
+		}
+		/// The context running `CREATE SECRET`, e.g. to read the settings the secret is derived from.
+		auto GetContext() -> Context & {
+			return *context;
+		}
+		/// The user data set via `SecretFunction::SetUserData`.
+		/// @throws InvalidInputException When none was set.
+		template <class T>
+		auto GetUserData() const -> T & {
+			return *static_cast<T *>(GetUserDataInternal());
+		}
+
+	private:
+		CreateInput(Secret input, Secret output, std::unique_ptr<Context> context, void *user_data);
+
+		Secret input;
+		Secret output;
+		std::unique_ptr<Context> context;
+		void *user_data;
+
+		void *GetUserDataInternal() const;
+	};
 };
 
 //----------------------------------------------------------------------------------------------------------------------
@@ -7796,6 +8780,726 @@ public:
 };
 
 //----------------------------------------------------------------------------------------------------------------------
+// Virtual Catalog
+//----------------------------------------------------------------------------------------------------------------------
+// A virtual catalog is a kind of database of your own, attached with `ATTACH '<path>' AS <name> (TYPE <type>)`: DuckDB
+// asks it for its schemas, tables and views, and reads the tables through a table function. Unstable API.
+//
+// Unlike the rest of this API, a virtual catalog is implemented by deriving from classes: `VirtualDatabase` for an
+// attached database, `VirtualCatalogTransaction` for a transaction on it, and `VirtualSchemaEntry`,
+// `VirtualTableEntry` and `VirtualViewEntry` for what it contains. DuckDB calls their virtual functions; a function
+// reports failure by throwing, and the exception surfaces as the error of the statement. The objects are owned by
+// the implementation, never copied and never moved: DuckDB refers to them by address.
+//
+// Each of those objects has `Cast<T>()`, which gives the object as the class of the implementation without checking
+// that it is one, e.g. `input.GetTransaction().Cast<MyTransaction>()`. Each input of a function that runs in a
+// transaction has `GetTransaction()` and `GetContext()`.
+//
+// An entry handed to DuckDB must stay alive until every transaction it was handed out in has ended, also when it
+// was dropped in the meantime. DuckDB recognizes an entry by its address, so hand out the same object for the same
+// table for as long as it is the same table.
+
+class VirtualCatalogTransaction;
+class VirtualDatabase;
+class VirtualCatalogEntry;
+class VirtualSchemaEntry;
+class VirtualTableEntry;
+class VirtualViewEntry;
+class VirtualScanFunction;
+class VirtualCatalog;
+
+namespace detail {
+struct VirtualCatalogAccess;
+
+/// @internal
+/// Base of every class a virtual catalog implementation derives from. Never copied and never moved, so the address
+/// of an object stays the same for as long as it lives.
+class VirtualCatalogObject {
+public:
+	VirtualCatalogObject(const VirtualCatalogObject &) = delete;
+	VirtualCatalogObject &operator=(const VirtualCatalogObject &) = delete;
+	VirtualCatalogObject(VirtualCatalogObject &&) = delete;
+	VirtualCatalogObject &operator=(VirtualCatalogObject &&) = delete;
+
+	virtual ~VirtualCatalogObject() = default;
+
+	/// This object as the class of the implementation, e.g. `input.GetTransaction().Cast<MyTransaction>()`. Not
+	/// checked: the object must be a `T`.
+	template <class T>
+	auto Cast() -> T & {
+		static_assert(std::is_base_of<VirtualCatalogObject, T>::value, "T must be a class of a virtual catalog");
+		return static_cast<T &>(*this);
+	}
+
+	/// Const overload of the above.
+	template <class T>
+	auto Cast() const -> const T & {
+		static_assert(std::is_base_of<VirtualCatalogObject, T>::value, "T must be a class of a virtual catalog");
+		return static_cast<const T &>(*this);
+	}
+
+protected:
+	VirtualCatalogObject() = default;
+};
+
+/// @internal
+/// What the functions of a virtual catalog that run in a transaction work with. Borrowed, valid only for the call.
+class VirtualCatalogInput {
+public:
+	/// The transaction the call runs in.
+	auto GetTransaction() const -> VirtualCatalogTransaction &;
+
+	/// The context of the connection the call runs for. Borrowed, valid only for the call.
+	auto GetContext() -> Context &;
+
+protected:
+	VirtualCatalogInput(void *transaction, void *context);
+
+private:
+	void *transaction;
+	Context context;
+};
+
+} // namespace detail
+
+/// What the functions that create a schema, a table or a view work with: see the input of each kind.
+class VirtualCatalogCreateInput : public detail::VirtualCatalogInput {
+public:
+	/// The name of the entry to create. Borrowed, valid only for the call.
+	auto GetName() const -> std::string_view;
+
+protected:
+	VirtualCatalogCreateInput(void *info, void *transaction, void *context);
+
+private:
+	void *info;
+};
+
+/// What the functions that drop a schema, a table or a view work with: see the input of each kind.
+class VirtualCatalogDropInput : public detail::VirtualCatalogInput {
+public:
+	/// Whether the statement asks to drop what depends on the entry too (`DROP ... CASCADE`).
+	auto IsCascade() const -> bool;
+
+protected:
+	VirtualCatalogDropInput(void *info, void *transaction, void *context);
+
+private:
+	void *info;
+};
+
+/// A transaction on a database of a virtual catalog. Created by `VirtualDatabase::BeginTransaction`, owned by
+/// DuckDB from then on, and destroyed once it has committed or rolled back. Every other function of the virtual
+/// catalog receives the transaction it runs in.
+class VirtualCatalogTransaction : public detail::VirtualCatalogObject {
+public:
+	/// Commits the transaction. When it throws, DuckDB calls `Rollback` and reports the error of the commit.
+	virtual auto Commit() -> void = 0;
+	/// Rolls the transaction back. The transaction ends also when this throws.
+	virtual auto Rollback() -> void = 0;
+};
+
+/// A kind of database, attached with `ATTACH ... (TYPE <name>)`. Create one for the class that implements its
+/// databases, then register it with `Connection::Register` or `Extension::Register`. The object may be destroyed
+/// after registration; the registered virtual catalog lives as long as the database instance. Unstable API.
+class VirtualCatalog final : public detail::Handle<VirtualCatalog> {
+	friend detail::HandleFactory;
+	friend struct detail::VirtualCatalogAccess;
+	friend class Connection;
+	friend class Extension;
+
+public:
+	class AttachInput;
+
+	VirtualCatalog(VirtualCatalog &&) noexcept = default;
+	VirtualCatalog &operator=(VirtualCatalog &&) noexcept = default;
+
+	~VirtualCatalog() override;
+
+	/// Creates a virtual catalog through `factory`, whose attached databases are objects of `DATABASE`: every
+	/// `ATTACH` constructs one from an `AttachInput &`, and the detach destroys it. An `ATTACH` fails when the
+	/// constructor throws.
+	/// @param name The name of the database type, as `ATTACH ... (TYPE <name>)` refers to it.
+	template <class DATABASE>
+	static auto Create(Factory &factory, const std::string &name) -> VirtualCatalog {
+		static_assert(std::is_base_of<VirtualDatabase, DATABASE>::value, "DATABASE must derive from VirtualDatabase");
+		return CreateInternal(factory, name, AttachDatabase<DATABASE>);
+	}
+
+	/// Constructs user data of type `T`, shared by every database attached with the virtual catalog and freed at
+	/// database instance teardown; read it via `AttachInput::GetUserData<T>`. Consumed by registration.
+	template <class T, class... ARGS>
+	auto SetUserData(ARGS &&...args) & -> VirtualCatalog & {
+		auto ptr = new T(std::forward<ARGS>(args)...);
+		user_data = detail::UserData(ptr, detail::TypedDelete<T>);
+		return *this;
+	}
+
+private:
+	using AttachFunction = std::unique_ptr<VirtualDatabase> (*)(AttachInput &input);
+
+	template <class DATABASE>
+	static auto AttachDatabase(AttachInput &input) -> std::unique_ptr<VirtualDatabase> {
+		return std::make_unique<DATABASE>(input);
+	}
+
+	explicit VirtualCatalog(void *impl);
+	static auto CreateInternal(Factory &factory, const std::string &name, AttachFunction attach) -> VirtualCatalog;
+	//! Moves what the callbacks need into the C handle, right before it is registered.
+	auto PrepareRegistration() -> void;
+
+	AttachFunction attach_function = nullptr;
+	detail::UserData user_data;
+
+public:
+	/// What the constructor of a database works with: the `ATTACH` it is constructed for. Borrowed, valid only for
+	/// the duration of the constructor.
+	class AttachInput {
+		friend struct detail::VirtualCatalogAccess;
+		friend class duckdb::cxx::VirtualDatabase;
+
+	public:
+		/// The name the database is attached under. Borrowed, valid only for the call.
+		auto GetName() const -> std::string_view;
+		/// The path given to `ATTACH`. Borrowed, valid only for the call.
+		auto GetPath() const -> std::string_view;
+		/// Whether the database is attached read-only.
+		auto IsReadOnly() const -> bool;
+		/// The value of an option given to `ATTACH`, matched case-insensitively; nothing when it was not given. An
+		/// option the constructor never asks for fails the `ATTACH`. The options DuckDB interprets itself, such as
+		/// `TYPE` and `READ_ONLY`, are not visible here.
+		auto GetOption(std::string_view name) -> std::optional<Value>;
+
+		/// Sets the default schema of the database: the one a statement refers to when it names the database but no
+		/// schema, as in `<database>.<table>`. Defaults to `main`. The schema need not exist yet.
+		/// @throws InvalidInputException When the name is empty.
+		auto SetDefaultSchema(std::string_view name) -> void;
+
+		/// The user data set via `VirtualCatalog::SetUserData`.
+		/// @throws InvalidInputException When none was set.
+		template <class T>
+		auto GetUserData() const -> T & {
+			return *static_cast<T *>(GetUserDataInternal());
+		}
+
+		/// The context of the connection that attaches the database. Borrowed, valid only for the call.
+		auto GetContext() -> Context &;
+
+	private:
+		AttachInput(void *info, void *database, void *context, void *user_data);
+
+		void *GetUserDataInternal() const;
+
+		void *info;
+		void *database;
+		void *user_data;
+		Context context;
+	};
+};
+
+/// A database attached with a virtual catalog: derive from it, and name the class in `VirtualCatalog::Create`.
+/// DuckDB constructs one per `ATTACH` and destroys it when the database is detached or the instance closes. Its
+/// functions may be called from several threads at once.
+class VirtualDatabase : public detail::VirtualCatalogObject {
+	friend struct detail::VirtualCatalogAccess;
+	friend class VirtualSchemaEntry;
+	friend class VirtualScanFunction;
+
+public:
+	class BeginTransactionInput;
+	class SchemaFindInput;
+	class SchemaListInput;
+	class SchemaCreateInput;
+	class SchemaDropInput;
+
+	/// Begins a transaction on the database. Called under a lock of the connection, before the transaction is
+	/// first used: keep it cheap, and defer the work of beginning to the first use where possible.
+	virtual auto BeginTransaction(BeginTransactionInput &input) -> std::unique_ptr<VirtualCatalogTransaction> = 0;
+
+	/// The schema of the given name, or null when the database has none. How the name is matched is up to the
+	/// database. DuckDB caches nothing: it asks again for every lookup.
+	virtual auto FindSchema(SchemaFindInput &input) -> VirtualSchemaEntry * = 0;
+	/// Adds every schema of the database to the input.
+	virtual auto ListSchemas(SchemaListInput &input) -> void = 0;
+
+	/// Creates the schema `CREATE SCHEMA` asks for and returns it. Only called for a name `FindSchema` does not
+	/// find: DuckDB handles `IF NOT EXISTS` itself. Fails as not supported unless overridden.
+	virtual auto CreateSchema(SchemaCreateInput &input) -> VirtualSchemaEntry &;
+	/// Drops a schema `FindSchema` found: DuckDB handles `IF EXISTS` itself. The object has to outlive the
+	/// transactions that still use it. Fails as not supported unless overridden.
+	virtual auto DropSchema(VirtualSchemaEntry &schema, SchemaDropInput &input) -> void;
+
+protected:
+	explicit VirtualDatabase(VirtualCatalog::AttachInput &input);
+
+private:
+	void *database;
+
+public:
+	/// What `BeginTransaction` works with. Borrowed, valid only for the call.
+	class BeginTransactionInput {
+		friend struct detail::VirtualCatalogAccess;
+
+	public:
+		/// Whether the transaction is read-only: the database is, or the transaction was started that way.
+		auto IsReadOnly() const -> bool;
+		/// Whether the transaction commits right after the statement that began it, rather than one the user began
+		/// explicitly.
+		auto IsAutoCommit() const -> bool;
+
+	private:
+		explicit BeginTransactionInput(void *info) : info(info) {
+		}
+
+		void *info;
+	};
+
+	/// What `FindSchema` works with. Borrowed, valid only for the call.
+	class SchemaFindInput final : public detail::VirtualCatalogInput {
+		friend struct detail::VirtualCatalogAccess;
+
+	public:
+		/// The name to resolve, as written in the statement. Borrowed, valid only for the call.
+		auto GetName() const -> std::string_view;
+
+	private:
+		SchemaFindInput(void *info, void *transaction, void *context);
+
+		void *info;
+	};
+
+	/// What `ListSchemas` works with. Borrowed, valid only for the call.
+	class SchemaListInput final : public detail::VirtualCatalogInput {
+		friend struct detail::VirtualCatalogAccess;
+
+	public:
+		/// Adds a schema of this database to the listing. A schema added twice is listed once.
+		auto Add(VirtualSchemaEntry &schema) -> void;
+
+	private:
+		SchemaListInput(void *info, void *transaction, void *context);
+
+		void *info;
+	};
+
+	/// What `CreateSchema` works with. Borrowed, valid only for the call.
+	class SchemaCreateInput final : public VirtualCatalogCreateInput {
+		friend struct detail::VirtualCatalogAccess;
+
+	private:
+		SchemaCreateInput(void *info, void *transaction, void *context)
+		    : VirtualCatalogCreateInput(info, transaction, context) {
+		}
+	};
+
+	/// What `DropSchema` works with. Borrowed, valid only for the call.
+	class SchemaDropInput final : public VirtualCatalogDropInput {
+		friend struct detail::VirtualCatalogAccess;
+
+	private:
+		SchemaDropInput(void *info, void *transaction, void *context)
+		    : VirtualCatalogDropInput(info, transaction, context) {
+		}
+	};
+};
+
+/// Base of the schemas, tables and views of a virtual catalog. An entry is built when it is constructed and
+/// immutable from then on. Destroying it is up to the implementation, within the rule that an entry handed to
+/// DuckDB stays alive until every transaction it was handed out in has ended.
+class VirtualCatalogEntry : public detail::VirtualCatalogObject {
+	friend struct detail::VirtualCatalogAccess;
+	friend class VirtualSchemaEntry;
+	friend class VirtualTableEntry;
+	friend class VirtualViewEntry;
+
+public:
+	~VirtualCatalogEntry() override;
+
+	/// The name of the entry. Borrowed, valid while the entry is.
+	auto GetName() const -> std::string_view;
+
+private:
+	enum class Kind : uint8_t { SCHEMA, TABLE, VIEW };
+
+	explicit VirtualCatalogEntry(Kind kind) : kind(kind), entry(nullptr) {
+	}
+
+	Kind kind;
+	void *entry;
+};
+
+/// A schema of a database attached with a virtual catalog: derive from it. Tables and views share a namespace, so
+/// one pair of functions finds and lists both.
+class VirtualSchemaEntry : public VirtualCatalogEntry {
+	friend struct detail::VirtualCatalogAccess;
+
+public:
+	class TableFindInput;
+	class TableListInput;
+	class TableCreateInput;
+	class ViewCreateInput;
+	class TableDropInput;
+	class ViewDropInput;
+
+	/// The database the schema belongs to.
+	auto GetDatabase() const -> VirtualDatabase & {
+		return database;
+	}
+
+	/// The table or view of the given name, or null when the schema has none. How the name is matched is up to the
+	/// schema. DuckDB caches nothing: it asks again for every lookup.
+	/// @return A `VirtualTableEntry` or a `VirtualViewEntry` of this schema.
+	virtual auto FindTable(TableFindInput &input) -> VirtualCatalogEntry * = 0;
+	/// Adds every table and view of the schema to the input, or only the views when it lists views.
+	virtual auto ListTables(TableListInput &input) -> void = 0;
+
+	/// Creates the table `CREATE TABLE` asks for and returns it. Only called for a name `FindTable` does not
+	/// find: DuckDB handles `IF NOT EXISTS` and `OR REPLACE` itself, the latter by dropping first. Fails as not
+	/// supported unless overridden.
+	virtual auto CreateTable(TableCreateInput &input) -> VirtualTableEntry &;
+	/// Creates the view `CREATE VIEW` asks for and returns it: see `CreateTable`. `CREATE SECURE VIEW` is not
+	/// supported, and never reaches it.
+	virtual auto CreateView(ViewCreateInput &input) -> VirtualViewEntry &;
+	/// Drops a table `FindTable` found: DuckDB handles `IF EXISTS` itself. The object has to outlive the
+	/// transactions that still use it. Fails as not supported unless overridden.
+	virtual auto DropTable(VirtualTableEntry &table, TableDropInput &input) -> void;
+	/// Drops a view `FindTable` found: see `DropTable`.
+	virtual auto DropView(VirtualViewEntry &view, ViewDropInput &input) -> void;
+
+protected:
+	/// Builds a schema of `database` named `name`.
+	VirtualSchemaEntry(VirtualDatabase &database, std::string_view name);
+
+private:
+	VirtualDatabase &database;
+
+public:
+	/// What `FindTable` works with. Borrowed, valid only for the call.
+	class TableFindInput final : public detail::VirtualCatalogInput {
+		friend struct detail::VirtualCatalogAccess;
+
+	public:
+		/// The name to resolve, as written in the statement. Borrowed, valid only for the call.
+		auto GetName() const -> std::string_view;
+
+	private:
+		TableFindInput(void *info, void *transaction, void *context);
+
+		void *info;
+	};
+
+	/// What `ListTables` works with. Borrowed, valid only for the call.
+	class TableListInput final : public detail::VirtualCatalogInput {
+		friend struct detail::VirtualCatalogAccess;
+
+	public:
+		/// The kind of entry DuckDB lists. `TABLE` lists the tables and the views, as `duckdb_columns()` needs
+		/// both. `VIEW` only needs the views: tables need not be built, and are skipped if added.
+		enum class Kind : uint8_t { TABLE, VIEW };
+
+		/// Which kind of entry is listed.
+		auto GetKind() const -> Kind;
+
+		/// Adds a table or a view of this schema to the listing. An entry added twice is listed once.
+		/// @throws InvalidInputException When the entry is neither a table nor a view.
+		auto Add(VirtualCatalogEntry &entry) -> void;
+
+	private:
+		TableListInput(void *info, void *transaction, void *context);
+
+		void *info;
+	};
+
+	/// What `CreateTable` works with: the table `CREATE TABLE` describes. Borrowed, valid only for the call.
+	class TableCreateInput final : public VirtualCatalogCreateInput {
+		friend struct detail::VirtualCatalogAccess;
+
+	public:
+		/// How many columns the table has.
+		auto GetColumnCount() const -> idx_t;
+		/// The name of a column. Borrowed, valid only for the call.
+		/// @param index Column index in [0, GetColumnCount()).
+		auto GetColumnName(idx_t index) const -> std::string_view;
+		/// An owned copy of the type of a column.
+		auto GetColumnType(idx_t index) const -> LogicalType;
+		/// Whether a column is declared `NOT NULL`.
+		auto IsColumnNotNull(idx_t index) const -> bool;
+		/// The default of a column as SQL text, in DuckDB's dialect; nothing when the column has none.
+		auto GetColumnDefault(idx_t index) const -> std::optional<std::string_view>;
+		/// How many constraints the table has besides `NOT NULL`.
+		auto GetConstraintCount() const -> idx_t;
+		/// A constraint as SQL text, in DuckDB's dialect, e.g. `PRIMARY KEY(id)`. Borrowed, valid only for the call.
+		/// @param index Constraint index in [0, GetConstraintCount()).
+		auto GetConstraint(idx_t index) const -> std::string_view;
+
+	private:
+		TableCreateInput(void *info, void *table_info, void *transaction, void *context)
+		    : VirtualCatalogCreateInput(info, transaction, context), table_info(table_info) {
+		}
+
+		void *table_info;
+	};
+
+	/// What `CreateView` works with: the view `CREATE VIEW` describes. Borrowed, valid only for the call.
+	class ViewCreateInput final : public VirtualCatalogCreateInput {
+		friend struct detail::VirtualCatalogAccess;
+
+	public:
+		/// The query of the view as SQL text, in DuckDB's dialect. Borrowed, valid only for the call.
+		auto GetQuery() const -> std::string_view;
+		/// How many column aliases the view declares.
+		auto GetColumnAliasCount() const -> idx_t;
+		/// A column alias. Borrowed, valid only for the call.
+		/// @param index Alias index in [0, GetColumnAliasCount()).
+		auto GetColumnAlias(idx_t index) const -> std::string_view;
+
+	private:
+		ViewCreateInput(void *info, void *view_info, void *transaction, void *context)
+		    : VirtualCatalogCreateInput(info, transaction, context), view_info(view_info) {
+		}
+
+		void *view_info;
+	};
+
+	/// What `DropTable` works with. Borrowed, valid only for the call.
+	class TableDropInput final : public VirtualCatalogDropInput {
+		friend struct detail::VirtualCatalogAccess;
+
+	private:
+		TableDropInput(void *info, void *transaction, void *context)
+		    : VirtualCatalogDropInput(info, transaction, context) {
+		}
+	};
+
+	/// What `DropView` works with. Borrowed, valid only for the call.
+	class ViewDropInput final : public VirtualCatalogDropInput {
+		friend struct detail::VirtualCatalogAccess;
+
+	private:
+		ViewDropInput(void *info, void *transaction, void *context)
+		    : VirtualCatalogDropInput(info, transaction, context) {
+		}
+	};
+};
+
+/// How the tables of a database of a virtual catalog are read: a `TableFunction` with an exec callback and no
+/// parameters, built once for the database and shared by any number of tables. Its init, exec and other callbacks run
+/// as for any table function; its bind callback is never called: `VirtualTableEntry::BindScan` binds the scan
+/// instead, and the bind data set there is what the callbacks read with `GetBindData<T>`. User data set on the
+/// function is consumed here.
+class VirtualScanFunction {
+	friend class VirtualTableEntry;
+
+public:
+	/// Builds the scan for the tables of `database`.
+	/// @throws InvalidInputException When the function has no exec callback or has parameters.
+	VirtualScanFunction(VirtualDatabase &database, TableFunction function);
+	VirtualScanFunction(VirtualScanFunction &&other) noexcept;
+	VirtualScanFunction(const VirtualScanFunction &) = delete;
+	VirtualScanFunction &operator=(const VirtualScanFunction &) = delete;
+	VirtualScanFunction &operator=(VirtualScanFunction &&) = delete;
+	~VirtualScanFunction();
+
+private:
+	void *scan;
+};
+
+/// What a table is built from: its name, its columns, and the function it is read with.
+class VirtualTableInfo {
+	friend class VirtualTableEntry;
+
+public:
+	explicit VirtualTableInfo(std::string name_p) : name(std::move(name_p)) {
+	}
+
+	/// Adds a column. A table needs at least one, and the names must differ.
+	auto AddColumn(std::string column_name, LogicalType type) & -> VirtualTableInfo & {
+		column_names.push_back(std::move(column_name));
+		column_types.push_back(std::move(type));
+		return *this;
+	}
+
+	/// Declares the column at `index`, in the order the columns were added, `NOT NULL`. DuckDB reports the column
+	/// as not nullable; it does not check the rows the scan function produces against it.
+	auto SetColumnNotNull(idx_t index) & -> VirtualTableInfo & {
+		not_null_columns.push_back(index);
+		return *this;
+	}
+
+	/// Declares a column's default, as the SQL of an expression in DuckDB's dialect, e.g. `5`. This is the form
+	/// `TableCreateInput::GetColumnDefault` hands out.
+	auto SetColumnDefault(idx_t index, std::string sql) & -> VirtualTableInfo & {
+		column_defaults.emplace_back(index, std::move(sql));
+		return *this;
+	}
+
+	/// Adds a table constraint as SQL in DuckDB's dialect, e.g. `PRIMARY KEY (id)`. This is the form
+	/// `TableCreateInput::GetConstraint` hands out. A `PRIMARY KEY` also declares its columns `NOT NULL`.
+	auto AddConstraint(std::string sql) & -> VirtualTableInfo & {
+		constraints.push_back(std::move(sql));
+		return *this;
+	}
+
+	/// Sets the comment of the table.
+	auto SetComment(std::string text) & -> VirtualTableInfo & {
+		comment = std::move(text);
+		return *this;
+	}
+
+	/// Sets the comment of the column at `index`.
+	auto SetColumnComment(idx_t index, std::string text) & -> VirtualTableInfo & {
+		column_comments.emplace_back(index, std::move(text));
+		return *this;
+	}
+
+	/// Sets how the table is read. Borrowed until the table is built. A table without one cannot be read.
+	auto SetScanFunction(const VirtualScanFunction &function) & -> VirtualTableInfo & {
+		scan_function = &function;
+		return *this;
+	}
+
+private:
+	std::string name;
+	std::vector<std::string> column_names;
+	std::vector<LogicalType> column_types;
+	std::vector<idx_t> not_null_columns;
+	std::vector<std::pair<idx_t, std::string>> column_defaults;
+	std::vector<std::string> constraints;
+	std::optional<std::string> comment;
+	std::vector<std::pair<idx_t, std::string>> column_comments;
+	const VirtualScanFunction *scan_function = nullptr;
+};
+
+/// A table of a schema of a virtual catalog. Derive from it to carry the state of the table and to bind its scans.
+class VirtualTableEntry : public VirtualCatalogEntry {
+	friend struct detail::VirtualCatalogAccess;
+
+public:
+	class ScanBindInput;
+
+	/// Builds a table of `schema` from `info`.
+	/// @throws InvalidInputException When the table has no columns or two columns of the same name, a column
+	/// declared `NOT NULL` does not exist, or the scan function has no exec callback or has parameters.
+	VirtualTableEntry(VirtualSchemaEntry &schema, const VirtualTableInfo &info);
+
+	/// The schema the table belongs to.
+	auto GetSchema() const -> VirtualSchemaEntry & {
+		return schema;
+	}
+
+	/// How many columns the table has.
+	auto GetColumnCount() const -> idx_t;
+	/// The name of a column. Borrowed, valid while the table is.
+	/// @param index Column index in [0, GetColumnCount()).
+	auto GetColumnName(idx_t index) const -> std::string_view;
+	/// An owned copy of the type of a column.
+	auto GetColumnType(idx_t index) const -> LogicalType;
+	/// Whether a column was declared `NOT NULL`.
+	auto IsColumnNotNull(idx_t index) const -> bool;
+
+	/// Binds a scan of the table: called once per reference to the table in a query, in place of the bind callback
+	/// of the scan function. Sets what the scan needs as bind data. Does nothing unless overridden.
+	virtual auto BindScan(ScanBindInput &input) -> void;
+
+private:
+	VirtualSchemaEntry &schema;
+
+public:
+	/// What `BindScan` works with. Borrowed, valid only for the call.
+	class ScanBindInput final : public detail::VirtualCatalogInput {
+		friend struct detail::VirtualCatalogAccess;
+
+	public:
+		/// Constructs bind data of type `T` for the scan, readable from the callbacks of the scan function via
+		/// their inputs' `GetBindData<T>`. When `T` is equality-comparable, scans with equal bind data count as
+		/// the same scan.
+		template <class T, class... ARGS>
+		void SetBindData(ARGS &&...args) {
+			auto ptr = new T(std::forward<ARGS>(args)...);
+			SetBindDataInternal(ptr, detail::SelectEquals<T>(), detail::TypedDelete<T>);
+		}
+
+		/// Hints how many rows the scan will produce, for the optimizer.
+		/// @param cardinality The estimated row count.
+		/// @param is_exact Whether the estimate is exact, which also makes it an upper bound.
+		auto SetCardinality(idx_t cardinality, bool is_exact) -> void;
+
+		/// Sets the order guarantee of the rows the scan produces. Defaults to
+		/// `OrderPreservation::INSERTION_ORDER`.
+		/// @throws InvalidInputException When order is not a declared enum value.
+		auto SetOrderPreservation(OrderPreservation order) -> void;
+
+	private:
+		ScanBindInput(void *info, void *transaction, void *context);
+
+		void SetBindDataInternal(void *data, bool (*equals)(void *a, void *b), void (*destructor)(void *));
+
+		void *info;
+	};
+};
+
+/// What a view is built from: its name, its query, and optionally the names of its columns.
+class VirtualViewInfo {
+	friend class VirtualViewEntry;
+
+public:
+	/// A view named `name` over `query`, a `SELECT` in DuckDB's dialect.
+	VirtualViewInfo(std::string name_p, std::string query_p)
+	    : name(std::move(name_p)), sql(std::move(query_p)), is_create_statement(false) {
+	}
+
+	/// The view a `CREATE VIEW` statement in DuckDB's dialect describes: its name, column aliases and query. The
+	/// catalog and schema the statement names are ignored.
+	static auto FromSQL(std::string create_view_sql) -> VirtualViewInfo {
+		VirtualViewInfo result;
+		result.sql = std::move(create_view_sql);
+		result.is_create_statement = true;
+		return result;
+	}
+
+	/// Names the next column of the view, in place of the name the query gives it.
+	auto AddColumnAlias(std::string alias) & -> VirtualViewInfo & {
+		column_aliases.push_back(std::move(alias));
+		return *this;
+	}
+
+	/// Sets the comment of the view.
+	auto SetComment(std::string text) & -> VirtualViewInfo & {
+		comment = std::move(text);
+		return *this;
+	}
+
+private:
+	VirtualViewInfo() : is_create_statement(false) {
+	}
+
+	std::string name;
+	std::string sql;
+	bool is_create_statement;
+	std::vector<std::string> column_aliases;
+	std::optional<std::string> comment;
+};
+
+/// A view of a schema of a virtual catalog. DuckDB binds its query when the view is used, resolving unqualified
+/// names in the database and schema of the view first. Usable as it is, or derive from it to carry state.
+class VirtualViewEntry : public VirtualCatalogEntry {
+	friend struct detail::VirtualCatalogAccess;
+
+public:
+	/// Builds a view of `schema` from `info`.
+	/// @throws InvalidInputException When the query is not a single `SELECT`, or the statement not a `CREATE VIEW`.
+	VirtualViewEntry(VirtualSchemaEntry &schema, const VirtualViewInfo &info);
+
+	/// The schema the view belongs to.
+	auto GetSchema() const -> VirtualSchemaEntry & {
+		return schema;
+	}
+
+private:
+	VirtualSchemaEntry &schema;
+};
+
+//----------------------------------------------------------------------------------------------------------------------
 // Scalar Executor
 //----------------------------------------------------------------------------------------------------------------------
 
@@ -7807,15 +9511,49 @@ template <class T>
 using VectorPerField = Vector;
 
 /// @internal
-/// Reads one argument row as a `T`. The primary template covers the primitive types; the specializations add the
-/// composed forms: `std::reference_wrapper<const T>` reads in place, `std::optional<T>` absorbs NULLs, and
-/// `std::tuple<Ts...>` reads a STRUCT/TUPLE vector's fields through its child vectors, recursively.
-/// `IsValid` reports whether a row can produce a value: false when a non-optional part of it is NULL.
-template <class T>
-struct VectorReader {
-	VectorView view;
+/// A view of `vec` for reading. A layout a view cannot read, such as a sequence or FSST-compressed strings, is
+/// flattened in place first.
+inline auto ReadableView(const Vector &vec) -> VectorView {
+	if (vec.GetVectorType() == VectorType::OTHER) {
+		vec.Flatten();
+	}
+	return vec.GetView();
+}
 
-	explicit VectorReader(const Vector &vec) : view(vec.GetView()) {
+} // namespace detail
+
+/// Reads the rows of a vector as `T`, in the forms `ScalarExecutor` takes (see there). The primary template covers the
+/// primitive types; the specializations add the composed forms: `std::string_view` reads a VARCHAR or BLOB row in
+/// place, `std::reference_wrapper<const T>` reads in place, `std::optional<T>` absorbs NULLs, and `std::tuple<Ts...>`
+/// reads a STRUCT/TUPLE vector's fields through its child vectors, recursively. Any layout can be read: constants,
+/// dictionaries, and layouts that are flattened first (sequences, FSST strings). For an exec callback whose rows do
+/// not fit one `ScalarExecutor` call. Valid as long as the vector is. Unstable API.
+template <class T>
+class VectorReader {
+public:
+	explicit VectorReader(const Vector &vec) : view(detail::ReadableView(vec)) {
+	}
+	/// Whether no row is NULL, so that `IsValid` need not be asked per row.
+	bool AllValid() const {
+		return view.AllValid();
+	}
+	/// Whether a row can produce a value: false when a non-optional part of it is NULL.
+	bool IsValid(idx_t row) const {
+		return view.IsValid(row);
+	}
+	/// The value of a row for which `IsValid` holds.
+	T Get(idx_t row) const {
+		return view.Data<T>()[view.SelAt(row)];
+	}
+
+private:
+	VectorView view;
+};
+
+template <>
+class VectorReader<std::string_view> {
+public:
+	explicit VectorReader(const Vector &vec) : view(detail::ReadableView(vec)) {
 	}
 	bool AllValid() const {
 		return view.AllValid();
@@ -7823,16 +9561,19 @@ struct VectorReader {
 	bool IsValid(idx_t row) const {
 		return view.IsValid(row);
 	}
-	T Get(idx_t row) const {
-		return view.Data<T>()[view.SelAt(row)];
+	/// The bytes of a row, borrowed from the vector.
+	std::string_view Get(idx_t row) const {
+		return view.Data<varchar_t>()[view.SelAt(row)].view();
 	}
+
+private:
+	VectorView view;
 };
 
 template <class T>
-struct VectorReader<std::reference_wrapper<const T>> {
-	VectorView view;
-
-	explicit VectorReader(const Vector &vec) : view(vec.GetView()) {
+class VectorReader<std::reference_wrapper<const T>> {
+public:
+	explicit VectorReader(const Vector &vec) : view(detail::ReadableView(vec)) {
 	}
 	bool AllValid() const {
 		return view.AllValid();
@@ -7843,12 +9584,14 @@ struct VectorReader<std::reference_wrapper<const T>> {
 	std::reference_wrapper<const T> Get(idx_t row) const {
 		return std::cref(view.Data<T>()[view.SelAt(row)]);
 	}
+
+private:
+	VectorView view;
 };
 
 template <class T>
-struct VectorReader<std::optional<T>> {
-	VectorReader<T> inner;
-
+class VectorReader<std::optional<T>> {
+public:
 	explicit VectorReader(const Vector &vec) : inner(vec) {
 	}
 	bool AllValid() const {
@@ -7864,15 +9607,16 @@ struct VectorReader<std::optional<T>> {
 		}
 		return inner.Get(row);
 	}
+
+private:
+	VectorReader<T> inner;
 };
 
 template <class... Ts>
-struct VectorReader<std::tuple<Ts...>> {
-	VectorView view;
-	std::tuple<VectorReader<Ts>...> children;
-
+class VectorReader<std::tuple<Ts...>> {
+public:
 	explicit VectorReader(const Vector &vec)
-	    : view(vec.GetView()), children(MakeChildren(vec, std::index_sequence_for<Ts...> {})) {
+	    : view(detail::ReadableView(vec)), children(MakeChildren(vec, std::index_sequence_for<Ts...> {})) {
 	}
 	bool AllValid() const {
 		return AllValidImpl(std::index_sequence_for<Ts...> {});
@@ -7903,25 +9647,23 @@ private:
 	std::tuple<Ts...> GetImpl(idx_t entry, std::index_sequence<Is...>) const {
 		return std::tuple<Ts...> {std::get<Is>(children).Get(entry)...};
 	}
+
+	VectorView view;
+	std::tuple<VectorReader<Ts>...> children;
 };
 
-/// @internal
-/// Writes one result row as a `T` into a FLAT vector, mirroring `VectorReader`'s type forms: primitives write the
-/// element, `std::optional<T>` turns nullopt into a NULL row, and `std::tuple<Ts...>` writes a STRUCT/TUPLE vector's
-/// fields through its child vectors, recursively. NULLs go through the validity mask directly (fetched on first use, so
-/// the all-valid path allocates no mask): the result's size is set by the engine only after the callback, so the
-/// size-checked `Vector::SetNull` is not usable here. `ResetValidity` readies the masks before a loop that may write
-/// NULLs; nulling a tuple row nulls its fields too, keeping the engine's nested-NULL invariant.
+/// Writes the rows of a FLAT vector of `count` rows as `T`, mirroring `VectorReader`'s forms: primitives write the
+/// element, `std::string_view` (or `std::string`) copies the bytes of a VARCHAR or BLOB row into the vector's heap,
+/// `std::optional<T>` turns nullopt into a NULL row, and `std::tuple<Ts...>` writes a STRUCT/TUPLE vector's fields
+/// through its child vectors, recursively. Rows can be written in any order. A NULL marks the row in the validity
+/// mask, which is fetched and reset to all valid on the first NULL, so a run without NULLs touches no mask; the
+/// size-checked `Vector::SetNull` is not usable here, as the engine sets the size of an exec callback's result only
+/// after the callback. Nulling a tuple row nulls its fields too, keeping the engine's nested-NULL invariant.
+/// Unstable API.
 template <class T>
-struct VectorWriter {
-	Vector &vec;
-	T *data;
-	ValidityMask mask {nullptr};
-
-	explicit VectorWriter(Vector &vec) : vec(vec), data(vec.GetDataMutable<T>()) {
-	}
-	void ResetValidity(idx_t count) {
-		Mask().SetAllValid(count);
+class VectorWriter {
+public:
+	VectorWriter(Vector &vec, idx_t count) : vec(vec), count(count), data(vec.GetDataMutable<T>()) {
 	}
 	void Set(idx_t row, const T &value) {
 		data[row] = value;
@@ -7934,19 +9676,59 @@ private:
 	ValidityMask &Mask() {
 		if (!mask.words) {
 			mask = vec.GetValidityMutable();
+			mask.SetAllValid(count);
 		}
 		return mask;
 	}
+
+	Vector &vec;
+	idx_t count;
+	T *data;
+	ValidityMask mask {nullptr};
+};
+
+/// A string row is copied into the vector's heap without UTF-8 validation, which would cost a call per row: the
+/// bytes of a VARCHAR result must be valid UTF-8. The source only needs to live for the `Set` call, so a callable can
+/// build each row in one buffer it reuses, and return a view of it, without allocating per row.
+template <>
+class VectorWriter<std::string_view> {
+public:
+	VectorWriter(Vector &vec, idx_t count)
+	    : vec(vec), count(count), heap(vec.GetHeap()), data(vec.GetDataMutable<varchar_t>()) {
+	}
+	void Set(idx_t row, std::string_view value) {
+		data[row] = heap.AddStringUnsafe(value);
+	}
+	void SetNull(idx_t row) {
+		Mask().SetInvalid(row);
+	}
+
+private:
+	ValidityMask &Mask() {
+		if (!mask.words) {
+			mask = vec.GetValidityMutable();
+			mask.SetAllValid(count);
+		}
+		return mask;
+	}
+
+	Vector &vec;
+	idx_t count;
+	Arena heap;
+	varchar_t *data;
+	ValidityMask mask {nullptr};
+};
+
+template <>
+class VectorWriter<std::string> : public VectorWriter<std::string_view> {
+public:
+	using VectorWriter<std::string_view>::VectorWriter;
 };
 
 template <class T>
-struct VectorWriter<std::optional<T>> {
-	VectorWriter<T> inner;
-
-	explicit VectorWriter(Vector &vec) : inner(vec) {
-	}
-	void ResetValidity(idx_t count) {
-		inner.ResetValidity(count);
+class VectorWriter<std::optional<T>> {
+public:
+	VectorWriter(Vector &vec, idx_t count) : inner(vec, count) {
 	}
 	void Set(idx_t row, const std::optional<T> &value) {
 		if (value) {
@@ -7958,22 +9740,17 @@ struct VectorWriter<std::optional<T>> {
 	void SetNull(idx_t row) {
 		inner.SetNull(row);
 	}
+
+private:
+	VectorWriter<T> inner;
 };
 
 template <class... Ts>
-struct VectorWriter<std::tuple<Ts...>> {
-	Vector &vec;
-	std::tuple<VectorPerField<Ts>...> child_vectors;
-	std::tuple<VectorWriter<Ts>...> children;
-	ValidityMask mask {nullptr};
-
-	explicit VectorWriter(Vector &vec)
-	    : vec(vec), child_vectors(MakeChildVectors(vec, std::index_sequence_for<Ts...> {})),
-	      children(MakeChildWriters(child_vectors, std::index_sequence_for<Ts...> {})) {
-	}
-	void ResetValidity(idx_t count) {
-		Mask().SetAllValid(count);
-		ResetValidityImpl(count, std::index_sequence_for<Ts...> {});
+class VectorWriter<std::tuple<Ts...>> {
+public:
+	VectorWriter(Vector &vec, idx_t count)
+	    : vec(vec), count(count), child_vectors(MakeChildVectors(vec, std::index_sequence_for<Ts...> {})),
+	      children(MakeChildWriters(child_vectors, count, std::index_sequence_for<Ts...> {})) {
 	}
 	void Set(idx_t row, const std::tuple<Ts...> &value) {
 		SetImpl(row, value, std::index_sequence_for<Ts...> {});
@@ -7986,17 +9763,13 @@ struct VectorWriter<std::tuple<Ts...>> {
 
 private:
 	template <size_t... Is>
-	static std::tuple<VectorPerField<Ts>...> MakeChildVectors(Vector &vec, std::index_sequence<Is...>) {
-		return std::tuple<VectorPerField<Ts>...> {vec.GetChild(Is)...};
+	static std::tuple<detail::VectorPerField<Ts>...> MakeChildVectors(Vector &vec, std::index_sequence<Is...>) {
+		return std::tuple<detail::VectorPerField<Ts>...> {vec.GetChild(Is)...};
 	}
 	template <size_t... Is>
-	static std::tuple<VectorWriter<Ts>...> MakeChildWriters(std::tuple<VectorPerField<Ts>...> &vectors,
-	                                                        std::index_sequence<Is...>) {
-		return std::tuple<VectorWriter<Ts>...> {VectorWriter<Ts>(std::get<Is>(vectors))...};
-	}
-	template <size_t... Is>
-	void ResetValidityImpl(idx_t count, std::index_sequence<Is...>) {
-		(std::get<Is>(children).ResetValidity(count), ...);
+	static std::tuple<VectorWriter<Ts>...> MakeChildWriters(std::tuple<detail::VectorPerField<Ts>...> &vectors,
+	                                                        idx_t count, std::index_sequence<Is...>) {
+		return std::tuple<VectorWriter<Ts>...> {VectorWriter<Ts>(std::get<Is>(vectors), count)...};
 	}
 	template <size_t... Is>
 	void SetImpl(idx_t row, const std::tuple<Ts...> &value, std::index_sequence<Is...>) {
@@ -8009,12 +9782,69 @@ private:
 	ValidityMask &Mask() {
 		if (!mask.words) {
 			mask = vec.GetValidityMutable();
+			mask.SetAllValid(count);
 		}
 		return mask;
 	}
+
+	Vector &vec;
+	idx_t count;
+	std::tuple<detail::VectorPerField<Ts>...> child_vectors;
+	std::tuple<VectorWriter<Ts>...> children;
+	ValidityMask mask {nullptr};
 };
 
-} // namespace detail
+/// Writes the rows of a FLAT LIST vector of `count` rows whose element type is the primitive `T`, NULLs included. A
+/// list is as long as the elements appended after its `StartList`, until the next `StartList`, `SetNull` or `Finish`;
+/// an empty list is a `StartList` without elements. The elements of all rows go to the child vector in the order they
+/// are appended, which grows as needed, so a row's length need not be known up front. Every row must be started or
+/// nulled, and `Finish` sets the child's size once all rows are written. A list result does not fit
+/// `ScalarExecutor`'s one-value-per-row shape without allocating per row, so this drives the rows instead. Unstable
+/// API.
+template <class T>
+class ListVectorWriter {
+public:
+	ListVectorWriter(Vector &vec, idx_t count)
+	    : child(vec.GetChild(0)), entries(vec.GetDataMutable<list_entry_t>()), writer(vec, count) {
+	}
+
+	/// Starts the list of `row`.
+	void StartList(idx_t row) {
+		entries[row].offset = size;
+		entries[row].length = 0;
+		current = &entries[row];
+	}
+	/// Appends an element to the list last started.
+	void Append(const T &value) {
+		if (size == capacity) {
+			capacity = capacity < 1024 ? 2048 : capacity * 2;
+			child.SetSize(capacity);
+			data = child.GetDataMutable<T>();
+		}
+		data[size++] = value;
+		current->length++;
+	}
+	/// Makes `row` NULL.
+	void SetNull(idx_t row) {
+		entries[row].offset = size;
+		entries[row].length = 0;
+		current = nullptr;
+		writer.SetNull(row);
+	}
+	/// Sets the size of the child vector to the elements appended.
+	void Finish() {
+		child.SetSize(size);
+	}
+
+private:
+	Vector child;
+	list_entry_t *entries;
+	VectorWriter<list_entry_t> writer;
+	list_entry_t *current = nullptr;
+	T *data = nullptr;
+	idx_t size = 0;
+	idx_t capacity = 0;
+};
 
 /// Row-at-a-time execution helper for exec callbacks: give it the value types and a callable and it handles the
 /// vector plumbing -- argument layout (selection vectors, constants), NULL propagation, and writing the result. For a
@@ -8028,16 +9858,22 @@ private:
 /// type. Each type is composed from these forms:
 ///
 /// - A primitive type (`VectorView::Data`'s element types) passes or returns the value itself.
+/// - `std::string_view` passes the bytes of a VARCHAR or BLOB argument, borrowed from the vector. As a result it
+///   copies the returned bytes into the result vector, without UTF-8 validation: the callable must return valid UTF-8
+///   for a VARCHAR. The bytes need only live until the row is written, so the callable can build every row in one
+///   buffer it reuses and return a view of it, which saves an allocation per row over returning a `std::string`.
+///   `std::string` is accepted as a result too, for a callable that builds a new string per row.
 /// - `std::reference_wrapper<const T>` (arguments only) passes a reference into the vector instead of a copy.
 /// - `std::optional<T>` makes NULL part of the value: an argument arrives as nullopt when its row is NULL instead of
 ///   nulling the row, and a result of nullopt makes the row NULL. Meaningful for arguments only when the function
 ///   uses special NULL handling; under the default the engine assumes NULL in, NULL out.
 /// - `std::tuple<Ts...>` maps a STRUCT/TUPLE vector to its fields, read from and written to the child vectors; the
-///   forms nest, so a field can itself be optional, a reference, or a tuple.
+///   forms nest, so a field can itself be optional, a string, a reference, or a tuple.
 ///
 /// Rows follow SQL's default NULL handling: a row where any non-optional part of any argument is NULL yields NULL,
-/// and the callable is not invoked for it. Functions over strings or other unrepresented types drive the vectors
-/// directly instead.
+/// and the callable is not invoked for it. Arguments are read in any layout, see `VectorReader`. An exec callback
+/// whose rows do not fit one call, e.g. one that reports a failure per row, or writes a LIST, drives the rows itself
+/// with `VectorReader`, `VectorWriter` and `ListVectorWriter`.
 class ScalarExecutor {
 public:
 	/// Fills the exec callback's result vector by invoking `fun` once per participating row.
@@ -8067,8 +9903,8 @@ public:
 	/// @param fun The callable computing one row: `RESULT(ARGS...)`.
 	template <class RESULT, class... ARGS, class FUN>
 	static void Execute(detail::VectorPerArg<ARGS>... args, Vector &result, idx_t count, FUN fun) {
-		std::tuple<detail::VectorReader<ARGS>...> readers {detail::VectorReader<ARGS>(args)...};
-		detail::VectorWriter<RESULT> writer(result);
+		std::tuple<VectorReader<ARGS>...> readers {VectorReader<ARGS>(args)...};
+		VectorWriter<RESULT> writer(result, count);
 		Run(readers, writer, count, fun, std::index_sequence_for<ARGS...> {});
 	}
 
@@ -8076,14 +9912,14 @@ private:
 	template <class RESULT, class... ARGS, class FUN, size_t... Is>
 	static void ExecuteImpl(ScalarFunction::ExecInput &input, Vector &result, idx_t count, FUN &fun,
 	                        std::index_sequence<Is...> seq) {
-		std::tuple<detail::VectorReader<ARGS>...> readers {detail::VectorReader<ARGS>(input.GetArg(Is))...};
-		detail::VectorWriter<RESULT> writer(result);
+		std::tuple<VectorReader<ARGS>...> readers {VectorReader<ARGS>(input.GetArg(Is))...};
+		VectorWriter<RESULT> writer(result, count);
 		Run(readers, writer, count, fun, seq);
 	}
 
 	template <class RESULT, class... ARGS, class FUN, size_t... Is>
-	static void Run(const std::tuple<detail::VectorReader<ARGS>...> &readers, detail::VectorWriter<RESULT> &writer,
-	                idx_t count, FUN &fun, std::index_sequence<Is...>) {
+	static void Run(const std::tuple<VectorReader<ARGS>...> &readers, VectorWriter<RESULT> &writer, idx_t count,
+	                FUN &fun, std::index_sequence<Is...>) {
 		if ((... && std::get<Is>(readers).AllValid())) {
 			for (idx_t i = 0; i < count; i++) {
 				writer.Set(i, fun(std::get<Is>(readers).Get(i)...));
@@ -8092,7 +9928,6 @@ private:
 		}
 
 		// Some argument row is NULL: propagate row by row through the result's mask.
-		writer.ResetValidity(count);
 		for (idx_t i = 0; i < count; i++) {
 			if ((... && std::get<Is>(readers).IsValid(i))) {
 				writer.Set(i, fun(std::get<Is>(readers).Get(i)...));

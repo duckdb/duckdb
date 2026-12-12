@@ -177,10 +177,10 @@ BoundStatement Binder::BindDescribeQuery(ShowRef &ref) {
 	auto table_index = GenerateTableIndex();
 
 	BoundStatement result;
-	result.names = return_names;
+	result.names = std::move(return_names);
 	result.types = return_types;
-	result.plan = make_uniq<LogicalColumnDataGet>(table_index, return_types, std::move(collection));
-	bind_context.AddGenericBinding(table_index, "__show_select", return_names, return_types);
+	result.plan = make_uniq<LogicalColumnDataGet>(table_index, std::move(return_types), std::move(collection));
+	bind_context.AddGenericBinding(table_index, "__show_select", result.names, result.types);
 	return result;
 }
 
@@ -305,10 +305,10 @@ bool Binder::TryBindShowSetting(ShowRef &ref, BoundStatement &result) {
 	collection->Append(output);
 
 	auto table_index = GenerateTableIndex();
-	result.names = names;
+	result.names = std::move(names);
 	result.types = types;
-	result.plan = make_uniq<LogicalColumnDataGet>(table_index, types, std::move(collection));
-	bind_context.AddGenericBinding(table_index, "__show_setting", names, types);
+	result.plan = make_uniq<LogicalColumnDataGet>(table_index, std::move(types), std::move(collection));
+	bind_context.AddGenericBinding(table_index, "__show_setting", result.names, result.types);
 	return true;
 }
 

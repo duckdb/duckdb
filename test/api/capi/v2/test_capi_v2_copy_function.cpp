@@ -1,9 +1,12 @@
 #include "duckdb_v2.h"
 #include "test_capi_v2.hpp"
+#include "duckdb/storage/storage_info.hpp"
 
 #include <atomic>
+#include <chrono>
 #include <cstring>
 #include <string>
+#include <thread>
 
 // ---------------------------------------------------------------------------
 // V2 copy function tests: build a function on a connection, register it, and
@@ -92,6 +95,22 @@ int64_t CopyQueryI64(duckdb_v2_connection_handle conn, const std::string &sql) {
 	return out;
 }
 
+// The physical plan of sql, as JSON.
+std::string ExplainPlan(duckdb_v2_connection_handle conn, const std::string &sql) {
+	duckdb_v2_result_handle result = nullptr;
+	REQUIRE(Query(conn, ("EXPLAIN (FORMAT json) " + sql).c_str(), &result) == DUCKDB_V2_ERROR_NONE);
+	auto chunk = StepChunk(result);
+	REQUIRE(chunk != nullptr);
+	duckdb_v2_vector_handle vec = nullptr;
+	duckdb_v2_data_chunk_get_vector(chunk, 1, &vec, nullptr);
+	duckdb_v2_vector_view view {};
+	duckdb_v2_vector_get_view(vec, &view, nullptr);
+	auto out = std::string(Convert(static_cast<const duckdb_v2_bytes *>(view.data)[SelAt(view.sel, 0)]));
+	duckdb_v2_data_chunk_destroy(&chunk);
+	duckdb_v2_result_destroy(&result);
+	return out;
+}
+
 std::string Lower(std::string s) {
 	for (auto &c : s) {
 		c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
@@ -120,8 +139,16 @@ struct CopyToProbe {
 	std::atomic<idx_t> calls[TO_PHASE_COUNT];
 	// Taking the batch a second time is refused.
 	std::atomic<DUCKDB_V2_ERROR> second_take_rc;
-	// Rows seen by the batch callback, summed over every batch.
+	// Rows seen by the batch callback, summed over every batch, and the largest batch.
 	std::atomic<idx_t> rows;
+	std::atomic<idx_t> max_batch_rows;
+	// Callbacks running right now, and the most that ran at once.
+	std::atomic<idx_t> batches_in_flight;
+	std::atomic<idx_t> max_batches_in_flight;
+	std::atomic<idx_t> flushes_in_flight;
+	std::atomic<idx_t> max_flushes_in_flight;
+	// While set, a batch callback waits a little for a second one to start, so concurrent batches overlap.
+	std::atomic<bool> await_concurrent_batch;
 	std::atomic<int> user_data_destroys;
 	std::atomic<int> bind_data_destroys;
 	std::atomic<int> init_data_destroys;
@@ -150,6 +177,12 @@ struct CopyToProbe {
 		batch_data_in_flush = nullptr;
 		second_take_rc = DUCKDB_V2_ERROR_NONE;
 		rows = 0;
+		max_batch_rows = 0;
+		batches_in_flight = 0;
+		max_batches_in_flight = 0;
+		flushes_in_flight = 0;
+		max_flushes_in_flight = 0;
+		await_concurrent_batch = false;
 		user_data_destroys = 0;
 		bind_data_destroys = 0;
 		init_data_destroys = 0;
@@ -167,6 +200,43 @@ struct CopyToProbe {
 		file_path.clear();
 	}
 } copy_to_probe;
+
+void RaiseToAtLeast(std::atomic<idx_t> &maximum, idx_t value) {
+	auto current = maximum.load();
+	while (current < value && !maximum.compare_exchange_weak(current, value)) {
+	}
+}
+
+// Counts a callback as running for as long as it lives.
+class InFlightGuard {
+public:
+	InFlightGuard(std::atomic<idx_t> &in_flight_p, std::atomic<idx_t> &max_in_flight) : in_flight(in_flight_p) {
+		RaiseToAtLeast(max_in_flight, ++in_flight);
+	}
+	~InFlightGuard() {
+		--in_flight;
+	}
+	InFlightGuard(const InFlightGuard &) = delete;
+	InFlightGuard &operator=(const InFlightGuard &) = delete;
+
+private:
+	std::atomic<idx_t> &in_flight;
+};
+
+void AwaitConcurrentBatch() {
+	if (!copy_to_probe.await_concurrent_batch.load()) {
+		return;
+	}
+	auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+	while (copy_to_probe.max_batches_in_flight.load() < 2) {
+		if (std::chrono::steady_clock::now() > deadline) {
+			// no peer came: stop waiting, and let the assertion after the statement fail
+			copy_to_probe.await_concurrent_batch = false;
+			return;
+		}
+		std::this_thread::yield();
+	}
+}
 
 void DestroyUserData(void *) {
 	copy_to_probe.user_data_destroys++;
@@ -259,7 +329,7 @@ void ProbeToBind(duckdb_v2_copy_to_bind_info_handle info, duckdb_v2_context_hand
 	duckdb_v2_copy_to_bind_set_bind_data(info, &bind_data, err);
 }
 
-// Asks for batches larger than any input in these tests, so a whole copy arrives as one batch per thread.
+// Asks for batches of 100000 rows: the inputs below 100000 rows arrive as one batch per thread.
 void ProbeToBatchSize(duckdb_v2_copy_to_batch_size_info_handle info, duckdb_v2_context_handle,
                       duckdb_v2_error_info_handle *err) {
 	copy_to_probe.calls[TO_BATCH_SIZE]++;
@@ -272,6 +342,20 @@ void ProbeToBatchSize(duckdb_v2_copy_to_batch_size_info_handle info, duckdb_v2_c
 	copy_to_probe.user_data[TO_BATCH_SIZE] = user_data;
 	copy_to_probe.bind_data[TO_BATCH_SIZE] = bind_data;
 	duckdb_v2_copy_to_batch_size_set_target(info, 100000, err);
+}
+
+// Asks for batches of eight vectors, so a copy of a few row groups is cut into many batches.
+constexpr idx_t SMALL_BATCH_SIZE = 8 * STANDARD_VECTOR_SIZE;
+void ProbeToSmallBatchSize(duckdb_v2_copy_to_batch_size_info_handle info, duckdb_v2_context_handle,
+                           duckdb_v2_error_info_handle *err) {
+	copy_to_probe.calls[TO_BATCH_SIZE]++;
+	duckdb_v2_copy_to_batch_size_set_target(info, SMALL_BATCH_SIZE, err);
+}
+
+// Sets no target, which leaves the batch size to the engine.
+void ProbeToDefaultBatchSize(duckdb_v2_copy_to_batch_size_info_handle, duckdb_v2_context_handle,
+                             duckdb_v2_error_info_handle *) {
+	copy_to_probe.calls[TO_BATCH_SIZE]++;
 }
 
 void ProbeToInit(duckdb_v2_copy_to_init_info_handle info, duckdb_v2_context_handle, duckdb_v2_error_info_handle *err) {
@@ -296,6 +380,8 @@ void ProbeToInit(duckdb_v2_copy_to_init_info_handle info, duckdb_v2_context_hand
 void ProbeToBatch(duckdb_v2_copy_to_batch_info_handle info, duckdb_v2_context_handle,
                   duckdb_v2_error_info_handle *err) {
 	copy_to_probe.calls[TO_BATCH]++;
+	InFlightGuard in_flight(copy_to_probe.batches_in_flight, copy_to_probe.max_batches_in_flight);
+	AwaitConcurrentBatch();
 	void *user_data = nullptr;
 	void *bind_data = nullptr;
 	void *init_data = nullptr;
@@ -318,6 +404,7 @@ void ProbeToBatch(duckdb_v2_copy_to_batch_info_handle info, duckdb_v2_context_ha
 		return;
 	}
 	copy_to_probe.rows += count;
+	RaiseToAtLeast(copy_to_probe.max_batch_rows, count);
 	duckdb_v2_column_data_collection_handle again = nullptr;
 	copy_to_probe.second_take_rc = duckdb_v2_copy_to_batch_take_input(info, &again, nullptr);
 
@@ -328,6 +415,9 @@ void ProbeToBatch(duckdb_v2_copy_to_batch_info_handle info, duckdb_v2_context_ha
 void ProbeToFlush(duckdb_v2_copy_to_flush_info_handle info, duckdb_v2_context_handle,
                   duckdb_v2_error_info_handle *err) {
 	copy_to_probe.calls[TO_FLUSH]++;
+	InFlightGuard in_flight(copy_to_probe.flushes_in_flight, copy_to_probe.max_flushes_in_flight);
+	// give an overlapping flush of the same file a chance to show
+	std::this_thread::yield();
 	void *user_data = nullptr;
 	void *bind_data = nullptr;
 	void *init_data = nullptr;
@@ -361,12 +451,12 @@ void ProbeToFinalize(duckdb_v2_copy_to_finalize_info_handle info, duckdb_v2_cont
 }
 
 // Registers the COPY TO probe under the given name, with every callback and user data set, and destroys the
-// handle. Without the batch size callback, the batch size is left to the statement.
+// handle. Without a batch size callback, the batch size is left to the statement.
 void RegisterProbeCopyTo(duckdb_v2_connection_handle conn, std::string_view name = "probe_copy",
-                         bool with_batch_size = true) {
+                         duckdb_v2_copy_to_batch_size_callback_fn batch_size = ProbeToBatchSize) {
 	auto function = MakeCopy(conn, name);
-	if (with_batch_size) {
-		REQUIRE(duckdb_v2_copy_to_set_batch_size_callback(function, ProbeToBatchSize, nullptr) == DUCKDB_V2_ERROR_NONE);
+	if (batch_size) {
+		REQUIRE(duckdb_v2_copy_to_set_batch_size_callback(function, batch_size, nullptr) == DUCKDB_V2_ERROR_NONE);
 	}
 	duckdb_v2_opaque user_data = {&copy_user_marker, DestroyUserData, nullptr};
 	REQUIRE(duckdb_v2_copy_function_set_user_data(function, &user_data, nullptr) == DUCKDB_V2_ERROR_NONE);
@@ -404,7 +494,7 @@ void FailingToBatchSize(duckdb_v2_copy_to_batch_size_info_handle, duckdb_v2_cont
 	std::string_view text_str = "copy to batch size failed on purpose";
 	duckdb_v2_error_info_set_text(*err, text_str.data(), text_str.size());
 }
-// Leaves the target unset, which the engine refuses.
+// Leaves the target unset, which leaves the batch size to the engine.
 void EmptyToBatchSize(duckdb_v2_copy_to_batch_size_info_handle, duckdb_v2_context_handle,
                       duckdb_v2_error_info_handle *) {
 }
@@ -785,6 +875,109 @@ TEST_CASE("V2 copy: COPY TO on a connection", "[capi_v2][copy_function]") {
 }
 
 // ===========================================================================
+// COPY TO runs on several threads: batch copy when the insertion order is kept, parallel copy otherwise.
+// ===========================================================================
+
+namespace {
+
+// Whether the plan as JSON has an operator of exactly this name.
+bool PlanHasOperator(const std::string &plan, const std::string &name) {
+	const std::string key = "\"name\"";
+	for (auto pos = plan.find(key); pos != std::string::npos; pos = plan.find(key, pos + key.size())) {
+		auto open = plan.find('"', plan.find(':', pos + key.size()));
+		auto close = plan.find('"', open + 1);
+		if (open != std::string::npos && close != std::string::npos &&
+		    plan.compare(open + 1, close - open - 1, name) == 0) {
+			return true;
+		}
+	}
+	return false;
+}
+
+// Checks the copy runs through the named operator alone.
+void RequireCopyOperator(duckdb_v2_connection_handle conn, const std::string &statement, const std::string &name) {
+	auto plan = ExplainPlan(conn, statement);
+	REQUIRE(PlanHasOperator(plan, name));
+	REQUIRE(PlanHasOperator(plan, name == "COPY_TO_FILE" ? "BATCH_COPY_TO_FILE" : "COPY_TO_FILE") == false);
+}
+
+// Runs the copy, checking every row arrives, every batch is flushed, and flushes of the file never overlap.
+void RunModeCopy(duckdb_v2_connection_handle conn, const std::string &statement, idx_t row_count, bool concurrent) {
+	copy_to_probe.Reset();
+	copy_to_probe.await_concurrent_batch = concurrent;
+	REQUIRE(RunCopy(conn, statement) == static_cast<int64_t>(row_count));
+	REQUIRE(copy_to_probe.rows.load() == row_count);
+	REQUIRE(copy_to_probe.calls[TO_FLUSH].load() == copy_to_probe.calls[TO_BATCH].load());
+	REQUIRE(copy_to_probe.calls[TO_INIT].load() == 1);
+	REQUIRE(copy_to_probe.calls[TO_FINALIZE].load() == 1);
+	REQUIRE(copy_to_probe.max_flushes_in_flight.load() == 1);
+}
+
+} // namespace
+
+TEST_CASE("V2 copy: COPY TO execution mode", "[capi_v2][copy_function]") {
+	EnvFixture fx;
+	// Written on one thread, so the table holds full row groups only and every scan hands out whole vectors.
+	const idx_t row_count = 4 * DEFAULT_ROW_GROUP_SIZE;
+	ExecSQL(fx.conn, "SET threads = 1");
+	ExecSQL(fx.conn, "CREATE TABLE mode_source AS SELECT r AS a, r::VARCHAR AS b FROM range(" +
+	                     std::to_string(row_count) + ") t(r)");
+	ExecSQL(fx.conn, "SET threads = 4");
+	// Overlapping callbacks are only asserted where threads can run side by side.
+	const bool concurrent = std::thread::hardware_concurrency() > 1;
+	const idx_t vector_batches = row_count / STANDARD_VECTOR_SIZE;
+	RegisterProbeCopyTo(fx.conn, "sized_copy", ProbeToSmallBatchSize);
+	RegisterProbeCopyTo(fx.conn, "default_size_copy", ProbeToDefaultBatchSize);
+	RegisterProbeCopyTo(fx.conn, "unsized_copy", nullptr);
+	const auto path = duckdb::TestCreatePath("v2_copy_mode.out");
+	auto statement = [&](std::string_view format) {
+		return CopyToStatement("SELECT * FROM mode_source", path, format);
+	};
+
+	SECTION("insertion order kept") {
+		// With a batch size callback, batches are prepared on several threads and flushed in order.
+		RequireCopyOperator(fx.conn, statement("sized_copy"), "BATCH_COPY_TO_FILE");
+		RunModeCopy(fx.conn, statement("sized_copy"), row_count, concurrent);
+		REQUIRE(copy_to_probe.max_batch_rows.load() < SMALL_BATCH_SIZE + STANDARD_VECTOR_SIZE);
+		if (concurrent) {
+			REQUIRE(copy_to_probe.max_batches_in_flight.load() > 1);
+		}
+
+		// A callback that sets no target still gets the batch copy, cutting a batch per vector.
+		RequireCopyOperator(fx.conn, statement("default_size_copy"), "BATCH_COPY_TO_FILE");
+		RunModeCopy(fx.conn, statement("default_size_copy"), row_count, false);
+		REQUIRE(copy_to_probe.calls[TO_BATCH].load() == vector_batches);
+		REQUIRE(copy_to_probe.max_batch_rows.load() == STANDARD_VECTOR_SIZE);
+
+		// Without a batch size callback, each chunk is a batch, sunk on one thread.
+		RequireCopyOperator(fx.conn, statement("unsized_copy"), "COPY_TO_FILE");
+		RunModeCopy(fx.conn, statement("unsized_copy"), row_count, false);
+		REQUIRE(copy_to_probe.calls[TO_BATCH_SIZE].load() == 0);
+		REQUIRE(copy_to_probe.calls[TO_BATCH].load() == vector_batches);
+		REQUIRE(copy_to_probe.max_batch_rows.load() == STANDARD_VECTOR_SIZE);
+		REQUIRE(copy_to_probe.max_batches_in_flight.load() == 1);
+	}
+	SECTION("insertion order not kept") {
+		// Every function gets the parallel copy, which prepares batches on several threads as they come.
+		ExecSQL(fx.conn, "SET preserve_insertion_order = false");
+		RequireCopyOperator(fx.conn, statement("sized_copy"), "COPY_TO_FILE");
+		RunModeCopy(fx.conn, statement("sized_copy"), row_count, concurrent);
+		REQUIRE(copy_to_probe.max_batch_rows.load() < SMALL_BATCH_SIZE + STANDARD_VECTOR_SIZE);
+		if (concurrent) {
+			REQUIRE(copy_to_probe.max_batches_in_flight.load() > 1);
+		}
+
+		RequireCopyOperator(fx.conn, statement("unsized_copy"), "COPY_TO_FILE");
+		RunModeCopy(fx.conn, statement("unsized_copy"), row_count, concurrent);
+		REQUIRE(copy_to_probe.calls[TO_BATCH].load() == vector_batches);
+		REQUIRE(copy_to_probe.max_batch_rows.load() == STANDARD_VECTOR_SIZE);
+		if (concurrent) {
+			REQUIRE(copy_to_probe.max_batches_in_flight.load() > 1);
+		}
+	}
+}
+
+// ===========================================================================
 // The batch size callback decides where batches are cut when the statement sets no BATCH_SIZE.
 // ===========================================================================
 
@@ -794,8 +987,8 @@ TEST_CASE("V2 copy: COPY TO batch size callback", "[capi_v2][copy_function]") {
 	EnvFixture fx;
 	// One sink thread, so the batch count follows from the chunk sizes alone.
 	ExecSQL(fx.conn, "SET threads = 1");
-	RegisterProbeCopyTo(fx.conn, "chunked_copy", false);
-	RegisterProbeCopyTo(fx.conn, "whole_copy", true);
+	RegisterProbeCopyTo(fx.conn, "chunked_copy", nullptr);
+	RegisterProbeCopyTo(fx.conn, "whole_copy");
 
 	// Without a batch size every sunk chunk is a batch: 2048, 2048 and 904 rows.
 	const auto path = duckdb::TestCreatePath("v2_copy_batch_size.out");

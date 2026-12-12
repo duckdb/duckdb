@@ -97,6 +97,13 @@
         "test/sql/types/variant/variant_struct_field_subquery.test",
         "test/sql/optimizer/tuple_cast_pushdown.test"
       ]
+    },
+    {
+      "reason": "Plans serialized at the v1.x storage compatibility version lose the marker of a STRUCT with only empty member names (it requires v2.1.0), so plan serializer verification reads it back as a TUPLE.",
+      "paths": [
+        "test/sql/types/struct/struct_empty_key.test",
+        "test/sql/types/struct/unnamed_struct_to_tuple.test"
+      ]
     }
   ]
 }
