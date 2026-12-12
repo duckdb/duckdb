@@ -9,6 +9,8 @@
 namespace duckdb {
 
 BindResult ExpressionBinder::BindExpression(CaseExpression &expr, idx_t depth) {
+	// Keep extra stack budget for the CASE binder's state while its children bind.
+	auto stack_checker = StackCheck(expr, 3);
 	ErrorData error;
 	unique_ptr<Expression> operand;
 	bool share_operand = false;
