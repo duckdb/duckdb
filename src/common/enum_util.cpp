@@ -2183,6 +2183,7 @@ const StringUtil::EnumStringLiteral *GetDistinctCountSourceValues() {
 		{ static_cast<uint32_t>(DistinctCountSource::MIN_MAX), "MIN_MAX" },
 		{ static_cast<uint32_t>(DistinctCountSource::HLL), "HLL" },
 		{ static_cast<uint32_t>(DistinctCountSource::EXACT), "EXACT" },
+		{ static_cast<uint32_t>(DistinctCountSource::UPPER_BOUND), "UPPER_BOUND" },
 		{ static_cast<uint32_t>(DistinctCountSource::COMBINED), "COMBINED" }
 	};
 	return values;
@@ -2190,12 +2191,31 @@ const StringUtil::EnumStringLiteral *GetDistinctCountSourceValues() {
 
 template<>
 const char* EnumUtil::ToChars<DistinctCountSource>(DistinctCountSource value) {
-	return StringUtil::EnumToString(GetDistinctCountSourceValues(), 5, "DistinctCountSource", static_cast<uint32_t>(value));
+	return StringUtil::EnumToString(GetDistinctCountSourceValues(), 6, "DistinctCountSource", static_cast<uint32_t>(value));
 }
 
 template<>
 DistinctCountSource EnumUtil::FromString<DistinctCountSource>(const char *value) {
-	return static_cast<DistinctCountSource>(StringUtil::StringToEnum(GetDistinctCountSourceValues(), 5, "DistinctCountSource", value));
+	return static_cast<DistinctCountSource>(StringUtil::StringToEnum(GetDistinctCountSourceValues(), 6, "DistinctCountSource", value));
+}
+
+const StringUtil::EnumStringLiteral *GetDistinctCountTypeValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(DistinctCountType::ESTIMATE), "ESTIMATE" },
+		{ static_cast<uint32_t>(DistinctCountType::EXACT), "EXACT" },
+		{ static_cast<uint32_t>(DistinctCountType::UPPER_BOUND), "UPPER_BOUND" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<DistinctCountType>(DistinctCountType value) {
+	return StringUtil::EnumToString(GetDistinctCountTypeValues(), 3, "DistinctCountType", static_cast<uint32_t>(value));
+}
+
+template<>
+DistinctCountType EnumUtil::FromString<DistinctCountType>(const char *value) {
+	return static_cast<DistinctCountType>(StringUtil::StringToEnum(GetDistinctCountTypeValues(), 3, "DistinctCountType", value));
 }
 
 const StringUtil::EnumStringLiteral *GetDistinctTypeValues() {

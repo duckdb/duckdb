@@ -39,16 +39,12 @@ void TableStatistics::InitializeEmpty(const TableStatistics &other) {
 
 	column_stats.reserve(other.column_stats.size());
 	for (auto &stats : other.column_stats) {
-		auto new_column_stats = ColumnStatistics::CreateEmptyStats(stats->Statistics().GetType());
-		if (stats->HasDistinctStats()) {
-			new_column_stats->SetDistinct(stats->DistinctStats().Copy());
+		auto base_stats = BaseStatistics::CreateEmpty(stats->Statistics().GetType());
+		auto distinct_stats = stats->HasDistinctStats() ? stats->DistinctStats().Copy() : nullptr;
+		if (distinct_stats) {
+			base_stats.SetDistinctCount(distinct_stats->GetCount());
 		}
-
-		auto &base_stats = new_column_stats->Statistics();
-		if (new_column_stats->HasDistinctStats()) {
-			base_stats.SetDistinctCount(new_column_stats->DistinctStats().GetCount());
-		}
-		column_stats.push_back(new_column_stats);
+		column_stats.push_back(make_shared_ptr<ColumnStatistics>(std::move(base_stats), std::move(distinct_stats)));
 	}
 }
 
@@ -170,6 +166,16 @@ void TableStatistics::MergeStats(TableStatisticsLock &lock, idx_t i, BaseStatist
 	column_stats[i]->Statistics().Merge(stats, merge_type);
 }
 
+void TableStatistics::MergeDistinctUpdates(const unordered_map<idx_t, HyperLogLog> &updates) {
+	lock_guard<mutex> lock(*stats_lock);
+	for (auto &update : updates) {
+		auto &column = *column_stats[update.first];
+		if (column.HasDistinctStats()) {
+			column.DistinctStats().log->Merge(update.second);
+		}
+	}
+}
+
 ColumnStatistics &TableStatistics::GetStats(TableStatisticsLock &lock, idx_t i) {
 	return *column_stats[i];
 }
@@ -193,8 +199,13 @@ void TableStatistics::DestroyTableSample(TableStatisticsLock &lock) const {
 	}
 }
 
-unique_ptr<BaseStatistics> TableStatistics::CopyStats(const StorageIndex &index) {
+unique_ptr<BaseStatistics>
+TableStatistics::CopyStats(const StorageIndex &index,
+                           optional_ptr<unique_ptr<DistinctStatistics>> distinct_statistics) {
 	lock_guard<mutex> l(*stats_lock);
+	if (distinct_statistics) {
+		distinct_statistics->reset();
+	}
 
 	auto column_index = index.GetPrimaryIndex();
 	auto &stats = *column_stats[column_index];
@@ -203,7 +214,14 @@ unique_ptr<BaseStatistics> TableStatistics::CopyStats(const StorageIndex &index)
 	}
 	auto result = stats.Statistics().ToUnique();
 	if (stats.HasDistinctStats()) {
-		result->SetDistinctCount(stats.DistinctStats().GetCount());
+		auto &sketch = stats.DistinctStats();
+		auto count = sketch.GetCount();
+		result->SetDistinctCount(count);
+		if (distinct_statistics && count > 0) {
+			*distinct_statistics = sketch.Copy();
+		}
+	} else {
+		result->SetDistinctCount(0);
 	}
 	return result;
 }

@@ -1,0 +1,125 @@
+# name: test/sql/storage/read_duckdb/read_duckdb_updated_statistics.test
+# description: read_duckdb includes committed updates in distinct sketches
+# group: [read_duckdb]
+
+statement ok
+ATTACH '{TEST_DIR}/read_duckdb_updated_stats.db' AS updated;
+CREATE TABLE updated.items AS
+SELECT i, 'G' || (i // 2000) AS g, 'U' || (i // 6000) AS unchanged
+FROM range(12000) r(i);
+
+query I
+SELECT stats(g)['approx_unique']::UBIGINT FROM updated.items LIMIT 1;
+----
+6
+
+statement ok
+BEGIN;
+UPDATE updated.items SET g = 'rolled back' WHERE i = 0;
+ROLLBACK;
+
+query I
+SELECT stats(g)['approx_unique']::UBIGINT FROM updated.items LIMIT 1;
+----
+6
+
+statement ok
+UPDATE updated.items SET g = g WHERE i = 0;
+
+query I
+SELECT stats(g)['approx_unique']::UBIGINT FROM updated.items LIMIT 1;
+----
+6
+
+statement ok
+SET debug_force_commit_failure = true;
+
+statement error
+UPDATE updated.items SET g = 'failed commit' WHERE i = 0;
+----
+Forced commit failure
+
+statement ok
+SET debug_force_commit_failure = false;
+
+query I
+SELECT stats(g)['approx_unique']::UBIGINT FROM updated.items LIMIT 1;
+----
+6
+
+statement ok
+UPDATE updated.items SET g = 'one new key' WHERE i = 0;
+
+query II
+SELECT stats(g)['approx_unique'] IS NOT NULL, count(DISTINCT g) OVER () FROM updated.items LIMIT 1;
+----
+true	7
+
+statement ok
+UPDATE updated.items SET g = 'K' || i;
+
+query II
+SELECT stats(g)['approx_unique']::UBIGINT > 7, stats(unchanged)['approx_unique']::UBIGINT
+FROM updated.items LIMIT 1;
+----
+true	2
+
+statement ok
+CHECKPOINT updated;
+DETACH updated;
+
+query II
+SELECT stats(g)['approx_unique']::UBIGINT > 7, count(DISTINCT g) OVER ()
+FROM read_duckdb('{TEST_DIR}/read_duckdb_updated_stats.db') LIMIT 1;
+----
+true	12000
+
+statement ok
+ATTACH '{TEST_DIR}/read_duckdb_updated_stats.db' AS updated;
+INSERT INTO updated.items VALUES (12000, 'K12000', 'U1');
+DETACH updated;
+
+statement ok
+ATTACH '{TEST_DIR}/read_duckdb_updated_stats_other.db' AS other;
+CREATE TABLE other.items AS SELECT 'Other' AS g FROM range(12000);
+DETACH other;
+
+query II
+SELECT stats(g)['approx_unique']::UBIGINT > 7, count(DISTINCT g) OVER ()
+FROM read_duckdb(['{TEST_DIR}/read_duckdb_updated_stats.db', '{TEST_DIR}/read_duckdb_updated_stats_other.db'],
+                 union_by_name=true) LIMIT 1;
+----
+true	12002
+
+statement ok
+CREATE TABLE local_rows (i BIGINT, g VARCHAR);
+BEGIN;
+INSERT INTO local_rows SELECT i, 'G' || (i // 2000) FROM range(12000) r(i);
+UPDATE local_rows SET g = 'local update' WHERE i = 0;
+COMMIT;
+
+query II
+SELECT stats(g)['approx_unique'] IS NOT NULL, count(DISTINCT g) OVER () FROM local_rows LIMIT 1;
+----
+true	7
+
+# Replay an update over a previously checkpointed sketch.
+statement ok
+SET checkpoint_on_detach = 'DISABLED';
+SET checkpoint_threshold = '1TB';
+ATTACH '{TEST_DIR}/read_duckdb_updated_stats_wal.db' AS updated;
+CREATE TABLE updated.items AS SELECT i, 'G' || (i // 2000) AS g FROM range(12000) r(i);
+CHECKPOINT updated;
+UPDATE updated.items SET g = 'K' || i;
+DETACH updated;
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/read_duckdb_updated_stats_wal.db.wal');
+----
+1
+
+query II
+SELECT stats(g)['approx_unique']::UBIGINT > 6, count(DISTINCT g) OVER ()
+FROM read_duckdb('{TEST_DIR}/read_duckdb_updated_stats_wal.db') LIMIT 1;
+----
+true	12000

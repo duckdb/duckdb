@@ -1,0 +1,83 @@
+# name: test/sql/storage/read_duckdb/read_duckdb_collation_statistics.test
+# description: read_duckdb omits distinct counts incompatible with column collation
+# group: [read_duckdb]
+
+statement ok
+ATTACH '{TEST_DIR}/read_duckdb_collation_first.db' AS nocase_first;
+CREATE TABLE nocase_first.items (g VARCHAR COLLATE NOCASE);
+INSERT INTO nocase_first.items SELECT CASE i % 2 WHEN 0 THEN 'A' ELSE 'a' END FROM range(12000) r(i);
+DETACH nocase_first;
+
+statement ok
+ATTACH '{TEST_DIR}/read_duckdb_collation_second.db' AS nocase_second;
+CREATE TABLE nocase_second.items (g VARCHAR COLLATE NOCASE);
+INSERT INTO nocase_second.items SELECT 'a' FROM range(12000);
+DETACH nocase_second;
+
+statement ok
+ATTACH '{TEST_DIR}/read_duckdb_collation_binary.db' AS binary_file;
+CREATE TABLE binary_file.items AS SELECT CASE i % 2 WHEN 0 THEN 'A' ELSE 'a' END AS g FROM range(12000) r(i);
+DETACH binary_file;
+
+# A binary sketch counts case variants separately.
+query IITT
+SELECT stats(g)['approx_unique']::UBIGINT, count(DISTINCT g) OVER (),
+       stats(g)['min']::VARCHAR, stats(g)['max']::VARCHAR
+FROM read_duckdb('{TEST_DIR}/read_duckdb_collation_binary.db') LIMIT 1;
+----
+2	2	A	a
+
+# A collated scan still exposes its physical string bounds.
+query IITT
+SELECT stats(g)['approx_unique']::UBIGINT, count(DISTINCT g) OVER (),
+       stats(g)['min']::VARCHAR, stats(g)['max']::VARCHAR
+FROM read_duckdb('{TEST_DIR}/read_duckdb_collation_first.db') LIMIT 1;
+----
+NULL	1	A	a
+
+# Matching collations do not make raw-byte sketches suitable for the union.
+query IITT
+SELECT stats(g)['approx_unique']::UBIGINT, count(DISTINCT g) OVER (),
+       stats(g)['min']::VARCHAR, stats(g)['max']::VARCHAR
+FROM read_duckdb(['{TEST_DIR}/read_duckdb_collation_first.db', '{TEST_DIR}/read_duckdb_collation_second.db'],
+                 union_by_name=true) LIMIT 1;
+----
+NULL	1	A	a
+
+query II
+SELECT stats(g)['approx_unique']::UBIGINT, count(DISTINCT g) OVER ()
+FROM read_duckdb(['{TEST_DIR}/read_duckdb_collation_first.db', '{TEST_DIR}/read_duckdb_collation_binary.db'],
+                 union_by_name=true) LIMIT 1;
+----
+NULL	1
+
+# A column without a declared collation uses the session default.
+statement ok
+SET default_collation = 'nocase';
+
+query II
+SELECT stats(g)['approx_unique']::UBIGINT, count(DISTINCT g) OVER ()
+FROM read_duckdb('{TEST_DIR}/read_duckdb_collation_binary.db') LIMIT 1;
+----
+NULL	1
+
+statement ok
+SET default_collation = 'C';
+
+query II
+SELECT stats(g)['approx_unique']::UBIGINT, count(DISTINCT g) OVER ()
+FROM read_duckdb('{TEST_DIR}/read_duckdb_collation_binary.db') LIMIT 1;
+----
+2	2
+
+statement ok
+RESET default_collation;
+
+# A native sketch describes bytewise values, not the domain of a collated comparison.
+statement ok
+ATTACH '{TEST_DIR}/read_duckdb_collation_first.db' AS nocase_first (READ_ONLY);
+
+query TT
+EXPLAIN (FORMAT JSON) SELECT count(*) FROM nocase_first.items a JOIN nocase_first.items b ON a.g = b.g;
+----
+physical_plan	<REGEX>:[\s\S]*"Conditions": "g = g",\s*"Estimated Cardinality": "60000"[\s\S]*

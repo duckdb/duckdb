@@ -7,17 +7,18 @@ require parquet
 statement ok
 SET profiling_renderer_settings = MAP {'operator_casing': 'upper'};
 
+# Keep the string key's distinct count unknown to exercise the shared fallback.
 statement ok
 COPY (SELECT i AS id, (i % 10)::INTEGER AS n, 'key_' || (i % 10) AS k FROM range(200) t(i))
-TO '{TEST_DIR}/shared_domain_a.parquet';
+TO '{TEST_DIR}/shared_domain_a.parquet' (DICTIONARY_SIZE_LIMIT 0);
 
 statement ok
 COPY (SELECT (i % 10)::INTEGER AS n, 'key_' || (i % 10) AS k FROM range(1000) t(i))
-TO '{TEST_DIR}/shared_domain_b.parquet';
+TO '{TEST_DIR}/shared_domain_b.parquet' (DICTIONARY_SIZE_LIMIT 0);
 
 statement ok
 COPY (SELECT i::INTEGER AS n, 'key_' || i AS k FROM range(10) t(i))
-TO '{TEST_DIR}/shared_domain_c.parquet';
+TO '{TEST_DIR}/shared_domain_c.parquet' (DICTIONARY_SIZE_LIMIT 0);
 
 statement ok
 CREATE VIEW a AS SELECT * FROM read_parquet('{TEST_DIR}/shared_domain_a.parquet');

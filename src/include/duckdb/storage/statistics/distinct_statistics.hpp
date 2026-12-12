@@ -35,6 +35,7 @@ public:
 
 	void UpdateSample(const Vector &new_data, idx_t count, Vector &hashes);
 	void Update(const Vector &new_data, idx_t count, Vector &hashes);
+	static idx_t UpdateSampleSketch(HyperLogLog &sketch, const Vector &new_data, idx_t count, Vector &hashes);
 
 	string ToString() const;
 	idx_t GetCount() const;

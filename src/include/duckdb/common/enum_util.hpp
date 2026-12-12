@@ -222,6 +222,8 @@ enum class DialectCompatibilityMode : uint8_t;
 
 enum class DistinctCountSource : uint8_t;
 
+enum class DistinctCountType : uint8_t;
+
 enum class DistinctType : uint8_t;
 
 enum class DistinctnessPropagation : uint8_t;
@@ -1025,6 +1027,9 @@ const char* EnumUtil::ToChars<DialectCompatibilityMode>(DialectCompatibilityMode
 
 template<>
 const char* EnumUtil::ToChars<DistinctCountSource>(DistinctCountSource value);
+
+template<>
+const char* EnumUtil::ToChars<DistinctCountType>(DistinctCountType value);
 
 template<>
 const char* EnumUtil::ToChars<DistinctType>(DistinctType value);
@@ -2088,6 +2093,9 @@ DialectCompatibilityMode EnumUtil::FromString<DialectCompatibilityMode>(const ch
 
 template<>
 DistinctCountSource EnumUtil::FromString<DistinctCountSource>(const char *value);
+
+template<>
+DistinctCountType EnumUtil::FromString<DistinctCountType>(const char *value);
 
 template<>
 DistinctType EnumUtil::FromString<DistinctType>(const char *value);

@@ -1,4 +1,5 @@
 #include "duckdb/common/exception.hpp"
+#include "duckdb/common/operator/add.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/types/vector.hpp"
 #include "duckdb/function/compression/compression.hpp"
@@ -25,7 +26,9 @@ BaseStatistics::BaseStatistics(LogicalType type) {
 void BaseStatistics::Construct(BaseStatistics &stats, LogicalType type) {
 	stats.has_null = false;
 	stats.has_no_null = false;
+	stats.distinct_count_type = DistinctCountType::ESTIMATE;
 	stats.distinct_count = 0;
+	stats.distinct_count_lower_bound = 0;
 	memset(&stats.stats_union, 0, sizeof(stats.stats_union));
 	stats.type = std::move(type);
 	switch (GetStatsType(stats.type)) {
@@ -53,7 +56,9 @@ BaseStatistics::BaseStatistics(BaseStatistics &&other) noexcept {
 	std::swap(type, other.type);
 	has_null = other.has_null;
 	has_no_null = other.has_no_null;
+	distinct_count_type = other.distinct_count_type;
 	distinct_count = other.distinct_count;
+	distinct_count_lower_bound = other.distinct_count_lower_bound;
 	stats_union = other.stats_union;
 	std::swap(extra_data, other.extra_data);
 	std::swap(child_stats, other.child_stats);
@@ -63,7 +68,9 @@ BaseStatistics &BaseStatistics::operator=(BaseStatistics &&other) noexcept {
 	std::swap(type, other.type);
 	has_null = other.has_null;
 	has_no_null = other.has_no_null;
+	distinct_count_type = other.distinct_count_type;
 	distinct_count = other.distinct_count;
+	distinct_count_lower_bound = other.distinct_count_lower_bound;
 	stats_union = other.stats_union;
 	std::swap(extra_data, other.extra_data);
 	std::swap(child_stats, other.child_stats);
@@ -157,6 +164,9 @@ bool BaseStatistics::IsConstant() const {
 }
 
 void BaseStatistics::Merge(const BaseStatistics &other, StatsMergeType merge_type) {
+	if (merge_type == StatsMergeType::MERGE_STATS) {
+		MergeDistinctCount(other);
+	}
 	has_null = has_null || other.has_null;
 	has_no_null = has_no_null || other.has_no_null;
 	switch (GetStatsType()) {
@@ -217,8 +227,19 @@ void BaseStatistics::ResetAdditiveStatistics() {
 	}
 }
 
-idx_t BaseStatistics::GetDistinctCount() {
-	return distinct_count;
+idx_t BaseStatistics::GetDistinctCount() const {
+	return distinct_count_type == DistinctCountType::UPPER_BOUND ? 0 : distinct_count;
+}
+
+optional_idx BaseStatistics::GetDistinctCountUpperBound() const {
+	if (distinct_count_type == DistinctCountType::UPPER_BOUND) {
+		return optional_idx(distinct_count);
+	}
+	return {};
+}
+
+idx_t BaseStatistics::GetDistinctCountLowerBound() const {
+	return distinct_count_type == DistinctCountType::EXACT ? distinct_count : distinct_count_lower_bound;
 }
 
 BaseStatistics BaseStatistics::CreateUnknownType(LogicalType type) {
@@ -344,7 +365,9 @@ unique_ptr<BaseStatistics> BaseStatistics::ToUnique() const {
 void BaseStatistics::CopyBase(const BaseStatistics &other) {
 	has_null = other.has_null;
 	has_no_null = other.has_no_null;
+	distinct_count_type = other.distinct_count_type;
 	distinct_count = other.distinct_count;
+	distinct_count_lower_bound = other.distinct_count_lower_bound;
 }
 
 void BaseStatistics::Set(StatsInfo info) {
@@ -406,14 +429,38 @@ void BaseStatistics::CopyValidity(const BaseStatistics &stats) {
 	has_no_null = stats.has_no_null;
 }
 
-void BaseStatistics::SetDistinctCount(idx_t count) {
+void BaseStatistics::SetDistinctCount(idx_t count, DistinctCountType count_type) {
 	this->distinct_count = count;
+	distinct_count_type = count_type;
+	distinct_count_lower_bound = 0;
+}
+
+void BaseStatistics::MergeDistinctCount(const BaseStatistics &other) {
+	if (!other.CanHaveNoNull()) {
+		return;
+	}
+	if (!CanHaveNoNull()) {
+		SetDistinctCount(other.distinct_count, other.distinct_count_type);
+		distinct_count_lower_bound = other.distinct_count_lower_bound;
+		return;
+	}
+	idx_t upper_bound;
+	if (distinct_count_type == DistinctCountType::ESTIMATE ||
+	    other.distinct_count_type == DistinctCountType::ESTIMATE ||
+	    !TryAddOperator::Operation(distinct_count, other.distinct_count, upper_bound)) {
+		SetDistinctCount(0);
+		return;
+	}
+	// Both inputs can contribute values, and their domains may overlap.
+	auto lower_bound = MaxValue(GetDistinctCountLowerBound(), other.GetDistinctCountLowerBound());
+	SetDistinctCount(upper_bound, DistinctCountType::UPPER_BOUND);
+	distinct_count_lower_bound = lower_bound;
 }
 
 void BaseStatistics::Serialize(Serializer &serializer) const {
 	serializer.WriteProperty(100, "has_null", has_null);
 	serializer.WriteProperty(101, "has_no_null", has_no_null);
-	serializer.WriteProperty(102, "distinct_count", distinct_count);
+	serializer.WriteProperty(102, "distinct_count", GetDistinctCount());
 	serializer.WriteObject(103, "type_stats", [&](Serializer &serializer) {
 		switch (GetStatsType()) {
 		case StatisticsType::NUMERIC_STATS:
@@ -444,6 +491,13 @@ void BaseStatistics::Serialize(Serializer &serializer) const {
 			break;
 		}
 	});
+	if (serializer.ShouldSerialize(StorageVersion::V2_1_0)) {
+		serializer.WritePropertyWithDefault(104, "distinct_count_is_exact",
+		                                    distinct_count_type == DistinctCountType::EXACT, false);
+		serializer.WritePropertyWithDefault<idx_t>(
+		    105, "distinct_count_upper_bound",
+		    distinct_count_type == DistinctCountType::UPPER_BOUND ? distinct_count : 0, 0);
+	}
 }
 
 BaseStatistics BaseStatistics::Deserialize(Deserializer &deserializer) {
@@ -491,6 +545,13 @@ BaseStatistics BaseStatistics::Deserialize(Deserializer &deserializer) {
 			break;
 		}
 	});
+	if (deserializer.ReadPropertyWithDefault<bool>(104, "distinct_count_is_exact")) {
+		stats.distinct_count_type = DistinctCountType::EXACT;
+	}
+	auto upper_bound = deserializer.ReadPropertyWithDefault<idx_t>(105, "distinct_count_upper_bound");
+	if (upper_bound > 0) {
+		stats.SetDistinctCount(upper_bound, DistinctCountType::UPPER_BOUND);
+	}
 
 	return stats;
 }
@@ -527,8 +588,9 @@ Value BaseStatistics::ToStruct(bool exact) const {
 	}
 	children.emplace_back("has_null", Value::BOOLEAN(has_null));
 	children.emplace_back("has_no_null", Value::BOOLEAN(has_no_null));
-	if (distinct_count > 0) {
-		children.emplace_back("approx_unique", Value::UBIGINT(distinct_count));
+	auto count = GetDistinctCount();
+	if (count > 0) {
+		children.emplace_back("approx_unique", Value::UBIGINT(count));
 	}
 	return Value::STRUCT(std::move(children));
 }
@@ -547,7 +609,7 @@ void BaseStatistics::SetFromStruct(const Value &value, const string &path) {
 		has_no_null = BooleanValue::Get(field);
 	}
 	if (fields.TryGet("approx_unique", LogicalType::UBIGINT, field)) {
-		distinct_count = UBigIntValue::Get(field);
+		SetDistinctCount(UBigIntValue::Get(field));
 	}
 	switch (GetStatsType()) {
 	case StatisticsType::NUMERIC_STATS:
@@ -721,7 +783,7 @@ BaseStatistics BaseStatistics::FromConstantType(const Value &input) {
 
 BaseStatistics BaseStatistics::FromConstant(const Value &input) {
 	auto result = FromConstantType(input);
-	result.SetDistinctCount(1);
+	result.SetDistinctCount(1, input.IsNull() ? DistinctCountType::ESTIMATE : DistinctCountType::EXACT);
 	if (input.IsNull()) {
 		result.Set(StatsInfo::CAN_HAVE_NULL_VALUES);
 		result.Set(StatsInfo::CANNOT_HAVE_VALID_VALUES);
