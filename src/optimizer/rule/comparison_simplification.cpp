@@ -2,14 +2,18 @@
 #include "duckdb/optimizer/rule/comparison_simplification.hpp"
 
 #include "duckdb/common/helper.hpp"
+#include "duckdb/common/types.hpp"
 #include "duckdb/common/types/timestamp.hpp"
+#include "duckdb/common/types/value.hpp"
 #include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/optimizer/expression_rewriter.hpp"
 #include "duckdb/planner/expression/bound_between_expression.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
+#include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
 
 namespace duckdb {
@@ -206,6 +210,76 @@ ComparisonSimplificationRule::ComparisonSimplificationRule(ExpressionRewriter &r
 	root = std::move(op);
 }
 
+//! If the given expression is a row constructor, possibly wrapped in one cast, return it and set effective_type to the
+//! type the comparison is made in. A row returns an unnamed TUPLE, so that cast pairs the fields positionally; longer
+//! chains are not followed, since a later cast can pair STRUCT fields by name or lose precision. Apply rejects volatile
+//! and can-throw sides before extracting, so the cast that is followed cannot throw.
+static optional_ptr<BoundFunctionExpression> UnwrapRowConstructor(Expression &expr, LogicalType &effective_type) {
+	auto *current = &expr;
+	if (BoundCastExpression::IsCast(*current)) {
+		auto &cast = current->Cast<BoundFunctionExpression>();
+		if (BoundCastExpression::IsTryCast(cast)) {
+			// a failing try_cast yields NULL instead of an error - we cannot replicate that in the decomposed filters
+			return nullptr;
+		}
+		current = BoundCastExpression::ChildMutable(cast).get();
+	}
+	if (current->GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
+		return nullptr;
+	}
+	auto &function = current->Cast<BoundFunctionExpression>();
+	if (function.Function().GetName() != "row") {
+		return nullptr;
+	}
+	effective_type = expr.GetReturnType();
+	return &function;
+}
+
+//! Classify one side of a row comparison: a row constructor (possibly wrapped in one cast), or a folded TUPLE/STRUCT
+//! constant, e.g. row(42, 2) or {'y': 1, 'x': 2}. Does not modify the expression, so Apply can still reject the
+//! rewrite, and returns no row constructor for a constant side.
+static bool IsRowComparisonSide(Expression &expr, LogicalType &type, idx_t &field_count,
+                                optional_ptr<BoundFunctionExpression> &row) {
+	row = nullptr;
+	if (expr.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
+		auto &constant = expr.Cast<BoundConstantExpression>();
+		if (constant.GetValue().IsNull()) {
+			// a NULL constant is not a row of NULL fields: ROW(a, b) = NULL is never true
+			return false;
+		}
+		type = constant.GetValue().type();
+		if (type.id() != LogicalTypeId::TUPLE && type.id() != LogicalTypeId::STRUCT) {
+			return false;
+		}
+		field_count = StructValue::GetChildren(constant.GetValue()).size();
+		return true;
+	}
+	row = UnwrapRowConstructor(expr, type);
+	if (!row) {
+		return false;
+	}
+	// only tuple/struct comparisons compare element-wise; other types compare the value as a whole
+	if (type.id() != LogicalTypeId::TUPLE && type.id() != LogicalTypeId::STRUCT) {
+		return false;
+	}
+	field_count = row->GetChildren().size();
+	return true;
+}
+
+//! Move the fields out of a side that IsRowComparisonSide accepted - only called once the rewrite is certain
+static void MoveRowComparisonSide(Expression &expr, optional_ptr<BoundFunctionExpression> row,
+                                  vector<unique_ptr<Expression>> &children) {
+	if (!row) {
+		for (auto &child_value : StructValue::GetChildren(expr.Cast<BoundConstantExpression>().GetValue())) {
+			children.push_back(make_uniq<BoundConstantExpression>(child_value));
+		}
+		return;
+	}
+	for (auto &child : row->GetChildrenMutable()) {
+		children.push_back(std::move(child));
+	}
+}
+
 BetweenNullSimplificationRule::BetweenNullSimplificationRule(ExpressionRewriter &rewriter) : Rule(rewriter) {
 	auto between = make_uniq<FunctionExpressionMatcher>();
 	between->expr_type = make_uniq<SpecificExpressionTypeMatcher>(ExpressionType::COMPARE_BETWEEN);
@@ -232,44 +306,60 @@ unique_ptr<Expression> BetweenNullSimplificationRule::Apply(LogicalOperator &op,
 }
 
 RowComparisonSimplificationRule::RowComparisonSimplificationRule(ExpressionRewriter &rewriter) : Rule(rewriter) {
+	// both equality and IS NOT DISTINCT FROM compare the fields of a row with IS NOT DISTINCT FROM
+	vector<ExpressionType> types {ExpressionType::COMPARE_EQUAL, ExpressionType::COMPARE_NOT_DISTINCT_FROM};
 	auto comparison = make_uniq<ComparisonExpressionMatcher>();
-	comparison->expr_type = make_uniq<SpecificExpressionTypeMatcher>(ExpressionType::COMPARE_EQUAL);
+	comparison->expr_type = make_uniq<ManyExpressionTypeMatcher>(types);
+	// at least one side is a row constructor (a function), the other is a row constructor or a folded constant
 	comparison->matchers.push_back(make_uniq<ExpressionMatcher>(ExpressionClass::BOUND_FUNCTION));
-	comparison->matchers.push_back(make_uniq<ExpressionMatcher>(ExpressionClass::BOUND_FUNCTION));
+	comparison->matchers.push_back(make_uniq<ExpressionMatcher>());
+	comparison->policy = SetMatcher::Policy::SOME;
 	root = std::move(comparison);
 }
 
 unique_ptr<Expression> RowComparisonSimplificationRule::Apply(LogicalOperator &op,
                                                               vector<reference<Expression>> &bindings,
                                                               bool &changes_made, bool is_root) {
-	if (!is_root || op.type != LogicalOperatorType::LOGICAL_FILTER) {
+	auto &left = bindings[1].get();
+	auto &right = bindings[2].get();
+	// the matcher accepts every comparison, so identify the row sides before the checks walk the expressions
+	LogicalType left_type;
+	LogicalType right_type;
+	idx_t left_count = 0;
+	idx_t right_count = 0;
+	optional_ptr<BoundFunctionExpression> left_row;
+	optional_ptr<BoundFunctionExpression> right_row;
+	if (!IsRowComparisonSide(left, left_type, left_count, left_row) ||
+	    !IsRowComparisonSide(right, right_type, right_count, right_row)) {
 		return nullptr;
 	}
-	auto &left = bindings[1].get().Cast<BoundFunctionExpression>();
-	auto &right = bindings[2].get().Cast<BoundFunctionExpression>();
-	if (left.Function().GetName() != "row" || right.Function().GetName() != "row") {
+	// an empty row has nothing to unpack, and a failing field skips the rest, so volatile or can-throw children must
+	// keep their original evaluation
+	if (left_count == 0 || left.IsVolatile() || right.IsVolatile() || left.CanThrow() || right.CanThrow()) {
 		return nullptr;
 	}
-	auto &left_children = left.GetChildrenMutable();
-	auto &right_children = right.GetChildrenMutable();
-	if (left_children.empty() || left_children.size() != right_children.size()) {
+	if (left_type != right_type || left_count != right_count) {
 		return nullptr;
 	}
-	for (idx_t child_idx = 0; child_idx < left_children.size(); child_idx++) {
-		auto &left_child = *left_children[child_idx];
-		auto &right_child = *right_children[child_idx];
-		if (left_child.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
-		    right_child.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
-		    left_child.GetReturnType().IsNested() || left_child.GetReturnType() != right_child.GetReturnType()) {
-			return nullptr;
-		}
+	auto &child_types = StructType::GetChildTypes(left_type);
+	if (child_types.size() != left_count) {
+		return nullptr;
 	}
-
+	// moving the fields out of the comparison is destructive, so it happens last
+	vector<unique_ptr<Expression>> left_children;
+	vector<unique_ptr<Expression>> right_children;
+	MoveRowComparisonSide(left, left_row, left_children);
+	MoveRowComparisonSide(right, right_row, right_children);
+	// row comparisons compare fields with IS NOT DISTINCT FROM, which is equivalent in any context
 	auto result = make_uniq<BoundConjunctionExpression>(ExpressionType::CONJUNCTION_AND);
 	for (idx_t child_idx = 0; child_idx < left_children.size(); child_idx++) {
+		// the unwrapped children carry their original types - compare them in the aligned field type
+		auto left_child = BoundCastExpression::AddCastToType(GetContext(), std::move(left_children[child_idx]),
+		                                                     child_types[child_idx].second);
+		auto right_child = BoundCastExpression::AddCastToType(GetContext(), std::move(right_children[child_idx]),
+		                                                      child_types[child_idx].second);
 		result->GetChildrenMutable().push_back(BoundComparisonExpression::Create(
-		    ExpressionType::COMPARE_NOT_DISTINCT_FROM, std::move(left_children[child_idx]),
-		    std::move(right_children[child_idx])));
+		    ExpressionType::COMPARE_NOT_DISTINCT_FROM, std::move(left_child), std::move(right_child)));
 	}
 	return std::move(result);
 }
