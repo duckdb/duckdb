@@ -453,6 +453,40 @@ SELECT count(*) FROM ja a JOIN jb b ON a.k = b.k AND a.x < b.y
 ----
 1999563
 
+# ---- A nested or union condition widens a key an earlier format still describes as narrow ----
+# the nested comparison flattens the struct's children, which share the probe column's buffer with the later key
+statement ok
+CREATE TABLE np AS SELECT (i % 8)::BIGINT AS k, (hash(i) % 200)::BIGINT AS v FROM range(32768) r(i)
+
+statement ok
+CREATE TEMP TABLE nb AS SELECT i::BIGINT AS k, 200::BIGINT AS hi, 100::BIGINT AS lo FROM range(8) r(i)
+
+statement ok
+CHECKPOINT
+
+query III
+SELECT (SELECT count(*) FROM np p JOIN nb b ON p.k = b.k AND (p.v, p.k) < (b.hi, b.k) AND p.v > b.lo),
+       (SELECT count(*) FROM np p JOIN nb b ON p.k = b.k AND (p.v, p.k) IS DISTINCT FROM (b.hi, b.k) AND p.v > b.lo),
+       (SELECT count(*) FROM np p JOIN nb b ON p.k = b.k AND union_value(u := p.v) < union_value(u := b.hi) AND p.v > b.lo)
+----
+16201	16201	16201
+
+# ---- The join filter's range probe over a nullable narrow key, as a column and under an expression ----
+statement ok
+CREATE TABLE pn AS SELECT CASE WHEN i % 7 = 0 THEN NULL ELSE (hash(i) % 150)::BIGINT END AS k, (i % 5)::BIGINT AS g FROM range(32768) r(i)
+
+statement ok
+CREATE TEMP TABLE bn AS SELECT (i * 3)::BIGINT AS k FROM range(40) r(i)
+
+statement ok
+CHECKPOINT
+
+query III
+SELECT (SELECT count(*) FROM pn JOIN bn ON pn.k + 1 = bn.k + 1), (SELECT count(pn.k) FROM pn JOIN bn ON pn.k + 1 = bn.k + 1),
+       (SELECT count(*) FROM pn JOIN bn ON pn.k = bn.k AND pn.g + 1 > bn.k % 3)
+----
+7457	7457	7457
+
 # ---- Dense evaluation over a dictionary covers rows the statistics do not: division stays per row, + - * wrap ----
 statement ok
 CREATE TABLE dense_pr4 AS SELECT (hash(i) % 200)::BIGINT AS v FROM range(32768) r(i)

@@ -1,3 +1,4 @@
+#include "duckdb/common/vector/dictionary_vector.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector/for_vector.hpp"
 #include "duckdb/common/vector/struct_vector.hpp"
@@ -34,7 +35,8 @@ static idx_t TemplatedMatchLoop(const TupleDataVectorFormat &lhs_format, Selecti
 	// LHS; a bool key loads as a byte: the byte under a NULL row is unset, and only valid rows are compared
 	using LOAD_T = typename std::conditional<std::is_same<T, bool>::value, uint8_t, READ_T>::type;
 	const auto &lhs_sel = *lhs_format.unified.sel;
-	const auto lhs_data = UnifiedVectorFormat::GetData<LOAD_T>(lhs_format.unified);
+	// the read type is chosen by the caller: a format taken narrow may describe a key widened in place since
+	const auto lhs_data = UnifiedVectorFormat::GetDataUnsafe<LOAD_T>(lhs_format.unified);
 	const auto &lhs_validity = lhs_format.unified.validity;
 
 #if DUCKDB_SMALLER_BINARY(row_matcher_validity)
@@ -84,7 +86,9 @@ static idx_t TemplatedMatch(Vector &lhs, const TupleDataVectorFormat &lhs_format
 		                                                col_idx, child_functions, no_match_sel, no_match_count);
 	}
 	if constexpr (std::is_integral<T>::value && std::is_same<READ_T, T>::value) {
-		if (!StorageTypeCompatible<T>(lhs_format.unified.physical_type)) { // a FOR key, at its stored width
+		// a FOR key reads at its stored width, unless an earlier predicate widened the shared buffer in place
+		auto &payload = lhs.GetVectorType() == VectorType::DICTIONARY_VECTOR ? DictionaryVector::Child(lhs) : lhs;
+		if (!StorageTypeCompatible<T>(lhs_format.unified.physical_type) && ForVector::IsFor(payload)) {
 			return ForVector::DispatchStored(lhs_format.unified.physical_type, [&](auto s) {
 				return TemplatedMatch<NO_MATCH_SEL, T, OP, decltype(s)>(lhs, lhs_format, sel, count, rhs_layout,
 				                                                        rhs_row_locations, col_idx, child_functions,

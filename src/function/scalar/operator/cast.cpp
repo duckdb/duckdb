@@ -80,7 +80,7 @@ void CastFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	auto &source = args.data[0];
 	idx_t count = args.size();
 
-	if (ForVector::TryCast(source, result, count)) {
+	if (cast_data.bound_cast.CopiesNarrowPayload() && ForVector::TryCast(source, result, count)) {
 		return; // an integer cast of a narrow payload is a copy of the payload
 	}
 	// Constant inputs are handled by the generic function executor (cardinality is reduced to 1). NULL handling is

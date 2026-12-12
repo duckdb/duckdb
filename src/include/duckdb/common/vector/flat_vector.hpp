@@ -97,7 +97,7 @@ template <class T>
 struct VectorScatterWriter;
 
 struct FlatVector {
-	//! A FOR vector is a flat allocation: it passes the flat checks, and the data accessors widen it first
+	//! A FOR vector is a flat allocation: it passes the flat checks, but the data accessors do not widen it
 	static inline bool IsFlatOrFor(const Vector &vector) {
 		const auto type = vector.GetVectorType();
 		return type == VectorType::FLAT_VECTOR || type == VectorType::FOR_VECTOR;

@@ -436,6 +436,22 @@ TEST_CASE("Custom casts without statistics callbacks are not specialized", "[opt
 	REQUIRE(CHECK_COLUMN(reverse_result, 0, {8128}));
 }
 
+TEST_CASE("Registered integer casts run on narrow bitpacked payloads", "[optimizer][cast]") {
+	DuckDB db(TestCreatePath("registered_cast_narrow.db"));
+	Connection connection(db);
+	auto &casts = DBConfig::GetConfig(*connection.context).GetCastFunctions();
+	casts.RegisterCastFunction(LogicalType::BIGINT, LogicalType::TINYINT, BoundCastInfo(BigintToTinyintOffsetCast));
+	REQUIRE_NO_FAIL(connection.Query("SET force_compression = 'bitpacking'"));
+	REQUIRE_NO_FAIL(
+	    connection.Query("CREATE TABLE narrow_values AS SELECT (i % 100)::BIGINT i FROM range(16384) t(i)"));
+	REQUIRE_NO_FAIL(connection.Query("CHECKPOINT"));
+	auto result = connection.Query("SELECT sum(i::TINYINT), min(i::TINYINT), max(i::TINYINT) FROM narrow_values");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(CHECK_COLUMN(result, 0, {826720}));
+	REQUIRE(CHECK_COLUMN(result, 1, {1}));
+	REQUIRE(CHECK_COLUMN(result, 2, {100}));
+}
+
 TEST_CASE("Join filters preserve registered integer casts", "[optimizer][cast]") {
 	DuckDB db;
 	Connection connection(db);

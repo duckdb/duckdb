@@ -232,23 +232,30 @@ public:
 		const U min = this->min;
 		const U span = this->span;
 		const auto shift = this->shift;
-		idx_t found_count = 0;
-		for (idx_t i = 0; i < count; i++) {
-			const auto key_entry = key_entries[sel.get_index(i)];
-			if (!key_entry.IsValid()) {
-				continue;
-			}
-			const U comparable = CONVERTER::Convert(key_entry.GetValue());
-			const U y = comparable - min;
-			const U bit_idx = y >> shift;
-			const uint8_t in_range = y <= span;
-			const uint32_t word_idx = (bit_idx >> WORD_SHIFT) & (0U - in_range);
-			const uint8_t bit = (bitmap[word_idx] >> (bit_idx & WORD_MASK)) & 1ULL;
+		// one loop body, instantiated for the identity and for an index selection: no per-key selection test
+		auto lookup = [&](auto key_index) {
+			idx_t found_count = 0;
+			for (idx_t i = 0; i < count; i++) {
+				const auto key_entry = key_entries[key_index(i)];
+				if (!key_entry.IsValid()) {
+					continue;
+				}
+				const U comparable = CONVERTER::Convert(key_entry.GetValue());
+				const U y = comparable - min;
+				const U bit_idx = y >> shift;
+				const uint8_t in_range = y <= span;
+				const uint32_t word_idx = (bit_idx >> WORD_SHIFT) & (0U - in_range);
+				const uint8_t bit = (bitmap[word_idx] >> (bit_idx & WORD_MASK)) & 1ULL;
 
-			result_sel.set_index(found_count, i);
-			found_count += bit & in_range;
+				result_sel.set_index(found_count, i);
+				found_count += bit & in_range;
+			}
+			return found_count;
+		};
+		if (!sel.IsSet()) {
+			return lookup([](idx_t i) { return i; });
 		}
-		return found_count;
+		return lookup([&](idx_t i) { return sel.get_index_unsafe(i); });
 	}
 
 	template <typename T, typename CONVERTER, class KEYS>

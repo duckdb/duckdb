@@ -441,7 +441,14 @@ string Vector::ToString() const {
 	auto count = size();
 	string retval =
 	    VectorTypeToString(GetVectorType()) + " " + GetType().ToString() + ": " + to_string(count) + " = [ ";
-	if (buffer) {
+	if (GetVectorType() == VectorType::FOR_VECTOR) { // the payload at its stored width, left as it is
+		ForVector::DispatchStored(ForVector::StoredType(*this), [&](auto s) {
+			auto data = reinterpret_cast<const decltype(s) *>(FlatVector::GetDataUnsafe(*this));
+			for (idx_t i = 0; i < count; i++) {
+				retval += (FlatVector::IsNull(*this, i) ? string("NULL") : to_string(uint64_t(data[i]))) + ", ";
+			}
+		});
+	} else if (buffer) {
 		retval += Buffer().ToString(GetType(), count);
 	}
 	retval += "]";
