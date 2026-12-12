@@ -263,12 +263,29 @@ static bool IsTriviallyMappable(const MultiFileColumnDefinition &global_column,
 static unique_ptr<Expression> ApplyPushdownExtract(ClientContext &context, unique_ptr<Expression> expr,
                                                    const ColumnIndex &global_index);
 
+//! Whether a struct holds a scalar at any depth of its struct children
+static bool HasScalarChild(const MultiFileColumnDefinition &local_column) {
+	for (auto &child : local_column.children) {
+		if (!child.type.IsNested() || (child.type.id() == LogicalTypeId::STRUCT && HasScalarChild(child))) {
+			return true;
+		}
+	}
+	return false;
+}
+
 //! Any child read from the file carries the validity of its struct, a scalar one is the cheapest to read
 static ColumnIndex SelectValidityChild(const MultiFileColumnDefinition &local_column) {
 	auto &children = local_column.children;
 	for (idx_t i = 0; i < children.size(); i++) {
 		if (!children[i].type.IsNested()) {
 			return ColumnIndex(i);
+		}
+	}
+	for (idx_t i = 0; i < children.size(); i++) {
+		if (children[i].type.id() == LogicalTypeId::STRUCT && HasScalarChild(children[i])) {
+			vector<ColumnIndex> nested_child;
+			nested_child.push_back(SelectValidityChild(children[i]));
+			return ColumnIndex(i, std::move(nested_child));
 		}
 	}
 	for (idx_t i = 0; i < children.size(); i++) {

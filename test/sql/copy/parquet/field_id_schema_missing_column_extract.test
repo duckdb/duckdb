@@ -302,6 +302,57 @@ SELECT a, s.t.x FROM read_parquet('{TEST_DIR}/missing_extract_nested_list.parque
 3	NULL
 4	NULL
 
+# a struct whose struct children hold no plain field takes its validity from the list in the first of them
+query II
+SELECT a, s.x FROM read_parquet('{TEST_DIR}/missing_extract_nested_list.parquet', schema := MAP {
+	1: {name: 'a', type: 'INTEGER', default_value: NULL, children: NULL},
+	2: {name: 's', type: 'STRUCT(x INTEGER)', default_value: NULL, children: MAP {
+		8: {name: 'x', type: 'INTEGER', default_value: 9}}}
+}) ORDER BY a
+----
+1	9
+2	9
+3	9
+4	NULL
+
+# a plain field at any depth of a later struct child supplies the validity before a list in an earlier one
+statement ok
+COPY (SELECT * FROM (VALUES (1, {'t': {'l': ['\xFF'::BLOB]}, 'u': {'w': {'p': 1}}}),
+	(2, {'t': {'l': ['\xFF'::BLOB]}, 'u': {'w': NULL}}), (3, {'t': {'l': ['\xFF'::BLOB]}, 'u': NULL}), (4, NULL))
+	r(a, s)) TO '{TEST_DIR}/missing_extract_later_scalar.parquet'
+	(FIELD_IDS {a: 1, s: {__duckdb_field_id: 2, t: {__duckdb_field_id: 3, l: {__duckdb_field_id: 4, element: 5}},
+		u: {__duckdb_field_id: 6, w: {__duckdb_field_id: 7, p: 9}}}})
+
+query II
+SELECT a, s.x FROM read_parquet('{TEST_DIR}/missing_extract_later_scalar.parquet', schema := MAP {
+	1: {name: 'a', type: 'INTEGER', default_value: NULL, children: NULL},
+	2: {name: 's', type: 'STRUCT(x INTEGER)', default_value: NULL, children: MAP {
+		8: {name: 'x', type: 'INTEGER', default_value: 9}}}
+}) ORDER BY a
+----
+1	9
+2	9
+3	9
+4	NULL
+
+# binary_as_string makes the list elements invalid text, so this passes only where the list is not read
+query II
+SELECT a, s.x FROM read_parquet('{TEST_DIR}/missing_extract_later_scalar.parquet', schema := MAP {
+	1: {name: 'a', type: 'INTEGER', default_value: NULL, children: NULL},
+	2: {name: 's', type: 'STRUCT(x INTEGER)', default_value: NULL, children: MAP {
+		8: {name: 'x', type: 'INTEGER', default_value: 9}}}
+}, binary_as_string := true) ORDER BY a
+----
+1	9
+2	9
+3	9
+4	NULL
+
+statement error
+SELECT s.t.l FROM read_parquet('{TEST_DIR}/missing_extract_later_scalar.parquet', binary_as_string := true)
+----
+<REGEX>:.*Invalid string encoding.*
+
 # a struct within a list takes the default of a field the file lacks as a whole
 statement ok
 COPY (SELECT 1 AS a, [{'y': 1}, NULL] AS l) TO '{TEST_DIR}/missing_extract_list.parquet' (FIELD_IDS {a: 1, l: {__duckdb_field_id: 2, element: {__duckdb_field_id: 3, y: 5}}})
