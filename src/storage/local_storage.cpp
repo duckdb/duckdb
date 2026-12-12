@@ -694,11 +694,14 @@ idx_t LocalStorage::EstimatedSize() {
 idx_t LocalStorage::Delete(Context &context, DataTable &table, DuckTableEntry &table_entry, Vector &row_ids,
                            idx_t count) {
 	// A delete waits until a new index of another connection holds every appended row. Deletes do not exclude each
-	// other. An ALTER of another connection replaces the table under the exclusive lock, so the version is final.
+	// other. An ALTER of another connection that adds a constraint replaces the table under the exclusive lock, so
+	// the version is final. Other ALTERs replace the table and its storage without the lock.
 	auto index_key = LockNewIndexShared(table);
 	table.VerifyMainTable("delete from");
 	auto storage = table_manager.GetStorage(table);
-	D_ASSERT(storage);
+	if (!storage) {
+		throw TransactionException("The table was altered concurrently by a connection sharing the transaction");
+	}
 	auto flush_key = storage->LockShared();
 	CountWrite(context);
 	auto ids = FlatVector::GetDataMutable<row_t>(row_ids);
@@ -738,7 +741,10 @@ void LocalStorage::Update(Context &context, DataTable &table, DuckTableEntry &ta
                           const vector<PhysicalIndex> &column_ids, DataChunk &updates) {
 	D_ASSERT(updates.size() >= 1);
 	auto storage = table_manager.GetStorage(table);
-	D_ASSERT(storage);
+	if (!storage) {
+		// an ALTER of another connection replaced the table and its storage after the update checked its version
+		throw TransactionException("The table was altered concurrently by a connection sharing the transaction");
+	}
 
 	auto flush_key = storage->LockShared();
 	CountWrite(context);

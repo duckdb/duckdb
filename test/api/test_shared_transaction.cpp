@@ -1064,6 +1064,43 @@ TEST_CASE("CREATE UNIQUE INDEX gets the keys a joined connection deletes from co
 	RequireValue(owner, "SELECT count(*) FROM t", 100);
 }
 
+TEST_CASE("A DELETE of a joined connection planned before ALTER TABLE ADD COLUMN fails with a transaction conflict",
+          "[api][transaction]") {
+	DuckDB db(nullptr);
+	Connection owner(db);
+	Connection deleter(db);
+	RegisterHolds(owner);
+	REQUIRE_NO_FAIL(owner.Query("SET threads = 1"));
+	REQUIRE_NO_FAIL(owner.Query("CREATE TABLE p(i BIGINT, j BIGINT)"));
+	REQUIRE_NO_FAIL(owner.Query("BEGIN"));
+	REQUIRE_NO_FAIL(owner.Query("INSERT INTO p SELECT range, range FROM range(100)"));
+	auto share_id = ShareTransaction(owner);
+	REQUIRE_NO_FAIL(deleter.Query("JOIN TRANSACTION '" + share_id + "'"));
+
+	// the delete of the appended rows is held after it scanned the table, before it deletes
+	delete_hold.Arm();
+	unique_ptr<QueryResult> delete_result;
+	thread deletes([&]() {
+		delete_result =
+		    deleter.Query("DELETE FROM p USING range(1000000) r(k) WHERE p.i = r.k AND hold_delete(p.i + r.k) >= 100");
+	});
+	bool delete_held = WaitUntil([&]() { return delete_hold.held.load(); });
+	// the alter replaces the table and its storage without the new-index lock
+	auto alter_result = owner.Query("ALTER TABLE p ADD COLUMN k INTEGER");
+	delete_hold.Release();
+	deletes.join();
+	REQUIRE(delete_held);
+	REQUIRE_NO_FAIL(*alter_result);
+	REQUIRE_FAIL(delete_result);
+	REQUIRE(StringUtil::Contains(delete_result->GetError(), "Transaction conflict"));
+	// the failed delete aborted the transaction and the database stays usable
+	REQUIRE_NO_FAIL(owner.Query("ROLLBACK"));
+	REQUIRE_NO_FAIL(deleter.Query("ROLLBACK"));
+	RequireValue(owner, "SELECT count(*) FROM p", 0);
+	REQUIRE_NO_FAIL(owner.Query("INSERT INTO p VALUES (1, 1)"));
+	RequireValue(owner, "SELECT count(*) FROM p", 1);
+}
+
 static atomic<bool> rebind_update_armed {false};
 static string rebind_update_error;
 
