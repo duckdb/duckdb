@@ -14,11 +14,16 @@ require noforcestorage
 statement ok
 CALL enable_logging('FileSystem')
 
+# the log of the paths this test writes, so that a database a test config attaches does not count
+statement ok
+CREATE TEMP VIEW fsync_log AS
+SELECT * FROM duckdb_logs_parsed('FileSystem') WHERE path = '{TEST_DIR}' OR path LIKE '{TEST_DIR}/%fsync_%'
+
 statement ok
 COPY (SELECT 42 AS i) TO '{TEST_DIR}/fsync_off.parquet'
 
 query I
-SELECT count(*) FROM duckdb_logs_parsed('FileSystem') WHERE op = 'SYNC'
+SELECT count(*) FROM fsync_log WHERE op = 'SYNC'
 ----
 0
 
@@ -41,7 +46,7 @@ COPY (SELECT 42 AS i) TO '{TEST_DIR}/fsync_single.json' (FSYNC NULL)
 NULL is not supported as a valid option for COPY option "fsync"
 
 query I
-SELECT replace(path, '{TEST_DIR}', 'TEST_DIR') FROM duckdb_logs_parsed('FileSystem') WHERE op = 'SYNC' ORDER BY ALL
+SELECT replace(path, '{TEST_DIR}', 'TEST_DIR') FROM fsync_log WHERE op = 'SYNC' ORDER BY ALL
 ----
 TEST_DIR
 TEST_DIR
@@ -63,7 +68,7 @@ statement ok
 COPY (SELECT 42 AS i) TO '{TEST_DIR}/fsync_single.csv.zst' (FSYNC)
 
 query I
-SELECT replace(path, '{TEST_DIR}', 'TEST_DIR') FROM duckdb_logs_parsed('FileSystem') WHERE op = 'SYNC' ORDER BY ALL
+SELECT replace(path, '{TEST_DIR}', 'TEST_DIR') FROM fsync_log WHERE op = 'SYNC' ORDER BY ALL
 ----
 TEST_DIR
 TEST_DIR
@@ -84,7 +89,7 @@ COPY (SELECT 43 AS i) TO '{TEST_DIR}/fsync_single.parquet' (FSYNC)
 
 query I
 SELECT list(replace(path, '{TEST_DIR}', 'TEST_DIR') ORDER BY timestamp)
-FROM duckdb_logs_parsed('FileSystem') WHERE op = 'SYNC'
+FROM fsync_log WHERE op = 'SYNC'
 ----
 [TEST_DIR/tmp_fsync_single.parquet, TEST_DIR]
 
@@ -104,7 +109,7 @@ statement ok
 COPY fsync_tbl TO '{TEST_DIR}/fsync_batch.parquet' (FSYNC)
 
 query I
-SELECT replace(path, '{TEST_DIR}', 'TEST_DIR') FROM duckdb_logs_parsed('FileSystem') WHERE op = 'SYNC' ORDER BY ALL
+SELECT replace(path, '{TEST_DIR}', 'TEST_DIR') FROM fsync_log WHERE op = 'SYNC' ORDER BY ALL
 ----
 TEST_DIR
 TEST_DIR/fsync_batch.parquet
@@ -117,7 +122,7 @@ statement ok
 COPY (SELECT i % 2 AS p, i FROM range(10) t(i)) TO '{TEST_DIR}/fsync_part' (FORMAT parquet, PARTITION_BY p, FSYNC)
 
 query I
-SELECT replace(path, '{TEST_DIR}', 'TEST_DIR') FROM duckdb_logs_parsed('FileSystem') WHERE op = 'SYNC' ORDER BY ALL
+SELECT replace(path, '{TEST_DIR}', 'TEST_DIR') FROM fsync_log WHERE op = 'SYNC' ORDER BY ALL
 ----
 TEST_DIR
 TEST_DIR/fsync_part
@@ -136,7 +141,7 @@ COPY (SELECT i FROM range(10000) t(i)) TO '{TEST_DIR}/fsync_rotate'
 
 query II
 SELECT count(*) > 1, list(file ORDER BY file) = (
-	SELECT list(path ORDER BY path) FROM duckdb_logs_parsed('FileSystem') WHERE op = 'SYNC' AND path LIKE '%.parquet')
+	SELECT list(path ORDER BY path) FROM fsync_log WHERE op = 'SYNC' AND path LIKE '%.parquet')
 FROM glob('{TEST_DIR}/fsync_rotate/*.parquet')
 ----
 true	true
@@ -164,12 +169,12 @@ SELECT count(*) FILTER (WHERE path LIKE '%.parquet') > 1,
 	list(path ORDER BY path) FILTER (WHERE path LIKE '%.parquet') =
 		(SELECT list(file ORDER BY file) FROM glob('{TEST_DIR}/fsync_rotate_sorted/*.parquet')),
 	max(timestamp) FILTER (WHERE path LIKE '%.parquet') < min(timestamp) FILTER (WHERE path NOT LIKE '%.parquet')
-FROM duckdb_logs_parsed('FileSystem') WHERE op = 'SYNC'
+FROM fsync_log WHERE op = 'SYNC'
 ----
 true	true	true
 
 query I
-SELECT replace(path, '{TEST_DIR}', 'TEST_DIR') FROM duckdb_logs_parsed('FileSystem')
+SELECT replace(path, '{TEST_DIR}', 'TEST_DIR') FROM fsync_log
 WHERE op = 'SYNC' AND path NOT LIKE '%.parquet' ORDER BY ALL
 ----
 TEST_DIR
@@ -191,7 +196,7 @@ COPY (FROM fsync_tbl UNION ALL FROM fsync_tbl) TO '{TEST_DIR}/fsync_batch.parque
 query II
 SELECT list(replace(path, '{TEST_DIR}', 'TEST_DIR') ORDER BY timestamp) FILTER (WHERE op = 'SYNC'),
 	count(*) FILTER (WHERE op = 'OPEN' AND path = '{TEST_DIR}')
-FROM duckdb_logs_parsed('FileSystem')
+FROM fsync_log
 ----
 [TEST_DIR/tmp_fsync_batch.parquet, TEST_DIR]	2
 
@@ -213,7 +218,7 @@ COPY (FROM fsync_tbl UNION ALL FROM fsync_tbl) TO '{TEST_DIR}/fsync_batch.parque
 query II
 SELECT list(replace(path, '{TEST_DIR}', 'TEST_DIR') ORDER BY timestamp) FILTER (WHERE op = 'SYNC'),
 	count(*) FILTER (WHERE op = 'OPEN' AND path = '{TEST_DIR}')
-FROM duckdb_logs_parsed('FileSystem')
+FROM fsync_log
 ----
 [TEST_DIR/tmp_fsync_batch.parquet, TEST_DIR]	2
 
@@ -228,7 +233,7 @@ statement ok
 COPY (SELECT 42 AS i) TO '/dev/null' (FORMAT csv, FSYNC)
 
 query I
-SELECT count(*) FROM duckdb_logs_parsed('FileSystem') WHERE op = 'SYNC'
+SELECT count(*) FROM duckdb_logs_parsed('FileSystem') WHERE op = 'SYNC' AND path LIKE '/dev%'
 ----
 0
 
@@ -240,7 +245,7 @@ statement ok
 COPY (SELECT 42 AS i) TO '{TEST_DIR}/fsync_mode_none.parquet' (FSYNC)
 
 query I
-SELECT count(*) FROM duckdb_logs_parsed('FileSystem') WHERE op = 'SYNC'
+SELECT count(*) FROM fsync_log WHERE op = 'SYNC'
 ----
 0
 
