@@ -661,6 +661,51 @@ TEST_CASE("CREATE UNIQUE INDEX holds the keys the transaction deleted before a j
 	RequireValue(owner, "SELECT count(*) FROM t", 3);
 }
 
+TEST_CASE("An insert of a joined connection waits for the deleted keys of a new unique index", "[api][transaction]") {
+	DuckDB db(nullptr);
+	Connection owner(db);
+	Connection writer(db);
+	RegisterHolds(owner);
+	// the generated column holds an insert before its unique constraints are checked
+	REQUIRE_NO_FAIL(owner.Query("CREATE TABLE t(i BIGINT, g BIGINT GENERATED ALWAYS AS (hold_insert(i)))"));
+	REQUIRE_NO_FAIL(owner.Query("INSERT INTO t SELECT range FROM range(100000)"));
+	REQUIRE_NO_FAIL(owner.Query("BEGIN"));
+	REQUIRE_NO_FAIL(owner.Query("DELETE FROM t"));
+	REQUIRE_NO_FAIL(owner.Query("INSERT INTO t VALUES (100000)"));
+	auto share_id = ShareTransaction(owner);
+	REQUIRE_NO_FAIL(writer.Query("JOIN TRANSACTION '" + share_id + "'"));
+	auto &indexes = GetTable(owner, "t").GetDataTableInfo()->GetIndexes();
+
+	// the insert of a deleted key is held before it checks the unique indexes
+	insert_hold.Arm();
+	unique_ptr<QueryResult> insert_result;
+	thread insert([&]() { insert_result = writer.Query("INSERT INTO t VALUES (99999)"); });
+	bool insert_held = WaitUntil([&]() { return insert_hold.held.load(); });
+
+	// the insert goes on as soon as the new index is published, while the deleted keys are being collected for it
+	unique_ptr<QueryResult> index_result;
+	atomic<bool> index_done {false};
+	thread index([&]() {
+		index_result = owner.Query("CREATE UNIQUE INDEX ux ON t(i)");
+		index_done = true;
+	});
+	WaitWithoutDeadline([&]() { return index_done || indexes.CountBuiltIndexes() == 1; });
+	insert_hold.Release();
+	insert.join();
+	index.join();
+	REQUIRE(insert_held);
+	REQUIRE_NO_FAIL(*index_result);
+	REQUIRE_NO_FAIL(*insert_result);
+	RequireValue(owner, "SELECT count(*) FROM t", 2);
+	REQUIRE_NO_FAIL(owner.Query("COMMIT"));
+	REQUIRE_NO_FAIL(writer.Query("COMMIT"));
+	// the deleted keys left the index, the inserted keys are enforced
+	REQUIRE_FAIL(writer.Query("INSERT INTO t VALUES (99999)"));
+	REQUIRE_FAIL(writer.Query("INSERT INTO t VALUES (100000)"));
+	REQUIRE_NO_FAIL(writer.Query("INSERT INTO t VALUES (0)"));
+	RequireValue(owner, "SELECT count(*) FROM t", 3);
+}
+
 TEST_CASE("A new unique index of a joined connection stalls only the statements on its table", "[api][transaction]") {
 	DuckDB db(nullptr);
 	Connection owner(db);
