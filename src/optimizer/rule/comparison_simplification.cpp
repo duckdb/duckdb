@@ -210,20 +210,17 @@ ComparisonSimplificationRule::ComparisonSimplificationRule(ExpressionRewriter &r
 	root = std::move(op);
 }
 
-//! If the given expression is a row constructor, return it. Wrapping casts are only followed when they cannot
-//! throw - Apply checks that first - and the outermost cast target (or the row's own type) becomes effective_type.
+//! If the given expression is a row constructor, possibly wrapped in one cast, return it and set effective_type to the
+//! type the comparison is made in. A row returns an unnamed TUPLE, so that cast pairs the fields positionally; longer
+//! chains are not followed, since a later cast can pair STRUCT fields by name or lose precision. Apply rejects volatile
+//! and can-throw sides before extracting, so the cast that is followed cannot throw.
 static optional_ptr<BoundFunctionExpression> UnwrapRowConstructor(Expression &expr, LogicalType &effective_type) {
 	auto *current = &expr;
-	auto has_cast = false;
-	while (current->GetExpressionClass() == ExpressionClass::BOUND_FUNCTION && BoundCastExpression::IsCast(*current)) {
+	if (BoundCastExpression::IsCast(*current)) {
 		auto &cast = current->Cast<BoundFunctionExpression>();
 		if (BoundCastExpression::IsTryCast(cast)) {
 			// a failing try_cast yields NULL instead of an error - we cannot replicate that in the decomposed filters
 			return nullptr;
-		}
-		if (!has_cast) {
-			effective_type = cast.GetReturnType();
-			has_cast = true;
 		}
 		current = BoundCastExpression::ChildMutable(cast).get();
 	}
@@ -234,14 +231,12 @@ static optional_ptr<BoundFunctionExpression> UnwrapRowConstructor(Expression &ex
 	if (function.Function().GetName() != "row") {
 		return nullptr;
 	}
-	if (!has_cast) {
-		effective_type = function.GetReturnType();
-	}
+	effective_type = expr.GetReturnType();
 	return &function;
 }
 
-//! Extract one side of a row comparison: a row constructor (possibly wrapped in casts), or a folded
-//! TUPLE/STRUCT constant (the binder folds row(a, b) with constant arguments into a single Value).
+//! Extract one side of a row comparison: a row constructor (possibly wrapped in one cast), or a folded TUPLE/STRUCT
+//! constant, e.g. row(42, 2) or {'y': 1, 'x': 2}.
 static bool ExtractRowComparisonSide(Expression &expr, LogicalType &type, vector<unique_ptr<Expression>> &children) {
 	if (expr.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
 		auto &constant = expr.Cast<BoundConstantExpression>();
