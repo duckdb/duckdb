@@ -269,6 +269,7 @@ public:
 	bool CanFetch(DataTable &table, const row_t row_id);
 	TableIndexList &GetIndexes(Context &context, DataTable &table);
 	shared_ptr<LocalTableStorage> GetStorage(const DataTable &table);
+	shared_ptr<LocalTableStorage> GetOrCreateStorage(Context &context, DataTable &table);
 
 	void VerifyNewConstraint(Context &context, DataTable &parent, const BoundConstraint &constraint);
 	//! Verifies the transaction-local unique indexes of the table for an append

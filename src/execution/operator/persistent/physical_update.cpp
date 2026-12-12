@@ -31,27 +31,7 @@ PhysicalUpdate::PhysicalUpdate(PhysicalPlan &physical_plan, vector<LogicalType> 
     : PhysicalOperator(physical_plan, PhysicalOperatorType::UPDATE, std::move(types), estimated_cardinality),
       tableref(tableref), table(table), columns(std::move(columns)), expressions(std::move(expressions)),
       bound_defaults(std::move(bound_defaults)), bound_constraints(std::move(bound_constraints)),
-      return_chunk(return_chunk), capture_old_rows(capture_old_rows), old_row_columns(std::move(old_row_columns)),
-      index_update(false) {
-	auto &indexes = table.GetDataTableInfo().get()->GetIndexes();
-	auto index_columns = indexes.GetIndexedColumns();
-
-	unordered_set<column_t> update_columns;
-	update_columns.reserve(this->columns.size());
-	for (const auto col : this->columns) {
-		update_columns.insert(col.index);
-	}
-
-	for (const auto &col : table.Columns()) {
-		if (index_columns.find(col.Physical().index) == index_columns.end()) {
-			continue;
-		}
-		if (update_columns.find(col.Physical().index) == update_columns.end()) {
-			continue;
-		}
-		index_update = true;
-		break;
-	}
+      return_chunk(return_chunk), capture_old_rows(capture_old_rows), old_row_columns(std::move(old_row_columns)) {
 }
 
 //===--------------------------------------------------------------------===//
@@ -103,8 +83,7 @@ class UpdateLocalState : public LocalSinkState {
 public:
 	UpdateLocalState(ClientContext &context, DataTable &table, const vector<unique_ptr<Expression>> &expressions,
 	                 const vector<LogicalType> &table_types, const vector<unique_ptr<Expression>> &bound_defaults,
-	                 const vector<unique_ptr<BoundConstraint>> &bound_constraints, bool capture_old_rows,
-	                 bool index_update)
+	                 const vector<unique_ptr<BoundConstraint>> &bound_constraints, bool capture_old_rows)
 	    : table_types(table_types), bound_constraints(bound_constraints) {
 		// Only DEFAULT columns are computed into the update chunk, all other columns reference the input.
 		auto &allocator = Allocator::Get(context);
@@ -124,26 +103,8 @@ public:
 			default_executor = make_uniq<ExpressionExecutor>(context, bound_defaults);
 		}
 
-		// The mock and delete chunks only reference other vectors.
+		// The mock chunk only references other vectors.
 		mock_chunk.InitializeEmpty(table_types);
-		if (index_update) {
-			delete_chunk.InitializeEmpty(table_types);
-
-			// Only unique indexes keep delete entries, so only their key columns are fetched; the rest are NULL.
-			auto unique_columns = table.GetDataTableInfo()->GetIndexes().GetUniqueIndexColumns();
-			vector<column_t> sorted_columns(unique_columns.begin(), unique_columns.end());
-			std::sort(sorted_columns.begin(), sorted_columns.end());
-			vector<LogicalType> fetch_types;
-			fetch_column_ids.reserve(sorted_columns.size());
-			fetch_types.reserve(sorted_columns.size());
-			for (auto col : sorted_columns) {
-				fetch_column_ids.emplace_back(col);
-				fetch_types.push_back(table_types[col]);
-			}
-			if (!fetch_column_ids.empty()) {
-				fetch_chunk.Initialize(allocator, fetch_types);
-			}
-		}
 
 		// When capturing OLD rows, the return chunk holds the NEW image followed by the OLD image.
 		if (capture_old_rows) {
@@ -156,10 +117,6 @@ public:
 	vector<LogicalType> table_types;
 	DataChunk update_chunk;
 	DataChunk mock_chunk;
-	DataChunk delete_chunk;
-	//! Sorted unique-index key columns fetched into fetch_chunk for the delete indexes
-	vector<StorageIndex> fetch_column_ids;
-	DataChunk fetch_chunk;
 	DataChunk combined_chunk;
 	unique_ptr<ExpressionExecutor> default_executor;
 	unique_ptr<TableDeleteState> delete_state;
@@ -284,31 +241,7 @@ SinkResultType PhysicalUpdate::Sink(ExecutionContext &context, DataChunk &chunk,
 		del_row_ids.Slice(row_ids, sel, update_count);
 	}
 
-	auto &delete_chunk = index_update ? l_state.delete_chunk : l_state.mock_chunk;
-	delete_chunk.Reset();
-
-	// Without unique indexes the delete chunk stays empty, so no delete index entries are added.
-	if (index_update && !l_state.fetch_column_ids.empty()) {
-		auto &column_ids = l_state.fetch_column_ids;
-		auto &fetch_chunk = l_state.fetch_chunk;
-		// Fetch needs a flat vector, but deduplication may have sliced del_row_ids into a dictionary.
-		del_row_ids.Flatten();
-		fetch_chunk.Reset();
-		auto fetch_state = ColumnFetchState(context.client);
-		auto &transaction = DuckTransaction::Get(context.client, table.db);
-		table.Fetch(transaction, fetch_chunk, column_ids, del_row_ids, update_count, fetch_state);
-
-		idx_t fetch_idx = 0;
-		for (idx_t i = 0; i < delete_chunk.ColumnCount(); i++) {
-			if (fetch_idx < column_ids.size() && column_ids[fetch_idx].GetPrimaryIndex() == i) {
-				delete_chunk.data[i].Reference(fetch_chunk.data[fetch_idx++]);
-			} else {
-				delete_chunk.data[i].Reference(Value(l_state.table_types[i]), count_t(update_count));
-			}
-		}
-		delete_chunk.CheckCardinality(update_count);
-	}
-
+	// the delete fetches the keys of the deleted rows for the delete indexes
 	auto &delete_state = l_state.GetDeleteState(table, tableref, context.client);
 	table.Delete(delete_state, context.client, tableref, del_row_ids, update_count);
 
@@ -319,7 +252,7 @@ SinkResultType PhysicalUpdate::Sink(ExecutionContext &context, DataChunk &chunk,
 	}
 	mock_chunk.CheckCardinality(update_count);
 
-	table.LocalAppend(tableref, context.client, mock_chunk, bound_constraints, del_row_ids, delete_chunk);
+	table.LocalAppend(tableref, context.client, mock_chunk, bound_constraints);
 	if (return_chunk) {
 		if (capture_old_rows) {
 			// Apply the dedup/del+insert selection vector to the OLD columns so they line up with the NEW image.
@@ -340,7 +273,7 @@ unique_ptr<GlobalSinkState> PhysicalUpdate::GetGlobalSinkState(ClientContext &co
 
 unique_ptr<LocalSinkState> PhysicalUpdate::GetLocalSinkState(ExecutionContext &context) const {
 	return make_uniq<UpdateLocalState>(context.client, table, expressions, table.GetTypes(), bound_defaults,
-	                                   bound_constraints, capture_old_rows, index_update);
+	                                   bound_constraints, capture_old_rows);
 }
 
 static bool RowIdsAreSorted(Vector &row_ids, idx_t count) {

@@ -140,10 +140,6 @@ public:
 	                 bool unsafe);
 	//! Finalizes a transaction-local append
 	void FinalizeLocalAppend(LocalAppendState &state);
-	//! Append a chunk to the transaction-local storage of this table and update the delete indexes.
-	void LocalAppend(DuckTableEntry &table, ClientContext &context, DataChunk &chunk,
-	                 const vector<unique_ptr<BoundConstraint>> &bound_constraints, Vector &row_ids,
-	                 DataChunk &delete_chunk);
 	//! Appends to the transaction-local storage of this table
 	void LocalAppend(DuckTableEntry &table, ClientContext &context, DataChunk &chunk,
 	                 const vector<unique_ptr<BoundConstraint>> &bound_constraints, bool unsafe = false);
@@ -168,8 +164,9 @@ public:
 
 	unique_ptr<TableDeleteState> InitializeDelete(TableCatalogEntry &table, ClientContext &context,
 	                                              const vector<unique_ptr<BoundConstraint>> &bound_constraints);
-	//! Delete the entries with the specified row identifier from the table. The keys of the rows in the delete chunk,
-	//! if given, enter the transaction-local delete indexes together with the delete
+	//! Delete the entries with the specified row identifier from the table. The keys of the deleted committed rows
+	//! enter the transaction-local delete indexes together with the delete, taken from the delete chunk where it
+	//! carries their columns and fetched by row id otherwise
 	idx_t Delete(TableDeleteState &state, ClientContext &context, DuckTableEntry &table_entry, Vector &row_ids,
 	             idx_t count, optional_ptr<DataChunk> delete_chunk = nullptr);
 
@@ -339,6 +336,9 @@ private:
 	void VerifyNewConstraint(ClientContext &context, LocalStorage &local_storage, DataTable &parent,
 	                         const BoundConstraint &constraint);
 
+	//! Appends the keys of committed rows a statement deletes to the transaction-local delete indexes
+	void AppendToDeleteIndexes(TableDeleteState &state, ClientContext &context, LocalStorage &local_storage,
+	                           Vector &row_ids, idx_t offset, idx_t count, optional_ptr<DataChunk> delete_chunk);
 	//! Verify constraints with a chunk from the Delete containing all columns of the table
 	void VerifyDeleteConstraints(optional_ptr<LocalTableStorage> storage, TableDeleteState &state,
 	                             ClientContext &context, DataChunk &chunk);

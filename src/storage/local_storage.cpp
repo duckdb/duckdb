@@ -987,6 +987,10 @@ shared_ptr<LocalTableStorage> LocalStorage::GetStorage(const DataTable &table) {
 	return table_manager.GetStorage(table);
 }
 
+shared_ptr<LocalTableStorage> LocalStorage::GetOrCreateStorage(Context &context, DataTable &table) {
+	return table_manager.GetOrCreateStorage(context, table);
+}
+
 void LocalStorage::VerifyNewConstraint(Context &context, DataTable &parent, const BoundConstraint &constraint) {
 	auto storage = table_manager.GetStorage(parent);
 	if (!storage) {

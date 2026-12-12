@@ -717,6 +717,43 @@ TEST_CASE("A new unique index of a joined connection stalls only the statements 
 	REQUIRE_FAIL(writer.Query("INSERT INTO c VALUES (2)"));
 }
 
+TEST_CASE("A DELETE planned before CREATE UNIQUE INDEX gives the new index the keys of the rows it deletes",
+          "[api][transaction]") {
+	// without a unique index the delete carries no values, with the primary key it carries only the key column
+	for (auto create_table : {"CREATE TABLE t(i BIGINT, j BIGINT)", "CREATE TABLE t(i BIGINT PRIMARY KEY, j BIGINT)"}) {
+		DuckDB db(nullptr);
+		Connection owner(db);
+		Connection deleter(db);
+		RegisterHolds(owner);
+		REQUIRE_NO_FAIL(owner.Query(create_table));
+		REQUIRE_NO_FAIL(owner.Query("INSERT INTO t SELECT range, range FROM range(100)"));
+		REQUIRE_NO_FAIL(owner.Query("BEGIN"));
+		auto share_id = ShareTransaction(owner);
+		REQUIRE_NO_FAIL(deleter.Query("JOIN TRANSACTION '" + share_id + "'"));
+
+		// the delete is planned with the indexes of the table at that time and held in its scan
+		delete_hold.Arm();
+		unique_ptr<QueryResult> delete_result;
+		thread deletes([&]() { delete_result = deleter.Query("DELETE FROM t WHERE hold_delete(i) < 50"); });
+		bool delete_held = WaitUntil([&]() { return delete_hold.held.load(); });
+		REQUIRE_NO_FAIL(owner.Query("CREATE UNIQUE INDEX ux ON t(j)"));
+		delete_hold.Release();
+		deletes.join();
+		REQUIRE(delete_held);
+		REQUIRE_NO_FAIL(*delete_result);
+		RequireValue(owner, "SELECT count(*) FROM t", 50);
+		// the deleted keys are free in the transaction, the remaining keys are enforced
+		REQUIRE_NO_FAIL(deleter.Query("INSERT INTO t VALUES (1000, 10)"));
+		RequireValue(owner, "SELECT count(*) FROM t", 51);
+		REQUIRE_NO_FAIL(owner.Query("COMMIT"));
+		REQUIRE_NO_FAIL(deleter.Query("COMMIT"));
+		REQUIRE_FAIL(owner.Query("INSERT INTO t VALUES (1001, 10)"));
+		REQUIRE_FAIL(owner.Query("INSERT INTO t VALUES (1001, 60)"));
+		REQUIRE_NO_FAIL(owner.Query("INSERT INTO t VALUES (1001, 20)"));
+		RequireValue(owner, "SELECT count(*) FROM t", 52);
+	}
+}
+
 TEST_CASE("ALTER TABLE ADD PRIMARY KEY holds the keys the transaction deleted before a joined connection checks a "
           "foreign key",
           "[api][transaction]") {

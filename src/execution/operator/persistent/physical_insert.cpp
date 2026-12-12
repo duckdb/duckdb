@@ -296,7 +296,7 @@ static idx_t PerformOnConflictAction(InsertLocalState &lstate, InsertGlobalState
 	if (!op.parallel && op.return_chunk) {
 		gstate.return_collection.Append(append_chunk);
 	}
-	data_table.LocalAppend(table, context.client, append_chunk, op.bound_constraints, row_ids, append_chunk);
+	data_table.LocalAppend(table, context.client, append_chunk, op.bound_constraints);
 	return update_chunk.size();
 }
 

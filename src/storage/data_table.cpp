@@ -7,6 +7,7 @@
 
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
+#include "duckdb/common/algorithm.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/exception/transaction_exception.hpp"
 #include "duckdb/common/helper.hpp"
@@ -1207,18 +1208,6 @@ void DataTable::LocalWALAppend(DuckTableEntry &table, ClientContext &context, Da
 	storage.FinalizeLocalAppend(append_state);
 }
 
-void DataTable::LocalAppend(DuckTableEntry &table, ClientContext &context, DataChunk &chunk,
-                            const vector<unique_ptr<BoundConstraint>> &bound_constraints, Vector &row_ids,
-                            DataChunk &delete_chunk) {
-	LocalAppendState append_state;
-	auto &storage = table.GetStorage();
-	storage.InitializeLocalAppend(append_state, table, context, bound_constraints);
-	append_state.storage->AppendToDeleteIndexes(row_ids, delete_chunk);
-
-	storage.LocalAppend(append_state, table, context, chunk, false);
-	storage.FinalizeLocalAppend(append_state);
-}
-
 void DataTable::LocalAppend(DuckTableEntry &table, ClientContext &context, ColumnDataCollection &collection,
                             const vector<unique_ptr<BoundConstraint>> &bound_constraints,
                             optional_ptr<const vector<LogicalIndex>> column_ids) {
@@ -1561,6 +1550,68 @@ unique_ptr<TableDeleteState> DataTable::InitializeDelete(TableCatalogEntry &tabl
 	return result;
 }
 
+void DataTable::AppendToDeleteIndexes(TableDeleteState &state, ClientContext &context, LocalStorage &local_storage,
+                                      Vector &row_ids, idx_t offset, idx_t count,
+                                      optional_ptr<DataChunk> delete_chunk) {
+	if (!HasUniqueIndexes()) {
+		return;
+	}
+	// The statement was planned with the unique indexes of that time. The keys of an index it does not know, which
+	// another connection sharing the transaction created since, are fetched by row id.
+	auto unique_columns = info->indexes.GetUniqueIndexColumns();
+	bool chunk_complete = delete_chunk != nullptr;
+	for (auto column : unique_columns) {
+		if (!chunk_complete) {
+			break;
+		}
+		chunk_complete =
+		    std::binary_search(state.delete_chunk_columns.begin(), state.delete_chunk_columns.end(), column);
+	}
+	auto storage = local_storage.GetOrCreateStorage(context.GetContext(), *this);
+	if (chunk_complete) {
+		if (offset == 0 && count == delete_chunk->size()) {
+			storage->AppendToDeleteIndexes(row_ids, *delete_chunk);
+			return;
+		}
+		DataChunk batch_chunk;
+		batch_chunk.InitializeEmpty(delete_chunk->GetTypes());
+		batch_chunk.Slice(*delete_chunk, offset, offset + count);
+		storage->AppendToDeleteIndexes(row_ids, batch_chunk);
+		return;
+	}
+	vector<column_t> sorted_columns(unique_columns.begin(), unique_columns.end());
+	std::sort(sorted_columns.begin(), sorted_columns.end());
+	auto types = GetTypes();
+	vector<StorageIndex> column_ids;
+	vector<LogicalType> fetch_types;
+	for (auto column : sorted_columns) {
+		column_ids.emplace_back(column);
+		fetch_types.push_back(types[column]);
+	}
+	// the row ids come along, as rows that are no longer visible are skipped
+	column_ids.emplace_back(COLUMN_IDENTIFIER_ROW_ID);
+	fetch_types.push_back(LogicalType::ROW_TYPE);
+	DataChunk fetch_chunk;
+	fetch_chunk.Initialize(Allocator::Get(db), fetch_types, count);
+	ColumnFetchState fetch_state(context);
+	Fetch(DuckTransaction::Get(context, db), fetch_chunk, column_ids, row_ids, count, fetch_state);
+	if (fetch_chunk.size() == 0) {
+		return;
+	}
+	DataChunk table_chunk;
+	table_chunk.InitializeEmpty(types);
+	idx_t fetch_idx = 0;
+	for (idx_t i = 0; i < types.size(); i++) {
+		if (fetch_idx < sorted_columns.size() && sorted_columns[fetch_idx] == i) {
+			table_chunk.data[i].Reference(fetch_chunk.data[fetch_idx++]);
+		} else {
+			table_chunk.data[i].Reference(Value(types[i]), count_t(fetch_chunk.size()));
+		}
+	}
+	table_chunk.CheckCardinality(fetch_chunk.size());
+	storage->AppendToDeleteIndexes(fetch_chunk.data.back(), table_chunk);
+}
+
 idx_t DataTable::Delete(TableDeleteState &state, ClientContext &context, DuckTableEntry &table_entry,
                         Vector &row_identifiers, idx_t count, optional_ptr<DataChunk> delete_chunk) {
 	D_ASSERT(row_identifiers.GetType().InternalType() == ROW_TYPE);
@@ -1571,7 +1622,6 @@ idx_t DataTable::Delete(TableDeleteState &state, ClientContext &context, DuckTab
 	auto &transaction = DuckTransaction::Get(context, db);
 	auto &local_storage = LocalStorage::Get(transaction);
 	auto storage = local_storage.GetStorage(*this);
-	D_ASSERT(!delete_chunk || storage);
 
 	row_identifiers.Flatten();
 	auto ids = FlatVector::GetDataMutable<row_t>(row_identifiers);
@@ -1616,16 +1666,7 @@ idx_t DataTable::Delete(TableDeleteState &state, ClientContext &context, DuckTab
 		// The keys enter the delete indexes and the rows are deleted under one lock. A new index of another connection
 		// that shares the transaction either collects the deleted rows or gets the keys from this delete.
 		auto index_key = local_storage.LockNewIndexShared(*this);
-		if (delete_chunk) {
-			if (current_count == count) {
-				storage->AppendToDeleteIndexes(offset_ids, *delete_chunk);
-			} else {
-				DataChunk batch_chunk;
-				batch_chunk.InitializeEmpty(delete_chunk->GetTypes());
-				batch_chunk.Slice(*delete_chunk, current_offset, pos);
-				storage->AppendToDeleteIndexes(offset_ids, batch_chunk);
-			}
-		}
+		AppendToDeleteIndexes(state, context, local_storage, offset_ids, current_offset, current_count, delete_chunk);
 		auto committed_count = row_groups->Delete(transaction, table_entry, ids + current_offset, current_count);
 		if (committed_count > 0) {
 			context.CountWrite();
