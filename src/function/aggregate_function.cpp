@@ -237,15 +237,15 @@ bool AggregateFunctionProperties::operator!=(const AggregateFunctionProperties &
 
 bool AggregateFunctionCallbacks::operator==(const AggregateFunctionCallbacks &rhs) const {
 	return state_size == rhs.state_size && initialize == rhs.initialize && update == rhs.update &&
-	       combine == rhs.combine && finalize == rhs.finalize &&
-	       init_local_state_finalize == rhs.init_local_state_finalize && cluster_update == rhs.cluster_update &&
-	       window == rhs.window && window_init == rhs.window_init && window_batch == rhs.window_batch &&
-	       bind == rhs.bind && unbind == rhs.unbind && destructor == rhs.destructor && statistics == rhs.statistics &&
-	       serialize == rhs.serialize && deserialize == rhs.deserialize && direct_rewrite == rhs.direct_rewrite &&
-	       rewrite == rhs.rewrite && rewrite_policy == rhs.rewrite_policy &&
-	       rewrite_optimizer_type == rhs.rewrite_optimizer_type && rewrite_cost == rhs.rewrite_cost &&
-	       get_state_type == rhs.get_state_type && state_value_read == rhs.state_value_read &&
-	       export_aggregate_state == rhs.export_aggregate_state &&
+	       update_without_allocation == rhs.update_without_allocation && combine == rhs.combine &&
+	       finalize == rhs.finalize && init_local_state_finalize == rhs.init_local_state_finalize &&
+	       cluster_update == rhs.cluster_update && window == rhs.window && window_init == rhs.window_init &&
+	       window_batch == rhs.window_batch && bind == rhs.bind && unbind == rhs.unbind &&
+	       destructor == rhs.destructor && statistics == rhs.statistics && serialize == rhs.serialize &&
+	       deserialize == rhs.deserialize && direct_rewrite == rhs.direct_rewrite && rewrite == rhs.rewrite &&
+	       rewrite_policy == rhs.rewrite_policy && rewrite_optimizer_type == rhs.rewrite_optimizer_type &&
+	       rewrite_cost == rhs.rewrite_cost && get_state_type == rhs.get_state_type &&
+	       state_value_read == rhs.state_value_read && export_aggregate_state == rhs.export_aggregate_state &&
 	       import_aggregate_state == rhs.import_aggregate_state && init_window_state == rhs.init_window_state;
 }
 

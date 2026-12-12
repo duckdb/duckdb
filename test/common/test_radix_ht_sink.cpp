@@ -1604,6 +1604,99 @@ TEST_CASE("Parked aggregate arenas can refuse an otherwise profitable local resi
 	}
 }
 
+TEST_CASE("Lookup updates can reuse initialized first and bitstring states", "[radix_ht_sink]") {
+	SECTION("First preserves its initialized value") {
+		RadixSinkFixture fixture("512MB", true, LogicalType::VARCHAR, 1, "first(i::VARCHAR)");
+		const Value initial(string(128, 'a'));
+		fixture.SetPayload(initial);
+		fixture.Keys(0, 512);
+		fixture.Sink();
+
+		auto &ht = *fixture.Local().ht;
+		AggregateHTLookupState lookup;
+		SelectionVector found(STANDARD_VECTOR_SIZE);
+		auto count = ht.LookupGroups(fixture.chunk, lookup, found);
+		REQUIRE(count == STANDARD_VECTOR_SIZE);
+		REQUIRE(ht.CanUpdateExistingGroups(lookup, found, count, fixture.filter));
+		const auto arena_size = ht.GetAggregateAllocator()->AllocationSize();
+		fixture.SetPayload(Value(string(4096, 'b')));
+		ht.UpdateExistingGroups(lookup, found, count, fixture.payload, fixture.filter);
+		REQUIRE(ht.GetAggregateAllocator()->AllocationSize() == arena_size);
+		fixture.Combine(0);
+		REQUIRE(fixture.ScanGroupCount(initial) == 512);
+	}
+	SECTION("Bitstring updates only the selected existing groups") {
+		RadixSinkFixture fixture("512MB", true, LogicalType::VARCHAR, 1, "bitstring_agg(i::INTEGER, 0, 4095)");
+		fixture.payload.Destroy();
+		fixture.payload.Initialize(*fixture.con.context, {LogicalType::INTEGER});
+		fixture.SetPayload(Value::INTEGER(7));
+		fixture.Keys(0, 512);
+		fixture.Sink();
+
+		auto &ht = *fixture.Local().ht;
+		AggregateHTLookupState lookup;
+		SelectionVector found(STANDARD_VECTOR_SIZE);
+		fixture.chunk.Reset();
+		fixture.payload.Reset();
+		{
+			auto keys = FlatVector::Writer<string_t>(fixture.chunk.data[0], STANDARD_VECTOR_SIZE);
+			auto values = FlatVector::Writer<int32_t>(fixture.payload.data[0], STANDARD_VECTOR_SIZE);
+			for (idx_t i = 0; i < STANDARD_VECTOR_SIZE; i++) {
+				const bool existing = i % 2 == 0;
+				const auto key = (i / 2) % 512 + (existing ? 0 : 512);
+				keys.WriteValue(string_t(std::to_string(key)));
+				values.WriteValue(existing ? 17 : 31);
+			}
+		}
+		fixture.chunk.CheckCardinality(STANDARD_VECTOR_SIZE);
+		fixture.payload.CheckCardinality(STANDARD_VECTOR_SIZE);
+		auto count = ht.LookupGroups(fixture.chunk, lookup, found);
+		REQUIRE(count == STANDARD_VECTOR_SIZE / 2);
+		REQUIRE(ht.CanUpdateExistingGroups(lookup, found, count, fixture.filter));
+		const auto arena_size = ht.GetAggregateAllocator()->AllocationSize();
+		ht.UpdateExistingGroups(lookup, found, count, fixture.payload, fixture.filter);
+		REQUIRE(ht.Count() == 512);
+		REQUIRE(ht.GetAggregateAllocator()->AllocationSize() == arena_size);
+		auto expected = fixture.con.Query("SELECT bitstring_agg(i::INTEGER, 0, 4095) FROM (VALUES (7), (17)) t(i)");
+		REQUIRE_NO_FAIL(*expected);
+		auto expected_chunk = expected->Fetch();
+		REQUIRE(expected_chunk);
+		const auto expected_value = expected_chunk->GetValue(0, 0);
+		fixture.Combine(0);
+		REQUIRE(fixture.ScanGroupCount(expected_value) == 512);
+	}
+}
+
+TEST_CASE("Lookup hits can require new aggregate state allocation", "[radix_ht_sink]") {
+	for (const bool initialized : {false, true}) {
+		const auto expression = initialized ? "last(i::VARCHAR)" : "any_value(i::VARCHAR)";
+		RadixSinkFixture fixture("512MB", true, LogicalType::VARCHAR, 1, expression);
+		fixture.Keys(0, 512);
+		if (initialized) {
+			fixture.SetPayload(Value("small"));
+		}
+		fixture.Sink();
+		auto &ht = *fixture.Local().ht;
+		AggregateHTLookupState lookup;
+		SelectionVector found(STANDARD_VECTOR_SIZE);
+		auto count = ht.LookupGroups(fixture.chunk, lookup, found);
+		REQUIRE(count == STANDARD_VECTOR_SIZE);
+		REQUIRE_FALSE(ht.CanUpdateExistingGroups(lookup, found, count, fixture.filter));
+	}
+	RadixSinkFixture fixture("512MB", true, LogicalType::VARCHAR, 1, "bitstring_agg(i::INTEGER, 0, 4095)");
+	fixture.payload.Destroy();
+	fixture.payload.Initialize(*fixture.con.context, {LogicalType::INTEGER});
+	fixture.SetPayload(Value(LogicalType::INTEGER));
+	fixture.Keys(0, 512);
+	fixture.Sink();
+	auto &ht = *fixture.Local().ht;
+	AggregateHTLookupState lookup;
+	SelectionVector found(STANDARD_VECTOR_SIZE);
+	auto count = ht.LookupGroups(fixture.chunk, lookup, found);
+	REQUIRE(count == STANDARD_VECTOR_SIZE);
+	REQUIRE_FALSE(ht.CanUpdateExistingGroups(lookup, found, count, fixture.filter));
+}
+
 TEST_CASE("Adaptive growth preserves rows under memory pressure", "[radix_ht_sink]") {
 	DBConfig config;
 	auto &failure = AggregateAllocationFailure::Install(config);
