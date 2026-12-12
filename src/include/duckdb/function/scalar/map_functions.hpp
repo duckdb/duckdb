@@ -25,4 +25,14 @@ struct MapContainsFun {
 	static ScalarFunction GetFunction();
 };
 
+struct MapExtractValuesFun {
+	static constexpr const char *Name = "__internal_map_extract_values";
+	static constexpr const char *Parameters = "map,key1,...";
+	static constexpr const char *Description = "Returns a tuple with the value for each of the given constant keys, or NULL where the key is not contained in the map.";
+	static constexpr const char *Example = "";
+	static constexpr const char *Categories = "";
+
+	static ScalarFunction GetFunction();
+};
+
 } // namespace duckdb

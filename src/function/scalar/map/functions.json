@@ -5,5 +5,13 @@
         "description": "Checks if a map contains a given key.",
         "example": "map_contains(MAP {'key1': 10, 'key2': 20, 'key3': 30}, 'key2')",
         "type": "scalar_function"
+    },
+    {
+        "name": "__internal_map_extract_values",
+        "struct": "MapExtractValuesFun",
+        "parameters": "map,key1,...",
+        "description": "Returns a tuple with the value for each of the given constant keys, or NULL where the key is not contained in the map.",
+        "example": "",
+        "type": "scalar_function"
     }
 ]
