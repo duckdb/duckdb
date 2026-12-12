@@ -82,7 +82,7 @@ public:
 
 	//! Whether we've called Finalize
 	bool finalized;
-	//! Native lookup, external aggregation, or deferred raw input.
+	//! Partition and lookup policy shared by the local sinks.
 	atomic<RadixHTSinkMode> sink_mode {RadixHTSinkMode::NATIVE};
 	//! Whether the recursive runtime reset this sink for reuse across iterations
 	atomic<bool> iteration_reused;
@@ -113,7 +113,7 @@ public:
 	atomic<idx_t> exported_radix_bits {0};
 
 	//! Largest observed scratch space for a raw writer.
-	idx_t raw_writer_size DUCKDB_GUARDED_BY(lock) = 0;
+	atomic<idx_t> raw_writer_size {0};
 
 	//! Partitions that are finalized during GetData
 	vector<unique_ptr<AggregatePartition>> partitions;
@@ -147,10 +147,11 @@ public:
 	void PrepareForSpill(RadixHTGlobalSinkState &gstate);
 	bool NeedsSpillPreparation(idx_t capacity) const;
 	bool TrackLiveMemory(RadixHTGlobalSinkState &gstate);
-	RadixHTSharedPressure CheckSharedPressure(const RadixHTGlobalSinkState &gstate, idx_t additional_bytes);
+	RadixHTSharedPressure CheckSharedPressure(const RadixHTGlobalSinkState &gstate, idx_t additional_bytes,
+	                                          bool admitting_input = false);
 	void PublishLiveMemory(const RadixHTGlobalSinkState &gstate);
-	bool ReserveInputWriter(RadixHTGlobalSinkState &gstate, const DataChunk &payload) const;
-	void BufferInput(RadixHTGlobalSinkState &gstate, DataChunk &payload, const unsafe_vector<idx_t> &filter);
+	bool TryDeferInput(RadixHTGlobalSinkState &gstate, DataChunk &payload, const unsafe_vector<idx_t> &filter);
+	void SealForDeferredInput(RadixHTGlobalSinkState &gstate);
 	void ReleaseLiveMemory();
 
 	//! Detach native rows or start appending new rows at a wider radix width.
@@ -181,14 +182,19 @@ public:
 	RadixHTConfig::LocalState partitioning;
 	RadixHTAdaptivity adaptivity;
 
-	//! Lazily bound group hash for deferred input after sealing the native table.
+	//! Group hash for deferred input. Once allocated, this owner cannot insert new native groups.
 	unique_ptr<ChunkHasher> raw_hasher;
 
 	//! Native and exported local contributions at their actual widths.
 	unique_ptr<RadixHTContribution> contribution;
 
 private:
+	bool ReserveInputWriter(RadixHTGlobalSinkState &gstate, const DataChunk &groups, const DataChunk &payload,
+	                        bool release_table) const;
+	void BufferInput(RadixHTGlobalSinkState &gstate, DataChunk &groups, DataChunk &payload,
+	                 const unsafe_vector<idx_t> &filter, optional_ptr<Vector> hashes = nullptr);
 	void UpdateLiveMemory(idx_t spillable_size, idx_t arena_size);
+	unique_ptr<AggregateHTLookupState> deferred_lookup;
 	shared_ptr<RadixHTLiveMemory> live_memory;
 	idx_t live_arena_bytes = 0;
 	idx_t live_spillable_bytes = 0;

@@ -109,15 +109,12 @@ RadixHTLocalSinkState::~RadixHTLocalSinkState() {
 }
 
 idx_t RadixHTGlobalSinkState::GetSinkCapacity() const {
-	return sink_mode >= RadixHTSinkMode::COMPACT_EXTERNAL ? GroupedAggregateHashTable::InitialCapacity()
+	return sink_mode == RadixHTSinkMode::COMPACT_EXTERNAL ? GroupedAggregateHashTable::InitialCapacity()
 	                                                      : config.sink_capacity;
 }
 
 bool RadixHTLocalSinkState::TrackLiveMemory(RadixHTGlobalSinkState &gstate) {
 	const auto mode = gstate.sink_mode.load();
-	if (mode == RadixHTSinkMode::RAW_INPUT) {
-		return false;
-	}
 	const auto track_arenas = gstate.HasNativeAggregates();
 	if (!gstate.live_memory || gstate.iteration_reused ||
 	    (mode == RadixHTSinkMode::COMPACT_EXTERNAL && !track_arenas)) {
@@ -168,16 +165,21 @@ void RadixHTLocalSinkState::PublishLiveMemory(const RadixHTGlobalSinkState &gsta
 }
 
 RadixHTSharedPressure RadixHTLocalSinkState::CheckSharedPressure(const RadixHTGlobalSinkState &gstate,
-                                                                 idx_t additional_bytes) {
-	if (!live_memory || gstate.sink_mode == RadixHTSinkMode::RAW_INPUT) {
+                                                                 idx_t additional_bytes, bool admitting_input) {
+	if (!live_memory) {
 		return RadixHTSharedPressure::NONE;
 	}
 
 	auto &memory = *gstate.temporary_memory_state;
-	const auto usable_reservation = [&]() {
+	const auto protected_bytes = [&]() {
+		return gstate.retained_arena_size.load() + gstate.number_of_threads * gstate.raw_writer_size.load();
+	};
+	const auto available_reservation = [&]() {
 		const auto grant = memory.GetReservation();
-		const auto retained = gstate.retained_arena_size.load();
-		return RadixHTConfig::UsableMemory(grant - MinValue(grant, retained));
+		return grant - MinValue(grant, protected_bytes());
+	};
+	const auto usable_reservation = [&]() {
+		return RadixHTConfig::UsableMemory(available_reservation());
 	};
 	UpdatePublishedBytes(live_memory->spillable_bytes, live_spillable_bytes, live_spillable_bytes + additional_bytes);
 	if (live_memory->tables <= gstate.number_of_threads || live_memory->GetDemand() <= usable_reservation()) {
@@ -185,12 +187,11 @@ RadixHTSharedPressure RadixHTLocalSinkState::CheckSharedPressure(const RadixHTGl
 	}
 	const annotated_lock_guard<annotated_mutex> guard {gstate.lock};
 	const auto demand = live_memory->GetDemand();
-	if (gstate.sink_mode == RadixHTSinkMode::RAW_INPUT || live_memory->tables <= gstate.number_of_threads ||
-	    demand <= usable_reservation()) {
+	if (live_memory->tables <= gstate.number_of_threads || demand <= usable_reservation()) {
 		return RadixHTSharedPressure::NONE;
 	}
 
-	const auto retained = gstate.retained_arena_size.load();
+	const auto retained = protected_bytes();
 	const auto available = gstate.memory_limit - MinValue(gstate.memory_limit, retained);
 	if (demand <= RadixHTConfig::UsableMemory(available)) {
 		const auto required = RadixHTConfig::RequiredReservation(demand);
@@ -198,7 +199,9 @@ RadixHTSharedPressure RadixHTLocalSinkState::CheckSharedPressure(const RadixHTGl
 		memory.SetRemainingSizeAndUpdateReservation(gstate.context.GetContext(),
 		                                            MaxValue(request, memory.GetRemainingSize()));
 	}
-	const auto usable = usable_reservation();
+	// Recheck the whole grant before deferring input. Optional index growth keeps its headroom.
+	const auto available_for_input = admitting_input && live_memory->arena_bytes.load();
+	const auto usable = available_for_input ? available_reservation() : usable_reservation();
 	if (live_memory->tables <= gstate.number_of_threads || live_memory->GetDemand() <= usable) {
 		return RadixHTSharedPressure::NONE;
 	}
@@ -239,6 +242,7 @@ void RadixHTLocalSinkState::PrepareForSpill(RadixHTGlobalSinkState &gstate) {
 
 void RadixHTLocalSinkState::ResetForReuse(const RadixPartitionedHashTable &radix_ht, RadixHTGlobalSinkState &gstate) {
 	ReleaseLiveMemory();
+	deferred_lookup.reset();
 	raw_hasher.reset();
 	group_chunk.Reset();
 	if (radix_ht.grouping_set.empty()) {
@@ -475,8 +479,11 @@ static void UpdateSinkReservation(ClientContext &context, RadixHTGlobalSinkState
 	    RadixHTConfig::RequiredReservation(gstate.minimum_reservation +
 	                                       gstate.number_of_threads * gstate.block_alloc_size) +
 	    gstate.retained_arena_size.load();
-	temporary_memory_state.SetMinimumReservation(aggregate_allocator_size * gstate.number_of_threads +
-	                                             minimum_reservation);
+	auto floor = aggregate_allocator_size * gstate.number_of_threads + minimum_reservation;
+	if (gstate.raw_writer_size) {
+		floor = MaxValue(floor, temporary_memory_state.GetMinimumReservation());
+	}
+	temporary_memory_state.SetMinimumReservation(floor);
 	// Grow from current demand, not the previous request, which might not have been granted.
 	const auto remaining_size =
 	    MaxValue<idx_t>(gstate.retained_arena_size.load() + 2 * gstate.number_of_threads * required_size,
@@ -524,14 +531,22 @@ static idx_t EstimateChunkGrowth(const RadixHTGlobalSinkState &gstate, const Rad
 	return bytes;
 }
 
-bool RadixHTLocalSinkState::ReserveInputWriter(RadixHTGlobalSinkState &gstate, const DataChunk &payload) const {
-	const auto bytes = gstate.block_alloc_size + group_chunk.size() * sizeof(hash_t) + group_chunk.GetDataSize() +
-	                   payload.GetDataSize();
+bool RadixHTLocalSinkState::ReserveInputWriter(RadixHTGlobalSinkState &gstate, const DataChunk &groups,
+                                               const DataChunk &payload, bool release_table) const {
+	const auto bytes =
+	    gstate.block_alloc_size + groups.size() * sizeof(hash_t) + groups.GetDataSize() + payload.GetDataSize();
+	const auto blocks = bytes / gstate.block_alloc_size + (bytes % gstate.block_alloc_size != 0);
+	const auto writer = blocks * gstate.block_alloc_size;
+	if (writer <= gstate.raw_writer_size.load()) {
+		return true;
+	}
 	const annotated_lock_guard<annotated_mutex> guard {gstate.lock};
+	if (writer <= gstate.raw_writer_size.load()) {
+		return true;
+	}
 	const auto demand = gstate.live_memory->GetDemand();
-	// Only this owner will release its index and pinned rows before the append.
-	const auto outstanding = gstate.retained_arena_size.load() + demand - MinValue(demand, live_spillable_bytes);
-	const auto writer = MaxValue(bytes, gstate.raw_writer_size);
+	const auto released = release_table ? MinValue(demand, live_spillable_bytes) : 0;
+	const auto outstanding = gstate.retained_arena_size.load() + demand - released;
 	if (outstanding >= gstate.memory_limit || writer > (gstate.memory_limit - outstanding) / gstate.number_of_threads) {
 		return false;
 	}
@@ -550,18 +565,22 @@ bool RadixHTLocalSinkState::ReserveInputWriter(RadixHTGlobalSinkState &gstate, c
 	return true;
 }
 
-void RadixHTLocalSinkState::BufferInput(RadixHTGlobalSinkState &gstate, DataChunk &payload,
-                                        const unsafe_vector<idx_t> &filter) {
+void RadixHTLocalSinkState::SealForDeferredInput(RadixHTGlobalSinkState &gstate) {
+	const auto arena = ht ? ht->GetAggregateAllocator()->AllocationSize() : 0;
+	deferred_lookup.reset();
+	if (ht) {
+		DetachData();
+		ht.reset();
+	}
+	const annotated_lock_guard<annotated_mutex> guard {gstate.lock};
+	gstate.retained_arena_size += arena;
+	ReleaseLiveMemory();
+}
+
+void RadixHTLocalSinkState::BufferInput(RadixHTGlobalSinkState &gstate, DataChunk &groups, DataChunk &payload,
+                                        const unsafe_vector<idx_t> &filter, optional_ptr<Vector> hashes) {
 	if (!raw_hasher) {
-		raw_hasher = make_uniq<ChunkHasher>(gstate.context, group_chunk.GetTypes());
-		const auto arena = ht ? ht->GetAggregateAllocator()->AllocationSize() : 0;
-		if (ht) {
-			DetachData();
-			ht.reset();
-		}
-		const annotated_lock_guard<annotated_mutex> guard {gstate.lock};
-		gstate.retained_arena_size += arena;
-		ReleaseLiveMemory();
+		raw_hasher = make_uniq<ChunkHasher>(gstate.context, groups.GetTypes());
 	}
 	auto &partitions = contribution->raw[0];
 	if (partitions.empty()) {
@@ -569,7 +588,7 @@ void RadixHTLocalSinkState::BufferInput(RadixHTGlobalSinkState &gstate, DataChun
 	}
 	auto &runs = partitions.front();
 	if (runs.empty() || runs.back().filter != filter) {
-		auto types = group_chunk.GetTypes();
+		auto types = groups.GetTypes();
 		types.push_back(LogicalType::HASH);
 		for (auto &column : payload.data) {
 			types.push_back(column.GetType());
@@ -581,17 +600,78 @@ void RadixHTLocalSinkState::BufferInput(RadixHTGlobalSinkState &gstate, DataChun
 	DataChunk rows;
 	rows.InitializeEmpty(collection.Types());
 	idx_t column = 0;
-	for (auto &group : group_chunk.data) {
+	for (auto &group : groups.data) {
 		rows.data[column++].Reference(group);
 	}
-	Vector hashes(LogicalType::HASH);
-	raw_hasher->Hash(group_chunk, hashes);
-	rows.data[column++].Reference(hashes);
+	Vector computed_hashes(LogicalType::HASH);
+	if (!hashes) {
+		raw_hasher->Hash(groups, computed_hashes);
+		hashes = computed_hashes;
+	}
+	rows.data[column++].Reference(*hashes);
 	for (auto &argument : payload.data) {
 		rows.data[column++].Reference(argument);
 	}
-	rows.SetChildCardinality(group_chunk.size());
+	rows.SetChildCardinality(groups.size());
 	collection.Append(rows);
+}
+
+bool RadixHTLocalSinkState::TryDeferInput(RadixHTGlobalSinkState &gstate, DataChunk &payload,
+                                          const unsafe_vector<idx_t> &filter) {
+	// Replace the projected insert charge with the current table charge before reserving a writer.
+	if (ht) {
+		PublishLiveMemory(gstate);
+	} else if (live_memory) {
+		UpdateLiveMemory(0, 0);
+	}
+	if (ht && ht->Count()) {
+		if (!deferred_lookup) {
+			deferred_lookup = make_uniq<AggregateHTLookupState>();
+		}
+		auto &lookup = *deferred_lookup;
+		SelectionVector hits(STANDARD_VECTOR_SIZE);
+		const auto hit_count = ht->LookupGroups(group_chunk, lookup, hits);
+		if (ht->CanUpdateExistingGroups(lookup, hits, hit_count, filter)) {
+			const auto miss_count = group_chunk.size() - hit_count;
+			if (!miss_count) {
+				ht->UpdateExistingGroups(lookup, hits, hit_count, payload, filter);
+				return true;
+			}
+			// LookupGroups reports hits in input order.
+			SelectionVector misses(STANDARD_VECTOR_SIZE);
+			idx_t hit = 0;
+			idx_t miss = 0;
+			for (idx_t row = 0; row < group_chunk.size(); row++) {
+				if (hit < hit_count && row == hits.get_index(hit)) {
+					hit++;
+				} else {
+					misses.set_index(miss++, row);
+				}
+			}
+			D_ASSERT(miss == miss_count);
+			DataChunk keys;
+			DataChunk arguments;
+			keys.InitializeEmpty(group_chunk.GetTypes());
+			arguments.InitializeEmpty(payload.GetTypes());
+			keys.Slice(group_chunk, misses, miss_count, 0);
+			arguments.Slice(payload, misses, miss_count, 0);
+			if (ReserveInputWriter(gstate, keys, arguments, false)) {
+				Vector hashes(LogicalType::HASH);
+				hashes.Slice(lookup.hashes, misses, miss_count);
+				BufferInput(gstate, keys, arguments, filter, hashes);
+				ht->UpdateExistingGroups(lookup, hits, hit_count, payload, filter);
+				return true;
+			}
+		}
+	}
+	if (!ReserveInputWriter(gstate, group_chunk, payload, true)) {
+		return false;
+	}
+	if (ht || live_memory) {
+		SealForDeferredInput(gstate);
+	}
+	BufferInput(gstate, group_chunk, payload, filter);
+	return true;
 }
 
 void RadixPartitionedHashTable::Sink(ExecutionContext &context, DataChunk &chunk, OperatorSinkInput &input,
@@ -605,8 +685,9 @@ void RadixPartitionedHashTable::Sink(ExecutionContext &context, DataChunk &chunk
 		lstate.registered = true;
 	}
 	bool buffer_input = false;
-	if (lstate.TrackLiveMemory(gstate)) {
-		const auto pressure = lstate.CheckSharedPressure(gstate, EstimateChunkGrowth(gstate, lstate, chunk.size()));
+	if (!lstate.raw_hasher && lstate.TrackLiveMemory(gstate)) {
+		const auto pressure =
+		    lstate.CheckSharedPressure(gstate, EstimateChunkGrowth(gstate, lstate, chunk.size()), true);
 		if (pressure != RadixHTSharedPressure::NONE && gstate.live_memory->arena_bytes.load()) {
 			// Small lookup cycles can continue updating existing states in place.
 			const auto compact = GroupedAggregateHashTable::InitialCapacity();
@@ -621,15 +702,11 @@ void RadixPartitionedHashTable::Sink(ExecutionContext &context, DataChunk &chunk
 			}
 		}
 	}
-	if (buffer_input || gstate.sink_mode == RadixHTSinkMode::RAW_INPUT) {
-		if (lstate.ReserveInputWriter(gstate, payload_input)) {
-			lstate.BufferInput(gstate, payload_input, filter);
-			if (gstate.sink_mode != RadixHTSinkMode::RAW_INPUT) {
-				gstate.config.SetRadixBitsToExternal(RadixHTSinkMode::RAW_INPUT);
-			}
+	if (buffer_input || lstate.raw_hasher) {
+		if (lstate.TryDeferInput(gstate, payload_input, filter)) {
 			return;
 		}
-		if (gstate.sink_mode == RadixHTSinkMode::RAW_INPUT) {
+		if (lstate.raw_hasher) {
 			throw OutOfMemoryException("Insufficient reservation for deferred aggregate input");
 		}
 	}
@@ -690,12 +767,16 @@ void RadixPartitionedHashTable::Combine(ExecutionContext &context, GlobalSinkSta
                                         LocalSinkState &lstate_p) const {
 	auto &gstate = gstate_p.Cast<RadixHTGlobalSinkState>();
 	auto &lstate = lstate_p.Cast<RadixHTLocalSinkState>();
-	if (!lstate.ht) {
-		if (lstate.raw_hasher) {
-			const annotated_lock_guard<annotated_mutex> guard {gstate.lock};
-			gstate.combined_hll_complete = false;
-			gstate.contributions.push_back(std::move(lstate.contribution));
+	if (lstate.raw_hasher) {
+		if (lstate.ht) {
+			lstate.SealForDeferredInput(gstate);
 		}
+		const annotated_lock_guard<annotated_mutex> guard {gstate.lock};
+		gstate.combined_hll_complete = false;
+		gstate.contributions.push_back(std::move(lstate.contribution));
+		return;
+	}
+	if (!lstate.ht) {
 		return;
 	}
 
@@ -722,6 +803,12 @@ void RadixPartitionedHashTable::Combine(ExecutionContext &context, GlobalSinkSta
 void RadixPartitionedHashTable::Finalize(ClientContext &context, GlobalSinkState &gstate_p) const {
 	auto &gstate = gstate_p.Cast<RadixHTGlobalSinkState>();
 	D_ASSERT(!gstate.finalized);
+	for (const auto &input : gstate.contributions) {
+		if (!input->raw[0].empty()) {
+			gstate.config.SetRadixBitsToExternal();
+			break;
+		}
+	}
 	// All producers are done. Seal the target before scheduling any physical normalization.
 	auto bits = MaxValue(gstate.config.GetRadixBits(), gstate.exported_radix_bits.load());
 	for (auto &input : gstate.contributions) {
