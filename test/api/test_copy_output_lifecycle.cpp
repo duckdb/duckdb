@@ -1038,6 +1038,7 @@ TEST_CASE("COPY with FSYNC keeps an existing file when the sync of its directory
 		options = "FSYNC";
 	}
 	auto query = StringUtil::Format("COPY (SELECT 42 AS i) TO '%s' (%s)", existing, options);
+	INFO(query);
 
 	sync_fs.failing_suffix = "copy_fsync_failed_directory_sync";
 	auto result = connection.Query(query);
