@@ -498,15 +498,30 @@ TEST_CASE("CREATE UNIQUE INDEX during deletes of a joined connection does not fa
 //! A hook that holds the statement evaluating it, once per arming, until the test releases it
 struct Hold {
 	atomic<bool> armed {false};
+	//! The evaluations that pass before the one that is held
+	atomic<idx_t> skipped {0};
 	atomic<bool> held {false};
 	atomic<bool> released {false};
+	//! Set once the held statement goes on
+	atomic<bool> passed {false};
 
-	void Arm() {
+	void Arm(idx_t skip_evaluations = 0) {
 		held = false;
 		released = false;
+		passed = false;
+		skipped = skip_evaluations;
 		armed = true;
 	}
 	void Enter() {
+		if (!armed) {
+			return;
+		}
+		auto remaining = skipped.load();
+		while (remaining > 0) {
+			if (skipped.compare_exchange_weak(remaining, remaining - 1)) {
+				return;
+			}
+		}
 		if (!armed.exchange(false)) {
 			return;
 		}
@@ -514,6 +529,7 @@ struct Hold {
 		while (!released) {
 			std::this_thread::yield();
 		}
+		passed = true;
 	}
 	void Release() {
 		released = true;
@@ -523,6 +539,7 @@ struct Hold {
 static Hold insert_hold;
 static Hold build_hold;
 static Hold delete_hold;
+static Hold update_hold;
 
 //! Returns its argument after passing the hold, as a generated column of the inserted rows or as an index key
 static void HoldInsert(DataChunk &args, ExpressionState &state, Vector &result) {
@@ -535,9 +552,16 @@ static void HoldBuild(DataChunk &args, ExpressionState &state, Vector &result) {
 	result.Reference(args.data[0]);
 }
 
-//! As the key of a unique index, holds a delete while it appends the keys of the deleted rows to the delete indexes
+//! As the key of a unique index, holds a delete while it appends the keys of the deleted rows to the delete indexes,
+//! and as a filter holds it in its scan
 static void HoldDelete(DataChunk &args, ExpressionState &state, Vector &result) {
 	delete_hold.Enter();
+	result.Reference(args.data[0]);
+}
+
+//! Holds an update before it writes its new values
+static void HoldUpdate(DataChunk &args, ExpressionState &state, Vector &result) {
+	update_hold.Enter();
 	result.Reference(args.data[0]);
 }
 
@@ -551,6 +575,9 @@ static void RegisterHolds(Connection &con) {
 	CreateScalarFunctionInfo delete_info(
 	    ScalarFunction("hold_delete", vector<LogicalType> {LogicalType::BIGINT}, LogicalType::BIGINT, HoldDelete));
 	con.context->RegisterFunction(delete_info);
+	CreateScalarFunctionInfo update_info(
+	    ScalarFunction("hold_update", vector<LogicalType> {LogicalType::BIGINT}, LogicalType::BIGINT, HoldUpdate));
+	con.context->RegisterFunction(update_info);
 }
 
 //! The time the test waits for a step of its schedule
@@ -566,6 +593,13 @@ static bool WaitUntil(const std::function<bool()> &condition) {
 		std::this_thread::sleep_for(std::chrono::milliseconds(1));
 	}
 	return true;
+}
+
+//! Polls the condition until it holds, for a step that a statement reaches or fails however long it computes
+static void WaitWithoutDeadline(const std::function<bool()> &condition) {
+	while (!condition()) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
 }
 
 static DataTable &GetTable(Connection &con, const string &name) {
@@ -584,10 +618,10 @@ TEST_CASE("CREATE UNIQUE INDEX holds the keys the transaction deleted before a j
 	RegisterHolds(owner);
 	// the generated column holds an insert before its unique constraints are checked
 	REQUIRE_NO_FAIL(owner.Query("CREATE TABLE t(i BIGINT, g BIGINT GENERATED ALWAYS AS (hold_insert(i)))"));
-	REQUIRE_NO_FAIL(owner.Query("INSERT INTO t SELECT range FROM range(100000)"));
+	REQUIRE_NO_FAIL(owner.Query("INSERT INTO t SELECT range FROM range(100)"));
 	REQUIRE_NO_FAIL(owner.Query("BEGIN"));
 	REQUIRE_NO_FAIL(owner.Query("DELETE FROM t"));
-	REQUIRE_NO_FAIL(owner.Query("INSERT INTO t VALUES (100000)"));
+	REQUIRE_NO_FAIL(owner.Query("INSERT INTO t VALUES (100)"));
 	auto share_id = ShareTransaction(owner);
 	REQUIRE_NO_FAIL(writer.Query("JOIN TRANSACTION '" + share_id + "'"));
 	auto &indexes = GetTable(owner, "t").GetDataTableInfo()->GetIndexes();
@@ -595,30 +629,36 @@ TEST_CASE("CREATE UNIQUE INDEX holds the keys the transaction deleted before a j
 	// the insert of a deleted key is held before it checks the unique indexes
 	insert_hold.Arm();
 	unique_ptr<QueryResult> insert_result;
-	thread insert([&]() { insert_result = writer.Query("INSERT INTO t VALUES (99999)"); });
+	thread insert([&]() { insert_result = writer.Query("INSERT INTO t VALUES (99)"); });
 	bool insert_held = WaitUntil([&]() { return insert_hold.held.load(); });
 
-	// the insert goes on as soon as the new index is published, while the deleted keys are being collected for it
+	// the build evaluates the key of the committed rows once. The second evaluation collects the deleted keys for the
+	// published index and is held, so the insert checks the index while they are missing.
+	build_hold.Arm(1);
 	unique_ptr<QueryResult> index_result;
 	atomic<bool> index_done {false};
 	thread index([&]() {
-		index_result = owner.Query("CREATE UNIQUE INDEX ux ON t(i)");
+		index_result = owner.Query("CREATE UNIQUE INDEX ux ON t(hold_build(i))");
 		index_done = true;
 	});
-	bool index_published = WaitUntil([&]() { return index_done || indexes.CountBuiltIndexes() == 1; });
+	WaitWithoutDeadline([&]() { return build_hold.held || index_done; });
+	bool index_published = indexes.CountBuiltIndexes() == 1;
 	insert_hold.Release();
+	bool insert_passed = WaitUntil([&]() { return insert_hold.passed.load(); });
+	build_hold.Release();
 	insert.join();
 	index.join();
 	REQUIRE(insert_held);
 	REQUIRE(index_published);
+	REQUIRE(insert_passed);
 	REQUIRE_NO_FAIL(*index_result);
 	REQUIRE_NO_FAIL(*insert_result);
 	RequireValue(owner, "SELECT count(*) FROM t", 2);
 	REQUIRE_NO_FAIL(owner.Query("COMMIT"));
 	REQUIRE_NO_FAIL(writer.Query("COMMIT"));
 	// the deleted keys left the index, the inserted keys are enforced
-	REQUIRE_FAIL(writer.Query("INSERT INTO t VALUES (99999)"));
-	REQUIRE_FAIL(writer.Query("INSERT INTO t VALUES (100000)"));
+	REQUIRE_FAIL(writer.Query("INSERT INTO t VALUES (99)"));
+	REQUIRE_FAIL(writer.Query("INSERT INTO t VALUES (100)"));
 	REQUIRE_NO_FAIL(writer.Query("INSERT INTO t VALUES (0)"));
 	RequireValue(owner, "SELECT count(*) FROM t", 3);
 }
