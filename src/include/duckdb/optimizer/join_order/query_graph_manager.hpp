@@ -18,11 +18,13 @@
 #include "duckdb/optimizer/join_order/query_graph.hpp"
 #include "duckdb/optimizer/join_order/relation_manager.hpp"
 #include "duckdb/optimizer/join_order/join_order_operator.hpp"
+#include "duckdb/planner/expression.hpp"
 
 namespace duckdb {
 
 class QueryGraphEdges;
 class CardinalityEstimator;
+struct CardinalityStage;
 
 struct GenerateJoinRelation {
 public:
@@ -44,7 +46,8 @@ public:
 	explicit QueryGraphManager(ClientContext &context);
 
 public:
-	//! Extract the join relations, optimizing non-reoderable relations when encountered
+	//! Region extraction and canonical statistics projection.
+	//! Optimize non-reorderable inputs while extracting the join relations.
 	bool Build(JoinOrderOptimizer &optimizer, LogicalOperator &op);
 	//! Prepare an inner-join region without mutating or enumerating its plan.
 	bool BuildForEstimation(RelationStatsExtractor &extractor, LogicalOperator &op);
@@ -54,8 +57,11 @@ public:
 	optional<RelationStats> ProjectRetainedStats(CardinalityEstimator &estimator, JoinRelationSet &set,
 	                                             LogicalOperator &plan,
 	                                             PlanEstimateUpdate update_estimates = PlanEstimateUpdate::KEEP);
+
 	//! Reconstruct the logical plan using the plan found by the plan enumerator
 	GenerateJoinRelation Reconstruct(unique_ptr<LogicalOperator> plan, CardinalityEstimator &estimator);
+
+	//! Connectivity and candidate legality.
 	//! Plan enumerator may not find a full plan and therefore will need to create cross  products to create edges.
 	void CreateQueryGraphCrossProduct(JoinRelationSet &left, JoinRelationSet &right);
 	//! Admit original cross-product edges when the current hyperedges cannot complete enumeration.
@@ -74,57 +80,100 @@ public:
 	const vector<unique_ptr<JoinOrderOperator>> &GetJoinOperators() const;
 
 private:
+	struct JoinReconstructionStep;
+	struct RetainedPlan;
+	struct ExactEqualityKey {
+		idx_t group;
+		unique_ptr<Expression> expression;
+	};
+
+	//! Normalize extracted predicates and prepare immutable region evidence.
 	void PreparePredicateModel(LogicalOperator &op);
 	void GetColumnBinding(const Expression &expression, ColumnBinding &binding);
 	void GetEquivalenceBinding(const Expression &expression, ColumnBinding &binding);
-
 	void BindFilterEndpoints();
 	void CreateHyperGraphEdges();
-
-	//! Build the normalized predicate model after filter endpoints and stats bindings are populated.
 	void BuildPredicateModel();
 	void BuildLeftJoinPredicates();
 	void BuildInnerCompanionSets();
-	void ClearExtractedExpressions();
-	vector<reference<FilterInfo>> GetPendingFilters(JoinRelationSet &root) const;
-	RelationStats ApplyAncestorStats(const vector<reference<LogicalOperator>> &ancestors, RelationStats stats,
-	                                 PlanEstimateUpdate update_estimates);
+
+	//! Track connected components while admitting graph edges.
 	idx_t FindGraphComponent(RelationIndex relation);
 	idx_t GetGraphComponent(RelationIndex relation) const;
 	void ConnectGraphComponents(const JoinRelationSet &left, const JoinRelationSet &right);
 
-	GenerateJoinRelation GenerateJoins(vector<unique_ptr<LogicalOperator>> &extracted_relations, JoinRelationSet &set,
-	                                   CardinalityEstimator &estimator,
-	                                   const vector<reference<FilterInfo>> &pending_filters);
-	GenerateJoinRelation ReconstructJoinNode(DPJoinNode &node, vector<unique_ptr<LogicalOperator>> &extracted_relations,
-	                                         vector<GenerateJoinRelation> &children, CardinalityEstimator &estimator,
-	                                         const vector<reference<FilterInfo>> &pending_filters);
+	//! Translate published bindings and project through original unary ancestors.
+	bool NormalizeStatsBindings(const vector<ColumnBinding> &bindings, vector<ColumnBinding> &normalized) const;
+	static void RestoreStatsBindings(optional<RelationStats> &stats, const vector<ColumnBinding> &bindings);
+	optional<RelationStats> ProjectStageStats(CardinalityEstimator &estimator, JoinRelationSet &set,
+	                                          const vector<ColumnBinding> &bindings, const CardinalityStage &stage,
+	                                          const vector<RelationStats> &original_inputs);
+	RelationStats ApplyAncestorStats(const vector<reference<LogicalOperator>> &ancestors, RelationStats stats,
+	                                 PlanEstimateUpdate update_estimates,
+	                                 optional_ptr<LogicalOperator> through = nullptr);
+
+	//! Recover original occurrence scopes before annotating a retained plan.
+	RetainedPlan CollectRetainedPlan(LogicalOperator &plan);
+	CardinalityStage GetRetainedStage(const RetainedPlan &retained, idx_t step_index, CardinalityEstimator &estimator);
+	void UpdateRetainedEstimates(CardinalityEstimator &estimator, LogicalOperator &plan,
+	                             const vector<reference<LogicalOperator>> &ancestors);
+
+	//! Decide placement and estimate selected stages before moving any expressions.
+	vector<JoinReconstructionStep> PlanReconstruction(JoinRelationSet &set, CardinalityEstimator &estimator);
+	vector<JoinReconstructionStep> CollectReconstructionSteps(JoinRelationSet &set) const;
+	vector<reference<FilterInfo>> GetPendingFilters(const vector<JoinReconstructionStep> &steps) const;
+	void AssignPendingFilters(vector<JoinReconstructionStep> &steps);
+	void EstimateReconstructionStages(vector<JoinReconstructionStep> &steps, CardinalityEstimator &estimator);
+
+	//! Capture executable equalities before consuming the original predicates.
+	void PrepareExactEqualityClasses();
+	void AddImpliedJoinKeys(LogicalOperator &op);
+
+	//! Consume the selected plan and expressions exactly once.
+	void ClearExtractedExpressions();
+	GenerateJoinRelation GenerateJoins(vector<unique_ptr<LogicalOperator>> &extracted_relations,
+	                                   vector<JoinReconstructionStep> &steps, CardinalityEstimator &estimator);
+	GenerateJoinRelation ReconstructJoinNode(JoinReconstructionStep &step,
+	                                         vector<unique_ptr<LogicalOperator>> &extracted_relations,
+	                                         vector<GenerateJoinRelation> &children, CardinalityEstimator &estimator);
+	unique_ptr<LogicalOperator> ReconstructOperatorOccurrence(JoinOrderOperator &descriptor, GenerateJoinRelation &left,
+	                                                          GenerateJoinRelation &right);
+	unique_ptr<LogicalOperator> ReconstructPredicateJoin(DPJoinNode &node, GenerateJoinRelation &left,
+	                                                     GenerateJoinRelation &right);
 
 public:
+	//! Region inputs and canonical relation-set identities.
 	ClientContext &context;
 	//! manage relations and the logical operators they represent
 	RelationManager relation_manager;
 	//! A structure holding all the created JoinRelationSet objects
 	JoinRelationSetManager set_manager;
+
 	//! A map to store the optimal join plan found for a specific JoinRelationSet
 	optional_ptr<const reference_map_t<JoinRelationSet, unique_ptr<DPJoinNode>>> plans;
 
 private:
+	//! Original operators and normalized expressions, alive until reconstruction consumes them.
 	vector<reference<LogicalOperator>> filter_operators;
-
-	//! Filter information including the column_bindings that join filters
-	//! used by the cardinality estimator to estimate distinct counts
 	vector<unique_ptr<FilterInfo>> filters_and_bindings;
-	expression_set_t extracted_filter_expressions;
+	reference_map_t<Expression, idx_t> extracted_filter_expressions;
+	reference_map_t<LogicalOperator, vector<idx_t>> inner_predicate_occurrences;
+
+	//! Semantic join occurrences and reconstruction bookkeeping.
 	vector<unique_ptr<JoinOrderOperator>> join_operators;
 	//! Only these operator occurrences can restrict a candidate join.
 	vector<reference<const JoinOrderOperator>> candidate_constraints;
 	unordered_set<idx_t> operator_costing_predicates;
 	unordered_set<idx_t> reconstructed_operators;
+	//! Executable keys in equality classes spanning at least three region inputs.
+	column_binding_map_t<ExactEqualityKey> exact_equality_keys;
+
+	//! Candidate connectivity and INNER companion restrictions.
 	vector<idx_t> inner_companion_roots;
 	vector<idx_t> graph_component_roots;
 	bool required_cross_products_activated = false;
 
+	//! Graph topology and immutable predicate evidence shared with enumeration.
 	QueryGraphEdges query_graph;
 	JoinPredicateModel predicate_model;
 };

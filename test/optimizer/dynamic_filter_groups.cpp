@@ -267,14 +267,14 @@ static bool EvaluateGroupTestFilter(ClientContext &context, const TableFilterSet
 		auto result = ExpressionExecutor::EvaluateScalar(context, *expression);
 		return !result.IsNull() && result.GetValue<bool>();
 	};
-	for (auto &entry : filters) {
+	for (auto &entry : filters.ColumnFilters()) {
 		if (!evaluate(entry.Filter().Cast<ExpressionFilter>(), {entry.GetIndex()})) {
 			return false;
 		}
 	}
-	for (auto &filter : filters.GetMultiColumnFilters()) {
+	for (auto filter : filters.GetMultiColumnFilters()) {
 		auto &expression_filter = filter->Cast<ExpressionFilter>();
-		if (!evaluate(expression_filter, expression_filter.column_indexes)) {
+		if (!evaluate(expression_filter, expression_filter.GetColumnIndexes())) {
 			return false;
 		}
 	}
@@ -498,8 +498,9 @@ TEST_CASE("Runtime IN row policy follows each target's filter eligibility", "[dy
 	pushdown.FinalizeFilters(context, join, std::move(min_max), *ht, allow_bloom, true, global_state);
 	const auto expect_prf = eligible_targets && !wide_span && prf_supported;
 	const auto expect_bloom = eligible_targets && !expect_prf && allow_bloom;
-	REQUIRE(global_state.deferred_runtime_filters.size() == (expect_prf || expect_bloom ? 2 : 0));
-	for (auto &filter : global_state.deferred_runtime_filters) {
+	REQUIRE_FALSE(global_state.deferred_composite_filter);
+	REQUIRE(global_state.deferred_column_filters.size() == (expect_prf || expect_bloom ? 2 : 0));
+	for (auto &filter : global_state.deferred_column_filters) {
 		REQUIRE(filter.type ==
 		        (expect_prf ? DeferredRuntimeFilterType::PREFIX_RANGE : DeferredRuntimeFilterType::BLOOM_FILTER));
 	}

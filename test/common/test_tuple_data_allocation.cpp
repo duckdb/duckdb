@@ -4,10 +4,97 @@
 #include "duckdb/common/types/row/tuple_data_collection.hpp"
 #include "duckdb/common/types/row/tuple_data_iterator.hpp"
 #include "duckdb/common/vector/vector_writer.hpp"
+#include "duckdb/storage/arena_allocator.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 #include "test_helpers.hpp"
 
 namespace duckdb {
+
+TEST_CASE("Merged tuple data parts do not accumulate arena allocations", "[tuple_data_allocation]") {
+	if (STANDARD_VECTOR_SIZE < 8) {
+		return;
+	}
+	const vector<Value> payloads {Value::BIGINT(42), Value("inline"), Value(string(32, 'x')),
+	                              Value(LogicalType::VARCHAR)};
+	for (const auto &payload : payloads) {
+		DYNAMIC_SECTION(payload.ToString()) {
+			DuckDB db(nullptr);
+			Connection con(db);
+			auto &buffer_manager = BufferManager::GetBufferManager(*con.context);
+			auto arena = make_shared_ptr<ArenaAllocator>(buffer_manager.GetBufferAllocator());
+			vector<LogicalType> types {LogicalType::BIGINT, payload.type()};
+			// A destructor keeps every append on the slow path, including fixed-size rows.
+			AggregateFunction function({}, LogicalType::BIGINT, nullptr, nullptr, nullptr, nullptr, nullptr,
+			                           AggregateFunction::NoClusterUpdate(), AggregateFunction::NoBind(),
+			                           [](Vector &, AggregateInputData &, idx_t) {});
+			vector<AggregateObject> aggregates;
+			aggregates.emplace_back(BoundAggregateFunction(function), nullptr, 0, sizeof(uint64_t),
+			                        AggregateType::NON_DISTINCT, PhysicalType::INT64);
+			auto layout = make_shared_ptr<TupleDataLayout>();
+			layout->Initialize(types, std::move(aggregates), TupleDataValidityType::CAN_HAVE_NULL_VALUES);
+			TupleDataCollection collection(buffer_manager, layout, MemoryTag::HASH_TABLE, arena, *con.context);
+			DataChunk input;
+			input.Initialize(Allocator::DefaultAllocator(), types);
+			const auto row_count = MinValue<idx_t>(64, STANDARD_VECTOR_SIZE - 3);
+
+			for (idx_t round = 0; round < 2; round++) {
+				TupleDataAppendState append_state;
+				collection.InitializeAppend(append_state, TupleDataPinProperties::KEEP_EVERYTHING_PINNED);
+				idx_t next_row = 0;
+				auto append = [&](idx_t count) {
+					input.Reset();
+					{
+						auto keys = FlatVector::Writer<int64_t>(input.data[0], count);
+						for (idx_t i = 0; i < count; i++) {
+							keys.WriteValue(NumericCast<int64_t>(next_row++));
+						}
+					}
+					input.data[1].Reference(payload, count_t(count));
+					collection.Append(append_state, input);
+				};
+				append(1);
+				append(1);
+				const auto arena_size = arena->SizeInBytes();
+				for (idx_t i = 2; i < row_count; i++) {
+					append(1);
+				}
+				REQUIRE(arena->SizeInBytes() == arena_size);
+
+				// Cross a chunk boundary, leaving a merged-away part before the last part in the array.
+				append(STANDARD_VECTOR_SIZE);
+				append(1);
+				const auto second_chunk_arena_size = arena->SizeInBytes();
+				append(1);
+				REQUIRE(arena->SizeInBytes() == second_chunk_arena_size);
+				collection.FinalizePinState(append_state.pin_state);
+				collection.Unpin();
+
+				TupleDataCollection combined(buffer_manager, layout, MemoryTag::HASH_TABLE, nullptr, *con.context);
+				combined.Combine(collection);
+				// Reusing the source must not overwrite metadata transferred with the segment.
+				collection.InitializeAppend(append_state, TupleDataPinProperties::KEEP_EVERYTHING_PINNED);
+				append(1);
+				append(1);
+				append(1);
+				collection.FinalizePinState(append_state.pin_state);
+				collection.Reset();
+
+				TupleDataScanState scan_state;
+				combined.InitializeScan(scan_state);
+				DataChunk output;
+				output.Initialize(Allocator::DefaultAllocator(), types);
+				idx_t scanned = 0;
+				while (combined.Scan(scan_state, output)) {
+					for (idx_t i = 0; i < output.size(); i++) {
+						REQUIRE(output.GetValue(0, i) == Value::BIGINT(NumericCast<int64_t>(scanned++)));
+						REQUIRE(Value::NotDistinctFrom(output.GetValue(1, i), payload));
+					}
+				}
+				REQUIRE(scanned == row_count + STANDARD_VECTOR_SIZE + 2);
+			}
+		}
+	}
+}
 
 TEST_CASE("Integer-partitioned row append respects the source selection", "[tuple_data_allocation]") {
 	if (STANDARD_VECTOR_SIZE < 6) {
@@ -261,12 +348,12 @@ TEST_CASE("Out-of-memory pin during append does not leave counted rows", "[tuple
 
 	// Evict the row block and pin all remaining memory
 	vector<BufferHandle> fillers;
-	try {
+	auto exhaust_memory = [&]() {
 		while (true) {
 			fillers.push_back(buffer_manager.Allocate(MemoryTag::EXTENSION, buffer_manager.GetBlockSize()));
 		}
-	} catch (std::exception &) {
-	}
+	};
+	REQUIRE_THROWS_WITH(exhaust_memory(), Catch::Contains("could not allocate block"));
 	REQUIRE_THROWS_WITH(collection.Append(chunk), Catch::Contains("failed to pin block"));
 	REQUIRE(collection.ChunkCount() == 1);
 }

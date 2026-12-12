@@ -170,6 +170,7 @@ vector<ScalarFunctionSet> JSONFunctions::GetScalarFunctions() {
 	// Extract functions
 	AddAliases({"json_extract", "json_extract_path"}, GetExtractFunction(), functions);
 	AddAliases({"json_extract_string", "json_extract_path_text", "->>"}, GetExtractStringFunction(), functions);
+	functions.push_back(GetSubscriptFunction());
 
 	// Create functions
 	functions.push_back(GetArrayFunction());

@@ -90,6 +90,14 @@ SELECT count(*), max(b.pad) FROM probe p JOIN build b ON p.item = b.item AND p.t
 ----
 analyzed_plan	<REGEX>:(?s).*item >= 0.*item <= 2411.*item IN BF\(item\).*ticket >= 0.*ticket <= 199950599850.*ticket IN BF\(ticket\).*
 
+# This join spills and publishes a complete tuple filter accumulated during Sink.
+query II
+SELECT count(*) FILTER (WHERE event='Finalize' AND info.external::BOOLEAN),
+       count(*) FILTER (WHERE event='PublishRuntimeFilter' AND info.kind='composite_bloom')
+FROM duckdb_logs_parsed('PhysicalOperator') WHERE class='PhysicalHashJoin';
+----
+1	1
+
 # NULL keys on both sides
 query II
 EXPLAIN ANALYZE
@@ -210,3 +218,48 @@ analyzed_plan	<REGEX>:.*ticket IN BF\(ticket\).*
 
 statement ok
 SET debug_force_external=false;
+
+statement ok
+SET threads=1;
+
+# Sixty-four distinct tuples keep a first-round bitmap sparse enough to publish without the completeness guard.
+# The wide payload spills even though the optimizer's fixed-width estimate predicts an in-memory join.
+statement ok
+CREATE TABLE sparse_build AS
+SELECT (i % 64)::INTEGER AS item, (((i % 64) // 12) * 1000003)::BIGINT AS ticket,
+       repeat('x', 4000) || i AS pad
+FROM range(48000) t(i);
+
+statement ok
+SET memory_limit='160MB';
+
+statement ok
+BEGIN;
+
+statement ok
+CALL enable_logging('PhysicalOperator');
+
+statement ok
+CALL truncate_duckdb_logs();
+
+query II
+SELECT count(*), sum(length(b.pad)) FROM probe p JOIN sparse_build b ON p.item = b.item AND p.ticket = b.ticket;
+----
+48000	192228890
+
+statement ok
+CALL disable_logging();
+
+# The external join had no complete tuple Bloom filter to publish.
+query II
+SELECT count(*) FILTER (WHERE event='Finalize' AND info.external::BOOLEAN),
+       count(*) FILTER (WHERE event='PublishRuntimeFilter' AND info.kind='composite_bloom')
+FROM duckdb_logs_parsed('PhysicalOperator') WHERE class='PhysicalHashJoin';
+----
+1	0
+
+statement ok
+COMMIT;
+
+statement ok
+RESET memory_limit;

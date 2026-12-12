@@ -26,7 +26,7 @@ namespace duckdb {
 //! Only an unqualified star (e.g. COUNT(*)) refers to the rows themselves - a qualified star (e.g. COUNT(tbl.*))
 //! refers to the columns of that relation and is expanded by the binder
 static bool ExpressionIsUnqualifiedStar(const ParsedExpression &expr) {
-	return PEGTransformerFactory::ExpressionIsEmptyStar(expr) && expr.Cast<StarExpression>().RelationName().empty();
+	return PEGTransformerFactory::ExpressionIsEmptyStar(expr) && !expr.Cast<StarExpression>().RelationName().IsSet();
 }
 
 //! Which syntactic form named the function: f(x) or x.f(y).
@@ -314,8 +314,7 @@ unique_ptr<ParsedExpression> PEGTransformerFactory::TransformFunctionExpression(
 
 		transformer.in_window_definition = true;
 		auto expr = std::move(*over_clause);
-		expr->SetQualifiedName(qualified_function.WithName(Identifier()));
-		expr->SetFunctionName(lowercase_name);
+		expr->SetQualifiedName(qualified_function.WithName(Identifier(lowercase_name)));
 
 		for (auto &arg : function_children) {
 			expr->GetArgumentsMutable().push_back(std::move(arg));
@@ -1242,11 +1241,15 @@ PEGTransformerFactory::TransformInExpressionList(PEGTransformer &transformer,
 	auto in_children = std::move(expression);
 	if (in_children.size() == 1 && in_children[0]->GetExpressionClass() == ExpressionClass::SUBQUERY) {
 		auto &subquery_expr = in_children[0]->Cast<SubqueryExpression>();
-		auto result = make_uniq<SubqueryExpression>();
-		result->GetSubqueryTypeMutable() = SubqueryType::ANY;
-		result->GetComparisonTypeMutable() = ExpressionType::COMPARE_EQUAL;
-		result->SubqueryMutable() = std::move(subquery_expr.SubqueryMutable());
-		return std::move(result);
+		// only a bare parenthesized SELECT becomes "x IN (SELECT ...)" - a subquery predicate element
+		// (y IN (SELECT ...), EXISTS (...), y > ANY (...)) stays a regular single-element IN list
+		if (subquery_expr.GetSubqueryType() == SubqueryType::SCALAR && !subquery_expr.GetChild()) {
+			auto result = make_uniq<SubqueryExpression>();
+			result->GetSubqueryTypeMutable() = SubqueryType::ANY;
+			result->GetComparisonTypeMutable() = ExpressionType::COMPARE_EQUAL;
+			result->SubqueryMutable() = std::move(subquery_expr.SubqueryMutable());
+			return std::move(result);
+		}
 	}
 	auto result = make_uniq<OperatorExpression>(ExpressionType::COMPARE_IN, std::move(in_children));
 	return std::move(result);
@@ -2178,7 +2181,8 @@ PEGTransformerFactory::TransformStepSliceBound(PEGTransformer &transformer,
 
 unique_ptr<ColumnRefExpression> PEGTransformerFactory::TransformTableReservedColumnName(
     PEGTransformer &transformer, const Identifier &table_qualification, const Identifier &reserved_column_name) {
-	return make_uniq<ColumnRefExpression>(reserved_column_name, table_qualification);
+	// an empty qualifier is kept: it names an empty-named column rather than a table
+	return make_uniq<ColumnRefExpression>(vector<Identifier> {table_qualification, reserved_column_name});
 }
 
 Identifier PEGTransformerFactory::TransformTableQualification(PEGTransformer &transformer,
@@ -2265,6 +2269,10 @@ qualified_column_set_t PEGTransformerFactory::TransformExcludeNameSingle(PEGTran
 
 QualifiedColumnName PEGTransformerFactory::TransformExcludeDottedName(PEGTransformer &transformer,
                                                                       const vector<string> &dotted_identifier) {
+	// the qualification names a relation, which cannot have an empty name
+	for (idx_t i = 0; i + 1 < dotted_identifier.size(); i++) {
+		VerifyNonEmptyName(Identifier(dotted_identifier[i]), "table");
+	}
 	return StringToQualifiedColumnName(dotted_identifier);
 }
 
@@ -2850,20 +2858,15 @@ unique_ptr<ParsedExpression> PEGTransformerFactory::TransformSimpleCaseExpressio
     PEGTransformer &transformer, unique_ptr<ParsedExpression> expression, vector<SimpleCaseCheck> simple_case_when_then,
     optional<unique_ptr<ParsedExpression>> case_else) {
 	auto result = make_uniq<CaseExpression>();
-	for (auto &case_expr : simple_case_when_then) {
-		vector<unique_ptr<ParsedExpression>> comparisons;
-		for (auto &when : case_expr.when) {
-			comparisons.push_back(ApplyComparisonTail(expression->Copy(), std::move(when)));
-		}
-		CaseCheck new_case;
-		if (comparisons.size() == 1) {
-			new_case.when_expr = std::move(comparisons[0]);
-		} else {
-			new_case.when_expr =
-			    make_uniq<ConjunctionExpression>(ExpressionType::CONJUNCTION_OR, std::move(comparisons));
-		}
-		new_case.then_expr = std::move(case_expr.then_expr);
-		result->CaseChecksMutable().push_back(std::move(new_case));
+	if (simple_case_when_then.size() == 1 && simple_case_when_then[0].when.size() == 1) {
+		auto &arm = simple_case_when_then[0];
+		CaseCheck check;
+		check.when_expr = ApplyComparisonTail(std::move(expression), std::move(arm.when[0]));
+		check.then_expr = std::move(arm.then_expr);
+		result->CaseChecksMutable().push_back(std::move(check));
+	} else {
+		result->CaseOperandMutable() = std::move(expression);
+		result->SimpleChecksMutable() = std::move(simple_case_when_then);
 	}
 	SetCaseElse(*result, std::move(case_else));
 	return std::move(result);

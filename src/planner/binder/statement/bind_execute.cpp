@@ -98,6 +98,8 @@ BoundStatement Binder::BindExecute(PreparedExecution &execution) {
 	auto &properties = GetStatementProperties();
 	properties = prepared->properties;
 	properties.parameter_count = execution.parameter_count;
+	// a later PREPARE or DEALLOCATE can replace the prepared statement this resolved
+	SetAlwaysRequireRebind();
 
 	prepared->Bind(context, execution.bind_values);
 

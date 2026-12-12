@@ -84,3 +84,14 @@ FROM (
 ) grouped;
 ----
 2000000	1999999000000
+
+statement ok
+SET threads=1;
+
+statement ok
+SET memory_limit='128MiB';
+
+query I
+SELECT count(*) FROM (SELECT i, count(*) FROM range(3000000) t(i) GROUP BY i);
+----
+3000000

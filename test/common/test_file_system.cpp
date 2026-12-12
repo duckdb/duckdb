@@ -9,6 +9,7 @@
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/string.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/common/unique_ptr.hpp"
 #include "duckdb/common/vector.hpp"
 #include "duckdb/common/virtual_file_system.hpp"
@@ -23,6 +24,7 @@
 #include "duckdb/common/windows.hpp"
 #endif
 
+#include <atomic>
 #include <thread>
 
 using namespace duckdb;
@@ -713,6 +715,96 @@ TEST_CASE("re-register subsystem", "[file_system]") {
 	// Re-register an already registered subfilesystem should throw.
 	duckdb::unique_ptr<BaseFileSystem> second_local_filesystem = make_uniq<LocalFileSystem>();
 	REQUIRE_THROWS(vfs.RegisterSubSystem(std::move(second_local_filesystem)));
+}
+
+namespace {
+
+//! A file system that only carries a name, for registry metadata tests
+class NamedTestFileSystem : public BaseFileSystem {
+public:
+	explicit NamedTestFileSystem(string name_p) : fs_name(std::move(name_p)) {
+	}
+	string GetName() const override {
+		return fs_name;
+	}
+	bool CanHandleFile(const string &fpath) override {
+		return false;
+	}
+
+private:
+	string fs_name;
+};
+
+optional_ptr<RegisteredFileSystem> FindListed(duckdb::vector<RegisteredFileSystem> &listed, const string &name) {
+	for (auto &fs : listed) {
+		if (fs.name == name) {
+			return &fs;
+		}
+	}
+	return nullptr;
+}
+
+} // namespace
+
+TEST_CASE("file system listings expose registration metadata across extraction", "[file_system]") {
+	duckdb::VirtualFileSystem vfs;
+	vfs.RegisterSubSystem(make_uniq<NamedTestFileSystem>("MetaFS"), "ext_one");
+
+	auto listed = vfs.ListRegisteredSubSystems();
+	auto entry = FindListed(listed, "MetaFS");
+	REQUIRE(entry);
+	REQUIRE(entry->extension_name == "ext_one");
+	REQUIRE(!entry->internal);
+
+	// duplicate registration is refused by the file system registry itself
+	REQUIRE_THROWS_WITH(vfs.RegisterSubSystem(make_uniq<NamedTestFileSystem>("MetaFS")),
+	                    Catch::Contains("has already been registered"));
+
+	// extraction removes the entry from both listings
+	auto extracted = vfs.ExtractSubSystem("MetaFS");
+	REQUIRE(extracted);
+	listed = vfs.ListRegisteredSubSystems();
+	REQUIRE(!FindListed(listed, "MetaFS"));
+	for (auto &name : vfs.ListSubSystems()) {
+		REQUIRE(name != "MetaFS");
+	}
+
+	// re-registration exposes the metadata of the new registration
+	vfs.RegisterSubSystem(std::move(extracted), "ext_two");
+	listed = vfs.ListRegisteredSubSystems();
+	entry = FindListed(listed, "MetaFS");
+	REQUIRE(entry);
+	REQUIRE(entry->extension_name == "ext_two");
+}
+
+TEST_CASE("file system listing concurrent with extraction reads only stored metadata", "[file_system]") {
+	duckdb::VirtualFileSystem vfs;
+	vfs.RegisterSubSystem(make_uniq<NamedTestFileSystem>("ChurnFS"), "churn_ext");
+
+	std::atomic<bool> done {false};
+	std::atomic<idx_t> bad_entries {0};
+	std::thread lister([&]() {
+		while (!done.load()) {
+			for (auto &fs : vfs.ListRegisteredSubSystems()) {
+				if (fs.name.empty() || (fs.name == "ChurnFS" && fs.extension_name != "churn_ext")) {
+					bad_entries++;
+				}
+			}
+			for (auto &name : vfs.ListSubSystems()) {
+				if (name.empty()) {
+					bad_entries++;
+				}
+			}
+		}
+	});
+	for (idx_t i = 0; i < 1000; i++) {
+		auto extracted = vfs.ExtractSubSystem("ChurnFS");
+		REQUIRE(extracted);
+		vfs.RegisterSubSystem(std::move(extracted), "churn_ext");
+	}
+	done = true;
+	lister.join();
+	REQUIRE(bad_entries.load() == 0);
 }
 
 struct CanonicalizationTest {
@@ -1738,3 +1830,42 @@ TEST_CASE("JoinPath keeps a remote URL's query string at the end of the path", "
 	// A '?' in a plain (non-URL) path is a literal character, not a query delimiter.
 	REQUIRE(fs.JoinPath("/tmp/weird?name", "file.parquet") == "/tmp/weird?name/file.parquet");
 }
+
+#ifndef _WIN32
+TEST_CASE("file_search_path skips inaccessible directories for exact and glob lookups", "[file_system]") {
+	if (geteuid() == 0) {
+		return;
+	}
+	auto &fs = TestLocalFileSystem();
+	auto base_dir = TestCreatePath("file_search_path_eacces");
+	auto blocked_dir = fs.JoinPath(base_dir, "blocked");
+	auto readable_dir = fs.JoinPath(base_dir, "readable");
+	auto csv_path = fs.JoinPath(readable_dir, "present.csv");
+
+	fs.RemoveDirectory(base_dir);
+	fs.CreateDirectory(base_dir);
+	fs.CreateDirectory(blocked_dir);
+	fs.CreateDirectory(readable_dir);
+	{
+		ofstream out(csv_path);
+		out << "x\n42\n";
+	}
+
+	constexpr mode_t NO_PERMISSIONS = 0000;
+	constexpr mode_t OWNER_RWX = 0700;
+	REQUIRE(chmod(blocked_dir.c_str(), NO_PERMISSIONS) == 0);
+
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto set_res = con.Query(StringUtil::Format("SET file_search_path='%s,%s'", blocked_dir, readable_dir));
+	auto exact = con.Query("SELECT * FROM read_csv('present.csv')");
+	auto globbed = con.Query("SELECT * FROM read_csv('present*.csv')");
+
+	chmod(blocked_dir.c_str(), OWNER_RWX);
+	fs.RemoveDirectory(base_dir);
+
+	REQUIRE_NO_FAIL(std::move(set_res));
+	REQUIRE(CHECK_COLUMN(exact, 0, {42}));
+	REQUIRE(CHECK_COLUMN(globbed, 0, {42}));
+}
+#endif

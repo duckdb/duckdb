@@ -5,6 +5,8 @@
 #include "duckdb/optimizer/join_order/linearized_plan_enumerator.hpp"
 #include "duckdb/optimizer/join_order/query_graph_manager.hpp"
 
+#include <cmath>
+
 namespace duckdb {
 
 PlanEnumerator::PlanEnumerator(QueryGraphManager &graph, CostModel &cost_model, const QueryGraphEdges &edges)
@@ -18,6 +20,50 @@ const JoinOrderPlanMap &PlanEnumerator::GetPlans() const {
 
 void PlanEnumerator::InitLeafPlans() {
 	candidate_evaluator.InitLeafPlans(plans, query_graph_manager.relation_manager.GetRelationStats());
+}
+
+bool PlanEnumerator::TrySolveScalarCrossProduct() {
+	if (query_graph_manager.relation_manager.HasRecursiveRelations() ||
+	    !query_graph_manager.GetPredicateModel().GetPredicates().empty()) {
+		return false;
+	}
+	for (auto &op : query_graph_manager.GetJoinOperators()) {
+		if (op->type != JoinOrderOperatorType::CROSS_PRODUCT || !op->conditions.empty() ||
+		    !op->conflict_rules.empty() || !op->left_total_set.get().Empty() || !op->right_total_set.get().Empty()) {
+			return false;
+		}
+	}
+	vector<reference<DPJoinNode>> scalars;
+	optional_ptr<DPJoinNode> non_scalar;
+	for (idx_t i = 0; i < query_graph_manager.relation_manager.NumRelations(); i++) {
+		auto &set = query_graph_manager.set_manager.GetJoinRelation(RelationIndex(i));
+		auto &leaf = *plans.at(set);
+		if (leaf.cardinality.HasSameRepresentation(CardinalityValue(1))) {
+			scalars.push_back(leaf);
+		} else {
+			if (non_scalar || leaf.cardinality < CardinalityValue(1) || !std::isfinite(leaf.cardinality.GetDouble())) {
+				return false;
+			}
+			non_scalar = leaf;
+		}
+	}
+	if (scalars.empty()) {
+		return false;
+	}
+	auto join = [&](DPJoinNode &left, DPJoinNode &right) {
+		NeighborInfo connection(right.set, nullptr, true);
+		return candidate_evaluator.EmitPair(plans, left.set, right.set, {connection});
+	};
+	// Joining unit inputs first costs one row per intermediate, then the final non-scalar cardinality.
+	// Use a queue to balance groups instead of repeatedly copying growing relation-set prefixes.
+	for (idx_t i = 0; i + 1 < scalars.size(); i += 2) {
+		auto combined = join(scalars[i], scalars[i + 1]);
+		if (!combined) {
+			return false;
+		}
+		scalars.push_back(*combined);
+	}
+	return !non_scalar || join(scalars.back(), *non_scalar);
 }
 
 bool PlanEnumerator::SolveJoinOrderApproximately() {
@@ -54,10 +100,10 @@ bool PlanEnumerator::SolveJoinOrder() {
 	    Settings::Get<ApproximateJoinOrderThresholdSetting>(query_graph_manager.context);
 
 	// first try to solve the join order exactly
-	bool solved;
-	if (query_graph_manager.relation_manager.NumRelations() >= swap_to_approximate_threshold) {
+	bool solved = !force_no_cross_product && TrySolveScalarCrossProduct();
+	if (!solved && query_graph_manager.relation_manager.NumRelations() >= swap_to_approximate_threshold) {
 		solved = SolveJoinOrderApproximately();
-	} else {
+	} else if (!solved) {
 		bool completed_exactly;
 		{
 			DPHypEnumerator exact(query_graph_manager, query_graph, candidate_evaluator, std::move(plans));

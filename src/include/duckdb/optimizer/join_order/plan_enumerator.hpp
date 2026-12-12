@@ -22,6 +22,7 @@ public:
 	const JoinOrderPlanMap &GetPlans() const;
 
 private:
+	bool TrySolveScalarCrossProduct();
 	bool SolveJoinOrderApproximately();
 	bool HasCompletePlan(const JoinOrderPlanMap &memo) const;
 	bool PlanUsesCrossProduct(const JoinOrderPlanMap &memo, const DPJoinNode &node) const;
