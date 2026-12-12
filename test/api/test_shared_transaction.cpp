@@ -717,6 +717,58 @@ TEST_CASE("A new unique index of a joined connection stalls only the statements 
 	REQUIRE_FAIL(writer.Query("INSERT INTO c VALUES (2)"));
 }
 
+TEST_CASE("ALTER TABLE ADD PRIMARY KEY holds the keys the transaction deleted before a joined connection checks a "
+          "foreign key",
+          "[api][transaction]") {
+	DuckDB db(nullptr);
+	Connection owner(db);
+	Connection writer(db);
+	RegisterHolds(owner);
+	REQUIRE_NO_FAIL(owner.Query("CREATE TABLE p(i BIGINT)"));
+	REQUIRE_NO_FAIL(owner.Query("INSERT INTO p SELECT range FROM range(20000)"));
+	REQUIRE_NO_FAIL(owner.Query("BEGIN"));
+	REQUIRE_NO_FAIL(owner.Query("DELETE FROM p"));
+	auto share_id = ShareTransaction(owner);
+	REQUIRE_NO_FAIL(writer.Query("JOIN TRANSACTION '" + share_id + "'"));
+	auto &indexes = GetTable(owner, "p").GetDataTableInfo()->GetIndexes();
+
+	// the child table follows the key once it is in the catalog, while its index is still being built
+	unique_ptr<QueryResult> alter_result;
+	atomic<bool> alter_done {false};
+	thread alter([&]() {
+		alter_result = owner.Query("ALTER TABLE p ADD PRIMARY KEY (i)");
+		alter_done = true;
+	});
+	WaitWithoutDeadline([&]() {
+		if (alter_done) {
+			return true;
+		}
+		auto constraints = writer.Query("SELECT count(*) FROM duckdb_constraints() WHERE table_name = 'p' AND "
+		                                "constraint_type = 'PRIMARY KEY'");
+		return constraints->Collection().GetValue(0, 0).GetValue<int64_t>() == 1;
+	});
+	REQUIRE_NO_FAIL(
+	    writer.Query("CREATE TABLE c(i BIGINT REFERENCES p(i), g BIGINT GENERATED ALWAYS AS (hold_insert(i)))"));
+
+	// the insert of a deleted key is held before it checks the foreign key, until the index is published
+	insert_hold.Arm();
+	unique_ptr<QueryResult> insert_result;
+	thread insert([&]() { insert_result = writer.Query("INSERT INTO c VALUES (19999)"); });
+	bool insert_held = WaitUntil([&]() { return insert_hold.held.load(); });
+	WaitWithoutDeadline([&]() { return alter_done || indexes.CountBuiltIndexes() == 1; });
+	insert_hold.Release();
+	insert.join();
+	alter.join();
+	REQUIRE(insert_held);
+	REQUIRE_NO_FAIL(*alter_result);
+	REQUIRE_FAIL(insert_result);
+	REQUIRE(StringUtil::Contains(insert_result->GetError(), "foreign key"));
+	// the failed insert aborted the transaction
+	REQUIRE_NO_FAIL(owner.Query("ROLLBACK"));
+	REQUIRE_NO_FAIL(writer.Query("ROLLBACK"));
+	RequireValue(owner, "SELECT count(*) FROM p", 20000);
+}
+
 TEST_CASE("CREATE UNIQUE INDEX locks the storage of the table before the index is published", "[api][transaction]") {
 	DuckDB db(nullptr);
 	Connection owner(db);
