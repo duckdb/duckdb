@@ -13,6 +13,7 @@
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/transaction/undo_buffer.hpp"
+#include "duckdb/catalog/catalog_entry/sequence_catalog_entry.hpp"
 #include "duckdb/common/enums/active_transaction_state.hpp"
 
 namespace duckdb {
@@ -34,6 +35,11 @@ struct CommitInfo {
 	idx_t wal_sync_offset = 0;
 	//! Whether the commit left deleted rows in deleted_rows_in_use for cleanup
 	bool has_index_deletes = false;
+};
+
+struct SequenceUsage {
+	UndoBufferPointer undo_entry;
+	SequenceValue value;
 };
 
 class DuckTransaction : public Transaction {
@@ -100,6 +106,8 @@ public:
 	void PushWrite(UndoFlags type, DuckTableEntry &table_entry, RowVersionManager &info, idx_t vector_idx,
 	               idx_t base_row, const WrittenRows &written);
 	void PushSequenceUsage(SequenceCatalogEntry &entry, const SequenceData &data);
+	//! Copies the latest value of every used sequence into its undo entry, for the WAL
+	void WriteSequenceUsage();
 	void PushAppend(DuckTableEntry &table_entry, idx_t row_start, idx_t row_count);
 	UndoBufferReference CreateUpdateInfo(DuckTableEntry &table_entry, idx_t type_size, idx_t capacity,
 	                                     idx_t value_capacity, idx_t row_group_start);
@@ -136,8 +144,8 @@ private:
 	unique_ptr<StorageLockKey> vacuum_lock;
 	//! Lock for accessing sequence_usage
 	mutex sequence_lock;
-	//! Map of all sequences that were used during the transaction to the undo entry holding their value
-	reference_map_t<SequenceCatalogEntry, UndoBufferPointer> sequence_usage;
+	//! Map of all sequences that were used during the transaction to their latest value and its undo entry
+	reference_map_t<SequenceCatalogEntry, SequenceUsage> sequence_usage;
 	//! Flag to prevent auto-checkpointing inside a checkpoint transaction.
 	atomic<bool> is_checkpoint_transaction {false};
 };
