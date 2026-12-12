@@ -287,7 +287,9 @@ static LogicalPlanSQLExportResult ExportJoin(LogicalOperator &op, LogicalPlanSQL
 		top_k->modifiers.push_back(std::move(limit));
 		auto top_k_statement = make_uniq<SelectStatement>();
 		top_k_statement->node = std::move(top_k);
-		join->right = make_uniq<SubqueryRef>(std::move(top_k_statement), target_alias);
+		auto top_k_ref = make_uniq<SubqueryRef>(std::move(top_k_statement), target_alias);
+		top_k_ref->lateral = SubqueryLateralType::EXPLICIT;
+		join->right = std::move(top_k_ref);
 	}
 	select->from_table = std::move(join);
 	return LogicalPlanSQLExportResult::Success({std::move(select), std::move(fields.GetValue())});

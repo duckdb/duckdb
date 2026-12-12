@@ -614,12 +614,9 @@ static unique_ptr<LogicalOperator> TryPlanLateralNearestJoin(Binder &binder, Bou
 	auto ranking_type = ranking_expr->GetReturnType();
 	projection.expressions[ranking_index] = make_uniq<BoundConstantExpression>(Value(ranking_type));
 	ExpressionIterator::VisitExpressionMutable<BoundColumnRefExpression>(
-	    ranking_expr, [&](BoundColumnRefExpression &col, unique_ptr<Expression> &) {
-		    if (col.Depth() == 1) {
-			    col.DepthMutable() = 0;
-		    } else {
-			    col.BindingMutable() = output.GetOutputColumn(col);
-		    }
+	    ranking_expr, [&](BoundColumnRefExpression &col, unique_ptr<Expression> &expr) {
+		    auto replacement = col.Depth() == 1 ? col.WithDepth(0) : col.WithBinding(output.GetOutputColumn(col));
+		    expr = std::move(replacement);
 	    });
 	if (not_null_index.IsValid()) {
 		filter->expressions.erase_at(not_null_index.GetIndex());

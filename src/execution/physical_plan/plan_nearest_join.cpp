@@ -52,8 +52,8 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalNearestJoin &op) {
 	D_ASSERT(op.children.size() == 2);
 	D_ASSERT(op.join_type == JoinType::INNER || op.join_type == JoinType::LEFT);
 
-	auto &left = CreatePlan(*op.children[0]);
-	reference<PhysicalOperator> right = CreatePlan(*op.children[1]);
+	auto &left = CreatePlanRecursive(*op.children[0]);
+	reference<PhysicalOperator> right = CreatePlanRecursive(*op.children[1]);
 	// use the types of the planned children, planning can change them
 	const auto left_types = left.GetTypes();
 	const auto right_types = right.get().GetTypes();
@@ -115,15 +115,13 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalNearestJoin &op) {
 	auto &build = build_left ? window : right.get();
 
 	// the ranking refers to [left, right], remap it to the join layout
-	auto ranking = std::move(op.GetRankingMutable());
-	ExpressionIterator::EnumerateExpression(ranking, [&](Expression &child) {
-		if (child.GetExpressionClass() != ExpressionClass::BOUND_REF) {
-			return;
-		}
-		auto &ref = child.Cast<BoundReferenceExpression>();
-		ref.IndexMutable() =
-		    ref.Index() < left_count ? left_offset + ref.Index() : right_offset + ref.Index() - left_count;
-	});
+	auto ranking = ExpressionIterator::PreorderReplace<BoundReferenceExpression>(
+	    std::move(op.GetRankingMutable()), [&](const BoundReferenceExpression &ref) {
+		    if (ref.Index() < left_count) {
+			    return ref.WithIndex(left_offset + ref.Index());
+		    }
+		    return ref.WithIndex(right_offset + ref.Index() - left_count);
+	    });
 
 	if (op.join_type == JoinType::LEFT) {
 		// the ranking is also evaluated on the NULL row emitted for left rows without a match

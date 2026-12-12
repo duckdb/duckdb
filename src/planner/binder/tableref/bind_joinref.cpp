@@ -213,7 +213,7 @@ BoundStatement Binder::BindNearestJoin(JoinRef &ref) {
 	}
 	if (ref.type == JoinType::LEFT) {
 		for (auto &binding : right_binder->bind_context.GetBindingsList()) {
-			binding->SetNullExtended();
+			binding->SetNullExtended(*right.plan);
 		}
 	}
 
@@ -222,7 +222,17 @@ BoundStatement Binder::BindNearestJoin(JoinRef &ref) {
 	ranking_binder->bind_context.AddContext(std::move(left_binder->bind_context));
 	ranking_binder->bind_context.AddContext(std::move(right_binder->bind_context));
 	ExpressionBinder ranking_expr_binder(*ranking_binder, context);
-	auto ranking = ranking_expr_binder.Bind(ref.ranking_expression);
+	unique_ptr<Expression> ranking;
+	try {
+		ranking = ranking_expr_binder.Bind(ref.ranking_expression);
+	} catch (std::exception &ex) {
+		ErrorData error(ex);
+		if (error.Type() != ExceptionType::BINDER) {
+			throw;
+		}
+		// names in the ranking resolve to the target first, which only the lateral join models
+		return bind_lateral();
+	}
 	if (!ranking_binder->correlated_columns.empty() || ranking->HasSubquery()) {
 		return bind_lateral();
 	}

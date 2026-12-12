@@ -40,7 +40,7 @@ logical_opt	<REGEX>:.*Filter.*Nearest Join.*
 
 # A target that references the left side is planned as a lateral join instead
 query II
-EXPLAIN SELECT q.id, t.y FROM lnums q JOIN (SELECT * FROM rnums WHERE y > q.x) t NEAREST 1 BY DISTANCE abs(q.x - t.y);
+EXPLAIN SELECT q.id, t.y FROM lnums q JOIN LATERAL (SELECT * FROM rnums WHERE y > q.x) t NEAREST 1 BY DISTANCE abs(q.x - t.y);
 ----
 logical_opt	<!REGEX>:.*Nearest Join.*
 
@@ -102,7 +102,7 @@ SELECT q.id, t.y FROM lnums q LEFT JOIN rnums t NEAREST 1 BY DISTANCE abs(q.x - 
 
 # Correlated targets, correlated rankings and subqueries in the ranking fall back to a lateral join
 query II
-SELECT q.id, t.y FROM lnums q JOIN (SELECT * FROM rnums WHERE y > q.x) t NEAREST 1 BY DISTANCE abs(q.x - t.y) ORDER BY ALL;
+SELECT q.id, t.y FROM lnums q JOIN LATERAL (SELECT * FROM rnums WHERE y > q.x) t NEAREST 1 BY DISTANCE abs(q.x - t.y) ORDER BY ALL;
 ----
 1	11
 2	25
@@ -190,4 +190,10 @@ SELECT q.x, t.y FROM (SELECT 10 AS x FROM range(3)) q JOIN rnums t NEAREST 1 BY 
 statement error
 SELECT 1 FROM lnums q JOIN rnums t NEAREST 1 BY DISTANCE sum(t.y);
 ----
-Aggregate functions are not supported here
+cannot contain aggregates
+
+# Unqualified names in the ranking resolve to the target first
+query II
+SELECT a.y, b.y FROM rnums a JOIN rnums b NEAREST 1 BY DISTANCE y WHERE a.y = 25;
+----
+25	11
