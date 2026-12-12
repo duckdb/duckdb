@@ -20,6 +20,7 @@
 namespace duckdb {
 
 struct BoundStatement;
+struct BoundOrderByNode;
 struct CopyFunctionFileStatistics;
 class BaseStatistics;
 class Binder;
@@ -134,6 +135,17 @@ struct CopyToPropagateStatsInput {
 	const vector<optional_ptr<BaseStatistics>> &column_stats;
 };
 
+struct CopyToInitializeGlobalInput {
+	ClientContext &context;
+	const FunctionData &bind_data;
+	const string &file_path;
+	//! The bound ORDER BY of the COPY statement, translated to the columns that are
+	//! written: the keys are plain references to the written columns by their index (partition columns
+	//! that are not written are dropped, and the list ends at the first key that is not such a
+	//! reference)
+	const vector<BoundOrderByNode> &order_columns;
+};
+
 enum class CopyFunctionExecutionMode { REGULAR_COPY_TO_FILE, PARALLEL_COPY_TO_FILE, BATCH_COPY_TO_FILE };
 
 typedef BoundStatement (*copy_to_plan_t)(Binder &binder, CopyStatement &stmt);
@@ -143,9 +155,7 @@ typedef unique_ptr<FunctionData> (*copy_to_bind_t)(ClientContext &context, CopyF
                                                    const vector<LogicalType> &sql_types);
 typedef unique_ptr<LocalFunctionData> (*copy_to_initialize_local_t)(ExecutionContext &context,
                                                                     const FunctionData &bind_data);
-typedef unique_ptr<GlobalFunctionData> (*copy_to_initialize_global_t)(ClientContext &context,
-                                                                      const FunctionData &bind_data,
-                                                                      const string &file_path);
+typedef unique_ptr<GlobalFunctionData> (*copy_to_initialize_global_t)(CopyToInitializeGlobalInput &input);
 typedef void (*copy_to_sink_t)(ExecutionContext &context, const FunctionData &bind_data, GlobalFunctionData &gstate,
                                LocalFunctionData &lstate, DataChunk &input);
 typedef void (*copy_to_combine_t)(ExecutionContext &context, const FunctionData &bind_data, GlobalFunctionData &gstate,

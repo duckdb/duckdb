@@ -315,16 +315,15 @@ struct CCopyToGlobalInitInfo {
 	duckdb_delete_callback_t delete_callback = nullptr;
 };
 
-unique_ptr<GlobalFunctionData> CCopyToGlobalInit(ClientContext &context, const FunctionData &bind_data,
-                                                 const string &file_path) {
-	auto &bind_info = bind_data.Cast<CCopyToBindInfo>();
+unique_ptr<GlobalFunctionData> CCopyToGlobalInit(CopyToInitializeGlobalInput &input) {
+	auto &bind_info = input.bind_data.Cast<CCopyToBindInfo>();
 	auto &function_info = bind_info.function_info->Cast<CCopyFunctionInfo>();
 
 	auto result = make_uniq<CCopyToGlobalState>();
 
 	if (function_info.global_init) {
 		// Call the user-defined global init function
-		CCopyToGlobalInitInfo global_init_info(context, bind_data, file_path);
+		CCopyToGlobalInitInfo global_init_info(input.context, input.bind_data, input.file_path);
 		function_info.global_init(reinterpret_cast<duckdb_copy_function_global_init_info>(&global_init_info));
 
 		// Pass on user global state to the result

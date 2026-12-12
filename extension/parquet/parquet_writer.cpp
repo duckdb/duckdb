@@ -724,14 +724,13 @@ PreparedParquetLayout ParquetWriter::ExportPreparedLayout(ArenaAllocator &arena)
 	return result;
 }
 
-#ifdef DEBUG
-static idx_t CountLeafColumnWritersRecursiveVerification(const ColumnWriter &writer) {
+static idx_t CountLeafColumnWriters(const ColumnWriter &writer) {
 	if (writer.ChildWriters().empty()) {
 		return 1;
 	}
 	idx_t result = 0;
 	for (auto &child_writer : writer.ChildWriters()) {
-		result += CountLeafColumnWritersRecursiveVerification(*child_writer);
+		result += CountLeafColumnWriters(*child_writer);
 	}
 	return result;
 }
@@ -739,17 +738,42 @@ static idx_t CountLeafColumnWritersRecursiveVerification(const ColumnWriter &wri
 idx_t ParquetWriter::LeafColumnWriterCounts() const {
 	idx_t result = 0;
 	for (auto &column_writer : column_writers) {
-		result += CountLeafColumnWritersRecursiveVerification(*column_writer);
+		result += CountLeafColumnWriters(*column_writer);
 	}
 	return result;
 }
-#endif
 
 void ParquetWriter::VerifyPreparedRowGroup(const PreparedRowGroup &prepared) const {
 #ifdef DEBUG
 	D_ASSERT(prepared.row_group.columns.size() == LeafColumnWriterCounts());
 	D_ASSERT(prepared.states.size() == column_writers.size());
 #endif
+}
+
+void ParquetWriter::ResolveSortingColumns() {
+	if (sorting_columns_resolved) {
+		return;
+	}
+	sorting_columns_resolved = true;
+	if (options.sorting_columns.empty()) {
+		return;
+	}
+	// the sorting_columns metadata refers to columns by their ordinal within the row group: the order in
+	// which the leaf column writers write their column chunks. The ordinal of a sorting column is the number
+	// of leaves of the column writers before it - a column that is written as several column chunks (a nested
+	// column, or a shredded VARIANT) shifts the ordinals of the columns after it
+	for (const auto &sorting_column : options.sorting_columns) {
+		D_ASSERT(sorting_column.column_index < column_writers.size());
+		idx_t leaf_idx = 0;
+		for (idx_t i = 0; i < sorting_column.column_index; i++) {
+			leaf_idx += CountLeafColumnWriters(*column_writers[i]);
+		}
+		SortingColumn resolved;
+		resolved.column_idx = UnsafeNumericCast<int32_t>(leaf_idx);
+		resolved.descending = sorting_column.descending;
+		resolved.nulls_first = sorting_column.nulls_first;
+		resolved_sorting_columns.push_back(resolved);
+	}
 }
 
 void ParquetWriter::InitializePreprocessing(unique_ptr<ParquetWriteTransformData> &transform_data) {
@@ -980,6 +1004,15 @@ void ParquetWriter::FlushRowGroup(PreparedRowGroup &prepared) {
 			}
 			row_group.ordinal = NumericCast<int16_t>(row_group_ordinal);
 			row_group.__isset.ordinal = true;
+		}
+
+		if (!options.sorting_columns.empty()) {
+			// stamp the declared sort order onto the row group
+			ResolveSortingColumns();
+			for (const auto &resolved : resolved_sorting_columns) {
+				row_group.sorting_columns.push_back(resolved);
+			}
+			row_group.__isset.sorting_columns = true;
 		}
 
 		// append the row group to the file metadata

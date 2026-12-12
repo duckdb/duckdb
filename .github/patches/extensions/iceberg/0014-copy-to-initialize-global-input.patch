@@ -1,0 +1,96 @@
+diff --git a/src/core/metadata/manifest/iceberg_manifest.cpp b/src/core/metadata/manifest/iceberg_manifest.cpp
+index 980a02e..7e3894e 100644
+--- a/src/core/metadata/manifest/iceberg_manifest.cpp
++++ b/src/core/metadata/manifest/iceberg_manifest.cpp
+@@ -5,6 +5,7 @@
+ 
+ #include "duckdb/common/vector/flat_vector.hpp"
+ #include "duckdb/common/vector/struct_vector.hpp"
++#include "duckdb/planner/bound_result_modifier.hpp"
+ #include "duckdb/storage/buffer_manager.hpp"
+ 
+ #include "catalog/rest/iceberg_table_set.hpp"
+@@ -819,7 +820,10 @@ idx_t WriteToFile(const IcebergTableMetadata &table_metadata, const IcebergManif
+ 	ExecutionContext execution_context(context, thread_context, nullptr);
+ 	auto bind_data = copy.copy_to_bind(context, input, names, types);
+ 
+-	auto global_state = copy.copy_to_initialize_global(context, *bind_data, path);
++	// the manifest is never ordered, so no order columns are declared
++	const vector<BoundOrderByNode> no_order_columns;
++	CopyToInitializeGlobalInput global_input {context, *bind_data, path, no_order_columns};
++	auto global_state = copy.copy_to_initialize_global(global_input);
+ 	auto local_state = copy.copy_to_initialize_local(execution_context, *bind_data);
+ 	CopyFunctionFileStatistics stats;
+ 	copy.copy_to_get_written_statistics(context, *bind_data, *global_state, stats);
+diff --git a/src/core/metadata/manifest/iceberg_manifest_list.cpp b/src/core/metadata/manifest/iceberg_manifest_list.cpp
+index 0baabac..92e6963 100644
+--- a/src/core/metadata/manifest/iceberg_manifest_list.cpp
++++ b/src/core/metadata/manifest/iceberg_manifest_list.cpp
+@@ -6,6 +6,7 @@
+ #include "duckdb/common/exception/conversion_exception.hpp"
+ #include "duckdb/common/vector/struct_vector.hpp"
+ #include "duckdb/main/database.hpp"
++#include "duckdb/planner/bound_result_modifier.hpp"
+ #include "duckdb/storage/buffer_manager.hpp"
+ #include "duckdb/common/types/uuid.hpp"
+ #include "duckdb/common/operator/add.hpp"
+@@ -684,7 +685,10 @@ void WriteToFile(const IcebergTableMetadata &table_metadata, const IcebergManife
+ 	ExecutionContext execution_context(context, thread_context, nullptr);
+ 	auto bind_data = copy.copy_to_bind(context, input, metadata.names, metadata.types);
+ 
+-	auto global_state = copy.copy_to_initialize_global(context, *bind_data, manifest_list.GetPath());
++	// the manifest list is never ordered, so no order columns are declared
++	const vector<BoundOrderByNode> no_order_columns;
++	CopyToInitializeGlobalInput global_input {context, *bind_data, manifest_list.GetPath(), no_order_columns};
++	auto global_state = copy.copy_to_initialize_global(global_input);
+ 	auto local_state = copy.copy_to_initialize_local(execution_context, *bind_data);
+ 
+ 	for (idx_t offset = 0; offset < manifest_files.size(); offset += STANDARD_VECTOR_SIZE) {
+diff --git a/src/execution/helpers/equality_delete_helpers.cpp b/src/execution/helpers/equality_delete_helpers.cpp
+index eee5762..4986d2c 100644
+--- a/src/execution/helpers/equality_delete_helpers.cpp
++++ b/src/execution/helpers/equality_delete_helpers.cpp
+@@ -13,6 +13,7 @@
+ #include "duckdb/parallel/thread_context.hpp"
+ #include "duckdb/parser/parsed_data/copy_info.hpp"
+ #include "duckdb/parser/qualified_name.hpp"
++#include "duckdb/planner/bound_result_modifier.hpp"
+ #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
+ #include "duckdb/planner/expression/bound_constant_expression.hpp"
+ #include "duckdb/planner/expression/bound_function_expression.hpp"
+@@ -434,7 +435,10 @@ void IcebergDelete::WriteEqualityDeleteFile(ClientContext &context, IcebergDelet
+ 
+ 	auto function_data =
+ 	    copy_fun.function.copy_to_bind(context, bind_input, StringsToIdentifiers(names_to_write), types_to_write);
+-	auto copy_global_state = copy_fun.function.copy_to_initialize_global(context, *function_data, delete_file_path);
++	// the delete file is never ordered, so no order columns are declared
++	const vector<BoundOrderByNode> no_order_columns;
++	CopyToInitializeGlobalInput global_input {context, *function_data, delete_file_path, no_order_columns};
++	auto copy_global_state = copy_fun.function.copy_to_initialize_global(global_input);
+ 
+ 	ThreadContext thread_context(context);
+ 	ExecutionContext execution_context(context, thread_context, nullptr);
+diff --git a/src/execution/operator/iceberg_delete.cpp b/src/execution/operator/iceberg_delete.cpp
+index 571df25..5031914 100644
+--- a/src/execution/operator/iceberg_delete.cpp
++++ b/src/execution/operator/iceberg_delete.cpp
+@@ -4,6 +4,7 @@
+ 
+ #include "iceberg_logging.hpp"
+ #include "duckdb/planner/expression/bound_reference_expression.hpp"
++#include "duckdb/planner/bound_result_modifier.hpp"
+ #include "duckdb/logging/logger.hpp"
+ #include "duckdb/planner/filter/constant_filter.hpp"
+ #include "duckdb/catalog/catalog_entry/copy_function_catalog_entry.hpp"
+@@ -248,7 +249,10 @@ IcebergDeleteFileInfo IcebergDelete::WritePositionalDeleteFile(ClientContext &co
+ 
+ 	auto function_data =
+ 	    copy_fun.function.copy_to_bind(context, bind_input, StringsToIdentifiers(names_to_write), types_to_write);
+-	auto copy_global_state = copy_fun.function.copy_to_initialize_global(context, *function_data, delete_file_path);
++	// the delete file is never ordered, so no order columns are declared
++	const vector<BoundOrderByNode> no_order_columns;
++	CopyToInitializeGlobalInput global_input {context, *function_data, delete_file_path, no_order_columns};
++	auto copy_global_state = copy_fun.function.copy_to_initialize_global(global_input);
+ 
+ 	// generate the physical copy to file
+ 	auto copy_return_types = GetCopyFunctionReturnLogicalTypes(CopyFunctionReturnType::WRITTEN_FILE_STATISTICS);

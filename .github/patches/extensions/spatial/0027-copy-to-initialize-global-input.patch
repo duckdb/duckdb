@@ -1,0 +1,66 @@
+diff --git a/src/spatial/modules/gdal/gdal_module.cpp b/src/spatial/modules/gdal/gdal_module.cpp
+index 42097c8..8708eb2 100644
+--- a/src/spatial/modules/gdal/gdal_module.cpp
++++ b/src/spatial/modules/gdal/gdal_module.cpp
+@@ -1640,9 +1640,9 @@ public:
+ 	OGRSpatialReferenceH srs;
+ };
+ 
+-auto InitGlobal(ClientContext &context, const FunctionData &bdata_p, const string &real_file_path)
++auto InitGlobal(CopyToInitializeGlobalInput &input)
+     -> unique_ptr<GlobalFunctionData> {
+-	auto &bdata = bdata_p.Cast<BindData>();
++	auto &bdata = input.bind_data.Cast<BindData>();
+ 	auto result = make_uniq<GlobalState>();
+ 
+ 	const auto driver = GDALGetDriverByName(bdata.driver_name.c_str());
+@@ -1650,15 +1650,15 @@ auto InitGlobal(ClientContext &context, const FunctionData &bdata_p, const strin
+ 		throw InvalidInputException("Could not find GDAL driver: " + bdata.driver_name);
+ 	}
+ 
+-	const auto &file_prefix = DuckDBFileSystemPrefix::GetOrCreate(context);
+-	const auto gdal_file_path = file_prefix.AddPrefix(real_file_path);
++	const auto &file_prefix = DuckDBFileSystemPrefix::GetOrCreate(input.context);
++	const auto gdal_file_path = file_prefix.AddPrefix(input.file_path);
+ 
+-	result->file_path = real_file_path;
++	result->file_path = input.file_path;
+ 
+ 	// Create Dataset
+ 	result->dataset = GDALCreate(driver, gdal_file_path.c_str(), 0, 0, 0, GDT_Unknown, bdata.driver_options);
+ 	if (!result->dataset) {
+-		ThrowGDALError("Could not create GDAL dataset at: " + real_file_path);
++		ThrowGDALError("Could not create GDAL dataset at: " + input.file_path);
+ 	}
+ 
+ 	if (!bdata.target_srs.empty()) {
+@@ -1666,14 +1666,14 @@ auto InitGlobal(ClientContext &context, const FunctionData &bdata_p, const strin
+ 		result->srs = OSRNewSpatialReference(nullptr);
+ 
+ 		// Try get the complete SRS from duckdb
+-		auto converted =
+-		    CoordinateReferenceSystem::TryConvert(context, bdata.target_srs, CoordinateReferenceSystemType::PROJJSON);
++		auto converted = CoordinateReferenceSystem::TryConvert(
++		    input.context, bdata.target_srs, CoordinateReferenceSystemType::PROJJSON);
+ 		if (!converted) {
+-			converted = CoordinateReferenceSystem::TryConvert(context, bdata.target_srs,
+-			                                                  CoordinateReferenceSystemType::WKT2_2019);
++			converted = CoordinateReferenceSystem::TryConvert(
++			    input.context, bdata.target_srs, CoordinateReferenceSystemType::WKT2_2019);
+ 			if (!converted) {
+-				converted = CoordinateReferenceSystem::TryConvert(context, bdata.target_srs,
+-				                                                  CoordinateReferenceSystemType::AUTH_CODE);
++				converted = CoordinateReferenceSystem::TryConvert(
++				    input.context, bdata.target_srs, CoordinateReferenceSystemType::AUTH_CODE);
+ 			}
+ 		}
+ 
+@@ -1699,7 +1699,7 @@ auto InitGlobal(ClientContext &context, const FunctionData &bdata_p, const strin
+ 	                                       bdata.layer_options);
+ 
+ 	if (!result->layer) {
+-		ThrowGDALError("Could not create GDAL layer in dataset at: " + real_file_path);
++		ThrowGDALError("Could not create GDAL layer in dataset at: " + input.file_path);
+ 	}
+ 
+ 	// Create fields for all children

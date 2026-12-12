@@ -363,20 +363,19 @@ static auto CV2CopyToBatchSize(ClientContext &context, const FunctionData &bind_
 	return args.out_target;
 }
 
-static auto CV2CopyToInitGlobal(ClientContext &context, const FunctionData &bind_data, const string &file_path)
-    -> unique_ptr<GlobalFunctionData> {
-	const auto &info = GetFunctionInfo(bind_data);
+static auto CV2CopyToInitGlobal(CopyToInitializeGlobalInput &input) -> unique_ptr<GlobalFunctionData> {
+	const auto &info = GetFunctionInfo(input.bind_data);
 
 	CV2CopyToInitInfo args = {};
 	args.in_user_data = GetUserData(info);
-	args.in_bind_data = GetUserBindData(bind_data);
-	args.in_file_path = &file_path;
+	args.in_bind_data = GetUserBindData(input.bind_data);
+	args.in_file_path = &input.file_path;
 
 	// The init callback is optional: without one, the file carries no init data.
 	CV2ErrorInfo err = {};
 	if (info.to_init_cb) {
 		auto err_ptr = Convert(&err);
-		CV2CallbackContext callback_context(context);
+		CV2CallbackContext callback_context(input.context);
 		info.to_init_cb(Convert(&args), Convert(&callback_context), &err_ptr);
 	}
 

@@ -1,0 +1,18 @@
+diff --git a/src/excel/xlsx/copy_xlsx.cpp b/src/excel/xlsx/copy_xlsx.cpp
+index 4200565..857007e 100644
+--- a/src/excel/xlsx/copy_xlsx.cpp
++++ b/src/excel/xlsx/copy_xlsx.cpp
+@@ -345,10 +345,9 @@ struct WriteDispatch {
+ };
+ } // namespace
+ 
+-static unique_ptr<GlobalFunctionData> InitGlobal(ClientContext &context, const FunctionData &bind_data,
+-                                                 const string &file_path) {
+-	auto &data = bind_data.Cast<WriteXLSXData>();
+-	auto gstate = make_uniq<GlobalWriteXLSXData>(context, file_path, data);
++static unique_ptr<GlobalFunctionData> InitGlobal(CopyToInitializeGlobalInput &input) {
++	auto &data = input.bind_data.Cast<WriteXLSXData>();
++	auto gstate = make_uniq<GlobalWriteXLSXData>(input.context, input.file_path, data);
+ 
+ 	// Begin writing the worksheet
+ 	if (gstate->appender) {

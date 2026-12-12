@@ -4622,7 +4622,12 @@ void CopyToFileGlobalState::RegisterPendingFileStatePathLocked(PendingFileState 
 
 unique_ptr<GlobalFileState> CopyToFileGlobalState::InitializeFileState(PendingFileState pending_file_state) {
 	output_lifecycle.RegisterFile(pending_file_state.output_path);
-	auto data = op.function.copy_to_initialize_global(context, *op.bind_data, pending_file_state.output_path);
+	// the order the rows of the file are written in, translated to the columns that are written
+	auto order_columns_to_write = LogicalCopyToFile::GetOrderColumnsWithoutPartitions(
+	    op.order_columns, op.partition_columns, op.write_partition_columns);
+	CopyToInitializeGlobalInput global_input {context, *op.bind_data, pending_file_state.output_path,
+	                                          order_columns_to_write};
+	auto data = op.function.copy_to_initialize_global(global_input);
 	if (pending_file_state.written_file_info && pending_file_state.written_file_info->file_stats) {
 		op.function.copy_to_get_written_statistics(context, *op.bind_data, *data,
 		                                           *pending_file_state.written_file_info->file_stats);
