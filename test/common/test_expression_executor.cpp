@@ -16,8 +16,7 @@
 
 using namespace duckdb; // NOLINT
 
-TEST_CASE("replace retains borrowed strings from a slice across a chunk reset",
-          "[expression_executor][vector_buffer]") {
+TEST_CASE("replace retains the input heap only for borrowed strings", "[expression_executor][vector_buffer]") {
 	DuckDB db(nullptr);
 	if (!db.ExtensionIsLoaded("core_functions")) {
 		return;
@@ -32,12 +31,25 @@ TEST_CASE("replace retains borrowed strings from a slice across a chunk reset",
 	auto replace = binder.BindScalarFunction(Identifier::DefaultSchema(), Identifier("replace"), std::move(children));
 
 	DataChunk source;
-	source.Initialize(*con.context, {LogicalType::VARCHAR});
+	source.Initialize(*con.context, {LogicalType::VARCHAR}, 2);
 	auto &strings = source.data[0];
-	const Value expected("a long string without a match");
+	Value expected("a long string without a match");
+	bool expect_heap_destroyed = false;
 	SECTION("flat range slice") {
 		strings.Append(Value("skipped"));
-		strings.Append(expected);
+		SECTION("unmatched long string") {
+			strings.Append(expected);
+		}
+		SECTION("matched long string") {
+			strings.Append(Value("a long string with a match!"));
+			expected = Value("a long string with a match?");
+			expect_heap_destroyed = true;
+		}
+		SECTION("unmatched inline string") {
+			expected = Value(string(string_t::INLINE_LENGTH, 'a'));
+			strings.Append(expected);
+			expect_heap_destroyed = true;
+		}
 	}
 	SECTION("constant range slice") {
 		strings.Append(expected);
@@ -56,7 +68,7 @@ TEST_CASE("replace retains borrowed strings from a slice across a chunk reset",
 			executor.ExecuteExpression(slice, result);
 		}
 		source.Reset();
-		REQUIRE_FALSE(*heap_destroyed);
+		REQUIRE(*heap_destroyed == expect_heap_destroyed);
 		REQUIRE(result.GetValue(0) == expected);
 	}
 	REQUIRE(*heap_destroyed);
