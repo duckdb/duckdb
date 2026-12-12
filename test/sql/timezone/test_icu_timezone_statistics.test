@@ -452,6 +452,25 @@ true
 
 endloop
 
+# from the standard time after that fall back, so that only the recurring rule holds the other offset
+statement ok
+CREATE OR REPLACE TABLE w AS SELECT to_timestamp(s) AS utc
+    FROM (VALUES (1197676800), (1205056799), (1205056800), (1205060400)) t(s);
+
+statement ok
+CREATE OR REPLACE TABLE stored AS SELECT timezone('America/Los_Angeles', utc) AS shifted FROM w;
+
+foreach s 1197676800 1205056799 1205056800 1205060400
+
+query I
+SELECT (SELECT count(*) FROM w
+        WHERE timezone('America/Los_Angeles', utc) = timezone('America/Los_Angeles', to_timestamp({s})))
+     = (SELECT count(*) FROM stored WHERE shifted = timezone('America/Los_Angeles', to_timestamp({s})));
+----
+true
+
+endloop
+
 # two years, which hold both offsets wherever the ends fall
 statement ok
 CREATE OR REPLACE TABLE w AS SELECT to_timestamp(s) AS utc FROM (VALUES (1735689600), (1762072200), (1762074000), (1781524800), (1793523599), (1798675200)) t(s);
@@ -680,9 +699,56 @@ SELECT count(*) FROM zn WHERE timezone(zone, utcbegin) IS NULL;
 ----
 2048
 
+# a NULL timestamp beside a constant zone
+statement ok
+CREATE TABLE null_ts(ts TIMESTAMPTZ);
+
+statement ok
+INSERT INTO null_ts VALUES ('2026-01-01 00:00:00+00'), (NULL);
+
+query I
+SELECT count(*) FROM null_ts WHERE timezone('Japan', ts) IS NULL;
+----
+1
+
+query II
+EXPLAIN SELECT count(*) FROM null_ts WHERE timezone('Japan', ts) IS NULL;
+----
+physical_plan	<!REGEX>:.*Empty Result.*
+
+# without a NULL in either argument the result has none
+query II
+EXPLAIN SELECT count(*) FROM events WHERE timezone('Japan', utcbegin) IS NULL;
+----
+physical_plan	<REGEX>:.*Empty Result.*
+
 # the bounds of a longer name are a prefix of it, which here names the zone an hour to the west
 query I
 SELECT count(*) FROM zones WHERE timezone(long_zone, utcbegin) = TIMESTAMP '2026-01-03 15:00:00';
+----
+1
+
+# a string slice with bounds but no maximum length
+query I
+SELECT count(*) FROM zones WHERE timezone(long_zone[1:], utcbegin) = TIMESTAMP '2026-01-03 15:00:00';
+----
+1
+
+# deleted names leave bounds cut inside a character
+statement ok
+CREATE TABLE cut_zones AS SELECT low, high, TIMESTAMPTZ '2026-01-01 00:00:00+00' AS ts
+    FROM (VALUES ('Aééééééé', 'aééééééé'), ('Japan', 'Japan')) t(low, high);
+
+statement ok
+DELETE FROM cut_zones WHERE low <> 'Japan';
+
+query I
+SELECT count(*) FROM cut_zones WHERE timezone(low, ts) = TIMESTAMP '2026-01-01 09:00:00';
+----
+1
+
+query I
+SELECT count(*) FROM cut_zones WHERE timezone(high, ts) = TIMESTAMP '2026-01-01 09:00:00';
 ----
 1
 
@@ -705,6 +771,12 @@ SELECT count(*) FROM events WHERE timezone('America/Los_Angeles', utcbegin) = ti
 statement ok
 RESET Calendar;
 
+# a timestamp expression without bounds of its own
+query I
+SELECT count(*) FROM events WHERE timezone('Japan', utcbegin + INTERVAL 1 HOUR) = TIMESTAMP '2026-01-02 10:00:00';
+----
+1
+
 # a zone per row
 statement ok
 CREATE TABLE zoned AS SELECT utcbegin, CASE WHEN rowid % 2 = 0 THEN 'America/Los_Angeles' ELSE 'Asia/Tokyo' END AS zone FROM events;
@@ -713,6 +785,32 @@ query I
 SELECT count(*) FROM zoned WHERE timezone(zone, utcbegin) = TIMESTAMP '2026-01-02 00:00:00';
 ----
 1
+
+# two short zone names with different bounds
+statement ok
+CREATE TABLE two_zones(zone VARCHAR, ts TIMESTAMPTZ);
+
+statement ok
+INSERT INTO two_zones VALUES ('UTC', '2026-01-01 00:00:00+00'), ('Japan', '2026-01-01 00:00:00+00');
+
+query I
+SELECT count(*) FROM two_zones WHERE timezone(zone, ts) = TIMESTAMP '2026-01-01 00:00:00';
+----
+1
+
+query II
+EXPLAIN SELECT count(*) FROM two_zones WHERE timezone(zone, ts) = TIMESTAMP '2026-01-01 00:00:00';
+----
+physical_plan	<!REGEX>:.*Empty Result.*
+
+# a column of NULL zones, whose statistics hold no name
+statement ok
+CREATE TABLE null_zones AS SELECT utcbegin, NULL::VARCHAR AS zone FROM events;
+
+query I
+SELECT count(*) FROM null_zones WHERE timezone(zone, utcbegin) IS NULL;
+----
+6144
 
 query I
 SELECT count(*) FROM events WHERE timezone(NULL::VARCHAR, utcbegin) = TIMESTAMP '2026-01-02 00:00:00';
@@ -745,6 +843,23 @@ query I
 SELECT count(*) FROM infinite WHERE timezone('America/Los_Angeles', utc) = TIMESTAMP '-infinity';
 ----
 1
+
+# a finite minimum beside infinity
+statement ok
+CREATE TABLE input_inf(ts TIMESTAMPTZ);
+
+statement ok
+INSERT INTO input_inf VALUES ('2026-01-01 08:00:00+00'), ('infinity');
+
+query I
+SELECT count(*) FROM input_inf WHERE timezone('America/Los_Angeles', ts) = TIMESTAMP 'infinity';
+----
+1
+
+query II
+EXPLAIN SELECT count(*) FROM input_inf WHERE timezone('America/Los_Angeles', ts) = TIMESTAMP 'infinity';
+----
+physical_plan	<!REGEX>:.*Empty Result.*
 
 # the smallest finite timestamp sorts below -infinity
 statement ok
