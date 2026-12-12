@@ -154,6 +154,10 @@ SELECT count(*), count(DISTINCT rn) FROM numbered;
 ----
 500000	500000
 
+# Older releases cannot read a view that calls the function
+statement ok
+DROP VIEW numbered;
+
 # The function only makes sense as a window function without arguments
 statement error
 SELECT any_row_number() FROM tbl;
