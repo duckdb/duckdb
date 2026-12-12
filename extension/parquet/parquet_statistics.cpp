@@ -66,6 +66,17 @@ namespace duckdb {
 using duckdb_parquet::ConvertedType;
 using duckdb_parquet::Type;
 
+//! The deprecated min/max fields are bounds under a signed comparison of the bytes. For BYTE_ARRAY and
+//! FIXED_LEN_BYTE_ARRAY columns that is not the order of the values (strings and blobs compare as unsigned bytes,
+//! decimals and UUIDs as numbers), so these bounds can only be used when they are equal.
+static bool CanUseDeprecatedMinMax(const ParquetColumnSchema &schema_ele,
+                                   const duckdb_parquet::Statistics &parquet_stats) {
+	if (schema_ele.parquet_type != Type::BYTE_ARRAY && schema_ele.parquet_type != Type::FIXED_LEN_BYTE_ARRAY) {
+		return true;
+	}
+	return parquet_stats.__isset.min && parquet_stats.__isset.max && parquet_stats.min == parquet_stats.max;
+}
+
 unique_ptr<BaseStatistics> ParquetStatisticsUtils::CreateNumericStats(const LogicalType &type,
                                                                       const ParquetColumnSchema &schema_ele,
                                                                       const duckdb_parquet::Statistics &parquet_stats) {
@@ -75,16 +86,17 @@ unique_ptr<BaseStatistics> ParquetStatisticsUtils::CreateNumericStats(const Logi
 	// `max_value`. All are optional. such elegance.
 	Value min;
 	Value max;
+	const bool use_deprecated = CanUseDeprecatedMinMax(schema_ele, parquet_stats);
 	if (parquet_stats.__isset.min_value) {
 		min = ParquetStatisticsUtils::ConvertValue(type, schema_ele, parquet_stats.min_value);
-	} else if (parquet_stats.__isset.min) {
+	} else if (use_deprecated && parquet_stats.__isset.min) {
 		min = ParquetStatisticsUtils::ConvertValue(type, schema_ele, parquet_stats.min);
 	} else {
 		min = Value(type);
 	}
 	if (parquet_stats.__isset.max_value) {
 		max = ParquetStatisticsUtils::ConvertValue(type, schema_ele, parquet_stats.max_value);
-	} else if (parquet_stats.__isset.max) {
+	} else if (use_deprecated && parquet_stats.__isset.max) {
 		max = ParquetStatisticsUtils::ConvertValue(type, schema_ele, parquet_stats.max);
 	} else {
 		max = Value(type);
@@ -100,14 +112,15 @@ static unique_ptr<BaseStatistics> CreateWideDecimalStats(const LogicalType &type
 	auto stats = BignumStats::CreateUnknown(type);
 	Value min;
 	Value max;
+	const bool use_deprecated = CanUseDeprecatedMinMax(schema_ele, parquet_stats);
 	if (parquet_stats.__isset.min_value) {
 		min = ParquetStatisticsUtils::ConvertValue(type, schema_ele, parquet_stats.min_value);
-	} else if (parquet_stats.__isset.min) {
+	} else if (use_deprecated && parquet_stats.__isset.min) {
 		min = ParquetStatisticsUtils::ConvertValue(type, schema_ele, parquet_stats.min);
 	}
 	if (parquet_stats.__isset.max_value) {
 		max = ParquetStatisticsUtils::ConvertValue(type, schema_ele, parquet_stats.max_value);
-	} else if (parquet_stats.__isset.max) {
+	} else if (use_deprecated && parquet_stats.__isset.max) {
 		max = ParquetStatisticsUtils::ConvertValue(type, schema_ele, parquet_stats.max);
 	}
 	BignumStats::SetMin(stats, min);
@@ -123,9 +136,10 @@ static unique_ptr<BaseStatistics> CreateFloatingPointStats(const LogicalType &ty
 	// floating point values can always have NaN values - hence we cannot use the max value from the file
 	Value min;
 	Value max;
+	const bool use_deprecated = CanUseDeprecatedMinMax(schema_ele, parquet_stats);
 	if (parquet_stats.__isset.min_value) {
 		min = ParquetStatisticsUtils::ConvertValue(type, schema_ele, parquet_stats.min_value);
-	} else if (parquet_stats.__isset.min) {
+	} else if (use_deprecated && parquet_stats.__isset.min) {
 		min = ParquetStatisticsUtils::ConvertValue(type, schema_ele, parquet_stats.min);
 	} else {
 		min = Value(type);
@@ -614,12 +628,13 @@ unique_ptr<BaseStatistics> ParquetStatisticsUtils::TransformParquetStatistics(
 		                          : StringStatsType::TRUNCATED_STATS;
 		string min_stats;
 		string max_stats;
+		const bool use_deprecated = CanUseDeprecatedMinMax(schema, parquet_stats);
 		const bool has_min_stats =
 		    TryGetStringStats(parquet_stats.min_value, parquet_stats.__isset.min_value, parquet_stats.min,
-		                      parquet_stats.__isset.min, is_varchar, min_stats_type, min_stats);
+		                      use_deprecated && parquet_stats.__isset.min, is_varchar, min_stats_type, min_stats);
 		const bool has_max_stats =
 		    TryGetStringStats(parquet_stats.max_value, parquet_stats.__isset.max_value, parquet_stats.max,
-		                      parquet_stats.__isset.max, is_varchar, max_stats_type, max_stats);
+		                      use_deprecated && parquet_stats.__isset.max, is_varchar, max_stats_type, max_stats);
 		if (has_min_stats && has_max_stats && min_stats_type == StringStatsType::EXACT_STATS &&
 		    max_stats_type == StringStatsType::EXACT_STATS && min_stats == max_stats) {
 			auto constant_stats = StringStats::CreateEmpty(type);
@@ -785,13 +800,19 @@ ParquetStatisticsUtils::TransformColumnStatistics(const ParquetColumnSchema &sch
 
 	// Otherwise, its a standard column with stats
 	auto &column_chunk = columns[schema.column_index];
-	if (!column_chunk.__isset.meta_data || !column_chunk.meta_data.__isset.statistics) {
-		// no stats present for row group
+	if (!column_chunk.__isset.meta_data) {
+		return nullptr;
+	}
+	const auto &metadata = column_chunk.meta_data;
+	const bool has_statistics = metadata.__isset.statistics ||
+	                            (type.id() == LogicalTypeId::GEOMETRY && metadata.__isset.geospatial_statistics &&
+	                             metadata.geospatial_statistics.__isset.bbox);
+	if (!has_statistics) {
 		return nullptr;
 	}
 	// every column whose chunk statistics become statistics of the scan gets here, whatever it is nested in
 	schema.ValidateNullCount(column_chunk);
-	auto &parquet_stats = column_chunk.meta_data.statistics;
+	auto &parquet_stats = metadata.statistics;
 	row_group_stats = TransformParquetStatistics(type, schema, parquet_stats, parquet_options,
 	                                             parquet_options.can_have_nan, &column_chunk);
 
@@ -801,7 +822,7 @@ ParquetStatisticsUtils::TransformColumnStatistics(const ParquetColumnSchema &sch
 		if (parquet_stats.__isset.null_count && parquet_stats.null_count == 0) {
 			row_group_stats->Set(StatsInfo::CANNOT_HAVE_NULL_VALUES);
 		}
-		if (parquet_stats.__isset.null_count && parquet_stats.null_count == column_chunk.meta_data.num_values) {
+		if (parquet_stats.__isset.null_count && parquet_stats.null_count == metadata.num_values) {
 			row_group_stats = BaseStatistics::CreateEmpty(type).ToUnique();
 			if (parquet_stats.null_count > 0) {
 				row_group_stats->Set(StatsInfo::CAN_HAVE_NULL_VALUES);
@@ -1327,7 +1348,7 @@ bool ParquetStatisticsUtils::BloomFilterExcludes(
 	transport.SetLocation(bloom_filter_start);
 	if (bloom_filter_length > 0) {
 		auto read_head = transport.GetReadHead(bloom_filter_start, bloom_filter_length);
-		if (!read_head || !read_head->data_isset) {
+		if (!read_head || !read_head->IsMaterialized()) {
 			transport.Prefetch(bloom_filter_start, bloom_filter_length);
 		}
 	}
@@ -1382,32 +1403,6 @@ bool ParquetStatisticsUtils::BloomFilterExcludes(
 	return ApplyBloomFilter(duckdb_filter, bloom_filter, schema, hash_strategy);
 }
 
-bool ParquetBloomFilterMemory::TryReserve(idx_t bytes) {
-	if (TryReserveInternal(bytes)) {
-		return true;
-	}
-	if (bytes > limit) {
-		return false;
-	}
-	make_room();
-	return TryReserveInternal(bytes);
-}
-
-bool ParquetBloomFilterMemory::TryReserveInternal(idx_t bytes) {
-	lock_guard<mutex> guard(lock);
-	if (bytes > limit - used) {
-		return false;
-	}
-	used += bytes;
-	return true;
-}
-
-void ParquetBloomFilterMemory::Release(idx_t bytes) {
-	lock_guard<mutex> guard(lock);
-	D_ASSERT(bytes <= used);
-	used -= bytes;
-}
-
 // see http://tfk.mit.edu/pdf/bloom.pdf
 static optional_idx BloomFilterSize(idx_t num_entries, double target) {
 	D_ASSERT(target > 0 && target <= 1);
@@ -1436,44 +1431,6 @@ unique_ptr<ParquetBloomFilter> ParquetBloomFilter::Create(Allocator &allocator, 
 		return nullptr;
 	}
 	return make_uniq<ParquetBloomFilter>(AllocateBloomFilter(allocator, size.GetIndex()));
-}
-
-unique_ptr<ParquetBloomFilter> ParquetBloomFilter::TryCreate(Allocator &allocator, idx_t num_entries, double target,
-                                                             const shared_ptr<ParquetBloomFilterMemory> &memory) {
-	if (!num_entries) {
-		return nullptr;
-	}
-	const auto size = BloomFilterSize(num_entries, target);
-	if (!size.IsValid()) {
-		return nullptr;
-	}
-	// Reserve scratch space as well, so concurrent compaction stays within the budget.
-	const auto reservation = size.GetIndex() + size.GetIndex() / 2;
-	if (!memory->TryReserve(reservation)) {
-		return nullptr;
-	}
-	try {
-		auto result = make_uniq<ParquetBloomFilter>(AllocateBloomFilter(allocator, size.GetIndex()));
-		result->memory = memory;
-		result->reserved_bytes = reservation;
-		return result;
-	} catch (...) {
-		memory->Release(reservation);
-		throw;
-	}
-}
-
-ParquetBloomFilter::~ParquetBloomFilter() {
-	data.reset();
-	ReleaseReservation();
-}
-
-void ParquetBloomFilter::ReleaseReservation() {
-	if (memory) {
-		memory->Release(reserved_bytes);
-		memory.reset();
-		reserved_bytes = 0;
-	}
 }
 
 ParquetBloomFilter::ParquetBloomFilter(unique_ptr<ResizeableBuffer> data_p) {
@@ -1546,10 +1503,6 @@ void ParquetBloomFilter::FoldToTarget(Allocator &allocator, double target) {
 	}
 	if (new_block_count < block_count) {
 		Shrink(allocator, new_block_count);
-	}
-	if (memory) {
-		memory->Release(reserved_bytes - data->GetLength());
-		reserved_bytes = data->GetLength();
 	}
 }
 

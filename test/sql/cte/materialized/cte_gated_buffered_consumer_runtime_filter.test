@@ -18,10 +18,11 @@ CREATE TABLE t AS SELECT (range % 2000000)::BIGINT k FROM range(8000000);
 # dependency, and the build reads c through d, so the producer of c parks at the exchange watermark unless
 # the liveness analysis models that edge and resolves the gate (it drops the union's optional ordering and
 # keeps the consumer streaming). On regression this deadlocks idle, so the timeout is the pin for the gate.
-query I
+statement ok
+CREATE VIEW gated_count AS
 WITH c AS MATERIALIZED (SELECT range i FROM range(2000000)),
      d AS MATERIALIZED (SELECT i FROM c WHERE i % 100000 = 0)
-SELECT count(*) FROM (
+SELECT count(*) AS n FROM (
     SELECT g.k FROM (
         SELECT k FROM (
             (SELECT 0::BIGINT AS k)
@@ -32,8 +33,23 @@ SELECT count(*) FROM (
         ) u GROUP BY k
     ) g JOIN d ON g.k = d.i
 ) q;
+
+query I
+SELECT n FROM gated_count;
 ----
 20
+
+# An independent recursive CTE still schedules the gated consumer in the initial pipeline.
+query II
+SELECT (SELECT n FROM gated_count), (
+    WITH RECURSIVE r(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM r WHERE i < 3)
+    SELECT count(*) FROM r
+);
+----
+20	3
+
+statement ok
+DROP VIEW gated_count;
 
 statement ok
 CREATE TABLE sel AS SELECT (range * 100000)::BIGINT k FROM range(10);

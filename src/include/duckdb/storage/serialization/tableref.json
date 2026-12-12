@@ -197,6 +197,13 @@
         "id": 201,
         "name": "column_name_alias",
         "type": "vector<Identifier>"
+      },
+      {
+        "id": 202,
+        "name": "lateral",
+        "type": "SubqueryLateralType",
+        "default": "SubqueryLateralType::UNRECORDED",
+        "version": "v2.1.0"
       }
     ]
   },

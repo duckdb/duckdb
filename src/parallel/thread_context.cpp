@@ -1,4 +1,5 @@
 #include "duckdb/parallel/thread_context.hpp"
+#include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/transaction/meta_transaction.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/logging/logger.hpp"

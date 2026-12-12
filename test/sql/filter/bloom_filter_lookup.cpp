@@ -1,18 +1,106 @@
 #include "catch.hpp"
 #include "test_helpers.hpp"
 
+#include "duckdb/common/allocator.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector/vector_writer.hpp"
+#include "duckdb/execution/chunk_hasher.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/filter/table_filter_functions.hpp"
+#include "duckdb/storage/statistics/base_statistics.hpp"
 
 #include <atomic>
 #include <thread>
 
 using namespace duckdb;
+
+TEST_CASE("Tuple Bloom pruning requires complete bounds and hashes keys in build order", "[filter][bloom_filter]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	const vector<LogicalType> types {LogicalType::TINYINT, LogicalType::UBIGINT, LogicalType::INTEGER,
+	                                 LogicalType::HUGEINT};
+	const auto last = NumericLimits<uint64_t>::Maximum();
+	auto first = BaseStatistics::FromConstant(Value::TINYINT(-8));
+	first.Merge(BaseStatistics::FromConstant(Value::TINYINT(-1)));
+	auto second = BaseStatistics::FromConstant(Value::UBIGINT(last - 3));
+	second.Merge(BaseStatistics::FromConstant(Value::UBIGINT(last)));
+	auto third = BaseStatistics::FromConstant(Value::INTEGER(42));
+	third.Merge(BaseStatistics::FromConstant(Value::INTEGER(43)));
+	auto fourth = BaseStatistics::FromConstant(Value::HUGEINT(-4));
+	vector<optional_ptr<const BaseStatistics>> bounds {first, second, third, fourth};
+
+	vector<unique_ptr<Expression>> refs;
+	for (idx_t i = 0; i < types.size(); i++) {
+		refs.push_back(make_uniq<BoundReferenceExpression>(types[i], i));
+	}
+	auto bitmap = make_shared_ptr<BloomFilter>();
+	auto data = make_uniq<BloomFilterFunctionData>(bitmap, false, "tuple", LogicalType::HASH, 0, 0);
+	BoundFunctionExpression expr(BoundScalarFunction(BloomFilterScalarFun::GetFunction(types)), std::move(refs),
+	                             std::move(data));
+	auto prune = [&]() {
+		FunctionStatisticsPruneInput input(expr, expr.BindInfo().get(), bounds);
+		return expr.Function().GetFilterPruneCallback()(input);
+	};
+	bitmap->Initialize(*con.context, 1);
+	REQUIRE(prune() == FilterPropagateResult::NO_PRUNING_POSSIBLE);
+	bitmap->Seal(*con.context);
+	REQUIRE(prune() == FilterPropagateResult::FILTER_ALWAYS_FALSE); // 8 * 4 * 2 = 64
+	bounds.pop_back();
+	REQUIRE(prune() == FilterPropagateResult::NO_PRUNING_POSSIBLE);
+	bounds.push_back(fourth);
+
+	// Build with the vectorized join hash. The row group's last possible tuple must keep the group.
+	DataChunk tuple;
+	tuple.Initialize(*con.context, types, 1);
+	tuple.data[0].SetValue(0, Value::TINYINT(-1));
+	tuple.data[1].SetValue(0, Value::UBIGINT(last));
+	tuple.data[2].SetValue(0, Value::INTEGER(43));
+	tuple.data[3].SetValue(0, Value::HUGEINT(-4));
+	tuple.SetChildCardinality(1);
+	Vector hashes(LogicalType::HASH, 1);
+	ChunkHasher::HashColumns(tuple, hashes);
+	bitmap->Initialize(*con.context, 1);
+	bitmap->InsertHashes(hashes);
+	bitmap->Seal(*con.context);
+	REQUIRE(prune() == FilterPropagateResult::NO_PRUNING_POSSIBLE);
+
+	bitmap->Initialize(*con.context, 1);
+	bitmap->Seal(*con.context);
+	third.Merge(BaseStatistics::FromConstant(Value::INTEGER(105)));
+	REQUIRE(prune() == FilterPropagateResult::FILTER_ALWAYS_FALSE); // 8 * 4 * 64 = 2,048
+	third.Merge(BaseStatistics::FromConstant(Value::INTEGER(106)));
+	REQUIRE(prune() == FilterPropagateResult::NO_PRUNING_POSSIBLE);
+
+	// The budget applies to the product. Any single key can use all of it.
+	first.Copy(BaseStatistics::FromConstant(Value::TINYINT(-1)));
+	third.Copy(BaseStatistics::FromConstant(Value::INTEGER(43)));
+	second.Merge(BaseStatistics::FromConstant(Value::UBIGINT(last - 2047)));
+	REQUIRE(prune() == FilterPropagateResult::FILTER_ALWAYS_FALSE);
+	bitmap->Initialize(*con.context, 1);
+	bitmap->InsertHashes(hashes);
+	bitmap->Seal(*con.context);
+	REQUIRE(prune() == FilterPropagateResult::NO_PRUNING_POSSIBLE); // the final tuple is in the build
+	bitmap->Initialize(*con.context, 1);
+	bitmap->Seal(*con.context);
+	second.Merge(BaseStatistics::FromConstant(Value::UBIGINT(last - 2048)));
+	REQUIRE(prune() == FilterPropagateResult::NO_PRUNING_POSSIBLE); // 2,049
+	second.Merge(BaseStatistics::FromConstant(Value::UBIGINT(0)));
+	REQUIRE(prune() == FilterPropagateResult::NO_PRUNING_POSSIBLE);
+
+	// All 256 signed TINYINT values fit, even though max - min doesn't fit in a TINYINT.
+	first.Merge(BaseStatistics::FromConstant(Value::TINYINT(-128)));
+	first.Merge(BaseStatistics::FromConstant(Value::TINYINT(127)));
+	second.Copy(BaseStatistics::FromConstant(Value::UBIGINT(last)));
+	third.Merge(BaseStatistics::FromConstant(Value::INTEGER(50)));
+	REQUIRE(prune() == FilterPropagateResult::FILTER_ALWAYS_FALSE); // 256 * 8
+	bitmap->Initialize(*con.context, 1);
+	bitmap->InsertHashes(hashes);
+	bitmap->Seal(*con.context);
+	REQUIRE(prune() == FilterPropagateResult::NO_PRUNING_POSSIBLE);
+}
 
 TEST_CASE("Bloom sector indexing preserves concurrent inserts, folding and mapped probes", "[filter][bloom_filter]") {
 	DuckDB db(nullptr);
@@ -89,8 +177,12 @@ TEST_CASE("Bloom sector indexing preserves concurrent inserts, folding and mappe
 		for (const auto &hash : probe_hashes) {
 			original_membership.push_back(filter.LookupOne(hash.GetValue()));
 		}
-		filter.ReplaceBuffer(filter.CopyBuffer(context));
-		filter.InstallReadCopy(filter.CopyBuffer(context));
+		auto primary = BufferAllocator::Get(context).AllocateHuge(filter.GetBitmapSize());
+		filter.CopyBuffer(context, primary);
+		filter.ReplaceBuffer(std::move(primary));
+		auto replica = BufferAllocator::Get(context).AllocateHuge(filter.GetBitmapSize());
+		filter.CopyBuffer(context, replica);
+		filter.InstallReadCopy(std::move(replica));
 		for (idx_t row = 0; row < PROBE_COUNT; row++) {
 			for (idx_t copy = 0; copy < 2; copy++) {
 				CHECK(filter.GetReadView(copy).LookupOne(probe_hashes[row].GetValue()) == original_membership[row]);

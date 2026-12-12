@@ -2,6 +2,7 @@
 #include "duckdb/main/capi/capi_function_signature.hpp"
 #include "duckdb/common/type_visitor.hpp"
 #include "duckdb/common/types.hpp"
+#include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/function/function.hpp"
 #include "duckdb/function/scalar_function.hpp"
 #include "duckdb/main/capi/capi_internal.hpp"
@@ -215,6 +216,7 @@ void CAPIScalarFunction(DataChunk &input, ExpressionState &state, Vector &result
 	if (!function_info.success) {
 		throw InvalidInputException(function_info.error);
 	}
+	FlatVector::DropAllValidMasks(result);
 }
 
 } // namespace

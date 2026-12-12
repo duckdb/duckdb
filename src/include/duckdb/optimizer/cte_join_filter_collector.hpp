@@ -11,12 +11,14 @@
 #include "duckdb/common/enums/expression_type.hpp"
 #include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/common/unordered_map.hpp"
+#include "duckdb/common/unordered_set.hpp"
 #include "duckdb/planner/column_binding.hpp"
 #include "duckdb/planner/expression.hpp"
 
 namespace duckdb {
 
 class LogicalOperator;
+class LogicalComparisonJoin;
 class LogicalCTERef;
 
 //! A deterministic expression over a single output column of a materialized CTE
@@ -27,6 +29,8 @@ struct CTEJoinFilterKey {
 	ProjectionIndex column;
 
 	CTEJoinFilterKey Copy() const;
+	hash_t Hash() const;
+	bool operator==(const CTEJoinFilterKey &other) const;
 	//! Copy of the expression with its column reference rebound
 	unique_ptr<Expression> BindExpression(const LogicalType &type, ColumnBinding binding) const;
 };
@@ -43,6 +47,9 @@ struct CTEJoinFilter {
 	vector<CTEJoinFilterKey> source_keys;
 	vector<CTEJoinFilterKey> target_keys;
 	vector<ExpressionType> comparisons;
+
+	hash_t Hash() const;
+	bool operator==(const CTEJoinFilter &other) const;
 };
 
 class CTEJoinFilterCollector {
@@ -65,16 +72,34 @@ public:
 	};
 
 private:
+	//! Hash and compare indices by their immutable candidate, preserving vector ownership and order.
+	struct FilterIdentity {
+		const vector<CTEJoinFilter> &filters;
+
+		hash_t operator()(idx_t index) const {
+			return filters[index].Hash();
+		}
+		bool operator()(idx_t left, idx_t right) const {
+			return filters[left] == filters[right];
+		}
+	};
+
 	explicit CTEJoinFilterCollector(const unordered_map<TableIndex, TableIndex> &targets);
-	void VisitOperator(LogicalOperator &op);
+	CTEJoinFilterCollector(const CTEJoinFilterCollector &) = delete;
+	CTEJoinFilterCollector(CTEJoinFilterCollector &&) = delete;
+	bool IsTarget(const LogicalCTERef &ref) const;
+	//! Collect candidates bottom-up and report whether the subtree contains an eligible target.
+	bool VisitOperator(LogicalOperator &op);
+	void CollectJoinFilters(LogicalComparisonJoin &join, bool left_has_target, bool right_has_target);
 	void PushFilter(LogicalOperator &op, const CTEJoinSource &source, const vector<CTEJoinKey> &source_keys,
 	                vector<CTEJoinKey> target_keys, const vector<ExpressionType> &comparisons);
 	void AddFilter(const CTEJoinSource &source, const LogicalCTERef &target, const vector<CTEJoinKey> &source_keys,
-	               const vector<CTEJoinKey> &target_keys, const vector<ExpressionType> &comparisons);
+	               vector<CTEJoinKey> target_keys, const vector<ExpressionType> &comparisons);
 
 private:
 	const unordered_map<TableIndex, TableIndex> &join_targets;
 	vector<CTEJoinFilter> join_filters;
+	unordered_set<idx_t, FilterIdentity, FilterIdentity> filter_index;
 };
 
 } // namespace duckdb

@@ -17,6 +17,8 @@
 
 namespace duckdb {
 
+enum class VerifyExistenceType : uint8_t;
+
 class BoundForeignKeyConstraint;
 class AttachedDatabase;
 class ClientContext;
@@ -274,6 +276,9 @@ public:
 	//! Verify constraints with a chunk from the Append containing all columns of the table
 	void VerifyAppendConstraints(ConstraintState &constraint_state, ClientContext &context, DataChunk &chunk,
 	                             optional_ptr<LocalTableStorage> local_storage, optional_ptr<ConflictManager> manager);
+	//! Verify the NOT NULL and CHECK constraints of a chunk from the Update containing only the specified column_ids
+	void VerifyUpdateConstraints(ConstraintState &state, ClientContext &context, DataChunk &chunk,
+	                             const vector<PhysicalIndex> &column_ids);
 
 	shared_ptr<DataTableInfo> &GetDataTableInfo();
 
@@ -304,6 +309,10 @@ public:
 	//! It is either empty, or initialized via its index storage information.
 	void AddIndex(const ColumnList &columns, const vector<LogicalIndex> &column_indexes, const IndexConstraintType type,
 	              IndexStorageInfo index_info, idx_t index_oid, ConstraintCheckMode check_mode);
+	//! Creates the index of a UNIQUE, PRIMARY KEY or FOREIGN KEY constraint, empty or from its index storage
+	//! information. Stored keys this engine cannot match stay in an unbound index, which writes fail to bind.
+	unique_ptr<Index> CreateConstraintIndex(const ColumnList &columns, const vector<LogicalIndex> &column_indexes,
+	                                        IndexConstraintType type, IndexStorageInfo index_info);
 	//! AddIndex moves an index to this table's index list, between commits
 	void AddIndex(unique_ptr<Index> index, idx_t index_oid);
 	//! Merges the commits made during an online build into the index, then publishes it between commits
@@ -324,9 +333,6 @@ private:
 	void VerifyNewConstraint(ClientContext &context, LocalStorage &local_storage, DataTable &parent,
 	                         const BoundConstraint &constraint);
 
-	//! Verify constraints with a chunk from the Update containing only the specified column_ids
-	void VerifyUpdateConstraints(ConstraintState &state, ClientContext &context, DataChunk &chunk,
-	                             const vector<PhysicalIndex> &column_ids);
 	//! Verify constraints with a chunk from the Delete containing all columns of the table
 	void VerifyDeleteConstraints(optional_ptr<LocalTableStorage> storage, TableDeleteState &state,
 	                             ClientContext &context, DataChunk &chunk);

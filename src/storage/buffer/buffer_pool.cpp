@@ -378,6 +378,31 @@ void BufferPool::UpdateUsedMemory(MemoryTag tag, int64_t size) {
 	memory_usage.UpdateUsedMemory(tag, size);
 }
 
+bool BufferPool::TryReserveMemory(MemoryTag tag, idx_t size, idx_t headroom) {
+	const auto limit = GetMaxMemory();
+	if (headroom > limit || size > limit - headroom) {
+		return false;
+	}
+	const auto admission_limit = limit - headroom;
+	auto used = GetUsedMemory(false);
+	if (used > admission_limit - size && GetUsedMemory() > admission_limit - size) {
+		return false;
+	}
+	TempBufferPoolReservation reservation(tag, *this, size);
+	used = GetUsedMemory(false);
+	constexpr auto cache_bound = MemoryUsage::MEMORY_USAGE_CACHE_COUNT * MemoryUsage::MEMORY_USAGE_CACHE_THRESHOLD;
+	if (used >= admission_limit || admission_limit - used <= cache_bound) {
+		// Include small charges that are still in per-CPU counter caches near the admission threshold.
+		used = GetUsedMemory();
+	}
+	if (used > admission_limit) {
+		return false;
+	}
+	FlushForAllocation(size, limit);
+	reservation.size = 0;
+	return true;
+}
+
 idx_t BufferPool::GetUsedMemory(bool flush) const {
 	return memory_usage.GetUsedMemory(flush ? MemoryUsageCaches::FLUSH : MemoryUsageCaches::NO_FLUSH);
 }
@@ -407,12 +432,11 @@ BufferPool::EvictionResult BufferPool::EvictObjectCacheEntries(MemoryTag tag, id
 
 void BufferPool::FlushForAllocation(const idx_t extra_memory, const idx_t memory_limit) {
 	static constexpr idx_t BULK_DEALLOCATION_FLUSH_DIVISOR = 16;
-	const auto used_memory = GetUsedMemory(false);
-	const auto memory_headroom = memory_limit - MinValue(memory_limit, used_memory);
+	const auto budget = CacheTrimBudget::ForPool(*this, memory_limit);
 	if (extra_memory > allocator_bulk_deallocation_flush_threshold) {
-		block_allocator.FlushForAllocation(extra_memory, memory_headroom);
+		block_allocator.FlushForAllocation(extra_memory, budget);
 	} else {
-		block_allocator.TryFlushDeallocated(memory_limit / BULK_DEALLOCATION_FLUSH_DIVISOR, memory_headroom);
+		block_allocator.TryFlushDeallocated(memory_limit / BULK_DEALLOCATION_FLUSH_DIVISOR, budget);
 	}
 }
 
@@ -435,8 +459,11 @@ BufferPool::EvictionResult BufferPool::EvictBlocksInternal(Context &context, Evi
                                                            unique_ptr<FileBuffer> *buffer) {
 	TempBufferPoolReservation r(tag, *this, extra_memory);
 	bool found = false;
+	// Leave room for reusable large allocations before reclaiming their backing.
+	const auto cached = extra_memory ? block_allocator.GetLargeCachedMemory() : 0;
+	const auto admission_limit = memory_limit - MinValue(memory_limit, cached);
 
-	if (memory_usage.GetUsedMemory(MemoryUsageCaches::NO_FLUSH) <= memory_limit) {
+	if (memory_usage.GetUsedMemory(MemoryUsageCaches::NO_FLUSH) <= admission_limit) {
 		FlushForAllocation(extra_memory, memory_limit);
 		return {true, std::move(r)};
 	}
@@ -453,7 +480,7 @@ BufferPool::EvictionResult BufferPool::EvictBlocksInternal(Context &context, Evi
 		// release the memory and mark the block as unloaded
 		handle->Unload(lock, context);
 
-		if (memory_usage.GetUsedMemory(MemoryUsageCaches::NO_FLUSH) <= memory_limit) {
+		if (memory_usage.GetUsedMemory(MemoryUsageCaches::NO_FLUSH) <= admission_limit) {
 			found = true;
 			return false;
 		}
@@ -462,6 +489,10 @@ BufferPool::EvictionResult BufferPool::EvictBlocksInternal(Context &context, Evi
 		return true;
 	});
 
+	// Optional headroom must not fail an allocation that the original limit admits.
+	if (!found && memory_usage.GetUsedMemory(MemoryUsageCaches::NO_FLUSH) <= memory_limit) {
+		found = true;
+	}
 	if (!found) {
 		r.Resize(0);
 	} else {

@@ -1,3 +1,7 @@
+if(STATIC_LIFETIME_WARNINGS)
+  add_compile_options(-Wno-exit-time-destructors -Wno-global-constructors)
+endif()
+
 include_directories(../third_party/catch)
 include_directories(../third_party/sqlite/include)
 include_directories(BEFORE include)
@@ -74,6 +78,14 @@ if(TARGET shell)
 endif()
 
 if(${ENABLE_UNITTEST_CPP_TESTS})
+  if(TARGET parquet_extension)
+    duckdb_add_test_bundle(parquet_dbp_tests SOURCES
+                           parquet/test_dbp_decoder.cpp)
+    target_include_directories(
+      parquet_dbp_tests_loadable_extension
+      PRIVATE "${PROJECT_SOURCE_DIR}/extension/parquet/include")
+  endif()
+
   duckdb_add_test_bundle(duckdb_tests SOURCES ${UNITTEST_OBJECT_FILES})
   target_compile_definitions(duckdb_tests_loadable_extension
                              PRIVATE DUCKDB_TEST_BUNDLE_DEBUG_FS)
@@ -98,8 +110,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux"
    AND TARGET duckdb)
   # Exercise real allocator failures without installing hooks in the library.
   add_executable(
-    block_allocator_fault_injection api/block_allocator_fault_injection.cpp
-                                    ../src/storage/block_allocator.cpp)
+    block_allocator_fault_injection
+    api/block_allocator_fault_injection.cpp
+    ../src/storage/block_allocator/block_allocator.cpp)
   target_link_libraries(block_allocator_fault_injection duckdb pthread)
   target_link_options(
     block_allocator_fault_injection
@@ -110,7 +123,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux"
     -Wl,--wrap=_ZdlPvm
     -Wl,--wrap=mmap
     -Wl,--wrap=mprotect
-    -Wl,--wrap=munmap)
+    -Wl,--wrap=munmap
+    -Wl,--wrap=madvise)
   set_target_properties(block_allocator_fault_injection
                         PROPERTIES BUILD_RPATH_USE_ORIGIN TRUE)
   target_sources(duckdb_tests_loadable_extension

@@ -293,7 +293,7 @@ TEST_CASE("V2 profiling information: renders the profile of the last query", "[c
 	REQUIRE(kept.text.find("UNGROUPED_AGGREGATE") == std::string::npos);
 
 	// The empty format follows a configured format other than no_output
-	auto output_path = TestCreatePath("profiling_information.json");
+	auto output_path = duckdb::TestCreatePath("profiling_information.json");
 	REQUIRE(RunSql(fx.conn, "SET profiling_output = '" + output_path + "'") == DUCKDB_V2_ERROR_NONE);
 	REQUIRE(RunSql(fx.conn, "SET enable_profiling = 'json'") == DUCKDB_V2_ERROR_NONE);
 	REQUIRE(RunSql(fx.conn, METRICS_PROFILED_QUERY) == DUCKDB_V2_ERROR_NONE);

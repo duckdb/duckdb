@@ -19,6 +19,8 @@ BindResult CheckBinder::BindExpression(unique_ptr<ParsedExpression> &expr_ptr, i
 		return BindResult("window functions are not allowed in check constraints");
 	case ExpressionClass::SUBQUERY:
 		return BindResult("cannot use subquery in check constraint");
+	case ExpressionClass::POSITIONAL_REFERENCE:
+		return BindResult("positional references are not allowed in check constraints");
 	case ExpressionClass::COLUMN_REF:
 		return BindCheckColumn(expr.Cast<ColumnRefExpression>());
 	default:

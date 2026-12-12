@@ -52,15 +52,15 @@ static unique_ptr<OptimisticWriteCollection> CreateAlteredCollection(shared_ptr<
 
 LocalTableStorage::LocalTableStorage(ClientContext &context, DataTable &new_data_table, LocalTableStorage &parent,
                                      const idx_t alter_column_index, const LogicalType &target_type,
-                                     const vector<StorageIndex> &bound_columns, Expression &cast_expr,
+                                     const vector<StorageIndex> &bound_columns, ExpressionExecutor &cast_executor,
                                      TransactionData transaction)
     : table_ref(new_data_table), allocator(Allocator::Get(new_data_table.db)), deleted_rows(parent.deleted_rows.load()),
       optimistic_writer(new_data_table), indexes(parent.indexes) {
 	PrepareParentForAlter(context, parent);
 	// Alter the column type.
 	auto &parent_collection = *parent.row_groups->collection;
-	auto new_collection =
-	    parent_collection.AlterType(context, alter_column_index, target_type, bound_columns, cast_expr, transaction);
+	auto new_collection = parent_collection.AlterType(context, alter_column_index, target_type, bound_columns,
+	                                                  cast_executor, transaction);
 	parent_collection.CommitDropColumn(alter_column_index);
 	row_groups = CreateAlteredCollection(std::move(new_collection));
 }
@@ -907,7 +907,7 @@ void LocalStorage::DropColumn(ClientContext &context, DataTable &old_dt, DataTab
 
 void LocalStorage::ChangeType(ClientContext &context, DataTable &old_dt, DataTable &new_dt, idx_t changed_idx,
                               const LogicalType &target_type, const vector<StorageIndex> &bound_columns,
-                              Expression &cast_expr) {
+                              ExpressionExecutor &cast_executor) {
 	// check if there are any pending appends for the old version of the table
 	LocalStorageAlterLocks locks;
 	auto storage = BeginAlter(old_dt, locks);
@@ -916,7 +916,7 @@ void LocalStorage::ChangeType(ClientContext &context, DataTable &old_dt, DataTab
 	}
 	FinishAlter(old_dt, new_dt,
 	            make_shared_ptr<LocalTableStorage>(context, new_dt, *storage, changed_idx, target_type, bound_columns,
-	                                               cast_expr, transaction));
+	                                               cast_executor, transaction));
 }
 
 void LocalStorage::FetchChunk(DataTable &table, const Vector &row_ids, idx_t count, const vector<StorageIndex> &col_ids,

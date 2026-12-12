@@ -127,8 +127,16 @@ typedef void (*table_function_finish_batch_t)(ClientContext &context, TableFunct
 //! scheduled ahead of being scanned. Only meaningful together with table_function_claim_batch_t
 //! Bind data can be absent when the schema is supplied without opening a file, e.g. by a table format.
 typedef bool (*table_function_supports_read_ahead_t)(optional_ptr<const FunctionData> bind_data);
+//! The memory a file holds while it is open that the buffer manager cannot reclaim - reserved before the file is opened
+//! ahead of being scanned. Only meaningful together with table_function_supports_read_ahead_t
+typedef idx_t (*table_function_open_file_memory_t)(ClientContext &context, const FunctionData &bind_data,
+                                                   const OpenFileInfo &file);
 //! Schedules the I/O needed by the batch a local state has claimed, so it can be loaded before it is scanned
 typedef AsyncResult (*table_function_schedule_io_t)(ClientContext &context, TableFunctionInput &input);
+//! Resolve placement in BlockAllocator's fallback shard domain after scheduled reads complete, before decoding.
+//! Runs on a producer or I/O worker without the multi-file lock, possibly concurrently for different local states.
+//! Inspect retained buffers without performing I/O or mutating shared reader state.
+typedef optional_idx (*table_function_get_scan_affinity_t)(TableFunctionInput &input);
 //! Called on the read-ahead pool once the scan of this function has been initialized, before any batch is claimed.
 //! Lets the function pre-open the resources its scan needs, so that claiming a batch does no I/O
 typedef void (*table_function_prepare_read_ahead_t)(ClientContext &context, TableFunctionInput &input);
@@ -197,7 +205,9 @@ struct TableFunctionMultiFileSettings {
 	table_function_prepare_batch_t prepare_batch = nullptr;
 	table_function_finish_batch_t finish_batch = nullptr;
 	table_function_supports_read_ahead_t supports_read_ahead = nullptr;
+	table_function_open_file_memory_t open_file_memory = nullptr;
 	table_function_schedule_io_t schedule_io = nullptr;
+	table_function_get_scan_affinity_t get_scan_affinity = nullptr;
 	table_function_prepare_read_ahead_t prepare_read_ahead = nullptr;
 	table_function_combine_schema_t combine_schema = nullptr;
 	table_function_get_file_columns_t get_file_columns = nullptr;
@@ -269,8 +279,11 @@ public:
 	                 LocalTableFunctionState &lstate) override;
 	AsyncResult ScheduleIO(ClientContext &context, GlobalTableFunctionState &gstate,
 	                       LocalTableFunctionState &lstate) override;
+	optional_idx GetScanAffinity(LocalTableFunctionState &lstate) override;
 	AsyncResult Scan(ClientContext &context, GlobalTableFunctionState &gstate, LocalTableFunctionState &lstate,
 	                 DataChunk &chunk) override;
+	AsyncResult ScanOrPark(ClientContext &context, GlobalTableFunctionState &gstate, LocalTableFunctionState &lstate,
+	                       DataChunk &chunk, const TableFunctionInput &input) override;
 	double GetProgressInFile(ClientContext &context) override;
 	InsertionOrderPreservingMap<Value> GetMetadata() const override;
 
@@ -290,7 +303,7 @@ public:
 	//! The number of threads the wrapped function can use to scan this file
 	optional_idx MaxThreads(ClientContext &context, GlobalTableFunctionState &gstate);
 	//! Collect what the wrapped function counted for this file since it was last asked into the state of the scan
-	void CollectMetrics(ClientContext &context, GlobalTableFunctionState &gstate);
+	void CollectMetrics(ClientContext &context, GlobalTableFunctionState &gstate) override;
 
 public:
 	//! The wrapped single-file table function
@@ -429,7 +442,9 @@ public:
 	                                                         GlobalTableFunctionState &global_state) override;
 	void FinishReading(ClientContext &context, GlobalTableFunctionState &global_state,
 	                   LocalTableFunctionState &local_state) override;
-	bool SupportsReadAhead(const MultiFileBindData &bind_data) const override;
+	MultiFileReadAhead GetReadAheadType(const MultiFileBindData &bind_data) const override;
+	idx_t GetOpenFileMemory(ClientContext &context, const MultiFileBindData &bind_data,
+	                        const OpenFileInfo &file) const override;
 	shared_ptr<BaseFileReader> CreateReader(ClientContext &context, GlobalTableFunctionState &gstate,
 	                                        BaseUnionData &union_data, const MultiFileBindData &bind_data) override;
 	shared_ptr<BaseFileReader> CreateReader(ClientContext &context, GlobalTableFunctionState &gstate,

@@ -104,7 +104,7 @@ unique_ptr<FileHandle> CachingFileSystemWrapper::OpenFile(Context &context, cons
 unique_ptr<FileHandle> CachingFileSystemWrapper::OpenFile(Context &context, const OpenFileInfo &path,
                                                           FileOpenFlags flags) {
 	if (SupportsOpenFileExtended()) {
-		return OpenFileExtended(context, path, std::move(flags));
+		return OpenFileExtended(context, path, flags);
 	}
 	throw NotImplementedException("CachingFileSystemWrapper: OpenFile is not implemented!");
 }

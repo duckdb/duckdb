@@ -1,0 +1,143 @@
+# name: test/sql/alter/alter_type/test_alter_type_lambda_capture.test
+# description: Test ALTER TABLE ALTER TYPE with a lambda that references a column of the table
+# group: [alter_type]
+
+statement ok
+CREATE TABLE tbl(a INTEGER, b INTEGER, l INTEGER[]);
+
+statement ok
+INSERT INTO tbl VALUES (1, 2, [1, 2]), (3, 4, [3]);
+
+# a lambda that only uses its own parameter works
+statement ok
+ALTER TABLE tbl ALTER a TYPE BIGINT USING list_sum(list_transform(l, lambda x: x + 1));
+
+query III
+SELECT * FROM tbl ORDER BY ALL;
+----
+4	4	[3]
+5	2	[1, 2]
+
+# referencing a column inside the lambda is not supported
+statement error
+ALTER TABLE tbl ALTER b TYPE BIGINT USING list_sum(list_transform(l, lambda x: x + b));
+----
+<REGEX>:Not implemented Error.*Lambda functions that capture a column.*
+
+statement error
+ALTER TABLE tbl ALTER a TYPE BIGINT USING list_sum(list_transform([10, 20], lambda x: x + b));
+----
+<REGEX>:Not implemented Error.*Lambda functions that capture a column.*
+
+statement error
+ALTER TABLE tbl ALTER a TYPE BIGINT USING list_sum(list_transform([10, 20], lambda x: x + tbl.b));
+----
+<REGEX>:Not implemented Error.*Lambda functions that capture a column.*
+
+statement error
+ALTER TABLE tbl ALTER a TYPE BIGINT USING list_sum(list_transform(l, lambda x: list_sum(list_transform(l, lambda y: x + y + b))));
+----
+<REGEX>:Not implemented Error.*Lambda functions that capture a column.*
+
+# the table is unchanged
+query III
+SELECT * FROM tbl ORDER BY ALL;
+----
+4	4	[3]
+5	2	[1, 2]
+
+# columns outside of the lambda can still be used
+statement ok
+ALTER TABLE tbl ALTER a TYPE BIGINT USING list_sum(list_transform(l, lambda x: x * 2)) + b;
+
+query III
+SELECT * FROM tbl ORDER BY ALL;
+----
+8	2	[1, 2]
+10	4	[3]
+
+# a field of a lambda parameter is not a captured column
+statement ok
+CREATE TABLE fields(v STRUCT(a INTEGER)[]);
+
+statement ok
+INSERT INTO fields VALUES ([{'a': 1}]);
+
+statement ok
+ALTER TABLE fields ALTER v TYPE INTEGER[] USING list_transform(v, lambda x: x.a);
+
+query I
+SELECT v FROM fields;
+----
+[1]
+
+# a field of a field, also of the parameter of an outer lambda
+statement ok
+CREATE TABLE nested(v STRUCT(a STRUCT(b INTEGER))[], w STRUCT(a INTEGER, b STRUCT(c INTEGER)[])[], k INTEGER);
+
+statement ok
+INSERT INTO nested VALUES ([{'a': {'b': 7}}, {'a': {'b': 8}}], [{'a': 10, 'b': [{'c': 1}, {'c': 2}]}], 100);
+
+statement ok
+ALTER TABLE nested ALTER v TYPE INTEGER[] USING list_transform(v, lambda x: x.a.b);
+
+statement ok
+ALTER TABLE nested ALTER w TYPE INTEGER[][] USING list_transform(w, lambda x: list_transform(x.b, lambda y: y.c + x.a));
+
+query III
+SELECT * FROM nested;
+----
+[7, 8]	[[11, 12]]	100
+
+# list_filter, list_reduce and a lambda parameter with the name of a column
+statement ok
+CREATE TABLE forms(v STRUCT(a INTEGER)[], k INTEGER);
+
+statement ok
+INSERT INTO forms VALUES ([{'a': 1}, {'a': 5}, {'a': 9}], 100);
+
+statement ok
+ALTER TABLE forms ALTER v TYPE STRUCT(a INTEGER)[] USING list_filter(v, lambda k: k.a > 2);
+
+statement ok
+ALTER TABLE forms ALTER k TYPE INTEGER USING list_reduce(list_transform(v, lambda x: x.a), lambda acc, x: acc + x);
+
+query II
+SELECT * FROM forms;
+----
+[{'a': 5}, {'a': 9}]	14
+
+# a column of the table inside a lambda is still a capture, qualified or not
+statement error
+ALTER TABLE forms ALTER v TYPE INTEGER[] USING list_transform(v, lambda x: x.a + k);
+----
+<REGEX>:Not implemented Error.*Lambda functions that capture a column.*
+
+statement error
+ALTER TABLE forms ALTER v TYPE INTEGER[] USING list_transform(v, lambda x: x.a + forms.k);
+----
+<REGEX>:Not implemented Error.*Lambda functions that capture a column.*
+
+statement error
+ALTER TABLE forms ALTER v TYPE INTEGER[] USING list_transform([1], lambda x: forms.v[1].a);
+----
+<REGEX>:Not implemented Error.*Lambda functions that capture a column.*
+
+statement error
+ALTER TABLE forms ALTER v TYPE INTEGER[] USING list_transform(v, lambda x: list_transform([1], lambda y: y + k));
+----
+<REGEX>:Not implemented Error.*Lambda functions that capture a column.*
+
+statement error
+ALTER TABLE forms ALTER k TYPE INTEGER USING list_reduce(list_transform(v, lambda x: x.a), lambda acc, x: acc + x + k);
+----
+<REGEX>:Not implemented Error.*Lambda functions that capture a column.*
+
+# qualified references outside of a lambda work as before
+statement ok
+ALTER TABLE forms ALTER k TYPE INTEGER USING v[1].a + forms.v[2].a;
+
+query II
+SELECT * FROM forms;
+----
+[{'a': 5}, {'a': 9}]	14

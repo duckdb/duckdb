@@ -83,6 +83,8 @@ protected:
 
 	//! The global state
 	const WindowNaiveAggregator &aggregator;
+	//! The aggregate function, by value: the local state can outlive the aggregator
+	const AggregateObject aggr;
 	//! Data pointer that contains a vector of states, used for row aggregation
 	vector<data_t> state;
 	//! Reused result state container for the aggregate
@@ -121,9 +123,9 @@ protected:
 };
 
 WindowNaiveLocalState::WindowNaiveLocalState(ExecutionContext &context, const WindowNaiveAggregator &aggregator)
-    : WindowAggregatorLocalState(context), aggregator(aggregator), state(aggregator.state_size * STANDARD_VECTOR_SIZE),
-      statef(LogicalType::POINTER), statep((LogicalType::POINTER)), flush_count(0), live_count(0),
-      hashes(LogicalType::HASH) {
+    : WindowAggregatorLocalState(context), aggregator(aggregator), aggr(aggregator.aggr),
+      state(aggregator.state_size * STANDARD_VECTOR_SIZE), statef(LogicalType::POINTER), statep((LogicalType::POINTER)),
+      flush_count(0), live_count(0), hashes(LogicalType::HASH) {
 	InitSubFrames(frames, aggregator.exclude_mode);
 
 	update_sel.Initialize();
@@ -142,7 +144,8 @@ WindowNaiveLocalState::WindowNaiveLocalState(ExecutionContext &context, const Wi
 
 WindowNaiveLocalState::~WindowNaiveLocalState() {
 	// destroy any states left live by an exception during evaluation
-	const auto &aggr = aggregator.aggr;
+	// only members may be touched here: the aggregator may already be destroyed
+	// (rescheduling recursive CTE iterations replaces the sink state before the old source state)
 	if (live_count && aggr.function.HasStateDestructorCallback()) {
 		AggregateFinalizeInputData aggr_input_data(aggr, allocator);
 		aggr.function.GetStateDestructorCallback()(statef, aggr_input_data, live_count);
@@ -405,6 +408,9 @@ void WindowNaiveLocalState::Evaluate(ExecutionContext &context, const WindowAggr
 	//	Destruct the result aggregates
 	if (aggr.function.HasStateDestructorCallback()) {
 		aggr.function.GetStateDestructorCallback()(statef, aggr_input_data, count);
+		allocator.FreeAll();
+	} else if (aggr.function.IsHolistic()) {
+		// holistic finalizers copy their results out of the arena
 		allocator.FreeAll();
 	}
 	live_count = 0;
