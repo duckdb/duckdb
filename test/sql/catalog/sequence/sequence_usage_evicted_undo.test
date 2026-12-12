@@ -22,7 +22,7 @@ statement ok
 SET temp_directory='{TEST_DIR}/sequence_usage_evicted_undo_tmp'
 
 statement ok
-CREATE TABLE junk AS SELECT range AS i FROM range(4000000)
+CREATE TABLE junk AS SELECT range AS i FROM range(200000)
 
 statement ok
 CREATE SEQUENCE s
@@ -41,11 +41,11 @@ DELETE FROM junk WHERE i % 2 = 1 AND i < 20000
 statement ok
 INSERT INTO ev (x) VALUES (1)
 
-# Push the sequence's block back with a lot more undo data
+# The undo of this update pushes the head of the undo buffer well past the sequence's block
 statement ok
-DELETE FROM junk WHERE i % 2 = 0
+UPDATE junk SET i = i + 1
 
-# Shrinking the memory limit evicts every unpinned block, the sequence's undo block included
+# Shrinking the memory limit evicts the oldest unpinned undo blocks until we fit, and the sequence's block is one of them
 statement ok
 SET memory_limit='1MB'
 
@@ -67,7 +67,12 @@ SELECT * FROM ev ORDER BY id
 
 restart
 
-# Replaying the WAL must not rewind the sequence and hand out 2 again
+# Replaying the WAL must restore the second use, not the first
+query I
+SELECT currval('s')
+----
+2
+
 query I
 SELECT nextval('s')
 ----
