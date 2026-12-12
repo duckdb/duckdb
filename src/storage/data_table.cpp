@@ -179,6 +179,10 @@ DataTable::DataTable(ClientContext &context, DataTable &parent, BoundConstraint 
 	info->BindIndexes(context);
 
 	auto &local_storage = LocalStorage::Get(context, db);
+	// Deletes and updates of connections that share the transaction check the version of their table under this
+	// lock, so they finish before the table is replaced or see the replaced table. It is taken before the append
+	// lock, as publishing an index does, and the locks of the storage are only tried while it is held.
+	auto index_key = local_storage.LockNewIndexExclusive(parent);
 	lock_guard<mutex> parent_lock(parent.append_lock);
 	// publishing needs this lock and fails once the parent is ALTERED, so no index appears after this count
 	if (max_index_count.IsValid() && info->indexes.CountBuiltIndexes() > max_index_count.GetIndex()) {

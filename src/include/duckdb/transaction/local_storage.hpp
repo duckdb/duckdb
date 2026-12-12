@@ -278,9 +278,12 @@ public:
 	void VerifyUniqueIndexes(Context &context, DataTable &table, DataChunk &chunk,
 	                         optional_ptr<ConflictManager> manager);
 	//! Waits until a new index of the transaction on the table holds the rows the transaction appended and the keys
-	//! it deleted
+	//! it deleted. An append holds the append lock of its storage while it takes this lock. A new index and an ALTER
+	//! that adds a constraint take this lock before the append lock of the table, and the ALTER only tries the
+	//! locks of the storage while it holds this lock.
 	unique_ptr<StorageLockKey> LockNewIndexShared(DataTable &table);
-	//! Excludes the statements above while the table is replaced by a version with a new constraint index
+	//! Excludes the statements above while a constraint index is published or the table is replaced by a version
+	//! with a new constraint
 	unique_ptr<StorageLockKey> LockNewIndexExclusive(DataTable &table);
 
 	//! The storage of a table and its locks while a constraint index the transaction adds is published and initialized

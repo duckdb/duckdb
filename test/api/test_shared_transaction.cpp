@@ -1063,4 +1063,65 @@ TEST_CASE("CREATE UNIQUE INDEX gets the keys a joined connection deletes from co
 	REQUIRE_NO_FAIL(deleter.Query("INSERT INTO t VALUES (100, 100)"));
 	RequireValue(owner, "SELECT count(*) FROM t", 100);
 }
+
+static atomic<bool> rebind_update_armed {false};
+static string rebind_update_error;
+
+static void ReturnArgument(DataChunk &args, ExpressionState &state, Vector &result) {
+	result.Reference(args.data[0]);
+}
+
+//! Once armed, binding the function updates p through a connection in the transaction of the binding context
+static unique_ptr<FunctionData> UpdateOnBind(BindScalarFunctionInput &input) {
+	if (rebind_update_armed.exchange(false)) {
+		auto con = Connection::CreateInTransaction(input.GetClientContext());
+		auto result = con.Query("UPDATE p SET j = j + 1 WHERE i = 1");
+		if (result->HasError()) {
+			rebind_update_error = result->GetError();
+		}
+	}
+	return nullptr;
+}
+
+TEST_CASE("ALTER TABLE ADD PRIMARY KEY completes when binding the new table writes to it in its transaction",
+          "[api][transaction]") {
+	// the alter leaves a database behind if it never returns, so the test fails instead of hanging
+	auto db = make_uniq<DuckDB>(nullptr);
+	auto con = make_uniq<Connection>(*db);
+	CreateScalarFunctionInfo info(ScalarFunction("update_on_bind", vector<LogicalType> {LogicalType::BIGINT},
+	                                             LogicalType::BIGINT, ReturnArgument, UpdateOnBind));
+	con->context->RegisterFunction(info);
+	REQUIRE_NO_FAIL(con->Query("CREATE TABLE p(i BIGINT, j BIGINT CHECK (update_on_bind(j) >= 0))"));
+	REQUIRE_NO_FAIL(con->Query("INSERT INTO p VALUES (1, 10)"));
+
+	// binding the check constraint of the new table runs the update, in the transaction of the alter
+	rebind_update_error.clear();
+	rebind_update_armed = true;
+	struct AlterState {
+		unique_ptr<QueryResult> result;
+		atomic<bool> done {false};
+	};
+	auto alter_state = make_shared_ptr<AlterState>();
+	auto alter_con = con.get();
+	thread alter([alter_state, alter_con]() {
+		alter_state->result = alter_con->Query("ALTER TABLE p ADD PRIMARY KEY (i)");
+		alter_state->done = true;
+	});
+	bool alter_finished = WaitUntil([&]() { return alter_state->done.load(); });
+	if (!alter_finished) {
+		alter.detach();
+		con.release();
+		db.release();
+	} else {
+		alter.join();
+	}
+	REQUIRE(alter_finished);
+	REQUIRE(!rebind_update_armed);
+	REQUIRE(rebind_update_error.empty());
+	REQUIRE_NO_FAIL(*alter_state->result);
+	RequireValue(*con, "SELECT j FROM p WHERE i = 1", 11);
+	REQUIRE_FAIL(con->Query("INSERT INTO p VALUES (1, 20)"));
+	REQUIRE_NO_FAIL(con->Query("INSERT INTO p VALUES (2, 20)"));
+	RequireValue(*con, "SELECT count(*) FROM p", 2);
+}
 #endif

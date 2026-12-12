@@ -180,11 +180,9 @@ SinkFinalizeType PhysicalCreateIndex::Finalize(Pipeline &pipeline, Event &event,
 		index_oid = DatabaseManager::Get(context).NextOid();
 		constraint_info.constraint->SetBackingIndexOid(index_oid);
 
-		// The table is replaced under the lock that all its versions share. A delete or update of another connection
-		// that shares the transaction checks the version of its table under the same lock, so it either finishes
-		// before the ALTER or sees the replaced table.
+		// The new table takes the lock that all its versions share while it replaces this one, after the entry was
+		// rebound. Binding can run statements of connections that share the transaction, which need the lock.
 		auto &catalog = Catalog::GetCatalog(context, info->GetQualifiedName().Catalog());
-		auto alter_key = local_storage.LockNewIndexExclusive(storage);
 		catalog.Alter(context, *alter_table_info);
 	}
 
