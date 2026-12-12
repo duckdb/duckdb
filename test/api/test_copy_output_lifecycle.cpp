@@ -1036,10 +1036,16 @@ TEST_CASE("COPY with FSYNC reports a failed sync as an IO error", "[api][copy]")
 		copy_to("failed.csv.gz", "(SELECT 42 AS i)", "FSYNC");
 		failing_suffix = "failed.csv.gz";
 	}
+#ifndef DUCKDB_NO_THREADS
 	SECTION("Parquet in the batch writer") {
 		copy_to("failed.parquet", "tbl", "FSYNC");
 		failing_suffix = "failed.parquet";
+		// the batch writer is planned with more than one thread
+		REQUIRE_NO_FAIL(connection.Query("SET threads = 8"));
+		auto plan = connection.Query("EXPLAIN " + query);
+		REQUIRE(StringUtil::Contains(plan->Collection().GetValue(1, 0).ToString(), "Batch Copy To File"));
 	}
+#endif
 	SECTION("Blob") {
 		copy_to("failed.blob", "(SELECT 'abc'::BLOB AS b)", "FORMAT blob, FSYNC");
 		failing_suffix = "failed.blob";
