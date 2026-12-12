@@ -754,6 +754,42 @@ TEST_CASE("A DELETE planned before CREATE UNIQUE INDEX gives the new index the k
 	}
 }
 
+TEST_CASE("A DELETE planned before ALTER TABLE ADD PRIMARY KEY fails with a transaction conflict",
+          "[api][transaction]") {
+	DuckDB db(nullptr);
+	Connection owner(db);
+	Connection deleter(db);
+	RegisterHolds(owner);
+	REQUIRE_NO_FAIL(owner.Query("CREATE TABLE p(i BIGINT)"));
+	REQUIRE_NO_FAIL(owner.Query("INSERT INTO p SELECT range FROM range(100)"));
+	REQUIRE_NO_FAIL(owner.Query("BEGIN"));
+	auto share_id = ShareTransaction(owner);
+	REQUIRE_NO_FAIL(deleter.Query("JOIN TRANSACTION '" + share_id + "'"));
+
+	// the delete is planned against the table the alter replaces and held in its scan
+	delete_hold.Arm();
+	unique_ptr<QueryResult> delete_result;
+	thread deletes([&]() { delete_result = deleter.Query("DELETE FROM p WHERE hold_delete(i) < 50"); });
+	bool delete_held = WaitUntil([&]() { return delete_hold.held.load(); });
+	auto alter_result = owner.Query("ALTER TABLE p ADD PRIMARY KEY (i)");
+	delete_hold.Release();
+	deletes.join();
+	REQUIRE(delete_held);
+	REQUIRE_NO_FAIL(*alter_result);
+	REQUIRE_FAIL(delete_result);
+	REQUIRE(StringUtil::Contains(delete_result->GetError(), "Transaction conflict"));
+	// the failed delete aborted the transaction
+	REQUIRE_NO_FAIL(owner.Query("ROLLBACK"));
+	REQUIRE_NO_FAIL(deleter.Query("ROLLBACK"));
+	RequireValue(owner, "SELECT count(*) FROM p", 100);
+	// a delete planned with the key frees its keys
+	REQUIRE_NO_FAIL(owner.Query("ALTER TABLE p ADD PRIMARY KEY (i)"));
+	REQUIRE_NO_FAIL(owner.Query("DELETE FROM p WHERE i < 50"));
+	REQUIRE_NO_FAIL(owner.Query("INSERT INTO p VALUES (10)"));
+	REQUIRE_FAIL(owner.Query("INSERT INTO p VALUES (60)"));
+	RequireValue(owner, "SELECT count(*) FROM p", 51);
+}
+
 TEST_CASE("ALTER TABLE ADD PRIMARY KEY holds the keys the transaction deleted before a joined connection checks a "
           "foreign key",
           "[api][transaction]") {

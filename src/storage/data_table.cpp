@@ -1619,6 +1619,12 @@ idx_t DataTable::Delete(TableDeleteState &state, ClientContext &context, DuckTab
 		return 0;
 	}
 
+	if (!IsMainTable()) {
+		throw TransactionException(
+		    "Transaction conflict: attempting to delete from table %s but it has been %s by a different transaction",
+		    GetTableName(), TableModification());
+	}
+
 	auto &transaction = DuckTransaction::Get(context, db);
 	auto &local_storage = LocalStorage::Get(transaction);
 	auto storage = local_storage.GetStorage(*this);
