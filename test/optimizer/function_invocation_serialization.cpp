@@ -810,3 +810,42 @@ TEST_CASE("Plans stay readable when an aggregate or window function changes its 
 	reader.Rollback();
 	writer.Rollback();
 }
+
+TEST_CASE("A copied plan keeps statistics-proven decimal kernels off the dense path",
+          "[serialization][function_invocation]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE decimal_dense AS SELECT (CASE WHEN i % 2 = 0 THEN 1 ELSE "
+	                          "999999999999999999 END)::DECIMAL(18,0) AS x FROM range(8192) r(i)"));
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT max(x * x) FROM decimal_dense WHERE x < 10");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	Optimizer optimizer(*planner.binder, *con.context);
+	auto copy = optimizer.Optimize(std::move(planner.plan))->Copy(*con.context);
+	copy->ResolveOperatorTypes();
+	con.Commit();
+	// the filter's statistics removed the overflow check of x * x, which does not hold for the rows it rejects
+	bool found = false;
+	std::function<void(LogicalOperator &)> visit = [&](LogicalOperator &op) {
+		LogicalOperatorVisitor::EnumerateExpressions(op, [&](unique_ptr<Expression> *expr) {
+			ExpressionIterator::EnumerateExpression(*expr, [&](Expression &child) {
+				if (child.GetExpressionClass() == ExpressionClass::BOUND_FUNCTION &&
+				    child.Cast<BoundFunctionExpression>().Function().GetName() == "*") {
+					found = true;
+					REQUIRE(!child.Cast<BoundFunctionExpression>().Function().GetAutoVectorized());
+				}
+			});
+		});
+		for (auto &child : op.children) {
+			visit(*child);
+		}
+	};
+	visit(*copy);
+	REQUIRE(found);
+	REQUIRE_NO_FAIL(con.Query("PRAGMA disable_optimizer"));
+	auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(copy)));
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(CHECK_COLUMN(result, 0, {1}));
+}

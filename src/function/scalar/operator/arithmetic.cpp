@@ -533,6 +533,9 @@ void SerializeDecimalArithmetic(Serializer &serializer, const optional_ptr<const
 	serializer.WriteProperty(100, "check_overflow", bind_data.check_overflow);
 	serializer.WriteProperty(101, "return_type", function.GetReturnType());
 	serializer.WriteProperty(102, "arguments", function.GetArguments());
+	// which proof removed the check is not recorded: a plan copy keeps the kernel off the dense path unless the types
+	// did
+	serializer.WritePropertyWithDefault<bool>(103, "autovectorized", function.GetAutoVectorized(), false);
 }
 
 // TODO this is partially duplicated from the bind
@@ -542,12 +545,13 @@ unique_ptr<FunctionData> DeserializeDecimalArithmetic(Deserializer &deserializer
 	auto check_overflow = deserializer.ReadProperty<bool>(100, "check_overflow");
 	auto return_type = deserializer.ReadProperty<LogicalType>(101, "return_type");
 	auto arguments = deserializer.ReadProperty<vector<LogicalType>>(102, "arguments");
+	auto autovectorized = deserializer.ReadPropertyWithDefault<bool>(103, "autovectorized");
 	if (check_overflow) {
 		bound_function.SetFunctionCallback(GetScalarDecimalFunction<OPOVERFLOWCHECK>(return_type.InternalType()));
 	} else {
 		bound_function.SetFunctionCallback(GetScalarDecimalFunction<OP>(return_type.InternalType()));
 		bound_function.SetErrorMode(FunctionErrors::CANNOT_ERROR);
-		bound_function.SetAutoVectorized(IsAutoVectorizedWidth(return_type.InternalType()));
+		bound_function.SetAutoVectorized(autovectorized);
 	}
 	bound_function.SetStatisticsCallback(nullptr); // TODO we likely dont want to do stats prop again
 	bound_function.SetReturnType(return_type);

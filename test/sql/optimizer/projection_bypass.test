@@ -2,6 +2,11 @@
 # description: Auto-vectorized functions evaluate densely over dictionary inputs that share one selection
 # group: [optimizer]
 
+# a dense result is a dictionary over the filter's selection; forced row fetches, vector verification and the disabled
+# optimizer change the vectors a filter hands on, so the representation checks only run on plain vectors
+statement ok
+CREATE MACRO plain() AS NOT current_setting('debug_force_fetch_row') AND NOT current_setting('debug_disable_optimizer') AND current_setting('debug_verify_vector') = 'NONE'
+
 # the scan filters below leave at least a quarter of every vector, which is where the dense evaluation starts
 statement ok
 CREATE TABLE t AS SELECT i::INTEGER AS a, (i * 2)::INTEGER AS b FROM range(20000) tbl(i);
@@ -9,7 +14,8 @@ CREATE TABLE t AS SELECT i::INTEGER AS a, (i * 2)::INTEGER AS b FROM range(20000
 statement ok
 INSERT INTO t VALUES (NULL, NULL);
 
-# arithmetic and comparisons between dictionary siblings, with constants mixed in and a NULL in the dictionary
+# integer kernels keep their overflow check unless statistics remove it, and a statistics-proven kernel runs per row:
+# dictionary siblings, constants and a NULL entry around the dense path
 query IIIII
 SELECT (SELECT count(*) FROM t WHERE a > 100 AND (a + 1) > 200),
        (SELECT count(*) FROM t WHERE a > 100 AND (a - 1) < 1000),
@@ -19,39 +25,41 @@ SELECT (SELECT count(*) FROM t WHERE a > 100 AND (a + 1) > 200),
 ----
 19800	900	16483500	19899	19899
 
-# below the row threshold the per-row path runs: 100 surviving rows, then a single one
-query II
-SELECT (SELECT sum(a + b) FROM t WHERE a < 100), (SELECT sum(a + 1) FROM t WHERE a = 12345);
-----
-14850	12346
-
-# +, -, * for every width the dense arithmetic supports; the filter on k leaves x and y as dictionaries sharing one selection
-foreach type TINYINT SMALLINT INTEGER BIGINT FLOAT DOUBLE
+# DECIMAL + - * whose result type holds every result run densely over two dictionary inputs with a NULL entry,
+# at INT64 (p, q) and INT16 (s, d) width; wider operands would be cast to the result width first, which is per row
+statement ok
+CREATE TABLE dd AS SELECT (i % 1000 + 0.5)::DECIMAL(15,2) AS p, ((i * 3) % 1000)::DECIMAL(15,2) AS q, (i % 90 + 0.5)::DECIMAL(3,1) AS s, ((i % 10) / 10.0)::DECIMAL(2,1) AS d FROM range(20000) tbl(i);
 
 statement ok
-CREATE OR REPLACE TABLE arith AS SELECT (i % 11)::{type} x, (i % 7)::{type} y, i::INTEGER k FROM range(20000) tbl(i);
+INSERT INTO dd VALUES (NULL, NULL, NULL, NULL);
 
-query III
-SELECT sum(x + y)::BIGINT, sum(x - y)::BIGINT, sum(x * y)::BIGINT FROM arith WHERE k >= 3000 AND k < 17000;
+query IIIIIII
+SELECT NOT plain() OR bool_and(vector_type(p + q) = 'DICTIONARY_VECTOR' AND vector_type(s - s) = 'DICTIONARY_VECTOR' AND vector_type(d * d) = 'DICTIONARY_VECTOR'),
+       count(*), sum(p + q), sum(p - q), sum(s + s), sum(s - s), sum(d * d) FROM dd WHERE p > 100
 ----
-111997	27997	210019
+true	18000	19593000.00	207000.00	1620000.0	0.0	5130.00
 
-endloop
+# below the row threshold the per-row path runs
+query III
+SELECT NOT plain() OR bool_and(vector_type(p + q) = 'FLAT_VECTOR'), count(*), sum(p + q) FROM dd WHERE p < 100
+----
+true	2000	397000.00
 
-# DECIMAL (INT64 physical): 1 - disc and price - disc run densely over the shared dictionary, the product has
-# an overflow check that only the statistics remove, so it runs per row
+# 1 - disc runs densely; the product's overflow check is removed by the statistics only, and price - disc casts its
+# operands to one scale first, so both run per row over the dense result
 statement ok
 CREATE TABLE u AS SELECT ((i % 10) / 100.0)::DECIMAL(15,4) AS disc, (i * 100)::DECIMAL(15,2) AS price FROM range(20000) tbl(i);
 
-query III
-SELECT count(*), sum(price * (1 - disc))::BIGINT, sum(price - disc)::BIGINT FROM u WHERE price > 100 AND disc < 0.05;
+query IIII
+SELECT NOT plain() OR bool_and(vector_type(1 - disc) = 'DICTIONARY_VECTOR' AND vector_type(price * (1 - disc)) = 'FLAT_VECTOR'),
+       count(*), sum(price * (1 - disc))::BIGINT, sum(price - disc)::BIGINT FROM u WHERE price > 100 AND disc < 0.05;
 ----
-9998	9797039901	9996999700
+true	9998	9797039901	9996999700
 
 # one expression state alternating between the id-cached dictionary path (RLE row groups with few runs scan as id'd
 # dictionaries) and the dense path (the later row groups scan flat and the filter wraps them in id-less dictionaries)
 statement ok
-CREATE TABLE mixed(i INTEGER, k BIGINT USING COMPRESSION RLE);
+CREATE TABLE mixed(i INTEGER, k DECIMAL(15,2) USING COMPRESSION RLE);
 
 statement ok
 INSERT INTO mixed SELECT i, CASE WHEN i < 122880 THEN (i // 4096) % 8 ELSE i % 1000 END FROM range(245760) t(i);
@@ -62,7 +70,7 @@ CHECKPOINT;
 query III
 SELECT sum(k + 1), sum(k * 2), sum(k - i) FROM mixed WHERE i >= 0;
 ----
-61991424	123491328	-30137120256
+61991424.00	123491328.00	-30137120256.00
 
 # statistics narrowed by the filter prove x + y cannot overflow for the selected rows only: the dense path would
 # evaluate the filtered-out rows (x = 2147483647) and overflow, so a statistics-proven kernel runs per row
@@ -83,11 +91,12 @@ SELECT count(*), sum(1000 // v), sum(v + 9223372036854775609), sum(v * 465620368
 ----
 32440	946521	299206188875568923983756	150292756245309371452044
 
-# DECIMAL(9,2) * DECIMAL(9,2) fits DECIMAL(18,4) for any input: the type proves it, so it still runs densely
+# DECIMAL(9,2) * DECIMAL(9,2) fits DECIMAL(18,4) for any input: the type proves it, so the kernel has no overflow
+# check, and the operands are cast to the result width before it runs
 statement ok
 CREATE TABLE dense_dec AS SELECT (i % 1000 + 0.5)::DECIMAL(9,2) AS p, (CASE WHEN i % 2 = 0 THEN 1 ELSE 9999999.99 END)::DECIMAL(9,2) AS q FROM range(8192) r(i);
 
 query III
-SELECT count(*), sum(p * q), sum(p + q) FROM dense_dec WHERE q < 10;
+SELECT count(*), sum(p * q), sum(p + q) FROM dense_dec WHERE q < 10
 ----
 4096	2007168.0000	2011264.00
