@@ -30,7 +30,7 @@ public:
 	~CopyOutputLifecycle();
 
 public:
-	//! Registers an output file, returning whether its writer syncs it to stable storage before closing it
+	//! Registers an output file that is about to be opened, returning whether its writer syncs it before closing it
 	bool RegisterFile(string path) DUCKDB_EXCLUDES(lock);
 	void RegisterCreatedDirectory(string path) DUCKDB_EXCLUDES(lock);
 	//! Registers the files an overwrite is about to remove, whose directories are synced with the output

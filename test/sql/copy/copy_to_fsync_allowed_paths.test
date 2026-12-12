@@ -22,7 +22,7 @@ SET allowed_directories = ['{TEST_DIR}/fsync_allowed_dir']
 statement ok
 SET enable_external_access = false
 
-# the directory is checked before the rename, so the output is not published and its temporary file is removed
+# the directory is checked before the output is opened, so neither the file nor its temporary file is written
 statement error
 COPY (SELECT 42 AS i) TO '{TEST_DIR}/fsync_allowed.csv' (USE_TMP_FILE true, FSYNC)
 ----
@@ -52,6 +52,17 @@ query II
 SELECT i, (SELECT count(*) FROM glob('{TEST_DIR}/tmp_fsync_allowed.csv')) FROM '{TEST_DIR}/fsync_allowed.csv'
 ----
 42	0
+
+# in-place output is checked before the file is opened too, so the file keeps its content
+statement error
+COPY (SELECT 43 AS i) TO '{TEST_DIR}/fsync_allowed.csv' (USE_TMP_FILE false, FSYNC)
+----
+Cannot access directory
+
+query I
+SELECT i FROM '{TEST_DIR}/fsync_allowed.csv'
+----
+42
 
 # without FSYNC the file is replaced
 statement ok

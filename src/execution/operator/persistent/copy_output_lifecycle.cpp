@@ -76,21 +76,6 @@ void CopyOutputLifecycle::Cleanup() {
 	}
 }
 
-bool CopyOutputLifecycle::RegisterFile(string path) {
-	auto &fs = FileSystem::GetFileSystem(context);
-	auto ownership = GetOwnership(path);
-	// remote files and pipes are not synced
-	auto synced = fsync && !fs.IsRemoteFile(path) && !fs.IsPipe(path);
-	annotated_lock_guard<annotated_mutex> guard(lock);
-	files.push_back({std::move(path), ownership, synced});
-	return synced;
-}
-
-void CopyOutputLifecycle::RegisterCreatedDirectory(string path) {
-	annotated_lock_guard<annotated_mutex> guard(lock);
-	created_directories.push_back(std::move(path));
-}
-
 static string ParentDirectory(FileSystem &fs, const string &path) {
 	auto separator = fs.PathSeparator(path);
 	auto end = path.find_last_not_of(separator);
@@ -107,6 +92,27 @@ static string ParentDirectory(FileSystem &fs, const string &path) {
 		return path.substr(0, pos + 1);
 	}
 	return pos == 0 ? separator : path.substr(0, pos);
+}
+
+bool CopyOutputLifecycle::RegisterFile(string path) {
+	auto &fs = FileSystem::GetFileSystem(context);
+	auto ownership = GetOwnership(path);
+	// remote files and pipes are not synced
+	auto synced = fsync && !fs.IsRemoteFile(path) && !fs.IsPipe(path);
+#ifndef _WIN32
+	if (synced) {
+		// a directory the session may not access fails before the file is opened
+		fs.VerifyCanAccessDirectory(ParentDirectory(fs, path));
+	}
+#endif
+	annotated_lock_guard<annotated_mutex> guard(lock);
+	files.push_back({std::move(path), ownership, synced});
+	return synced;
+}
+
+void CopyOutputLifecycle::RegisterCreatedDirectory(string path) {
+	annotated_lock_guard<annotated_mutex> guard(lock);
+	created_directories.push_back(std::move(path));
 }
 
 void CopyOutputLifecycle::RegisterRemovedFiles(const vector<string> &paths) {
