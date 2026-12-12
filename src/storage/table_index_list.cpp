@@ -1,5 +1,6 @@
 #include "duckdb/storage/table/table_index_list.hpp"
 #include "duckdb/common/assert.hpp"
+#include "duckdb/common/exception/transaction_exception.hpp"
 #include "duckdb/common/shared_ptr_ipp.hpp"
 #include "duckdb/common/typedefs.hpp"
 #include "duckdb/common/unique_ptr.hpp"
@@ -365,15 +366,15 @@ void TableIndexList::VerifyBuffers() const {
 	}
 }
 
-void TableIndexList::VerifyUpdate(const vector<PhysicalIndex> &column_ids) const {
-#ifdef DEBUG
+void TableIndexList::VerifyUpdate(const vector<PhysicalIndex> &column_ids, const Identifier &table_name) const {
 	annotated_lock_guard lock(index_entries_lock);
 	for (const auto &entry : index_entries) {
-		entry->VerifyUpdate(column_ids);
+		if (entry->IndexIsUpdated(column_ids)) {
+			throw TransactionException("Transaction conflict: an index on a column that the UPDATE of table %s "
+			                           "changes was created after the UPDATE was planned",
+			                           table_name);
+		}
 	}
-#else
-	(void)column_ids;
-#endif
 }
 
 vector<IndexInfo> TableIndexList::GetStorageInfo() const {

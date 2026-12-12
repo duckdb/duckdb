@@ -481,13 +481,15 @@ string IndexEntry::GetConstraintViolationMessage(const VerifyExistenceType verif
 	return owned_index->Cast<BoundIndex>().GetConstraintViolationMessage(verify_type, failed_index, input);
 }
 
-void IndexEntry::VerifyUpdate(const vector<PhysicalIndex> &column_ids) const {
-#ifdef DEBUG
+bool IndexEntry::IndexIsUpdated(const vector<PhysicalIndex> &column_ids) const {
 	auto entry_lock = lock.GetSharedLock();
-	D_ASSERT(owned_index->IsBound());
-	const auto &bound_index = owned_index->Cast<BoundIndex>();
-	D_ASSERT(!bound_index.IndexIsUpdated(column_ids));
-#endif
+	auto &index_columns = owned_index->GetColumnIdSet();
+	for (auto &column : column_ids) {
+		if (index_columns.find(column.index) != index_columns.end()) {
+			return true;
+		}
+	}
+	return false;
 }
 
 void IndexEntry::Vacuum() {

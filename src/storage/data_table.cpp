@@ -1796,9 +1796,13 @@ void DataTable::Update(TableUpdateState &state, ClientContext &context, DuckTabl
 
 	// first verify that no constraints are violated
 	VerifyUpdateConstraints(*state.constraint_state, context, updates, column_ids);
-	// Ensure that we never call UPDATE for indexed columns.
-	// Instead, we must rewrite these updates into DELETE + INSERT.
-	info->indexes.VerifyUpdate(column_ids);
+	// An update of indexed columns is planned as a delete and an insert, so an index on an updated column was created
+	// after the statement was planned. An update in place would not reach it, so the update fails. The check repeats
+	// after the update for an index whose build began meanwhile, as its scan may have missed the new values. A new
+	// index of a connection sharing the transaction is published under the lock, after its scan.
+	auto &local_storage = LocalStorage::Get(context, db);
+	auto index_key = local_storage.LockNewIndexShared(*this);
+	info->indexes.VerifyUpdate(column_ids, GetTableName());
 
 	// now perform the actual update
 	Vector row_ids_slice(LogicalType::BIGINT);
@@ -1825,8 +1829,7 @@ void DataTable::Update(TableUpdateState &state, ClientContext &context, DuckTabl
 	// row id > MAX_ROW_ID? transaction-local storage
 	if (n_local_update > 0) {
 		SliceUpdates(updates, row_ids, sel_local_update, n_local_update, updates_slice, row_ids_slice);
-		LocalStorage::Get(context, db)
-		    .Update(context.GetContext(), *this, table_entry, row_ids_slice, column_ids, updates_slice);
+		local_storage.Update(context.GetContext(), *this, table_entry, row_ids_slice, column_ids, updates_slice);
 	}
 
 	// otherwise global storage
@@ -1837,6 +1840,7 @@ void DataTable::Update(TableUpdateState &state, ClientContext &context, DuckTabl
 		                   updates_slice);
 		context.CountWrite();
 	}
+	info->indexes.VerifyUpdate(column_ids, GetTableName());
 }
 
 void DataTable::UpdateColumn(DuckTableEntry &table, ClientContext &context, Vector &row_ids,

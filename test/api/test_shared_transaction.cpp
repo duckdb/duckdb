@@ -806,6 +806,43 @@ TEST_CASE("ALTER TABLE ADD PRIMARY KEY holds the keys the transaction deleted be
 	RequireValue(owner, "SELECT count(*) FROM p", 20000);
 }
 
+TEST_CASE("An UPDATE planned in place fails if an index on an updated column is created before it writes",
+          "[api][transaction]") {
+	DuckDB db(nullptr);
+	Connection owner(db);
+	Connection writer(db);
+	RegisterHolds(owner);
+	REQUIRE_NO_FAIL(owner.Query("CREATE TABLE t(i BIGINT)"));
+	REQUIRE_NO_FAIL(owner.Query("INSERT INTO t VALUES (1)"));
+	REQUIRE_NO_FAIL(owner.Query("BEGIN"));
+	REQUIRE_NO_FAIL(owner.Query("INSERT INTO t VALUES (10)"));
+	auto share_id = ShareTransaction(owner);
+	REQUIRE_NO_FAIL(writer.Query("JOIN TRANSACTION '" + share_id + "'"));
+
+	// no index covers i, so the update is planned in place. It is held before it writes.
+	update_hold.Arm();
+	unique_ptr<QueryResult> update_result;
+	thread update([&]() { update_result = writer.Query("UPDATE t SET i = hold_update(i) + 1"); });
+	bool update_held = WaitUntil([&]() { return update_hold.held.load(); });
+	REQUIRE_NO_FAIL(owner.Query("CREATE UNIQUE INDEX ux ON t(i)"));
+	update_hold.Release();
+	update.join();
+	REQUIRE(update_held);
+	REQUIRE_FAIL(update_result);
+	REQUIRE(StringUtil::Contains(update_result->GetError(), "created after the UPDATE was planned"));
+	// the failed update aborted the transaction
+	REQUIRE_NO_FAIL(owner.Query("ROLLBACK"));
+	REQUIRE_NO_FAIL(writer.Query("ROLLBACK"));
+	RequireValue(owner, "SELECT count(*) FROM t", 1);
+	RequireValue(owner, "SELECT i FROM t", 1);
+	// an update planned with the index rewrites the keys
+	REQUIRE_NO_FAIL(owner.Query("CREATE UNIQUE INDEX ux ON t(i)"));
+	REQUIRE_NO_FAIL(owner.Query("UPDATE t SET i = i + 1"));
+	REQUIRE_NO_FAIL(owner.Query("INSERT INTO t VALUES (1)"));
+	REQUIRE_FAIL(owner.Query("INSERT INTO t VALUES (2)"));
+	RequireValue(owner, "SELECT count(*) FROM t", 2);
+}
+
 TEST_CASE("CREATE UNIQUE INDEX locks the storage of the table before the index is published", "[api][transaction]") {
 	DuckDB db(nullptr);
 	Connection owner(db);
