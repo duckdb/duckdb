@@ -267,3 +267,24 @@ SELECT count(*) FROM fsync_log WHERE op = 'SYNC'
 
 statement ok
 RESET fsync_mode
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# the statement EXPLAIN (SQL) generates for a COPY keeps FSYNC, so the verified statement syncs too
+statement ok
+SET debug_verify_statement = 'explain_sql_strict'
+
+query I
+WITH written AS (COPY (SELECT 42 AS i) TO '{TEST_DIR}/fsync_verified.csv' (FSYNC)) SELECT * FROM written
+----
+1
+
+statement ok
+RESET debug_verify_statement
+
+query I
+SELECT replace(path, '{TEST_DIR}', 'TEST_DIR') FROM fsync_log WHERE op = 'SYNC' ORDER BY ALL
+----
+TEST_DIR
+TEST_DIR/fsync_verified.csv
