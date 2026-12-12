@@ -183,6 +183,7 @@ ScalarFunction LowerFun::GetFunction() {
 	ScalarFunction fun("lower", {}, LogicalType::VARCHAR, CaseConvertFunction<false>, nullptr,
 	                   CaseConvertPropagateStats<false>);
 	fun.GetSignature().AddParameter("string", LogicalType::VARCHAR);
+	fun.SetStringOwnership(FunctionStringOwnership::RESULT_HEAP_ONLY);
 	return fun;
 }
 
@@ -190,6 +191,7 @@ ScalarFunction UpperFun::GetFunction() {
 	ScalarFunction fun("upper", {}, LogicalType::VARCHAR, CaseConvertFunction<true>, nullptr,
 	                   CaseConvertPropagateStats<true>);
 	fun.GetSignature().AddParameter("string", LogicalType::VARCHAR);
+	fun.SetStringOwnership(FunctionStringOwnership::RESULT_HEAP_ONLY);
 	return fun;
 }
 

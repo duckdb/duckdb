@@ -25,10 +25,12 @@ ScalarFunctionSet SHA256Fun::GetFunctions() {
 	ScalarFunction value_fun({}, LogicalType::VARCHAR, SHA256Function, nullptr, nullptr,
 	                         crypto_hash_scalar::InitLocalState<CryptoHashFunction::SHA256>);
 	value_fun.GetSignature().AddParameter("value", LogicalType::VARCHAR);
+	value_fun.SetStringOwnership(FunctionStringOwnership::RESULT_HEAP_ONLY);
 	set.AddFunction(value_fun);
 	ScalarFunction blob_fun({}, LogicalType::VARCHAR, SHA256Function, nullptr, nullptr,
 	                        crypto_hash_scalar::InitLocalState<CryptoHashFunction::SHA256>);
 	blob_fun.GetSignature().AddParameter("blob", LogicalType::BLOB);
+	blob_fun.SetStringOwnership(FunctionStringOwnership::RESULT_HEAP_ONLY);
 	set.AddFunction(blob_fun);
 	return set;
 }

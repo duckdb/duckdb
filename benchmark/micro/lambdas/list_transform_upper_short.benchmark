@@ -1,0 +1,14 @@
+# name: benchmark/micro/lambdas/list_transform_upper_short.benchmark
+# description: list_transform with upper() on inlined strings
+# group: [lambdas]
+
+name list_transform upper (Short)
+group lambdas
+
+load benchmark/micro/lambdas/lists_short.sql
+
+run
+SELECT sum(len(list_transform(xs, lambda x: upper(x)))) FROM lists;
+
+result I
+10000000

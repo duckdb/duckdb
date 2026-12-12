@@ -74,6 +74,11 @@ enum class FunctionCollationHandling : uint8_t {
 	PUSH_DISTINCT_COLLATIONS = 3
 };
 
+//! Ownership guarantee for non-inline VARCHAR outputs produced by a scalar function
+//! MAY_ALIAS        -> output string_t pointers may reference input vectors or external/state buffers (default)
+//! RESULT_HEAP_ONLY -> every non-inline output string is allocated directly in the result vector's StringHeap
+enum class FunctionStringOwnership : uint8_t { MAY_ALIAS = 0, RESULT_HEAP_ONLY = 1 };
+
 struct FunctionData {
 public:
 	DUCKDB_API virtual ~FunctionData();
@@ -578,6 +583,13 @@ public:
 		collation_handling = value;
 	}
 
+	auto GetStringOwnership() const -> FunctionStringOwnership {
+		return string_ownership;
+	}
+	auto SetStringOwnership(FunctionStringOwnership value) -> void {
+		string_ownership = value;
+	}
+
 	auto GetCaptureArgumentAliases() const -> bool {
 		return capture_argument_aliases;
 	}
@@ -630,6 +642,8 @@ public:
 	FunctionErrors errors = FunctionErrors::CANNOT_ERROR;
 	//! Collation handling of the function
 	FunctionCollationHandling collation_handling = FunctionCollationHandling::PROPAGATE_COLLATIONS;
+	//! Ownership guarantee for non-inline VARCHAR outputs
+	FunctionStringOwnership string_ownership = FunctionStringOwnership::MAY_ALIAS;
 	//! Whether the binder should capture argument expression aliases as named-argument names when binding this
 	//! function. This preserves the legacy behavior of functions such as struct_pack/row, which derived their
 	//! (struct field) names from argument aliases and therefore allowed positional arguments after named ones.

@@ -133,6 +133,7 @@ ScalarFunctionSet RepeatFun::GetFunctions() {
 
 	ScalarFunction string_fun({}, LogicalType::VARCHAR, RepeatFunction, nullptr, RepeatStringStats);
 	string_fun.GetSignature().AddParameter("string", LogicalType::VARCHAR).AddParameter("count", LogicalType::BIGINT);
+	string_fun.SetStringOwnership(FunctionStringOwnership::RESULT_HEAP_ONLY);
 	repeat.AddFunction(string_fun);
 
 	ScalarFunction blob_fun({}, LogicalType::BLOB, RepeatFunction, nullptr, RepeatStringStats);

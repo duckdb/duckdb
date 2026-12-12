@@ -1,0 +1,17 @@
+# name: benchmark/micro/lambdas/list_transform_replace.benchmark
+# description: list_transform with replace() on non-inlined URL strings
+# group: [lambdas]
+
+name list_transform replace (Long)
+group lambdas
+
+load
+CREATE TABLE lists AS
+SELECT ['http://example.com/' || repeat('a', 13 + (i + j) % 20) FOR j IN range(5)] AS xs
+FROM range(2000000) tbl(i);
+
+run
+SELECT sum(len(list_transform(xs, lambda x: replace(x, 'http://', 'https://')))) FROM lists;
+
+result I
+10000000

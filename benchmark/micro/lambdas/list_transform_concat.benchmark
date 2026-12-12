@@ -1,0 +1,14 @@
+# name: benchmark/micro/lambdas/list_transform_concat.benchmark
+# description: list_transform with concat() on non-inlined strings
+# group: [lambdas]
+
+name list_transform concat (Long)
+group lambdas
+
+load benchmark/micro/lambdas/lists_long.sql
+
+run
+SELECT sum(len(list_transform(xs, lambda x: concat(x, '-suffix')))) FROM lists;
+
+result I
+10000000

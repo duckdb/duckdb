@@ -376,11 +376,19 @@ void ConcatOperatorResolveTypes(ResolveScalarFunctionTypesInput &input) {
 }
 
 unique_ptr<FunctionData> BindConcatFunction(BindScalarFunctionInput &input) {
-	return make_uniq<ConcatFunctionData>(input.GetBoundFunction().GetReturnType(), false);
+	auto &bound_function = input.GetBoundFunction();
+	if (bound_function.GetReturnType().id() == LogicalTypeId::VARCHAR) {
+		bound_function.SetStringOwnership(FunctionStringOwnership::RESULT_HEAP_ONLY);
+	}
+	return make_uniq<ConcatFunctionData>(bound_function.GetReturnType(), false);
 }
 
 unique_ptr<FunctionData> BindConcatOperator(BindScalarFunctionInput &input) {
-	return make_uniq<ConcatFunctionData>(input.GetBoundFunction().GetReturnType(), true);
+	auto &bound_function = input.GetBoundFunction();
+	if (bound_function.GetReturnType().id() == LogicalTypeId::VARCHAR) {
+		bound_function.SetStringOwnership(FunctionStringOwnership::RESULT_HEAP_ONLY);
+	}
+	return make_uniq<ConcatFunctionData>(bound_function.GetReturnType(), true);
 }
 
 unique_ptr<BaseStatistics> ListConcatStats(ClientContext &context, FunctionStatisticsInput &input) {
