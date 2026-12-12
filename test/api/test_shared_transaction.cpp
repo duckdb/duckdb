@@ -498,29 +498,27 @@ TEST_CASE("CREATE UNIQUE INDEX during deletes of a joined connection does not fa
 //! A hook that holds the statement evaluating it, once per arming, until the test releases it
 struct Hold {
 	atomic<bool> armed {false};
-	//! The evaluations that pass before the one that is held
-	atomic<idx_t> skipped {0};
+	//! If set, the evaluations pass until the table has a built index. The hold then catches the first evaluation of
+	//! a new index after its publication.
+	optional_ptr<const TableIndexList> published_indexes;
 	atomic<bool> held {false};
 	atomic<bool> released {false};
 	//! Set once the held statement goes on
 	atomic<bool> passed {false};
 
-	void Arm(idx_t skip_evaluations = 0) {
+	void Arm(optional_ptr<const TableIndexList> indexes = nullptr) {
 		held = false;
 		released = false;
 		passed = false;
-		skipped = skip_evaluations;
+		published_indexes = indexes;
 		armed = true;
 	}
 	void Enter() {
 		if (!armed) {
 			return;
 		}
-		auto remaining = skipped.load();
-		while (remaining > 0) {
-			if (skipped.compare_exchange_weak(remaining, remaining - 1)) {
-				return;
-			}
+		if (published_indexes && published_indexes->CountBuiltIndexes() == 0) {
+			return;
 		}
 		if (!armed.exchange(false)) {
 			return;
@@ -632,9 +630,9 @@ TEST_CASE("CREATE UNIQUE INDEX holds the keys the transaction deleted before a j
 	thread insert([&]() { insert_result = writer.Query("INSERT INTO t VALUES (99)"); });
 	bool insert_held = WaitUntil([&]() { return insert_hold.held.load(); });
 
-	// the build evaluates the key of the committed rows once. The second evaluation collects the deleted keys for the
-	// published index and is held, so the insert checks the index while they are missing.
-	build_hold.Arm(1);
+	// the evaluations of the build pass. The first evaluation after the index is published collects the deleted keys
+	// and is held, so the insert checks the index while they are missing.
+	build_hold.Arm(indexes);
 	unique_ptr<QueryResult> index_result;
 	atomic<bool> index_done {false};
 	thread index([&]() {
@@ -679,8 +677,8 @@ TEST_CASE("A new unique index of a joined connection stalls only the statements 
 	REQUIRE_NO_FAIL(writer.Query("JOIN TRANSACTION '" + share_id + "'"));
 	auto &indexes = GetTable(owner, "t").GetDataTableInfo()->GetIndexes();
 
-	// the second evaluation of the key collects the deleted keys for the published index and is held
-	build_hold.Arm(1);
+	// the first evaluation of the key after the index is published collects the deleted keys and is held
+	build_hold.Arm(indexes);
 	unique_ptr<QueryResult> index_result;
 	atomic<bool> index_done {false};
 	thread index([&]() {
