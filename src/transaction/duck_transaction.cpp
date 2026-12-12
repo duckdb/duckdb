@@ -145,7 +145,7 @@ void DuckTransaction::PushSequenceUsage(SequenceCatalogEntry &sequence, const Se
 		reinterpret_cast<SequenceValue *>(undo_entry.GetDataMutable())->entry = &sequence;
 		sequence_usage.emplace(sequence, undo_entry.GetBufferPointer());
 	} else {
-		// re-pin: the undo block may have been evicted since the last time we used this sequence
+		// the undo block may have been evicted since this sequence was last used, so pin it again
 		undo_entry = entry->second.Pin();
 	}
 	auto &sequence_info = *reinterpret_cast<SequenceValue *>(undo_entry.GetDataMutable());
