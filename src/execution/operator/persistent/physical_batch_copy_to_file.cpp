@@ -143,7 +143,7 @@ public:
 			path = op.filename_pattern.CreateFilename(fs, op.file_path, op.file_extension, file_count);
 		}
 		output_lifecycle.RegisterFile(path);
-		// a batch copy is never ordered
+		// COPY with ORDER_BY never takes the batch copy, and a query's own ORDER BY is not declared
 		const vector<BoundOrderByNode> no_order_columns;
 		CopyToInitializeGlobalInput global_input {context, *op.bind_data, path, no_order_columns};
 		auto new_global_state = op.function.copy_to_initialize_global(global_input);
