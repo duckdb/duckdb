@@ -37,8 +37,7 @@ SELECT count(*) FROM t
 ----
 260000
 
-# under memory pressure either the metadata stream or a partial block allocation fails first; both have to
-# be reported. Before the fix this could segfault in PartialBlock::Flush instead
+# under memory pressure either a block or a buffer allocation fails first
 statement error
 CHECKPOINT
 ----

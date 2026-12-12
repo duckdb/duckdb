@@ -16,8 +16,7 @@ ColumnCheckpointState::ColumnCheckpointState(const RowGroup &row_group, ColumnDa
 
 ColumnCheckpointState::~ColumnCheckpointState() {
 	if (Exception::UncaughtException()) {
-		// an exception is unwinding, and the segments written by this state may be freed once it is destroyed:
-		// drop the partial blocks that still reference them, before another task finalizes them while flushing
+		// a failed checkpoint discards all output: this drops every pending block of the whole checkpoint
 		partial_block_manager.ClearBlocks();
 	}
 }
@@ -80,6 +79,7 @@ void ColumnCheckpointState::FlushSegmentInternal(unique_ptr<ColumnSegment> segme
 		auto &buffer_manager = BufferManager::GetBufferManager(db);
 		auto source = buffer_manager.Pin(segment->GetBlockHandle());
 
+		// FIXME: a throwing allocation below frees the segment before ~ColumnCheckpointState clears the blocks
 		if (auto new_block_ptr = partial_block_manager.Write(context, *segment, std::move(source), byte_size)) {
 			block_ptr = *new_block_ptr;
 		};
