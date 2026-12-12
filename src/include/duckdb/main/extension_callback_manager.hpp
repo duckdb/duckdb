@@ -25,7 +25,6 @@ class OperatorExtension;
 class OptimizerExtension;
 class GrammarExtension;
 class ParserExtension;
-class PhysicalPlannerExtension;
 class PlannerExtension;
 class ProfilerExtension;
 class StorageExtension;
@@ -62,7 +61,6 @@ public:
 	void Register(shared_ptr<DialectExtension> extension);
 	void Register(PlannerExtension extension);
 	void Register(OptimizerExtension extension);
-	void Register(PhysicalPlannerExtension extension);
 	void Register(shared_ptr<OperatorExtension> extension);
 	//! Registers a storage extension (ATTACH ... (TYPE name)) under the registering extension's name, or an empty
 	//! extension_name when there is no registering extension. ExtensionLoader::RegisterStorageExtension passes its
@@ -74,7 +72,6 @@ public:
 
 	ExtensionCallbackIteratorHelper<shared_ptr<OperatorExtension>> OperatorExtensions() const;
 	ExtensionCallbackIteratorHelper<OptimizerExtension> OptimizerExtensions() const;
-	ExtensionCallbackIteratorHelper<PhysicalPlannerExtension> PhysicalPlannerExtensions() const;
 	ExtensionCallbackIteratorHelper<ParserExtension> ParserExtensions() const;
 	ExtensionCallbackIteratorHelper<shared_ptr<DialectExtension>> DialectExtensions() const;
 	ExtensionCallbackIteratorHelper<PlannerExtension> PlannerExtensions() const;

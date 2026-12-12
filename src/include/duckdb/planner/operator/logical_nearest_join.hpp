@@ -49,8 +49,7 @@ public:
 	unique_ptr<Expression> &GetRankingMutable();
 
 	//! If the ranking is a function call with exactly one argument referencing the left child, one argument
-	//! referencing the right child and only constant other arguments, returns it and the indexes of those arguments.
-	//! Works both before and after the column bindings have been resolved.
+	//! referencing the right child and only constant other arguments, returns it and the indexes of those arguments
 	optional_ptr<BoundFunctionExpression> TrySplitRanking(idx_t &left_argument, idx_t &right_argument);
 
 	bool OutputsRanking() const {

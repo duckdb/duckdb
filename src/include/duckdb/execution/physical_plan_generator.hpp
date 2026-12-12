@@ -227,7 +227,6 @@ private:
 	//! Reuses properties for existing logical children. Use CreatePlan for new or replaced subtrees.
 	PhysicalOperator &CreatePlanRecursive(LogicalOperator &op);
 	PhysicalOperator &CreatePlanInternal(LogicalOperator &op);
-	optional_ptr<PhysicalOperator> TryPlanWithExtensions(LogicalOperator &op);
 	PhysicalOperator &ResolveAndPlan(LogicalOperator &logical);
 	unique_ptr<PhysicalPlan> PlanInternal(LogicalOperator &logical);
 	bool PreserveInsertionOrder(PhysicalOperator &plan);
