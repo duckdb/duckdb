@@ -44,6 +44,8 @@ struct MemFs {
 	std::atomic<int> read_at_calls {0};
 	std::atomic<int> write_at_calls {0};
 	std::atomic<int> sync_calls {0};
+	// How many files were closed after a sync of theirs.
+	std::atomic<int> synced_closes {0};
 	std::atomic<int> user_data_destroyed {0};
 
 	// Whether a read or write ever started anywhere but where the previous one on that file ended.
@@ -100,6 +102,7 @@ struct MemHandle {
 	// Where the previous read and write ended.
 	idx_t read_end = 0;
 	idx_t write_end = 0;
+	bool synced = false;
 };
 
 void VfsFail(duckdb_v2_error_info_handle *err, DUCKDB_V2_ERROR code, const std::string &message) {
@@ -252,6 +255,9 @@ void MemClose(duckdb_v2_vfs_info_handle, duckdb_v2_vfs_file_close_info_handle, v
               duckdb_v2_error_info_handle *err) {
 	auto &fs = VfsOf(file);
 	fs.closes++;
+	if (VfsFile(file).synced) {
+		fs.synced_closes++;
+	}
 	if (fs.close_fails) {
 		VfsFail(err, DUCKDB_V2_ERROR_IO_GENERAL, "mem: close failed (upload not completed)");
 	}
@@ -330,6 +336,7 @@ void MemStat(duckdb_v2_vfs_info_handle, duckdb_v2_vfs_file_stat_info_handle, voi
 void MemSync(duckdb_v2_vfs_info_handle, duckdb_v2_vfs_file_sync_info_handle, void *file,
              duckdb_v2_error_info_handle *err) {
 	VfsOf(file).sync_calls++;
+	VfsFile(file).synced = true;
 }
 
 void MemTruncate(duckdb_v2_vfs_info_handle, duckdb_v2_vfs_file_truncate_info_handle, void *file, idx_t size,
@@ -536,6 +543,7 @@ void MemDestroyUserData(void *data) {
 // ---------------------------------------------------------------------------
 
 struct MemFsOptions {
+	bool read_at = true;
 	bool write_at = true;
 	bool path_callbacks = true; // stat path / list / glob / remove / mkdir / rmdir / move
 	bool stat_path = true;      // the stat path callback, when the path callbacks are set
@@ -563,7 +571,9 @@ void RegisterMemFs(duckdb_v2_connection_handle conn, MemFs &fs, const MemFsOptio
 	}
 
 	REQUIRE(duckdb_v2_vfs_set_file_open_callback(vfs, MemOpen, nullptr) == DUCKDB_V2_ERROR_NONE);
-	REQUIRE(duckdb_v2_vfs_set_file_read_at_callback(vfs, MemReadAt, nullptr) == DUCKDB_V2_ERROR_NONE);
+	if (options.read_at) {
+		REQUIRE(duckdb_v2_vfs_set_file_read_at_callback(vfs, MemReadAt, nullptr) == DUCKDB_V2_ERROR_NONE);
+	}
 	if (options.file_stat) {
 		REQUIRE(duckdb_v2_vfs_set_file_stat_callback(vfs, MemStat, nullptr) == DUCKDB_V2_ERROR_NONE);
 	}
@@ -640,8 +650,8 @@ std::vector<std::string> VfsQueryStrings(duckdb_v2_connection_handle conn, const
 	return out;
 }
 
-// Runs a query expected to fail, returning the error text.
-std::string VfsQueryError(duckdb_v2_connection_handle conn, const char *sql) {
+// Runs a query to its end, returning the error text, which is empty when the query succeeds.
+std::string VfsQueryErrorText(duckdb_v2_connection_handle conn, const char *sql) {
 	duckdb_v2_result_handle result = nullptr;
 	duckdb_v2_error_info_handle err = nullptr;
 	auto rc = Query(conn, sql, &result, &err);
@@ -660,8 +670,14 @@ std::string VfsQueryError(duckdb_v2_connection_handle conn, const char *sql) {
 		}
 		duckdb_v2_result_destroy(&result);
 	}
-	REQUIRE(rc != DUCKDB_V2_ERROR_NONE);
-	return ErrorTextOf(&err);
+	return rc == DUCKDB_V2_ERROR_NONE ? std::string() : ErrorTextOf(&err);
+}
+
+// Runs a query expected to fail, returning the error text.
+std::string VfsQueryError(duckdb_v2_connection_handle conn, const char *sql) {
+	auto text = VfsQueryErrorText(conn, sql);
+	REQUIRE(!text.empty());
+	return text;
 }
 
 // C file API helpers
@@ -979,6 +995,43 @@ TEST_CASE("V2 virtual file system: COPY TO is served through write_at", "[capi_v
 
 	auto rows = VfsQueryStrings(fx.conn, "SELECT i FROM read_csv('mem://out/y.csv') ORDER BY i");
 	REQUIRE(rows == std::vector<std::string> {"0", "1", "2"});
+}
+
+TEST_CASE("V2 virtual file system: COPY TO with FSYNC syncs a file before closing it", "[capi_v2][vfs]") {
+	MemFs mem;
+	EnvFixture fx;
+	MemFsOptions options;
+	std::string output;
+	SECTION("A file system that reads and writes") {
+		output = "mem://out/synced.csv";
+	}
+	SECTION("A write-only sink") {
+		options.read_at = false;
+		output = "mem://wo/synced.csv";
+	}
+	SECTION("A file at the root of the scheme") {
+		output = "mem://synced.csv";
+	}
+	RegisterMemFs(fx.conn, mem, options);
+
+	// The file system has no directory to sync, so the engine asks for the sync of the file alone.
+	auto copy = "COPY (SELECT 42 AS i) TO '" + output + "' (HEADER, FSYNC)";
+	REQUIRE(VfsQueryErrorText(fx.conn, copy.c_str()) == "");
+	REQUIRE(mem.files[output] == "i\n42\n");
+	REQUIRE(mem.sync_calls == 1);
+	REQUIRE(mem.synced_closes == 1);
+
+	// The file that replaces it is written to a temporary file, which is synced before it is renamed.
+	copy = "COPY (SELECT 43 AS i) TO '" + output + "' (HEADER, FSYNC)";
+	REQUIRE(VfsQueryErrorText(fx.conn, copy.c_str()) == "");
+	REQUIRE(mem.files[output] == "i\n43\n");
+	REQUIRE(mem.sync_calls == 2);
+	REQUIRE(mem.synced_closes == 2);
+
+	// Without FSYNC a file is closed without a sync.
+	ExecSQL(fx.conn, "COPY (SELECT 44 AS i) TO '" + output + "' (HEADER)");
+	REQUIRE(mem.files[output] == "i\n44\n");
+	REQUIRE(mem.sync_calls == 2);
 }
 
 TEST_CASE("V2 virtual file system: partitioned COPY TO uses the directory callbacks", "[capi_v2][vfs]") {

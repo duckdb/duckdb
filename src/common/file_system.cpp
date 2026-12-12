@@ -49,12 +49,6 @@ unique_ptr<FileHandle> FileSystem::OpenCachedFile(const OpenFileInfo &file, cons
 	return GetFileSystem().WrapOpenedFile(GetContext(), std::move(handle), file, flags);
 }
 
-unique_ptr<FileHandle> FileSystem::OpenDirectory(const string &directory) {
-	VerifyCanAccessDirectory(directory);
-	auto flags = FileFlags::FILE_FLAGS_READ | FileFlags::FILE_FLAGS_NONFATAL_SYNC;
-	return FindFileSystem(directory).OpenFile(GetContext(), directory, flags);
-}
-
 unique_ptr<MemoryMappedFile> FileSystem::MemoryMapFile(const OpenFileInfo &path, const FileOpenFlags &flags,
                                                        const MMapOptions &options) {
 	VerifyCanAccessFile(path.path);
@@ -109,6 +103,11 @@ void FileSystem::RemoveDirectory(const string &directory) {
 bool FileSystem::RemoveDirectoryExtended(const string &directory, const RemoveDirectoryOptions &options) {
 	VerifyCanAccessDirectory(directory);
 	return FindFileSystem(directory).RemoveDirectoryExtended(GetContext(), directory, options);
+}
+
+void FileSystem::SyncDirectory(const string &directory) {
+	VerifyCanAccessDirectory(directory);
+	FindFileSystem(directory).SyncDirectory(GetContext(), directory);
 }
 
 void FileSystem::MoveFile(const string &source, const string &target) {

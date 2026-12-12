@@ -101,6 +101,11 @@ static string ParentDirectory(FileSystem &fs, const string &path) {
 	if (pos == string::npos) {
 		return ".";
 	}
+	// the separators that end a scheme stay, so the directory keeps the file system of the path
+	auto scheme_end = path.find_last_not_of(separator, pos);
+	if (scheme_end != string::npos && path[scheme_end] == ':') {
+		return path.substr(0, pos + 1);
+	}
 	return pos == 0 ? separator : path.substr(0, pos);
 }
 
@@ -118,8 +123,8 @@ void CopyOutputLifecycle::MoveFile(const string &path, const string &new_path) {
 	auto &fs = FileSystem::GetFileSystem(context);
 #ifndef _WIN32
 	if (IsSynced(path)) {
-		// a directory that cannot be opened for its sync fails before the rename publishes the file
-		fs.OpenDirectory(ParentDirectory(fs, new_path));
+		// a directory that cannot be synced fails before the rename publishes the file
+		fs.SyncDirectory(ParentDirectory(fs, new_path));
 	}
 #endif
 	// the replacement of an existing file is kept on failure, as the replaced file is gone
@@ -157,7 +162,7 @@ void CopyOutputLifecycle::SyncDirectories() {
 		}
 	}
 	for (auto &directory : directories) {
-		fs.OpenDirectory(directory)->Sync();
+		fs.SyncDirectory(directory);
 	}
 #endif
 }

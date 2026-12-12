@@ -269,6 +269,8 @@ public:
 	DUCKDB_API virtual void RemoveFiles(Context &context, const vector<string> &filenames);
 	//! Sync a file handle to disk
 	DUCKDB_API virtual void FileSync(FileHandle &handle);
+	//! Sync a directory to disk, which does nothing for a file system without directories to sync
+	DUCKDB_API virtual void SyncDirectory(Context &context, const string &directory);
 	//! Abandon an incomplete write represented by this file handle.
 	DUCKDB_API virtual void AbortFileWrite(FileHandle &handle);
 	//! Gets the users home directory

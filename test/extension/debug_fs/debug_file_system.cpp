@@ -206,6 +206,12 @@ void DebugFileSystem::FileSync(FileHandle &handle) {
 	inner.file_system.FileSync(inner);
 }
 
+void DebugFileSystem::SyncDirectory(Context &context, const string &directory) {
+	auto inner_directory = ToInner(directory);
+	// an empty local path is the working directory
+	inner_fs->SyncDirectory(context, inner_directory.empty() ? "." : inner_directory);
+}
+
 void DebugFileSystem::AbortFileWrite(FileHandle &handle) {
 	handle.Cast<DebugFileHandle>().inner->AbortWrite();
 }

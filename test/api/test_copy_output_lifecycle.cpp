@@ -3,6 +3,7 @@
 #include "duckdb/common/base_file_system.hpp"
 #include "duckdb/common/local_file_system.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
+#include "duckdb/common/types/uuid.hpp"
 #include "duckdb/execution/operator/persistent/copy_output_lifecycle.hpp"
 #include "duckdb/execution/operator/persistent/physical_copy_to_file.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
@@ -960,6 +961,27 @@ TEST_CASE("COPY with FSYNC syncs the handle of a file that cannot be reopened fo
 	result = connection.Query(StringUtil::Format("SELECT i FROM '%s'", output));
 	REQUIRE(CHECK_COLUMN(result, 0, {42}));
 	fs.RemoveFile(output);
+}
+
+TEST_CASE("COPY with FSYNC syncs the working directory for a file at the root of a scheme", "[api][copy]") {
+	DuckDB db(nullptr);
+	// debugfs paths are served by the debug_fs extension, which only some drivers link
+	LoadStaticExtensions(db);
+	if (!db.ExtensionIsLoaded("debug_fs")) {
+		return;
+	}
+	Connection connection(db);
+	auto &fs = FileSystem::GetFileSystem(*connection.context);
+	REQUIRE_NO_FAIL(connection.Query("CALL enable_logging('FileSystem')"));
+
+	// the file lands in the working directory, under a name no other test process writes, and is removed at once
+	auto output = "copy_fsync_root_" + UUID::ToString(UUID::GenerateRandomUUID()) + ".csv";
+	auto result = connection.Query(StringUtil::Format("COPY (SELECT 43 AS i) TO 'debugfs://%s' (FSYNC)", output));
+	auto written = fs.TryRemoveFile(output);
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(written);
+	result = connection.Query("SELECT path FROM duckdb_logs_parsed('FileSystem') WHERE op = 'SYNC' ORDER BY timestamp");
+	REQUIRE(CHECK_COLUMN(result, 0, {Value(output), Value(".")}));
 }
 #endif
 

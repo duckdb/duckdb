@@ -881,6 +881,11 @@ void LocalFileSystem::FileSync(FileHandle &handle) {
 	throw IOException("Could not fsync file \"%s\": %s", handle.GetPath(), strerror(errno));
 }
 
+void LocalFileSystem::SyncDirectory(Context &context, const string &directory) {
+	auto flags = FileFlags::FILE_FLAGS_READ | FileFlags::FILE_FLAGS_NONFATAL_SYNC;
+	OpenFile(context, directory, flags)->Sync();
+}
+
 void LocalFileSystem::MoveFile(Context &context, const string &source, const string &target) {
 	auto normalized_source = FileSystem::ExpandPath(context, source);
 	auto normalized_target = FileSystem::ExpandPath(context, target);
@@ -1712,6 +1717,10 @@ void LocalFileSystem::FileSync(FileHandle &handle) {
 	if (FlushFileBuffers(hFile) == 0) {
 		throw IOException("Could not flush file handle to disk!");
 	}
+}
+
+void LocalFileSystem::SyncDirectory(Context &context, const string &directory) {
+	// directories are not synced on Windows
 }
 
 static bool TryMoveFileWithPosixSemantics(HANDLE source_handle, const std::wstring &target) {

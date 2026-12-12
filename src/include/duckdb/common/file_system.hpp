@@ -122,8 +122,6 @@ public:
 	//! Path-level operations: the access is verified, then forwarded together with the context
 	DUCKDB_API unique_ptr<FileHandle> OpenFile(const string &path, const FileOpenFlags &flags);
 	DUCKDB_API unique_ptr<FileHandle> OpenFile(const OpenFileInfo &file, const FileOpenFlags &flags);
-	//! Opens a directory to sync it without a fatal error, with the access verified as that of a directory
-	DUCKDB_API unique_ptr<FileHandle> OpenDirectory(const string &directory);
 	DUCKDB_API unique_ptr<MemoryMappedFile> MemoryMapFile(const OpenFileInfo &path, const FileOpenFlags &flags,
 	                                                      const MMapOptions &options);
 
@@ -133,6 +131,8 @@ public:
 	DUCKDB_API void CreateDirectoriesRecursive(const string &path);
 	DUCKDB_API void RemoveDirectory(const string &directory);
 	DUCKDB_API bool RemoveDirectoryExtended(const string &directory, const RemoveDirectoryOptions &options);
+	//! Syncs a directory through the file system of its path, with the access verified as that of a directory
+	DUCKDB_API void SyncDirectory(const string &directory);
 	DUCKDB_API void MoveFile(const string &source, const string &target);
 	DUCKDB_API bool FileExists(const string &filename);
 	DUCKDB_API optional<FileMetadata> GetStatsIfExists(const OpenFileInfo &file);

@@ -99,7 +99,7 @@ abc	abc
 statement ok
 CALL truncate_duckdb_logs()
 
-# the temporary file replacing an existing file is synced before it is renamed, the directory after that
+# the temporary file replacing an existing file is synced before it is renamed, the directory before and after that
 statement ok
 COPY (SELECT 43 AS i) TO '{TEST_DIR}/fsync_single.parquet' (FSYNC)
 
@@ -107,7 +107,7 @@ query I
 SELECT list(replace(path, '{TEST_DIR}', 'TEST_DIR') ORDER BY timestamp)
 FROM fsync_log WHERE op = 'SYNC'
 ----
-[TEST_DIR/tmp_fsync_single.parquet, TEST_DIR]
+[TEST_DIR/tmp_fsync_single.parquet, TEST_DIR, TEST_DIR]
 
 query I
 SELECT i FROM '{TEST_DIR}/fsync_single.parquet'
@@ -208,13 +208,13 @@ physical_plan	<REGEX>:.*Batch Copy To File.*
 statement ok
 COPY (FROM fsync_tbl UNION ALL FROM fsync_tbl) TO '{TEST_DIR}/fsync_batch.parquet' (FSYNC)
 
-# the temporary file is synced, its directory is opened before the rename and synced after it
+# the temporary file is synced, its directory is synced before the rename and after it
 query II
 SELECT list(replace(path, '{TEST_DIR}', 'TEST_DIR') ORDER BY timestamp) FILTER (WHERE op = 'SYNC'),
 	count(*) FILTER (WHERE op = 'OPEN' AND path = '{TEST_DIR}')
 FROM fsync_log
 ----
-[TEST_DIR/tmp_fsync_batch.parquet, TEST_DIR]	2
+[TEST_DIR/tmp_fsync_batch.parquet, TEST_DIR, TEST_DIR]	2
 
 query I
 SELECT count(*) FROM '{TEST_DIR}/fsync_batch.parquet'
@@ -236,7 +236,7 @@ SELECT list(replace(path, '{TEST_DIR}', 'TEST_DIR') ORDER BY timestamp) FILTER (
 	count(*) FILTER (WHERE op = 'OPEN' AND path = '{TEST_DIR}')
 FROM fsync_log
 ----
-[TEST_DIR/tmp_fsync_batch.parquet, TEST_DIR]	2
+[TEST_DIR/tmp_fsync_batch.parquet, TEST_DIR, TEST_DIR]	2
 
 statement ok
 SET threads = 8
