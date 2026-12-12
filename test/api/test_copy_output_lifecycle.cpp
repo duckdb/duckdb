@@ -1,6 +1,7 @@
 #include "catch.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/base_file_system.hpp"
+#include "duckdb/common/local_file_system.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
 #include "duckdb/execution/operator/persistent/copy_output_lifecycle.hpp"
 #include "duckdb/execution/operator/persistent/physical_copy_to_file.hpp"
@@ -172,6 +173,22 @@ public:
 	atomic<idx_t> opened_files {0};
 	atomic<idx_t> exclusive_opens {0};
 	atomic<idx_t> removed_files {0};
+};
+
+// Fails the sync of the paths with a suffix, as the local file system does when the device reports EIO.
+class FailingSyncFileSystem : public LocalFileSystem {
+public:
+	void FileSync(FileHandle &handle) override {
+		if (!failing_suffix.empty() && StringUtil::EndsWith(handle.GetPath(), failing_suffix)) {
+			failed_syncs++;
+			throw FatalException("fsync failed!");
+		}
+		LocalFileSystem::FileSync(handle);
+	}
+
+	//! Set between statements only
+	string failing_suffix;
+	atomic<idx_t> failed_syncs {0};
 };
 
 struct LifecycleCopyGlobalData : GlobalFunctionData {
@@ -988,4 +1005,100 @@ TEST_CASE("A compressed file takes writes after a sync", "[api][copy]") {
 	    "SELECT count(*) FROM duckdb_logs_parsed('FileSystem') WHERE op = 'SYNC' AND path = '%s'", output));
 	REQUIRE(CHECK_COLUMN(result, 0, {3}));
 	fs.RemoveFile(output);
+}
+
+TEST_CASE("COPY with FSYNC reports a failed sync as an IO error", "[api][copy]") {
+	auto failing_fs = make_uniq<FailingSyncFileSystem>();
+	auto &sync_fs = *failing_fs;
+	DBConfig config;
+	config.file_system = make_uniq<VirtualFileSystem>(std::move(failing_fs));
+	DuckDB db(nullptr, &config);
+	Connection connection(db);
+	auto &fs = FileSystem::GetFileSystem(*connection.context);
+	REQUIRE_NO_FAIL(connection.Query("CREATE TABLE tbl AS SELECT range AS i FROM range(10)"));
+	auto directory = TestCreatePath("copy_fsync_failed_sync");
+	RemoveDirectoryIfPresent(fs, directory);
+	fs.CreateDirectory(directory);
+
+	string output;
+	string query;
+	auto copy_to = [&](const string &name, const string &source, const string &options) {
+		output = fs.JoinPath(directory, name);
+		query = "COPY " + source + " TO '" + output + "' (" + options + ")";
+	};
+	// the suffix of the path whose sync fails
+	string failing_suffix;
+	SECTION("CSV") {
+		copy_to("failed.csv", "(SELECT 42 AS i)", "FSYNC");
+		failing_suffix = "failed.csv";
+	}
+	SECTION("Compressed CSV") {
+		copy_to("failed.csv.gz", "(SELECT 42 AS i)", "FSYNC");
+		failing_suffix = "failed.csv.gz";
+	}
+	SECTION("Parquet in the batch writer") {
+		copy_to("failed.parquet", "tbl", "FSYNC");
+		failing_suffix = "failed.parquet";
+	}
+	SECTION("Blob") {
+		copy_to("failed.blob", "(SELECT 'abc'::BLOB AS b)", "FORMAT blob, FSYNC");
+		failing_suffix = "failed.blob";
+	}
+	SECTION("Partition files") {
+		copy_to("failed_partitions", "(SELECT i % 2 AS p, i FROM tbl)", "FORMAT parquet, PARTITION_BY p, FSYNC");
+		failing_suffix = ".parquet";
+	}
+	SECTION("Rotated files") {
+		copy_to("failed_rotation", "(SELECT i FROM range(10000) t(i))",
+		        "FORMAT parquet, ROW_GROUP_SIZE 2000, ROW_GROUPS_PER_FILE 1, FSYNC");
+		failing_suffix = "data_1.parquet";
+	}
+#ifndef _WIN32
+	SECTION("Directory of the output") {
+		copy_to("failed_directory.csv", "(SELECT 42 AS i)", "FSYNC");
+		failing_suffix = "copy_fsync_failed_sync";
+	}
+#endif
+
+	sync_fs.failing_suffix = failing_suffix;
+	auto result = connection.Query(query);
+	REQUIRE(result->HasError());
+	REQUIRE(Exception::ExceptionTypeToString(result->GetErrorType()) == "IO");
+	REQUIRE(StringUtil::Contains(result->GetError(), "Could not sync file"));
+	REQUIRE(sync_fs.failed_syncs > 0);
+	// the output is removed and the database still answers
+	REQUIRE(!fs.FileExists(output));
+	REQUIRE(!fs.DirectoryExists(output));
+	result = connection.Query("SELECT count(*) FROM tbl");
+	REQUIRE(CHECK_COLUMN(result, 0, {10}));
+
+	// the statement succeeds once the sync does
+	sync_fs.failing_suffix.clear();
+	REQUIRE_NO_FAIL(connection.Query(query));
+	RemoveDirectoryIfPresent(fs, directory);
+}
+
+TEST_CASE("A failed sync of the write-ahead log still invalidates the database", "[api][copy]") {
+	auto path = TestCreatePath("copy_fsync_failed_wal_sync.db");
+	DeleteDatabase(path);
+	{
+		auto failing_fs = make_uniq<FailingSyncFileSystem>();
+		auto &sync_fs = *failing_fs;
+		DBConfig config;
+		config.file_system = make_uniq<VirtualFileSystem>(std::move(failing_fs));
+		DuckDB db(path, &config);
+		Connection connection(db);
+		REQUIRE_NO_FAIL(connection.Query("CREATE TABLE tbl AS SELECT range AS i FROM range(10)"));
+
+		sync_fs.failing_suffix = ".wal";
+		auto result = connection.Query("INSERT INTO tbl VALUES (10)");
+		REQUIRE(result->HasError());
+		REQUIRE(Exception::ExceptionTypeToString(result->GetErrorType()) == "FATAL");
+		REQUIRE(sync_fs.failed_syncs == 1);
+		result = connection.Query("SELECT count(*) FROM tbl");
+		REQUIRE(result->HasError());
+		REQUIRE(StringUtil::Contains(result->GetError(), "database has been invalidated"));
+		sync_fs.failing_suffix.clear();
+	}
+	DeleteDatabase(path);
 }
