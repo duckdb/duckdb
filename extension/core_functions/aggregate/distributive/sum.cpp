@@ -239,6 +239,14 @@ struct IntegerSumOperation
 	}
 };
 
+//! The sum of booleans with count semantics, returning 0 instead of NULL for empty and all-NULL groups
+struct CountIfOperation : public IntegerSumOperation {
+	template <class T, class STATE>
+	static void Finalize(STATE &state, T &target, AggregateFinalizeData &finalize_data) {
+		target = state.is_set ? Hugeint::Convert(state.value) : hugeint_t(0);
+	}
+};
+
 //! Adds to an int64 accumulator, throwing instead of wrapping when the sum does not fit
 struct CheckedInt64Add {
 	static void Add(int64_t &target, int64_t input) {
@@ -940,7 +948,14 @@ AggregateFunctionSet SumFun::GetFunctions() {
 }
 
 AggregateFunction CountIfFun::GetFunction() {
-	return GetSumAggregate(PhysicalType::BOOL);
+	auto function = AggregateFunction::UnaryAggregate<SumState<int64_t>, bool, hugeint_t, CountIfOperation>(
+	    LogicalType::BOOLEAN, LogicalType::HUGEINT);
+	function.GetSignature().GetParameter(0).SetName("arg");
+	function.SetStatisticsCallback(SumPropagateStats);
+	function.SetOrderDependent(AggregateOrderDependent::NOT_ORDER_DEPENDENT);
+	// like count, the result on empty input is 0 rather than NULL
+	function.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
+	return function;
 }
 
 AggregateFunctionSet SumNoOverflowFun::GetFunctions() {

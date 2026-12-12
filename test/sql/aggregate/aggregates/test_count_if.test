@@ -1,0 +1,93 @@
+# name: test/sql/aggregate/aggregates/test_count_if.test
+# description: count_if returns 0 for empty and all-NULL groups
+# group: [aggregates]
+
+statement ok
+CREATE TABLE bools(g INTEGER, b BOOLEAN);
+
+statement ok
+INSERT INTO bools VALUES (1, true), (1, false), (1, true), (2, NULL), (2, NULL), (3, false);
+
+# a count returns 0 on empty input, not NULL
+query I
+SELECT count_if(b) FROM bools WHERE false
+----
+0
+
+# all-NULL group
+query I
+SELECT count_if(b) FROM bools WHERE g = 2
+----
+0
+
+query I
+SELECT countif(b) FROM bools WHERE g = 2
+----
+0
+
+# grouped: NULLs are ignored, empty groups count 0
+query II
+SELECT g, count_if(b) FROM bools GROUP BY g ORDER BY g
+----
+1	2
+2	0
+3	0
+
+# the result type stays HUGEINT
+query I
+SELECT typeof(count_if(b)) FROM bools
+----
+HUGEINT
+
+# matches count(*) FILTER semantics
+query II
+SELECT count_if(b), count(*) FILTER (WHERE b) FROM bools WHERE g = 2
+----
+0	0
+
+# FILTER that rejects every row
+query I
+SELECT count_if(b) FILTER (WHERE false) FROM bools
+----
+0
+
+# DISTINCT over an all-NULL group
+query I
+SELECT count_if(DISTINCT b) FROM bools WHERE g = 2
+----
+0
+
+query I
+SELECT count_if(DISTINCT b) FROM bools WHERE g = 1
+----
+1
+
+# window: empty and all-NULL frames count 0
+query II
+SELECT g, count_if(b) OVER (PARTITION BY g) FROM bools WHERE g IN (2, 3) ORDER BY g, 2
+----
+2	0
+2	0
+3	0
+
+query I
+SELECT count_if(b) OVER (ORDER BY g ROWS BETWEEN 1 FOLLOWING AND 2 FOLLOWING) FROM bools WHERE g = 3
+----
+0
+
+# correlated scalar subquery over a missing group
+query II
+WITH outer_t(k) AS (VALUES (1), (2)),
+     inner_t(k, v) AS (VALUES (1, 10))
+SELECT k, (SELECT count_if(v > 0) FROM inner_t WHERE inner_t.k = outer_t.k)
+FROM outer_t
+ORDER BY k;
+----
+1	1
+2	0
+
+# non-empty groups are unchanged
+query III
+SELECT count_if(true), count_if(false), count_if(NULL)
+----
+1	0	0
