@@ -24,6 +24,7 @@ add_library_unity(
   multi_column_filter_pushdown.cpp
   multi_file_metadata.cpp
   multi_file_repeatability.cpp
+  nested_executor.cpp
   partition_filter_statistics.cpp
   physical_plan_properties.cpp
   relation_statistics.cpp
