@@ -130,6 +130,18 @@ SELECT a, s.x::BIGINT, s.x::VARCHAR, s.z FROM read_parquet('{TEST_DIR}/missing_e
 ----
 7	9	9	11
 
+# a schema keyed by name takes the default in the same way, in the select list and in a filter
+query II
+SELECT a, s.x FROM read_parquet('{TEST_DIR}/missing_extract_field.parquet', schema := MAP {'a': {name: 'a', type: 'INTEGER', default_value: NULL, children: NULL}, 's': {name: 's', type: 'STRUCT(x INTEGER, y INTEGER)', default_value: NULL, children: MAP {'x': {name: 'x', type: 'INTEGER', default_value: 9}, 'y': {name: 'y', type: 'INTEGER', default_value: NULL}}}}) ORDER BY a
+----
+7	9
+8	NULL
+
+query I
+SELECT a FROM read_parquet('{TEST_DIR}/missing_extract_field.parquet', schema := MAP {'a': {name: 'a', type: 'INTEGER', default_value: NULL, children: NULL}, 's': {name: 's', type: 'STRUCT(x INTEGER, y INTEGER)', default_value: NULL, children: MAP {'x': {name: 'x', type: 'INTEGER', default_value: 9}, 'y': {name: 'y', type: 'INTEGER', default_value: NULL}}}}) WHERE s.x = 9
+----
+7
+
 # the file that holds the field reads it, the other takes the default
 query II
 SELECT a, s.x FROM read_parquet(['{TEST_DIR}/missing_extract_1.parquet', '{TEST_DIR}/missing_extract_field.parquet'], schema := MAP {1: {name: 'a', type: 'INTEGER', default_value: NULL, children: NULL}, 2: {name: 's', type: 'STRUCT(x INTEGER, y INTEGER)', default_value: NULL, children: MAP {3: {name: 'x', type: 'INTEGER', default_value: 9}, 5: {name: 'y', type: 'INTEGER', default_value: NULL}}}}) ORDER BY a
