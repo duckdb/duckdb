@@ -659,10 +659,6 @@ option(DEBUG_STACKTRACE
        FALSE)
 option(DEBUG_MOVE "Debug setting: Ensure std::move is being used" FALSE)
 option(
-  VERIFY_VECTOR
-  "Debug setting: verify vectors (options: dictionary_expression, dictionary_operator, constant_operator, sequence_operator, nested_shuffle, variant_vector)"
-  "none")
-option(
   CLANG_TIDY
   "Enable build for clang-tidy, this disables all source files excluding the core database. This does not produce a working build."
   FALSE)
