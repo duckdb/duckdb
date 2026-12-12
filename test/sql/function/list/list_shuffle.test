@@ -81,6 +81,13 @@ SELECT count(DISTINCT s) > 10 FROM (SELECT list_shuffle(l) AS s FROM lists WHERE
 ----
 true
 
+# shuffles and NULL lists carry across vectors
+query IIII
+SELECT count(*), count(s), count(DISTINCT s), count(*) FILTER (list_sum(s) <> 190)
+FROM (SELECT list_shuffle(CASE WHEN i % 7 = 0 THEN NULL ELSE range(20) END) AS s FROM range(5000) t(i));
+----
+5000	4285	4285	0
+
 # constant, dictionary and sliced inputs
 query I
 SELECT count(DISTINCT list_shuffle([1, 2, 3, 4, 5, 6, 7, 8, 9, 10])) > 1 FROM range(100);
