@@ -100,8 +100,10 @@ void ColumnCheckpointState::FlushSegmentInternal(unique_ptr<ColumnSegment> segme
 		data_pointer.segment_state = compression_function.serialize_state(*segment);
 	}
 
-	// append the segment to the new segment tree
-	GetResultColumn().GetSegmentTree().AppendSegment(std::move(segment));
+	// Track uniform compression just as when loading the column from disk.
+	auto &column = GetResultColumn();
+	auto lock = column.GetSegmentTree().Lock();
+	column.AppendSegment(lock, std::move(segment));
 	data_pointers.push_back(std::move(data_pointer));
 }
 

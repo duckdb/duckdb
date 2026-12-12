@@ -29,6 +29,25 @@
 
 using namespace duckdb;
 
+TEST_CASE("Checkpointed columns retain their compression function before reopening", "[storage][compression]") {
+	auto path = TestCreatePath("compression_after_checkpoint.db");
+	DeleteDatabase(path);
+	DuckDB db(path);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET force_compression='uncompressed'"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t AS SELECT i::VARCHAR AS s FROM range(1024) r(i)"));
+	REQUIRE_NO_FAIL(con.Query("CHECKPOINT"));
+
+	con.BeginTransaction();
+	auto &table =
+	    Catalog::GetEntry<TableCatalogEntry>(*con.context, QualifiedName(INVALID_CATALOG, DEFAULT_SCHEMA, "t"));
+	auto &column = table.GetStorage().GetRowGroupCollection()->GetRowGroup(0)->GetRawColumnData(0);
+	auto compression = column.GetCompressionFunction();
+	REQUIRE(compression);
+	CHECK(compression->type == CompressionType::COMPRESSION_UNCOMPRESSED);
+	con.Commit();
+}
+
 TEST_CASE("Sparse DICT_FSST filtering retains strings from an already decoded dictionary",
           "[storage][compression][dict_fsst]") {
 	if (STANDARD_VECTOR_SIZE < 128) {
