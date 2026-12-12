@@ -184,7 +184,7 @@ BindResult ExpressionBinder::BindMacro(FunctionExpression &function, ScalarMacro
 	// unfold the macro expression
 	auto &member = UnfoldMacroExpression(function, macro_func, expr, depth);
 
-	// bind the unfolded macro
+	MacroCaseBudgetScope macro_scope(*binder.global_binder_state, MacroCaseBudgetScope::Frame::MACRO);
 	auto result = BindExpression(expr, depth);
 	if (result.HasError()) {
 		return result;

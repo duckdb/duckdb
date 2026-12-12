@@ -14,7 +14,91 @@ SELECT (1+(1+(1+(1+(1+(1+(1+1)))))));
 expression depth limit
 
 statement ok
+SET max_expression_depth TO 10;
+
+query I
+SELECT CASE WHEN false THEN 1 ELSE 0 END;
+----
+0
+
+statement ok
 SET max_expression_depth TO 1000;
 
 statement ok
 SELECT (1+(1+(1+(1+(1+(1+(1+1)))))));
+
+# A CASE expression uses the ordinary expression depth budget.
+query I
+FROM query('SELECT ' || repeat('CASE WHEN false THEN 1 ELSE ', 249) || '0' || repeat(' END', 249));
+----
+0
+
+statement ok
+CREATE MACRO classify(x) AS CASE WHEN x > 0 THEN 1 ELSE 0 END;
+
+statement ok
+CREATE MACRO cast_case(x) AS CAST(CASE WHEN false THEN 1 ELSE x END AS INTEGER);
+
+statement ok
+CREATE MACRO subquery_case(x) AS (SELECT CASE WHEN false THEN 1 ELSE x END);
+
+statement ok
+SET max_expression_depth TO 12;
+
+# The expanded CASE binds directly to the grouping key.
+query I
+SELECT classify(i) FROM range(1) t(i) GROUP BY CASE WHEN i > 0 THEN 1 ELSE 0 END;
+----
+0
+
+statement ok
+SET max_expression_depth TO 15;
+
+# The CASE frame is active even when the macro body starts with a cast.
+statement error
+SELECT cast_case(0);
+----
+expression depth limit
+
+statement ok
+SET max_expression_depth TO 20;
+
+# A subquery binds the macro's CASE with a new expression binder.
+statement error
+SELECT subquery_case(0);
+----
+expression depth limit
+
+query I
+SELECT cast_case(0);
+----
+0
+
+statement ok
+SET max_expression_depth TO 24;
+
+# Entering another macro reserves its own CASE budget.
+statement error
+SELECT cast_case(cast_case(0));
+----
+expression depth limit
+
+statement ok
+SET max_expression_depth TO 50;
+
+query I
+SELECT subquery_case(0);
+----
+0
+
+statement ok
+CREATE MACRO identity_macro(x) AS x;
+
+# Nested CASEs in a single macro expansion share its extra stack budget.
+query I
+FROM query('SELECT identity_macro(' || repeat('CASE WHEN false THEN 1 ELSE ', 12) || '0' || repeat(' END', 12) || ')');
+----
+0
+
+statement ok
+RESET max_expression_depth;

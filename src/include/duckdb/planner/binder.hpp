@@ -241,6 +241,26 @@ struct GlobalBinderState {
 	Identifier trigger_creation_name;
 	//! Whether a STRUCT or UNION member was extracted by an empty name, which engines before v2.1.0 reject
 	bool extracts_empty_member_name = false;
+	//! Whether the active scalar macro body still needs stack budget for a CASE on this binding path
+	bool macro_case_budget_pending = false;
+};
+
+class MacroCaseBudgetScope {
+public:
+	enum class Frame : uint8_t { MACRO, CASE };
+
+	MacroCaseBudgetScope(GlobalBinderState &state, Frame frame)
+	    : state(state), was_pending(state.macro_case_budget_pending) {
+		state.macro_case_budget_pending = frame == Frame::MACRO;
+	}
+	~MacroCaseBudgetScope() {
+		state.macro_case_budget_pending = was_pending;
+	}
+	MacroCaseBudgetScope(const MacroCaseBudgetScope &) = delete;
+
+private:
+	GlobalBinderState &state;
+	bool was_pending;
 };
 
 //! Bind the parsed query tree to the actual columns present in the catalog.
