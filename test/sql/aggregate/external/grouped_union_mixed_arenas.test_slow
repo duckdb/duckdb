@@ -30,6 +30,9 @@ SELECT *, 6 FROM file_rows UNION ALL SELECT *, 7 FROM file_rows;
 statement ok
 SET memory_limit='768MB';
 
+statement ok
+SET max_temp_directory_size='512MB';
+
 foreach worker_count 1 2
 
 statement ok
@@ -45,6 +48,9 @@ SELECT count(*), sum(length(fs)), sum(bit_count(b)) FROM (
 50000	6400000	50000
 
 endloop
+
+statement ok
+RESET max_temp_directory_size;
 
 # The highest qualifying branch must be selected regardless of scan order.
 query III
