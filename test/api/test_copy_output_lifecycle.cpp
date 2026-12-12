@@ -978,7 +978,7 @@ TEST_CASE("COPY with FSYNC syncs the directory of an existing file before writin
 	string in_place = "COPY (SELECT 42 AS i) TO '%s' (USE_TMP_FILE false, FSYNC)";
 
 	SECTION("A directory that cannot be opened") {
-		// files in the directory can be written, the directory itself cannot be opened
+		// write and search permission, no read permission
 		REQUIRE(chmod(directory.c_str(), 0333) == 0);
 		auto directory_fd = open(directory.c_str(), O_RDONLY);
 		auto existing_result = connection.Query(StringUtil::Format(in_place, existing));
