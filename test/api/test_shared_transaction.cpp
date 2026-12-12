@@ -538,6 +538,7 @@ static Hold insert_hold;
 static Hold build_hold;
 static Hold delete_hold;
 static Hold update_hold;
+static Hold alter_hold;
 
 //! Returns its argument after passing the hold, as a generated column of the inserted rows or as an index key
 static void HoldInsert(DataChunk &args, ExpressionState &state, Vector &result) {
@@ -563,6 +564,16 @@ static void HoldUpdate(DataChunk &args, ExpressionState &state, Vector &result) 
 	result.Reference(args.data[0]);
 }
 
+//! As a check constraint, holds an ALTER while it binds the constraints of the new table
+static unique_ptr<FunctionData> HoldAlterBind(BindScalarFunctionInput &input) {
+	alter_hold.Enter();
+	return nullptr;
+}
+
+static void HoldAlter(DataChunk &args, ExpressionState &state, Vector &result) {
+	result.Reference(args.data[0]);
+}
+
 static void RegisterHolds(Connection &con) {
 	CreateScalarFunctionInfo insert_info(
 	    ScalarFunction("hold_insert", vector<LogicalType> {LogicalType::BIGINT}, LogicalType::BIGINT, HoldInsert));
@@ -576,6 +587,9 @@ static void RegisterHolds(Connection &con) {
 	CreateScalarFunctionInfo update_info(
 	    ScalarFunction("hold_update", vector<LogicalType> {LogicalType::BIGINT}, LogicalType::BIGINT, HoldUpdate));
 	con.context->RegisterFunction(update_info);
+	CreateScalarFunctionInfo alter_info(ScalarFunction("hold_alter", vector<LogicalType> {LogicalType::BIGINT},
+	                                                   LogicalType::BIGINT, HoldAlter, HoldAlterBind));
+	con.context->RegisterFunction(alter_info);
 }
 
 //! The time the test waits for a step of its schedule
@@ -586,6 +600,21 @@ static bool WaitUntil(const std::function<bool()> &condition) {
 	auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(SCHEDULE_TIMEOUT_MS);
 	while (!condition()) {
 		if (std::chrono::steady_clock::now() > deadline) {
+			return false;
+		}
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	return true;
+}
+
+//! The time a step that must not happen gets to show up
+static constexpr int64_t SCHEDULE_HOLD_MS = 200;
+
+//! Polls the condition for the hold time and returns whether it stayed false
+static bool StaysFalse(const std::function<bool()> &condition) {
+	auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(SCHEDULE_HOLD_MS);
+	while (std::chrono::steady_clock::now() < deadline) {
+		if (condition()) {
 			return false;
 		}
 		std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -1062,6 +1091,92 @@ TEST_CASE("CREATE UNIQUE INDEX gets the keys a joined connection deletes from co
 	REQUIRE_FAIL(deleter.Query("INSERT INTO t VALUES (50, 100)"));
 	REQUIRE_NO_FAIL(deleter.Query("INSERT INTO t VALUES (100, 100)"));
 	RequireValue(owner, "SELECT count(*) FROM t", 100);
+}
+
+static vector<column_t> IndexColumnIds(IndexEntry &entry) {
+	auto index = entry.GetReadHandle<BoundIndex>();
+	return index->GetColumnIds();
+}
+
+static idx_t IndexMemorySize(IndexEntry &entry) {
+	auto index = entry.GetReadHandle<BoundIndex>();
+	return index->GetInMemorySize();
+}
+
+TEST_CASE("ALTER TABLE ADD PRIMARY KEY waits for a DELETE of a joined connection that holds the new-index lock",
+          "[api][transaction]") {
+	DuckDB db(nullptr);
+	Connection owner(db);
+	Connection deleter(db);
+	RegisterHolds(owner);
+	// the delete gives the delete index of the first unique constraint its keys under the lock, then waits for the
+	// second one, which the test holds
+	REQUIRE_NO_FAIL(
+	    owner.Query("CREATE TABLE p(i BIGINT, j BIGINT UNIQUE, k BIGINT UNIQUE, CHECK (hold_alter(j) >= 0))"));
+	REQUIRE_NO_FAIL(owner.Query("INSERT INTO p SELECT range, range, range FROM range(100)"));
+	REQUIRE_NO_FAIL(owner.Query("BEGIN"));
+	// the first delete creates the storage of the table with its delete indexes
+	REQUIRE_NO_FAIL(owner.Query("DELETE FROM p WHERE i = 0"));
+	auto share_id = ShareTransaction(owner);
+	REQUIRE_NO_FAIL(deleter.Query("JOIN TRANSACTION '" + share_id + "'"));
+	auto &table = GetTable(owner, "p");
+	auto &local_storage = LocalStorage::Get(*owner.context, table.db);
+	auto storage = local_storage.GetStorage(table);
+	REQUIRE(storage);
+	shared_ptr<IndexEntry> j_entry;
+	shared_ptr<IndexEntry> k_entry;
+	for (auto entry : storage->GetDeleteIndexes().IndexEntries()) {
+		auto column_ids = IndexColumnIds(*entry);
+		if (column_ids == vector<column_t> {1}) {
+			j_entry = entry;
+		} else if (column_ids == vector<column_t> {2}) {
+			k_entry = entry;
+		}
+	}
+	REQUIRE(j_entry);
+	REQUIRE(k_entry);
+	auto j_size_before = IndexMemorySize(*j_entry);
+	auto k_handle = make_uniq<IndexWriteHandle<BoundIndex>>(k_entry->GetWriteHandle<BoundIndex>());
+
+	// the delete scans the table before it joins, so it holds no lock of the storage while it waits
+	unique_ptr<QueryResult> delete_result;
+	thread deletes([&]() {
+		delete_result = deleter.Query("DELETE FROM p USING range(1000000) r(k) WHERE p.i = r.k AND p.i >= 98");
+	});
+	bool delete_under_lock = WaitUntil([&]() { return IndexMemorySize(*j_entry) > j_size_before; });
+
+	// the alter is held after it bound the new table, right before it replaces the table under the lock
+	alter_hold.Arm();
+	unique_ptr<QueryResult> alter_result;
+	atomic<bool> alter_done {false};
+	thread alter([&]() {
+		alter_result = owner.Query("ALTER TABLE p ADD PRIMARY KEY (i)");
+		alter_done = true;
+	});
+	bool alter_held = WaitUntil([&]() { return alter_hold.held.load(); });
+	alter_hold.Release();
+	bool alter_waits = StaysFalse([&]() { return alter_done.load(); });
+	// the delete finishes, then the alter replaces the table
+	k_handle.reset();
+	deletes.join();
+	bool alter_finished = WaitUntil([&]() { return alter_done.load(); });
+	alter.join();
+	REQUIRE(delete_under_lock);
+	REQUIRE(alter_held);
+	REQUIRE(alter_waits);
+	REQUIRE(alter_finished);
+	REQUIRE_NO_FAIL(*delete_result);
+	REQUIRE_NO_FAIL(*alter_result);
+	RequireValue(owner, "SELECT count(*) FROM p", 97);
+	// the deleted keys are free in the transaction and after the commit
+	REQUIRE_NO_FAIL(deleter.Query("INSERT INTO p VALUES (99, 99, 99)"));
+	REQUIRE_NO_FAIL(owner.Query("COMMIT"));
+	REQUIRE_NO_FAIL(deleter.Query("COMMIT"));
+	REQUIRE_NO_FAIL(owner.Query("INSERT INTO p VALUES (0, 0, 0)"));
+	REQUIRE_NO_FAIL(owner.Query("INSERT INTO p VALUES (98, 98, 98)"));
+	REQUIRE_FAIL(owner.Query("INSERT INTO p VALUES (99, 199, 199)"));
+	REQUIRE_FAIL(owner.Query("INSERT INTO p VALUES (200, 98, 200)"));
+	RequireValue(owner, "SELECT count(*) FROM p", 100);
 }
 
 TEST_CASE("A DELETE of a joined connection planned before ALTER TABLE ADD COLUMN fails with a transaction conflict",
