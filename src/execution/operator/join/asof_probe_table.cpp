@@ -4,10 +4,14 @@
 #include "duckdb/common/operator/comparison_operators.hpp"
 #include "duckdb/common/radix.hpp"
 #include "duckdb/common/types/hash.hpp"
+#include "duckdb/common/vector/array_vector.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
+#include "duckdb/common/vector/list_vector.hpp"
+#include "duckdb/common/vector/struct_vector.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/execution/operator/join/physical_asof_join.hpp"
+#include "duckdb/main/client_context.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 
 namespace duckdb {
@@ -195,14 +199,53 @@ idx_t AsOfProbeKeys::KeptSize() const {
 }
 
 //===--------------------------------------------------------------------===//
+// AsOfProbeMemory
+//===--------------------------------------------------------------------===//
+shared_ptr<AsOfProbeMemory> AsOfProbeMemory::Get(ClientContext &client) {
+	return client.GetContext().GetRegisteredState().GetOrCreate<AsOfProbeMemory>("asof_probe_memory");
+}
+
+bool AsOfProbeMemory::Resize(ClientContext &client, idx_t &held, idx_t size) {
+	lock_guard<mutex> guard(lock);
+	const auto new_total = total - held + size;
+	if (new_total == 0) {
+		state.reset();
+		total = held = 0;
+		return true;
+	}
+	auto &context = client.GetContext();
+	if (!state) {
+		state = TemporaryMemoryManager::Get(context).Register(context);
+	}
+	//	The manager grants every state its minimum, so the probes never ask for more
+	if (size > held && new_total > state->GetMinimumReservation()) {
+		return false;
+	}
+	//	Update the manager in steps, so small chunks do not each take its lock
+	const auto remaining = state->GetRemainingSize();
+	if (new_total > remaining) {
+		state->SetRemainingSizeAndUpdateReservation(context, MinValue(2 * new_total, state->GetMinimumReservation()));
+	} else if (new_total < remaining / 4) {
+		state->SetRemainingSizeAndUpdateReservation(context, new_total);
+	}
+	total = new_total;
+	held = size;
+	return true;
+}
+
+//===--------------------------------------------------------------------===//
 // AsOfProbeRightState
 //===--------------------------------------------------------------------===//
 AsOfProbeRightState::AsOfProbeRightState(ClientContext &client, AsOfProbeTable &table)
-    : executor(client), encoded(table) {
+    : client(client), executor(client), encoded(table), memory(table.memory) {
 	for (const auto &cond : table.op.conditions) {
 		executor.AddExpression(cond.GetRHS());
 	}
 	keys.Initialize(client, table.op.join_key_types);
+}
+
+AsOfProbeRightState::~AsOfProbeRightState() {
+	memory->Resize(client, encoding, 0);
 }
 
 //===--------------------------------------------------------------------===//
@@ -210,7 +253,7 @@ AsOfProbeRightState::AsOfProbeRightState(ClientContext &client, AsOfProbeTable &
 //===--------------------------------------------------------------------===//
 AsOfProbeTable::AsOfProbeTable(ClientContext &client, const PhysicalAsOfJoin &op, idx_t threshold)
     : client(client), op(op), threshold(threshold), value_modifiers(op.lhs_orders[0].type, op.lhs_orders[0].null_order),
-      capturing(true), heap(BufferAllocator::Get(client)) {
+      capturing(true), right_count(0), heap(BufferAllocator::Get(client)) {
 	const auto &types = op.join_key_types;
 	key_count = types.size() - 1;
 	fixed_keys = true;
@@ -228,12 +271,14 @@ AsOfProbeTable::AsOfProbeTable(ClientContext &client, const PhysicalAsOfJoin &op
 	         op.comparison_type == ExpressionType::COMPARE_LESSTHAN;
 
 	right_capture = make_uniq<ColumnDataCollection>(client, op.children[1].get().GetTypes());
-	//	Reserve nothing until right rows arrive
-	memory_state = TemporaryMemoryManager::Get(client.GetContext()).Register(client.GetContext());
-	memory_state->SetZero();
+	memory = AsOfProbeMemory::Get(client);
 	buffer_types = op.children[0].get().GetTypes();
 	buffer_types.emplace_back(LogicalType::UBIGINT);
 	buffer = make_uniq<ColumnDataCollection>(client, buffer_types);
+}
+
+AsOfProbeTable::~AsOfProbeTable() {
+	memory->Resize(client, reserved, 0);
 }
 
 bool AsOfProbeTable::CanProbe(const PhysicalAsOfJoin &op) {
@@ -269,9 +314,27 @@ bool AsOfProbeTable::SinkRight(AsOfProbeRightState &state, DataChunk &chunk,
 	if (!capturing) {
 		return false;
 	}
+	//	A right side over the threshold is sorted, so its keys are not evaluated here
+	if (right_count + chunk.size() > threshold) {
+		lock_guard<mutex> guard(capture_lock);
+		if (right_capture) {
+			GiveUp(released);
+		}
+		return false;
+	}
+	const auto row_bytes = 2 * CopySize(chunk);
 	auto &encoded = state.encoded;
 	state.keys.Reset();
 	state.executor.Execute(chunk, state.keys);
+	//	Threads encode at the same time, so each holds its largest evaluated keys and their encoding
+	const auto key_bytes = 2 * CopySize(state.keys);
+	if (key_bytes > state.encoding && !memory->Resize(client, state.encoding, key_bytes)) {
+		lock_guard<mutex> guard(capture_lock);
+		if (right_capture) {
+			GiveUp(released);
+		}
+		return false;
+	}
 	encoded.Encode(state.keys);
 
 	lock_guard<mutex> guard(capture_lock);
@@ -280,10 +343,10 @@ bool AsOfProbeTable::SinkRight(AsOfProbeRightState &state, DataChunk &chunk,
 	}
 	//	Decide before copying the chunk, so a chunk that does not fit is sorted without a copy
 	const auto count = right_count + chunk.size();
-	const auto chunk_bytes = 2 * CopySize(chunk) + encoded.KeptSize();
-	if (count <= threshold && count <= NumericLimits<uint32_t>::Maximum() && CanReserve(chunk_bytes)) {
+	const bool keep = CanKeep(count, row_bytes + encoded.KeptSize());
+	if (keep) {
 		right_capture->Append(chunk);
-		const auto base = right_count;
+		const idx_t base = right_count;
 		right_count = count;
 		const auto width = key_count + 1;
 		for (idx_t i = 0; i < chunk.size(); ++i) {
@@ -303,13 +366,15 @@ bool AsOfProbeTable::SinkRight(AsOfProbeRightState &state, DataChunk &chunk,
 				right_byte_values.push_back(heap.AddBlob(encoded.byte_values[i]));
 			}
 		}
-		return true;
+	} else {
+		GiveUp(released);
 	}
+	return keep;
+}
 
+void AsOfProbeTable::GiveUp(unique_ptr<ColumnDataCollection> &released) {
 	//	Too large to probe, so the right side is sorted after all
 	capturing = false;
-	//	Keep the reservation while the rows are sorted, without asking for more
-	memory_state->SetRemainingSize(memory_state->GetReservation());
 	released = std::move(right_capture);
 	unsafe_vector<uint64_t>().swap(right_fixed_keys);
 	unsafe_vector<string_t>().swap(right_byte_keys);
@@ -317,49 +382,100 @@ bool AsOfProbeTable::SinkRight(AsOfProbeRightState &state, DataChunk &chunk,
 	unsafe_vector<string_t>().swap(right_byte_values);
 	unsafe_vector<uint32_t>().swap(right_key_rows);
 	heap.Destroy();
-	return false;
 }
 
-bool AsOfProbeTable::CanReserve(idx_t chunk_bytes) {
+bool AsOfProbeTable::CanKeep(idx_t row_count, idx_t chunk_bytes) {
+	if (row_count > threshold || row_count > NumericLimits<uint32_t>::Maximum()) {
+		return false;
+	}
 	//	Building copies the right rows once more
 	const auto row_bytes = right_capture->SizeInBytes() * 2 + chunk_bytes;
 	const auto key_bytes = (right_fixed_keys.capacity() + right_fixed_values.capacity()) * sizeof(uint64_t) +
 	                       (right_byte_keys.capacity() + right_byte_values.capacity()) * sizeof(string_t) +
 	                       right_key_rows.capacity() * sizeof(uint32_t) + heap.SizeInBytes();
-	const auto required = row_bytes + key_bytes;
-	//	Nothing can spill, so every reservation would be granted: keep to the share each operator is guaranteed
-	if (!BufferManager::GetBufferManager(client).HasTemporaryDirectory() &&
-	    required > memory_state->GetMinimumReservation()) {
-		return false;
-	}
-	if (required > memory_state->GetReservation()) {
-		memory_state->SetRemainingSizeAndUpdateReservation(client.GetContext(), required);
-	}
-	return required <= memory_state->GetReservation();
+	const auto required = row_bytes + key_bytes + IndexSize(row_count);
+	return memory->Resize(client, reserved, required);
 }
 
 void AsOfProbeTable::ReleaseMemory() {
-	memory_state->SetZero();
+	memory->Resize(client, reserved, 0);
+}
+
+//! The memory count rows of the vector take once copied, at the average size of its own rows
+static idx_t VectorCopySize(const Vector &vec, idx_t count) {
+	const auto physical_type = vec.GetType().InternalType();
+	if (TypeIsConstantSize(physical_type)) {
+		return count * GetTypeIdSize(physical_type);
+	}
+	//	Scale what the vector's own rows hold to count rows
+	auto scale = [&](idx_t bytes, idx_t rows) {
+		return rows ? LossyNumericCast<idx_t>(double(bytes) * double(count) / double(rows)) : 0;
+	};
+	switch (physical_type) {
+	case PhysicalType::VARCHAR: {
+		auto values = vec.Values<string_t>();
+		idx_t bytes = 0;
+		for (auto entry : values) {
+			if (entry.IsValid() && !entry.GetValue().IsInlined()) {
+				bytes += entry.GetValue().GetSize();
+			}
+		}
+		return count * sizeof(string_t) + scale(bytes, values.size());
+	}
+	case PhysicalType::LIST: {
+		auto lists = vec.Values<list_entry_t>();
+		idx_t elements = 0;
+		for (auto entry : lists) {
+			if (entry.IsValid()) {
+				elements += entry.GetValue().length;
+			}
+		}
+		return count * sizeof(list_entry_t) + VectorCopySize(ListVector::GetChild(vec), scale(elements, lists.size()));
+	}
+	case PhysicalType::ARRAY:
+		return VectorCopySize(ArrayVector::GetChild(vec), count * ArrayType::GetSize(vec.GetType()));
+	case PhysicalType::STRUCT: {
+		idx_t size = 0;
+		for (auto &child : StructVector::GetEntries(vec)) {
+			size += VectorCopySize(child, count);
+		}
+		return size;
+	}
+	default:
+		return scale(vec.GetAllocationSize(), vec.size());
+	}
 }
 
 idx_t AsOfProbeTable::CopySize(DataChunk &chunk) {
 	idx_t size = 0;
 	for (auto &vec : chunk.data) {
-		const auto physical_type = vec.GetType().InternalType();
-		if (physical_type == PhysicalType::VARCHAR) {
-			size += chunk.size() * sizeof(string_t);
-			for (auto entry : vec.Values<string_t>()) {
-				if (entry.IsValid() && !entry.GetValue().IsInlined()) {
-					size += entry.GetValue().GetSize();
-				}
-			}
-		} else if (TypeIsConstantSize(physical_type)) {
-			size += chunk.size() * GetTypeIdSize(physical_type);
-		} else {
-			size += vec.GetAllocationSize();
-		}
+		size += VectorCopySize(vec, chunk.size());
 	}
 	return size;
+}
+
+//! A right row that can match, with its group, its value and its index among them
+struct AsOfProbeEntry {
+	idx_t group;
+	uint64_t value;
+	uint32_t key;
+};
+
+idx_t AsOfProbeTable::IndexSize(idx_t row_count) const {
+	const auto key_size = fixed_keys ? (key_count + 1) * sizeof(uint64_t) : sizeof(string_t);
+	const auto value_size = fixed_value ? sizeof(uint64_t) : sizeof(string_t);
+	//	The slots, the rows sorted with their groups and values, and the first and last row of each group
+	const auto slot_bytes = SlotCapacity(row_count) * (sizeof(idx_t) + key_size);
+	const auto entry_bytes = sizeof(AsOfProbeEntry) + value_size + sizeof(uint32_t) + 2 * sizeof(idx_t);
+	return slot_bytes + row_count * entry_bytes + row_count / 8;
+}
+
+idx_t AsOfProbeTable::SlotCapacity(idx_t keyed_rows) {
+	idx_t capacity = 16;
+	while (capacity < 2 * keyed_rows) {
+		capacity *= 2;
+	}
+	return capacity;
 }
 
 idx_t AsOfProbeTable::BuiltSize() {
@@ -425,10 +541,7 @@ void AsOfProbeTable::Build() {
 	const auto &right_types = op.children[1].get().GetTypes();
 	const idx_t row_count = right_count;
 	const idx_t keyed_rows = right_key_rows.size();
-	idx_t capacity = 16;
-	while (capacity < 2 * keyed_rows) {
-		capacity *= 2;
-	}
+	const auto capacity = SlotCapacity(keyed_rows);
 	slot_mask = capacity - 1;
 	slot_groups.resize(capacity);
 	std::fill(slot_groups.begin(), slot_groups.end(), DConstants::INVALID_INDEX);
@@ -438,13 +551,7 @@ void AsOfProbeTable::Build() {
 		slot_byte_keys.resize(capacity);
 	}
 
-	//	The (group, value) of each right row that can match, by its index among them
-	struct Entry {
-		idx_t group;
-		uint64_t value;
-		uint32_t key;
-	};
-	vector<Entry> entries;
+	vector<AsOfProbeEntry> entries;
 	entries.reserve(keyed_rows);
 	for (idx_t key = 0; key < keyed_rows; ++key) {
 		entries.push_back({AddGroup(key), fixed_value ? right_fixed_values[key] : 0, UnsafeNumericCast<uint32_t>(key)});
@@ -456,7 +563,7 @@ void AsOfProbeTable::Build() {
 	}
 	right_capture.reset();
 
-	std::sort(entries.begin(), entries.end(), [&](const Entry &lhs, const Entry &rhs) {
+	std::sort(entries.begin(), entries.end(), [&](const AsOfProbeEntry &lhs, const AsOfProbeEntry &rhs) {
 		if (lhs.group != rhs.group) {
 			return lhs.group < rhs.group;
 		}
@@ -505,8 +612,24 @@ void AsOfProbeTable::Build() {
 		right_matched.assign(row_count, false);
 	}
 	//	Hold only what the left side probes
-	memory_state->SetRemainingSizeAndUpdateReservation(client.GetContext(), BuiltSize());
+	memory->Resize(client, reserved, MinValue(BuiltSize(), reserved));
 	active = true;
+}
+
+void AsOfProbeTable::Release() {
+	buffer->Reset();
+	right_rows.Destroy();
+	unsafe_vector<idx_t>().swap(slot_groups);
+	unsafe_vector<uint64_t>().swap(slot_fixed_keys);
+	unsafe_vector<string_t>().swap(slot_byte_keys);
+	unsafe_vector<idx_t>().swap(group_begin);
+	unsafe_vector<idx_t>().swap(group_end);
+	unsafe_vector<uint64_t>().swap(sorted_fixed_values);
+	unsafe_vector<string_t>().swap(sorted_byte_values);
+	unsafe_vector<uint32_t>().swap(sorted_rows);
+	vector<bool>().swap(right_matched);
+	heap.Destroy();
+	ReleaseMemory();
 }
 
 void AsOfProbeTable::Probe(const AsOfProbeKeys &keys, unsafe_vector<idx_t> &matches) const {
@@ -563,9 +686,12 @@ AsOfProbeLocalState::AsOfProbeLocalState(ClientContext &client, AsOfProbeTable &
 	keys.Initialize(client, table.op.join_key_types);
 	matches.resize(STANDARD_VECTOR_SIZE);
 	sel.Initialize();
+	unmatched_sel.Initialize();
 	out.Initialize(client, table.buffer_types);
 	buffer = make_uniq<ColumnDataCollection>(client, table.buffer_types);
 	buffer->InitializeAppend(append_state);
+	unmatched = make_uniq<ColumnDataCollection>(client, table.buffer_types);
+	unmatched->InitializeAppend(unmatched_append_state);
 	right_matched.assign(table.right_matched.size(), false);
 }
 
@@ -578,39 +704,49 @@ void AsOfProbeLocalState::Sink(DataChunk &chunk) {
 
 	const bool keep_unmatched = IsLeftOuterJoin(table.op.join_type);
 	const bool mark_right = !right_matched.empty();
-	idx_t kept = 0;
+	idx_t matched_count = 0;
+	idx_t unmatched_count = 0;
 	for (idx_t i = 0; i < count; ++i) {
-		const bool matched = matches[i] != table.null_row;
-		if (matched && mark_right) {
+		if (matches[i] == table.null_row) {
+			if (keep_unmatched) {
+				unmatched_sel.set_index(unmatched_count++, i);
+			}
+			continue;
+		}
+		if (mark_right) {
 			right_matched[matches[i]] = true;
 		}
-		if (matched || keep_unmatched) {
-			sel.set_index(kept++, i);
-		}
+		sel.set_index(matched_count++, i);
 	}
-	if (!kept) {
+	Append(chunk, sel, matched_count, *buffer, append_state);
+	Append(chunk, unmatched_sel, unmatched_count, *unmatched, unmatched_append_state);
+}
+
+void AsOfProbeLocalState::Append(DataChunk &chunk, const SelectionVector &rows, idx_t count,
+                                 ColumnDataCollection &target, ColumnDataAppendState &state) {
+	if (!count) {
 		return;
 	}
-
 	out.Reset();
 	for (idx_t col_idx = 0; col_idx < chunk.ColumnCount(); ++col_idx) {
-		if (kept == count) {
+		if (count == chunk.size()) {
 			out.data[col_idx].Reference(chunk.data[col_idx]);
 		} else {
-			out.data[col_idx].Slice(chunk.data[col_idx], sel, kept);
+			out.data[col_idx].Slice(chunk.data[col_idx], rows, count);
 		}
 	}
-	auto rows = FlatVector::Writer<uint64_t>(out.data.back(), kept);
-	for (idx_t i = 0; i < kept; ++i) {
-		rows.WriteValue(matches[sel.get_index(i)]);
+	auto right_rows = FlatVector::Writer<uint64_t>(out.data.back(), count);
+	for (idx_t i = 0; i < count; ++i) {
+		right_rows.WriteValue(matches[rows.get_index(i)]);
 	}
-	out.CheckCardinality(kept);
-	buffer->Append(append_state, out);
+	out.CheckCardinality(count);
+	target.Append(state, out);
 }
 
 void AsOfProbeLocalState::Combine() {
 	lock_guard<mutex> guard(table.lock);
 	table.buffer->Combine(*buffer);
+	table.buffer->Combine(*unmatched);
 	for (idx_t row = 0; row < right_matched.size(); ++row) {
 		if (right_matched[row]) {
 			table.right_matched[row] = true;
@@ -622,18 +758,29 @@ void AsOfProbeLocalState::Combine() {
 // Source
 //===--------------------------------------------------------------------===//
 AsOfProbeGlobalSourceState::AsOfProbeGlobalSourceState(AsOfProbeTable &table)
-    : table(table), scanned_chunks(0), next_right(0) {
+    : table(table), chunk_count(table.buffer->ChunkCount()), right_count(table.right_matched.size()), scanned_chunks(0),
+      next_right(0) {
 	table.buffer->InitializeScan(scan_state);
 }
 
 idx_t AsOfProbeGlobalSourceState::MaxThreads() {
-	return MaxValue<idx_t>(table.buffer->ChunkCount(), 1);
+	return MaxValue<idx_t>(chunk_count, 1);
+}
+
+void AsOfProbeGlobalSourceState::StartScan() {
+	lock_guard<mutex> guard(lock);
+	++active_scans;
+}
+
+void AsOfProbeGlobalSourceState::FinishScan() {
+	lock_guard<mutex> guard(lock);
+	if (--active_scans == 0) {
+		table.Release();
+	}
 }
 
 ProgressData AsOfProbeGlobalSourceState::GetProgress() const {
 	//	The joined chunks, then the right rows checked for a missing match
-	const auto chunk_count = table.buffer->ChunkCount();
-	const auto right_count = table.right_matched.size();
 	ProgressData res;
 	res.done = double(MinValue<idx_t>(scanned_chunks, chunk_count) + MinValue<idx_t>(next_right, right_count));
 	res.total = double(chunk_count + right_count);
@@ -644,6 +791,7 @@ ProgressData AsOfProbeGlobalSourceState::GetProgress() const {
 }
 
 AsOfProbeLocalSourceState::AsOfProbeLocalSourceState(AsOfProbeGlobalSourceState &gsource) {
+	gsource.StartScan();
 	gsource.table.buffer->InitializeScanChunk(scan_chunk);
 }
 
@@ -661,12 +809,18 @@ SourceResultType AsOfProbeLocalSourceState::GetData(AsOfProbeGlobalSourceState &
 				chunk.data[col_idx].Reference(scan_chunk.data[col_idx]);
 			}
 			SelectionVector sel(count);
+			bool unmatched = true;
 			for (auto entry : scan_chunk.data[left_columns].Values<uint64_t>()) {
 				sel.set_index(entry.GetIndex(), entry.GetValueUnsafe());
+				unmatched = unmatched && entry.GetValueUnsafe() == table.null_row;
 			}
 			for (idx_t col_idx = 0; col_idx < op.right_projection_map.size(); ++col_idx) {
-				const auto &source = table.right_rows.data[op.right_projection_map[col_idx]];
-				chunk.data[left_columns + col_idx].Slice(source, sel, count);
+				auto &target = chunk.data[left_columns + col_idx];
+				if (unmatched) {
+					target.Reference(Value(target.GetType()), count_t(count));
+				} else {
+					target.Slice(table.right_rows.data[op.right_projection_map[col_idx]], sel, count);
+				}
 			}
 			chunk.CheckCardinality(count);
 			return SourceResultType::HAVE_MORE_OUTPUT;
@@ -679,6 +833,10 @@ SourceResultType AsOfProbeLocalSourceState::GetData(AsOfProbeGlobalSourceState &
 	while (true) {
 		const auto begin = gsource.next_right.fetch_add(STANDARD_VECTOR_SIZE);
 		if (begin >= row_count) {
+			if (!finished) {
+				finished = true;
+				gsource.FinishScan();
+			}
 			return SourceResultType::FINISHED;
 		}
 		const auto end = MinValue<idx_t>(begin + STANDARD_VECTOR_SIZE, row_count);

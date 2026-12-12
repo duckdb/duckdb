@@ -26,6 +26,15 @@ ON l.t >= r.t;
 ----
 1000	1000	12002890
 
+# A right side of about 80MB of lists, one constant list per row before it is copied
+query III
+SELECT count(*), count(r.t), sum(len(r.payload))
+FROM range(1000) l(t)
+ASOF LEFT JOIN (SELECT i AS t, range(1000) AS payload FROM range(10000) src(i)) r
+ON l.t >= r.t;
+----
+1000	1000	1000000
+
 # Three wide right sides in one query share the memory limit
 statement ok
 SET memory_limit = '100MB';
@@ -43,14 +52,63 @@ ASOF LEFT JOIN r r3 ON l.t >= r3.t;
 1000	15008670
 
 
-# A right chunk the probe cannot keep is sorted directly, as sorting alone would
+# Thirty ASOF joins in one query, whose probes share one operator's memory between them
+statement ok
+SET memory_limit = '256MB';
+
+statement ok
+CREATE TABLE w AS SELECT i AS t, repeat('x', 1000) || i::VARCHAR AS v FROM range(5000) src(i);
+
+query II
+SELECT count(*), sum(length(r0.v) + length(r1.v) + length(r2.v) + length(r3.v) + length(r4.v) + length(r5.v) + length(r6.v) + length(r7.v) + length(r8.v) + length(r9.v) + length(r10.v) + length(r11.v) + length(r12.v) + length(r13.v) + length(r14.v) + length(r15.v) + length(r16.v) + length(r17.v) + length(r18.v) + length(r19.v) + length(r20.v) + length(r21.v) + length(r22.v) + length(r23.v) + length(r24.v) + length(r25.v) + length(r26.v) + length(r27.v) + length(r28.v) + length(r29.v))
+FROM range(100) l(t)
+ASOF LEFT JOIN w r0 ON l.t >= r0.t
+ASOF LEFT JOIN w r1 ON l.t >= r1.t
+ASOF LEFT JOIN w r2 ON l.t >= r2.t
+ASOF LEFT JOIN w r3 ON l.t >= r3.t
+ASOF LEFT JOIN w r4 ON l.t >= r4.t
+ASOF LEFT JOIN w r5 ON l.t >= r5.t
+ASOF LEFT JOIN w r6 ON l.t >= r6.t
+ASOF LEFT JOIN w r7 ON l.t >= r7.t
+ASOF LEFT JOIN w r8 ON l.t >= r8.t
+ASOF LEFT JOIN w r9 ON l.t >= r9.t
+ASOF LEFT JOIN w r10 ON l.t >= r10.t
+ASOF LEFT JOIN w r11 ON l.t >= r11.t
+ASOF LEFT JOIN w r12 ON l.t >= r12.t
+ASOF LEFT JOIN w r13 ON l.t >= r13.t
+ASOF LEFT JOIN w r14 ON l.t >= r14.t
+ASOF LEFT JOIN w r15 ON l.t >= r15.t
+ASOF LEFT JOIN w r16 ON l.t >= r16.t
+ASOF LEFT JOIN w r17 ON l.t >= r17.t
+ASOF LEFT JOIN w r18 ON l.t >= r18.t
+ASOF LEFT JOIN w r19 ON l.t >= r19.t
+ASOF LEFT JOIN w r20 ON l.t >= r20.t
+ASOF LEFT JOIN w r21 ON l.t >= r21.t
+ASOF LEFT JOIN w r22 ON l.t >= r22.t
+ASOF LEFT JOIN w r23 ON l.t >= r23.t
+ASOF LEFT JOIN w r24 ON l.t >= r24.t
+ASOF LEFT JOIN w r25 ON l.t >= r25.t
+ASOF LEFT JOIN w r26 ON l.t >= r26.t
+ASOF LEFT JOIN w r27 ON l.t >= r27.t
+ASOF LEFT JOIN w r28 ON l.t >= r28.t
+ASOF LEFT JOIN w r29 ON l.t >= r29.t;
+----
+100	3005700
+
+# A right side sunk from several threads, which the probe gives up after keeping one part of it
 statement ok
 SET threads = 8;
+
+statement ok
+SET memory_limit = '200MB';
+
+statement ok
+CREATE MACRO part(p) AS TABLE SELECT i * 4 + p AS t, repeat('x', 1500) || (i * 4 + p)::VARCHAR AS payload FROM range(2000) src(i);
 
 query III
 SELECT count(*), count(r.t), sum(length(r.payload))
 FROM range(1000) l(t)
-ASOF LEFT JOIN (SELECT i AS t, repeat('x', 12000) || i::VARCHAR AS payload FROM range(2000) src(i)) r
+ASOF LEFT JOIN (FROM part(0) UNION ALL FROM part(1) UNION ALL FROM part(2) UNION ALL FROM part(3)) r
 ON l.t >= r.t;
 ----
-1000	1000	12002890
+1000	1000	1502890

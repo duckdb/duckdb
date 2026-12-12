@@ -42,3 +42,31 @@ SELECT count(*) FROM ((FROM expected EXCEPT ALL FROM actual) UNION ALL (FROM act
 0
 
 endloop
+
+# A right side filtered into small chunks, which each thread gathers before the probe takes them
+
+statement ok
+CREATE TABLE big AS SELECT i % 89 AS k, (i * 7907) % 100003 AS t, i AS price FROM range(2000000) t(i);
+
+statement ok
+SET asof_probe_threshold = 0;
+
+statement ok
+CREATE OR REPLACE TABLE expected AS
+SELECT l.id, r.price FROM l ASOF FULL JOIN (FROM big WHERE price % 997 = 0) r ON l.k = r.k AND l.t >= r.t;
+
+foreach probe_threshold 1000 2006 2007
+
+statement ok
+SET asof_probe_threshold = {probe_threshold};
+
+statement ok
+CREATE OR REPLACE TABLE actual AS
+SELECT l.id, r.price FROM l ASOF FULL JOIN (FROM big WHERE price % 997 = 0) r ON l.k = r.k AND l.t >= r.t;
+
+query I
+SELECT count(*) FROM ((FROM expected EXCEPT ALL FROM actual) UNION ALL (FROM actual EXCEPT ALL FROM expected));
+----
+0
+
+endloop

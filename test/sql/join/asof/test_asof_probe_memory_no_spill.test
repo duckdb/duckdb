@@ -19,3 +19,71 @@ ASOF LEFT JOIN (SELECT repeat('x', 16000) || lpad(i::VARCHAR, 6, '0') AS v FROM 
 ON repeat('x', 16000) || lpad((l.t * 5)::VARCHAR, 6, '0') >= r.v;
 ----
 1000	16006000
+
+# Fifty-five ASOF joins of small right sides, each probe freed once its join has emitted its rows
+statement ok
+SET memory_limit = '64MB';
+
+statement ok
+CREATE TABLE small AS SELECT i AS t, i::VARCHAR AS v FROM range(100) src(i);
+
+query II
+SELECT count(*), sum(length(r0.v) + length(r1.v) + length(r2.v) + length(r3.v) + length(r4.v) + length(r5.v) + length(r6.v) + length(r7.v) + length(r8.v) + length(r9.v) + length(r10.v) + length(r11.v) + length(r12.v) + length(r13.v) + length(r14.v) + length(r15.v) + length(r16.v) + length(r17.v) + length(r18.v) + length(r19.v) + length(r20.v) + length(r21.v) + length(r22.v) + length(r23.v) + length(r24.v) + length(r25.v) + length(r26.v) + length(r27.v) + length(r28.v) + length(r29.v) + length(r30.v) + length(r31.v) + length(r32.v) + length(r33.v) + length(r34.v) + length(r35.v) + length(r36.v) + length(r37.v) + length(r38.v) + length(r39.v) + length(r40.v) + length(r41.v) + length(r42.v) + length(r43.v) + length(r44.v) + length(r45.v) + length(r46.v) + length(r47.v) + length(r48.v) + length(r49.v) + length(r50.v) + length(r51.v) + length(r52.v) + length(r53.v) + length(r54.v))
+FROM range(100) l(t)
+ASOF LEFT JOIN small r0 ON l.t >= r0.t
+ASOF LEFT JOIN small r1 ON l.t >= r1.t
+ASOF LEFT JOIN small r2 ON l.t >= r2.t
+ASOF LEFT JOIN small r3 ON l.t >= r3.t
+ASOF LEFT JOIN small r4 ON l.t >= r4.t
+ASOF LEFT JOIN small r5 ON l.t >= r5.t
+ASOF LEFT JOIN small r6 ON l.t >= r6.t
+ASOF LEFT JOIN small r7 ON l.t >= r7.t
+ASOF LEFT JOIN small r8 ON l.t >= r8.t
+ASOF LEFT JOIN small r9 ON l.t >= r9.t
+ASOF LEFT JOIN small r10 ON l.t >= r10.t
+ASOF LEFT JOIN small r11 ON l.t >= r11.t
+ASOF LEFT JOIN small r12 ON l.t >= r12.t
+ASOF LEFT JOIN small r13 ON l.t >= r13.t
+ASOF LEFT JOIN small r14 ON l.t >= r14.t
+ASOF LEFT JOIN small r15 ON l.t >= r15.t
+ASOF LEFT JOIN small r16 ON l.t >= r16.t
+ASOF LEFT JOIN small r17 ON l.t >= r17.t
+ASOF LEFT JOIN small r18 ON l.t >= r18.t
+ASOF LEFT JOIN small r19 ON l.t >= r19.t
+ASOF LEFT JOIN small r20 ON l.t >= r20.t
+ASOF LEFT JOIN small r21 ON l.t >= r21.t
+ASOF LEFT JOIN small r22 ON l.t >= r22.t
+ASOF LEFT JOIN small r23 ON l.t >= r23.t
+ASOF LEFT JOIN small r24 ON l.t >= r24.t
+ASOF LEFT JOIN small r25 ON l.t >= r25.t
+ASOF LEFT JOIN small r26 ON l.t >= r26.t
+ASOF LEFT JOIN small r27 ON l.t >= r27.t
+ASOF LEFT JOIN small r28 ON l.t >= r28.t
+ASOF LEFT JOIN small r29 ON l.t >= r29.t
+ASOF LEFT JOIN small r30 ON l.t >= r30.t
+ASOF LEFT JOIN small r31 ON l.t >= r31.t
+ASOF LEFT JOIN small r32 ON l.t >= r32.t
+ASOF LEFT JOIN small r33 ON l.t >= r33.t
+ASOF LEFT JOIN small r34 ON l.t >= r34.t
+ASOF LEFT JOIN small r35 ON l.t >= r35.t
+ASOF LEFT JOIN small r36 ON l.t >= r36.t
+ASOF LEFT JOIN small r37 ON l.t >= r37.t
+ASOF LEFT JOIN small r38 ON l.t >= r38.t
+ASOF LEFT JOIN small r39 ON l.t >= r39.t
+ASOF LEFT JOIN small r40 ON l.t >= r40.t
+ASOF LEFT JOIN small r41 ON l.t >= r41.t
+ASOF LEFT JOIN small r42 ON l.t >= r42.t
+ASOF LEFT JOIN small r43 ON l.t >= r43.t
+ASOF LEFT JOIN small r44 ON l.t >= r44.t
+ASOF LEFT JOIN small r45 ON l.t >= r45.t
+ASOF LEFT JOIN small r46 ON l.t >= r46.t
+ASOF LEFT JOIN small r47 ON l.t >= r47.t
+ASOF LEFT JOIN small r48 ON l.t >= r48.t
+ASOF LEFT JOIN small r49 ON l.t >= r49.t
+ASOF LEFT JOIN small r50 ON l.t >= r50.t
+ASOF LEFT JOIN small r51 ON l.t >= r51.t
+ASOF LEFT JOIN small r52 ON l.t >= r52.t
+ASOF LEFT JOIN small r53 ON l.t >= r53.t
+ASOF LEFT JOIN small r54 ON l.t >= r54.t;
+----
+100	10450

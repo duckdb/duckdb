@@ -16,6 +16,7 @@
 #include "duckdb/execution/physical_operator_states.hpp"
 #include "duckdb/execution/progress_data.hpp"
 #include "duckdb/function/create_sort_key.hpp"
+#include "duckdb/main/client_context_state.hpp"
 #include "duckdb/storage/temporary_memory_manager.hpp"
 
 namespace duckdb {
@@ -55,15 +56,34 @@ private:
 	Vector value_bytes;
 };
 
+//! The memory the ASOF probes of a query hold together, at most the share every operator is guaranteed
+class AsOfProbeMemory : public ClientContextState {
+public:
+	static shared_ptr<AsOfProbeMemory> Get(ClientContext &client);
+
+	//! Change what one probe holds from held to size, unless the probes would then hold more than the share
+	bool Resize(ClientContext &client, idx_t &held, idx_t size);
+
+private:
+	mutex lock;
+	idx_t total = 0;
+	unique_ptr<TemporaryMemoryState> state;
+};
+
 //! Encodes the right chunks one thread sinks, while the probe keeps them
 class AsOfProbeRightState {
 public:
 	AsOfProbeRightState(ClientContext &client, AsOfProbeTable &table);
+	~AsOfProbeRightState();
 
 public:
+	ClientContext &client;
 	ExpressionExecutor executor;
 	DataChunk keys;
 	AsOfProbeKeys encoded;
+	//! The memory this thread holds for its largest chunk of keys, from the query's probes' share
+	shared_ptr<AsOfProbeMemory> memory;
+	idx_t encoding = 0;
 };
 
 //! A right side small enough to keep whole, so each left row looks up its match instead of being sorted
@@ -76,6 +96,7 @@ class AsOfProbeTable {
 
 public:
 	AsOfProbeTable(ClientContext &client, const PhysicalAsOfJoin &op, idx_t threshold);
+	~AsOfProbeTable();
 
 public:
 	//! Can this join probe a small right side?
@@ -96,18 +117,26 @@ public:
 	bool IsActive() const {
 		return active;
 	}
+	//! Free the joined rows and the table, once the source has emitted them
+	void Release();
+	//! The memory a copy of the chunk takes, with strings and nested values counted wherever they are stored
+	static idx_t CopySize(DataChunk &chunk);
 
 private:
 	//! Find the right row of each left row, or null_row
 	void Probe(const AsOfProbeKeys &keys, unsafe_vector<idx_t> &matches) const;
 	template <bool FIXED_VALUE>
 	void ProbeValues(const AsOfProbeKeys &keys, unsafe_vector<idx_t> &matches) const;
-	//! Can the probe reserve the memory that the rows kept so far need, with chunk_bytes more?
-	bool CanReserve(idx_t chunk_bytes);
+	//! Can the probe keep and build row_count rows, reserving chunk_bytes more than the rows kept so far?
+	bool CanKeep(idx_t row_count, idx_t chunk_bytes);
+	//! Stop keeping right chunks, and give the rows kept so far back in released
+	void GiveUp(unique_ptr<ColumnDataCollection> &released);
 	//! The memory the built table holds
 	idx_t BuiltSize();
-	//! The memory a copy of the chunk takes, with strings counted wherever they are stored
-	static idx_t CopySize(DataChunk &chunk);
+	//! The memory Build takes to index row_count rows
+	idx_t IndexSize(idx_t row_count) const;
+	//! The number of slots for keyed_rows rows
+	static idx_t SlotCapacity(idx_t keyed_rows);
 	idx_t FindSlot(const unsafe_vector<uint64_t> &fixed, const unsafe_vector<string_t> &bytes, idx_t row) const;
 	idx_t FindGroup(const unsafe_vector<uint64_t> &fixed, const unsafe_vector<string_t> &bytes, idx_t row) const;
 	idx_t AddGroup(idx_t key);
@@ -131,9 +160,10 @@ private:
 	//! The right rows while they are few enough, and the encoded keys and values of those that can match
 	atomic<bool> capturing;
 	mutex capture_lock;
-	//! The memory the probe holds, shared with the database's other operators
-	unique_ptr<TemporaryMemoryState> memory_state;
-	idx_t right_count = 0;
+	//! The memory the query's probes hold, and this probe's part of it
+	shared_ptr<AsOfProbeMemory> memory;
+	idx_t reserved = 0;
+	atomic<idx_t> right_count;
 	unique_ptr<ColumnDataCollection> right_capture;
 	unsafe_vector<uint64_t> right_fixed_keys;
 	unsafe_vector<string_t> right_byte_keys;
@@ -178,15 +208,24 @@ public:
 	void Combine();
 
 private:
+	//! Buffer the rows of chunk that rows selects, with their right rows
+	void Append(DataChunk &chunk, const SelectionVector &rows, idx_t count, ColumnDataCollection &target,
+	            ColumnDataAppendState &state);
+
+private:
 	AsOfProbeTable &table;
 	ExpressionExecutor executor;
 	DataChunk keys;
 	AsOfProbeKeys encoded;
 	unsafe_vector<idx_t> matches;
 	SelectionVector sel;
+	SelectionVector unmatched_sel;
 	DataChunk out;
 	unique_ptr<ColumnDataCollection> buffer;
 	ColumnDataAppendState append_state;
+	//! The left rows that match no right row, kept apart so their chunks emit NULL right columns at once
+	unique_ptr<ColumnDataCollection> unmatched;
+	ColumnDataAppendState unmatched_append_state;
 	vector<bool> right_matched;
 };
 
@@ -200,12 +239,21 @@ public:
 	idx_t MaxThreads() override;
 	ProgressData GetProgress() const;
 
+	//! A source thread starts
+	void StartScan();
+	//! A source thread has emitted all it could, so the table is freed once no other thread is still emitting
+	void FinishScan();
+
 private:
 	AsOfProbeTable &table;
+	const idx_t chunk_count;
+	const idx_t right_count;
 	ColumnDataParallelScanState scan_state;
 	atomic<idx_t> scanned_chunks;
 	//! The next right row to check for a missing match
 	atomic<idx_t> next_right;
+	mutex lock;
+	idx_t active_scans = 0;
 };
 
 class AsOfProbeLocalSourceState : public LocalSourceState {
@@ -220,6 +268,7 @@ private:
 	ColumnDataLocalScanState local_scan;
 	DataChunk scan_chunk;
 	bool joined_done = false;
+	bool finished = false;
 };
 
 } // namespace duckdb
