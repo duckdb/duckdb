@@ -11,6 +11,12 @@
       ]
     },
     {
+      "reason": "Checks plans produced by map extract fusion.",
+      "paths": [
+        "test/optimizer/map_extract_fusion.test"
+      ]
+    },
+    {
       "reason": "Checks scan filters and join plans produced by constant propagation.",
       "paths": [
         "test/optimizer/pushdown/pushdown_constant_row_plan.test"

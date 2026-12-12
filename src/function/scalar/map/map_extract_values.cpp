@@ -419,6 +419,10 @@ unique_ptr<BaseStatistics> MapExtractValuesStats(ClientContext &, FunctionStatis
 
 } // namespace
 
+bool MapExtractValuesFun::SupportsKeyType(const LogicalType &type) {
+	return IsSupportedKeyType(type);
+}
+
 ScalarFunction MapExtractValuesFun::GetFunction() {
 	ScalarFunction fun(MapExtractValuesFun::Name, {}, LogicalTypeId::TUPLE, MapExtractValuesFunction,
 	                   MapExtractValuesBind, MapExtractValuesStats, MapExtractValuesInitLocalState);

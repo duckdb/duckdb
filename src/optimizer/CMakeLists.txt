@@ -73,6 +73,7 @@ add_library_unity(
   row_group_pruner.cpp
   statistics_propagator.cpp
   limit_pushdown.cpp
+  map_extract_fusion.cpp
   topn_optimizer.cpp
   topn_window_elimination.cpp
   unnest_rewriter.cpp
