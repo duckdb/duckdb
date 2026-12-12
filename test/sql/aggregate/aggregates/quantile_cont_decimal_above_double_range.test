@@ -161,6 +161,24 @@ SELECT median(x) FILTER (x <= 9007199254740992), median(x) FILTER (x >= 90071992
 ----
 9007199254740992	9007199254740994	9007199254740994	-9007199254740994
 
+# a delta that is a double exactly takes the product of the double arithmetic, which rounds 10 * 0.7 to 7 as below
+# 2^53, before the exact sum
+
+query TT
+SELECT quantile_cont(x, 0.7), quantile_cont(x, 0.75) FROM (VALUES (0::DECIMAL(18,0)), (10::DECIMAL(18,0))) t(x);
+----
+7	7
+
+query TT
+SELECT quantile_cont(x, 0.7), quantile_cont(x, 0.75) FROM (VALUES (100000000000000000::DECIMAL(18,0)), (100000000000000010::DECIMAL(18,0))) t(x);
+----
+100000000000000007	100000000000000007
+
+query TT
+SELECT quantile_cont(x, 0.7), quantile_cont(x, 0.75) FROM (VALUES (-100000000000000010::DECIMAL(18,0)), (-100000000000000000::DECIMAL(18,0))) t(x);
+----
+-100000000000000003	-100000000000000002
+
 # integers answer a DOUBLE and the temporal types interpolate their integers already
 query TTT
 SELECT median(x), typeof(median(x)), (SELECT median(t) FROM (VALUES (TIMESTAMP '290000-01-01 00:00:00.000001'), (TIMESTAMP '290000-01-01 00:00:00.000005')) v(t)) FROM (VALUES (9007199254740993::BIGINT), (9007199254740997::BIGINT)) t(x);

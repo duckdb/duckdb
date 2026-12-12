@@ -2161,7 +2161,8 @@ static int64_t InterpolateInt64(const int64_t lo, const double d, const int64_t 
 //! A DECIMAL stored in 64 bits. While both values are doubles exactly this is the generic template.
 //! A value beyond that would lose its last digits in the template's casts (and the result could leave the two
 //! values, and with them the width of the DECIMAL), so there the same sum lo + (hi - lo) * d is taken exactly
-//! and truncated towards zero like the template's cast.
+//! and truncated towards zero like the template's cast. While the delta is a double exactly, its product with d
+//! is the template's double product, which rounds, so that the offset from lo is the one the template would take.
 template <>
 int64_t InterpolateOperator::Operation(const int64_t &lo, const double d, const int64_t &hi) {
 	//	Every integer up to this magnitude is a double
@@ -2174,13 +2175,24 @@ int64_t InterpolateOperator::Operation(const int64_t &lo, const double d, const 
 	if (!(d > 0 && d < 1)) {
 		return d >= 1 ? hi : lo;
 	}
+	const auto delta = Hugeint::Subtract(hugeint_t(hi), hugeint_t(lo));
+	if (Hugeint::Abs(delta) < hugeint_t(DOUBLE_EXACT_INTEGER)) {
+		const auto offset = static_cast<double>(Hugeint::Cast<int64_t>(delta)) * d;
+		const auto whole = std::floor(offset);
+		//	The sum lies between lo and hi. Truncation towards zero puts a negative sum with a fraction one above
+		//	its floor
+		auto sum = lo + static_cast<int64_t>(whole);
+		if (sum < 0 && offset != whole) {
+			sum++;
+		}
+		return sum;
+	}
 	//	d = mantissa / 2^shift. The delta of two 64-bit values has at most 65 bits and the mantissa 53,
 	//	so the product fits a hugeint
 	int exponent;
 	const double fraction = std::frexp(d, &exponent);
 	const auto mantissa = static_cast<int64_t>(std::ldexp(fraction, 53));
 	const int shift = 53 - exponent;
-	const auto delta = Hugeint::Subtract(hugeint_t(hi), hugeint_t(lo));
 	const bool negative = delta.upper < 0;
 	const auto product = Hugeint::Multiply(negative ? Hugeint::Negate(delta) : delta, hugeint_t(mantissa));
 	//	The scaled delta as its floor and whether a fraction was dropped
