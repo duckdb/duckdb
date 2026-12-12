@@ -41,18 +41,22 @@ static optional<ColumnBinding> GetInjectiveColumnBinding(const Expression &expre
 		return {};
 	}
 	auto &cast = expression.Cast<BoundFunctionExpression>();
-	auto source_type = BoundCastExpression::SourceType(cast);
-	auto &target_type = BoundCastExpression::TargetType(cast);
-	if (BoundCastExpression::IsTryCast(cast) ||
-	    CastFunctionSet::Get(*context).CanOverrideDefaultCast(source_type, target_type)) {
-		return {};
-	}
-	// Successful strict integral casts do not merge distinct input values.
-	if (source_type != target_type && !(source_type.IsIntegral() && target_type.IsIntegral()) &&
-	    !BoundCastExpression::CastIsInvertibleForEquality(source_type, target_type)) {
+	if (!RelationProperties::CastKeepsValuesApart(cast, *context)) {
 		return {};
 	}
 	return GetInjectiveColumnBinding(BoundCastExpression::Child(cast), context);
+}
+
+bool RelationProperties::CastKeepsValuesApart(const BoundFunctionExpression &cast, ClientContext &context) {
+	auto source_type = BoundCastExpression::SourceType(cast);
+	auto &target_type = BoundCastExpression::TargetType(cast);
+	if (BoundCastExpression::IsTryCast(cast) ||
+	    CastFunctionSet::Get(context).CanOverrideDefaultCast(source_type, target_type)) {
+		return false;
+	}
+	// Successful strict integral casts do not merge distinct input values.
+	return source_type == target_type || (source_type.IsIntegral() && target_type.IsIntegral()) ||
+	       BoundCastExpression::CastIsInvertibleForEquality(source_type, target_type);
 }
 
 bool RelationProperties::IsDistinctOn(LogicalOperator &op, const vector<unique_ptr<Expression>> &keys) {

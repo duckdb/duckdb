@@ -29,90 +29,79 @@ static optional_ptr<const RelationColumnStats> GetSelectedValueStats(const Expre
 	return child_columns.Find(argument.Cast<BoundColumnRefExpression>().Binding());
 }
 
-static vector<DistinctCount> GetGroupCounts(const vector<ExpressionDomain> &keys, const vector<idx_t> &group_indexes) {
+static bool HasComputedKey(const LogicalAggregate &aggregate, const vector<idx_t> &group_indexes) {
+	for (auto group_idx : group_indexes) {
+		if (aggregate.groups[group_idx]->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+			return true;
+		}
+	}
+	return false;
+}
+
+//! The groups of a set. The count of a key that merges values is only an upper bound, so it counts only next to other
+//! keys that merge values
+static CardinalityValue EstimateSetCardinality(const LogicalAggregate &aggregate, const vector<ExpressionDomain> &keys,
+                                               const vector<idx_t> &group_indexes, CardinalityValue input_cardinality) {
+	bool has_column_group = false;
+	bool keeps_values = false;
+	for (auto group_idx : group_indexes) {
+		const auto &group = *aggregate.groups[group_idx];
+		has_column_group = has_column_group || group.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF;
+		keeps_values = keeps_values || (!group.IsFoldable() && keys[group_idx].keeps_input_values);
+	}
 	vector<DistinctCount> counts;
-	column_binding_map_t<idx_t> source_counts;
+	counts.reserve(group_indexes.size());
+	bool missing_known_domain = false;
 	for (auto group_idx : group_indexes) {
 		auto &key = keys[group_idx];
-		if (!key.has_known_domain) {
+		if (!key.has_known_domain || (keeps_values && !key.keeps_input_values)) {
+			missing_known_domain = true;
 			continue;
 		}
-		auto count = key.stats.current_domain;
+		auto count = key.group_count;
 		if (count.distinct_count.IsZero()) {
 			count.distinct_count = CardinalityValue(1);
 		}
-		if (!key.input_column) {
-			counts.push_back(count);
-			continue;
-		}
-		auto entry = source_counts.emplace(key.input_column->binding, counts.size());
-		if (entry.second) {
-			counts.push_back(count);
-			continue;
-		}
-		auto &merged = counts[entry.first->second].distinct_count;
-		auto source_domain = MaxValue(
-		    RelationStatisticsHelper::WithNullGroup(key.input_column->current_domain, *key.input_column).distinct_count,
-		    CardinalityValue(1));
-		// fractional counts multiply below either key, so floor the merge at the larger one before capping
-		auto merged_product = MaxValue(merged * count.distinct_count, MaxValue(merged, count.distinct_count));
-		merged = MinValue(merged_product, source_domain);
+		counts.push_back(count);
 	}
-	return counts;
-}
-
-// a set of expression keys where one has no known domain keeps the half-input fallback as a floor
-static CardinalityValue EstimateSetCardinality(const LogicalAggregate &aggregate, const vector<ExpressionDomain> &keys,
-                                               const vector<idx_t> &group_indexes, const vector<DistinctCount> &counts,
-                                               CardinalityValue input_cardinality) {
 	auto estimate = RelationStatisticsHelper::EstimateDistinctCardinality(counts, input_cardinality);
-	bool has_column_group = false;
-	bool missing_known_domain = false;
-	for (auto group_idx : group_indexes) {
-		auto is_column = aggregate.groups[group_idx]->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF;
-		has_column_group = has_column_group || is_column;
-		missing_known_domain = missing_known_domain || !keys[group_idx].has_known_domain;
-	}
+	// without a count or a plain key, the half-input fallback is the floor
 	if (missing_known_domain && !has_column_group) {
-		return MaxValue(estimate, input_cardinality / 2);
+		estimate = MaxValue(estimate, input_cardinality / 2);
+	}
+	// keys that all merge values keep it as their upper bound, as each one does alone
+	if (!keeps_values) {
+		estimate = MinValue(estimate, MaxValue(input_cardinality / 2, CardinalityValue(1)));
 	}
 	return estimate;
 }
 
 // expressions cannot produce more groups than the distinct input columns they are computed from
-static optional<CardinalityValue> EstimateInputColumnGroups(const LogicalAggregate &aggregate,
-                                                            const RelationStats &input_stats,
-                                                            const vector<ExpressionDomain> &keys,
-                                                            RelationStatsExtractor &extractor) {
-	column_binding_map_t<idx_t> positions;
-	for (idx_t index = 0; index < input_stats.columns.size(); index++) {
-		positions.emplace(input_stats.columns[index].binding, index);
-	}
-	column_binding_map_t<idx_t> source_indexes;
+static optional<CardinalityValue>
+EstimateInputColumnGroups(const LogicalAggregate &aggregate, const RelationStats &input_stats,
+                          const column_binding_map_t<idx_t> &positions, const vector<ExpressionDomain> &keys,
+                          const vector<idx_t> &group_indexes, RelationStatsExtractor &extractor) {
+	column_binding_set_t sources;
 	vector<idx_t> groups;
-	vector<DistinctCount> domains;
-	for (idx_t group_idx = 0; group_idx < keys.size(); group_idx++) {
+	for (auto group_idx : group_indexes) {
 		auto &key = keys[group_idx];
-		auto &group = *aggregate.groups[group_idx];
 		// constants add no groups
-		if (group.IsFoldable()) {
+		if (aggregate.groups[group_idx]->IsFoldable()) {
 			continue;
 		}
 		if (!key.input_column) {
 			return {};
 		}
-		auto entry = source_indexes.emplace(key.input_column->binding, groups.size());
-		if (entry.second) {
+		if (sources.insert(key.input_column->binding).second) {
 			groups.push_back(positions.at(key.input_column->binding));
-			domains.push_back(key.input_column->current_domain);
-		}
-		if (group.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
-			domains[entry.first->second] =
-			    RelationStatisticsHelper::WithNullGroup(key.input_column->current_domain, *key.input_column);
 		}
 	}
+	// an empty column list would give the half-input fallback, not a cap
+	if (groups.empty()) {
+		return {};
+	}
 	return RelationStatisticsHelper::EstimateGroupCardinality(*aggregate.children[0], input_stats, std::move(groups),
-	                                                          std::move(domains), extractor);
+	                                                          extractor);
 }
 
 static optional<RelationStats> ExtractAggregationStatsInternal(LogicalAggregate &aggregate,
@@ -123,28 +112,32 @@ static optional<RelationStats> ExtractAggregationStatsInternal(LogicalAggregate 
 	                              &extractor.GetCTEScope());
 	auto bindings = aggregate.GetColumnBindings();
 	vector<ExpressionDomain> group_keys;
+	group_keys.reserve(aggregate.groups.size());
 	bool column_ref_groups = true;
 	for (idx_t group_idx = 0; group_idx < aggregate.groups.size(); group_idx++) {
 		auto &group = *aggregate.groups[group_idx];
-		auto domain = RelationStatisticsHelper::ExtractExpressionDomain(
-		    group, bindings[group_idx], child_columns, child_stats.cardinality, extractor.GetContext(), false);
+		auto domain = RelationStatisticsHelper::ExtractGroupKeyDomain(group, bindings[group_idx], child_columns,
+		                                                              child_stats.cardinality, extractor.GetContext());
 		if (!domain) {
 			return {};
 		}
 		group_keys.push_back(std::move(*domain));
 		column_ref_groups = column_ref_groups && group.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF;
 	}
-	vector<DistinctCount> cardinality_counts;
-	// groups of the single set, for the floor of the final estimate
+	column_binding_map_t<idx_t> positions;
+	for (idx_t index = 0; index < child_stats.columns.size(); index++) {
+		positions.emplace(child_stats.columns[index].binding, index);
+	}
+	// groups of the single set
 	vector<idx_t> single_set_groups;
 	const auto has_multiple_grouping_sets = aggregate.grouping_sets.size() > 1;
 	CardinalityValue grouping_sets_cardinality(0);
+	vector<idx_t> set_groups;
 	// An absent grouping-set list denotes the single set containing all groups.
 	if (aggregate.grouping_sets.empty()) {
 		for (idx_t group_idx = 0; group_idx < aggregate.groups.size(); group_idx++) {
 			single_set_groups.push_back(group_idx);
 		}
-		cardinality_counts = GetGroupCounts(group_keys, single_set_groups);
 	}
 	for (auto &grouping_set : aggregate.grouping_sets) {
 		column_binding_set_t set_keys;
@@ -154,20 +147,26 @@ static optional<RelationStats> ExtractAggregationStatsInternal(LogicalAggregate 
 				set_keys.insert(group.Cast<BoundColumnRefExpression>().Binding());
 			}
 		}
-		vector<idx_t> set_groups(grouping_set.begin(), grouping_set.end());
-		auto set_counts = GetGroupCounts(group_keys, set_groups);
+		set_groups.assign(grouping_set.begin(), grouping_set.end());
 		if (has_multiple_grouping_sets) {
 			if (grouping_set.empty()) {
 				grouping_sets_cardinality += CardinalityValue(1);
 			} else if (aggregate.children.size() == 1 && properties.IsDistinctOn(*aggregate.children[0], set_keys)) {
 				grouping_sets_cardinality += child_stats.cardinality;
 			} else {
-				grouping_sets_cardinality +=
-				    EstimateSetCardinality(aggregate, group_keys, set_groups, set_counts, child_stats.cardinality);
+				auto set_cardinality =
+				    EstimateSetCardinality(aggregate, group_keys, set_groups, child_stats.cardinality);
+				if (aggregate.children.size() == 1 && HasComputedKey(aggregate, set_groups)) {
+					auto cap =
+					    EstimateInputColumnGroups(aggregate, child_stats, positions, group_keys, set_groups, extractor);
+					if (cap) {
+						set_cardinality = MinValue(set_cardinality, *cap);
+					}
+				}
+				grouping_sets_cardinality += set_cardinality;
 			}
 		} else {
-			single_set_groups = std::move(set_groups);
-			cardinality_counts = std::move(set_counts);
+			single_set_groups = set_groups;
 		}
 	}
 
@@ -190,10 +189,6 @@ static optional<RelationStats> ExtractAggregationStatsInternal(LogicalAggregate 
 		result.cardinality = grouping_sets_cardinality;
 	} else if (preserves_group_evidence && !aggregate.groups.empty() && aggregate.children.size() == 1 &&
 	           column_ref_groups) {
-		column_binding_map_t<idx_t> positions;
-		for (idx_t index = 0; index < child_stats.columns.size(); index++) {
-			positions.emplace(child_stats.columns[index].binding, index);
-		}
 		vector<idx_t> groups;
 		for (auto &group : aggregate.groups) {
 			groups.push_back(positions.at(group->Cast<BoundColumnRefExpression>().Binding()));
@@ -201,13 +196,13 @@ static optional<RelationStats> ExtractAggregationStatsInternal(LogicalAggregate 
 		result.cardinality = RelationStatisticsHelper::EstimateGroupCardinality(*aggregate.children[0], child_stats,
 		                                                                        std::move(groups), extractor);
 	} else {
-		result.cardinality = aggregate.groups.empty()
-		                         ? 1
-		                         : EstimateSetCardinality(aggregate, group_keys, single_set_groups, cardinality_counts,
-		                                                  child_stats.cardinality);
+		result.cardinality = aggregate.groups.empty() ? 1
+		                                              : EstimateSetCardinality(aggregate, group_keys, single_set_groups,
+		                                                                       child_stats.cardinality);
 		if (!column_ref_groups && preserves_group_evidence && !aggregate.groups.empty() &&
 		    aggregate.children.size() == 1) {
-			auto cap = EstimateInputColumnGroups(aggregate, child_stats, group_keys, extractor);
+			auto cap =
+			    EstimateInputColumnGroups(aggregate, child_stats, positions, group_keys, single_set_groups, extractor);
 			if (cap) {
 				result.cardinality = MinValue(result.cardinality, *cap);
 			}
@@ -225,7 +220,9 @@ static optional<RelationStats> ExtractAggregationStatsInternal(LogicalAggregate 
 		DistinctCount distinct_count(result.cardinality, DistinctCountSource::CARDINALITY);
 		auto current_domain = distinct_count;
 		SemiAntiJoinDomainEvidence semi_anti_join_domain_evidence;
-		if (key.has_known_domain) {
+		// a constant forms one group, but its single value is no domain for the keys a join compares it with, and a key
+		// that merges values has its input's count only as a bound on its groups
+		if (key.has_known_domain && key.input_column && key.keeps_input_values) {
 			distinct_count = key.stats.total_domain;
 			current_domain = key.stats.current_domain;
 		}
