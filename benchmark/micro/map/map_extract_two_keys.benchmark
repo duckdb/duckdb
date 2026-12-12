@@ -1,0 +1,18 @@
+# name: benchmark/micro/map/map_extract_two_keys.benchmark
+# description: lookup of 2 constant keys in the same map
+# group: [map]
+
+name Lookup 2 keys
+group micro
+subgroup map
+
+load
+CREATE TABLE maps AS
+SELECT map_from_entries([{'key': 'k' || ((i * 13 + j * 7) % 64), 'value': 'value ' || j} FOR j IN range(8)]) AS m
+FROM range(1000000) t(i);
+
+run
+SELECT count(m['k0']) + count(m['k1']) FROM maps;
+
+result I
+250000

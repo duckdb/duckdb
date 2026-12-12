@@ -77,3 +77,6 @@ benchmark/micro/optimizer/or_of_ranges_predicate_factoring.benchmark
 benchmark/micro/optimizer/physical_plan_many_ctes.benchmark
 benchmark/micro/arithmetic/float_division_statistics.benchmark
 benchmark/micro/filter/native_filter_only_column.benchmark
+benchmark/micro/map/map_extract_many_keys.benchmark
+benchmark/micro/map/map_extract_two_keys.benchmark
+benchmark/micro/map/map_extract_two_keys_wide.benchmark
