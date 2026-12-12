@@ -1,0 +1,25 @@
+# name: test/sql/optimizer/expression/test_row_comparison_subquery.test
+# description: A false field of an unpacked row comparison skips a scalar subquery the way an AND does
+# group: [expression]
+
+# Subquery flattening runs before the expression rewriter, so a scalar subquery is a column reference to a plan below
+# by the time RowComparisonSimplificationRule runs. A false field then short-circuits like the equivalent hand-written
+# AND, which already skips the subquery, its multiple-row error and its nextval calls.
+query I
+SELECT ((1, (SELECT i FROM range(2) AS t(i))) = (2, 0))::INT;
+----
+0
+
+statement ok
+CREATE SEQUENCE row_cmp_subquery_seq START 1;
+
+query I
+SELECT ((1, (SELECT nextval('row_cmp_subquery_seq'))) = (2, 0))::INT;
+----
+0
+
+# the nextval call of the subquery was skipped: the next value is still 1
+query I
+SELECT nextval('row_cmp_subquery_seq');
+----
+1

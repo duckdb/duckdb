@@ -235,9 +235,12 @@ static optional_ptr<BoundFunctionExpression> UnwrapRowConstructor(Expression &ex
 	return &function;
 }
 
-//! Extract one side of a row comparison: a row constructor (possibly wrapped in one cast), or a folded TUPLE/STRUCT
-//! constant, e.g. row(42, 2) or {'y': 1, 'x': 2}.
-static bool ExtractRowComparisonSide(Expression &expr, LogicalType &type, vector<unique_ptr<Expression>> &children) {
+//! Classify one side of a row comparison: a row constructor (possibly wrapped in one cast), or a folded TUPLE/STRUCT
+//! constant, e.g. row(42, 2) or {'y': 1, 'x': 2}. Does not modify the expression, so Apply can still reject the
+//! rewrite, and returns no row constructor for a constant side.
+static bool IsRowComparisonSide(Expression &expr, LogicalType &type, idx_t &field_count,
+                                optional_ptr<BoundFunctionExpression> &row) {
+	row = nullptr;
 	if (expr.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
 		auto &constant = expr.Cast<BoundConstantExpression>();
 		if (constant.GetValue().IsNull()) {
@@ -248,14 +251,10 @@ static bool ExtractRowComparisonSide(Expression &expr, LogicalType &type, vector
 		if (type.id() != LogicalTypeId::TUPLE && type.id() != LogicalTypeId::STRUCT) {
 			return false;
 		}
-		auto &child_values = StructValue::GetChildren(constant.GetValue());
-		children.reserve(child_values.size());
-		for (auto &child_value : child_values) {
-			children.push_back(make_uniq<BoundConstantExpression>(child_value));
-		}
+		field_count = StructValue::GetChildren(constant.GetValue()).size();
 		return true;
 	}
-	auto row = UnwrapRowConstructor(expr, type);
+	row = UnwrapRowConstructor(expr, type);
 	if (!row) {
 		return false;
 	}
@@ -263,11 +262,22 @@ static bool ExtractRowComparisonSide(Expression &expr, LogicalType &type, vector
 	if (type.id() != LogicalTypeId::TUPLE && type.id() != LogicalTypeId::STRUCT) {
 		return false;
 	}
-	// copy the children: Apply may still reject the rewrite, and must leave the plan untouched when it does
-	for (auto &child : row->GetChildrenMutable()) {
-		children.push_back(child->Copy());
-	}
+	field_count = row->GetChildren().size();
 	return true;
+}
+
+//! Move the fields out of a side that IsRowComparisonSide accepted - only called once the rewrite is certain
+static void MoveRowComparisonSide(Expression &expr, optional_ptr<BoundFunctionExpression> row,
+                                  vector<unique_ptr<Expression>> &children) {
+	if (!row) {
+		for (auto &child_value : StructValue::GetChildren(expr.Cast<BoundConstantExpression>().GetValue())) {
+			children.push_back(make_uniq<BoundConstantExpression>(child_value));
+		}
+		return;
+	}
+	for (auto &child : row->GetChildrenMutable()) {
+		children.push_back(std::move(child));
+	}
 }
 
 BetweenNullSimplificationRule::BetweenNullSimplificationRule(ExpressionRewriter &rewriter) : Rule(rewriter) {
@@ -312,31 +322,34 @@ unique_ptr<Expression> RowComparisonSimplificationRule::Apply(LogicalOperator &o
                                                               bool &changes_made, bool is_root) {
 	auto &left = bindings[1].get();
 	auto &right = bindings[2].get();
-	// a failing field skips the rest, so volatile or can-throw children must keep their original evaluation
-	if (left.IsVolatile() || right.IsVolatile() || left.CanThrow() || right.CanThrow()) {
-		return nullptr;
-	}
+	// the matcher accepts every comparison, so identify the row sides before the checks walk the expressions
 	LogicalType left_type;
-	vector<unique_ptr<Expression>> left_children;
-	if (!ExtractRowComparisonSide(left, left_type, left_children)) {
-		return nullptr;
-	}
 	LogicalType right_type;
-	vector<unique_ptr<Expression>> right_children;
-	if (!ExtractRowComparisonSide(right, right_type, right_children)) {
+	idx_t left_count = 0;
+	idx_t right_count = 0;
+	optional_ptr<BoundFunctionExpression> left_row;
+	optional_ptr<BoundFunctionExpression> right_row;
+	if (!IsRowComparisonSide(left, left_type, left_count, left_row) ||
+	    !IsRowComparisonSide(right, right_type, right_count, right_row)) {
 		return nullptr;
 	}
-	if (left_type != right_type || left_children.size() != right_children.size()) {
+	// an empty row has nothing to unpack, and a failing field skips the rest, so volatile or can-throw children must
+	// keep their original evaluation
+	if (left_count == 0 || left.IsVolatile() || right.IsVolatile() || left.CanThrow() || right.CanThrow()) {
+		return nullptr;
+	}
+	if (left_type != right_type || left_count != right_count) {
 		return nullptr;
 	}
 	auto &child_types = StructType::GetChildTypes(left_type);
-	if (child_types.size() != left_children.size()) {
+	if (child_types.size() != left_count) {
 		return nullptr;
 	}
-	if (left_children.empty()) {
-		// ROW() = ROW() always holds
-		return make_uniq<BoundConstantExpression>(Value::BOOLEAN(true));
-	}
+	// moving the fields out of the comparison is destructive, so it happens last
+	vector<unique_ptr<Expression>> left_children;
+	vector<unique_ptr<Expression>> right_children;
+	MoveRowComparisonSide(left, left_row, left_children);
+	MoveRowComparisonSide(right, right_row, right_children);
 	// row comparisons compare fields with IS NOT DISTINCT FROM, which is equivalent in any context
 	auto result = make_uniq<BoundConjunctionExpression>(ExpressionType::CONJUNCTION_AND);
 	for (idx_t child_idx = 0; child_idx < left_children.size(); child_idx++) {

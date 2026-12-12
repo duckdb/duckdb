@@ -152,6 +152,12 @@
       ]
     },
     {
+      "reason": "A false field only skips the scalar subquery when the optimizer removes the unused subplan.",
+      "paths": [
+        "test/sql/optimizer/expression/test_row_comparison_subquery.test"
+      ]
+    },
+    {
       "reason": "Fetching only the selected rows requires filter pushdown from optimizer.",
       "paths": [
         "test/sql/storage/overflow_strings/blob_row_fetch.test"

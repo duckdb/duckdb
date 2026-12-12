@@ -69,3 +69,15 @@ SELECT count(*) FROM t WHERE (id, b) IS NOT DISTINCT FROM (42, 2);
 
 statement ok
 SET disabled_optimizers='';
+
+# The default optimizers also prune the row groups of issue #23594. statistics_propagation rewrites the per-field
+# IS NOT DISTINCT FROM filters to = here, which changes the printed form of the filters, not the pruning.
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM t WHERE (id, b) = (42, 2);
+----
+analyzed_plan	<REGEX>:.*Row Groups Scanned: 1 / 5.*
+
+query I
+SELECT count(*) FROM t WHERE (id, b) = (42, 2);
+----
+1
