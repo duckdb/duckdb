@@ -146,9 +146,7 @@ SinkFinalizeType PhysicalCreateIndex::Finalize(Pipeline &pipeline, Event &event,
 	auto &schema = table.schema;
 	info->column_ids = storage_ids;
 
-	// Read local storage before ALTER moves it; CREATE UNIQUE INDEX also needs it for the delete index.
 	auto &local_storage = LocalStorage::Get(context, storage.db);
-	auto local_table_storage = local_storage.GetStorage(storage);
 
 	auto check_mode = ConstraintCheckMode::DEFAULT;
 	idx_t index_oid = DConstants::INVALID_INDEX;
@@ -190,11 +188,11 @@ SinkFinalizeType PhysicalCreateIndex::Finalize(Pipeline &pipeline, Event &event,
 	auto &transaction = DuckTransaction::Get(context, storage.db);
 	// an ALTER publishes to the new table, which shares the index list
 	auto &target = alter_table_info ? table.Parent().Cast<DuckTableEntry>().GetStorage() : storage;
+	// Other connections that share the transaction see the index together with its transaction-local indexes, which
+	// hold the changes the transaction made to the table before. The storage is locked until they are complete.
+	auto new_index_state = local_storage.PrepareIndexesOfNewIndex(context, target, *bound_index);
 	auto index_entry = target.FinishIndexBuild(context, transaction, std::move(bound_index), index_oid, check_mode);
-	if (local_table_storage) {
-		// Existing transaction-local rows are verified when committing, so we only add a delete index.
-		index_entry->InitializeLocalDeleteIndex(local_table_storage->GetDeleteIndexes());
-	}
+	local_storage.InitializeIndexesOfNewIndex(context, target, *index_entry, new_index_state);
 
 	return SinkFinalizeType::READY;
 }

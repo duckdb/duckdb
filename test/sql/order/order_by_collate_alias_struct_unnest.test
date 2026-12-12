@@ -1,0 +1,252 @@
+# name: test/sql/order/order_by_collate_alias_struct_unnest.test
+# description: An ORDER BY / DISTINCT ON key that is COLLATE over a select-list name behind a struct unnest reads that name's column
+# group: [order]
+
+# a struct unnest in the select list becomes one result column per field: a key written as a select-list name
+# under COLLATE answers what the plain name and the subquery form answer
+
+statement ok
+CREATE TABLE m(s STRUCT(a VARCHAR, b VARCHAR), x VARCHAR);
+
+statement ok
+INSERT INTO m VALUES ({'a': 'p1', 'b': 'n3'}, 'B'), ({'a': 'p2', 'b': 'n1'}, 'a'), ({'a': 'p3', 'b': 'n2'}, 'C');
+
+# the three single-column orders differ: by x, by x without case, by b
+query TTT
+SELECT unnest(s), x FROM m ORDER BY x
+----
+p1	n3	B
+p3	n2	C
+p2	n1	a
+
+query TTT
+SELECT * FROM (SELECT unnest(s), x FROM m) ORDER BY x COLLATE NOCASE
+----
+p2	n1	a
+p1	n3	B
+p3	n2	C
+
+query TTT
+SELECT x, unnest(s) FROM m ORDER BY x COLLATE NOCASE
+----
+a	p2	n1
+B	p1	n3
+C	p3	n2
+
+# the collated name behind the unnest
+query TTT
+SELECT unnest(s), x FROM m ORDER BY x COLLATE NOCASE
+----
+p2	n1	a
+p1	n3	B
+p3	n2	C
+
+query TTT
+SELECT unnest(s), x FROM m ORDER BY x COLLATE NOCASE DESC
+----
+p3	n2	C
+p1	n3	B
+p2	n1	a
+
+query TTT
+SELECT unnest(s), x FROM m ORDER BY x COLLATE NOCASE.NOACCENT
+----
+p2	n1	a
+p1	n3	B
+p3	n2	C
+
+# an alias
+query TTT
+SELECT unnest(s), x AS y FROM m ORDER BY y COLLATE NOCASE
+----
+p2	n1	a
+p1	n3	B
+p3	n2	C
+
+# two unnests in front of the name, and the name between two
+query TTTTT
+SELECT unnest(s), unnest({'c': s.b, 'd': s.a}), x FROM m ORDER BY x COLLATE NOCASE
+----
+p2	n1	n1	p2	a
+p1	n3	n3	p1	B
+p3	n2	n2	p3	C
+
+query TTTTT
+SELECT unnest(s), x, unnest({'c': s.b, 'd': s.a}) FROM m ORDER BY x COLLATE NOCASE
+----
+p2	n1	a	n1	p2
+p1	n3	B	n3	p1
+p3	n2	C	n2	p3
+
+# a recursive unnest
+query TTTT
+SELECT unnest({'a': s.a, 'i': {'b': s.b, 'c': s.a}}, recursive := true), x FROM m ORDER BY x COLLATE NOCASE
+----
+p2	n1	p2	a
+p1	n3	p1	B
+p3	n2	p3	C
+
+# with LIMIT and OFFSET
+query TTT
+SELECT unnest(s), x FROM m ORDER BY x COLLATE NOCASE LIMIT 1 OFFSET 1
+----
+p1	n3	B
+
+# a second key
+query TTT
+SELECT unnest(s), x FROM m ORDER BY x COLLATE NOCASE, x
+----
+p2	n1	a
+p1	n3	B
+p3	n2	C
+
+# through a view
+statement ok
+CREATE VIEW v AS SELECT unnest(s), x FROM m ORDER BY x COLLATE NOCASE;
+
+query TTT
+SELECT * FROM v
+----
+p2	n1	a
+p1	n3	B
+p3	n2	C
+
+# a prepared statement
+statement ok
+PREPARE p AS SELECT unnest(s), x FROM m WHERE x <> ? ORDER BY x COLLATE NOCASE;
+
+query TTT
+EXECUTE p('z')
+----
+p2	n1	a
+p1	n3	B
+p3	n2	C
+
+# CREATE TABLE AS
+statement ok
+CREATE TABLE c AS SELECT unnest(s), x FROM m ORDER BY x COLLATE NOCASE LIMIT 1 OFFSET 1;
+
+query TTT
+SELECT * FROM c
+----
+p1	n3	B
+
+# the unnest of a COLUMNS expression
+query TTT
+SELECT unnest(COLUMNS('^s$')), x FROM m ORDER BY x COLLATE NOCASE
+----
+p2	n1	a
+p1	n3	B
+p3	n2	C
+
+# a star behind the unnest: the name is the third written entry
+query TTTT
+SELECT unnest(s), * FROM m ORDER BY x COLLATE NOCASE
+----
+p2	n1	{'a': p2, 'b': n1}	a
+p1	n3	{'a': p1, 'b': n3}	B
+p3	n2	{'a': p3, 'b': n2}	C
+
+# the alias qualifier
+query TTT
+SELECT unnest(s), x AS y FROM m ORDER BY alias.y COLLATE NOCASE
+----
+p2	n1	a
+p1	n3	B
+p3	n2	C
+
+# an alias that is also a field of the unnested struct is the alias, as for the plain name
+query TTT
+SELECT unnest(s), x AS a FROM m ORDER BY a
+----
+p1	n3	B
+p3	n2	C
+p2	n1	a
+
+query TTT
+SELECT unnest(s), x AS a FROM m ORDER BY a COLLATE NOCASE
+----
+p2	n1	a
+p1	n3	B
+p3	n2	C
+
+# the alias of the unnest itself is its first field, as for the plain name
+query TTT
+SELECT unnest(s) AS u, x FROM m ORDER BY u COLLATE NOCASE
+----
+p1	n3	B
+p2	n1	a
+p3	n2	C
+
+# a set operation orders its result columns
+query TTT
+SELECT unnest(s), x FROM m UNION ALL SELECT unnest(s), x FROM m WHERE x = 'C' ORDER BY x COLLATE NOCASE, a
+----
+p2	n1	a
+p1	n3	B
+p3	n2	C
+p3	n2	C
+
+# the VARCHAR check reads the name's column: a field that is not a VARCHAR stands where the name was written
+statement ok
+CREATE TABLE u(s STRUCT(a VARCHAR, b INTEGER), x VARCHAR);
+
+statement ok
+INSERT INTO u VALUES ({'a': 'p1', 'b': 3}, 'K1'), ({'a': 'p2', 'b': 2}, 'k2');
+
+query TIT
+SELECT unnest(s), x FROM u ORDER BY x COLLATE NOCASE
+----
+p1	3	K1
+p2	2	k2
+
+# and a name that is not a VARCHAR is refused although a VARCHAR field stands where it was written
+statement error
+SELECT unnest(s), length(x) AS n FROM m ORDER BY n COLLATE NOCASE
+----
+COLLATE can only be applied to varchar columns
+
+statement error
+SELECT * FROM (SELECT unnest(s), length(x) AS n FROM m) ORDER BY n COLLATE NOCASE
+----
+COLLATE can only be applied to varchar columns
+
+# DISTINCT ON: one row per value of the name
+statement ok
+CREATE TABLE d(s STRUCT(a VARCHAR, b VARCHAR), x VARCHAR);
+
+statement ok
+INSERT INTO d VALUES ({'a': 'p1', 'b': 'n'}, 'k1'), ({'a': 'p2', 'b': 'n'}, 'k2'), ({'a': 'p3', 'b': 'n'}, 'K2'), ({'a': 'p4', 'b': 'n'}, 'k3');
+
+query I
+SELECT count(*) FROM (SELECT DISTINCT ON (x) unnest(s), x FROM d)
+----
+4
+
+query I
+SELECT count(*) FROM (SELECT DISTINCT ON (x COLLATE NOCASE) * FROM (SELECT unnest(s), x FROM d))
+----
+3
+
+query I
+SELECT count(*) FROM (SELECT DISTINCT ON (x COLLATE NOCASE) x, unnest(s) FROM d)
+----
+3
+
+query I
+SELECT count(*) FROM (SELECT DISTINCT ON (x COLLATE NOCASE) unnest(s), x FROM d)
+----
+3
+
+query TTT
+SELECT DISTINCT ON (x COLLATE NOCASE) unnest(s), x FROM d ORDER BY x COLLATE NOCASE, x
+----
+p1	n	k1
+p3	n	K2
+p4	n	k3
+
+# an alias as the target
+query I
+SELECT count(*) FROM (SELECT DISTINCT ON (y COLLATE NOCASE) unnest(s), x AS y FROM d)
+----
+3

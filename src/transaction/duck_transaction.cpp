@@ -117,6 +117,15 @@ void DuckTransaction::PushWrite(UndoFlags type, DuckTableEntry &table_entry, Row
 		std::copy_n(written.rows, written.count, delete_info->GetRows());
 	}
 	std::copy_n(written.previous_ids, written.previous_id_count, delete_info->GetPreviousIds());
+	if (type == UndoFlags::DELETE_TUPLE) {
+		lock_guard<mutex> guard(deleted_tables_lock);
+		deleted_tables.insert(*table_entry.GetStorage().GetDataTableInfo());
+	}
+}
+
+bool DuckTransaction::DeletedFrom(DataTable &table) {
+	lock_guard<mutex> guard(deleted_tables_lock);
+	return deleted_tables.find(*table.GetDataTableInfo()) != deleted_tables.end();
 }
 
 void DuckTransaction::PushAppend(DuckTableEntry &table_entry, idx_t start_row, idx_t row_count) {
@@ -193,11 +202,13 @@ bool DuckTransaction::ShouldWriteToWAL(AttachedDatabase &db) {
 	if (db.IsSystem()) {
 		return false;
 	}
-	if (db.GetRecoveryMode() == RecoveryMode::NO_WAL_WRITES) {
+	auto &storage_manager = db.GetStorageManager();
+	if (db.GetRecoveryMode() == RecoveryMode::NO_WAL_WRITES && !storage_manager.HasBufferedIndexReplays()) {
 		// WAL writes are explicitly disabled
+		// we must still write the WAL if an unbound index has buffered replays, as the checkpoint of a DETACH or
+		// shutdown may be skipped, and the WAL is then the only place that holds this commit
 		return false;
 	}
-	auto &storage_manager = db.GetStorageManager();
 	if (!storage_manager.HasWAL()) {
 		return false;
 	}

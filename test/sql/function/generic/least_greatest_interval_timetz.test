@@ -1,0 +1,409 @@
+# name: test/sql/function/generic/least_greatest_interval_timetz.test
+# description: least / greatest over INTERVAL and TIMETZ pick by the order of the comparison operators and return the argument as it is stored
+# group: [generic]
+
+statement ok
+CREATE TABLE t(id INTEGER, a INTERVAL, b INTERVAL, c INTERVAL);
+
+statement ok
+INSERT INTO t VALUES (1, INTERVAL '1 month', INTERVAL '45 days', INTERVAL '720 hours'), (2, INTERVAL '2 months', INTERVAL '3 months', NULL), (3, INTERVAL '45 days', INTERVAL '1 month', INTERVAL '30 days'), (4, NULL, INTERVAL '31 days', INTERVAL '1 month'), (5, NULL, NULL, NULL), (6, INTERVAL '30 days', INTERVAL '1 month', INTERVAL '720 hours');
+
+# the comparison operators compare the normalized interval: 45 days is 1 month 15 days, 1 month is 30 days is 720 hours
+query IIII
+SELECT id, a < b, a = b, a > b FROM t ORDER BY id
+----
+1	true	false	false
+2	true	false	false
+3	false	false	true
+4	NULL	NULL	NULL
+5	NULL	NULL	NULL
+6	false	true	false
+
+# the same question written with CASE and with min / max
+query III
+SELECT id, CASE WHEN a < b THEN a ELSE b END, CASE WHEN a > b THEN a ELSE b END FROM t WHERE id <= 3 ORDER BY id
+----
+1	1 month	45 days
+2	2 months	3 months
+3	1 month	45 days
+
+query II
+SELECT min(x), max(x) FROM (VALUES (INTERVAL '1 month'), (INTERVAL '45 days')) v(x)
+----
+1 month	45 days
+
+# two columns: the smaller / larger argument as it is stored; of two equal arguments the first (row 6)
+query IIIII
+SELECT id, least(a, b), greatest(a, b), typeof(least(a, b)), typeof(greatest(a, b)) FROM t ORDER BY id
+----
+1	1 month	45 days	INTERVAL	INTERVAL
+2	2 months	3 months	INTERVAL	INTERVAL
+3	1 month	45 days	INTERVAL	INTERVAL
+4	31 days	31 days	INTERVAL	INTERVAL
+5	NULL	NULL	INTERVAL	INTERVAL
+6	30 days	30 days	INTERVAL	INTERVAL
+
+query III
+SELECT id, least(a, b) <= a AND least(a, b) <= b, greatest(a, b) >= a AND greatest(a, b) >= b FROM t ORDER BY id
+----
+1	true	true
+2	true	true
+3	true	true
+4	NULL	NULL
+5	NULL	NULL
+6	true	true
+
+# three columns, NULL arguments are skipped
+query III
+SELECT id, least(a, b, c), greatest(a, b, c) FROM t ORDER BY id
+----
+1	1 month	45 days
+2	2 months	3 months
+3	1 month	45 days
+4	1 month	31 days
+5	NULL	NULL
+6	30 days	30 days
+
+# the same question through min / max over the arguments of each row
+query III
+SELECT id, least(a, b, c) IS NOT DISTINCT FROM (SELECT min(x) FROM unnest([a, b, c]) u(x)), greatest(a, b, c) IS NOT DISTINCT FROM (SELECT max(x) FROM unnest([a, b, c]) u(x)) FROM t ORDER BY id
+----
+1	true	true
+2	true	true
+3	true	true
+4	true	true
+5	true	true
+6	true	true
+
+# constants
+query IIII
+SELECT least(INTERVAL '1 month', INTERVAL '45 days'), greatest(INTERVAL '1 month', INTERVAL '45 days'), least(INTERVAL 1 MONTH, INTERVAL 31 DAY), greatest(INTERVAL 1 MONTH, INTERVAL 31 DAY)
+----
+1 month	45 days	1 month	31 days
+
+# equal arguments: the first one is returned, as it is stored, in either order
+query IIIIII
+SELECT least(INTERVAL '30 days', INTERVAL '1 month'), least(INTERVAL '1 month', INTERVAL '30 days'), greatest(INTERVAL '30 days', INTERVAL '1 month'), greatest(INTERVAL '1 month', INTERVAL '30 days'), least(INTERVAL '720 hours', INTERVAL '1 month', INTERVAL '30 days'), greatest(INTERVAL '720 hours', INTERVAL '1 month', INTERVAL '30 days')
+----
+30 days	1 month	30 days	1 month	720:00:00	720:00:00
+
+# a constant beside a column, many arguments, an argument twice
+query IIIII
+SELECT id, least(a, INTERVAL '40 days'), greatest(a, INTERVAL '40 days'), least(a, b, c, INTERVAL '31 days', INTERVAL '1 month', a, b), greatest(a, b, c, INTERVAL '29 days', INTERVAL '2 months 1 day', a, b, INTERVAL '65 days') FROM t ORDER BY id
+----
+1	1 month	40 days	1 month	65 days
+2	40 days	2 months	1 month	3 months
+3	40 days	45 days	1 month	65 days
+4	40 days	40 days	1 month	65 days
+5	40 days	40 days	1 month	65 days
+6	30 days	40 days	30 days	65 days
+
+# one argument, NULL arguments
+query IIIII
+SELECT least(INTERVAL '45 days'), greatest(NULL::INTERVAL), least(NULL, INTERVAL '45 days', NULL), greatest(NULL::INTERVAL, NULL), least(INTERVAL '45 days', NULL, INTERVAL '1 month')
+----
+45 days	NULL	45 days	NULL	1 month
+
+# negative intervals and micros that carry into days
+query IIII
+SELECT least(INTERVAL '-1 month', INTERVAL '-25 days'), greatest(INTERVAL '-1 month', INTERVAL '-25 days'), least(INTERVAL '1 day', INTERVAL '24 hours 1 second'), greatest(INTERVAL '1 day', INTERVAL '24 hours 1 second')
+----
+-1 month	-25 days	1 day	24:00:01
+
+# as a filter and as a join condition
+query I
+SELECT id FROM t WHERE least(a, b) = INTERVAL '1 month' AND greatest(a, b) = INTERVAL '45 days' ORDER BY id
+----
+1
+3
+
+query I
+SELECT id FROM t WHERE least(a, b) < greatest(a, b) AND least(a, b) IS NOT DISTINCT FROM (CASE WHEN a < b THEN a ELSE b END) ORDER BY id
+----
+1
+2
+3
+
+# more rows than one vector, with a selection and NULLs: the picked value compares as the CASE form
+statement ok
+CREATE TABLE big AS SELECT range AS id, CASE WHEN range % 7 = 0 THEN NULL ELSE to_days(CAST(range % 61 AS INTEGER)) END AS a, CASE WHEN range % 11 = 0 THEN NULL ELSE to_months(CAST(range % 3 AS INTEGER)) END AS b FROM range(5000);
+
+query IIII
+SELECT count(*), count(least(a, b)), count(*) FILTER (WHERE least(a, b) IS DISTINCT FROM CASE WHEN a IS NULL THEN b WHEN b IS NULL THEN a WHEN b < a THEN b ELSE a END), count(*) FILTER (WHERE greatest(a, b) IS DISTINCT FROM CASE WHEN a IS NULL THEN b WHEN b IS NULL THEN a WHEN b > a THEN b ELSE a END) FROM big WHERE id % 3 <> 1
+----
+3333	3289	0	0
+
+# the picked value is the stored one: its text is the text of an argument
+query I
+SELECT count(*) FROM big WHERE least(a, b)::VARCHAR NOT IN (a::VARCHAR, b::VARCHAR) OR greatest(a, b)::VARCHAR NOT IN (a::VARCHAR, b::VARCHAR)
+----
+0
+
+# TIMETZ: the comparison operators compare the instant, 12:30:00+02 is 10:30:00 UTC
+statement ok
+CREATE TABLE z(id INTEGER, a TIMETZ, b TIMETZ);
+
+statement ok
+INSERT INTO z VALUES (1, '12:00:00+00', '12:30:00+02'), (2, '12:00:00+00', '11:00:00-02'), (3, '10:00:00+00', '12:00:00+02'), (4, NULL, '01:00:00+05'), (5, '12:00:00+00', '14:00:00+02'), (6, NULL, NULL);
+
+query IIII
+SELECT id, a < b, a = b, a > b FROM z ORDER BY id
+----
+1	false	false	true
+2	true	false	false
+3	false	false	true
+4	NULL	NULL	NULL
+5	false	false	true
+6	NULL	NULL	NULL
+
+query IIIII
+SELECT id, least(a, b), greatest(a, b), typeof(least(a, b)), typeof(greatest(a, b)) FROM z ORDER BY id
+----
+1	12:30:00+02	12:00:00+00	TIME WITH TIME ZONE	TIME WITH TIME ZONE
+2	12:00:00+00	11:00:00-02	TIME WITH TIME ZONE	TIME WITH TIME ZONE
+3	12:00:00+02	10:00:00+00	TIME WITH TIME ZONE	TIME WITH TIME ZONE
+4	01:00:00+05	01:00:00+05	TIME WITH TIME ZONE	TIME WITH TIME ZONE
+5	14:00:00+02	12:00:00+00	TIME WITH TIME ZONE	TIME WITH TIME ZONE
+6	NULL	NULL	TIME WITH TIME ZONE	TIME WITH TIME ZONE
+
+query III
+SELECT id, least(a, b) <= a AND least(a, b) <= b, greatest(a, b) >= a AND greatest(a, b) >= b FROM z ORDER BY id
+----
+1	true	true
+2	true	true
+3	true	true
+4	NULL	NULL
+5	true	true
+6	NULL	NULL
+
+query IIIIII
+SELECT least(TIMETZ '12:00:00+00', TIMETZ '12:30:00+02'), greatest(TIMETZ '12:00:00+00', TIMETZ '12:30:00+02'), least(TIMETZ '12:00:00+00', TIMETZ '14:00:00+02'), least(TIMETZ '14:00:00+02', TIMETZ '12:00:00+00'), least(TIMETZ '12:00:00+00', NULL, TIMETZ '11:00:00-02', TIMETZ '12:30:00+02'), greatest(TIMETZ '12:00:00+00', NULL, TIMETZ '11:00:00-02', TIMETZ '14:00:00+02', TIMETZ '12:30:00+02')
+----
+12:30:00+02	12:00:00+00	14:00:00+02	14:00:00+02	12:30:00+02	11:00:00-02
+
+# the statistics of a TIMETZ column are bounds of the stored bits, not of the instant: a filter over the picked value
+# is not answered from them
+statement ok
+CREATE TABLE zs(id INTEGER, a TIMETZ NOT NULL, b TIMETZ NOT NULL);
+
+statement ok
+INSERT INTO zs VALUES (1, '12:30:00+02', '12:00:00+00'), (2, '12:40:00+02', '12:10:00+00');
+
+query I
+SELECT id FROM zs WHERE least(a, b) = TIMETZ '12:30:00+02' ORDER BY id
+----
+1
+
+query I
+SELECT id FROM zs WHERE greatest(a, b) = TIMETZ '12:10:00+00' ORDER BY id
+----
+2
+
+query III
+SELECT id, least(a, b), greatest(a, b) FROM zs ORDER BY id
+----
+1	12:30:00+02	12:00:00+00
+2	12:40:00+02	12:10:00+00
+
+# INTERVAL columns without NULLs: a filter over the picked value
+statement ok
+CREATE TABLE ts(id INTEGER, a INTERVAL NOT NULL, b INTERVAL NOT NULL);
+
+statement ok
+INSERT INTO ts VALUES (1, INTERVAL '1 month', INTERVAL '45 days'), (2, INTERVAL '45 days', INTERVAL '1 month');
+
+query I
+SELECT id FROM ts WHERE least(a, b) = INTERVAL '1 month' ORDER BY id
+----
+1
+2
+
+query I
+SELECT id FROM ts WHERE greatest(a, b) = INTERVAL '45 days' ORDER BY id
+----
+1
+2
+
+# the neighbours keep their kernels: TIME, TIMESTAMP WITH TIME ZONE, BIGINT, VARCHAR
+query IIIIII
+SELECT least(TIME '12:00:00', TIME '11:00:00'), greatest(TIMESTAMPTZ '2020-01-01 12:00:00+00', TIMESTAMPTZ '2020-01-01 12:30:00+02') = TIMESTAMPTZ '2020-01-01 12:00:00+00', least(3::BIGINT, -5), greatest('b', 'A'), least('b', 'A'), greatest(DATE '2020-01-01', DATE '2019-12-31')
+----
+11:00:00	true	-5	b	A	2020-01-01
+
+# collations are not pushed onto the arguments (the functions' description): binary order
+query II
+SELECT least('b' COLLATE NOCASE, 'A'), greatest('b' COLLATE NOCASE, 'A')
+----
+A	b
+
+# stored in a view, a macro and a CHECK constraint
+statement ok
+CREATE VIEW lv AS SELECT id, least(a, b) AS l, greatest(a, b) AS g FROM t;
+
+query III
+SELECT * FROM lv WHERE id <= 3 ORDER BY id
+----
+1	1 month	45 days
+2	2 months	3 months
+3	1 month	45 days
+
+statement ok
+CREATE MACRO smaller(x, y) AS least(x, y);
+
+query II
+SELECT smaller(INTERVAL '1 month', INTERVAL '45 days'), smaller(TIMETZ '12:00:00+00', TIMETZ '12:30:00+02')
+----
+1 month	12:30:00+02
+
+statement ok
+CREATE TABLE chk(a INTERVAL, b INTERVAL, CHECK (least(a, b) >= INTERVAL '31 days'));
+
+statement error
+INSERT INTO chk VALUES (INTERVAL '1 month', INTERVAL '45 days')
+----
+CHECK constraint failed
+
+statement ok
+INSERT INTO chk VALUES (INTERVAL '32 days', INTERVAL '45 days')
+
+# nested values that hold an INTERVAL or a TIMETZ are ordered as the comparison operators order them
+query IIII
+SELECT least([INTERVAL '1 month'], [INTERVAL '40 days']), greatest([INTERVAL '1 month'], [INTERVAL '40 days']), [INTERVAL '1 month'] < [INTERVAL '40 days'], typeof(least([INTERVAL '1 month'], [INTERVAL '40 days']))
+----
+[1 month]	[40 days]	true	INTERVAL[]
+
+query II
+SELECT least({'a': INTERVAL '1 month'}, {'a': INTERVAL '40 days'}), greatest({'a': INTERVAL '1 month'}, {'a': INTERVAL '40 days'})
+----
+{'a': 1 month}	{'a': 40 days}
+
+query III
+SELECT least(['12:00:00+05'::TIMETZ], ['10:00:00+00'::TIMETZ]), greatest(['12:00:00+05'::TIMETZ], ['10:00:00+00'::TIMETZ]), ['12:00:00+05'::TIMETZ] < ['10:00:00+00'::TIMETZ]
+----
+['12:00:00+05']	['10:00:00+00']	true
+
+query III
+SELECT least({'t': '12:00:00+05'::TIMETZ}, {'t': '10:00:00+00'::TIMETZ}), greatest({'t': '12:00:00+05'::TIMETZ}, {'t': '10:00:00+00'::TIMETZ}), {'t': '12:00:00+05'::TIMETZ} < {'t': '10:00:00+00'::TIMETZ}
+----
+{'t': '12:00:00+05'}	{'t': '10:00:00+00'}	true
+
+# maps and arrays
+query III
+SELECT least(MAP {'k': INTERVAL '1 month'}, MAP {'k': INTERVAL '40 days'}), greatest(MAP {'k': INTERVAL '1 month'}, MAP {'k': INTERVAL '40 days'}), MAP {'k': INTERVAL '1 month'} < MAP {'k': INTERVAL '40 days'}
+----
+{k=1 month}	{k=40 days}	true
+
+query III
+SELECT least([INTERVAL '1 month', INTERVAL '1 day']::INTERVAL[2], [INTERVAL '40 days', INTERVAL '1 day']::INTERVAL[2]), greatest([INTERVAL '1 month', INTERVAL '1 day']::INTERVAL[2], [INTERVAL '40 days', INTERVAL '1 day']::INTERVAL[2]), typeof(least([INTERVAL '1 month']::INTERVAL[1], [INTERVAL '40 days']::INTERVAL[1]))
+----
+[1 month, 1 day]	[40 days, 1 day]	INTERVAL[1]
+
+query II
+SELECT least(['12:00:00+05'::TIMETZ]::TIMETZ[1], ['10:00:00+00'::TIMETZ]::TIMETZ[1]), ['12:00:00+05'::TIMETZ]::TIMETZ[1] < ['10:00:00+00'::TIMETZ]::TIMETZ[1]
+----
+['12:00:00+05']	true
+
+# the operators compare the keys of a MAP that holds a TIMETZ as they are stored: least agrees with them
+query II
+SELECT least(MAP {'k': '12:00:00+05'::TIMETZ}, MAP {'k': '10:00:00+00'::TIMETZ}), MAP {'k': '12:00:00+05'::TIMETZ} < MAP {'k': '10:00:00+00'::TIMETZ}
+----
+{k='10:00:00+00'}	false
+
+# deeper nesting, and a field in front of the interval that decides first
+query III
+SELECT least([{'i': INTERVAL '1 month'}], [{'i': INTERVAL '40 days'}]), greatest({'l': [INTERVAL '1 month']}, {'l': [INTERVAL '40 days']}), least([['12:00:00+05'::TIMETZ]], [['10:00:00+00'::TIMETZ]])
+----
+[{'i': 1 month}]	{'l': [40 days]}	[['12:00:00+05']]
+
+query III
+SELECT least({'n': 1, 'i': INTERVAL '1 month'}, {'n': 1, 'i': INTERVAL '40 days'}), least({'n': 2, 'i': INTERVAL '1 month'}, {'n': 1, 'i': INTERVAL '40 days'}), greatest({'n': 1, 'i': INTERVAL '1 month'}, {'n': 1, 'i': INTERVAL '40 days'})
+----
+{'n': 1, 'i': 1 month}	{'n': 1, 'i': 40 days}	{'n': 1, 'i': 40 days}
+
+# equal values return the first argument as it is stored; three arguments; one argument; NULL arguments
+query IIIIIIII
+SELECT least([INTERVAL '30 days'], [INTERVAL '1 month']), least([INTERVAL '1 month'], [INTERVAL '30 days']), greatest([INTERVAL '30 days'], [INTERVAL '1 month']), least([INTERVAL '2 months'], [INTERVAL '40 days'], [INTERVAL '1 month']), greatest([INTERVAL '2 months'], [INTERVAL '40 days'], [INTERVAL '1 month']), least([INTERVAL '45 days']), least(NULL::INTERVAL[], [INTERVAL '45 days'], NULL), greatest(NULL::INTERVAL[], NULL)
+----
+[30 days]	[1 month]	[30 days]	[1 month]	[2 months]	[45 days]	[45 days]	NULL
+
+# NULL elements and lists of different lengths order as the operators order them
+query IIIII
+SELECT least([NULL]::INTERVAL[], [INTERVAL '1 day']), greatest([NULL]::INTERVAL[], [INTERVAL '1 day']), [NULL]::INTERVAL[] < [INTERVAL '1 day'], least({'a': NULL::INTERVAL}, {'a': INTERVAL '1 day'}), {'a': NULL::INTERVAL} < {'a': INTERVAL '1 day'}
+----
+[1 day]	[NULL]	false	{'a': 1 day}	false
+
+query IIII
+SELECT least([INTERVAL '1 month'], [INTERVAL '1 month', INTERVAL '1 day']), greatest([INTERVAL '1 month'], [INTERVAL '1 month', INTERVAL '1 day']), [INTERVAL '1 month'] < [INTERVAL '1 month', INTERVAL '1 day'], least([]::INTERVAL[], [INTERVAL '1 day'])
+----
+[1 month]	[1 month, 1 day]	true	[]
+
+# columns with NULL rows and NULL elements
+statement ok
+CREATE TABLE nt(id INTEGER, a INTERVAL[], b INTERVAL[], c STRUCT(t TIMETZ, i INTERVAL));
+
+statement ok
+INSERT INTO nt VALUES (1, [INTERVAL '1 month'], [INTERVAL '45 days'], {'t': '12:00:00+00', 'i': INTERVAL '1 month'}), (2, [INTERVAL '2 months', INTERVAL '1 day'], [INTERVAL '3 months'], {'t': '12:30:00+02', 'i': INTERVAL '45 days'}), (3, NULL, [INTERVAL '1 month'], NULL), (4, [NULL], [INTERVAL '1 month'], {'t': NULL, 'i': INTERVAL '1 month'}), (5, NULL, NULL, NULL), (6, [INTERVAL '30 days'], [INTERVAL '1 month'], {'t': '12:00:00+00', 'i': INTERVAL '30 days'});
+
+query IIII
+SELECT id, least(a, b), greatest(a, b), a < b FROM nt ORDER BY id
+----
+1	[1 month]	[45 days]	true
+2	[2 months, 1 day]	[3 months]	true
+3	[1 month]	[1 month]	NULL
+4	[1 month]	[NULL]	false
+5	NULL	NULL	NULL
+6	[30 days]	[30 days]	false
+
+query III
+SELECT id, least(a, b) IS NOT DISTINCT FROM (SELECT min(x) FROM unnest([a, b]) u(x)), greatest(a, b) IS NOT DISTINCT FROM (SELECT max(x) FROM unnest([a, b]) u(x)) FROM nt ORDER BY id
+----
+1	true	true
+2	true	true
+3	true	true
+4	true	true
+5	true	true
+6	true	true
+
+# a struct column beside a constant: the TIMETZ field decides by its instant, 12:30:00+02 is before 12:00:00+00
+query III
+SELECT id, least(c, {'t': '12:30:00+02'::TIMETZ, 'i': INTERVAL '40 days'}), greatest(c, {'t': '12:30:00+02'::TIMETZ, 'i': INTERVAL '40 days'}) FROM nt ORDER BY id
+----
+1	{'t': '12:30:00+02', 'i': 40 days}	{'t': '12:00:00+00', 'i': 1 month}
+2	{'t': '12:30:00+02', 'i': 40 days}	{'t': '12:30:00+02', 'i': 45 days}
+3	{'t': '12:30:00+02', 'i': 40 days}	{'t': '12:30:00+02', 'i': 40 days}
+4	{'t': '12:30:00+02', 'i': 40 days}	{'t': NULL, 'i': 1 month}
+5	{'t': '12:30:00+02', 'i': 40 days}	{'t': '12:30:00+02', 'i': 40 days}
+6	{'t': '12:30:00+02', 'i': 40 days}	{'t': '12:00:00+00', 'i': 30 days}
+
+query II
+SELECT least(a, b, [INTERVAL '1 month']), greatest(a, b, [INTERVAL '1 month']) FROM nt ORDER BY id
+----
+[1 month]	[45 days]
+[1 month]	[3 months]
+[1 month]	[1 month]
+[1 month]	[NULL]
+[1 month]	[1 month]
+[30 days]	[30 days]
+
+# more rows than one vector, with a selection and NULLs: the picked value compares as the CASE form
+statement ok
+CREATE TABLE nbig AS SELECT range AS id, CASE WHEN range % 7 = 0 THEN NULL ELSE [to_days(CAST(range % 61 AS INTEGER))] END AS a, CASE WHEN range % 11 = 0 THEN NULL ELSE [to_months(CAST(range % 3 AS INTEGER)), to_days(CAST(range % 5 AS INTEGER))] END AS b FROM range(5000);
+
+query IIII
+SELECT count(*), count(least(a, b)), count(*) FILTER (WHERE least(a, b) IS DISTINCT FROM CASE WHEN a IS NULL THEN b WHEN b IS NULL THEN a WHEN b < a THEN b ELSE a END), count(*) FILTER (WHERE greatest(a, b) IS DISTINCT FROM CASE WHEN a IS NULL THEN b WHEN b IS NULL THEN a WHEN b > a THEN b ELSE a END) FROM nbig WHERE id % 3 <> 1
+----
+3333	3289	0	0
+
+statement ok
+CREATE TABLE tbig AS SELECT range AS id, CASE WHEN range % 7 = 0 THEN NULL ELSE [make_time(CAST(range % 24 AS BIGINT), 0, 0)::TIMETZ] END AS a, [TIMETZ '12:00:00+02'] AS b FROM range(5000);
+
+query IIII
+SELECT count(*), count(least(a, b)), count(*) FILTER (WHERE least(a, b) IS DISTINCT FROM CASE WHEN a IS NULL THEN b WHEN b < a THEN b ELSE a END), count(*) FILTER (WHERE greatest(a, b) IS DISTINCT FROM CASE WHEN a IS NULL THEN b WHEN b > a THEN b ELSE a END) FROM tbig
+----
+5000	5000	0	0
+
+# nested types without an INTERVAL or TIMETZ keep their kernel
+query IIII
+SELECT least([1], [2]), greatest(['b'], ['a']), least({'a': 1}, {'a': 2}), least([NULL]::INT[], [1])
+----
+[1]	[b]	{'a': 1}	[1]

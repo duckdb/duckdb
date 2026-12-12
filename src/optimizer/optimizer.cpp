@@ -491,10 +491,15 @@ void Optimizer::RunBuiltInOptimizers() {
 		plan = limit_pushdown.Optimize(std::move(plan));
 	});
 
-	RunOptimizer(OptimizerType::ROW_GROUP_PRUNER, [&]() {
-		RowGroupPruner row_group_pruner(context);
-		plan = row_group_pruner.Optimize(std::move(plan));
-	});
+	// order row groups by their statistics and prune them for ORDER BY + LIMIT/OFFSET
+	// Skip when the plan contains a DML CTE. The row groups to skip for the OFFSET are chosen from the
+	// row group statistics at plan time, which the DML CTE can invalidate before the scan runs.
+	if (!plan->CTEContainsDML()) {
+		RunOptimizer(OptimizerType::ROW_GROUP_PRUNER, [&]() {
+			RowGroupPruner row_group_pruner(context);
+			plan = row_group_pruner.Optimize(std::move(plan));
+		});
+	}
 
 	// perform sampling pushdown
 	RunOptimizer(OptimizerType::SAMPLING_PUSHDOWN, [&]() {
@@ -587,10 +592,13 @@ void Optimizer::RunBuiltInOptimizers() {
 	});
 
 	// split pipelines into partitions and union them back together
-	RunOptimizer(OptimizerType::PARTITIONED_EXECUTION, [&]() {
-		PartitionedExecution partitioned_execution(*this, plan);
-		partitioned_execution.Optimize(plan);
-	});
+	// DML CTEs can invalidate the table statistics captured during planning.
+	if (!plan->CTEContainsDML()) {
+		RunOptimizer(OptimizerType::PARTITIONED_EXECUTION, [&]() {
+			PartitionedExecution partitioned_execution(*this, plan);
+			partitioned_execution.Optimize(plan);
+		});
+	}
 
 	// Generate join filters before row-number and scan-expression rewrites.
 	RunOptimizer(OptimizerType::JOIN_FILTER_PUSHDOWN, [&]() {

@@ -20,9 +20,11 @@ namespace duckdb {
 class AttachedDatabase;
 class Allocator;
 class BoundConstraint;
+class BoundIndex;
 class Catalog;
 class CollectionScanState;
 class ColumnDefinition;
+class ConflictManager;
 class DataChunk;
 class DataTable;
 class DuckTableEntry;
@@ -128,6 +130,8 @@ public:
 	//! Removes the rows of this storage that were appended to the indexes of the table at [row_start, row_end)
 	ErrorData RevertAppendToIndexes(DuckTransaction &transaction, row_t row_start, row_t row_end);
 	void AppendToDeleteIndexes(Vector &row_ids, DataChunk &delete_chunk);
+	//! Removes the transaction-local indexes of the indexes that have left the table
+	void RemoveDroppedIndexes();
 
 	//! Create an optimistic row group collection for this table.
 	//! Returns the index into the optimistic_collections vector for newly created collection.
@@ -168,12 +172,16 @@ public:
 	idx_t EstimatedSize() const;
 	bool IsEmpty() const;
 	void InsertEntry(DataTable &table, shared_ptr<LocalTableStorage> entry);
+	//! The lock of a table that a constraint index the transaction adds is published and initialized under
+	StorageLock &GetNewIndexLock(const DataTable &table);
 
 private:
 	mutable mutex table_storage_lock;
 	reference_map_t<const DataTable, shared_ptr<LocalTableStorage>> table_storage;
 	//! The old versions of the tables whose storage was replaced by an ALTER
 	reference_set_t<const DataTable> altered_tables;
+	//! Kept for the transaction, independent of the storage of the table, which an index can precede
+	reference_map_t<const DataTable, unique_ptr<StorageLock>> new_index_locks;
 };
 
 //! The LocalStorage class holds appends that have not been committed yet
@@ -230,8 +238,8 @@ public:
 	//! Delete a set of rows from the local storage
 	idx_t Delete(Context &context, DataTable &table, DuckTableEntry &table_entry, Vector &row_ids, idx_t count);
 	//! Update a set of rows in the local storage
-	void Update(DataTable &table, DuckTableEntry &table_entry, Vector &row_ids, const vector<PhysicalIndex> &column_ids,
-	            DataChunk &data);
+	void Update(Context &context, DataTable &table, DuckTableEntry &table_entry, Vector &row_ids,
+	            const vector<PhysicalIndex> &column_ids, DataChunk &data);
 
 	//! Commits the local storage, writing it to the WAL and completing the commit
 	void Commit(Context &context, optional_ptr<StorageCommitState> commit_state);
@@ -261,8 +269,28 @@ public:
 	bool CanFetch(DataTable &table, const row_t row_id);
 	TableIndexList &GetIndexes(Context &context, DataTable &table);
 	shared_ptr<LocalTableStorage> GetStorage(const DataTable &table);
+	shared_ptr<LocalTableStorage> GetOrCreateStorage(Context &context, DataTable &table);
 
 	void VerifyNewConstraint(Context &context, DataTable &parent, const BoundConstraint &constraint);
+	//! Verifies the transaction-local unique indexes of the table for an append
+	void VerifyUniqueIndexes(Context &context, DataTable &table, DataChunk &chunk,
+	                         optional_ptr<ConflictManager> manager);
+	//! Waits until a new index of the transaction on the table holds the rows the transaction appended and the keys
+	//! it deleted
+	unique_ptr<StorageLockKey> LockNewIndexShared(const DataTable &table);
+
+	//! The storage of a table and its locks while a constraint index the transaction adds is published and initialized
+	struct NewIndexState {
+		shared_ptr<LocalTableStorage> storage;
+		unique_ptr<StorageLockKey> append_key;
+		unique_ptr<StorageLockKey> index_key;
+	};
+	//! Locks the storage of the table for a constraint index the transaction adds, before the index is published
+	NewIndexState PrepareIndexesOfNewIndex(ClientContext &context, DataTable &table, const BoundIndex &index);
+	//! Gives the published index the transaction-local indexes it would have had if the table had carried it, which
+	//! hold the rows the transaction appended and the keys it deleted
+	void InitializeIndexesOfNewIndex(ClientContext &context, DataTable &table, IndexEntry &index_entry,
+	                                 NewIndexState &state);
 
 	DuckTransaction &GetTransaction() const {
 		return transaction;
@@ -281,6 +309,10 @@ private:
 	};
 
 	DuckTransaction &transaction;
+	//! Also holds the new index lock of every table. It is held exclusively while a constraint index the transaction
+	//! adds to the table is published and gets its transaction-local indexes, shared by the statements that verify
+	//! constraints against the table, update or delete its rows. It follows the append lock of the storage of the
+	//! table and precedes its flush lock.
 	LocalTableManager table_manager;
 	bool synced_flushed_blocks = false;
 

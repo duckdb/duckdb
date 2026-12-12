@@ -1,5 +1,6 @@
 #include "duckdb/storage/table/table_index_list.hpp"
 #include "duckdb/common/assert.hpp"
+#include "duckdb/common/exception/transaction_exception.hpp"
 #include "duckdb/common/shared_ptr_ipp.hpp"
 #include "duckdb/common/typedefs.hpp"
 #include "duckdb/common/unique_ptr.hpp"
@@ -122,17 +123,19 @@ shared_ptr<IndexEntry> TableIndexList::AddIndex(unique_ptr<Index> index, idx_t i
 }
 
 shared_ptr<IndexEntry> TableIndexList::AddBuildingIndex(const BoundIndex &index_template, transaction_t build_commit,
-                                                        transaction_t build_transaction) {
+                                                        transaction_t build_transaction, idx_t build_query) {
 	annotated_lock_guard lock(index_entries_lock);
-	auto index_entry = make_shared_ptr<IndexEntry>(index_template, build_commit, build_transaction);
+	auto index_entry = make_shared_ptr<IndexEntry>(index_template, build_commit, build_transaction, build_query);
 	index_entries.push_back(index_entry);
 	return index_entry;
 }
 
-shared_ptr<IndexEntry> TableIndexList::FindBuildingIndex(transaction_t build_transaction) const {
+shared_ptr<IndexEntry> TableIndexList::FindBuildingIndex(transaction_t build_transaction, idx_t build_query) const {
 	annotated_lock_guard lock(index_entries_lock);
 	for (auto &entry : index_entries) {
-		if (entry->IsBuilding() && entry->GetBuildTransaction() == build_transaction) {
+		// connections that share a transaction can build indexes on the table at the same time
+		if (entry->IsBuilding() && entry->GetBuildTransaction() == build_transaction &&
+		    entry->GetBuildQuery() == build_query) {
 			return entry;
 		}
 	}
@@ -169,6 +172,30 @@ void TableIndexList::InitializeLocalIndexes(TableIndexList &delete_indexes, Tabl
 	annotated_lock_guard lock(index_entries_lock);
 	for (const auto &entry : index_entries) {
 		entry->InitializeLocalIndexes(delete_indexes, append_indexes);
+	}
+}
+
+void TableIndexList::RemoveDroppedLocalIndexes(TableIndexList &local_indexes) const {
+	D_ASSERT(this != &local_indexes);
+	vector<idx_t> dropped_oids;
+	{
+		annotated_lock_guard local_lock(local_indexes.index_entries_lock);
+		for (const auto &local_entry : local_indexes.index_entries) {
+			dropped_oids.push_back(local_entry->GetIndexOid());
+		}
+	}
+	if (dropped_oids.empty()) {
+		return;
+	}
+	{
+		annotated_lock_guard lock(index_entries_lock);
+		for (const auto &entry : index_entries) {
+			dropped_oids.erase(std::remove(dropped_oids.begin(), dropped_oids.end(), entry->GetIndexOid()),
+			                   dropped_oids.end());
+		}
+	}
+	for (const auto index_oid : dropped_oids) {
+		local_indexes.RemoveIndex(index_oid);
 	}
 }
 
@@ -339,15 +366,15 @@ void TableIndexList::VerifyBuffers() const {
 	}
 }
 
-void TableIndexList::VerifyUpdate(const vector<PhysicalIndex> &column_ids) const {
-#ifdef DEBUG
+void TableIndexList::VerifyUpdate(const vector<PhysicalIndex> &column_ids, const Identifier &table_name) const {
 	annotated_lock_guard lock(index_entries_lock);
 	for (const auto &entry : index_entries) {
-		entry->VerifyUpdate(column_ids);
+		if (entry->IndexIsUpdated(column_ids)) {
+			throw TransactionException("Transaction conflict: an index on a column that the UPDATE of table %s "
+			                           "changes was created after the UPDATE was planned",
+			                           table_name);
+		}
 	}
-#else
-	(void)column_ids;
-#endif
 }
 
 vector<IndexInfo> TableIndexList::GetStorageInfo() const {

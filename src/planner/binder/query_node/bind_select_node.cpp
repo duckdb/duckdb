@@ -307,13 +307,17 @@ static unique_ptr<Expression> FinalizeBindOrderExpression(unique_ptr<Expression>
 	case LogicalTypeId::STRUCT: {
 		// collation
 		auto &struct_values = StructValue::GetChildren(constant.GetValue());
-		if (struct_values.size() > 2) {
-			throw InternalException("Expected one or two children: index and optional collation");
+		if (struct_values.size() > 3) {
+			throw InternalException("Expected one to three children: index, collation and select-list entry marker");
 		}
 		auto index = UBigIntValue::Get(struct_values[0]);
 		string collation;
-		if (struct_values.size() == 2) {
+		if (struct_values.size() >= 2) {
 			collation = StringValue::Get(struct_values[1]);
+		}
+		if (struct_values.size() == 3) {
+			// the index of a select-list entry moves when an entry in front of it expands
+			index = bind_state.GetFinalIndex(index).GetIndex();
 		}
 		auto result = CreateOrderExpression(std::move(expr), names, sql_types, table_index, ProjectionIndex(index));
 		if (!collation.empty()) {
@@ -587,11 +591,21 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 		// bind any star expressions in the WHERE clause
 		BindWhereStarExpression(statement.where_clause);
 	}
-	for (idx_t i = 0; i < statement.groups.group_expressions.size(); i++) {
+	for (idx_t i = 0; i < statement.groups.group_expressions.size();) {
 		auto &grp = statement.groups.group_expressions[i];
 		ExpressionBinder::QualifyColumnNames(*this, grp);
 
-		GroupBinder::ReplaceSelectRef(statement, bind_state, ProjectionIndex(i), grp);
+		auto earlier = GroupBinder::ReplaceSelectRef(statement, bind_state, ProjectionIndex(i), grp);
+		if (!earlier.IsValid()) {
+			earlier = GroupBinder::FindDuplicateGroup(bind_state, ProjectionIndex(i), *grp);
+		}
+		if (earlier.IsValid()) {
+			// this term is an earlier term again, as it refers to the same select list entry (GROUP BY 1, k), or it is
+			// the same expression now that select list references are replaced (GROUP BY 1, a % 2).
+			// the parser keeps one group for a term that is written twice (GROUP BY k, k), and so does the binder
+			GroupBinder::FoldDuplicateGroup(statement.groups, bind_state, ProjectionIndex(i), earlier);
+			continue;
+		}
 
 		// set up a mapping of expression -> group index so we can map expressions in the select list / having to groups
 		auto grp_copy = grp->Copy();
@@ -600,6 +614,7 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 			bind_state.has_compound_groups = true;
 		}
 		bind_state.unbound_groups.push_back(std::move(grp_copy));
+		i++;
 	}
 
 	if (statement.qualify) {
@@ -715,7 +730,14 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 		// where the flag would have no consumer, so such items bind as plain subqueries
 		select_binder.SetTransportTryErrors(i == 0 && IsBindingTrySubquery() &&
 		                                    statement.aggregate_handling != AggregateHandling::FORCE_AGGREGATES);
-		auto expr = select_binder.Bind(statement.select_list[i], &result_type, true);
+		unique_ptr<Expression> expr;
+		auto group_entry = bind_state.used_group_aliases.find(i);
+		if (group_entry != bind_state.used_group_aliases.end()) {
+			// a GROUP BY term took over this entry, so it refers to that group by position and not by a name
+			expr = select_binder.BindGroupReference(statement.select_list[i], group_entry->second, &result_type);
+		} else {
+			expr = select_binder.Bind(statement.select_list[i], &result_type, true);
+		}
 		select_binder.SetTransportTryErrors(false);
 		bool is_original_column = i < result.column_count;
 		bool can_group_by_all =
@@ -893,6 +915,10 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 	result_statement.types = result.types;
 	result_statement.names = result.names;
 	result_statement.plan = CreatePlan(result);
+	for (idx_t i = 0; i < result.bind_state.original_expressions.size(); i++) {
+		result_statement.extra_info.original_expression_columns.push_back(
+		    result.bind_state.GetFinalIndex(i).GetIndex());
+	}
 	result_statement.extra_info.original_expressions = std::move(result.bind_state.original_expressions);
 	return result_statement;
 }

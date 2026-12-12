@@ -8,6 +8,7 @@
 #include "duckdb/common/encryption_key_manager.hpp"
 #include "duckdb/common/exception/transaction_exception.hpp"
 #include "duckdb/common/numeric_utils.hpp"
+#include "duckdb/common/set.hpp"
 #include "duckdb/common/serializer/binary_deserializer.hpp"
 #include "duckdb/common/serializer/buffered_file_reader.hpp"
 #include "duckdb/common/serializer/memory_stream.hpp"
@@ -15,6 +16,7 @@
 #include "duckdb/common/enums/checkpoint_abort.hpp"
 #include "duckdb/execution/index/art/art.hpp"
 #include "duckdb/execution/index/index_type_set.hpp"
+#include "duckdb/execution/index/unbound_index.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/client_data.hpp"
@@ -44,6 +46,7 @@
 #include "duckdb/transaction/duck_transaction.hpp"
 #include "duckdb/storage/data_table.hpp"
 #include "duckdb/storage/table/row_group_collection.hpp"
+#include "duckdb/storage/table/scan_state.hpp"
 #include "duckdb/main/profiler/metrics.hpp"
 #include "duckdb/main/query_profiler.hpp"
 
@@ -257,6 +260,37 @@ public:
 		return deserialize_only;
 	}
 
+	//! Whether the (not yet replayed) entry is a WAL_FLUSH entry
+	bool IsFlushEntry() {
+		deserializer.Begin();
+		return deserializer.ReadProperty<WALType>(100, "wal_type") == WALType::WAL_FLUSH;
+	}
+
+	//! Whether a WAL_FLUSH entry follows in the WAL, so that the entries before it belong to a committed transaction
+	static bool FlushEntryFollows(ReplayState &state_p, BufferedFileReader &stream) {
+		try {
+			while (!stream.Finished()) {
+				auto deserializer = GetEntryDeserializer(state_p, stream, true);
+				try {
+					if (deserializer.IsFlushEntry()) {
+						return true;
+					}
+				} catch (std::exception &ex) {
+					// keep looking past another entry that was read in full but cannot be deserialized
+					if (ErrorData(ex).Type() != ExceptionType::SERIALIZATION) {
+						throw;
+					}
+				}
+			}
+		} catch (std::exception &ex) {
+			// a serialization exception signals that the WAL is torn behind the entry
+			if (ErrorData(ex).Type() != ExceptionType::SERIALIZATION) {
+				throw;
+			}
+		}
+		return false;
+	}
+
 	static void ThrowVersionError(idx_t checkpoint_iteration, idx_t expected_checkpoint_iteration);
 
 protected:
@@ -338,6 +372,10 @@ protected:
 
 private:
 	void ReplayIndexData(IndexStorageInfo &info);
+	//! Removes the rows the transaction deleted before it created the index from the index
+	void RemoveReplayedDeletesFromIndex(DataTable &storage, Index &index);
+	//! Removes the rows the transaction deletes now from the indexes it created before
+	void RemoveDeletesFromReplayIndexes(DataTable &storage, Vector &row_ids, idx_t count);
 
 private:
 	ReplayState &state;
@@ -500,6 +538,7 @@ unique_ptr<WriteAheadLog> WriteAheadLogReplayer::ReplayLog(unique_ptr<FileHandle
 	idx_t last_wal_flush_end = 0;
 	idx_t checkpoint_truncate_offset = 0;
 	idx_t last_wal_flush_row_group_blocks = 0;
+	bool unreadable_committed_entry = false;
 	try {
 		idx_t replay_entry_count = 0;
 		while (true) {
@@ -507,7 +546,17 @@ unique_ptr<WriteAheadLog> WriteAheadLogReplayer::ReplayLog(unique_ptr<FileHandle
 			// read the current entry (deserialize only)
 			checkpoint_state.current_position = reader.CurrentOffset();
 			auto deserializer = WriteAheadLogDeserializer::GetEntryDeserializer(checkpoint_state, reader, true);
-			auto is_wal_flush = deserializer.ReplayEntry();
+			bool is_wal_flush;
+			try {
+				is_wal_flush = deserializer.ReplayEntry();
+			} catch (std::exception &ex) {
+				// Entries with a checksum are read in full and verified before they are deserialized. If the commit of
+				// such an entry made it to the WAL, the entry is not the torn end of the WAL.
+				if (ErrorData(ex).Type() == ExceptionType::SERIALIZATION && checkpoint_state.wal_version != 1) {
+					unreadable_committed_entry = WriteAheadLogDeserializer::FlushEntryFollows(checkpoint_state, reader);
+				}
+				throw;
+			}
 			if (checkpoint_state.checkpoint_position.IsValid() && !checkpoint_state.checkpoint_end_position.IsValid()) {
 				checkpoint_state.checkpoint_end_position = reader.CurrentOffset();
 				checkpoint_truncate_offset = last_wal_flush_end;
@@ -529,7 +578,8 @@ unique_ptr<WriteAheadLog> WriteAheadLogReplayer::ReplayLog(unique_ptr<FileHandle
 	} catch (std::exception &ex) { // LCOV_EXCL_START
 		ErrorData error(ex);
 		// ignore serialization exceptions - they signal a torn WAL
-		if (Settings::Get<DebugAbortOnWalFailureSetting>(config) || error.Type() != ExceptionType::SERIALIZATION) {
+		if (Settings::Get<DebugAbortOnWalFailureSetting>(config) || error.Type() != ExceptionType::SERIALIZATION ||
+		    unreadable_committed_entry) {
 			con.Rollback();
 			error.Throw("Failure while replaying WAL file \"" + wal_path + "\": ");
 		}
@@ -693,12 +743,9 @@ unique_ptr<WriteAheadLog> WriteAheadLogReplayer::ReplayLog(unique_ptr<FileHandle
 		// exception thrown in WAL replay: rollback
 		con.Query("ROLLBACK");
 		ErrorData error(ex);
-		// serialization failure means a truncated WAL
-		// these failures are ignored unless abort_on_wal_failure is true
-		// other failures always result in an error
-		if (Settings::Get<DebugAbortOnWalFailureSetting>(config) || error.Type() != ExceptionType::SERIALIZATION) {
-			error.Throw("Failure while replaying WAL file \"" + wal_path + "\": ");
-		}
+		// The entries up to the last WAL_FLUSH were read in full by the scan above, so a failure to replay one of them
+		// is not a truncated WAL. Ignoring it would silently drop its transaction and every transaction behind it.
+		error.Throw("Failure while replaying WAL file \"" + wal_path + "\": ");
 	} catch (...) {
 		// exception thrown in WAL replay: rollback
 		con.Query("ROLLBACK");
@@ -937,6 +984,77 @@ void ReplayWithoutIndex(ClientContext &context, Catalog &catalog, AlterInfo &inf
 	catalog.Alter(context, info);
 }
 
+//! The indexed columns of the index, deduplicated and in table order
+static vector<StorageIndex> IndexedColumnIds(const Index &index) {
+	set<column_t> column_set(index.GetColumnIds().begin(), index.GetColumnIds().end());
+	vector<StorageIndex> column_ids;
+	for (auto column_id : column_set) {
+		column_ids.emplace_back(column_id);
+	}
+	return column_ids;
+}
+
+//! Removes rows the replayed transaction deleted from an index it created. The image of the index in the WAL still
+//! holds them, as it was written before the commit removed them from the index. The columns in fetched are the
+//! indexed columns, in table order.
+static void RemoveFromReplayIndex(Index &index, const vector<LogicalType> &table_types,
+                                  const vector<StorageIndex> &column_ids, DataChunk &fetched, Vector &row_ids) {
+	// the index expressions refer to all table columns
+	DataChunk table_chunk;
+	table_chunk.InitializeEmpty(table_types);
+	idx_t fetched_idx = 0;
+	for (idx_t j = 0; j < table_types.size(); j++) {
+		if (fetched_idx < column_ids.size() && column_ids[fetched_idx].GetPrimaryIndex() == j) {
+			table_chunk.data[j].Reference(fetched.data[fetched_idx++]);
+			continue;
+		}
+		table_chunk.data[j].Reference(Value(table_types[j]), count_t(fetched.size()));
+	}
+	table_chunk.CheckCardinality(fetched.size());
+	if (!index.IsBound()) {
+		index.Cast<UnboundIndex>().BufferChunk(table_chunk, row_ids, BufferedIndexReplay::DEL_ENTRY);
+		return;
+	}
+	// a row with a NULL key is not in the index
+	index.Cast<BoundIndex>().TryDelete(table_chunk, row_ids);
+}
+
+void WriteAheadLogDeserializer::RemoveReplayedDeletesFromIndex(DataTable &storage, Index &index) {
+	auto &transaction = DuckTransaction::Get(context, db);
+	if (!transaction.DeletedFrom(storage)) {
+		return;
+	}
+	auto column_ids = IndexedColumnIds(index);
+	auto table_types = storage.GetTypes();
+	storage.ScanTransactionDeletes(transaction, column_ids, [&](DataChunk &chunk, Vector &row_ids) {
+		RemoveFromReplayIndex(index, table_types, column_ids, chunk, row_ids);
+	});
+}
+
+void WriteAheadLogDeserializer::RemoveDeletesFromReplayIndexes(DataTable &storage, Vector &row_ids, idx_t count) {
+	auto &transaction = DuckTransaction::Get(context, db);
+	auto table_types = storage.GetTypes();
+	for (auto &info : state.replay_index_infos) {
+		if (info.table_oid != state.current_table->oid) {
+			continue;
+		}
+		auto column_ids = IndexedColumnIds(*info.index);
+		vector<LogicalType> types;
+		for (auto &column_id : column_ids) {
+			types.push_back(table_types[column_id.GetPrimaryIndex()]);
+		}
+		DataChunk fetched;
+		fetched.Initialize(Allocator::Get(db), types);
+		ColumnFetchState fetch_state(context.GetContext());
+		storage.Fetch(transaction, fetched, column_ids, row_ids, count, fetch_state);
+		if (fetched.size() != count) {
+			// the delete reports the conflict for a row the transaction cannot see
+			continue;
+		}
+		RemoveFromReplayIndex(*info.index, table_types, column_ids, fetched, row_ids);
+	}
+}
+
 void WriteAheadLogDeserializer::ReplayIndexData(IndexStorageInfo &info) {
 	D_ASSERT(info.IsValid() && !info.name.empty());
 
@@ -1031,6 +1149,8 @@ void WriteAheadLogDeserializer::ReplayAlter() {
 	auto index_instance =
 	    storage.CreateConstraintIndex(column_list, unique_info.GetLogicalIndexes(column_list),
 	                                  unique_info.GetIndexConstraintType(), std::move(index_storage_info));
+
+	RemoveReplayedDeletesFromIndex(storage, *index_instance);
 
 	auto &table_index_list = storage.GetDataTableInfo()->GetIndexes();
 	auto index_oid = DatabaseManager::Get(context).NextOid();
@@ -1286,6 +1406,7 @@ void WriteAheadLogDeserializer::ReplayCreateIndex() {
 
 	// add the index to the storage
 	auto unbound_index = make_uniq<UnboundIndex>(std::move(create_info), std::move(index_info), io_manager, db);
+	RemoveReplayedDeletesFromIndex(storage, *unbound_index);
 
 	auto &table_index_list = storage.GetDataTableInfo()->GetIndexes();
 	state.replay_index_infos.emplace_back(table_index_list, std::move(unbound_index), table.oid, index_entry->oid,
@@ -1414,6 +1535,8 @@ void WriteAheadLogDeserializer::ReplayDelete() {
 			throw DataCorruptionException("Corrupt WAL: row ID for delete out of bounds");
 		}
 	}
+	// the rows must still be visible to fetch their keys
+	RemoveDeletesFromReplayIndexes(storage, row_identifiers, chunk.size());
 	TableDeleteState delete_state;
 	try {
 		storage.Delete(delete_state, context, *state.current_table, row_identifiers, chunk.size());

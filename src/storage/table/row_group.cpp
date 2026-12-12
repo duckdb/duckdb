@@ -1104,6 +1104,14 @@ void RowGroup::VerifyScannedValues(const DataChunk &chunk) {
 	}
 }
 
+//! Sets the update scan type of a column scan state and of the scan states of its child columns
+static void SetUpdateScanType(ColumnScanState &state, UpdateScanType update_type) {
+	state.update_scan_type = update_type;
+	for (auto &child_state : state.child_states) {
+		SetUpdateScanType(child_state, update_type);
+	}
+}
+
 // Row positions for one vector. Column filters operate on physical rows. A multi-column predicate can
 // also operate on compact inputs when a decoder gathers only the rows that passed the column filters.
 struct RowGroup::FilteredScan {
@@ -1230,7 +1238,7 @@ private:
 	void ReadColumn(idx_t i) {
 		auto &column = group.GetColumn(state.GetColumnIds()[i]);
 		auto &scan = state.column_scans[i];
-		scan.update_scan_type = options.update_type;
+		SetUpdateScanType(scan, options.update_type);
 		if (read_inputs && count == max_count) {
 			column.Scan(options.transaction, state.vector_index, scan, result.data[i], max_count);
 		} else {
@@ -1282,7 +1290,7 @@ void RowGroup::ProcessPreparedScan(ScanOptions options, CollectionScanState &sta
 		for (idx_t i = 0; i < column_ids.size(); i++) {
 			const auto &column = column_ids[i];
 			auto &col_data = GetColumn(column);
-			state.column_scans[i].update_scan_type = options.update_type;
+			SetUpdateScanType(state.column_scans[i], options.update_type);
 			// pass max_count explicitly, concurrent inserts can grow the column past the count captured at scan init
 			col_data.Scan(transaction, state.vector_index, state.column_scans[i], columns.data[i], max_count);
 			if (has_sample_selection) {

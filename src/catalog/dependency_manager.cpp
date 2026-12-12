@@ -58,7 +58,11 @@ MangledEntryName::MangledEntryName(const CatalogEntryInfo &info) {
 }
 
 MangledDependencyName::MangledDependencyName(const MangledEntryName &from, const MangledEntryName &to) {
-	this->name = Identifier(from.name + '\0' + to.name);
+	// the two names are joined by two null bytes. A mangled entry name is a list of non-empty parts joined by single
+	// null bytes, so it never holds two null bytes in a row and the key gives back both names. With a single null
+	// byte two different pairs can share a key when schema paths are nested, e.g. ("Sequence\0a\0s",
+	// "Table\0Table\0q\0t") and ("Sequence\0a\0s\0Table", "Table\0q\0t")
+	this->name = Identifier(from.name + string(2, '\0') + to.name);
 #ifdef DEBUG
 	auto count_nulls = [](const Identifier &id) {
 		idx_t count = 0;
@@ -67,8 +71,8 @@ MangledDependencyName::MangledDependencyName(const MangledEntryName &from, const
 		}
 		return count;
 	};
-	// the two mangled entry names (each Type\0[Schema\0...]Name) joined by a separator null byte
-	AssertMangledName(this->name.GetIdentifierName(), count_nulls(from.name) + count_nulls(to.name) + 1);
+	// the two mangled entry names (each Type\0[Schema\0...]Name) joined by the two separator null bytes
+	AssertMangledName(this->name.GetIdentifierName(), count_nulls(from.name) + count_nulls(to.name) + 2);
 #endif
 }
 
@@ -257,6 +261,8 @@ static string CatalogEntryInfoToString(const CatalogEntryInfo &entry) {
 void DependencyManager::CreateDependency(CatalogTransaction transaction, DependencyInfo &info) {
 	auto subject_entry = LookupEntry(transaction, info.subject.entry);
 	info.subject.oid = subject_entry ? subject_entry->oid : optional_idx();
+	auto dependent_entry = LookupEntry(transaction, info.dependent.entry);
+	info.dependent.oid = dependent_entry ? dependent_entry->oid : optional_idx();
 	if (!subject_entry) {
 		// a connection that shares the transaction dropped or renamed the entry in the meantime
 		throw TransactionException("Catalog write-write conflict: could not locate entry '%s'",
@@ -571,6 +577,36 @@ void DependencyManager::VerifyExistence(CatalogTransaction transaction, CatalogT
 		throw DependencyException("Could not commit creation of dependency, subject %s has been deleted",
 		                          object.SourceInfo().name);
 	}
+	// The subject can also be gone without a deleted entry in its place, when its schema was dropped (and possibly
+	// created again). It is not found now, but it was there for the transaction that created the dependency.
+	if (!lookup_result.result && !LookupEntry(transaction, info) && LookupEntry(snapshot_transaction, info)) {
+		throw DependencyException("Could not commit creation of dependency, subject %s has been deleted", name);
+	}
+	if (subject.flags.IsOwnership()) {
+		// The rules of an ownership link were checked when the statement ran. Check the owned entry and the rules
+		// again, against everything that has been committed since.
+		auto owner = LookupEntry(transaction, object.SourceInfo());
+		auto owned_entry = LookupEntry(transaction, object.EntryInfo());
+		if (owner && !owned_entry) {
+			throw DependencyException("Could not commit creation of dependency, subject %s has been deleted",
+			                          object.EntryInfo().name);
+		}
+		// An entry found by name may replace the one the link was created against
+		auto &owner_oid = object.Dependent().oid;
+		if (owner && owner_oid.IsValid() && owner->oid != owner_oid.GetIndex()) {
+			throw DependencyException("Could not commit creation of dependency, subject %s was dropped and "
+			                          "re-created by another transaction",
+			                          object.SourceInfo().name);
+		}
+		if (owned_entry && subject.oid.IsValid() && owned_entry->oid != subject.oid.GetIndex()) {
+			throw DependencyException("Could not commit creation of dependency, subject %s was dropped and "
+			                          "re-created by another transaction",
+			                          object.EntryInfo().name);
+		}
+		if (owner && owned_entry) {
+			VerifyOwnership(transaction, *owner, *owned_entry);
+		}
+	}
 	// The subject still exists by name - check if it is the same object the dependency was created against
 	if (!subject.flags.IsOwnership() && subject.oid.IsValid() && lookup_result.result &&
 	    lookup_result.result->oid != subject.oid.GetIndex()) {
@@ -868,6 +904,20 @@ void DependencyManager::AddOwnership(CatalogTransaction transaction, CatalogEntr
 	if (IsSystemEntry(entry) || IsSystemEntry(owner)) {
 		return;
 	}
+	VerifyOwnership(transaction, owner, entry);
+
+	DependencyInfo info {
+	    /*dependent = */ DependencyDependent {GetLookupProperties(owner), DependencyDependentFlags().SetOwnedBy()},
+	    /*subject = */ DependencySubject {GetLookupProperties(entry), DependencySubjectFlags().SetOwnership(),
+	                                      optional_idx()}};
+	CreateDependency(transaction, info);
+}
+
+void DependencyManager::VerifyOwnership(CatalogTransaction transaction, CatalogEntry &owner, CatalogEntry &entry) {
+	// An entry cannot own itself
+	if (&owner == &entry) {
+		throw DependencyException("%s can not become its own owner. Cannot have circular dependencies", entry.name);
+	}
 
 	// If the owner is already owned by something else, throw an error
 	const auto owner_info = GetLookupProperties(owner);
@@ -910,12 +960,6 @@ void DependencyManager::AddOwnership(CatalogTransaction transaction, CatalogEntr
 			throw DependencyException("%s is already owned by %s", entry.name, dep.name);
 		}
 	});
-
-	DependencyInfo info {
-	    /*dependent = */ DependencyDependent {GetLookupProperties(owner), DependencyDependentFlags().SetOwnedBy()},
-	    /*subject = */ DependencySubject {GetLookupProperties(entry), DependencySubjectFlags().SetOwnership(),
-	                                      optional_idx()}};
-	CreateDependency(transaction, info);
 }
 
 static string FormatString(const MangledEntryName &mangled) {

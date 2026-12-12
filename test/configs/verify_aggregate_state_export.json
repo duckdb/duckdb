@@ -128,6 +128,7 @@
         "test/sql/aggregate/aggregates/test_approx_quantile.test",
         "test/sql/aggregate/aggregates/test_binned_histogram.test",
         "test/sql/aggregate/aggregates/test_binned_histogram_decimal.test",
+        "test/sql/aggregate/aggregates/entropy_interval_equal.test",
         "test/sql/aggregate/aggregates/test_bitstring_agg.test",
         "test/sql/aggregate/aggregates/test_entropy.test",
         "test/sql/aggregate/aggregates/test_histogram.test",

@@ -1,7 +1,21 @@
 #include "catch.hpp"
 #include "duckdb.hpp"
 #include "test_helpers.hpp"
+#include "duckdb/catalog/catalog.hpp"
+#include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/common/thread.hpp"
+#include "duckdb/execution/index/bound_index.hpp"
+#include "duckdb/main/attached_database.hpp"
+#include "duckdb/parser/parsed_data/create_scalar_function_info.hpp"
+#include "duckdb/storage/data_table.hpp"
+#include "duckdb/storage/storage_manager.hpp"
+#include "duckdb/storage/table/data_table_info.hpp"
+#include "duckdb/storage/table/index_entry.hpp"
+#include "duckdb/storage/table/table_index_list.hpp"
+#include "duckdb/transaction/local_storage.hpp"
+
+#include <chrono>
+#include <functional>
 
 using namespace duckdb;
 
@@ -364,3 +378,655 @@ TEST_CASE("Closing a connection leaves the shared transaction while its results 
 	// the transaction ended: the identifier can no longer be joined
 	REQUIRE_FAIL(joined.Query("JOIN TRANSACTION '" + share_id + "'"));
 }
+
+static void ThrowParserError(DataChunk &args, ExpressionState &state, Vector &result) {
+	throw ParserException("the statement fails while it runs");
+}
+
+TEST_CASE("A failing statement of a shared transaction does not count the writes of the other connections",
+          "[api][transaction]") {
+	DuckDB db(nullptr);
+	Connection reader(db);
+	Connection writer(db);
+	// without background threads the submitted query only runs when it is completed
+	REQUIRE_NO_FAIL(reader.Query("SET threads = 1"));
+	for (auto con : {&reader, &writer}) {
+		REQUIRE_NO_FAIL(
+		    con->Query("SET default_transaction_invalidation_policy = 'SYNTACTIC_ERRORS_DO_NOT_INVALIDATE'"));
+	}
+	// a run-time error of a type the policy lets pass
+	CreateScalarFunctionInfo fail_info(ScalarFunction("fail_at_run_time", vector<LogicalType> {LogicalType::INTEGER},
+	                                                  LogicalType::INTEGER, ThrowParserError));
+	reader.context->RegisterFunction(fail_info);
+	REQUIRE_NO_FAIL(reader.Query("CREATE TABLE t(i INTEGER)"));
+	REQUIRE_NO_FAIL(reader.Query("CREATE TABLE src AS SELECT 1 AS i"));
+	REQUIRE_NO_FAIL(reader.Query("BEGIN"));
+	auto share_id = ShareTransaction(reader);
+	REQUIRE_NO_FAIL(writer.Query("JOIN TRANSACTION '" + share_id + "'"));
+	// the SELECT fails while it runs, after the other connection wrote
+	auto failing = reader.Submit("SELECT fail_at_run_time(i) FROM src");
+	REQUIRE_NO_FAIL(writer.Query("INSERT INTO t VALUES (1)"));
+	failing->Complete();
+	REQUIRE(failing->HasError());
+	REQUIRE(StringUtil::Contains(failing->GetError(), "Parser Error"));
+	// the failing statement wrote nothing, so the transaction stays usable and the insert is committed
+	RequireValue(writer, "SELECT count(*) FROM t", 1);
+	RequireValue(reader, "SELECT count(*) FROM t", 1);
+	REQUIRE_NO_FAIL(writer.Query("COMMIT"));
+	REQUIRE_NO_FAIL(reader.Query("COMMIT"));
+	RequireValue(reader, "SELECT count(*) FROM t", 1);
+}
+
+#ifndef DUCKDB_NO_THREADS
+TEST_CASE("CREATE UNIQUE INDEX during inserts of a joined connection does not report false duplicates",
+          "[api][transaction]") {
+	DuckDB db(nullptr);
+	Connection owner(db);
+	Connection writer(db);
+	REQUIRE_NO_FAIL(owner.Query("CREATE TABLE t AS SELECT range AS i FROM range(20000)"));
+	REQUIRE_NO_FAIL(owner.Query("BEGIN"));
+	REQUIRE_NO_FAIL(owner.Query("DELETE FROM t"));
+	REQUIRE_NO_FAIL(owner.Query("INSERT INTO t VALUES (100000000)"));
+	auto share_id = ShareTransaction(owner);
+	REQUIRE_NO_FAIL(writer.Query("JOIN TRANSACTION '" + share_id + "'"));
+	static constexpr int64_t INSERT_COUNT = 3000;
+	atomic<int64_t> failures {0};
+	thread inserts([&]() {
+		for (int64_t n = 0; n < INSERT_COUNT; n++) {
+			failures += writer.Query("INSERT INTO t VALUES (" + to_string(200000000 + n) + ")")->HasError();
+		}
+	});
+	// the new index takes over the rows the transaction appended while the other connection keeps appending
+	auto index = owner.Query("CREATE UNIQUE INDEX ux ON t(i)");
+	inserts.join();
+	REQUIRE_NO_FAIL(*index);
+	REQUIRE(failures == 0);
+	RequireValue(owner, "SELECT count(*) FROM t", 1 + INSERT_COUNT);
+	RequireValue(writer, "SELECT count(*) FROM t", 1 + INSERT_COUNT);
+	REQUIRE_NO_FAIL(owner.Query("COMMIT"));
+	REQUIRE_NO_FAIL(writer.Query("COMMIT"));
+	// every key is in the index once and the index is enforced
+	RequireValue(owner, "SELECT count(*) FROM t", 1 + INSERT_COUNT);
+	REQUIRE_FAIL(writer.Query("INSERT INTO t VALUES (100000000)"));
+	REQUIRE_FAIL(writer.Query("INSERT INTO t VALUES (200000000)"));
+	REQUIRE_FAIL(writer.Query("INSERT INTO t VALUES (" + to_string(200000000 + INSERT_COUNT - 1) + ")"));
+	REQUIRE_NO_FAIL(writer.Query("INSERT INTO t VALUES (300000000)"));
+	RequireValue(owner, "SELECT count(*) FROM t", 2 + INSERT_COUNT);
+}
+
+TEST_CASE("CREATE UNIQUE INDEX during deletes of a joined connection does not fail the deletes", "[api][transaction]") {
+	DuckDB db(nullptr);
+	Connection owner(db);
+	Connection deleter(db);
+	REQUIRE_NO_FAIL(owner.Query("CREATE TABLE t(i BIGINT)"));
+	REQUIRE_NO_FAIL(owner.Query("BEGIN"));
+	REQUIRE_NO_FAIL(owner.Query("INSERT INTO t SELECT range FROM range(20000)"));
+	auto share_id = ShareTransaction(owner);
+	REQUIRE_NO_FAIL(deleter.Query("JOIN TRANSACTION '" + share_id + "'"));
+	atomic<bool> stop {false};
+	atomic<int64_t> deleted {0};
+	string delete_error;
+	// the deletes leave row 0, which stays in the index however many of them run before the build is done
+	thread deletes([&]() {
+		for (int64_t n = 0; n < 19999 && !stop; n++) {
+			auto result = deleter.Query("DELETE FROM t WHERE i = " + to_string(19999 - n));
+			if (result->HasError()) {
+				delete_error = result->GetError();
+				break;
+			}
+			deleted++;
+		}
+	});
+	// the new index takes over the rows the transaction appended while the other connection deletes some of them
+	auto index = owner.Query("CREATE UNIQUE INDEX ux ON t(i)");
+	stop = true;
+	deletes.join();
+	REQUIRE(delete_error.empty());
+	REQUIRE_NO_FAIL(*index);
+	RequireValue(owner, "SELECT count(*) FROM t", 20000 - deleted);
+	REQUIRE_NO_FAIL(owner.Query("COMMIT"));
+	REQUIRE_NO_FAIL(deleter.Query("COMMIT"));
+	// the deleted keys left the index, the remaining keys are enforced
+	RequireValue(owner, "SELECT count(*) FROM t", 20000 - deleted);
+	REQUIRE_FAIL(deleter.Query("INSERT INTO t VALUES (0)"));
+	if (deleted > 0) {
+		REQUIRE_NO_FAIL(deleter.Query("INSERT INTO t VALUES (19999)"));
+		RequireValue(owner, "SELECT count(*) FROM t", 20001 - deleted);
+	}
+}
+
+//! A hook that holds the statement evaluating it, once per arming, until the test releases it
+struct Hold {
+	atomic<bool> armed {false};
+	//! If set, the evaluations pass until the table has a built index. The hold then catches the first evaluation of
+	//! a new index after its publication.
+	optional_ptr<const TableIndexList> published_indexes;
+	atomic<bool> held {false};
+	atomic<bool> released {false};
+	//! Set once the held statement goes on
+	atomic<bool> passed {false};
+
+	void Arm(optional_ptr<const TableIndexList> indexes = nullptr) {
+		held = false;
+		released = false;
+		passed = false;
+		published_indexes = indexes;
+		armed = true;
+	}
+	void Enter() {
+		if (!armed) {
+			return;
+		}
+		if (published_indexes && published_indexes->CountBuiltIndexes() == 0) {
+			return;
+		}
+		if (!armed.exchange(false)) {
+			return;
+		}
+		held = true;
+		while (!released) {
+			std::this_thread::yield();
+		}
+		passed = true;
+	}
+	void Release() {
+		released = true;
+	}
+};
+
+static Hold insert_hold;
+static Hold build_hold;
+static Hold delete_hold;
+static Hold update_hold;
+
+//! Returns its argument after passing the hold, as a generated column of the inserted rows or as an index key
+static void HoldInsert(DataChunk &args, ExpressionState &state, Vector &result) {
+	insert_hold.Enter();
+	result.Reference(args.data[0]);
+}
+
+static void HoldBuild(DataChunk &args, ExpressionState &state, Vector &result) {
+	build_hold.Enter();
+	result.Reference(args.data[0]);
+}
+
+//! As the key of a unique index, holds a delete while it appends the keys of the deleted rows to the delete indexes,
+//! and as a filter holds it in its scan
+static void HoldDelete(DataChunk &args, ExpressionState &state, Vector &result) {
+	delete_hold.Enter();
+	result.Reference(args.data[0]);
+}
+
+//! Holds an update before it writes its new values
+static void HoldUpdate(DataChunk &args, ExpressionState &state, Vector &result) {
+	update_hold.Enter();
+	result.Reference(args.data[0]);
+}
+
+static void RegisterHolds(Connection &con) {
+	CreateScalarFunctionInfo insert_info(
+	    ScalarFunction("hold_insert", vector<LogicalType> {LogicalType::BIGINT}, LogicalType::BIGINT, HoldInsert));
+	con.context->RegisterFunction(insert_info);
+	CreateScalarFunctionInfo build_info(
+	    ScalarFunction("hold_build", vector<LogicalType> {LogicalType::BIGINT}, LogicalType::BIGINT, HoldBuild));
+	con.context->RegisterFunction(build_info);
+	CreateScalarFunctionInfo delete_info(
+	    ScalarFunction("hold_delete", vector<LogicalType> {LogicalType::BIGINT}, LogicalType::BIGINT, HoldDelete));
+	con.context->RegisterFunction(delete_info);
+	CreateScalarFunctionInfo update_info(
+	    ScalarFunction("hold_update", vector<LogicalType> {LogicalType::BIGINT}, LogicalType::BIGINT, HoldUpdate));
+	con.context->RegisterFunction(update_info);
+}
+
+//! The time the test waits for a step of its schedule
+static constexpr int64_t SCHEDULE_TIMEOUT_MS = 20000;
+
+//! Polls the condition until it holds and returns whether it did before the deadline
+static bool WaitUntil(const std::function<bool()> &condition) {
+	auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(SCHEDULE_TIMEOUT_MS);
+	while (!condition()) {
+		if (std::chrono::steady_clock::now() > deadline) {
+			return false;
+		}
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	return true;
+}
+
+//! Polls the condition until it holds, for a step that a statement reaches or fails however long it computes
+static void WaitWithoutDeadline(const std::function<bool()> &condition) {
+	while (!condition()) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+}
+
+static DataTable &GetTable(Connection &con, const string &name) {
+	return Catalog::GetEntry<TableCatalogEntry>(*con.context,
+	                                            QualifiedName(INVALID_CATALOG, DEFAULT_SCHEMA, Identifier(name)))
+	    .GetStorage();
+}
+
+// The schedules below hold a statement at a point they need with the functions above and wait for every other step
+// with a deadline. The results of the steps are checked after the threads were joined.
+TEST_CASE("CREATE UNIQUE INDEX holds the keys the transaction deleted before a joined connection checks them",
+          "[api][transaction]") {
+	DuckDB db(nullptr);
+	Connection owner(db);
+	Connection writer(db);
+	RegisterHolds(owner);
+	// the generated column holds an insert before its unique constraints are checked
+	REQUIRE_NO_FAIL(owner.Query("CREATE TABLE t(i BIGINT, g BIGINT GENERATED ALWAYS AS (hold_insert(i)))"));
+	REQUIRE_NO_FAIL(owner.Query("INSERT INTO t SELECT range FROM range(100)"));
+	REQUIRE_NO_FAIL(owner.Query("BEGIN"));
+	REQUIRE_NO_FAIL(owner.Query("DELETE FROM t"));
+	REQUIRE_NO_FAIL(owner.Query("INSERT INTO t VALUES (100)"));
+	auto share_id = ShareTransaction(owner);
+	REQUIRE_NO_FAIL(writer.Query("JOIN TRANSACTION '" + share_id + "'"));
+	auto &indexes = GetTable(owner, "t").GetDataTableInfo()->GetIndexes();
+
+	// the insert of a deleted key is held before it checks the unique indexes
+	insert_hold.Arm();
+	unique_ptr<QueryResult> insert_result;
+	thread insert([&]() { insert_result = writer.Query("INSERT INTO t VALUES (99)"); });
+	bool insert_held = WaitUntil([&]() { return insert_hold.held.load(); });
+
+	// the evaluations of the build pass. The first evaluation after the index is published collects the deleted keys
+	// and is held, so the insert checks the index while they are missing.
+	build_hold.Arm(indexes);
+	unique_ptr<QueryResult> index_result;
+	atomic<bool> index_done {false};
+	thread index([&]() {
+		index_result = owner.Query("CREATE UNIQUE INDEX ux ON t(hold_build(i))");
+		index_done = true;
+	});
+	WaitWithoutDeadline([&]() { return build_hold.held || index_done; });
+	bool index_published = indexes.CountBuiltIndexes() == 1;
+	insert_hold.Release();
+	bool insert_passed = WaitUntil([&]() { return insert_hold.passed.load(); });
+	build_hold.Release();
+	insert.join();
+	index.join();
+	REQUIRE(insert_held);
+	REQUIRE(index_published);
+	REQUIRE(insert_passed);
+	REQUIRE_NO_FAIL(*index_result);
+	REQUIRE_NO_FAIL(*insert_result);
+	RequireValue(owner, "SELECT count(*) FROM t", 2);
+	REQUIRE_NO_FAIL(owner.Query("COMMIT"));
+	REQUIRE_NO_FAIL(writer.Query("COMMIT"));
+	// the deleted keys left the index, the inserted keys are enforced
+	REQUIRE_FAIL(writer.Query("INSERT INTO t VALUES (99)"));
+	REQUIRE_FAIL(writer.Query("INSERT INTO t VALUES (100)"));
+	REQUIRE_NO_FAIL(writer.Query("INSERT INTO t VALUES (0)"));
+	RequireValue(owner, "SELECT count(*) FROM t", 3);
+}
+
+TEST_CASE("An insert of a joined connection waits for the deleted keys of a new unique index", "[api][transaction]") {
+	DuckDB db(nullptr);
+	Connection owner(db);
+	Connection writer(db);
+	RegisterHolds(owner);
+	// the generated column holds an insert before its unique constraints are checked
+	REQUIRE_NO_FAIL(owner.Query("CREATE TABLE t(i BIGINT, g BIGINT GENERATED ALWAYS AS (hold_insert(i)))"));
+	REQUIRE_NO_FAIL(owner.Query("INSERT INTO t SELECT range FROM range(100000)"));
+	REQUIRE_NO_FAIL(owner.Query("BEGIN"));
+	REQUIRE_NO_FAIL(owner.Query("DELETE FROM t"));
+	REQUIRE_NO_FAIL(owner.Query("INSERT INTO t VALUES (100000)"));
+	auto share_id = ShareTransaction(owner);
+	REQUIRE_NO_FAIL(writer.Query("JOIN TRANSACTION '" + share_id + "'"));
+	auto &indexes = GetTable(owner, "t").GetDataTableInfo()->GetIndexes();
+
+	// the insert of a deleted key is held before it checks the unique indexes
+	insert_hold.Arm();
+	unique_ptr<QueryResult> insert_result;
+	thread insert([&]() { insert_result = writer.Query("INSERT INTO t VALUES (99999)"); });
+	bool insert_held = WaitUntil([&]() { return insert_hold.held.load(); });
+
+	// the insert goes on as soon as the new index is published, while the deleted keys are being collected for it
+	unique_ptr<QueryResult> index_result;
+	atomic<bool> index_done {false};
+	thread index([&]() {
+		index_result = owner.Query("CREATE UNIQUE INDEX ux ON t(i)");
+		index_done = true;
+	});
+	WaitWithoutDeadline([&]() { return index_done || indexes.CountBuiltIndexes() == 1; });
+	insert_hold.Release();
+	insert.join();
+	index.join();
+	REQUIRE(insert_held);
+	REQUIRE_NO_FAIL(*index_result);
+	REQUIRE_NO_FAIL(*insert_result);
+	RequireValue(owner, "SELECT count(*) FROM t", 2);
+	REQUIRE_NO_FAIL(owner.Query("COMMIT"));
+	REQUIRE_NO_FAIL(writer.Query("COMMIT"));
+	// the deleted keys left the index, the inserted keys are enforced
+	REQUIRE_FAIL(writer.Query("INSERT INTO t VALUES (99999)"));
+	REQUIRE_FAIL(writer.Query("INSERT INTO t VALUES (100000)"));
+	REQUIRE_NO_FAIL(writer.Query("INSERT INTO t VALUES (0)"));
+	RequireValue(owner, "SELECT count(*) FROM t", 3);
+}
+
+TEST_CASE("A new unique index of a joined connection stalls only the statements on its table", "[api][transaction]") {
+	DuckDB db(nullptr);
+	Connection owner(db);
+	Connection writer(db);
+	RegisterHolds(owner);
+	REQUIRE_NO_FAIL(owner.Query("CREATE TABLE t(i BIGINT)"));
+	REQUIRE_NO_FAIL(owner.Query("INSERT INTO t SELECT range FROM range(100)"));
+	REQUIRE_NO_FAIL(owner.Query("CREATE TABLE u(i BIGINT PRIMARY KEY)"));
+	REQUIRE_NO_FAIL(owner.Query("CREATE TABLE c(i BIGINT REFERENCES u(i))"));
+	REQUIRE_NO_FAIL(owner.Query("INSERT INTO u VALUES (1)"));
+	REQUIRE_NO_FAIL(owner.Query("BEGIN"));
+	REQUIRE_NO_FAIL(owner.Query("DELETE FROM t"));
+	auto share_id = ShareTransaction(owner);
+	REQUIRE_NO_FAIL(writer.Query("JOIN TRANSACTION '" + share_id + "'"));
+	auto &indexes = GetTable(owner, "t").GetDataTableInfo()->GetIndexes();
+
+	// the first evaluation of the key after the index is published collects the deleted keys and is held
+	build_hold.Arm(indexes);
+	unique_ptr<QueryResult> index_result;
+	atomic<bool> index_done {false};
+	thread index([&]() {
+		index_result = owner.Query("CREATE UNIQUE INDEX ux ON t(hold_build(i))");
+		index_done = true;
+	});
+	WaitWithoutDeadline([&]() { return build_hold.held || index_done; });
+	bool index_published = indexes.CountBuiltIndexes() == 1;
+	// constraint checks and deletes of other tables go on while the index of t is incomplete
+	unique_ptr<QueryResult> insert_u;
+	unique_ptr<QueryResult> insert_c;
+	unique_ptr<QueryResult> delete_u;
+	atomic<bool> others_done {false};
+	thread others([&]() {
+		insert_u = writer.Query("INSERT INTO u VALUES (2)");
+		insert_c = writer.Query("INSERT INTO c VALUES (1)");
+		delete_u = writer.Query("DELETE FROM u WHERE i = 2");
+		others_done = true;
+	});
+	bool others_passed = WaitUntil([&]() { return others_done.load(); });
+	build_hold.Release();
+	others.join();
+	index.join();
+	REQUIRE(index_published);
+	REQUIRE(others_passed);
+	REQUIRE_NO_FAIL(*insert_u);
+	REQUIRE_NO_FAIL(*insert_c);
+	REQUIRE_NO_FAIL(*delete_u);
+	REQUIRE_NO_FAIL(*index_result);
+	REQUIRE_NO_FAIL(owner.Query("COMMIT"));
+	REQUIRE_NO_FAIL(writer.Query("COMMIT"));
+	RequireValue(owner, "SELECT count(*) FROM u", 1);
+	RequireValue(owner, "SELECT count(*) FROM c", 1);
+	REQUIRE_FAIL(writer.Query("INSERT INTO c VALUES (2)"));
+}
+
+TEST_CASE("A DELETE planned before CREATE UNIQUE INDEX gives the new index the keys of the rows it deletes",
+          "[api][transaction]") {
+	// without a unique index the delete carries no values, with the primary key it carries only the key column
+	for (auto create_table : {"CREATE TABLE t(i BIGINT, j BIGINT)", "CREATE TABLE t(i BIGINT PRIMARY KEY, j BIGINT)"}) {
+		DuckDB db(nullptr);
+		Connection owner(db);
+		Connection deleter(db);
+		RegisterHolds(owner);
+		REQUIRE_NO_FAIL(owner.Query(create_table));
+		REQUIRE_NO_FAIL(owner.Query("INSERT INTO t SELECT range, range FROM range(100)"));
+		REQUIRE_NO_FAIL(owner.Query("BEGIN"));
+		auto share_id = ShareTransaction(owner);
+		REQUIRE_NO_FAIL(deleter.Query("JOIN TRANSACTION '" + share_id + "'"));
+
+		// the delete is planned with the indexes of the table at that time and held in its scan
+		delete_hold.Arm();
+		unique_ptr<QueryResult> delete_result;
+		thread deletes([&]() { delete_result = deleter.Query("DELETE FROM t WHERE hold_delete(i) < 50"); });
+		bool delete_held = WaitUntil([&]() { return delete_hold.held.load(); });
+		auto index_result = owner.Query("CREATE UNIQUE INDEX ux ON t(j)");
+		delete_hold.Release();
+		deletes.join();
+		REQUIRE(delete_held);
+		REQUIRE_NO_FAIL(*index_result);
+		REQUIRE_NO_FAIL(*delete_result);
+		RequireValue(owner, "SELECT count(*) FROM t", 50);
+		// the deleted keys are free in the transaction, the remaining keys are enforced
+		REQUIRE_NO_FAIL(deleter.Query("INSERT INTO t VALUES (1000, 10)"));
+		RequireValue(owner, "SELECT count(*) FROM t", 51);
+		REQUIRE_NO_FAIL(owner.Query("COMMIT"));
+		REQUIRE_NO_FAIL(deleter.Query("COMMIT"));
+		REQUIRE_FAIL(owner.Query("INSERT INTO t VALUES (1001, 10)"));
+		REQUIRE_FAIL(owner.Query("INSERT INTO t VALUES (1001, 60)"));
+		REQUIRE_NO_FAIL(owner.Query("INSERT INTO t VALUES (1001, 20)"));
+		RequireValue(owner, "SELECT count(*) FROM t", 52);
+	}
+}
+
+TEST_CASE("A DELETE planned before ALTER TABLE ADD PRIMARY KEY fails with a transaction conflict",
+          "[api][transaction]") {
+	DuckDB db(nullptr);
+	Connection owner(db);
+	Connection deleter(db);
+	RegisterHolds(owner);
+	REQUIRE_NO_FAIL(owner.Query("CREATE TABLE p(i BIGINT)"));
+	REQUIRE_NO_FAIL(owner.Query("INSERT INTO p SELECT range FROM range(100)"));
+	REQUIRE_NO_FAIL(owner.Query("BEGIN"));
+	auto share_id = ShareTransaction(owner);
+	REQUIRE_NO_FAIL(deleter.Query("JOIN TRANSACTION '" + share_id + "'"));
+
+	// the delete is planned against the table the alter replaces and held in its scan
+	delete_hold.Arm();
+	unique_ptr<QueryResult> delete_result;
+	thread deletes([&]() { delete_result = deleter.Query("DELETE FROM p WHERE hold_delete(i) < 50"); });
+	bool delete_held = WaitUntil([&]() { return delete_hold.held.load(); });
+	auto alter_result = owner.Query("ALTER TABLE p ADD PRIMARY KEY (i)");
+	delete_hold.Release();
+	deletes.join();
+	REQUIRE(delete_held);
+	REQUIRE_NO_FAIL(*alter_result);
+	REQUIRE_FAIL(delete_result);
+	REQUIRE(StringUtil::Contains(delete_result->GetError(), "Transaction conflict"));
+	// the failed delete aborted the transaction
+	REQUIRE_NO_FAIL(owner.Query("ROLLBACK"));
+	REQUIRE_NO_FAIL(deleter.Query("ROLLBACK"));
+	RequireValue(owner, "SELECT count(*) FROM p", 100);
+	// a delete planned with the key frees its keys
+	REQUIRE_NO_FAIL(owner.Query("ALTER TABLE p ADD PRIMARY KEY (i)"));
+	REQUIRE_NO_FAIL(owner.Query("DELETE FROM p WHERE i < 50"));
+	REQUIRE_NO_FAIL(owner.Query("INSERT INTO p VALUES (10)"));
+	REQUIRE_FAIL(owner.Query("INSERT INTO p VALUES (60)"));
+	RequireValue(owner, "SELECT count(*) FROM p", 51);
+}
+
+TEST_CASE("ALTER TABLE ADD PRIMARY KEY holds the keys the transaction deleted before a joined connection checks a "
+          "foreign key",
+          "[api][transaction]") {
+	DuckDB db(nullptr);
+	Connection owner(db);
+	Connection writer(db);
+	REQUIRE_NO_FAIL(owner.Query("CREATE TABLE p(i BIGINT)"));
+	REQUIRE_NO_FAIL(owner.Query("INSERT INTO p SELECT range FROM range(20000)"));
+	REQUIRE_NO_FAIL(owner.Query("BEGIN"));
+	REQUIRE_NO_FAIL(owner.Query("DELETE FROM p"));
+	auto share_id = ShareTransaction(owner);
+	REQUIRE_NO_FAIL(writer.Query("JOIN TRANSACTION '" + share_id + "'"));
+	auto &indexes = GetTable(owner, "p").GetDataTableInfo()->GetIndexes();
+
+	// the child table follows the key once its index is published, while the deleted keys are being collected for it
+	unique_ptr<QueryResult> alter_result;
+	atomic<bool> alter_done {false};
+	thread alter([&]() {
+		alter_result = owner.Query("ALTER TABLE p ADD PRIMARY KEY (i)");
+		alter_done = true;
+	});
+	WaitWithoutDeadline([&]() { return alter_done || indexes.CountBuiltIndexes() == 1; });
+	auto create_result = writer.Query("CREATE TABLE c(i BIGINT REFERENCES p(i))");
+	// the insert of a deleted key waits until the new index holds the deleted keys and misses its key
+	auto insert_result = writer.Query("INSERT INTO c VALUES (19999)");
+	alter.join();
+	REQUIRE_NO_FAIL(*alter_result);
+	REQUIRE_NO_FAIL(*create_result);
+	REQUIRE_FAIL(insert_result);
+	REQUIRE(StringUtil::Contains(insert_result->GetError(), "foreign key"));
+	// the failed insert aborted the transaction
+	REQUIRE_NO_FAIL(owner.Query("ROLLBACK"));
+	REQUIRE_NO_FAIL(writer.Query("ROLLBACK"));
+	RequireValue(owner, "SELECT count(*) FROM p", 20000);
+}
+
+TEST_CASE("An UPDATE planned in place fails if an index on an updated column is created before it writes",
+          "[api][transaction]") {
+	DuckDB db(nullptr);
+	Connection owner(db);
+	Connection writer(db);
+	RegisterHolds(owner);
+	REQUIRE_NO_FAIL(owner.Query("CREATE TABLE t(i BIGINT)"));
+	REQUIRE_NO_FAIL(owner.Query("INSERT INTO t VALUES (1)"));
+	REQUIRE_NO_FAIL(owner.Query("BEGIN"));
+	REQUIRE_NO_FAIL(owner.Query("INSERT INTO t VALUES (10)"));
+	auto share_id = ShareTransaction(owner);
+	REQUIRE_NO_FAIL(writer.Query("JOIN TRANSACTION '" + share_id + "'"));
+
+	// no index covers i, so the update is planned in place. It is held before it writes.
+	update_hold.Arm();
+	unique_ptr<QueryResult> update_result;
+	thread update([&]() { update_result = writer.Query("UPDATE t SET i = hold_update(i) + 1"); });
+	bool update_held = WaitUntil([&]() { return update_hold.held.load(); });
+	auto index_result = owner.Query("CREATE UNIQUE INDEX ux ON t(i)");
+	update_hold.Release();
+	update.join();
+	REQUIRE(update_held);
+	REQUIRE_NO_FAIL(*index_result);
+	REQUIRE_FAIL(update_result);
+	REQUIRE(StringUtil::Contains(update_result->GetError(), "created after the UPDATE was planned"));
+	// the failed update aborted the transaction
+	REQUIRE_NO_FAIL(owner.Query("ROLLBACK"));
+	REQUIRE_NO_FAIL(writer.Query("ROLLBACK"));
+	RequireValue(owner, "SELECT count(*) FROM t", 1);
+	RequireValue(owner, "SELECT i FROM t", 1);
+	// an update planned with the index rewrites the keys
+	REQUIRE_NO_FAIL(owner.Query("CREATE UNIQUE INDEX ux ON t(i)"));
+	REQUIRE_NO_FAIL(owner.Query("UPDATE t SET i = i + 1"));
+	REQUIRE_NO_FAIL(owner.Query("INSERT INTO t VALUES (1)"));
+	REQUIRE_FAIL(owner.Query("INSERT INTO t VALUES (2)"));
+	RequireValue(owner, "SELECT count(*) FROM t", 2);
+}
+
+TEST_CASE("CREATE UNIQUE INDEX locks the storage of the table before the index is published", "[api][transaction]") {
+	DuckDB db(nullptr);
+	Connection owner(db);
+	Connection writer(db);
+	RegisterHolds(owner);
+	REQUIRE_NO_FAIL(owner.Query("CREATE TABLE t(i BIGINT, j BIGINT, g BIGINT GENERATED ALWAYS AS (hold_insert(i)))"));
+	REQUIRE_NO_FAIL(owner.Query("INSERT INTO t SELECT range, range FROM range(100)"));
+	REQUIRE_NO_FAIL(owner.Query("BEGIN"));
+	auto share_id = ShareTransaction(owner);
+	REQUIRE_NO_FAIL(writer.Query("JOIN TRANSACTION '" + share_id + "'"));
+	auto &table = GetTable(owner, "t");
+	auto &indexes = table.GetDataTableInfo()->GetIndexes();
+	auto &local_storage = LocalStorage::Get(*owner.context, table.db);
+	auto &storage_manager = table.db.GetStorageManager();
+
+	// no statement has changed the table in the transaction, so the table has no transaction-local storage
+	bool no_storage_before_build = local_storage.GetStorage(table) == nullptr;
+
+	// the build is held while it scans the table, so its entry is in the index list
+	build_hold.Arm();
+	unique_ptr<QueryResult> index_result;
+	thread index([&]() { index_result = owner.Query("CREATE UNIQUE INDEX ux ON t(hold_build(i))"); });
+	bool build_held = WaitUntil([&]() { return build_hold.held.load(); });
+	shared_ptr<IndexEntry> ux_entry;
+	for (auto entry : indexes.IndexEntries()) {
+		if (entry->IsBuilding()) {
+			ux_entry = entry;
+		}
+	}
+
+	// the index is published under the commit lock, so the build stops once it has prepared the storage
+	auto commit_lock = storage_manager.GetCommitLock();
+	build_hold.Release();
+	bool storage_before_publication = WaitUntil([&]() { return local_storage.GetStorage(table) != nullptr; });
+	bool building_with_storage = ux_entry && ux_entry->IsBuilding();
+
+	// the first insert of the joined connection finds the storage and waits until the index holds every row
+	insert_hold.Arm();
+	unique_ptr<QueryResult> insert_result;
+	thread insert([&]() { insert_result = writer.Query("INSERT INTO t VALUES (100, 100)"); });
+	bool insert_held = WaitUntil([&]() { return insert_hold.held.load(); });
+	insert_hold.Release();
+	commit_lock.unlock();
+	insert.join();
+	index.join();
+	REQUIRE(no_storage_before_build);
+	REQUIRE(build_held);
+	REQUIRE(ux_entry);
+	REQUIRE(storage_before_publication);
+	REQUIRE(building_with_storage);
+	REQUIRE(insert_held);
+	REQUIRE_NO_FAIL(*index_result);
+	REQUIRE_NO_FAIL(*insert_result);
+	RequireValue(owner, "SELECT count(*) FROM t", 101);
+	REQUIRE_NO_FAIL(owner.Query("COMMIT"));
+	REQUIRE_NO_FAIL(writer.Query("COMMIT"));
+	// the row is in the index once and the index is enforced
+	REQUIRE_FAIL(writer.Query("INSERT INTO t VALUES (100, 101)"));
+	REQUIRE_NO_FAIL(writer.Query("INSERT INTO t VALUES (101, 101)"));
+	RequireValue(owner, "SELECT count(*) FROM t", 102);
+}
+
+TEST_CASE("CREATE UNIQUE INDEX gets the keys a joined connection deletes from committed rows meanwhile",
+          "[api][transaction]") {
+	DuckDB db(nullptr);
+	Connection owner(db);
+	Connection deleter(db);
+	RegisterHolds(owner);
+	// the key of the first index holds a delete of committed rows while it collects their keys for the delete indexes
+	REQUIRE_NO_FAIL(owner.Query("CREATE TABLE t(i BIGINT PRIMARY KEY, j BIGINT)"));
+	REQUIRE_NO_FAIL(owner.Query("INSERT INTO t SELECT range, range FROM range(100)"));
+	REQUIRE_NO_FAIL(owner.Query("CREATE UNIQUE INDEX ux_i ON t(hold_delete(i))"));
+	// a delete verifies the foreign key index of the child table before it deletes the rows
+	REQUIRE_NO_FAIL(owner.Query("CREATE TABLE c(i BIGINT REFERENCES t(i))"));
+	REQUIRE_NO_FAIL(owner.Query("BEGIN"));
+	// the new index collects the rows the transaction deleted from the table
+	REQUIRE_NO_FAIL(owner.Query("DELETE FROM t WHERE i = 0"));
+	auto share_id = ShareTransaction(owner);
+	REQUIRE_NO_FAIL(deleter.Query("JOIN TRANSACTION '" + share_id + "'"));
+	shared_ptr<IndexEntry> fk_entry;
+	for (auto entry : GetTable(owner, "c").GetDataTableInfo()->GetIndexes().IndexEntries()) {
+		fk_entry = entry;
+	}
+	REQUIRE(fk_entry);
+
+	delete_hold.Arm();
+	unique_ptr<QueryResult> delete_result;
+	thread deletes([&]() { delete_result = deleter.Query("DELETE FROM t WHERE i = 50"); });
+	bool delete_held = WaitUntil([&]() { return delete_hold.held.load(); });
+
+	// the foreign key index stays locked until the new index is complete, so the held delete cannot delete its row
+	// before the new index collected the deleted rows
+	auto fk_handle = make_uniq<IndexWriteHandle<BoundIndex>>(fk_entry->GetWriteHandle<BoundIndex>());
+	unique_ptr<QueryResult> index_result;
+	atomic<bool> index_done {false};
+	thread index([&]() {
+		index_result = owner.Query("CREATE UNIQUE INDEX ux_j ON t(j)");
+		index_done = true;
+	});
+	// the new index waits for the held delete, so its delete index gets the key of the deleted row from the table
+	delete_hold.Release();
+	bool index_complete = WaitUntil([&]() { return index_done.load(); });
+	fk_handle.reset();
+	deletes.join();
+	index.join();
+	REQUIRE(delete_held);
+	REQUIRE(index_complete);
+	REQUIRE_NO_FAIL(*delete_result);
+	REQUIRE_NO_FAIL(*index_result);
+	RequireValue(owner, "SELECT count(*) FROM t", 98);
+	// the deleted keys are free in the transaction
+	REQUIRE_NO_FAIL(deleter.Query("INSERT INTO t VALUES (50, 50)"));
+	RequireValue(owner, "SELECT count(*) FROM t", 99);
+	REQUIRE_NO_FAIL(owner.Query("COMMIT"));
+	REQUIRE_NO_FAIL(deleter.Query("COMMIT"));
+	// both indexes hold the keys once and are enforced
+	REQUIRE_FAIL(deleter.Query("INSERT INTO t VALUES (100, 50)"));
+	REQUIRE_FAIL(deleter.Query("INSERT INTO t VALUES (50, 100)"));
+	REQUIRE_NO_FAIL(deleter.Query("INSERT INTO t VALUES (100, 100)"));
+	RequireValue(owner, "SELECT count(*) FROM t", 100);
+}
+#endif

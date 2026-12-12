@@ -129,7 +129,8 @@ class IndexEntry : public enable_shared_from_this<IndexEntry> {
 public:
 	IndexEntry(unique_ptr<Index> index, idx_t index_oid, ConstraintCheckMode check_mode);
 	//! Creates the entry of an index that is being built, from an empty copy of the template
-	IndexEntry(const BoundIndex &index_template, transaction_t build_commit, transaction_t build_transaction);
+	IndexEntry(const BoundIndex &index_template, transaction_t build_commit, transaction_t build_transaction,
+	           idx_t build_query);
 	//! Append a chunk to the physical index, buffering it while the index is unbound.
 	void Append(DataChunk &chunk, Vector &row_ids);
 	//! Appends a chunk using delete indexes and deltas where required.
@@ -169,8 +170,8 @@ public:
 	                      ConflictManager &conflict_manager);
 	//! Constructs the physical index's constraint violation message.
 	string GetConstraintViolationMessage(VerifyExistenceType verify_type, idx_t failed_index, DataChunk &input) const;
-	//! Verifies that the physical index is not updated by the given columns.
-	void VerifyUpdate(const vector<PhysicalIndex> &column_ids) const;
+	//! Returns whether the physical index covers one of the columns.
+	bool IndexIsUpdated(const vector<PhysicalIndex> &column_ids) const;
 	//! Vacuums the physical index if it is bound.
 	void Vacuum();
 	//! Rebuilds the bound physical index with chunks supplied by the scan callback.
@@ -200,8 +201,6 @@ public:
 	static void MergeBuildDeltas(BoundIndex &index, const IndexBuildDeltas &deltas);
 	//! Installs the built index, making it visible to readers
 	void FinishBuild(unique_ptr<BoundIndex> index, idx_t index_oid, ConstraintCheckMode check_mode);
-	//! Adds only the transaction-local delete index.
-	void InitializeLocalDeleteIndex(TableIndexList &delete_indexes) const;
 
 public:
 	//! Acquire shared access to a stable physical index.
@@ -234,6 +233,10 @@ public:
 	transaction_t GetBuildTransaction() const {
 		return build_transaction;
 	}
+	//! The query building the index
+	idx_t GetBuildQuery() const {
+		return build_query;
+	}
 	//! The last commit before the index was added to the index list
 	transaction_t GetLastCommit() const {
 		return last_commit;
@@ -248,9 +251,6 @@ private:
 	friend class IndexReadHandle;
 	template <class>
 	friend class IndexWriteHandle;
-	void InitializeLocalIndexesInternal(TableIndexList &delete_indexes,
-	                                    optional_ptr<TableIndexList> append_indexes) const;
-
 	//! Records an error of a building entry, rethrowing errors that invalidate the database
 	void RecordBuildError(std::exception &ex);
 	//! Replace the physical index, this assumes an exclusive lock on the index is being held.
@@ -273,6 +273,8 @@ private:
 	atomic<bool> building;
 	//! The transaction building the index (0 if not built in place)
 	const transaction_t build_transaction;
+	//! The query building the index, as connections that share a transaction can build indexes at the same time
+	const idx_t build_query;
 	//! The rows appended or removed since the last TakeBuildDeltas()
 	idx_t build_changed_rows = 0;
 	//! The first error a commit hit while writing the deltas of a building entry: fails the build, not the commit

@@ -1,0 +1,93 @@
+# name: test/sql/cte/recursive_cte_hash_join_external_reused_probe_state.test
+# description: Hash join in a recursive CTE: a reused probe state must be able to spill when a later iteration turns external
+# group: [cte]
+
+statement ok
+SET threads=1
+
+statement ok
+SET debug_force_external=true
+
+# The first recursive iteration is in-memory, the second one (which reuses the probe state) is external
+query II
+WITH RECURSIVE r(i, a, c, hit) AS (
+	SELECT 0, 7, [1], false
+	UNION ALL
+	SELECT o.i + 1, 8, [o.i], row(7, [o.i]) IN (SELECT n.a, n.c FROM r n)
+	FROM r o
+	WHERE o.i < 2
+)
+SELECT i, hit FROM r ORDER BY i
+----
+0	false
+1	false
+2	false
+
+query II
+WITH RECURSIVE r(i, a, b, c, hit) AS (
+	SELECT 0, 'seven', NULL::VARCHAR, [1, NULL], NULL::BOOLEAN
+	UNION ALL
+	SELECT o.i + 1, 'eight', 'zero', [o.i], row('seven', 'zero', [o.i]) IN (SELECT n.a, n.b, n.c FROM r n)
+	FROM r o
+	WHERE o.i < 3
+)
+SELECT i, hit FROM r ORDER BY i
+----
+0	NULL
+1	false
+2	false
+3	false
+
+query II
+WITH RECURSIVE r(i, a, c, hit) AS (
+	SELECT 0, 7, 'a string that is not inlined', false
+	UNION ALL
+	SELECT o.i + 1, 8, 'a string that is not inlined', row(7, 'a string that is not inlined') NOT IN (SELECT n.a, n.c FROM r n)
+	FROM r o
+	WHERE o.i < 3
+)
+SELECT i, hit FROM r ORDER BY i
+----
+0	false
+1	false
+2	true
+3	true
+
+query II
+WITH RECURSIVE r(i, a, c, hit) USING KEY (i) AS (
+	SELECT 0, 7, [1], false
+	UNION ALL
+	SELECT o.i + 1, 8, [o.i], row(7, [o.i]) IN (SELECT n.a, n.c FROM r n)
+	FROM r o
+	WHERE o.i < 3
+)
+SELECT i, hit FROM r ORDER BY i
+----
+0	false
+1	false
+2	false
+3	false
+
+# the iterations alternate: in-memory, in-memory, external, in-memory, external, in-memory
+query II
+WITH RECURSIVE r(i, a, c, hit) AS (
+	SELECT 0, 7, 'a string that is not inlined', false
+	UNION ALL
+	SELECT o.i + 1, 7, CASE WHEN o.i % 2 = 0 THEN 'short' ELSE 'a string that is not inlined' END,
+	       row(7, 'short') IN (SELECT n.a, n.c FROM r n)
+	FROM r o
+	WHERE o.i < 5
+)
+SELECT i, hit FROM r ORDER BY i
+----
+0	false
+1	false
+2	true
+3	false
+4	true
+5	false
+
+query I
+SELECT 42
+----
+42

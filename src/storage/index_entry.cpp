@@ -16,7 +16,7 @@ namespace duckdb {
 
 IndexEntry::IndexEntry(unique_ptr<Index> index_p, idx_t index_oid_p, const ConstraintCheckMode check_mode_p)
     : index_oid(index_oid_p), last_commit(0), owned_index(std::move(index_p)), check_mode(check_mode_p),
-      building(false), build_transaction(0) {
+      building(false), build_transaction(0), build_query(0) {
 	if (owned_index->IsBound()) {
 		bind_state = IndexBindState::BOUND;
 	} else {
@@ -24,10 +24,11 @@ IndexEntry::IndexEntry(unique_ptr<Index> index_p, idx_t index_oid_p, const Const
 	}
 }
 
-IndexEntry::IndexEntry(const BoundIndex &index_template, transaction_t build_commit, transaction_t build_transaction_p)
+IndexEntry::IndexEntry(const BoundIndex &index_template, transaction_t build_commit, transaction_t build_transaction_p,
+                       idx_t build_query_p)
     : bind_state(IndexBindState::BOUND), index_oid(DConstants::INVALID_INDEX), last_commit(build_commit),
       owned_index(index_template.CreateEmptyCopy(IndexConstraintType::NONE)), check_mode(ConstraintCheckMode::DEFAULT),
-      building(true), build_transaction(build_transaction_p) {
+      building(true), build_transaction(build_transaction_p), build_query(build_query_p) {
 	D_ASSERT(owned_index->GetConstraintType() == IndexConstraintType::NONE);
 	D_ASSERT(owned_index->Cast<BoundIndex>().SupportsDeltaIndexes());
 }
@@ -142,15 +143,6 @@ void IndexEntry::RevertAppend(DataChunk &chunk, Vector &row_ids) {
 }
 
 void IndexEntry::InitializeLocalIndexes(TableIndexList &delete_indexes, TableIndexList &append_indexes) const {
-	InitializeLocalIndexesInternal(delete_indexes, &append_indexes);
-}
-
-void IndexEntry::InitializeLocalDeleteIndex(TableIndexList &delete_indexes) const {
-	InitializeLocalIndexesInternal(delete_indexes, nullptr);
-}
-
-void IndexEntry::InitializeLocalIndexesInternal(TableIndexList &delete_indexes,
-                                                optional_ptr<TableIndexList> append_indexes) const {
 	auto entry_lock = lock.GetSharedLock();
 	if (owned_index->GetConstraintType() == IndexConstraintType::NONE || !owned_index->IsBound()) {
 		return;
@@ -163,8 +155,8 @@ void IndexEntry::InitializeLocalIndexesInternal(TableIndexList &delete_indexes,
 	auto constraint_type = bound_index.GetConstraintType();
 	delete_indexes.AddIndex(bound_index.CreateEmptyCopy(constraint_type), index_oid, ConstraintCheckMode::DEFAULT);
 	// Deferred constraints have no append index: transaction-local rows are verified when committing.
-	if (append_indexes && !IsDeferred()) {
-		append_indexes->AddIndex(bound_index.CreateEmptyCopy(constraint_type), index_oid, ConstraintCheckMode::DEFAULT);
+	if (!IsDeferred()) {
+		append_indexes.AddIndex(bound_index.CreateEmptyCopy(constraint_type), index_oid, ConstraintCheckMode::DEFAULT);
 	}
 }
 
@@ -489,13 +481,15 @@ string IndexEntry::GetConstraintViolationMessage(const VerifyExistenceType verif
 	return owned_index->Cast<BoundIndex>().GetConstraintViolationMessage(verify_type, failed_index, input);
 }
 
-void IndexEntry::VerifyUpdate(const vector<PhysicalIndex> &column_ids) const {
-#ifdef DEBUG
+bool IndexEntry::IndexIsUpdated(const vector<PhysicalIndex> &column_ids) const {
 	auto entry_lock = lock.GetSharedLock();
-	D_ASSERT(owned_index->IsBound());
-	const auto &bound_index = owned_index->Cast<BoundIndex>();
-	D_ASSERT(!bound_index.IndexIsUpdated(column_ids));
-#endif
+	auto &index_columns = owned_index->GetColumnIdSet();
+	for (auto &column : column_ids) {
+		if (index_columns.find(column.index) != index_columns.end()) {
+			return true;
+		}
+	}
+	return false;
 }
 
 void IndexEntry::Vacuum() {

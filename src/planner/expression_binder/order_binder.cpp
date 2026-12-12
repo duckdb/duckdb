@@ -146,8 +146,11 @@ unique_ptr<Expression> OrderBinder::Bind(unique_ptr<ParsedExpression> expr) {
 		// is the ORDER BY expression a constant integer? (e.g. ORDER BY 1)
 		return BindConstant(*expr);
 	}
-	case ExpressionClass::COLUMN_REF:
 	case ExpressionClass::POSITIONAL_REFERENCE: {
+		// a positional reference (ORDER BY #n) names a result column, as the ordinal does (e.g. ORDER BY 1)
+		return BindConstant(*expr);
+	}
+	case ExpressionClass::COLUMN_REF: {
 		// COLUMN REF expression
 		// check if we can bind it to an alias in the select list
 		auto index = TryGetProjectionReference(*expr);
@@ -166,6 +169,10 @@ unique_ptr<Expression> OrderBinder::Bind(unique_ptr<ParsedExpression> expr) {
 			child_list_t<Value> values;
 			values.emplace_back(make_pair("index", Value::UBIGINT(collation_index.GetIndex())));
 			values.emplace_back(make_pair("collation", Value(collation.Collation())));
+			if (collation.Child().GetExpressionClass() == ExpressionClass::COLUMN_REF) {
+				// a name refers to a select-list entry, a constant to a result column
+				values.emplace_back(make_pair("select_list_entry", Value::BOOLEAN(true)));
+			}
 			return make_uniq<BoundConstantExpression>(Value::STRUCT(std::move(values)));
 		}
 		break;

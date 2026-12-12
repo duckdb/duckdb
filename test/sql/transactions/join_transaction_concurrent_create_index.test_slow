@@ -1,0 +1,65 @@
+# name: test/sql/transactions/join_transaction_concurrent_create_index.test_slow
+# description: Connections of one shared transaction create indexes on the same table at the same time
+# group: [transactions]
+
+statement ok
+CREATE TABLE t AS SELECT range AS a, range AS b, md5(range::VARCHAR) AS s FROM range(200000);
+
+statement ok
+BEGIN TRANSACTION
+
+statement ok
+SET VARIABLE txid = share_transaction()
+
+set variable txid <variable:txid>
+
+concurrentloop threadid 0 8
+
+# a commit of this connection while the other connections build their indexes
+statement ok
+INSERT INTO t VALUES (1000000 + {threadid}, 1000000 + {threadid}, 'new');
+
+statement ok
+JOIN TRANSACTION '{txid}'
+
+# the builds take different amounts of time, so that they finish in another order than they start
+statement ok
+CREATE INDEX idx_{threadid} ON t((b + {threadid}), (md5(repeat(s, (7 - {threadid}) * 10))));
+
+statement ok
+COMMIT
+
+endloop
+
+statement ok
+COMMIT
+
+query I
+SELECT count(*) FROM duckdb_indexes() WHERE table_name = 't'
+----
+8
+
+query I
+SELECT count(*) FROM t
+----
+200008
+
+loop threadid 0 8
+
+query I
+SELECT a + {threadid} FROM t WHERE b + {threadid} = 100000
+----
+100000
+
+endloop
+
+statement ok
+DELETE FROM t WHERE a >= 1000000
+
+statement ok
+CHECKPOINT
+
+query I
+SELECT count(*) FROM t
+----
+200000

@@ -14,6 +14,7 @@
 #include "duckdb/catalog/catalog_entry/dependency/dependency_entry.hpp"
 #include "duckdb/common/set.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/main/client_context.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/parsed_data/alter_table_info.hpp"
 #include "duckdb/transaction/duck_transaction.hpp"
@@ -24,6 +25,13 @@
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
 
 namespace duckdb {
+
+//! Counts the write with the statement of the client that performs it, if any
+static void CountWrite(CatalogTransaction &transaction) {
+	if (transaction.context) {
+		transaction.context->CountWrite();
+	}
+}
 
 void CatalogEntryMap::AddEntry(unique_ptr<CatalogEntry> entry) {
 	auto name = entry->name;
@@ -197,6 +205,7 @@ bool CatalogSet::CreateEntryInternal(CatalogTransaction transaction, const Ident
 	if (transaction.transaction) {
 		DuckTransactionManager::Get(GetCatalog().GetAttached())
 		    .PushCatalogEntry(*transaction.transaction, value_ptr->Child());
+		CountWrite(transaction);
 	}
 	return true;
 }
@@ -205,6 +214,10 @@ bool CatalogSet::CreateEntry(CatalogTransaction transaction, const Identifier &n
                              const LogicalDependencyList &dependencies) {
 	CheckCatalogEntryInvariants(*value, name);
 
+	if (GetEntry(transaction, name)) {
+		// a taken name leaves the entry and its dependencies unwritten
+		return false;
+	}
 	// Mark this entry as being created by the current active transaction
 	value->timestamp = transaction.GetTransactionId();
 	value->set = this;
@@ -401,6 +414,7 @@ bool CatalogSet::AlterEntry(CatalogTransaction transaction, const Identifier &na
 
 		DuckTransactionManager::Get(GetCatalog().GetAttached())
 		    .PushCatalogEntry(*transaction.transaction, new_entry->Child(), stream.GetData(), stream.GetPosition());
+		CountWrite(transaction);
 	} else {
 		// if we don't have a transaction this alter is non-transactional
 		// in that case we are able to just directly destroy the child (if there is any)
@@ -461,6 +475,7 @@ bool CatalogSet::DropEntryInternal(CatalogTransaction transaction, const Identif
 	if (transaction.transaction) {
 		DuckTransactionManager::Get(GetCatalog().GetAttached())
 		    .PushCatalogEntry(*transaction.transaction, value_ptr->Child());
+		CountWrite(transaction);
 	}
 	return true;
 }

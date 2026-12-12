@@ -35,6 +35,11 @@ public:
 
 	static bool IsFunctionallyDependent(const unique_ptr<Expression> &expr, const vector<reference<Expression>> &deps);
 
+	//! Binds a select list entry whose expression was moved into the GROUP BY clause (GroupBinder::ReplaceSelectRef).
+	//! The entry is a reference to that group
+	unique_ptr<Expression> BindGroupReference(unique_ptr<ParsedExpression> &expr, ProjectionIndex group_index,
+	                                          optional_ptr<LogicalType> result_type);
+
 protected:
 	BindResult BindExpression(unique_ptr<ParsedExpression> &expr_ptr, idx_t depth,
 	                          bool root_expression = false) override;
@@ -50,6 +55,10 @@ protected:
 	//! Rewrites a qualified COUNT or supplies its already-bound row-presence argument
 	unique_ptr<ParsedExpression> TryRewriteQualifiedCountStar(const ParsedExpression &expr,
 	                                                          unique_ptr<Expression> &presence);
+	//! The row-presence column of a NULL-extended join input, created on its first use
+	ColumnBinding BindRowPresenceColumn(LogicalOperator &input);
+	//! The row-presence marker of the input aggregated over the groups of the node
+	unique_ptr<Expression> BindGroupedRowPresence(LogicalOperator &input);
 
 	ProjectionIndex TryBindGroup(ParsedExpression &expr);
 	ProjectionIndex FindGroup(ParsedExpression &expr);
@@ -65,6 +74,8 @@ protected:
 	bool inside_aggregate = false;
 	bool bound_aggregate = false;
 	bool inside_aggregate_filter = false;
+	//! The group that the root expression refers to, if it is a select list entry that was moved into the GROUP BY
+	ProjectionIndex root_group;
 
 	BoundSelectNode &node;
 };

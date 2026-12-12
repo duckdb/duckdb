@@ -55,14 +55,25 @@ IndexStorageInfo GetIndexInfo(const IndexConstraintType type, const bool v1_0_0_
 	return index_info;
 }
 
-//! Throws when an expression an ALTER stores (in the catalog and the WAL) holds an empty member name that the storage
-//! version of the database cannot store; a replayed ALTER was checked when it was issued
+//! Throws when an expression an ALTER writes to the WAL holds an empty member name that the storage version of the
+//! database cannot replay, while a replayed ALTER was checked when it was issued
+static void CheckAlterExpressionCanBeReplayed(const AlterInfo &info, const ParsedExpression &expression,
+                                              AttachedDatabase &db) {
+	if (info.bind_mode == AlterBindMode::SKIP_BINDING) {
+		return;
+	}
+	db.GetStorageManager().CheckExpressionEmptyMemberNamesAreSupported(expression);
+}
+
+//! Throws when a DEFAULT or generated expression an ALTER stores in the catalog holds an empty member name or a cast to
+//! a wide DECIMAL that the storage version of the database cannot store
 static void CheckAlterExpressionIsSupported(const AlterInfo &info, const ParsedExpression &expression,
                                             AttachedDatabase &db) {
 	if (info.bind_mode == AlterBindMode::SKIP_BINDING) {
 		return;
 	}
-	db.GetStorageManager().CheckExpressionEmptyMemberNamesAreSupported(expression);
+	CheckAlterExpressionCanBeReplayed(info, expression, db);
+	db.GetStorageManager().CheckExpressionDecimalsAreSupported(expression);
 }
 
 //! Throws when a field ALTER changes a STRUCT with an empty member name below the storage version that can replay it
@@ -918,6 +929,7 @@ unique_ptr<CatalogEntry> DuckTableEntry::RemoveColumn(ClientContext &context, Re
 	auto adjusted_indices = column_dependencies.RemoveColumn(removed_index, columns.LogicalColumnCount());
 
 	auto binder = Binder::CreateBinder(context);
+	binder->SetSearchPath(catalog, schema.GetSchemaPath());
 	auto bound_constraints = binder->BindConstraints(constraints, name, columns);
 
 	UpdateConstraintsOnColumnDrop(removed_index, adjusted_indices, info, *create_info, bound_constraints,
@@ -1240,11 +1252,13 @@ unique_ptr<CatalogEntry> DuckTableEntry::ChangeColumnType(ClientContext &context
 	create_info->tags = tags;
 
 	// Bind the USING expression. Only a user's USING expression is checked: ADD/REMOVE/RENAME_FIELD build an
-	// internal remap expression that is not stored.
+	// internal remap expression that is not stored. The USING expression is replayed from the WAL but not stored in
+	// the catalog, so it may cast to a type the catalog of this storage version cannot hold.
 	if (alter_table_type == AlterTableType::ALTER_COLUMN_TYPE) {
-		CheckAlterExpressionIsSupported(info, *info.expression, catalog.GetAttached());
+		CheckAlterExpressionCanBeReplayed(info, *info.expression, catalog.GetAttached());
 	}
 	auto binder = Binder::CreateBinder(context);
+	binder->SetSearchPath(catalog, schema.GetSchemaPath());
 	vector<LogicalIndex> bound_columns;
 	AlterBinder expr_binder(*binder, context, *this, bound_columns, info.target_type);
 	auto expression = info.expression->Copy();
