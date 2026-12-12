@@ -80,7 +80,7 @@ EXPLAIN ANALYZE SELECT SUM(i) FROM integers
 ----
 analyzed_plan	<REGEX>:.*"extra_info".*integers.*:.*
 
-statement ok		
+statement ok
 PRAGMA disable_profiling
 
 statement ok
@@ -113,3 +113,12 @@ query II
 EXPLAIN ANALYZE SELECT 42;
 ----
 analyzed_plan	<REGEX>:.+Total Time.*
+
+# Preserve explain analyze details with selective metric tracking
+statement ok
+SET tracked_metrics = ['operator.timing'];
+
+query II
+EXPLAIN ANALYZE SELECT SUM(i) FROM integers WHERE i > 10;
+----
+analyzed_plan	<REGEX>:.*Filters: i > 10.*

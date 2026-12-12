@@ -351,6 +351,14 @@ bool QueryProfiler::MetricIsTracked(const string &key) const {
 	return tracked_metric_patterns && tracked_metric_patterns->MetricIsTracked(key);
 }
 
+bool QueryProfiler::ShouldCollectOperatorExtraInfo() const {
+	if (is_explain_analyze || MetricIsTracked(MetricOperatorExtraInfo::Name)) {
+		return true;
+	}
+	auto &format = ClientConfig::GetConfig(context).profiler_print_format;
+	return format != "json" && format != "no_output";
+}
+
 idx_t QueryProfiler::GetBytesRead() const {
 	return query_metrics.GetBytesRead();
 }
@@ -476,7 +484,7 @@ void QueryProfiler::RenderProfilingNodeTree(TreeRenderer &renderer, BaseTreeRend
 OperatorProfiler::OperatorProfiler(ClientContext &context) : context(context) {
 	auto &profiler = QueryProfiler::Get(context);
 	enabled = profiler.IsEnabled();
-	track_extra_info = profiler.MetricIsTracked("operator.extra_info");
+	track_extra_info = enabled && profiler.ShouldCollectOperatorExtraInfo();
 }
 
 void OperatorProfiler::StartOperator(optional_ptr<const PhysicalOperator> phys_op) {
@@ -1129,7 +1137,7 @@ unique_ptr<ProfilingNode> QueryProfiler::CreateTree(const PhysicalOperator &root
 
 	info.name = root_p.GetName();
 	info.operator_type = root_p.type;
-	if (MetricIsTracked("operator.extra_info")) {
+	if (ShouldCollectOperatorExtraInfo()) {
 		auto params = root_p.ParamsToString();
 		info.SetExtraInfo(std::move(params));
 	}

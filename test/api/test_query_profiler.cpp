@@ -283,7 +283,7 @@ TEST_CASE("Test bytes scanned by a LIMIT with read-ahead", "[api][parquet]") {
 	REQUIRE(QueryProfiler::Get(*con.context).GetBytesScanned() == first_row_group);
 }
 
-TEST_CASE("Test query profiler collects extra info only when tracked", "[api]") {
+TEST_CASE("Test query profiler parameter string collection", "[api]") {
 	DuckDB db(nullptr);
 	Connection con(db);
 
@@ -332,5 +332,13 @@ TEST_CASE("Test query profiler collects extra info only when tracked", "[api]") 
 	check_extra_info(true);
 
 	REQUIRE_NO_FAIL(con.Query("SET tracked_metrics = ['*']"));
+	check_extra_info(true);
+
+	REQUIRE_NO_FAIL(con.Query("SET tracked_metrics = ['operator.timing']"));
+
+	ClientConfig::GetConfig(*con.context).profiler_print_format = "json";
+	check_extra_info(false);
+
+	ClientConfig::GetConfig(*con.context).profiler_print_format = "query_tree";
 	check_extra_info(true);
 }
