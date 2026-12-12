@@ -126,7 +126,7 @@ statement ok
 BEGIN
 
 statement ok
-CREATE TABLE s4.t AS SELECT hash(i) AS i FROM range(700000) t(i)
+CREATE TABLE s4.t AS SELECT (i * 2654435761) % 4294967291 AS i FROM range(700000) t(i)
 
 query I
 SELECT total_blocks - free_blocks > getvariable('s4_used_blocks') FROM pragma_database_size()
