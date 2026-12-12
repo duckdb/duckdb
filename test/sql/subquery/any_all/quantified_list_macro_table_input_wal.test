@@ -1,0 +1,33 @@
+# name: test/sql/subquery/any_all/quantified_list_macro_table_input_wal.test
+# description: Preserve inferred table macro names published by a table function after WAL replay
+# group: [any_all]
+
+statement ok
+ATTACH '{TEST_DIR}/quantified_table_input_wal.db' AS saved (STORAGE_VERSION 'v2.0.0')
+
+statement ok
+SET checkpoint_threshold = '10GB'
+
+statement ok
+PRAGMA disable_checkpoint_on_shutdown
+
+statement ok
+CREATE MACRO saved.quantified(x) AS TABLE
+SELECT * FROM summary((SELECT x = ANY([5]), x = ANY(NULL::INT[])))
+
+restart
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/quantified_table_input_wal.db.wal')
+----
+1
+
+statement ok
+ATTACH '{TEST_DIR}/quantified_table_input_wal.db' AS saved
+
+query II
+SELECT "(5 = ANY(SELECT unnest(list_value(5))))",
+       "(5 = ANY(SELECT unnest(CAST(NULL AS INTEGER[]))))"
+FROM saved.quantified(5)
+----
+true	NULL

@@ -135,6 +135,9 @@ struct QueryExpressionIterator {
 	void Visit(QueryNode &node, bool output_names_used = true, idx_t aliased_columns = 0);
 };
 
+static void VisitSelectsInTableFunction(FunctionExpression &function,
+                                        const QueryExpressionIterator::named_select_callback_t &callback);
+
 void QueryExpressionIterator::Visit(TableRef &ref) {
 	switch (ref.type) {
 	case TableReferenceType::EXPRESSION_LIST: {
@@ -189,7 +192,11 @@ void QueryExpressionIterator::Visit(TableRef &ref) {
 	}
 	case TableReferenceType::TABLE_FUNCTION: {
 		auto &tf_ref = ref.Cast<TableFunctionRef>();
-		expr_callback(tf_ref.function);
+		if (named_select_callback && tf_ref.function->GetExpressionClass() == ExpressionClass::FUNCTION) {
+			VisitSelectsInTableFunction(tf_ref.function->Cast<FunctionExpression>(), *named_select_callback);
+		} else {
+			expr_callback(tf_ref.function);
+		}
 		if (all_expressions && tf_ref.subquery) {
 			Visit(*tf_ref.subquery->node);
 		}
@@ -458,18 +465,35 @@ void ParsedExpressionIterator::EnumerateAllQueryNodeChildren(
 	QueryExpressionIterator {expr_callback, ref_callback, true, node_callback}.Visit(node);
 }
 
+namespace {
+
 static void VisitNamedSelects(QueryNode &node, const QueryExpressionIterator::named_select_callback_t &callback,
                               bool output_names_used);
 
 static void VisitSelectsInExpression(ParsedExpression &expr,
-                                     const QueryExpressionIterator::named_select_callback_t &callback) {
+                                     const QueryExpressionIterator::named_select_callback_t &callback,
+                                     bool subquery_output_names_used = false) {
 	if (expr.GetExpressionClass() == ExpressionClass::SUBQUERY) {
 		auto &subquery = expr.Cast<SubqueryExpression>().Subquery();
-		// Scalar, EXISTS and quantified subqueries consume values without their output names.
-		VisitNamedSelects(*subquery->node, callback, false);
+		VisitNamedSelects(*subquery->node, callback, subquery_output_names_used);
 	}
 	for (auto &child : expr.ChildrenMutable()) {
 		VisitSelectsInExpression(*child, callback);
+	}
+}
+
+static void VisitSelectsInTableFunction(FunctionExpression &function,
+                                        const QueryExpressionIterator::named_select_callback_t &callback) {
+	auto &arguments = function.GetArgumentsMutable();
+	auto argument = arguments.begin();
+	for (auto &child : function.ChildrenMutable()) {
+		bool subquery_output_names_used = false;
+		if (argument != arguments.end() && &child == &argument->GetExpressionMutable()) {
+			// A direct positional subquery can supply a table whose column names the function publishes.
+			subquery_output_names_used = !argument->HasName();
+			++argument;
+		}
+		VisitSelectsInExpression(*child, callback, subquery_output_names_used);
 	}
 }
 
@@ -485,6 +509,8 @@ static void VisitNamedSelects(QueryNode &node, const QueryExpressionIterator::na
 	};
 	QueryExpressionIterator {visit_expression, visit_ref, true, visit_node, callback}.Visit(node, output_names_used);
 }
+
+} // namespace
 
 void ParsedExpressionIterator::EnumerateNamedSelects(
     QueryNode &node, const std::function<void(const SelectNode &, idx_t aliased_columns)> &callback) {
