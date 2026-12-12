@@ -1,4 +1,4 @@
-# name: test/sql/order/order_external_wide_payload_sink.test
+# name: test/sql/order/order_external_wide_payload_sink.test_slow
 # description: External sort bounds Sink and ReorderForExternal memory for wide variable-size payloads
 # group: [order]
 
@@ -21,7 +21,7 @@ SET max_temp_directory_size = '2GB';
 statement ok
 PRAGMA disable_verify_parallelism;
 
-# 1. Wide-string payload (8 KB, 10k rows) under tight 96MB memory limit (#30189 Sink/Reorder path).
+# 1. Wide-string payload (8 KB, 10k rows) under tight 96MB memory limit.
 statement ok
 SET memory_limit = '512MB';
 
@@ -62,9 +62,8 @@ DROP TABLE sorted_8k;
 statement ok
 DROP TABLE wide_8k;
 
-# 2. Scattered 64 KB payloads that cluster into the same sorted output batches during ReorderForExternal:
-#    each 2048-row input chunk has only ~8 MB of wide strings, but sorting places all 2560 wide rows
-#    consecutively (~131 MB per 2048-row batch), requiring byte-bounded output unpinning during reorder.
+# 2. Scattered 64 KB payloads clustering into consecutive sorted rows under 220MB:
+#    verifies sort ordering and exact payload integrity through ReorderForExternal.
 statement ok
 CREATE TABLE clustered_64k AS
 SELECT CASE WHEN i % 16 = 0 THEN i ELSE 1000000 + i END AS k,
@@ -173,6 +172,45 @@ FROM (
 
 statement ok
 DROP TABLE narrow_keys;
+
+# 5. Reorder sub-batching for wide payloads (960 KiB + 64 KiB) under 400MB limit.
+statement ok
+SET max_temp_directory_size = '2GB';
+
+statement ok
+SET threads = 1;
+
+statement ok
+SET memory_limit = '400MB';
+
+statement ok
+SET disabled_optimizers = 'redundant_order';
+
+query II
+SELECT count(*), sum(length(p)) FROM (
+    SELECT j // 64 AS i,
+           repeat('x', CASE WHEN (j // 64) % 2048 = 0 THEN 983040 ELSE 65536 END) AS p
+    FROM range(4096 * 64) t(j)
+    WHERE j % 64 = 0
+    ORDER BY i
+);
+----
+4096	270270464
+
+# 6. Oversized first row (2 MiB > 4 * block_size cap) followed by 64 KiB rows must not underflow the batch cap.
+query II
+SELECT count(*), sum(length(p)) FROM (
+    SELECT j // 64 AS i,
+           repeat('x', CASE WHEN (j // 64) % 2048 = 0 THEN 2097152 ELSE 65536 END) AS p
+    FROM range(4096 * 64) t(j)
+    WHERE j % 64 = 0
+    ORDER BY i
+);
+----
+4096	272498688
+
+statement ok
+RESET disabled_optimizers;
 
 statement ok
 RESET max_temp_directory_size;

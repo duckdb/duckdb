@@ -486,6 +486,9 @@ static void TemplatedReorder(ClientContext &context, unique_ptr<TupleDataCollect
 	const auto max_reorder_heap_bytes = BufferManager::GetBufferManager(context).GetBlockSize() * 4;
 	const bool check_payload_heap = SORT_KEY::HAS_PAYLOAD && !payload_data->GetLayout().AllConstant();
 	const idx_t payload_heap_size_offset = check_payload_heap ? payload_data->GetLayout().GetHeapSizeOffset() : 0;
+	auto add_saturated = [](idx_t lhs, idx_t rhs) {
+		return lhs > NumericLimits<idx_t>::Maximum() - rhs ? NumericLimits<idx_t>::Maximum() : lhs + rhs;
+	};
 
 	idx_t index = 0;
 	while (index < total_count) {
@@ -504,18 +507,15 @@ static void TemplatedReorder(ClientContext &context, unique_ptr<TupleDataCollect
 				if constexpr (SORT_KEY::HAS_PAYLOAD) {
 					if (check_payload_heap) {
 						const auto payload_heap = Load<idx_t>(key_ptr->GetPayload() + payload_heap_size_offset);
-						row_heap = payload_heap > NumericLimits<idx_t>::Maximum() - row_heap
-						               ? NumericLimits<idx_t>::Maximum()
-						               : row_heap + payload_heap;
+						row_heap = add_saturated(row_heap, payload_heap);
 					}
 				}
-				if (next > 0 && row_heap > max_reorder_heap_bytes - batch_heap_bytes) {
+				const auto batch_full = batch_heap_bytes >= max_reorder_heap_bytes;
+				if (next > 0 && (batch_full || row_heap > max_reorder_heap_bytes - batch_heap_bytes)) {
 					break;
 				}
 				key_ptrs[next++] = key_ptr;
-				batch_heap_bytes = row_heap > NumericLimits<idx_t>::Maximum() - batch_heap_bytes
-				                       ? NumericLimits<idx_t>::Maximum()
-				                       : batch_heap_bytes + row_heap;
+				batch_heap_bytes = add_saturated(batch_heap_bytes, row_heap);
 				++it;
 			}
 		} else {
@@ -653,9 +653,9 @@ idx_t SortedRun::Count() const {
 }
 
 idx_t SortedRun::SizeInBytes() const {
-	idx_t size = MaxValue(key_data->SizeInBytes(), key_data->GetBlockAllocationSize());
+	idx_t size = key_data->SizeInBytes();
 	if (payload_data) {
-		size += MaxValue(payload_data->SizeInBytes(), payload_data->GetBlockAllocationSize());
+		size += payload_data->SizeInBytes();
 	}
 	return size;
 }

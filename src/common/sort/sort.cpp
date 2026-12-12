@@ -112,11 +112,22 @@ Sort::Sort(ClientContext &client_context_p, const vector<BoundOrderByNode> &orde
 //===--------------------------------------------------------------------===//
 // Sink
 //===--------------------------------------------------------------------===//
+static idx_t SaturatingAdd(idx_t lhs, idx_t rhs) {
+	return lhs > NumericLimits<idx_t>::Maximum() - rhs ? NumericLimits<idx_t>::Maximum() : lhs + rhs;
+}
+
+static idx_t SaturatingMul(idx_t lhs, idx_t rhs) {
+	if (lhs == 0 || rhs == 0) {
+		return 0;
+	}
+	return lhs > NumericLimits<idx_t>::Maximum() / rhs ? NumericLimits<idx_t>::Maximum() : lhs * rhs;
+}
+
 class SortLocalSinkState : public LocalSinkState {
 public:
 	SortLocalSinkState(const Sort &sort, ClientContext &context)
 	    : maximum_run_size(0), max_chunk_data_bytes(0),
-	      block_size(BufferManager::GetBufferManager(context).GetBlockSize()),
+	      wide_chunk_threshold(BufferManager::GetBufferManager(context).GetBlockSize() * 4),
 	      needs_reorder(!SortKeyUtils::IsConstantSize(sort.key_layout->GetSortKeyType()) ||
 	                    SortKeyUtils::HasPayload(sort.key_layout->GetSortKeyType())),
 	      external(false), key_executor(context, *sort.create_sort_key) {
@@ -138,8 +149,8 @@ public:
 	idx_t maximum_run_size;
 	//! Largest single-chunk logical data contribution observed in the current run
 	idx_t max_chunk_data_bytes;
-	//! Buffer manager block size used to bound per-chunk overhead estimates
-	const idx_t block_size;
+	//! Logical per-chunk byte threshold above which wide-chunk headroom applies
+	const idx_t wide_chunk_threshold;
 	//! Whether ReorderForExternal allocates new key/payload blocks (false for fixed-size key without payload)
 	const bool needs_reorder;
 	//! Whether this is an external sort (retrieved from global state)
@@ -195,21 +206,14 @@ public:
 		}
 
 		// Double until it fits
-		auto required = required_per_thread > NumericLimits<idx_t>::Maximum() / num_threads
-		                    ? NumericLimits<idx_t>::Maximum()
-		                    : num_threads * required_per_thread;
+		auto required = SaturatingMul(num_threads, required_per_thread);
 		if (is_index_sort) {
 			// Index creation is pretty intense, so we are very conservative here
-			required = required > NumericLimits<idx_t>::Maximum() / 4 ? NumericLimits<idx_t>::Maximum() : required * 4;
+			required = SaturatingMul(required, 4);
 		}
-		auto request = temporary_memory_state->GetRemainingSize();
-		if (request <= NumericLimits<idx_t>::Maximum() / 2) {
-			request *= 2;
-		} else {
-			request = NumericLimits<idx_t>::Maximum();
-		}
-		while (request < required && request <= NumericLimits<idx_t>::Maximum() / 2) {
-			request *= 2;
+		auto request = SaturatingMul(temporary_memory_state->GetRemainingSize(), 2);
+		while (request > 0 && request < required) {
+			request = SaturatingMul(request, 2);
 		}
 		if (request < required) {
 			request = required;
@@ -289,37 +293,34 @@ idx_t Sort::GetLocalSizeInBytes(LocalSinkState &lstate_p) const {
 	return lstate.sorted_run ? lstate.sorted_run->SizeInBytesForSorting() : 0;
 }
 
-static idx_t SaturatingAdd(idx_t lhs, idx_t rhs) {
-	return lhs > NumericLimits<idx_t>::Maximum() - rhs ? NumericLimits<idx_t>::Maximum() : lhs + rhs;
-}
-
-static idx_t GetSortedRunDataSize(const SortedRun &sorted_run) {
-	idx_t size = sorted_run.key_data->SizeInBytes();
+static idx_t GetSortedRunAllocatedBytes(const SortedRun &sorted_run) {
+	const auto &key_data = *sorted_run.key_data;
+	idx_t size = MaxValue(key_data.SizeInBytes(), key_data.GetBlockAllocationSize());
 	if (sorted_run.payload_data) {
-		size += sorted_run.payload_data->SizeInBytes();
+		const auto &payload_data = *sorted_run.payload_data;
+		size = SaturatingAdd(size, MaxValue(payload_data.SizeInBytes(), payload_data.GetBlockAllocationSize()));
 	}
 	return size;
 }
 
 static idx_t EstimateSinkRequiredBytes(const SortLocalSinkState &lstate, idx_t incoming_bytes,
                                        idx_t input_alloc_bytes) {
-	const auto wide_chunk_threshold = lstate.block_size * 4;
-	if (lstate.max_chunk_data_bytes <= wide_chunk_threshold && input_alloc_bytes <= wide_chunk_threshold) {
-		return lstate.sorted_run->SizeInBytesForSorting();
+	const auto &sorted_run = *lstate.sorted_run;
+	if (lstate.max_chunk_data_bytes <= lstate.wide_chunk_threshold &&
+	    input_alloc_bytes <= lstate.wide_chunk_threshold) {
+		return sorted_run.SizeInBytesForSorting();
 	}
-	const auto run_bytes = lstate.sorted_run->SizeInBytes();
-	const auto merge_buffer_bytes = lstate.sorted_run->SizeInBytesForSorting() - run_bytes;
-	// Live input vectors stay pinned during Sink/Finalize, and for wide chunks (> 4 blocks of logical
-	// payload) upstream scans (e.g. FSST StringHeap ArenaAllocator power-of-2 growth or overflow block
-	// pins) can transiently hold up to ~2x the chunk's payload footprint before the next Sink call.
-	const auto wide_input_headroom = lstate.max_chunk_data_bytes > wide_chunk_threshold
-	                                     ? SaturatingAdd(lstate.max_chunk_data_bytes, lstate.max_chunk_data_bytes)
+	const auto run_bytes = GetSortedRunAllocatedBytes(sorted_run);
+	const auto merge_buffer_bytes =
+	    SortMergeBuffer::MaximumSize(sorted_run.Count(), sorted_run.key_data->GetLayout().GetRowWidth());
+	// Wide input chunks can stay pinned at up to ~2x their logical size across Sink/Finalize.
+	const auto wide_input_headroom = lstate.max_chunk_data_bytes > lstate.wide_chunk_threshold
+	                                     ? SaturatingMul(lstate.max_chunk_data_bytes, 2)
 	                                     : idx_t(0);
 	const auto live_input_bytes = MaxValue(input_alloc_bytes, wide_input_headroom);
-	// SortMergeBuffer is destroyed before ReorderForExternal runs, and ReorderForExternal releases
-	// output block pins every 4 blocks per collection, so take the peak of the two non-overlapping phases.
+	// SortMergeBuffer and ReorderForExternal do not overlap, and wide reorder unpins cap-cut batches.
 	const auto reorder_extra_bytes =
-	    lstate.needs_reorder ? MinValue(lstate.max_chunk_data_bytes, lstate.block_size * 8) : idx_t(0);
+	    lstate.needs_reorder ? MinValue(lstate.max_chunk_data_bytes, lstate.wide_chunk_threshold * 2) : idx_t(0);
 	const auto phase_peak_extra = MaxValue(merge_buffer_bytes, reorder_extra_bytes);
 	return SaturatingAdd(SaturatingAdd(SaturatingAdd(run_bytes, incoming_bytes), live_input_bytes), phase_peak_extra);
 }
@@ -382,12 +383,11 @@ SinkResultType Sort::Sink(ExecutionContext &context, DataChunk &chunk, OperatorS
 	lstate.payload.ReferenceColumns(chunk, input_projection_map);
 
 	const auto input_alloc_bytes = SaturatingAdd(chunk.GetAllocationSize(), lstate.key.GetAllocationSize());
-	const auto wide_chunk_threshold = lstate.block_size * 4;
 
-	// If appending a wide chunk would exceed the run budget and rows are already buffered,
-	// grow reservation or flush the existing run BEFORE appending to avoid single-chunk overshoot.
+	// Flush or grow reservation before appending a wide chunk to avoid single-chunk overshoot.
 	if (lstate.sorted_run && lstate.sorted_run->Count() > 0 &&
-	    (lstate.max_chunk_data_bytes > wide_chunk_threshold || input_alloc_bytes > wide_chunk_threshold)) {
+	    (lstate.max_chunk_data_bytes > lstate.wide_chunk_threshold ||
+	     input_alloc_bytes > lstate.wide_chunk_threshold)) {
 		const auto incoming_est = MaxValue(lstate.max_chunk_data_bytes, input_alloc_bytes);
 		const auto pre_required_bytes = EstimateSinkRequiredBytes(lstate, incoming_est, input_alloc_bytes);
 		EnsureRunWithinBudget(context.client, gstate, lstate, is_index_sort, pre_required_bytes);
@@ -398,10 +398,10 @@ SinkResultType Sort::Sink(ExecutionContext &context, DataChunk &chunk, OperatorS
 		gstate.UpdateLocalState(lstate);
 	}
 
-	// Sink data into sorted run and track the actual per-chunk logical data footprint
-	const auto data_bytes_before = GetSortedRunDataSize(*lstate.sorted_run);
+	// Sink data into sorted run and track the largest per-chunk logical footprint
+	const auto data_bytes_before = lstate.sorted_run->SizeInBytes();
 	lstate.sorted_run->Sink(lstate.key, lstate.payload);
-	const auto data_bytes_after = GetSortedRunDataSize(*lstate.sorted_run);
+	const auto data_bytes_after = lstate.sorted_run->SizeInBytes();
 	if (data_bytes_after > data_bytes_before) {
 		lstate.max_chunk_data_bytes = MaxValue(lstate.max_chunk_data_bytes, data_bytes_after - data_bytes_before);
 	}
