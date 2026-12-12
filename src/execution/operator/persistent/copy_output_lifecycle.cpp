@@ -104,9 +104,11 @@ bool CopyOutputLifecycle::RegisterFile(string path) {
 		auto directory = ParentDirectory(fs, path);
 		// a directory the session may not access fails before the file is opened
 		fs.VerifyCanAccessDirectory(directory);
-		if (ownership == CopyOutputOwnership::PRESERVE) {
-			// a directory that cannot be synced fails before an existing file is overwritten
+		if (ownership == CopyOutputOwnership::PRESERVE && !IsDirectorySynced(directory)) {
+			// a directory that cannot be synced fails before its first existing file is overwritten
 			fs.SyncDirectory(directory);
+			annotated_lock_guard<annotated_mutex> guard(lock);
+			synced_directories.insert(std::move(directory));
 		}
 	}
 #endif
@@ -141,6 +143,11 @@ bool CopyOutputLifecycle::IsSynced(const string &path) {
 		}
 	}
 	return false;
+}
+
+bool CopyOutputLifecycle::IsDirectorySynced(const string &directory) {
+	annotated_lock_guard<annotated_mutex> guard(lock);
+	return synced_directories.find(directory) != synced_directories.end();
 }
 
 void CopyOutputLifecycle::MoveFile(const string &path, const string &new_path) {

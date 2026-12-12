@@ -52,6 +52,7 @@ private:
 private:
 	CopyOutputOwnership GetOwnership(const string &path) const DUCKDB_EXCLUDES(lock);
 	bool IsSynced(const string &path) DUCKDB_EXCLUDES(lock);
+	bool IsDirectorySynced(const string &directory) DUCKDB_EXCLUDES(lock);
 	void Cleanup() DUCKDB_EXCLUDES(lock);
 
 private:
@@ -63,6 +64,8 @@ private:
 	vector<string> created_directories DUCKDB_GUARDED_BY(lock);
 	//! The directories an overwrite removed files from, which are synced with the output
 	set<string> removed_file_directories DUCKDB_GUARDED_BY(lock);
+	//! The directories synced before an existing file in them was opened, so that this happens once per directory
+	set<string> synced_directories DUCKDB_GUARDED_BY(lock);
 	bool successful DUCKDB_GUARDED_BY(lock) = false;
 };
 

@@ -179,6 +179,20 @@ true	true
 statement ok
 CALL truncate_duckdb_logs()
 
+# rewriting the rotated files syncs their directory once before the first file is opened and once at the end
+statement ok
+COPY (SELECT i FROM range(10000) t(i)) TO '{TEST_DIR}/fsync_rotate'
+	(FORMAT parquet, ROW_GROUP_SIZE 2000, ROW_GROUPS_PER_FILE 1, OVERWRITE_OR_IGNORE, FSYNC)
+
+query II
+SELECT count(*) FILTER (WHERE path = '{TEST_DIR}/fsync_rotate'), count(*) FILTER (WHERE path LIKE '%.parquet') > 1
+FROM fsync_log WHERE op = 'SYNC'
+----
+2	true
+
+statement ok
+CALL truncate_duckdb_logs()
+
 # the batch writer of a sorted source rotates files too, finalizing the first file last
 statement ok
 SET threads = 8
