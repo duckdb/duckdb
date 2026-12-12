@@ -84,3 +84,87 @@ SELECT x FROM test WHERE x > 135;
 
 statement ok
 DROP TABLE test;
+
+# Keys around and above the 64-byte inline key buffer boundary (63 chars -> 64 encoded bytes, 64 chars -> 65 encoded bytes).
+statement ok
+CREATE TABLE test (x VARCHAR PRIMARY KEY);
+
+statement ok
+INSERT INTO test VALUES
+	(''),
+	(repeat(chr(0), 40)),
+	(repeat('a', 63)),
+	(repeat('a', 64)),
+	(repeat('b', 63)),
+	(repeat('b', 64)),
+	(repeat('c', 100));
+
+query I
+SELECT length(x) FROM test WHERE x = '';
+----
+0
+
+query I
+SELECT length(x) FROM test WHERE x = repeat(chr(0), 40);
+----
+40
+
+query I
+SELECT length(x) FROM test WHERE x = repeat('a', 63);
+----
+63
+
+query II
+EXPLAIN ANALYZE SELECT length(x) FROM test WHERE x = repeat('a', 64);
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query I
+SELECT length(x) FROM test WHERE x = repeat('a', 64);
+----
+64
+
+query I
+SELECT length(x) FROM test WHERE x = repeat('c', 100);
+----
+100
+
+query I
+SELECT length(x) FROM test WHERE x > repeat('b', 64);
+----
+100
+
+query I
+SELECT length(x) FROM test WHERE x < repeat('a', 64) ORDER BY x;
+----
+0
+40
+63
+
+query II
+EXPLAIN ANALYZE SELECT length(x) FROM test WHERE x >= repeat('a', 63) AND x <= repeat('b', 64);
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query I
+SELECT length(x) FROM test WHERE x >= repeat('a', 63) AND x <= repeat('b', 64) ORDER BY x;
+----
+63
+64
+63
+64
+
+query I
+SELECT length(x) FROM test WHERE x >= repeat('a', 64) AND x <= repeat('b', 63) ORDER BY x;
+----
+64
+63
+
+query I
+SELECT length(x) FROM test WHERE x >= repeat('b', 64) AND x <= repeat('c', 100) ORDER BY x;
+----
+64
+100
+
+statement ok
+DROP TABLE test;

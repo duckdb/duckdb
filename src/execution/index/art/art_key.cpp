@@ -7,7 +7,7 @@ namespace duckdb {
 // ARTKey
 //===--------------------------------------------------------------------===//
 
-ARTKey::ARTKey() : len(0) {
+ARTKey::ARTKey() : len(0), data(nullptr) {
 }
 
 ARTKey::ARTKey(const data_ptr_t data, idx_t len) : len(len), data(data) {
@@ -17,8 +17,8 @@ ARTKey::ARTKey(ArenaAllocator &allocator, idx_t len) : len(len) {
 	data = allocator.Allocate(len);
 }
 
-template <>
-ARTKey ARTKey::CreateARTKey(ArenaAllocator &allocator, string_t value) {
+template <class ALLOCATE>
+static ARTKey EncodeStringKey(ALLOCATE &&allocate, string_t value) {
 	auto string_data = const_data_ptr_cast(value.GetData());
 	auto string_len = value.GetSize();
 
@@ -31,7 +31,7 @@ ARTKey ARTKey::CreateARTKey(ArenaAllocator &allocator, string_t value) {
 	}
 
 	idx_t key_len = string_len + escape_count + 1;
-	auto key_data = allocator.Allocate(key_len);
+	auto key_data = allocate(key_len);
 
 	// Copy over the data and add escapes.
 	idx_t pos = 0;
@@ -49,6 +49,11 @@ ARTKey ARTKey::CreateARTKey(ArenaAllocator &allocator, string_t value) {
 }
 
 template <>
+ARTKey ARTKey::CreateARTKey(ArenaAllocator &allocator, string_t value) {
+	return EncodeStringKey([&](idx_t len) { return allocator.Allocate(len); }, value);
+}
+
+template <>
 ARTKey ARTKey::CreateARTKey(ArenaAllocator &allocator, const char *value) {
 	return ARTKey::CreateARTKey(allocator, string_t(value, UnsafeNumericCast<uint32_t>(strlen(value))));
 }
@@ -63,50 +68,61 @@ void ARTKey::CreateARTKey(ArenaAllocator &allocator, ARTKey &key, const char *va
 	ARTKey::CreateARTKey(allocator, key, string_t(value, UnsafeNumericCast<uint32_t>(strlen(value))));
 }
 
-ARTKey ARTKey::CreateKey(ArenaAllocator &allocator, Value &value, StorageVersion storage_version) {
-	const auto &type = value.type();
-	D_ASSERT(type.InternalType() == value.type().InternalType());
+template <class T, class ALLOCATE>
+static ARTKey EncodeFixedSizeKey(ALLOCATE &&allocate, const Value &value) {
+	auto key_data = allocate(sizeof(T));
+	Radix::EncodeData<T>(key_data, value.GetValueUnsafe<T>());
+	return ARTKey(key_data, sizeof(T));
+}
 
+template <class ALLOCATE>
+static ARTKey EncodeValueKey(ALLOCATE &&allocate, const Value &value, StorageVersion storage_version) {
+	D_ASSERT(!value.IsNull());
+	const auto &type = value.type();
 	if (type.id() == LogicalTypeId::GEOMETRY &&
 	    (storage_version == StorageVersion::INVALID || (storage_version < StorageVersion::V1_5_0))) {
 		// Convert to old-style geometry for older storage versions.
 		string buffer;
-		Geometry::ToSpatialGeometry(value.GetValueUnsafe<string>(), buffer);
-		return ARTKey::CreateARTKey(allocator, string_t(buffer));
+		Geometry::ToSpatialGeometry(value.GetValueUnsafe<string_t>(), buffer);
+		return EncodeStringKey(allocate, string_t(buffer));
 	}
 
 	switch (type.InternalType()) {
 	case PhysicalType::BOOL:
-		return ARTKey::CreateARTKey<bool>(allocator, value);
+		return EncodeFixedSizeKey<bool>(allocate, value);
 	case PhysicalType::INT8:
-		return ARTKey::CreateARTKey<int8_t>(allocator, value);
+		return EncodeFixedSizeKey<int8_t>(allocate, value);
 	case PhysicalType::INT16:
-		return ARTKey::CreateARTKey<int16_t>(allocator, value);
+		return EncodeFixedSizeKey<int16_t>(allocate, value);
 	case PhysicalType::INT32:
-		return ARTKey::CreateARTKey<int32_t>(allocator, value);
+		return EncodeFixedSizeKey<int32_t>(allocate, value);
 	case PhysicalType::INT64:
-		return ARTKey::CreateARTKey<int64_t>(allocator, value);
+		return EncodeFixedSizeKey<int64_t>(allocate, value);
 	case PhysicalType::UINT8:
-		return ARTKey::CreateARTKey<uint8_t>(allocator, value);
+		return EncodeFixedSizeKey<uint8_t>(allocate, value);
 	case PhysicalType::UINT16:
-		return ARTKey::CreateARTKey<uint16_t>(allocator, value);
+		return EncodeFixedSizeKey<uint16_t>(allocate, value);
 	case PhysicalType::UINT32:
-		return ARTKey::CreateARTKey<uint32_t>(allocator, value);
+		return EncodeFixedSizeKey<uint32_t>(allocate, value);
 	case PhysicalType::UINT64:
-		return ARTKey::CreateARTKey<uint64_t>(allocator, value);
+		return EncodeFixedSizeKey<uint64_t>(allocate, value);
 	case PhysicalType::INT128:
-		return ARTKey::CreateARTKey<hugeint_t>(allocator, value);
+		return EncodeFixedSizeKey<hugeint_t>(allocate, value);
 	case PhysicalType::UINT128:
-		return ARTKey::CreateARTKey<uhugeint_t>(allocator, value);
+		return EncodeFixedSizeKey<uhugeint_t>(allocate, value);
 	case PhysicalType::FLOAT:
-		return ARTKey::CreateARTKey<float>(allocator, value);
+		return EncodeFixedSizeKey<float>(allocate, value);
 	case PhysicalType::DOUBLE:
-		return ARTKey::CreateARTKey<double>(allocator, value);
+		return EncodeFixedSizeKey<double>(allocate, value);
 	case PhysicalType::VARCHAR:
-		return ARTKey::CreateARTKey<string_t>(allocator, value);
+		return EncodeStringKey(allocate, value.GetValueUnsafe<string_t>());
 	default:
 		throw InternalException("Invalid type for the ART key.");
 	}
+}
+
+ARTKey ARTKey::CreateKey(ArenaAllocator &allocator, const Value &value, StorageVersion storage_version) {
+	return EncodeValueKey([&](idx_t len) { return allocator.Allocate(len); }, value, storage_version);
 }
 
 bool ARTKey::operator>(const ARTKey &key) const {
@@ -165,6 +181,23 @@ idx_t ARTKey::GetMismatchPos(const ARTKey &other, const idx_t start) const {
 		}
 	}
 	throw FatalException("Corrupted ART index - likely the same row id was inserted twice into the same ART");
+}
+
+//===--------------------------------------------------------------------===//
+// OwnedARTKey
+//===--------------------------------------------------------------------===//
+
+OwnedARTKey::OwnedARTKey(Allocator &allocator, const Value &value, StorageVersion storage_version) {
+	key = EncodeValueKey(
+	    [&](idx_t new_len) -> data_ptr_t {
+		    D_ASSERT(!heap_data.IsSet());
+		    if (new_len <= INLINE_CAPACITY) {
+			    return inline_data;
+		    }
+		    heap_data = allocator.Allocate(new_len);
+		    return heap_data.get();
+	    },
+	    value, storage_version);
 }
 
 } // namespace duckdb

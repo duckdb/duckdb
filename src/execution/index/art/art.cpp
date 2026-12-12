@@ -953,10 +953,9 @@ ARTSearchResult ART::ScanInternal(IndexScanState &state, RowIdVectorOutput &row_
 		D_ASSERT(scan_state.values[1].IsNull());
 		D_ASSERT(scan_state.expressions[0] == ExpressionType::COMPARE_EQUAL);
 		D_ASSERT(scan_state.values[0].type().InternalType() == types[0]);
-		ArenaAllocator arena_allocator(Allocator::Get(db));
-		auto key = ARTKey::CreateKey(arena_allocator, scan_state.values[0], storage_version);
+		OwnedARTKey key(Allocator::Get(db), scan_state.values[0], storage_version);
 		IndexLock l(*this);
-		return SearchEqual(key, row_ids);
+		return SearchEqual(key.GetKey(), row_ids);
 	}
 	case ARTScanType::RANGE:
 		D_ASSERT(!scan_state.batch_equality_keys);
@@ -972,22 +971,21 @@ ARTSearchResult ART::ScanInternal(IndexScanState &state, RowIdVectorOutput &row_
 
 ARTSearchResult ART::ScanRange(ARTIndexScanState &scan_state, RowIdVectorOutput &row_ids) const {
 	D_ASSERT(scan_state.values[0].type().InternalType() == types[0]);
-	ArenaAllocator arena_allocator(Allocator::Get(db));
+	auto &allocator = Allocator::Get(db);
+	OwnedARTKey key(allocator, scan_state.values[0], storage_version);
 
-	auto key = ARTKey::CreateKey(arena_allocator, scan_state.values[0], storage_version);
-
-	IndexLock l(*this);
 	if (scan_state.values[1].IsNull()) {
 		// Single predicate.
+		IndexLock l(*this);
 		switch (scan_state.expressions[0]) {
 		case ExpressionType::COMPARE_GREATERTHANOREQUALTO:
-			return SearchGreater(key, true, row_ids);
+			return SearchGreater(key.GetKey(), true, row_ids);
 		case ExpressionType::COMPARE_GREATERTHAN:
-			return SearchGreater(key, false, row_ids);
+			return SearchGreater(key.GetKey(), false, row_ids);
 		case ExpressionType::COMPARE_LESSTHANOREQUALTO:
-			return SearchLess(key, true, row_ids);
+			return SearchLess(key.GetKey(), true, row_ids);
 		case ExpressionType::COMPARE_LESSTHAN:
-			return SearchLess(key, false, row_ids);
+			return SearchLess(key.GetKey(), false, row_ids);
 		default:
 			throw InternalException("Index scan type not implemented");
 		}
@@ -996,11 +994,12 @@ ARTSearchResult ART::ScanRange(ARTIndexScanState &scan_state, RowIdVectorOutput 
 	// Two predicates.
 	D_ASSERT(scan_state.values[1].type().InternalType() == types[0]);
 
-	auto upper_bound = ARTKey::CreateKey(arena_allocator, scan_state.values[1], storage_version);
+	OwnedARTKey upper_bound(allocator, scan_state.values[1], storage_version);
 
 	bool left_equal = scan_state.expressions[0] == ExpressionType::COMPARE_GREATERTHANOREQUALTO;
 	bool right_equal = scan_state.expressions[1] == ExpressionType::COMPARE_LESSTHANOREQUALTO;
-	return SearchCloseRange(key, upper_bound, left_equal, right_equal, row_ids);
+	IndexLock l(*this);
+	return SearchCloseRange(key.GetKey(), upper_bound.GetKey(), left_equal, right_equal, row_ids);
 }
 
 //===--------------------------------------------------------------------===//
