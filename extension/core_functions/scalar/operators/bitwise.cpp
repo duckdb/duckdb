@@ -3,6 +3,7 @@
 #include "duckdb/common/types/cast_helpers.hpp"
 #include "duckdb/common/types/bit.hpp"
 #include "duckdb/function/scalar_function.hpp"
+#include "duckdb/planner/expression/bound_function_expression.hpp"
 
 namespace duckdb {
 template <class OP>
