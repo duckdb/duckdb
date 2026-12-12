@@ -406,9 +406,6 @@ ParsedExtensionMetaData ExtensionHelper::ParseExtensionMetaData(const char *meta
 }
 
 ParsedExtensionMetaData ExtensionHelper::ParseExtensionMetaData(FileHandle &handle) {
-	const string engine_version = string(ExtensionHelper::GetVersionDirectoryName());
-	const string engine_platform = string(DuckDB::Platform());
-
 	string metadata_segment;
 	metadata_segment.resize(ParsedExtensionMetaData::FOOTER_SIZE);
 

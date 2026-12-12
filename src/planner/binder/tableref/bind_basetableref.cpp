@@ -274,7 +274,6 @@ BoundStatement Binder::Bind(BaseTableRef &ref) {
 		// TODO: bundle the type and name vector in a struct (e.g PackedColumnMetadata)
 		vector<LogicalType> table_types;
 		vector<Identifier> table_names;
-		vector<TableColumnType> table_categories;
 
 		auto &columns = table.GetColumns();
 		table_types.reserve(columns.LogicalColumnCount());
