@@ -1,0 +1,71 @@
+# name: test/sql/sql_export/empty_tuple_types.test
+# description: SQL export of typed NULLs and casts whose type holds an empty TUPLE, which has no type name
+# group: [sql_export]
+
+statement ok
+CREATE TABLE points(k INTEGER, s VARCHAR);
+
+statement ok
+INSERT INTO points VALUES (1, 'b'), (2, 'a'), (3, NULL);
+
+statement ok
+SET debug_verify_statement='explain_sql_strict';
+
+# the typed NULL of the ELSE branch
+query IT
+SELECT k, CASE WHEN k > 1 THEN [row()] END FROM points ORDER BY k;
+----
+1	NULL
+2	[()]
+3	[()]
+
+query IT
+SELECT k, CASE WHEN k > 1 THEN {'t': row(), 'k': k} END FROM points ORDER BY k;
+----
+1	NULL
+2	{'t': (), 'k': 2}
+3	{'t': (), 'k': 3}
+
+query IT
+SELECT k, CASE WHEN k > 1 THEN row(s, row()) END FROM points ORDER BY k;
+----
+1	NULL
+2	(a, ())
+3	(NULL, ())
+
+query T
+SELECT typeof(CASE WHEN k > 1 THEN map([k], [row()]) END) FROM points LIMIT 1;
+----
+MAP(INTEGER, TUPLE)
+
+# the result type of a function that is restored by a cast
+query IT
+SELECT k, list_sort([row(s, row())]) FROM points ORDER BY k;
+----
+1	[(b, ())]
+2	[(a, ())]
+3	[(NULL, ())]
+
+query T
+SELECT list_sort(list(row(s, row()))) FROM points;
+----
+[(a, ()), (b, ()), (NULL, ())]
+
+query T
+SELECT typeof(list_sort(list(row(s, row())))) FROM points;
+----
+TUPLE(VARCHAR, TUPLE)[]
+
+# a lone empty TUPLE keeps its constructor
+query IT
+SELECT k, CASE WHEN k > 1 THEN row() END FROM points ORDER BY k;
+----
+1	NULL
+2	()
+3	()
+
+# a TUPLE with members keeps its type name
+query II
+EXPLAIN (SQL) SELECT CASE WHEN k > 1 THEN [row(k)] END FROM points;
+----
+sql	<REGEX>:(?s).*CAST[(]NULL AS TUPLE.*

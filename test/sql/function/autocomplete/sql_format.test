@@ -942,8 +942,8 @@ true
 
 # ── FROM with a single long element stays on one line ────────────────────────
 query I
-SELECT duckdb_format_sql('SELECT * FROM read_csv_auto(''https://github.com/duckdb/duckdb-data/releases/download/v1.0/J1_1e7_NA_0_0.csv.gz'')') = $$SELECT *
-FROM read_csv_auto('https://github.com/duckdb/duckdb-data/releases/download/v1.0/J1_1e7_NA_0_0.csv.gz')$$
+SELECT duckdb_format_sql('SELECT * FROM read_csv_auto(''https://blobs.duckdb.org/duckdb-data/J1_1e7_NA_0_0.csv.gz'')') = $$SELECT *
+FROM read_csv_auto('https://blobs.duckdb.org/duckdb-data/J1_1e7_NA_0_0.csv.gz')$$
 ----
 true
 

@@ -18,6 +18,7 @@
 namespace duckdb {
 struct CompiledGrammar;
 class Catalog;
+class Context;
 class DatabaseInstance;
 class StorageManager;
 class TransactionManager;
@@ -58,8 +59,11 @@ struct StoredDatabasePath {
 	DatabaseManager &db_manager;
 	DatabaseFilePathManager &manager;
 	string path;
+	Identifier name;
+	bool detached = false;
 
 	void OnDetach();
+	void OnRename(const Identifier &new_name);
 };
 
 //! AttachOptions holds information about a database we plan to attach. These options are generalized, i.e.,
@@ -141,6 +145,8 @@ public:
 	DatabaseInstance &GetDatabase() {
 		return db;
 	}
+	//! The database-wide Context of the database instance this database is attached to
+	DUCKDB_API Context &GetContext();
 	ValidChecker &GetValidChecker() {
 		return validity;
 	}
@@ -163,9 +169,7 @@ public:
 	const Identifier &GetName() const {
 		return name;
 	}
-	void SetName(const Identifier &new_name) {
-		name = new_name;
-	}
+	void SetName(const Identifier &new_name);
 	//! Move the deleter binding out, if any. Call once the attachment is out of the databases map and
 	//! held exclusively, and run the deleter only with no lock held -- it executes SQL.
 	unique_ptr<ResourceDeleter> ExtractDeleter();
@@ -213,6 +217,13 @@ public:
 	// Invoke Close() on an attached database, if its use count is 1.
 	// Only call this in places where you know that the (last) shared pointer is about to go out of scope.
 	static void InvokeCloseIfLastReference(shared_ptr<AttachedDatabase> &attached_database, ClientContext &context);
+	//! A database marked as detached closes with the action recorded by MarkDetached instead.
+	static void InvokeCloseIfLastReference(shared_ptr<AttachedDatabase> &attached_database,
+	                                       DatabaseCloseAction close_action);
+	//! The close action a detach issued by this context uses.
+	static DatabaseCloseAction GetDetachCloseAction(ClientContext &context);
+	//! Mark as detached: whoever releases the last reference closes the database with close_action.
+	void MarkDetached(DatabaseCloseAction close_action);
 	//! Obtain a reference unless closing the database has already started.
 	static shared_ptr<AttachedDatabase> TryGetReference(const weak_ptr<AttachedDatabase> &attached_database);
 
@@ -232,6 +243,8 @@ private:
 	bool is_initial_database = false;
 	bool is_closed = false;
 	bool is_closing = false;
+	bool is_detached = false;
+	DatabaseCloseAction detach_close_action = DatabaseCloseAction::SKIP_CHECKPOINT;
 	shared_ptr<mutex> close_lock;
 	optional_idx vacuum_rebuild_threshold;
 	unordered_map<string, Value> attach_options;

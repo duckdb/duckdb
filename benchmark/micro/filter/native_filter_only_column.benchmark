@@ -1,0 +1,19 @@
+# name: benchmark/micro/filter/native_filter_only_column.benchmark
+# description: Filter a persistent TPC-H lineitem scan on a column omitted from the result
+# group: [filter]
+
+include benchmark/tpch/tpch_load.benchmark.in
+
+name Native Scan with a Filter-Only Column
+group micro
+subgroup filter
+storage persistent
+
+init
+SET threads=1;
+
+run
+SELECT sum(l_linenumber) FROM lineitem WHERE l_returnflag <> 'N';
+
+result I sf=1
+8875648

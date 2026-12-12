@@ -24,6 +24,13 @@ inline hash_t CombineHash(hash_t left, hash_t right) {
 	return left ^ right;
 }
 
+//! Append a column hash to the hash of the preceding columns in a row.
+inline hash_t CombineHashScalar(hash_t a, hash_t b) {
+	a ^= a >> 32;
+	a *= 0xd6e8feb86659fd93U;
+	return a ^ b;
+}
+
 #ifdef DUCKDB_HASH_ZERO
 template <class T>
 hash_t Hash(T value) {

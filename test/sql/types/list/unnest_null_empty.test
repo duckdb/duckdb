@@ -73,7 +73,7 @@ WITH t AS (
 	UNION SELECT 2 AS r, ARRAY[4] AS a
 	UNION SELECT 3 AS r, NULL AS a)
 SELECT r, a.value
-FROM t, (SELECT UNNEST(a)) AS a(value)
+FROM t, LATERAL (SELECT UNNEST(a)) AS a(value)
 ORDER BY r, a.value
 ----
 1	1

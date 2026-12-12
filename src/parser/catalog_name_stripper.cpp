@@ -1,0 +1,245 @@
+#include "duckdb/parser/catalog_name_stripper.hpp"
+
+#include "duckdb/function/scalar_macro_function.hpp"
+#include "duckdb/function/table_macro_function.hpp"
+#include "duckdb/parser/expression/cast_expression.hpp"
+#include "duckdb/parser/expression/columnref_expression.hpp"
+#include "duckdb/parser/expression/function_expression.hpp"
+#include "duckdb/parser/expression/subquery_expression.hpp"
+#include "duckdb/parser/expression/type_expression.hpp"
+#include "duckdb/parser/expression/window_expression.hpp"
+#include "duckdb/parser/parsed_data/alter_info.hpp"
+#include "duckdb/parser/parsed_data/create_index_info.hpp"
+#include "duckdb/parser/parsed_data/create_info.hpp"
+#include "duckdb/parser/parsed_data/create_macro_info.hpp"
+#include "duckdb/parser/parsed_data/create_schema_info.hpp"
+#include "duckdb/parser/parsed_data/create_table_info.hpp"
+#include "duckdb/parser/parsed_data/create_type_info.hpp"
+#include "duckdb/parser/parsed_data/create_view_info.hpp"
+#include "duckdb/parser/parsed_expression_iterator.hpp"
+#include "duckdb/parser/query_node/delete_query_node.hpp"
+#include "duckdb/parser/query_node/insert_query_node.hpp"
+#include "duckdb/parser/query_node/merge_query_node.hpp"
+#include "duckdb/parser/query_node/update_query_node.hpp"
+#include "duckdb/parser/statement/alter_statement.hpp"
+#include "duckdb/parser/statement/create_statement.hpp"
+#include "duckdb/parser/statement/delete_statement.hpp"
+#include "duckdb/parser/statement/drop_statement.hpp"
+#include "duckdb/parser/statement/insert_statement.hpp"
+#include "duckdb/parser/statement/merge_into_statement.hpp"
+#include "duckdb/parser/statement/select_statement.hpp"
+#include "duckdb/parser/statement/update_statement.hpp"
+#include "duckdb/parser/tableref/basetableref.hpp"
+
+namespace duckdb {
+
+static void StripCatalogFromName(QualifiedName &name, const Identifier &catalog_name) {
+	if (name.Catalog() == catalog_name) {
+		name.StripCatalog();
+	} else if (name.Catalog().empty() && name.Schema() == catalog_name) {
+		name = QualifiedName(Identifier(), Identifier(), name.Name());
+	}
+}
+
+void CatalogNameStripper::Strip(QualifiedName &name, const Identifier &catalog_name) {
+	StripCatalogFromName(name, catalog_name);
+}
+
+void CatalogNameStripper::Strip(ParsedExpression &expr, const Identifier &catalog_name) {
+	switch (expr.GetExpressionClass()) {
+	case ExpressionClass::COLUMN_REF: {
+		auto &col_ref = expr.Cast<ColumnRefExpression>();
+		// Strip the catalog prefix from qualified column references, keeping everything after it.
+		// Require at least 3 names: a 2-part ref like "rpc.field" is either table.col or struct-column.field -
+		// not catalog-qualified - so stripping would be wrong.
+		// Only the catalog is dropped: the parser keeps arbitrarily deep refs in a single ColumnRef, so trailing
+		// names may be struct fields (catalog.table.s.a.b -> table.s.a.b) and must be preserved.
+		if (col_ref.ColumnNames().size() >= 3 && col_ref.ColumnNames()[0] == catalog_name) {
+			auto &names = col_ref.ColumnNamesMutable();
+			names.erase(names.begin());
+		}
+		return;
+	}
+	case ExpressionClass::SUBQUERY: {
+		auto &subquery = expr.Cast<SubqueryExpression>();
+		Strip(*subquery.SubqueryMutable()->node, catalog_name);
+		if (subquery.GetChild()) {
+			Strip(*subquery.GetChildMutable(), catalog_name);
+		}
+		return;
+	}
+	case ExpressionClass::FUNCTION: {
+		auto &func = expr.Cast<FunctionExpression>();
+		auto name = func.GetQualifiedName();
+		// keep the whole schema path, which a nested schema makes longer than one schema
+		StripCatalogFromName(name, catalog_name);
+		func.SetQualifiedName(std::move(name));
+		break;
+	}
+	case ExpressionClass::WINDOW: {
+		auto &window = expr.Cast<WindowExpression>();
+		auto name = window.GetQualifiedName();
+		StripCatalogFromName(name, catalog_name);
+		window.SetQualifiedName(std::move(name));
+		break;
+	}
+	case ExpressionClass::CAST:
+		// the cast target is not an expression child, so the children enumeration below only visits the cast value
+		Strip(expr.Cast<CastExpression>().TargetTypeMutable(), catalog_name);
+		break;
+	case ExpressionClass::TYPE: {
+		auto &type_expr = expr.Cast<TypeExpression>();
+		if (type_expr.GetCatalog() == catalog_name) {
+			type_expr.SetCatalog("");
+		} else if (type_expr.GetCatalog().empty() && type_expr.GetSchema() == catalog_name) {
+			type_expr.SetSchema("");
+		}
+		break;
+	}
+	default:
+		break;
+	}
+	ParsedExpressionIterator::EnumerateChildren(expr, [&](ParsedExpression &child) { Strip(child, catalog_name); });
+}
+
+void CatalogNameStripper::Strip(TableRef &ref, const Identifier &catalog_name) {
+	ParsedExpressionIterator::EnumerateTableRefChildren(
+	    ref, [&](unique_ptr<ParsedExpression> &expr) { Strip(*expr, catalog_name); },
+	    [&](TableRef &child) {
+		    if (child.type != TableReferenceType::BASE_TABLE) {
+			    return;
+		    }
+		    auto &base = child.Cast<BaseTableRef>();
+		    auto name = base.GetQualifiedName();
+		    StripCatalogFromName(name, catalog_name);
+		    base.SetQualifiedName(std::move(name));
+	    });
+}
+
+void CatalogNameStripper::Strip(QueryNode &node, const Identifier &catalog_name) {
+	ParsedExpressionIterator::EnumerateAllQueryNodeChildren(
+	    node, [&](unique_ptr<ParsedExpression> &expr) { Strip(*expr, catalog_name); },
+	    [&](TableRef &child) {
+		    if (child.type != TableReferenceType::BASE_TABLE) {
+			    return;
+		    }
+		    auto &base = child.Cast<BaseTableRef>();
+		    auto name = base.GetQualifiedName();
+		    StripCatalogFromName(name, catalog_name);
+		    base.SetQualifiedName(std::move(name));
+	    },
+	    [&](QueryNode &child) {
+		    if (child.type == QueryNodeType::INSERT_QUERY_NODE) {
+			    // the name of the target table is what ToString() serializes - also for an INSERT nested in a CTE
+			    StripCatalogFromName(child.Cast<InsertQueryNode>().qualified_name, catalog_name);
+		    }
+	    });
+}
+
+void CatalogNameStripper::Strip(CreateInfo &info, const Identifier &catalog_name) {
+	if (info.type == CatalogType::SCHEMA_ENTRY) {
+		// the name is [catalog, parent schemas..., new schema, <empty name>] - the catalog is only ever
+		// the leading component, so the two-part fallback must not be applied
+		if (info.Cast<CreateSchemaInfo>().SchemaCatalog() == catalog_name) {
+			info.StripCatalogQualification();
+		}
+		return;
+	}
+	auto name = info.GetQualifiedName();
+	StripCatalogFromName(name, catalog_name);
+	info.SetQualifiedName(std::move(name));
+	// a definition body is shipped verbatim, so any catalog qualifier the user wrote in it still has to go
+	switch (info.type) {
+	case CatalogType::TABLE_ENTRY: {
+		auto &table_info = info.Cast<CreateTableInfo>();
+		if (table_info.query) {
+			Strip(*table_info.query->node, catalog_name);
+		}
+		break;
+	}
+	case CatalogType::VIEW_ENTRY: {
+		auto &view_info = info.Cast<CreateViewInfo>();
+		if (view_info.query) {
+			Strip(*view_info.query->node, catalog_name);
+		}
+		break;
+	}
+	case CatalogType::TYPE_ENTRY: {
+		auto &type_info = info.Cast<CreateTypeInfo>();
+		if (type_info.query && type_info.query->type == StatementType::SELECT_STATEMENT) {
+			Strip(*type_info.query->Cast<SelectStatement>().node, catalog_name);
+		}
+		break;
+	}
+	case CatalogType::INDEX_ENTRY: {
+		auto &index_info = info.Cast<CreateIndexInfo>();
+		for (auto &expr : index_info.parsed_expressions) {
+			Strip(*expr, catalog_name);
+		}
+		for (auto &expr : index_info.expressions) {
+			Strip(*expr, catalog_name);
+		}
+		break;
+	}
+	case CatalogType::MACRO_ENTRY:
+	case CatalogType::TABLE_MACRO_ENTRY: {
+		auto &macro_info = info.Cast<CreateMacroInfo>();
+		for (auto &macro : macro_info.macros) {
+			for (auto &default_param : macro->default_parameters) {
+				Strip(*default_param.second, catalog_name);
+			}
+			if (macro->type == MacroType::SCALAR_MACRO) {
+				Strip(*macro->Cast<ScalarMacroFunction>().expression, catalog_name);
+			} else if (macro->type == MacroType::TABLE_MACRO) {
+				Strip(*macro->Cast<TableMacroFunction>().query_node, catalog_name);
+			}
+		}
+		break;
+	}
+	default:
+		break;
+	}
+}
+
+void CatalogNameStripper::Strip(AlterInfo &info, const Identifier &catalog_name) {
+	auto name = info.GetQualifiedName();
+	StripCatalogFromName(name, catalog_name);
+	info.SetQualifiedName(std::move(name));
+}
+
+void CatalogNameStripper::Strip(SQLStatement &statement, const Identifier &catalog_name) {
+	switch (statement.type) {
+	case StatementType::SELECT_STATEMENT:
+		Strip(*statement.Cast<SelectStatement>().node, catalog_name);
+		break;
+	case StatementType::INSERT_STATEMENT:
+		Strip(*statement.Cast<InsertStatement>().node, catalog_name);
+		break;
+	case StatementType::DELETE_STATEMENT:
+		Strip(*statement.Cast<DeleteStatement>().node, catalog_name);
+		break;
+	case StatementType::UPDATE_STATEMENT:
+		Strip(*statement.Cast<UpdateStatement>().node, catalog_name);
+		break;
+	case StatementType::MERGE_INTO_STATEMENT:
+		Strip(*statement.Cast<MergeIntoStatement>().node, catalog_name);
+		break;
+	case StatementType::CREATE_STATEMENT:
+		Strip(*statement.Cast<CreateStatement>().info, catalog_name);
+		break;
+	case StatementType::DROP_STATEMENT: {
+		auto &info = *statement.Cast<DropStatement>().info;
+		auto name = info.GetQualifiedName();
+		StripCatalogFromName(name, catalog_name);
+		info.SetQualifiedName(std::move(name));
+		break;
+	}
+	case StatementType::ALTER_STATEMENT:
+		Strip(*statement.Cast<AlterStatement>().info, catalog_name);
+		break;
+	default:
+		break;
+	}
+}
+
+} // namespace duckdb

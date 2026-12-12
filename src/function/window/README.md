@@ -46,11 +46,18 @@ The binding flags are used by the binder to check whether the function can suppo
 | `can_order_by` | `true` | Does the function support using `ORDER BY` with its arguments? |
 | `can_exclude` | `false` | Does the function support frame exclusion? |
 | `can_ignore_nulls` | `true` | Can the function optionally `IGNORE` or `RESPECT NULLS`? |
+| `requires_ordering` | `false` | Does the function read the `ORDER BY` values, so that a redundant key must be kept? |
+
+Unlike the other flags, `requires_ordering` is not checked by the binder:
+it is read by the functional-dependency optimizer and by the SQL exporter,
+which otherwise drop `ORDER BY` keys that are constant within the partition.
 
 Most of the builtin functions use the default values of the flags.
-Two notable exceptions are:
+Notable exceptions are:
 
 * `can_ignore_nulls` is not supported by `FILL` (interpolating `NULL`s is what it does);
+* `requires_ordering` is set by `FILL`, which interpolates along the `ORDER BY` values
+  (the optimizer and the SQL exporter then keep an `ORDER BY` key that is constant within the partition);
 * `can_order_by` is not supported by `DENSE_RANK`.
 
 ### Binding Function
@@ -72,6 +79,17 @@ Among the builtin functions, binding is only defined by the "value" functions (`
 Ordering validation is only implemented by `FILL`.
 Note that the binding APIs can return an optional `FunctionData` subclass,
 but none of the builtin window functions use such an object.
+
+### Can Limit
+
+A function that can be correctly evaluated with only the rows up to the current row
+can indicate this support by registering a `window_canlimit_function_t` callback:
+
+* `ClientContext &client` - The query's execution context;
+* `const BoundWindowExpression &wexpr` - The function being checked;
+* `const bool ucc` - Whether the ordering is a unique column combination (i.e., the ordering is total).
+* `int64_t &delta` - The row offset the function reads back to (positive for lags, negative for leads). Limiting currently requires `delta >= 0`.
+If the function says it can limit, but the delta it requires is too far forward, the limiting will be aborted.
 
 ## Blocking APIs
 
@@ -187,8 +205,7 @@ A function that could potentially stream under these constraints can provide a `
 
 * `ClientContext &client` - The query's execution context;
 * `const BoundWindowExpression &wexpr` - The function being checked;
-* `idx_t max_delta` - The number of rows the hosting operator is willing to buffer on behalf of the function (forward or backward).
-
+* `int64_t &delta` - The number of rows the function would need to have buffered in order to stream (positive for lags, negative for leads).
 If the function says it can stream, then it _must_ provide the other two APIs: state construction and evaluation.
 
 ### Streaming State

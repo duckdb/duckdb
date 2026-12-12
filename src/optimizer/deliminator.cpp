@@ -121,13 +121,14 @@ bool Deliminator::HasSelection(const LogicalOperator &op) {
 	switch (op.type) {
 	case LogicalOperatorType::LOGICAL_GET: {
 		auto &get = op.Cast<LogicalGet>();
-		for (const auto &entry : get.table_filters) {
-			auto &expr_filter = ExpressionFilter::GetExpressionFilter(entry.Filter(), "Deliminator::HasSelection");
-			auto &expr = *expr_filter.expr;
-			if (expr.GetExpressionClass() != ExpressionClass::BOUND_OPERATOR ||
-			    expr.GetExpressionType() != ExpressionType::OPERATOR_IS_NOT_NULL) {
-				return true;
-			}
+		bool selected = false;
+		get.table_filters.VisitFilters([&](const TableFilter &filter, array_ptr<const ProjectionIndex>) {
+			const auto &expression_filter = ExpressionFilter::GetExpressionFilter(filter, "HasSelection");
+			selected |= !ExpressionFilter::IsPruningOnlyExpression(*expression_filter.expr) &&
+			            !expression_filter.IsColumnNotNullFilter();
+		});
+		if (selected) {
+			return true;
 		}
 		break;
 	}
@@ -293,7 +294,7 @@ bool Deliminator::RemoveInequalityJoinWithDelimGet(LogicalComparisonJoin &delim_
 	    delim_conditions.size() != join_conditions.size()) {
 		return false;
 	}
-	NotNullExpressionAnalyzer nullability(context, root);
+	NotNullExpressionAnalyzer nullability(context, *root);
 
 	// TODO: we cannot perform the optimization here because our pure inequality joins don't implement
 	//  JoinType::SINGLE yet, and JoinType::MARK is a special case

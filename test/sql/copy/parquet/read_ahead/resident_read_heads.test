@@ -1,0 +1,87 @@
+# name: test/sql/copy/parquet/read_ahead/resident_read_heads.test
+# description: Resident Parquet read heads do not schedule async fetches
+# group: [read_ahead]
+
+require parquet
+
+# Resident blocks and in-memory logs must survive between statements.
+require skip_reload
+
+statement ok
+SET threads=1
+
+statement ok
+SET async_threads=1
+
+statement ok
+SET cache_local_files=true
+
+statement ok
+SET enable_external_file_cache=true
+
+statement ok
+COPY (SELECT range AS i, md5(range::VARCHAR) AS s FROM range(100000))
+TO '{TEST_DIR}/resident_heads.parquet' (FORMAT parquet, ROW_GROUP_SIZE 10000)
+
+foreach depth 0 4
+
+statement ok
+SET read_ahead_depth={depth}
+
+# Warm both projected columns with the same prefetch ranges.
+query II
+SELECT sum(i), sum(length(s)) FROM read_parquet('{TEST_DIR}/resident_heads.parquet', prefetch_strategy='whole_group')
+----
+4999950000	3200000
+
+statement ok
+CALL enable_logging('AsyncTaskSchedule')
+
+query II
+SELECT sum(i), sum(length(s)) FROM read_parquet('{TEST_DIR}/resident_heads.parquet', prefetch_strategy='whole_group')
+----
+4999950000	3200000
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('AsyncTaskSchedule') WHERE pool IN ('ASYNC', 'READ_AHEAD')
+----
+0
+
+statement ok
+CALL disable_logging()
+
+statement ok
+CALL truncate_duckdb_logs()
+
+endloop
+
+# A resident group larger than the 16 MiB job floor retains its full read-ahead charge.
+statement ok
+COPY (SELECT range AS i, repeat(md5(range::VARCHAR), 10) AS s FROM range(100000))
+TO '{TEST_DIR}/large_resident_head.parquet' (FORMAT parquet, ROW_GROUP_SIZE 1048576, COMPRESSION uncompressed)
+
+statement ok
+SET read_ahead_depth=4
+
+query II
+SELECT sum(i), sum(length(s)) FROM read_parquet('{TEST_DIR}/large_resident_head.parquet', prefetch_strategy='whole_group')
+----
+4999950000	32000000
+
+statement ok
+CALL enable_logging(['AsyncTaskSchedule', 'ReadAheadBudget'])
+
+query II
+SELECT sum(i), sum(length(s)) FROM read_parquet('{TEST_DIR}/large_resident_head.parquet', prefetch_strategy='whole_group')
+----
+4999950000	32000000
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('AsyncTaskSchedule') WHERE pool IN ('ASYNC', 'READ_AHEAD')
+----
+0
+
+query T
+SELECT max(pending_bytes) > 24 * 1024 * 1024 FROM duckdb_logs_parsed('ReadAheadBudget')
+----
+true

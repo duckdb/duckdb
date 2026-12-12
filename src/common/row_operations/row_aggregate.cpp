@@ -37,6 +37,48 @@ void RowOperations::InitializeStates(TupleDataLayout &layout, Vector &addresses,
 	}
 }
 
+void RowOperations::InitializeOwnedStates(RowOperationsState &state, TupleDataLayout &layout, Vector &addresses,
+                                          idx_t count) {
+	D_ASSERT(layout.HasDestructor());
+	const auto rows = FlatVector::GetData<data_ptr_t>(addresses);
+	const auto &offsets = layout.GetOffsets();
+	const auto &aggregates = layout.GetAggregates();
+	idx_t aggr_idx = 0;
+	idx_t initialized = 0;
+	try {
+		for (; aggr_idx < aggregates.size(); ++aggr_idx) {
+			const auto &aggr = aggregates[aggr_idx];
+			initialized = 0;
+			AggregateStateInput input(aggr.function, aggr.GetFunctionData());
+			const auto offset = offsets[layout.ColumnCount() + aggr_idx];
+			// A batch callback cannot report how many states it constructed before throwing.
+			for (; initialized < count; ++initialized) {
+				auto address = rows[initialized] + offset;
+				aggr.function.GetStateInitCallback()(input, &address, 1);
+			}
+		}
+	} catch (...) {
+		idx_t previous_offset = 0;
+		for (const auto idx : layout.GetAggregateDestructorIndices()) {
+			if (idx > aggr_idx) {
+				break;
+			}
+			const auto completed = idx == aggr_idx ? initialized : count;
+			if (!completed) {
+				continue;
+			}
+			const auto offset = offsets[layout.ColumnCount() + idx];
+			FlatVector::SetSize(addresses, count_t(completed));
+			VectorOperations::AddInPlace(addresses, UnsafeNumericCast<int64_t>(offset - previous_offset));
+			previous_offset = offset;
+			const auto &aggr = aggregates[idx];
+			AggregateInputData input(aggr, state.allocator);
+			aggr.function.GetStateDestructorCallback()(addresses, input, completed);
+		}
+		throw;
+	}
+}
+
 void RowOperations::DestroyStates(RowOperationsState &state, TupleDataLayout &layout, Vector &addresses) {
 	auto count = addresses.size();
 	if (count == 0) {
@@ -81,8 +123,12 @@ void RowOperations::UpdateFilteredStates(RowOperationsState &state, AggregateFil
 		return;
 	}
 
-	Vector filtered_addresses(addresses, filter_data.true_sel, count);
-	filtered_addresses.Flatten();
+	if (!state.addresses) {
+		state.addresses = make_uniq<Vector>(LogicalType::POINTER);
+	}
+	auto &filtered_addresses = *state.addresses;
+	VectorOperations::Copy(addresses, filtered_addresses, filter_data.true_sel, count, 0, 0);
+	FlatVector::SetSize(filtered_addresses, count_t(count));
 
 	UpdateStates(state, aggr, filtered_addresses, filter_data.filtered_payload, arg_idx);
 }

@@ -22,7 +22,7 @@ Binder Error
 
 # essentially the same as above but with a subquery instead of a group by and unlist
 statement ok
-select f.y, k.c1, count(*) FROM foo f, (Select UNLIST(string_split("x", ', ')) c1) k group by y, k.c1;
+select f.y, k.c1, count(*) FROM foo f, LATERAL (Select UNLIST(string_split("x", ', ')) c1) k group by y, k.c1;
 
 # Make sure we don't invalidate the database
 statement ok
