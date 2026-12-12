@@ -1,75 +1,67 @@
 #include "core_functions/scalar/string_functions.hpp"
 
-#include "duckdb/common/exception.hpp"
-#include "duckdb/common/vector_operations/vector_operations.hpp"
+#include "duckdb/common/vector/string_vector.hpp"
 #include "duckdb/common/vector_operations/ternary_executor.hpp"
 #include "duckdb/function/scalar/string_common.hpp"
 
-#include <string.h>
-#include <ctype.h>
-#include <unordered_map>
+#include <cstring>
 
 namespace duckdb {
 
-static idx_t NextNeedle(const char *input_haystack, idx_t size_haystack, const char *input_needle,
-                        const idx_t size_needle) {
-	// Needle needs something to proceed
-	if (size_needle > 0 && size_haystack > 0) {
-		auto position = FindStrInStr(const_uchar_ptr_cast(input_haystack), size_haystack,
-		                             const_uchar_ptr_cast(input_needle), size_needle);
-		if (position != DConstants::INVALID_INDEX) {
-			return position;
-		}
+static string_t ReplaceScalarFunction(const string_t &haystack, const string_t &needle, const string_t &replacement,
+                                      vector<char> &buffer, StringHeap &heap, bool &references_input_heap) {
+	const auto prefix_size = needle.Empty() ? DConstants::INVALID_INDEX : FindStrInStr(haystack, needle);
+	if (prefix_size == DConstants::INVALID_INDEX) {
+		references_input_heap |= !haystack.IsInlined();
+		return haystack;
 	}
-	// Did not find the needle
-	return size_haystack;
-}
 
-static string_t ReplaceMatches(const string_t &haystack, const string_t &needle, const string_t &thread,
-                               idx_t match_position, vector<char> &result) {
-	// Get information about the needle, the haystack and the "thread"
-	auto input_haystack = haystack.GetData();
-	auto size_haystack = haystack.GetSize();
+	// A single match needs no scratch space. Buffer only the gaps and replacements after the first match.
+	const auto first_end = prefix_size + needle.GetSize();
+	auto suffix = haystack.GetData() + first_end;
+	auto suffix_size = haystack.GetSize() - first_end;
+	buffer.clear();
+	while (suffix_size >= needle.GetSize()) {
+		auto match = FindStrInStr(const_uchar_ptr_cast(suffix), suffix_size, const_uchar_ptr_cast(needle.GetData()),
+		                          needle.GetSize());
+		if (match == DConstants::INVALID_INDEX) {
+			break;
+		}
+		buffer.insert(buffer.end(), suffix, suffix + match);
+		buffer.insert(buffer.end(), replacement.GetData(), replacement.GetData() + replacement.GetSize());
+		suffix += match + needle.GetSize();
+		suffix_size -= match + needle.GetSize();
+	}
 
-	auto input_needle = needle.GetData();
-	auto size_needle = needle.GetSize();
-
-	auto input_thread = thread.GetData();
-	auto size_thread = thread.GetSize();
-
-	//  Reuse the buffer
-	result.clear();
-
-	do {
-		result.insert(result.end(), input_haystack, input_haystack + match_position);
-		result.insert(result.end(), input_thread, input_thread + size_thread);
-		input_haystack += match_position + size_needle;
-		size_haystack -= match_position + size_needle;
-		match_position = NextNeedle(input_haystack, size_haystack, input_needle, size_needle);
-	} while (match_position < size_haystack);
-	result.insert(result.end(), input_haystack, input_haystack + size_haystack);
-
-	return string_t(result.data(), UnsafeNumericCast<uint32_t>(result.size()));
+	auto result = heap.EmptyString(prefix_size + replacement.GetSize() + buffer.size() + suffix_size);
+	auto target = result.GetDataWriteable();
+	memcpy(target, haystack.GetData(), prefix_size);
+	target += prefix_size;
+	memcpy(target, replacement.GetData(), replacement.GetSize());
+	target += replacement.GetSize();
+	if (!buffer.empty()) {
+		memcpy(target, buffer.data(), buffer.size());
+		target += buffer.size();
+	}
+	if (suffix_size > 0) {
+		memcpy(target, suffix, suffix_size);
+	}
+	result.Finalize();
+	return result;
 }
 
 static void ReplaceFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	const auto &haystack_vector = args.data[0];
 	const auto &needle_vector = args.data[1];
-	const auto &thread_vector = args.data[2];
+	const auto &replacement_vector = args.data[2];
 
 	vector<char> buffer;
 	bool references_input_heap = false;
 	auto &heap = StringVector::GetStringHeap(result);
 	TernaryExecutor::Execute<string_t, string_t, string_t, string_t>(
-	    haystack_vector, needle_vector, thread_vector, result,
-	    [&](string_t input_string, string_t needle_string, string_t thread_string) {
-		    auto match_position = NextNeedle(input_string.GetData(), input_string.GetSize(), needle_string.GetData(),
-		                                     needle_string.GetSize());
-		    if (match_position == input_string.GetSize()) {
-			    references_input_heap |= !input_string.IsInlined();
-			    return input_string;
-		    }
-		    return heap.AddString(ReplaceMatches(input_string, needle_string, thread_string, match_position, buffer));
+	    haystack_vector, needle_vector, replacement_vector, result,
+	    [&](string_t input, string_t needle, string_t replacement) {
+		    return ReplaceScalarFunction(input, needle, replacement, buffer, heap, references_input_heap);
 	    });
 	if (references_input_heap) {
 		StringVector::AddHeapReference(result, haystack_vector);

@@ -63,6 +63,22 @@ select REPLACE(a, 'H', '') FROM strings WHERE b IS NOT NULL
 ello
 Motöread
 
+# Adjacent and overlapping matches, empty replacements, and an empty needle
+query T
+SELECT replace(s, needle, replacement) FROM (VALUES
+    ('ab!cd!!ef', '!', 'xy'),
+    ('aaaaa', 'aa', 'b'),
+    ('xxxx', 'xx', ''),
+    ('ab--cd--ef', '--', ''),
+    ('unchanged', '', 'ignored')
+) t(s, needle, replacement);
+----
+abxycdxyxyef
+bba
+(empty)
+abcdef
+unchanged
+
 # Read matched and unmatched long strings back from the materialized CTE
 query II
 WITH replaced AS MATERIALIZED (
