@@ -1604,6 +1604,44 @@ TEST_CASE("Parked aggregate arenas can refuse an otherwise profitable local resi
 	}
 }
 
+TEST_CASE("Spillable aggregates use the full grant for required input", "[radix_ht_sink]") {
+	RadixSinkFixture fixture("512MB", true, LogicalType::VARCHAR, 1);
+	auto &global = fixture.Global();
+	REQUIRE(global.spill_plan);
+	fixture.locals.push_back(fixture.radix->GetLocalSinkState(fixture.context));
+	fixture.Keys(0, 32);
+	for (idx_t i = 0; i < fixture.locals.size(); i++) {
+		fixture.Sink(i);
+	}
+	auto &live = *global.live_memory;
+	REQUIRE(live.tables.load() > global.number_of_threads);
+	REQUIRE(live.arena_bytes.load() == 0);
+
+	auto &context = fixture.con.context->GetContext();
+	auto &memory = *global.temporary_memory_state;
+	const auto grant = global.memory_limit / 8;
+	// Keep the grant fixed even when the sink requests more memory.
+	auto competitor = TemporaryMemoryManager::Get(context).Register(context);
+	competitor->SetMinimumReservation(global.memory_limit);
+	competitor->SetRemainingSizeAndUpdateReservation(context, global.memory_limit);
+	memory.SetMinimumReservation(grant);
+	memory.SetRemainingSizeAndUpdateReservation(context, grant);
+	REQUIRE(memory.GetReservation() == grant);
+
+	auto &local = fixture.Local();
+	const auto usable = RadixHTConfig::UsableMemory(grant);
+	const auto demand = usable + (grant - usable) / 2;
+	REQUIRE(live.GetDemand() < demand);
+
+	REQUIRE(local.CheckSharedPressure(global, demand - live.GetDemand()) == RadixHTSharedPressure::COMPACT);
+	local.PublishLiveMemory(global);
+	REQUIRE(local.CheckSharedPressure(global, grant + 1 - live.GetDemand(), true) == RadixHTSharedPressure::COMPACT);
+	local.PublishLiveMemory(global);
+	REQUIRE(memory.GetReservation() == grant);
+	REQUIRE(local.CheckSharedPressure(global, demand - live.GetDemand(), true) == RadixHTSharedPressure::NONE);
+	REQUIRE(memory.GetReservation() == grant);
+}
+
 TEST_CASE("Lookup updates can reuse initialized first and bitstring states", "[radix_ht_sink]") {
 	SECTION("First preserves its initialized value") {
 		RadixSinkFixture fixture("512MB", true, LogicalType::VARCHAR, 1, "first(i::VARCHAR)");

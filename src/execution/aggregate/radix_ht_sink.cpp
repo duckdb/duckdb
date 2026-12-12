@@ -199,8 +199,8 @@ RadixHTSharedPressure RadixHTLocalSinkState::CheckSharedPressure(const RadixHTGl
 		memory.SetRemainingSizeAndUpdateReservation(gstate.context.GetContext(),
 		                                            MaxValue(request, memory.GetRemainingSize()));
 	}
-	// Recheck the whole grant before deferring input. Optional index growth keeps its headroom.
-	const auto available_for_input = admitting_input && live_memory->arena_bytes.load();
+	// Recheck the whole grant before spilling or deferring input. Optional index growth keeps its headroom.
+	const auto available_for_input = admitting_input && (gstate.spill_plan || live_memory->arena_bytes.load());
 	const auto usable = available_for_input ? available_reservation() : usable_reservation();
 	if (live_memory->tables <= gstate.number_of_threads || live_memory->GetDemand() <= usable) {
 		return RadixHTSharedPressure::NONE;
