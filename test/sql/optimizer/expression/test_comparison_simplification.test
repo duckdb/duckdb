@@ -34,3 +34,20 @@ ORDER BY 1
 ----
 2016-02-15 10:04:25
 2016-02-16 10:04:25
+
+# Issue #30232: TRY_CAST(DATE AS TIMESTAMP) must not be stripped (out-of-range dates yield NULL)
+statement ok
+CREATE TABLE issue30232 (d DATE);
+
+statement ok
+INSERT INTO issue30232 VALUES ('2020-06-01'), ('300000-01-01'), ('300000-01-01 (BC)');
+
+query II
+SELECT d, TRY_CAST(d AS TIMESTAMP) > TIMESTAMP '2020-01-01 00:00:00' AS r
+FROM issue30232
+ORDER BY d;
+----
+300000-01-01 (BC)	NULL
+2020-06-01	true
+300000-01-01	NULL
+
