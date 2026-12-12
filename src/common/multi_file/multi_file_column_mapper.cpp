@@ -273,7 +273,7 @@ static bool HasScalarChild(const MultiFileColumnDefinition &local_column) {
 	return false;
 }
 
-//! Any child read from the file carries the validity of its struct, a scalar one is the cheapest to read
+//! Any child read from the file carries the validity of its struct, a scalar one is usually the cheapest to read
 static ColumnIndex SelectValidityChild(const MultiFileColumnDefinition &local_column) {
 	auto &children = local_column.children;
 	for (idx_t i = 0; i < children.size(); i++) {
