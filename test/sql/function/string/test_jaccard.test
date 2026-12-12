@@ -144,3 +144,28 @@ select round(jaccard('', t), 1) from strings
 statement error
 select round(jaccard(s, ''), 1) from strings
 ----
+
+# Alternate Unicode and ASCII values, skipping an empty string in the selection.
+query RRRR
+SELECT round(jaccard(s, 'aaab'), 3), round(jaccard('aaab', s), 3),
+       round(jaccard(s, repeat('aé', 32)), 3), round(jaccard(repeat('aé', 32), s), 3)
+FROM (VALUES (1, NULL), (2, 'aé'), (3, ''), (4, 'ba'), (5, 'éé'), (6, 'a'), (7, '🦆é')) t(i, s)
+WHERE i <> 3 ORDER BY i
+----
+NULL	NULL	NULL	NULL
+0.333	0.333	1.0	1.0
+1.0	1.0	0.333	0.333
+0.0	0.0	0.5	0.5
+0.5	0.5	0.5	0.5
+0.0	0.0	0.333	0.333
+
+# An empty constant only raises an error for non-NULL rows.
+query RR
+SELECT jaccard(s, ''), jaccard('', s) FROM strings WHERE s IS NULL
+----
+NULL	NULL
+
+statement error
+SELECT jaccard(s, 'é') FROM (VALUES ('ok'), ('')) t(s)
+----
+Jaccard Function: An argument too short!
