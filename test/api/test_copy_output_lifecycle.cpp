@@ -23,6 +23,7 @@
 #include <condition_variable>
 #include <future>
 #ifndef _WIN32
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -965,14 +966,10 @@ TEST_CASE("COPY with FSYNC syncs the handle of a file that cannot be reopened fo
 }
 
 TEST_CASE("COPY with FSYNC syncs the directory of an existing file before writing it in place", "[api][copy]") {
-	// root opens a directory of any mode
-	if (geteuid() == 0) {
-		return;
-	}
 	DuckDB db(nullptr);
 	Connection connection(db);
 	auto &fs = FileSystem::GetFileSystem(*connection.context);
-	auto directory = TestCreatePath("copy_fsync_unreadable_directory");
+	auto directory = TestCreatePath("copy_fsync_existing_in_place");
 	RemoveDirectoryIfPresent(fs, directory);
 	fs.CreateDirectory(directory);
 	auto existing = fs.JoinPath(directory, "existing.csv");
@@ -980,28 +977,37 @@ TEST_CASE("COPY with FSYNC syncs the directory of an existing file before writin
 	REQUIRE_NO_FAIL(connection.Query(StringUtil::Format("COPY (SELECT 41 AS i) TO '%s'", existing)));
 	string in_place = "COPY (SELECT 42 AS i) TO '%s' (USE_TMP_FILE false, FSYNC)";
 
-	// files in the directory can be written, the directory itself cannot be opened
-	REQUIRE(chmod(directory.c_str(), 0333) == 0);
-	auto existing_result = connection.Query(StringUtil::Format(in_place, existing));
-	auto created_result = connection.Query(StringUtil::Format(in_place, created));
-	chmod(directory.c_str(), 0755);
-
-	// the existing file is not opened, so it keeps its content
-	REQUIRE(existing_result->HasError());
-	REQUIRE(Exception::ExceptionTypeToString(existing_result->GetErrorType()) == "IO");
-	REQUIRE(StringUtil::Contains(existing_result->GetError(), "Cannot open file"));
-	auto result = connection.Query(StringUtil::Format("SELECT i FROM '%s'", existing));
-	REQUIRE(CHECK_COLUMN(result, 0, {41}));
-	// a new file is removed when the sync of its directory fails
-	REQUIRE(created_result->HasError());
-	REQUIRE(Exception::ExceptionTypeToString(created_result->GetErrorType()) == "IO");
-	REQUIRE(!fs.FileExists(created));
-
-	// with a directory that can be opened, it is synced before the file and after it
-	REQUIRE_NO_FAIL(connection.Query("CALL enable_logging('FileSystem')"));
-	REQUIRE_NO_FAIL(connection.Query(StringUtil::Format(in_place, existing)));
-	result = connection.Query("SELECT path FROM duckdb_logs_parsed('FileSystem') WHERE op = 'SYNC' ORDER BY timestamp");
-	REQUIRE(CHECK_COLUMN(result, 0, {Value(directory), Value(existing), Value(directory)}));
+	SECTION("A directory that cannot be opened") {
+		// files in the directory can be written, the directory itself cannot be opened
+		REQUIRE(chmod(directory.c_str(), 0333) == 0);
+		auto directory_fd = open(directory.c_str(), O_RDONLY);
+		auto existing_result = connection.Query(StringUtil::Format(in_place, existing));
+		auto created_result = connection.Query(StringUtil::Format(in_place, created));
+		chmod(directory.c_str(), 0755);
+		if (directory_fd < 0) {
+			// the existing file is not opened, so it keeps its content
+			REQUIRE(existing_result->HasError());
+			REQUIRE(Exception::ExceptionTypeToString(existing_result->GetErrorType()) == "IO");
+			REQUIRE(StringUtil::Contains(existing_result->GetError(), "Cannot open file"));
+			auto result = connection.Query(StringUtil::Format("SELECT i FROM '%s'", existing));
+			REQUIRE(CHECK_COLUMN(result, 0, {41}));
+			// a new file is removed when the sync of its directory fails
+			REQUIRE(created_result->HasError());
+			REQUIRE(Exception::ExceptionTypeToString(created_result->GetErrorType()) == "IO");
+			REQUIRE(!fs.FileExists(created));
+		} else {
+			// root and some file systems open a directory of any mode
+			close(directory_fd);
+		}
+	}
+	SECTION("A directory that can be opened") {
+		REQUIRE_NO_FAIL(connection.Query("CALL enable_logging('FileSystem')"));
+		REQUIRE_NO_FAIL(connection.Query(StringUtil::Format(in_place, existing)));
+		// the directory is synced twice, the file once
+		auto result =
+		    connection.Query("SELECT list(path ORDER BY path) FROM duckdb_logs_parsed('FileSystem') WHERE op = 'SYNC'");
+		REQUIRE(CHECK_COLUMN(result, 0, {Value::LIST({Value(directory), Value(directory), Value(existing)})}));
+	}
 	RemoveDirectoryIfPresent(fs, directory);
 }
 
