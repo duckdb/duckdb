@@ -418,6 +418,14 @@ optional_ptr<Executor> Executor::GetCurrent() {
 	return current_task_executor;
 }
 
+optional_ptr<Executor> Executor::GetCurrent(Context &context) {
+	auto current = GetCurrent();
+	if (current && RefersToSameObject(current->context.GetContext(), context)) {
+		return current;
+	}
+	return nullptr;
+}
+
 Executor::TaskScope::TaskScope(optional_ptr<Executor> executor) : previous(current_task_executor) {
 	current_task_executor = executor.get();
 }
