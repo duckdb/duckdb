@@ -213,6 +213,28 @@ SELECT currval('row_cmp_seq');
 ----
 8
 
+# A scalar subquery is not protected the same way: subquery flattening runs before the rewriter, so by then it is a
+# column reference to a plan below. A false field then short-circuits like the equivalent hand-written AND, which
+# already skips the subquery, its multiple-row error and its nextval calls on base.
+query I
+SELECT ((1, (SELECT i FROM range(2) AS t(i))) = (2, 0))::INT;
+----
+0
+
+statement ok
+CREATE SEQUENCE row_cmp_subquery_seq START 1;
+
+query I
+SELECT ((1, (SELECT nextval('row_cmp_subquery_seq'))) = (2, 0))::INT;
+----
+0
+
+# the nextval call of the subquery was skipped: the next value is still 1
+query I
+SELECT nextval('row_cmp_subquery_seq');
+----
+1
+
 # Disabling the expression rewriter preserves identical results.
 statement ok
 SET disabled_optimizers='expression_rewriter';
