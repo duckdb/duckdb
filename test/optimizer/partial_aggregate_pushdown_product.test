@@ -1,0 +1,22 @@
+# name: test/optimizer/partial_aggregate_pushdown_product.test
+# description: Issue #30222 - product() should not repeat partial aggregate states in double-eager pushdown
+# group: [optimizer]
+
+statement ok
+CREATE TABLE dl AS
+SELECT (i % 150)::INTEGER AS k, (i % 150 % 4)::INTEGER AS g
+FROM range(6000) t(i)
+WHERE i % 150 <> 75;
+
+statement ok
+CREATE TABLE dv AS
+SELECT (i % 150)::INTEGER AS k, (i % 150 % 7)::BIGINT AS n
+FROM range(6000) t(i);
+
+query IR
+SELECT g, product(n) FROM dl JOIN dv USING (k) GROUP BY g ORDER BY g;
+----
+0	0.0
+1	0.0
+2	0.0
+3	0.0
