@@ -172,12 +172,16 @@ public:
 	idx_t EstimatedSize() const;
 	bool IsEmpty() const;
 	void InsertEntry(DataTable &table, shared_ptr<LocalTableStorage> entry);
+	//! The lock of a table that a constraint index the transaction adds is published and initialized under
+	StorageLock &GetNewIndexLock(const DataTable &table);
 
 private:
 	mutable mutex table_storage_lock;
 	reference_map_t<const DataTable, shared_ptr<LocalTableStorage>> table_storage;
 	//! The old versions of the tables whose storage was replaced by an ALTER
 	reference_set_t<const DataTable> altered_tables;
+	//! Kept for the transaction, independent of the storage of the table, which an index can precede
+	reference_map_t<const DataTable, unique_ptr<StorageLock>> new_index_locks;
 };
 
 //! The LocalStorage class holds appends that have not been committed yet
@@ -270,8 +274,9 @@ public:
 	//! Verifies the transaction-local unique indexes of the table for an append
 	void VerifyUniqueIndexes(Context &context, DataTable &table, DataChunk &chunk,
 	                         optional_ptr<ConflictManager> manager);
-	//! Waits until a new index of the transaction holds the rows the transaction appended and the keys it deleted
-	unique_ptr<StorageLockKey> LockNewIndexShared();
+	//! Waits until a new index of the transaction on the table holds the rows the transaction appended and the keys
+	//! it deleted
+	unique_ptr<StorageLockKey> LockNewIndexShared(const DataTable &table);
 
 	//! The storage of a table and its locks while a constraint index the transaction adds is published and initialized
 	struct NewIndexState {
@@ -303,12 +308,12 @@ private:
 	};
 
 	DuckTransaction &transaction;
+	//! Also holds the new index lock of every table. It is held exclusively while a constraint index the transaction
+	//! adds to the table is published and gets its transaction-local indexes, shared by the statements that verify
+	//! constraints against the table, update or delete its rows. It follows the append lock of the storage of the
+	//! table and precedes its flush lock.
 	LocalTableManager table_manager;
 	bool synced_flushed_blocks = false;
-	//! Held exclusively while a constraint index the transaction adds is published and gets its transaction-local
-	//! indexes, shared by the statements that verify unique constraints or delete rows. It follows the append lock of
-	//! a storage and precedes its flush lock.
-	StorageLock new_index_lock;
 
 private:
 	//! Takes the locks of the storage of the table that an ALTER replaces. Throws if other statements use it

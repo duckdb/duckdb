@@ -445,6 +445,15 @@ void LocalTableManager::InsertEntry(DataTable &table, shared_ptr<LocalTableStora
 	table_storage[table] = std::move(entry);
 }
 
+StorageLock &LocalTableManager::GetNewIndexLock(const DataTable &table) {
+	lock_guard<mutex> l(table_storage_lock);
+	auto &lock = new_index_locks[table];
+	if (!lock) {
+		lock = make_uniq<StorageLock>();
+	}
+	return *lock;
+}
+
 //===--------------------------------------------------------------------===//
 // LocalStorage
 //===--------------------------------------------------------------------===//
@@ -689,7 +698,7 @@ idx_t LocalStorage::Delete(Context &context, DataTable &table, DuckTableEntry &t
 
 	// A delete waits until a new index of another connection holds every appended row. Deletes do not exclude each
 	// other.
-	auto index_key = LockNewIndexShared();
+	auto index_key = LockNewIndexShared(table);
 	auto flush_key = storage->LockShared();
 	CountWrite(context);
 	auto ids = FlatVector::GetDataMutable<row_t>(row_ids);
@@ -987,13 +996,13 @@ void LocalStorage::VerifyNewConstraint(Context &context, DataTable &parent, cons
 	storage->GetCollection().VerifyNewConstraint(context, transaction, parent, constraint);
 }
 
-unique_ptr<StorageLockKey> LocalStorage::LockNewIndexShared() {
-	return new_index_lock.GetSharedLock();
+unique_ptr<StorageLockKey> LocalStorage::LockNewIndexShared(const DataTable &table) {
+	return table_manager.GetNewIndexLock(table).GetSharedLock();
 }
 
 void LocalStorage::VerifyUniqueIndexes(Context &context, DataTable &table, DataChunk &chunk,
                                        optional_ptr<ConflictManager> manager) {
-	auto index_key = LockNewIndexShared();
+	auto index_key = LockNewIndexShared(table);
 	auto storage = table_manager.GetOrCreateStorage(context, table);
 	storage->GetAppendIndexes().VerifyUniqueIndexes(&storage->GetDeleteIndexes(), chunk, manager);
 }
@@ -1009,7 +1018,7 @@ LocalStorage::NewIndexState LocalStorage::PrepareIndexesOfNewIndex(ClientContext
 	// the new indexes hold every appended row. Constraint checks and deletes wait until they hold every key.
 	state.storage = table_manager.GetOrCreateStorage(context.GetContext(), table);
 	state.append_key = state.storage->LockAppend();
-	state.index_key = new_index_lock.GetExclusiveLock();
+	state.index_key = table_manager.GetNewIndexLock(table).GetExclusiveLock();
 	return state;
 }
 

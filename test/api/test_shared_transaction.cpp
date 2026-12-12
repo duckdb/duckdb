@@ -663,6 +663,60 @@ TEST_CASE("CREATE UNIQUE INDEX holds the keys the transaction deleted before a j
 	RequireValue(owner, "SELECT count(*) FROM t", 3);
 }
 
+TEST_CASE("A new unique index of a joined connection stalls only the statements on its table", "[api][transaction]") {
+	DuckDB db(nullptr);
+	Connection owner(db);
+	Connection writer(db);
+	RegisterHolds(owner);
+	REQUIRE_NO_FAIL(owner.Query("CREATE TABLE t(i BIGINT)"));
+	REQUIRE_NO_FAIL(owner.Query("INSERT INTO t SELECT range FROM range(100)"));
+	REQUIRE_NO_FAIL(owner.Query("CREATE TABLE u(i BIGINT PRIMARY KEY)"));
+	REQUIRE_NO_FAIL(owner.Query("CREATE TABLE c(i BIGINT REFERENCES u(i))"));
+	REQUIRE_NO_FAIL(owner.Query("INSERT INTO u VALUES (1)"));
+	REQUIRE_NO_FAIL(owner.Query("BEGIN"));
+	REQUIRE_NO_FAIL(owner.Query("DELETE FROM t"));
+	auto share_id = ShareTransaction(owner);
+	REQUIRE_NO_FAIL(writer.Query("JOIN TRANSACTION '" + share_id + "'"));
+	auto &indexes = GetTable(owner, "t").GetDataTableInfo()->GetIndexes();
+
+	// the second evaluation of the key collects the deleted keys for the published index and is held
+	build_hold.Arm(1);
+	unique_ptr<QueryResult> index_result;
+	atomic<bool> index_done {false};
+	thread index([&]() {
+		index_result = owner.Query("CREATE UNIQUE INDEX ux ON t(hold_build(i))");
+		index_done = true;
+	});
+	WaitWithoutDeadline([&]() { return build_hold.held || index_done; });
+	bool index_published = indexes.CountBuiltIndexes() == 1;
+	// constraint checks and deletes of other tables go on while the index of t is incomplete
+	unique_ptr<QueryResult> insert_u;
+	unique_ptr<QueryResult> insert_c;
+	unique_ptr<QueryResult> delete_u;
+	atomic<bool> others_done {false};
+	thread others([&]() {
+		insert_u = writer.Query("INSERT INTO u VALUES (2)");
+		insert_c = writer.Query("INSERT INTO c VALUES (1)");
+		delete_u = writer.Query("DELETE FROM u WHERE i = 2");
+		others_done = true;
+	});
+	bool others_passed = WaitUntil([&]() { return others_done.load(); });
+	build_hold.Release();
+	others.join();
+	index.join();
+	REQUIRE(index_published);
+	REQUIRE(others_passed);
+	REQUIRE_NO_FAIL(*insert_u);
+	REQUIRE_NO_FAIL(*insert_c);
+	REQUIRE_NO_FAIL(*delete_u);
+	REQUIRE_NO_FAIL(*index_result);
+	REQUIRE_NO_FAIL(owner.Query("COMMIT"));
+	REQUIRE_NO_FAIL(writer.Query("COMMIT"));
+	RequireValue(owner, "SELECT count(*) FROM u", 1);
+	RequireValue(owner, "SELECT count(*) FROM c", 1);
+	REQUIRE_FAIL(writer.Query("INSERT INTO c VALUES (2)"));
+}
+
 TEST_CASE("CREATE UNIQUE INDEX locks the storage of the table before the index is published", "[api][transaction]") {
 	DuckDB db(nullptr);
 	Connection owner(db);

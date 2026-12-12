@@ -1045,7 +1045,7 @@ void DataTable::VerifyAppendConstraints(ConstraintState &constraint_state, Clien
 	shared_ptr<LocalTableStorage> storage;
 	if (HasUniqueIndexes()) {
 		// a new index of the transaction is checked once it holds the keys the transaction deleted
-		auto index_key = local_storage.LockNewIndexShared();
+		auto index_key = local_storage.LockNewIndexShared(*this);
 		storage = local_storage.GetStorage(*this);
 		info->indexes.VerifyUniqueIndexes(storage ? &storage->GetDeleteIndexes() : nullptr, chunk, manager);
 	}
@@ -1612,7 +1612,7 @@ idx_t DataTable::Delete(TableDeleteState &state, ClientContext &context, DuckTab
 		}
 		// The keys enter the delete indexes and the rows are deleted under one lock. A new index of another connection
 		// that shares the transaction either collects the deleted rows or gets the keys from this delete.
-		auto index_key = local_storage.LockNewIndexShared();
+		auto index_key = local_storage.LockNewIndexShared(*this);
 		if (delete_chunk) {
 			if (current_count == count) {
 				storage->AppendToDeleteIndexes(offset_ids, *delete_chunk);
