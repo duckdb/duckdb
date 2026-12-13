@@ -431,8 +431,7 @@ unique_ptr<BaseStatistics> ConcatStats(ClientContext &context, FunctionStatistic
 
 ScalarFunction ListConcatFun::GetFunction() {
 	// The arguments and return types are set in the binder function.
-	auto fun =
-	    ScalarFunction({}, LogicalType::LIST(LogicalType::ANY), ConcatFunction, BindConcatFunction, ListConcatStats);
+	auto fun = ScalarFunction({}, LogicalType::LIST(LogicalType::ANY), ConcatFunction, BindConcatFunction, ConcatStats);
 	fun.GetSignature().AddArgs("args", LogicalType::LIST(LogicalType::ANY));
 	fun.SetResolveTypesCallback(ConcatFunctionResolveTypes);
 	fun.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
