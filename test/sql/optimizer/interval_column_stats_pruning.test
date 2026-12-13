@@ -17,8 +17,9 @@ FROM range(6144);
 statement ok
 CHECKPOINT;
 
+# Project a value to exercise the scan even when COUNT(*) can use partition statistics.
 query II
-EXPLAIN ANALYZE SELECT count(*) FROM interval_pairs WHERE a > b;
+EXPLAIN ANALYZE SELECT a FROM interval_pairs WHERE a > b;
 ----
 analyzed_plan	<REGEX>:.*Row Groups Scanned: 1 / 3.*
 

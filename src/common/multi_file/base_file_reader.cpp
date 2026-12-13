@@ -24,6 +24,12 @@ AsyncResult BaseFileReader::ScheduleIO(ClientContext &, GlobalTableFunctionState
 	return SourceResultType::HAVE_MORE_OUTPUT;
 }
 
+AsyncResult BaseFileReader::ScanOrPark(ClientContext &context, GlobalTableFunctionState &global_state,
+                                       LocalTableFunctionState &local_state, DataChunk &chunk,
+                                       const TableFunctionInput &) {
+	return Scan(context, global_state, local_state, chunk);
+}
+
 void BaseFileReader::PrepareReader(ClientContext &context, GlobalTableFunctionState &) {
 }
 
@@ -31,6 +37,9 @@ void BaseFileReader::PrepareReadAhead(ClientContext &context, GlobalTableFunctio
 }
 
 void BaseFileReader::FinishFile(ClientContext &context, GlobalTableFunctionState &gstate) {
+}
+
+void BaseFileReader::CollectMetrics(ClientContext &context, GlobalTableFunctionState &gstate) {
 }
 
 double BaseFileReader::GetProgressInFile(ClientContext &context) {

@@ -43,6 +43,8 @@ struct members.
 
 ## Lifecycle of an entry
 
+Before adding an entry, follow [Choosing the introduction version](VERSIONING.md#choosing-the-introduction-version) to determine its lifecycle version.
+
 A new entry is `unstable`. A pull request that changes the lifecycle of an existing entry, or
 adds a V2 entry in any other state than `unstable`, says so in its description and argues why.
 

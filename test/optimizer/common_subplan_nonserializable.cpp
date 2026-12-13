@@ -4,6 +4,9 @@
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
+#include "duckdb/planner/filter/expression_filter.hpp"
+#include "duckdb/planner/logical_operator_repeatability.hpp"
+#include "duckdb/planner/operator/logical_get.hpp"
 #include "test_helpers.hpp"
 
 using namespace duckdb;
@@ -161,6 +164,30 @@ TEST_CASE("Common subplan skips table functions without serialization callbacks"
 	REQUIRE_NO_FAIL(con.Query("PRAGMA explain_output='optimized_only'"));
 	const auto explain = GetExplainPlan(con, query);
 	REQUIRE(!StringUtil::Contains(explain, "__common_subplan_"));
+}
+
+TEST_CASE("Catalog-backed scans honor their declared stability", "[optimizer]") {
+	DuckDB db;
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t (k INTEGER)"));
+	auto plan = TestExtractPlan(con, "SELECT k FROM t");
+	REQUIRE(plan->children.size() == 1);
+	auto &scan = plan->children[0]->Cast<LogicalGet>();
+	REQUIRE(scan.GetTable());
+	REQUIRE(LogicalSubtreeIsRepeatable(*plan));
+	scan.table_filters.PushFilter(ProjectionIndex(0),
+	                              ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_EQUAL, Value(42)));
+	REQUIRE(LogicalSubtreeIsRepeatable(*plan));
+	SECTION("Volatile scan") {
+		scan.function.stability = FunctionStability::VOLATILE;
+	}
+	SECTION("Volatile pushed filter") {
+		auto predicate = TestExtractPlan(con, "SELECT random() < 0.5");
+		REQUIRE(predicate->expressions.size() == 1);
+		scan.table_filters.PushFilter(ProjectionIndex(0),
+		                              make_uniq<ExpressionFilter>(std::move(predicate->expressions[0])));
+	}
+	REQUIRE_FALSE(LogicalSubtreeIsRepeatable(*plan));
 }
 
 // SQL cannot register the stability declaration or make an opaque scan return a different value

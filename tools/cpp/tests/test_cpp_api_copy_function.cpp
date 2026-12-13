@@ -321,6 +321,19 @@ void TakeTwiceBatch(CopyFunction::CopyToBatchInput &input) {
 	input.TakeBatch();
 }
 
+void ExtrasStatistics(CopyFunction::CopyToStatisticsInput &input) {
+	input.SetRowCount(5);
+	input.SetFileSize(11);
+	input.SetFooterSize(7);
+	input.SetExtraInfo("peak", 41);
+	input.SetExtraInfo("peak", 42);
+	input.SetExtraInfo("blocks", 3);
+}
+
+void ConstantFileSize(CopyFunction::CopyToFileSizeInput &input) {
+	input.SetFileSize(1000);
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -646,4 +659,59 @@ TEST_CASE("Stable C++API: copy function registration validation", "[cpp_api]") {
 		conn.Register(function);
 		REQUIRE(conn.Execute(CopyFromStatement("retry_target", "x", "cpp_reader_retry", ", ROWS 5")).Drain() == 5);
 	}
+}
+
+TEST_CASE("Stable C++API: copy function reports footer size, extra info and file size", "[cpp_api]") {
+	auto db = Instance(":memory:");
+	auto conn = db.Connect();
+	conn.Execute("SET threads = 1").Drain();
+
+	auto make = [&](bool with_file_size) {
+		auto function = CopyFunction::Create(conn.GetFactory());
+		function.SetName(with_file_size ? "cpp_copy_sized" : "cpp_copy_stats")
+		    .SetCopyToBindCallback(SummaryBind)
+		    .SetCopyToBatchSizeCallback(SummaryBatchSize)
+		    .SetCopyToInitCallback(SummaryInit)
+		    .SetCopyToBatchCallback(SummaryBatch)
+		    .SetCopyToFlushCallback(SummaryFlush)
+		    .SetCopyToFinalizeCallback(SummaryFinalize)
+		    .SetCopyToStatisticsCallback(ExtrasStatistics);
+		if (with_file_size) {
+			function.SetCopyToFileSizeCallback(ConstantFileSize);
+		}
+		conn.Register(function);
+	};
+	make(false);
+	make(true);
+
+	const auto path = duckdb::TestCreatePath("cpp_copy_stats.txt");
+	auto result =
+	    conn.Execute(CopyToStatement("SELECT r AS i FROM range(5) t(r)", path, "cpp_copy_stats", ", RETURN_STATS"));
+	auto chunk = result.FetchChunk();
+	REQUIRE(chunk);
+	REQUIRE(chunk.GetRowCount() == 1);
+	REQUIRE(chunk.GetVector(1).GetView().Data<uint64_t>()[0] == 5);
+	REQUIRE(chunk.GetVector(2).GetView().Data<uint64_t>()[0] == 11);
+	REQUIRE(chunk.GetVector(3).GetView().Data<uint64_t>()[0] == 7);
+	result.Drain();
+
+	// the extra info carries the entries, the second report of a name replacing the first
+	auto extras = conn.Execute(
+	    "WITH s AS (" + CopyToStatement("SELECT r AS i FROM range(5) t(r)", path, "cpp_copy_stats", ", RETURN_STATS") +
+	    ") SELECT extra_info['peak']::BIGINT, extra_info['blocks']::BIGINT, len(map_keys(extra_info)) FROM s");
+	auto extras_chunk = extras.FetchChunk();
+	REQUIRE(extras_chunk);
+	REQUIRE(extras_chunk.GetVector(0).GetView().Data<int64_t>()[0] == 42);
+	REQUIRE(extras_chunk.GetVector(1).GetView().Data<int64_t>()[0] == 3);
+	REQUIRE(extras_chunk.GetVector(2).GetView().Data<int64_t>()[0] == 2);
+	extras.Drain();
+
+	// FILE_SIZE_BYTES needs the file size callback
+	const auto dir = duckdb::TestCreatePath("cpp_copy_sized_dir");
+	const auto sized = [&](const std::string &format) {
+		return "COPY (SELECT r AS i FROM range(5) t(r)) TO '" + dir + "' (FORMAT " + format + ", FILE_SIZE_BYTES 100)";
+	};
+	REQUIRE_THROWS_WITH(conn.Execute(sized("cpp_copy_stats")).Drain(),
+	                    Catch::Contains("FILE_SIZE_BYTES not implemented"));
+	REQUIRE_NOTHROW(conn.Execute(sized("cpp_copy_sized")).Drain());
 }
