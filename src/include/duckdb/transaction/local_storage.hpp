@@ -318,10 +318,7 @@ private:
 	};
 
 	DuckTransaction &transaction;
-	//! Also holds the new index lock of every table. It is held exclusively while a constraint index the transaction
-	//! adds to the table is published and gets its transaction-local indexes, shared by the statements that verify
-	//! constraints against the table, update or delete its rows. It follows the append lock of the storage of the
-	//! table and precedes its flush lock.
+	//! Also holds the new-index lock of every table, see LockNewIndexShared and LockNewIndexExclusive for its order
 	LocalTableManager table_manager;
 	bool synced_flushed_blocks = false;
 
