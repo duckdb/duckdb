@@ -4,6 +4,9 @@
 
 require parquet
 
+# a file-backed database, so that the shredded storage statistics are loaded on restart
+load {TEST_DIR}/variant_filter_rewrite.db readwrite
+
 statement ok
 SET threads=1
 
@@ -167,6 +170,13 @@ CREATE TABLE unsigned_bigint_shredded AS SELECT n::VARIANT AS v FROM (
 	VALUES (0::UBIGINT), ('9223372036854775808'::UBIGINT), ('18446744073709551615'::UBIGINT)
 ) t(n)
 
+# the shredded VARIANT leaf cannot hold values above INT64_MAX yet (see #28174 and #28172), so this table
+# only checks correctness, while narrow_bigint_shredded covers the plan shape
+statement ok
+CREATE TABLE narrow_bigint_shredded AS SELECT n::VARIANT AS v FROM (
+	VALUES (0::UBIGINT), (3::UBIGINT), (10::UBIGINT)
+) t(n)
+
 statement ok
 CREATE TABLE unsigned_int_shredded AS SELECT n::VARIANT AS v FROM (
 	VALUES (0::UINTEGER), (1::UINTEGER), ('4294967295'::UINTEGER)
@@ -199,6 +209,12 @@ CREATE TABLE date_shredded AS SELECT n::VARIANT AS v FROM (
 statement ok
 CHECKPOINT
 
+# reopen so the variant columns are scanned from storage as shredded vectors
+restart
+
+statement ok
+SET variant_minimum_shredding_size = 0
+
 # a shredded UHUGEINT has no common integral type with a signed constant - widening would need 129 bits, so
 # the comparison has to be left alone
 query II
@@ -224,10 +240,26 @@ SELECT count(*) FROM unsigned_shredded WHERE v BETWEEN 1 AND 5
 
 # narrower unsigned shredded types do unify with a signed constant without losing information
 query II
-EXPLAIN SELECT count(*) FROM unsigned_bigint_shredded WHERE v > 5
+EXPLAIN SELECT count(*) FROM narrow_bigint_shredded WHERE v > 5
 ----
 physical_plan	<!REGEX>:.*variant_comparator.*
 
+query I
+SELECT count(*) FROM narrow_bigint_shredded WHERE v > 5
+----
+1
+
+query I
+SELECT count(*) FROM narrow_bigint_shredded WHERE v < 5
+----
+2
+
+query I
+SELECT count(*) FROM narrow_bigint_shredded WHERE v BETWEEN 5 AND 10
+----
+1
+
+# values that do not fit the shredded leaf still return correct results
 query I
 SELECT count(*) FROM unsigned_bigint_shredded WHERE v > 5
 ----
@@ -431,14 +463,14 @@ SELECT count(*) FROM date_shredded WHERE v > DATE '2020-01-02'
 # pushed into a CTE only later keeps the comparator, even though the same
 # predicate over the same table is rewritten when it sits on the scan itself
 query II
-EXPLAIN WITH cte AS (SELECT v FROM unsigned_bigint_shredded) SELECT count(*) FROM cte WHERE v > 5
+EXPLAIN WITH cte AS (SELECT v FROM narrow_bigint_shredded) SELECT count(*) FROM cte WHERE v > 5
 ----
 physical_plan	<REGEX>:.*variant_comparator.*
 
 query I
-WITH cte AS (SELECT v FROM unsigned_bigint_shredded) SELECT count(*) FROM cte WHERE v > 5
+WITH cte AS (SELECT v FROM narrow_bigint_shredded) SELECT count(*) FROM cte WHERE v > 5
 ----
-2
+1
 
 # the rewritten comparisons agree with the variant comparator: the counts below
 # come from the pass being disabled, the first block re-checks them with it on
