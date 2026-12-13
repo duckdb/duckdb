@@ -134,6 +134,9 @@ unique_ptr<DropStatement> PEGTransformerFactory::TransformDropSchema(PEGTransfor
 	if (qualified_name.size() > 1) {
 		throw NotImplementedException("Can only drop one object at a time");
 	}
+	for (auto &component : qualified_name[0].Path()) {
+		VerifyNonEmptyName(component, "schema");
+	}
 	// store the full dotted path (e.g. [schema] / [parent, schema] / [catalog, parent, schema]); the leading
 	// component is resolved into a catalog + parent-schema chain during binding (see Binder::Bind(DropStatement))
 	info->SetQualifiedName(qualified_name[0]);
@@ -173,9 +176,10 @@ QualifiedName PEGTransformerFactory::TransformSchemaReservedIndex(PEGTransformer
 
 QualifiedName PEGTransformerFactory::TransformCatalogReservedSchemaIndex(
     PEGTransformer &transformer, const Identifier &catalog_qualification,
-    const Identifier &reserved_schema_qualification, const Identifier &reserved_index_name) {
-	QualifiedName result(catalog_qualification, reserved_schema_qualification, reserved_index_name);
-	return result;
+    const vector<Identifier> &reserved_schema_qualification, const Identifier &reserved_index_name) {
+	vector<Identifier> path {catalog_qualification};
+	path.insert(path.end(), reserved_schema_qualification.begin(), reserved_schema_qualification.end());
+	return QualifiedName(std::move(path), reserved_index_name);
 }
 
 unique_ptr<DropStatement>
@@ -261,6 +265,7 @@ unique_ptr<DropStatement> PEGTransformerFactory::TransformDropSecret(PEGTransfor
 	info->if_not_found = if_exists ? OnEntryNotFound::RETURN_NULL : OnEntryNotFound::THROW_EXCEPTION;
 	info->SetName(secret_name);
 	if (drop_secret_storage) {
+		VerifyNonEmptyName(*drop_secret_storage, "secret storage");
 		if (extra_drop_info->persist_mode == SecretPersistType::TEMPORARY) {
 			throw ParserException("Can not combine TEMPORARY with specifying a storage for drop secret");
 		}

@@ -1,0 +1,13 @@
+diff --git a/src/planning/hive_multi_file_reader.cpp b/src/planning/hive_multi_file_reader.cpp
+index 5796806..c2d146a 100644
+--- a/src/planning/hive_multi_file_reader.cpp
++++ b/src/planning/hive_multi_file_reader.cpp
+@@ -914,7 +914,7 @@ unique_ptr<MultiFileList> HiveMultiFileList::DynamicFilterPushdown(MultiFileDyna
+ 		const LogicalType &type;
+ 	};
+ 	vector<PartitionKeyFilter> key_filters;
+-	for (auto &entry : info.filters) {
++	for (auto &entry : info.filters.ColumnFilters()) {
+ 		auto primary_index = info.column_indexes[entry.GetIndex()].GetPrimaryIndex();
+ 		if (IsVirtualColumn(primary_index)) {
+ 			continue;

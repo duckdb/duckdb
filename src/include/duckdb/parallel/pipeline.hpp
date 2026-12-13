@@ -11,6 +11,7 @@
 #include "duckdb/common/atomic.hpp"
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/common/set.hpp"
+#include "duckdb/common/enums/pipeline_execution_order.hpp"
 #include "duckdb/execution/physical_operator.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/common/reference_map.hpp"
@@ -114,12 +115,9 @@ public:
 	                         shared_ptr<Pipeline> cte_dependency, PhysicalCTE &cte, idx_t consumer_idx);
 	void AddCTEPipelineSelection(PhysicalCTE &cte, Pipeline &pipeline, shared_ptr<Pipeline> cte_dependency,
 	                             bool dependency_added);
-	//! model_runtime_filter_edges must mirror the executor's runtime-filter scheduling condition (initial
-	//! schedule without recursive CTEs), so the analysis sees the edges the executor will add.
-	//! Returns the validated schedule (with runtime-filter edges modeled when requested) so the executor can
-	//! reuse it instead of rebuilding and re-deriving the edges, or nullptr when nothing needed resolution.
-	unique_ptr<PipelineSchedule> ResolveExternalInputs(const vector<shared_ptr<MetaPipeline>> &meta_pipelines,
-	                                                   bool model_runtime_filter_edges);
+	//! Return the validated initial schedule, including runtime-filter edges, or nullptr when no inputs need
+	//! resolution.
+	unique_ptr<PipelineSchedule> ResolveExternalInputs(const vector<shared_ptr<MetaPipeline>> &meta_pipelines);
 
 private:
 	unique_ptr<PipelineBuildStateData> data;
@@ -223,6 +221,8 @@ public:
 
 	//! Returns whether any of the operators in the pipeline care about preserving order
 	bool IsOrderDependent() const;
+	//! Execution order required by the pipeline, independent of operator caching.
+	PipelineExecutionOrder GetExecutionOrder() const;
 	//! Marks this pipeline as fed externally instead of by scheduled source tasks
 	void SetExternalInput(const vector<reference<Pipeline>> &producer_pipelines);
 	bool IsExternalInput() const {
@@ -268,6 +268,8 @@ private:
 	shared_ptr<GlobalSourceState> source_state DUCKDB_GUARDED_BY(source_state_lock);
 	//! Lock for resetting or inspecting the global source state pointer
 	annotated_mutex source_state_lock;
+	//! Intermediate operator that finished this run of the pipeline, or nullptr
+	atomic<optional_ptr<PhysicalOperator>> finished_operator {nullptr};
 
 	//! The parent pipelines (i.e. pipelines that are dependent on this pipeline to finish)
 	vector<weak_ptr<Pipeline>> parents;

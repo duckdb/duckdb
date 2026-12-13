@@ -106,6 +106,7 @@ SQLStatement:
     - VariableAssignment
     - TransactionStatement
     - BeginTransaction
+    - JoinTransaction
     - CommitTransaction
     - RollbackTransaction
     - TriggerBody
@@ -156,6 +157,7 @@ QueryNode:
   type: "unique_ptr<QueryNode>"
   by_value: true
   rules:
+    - ShowExternalResourceTypes
     - ShowExternalResources
     - ShowDeprecatedSelect
     - DescribeSelect
@@ -437,6 +439,7 @@ Expression:
     - AtTimeZoneExpressionTail
     - UnaryExpression
     - PrefixExpression
+    - PrefixedCustomExpression
     - ConstantLiteral
     - ColumnReference
     - Parameter
@@ -1085,6 +1088,9 @@ String:
   by_value: false
   rules:
     - StringLiteral
+    - ExternalResourceType
+    - ExternalResourceTypeName
+    - ShowExternalResourcesType
     - DropOrSet
     - SequenceName
     - DottedColLabel
@@ -1124,6 +1130,7 @@ String:
     - MinusPrefixOperator
     - PlusPrefixOperator
     - TildePrefixOperator
+    - CustomPrefixOperator
     - Framing
     - RowsFraming
     - RangeFraming
@@ -1825,7 +1832,7 @@ IdentifierType:
     - ExtensionRepositoryName
     - ExtensionRepositoryHostName
     - FromSourceName
-    - ShowExternalResourcesType
+    - BareName
     - UsingColumnName
     - ColLabelOrString
     - ColLabelIdentifier
@@ -1934,6 +1941,8 @@ matcher_rule_overrides:
   NumberLiteral:
     allow_type_overlap: true
     matcher: number_literal
+  DottedName:
+    matcher: dotted_name
   StringLiteral:
     allow_type_overlap: true
     matcher: string_literal
@@ -1953,6 +1962,7 @@ expression_depth_nesting_rules:
   - Type
   - NestedType
   - SubqueryReference
+  - WithStatement
   - CustomPrefixExpression
 
 expression_depth_chain_rules:
@@ -1971,6 +1981,7 @@ expression_depth_chain_rules:
   - CollateExpression
   - AtTimeZoneExpression
   - PrefixExpression
+  - PrefixedCustomExpression
   - IndirectionList
 
 # collapsible_rules: see ParsedGrammar::SetTransformProcess. Every rule below has a transformer that returns its
@@ -2013,6 +2024,9 @@ packrat_memoized_rules:
   - CatalogQualification
   - SchemaQualification
   - ReservedSchemaQualification
+  - SelectParens
+  - WithClause
+  - JoinedTableRef
 
 # rule_labels: see Matcher::SetLabel. When a syntax error lists what the parser expected at the failure point,
 # every alternative inside a labelled rule is summarised by the label instead of being spelled out. Only label
@@ -2036,6 +2050,7 @@ rule_labels:
     - CollateExpression
     - AtTimeZoneExpression
     - PrefixExpression
+    - PrefixedCustomExpression
     - BaseExpression
     - SingleExpression
   a type:

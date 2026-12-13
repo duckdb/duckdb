@@ -51,7 +51,7 @@ CREATE TYPE savings AS struct(
 query II
 SELECT *
 FROM (SELECT 0) AS "input"(orderkey),
-(WITH RECURSIVE "@loop" ("$label", "$output", "0", "1", "2", "3", "4") AS (
+LATERAL (WITH RECURSIVE "@loop" ("$label", "$output", "0", "1", "2", "3", "4") AS (
   (SELECT CAST('$' AS VARCHAR) AS "$label",
           CAST(NULL AS savings) AS "$output",
           CAST(NULL AS DECIMAL(15,2)) AS "0",

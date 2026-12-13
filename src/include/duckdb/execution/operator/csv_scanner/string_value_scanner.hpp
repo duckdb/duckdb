@@ -230,6 +230,8 @@ public:
 	bool try_row = false;
 
 	unsafe_unique_array<ParseTypeInfo> parse_types;
+	//! Whether a column of the parse chunk is validated as UTF-8
+	bool validates_utf8 = false;
 	vector<string> names;
 
 	shared_ptr<CSVFileScan> csv_file_scan;
@@ -282,6 +284,9 @@ public:
 	}
 	static inline void SkipValue(StringValueResult &result, const idx_t buffer_pos);
 	static inline bool AddRowWithoutValue(StringValueResult &result, const idx_t buffer_pos);
+	static inline bool TracksAscii(const StringValueResult &result) {
+		return result.validates_utf8;
+	}
 	//! Behavior when hitting an invalid state
 	static inline void InvalidState(StringValueResult &result);
 	//! Handles QuotedNewline State
@@ -289,7 +294,11 @@ public:
 	void NullPaddingQuotedNewlineCheck() const;
 	//! Handles EmptyLine states
 	static inline bool EmptyLine(StringValueResult &result, const idx_t buffer_pos);
+	//! Moves the start of the current line behind an empty line
+	void StartLineAfterEmptyLine();
 	inline bool AddRowInternal();
+	//! Finishes the row that ends at line_end: handles its errors, pads missing columns and stores its position
+	bool AddRowInternal(LinePosition line_end);
 	//! The bookkeeping of a value that is not projected
 	inline void SkipValueInternal();
 	//! Moves last_position past the newline that ends the row at buffer_pos
@@ -298,8 +307,6 @@ public:
 	inline void StoreLinePosition();
 	//! Marks the columns of a borked row that were never written as NULL
 	void InvalidateUnwrittenColumns(idx_t first_unwritten_col);
-	//! Force the throw of a Unicode error
-	void HandleUnicodeError(idx_t col_idx, LinePosition &error_position);
 	bool HandleTooManyColumnsError(const char *value_ptr, const idx_t size);
 	inline void AddValueToVector(const char *value_ptr, idx_t size, bool allocate = false);
 	static inline void SetComment(StringValueResult &result, idx_t buffer_pos);

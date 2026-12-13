@@ -205,11 +205,13 @@ void FsyncModeSetting::OnSet(SettingCallbackInfo &info, Value &parameter) {
 }
 
 //===----------------------------------------------------------------------===//
-// H T T P Proxy
+// Implicit Lateral Subqueries
 //===----------------------------------------------------------------------===//
-Value HTTPProxySetting::GetSetting(const ClientContext &context) {
-	auto &config = DBConfig::GetConfig(context);
-	return Value(config.options.http_proxy);
+void ImplicitLateralSubqueriesSetting::OnSet(SettingCallbackInfo &info, Value &parameter) {
+	if (parameter.IsNull()) {
+		throw InvalidInputException("implicit_lateral_subqueries setting cannot be NULL");
+	}
+	EnumUtil::FromString<ImplicitLateralSubqueries>(StringValue::Get(parameter));
 }
 
 //===----------------------------------------------------------------------===//

@@ -75,7 +75,7 @@ BindResult ExpressionBinder::BindExpression(TypeExpression &type_expr, idx_t dep
 	auto &unbound_parameters = type_expr.GetChildren();
 
 	// Bind value parameters
-	vector<TypeArgument> bound_parameters;
+	auto bound_parameters = vector<TypeArgument>::WithCapacity(unbound_parameters.size());
 
 	for (auto &param : unbound_parameters) {
 		// Otherwise, try to fold it to a constant value
@@ -96,18 +96,19 @@ BindResult ExpressionBinder::BindExpression(TypeExpression &type_expr, idx_t dep
 		// Shortcut for constant expressions
 		if (bound_expr->GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
 			auto &const_expr = bound_expr->Cast<BoundConstantExpression>();
-			bound_parameters.emplace_back(param->GetAlias().GetIdentifierName(), const_expr.GetValue(), location);
+			bound_parameters.emplace_back(param->GetAlias(), const_expr.GetValue(), location);
 			continue;
 		}
 
 		// Otherwise we need to evaluate the expression
 		auto bound_param = ExpressionExecutor::EvaluateScalar(context, *bound_expr);
-		bound_parameters.emplace_back(param->GetAlias().GetIdentifierName(), bound_param, location);
+		bound_parameters.emplace_back(param->GetAlias(), std::move(bound_param), location);
 	};
 
-	// Select the matching constructor and call it
-	auto result_type =
-	    type_entry.constructors.Bind(context, type_entry.user_type, bound_parameters, type_expr.GetQueryLocation());
+	// Select the matching constructor and call it, binding decimals within the limit of the binder
+	const auto decimal_width_limit = binder.GetDecimalWidthLimit();
+	auto result_type = type_entry.constructors.Bind(context, type_entry.user_type, bound_parameters,
+	                                                type_expr.GetQueryLocation(), &decimal_width_limit);
 
 	// Return the resulting type!
 	auto result_expr =

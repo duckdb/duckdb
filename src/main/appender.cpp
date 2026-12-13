@@ -5,6 +5,8 @@
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
 #include "duckdb/common/operator/decimal_cast_operators.hpp"
+#include "duckdb/common/bignum.hpp"
+#include "duckdb/common/types/decimal.hpp"
 #include "duckdb/common/operator/string_cast.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
@@ -101,11 +103,17 @@ void BaseAppender::AppendDecimalValueInternal(Vector &col, SRC input) {
 		auto scale = DecimalType::GetScale(type);
 		CastParameters parameters;
 		auto &result = FlatVector::GetDataMutable<DST>(col)[chunk.size()];
-		TryCastToDecimal::Operation<SRC, DST>(input, result, parameters, width, scale);
+		VectorDecimalCast::Operation<TryCastToDecimal, SRC, DST>(input, result, col, parameters, width, scale);
 		return;
 	}
 	case AppenderType::PHYSICAL: {
-		AppendValueInternal<SRC, DST>(col, input);
+		if constexpr (std::is_same<DST, bignum_t>::value) {
+			// the bignum_t tier has no physical representation among the appended types
+			throw InternalException("Physical appends are not supported for DECIMAL types wider than %d digits",
+			                        Decimal::MAX_WIDTH_INT128);
+		} else {
+			AppendValueInternal<SRC, DST>(col, input);
+		}
 		return;
 	}
 	default:
@@ -172,6 +180,9 @@ void BaseAppender::AppendValueInternal(T input) {
 			break;
 		case PhysicalType::INT128:
 			AppendDecimalValueInternal<T, hugeint_t>(col, input);
+			break;
+		case PhysicalType::VARCHAR:
+			AppendDecimalValueInternal<T, bignum_t>(col, input);
 			break;
 		default:
 			InternalException::Throw("Internal type not recognized for Decimal");
@@ -469,7 +480,7 @@ CommonTableExpressionMap &GetCTEMap(SQLStatement &statement) {
 }
 
 unique_ptr<SQLStatement> BaseAppender::ParseStatement(ClientContext &context, unique_ptr<TableRef> table_ref,
-                                                      const string &query, const string &table_name) {
+                                                      const string &query, const Identifier &table_name) {
 	// Parse the query.
 	Parser parser(context);
 	parser.ParseQuery(query);
@@ -494,9 +505,9 @@ unique_ptr<SQLStatement> BaseAppender::ParseStatement(ClientContext &context, un
 	cte_info->materialized = CTEMaterialize::CTE_MATERIALIZE_NEVER;
 
 	// Add the appender data as a CTE to the CTE map of the statement.
-	string alias = table_name.empty() ? "appended_data" : table_name;
+	auto alias = table_name.IsSet() && !table_name.empty() ? table_name : Identifier("appended_data");
 	auto &cte_map = GetCTEMap(*parser.statements[0]);
-	cte_map.map.insert(Identifier(alias), std::move(cte_info));
+	cte_map.map.insert(alias, std::move(cte_info));
 
 	return std::move(parser.statements[0]);
 }
@@ -624,7 +635,7 @@ void Appender::FlushInternal(ColumnDataCollection &collection) {
 	auto query = ConstructQuery(*description, table_name, expected_names);
 
 	auto table_ref = GetColumnDataTableRef(collection, table_name, expected_names);
-	auto stmt = ParseStatement(*context_ref, std::move(table_ref), query, table_name.GetIdentifierName());
+	auto stmt = ParseStatement(*context_ref, std::move(table_ref), query, table_name);
 	context_ref->Append(std::move(stmt));
 }
 
@@ -725,7 +736,7 @@ void QueryAppender::FlushInternal(ColumnDataCollection &collection) {
 		throw InvalidInputException("Attempting to flush query appender data on a closed connection");
 	}
 	auto table_ref = GetColumnDataTableRef(collection, table_name, names);
-	auto parsed_statement = ParseStatement(*context_ref, std::move(table_ref), query, table_name.GetIdentifierName());
+	auto parsed_statement = ParseStatement(*context_ref, std::move(table_ref), query, table_name);
 	context_ref->Append(std::move(parsed_statement));
 }
 

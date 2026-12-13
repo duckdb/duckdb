@@ -1,4 +1,5 @@
 #include "duckdb/optimizer/expression_heuristics.hpp"
+#include "duckdb/common/no_destructor.hpp"
 #include "duckdb/planner/table_filter_set.hpp"
 #include "duckdb/planner/expression/bound_between_expression.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
@@ -78,7 +79,7 @@ idx_t ExpressionHeuristics::BetweenExpressionCost(const BoundFunctionExpression 
 
 idx_t ExpressionHeuristics::ExpressionCost(const BoundCaseExpression &expr) {
 	// CASE WHEN check THEN result_if_true ELSE result_if_false END
-	idx_t case_cost = 0;
+	idx_t case_cost = expr.Operand() ? Cost(*expr.Operand()) : 0;
 	for (auto &case_check : expr.CaseChecks()) {
 		case_cost += Cost(*case_check.then_expr);
 		case_cost += Cost(*case_check.when_expr);
@@ -132,19 +133,40 @@ idx_t ExpressionHeuristics::ExpressionCost(const BoundFunctionExpression &expr) 
 	if (BoundCastExpression::IsCast(expr)) {
 		return CastExpressionCost(expr);
 	}
-	identifier_map_t<idx_t> function_costs = {{"+", 5},       {"-", 5},    {"&", 5},          {"#", 5},
-	                                          {">>", 5},      {"<<", 5},   {"abs", 5},        {"*", 10},
-	                                          {"%", 10},      {"/", 15},   {"date_part", 20}, {"year", 20},
-	                                          {"round", 100}, {"~~", 200}, {"!~~", 200},      {"regexp_matches", 200},
-	                                          {"||", 200}};
+	if (expr.Function().GetName() == OptionalFilterScalarFun::NAME) {
+		return 0;
+	}
+	if (expr.Function().GetName() == SelectivityOptionalFilterScalarFun::NAME) {
+		auto child = ExpressionFilter::GetOptionalFilterChild(expr);
+		return child ? Cost(*child) : 0;
+	}
+	static const NoDestructor<identifier_map_t<idx_t>> function_costs(
+	    identifier_map_t<idx_t> {{"+", 5},
+	                             {"-", 5},
+	                             {"&", 5},
+	                             {"#", 5},
+	                             {">>", 5},
+	                             {"<<", 5},
+	                             {"abs", 5},
+	                             {"*", 10},
+	                             {"%", 10},
+	                             {"/", 15},
+	                             {"date_part", 20},
+	                             {"year", 20},
+	                             {"round", 100},
+	                             {"~~", 200},
+	                             {"!~~", 200},
+	                             {"regexp_matches", 200},
+	                             {"||", 200},
+	                             {PrefixRangeScalarFun::NAME, 20}});
 
 	idx_t cost_children = 0;
 	for (auto &child : expr.GetChildren()) {
 		cost_children += Cost(*child);
 	}
 
-	auto cost_function = function_costs.find(expr.Function().GetName());
-	if (cost_function != function_costs.end()) {
+	auto cost_function = function_costs->find(expr.Function().GetName());
+	if (cost_function != function_costs->end()) {
 		return cost_children + cost_function->second;
 	} else {
 		return cost_children + 1000;
@@ -160,6 +182,8 @@ idx_t ExpressionHeuristics::ExpressionCost(const BoundOperatorExpression &expr, 
 	// OPERATOR_IS_NULL, OPERATOR_IS_NOT_NULL
 	if (expr_type == ExpressionType::OPERATOR_IS_NULL || expr_type == ExpressionType::OPERATOR_IS_NOT_NULL) {
 		return sum + 5;
+	} else if (expr_type == ExpressionType::OPERATOR_COALESCE) {
+		return sum + 5 * (expr.GetChildren().size() - 1);
 	} else if (expr_type == ExpressionType::COMPARE_IN || expr_type == ExpressionType::COMPARE_NOT_IN) {
 		// COMPARE_IN, COMPARE_NOT_IN
 		return sum + (expr.GetChildren().size() - 1) * 100;
@@ -214,6 +238,8 @@ idx_t ExpressionHeuristics::Cost(const Expression &expr) {
 		auto &const_expr = expr.Cast<BoundParameterExpression>();
 		return ExpressionCost(const_expr.GetReturnType().InternalType(), 1);
 	}
+	case ExpressionClass::BOUND_CASE_OPERAND:
+		return ExpressionCost(expr.GetReturnType().InternalType(), 8);
 	case ExpressionClass::BOUND_REF: {
 		auto &col_expr = expr.Cast<BoundReferenceExpression>();
 		return ExpressionCost(col_expr.GetReturnType().InternalType(), 8);
@@ -227,15 +253,25 @@ idx_t ExpressionHeuristics::Cost(const Expression &expr) {
 	return 1000;
 }
 
-idx_t ExpressionHeuristics::Cost(const TableFilter &filter) {
-	auto &expr_filter = ExpressionFilter::GetExpressionFilter(filter, "ExpressionHeuristics::Cost");
-	auto &expr = *expr_filter.expr;
+static idx_t TableFilterExpressionCost(const Expression &expr) {
 	if (ExpressionBarrier::Contains(expr)) {
 		// a barrier filter is always evaluated last, so that it never runs on rows another filter removes
 		return NumericLimits<idx_t>::Maximum();
 	}
 	if (ExpressionFilter::ContainsInternalFunction(expr, DynamicFilterScalarFun::NAME)) {
 		return 0;
+	}
+	if (expr.GetExpressionType() == ExpressionType::CONJUNCTION_AND) {
+		constexpr idx_t conjunction_cost = 5;
+		idx_t cost = conjunction_cost;
+		for (auto &child : expr.Cast<BoundConjunctionExpression>().GetChildren()) {
+			auto child_cost = TableFilterExpressionCost(*child);
+			if (child_cost >= NumericLimits<idx_t>::Maximum() - cost) {
+				return NumericLimits<idx_t>::Maximum();
+			}
+			cost += child_cost;
+		}
+		return cost == conjunction_cost ? 0 : cost;
 	}
 	if (expr.GetExpressionClass() == ExpressionClass::BOUND_FUNCTION) {
 		auto &func = expr.Cast<BoundFunctionExpression>();
@@ -244,13 +280,15 @@ idx_t ExpressionHeuristics::Cost(const TableFilter &filter) {
 		}
 		if (func.Function().GetName() == SelectivityOptionalFilterScalarFun::NAME && func.BindInfo()) {
 			auto optional_child = ExpressionFilter::GetOptionalFilterChild(func);
-			return optional_child ? Cost(*optional_child) : 0;
+			return optional_child ? TableFilterExpressionCost(*optional_child) : 0;
 		}
 	}
-	if (ExpressionFilter::IsOptionalExpression(expr)) {
-		return 0;
-	}
-	return Cost(expr);
+	return ExpressionHeuristics::Cost(expr);
+}
+
+idx_t ExpressionHeuristics::Cost(const TableFilter &filter) {
+	auto &expr_filter = ExpressionFilter::GetExpressionFilter(filter, "ExpressionHeuristics::Cost");
+	return TableFilterExpressionCost(*expr_filter.expr);
 }
 
 vector<idx_t> ExpressionHeuristics::GetInitialOrder(const TableFilterSet &table_filters) {
@@ -267,7 +305,7 @@ vector<idx_t> ExpressionHeuristics::GetInitialOrder(const TableFilterSet &table_
 	};
 	vector<FilterCost> filter_costs;
 	idx_t filter_index = 0;
-	for (auto &entry : table_filters) {
+	for (auto &entry : table_filters.ColumnFilters()) {
 		FilterCost cost;
 		cost.index = filter_index;
 		cost.cost = Cost(entry.Filter());

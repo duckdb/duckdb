@@ -3,10 +3,10 @@
 # group: [lateral]
 
 query III
-FROM (SELECT 42) t(x), (SELECT x, row_number() OVER () QUALIFY NULL);
+FROM (SELECT 42) t(x), LATERAL (SELECT x, row_number() OVER () QUALIFY NULL);
 ----
 
 query II
-FROM (SELECT 42) t(x), (SELECT x * 2 QUALIFY row_number() OVER () < 10);
+FROM (SELECT 42) t(x), LATERAL (SELECT x * 2 QUALIFY row_number() OVER () < 10);
 ----
 42	84

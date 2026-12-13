@@ -1,33 +1,15 @@
 #include "duckdb/main/http/http_transport_manager.hpp"
+#include "duckdb/main/http/http_transport_manager_state.hpp"
 
 #include "duckdb/common/exception.hpp"
-#include "duckdb/common/file_opener.hpp"
 #include "duckdb/common/limits.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/database.hpp"
+#include "duckdb/main/settings.hpp"
 
 namespace duckdb {
 
 static constexpr idx_t HTTP_TRANSPORT_MAX_CAPACITY = 256;
-
-class HTTPTransportManagerState {
-public:
-	HTTPTransportManagerState(shared_ptr<HTTPUtil> http_util_p, HTTPTransportReusePolicy reuse_policy_p,
-	                          idx_t provider_epoch_p)
-	    : http_util(std::move(http_util_p)), reuse_policy(reuse_policy_p), provider_epoch(provider_epoch_p) {
-	}
-
-	//! Provider retained for this publication.
-	const shared_ptr<HTTPUtil> http_util;
-	//! Client reuse contract reported by the provider.
-	const HTTPTransportReusePolicy reuse_policy;
-	//! Stable manager-issued provider identity.
-	const idx_t provider_epoch;
-	//! Current connection generation for explicit invalidation.
-	uint64_t connection_epoch = 0;
-	//! Whether epoch exhaustion permanently disabled reuse.
-	bool reuse_poisoned = false;
-};
 
 class HTTPTransportCapacityGuard;
 
@@ -259,12 +241,12 @@ void HTTPTransportManager::Initialize(const DBConfig &config) {
 	initialized = true;
 }
 
-idx_t HTTPTransportManager::AutomaticCapacity(const DBConfig &config) {
-	auto &fs = *config.file_system;
-	auto io_concurrency = config.options.async_threads == DConstants::INVALID_INDEX
-	                          ? DBConfig::GetSystemMaxAsyncThreads(fs)
-	                          : config.options.async_threads;
-	return CalculateCapacity(DBConfig::GetSystemMaxThreads(fs), FileSystem::GetFileDescriptorLimit(), io_concurrency);
+idx_t HTTPTransportManager::AutomaticCapacity(const DBConfig &config, optional_idx async_threads) {
+	if (!async_threads.IsValid()) {
+		async_threads = NumericCast<idx_t>(Settings::Get<AsyncThreadsSetting>(config));
+	}
+	return CalculateCapacity(DBConfig::GetSystemMaxThreads(), FileSystem::GetFileDescriptorLimit(),
+	                         async_threads.GetIndex());
 }
 
 idx_t HTTPTransportManager::GetCapacity() const {
@@ -338,14 +320,10 @@ HTTPTransportManager::Session HTTPTransportManager::CreateSession(ClientContext 
 	return FinishSession(reservation, reservation.state->http_util->InitializeParameters(context, path));
 }
 
-HTTPTransportManager::Session HTTPTransportManager::CreateSession(optional_ptr<FileOpener> opener,
-                                                                  optional_ptr<FileOpenerInfo> info) {
-	auto opener_db = FileOpener::TryGetDatabase(opener);
-	if (opener_db) {
-		ValidateDatabase(*opener_db);
-	}
+HTTPTransportManager::Session HTTPTransportManager::CreateSession(Context &context, optional_ptr<FileLookupInfo> info) {
+	ValidateDatabase(context.GetDatabase());
 	auto reservation = ReserveSession();
-	return FinishSession(reservation, reservation.state->http_util->InitializeParameters(opener, info));
+	return FinishSession(reservation, reservation.state->http_util->InitializeParameters(context, info));
 }
 
 void HTTPTransportManager::SetHTTPUtil(const shared_ptr<HTTPUtil> &new_http_util) {

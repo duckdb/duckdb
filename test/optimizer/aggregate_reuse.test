@@ -20,6 +20,16 @@ CREATE TABLE reuse_fact(k INTEGER, v INTEGER, w INTEGER)
 statement ok
 INSERT INTO reuse_fact VALUES (1, 10, 1), (1, 20, 2), (2, 5, 3), (3, 40, 4), (3, 50, 5), (4, NULL, 6)
 
+# Collect all distinct values so the expected join order is independent of vector-size sampling.
+statement ok
+ANALYZE reuse_owner
+
+statement ok
+ANALYZE reuse_dim
+
+statement ok
+ANALYZE reuse_fact
+
 statement ok
 SET explain_output = 'physical_only'
 
@@ -46,6 +56,33 @@ WHERE o.k IN (SELECT k FROM reuse_fact GROUP BY k HAVING sum(v) > 25)
 GROUP BY o.k, d.label
 ----
 physical_plan	<!REGEX>:(?s).*reuse_fact.*reuse_fact.*
+
+# Reordering projected columns preserves the identity of the grouped key and payload.
+query II
+EXPLAIN SELECT o.k, sum(f.v)
+FROM reuse_owner o JOIN (SELECT w, k, v FROM reuse_fact) f USING (k)
+WHERE o.k IN (SELECT k FROM reuse_fact GROUP BY k HAVING sum(v) > 25)
+GROUP BY o.k
+----
+physical_plan	<!REGEX>:(?s).*reuse_fact.*reuse_fact.*
+
+query II rowsort
+SELECT o.k, sum(f.v)
+FROM reuse_owner o JOIN (SELECT w, k, v FROM reuse_fact) f USING (k)
+WHERE o.k IN (SELECT k FROM reuse_fact GROUP BY k HAVING sum(v) > 25)
+GROUP BY o.k
+----
+1	30
+3	90
+
+# A sampled scan cannot reuse a payload aggregated from the complete table.
+query II
+EXPLAIN SELECT o.k, sum(f.v)
+FROM reuse_owner o JOIN (SELECT k, v FROM reuse_fact USING SAMPLE 50 PERCENT (system, 42)) f USING (k)
+WHERE o.k IN (SELECT k FROM reuse_fact GROUP BY k HAVING sum(v) > 25)
+GROUP BY o.k
+----
+physical_plan	<REGEX>:(?s).*reuse_fact.*reuse_fact.*
 
 query II
 EXPLAIN SELECT o.k, d.label, sum(f.v)

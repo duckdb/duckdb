@@ -2,6 +2,7 @@
 
 #include "duckdb/common/limits.hpp"
 #include "duckdb/optimizer/build_probe_side_optimizer.hpp"
+#include "duckdb/optimizer/duplicate_eliminated_domain/domain_expression.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
@@ -18,10 +19,9 @@
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/storage/table/scan_state.hpp"
 #include "duckdb/common/optional_ptr.hpp"
+#include "duckdb/common/sorting/topn_heap.hpp"
 
 namespace duckdb {
-
-static constexpr idx_t SMALL_TOP_N_THRESHOLD = 5000;
 
 TopN::TopN(ClientContext &context_p) : context(context_p) {
 }
@@ -47,15 +47,11 @@ bool TopN::CanOptimize(LogicalOperator &op, optional_ptr<ClientContext> context)
 
 		if (child_op->has_estimated_cardinality) {
 			// only check if we should switch to full sorting if we have estimated cardinality
-			auto constant_limit = static_cast<double>(limit.limit_val.GetConstantValue());
+			auto constant_limit = limit.limit_val.GetConstantValue();
 			if (limit.offset_val.Type() == LimitNodeType::CONSTANT_VALUE) {
-				constant_limit += static_cast<double>(limit.offset_val.GetConstantValue());
+				constant_limit += limit.offset_val.GetConstantValue();
 			}
-			auto child_card = static_cast<double>(child_op->estimated_cardinality);
-
-			// if the limit is > 0.7% of the child cardinality, sorting the whole table is faster
-			bool limit_is_large = constant_limit > SMALL_TOP_N_THRESHOLD;
-			if (constant_limit > child_card * 0.007 && limit_is_large) {
+			if (!TopNHeap::CanOptimize(constant_limit, child_op->estimated_cardinality)) {
 				return false;
 			}
 		}
@@ -70,32 +66,18 @@ bool TopN::CanOptimize(LogicalOperator &op, optional_ptr<ClientContext> context)
 	return false;
 }
 
-void TopN::PushdownDynamicFilters(LogicalTopN &op) {
-	// pushdown dynamic filters through the Top-N operator
-	bool nulls_first = op.orders[0].null_order == OrderByNullType::NULLS_FIRST;
-	auto &type = op.orders[0].expression->GetReturnType();
-	if (!TypeIsNumeric(type.InternalType()) && type.id() != LogicalTypeId::VARCHAR) {
-		// only supported for numeric and varchar types
-		return;
-	}
-	if (op.orders[0].expression->GetExpressionType() != ExpressionType::BOUND_COLUMN_REF) {
-		// we can only pushdown on ORDER BY [col] currently
-		return;
-	}
-	if (op.dynamic_filter) {
-		// dynamic filter is already set
-		return;
-	}
-	auto &colref = op.orders[0].expression->Cast<BoundColumnRefExpression>();
+shared_ptr<DynamicFilterData> TopN::PushDynamicFilterIntoScans(ClientContext &context, LogicalOperator &child,
+                                                               ColumnBinding binding, const LogicalType &type,
+                                                               bool nulls_first, ExpressionType comparison_type) {
 	vector<JoinFilterPushdownColumn> columns;
 	JoinFilterPushdownColumn column;
-	column.probe_column_index = colref.Binding();
-	columns.emplace_back(column);
+	column.probe_column_index = binding;
+	columns.push_back(std::move(column));
 	vector<PushdownFilterTarget> pushdown_targets;
-	JoinFilterPushdownOptimizer::GetPushdownFilterTargets(*op.children[0], std::move(columns), pushdown_targets);
+	JoinFilterPushdownOptimizer::GetPushdownFilterTargets(child, columns, pushdown_targets);
 	if (pushdown_targets.empty()) {
 		// no pushdown targets
-		return;
+		return nullptr;
 	}
 	for (auto &target : pushdown_targets) {
 		auto &pushed_column = target.columns[0];
@@ -105,27 +87,18 @@ void TopN::PushdownDynamicFilters(LogicalTopN &op) {
 			// the pushed expression cannot be reconstructed on top of the raw scan value in the sort
 			// key's type (e.g. a non-integral cast or a VARIANT in between), or the cast chain is not
 			// order-preserving (an explicit TRY_CAST, or a cast that can throw) - bail out
-			return;
+			return nullptr;
+		}
+		bool preserves_cast_errors = false;
+		RuntimeFilterCastUtil::CreateRuntimeFilterInputExpression(context, pushed_column, preserves_cast_errors);
+		if (preserves_cast_errors) {
+			// the reconstructed expression can raise an error for a row that the filter would otherwise skip
+			return nullptr;
 		}
 	}
 	// found pushdown targets! generate dynamic filters
-	ExpressionType comparison_type;
-	if (op.orders[0].type == OrderType::ASCENDING) {
-		// for ascending order, we want the lowest N elements, so we filter on C <= [boundary]
-		// if we only have a single order clause, we can filter on C < boundary
-		comparison_type =
-		    op.orders.size() == 1 ? ExpressionType::COMPARE_LESSTHAN : ExpressionType::COMPARE_LESSTHANOREQUALTO;
-	} else {
-		// for descending order, we want the highest N elements, so we filter on C >= [boundary]
-		// if we only have a single order clause, we can filter on C > boundary
-		comparison_type =
-		    op.orders.size() == 1 ? ExpressionType::COMPARE_GREATERTHAN : ExpressionType::COMPARE_GREATERTHANOREQUALTO;
-	}
 	Value minimum_value = type.InternalType() == PhysicalType::VARCHAR ? Value("") : Value::MinimumValue(type);
 	auto filter_data = make_shared_ptr<DynamicFilterData>(comparison_type, std::move(minimum_value));
-
-	// put the filter into the Top-N clause
-	op.dynamic_filter = filter_data;
 
 	for (auto &target : pushdown_targets) {
 		auto &get = target.get;
@@ -161,12 +134,41 @@ void TopN::PushdownDynamicFilters(LogicalTopN &op) {
 		                             make_uniq<ExpressionFilter>(CreateOptionalFilterExpression(
 		                                 std::move(pushed_expr), pushed_column.storage_type)));
 	}
+	return filter_data;
 }
 
-// Return true if the expression reads a column directly from the current query.
-static bool IsLocalColumnReference(const Expression &expression) {
-	return expression.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF &&
-	       expression.Cast<BoundColumnRefExpression>().Depth() == 0;
+void TopN::PushdownDynamicFilters(LogicalTopN &op) {
+	// pushdown dynamic filters through the Top-N operator
+	bool nulls_first = op.orders[0].null_order == OrderByNullType::NULLS_FIRST;
+	auto &type = op.orders[0].expression->GetReturnType();
+	if (!TypeIsNumeric(type.InternalType()) && type.id() != LogicalTypeId::VARCHAR) {
+		// only supported for numeric and varchar types
+		return;
+	}
+	if (op.orders[0].expression->GetExpressionType() != ExpressionType::BOUND_COLUMN_REF) {
+		// we can only pushdown on ORDER BY [col] currently
+		return;
+	}
+	if (op.dynamic_filter) {
+		// dynamic filter is already set
+		return;
+	}
+	auto &colref = op.orders[0].expression->Cast<BoundColumnRefExpression>();
+	ExpressionType comparison_type;
+	if (op.orders[0].type == OrderType::ASCENDING) {
+		// for ascending order, we want the lowest N elements, so we filter on C <= [boundary]
+		// if we only have a single order clause, we can filter on C < boundary
+		comparison_type =
+		    op.orders.size() == 1 ? ExpressionType::COMPARE_LESSTHAN : ExpressionType::COMPARE_LESSTHANOREQUALTO;
+	} else {
+		// for descending order, we want the highest N elements, so we filter on C >= [boundary]
+		// if we only have a single order clause, we can filter on C > boundary
+		comparison_type =
+		    op.orders.size() == 1 ? ExpressionType::COMPARE_GREATERTHAN : ExpressionType::COMPARE_GREATERTHANOREQUALTO;
+	}
+	// put the filter into the Top-N clause
+	op.dynamic_filter =
+	    PushDynamicFilterIntoScans(context, *op.children[0], colref.Binding(), type, nulls_first, comparison_type);
 }
 
 // Check that skipping rows from this join input cannot hide errors in calculations.
@@ -180,7 +182,7 @@ static bool IsJoinInputSafeForTopNPushdown(const LogicalOperator &input) {
 	}
 	case LogicalOperatorType::LOGICAL_PROJECTION:
 		for (const auto &projected_expression : input.expressions) {
-			if (!IsLocalColumnReference(*projected_expression)) {
+			if (!DomainExpression::DirectColumn(*projected_expression)) {
 				return false;
 			}
 		}
@@ -205,8 +207,9 @@ static bool IsJoinInputSafeForTopNPushdown(const LogicalOperator &input) {
 // Use the row estimates and settings from context to decide whether to change the plan in place.
 static void TryAddTopNBelowOuterJoin(ClientContext &context, LogicalTopN &final_topn) {
 	// Check LIMIT and OFFSET before adding them to avoid overflow. Skip offsets adjusted by row group pruning.
-	if (!final_topn.limit || final_topn.limit > SMALL_TOP_N_THRESHOLD ||
-	    final_topn.offset > SMALL_TOP_N_THRESHOLD - final_topn.limit || final_topn.unpruned_offset.IsValid()) {
+	if (!final_topn.limit || final_topn.limit > TopNHeap::SMALL_TOP_N_THRESHOLD ||
+	    final_topn.offset > TopNHeap::SMALL_TOP_N_THRESHOLD - final_topn.limit ||
+	    final_topn.unpruned_offset.IsValid()) {
 		return;
 	}
 	auto &topn_child = *final_topn.children[0];
@@ -232,12 +235,13 @@ static void TryAddTopNBelowOuterJoin(ClientContext &context, LogicalTopN &final_
 	// Limiting the input could skip a failing cast in a join key or a volatile expression in the projection.
 	for (const auto &condition : join.conditions) {
 		if (!condition.IsComparison() || condition.GetComparisonType() != ExpressionType::COMPARE_EQUAL ||
-		    !IsLocalColumnReference(condition.GetLHS()) || !IsLocalColumnReference(condition.GetRHS())) {
+		    !DomainExpression::DirectColumn(condition.GetLHS()) ||
+		    !DomainExpression::DirectColumn(condition.GetRHS())) {
 			return;
 		}
 	}
 	for (const auto &projected_expression : projection.expressions) {
-		if (!IsLocalColumnReference(*projected_expression)) {
+		if (!DomainExpression::DirectColumn(*projected_expression)) {
 			return;
 		}
 	}
@@ -246,15 +250,15 @@ static void TryAddTopNBelowOuterJoin(ClientContext &context, LogicalTopN &final_
 	const auto preserved_table_index = preserved_input->Cast<LogicalGet>().table_index;
 	vector<BoundOrderByNode> input_sort_keys;
 	for (const auto &sort_key : final_topn.orders) {
-		if (!IsLocalColumnReference(*sort_key.expression)) {
+		auto projected_column = DomainExpression::DirectColumn(*sort_key.expression);
+		if (!projected_column) {
 			return;
 		}
-		const auto &projection_binding = sort_key.expression->Cast<BoundColumnRefExpression>().Binding();
-		const auto &source_column = projection.GetExpression(projection_binding).Cast<BoundColumnRefExpression>();
-		if (source_column.Binding().table_index != preserved_table_index) {
+		auto source_column = DomainExpression::DirectColumn(projection.GetExpression(projected_column->Binding()));
+		if (!source_column || source_column->Binding().table_index != preserved_table_index) {
 			return;
 		}
-		input_sort_keys.emplace_back(sort_key.type, sort_key.null_order, source_column.Copy());
+		input_sort_keys.emplace_back(sort_key.type, sort_key.null_order, source_column->Copy());
 	}
 	if (!IsJoinInputSafeForTopNPushdown(*join.children[0]) || !IsJoinInputSafeForTopNPushdown(*join.children[1])) {
 		return;
