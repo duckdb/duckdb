@@ -18,6 +18,14 @@ SELECT CASE WHEN block_size >= 262144 THEN total_blocks * block_size < 3000000 E
 ----
 true
 
+statement ok
+CHECKPOINT
+
+# snapshot the data-segment block pointers - no-op updates must not move any segment
+statement ok
+CREATE TABLE segments_before AS
+SELECT row_group_id, column_id, segment_id, block_id, block_offset FROM pragma_storage_info('integers');
+
 loop i 0 2
 
 statement ok
@@ -32,6 +40,15 @@ true
 
 statement ok
 CHECKPOINT
+
+query I
+SELECT count(*) FROM (
+	SELECT row_group_id, column_id, segment_id, block_id, block_offset FROM pragma_storage_info('integers')
+	EXCEPT
+	SELECT * FROM segments_before
+);
+----
+0
 
 # ALMOST nop update
 statement ok
