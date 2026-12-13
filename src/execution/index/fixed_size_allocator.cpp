@@ -57,21 +57,20 @@ FixedSizeAllocator::FixedSizeAllocator(const idx_t segment_size, BlockManager &b
 IndexPointer FixedSizeAllocator::New() {
 	// No more free segments available.
 	if (!buffer_with_free_space.IsValid()) {
-		// Add a new buffer.
+		auto buffer = make_shared_ptr<FixedSizeBuffer>(block_manager, memory_tag, buffer_pin);
+		{
+			// Initialize the bitmask before adding the buffer: the handle can fail to pin a released buffer.
+			SegmentHandle handle(*buffer, 0);
+			const auto bitmask_ptr = handle.GetPtr<validity_t>();
+			ValidityMask mask(bitmask_ptr, available_segments_per_buffer);
+			mask.SetAllValid(available_segments_per_buffer);
+		}
+
+		// Add the new buffer.
 		auto buffer_id = GetAvailableBufferId();
-		buffers[buffer_id] = make_shared_ptr<FixedSizeBuffer>(block_manager, memory_tag, buffer_pin);
+		buffers[buffer_id] = std::move(buffer);
 		buffers_with_free_space.insert(buffer_id);
 		buffer_with_free_space = buffer_id;
-
-		// Set and initialize the bitmask of the new buffer.
-		D_ASSERT(buffers.find(buffer_id) != buffers.end());
-		auto &buffer = buffers.find(buffer_id)->second;
-
-		// Get a handle to the buffer's validity mask (offset 0).
-		SegmentHandle handle(*buffer, 0);
-		const auto bitmask_ptr = handle.GetPtr<validity_t>();
-		ValidityMask mask(bitmask_ptr, available_segments_per_buffer);
-		mask.SetAllValid(available_segments_per_buffer);
 	}
 
 	// Extract an index pointer to a free segment.
