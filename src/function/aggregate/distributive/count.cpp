@@ -3,6 +3,7 @@
 #include "duckdb/common/operator/add.hpp"
 #include "duckdb/common/operator/multiply.hpp"
 #include "duckdb/common/vector/shredded_vector.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/function/aggregate/distributive_functions.hpp"
 #include "duckdb/function/aggregate/distributive_function_utils.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
@@ -10,8 +11,8 @@
 namespace duckdb {
 
 namespace {
-//! COUNT only needs the per-row validity; obtain it without triggering an (expensive) unshredding
-static optional_ptr<const ValidityMask> TryGetValidity(const Vector &input) {
+//! Obtain the per-row validity without triggering an (expensive) unshredding
+optional_ptr<const ValidityMask> TryGetValidity(const Vector &input) {
 	switch (input.GetVectorType()) {
 	case VectorType::FLAT_VECTOR:
 		return FlatVector::Validity(input);
@@ -19,6 +20,15 @@ static optional_ptr<const ValidityMask> TryGetValidity(const Vector &input) {
 		return ShreddedVector::TryGetRowValidity(input);
 	default:
 		return nullptr;
+	}
+}
+
+//! Obtain the per-row validity as a unified format, also without unshredding a SHREDDED_VECTOR
+void GetRowValidityFormat(const Vector &input, UnifiedVectorFormat &format) {
+	if (input.GetVectorType() == VectorType::SHREDDED_VECTOR) {
+		VectorIteratorGetShreddedFormat(input, format);
+	} else {
+		input.ToUnifiedFormat(format);
 	}
 }
 
@@ -185,7 +195,7 @@ struct CountFunction : public BaseCountFunction {
 			return;
 		}
 		UnifiedVectorFormat idata;
-		input.ToUnifiedFormat(idata);
+		GetRowValidityFormat(input, idata);
 		CountClusteredRuns(cs, idata.validity, [&](const sel_t *run_sel, idx_t, idx_t k) {
 			return idata.sel->get_index(run_sel ? run_sel[k] : k);
 		});
@@ -252,7 +262,7 @@ struct CountFunction : public BaseCountFunction {
 			}
 		}
 		UnifiedVectorFormat idata, sdata;
-		input.ToUnifiedFormat(idata);
+		GetRowValidityFormat(input, idata);
 		states.ToUnifiedFormat(sdata);
 		CountScatterLoop(UnifiedVectorFormat::GetData<STATE *>(sdata), *idata.sel, *sdata.sel, idata.validity, count);
 	}

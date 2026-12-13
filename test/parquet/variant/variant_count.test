@@ -19,7 +19,8 @@ create macro data() AS TABLE (
 	) t(id, a)
 )
 
-# fully shredded, with a partially shredded row and json nulls in the leftover
+# all rows shred completely - the SQL NULLs (including the JSON 'null', which converts to SQL NULL)
+# are NULL in the shredded component itself, none of them ends up in a leftover
 statement ok
 COPY (from data()) TO '{TEST_DIR}/variant_count.parquet' (
 	shredding {
@@ -86,3 +87,51 @@ query II
 select count(a), count(*) from '{TEST_DIR}/variant_count_plain.parquet'
 ----
 4	7
+
+# the file written with SHREDDING VARIANT is still read as a shredded vector
+query I
+select distinct vector_type(a) from '{TEST_DIR}/variant_count_plain.parquet';
+----
+SHREDDED_VECTOR
+
+# a grouped count with one aggregate goes through CountScatter
+query II
+select id % 2 as g, count(a) from '{TEST_DIR}/variant_count.parquet' group by g order by g
+----
+0	2
+1	2
+
+# FILTER slices the shredded vector before COUNT
+query I
+select count(a) filter (where id > 3) from '{TEST_DIR}/variant_count.parquet'
+----
+2
+
+# more than one vector
+statement ok
+COPY (SELECT i AS id, CASE WHEN i % 3 = 0 THEN NULL ELSE {'a': i::INTEGER}::VARIANT END AS a FROM range(5000) t(i)) TO '{TEST_DIR}/variant_count_large.parquet' (SHREDDING {a: 'STRUCT(a INTEGER)'})
+
+query III
+select count(a), count(a) filter (where id % 2 = 0), count(*) from '{TEST_DIR}/variant_count_large.parquet'
+----
+3333	1666	5000
+
+query II
+select id % 3 as g, count(a) from '{TEST_DIR}/variant_count_large.parquet' group by g order by g
+----
+0	0
+1	1667
+2	1666
+
+# nested JSON nulls go to the leftover
+statement ok
+COPY (FROM (VALUES
+	(1, '{"a": 3, "z": null}'::JSON::VARIANT),
+	(2, '{"c": null}'::JSON::VARIANT),
+	(3, NULL::VARIANT)
+) t(id, a)) TO '{TEST_DIR}/variant_count_nested_null.parquet' (SHREDDING {a: 'STRUCT(a INTEGER, b INTEGER)'})
+
+query II
+select count(a), count(*) from '{TEST_DIR}/variant_count_nested_null.parquet'
+----
+2	3

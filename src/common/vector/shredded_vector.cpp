@@ -1,6 +1,7 @@
 #include "duckdb/common/vector/shredded_vector.hpp"
 #include "duckdb/common/vector/struct_vector.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
+#include "duckdb/common/types/variant_iterator.hpp"
 #include "duckdb/common/serializer/deserializer.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
 #include "duckdb/function/scalar/variant_utils.hpp"
@@ -32,6 +33,20 @@ void ShreddedVectorBuffer::VerifyInternal(const LogicalType &type, const Selecti
 	D_ASSERT(vector_type == VectorType::SHREDDED_VECTOR);
 	shredded_data->Verify(sel, count);
 	D_ASSERT(shredded_data->size() == Size());
+#ifdef D_ASSERT_IS_ENABLED
+	// Several validity-only fast paths rely on the top-level validity of the shredded component being
+	// the per-row validity of the VARIANT - verify that this invariant actually holds
+	auto &entries = StructVector::GetEntries(*shredded_data);
+	auto &shredded = entries[1];
+	VariantIterator iterator(entries[0], shredded);
+	UnifiedVectorFormat format;
+	shredded.ToUnifiedFormat(format);
+	for (idx_t i = 0; i < count; i++) {
+		auto row = sel.IsSet() ? sel.get_index(i) : i;
+		auto valid = format.validity.RowIsValid(format.sel->get_index(row));
+		D_ASSERT(valid == !iterator.Root(row).IsNull());
+	}
+#endif
 }
 
 string ShreddedVectorBuffer::ToString(const LogicalType &type, idx_t count) const {
@@ -190,6 +205,10 @@ optional_ptr<const ValidityMask> ShreddedVector::TryGetRowValidity(const Vector 
 		return nullptr;
 	}
 	return FlatVector::Validity(shredded);
+}
+
+void VectorIteratorGetShreddedFormat(const Vector &vector, UnifiedVectorFormat &format) {
+	ShreddedVector::GetShreddedVector(vector).ToUnifiedFormat(format);
 }
 
 } // namespace duckdb
