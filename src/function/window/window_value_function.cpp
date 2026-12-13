@@ -1464,19 +1464,23 @@ struct TryExtrapolateOperator {
 			return Operation<T>(hi, 1 - d, lo, result);
 		}
 		const auto delta = LossyNumericCast<double>(hi) - LossyNumericCast<double>(lo);
+		const auto distance = delta * std::abs(d);
 		T offset;
-		if (d < 0) {
-			if (!TryCast::Operation(delta * (-d), offset)) {
-				return false;
-			}
-			return TrySubtractOperator::Operation(lo, offset, result);
-			;
+		if (TryCast::Operation(distance, offset)) {
+			return d < 0 ? TrySubtractOperator::Operation(lo, offset, result)
+			             : TryAddOperator::Operation(lo, offset, result);
 		}
 
-		if (!TryCast::Operation(delta * d, offset)) {
-			return false;
+		// A signed result can fit even when the distance spans more than half the type's range.
+		if constexpr (std::is_signed<T>::value) {
+			uint64_t wide_offset;
+			if (TryCast::Operation(distance, wide_offset)) {
+				const hugeint_t anchor(lo);
+				const hugeint_t magnitude(0, wide_offset);
+				return Hugeint::TryCast(d < 0 ? anchor - magnitude : anchor + magnitude, result);
+			}
 		}
-		return TryAddOperator::Operation(lo, offset, result);
+		return false;
 	}
 };
 

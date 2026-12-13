@@ -54,3 +54,39 @@ FROM (
 );
 ----
 0
+
+# A signed offset can overflow even when the extrapolated value fits.
+query II
+SELECT x, fill(y::TINYINT) OVER (ORDER BY x)
+FROM (VALUES (0, -100), (10, 50), (11, NULL), (16, NULL)) t(x, y)
+ORDER BY x;
+----
+0	-100
+10	50
+11	65
+16	NULL
+
+query II
+SELECT x, fill(y::TINYINT) OVER (ORDER BY x)
+FROM (VALUES (-23, NULL), (-16, NULL), (0, 100), (1, 110)) t(x, y)
+ORDER BY x;
+----
+-23	NULL
+-16	-60
+0	100
+1	110
+
+# Round the offset (127.5 to 128) before adding the anchor.
+query I
+SELECT fill(y::TINYINT) OVER (ORDER BY x)
+FROM (VALUES (0, -99), (2, -14), (3, NULL)) t(x, y)
+QUALIFY x = 3;
+----
+29
+
+query I
+SELECT fill(y::BIGINT) OVER (ORDER BY x)
+FROM (VALUES (0, -4611686018427387904), (1, 0), (2, NULL)) t(x, y)
+QUALIFY x = 2;
+----
+4611686018427387904
