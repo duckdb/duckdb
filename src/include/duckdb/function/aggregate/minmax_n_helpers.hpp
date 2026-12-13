@@ -532,7 +532,7 @@ struct MinMaxNSharedOps {
 	void (*export_slots)(const_data_ptr_t state, Vector &entries, idx_t &entry_idx, bool nulls_last);
 };
 
-enum class MinMaxNImportError : uint8_t { NULL_N_OR_ENTRIES, INVALID_N, MORE_ENTRIES_THAN_N };
+enum class MinMaxNImportError { NULL_N_OR_ENTRIES, INVALID_N, MORE_ENTRIES_THAN_N };
 
 //! The shared part of a state import: the input rows, flattened, and their per-row validation
 class MinMaxNImportInput {
