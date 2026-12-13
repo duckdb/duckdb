@@ -98,8 +98,9 @@ struct VectorDecimalCastOperator {
 		if (!VectorDecimalCast::Operation<OP, INPUT_TYPE, RESULT_TYPE>(
 		        input, result_value, data.vector_cast_data.result, data.vector_cast_data.parameters, data.width,
 		        data.scale)) {
-			return HandleVectorCastError::Operation<RESULT_TYPE>("Failed to cast decimal value", mask, idx,
-			                                                     data.vector_cast_data);
+			// the operation may have recorded its own message, in which case the generic one is not built
+			return HandleVectorCastError::OperationLazy<RESULT_TYPE>(
+			    mask, idx, data.vector_cast_data, []() { return string("Failed to cast decimal value"); });
 		}
 		return result_value;
 	}
