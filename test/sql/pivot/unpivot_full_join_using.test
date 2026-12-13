@@ -113,9 +113,17 @@ contains multiple
 
 # a handwritten COALESCE that is not the merged USING column of the source references two columns
 statement error
-FROM l FULL JOIN r USING (key) FULL JOIN s USING (key) UNPIVOT INCLUDE NULLS (v FOR n IN (COALESCE(l.key, r.key)));
+FROM l AS a FULL JOIN r AS b USING (key) FULL JOIN s AS c USING (key) UNPIVOT INCLUDE NULLS (v FOR n IN (COALESCE(a.key, b.key)));
 ----
 contains multiple
+
+query TT
+SELECT n, v FROM l AS a FULL JOIN r AS b USING (key) FULL JOIN s AS c USING (key) UNPIVOT INCLUDE NULLS (v FOR n IN (COALESCE(a.key, b.key, c.key))) ORDER BY ALL;
+----
+key	w
+key	x
+key	y
+key	z
 
 statement error
 FROM l FULL JOIN r USING (key) UNPIVOT (v FOR n IN (COALESCE(nope.key, nope.key)));
