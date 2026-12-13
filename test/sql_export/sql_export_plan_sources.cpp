@@ -26,6 +26,8 @@
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
+#include "duckdb/planner/expression/bound_function_expression.hpp"
+#include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/filter/table_filter_functions.hpp"
 #include <stdexcept>
@@ -434,9 +436,11 @@ TEST_CASE("Table SQL export distinguishes pruning hints from row filters",
 			auto &donor_get =
 			    FindLogicalPlanExportOperator(*donor, LogicalOperatorType::LOGICAL_GET)->Cast<LogicalGet>();
 			REQUIRE(donor_get.table_filters.HasMultiColumnFilters());
-			REQUIRE(donor_get.table_filters.HasFilters());
-			REQUIRE(donor_get.table_filters.ColumnFilterCount() == 0);
-			get.table_filters = std::move(donor_get.table_filters);
+			for (const auto &entry : donor_get.table_filters.GetMultiColumnFilters()) {
+				const auto &filter = entry->Cast<ExpressionFilter>();
+				get.table_filters.PushFilter(
+				    ExpressionFilter::CreateOptionalFilter(filter.expr->Copy(), filter.GetColumnIndexes()));
+			}
 			if (binary) {
 				plan = plan->Copy(*connection.context);
 				plan->ResolveOperatorTypes();
@@ -467,6 +471,54 @@ TEST_CASE("Table SQL export distinguishes pruning hints from row filters",
 			}
 		}
 	}
+	for (bool binary : {false, true}) {
+		auto plan = OptimizeLogicalPlanExportQuery(connection, "SELECT i,v FROM hinted_scan WHERE i>v");
+		auto &get = FindLogicalPlanExportOperator(*plan, LogicalOperatorType::LOGICAL_GET)->Cast<LogicalGet>();
+		REQUIRE(get.table_filters.HasMultiColumnFilters());
+		if (binary) {
+			plan = plan->Copy(*connection.context);
+			plan->ResolveOperatorTypes();
+		}
+		auto exported = LogicalPlanSQLExporter::Export(*connection.context, *plan);
+		REQUIRE(exported.IsSuccess());
+		auto native = connection.Query(make_uniq<LogicalPlanStatement>(std::move(plan)));
+		auto generated = connection.Query(exported.GetValue().query->ToString());
+		REQUIRE_NO_FAIL(*native);
+		REQUIRE_NO_FAIL(*generated);
+		REQUIRE(native->RowCount() == 93);
+		REQUIRE(SQLExportRows(*generated, false) == SQLExportRows(*native, false));
+	}
+	for (bool binary : {false, true}) {
+		auto adaptive_plan =
+		    OptimizeLogicalPlanExportQuery(connection, "SELECT i,v FROM hinted_scan WHERE i>49 AND i>v");
+		auto &adaptive_get =
+		    FindLogicalPlanExportOperator(*adaptive_plan, LogicalOperatorType::LOGICAL_GET)->Cast<LogicalGet>();
+		auto predicate = BoundComparisonExpression::Create(
+		    ExpressionType::COMPARE_GREATERTHAN, make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 0ULL),
+		    make_uniq<BoundConstantExpression>(Value::BIGINT(25)));
+		auto adaptive = CreateSelectivityOptionalFilterExpression(std::move(predicate), LogicalType::BIGINT, 0.9f, 6);
+		adaptive->Cast<BoundFunctionExpression>().GetChildrenMutable()[0] =
+		    make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_COALESCE, LogicalType::BIGINT,
+		                                       make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 0ULL),
+		                                       make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 1ULL));
+		adaptive_get.table_filters.PushFilter(make_uniq<ExpressionFilter>(
+		    std::move(adaptive), vector<ProjectionIndex> {ProjectionIndex(0), ProjectionIndex(1)}));
+		if (binary) {
+			adaptive_plan = adaptive_plan->Copy(*connection.context);
+			adaptive_plan->ResolveOperatorTypes();
+		}
+		// The adaptive hint is redundant with the mandatory predicates in the complete plan.
+		auto adaptive_export = LogicalPlanSQLExporter::Export(*connection.context, *adaptive_plan);
+		REQUIRE(adaptive_export.IsSuccess());
+		REQUIRE_NO_FAIL(connection.Query("SET debug_disable_optimizer=true"));
+		auto adaptive_native = connection.Query(make_uniq<LogicalPlanStatement>(std::move(adaptive_plan)));
+		REQUIRE_NO_FAIL(*adaptive_native);
+		REQUIRE(adaptive_native->RowCount() == 50);
+		REQUIRE_NO_FAIL(connection.Query("SET debug_disable_optimizer=false"));
+		auto generated = connection.Query(adaptive_export.GetValue().query->ToString());
+		REQUIRE_NO_FAIL(*generated);
+		REQUIRE(SQLExportRows(*generated, false) == SQLExportRows(*adaptive_native, false));
+	}
 	auto file_filtered = OptimizeLogicalPlanExportQuery(connection, "SELECT i,v FROM hinted_scan");
 	auto &file_filtered_get =
 	    FindLogicalPlanExportOperator(*file_filtered, LogicalOperatorType::LOGICAL_GET)->Cast<LogicalGet>();
@@ -482,7 +534,11 @@ TEST_CASE("Table SQL export distinguishes pruning hints from row filters",
 		auto &get = FindLogicalPlanExportOperator(*plan, LogicalOperatorType::LOGICAL_GET)->Cast<LogicalGet>();
 		auto donor = OptimizeLogicalPlanExportQuery(connection, "SELECT i,v FROM hinted_scan WHERE i>v");
 		auto &donor_get = FindLogicalPlanExportOperator(*donor, LogicalOperatorType::LOGICAL_GET)->Cast<LogicalGet>();
-		get.table_filters = std::move(donor_get.table_filters);
+		for (const auto &entry : donor_get.table_filters.GetMultiColumnFilters()) {
+			const auto &filter = entry->Cast<ExpressionFilter>();
+			get.table_filters.PushFilter(
+			    ExpressionFilter::CreateOptionalFilter(filter.expr->Copy(), filter.GetColumnIndexes()));
+		}
 		auto exported = LogicalPlanSQLExporter::Export(*connection.context, *plan);
 		REQUIRE(exported.IsSuccess());
 		auto generated = connection.Query(exported.GetValue().query->ToString());
@@ -491,6 +547,50 @@ TEST_CASE("Table SQL export distinguishes pruning hints from row filters",
 		REQUIRE_NO_FAIL(*fresh);
 		REQUIRE(generated->GetTypes() == fresh->GetTypes());
 		REQUIRE(SQLExportRows(*generated, false) == SQLExportRows(*fresh, false));
+	}
+	connection.Rollback();
+}
+
+TEST_CASE("Table SQL export preserves raw mapped comparisons over collated columns",
+          "[sql_export][logical_plan_sql_export]") {
+	DuckDB db;
+	Connection connection(db);
+	REQUIRE_NO_FAIL(connection.Query(
+	    "CREATE TABLE raw_collated(l VARCHAR COLLATE nocase, r VARCHAR COLLATE noaccent, id INTEGER)"));
+	REQUIRE_NO_FAIL(connection.Query(
+	    "INSERT INTO raw_collated VALUES ('x','x',1),('A','a',2),('é','e',3),(NULL,'a',4),('b','b',5)"));
+	connection.BeginTransaction();
+	for (bool binary : {false, true}) {
+		auto plan = OptimizeLogicalPlanExportQuery(connection, "SELECT * FROM raw_collated");
+		auto &get = FindLogicalPlanExportOperator(*plan, LogicalOperatorType::LOGICAL_GET)->Cast<LogicalGet>();
+		REQUIRE(get.GetColumnIds()[0].GetPrimaryIndex() == 0);
+		REQUIRE(get.GetColumnIds()[1].GetPrimaryIndex() == 1);
+		auto predicate = BoundComparisonExpression::Create(
+		    ExpressionType::COMPARE_EQUAL, make_uniq<BoundReferenceExpression>(LogicalType::VARCHAR, 0ULL),
+		    make_uniq<BoundReferenceExpression>(LogicalType::VARCHAR, 1ULL));
+		vector<ProjectionIndex> inputs {ProjectionIndex(0), ProjectionIndex(1)};
+		auto filter = make_uniq<ExpressionFilter>(std::move(predicate), inputs);
+		auto input_view = array_ptr<const ProjectionIndex>(inputs.data(), inputs.size());
+		auto logical_predicate = filter->ToExpression(get, input_view);
+		REQUIRE(get.BindPushdownExpression(*connection.context, *logical_predicate));
+		get.table_filters.PushFilter(std::move(filter));
+		if (binary) {
+			plan = plan->Copy(*connection.context);
+			plan->ResolveOperatorTypes();
+		}
+		auto exported = LogicalPlanSQLExporter::Export(*connection.context, *plan);
+		REQUIRE(exported.IsSuccess());
+		REQUIRE_NO_FAIL(connection.Query("SET debug_disable_optimizer=true"));
+		auto native = connection.Query(make_uniq<LogicalPlanStatement>(std::move(plan)));
+		REQUIRE_NO_FAIL(*native);
+		REQUIRE(native->RowCount() == 2);
+		REQUIRE(native->Collection().GetValue(2, 0) == Value::INTEGER(1));
+		REQUIRE(native->Collection().GetValue(2, 1) == Value::INTEGER(5));
+		REQUIRE_NO_FAIL(connection.Query("SET debug_disable_optimizer=false"));
+		auto generated = connection.Query(exported.GetValue().query->ToString());
+		REQUIRE_NO_FAIL(*generated);
+		REQUIRE(generated->GetTypes() == native->GetTypes());
+		REQUIRE(SQLExportRows(*generated, false) == SQLExportRows(*native, false));
 	}
 	connection.Rollback();
 }

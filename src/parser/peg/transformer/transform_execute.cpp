@@ -18,11 +18,11 @@ PEGTransformerFactory::TransformExecuteStatement(PEGTransformer &transformer, co
 		if (!arguments[i].GetExpression().IsScalar()) {
 			throw InvalidInputException("Only scalar parameters, named parameters or NULL supported for EXECUTE");
 		}
-		if (!arguments[i].GetName().empty() && param_idx != 0) {
+		if (arguments[i].HasName() && param_idx != 0) {
 			throw NotImplementedException("Mixing named parameters and positional parameters is not supported yet");
 		}
 		auto param_name = arg.GetName();
-		if (arguments[i].GetName().empty()) {
+		if (!arguments[i].HasName()) {
 			param_name = Identifier(std::to_string(param_idx + 1));
 			if (param_idx != i) {
 				throw NotImplementedException("Mixing named parameters and positional parameters is not supported yet");

@@ -46,6 +46,10 @@ struct PragmaDatabaseSize {
 	static void RegisterFunction(BuiltinFunctions &set);
 };
 
+struct DuckDBReplacementScansFun {
+	static void RegisterFunction(BuiltinFunctions &set);
+};
+
 struct DuckDBSchemasFun {
 	static void RegisterFunction(BuiltinFunctions &set);
 };
@@ -164,6 +168,10 @@ struct DuckDBLogFun {
 };
 
 struct DuckDBLogContextFun {
+	static void RegisterFunction(BuiltinFunctions &set);
+};
+
+struct DuckDBLogSinkTypesFun {
 	static void RegisterFunction(BuiltinFunctions &set);
 };
 

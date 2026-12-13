@@ -32,12 +32,15 @@ namespace {
 //
 // The produced key is byte-comparable and self-contained - it is only ever compared against other
 // variant_comparator outputs, so the byte constants below only need to be internally consistent
-// (they mirror the conventions used by create_sort_key).
+// (they mirror the conventions used by create_sort_key). ART indexes persist these keys, however:
+// any change to the encoding must increment VARIANT_COMPARATOR_ENCODING_VERSION.
 
 //! byte constants for the comparator encoding
 constexpr data_t STRING_DELIMITER = 0;
 constexpr data_t LIST_DELIMITER = 0;
 constexpr data_t BLOB_ESCAPE_CHARACTER = 1;
+//! precedes each OBJECT entry: an empty key is then not read as the LIST_DELIMITER, and shorter objects sort first
+constexpr data_t OBJECT_ENTRY_MARKER = 1;
 
 //! BIT/BITSTRING sort-key bytes (mirrors CreateBitStringSortKey in the core_functions bitstring code):
 //! each bit is expanded to one byte, kept above the STRING_DELIMITER (0) so a shorter bitstring (a
@@ -242,6 +245,7 @@ bool EncodeVariantChildren(VariantEncodeFrame &frame, SINK &sink, vector<Variant
 	auto &entries = frame.entries->GetOrderedEntries();
 	while (frame.next_child < entries.size()) {
 		auto entry = entries[frame.next_child++];
+		sink.Write(OBJECT_ENTRY_MARKER);
 		VariantEncodeString(sink, entry.key, true);
 		if (EncodeVariantNode(entry.value, sink, frames)) {
 			return false;
@@ -415,6 +419,10 @@ unique_ptr<BaseStatistics> VariantComparatorStats(ClientContext &context, Functi
 }
 
 } // namespace
+
+void CreateVariantComparatorKeys(const Vector &input, idx_t count, Vector &result) {
+	CreateVariantComparator(input, count, result);
+}
 
 ScalarFunction VariantComparatorFun::GetFunction() {
 	auto variant_type = LogicalType::VARIANT();

@@ -10,7 +10,7 @@ using namespace duckdb;
 
 namespace {
 
-//! A local catalog that reports itself as remote, so that attaching it enables the RemotePushdownOptimizer
+//! A local catalog that reports itself as remote, so that attaching it enables the RemoteBindAnalyzer
 class TestRemoteCatalog : public DuckCatalog {
 public:
 	explicit TestRemoteCatalog(AttachedDatabase &db) : DuckCatalog(db) {

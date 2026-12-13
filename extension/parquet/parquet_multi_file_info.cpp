@@ -1,4 +1,5 @@
 #include "parquet_multi_file_info.hpp"
+#include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/common/multi_file/table_function_query_filter.hpp"
 #include "duckdb/common/multi_file/table_function_multi_file.hpp"
 #include "duckdb/main/client_context.hpp"
@@ -114,8 +115,8 @@ static bool GetBooleanArgument(Context &context, const Identifier &key, const ve
 	return BooleanValue::Get(*boolean_value);
 }
 
-static bool ParquetScanPushdownExpression(ClientContext &context, const LogicalGet &get, Expression &expr) {
-	return true;
+static bool ParquetScanPushdownExpression(ClientContext &context, const LogicalGet &get, Expression &expression) {
+	return get.GetExpressionColumn(expression).IsValid();
 }
 
 static bool ParquetScanSupportPushdownExtract(const FunctionData &bind_data_p, const LogicalIndex &col_idx) {

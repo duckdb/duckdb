@@ -290,6 +290,24 @@ TEST_CASE("Test pluggable log sink", "[logging][.]") {
 	REQUIRE(my_log_sink->log_store.find("HELLO, BRO") != my_log_sink->log_store.end());
 }
 
+TEST_CASE("Test log sink registration names", "[logging]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &log_manager = db.instance->GetLogManager();
+
+	// the built-in names cannot be taken
+	duckdb::shared_ptr<LogSink> sink = make_shared_ptr<MyLogSink>();
+	REQUIRE(!log_manager.RegisterLogSink("stdout", sink));
+	REQUIRE(!log_manager.RegisterLogSink("Memory", sink));
+
+	// a sink registers under its lowercased name, which is what SET logging_sink and the listing use
+	REQUIRE(log_manager.RegisterLogSink("MyCustomStorage", sink));
+	REQUIRE(!log_manager.RegisterLogSink("mycustomstorage", sink));
+	auto result = con.Query("SELECT name FROM duckdb_log_sink_types() WHERE extension_name IS NULL ORDER BY name");
+	REQUIRE(CHECK_COLUMN(result, 0, {"file", "memory", "mycustomstorage", "stdout"}));
+	REQUIRE_NO_FAIL(con.Query("set logging_sink='MyCustomStorage';"));
+}
+
 static bool ContainsMessage(const unordered_set<string> &messages, const string &needle) {
 	for (auto &message : messages) {
 		if (StringUtil::Contains(message, needle)) {
