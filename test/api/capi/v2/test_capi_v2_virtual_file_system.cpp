@@ -552,6 +552,7 @@ struct MemFsOptions {
 	bool close_callback = true;
 	bool abort_callback = false;
 	bool route_by_callback = false; // a claim callback instead of a prefix
+	std::string prefix = SCHEME;    // the prefix, when no claim callback routes
 };
 
 // Builds and registers the in-memory file system with the given callbacks.
@@ -566,8 +567,8 @@ void RegisterMemFs(duckdb_v2_connection_handle conn, MemFs &fs, const MemFsOptio
 	if (options.route_by_callback) {
 		REQUIRE(duckdb_v2_vfs_set_claim_callback(vfs, MemClaim, nullptr) == DUCKDB_V2_ERROR_NONE);
 	} else {
-		auto scheme_str = std::string_view(SCHEME);
-		REQUIRE(duckdb_v2_vfs_add_prefix(vfs, scheme_str.data(), scheme_str.size(), nullptr) == DUCKDB_V2_ERROR_NONE);
+		auto prefix_str = std::string_view(options.prefix);
+		REQUIRE(duckdb_v2_vfs_add_prefix(vfs, prefix_str.data(), prefix_str.size(), nullptr) == DUCKDB_V2_ERROR_NONE);
 	}
 
 	REQUIRE(duckdb_v2_vfs_set_file_open_callback(vfs, MemOpen, nullptr) == DUCKDB_V2_ERROR_NONE);
@@ -1032,6 +1033,72 @@ TEST_CASE("V2 virtual file system: COPY TO with FSYNC syncs a file before closin
 	ExecSQL(fx.conn, "COPY (SELECT 44 AS i) TO '" + output + "' (HEADER)");
 	REQUIRE(mem.files[output] == "i\n44\n");
 	REQUIRE(mem.sync_calls == 2);
+}
+
+TEST_CASE("V2 virtual file system: COPY TO with FSYNC needs no claim on the directory of a file", "[capi_v2][vfs]") {
+	MemFs mem;
+	EnvFixture fx;
+	auto fs = VfsEngineFs(fx.conn);
+	std::string directory;
+	bool local_directory = false;
+	SECTION("A prefix below the scheme") {
+		directory = "mem://out";
+	}
+#ifndef _WIN32
+	SECTION("A prefix inside a local directory") {
+		directory = duckdb::TestCreatePath("v2_vfs_fsync_claimed_files");
+		local_directory = true;
+		auto directory_str = std::string_view(directory);
+		duckdb_v2_file_system_remove_directory(fs, directory_str.data(), directory_str.size(), nullptr);
+		REQUIRE(duckdb_v2_file_system_create_directory(fs, directory_str.data(), directory_str.size(), nullptr) ==
+		        DUCKDB_V2_ERROR_NONE);
+	}
+#endif
+	// The file system claims the files in the directory and not the directory itself.
+	MemFsOptions options;
+	options.prefix = directory + "/";
+	RegisterMemFs(fx.conn, mem, options);
+	ExecSQL(fx.conn, "CALL enable_logging('FileSystem')");
+	auto output = directory + "/result.csv";
+
+	// A new file is synced through its callback before it is closed.
+	auto copy = "COPY (SELECT 42 AS i) TO '" + output + "' (HEADER, FSYNC)";
+	REQUIRE(VfsQueryErrorText(fx.conn, copy.c_str()) == "");
+	REQUIRE(mem.files[output] == "i\n42\n");
+	REQUIRE(mem.sync_calls == 1);
+	REQUIRE(mem.synced_closes == 1);
+
+	// So is an existing file that is written in place.
+	copy = "COPY (SELECT 43 AS i) TO '" + output + "' (HEADER, USE_TMP_FILE false, FSYNC)";
+	REQUIRE(VfsQueryErrorText(fx.conn, copy.c_str()) == "");
+	REQUIRE(mem.files[output] == "i\n43\n");
+	REQUIRE(mem.sync_calls == 2);
+	REQUIRE(mem.synced_closes == 2);
+
+	// So is the temporary file that replaces it.
+	copy = "COPY (SELECT 44 AS i) TO '" + output + "' (HEADER, FSYNC)";
+	REQUIRE(VfsQueryErrorText(fx.conn, copy.c_str()) == "");
+	REQUIRE(mem.files[output] == "i\n44\n");
+	REQUIRE(mem.files.size() == 1);
+	REQUIRE(mem.sync_calls == 3);
+	REQUIRE(mem.synced_closes == 3);
+
+	// So is the file of an OVERWRITE that removes the other one from the directory.
+	copy = "COPY (SELECT 45 AS i) TO '" + directory + "/' (FORMAT csv, HEADER, PER_THREAD_OUTPUT, OVERWRITE, FSYNC)";
+	REQUIRE(VfsQueryErrorText(fx.conn, copy.c_str()) == "");
+	REQUIRE(mem.files.count(output) == 0);
+	REQUIRE(mem.files[directory + "/data_0.csv"] == "i\n45\n");
+	REQUIRE(mem.sync_calls == 4);
+	REQUIRE(mem.synced_closes == 4);
+
+	// No other file system was asked to open or sync the directory.
+	auto entries = VfsQueryStrings(fx.conn, "SELECT count(*) FROM duckdb_logs_parsed('FileSystem') WHERE path = '" +
+	                                            directory + "'");
+	REQUIRE(entries == std::vector<std::string> {"0"});
+	if (local_directory) {
+		auto directory_str = std::string_view(directory);
+		duckdb_v2_file_system_remove_directory(fs, directory_str.data(), directory_str.size(), nullptr);
+	}
 }
 
 TEST_CASE("V2 virtual file system: partitioned COPY TO uses the directory callbacks", "[capi_v2][vfs]") {

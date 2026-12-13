@@ -8,13 +8,15 @@
 
 #pragma once
 
+#include "duckdb/common/map.hpp"
 #include "duckdb/common/mutex.hpp"
-#include "duckdb/common/set.hpp"
+#include "duckdb/common/reference_map.hpp"
 #include "duckdb/common/string.hpp"
 #include "duckdb/common/vector.hpp"
 
 namespace duckdb {
 
+class BaseFileSystem;
 class ClientContext;
 
 enum class CopyOutputOwnership : uint8_t {
@@ -48,11 +50,15 @@ private:
 		//! Whether the file and the directory holding its name are synced to stable storage
 		bool synced = false;
 	};
+	//! The directories to sync, each with one path in it for every file system that has a path there
+	using directory_paths_t = map<string, reference_map_t<BaseFileSystem, string>>;
 
 private:
 	CopyOutputOwnership GetOwnership(const string &path) const DUCKDB_EXCLUDES(lock);
 	bool IsSynced(const string &path) DUCKDB_EXCLUDES(lock);
-	bool IsDirectorySynced(const string &directory) DUCKDB_EXCLUDES(lock);
+	bool IsDirectorySynced(const string &directory, BaseFileSystem &file_system) DUCKDB_EXCLUDES(lock);
+	//! Adds the directory of a path, which the file system of the path syncs
+	void AddDirectoryPath(directory_paths_t &directories, const string &path) const;
 	void Cleanup() DUCKDB_EXCLUDES(lock);
 
 private:
@@ -62,10 +68,10 @@ private:
 	annotated_mutex lock;
 	vector<FileEntry> files DUCKDB_GUARDED_BY(lock);
 	vector<string> created_directories DUCKDB_GUARDED_BY(lock);
-	//! The directories an overwrite removed files from, which are synced with the output
-	set<string> removed_file_directories DUCKDB_GUARDED_BY(lock);
-	//! The directories synced before an existing file in them was opened, where a later file skips that sync
-	set<string> synced_directories DUCKDB_GUARDED_BY(lock);
+	//! The directories that lost a file to an overwrite or a name to a rename, which are synced with the output
+	directory_paths_t removed_file_directories DUCKDB_GUARDED_BY(lock);
+	//! The file systems that synced a directory before an existing file of theirs, where a later file skips that sync
+	map<string, reference_set_t<BaseFileSystem>> synced_directories DUCKDB_GUARDED_BY(lock);
 	bool successful DUCKDB_GUARDED_BY(lock) = false;
 };
 

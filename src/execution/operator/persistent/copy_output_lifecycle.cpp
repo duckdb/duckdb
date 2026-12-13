@@ -2,7 +2,6 @@
 
 #include "duckdb/common/enums/file_sync_mode.hpp"
 #include "duckdb/common/file_system.hpp"
-#include "duckdb/common/set.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/settings.hpp"
 
@@ -94,6 +93,11 @@ static string ParentDirectory(FileSystem &fs, const string &path) {
 	return pos == 0 ? separator : path.substr(0, pos);
 }
 
+// The file system that handles a path, which syncs the directory of that path
+static BaseFileSystem &FindFileSystem(ClientContext &context, const string &path) {
+	return VirtualFileSystem::Get(context).FindFileSystem(context.GetContext(), path);
+}
+
 bool CopyOutputLifecycle::RegisterFile(string path) {
 	auto &fs = FileSystem::GetFileSystem(context);
 	auto ownership = GetOwnership(path);
@@ -104,11 +108,14 @@ bool CopyOutputLifecycle::RegisterFile(string path) {
 		auto directory = ParentDirectory(fs, path);
 		// a directory the session may not access fails before the file is opened
 		fs.VerifyCanAccessDirectory(directory);
-		if (ownership == CopyOutputOwnership::PRESERVE && !IsDirectorySynced(directory)) {
-			// a directory that cannot be synced fails before its first existing file is overwritten
-			fs.SyncDirectory(directory);
-			annotated_lock_guard<annotated_mutex> guard(lock);
-			synced_directories.insert(std::move(directory));
+		if (ownership == CopyOutputOwnership::PRESERVE) {
+			auto &file_system = FindFileSystem(context, path);
+			if (!IsDirectorySynced(directory, file_system)) {
+				// a directory that cannot be synced fails before its first existing file is overwritten
+				fs.SyncDirectory(directory, path);
+				annotated_lock_guard<annotated_mutex> guard(lock);
+				synced_directories[directory].insert(file_system);
+			}
 		}
 	}
 #endif
@@ -126,12 +133,15 @@ void CopyOutputLifecycle::RegisterRemovedFiles(const vector<string> &paths) {
 	if (!fsync) {
 		return;
 	}
-	auto &fs = FileSystem::GetFileSystem(context);
-	annotated_lock_guard<annotated_mutex> guard(lock);
+	directory_paths_t directories;
 	for (auto &path : paths) {
 		if (!FileSystem::IsRemoteFile(path)) {
-			removed_file_directories.insert(ParentDirectory(fs, path));
+			AddDirectoryPath(directories, path);
 		}
+	}
+	annotated_lock_guard<annotated_mutex> guard(lock);
+	for (auto &directory : directories) {
+		removed_file_directories[directory.first].insert(directory.second.begin(), directory.second.end());
 	}
 }
 
@@ -145,9 +155,15 @@ bool CopyOutputLifecycle::IsSynced(const string &path) {
 	return false;
 }
 
-bool CopyOutputLifecycle::IsDirectorySynced(const string &directory) {
+bool CopyOutputLifecycle::IsDirectorySynced(const string &directory, BaseFileSystem &file_system) {
 	annotated_lock_guard<annotated_mutex> guard(lock);
-	return synced_directories.find(directory) != synced_directories.end();
+	auto entry = synced_directories.find(directory);
+	return entry != synced_directories.end() && entry->second.find(file_system) != entry->second.end();
+}
+
+void CopyOutputLifecycle::AddDirectoryPath(directory_paths_t &directories, const string &path) const {
+	auto &fs = FileSystem::GetFileSystem(context);
+	directories[ParentDirectory(fs, path)].emplace(FindFileSystem(context, path), path);
 }
 
 void CopyOutputLifecycle::MoveFile(const string &path, const string &new_path) {
@@ -155,7 +171,9 @@ void CopyOutputLifecycle::MoveFile(const string &path, const string &new_path) {
 #ifndef _WIN32
 	if (IsSynced(path)) {
 		// a directory that cannot be synced fails before the rename publishes the file
-		fs.SyncDirectory(ParentDirectory(fs, new_path));
+		fs.SyncDirectory(ParentDirectory(fs, new_path), path);
+		// the file system of the old path renames the file, so it syncs the directory at the end as well
+		RegisterRemovedFiles({path});
 	}
 #endif
 	// the replacement of an existing file is kept on failure, as the replaced file is gone
@@ -178,23 +196,30 @@ void CopyOutputLifecycle::SyncDirectories() {
 		return;
 	}
 	auto &fs = FileSystem::GetFileSystem(context);
-	set<string> directories;
+	vector<string> paths;
+	directory_paths_t directories;
 	{
 		annotated_lock_guard<annotated_mutex> guard(lock);
 		for (auto &file : files) {
 			if (file.synced) {
-				directories.insert(ParentDirectory(fs, file.path));
+				paths.push_back(file.path);
 			}
 		}
 		for (auto &directory : created_directories) {
 			if (!FileSystem::IsRemoteFile(directory)) {
-				directories.insert(ParentDirectory(fs, directory));
+				paths.push_back(directory);
 			}
 		}
-		directories.insert(removed_file_directories.begin(), removed_file_directories.end());
+		directories = removed_file_directories;
 	}
+	for (auto &path : paths) {
+		AddDirectoryPath(directories, path);
+	}
+	// a directory is synced once by every file system that has a path in it
 	for (auto &directory : directories) {
-		fs.SyncDirectory(directory);
+		for (auto &path : directory.second) {
+			fs.SyncDirectory(directory.first, path.second);
+		}
 	}
 #endif
 }

@@ -241,7 +241,8 @@ bool CachingFileSystemWrapper::RemoveDirectoryExtended(Context &context, const s
 }
 
 void CachingFileSystemWrapper::SyncDirectory(Context &context, const string &directory) {
-	underlying_file_system.SyncDirectory(directory);
+	// no path in the directory is known here, so the directory picks its own file system
+	underlying_file_system.SyncDirectory(directory, directory);
 }
 
 bool CachingFileSystemWrapper::ListFiles(Context &context, const string &directory,
