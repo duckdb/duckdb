@@ -110,6 +110,8 @@ public:
 	bool InitializeVacuum();
 	//! Finalize a vacuum operation by freeing all vacuumed buffers
 	void FinalizeVacuum();
+	//! Abort a vacuum operation that failed part-way: the remaining segments stay in their buffers
+	void AbortVacuum();
 	//! Returns true, if an IndexPointer qualifies for a vacuum operation, and false otherwise
 	inline bool NeedsVacuum(const IndexPointer ptr) const {
 		if (vacuum_buffers.find(ptr.GetBufferId()) != vacuum_buffers.end()) {

@@ -1332,6 +1332,12 @@ void ART::FinalizeVacuum(const unordered_set<uint8_t> &indexes) {
 	}
 }
 
+void ART::AbortVacuum(const unordered_set<uint8_t> &indexes) {
+	for (const auto &idx : indexes) {
+		(*allocators)[idx]->AbortVacuum();
+	}
+}
+
 static void VacuumPointerIfNeeded(ART &art, const unordered_set<uint8_t> &indexes, NodePtr &node_ptr) {
 	const auto type = node_ptr.GetType();
 	if (type == NType::LEAF_INLINED) {
@@ -1393,7 +1399,13 @@ void ART::Vacuum(IndexLock &state) {
 		}
 		return ARTScanNodeResult::SCAN_CHILDREN;
 	};
-	ARTScanPreorder(art, root_ptr, child_handler, on_pop);
+	try {
+		ARTScanPreorder(art, root_ptr, child_handler, on_pop);
+	} catch (...) {
+		// A pointer is replaced only after its node is copied, so the tree is valid with part of it vacuumed.
+		AbortVacuum(indexes);
+		throw;
+	}
 
 	// Finalize the vacuum operation.
 	FinalizeVacuum(indexes);

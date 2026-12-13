@@ -267,19 +267,37 @@ void FixedSizeAllocator::FinalizeVacuum() {
 	vacuum_buffers.clear();
 }
 
+void FixedSizeAllocator::AbortVacuum() {
+	for (auto &buffer_id : vacuum_buffers) {
+		D_ASSERT(buffers.find(buffer_id) != buffers.end());
+		auto &buffer = buffers.find(buffer_id)->second;
+		buffer->vacuum = false;
+		if (buffer->segment_count < available_segments_per_buffer) {
+			buffers_with_free_space.insert(buffer_id);
+		}
+	}
+	vacuum_buffers.clear();
+	NextBufferWithFreeSpace();
+}
+
 IndexPointer FixedSizeAllocator::VacuumPointer(const IndexPointer old_ptr) {
-	// we do not need to adjust the bitmask of the old buffer, because we will free the entire
-	// buffer after the vacuum operation
-
-	auto new_ptr = New();
-	// new increases the allocation count, we need to counter that here
-	total_segment_count--;
-
+	// Pin the old segment before allocating, so that a failed pin changes nothing.
 	auto old_handle = GetHandle(old_ptr);
-	auto new_handle = GetHandle(new_ptr);
-	new_handle.MarkModified();
+	auto new_ptr = New();
+	try {
+		auto new_handle = GetHandle(new_ptr);
+		new_handle.MarkModified();
+		memcpy(new_handle.GetPtr(), old_handle.GetPtr(), segment_size);
+	} catch (...) {
+		Free(new_ptr);
+		throw;
+	}
 
-	memcpy(new_handle.GetPtr(), old_handle.GetPtr(), segment_size);
+	// Free the old segment, so that an aborted vacuum leaves exact segment counts. Its buffer is not in
+	// buffers_with_free_space, so no new segment goes there.
+	auto &old_buffer = buffers.find(old_ptr.GetBufferId())->second;
+	old_buffer->FreeSegment(old_ptr.GetOffset(), available_segments_per_buffer);
+	total_segment_count--;
 	return new_ptr;
 }
 
