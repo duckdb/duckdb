@@ -654,8 +654,7 @@ void DataTable::Fetch(DuckTransaction &transaction, DataChunk &result, const vec
 	local_chunk.Initialize(allocator, result.GetTypes());
 	Vector local_row_ids(row_identifiers, local_sel, local_count);
 	local_row_ids.Flatten();
-	ColumnFetchState local_fetch_state(state.context);
-	local_storage.FetchChunk(*this, local_row_ids, local_count, column_ids, local_chunk, local_fetch_state);
+	local_storage.FetchChunk(*this, local_row_ids, local_count, column_ids, local_chunk, state);
 
 	// Append local rows after committed rows in the result.
 	for (idx_t col = 0; col < result.ColumnCount(); col++) {
