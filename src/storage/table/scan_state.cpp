@@ -689,11 +689,28 @@ idx_t CollectionScanState::RemainingAssignmentRows() const {
 	return current_row < max_row_group_row ? max_row_group_row - current_row : 0;
 }
 
-void CollectionScanState::ProcessPreparedScan(DuckTransaction &transaction, DataChunk &result) {
+ProjectedScanColumns::ProjectedScanColumns(ClientContext &context, const vector<LogicalType> &types,
+                                           const vector<idx_t> &column_ids_p)
+    : column_ids(column_ids_p), returned(types.size(), false) {
+	scratch.Initialize(context, types);
+	for (auto i : column_ids) {
+		returned[i] = true;
+	}
+	// VerifyScannedValues inspects ENUMs, including those inside nested types, on surviving rows in scan order.
+	for (const auto &type : types) {
+		if (type.id() == LogicalTypeId::ENUM || type.IsNested()) {
+			needs_full_validation = true;
+			break;
+		}
+	}
+}
+
+void CollectionScanState::ProcessPreparedScan(DuckTransaction &transaction, DataChunk &result,
+                                              optional_ptr<ProjectedScanColumns> projection) {
 	D_ASSERT(row_group);
 	D_ASSERT(prepared_vector.prepare_state == VectorPrepareState::IO_REGISTERED);
 	ScanOptions options {TransactionData(transaction)};
-	pinned_row_group->ProcessPreparedScan(options, *this, result);
+	pinned_row_group->ProcessPreparedScan(options, *this, result, projection);
 }
 
 bool CollectionScanState::RecheckPreparedRowGroup() {
