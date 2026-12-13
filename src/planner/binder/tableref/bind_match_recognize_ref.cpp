@@ -901,7 +901,7 @@ static vector<unique_ptr<Expression>> BindDefineConditions(MatchRecognizeDefineB
 				    return;
 			    }
 		    }
-		    undefined_symbols.push_back(column_name);
+		    undefined_symbols.push_back(std::move(column_name));
 	    });
 	for (auto &column_name : undefined_symbols) {
 		define_symbols.push_back(column_name);

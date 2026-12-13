@@ -415,7 +415,7 @@ static void PushTryIntoBareSubqueryItem(SubqueryExpression &subquery_expr) {
 	try_item->SetQueryLocation(select_item->GetQueryLocation());
 	try_item->GetChildrenMutable().push_back(std::move(select_item));
 	if (alias.IsSet()) {
-		try_item->SetAlias(alias);
+		try_item->SetAlias(std::move(alias));
 	}
 	select_item = std::move(try_item);
 }

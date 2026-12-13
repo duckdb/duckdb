@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <new>
 
 #include "duckdb/execution/join_hashtable.hpp"
@@ -259,9 +260,10 @@ void JoinHashTable::Merge(JoinHashTable &other) {
 	// Every thread-local table shares this operator's filters - a different one here would mean its rows
 	// never reached the filter that gets published
 #ifdef DEBUG
-	for (idx_t key_idx = 0; key_idx < other.bloom_filters.size(); key_idx++) {
-		D_ASSERT(!other.bloom_filters[key_idx] ||
-		         (key_idx < bloom_filters.size() && bloom_filters[key_idx] == other.bloom_filters[key_idx]));
+	D_ASSERT(!other.scan_bloom_filters.join_hash || other.scan_bloom_filters.join_hash == scan_bloom_filters.join_hash);
+	for (idx_t key_idx = 0; key_idx < other.scan_bloom_filters.columns.size(); key_idx++) {
+		auto &filter = other.scan_bloom_filters.columns[key_idx];
+		D_ASSERT(!filter || filter == GetBloomFilter(key_idx));
 	}
 #endif
 
@@ -996,20 +998,17 @@ void JoinHashTable::Build(PartitionedTupleDataAppendState &append_state, DataChu
 	// hash the keys and obtain an entry in the list
 	// note that we only hash the keys used in the equality comparison
 	Hash(keys, build_hash_executor, hash_values);
-	if (!bloom_filters.empty() && HasSingleEqualityKey()) {
-		// The hash-table hashes already describe this one key.
-		auto &filter = bloom_filters[0];
-		if (filter) {
-			filter->InsertHashes(hash_values, *current_sel, added_count);
-		}
-	} else if (!bloom_filters.empty()) {
+	if (scan_bloom_filters.join_hash) {
+		scan_bloom_filters.join_hash->InsertHashes(hash_values, *current_sel, added_count);
+	}
+	if (!scan_bloom_filters.columns.empty()) {
 		// the per-key-column filters of an external join with several equality keys
 		auto &key_hashes = state.hashes.data[1];
 		if (!build_key_hash_executor) {
 			build_key_hash_executor = make_uniq<ExpressionExecutor>(context, key_hash_expressions);
 		}
-		for (idx_t key_idx = 0; key_idx < bloom_filters.size(); key_idx++) {
-			auto &filter = bloom_filters[key_idx];
+		for (idx_t key_idx = 0; key_idx < scan_bloom_filters.columns.size(); key_idx++) {
+			auto &filter = scan_bloom_filters.columns[key_idx];
 			if (!filter) {
 				continue;
 			}
@@ -1320,12 +1319,9 @@ void JoinHashTable::InsertHashes(Vector &hashes_v, TupleDataChunkState &chunk_st
 	if (probe_bloom_filter) {
 		probe_bloom_filter->InsertHashes(hashes_v);
 	}
-	// a sealed filter was accumulated during Sink and is already complete; only a finalize-built one fills here
-	if (!bloom_filters.empty() && HasSingleEqualityKey()) {
-		auto &filter = bloom_filters[0];
-		if (filter && !filter->IsSealed()) {
-			filter->InsertHashes(hashes_v);
-		}
+	// Sink-built filters already cover the entire build when finalize starts.
+	if (scan_bloom_filters.join_hash && !scan_bloom_filters.join_hash->IsSealed()) {
+		scan_bloom_filters.join_hash->InsertHashes(hashes_v);
 	}
 	auto atomic_entries = GetAtomicEntries();
 	auto &row_locations = chunk_state.row_locations;
@@ -1333,6 +1329,38 @@ void JoinHashTable::InsertHashes(Vector &hashes_v, TupleDataChunkState &chunk_st
 		InsertHashesLoop<true>(atomic_entries, row_locations, hashes_v, insert_state, *data_collection, *this);
 	} else {
 		InsertHashesLoop<false>(atomic_entries, row_locations, hashes_v, insert_state, *data_collection, *this);
+	}
+}
+
+void JoinHashTable::TryInitializeExactProbeFilter(idx_t estimated_probe_count, const Value &min, const Value &max) {
+	// Limit construction cost per build row and the working set for scattered probes.
+	static constexpr idx_t MAX_BYTES_PER_BUILD_ROW = 6;
+	static constexpr idx_t MAX_EXACT_BITMAP_BYTES = 512ULL << 20;
+	const auto build_count = Count();
+	if (conditions.size() != 1 || conditions[0].GetComparisonType() != ExpressionType::COMPARE_EQUAL ||
+	    !min.type().IsIntegral() || !PrefixRangeFilter::SupportedType(min.type()) || min.IsNull() || max.IsNull() ||
+	    !JoinFilterPushdownUtil::CanBuildProbeFilter(build_count, estimated_probe_count)) {
+		return;
+	}
+	uhugeint_t span;
+	if (!PrefixRangeFilter::TryComputeSpan(min, max, span) || span == 0) {
+		return;
+	}
+	const auto bytes = PrefixRangeFilter::ExactBitmapSize(span);
+	const auto max_bytes = MinValue(JoinFilterPushdownInfo::GetMemoryBudget(context), MAX_EXACT_BITMAP_BYTES);
+	if (bytes == 0 || bytes > max_bytes ||
+	    (bytes + MAX_BYTES_PER_BUILD_ROW - 1) / MAX_BYTES_PER_BUILD_ROW > build_count) {
+		return;
+	}
+	InitializePrefixRangeFilter(0, min, max, span.lower + 1);
+	probe_filter_type = ProbeFilterType::PRF;
+}
+
+void JoinHashTable::MarkPrefixRangeFilterPublished(idx_t key_idx) {
+	GetPrefixRangeFilter(key_idx)->MarkPublished();
+	// The scan now applies this optional filter. The join still verifies every row it receives.
+	if (key_idx == 0 && probe_filter_type == ProbeFilterType::PRF) {
+		probe_filter_type = ProbeFilterType::NONE;
 	}
 }
 
@@ -1383,7 +1411,8 @@ void JoinHashTable::SetBuildBloomFilter(idx_t key_idx) {
 
 void JoinHashTable::InitializeProbeFilter(idx_t estimated_probe_count, const Value &min, const Value &max) {
 	D_ASSERT(!perfect_hash_table);
-	if (!JoinFilterPushdownUtil::CanBuildProbeFilter(Count(), estimated_probe_count)) {
+	if (probe_filter_type != ProbeFilterType::NONE ||
+	    !JoinFilterPushdownUtil::CanBuildProbeFilter(Count(), estimated_probe_count)) {
 		return;
 	}
 	const auto &condition = conditions[0];
@@ -1395,51 +1424,112 @@ void JoinHashTable::InitializeProbeFilter(idx_t estimated_probe_count, const Val
 	    condition.GetComparisonType() == ExpressionType::COMPARE_EQUAL &&
 	    PrefixRangeFilter::SupportedType(condition.GetRHS().GetReturnType()) &&
 	    PrefixRangeFilter::TryComputeSpan(min, max, span) && span < MAX_PROBE_PRF_SPAN) {
-		InitializePrefixRangeFilter(0, min, max, MAX_PROBE_PRF_BITS);
-		probe_filter_type = ProbeFilterType::PRF;
-	} else {
-		probe_bloom_filter = make_uniq<BloomFilter>();
-		probe_bloom_filter->Initialize(context, Count(), JoinFilterPushdownInfo::GetMemoryBudget(context));
-		probe_filter_type = ProbeFilterType::BF;
+		const auto domain = span.lower + 1;
+		const auto values_per_bit = MaxValue<idx_t>(1, NextPowerOfTwo(domain) / MAX_PROBE_PRF_BITS);
+		const auto bit_count = span.lower / values_per_bit + 1;
+		// A lossy bitmap that can be more than half full may pass most in-range probes, even for sparse keys.
+		if (values_per_bit == 1 || Count() <= bit_count / 2) {
+			InitializePrefixRangeFilter(0, min, max, MAX_PROBE_PRF_BITS);
+			probe_filter_type = ProbeFilterType::PRF;
+			return;
+		}
+	}
+	probe_bloom_filter = make_uniq<BloomFilter>();
+	probe_bloom_filter->Initialize(context, Count(), JoinFilterPushdownInfo::GetMemoryBudget(context));
+	probe_filter_type = ProbeFilterType::BF;
+}
+
+void JoinHashTable::ShareBuildBloomFilters(const JoinHashTable &global) {
+	D_ASSERT(equality_predicate_columns.size() == global.equality_predicate_columns.size());
+#ifdef DEBUG
+	global.scan_bloom_filters.ForEach([](const BloomFilter &filter) { D_ASSERT(!filter.IsSealed()); });
+#endif
+	scan_bloom_filters = global.scan_bloom_filters;
+}
+
+void JoinHashTable::InitializeSingleKeyBloomFilter(idx_t build_estimate, shared_ptr<BloomFilter> recycled_filter) {
+	D_ASSERT(HasSingleEqualityKey());
+	auto &filter = scan_bloom_filters.join_hash;
+	filter = recycled_filter ? std::move(recycled_filter) : make_shared_ptr<BloomFilter>();
+	filter->Initialize(context, build_estimate);
+}
+
+void JoinHashTable::InitializeBloomFilters(const vector<idx_t> &key_idxs, idx_t build_estimate, idx_t memory_budget,
+                                           bool composite) {
+	D_ASSERT(!HasSingleEqualityKey());
+	ClearBuildBloomFilters();
+	if (!key_idxs.empty()) {
+		scan_bloom_filters.columns.resize(equality_predicate_columns.size());
+		const auto key_budget = memory_budget / key_idxs.size();
+		for (auto key_idx : key_idxs) {
+			auto &filter = scan_bloom_filters.columns[key_idx];
+			filter = make_shared_ptr<BloomFilter>();
+			filter->Initialize(context, build_estimate, key_budget);
+		}
+	}
+	if (composite) {
+		TryInitializeCompositeBloomFilter(build_estimate, memory_budget, 0, BloomFilter::Initialization::IMMEDIATE);
 	}
 }
 
-void JoinHashTable::InitializeBloomFilters(const vector<idx_t> &key_idxs, idx_t build_estimate, idx_t memory_budget) {
-	bloom_filters.clear();
-	if (key_idxs.empty()) {
-		return;
+idx_t JoinHashTable::GetScanBloomAllocationSize() const {
+	idx_t total = 0;
+	scan_bloom_filters.ForEach([&](const BloomFilter &filter) { total += filter.GetAllocationSize(); });
+	return total;
+}
+
+bool JoinHashTable::TryInitializeCompositeBloomFilter(idx_t build_count, idx_t memory_budget, idx_t reserved_memory,
+                                                      BloomFilter::Initialization initialization) {
+	D_ASSERT(!HasSingleEqualityKey());
+	auto remaining = memory_budget - MinValue(memory_budget, reserved_memory);
+	for (idx_t key_idx = 0; key_idx < equality_predicate_columns.size(); key_idx++) {
+		auto filter = GetBloomFilter(key_idx);
+		auto allocation = filter ? filter->GetAllocationSize() : 0;
+		if (key_idx < should_build_bloom_filters.size() && should_build_bloom_filters[key_idx] &&
+		    (!filter || filter->IsSealed())) {
+			const auto pending =
+			    BloomFilter::GetRequiredAllocationSize(build_count, MinValue(bloom_filter_budget, memory_budget));
+			allocation = MaxValue(allocation, pending);
+		}
+		remaining -= MinValue(remaining, allocation);
 	}
-	bloom_filters.resize(equality_predicate_columns.size());
-	// The key columns share one bitmap budget.
-	const auto key_budget = memory_budget / key_idxs.size();
-	for (auto &key_idx : key_idxs) {
-		auto &filter = bloom_filters[key_idx];
+	auto &filter = scan_bloom_filters.join_hash;
+	const auto allocation = filter
+	                            ? filter->GetAllocationSize()
+	                            : BloomFilter::GetRequiredAllocationSize(build_count, NumericLimits<idx_t>::Maximum());
+	if (allocation > remaining || (filter && filter->IsSealed() && !filter->IsUseful())) {
+		filter.reset();
+		return false;
+	}
+	if (!filter) {
 		filter = make_shared_ptr<BloomFilter>();
-		filter->Initialize(context, build_estimate, key_budget);
+		filter->Initialize(context, build_count, remaining, initialization);
 	}
+	return true;
 }
 
 shared_ptr<BloomFilter> JoinHashTable::GetBloomFilter(idx_t key_idx) const {
-	return key_idx < bloom_filters.size() ? bloom_filters[key_idx] : nullptr;
+	if (HasSingleEqualityKey() && key_idx == 0) {
+		return scan_bloom_filters.join_hash;
+	}
+	return key_idx < scan_bloom_filters.columns.size() ? scan_bloom_filters.columns[key_idx] : nullptr;
 }
 
 void JoinHashTable::SealBloomFilters() {
-	for (auto &filter : bloom_filters) {
-		if (filter && !filter->IsSealed()) {
-			filter->Seal(context);
+	auto seal = [&](BloomFilter &filter) {
+		if (!filter.IsSealed()) {
+			filter.Seal(context);
 		}
-	}
-	if (probe_bloom_filter && !probe_bloom_filter->IsSealed()) {
-		probe_bloom_filter->Seal(context);
+	};
+	scan_bloom_filters.ForEach(seal);
+	if (probe_bloom_filter) {
+		seal(*probe_bloom_filter);
 	}
 }
 
 bool JoinHashTable::HasPublishableBloomFilter(idx_t key_idx) const {
-	if (key_idx >= bloom_filters.size()) {
-		return false;
-	}
-	auto &filter = bloom_filters[key_idx];
-	return filter && filter->IsSealed() && filter->IsUseful();
+	auto filter = GetBloomFilter(key_idx);
+	return filter && filter->CanPublish();
 }
 
 bool JoinHashTable::ShouldBuildPrefixRangeFilter() const {
@@ -1501,8 +1591,8 @@ JoinHashTable::KeyFilterBuildScratch::KeyFilterBuildScratch(JoinHashTable &ht)
 void JoinHashTable::InsertKeyBloomFilterChunk(TupleDataChunkState &chunk_state, idx_t count,
                                               KeyFilterBuildScratch &scratch) {
 	scratch.keys.Reset();
-	for (idx_t key_idx = 0; key_idx < bloom_filters.size(); key_idx++) {
-		auto &filter = bloom_filters[key_idx];
+	for (idx_t key_idx = 0; key_idx < scan_bloom_filters.columns.size(); key_idx++) {
+		auto &filter = scan_bloom_filters.columns[key_idx];
 		if (!filter || filter->IsSealed()) {
 			continue;
 		}
@@ -1549,7 +1639,10 @@ void JoinHashTable::AllocatePointerTable(bool use_radix_layout) {
 	const auto lookup_size = perfect_hash_table ? perfect_hash_table->SizeInBytes() : capacity * sizeof(uint64_t);
 	DUCKDB_LOG(context, PhysicalOperatorLogType, op, "JoinHashTable", "Build",
 	           {{"rows", to_string(data_collection->Count())},
-	            {"size", to_string(data_collection->SizeInBytes() + lookup_size)}});
+	            {"size", to_string(data_collection->SizeInBytes() + lookup_size)},
+	            {"probe_filter", probe_filter_type == ProbeFilterType::BF    ? "BLOOM_FILTER"
+	                             : probe_filter_type == ProbeFilterType::PRF ? "PREFIX_RANGE"
+	                                                                         : "NONE"}});
 }
 
 void JoinHashTable::AllocateHashMap(bool use_radix_layout) {
@@ -1562,16 +1655,15 @@ void JoinHashTable::AllocateHashMap(bool use_radix_layout) {
 	}
 
 	// filters accumulated during Sink stay in place
-	if (bloom_filters.size() < should_build_bloom_filters.size()) {
-		bloom_filters.resize(should_build_bloom_filters.size());
+	if (!HasSingleEqualityKey() && scan_bloom_filters.columns.size() < should_build_bloom_filters.size()) {
+		scan_bloom_filters.columns.resize(should_build_bloom_filters.size());
 	}
 	const auto max_bitmap_bytes = HasSingleEqualityKey() ? NumericLimits<idx_t>::Maximum() : bloom_filter_budget;
 	for (idx_t key_idx = 0; key_idx < should_build_bloom_filters.size(); key_idx++) {
-		auto &filter = bloom_filters[key_idx];
+		auto &filter = HasSingleEqualityKey() ? scan_bloom_filters.join_hash : scan_bloom_filters.columns[key_idx];
 		if (should_build_bloom_filters[key_idx] && (!filter || filter->IsSealed())) {
 			filter = HasSingleEqualityKey() && recycled_bloom_filter ? std::move(recycled_bloom_filter)
 			                                                         : make_shared_ptr<BloomFilter>();
-			// Pointer-table initialization clears these buffers before any finalize task inserts keys.
 			filter->Initialize(context, MaxValue<idx_t>(Count(), 1), max_bitmap_bytes,
 			                   BloomFilter::Initialization::DEFERRED);
 		}
@@ -1607,11 +1699,8 @@ void JoinHashTable::InitializePointerTable(idx_t entry_idx_from, idx_t entry_idx
 	// initialize HT with all-zero entries
 	auto entries = GetEntries();
 	std::fill_n(entries.get() + entry_idx_from, entry_idx_to - entry_idx_from, ht_entry_t());
-	for (auto &filter : bloom_filters) {
-		if (filter) {
-			filter->InitializeRange(entry_idx_from, entry_idx_to, capacity);
-		}
-	}
+	scan_bloom_filters.ForEach(
+	    [&](BloomFilter &filter) { filter.InitializeRange(entry_idx_from, entry_idx_to, capacity); });
 }
 
 void JoinHashTable::Finalize(idx_t chunk_idx_from, idx_t chunk_idx_to, bool parallel,
@@ -1648,7 +1737,7 @@ void JoinHashTable::Finalize(idx_t chunk_idx_from, idx_t chunk_idx_to, bool para
 	Vector hashes(LogicalType::HASH);
 	InsertState insert_state(*this);
 	unique_ptr<KeyFilterBuildScratch> key_filter_scratch;
-	const bool build_key_bloom_filters = !bloom_filters.empty() && !HasSingleEqualityKey();
+	const bool build_key_bloom_filters = !scan_bloom_filters.columns.empty();
 	if (build_key_bloom_filters || prefix_range_states) {
 		key_filter_scratch = make_uniq<KeyFilterBuildScratch>(*this);
 	}
@@ -1739,27 +1828,30 @@ bool JoinHashTable::TryProbePerfectHashTable(ScanStructure &scan_structure, Data
 	return false;
 }
 
-void JoinHashTable::TryEnableExactMembershipLookup() {
+bool JoinHashTable::TryEnableExactMembershipLookup() {
 	if (membership_lookup != MembershipLookup::CANDIDATE) {
-		return;
+		return false;
 	}
 	membership_lookup = MembershipLookup::DISABLED;
 	if (perfect_hash_table || join_type != JoinType::INNER || conditions.size() != 1 ||
 	    conditions[0].GetComparisonType() != ExpressionType::COMPARE_EQUAL || residual_predicate ||
 	    chains_longer_than_one.load(std::memory_order_relaxed)) {
-		return;
+		return false;
 	}
 	for (auto column : output_columns) {
 		if (column != 0) {
-			return;
+			return false;
 		}
 	}
 	auto filter = GetPrefixRangeFilter(0);
 	if (filter && filter->IsInitialized()) {
 		// Unique build keys contribute at most one result, so exact membership suffices without reading a row.
 		membership_lookup = MembershipLookup::ENABLED;
+		hash_map.Reset();
 		DUCKDB_LOG(context, PhysicalOperatorLogType, op, "PhysicalHashJoin", "Lookup", {{"backend", "membership"}});
+		return true;
 	}
+	return false;
 }
 
 void JoinHashTable::Probe(ScanStructure &scan_structure, DataChunk &keys, TupleDataChunkState &key_state,
@@ -2570,27 +2662,27 @@ void ScanStructure::ScanKeyMatches(DataChunk &keys, DataChunk &probe_data) {
 template <bool MATCH>
 void ScanStructure::NextSemiOrAntiJoin(DataChunk &keys, DataChunk &probe_data, DataChunk &result) {
 	D_ASSERT(ht.lhs_output_in_probe.size() == result.ColumnCount());
-
-	// create the selection vector from the matches that were found
-	SelectionVector sel(STANDARD_VECTOR_SIZE);
-	optional<array_ptr<sel_t>> true_sel, false_sel;
-	if (MATCH) {
-		true_sel = array_ptr<sel_t>(sel.data(), sel.Capacity());
-	} else {
-		false_sel = array_ptr<sel_t>(sel.data(), sel.Capacity());
-	}
-	auto true_count = SelectionVector::SelectFromBoolean(found_match.get(), nullptr, keys.size(), true_sel, false_sel);
-	auto result_count = MATCH ? true_count : keys.size() - true_count;
-	// construct the final result
-	if (result_count > 0) {
-		// extract only OUTPUT columns from probe_data
-		for (idx_t i = 0; i < ht.lhs_output_in_probe.size(); i++) {
-			idx_t probe_col_idx = ht.lhs_output_in_probe[i];
-			result.data[i].Slice(probe_data.data[probe_col_idx], sel, result_count);
-		}
-	} else {
+	// SEMI and ANTI count each matched probe row once, including matches from bitmap lookups.
+	D_ASSERT(local_probe_matches == idx_t(std::count(found_match.get(), found_match.get() + keys.size(), true)));
+	const auto result_count = MATCH ? local_probe_matches : keys.size() - local_probe_matches;
+	if (result_count == 0) {
 		D_ASSERT(result.size() == 0);
+		return;
 	}
+
+	const bool full_identity = result_count == keys.size();
+	if (!full_identity) {
+		// SEMI/ANTI need no deferred matches, so use last_sel_vector as a spare while downstream holds the last result.
+		std::swap(lhs_sel_vector, last_sel_vector);
+		if (lhs_sel_vector.Capacity() < keys.size() ||
+		    lhs_sel_vector.sel_data().use_count(std::memory_order_acquire) != 1) {
+			lhs_sel_vector.Initialize(keys.size());
+		}
+		optional<array_ptr<sel_t>> true_sel, false_sel;
+		(MATCH ? true_sel : false_sel) = array_ptr<sel_t>(lhs_sel_vector.data(), lhs_sel_vector.Capacity());
+		SelectionVector::SelectFromBoolean(found_match.get(), nullptr, keys.size(), true_sel, false_sel);
+	}
+	ProjectProbeColumns(probe_data, lhs_sel_vector, result_count, result, full_identity);
 }
 
 void ScanStructure::NextSemiJoin(DataChunk &keys, DataChunk &probe_data, DataChunk &result) {
@@ -2972,16 +3064,10 @@ void ScanStructure::NextUniqueLeftJoin(DataChunk &keys, DataChunk &probe_data, D
 	// Single pass - no state machine needed.
 	D_ASSERT(!ht.chains_longer_than_one.load(std::memory_order_relaxed));
 
-	// First scan for key matches
-	ScanKeyMatches(keys, probe_data);
-	// Should always be 0 after scanning key matches once when !ht.chains_longer_than_one
-	D_ASSERT(this->count == 0);
-
-	// Build result_sel from found_match so we know which positions to gather RHS data from.
-	SelectionVector result_sel(STANDARD_VECTOR_SIZE);
-	const idx_t probe_size = probe_data.size();
-	auto result_count = SelectionVector::SelectFromBoolean(found_match.get(), nullptr, probe_size,
-	                                                       array_ptr<sel_t>(result_sel.data(), result_sel.Capacity()));
+	// Each probe row has at most one candidate. Gather the matches directly into their original positions.
+	const auto match_count = count ? ResolvePredicates(keys, probe_data, chain_match_sel_vector, nullptr) : 0;
+	count = 0;
+	const auto probe_size = probe_data.size();
 
 	// Reference the columns of the left side from the result (zero-copy).
 	D_ASSERT(ht.lhs_output_in_probe.size() > 0);
@@ -2990,7 +3076,7 @@ void ScanStructure::NextUniqueLeftJoin(DataChunk &keys, DataChunk &probe_data, D
 		result.data[i].Reference(probe_data.data[probe_col_idx]);
 	}
 
-	const JoinBuildSelection build_selection(result_sel, result_count, result_sel, probe_size);
+	const JoinBuildSelection build_selection(chain_match_sel_vector, match_count, chain_match_sel_vector, probe_size);
 	ht.GatherRHS(pointers, build_selection, result, ht.lhs_output_in_probe.size(), dictionary_gather_state);
 
 	// single pass - done
@@ -3318,7 +3404,7 @@ void JoinHashTable::ResetForNewIterationSinglePartition() {
 	chains_longer_than_one.store(false, std::memory_order_relaxed);
 	probe_matches.Reset();
 	load_factor = DEFAULT_LOAD_FACTOR;
-	bloom_filters.clear();
+	ClearBuildBloomFilters();
 	should_build_bloom_filters.clear();
 	bloom_filter_budget = NumericLimits<idx_t>::Maximum();
 	prefix_range_filters.clear();

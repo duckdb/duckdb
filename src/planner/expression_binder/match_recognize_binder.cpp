@@ -516,7 +516,7 @@ unique_ptr<Expression> MatchRecognizeConditionInputs::ProjectAs(unique_ptr<Expre
 	projection.names.emplace_back(name);
 	projection.types.push_back(type);
 	hidden.push_back(name);
-	return make_uniq<BoundColumnRefExpression>(Identifier(name), type,
+	return make_uniq<BoundColumnRefExpression>(Identifier(name), std::move(type),
 	                                           ColumnBinding(projection.projection_index, ProjectionIndex(index)));
 }
 

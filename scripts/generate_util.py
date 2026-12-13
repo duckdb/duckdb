@@ -166,7 +166,14 @@ def generate_member_comparison(member, indent='\t'):
     field_name = get_member_field_name(member)
     type_str = member['type']
 
-    if type_str in ('Identifier', 'duckdb::Identifier', 'Literal'):
+    if type_str in ('Identifier', 'duckdb::Identifier'):
+        # identifier equality ignores whether the identifier is set, so an absent name would equal an empty one
+        return [
+            f'{indent}if ({field_name} != other_p.{field_name} || {field_name}.IsSet() != other_p.{field_name}.IsSet()) {{',
+            f'{indent}\treturn false;',
+            f'{indent}}}',
+        ]
+    if type_str == 'Literal':
         return [
             f'{indent}if ({field_name} != other_p.{field_name}) {{',
             f'{indent}\treturn false;',
