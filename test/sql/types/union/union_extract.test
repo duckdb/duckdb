@@ -133,3 +133,19 @@ EXECUTE p1('c');
 NULL
 text
 NULL
+
+# an empty member name, as with struct_extract
+query I
+SELECT union_extract(union_value("" := 1), '');
+----
+1
+
+query II
+SELECT union_extract(u, ''), union_extract(u, 'b') FROM (SELECT union_value(b := 2)::UNION("" INTEGER, b INTEGER) AS u);
+----
+NULL	2
+
+statement error
+SELECT union_extract(union_value(b := 2), '');
+----
+Could not find key

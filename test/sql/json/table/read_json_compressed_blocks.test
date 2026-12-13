@@ -1,0 +1,154 @@
+# name: test/sql/json/table/read_json_compressed_blocks.test
+# description: Read compressed JSON files in blocks of decompressed data, in parallel where the format allows it
+# group: [table]
+
+require json
+
+# writing zstd files goes through the parquet extension
+require parquet
+
+require no_extension_autoloading "FIXME: Autoloading on zstd compression (parquet) not yet there"
+
+# a single gzip member and zstd frames without a content size are decoded in order
+statement ok
+COPY (SELECT i, md5(i::VARCHAR) AS h FROM range(400000) t(i)) TO '{TEST_DIR}/single.json.gz' (COMPRESSION gzip)
+
+# zstd frames that store their content size are decoded in parallel
+statement ok
+COPY (
+	SELECT system.compression.zstd_compress(string_agg(to_json({'i': i, 'h': md5(i::VARCHAR)})::VARCHAR || chr(10), '' ORDER BY i)::BLOB)
+	FROM range(400000) t(i) GROUP BY i // 10000 ORDER BY i // 10000
+) TO '{TEST_DIR}/frames.zst.bin' (FORMAT BLOB, COMPRESSION none)
+
+statement ok
+COPY (SELECT i, md5(i::VARCHAR) AS h FROM range(400000) t(i)) TO '{TEST_DIR}/single.json.zst' (COMPRESSION zstd)
+
+# one or several threads per file
+foreach threads 1 2 8
+
+statement ok
+SET threads={threads}
+
+query III
+SELECT count(*), sum(i), count(*) FILTER (WHERE h <> md5(i::VARCHAR)) FROM read_json('{TEST_DIR}/single.json.gz')
+----
+400000	79999800000	0
+
+query III
+SELECT count(*), sum(i), count(*) FILTER (WHERE h <> md5(i::VARCHAR)) FROM read_json('{TEST_DIR}/frames.zst.bin', compression='zstd')
+----
+400000	79999800000	0
+
+query III
+SELECT count(*), sum(i), count(*) FILTER (WHERE h <> md5(i::VARCHAR)) FROM read_json('{TEST_DIR}/single.json.zst')
+----
+400000	79999800000	0
+
+# without auto-detection the thread count is not capped by the compressed size, so blocks are read in parallel
+query III
+SELECT count(*), sum(i), count(*) FILTER (WHERE h <> md5(i::VARCHAR)) FROM read_json('{TEST_DIR}/single.json.gz', columns={'i': 'BIGINT', 'h': 'VARCHAR'}, format='newline_delimited', records=true, auto_detect=false)
+----
+400000	79999800000	0
+
+query III
+SELECT count(*), sum(i), count(*) FILTER (WHERE h <> md5(i::VARCHAR)) FROM read_json('{TEST_DIR}/frames.zst.bin', compression='zstd', columns={'i': 'BIGINT', 'h': 'VARCHAR'}, format='newline_delimited', records=true, auto_detect=false)
+----
+400000	79999800000	0
+
+query III
+SELECT count(*), sum(i), count(*) FILTER (WHERE h <> md5(i::VARCHAR)) FROM read_json('{TEST_DIR}/single.json.zst', columns={'i': 'BIGINT', 'h': 'VARCHAR'}, format='newline_delimited', records=true, auto_detect=false)
+----
+400000	79999800000	0
+
+endloop
+
+statement ok
+RESET threads
+
+# rows come out in file order
+query II
+SELECT i, h FROM read_json('{TEST_DIR}/frames.zst.bin', compression='zstd') OFFSET 399998
+----
+399998	efee29d2078f2854cf99b94b318fa4b0
+399999	6a2b50e288940201e5dd527a028ba2ad
+
+# several files, each read by one thread
+query II
+SELECT count(*), sum(i) FROM read_json(['{TEST_DIR}/single.json.gz', '{TEST_DIR}/single.json.zst', '{TEST_DIR}/single.json.gz'])
+----
+1200000	239999400000
+
+# a decompressed size that is an exact multiple of the block size (16MiB minus the yyjson padding)
+statement ok
+COPY (SELECT 1 AS a FROM range(4194303)) TO '{TEST_DIR}/exact.json.gz' (COMPRESSION gzip)
+
+statement ok
+COPY (
+	SELECT system.compression.zstd_compress(string_agg('{"a":1}' || chr(10), '')::BLOB)
+	FROM range(4194303) t(i) GROUP BY i // 131072 ORDER BY i // 131072
+) TO '{TEST_DIR}/exact.zst.bin' (FORMAT BLOB, COMPRESSION none)
+
+query II
+SELECT count(*), sum(a) FROM read_json('{TEST_DIR}/exact.json.gz')
+----
+4194303	4194303
+
+query II
+SELECT count(*), sum(a) FROM read_json('{TEST_DIR}/exact.zst.bin', compression='zstd')
+----
+4194303	4194303
+
+# blocks that start inside a frame, read in parallel
+statement ok
+SET threads=8
+
+query II
+SELECT count(*), sum(a) FROM read_json('{TEST_DIR}/exact.zst.bin', compression='zstd', columns={'a': 'BIGINT'}, format='newline_delimited', records=true, auto_detect=false)
+----
+4194303	4194303
+
+statement ok
+RESET threads
+
+# a file that is read as a whole: a JSON array
+statement ok
+COPY (SELECT i FROM range(300000) t(i)) TO '{TEST_DIR}/array.json.gz' (ARRAY true, COMPRESSION gzip)
+
+query II
+SELECT count(*), sum(i) FROM read_json('{TEST_DIR}/array.json.gz', format='array')
+----
+300000	44999850000
+
+# a file smaller than a block, and an empty one
+statement ok
+COPY (SELECT i FROM range(10) t(i)) TO '{TEST_DIR}/small.json.gz' (COMPRESSION gzip)
+
+query II
+SELECT count(*), sum(i) FROM read_json('{TEST_DIR}/small.json.gz')
+----
+10	45
+
+statement ok
+COPY (SELECT system.compression.gzip_compress(''::BLOB)) TO '{TEST_DIR}/empty.json.gz' (FORMAT BLOB, COMPRESSION none)
+
+query I
+SELECT count(*) FROM read_json('{TEST_DIR}/empty.json.gz', columns={'i': 'BIGINT'})
+----
+0
+
+# a truncated file is an error
+statement ok
+COPY (SELECT content[1:100000] FROM read_blob('{TEST_DIR}/frames.zst.bin')) TO '{TEST_DIR}/truncated.zst.bin' (FORMAT BLOB, COMPRESSION none)
+
+statement error
+SELECT count(*) FROM read_json('{TEST_DIR}/truncated.zst.bin', compression='zstd')
+----
+zstd
+
+statement ok
+COPY (SELECT content[1:100000] FROM read_blob('{TEST_DIR}/single.json.gz')) TO '{TEST_DIR}/truncated.json.gz' (FORMAT BLOB, COMPRESSION none)
+
+statement error
+SELECT count(*) FROM read_json('{TEST_DIR}/truncated.json.gz')
+----
+GZIP

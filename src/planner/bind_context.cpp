@@ -295,10 +295,15 @@ string GetCandidateAlias(const BindingAlias &main_alias, const BindingAlias &new
 }
 
 vector<reference<Binding>> BindContext::GetBindings(const BindingAlias &alias, ErrorData &out_error) {
+	vector<reference<Binding>> matching_bindings;
+	if (alias.IsEmptyName()) {
+		// relations cannot have an empty name
+		out_error = ErrorData(ExceptionType::BINDER, "Referenced table \"\" not found!");
+		return matching_bindings;
+	}
 	if (!alias.IsSet()) {
 		throw InternalException("BindingAlias is not set");
 	}
-	vector<reference<Binding>> matching_bindings;
 	for (auto &binding : bindings_list) {
 		if (binding->GetBindingAlias().Matches(alias)) {
 			matching_bindings.push_back(*binding);
@@ -306,7 +311,7 @@ vector<reference<Binding>> BindContext::GetBindings(const BindingAlias &alias, E
 	}
 	if (matching_bindings.empty()) {
 		// alias not found in this BindContext
-		vector<string> candidates;
+		auto candidates = vector<string>::WithCapacity(bindings_list.size());
 		for (auto &binding : bindings_list) {
 			candidates.push_back(GetCandidateAlias(alias, binding->GetBindingAlias()));
 		}
@@ -553,11 +558,11 @@ string CandidateColumnMessage(const vector<Identifier> &candidate_columns, const
 
 void BindContext::GenerateAllColumnExpressions(StarExpression &expr,
                                                vector<unique_ptr<ParsedExpression>> &new_select_list) {
-	if (bindings_list.empty() && expr.RelationName().empty()) {
+	if (bindings_list.empty() && !expr.RelationName().IsSet()) {
 		throw BinderException("* expression without FROM clause!");
 	}
 	StarBindState star_state(new_select_list);
-	if (expr.RelationName().empty()) {
+	if (!expr.RelationName().IsSet()) {
 		// SELECT * case
 		// bind all expressions of each table in-order
 		reference_set_t<UsingColumnSet> handled_using_columns;
@@ -696,7 +701,7 @@ void BindContext::GenerateAllColumnExpressions(StarExpression &expr,
 		if (star_state.excluded_qualified_columns.find(excluded) == star_state.excluded_qualified_columns.end()) {
 			auto candidate_str = CandidateColumnMessage(star_state.candidate_columns, excluded.column);
 			throw BinderException("Column %s in EXCLUDE list not found in %s%s", excluded.ToDisplayString(),
-			                      expr.RelationName().empty() ? "FROM clause" : expr.RelationName().c_str(),
+			                      !expr.RelationName().IsSet() ? "FROM clause" : expr.RelationName().c_str(),
 			                      candidate_str);
 		}
 	}
@@ -706,8 +711,8 @@ void BindContext::GenerateAllColumnExpressions(StarExpression &expr,
 		if (star_state.excluded_columns.find(entry.first) == star_state.excluded_columns.end()) {
 			auto candidate_str = CandidateColumnMessage(star_state.candidate_columns, entry.first);
 			throw BinderException("Column %s in REPLACE list not found in %s%s", entry.first,
-			                      expr.RelationName().empty() ? string("FROM clause")
-			                                                  : expr.RelationName().GetIdentifierName(),
+			                      !expr.RelationName().IsSet() ? string("FROM clause")
+			                                                   : expr.RelationName().GetIdentifierName(),
 			                      candidate_str);
 		}
 	}
@@ -774,11 +779,11 @@ static Identifier AddColumnNameToBinding(const Identifier &base_name, identifier
 
 vector<Identifier> BindContext::AliasColumnNames(const Identifier &table_name, const vector<Identifier> &names,
                                                  const vector<Identifier> &column_aliases) {
-	vector<Identifier> result;
 	if (column_aliases.size() > names.size()) {
 		throw BinderException("table %s has %lld columns available but %lld columns specified", table_name,
 		                      names.size(), column_aliases.size());
 	}
+	auto result = vector<Identifier>::WithCapacity(names.size());
 	identifier_set_t current_names;
 	// use any provided column aliases first
 	for (idx_t i = 0; i < column_aliases.size(); i++) {
@@ -864,7 +869,7 @@ void BindContext::AddContext(BindContext other) {
 }
 
 vector<BindingAlias> BindContext::GetBindingAliases() {
-	vector<BindingAlias> result;
+	auto result = vector<BindingAlias>::WithCapacity(bindings_list.size());
 	for (auto &binding : bindings_list) {
 		result.push_back(binding->GetBindingAlias());
 	}

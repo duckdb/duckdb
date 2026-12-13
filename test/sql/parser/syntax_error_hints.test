@@ -27,17 +27,17 @@ SELECT * FROM t GROUP BY a HAVNG count(*) > 1
 ----
 Did you mean "HAVING"?
 
-# the misspelled keyword is the last token
+# the misspelled keyword is the last token: the statement is incomplete with the keyword in its place, so the
+# spelling is named and nothing is suggested
 statement error
 SELECT * FROM t WHERE x = 1 GRUOP
 ----
-syntax error at or near "GRUOP"
-Did you mean "GROUP"?
+<REGEX>:(?s).*syntax error at or near "GRUOP"\n"GRUOP" is not a keyword here; "GROUP" is spelled alike\n\nLINE 1:.*
 
 statement error
 SELECT * FROM t WHERE x = 1 ORDR
 ----
-Did you mean "ORDER"?
+"ORDR" is not a keyword here; "ORDER" is spelled alike
 
 # keywords that start an expression are summarised as "an expression" but still get corrected
 statement error
@@ -100,31 +100,40 @@ SELECT a b c FROM t
 
 # a single token whose insertion makes the statement valid
 statement error
-SELECT (1 + 2 FROM t
+SELECT count(a FROM t
 ----
 syntax error at or near "FROM"
 Missing ")"
 
+# more than one place to close the bracket parses: the bracket that is open is named instead
+statement error
+SELECT (1 + 2 FROM t
+----
+syntax error at or near "FROM"
+The "(" at line 1, column 8 is not closed: a closing parenthesis ")" is missing
+
 statement error
 SELECT [1, 2 FROM t
 ----
-Missing "]"
+The "[" at line 1, column 8 is not closed: a closing bracket "]" is missing
 
 statement error
 SELECT {'a': 1 FROM t
 ----
 Missing "}"
 
+# at the end of the input the statement is incomplete
 statement error
 SELECT * FROM t WHERE a IN (1, 2
 ----
 syntax error at end of input
-Missing ")"
+The statement is incomplete. The "(" at line 1, column 28 is not closed
 
+# a statement that fails at its semicolon was cut off there: the open bracket is named, and no place to close it
 statement error
 SELECT * FROM read_csv('x.csv', header = true, delim = ',';
 ----
-Missing ")"
+The "(" at line 1, column 23 is not closed: a closing parenthesis ")" is missing
 
 statement error
 SELECT CASE WHEN x THEN 1 FROM t
@@ -159,13 +168,13 @@ statement error
 SELECT a::
 ----
 syntax error at end of input
-Expected a type
+The statement is incomplete. Expected a type
 
 statement error
 SELECT * FROM t WHERE
 ----
 syntax error at end of input
-Expected an expression
+The statement is incomplete. Expected an expression
 
 statement error
 SELECT * FROM t WHERE a = 1 AND OR x = 2
@@ -206,12 +215,17 @@ CREATE TABLE t2(i INTEGER j INTEGER)
 ----
 Missing ","
 
-# the comma is missing before the word that was taken as an alias
+# the comma is missing before the word that was taken as an alias: it is named, and since the word may as well be
+# an alias, no statement is suggested (see test/api/test_grammar_extension.cpp)
 statement error
 SELECT a x::INTEGER FROM t
 ----
-syntax error at or near "x"
-Missing ","
+<REGEX>:(?s).*syntax error at or near "x"\nMissing ","\n\nLINE 1:.*
+
+statement error
+SELECT a count(*) FROM t
+----
+<REGEX>:(?s).*syntax error at or near "count"\nMissing ","\n\nLINE 1:.*
 
 # a stray keyword or punctuation whose removal makes the statement parse
 statement error
@@ -230,11 +244,12 @@ SELECT * FROM t ORDER BY BY x
 ----
 Unexpected "BY"
 
+# removing the bracket is one repair, the opening bracket may be what is missing
 statement error
 INSERT INTO t VALUES (1, 2))
 ----
 syntax error at or near ")"
-Unexpected ")"
+This closing parenthesis ")" has no opening "(" before it
 
 statement error
 SELECT * FROM t WHERE a = 1 AND AND x = 2
@@ -350,3 +365,95 @@ SELECT a FORM t
 ----
 <REGEX>:.*LINE 1: SELECT a FORM t\n {17}\^\^\^\^.*
 
+
+# the position of an open bracket counts characters, not bytes, and lines as the line under the message does
+statement error
+SELECT 'ééé', (1
+----
+The "(" at line 1, column 15 is not closed
+
+statement error
+SELECT 'ééé',
+  '日本', (1
+----
+The "(" at line 2, column 9 is not closed
+
+# A keyword that a name may be spelled like is still a keyword the grammar expects: where a window definition starts,
+# a name (the window it extends) fits, and so do PARTITION, ORDER and the units of a frame. They are listed
+
+statement error
+SELECT sum(b) OVER (BY a) FROM t
+----
+<REGEX>:(?s).*syntax error at or near "BY"\nExpected one of: "\)", "GROUPS", "ORDER", "PARTITION", "RANGE", "ROWS", an identifier\n\nLINE 1:.*
+
+statement error
+SELECT sum(b) OVER (
+----
+<REGEX>:(?s).*syntax error at end of input\nThe statement is incomplete. Expected one of: "\)", "GROUPS", "ORDER", "PARTITION", "RANGE", "ROWS", an identifier. The "\(" at line 1, column 20 is not closed\n\nLINE 1:.*
+
+statement error
+CREATE TABLE (a INTEGER)
+----
+<REGEX>:(?s).*syntax error at or near "\("\nExpected one of: "IF", a catalog name, a schema name, an identifier\n\nLINE 1:.*
+
+statement error
+SELECT a FROM t GROUP BY
+----
+<REGEX>:(?s).*syntax error at end of input\nThe statement is incomplete. Expected one of: "\(", "ALL", "CUBE", "GROUPING", "ROLLUP", an expression\n\nLINE 1:.*
+
+# a list that would be too long with them is given without them, as before: the names of types are keywords
+
+statement error
+SELECT CAST(a AS ) FROM t
+----
+<REGEX>:(?s).*syntax error at or near "\)"\nExpected a type\n\nLINE 1:.*
+
+# and a word that was read as a name there is corrected to such a keyword if that is the one spelling that makes the
+# statement parse
+
+statement error
+SELECT sum(b) OVER (PARTITON BY a) FROM t
+----
+<REGEX>:(?s).*syntax error at or near "PARTITON"\nDid you mean "PARTITION"\?\n\nLINE 1:.*
+
+statement error
+SELECT a FROM t WINDOW w AS (RANG BETWEEN 1 PRECEDING AND CURRENT ROW)
+----
+<REGEX>:(?s).*syntax error at or near "RANG"\nDid you mean "RANGE"\?\n\nLINE 1:.*
+
+statement error
+SELECT sum(b) OVER (ORDER BY a ROWS BETWEEN CURENT ROW AND 1 FOLLOWING) FROM t
+----
+<REGEX>:(?s).*syntax error at or near "CURENT"\nDid you mean "CURRENT"\?\n\nLINE 1:.*
+
+statement error
+SELECT d + INTERVL 1 DAY FROM t
+----
+<REGEX>:(?s).*syntax error at or near "INTERVL"\nDid you mean "INTERVAL"\?\n\nLINE 1:.*
+
+statement error
+WITH RECURSVE r AS (SELECT 1) SELECT * FROM r
+----
+<REGEX>:(?s).*syntax error at or near "RECURSVE"\nDid you mean "RECURSIVE"\?\n\nLINE 1:.*
+
+# A word where a name fits is a name unless the statement parses with the keyword: in a statement that is cut off
+# behind it nothing but the spelling speaks for the keyword, and the word is not called one that is misspelled
+
+statement error
+SELECT sum(b) OVER (partiton
+----
+<REGEX>:(?s).*syntax error at end of input\nThe statement is incomplete. Expected one of: "\)", "GROUPS", "ORDER", "PARTITION", "RANGE", "ROWS". The "\(" at line 1, column 20 is not closed\n\nLINE 1:.*
+
+# a window with the name that is written exists, or does not: the statement parses, and the parser has no hint
+
+statement error
+SELECT sum(b) OVER (partiton ORDER BY a) FROM t
+----
+<REGEX>:(?s).*window "partiton" does not exist.*
+
+# a keyword that is no name where it stands is named as before in a statement that is cut off
+
+statement error
+SELECT a FROM t1 JOIN t2 USING (a) PIVT
+----
+<REGEX>:(?s).*syntax error at or near "PIVT"\n"PIVT" is not a keyword here; "PIVOT" is spelled alike\n\nLINE 1:.*

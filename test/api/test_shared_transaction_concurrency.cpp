@@ -416,8 +416,19 @@ TEST_CASE("Concurrent writes on a shared transaction", "[api][transaction]") {
 		t1.join();
 		t2.join();
 		INFO(log.ToString());
-		REQUIRE(log.Empty());
-		shared.Commit();
+		if (log.Empty()) {
+			shared.Commit();
+		} else {
+			// an update can find a row that another statement deletes before the update writes it
+			REQUIRE(log.AllMatch("Conflict on|aborted|invalidated"));
+			REQUIRE(!log.Contains("INTERNAL"));
+			REQUIRE(!log.Contains("FATAL"));
+			for (idx_t i = shared.cons.size(); i > 0; i--) {
+				REQUIRE_NO_FAIL(shared[i - 1].Query("ROLLBACK"));
+			}
+			REQUIRE(Scalar(con1, "SELECT count(*) FROM s") == 20000);
+			REQUIRE(Scalar(con1, "SELECT count(*) FROM s WHERE b != 'x' || a") == 0);
+		}
 	}
 	SECTION("writers of different tables") {
 		REQUIRE_NO_FAIL(con1.Query("CREATE TABLE t1(a BIGINT, b VARCHAR)"));

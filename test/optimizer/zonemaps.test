@@ -117,7 +117,7 @@ select count(*) from t1 join t2 using (nationkey) where t2.n_name = 'Nation_1';
 query II
 explain select count(*) from t1 join t2 using (nationkey) where t2.nationkey =2 or n_name= 'Nation_2';
 ----
-physical_plan	<!REGEX>:.*Filters:.*
+physical_plan	<REGEX>:.*Filters:.*nationkey = 2.*OR.*n_name = 'Nation_2'.*
 
 query I
 select count(*) from t1 join t2 using (nationkey) where t2.nationkey =2 or n_name= 'Nation_2';
