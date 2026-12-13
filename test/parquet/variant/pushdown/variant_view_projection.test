@@ -1,0 +1,32 @@
+# name: test/parquet/variant/pushdown/variant_view_projection.test
+# description: Push VARIANT field extracts through a view into the Parquet scan
+# group: [pushdown]
+
+require parquet
+
+statement ok
+COPY (
+    SELECT id, {'x': x, 'info': {'label': label}}::VARIANT AS data
+    FROM (VALUES (1, '42', NULL), (2, NULL, 'two'), (3, 'bad', 'three')) t(id, x, label)
+) TO '{TEST_DIR}/variant_view_projection.parquet';
+
+statement ok
+CREATE TEMP VIEW v AS SELECT * FROM read_parquet('{TEST_DIR}/variant_view_projection.parquet');
+
+query II
+EXPLAIN SELECT try_cast(data.x AS INTEGER), try_cast(data.info.label AS VARCHAR) FROM v;
+----
+physical_plan	<REGEX>:.*Projections: data\.x.*data\.info\.label.*
+
+query III
+SELECT id, try_cast(data.x AS INTEGER), try_cast(data.info.label AS VARCHAR) FROM v ORDER BY id;
+----
+1	42	NULL
+2	NULL	two
+3	NULL	three
+
+# Keep the full object when it is also referenced.
+query II
+SELECT data.x::VARCHAR, data::VARCHAR LIKE '%three%' FROM v WHERE id = 3;
+----
+bad	true
