@@ -112,13 +112,6 @@ FROM (VALUES (INTERVAL 1 DAY, 0::UHUGEINT), (INTERVAL 2 MONTHS, 1::UHUGEINT), (I
 ----
 [1 day, 2 months]	['03:00:00', 2 months]
 
-# Width-collapsed payload preserves -0.0 sign bit for FLOAT and DOUBLE
-query II
-SELECT 1.0::FLOAT / arg_min(a, v, 1)[1], 1.0::DOUBLE / arg_min(b, v, 1)[1]
-FROM (VALUES (-0.0::FLOAT, -0.0::DOUBLE, 1::UINTEGER), (0.0::FLOAT, 0.0::DOUBLE, 2::UINTEGER)) t(a, b, v);
-----
--inf	-inf
-
 # EXPORT_STATE / combine_aggr / finalize roundtrip for width-collapsed payloads
 query II
 SELECT finalize(combine_aggr(s1)), finalize(combine_aggr(s2))
@@ -145,3 +138,14 @@ ORDER BY g;
 0	[0, 3]	[0, 3]
 1	[1, 4]	[1, 4]
 2	[2, 5]	[2, 5]
+
+# The export verification config wraps aggregates in first(), which does not keep the sign of -0.0 in a list
+statement ok
+SET debug_verify_aggregate_state_export=false
+
+# Width-collapsed payload preserves -0.0 sign bit for FLOAT and DOUBLE
+query II
+SELECT 1.0::FLOAT / arg_min(a, v, 1)[1], 1.0::DOUBLE / arg_min(b, v, 1)[1]
+FROM (VALUES (-0.0::FLOAT, -0.0::DOUBLE, 1::UINTEGER), (0.0::FLOAT, 0.0::DOUBLE, 2::UINTEGER)) t(a, b, v);
+----
+-inf	-inf
