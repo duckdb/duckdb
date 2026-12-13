@@ -1,0 +1,134 @@
+# name: test/sql/catalog/dependencies/test_prefix_collision_dependencies.test
+# description: Dependency scans must not conflate prefix-colliding or nested-schema mangled names
+# group: [dependencies]
+
+# 1. Prefix-colliding tables: "t" vs "t0", "t1", "t_2" with foreign key dependencies
+statement ok
+CREATE TABLE t(i INTEGER PRIMARY KEY);
+
+statement ok
+CREATE TABLE t0(i INTEGER PRIMARY KEY);
+
+statement ok
+CREATE TABLE t1(i INTEGER PRIMARY KEY);
+
+statement ok
+CREATE TABLE t_2(i INTEGER PRIMARY KEY);
+
+statement ok
+CREATE TABLE ref_t(i INTEGER REFERENCES t(i));
+
+statement ok
+CREATE TABLE ref_t1(i INTEGER REFERENCES t1(i));
+
+# Dropping "t" is still blocked by its own dependent "ref_t"
+statement error
+DROP TABLE t;
+----
+Could not drop the table because this table is main key table of the table "ref_t"
+
+statement ok
+DROP TABLE ref_t;
+
+# Dropping "t" succeeds even though "t1" still has dependent "ref_t1"
+statement ok
+DROP TABLE t;
+
+# "t1" is still protected by "ref_t1"
+statement error
+DROP TABLE t1;
+----
+Could not drop the table because this table is main key table of the table "ref_t1"
+
+statement ok
+DROP TABLE ref_t1;
+
+statement ok
+DROP TABLE t1;
+
+statement ok
+DROP TABLE t0;
+
+statement ok
+DROP TABLE t_2;
+
+# 2. Prefix-colliding custom types & sequences with case-insensitive matching
+statement ok
+CREATE TYPE "MyType" AS ENUM ('a', 'b');
+
+statement ok
+CREATE TYPE "MyType2" AS ENUM ('c', 'd');
+
+statement ok
+CREATE TABLE uses_mytype(v mytype);
+
+statement ok
+CREATE TABLE uses_mytype2(v mytype2);
+
+statement error
+DROP TYPE mytype;
+----
+Cannot drop entry "MyType" because there are entries that depend on it
+
+# CASCADE on "mytype" drops "uses_mytype" without touching "mytype2" or "uses_mytype2"
+statement ok
+DROP TYPE mytype CASCADE;
+
+statement error
+DROP TYPE mytype2;
+----
+Cannot drop entry "MyType2" because there are entries that depend on it
+
+statement ok
+DROP TYPE mytype2 CASCADE;
+
+# 3. Prefix-colliding schemas: "s" vs "s1"
+statement ok
+CREATE SCHEMA s;
+
+statement ok
+CREATE SCHEMA s1;
+
+statement ok
+CREATE TABLE s1.a(i INTEGER);
+
+# Empty schema "s" can be dropped even while "s1" has tables
+statement ok
+DROP SCHEMA s;
+
+statement error
+DROP SCHEMA s1;
+----
+Cannot drop entry "s1" because there are entries that depend on it
+
+statement ok
+DROP SCHEMA s1 CASCADE;
+
+# 4. Nested schema collision: Table\0a\0ns vs Table\0a\0ns\0child
+statement ok
+CREATE SCHEMA a;
+
+statement ok
+CREATE SCHEMA a.ns;
+
+statement ok
+CREATE TABLE a.ns(i INTEGER PRIMARY KEY);
+
+statement ok
+CREATE TABLE a.ns.child(i INTEGER PRIMARY KEY);
+
+statement ok
+CREATE TABLE a.ns.ref_child(i INTEGER REFERENCES a.ns.child(i));
+
+# Dropping table a.ns must not be blocked by a.ns.child's dependent FK table
+statement ok
+DROP TABLE a.ns;
+
+# a.ns.child is still protected by a.ns.ref_child
+statement error
+DROP TABLE a.ns.child;
+----
+Could not drop the table because this table is main key table of the table "ref_child"
+
+statement ok
+DROP SCHEMA a CASCADE;

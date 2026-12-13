@@ -28,6 +28,8 @@ optional_ptr<CatalogEntry> DependencyCatalogSet::GetEntry(CatalogTransaction tra
 }
 
 void DependencyCatalogSet::Scan(CatalogTransaction transaction, const std::function<void(CatalogEntry &)> &callback) {
+	// Include the '\0' separator from MangledDependencyName so prefix-colliding names are not scanned
+	auto prefix = Identifier(mangled_name.name + '\0');
 	set.ScanWithPrefix(
 	    transaction,
 	    [&](CatalogEntry &entry) {
@@ -38,7 +40,7 @@ void DependencyCatalogSet::Scan(CatalogTransaction transaction, const std::funct
 		    }
 		    callback(entry);
 	    },
-	    mangled_name.name);
+	    prefix);
 }
 
 bool DependencyCatalogSet::DropEntry(CatalogTransaction transaction, const MangledEntryName &name, bool cascade,
