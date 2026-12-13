@@ -1557,3 +1557,20 @@ TEST_CASE("GetTableNames honors leading aliases of missing tables", "[api]") {
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE missing_input(z INTEGER, b INTEGER); DROP TABLE extra_table"));
 	REQUIRE_NO_FAIL(con.Query("SELECT keep_first" + unpack));
 }
+
+TEST_CASE("GetTableNames keeps the fixed prefix of an unknown-width UNION BY NAME operand", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE extra_table(v INTEGER); INSERT INTO extra_table VALUES (77); "
+	                          "CREATE MACRO keep_first(x, y) AS x; CREATE MACRO keep_second(x, y) AS y"));
+	const string unpack = "(*COLUMNS(* REPLACE ((SELECT max(v) FROM extra_table) AS b))) "
+	                      "FROM (SELECT 0 AS a, * FROM missing_input UNION ALL BY NAME SELECT 1 AS a) u";
+	for (bool qualified : {false, true}) {
+		CHECK(con.GetTableNames("SELECT keep_first" + unpack, qualified) == unordered_set<string> {"missing_input"});
+		CHECK(con.GetTableNames("SELECT keep_second" + unpack, qualified) ==
+		      unordered_set<string> {"missing_input", "extra_table"});
+	}
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE missing_input(b INTEGER); INSERT INTO missing_input VALUES (2)"));
+	auto result = con.Query("SELECT keep_first" + unpack + " ORDER BY 1");
+	REQUIRE(CHECK_COLUMN(result, 0, {0, 1}));
+}
