@@ -145,7 +145,19 @@ statement error
 select round(jaccard(s, ''), 1) from strings
 ----
 
-# Alternate Unicode and ASCII values, skipping an empty string in the selection.
+# Both columns vary. Code point 127 is the last character that fits in the ASCII set.
+query R
+SELECT jaccard(left_text, right_text)
+FROM (VALUES (1, chr(127), chr(127)), (2, chr(127), chr(128)), (3, 'aéé', 'é'), (4, 'ba', 'ab'))
+     AS pairs(i, left_text, right_text)
+ORDER BY i
+----
+1.0
+0.0
+0.5
+1.0
+
+# Test a constant on either side with mixed Unicode and ASCII rows. Skip the empty string.
 query RRRR
 SELECT round(jaccard(s, 'aaab'), 3), round(jaccard('aaab', s), 3),
        round(jaccard(s, repeat('aé', 32)), 3), round(jaccard(repeat('aé', 32), s), 3)
