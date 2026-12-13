@@ -653,6 +653,9 @@ TEST_CASE("GetTableNames preserves type-dependent COALESCE macro overloads", "[a
 	const unordered_set<string> tables {"extra_table", "first_dep", "missing_input", "second_dep", "wide"};
 	CHECK(con.GetTableNames("SELECT choose_arg(coalesce(*COLUMNS(* REPLACE ((SELECT max(v) FROM extra_table) AS c1)))) "
 	                        "FROM (SELECT * FROM missing_input UNION ALL SELECT * FROM wide) u") == tables);
+	CHECK(con.GetTableNames(
+	          "SELECT abs(choose_arg(coalesce(*COLUMNS(* REPLACE ((SELECT max(v) FROM extra_table) AS c1))))) "
+	          "FROM (SELECT * FROM missing_input UNION ALL SELECT * FROM wide) u") == tables);
 }
 
 TEST_CASE("GetTableNames preserves unpacked macro argument positions", "[api]") {

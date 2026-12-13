@@ -502,41 +502,38 @@ unique_ptr<ParsedExpression> BaseSelectBinder::TryRewriteQualifiedCountStar(cons
 	return result;
 }
 
-static bool CanInsertUnpackedColumn(Binder &binder, const ParsedExpression &expr) {
+// Only macro calls surrounding an unpack can select arguments by position or dispatch on their types.
+static bool CanReplayUnpackedOnce(Binder &binder, const ParsedExpression &expr, bool inserting, bool &has_unpack) {
 	if (StarExpression::IsColumnsUnpacked(expr)) {
+		has_unpack = true;
 		return true;
 	}
-	if (expr.GetExpressionClass() == ExpressionClass::FUNCTION) {
-		auto &function = expr.Cast<FunctionExpression>();
-		for (auto &arg : function.GetArguments()) {
-			if (!StarExpression::IsColumnsUnpacked(arg.GetExpression())) {
-				continue;
-			}
-			EntryLookupInfo lookup(CatalogType::SCALAR_FUNCTION_ENTRY, function.GetQualifiedName(),
-			                       QueryErrorContext(function.GetQueryLocation()));
-			auto entry = binder.GetCatalogEntry(lookup, OnEntryNotFound::RETURN_NULL);
-			// A hypothetical extra column must not change the arity of a positional macro.
-			if (entry && entry->type == CatalogType::MACRO_ENTRY) {
-				return false;
-			}
-			break;
-		}
-	}
-	bool can_insert = true;
+	bool can_replay = true;
+	bool child_has_unpack = false;
 	ParsedExpressionIterator::EnumerateChildren(expr, [&](const ParsedExpression &child) {
-		can_insert = can_insert && CanInsertUnpackedColumn(binder, child);
+		can_replay = can_replay && CanReplayUnpackedOnce(binder, child, inserting, child_has_unpack);
 	});
-	return can_insert;
-}
-
-static bool CanReplayCoalesceOnce(Binder &binder, const FunctionExpression &function) {
+	has_unpack |= child_has_unpack;
+	if (!can_replay || !child_has_unpack || expr.GetExpressionClass() != ExpressionClass::FUNCTION) {
+		return can_replay;
+	}
+	auto &function = expr.Cast<FunctionExpression>();
 	EntryLookupInfo lookup(CatalogType::SCALAR_FUNCTION_ENTRY, function.GetQualifiedName(),
 	                       QueryErrorContext(function.GetQueryLocation()));
 	auto entry = binder.GetCatalogEntry(lookup, OnEntryNotFound::RETURN_NULL);
 	if (!entry || entry->type != CatalogType::MACRO_ENTRY) {
-		return false;
+		return true;
 	}
-	// Replacing different column types can change the COALESCE result type and thus overload selection.
+	for (auto &arg : function.GetArguments()) {
+		if (StarExpression::IsColumnsUnpacked(arg.GetExpression())) {
+			// Do not change macro arity or assume that two positions use the same parameter.
+			return false;
+		}
+	}
+	if (inserting) {
+		// There is only one possible insertion point, and the wrapper keeps its original arity.
+		return true;
+	}
 	// Only simple macros that forward or discard the argument have no nested dispatch to consider.
 	auto &macros = entry->Cast<ScalarMacroCatalogEntry>().macros;
 	if (macros.size() != 1) {
@@ -588,17 +585,6 @@ bool Binder::ExpandStarExpression(unique_ptr<ParsedExpression> expr,
 		return children.size() == 1 && StarExpression::IsColumnsUnpacked(*children.front()) &&
 		       children.front()->Cast<OperatorExpression>().GetChildren().front().get() == star;
 	};
-	const auto wrapped_coalesce = [&]() {
-		if (expr->GetExpressionClass() != ExpressionClass::FUNCTION) {
-			return false;
-		}
-		const auto &function = expr->Cast<FunctionExpression>();
-		if (function.Filter() || (function.OrderBy() && !function.OrderBy()->orders.empty())) {
-			return false;
-		}
-		const auto &args = function.GetArguments();
-		return args.size() == 1 && direct_coalesce(args.front().GetExpression());
-	};
 	for (auto &replacement : expansion_info.unmatched_replacements) {
 		// Bind copies in the original scope so macro substitution decides which arguments get bound.
 		if (star_type != StarExpressionType::UNPACKED) {
@@ -616,8 +602,10 @@ bool Binder::ExpandStarExpression(unique_ptr<ParsedExpression> expr,
 			bind_dependency(replacement->Copy());
 			continue;
 		}
-		const bool wrapped = wrapped_coalesce();
-		if (positions.empty() && CanInsertUnpackedColumn(*this, *expr)) {
+		bool has_unpack = false;
+		const bool replay_once =
+		    positions.size() != 1 && CanReplayUnpackedOnce(*this, *expr, positions.empty(), has_unpack);
+		if (positions.empty() && replay_once) {
 			// Aliases may cover every placeholder. Replay a possible extra column inside the original wrapper.
 			const auto position = expansion_info.fixed_column_ranges.prefix;
 			const auto offset = NumericCast<decltype(star_list)::difference_type>(position);
@@ -629,8 +617,6 @@ bool Binder::ExpandStarExpression(unique_ptr<ParsedExpression> expr,
 			}
 			continue;
 		}
-		const bool replay_once =
-		    positions.size() > 1 && wrapped && CanReplayCoalesceOnce(*this, expr->Cast<FunctionExpression>());
 		// Try the replacement in each uncertain slot without shifting the other arguments.
 		for (auto position : positions) {
 			auto dependency =
