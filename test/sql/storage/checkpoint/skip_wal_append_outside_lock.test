@@ -10,9 +10,6 @@ statement ok
 ATTACH '{TEST_DIR}/skip_wal_append_outside_lock.db' AS db (ROW_GROUP_SIZE 2048);
 
 statement ok
-USE db;
-
-statement ok
 SET checkpoint_on_shutdown = false;
 
 statement ok
@@ -141,16 +138,10 @@ SELECT v FROM db.other;
 statement ok con1
 COMMIT;
 
-statement ok
-USE memory;
-
 restart
 
 statement ok
 ATTACH '{TEST_DIR}/skip_wal_append_outside_lock.db' AS db (ROW_GROUP_SIZE 2048);
-
-statement ok
-USE db;
 
 statement ok
 SET debug_verify_blocks = true;
