@@ -1,0 +1,59 @@
+# name: test/optimizer/joins/commuted_sum_cardinality.test
+# description: Estimate a join on a sum without using the last addend as the entire key
+# group: [joins]
+
+statement ok
+SET explain_output='optimized_only';
+
+# Each offset d matches 6000 - d positions. Putting d last used to inflate
+# the estimate to 180 million rows for this 119810-row join.
+foreach lhs,rhs a.pos,c.d c.d,a.pos
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT count(*)
+FROM range(20) c(d)
+CROSS JOIN range(6000) a(pos)
+JOIN range(6000) b(pos) ON b.pos = {lhs} + {rhs};
+----
+logical_opt	<REGEX>:.*"Join Type":\s*"INNER"[^}]*"Estimated Cardinality":\s*"600000".*
+
+query I
+SELECT count(*)
+FROM range(20) c(d)
+CROSS JOIN range(6000) a(pos)
+JOIN range(6000) b(pos) ON b.pos = {lhs} + {rhs};
+----
+119810
+
+# Adding a constant to a repeated key does not make it unique.
+query II
+EXPLAIN (FORMAT JSON)
+SELECT count(*)
+FROM range(20) c(d)
+CROSS JOIN (SELECT i + 1 FROM (SELECT i % 20 AS i FROM range(6000) t(i))) a(pos)
+JOIN (SELECT i + 1 FROM (SELECT i % 20 AS i FROM range(6000) t(i))) b(pos) ON b.pos = {lhs} + {rhs};
+----
+logical_opt	<REGEX>:.*"Join Type":\s*"INNER"[^}]*"Estimated Cardinality":\s*"180000000".*
+
+endloop
+
+# Translating a sequence preserves distinctness, also with subtraction on the left.
+query II
+EXPLAIN (FORMAT JSON)
+SELECT count(*)
+FROM range(20) c(d)
+CROSS JOIN (SELECT i - 1 FROM range(1, 6001) t(i)) a(pos)
+JOIN (SELECT i - 1 FROM range(1, 6001) t(i)) b(pos) ON a.pos - c.d = b.pos;
+----
+logical_opt	<REGEX>:.*"Join Type":\s*"INNER"[^}]*"Estimated Cardinality":\s*"120000".*
+
+# Multiplication can collapse the domain when one factor is zero.
+query II
+EXPLAIN (FORMAT JSON)
+SELECT count(*)
+FROM range(20) c(d)
+CROSS JOIN range(6000) a(pos)
+JOIN range(6000) b(pos) ON b.pos = a.pos * c.d;
+----
+logical_opt	<REGEX>:.*"Join Type":\s*"INNER"[^}]*"Estimated Cardinality":\s*"180000000".*
