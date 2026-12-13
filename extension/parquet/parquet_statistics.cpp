@@ -445,11 +445,7 @@ static void ConvertUnshreddedStats(BaseStatistics &result, optional_ptr<BaseStat
 		return;
 	}
 	auto &input = *input_p;
-	if (input.GetType().id() != LogicalTypeId::BLOB && input.GetType().id() != LogicalTypeId::VARCHAR) {
-		//! The overlay has an unexpected type -> conservatively unknown
-		result.Copy(BaseStatistics::CreateUnknown(LogicalType::UINTEGER));
-		return;
-	}
+	D_ASSERT(input.GetType().id() == LogicalTypeId::BLOB || input.GetType().id() == LogicalTypeId::VARCHAR);
 	result.CopyValidity(input);
 
 	if (!result.CanHaveNoNull()) {
@@ -478,6 +474,7 @@ static void ConvertShreddedStats(BaseStatistics &result, optional_ptr<BaseStatis
 
 static void ConvertShreddedStatsItem(BaseStatistics &result, BaseStatistics &input) {
 	D_ASSERT(result.GetType().id() == LogicalTypeId::STRUCT);
+	D_ASSERT(input.GetType().id() == LogicalTypeId::STRUCT);
 
 	// result variant stats
 	auto &untyped_value_index_stats = StructStats::GetChildStats(result, VariantStats::UNTYPED_VALUE_INDEX);
@@ -486,15 +483,13 @@ static void ConvertShreddedStatsItem(BaseStatistics &result, BaseStatistics &inp
 	// input parquet stats - 'value' and 'typed_value' are each optional and can appear at any position
 	optional_ptr<BaseStatistics> value_stats;
 	optional_ptr<BaseStatistics> typed_value_input;
-	if (StructType::IsStruct(input.GetType())) {
-		auto &child_types = StructType::GetChildTypes(input.GetType());
-		for (idx_t i = 0; i < child_types.size(); i++) {
-			auto &name = child_types[i].first;
-			if (name == "value") {
-				value_stats = StructStats::GetChildStats(input, i);
-			} else if (name == "typed_value") {
-				typed_value_input = StructStats::GetChildStats(input, i);
-			}
+	auto &child_types = StructType::GetChildTypes(input.GetType());
+	for (idx_t i = 0; i < child_types.size(); i++) {
+		auto &name = child_types[i].first;
+		if (name == "value") {
+			value_stats = StructStats::GetChildStats(input, i);
+		} else if (name == "typed_value") {
+			typed_value_input = StructStats::GetChildStats(input, i);
 		}
 	}
 
