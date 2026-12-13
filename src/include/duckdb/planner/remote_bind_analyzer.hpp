@@ -198,6 +198,8 @@ private:
 	bool TryInlineQueryFunction(unique_ptr<TableRef> &ref, string &inlined_query);
 	//! Whether this analyzer or one enclosing it analyzes a subquery inlined from this query() string
 	bool IsInliningQuery(const string &query) const;
+	//! Whether this analyzer or one enclosing it analyzes a subquery inlined from a query() call
+	bool IsInsideInlinedQuery() const;
 
 	//! Records a BaseTableRef's name, alias and columns as local for correlated subquery detection
 	void TrackLocalTable(const TableRef &ref);

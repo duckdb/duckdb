@@ -142,6 +142,12 @@ TEST_CASE("A query() call over a remote catalog is pushed down", "[api]") {
 	RequireNotPushed(con, "SELECT count(*) FROM local_tbl, query('SELECT i FROM s.tbl')", {25});
 	RequireNotPushed(con, "FROM query('SELECT count(*) FROM s.tbl JOIN local_tbl USING (i)')", {5});
 
+	// a set operation in the string is not pushed child by child, since a child may reference an earlier FROM item
+	RequireNotPushed(con,
+	                 "SELECT count(*) FROM s.tbl t, query('SELECT i FROM s.tbl u WHERE u.i = t.i UNION ALL SELECT i "
+	                 "FROM local_tbl') q",
+	                 {30});
+
 	// column aliases keep working when the query is not pushed down
 	RequireNotPushed(con, "SELECT a FROM query('SELECT i FROM local_tbl ORDER BY i LIMIT 2') t(a)", {0, 1});
 
@@ -211,6 +217,13 @@ TEST_CASE("query() calls that cannot be inlined are left to the binder", "[api]"
 	REQUIRE_NO_FAIL(con.Query("USE memory"));
 	REQUIRE_NO_FAIL(con.Query("SET search_path = 's.main'"));
 	RequireNotPushed(con, "FROM query('SELECT count(*) AS v FROM tbl')", {"remote macro"});
+	REQUIRE_NO_FAIL(con.Query("RESET search_path"));
+	RequirePushed(con, "FROM query('SELECT count(*) FROM s.tbl')");
+	// so does a table macro named query in another schema of the search path
+	REQUIRE_NO_FAIL(con.Query("CREATE SCHEMA sch"));
+	REQUIRE_NO_FAIL(con.Query("CREATE MACRO sch.query(x) AS TABLE SELECT 'local macro' AS v"));
+	REQUIRE_NO_FAIL(con.Query("SET search_path = 'sch'"));
+	RequireNotPushed(con, "FROM query('SELECT 42 AS v')", {"local macro"});
 	REQUIRE_NO_FAIL(con.Query("RESET search_path"));
 	RequirePushed(con, "FROM query('SELECT count(*) FROM s.tbl')");
 }

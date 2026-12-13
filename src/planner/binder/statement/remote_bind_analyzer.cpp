@@ -630,6 +630,10 @@ CatalogPushdownResult RemoteBindAnalyzer::RewriteNode(SetOperationNode &node) {
 		// for now just be safe and skip pushdown into individual queries in this scenario
 		return result;
 	}
+	if (IsInsideInlinedQuery()) {
+		// an inlined query() call may reference earlier FROM items, which a child pushed on its own cannot see
+		return result;
+	}
 	for (idx_t i = 0; i < node.children.size(); i++) {
 		FinishPushdown(node.children[i], child_results[i]);
 	}
@@ -821,7 +825,7 @@ bool RemoteBindAnalyzer::ResolvesToQueryFunction(const FunctionExpression &func_
 	}
 	EntryLookupInfo func_lookup(CatalogType::TABLE_FUNCTION_ENTRY, func_expr.GetQualifiedName());
 	optional_ptr<CatalogEntry> entry;
-	if (func_expr.GetQualifiedName().Path().empty()) {
+	if (func_expr.GetQualifiedName().Path().size() <= 1) {
 		// look the name up like the binder does, so a "query" earlier in the search path (remote catalogs included)
 		// shadows the built-in one
 		entry = Catalog::GetEntry(binder.context, func_lookup, OnEntryNotFound::RETURN_NULL);
@@ -847,6 +851,15 @@ bool RemoteBindAnalyzer::ResolvesToQueryFunction(const FunctionExpression &func_
 bool RemoteBindAnalyzer::IsInliningQuery(const string &query) const {
 	for (auto analyzer = this; analyzer; analyzer = analyzer->parent.get()) {
 		if (analyzer->inlined_query && *analyzer->inlined_query == query) {
+			return true;
+		}
+	}
+	return false;
+}
+
+bool RemoteBindAnalyzer::IsInsideInlinedQuery() const {
+	for (auto analyzer = this; analyzer; analyzer = analyzer->parent.get()) {
+		if (analyzer->inlined_query) {
 			return true;
 		}
 	}
