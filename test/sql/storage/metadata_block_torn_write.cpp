@@ -16,8 +16,7 @@ static duckdb::vector<data_t> ReadDatabaseFile(FileSystem &fs, const string &pat
 }
 
 TEST_CASE("Checkpoints must not rewrite metadata blocks the active header references", "[storage]") {
-	// a crash can tear any in-place block rewrite - a block the current header references must stay
-	// untouched until the next header is on disk, or the crashed file cannot be opened at all
+	// blocks the current header references must stay untouched until the next header is on disk
 	auto config = GetTestConfig();
 	config->options.checkpoint_wal_size = idx_t(-1);
 	config->SetOption(CheckpointOnShutdownSetting::SettingIndex, Value::BOOLEAN(false));
@@ -50,18 +49,19 @@ TEST_CASE("Checkpoints must not rewrite metadata blocks the active header refere
 	auto checkpointed_file = ReadDatabaseFile(fs, database_path);
 
 	{
-		// abort the next checkpoint right after the metadata flush, before the header write - the
-		// file now models a crash inside the checkpoint's window between those two writes
+		// abort the next checkpoint between the metadata flush and the header write
 		DuckDB db(database_path, config.get());
 		Connection con(db);
 		REQUIRE_NO_FAIL(con.Query("INSERT INTO integers VALUES (1000)"));
 		REQUIRE_NO_FAIL(con.Query("SET debug_checkpoint_abort='after_free_list_write'"));
-		REQUIRE_FAIL(con.Query("CHECKPOINT"));
+		auto checkpoint_result = con.Query("CHECKPOINT");
+		REQUIRE(checkpoint_result->HasError());
+		// the abort must fire inside that window, not anywhere earlier
+		REQUIRE_THAT(checkpoint_result->GetError(), Catch::Contains("Checkpoint aborted after free list write"));
 	}
 	auto aborted_file = ReadDatabaseFile(fs, database_path);
 
-	// every metadata block of the completed checkpoint must be byte-identical: the aborted
-	// checkpoint may only have written to blocks the on-disk header does not reference
+	// every metadata block of the completed checkpoint must be byte-identical
 	for (auto block_id : metadata_block_ids) {
 		idx_t offset = SingleFileBlockManager::BLOCK_START + block_id * block_alloc_size;
 		REQUIRE(offset + block_alloc_size <= checkpointed_file.size());
