@@ -16,7 +16,7 @@ ColumnCheckpointState::ColumnCheckpointState(const RowGroup &row_group, ColumnDa
 
 ColumnCheckpointState::~ColumnCheckpointState() {
 	if (Exception::UncaughtException()) {
-		// a failed checkpoint discards all output: this drops every pending block of the whole checkpoint
+		// a failed checkpoint or optimistic write discards all output, so this drops every pending block
 		partial_block_manager.ClearBlocks();
 	}
 }
@@ -68,6 +68,19 @@ void ColumnCheckpointState::FlushSegmentInternal(unique_ptr<ColumnSegment> segme
 	// Merge the segment statistics into the global statistics.
 	global_stats->Merge(segment->GetStats());
 
+	// on unwinding, drop the blocks before the segment argument is freed, so no pending block outlives it
+	struct ClearBlocksGuard {
+		explicit ClearBlocksGuard(PartialBlockManager &partial_block_manager)
+		    : partial_block_manager(partial_block_manager) {
+		}
+		~ClearBlocksGuard() {
+			if (Exception::UncaughtException()) {
+				partial_block_manager.ClearBlocks();
+			}
+		}
+		PartialBlockManager &partial_block_manager;
+	} clear_blocks_guard(partial_block_manager);
+
 	BlockPointer block_ptr;
 
 	if (segment->GetStats().IsConstant()) {
@@ -79,7 +92,6 @@ void ColumnCheckpointState::FlushSegmentInternal(unique_ptr<ColumnSegment> segme
 		auto &buffer_manager = BufferManager::GetBufferManager(db);
 		auto source = buffer_manager.Pin(segment->GetBlockHandle());
 
-		// FIXME: a throwing allocation below frees the segment before ~ColumnCheckpointState clears the blocks
 		if (auto new_block_ptr = partial_block_manager.Write(context, *segment, std::move(source), byte_size)) {
 			block_ptr = *new_block_ptr;
 		};
