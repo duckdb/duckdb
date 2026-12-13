@@ -28,14 +28,26 @@ loop i 0 10
 statement ok
 INSERT INTO t VALUES ({i}, {i}, {i})
 
-endloop
-
 query I
 SELECT wal_size != '0 bytes' FROM pragma_database_size();
 ----
 1
 
+endloop
+
+restart
+
 query II
 SELECT COUNT(*), SUM(id) FROM t;
 ----
 10	45
+
+statement error
+INSERT INTO t VALUES (0, 100, 100);
+----
+Duplicate key
+
+statement error
+INSERT INTO t VALUES (100, 0, 100);
+----
+Duplicate key
