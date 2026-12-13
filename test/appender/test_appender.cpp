@@ -993,6 +993,43 @@ TEST_CASE("Test AppendDefault with generated columns and out-of-bounds", "[appen
 		REQUIRE(CHECK_COLUMN(result, 2, {99, 99, 99}));
 	}
 
+	SECTION("Implicit NULL default after generated column with AddColumn") {
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE t(g INT AS (a + 1), a INT, b INT DEFAULT 99)"));
+		Appender appender(con, "t");
+
+		appender.AddColumn("a");
+		appender.BeginRow();
+		appender.AppendDefault();
+		appender.EndRow();
+		appender.Close();
+
+		auto result = con.Query("SELECT g, a, b FROM t");
+		REQUIRE(CHECK_COLUMN(result, 0, {Value()}));
+		REQUIRE(CHECK_COLUMN(result, 1, {Value()}));
+		REQUIRE(CHECK_COLUMN(result, 2, {99}));
+	}
+
+	SECTION("AppendDefault on DataChunk with generated column and reordered AddColumn") {
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE t(g INT AS (a + 1), a INT DEFAULT 42, b INT DEFAULT 99)"));
+		Appender appender(con, "t");
+
+		appender.AddColumn("b");
+		appender.AddColumn("a");
+
+		DataChunk chunk;
+		chunk.Initialize(Allocator::DefaultAllocator(), appender.GetActiveTypes());
+		appender.AppendDefault(chunk, 0, 0);
+		appender.AppendDefault(chunk, 1, 0);
+		chunk.SetChildCardinality(1);
+		appender.AppendDataChunk(chunk);
+		appender.Close();
+
+		auto result = con.Query("SELECT g, a, b FROM t");
+		REQUIRE(CHECK_COLUMN(result, 0, {43}));
+		REQUIRE(CHECK_COLUMN(result, 1, {42}));
+		REQUIRE(CHECK_COLUMN(result, 2, {99}));
+	}
+
 	SECTION("Non-foldable default error reports correct column name") {
 		REQUIRE_NO_FAIL(con.Query("CREATE SEQUENCE seq"));
 		REQUIRE_NO_FAIL(con.Query("CREATE TABLE t(g INT AS (a + 1), a INT DEFAULT nextval('seq'))"));
