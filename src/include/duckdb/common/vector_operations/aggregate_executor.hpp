@@ -616,6 +616,12 @@ public:
 	static void ExecuteUnaryClusteredOpt(Vector &input, const ClusteredAggr &clustered, idx_t count) {
 		auto vals = FlatVector::GetData<INPUT_TYPE>(input);
 		auto &validity = FlatVector::Validity(input);
+		if constexpr (HasI64HugeintSumFastPath<INPUT_TYPE, OP>::value) {
+			if (!validity.CanHaveNull()) {
+				OP::template ExecuteFlatI64HugeintSum<STATE_TYPE, INPUT_TYPE>(vals, clustered, nullptr, nullptr);
+				return;
+			}
+		}
 		if (IsDenseSingleRun(clustered, count)) {
 			auto runs = clustered.runs();
 			auto &state = *reinterpret_cast<STATE_TYPE *>(runs[0].state);
