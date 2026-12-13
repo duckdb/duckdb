@@ -1569,12 +1569,43 @@ scalar_function_t GetBinaryFunctionZeroCheck(PhysicalType type, bool null_on_zer
 }
 
 template <class OP>
+struct IntegralDivisionSafety;
+
+template <>
+struct IntegralDivisionSafety<DivideOperator> {
+	static constexpr bool MIN_DIVIDED_BY_NEGATIVE_ONE_OVERFLOWS = true;
+};
+
+template <>
+struct IntegralDivisionSafety<ModuloOperator> {
+	// The signed wrappers return zero for MIN % -1.
+	static constexpr bool MIN_DIVIDED_BY_NEGATIVE_ONE_OVERFLOWS = false;
+};
+
+template <class OP>
+static bool IntegralDivisionCannotThrow(BindScalarFunctionInput &input) {
+	const auto &type = input.GetBoundFunction().GetArguments()[1];
+	if (!type.IsIntegral()) {
+		return false;
+	}
+	// The function binder casts arguments to the selected signature before this callback.
+	auto divisor = input.TryGetConstant(1);
+	if (!divisor || divisor->IsNull() || *divisor == 0) {
+		return false;
+	}
+	return !type.IsSigned() || !IntegralDivisionSafety<OP>::MIN_DIVIDED_BY_NEGATIVE_ONE_OVERFLOWS || *divisor != -1;
+}
+
+template <class OP>
 unique_ptr<FunctionData> BindDivisionByZero(BindScalarFunctionInput &input) {
 	auto &context = input.GetClientContext();
 	auto &bound_function = input.GetBoundFunction();
 	auto null_on_zero = !Settings::Get<ErrorOnDivisionByZeroSetting>(context);
 	bound_function.SetFunctionCallback(
 	    GetBinaryFunctionZeroCheck<OP>(bound_function.GetReturnType().InternalType(), null_on_zero));
+	if (IntegralDivisionCannotThrow<OP>(input)) {
+		bound_function.SetErrorMode(FunctionErrors::CANNOT_ERROR);
+	}
 	return nullptr;
 }
 

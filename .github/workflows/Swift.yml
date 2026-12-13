@@ -65,9 +65,32 @@ jobs:
       - name: Select Xcode
         run: sudo xcode-select -switch /Applications/Xcode_15.4.app && /usr/bin/xcodebuild -version
 
+      - name: Diagnose appender memory safety
+        id: swift_asan
+        if: ${{ matrix.destination == 'macOS' && !matrix.isRelease }}
+        timeout-minutes: 15
+        run: |
+          xcrun xcodebuild test \
+            -workspace tools/swift/duckdb-swift/DuckDB.xcworkspace \
+            -scheme DuckDB \
+            -derivedDataPath "$RUNNER_TEMP/duckdb-swift-asan" \
+            -resultBundlePath "$RUNNER_TEMP/duckdb-swift-asan.xcresult" \
+            -enableAddressSanitizer YES \
+            -parallel-testing-enabled NO \
+            -only-testing:DuckDBTests/AppenderTests/test_bigint_round_trip \
+            -destination platform='macOS'
+
+      - name: Upload appender diagnostics
+        if: ${{ failure() && steps.swift_asan.outcome == 'failure' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: swift-appender-asan
+          path: ${{ runner.temp }}/duckdb-swift-asan.xcresult
+
       - name: Run Tests
         run: |
           python3 scripts/ci/retry.py -- xcrun xcodebuild test \
             -workspace tools/swift/duckdb-swift/DuckDB.xcworkspace \
             -scheme DuckDB \
+            -derivedDataPath "$RUNNER_TEMP/duckdb-swift" \
             -destination platform='${{ matrix.destination }}'

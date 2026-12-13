@@ -341,6 +341,8 @@ void BuiltinFunctions::Initialize() {
 
 	RegisterEncodingFunctions();
 
+	RegisterFileCompressionFunctions();
+
 	RegisterExtensionOverloads();
 }
 

@@ -18,6 +18,7 @@
 namespace duckdb {
 
 class Context;
+class Executor;
 class TaskExecutor;
 class TaskExecutorTask;
 
@@ -94,6 +95,8 @@ public:
 
 	//! Get a task - returns true if a task was found
 	bool GetTask(shared_ptr<Task> &task);
+	//! Whether a task is queued that no thread has started yet
+	bool HasQueuedTasks() const;
 
 public:
 	//! Joins the executor when the scope is left, so that its tasks never outlive the state they reference.
@@ -113,8 +116,13 @@ private:
 	void DrainTasks();
 	//! Label a task as finished - called by the wrapper the executor puts around every scheduled task
 	void FinishTask();
+	//! The query whose driver thread may run the tasks of this executor. The first task scheduled from a task of a
+	//! query attaches the executor to it, a join detaches it again.
+	optional_ptr<Executor> AttachToCurrentQueryLocked(bool &attached) DUCKDB_REQUIRES(token->producer_lock);
+	void DetachFromQuery(Executor &executor);
 
 private:
+	friend class Executor;
 	friend class TaskExecutorTask;
 
 	TaskScheduler &scheduler;
@@ -125,6 +133,7 @@ private:
 	idx_t total_tasks DUCKDB_GUARDED_BY(token->producer_lock) = 0;
 	atomic<bool> cancelled {false};
 	optional_ptr<Context> context;
+	optional_ptr<Executor> query_executor DUCKDB_GUARDED_BY(token->producer_lock);
 };
 
 } // namespace duckdb

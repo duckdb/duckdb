@@ -486,6 +486,10 @@ public:
 
 //! Compute the FIRST sets of all matchers reachable from root
 DUCKDB_API void ComputeFirstSets(Matcher &root, const GrammarLiteralTable &table);
+//! Computes the FIRST sets of matchers that were built on top of a grammar whose FIRST sets are computed: those
+//! reachable from `roots` that have none yet. A matcher with a computed FIRST set is not visited and not changed, so
+//! this is safe while other threads parse with the grammar.
+DUCKDB_API void ExtendFirstSets(const vector<reference<Matcher>> &roots, const GrammarLiteralTable &table);
 
 class AtomicMatcher : public Matcher {
 public:
@@ -517,14 +521,25 @@ public:
 class MatcherAllocator {
 public:
 	DUCKDB_API MatcherAllocator();
+	//! An allocator of matchers that are matched together with the matchers of other allocators, with one packrat
+	//! cache: a memoized result is found by the packrat id of its matcher, so every allocator takes its ids from
+	//! `next_packrat_id` (the first id that no matcher has) and no two matchers share one. The counter has to outlive
+	//! the allocator and is not synchronized.
+	DUCKDB_API explicit MatcherAllocator(idx_t &next_packrat_id);
 	DUCKDB_API MatcherAllocator(MatcherAllocator &&) noexcept;
 	DUCKDB_API MatcherAllocator &operator=(MatcherAllocator &&) noexcept;
 	DUCKDB_API ~MatcherAllocator();
 
 	Matcher &Allocate(unique_ptr<Matcher> matcher);
 	void InitializeListChains();
+	//! The number of matchers. An allocator that numbers its own matchers gives them the packrat ids below it.
+	idx_t MatcherCount() const {
+		return matchers.size();
+	}
 
 private:
+	//! Where the packrat ids come from, if not from the position in `matchers`
+	optional_ptr<idx_t> shared_packrat_ids;
 	vector<unique_ptr<Matcher>> matchers;
 	vector<unique_ptr<ListMatchChain>> list_chains;
 };

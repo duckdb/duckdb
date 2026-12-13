@@ -130,7 +130,8 @@ public:
 				return string();
 			}
 			auto child_string = children[1]->ToString();
-			D_ASSERT(child_string.size() >= 3);
+			// a quoted string literal, which is '' for the empty field name
+			D_ASSERT(child_string.size() >= 2);
 			D_ASSERT(child_string[0] == '\'' && child_string[child_string.size() - 1] == '\'');
 			return StringUtil::Format("(%s).%s", children[0]->ToString(),
 			                          SQLIdentifier(child_string.substr(1, child_string.size() - 2)));
