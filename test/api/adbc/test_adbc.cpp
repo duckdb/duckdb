@@ -1,3 +1,9 @@
+// The fixture reaches the connection of the driver through the C API
+#ifndef DUCKDB_V2_API_ALLOW_UNSTABLE
+#define DUCKDB_V2_API_ALLOW_UNSTABLE 1
+#endif
+#include "duckdb_v2.h"
+
 #include "arrow/arrow_test_helper.hpp"
 #include "catch.hpp"
 #include "duckdb/common/adbc/adbc.h"
@@ -28,6 +34,58 @@ bool SUCCESS(AdbcStatusCode status) {
 }
 
 const char *duckdb_lib = std::getenv("DUCKDB_INSTALL_LIB");
+
+//! An Arrow stream over the arrays of a result that was read to its end
+struct CompletedArrowStream {
+	ArrowSchema schema;
+	vector<ArrowArray> arrays;
+	idx_t next = 0;
+
+	static void Create(ArrowSchema schema, vector<ArrowArray> arrays, ArrowArrayStream &out) {
+		auto stream = new CompletedArrowStream();
+		stream->schema = schema;
+		stream->arrays = std::move(arrays);
+		out.private_data = stream;
+		out.get_schema = GetSchema;
+		out.get_next = GetNext;
+		out.get_last_error = GetLastError;
+		out.release = Release;
+	}
+
+	static int GetSchema(ArrowArrayStream *stream, ArrowSchema *out) {
+		auto &data = *static_cast<CompletedArrowStream *>(stream->private_data);
+		return duckdb_nanoarrow::ArrowSchemaDeepCopy(&data.schema, out) == NANOARROW_OK ? 0 : 1;
+	}
+
+	static int GetNext(ArrowArrayStream *stream, ArrowArray *out) {
+		auto &data = *static_cast<CompletedArrowStream *>(stream->private_data);
+		out->release = nullptr;
+		if (data.next < data.arrays.size()) {
+			*out = data.arrays[data.next];
+			data.arrays[data.next++].release = nullptr;
+		}
+		return 0;
+	}
+
+	static const char *GetLastError(ArrowArrayStream *stream) {
+		return nullptr;
+	}
+
+	static void Release(ArrowArrayStream *stream) {
+		auto data = static_cast<CompletedArrowStream *>(stream->private_data);
+		for (auto &array : data->arrays) {
+			if (array.release) {
+				array.release(&array);
+			}
+		}
+		if (data->schema.release) {
+			data->schema.release(&data->schema);
+		}
+		delete data;
+		stream->private_data = nullptr;
+		stream->release = nullptr;
+	}
+};
 
 class ADBCTestDatabase {
 public:
@@ -75,25 +133,163 @@ public:
 		InitializeADBCError(&adbc_error);
 	}
 
+	//! Whether the result the driver hands out for the query has the rows the query gives on another connection
 	bool QueryAndCheck(const string &query) {
 		QueryArrow(query);
-		auto conn_wrapper = static_cast<DuckDBAdbcConnectionWrapper *>(adbc_connection.private_data);
-
-		auto cconn = reinterpret_cast<Connection *>(conn_wrapper->connection);
-		// Create a separate connection for arrow_scan to avoid deadlock.
-		// When using streaming execution, the original connection's ClientContext is locked
-		// while the stream is being consumed. Using the same connection for arrow_scan would
-		// cause a deadlock because arrow_scan also needs to lock the ClientContext.
-		Connection separate_conn(*cconn->context->db);
-		return ArrowTestHelper::RunArrowComparison(separate_conn, query, arrow_stream);
+		if (!arrow_stream.private_data) {
+			// no data - skip comparison
+			return true;
+		}
+		// The rows are compared in a database of the test, which reads both results as Arrow
+		ArrowTestHelper::CreateArrowScanView(scan_con, ArrowTestHelper::ConstructArrowScan(arrow_stream), "adbc_view",
+		                                     true, true);
+		auto created = scan_con.Query("CREATE OR REPLACE TEMP TABLE adbc_rows AS FROM adbc_view");
+		// The scan took the stream over
+		arrow_stream.release = nullptr;
+		if (created->HasError()) {
+			created->Print();
+			return false;
+		}
+		// The other connection, so that the statement runs on its own rather than behind the one above
+		ArrowArrayStream expected_stream;
+		string error_message;
+		if (!ExecuteOnConnection(adbc_connection_ingest, query, expected_stream, error_message)) {
+			printf("Query: %s\n%s\n", query.c_str(), error_message.c_str());
+			return false;
+		}
+		ArrowTestHelper::CreateArrowScanView(scan_con, ArrowTestHelper::ConstructArrowScan(expected_stream),
+		                                     "expected_view", true, true);
+		created = scan_con.Query("CREATE OR REPLACE TEMP TABLE expected_rows AS FROM expected_view");
+		if (created->HasError()) {
+			created->Print();
+			return false;
+		}
+		auto difference = scan_con.Query("(FROM adbc_rows EXCEPT ALL FROM expected_rows) UNION ALL "
+		                                 "(FROM expected_rows EXCEPT ALL FROM adbc_rows)");
+		if (difference->HasError() || difference->RowCount() != 0) {
+			printf("Query: %s\n", query.c_str());
+			difference->Print();
+			return false;
+		}
+		return true;
 	}
 
+	//! Runs the query on the connection of the driver, through the C API rather than through the driver
 	unique_ptr<QueryResult> Query(const string &query) {
-		auto conn_wrapper = static_cast<DuckDBAdbcConnectionWrapper *>(adbc_connection.private_data);
+		return QueryOnConnection(adbc_connection, query);
+	}
+
+	//! Runs the query on the second connection, which sees what the first one committed
+	unique_ptr<QueryResult> QueryOnSecondConnection(const string &query) {
+		return QueryOnConnection(adbc_connection_ingest, query);
+	}
+
+	static duckdb_v2_connection_handle ConnectionHandle(AdbcConnection &connection) {
+		return static_cast<DuckDBAdbcConnectionWrapper *>(connection.private_data)->connection;
+	}
+
+	//! Runs the statements of the query on the connection, and returns the result of the last one as an Arrow stream.
+	//! `out.release` is null for a query without statements.
+	static bool ExecuteOnConnection(AdbcConnection &connection, const string &query, ArrowArrayStream &out,
+	                                string &error_message) {
+		out.release = nullptr;
+		out.private_data = nullptr;
+		auto conn_wrapper = static_cast<DuckDBAdbcConnectionWrapper *>(connection.private_data);
 		// As the driver does before each statement, since the connection refuses one while a stream is open
 		conn_wrapper->MaterializeStreams();
-		auto cconn = reinterpret_cast<Connection *>(conn_wrapper->connection);
-		return cconn->Query(query);
+		auto conn = conn_wrapper->connection;
+
+		duckdb_v2_error_info_handle error = nullptr;
+		auto fail = [&]() {
+			const char *text = nullptr;
+			idx_t length = 0;
+			if (error && duckdb_v2_error_info_get_text(error, &text, &length) == DUCKDB_V2_ERROR_NONE && text) {
+				error_message = string(text, length);
+			} else {
+				error_message = "Unknown error";
+			}
+			if (error) {
+				duckdb_v2_error_info_destroy(&error);
+			}
+			return false;
+		};
+		duckdb_v2_statement_iterator_handle iterator = nullptr;
+		if (duckdb_v2_parse_sql(conn, query.c_str(), query.size(), true, &iterator, &error) != DUCKDB_V2_ERROR_NONE) {
+			return fail();
+		}
+		duckdb_v2_arrow_result_handle result = nullptr;
+		while (true) {
+			duckdb_v2_sql_statement_handle statement = nullptr;
+			auto code = duckdb_v2_statement_iterator_next(iterator, &statement, &error);
+			if (code == DUCKDB_V2_ERROR_NONE && statement && result) {
+				// Not the last statement after all: run it to its end
+				idx_t rows_changed = 0;
+				code = duckdb_v2_arrow_result_drain(result, &rows_changed, &error);
+			}
+			if (result && (code != DUCKDB_V2_ERROR_NONE || statement)) {
+				duckdb_v2_arrow_result_destroy(&result);
+				result = nullptr;
+			}
+			if (code == DUCKDB_V2_ERROR_NONE && statement) {
+				code = duckdb_v2_statement_execute_arrow(conn, statement, nullptr, nullptr, nullptr, 0, 0, &result,
+				                                         &error);
+			}
+			if (statement) {
+				duckdb_v2_sql_statement_destroy(&statement);
+			} else if (code == DUCKDB_V2_ERROR_NONE) {
+				break;
+			}
+			if (code != DUCKDB_V2_ERROR_NONE) {
+				duckdb_v2_statement_iterator_destroy(&iterator);
+				return fail();
+			}
+		}
+		duckdb_v2_statement_iterator_destroy(&iterator);
+		if (!result) {
+			return true;
+		}
+		// The result is complete before it is handed out, as the result of a query on the connection would be
+		vector<ArrowArray> arrays;
+		while (true) {
+			ArrowArray array;
+			array.release = nullptr;
+			if (duckdb_v2_arrow_result_fetch_array(result, &array, &error) != DUCKDB_V2_ERROR_NONE) {
+				for (auto &fetched : arrays) {
+					fetched.release(&fetched);
+				}
+				duckdb_v2_arrow_result_destroy(&result);
+				return fail();
+			}
+			if (!array.release) {
+				break;
+			}
+			arrays.push_back(array);
+		}
+		ArrowSchema schema;
+		if (duckdb_v2_arrow_result_get_schema(result, &schema, &error) != DUCKDB_V2_ERROR_NONE) {
+			for (auto &fetched : arrays) {
+				fetched.release(&fetched);
+			}
+			duckdb_v2_arrow_result_destroy(&result);
+			return fail();
+		}
+		duckdb_v2_arrow_result_destroy(&result);
+		CompletedArrowStream::Create(schema, std::move(arrays), out);
+		return true;
+	}
+
+	unique_ptr<QueryResult> QueryOnConnection(AdbcConnection &connection, const string &query) {
+		ArrowArrayStream stream;
+		string error_message;
+		if (!ExecuteOnConnection(connection, query, stream, error_message)) {
+			return make_uniq<QueryResult>(ErrorData(error_message));
+		}
+		if (!stream.release) {
+			// No statements: an empty result
+			return scan_con.Query("");
+		}
+		// Read as a result of the database of the test
+		return scan_con.Query(ArrowTestHelper::ArrowScanSelect(ArrowTestHelper::ConstructArrowScan(stream)));
 	}
 
 	ArrowArrayStream &QueryArrow(const string &query) {
@@ -163,6 +359,9 @@ public:
 	}
 
 	AdbcError adbc_error = {};
+	//! A database of the test, which reads Arrow results so that they can be checked
+	DuckDB scan_db {nullptr};
+	Connection scan_con {scan_db};
 	AdbcDatabase adbc_database;
 	AdbcConnection adbc_connection;
 	AdbcConnection adbc_connection_ingest;
@@ -449,7 +648,8 @@ TEST_CASE("ADBC - Test ingestion - Incorrect column count", "[adbc]") {
 	                                       &db.adbc_error)));
 	REQUIRE(SUCCESS(AdbcStatementBindStream(&adbc_statement, &input_data, &db.adbc_error)));
 	REQUIRE(!SUCCESS(AdbcStatementExecuteQuery(&adbc_statement, nullptr, nullptr, &db.adbc_error)));
-	REQUIRE((std::strcmp(db.adbc_error.message, "incorrect column count in AppendDataChunk, expected 1, got 2") == 0));
+	REQUIRE((std::strcmp(db.adbc_error.message,
+	                     "Binder Error: table \"my_table\" has 1 columns but 2 values were supplied") == 0));
 	// Release error
 	db.adbc_error.release(&db.adbc_error);
 	InitializeADBCError(&db.adbc_error);
@@ -632,6 +832,9 @@ TEST_CASE("ADBC - Test ingestion - Temporary Table - Catalog Set", "[adbc]") {
 	auto &input_data = db.QueryArrowForIngest("SELECT 42 as value");
 
 	AdbcError adbc_error = {};
+	//! A database of the test, which reads Arrow results so that they can be checked
+	DuckDB scan_db {nullptr};
+	Connection scan_con {scan_db};
 	InitializeADBCError(&adbc_error);
 
 	// Case 1: set catalog then temporary
@@ -690,6 +893,9 @@ TEST_CASE("ADBC - Test ingestion - Temporary Table - Schema After Temporary", "[
 	ADBCTestDatabase db;
 	db.Query("CREATE SCHEMA my_schema;");
 	AdbcError adbc_error = {};
+	//! A database of the test, which reads Arrow results so that they can be checked
+	DuckDB scan_db {nullptr};
+	Connection scan_con {scan_db};
 	InitializeADBCError(&adbc_error);
 
 	// Case 1: set schema then temporary
@@ -760,6 +966,9 @@ TEST_CASE("ADBC - Test ingestion - Quoted Table and Schema", "[adbc]") {
 
 	// Validate that we can get its schema
 	AdbcError adbc_error = {};
+	//! A database of the test, which reads Arrow results so that they can be checked
+	DuckDB scan_db {nullptr};
+	Connection scan_con {scan_db};
 	InitializeADBCError(&adbc_error);
 
 	ArrowSchema arrow_schema;
@@ -804,6 +1013,9 @@ TEST_CASE("ADBC - Test Ingestion - Funky identifiers", "[adbc]") {
 	// Create ADBC statement that will create a table called "test"
 	AdbcStatement adbc_stmt;
 	AdbcError adbc_error = {};
+	//! A database of the test, which reads Arrow results so that they can be checked
+	DuckDB scan_db {nullptr};
+	Connection scan_con {scan_db};
 	InitializeADBCError(&adbc_error);
 	REQUIRE(SUCCESS(AdbcStatementNew(&db.adbc_connection, &adbc_stmt, &adbc_error)));
 	REQUIRE(SUCCESS(
@@ -874,6 +1086,9 @@ TEST_CASE("Test Null Error/Database", "[adbc]") {
 		return;
 	}
 	AdbcError adbc_error = {};
+	//! A database of the test, which reads Arrow results so that they can be checked
+	DuckDB scan_db {nullptr};
+	Connection scan_con {scan_db};
 	InitializeADBCError(&adbc_error);
 	AdbcDatabase adbc_database;
 	// NULL error
@@ -897,6 +1112,9 @@ TEST_CASE("Test Invalid Path", "[adbc]") {
 		return;
 	}
 	AdbcError adbc_error = {};
+	//! A database of the test, which reads Arrow results so that they can be checked
+	DuckDB scan_db {nullptr};
+	Connection scan_con {scan_db};
 	InitializeADBCError(&adbc_error);
 	AdbcDatabase adbc_database;
 
@@ -923,6 +1141,9 @@ TEST_CASE("ADBC - Statement reuse", "[adbc]") {
 		return;
 	}
 	AdbcError adbc_error = {};
+	//! A database of the test, which reads Arrow results so that they can be checked
+	DuckDB scan_db {nullptr};
+	Connection scan_con {scan_db};
 	InitializeADBCError(&adbc_error);
 
 	AdbcDatabase adbc_database;
@@ -989,6 +1210,9 @@ TEST_CASE("Error Release", "[adbc]") {
 		return;
 	}
 	AdbcError adbc_error = {};
+	//! A database of the test, which reads Arrow results so that they can be checked
+	DuckDB scan_db {nullptr};
+	Connection scan_con {scan_db};
 	InitializeADBCError(&adbc_error);
 
 	AdbcDatabase adbc_database;
@@ -1094,6 +1318,9 @@ TEST_CASE("Test Not-Implemented Partition Functions", "[adbc]") {
 	AdbcConnection adbc_connection;
 
 	AdbcError adbc_error = {};
+	//! A database of the test, which reads Arrow results so that they can be checked
+	DuckDB scan_db {nullptr};
+	Connection scan_con {scan_db};
 	InitializeADBCError(&adbc_error);
 
 	// Create connection - database and whatnot
@@ -1139,6 +1366,9 @@ TEST_CASE("Test ADBC ConnectionGetInfo", "[adbc]") {
 	AdbcConnection adbc_connection;
 
 	AdbcError adbc_error = {};
+	//! A database of the test, which reads Arrow results so that they can be checked
+	DuckDB scan_db {nullptr};
+	Connection scan_con {scan_db};
 	InitializeADBCError(&adbc_error);
 
 	// Create connection - database and whatnot
@@ -1622,6 +1852,9 @@ TEST_CASE("Test ADBC Statement Bind (unhappy)", "[adbc]") {
 	AdbcConnection adbc_connection;
 
 	AdbcError adbc_error = {};
+	//! A database of the test, which reads Arrow results so that they can be checked
+	DuckDB scan_db {nullptr};
+	Connection scan_con {scan_db};
 	InitializeADBCError(&adbc_error);
 
 	string query = "select ?, ?, ?";
@@ -1711,6 +1944,9 @@ TEST_CASE("Test ADBC Statement Bind", "[adbc]") {
 	AdbcConnection adbc_connection;
 
 	AdbcError adbc_error = {};
+	//! A database of the test, which reads Arrow results so that they can be checked
+	DuckDB scan_db {nullptr};
+	Connection scan_con {scan_db};
 	InitializeADBCError(&adbc_error);
 
 	// Create connection - database and whatnot
@@ -1775,6 +2011,9 @@ TEST_CASE("Test ADBC Statement with Zero Parameters", "[adbc]") {
 	AdbcDatabase adbc_database;
 	AdbcConnection adbc_connection;
 	AdbcError adbc_error = {};
+	//! A database of the test, which reads Arrow results so that they can be checked
+	DuckDB scan_db {nullptr};
+	Connection scan_con {scan_db};
 	InitializeADBCError(&adbc_error);
 
 	// Create connection
@@ -1863,6 +2102,9 @@ TEST_CASE("Test ADBC Transactions", "[adbc]") {
 	AdbcConnection adbc_connection_2;
 
 	AdbcError adbc_error = {};
+	//! A database of the test, which reads Arrow results so that they can be checked
+	DuckDB scan_db {nullptr};
+	Connection scan_con {scan_db};
 	InitializeADBCError(&adbc_error);
 	ArrowArrayStream arrow_stream;
 	ArrowArray arrow_array;
@@ -2093,6 +2335,9 @@ TEST_CASE("Test ADBC Transaction Errors", "[adbc]") {
 	AdbcConnection adbc_connection;
 
 	AdbcError adbc_error = {};
+	//! A database of the test, which reads Arrow results so that they can be checked
+	DuckDB scan_db {nullptr};
+	Connection scan_con {scan_db};
 	InitializeADBCError(&adbc_error);
 
 	REQUIRE(SUCCESS(AdbcDatabaseNew(&adbc_database, &adbc_error)));
@@ -2142,6 +2387,9 @@ TEST_CASE("Test ADBC ConnectionGetTableSchema", "[adbc]") {
 	AdbcConnection adbc_connection;
 
 	AdbcError adbc_error = {};
+	//! A database of the test, which reads Arrow results so that they can be checked
+	DuckDB scan_db {nullptr};
+	Connection scan_con {scan_db};
 	InitializeADBCError(&adbc_error);
 
 	ArrowSchema arrow_schema;
@@ -2212,6 +2460,9 @@ TEST_CASE("Test ADBC Prepared Statement - Prepare nop", "[adbc]") {
 	AdbcConnection adbc_connection;
 
 	AdbcError adbc_error = {};
+	//! A database of the test, which reads Arrow results so that they can be checked
+	DuckDB scan_db {nullptr};
+	Connection scan_con {scan_db};
 	InitializeADBCError(&adbc_error);
 
 	AdbcStatement adbc_statement;
@@ -2252,6 +2503,9 @@ TEST_CASE("Test AdbcConnectionGetTableTypes", "[adbc]") {
 	db.CreateTable("my_table", input_data);
 	ArrowArrayStream arrow_stream;
 	AdbcError adbc_error = {};
+	//! A database of the test, which reads Arrow results so that they can be checked
+	DuckDB scan_db {nullptr};
+	Connection scan_con {scan_db};
 	InitializeADBCError(&adbc_error);
 	REQUIRE(SUCCESS(AdbcConnectionGetTableTypes(&db.adbc_connection, &arrow_stream, &adbc_error)));
 	db.CreateTable("result", arrow_stream);
@@ -2270,6 +2524,9 @@ TEST_CASE("ADBC - Empty sql (unhappy)", "[adbc]") {
 	AdbcConnection adbc_connection;
 
 	AdbcError adbc_error = {};
+	//! A database of the test, which reads Arrow results so that they can be checked
+	DuckDB scan_db {nullptr};
+	Connection scan_con {scan_db};
 	InitializeADBCError(&adbc_error);
 
 	string query;
@@ -2314,6 +2571,9 @@ TEST_CASE("Test Segfault Option Set", "[adbc]") {
 	AdbcConnection adbc_connection;
 
 	AdbcError adbc_error = {};
+	//! A database of the test, which reads Arrow results so that they can be checked
+	DuckDB scan_db {nullptr};
+	Connection scan_con {scan_db};
 	InitializeADBCError(&adbc_error);
 
 	REQUIRE(SUCCESS(AdbcDatabaseNew(&adbc_database, &adbc_error)));
@@ -2331,9 +2591,9 @@ TEST_CASE("Test Segfault Option Set", "[adbc]") {
 	REQUIRE(SUCCESS(AdbcConnectionInit(&adbc_connection, &adbc_database, &adbc_error)));
 
 	auto conn_wrapper = static_cast<DuckDBAdbcConnectionWrapper *>(adbc_connection.private_data);
-	auto cconn = reinterpret_cast<Connection *>(conn_wrapper->connection);
+	bool auto_commit = conn_wrapper->auto_commit;
 
-	REQUIRE(!cconn->IsAutoCommit());
+	REQUIRE(!auto_commit);
 
 	REQUIRE(SUCCESS(AdbcConnectionRelease(&adbc_connection, &adbc_error)));
 	REQUIRE(SUCCESS(AdbcDatabaseRelease(&adbc_database, &adbc_error)));
@@ -2403,6 +2663,10 @@ TEST_CASE("Test AdbcConnectionGetObjects", "[adbc]") {
 		string expected = R"([
 		    {
 		        'db_schema_name': collations,
+		        'db_schema_tables': []
+		    },
+		    {
+		        'db_schema_name': compression,
 		        'db_schema_tables': []
 		    },
 		    {
@@ -3668,6 +3932,9 @@ TEST_CASE("Test AdbcConnectionGetObjects - snapshot at call time", "[adbc]") {
 	db.Query("CREATE TABLE before_snapshot (i INTEGER)");
 
 	AdbcError adbc_error = {};
+	//! A database of the test, which reads Arrow results so that they can be checked
+	DuckDB scan_db {nullptr};
+	Connection scan_con {scan_db};
 	InitializeADBCError(&adbc_error);
 	ArrowArrayStream arrow_stream;
 	REQUIRE(SUCCESS(AdbcConnectionGetObjects(&db.adbc_connection, ADBC_OBJECT_DEPTH_TABLES, nullptr, nullptr, nullptr,
@@ -3748,6 +4015,9 @@ TEST_CASE("ADBC - concurrent stream read and statement execution", "[adbc]") {
 	// A reader must see every row exactly once while statements drain the connection's streams
 	ADBCTestDatabase db;
 	AdbcError adbc_error = {};
+	//! A database of the test, which reads Arrow results so that they can be checked
+	DuckDB scan_db {nullptr};
+	Connection scan_con {scan_db};
 	InitializeADBCError(&adbc_error);
 
 	AdbcStatement adbc_statement;
@@ -3830,6 +4100,9 @@ TEST_CASE("Test AdbcConnectionGetObjects - empty list not NULL", "[adbc]") {
 	db.CreateTable("my_table", db.QueryArrow("SELECT 42 as value"));
 
 	AdbcError adbc_error = {};
+	//! A database of the test, which reads Arrow results so that they can be checked
+	DuckDB scan_db {nullptr};
+	Connection scan_con {scan_db};
 	InitializeADBCError(&adbc_error);
 	ArrowArrayStream arrow_stream;
 
@@ -3867,6 +4140,9 @@ TEST_CASE("Test ADBC 1.1.0 Ingestion Modes", "[adbc]") {
 	}
 	ADBCTestDatabase db;
 	AdbcError adbc_error = {};
+	//! A database of the test, which reads Arrow results so that they can be checked
+	DuckDB scan_db {nullptr};
+	Connection scan_con {scan_db};
 	InitializeADBCError(&adbc_error);
 
 	// Test CREATE mode (default)
@@ -3990,6 +4266,9 @@ TEST_CASE("Test ADBC 1.1.0 rows_affected", "[adbc]") {
 	}
 	ADBCTestDatabase db;
 	AdbcError adbc_error = {};
+	//! A database of the test, which reads Arrow results so that they can be checked
+	DuckDB scan_db {nullptr};
+	Connection scan_con {scan_db};
 	InitializeADBCError(&adbc_error);
 
 	// Create a test table
@@ -4082,6 +4361,9 @@ TEST_CASE("Test ADBC URI option", "[adbc]") {
 		return;
 	}
 	AdbcError adbc_error = {};
+	//! A database of the test, which reads Arrow results so that they can be checked
+	DuckDB scan_db {nullptr};
+	Connection scan_con {scan_db};
 	InitializeADBCError(&adbc_error);
 	auto file_exists = [](const char *path) {
 		std::ifstream f(path);
@@ -4295,6 +4577,9 @@ TEST_CASE("ADBC - Database GetOption", "[adbc]") {
 	}
 
 	AdbcError adbc_error = {};
+	//! A database of the test, which reads Arrow results so that they can be checked
+	DuckDB scan_db {nullptr};
+	Connection scan_con {scan_db};
 	InitializeADBCError(&adbc_error);
 
 	// Set up a database with a path and a config option
@@ -4867,8 +5152,6 @@ TEST_CASE("ADBC - Ending a transaction while a stream is open on the connection"
 		return;
 	}
 	ADBCTestDatabase db;
-	auto conn_wrapper = static_cast<DuckDBAdbcConnectionWrapper *>(db.adbc_connection.private_data);
-	Connection observer(*reinterpret_cast<Connection *>(conn_wrapper->connection)->context->db);
 	db.Query("CREATE TABLE t (i INTEGER)");
 	REQUIRE(SUCCESS(AdbcConnectionSetOption(&db.adbc_connection, ADBC_CONNECTION_OPTION_AUTOCOMMIT,
 	                                        ADBC_OPTION_VALUE_DISABLED, &db.adbc_error)));
@@ -4889,7 +5172,7 @@ TEST_CASE("ADBC - Ending a transaction while a stream is open on the connection"
 		REQUIRE(SUCCESS(AdbcConnectionSetOption(&db.adbc_connection, ADBC_CONNECTION_OPTION_AUTOCOMMIT,
 		                                        ADBC_OPTION_VALUE_ENABLED, &db.adbc_error)));
 	}
-	auto count = observer.Query("SELECT count(*) FROM t");
+	auto count = db.QueryOnSecondConnection("SELECT count(*) FROM t");
 	REQUIRE(CHECK_COLUMN(count, 0, {expected}));
 
 	int64_t rows = 0;
@@ -4916,8 +5199,6 @@ TEST_CASE("ADBC - Commit reports a transaction that an earlier error rolled back
 	}
 	ADBCTestDatabase db;
 	auto conn_wrapper = static_cast<DuckDBAdbcConnectionWrapper *>(db.adbc_connection.private_data);
-	auto &conn = *reinterpret_cast<Connection *>(conn_wrapper->connection);
-	Connection observer(*conn.context->db);
 	db.Query("CREATE TABLE t (i INTEGER)");
 	REQUIRE(SUCCESS(AdbcConnectionSetOption(&db.adbc_connection, ADBC_CONNECTION_OPTION_AUTOCOMMIT,
 	                                        ADBC_OPTION_VALUE_DISABLED, &db.adbc_error)));
@@ -4954,17 +5235,18 @@ TEST_CASE("ADBC - Commit reports a transaction that an earlier error rolled back
 	if (db.adbc_error.release) {
 		db.adbc_error.release(&db.adbc_error);
 	}
-	auto count = observer.Query("SELECT count(*) FROM t");
+	auto count = db.QueryOnSecondConnection("SELECT count(*) FROM t");
 	REQUIRE(CHECK_COLUMN(count, 0, {0}));
 
 	// The transaction ended either way: autocommit runs the next statement on its own, manual commit mode goes on
 	// with a fresh transaction
-	REQUIRE(conn.HasActiveTransaction() == !enable_autocommit);
+	bool active_transaction = conn_wrapper->transaction_active;
+	REQUIRE(active_transaction == !enable_autocommit);
 	db.Query("INSERT INTO t VALUES (2)");
 	if (!enable_autocommit) {
 		REQUIRE(SUCCESS(AdbcConnectionCommit(&db.adbc_connection, &db.adbc_error)));
 	}
-	count = observer.Query("SELECT count(*) FROM t");
+	count = db.QueryOnSecondConnection("SELECT count(*) FROM t");
 	REQUIRE(CHECK_COLUMN(count, 0, {1}));
 }
 
@@ -6153,21 +6435,23 @@ TEST_CASE("ADBC - A write executed without an output stream keeps its rows", "[a
 	}
 }
 
-TEST_CASE("ADBC - A read-only query executed without an output stream is not run to its end", "[adbc]") {
+TEST_CASE("ADBC - A read-only query executed without an output stream is run to its end", "[adbc]") {
 	if (!duckdb_lib) {
 		return;
 	}
 	ADBCTestDatabase db;
-	// With a buffer this small, a statement run to its end reaches the failing row and a streamed one does not
-	REQUIRE(!db.Query("SET max_streaming_buffer_size='16KB'")->HasError());
 	AdbcStatement statement;
 	REQUIRE(SUCCESS(AdbcStatementNew(&db.adbc_connection, &statement, &db.adbc_error)));
 	REQUIRE(SUCCESS(AdbcStatementSetSqlQuery(
 	    &statement, "SELECT CASE WHEN i = 5000000 THEN error('boom') ELSE i END AS r FROM range(10000000) t(i)",
 	    &db.adbc_error)));
-	// Nothing reads the result, but dropping it undoes nothing, so it still streams
+	// Nothing reads the result, and whether dropping it unread would undo anything is not known, so it is run to its
+	// end, which reaches the failing row
 	int64_t rows_affected = 0;
-	REQUIRE(SUCCESS(AdbcStatementExecuteQuery(&statement, nullptr, &rows_affected, &db.adbc_error)));
+	REQUIRE(!SUCCESS(AdbcStatementExecuteQuery(&statement, nullptr, &rows_affected, &db.adbc_error)));
+	REQUIRE(StringUtil::Contains(db.adbc_error.message, "boom"));
+	db.adbc_error.release(&db.adbc_error);
+	InitializeADBCError(&db.adbc_error);
 	REQUIRE(SUCCESS(AdbcStatementRelease(&statement, &db.adbc_error)));
 }
 
@@ -6223,8 +6507,13 @@ TEST_CASE("ADBC - A write over several bound parameter rows keeps every row", "[
 			ArrowArrayStream stream;
 			int64_t rows_affected = 0;
 			REQUIRE(SUCCESS(AdbcStatementExecuteQuery(&statement, &stream, &rows_affected, &db.adbc_error)));
-			// Only the last row's result is handed out, and releasing it unread cancels a statement that streams,
-			// so no run of a write may stream
+			// Only the last row's result is handed out. The rows of a statement that is no SELECT are complete by
+			// then, so they are kept when it is released unread; the rows of a SELECT are produced as it is read
+			if (StringUtil::StartsWith(sql, "WITH")) {
+				vector<int64_t> returned;
+				REQUIRE(DrainBigintColumn(stream, returned) == 0);
+				REQUIRE(returned == vector<int64_t> {3});
+			}
 			stream.release(&stream);
 			REQUIRE(SUCCESS(AdbcStatementRelease(&statement, &db.adbc_error)));
 			if (input.release) {

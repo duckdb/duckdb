@@ -13,8 +13,10 @@
 #include "duckdb/execution/operator/csv_scanner/csv_reader_options.hpp"
 
 namespace duckdb {
+class AsyncTask;
 class CSVBuffer;
 class CSVStateMachine;
+class InterruptState;
 
 //! Residency of a buffer
 enum class CSVBufferResidency : uint8_t {
@@ -23,10 +25,19 @@ enum class CSVBufferResidency : uint8_t {
 	END_OF_FILE //! The buffer position lies past the end of the file
 };
 
+//! What is known about a buffer of a file with predictable buffer ranges, without loading it
+struct CSVBufferExtent {
+	//! False once the file is known to end before the buffer
+	bool exists = true;
+	//! The size of the buffer, buffers that were not loaded yet are assumed full
+	idx_t size = 0;
+	bool is_last = false;
+};
+
 //! This class is used to manage the CSV buffers.  Buffers are cached when used for auto detection.
 //! When parsing, buffer are not cached and just returned.
 //! A CSV Buffer Manager is created for each separate CSV File.
-class CSVBufferManager {
+class CSVBufferManager : public enable_shared_from_this<CSVBufferManager> {
 public:
 	CSVBufferManager(ClientContext &context, const CSVReaderOptions &options, const OpenFileInfo &file,
 	                 bool per_file_single_threaded, unique_ptr<CSVFileHandle> file_handle);
@@ -40,6 +51,10 @@ public:
 	//! Returns a buffer from a buffer id (starting from 0). If it's in the auto-detection then we cache new buffers
 	//! Otherwise we remove them from the cache if they are already there, or just return them bypassing the cache.
 	virtual shared_ptr<CSVBufferHandle> GetBuffer(const idx_t buffer_idx) = 0;
+	//! Load a buffer, or park the calling task through interrupt_state if the load waits for other threads. Returns
+	//! false if the task was parked: it is woken once they made progress, and loads the buffer by calling this again.
+	//! Defaults to GetBuffer
+	virtual bool TryLoadBuffer(const idx_t buffer_idx, const InterruptState &interrupt_state);
 	//! Pins and returns the buffer if that requires no I/O, otherwise only reports the buffer's residency
 	virtual CSVBufferResidency GetBufferResidency(const idx_t buffer_idx, shared_ptr<CSVBufferHandle> &handle) = 0;
 	virtual void ResetBuffer(const idx_t buffer_idx) = 0;
@@ -48,6 +63,13 @@ public:
 	virtual bool Done() const = 0;
 	//! Resets the buffer manager so the file can be scanned again from the top (e.g., a recursive CTE rescan)
 	virtual void ResetBufferManager() = 0;
+	//! Whether every buffer but the last is full, so the parts of the file can be handed out before it is read. The
+	//! end of the file is found by reading it: parts past the end are found empty when scanned
+	virtual bool HasPredictableBufferRanges() const;
+	//! For files with predictable buffer ranges, what is known about a buffer without loading it
+	virtual CSVBufferExtent GetBufferExtent(const idx_t buffer_idx);
+	//! Tasks for the async I/O pool that load the buffer, or the data it is loaded from. None if it is in memory
+	virtual vector<unique_ptr<AsyncTask>> ScheduleBufferLoad(const idx_t buffer_idx);
 
 	//! unique_ptr to the file handle, gets stolen after sniffing
 	unique_ptr<CSVFileHandle> file_handle;

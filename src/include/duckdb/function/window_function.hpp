@@ -128,8 +128,12 @@ typedef void (*window_finalize_function_t)(ExecutionContext &context, optional_p
 typedef void (*window_evaluate_function_t)(ExecutionContext &context, DataChunk &eval_chunk, DataChunk &bounds,
                                            Vector &result, idx_t row_idx, OperatorSinkInput &sink);
 
-//! Does the function support streaming?
-typedef bool (*window_canstream_function_t)(ClientContext &client, const BoundWindowExpression &wexpr, idx_t max_delta);
+//! Does the function support streaming? And if so, how much buffering does it require?
+typedef bool (*window_canstream_function_t)(ClientContext &client, const BoundWindowExpression &wexpr, int64_t &delta);
+
+//! Does the function support limiting? And if so, what is its row offset (negative values look ahead)?
+typedef bool (*window_canlimit_function_t)(ClientContext &client, const BoundWindowExpression &wexpr, bool ucc,
+                                           int64_t &delta);
 
 //! Constructs a thread local state for the streaming function
 typedef unique_ptr<WindowExecutorStreamingState> (*window_streaming_state_function_t)(
@@ -170,6 +174,9 @@ public:
 	window_streaming_state_function_t streaming_state = nullptr;
 	//! The streaming evaluation function
 	window_stream_function_t stream = nullptr;
+
+	//! Can the function limit?
+	window_canlimit_function_t can_limit = nullptr;
 
 	//! Serialization of the bind data. Both have to be set for a bound plan to round-trip.
 	window_serialize_t serialize = nullptr;
@@ -281,6 +288,10 @@ public: // Callbacks
 	auto HasStreamingStateCallback() const -> bool { return callbacks.streaming_state != nullptr; }
 	auto GetStreamingStateCallback() const -> window_streaming_state_function_t { return callbacks.streaming_state; }
 	auto SetStreamingStateCallback(window_streaming_state_function_t callback) -> void { callbacks.streaming_state = callback; }
+
+	auto HasCanLimitCallback() const -> bool { return callbacks.can_limit != nullptr; }
+	auto GetCanLimitCallback() const -> window_canlimit_function_t { return callbacks.can_limit; }
+	auto SetCanLimitCallback(window_canlimit_function_t callback) -> void { callbacks.can_limit = callback; }
 
 	auto HasStreamingDataCallback() const -> bool { return callbacks.stream != nullptr; }
 	auto GetStreamingDataCallback() const -> window_stream_function_t { return callbacks.stream; }
@@ -425,6 +436,13 @@ public:
 	}
 
 public:
+	bool CanLimit(ClientContext &client, const BoundWindowExpression &wexpr, const bool ucc, int64_t &delta) const {
+		if (!HasCanLimitCallback()) {
+			return false;
+		}
+		return GetCanLimitCallback()(client, wexpr, ucc, delta);
+	}
+
 	void GetBounds(WindowBoundsSet &bounds, const BoundWindowExpression &wexpr) const {
 		D_ASSERT(HasBoundsCallback());
 		GetBoundsCallback()(bounds, wexpr);
@@ -435,17 +453,11 @@ public:
 		GetSharingCallback()(executor, sharing);
 	}
 
-	unique_ptr<GlobalSinkState> GetGlobalState(ClientContext &client, const WindowExecutor &executor,
-	                                           const idx_t payload_count, const ValidityMask &partition_mask,
-	                                           const ValidityMask &order_mask) const {
-		D_ASSERT(HasGlobalCallback());
-		return GetGlobalCallback()(client, executor, payload_count, partition_mask, order_mask);
-	}
+	DUCKDB_API unique_ptr<GlobalSinkState> GetGlobalState(ClientContext &client, const WindowExecutor &executor,
+	                                                      const idx_t payload_count, const ValidityMask &partition_mask,
+	                                                      const ValidityMask &order_mask) const;
 
-	unique_ptr<LocalSinkState> GetLocalState(ExecutionContext &context, const GlobalSinkState &gstate) const {
-		D_ASSERT(HasLocalCallback());
-		return GetLocalCallback()(context, gstate);
-	}
+	DUCKDB_API unique_ptr<LocalSinkState> GetLocalState(ExecutionContext &context, const GlobalSinkState &gstate) const;
 
 	void Sink(ExecutionContext &context, DataChunk &sink_chunk, DataChunk &coll_chunk, idx_t input_idx,
 	          OperatorSinkInput &sink) const {
@@ -464,16 +476,13 @@ public:
 		return GetEvaluateCallback()(context, eval_chunk, bounds, result, row_idx, sink);
 	}
 
-	bool CanStream(ClientContext &client, const BoundWindowExpression &wexpr, idx_t max_delta) const {
+	bool CanStream(ClientContext &client, const BoundWindowExpression &wexpr, int64_t &delta) const {
 		D_ASSERT(HasCanStreamCallback());
-		return GetCanStreamCallback()(client, wexpr, max_delta);
+		return GetCanStreamCallback()(client, wexpr, delta);
 	}
 
-	unique_ptr<WindowExecutorStreamingState> GetStreamingState(ClientContext &client, DataChunk &input,
-	                                                           const BoundWindowExpression &wexpr) const {
-		D_ASSERT(HasStreamingStateCallback());
-		return GetStreamingStateCallback()(client, input, wexpr);
-	}
+	DUCKDB_API unique_ptr<WindowExecutorStreamingState> GetStreamingState(ClientContext &client, DataChunk &input,
+	                                                                      const BoundWindowExpression &wexpr) const;
 
 	void GetStreamingData(ExecutionContext &context, DataChunk &input, DataChunk &delayed, idx_t delayed_capacity,
 	                      Vector &result, WindowExecutorStreamingState &lstate) const {

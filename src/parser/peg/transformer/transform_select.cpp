@@ -356,16 +356,19 @@ unique_ptr<BaseTableRef> PEGTransformerFactory::TransformUnqualifiedBaseTableNam
 
 Identifier PEGTransformerFactory::TransformSchemaQualification(PEGTransformer &transformer,
                                                                const Identifier &schema_name) {
+	VerifyNonEmptyName(schema_name, "schema");
 	return schema_name;
 }
 
 Identifier PEGTransformerFactory::TransformReservedSchemaQualification(PEGTransformer &transformer,
                                                                        const Identifier &reserved_schema_name) {
+	VerifyNonEmptyName(reserved_schema_name, "schema");
 	return reserved_schema_name;
 }
 
 Identifier PEGTransformerFactory::TransformCatalogQualification(PEGTransformer &transformer,
                                                                 const Identifier &catalog_name) {
+	VerifyNonEmptyName(catalog_name, "catalog");
 	return catalog_name;
 }
 
@@ -554,6 +557,7 @@ unique_ptr<TableRef> PEGTransformerFactory::TransformTablePivotClause(PEGTransfo
 }
 
 PivotColumn PEGTransformerFactory::TransformPivotEnumTarget(PEGTransformer &transformer, const Identifier &identifier) {
+	VerifyNonEmptyName(identifier, "enum");
 	PivotColumn result;
 	result.pivot_enum = identifier;
 	return result;
@@ -667,10 +671,9 @@ unique_ptr<TableRef> PEGTransformerFactory::TransformNearestJoinBare(
 }
 
 unique_ptr<TableRef> PEGTransformerFactory::TransformNearestValuesRef(PEGTransformer &transformer,
+                                                                      const optional<Identifier> &table_alias_colon,
                                                                       unique_ptr<SelectStatement> values_clause) {
-	auto subquery_ref = make_uniq<SubqueryRef>(std::move(values_clause));
-	subquery_ref->lateral = SubqueryLateralType::IMPLICIT;
-	return std::move(subquery_ref);
+	return TransformValuesRef(transformer, table_alias_colon, std::move(values_clause), {}, {});
 }
 
 unique_ptr<TableRef> PEGTransformerFactory::TransformNearestTableFunction(
@@ -684,40 +687,24 @@ unique_ptr<TableRef> PEGTransformerFactory::TransformNearestTableFunction(
 }
 
 unique_ptr<TableRef> PEGTransformerFactory::TransformNearestTableSubquery(PEGTransformer &transformer,
+                                                                          const optional<Identifier> &table_alias_colon,
                                                                           const optional<bool> &lateral,
                                                                           unique_ptr<TableRef> subquery_reference) {
-	subquery_reference->Cast<SubqueryRef>().lateral =
-	    lateral.value_or(false) ? SubqueryLateralType::EXPLICIT : SubqueryLateralType::IMPLICIT;
-	return subquery_reference;
+	return TransformTableSubquery(transformer, table_alias_colon, lateral, std::move(subquery_reference), {}, {});
 }
 
 unique_ptr<TableRef> PEGTransformerFactory::TransformNearestBaseTableRef(
-    PEGTransformer &transformer, unique_ptr<BaseTableRef> base_table_name, optional<unique_ptr<AtClause>> at_clause,
+    PEGTransformer &transformer, const optional<Identifier> &table_alias_colon,
+    unique_ptr<BaseTableRef> base_table_name, optional<unique_ptr<AtClause>> at_clause,
     optional<unique_ptr<SampleOptions>> sample_clause) {
-	if (at_clause) {
-		base_table_name->at_clause = std::move(*at_clause);
-	}
-	if (sample_clause) {
-		base_table_name->sample = std::move(*sample_clause);
-	}
-	return std::move(base_table_name);
+	return TransformBaseTableRef(transformer, table_alias_colon, std::move(base_table_name), {}, std::move(at_clause),
+	                             std::move(sample_clause));
 }
 
-unique_ptr<TableRef>
-PEGTransformerFactory::TransformNearestParensTableRef(PEGTransformer &transformer, unique_ptr<TableRef> table_ref,
-                                                      optional<unique_ptr<SampleOptions>> sample_clause) {
-	if (!sample_clause) {
-		return table_ref;
-	}
-	auto select_statement = make_uniq<SelectStatement>();
-	auto select_node = make_uniq<SelectNode>();
-	select_node->select_list.push_back(make_uniq<StarExpression>());
-	select_node->from_table = std::move(table_ref);
-	select_statement->node = std::move(select_node);
-	auto subquery = make_uniq<SubqueryRef>(std::move(select_statement));
-	subquery->lateral = SubqueryLateralType::FROM_CLAUSE_WRAPPER;
-	subquery->sample = std::move(*sample_clause);
-	return std::move(subquery);
+unique_ptr<TableRef> PEGTransformerFactory::TransformNearestParensTableRef(
+    PEGTransformer &transformer, const optional<Identifier> &table_alias_colon, unique_ptr<TableRef> table_ref,
+    optional<unique_ptr<SampleOptions>> sample_clause) {
+	return TransformParensTableRef(transformer, table_alias_colon, std::move(table_ref), {}, std::move(sample_clause));
 }
 
 bool PEGTransformerFactory::TransformNearestApprox(PEGTransformer &transformer) {
@@ -1116,6 +1103,7 @@ PEGTransformerFactory::TransformWithStatement(PEGTransformer &transformer, const
                                               const optional<vector<string>> &column_aliases,
                                               optional<vector<unique_ptr<ParsedExpression>>> using_key,
                                               const optional<bool> &materialized, unique_ptr<TableRef> cte_body) {
+	VerifyNonEmptyName(col_id_or_string, "CTE");
 	auto result = make_uniq<CommonTableExpressionInfo>();
 	auto cte_name = col_id_or_string;
 	if (column_aliases) {
@@ -1440,6 +1428,7 @@ unique_ptr<TableRef> PEGTransformerFactory::TransformBaseTableRef(PEGTransformer
 
 Identifier PEGTransformerFactory::TransformTableAliasColon(PEGTransformer &transformer,
                                                            const Identifier &col_id_or_string) {
+	VerifyNonEmptyName(col_id_or_string, "table alias");
 	return col_id_or_string;
 }
 
@@ -1599,6 +1588,7 @@ TableAlias PEGTransformerFactory::TransformTableAliasAs(PEGTransformer &transfor
                                                         const optional<vector<string>> &column_aliases) {
 	TableAlias result;
 	result.name = identifier_or_string_literal.Name();
+	VerifyNonEmptyName(result.name, "table alias");
 	if (column_aliases) {
 		result.column_name_alias = StringsToIdentifiers(*column_aliases);
 	}
@@ -1608,6 +1598,7 @@ TableAlias PEGTransformerFactory::TransformTableAliasAs(PEGTransformer &transfor
 TableAlias PEGTransformerFactory::TransformTableAliasWithoutAs(PEGTransformer &transformer,
                                                                const Identifier &identifier,
                                                                const optional<vector<string>> &column_aliases) {
+	VerifyNonEmptyName(identifier, "table alias");
 	TableAlias result;
 	result.name = identifier;
 	if (column_aliases) {
@@ -1647,9 +1638,6 @@ JoinQualifier PEGTransformerFactory::TransformUsingClause(PEGTransformer &transf
                                                           const vector<Identifier> &column_name) {
 	JoinQualifier result;
 	for (auto &col_identifier : column_name) {
-		if (col_identifier.empty()) {
-			throw ParserException("Column identifier cannot be empty");
-		}
 		result.using_columns.push_back(col_identifier);
 	}
 	return result;

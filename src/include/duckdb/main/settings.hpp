@@ -13,6 +13,39 @@
 
 namespace duckdb {
 
+enum class AccessMode : uint8_t;
+enum class AllowParserOverride : uint8_t;
+enum class ArrowFormatVersion : uint8_t;
+enum class BitpackingMode : uint8_t;
+enum class CacheValidationMode : uint8_t;
+enum class CheckpointAbort : uint8_t;
+enum class CheckpointOnDetach : uint8_t;
+enum class CompressionType : uint8_t;
+enum class DebugInitialize : uint8_t;
+enum class DebugOrderVerification : uint8_t;
+enum class DebugProgressVerification : uint8_t;
+enum class DebugStatementVerification : uint8_t;
+enum class DebugVectorVerification : uint8_t;
+enum class DebugVerificationMode : uint8_t;
+enum class DefaultOrderByNullType : uint8_t;
+enum class DialectCompatibilityMode : uint8_t;
+enum class ExplainOutputType : uint8_t;
+enum class ExternalFileCacheRequestSizing : uint8_t;
+enum class FileSyncMode : uint8_t;
+enum class IdentifierCaseMode : uint8_t;
+enum class ImplicitLateralSubqueries : uint8_t;
+enum class LambdaSyntax : uint8_t;
+enum class OrderType : uint8_t;
+enum class PhysicalTableScanExecutionStrategy : uint8_t;
+enum class ProfilingCoverage : uint8_t;
+enum class RegexMatchOperatorSemantics : uint8_t;
+enum class ShowBehaviorType : uint8_t;
+enum class StorageBlockPrefetch : uint8_t;
+enum class TableFunctionIdentifierConversion : uint8_t;
+enum class ThreadPinMode : uint8_t;
+enum class TransactionInvalidationPolicy : uint8_t;
+enum class WindowAggregationMode : uint32_t;
+
 class Context;
 
 template <class T>
@@ -1090,6 +1123,20 @@ struct DebugSkipCheckpointOnCommitSetting {
 	static constexpr bool IsDeprecated = false;
 	static constexpr const char *DefaultValue = "false";
 	static constexpr SettingScopeTarget Scope = SettingScopeTarget::GLOBAL_DEFAULT;
+	static constexpr idx_t SettingIndex = NEXT_SETTING_INDEX();
+};
+
+struct DebugVariantKeyEncodingVersionSetting {
+	using RETURN_TYPE = idx_t;
+	static constexpr const char *Name = "debug_variant_key_encoding_version";
+	static constexpr const char *Description =
+	    "Record this variant_comparator encoding version for the VARIANT keys of checkpointed indexes, as if another "
+	    "engine had computed them (0: the version this engine computes).";
+	static constexpr const char *InputType = "UBIGINT";
+	static constexpr bool IsDebug = true;
+	static constexpr bool IsDeprecated = false;
+	static constexpr const char *DefaultValue = "0";
+	static constexpr SettingScopeTarget Scope = SettingScopeTarget::GLOBAL_ONLY;
 	static constexpr idx_t SettingIndex = NEXT_SETTING_INDEX();
 };
 
