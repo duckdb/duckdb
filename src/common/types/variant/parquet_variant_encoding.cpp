@@ -12,7 +12,6 @@
 #include "duckdb/common/types/variant.hpp"
 #include "duckdb/function/scalar/variant_utils.hpp"
 #include "duckdb/function/variant/variant_shredding.hpp"
-#include "duckdb/common/operator/cast_operators.hpp"
 #include "duckdb/common/assert.hpp"
 #include "duckdb/common/enum_util.hpp"
 #include "duckdb/common/exception.hpp"
@@ -27,8 +26,10 @@
 #include "duckdb/common/string_map_set.hpp"
 #include "duckdb/common/typedefs.hpp"
 #include "duckdb/common/types.hpp"
+#include "duckdb/common/types/hugeint.hpp"
 #include "duckdb/common/types/selection_vector.hpp"
 #include "duckdb/common/types/string_type.hpp"
+#include "duckdb/common/types/uhugeint.hpp"
 #include "duckdb/common/types/uuid.hpp"
 #include "duckdb/common/types/validity_mask.hpp"
 #include "duckdb/common/types/value.hpp"
@@ -244,13 +245,6 @@ vector<idx_t> GetChildIndices(const UnifiedVariantVectorData &variant, idx_t row
 //! The size of a DECIMAL(38, 0) encoded value: the scale byte and the 16 byte payload
 static constexpr idx_t WIDE_INTEGER_DECIMAL_SIZE = 1 + sizeof(hugeint_t);
 
-//! INT128, UINT64 and UINT128 are written as an INT64 if their value fits one, and as a DECIMAL(38, 0) otherwise - the
-//! widest integer the Parquet VARIANT encoding has
-static bool WideIntegerFitsInt64(hugeint_t value) {
-	return value >= hugeint_t(NumericLimits<int64_t>::Minimum()) &&
-	       value <= hugeint_t(NumericLimits<int64_t>::Maximum());
-}
-
 [[noreturn]] static void ThrowWideIntegerTooLarge(VariantLogicalType type_id) {
 	throw InvalidInputException(
 	    "Can't convert VARIANT of type '%s' to Parquet VARIANT - the value does not fit a DECIMAL(38, 0)",
@@ -266,15 +260,12 @@ static hugeint_t GetWideIntegerValue(const UnifiedVariantVectorData &variant, id
 	case VariantLogicalType::UINT64:
 		value = hugeint_t(0, Load<uint64_t>(ptr));
 		break;
-	case VariantLogicalType::UINT128: {
-		auto unsigned_value = Load<uhugeint_t>(ptr);
-		if (unsigned_value.upper > static_cast<uint64_t>(NumericLimits<int64_t>::Maximum())) {
+	case VariantLogicalType::UINT128:
+		if (!Uhugeint::TryCast(Load<uhugeint_t>(ptr), value)) {
 			// the value is above 2^127 - 1, so it does not fit a hugeint_t at all
 			ThrowWideIntegerTooLarge(type_id);
 		}
-		value = hugeint_t(static_cast<int64_t>(unsigned_value.upper), unsigned_value.lower);
 		break;
-	}
 	default:
 		D_ASSERT(type_id == VariantLogicalType::INT128);
 		value = Load<hugeint_t>(ptr);
@@ -368,7 +359,8 @@ static idx_t AnalyzePrimitiveValueData(const UnifiedVariantVectorData &variant, 
 	case VariantLogicalType::UINT128:
 	case VariantLogicalType::INT128: {
 		auto value = GetWideIntegerValue(variant, row, values_index, type_id);
-		total_size += WideIntegerFitsInt64(value) ? sizeof(int64_t) : WIDE_INTEGER_DECIMAL_SIZE;
+		int64_t int64_value;
+		total_size += Hugeint::TryCast(value, int64_value) ? sizeof(int64_t) : WIDE_INTEGER_DECIMAL_SIZE;
 		break;
 	}
 	case VariantLogicalType::INTERVAL:
@@ -679,9 +671,10 @@ static void WritePrimitiveValueData(const UnifiedVariantVectorData &variant, idx
 	case VariantLogicalType::UINT128:
 	case VariantLogicalType::INT128: {
 		auto value = GetWideIntegerValue(variant, row, values_index, type_id);
-		if (WideIntegerFitsInt64(value)) {
+		int64_t int64_value;
+		if (Hugeint::TryCast(value, int64_value)) {
 			WritePrimitiveTypeHeader<VariantPrimitiveType::INT64>(value_data);
-			Store<int64_t>(static_cast<int64_t>(value.lower), value_data);
+			Store<int64_t>(int64_value, value_data);
 			value_data += sizeof(int64_t);
 		} else {
 			WritePrimitiveTypeHeader<VariantPrimitiveType::DECIMAL16>(value_data);

@@ -18,17 +18,34 @@ INT64	1
 DECIMAL(38, 0)	9223372036854775808
 DECIMAL(38, 0)	18446744073709551615
 
+# UINT32 is stored as an 8 byte INT64, so values above INT32_MAX survive the roundtrip
+statement ok
+COPY (
+	SELECT {'a': x}::VARIANT AS v
+	FROM (VALUES (1::UINTEGER), (4294967295::UINTEGER)) t(x)
+) TO '{TEST_DIR}/variant_wide_uint32.parquet'
+
+query II
+SELECT variant_typeof(v.a), v.a::UINTEGER FROM '{TEST_DIR}/variant_wide_uint32.parquet' ORDER BY 2
+----
+INT64	1
+INT64	4294967295
+
 # INT128 values that fit an INT64 stay INT64, the rest becomes a DECIMAL(38,0)
 statement ok
 COPY (
 	SELECT {'a': x}::VARIANT AS v
-	FROM (VALUES ((-9223372036854775809)::HUGEINT), (92233720368547758080::HUGEINT)) t(x)
+	FROM (VALUES ((-9223372036854775809)::HUGEINT), ((-9223372036854775808)::HUGEINT), ((-5)::HUGEINT),
+	             (9223372036854775807::HUGEINT), (92233720368547758080::HUGEINT) t(x)
 ) TO '{TEST_DIR}/variant_wide_int128.parquet'
 
 query II
 SELECT variant_typeof(v.a), v.a::HUGEINT FROM '{TEST_DIR}/variant_wide_int128.parquet' ORDER BY 2
 ----
 DECIMAL(38, 0)	-9223372036854775809
+INT64	-9223372036854775808
+INT64	-5
+INT64	9223372036854775807
 DECIMAL(38, 0)	92233720368547758080
 
 # UINT128 values above INT64_MAX are written as a DECIMAL(38,0) as well
