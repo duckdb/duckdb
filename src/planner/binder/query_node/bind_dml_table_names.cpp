@@ -187,20 +187,10 @@ BoundStatement Binder::BindDMLTableNames(QueryNode &node) {
 			if (left.size() > 1 && (!source_key || source_key->bindings.size() != left.size())) {
 				continue;
 			}
-			auto key = make_uniq<UsingColumnSet>();
-			if (source_key) {
-				key->bindings = source_key->bindings;
-			} else {
-				key->bindings.push_back(source_alias);
-			}
+			auto &source_binding = source_key ? source_key->primary_binding : source_alias;
 			auto &target_binding = right.front().get().GetBindingAlias();
-			key->bindings.push_back(target_binding);
-			auto join_type = merge.GetJoinType();
-			if (join_type == JoinType::RIGHT) {
-				key->primary_binding = target_binding;
-			} else if (join_type != JoinType::OUTER) {
-				key->primary_binding = source_key ? source_key->primary_binding : source_alias;
-			}
+			auto key =
+			    make_uniq<UsingColumnSet>(merge.GetJoinType(), source_binding, target_binding, source_key, nullptr);
 			reads->bind_context.TransferUsingBinding(source->bind_context, source_key, *key, column);
 			AddUsingBindingSet(std::move(key));
 		}

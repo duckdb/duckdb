@@ -1608,6 +1608,15 @@ TEST_CASE("GetTableNames resolves MERGE USING keys in matched actions", "[api]")
 	check("tv", "k", by_source + by_target, "text_dep", 20);
 	check("ta", "ta.k", "", "int_dep", 10);
 	check("ta", "sa.k", by_source, "text_dep", 20);
+
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE sb(k INTEGER); INSERT INTO sb VALUES (1)"));
+	const string chained = "MERGE INTO ta USING (sb RIGHT JOIN sa USING (k)) USING (k) "
+	                       "WHEN MATCHED THEN UPDATE SET n = dep(k) RETURNING n";
+	for (bool qualified : {false, true}) {
+		CHECK(con.GetTableNames(chained, qualified) == unordered_set<string> {"ta", "sb", "sa", "text_dep"});
+	}
+	auto result = con.Query(chained);
+	REQUIRE(CHECK_COLUMN(result, 0, {20}));
 }
 
 TEST_CASE("GetTableNames replays unpacked replacements beyond a derived table alias list", "[api]") {

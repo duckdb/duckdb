@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/common/identifier.hpp"
+#include "duckdb/common/enums/join_type.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/common/case_insensitive_map.hpp"
 #include "duckdb/common/column_index.hpp"
@@ -32,6 +33,9 @@ class TableCatalogEntry;
 class TableFunctionCatalogEntry;
 
 struct UsingColumnSet {
+	UsingColumnSet(JoinType type, const BindingAlias &left, const BindingAlias &right,
+	               optional_ptr<UsingColumnSet> left_set, optional_ptr<UsingColumnSet> right_set);
+
 	BindingAlias primary_binding;
 	vector<BindingAlias> bindings;
 };
