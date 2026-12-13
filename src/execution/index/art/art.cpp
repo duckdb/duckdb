@@ -946,6 +946,7 @@ bool ART::Scan(IndexScanState &state, RowIdVectorOutput &row_ids) const {
 
 ARTSearchResult ART::ScanInternal(IndexScanState &state, RowIdVectorOutput &row_ids) const {
 	auto &scan_state = state.Cast<ARTIndexScanState>();
+	row_ids.SetMayHaveDuplicates(!row_ids.Empty() || scan_state.scan_type == ARTScanType::BATCH_EQUALITY);
 	switch (scan_state.scan_type) {
 	case ARTScanType::EQUALITY: {
 		D_ASSERT(!scan_state.batch_equality_keys);

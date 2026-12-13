@@ -93,6 +93,14 @@ public:
 		// No-op: we don't need keys for row ID output.
 	}
 
+	bool Empty() const {
+		return row_ids.empty();
+	}
+	//! Set whether incoming row IDs may contain duplicates across multiple scans or probes.
+	void SetMayHaveDuplicates(bool may_have_duplicates_p) {
+		may_have_duplicates = may_have_duplicates_p;
+	}
+
 	//! Clear all collection state while retaining reusable vector storage.
 	void Reset();
 	//! Normalize and transfer ownership of the contiguous Row IDs.
@@ -104,6 +112,8 @@ private:
 private:
 	unsafe_vector<row_t> row_ids;
 	const idx_t capacity;
+	bool strictly_increasing = true;
+	bool may_have_duplicates = true;
 };
 
 //! Output policy for scanning keys and row IDs.
