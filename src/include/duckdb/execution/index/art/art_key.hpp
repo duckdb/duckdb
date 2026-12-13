@@ -36,11 +36,6 @@ public:
 	}
 
 	template <class T>
-	static inline ARTKey CreateARTKey(ArenaAllocator &allocator, Value &value) {
-		return CreateARTKey(allocator, value.GetValueUnsafe<T>());
-	}
-
-	template <class T>
 	static inline void CreateARTKey(ArenaAllocator &allocator, ARTKey &key, T value) {
 		key.data = ARTKey::CreateData<T>(allocator, value);
 		key.len = sizeof(value);
@@ -57,8 +52,6 @@ public:
 		memcpy(new_data, data, len);
 		return ARTKey(new_data, len);
 	}
-
-	static ARTKey CreateKey(ArenaAllocator &allocator, const Value &value, StorageVersion storage_version);
 
 public:
 	data_t &operator[](idx_t i) {

@@ -121,10 +121,6 @@ static ARTKey EncodeValueKey(ALLOCATE &&allocate, const Value &value, StorageVer
 	}
 }
 
-ARTKey ARTKey::CreateKey(ArenaAllocator &allocator, const Value &value, StorageVersion storage_version) {
-	return EncodeValueKey([&](idx_t len) { return allocator.Allocate(len); }, value, storage_version);
-}
-
 bool ARTKey::operator>(const ARTKey &key) const {
 	for (idx_t i = 0; i < MinValue(len, key.len); i++) {
 		if (data[i] > key.data[i]) {
