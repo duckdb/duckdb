@@ -609,10 +609,12 @@ static bool WaitUntil(const std::function<bool()> &condition) {
 
 //! The time a step that must not happen gets to show up
 static constexpr int64_t SCHEDULE_HOLD_MS = 200;
+//! The time a statement gets to reach a lock it then waits for, where the test cannot observe the wait
+static constexpr int64_t SCHEDULE_REACH_MS = 1000;
 
-//! Polls the condition for the hold time and returns whether it stayed false
-static bool StaysFalse(const std::function<bool()> &condition) {
-	auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(SCHEDULE_HOLD_MS);
+//! Polls the condition for the given time and returns whether it stayed false
+static bool StaysFalse(const std::function<bool()> &condition, int64_t hold_ms = SCHEDULE_HOLD_MS) {
+	auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(hold_ms);
 	while (std::chrono::steady_clock::now() < deadline) {
 		if (condition()) {
 			return false;
@@ -634,6 +636,70 @@ static DataTable &GetTable(Connection &con, const string &name) {
 	                                            QualifiedName(INVALID_CATALOG, DEFAULT_SCHEMA, Identifier(name)))
 	    .GetStorage();
 }
+
+//! A statement of a schedule that runs in its own thread. The thread shares the state, so it can outlive a test that
+//! gave it up after the deadline.
+struct ScheduledStatement {
+	struct State {
+		unique_ptr<QueryResult> result;
+		atomic<bool> done {false};
+	};
+
+	ScheduledStatement(Connection &con, const string &query) : state(make_shared_ptr<State>()) {
+		auto shared_state = state;
+		auto connection = &con;
+		runner = thread([shared_state, connection, query]() {
+			shared_state->result = connection->Query(query);
+			shared_state->done = true;
+		});
+	}
+
+	bool Done() const {
+		return state->done.load();
+	}
+	unique_ptr<QueryResult> &Result() const {
+		return state->result;
+	}
+	//! Joins the thread if the statement finishes before the deadline, otherwise detaches it and returns false
+	bool Finish() {
+		bool finished = WaitUntil([this]() { return Done(); });
+		if (finished) {
+			runner.join();
+		} else {
+			runner.detach();
+		}
+		return finished;
+	}
+
+	shared_ptr<State> state;
+	thread runner;
+};
+
+//! The database of a schedule with the connection that owns the transaction and the one that joins it. It is leaked
+//! if a statement does not finish, so the test fails instead of hanging or crashing.
+struct ScheduleDatabase {
+	ScheduleDatabase()
+	    : db(make_uniq<DuckDB>(nullptr)), owner(make_uniq<Connection>(*db)), joined(make_uniq<Connection>(*db)) {
+	}
+
+	//! Finishes the statements and returns whether all of them finished before their deadline
+	bool Finish(const vector<std::reference_wrapper<ScheduledStatement>> &statements) {
+		bool finished = true;
+		for (auto &statement : statements) {
+			finished = statement.get().Finish() && finished;
+		}
+		if (!finished) {
+			owner.release();
+			joined.release();
+			db.release();
+		}
+		return finished;
+	}
+
+	unique_ptr<DuckDB> db;
+	unique_ptr<Connection> owner;
+	unique_ptr<Connection> joined;
+};
 
 // The schedules below hold a statement at a point they need with the functions above and wait for every other step
 // with a deadline. The results of the steps are checked after the threads were joined.
@@ -1105,9 +1171,9 @@ static idx_t IndexMemorySize(IndexEntry &entry) {
 
 TEST_CASE("ALTER TABLE ADD PRIMARY KEY waits for a DELETE of a joined connection that holds the new-index lock",
           "[api][transaction]") {
-	DuckDB db(nullptr);
-	Connection owner(db);
-	Connection deleter(db);
+	ScheduleDatabase schedule;
+	auto &owner = *schedule.owner;
+	auto &deleter = *schedule.joined;
 	RegisterHolds(owner);
 	// the delete gives the delete index of the first unique constraint its keys under the lock, then waits for the
 	// second one, which the test holds
@@ -1139,34 +1205,24 @@ TEST_CASE("ALTER TABLE ADD PRIMARY KEY waits for a DELETE of a joined connection
 	auto k_handle = make_uniq<IndexWriteHandle<BoundIndex>>(k_entry->GetWriteHandle<BoundIndex>());
 
 	// the delete scans the table before it joins, so it holds no lock of the storage while it waits
-	unique_ptr<QueryResult> delete_result;
-	thread deletes([&]() {
-		delete_result = deleter.Query("DELETE FROM p USING range(1000000) r(k) WHERE p.i = r.k AND p.i >= 98");
-	});
+	ScheduledStatement deletes(deleter, "DELETE FROM p USING range(10000) r(k) WHERE p.i = r.k AND p.i >= 98");
 	bool delete_under_lock = WaitUntil([&]() { return IndexMemorySize(*j_entry) > j_size_before; });
 
 	// the alter is held after it bound the new table, right before it replaces the table under the lock
 	alter_hold.Arm();
-	unique_ptr<QueryResult> alter_result;
-	atomic<bool> alter_done {false};
-	thread alter([&]() {
-		alter_result = owner.Query("ALTER TABLE p ADD PRIMARY KEY (i)");
-		alter_done = true;
-	});
+	ScheduledStatement alter(owner, "ALTER TABLE p ADD PRIMARY KEY (i)");
 	bool alter_held = WaitUntil([&]() { return alter_hold.held.load(); });
 	alter_hold.Release();
-	bool alter_waits = StaysFalse([&]() { return alter_done.load(); });
+	bool alter_waits = StaysFalse([&]() { return alter.Done(); });
 	// the delete finishes, then the alter replaces the table
 	k_handle.reset();
-	deletes.join();
-	bool alter_finished = WaitUntil([&]() { return alter_done.load(); });
-	alter.join();
+	bool finished = schedule.Finish({deletes, alter});
 	REQUIRE(delete_under_lock);
 	REQUIRE(alter_held);
 	REQUIRE(alter_waits);
-	REQUIRE(alter_finished);
-	REQUIRE_NO_FAIL(*delete_result);
-	REQUIRE_NO_FAIL(*alter_result);
+	REQUIRE(finished);
+	REQUIRE_NO_FAIL(*deletes.Result());
+	REQUIRE_NO_FAIL(*alter.Result());
 	RequireValue(owner, "SELECT count(*) FROM p", 97);
 	// the deleted keys are free in the transaction and after the commit
 	REQUIRE_NO_FAIL(deleter.Query("INSERT INTO p VALUES (99, 99, 99)"));
@@ -1181,9 +1237,9 @@ TEST_CASE("ALTER TABLE ADD PRIMARY KEY waits for a DELETE of a joined connection
 
 TEST_CASE("A DELETE of a joined connection planned before ALTER TABLE ADD COLUMN fails with a transaction conflict",
           "[api][transaction]") {
-	DuckDB db(nullptr);
-	Connection owner(db);
-	Connection deleter(db);
+	ScheduleDatabase schedule;
+	auto &owner = *schedule.owner;
+	auto &deleter = *schedule.joined;
 	RegisterHolds(owner);
 	REQUIRE_NO_FAIL(owner.Query("SET threads = 1"));
 	REQUIRE_NO_FAIL(owner.Query("CREATE TABLE p(i BIGINT, j BIGINT)"));
@@ -1194,20 +1250,18 @@ TEST_CASE("A DELETE of a joined connection planned before ALTER TABLE ADD COLUMN
 
 	// the delete of the appended rows is held after it scanned the table, before it deletes
 	delete_hold.Arm();
-	unique_ptr<QueryResult> delete_result;
-	thread deletes([&]() {
-		delete_result =
-		    deleter.Query("DELETE FROM p USING range(1000000) r(k) WHERE p.i = r.k AND hold_delete(p.i + r.k) >= 100");
-	});
+	ScheduledStatement deletes(
+	    deleter, "DELETE FROM p USING range(10000) r(k) WHERE p.i = r.k AND hold_delete(p.i + r.k) >= 100");
 	bool delete_held = WaitUntil([&]() { return delete_hold.held.load(); });
 	// the alter replaces the table and its storage without the new-index lock
 	auto alter_result = owner.Query("ALTER TABLE p ADD COLUMN k INTEGER");
 	delete_hold.Release();
-	deletes.join();
+	bool finished = schedule.Finish({deletes});
 	REQUIRE(delete_held);
+	REQUIRE(finished);
 	REQUIRE_NO_FAIL(*alter_result);
-	REQUIRE_FAIL(delete_result);
-	REQUIRE(StringUtil::Contains(delete_result->GetError(), "Transaction conflict"));
+	REQUIRE_FAIL(deletes.Result());
+	REQUIRE(StringUtil::Contains(deletes.Result()->GetError(), "Transaction conflict"));
 	// the failed delete aborted the transaction and the database stays usable
 	REQUIRE_NO_FAIL(owner.Query("ROLLBACK"));
 	REQUIRE_NO_FAIL(deleter.Query("ROLLBACK"));
