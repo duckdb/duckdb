@@ -9,6 +9,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "duckdb/common/enums/optimizer_type.hpp"
 #include "duckdb/common/types/decimal.hpp"
 #include "duckdb/main/settings.hpp"
 

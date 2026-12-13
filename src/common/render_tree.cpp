@@ -1,6 +1,7 @@
 #include "duckdb/common/render_tree.hpp"
 #include "duckdb/common/enum_util.hpp"
 #include "duckdb/main/profiler/profiling_node.hpp"
+#include "duckdb/parallel/pipeline.hpp"
 #include "duckdb/execution/operator/aggregate/physical_hash_aggregate.hpp"
 #include "duckdb/execution/operator/join/physical_delim_join.hpp"
 #include "duckdb/execution/operator/scan/physical_positional_scan.hpp"

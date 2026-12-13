@@ -8,9 +8,9 @@ handles:
   context_state:
     description: |
       A borrowed opaque handle to connection state being set up, received by the init callback of
-      `[[context_get_or_create_state]]` or `[[connection_get_or_create_state]]` and valid only for the duration of
-      that call. Configure it with `[[context_state_set_user_data]]` and the callback setters; whatever is not set
-      stays inert.
+      `[[context_get_or_create_state]]` or `[[connection_get_or_create_state]]` and valid only for the duration of that
+      call. Configure it with `[[context_state_set_user_data]]` and the callback setters; whatever is not set stays
+      inert.
 
   context_state_profile:
     description: |
@@ -22,10 +22,10 @@ callbacks:
     description: |
       Sets up the connection state of a key that has none yet.
 
-      Runs outside the lock of the connection's registered states, so it may use the context, state functions
-      included. When the key gets registered while the init runs, by another thread or by the init itself, the state
-      registered first is kept, and the one this init set up is released as if the init had failed. A failure
-      reported through `err` leaves the key unregistered and fails the call that triggered the init.
+      Runs outside the lock of the connection's registered states, so it may use the context, state functions included.
+      When the key gets registered while the init runs, by another thread or by the init itself, the state registered
+      first is kept, and the one this init set up is released as if the init had failed. A failure reported through
+      `err` leaves the key unregistered and fails the call that triggered the init.
     parameters:
       context:
         type: context
@@ -45,12 +45,12 @@ callbacks:
 
   context_state_query_begin_callback:
     description: |
-      Called when a query starts on the connection, before any of it runs. Called at most once per query, also for
-      the queries DuckDB runs on behalf of another. No transaction is guaranteed to be active.
+      Called when a query starts on the connection, before any of it runs. Called at most once per query, also for the
+      queries DuckDB runs on behalf of another. No transaction is guaranteed to be active.
 
-      An error reported through `err` fails the query. The query still ends: the query end callbacks of all states,
-      the rejecting one included, receive the error, and a transaction the query started is rolled back. Inside an
-      explicit transaction the failure aborts the transaction, as any failed query does.
+      An error reported through `err` fails the query. The query still ends: the query end callbacks of all states, the
+      rejecting one included, receive the error, and a transaction the query started is rolled back. Inside an explicit
+      transaction the failure aborts the transaction, as any failed query does.
     parameters:
       context:
         type: context
@@ -67,8 +67,8 @@ callbacks:
 
   context_state_query_end_callback:
     description: |
-      Called when a query ends on the connection, whether it succeeded, failed or was cancelled. The place to drop
-      what was only meant to last for one query. No transaction is guaranteed to be active.
+      Called when a query ends on the connection, whether it succeeded, failed or was cancelled. The place to drop what
+      was only meant to last for one query. No transaction is guaranteed to be active.
 
       The callback cannot fail: there is nothing left to fail.
     parameters:
@@ -84,19 +84,21 @@ callbacks:
         indirection: 1
         const: true
         kind: IN
-        description: The message of the error that ended the query, or null if it succeeded. Borrowed for the duration of the call.
+        description: The message of the error that ended the query, or null if it succeeded. Borrowed for the duration
+          of the call.
       error_length:
         type: idx
-        description: The length of `error` in bytes. `error` need not be null-terminated, and is NULL together with a length of 0.
+        description: The length of `error` in bytes. `error` need not be null-terminated, and is NULL together with a
+          length of 0.
     return_type: void
 
   context_state_transaction_begin_callback:
     description: |
       Called when a transaction starts on the connection, explicitly or automatically. The transaction is active.
 
-      An error reported through `err` fails the statement starting the transaction and rolls the transaction back:
-      the transaction rollback callbacks of all states run. A query whose transaction is rejected this way does not
-      begin, and its query begin and end callbacks do not run.
+      An error reported through `err` fails the statement starting the transaction and rolls the transaction back: the
+      transaction rollback callbacks of all states run. A query whose transaction is rejected this way does not begin,
+      and its query begin and end callbacks do not run.
     parameters:
       context:
         type: context
@@ -115,7 +117,8 @@ callbacks:
     description: |
       Called when a transaction ends on the connection: after it committed, or after it was rolled back, either
       explicitly or because its statement failed. A transaction whose commit fails is reported as rolled back. No
-      transaction is active any longer.
+      transaction is active any longer, and none can begin until the callbacks return: a call through the context of a
+      virtual file system callback reached from here, such as a secret lookup, fails with `ERROR_DATABASE_TRANSACTION`.
 
       The callback cannot fail: the transaction has already ended, and its fate does not depend on the callback.
     parameters:
@@ -149,18 +152,18 @@ callbacks:
 functions:
   context_get_or_create_state:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-17" ]
+      - ["unstable", "v2.1.0", "2026-11-17"]
     description: |
       Gets the state registered under a key on the connection of a context, creating it first if there is none.
 
-      The init callback sets up a new state. When several threads race to get the same key, each may run its init,
-      but only one state is registered, and all of them receive it. The state lives until `[[context_remove_state]]`
-      or until the connection is destroyed, and then releases its user data through the destructor bundled with it.
-      The data pointer received is the state's user data, valid for as long as the state is.
+      The init callback sets up a new state. When several threads race to get the same key, each may run its init, but
+      only one state is registered, and all of them receive it. The state lives until `[[context_remove_state]]` or
+      until the connection is destroyed, and then releases its user data through the destructor bundled with it. The
+      data pointer received is the state's user data, valid for as long as the state is.
 
       Keys are case-sensitive and shared by everything that registers state on the connection, DuckDB's extensions
-      included: prefix them with the name of the extension. A key held by something that is not state of this API
-      fails the call.
+      included: prefix them with the name of the extension. A key held by something that is not state of this API fails
+      the call.
     parameters:
       context:
         type: context
@@ -173,7 +176,8 @@ functions:
         description: The key of the state. Borrowed and copied.
       key_length:
         type: idx
-        description: The length of `key` in bytes. `key` need not be null-terminated and may be NULL only when this is 0.
+        description: The length of `key` in bytes. `key` need not be null-terminated and may be NULL only when this is
+          0.
       init:
         type: context_state_init_callback
         description: Sets up the state if the key has none yet.
@@ -189,12 +193,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   connection_get_or_create_state:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-17" ]
+      - ["unstable", "v2.1.0", "2026-11-17"]
     description: |
       Gets the state registered under a key on a connection, creating it first if there is none. The same as
       `[[context_get_or_create_state]]`, for a connection that is not seen from inside DuckDB.
@@ -212,7 +217,8 @@ functions:
         description: The key of the state. Borrowed and copied.
       key_length:
         type: idx
-        description: The length of `key` in bytes. `key` need not be null-terminated and may be NULL only when this is 0.
+        description: The length of `key` in bytes. `key` need not be null-terminated and may be NULL only when this is
+          0.
       init:
         type: context_state_init_callback
         description: Sets up the state if the key has none yet.
@@ -228,17 +234,18 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   context_get_state:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-17" ]
+      - ["unstable", "v2.1.0", "2026-11-17"]
     description: |
       Looks up the state registered under a key on the connection of a context, without creating it.
 
-      `found` receives false if there is no state under the key, and `data` is then left untouched. The data pointer
-      is valid until the state is removed or the connection is destroyed.
+      `found` receives false if there is no state under the key, and `data` is then left untouched. The data pointer is
+      valid until the state is removed or the connection is destroyed.
     parameters:
       context:
         type: context
@@ -251,7 +258,8 @@ functions:
         description: The key of the state. Borrowed for the duration of the call.
       key_length:
         type: idx
-        description: The length of `key` in bytes. `key` need not be null-terminated and may be NULL only when this is 0.
+        description: The length of `key` in bytes. `key` need not be null-terminated and may be NULL only when this is
+          0.
       found:
         type: bool
         indirection: 1
@@ -265,12 +273,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   connection_get_state:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-17" ]
+      - ["unstable", "v2.1.0", "2026-11-17"]
     description: Looks up the state registered under a key on a connection. The same as `[[context_get_state]]`.
     role: method
     belongs_to: connection
@@ -286,7 +295,8 @@ functions:
         description: The key of the state. Borrowed for the duration of the call.
       key_length:
         type: idx
-        description: The length of `key` in bytes. `key` need not be null-terminated and may be NULL only when this is 0.
+        description: The length of `key` in bytes. `key` need not be null-terminated and may be NULL only when this is
+          0.
       found:
         type: bool
         indirection: 1
@@ -300,21 +310,22 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   context_remove_state:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-17" ]
+      - ["unstable", "v2.1.0", "2026-11-17"]
     description: |
-      Removes the state registered under a key on the connection of a context, destroying its user data. Removing a
-      key that has no state is not an error.
+      Removes the state registered under a key on the connection of a context, destroying its user data. Removing a key
+      that has no state is not an error.
 
-      The callbacks of the state do not run for any later step of the query or transaction that is under way, and
-      the data pointer handed out earlier must not be used any longer. A step already in progress, such as a query
-      begin whose callback of another state removes this one, may still run the callback of this state; the user data
-      is then released when that step is over. The destructor of the user data runs outside the lock of the
-      connection's registered states, so it may use the connection.
+      The callbacks of the state do not run for any later step of the query or transaction that is under way, and the
+      data pointer handed out earlier must not be used any longer. A step already in progress, such as a query begin
+      whose callback of another state removes this one, may still run the callback of this state; the user data is then
+      released when that step is over. The destructor of the user data runs outside the lock of the connection's
+      registered states, so it may use the connection.
     parameters:
       context:
         type: context
@@ -327,16 +338,18 @@ functions:
         description: The key of the state. Borrowed for the duration of the call.
       key_length:
         type: idx
-        description: The length of `key` in bytes. `key` need not be null-terminated and may be NULL only when this is 0.
+        description: The length of `key` in bytes. `key` need not be null-terminated and may be NULL only when this is
+          0.
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   connection_remove_state:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-17" ]
+      - ["unstable", "v2.1.0", "2026-11-17"]
     description: Removes the state registered under a key on a connection. The same as `[[context_remove_state]]`.
     role: method
     belongs_to: connection
@@ -352,22 +365,24 @@ functions:
         description: The key of the state. Borrowed for the duration of the call.
       key_length:
         type: idx
-        description: The length of `key` in bytes. `key` need not be null-terminated and may be NULL only when this is 0.
+        description: The length of `key` in bytes. `key` need not be null-terminated and may be NULL only when this is
+          0.
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   context_state_set_user_data:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-17" ]
+      - ["unstable", "v2.1.0", "2026-11-17"]
     description: |
       Sets the user data of the state, handed to all of its callbacks.
 
       The opaque handle bundles the pointer with an optional destructor, invoked when the state is removed or its
-      connection is destroyed. If the state could not be created after all, because its init callback reported an
-      error or the key got registered meanwhile, the destructor is invoked right away.
+      connection is destroyed. If the state could not be created after all, because its init callback reported an error
+      or the key got registered meanwhile, the destructor is invoked right away.
     parameters:
       state:
         type: context_state
@@ -379,12 +394,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   context_state_set_query_begin_callback:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-17" ]
+      - ["unstable", "v2.1.0", "2026-11-17"]
     description: Sets the callback called when a query starts on the connection.
     parameters:
       state:
@@ -396,12 +412,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   context_state_set_query_end_callback:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-17" ]
+      - ["unstable", "v2.1.0", "2026-11-17"]
     description: Sets the callback called when a query ends on the connection.
     parameters:
       state:
@@ -413,12 +430,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   context_state_set_transaction_begin_callback:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-17" ]
+      - ["unstable", "v2.1.0", "2026-11-17"]
     description: Sets the callback called when a transaction starts on the connection.
     parameters:
       state:
@@ -430,12 +448,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   context_state_set_transaction_commit_callback:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-17" ]
+      - ["unstable", "v2.1.0", "2026-11-17"]
     description: Sets the callback called when a transaction on the connection committed.
     parameters:
       state:
@@ -447,12 +466,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   context_state_set_transaction_rollback_callback:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-17" ]
+      - ["unstable", "v2.1.0", "2026-11-17"]
     description: Sets the callback called when a transaction on the connection was rolled back.
     parameters:
       state:
@@ -464,12 +484,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   context_state_set_profiling_callback:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-17" ]
+      - ["unstable", "v2.1.0", "2026-11-17"]
     description: Sets the callback called when the profile of a query is written, to let the state add to it.
     parameters:
       state:
@@ -481,12 +502,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   context_state_profile_write:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-17" ]
+      - ["unstable", "v2.1.0", "2026-11-17"]
     description: Adds text to the profile being written. The text is borrowed and copied.
     parameters:
       profile:
@@ -500,9 +522,11 @@ functions:
         description: The text to add.
       text_length:
         type: idx
-        description: The length of `text` in bytes. `text` need not be null-terminated and may be NULL only when this is 0.
+        description: The length of `text` in bytes. `text` need not be null-terminated and may be NULL only when this is
+          0.
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR

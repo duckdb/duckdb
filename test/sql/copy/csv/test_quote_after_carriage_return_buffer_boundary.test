@@ -1,0 +1,27 @@
+# name: test/sql/copy/csv/test_quote_after_carriage_return_buffer_boundary.test
+# description: A quoted value behind a carriage return without a line feed is read from its quote when it crosses a buffer boundary
+# group: [csv]
+
+# the file is a\r\nx\r'0123456789abcdefghij0123456789'\r\ny\r\n: the second row ends at a carriage return
+# without a line feed, and the third row is a quoted value
+statement ok
+COPY (SELECT 'a' || chr(13) || chr(10) || 'x' || chr(13) || '''0123456789abcdefghij0123456789''' || chr(13) || chr(10) || 'y' || chr(13))
+TO '{TEMP_DIR}/quote_after_carriage_return.csv' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '|')
+
+query I
+SELECT a FROM read_csv('{TEMP_DIR}/quote_after_carriage_return.csv', auto_detect=false, delim=',', quote='''', escape='', new_line='\r\n', header=true, columns={'a': 'VARCHAR'})
+----
+x
+0123456789abcdefghij0123456789
+y
+
+foreach buffer_size 36 37 38 39 40 41 42 43 44 45 46 47 48
+
+query I
+SELECT a FROM read_csv('{TEMP_DIR}/quote_after_carriage_return.csv', auto_detect=false, delim=',', quote='''', escape='', new_line='\r\n', header=true, columns={'a': 'VARCHAR'}, max_line_size=36, buffer_size={buffer_size}, parallel=false)
+----
+x
+0123456789abcdefghij0123456789
+y
+
+endloop

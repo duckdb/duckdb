@@ -19,9 +19,9 @@ class ParquetDecodeUtils {
 	// Bitpacking
 	//===--------------------------------------------------------------------===//
 private:
-	static const uint64_t BITPACK_MASKS[];
-	static const uint64_t BITPACK_MASKS_SIZE;
-	static const uint8_t BITPACK_DLEN;
+	static constexpr uint8_t BITPACK_DLEN = 8;
+	static constexpr uint64_t BITPACK_MASKS_SIZE = sizeof(uint64_t) * BITPACK_DLEN + 1;
+	static const uint64_t BITPACK_MASKS[BITPACK_MASKS_SIZE];
 
 	static void CheckWidth(const uint8_t width) {
 		if (width >= BITPACK_MASKS_SIZE) {

@@ -153,6 +153,15 @@ struct VariantBuilder {
 		byte_offsets.push_back(static_cast<uint32_t>(blob.size()));
 	}
 
+	//! Emit a VARCHAR value
+	void EmitString(const string_t &str) {
+		type_ids.push_back(static_cast<uint8_t>(VariantLogicalType::VARCHAR));
+		//! see EmitNull for the narrowing of the offset
+		byte_offsets.push_back(static_cast<uint32_t>(blob.size()));
+		VariantBuilderAppendVarint(blob, NumericCast<uint32_t>(str.GetSize()));
+		VariantBuilderAppendBytes(blob, const_data_ptr_cast(str.GetData()), str.GetSize());
+	}
+
 	//! Emit an OBJECT value with 'n' children (assumed to be in lexicographic key order). 'key_fn(i)'
 	//! returns the (string_t) key of child i; 'emit_fn(i)' must emit exactly one value for child i.
 	template <class KEY_FN, class EMIT_FN>

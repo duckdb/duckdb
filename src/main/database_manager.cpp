@@ -358,6 +358,9 @@ void DatabaseManager::Alter(ClientContext &context, AlterInfo &info) {
 
 void DatabaseManager::RenameDatabase(ClientContext &context, const Identifier &old_name, const Identifier &new_name,
                                      OnEntryNotFound if_not_found) {
+	if (new_name.empty()) {
+		throw BinderException("Empty database name not supported");
+	}
 	if (AttachedDatabase::NameIsReserved(new_name)) {
 		throw BinderException("Database name %s cannot be used because it is a reserved name", new_name);
 	}

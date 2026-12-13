@@ -1,4 +1,5 @@
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
+#include "duckdb/common/static_string_table.hpp"
 #include "duckdb/function/partition_stats.hpp"
 #include "duckdb/storage/statistics/numeric_stats.hpp"
 #include "duckdb/storage/statistics/struct_stats.hpp"
@@ -525,8 +526,29 @@ bool MultiFileReader::ParseCopyOption(Context &context, const Identifier &key, c
 	return true;
 }
 
+bool MultiFileReader::IsOption(const Identifier &key) {
+	static constexpr const char *const OPTION_NAMES[] = {"filename",
+	                                                     "hive_partitioning",
+	                                                     "union_by_name",
+	                                                     "allow_empty",
+	                                                     "column_statistics",
+	                                                     "maximum_sample_files",
+	                                                     "maximum_files_for_stats",
+	                                                     "hive_types_autocast",
+	                                                     "hive_type_autocast",
+	                                                     "hive_types",
+	                                                     "hive_type",
+	                                                     "bound_schema",
+	                                                     "schema",
+	                                                     "file_row_number"};
+	return StaticStringSet(OPTION_NAMES).Contains(key);
+}
+
 bool MultiFileReader::ParseOption(const Identifier &key, const Value &val, MultiFileOptions &options,
                                   ClientContext &context) {
+	if (!IsOption(key)) {
+		return false;
+	}
 	if (key == "filename") {
 		if (val.IsNull()) {
 			throw InvalidInputException("Cannot use NULL as argument for %s", key);
@@ -614,7 +636,7 @@ bool MultiFileReader::ParseOption(const Identifier &key, const Value &val, Multi
 		}
 		options.file_row_number = BooleanValue::Get(val);
 	} else {
-		return false;
+		throw InternalException("MultiFileReader::ParseOption: option %s is declared in IsOption but not parsed", key);
 	}
 	return true;
 }
@@ -1245,7 +1267,7 @@ bool MultiFileReader::CanSkipFileFromFilters(ClientContext &context, const OpenF
 	bool hive_partitions_parsed = false;
 	Value constant;
 
-	for (auto &it : *filters) {
+	for (auto &it : filters->ColumnFilters()) {
 		auto projection_idx = it.GetIndex().GetIndex();
 		D_ASSERT(projection_idx < global_column_ids.size());
 		auto column_id = global_column_ids[projection_idx].GetPrimaryIndex();

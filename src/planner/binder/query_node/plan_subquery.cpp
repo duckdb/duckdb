@@ -142,7 +142,7 @@ static unique_ptr<Expression> PlanExtremumRewrite(Binder &binder, BoundSubqueryE
 	    make_uniq<BoundColumnRefExpression>(LogicalType::BIGINT, ColumnBinding(aggr_index, ProjectionIndex(2)));
 	// reference the aggregate by the type it actually produces, not by the subquery column type
 	auto extremum_ref =
-	    make_uniq<BoundColumnRefExpression>(extremum_type, ColumnBinding(aggr_index, ProjectionIndex(0)));
+	    make_uniq<BoundColumnRefExpression>(std::move(extremum_type), ColumnBinding(aggr_index, ProjectionIndex(0)));
 
 	auto &x_expr = *expr.GetChildrenMutable()[0];
 
@@ -937,7 +937,7 @@ static BindingReplacementGraph PlanLateralUnnest(Binder &binder, unique_ptr<Logi
 		return replacements;
 	}
 
-	vector<unique_ptr<LogicalOperator>> operators;
+	auto operators = vector<unique_ptr<LogicalOperator>>::WithCapacity(operator_count);
 	auto right = std::move(join.children[1]);
 	for (idx_t i = 0; i < operator_count; i++) {
 		auto child = std::move(right->children[0]);
