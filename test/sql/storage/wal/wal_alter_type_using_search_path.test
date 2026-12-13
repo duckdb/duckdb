@@ -1,5 +1,5 @@
 # name: test/sql/storage/wal/wal_alter_type_using_search_path.test
-# description: Replay ALTER TYPE with a USING expression that was resolved through the search path
+# description: Replay ALTER TYPE with a USING expression bound against the table's schema
 # group: [wal]
 
 require skip_reload
@@ -16,7 +16,19 @@ statement ok
 CREATE SCHEMA s;
 
 statement ok
+CREATE SCHEMA s2;
+
+statement ok
 CREATE MACRO s.plus_one(x) AS x + 1;
+
+statement ok
+CREATE MACRO main.bump(x) AS x + 1;
+
+statement ok
+CREATE MACRO s.bump(x) AS x + 100;
+
+statement ok
+CREATE MACRO s2.bump(x) AS x + 10;
 
 statement ok
 CREATE TABLE s.t(i INTEGER);
@@ -30,9 +42,68 @@ SET search_path = 's';
 statement ok
 ALTER TABLE t ALTER i TYPE BIGINT USING plus_one(i);
 
+# Competing table-schema and session-path macros: table schema takes precedence
+statement ok
+SET search_path = 'main';
+
+statement ok
+CREATE TABLE s.t_precedence(i INTEGER);
+
+statement ok
+INSERT INTO s.t_precedence VALUES (1);
+
+statement ok
+ALTER TABLE s.t_precedence ALTER i TYPE BIGINT USING bump(i);
+
+query I
+SELECT i FROM s.t_precedence;
+----
+101
+
+# CHECK constraint using a table-schema macro combined with ALTER TYPE on another column
+statement ok
+CREATE MACRO s.is_pos(x) AS x > 0;
+
+statement ok
+SET search_path = 's';
+
+statement ok
+CREATE TABLE s.t_check(a INTEGER, b INTEGER, CHECK (is_pos(a)));
+
+statement ok
+INSERT INTO s.t_check VALUES (1, 2);
+
+statement ok
+ALTER TABLE s.t_check ALTER b TYPE BIGINT;
+
+# Qualified cross-schema macro survives WAL replay
+statement ok
+CREATE TABLE s.t_cross(i INTEGER);
+
+statement ok
+INSERT INTO s.t_cross VALUES (5);
+
+statement ok
+ALTER TABLE s.t_cross ALTER i TYPE BIGINT USING s2.bump(i);
+
 restart
 
 query I
 SELECT * FROM s.t;
 ----
 2
+
+query I
+SELECT i FROM s.t_precedence;
+----
+101
+
+query II
+SELECT a, b FROM s.t_check;
+----
+1	2
+
+query I
+SELECT i FROM s.t_cross;
+----
+15
