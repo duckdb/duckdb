@@ -107,6 +107,7 @@ unique_ptr<LogicalOperator> Binder::PlanDistinct(BoundDistinctModifier &distinct
 	unique_ptr<BoundOrderModifier> first_order;
 	if (distinct.distinct_type == DistinctType::DISTINCT_ON && order) {
 		first_order = make_uniq<BoundOrderModifier>();
+		first_order->orders.reserve(order->orders.size());
 		for (auto &order_node : order->orders) {
 			first_order->orders.push_back(order_node.Copy());
 		}
@@ -115,7 +116,7 @@ unique_ptr<LogicalOperator> Binder::PlanDistinct(BoundDistinctModifier &distinct
 
 	// all other columns are the first value of the group
 	vector<unique_ptr<Expression>> aggregates;
-	vector<unique_ptr<Expression>> projections;
+	auto projections = vector<unique_ptr<Expression>>::WithCapacity(child_types.size());
 	FunctionBinder function_binder(context);
 	for (idx_t i = 0; i < child_types.size(); i++) {
 		auto &type = child_types[i];

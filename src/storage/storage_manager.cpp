@@ -8,15 +8,29 @@
 #include "duckdb/common/type_visitor.hpp"
 #include "duckdb/common/types/decimal.hpp"
 #include "duckdb/parser/expression/cast_expression.hpp"
+#include "duckdb/parser/expression/columnref_expression.hpp"
+#include "duckdb/parser/expression/constant_expression.hpp"
+#include "duckdb/parser/expression/star_expression.hpp"
+#include "duckdb/parser/expression/type_expression.hpp"
+#include "duckdb/parser/parsed_data/create_view_info.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/expression/window_expression.hpp"
 #include "duckdb/parser/expression/subquery_expression.hpp"
 #include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/parser/query_node.hpp"
+#include "duckdb/parser/tableref.hpp"
+#include "duckdb/parser/tableref/expressionlistref.hpp"
+#include "duckdb/parser/tableref/joinref.hpp"
+#include "duckdb/parser/tableref/pivotref.hpp"
+#include "duckdb/parser/query_node/recursive_cte_node.hpp"
+#include "duckdb/parser/query_node/insert_query_node.hpp"
+#include "duckdb/parser/query_node/update_query_node.hpp"
 #include "duckdb/parser/statement/select_statement.hpp"
+#include "duckdb/planner/binder.hpp"
 #include "duckdb/common/types/geometry.hpp"
 #include "duckdb/common/types/variant.hpp"
 #include "duckdb/common/thread.hpp"
+#include "duckdb/execution/executor.hpp"
 #include "duckdb/logging/logger.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/client_context.hpp"
@@ -352,6 +366,10 @@ string StorageManager::GetUnsupportedTypeReason(const LogicalType &logical_type)
 			           StructType::AllUnnamed(StructType::GetChildTypes(type))) {
 				// older engines read a STRUCT with only empty member names as a TUPLE
 				reason = unsupported("STRUCT columns with only empty member names", EMPTY_MEMBER_NAMES_VERSION_ADDED);
+			} else if (storage_version < StorageVersion::V2_0_0 && IsLoaded() &&
+			           StructType::GetChildName(type, 0).empty()) {
+				// v1.x engines read a STRUCT whose first member name is empty as unnamed
+				reason = unsupported("STRUCT columns with an empty first member name", StorageVersion::V2_0_0);
 			}
 			break;
 		case LogicalTypeId::TUPLE:
@@ -462,12 +480,22 @@ bool StorageManager::ContainsAllEmptyNamesStruct(const LogicalType &type) {
 	});
 }
 
-void StorageManager::CheckEmptyMemberNamesAreSupported(const LogicalType &type, const string &subject) const {
-	if (GetStorageVersion() >= EMPTY_MEMBER_NAMES_VERSION_ADDED || !ContainsAllEmptyNamesStruct(type)) {
-		return;
+//! A set but empty name, which older engines read back as an absent one
+static bool IsEmptyName(const Identifier &name) {
+	return name.IsSet() && name.empty();
+}
+
+static bool HasEmptyName(const vector<Identifier> &names) {
+	for (auto &name : names) {
+		if (IsEmptyName(name)) {
+			return true;
+		}
 	}
-	throw InvalidInputException(GetUnsupportedPriorToVersionReason(
-	    StringUtil::Format("STRUCT %s with only empty member names", subject), EMPTY_MEMBER_NAMES_VERSION_ADDED));
+	return false;
+}
+
+static bool HasEmptyName(const QualifiedColumnName &name) {
+	return IsEmptyName(name.catalog) || IsEmptyName(name.schema) || IsEmptyName(name.table) || IsEmptyName(name.column);
 }
 
 static bool HasEmptyArgumentName(const vector<FunctionArgument> &arguments) {
@@ -479,49 +507,235 @@ static bool HasEmptyArgumentName(const vector<FunctionArgument> &arguments) {
 	return false;
 }
 
-void StorageManager::CheckExpressionEmptyMemberNamesAreSupported(const ParsedExpression &expression) const {
+//! Whether the function is a union_extract or struct_extract with an empty constant key, which older engines reject
+static bool HasEmptyExtractKey(const FunctionExpression &function) {
+	auto &name = function.FunctionName();
+	if (!(name == "union_extract" || name == "struct_extract")) {
+		return false;
+	}
+	// the key is the last argument, a method call such as u.union_extract('') holds only the key
+	auto &arguments = function.GetArguments();
+	if (arguments.empty() || arguments.size() > 2 ||
+	    arguments.back().GetExpression().GetExpressionClass() != ExpressionClass::CONSTANT) {
+		return false;
+	}
+	auto &literal = arguments.back().GetExpression().Cast<ConstantExpression>().GetLiteral();
+	return literal.kind == LiteralKind::STRING && literal.text.empty();
+}
+
+//! Whether the expression itself (not its children) holds an empty alias, member, column or argument name, or an
+//! empty literal extract key when checking those
+static bool HasEmptyName(const ParsedExpression &expr, bool check_extract_keys) {
+	if (IsEmptyName(expr.GetAlias())) {
+		return true;
+	}
+	switch (expr.GetExpressionClass()) {
+	case ExpressionClass::FUNCTION: {
+		auto &function = expr.Cast<FunctionExpression>();
+		return HasEmptyArgumentName(function.GetArguments()) || (check_extract_keys && HasEmptyExtractKey(function));
+	}
+	case ExpressionClass::WINDOW:
+		return HasEmptyArgumentName(expr.Cast<WindowExpression>().GetArguments());
+	case ExpressionClass::COLUMN_REF:
+		return HasEmptyName(expr.Cast<ColumnRefExpression>().ColumnNames());
+	case ExpressionClass::STAR: {
+		auto &star = expr.Cast<StarExpression>();
+		if (IsEmptyName(star.RelationName())) {
+			return true;
+		}
+		for (auto &excluded : star.ExcludeList()) {
+			if (HasEmptyName(excluded)) {
+				return true;
+			}
+		}
+		for (auto &replaced : star.ReplaceList()) {
+			if (IsEmptyName(replaced.first)) {
+				return true;
+			}
+		}
+		for (auto &renamed : star.RenameList()) {
+			if (HasEmptyName(renamed.first) || IsEmptyName(renamed.second)) {
+				return true;
+			}
+		}
+		return false;
+	}
+	default:
+		return false;
+	}
+}
+
+void StorageManager::ThrowEmptyMemberNamesNotSupported() const {
+	throw InvalidInputException(GetUnsupportedPriorToVersionReason("Empty STRUCT member names in stored expressions",
+	                                                               EMPTY_MEMBER_NAMES_VERSION_ADDED));
+}
+
+void StorageManager::CheckEmptyMemberNamesAreSupported(const LogicalType &type, const string &subject,
+                                                       bool read_as_cast) const {
+	if (GetStorageVersion() >= EMPTY_MEMBER_NAMES_VERSION_ADDED) {
+		return;
+	}
+	// an unbound type is stored as its type expression, so its empty member names are aliases
+	TypeVisitor::Contains(type, [&](const LogicalType &child) {
+		if (child.id() == LogicalTypeId::UNBOUND) {
+			CheckExpressionEmptyMemberNamesAreSupported(*UnboundType::GetTypeExpression(child));
+		}
+		return false;
+	});
+	if (read_as_cast && TypeExpression::HasEmptyMemberName(type)) {
+		// older engines bind the type of a cast through a type expression, which loses empty member names
+		throw InvalidInputException(GetUnsupportedPriorToVersionReason(
+		    StringUtil::Format("STRUCT or UNION %s with empty member names", subject),
+		    EMPTY_MEMBER_NAMES_VERSION_ADDED));
+	}
+	if (ContainsAllEmptyNamesStruct(type)) {
+		throw InvalidInputException(GetUnsupportedPriorToVersionReason(
+		    StringUtil::Format("STRUCT %s with only empty member names", subject), EMPTY_MEMBER_NAMES_VERSION_ADDED));
+	}
+	// v1.x engines read a STRUCT whose first member name is empty as unnamed
+	if (GetStorageVersion() < StorageVersion::V2_0_0 && TypeVisitor::Contains(type, [](const LogicalType &child) {
+		    return child.id() == LogicalTypeId::STRUCT && child.HasParameters() &&
+		           StructType::GetChildCount(child) > 0 && StructType::GetChildName(child, 0).empty();
+	    })) {
+		throw InvalidInputException(GetUnsupportedPriorToVersionReason(
+		    StringUtil::Format("STRUCT %s with an empty first member name", subject), StorageVersion::V2_0_0));
+	}
+}
+
+void StorageManager::CheckExpressionEmptyMemberNamesAreSupported(const ParsedExpression &expression,
+                                                                 bool check_extract_keys) const {
 	if (GetStorageVersion() >= EMPTY_MEMBER_NAMES_VERSION_ADDED) {
 		return;
 	}
 	// a work list instead of recursion, the expression tree is user data
 	vector<reference<const ParsedExpression>> work;
+	// the cast targets are checked last, so their empty member names are first reported as names
+	vector<reference<const TypeExpression>> cast_targets;
 	work.emplace_back(expression);
 	while (!work.empty()) {
 		auto &expr = work.back().get();
 		work.pop_back();
-		bool empty_argument_name = false;
+		if (HasEmptyName(expr, check_extract_keys)) {
+			ThrowEmptyMemberNamesNotSupported();
+		}
 		switch (expr.GetExpressionClass()) {
-		case ExpressionClass::FUNCTION:
-			empty_argument_name = HasEmptyArgumentName(expr.Cast<FunctionExpression>().GetArguments());
+		case ExpressionClass::CAST: {
+			auto &cast = expr.Cast<CastExpression>();
+			cast_targets.emplace_back(cast.TargetType());
+			// the target's STRUCT member names are the aliases of the type expression's children
+			work.emplace_back(cast.TargetType());
 			break;
-		case ExpressionClass::WINDOW:
-			empty_argument_name = HasEmptyArgumentName(expr.Cast<WindowExpression>().GetArguments());
-			break;
-		case ExpressionClass::CAST:
-			CheckEmptyMemberNamesAreSupported(UnboundType::TryDefaultBind(expr.Cast<CastExpression>().TargetType()),
-			                                  "casts");
-			break;
+		}
 		case ExpressionClass::SUBQUERY:
-			CheckQueryEmptyMemberNamesAreSupported(*expr.Cast<SubqueryExpression>().Subquery()->node);
+			CheckQueryEmptyMemberNamesAreSupported(*expr.Cast<SubqueryExpression>().Subquery()->node,
+			                                       check_extract_keys);
 			break;
 		default:
 			break;
 		}
-		if (empty_argument_name) {
-			throw InvalidInputException(GetUnsupportedPriorToVersionReason(
-			    "Empty STRUCT member names in stored expressions", EMPTY_MEMBER_NAMES_VERSION_ADDED));
-		}
 		ParsedExpressionIterator::EnumerateChildren(expr,
 		                                            [&](const ParsedExpression &child) { work.emplace_back(child); });
 	}
+	for (auto &target : cast_targets) {
+		CheckEmptyMemberNamesAreSupported(UnboundType::TryDefaultBind(target.get()), "casts");
+	}
 }
 
-void StorageManager::CheckQueryEmptyMemberNamesAreSupported(QueryNode &node) const {
+//! Whether the table reference itself (not its children) holds an empty column or pivot name
+static bool HasEmptyName(const TableRef &ref) {
+	if (HasEmptyName(ref.column_name_alias)) {
+		return true;
+	}
+	switch (ref.type) {
+	case TableReferenceType::JOIN:
+		return HasEmptyName(ref.Cast<JoinRef>().using_columns);
+	case TableReferenceType::EXPRESSION_LIST:
+		return HasEmptyName(ref.Cast<ExpressionListRef>().expected_names);
+	case TableReferenceType::PIVOT: {
+		auto &pivot = ref.Cast<PivotRef>();
+		if (HasEmptyName(pivot.unpivot_names) || HasEmptyName(pivot.groups)) {
+			return true;
+		}
+		for (auto &column : pivot.pivots) {
+			if (HasEmptyName(column.unpivot_names)) {
+				return true;
+			}
+			for (auto &entry : column.entries) {
+				if (IsEmptyName(entry.alias)) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+	default:
+		return false;
+	}
+}
+
+//! Whether the query node itself (not its children) holds an empty CTE alias or target column name
+static bool HasEmptyName(const QueryNode &node) {
+	for (auto &entry : node.cte_map.map) {
+		if (HasEmptyName(entry.second->aliases)) {
+			return true;
+		}
+	}
+	switch (node.type) {
+	case QueryNodeType::RECURSIVE_CTE_NODE: {
+		auto &cte = node.Cast<RecursiveCTENode>();
+		return HasEmptyName(cte.aliases);
+	}
+	case QueryNodeType::INSERT_QUERY_NODE:
+		return HasEmptyName(node.Cast<InsertQueryNode>().columns);
+	case QueryNodeType::UPDATE_QUERY_NODE: {
+		auto &update = node.Cast<UpdateQueryNode>();
+		return update.set_info && HasEmptyName(update.set_info->columns);
+	}
+	default:
+		return false;
+	}
+}
+
+void StorageManager::CheckQueryEmptyMemberNamesAreSupported(QueryNode &node, bool check_extract_keys) const {
 	if (GetStorageVersion() >= EMPTY_MEMBER_NAMES_VERSION_ADDED) {
 		return;
 	}
-	ParsedExpressionIterator::EnumerateQueryNodeChildren(
-	    node, [&](unique_ptr<ParsedExpression> &child) { CheckExpressionEmptyMemberNamesAreSupported(*child); });
+	ParsedExpressionIterator::EnumerateAllQueryNodeChildren(
+	    node,
+	    [&](unique_ptr<ParsedExpression> &child) {
+		    CheckExpressionEmptyMemberNamesAreSupported(*child, check_extract_keys);
+	    },
+	    [&](TableRef &ref) {
+		    if (HasEmptyName(ref)) {
+			    ThrowEmptyMemberNamesNotSupported();
+		    }
+	    },
+	    [&](QueryNode &child) {
+		    if (HasEmptyName(child)) {
+			    ThrowEmptyMemberNamesNotSupported();
+		    }
+	    });
+}
+
+void StorageManager::CheckBoundEmptyMemberNamesAreSupported(const Binder &binder) const {
+	if (GetStorageVersion() >= EMPTY_MEMBER_NAMES_VERSION_ADDED) {
+		return;
+	}
+	if (binder.ExtractsEmptyMemberName()) {
+		ThrowEmptyMemberNamesNotSupported();
+	}
+}
+
+void StorageManager::CheckViewEmptyMemberNamesAreSupported(const CreateViewInfo &info, bool check_extract_keys) const {
+	if (GetStorageVersion() >= EMPTY_MEMBER_NAMES_VERSION_ADDED) {
+		return;
+	}
+	if (HasEmptyName(info.aliases)) {
+		ThrowEmptyMemberNamesNotSupported();
+	}
+	if (info.query) {
+		CheckQueryEmptyMemberNamesAreSupported(*info.query->node, check_extract_keys);
+	}
 }
 
 bool StorageManager::HasWAL() const {
@@ -1180,6 +1394,8 @@ void SingleFileStorageManager::CreateCheckpoint(Context &context, CheckpointOpti
 	if (read_only || !load_complete) {
 		return;
 	}
+	// A checkpoint is no work of the query that triggered it, so its task executors stay off that query's driver
+	Executor::TaskScope no_query_task(nullptr);
 	unique_ptr<StorageLockKey> vacuum_lock;
 	if (options.type != CheckpointType::CONCURRENT_CHECKPOINT) {
 		auto &transaction_manager = GetAttached().GetTransactionManager().Cast<DuckTransactionManager>();

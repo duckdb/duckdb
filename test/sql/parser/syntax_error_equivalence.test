@@ -1,0 +1,735 @@
+# name: test/sql/parser/syntax_error_equivalence.test
+# description: What a syntax error hint suggests means what was meant: each case names the intended statement
+# group: [parser]
+
+# Every `statement error` below is preceded by the statement that was meant (`# intended:`, one per alternative the
+# hint offers, or `none` if the hint must not suggest anything). test/api/test_grammar_extension.cpp runs the
+# suggested statements and the intended ones on the tables below and requires equal results, also with the case
+# nested in a subquery, a CTE, a LATERAL join, a branch of a set operation and INSERT ... SELECT, and with comments
+# and line breaks between its tokens and behind it. Here only the wording of the hint is checked.
+
+statement ok
+CREATE TABLE t (a INTEGER, b VARCHAR, c INTEGER, "order" INTEGER, "group" VARCHAR);
+
+statement ok
+INSERT INTO t SELECT CASE WHEN i % 7 = 0 THEN NULL ELSE i % 5 END, CASE WHEN i % 4 = 0 THEN NULL ELSE 'v' || (i % 3) END, i, i % 4, 'g' || (i % 2) FROM range(40) r(i);
+
+statement ok
+CREATE TABLE t2 (a INTEGER, b VARCHAR, c INTEGER);
+
+statement ok
+INSERT INTO t2 SELECT i % 3, 'v' || (i % 2), i FROM range(12) r(i);
+
+statement ok
+CREATE TABLE t1 (a INTEGER, b VARCHAR);
+
+statement ok
+INSERT INTO t1 VALUES (1, 'x'), (2, 'y'), (2, 'y'), (NULL, NULL);
+
+statement ok
+CREATE TABLE pk (id INTEGER PRIMARY KEY, name VARCHAR);
+
+statement ok
+INSERT INTO pk VALUES (1, 'one'), (2, 'two');
+
+statement ok
+CREATE INDEX idx ON t2 (a);
+
+statement ok
+CREATE VIEW v AS SELECT a, b FROM t;
+
+statement ok
+CREATE SCHEMA sch;
+
+statement ok
+CREATE TABLE sch.w ("order" INTEGER, c INTEGER);
+
+statement ok
+INSERT INTO sch.w VALUES (1, 10), (2, 20), (2, 20);
+
+# Recovery rules with a replacement: statements.gram
+
+# intended: SELECT c FROM t ORDER BY c LIMIT 10 OFFSET 5
+statement error
+SELECT c FROM t ORDER BY c LIMIT 5, 10
+----
+LIMIT offset, count is not supported: the offset follows the count, after OFFSET, write LIMIT 10 OFFSET 5
+
+# intended: SELECT a FROM t EXCEPT SELECT a FROM t2
+statement error
+SELECT a FROM t MINUS SELECT a FROM t2
+----
+the set operation that removes the rows of the second query from the first is not called MINUS, write EXCEPT
+
+# intended: USE memory
+statement error
+USE DATABASE memory
+----
+USE takes the name directly, write USE memory
+
+# intended: CALL duckdb_schemas()
+statement error
+CALL duckdb_schemas
+----
+CALL needs parentheses, write duckdb_schemas()
+
+# clause_order.gram
+
+# the rule describes the mistake: what to write is a choice or not an edit of the matched text
+# intended: none
+statement error
+SELECT a, count(*) FROM t GROUP BY a WHERE a > 1
+----
+WHERE filters rows and comes before GROUP BY; a condition on the groups, such as one on an aggregate, goes in HAVING, after GROUP BY
+
+# the rule describes the mistake: what to write is a choice or not an edit of the matched text
+# intended: none
+statement error
+SELECT a DISTINCT FROM t
+----
+DISTINCT comes right after SELECT: SELECT DISTINCT ...; in an aggregate it comes before the argument: count(DISTINCT x)
+
+# intended: SELECT c, sum(c) OVER (PARTITION BY a ORDER BY c) FROM t
+statement error
+SELECT c, sum(c) (PARTITION BY a ORDER BY c) FROM t
+----
+OVER is missing between the function call and its window definition, write OVER (
+
+# intended: SELECT c, sum(c) OVER (ORDER BY c ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM t
+statement error
+SELECT c, sum(c) (ORDER BY c ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM t
+----
+OVER is missing between the function call and its window definition, write OVER (
+
+# intended: none
+statement error
+SELECT c, rank() (ORDER BY c) FROM t
+----
+an ORDER BY in parentheses behind a function call needs a keyword in front of it: OVER (ORDER BY ...) makes it the order of a window, WITHIN GROUP (ORDER BY ...) the order of an ordered-set aggregate
+
+# intended: none
+statement error
+SELECT c, sum(c) PARTITION BY a FROM t
+----
+PARTITION BY belongs to a window definition, which follows the function call in parentheses after OVER: OVER (PARTITION BY ... ORDER BY ...)
+
+# intended: SELECT sum(c) OVER (ORDER BY c ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM t
+statement error
+SELECT sum(c) OVER (ORDER BY c ROWS BETWEEN 1 PRECEDING AND CURRENT) FROM t
+----
+CURRENT is followed by ROW, write CURRENT ROW
+
+# intended: SELECT sum(c) OVER (ORDER BY c ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM t
+statement error
+SELECT sum(c) OVER (ORDER BY c ROWS BETWEEN UNBOUNDED AND CURRENT ROW) FROM t
+----
+UNBOUNDED needs a direction, write UNBOUNDED PRECEDING
+
+# intended: SELECT sum(c) OVER (ORDER BY c ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) FROM t
+statement error
+SELECT sum(c) OVER (ORDER BY c ROWS BETWEEN CURRENT ROW AND UNBOUNDED) FROM t
+----
+UNBOUNDED needs a direction, write UNBOUNDED FOLLOWING
+
+# copy.gram
+
+# intended: ATTACH ':memory:' AS y (READ_WRITE)
+statement error
+ATTACH ':memory:' AS y READ_WRITE
+----
+the options of ATTACH go in parentheses, write (READ_WRITE)
+
+# the rule describes the mistake: what to write is a choice or not an edit of the matched text
+# intended: none
+statement error
+SELECT * FROM t2 PIVOT (sum(c) FOR a (0, 1))
+----
+the values of a pivot column follow IN: FOR column IN (value, ...)
+
+# cte.gram
+
+# intended: WITH RECURSIVE r AS (SELECT 1 AS n) SELECT * FROM r
+statement error
+RECURSIVE WITH r AS (SELECT 1 AS n) SELECT * FROM r
+----
+RECURSIVE follows WITH, write WITH RECURSIVE
+
+# ddl.gram
+
+# intended: CREATE TABLE IF NOT EXISTS x (a INT)
+statement error
+CREATE TABLE x IF NOT EXISTS (a INT)
+----
+IF NOT EXISTS comes before the name, write CREATE TABLE IF NOT EXISTS x
+
+# intended: DROP TABLE IF EXISTS t1
+statement error
+DROP TABLE t1 IF EXISTS
+----
+IF EXISTS comes before the name, write DROP TABLE IF EXISTS t1
+
+# intended: CREATE TABLE x (a INT NOT NULL)
+statement error
+CREATE TABLE x (a INT NOTNULL)
+----
+NOTNULL is not a column constraint: it is written as two words, write NOT NULL
+
+# intended: CREATE TABLE x (a INT, FOREIGN KEY (a) REFERENCES pk (id))
+statement error
+CREATE TABLE x (a INT, FOREIGN KEY a REFERENCES pk (id))
+----
+the columns of a key go in parentheses, write (a)
+
+# the rule describes the mistake: what to write is a choice or not an edit of the matched text
+# intended: none
+statement error
+DROP INDEX idx ON t2
+----
+DROP INDEX takes the name of the index and no table: DROP INDEX name; an index in another schema is named schema.name
+
+# intended: ALTER TABLE t1 RENAME TO t3
+statement error
+ALTER TABLE t1 RENAME AS t3
+----
+the new name is not introduced by AS, write TO
+
+# dml.gram
+
+# intended: INSERT INTO t1 VALUES (5, 'z')
+statement error
+INSERT TO t1 VALUES (5, 'z')
+----
+INSERT is followed by INTO, write INSERT INTO
+
+# expressions.gram
+
+# the rule describes the mistake: what to write is a choice or not an edit of the matched text
+# intended: none
+statement error
+SELECT c FROM t WHERE c BETWEEN a + 1, 2 * a + 20
+----
+the bounds of BETWEEN are joined by AND: BETWEEN lower AND upper
+
+# intended: SELECT c FROM t WHERE c BETWEEN 1 AND 5
+statement error
+SELECT c FROM t WHERE c BETWEEN 1 TO 5
+----
+the bounds of BETWEEN are not joined by TO, write AND
+
+# intended: SELECT CAST(c AS VARCHAR) FROM t
+statement error
+SELECT CAST(c, VARCHAR) FROM t
+----
+the type of a cast follows AS, write AS VARCHAR
+
+# intended: SELECT CAST(c AS VARCHAR) FROM t
+statement error
+SELECT CAST(c AS (VARCHAR)) FROM t
+----
+the type is written without parentheses, write VARCHAR
+
+# intended: SELECT c FROM t WHERE a NOT IN (1, 2)
+statement error
+SELECT c FROM t WHERE a IS NOT IN (1, 2)
+----
+IS is not used with IN, write NOT IN
+
+# intended: SELECT c FROM t WHERE a IS NOT NULL
+statement error
+SELECT c FROM t WHERE a NOT IS NULL
+----
+NOT comes after IS, write IS NOT
+
+# intended: SELECT c FROM t WHERE b NOT LIKE 'v1'
+statement error
+SELECT c FROM t WHERE b LIKE NOT 'v1'
+----
+NOT comes before LIKE, write NOT LIKE
+
+# intended: SELECT count(DISTINCT a) FROM t
+statement error
+SELECT count(a DISTINCT) FROM t
+----
+DISTINCT comes before the argument, write (DISTINCT a)
+
+# intended: PREPARE q AS SELECT c FROM t WHERE a = $x
+statement error
+PREPARE q AS SELECT c FROM t WHERE a = :x
+----
+named parameters are written with $, write $x
+
+# intended: SELECT c FROM t WHERE a IS NOT NULL
+statement error
+SELECT c FROM t WHERE a IS NULL NOT
+----
+in a test for NULL the negation comes before NULL, write NOT NULL
+
+# intended: SELECT c FROM t WHERE a IS NOT NULL
+statement error
+SELECT c FROM t WHERE a IS ! NULL
+----
+IS takes no operator: in a test for NULL the negation is a word, write NOT
+
+# intended: SELECT c FROM t WHERE a IS NULL
+statement error
+SELECT c FROM t WHERE a IS = NULL
+----
+IS takes no operator in a test for NULL, remove =
+
+# intended: SELECT c FROM t WHERE a IS NOT NULL
+statement error
+SELECT c FROM t WHERE a IS <> NULL
+----
+IS takes no operator: in a test for NULL the negation is a word, write NOT
+
+# the rule describes the mistake: what to write is a choice or not an edit of the matched text
+# intended: none
+statement error
+SELECT c FROM t WHERE a NULL
+----
+a value followed by NULL is not a condition: a test for NULL is written IS NULL or IS NOT NULL
+
+# intended: SELECT c FROM t ORDER BY c DESC
+statement error
+SELECT c FROM t ORDER BY c DSC
+----
+DSC is not a sort direction, write DESC
+
+# fallback.gram
+
+# the rule describes the mistake: what to write is a choice or not an edit of the matched text
+# intended: none
+statement error
+ATTACH ':memory:' y
+----
+the name of an attached database follows AS and its options go in parentheses: ATTACH 'file' AS name (READ_ONLY)
+
+# joins.gram
+
+# intended: SELECT * FROM t JOIN t2 USING (a)
+statement error
+SELECT * FROM t JOIN t2 USING a
+----
+USING takes its columns in parentheses, write (a)
+
+# The rules with a replacement once more, with the optional parts of the statement written, a list where one item may
+# stand, and further clauses behind the mistake: the replacement leaves all of that as it is
+
+# intended: SELECT c FROM t ORDER BY a, c LIMIT 2 OFFSET 0
+statement error
+SELECT c FROM t ORDER BY a, c LIMIT 0, 2
+----
+LIMIT offset, count is not supported: the offset follows the count, after OFFSET, write LIMIT 2 OFFSET 0
+
+# intended: SELECT a FROM t EXCEPT ALL SELECT a FROM t2
+statement error
+SELECT a FROM t MINUS ALL SELECT a FROM t2
+----
+the set operation that removes the rows of the second query from the first is not called MINUS, write EXCEPT
+
+# intended: SELECT a FROM t EXCEPT (SELECT a FROM t2 WHERE c > 3)
+statement error
+SELECT a FROM t MINUS (SELECT a FROM t2 WHERE c > 3)
+----
+the set operation that removes the rows of the second query from the first is not called MINUS, write EXCEPT
+
+# intended: SELECT sum(c) OVER (PARTITION BY a ORDER BY c ROWS CURRENT ROW) FROM t
+statement error
+SELECT sum(c) OVER (PARTITION BY a ORDER BY c ROWS CURRENT) FROM t
+----
+CURRENT is followed by ROW, write CURRENT ROW
+
+# intended: SELECT sum(c) OVER (ORDER BY c ROWS BETWEEN CURRENT ROW AND 1 FOLLOWING) FROM t
+statement error
+SELECT sum(c) OVER (ORDER BY c ROWS BETWEEN CURRENT AND 1 FOLLOWING) FROM t
+----
+CURRENT is followed by ROW, write CURRENT ROW
+
+# intended: SELECT sum(c) OVER (PARTITION BY a ORDER BY c ROWS BETWEEN UNBOUNDED PRECEDING AND 1 FOLLOWING) FROM t
+statement error
+SELECT sum(c) OVER (PARTITION BY a ORDER BY c ROWS BETWEEN UNBOUNDED AND 1 FOLLOWING) FROM t
+----
+UNBOUNDED needs a direction, write UNBOUNDED PRECEDING
+
+# intended: SELECT sum(c) OVER (ORDER BY c ROWS BETWEEN 1 PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE CURRENT ROW) FROM t
+statement error
+SELECT sum(c) OVER (ORDER BY c ROWS BETWEEN 1 PRECEDING AND UNBOUNDED EXCLUDE CURRENT ROW) FROM t
+----
+UNBOUNDED needs a direction, write UNBOUNDED FOLLOWING
+
+# intended: CREATE TEMP TABLE IF NOT EXISTS x (a INT, b VARCHAR)
+statement error
+CREATE TEMP TABLE x IF NOT EXISTS (a INT, b VARCHAR)
+----
+IF NOT EXISTS comes before the name, write TEMP TABLE IF NOT EXISTS x
+
+# intended: CREATE VIEW IF NOT EXISTS sch.v2 AS SELECT a FROM t
+statement error
+CREATE VIEW sch.v2 IF NOT EXISTS AS SELECT a FROM t
+----
+IF NOT EXISTS comes before the name, write CREATE VIEW IF NOT EXISTS sch.v2
+
+# intended: DROP VIEW IF EXISTS v CASCADE
+statement error
+DROP VIEW v IF EXISTS CASCADE
+----
+IF EXISTS comes before the name, write DROP VIEW IF EXISTS v
+
+# intended: CREATE TABLE x (a INT, b VARCHAR NOT NULL, c INT)
+statement error
+CREATE TABLE x (a INT, b VARCHAR NOTNULL, c INT)
+----
+NOTNULL is not a column constraint: it is written as two words, write NOT NULL
+
+# intended: CREATE TABLE x (a INT, b INT, PRIMARY KEY (a))
+statement error
+CREATE TABLE x (a INT, b INT, PRIMARY KEY a)
+----
+the columns of a key go in parentheses, write (a)
+
+# intended: INSERT INTO t1 (a) SELECT a FROM t2
+statement error
+INSERT TO t1 (a) SELECT a FROM t2
+----
+INSERT is followed by INTO, write INSERT INTO
+
+# intended: SELECT c FROM t WHERE c BETWEEN a AND a + 20 AND a > 0
+statement error
+SELECT c FROM t WHERE c BETWEEN a TO a + 20 AND a > 0
+----
+the bounds of BETWEEN are not joined by TO, write AND
+
+# intended: SELECT CAST(c + 1 AS DECIMAL(10, 2)) FROM t
+statement error
+SELECT CAST(c + 1, DECIMAL(10, 2)) FROM t
+----
+the type of a cast follows AS, write AS DECIMAL(10, 2)
+
+# intended: SELECT TRY_CAST(b AS INTEGER) FROM t
+statement error
+SELECT TRY_CAST(b AS (INTEGER)) FROM t
+----
+the type is written without parentheses, write INTEGER
+
+# intended: SELECT c FROM t WHERE a NOT IN (SELECT a FROM t2) AND c > 5
+statement error
+SELECT c FROM t WHERE a IS NOT IN (SELECT a FROM t2) AND c > 5
+----
+IS is not used with IN, write NOT IN
+
+# intended: SELECT c FROM t WHERE a + 1 IS NOT NULL
+statement error
+SELECT c FROM t WHERE a + 1 NOT IS NULL
+----
+NOT comes after IS, write IS NOT
+
+# intended: SELECT c FROM t WHERE b NOT ILIKE 'V1' OR c > 30
+statement error
+SELECT c FROM t WHERE b ILIKE NOT 'V1' OR c > 30
+----
+NOT comes before ILIKE, write NOT ILIKE
+
+# intended: SELECT sum(DISTINCT a + 1) FROM t
+statement error
+SELECT sum(a + 1 DISTINCT) FROM t
+----
+DISTINCT comes before the argument, write (DISTINCT a + 1)
+
+# intended: SELECT c FROM t WHERE a IS NOT NULL AND c > 5
+statement error
+SELECT c FROM t WHERE a IS NULL NOT AND c > 5
+----
+in a test for NULL the negation comes before NULL, write NOT NULL
+
+# intended: SELECT c FROM t WHERE c > 5 AND a IS NOT NULL
+statement error
+SELECT c FROM t WHERE c > 5 AND a IS != NULL
+----
+IS takes no operator: in a test for NULL the negation is a word, write NOT
+
+# intended: SELECT c FROM t ORDER BY a, c DESC LIMIT 3
+statement error
+SELECT c FROM t ORDER BY a, c DSC LIMIT 3
+----
+DSC is not a sort direction, write DESC
+
+# intended: SELECT * FROM t JOIN t2 USING (a) WHERE t.c > 5
+statement error
+SELECT * FROM t JOIN t2 USING a WHERE t.c > 5
+----
+USING takes its columns in parentheses, write (a)
+
+# The generic repairs, one of each kind
+
+# intended: SELECT c FROM t WHERE a = 1 AND c > 2
+statement error
+SELECT c FROM t WHERE WHERE a = 1 AND c > 2
+----
+Unexpected "WHERE"
+
+# a repeated operator may stand for an operand that is missing: it is named and nothing is suggested
+# intended: none
+statement error
+SELECT c FROM t WHERE a = 1 AND AND c > 2
+----
+Unexpected "AND"
+
+# a keyword that parses as a quoted name: quoting is named, and no statement is suggested, also for an alias
+# intended: none
+statement error
+SELECT c FROM t AS order
+----
+ORDER is a keyword; if it is meant as a name here, quote it: "order"
+
+# intended: SELECT a, count(*) FROM t GROUP BY a
+statement error
+SELECT a, count(*) FROM t GROUPBY a
+----
+Did you mean "GROUP BY"?
+
+# intended: SELECT c FROM t ORDER BY c
+statement error
+SELECT c FROM t OR DER BY c
+----
+Did you mean "ORDER"?
+
+# two operators in a row may be one operator written apart or lack the operand between them: the operator is named
+# intended: none
+statement error
+SELECT c FROM t WHERE a < > 1
+----
+Did you mean "<>"?
+
+# intended: SELECT c FROM t
+statement error
+SELECT c FORM t
+----
+Did you mean "FROM"?
+
+# intended: SELECT c FROM t ORDER BY c
+statement error
+SELECT c FROM t ORDER c
+----
+Missing "BY"
+
+# between two commas an item may be missing: the comma is named and not removed
+# intended: none
+statement error
+SELECT a,, c FROM t
+----
+Unexpected ","
+
+# intended: SELECT c FROM t WHERE a > 1 ORDER BY c
+statement error
+SELECT c FROM t ORDER BY c WHERE a > 1
+----
+WHERE must come before ORDER BY
+
+# a keyword is not replaced by the keyword the grammar accepts in its place: it was written on purpose
+# intended: none
+statement error
+SELECT sum(c) OVER (PARTITION ON a) FROM t
+----
+Expected one of: ")", "BY", "GROUPS", "ORDER", "PARTITION", "RANGE", "ROWS"
+
+# intended: SELECT a, c FROM t
+statement error
+a, c FROM t
+----
+Missing "SELECT"
+
+# intended: SELECT count(a) FROM t
+statement error
+SELECT count(a FROM t
+----
+Missing ")"
+
+# TOP is described, wherever the query is: the LIMIT that replaces it belongs at the end of that query, which is not
+# an edit of the text the rule matched, so nothing is suggested
+
+# intended: none
+statement error
+SELECT TOP 3 a FROM t
+----
+<REGEX>:(?s).*TOP is not supported: LIMIT at the end of the query limits the number of rows; a branch of a set operation such as UNION needs parentheses around it to have a LIMIT of its own\n\nLINE 1:.*
+
+# intended: none
+statement error
+SELECT TOP (3) * FROM t
+----
+<REGEX>:(?s).*TOP is not supported: LIMIT at the end of the query limits the number of rows; a branch of a set operation such as UNION needs parentheses around it to have a LIMIT of its own\n\nLINE 1:.*
+
+# intended: none
+statement error
+SELECT count(*) FROM (SELECT TOP 1 * FROM range(10)) AS q
+----
+<REGEX>:(?s).*TOP is not supported: LIMIT at the end of the query limits the number of rows; a branch of a set operation such as UNION needs parentheses around it to have a LIMIT of its own\n\nLINE 1:.*
+
+# intended: none
+statement error
+SELECT 100 UNION ALL SELECT TOP 2 * FROM range(10)
+----
+<REGEX>:(?s).*TOP is not supported: LIMIT at the end of the query limits the number of rows; a branch of a set operation such as UNION needs parentheses around it to have a LIMIT of its own\n\nLINE 1:.*
+
+# intended: none
+statement error
+SELECT TOP 2 * FROM range(10) UNION ALL SELECT 100
+----
+<REGEX>:(?s).*TOP is not supported: LIMIT at the end of the query limits the number of rows; a branch of a set operation such as UNION needs parentheses around it to have a LIMIT of its own\n\nLINE 1:.*
+
+# intended: none
+statement error
+WITH q AS (SELECT TOP 1 c FROM t ORDER BY c) SELECT count(*) FROM q
+----
+<REGEX>:(?s).*TOP is not supported: LIMIT at the end of the query limits the number of rows; a branch of a set operation such as UNION needs parentheses around it to have a LIMIT of its own\n\nLINE 1:.*
+
+# Rules that only describe suggest nothing
+
+# intended: none
+statement error
+SELECT TOP 10 PERCENT c FROM t
+----
+TOP ... PERCENT is not supported: LIMIT n% at the end of the query limits the share of rows, and rounds a fraction of a row down where TOP ... PERCENT rounds it up
+
+# A clause is not moved into another query
+
+# intended: none
+statement error
+SELECT 1 AS a WHERE a > 1 UNION ALL SELECT c FROM t2 FROM t
+----
+<REGEX>:(?s).*syntax error at or near "FROM"\n\nLINE \d+:.*
+
+# intended: none
+statement error
+SELECT 1 UNION ALL SELECT c FROM t2 WHERE c > 1 FROM t
+----
+<REGEX>:(?s).*syntax error at or near "FROM"\n\nLINE \d+:.*
+
+# intended: SELECT c FROM t2 UNION ALL SELECT c FROM t WHERE c > 1
+statement error
+SELECT c FROM t2 UNION ALL SELECT c WHERE c > 1 FROM t
+----
+FROM must come before WHERE
+
+# A keyword that the statement parses with as a quoted name: whether a name is meant is not for the parser to say,
+# so quoting is named as what to do if one is, and no statement is suggested - wherever the keyword stands
+
+# intended: none
+statement error
+SELECT order, c FROM t
+----
+ORDER is a keyword (expected after it: "BY"); if it is meant as a name here, quote it: "order"
+
+# intended: none
+statement error
+SELECT c FROM t2 WHERE EXISTS (SELECT 1 FROM t WHERE order = t2.a)
+----
+ORDER is a keyword; if it is meant as a name here, quote it: "order"
+
+# intended: none
+statement error
+SELECT c FROM order
+----
+ORDER is a keyword; if it is meant as a name here, quote it: "order"
+
+# intended: none
+statement error
+CREATE TABLE t9 (order INTEGER)
+----
+ORDER is a keyword; if it is meant as a name here, quote it: "order"
+
+# intended: none
+statement error
+INSERT INTO t (order) VALUES (1)
+----
+ORDER is a keyword; if it is meant as a name here, quote it: "order"
+
+# intended: none
+statement error
+WITH order AS (SELECT c FROM t2) SELECT c FROM order
+----
+ORDER is a keyword; if it is meant as a name here, quote it: "order"
+
+# Keywords that do not go together: the statement parses with one keyword replaced, with it removed, or with the
+# keyword in front of it removed, and means something different each time. Nothing is suggested.
+
+# intended: none
+statement error
+SELECT t.a FROM t FULL LEFT JOIN t2 ON t.a = t2.a
+----
+FULL and LEFT cannot be combined here: use only one of them
+
+# intended: none
+statement error
+SELECT t.a FROM t LEFT SEMI JOIN t2 ON t.a = t2.a
+----
+LEFT and SEMI cannot be combined here: use only one of them
+
+# intended: none
+statement error
+SELECT t.a FROM t LEFT ANTI JOIN t2 ON t.a = t2.a
+----
+LEFT and ANTI cannot be combined here: use only one of them
+
+# intended: none
+statement error
+SELECT t.a FROM t INNER LEFT JOIN t2 ON t.a = t2.a
+----
+INNER and LEFT cannot be combined here: use only one of them
+
+# intended: none
+statement error
+SELECT t.a FROM t LEFT RIGHT JOIN t2 ON t.a = t2.a
+----
+LEFT and RIGHT cannot be combined here: use only one of them
+
+# intended: none
+statement error
+SELECT a FROM t ORDER BY a ASC DESC
+----
+ASC and DESC cannot be combined here: use only one of them
+
+# intended: none
+statement error
+SELECT a FROM t ORDER BY a DESC ASC NULLS LAST
+----
+DESC and ASC cannot be combined here: use only one of them
+
+# intended: none
+statement error
+SELECT a FROM t ORDER BY a NULLS FIRST LAST
+----
+FIRST and LAST cannot be combined here: use only one of them
+
+# A keyword that is replaced or removed was written on purpose, also where one repair is the only one that parses:
+# the keyword is named or what the grammar expects is listed, and nothing is suggested
+
+# intended: none
+statement error
+SELECT a FROM t WHERE c BETWEEN 1 OR 5
+----
+<REGEX>:(?s).*syntax error at or near "OR"\n\nLINE \d+:.*
+
+# intended: none
+statement error
+SELECT a, count(*) FROM t GROUP WITH a
+----
+Expected "BY"
+
+# intended: none
+statement error
+CREATE TEMP TEMPORARY TABLE x (i INTEGER)
+----
+Unexpected "TEMPORARY"
+
+# intended: none
+statement error
+SELECT c FROM t ORDER BY c FETCH FIRST 5 ROW ROWS ONLY
+----
+Unexpected "ROWS"
+
+# intended: none
+statement error
+SELECT a FROM t WHERE a IS NOT NOT NULL
+----
+Unexpected "NOT"
