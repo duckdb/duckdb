@@ -1,0 +1,25 @@
+# name: test/sql/types/variant/variant_temporal_infinity_comparison.test
+# description: Test VARIANT comparison of infinite DATE / TIMESTAMP / TIMESTAMPTZ values (issue #30261)
+# group: [variant]
+
+query III
+SELECT TIMESTAMP 'infinity'::VARIANT = DATE 'infinity'::VARIANT AS ts_eq_date,
+       TIMESTAMP_S 'infinity'::VARIANT = TIMESTAMP 'infinity'::VARIANT AS tss_eq_ts,
+       TIMESTAMPTZ 'infinity'::VARIANT = TIMESTAMPTZ_NS 'infinity'::VARIANT AS tz_eq_tzns;
+----
+true	true	true
+
+query III
+SELECT TIMESTAMP '-infinity'::VARIANT = DATE '-infinity'::VARIANT AS ts_eq_date,
+       TIMESTAMP_S '-infinity'::VARIANT = TIMESTAMP '-infinity'::VARIANT AS tss_eq_ts,
+       TIMESTAMPTZ '-infinity'::VARIANT = TIMESTAMPTZ_NS '-infinity'::VARIANT AS tz_eq_tzns;
+----
+true	true	true
+
+query IIII
+SELECT DATE '-infinity'::VARIANT < TIMESTAMP '2020-01-01'::VARIANT,
+       TIMESTAMP '2020-01-01'::VARIANT < TIMESTAMP_NS 'infinity'::VARIANT,
+       TIMESTAMP_MS 'infinity'::VARIANT = TIMESTAMP_NS 'infinity'::VARIANT,
+       TIMESTAMP '-infinity'::VARIANT < TIMESTAMP 'infinity'::VARIANT;
+----
+true	true	true	true
