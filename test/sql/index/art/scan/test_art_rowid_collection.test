@@ -260,3 +260,31 @@ SELECT count(*), count(DISTINCT id) FROM duplicate_keys WHERE key IN (1, 1, 3)
 ----
 5000	5000
 
+# Unsorted range scan still returns rows in ascending row ID order.
+statement ok
+SET threads = 1
+
+statement ok
+SET index_scan_percentage = 0
+
+statement ok
+SET index_scan_max_count = 100000
+
+statement ok
+CREATE TABLE unsorted_order AS
+SELECT i AS id, ((i * 15485863) % 65536)::BIGINT AS key
+FROM range(65536) t(i)
+
+statement ok
+CREATE INDEX idx_unsorted_order ON unsorted_order(key)
+
+query II
+EXPLAIN ANALYZE SELECT list(id) FROM unsorted_order WHERE key < 4
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query I
+SELECT list(id) FROM unsorted_order WHERE key < 4
+----
+[0, 1093, 22574, 44055]
+
