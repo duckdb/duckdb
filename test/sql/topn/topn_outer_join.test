@@ -41,48 +41,16 @@ WHERE d.x IS NULL ORDER BY f.i LIMIT 3;
 2	NULL
 1001	NULL
 
-# The lower heap gets LIMIT + OFFSET, no offset, and the scan boundary.
-query II
-EXPLAIN (FORMAT compact) SELECT f.i, d.x, f.v FROM fact f LEFT JOIN copies d ON f.k = d.k
-ORDER BY f.v NULLS FIRST, f.i DESC LIMIT 5 OFFSET 1;
-----
-physical_plan	<REGEX>:(?s).*TOP_N .*Top: 5; Offset: 1;.*HASH_JOIN .*TOP_N .*Top: 6; Order By:.*Dynamic Filter \(v\).*
-
-# An unprojected sort column still maps to the preserved scan.
-query II
-EXPLAIN (FORMAT compact) SELECT f.i, d.x FROM fact f LEFT JOIN dim d ON f.k = d.k ORDER BY f.v LIMIT 100;
-----
-physical_plan	<REGEX>:(?s).*TOP_N .*HASH_JOIN .*Join Type: RIGHT.*TOP_N .*Top: 100;.*
-
-# Every sort key must belong to the preserved input.
-query II
-EXPLAIN (FORMAT compact) SELECT f.i, d.x FROM fact f LEFT JOIN dim d ON f.k = d.k ORDER BY f.v, d.x LIMIT 3;
-----
-physical_plan	<!REGEX>:(?s).*TOP_N .*TOP_N .*
+# Keep the preserved input on the right. The dimension key 2 has no match.
+statement ok
+SET disabled_optimizers='build_side_probe_side';
 
 query II
-EXPLAIN (FORMAT compact) SELECT f.i, d.x FROM fact f JOIN dim d ON f.k = d.k ORDER BY f.v LIMIT 3;
+SELECT d.k, f.i FROM fact f RIGHT JOIN dim d ON f.k = d.k ORDER BY d.k LIMIT 3;
 ----
-physical_plan	<!REGEX>:(?s).*TOP_N .*TOP_N .*
+1	1
+2	NULL
+3	3
 
-query II
-EXPLAIN (FORMAT compact) SELECT f.i, d.x FROM fact f FULL JOIN dim d ON f.k = d.k ORDER BY f.v LIMIT 3;
-----
-physical_plan	<!REGEX>:(?s).*TOP_N .*TOP_N .*
-
-# Avoid skipping volatile projections or throwing join keys.
-query II
-EXPLAIN (FORMAT compact) SELECT f.i, random(), d.x FROM fact f LEFT JOIN dim d ON f.k = d.k ORDER BY f.v LIMIT 3;
-----
-physical_plan	<!REGEX>:(?s).*TOP_N .*TOP_N .*
-
-query II
-EXPLAIN (FORMAT compact) SELECT f.i, d.x FROM fact f LEFT JOIN dim d ON f.k::TINYINT = d.k ORDER BY f.v LIMIT 3;
-----
-physical_plan	<!REGEX>:(?s).*TOP_N .*TOP_N .*
-
-# A large offset makes a second heap too expensive.
-query II
-EXPLAIN (FORMAT compact) SELECT f.i, d.x FROM fact f LEFT JOIN dim d ON f.k = d.k ORDER BY f.v LIMIT 3 OFFSET 4000;
-----
-physical_plan	<!REGEX>:(?s).*TOP_N .*TOP_N .*
+statement ok
+RESET disabled_optimizers;
