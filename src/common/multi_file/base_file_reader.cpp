@@ -57,8 +57,10 @@ unique_ptr<BaseStatistics> BaseUnionData::GetStatistics(ClientContext &context, 
 
 unique_ptr<BaseStatistics>
 BaseUnionData::GetStatisticsWithDistinct(ClientContext &context, const Identifier &name,
-                                         unique_ptr<DistinctStatistics> &distinct_statistics) {
-	distinct_statistics.reset();
+                                         optional_ptr<unique_ptr<DistinctStatistics>> distinct_statistics) {
+	if (distinct_statistics) {
+		distinct_statistics->reset();
+	}
 	return GetStatistics(context, name);
 }
 

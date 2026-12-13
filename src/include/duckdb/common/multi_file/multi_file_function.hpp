@@ -1266,13 +1266,15 @@ public:
 		if (multiple_files && bind_data.union_readers.size() != bind_data.file_list->GetTotalFileCount()) {
 			return nullptr;
 		}
-		auto get_statistics = [&](BaseUnionData &reader, unique_ptr<DistinctStatistics> &distinct_statistics) {
+		auto get_statistics = [&](optional_ptr<BaseUnionData> reader,
+		                          optional_ptr<unique_ptr<DistinctStatistics>> distinct_statistics) {
 			unique_ptr<BaseStatistics> stats;
 			try {
-				stats = reader.GetStatisticsWithDistinct(context, col_name, distinct_statistics);
+				stats = reader ? reader->GetStatisticsWithDistinct(context, col_name, distinct_statistics)
+				               : bind_data.initial_reader->GetStatistics(context, col_name);
 			} catch (std::exception &ex) {
 				// statistics that cannot be decoded just mean there are none - the data itself may still read fine
-				if (ErrorData(ex).Type() == ExceptionType::INTERRUPT) {
+				if (!multiple_files || ErrorData(ex).Type() == ExceptionType::INTERRUPT) {
 					throw;
 				}
 				return unique_ptr<BaseStatistics>();
@@ -1320,14 +1322,7 @@ public:
 				result->SetDistinctCount(distinct_statistics->GetCount());
 			}
 		} else {
-			result = bind_data.initial_reader ? bind_data.initial_reader->GetStatistics(context, col_name)
-			                                  : file->GetStatistics(context, col_name);
-			if (result && (result->GetType() != bind_data.types[primary_index] ||
-			               (!bind_data.file_options.bound_schema.empty() &&
-			                !bind_data.MatchesPhysicalColumn(primary_index, col_name, result->GetType())))) {
-				// Positional child statistics require the physical root to match the scan's output layout.
-				return nullptr;
-			}
+			result = get_statistics(bind_data.initial_reader ? nullptr : file, nullptr);
 		}
 		if (!result || !column_index.IsPushdownExtract()) {
 			return result;

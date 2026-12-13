@@ -159,6 +159,22 @@ ATTACH '{TEST_DIR}/read_duckdb_stats_binary.db' AS binary_file;
 CREATE TABLE binary_file.items AS SELECT CASE i // 6000 WHEN 0 THEN 'A' ELSE 'a' END AS g FROM range(12000) r(i);
 DETACH binary_file;
 
+# Filename pruning can leave the initial reader or a later union reader.
+foreach first,second stats,stats_binary stats_binary,stats
+
+query ITT
+SELECT s.approx_unique, s.min, s.max
+FROM (
+  SELECT stats(g) AS s
+  FROM read_duckdb(['{TEST_DIR}/read_duckdb_{first}.db', '{TEST_DIR}/read_duckdb_{second}.db'],
+                   union_by_name=true, filename=true)
+  WHERE filename = '{TEST_DIR}/read_duckdb_stats.db' LIMIT 1
+);
+----
+6	G0	G5
+
+endloop
+
 # A case-insensitive union cannot reuse the binary column's scalar count or sketch.
 query II
 SELECT stats(g)['approx_unique']::UBIGINT, count(DISTINCT g) OVER ()

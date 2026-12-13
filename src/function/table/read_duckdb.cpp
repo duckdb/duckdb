@@ -622,8 +622,9 @@ struct DuckDBReaderUnionData : BaseUnionData {
 		reader = std::move(reader_p);
 	}
 
-	unique_ptr<BaseStatistics> GetStatisticsWithDistinct(ClientContext &context, const Identifier &name,
-	                                                     unique_ptr<DistinctStatistics> &distinct_statistics) override {
+	unique_ptr<BaseStatistics>
+	GetStatisticsWithDistinct(ClientContext &context, const Identifier &name,
+	                          optional_ptr<unique_ptr<DistinctStatistics>> distinct_statistics) override {
 		auto bound_reader = statistics_reader.lock();
 		if (!bound_reader) {
 			return nullptr;
