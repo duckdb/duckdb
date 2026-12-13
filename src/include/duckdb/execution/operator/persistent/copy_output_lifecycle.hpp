@@ -48,9 +48,7 @@ private:
 	struct FileEntry {
 		string path;
 		CopyOutputOwnership ownership = CopyOutputOwnership::PRESERVE;
-		//! Whether the file and the directory holding its name are synced to stable storage
-		bool synced = false;
-		//! The file system of a synced file, which syncs the directory holding its name
+		//! The file system that syncs the directory of a synced file, unset where directories are not synced
 		optional_ptr<BaseFileSystem> file_system;
 	};
 	//! The file systems that sync a directory, which are those of the paths this COPY changed in it

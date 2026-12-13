@@ -120,7 +120,7 @@ bool CopyOutputLifecycle::RegisterFile(string path) {
 	}
 #endif
 	annotated_lock_guard<annotated_mutex> guard(lock);
-	files.push_back({std::move(path), ownership, synced, file_system});
+	files.push_back({std::move(path), ownership, file_system});
 	return synced;
 }
 
