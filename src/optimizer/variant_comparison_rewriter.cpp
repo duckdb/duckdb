@@ -2,9 +2,9 @@
 
 #include "duckdb/common/enums/expression_type.hpp"
 #include "duckdb/execution/expression_executor.hpp"
-#include "duckdb/function/cast/cast_statistics.hpp"
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/optimizer/statistics_propagator.hpp"
 #include "duckdb/planner/expression/bound_between_expression.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
@@ -18,8 +18,6 @@
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/storage/statistics/base_statistics.hpp"
 #include "duckdb/storage/statistics/variant_stats.hpp"
-
-#include <algorithm>
 
 namespace duckdb {
 
@@ -86,10 +84,6 @@ unique_ptr<Expression> CreateVariantShreddedCast(ClientContext &context, unique_
 
 bool TryGetVariantIntegralComparisonType(const LogicalType &shredded_type, const LogicalType &constant_type,
                                          LogicalType &result) {
-	if (shredded_type == constant_type) {
-		result = shredded_type;
-		return true;
-	}
 	if (!shredded_type.IsIntegral() || !constant_type.IsIntegral()) {
 		return false;
 	}
@@ -147,51 +141,54 @@ void VariantComparisonRewriter::RewriteFilter(LogicalOperator &op) {
 	source = nullptr;
 }
 
-bool VariantComparisonRewriter::RewriteExpression(unique_ptr<Expression> &expr) {
+void VariantComparisonRewriter::RewriteExpression(unique_ptr<Expression> &expr) {
 	switch (expr->GetExpressionClass()) {
 	case ExpressionClass::BOUND_CONJUNCTION: {
 		auto &conjunction = expr->Cast<BoundConjunctionExpression>();
 		switch (conjunction.GetExpressionType()) {
 		case ExpressionType::CONJUNCTION_AND:
 		case ExpressionType::CONJUNCTION_OR: {
-			bool changed = false;
 			for (auto &child : conjunction.GetChildrenMutable()) {
-				changed |= RewriteExpression(child);
+				RewriteExpression(child);
 			}
-			return changed;
+			return;
 		}
 		default:
-			return false;
+			return;
 		}
 	}
 	case ExpressionClass::BOUND_OPERATOR: {
 		if (expr->GetExpressionType() != ExpressionType::OPERATOR_NOT) {
-			return false;
+			return;
 		}
 		// negation is turned into a negated comparison by the expression rewriter, which runs after this pass
 		auto &children = expr->Cast<BoundOperatorExpression>().GetChildrenMutable();
-		return children.size() == 1 && RewriteExpression(children[0]);
+		if (children.size() == 1) {
+			RewriteExpression(children[0]);
+		}
+		return;
 	}
 	case ExpressionClass::BOUND_FUNCTION: {
 		if (expr->GetExpressionType() == ExpressionType::COMPARE_BETWEEN) {
-			return RewriteBetween(expr);
+			RewriteBetween(expr);
+			return;
 		}
-		if (!BoundComparisonExpression::IsComparison(*expr)) {
-			return false;
+		if (BoundComparisonExpression::IsComparison(*expr)) {
+			RewriteComparison(expr);
 		}
-		return RewriteComparison(expr);
+		return;
 	}
 	default:
-		return false;
+		return;
 	}
 }
 
-bool VariantComparisonRewriter::RewriteComparison(unique_ptr<Expression> &expr) {
+void VariantComparisonRewriter::RewriteComparison(unique_ptr<Expression> &expr) {
 	auto &comparison = expr->Cast<BoundFunctionExpression>();
 	auto comparison_type = comparison.GetExpressionType();
 	if (comparison_type == ExpressionType::COMPARE_DISTINCT_FROM ||
 	    comparison_type == ExpressionType::COMPARE_NOT_DISTINCT_FROM) {
-		return false;
+		return;
 	}
 
 	auto column_ref = TryGetVariantWrapperColumnRef(BoundComparisonExpression::Left(comparison));
@@ -201,53 +198,57 @@ bool VariantComparisonRewriter::RewriteComparison(unique_ptr<Expression> &expr) 
 	} else {
 		column_ref = TryGetVariantWrapperColumnRef(BoundComparisonExpression::Right(comparison));
 		if (!column_ref) {
-			return false;
+			return;
 		}
 		constant_expr = TryGetVariantWrapperChild(BoundComparisonExpression::Left(comparison));
 		comparison_type = FlipComparisonExpression(comparison_type);
 	}
 
-	LogicalType shredded_type;
-	if (!TryGetIntegralType(*column_ref, shredded_type)) {
-		return false;
-	}
 	Value constant;
 	if (!TryGetVariantWrapperConstant(context, constant_expr, constant)) {
-		return false;
+		return;
+	}
+	LogicalType shredded_type;
+	if (!TryGetIntegralType(*column_ref, shredded_type)) {
+		return;
 	}
 	LogicalType target_type;
 	if (!TryGetVariantIntegralComparisonType(shredded_type, constant.type(), target_type)) {
-		return false;
+		return;
+	}
+	// the shredded values have to survive the cast to the comparison type: an unsigned shredded type cannot be
+	// compared against a narrower signed constant because the stored values would overflow
+	if (!BoundCastExpression::CastIsInvertible(shredded_type, target_type)) {
+		return;
 	}
 	auto cast_constant = constant.DefaultTryCastAs(target_type);
 	if (!cast_constant) {
-		return false;
+		return;
 	}
 
 	auto left = CreateVariantShreddedCast(context, column_ref->Copy(), shredded_type, target_type);
 	auto right = make_uniq<BoundConstantExpression>(std::move(*cast_constant));
 	expr = BoundComparisonExpression::Create(comparison_type, std::move(left), std::move(right));
-	return true;
 }
 
-bool VariantComparisonRewriter::RewriteBetween(unique_ptr<Expression> &expr) {
+void VariantComparisonRewriter::RewriteBetween(unique_ptr<Expression> &expr) {
 	auto &between = expr->Cast<BoundFunctionExpression>();
 	auto column_ref = TryGetVariantWrapperColumnRef(BoundBetweenExpression::Input(between));
 	if (!column_ref) {
-		return false;
+		return;
 	}
 
-	LogicalType shredded_type;
-	if (!TryGetIntegralType(*column_ref, shredded_type)) {
-		return false;
-	}
 	Value lower;
 	Value upper;
 	if (!TryGetVariantWrapperConstant(context, TryGetVariantWrapperChild(BoundBetweenExpression::LowerBound(between)),
 	                                  lower) ||
 	    !TryGetVariantWrapperConstant(context, TryGetVariantWrapperChild(BoundBetweenExpression::UpperBound(between)),
 	                                  upper)) {
-		return false;
+		return;
+	}
+	LogicalType shredded_type;
+	if (!TryGetIntegralType(*column_ref, shredded_type)) {
+		return;
 	}
 	LogicalType lower_type;
 	LogicalType upper_type;
@@ -255,12 +256,15 @@ bool VariantComparisonRewriter::RewriteBetween(unique_ptr<Expression> &expr) {
 	if (!TryGetVariantIntegralComparisonType(shredded_type, lower.type(), lower_type) ||
 	    !TryGetVariantIntegralComparisonType(shredded_type, upper.type(), upper_type) ||
 	    !TryGetVariantIntegralComparisonType(lower_type, upper_type, target_type)) {
-		return false;
+		return;
+	}
+	if (!BoundCastExpression::CastIsInvertible(shredded_type, target_type)) {
+		return;
 	}
 	auto cast_lower = lower.DefaultTryCastAs(target_type);
 	auto cast_upper = upper.DefaultTryCastAs(target_type);
 	if (!cast_lower || !cast_upper) {
-		return false;
+		return;
 	}
 
 	auto input = CreateVariantShreddedCast(context, column_ref->Copy(), shredded_type, target_type);
@@ -269,7 +273,6 @@ bool VariantComparisonRewriter::RewriteBetween(unique_ptr<Expression> &expr) {
 	expr = BoundBetweenExpression::Create(context, std::move(input), std::move(lower_expr), std::move(upper_expr),
 	                                      BoundBetweenExpression::LowerInclusive(between),
 	                                      BoundBetweenExpression::UpperInclusive(between));
-	return true;
 }
 
 optional_ptr<LogicalGet> VariantComparisonRewriter::ResolveSourceColumn(LogicalOperator &op, ColumnBinding &binding) {
@@ -311,33 +314,24 @@ bool VariantComparisonRewriter::TryGetIntegralType(const BoundColumnRefExpressio
 		return false;
 	}
 	auto &get = *get_ptr;
-	idx_t column_index = binding.column_index;
-	if (!get.projection_ids.empty()) {
-		auto entry = std::find(get.projection_ids.begin(), get.projection_ids.end(), column_index);
-		if (entry == get.projection_ids.end()) { // LCOV_EXCL_START
-			return false;
-		} // LCOV_EXCL_STOP
-		column_index = NumericCast<idx_t>(entry - get.projection_ids.begin());
-	}
-	auto &column_ids = get.GetColumnIds();
-	if (column_index >= column_ids.size()) { // LCOV_EXCL_START
+	if (binding.column_index >= get.GetColumnIds().size()) { // LCOV_EXCL_START
 		return false;
 	} // LCOV_EXCL_STOP
-	if (!get.function.statistics && !get.function.statistics_extended) {
+	auto cache_key = ColumnBinding(get.table_index, binding.column_index);
+	auto entry = shredded_type_cache.find(cache_key);
+	if (entry == shredded_type_cache.end()) {
+		LogicalType shredded_type(LogicalTypeId::INVALID);
+		auto stats = StatisticsPropagator::GetColumnStatistics(context, get, get.GetColumnIndex(binding));
+		if (stats) {
+			TryGetFullyShreddedIntegralType(*stats, shredded_type);
+		}
+		entry = shredded_type_cache.emplace(cache_key, std::move(shredded_type)).first;
+	}
+	if (entry->second.id() == LogicalTypeId::INVALID) {
 		return false;
 	}
-
-	unique_ptr<BaseStatistics> stats;
-	if (get.function.statistics_extended) {
-		TableFunctionGetStatisticsInput input(get.bind_data.get(), column_ids[column_index]);
-		stats = get.function.statistics_extended(context, input);
-	} else {
-		stats = get.function.statistics(context, get.bind_data.get(), column_ids[column_index].GetPrimaryIndex());
-	}
-	if (!stats) {
-		return false;
-	}
-	return TryGetFullyShreddedIntegralType(*stats, result);
+	result = entry->second;
+	return true;
 }
 
 } // namespace duckdb

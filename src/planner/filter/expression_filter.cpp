@@ -678,8 +678,10 @@ unique_ptr<BaseStatistics> ExpressionFilter::TryGetExpressionStatistics(ClientCo
 	return result ? result->ToUnique() : nullptr;
 }
 
-static bool TryGetVariantComparisonStatsType(const LogicalType &typed_type, const LogicalType &constant_type,
-                                             LogicalType &comparison_type) {
+//! Determines the type to compare a fully shredded VARIANT against a constant with. Any equal types are accepted
+//! (e.g. VARCHAR or DATE), other combinations only unify when both sides are integral
+static bool TryGetVariantComparisonType(const LogicalType &typed_type, const LogicalType &constant_type,
+                                        LogicalType &comparison_type) {
 	if (typed_type == constant_type) {
 		comparison_type = typed_type;
 		return true;
@@ -714,7 +716,7 @@ TryPrepareVariantComparisonStats(const BaseStatistics &stats, Value &constant,
 	}
 
 	LogicalType comparison_type;
-	if (!TryGetVariantComparisonStatsType(typed_type, constant.type(), comparison_type)) {
+	if (!TryGetVariantComparisonType(typed_type, constant.type(), comparison_type)) {
 		return nullptr;
 	}
 	auto cast_constant = constant.DefaultTryCastAs(comparison_type);

@@ -150,3 +150,318 @@ query I
 SELECT count(*) FROM '{TEST_DIR}/variant_filter_rewrite_varchar.parquet' WHERE v > 's5'
 ----
 1166
+
+# native tables are shredded at storage level, which supports unsigned shredded types as well
+statement ok
+SET variant_minimum_shredding_size = 0
+
+statement ok
+CREATE TABLE unsigned_shredded AS SELECT n::VARIANT AS v FROM (
+	VALUES
+		(0::UHUGEINT), (1::UHUGEINT), (5::UHUGEINT), ('9223372036854775808'::UHUGEINT),
+		('18446744073709551615'::UHUGEINT), ('18446744073709551616'::UHUGEINT)
+) t(n)
+
+statement ok
+CREATE TABLE unsigned_bigint_shredded AS SELECT n::VARIANT AS v FROM (
+	VALUES (0::UBIGINT), ('9223372036854775808'::UBIGINT), ('18446744073709551615'::UBIGINT)
+) t(n)
+
+statement ok
+CREATE TABLE unsigned_int_shredded AS SELECT n::VARIANT AS v FROM (
+	VALUES (0::UINTEGER), (1::UINTEGER), ('4294967295'::UINTEGER)
+) t(n)
+
+statement ok
+CREATE TABLE signed_shredded AS SELECT n::VARIANT AS v FROM (
+	VALUES
+		((-2147483647 - 1)::INTEGER), (-1::INTEGER), (0::INTEGER), (1::INTEGER), (2147483647::INTEGER),
+		(NULL::INTEGER)
+) t(n)
+
+statement ok
+CREATE TABLE double_shredded AS SELECT n::VARIANT AS v FROM (
+	VALUES (-3.0::DOUBLE), (-1.5::DOUBLE), (0.0::DOUBLE), (1.5::DOUBLE), (3.0::DOUBLE)
+) t(n)
+
+statement ok
+CREATE TABLE decimal_shredded AS SELECT n::VARIANT AS v FROM (
+	VALUES
+		(-20.0::DECIMAL(9,1)), (-10.0::DECIMAL(9,1)), (0.0::DECIMAL(9,1)), (10.0::DECIMAL(9,1)),
+		(20.0::DECIMAL(9,1))
+) t(n)
+
+statement ok
+CREATE TABLE date_shredded AS SELECT n::VARIANT AS v FROM (
+	VALUES (DATE '2020-01-01'), (DATE '2020-01-03'), (DATE '2020-01-05')
+) t(n)
+
+statement ok
+CHECKPOINT
+
+# a shredded UHUGEINT cannot be unified with a signed constant - the only common type is DOUBLE, and
+# casting the shredded value to it is not invertible, so the comparison must be left alone
+query II
+EXPLAIN SELECT count(*) FROM unsigned_shredded WHERE v > 5
+----
+physical_plan	<REGEX>:.*variant_comparator.*
+
+query I
+SELECT count(*) FROM unsigned_shredded WHERE v > 5
+----
+3
+
+# the same holds for BETWEEN, where both bounds are widened
+query II
+EXPLAIN SELECT count(*) FROM unsigned_shredded WHERE v BETWEEN 1 AND 5
+----
+physical_plan	<REGEX>:.*variant_comparator.*
+
+query I
+SELECT count(*) FROM unsigned_shredded WHERE v BETWEEN 1 AND 5
+----
+2
+
+# narrower unsigned shredded types do unify with a signed constant without losing information
+query II
+EXPLAIN SELECT count(*) FROM unsigned_bigint_shredded WHERE v > 5
+----
+physical_plan	<!REGEX>:.*variant_comparator.*
+
+query I
+SELECT count(*) FROM unsigned_bigint_shredded WHERE v > 5
+----
+2
+
+query I
+SELECT count(*) FROM unsigned_bigint_shredded WHERE v < 5
+----
+1
+
+query I
+SELECT count(*) FROM unsigned_bigint_shredded WHERE v >= '9223372036854775808'::UBIGINT
+----
+2
+
+query I
+SELECT count(*) FROM unsigned_bigint_shredded WHERE v = '18446744073709551615'::UBIGINT
+----
+1
+
+query II
+EXPLAIN SELECT count(*) FROM unsigned_int_shredded WHERE v > 1
+----
+physical_plan	<!REGEX>:.*variant_comparator.*
+
+query I
+SELECT count(*) FROM unsigned_int_shredded WHERE v > 1
+----
+1
+
+query I
+SELECT count(*) FROM unsigned_int_shredded WHERE v = '4294967295'::UINTEGER
+----
+1
+
+# every operator, including reversed operands and non-constant comparisons, must agree with the
+# unoptimized plan
+query I
+SELECT count(*) FROM unsigned_shredded WHERE v >= 5
+----
+4
+
+query I
+SELECT count(*) FROM unsigned_shredded WHERE v < 5
+----
+2
+
+query I
+SELECT count(*) FROM unsigned_shredded WHERE v = 5
+----
+1
+
+query I
+SELECT count(*) FROM unsigned_shredded WHERE v <> 5
+----
+5
+
+query I
+SELECT count(*) FROM unsigned_shredded WHERE 5 < v
+----
+3
+
+query I
+SELECT count(*) FROM unsigned_shredded WHERE v NOT BETWEEN 1 AND 5
+----
+4
+
+query I
+SELECT count(*) FROM unsigned_shredded WHERE v > 1 AND v < 5
+----
+0
+
+query I
+SELECT count(*) FROM unsigned_shredded WHERE v = 1 OR v = 5
+----
+2
+
+query I
+SELECT count(*) FROM unsigned_shredded WHERE v IS DISTINCT FROM 5
+----
+5
+
+query I
+SELECT count(*) FROM unsigned_shredded WHERE NOT (v > 5)
+----
+3
+
+query I
+SELECT count(*) FROM unsigned_shredded WHERE v > 100000000000000000000
+----
+0
+
+query I
+SELECT count(*) FROM unsigned_shredded WHERE v = '18446744073709551616'
+----
+0
+
+query I
+SELECT count(*) FROM unsigned_shredded, (VALUES (0::BIGINT)) x(k) WHERE v > k
+----
+5
+
+# signed shredded values around the integer boundaries
+query I
+SELECT count(*) FROM signed_shredded WHERE v > -1
+----
+3
+
+query I
+SELECT count(*) FROM signed_shredded WHERE v < 0
+----
+2
+
+query I
+SELECT count(*) FROM signed_shredded WHERE v = (-2147483647 - 1)
+----
+1
+
+query I
+SELECT count(*) FROM signed_shredded WHERE -1 > v
+----
+1
+
+query I
+SELECT count(*) FROM signed_shredded WHERE v BETWEEN -1 AND 1
+----
+3
+
+query I
+SELECT count(*) FROM signed_shredded WHERE v NOT BETWEEN -1 AND 1
+----
+2
+
+query I
+SELECT count(*) FROM signed_shredded WHERE v IS NULL
+----
+1
+
+query I
+SELECT count(*) FROM signed_shredded WHERE v IS DISTINCT FROM 0
+----
+5
+
+query I
+SELECT count(*) FROM signed_shredded WHERE v <> 0
+----
+4
+
+query I
+SELECT count(*) FROM signed_shredded WHERE v >= 2147483647
+----
+1
+
+query I
+SELECT count(*) FROM signed_shredded WHERE v > 0 AND v < 2
+----
+1
+
+query I
+SELECT count(*) FROM signed_shredded WHERE v > 0 OR v IS NULL
+----
+3
+
+query I
+SELECT count(*) FROM signed_shredded WHERE NOT (v > 0)
+----
+3
+
+# non-integral shredding types are left alone
+query II
+EXPLAIN SELECT count(*) FROM double_shredded WHERE v > 0.0
+----
+physical_plan	<REGEX>:.*variant_comparator.*
+
+query II
+EXPLAIN SELECT count(*) FROM decimal_shredded WHERE v > 0.0
+----
+physical_plan	<REGEX>:.*variant_comparator.*
+
+query I
+SELECT count(*) FROM decimal_shredded WHERE v > 0
+----
+2
+
+query I
+SELECT count(*) FROM decimal_shredded WHERE v < -10
+----
+1
+
+query II
+EXPLAIN SELECT count(*) FROM date_shredded WHERE v > DATE '2020-01-02'
+----
+physical_plan	<REGEX>:.*variant_comparator.*
+
+query I
+SELECT count(*) FROM date_shredded WHERE v > DATE '2020-01-02'
+----
+2
+
+# filters that are only pushed into a CTE after this pass still keep the comparator
+query II
+EXPLAIN WITH cte AS (SELECT v FROM unsigned_shredded) SELECT count(*) FROM cte WHERE v > 5
+----
+physical_plan	<REGEX>:.*variant_comparator.*
+
+query I
+WITH cte AS (SELECT v FROM unsigned_shredded) SELECT count(*) FROM cte WHERE v > 5
+----
+3
+
+statement ok
+RESET variant_minimum_shredding_size
+
+# the rewrite applies to multi-file scans as well
+statement ok
+COPY (SELECT i::INTEGER::VARIANT AS v FROM range(10) t(i)) TO '{TEST_DIR}/variant_filter_rewrite_multi_a.parquet' (SHREDDING {v: 'INTEGER'})
+
+statement ok
+COPY (
+	SELECT (i + 5)::INTEGER::VARIANT AS v, i::INTEGER AS w FROM range(10) t(i)
+) TO '{TEST_DIR}/variant_filter_rewrite_multi_b.parquet' (SHREDDING {v: 'INTEGER'})
+
+query I
+SELECT count(*) FROM read_parquet(
+	['{TEST_DIR}/variant_filter_rewrite_multi_a.parquet', '{TEST_DIR}/variant_filter_rewrite_multi_b.parquet'],
+	union_by_name = true
+) WHERE v > 5
+----
+13
+
+query I
+SELECT count(*) FROM read_parquet(
+	['{TEST_DIR}/variant_filter_rewrite_multi_a.parquet', '{TEST_DIR}/variant_filter_rewrite_multi_b.parquet'],
+	union_by_name = true
+) WHERE v BETWEEN 3 AND 7
+----
+8

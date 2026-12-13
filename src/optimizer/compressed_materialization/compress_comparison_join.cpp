@@ -1,7 +1,6 @@
 #include "duckdb/optimizer/compressed_materialization.hpp"
 #include "duckdb/function/cast/cast_statistics.hpp"
 #include "duckdb/optimizer/variant_comparison_rewriter.hpp"
-#include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/storage/statistics/variant_stats.hpp"

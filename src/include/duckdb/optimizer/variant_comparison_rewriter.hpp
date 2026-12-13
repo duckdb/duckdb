@@ -11,6 +11,7 @@
 #include "duckdb/common/common.hpp"
 #include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/common/types.hpp"
+#include "duckdb/planner/column_binding_map.hpp"
 
 namespace duckdb {
 class BaseStatistics;
@@ -20,7 +21,6 @@ class ClientContext;
 class Expression;
 class LogicalGet;
 class LogicalOperator;
-struct ColumnBinding;
 
 //! Whether the expression is a wrapper that orders VARIANT values (variant_comparator / variant_normalize)
 bool IsVariantWrapperFunction(const BoundFunctionExpression &expr);
@@ -34,7 +34,8 @@ bool TryGetFullyShreddedIntegralType(const BaseStatistics &stats, LogicalType &r
 //! Casts a VARIANT expression to its shredded type, and then to target_type if that type is wider
 unique_ptr<Expression> CreateVariantShreddedCast(ClientContext &context, unique_ptr<Expression> input,
                                                  const LogicalType &shredded_type, const LogicalType &target_type);
-//! Unifies the shredded type of a fully shredded VARIANT with the type of a constant being compared against it
+//! Unifies the shredded type of a fully shredded VARIANT with the type of a constant being compared against it.
+//! Only unifies integral types, and only when the constant can be cast to the result without losing information
 bool TryGetVariantIntegralComparisonType(const LogicalType &shredded_type, const LogicalType &constant_type,
                                          LogicalType &result);
 
@@ -50,9 +51,9 @@ public:
 private:
 	void RewriteOperator(unique_ptr<LogicalOperator> &op);
 	void RewriteFilter(LogicalOperator &op);
-	bool RewriteExpression(unique_ptr<Expression> &expr);
-	bool RewriteComparison(unique_ptr<Expression> &expr);
-	bool RewriteBetween(unique_ptr<Expression> &expr);
+	void RewriteExpression(unique_ptr<Expression> &expr);
+	void RewriteComparison(unique_ptr<Expression> &expr);
+	void RewriteBetween(unique_ptr<Expression> &expr);
 	bool TryGetIntegralType(const BoundColumnRefExpression &colref, LogicalType &result);
 	//! Resolves a column binding to the scan it originates from, and to the binding used by that scan
 	optional_ptr<LogicalGet> ResolveSourceColumn(LogicalOperator &op, ColumnBinding &binding);
@@ -61,5 +62,7 @@ private:
 	ClientContext &context;
 	//! The operator below the filter that is currently being rewritten
 	optional_ptr<LogicalOperator> source;
+	//! Caches the shredded type of a scan column, INVALID if the column cannot be rewritten
+	column_binding_map_t<LogicalType> shredded_type_cache;
 };
 } // namespace duckdb
