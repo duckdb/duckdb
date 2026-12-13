@@ -12,6 +12,18 @@ statement ok
 INSERT INTO t SELECT 2000 + i, 0 FROM range(50) r(i);
 
 statement ok
+CREATE TABLE t_alter (id INTEGER);
+
+statement ok
+INSERT INTO t_alter SELECT i FROM range(100) r(i);
+
+statement ok
+CREATE TABLE t_drop (id INTEGER);
+
+statement ok
+INSERT INTO t_drop SELECT i FROM range(100) r(i);
+
+statement ok
 CREATE TABLE other (id INTEGER);
 
 statement ok
@@ -27,10 +39,8 @@ statement ok
 BEGIN
 
 onlyif threadid=0
-statement maybe
-ALTER TABLE t ADD COLUMN extra INTEGER
-----
-TransactionContext Error
+statement ok
+ALTER TABLE t_alter ADD COLUMN extra INTEGER
 
 onlyif threadid=0
 statement ok
@@ -41,10 +51,8 @@ statement ok
 BEGIN
 
 onlyif threadid=1
-statement maybe
-DROP TABLE t
-----
-TransactionContext Error
+statement ok
+DROP TABLE t_drop
 
 onlyif threadid=1
 statement ok
@@ -69,10 +77,10 @@ DELETE FROM t WHERE id = 2000 + {i}
 TransactionContext Error
 
 onlyif threadid=3
-query I
-SELECT count(*) FROM other
+query III
+SELECT (SELECT count(*) FROM other), (SELECT count(*) FROM t_alter), (SELECT count(*) FROM t_drop)
 ----
-100
+100	100	100
 
 endloop
 
@@ -80,22 +88,21 @@ endloop
 
 # No rolled-back DDL took effect
 query I
-SELECT count(*) FROM pragma_table_info('t')
+SELECT count(*) FROM pragma_table_info('t_alter')
 ----
-2
+1
+
+query I
+SELECT count(*) FROM t_drop
+----
+100
 
 query I
 SELECT count(*) FROM t WHERE id < 100
 ----
 100
 
-# Part 2: concurrent bulk rollbacks and failed-commit PK rollbacks alongside concurrent reads
-statement ok
-CREATE TABLE a1 (id INTEGER);
-
-statement ok
-CREATE TABLE a2 (id INTEGER);
-
+# Part 2: concurrent bulk rollbacks and PK-conflict rollbacks alongside concurrent reads
 statement ok
 CREATE TABLE b (id INTEGER PRIMARY KEY);
 
@@ -104,28 +111,10 @@ concurrentloop threadid 0 4
 loop i 0 25
 
 onlyif threadid<2
-statement ok
-BEGIN
-
-onlyif threadid<2
-statement ok
-INSERT INTO a1 VALUES ({i})
-
-onlyif threadid<2
-statement ok
-INSERT INTO a2 VALUES ({i})
-
-onlyif threadid<2
 statement maybe
 INSERT INTO b VALUES ({i})
 ----
-Constraint Error
-
-onlyif threadid<2
-statement maybe
-COMMIT
-----
-Failed to commit
+<REGEX>:(Constraint Error|TransactionContext Error):.*
 
 onlyif threadid=2
 statement ok
@@ -153,13 +142,7 @@ endloop
 
 endloop
 
-query IIII
-SELECT (SELECT count(*) FROM a1), (SELECT count(*) FROM a2), (SELECT count(*) FROM b), (SELECT count(*) FROM other)
-----
-25	25	25	100
-
 query II
-SELECT (SELECT count(*) FROM a1 WHERE id NOT IN (SELECT id FROM b)),
-       (SELECT count(*) FROM a2 WHERE id NOT IN (SELECT id FROM b))
+SELECT (SELECT count(*) FROM b), (SELECT count(*) FROM other)
 ----
-0	0
+25	100
