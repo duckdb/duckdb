@@ -735,6 +735,7 @@ void DependencyManager::ReorderEntries(catalog_entry_vector_t &entries, CatalogT
 	entries = reordered;
 }
 
+// Returns whether this alter is permitted when other catalog entries depend on the target object.
 static bool AlterAllowsDependents(const AlterInfo &alter_info) {
 	switch (alter_info.type) {
 	case AlterType::ALTER_TABLE:
