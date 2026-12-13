@@ -442,6 +442,12 @@ static void RenameExpression(ParsedExpression &root_expr, RenameColumnInfo &info
 	});
 }
 
+static unique_ptr<FunctionExpression> MakeRemapStructExpression(vector<unique_ptr<ParsedExpression>> children) {
+	return make_uniq<FunctionExpression>(
+	    QualifiedName(Identifier::SystemCatalog(), Identifier::DefaultSchema(), Identifier("remap_struct")),
+	    std::move(children));
+}
+
 //! Remaps the default of a struct column with the mapping and the field defaults of the remap_struct call
 static unique_ptr<ParsedExpression> RemapStructDefault(unique_ptr<ParsedExpression> default_value,
                                                        const LogicalType &new_type, ChangeColumnTypeInfo &info) {
@@ -456,7 +462,7 @@ static unique_ptr<ParsedExpression> RemapStructDefault(unique_ptr<ParsedExpressi
 	children.push_back(ConstantExpression::FromValue(Value(new_type)));
 	children.push_back(arguments[2].GetExpression().Copy());
 	children.push_back(arguments[3].GetExpression().Copy());
-	return make_uniq<FunctionExpression>("remap_struct", std::move(children));
+	return MakeRemapStructExpression(std::move(children));
 }
 
 unique_ptr<CatalogEntry> DuckTableEntry::RenameColumn(ClientContext &context, RenameColumnInfo &info) {
@@ -772,7 +778,7 @@ unique_ptr<CatalogEntry> DuckTableEntry::AddField(ClientContext &context, AddFie
 	D_ASSERT(res.default_value);
 	children.push_back(std::move(res.default_value));
 
-	auto function = make_uniq<FunctionExpression>("remap_struct", std::move(children));
+	auto function = MakeRemapStructExpression(std::move(children));
 
 	ChangeColumnTypeInfo change_column_type(info.GetAlterEntryData(), vector<Identifier> {info.column_path[0]},
 	                                        std::move(res.new_type), std::move(function));
@@ -1029,7 +1035,7 @@ unique_ptr<CatalogEntry> DuckTableEntry::RemoveField(ClientContext &context, Rem
 	children.push_back(ConstantExpression::FromValue(res.mapping));
 	children.push_back(ConstantExpression::Null());
 
-	auto function = make_uniq<FunctionExpression>("remap_struct", std::move(children));
+	auto function = MakeRemapStructExpression(std::move(children));
 
 	ChangeColumnTypeInfo change_column_type(info.GetAlterEntryData(), vector<Identifier> {info.column_path[0]},
 	                                        std::move(res.new_type), std::move(function));
@@ -1125,7 +1131,7 @@ unique_ptr<CatalogEntry> DuckTableEntry::RenameField(ClientContext &context, Ren
 	children.push_back(ConstantExpression::FromValue(res.mapping));
 	children.push_back(ConstantExpression::Null());
 
-	auto function = make_uniq<FunctionExpression>("remap_struct", std::move(children));
+	auto function = MakeRemapStructExpression(std::move(children));
 	ChangeColumnTypeInfo change_column_type(info.GetAlterEntryData(), vector<Identifier> {info.column_path[0]},
 	                                        std::move(res.new_type), std::move(function));
 	return ChangeColumnType(context, change_column_type, AlterTableType::RENAME_FIELD);
