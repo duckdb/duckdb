@@ -68,10 +68,17 @@ void RemoveQualificationRecursive(unique_ptr<ParsedExpression> &root_expr, const
 				auto &lambda = child.GetExpressionMutable()->Cast<LambdaExpression>();
 				string error_message;
 				auto refs = lambda.ExtractColumnRefExpressions(error_message);
+				bool has_qualified_ref = false;
+				for (const auto &ref : refs) {
+					has_qualified_ref |= ref.get().Cast<ColumnRefExpression>().IsQualified();
+				}
 				if (!error_message.empty()) {
 					RemoveQualificationRecursive(lambda.LeftMutable(), macro_name, parameters, lambda_params);
 					RemoveQualificationRecursive(lambda.RightMutable(), macro_name, parameters, lambda_params);
 					continue;
+				}
+				if (has_qualified_ref) {
+					RemoveQualificationRecursive(lambda.LeftMutable(), macro_name, parameters, lambda_params);
 				}
 				lambda_params.emplace_back();
 				for (const auto &ref : refs) {
@@ -83,10 +90,7 @@ void RemoveQualificationRecursive(unique_ptr<ParsedExpression> &root_expr, const
 			return;
 		}
 	}
-	if (root_expr->GetExpressionClass() == ExpressionClass::SUBQUERY) {
-		// v0.9 only serialized qualified scalar-body parameters outside subqueries.
-		return;
-	}
+	// Continue through subquery expressions so qualified operands in IN/ANY/ALL are rewritten.
 	ParsedExpressionIterator::EnumerateChildren(*root_expr, [&](unique_ptr<ParsedExpression> &child) {
 		RemoveQualificationRecursive(child, macro_name, parameters, lambda_params);
 	});

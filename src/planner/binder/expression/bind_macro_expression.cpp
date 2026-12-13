@@ -29,8 +29,9 @@ static void QualifyStoredMacroParameters(ParsedExpression &expr, DummyBinding &b
 			return;
 		}
 		auto &names = col_ref.ColumnNamesMutable();
+		// A legacy alias can itself be a macro parameter name; preserve that struct qualifier.
 		if (names.size() == 2 && names[0] == stored_alias && !binding.HasMatchingBinding(names[0]) &&
-		    binding.HasMatchingBinding(names[1])) {
+		    binding.HasMatchingBinding(names[1]) && !LambdaExpression::IsLambdaParameter(lambda_params, names[0])) {
 			names[0] = binding.GetAlias();
 		}
 		return;
@@ -46,10 +47,17 @@ static void QualifyStoredMacroParameters(ParsedExpression &expr, DummyBinding &b
 				auto &lambda = child.GetExpressionMutable()->Cast<LambdaExpression>();
 				string error_message;
 				auto refs = lambda.ExtractColumnRefExpressions(error_message);
+				bool has_qualified_ref = false;
+				for (const auto &ref : refs) {
+					has_qualified_ref |= ref.get().Cast<ColumnRefExpression>().IsQualified();
+				}
 				if (!error_message.empty()) {
 					QualifyStoredMacroParameters(*lambda.LeftMutable(), binding, lambda_params);
 					QualifyStoredMacroParameters(*lambda.RightMutable(), binding, lambda_params);
 					continue;
+				}
+				if (has_qualified_ref) {
+					QualifyStoredMacroParameters(*lambda.LeftMutable(), binding, lambda_params);
 				}
 				lambda_params.emplace_back();
 				for (const auto &ref : refs) {
@@ -61,10 +69,7 @@ static void QualifyStoredMacroParameters(ParsedExpression &expr, DummyBinding &b
 			return;
 		}
 	}
-	if (expr.GetExpressionClass() == ExpressionClass::SUBQUERY) {
-		// v0.9 only serialized qualified scalar-body parameters outside subqueries.
-		return;
-	}
+	// Continue through subquery expressions so qualified operands in IN/ANY/ALL are rewritten.
 	ParsedExpressionIterator::EnumerateChildren(expr, [&](unique_ptr<ParsedExpression> &child) {
 		QualifyStoredMacroParameters(*child, binding, lambda_params);
 	});

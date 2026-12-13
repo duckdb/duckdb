@@ -2,6 +2,8 @@
 # description: User identifiers must not be mistaken for internal macro parameter bindings
 # group: [function]
 
+require json
+
 load {TEST_DIR}/macro_parameter_prefix_collision.db
 
 foreach table_name 0_macro_parameters_tbl 0_MACRO_PARAMETERS_UPPER 0_macro_parameters 0_macro_parametersm
@@ -195,6 +197,35 @@ CREATE MACRO lm(col INTEGER) AS
 
 query I
 SELECT lm(99);
+----
+[7]
+
+# v0.9 qualified operands can occur next to subqueries and on the left side of JSON arrows.
+statement ok
+CREATE TABLE legacy_macro_subquery_tbl AS SELECT range AS col FROM range(3);
+
+statement ok
+CREATE MACRO in_m(x) AS x IN (SELECT col FROM legacy_macro_subquery_tbl);
+
+query I
+SELECT in_m(2);
+----
+true
+
+statement ok
+CREATE MACRO jm(j) AS list(j -> 'a');
+
+query T
+SELECT jm('{"a":1}');
+----
+[1]
+
+statement ok
+CREATE MACRO lm3(col) AS
+    list_transform([{'col': 7}], lambda "0_macro_parameterslm3": "0_macro_parameterslm3".col);
+
+query I
+SELECT lm3(99);
 ----
 [7]
 
