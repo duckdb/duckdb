@@ -420,6 +420,7 @@ void CommitState::CommitEntry(UndoFlags type, data_ptr_t data, CommitInfo &commi
 			throw TransactionException("Attempting to modify table %s but another transaction has %s this table",
 			                           table_name, table_modification);
 		}
+		transaction.CountDistinctReplacements(*info);
 		info->version_number = commit_id;
 		break;
 	}

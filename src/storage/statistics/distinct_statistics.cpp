@@ -116,16 +116,16 @@ bool DistinctStatistics::WouldChangeSketch(const DistinctStatistics &other) cons
 	return false;
 }
 
-void DistinctStatistics::MergeUpdate(const DistinctStatistics &update) {
+void DistinctStatistics::MergeUpdate(const DistinctStatistics &update, idx_t replaced_rows) {
 	const auto rows = total_count.load();
 	const auto updated = update.total_count.load();
-	if (!rows || !updated || !WouldChangeSketch(update)) {
+	if (!rows || !updated || !replaced_rows || !WouldChangeSketch(update)) {
 		return;
 	}
 	log->Merge(*update.log);
 
 	// Blend the sampling rates of untouched rows and replacements. A row can be updated more than once.
-	const auto replaced = MinValue(rows, updated);
+	const auto replaced = MinValue(rows, replaced_rows);
 	const auto old_rate = static_cast<double>(sample_count.load()) / static_cast<double>(rows);
 	const auto new_rate = static_cast<double>(update.sample_count.load()) / static_cast<double>(updated);
 	const auto samples =

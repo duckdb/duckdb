@@ -183,3 +183,18 @@ query I
 SELECT count(DISTINCT g) FROM pending;
 ----
 4097
+
+# Later batches still change sampling coverage after the sketch registers stabilize.
+statement ok
+CREATE TABLE many_batches AS SELECT 'old' AS g, 'old' AS h FROM range(1000000);
+BEGIN;
+UPDATE many_batches SET g = 'new_' || rowid, h = 'new_' || rowid WHERE rowid % 5 = 0;
+UPDATE many_batches SET h = 'new_' || rowid WHERE rowid % 5 = 0;
+COMMIT;
+
+query II
+SELECT (stats(g)).approx_unique BETWEEN 100000 AND 400002,
+       (stats(g)).approx_unique = (stats(h)).approx_unique
+FROM many_batches LIMIT 1;
+----
+true	true

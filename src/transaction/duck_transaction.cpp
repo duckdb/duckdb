@@ -21,6 +21,7 @@
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/storage/table/column_data.hpp"
+#include "duckdb/storage/table/update_segment.hpp"
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/main/query_profiler.hpp"
 #include "duckdb/main/attached_database.hpp"
@@ -37,7 +38,7 @@ struct DistinctUpdateState {
 		}
 
 		shared_ptr<RowGroupCollection> collection;
-		unordered_map<idx_t, DistinctStatistics> columns;
+		unordered_map<idx_t, DistinctUpdate> columns;
 	};
 
 	reference_map_t<RowGroupCollection, CollectionUpdates> collections;
@@ -162,9 +163,22 @@ void DuckTransaction::StageDistinctUpdate(const shared_ptr<RowGroupCollection> &
 		distinct_updates = make_uniq<DistinctUpdateState>();
 	}
 	auto &updates = distinct_updates->collections.try_emplace(*collection, collection).first->second;
-	auto &column = updates.columns[column_index];
-	if (column.WouldChangeSketch(batch)) {
-		column.Merge(batch);
+	updates.columns[column_index].observations.Merge(batch);
+}
+
+void DuckTransaction::CountDistinctReplacements(const UpdateInfo &info) {
+	if (!distinct_updates || !info.N || info.segment->column_data.HasParent()) {
+		return;
+	}
+	// The live undo entry contains each changed value row once per transaction.
+	auto collection = distinct_updates->collections.find(*info.table->GetStorage().GetRowGroupCollection());
+	if (collection == distinct_updates->collections.end()) {
+		return;
+	}
+	auto &columns = collection->second.columns;
+	auto column = columns.find(info.column_index);
+	if (column != columns.end()) {
+		column->second.replaced_rows += info.N;
 	}
 }
 

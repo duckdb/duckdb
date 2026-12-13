@@ -225,7 +225,7 @@ public:
 	                                     optional_ptr<unique_ptr<DistinctStatistics>> distinct_statistics = nullptr);
 	unique_ptr<BlockingSample> GetSample();
 	void SetDistinct(column_t column_id, unique_ptr<DistinctStatistics> distinct_stats);
-	void MergeDistinctUpdates(const unordered_map<idx_t, DistinctStatistics> &updates);
+	void MergeDistinctUpdates(const unordered_map<idx_t, DistinctUpdate> &updates);
 
 	AttachedDatabase &GetAttached() const;
 	DatabaseInstance &GetDatabase() const;

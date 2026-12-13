@@ -192,16 +192,20 @@ private:
 	idx_t distinct_count;
 	//! Largest observed distinct count among contributing groups, kept in memory.
 	idx_t distinct_count_lower_bound = 0;
-	//! GetStatsType() selects the active member of the type-specific statistics.
-	struct {
-		union {
-			NumericStatsData numeric_data;
-			StringStatsData string_data;
-			ListStatsData list_data;
-			GeometryStatsData geometry_data;
-			VariantStatsData variant_data;
-			BignumStatsData bignum_data;
-		};
+	//! Numeric and String stats
+	union {
+		//! Numeric stats data, for numeric stats
+		NumericStatsData numeric_data;
+		//! String stats data, for string stats
+		StringStatsData string_data;
+		//! List stats data, for list stats
+		ListStatsData list_data;
+		//! Geometry stats data, for geometry stats
+		GeometryStatsData geometry_data;
+		//! Variant stats data, for variant stats
+		VariantStatsData variant_data;
+		//! Bignum stats data, for values stored as BIGNUM blobs (decimals wider than 38 digits)
+		BignumStatsData bignum_data;
 	} stats_union;
 	//! Extra stats data, used for e.g. string data if required
 	unique_ptr<ExtraStatsData> extra_data;

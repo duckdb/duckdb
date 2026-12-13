@@ -1117,8 +1117,8 @@ void RowGroupCollection::Update(TransactionData transaction, DuckTableEntry &tab
 	} while (pos < updates.size());
 
 	auto l = stats.GetLock();
-	for (auto &column_id : column_ids) {
-		for (auto &row_group : updated_row_groups) {
+	for (auto &row_group : updated_row_groups) {
+		for (auto &column_id : column_ids) {
 			// Use EXPAND_BOUNDS here: the row group stats include original data already counted in collection stats,
 			// so additive stats (like total_string_length) cannot be maintained correctly here. EXPAND_BOUNDS
 			// correctly expands min/max bounds while invalidating total_string_length until the next checkpoint.
@@ -1134,7 +1134,7 @@ void RowGroupCollection::Update(TransactionData transaction, DuckTableEntry &tab
 			if (column_stats.HasDistinctStats()) {
 				DistinctStatistics batch;
 				batch.UpdateSample(updates.data[i], updates.size(), hashes);
-				column_stats.DistinctStats().MergeUpdate(batch);
+				column_stats.DistinctStats().MergeUpdate(batch, updates.size());
 			}
 		}
 	}
@@ -1207,8 +1207,8 @@ void RowGroupCollection::UpdateColumn(TransactionData transaction, DuckTableEntr
 
 		auto lock = stats.GetLock();
 		auto primary_column_idx = column_path[0];
-		auto &column_stats = stats.GetStats(*lock, primary_column_idx);
-		current_row_group.MergeIntoStatistics(primary_column_idx, column_stats.Statistics());
+		current_row_group.MergeIntoStatistics(primary_column_idx,
+		                                      stats.GetStats(*lock, primary_column_idx).Statistics());
 	} while (pos < updates.size());
 }
 
@@ -2578,7 +2578,7 @@ RowGroupCollection::CopyStats(const StorageIndex &column_id,
 	return stats.CopyStats(column_id, distinct_statistics);
 }
 
-void RowGroupCollection::MergeDistinctUpdates(const unordered_map<idx_t, DistinctStatistics> &updates) {
+void RowGroupCollection::MergeDistinctUpdates(const unordered_map<idx_t, DistinctUpdate> &updates) {
 	stats.MergeDistinctUpdates(updates);
 }
 

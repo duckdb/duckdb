@@ -166,12 +166,12 @@ void TableStatistics::MergeStats(TableStatisticsLock &lock, idx_t i, BaseStatist
 	column_stats[i]->Statistics().Merge(stats, merge_type);
 }
 
-void TableStatistics::MergeDistinctUpdates(const unordered_map<idx_t, DistinctStatistics> &updates) {
+void TableStatistics::MergeDistinctUpdates(const unordered_map<idx_t, DistinctUpdate> &updates) {
 	lock_guard<mutex> lock(*stats_lock);
 	for (auto &update : updates) {
 		auto &column = *column_stats[update.first];
 		if (column.HasDistinctStats()) {
-			column.DistinctStats().MergeUpdate(update.second);
+			column.DistinctStats().MergeUpdate(update.second.observations, update.second.replaced_rows);
 		}
 	}
 }

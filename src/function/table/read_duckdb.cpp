@@ -15,7 +15,6 @@
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/parser/parsed_data/attach_info.hpp"
 #include "duckdb/execution/expression_executor.hpp"
-#include "duckdb/planner/collation_binding.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/table_filter_state.hpp"
@@ -516,19 +515,7 @@ DuckDBReader::GetStatisticsWithDistinct(ClientContext &context, const Identifier
 		return nullptr;
 	}
 	auto &column = table_entry.GetColumn(name);
-	const bool use_distinct = column.Type().id() != LogicalTypeId::VARCHAR ||
-	                          CollationBinding::IsBinaryVarcharCollation(context, column.Type());
-	// Native distinct statistics count bytewise values.
-	if (!use_distinct && distinct_statistics) {
-		distinct_statistics->reset();
-		distinct_statistics = nullptr;
-	}
-
-	auto stats = table_entry.GetStatistics(context, column.Logical().index, distinct_statistics);
-	if (!use_distinct && stats) {
-		stats->SetDistinctCount(0);
-	}
-	return stats;
+	return table_entry.GetStatistics(context, column.Logical().index, distinct_statistics);
 }
 
 double DuckDBReader::GetProgressInFile(ClientContext &context) {
