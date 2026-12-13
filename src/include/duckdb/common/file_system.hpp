@@ -131,8 +131,8 @@ public:
 	DUCKDB_API void CreateDirectoriesRecursive(const string &path);
 	DUCKDB_API void RemoveDirectory(const string &directory);
 	DUCKDB_API bool RemoveDirectoryExtended(const string &directory, const RemoveDirectoryOptions &options);
-	//! Syncs a directory through the file system of a path in it, with the access verified as that of a directory
-	DUCKDB_API void SyncDirectory(const string &directory, const string &contained_path);
+	//! Syncs a directory through a file system, by default that of its path, after verifying the access to it
+	DUCKDB_API void SyncDirectory(const string &directory, optional_ptr<BaseFileSystem> file_system = nullptr);
 	DUCKDB_API void MoveFile(const string &source, const string &target);
 	DUCKDB_API bool FileExists(const string &filename);
 	DUCKDB_API optional<FileMetadata> GetStatsIfExists(const OpenFileInfo &file);

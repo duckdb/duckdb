@@ -1052,13 +1052,13 @@ TEST_CASE("V2 virtual file system: COPY TO with FSYNC needs no claim on the dire
 		duckdb_v2_file_system_remove_directory(fs, directory_str.data(), directory_str.size(), nullptr);
 		REQUIRE(duckdb_v2_file_system_create_directory(fs, directory_str.data(), directory_str.size(), nullptr) ==
 		        DUCKDB_V2_ERROR_NONE);
+		ExecSQL(fx.conn, "CALL enable_logging('FileSystem')");
 	}
 #endif
 	// The file system claims the files in the directory and not the directory itself.
 	MemFsOptions options;
 	options.prefix = directory + "/";
 	RegisterMemFs(fx.conn, mem, options);
-	ExecSQL(fx.conn, "CALL enable_logging('FileSystem')");
 	auto output = directory + "/result.csv";
 
 	// A new file is synced through its callback before it is closed.
@@ -1091,11 +1091,11 @@ TEST_CASE("V2 virtual file system: COPY TO with FSYNC needs no claim on the dire
 	REQUIRE(mem.sync_calls == 4);
 	REQUIRE(mem.synced_closes == 4);
 
-	// No other file system was asked to open or sync the directory.
-	auto entries = VfsQueryStrings(fx.conn, "SELECT count(*) FROM duckdb_logs_parsed('FileSystem') WHERE path = '" +
-	                                            directory + "'");
-	REQUIRE(entries == std::vector<std::string> {"0"});
 	if (local_directory) {
+		// The local file system has the directory, and it was not asked to open or sync it.
+		auto entries = VfsQueryStrings(fx.conn, "SELECT count(*) FROM duckdb_logs_parsed('FileSystem') WHERE path = '" +
+		                                            directory + "'");
+		REQUIRE(entries == std::vector<std::string> {"0"});
 		auto directory_str = std::string_view(directory);
 		duckdb_v2_file_system_remove_directory(fs, directory_str.data(), directory_str.size(), nullptr);
 	}

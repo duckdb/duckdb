@@ -10,6 +10,7 @@
 
 #include "duckdb/common/map.hpp"
 #include "duckdb/common/mutex.hpp"
+#include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/common/reference_map.hpp"
 #include "duckdb/common/string.hpp"
 #include "duckdb/common/vector.hpp"
@@ -49,16 +50,18 @@ private:
 		CopyOutputOwnership ownership = CopyOutputOwnership::PRESERVE;
 		//! Whether the file and the directory holding its name are synced to stable storage
 		bool synced = false;
+		//! The file system of a synced file, which syncs the directory holding its name
+		optional_ptr<BaseFileSystem> file_system;
 	};
-	//! The directories to sync, each with one path in it for every file system that has a path there
-	using directory_paths_t = map<string, reference_map_t<BaseFileSystem, string>>;
+	//! The file systems that sync a directory, which are those of the paths this COPY changed in it
+	using directory_file_systems_t = map<string, reference_set_t<BaseFileSystem>>;
 
 private:
 	CopyOutputOwnership GetOwnership(const string &path) const DUCKDB_EXCLUDES(lock);
-	bool IsSynced(const string &path) DUCKDB_EXCLUDES(lock);
+	optional_ptr<BaseFileSystem> GetSyncedFileSystem(const string &path) DUCKDB_EXCLUDES(lock);
 	bool IsDirectorySynced(const string &directory, BaseFileSystem &file_system) DUCKDB_EXCLUDES(lock);
 	//! Adds the directory of a path, which the file system of the path syncs
-	void AddDirectoryPath(directory_paths_t &directories, const string &path) const;
+	void AddDirectoryPath(directory_file_systems_t &directories, const string &path) const;
 	void Cleanup() DUCKDB_EXCLUDES(lock);
 
 private:
@@ -68,10 +71,10 @@ private:
 	annotated_mutex lock;
 	vector<FileEntry> files DUCKDB_GUARDED_BY(lock);
 	vector<string> created_directories DUCKDB_GUARDED_BY(lock);
-	//! The directories that lost a file to an overwrite or a name to a rename, which are synced with the output
-	directory_paths_t removed_file_directories DUCKDB_GUARDED_BY(lock);
+	//! The directories an overwrite removed files from, which are synced with the output
+	directory_file_systems_t removed_file_directories DUCKDB_GUARDED_BY(lock);
 	//! The file systems that synced a directory before an existing file of theirs, where a later file skips that sync
-	map<string, reference_set_t<BaseFileSystem>> synced_directories DUCKDB_GUARDED_BY(lock);
+	directory_file_systems_t synced_directories DUCKDB_GUARDED_BY(lock);
 	bool successful DUCKDB_GUARDED_BY(lock) = false;
 };
 

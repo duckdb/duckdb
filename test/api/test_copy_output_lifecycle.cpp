@@ -201,13 +201,16 @@ public:
 		return "ClaimingFileSystem";
 	}
 	bool CanHandleFile(const string &path) override {
-		return StringUtil::StartsWith(ExtractName(path), "claimed_");
+		auto name = ExtractName(path);
+		return name != released_name && StringUtil::StartsWith(name, "claimed_");
 	}
 	void SyncDirectory(Context &, const string &directory) override {
 		lock_guard<mutex> guard(lock);
 		synced_directories.push_back(directory);
 	}
 
+	//! The name of a removed file, which is no longer claimed
+	string released_name;
 	mutex lock;
 	vector<string> synced_directories;
 };
@@ -1124,7 +1127,7 @@ TEST_CASE("COPY output lifecycle syncs a directory through the file system of ea
 	auto root = TestCreatePath("copy_lifecycle_file_systems");
 	RemoveDirectoryIfPresent(fs, root);
 	fs.CreateDirectory(root);
-	// an existing file of each file system in one directory, and a directory that is claimed
+	// an existing file of each file system in one directory, a directory that is claimed and one that is not
 	auto claimed = fs.JoinPath(root, "claimed_file.test");
 	auto local = fs.JoinPath(root, "local_file.test");
 	for (auto &path : {claimed, local}) {
@@ -1132,7 +1135,9 @@ TEST_CASE("COPY output lifecycle syncs a directory through the file system of ea
 		handle->Close();
 	}
 	auto claimed_directory = fs.JoinPath(root, "claimed_directory");
+	auto renamed_directory = fs.JoinPath(root, "renamed");
 	fs.CreateDirectory(claimed_directory);
+	fs.CreateDirectory(renamed_directory);
 	REQUIRE_NO_FAIL(connection.Query("CALL enable_logging('FileSystem')"));
 
 	{
@@ -1140,30 +1145,34 @@ TEST_CASE("COPY output lifecycle syncs a directory through the file system of ea
 		// each file system syncs the directory before its own existing file
 		REQUIRE(lifecycle.RegisterFile(claimed));
 		REQUIRE(lifecycle.RegisterFile(local));
-		// the file system of a temporary file syncs the directory before the rename
-		auto temporary = fs.JoinPath(root, "tmp_claimed_renamed.test");
+		// the file system of a temporary file renames it, so it syncs the directory before that and at the end
+		auto temporary = fs.JoinPath(renamed_directory, "tmp_claimed_file.test");
 		REQUIRE(lifecycle.RegisterFile(temporary));
 		auto handle = fs.OpenFile(temporary, FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
 		handle->Close();
-		lifecycle.MoveFile(temporary, fs.JoinPath(root, "claimed_renamed.test"));
+		lifecycle.MoveFile(temporary, fs.JoinPath(renamed_directory, "claimed_file.test"));
 		REQUIRE(claiming.synced_directories == vector<string> {root});
 		// a created directory and a removed file pick the file system that syncs their directory
 		lifecycle.RegisterCreatedDirectory(fs.JoinPath(root, "created", "claimed_created"));
 		lifecycle.RegisterCreatedDirectory(fs.JoinPath(claimed_directory, "local_created"));
 		lifecycle.RegisterRemovedFiles({fs.JoinPath(root, "removed", "claimed_removed.test")});
+		// the claim on a removed file can end with the file, and its file system still syncs the directory
+		claiming.released_name = "claimed_removed.test";
 		lifecycle.SyncDirectories();
 		lifecycle.MarkSuccessful();
 	}
+	// the file renamed to a claimed name stays with the file system that wrote it
 	REQUIRE(claiming.synced_directories ==
 	        vector<string> {root, root, fs.JoinPath(root, "created"), fs.JoinPath(root, "removed")});
-	// the local file system synced the directory of its files three times and the claimed directory once
-	auto result = connection.Query(
-	    StringUtil::Format("SELECT count(*) FILTER (WHERE path = '%s'), count(*) FILTER (WHERE path = '%s'), count(*) "
-	                       "FROM duckdb_logs_parsed('FileSystem') WHERE op = 'SYNC'",
-	                       root, claimed_directory));
-	REQUIRE(CHECK_COLUMN(result, 0, {3}));
-	REQUIRE(CHECK_COLUMN(result, 1, {1}));
-	REQUIRE(CHECK_COLUMN(result, 2, {4}));
+	// the local file system synced the directories of its two files twice and the claimed directory once
+	auto result = connection.Query(StringUtil::Format(
+	    "SELECT count(*) FILTER (WHERE path = '%s'), count(*) FILTER (WHERE path = '%s'), "
+	    "count(*) FILTER (WHERE path = '%s'), count(*) FROM duckdb_logs_parsed('FileSystem') WHERE op = 'SYNC'",
+	    root, renamed_directory, claimed_directory));
+	REQUIRE(CHECK_COLUMN(result, 0, {2}));
+	REQUIRE(CHECK_COLUMN(result, 1, {2}));
+	REQUIRE(CHECK_COLUMN(result, 2, {1}));
+	REQUIRE(CHECK_COLUMN(result, 3, {5}));
 	RemoveDirectoryIfPresent(fs, root);
 }
 
