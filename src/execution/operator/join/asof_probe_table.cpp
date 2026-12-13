@@ -437,6 +437,10 @@ static idx_t VectorCopySize(const Vector &vec, const SelectionVector &sel, idx_t
 				elements += entry.GetValue().length;
 			}
 		}
+		const auto &child = ListVector::GetChild(vec);
+		if (TypeIsConstantSize(child.GetType().InternalType())) {
+			return count * sizeof(list_entry_t) + elements * GetTypeIdSize(child.GetType().InternalType());
+		}
 		SelectionVector child_sel(elements);
 		idx_t next = 0;
 		for (idx_t i = 0; i < count; ++i) {
@@ -449,10 +453,14 @@ static idx_t VectorCopySize(const Vector &vec, const SelectionVector &sel, idx_t
 				child_sel.set_index(next++, list.offset + k);
 			}
 		}
-		return count * sizeof(list_entry_t) + VectorCopySize(ListVector::GetChild(vec), child_sel, elements);
+		return count * sizeof(list_entry_t) + VectorCopySize(child, child_sel, elements);
 	}
 	case PhysicalType::ARRAY: {
 		const auto array_size = ArrayType::GetSize(vec.GetType());
+		const auto &child = ArrayVector::GetChild(vec);
+		if (TypeIsConstantSize(child.GetType().InternalType())) {
+			return count * array_size * GetTypeIdSize(child.GetType().InternalType());
+		}
 		//	The child holds the elements of the rows under a dictionary, or of the one row of a constant vector
 		const bool is_dictionary = vec.GetVectorType() == VectorType::DICTIONARY_VECTOR;
 		const bool is_constant = vec.GetVectorType() == VectorType::CONSTANT_VECTOR;
@@ -468,7 +476,7 @@ static idx_t VectorCopySize(const Vector &vec, const SelectionVector &sel, idx_t
 				child_sel.set_index(i * array_size + k, row * array_size + k);
 			}
 		}
-		return VectorCopySize(ArrayVector::GetChild(vec), child_sel, count * array_size);
+		return VectorCopySize(child, child_sel, count * array_size);
 	}
 	case PhysicalType::STRUCT: {
 		idx_t size = 0;
