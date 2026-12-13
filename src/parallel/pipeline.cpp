@@ -1473,8 +1473,7 @@ void PipelineBuildState::AddCTEPipelineSelection(PhysicalCTE &cte, Pipeline &pip
 }
 
 unique_ptr<PipelineSchedule>
-PipelineBuildState::ResolveExternalInputs(const vector<shared_ptr<MetaPipeline>> &meta_pipelines,
-                                          bool model_runtime_filter_edges) {
+PipelineBuildState::ResolveExternalInputs(const vector<shared_ptr<MetaPipeline>> &meta_pipelines) {
 	if (data->external_input_candidates.empty() && data->buffered_consumers.empty()) {
 		return nullptr;
 	}
@@ -1535,17 +1534,8 @@ PipelineBuildState::ResolveExternalInputs(const vector<shared_ptr<MetaPipeline>>
 	unique_ptr<PipelineSchedule> validated_schedule;
 	while (true) {
 		auto schedule = BuildPipelineSchedule(meta_pipelines);
-		if (model_runtime_filter_edges) {
-			// The executor adds runtime-filter ordering edges to the final schedule under the same condition
-			// (Executor::ScheduleEventsInternal, initial schedule without recursive CTEs). Cycle detection and
-			// the exchange liveness analysis must see those edges: an edge they never saw can gate a buffered
-			// exchange consumer invisibly and deadlock the producer at the exchange watermark. The selection is
-			// a deterministic function of the schedule graph, so the final iteration models exactly the edges
-			// the executor will add. The suppression check inside the selection already refuses edges that would
-			// cycle through streaming EOF waits, so an admitted edge cannot close a WITH_ANALYSIS cycle; it can
-			// still gate a consumer through producer backpressure, which the liveness analysis resolves.
-			AddRuntimeFilterScheduleDependencies(*schedule);
-		}
+		// Include runtime-filter edges in the cycle and exchange liveness checks before scheduling the scans.
+		AddRuntimeFilterScheduleDependencies(*schedule);
 		auto cycle = schedule->GetCycle();
 		if (cycle.empty()) {
 			vector<pair<reference<Pipeline>, reference<Pipeline>>> optional_candidates;
@@ -1591,9 +1581,7 @@ PipelineBuildState::ResolveExternalInputs(const vector<shared_ptr<MetaPipeline>>
 		auto &removed = removed_dependencies[removed_idx - 1];
 		MetaPipeline::AddOptionalDependency(removed.pipeline, removed.dependency);
 		auto probe_schedule = BuildPipelineSchedule(meta_pipelines);
-		if (model_runtime_filter_edges) {
-			AddRuntimeFilterScheduleDependencies(*probe_schedule);
-		}
+		AddRuntimeFilterScheduleDependencies(*probe_schedule);
 		vector<pair<reference<Pipeline>, reference<Pipeline>>> probe_candidates;
 		if (!probe_schedule->HasCycle() &&
 		    !FindExchangeStarvedBufferedConsumer(*data, *probe_schedule, probe_candidates)) {
@@ -1628,9 +1616,7 @@ PipelineBuildState::ResolveExternalInputs(const vector<shared_ptr<MetaPipeline>>
 #ifdef D_ASSERT_IS_ENABLED
 	{
 		auto final_schedule = BuildPipelineSchedule(meta_pipelines);
-		if (model_runtime_filter_edges) {
-			AddRuntimeFilterScheduleDependencies(*final_schedule);
-		}
+		AddRuntimeFilterScheduleDependencies(*final_schedule);
 		D_ASSERT(!final_schedule->HasCycle());
 	}
 #endif
