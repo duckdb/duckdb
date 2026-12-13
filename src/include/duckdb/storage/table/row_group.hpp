@@ -46,6 +46,7 @@ struct PersistentRowGroupData;
 struct RowGroupPointer;
 struct TransactionData;
 class CollectionScanState;
+class ProjectedScanColumns;
 class TableFilter;
 class TableFilterSet;
 struct ColumnFetchState;
@@ -222,7 +223,8 @@ public:
 	//! Prepares the next eligible vector in the assigned range, idempotent, returns false when none remain
 	bool PrepareScan(ScanOptions options, CollectionScanState &state);
 	//! Processes the vector prepared by PrepareScan, clearing the prepared state when the vector is finished
-	void ProcessPreparedScan(ScanOptions options, CollectionScanState &state, DataChunk &result);
+	void ProcessPreparedScan(ScanOptions options, CollectionScanState &state, DataChunk &result,
+	                         optional_ptr<ProjectedScanColumns> projection = nullptr);
 
 	idx_t GetSelVector(ScanOptions options, CollectionScanState &state, idx_t max_count);
 
