@@ -5,13 +5,13 @@
 # Signed and unsigned small integers on both sides of the most significant bit
 query II
 SELECT min(v, 3), max(v, 3)
-FROM (VALUES (-128::TINYINT), (-1::TINYINT), (0::TINYINT), (127::TINYINT), (NULL)) t(v);
+FROM (VALUES ((-128)::TINYINT), (-1::TINYINT), (0::TINYINT), (127::TINYINT), (NULL)) t(v);
 ----
 [-128, -1, 0]	[127, 0, -1]
 
 query II
 SELECT min(v, 3), max(v, 3)
-FROM (VALUES (-32768::SMALLINT), (-1::SMALLINT), (0::SMALLINT), (32767::SMALLINT), (NULL)) t(v);
+FROM (VALUES ((-32768)::SMALLINT), (-1::SMALLINT), (0::SMALLINT), (32767::SMALLINT), (NULL)) t(v);
 ----
 [-32768, -1, 0]	[32767, 0, -1]
 
