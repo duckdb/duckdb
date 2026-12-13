@@ -24,19 +24,6 @@ SELECT arg_max(arg, val, 2 ORDER BY arg) FROM t1 GROUP BY val;
 [2, 1]
 [5, 4]
 
-# Per-group finalize of an ordered top-N must size the result vector before writing
-statement ok
-SET debug_verification_mode = 'verify_vectors';
-
-query II
-SELECT count(*), sum(len(m))
-FROM (SELECT max(i, 2 ORDER BY i) AS m FROM range(10000) t(i) GROUP BY i % 5000);
-----
-5000	10000
-
-statement ok
-RESET debug_verification_mode;
-
 statement ok
 CREATE TABLE t2 AS SELECT i%5 as even_groups, i FROM range(10000) t(i);
 
@@ -100,3 +87,16 @@ query II
 SELECT count(*), sum(m[1]) FROM (SELECT max(i, 100000) m FROM range(20000) r(i) GROUP BY i);
 ----
 20000	199990000
+
+# Per-group finalize of an ordered top-N must size the result vector before writing
+statement ok
+SET debug_verification_mode = 'verify_vectors';
+
+query II
+SELECT count(*), sum(len(m))
+FROM (SELECT max(i, 2 ORDER BY i) AS m FROM range(10000) t(i) GROUP BY i % 5000);
+----
+5000	10000
+
+statement ok
+RESET debug_verification_mode;
