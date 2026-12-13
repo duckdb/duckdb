@@ -364,6 +364,31 @@ EXPLAIN UPDATE chk_pk SET note = 'x' WHERE id = 1
 ----
 physical_plan	<REGEX>:.*Update Mode: In Place.*
 
+query II
+EXPLAIN MERGE INTO chk_pk USING (VALUES (1, 'x')) v(id, note) ON chk_pk.id = v.id WHEN MATCHED THEN UPDATE SET note = v.note
+----
+physical_plan	<REGEX>:.*Update Mode: In Place.*
+
+query II
+EXPLAIN INSERT INTO chk_pk VALUES (1, 0, 0, 'x') ON CONFLICT (id) DO UPDATE SET note = excluded.note
+----
+physical_plan	<REGEX>:.*Update Mode: In Place.*
+
+statement ok
+CREATE TABLE chk_parent (id INTEGER PRIMARY KEY, a INTEGER, b INTEGER, note VARCHAR, CHECK (id > 0 AND a <= b));
+
+statement ok
+CREATE TABLE chk_child (pid INTEGER REFERENCES chk_parent(id));
+
+statement ok
+INSERT INTO chk_parent VALUES (1, 1, 2, 'x');
+
+statement ok
+INSERT INTO chk_child VALUES (1);
+
+statement ok
+UPDATE chk_parent SET note = 'y';
+
 # the columns added for one CHECK can make the UPDATE write the columns of another one
 statement ok
 CREATE TABLE chk_chain (a INTEGER, b INTEGER, c INTEGER, d INTEGER, CHECK (a <= b), CHECK (b <= c));

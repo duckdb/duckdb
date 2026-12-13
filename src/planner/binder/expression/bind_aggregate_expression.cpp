@@ -113,7 +113,8 @@ static void NegatePercentileFractions(ClientContext &context, unique_ptr<Express
 		if (values.empty()) {
 			throw BinderException("Empty list in percentile not allowed");
 		}
-		bound = make_uniq<BoundConstantExpression>(Value::LIST(values), bound->GetAlias(), bound->GetQueryLocation());
+		bound = make_uniq<BoundConstantExpression>(Value::LIST(std::move(values)), bound->GetAlias(),
+		                                           bound->GetQueryLocation());
 	} else {
 		bound = make_uniq<BoundConstantExpression>(NegatePercentileValue(value, desc), bound->GetAlias(),
 		                                           bound->GetQueryLocation());
