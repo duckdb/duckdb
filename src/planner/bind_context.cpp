@@ -785,6 +785,19 @@ bool BindContext::GenerateAllColumnExpressions(StarExpression &expr,
 	if (mode == BindingMode::EXTRACT_NAMES || mode == BindingMode::EXTRACT_QUALIFIED_NAMES) {
 		// Placeholder columns can leave replacements for the caller to bind in their original expression.
 		if (expansion_info) {
+			// Give known columns first choice. Only plain stars project replacements onto placeholder slots.
+			if (!expr.IsColumns() && !expr.ReplaceList().empty()) {
+				for (auto position : expansion_info->unknown_column_name_positions) {
+					auto &column = new_select_list[position];
+					if (!HasProvisionalType(*column)) {
+						continue;
+					}
+					auto &name = column->Cast<ColumnRefExpression>().GetColumnName();
+					if (!star_state.replaced_columns.count(name)) {
+						HandleRename(expr, QualifiedColumnName(name), column, star_state);
+					}
+				}
+			}
 			for (auto &entry : expr.ReplaceListMutable()) {
 				if (star_state.replaced_columns.find(entry.first) == star_state.replaced_columns.end()) {
 					expansion_info->unmatched_replacements.push_back(std::move(entry.second));

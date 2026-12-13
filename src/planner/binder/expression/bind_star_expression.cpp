@@ -819,22 +819,13 @@ bool Binder::ExpandStarExpressions(vector<unique_ptr<ParsedExpression>> &select_
 	bool has_unknown_column_count = false;
 	for (auto &select_element : select_list) {
 		const auto start = new_select_list.size();
-		// A placeholder may survive expansion even when its name is explicitly replaced.
-		identifier_set_t replacements;
-		if (fixed_column_ranges && select_element->GetExpressionClass() == ExpressionClass::STAR) {
-			for (auto &entry : select_element->Cast<StarExpression>().ReplaceList()) {
-				replacements.insert(entry.first);
-			}
-		}
 		FixedColumnRanges item_ranges;
 		const bool variable_width =
 		    ExpandStarExpression(std::move(select_element), new_select_list, nullptr, unknown_output_names,
 		                         fixed_column_ranges ? &item_ranges : nullptr);
 		if (fixed_column_ranges) {
 			for (idx_t i = start; i < new_select_list.size(); i++) {
-				auto &expr = *new_select_list[i];
-				if (bind_context.HasProvisionalType(expr) &&
-				    !replacements.count(expr.Cast<ColumnRefExpression>().GetColumnName())) {
+				if (bind_context.HasProvisionalType(*new_select_list[i])) {
 					fixed_column_ranges->provisional_types.push_back(i);
 				}
 			}

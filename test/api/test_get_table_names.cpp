@@ -1647,18 +1647,31 @@ TEST_CASE("GetTableNames treats positional UNION types with missing inputs as pr
 	                          "CREATE TABLE wide(c1 INTEGER, c2 INTEGER, c3 INTEGER)"));
 	const string query = "SELECT coalesce(c2, (SELECT max(v)::VARCHAR FROM extra_table)) FROM ";
 	const string source = "(SELECT * FROM missing_input UNION ALL SELECT * FROM wide) u";
+	const string reversed = "(SELECT * FROM wide UNION ALL SELECT * FROM missing_input) u";
 	const unordered_set<string> tables {"extra_table", "missing_input", "wide"};
-	const vector<string> projections {
-	    "*", "c1, c2, c3", "c2", "u.c2, c3, c1", "* EXCLUDE (c3)", "* REPLACE (1 AS c1)", "c1, c3 AS c2"};
+	const vector<string> projections {"*",
+	                                  "c1, c2, c3",
+	                                  "c2",
+	                                  "u.c2, c3, c1",
+	                                  "* EXCLUDE (c3)",
+	                                  "* REPLACE (1 AS c1)",
+	                                  "c1, c3 AS c2",
+	                                  "* REPLACE (c2 AS c2)",
+	                                  "* REPLACE (c1 AS c2)",
+	                                  "* REPLACE ('v'::VARCHAR AS c2)",
+	                                  "* REPLACE (c2::VARCHAR AS c2)"};
 	const string insert = "INSERT INTO sink " + query;
+	const string forwarded = "(SELECT * REPLACE (c2 AS c2) FROM " + reversed + ") q";
+	const string collision =
+	    "SELECT * REPLACE (1 AS c2) FROM " + source + ", (SELECT 2 AS c2) v UNION ALL SELECT 1, 2, 3, 4";
+	const unordered_set<string> insert_tables {"sink", "extra_table", "missing_input", "wide"};
 	for (bool qualified : {false, true}) {
 		CHECK(con.GetTableNames(query + source, qualified) == tables);
 		for (auto &projection : projections) {
 			CAPTURE(projection);
 			auto projected = "(SELECT " + projection + " FROM " + source + ") q";
 			CHECK(con.GetTableNames(query + projected, qualified) == tables);
-			CHECK(con.GetTableNames(insert + projected, qualified) ==
-			      unordered_set<string> {"sink", "extra_table", "missing_input", "wide"});
+			CHECK(con.GetTableNames(insert + projected, qualified) == insert_tables);
 		}
 		CHECK_THROWS_WITH(
 		    con.GetTableNames(query + "(SELECT c1, c2::INTEGER AS c2, c3 FROM " + source + ") q", qualified),
@@ -1672,13 +1685,18 @@ TEST_CASE("GetTableNames treats positional UNION types with missing inputs as pr
 		            "(SELECT c1 AS c2 FROM (SELECT 1 AS c1, * FROM missing_input UNION ALL SELECT * FROM wide) u) q",
 		        qualified),
 		    Catch::Contains("Cannot mix values"));
-		CHECK(con.GetTableNames(query + "(SELECT * FROM wide UNION ALL SELECT * FROM missing_input) u", qualified) ==
-		      tables);
+		CHECK(con.GetTableNames(collision, qualified) == unordered_set<string> {"missing_input", "wide"});
+		CHECK(con.GetTableNames(query + reversed, qualified) == tables);
+		CHECK(con.GetTableNames(query + forwarded, qualified) == tables);
+		CHECK(con.GetTableNames(insert + forwarded, qualified) == insert_tables);
 		CHECK_THROWS_WITH(con.GetTableNames(query + "wide", qualified), Catch::Contains("Cannot mix values"));
 	}
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE missing_input(c1 VARCHAR, c2 VARCHAR, c3 VARCHAR)"));
 	REQUIRE_NO_FAIL(con.Query(query + source));
+	REQUIRE_NO_FAIL(con.Query(insert + forwarded));
 	for (auto &projection : projections) {
 		REQUIRE_NO_FAIL(con.Query(insert + "(SELECT " + projection + " FROM " + source + ") q"));
 	}
+	REQUIRE_NO_FAIL(con.Query("ALTER TABLE missing_input RENAME COLUMN c2 TO other_name"));
+	REQUIRE_NO_FAIL(con.Query(collision));
 }
