@@ -128,7 +128,7 @@ SELECT typeof(v) FROM t_other_delete LIMIT 1
 ----
 VARCHAR
 
-# A transaction's own uncommitted delete of a committed row must also be cast.
+# ALTER TYPE currently still casts committed rows deleted by its own transaction.
 statement ok con1
 CREATE TABLE t_own_delete(v VARCHAR)
 

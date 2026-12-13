@@ -49,3 +49,23 @@ SELECT v, typeof(v) FROM wal_alter ORDER BY v
 ----
 1	INTEGER
 2	INTEGER
+
+# Multiple surviving runs preserve nested values after checkpoint and restart.
+statement ok
+CREATE TABLE t_nested AS SELECT i AS id, CASE WHEN i % 2 = 1 THEN 'x' ELSE i::VARCHAR END AS v FROM range(5000) r(i)
+
+statement ok
+DELETE FROM t_nested WHERE v = 'x'
+
+statement ok
+ALTER TABLE t_nested ALTER v TYPE STRUCT(a INTEGER[2], l INTEGER[], m MAP(VARCHAR, INTEGER)) USING {'a': ('[' || v || ', ' || v || ']')::INTEGER[2], 'l': ('[' || v || ']')::INTEGER[], 'm': ('{k=' || v || '}')::MAP(VARCHAR, INTEGER)}
+
+statement ok
+CHECKPOINT
+
+restart
+
+query II
+SELECT count(*), count(*) FILTER (WHERE v.a[2] IS DISTINCT FROM id OR v.l[1] IS DISTINCT FROM id OR map_extract_value(v.m, 'k') IS DISTINCT FROM id) FROM t_nested
+----
+2500	0
