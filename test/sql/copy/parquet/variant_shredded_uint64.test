@@ -36,3 +36,21 @@ SELECT variant_typeof(v.a), sum(v.a::BIGINT) FROM read_parquet('{TEST_DIR}/varia
 GROUP BY ALL
 ----
 INT64	45
+
+# a JSON field with negative and non-negative integers holds both INT64 and UINT64 values, and both are
+# shredded into the INT64 column
+statement ok
+COPY (SELECT ('{"a":' || (i - 7) || '}')::JSON::VARIANT AS v FROM range(10) r(i)) TO '{TEST_DIR}/variant_uint64_mixed_sign.parquet'
+
+query II
+SELECT path_in_schema, stats_null_count FROM parquet_metadata('{TEST_DIR}/variant_uint64_mixed_sign.parquet')
+WHERE path_in_schema LIKE 'v, typed_value, a%'
+ORDER BY ALL
+----
+v, typed_value, a, typed_value	0
+v, typed_value, a, value	10
+
+query I
+SELECT string_agg(v.a::VARCHAR, ',' ORDER BY v.a::BIGINT) FROM read_parquet('{TEST_DIR}/variant_uint64_mixed_sign.parquet')
+----
+-7,-6,-5,-4,-3,-2,-1,0,1,2
