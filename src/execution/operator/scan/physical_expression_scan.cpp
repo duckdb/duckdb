@@ -13,10 +13,9 @@ static bool IsSingleRowInput(const PhysicalExpressionScan &op) {
 class ExpressionScanState : public OperatorState {
 public:
 	explicit ExpressionScanState(Allocator &allocator, const PhysicalExpressionScan &op) : expression_index(0) {
-		if (!op.expressions.empty()) {
-			const idx_t temp_capacity = IsSingleRowInput(op) ? 1 : STANDARD_VECTOR_SIZE;
-			temp_chunk.Initialize(allocator, op.GetTypes(), temp_capacity);
-		}
+		D_ASSERT(!op.expressions.empty());
+		const idx_t temp_capacity = IsSingleRowInput(op) ? 1 : STANDARD_VECTOR_SIZE;
+		temp_chunk.Initialize(allocator, op.GetTypes(), temp_capacity);
 	}
 
 	//! The current position in the scan
@@ -36,10 +35,7 @@ public:
 };
 
 void PhysicalExpressionScan::InitializeOutputChunk(Allocator &allocator, DataChunk &chunk) const {
-	if (expressions.empty()) {
-		chunk.Initialize(allocator, types, vector<bool>(types.size(), false));
-		return;
-	}
+	D_ASSERT(!expressions.empty());
 	const idx_t capacity =
 	    IsSingleRowInput(*this) ? MinValue<idx_t>(expressions.size(), STANDARD_VECTOR_SIZE) : STANDARD_VECTOR_SIZE;
 	chunk.Initialize(allocator, types, capacity);
@@ -53,7 +49,8 @@ OperatorResultType PhysicalExpressionScan::Execute(ExecutionContext &context, Da
                                                    GlobalOperatorState &gstate, OperatorState &state_p) const {
 	auto &state = state_p.Cast<ExpressionScanState>();
 	const idx_t capacity = chunk.GetCapacity();
-	D_ASSERT(expressions.empty() || (input.size() <= state.temp_chunk.GetCapacity() && input.size() <= capacity));
+	D_ASSERT(!expressions.empty());
+	D_ASSERT(input.size() <= state.temp_chunk.GetCapacity() && input.size() <= capacity);
 
 	for (; chunk.size() + input.size() <= capacity && state.expression_index < expressions.size();
 	     state.expression_index++) {
