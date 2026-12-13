@@ -21,6 +21,7 @@
 #include "yyjson_memory.hpp"
 
 namespace duckdb {
+class CompressedFileReader;
 struct JSONScanGlobalState;
 class JSONReader;
 
@@ -50,6 +51,9 @@ public:
 struct JSONFileHandle {
 public:
 	JSONFileHandle(Context &context, unique_ptr<FileHandle> file_handle, Allocator &allocator);
+	//! A compressed file read in blocks of decompressed data: any block can be read, so it is read in parallel
+	JSONFileHandle(Context &context, shared_ptr<CompressedFileReader> compressed_reader, Allocator &allocator);
+	~JSONFileHandle();
 
 	bool IsOpen() const;
 	void Close();
@@ -65,14 +69,21 @@ public:
 
 	bool CanSeek() const;
 	bool IsPipe() const;
+	//! Whether the file is read through a CompressedFileReader - there is no FileHandle to read from then
+	bool HasCompressedReader() const;
+	//! Fail every read of the compressed file, e.g. when a read that claimed blocks cannot decode them
+	void FailCompressedReads(ErrorData error);
+	//! The size of the stored file, for a compressed file its compressed size
+	idx_t StoredFileSize() const;
 
 	FileHandle &GetHandle();
 
 	//! The next two functions return whether the read was successful
 	bool GetPositionAndSize(idx_t &position, idx_t &size, idx_t requested_size);
 	bool Read(char *pointer, idx_t &read_size, idx_t requested_size);
-	//! Read at position optionally allows passing a custom handle to read from, otherwise the default one is used
-	void ReadAtPosition(char *pointer, idx_t size, idx_t position, optional_ptr<FileHandle> override_handle = nullptr);
+	//! Read at position optionally allows passing a custom handle to read from, otherwise the default one is used.
+	//! Returns the size read: the file can end within a range of a compressed file whose size is not known yet
+	idx_t ReadAtPosition(char *pointer, idx_t size, idx_t position, optional_ptr<FileHandle> override_handle = nullptr);
 	//! The bytes of the stored file read since the last call - for a compressed file, its compressed bytes. Bytes read
 	//! again after a reset are only returned once
 	idx_t TakeStoredBytesRead();
@@ -80,12 +91,23 @@ public:
 private:
 	idx_t ReadInternal(char *pointer, const idx_t requested_size);
 	idx_t ReadFromCache(char *&pointer, idx_t &size, atomic<idx_t> &position);
+	//! Decode the blocks of the compressed reader from the block at position, until size bytes or the end of the file
+	idx_t ReadBlocks(char *pointer, idx_t size, idx_t position);
+	//! Decode a block, waiting for the reads it depends on. Throws if the query is interrupted, which includes another
+	//! read having failed: the executor records that error before interrupting the context
+	idx_t DecodeBlock(idx_t block_idx, char *pointer);
+	//! The whole blocks that fit a read of the requested size
+	idx_t BlockAlignedSize(idx_t requested_size) const;
+	//! Count the compressed bytes the reader decoded since they were last counted
+	void CountCompressedBytes();
 
 private:
 	Context &context;
 
 	//! The JSON file handle
 	unique_ptr<FileHandle> file_handle;
+	//! Reads a compressed file in blocks instead of file_handle, which is then not set
+	shared_ptr<CompressedFileReader> compressed_reader;
 	Allocator &allocator;
 
 	//! File properties
@@ -93,6 +115,8 @@ private:
 	const idx_t file_size;
 	//! Whether the file is compressed - the read position then refers to the decompressed data
 	const bool compressed;
+	//! Whether the file is read in blocks through compressed_reader
+	const bool reads_blocks;
 
 	//! Read properties
 	atomic<idx_t> read_position;
@@ -103,7 +127,7 @@ private:
 	//! The bytes of the stored file read and not yet returned by TakeStoredBytesRead
 	atomic<idx_t> stored_bytes_untaken {0};
 	//! For a compressed file, the compressed bytes added to stored_bytes_untaken since the file was (re)opened
-	idx_t compressed_bytes_counted = 0;
+	atomic<idx_t> compressed_bytes_counted {0};
 
 	//! Cached buffers for resetting when reading stream
 	vector<AllocatedData> cached_buffers;
