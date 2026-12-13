@@ -619,7 +619,7 @@ struct PragmaFunctionExtractor {
 	}
 };
 
-//! A copy function (COPY ... (FORMAT x)) has no SQL signature: the signature columns are NULL or empty
+//! A copy function (COPY ... (FORMAT x)) has no SQL signature, so the signature columns are NULL or empty
 struct CopyFunctionExtractor {
 	static idx_t FunctionCount(CopyFunctionCatalogEntry &entry) {
 		return 1;
@@ -740,7 +740,7 @@ static optional_idx GetFunctionDescriptionIndex(vector<FunctionDescription> &fun
 	return best_description_idx;
 }
 
-// The descriptions and the alias live on FunctionEntry; a copy function entry is a plain StandardEntry without them
+// A copy function entry is a plain StandardEntry, without the descriptions and alias of a FunctionEntry
 static FunctionDescription GetDescription(FunctionEntry &entry, vector<LogicalType> &parameter_types) {
 	optional_idx description_idx = GetFunctionDescriptionIndex(entry.descriptions, parameter_types);
 	return description_idx.IsValid() ? entry.descriptions[description_idx.GetIndex()] : FunctionDescription();

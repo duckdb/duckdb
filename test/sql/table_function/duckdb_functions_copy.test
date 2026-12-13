@@ -12,7 +12,7 @@ ORDER BY function_name
 blob	copy	true	NULL
 csv	copy	true	NULL
 
-# a copy function has no SQL signature: the signature columns are NULL or empty
+# a copy function has no SQL signature, so the signature columns are NULL or empty
 query IIIIIIIIIIII
 SELECT database_name, schema_name, description, return_type, parameters, parameter_types, varargs, macro_definition,
        has_side_effects, examples, stability, categories
@@ -53,8 +53,7 @@ require notmingw
 statement ok
 LOAD '{BUILD_DIRECTORY}/test/extension/loadable_extension_demo.duckdb_extension';
 
-# a copy function registered through the extension's loader carries that extension as extension_name;
-# internal is the catalog flag, true for extension entries too, exactly as for the other function types
+# a copy function registered through an extension's loader carries that extension as extension_name
 query IIII
 SELECT function_name, function_type, internal, extension_name
 FROM duckdb_functions()
@@ -74,7 +73,7 @@ COPY TO is not supported for FORMAT "demo_copy"
 # the formats of statically linked extensions are attributed to them as well
 require parquet
 
-# scanning duckdb_functions() does not trigger autoloading: load explicitly
+# scanning duckdb_functions() does not trigger autoloading, so load explicitly
 statement ok
 LOAD parquet;
 
