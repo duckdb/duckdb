@@ -1,0 +1,225 @@
+# name: test/sql/catalog/dependencies/alter_in_place_preserves_dependencies.test
+# description: In-place ALTERs preserve incoming dependencies while updating outgoing dependencies
+# group: [dependencies]
+
+statement ok
+SET enable_view_dependencies = true;
+
+statement ok
+CREATE SCHEMA s;
+
+statement ok
+CREATE SEQUENCE s.seq1;
+
+statement ok
+CREATE SEQUENCE s.seq2;
+
+statement ok
+CREATE SEQUENCE s.seq3;
+
+statement ok
+CREATE TABLE s.parent (id INTEGER PRIMARY KEY, v INTEGER DEFAULT nextval('s.seq1'));
+
+statement ok
+CREATE TABLE s.c1 (pid INTEGER, FOREIGN KEY (pid) REFERENCES s.parent(id));
+
+statement ok
+CREATE TABLE s.c2 (pid INTEGER, FOREIGN KEY (pid) REFERENCES s.parent(id));
+
+statement ok
+CREATE VIEW s.v AS SELECT id, v FROM s.parent;
+
+# COMMENT ON TABLE (no new_dependencies): incoming and outgoing edges remain intact
+statement ok
+COMMENT ON TABLE s.parent IS 'parent table';
+
+statement error
+ALTER TABLE s.parent RENAME TO parent_renamed;
+----
+Dependency Error: Cannot alter entry "parent" because there are entries that depend on it.
+
+statement error
+DROP SEQUENCE s.seq1;
+----
+Cannot drop entry "seq1" because there are entries that depend on it.
+
+# COMMENT ON COLUMN (has new_dependencies): incoming and outgoing edges remain intact
+statement ok
+COMMENT ON COLUMN s.parent.v IS 'value column';
+
+statement error
+ALTER TABLE s.parent RENAME TO parent_renamed;
+----
+Dependency Error: Cannot alter entry "parent" because there are entries that depend on it.
+
+statement error
+DROP SEQUENCE s.seq1;
+----
+Cannot drop entry "seq1" because there are entries that depend on it.
+
+statement error
+DROP SCHEMA s;
+----
+Cannot drop entry "s" because there are entries that depend on it.
+
+# SET DEFAULT replaces outgoing sequence dependency without disturbing incoming edges
+statement ok
+ALTER TABLE s.parent ALTER COLUMN v SET DEFAULT nextval('s.seq2');
+
+statement ok
+DROP SEQUENCE s.seq1;
+
+statement error
+DROP SEQUENCE s.seq2;
+----
+Cannot drop entry "seq2" because there are entries that depend on it.
+
+statement error
+ALTER TABLE s.parent RENAME TO parent_renamed;
+----
+Dependency Error: Cannot alter entry "parent" because there are entries that depend on it.
+
+# ADD COLUMN adds a new outgoing dependency without disturbing incoming edges
+statement ok
+ALTER TABLE s.parent ADD COLUMN extra INTEGER DEFAULT nextval('s.seq3');
+
+statement error
+DROP SEQUENCE s.seq2;
+----
+Cannot drop entry "seq2" because there are entries that depend on it.
+
+statement error
+DROP SEQUENCE s.seq3;
+----
+Cannot drop entry "seq3" because there are entries that depend on it.
+
+statement error
+ALTER TABLE s.parent RENAME TO parent_renamed;
+----
+Dependency Error: Cannot alter entry "parent" because there are entries that depend on it.
+
+# Adding and dropping FK child tables preserves remaining incoming and outgoing edges
+statement ok
+CREATE TABLE s.c3 (pid INTEGER, FOREIGN KEY (pid) REFERENCES s.parent(id));
+
+statement ok
+DROP TABLE s.c1;
+
+statement error
+ALTER TABLE s.parent RENAME TO parent_renamed;
+----
+Dependency Error: Cannot alter entry "parent" because there are entries that depend on it.
+
+statement error
+DROP TABLE s.parent;
+----
+Could not drop the table because this table is main key table of the table "c2"
+
+statement error
+DROP SEQUENCE s.seq2;
+----
+Cannot drop entry "seq2" because there are entries that depend on it.
+
+statement error
+DROP SEQUENCE s.seq3;
+----
+Cannot drop entry "seq3" because there are entries that depend on it.
+
+# Rolling back an in-place ALTER restores removed outgoing edges and keeps incoming edges
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+ALTER TABLE s.parent ALTER COLUMN v DROP DEFAULT;
+
+statement ok
+DROP SEQUENCE s.seq2;
+
+statement ok
+ROLLBACK;
+
+statement error
+DROP SEQUENCE s.seq2;
+----
+Cannot drop entry "seq2" because there are entries that depend on it.
+
+statement error
+ALTER TABLE s.parent RENAME TO parent_renamed;
+----
+Dependency Error: Cannot alter entry "parent" because there are entries that depend on it.
+
+# Defaults, view, and remaining FK constraints still work
+statement ok
+INSERT INTO s.parent (id) VALUES (1);
+
+statement ok
+INSERT INTO s.c2 VALUES (1);
+
+statement ok
+INSERT INTO s.c3 VALUES (1);
+
+statement error
+INSERT INTO s.c2 VALUES (999);
+----
+Constraint Error
+
+query II
+SELECT id, v FROM s.v;
+----
+1	1
+
+query III
+SELECT id, v, extra FROM s.parent;
+----
+1	1	1
+
+# Dropping FK children leaves the view dependency blocking DROP and RENAME
+statement ok
+DROP TABLE s.c2;
+
+statement ok
+DROP TABLE s.c3;
+
+statement error
+DROP TABLE s.parent;
+----
+Dependency Error: Cannot drop entry "parent" because there are entries that depend on it.
+
+statement error
+ALTER TABLE s.parent RENAME TO parent_renamed;
+----
+Dependency Error: Cannot alter entry "parent" because there are entries that depend on it.
+
+# Once all dependents are dropped, RENAME TABLE re-links outgoing dependencies to the new name
+statement ok
+DROP VIEW s.v;
+
+statement ok
+ALTER TABLE s.parent RENAME TO parent_renamed;
+
+statement error
+DROP SEQUENCE s.seq2;
+----
+table "parent_renamed" depends on sequence "seq2".
+
+statement error
+DROP SEQUENCE s.seq3;
+----
+table "parent_renamed" depends on sequence "seq3".
+
+statement error
+DROP SCHEMA s;
+----
+Cannot drop entry "s" because there are entries that depend on it.
+
+statement ok
+DROP TABLE s.parent_renamed;
+
+statement ok
+DROP SEQUENCE s.seq2;
+
+statement ok
+DROP SEQUENCE s.seq3;
+
+statement ok
+DROP SCHEMA s;
