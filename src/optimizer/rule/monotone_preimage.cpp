@@ -136,12 +136,15 @@ static unique_ptr<Expression> FloatRoundingPreimage(ClientContext &context, Inte
 	return RoundingAtLeast(rounding, k, !at_least, col, col_type);
 }
 
-//! Locate the sole BOUND_COLUMN_REF argument when every other argument is foldable.
+//! Locate the sole BOUND_COLUMN_REF argument when every other argument is a non-NULL constant.
 static optional_idx FindColumnArg(const BoundFunctionExpression &func) {
 	optional_idx col_idx;
 	const auto &children = func.GetChildren();
 	for (idx_t i = 0; i < children.size(); i++) {
-		if (children[i]->IsFoldable()) {
+		if (children[i]->GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
+			if (children[i]->Cast<BoundConstantExpression>().GetValue().IsNull()) {
+				return optional_idx();
+			}
 			continue;
 		}
 		if (children[i]->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF || col_idx.IsValid()) {
@@ -152,32 +155,6 @@ static optional_idx FindColumnArg(const BoundFunctionExpression &func) {
 	return col_idx;
 }
 
-//! Clone `func` with every non-column foldable argument evaluated once into a constant.
-//! Returns nullptr if any constant argument fails to evaluate or is NULL.
-static unique_ptr<Expression> BuildProbeFunc(ClientContext &context, const BoundFunctionExpression &func,
-                                             idx_t col_idx) {
-	auto probe = func.Copy();
-	auto &probe_func = probe->Cast<BoundFunctionExpression>();
-	auto &children = probe_func.GetChildrenMutable();
-	for (idx_t i = 0; i < children.size(); i++) {
-		if (i == col_idx) {
-			continue;
-		}
-		if (children[i]->GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
-			if (children[i]->Cast<BoundConstantExpression>().GetValue().IsNull()) {
-				return nullptr;
-			}
-			continue;
-		}
-		Value val;
-		if (!ExpressionExecutor::TryEvaluateScalar(context, *children[i], val) || val.IsNull()) {
-			return nullptr;
-		}
-		children[i] = make_uniq<BoundConstantExpression>(std::move(val));
-	}
-	return probe;
-}
-
 //! Evaluate f at the probe value with internal representation `i`, returning false if the result is
 //! NULL or the evaluation fails (e.g. a domain error) - in which case the rewrite must bail.
 static bool EvalFunc(ClientContext &context, BoundFunctionExpression &probe_func, idx_t col_idx,
@@ -186,7 +163,8 @@ static bool EvalFunc(ClientContext &context, BoundFunctionExpression &probe_func
 	return ExpressionExecutor::TryEvaluateScalar(context, probe_func, out) && !out.IsNull();
 }
 
-//! Evaluate `f(sentinel) cmp c` in a root LOGICAL_FILTER (NULL -> false; error -> returns false to bail).
+//! Evaluate `f(sentinel) cmp c` in a root LOGICAL_FILTER.
+//! Sets `matches` to false on NULL, and returns false to bail out if evaluation fails.
 static bool EvalSentinelMatch(ClientContext &context, BoundFunctionExpression &probe_func, idx_t col_idx,
                               const Value &sentinel, ExpressionType cmp, const Value &c, bool &matches) {
 	probe_func.GetChildrenMutable()[col_idx] = make_uniq<BoundConstantExpression>(sentinel);
@@ -371,10 +349,7 @@ unique_ptr<Expression> MonotonePreimageRule::Apply(LogicalOperator &op, vector<r
 	if (is_float_rounding) {
 		return FloatRoundingPreimage(context, rounding, cmp, c, col, col_type);
 	}
-	auto probe_expr = BuildProbeFunc(context, func, col_idx);
-	if (!probe_expr) {
-		return nullptr;
-	}
+	auto probe_expr = func.Copy();
 	auto &probe_func = probe_expr->Cast<BoundFunctionExpression>();
 
 	auto ge = [&](int64_t i, bool &v) {
@@ -497,7 +472,7 @@ unique_ptr<Expression> MonotonePreimageRule::Apply(LogicalOperator &op, vector<r
 		lower = BoundComparisonExpression::Create(ExpressionType::COMPARE_GREATERTHANOREQUALTO, col.Copy(),
 		                                          make_uniq<BoundConstantExpression>(Value::Numeric(col_type, a)));
 	} else if (has_infinity && (!below_sentinel_matches || !neg_inf_matches)) {
-		// a == dom_lo: exclude INT_MIN and/or -infinity unless both match
+		// At the lower domain boundary, exclude INT_MIN and/or -infinity unless both match.
 		auto lower_cmp = neg_inf_matches          ? ExpressionType::COMPARE_GREATERTHANOREQUALTO
 		                 : below_sentinel_matches ? ExpressionType::COMPARE_NOTEQUAL
 		                                          : ExpressionType::COMPARE_GREATERTHAN;
