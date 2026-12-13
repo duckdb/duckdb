@@ -210,7 +210,8 @@ ErrorData TableIndexList::Append(optional_ptr<TableIndexList> delete_indexes, Da
 }
 
 void TableIndexList::RevertAppend(DataChunk &chunk, Vector &row_ids) {
-	annotated_shared_lock lock(index_entries_lock);
+	// Exclusive lock keeps multi-index revert atomic against concurrent constraint checks.
+	annotated_lock_guard lock(index_entries_lock);
 	for (const auto &entry : index_entries) {
 		entry->RevertAppend(chunk, row_ids);
 	}
@@ -231,7 +232,8 @@ void TableIndexList::AppendToDeleteIndexes(DataChunk &chunk, Vector &row_ids) {
 
 void TableIndexList::RemoveFromIndexes(DataChunk &chunk, Vector &row_ids, const IndexRemovalType removal_type,
                                        const optional_idx active_checkpoint, const VisibilityBound bound) {
-	annotated_shared_lock lock(index_entries_lock);
+	// Exclusive lock keeps multi-index removal atomic against concurrent constraint checks.
+	annotated_lock_guard lock(index_entries_lock);
 	for (const auto &entry : index_entries) {
 		if (!entry->AddedBefore(bound)) {
 			// the index was added after this delete committed, so its build never inserted the deleted rows
