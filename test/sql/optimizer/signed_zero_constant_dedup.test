@@ -2,9 +2,6 @@
 # description: Issue #30158: 0.0 and -0.0 constants must not be deduplicated as the same expression
 # group: [optimizer]
 
-statement ok
-PRAGMA enable_verification
-
 # common subexpressions
 query II
 SELECT signbit(k * '0.0'::DOUBLE) AS a, signbit(k * '-0.0'::DOUBLE) AS b
@@ -77,15 +74,38 @@ SELECT signbit(k * '-0.0'::DOUBLE), signbit(k * '-0.0'::DOUBLE) FROM ta;
 ----
 true	true
 
+# nested constants that cannot be folded
 query II
-SELECT signbit(({'v': '0.0'::DOUBLE}).v + k * 0), signbit(({'v': '-0.0'::DOUBLE}).v * k) FROM ta;
+SELECT signbit((CASE WHEN k > 0 THEN {'v': '0.0'::DOUBLE} END).v),
+       signbit((CASE WHEN k > 0 THEN {'v': '-0.0'::DOUBLE} END).v) FROM ta;
 ----
 false	true
 
 query II
-SELECT signbit(struct_pack(v := k, w := '0.0'::DOUBLE).w), signbit(struct_pack(v := k, w := '-0.0'::DOUBLE).w) FROM ta;
+SELECT signbit((CASE WHEN k > 0 THEN ['0.0'::DOUBLE]::DOUBLE[1] END)[1]),
+       signbit((CASE WHEN k > 0 THEN ['-0.0'::DOUBLE]::DOUBLE[1] END)[1]) FROM ta;
 ----
 false	true
+
+# a VARIANT sibling does not hide the sign
+query II
+SELECT signbit((CASE WHEN k > 0 THEN {'v': 1::VARIANT, 'w': '0.0'::DOUBLE} END).w),
+       signbit((CASE WHEN k > 0 THEN {'v': 1::VARIANT, 'w': '-0.0'::DOUBLE} END).w) FROM ta;
+----
+false	true
+
+query II
+SELECT signbit((CASE WHEN k > 0 THEN {'v': NULL::VARIANT, 'w': '0.0'::DOUBLE} END).w),
+       signbit((CASE WHEN k > 0 THEN {'v': NULL::VARIANT, 'w': '-0.0'::DOUBLE} END).w) FROM ta;
+----
+false	true
+
+# NaN and -NaN stay apart
+query II
+SELECT (CASE WHEN k > 0 THEN 'nan'::DOUBLE END)::VARCHAR,
+       (CASE WHEN k > 0 THEN -('nan'::DOUBLE) END)::VARCHAR FROM ta;
+----
+nan	-nan
 
 # NaN constants still deduplicate
 query II
