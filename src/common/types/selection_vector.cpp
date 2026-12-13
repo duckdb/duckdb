@@ -47,21 +47,26 @@ struct SelectedBooleanValues {
 	}
 };
 
-template <class T>
-uint64_t BooleanSelectionWord(T matches) {
+uint8_t BooleanSelectionMask(const bool *matches) {
 	// Pack values without depending on bool's object representation.
 	uint8_t bytes[8];
 	for (idx_t i = 0; i < 8; i++) {
 		bytes[i] = matches[i];
 	}
-	return BSwapIfBE(Load<uint64_t>(bytes));
+	// Pack eight 0/1 bytes into their corresponding bits.
+	const auto word = BSwapIfBE(Load<uint64_t>(bytes));
+	return static_cast<uint8_t>((word * UINT64_C(0x0102040810204080)) >> 56);
 }
 
-template <class T>
-uint8_t BooleanSelectionMask(T matches) {
-	// Pack eight 0/1 bytes into their corresponding bits.
-	const auto word = BooleanSelectionWord(matches);
-	return static_cast<uint8_t>((word * UINT64_C(0x0102040810204080)) >> 56);
+uint8_t BooleanSelectionMask(SelectedBooleanValues matches) {
+	// The bytes are scattered. Gather their bits directly into the two halves of the mask.
+	uint32_t low = 0;
+	uint32_t high = 0;
+	for (idx_t i = 0; i < 4; i++) {
+		low |= uint32_t(matches[i]) << i;
+		high |= uint32_t(matches[i + 4]) << i;
+	}
+	return static_cast<uint8_t>(low | (high << 4));
 }
 
 void WriteBooleanSelection(sel_t *result, sel_t base, uint8_t mask) {
@@ -183,15 +188,18 @@ void SelectionVector::Print(idx_t count) const {
 }
 // LCOV_EXCL_STOP
 
+// Slice allocates a fresh result. The two input selections may share their backing storage.
+static void ComposeSelection(const SelectionVector &source, const SelectionVector &sel, sel_t *__restrict result,
+                             idx_t count) {
+	for (idx_t i = 0; i < count; i++) {
+		result[i] = UnsafeNumericCast<sel_t>(source.get_index(sel.get_index(i)));
+	}
+}
+
 buffer_ptr<SelectionData> SelectionVector::Slice(const SelectionVector &sel, idx_t count) const {
 	auto data = make_buffer<SelectionData>(count);
 	auto result_ptr = reinterpret_cast<sel_t *>(data->owned_data.get());
-	// for every element, we perform result[i] = target[new[i]]
-	for (idx_t i = 0; i < count; i++) {
-		auto new_idx = sel.get_index(i);
-		auto idx = this->get_index(new_idx);
-		result_ptr[i] = UnsafeNumericCast<sel_t>(idx);
-	}
+	ComposeSelection(*this, sel, result_ptr, count);
 	return data;
 }
 

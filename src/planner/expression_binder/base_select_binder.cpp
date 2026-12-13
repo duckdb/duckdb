@@ -143,7 +143,8 @@ BindResult BaseSelectBinder::BindGroupingFunction(OperatorExpression &op, idx_t 
 	if (node.groups.group_expressions.empty()) {
 		return BindResult(BinderException(op, "GROUPING statement cannot be used without groups"));
 	}
-	vector<ProjectionIndex> group_indexes;
+	auto group_count = op.GetChildren().empty() ? node.groups.group_expressions.size() : op.GetChildren().size();
+	auto group_indexes = vector<ProjectionIndex>::WithCapacity(group_count);
 	if (op.GetChildren().empty()) {
 		// No arguments provided - use all group columns
 		for (idx_t i = 0; i < node.groups.group_expressions.size(); i++) {
