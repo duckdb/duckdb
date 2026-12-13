@@ -91,3 +91,33 @@ query III
 SELECT count_if(true), count_if(false), count_if(NULL)
 ----
 1	0	0
+
+# the exported state of an empty group is a non-NULL zero count, not a NULL state
+query I
+SELECT (count_if(b) EXPORT_STATE)::BIGINT FROM bools WHERE false
+----
+0
+
+# explicit EXPORT_STATE + finalize keeps the count semantics
+query I
+SELECT finalize(count_if(b) EXPORT_STATE) FROM bools
+----
+2
+
+query I
+SELECT finalize(count_if(b) EXPORT_STATE) FROM bools WHERE false
+----
+0
+
+query II
+SELECT g, finalize(count_if(b) EXPORT_STATE) FROM bools GROUP BY g ORDER BY g
+----
+1	2
+2	0
+3	0
+
+# combining exported states adds the counts
+query I
+SELECT finalize(combine_aggr(s)) FROM (SELECT count_if(b) EXPORT_STATE s FROM bools GROUP BY g)
+----
+2
