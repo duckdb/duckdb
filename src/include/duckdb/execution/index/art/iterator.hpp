@@ -93,12 +93,9 @@ public:
 		// No-op: we don't need keys for row ID output.
 	}
 
-	bool Empty() const {
-		return row_ids.empty();
-	}
-	//! Set whether incoming row IDs may contain duplicates across multiple scans or probes.
+	//! Set whether incoming row IDs may contain duplicates; stays enabled once rows have been collected.
 	void SetMayHaveDuplicates(bool may_have_duplicates_p) {
-		may_have_duplicates = may_have_duplicates_p;
+		may_have_duplicates = may_have_duplicates_p || !row_ids.empty();
 	}
 
 	//! Clear all collection state while retaining reusable vector storage.
