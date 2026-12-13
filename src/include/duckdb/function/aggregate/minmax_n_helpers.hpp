@@ -560,11 +560,9 @@ struct MinMaxFixedPayloadOrNull {
 
 	static TYPE Create(const UnifiedVectorFormat &format, const idx_t idx) {
 		D_ASSERT(TypeIsConstantSize(format.physical_type) && GetTypeIdSize(format.physical_type) == sizeof(T));
-		TYPE result {};
+		TYPE result;
+		memcpy(&result.value, format.data + idx * sizeof(T), sizeof(T));
 		result.is_valid = format.validity.RowIsValid(idx);
-		if (result.is_valid) {
-			memcpy(&result.value, format.data + idx * sizeof(T), sizeof(T));
-		}
 		return result;
 	}
 
