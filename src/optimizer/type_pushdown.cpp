@@ -151,10 +151,10 @@ static bool ReachesPushdownGet(const LogicalOperator &op) {
 }
 
 void CastCollect::VisitOperator(LogicalOperator &op) {
-	if (visit_depth == 0) {
-		visit_depth++;
+	if (is_outer_visit) {
+		is_outer_visit = false;
 		VisitOperatorInternal(op);
-		visit_depth--;
+		is_outer_visit = true;
 		// Drop any candidate that was only ever seen in a non-top-level cast.
 		for (auto &[_, analysis] : analyses) {
 			for (auto &[_, expr] : analysis.col_to_expr) {
@@ -254,7 +254,8 @@ unique_ptr<Expression> CastCollect::VisitReplace(BoundFunctionExpression &expr, 
 		it->second = nullptr;
 	} else if (is_top_level) {
 		// Promote a previously recorded matching non-top-level cast to a
-		// top-level pushdown candidate.
+		// top-level pushdown candidate (or move an existing top-level entry
+		// to a later matching top-level cast).
 		it->second = &expr;
 	}
 

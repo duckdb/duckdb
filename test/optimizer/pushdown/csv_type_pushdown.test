@@ -378,28 +378,48 @@ SELECT x::UTINYINT, y::UTINYINT FROM pv3 ORDER BY x DESC LIMIT 1;
 
 # Issue #30229: Nested cast to a different type must conflict with a top-level cast
 # regardless of projection order, so the inner cast is not stripped.
+# Cast the outer expression to VARCHAR so sqllogictest checks exact equality
+# rather than DOUBLE's 1% relative tolerance.
 statement ok
 COPY (SELECT '123.45' AS c) TO '{TEST_DIR}/repro_30229.csv' (HEADER, FORMAT CSV);
 
-query RI
-SELECT CAST(CAST(c AS DECIMAL(9, 2)) AS DOUBLE) AS a,
+query TI
+SELECT CAST(CAST(c AS DECIMAL(9, 2)) AS VARCHAR) AS a,
        CAST(c AS DECIMAL(9, 0)) AS b
 FROM read_csv('{TEST_DIR}/repro_30229.csv', types={'c': 'VARCHAR'});
 ----
 123.45	123
 
-query IR
+query IT
 SELECT CAST(c AS DECIMAL(9, 0)) AS b,
-       CAST(CAST(c AS DECIMAL(9, 2)) AS DOUBLE) AS a
+       CAST(CAST(c AS DECIMAL(9, 2)) AS VARCHAR) AS a
 FROM read_csv('{TEST_DIR}/repro_30229.csv', types={'c': 'VARCHAR'});
 ----
 123	123.45
 
+query TI
+SELECT CAST(round(CAST(c AS DECIMAL(9, 2)), 1) AS VARCHAR) AS a,
+       CAST(c AS DECIMAL(9, 0)) AS b
+FROM read_csv('{TEST_DIR}/repro_30229.csv', types={'c': 'VARCHAR'});
+----
+123.5	123
+
 # When both the nested cast and top-level cast target the exact same type,
 # pushdown remains valid regardless of expression order.
-query RR
-SELECT CAST(CAST(c AS DECIMAL(9, 2)) AS DOUBLE) AS a,
-       CAST(c AS DECIMAL(9, 2)) AS b
+query TI
+SELECT CAST(CAST(c AS DECIMAL(9, 2)) AS VARCHAR), CAST(c AS DECIMAL(9, 2))
 FROM read_csv('{TEST_DIR}/repro_30229.csv', types={'c': 'VARCHAR'});
 ----
 123.45	123.45
+
+query II
+EXPLAIN SELECT CAST(CAST(c AS DECIMAL(9, 2)) AS DOUBLE), CAST(c AS DECIMAL(9, 2))
+FROM read_csv('{TEST_DIR}/repro_30229.csv', types={'c': 'VARCHAR'});
+----
+physical_plan	<!REGEX>:.*DECIMAL.*
+
+query II
+EXPLAIN SELECT CAST(c AS DECIMAL(9, 2)), CAST(CAST(c AS DECIMAL(9, 2)) AS DOUBLE)
+FROM read_csv('{TEST_DIR}/repro_30229.csv', types={'c': 'VARCHAR'});
+----
+physical_plan	<!REGEX>:.*DECIMAL.*
