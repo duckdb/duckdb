@@ -485,6 +485,7 @@ void UpdateSegment::ReleaseStringHeapIfUnused(const StorageLockKey &, UpdateInfo
 	}
 	D_ASSERT(column_data.type.InternalType() == PhysicalType::VARCHAR);
 	auto data = root_info.GetData<string_t>();
+	// NULL updates are tracked in the validity column, so overwritten long strings remain here until replaced
 	for (idx_t i = 0; i < root_info.N; i++) {
 		if (!data[i].IsInlined()) {
 			return;
