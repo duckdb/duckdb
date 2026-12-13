@@ -1444,8 +1444,9 @@ TEST_CASE("Spilling tolerates memory pressure while shrinking retained pointer a
 }
 
 TEST_CASE("A compact aggregate sink retries a failed pointer table shrink", "[radix_ht_sink]") {
-	RadixSinkFixture fixture("128MB");
-	REQUIRE_NO_FAIL(fixture.con.Query("SET temp_directory = ''"));
+	DBConfig config;
+	auto &failure = AggregateAllocationFailure::Install(config);
+	RadixSinkFixture fixture("128MB", false, LogicalType::VARCHAR, 4, "", nullptr, config);
 	fixture.Keys(0, STANDARD_VECTOR_SIZE);
 	fixture.Sink();
 	auto &local = fixture.Local();
@@ -1454,15 +1455,13 @@ TEST_CASE("A compact aggregate sink retries a failed pointer table shrink", "[ra
 	global.config.SetRadixBitsToExternal(RadixHTSinkMode::COMPACT_EXTERNAL);
 	const auto target = global.GetSinkCapacity();
 	REQUIRE(old_capacity > target);
-	auto &manager = BufferManager::GetBufferManager(*fixture.con.context);
-	{
-		const auto used = manager.GetUsedMemory();
-		REQUIRE(used < manager.GetMaxMemory());
-		auto competing_allocation = manager.GetBufferAllocator().Allocate(manager.GetMaxMemory() - used);
-		local.PrepareForSpill(global);
-		REQUIRE(local.ht->Capacity() == old_capacity);
-		REQUIRE(local.spilling);
-	}
+
+	failure.FailAfter(*fixture.con.context, target * sizeof(ht_entry_t), 0);
+	local.PrepareForSpill(global);
+	failure.Disable();
+	REQUIRE(failure.matches.load() > 0);
+	REQUIRE(local.ht->Capacity() == old_capacity);
+	REQUIRE(local.spilling);
 
 	fixture.Sink();
 	REQUIRE(local.ht->Capacity() == target);
