@@ -1,0 +1,96 @@
+# name: test/sql/timezone/icu_try_cast_dictionary.test
+# description: Test ICU TRY_CAST on dictionary-encoded Parquet columns and non-throwing optimizer paths
+# group: [timezone]
+
+require icu
+
+require parquet
+
+statement ok
+SET TimeZone = 'UTC';
+
+# Build a low-cardinality Parquet file so columns use dictionary encoding, including both valid and invalid values
+statement ok
+COPY (
+    SELECT
+        (TIMESTAMPTZ '2024-01-01 00:00:00+00' + INTERVAL (i % 5) DAY + INTERVAL (i % 3) HOUR) AS tstz,
+        CASE WHEN (i % 4) = 0 THEN 'not_a_timestamp'
+             ELSE strftime(TIMESTAMPTZ '2024-01-01 00:00:00+00' + INTERVAL (i % 5) DAY, '%Y-%m-%d %H:%M:%S+00')
+        END AS tz_str
+    FROM range(10000) t(i)
+) TO '{TEST_DIR}/icu_dict.parquet' (FORMAT PARQUET);
+
+# Dictionary-cached ICU TRY_CAST on TIMESTAMPTZ -> DATE and TIMESTAMPTZ -> TIMESTAMP
+query II
+SELECT count(TRY_CAST(tstz AS DATE)), max(TRY_CAST(tstz AS DATE))
+FROM read_parquet('{TEST_DIR}/icu_dict.parquet');
+----
+10000	2024-01-05
+
+query II
+SELECT count(TRY_CAST(tstz AS TIMESTAMP)), max(TRY_CAST(tstz AS TIMESTAMP))
+FROM read_parquet('{TEST_DIR}/icu_dict.parquet');
+----
+10000	2024-01-05 02:00:00
+
+# Dictionary-cached ICU TRY_CAST on VARCHAR -> TIMESTAMPTZ with invalid dictionary entries yielding NULL
+query II
+SELECT count(TRY_CAST(tz_str AS TIMESTAMPTZ)), max(TRY_CAST(tz_str AS TIMESTAMPTZ))
+FROM read_parquet('{TEST_DIR}/icu_dict.parquet');
+----
+7500	2024-01-05 00:00:00+00
+
+# Filtered scan over dictionary-encoded column with invalid entries in the dictionary
+query I
+SELECT count(TRY_CAST(tz_str AS TIMESTAMPTZ))
+FROM read_parquet('{TEST_DIR}/icu_dict.parquet')
+WHERE tz_str <> 'not_a_timestamp';
+----
+7500
+
+# Regular CAST on the same invalid dictionary entries still throws a Conversion Error
+statement error
+SELECT count(CAST(tz_str AS TIMESTAMPTZ))
+FROM read_parquet('{TEST_DIR}/icu_dict.parquet');
+----
+<REGEX>:Conversion Error:.*
+
+# Calendar where some dictionary entries fail conversion (Coptic 13th month cannot be represented as DATE)
+statement ok
+SET Calendar = 'coptic';
+
+statement ok
+COPY (
+    SELECT CASE (i % 3)
+        WHEN 0 THEN TIMESTAMPTZ '2024-09-09 12:00:00+00'
+        WHEN 1 THEN TIMESTAMPTZ '2024-09-10 12:00:00+00'
+        ELSE TIMESTAMPTZ '2024-09-12 12:00:00+00'
+    END AS tstz
+    FROM range(3000) t(i)
+) TO '{TEST_DIR}/icu_coptic_dict.parquet' (FORMAT PARQUET);
+
+query II
+SELECT count(TRY_CAST(tstz AS DATE)), max(TRY_CAST(tstz AS DATE))
+FROM read_parquet('{TEST_DIR}/icu_coptic_dict.parquet');
+----
+1000	1741-01-02
+
+statement error
+SELECT count(CAST(tstz AS DATE))
+FROM read_parquet('{TEST_DIR}/icu_coptic_dict.parquet');
+----
+<REGEX>:Conversion Error:.*
+
+statement ok
+SET Calendar = 'gregorian';
+
+# Filtered query with ICU TRY_CAST in projection returns expected results
+statement ok
+CREATE TABLE t_pushdown AS
+SELECT TIMESTAMPTZ '2024-01-01 00:00:00+00' + INTERVAL (i % 5) DAY AS tstz, i AS x
+FROM range(100) t(i);
+
+query I
+SELECT d FROM (SELECT TRY_CAST(tstz AS DATE) AS d, x FROM t_pushdown) WHERE x = 10;
+----
+2024-01-01
