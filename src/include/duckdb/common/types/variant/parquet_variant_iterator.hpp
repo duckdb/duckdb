@@ -22,13 +22,14 @@ namespace duckdb {
 
 struct VariantBuilder;
 
-//! A "group" in the Parquet shredded VARIANT layout: STRUCT(value BLOB, [typed_value <T>]).
+//! A "group" in the Parquet shredded VARIANT layout: STRUCT([value BLOB], [typed_value <T>]),
+//! where at least one of the two (optional) children is present.
 //! The recursive view builds the (type-specific) VectorIterators of the group tree once, so each layer
 //! can be navigated by index during the (per-row) single-pass conversion.
 enum class ParquetGroupKind : uint8_t { LEAF, OBJECT, ARRAY };
 
 struct ShreddedGroupView {
-	//! 'value' (the binary-encoded fallback / overlay)
+	//! 'value' (the binary-encoded fallback / overlay) - null when the group omits the column
 	unique_ptr<VectorIterator<string_t>> value;
 
 	//! Whether the group has a 'typed_value' (a shredded representation)
