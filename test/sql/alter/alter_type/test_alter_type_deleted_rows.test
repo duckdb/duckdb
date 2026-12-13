@@ -128,7 +128,7 @@ SELECT typeof(v) FROM t_other_delete LIMIT 1
 ----
 VARCHAR
 
-# A transaction's own uncommitted delete must also be cast.
+# A transaction's own uncommitted delete of a committed row must also be cast.
 statement ok con1
 CREATE TABLE t_own_delete(v VARCHAR)
 
@@ -156,6 +156,30 @@ SELECT v FROM t_own_delete ORDER BY v
 2
 x
 
+# Rows inserted and deleted within the same transaction do not need to cast.
+statement ok con1
+CREATE TABLE t_local(v VARCHAR)
+
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO t_local VALUES ('1'), ('x')
+
+statement ok con1
+DELETE FROM t_local WHERE v = 'x'
+
+statement ok con1
+ALTER TABLE t_local ALTER v TYPE INTEGER
+
+query IT con1
+SELECT v, typeof(v) FROM t_local
+----
+1	INTEGER
+
+statement ok con1
+COMMIT
+
 # Invalid values across vector and row-group boundaries can be skipped without shifting slots.
 statement ok con1
 CREATE TABLE t_many AS
@@ -176,7 +200,7 @@ SELECT count(*), min(v), max(v) FROM t_many
 368280	1	368638
 
 query I con1
-SELECT count(*) FROM t_many WHERE id <> v
+SELECT count(*) FROM t_many WHERE id IS DISTINCT FROM v
 ----
 0
 
@@ -206,7 +230,7 @@ SELECT count(*), min(v), max(v) FROM t_full_vector
 2048	2048	4095
 
 query I con1
-SELECT count(*) FROM t_full_vector WHERE id <> v
+SELECT count(*) FROM t_full_vector WHERE id IS DISTINCT FROM v
 ----
 0
 
@@ -239,7 +263,7 @@ statement ok con1
 DELETE FROM t_list WHERE v = 'x'
 
 statement ok con1
-ALTER TABLE t_list ALTER v TYPE INTEGER[] USING [v::INTEGER]
+ALTER TABLE t_list ALTER v TYPE INTEGER[] USING ('[' || v || ']')::INTEGER[]
 
 query I con1
 SELECT v[1] FROM t_list ORDER BY v[1]
