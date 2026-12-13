@@ -144,17 +144,24 @@ void Binder::SetSearchPath(Catalog &catalog, const vector<Identifier> &schema_pa
 	entry_retriever.SetSearchPath(std::move(search_path));
 }
 
-BoundStatement Binder::BindDummyTableForNames(const Identifier &alias) {
-	auto table_index = GenerateTableIndex();
+static BoundStatement BindMissingTableForNames(Binder &binder, const Identifier &alias,
+                                               const vector<Identifier> &column_aliases) {
+	auto table_index = binder.GenerateTableIndex();
 	BoundStatement result;
 	result.types.emplace_back(LogicalType::INTEGER);
 	result.names.emplace_back("__dummy_col" + to_string(table_index.index));
 	result.has_unknown_column_count = true;
 	result.unknown_column_name_positions.push_back(0);
-	bind_context.AddGenericBinding(table_index, alias, result.names, result.types, result.has_unknown_column_count,
-	                               result.unknown_column_name_positions);
 	result.plan = make_uniq<LogicalDummyScan>(table_index);
+	auto projection_index = ApplyCTEColumnAliases(binder, result, column_aliases);
+	binder.bind_context.AddGenericBinding(projection_index.IsValid() ? projection_index : table_index, alias,
+	                                      result.names, result.types, result.has_unknown_column_count,
+	                                      result.unknown_column_name_positions, result.fixed_column_ranges);
 	return result;
+}
+
+BoundStatement Binder::BindDummyTableForNames(const Identifier &alias) {
+	return BindMissingTableForNames(*this, alias, {});
 }
 
 BoundStatement Binder::Bind(BaseTableRef &ref) {
@@ -229,7 +236,7 @@ BoundStatement Binder::Bind(BaseTableRef &ref) {
 				return BindTableMetadataForNames(table_or_view->Cast<TableCatalogEntry>(), alias,
 				                                 ref.column_name_alias);
 			}
-			return BindDummyTableForNames(alias);
+			return BindMissingTableForNames(*this, alias, ref.column_name_alias);
 		}
 	}
 	if (!table_or_view) {
