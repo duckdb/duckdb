@@ -1,0 +1,19 @@
+# name: test/sql/function/blob/test_file_compression_frames_errors.test
+# description: The frames functions of the compression schema report invalid input as errors of the query
+# group: [blob]
+
+statement error
+SELECT system.compression.gzip_frames(''::BLOB, false)
+----
+Invalid Input Error: Failed to scan frames: a stream starts with a row with is_first set
+
+statement error
+SELECT system.compression.zstd_frames(''::BLOB, false)
+----
+Invalid Input Error: Failed to scan frames: a stream starts with a row with is_first set
+
+# the database stays usable
+query I
+SELECT octet_length(system.compression.gzip_decompress(system.compression.gzip_compress('hello'::BLOB)))
+----
+5

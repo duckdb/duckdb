@@ -35,3 +35,25 @@ SELECT strip_accents(s)=strip_accents(str) FROM collate_test
 1
 1
 
+# a NUL character does not cut off a non-ASCII string
+query IIII
+SELECT strip_accents('é' || chr(0) || 'z')::BLOB, length(strip_accents('é' || chr(0) || 'z')), strip_accents('a' || chr(0) || 'z')::BLOB, strip_accents('aé' || chr(0) || 'zé')::BLOB
+----
+e\x00z	3	a\x00z	ae\x00ze
+
+statement ok
+CREATE TABLE nul_test AS SELECT * FROM (VALUES (1, 'é' || chr(0) || 'z'), (2, 'é' || chr(0) || 'b'), (3, 'e')) t(id, s)
+
+query I
+SELECT id FROM nul_test ORDER BY s COLLATE NOACCENT, id
+----
+3
+2
+1
+
+query I
+SELECT s COLLATE NOACCENT = 'e' FROM nul_test ORDER BY id
+----
+false
+false
+true

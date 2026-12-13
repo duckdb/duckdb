@@ -8,7 +8,6 @@
 
 #pragma once
 
-#include "duckdb/common/atomic.hpp"
 #include "duckdb/common/common.hpp"
 #include "duckdb/common/deque.hpp"
 #include "duckdb/common/enums/operator_result_type.hpp"
@@ -20,6 +19,7 @@
 #include "duckdb/execution/partition_info.hpp"
 #include "duckdb/execution/progress_data.hpp"
 #include "duckdb/parallel/interrupt.hpp"
+#include "duckdb/parallel/sharded_counter.hpp"
 
 namespace duckdb {
 
@@ -296,7 +296,7 @@ private:
 	AppendReservationState append_reservation_state DUCKDB_GUARDED_BY(lock) = AppendReservationState::IDLE;
 	idx_t active_consumers = 0;
 	bool has_batch_scan_consumer DUCKDB_GUARDED_BY(lock) = false;
-	atomic<idx_t> produced_rows {0};
+	ShardedCounter produced_rows;
 	ProducerState producer_state DUCKDB_GUARDED_BY(lock) = ProducerState::ACTIVE;
 	WatermarkState watermark_state = WatermarkState::BELOW_HIGH_WATERMARK;
 	optional_ptr<const PhysicalOperator> log_operator;

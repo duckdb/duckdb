@@ -28,14 +28,11 @@ module: configuration
 enums:
   SETTING_SCOPE:
     description: |
-      The scope of an option's value. Writes take DEFAULT, GLOBAL or SESSION:
-      DEFAULT writes to the option's default scope (`[[option_get_default_scope]]`),
-      like SQL `SET name = value`; GLOBAL writes through to the instance, visible to all
-      connections, like `SET GLOBAL`; SESSION writes to one connection's session
-      only, like `SET SESSION`. Reads report GLOBAL or SESSION, as DuckDB
-      attributes the value: an option no scope sets reads as GLOBAL, its
-      default, and a legacy option read through a connection or context reads
-      as SESSION.
+      The scope of an option's value. Writes take DEFAULT, GLOBAL or SESSION: DEFAULT writes to the option's default
+      scope (`[[option_get_default_scope]]`), like SQL `SET name = value`; GLOBAL writes through to the instance,
+      visible to all connections, like `SET GLOBAL`; SESSION writes to one connection's session only, like
+      `SET SESSION`. Reads report GLOBAL or SESSION, as DuckDB attributes the value: an option no scope sets reads as
+      GLOBAL, its default, and a legacy option read through a connection or context reads as SESSION.
     values:
       SETTING_SCOPE_DEFAULT:
         value: 0
@@ -50,15 +47,14 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   instance_get_config:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-10-08" ]
+      - ["unstable", "v2.0.0", "2026-10-08"]
     description: |
       Borrows the config of an instance: the GLOBAL scope.
 
-      Reads report GLOBAL, and writes are `SET GLOBAL`. Writing at SESSION
-      scope returns ERROR_INPUT_INVALID: an instance has no session. Options
-      that can only be chosen at startup are passed to `[[instance_create_with_options]]`.
-      The returned handle is borrowed: it is valid for as long as the instance
-      is, and must not be destroyed.
+      Reads report GLOBAL, and writes are `SET GLOBAL`. Writing at SESSION scope returns ERROR_INPUT_INVALID: an
+      instance has no session. Options that can only be chosen at startup are passed to
+      `[[instance_create_with_options]]`. The returned handle is borrowed: it is valid for as long as the instance is,
+      and must not be destroyed.
     role: getter
     belongs_to: instance
     parameters:
@@ -79,14 +75,13 @@ functions:
 
   connection_get_config:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-10-08" ]
+      - ["unstable", "v2.0.0", "2026-10-08"]
     description: |
       Borrows the config of a connection.
 
-      Reads follow the connection's cascade: its SESSION value if it set one,
-      otherwise the GLOBAL value, otherwise the default. Writes accept any
-      scope the option supports. The returned handle is borrowed: it is valid
-      for as long as the connection is, and must not be destroyed.
+      Reads follow the connection's cascade: its SESSION value if it set one, otherwise the GLOBAL value, otherwise the
+      default. Writes accept any scope the option supports. The returned handle is borrowed: it is valid for as long as
+      the connection is, and must not be destroyed.
     role: getter
     belongs_to: connection
     parameters:
@@ -107,13 +102,12 @@ functions:
 
   context_get_config:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-10-08" ]
+      - ["unstable", "v2.0.0", "2026-10-08"]
     description: |
       Borrows the config of a context.
 
-      The same scope `[[connection_get_config]]` gives for the context's
-      connection. The returned handle is borrowed: it is valid for as long as
-      the context is, and must not be destroyed.
+      The same scope `[[connection_get_config]]` gives for the context's connection. The returned handle is borrowed: it
+      is valid for as long as the context is, and must not be destroyed.
     role: getter
     belongs_to: context
     parameters:
@@ -137,13 +131,12 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   config_get_option_value:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-10-08" ]
+      - ["unstable", "v2.0.0", "2026-10-08"]
     description: |
-      Reads the effective value of an option in this config, and the scope it
-      came from.
+      Reads the effective value of an option in this config, and the scope it came from.
 
-      Aliases resolve transparently, and an unknown name returns
-      ERROR_INPUT_INVALID. The caller destroys the returned value.
+      Aliases resolve transparently, and an unknown name returns ERROR_INPUT_INVALID. The caller destroys the returned
+      value.
     role: getter
     belongs_to: config
     parameters:
@@ -158,7 +151,8 @@ functions:
         description: "Option name (canonical or alias)."
       name_length:
         type: idx
-        description: The length of `name` in bytes. `name` must be valid UTF-8, need not be null-terminated, and may be NULL only when this is 0.
+        description: The length of `name` in bytes. `name` must be valid UTF-8, need not be null-terminated, and may be
+          NULL only when this is 0.
       out_value:
         type: value
         indirection: 1
@@ -178,22 +172,20 @@ functions:
 
   config_set_option_value:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-10-08" ]
+      - ["unstable", "v2.0.0", "2026-10-08"]
     description: |
       Writes an option in this config.
 
       `scope` chooses the destination, mirroring SQL:
-        - DEFAULT writes to the option's default scope, like a bare
-          `SET name = value`.
-        - GLOBAL writes through to the instance, visible to all connections,
-          like `SET GLOBAL`.
-        - SESSION writes to one connection's session only, like `SET SESSION`.
-      A scope neither the option (`[[option_supports_scope]]`) nor the config
-      supports returns ERROR_INPUT_INVALID; an instance's config supports only
-      GLOBAL. The value is cast to the option's type as SQL `SET` does. An
-      unknown name is rejected unless an extension that defines it can be
-      autoloaded. An option that can only be chosen at startup is rejected:
-      pass it to `[[instance_create_with_options]]`.
+
+      - DEFAULT writes to the option's default scope, like a bare `SET name = value`.
+      - GLOBAL writes through to the instance, visible to all connections, like `SET GLOBAL`.
+      - SESSION writes to one connection's session only, like `SET SESSION`.
+
+      A scope neither the option (`[[option_supports_scope]]`) nor the config supports returns ERROR_INPUT_INVALID; an
+      instance's config supports only GLOBAL. The value is cast to the option's type as SQL `SET` does. An unknown name
+      is rejected unless an extension that defines it can be autoloaded. An option that can only be chosen at startup is
+      rejected: pass it to `[[instance_create_with_options]]`.
     role: setter
     belongs_to: config
     parameters:
@@ -208,7 +200,8 @@ functions:
         description: "Option name (canonical or alias)."
       name_length:
         type: idx
-        description: The length of `name` in bytes. `name` must be valid UTF-8, need not be null-terminated, and may be NULL only when this is 0.
+        description: The length of `name` in bytes. `name` must be valid UTF-8, need not be null-terminated, and may be
+          NULL only when this is 0.
       value:
         type: value
         description: "The value, cast to the option's type as SQL `SET` does. Borrowed."
@@ -224,14 +217,13 @@ functions:
 
   config_set_option_text:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-10-08" ]
+      - ["unstable", "v2.0.0", "2026-10-08"]
     description: |
       Writes an option in this config from text, the form SQL `SET` accepts.
 
-      `[[config_set_option_value]]` with the text as a VARCHAR value: the engine casts
-      it to the option's type, so this is the one-call form for a setting
-      spelled the way SQL spells it, e.g. "1GB" for memory_limit. Scope
-      handling and errors are `[[config_set_option_value]]`'s.
+      `[[config_set_option_value]]` with the text as a VARCHAR value: the engine casts it to the option's type, so this
+      is the one-call form for a setting spelled the way SQL spells it, e.g. "1GB" for memory_limit. Scope handling and
+      errors are `[[config_set_option_value]]`'s.
     role: setter
     belongs_to: config
     parameters:
@@ -246,7 +238,8 @@ functions:
         description: "Option name (canonical or alias)."
       name_length:
         type: idx
-        description: The length of `name` in bytes. `name` must be valid UTF-8, need not be null-terminated, and may be NULL only when this is 0.
+        description: The length of `name` in bytes. `name` must be valid UTF-8, need not be null-terminated, and may be
+          NULL only when this is 0.
       setting:
         type: char
         indirection: 1
@@ -255,7 +248,8 @@ functions:
         description: "The setting, in the textual form SQL `SET` accepts."
       setting_length:
         type: idx
-        description: The length of `setting` in bytes. `setting` need not be null-terminated and may be NULL only when this is 0.
+        description: The length of `setting` in bytes. `setting` need not be null-terminated and may be NULL only when
+          this is 0.
       scope:
         type: SETTING_SCOPE
         description: "Target scope: DEFAULT, GLOBAL, or SESSION."
@@ -271,16 +265,14 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   config_get_option_by_name:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-04" ]
+      - ["unstable", "v2.0.0", "2026-08-04"]
     description: |
       Describes a config option registered on this config's instance, by name.
 
-      Allocates an option descriptor: canonical name, default value,
-      description, supported and default scopes, and aliases. Aliases resolve transparently — passing an alias returns the
-      canonical option, with the alias listed in its alias array. An unknown
-      name returns ERROR_INPUT_INVALID, which includes an option of an
-      extension that has not loaded yet. The caller destroys the returned
-      option.
+      Allocates an option descriptor: canonical name, default value, description, supported and default scopes, and
+      aliases. Aliases resolve transparently — passing an alias returns the canonical option, with the alias listed in
+      its alias array. An unknown name returns ERROR_INPUT_INVALID, which includes an option of an extension that has
+      not loaded yet. The caller destroys the returned option.
     role: getter
     belongs_to: config
     parameters:
@@ -295,7 +287,8 @@ functions:
         description: "Option name (canonical or alias)."
       name_length:
         type: idx
-        description: The length of `name` in bytes. `name` must be valid UTF-8, need not be null-terminated, and may be NULL only when this is 0.
+        description: The length of `name` in bytes. `name` must be valid UTF-8, need not be null-terminated, and may be
+          NULL only when this is 0.
       out_option:
         type: option
         indirection: 1
@@ -310,13 +303,12 @@ functions:
 
   config_get_option_count:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-04" ]
+      - ["unstable", "v2.0.0", "2026-08-04"]
     description: |
       Returns the number of config options registered on this config's instance.
 
-      Counts core options plus the extension options registered on this
-      instance. Aliases are NOT counted separately; each one is reachable
-      through its canonical option's alias array.
+      Counts core options plus the extension options registered on this instance. Aliases are NOT counted separately;
+      each one is reachable through its canonical option's alias array.
     role: getter
     belongs_to: config
     parameters:
@@ -337,14 +329,13 @@ functions:
 
   config_get_option_by_index:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-04" ]
+      - ["unstable", "v2.0.0", "2026-08-04"]
     description: |
       Describes the config option at the given index on this config's instance.
 
-      Index space: [0, core_count) addresses core options, [core_count, total)
-      extension options. The mapping is stable for as long as no extension
-      registers new options. An out-of-range index returns ERROR_INPUT_INVALID.
-      The caller destroys the returned option.
+      Index space: `[0, core_count)` addresses core options, `[core_count, total)` extension options. The mapping is
+      stable for as long as no extension registers new options. An out-of-range index returns ERROR_INPUT_INVALID. The
+      caller destroys the returned option.
     role: getter
     belongs_to: config
     parameters:
@@ -353,7 +344,7 @@ functions:
         description: "The config whose instance registered the options."
       index:
         type: idx
-        description: "The option index, in [0, option_count)."
+        description: "The option index, in `[0, option_count)`."
       out_option:
         type: option
         indirection: 1
@@ -368,12 +359,12 @@ functions:
 
   option_destroy:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-04" ]
+      - ["unstable", "v2.0.0", "2026-08-04"]
     description: |
       Destroys an option descriptor.
 
-      Frees the handle along with the strings it owns. On success the slot is
-      set to null. Safe to call on an already-null slot.
+      Frees the handle along with the strings it owns. On success the slot is set to null. Safe to call on an
+      already-null slot.
     role: destructor
     belongs_to: option
     parameters:
@@ -385,12 +376,12 @@ functions:
 
   option_get_name:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-04" ]
+      - ["unstable", "v2.0.0", "2026-08-04"]
     description: |
       Borrows the option's canonical name.
 
-      When the option was resolved from an alias, this still reports the
-      canonical name; the alias is reachable via `[[option_get_alias]]`.
+      When the option was resolved from an alias, this still reports the canonical name; the alias is reachable via
+      `[[option_get_alias]]`.
     role: getter
     belongs_to: option
     parameters:
@@ -417,12 +408,11 @@ functions:
 
   option_get_default_value:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-04" ]
+      - ["unstable", "v2.0.0", "2026-08-04"]
     description: |
       Returns the option's static default, as a value of the option's type.
 
-      A NULL value for an option whose declaration has no default. The caller
-      destroys the returned value.
+      A NULL value for an option whose declaration has no default. The caller destroys the returned value.
     role: getter
     belongs_to: option
     parameters:
@@ -443,7 +433,7 @@ functions:
 
   option_get_description:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-04" ]
+      - ["unstable", "v2.0.0", "2026-08-04"]
     description: |
       Borrows the option's human-readable description.
     role: getter
@@ -462,7 +452,8 @@ functions:
         type: idx
         indirection: 1
         kind: OUT
-        description: Receives the length of `*out_description` in bytes. `*out_description` is not guaranteed to be null-terminated.
+        description: Receives the length of `*out_description` in bytes. `*out_description` is not guaranteed to be
+          null-terminated.
       err:
         type: error_info
         indirection: 1
@@ -472,13 +463,12 @@ functions:
 
   option_supports_scope:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-10-08" ]
+      - ["unstable", "v2.0.0", "2026-10-08"]
     description: |
       Reports whether the option may be written at a scope.
 
-      GLOBAL and SESSION are the scopes to ask about; DEFAULT is supported by
-      every option that supports either. A write at an unsupported scope
-      returns ERROR_INPUT_INVALID.
+      GLOBAL and SESSION are the scopes to ask about; DEFAULT is supported by every option that supports either. A write
+      at an unsupported scope returns ERROR_INPUT_INVALID.
     role: getter
     belongs_to: option
     parameters:
@@ -502,10 +492,9 @@ functions:
 
   option_get_default_scope:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-10-08" ]
+      - ["unstable", "v2.0.0", "2026-10-08"]
     description: |
-      Returns the scope a DEFAULT write of the option goes to: GLOBAL or
-      SESSION.
+      Returns the scope a DEFAULT write of the option goes to: GLOBAL or SESSION.
     role: getter
     belongs_to: option
     parameters:
@@ -526,7 +515,7 @@ functions:
 
   option_get_alias_count:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-04" ]
+      - ["unstable", "v2.0.0", "2026-08-04"]
     description: |
       Returns the number of aliases registered for this option.
 
@@ -551,7 +540,7 @@ functions:
 
   option_get_alias:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-04" ]
+      - ["unstable", "v2.0.0", "2026-08-04"]
     description: |
       Borrows the alias name at the given index.
 
@@ -564,7 +553,7 @@ functions:
         description: "The option."
       index:
         type: idx
-        description: "The alias index, in [0, alias_count)."
+        description: "The alias index, in `[0, alias_count)`."
       out_alias:
         type: char
         indirection: 2
