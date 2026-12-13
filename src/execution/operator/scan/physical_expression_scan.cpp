@@ -50,7 +50,8 @@ OperatorResultType PhysicalExpressionScan::Execute(ExecutionContext &context, Da
 	auto &state = state_p.Cast<ExpressionScanState>();
 	const idx_t capacity = chunk.GetCapacity();
 	D_ASSERT(!expressions.empty());
-	D_ASSERT(input.size() <= state.temp_chunk.GetCapacity() && input.size() <= capacity);
+	D_ASSERT(input.size() <= state.temp_chunk.GetCapacity());
+	D_ASSERT(input.size() <= capacity);
 
 	for (; chunk.size() + input.size() <= capacity && state.expression_index < expressions.size();
 	     state.expression_index++) {
