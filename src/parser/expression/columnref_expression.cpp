@@ -39,7 +39,7 @@ ColumnRefExpression::ColumnRefExpression(vector<Identifier> column_names_p)
       column_names(std::move(column_names_p)) {
 #ifdef DEBUG
 	for (auto &col_name : column_names) {
-		D_ASSERT(!col_name.empty());
+		D_ASSERT(col_name.IsSet());
 	}
 #endif
 }
@@ -55,7 +55,7 @@ const Identifier &ColumnRefExpression::GetColumnName() const {
 }
 
 Identifier ColumnRefExpression::GetName() const {
-	return !alias.empty() ? alias : column_names.back();
+	return HasAlias() ? alias : column_names.back();
 }
 
 string ColumnRefExpression::ToString() const {

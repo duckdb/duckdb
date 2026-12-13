@@ -17,7 +17,6 @@
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression/bound_unnest_expression.hpp"
-#include "duckdb/planner/expression/expression_barrier.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
 #include "duckdb/planner/operator/logical_column_data_get.hpp"
@@ -1447,14 +1446,7 @@ static bool CanExtractScanFilterInputs(const Expression &expression, array_ptr<c
 
 void RemoveUnusedColumns::RegisterScanFilterColumns(LogicalGet &get, vector<ScanFilterExpression> &filter_expressions,
                                                     vector<unique_ptr<Expression>> &retained_columns) {
-	bool preserve_filter_order = false;
-	get.table_filters.VisitFilters([&](const TableFilter &filter, array_ptr<const ProjectionIndex>) {
-		const auto &expression = *ExpressionFilter::GetExpressionFilter(filter, "RemoveUnusedColumns::VisitGet").expr;
-		preserve_filter_order |= !ExpressionFilter::IsPruningOnlyExpression(expression) &&
-		                         (!expression.IsConsistent() || expression.CanThrow() || expression.HasParameter() ||
-		                          ExpressionBarrier::Contains(expression) ||
-		                          ExpressionFilter::ContainsInternalTableFilterFunction(expression));
-	});
+	const bool preserve_filter_order = !get.CanReorderFilters();
 	get.table_filters.VisitFilters([&](const TableFilter &filter, array_ptr<const ProjectionIndex> columns) {
 		auto &expr_filter = ExpressionFilter::GetExpressionFilter(filter, "RemoveUnusedColumns::VisitGet");
 		if (!preserve_filter_order && get.function.pushdown_expression &&
@@ -1581,22 +1573,21 @@ void RemoveUnusedColumns::RemoveColumnsFromLogicalGet(LogicalGet &get, unique_pt
 
 	vector<unique_ptr<Expression>> changed_filters;
 	if (!extracted_columns.empty()) {
-		get.table_filters.TransformFilters(
-		    [&](const ExpressionFilter &filter, array_ptr<const ProjectionIndex> columns, unique_ptr<Expression> &) {
-			    for (auto column : columns) {
-				    if (extracted_columns.find(column) == extracted_columns.end()) {
-					    continue;
-				    }
-				    for (auto &candidate : filter_expressions) {
-					    if (candidate.expression && &candidate.filter.get() == &filter) {
-						    changed_filters.push_back(std::move(candidate.expression));
-						    return false;
-					    }
-				    }
-				    throw InternalException("RemoveUnusedColumns: extracted an input of a retained filter");
-			    }
-			    return true;
-		    });
+		get.table_filters.RetainFilters([&](const ExpressionFilter &filter, array_ptr<const ProjectionIndex> columns) {
+			for (auto column : columns) {
+				if (extracted_columns.find(column) == extracted_columns.end()) {
+					continue;
+				}
+				for (auto &candidate : filter_expressions) {
+					if (candidate.expression && &candidate.filter.get() == &filter) {
+						changed_filters.push_back(std::move(candidate.expression));
+						return false;
+					}
+				}
+				throw InternalException("RemoveUnusedColumns: extracted an input of a retained filter");
+			}
+			return true;
+		});
 	}
 	// remap table filters so they point towards the new set of ids
 	if (get.table_filters.HasFilters()) {
@@ -1651,9 +1642,7 @@ void RemoveUnusedColumns::RemoveColumnsFromLogicalGet(LogicalGet &get, unique_pt
 		FilterCombiner combiner(context);
 		vector<unique_ptr<Expression>> residual;
 		for (auto &expression : changed_filters) {
-			// Reader admission may mutate its candidate even when it declines the predicate.
-			auto candidate = expression->Copy();
-			if (combiner.TryPushdownGenericExpression(get, *candidate) != FilterPushdownResult::PUSHED_DOWN_FULLY) {
+			if (combiner.TryPushdownGenericExpression(get, *expression) != FilterPushdownResult::PUSHED_DOWN_FULLY) {
 				residual.push_back(std::move(expression));
 			}
 		}

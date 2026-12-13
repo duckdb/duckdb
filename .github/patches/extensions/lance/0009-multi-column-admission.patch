@@ -1,0 +1,32 @@
+diff --git a/src/lance_scan.cpp b/src/lance_scan.cpp
+--- a/src/lance_scan.cpp
++++ b/src/lance_scan.cpp
+@@ -225,8 +225,11 @@
+   return make_uniq<NodeStatistics>(count, count);
+ }
+
+-static bool LancePushdownExpression(ClientContext &, const LogicalGet &,
++static bool LancePushdownExpression(ClientContext &, const LogicalGet &get,
+                                     Expression &expr) {
++  if (!get.GetExpressionColumn(expr).IsValid()) {
++    return false;
++  }
+   if (expr.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
+     return true;
+   }
+diff --git a/src/lance_search.cpp b/src/lance_search.cpp
+--- a/src/lance_search.cpp
++++ b/src/lance_search.cpp
+@@ -415,8 +415,11 @@
+   }
+ }
+
+-static bool LancePushdownExpression(ClientContext &, const LogicalGet &,
++static bool LancePushdownExpression(ClientContext &, const LogicalGet &get,
+                                     Expression &expr) {
++  if (!get.GetExpressionColumn(expr).IsValid()) {
++    return false;
++  }
+   if (!BoundComparisonExpression::IsComparison(expr)) {
+     return false;
+   }

@@ -1,3 +1,4 @@
+#include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/parser/statement/logical_plan_statement.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
@@ -5,13 +6,16 @@
 
 namespace duckdb {
 
-static void VerifyPlan(LogicalOperator &op) {
+static void VerifyPlan(ClientContext &context, LogicalOperator &op) {
 	for (auto &child : op.children) {
-		VerifyPlan(*child);
+		VerifyPlan(context, *child);
 	}
 	if (op.type == LogicalOperatorType::LOGICAL_GET) {
 		auto &get = op.Cast<LogicalGet>();
-		get.table_filters.Verify(get);
+		if (!get.RebindTableFilters(context)) {
+			throw BinderException("Table function %s rejected a multi-column row filter in the supplied plan",
+			                      get.function.GetName());
+		}
 	}
 }
 
@@ -41,7 +45,7 @@ BoundStatement Binder::Bind(LogicalPlanStatement &stmt) {
 	if (parent) {
 		throw InternalException("LogicalPlanStatement should be bound in root binder");
 	}
-	VerifyPlan(*result.plan);
+	VerifyPlan(context, *result.plan);
 	global_binder_state->bound_tables = GetMaxTableIndex(*result.plan).index + 1;
 	return result;
 }
