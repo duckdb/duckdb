@@ -49,8 +49,14 @@ DomainEstimate::DomainEstimate() {
 DistinctCount DomainEstimate::GetDistinctCount(const JoinPredicate &predicate, ColumnBinding binding) const {
 	auto result = GetSourceDistinctCount(predicate, binding);
 	auto comparison = predicate.GetComparisonType();
-	if (combined_distinct_count &&
-	    (comparison == ExpressionType::COMPARE_EQUAL || comparison == ExpressionType::COMPARE_NOT_DISTINCT_FROM)) {
+	if (comparison != ExpressionType::COMPARE_EQUAL && comparison != ExpressionType::COMPARE_NOT_DISTINCT_FROM) {
+		return result;
+	}
+	// A source floor can raise the equality denominator without establishing value coverage.
+	if (bounded_estimate && result.distinct_count < bounded_estimate->lower_bound) {
+		result = {bounded_estimate->lower_bound, DistinctCountSource::COMBINED};
+	}
+	if (combined_distinct_count) {
 		return {MaxValue(result.distinct_count, *combined_distinct_count), DistinctCountSource::COMBINED};
 	}
 	return result;

@@ -114,6 +114,22 @@ physical_plan	<REGEX>:[\s\S]*"Conditions": "k = k",\s*"Estimated Cardinality": "
 
 endloop
 
+# The dimension's two observed keys cannot lower the 128-key floor on the fact side.
+statement ok
+COPY (SELECT 'K' || (1 + i % 2) AS k FROM range(1000) t(i))
+TO '{TEST_DIR}/parquet_ndv_two_keys.parquet' (FORMAT PARQUET);
+
+foreach lhs,rhs fact_2048,two_keys two_keys,fact_2048
+
+query II
+EXPLAIN (FORMAT JSON) SELECT count(*)
+FROM '{TEST_DIR}/parquet_ndv_{lhs}.parquet' a
+JOIN '{TEST_DIR}/parquet_ndv_{rhs}.parquet' b USING (k);
+----
+physical_plan	<REGEX>:[\s\S]*"Conditions": "k = k",\s*"Estimated Cardinality": "96000"[\s\S]*
+
+endloop
+
 # An estimated 64 input rows cannot override the 128 values observed in one row group.
 query II
 EXPLAIN (FORMAT JSON) SELECT count(*)
