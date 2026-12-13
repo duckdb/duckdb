@@ -116,8 +116,8 @@ unique_ptr<ParsedExpression> ColumnQualifier::CreateStructPack(ColumnRefExpressi
 		return nullptr;
 	}
 	const idx_t num_candidates = table_index >= 1 ? 2 : 1;
-	for (idx_t c = 0; c < num_candidates; c++) {
-		auto alias = MakeTableQualification(names, table_index, table_index >= 1 && c == 0);
+	for (idx_t candidate_idx = 0; candidate_idx < num_candidates; candidate_idx++) {
+		auto alias = MakeTableQualification(names, table_index, table_index >= 1 && candidate_idx == 0);
 		binding = binder.bind_context.GetBinding(alias, error);
 		if (binding) {
 			break;
@@ -417,8 +417,8 @@ unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnNameWithManyDotsInter
 		auto &column_name = names[table_index + 1];
 		if (!names[table_index].empty()) {
 			const idx_t num_candidates = table_index >= 1 ? 2 : 1;
-			for (idx_t c = 0; c < num_candidates; c++) {
-				auto alias = MakeTableQualification(names, table_index, table_index >= 1 && c == 0);
+			for (idx_t candidate_idx = 0; candidate_idx < num_candidates; candidate_idx++) {
+				auto alias = MakeTableQualification(names, table_index, table_index >= 1 && candidate_idx == 0);
 				ErrorData attempt_error;
 				auto binding = binder.GetMatchingBinding(alias, column_name, attempt_error);
 				if (binding) {
