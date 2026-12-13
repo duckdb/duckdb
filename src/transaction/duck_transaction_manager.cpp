@@ -470,9 +470,9 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 		// a commit that failed while we waited for the commit lock may have invalidated the database
 		error = db.InvalidationError("commit");
 
-		if (!error.HasError() && !skip_wal_write_due_to_checkpoint) {
+		if (!error.HasError()) {
 			error = transaction.AppendLocalStorage(context, db, commit_state);
-			if (!error.HasError() && should_write_to_wal) {
+			if (!error.HasError() && should_write_to_wal && !skip_wal_write_due_to_checkpoint) {
 				// Commit the changes to the WAL.
 				error = transaction.WriteToWAL(context, db, commit_state);
 				wal_written = true;
@@ -488,15 +488,12 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 		checkpoint_decision = GetCheckpointType(transaction, undo_properties);
 		if (should_write_to_wal && skip_wal_write_due_to_checkpoint && !checkpoint_decision.can_checkpoint) {
 			// we have not written to the WAL but we have now realized we can't checkpoint after all
-			// in order to commit we need backpeddle and write to the WAL after all
+			// in order to commit we need to backpedal and write to the WAL after all
 			D_ASSERT(held_commit_lock.owns_lock());
 			// unlock the transaction lock while we are writing to the WAL
 			t_lock.unlock();
-			error = transaction.AppendLocalStorage(context, db, commit_state);
-			if (!error.HasError()) {
-				error = transaction.WriteToWAL(context, db, commit_state);
-				wal_written = true;
-			}
+			error = transaction.WriteToWAL(context, db, commit_state);
+			wal_written = true;
 			t_lock.lock();
 			skip_wal_write_due_to_checkpoint = false;
 		}
@@ -519,7 +516,7 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 		} else {
 			info.active_transactions = ActiveTransactionState::NO_OTHER_TRANSACTIONS;
 		}
-		error = transaction.Commit(context, db, info, std::move(commit_state));
+		error = transaction.Commit(db, info, std::move(commit_state));
 	}
 
 	if (error.HasError()) {
