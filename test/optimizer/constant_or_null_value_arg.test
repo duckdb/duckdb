@@ -5,6 +5,10 @@
 statement ok
 CREATE TABLE t(x INTEGER)
 
+# disable statistics_propagation so constant_or_null(0, x) = 1 is not pruned to EMPTY_RESULT
+statement ok
+SET disabled_optimizers = 'statistics_propagation'
+
 # arithmetic_simplification rewrites x*0 -> constant_or_null(0, x). The one-arg
 # ConstantOrNull(child, value) overload must NOT push `value` into children before
 # delegating to the vector overload (which inserts value itself); otherwise the
