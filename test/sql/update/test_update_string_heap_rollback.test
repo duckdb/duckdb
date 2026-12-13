@@ -126,3 +126,34 @@ query I
 SELECT COUNT(*) FROM t WHERE s = repeat('after', 200) || i
 ----
 20000
+
+# 5. Rolling back one writer while another writer's undo info remains in the chain keeps the heap alive
+statement ok
+CREATE TABLE t2 AS SELECT i, 'base' || i AS s FROM range(20000) tbl(i);
+
+statement ok
+UPDATE t2 SET s = repeat('z', 1000) || i WHERE i % 2 = 0
+
+statement ok con1
+BEGIN
+
+statement ok con1
+UPDATE t2 SET s = 'e' WHERE i % 2 = 0
+
+statement ok con2
+BEGIN
+
+statement ok con2
+UPDATE t2 SET s = 'o' WHERE i % 2 = 1
+
+# leaves an all-inlined root while con1's undo info still points into the heap
+statement ok con2
+ROLLBACK
+
+statement ok con1
+ROLLBACK
+
+query I
+SELECT COUNT(*) FROM t2 WHERE s = repeat('z', 1000) || i
+----
+10000
