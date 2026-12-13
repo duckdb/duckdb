@@ -542,6 +542,16 @@ TEST_CASE("Pooled mapped filter readers release scan predicate columns", "[stora
 	con.Rollback();
 }
 
+TEST_CASE("Projected scans must validate ENUM elements in dropped LIST columns", "[storage][filter_pushdown]") {
+	DuckDB db;
+	Connection con(db);
+	auto columns = con.Query("SELECT NULL::INTEGER, NULL::ENUM('a', 'b')[]");
+	REQUIRE_NO_FAIL(*columns);
+	const vector<idx_t> returned {0};
+	ProjectedScanColumns projection(*con.context, columns->GetTypes(), returned);
+	REQUIRE(projection.NeedsFullValidation());
+}
+
 TEST_CASE("Mapped scans preserve sampled rows and dense row numbers", "[storage][filter_pushdown]") {
 	const auto sampled = GENERATE(false, true);
 	const auto dense_row_number = GENERATE(false, true);
