@@ -183,7 +183,7 @@ void UndoBuffer::Cleanup(VisibilityBound lowest_visibility_bound) {
 }
 
 void UndoBuffer::WriteToWAL(WriteAheadLog &wal, optional_ptr<StorageCommitState> commit_state) {
-	WALWriteState state(transaction, wal, commit_state);
+	WALWriteState state(wal, commit_state);
 	UndoBuffer::IteratorState iterator_state;
 	IterateEntries(iterator_state, [&](UndoFlags type, data_ptr_t data) { state.CommitEntry(type, data); });
 }
@@ -208,7 +208,7 @@ void UndoBuffer::RevertCommit(UndoBuffer::IteratorState &end_state, transaction_
 void UndoBuffer::Rollback() {
 	allocator.ReleaseHeadPin();
 	// rollback needs to be performed in reverse
-	RollbackState state(transaction);
+	RollbackState state;
 	ReverseIterateEntries([&](UndoFlags type, data_ptr_t data) { state.RollbackEntry(type, data); });
 }
 } // namespace duckdb

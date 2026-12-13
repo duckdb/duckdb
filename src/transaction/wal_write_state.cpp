@@ -26,9 +26,8 @@
 
 namespace duckdb {
 
-WALWriteState::WALWriteState(DuckTransaction &transaction_p, WriteAheadLog &log,
-                             optional_ptr<StorageCommitState> commit_state)
-    : transaction(transaction_p), log(log), commit_state(commit_state), current_table_entry(nullptr) {
+WALWriteState::WALWriteState(WriteAheadLog &log, optional_ptr<StorageCommitState> commit_state)
+    : log(log), commit_state(commit_state), current_table_entry(nullptr) {
 }
 
 void WALWriteState::SwitchTable(DuckTableEntry &table_entry, UndoFlags new_op) {
@@ -277,7 +276,7 @@ void WALWriteState::CommitEntry(UndoFlags type, data_ptr_t data) {
 		// append:
 		auto info = reinterpret_cast<AppendInfo *>(data);
 		if (!info->table->GetStorage().IsTemporary()) {
-			info->table->GetStorage().WriteToLog(transaction, log, info->start_row, info->count, commit_state.get());
+			info->table->GetStorage().WriteToLog(log, info->start_row, info->count, commit_state.get());
 		}
 		break;
 	}
