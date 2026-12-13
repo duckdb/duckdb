@@ -105,7 +105,9 @@ bool WriteAheadLog::Initialized() const {
 idx_t WriteAheadLog::GetCurrentFileSize() const {
 	D_ASSERT(writer);
 	D_ASSERT(writer->GetTotalWritten() >= base_written);
-	return base_file_size + (writer->GetTotalWritten() - base_written);
+	auto current_size = base_file_size + (writer->GetTotalWritten() - base_written);
+	D_ASSERT(current_size == writer->GetFileSize());
+	return current_size;
 }
 
 //===--------------------------------------------------------------------===//
