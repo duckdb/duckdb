@@ -778,8 +778,11 @@ void DependencyManager::AlterObject(CatalogTransaction transaction, CatalogEntry
 			// It makes no sense to have a schema depend on anything
 			D_ASSERT(dep.EntryInfo().type != CatalogType::SCHEMA_ENTRY);
 
-			if (!allows_dependents && !(dep.EntryInfo().type == CatalogType::TRIGGER_ENTRY &&
-			                            !dep.Dependent().flags.IsAlterBlocking() && !renames_owning_table)) {
+			// a trigger does not prevent altering the table it is defined on unless its body reads from it too
+			// or the table is being renamed (its stored identity is keyed on the table's name)
+			const bool exempt_trigger = dep.EntryInfo().type == CatalogType::TRIGGER_ENTRY &&
+			                            !dep.Dependent().flags.IsAlterBlocking() && !renames_owning_table;
+			if (!allows_dependents && !exempt_trigger) {
 				throw DependencyException("Cannot alter entry %s because there are entries that "
 				                          "depend on it.",
 				                          old_obj.name);

@@ -2,6 +2,8 @@
 # description: In-place ALTERs preserve incoming dependencies while updating outgoing dependencies
 # group: [dependencies]
 
+require skip_reload
+
 statement ok
 SET enable_view_dependencies = true;
 
@@ -135,3 +137,31 @@ DROP SEQUENCE s.seq3;
 
 statement ok
 DROP SCHEMA s;
+
+# Concurrent in-place ALTER does not conflict with dropping a dependent view
+statement ok
+CREATE TABLE conc_t (i INTEGER);
+
+statement ok
+CREATE VIEW conc_v AS SELECT i FROM conc_t;
+
+statement ok con1
+BEGIN;
+
+statement ok con2
+BEGIN;
+
+statement ok con1
+COMMENT ON TABLE conc_t IS 'x';
+
+statement ok con2
+DROP VIEW conc_v;
+
+statement ok con1
+COMMIT;
+
+statement ok con2
+COMMIT;
+
+statement ok
+DROP TABLE conc_t;
