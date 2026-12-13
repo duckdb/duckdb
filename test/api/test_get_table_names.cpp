@@ -1634,16 +1634,34 @@ TEST_CASE("GetTableNames replays unpacked replacements beyond a derived table al
 TEST_CASE("GetTableNames treats positional UNION types with missing inputs as provisional", "[api]") {
 	DuckDB db(nullptr);
 	Connection con(db);
-	REQUIRE_NO_FAIL(
-	    con.Query("CREATE TABLE extra_table(v INTEGER); CREATE TABLE wide(c1 INTEGER, c2 INTEGER, c3 INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE sink(v VARCHAR); CREATE TABLE extra_table(v INTEGER); "
+	                          "CREATE TABLE wide(c1 INTEGER, c2 INTEGER, c3 INTEGER)"));
 	const string query = "SELECT coalesce(c2, (SELECT max(v)::VARCHAR FROM extra_table)) FROM ";
 	const string source = "(SELECT * FROM missing_input UNION ALL SELECT * FROM wide) u";
 	const unordered_set<string> tables {"extra_table", "missing_input", "wide"};
+	const vector<string> projections {
+	    "*", "c1, c2, c3", "c2", "u.c2, c3, c1", "* EXCLUDE (c3)", "* REPLACE (1 AS c1)", "c1, c3 AS c2"};
+	const string insert = "INSERT INTO sink " + query;
 	for (bool qualified : {false, true}) {
 		CHECK(con.GetTableNames(query + source, qualified) == tables);
-		CHECK(con.GetTableNames(query + "(SELECT * FROM " + source + ") q", qualified) == tables);
+		for (auto &projection : projections) {
+			CAPTURE(projection);
+			auto projected = "(SELECT " + projection + " FROM " + source + ") q";
+			CHECK(con.GetTableNames(query + projected, qualified) == tables);
+			CHECK(con.GetTableNames(insert + projected, qualified) ==
+			      unordered_set<string> {"sink", "extra_table", "missing_input", "wide"});
+		}
+		CHECK_THROWS_WITH(
+		    con.GetTableNames(query + "(SELECT c1, c2::INTEGER AS c2, c3 FROM " + source + ") q", qualified),
+		    Catch::Contains("Cannot mix values"));
 		CHECK_THROWS_WITH(
 		    con.GetTableNames(query + "(SELECT * REPLACE (1::INTEGER AS c2) FROM " + source + ") q", qualified),
+		    Catch::Contains("Cannot mix values"));
+		CHECK_THROWS_WITH(
+		    con.GetTableNames(
+		        query +
+		            "(SELECT c1 AS c2 FROM (SELECT 1 AS c1, * FROM missing_input UNION ALL SELECT * FROM wide) u) q",
+		        qualified),
 		    Catch::Contains("Cannot mix values"));
 		CHECK(con.GetTableNames(query + "(SELECT * FROM wide UNION ALL SELECT * FROM missing_input) u", qualified) ==
 		      tables);
@@ -1651,4 +1669,7 @@ TEST_CASE("GetTableNames treats positional UNION types with missing inputs as pr
 	}
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE missing_input(c1 VARCHAR, c2 VARCHAR, c3 VARCHAR)"));
 	REQUIRE_NO_FAIL(con.Query(query + source));
+	for (auto &projection : projections) {
+		REQUIRE_NO_FAIL(con.Query(insert + "(SELECT " + projection + " FROM " + source + ") q"));
+	}
 }

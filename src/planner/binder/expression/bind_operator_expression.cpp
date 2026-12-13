@@ -1,4 +1,3 @@
-#include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/expression/operator_expression.hpp"
 #include "duckdb/parser/expression/subquery_expression.hpp"
@@ -34,22 +33,8 @@ static bool DeferProvisionalTypes(Binder &binder, const OperatorExpression &op,
 	bool changed = false;
 	for (idx_t i = 0; i < children.size(); i++) {
 		const auto &parsed = op.GetChildren()[i];
-		if (!parsed || parsed->GetExpressionClass() != ExpressionClass::COLUMN_REF ||
-		    children[i]->GetReturnType().id() == LogicalTypeId::SQLNULL) {
-			continue;
-		}
-		const auto &column = parsed->Cast<ColumnRefExpression>();
-		ErrorData error;
-		auto &context = binder.bind_context;
-		auto binding = column.IsQualified() ? context.GetBinding(column.ColumnNames()[0], error)
-		                                    : context.GetMatchingBinding(column.GetColumnName());
-		column_t index;
-		if (!binding || !binding->fixed_column_ranges.has_provisional_types ||
-		    !binding->TryGetBindingIndex(column.GetColumnName(), index)) {
-			continue;
-		}
-		const auto &ranges = binding->fixed_column_ranges;
-		if (index >= ranges.prefix && index + ranges.suffix < binding->GetColumnCount()) {
+		if (parsed && children[i]->GetReturnType().id() != LogicalTypeId::SQLNULL &&
+		    binder.bind_context.HasProvisionalType(*parsed)) {
 			children[i] = make_uniq<BoundConstantExpression>(Value());
 			changed = true;
 		}

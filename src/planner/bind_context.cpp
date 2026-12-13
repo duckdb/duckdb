@@ -189,6 +189,33 @@ string BindContext::GetActualColumnName(const BindingAlias &binding_alias, const
 	return GetActualColumnName(*binding, column_name);
 }
 
+bool BindContext::HasProvisionalType(const ParsedExpression &expr) {
+	if (expr.GetExpressionClass() != ExpressionClass::COLUMN_REF) {
+		return false;
+	}
+	auto &column = expr.Cast<ColumnRefExpression>();
+	if (column.ColumnNames().size() > 2) {
+		return false;
+	}
+	bool found = false;
+	bool provisional = false;
+	for (auto &binding : bindings_list) {
+		if (column.IsQualified() ? binding->GetAlias() != column.ColumnNames()[0] : binding->requires_qualification) {
+			continue;
+		}
+		column_t index;
+		if (!binding->TryGetBindingIndex(column.GetColumnName(), index)) {
+			continue;
+		}
+		if (found) {
+			return false;
+		}
+		found = true;
+		provisional = binding->fixed_column_ranges.HasProvisionalType(index);
+	}
+	return provisional;
+}
+
 vector<reference<Binding>> BindContext::GetMatchingBindings(const Identifier &column_name) {
 	vector<reference<Binding>> result;
 	for (auto &binding_ptr : bindings_list) {
@@ -886,7 +913,7 @@ void BindContext::AddEntryBinding(TableIndex index, const Identifier &alias, con
                                   vector<idx_t> unknown_column_name_positions, FixedColumnRanges fixed_column_ranges) {
 	auto binding = make_uniq<EntryBinding>(alias, types, names, index, entry);
 	binding->has_unknown_column_count = has_unknown_column_count;
-	binding->fixed_column_ranges = fixed_column_ranges;
+	binding->fixed_column_ranges = std::move(fixed_column_ranges);
 	binding->unknown_column_name_positions = std::move(unknown_column_name_positions);
 	AddBinding(std::move(binding));
 }
@@ -913,7 +940,7 @@ void BindContext::AddGenericBinding(TableIndex index, const Identifier &alias, c
                                     FixedColumnRanges fixed_column_ranges) {
 	auto binding = make_uniq<Binding>(BindingType::BASE, BindingAlias(alias), types, names, index);
 	binding->has_unknown_column_count = has_unknown_column_count;
-	binding->fixed_column_ranges = fixed_column_ranges;
+	binding->fixed_column_ranges = std::move(fixed_column_ranges);
 	binding->unknown_column_name_positions = std::move(unknown_column_name_positions);
 	AddBinding(std::move(binding));
 }

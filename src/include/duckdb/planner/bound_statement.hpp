@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include <algorithm>
+
 #include "duckdb/common/string.hpp"
 #include "duckdb/common/unique_ptr.hpp"
 #include "duckdb/common/vector.hpp"
@@ -33,8 +35,13 @@ struct ExtraBoundInfo {
 struct FixedColumnRanges {
 	idx_t prefix = 0;
 	idx_t suffix = 0;
-	//! A positional set operation fixed the width, but types between these ranges can still widen.
-	bool has_provisional_types = false;
+	//! Sorted positions whose types can widen when a missing set-operation input becomes known.
+	vector<idx_t> provisional_types;
+
+	bool HasProvisionalType(idx_t index) const {
+		return !provisional_types.empty() &&
+		       std::binary_search(provisional_types.begin(), provisional_types.end(), index);
+	}
 };
 
 struct BoundStatement {

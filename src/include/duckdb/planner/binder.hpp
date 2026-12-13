@@ -715,7 +715,7 @@ private:
 	                                                       const vector<LogicalType> &target_types,
 	                                                       unique_ptr<LogicalOperator> op);
 	static void CheckSetOperationColumnCount(const BoundStatement &left, const BoundStatement &right);
-	bool BindPositionalSetOpTypes(BoundSetOperationNode &result);
+	bool BindPositionalSetOpTypes(BoundSetOperationNode &result, vector<idx_t> &provisional_types);
 	unique_ptr<LogicalOperator> PlanSetOperationChild(BoundStatement &child, const vector<LogicalType> &target_types,
 	                                                  bool use_placeholder);
 

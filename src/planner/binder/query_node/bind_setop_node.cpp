@@ -367,7 +367,7 @@ void Binder::CheckSetOperationColumnCount(const BoundStatement &left, const Boun
 }
 
 //! Pick a shape for positional set operations after every operand has been bound.
-bool Binder::BindPositionalSetOpTypes(BoundSetOperationNode &result) {
+bool Binder::BindPositionalSetOpTypes(BoundSetOperationNode &result, vector<idx_t> &provisional_types) {
 	optional_idx known_width_child;
 	idx_t widest_child = 0;
 	for (idx_t i = 0; i < result.bound_children.size(); i++) {
@@ -422,14 +422,20 @@ bool Binder::BindPositionalSetOpTypes(BoundSetOperationNode &result) {
 		LogicalType type = LogicalType::SQLNULL;
 		if (known_width_child.IsValid()) {
 			bool has_type = false;
+			bool provisional = false;
 			for (auto &child : result.bound_children) {
 				auto child_column = PositionalSetOpColumn(child, i, result_columns, true);
 				if (child_column == DConstants::INVALID_INDEX || !IsFixedSetOpColumn(child, child_column)) {
+					provisional = true;
 					continue;
 				}
+				provisional |= child.fixed_column_ranges.HasProvisionalType(child_column);
 				const auto &child_type = child.types[child_column];
 				type = has_type ? LogicalType::ForceMaxLogicalType(context, type, child_type) : child_type;
 				has_type = true;
+			}
+			if (provisional) {
+				provisional_types.push_back(i);
 			}
 		}
 		if (!CanContainNulls() && ExpressionBinder::ContainsNullType(type)) {
@@ -470,6 +476,7 @@ BoundStatement Binder::BindNode(SetOperationNode &statement) {
 		result.child_binders.push_back(std::move(child_binder));
 	}
 
+	BoundStatement result_statement;
 	bool has_unknown_column_count = false;
 	identifier_set_t known_by_name_columns;
 	if (result.setop_type == SetOperationType::UNION_BY_NAME) {
@@ -490,7 +497,8 @@ BoundStatement Binder::BindNode(SetOperationNode &statement) {
 		}
 		BuildUnionByNameInfo(result);
 	} else {
-		has_unknown_column_count = BindPositionalSetOpTypes(result);
+		has_unknown_column_count =
+		    BindPositionalSetOpTypes(result, result_statement.fixed_column_ranges.provisional_types);
 	}
 
 	if (!statement.setop_all) {
@@ -517,7 +525,6 @@ BoundStatement Binder::BindNode(SetOperationNode &statement) {
 	// finally bind the types of the ORDER/DISTINCT clause expressions
 	BindModifiers(result, result.setop_index, result.names, result.types, bind_state);
 
-	BoundStatement result_statement;
 	result_statement.types = result.types;
 	result_statement.names = result.names;
 	result_statement.plan = CreatePlan(result);
@@ -539,18 +546,6 @@ BoundStatement Binder::BindNode(SetOperationNode &statement) {
 		auto &unknown_names = result_statement.unknown_column_name_positions;
 		if (has_unknown_column_count) {
 			result_statement.fixed_column_ranges = first.fixed_column_ranges;
-		} else {
-			// Only positions anchored in every unknown operand have a definite type.
-			auto &ranges = result_statement.fixed_column_ranges;
-			for (auto &child : result.bound_children) {
-				const auto &other = child.fixed_column_ranges;
-				if (!child.has_unknown_column_count && !other.has_provisional_types) {
-					continue;
-				}
-				ranges.prefix = ranges.has_provisional_types ? MinValue(ranges.prefix, other.prefix) : other.prefix;
-				ranges.suffix = ranges.has_provisional_types ? MinValue(ranges.suffix, other.suffix) : other.suffix;
-				ranges.has_provisional_types = true;
-			}
 		}
 		if (first.has_unknown_column_count) {
 			const auto result_width = result_statement.names.size();
