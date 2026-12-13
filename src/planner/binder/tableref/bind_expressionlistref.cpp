@@ -66,7 +66,7 @@ BoundStatement Binder::Bind(ExpressionListRef &expr) {
 	result.types = expr.expected_types;
 	result.names = expr.expected_names;
 
-	vector<vector<unique_ptr<Expression>>> values;
+	auto values = vector<vector<unique_ptr<Expression>>>::WithCapacity(expr.values.size());
 	auto prev_can_contain_nulls = CanContainNulls();
 	// bind value list
 	InsertBinder binder(*this, context);
@@ -75,13 +75,14 @@ BoundStatement Binder::Bind(ExpressionListRef &expr) {
 		auto &expression_list = expr.values[list_idx];
 		if (result.names.empty()) {
 			// no names provided, generate them
+			result.names.reserve(expression_list.size());
 			for (idx_t val_idx = 0; val_idx < expression_list.size(); val_idx++) {
 				result.names.emplace_back("col" + to_string(val_idx));
 			}
 		}
 
 		SetCanContainNulls(true);
-		vector<unique_ptr<Expression>> list;
+		auto list = vector<unique_ptr<Expression>>::WithCapacity(expression_list.size());
 		for (idx_t val_idx = 0; val_idx < expression_list.size(); val_idx++) {
 			if (!result.types.empty()) {
 				D_ASSERT(result.types.size() == expression_list.size());

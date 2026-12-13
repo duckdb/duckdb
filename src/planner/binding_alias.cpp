@@ -45,6 +45,10 @@ bool BindingAlias::IsSet() const {
 	return !qualified_name.Name().empty();
 }
 
+bool BindingAlias::IsEmptyName() const {
+	return qualified_name.Name().IsSet() && qualified_name.Name().empty();
+}
+
 const Identifier &BindingAlias::GetAlias() const {
 	if (!IsSet()) {
 		throw InternalException("Calling BindingAlias::GetAlias on a non-set alias");

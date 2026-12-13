@@ -135,8 +135,14 @@ public:
 	}
 
 	shared_ptr<ColumnData> GetFinalResult() override {
-		if (result_column && (!global_stats || global_stats->CanHaveNull())) {
-			result_column->Cast<ValidityColumnData>().may_have_null.store(true, std::memory_order_release);
+		if (result_column) {
+			auto &validity_result = result_column->Cast<ValidityColumnData>();
+			for (auto &segment : validity_result.GetSegmentTree().Segments()) {
+				if (segment.GetStats().CanHaveNull()) {
+					validity_result.may_have_null.store(true, std::memory_order_release);
+					break;
+				}
+			}
 		}
 		return ColumnCheckpointState::GetFinalResult();
 	}

@@ -68,6 +68,10 @@ private:
 	idx_t FreeInternal(optional_idx block_limit, optional_idx task_limit, ReclaimMode mode,
 	                   optional_idx cache_limit = optional_idx(), idx_t *freed_blocks = nullptr) const
 	    DUCKDB_EXCLUDES(flush_lock);
+	template <class GET_CACHE_LIMIT>
+	idx_t FreeBatches(optional_idx block_limit, optional_idx task_limit, ReclaimMode mode,
+	                  const GET_CACHE_LIMIT &get_cache_limit, idx_t *freed_blocks = nullptr) const
+	    DUCKDB_EXCLUDES(flush_lock);
 	bool FreeContiguousBlocks(uint32_t block_id_start, uint32_t block_id_end_including) const;
 
 private:

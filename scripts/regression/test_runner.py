@@ -994,7 +994,7 @@ def main() -> int:
     )
     print_failure_summary(execution_failures)
     if args.samples is None:
-        sample_text = f"(initial {INITIAL_RUNS} samples, confirmation samples when confirmed)"
+        sample_text = "(final samples per benchmark)"
     elif args.early_stop:
         sample_text = f"(up to {rounded_samples} samples)"
     else:

@@ -28,6 +28,7 @@
 #include "duckdb/common/unique_ptr.hpp"
 #include "duckdb/common/vector.hpp"
 #include "parquet_arena.h"
+#include "parquet_compression.hpp"
 
 namespace duckdb_parquet {
 class RowGroup;
@@ -59,6 +60,7 @@ public:
 	unsafe_vector<uint8_t> is_empty;
 	idx_t parent_null_count = 0;
 	idx_t null_count = 0;
+	optional_ptr<idx_t> fallback_filter_bytes_remaining;
 
 public:
 	template <class TARGET>
@@ -233,11 +235,15 @@ public:
 		return reinterpret_cast<const TARGET &>(*this);
 	}
 
+	//! The size of a page as stored in its header, throws if it does not fit
+	static int32_t PageHeaderSize(idx_t size, const char *size_name);
+
 protected:
 	void HandleDefineLevels(ColumnWriterState &state, ColumnWriterState *parent, const ValidityMask &validity,
 	                        const idx_t count, const uint16_t define_value, const uint16_t null_value) const;
 	void HandleRepeatLevels(ColumnWriterState &state_p, ColumnWriterState *parent, idx_t count) const;
 
+	//! Compress a page through the compress function of the codec
 	void CompressPage(MemoryStream &temp_writer, size_t &compressed_size, data_ptr_t &compressed_data,
 	                  AllocatedData &compressed_buf);
 

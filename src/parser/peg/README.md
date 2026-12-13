@@ -603,8 +603,9 @@ Recovery rules are not part of the grammar that statements are parsed with:
   that has no parameter, uses `@`, `^`, `name:` or `{name}` wrongly, defines a name twice, or lacks its `# fires:`
   or `# valid:` line. It adds the rule to `recovery.lock` (see "Changing the grammar").
 - Write `# fires:` and `# valid:` above the rule: the statement the rule is for, and the valid way to write it.
-- Run the test "No recovery rule matches inside any statement of the tests": the pattern must not match inside a
-  statement that parses (see "What a rule must not match" under "Changing the grammar").
+- Run the hidden tests "No recovery rule matches inside any statement of the tests (...)": the pattern must not
+  match inside a statement that parses (see "What a rule must not match" under "Changing the grammar", which also
+  says how to run them).
 - Add a case to `test/sql/parser/recovery_rules/` for each rule. For a rule with a replacement, use tables and
   columns of the schema in `test/api/test_grammar_extension.cpp`, so that the suggested statement binds. Add a case with
   the statement that is meant to `test/sql/parser/syntax_error_equivalence.test`; a replacement that is not what
@@ -752,18 +753,23 @@ has an `# overlaps:` line. Rules that start with `^` are not looked at.
 
 "No recovery rule matches inside a statement that parses" runs with the other tests of the parser
 (`"[grammar_extension]"`) on a sample: one in four of the TPC queries, one in 48 of the test files, 300 derivations
-of each kind, three random sentences per rule. "No recovery rule matches inside any statement of the tests" is the
-same with all queries and test files, 30000 derivations and 20 sentences per rule; it is a hidden test (`[.]`), run
-by name or with the slow tests (`make alltest_release_tag`). After a change of the grammar or of a recovery rule,
-run it once:
+of each kind, three random sentences per rule. The hidden tests (`[.]`) "No recovery rule matches inside any
+statement of the tests (...)" together search all queries and test files, 30000 derivations and 20 sentences per
+rule, in eight cases so that each fits a batch of the CI test runner: the test files in six shares, the query files
+with the rule sentences, and the derivations. They run by name (a `*` pattern runs all of them) or with the slow
+tests (`make alltest_release_tag`). After a change of the grammar or of a recovery rule, run them once:
 
 ```
-RECOVERY_RULE_OVERLAP_REPORT=overlap.txt build/release/test/run "No recovery rule matches inside any statement of the tests"
+build/release/test/run "No recovery rule matches inside any statement of the tests*"
 ```
 
-With `RECOVERY_RULE_OVERLAP_REPORT` the tests write everything they found to that file: what was searched, every
+With `RECOVERY_RULE_OVERLAP_REPORT=<file>` a test writes everything it found to that file: what was searched, every
 rule that matches with its shapes and examples, the matches as `# overlaps:` lines, and what became of the
-sentences of each rule.
+sentences of each rule. Run one case at a time with it; each overwrites the file:
+
+```
+RECOVERY_RULE_OVERLAP_REPORT=overlap.txt build/release/test/run "No recovery rule matches inside any statement of the tests (test files 1 of 6)"
+```
 
 The checks of the generator are tested by `scripts/ci/test_recovery_rule_alignment.py`, which runs the generator on
 a grammar of a few rules and changes a rule under a recovery rule; `make test_ci` runs it with the other tests of

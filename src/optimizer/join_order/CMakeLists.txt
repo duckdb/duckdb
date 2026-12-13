@@ -12,6 +12,7 @@ add_library_unity(
   join_order_source_stats.cpp
   cardinality_estimator.cpp
   cardinality_estimation.cpp
+  equality_selectivity.cpp
   cost_model.cpp
   plan_enumerator.cpp
   join_order_candidate.cpp
