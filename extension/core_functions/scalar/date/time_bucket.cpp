@@ -8,6 +8,7 @@
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/common/vector_operations/binary_executor.hpp"
 #include "duckdb/common/vector_operations/ternary_executor.hpp"
+#include "duckdb/function/scalar_function.hpp"
 #include "core_functions/scalar/date_functions.hpp"
 
 namespace duckdb {
@@ -410,24 +411,40 @@ static ScalarFunction NameBucketWidthTimestampOriginArguments(ScalarFunction fun
 	return fun;
 }
 
+//! Offset time_bucket subtracts offset, buckets, then adds offset back; month arithmetic clamps days
+//! while preserving time, breaking monotonicity. Mark arg 1 non-decreasing only for month-free constants.
+static unique_ptr<FunctionData> BindTimeBucketOffset(BindScalarFunctionInput &input) {
+	auto offset = input.TryGetConstant(2);
+	if (offset && !offset->IsNull() && offset->GetValue<interval_t>().months == 0) {
+		input.GetBoundFunction().SetArgProperties(1, ArgProperties().NonDecreasing());
+	}
+	return nullptr;
+}
+
 ScalarFunctionSet TimeBucketFun::GetFunctions() {
 	ScalarFunctionSet time_bucket;
-	time_bucket.AddFunction(NameBucketWidthTimestampArguments(
-	    ScalarFunction({}, LogicalType::DATE, TimeBucketFunction<date_t>), LogicalType::DATE));
-	time_bucket.AddFunction(NameBucketWidthTimestampOffsetArguments(
+	auto add_monotone = [&](ScalarFunction fun) {
+		fun.SetArgProperties(1, ArgProperties().NonDecreasing());
+		time_bucket.AddFunction(std::move(fun));
+	};
+	auto add_offset = [&](ScalarFunction fun) {
+		fun.SetBindCallback(BindTimeBucketOffset);
+		time_bucket.AddFunction(std::move(fun));
+	};
+
+	add_monotone(NameBucketWidthTimestampArguments(ScalarFunction({}, LogicalType::DATE, TimeBucketFunction<date_t>),
+	                                               LogicalType::DATE));
+	add_offset(NameBucketWidthTimestampOffsetArguments(
 	    ScalarFunction({}, LogicalType::DATE, TimeBucketOffsetFunction<date_t>), LogicalType::DATE));
-	time_bucket.AddFunction(NameBucketWidthTimestampOriginArguments(
+	add_monotone(NameBucketWidthTimestampOriginArguments(
 	    ScalarFunction({}, LogicalType::DATE, TimeBucketOriginFunction<date_t>), LogicalType::DATE));
 
-	time_bucket.AddFunction(NameBucketWidthTimestampArguments(
+	add_monotone(NameBucketWidthTimestampArguments(
 	    ScalarFunction({}, LogicalType::TIMESTAMP, TimeBucketFunction<timestamp_t>), LogicalType::TIMESTAMP));
-	time_bucket.AddFunction(NameBucketWidthTimestampOffsetArguments(
+	add_offset(NameBucketWidthTimestampOffsetArguments(
 	    ScalarFunction({}, LogicalType::TIMESTAMP, TimeBucketOffsetFunction<timestamp_t>), LogicalType::TIMESTAMP));
-	time_bucket.AddFunction(NameBucketWidthTimestampOriginArguments(
+	add_monotone(NameBucketWidthTimestampOriginArguments(
 	    ScalarFunction({}, LogicalType::TIMESTAMP, TimeBucketOriginFunction<timestamp_t>), LogicalType::TIMESTAMP));
-
-	time_bucket.ApplyToFunctions(
-	    [](ScalarFunction &func) { func.SetArgProperties(1, ArgProperties().NonDecreasing()); });
 
 	//	Not monotonic (wraps)
 	time_bucket.AddFunction(NameBucketWidthTimestampArguments(

@@ -343,3 +343,35 @@ SELECT
   (SELECT count(*) FROM precs WHERE round(1234, p) = 1200);
 ----
 1	2	1
+
+# time_bucket with month-containing offset is not monotonic and must not be rewritten
+statement ok
+CREATE TABLE bucket_repro(ts TIMESTAMP);
+
+statement ok
+INSERT INTO bucket_repro VALUES ('2020-01-30 12:00:00'), ('2020-01-31 12:00:00'), ('2020-02-01 12:00:00');
+
+query II
+EXPLAIN SELECT count(*) FROM bucket_repro
+WHERE time_bucket(INTERVAL '2 microseconds', ts, INTERVAL '1 month -30 days') = TIMESTAMP '2020-01-30 12:00:00';
+----
+logical_opt	<REGEX>:.*time_bucket.*
+
+query I
+SELECT count(*) FROM bucket_repro
+WHERE time_bucket(INTERVAL '2 microseconds', ts, INTERVAL '1 month -30 days') = TIMESTAMP '2020-01-30 12:00:00';
+----
+3
+
+# time_bucket with a month-free constant offset remains monotonic and is still rewritten
+query II
+EXPLAIN SELECT count(*) FROM bucket_repro
+WHERE time_bucket(INTERVAL '1 day', ts, INTERVAL '12 hours') = TIMESTAMP '2020-01-30 12:00:00';
+----
+logical_opt	<!REGEX>:.*time_bucket.*
+
+query I
+SELECT count(*) FROM bucket_repro
+WHERE time_bucket(INTERVAL '1 day', ts, INTERVAL '12 hours') = TIMESTAMP '2020-01-30 12:00:00';
+----
+1
