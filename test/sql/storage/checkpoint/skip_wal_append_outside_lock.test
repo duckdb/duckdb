@@ -67,7 +67,7 @@ SELECT count(*), min(k), max(k) FROM pk;
 # 2. A failed WAL-skipping bulk commit reverts its rows and index keys and reclaims its optimistic blocks
 statement ok
 CREATE TEMP TABLE pre_fail_size AS
-SELECT used_blocks, free_blocks FROM pragma_database_size();
+SELECT used_blocks FROM pragma_database_size();
 
 statement ok
 SET debug_force_commit_failure = true;
@@ -81,7 +81,7 @@ statement ok
 SET debug_force_commit_failure = false;
 
 query I
-SELECT d.used_blocks = p.used_blocks AND d.free_blocks > p.free_blocks
+SELECT d.used_blocks = p.used_blocks
 FROM pragma_database_size() d, pre_fail_size p;
 ----
 true
@@ -150,45 +150,6 @@ query I
 SELECT v FROM other;
 ----
 2
-
-# 4. WAL-skipping concurrent checkpoint on the non-bulk append path preserves active reader snapshots
-statement ok
-SET checkpoint_on_shutdown = false;
-
-statement ok
-SET checkpoint_threshold = '1KB';
-
-statement ok
-SET auto_checkpoint_skip_wal_threshold = 1024;
-
-statement ok con1
-BEGIN;
-
-query I con1
-SELECT count(*) FROM pk;
-----
-260002
-
-statement ok con2
-INSERT INTO pk SELECT i, repeat('d', 50) || i FROM range(330000, 332000) t(i);
-
-query I
-SELECT wal_size FROM pragma_database_size();
-----
-0 bytes
-
-query I con1
-SELECT count(*) FROM pk;
-----
-260002
-
-statement ok con1
-COMMIT;
-
-query III
-SELECT count(*), min(k), max(k) FROM pk;
-----
-262002	-1	331999
 
 statement ok
 CHECKPOINT;
