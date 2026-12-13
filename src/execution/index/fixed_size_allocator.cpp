@@ -268,8 +268,14 @@ void FixedSizeAllocator::FinalizeVacuum() {
 
 void FixedSizeAllocator::AbortVacuum() {
 	for (auto &buffer_id : vacuum_buffers) {
-		D_ASSERT(buffers.find(buffer_id) != buffers.end());
-		auto &buffer = buffers.find(buffer_id)->second;
+		auto buffer_it = buffers.find(buffer_id);
+		D_ASSERT(buffer_it != buffers.end());
+		auto &buffer = buffer_it->second;
+		if (buffer->segment_count == 0) {
+			// All of its segments moved: free it, as FinalizeVacuum would.
+			buffers.erase(buffer_it);
+			continue;
+		}
 		buffer->vacuum = false;
 		if (buffer->segment_count < available_segments_per_buffer) {
 			buffers_with_free_space.insert(buffer_id);
