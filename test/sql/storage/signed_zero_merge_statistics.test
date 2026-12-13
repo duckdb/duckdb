@@ -24,3 +24,20 @@ query IIII
 SELECT signbit(stats(v).min::DOUBLE), signbit(stats(v).max::DOUBLE), signbit(stats(f).min::FLOAT), signbit(stats(f).max::FLOAT) FROM zeros LIMIT 1;
 ----
 true	false	true	false
+
+statement ok
+CREATE TABLE zeros_reversed(v DOUBLE, f FLOAT);
+
+statement ok
+INSERT INTO zeros_reversed SELECT '-0.0', '-0.0' FROM range(2048);
+
+statement ok
+INSERT INTO zeros_reversed SELECT '0.0', '0.0' FROM range(2048);
+
+statement ok
+CHECKPOINT db;
+
+query IIII
+SELECT signbit(stats(v).min::DOUBLE), signbit(stats(v).max::DOUBLE), signbit(stats(f).min::FLOAT), signbit(stats(f).max::FLOAT) FROM zeros_reversed LIMIT 1;
+----
+true	false	true	false

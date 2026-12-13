@@ -74,4 +74,10 @@ analyzed_plan	<REGEX>:.*Row Groups Scanned: 1 / 2.*
 
 endloop
 
+query IIIIII
+SELECT (SELECT count(*) FROM f WHERE a < b), (SELECT count(*) FROM f WHERE a <= b), (SELECT count(*) FROM f WHERE a = b),
+       (SELECT count(*) FROM f WHERE a <> b), (SELECT count(*) FROM f WHERE a >= b), (SELECT count(*) FROM f WHERE a > b);
+----
+0	2048	2048	2048	4096	2048
+
 endloop
