@@ -1645,11 +1645,13 @@ TEST_CASE("Spillable aggregates use the full grant for required input", "[radix_
 }
 
 TEST_CASE("Lookup updates can reuse initialized first and bitstring states", "[radix_ht_sink]") {
+	const auto hit_count = (STANDARD_VECTOR_SIZE + 1) / 2;
+	const auto group_count = MinValue<idx_t>(512, hit_count);
 	SECTION("First preserves its initialized value") {
 		RadixSinkFixture fixture("512MB", true, LogicalType::VARCHAR, 1, "first(i::VARCHAR)");
 		const Value initial(string(128, 'a'));
 		fixture.SetPayload(initial);
-		fixture.Keys(0, 512);
+		fixture.Keys(0, group_count);
 		fixture.Sink();
 
 		auto &ht = *fixture.Local().ht;
@@ -1663,14 +1665,14 @@ TEST_CASE("Lookup updates can reuse initialized first and bitstring states", "[r
 		ht.UpdateExistingGroups(lookup, found, count, fixture.payload, fixture.filter);
 		REQUIRE(ht.GetAggregateAllocator()->AllocationSize() == arena_size);
 		fixture.Combine(0);
-		REQUIRE(fixture.ScanGroupCount(initial) == 512);
+		REQUIRE(fixture.ScanGroupCount(initial) == group_count);
 	}
 	SECTION("Bitstring updates only the selected existing groups") {
 		RadixSinkFixture fixture("512MB", true, LogicalType::VARCHAR, 1, "bitstring_agg(i::INTEGER, 0, 4095)");
 		fixture.payload.Destroy();
 		fixture.payload.Initialize(*fixture.con.context, {LogicalType::INTEGER});
 		fixture.SetPayload(Value::INTEGER(7));
-		fixture.Keys(0, 512);
+		fixture.Keys(0, group_count);
 		fixture.Sink();
 
 		auto &ht = *fixture.Local().ht;
@@ -1683,7 +1685,7 @@ TEST_CASE("Lookup updates can reuse initialized first and bitstring states", "[r
 			auto values = FlatVector::Writer<int32_t>(fixture.payload.data[0], STANDARD_VECTOR_SIZE);
 			for (idx_t i = 0; i < STANDARD_VECTOR_SIZE; i++) {
 				const bool existing = i % 2 == 0;
-				const auto key = (i / 2) % 512 + (existing ? 0 : 512);
+				const auto key = (i / 2) % group_count + (existing ? 0 : group_count);
 				keys.WriteValue(string_t(std::to_string(key)));
 				values.WriteValue(existing ? 17 : 31);
 			}
@@ -1691,11 +1693,11 @@ TEST_CASE("Lookup updates can reuse initialized first and bitstring states", "[r
 		fixture.chunk.CheckCardinality(STANDARD_VECTOR_SIZE);
 		fixture.payload.CheckCardinality(STANDARD_VECTOR_SIZE);
 		auto count = ht.LookupGroups(fixture.chunk, lookup, found);
-		REQUIRE(count == STANDARD_VECTOR_SIZE / 2);
+		REQUIRE(count == hit_count);
 		REQUIRE(ht.CanUpdateExistingGroups(lookup, found, count, fixture.filter));
 		const auto arena_size = ht.GetAggregateAllocator()->AllocationSize();
 		ht.UpdateExistingGroups(lookup, found, count, fixture.payload, fixture.filter);
-		REQUIRE(ht.Count() == 512);
+		REQUIRE(ht.Count() == group_count);
 		REQUIRE(ht.GetAggregateAllocator()->AllocationSize() == arena_size);
 		auto expected = fixture.con.Query("SELECT bitstring_agg(i::INTEGER, 0, 4095) FROM (VALUES (7), (17)) t(i)");
 		REQUIRE_NO_FAIL(*expected);
@@ -1703,7 +1705,7 @@ TEST_CASE("Lookup updates can reuse initialized first and bitstring states", "[r
 		REQUIRE(expected_chunk);
 		const auto expected_value = expected_chunk->GetValue(0, 0);
 		fixture.Combine(0);
-		REQUIRE(fixture.ScanGroupCount(expected_value) == 512);
+		REQUIRE(fixture.ScanGroupCount(expected_value) == group_count);
 	}
 }
 
