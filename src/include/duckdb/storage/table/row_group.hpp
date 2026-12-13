@@ -46,6 +46,7 @@ struct PersistentRowGroupData;
 struct RowGroupPointer;
 struct TransactionData;
 class CollectionScanState;
+class ProjectedScanColumns;
 class TableFilter;
 class TableFilterSet;
 struct ColumnFetchState;
@@ -222,9 +223,10 @@ public:
 	//! Prepares the next eligible vector in the assigned range, idempotent, returns false when none remain
 	bool PrepareScan(ScanOptions options, CollectionScanState &state);
 	//! Processes the vector prepared by PrepareScan, clearing the prepared state when the vector is finished
-	void ProcessPreparedScan(ScanOptions options, CollectionScanState &state, DataChunk &result);
+	void ProcessPreparedScan(ScanOptions options, CollectionScanState &state, DataChunk &result,
+	                         optional_ptr<ProjectedScanColumns> projection = nullptr);
 
-	idx_t GetSelVector(ScanOptions options, idx_t vector_idx, SelectionVector &sel_vector, idx_t max_count);
+	idx_t GetSelVector(ScanOptions options, CollectionScanState &state, idx_t max_count);
 
 	//! Bulk visibility check. For each offset in [0, count), writes the input index into `visible_sel` if that row is
 	//! visible to the transaction. Returns the number of visible rows.
@@ -327,6 +329,7 @@ public:
 	ColumnData &GetRawColumnData(storage_t c) const;
 
 private:
+	struct FilteredScan;
 	//! Collects prefetch candidates for the rows in [start_row, end_row)
 	void CollectScanBlocks(CollectionScanState &state, idx_t start_row, idx_t end_row,
 	                       PrefetchState &prefetch_state) const;

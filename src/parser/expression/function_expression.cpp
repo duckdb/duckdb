@@ -25,7 +25,7 @@ FunctionExpression::FunctionExpression(const QualifiedName &function_name,
 	for (auto &child : children_p) {
 		arguments.emplace_back(std::move(child));
 	}
-	D_ASSERT(!function_name.Name().empty());
+	D_ASSERT(function_name.Name().IsSet());
 	if (!order_bys) {
 		order_bys = make_uniq<OrderModifier>();
 	}
@@ -45,7 +45,7 @@ FunctionExpression::FunctionExpression(const QualifiedName &function_name, vecto
       qualified_name(function_name.WithName(Identifier(StringUtil::Lower(function_name.Name().GetIdentifierName())))),
       is_operator(is_operator), arguments(std::move(children)), distinct(distinct), filter(std::move(filter)),
       order_bys(std::move(order_bys_p)), export_state(export_state) {
-	D_ASSERT(!function_name.Name().empty());
+	D_ASSERT(function_name.Name().IsSet());
 	if (!order_bys) {
 		this->order_bys = make_uniq<OrderModifier>();
 	}
@@ -56,25 +56,6 @@ FunctionExpression::FunctionExpression(const Identifier &function_name, vector<F
                                        bool distinct, bool is_operator, bool export_state)
     : FunctionExpression(QualifiedName(function_name), std::move(children), std::move(filter), std::move(order_bys),
                          distinct, is_operator, export_state) {
-}
-
-bool FunctionExpression::RendersAsStructLiteral() const {
-	auto &catalog = qualified_name.Catalog();
-	auto &schema = qualified_name.Schema();
-	if (qualified_name.Name() != Identifier("struct_pack") || qualified_name.Path().size() > 3 ||
-	    (!catalog.empty() && catalog != Identifier(SYSTEM_CATALOG)) ||
-	    (!schema.empty() && schema != Identifier(DEFAULT_SCHEMA)) || distinct || filter ||
-	    (order_bys && !order_bys->orders.empty()) || export_state) {
-		return false;
-	}
-	bool has_empty_name = false;
-	for (auto &argument : arguments) {
-		if (!argument.HasName()) {
-			return false;
-		}
-		has_empty_name = has_empty_name || argument.GetName().empty();
-	}
-	return has_empty_name;
 }
 
 string FunctionExpression::ToString() const {
@@ -92,16 +73,6 @@ string FunctionExpression::ToString() const {
 			return StringUtil::Format("(%s %s %s)", arguments[0].ToString(), qualified_name.Name().GetIdentifierName(),
 			                          arguments[1].ToString());
 		}
-	}
-	if (RendersAsStructLiteral()) {
-		// HACK: `"" := x` does not parse (empty identifiers are rejected), so use a struct literal; remove once allowed
-		return "{" +
-		       StringUtil::Join(arguments, arguments.size(), ", ",
-		                        [&](const FunctionArgument &child) {
-			                        return SQLString::ToString(child.GetName().GetIdentifierName()) + ": " +
-			                               child.GetExpression().ToString();
-		                        }) +
-		       "}";
 	}
 	// standard function call - render the full qualification, the schema path can be nested (e.g. s1.s2.s3.my_macro)
 	string result = qualified_name.QualificationToString();
@@ -140,7 +111,7 @@ string FunctionExpression::ToString() const {
 }
 
 void FunctionExpression::Verify() const {
-	D_ASSERT(!qualified_name.Name().empty());
+	D_ASSERT(qualified_name.Name().IsSet());
 }
 
 optional_ptr<ParsedExpression> FunctionExpression::IsLambdaFunction() {
@@ -167,7 +138,7 @@ void FunctionExpression::Serialize(Serializer &serializer) const {
 		vector<unique_ptr<ParsedExpression>> children;
 		for (auto &arg : arguments) {
 			auto copy = arg.GetExpression().Copy();
-			copy->SetAlias(Identifier(arg.GetName().GetSerializedName()));
+			copy->SetAlias(arg.GetName());
 			children.push_back(std::move(copy));
 		}
 		serializer.WritePropertyWithDefault<vector<unique_ptr<ParsedExpression>>>(202, "children", children);
@@ -208,8 +179,7 @@ unique_ptr<ParsedExpression> FunctionExpression::Deserialize(Deserializer &deser
 			if (!child) {
 				throw SerializationException("Failed to deserialize FUNCTION expression: missing child expression");
 			}
-			auto name = Identifier::FromSerializedName(child->GetAlias().GetIdentifierName());
-			child->SetAlias(name);
+			auto name = child->GetAlias();
 			result->arguments.emplace_back(std::move(name), std::move(child));
 		}
 

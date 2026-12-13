@@ -99,6 +99,9 @@ bool ColumnData::HasUpdates() const {
 }
 
 bool ColumnData::HasChanges(idx_t start_row, idx_t end_row) const {
+	if (!updates_may_exist.load(std::memory_order_acquire)) {
+		return false;
+	}
 	lock_guard<mutex> update_guard(update_lock);
 	if (!updates) {
 		return false;
@@ -343,12 +346,18 @@ void ColumnData::FilterVector(ColumnScanState &state, Vector &result, idx_t targ
 }
 
 unique_ptr<BaseStatistics> ColumnData::GetUpdateStatistics() {
+	if (!updates_may_exist.load(std::memory_order_acquire)) {
+		return nullptr;
+	}
 	lock_guard<mutex> update_guard(update_lock);
 	return updates ? updates->GetStatistics() : nullptr;
 }
 
 void ColumnData::FetchUpdates(TransactionData transaction, idx_t vector_index, Vector &result, idx_t scan_count,
                               UpdateScanType update_type) {
+	if (!updates_may_exist.load(std::memory_order_acquire)) {
+		return;
+	}
 	lock_guard<mutex> update_guard(update_lock);
 	if (!updates) {
 		return;
@@ -361,6 +370,9 @@ void ColumnData::FetchUpdates(TransactionData transaction, idx_t vector_index, V
 }
 
 void ColumnData::FetchUpdateRow(TransactionData transaction, row_t row_id, Vector &result, idx_t result_idx) {
+	if (!updates_may_exist.load(std::memory_order_acquire)) {
+		return;
+	}
 	lock_guard<mutex> update_guard(update_lock);
 	if (!updates) {
 		return;
@@ -793,11 +805,12 @@ void ColumnData::FetchRowsAtSegmentLevel(TransactionData transaction, ColumnScan
 		return;
 	}
 	FetchBaseRows(state, offsets, sel, fetch_count, result, result_offset);
-	{
-		const lock_guard<mutex> update_guard(update_lock);
-		if (updates) {
-			updates->FetchRows(transaction, offsets, sel, fetch_count, result, result_offset);
-		}
+	if (!updates_may_exist.load(std::memory_order_acquire)) {
+		return;
+	}
+	const lock_guard<mutex> update_guard(update_lock);
+	if (updates) {
+		updates->FetchRows(transaction, offsets, sel, fetch_count, result, result_offset);
 	}
 }
 

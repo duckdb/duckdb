@@ -10,6 +10,7 @@
 #include "duckdb/common/reference_map.hpp"
 #include "duckdb/optimizer/duplicate_eliminated_domain/domain_key_lineage.hpp"
 #include "duckdb/optimizer/duplicate_eliminated_domain/domain_scan_source.hpp"
+#include "duckdb/optimizer/duplicate_eliminated_domain/domain_statistics.hpp"
 #include "duckdb/optimizer/relation_statistics/relation_statistics_extractor.hpp"
 #include "duckdb/planner/subquery/column_binding_layout.hpp"
 
@@ -70,23 +71,16 @@ public:
 	//! Independent permissions for changing evaluation domains and readers.
 	bool safe = false;
 	bool repeatable = false;
-	bool aggregate_can_expand = false;
 	bool can_change_readers = false;
 
-	//! A known fixed input population and a proven output cardinality bound.
+	//! A known fixed input population.
 	optional_idx fixed_rows;
-	optional_idx maximum_rows;
-
-	//! Work estimates used by restriction and recovery choices.
-	double key_production_work = 0;
-	double indexed_scan_work = 0;
 
 	//! Bound repeated join estimation, including work within its physical leaves.
 	idx_t estimation_nodes = 1;
 	bool join_region = false;
 
-	//! Published output snapshots, shared by estimates and binding lookups.
-	shared_ptr<const RelationStats> stats;
+	//! Published output layout, shared by estimates and binding lookups.
 	shared_ptr<const ColumnBindingLayout> layout;
 };
 
@@ -113,6 +107,7 @@ public:
 	void Refresh(LogicalOperator &op);
 	const DomainInput &Get(const LogicalOperator &op) const;
 	optional_ptr<const RelationStats> Stats(const LogicalOperator &op) const;
+	const DomainStatistics::Estimate &Estimate(const LogicalOperator &op) const;
 	RelationStatsExtractor &Statistics();
 
 	//! Key identity and containment use published layouts and producer ancestry.
@@ -147,27 +142,22 @@ private:
 
 	bool RegisterOwner(LogicalCTE &cte);
 
-	optional<RelationStats> EstimateStats(LogicalOperator &op, DomainInput &input);
-
 	void CaptureColumns(LogicalOperator &op, DomainInput &result);
 	void CaptureKeys(LogicalOperator &op, const DomainInput &input);
 	void PublishKeys(LogicalMaterializedCTE &cte);
-
-	void CaptureBounds(LogicalOperator &op, DomainInput &result);
-	unique_ptr<BaseStatistics> ExpressionBounds(const Expression &expression) const;
 
 private:
 	//! Current operator facts and binding provenance.
 	ClientContext &context;
 	reference_map_t<const LogicalOperator, DomainInput> inputs;
 	column_binding_map_t<ColumnBinding> origins;
-	column_binding_map_t<unique_ptr<BaseStatistics>> value_bounds;
 	DomainKeyLineage lineage;
 	const vector<ColumnBinding> empty_bindings;
 
 	//! Shared estimators and lazy discovery caches use the same invalidation boundary.
 	RelationProperties properties;
 	RelationStatsExtractor statistics;
+	unique_ptr<DomainStatistics> estimates;
 	unique_ptr<JoinFilterTargetCache> filter_targets;
 	unordered_map<TableIndex, unique_ptr<DomainScanSourceFinder>> scan_sources;
 

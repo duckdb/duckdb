@@ -200,6 +200,8 @@ public:
 	//! Serializes index memory to the WAL, the caller must have exclusive access to the index.
 	virtual IndexStorageInfo SerializeToWAL(StorageVersion storage_version);
 
+	//! Initialize a DataChunk for ExecuteExpressions, allocating buffers only for computed expressions
+	void InitializeExpressionChunk(DataChunk &result, idx_t capacity) const;
 	//! Execute the index expressions on an input chunk
 	void ExecuteExpressions(DataChunk &input, DataChunk &result) const;
 	static string AppendRowError(DataChunk &input, idx_t index);
@@ -237,6 +239,10 @@ protected:
 private:
 	//! Expression executor to execute the index expressions
 	mutable ExpressionExecutor executor;
+	//! Whether each bound expression needs an allocated output vector (non-BOUND_REF)
+	vector<bool> initialize_expr_chunk;
+	//! Whether any bound expression is computed (non-BOUND_REF)
+	bool has_computed_expressions = false;
 
 	//! Bind the unbound expressions of the index
 	unique_ptr<Expression> BindExpression(unique_ptr<Expression> expr);

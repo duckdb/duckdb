@@ -17,7 +17,7 @@ CLANG_TIDY_STATUS_PATTERNS = (
     re.compile(r"^Found compiler error\(s\)\.$"),
 )
 BUILD_STATUS_PATTERN = re.compile(r"^(?:make(?:\[\d+\])?:|ninja:)")
-WORKER_STATUS_PATTERN = re.compile(r"^Running clang-tidy shard ")
+WORKER_STATUS_PATTERN = re.compile(r"^(?:Running clang-tidy shard |Clang-tidy selection: )")
 PROGRESS_PATTERN = re.compile(r"^Clang-tidy progress: ")
 FAILURE_TAIL_LINES = 100
 
