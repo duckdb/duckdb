@@ -57,7 +57,7 @@ duckdb_profiling_info duckdb_get_profiling_info(duckdb_connection connection) {
 		if (!profiler.IsEnabled() || !profiler.HasRoot()) {
 			return nullptr;
 		}
-		return reinterpret_cast<duckdb_profiling_info>(&profiler.GetResult());
+		return reinterpret_cast<duckdb_profiling_info>(profiler.GetFinalizedResult().get());
 	} catch (...) {
 		return nullptr;
 	}
