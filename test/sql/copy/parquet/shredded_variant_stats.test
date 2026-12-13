@@ -214,3 +214,11 @@ query III
 select s.shredding_state, s.fully_shredded.child_stats.stats.min, s.fully_shredded.child_stats.stats.max from (select stats(var) s from 'data/parquet-testing/shredded_variant/case-088.parquet' limit 1);
 ----
 SHREDDED	comedy	drama
+
+# an object field group without 'value' (case-132 field 'a') gets all-NULL overlay statistics, not
+# UNKNOWN - the field stays fully shredded even though its typed_value can be NULL
+
+query II
+select s.fully_shredded.a.type, s.fully_shredded.b.type from (select stats(var) s from 'data/parquet-testing/shredded_variant/case-132-INVALID.parquet' limit 1);
+----
+INTEGER	VARCHAR

@@ -493,7 +493,14 @@ static void ConvertShreddedStatsItem(BaseStatistics &result, BaseStatistics &inp
 		}
 	}
 
-	ConvertUnshreddedStats(untyped_value_index_stats, value_stats);
+	if (value_stats) {
+		ConvertUnshreddedStats(untyped_value_index_stats, value_stats);
+	} else {
+		//! An absent 'value' column holds no overlay, the same as an all-NULL one
+		auto no_overlay = BaseStatistics::CreateEmpty(LogicalType::BLOB);
+		no_overlay.Set(StatsInfo::CAN_HAVE_NULL_VALUES);
+		ConvertUnshreddedStats(untyped_value_index_stats, no_overlay);
+	}
 	ConvertShreddedStats(typed_value_result, typed_value_input);
 }
 
