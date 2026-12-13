@@ -82,3 +82,16 @@ query I
 SELECT count(*) FROM t WHERE (id, b) = (42, 2);
 ----
 1
+
+statement ok
+CREATE TABLE tn AS SELECT CASE WHEN range % 7 = 0 THEN NULL ELSE range END::BIGINT AS id, (range % 10)::INTEGER AS b FROM range(500000);
+
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM tn WHERE (id, b) = (43, 3);
+----
+analyzed_plan	<REGEX>:(?s).*Filters: id IS NOT DISTINCT FROM 43,.*b = 3.*Row Groups Scanned: 1 / 5.*
+
+query I
+SELECT count(*) FROM tn WHERE (id, b) = (43, 3);
+----
+1
