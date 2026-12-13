@@ -285,3 +285,48 @@ SELECT id, pad FROM upd_parent ORDER BY id;
 ----
 1	a
 20	b
+
+# 8. Overlapping composite FKs sharing a projected column (exercises std::unique deduplication)
+statement ok
+CREATE TABLE overlap_parent (
+	pad VARCHAR,
+	b VARCHAR,
+	a INT,
+	c INT,
+	UNIQUE (a, b),
+	UNIQUE (b, c)
+);
+
+statement ok
+CREATE TABLE overlap_child (
+	x INT,
+	y VARCHAR,
+	z INT,
+	FOREIGN KEY (x, y) REFERENCES overlap_parent (a, b),
+	FOREIGN KEY (y, z) REFERENCES overlap_parent (b, c)
+);
+
+statement ok
+INSERT INTO overlap_parent VALUES ('p', 'same', 1, 10), ('q', 'same', 2, 20), ('r', 'other', 3, 30);
+
+statement ok
+INSERT INTO overlap_child VALUES (1, 'same', 20);
+
+statement error
+DELETE FROM overlap_parent WHERE a = 1;
+----
+Violates foreign key constraint
+
+statement error
+DELETE FROM overlap_parent WHERE a = 2;
+----
+Violates foreign key constraint
+
+statement ok
+DELETE FROM overlap_parent WHERE a = 3;
+
+query ITII
+SELECT a, b, c, length(pad) FROM overlap_parent ORDER BY a;
+----
+1	same	10	1
+2	same	20	1
