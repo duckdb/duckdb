@@ -175,6 +175,35 @@ BoundStatement Binder::BindDMLTableNames(QueryNode &node) {
 
 		// Reuse both bindings for the join and matched actions.
 		reads = std::move(target);
+		for (auto &column : merge.using_columns) {
+			auto left = source->bind_context.GetMatchingBindings(column);
+			auto right = reads->bind_context.GetMatchingBindings(column);
+			if (left.empty() || right.size() != 1 || reads->bind_context.GetUsingBinding(column)) {
+				continue;
+			}
+			auto &source_alias = left.front().get().GetBindingAlias();
+			auto source_key =
+			    source_alias.IsSet() ? source->bind_context.GetUsingBinding(column, source_alias) : nullptr;
+			if (left.size() > 1 && (!source_key || source_key->bindings.size() != left.size())) {
+				continue;
+			}
+			auto key = make_uniq<UsingColumnSet>();
+			if (source_key) {
+				key->bindings = source_key->bindings;
+			} else {
+				key->bindings.push_back(source_alias);
+			}
+			auto &target_binding = right.front().get().GetBindingAlias();
+			key->bindings.push_back(target_binding);
+			auto join_type = merge.GetJoinType();
+			if (join_type == JoinType::RIGHT) {
+				key->primary_binding = target_binding;
+			} else if (join_type != JoinType::OUTER) {
+				key->primary_binding = source_key ? source_key->primary_binding : source_alias;
+			}
+			reads->bind_context.TransferUsingBinding(source->bind_context, source_key, *key, column);
+			AddUsingBindingSet(std::move(key));
+		}
 		reads->bind_context.AddContext(std::move(source->bind_context));
 		bind_expression(merge.join_condition);
 		bind_actions(MergeActionCondition::WHEN_MATCHED);

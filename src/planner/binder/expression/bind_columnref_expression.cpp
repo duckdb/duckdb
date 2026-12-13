@@ -81,13 +81,15 @@ unique_ptr<ParsedExpression> ExpressionBinder::QualifyColumnName(ColumnRefExpres
 	return qualifier.QualifyColumnName(col_ref, error);
 }
 
-static LogicalType ExtractColumnType(BindContext &context, const ColumnRefExpression &column) {
+static LogicalType ExtractColumnType(ClientContext &client, BindContext &context, const ColumnRefExpression &column) {
 	auto &names = column.ColumnNames();
 	if (names.size() > 2) {
 		return LogicalType::SQLNULL;
 	}
 
-	optional_ptr<const LogicalType> type;
+	LogicalType type = LogicalType::SQLNULL;
+	optional_ptr<UsingColumnSet> using_set;
+	bool found = false;
 	for (auto &binding : context.GetBindingsList()) {
 		if (column.IsQualified() ? binding->GetAlias() != names[0] : binding->requires_qualification) {
 			continue;
@@ -107,12 +109,27 @@ static LogicalType ExtractColumnType(BindContext &context, const ColumnRefExpres
 				return LogicalType::SQLNULL;
 			}
 		}
-		if (type) {
-			return LogicalType::SQLNULL;
+		auto &alias = binding->GetBindingAlias();
+		auto key =
+		    column.IsQualified() || !alias.IsSet() ? nullptr : context.GetUsingBinding(column.GetColumnName(), alias);
+		if (key && key->primary_binding.IsSet() && !(key->primary_binding == alias)) {
+			continue;
 		}
-		type = binding->GetColumnTypes()[index];
+		auto &candidate = binding->GetColumnTypes()[index];
+		if (found) {
+			// A FULL JOIN exposes a single coalesced USING key.
+			LogicalType common;
+			if (!key || key != using_set || !LogicalType::TryGetMaxLogicalType(client, type, candidate, common)) {
+				return LogicalType::SQLNULL;
+			}
+			type = std::move(common);
+		} else {
+			type = candidate;
+			using_set = key;
+			found = true;
+		}
 	}
-	return type ? *type : LogicalType::SQLNULL;
+	return type;
 }
 
 BindResult ExpressionBinder::BindExpression(ColumnRefExpression &col_ref_p, idx_t depth, bool root_expression,
@@ -120,8 +137,9 @@ BindResult ExpressionBinder::BindExpression(ColumnRefExpression &col_ref_p, idx_
 	if (binder.GetBindingMode() == BindingMode::EXTRACT_NAMES ||
 	    binder.GetBindingMode() == BindingMode::EXTRACT_QUALIFIED_NAMES) {
 		// Read unambiguous local metadata without expanding generated columns or requiring column resolution.
-		auto type = !lambda_bindings || col_ref_p.IsQualified() ? ExtractColumnType(binder.bind_context, col_ref_p)
-		                                                        : LogicalType::SQLNULL;
+		auto type = !lambda_bindings || col_ref_p.IsQualified()
+		                ? ExtractColumnType(context, binder.bind_context, col_ref_p)
+		                : LogicalType::SQLNULL;
 		return BindResult(make_uniq<BoundConstantExpression>(Value(std::move(type))));
 	}
 

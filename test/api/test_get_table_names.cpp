@@ -1574,3 +1574,35 @@ TEST_CASE("GetTableNames keeps the fixed prefix of an unknown-width UNION BY NAM
 	auto result = con.Query("SELECT keep_first" + unpack + " ORDER BY 1");
 	REQUIRE(CHECK_COLUMN(result, 0, {0, 1}));
 }
+
+TEST_CASE("GetTableNames resolves MERGE USING keys in matched actions", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE ta(k INTEGER, n INTEGER); INSERT INTO ta VALUES (1, 0); "
+	                          "CREATE TABLE tv(k VARCHAR, n INTEGER); INSERT INTO tv VALUES ('1', 0); "
+	                          "CREATE TABLE sa(k VARCHAR, n INTEGER); INSERT INTO sa VALUES ('1', 0); "
+	                          "CREATE TABLE int_dep(v INTEGER); INSERT INTO int_dep VALUES (10); "
+	                          "CREATE TABLE text_dep(v INTEGER); INSERT INTO text_dep VALUES (20); "
+	                          "CREATE MACRO dep(p INTEGER) AS (SELECT max(v) FROM int_dep), "
+	                          "(p VARCHAR) AS (SELECT max(v) FROM text_dep)"));
+
+	auto check = [&](const string &target, const string &key, const string &actions, const string &dependency,
+	                 int32_t expected) {
+		auto sql = "MERGE INTO " + target + " USING sa USING (k) WHEN MATCHED THEN UPDATE SET n = dep(" + key + ")" +
+		           actions + " RETURNING n";
+		const unordered_set<string> tables {target, "sa", dependency};
+		for (bool qualified : {false, true}) {
+			CHECK(con.GetTableNames(sql, qualified) == tables);
+		}
+		auto result = con.Query(sql);
+		REQUIRE(CHECK_COLUMN(result, 0, {expected}));
+	};
+	const string by_source = " WHEN NOT MATCHED BY SOURCE THEN DELETE";
+	const string by_target = " WHEN NOT MATCHED BY TARGET THEN INSERT VALUES (sa.k, 0)";
+	check("ta", "k", "", "text_dep", 20);
+	check("ta", "k", by_target, "text_dep", 20);
+	check("ta", "k", by_source, "int_dep", 10);
+	check("tv", "k", by_source + by_target, "text_dep", 20);
+	check("ta", "ta.k", "", "int_dep", 10);
+	check("ta", "sa.k", by_source, "text_dep", 20);
+}
