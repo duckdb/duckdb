@@ -1,12 +1,19 @@
 #include "catch.hpp"
 #include "test_exception_matcher.hpp"
+#include "duckdb/catalog/catalog.hpp"
+#include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
+#include "duckdb/common/enums/database_modification_type.hpp"
 #include "duckdb/main/appender.hpp"
 #include "test_helpers.hpp"
 #include "duckdb/common/types/date.hpp"
 #include "duckdb/common/types/time.hpp"
 #include "duckdb/common/types/timestamp.hpp"
+#include "duckdb/common/vector_operations/unary_executor.hpp"
+#include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/parser/parsed_data/create_scalar_function_info.hpp"
+#include "duckdb/parser/qualified_name.hpp"
+#include "duckdb/transaction/meta_transaction.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -951,4 +958,395 @@ TEST_CASE("Test appender on a view keeps the open transaction", "[appender]") {
 
 	auto result = con.Query("SELECT k FROM u ORDER BY k");
 	REQUIRE(CHECK_COLUMN(result, 0, {1, 2}));
+}
+
+static Value MakeTimestampTZ(int32_t year, int32_t month, int32_t day, int32_t hour, int32_t minute, int32_t second) {
+	return Value::TIMESTAMPTZ(timestamp_tz_t(
+	    Timestamp::FromDatetime(Date::FromDate(year, month, day), Time::FromTime(hour, minute, second))));
+}
+
+TEST_CASE("Test appender explicit offsets and error handling for TIMESTAMPTZ", "[appender]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE ts_offsets(id INTEGER, ts TIMESTAMPTZ)"));
+
+	{
+		Appender appender(con, "ts_offsets");
+
+		// const char *
+		appender.BeginRow();
+		appender.Append<int32_t>(1);
+		appender.Append<const char *>("2024-06-15 10:00:00+08:00");
+		appender.EndRow();
+
+		// (const char *, uint32_t) with trailing bytes past length
+		appender.BeginRow();
+		appender.Append<int32_t>(2);
+		appender.Append("2024-06-15 10:00:00-05:00trailing", 25);
+		appender.EndRow();
+
+		// string_t
+		appender.BeginRow();
+		appender.Append<int32_t>(3);
+		appender.Append<string_t>(string_t("2024-06-15 10:00:00Z"));
+		appender.EndRow();
+
+		// mismatched Value (VARCHAR -> TIMESTAMPTZ)
+		appender.BeginRow();
+		appender.Append<int32_t>(4);
+		appender.Append<Value>(Value("2024-06-15 10:00:00+02:00"));
+		appender.EndRow();
+
+		// exact-type Value pass-through
+		appender.BeginRow();
+		appender.Append<int32_t>(5);
+		appender.Append<Value>(MakeTimestampTZ(2024, 6, 15, 10, 0, 0));
+		appender.EndRow();
+
+		// NULL
+		appender.BeginRow();
+		appender.Append<int32_t>(6);
+		appender.Append<std::nullptr_t>(nullptr);
+		appender.EndRow();
+
+		// Invalid input fails synchronously without advancing column
+		appender.BeginRow();
+		appender.Append<int32_t>(7);
+		REQUIRE(appender.CurrentColumn() == 1);
+		REQUIRE_THROWS_WITH(appender.Append<const char *>("not-a-timestamp"), Catch::Contains("Failed to cast value"));
+		REQUIRE(appender.CurrentColumn() == 1);
+		appender.Append<const char *>("2024-06-15 10:00:00+00:00");
+		appender.EndRow();
+
+		// BaseAppender::Append(DataChunk &, const Value &, col, row)
+		DataChunk target_chunk;
+		const duckdb::vector<LogicalType> target_types = {LogicalType::INTEGER, LogicalType::TIMESTAMP_TZ};
+		target_chunk.Initialize(*con.context, target_types);
+		appender.Append(target_chunk, Value::INTEGER(8), 0, 0);
+		appender.Append(target_chunk, Value("2024-06-15 10:00:00+08:00"), 1, 0);
+		target_chunk.SetChildCardinality(1);
+		appender.AppendDataChunk(target_chunk);
+
+		// AppendDataChunk with mismatched VARCHAR column
+		DataChunk str_chunk;
+		const duckdb::vector<LogicalType> str_types = {LogicalType::INTEGER, LogicalType::VARCHAR};
+		str_chunk.Initialize(*con.context, str_types);
+		str_chunk.data[0].Append(Value::INTEGER(9));
+		str_chunk.data[1].Append(Value("2024-06-15 10:00:00-04:00"));
+		str_chunk.SetChildCardinality(1);
+		appender.AppendDataChunk(str_chunk);
+
+		appender.Close();
+	}
+
+	auto result = con.Query("SELECT id, ts FROM ts_offsets ORDER BY id");
+	REQUIRE(CHECK_COLUMN(result, 0, {1, 2, 3, 4, 5, 6, 7, 8, 9}));
+	REQUIRE(CHECK_COLUMN(result, 1,
+	                     {MakeTimestampTZ(2024, 6, 15, 2, 0, 0), MakeTimestampTZ(2024, 6, 15, 15, 0, 0),
+	                      MakeTimestampTZ(2024, 6, 15, 10, 0, 0), MakeTimestampTZ(2024, 6, 15, 8, 0, 0),
+	                      MakeTimestampTZ(2024, 6, 15, 10, 0, 0), Value(), MakeTimestampTZ(2024, 6, 15, 10, 0, 0),
+	                      MakeTimestampTZ(2024, 6, 15, 2, 0, 0), MakeTimestampTZ(2024, 6, 15, 14, 0, 0)}));
+
+	// Closed connection falls back to default cast instead of crashing; Flush still throws
+	auto closed_con = make_uniq<Connection>(db);
+	Appender closed_appender(*closed_con, "ts_offsets");
+	closed_con.reset();
+	closed_appender.BeginRow();
+	closed_appender.Append<int32_t>(10);
+	REQUIRE_NOTHROW(closed_appender.Append<const char *>("2024-06-15 10:00:00+08:00"));
+	closed_appender.EndRow();
+	REQUIRE_THROWS_WITH(closed_appender.Flush(), Catch::Contains("closed connection"));
+}
+
+TEST_CASE("Test appender uses ClientContext for timezone-aware casts", "[appender]") {
+	DuckDB db(nullptr);
+	if (!db.ExtensionIsLoaded("icu")) {
+		return;
+	}
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET TimeZone = 'Asia/Shanghai'"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE tz_events(id INTEGER, ts TIMESTAMPTZ, tm TIMETZ)"));
+
+	{
+		Appender appender(con, "tz_events");
+
+		// Naive strings use session TimeZone (Asia/Shanghai = UTC+8)
+		appender.BeginRow();
+		appender.Append<int32_t>(1);
+		appender.Append<const char *>("2024-06-15 10:00:00");
+		appender.Append<const char *>("10:00:00");
+		appender.EndRow();
+
+		// Named timezone (America/New_York in June = EDT = UTC-4) and explicit TIMETZ offset
+		appender.BeginRow();
+		appender.Append<int32_t>(2);
+		appender.Append<const char *>("2024-06-15 10:00:00 America/New_York");
+		appender.Append<const char *>("10:00:00-05:00");
+		appender.EndRow();
+
+		// date_t -> TIMESTAMPTZ and dtime_t -> TIMETZ use session TimeZone
+		appender.BeginRow();
+		appender.Append<int32_t>(3);
+		appender.Append<date_t>(Date::FromDate(2024, 6, 15));
+		appender.Append<dtime_t>(Time::FromTime(10, 0, 0));
+		appender.EndRow();
+
+		// timestamp_t -> TIMESTAMPTZ and Value(VARCHAR) -> TIMETZ use session TimeZone
+		appender.BeginRow();
+		appender.Append<int32_t>(4);
+		appender.Append<timestamp_t>(Timestamp::FromDatetime(Date::FromDate(2024, 6, 15), Time::FromTime(10, 0, 0)));
+		appender.Append<Value>(Value("10:00:00"));
+		appender.EndRow();
+
+		// Value(VARCHAR) -> TIMESTAMPTZ and Value::TIME -> TIMETZ
+		appender.BeginRow();
+		appender.Append<int32_t>(5);
+		appender.Append<Value>(Value("2024-06-15 10:00:00"));
+		appender.Append<Value>(Value::TIME(Time::FromTime(10, 0, 0)));
+		appender.EndRow();
+
+		// Dynamic TimeZone change mid-appender takes effect immediately (America/Los_Angeles in June = PDT = UTC-7)
+		REQUIRE_NO_FAIL(con.Query("SET TimeZone = 'America/Los_Angeles'"));
+		appender.BeginRow();
+		appender.Append<int32_t>(6);
+		appender.Append<const char *>("2024-06-15 10:00:00");
+		appender.Append<const char *>("10:00:00+00:00");
+		appender.EndRow();
+
+		// AppendDataChunk with mismatched VARCHAR/TIME columns uses current session TimeZone
+		REQUIRE_NO_FAIL(con.Query("SET TimeZone = 'Asia/Shanghai'"));
+		DataChunk chunk;
+		const duckdb::vector<LogicalType> chunk_types = {LogicalType::INTEGER, LogicalType::VARCHAR, LogicalType::TIME};
+		chunk.Initialize(*con.context, chunk_types);
+		chunk.data[0].Append(Value::INTEGER(7));
+		chunk.data[1].Append(Value("2024-06-15 10:00:00"));
+		chunk.data[2].Append(Value::TIME(Time::FromTime(10, 0, 0)));
+		chunk.data[0].Append(Value::INTEGER(8));
+		chunk.data[1].Append(Value("2024-06-15 10:00:00 America/New_York"));
+		chunk.data[2].Append(Value::TIME(Time::FromTime(11, 0, 0)));
+		chunk.SetChildCardinality(2);
+		appender.AppendDataChunk(chunk);
+
+		// BaseAppender::Append(DataChunk &, const Value &, col, row) uses session TimeZone and handles NULL
+		DataChunk target_chunk;
+		const duckdb::vector<LogicalType> target_types = {LogicalType::INTEGER, LogicalType::TIMESTAMP_TZ,
+		                                                  LogicalType::TIME_TZ};
+		target_chunk.Initialize(*con.context, target_types);
+		appender.Append(target_chunk, Value::INTEGER(9), 0, 0);
+		appender.Append(target_chunk, Value("2024-06-15 10:00:00"), 1, 0);
+		appender.Append(target_chunk, Value("10:00:00"), 2, 0);
+		appender.Append(target_chunk, Value::INTEGER(10), 0, 1);
+		appender.Append(target_chunk, Value(), 1, 1);
+		appender.Append(target_chunk, Value(), 2, 1);
+		target_chunk.SetChildCardinality(2);
+		appender.AppendDataChunk(target_chunk);
+
+		appender.Close();
+	}
+
+	auto tz_plus_8 = Value::TIMETZ(dtime_tz_t(Time::FromTime(10, 0, 0), 8 * 3600));
+	auto tz_minus_5 = Value::TIMETZ(dtime_tz_t(Time::FromTime(10, 0, 0), -5 * 3600));
+	auto tz_utc = Value::TIMETZ(dtime_tz_t(Time::FromTime(10, 0, 0), 0));
+	auto tz_11_plus_8 = Value::TIMETZ(dtime_tz_t(Time::FromTime(11, 0, 0), 8 * 3600));
+
+	auto result = con.Query("SELECT id, ts, tm FROM tz_events ORDER BY id");
+	REQUIRE(CHECK_COLUMN(result, 0, {1, 2, 3, 4, 5, 6, 7, 8, 9, 10}));
+	REQUIRE(CHECK_COLUMN(result, 1,
+	                     {MakeTimestampTZ(2024, 6, 15, 2, 0, 0), MakeTimestampTZ(2024, 6, 15, 14, 0, 0),
+	                      MakeTimestampTZ(2024, 6, 14, 16, 0, 0), MakeTimestampTZ(2024, 6, 15, 2, 0, 0),
+	                      MakeTimestampTZ(2024, 6, 15, 2, 0, 0), MakeTimestampTZ(2024, 6, 15, 17, 0, 0),
+	                      MakeTimestampTZ(2024, 6, 15, 2, 0, 0), MakeTimestampTZ(2024, 6, 15, 14, 0, 0),
+	                      MakeTimestampTZ(2024, 6, 15, 2, 0, 0), Value()}));
+	REQUIRE(CHECK_COLUMN(
+	    result, 2,
+	    {tz_plus_8, tz_minus_5, tz_plus_8, tz_plus_8, tz_plus_8, tz_utc, tz_plus_8, tz_11_plus_8, tz_plus_8, Value()}));
+
+	// Nested STRUCT(ts TIMESTAMPTZ) cast uses ClientContext
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE tz_structs(s STRUCT(ts TIMESTAMPTZ))"));
+	{
+		Appender appender(con, "tz_structs");
+		appender.BeginRow();
+		appender.Append<Value>(Value::STRUCT({{"ts", Value("2024-06-15 10:00:00")}}));
+		appender.EndRow();
+		appender.Close();
+	}
+	result = con.Query("SELECT s.ts FROM tz_structs");
+	REQUIRE(CHECK_COLUMN(result, 0, {MakeTimestampTZ(2024, 6, 15, 2, 0, 0)}));
+
+	// QueryAppender uses ClientContext for casts
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE tz_query(ts TIMESTAMPTZ)"));
+	{
+		QueryAppender qapp(con, "INSERT INTO tz_query SELECT ts FROM appended_data", {LogicalType::TIMESTAMP_TZ},
+		                   {"ts"});
+		qapp.BeginRow();
+		qapp.Append<const char *>("2024-06-15 10:00:00");
+		qapp.EndRow();
+		qapp.Close();
+	}
+	result = con.Query("SELECT ts FROM tz_query");
+	REQUIRE(CHECK_COLUMN(result, 0, {MakeTimestampTZ(2024, 6, 15, 2, 0, 0)}));
+
+	// disable_timestamptz_casts is respected
+	REQUIRE_NO_FAIL(con.Query("SET disable_timestamptz_casts = true"));
+	{
+		Appender appender(con, "tz_query");
+		appender.BeginRow();
+		REQUIRE_THROWS_WITH(appender.Append<timestamp_t>(
+		                        Timestamp::FromDatetime(Date::FromDate(2024, 6, 15), Time::FromTime(10, 0, 0))),
+		                    Catch::Contains("has been disabled"));
+		REQUIRE_THROWS_WITH(appender.Append<date_t>(Date::FromDate(2024, 6, 15)), Catch::Contains("has been disabled"));
+		appender.Close();
+	}
+
+	// InternalAppender (AppenderType::PHYSICAL) ignores logical timezone casts and disable_timestamptz_casts
+	con.context->RunFunctionInTransaction([&]() {
+		auto &table = Catalog::GetEntry<TableCatalogEntry>(*con.context, QualifiedName::Parse("tz_query"));
+		MetaTransaction::Get(*con.context)
+		    .ModifyDatabase(*con.context, table.ParentCatalog().GetAttached(), DatabaseModificationType::INSERT_DATA);
+		InternalAppender internal_appender(*con.context, table);
+		internal_appender.BeginRow();
+		internal_appender.Append<timestamp_t>(
+		    Timestamp::FromDatetime(Date::FromDate(2024, 6, 15), Time::FromTime(10, 0, 0)));
+		internal_appender.EndRow();
+		internal_appender.Close();
+	});
+	result = con.Query("SELECT ts FROM tz_query ORDER BY ts");
+	REQUIRE(CHECK_COLUMN(result, 0, {MakeTimestampTZ(2024, 6, 15, 2, 0, 0), MakeTimestampTZ(2024, 6, 15, 10, 0, 0)}));
+}
+
+static bool CustomIntToBigintMultiplyTen(Vector &source, Vector &result, idx_t count, CastParameters &) {
+	UnaryExecutor::Execute<int32_t, int64_t>(source, result, count,
+	                                         [](int32_t v) { return static_cast<int64_t>(v) * 10; });
+	return true;
+}
+
+TEST_CASE("Test appender respects registered casts", "[appender]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+
+	if (db.ExtensionIsLoaded("json")) {
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE json_vals(id INTEGER, j JSON)"));
+		{
+			Appender appender(con, "json_vals");
+
+			// Invalid JSON string fails synchronously without advancing column
+			appender.BeginRow();
+			appender.Append<int32_t>(1);
+			REQUIRE(appender.CurrentColumn() == 1);
+			REQUIRE_THROWS_WITH(appender.Append<const char *>("not valid json"),
+			                    Catch::Contains("Failed to cast value"));
+			REQUIRE(appender.CurrentColumn() == 1);
+			appender.Append<const char *>("{\"a\": 1}");
+			appender.EndRow();
+
+			// DATE -> JSON uses registered JSON cast (produces JSON string)
+			appender.BeginRow();
+			appender.Append<int32_t>(2);
+			appender.Append<date_t>(Date::FromDate(2024, 6, 15));
+			appender.EndRow();
+
+			// Value(VARCHAR) -> JSON validates JSON
+			appender.BeginRow();
+			appender.Append<int32_t>(3);
+			REQUIRE_THROWS_WITH(appender.Append<Value>(Value("not valid json")),
+			                    Catch::Contains("Failed to cast value"));
+			appender.Append<Value>(Value("[1, 2]"));
+			appender.EndRow();
+
+			// AppendDataChunk validates JSON
+			DataChunk bad_chunk;
+			const duckdb::vector<LogicalType> bad_types = {LogicalType::INTEGER, LogicalType::VARCHAR};
+			bad_chunk.Initialize(*con.context, bad_types);
+			bad_chunk.data[0].Append(Value::INTEGER(4));
+			bad_chunk.data[1].Append(Value("not valid json"));
+			bad_chunk.SetChildCardinality(1);
+			REQUIRE_THROWS_WITH(appender.AppendDataChunk(bad_chunk),
+			                    Catch::Contains("type mismatch in AppendDataChunk"));
+
+			appender.Close();
+		}
+
+		auto json_result = con.Query("SELECT id, j::VARCHAR FROM json_vals ORDER BY id");
+		REQUIRE(CHECK_COLUMN(json_result, 0, {1, 2, 3}));
+		REQUIRE(CHECK_COLUMN(json_result, 1, {"{\"a\": 1}", "\"2024-06-15\"", "[1, 2]"}));
+	}
+
+	auto &casts = CastFunctionSet::Get(*con.context);
+	casts.RegisterCastFunction(LogicalType::INTEGER, LogicalType::BIGINT, BoundCastInfo(CustomIntToBigintMultiplyTen),
+	                           0);
+
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE custom_casts(id INTEGER, val BIGINT)"));
+	{
+		Appender appender(con, "custom_casts");
+
+		// Mismatched primitive uses registered cast
+		appender.BeginRow();
+		appender.Append<int32_t>(1);
+		appender.Append<int32_t>(7);
+		appender.EndRow();
+
+		// Exact type match bypasses cast
+		appender.BeginRow();
+		appender.Append<int32_t>(2);
+		appender.Append<int64_t>(7);
+		appender.EndRow();
+
+		// Mismatched Value uses registered cast
+		appender.BeginRow();
+		appender.Append<int32_t>(3);
+		appender.Append<Value>(Value::INTEGER(3));
+		appender.EndRow();
+
+		// BaseAppender::Append(DataChunk &, const Value &, col, row) uses registered cast
+		DataChunk target_chunk;
+		const duckdb::vector<LogicalType> target_types = {LogicalType::INTEGER, LogicalType::BIGINT};
+		target_chunk.Initialize(*con.context, target_types);
+		appender.Append(target_chunk, Value::INTEGER(4), 0, 0);
+		appender.Append(target_chunk, Value::INTEGER(4), 1, 0);
+		target_chunk.SetChildCardinality(1);
+		appender.AppendDataChunk(target_chunk);
+
+		// AppendDataChunk with mismatched INTEGER column uses registered cast
+		DataChunk int_chunk;
+		const duckdb::vector<LogicalType> int_types = {LogicalType::INTEGER, LogicalType::INTEGER};
+		int_chunk.Initialize(*con.context, int_types);
+		int_chunk.data[0].Append(Value::INTEGER(5));
+		int_chunk.data[1].Append(Value::INTEGER(5));
+		int_chunk.SetChildCardinality(1);
+		appender.AppendDataChunk(int_chunk);
+
+		appender.Close();
+	}
+
+	auto result = con.Query("SELECT id, val FROM custom_casts ORDER BY id");
+	REQUIRE(CHECK_COLUMN(result, 0, {1, 2, 3, 4, 5}));
+	REQUIRE(CHECK_COLUMN(result, 1, {70, 7, 30, 40, 50}));
+
+	// InternalAppender (AppenderType::PHYSICAL) does not apply logical registered casts
+	con.context->RunFunctionInTransaction([&]() {
+		auto &table = Catalog::GetEntry<TableCatalogEntry>(*con.context, QualifiedName::Parse("custom_casts"));
+		MetaTransaction::Get(*con.context)
+		    .ModifyDatabase(*con.context, table.ParentCatalog().GetAttached(), DatabaseModificationType::INSERT_DATA);
+		InternalAppender internal_appender(*con.context, table);
+		internal_appender.BeginRow();
+		internal_appender.Append<int32_t>(6);
+		internal_appender.Append<int32_t>(6);
+		internal_appender.EndRow();
+		internal_appender.BeginRow();
+		internal_appender.Append<int32_t>(7);
+		internal_appender.Append<Value>(Value::INTEGER(7));
+		internal_appender.EndRow();
+		DataChunk phys_chunk;
+		const duckdb::vector<LogicalType> phys_types = {LogicalType::INTEGER, LogicalType::INTEGER};
+		phys_chunk.Initialize(*con.context, phys_types);
+		phys_chunk.data[0].Append(Value::INTEGER(8));
+		phys_chunk.data[1].Append(Value::INTEGER(8));
+		phys_chunk.SetChildCardinality(1);
+		internal_appender.AppendDataChunk(phys_chunk);
+		internal_appender.Close();
+	});
+
+	result = con.Query("SELECT id, val FROM custom_casts WHERE id >= 6 ORDER BY id");
+	REQUIRE(CHECK_COLUMN(result, 0, {6, 7, 8}));
+	REQUIRE(CHECK_COLUMN(result, 1, {6, 7, 8}));
 }

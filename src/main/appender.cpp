@@ -10,6 +10,7 @@
 #include "duckdb/common/operator/string_cast.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
+#include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/connection.hpp"
 #include "duckdb/main/database.hpp"
@@ -46,6 +47,13 @@ BaseAppender::BaseAppender(Allocator &allocator_p, vector<LogicalType> types_p, 
 }
 
 BaseAppender::~BaseAppender() {
+}
+
+shared_ptr<ClientContext> BaseAppender::TryGetClientContext() const {
+	if (appender_type != AppenderType::LOGICAL) {
+		return nullptr;
+	}
+	return client_context.lock();
 }
 
 void BaseAppender::Destructor() {
@@ -122,12 +130,69 @@ void BaseAppender::AppendDecimalValueInternal(Vector &col, SRC input) {
 }
 
 template <class T>
+static constexpr LogicalTypeId PrimitiveToLogicalTypeId() {
+	if constexpr (std::is_same<T, bool>::value) {
+		return LogicalTypeId::BOOLEAN;
+	} else if constexpr (std::is_same<T, int8_t>::value) {
+		return LogicalTypeId::TINYINT;
+	} else if constexpr (std::is_same<T, int16_t>::value) {
+		return LogicalTypeId::SMALLINT;
+	} else if constexpr (std::is_same<T, int32_t>::value) {
+		return LogicalTypeId::INTEGER;
+	} else if constexpr (std::is_same<T, int64_t>::value) {
+		return LogicalTypeId::BIGINT;
+	} else if constexpr (std::is_same<T, uint8_t>::value) {
+		return LogicalTypeId::UTINYINT;
+	} else if constexpr (std::is_same<T, uint16_t>::value) {
+		return LogicalTypeId::USMALLINT;
+	} else if constexpr (std::is_same<T, uint32_t>::value) {
+		return LogicalTypeId::UINTEGER;
+	} else if constexpr (std::is_same<T, uint64_t>::value) {
+		return LogicalTypeId::UBIGINT;
+	} else if constexpr (std::is_same<T, hugeint_t>::value) {
+		return LogicalTypeId::HUGEINT;
+	} else if constexpr (std::is_same<T, uhugeint_t>::value) {
+		return LogicalTypeId::UHUGEINT;
+	} else if constexpr (std::is_same<T, float>::value) {
+		return LogicalTypeId::FLOAT;
+	} else if constexpr (std::is_same<T, double>::value) {
+		return LogicalTypeId::DOUBLE;
+	} else if constexpr (std::is_same<T, date_t>::value) {
+		return LogicalTypeId::DATE;
+	} else if constexpr (std::is_same<T, dtime_t>::value) {
+		return LogicalTypeId::TIME;
+	} else if constexpr (std::is_same<T, timestamp_t>::value) {
+		return LogicalTypeId::TIMESTAMP;
+	} else if constexpr (std::is_same<T, interval_t>::value) {
+		return LogicalTypeId::INTERVAL;
+	} else if constexpr (std::is_same<T, string_t>::value) {
+		return LogicalTypeId::VARCHAR;
+	} else {
+		return LogicalTypeId::INVALID;
+	}
+}
+
+template <class T>
 void BaseAppender::AppendValueInternal(T input) {
 	if (column >= GetActiveTypes().size()) {
 		InvalidInputException::Throw("Too many appends for chunk!");
 	}
 	auto &col = chunk.data[column];
-	switch (col.GetType().id()) {
+	auto &target_type = col.GetType();
+	constexpr auto source_id = PrimitiveToLogicalTypeId<T>();
+	static_assert(source_id != LogicalTypeId::INVALID, "Unsupported primitive type in AppendValueInternal");
+	auto &type_info = target_type.GetTypeInfo();
+	shared_ptr<ClientContext> context_ref;
+	if (target_type.id() != source_id || !type_info.alias.empty() || type_info.extension_info) {
+		context_ref = TryGetClientContext();
+		if (context_ref && !target_type.IsNested() && target_type.id() != LogicalTypeId::ENUM &&
+		    CastFunctionSet::Get(*context_ref).CanOverrideDefaultCast(source_id, target_type)) {
+			col.SetValue(chunk.size(), Value::CreateValue<T>(input).CastAs(*context_ref, target_type));
+			column++;
+			return;
+		}
+	}
+	switch (target_type.id()) {
 	case LogicalTypeId::BOOLEAN:
 		AppendValueInternal<T, bool>(col, input);
 		break;
@@ -192,7 +257,6 @@ void BaseAppender::AppendValueInternal(T input) {
 		AppendValueInternal<T, date_t>(col, input);
 		break;
 	case LogicalTypeId::TIMESTAMP:
-	case LogicalTypeId::TIMESTAMP_TZ:
 		AppendValueInternal<T, timestamp_t>(col, input);
 		break;
 	case LogicalTypeId::TIME:
@@ -212,7 +276,7 @@ void BaseAppender::AppendValueInternal(T input) {
 		    StringCast::Operation<T>(input, StringVector::GetStringHeap(col));
 		break;
 	default:
-		AppendValue(Value::CreateValue<T>(input));
+		AppendValue(Value::CreateValue<T>(input), context_ref.get());
 		return;
 	}
 	column++;
@@ -329,16 +393,19 @@ void duckdb::BaseAppender::Append(DataChunk &target, const Value &value, idx_t c
 	if (col >= target.ColumnCount()) {
 		InvalidInputException::Throw("Too many appends for chunk!");
 	}
-	if (value.type() == target.GetTypes()[col]) {
+	auto &target_type = target.data[col].GetType();
+	if (value.IsNull() || value.type() == target_type) {
 		target.data[col].SetValue(row, value);
 	} else {
 		string error_msg;
-		auto new_value = value.DefaultTryCastAs(target.GetTypes()[col], &error_msg);
+		auto context_ref = TryGetClientContext();
+		auto new_value = context_ref ? value.TryCastAs(*context_ref, target_type, &error_msg)
+		                             : value.DefaultTryCastAs(target_type, &error_msg);
 		if (new_value) {
 			target.data[col].SetValue(row, *new_value);
 		} else {
-			throw InvalidInputException("type mismatch in Append, expected %s, got %s for column %d",
-			                            target.GetTypes()[col], value.type(), col);
+			throw InvalidInputException("type mismatch in Append, expected %s, got %s for column %d", target_type,
+			                            value.type(), col);
 		}
 	}
 }
@@ -352,9 +419,24 @@ void BaseAppender::Append(std::nullptr_t value) {
 	FlatVector::SetNull(col, chunk.size(), true);
 }
 
-void BaseAppender::AppendValue(const Value &value) {
-	chunk.data[column].SetValue(chunk.size(), value);
+void BaseAppender::AppendValue(const Value &value, optional_ptr<ClientContext> context_ref) {
+	auto &col = chunk.data[column];
+	if (!value.IsNull() && value.type() != col.GetType() && context_ref) {
+		col.SetValue(chunk.size(), value.CastAs(*context_ref, col.GetType()));
+		column++;
+		return;
+	}
+	col.SetValue(chunk.size(), value);
 	column++;
+}
+
+void BaseAppender::AppendValue(const Value &value) {
+	auto &col = chunk.data[column];
+	shared_ptr<ClientContext> context_ref;
+	if (!value.IsNull() && value.type() != col.GetType()) {
+		context_ref = TryGetClientContext();
+	}
+	AppendValue(value, context_ref.get());
 }
 
 void BaseAppender::AppendDataChunk(DataChunk &chunk_p) {
@@ -383,6 +465,7 @@ void BaseAppender::AppendDataChunk(DataChunk &chunk_p) {
 	cast_chunk.Initialize(allocator, appender_types, MaxValue<idx_t>(size, STANDARD_VECTOR_SIZE));
 	cast_chunk.SetChildCardinality(size);
 
+	auto context_ref = TryGetClientContext();
 	for (idx_t i = 0; i < count; i++) {
 		if (chunk_p.data[i].GetType() == appender_types[i]) {
 			cast_chunk.data[i].Reference(chunk_p.data[i]);
@@ -390,7 +473,9 @@ void BaseAppender::AppendDataChunk(DataChunk &chunk_p) {
 		}
 
 		string error_msg;
-		auto success = VectorOperations::DefaultTryCast(chunk_p.data[i], cast_chunk.data[i], size, &error_msg);
+		auto success =
+		    context_ref ? VectorOperations::TryCast(*context_ref, chunk_p.data[i], cast_chunk.data[i], size, &error_msg)
+		                : VectorOperations::DefaultTryCast(chunk_p.data[i], cast_chunk.data[i], size, &error_msg);
 		if (!success) {
 			throw InvalidInputException("type mismatch in AppendDataChunk, expected %s, got %s for column %d",
 			                            appender_types[i].ToString(), chunk_p.data[i].GetType().ToString(), i);
@@ -517,7 +602,8 @@ unique_ptr<SQLStatement> BaseAppender::ParseStatement(ClientContext &context, un
 //===--------------------------------------------------------------------===//
 Appender::Appender(Connection &con, const Identifier &database_name, const Identifier &schema_name,
                    const Identifier &table_name, const idx_t flush_memory_threshold_p)
-    : BaseAppender(Allocator::DefaultAllocator(), AppenderType::LOGICAL), context(con.context) {
+    : BaseAppender(Allocator::DefaultAllocator(), AppenderType::LOGICAL) {
+	client_context = con.context;
 	flush_memory_threshold = (flush_memory_threshold_p == DConstants::INVALID_INDEX)
 	                             ? optional_idx::Invalid()
 	                             : optional_idx(flush_memory_threshold_p);
@@ -625,7 +711,7 @@ string Appender::ConstructQuery(TableDescription &description_p, const Identifie
 }
 
 void Appender::FlushInternal(ColumnDataCollection &collection) {
-	auto context_ref = context.lock();
+	auto context_ref = client_context.lock();
 	if (!context_ref) {
 		throw InvalidInputException("Appender: Attempting to flush data to a closed connection");
 	}
@@ -717,8 +803,9 @@ void Appender::ClearColumns() {
 //===--------------------------------------------------------------------===//
 QueryAppender::QueryAppender(Connection &con, string query_p, vector<LogicalType> types_p, vector<Identifier> names_p,
                              Identifier table_name_p, const idx_t flush_memory_threshold_p)
-    : BaseAppender(Allocator::DefaultAllocator(), AppenderType::LOGICAL), context(con.context),
-      query(std::move(query_p)), names(std::move(names_p)), table_name(std::move(table_name_p)) {
+    : BaseAppender(Allocator::DefaultAllocator(), AppenderType::LOGICAL), query(std::move(query_p)),
+      names(std::move(names_p)), table_name(std::move(table_name_p)) {
+	client_context = con.context;
 	types = std::move(types_p);
 	InitializeChunk();
 	collection = make_uniq<ColumnDataCollection>(allocator, GetActiveTypes());
@@ -731,7 +818,7 @@ QueryAppender::~QueryAppender() {
 }
 
 void QueryAppender::FlushInternal(ColumnDataCollection &collection) {
-	auto context_ref = context.lock();
+	auto context_ref = client_context.lock();
 	if (!context_ref) {
 		throw InvalidInputException("Attempting to flush query appender data on a closed connection");
 	}

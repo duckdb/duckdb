@@ -59,6 +59,8 @@ protected:
 	idx_t flush_count = DEFAULT_FLUSH_COUNT;
 	//! Peak allocation threshold at which to flush the allocator when appender flushes chunk.
 	optional_idx flush_memory_threshold;
+	//! Optional client context used for logical casts during append.
+	weak_ptr<ClientContext> client_context;
 
 protected:
 	DUCKDB_API BaseAppender(Allocator &allocator, const AppenderType type);
@@ -115,6 +117,7 @@ public:
 protected:
 	void Destructor();
 	virtual void FlushInternal(ColumnDataCollection &collection) = 0;
+	shared_ptr<ClientContext> TryGetClientContext() const;
 	void InitializeChunk();
 	void FlushChunk();
 
@@ -139,6 +142,7 @@ protected:
 	}
 
 	void AppendValue(const Value &value);
+	void AppendValue(const Value &value, optional_ptr<ClientContext> context_ref);
 	void AppendValue(DataChunk target, const Value &value);
 };
 
@@ -164,8 +168,6 @@ public:
 	                             const vector<Identifier> &expected_names);
 
 private:
-	//! A shared pointer to the context of this appender.
-	weak_ptr<ClientContext> context;
 	//! The table description including the column names.
 	unique_ptr<TableDescription> description;
 	//! All table default values.
@@ -188,8 +190,6 @@ public:
 	DUCKDB_API ~QueryAppender() override;
 
 private:
-	//! A shared pointer to the context of this appender.
-	weak_ptr<ClientContext> context;
 	//! The query to run.
 	string query;
 	//! The column names of the to-be-appended data, or "col1, col2, ...", if empty.

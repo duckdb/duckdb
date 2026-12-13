@@ -314,6 +314,10 @@ bool CastFunctionSet::CanOverrideDefaultCast(const LogicalType &source, const Lo
 	if (HasRegisteredCast(source, target)) {
 		return true;
 	}
+	if (!source.IsNested() && !target.IsNested() && source.id() != LogicalTypeId::ENUM &&
+	    target.id() != LogicalTypeId::ENUM) {
+		return false;
+	}
 	CastFunctionSet probe;
 	probe.registration_probe = this;
 	auto input = GetCastFunctionInput::Default();
