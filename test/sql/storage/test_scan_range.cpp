@@ -6,7 +6,6 @@
 #include "duckdb/main/database.hpp"
 #include "duckdb/storage/data_table.hpp"
 #include "duckdb/storage/table/row_group_collection.hpp"
-#include "duckdb/transaction/duck_transaction.hpp"
 #include "test_helpers.hpp"
 
 using namespace duckdb;
@@ -26,7 +25,6 @@ vector<ScannedRow> RunScanRange(Connection &con, const string &table_name, idx_t
 	                  context, QualifiedName(INVALID_CATALOG, DEFAULT_SCHEMA, Identifier(table_name)))
 	                  .Cast<DuckTableEntry>();
 	auto &storage = table.GetStorage();
-	auto &transaction = DuckTransaction::Get(context, table.ParentCatalog());
 	auto &db_context = DatabaseInstance::GetDatabase(context).GetContext();
 
 	vector<StorageIndex> column_ids;
@@ -35,19 +33,18 @@ vector<ScannedRow> RunScanRange(Connection &con, const string &table_name, idx_t
 	}
 
 	vector<ScannedRow> rows;
-	storage.GetRowGroupCollection()->ScanRange(
-	    db_context, TransactionData(transaction), row_start, count, column_ids, [&](DataChunk &chunk) {
-		    for (idx_t r = 0; r < chunk.size(); r++) {
-			    rows.push_back({chunk.GetValue(0, r).GetValue<int32_t>(), chunk.GetValue(1, r), chunk.GetValue(2, r),
-			                    chunk.GetValue(3, r)});
-		    }
-	    });
+	storage.GetRowGroupCollection()->ScanRange(db_context, row_start, count, column_ids, [&](DataChunk &chunk) {
+		for (idx_t r = 0; r < chunk.size(); r++) {
+			rows.push_back({chunk.GetValue(0, r).GetValue<int32_t>(), chunk.GetValue(1, r), chunk.GetValue(2, r),
+			                chunk.GetValue(3, r)});
+		}
+	});
 	return rows;
 }
 
 } // namespace
 
-TEST_CASE("Test RowGroupCollection::ScanRange merges updates across vectors with MVCC visibility", "[storage]") {
+TEST_CASE("Test RowGroupCollection::ScanRange merges committed updates across vectors", "[storage]") {
 	DuckDB db(nullptr);
 	Connection con1(db);
 	Connection con2(db);
@@ -65,74 +62,58 @@ TEST_CASE("Test RowGroupCollection::ScanRange merges updates across vectors with
 	REQUIRE_NO_FAIL(con1.Query("UPDATE t SET v = 9999, s = 'committed_long_string_2051', "
 	                           "st = {'a': 2051, 'b': 'committed_struct_2051'} WHERE id = 2051"));
 
-	// Uncommitted updates in con1 (should be visible to con1, invisible to con2)
+	// Uncommitted updates in con1 must not be visible to ScanRange
 	REQUIRE_NO_FAIL(con1.Query("BEGIN TRANSACTION"));
 	REQUIRE_NO_FAIL(con1.Query("UPDATE t SET v = 7777, s = 'uncommitted_long_string_2045', "
 	                           "st = {'a': 7777, 'b': 'uncommitted_struct_2045'} WHERE id = 2045"));
 	REQUIRE_NO_FAIL(con1.Query("UPDATE t SET v = 8888, s = 'uncommitted_long_string_2050', "
 	                           "st = {'a': 8888, 'b': 'uncommitted_struct_2050'} WHERE id = 2050"));
 
-	// Scan an unaligned range [2040, 2060) crossing the vector boundary at 2048 from both connections
+	// Scan an unaligned range [2040, 2060) crossing the vector boundary at 2048
 	REQUIRE_NO_FAIL(con2.Query("BEGIN TRANSACTION"));
-	auto rows_con1 = RunScanRange(con1, "t", 2040, 20);
-	auto rows_con2 = RunScanRange(con2, "t", 2040, 20);
-	REQUIRE(rows_con1.size() == 20);
-	REQUIRE(rows_con2.size() == 20);
+	auto rows = RunScanRange(con2, "t", 2040, 20);
+	REQUIRE(rows.size() == 20);
 
-	// Row 2045 (index 5): con1 sees its uncommitted update, con2 sees the committed update
-	REQUIRE(rows_con1[5].id == 2045);
-	REQUIRE(rows_con1[5].val == Value::BIGINT(7777));
-	REQUIRE(rows_con1[5].str == Value("uncommitted_long_string_2045"));
-	REQUIRE(StructValue::GetChildren(rows_con1[5].st)[0] == Value::INTEGER(7777));
-	REQUIRE(StructValue::GetChildren(rows_con1[5].st)[1] == Value("uncommitted_struct_2045"));
+	// Row 2045 (index 5): sees the committed update, not con1's uncommitted update
+	REQUIRE(rows[5].id == 2045);
+	REQUIRE(rows[5].val == Value::BIGINT(-100));
+	REQUIRE(rows[5].str == Value("committed_long_string_2045"));
+	REQUIRE(StructValue::GetChildren(rows[5].st)[0] == Value::INTEGER(-2045));
+	REQUIRE(StructValue::GetChildren(rows[5].st)[1] == Value("committed_struct_2045"));
 
-	REQUIRE(rows_con2[5].id == 2045);
-	REQUIRE(rows_con2[5].val == Value::BIGINT(-100));
-	REQUIRE(rows_con2[5].str == Value("committed_long_string_2045"));
-	REQUIRE(StructValue::GetChildren(rows_con2[5].st)[0] == Value::INTEGER(-2045));
-	REQUIRE(StructValue::GetChildren(rows_con2[5].st)[1] == Value("committed_struct_2045"));
+	// Row 2048 (index 8): committed update to NULL
+	REQUIRE(rows[8].id == 2048);
+	REQUIRE(rows[8].val.IsNull());
+	REQUIRE(rows[8].str.IsNull());
+	REQUIRE(rows[8].st.IsNull());
 
-	// Row 2048 (index 8): committed update to NULL visible to both
-	REQUIRE(rows_con1[8].id == 2048);
-	REQUIRE(rows_con1[8].val.IsNull());
-	REQUIRE(rows_con1[8].str.IsNull());
-	REQUIRE(rows_con1[8].st.IsNull());
-	REQUIRE(rows_con2[8].val.IsNull());
-	REQUIRE(rows_con2[8].str.IsNull());
-	REQUIRE(rows_con2[8].st.IsNull());
+	// Row 2050 (index 10): keeps base value (2050 % 5 == 0 -> NULL), ignoring uncommitted con1 update
+	REQUIRE(rows[10].id == 2050);
+	REQUIRE(rows[10].val.IsNull());
+	REQUIRE(rows[10].str == Value("initial_long_string_value_2050"));
 
-	// Row 2050 (index 10): first updated in uncommitted con1 (con2 must keep base value, where 2050 % 5 == 0 -> NULL)
-	REQUIRE(rows_con1[10].id == 2050);
-	REQUIRE(rows_con1[10].val == Value::BIGINT(8888));
-	REQUIRE(rows_con1[10].str == Value("uncommitted_long_string_2050"));
-
-	REQUIRE(rows_con2[10].id == 2050);
-	REQUIRE(rows_con2[10].val.IsNull());
-	REQUIRE(rows_con2[10].str == Value("initial_long_string_value_2050"));
-
-	// Row 2051 (index 11): committed update visible to both
-	REQUIRE(rows_con2[11].id == 2051);
-	REQUIRE(rows_con2[11].val == Value::BIGINT(9999));
-	REQUIRE(rows_con2[11].str == Value("committed_long_string_2051"));
-	REQUIRE(StructValue::GetChildren(rows_con2[11].st)[0] == Value::INTEGER(2051));
+	// Row 2051 (index 11): committed update
+	REQUIRE(rows[11].id == 2051);
+	REQUIRE(rows[11].val == Value::BIGINT(9999));
+	REQUIRE(rows[11].str == Value("committed_long_string_2051"));
+	REQUIRE(StructValue::GetChildren(rows[11].st)[0] == Value::INTEGER(2051));
 
 #ifndef DUCKDB_CRASH_ON_ASSERT
 	// Reject virtual columns
 	auto &context = *con2.context;
 	auto &table = Catalog::GetEntry<TableCatalogEntry>(context, QualifiedName(INVALID_CATALOG, DEFAULT_SCHEMA, "t"))
 	                  .Cast<DuckTableEntry>();
-	auto &transaction = DuckTransaction::Get(context, table.ParentCatalog());
 	auto &db_context = DatabaseInstance::GetDatabase(context).GetContext();
 	vector<StorageIndex> rowid_cols = {StorageIndex(COLUMN_IDENTIFIER_ROW_ID)};
-	REQUIRE_THROWS_WITH(table.GetStorage().GetRowGroupCollection()->ScanRange(db_context, TransactionData(transaction),
-	                                                                          0, 1, rowid_cols, [](DataChunk &) {}),
-	                    Catch::Contains("does not support virtual"));
+	REQUIRE_THROWS_WITH(
+	    table.GetStorage().GetRowGroupCollection()->ScanRange(db_context, 0, 1, rowid_cols, [](DataChunk &) {}),
+	    Catch::Contains("does not support virtual"));
 
 	// Reject out-of-range start row consistently with InternalException
 	vector<StorageIndex> id_col = {StorageIndex(0)};
-	REQUIRE_THROWS_WITH(table.GetStorage().GetRowGroupCollection()->ScanRange(db_context, TransactionData(transaction),
-	                                                                          10000, 1, id_col, [](DataChunk &) {}),
-	                    Catch::Contains("out of range"));
+	REQUIRE_THROWS_WITH(
+	    table.GetStorage().GetRowGroupCollection()->ScanRange(db_context, 10000, 1, id_col, [](DataChunk &) {}),
+	    Catch::Contains("out of range"));
 #endif
 
 	REQUIRE_NO_FAIL(con2.Query("ROLLBACK"));
@@ -154,13 +135,12 @@ TEST_CASE("Test RowGroupCollection::ScanRange with ARRAY of STRUCT with NULLs", 
 	auto &table =
 	    Catalog::GetEntry<TableCatalogEntry>(context, QualifiedName(INVALID_CATALOG, DEFAULT_SCHEMA, "t_arr_struct"))
 	        .Cast<DuckTableEntry>();
-	auto &transaction = DuckTransaction::Get(context, table.ParentCatalog());
 	auto &db_context = DatabaseInstance::GetDatabase(context).GetContext();
 
 	vector<StorageIndex> column_ids = {StorageIndex(0), StorageIndex(1)};
 	idx_t checked = 0;
 	table.GetStorage().GetRowGroupCollection()->ScanRange(
-	    db_context, TransactionData(transaction), 2040, 20, column_ids, [&](DataChunk &chunk) {
+	    db_context, 2040, 20, column_ids, [&](DataChunk &chunk) {
 		    for (idx_t r = 0; r < chunk.size(); r++) {
 			    int32_t expected_id = 2040 + static_cast<int32_t>(checked);
 			    REQUIRE(chunk.GetValue(0, r) == Value::INTEGER(expected_id));

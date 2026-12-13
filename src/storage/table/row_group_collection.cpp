@@ -664,13 +664,15 @@ void RowGroupCollection::Fetch(TransactionData transaction, DataChunk &result, c
 	result.SetChildCardinality(count);
 }
 
-void RowGroupCollection::ScanRange(Context &context, TransactionData transaction, idx_t row_start, idx_t count,
+void RowGroupCollection::ScanRange(Context &context, idx_t row_start, idx_t count,
                                    const vector<StorageIndex> &column_ids,
                                    const std::function<void(DataChunk &chunk)> &function) {
 	if (count == 0) {
 		return;
 	}
 
+	auto &transaction_manager = DuckTransactionManager::Get(GetAttached());
+	TransactionData transaction(MAX_TRANSACTION_ID, transaction_manager.LowestVisibilityBound());
 	TableScanOptions scan_options;
 	scan_options.scan_transaction = &transaction;
 

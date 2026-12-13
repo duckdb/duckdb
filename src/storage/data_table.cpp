@@ -1258,9 +1258,7 @@ void DataTable::ScanTableSegment(idx_t row_start, idx_t count, const std::functi
 		column_ids.emplace_back(i);
 	}
 
-	auto &transaction_manager = DuckTransactionManager::Get(db);
-	TransactionData scan_transaction(MAX_TRANSACTION_ID, transaction_manager.LowestVisibilityBound());
-	row_groups->ScanRange(db.GetContext(), scan_transaction, row_start, count, column_ids, function);
+	row_groups->ScanRange(db.GetContext(), row_start, count, column_ids, function);
 }
 
 void DataTable::MergeStorage(RowGroupCollection &data, optional_ptr<StorageCommitState> commit_state) {
