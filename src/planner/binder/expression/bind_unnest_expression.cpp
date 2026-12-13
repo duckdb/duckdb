@@ -34,17 +34,13 @@ static unique_ptr<Expression> BindStructExtract(ClientContext &context, vector<u
 static unique_ptr<Expression> CreateBoundStructExtract(ClientContext &context, unique_ptr<Expression> expr,
                                                        const LogicalType &child_type, const vector<string> &key_path,
                                                        bool keep_parent_names) {
-	vector<unique_ptr<Expression>> arguments;
+	auto arguments = vector<unique_ptr<Expression>>::WithCapacity(2);
 	arguments.push_back(std::move(expr));
 	arguments.push_back(make_uniq<BoundConstantExpression>(Value(key_path.back())));
 	auto result = BindStructExtract(context, std::move(arguments), child_type);
 
 	if (keep_parent_names) {
-		auto alias = StringUtil::Join(key_path, ".");
-		if (!alias.empty() && alias[0] == '.') {
-			alias = alias.substr(1);
-		}
-		result->SetAlias(Identifier(alias));
+		result->SetAlias(Identifier(StringUtil::Join(key_path, ".")));
 	} else {
 		result->SetAlias(Identifier(key_path[0]));
 	}
@@ -53,7 +49,7 @@ static unique_ptr<Expression> CreateBoundStructExtract(ClientContext &context, u
 
 static unique_ptr<Expression> CreateBoundStructExtractIndex(ClientContext &context, unique_ptr<Expression> expr,
                                                             const LogicalType &child_type, idx_t key) {
-	vector<unique_ptr<Expression>> arguments;
+	auto arguments = vector<unique_ptr<Expression>>::WithCapacity(2);
 	arguments.push_back(std::move(expr));
 	arguments.push_back(make_uniq<BoundConstantExpression>(Value::BIGINT(int64_t(key))));
 	auto result = BindStructExtract(context, std::move(arguments), child_type);
@@ -159,7 +155,8 @@ BindResult UnnestBinder::Bind(FunctionExpression &function, idx_t depth, bool ro
 			if (!args[i].GetExpression().IsScalar()) {
 				break;
 			}
-			auto alias = args[i].GetExpression().GetAlias();
+			const bool is_named = args[i].HasName() || args[i].GetExpression().HasAlias();
+			auto alias = args[i].HasName() ? args[i].GetName() : args[i].GetExpression().GetAlias();
 			auto const_child = expression_binder.BindChild(args[i].GetExpressionMutable(), depth, error);
 			if (error.HasError()) {
 				return BindResult(std::move(error));
@@ -183,7 +180,7 @@ BindResult UnnestBinder::Bind(FunctionExpression &function, idx_t depth, bool ro
 				}
 			} else if (alias == "keep_parent_names") {
 				keep_parent_names = value.GetValue<bool>();
-			} else if (!alias.empty()) {
+			} else if (is_named) {
 				throw BinderException("Unsupported parameter %s for unnest", alias);
 			} else {
 				break;
@@ -274,7 +271,7 @@ BindResult UnnestBinder::Bind(FunctionExpression &function, idx_t depth, bool ro
 
 		auto result = make_uniq<BoundUnnestExpression>(return_type);
 		result->ChildMutable() = std::move(unnest_expr);
-		Identifier alias = function.GetAlias().empty() ? Identifier(result->ToString()) : function.GetAlias();
+		Identifier alias = !function.HasAlias() ? Identifier(result->ToString()) : function.GetAlias();
 
 		auto current_level = outer_unnest_level + list_unnests - current_depth - 1;
 		TableIndex unnest_table_index;
@@ -305,8 +302,9 @@ BindResult UnnestBinder::Bind(FunctionExpression &function, idx_t depth, bool ro
 						for (auto &entry : child_types) {
 							vector<string> current_key_path;
 							// During recursive expansion, not all expressions are BoundFunctionExpression
-							if (keep_parent_names && expr->GetExpressionClass() == ExpressionClass::BOUND_FUNCTION) {
-								current_key_path.emplace_back(expr->GetAlias());
+							if (keep_parent_names && expr->GetExpressionClass() == ExpressionClass::BOUND_FUNCTION &&
+							    expr->HasAlias()) {
+								current_key_path.emplace_back(expr->GetAlias().GetIdentifierName());
 							}
 							current_key_path.emplace_back(entry.first);
 							new_expressions.push_back(CreateBoundStructExtract(context, expr->Copy(), entry.second,

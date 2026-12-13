@@ -27,6 +27,16 @@ struct ReadSingleParquetFileData : public TableFunctionData {
 	//! The expressions the reader evaluates on columns instead of reading them (e.g. their length for strlen)
 	unordered_map<idx_t, ParquetReaderProjectionExpression> projection_expressions;
 
+	//! The schema is read from the file during binding
+	bool SupportStatementCache() const override {
+		return false;
+	}
+
+	//! The file and the read options identify the scan within a query
+	bool IsIdentifiedByCall() const override {
+		return true;
+	}
+
 	//! Read the given column as the result of an expression on it - the column then has the type of that result
 	void AddProjectionExpression(idx_t column_idx, const ParquetReaderProjectionExpression &expression) {
 		projection_expressions[column_idx] = expression;
@@ -301,12 +311,6 @@ static void ReadSingleParquetFilePrepareBatch(ClientContext &context, TableFunct
 	auto &lstate = input.local_state->Cast<ReadSingleParquetFileLocalState>();
 	gstate.reader->PrepareScan(context, gstate.state, lstate.state);
 	lstate.has_row_group = true;
-}
-
-//! Pre-open the handle the scan reads the file through, so that claiming a row group does not have to open the file
-static void ReadSingleParquetFilePrepareReadAhead(ClientContext &context, TableFunctionInput &input) {
-	auto &gstate = input.global_state->Cast<ReadSingleParquetFileGlobalState>();
-	gstate.reader->PrepareReadAhead(context, gstate.state);
 }
 
 //! The parquet reader can always be read ahead - the row group a thread claimed is loaded before it is scanned
@@ -600,7 +604,6 @@ TableFunctionMultiFileSettings ParquetScanFunction::GetMultiFileSettings() {
 	settings.supports_read_ahead = ReadSingleParquetFileSupportsReadAhead;
 	settings.schedule_io = ReadSingleParquetFileScheduleIO;
 	settings.get_scan_affinity = ReadSingleParquetFileGetScanAffinity;
-	settings.prepare_read_ahead = ReadSingleParquetFilePrepareReadAhead;
 	settings.get_file_columns = ReadSingleParquetFileColumns;
 	// the order the filters are best applied in is learned while reading, and carries over to the next file
 	settings.reuses_local_state = true;

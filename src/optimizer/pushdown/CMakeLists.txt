@@ -13,6 +13,7 @@ add_library_unity(
   pushdown_materialized_cte.cpp
   pushdown_outer_join.cpp
   pushdown_projection.cpp
+  pushdown_recursive_cte.cpp
   pushdown_secure_view.cpp
   pushdown_set_operation.cpp
   pushdown_single_join.cpp
