@@ -139,29 +139,28 @@ TEST_CASE("Test RowGroupCollection::ScanRange with ARRAY of STRUCT with NULLs", 
 
 	vector<StorageIndex> column_ids = {StorageIndex(0), StorageIndex(1)};
 	idx_t checked = 0;
-	table.GetStorage().GetRowGroupCollection()->ScanRange(
-	    db_context, 2040, 20, column_ids, [&](DataChunk &chunk) {
-		    for (idx_t r = 0; r < chunk.size(); r++) {
-			    int32_t expected_id = 2040 + static_cast<int32_t>(checked);
-			    REQUIRE(chunk.GetValue(0, r) == Value::INTEGER(expected_id));
-			    auto arr_val = chunk.GetValue(1, r);
-			    auto &elems = ArrayValue::GetChildren(arr_val);
-			    REQUIRE(elems.size() == 2);
-			    if (expected_id % 3 == 0) {
-				    REQUIRE(elems[0].IsNull());
-			    } else {
-				    REQUIRE(StructValue::GetChildren(elems[0])[0] == Value::INTEGER(expected_id));
-				    REQUIRE(StructValue::GetChildren(elems[0])[1] == Value("first_" + to_string(expected_id)));
-			    }
-			    if (expected_id % 4 == 0) {
-				    REQUIRE(elems[1].IsNull());
-			    } else {
-				    REQUIRE(StructValue::GetChildren(elems[1])[0] == Value::INTEGER(expected_id * 10));
-				    REQUIRE(StructValue::GetChildren(elems[1])[1] == Value("second_" + to_string(expected_id)));
-			    }
-			    checked++;
-		    }
-	    });
+	table.GetStorage().GetRowGroupCollection()->ScanRange(db_context, 2040, 20, column_ids, [&](DataChunk &chunk) {
+		for (idx_t r = 0; r < chunk.size(); r++) {
+			int32_t expected_id = 2040 + static_cast<int32_t>(checked);
+			REQUIRE(chunk.GetValue(0, r) == Value::INTEGER(expected_id));
+			auto arr_val = chunk.GetValue(1, r);
+			auto &elems = ArrayValue::GetChildren(arr_val);
+			REQUIRE(elems.size() == 2);
+			if (expected_id % 3 == 0) {
+				REQUIRE(elems[0].IsNull());
+			} else {
+				REQUIRE(StructValue::GetChildren(elems[0])[0] == Value::INTEGER(expected_id));
+				REQUIRE(StructValue::GetChildren(elems[0])[1] == Value("first_" + to_string(expected_id)));
+			}
+			if (expected_id % 4 == 0) {
+				REQUIRE(elems[1].IsNull());
+			} else {
+				REQUIRE(StructValue::GetChildren(elems[1])[0] == Value::INTEGER(expected_id * 10));
+				REQUIRE(StructValue::GetChildren(elems[1])[1] == Value("second_" + to_string(expected_id)));
+			}
+			checked++;
+		}
+	});
 	REQUIRE(checked == 20);
 	REQUIRE_NO_FAIL(con.Query("ROLLBACK"));
 }
