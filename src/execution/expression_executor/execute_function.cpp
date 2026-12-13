@@ -135,6 +135,16 @@ bool ExecuteFunctionState::TryExecuteDictionaryExpression(const BoundFunctionExp
 	return true;
 }
 
+//! Give saved argument buffers, shared with the input, their size back after a call that resized them
+static void RestoreArgumentBufferSizes(vector<buffer_ptr<VectorBuffer>> &buffers, idx_t count) {
+	for (auto &buffer : buffers) {
+		if (buffer) {
+			buffer->SetVectorSize(count);
+		}
+	}
+	buffers.clear();
+}
+
 //! Chunks below this fill cannot amortize the widened-kernel entry overhead
 static bool AutoVecCountPaysOff(idx_t count) {
 	return count >= STANDARD_VECTOR_SIZE / 4;
@@ -156,8 +166,7 @@ bool ExecuteFunctionState::TryExecuteDenseFunction(const BoundFunctionExpression
 		return false;
 	}
 	const auto dictionary_size = dictionary_size_opt.GetIndex();
-	if (dictionary_size > STANDARD_VECTOR_SIZE ||
-	    !DenseAutoVecPaysOff(args.size(), dictionary_size, GetTypeIdSize(result.GetType().InternalType()))) {
+	if (dictionary_size > STANDARD_VECTOR_SIZE) {
 		return false;
 	}
 	auto &input_sel = DictionaryVector::SelVector(first_input);
@@ -179,10 +188,9 @@ bool ExecuteFunctionState::TryExecuteDenseFunction(const BoundFunctionExpression
 	if (dictionary_input_chunk.data.empty()) {
 		dictionary_input_chunk.InitializeEmpty(args.GetTypes()); // reused across chunks
 	}
-	dense_argument_buffers.clear();
 	for (idx_t i = 0; i < args.ColumnCount(); i++) {
 		dictionary_input_chunk.data[i].Reference(args.data[i]); // constants stay as-is
-		dense_argument_buffers.push_back(args.data[i].GetBufferRef());
+		constant_argument_buffers.push_back(args.data[i].GetBufferRef());
 	}
 	for (auto idx : dictionary_input_indices) {
 		dictionary_input_chunk.data[idx].Reference(DictionaryVector::Child(args.data[idx]));
@@ -190,12 +198,7 @@ bool ExecuteFunctionState::TryExecuteDenseFunction(const BoundFunctionExpression
 	dictionary_input_chunk.SetChildCardinality(dictionary_size);
 	expr.Function().Execute(dictionary_input_chunk, state, dense_output_dictionary->data);
 	// the constant arguments share their buffers with args: give them their size back
-	for (auto &buffer : dense_argument_buffers) {
-		if (buffer) {
-			buffer->SetVectorSize(args.size());
-		}
-	}
-	dense_argument_buffers.clear();
+	RestoreArgumentBufferSizes(constant_argument_buffers, args.size());
 	result.Dictionary(dense_output_dictionary, input_sel, args.size());
 	return true;
 }
@@ -288,12 +291,7 @@ static void RestoreConstantArgumentCardinality(DataChunk &arguments, vector<buff
 	}
 	arguments.SetChildCardinality(count);
 	// the function can have replaced an argument's buffer (e.g. by flattening it)
-	for (auto &buffer : buffers) {
-		if (buffer) {
-			buffer->SetVectorSize(count);
-		}
-	}
-	buffers.clear();
+	RestoreArgumentBufferSizes(buffers, count);
 }
 
 static void ExecuteConstantSelectFunction(const BoundFunctionExpression &expr, DataChunk &args, ExpressionState &state,
@@ -416,8 +414,9 @@ idx_t ExpressionExecutor::Select(const BoundFunctionExpression &expr, Expression
 	}
 	if (expr.Function().HasFunctionCallback()) {
 		Vector result(LogicalType::BOOLEAN, nullptr);
-		if (execute_function_state.TryExecuteDictionaryExpression(expr, arguments, *state, result) ||
-		    execute_function_state.TryExecuteDenseFunction(expr, arguments, *state, result)) {
+		auto dictionary_executed =
+		    execute_function_state.TryExecuteDictionaryExpression(expr, arguments, *state, result);
+		if (dictionary_executed) {
 			return SelectBooleanResult(result, sel, count, true_sel, false_sel);
 		}
 	}

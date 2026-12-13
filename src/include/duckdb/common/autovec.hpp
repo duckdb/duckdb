@@ -124,10 +124,6 @@ inline bool CpuCanRunAutoVecKernels() {
 	return true;
 #endif
 }
-//! Whether evaluating all `span` rows densely beats evaluating the `selected` rows one by one
-inline bool DenseAutoVecPaysOff(idx_t selected, idx_t span, idx_t type_width) {
-	return type_width && (selected * (32 / type_width) >= span); // 0-width (nested) payloads => no autovec
-}
 #if DUCKDB_AUTOVEC
 typedef uint8_t UInt8x16 __attribute__((vector_size(16)));
 typedef uint32_t UInt32x4 __attribute__((vector_size(16)));

@@ -85,7 +85,7 @@ public:
 	unique_ptr<FunctionLocalState> local_state;
 	//! Execution error of the state initialization, thrown on execution so that a surrounding TRY can handle it
 	ErrorData init_error;
-	//! The buffers of all-constant arguments, which can be shared with the input and have to get their size back
+	//! Argument buffers shared with the input and resized for a call (all constant, or dense): get their size back
 	vector<buffer_ptr<VectorBuffer>> constant_argument_buffers;
 
 private:
@@ -100,8 +100,6 @@ private:
 	//! Reused input chunk and result dictionary of the dense evaluation
 	DataChunk dictionary_input_chunk;
 	buffer_ptr<DictionaryEntry> dense_output_dictionary;
-	//! The buffers of the constant arguments, shared with the input and resized for the dense evaluation
-	vector<buffer_ptr<VectorBuffer>> dense_argument_buffers;
 };
 
 struct ExpressionExecutorState {
