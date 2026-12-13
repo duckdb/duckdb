@@ -1,8 +1,8 @@
 #include "duckdb/optimizer/join_filter_pushdown_optimizer.hpp"
 #include "duckdb/optimizer/cte_filter_helpers.hpp"
 
-#include "duckdb/common/unordered_set.hpp"
 #include "duckdb/execution/operator/join/physical_comparison_join.hpp"
+#include "duckdb/planner/logical_operator_repeatability.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_cteref.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
@@ -11,6 +11,7 @@
 namespace duckdb {
 
 void JoinFilterPushdownOptimizer::Optimize(LogicalOperator &op) {
+	invariant_columns.clear();
 	// A DML CTE can invalidate the scan statistics before the scan runs.
 	use_scan_statistics = !op.CTEContainsDML();
 	if (!CTEFilterInfo::ContainsRecursiveCTE(op)) {
@@ -55,7 +56,7 @@ public:
 			for (auto &consumer : info.consumers) {
 				eligible &= !consumer.ref.is_recurring && consumer.ref.correlated_columns == 0;
 			}
-			if (eligible && info.ValidateProducerBindings()) {
+			if (eligible && info.ValidateProducerBindings() && LogicalSubtreeIsRepeatable(*info.cte.children[0])) {
 				producers.emplace(entry.first, make_uniq<Producer>(std::move(entry.second)));
 			}
 		}
@@ -68,25 +69,21 @@ public:
 private:
 	JoinFilterPushdownOptimizer &pushdown;
 	unordered_map<TableIndex, unique_ptr<Producer>> producers;
-	unordered_set<TableIndex> active_consumers;
 
-	void CollectJoins(LogicalOperator &op) {
-		if (op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
-			auto &cte = op.Cast<LogicalMaterializedCTE>();
-			CollectJoins(*cte.children[0]);
-			if (producers.count(cte.table_index)) {
-				active_consumers.insert(cte.table_index);
+	// Only examine joins whose probe subtree contains a reader of an eligible CTE.
+	bool CollectJoins(LogicalOperator &op) {
+		if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
+			return producers.count(op.Cast<LogicalCTERef>().cte_index) != 0;
+		}
+		bool has_reader = false;
+		for (idx_t i = 0; i < op.children.size(); i++) {
+			auto child_has_reader = CollectJoins(*op.children[i]);
+			if (i == 0 && child_has_reader && op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+				CollectJoin(op.Cast<LogicalComparisonJoin>());
 			}
-			CollectJoins(*cte.children[1]);
-			active_consumers.erase(cte.table_index);
-			return;
+			has_reader |= child_has_reader;
 		}
-		if (!active_consumers.empty() && op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
-			CollectJoin(op.Cast<LogicalComparisonJoin>());
-		}
-		for (auto &child : op.children) {
-			CollectJoins(*child);
-		}
+		return has_reader;
 	}
 
 	void CollectJoin(LogicalComparisonJoin &join) {
@@ -113,8 +110,7 @@ private:
 		for (auto &target : targets) {
 			auto &ref = target.first.get();
 			auto entry = producers.find(ref.cte_index);
-			// The contributing join must lie inside this CTE's consumer subtree.
-			if (entry == producers.end() || !active_consumers.count(ref.cte_index)) {
+			if (entry == producers.end()) {
 				continue;
 			}
 			auto &producer = *entry->second;
@@ -178,7 +174,7 @@ private:
 					JoinFilterPushdownFilter filter;
 					filter.dynamic_filters = alternatives[contribution.consumer_idx];
 					filter.columns.push_back(std::move(contribution.column));
-					filter.estimated_scan_cardinality = get.has_estimated_cardinality ? get.estimated_cardinality : 0;
+					filter.estimated_scan_cardinality = get.EstimateRuntimeFilterInput();
 					pushdown.cte_filters[contribution.join].push_back(std::move(filter));
 				}
 			}

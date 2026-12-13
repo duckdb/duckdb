@@ -124,10 +124,11 @@ SELECT count(*) FROM shape_range WHERE id=3;
 ----
 8
 
+# The correlation-domain producer filters RANGE before its readers consume the materialized rows.
 query II
 EXPLAIN SELECT count(*) FROM shape_range WHERE id=3;
 ----
-physical_plan	<REGEX>:[\s\S]*id = 3[\s\S]*id = 3[\s\S]*
+physical_plan	<REGEX>:[\s\S]*Expression: id = 3[\s\S]*Function: RANGE[\s\S]*
 
 statement ok
 CREATE TABLE owners(person INTEGER, class INTEGER);

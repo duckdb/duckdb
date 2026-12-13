@@ -1,0 +1,34 @@
+# name: test/sql/collate/collate_rebound_function_plan.test
+# description: Plan coverage for collate_rebound_function.test: the common subplan optimizer rebuilds the filters of two joins that share a subplan
+# group: [collate]
+
+statement ok
+CREATE TABLE words(k INTEGER, c VARCHAR COLLATE nocase);
+
+statement ok
+INSERT INTO words VALUES (1, 'a'), (2, 'A'), (3, 'b'), (4, NULL), (5, 'B'), (6, 'Ab'), (7, 'aB');
+
+statement ok
+CREATE TABLE other AS SELECT i AS k, i * 10 AS v FROM range(1, 8) r(i);
+
+# every plan is serialized and deserialized before it runs
+statement ok
+SET debug_verify_serializer=true;
+
+# two joins that share a subplan and differ in the filter of one scan: the common subplan optimizer rebuilds both
+# filters over the scan of the shared join
+query II
+EXPLAIN SELECT 1 AS o, count(*) FROM words a JOIN other b ON a.k = b.k WHERE contains(a.c COLLATE "C", 'A')
+UNION ALL
+SELECT 2, count(*) FROM words a JOIN other b ON a.k = b.k WHERE suffix(a.c COLLATE "C", 'b')
+ORDER BY o;
+----
+physical_plan	<REGEX>:.*__common_subplan.*
+
+query II
+EXPLAIN SELECT 1 AS o, count(*) FROM words a JOIN other b ON a.k = b.k WHERE a.c COLLATE "C" LIKE '%A%'
+UNION ALL
+SELECT 2, count(*) FROM words a JOIN other b ON a.k = b.k WHERE a.c COLLATE "C" LIKE '%b'
+ORDER BY o;
+----
+physical_plan	<REGEX>:.*__common_subplan.*

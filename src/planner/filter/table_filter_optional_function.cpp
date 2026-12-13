@@ -56,8 +56,15 @@ static idx_t OptionalFilterSelect(DataChunk &args, ExpressionState &state, optio
 }
 
 ScalarFunction OptionalFilterScalarFun::GetFunction(const LogicalType &input_type) {
-	ScalarFunction func(NAME, {input_type}, LogicalType::BOOLEAN, OptionalFilterFunction, TableFilterFunctions::Bind);
-	func.GetSignature().GetParameter(0).SetName("col");
+	return GetFunction(vector<LogicalType> {input_type});
+}
+
+ScalarFunction OptionalFilterScalarFun::GetFunction(vector<LogicalType> input_types) {
+	ScalarFunction func(NAME, std::move(input_types), LogicalType::BOOLEAN, OptionalFilterFunction,
+	                    TableFilterFunctions::Bind);
+	if (func.GetSignature().GetParameterCount() == 1) {
+		func.GetSignature().GetParameter(0).SetName("col");
+	}
 	func.SetSelectCallback(OptionalFilterSelect);
 	func.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
 	func.SetFilterPruneCallback(OptionalFilterScalarFun::FilterPrune);
@@ -74,11 +81,7 @@ FilterPropagateResult OptionalFilterScalarFun::FilterPrune(const FunctionStatist
 	if (!data.child_filter_expr) {
 		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 	}
-	auto column_stats = input.ChildStats(0);
-	if (!column_stats) {
-		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
-	}
-	return ExpressionFilter::CheckExpressionStatistics(*data.child_filter_expr, *column_stats);
+	return ExpressionFilter::CheckExpressionStatistics(input.context, *data.child_filter_expr, input.child_stats);
 }
 
 string OptionalFilterScalarFun::ToString(const string &child_filter_string) {
@@ -86,7 +89,9 @@ string OptionalFilterScalarFun::ToString(const string &child_filter_string) {
 }
 
 ScalarFunction TableFilterOptionalFun::GetFunction() {
-	return OptionalFilterScalarFun::GetFunction(LogicalType::ANY);
+	auto function = OptionalFilterScalarFun::GetFunction(vector<LogicalType> {});
+	function.GetSignature().AddArgs("col", LogicalType::ANY);
+	return function;
 }
 
 } // namespace duckdb

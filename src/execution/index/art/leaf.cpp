@@ -133,12 +133,14 @@ void Leaf::TransformToDeprecated(ART &art, NodePtr &node_ptr) {
 	// Create the deprecated leaves.
 	idx_t remaining = row_ids.size();
 	auto row_ids_it = row_ids.begin();
-	reference<NodePtr> leaf_ptr_ref(node_ptr);
-	while (remaining) {
-		leaf_ptr_ref.get() = NodePtr::GetAllocator(art, LEAF).New();
-		leaf_ptr_ref.get().SetMetadata(static_cast<uint8_t>(LEAF));
+	auto &allocator = NodePtr::GetAllocator(art, LEAF);
+	node_ptr = allocator.New();
+	node_ptr.SetMetadata(static_cast<uint8_t>(LEAF));
 
-		auto &leaf = NodePtr::Ref<Leaf>(art, leaf_ptr_ref, LEAF);
+	NodePtr leaf_ptr = node_ptr;
+	while (remaining) {
+		NodeHandle handle(art, leaf_ptr);
+		auto &leaf = handle.Get<Leaf>();
 		auto min = MinValue(UnsafeNumericCast<idx_t>(LEAF_SIZE), remaining);
 		leaf.count = UnsafeNumericCast<uint8_t>(min);
 
@@ -148,8 +150,12 @@ void Leaf::TransformToDeprecated(ART &art, NodePtr &node_ptr) {
 		}
 		remaining -= leaf.count;
 
-		leaf_ptr_ref = leaf.next_leaf_ptr;
 		leaf.next_leaf_ptr.Clear();
+		if (remaining) {
+			leaf.next_leaf_ptr = allocator.New();
+			leaf.next_leaf_ptr.SetMetadata(static_cast<uint8_t>(LEAF));
+		}
+		leaf_ptr = leaf.next_leaf_ptr;
 	}
 }
 

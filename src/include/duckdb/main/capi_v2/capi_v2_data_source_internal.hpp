@@ -51,6 +51,8 @@ class CV2ScanOptions {
 public:
 	//! Whether the scan only produces the columns the query reads
 	bool projection_pushdown = false;
+	//! Whether the scan can produce the empty virtual column, which stands in for the columns when the query reads none
+	bool empty_column = false;
 	//! The callback that is offered the filters of the query, and the user data it receives
 	duckdb_v2_table_function_filter_pushdown_callback_fn filter_pushdown_cb = nullptr;
 	shared_ptr<CV2UserData> user_data;
@@ -138,5 +140,8 @@ auto CV2DataSourceInitLocal(ExecutionContext &context, TableFunctionInitInput &i
 auto CV2DataSourceExec(ClientContext &context, TableFunctionInput &input, DataChunk &output) -> void;
 //! Claims the next batch for the scanning thread, for a multi-file scan that claims the batches itself
 auto CV2DataSourceClaimBatch(ClientContext &context, TableFunctionInput &input) -> bool;
+//! The progress the data source's progress callback reports for a scan with the given global state, as a percentage
+auto CV2DataSourceReportProgress(ClientContext &context, const CV2DataSourceBindData &data, void *global_state)
+    -> double;
 
 } // namespace duckdb::capiv2

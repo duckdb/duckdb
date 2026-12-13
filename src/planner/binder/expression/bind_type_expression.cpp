@@ -56,7 +56,7 @@ LogicalType Binder::BindTypeExpressionInternal(const TypeExpression &type_expr, 
 			if (param->GetExpressionClass() == ExpressionClass::TYPE) {
 				auto child_type =
 				    BindTypeExpressionInternal(param->Cast<TypeExpression>(), stack_depth + 1, max_expression_depth);
-				bound_parameters.emplace_back(param->GetAlias().GetIdentifierName(), Value::TYPE(child_type), location);
+				bound_parameters.emplace_back(param->GetAlias(), Value::TYPE(child_type), location);
 				continue;
 			}
 
@@ -74,13 +74,13 @@ LogicalType Binder::BindTypeExpressionInternal(const TypeExpression &type_expr, 
 			// Shortcut for constant expressions
 			if (bound_expr->GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
 				auto &const_expr = bound_expr->Cast<BoundConstantExpression>();
-				bound_parameters.emplace_back(param->GetAlias().GetIdentifierName(), const_expr.GetValue(), location);
+				bound_parameters.emplace_back(param->GetAlias(), const_expr.GetValue(), location);
 				continue;
 			}
 
 			// Otherwise we need to evaluate the expression
 			auto bound_param = ExpressionExecutor::EvaluateScalar(context, *bound_expr);
-			bound_parameters.emplace_back(param->GetAlias().GetIdentifierName(), std::move(bound_param), location);
+			bound_parameters.emplace_back(param->GetAlias(), std::move(bound_param), location);
 		}
 	}
 
