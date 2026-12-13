@@ -69,12 +69,11 @@ DuckTransactionManager &DuckTransaction::GetTransactionManager() {
 }
 
 LocalStorage &DuckTransaction::GetLocalStorage() {
-	D_ASSERT(storage);
 	return *storage;
 }
 
-unique_ptr<LocalStorage> DuckTransaction::TakeRetiredLocalStorage() {
-	return std::move(retired_storage);
+vector<shared_ptr<LocalTableStorage>> DuckTransaction::TakeRetiredLocalStorage() {
+	return storage->TakeRetiredEntries();
 }
 
 void DuckTransaction::PushCatalogEntry(CatalogEntry &entry, data_ptr_t extra_data, idx_t extra_data_size) {
@@ -164,12 +163,12 @@ void DuckTransaction::PushSequenceUsage(SequenceCatalogEntry &sequence, const Se
 }
 
 bool DuckTransaction::ChangesMade() {
-	return undo_buffer.ChangesMade() || (storage && storage->ChangesMade());
+	return undo_buffer.ChangesMade() || storage->ChangesMade();
 }
 
 UndoBufferProperties DuckTransaction::GetUndoProperties() {
 	auto properties = undo_buffer.GetProperties();
-	properties.estimated_size += storage ? storage->EstimatedSize() : 0;
+	properties.estimated_size += storage->EstimatedSize();
 	return properties;
 }
 
@@ -243,10 +242,7 @@ ErrorData DuckTransaction::AppendLocalStorage(ClientContext &context, AttachedDa
 		}
 		auto &profiler = QueryProfiler::Get(context.GetContext());
 		auto commit_timer = profiler.StartTimer<MetricStorageCommitLocalStorageLatency>();
-		if (storage) {
-			retired_storage = std::move(storage);
-			retired_storage->Commit(context.GetContext(), commit_state.get());
-		}
+		storage->Commit(context.GetContext(), commit_state.get());
 		commit_timer.EndTimer();
 	} catch (std::exception &ex) {
 		// Call RevertCommit() outside this try-catch as it itself may throw
@@ -272,7 +268,7 @@ ErrorData DuckTransaction::WriteToWAL(ClientContext &context, AttachedDatabase &
 
 		// no FileSync is required here: any optimistically written blocks that the WAL references
 		// have already been synced by FlushBulkAppendBlocksAndSync, before the commit locks were taken
-		D_ASSERT(!commit_state->HasRowGroupData() || (retired_storage && retired_storage->SyncedFlushedBlocks()));
+		D_ASSERT(!commit_state->HasRowGroupData() || storage->SyncedFlushedBlocks());
 	} catch (std::exception &ex) {
 		// Call RevertCommit() outside this try-catch as it itself may throw
 		error_data = ErrorData(ex);
@@ -302,10 +298,7 @@ ErrorData DuckTransaction::Commit(ClientContext &context, AttachedDatabase &db, 
 
 	ErrorData error_data;
 	try {
-		if (storage) {
-			retired_storage = std::move(storage);
-			retired_storage->Commit(context.GetContext(), commit_state.get());
-		}
+		storage->Commit(context.GetContext(), commit_state.get());
 		undo_buffer.Commit(iterator_state, commit_info);
 		if (!db.IsSystem() && !db.IsTemporary() && Settings::Get<DebugForceCommitFailureSetting>(db.GetDatabase())) {
 			throw InvalidInputException("Forced commit failure (debug_force_commit_failure)");
@@ -352,10 +345,7 @@ ErrorData DuckTransaction::Commit(ClientContext &context, AttachedDatabase &db, 
 
 ErrorData DuckTransaction::Rollback() {
 	try {
-		if (storage) {
-			retired_storage = std::move(storage);
-			retired_storage->Rollback();
-		}
+		storage->Rollback();
 		undo_buffer.Rollback();
 		return ErrorData();
 	} catch (std::exception &ex) {

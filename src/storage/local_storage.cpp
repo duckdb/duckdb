@@ -96,7 +96,6 @@ LocalTableStorage::LocalTableStorage(ClientContext &context, DataTable &new_dt, 
 }
 
 LocalTableStorage::~LocalTableStorage() {
-	// Destroyed after releasing transaction/commit locks: table_ref may no longer be live.
 }
 
 void LocalTableStorage::InitializeScan(Context &scan_context, CollectionScanState &state,
@@ -411,6 +410,11 @@ void LocalTableManager::ReplaceEntry(DataTable &old_table, DataTable &new_table,
 	altered_tables.insert(old_table);
 	D_ASSERT(table_storage.find(new_table) == table_storage.end());
 	table_storage[new_table] = std::move(entry);
+}
+
+reference_map_t<const DataTable, shared_ptr<LocalTableStorage>> LocalTableManager::MoveEntries() {
+	lock_guard<mutex> l(table_storage_lock);
+	return std::move(table_storage);
 }
 
 vector<shared_ptr<LocalTableStorage>> LocalTableManager::GetEntries() const {
@@ -797,19 +801,33 @@ void LocalStorage::FlushBulkAppendBlocksAndSync(Context &context, AttachedDataba
 }
 
 void LocalStorage::Commit(Context &context, optional_ptr<StorageCommitState> commit_state) {
-	for (auto &entry : table_manager.GetTableStorage()) {
+	// commit local storage and defer freeing the table storages until commit/transaction locks are released
+	auto table_storage = table_manager.MoveEntries();
+	retired_entries.reserve(retired_entries.size() + table_storage.size());
+	for (auto &entry : table_storage) {
 		auto storage = entry.second.get();
 		D_ASSERT(RefersToSameObject(entry.first, storage->table_ref));
 		Flush(context, storage->table_ref, *storage, commit_state);
+		retired_entries.push_back(std::move(entry.second));
 	}
 }
 
 void LocalStorage::Rollback() {
-	for (auto &entry : table_manager.GetTableStorage()) {
-		if (entry.second) {
-			entry.second->Rollback();
+	// rollback local storage and defer freeing the table storages until transaction locks are released
+	auto table_storage = table_manager.MoveEntries();
+	retired_entries.reserve(retired_entries.size() + table_storage.size());
+	for (auto &entry : table_storage) {
+		auto storage = entry.second.get();
+		if (!storage) {
+			continue;
 		}
+		storage->Rollback();
+		retired_entries.push_back(std::move(entry.second));
 	}
+}
+
+vector<shared_ptr<LocalTableStorage>> LocalStorage::TakeRetiredEntries() {
+	return std::move(retired_entries);
 }
 
 idx_t LocalStorage::AddedRows(DataTable &table) {

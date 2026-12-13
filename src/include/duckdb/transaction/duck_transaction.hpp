@@ -18,6 +18,7 @@
 namespace duckdb {
 class CommitDropState;
 class DuckTableEntry;
+class LocalTableStorage;
 class RowGroupCollection;
 class RowVersionManager;
 class DuckTransactionManager;
@@ -65,8 +66,8 @@ public:
 	static DuckTransaction &Get(ClientContext &context, AttachedDatabase &db);
 	static DuckTransaction &Get(ClientContext &context, Catalog &catalog);
 	LocalStorage &GetLocalStorage();
-	//! Transfers flushed or rolled-back local storage so it can be destroyed outside transaction/commit locks
-	unique_ptr<LocalStorage> TakeRetiredLocalStorage();
+	//! Transfers flushed or rolled-back local table storages so they can be destroyed outside transaction/commit locks
+	vector<shared_ptr<LocalTableStorage>> TakeRetiredLocalStorage();
 
 	void PushCatalogEntry(CatalogEntry &entry, data_ptr_t extra_data, idx_t extra_data_size);
 	void PushAttach(AttachedDatabase &db);
@@ -130,8 +131,6 @@ private:
 	UndoBuffer undo_buffer;
 	//! The set of uncommitted appends for the transaction
 	unique_ptr<LocalStorage> storage;
-	//! Detached local storage awaiting unlocked destruction
-	unique_ptr<LocalStorage> retired_storage;
 	//! Guards checkpoint_lock and vacuum_lock (statements of the transaction can run concurrently)
 	mutex lock_keys_lock;
 	//! Lock that prevents checkpoints from starting
