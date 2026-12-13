@@ -1,4 +1,5 @@
 #include "duckdb/common/file_system.hpp"
+#include "duckdb/common/virtual_file_system.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
 #include "duckdb/common/vector_operations/unary_executor.hpp"
 #include "duckdb/function/built_in_functions.hpp"
@@ -47,7 +48,7 @@ unique_ptr<FunctionData> WriteBlobBind(ClientContext &context, CopyFunctionBindI
 				throw BinderException("COPY (FORMAT BLOB) option %s requires a value", SQLIdentifier(option_name));
 			}
 			auto compression_str = ParseStringOption(option_values[0], option_name);
-			result->compression_type = FileCompressionType(compression_str);
+			result->compression_type = VirtualFileSystem::Get(context).ParseCompression(compression_str);
 		} else {
 			throw BinderException("Unrecognized option for COPY (FORMAT BLOB): %s", SQLIdentifier(option_name));
 		}
@@ -87,7 +88,7 @@ unique_ptr<LocalFunctionData> WriteBlobInitializeLocal(ExecutionContext &context
 	return make_uniq_base<LocalFunctionData, WriteBlobLocalState>();
 }
 
-void WriteBlobData(QueryContext &query_context, FileHandle &handle, data_ptr_t blob_ptr, idx_t blob_len) {
+void WriteBlobData(Context &query_context, FileHandle &handle, data_ptr_t blob_ptr, idx_t blob_len) {
 	while (blob_len > 0) {
 		auto written = handle.Write(query_context, blob_ptr, blob_len);
 		if (written <= 0) {
@@ -110,7 +111,7 @@ void WriteBlobSink(ExecutionContext &context, const FunctionData &bind_data, Glo
 
 	auto &handle = state.handle;
 
-	QueryContext query_context(context.client);
+	Context &query_context(context.client);
 
 	for (auto entry : input.data[0].Values<string_t>()) {
 		if (entry.IsValid()) {
@@ -155,7 +156,7 @@ void WriteBlobFlushBatch(ClientContext &context, const FunctionData &bind_data, 
 	auto &blob_batch = batch.Cast<WriteBlobPreparedBatch>();
 	lock_guard<mutex> glock(state.lock);
 
-	QueryContext query_context(context);
+	Context &query_context(context);
 	for (auto &blob : blob_batch.blobs) {
 		WriteBlobData(query_context, *state.handle, data_ptr_cast(blob.data()), blob.size());
 	}

@@ -1,0 +1,13 @@
+diff --git a/src/postgres_filter_pushdown.cpp b/src/postgres_filter_pushdown.cpp
+index b9a1733..c05201b 100644
+--- a/src/postgres_filter_pushdown.cpp
++++ b/src/postgres_filter_pushdown.cpp
+@@ -50,7 +50,7 @@ string PostgresFilterPushdown::TransformFilters(const vector<column_t> &column_i
+ 		return string();
+ 	}
+ 	string result;
+-	for (auto &entry : *filters) {
++	for (auto &entry : filters->ColumnFilters()) {
+ 		string column_name;
+ 		auto column_id = column_ids[entry.GetIndex()];
+ 		if (IsVirtualColumn(column_id)) {

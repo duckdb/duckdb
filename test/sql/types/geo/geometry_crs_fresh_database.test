@@ -1,0 +1,13 @@
+# name: test/sql/types/geo/geometry_crs_fresh_database.test
+# description: Named default CRS codes must resolve as the very first statement on a fresh database, before anything has touched the default coordinate-system table (duckdb-wasm#2199)
+# group: [geo]
+
+query I
+SELECT 'POINT(0 0)'::GEOMETRY::GEOMETRY('OGC:CRS84');
+----
+POINT (0 0)
+
+query I
+SELECT 'POINT(0 0)'::GEOMETRY::GEOMETRY('OGC:CRS83');
+----
+POINT (0 0)

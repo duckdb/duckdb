@@ -22,6 +22,8 @@ struct CTEFilterDependency {
 	}
 
 	bool MatchesConsumers(const vector<reference<LogicalCTERef>> &references) const;
+	//! Discard guarantees before transformations that do not preserve consumer identity.
+	static void Clear(LogicalOperator &op);
 
 	TableIndex row_scan;
 	TableIndex domain_scan;

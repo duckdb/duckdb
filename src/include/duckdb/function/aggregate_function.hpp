@@ -9,7 +9,7 @@
 #pragma once
 
 #include "duckdb/common/array.hpp"
-#include "duckdb/common/enums/optimizer_type.hpp"
+#include "duckdb/common/enums/collation_type.hpp"
 #include "duckdb/common/vector_operations/aggregate_executor.hpp"
 #include "duckdb/function/aggregate_state.hpp"
 #include "duckdb/function/aggregate_state_layout.hpp"
@@ -17,6 +17,8 @@
 #include "duckdb/planner/expression.hpp"
 
 namespace duckdb {
+
+enum class OptimizerType : uint32_t;
 
 class BufferManager;
 class FunctionBinder;
@@ -64,14 +66,20 @@ public:
 	// Defined out-of-line: converting to the BindFunctionInput base requires the complete BoundAggregateFunction.
 	BindAggregateFunctionInput(ClientContext &context_p, BoundAggregateFunction &bound_function_p,
 	                           vector<unique_ptr<Expression>> &arguments_p, optional_ptr<Binder> binder_p = nullptr,
-	                           optional_ptr<const DecimalWidthLimit> decimal_width_limit_p = nullptr);
+	                           optional_ptr<const DecimalWidthLimit> decimal_width_limit_p = nullptr,
+	                           bool arguments_collated_p = false);
 
 	BoundAggregateFunction &GetBoundFunction() const {
 		return bound_function;
 	}
+	//! The collations to push into the arguments: arguments bound before do not get the default collation again
+	CollationType GetCollationType() const {
+		return arguments_collated ? CollationType::EXPLICIT_COLLATIONS : CollationType::ALL_COLLATIONS;
+	}
 
 private:
 	BoundAggregateFunction &bound_function;
+	bool arguments_collated;
 };
 
 class FunctionExpression;
@@ -132,6 +140,8 @@ typedef void (*aggregate_window_batch_t)(AggregateInputData &aggr_input_data, co
                                          const SubFrames *subframes_per_row, idx_t count, Vector &result,
                                          idx_t row_idx);
 
+//! Creates the state the custom window callbacks run on, in place of an aggregate state (optional)
+typedef unique_ptr<FunctionLocalState> (*aggregate_init_window_state_t)(AggregateStateInput &input);
 //! The type used for initializing shared complex/custom windowed aggregate state (optional)
 typedef void (*aggregate_wininit_t)(AggregateInputData &aggr_input_data, const WindowPartitionInput &partition,
                                     data_ptr_t g_state);
@@ -163,14 +173,15 @@ enum class AggregateRewritePolicy : uint8_t {
 //! dest_buffer (state i at offset i * layout.total_state_size).
 struct AggregateImportInputData {
 	AggregateImportInputData(const AggregateStateLayout &layout, const Vector &input_vec, data_ptr_t dest_buffer,
-	                         ArenaAllocator &allocator)
-	    : layout(layout), input_vec(input_vec), dest_buffer(dest_buffer), allocator(allocator) {
+	                         ArenaAllocator &allocator, optional_ptr<const FunctionData> bind_data)
+	    : layout(layout), input_vec(input_vec), dest_buffer(dest_buffer), allocator(allocator), bind_data(bind_data) {
 	}
 
 	const AggregateStateLayout &layout;
 	const Vector &input_vec;
 	data_ptr_t dest_buffer;
 	ArenaAllocator &allocator;
+	optional_ptr<const FunctionData> bind_data;
 };
 
 //! The counterpart of export_aggregate_state, for states a static field layout cannot describe (e.g. a hash map).
@@ -199,6 +210,9 @@ enum class AggregateDestructorType {
 };
 
 class AggregateFunctionCallbacks {
+public:
+	DUCKDB_API AggregateFunctionCallbacks();
+
 public:
 	// clang-format off
 	bool HasBindCallback() const { return bind != nullptr; }
@@ -254,6 +268,10 @@ public:
 	aggregate_window_batch_t GetWindowBatchCallback() const { return window_batch; }
 	void SetWindowBatchCallback(aggregate_window_batch_t callback) { window_batch = callback; }
 
+	bool HasInitWindowStateCallback() const { return init_window_state != nullptr; }
+	aggregate_init_window_state_t GetInitWindowStateCallback() const { return init_window_state; }
+	void SetInitWindowStateCallback(aggregate_init_window_state_t callback) { init_window_state = callback; }
+
 	bool HasStatisticsCallback() const { return statistics != nullptr; }
 	aggregate_statistics_t GetStatisticsCallback() const { return statistics; }
 	void SetStatisticsCallback(aggregate_statistics_t callback) { statistics = callback; }
@@ -273,17 +291,9 @@ public:
 	AggregateRewritePolicy GetRewritePolicy() const { return rewrite_policy; }
 	OptimizerType GetRewriteOptimizerType() const { return rewrite_optimizer_type; }
 	aggregate_rewrite_cost_t GetRewriteCostCallback() const { return rewrite_cost; }
-	void SetRewriteCallback(aggregate_rewrite_t callback, AggregateRewritePolicy policy,
-	                        OptimizerType optimizer_type = OptimizerType::INVALID,
-	                        aggregate_rewrite_cost_t cost = nullptr) {
-		D_ASSERT(callback);
-		D_ASSERT((policy == AggregateRewritePolicy::MANDATORY) == (optimizer_type == OptimizerType::INVALID));
-		D_ASSERT((policy == AggregateRewritePolicy::COST_BASED) == (cost != nullptr));
-		rewrite = callback;
-		rewrite_policy = policy;
-		rewrite_optimizer_type = optimizer_type;
-		rewrite_cost = cost;
-	}
+	DUCKDB_API void SetRewriteCallback(aggregate_rewrite_t callback, AggregateRewritePolicy policy);
+	DUCKDB_API void SetRewriteCallback(aggregate_rewrite_t callback, AggregateRewritePolicy policy,
+	                                   OptimizerType optimizer_type, aggregate_rewrite_cost_t cost = nullptr);
 
 public:
 	//! The hashed aggregate state sizing function
@@ -306,6 +316,8 @@ public:
 	aggregate_wininit_t window_init = nullptr;
 	//! Batched windowed aggregate function (may be null; preferred when set)
 	aggregate_window_batch_t window_batch = nullptr;
+	//! Creates the state of the custom window callbacks (may be null, then they run on an aggregate state)
+	aggregate_init_window_state_t init_window_state = nullptr;
 
 	//! The bind function (may be null)
 	bind_aggregate_function_t bind = nullptr;
@@ -327,10 +339,12 @@ public:
 	//! Optional logical-plan rewrite for aggregates represented by multiple aggregate stages.
 	aggregate_rewrite_t rewrite = nullptr;
 	AggregateRewritePolicy rewrite_policy = AggregateRewritePolicy::UNCONDITIONAL;
-	OptimizerType rewrite_optimizer_type = OptimizerType::INVALID;
+	OptimizerType rewrite_optimizer_type;
 	aggregate_rewrite_cost_t rewrite_cost = nullptr;
 
 	aggregate_get_state_type_t get_state_type = nullptr;
+	//! The plain read of the finalized value, set by UseStateLayoutFinalize
+	optional_ptr<const AggregateStateValueRead> state_value_read;
 
 	//! Explicit state export/import callbacks for states a static field layout cannot describe (e.g. a hash map).
 	//! Must be set together; export acts as the finalize in state-export mode.
@@ -355,8 +369,14 @@ public:
 	//! Whether an aggregate is holistic (e.g., don't use it for window segment trees...)
 	bool is_holistic = false;
 
+	//! Whether a holistic aggregate still uses the window segment and distinct trees (each level copies its input)
+	bool allow_window_trees = false;
+
 	//! Whether combining can leave the target referencing the source's memory
 	AggregateCombineSourceRetention combine_source_retention = AggregateCombineSourceRetention::MAY_RETAIN;
+
+	//! Whether the streaming window may compute the aggregate, updating one running state with every row
+	bool can_stream = true;
 
 	bool operator==(const AggregateFunctionProperties &rhs) const;
 	bool operator!=(const AggregateFunctionProperties &rhs) const;
@@ -408,9 +428,17 @@ public: // Properties
 	auto IsHolistic() const -> bool { return properties.is_holistic; }
 	auto SetIsHolistic(bool value) -> void { properties.is_holistic = value; }
 
+	//! Whether a holistic aggregate still uses the window segment and distinct trees (each level copies its input)
+	auto AllowsWindowTrees() const -> bool { return properties.allow_window_trees; }
+	auto SetAllowsWindowTrees(bool value) -> void { properties.allow_window_trees = value; }
+
 	//! Whether combining can leave the target referencing the source's memory
 	auto GetCombineSourceRetention() const -> AggregateCombineSourceRetention { return properties.combine_source_retention; }
 	auto SetCombineSourceRetention(AggregateCombineSourceRetention value) -> void { properties.combine_source_retention = value; }
+
+	//! Whether the streaming window may compute the aggregate, updating one running state with every row
+	auto CanStream() const -> bool { return properties.can_stream; }
+	auto SetCanStream(bool value) -> void { properties.can_stream = value; }
 
 	// Derived properties
 	bool CanAggregate() const { return callbacks.update || callbacks.combine || callbacks.finalize; }
@@ -453,6 +481,10 @@ public: // Callbacks
 	auto GetStateFinalizeCallback() const -> aggregate_finalize_t { return callbacks.finalize; }
 	auto SetStateFinalizeCallback(aggregate_finalize_t callback) -> void { callbacks.finalize = callback; }
 
+	auto GetStateValueRead() const -> optional_ptr<const AggregateStateValueRead> { return callbacks.state_value_read; }
+	//! Whether the finalize is the plain read of GetStateValueRead
+	auto HasStateLayoutFinalize() const -> bool { return callbacks.state_value_read && callbacks.finalize == callbacks.state_value_read->finalize; }
+
 	auto HasInitLocalStateFinalizeCallback() const -> bool { return callbacks.init_local_state_finalize != nullptr; }
 	auto GetInitLocalStateFinalizeCallback() const -> aggregate_init_local_state_finalize_t { return callbacks.init_local_state_finalize; }
 	auto SetInitLocalStateFinalizeCallback(aggregate_init_local_state_finalize_t callback) -> void { callbacks.init_local_state_finalize = callback; }
@@ -468,6 +500,10 @@ public: // Callbacks
 	auto HasWindowBatchCallback() const -> bool { return callbacks.window_batch != nullptr; }
 	auto GetWindowBatchCallback() const -> aggregate_window_batch_t { return callbacks.window_batch; }
 	auto SetWindowBatchCallback(aggregate_window_batch_t callback) -> void { callbacks.window_batch = callback; }
+
+	bool HasInitWindowStateCallback() const { return callbacks.init_window_state != nullptr; }
+	aggregate_init_window_state_t GetInitWindowStateCallback() const { return callbacks.init_window_state; }
+	void SetInitWindowStateCallback(aggregate_init_window_state_t callback) { callbacks.init_window_state = callback; }
 
 	auto HasStatisticsCallback() const -> bool { return callbacks.statistics != nullptr; }
 	auto GetStatisticsCallback() const -> aggregate_statistics_t { return callbacks.statistics; }
@@ -488,8 +524,10 @@ public: // Callbacks
 	auto GetRewritePolicy() const -> AggregateRewritePolicy { return callbacks.rewrite_policy; }
 	auto GetRewriteOptimizerType() const -> OptimizerType { return callbacks.rewrite_optimizer_type; }
 	auto GetRewriteCostCallback() const -> aggregate_rewrite_cost_t { return callbacks.rewrite_cost; }
-	auto SetRewriteCallback(aggregate_rewrite_t callback, AggregateRewritePolicy policy,
-	                        OptimizerType optimizer_type = OptimizerType::INVALID,
+	auto SetRewriteCallback(aggregate_rewrite_t callback, AggregateRewritePolicy policy) -> void {
+		callbacks.SetRewriteCallback(callback, policy);
+	}
+	auto SetRewriteCallback(aggregate_rewrite_t callback, AggregateRewritePolicy policy, OptimizerType optimizer_type,
 	                        aggregate_rewrite_cost_t cost = nullptr) -> void {
 		callbacks.SetRewriteCallback(callback, policy, optimizer_type, cost);
 	}
@@ -684,13 +722,63 @@ public:
 		}
 	}
 
+	//! Finalizes a function by the plain read its STATE layout describes; the layout must hold a single scalar value
+	//! stored like the function's return type. Used for operations that define no Finalize.
+	template <class STATE>
+	static void UseStateLayoutFinalize(AggregateFunction &function) {
+		CheckStateLayoutResult<STATE>(function.GetReturnType().InternalType());
+		auto &read = StateValueRead<STATE>();
+		function.callbacks.state_value_read = &read;
+		function.callbacks.finalize = read.finalize;
+	}
+	//! The read of STATE, derived from its layout once
+	template <class STATE>
+	static const AggregateStateValueRead &StateValueRead() {
+		static_assert(HasScalarStateLayoutValue<STATE>::value,
+		              "UseStateLayoutFinalize needs a state layout holding a single scalar value");
+		if constexpr (HasStructStateType<STATE>::value) {
+			static const auto read =
+			    AggregateStateValueRead::FromField(BuildStateField<typename STATE::STATE_TYPE>(), sizeof(STATE));
+			return read;
+		} else {
+			static const auto read = AggregateStateValueRead::FromField(BuildStateField<STATE>(), sizeof(STATE));
+			return read;
+		}
+	}
+	//! Throws when the scalar value of the STATE layout is not stored as result_type
+	template <class STATE>
+	static void CheckStateLayoutResult(PhysicalType result_type) {
+		static_assert(HasScalarStateLayoutValue<STATE>::value,
+		              "UseStateLayoutFinalize needs a state layout holding a single scalar value");
+		using VALUE_TYPE = typename StateLayoutValue<STATE>::type;
+		if (!StorageTypeCompatible<VALUE_TYPE>(result_type)) {
+			throw InternalException("UseStateLayoutFinalize: a state value stored as %s cannot finalize to %s",
+			                        TypeIdToString(GetTypeId<VALUE_TYPE>()), TypeIdToString(result_type));
+		}
+	}
+
+	template <class STATE, class RESULT_TYPE, class OP>
+	static void WireFinalize(AggregateFunction &result) {
+		if constexpr (OperationHasFinalize<STATE, RESULT_TYPE, OP>::value) {
+			result.callbacks.finalize = AggregateFunction::StateFinalize<STATE, RESULT_TYPE, OP>;
+		} else {
+			if constexpr (HasScalarStateLayoutValue<STATE>::value) {
+				static_assert(sizeof(typename StateLayoutValue<STATE>::type) == sizeof(RESULT_TYPE),
+				              "the state value of an operation without Finalize must have the width of RESULT_TYPE");
+			}
+			CheckStateLayoutResult<STATE>(GetTypeId<RESULT_TYPE>());
+			UseStateLayoutFinalize<STATE>(result);
+		}
+	}
+
 	template <class STATE, class RESULT_TYPE, class OP>
 	static AggregateFunction NullaryAggregate(const LogicalType &return_type) {
 		AggregateFunction result(
 		    Identifier(), {}, return_type, AggregateFunction::StateSize<STATE>,
 		    AggregateFunction::StateInitialize<STATE, OP>, AggregateFunction::NullaryScatterUpdate<STATE, OP>,
-		    AggregateFunction::StateCombine<STATE, OP>, AggregateFunction::StateFinalize<STATE, RESULT_TYPE, OP>,
-		    FunctionNullHandling::DEFAULT_NULL_HANDLING, AggregateFunction::NullaryClusterUpdate<STATE, OP>);
+		    AggregateFunction::StateCombine<STATE, OP>, nullptr, FunctionNullHandling::DEFAULT_NULL_HANDLING,
+		    AggregateFunction::NullaryClusterUpdate<STATE, OP>);
+		WireFinalize<STATE, RESULT_TYPE, OP>(result);
 		WireStructStateType<STATE>(result);
 		return result;
 	}
@@ -703,9 +791,9 @@ public:
 		AggregateFunction result(Identifier(), {input_type}, return_type, AggregateFunction::StateSize<STATE>,
 		                         AggregateFunction::StateInitialize<STATE, OP, destructor_type>,
 		                         AggregateFunction::UnaryScatterUpdate<STATE, INPUT_TYPE, OP>,
-		                         AggregateFunction::StateCombine<STATE, OP>,
-		                         AggregateFunction::StateFinalize<STATE, RESULT_TYPE, OP>, null_handling,
+		                         AggregateFunction::StateCombine<STATE, OP>, nullptr, null_handling,
 		                         UnaryClusterUpdateCallback<STATE, INPUT_TYPE, OP>());
+		WireFinalize<STATE, RESULT_TYPE, OP>(result);
 		// automatically wire up the destructor if the operation defines a Destroy method
 		if constexpr (OperationHasDestroy<STATE, OP>::value) {
 			result.callbacks.destructor = AggregateFunction::StateDestroy<STATE, OP>;
@@ -766,6 +854,16 @@ public:
 	struct OperationHasInitialize : std::false_type {};
 	template <class STATE, class OP>
 	struct OperationHasInitialize<STATE, OP, initialize_void_t<decltype(OP::Initialize(std::declval<STATE &>()))>>
+	    : std::true_type {};
+
+	//! Detects whether "OP" provides a "Finalize<RESULT_TYPE, STATE>(STATE &, RESULT_TYPE &, AggregateFinalizeData &)"
+	template <class STATE, class RESULT_TYPE, class OP, class = void>
+	struct OperationHasFinalize : std::false_type {};
+	template <class STATE, class RESULT_TYPE, class OP>
+	struct OperationHasFinalize<
+	    STATE, RESULT_TYPE, OP,
+	    initialize_void_t<decltype(OP::template Finalize<RESULT_TYPE, STATE>(
+	        std::declval<STATE &>(), std::declval<RESULT_TYPE &>(), std::declval<AggregateFinalizeData &>()))>>
 	    : std::true_type {};
 
 	//! Detects whether "OP" provides a "Destroy(STATE &, AggregateInputData &)" method
@@ -933,18 +1031,14 @@ public:
 	const LogicalType &GetLogicalReturnType() const {
 		return logical_return_type;
 	}
-	AggregateStateLayout GetStateType(optional_ptr<const FunctionData> bind_data) const {
-		D_ASSERT(callbacks.get_state_type);
-		AggregateLayoutInput input(*this, bind_data);
-		return callbacks.get_state_type(input);
+	//! Whether EXPORT_STATE replaced the return type
+	bool ReturnsExportedState() const {
+		return GetReturnType().IsAggregateState() && GetReturnType() != logical_return_type;
 	}
+	DUCKDB_API AggregateStateLayout GetStateType(optional_ptr<const FunctionData> bind_data) const;
 
 	//! Sizes an aggregate state by constructing an AggregateStateInput and invoking the state-size callback
-	idx_t GetStateSize(optional_ptr<const FunctionData> bind_data) const {
-		D_ASSERT(callbacks.state_size);
-		AggregateStateInput input(*this, bind_data);
-		return callbacks.state_size(input);
-	}
+	DUCKDB_API idx_t GetStateSize(optional_ptr<const FunctionData> bind_data) const;
 
 private:
 	void SetLogicalArguments(vector<LogicalType> arguments_p) {
@@ -978,7 +1072,7 @@ inline AggregateStateLayout AggregateFunction::StructStateLayout(AggregateLayout
 	using ST = typename STATE::STATE_TYPE;
 	auto &bound = input.function;
 	AggregateStateLayout layout;
-	if (bound.GetReturnType().IsAggregateState()) {
+	if (bound.ReturnsExportedState()) {
 		// the function has been modified for state export (see ExportAggregateFunction::SetStateExport) -
 		// its return type IS the state type already
 		layout.type = bound.GetReturnType();

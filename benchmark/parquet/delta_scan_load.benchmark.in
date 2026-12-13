@@ -1,0 +1,8 @@
+require parquet
+
+cache parquet_delta_scan_10m.parquet
+
+load
+COPY (SELECT i % 1000 AS k, (i * 3 + i % 7)::BIGINT AS n, repeat('payload ', 8) || i::VARCHAR AS s
+      FROM range(10000000) t(i))
+TO '${BENCHMARK_DIR}/parquet_delta_scan_10m.parquet' (FORMAT parquet, PARQUET_VERSION v2, DICTIONARY_SIZE_LIMIT 0);

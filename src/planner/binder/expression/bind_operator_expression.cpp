@@ -106,7 +106,7 @@ BindResult ExpressionBinder::BindGroupingFunction(OperatorExpression &op, idx_t 
 //! step. Unlike BindFunction it accepts only a scalar function: a macro shadowing the operator's
 //! backing name (say, a user macro called struct_extract) cannot be handed already-bound children, so
 //! it is reported rather than invoked.
-BindResult ExpressionBinder::BindOperatorAsFunction(OperatorExpression &op, const Identifier &function_name,
+BindResult ExpressionBinder::BindOperatorAsFunction(OperatorExpression &op, const QualifiedName &function_name,
                                                     vector<unique_ptr<Expression>> children) {
 	if (binder.GetBindingMode() == BindingMode::EXTRACT_NAMES ||
 	    binder.GetBindingMode() == BindingMode::EXTRACT_QUALIFIED_NAMES) {
@@ -116,7 +116,7 @@ BindResult ExpressionBinder::BindOperatorAsFunction(OperatorExpression &op, cons
 	lookup.SetQueryLocation(op.GetQueryLocation());
 	auto &func = BindFunction(lookup);
 	if (func.type != CatalogType::SCALAR_FUNCTION_ENTRY) {
-		throw BinderException(op, "%s is not a scalar function", function_name.GetIdentifierName());
+		throw BinderException(op, "%s is not a scalar function", function_name.Name().GetIdentifierName());
 	}
 
 	ErrorData error;
@@ -166,7 +166,7 @@ BindResult ExpressionBinder::BindExpression(OperatorExpression &op, idx_t depth)
 		// GROUPING reports on the groups of a query, so it belongs to the innermost level that groups
 		// by all of its arguments
 		if (!binder.GetEnclosingScopes().empty()) {
-			vector<reference<ParsedExpression>> children;
+			auto children = vector<reference<ParsedExpression>>::WithCapacity(op.GetChildren().size());
 			for (auto &child : op.GetChildren()) {
 				children.push_back(*child);
 			}
@@ -181,7 +181,6 @@ BindResult ExpressionBinder::BindExpression(OperatorExpression &op, idx_t depth)
 	// Bind the children of the operator expression. We already create bound expressions.
 	// Only those children that trigger an error are not yet bound.
 	ErrorData error;
-	vector<unique_ptr<Expression>> children;
 	if (operator_type == ExpressionType::OPERATOR_TRY) {
 		D_ASSERT(op.GetChildren().size() == 1);
 		auto &try_child = op.GetChildrenMutable()[0];
@@ -191,6 +190,7 @@ BindResult ExpressionBinder::BindExpression(OperatorExpression &op, idx_t depth)
 			return BindTrySubquery(op, depth);
 		}
 	}
+	auto children = vector<unique_ptr<Expression>>::WithCapacity(op.GetChildren().size());
 	if (operator_type == ExpressionType::OPERATOR_TRY || operator_type == ExpressionType::OPERATOR_HAS_ERROR) {
 		D_ASSERT(op.GetChildren().size() == 1);
 		const auto was_inside_try = inside_try;
@@ -218,9 +218,15 @@ BindResult ExpressionBinder::BindExpression(OperatorExpression &op, idx_t depth)
 		if (b_exp_type.id() == LogicalTypeId::MAP) {
 			function_name = "map_extract_value";
 		} else if (b_exp_type.IsJSONType() && children.size() == 2) {
+			auto &i_exp = *children[1];
+			const auto &key_type = i_exp.GetReturnType();
+			if (key_type.id() == LogicalTypeId::VARCHAR && !key_type.IsJSONType()) {
+				QualifiedName subscript(Identifier::SystemCatalog(), Identifier::DefaultSchema(),
+				                        Identifier("__internal_json_subscript"));
+				return BindOperatorAsFunction(op, subscript, std::move(children));
+			}
 			function_name = "json_extract";
 			// Make sure we only extract array elements, not fields, by adding the $[] syntax
-			auto &i_exp = *children[1];
 			if (i_exp.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT &&
 			    !i_exp.Cast<BoundConstantExpression>().GetValue().IsNull()) {
 				auto &const_exp = i_exp.Cast<BoundConstantExpression>();
@@ -231,8 +237,9 @@ BindResult ExpressionBinder::BindExpression(OperatorExpression &op, idx_t depth)
 					children[1] = const_exp.WithValue(Value(StringUtil::Format("$[%lld]", index)));
 				} else if (const_exp.GetReturnType().id() == LogicalType::VARCHAR) {
 					// Field extraction
-					children[1] =
-					    const_exp.WithValue(Value(StringUtil::Format("$.\"%s\"", const_exp.GetValue().ToString())));
+					auto key = StringUtil::Replace(const_exp.GetValue().ToString(), "\\", "\\\\");
+					key = StringUtil::Replace(key, "\"", "\\\"");
+					children[1] = const_exp.WithValue(Value("$.\"" + key + "\""));
 				}
 			}
 		} else if (b_exp_type.id() == LogicalTypeId::VARIANT && children.size() == 2) {
@@ -288,8 +295,9 @@ BindResult ExpressionBinder::BindExpression(OperatorExpression &op, idx_t depth)
 			if (name_exp.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
 				auto &const_exp = name_exp.Cast<BoundConstantExpression>();
 				if (!const_exp.GetValue().IsNull()) {
-					children[1] =
-					    const_exp.WithValue(Value(StringUtil::Format("$.\"%s\"", const_exp.GetValue().ToString())));
+					auto key = StringUtil::Replace(const_exp.GetValue().ToString(), "\\", "\\\\");
+					key = StringUtil::Replace(key, "\"", "\\\"");
+					children[1] = const_exp.WithValue(Value("$.\"" + key + "\""));
 				}
 			}
 		} else if (extract_expr_type.id() == LogicalTypeId::GEOMETRY ||
@@ -343,10 +351,8 @@ BindResult ExpressionBinder::BindExpression(OperatorExpression &op, idx_t depth)
 		}
 	}
 
-	auto result = make_uniq<BoundOperatorExpression>(op.GetExpressionType(), result_type);
-	for (auto &child : children) {
-		result->GetChildrenMutable().push_back(std::move(child));
-	}
+	auto result =
+	    make_uniq<BoundOperatorExpression>(op.GetExpressionType(), std::move(result_type), std::move(children));
 	return BindResult(std::move(result));
 }
 

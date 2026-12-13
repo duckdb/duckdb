@@ -1,9 +1,11 @@
 #include "catch.hpp"
 #include "test_helpers.hpp"
 #include "duckdb/common/checksum.hpp"
+#include "duckdb/function/type_constructor.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/planner/logical_operator.hpp"
 #include "duckdb/main/connection_manager.hpp"
+#include "duckdb/main/database_manager.hpp"
 #include "duckdb/main/valid_checker.hpp"
 #include "duckdb/parser/statement/logical_plan_statement.hpp"
 #include "duckdb/main/statement_iterator.hpp"
@@ -29,6 +31,22 @@ TEST_CASE("Test comment in CPP API", "[api]") {
 	con.Query("--ups");
 	//! Should not crash
 	REQUIRE(1);
+}
+
+TEST_CASE("Test TypeArgument names", "[api]") {
+	TypeArgument literal("width", Value::INTEGER(1));
+	REQUIRE(literal.HasName());
+	REQUIRE(literal.IsNamed("width"));
+
+	string name = "scale";
+	TypeArgument from_string(name, Value::INTEGER(2), QueryLocation());
+	REQUIRE(from_string.IsNamed("scale"));
+
+	// a string name is positional when empty, an Identifier name is named even when empty
+	REQUIRE(!TypeArgument("", Value::INTEGER(3)).HasName());
+	REQUIRE(!TypeArgument(string(), Value::INTEGER(3)).HasName());
+	REQUIRE(!TypeArgument(Identifier(), Value::INTEGER(3)).HasName());
+	REQUIRE(TypeArgument(Identifier(string()), Value::INTEGER(3)).HasName());
 }
 
 TEST_CASE("Test StarExpression replace_list parameter", "[api]") {
@@ -582,7 +600,7 @@ TEST_CASE("Extract the plan of joins the optimizer rewrites", "[api]") {
 	    "JOIN p AS p3 ON k2.p2 = p3.pid JOIN interest AS i ON i.pid = p3.pid "
 	    "ANTI JOIN knows AS k3 ON k3.p1 = p1.pid AND k3.p2 = p3.pid"};
 	for (auto &query : queries) {
-		auto plan = con.ExtractPlan(query);
+		auto plan = TestExtractPlan(con, query);
 		REQUIRE(plan);
 		auto result = con.Query(query);
 		REQUIRE_NO_FAIL(*result);
@@ -593,11 +611,6 @@ TEST_CASE("Extract the plan of joins the optimizer rewrites", "[api]") {
 TEST_CASE("Test connection API", "[api]") {
 	DuckDB db(nullptr);
 	Connection con(db);
-
-	// extract a plan node
-	REQUIRE_NOTHROW(con.ExtractPlan("SELECT 42"));
-	// can only extract one statement at a time
-	REQUIRE_THROWS(con.ExtractPlan("SELECT 42; SELECT 84"));
 
 	// append to a table
 	con.Query("CREATE TABLE integers(i integer);");
@@ -716,22 +729,9 @@ TEST_CASE("Test parser tokenize of words the grammar matches literally", "[api]"
 }
 
 TEST_CASE("Test opening an invalid database file", "[api]") {
-	duckdb::unique_ptr<DuckDB> db;
-	bool success = false;
-	try {
-		db = make_uniq<DuckDB>("duckdb:data/parquet-testing/blob.parquet");
-		success = true;
-	} catch (std::exception &ex) {
-		REQUIRE(StringUtil::Contains(ex.what(), "DuckDB"));
-	}
-	REQUIRE(!success);
-	try {
-		db = make_uniq<DuckDB>("duckdb:data/parquet-testing/h2oai/h2oai_group_small.parquet");
-		success = true;
-	} catch (std::exception &ex) {
-		REQUIRE(StringUtil::Contains(ex.what(), "DuckDB"));
-	}
-	REQUIRE(!success);
+	REQUIRE_THROWS_WITH(DuckDB("duckdb:data/parquet-testing/blob.parquet"), Catch::Contains("DuckDB"));
+	REQUIRE_THROWS_WITH(DuckDB("duckdb:data/parquet-testing/h2oai/h2oai_group_small.parquet"),
+	                    Catch::Contains("DuckDB"));
 }
 
 TEST_CASE("Test opening a database with invalid metadata block index", "[api]") {
@@ -777,14 +777,7 @@ TEST_CASE("Test opening a database with invalid metadata block index", "[api]") 
 	REQUIRE(file.good());
 	file.close();
 
-	bool success = false;
-	try {
-		DuckDB db(path);
-		success = true;
-	} catch (std::exception &ex) {
-		REQUIRE(StringUtil::Contains(ex.what(), "Metadata block index"));
-	}
-	REQUIRE(!success);
+	REQUIRE_THROWS_WITH(make_uniq<DuckDB>(path), Catch::Contains("Metadata block index"));
 	TestDeleteFile(path);
 }
 
@@ -947,9 +940,37 @@ TEST_CASE("Test an extracted EXECUTE plan still has types after an optimization 
 	DuckDB db(nullptr);
 	Connection con(db);
 	con.Query("PREPARE test AS SELECT 42::INTEGER;");
-	const auto query_plan = con.ExtractPlan("EXECUTE test");
+	const auto query_plan = TestExtractPlan(con, "EXECUTE test");
 	REQUIRE((query_plan->types.size() == 1));
 	REQUIRE((query_plan->types[0].id() == LogicalTypeId::INTEGER));
+}
+
+TEST_CASE("Test destroying an extracted read_duckdb plan inside its transaction", "[api]") {
+	auto db_path = TestCreatePath("extract_plan_read_duckdb.db");
+	TestDeleteFile(db_path);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("ATTACH '" + db_path + "' AS source"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE source.t AS SELECT range AS i FROM range(10)"));
+	REQUIRE_NO_FAIL(con.Query("DETACH source"));
+
+	// the plan holds the reader that attached the database file while binding - destroying the plan detaches the file
+	const auto query = "SELECT * FROM read_duckdb('" + db_path + "')";
+	auto &db_manager = DatabaseManager::Get(*con.context);
+	const auto database_count = db_manager.GetDatabases().size();
+	for (auto commit : {true, false}) {
+		REQUIRE_NOTHROW(con.BeginTransaction());
+		auto plan = TestExtractPlan(con, query);
+		REQUIRE(db_manager.GetDatabases().size() == database_count + 1);
+		plan.reset();
+		REQUIRE(db_manager.GetDatabases().size() == database_count);
+		if (commit) {
+			REQUIRE_NOTHROW(con.Commit());
+		} else {
+			REQUIRE_NOTHROW(con.Rollback());
+		}
+		REQUIRE(db_manager.GetDatabases().size() == database_count);
+	}
 }
 
 static bool HasFlippedDelimJoin(const LogicalOperator &op) {

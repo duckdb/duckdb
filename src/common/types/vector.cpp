@@ -432,7 +432,9 @@ string Vector::ToString() const {
 	auto count = size();
 	string retval =
 	    VectorTypeToString(GetVectorType()) + " " + GetType().ToString() + ": " + to_string(count) + " = [ ";
-	retval += Buffer().ToString(GetType(), count);
+	if (buffer) {
+		retval += Buffer().ToString(GetType(), count);
+	}
 	retval += "]";
 	return retval;
 }
@@ -466,6 +468,7 @@ void Vector::ToUnifiedFormat(idx_t count, UnifiedVectorFormat &format) const {
 
 void Vector::ToUnifiedFormat(UnifiedVectorFormat &format) const {
 	format.physical_type = GetType().InternalType();
+	format.owned_sel = SelectionVector();
 	auto vtype = GetVectorType();
 	if (vtype != VectorType::FLAT_VECTOR && vtype != VectorType::CONSTANT_VECTOR &&
 	    vtype != VectorType::DICTIONARY_VECTOR) {
