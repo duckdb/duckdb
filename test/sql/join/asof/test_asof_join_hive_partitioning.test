@@ -1,0 +1,254 @@
+# name: test/sql/join/asof/test_asof_join_hive_partitioning.test
+# description: Test ASOF JOIN on Hive-partitioned Parquet tables with multiple equality partition keys
+# group: [asof]
+
+require parquet
+
+# Exact reproduction from issue #30255: 2 equality partition keys (default asof_loop_join_threshold)
+statement ok
+COPY (SELECT 1::INT AS p1, 1::INT AS p2, (100 + i)::INT AS t FROM range(100) r(i))
+  TO '{TEST_DIR}/repro_lhs' (FORMAT PARQUET, PARTITION_BY (p1, p2), OVERWRITE_OR_IGNORE);
+
+statement ok
+COPY (SELECT 1::INT AS p1, 1::INT AS p2, 50::INT AS t)
+  TO '{TEST_DIR}/repro_rhs' (FORMAT PARQUET, PARTITION_BY (p1, p2), OVERWRITE_OR_IGNORE);
+
+query I
+SELECT count(*) AS cnt
+FROM read_parquet('{TEST_DIR}/repro_lhs/**/*.parquet', hive_partitioning=true) l
+ASOF JOIN read_parquet('{TEST_DIR}/repro_rhs/**/*.parquet', hive_partitioning=true) r
+  ON l.p1 = r.p1 AND l.p2 = r.p2 AND l.t >= r.t;
+----
+100
+
+# Force PhysicalAsOfJoin for smaller datasets as well
+statement ok
+SET asof_loop_join_threshold = 0;
+
+# 3 equality partition keys
+statement ok
+COPY (SELECT 1::INT AS p1, 2::INT AS p2, 3::INT AS p3, (100 + i)::INT AS t FROM range(100) r(i))
+  TO '{TEST_DIR}/p3_lhs' (FORMAT PARQUET, PARTITION_BY (p1, p2, p3), OVERWRITE_OR_IGNORE);
+
+statement ok
+COPY (SELECT 1::INT AS p1, 2::INT AS p2, 3::INT AS p3, 50::INT AS t)
+  TO '{TEST_DIR}/p3_rhs' (FORMAT PARQUET, PARTITION_BY (p1, p2, p3), OVERWRITE_OR_IGNORE);
+
+query I
+SELECT count(*) AS cnt
+FROM read_parquet('{TEST_DIR}/p3_lhs/**/*.parquet', hive_partitioning=true) l
+ASOF JOIN read_parquet('{TEST_DIR}/p3_rhs/**/*.parquet', hive_partitioning=true) r
+  ON l.p1 = r.p1 AND l.p2 = r.p2 AND l.p3 = r.p3 AND l.t >= r.t;
+----
+100
+
+# Multi-partition dataset with matching and non-matching partitions and multiple RHS timestamps per partition
+# LHS partitions: (1, 1), (1, 2), (2, 1)
+# RHS partitions: (1, 1), (1, 2), (2, 2)
+statement ok
+COPY (
+	SELECT * FROM (VALUES
+		(1, 1, 10, 'l1'),
+		(1, 1, 20, 'l2'),
+		(1, 1, 30, 'l3'),
+		(1, 2, 15, 'l4'),
+		(1, 2, 25, 'l5'),
+		(2, 1, 50, 'l6')
+	) v(p1, p2, t, lval)
+) TO '{TEST_DIR}/mp_lhs' (FORMAT PARQUET, PARTITION_BY (p1, p2), OVERWRITE_OR_IGNORE);
+
+statement ok
+COPY (
+	SELECT * FROM (VALUES
+		(1, 1, 10, 'r1'),
+		(1, 1, 25, 'r2'),
+		(1, 2, 20, 'r3'),
+		(2, 2, 5,  'r4')
+	) v(p1, p2, t, rval)
+) TO '{TEST_DIR}/mp_rhs' (FORMAT PARQUET, PARTITION_BY (p1, p2), OVERWRITE_OR_IGNORE);
+
+# INNER ASOF JOIN (>=)
+query IIITIT
+SELECT l.p1, l.p2, l.t, l.lval, r.t, r.rval
+FROM read_parquet('{TEST_DIR}/mp_lhs/**/*.parquet', hive_partitioning=true) l
+ASOF JOIN read_parquet('{TEST_DIR}/mp_rhs/**/*.parquet', hive_partitioning=true) r
+  ON l.p1 = r.p1 AND l.p2 = r.p2 AND l.t >= r.t
+ORDER BY l.p1, l.p2, l.t;
+----
+1	1	10	l1	10	r1
+1	1	20	l2	10	r1
+1	1	30	l3	25	r2
+1	2	25	l5	20	r3
+
+# INNER ASOF JOIN (>)
+query IIITIT
+SELECT l.p1, l.p2, l.t, l.lval, r.t, r.rval
+FROM read_parquet('{TEST_DIR}/mp_lhs/**/*.parquet', hive_partitioning=true) l
+ASOF JOIN read_parquet('{TEST_DIR}/mp_rhs/**/*.parquet', hive_partitioning=true) r
+  ON l.p1 = r.p1 AND l.p2 = r.p2 AND l.t > r.t
+ORDER BY l.p1, l.p2, l.t;
+----
+1	1	20	l2	10	r1
+1	1	30	l3	25	r2
+1	2	25	l5	20	r3
+
+# INNER ASOF JOIN (<=)
+query IIITIT
+SELECT l.p1, l.p2, l.t, l.lval, r.t, r.rval
+FROM read_parquet('{TEST_DIR}/mp_lhs/**/*.parquet', hive_partitioning=true) l
+ASOF JOIN read_parquet('{TEST_DIR}/mp_rhs/**/*.parquet', hive_partitioning=true) r
+  ON l.p1 = r.p1 AND l.p2 = r.p2 AND l.t <= r.t
+ORDER BY l.p1, l.p2, l.t;
+----
+1	1	10	l1	10	r1
+1	1	20	l2	25	r2
+1	2	15	l4	20	r3
+
+# INNER ASOF JOIN (<)
+query IIITIT
+SELECT l.p1, l.p2, l.t, l.lval, r.t, r.rval
+FROM read_parquet('{TEST_DIR}/mp_lhs/**/*.parquet', hive_partitioning=true) l
+ASOF JOIN read_parquet('{TEST_DIR}/mp_rhs/**/*.parquet', hive_partitioning=true) r
+  ON l.p1 = r.p1 AND l.p2 = r.p2 AND l.t < r.t
+ORDER BY l.p1, l.p2, l.t;
+----
+1	1	10	l1	25	r2
+1	1	20	l2	25	r2
+1	2	15	l4	20	r3
+
+# LEFT ASOF JOIN
+query IIITIT
+SELECT l.p1, l.p2, l.t, l.lval, r.t, r.rval
+FROM read_parquet('{TEST_DIR}/mp_lhs/**/*.parquet', hive_partitioning=true) l
+ASOF LEFT JOIN read_parquet('{TEST_DIR}/mp_rhs/**/*.parquet', hive_partitioning=true) r
+  ON l.p1 = r.p1 AND l.p2 = r.p2 AND l.t >= r.t
+ORDER BY l.p1, l.p2, l.t;
+----
+1	1	10	l1	10	r1
+1	1	20	l2	10	r1
+1	1	30	l3	25	r2
+1	2	15	l4	NULL	NULL
+1	2	25	l5	20	r3
+2	1	50	l6	NULL	NULL
+
+# RIGHT ASOF JOIN
+query IIITIIIT
+SELECT l.p1, l.p2, l.t, l.lval, r.p1, r.p2, r.t, r.rval
+FROM read_parquet('{TEST_DIR}/mp_lhs/**/*.parquet', hive_partitioning=true) l
+ASOF RIGHT JOIN read_parquet('{TEST_DIR}/mp_rhs/**/*.parquet', hive_partitioning=true) r
+  ON l.p1 = r.p1 AND l.p2 = r.p2 AND l.t >= r.t
+ORDER BY r.p1, r.p2, r.t, l.t NULLS LAST;
+----
+1	1	10	l1	1	1	10	r1
+1	1	20	l2	1	1	10	r1
+1	1	30	l3	1	1	25	r2
+1	2	25	l5	1	2	20	r3
+NULL	NULL	NULL	NULL	2	2	5	r4
+
+# FULL ASOF JOIN
+query IIITIIIT
+SELECT l.p1, l.p2, l.t, l.lval, r.p1, r.p2, r.t, r.rval
+FROM read_parquet('{TEST_DIR}/mp_lhs/**/*.parquet', hive_partitioning=true) l
+ASOF FULL JOIN read_parquet('{TEST_DIR}/mp_rhs/**/*.parquet', hive_partitioning=true) r
+  ON l.p1 = r.p1 AND l.p2 = r.p2 AND l.t >= r.t
+ORDER BY l.p1 NULLS LAST, l.p2 NULLS LAST, l.t NULLS LAST, r.p1, r.p2, r.t;
+----
+1	1	10	l1	1	1	10	r1
+1	1	20	l2	1	1	10	r1
+1	1	30	l3	1	1	25	r2
+1	2	15	l4	NULL	NULL	NULL	NULL
+1	2	25	l5	1	2	20	r3
+2	1	50	l6	NULL	NULL	NULL	NULL
+NULL	NULL	NULL	NULL	2	2	5	r4
+
+# SEMI ASOF JOIN
+query IIIT
+SELECT l.p1, l.p2, l.t, l.lval
+FROM read_parquet('{TEST_DIR}/mp_lhs/**/*.parquet', hive_partitioning=true) l
+ASOF SEMI JOIN read_parquet('{TEST_DIR}/mp_rhs/**/*.parquet', hive_partitioning=true) r
+  ON l.p1 = r.p1 AND l.p2 = r.p2 AND l.t >= r.t
+ORDER BY l.p1, l.p2, l.t;
+----
+1	1	10	l1
+1	1	20	l2
+1	1	30	l3
+1	2	25	l5
+
+# ANTI ASOF JOIN
+query IIIT
+SELECT l.p1, l.p2, l.t, l.lval
+FROM read_parquet('{TEST_DIR}/mp_lhs/**/*.parquet', hive_partitioning=true) l
+ASOF ANTI JOIN read_parquet('{TEST_DIR}/mp_rhs/**/*.parquet', hive_partitioning=true) r
+  ON l.p1 = r.p1 AND l.p2 = r.p2 AND l.t >= r.t
+ORDER BY l.p1, l.p2, l.t;
+----
+1	2	15	l4
+2	1	50	l6
+
+# Different partition key data types: VARCHAR and DATE, plus swapped Hive directory order on RHS
+statement ok
+COPY (
+	SELECT * FROM (VALUES
+		('us', DATE '2024-01-01', 100),
+		('us', DATE '2024-01-01', 200),
+		('eu', DATE '2024-01-02', 150)
+	) v(region, dt, t)
+) TO '{TEST_DIR}/typed_lhs' (FORMAT PARQUET, PARTITION_BY (region, dt), OVERWRITE_OR_IGNORE);
+
+statement ok
+COPY (
+	SELECT * FROM (VALUES
+		('us', DATE '2024-01-01', 50, 'q1'),
+		('us', DATE '2024-01-01', 150, 'q2'),
+		('eu', DATE '2024-01-02', 100, 'q3')
+	) v(region, dt, t, quote)
+) TO '{TEST_DIR}/typed_rhs' (FORMAT PARQUET, PARTITION_BY (dt, region), OVERWRITE_OR_IGNORE);
+
+query TTIIT
+SELECT l.region, l.dt, l.t, r.t, r.quote
+FROM read_parquet('{TEST_DIR}/typed_lhs/**/*.parquet', hive_partitioning=true) l
+ASOF JOIN read_parquet('{TEST_DIR}/typed_rhs/**/*.parquet', hive_partitioning=true) r
+  ON l.region = r.region AND l.dt = r.dt AND l.t >= r.t
+ORDER BY l.region, l.dt, l.t;
+----
+eu	2024-01-02	150	100	q3
+us	2024-01-01	100	50	q1
+us	2024-01-01	200	150	q2
+
+# NULL Hive partition keys: '=' must remain NULL-sensitive while IS NOT DISTINCT FROM matches NULLs
+statement ok
+COPY (
+	SELECT p1::INT AS p1, p2::INT AS p2, (100 + i)::INT AS t
+	FROM (VALUES (1, 1), (1, NULL)) p(p1, p2), range(10) r(i)
+) TO '{TEST_DIR}/null_lhs' (FORMAT PARQUET, PARTITION_BY (p1, p2), OVERWRITE_OR_IGNORE);
+
+statement ok
+COPY (
+	SELECT p1::INT AS p1, p2::INT AS p2, 50::INT AS t
+	FROM (VALUES (1, 1), (1, NULL)) p(p1, p2)
+) TO '{TEST_DIR}/null_rhs' (FORMAT PARQUET, PARTITION_BY (p1, p2), OVERWRITE_OR_IGNORE);
+
+query I
+SELECT count(*)
+FROM read_parquet('{TEST_DIR}/null_lhs/**/*.parquet', hive_partitioning=true) l
+ASOF JOIN read_parquet('{TEST_DIR}/null_rhs/**/*.parquet', hive_partitioning=true) r
+  ON l.p1 = r.p1 AND l.p2 = r.p2 AND l.t >= r.t;
+----
+10
+
+query I
+SELECT count(*)
+FROM read_parquet('{TEST_DIR}/null_lhs/**/*.parquet', hive_partitioning=true) l
+ASOF JOIN read_parquet('{TEST_DIR}/null_rhs/**/*.parquet', hive_partitioning=true) r
+  ON l.p1 = r.p1 AND l.p2 IS NOT DISTINCT FROM r.p2 AND l.t >= r.t;
+----
+20
+
+# Non-Parquet constant-vector inputs with 2 equality keys remain consistent
+query I
+SELECT count(*)
+FROM (SELECT 1::INT AS p1, 1::INT AS p2, (100 + i)::INT AS t FROM range(100) r(i)) l
+ASOF JOIN (SELECT 1::INT AS p1, 1::INT AS p2, 50::INT AS t) r
+  ON l.p1 = r.p1 AND l.p2 = r.p2 AND l.t >= r.t;
+----
+100

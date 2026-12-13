@@ -1026,36 +1026,40 @@ AsOfProbeBuffer::AsOfProbeBuffer(ClientContext &client, const PhysicalAsOfJoin &
 	rhs_match_sel.Initialize();
 	left_outer.Initialize(STANDARD_VECTOR_SIZE);
 
-	//	If we have equality predicates, set up the prefix data.
-	vector<LogicalType> prefix_types;
-	for (idx_t i = 0; i < op.conditions.size() - 1; ++i) {
-		const auto &cond = op.conditions[i];
-		const auto &type = cond.GetLHS().GetReturnType();
-		prefix_types.emplace_back(type);
-		SortKeyPrefixComparisonColumn col;
-		col.size = DConstants::INVALID_INDEX;
-		switch (type.InternalType()) {
-		case PhysicalType::VARCHAR:
-			// only the sort keys of VARCHAR are terminated by the first null byte - the sort keys of other string
-			// types (e.g., BLOB or GEOMETRY) can contain null bytes, so we have to decode them to measure their width
-			col.type = type.id() == LogicalTypeId::VARCHAR ? SortKeyPrefixComparisonType::VARCHAR
-			                                               : SortKeyPrefixComparisonType::NESTED;
-			break;
-		case PhysicalType::STRUCT:
-		case PhysicalType::LIST:
-		case PhysicalType::ARRAY:
-			col.type = SortKeyPrefixComparisonType::NESTED;
-			break;
-		default:
-			col.type = SortKeyPrefixComparisonType::FIXED;
-			col.size = 1 + GetTypeIdSize(type.InternalType());
-			break;
+	//	If we have equality predicates and the input is not already partitioned on them,
+	//	set up the prefix data. When partitioned (PartitionedSort), each bin holds a single
+	//	partition key value and the sort keys only contain the inequality ordering column.
+	if (op.partition_infos.empty()) {
+		vector<LogicalType> prefix_types;
+		for (const auto &part_expr : op.lhs_partitions) {
+			const auto &type = part_expr->GetReturnType();
+			prefix_types.emplace_back(type);
+			SortKeyPrefixComparisonColumn col;
+			col.size = DConstants::INVALID_INDEX;
+			switch (type.InternalType()) {
+			case PhysicalType::VARCHAR:
+				// only the sort keys of VARCHAR are terminated by the first null byte - the sort keys of other string
+				// types (e.g., BLOB or GEOMETRY) can contain null bytes, so we have to decode them to measure their
+				// width
+				col.type = type.id() == LogicalTypeId::VARCHAR ? SortKeyPrefixComparisonType::VARCHAR
+				                                               : SortKeyPrefixComparisonType::NESTED;
+				break;
+			case PhysicalType::STRUCT:
+			case PhysicalType::LIST:
+			case PhysicalType::ARRAY:
+				col.type = SortKeyPrefixComparisonType::NESTED;
+				break;
+			default:
+				col.type = SortKeyPrefixComparisonType::FIXED;
+				col.size = 1 + GetTypeIdSize(type.InternalType());
+				break;
+			}
+			prefix.columns.emplace_back(col);
 		}
-		prefix.columns.emplace_back(col);
-	}
-	if (!prefix_types.empty()) {
-		//	LHS, RHS
-		prefix.decoded.Initialize(client, prefix_types, 2);
+		if (!prefix_types.empty()) {
+			//	LHS, RHS
+			prefix.decoded.Initialize(client, prefix_types, 2);
+		}
 	}
 }
 
