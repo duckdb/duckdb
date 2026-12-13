@@ -1606,3 +1606,24 @@ TEST_CASE("GetTableNames resolves MERGE USING keys in matched actions", "[api]")
 	check("ta", "ta.k", "", "int_dep", 10);
 	check("ta", "sa.k", by_source, "text_dep", 20);
 }
+
+TEST_CASE("GetTableNames replays unpacked replacements beyond a derived table alias list", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE extra_table(v INTEGER); CREATE MACRO drop_arg(x) AS 42; "
+	                          "CREATE MACRO keep_arg(x) AS x"));
+	const string unpack = "*COLUMNS(* REPLACE ((SELECT max(v) FROM extra_table) AS b))";
+	const string source = " FROM (SELECT * FROM missing_input) q(a)";
+	const unordered_set<string> both {"missing_input", "extra_table"};
+	const unordered_set<string> input {"missing_input"};
+	for (bool qualified : {false, true}) {
+		CHECK(con.GetTableNames("SELECT list_value(" + unpack + ")" + source, qualified) == both);
+		CHECK(con.GetTableNames("SELECT abs(coalesce(" + unpack + ")) + 1" + source, qualified) == both);
+		CHECK(con.GetTableNames("SELECT 1" + source + " WHERE coalesce(" + unpack + ") > 0", qualified) == both);
+		CHECK(con.GetTableNames("SELECT sum(coalesce(" + unpack + ")) FILTER (WHERE true)" + source, qualified) ==
+		      both);
+		CHECK(con.GetTableNames("SELECT sum(coalesce(" + unpack + ")) OVER ()" + source, qualified) == both);
+		CHECK(con.GetTableNames("SELECT drop_arg(list_value(" + unpack + "))" + source, qualified) == input);
+		CHECK(con.GetTableNames("SELECT keep_arg(" + unpack + ")" + source, qualified) == input);
+	}
+}

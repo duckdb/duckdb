@@ -502,6 +502,33 @@ unique_ptr<ParsedExpression> BaseSelectBinder::TryRewriteQualifiedCountStar(cons
 	return result;
 }
 
+static bool CanInsertUnpackedColumn(Binder &binder, const ParsedExpression &expr) {
+	if (StarExpression::IsColumnsUnpacked(expr)) {
+		return true;
+	}
+	if (expr.GetExpressionClass() == ExpressionClass::FUNCTION) {
+		auto &function = expr.Cast<FunctionExpression>();
+		for (auto &arg : function.GetArguments()) {
+			if (!StarExpression::IsColumnsUnpacked(arg.GetExpression())) {
+				continue;
+			}
+			EntryLookupInfo lookup(CatalogType::SCALAR_FUNCTION_ENTRY, function.GetQualifiedName(),
+			                       QueryErrorContext(function.GetQueryLocation()));
+			auto entry = binder.GetCatalogEntry(lookup, OnEntryNotFound::RETURN_NULL);
+			// A hypothetical extra column must not change the arity of a positional macro.
+			if (entry && entry->type == CatalogType::MACRO_ENTRY) {
+				return false;
+			}
+			break;
+		}
+	}
+	bool can_insert = true;
+	ParsedExpressionIterator::EnumerateChildren(expr, [&](const ParsedExpression &child) {
+		can_insert = can_insert && CanInsertUnpackedColumn(binder, child);
+	});
+	return can_insert;
+}
+
 static bool CanReplayCoalesceOnce(Binder &binder, const FunctionExpression &function) {
 	EntryLookupInfo lookup(CatalogType::SCALAR_FUNCTION_ENTRY, function.GetQualifiedName(),
 	                       QueryErrorContext(function.GetQueryLocation()));
@@ -590,12 +617,13 @@ bool Binder::ExpandStarExpression(unique_ptr<ParsedExpression> expr,
 			continue;
 		}
 		const bool wrapped = wrapped_coalesce();
-		if (positions.empty() && wrapped) {
+		if (positions.empty() && CanInsertUnpackedColumn(*this, *expr)) {
 			// Aliases may cover every placeholder. Replay a possible extra column inside the original wrapper.
 			const auto position = expansion_info.fixed_column_ranges.prefix;
-			star_list.insert(star_list.begin() + position, ConstantExpression::Null());
+			const auto offset = NumericCast<decltype(star_list)::difference_type>(position);
+			star_list.insert(star_list.begin() + offset, ConstantExpression::Null());
 			auto dependency = CreateUnpackedStarDependency(*expr, star_list, *star, position, replacement, true);
-			star_list.erase(star_list.begin() + position);
+			star_list.erase(star_list.begin() + offset);
 			if (dependency) {
 				bind_dependency(std::move(dependency));
 			}
