@@ -190,3 +190,58 @@ TEST_CASE("Custom monotone increasing and decreasing functions over extended int
 		CheckCustomMonotoneDomain(con, "t_hi", "bucket_dec_hi", "-1::HUGEINT", constants);
 	}
 }
+
+static void NullZeroBigint(DataChunk &args, ExpressionState &, Vector &result) {
+	for (idx_t i = 0; i < args.size(); i++) {
+		auto v = args.data[0].GetValue(i);
+		result.SetValue(i, v.IsNull() ? Value::BIGINT(0) : v);
+	}
+}
+
+TEST_CASE("MonotonePreimageRule skips SPECIAL_HANDLING and infinity-preserving functions", "[api][monotone_preimage]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET explain_output = 'OPTIMIZED_ONLY'"));
+
+	// SPECIAL_HANDLING: NULL maps to 0, so rewriting to a plain column comparison would drop NULL rows
+	{
+		ScalarFunction null_zero("null_zero_bigint", {LogicalType::BIGINT}, LogicalType::BIGINT, NullZeroBigint);
+		null_zero.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
+		null_zero.SetUnaryArgProperties(ArgProperties().NonDecreasing());
+		RegisterCustomMonotone(con, std::move(null_zero));
+
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE nb(v BIGINT)"));
+		REQUIRE_NO_FAIL(con.Query("INSERT INTO nb VALUES (NULL), (-1), (1)"));
+
+		auto explain = con.Query("EXPLAIN SELECT count(*) FROM nb WHERE null_zero_bigint(v) >= 0");
+		REQUIRE_NO_FAIL(*explain);
+		REQUIRE(explain->Collection().GetValue(1, 0).ToString().find("null_zero_bigint") != string::npos);
+
+		auto res = con.Query("SELECT count(*) FROM nb WHERE null_zero_bigint(v) >= 0");
+		REQUIRE_NO_FAIL(*res);
+		REQUIRE(res->Collection().GetValue(0, 0).GetValue<int64_t>() == 2);
+	}
+
+	// Infinity-preserving registered TIMESTAMP_NS function must not drop ±infinity rows
+	{
+		ScalarFunction ident("ident_ts_ns", {LogicalType::TIMESTAMP_NS}, LogicalType::TIMESTAMP_NS, MonotoneIdentity);
+		ident.SetUnaryArgProperties(ArgProperties().StrictlyIncreasing());
+		RegisterCustomMonotone(con, std::move(ident));
+
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE tsn(v TIMESTAMP_NS)"));
+		REQUIRE_NO_FAIL(
+		    con.Query("INSERT INTO tsn VALUES ('1970-01-01 00:00:00.000000001'), ('infinity'), ('-infinity'), (NULL)"));
+
+		auto explain = con.Query("EXPLAIN SELECT count(*) FROM tsn WHERE ident_ts_ns(v) > TIMESTAMP_NS '1970-01-01'");
+		REQUIRE_NO_FAIL(*explain);
+		REQUIRE(explain->Collection().GetValue(1, 0).ToString().find("ident_ts_ns") != string::npos);
+
+		auto res_gt = con.Query("SELECT count(*) FROM tsn WHERE ident_ts_ns(v) > TIMESTAMP_NS '1970-01-01'");
+		REQUIRE_NO_FAIL(*res_gt);
+		REQUIRE(res_gt->Collection().GetValue(0, 0).GetValue<int64_t>() == 2);
+
+		auto res_lt = con.Query("SELECT count(*) FROM tsn WHERE ident_ts_ns(v) < TIMESTAMP_NS '1970-01-02'");
+		REQUIRE_NO_FAIL(*res_lt);
+		REQUIRE(res_lt->Collection().GetValue(0, 0).GetValue<int64_t>() == 2);
+	}
+}

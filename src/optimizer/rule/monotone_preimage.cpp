@@ -189,6 +189,15 @@ static bool EvalFunc(ClientContext &context, const BoundFunctionExpression &func
 	return ExpressionExecutor::TryEvaluateScalar(context, clone_func, out) && !out.IsNull();
 }
 
+//! Evaluate f at an infinity sentinel; returns true only if evaluation succeeds and yields NULL.
+static bool EvalSentinelIsNull(ClientContext &context, const BoundFunctionExpression &func, Value sentinel) {
+	auto clone = func.Copy();
+	auto &clone_func = clone->Cast<BoundFunctionExpression>();
+	clone_func.GetChildrenMutable()[0] = make_uniq<BoundConstantExpression>(std::move(sentinel));
+	Value out;
+	return ExpressionExecutor::TryEvaluateScalar(context, clone_func, out) && out.IsNull();
+}
+
 //! Midpoint of [l, h] (l <= h) that never overflows, even on the full hugeint_t domain where l + h or
 //! h - l would.
 static hugeint_t SafeMidpoint(hugeint_t l, hugeint_t h) {
@@ -310,7 +319,8 @@ unique_ptr<Expression> MonotonePreimageRule::Apply(LogicalOperator &op, vector<r
 
 	// the matched function must be a monotone, deterministic unary function of a bare column
 	if (func.GetChildren().size() != 1 || !func.Function().HasArgProperties() ||
-	    func.Function().GetStability() == FunctionStability::VOLATILE) {
+	    func.Function().GetStability() == FunctionStability::VOLATILE ||
+	    func.Function().GetNullHandling() != FunctionNullHandling::DEFAULT_NULL_HANDLING) {
 		return nullptr;
 	}
 	auto m = func.Function().GetArgProperties(0).monotonicity;
@@ -368,6 +378,11 @@ unique_ptr<Expression> MonotonePreimageRule::Apply(LogicalOperator &op, vector<r
 	auto &context = GetContext();
 	if (is_float_rounding) {
 		return FloatRoundingPreimage(context, rounding, cmp, c, col, col_type);
+	}
+	// The emitted finite-domain bounds exclude ±infinity, which is only sound when f(±infinity) is NULL.
+	if (has_infinity && (!EvalSentinelIsNull(context, func, Value::NegativeInfinity(col_type)) ||
+	                     !EvalSentinelIsNull(context, func, Value::Infinity(col_type)))) {
+		return nullptr;
 	}
 	bool ok = true;
 	auto make_pred = [&](ExpressionType pred_cmp) {
