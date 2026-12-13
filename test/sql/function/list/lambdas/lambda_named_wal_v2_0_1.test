@@ -1,0 +1,47 @@
+# name: test/sql/function/list/lambdas/lambda_named_wal_v2_0_1.test
+# description: WAL replay and checkpoint preserve positional binding of legacy named lambda calls
+# group: [lambdas]
+
+require vector_size 2048
+
+# Written by DuckDB v2.0.1. All three definitions are in the WAL.
+# SET wal_autocheckpoint='1TB';
+# PRAGMA disable_checkpoint_on_shutdown;
+# ATTACH 'named_lambda_wal_v2_0_1.db' AS w (STORAGE_VERSION 'v2.0.0');
+# CREATE VIEW w.reordered AS SELECT list_reduce(initial_value := [10, 20],
+#     "lambda" := lambda a, b: list_append(a, b), list := [1, 2]) AS r;
+# CREATE MACRO w.fwd(l, f, init) AS list_reduce(initial_value := init, "lambda" := f, list := l);
+# CREATE TABLE w.defaults_table(r INTEGER[] DEFAULT
+#     list_reduce(initial_value := []::INTEGER[], "lambda" := lambda a, b: [7], list := [1]));
+# DETACH w;
+unzip data/storage/named_lambda_wal_v2_0_1.db.gz {TEST_DIR}/named_lambda_wal_v2_0_1.db
+
+unzip data/storage/named_lambda_wal_v2_0_1.db.wal.gz {TEST_DIR}/named_lambda_wal_v2_0_1.db.wal
+
+foreach db replayed reopened
+
+statement ok
+ATTACH '{TEST_DIR}/named_lambda_wal_v2_0_1.db' AS {db};
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO {db}.defaults_table DEFAULT VALUES;
+
+query TTT
+SELECT (SELECT r FROM {db}.reordered), {db}.fwd([1, 2], lambda a, b: list_append(a, b), [10, 20]), r
+FROM {db}.defaults_table;
+----
+[1, 2, 10, 20]	[1, 2, 10, 20]	[1]
+
+statement ok
+ROLLBACK;
+
+statement ok
+CHECKPOINT {db};
+
+statement ok
+DETACH {db};
+
+endloop

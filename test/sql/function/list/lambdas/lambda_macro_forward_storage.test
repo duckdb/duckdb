@@ -151,4 +151,4 @@ USE dual;
 statement error
 EXPORT DATABASE '{TEST_DIR}/lambda_forward_dual_export';
 ----
-Cannot export a legacy macro whose forwarded argument can change function binding
+Cannot export legacy macro "switcher" because a forwarded argument can change function binding. Recreate the macro using positional arguments.

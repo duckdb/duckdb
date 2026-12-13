@@ -7,6 +7,7 @@
 #include "duckdb/common/assert.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/function/function_binder.hpp"
+#include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/expression/lambda_expression.hpp"
 #include "duckdb/parser/expression/operator_expression.hpp"
@@ -545,8 +546,8 @@ optional<LambdaCallBinding> MatchLambdaCall(const ScalarFunctionSet &functions, 
 		auto &overload = *functions.functions[i];
 		auto callback = overload.GetBindLambdaCallback();
 		if (!callback) {
-			if (ordinary_shape_match) {
-				// A forwarded macro argument can become either a keyword lambda or a value.
+			if (ordinary_shape_match && !has_keyword_lambda) {
+				// Binding and macro forwarding can consider the ordinary interpretation separately.
 				*ordinary_shape_match = true;
 				continue;
 			}
@@ -606,19 +607,19 @@ optional<LambdaCallBinding> MatchLambdaCall(const ScalarFunctionSet &functions, 
 }
 
 optional<LambdaCallBinding> ResolveLambdaCall(const ScalarFunctionSet &functions, const FunctionExpression &function,
-                                              ErrorData &error) {
+                                              ErrorData &error, optional_ptr<bool> ordinary_shape_match = nullptr) {
 	for (auto &overload : functions.functions) {
 		if (!overload->GetBindLambdaCallback()) {
 			continue;
 		}
 		if (function.UsesPositionalLambdaArguments()) {
-			return MatchLambdaCall(functions, function, false, error);
+			return MatchLambdaCall(functions, function, false, error, ordinary_shape_match);
 		}
 		if (!function.IsLegacyFunctionCall()) {
-			return MatchLambdaCall(functions, function, true, error);
+			return MatchLambdaCall(functions, function, true, error, ordinary_shape_match);
 		}
 		// Old storage represented argument names as aliases. Legacy calls prefer the positional interpretation.
-		auto positional = MatchLambdaCall(functions, function, false, error);
+		auto positional = MatchLambdaCall(functions, function, false, error, ordinary_shape_match);
 		auto &args = function.GetArguments();
 		if (positional) {
 			auto &lambda = args[positional->call_index].GetExpression();
@@ -635,7 +636,7 @@ optional<LambdaCallBinding> ResolveLambdaCall(const ScalarFunctionSet &functions
 		for (auto &arg : args) {
 			if (arg.HasName()) {
 				ErrorData named_error;
-				auto named = MatchLambdaCall(functions, function, true, named_error);
+				auto named = MatchLambdaCall(functions, function, true, named_error, ordinary_shape_match);
 				if (named) {
 					error = ErrorData();
 					return named;
@@ -784,11 +785,15 @@ optional_idx ExpressionBinder::GetLambdaArgumentIndex(const ScalarFunctionSet &f
 BindResult ExpressionBinder::BindLambdaFunction(FunctionExpression &function, ScalarFunctionCatalogEntry &func,
                                                 idx_t depth) {
 	ErrorData error;
-	auto binding = ResolveLambdaCall(func.functions, function, error);
+	bool ordinary_shape_match = false;
+	auto binding = ResolveLambdaCall(func.functions, function, error, &ordinary_shape_match);
 	auto &args = function.GetArgumentsMutable();
 	if (!binding) {
 		if (error.HasError()) {
 			return BindResult(std::move(error));
+		}
+		if (ordinary_shape_match) {
+			return BindResult("This scalar function does not support lambdas!");
 		}
 		// Report arity errors with bound argument types when a keyword lambda rules out the JSON fallback.
 		// Named shape errors do not depend on the types.
@@ -829,6 +834,18 @@ BindResult ExpressionBinder::BindLambdaFunction(FunctionExpression &function, Sc
 	auto &lambda_arg = args[lambda_expr_idx];
 	auto &lambda_expr = lambda_arg.GetExpressionMutable()->Cast<LambdaExpression>();
 
+	if (ordinary_shape_match) {
+		// Invalid parameters can still be the left operand of a JSON arrow.
+		string message;
+		auto parameters = lambda_expr.ExtractColumnRefExpressions(message);
+		if (!message.empty() ||
+		    std::any_of(parameters.begin(), parameters.end(), [](const reference<const ParsedExpression> &param) {
+			    return param.get().Cast<ColumnRefExpression>().IsQualified();
+		    })) {
+			return BindResult(LambdaExpression::InvalidParametersErrorMessage());
+		}
+	}
+
 	bool preserve_lambda = false;
 	if (lambda_arg.legacy_view_lambda && binding->use_argument_names) {
 		ErrorData positional_error;
@@ -864,6 +881,24 @@ BindResult ExpressionBinder::BindLambdaFunction(FunctionExpression &function, Sc
 		}
 		if (error.HasError()) {
 			return BindResult(std::move(error));
+		}
+	}
+
+	ScalarFunctionSet lambda_functions(func.functions.GetName());
+	for (auto overload_index : binding->overload_indices) {
+		lambda_functions.AddFunction(func.functions.GetFunctionByOffset(overload_index));
+	}
+	if (ordinary_shape_match) {
+		// A lambda callback can throw on incompatible input types before the JSON fallback runs.
+		vector<FunctionCallArgument> call;
+		for (idx_t i = 0; i < args.size(); i++) {
+			auto type = i == lambda_expr_idx ? LogicalType::LAMBDA : GetExpressionReturnType(*bound_children[i]);
+			call.emplace_back(std::move(type), binding->use_argument_names ? args[i].GetName() : Identifier());
+		}
+		auto selection =
+		    FunctionBinder::SelectFunction(context, lambda_functions, FunctionCallArguments(std::move(call)));
+		if (!selection) {
+			return BindResult(selection.GetError());
 		}
 	}
 
@@ -945,10 +980,6 @@ BindResult ExpressionBinder::BindLambdaFunction(FunctionExpression &function, Sc
 		                       std::move(bound_children[i]));
 	}
 	FunctionBinder function_binder(binder);
-	ScalarFunctionSet lambda_functions(func.functions.GetName());
-	for (auto overload_index : binding->overload_indices) {
-		lambda_functions.AddFunction(func.functions.GetFunctionByOffset(overload_index));
-	}
 	auto result = function_binder.BindScalarFunction(lambda_functions, std::move(arguments), error,
 	                                                 function.IsOperator(), &binder);
 	if (!result) {

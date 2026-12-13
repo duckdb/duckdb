@@ -269,8 +269,8 @@ namespace {
 class StoredLambdaSQLRewrite {
 public:
 	StoredLambdaSQLRewrite(ClientContext &context, Catalog &catalog, vector<Identifier> schema_path,
-	                       bool for_export = false)
-	    : context(context), catalog(catalog), schema_path(std::move(schema_path)), for_export(for_export) {
+	                       optional_ptr<const Identifier> export_name = nullptr)
+	    : context(context), catalog(catalog), schema_path(std::move(schema_path)), export_name(export_name) {
 	}
 
 	void VisitExpression(ParsedExpression &expr) {
@@ -390,9 +390,12 @@ private:
 			}
 			const auto forwarded = LegacyNamedLambda::GetForwardedBinding(functions, call, forwarded_arguments);
 			if (forwarded.ambiguous) {
-				if (for_export) {
+				if (export_name) {
 					throw BinderException(
-					    function, "Cannot export a legacy macro whose forwarded argument can change function binding");
+					    function,
+					    "Cannot export legacy macro \"%s\" because a forwarded argument can change function binding. "
+					    "Recreate the macro using positional arguments.",
+					    export_name->GetIdentifierName());
 				}
 				return {optional_idx(), true};
 			}
@@ -436,7 +439,7 @@ private:
 	ClientContext &context;
 	Catalog &catalog;
 	vector<Identifier> schema_path;
-	bool for_export;
+	optional_ptr<const Identifier> export_name;
 	optional_ptr<const MacroFunction> macro;
 	shared_ptr<Binder> binder;
 	unique_ptr<ColumnQualifier> qualifier;
@@ -461,7 +464,8 @@ void LegacyNamedLambda::RewriteForSQL(ClientContext &context, CatalogEntry &entr
 	if (entry.internal) {
 		return;
 	}
-	StoredLambdaSQLRewrite rewrite(context, entry.ParentCatalog(), info.GetQualifiedName().SchemaPath(), for_export);
+	StoredLambdaSQLRewrite rewrite(context, entry.ParentCatalog(), info.GetQualifiedName().SchemaPath(),
+	                               for_export ? &entry.name : nullptr);
 	VisitStoredExpressions(info, rewrite);
 	if (info.type == CatalogType::VIEW_ENTRY && rewrite.Rewritten()) {
 		auto &view = info.Cast<CreateViewInfo>();

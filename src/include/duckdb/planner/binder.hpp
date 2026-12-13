@@ -208,6 +208,8 @@ private:
 	idx_t delim_index;
 };
 
+enum class MacroCaseBudget { OUTSIDE_MACRO, IN_MACRO, CASE_PENDING };
+
 //! GlobalBinderState is state shared over the ENTIRE query, including subqueries, views, etc
 struct GlobalBinderState {
 	//! The count of bound_tables
@@ -241,26 +243,23 @@ struct GlobalBinderState {
 	Identifier trigger_creation_name;
 	//! Whether a STRUCT or UNION member was extracted by an empty name, which engines before v2.1.0 reject
 	bool extracts_empty_member_name = false;
-	//! Whether the active scalar macro body still needs stack budget for a CASE on this binding path
-	bool macro_case_budget_pending = false;
+	//! Reserve extra stack for CASE only during nested scalar macro expansion.
+	MacroCaseBudget macro_case_budget = MacroCaseBudget::OUTSIDE_MACRO;
 };
 
 class MacroCaseBudgetScope {
 public:
-	enum class Frame : uint8_t { MACRO, CASE };
-
-	MacroCaseBudgetScope(GlobalBinderState &state, Frame frame)
-	    : state(state), was_pending(state.macro_case_budget_pending) {
-		state.macro_case_budget_pending = frame == Frame::MACRO;
+	MacroCaseBudgetScope(MacroCaseBudget &budget_p, MacroCaseBudget next) : budget(budget_p), previous(budget_p) {
+		budget = next;
 	}
 	~MacroCaseBudgetScope() {
-		state.macro_case_budget_pending = was_pending;
+		budget = previous;
 	}
 	MacroCaseBudgetScope(const MacroCaseBudgetScope &) = delete;
 
 private:
-	GlobalBinderState &state;
-	bool was_pending;
+	MacroCaseBudget &budget;
+	MacroCaseBudget previous;
 };
 
 //! Bind the parsed query tree to the actual columns present in the catalog.

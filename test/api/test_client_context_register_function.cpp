@@ -121,6 +121,35 @@ TEST_CASE("Lambda binding follows registered scalar function signatures", "[api]
 	REQUIRE_NO_FAIL(*lambda_result);
 	REQUIRE(CHECK_COLUMN(lambda_result, 0, {5}));
 
+	REQUIRE_NO_FAIL(con.Query("SET lambda_syntax = 'ENABLE_SINGLE_ARROW'"));
+	if (db.ExtensionIsLoaded("json")) {
+		const QualifiedName json_or_lambda(Identifier("system"), Identifier::DefaultSchema(),
+		                                   Identifier("json_or_lambda"));
+		register_function(
+		    ScalarFunction("json_or_lambda", {LogicalType::ANY, LogicalType::ANY}, LogicalType::INTEGER, ReturnInteger),
+		    json_or_lambda);
+		register_function(copy_function(Identifier("list_transform")), json_or_lambda);
+		for (const auto &sql : {"SELECT json_or_lambda(1, j -> 'x') FROM (VALUES ('{\"x\":1}'::JSON)) t(j)",
+		                        "SELECT 1 FROM (VALUES ('{\"x\":1}'::JSON)) t(j) WHERE json_or_lambda(1, j -> 'x') = 1",
+		                        "SELECT json_or_lambda([4], t.j -> 'x') FROM (VALUES ('{\"x\":1}'::JSON)) t(j)"}) {
+			INFO(sql);
+			auto result = con.Query(sql);
+			REQUIRE_NO_FAIL(*result);
+			REQUIRE(CHECK_COLUMN(result, 0, {1}));
+		}
+	}
+	const QualifiedName ordinary_first(Identifier("system"), Identifier::DefaultSchema(), Identifier("ordinary_first"));
+	register_function(ScalarFunction("ordinary_first", {LogicalType::INTEGER, LogicalType::INTEGER},
+	                                 LogicalType::INTEGER, ReturnInteger),
+	                  ordinary_first);
+	register_function(copy_function(Identifier("list_transform")), ordinary_first);
+	for (const auto &sql : {"SELECT ordinary_first([4], x -> x + 1)[1]", "SELECT mixed_lambda([4], x -> x + 1)[1]"}) {
+		INFO(sql);
+		auto result = con.Query(sql);
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(CHECK_COLUMN(result, 0, {5}));
+	}
+
 	auto default_lambda = copy_function(Identifier("list_transform"));
 	default_lambda.GetSignature().GetParameter(1).SetDefaultValue(Value());
 	register_function(std::move(default_lambda),
