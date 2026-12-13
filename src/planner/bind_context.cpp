@@ -372,6 +372,11 @@ string BindContext::AmbiguityException(const BindingAlias &alias, const vector<r
 
 optional_ptr<Binding> BindContext::GetBinding(const BindingAlias &alias, const Identifier &column_name,
                                               ErrorData &out_error) {
+	if (alias.IsEmptyName()) {
+		// relations cannot have an empty name
+		out_error = ErrorData(ExceptionType::BINDER, "Referenced table \"\" not found!");
+		return nullptr;
+	}
 	if (!alias.IsSet()) {
 		throw InternalException("BindingAlias is not set");
 	}
@@ -410,6 +415,11 @@ optional_ptr<Binding> BindContext::GetBinding(const BindingAlias &alias, const I
 }
 
 optional_ptr<Binding> BindContext::GetBinding(const BindingAlias &alias, ErrorData &out_error) {
+	if (alias.IsEmptyName()) {
+		// relations cannot have an empty name
+		out_error = ErrorData(ExceptionType::BINDER, "Referenced table \"\" not found!");
+		return nullptr;
+	}
 	if (!alias.IsSet()) {
 		throw InternalException("BindingAlias is not set");
 	}
@@ -444,6 +454,9 @@ BindingAlias GetBindingAlias(ColumnRefExpression &colref) {
 	// the remaining leading entries are the qualification: [catalog, schema path...] (a real table's reference always
 	// carries the catalog, so for 4+ entries the leading entry is the catalog and the rest are the schema path)
 	auto &table_name = names[names.size() - 2];
+	if (table_name.empty()) {
+		return BindingAlias(table_name);
+	}
 	if (names.size() == 2) {
 		return BindingAlias(table_name);
 	}
@@ -451,7 +464,17 @@ BindingAlias GetBindingAlias(ColumnRefExpression &colref) {
 		// schema.table.column
 		return BindingAlias(names[0], table_name);
 	}
-	vector<Identifier> path(names.begin() + 1, names.end() - 1);
+	if (names.size() == 4) {
+		// catalog.schema.table.column
+		return BindingAlias(names[0], names[1], table_name);
+	}
+	auto path = vector<Identifier>::WithCapacity(names.size() - 2);
+	for (idx_t i = 1; i + 2 < names.size(); i++) {
+		if (!names[i].empty()) {
+			path.push_back(names[i]);
+		}
+	}
+	path.push_back(table_name);
 	return BindingAlias::FromPath(names[0], std::move(path));
 }
 
@@ -461,7 +484,6 @@ BindResult BindContext::BindColumn(ColumnRefExpression &colref, idx_t depth) {
 	}
 
 	ErrorData error;
-	BindingAlias alias;
 	auto binding = GetBinding(GetBindingAlias(colref), colref.GetColumnName(), error);
 	if (!binding) {
 		return BindResult(std::move(error));
