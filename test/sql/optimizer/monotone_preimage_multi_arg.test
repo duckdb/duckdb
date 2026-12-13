@@ -163,7 +163,7 @@ analyzed_plan	<REGEX>:.*2020-01-01.*Row Groups Scanned: 1 / 5.*
 
 # Non-literal foldable constant argument
 query II
-EXPLAIN SELECT count(*) FROM dates WHERE date_diff('day', DATE '2020-01-01' + INTERVAL 10 DAY, d) = 90;
+EXPLAIN SELECT count(*) FROM dates WHERE date_diff('day', DATE '2020-01-01' + 10, d) = 90;
 ----
 logical_opt	<!REGEX>:.*date_diff.*
 
@@ -172,7 +172,7 @@ query IIII
 SELECT
   (SELECT count(*) FROM dates WHERE date_diff('day', DATE '2020-01-01', d) = 100),
   (SELECT count(*) FROM dates WHERE date_diff('day', d, DATE '2020-04-10') = 100),
-  (SELECT count(*) FROM dates WHERE date_diff('day', DATE '2020-01-01' + INTERVAL 10 DAY, d) = 90),
+  (SELECT count(*) FROM dates WHERE date_diff('day', DATE '2020-01-01' + 10, d) = 90),
   (SELECT count(*) FROM dates WHERE time_bucket(INTERVAL '1 month', d) = DATE '2020-06-01');
 ----
 1	1	1	30
@@ -280,13 +280,13 @@ SELECT
 
 foreach op = < <= > >=
 
-foreach c '2020-01-01 00:00:00' '2020-06-01 00:00:00' '-infinity' 'infinity'
+foreach c 2020-01-01 2020-06-01 -infinity infinity
 
 query I
 SELECT
-  (SELECT list(ts ORDER BY ts) FROM edge_ts WHERE time_bucket(INTERVAL '2 microseconds', ts) {op} TIMESTAMP {c})
+  (SELECT list(ts ORDER BY ts) FROM edge_ts WHERE time_bucket(INTERVAL '2 microseconds', ts) {op} TIMESTAMP '{c}')
   IS NOT DISTINCT FROM
-  (SELECT list(ts ORDER BY ts) FROM edge_ts WHERE time_bucket(INTERVAL '2 microseconds', CASE WHEN random() >= 0 THEN ts END) {op} TIMESTAMP {c});
+  (SELECT list(ts ORDER BY ts) FROM edge_ts WHERE time_bucket(INTERVAL '2 microseconds', CASE WHEN random() >= 0 THEN ts END) {op} TIMESTAMP '{c}');
 ----
 true
 
