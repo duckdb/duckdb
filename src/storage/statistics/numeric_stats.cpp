@@ -377,38 +377,10 @@ FilterPropagateResult NumericStats::CheckZonemap(const BaseStatistics &stats, Ex
 		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 	}
 	D_ASSERT(stats.CanHaveNoNull());
-	switch (stats.GetType().InternalType()) {
-	case PhysicalType::BOOL:
-		return CheckZonemapTemplated<bool>(stats, comparison_type, constants);
-	case PhysicalType::INT8:
-		return CheckZonemapTemplated<int8_t>(stats, comparison_type, constants);
-	case PhysicalType::INT16:
-		return CheckZonemapTemplated<int16_t>(stats, comparison_type, constants);
-	case PhysicalType::INT32:
-		return CheckZonemapTemplated<int32_t>(stats, comparison_type, constants);
-	case PhysicalType::INT64:
-		return CheckZonemapTemplated<int64_t>(stats, comparison_type, constants);
-	case PhysicalType::UINT8:
-		return CheckZonemapTemplated<uint8_t>(stats, comparison_type, constants);
-	case PhysicalType::UINT16:
-		return CheckZonemapTemplated<uint16_t>(stats, comparison_type, constants);
-	case PhysicalType::UINT32:
-		return CheckZonemapTemplated<uint32_t>(stats, comparison_type, constants);
-	case PhysicalType::UINT64:
-		return CheckZonemapTemplated<uint64_t>(stats, comparison_type, constants);
-	case PhysicalType::INT128:
-		return CheckZonemapTemplated<hugeint_t>(stats, comparison_type, constants);
-	case PhysicalType::UINT128:
-		return CheckZonemapTemplated<uhugeint_t>(stats, comparison_type, constants);
-	case PhysicalType::FLOAT:
-		return CheckZonemapTemplated<float>(stats, comparison_type, constants);
-	case PhysicalType::DOUBLE:
-		return CheckZonemapTemplated<double>(stats, comparison_type, constants);
-	case PhysicalType::INTERVAL:
-		return CheckZonemapTemplated<interval_t>(stats, comparison_type, constants);
-	default:
-		throw InternalException("Unsupported type for NumericStats::CheckZonemap");
-	}
+	return DispatchNumericType(stats.GetType().InternalType(), [&]([[maybe_unused]] auto tag) {
+		using T = typename decltype(tag)::type;
+		return CheckZonemapTemplated<T>(stats, comparison_type, constants);
+	});
 }
 
 template <class T>
