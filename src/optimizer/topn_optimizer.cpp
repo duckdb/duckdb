@@ -171,18 +171,24 @@ void TopN::PushdownDynamicFilters(LogicalTopN &op) {
 	    PushDynamicFilterIntoScans(context, *op.children[0], colref.Binding(), type, nulls_first, comparison_type);
 }
 
-// Check that skipping rows from this join input cannot hide errors in calculations.
-// Accept only plain table scans, direct column selections and UNION ALL.
+// Return true if skipping this expression on discarded rows cannot hide errors or change side effects.
+static bool CanSkipJoinExpression(const Expression &expression) {
+	return DomainExpression::DirectColumn(expression) ||
+	       DomainExpression::IsSafe(expression, DomainExpressionScope::NAMED_COLUMNS_ONLY);
+}
+
+// Check both join inputs because changing the build side can skip work on either side.
 static bool IsJoinInputSafeForTopNPushdown(const LogicalOperator &input) {
 	switch (input.type) {
 	case LogicalOperatorType::LOGICAL_GET: {
 		const auto &scan = input.Cast<LogicalGet>();
-		return scan.GetTable() && !scan.table_filters.HasFilters() && !scan.has_pushed_projection &&
-		       !scan.extra_info.sample_options && scan.children.empty();
+		return scan.GetTable() && !scan.has_pushed_projection && !scan.extra_info.sample_options &&
+		       scan.children.empty() && scan.CanReorderFilters();
 	}
+	case LogicalOperatorType::LOGICAL_FILTER:
 	case LogicalOperatorType::LOGICAL_PROJECTION:
-		for (const auto &projected_expression : input.expressions) {
-			if (!DomainExpression::DirectColumn(*projected_expression)) {
+		for (const auto &expression : input.expressions) {
+			if (!CanSkipJoinExpression(*expression)) {
 				return false;
 			}
 		}
@@ -225,9 +231,14 @@ static void TryAddTopNBelowOuterJoin(ClientContext &context, LogicalTopN &final_
 
 	// Every row on the preserved side produces at least one result, even without a match.
 	auto &preserved_input = join.children[join.join_type == JoinType::LEFT ? 0 : 1];
+	// Filters keep the scan's column bindings. Leave them below the new Top-N so they run first.
+	optional_ptr<const LogicalOperator> preserved_scan = *preserved_input;
+	while (preserved_scan->type == LogicalOperatorType::LOGICAL_FILTER) {
+		preserved_scan = *preserved_scan->children[0];
+	}
 	const auto input_limit = final_topn.limit + final_topn.offset;
 	// Only pay for a second Top-N when it keeps at most 1% of the estimated scan rows.
-	if (preserved_input->type != LogicalOperatorType::LOGICAL_GET ||
+	if (preserved_scan->type != LogicalOperatorType::LOGICAL_GET ||
 	    input_limit > preserved_input->EstimateCardinality(context) / 100) {
 		return;
 	}
@@ -235,19 +246,18 @@ static void TryAddTopNBelowOuterJoin(ClientContext &context, LogicalTopN &final_
 	// Limiting the input could skip a failing cast in a join key or a volatile expression in the projection.
 	for (const auto &condition : join.conditions) {
 		if (!condition.IsComparison() || condition.GetComparisonType() != ExpressionType::COMPARE_EQUAL ||
-		    !DomainExpression::DirectColumn(condition.GetLHS()) ||
-		    !DomainExpression::DirectColumn(condition.GetRHS())) {
+		    !CanSkipJoinExpression(condition.GetLHS()) || !CanSkipJoinExpression(condition.GetRHS())) {
 			return;
 		}
 	}
 	for (const auto &projected_expression : projection.expressions) {
-		if (!DomainExpression::DirectColumn(*projected_expression)) {
+		if (!CanSkipJoinExpression(*projected_expression)) {
 			return;
 		}
 	}
 
 	// Resolve each ORDER BY key through the projection. All keys must come from the preserved scan.
-	const auto preserved_table_index = preserved_input->Cast<LogicalGet>().table_index;
+	const auto preserved_table_index = preserved_scan->Cast<LogicalGet>().table_index;
 	vector<BoundOrderByNode> input_sort_keys;
 	for (const auto &sort_key : final_topn.orders) {
 		auto projected_column = DomainExpression::DirectColumn(*sort_key.expression);

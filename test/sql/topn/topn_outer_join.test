@@ -54,3 +54,35 @@ SELECT d.k, f.i FROM fact f RIGHT JOIN dim d ON f.k = d.k ORDER BY d.k LIMIT 3;
 
 statement ok
 RESET disabled_optimizers;
+
+# Filter the fact rows first, then apply the offset to the join results.
+query II
+SELECT f.i, d.x FROM fact f LEFT JOIN dim d ON f.k = d.k
+WHERE f.i > 10 ORDER BY f.v, f.i LIMIT 3 OFFSET 1;
+----
+12	5
+13	6
+14	0
+
+statement ok
+CREATE TABLE int_keys AS SELECT k::INTEGER AS k, x FROM dim;
+
+# Widening a join key and converting the output to DOUBLE are safe.
+query IR
+SELECT f.i, d.x::DOUBLE FROM fact f LEFT JOIN int_keys d ON f.k = d.k::BIGINT
+WHERE f.i > 10 ORDER BY f.i LIMIT 3;
+----
+11	4.0
+12	5.0
+13	6.0
+
+# The first few keys fit in TINYINT, but the query must still report errors on later rows.
+statement error
+SELECT f.i, d.x FROM fact f LEFT JOIN dim d ON f.k::TINYINT = d.k ORDER BY f.i LIMIT 3;
+----
+out of range
+
+statement error
+SELECT f.i, d.x FROM fact f LEFT JOIN dim d ON f.k = d.k WHERE f.i::TINYINT > 10 ORDER BY f.i LIMIT 3;
+----
+out of range
