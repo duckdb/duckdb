@@ -148,7 +148,7 @@ public:
 	bool NeedsSpillPreparation(idx_t capacity) const;
 	bool TrackLiveMemory(RadixHTGlobalSinkState &gstate);
 	RadixHTSharedPressure CheckSharedPressure(const RadixHTGlobalSinkState &gstate, idx_t additional_bytes,
-	                                          bool admitting_input = false);
+	                                          optional_ptr<const DataChunk> payload = nullptr);
 	void PublishLiveMemory(const RadixHTGlobalSinkState &gstate);
 	bool TryDeferInput(RadixHTGlobalSinkState &gstate, DataChunk &payload, const unsafe_vector<idx_t> &filter);
 	void SealForDeferredInput(RadixHTGlobalSinkState &gstate);

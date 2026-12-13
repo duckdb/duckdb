@@ -164,15 +164,40 @@ void RadixHTLocalSinkState::PublishLiveMemory(const RadixHTGlobalSinkState &gsta
 	}
 }
 
+static idx_t InputWriterSize(const RadixHTGlobalSinkState &gstate, const DataChunk &groups, const DataChunk &payload) {
+	const auto bytes =
+	    gstate.block_alloc_size + groups.size() * sizeof(hash_t) + groups.GetDataSize() + payload.GetDataSize();
+	const auto blocks = bytes / gstate.block_alloc_size + (bytes % gstate.block_alloc_size != 0);
+	return blocks * gstate.block_alloc_size;
+}
+
 RadixHTSharedPressure RadixHTLocalSinkState::CheckSharedPressure(const RadixHTGlobalSinkState &gstate,
-                                                                 idx_t additional_bytes, bool admitting_input) {
+                                                                 idx_t additional_bytes,
+                                                                 optional_ptr<const DataChunk> payload) {
 	if (!live_memory) {
 		return RadixHTSharedPressure::NONE;
 	}
 
 	auto &memory = *gstate.temporary_memory_state;
+	idx_t input_writer_size = 0;
 	const auto protected_bytes = [&]() {
-		return gstate.retained_arena_size.load() + gstate.number_of_threads * gstate.raw_writer_size.load();
+		const auto retained = gstate.retained_arena_size.load();
+		auto writer = gstate.raw_writer_size.load();
+		idx_t growth = 0;
+		if (payload && live_memory->arena_bytes.load()) {
+			// Leave room to start deferring input while other workers can still grow their arenas.
+			if (!input_writer_size) {
+				input_writer_size = InputWriterSize(gstate, group_chunk, *payload);
+			}
+			writer = MaxValue(writer, input_writer_size);
+			growth = MaxValue(additional_bytes, ArenaAllocator::ARENA_ALLOCATOR_MAX_CAPACITY);
+		}
+		const auto per_thread =
+		    (gstate.memory_limit - MinValue(gstate.memory_limit, retained)) / gstate.number_of_threads;
+		if (writer > per_thread || growth > per_thread - writer) {
+			return gstate.memory_limit;
+		}
+		return retained + gstate.number_of_threads * (writer + growth);
 	};
 	const auto available_reservation = [&]() {
 		const auto grant = memory.GetReservation();
@@ -200,7 +225,7 @@ RadixHTSharedPressure RadixHTLocalSinkState::CheckSharedPressure(const RadixHTGl
 		                                            MaxValue(request, memory.GetRemainingSize()));
 	}
 	// Recheck the whole grant before spilling or deferring input. Optional index growth keeps its headroom.
-	const auto available_for_input = admitting_input && (gstate.spill_plan || live_memory->arena_bytes.load());
+	const auto available_for_input = payload && (gstate.spill_plan || live_memory->arena_bytes.load());
 	const auto usable = available_for_input ? available_reservation() : usable_reservation();
 	if (live_memory->tables <= gstate.number_of_threads || live_memory->GetDemand() <= usable) {
 		return RadixHTSharedPressure::NONE;
@@ -533,10 +558,7 @@ static idx_t EstimateChunkGrowth(const RadixHTGlobalSinkState &gstate, const Rad
 
 bool RadixHTLocalSinkState::ReserveInputWriter(RadixHTGlobalSinkState &gstate, const DataChunk &groups,
                                                const DataChunk &payload, bool release_table) const {
-	const auto bytes =
-	    gstate.block_alloc_size + groups.size() * sizeof(hash_t) + groups.GetDataSize() + payload.GetDataSize();
-	const auto blocks = bytes / gstate.block_alloc_size + (bytes % gstate.block_alloc_size != 0);
-	const auto writer = blocks * gstate.block_alloc_size;
+	const auto writer = InputWriterSize(gstate, groups, payload);
 	if (writer <= gstate.raw_writer_size.load()) {
 		return true;
 	}
@@ -687,7 +709,7 @@ void RadixPartitionedHashTable::Sink(ExecutionContext &context, DataChunk &chunk
 	bool buffer_input = false;
 	if (!lstate.raw_hasher && lstate.TrackLiveMemory(gstate)) {
 		const auto pressure =
-		    lstate.CheckSharedPressure(gstate, EstimateChunkGrowth(gstate, lstate, chunk.size()), true);
+		    lstate.CheckSharedPressure(gstate, EstimateChunkGrowth(gstate, lstate, chunk.size()), payload_input);
 		if (pressure != RadixHTSharedPressure::NONE && gstate.live_memory->arena_bytes.load()) {
 			// Small lookup cycles can continue updating existing states in place.
 			const auto compact = GroupedAggregateHashTable::InitialCapacity();

@@ -1635,10 +1635,12 @@ TEST_CASE("Spillable aggregates use the full grant for required input", "[radix_
 
 	REQUIRE(local.CheckSharedPressure(global, demand - live.GetDemand()) == RadixHTSharedPressure::COMPACT);
 	local.PublishLiveMemory(global);
-	REQUIRE(local.CheckSharedPressure(global, grant + 1 - live.GetDemand(), true) == RadixHTSharedPressure::COMPACT);
+	REQUIRE(local.CheckSharedPressure(global, grant + 1 - live.GetDemand(), fixture.payload) ==
+	        RadixHTSharedPressure::COMPACT);
 	local.PublishLiveMemory(global);
 	REQUIRE(memory.GetReservation() == grant);
-	REQUIRE(local.CheckSharedPressure(global, demand - live.GetDemand(), true) == RadixHTSharedPressure::NONE);
+	REQUIRE(local.CheckSharedPressure(global, demand - live.GetDemand(), fixture.payload) ==
+	        RadixHTSharedPressure::NONE);
 	REQUIRE(memory.GetReservation() == grant);
 }
 

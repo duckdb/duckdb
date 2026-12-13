@@ -52,6 +52,23 @@ endloop
 statement ok
 RESET max_temp_directory_size;
 
+# Four workers need room to start deferring input before live tables consume the grant.
+statement ok
+SET threads=4;
+SET memory_limit='1GB';
+
+query III
+SELECT count(*), sum(length(fs)), sum(bit_count(b)) FROM (
+    SELECT k, first(s) AS fs, bitstring_agg((k % 4096)::INTEGER, 0, 4095) AS b
+    FROM scan_rows GROUP BY k
+) groups;
+----
+50000	6400000	50000
+
+statement ok
+SET threads=2;
+SET memory_limit='768MB';
+
 # The highest qualifying branch must be selected regardless of scan order.
 query III
 SELECT count(*), count(*) FILTER (WHERE picked = 6 AND fs = repeat(md5(k::VARCHAR), 4)), sum(bit_count(b)) FROM (
