@@ -21,6 +21,9 @@ public:
 	ChunkHasher(ClientContext &context, const vector<LogicalType> &types, const vector<idx_t> &column_ids);
 
 public:
+	//! Hash rows of a chunk whose columns are already in key order.
+	static void HashColumns(const DataChunk &keys, Vector &hashes);
+
 	//! Hash all rows of the input into a flat or constant vector
 	void Hash(DataChunk &input, Vector &hashes);
 

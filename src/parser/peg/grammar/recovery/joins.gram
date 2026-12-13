@@ -1,0 +1,36 @@
+# Join mistakes
+
+# fires: SELECT * FROM t1 JOIN t2 NEAREST
+# valid: SELECT * FROM t1 JOIN t2 NEAREST BY DISTANCE t1.a - t2.a
+NearestJoinWithoutBy <- ('FROM' / ',' / '(') InnerTableRef JoinClause* JoinType? 'JOIN' NearestBareTableRef ApproxOrExact? 'NEAREST' NumberLiteral? @ RecoveryClauseEnd => "NEAREST is followed by BY DISTANCE or BY SIMILARITY and an expression: JOIN table NEAREST BY DISTANCE expression"
+
+# fires: SELECT * FROM t1 JOIN t2
+# fires: SELECT * FROM t1 JOIN (t2 JOIN t3) ON t1.a = t2.a
+# valid: SELECT * FROM t1 JOIN t2 ON t1.a = t2.a
+JoinWithoutCondition <- ('FROM' / ',' / '(') InnerTableRef JoinClause* JoinType? 'JOIN' InnerTableRef @ RecoveryClauseEnd => "a join needs a condition after the table: ON condition or USING (columns); for every combination of rows, use CROSS JOIN"
+
+# fires: SELECT * FROM t1, t2 ON t1.a = t2.a
+# valid: SELECT * FROM t1, t2 WHERE t1.a = t2.a
+CommaJoinWithOn <- 'FROM' TableRef ',' List(TableRef) @ 'ON' => "a comma join takes no ON clause: use JOIN ... ON condition, or keep the comma and put the condition in WHERE"
+
+# fires: SELECT * FROM t1 OUTER JOIN t2 ON t1.a = t2.a
+# valid: SELECT * FROM t1 LEFT OUTER JOIN t2 ON t1.a = t2.a
+OuterJoinWithoutSide <- 'FROM' InnerTableRef JoinClause* @ 'OUTER' 'JOIN' => "OUTER JOIN needs a side: LEFT JOIN, RIGHT JOIN or FULL JOIN"
+
+# fires: SELECT * FROM t LEFT INNER JOIN t2 ON t.a = t2.a
+# valid: SELECT * FROM t LEFT JOIN t2 ON t.a = t2.a
+OuterAndInnerJoin <- side:('LEFT' / 'RIGHT' / 'FULL') 'OUTER'? @ 'INNER' => "{side} and INNER contradict each other: use {side} JOIN or INNER JOIN"
+
+# fires: SELECT * FROM t JOIN t2 USING a
+# valid: SELECT * FROM t JOIN t2 USING (a)
+UsingWithoutParentheses <- 'JOIN' InnerTableRef 'USING' @ column:Identifier & (RecoveryClauseEnd / 'JOIN' / 'INNER' / 'LEFT' / 'RIGHT' / 'FULL' / 'CROSS' / 'NATURAL') => "USING takes its columns in parentheses" -> "({column})"
+
+# fires: SELECT * FROM t1 CROSS JOIN t2 ON t1.a = t2.a
+# fires: SELECT * FROM t1 CROSS JOIN t2 USING (a)
+# valid: SELECT * FROM t1 CROSS JOIN t2
+CrossJoinWithCondition <- ('FROM' / ',') InnerTableRef 'CROSS' 'JOIN' InnerTableRef @ ('ON' / 'USING' '(') => "CROSS JOIN takes no condition; a join with a condition is written JOIN ... ON condition or JOIN ... USING (columns)"
+
+# fires: SELECT * FROM t POSITIONAL JOIN t2 ON t.a = t2.a
+# fires: SELECT * FROM t POSITIONAL JOIN t2 USING (a)
+# valid: SELECT * FROM t POSITIONAL JOIN t2
+PositionalJoinWithCondition <- ('FROM' / ',') InnerTableRef 'POSITIONAL' 'JOIN' InnerTableRef @ ('ON' / 'USING' '(') => "POSITIONAL JOIN pairs rows by their position and takes no condition"

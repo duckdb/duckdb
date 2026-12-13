@@ -361,7 +361,7 @@ void AsyncWriteQueue::WriteBuffer(data_ptr_t buffer, idx_t size, idx_t offset) {
 		target.Write(buffer, size, offset);
 	} catch (const std::exception &ex) {
 		ErrorData error(ex);
-		if (error.Type() == ExceptionType::IO) {
+		if (error.Type() == ExceptionType::IO || error.Type() == ExceptionType::FILE_NOT_FOUND) {
 			throw IOException("Async write failed for range [offset=%llu, size=%llu]: %s", offset, size, ex.what());
 		}
 		if (error.Type() == ExceptionType::HTTP) {

@@ -181,7 +181,7 @@ void TableIndexList::Append(DataChunk &chunk, Vector &row_ids) {
 
 ErrorData TableIndexList::Append(optional_ptr<TableIndexList> delete_indexes, DataChunk &chunk, row_t row_start,
                                  IndexAppendMode append_mode, optional_idx active_checkpoint) {
-	Vector row_ids(LogicalType::ROW_TYPE);
+	Vector row_ids(LogicalType::ROW_TYPE, chunk.size());
 	VectorOperations::GenerateSequence(row_ids, chunk.size(), row_start, 1);
 
 	annotated_lock_guard lock(index_entries_lock);
@@ -216,7 +216,7 @@ void TableIndexList::RevertAppend(DataChunk &chunk, Vector &row_ids) {
 }
 
 void TableIndexList::RevertAppend(DataChunk &chunk, row_t row_start) {
-	Vector row_ids(LogicalType::ROW_TYPE);
+	Vector row_ids(LogicalType::ROW_TYPE, chunk.size());
 	VectorOperations::GenerateSequence(row_ids, chunk.size(), row_start, 1);
 	RevertAppend(chunk, row_ids);
 }
@@ -420,7 +420,7 @@ void TableIndexList::Bind(ClientContext &context, DataTableInfo &table_info, con
                           bool skip_mismatched_keys) {
 	{
 		// Early-out, if we have no unbound indexes.
-		annotated_lock_guard lock(index_entries_lock);
+		annotated_shared_lock lock(index_entries_lock);
 		if (unbound_count == 0) {
 			return;
 		}
@@ -520,7 +520,7 @@ void TableIndexList::Bind(ClientContext &context, DataTableInfo &table_info, con
 
 shared_ptr<IndexEntry> TableIndexList::FindForeignKeyIndex(const vector<PhysicalIndex> &fk_keys,
                                                            const ForeignKeyType fk_type) {
-	annotated_lock_guard<annotated_mutex> lock(index_entries_lock);
+	annotated_lock_guard lock(index_entries_lock);
 	for (auto &entry : index_entries) {
 		if (entry->IsForeignKeyIndex(fk_keys, fk_type)) {
 			return entry;

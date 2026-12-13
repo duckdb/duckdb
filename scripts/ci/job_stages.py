@@ -20,6 +20,10 @@ EXTENSION_GROUP_CONFIGS = {
     "external": "external_extensions.cmake",
 }
 MAIN_EXTENSION_GROUPS = ("core", "cloud", "search", "scanner")
+LINUX_AMD64_ONLY_EXCLUDE_ARCHS = (
+    "linux_arm64;linux_amd64_musl;linux_arm64_musl;osx_amd64;osx_arm64;"
+    "windows_amd64;windows_arm64;windows_amd64_mingw;windows_amd64_rtools;wasm_mvp;wasm_eh;wasm_threads"
+)
 RUST_EXTENSION_EXCLUDE_ARCHS = (
     "wasm_mvp;wasm_eh;wasm_threads;windows_amd64_rtools;windows_amd64_mingw;"
     "linux_amd64_musl;windows_arm64;linux_arm64_musl"
@@ -137,13 +141,13 @@ def extension_group_members() -> dict[str, set[str]]:
     return members
 
 
-def select_extension_groups(selection_input: JobSelectionInput, members: dict[str, set[str]]) -> list[str]:
+def select_expanded_extension_groups(selection_input: JobSelectionInput, members: dict[str, set[str]]) -> list[str]:
     if selection_input.event_name != "pull_request" or selection_input.changed_extension_files is None:
         return list(EXTENSION_GROUP_CONFIGS)
     if not selection_input.changed_extension_files:
         if "extensions" in selection_input.changed_keys:
             return list(EXTENSION_GROUP_CONFIGS)
-        return list(MAIN_EXTENSION_GROUPS)
+        return []
 
     selected = set()
     for filename in selection_input.changed_extension_files:
@@ -163,12 +167,16 @@ def select_extension_groups(selection_input: JobSelectionInput, members: dict[st
     return [group for group in EXTENSION_GROUP_CONFIGS if group in selected]
 
 
-def configure_extension_groups(groups: list[str], opt_in_archs: str) -> dict[str, dict[str, str]]:
+def configure_extension_groups(
+    groups: list[str], expanded_groups: list[str], opt_in_archs: str
+) -> dict[str, dict[str, str]]:
     result = {}
     for group in groups:
         config = {"config": f"duckdb/.github/config/{EXTENSION_GROUP_CONFIGS[group]}"}
         if group in MAIN_EXTENSION_GROUPS:
             config.update(extra_toolchains="unixodbc;parser_tools", opt_in_archs=opt_in_archs, toolchain="main")
+            if group not in expanded_groups:
+                config.update(default_exclude_archs=LINUX_AMD64_ONLY_EXCLUDE_ARCHS, opt_in_archs="")
         else:
             config.update(default_exclude_archs=RUST_EXTENSION_EXCLUDE_ARCHS, toolchain="rust")
         result[group] = config
@@ -365,9 +373,10 @@ def configure_runners(selection_input: JobSelectionInput) -> dict[str, str]:
 
 
 def compute_job_selection(selection_input: JobSelectionInput) -> JobSelection:
+    reduced_ci_mode_override = os.getenv("OVERRIDE_REDUCED_CI_MODE")
     reduced_ci_mode = resolve_reduced_ci_mode(
         selection_input.reduced_ci_mode,
-        os.getenv("OVERRIDE_REDUCED_CI_MODE"),
+        reduced_ci_mode_override,
         event_name=selection_input.event_name,
         changed_keys=selection_input.changed_keys,
     )
@@ -377,7 +386,11 @@ def compute_job_selection(selection_input: JobSelectionInput) -> JobSelection:
     runners = configure_runners(selection_input)
     configured_input = replace(selection_input, runners=runners)
     members = extension_group_members()
-    groups = select_extension_groups(selection_input, members)
+    expanded_groups = select_expanded_extension_groups(selection_input, members)
+    groups = [group for group in EXTENSION_GROUP_CONFIGS if group in MAIN_EXTENSION_GROUPS or group in expanded_groups]
+    # Explicit full-matrix requests also expand unaffected baseline groups.
+    if resolve_reduced_ci_mode(selection_input.reduced_ci_mode, reduced_ci_mode_override) == "disabled":
+        expanded_groups = groups
     opt_in_archs = extension_opt_in_archs(selection_input)
     entry_extensions = set().union(*(members[group] for group in groups if group in MAIN_EXTENSION_GROUPS))
     return JobSelection(
@@ -390,7 +403,7 @@ def compute_job_selection(selection_input: JobSelectionInput) -> JobSelection:
         runners=runners,
         linux_release_matrix=linux_release_matrix(configured_input, optimized_release, full_extension_matrix),
         linux_musl_matrix=linux_musl_matrix(configured_input),
-        extension_groups=configure_extension_groups(groups, opt_in_archs),
+        extension_groups=configure_extension_groups(groups, expanded_groups, opt_in_archs),
         extension_entries=",".join(sorted(entry_extensions)),
     )
 

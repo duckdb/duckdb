@@ -9,6 +9,7 @@ add_library_unity(
   test_cast.cpp
   test_checked_integer.cpp
   test_checksum.cpp
+  test_crc.cpp
   test_dictionary_hash_cache.cpp
   test_vector_hash.cpp
   test_column_data_allocator.cpp
@@ -17,6 +18,7 @@ add_library_unity(
   test_encode_truncated_utf8.cpp
   test_buffer_ptr.cpp
   test_column_data_compact.cpp
+  test_columnref_expression.cpp
   test_shared_child_vector.cpp
   test_file_buffer_handle_group.cpp
   test_file_system.cpp
@@ -30,6 +32,7 @@ add_library_unity(
   test_expression_executor.cpp
   test_hyperlog.cpp
   test_hugeint_constexpr.cpp
+  test_http_patch_request.cpp
   test_http_transport_manager.cpp
   test_http_retry_budget.cpp
   test_httplib_download.cpp
@@ -74,6 +77,7 @@ add_library_unity(
   test_random_engine.cpp
   test_utf8_codepoint_oob.cpp
   test_temporary_memory_manager.cpp
+  test_table_binding.cpp
   test_tuple_data_allocation.cpp
   test_versioning_utils.cpp
   test_value_to_sql_string.cpp
@@ -83,6 +87,7 @@ add_library_unity(
   test_variant_writer.cpp
   test_validity_mask_slice_in_place.cpp
   test_vector_buffer_validity.cpp
+  test_vector_to_string.cpp
   test_wide_decimal_cast.cpp
   test_lazy_vector.cpp
   test_musl_stack_size.cpp)

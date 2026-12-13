@@ -15,6 +15,23 @@
 
 namespace duckdb {
 
+namespace {
+
+//! Marks the transaction context as ending a transaction for as long as it lives.
+struct EndingTransaction {
+	explicit EndingTransaction(bool &ending_p) : ending(ending_p), previous(ending_p) {
+		ending = true;
+	}
+	~EndingTransaction() {
+		ending = previous;
+	}
+
+	bool &ending;
+	bool previous;
+};
+
+} // namespace
+
 TransactionContext::TransactionContext(ClientContext &context)
     : context(context), auto_commit(true), invalidation_policy(TransactionInvalidationPolicy::STANDARD_POLICY),
       auto_rollback(false), current_transaction(nullptr) {
@@ -100,6 +117,7 @@ void TransactionContext::Commit() {
 	if (!current_transaction) {
 		throw TransactionException("failed to commit: no transaction active");
 	}
+	EndingTransaction ending_transaction(ending);
 	autocheckpoint_error = ErrorData();
 	const bool was_inherited = inherited;
 	auto transaction = TakeCurrentTransaction();
@@ -165,6 +183,7 @@ void TransactionContext::Rollback(optional_ptr<ErrorData> error) {
 	if (!current_transaction) {
 		throw TransactionException("failed to rollback: no transaction active");
 	}
+	EndingTransaction ending_transaction(ending);
 	const bool was_inherited = inherited;
 	auto transaction = TakeCurrentTransaction();
 	ClearTransaction();

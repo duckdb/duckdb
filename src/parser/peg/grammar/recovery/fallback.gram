@@ -1,0 +1,22 @@
+# General rules that only apply when no other recovery rule does (see "Recovery Rules" in the README).
+
+# fires: SELECT 1 SELECT 2
+# fires: SELECT 1 SELECT 2 SELECT 3
+# fires: SELECT a FROM t SELECT a FROM t EXCEPT SELECT a FROM u ORDER BY a
+# valid: SELECT 1; SELECT 2
+# depends: SimpleSelect
+fallback MissingSemicolon <- ^ Statement @ RecoveryNextStatement+ RecoveryEnd => "two statements must be separated by a semicolon (;)"
+
+# fires: WHERE a = 1
+# valid: SELECT a FROM t WHERE a = 1
+fallback StatementStartsWithClause <- ^ @ keyword:('WHERE' / 'GROUP' / 'HAVING' / 'ORDER' / 'LIMIT' / 'AND' / 'OR') => "a statement cannot start with {keyword}; if it continues the statement before it, remove the semicolon between them"
+
+# fires: SELECT a FROM t WHERE a IS 5
+# valid: SELECT a FROM t WHERE a IS NOT DISTINCT FROM 5
+# overlaps: * -- UNKNOWN is the one name that is valid after IS [NOT]; the span is the one token after IS and the rule only answers when the parser fails on it, which it does not on UNKNOWN
+# overlaps: SELECT 42 IS UNKNOWN -- UNKNOWN is the one name that is valid after IS [NOT]; the span is the one token after IS and the rule only answers when the parser fails on it, which it does not on UNKNOWN
+fallback IsWithValue <- ('WHERE' / 'AND' / 'OR' / 'WHEN' / 'HAVING' / 'QUALIFY' / 'SELECT' / ',' / '(' / 'THEN' / 'ELSE' / 'NOT') OtherOperatorExpression 'IS' 'NOT'? @ RecoveryValue => "IS only tests for NULL, TRUE, FALSE and UNKNOWN; to compare two values use = or <>, or IS [NOT] DISTINCT FROM to treat NULL as a value"
+
+# fires: ATTACH 'x.db' y
+# valid: ATTACH 'x.db' AS y
+fallback AttachWithoutAs <- 'ATTACH' StringLiteral @ Identifier => "the name of an attached database follows AS and its options go in parentheses: ATTACH 'file' AS name (READ_ONLY)"
