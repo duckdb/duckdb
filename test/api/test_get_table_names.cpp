@@ -1630,3 +1630,25 @@ TEST_CASE("GetTableNames replays unpacked replacements beyond a derived table al
 		CHECK(con.GetTableNames("SELECT keep_arg(" + unpack + ")" + source, qualified) == input);
 	}
 }
+
+TEST_CASE("GetTableNames treats positional UNION types with missing inputs as provisional", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(
+	    con.Query("CREATE TABLE extra_table(v INTEGER); CREATE TABLE wide(c1 INTEGER, c2 INTEGER, c3 INTEGER)"));
+	const string query = "SELECT coalesce(c2, (SELECT max(v)::VARCHAR FROM extra_table)) FROM ";
+	const string source = "(SELECT * FROM missing_input UNION ALL SELECT * FROM wide) u";
+	const unordered_set<string> tables {"extra_table", "missing_input", "wide"};
+	for (bool qualified : {false, true}) {
+		CHECK(con.GetTableNames(query + source, qualified) == tables);
+		CHECK(con.GetTableNames(query + "(SELECT * FROM " + source + ") q", qualified) == tables);
+		CHECK_THROWS_WITH(
+		    con.GetTableNames(query + "(SELECT * REPLACE (1::INTEGER AS c2) FROM " + source + ") q", qualified),
+		    Catch::Contains("Cannot mix values"));
+		CHECK(con.GetTableNames(query + "(SELECT * FROM wide UNION ALL SELECT * FROM missing_input) u", qualified) ==
+		      tables);
+		CHECK_THROWS_WITH(con.GetTableNames(query + "wide", qualified), Catch::Contains("Cannot mix values"));
+	}
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE missing_input(c1 VARCHAR, c2 VARCHAR, c3 VARCHAR)"));
+	REQUIRE_NO_FAIL(con.Query(query + source));
+}

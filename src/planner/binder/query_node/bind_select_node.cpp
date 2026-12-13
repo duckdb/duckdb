@@ -611,6 +611,15 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 	const auto binding_mode = GetBindingMode();
 	const bool extract_names =
 	    binding_mode == BindingMode::EXTRACT_NAMES || binding_mode == BindingMode::EXTRACT_QUALIFIED_NAMES;
+	FixedColumnRanges bound_fixed_column_ranges;
+	// A plain star forwards provisional set-operation types without changing their positions.
+	if (extract_names && result.from_table.fixed_column_ranges.has_provisional_types &&
+	    statement.select_list.size() == 1 && StarExpression::IsStar(*statement.select_list.front())) {
+		auto &star = statement.select_list.front()->Cast<StarExpression>();
+		if (star.ExcludeList().empty() && star.ReplaceList().empty() && !star.Expression()) {
+			bound_fixed_column_ranges = result.from_table.fixed_column_ranges;
+		}
+	}
 	auto has_unknown_column_count = ExpandStarExpressions(statement.select_list, new_select_list,
 	                                                      extract_names ? &unknown_column_name_positions : nullptr,
 	                                                      extract_names ? &fixed_column_ranges : nullptr);
@@ -757,7 +766,6 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 	vector<idx_t> group_by_all_indexes;
 	vector<Identifier> new_names;
 	vector<idx_t> bound_unknown_column_names;
-	FixedColumnRanges bound_fixed_column_ranges;
 	vector<LogicalType> internal_sql_types;
 	auto record_bound_columns = [&](idx_t position, idx_t count) {
 		if (has_unknown_column_count) {

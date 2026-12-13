@@ -1,3 +1,4 @@
+#include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/expression/operator_expression.hpp"
 #include "duckdb/parser/expression/subquery_expression.hpp"
@@ -24,6 +25,38 @@ LogicalType ExpressionBinder::ResolveNotType(OperatorExpression &op, vector<uniq
 	return LogicalType(LogicalTypeId::BOOLEAN);
 }
 
+static bool DeferProvisionalTypes(Binder &binder, const OperatorExpression &op,
+                                  vector<unique_ptr<Expression>> &children) {
+	auto mode = binder.GetBindingMode();
+	if (mode != BindingMode::EXTRACT_NAMES && mode != BindingMode::EXTRACT_QUALIFIED_NAMES) {
+		return false;
+	}
+	bool changed = false;
+	for (idx_t i = 0; i < children.size(); i++) {
+		const auto &parsed = op.GetChildren()[i];
+		if (!parsed || parsed->GetExpressionClass() != ExpressionClass::COLUMN_REF ||
+		    children[i]->GetReturnType().id() == LogicalTypeId::SQLNULL) {
+			continue;
+		}
+		const auto &column = parsed->Cast<ColumnRefExpression>();
+		ErrorData error;
+		auto &context = binder.bind_context;
+		auto binding = column.IsQualified() ? context.GetBinding(column.ColumnNames()[0], error)
+		                                    : context.GetMatchingBinding(column.GetColumnName());
+		column_t index;
+		if (!binding || !binding->fixed_column_ranges.has_provisional_types ||
+		    !binding->TryGetBindingIndex(column.GetColumnName(), index)) {
+			continue;
+		}
+		const auto &ranges = binding->fixed_column_ranges;
+		if (index >= ranges.prefix && index + ranges.suffix < binding->GetColumnCount()) {
+			children[i] = make_uniq<BoundConstantExpression>(Value());
+			changed = true;
+		}
+	}
+	return changed;
+}
+
 LogicalType ExpressionBinder::ResolveCoalesceType(OperatorExpression &op, vector<unique_ptr<Expression>> &children) {
 	if (children.empty()) {
 		throw InternalException("IN requires at least a single child node");
@@ -47,6 +80,10 @@ LogicalType ExpressionBinder::ResolveCoalesceType(OperatorExpression &op, vector
 		} else {
 			// If it's COALESCE operator, don't do extra adjustment.
 			if (!LogicalType::TryGetMaxLogicalType(context, max_type, child_return, max_type, decimal_width_limit)) {
+				// Keep provisional types for overload selection unless an unknown operand could resolve a conflict.
+				if (DeferProvisionalTypes(binder, op, children)) {
+					return ResolveCoalesceType(op, children);
+				}
 				throw BinderException(
 				    op, "Cannot mix values of type %s and %s in COALESCE operator - an explicit cast is required",
 				    max_type.ToString(), child_return.ToString());

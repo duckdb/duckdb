@@ -33,6 +33,8 @@ struct ExtraBoundInfo {
 struct FixedColumnRanges {
 	idx_t prefix = 0;
 	idx_t suffix = 0;
+	//! A positional set operation fixed the width, but types between these ranges can still widen.
+	bool has_provisional_types = false;
 };
 
 struct BoundStatement {

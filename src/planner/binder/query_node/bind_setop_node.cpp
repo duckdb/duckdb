@@ -539,6 +539,18 @@ BoundStatement Binder::BindNode(SetOperationNode &statement) {
 		auto &unknown_names = result_statement.unknown_column_name_positions;
 		if (has_unknown_column_count) {
 			result_statement.fixed_column_ranges = first.fixed_column_ranges;
+		} else {
+			// Only positions anchored in every unknown operand have a definite type.
+			auto &ranges = result_statement.fixed_column_ranges;
+			for (auto &child : result.bound_children) {
+				const auto &other = child.fixed_column_ranges;
+				if (!child.has_unknown_column_count && !other.has_provisional_types) {
+					continue;
+				}
+				ranges.prefix = ranges.has_provisional_types ? MinValue(ranges.prefix, other.prefix) : other.prefix;
+				ranges.suffix = ranges.has_provisional_types ? MinValue(ranges.suffix, other.suffix) : other.suffix;
+				ranges.has_provisional_types = true;
+			}
 		}
 		if (first.has_unknown_column_count) {
 			const auto result_width = result_statement.names.size();
