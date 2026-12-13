@@ -281,3 +281,18 @@ TEST_CASE("RowIdVectorOutput reclaims duplicates at capacity", "[art]") {
 	REQUIRE(rows[1] == 1);
 	REQUIRE(rows[2] == 2);
 }
+
+TEST_CASE("RowIdVectorOutput keeps deduplication for a second scan", "[art]") {
+	RowIdVectorOutput output(3);
+	output.SetMayHaveDuplicates(false);
+	REQUIRE(output.TryAdd(2));
+	REQUIRE(output.TryAdd(0));
+	output.SetMayHaveDuplicates(false);
+	REQUIRE(output.TryAdd(2));
+	REQUIRE(output.TryAdd(1));
+	auto rows = output.TakeRows();
+	REQUIRE(rows.size() == 3);
+	REQUIRE(rows[0] == 0);
+	REQUIRE(rows[1] == 1);
+	REQUIRE(rows[2] == 2);
+}
