@@ -10,6 +10,10 @@ SET index_scan_percentage = 1.0;
 statement ok
 SET index_scan_max_count = 0;
 
+# keep the appends below in transient segments until the explicit checkpoint
+statement ok
+SET wal_autocheckpoint = '1TB';
+
 statement ok
 CREATE TABLE t(id INTEGER PRIMARY KEY, v INTEGER);
 
@@ -49,3 +53,24 @@ query II
 SELECT count(*), count(v) FROM t WHERE id IN (1, 999, 1000, 1001);
 ----
 4	1
+
+statement ok
+SET wal_autocheckpoint = '1TB';
+
+statement ok
+SET initial_column_segment_size = 256;
+
+statement ok
+CREATE TABLE t2(id INTEGER PRIMARY KEY, v INTEGER);
+
+statement ok
+INSERT INTO t2 SELECT i, i FROM range(2047) t(i);
+
+# the NULL fills the first validity segment, the next row of the same append opens a new one
+statement ok
+INSERT INTO t2 VALUES (2047, NULL), (2048, 2048);
+
+query II
+SELECT count(*), count(v) FROM t2 WHERE id IN (2046, 2047, 2048);
+----
+3	2
