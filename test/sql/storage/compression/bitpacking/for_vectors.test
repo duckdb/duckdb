@@ -67,9 +67,10 @@ SELECT DISTINCT compression FROM pragma_storage_info('f') WHERE segment_type <> 
 ----
 BitPacking
 
-# forced row fetches and vector verification wrap the scan output, so these checks only run on plain vectors
+# forced row fetches, vector verification and chunk serialization wrap the scan output, so these checks only run on
+# plain vectors
 statement ok
-SET VARIABLE plain = NOT current_setting('debug_force_fetch_row') AND current_setting('debug_verify_vector') = 'NONE'
+SET VARIABLE plain = NOT current_setting('debug_force_fetch_row') AND current_setting('debug_verify_vector') = 'NONE' AND current_setting('debug_verification_mode') = 'NONE' AND current_setting('debug_verify_statement') = 'NONE'
 
 foreach col seq b8 b16 i8 i16 s8 dec d n8 mixc mixw w12
 
