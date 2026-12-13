@@ -274,6 +274,81 @@ void GZipCompress(const_data_ptr_t input, idx_t input_size, int32_t level, strin
 	output.resize(start + GZIP_HEADER_MINSIZE + compressed_size + GZIP_FOOTER_SIZE);
 }
 
+[[noreturn]] void GZipTruncated() {
+	throw InvalidInputException("Failed to decompress GZIP block: unexpected end of compressed data");
+}
+
+//! Skip the header of the gzip member at in, parsing it as GZipDecoder does
+const_data_ptr_t SkipGZipMemberHeader(const_data_ptr_t in, const_data_ptr_t in_end) {
+	if (NumericCast<idx_t>(in_end - in) < GZIP_HEADER_MINSIZE) {
+		GZipTruncated();
+	}
+	if (in[0] != 0x1F || in[1] != 0x8B) {
+		throw InvalidInputException("Input is not a GZIP stream");
+	}
+	if (in[2] != GZIP_COMPRESSION_DEFLATE) {
+		throw InvalidInputException("Unsupported GZIP compression method");
+	}
+	const auto flags = in[3];
+	if (flags & GZIP_FLAG_UNSUPPORTED) {
+		throw InvalidInputException("Unsupported GZIP archive");
+	}
+	in += GZIP_HEADER_MINSIZE;
+	if (flags & GZIP_FLAG_EXTRA) {
+		if (in_end - in < 2) {
+			GZipTruncated();
+		}
+		const auto extra_size = NumericCast<idx_t>(in[0] | in[1] << 8);
+		in += 2;
+		if (NumericCast<idx_t>(in_end - in) < extra_size) {
+			GZipTruncated();
+		}
+		in += extra_size;
+	}
+	if (flags & GZIP_FLAG_NAME) {
+		auto name_end = static_cast<const_data_ptr_t>(memchr(in, '\0', NumericCast<size_t>(in_end - in)));
+		if (!name_end) {
+			GZipTruncated();
+		}
+		in = name_end + 1;
+	}
+	return in;
+}
+
+void GZipDecompressSized(const_data_ptr_t input, idx_t input_size, data_ptr_t output, idx_t output_size) {
+	if (input_size == 0) {
+		throw InvalidInputException("Input is not a GZIP stream");
+	}
+	// the output is one contiguous buffer, so the decompressor does not need to keep a history
+	DeflateDecompressor inflater(false);
+	auto in = input;
+	const auto in_end = input + input_size;
+	auto out = output;
+	const auto out_end = output + output_size;
+	while (in < in_end) {
+		in = SkipGZipMemberHeader(in, in_end);
+		inflater.Reset();
+		switch (inflater.Inflate(in, in_end, out, out_end)) {
+		case InflateStatus::STREAM_END:
+			break;
+		case InflateStatus::NEED_INPUT:
+			GZipTruncated();
+		case InflateStatus::NEED_OUTPUT:
+			throw InvalidInputException("Failed to decompress GZIP block: output buffer is too small");
+		default:
+			throw InvalidInputException("Failed to decompress GZIP block: %s", inflater.ErrorMessage());
+		}
+		if (NumericCast<idx_t>(in_end - in) < GZIP_FOOTER_SIZE) {
+			throw InvalidInputException("Failed to decompress GZIP block: incomplete GZIP member footer");
+		}
+		in += GZIP_FOOTER_SIZE;
+	}
+	if (out != out_end) {
+		throw DataCorruptionException("GZIP uncompressed data size mismatch (expected %d, actual: %d)", output_size,
+		                              NumericCast<idx_t>(out - output));
+	}
+}
+
 //! Decodes a zstd stream of one or more frames
 class ZstdDecoder : public FileDecoder {
 public:
@@ -477,6 +552,13 @@ private:
 	idx_t stream_offset = 0;
 };
 
+void ZstdDecompressSized(const_data_ptr_t input, idx_t input_size, data_ptr_t output, idx_t output_size) {
+	auto res = duckdb_zstd::ZSTD_decompress(output, output_size, input, input_size);
+	if (duckdb_zstd::ZSTD_isError(res) || res != output_size) {
+		throw InvalidInputException("ZSTD Decompression failure");
+	}
+}
+
 void ZstdCompress(const_data_ptr_t input, idx_t input_size, int32_t level, string &output) {
 	if (level < duckdb_zstd::ZSTD_minCLevel() || level > duckdb_zstd::ZSTD_maxCLevel()) {
 		throw InvalidInputException("zstd_compress: the level must be between %d and %d, not %d",
@@ -518,6 +600,7 @@ void BuiltinFunctions::RegisterFileCompressionFunctions() {
 	gzip.create_frame_scanner = []() -> unique_ptr<FileFrameScanner> {
 		return make_uniq<BGZFFrameScanner>();
 	};
+	gzip.decompress_sized = GZipDecompressSized;
 	gzip.compress = GZipCompress;
 	gzip.default_level = GZIP_DEFAULT_LEVEL;
 	RegisterFileCompressionCodec(gzip);
@@ -531,6 +614,7 @@ void BuiltinFunctions::RegisterFileCompressionFunctions() {
 	zstd.create_frame_scanner = []() -> unique_ptr<FileFrameScanner> {
 		return make_uniq<ZstdFrameScanner>();
 	};
+	zstd.decompress_sized = ZstdDecompressSized;
 	zstd.compress = ZstdCompress;
 	zstd.default_level = ZSTD_CLEVEL_DEFAULT;
 	RegisterFileCompressionCodec(zstd);

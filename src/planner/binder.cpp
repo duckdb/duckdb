@@ -76,6 +76,13 @@ Binder::Binder(ClientContext &context, shared_ptr<Binder> parent_p, BinderType b
 }
 
 BoundStatement Binder::Bind(SQLStatement &statement) {
+	if (remote_binding_enabled) {
+		remote_binding_enabled = false;
+		remote_statement = TryRemoteStatement(statement);
+		if (remote_statement) {
+			return Bind(*remote_statement);
+		}
+	}
 	switch (statement.type) {
 	case StatementType::SELECT_STATEMENT:
 		return Bind(statement.Cast<SelectStatement>());
@@ -444,6 +451,18 @@ bool Binder::CanContainNulls() const {
 void Binder::SetAlwaysRequireRebind() {
 	auto &properties = GetStatementProperties();
 	properties.always_require_rebind = true;
+}
+
+void Binder::SetExtractsEmptyMemberName() {
+	global_binder_state->extracts_empty_member_name = true;
+}
+
+bool Binder::ExtractsEmptyMemberName() const {
+	return global_binder_state->extracts_empty_member_name;
+}
+
+void Binder::ResetExtractsEmptyMemberName() {
+	global_binder_state->extracts_empty_member_name = false;
 }
 
 void Binder::AddTableName(string table_name) {
