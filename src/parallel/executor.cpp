@@ -107,7 +107,8 @@ void Executor::ScheduleEventsInternal(ScheduleEventData &event_data) {
 	if (schedule->HasCycle(PipelineScheduleGraph::SCHEDULED)) {
 		throw InternalException("Cyclic dependency in pipeline schedule");
 	}
-	if (event_data.initial_schedule && recursive_ctes.empty()) {
+	// Recursive seeds belong to the initial schedule. Iterations use a separate schedule.
+	if (event_data.initial_schedule) {
 		if (reused_resolved_schedule) {
 			// The reused schedule already carries the runtime-filter edges the liveness analysis validated,
 			// so only the stale filters need clearing.
@@ -287,9 +288,7 @@ void Executor::InitializeInternal(PhysicalOperator &plan) {
 
 		// Resolve graph-dependent input modes after every pipeline and dependency has been constructed.
 		root_pipeline->GetMetaPipelines(to_schedule, true, true);
-		// Model the runtime-filter ordering edges under the same condition ScheduleRuntimeFilters uses below:
-		// this is the initial schedule, so only recursive CTEs disable them.
-		event_data.resolved_schedule = state.ResolveExternalInputs(to_schedule, recursive_ctes.empty());
+		event_data.resolved_schedule = state.ResolveExternalInputs(to_schedule);
 
 		profiler->Initialize(plan);
 		root_pipeline->Ready();
