@@ -190,10 +190,10 @@ SELECT id, o::VARCHAR FROM read_json_auto(['{DATA_DIR}/json/infer_object_variant
 statement ok
 COPY (SELECT '{"o":{"a":1,"A":2}}' AS c) TO '{TEST_DIR}/infer_object_variant_case_keys.ndjson' (FORMAT CSV, HEADER false, QUOTE '', ESCAPE '');
 
-query I
-SELECT o::VARCHAR FROM read_json('{TEST_DIR}/infer_object_variant_case_keys.ndjson', infer_object='variant')
+query II
+SELECT variant_extract(o, 'a')::BIGINT, variant_extract(o, 'A')::BIGINT FROM read_json('{TEST_DIR}/infer_object_variant_case_keys.ndjson', infer_object='variant')
 ----
-<REGEX>:.*'a': 1.*'A': 2.*
+1	2
 
 # the values are the same as for an explicitly declared VARIANT column
 query I
