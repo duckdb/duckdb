@@ -1315,6 +1315,47 @@ TEST_CASE("A DELETE of committed and transaction-local rows fails with a transac
 	RequireValue(owner, "SELECT count(*) FROM t", 101);
 }
 
+TEST_CASE("An INSERT of a joined connection planned before ALTER TABLE ADD COLUMN replaces a table without "
+          "transaction-local rows fails with a transaction conflict",
+          "[api][transaction]") {
+	ScheduleDatabase schedule;
+	auto &owner = *schedule.owner;
+	auto &inserter = *schedule.joined;
+	RegisterHolds(owner);
+	REQUIRE_NO_FAIL(owner.Query("CREATE TABLE t(i BIGINT, j BIGINT)"));
+	REQUIRE_NO_FAIL(owner.Query("INSERT INTO t VALUES (1, 1)"));
+	REQUIRE_NO_FAIL(owner.Query("BEGIN"));
+	auto share_id = ShareTransaction(owner);
+	REQUIRE_NO_FAIL(inserter.Query("JOIN TRANSACTION '" + share_id + "'"));
+	auto &table = GetTable(owner, "t");
+	auto &local_storage = LocalStorage::Get(*owner.context, table.db);
+
+	// the insert is held in its projection, before it creates the storage of the table
+	insert_hold.Arm();
+	ScheduledStatement insert(inserter, "INSERT INTO t SELECT hold_insert(range), range FROM range(5)");
+	bool insert_held = WaitUntil([&]() { return insert_hold.held.load(); });
+	bool no_storage = local_storage.GetStorage(table) == nullptr;
+	// the alter finds no storage to move and replaces the table, so the insert fails instead of appending to a
+	// version that is no longer the table
+	ScheduledStatement alter(owner, "ALTER TABLE t ADD COLUMN k INTEGER");
+	bool alter_done = WaitUntil([&]() { return alter.Done(); });
+	insert_hold.Release();
+	bool finished = schedule.Finish({insert, alter});
+	REQUIRE(insert_held);
+	REQUIRE(no_storage);
+	REQUIRE(alter_done);
+	REQUIRE(finished);
+	REQUIRE_NO_FAIL(*alter.Result());
+	REQUIRE_FAIL(insert.Result());
+	REQUIRE(StringUtil::Contains(insert.Result()->GetError(), "altered"));
+	// the conflict aborted the transaction, the rows of the insert are not lost silently and the database is usable
+	REQUIRE_NO_FAIL(owner.Query("ROLLBACK"));
+	REQUIRE_NO_FAIL(inserter.Query("ROLLBACK"));
+	RequireValue(owner, "SELECT count(*) FROM t", 1);
+	REQUIRE_NO_FAIL(inserter.Query("INSERT INTO t VALUES (2, 2)"));
+	RequireValue(owner, "SELECT count(*) FROM t", 2);
+}
+
 TEST_CASE("A DELETE that checks a foreign key against a table ALTER TABLE SET NOT NULL of a joined connection "
           "replaces meanwhile fails with a transaction conflict",
           "[api][transaction]") {

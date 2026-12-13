@@ -368,6 +368,11 @@ void LocalTableStorage::Rollback() {
 //===--------------------------------------------------------------------===//
 // LocalTableManager
 //===--------------------------------------------------------------------===//
+//! The statement bound the table before an ALTER of a connection sharing the transaction replaced it
+static void ThrowAlteredTableConflict() {
+	throw TransactionException("The table was altered concurrently by a connection sharing the transaction");
+}
+
 shared_ptr<LocalTableStorage> LocalTableManager::GetStorage(const DataTable &table) const {
 	lock_guard<mutex> l(table_storage_lock);
 	auto entry = table_storage.find(table);
@@ -375,8 +380,7 @@ shared_ptr<LocalTableStorage> LocalTableManager::GetStorage(const DataTable &tab
 		return entry->second;
 	}
 	if (altered_tables.find(table) != altered_tables.end()) {
-		// the statement bound the table before an ALTER of a connection sharing the transaction replaced it
-		throw TransactionException("The table was altered concurrently by a connection sharing the transaction");
+		ThrowAlteredTableConflict();
 	}
 	return nullptr;
 }
@@ -386,13 +390,27 @@ shared_ptr<LocalTableStorage> LocalTableManager::GetOrCreateStorage(Context &con
 	auto entry = table_storage.find(table);
 	if (entry == table_storage.end()) {
 		if (altered_tables.find(table) != altered_tables.end()) {
-			throw TransactionException("The table was altered concurrently by a connection sharing the transaction");
+			ThrowAlteredTableConflict();
 		}
 		auto new_storage = make_shared_ptr<LocalTableStorage>(context, table);
 		table_storage.insert(make_pair(reference<const DataTable>(table), new_storage));
 		return new_storage;
 	}
 	return entry->second;
+}
+
+shared_ptr<LocalTableStorage> LocalTableManager::GetStorageForAlter(const DataTable &old_table) {
+	lock_guard<mutex> l(table_storage_lock);
+	auto entry = table_storage.find(old_table);
+	if (entry != table_storage.end()) {
+		return entry->second;
+	}
+	if (altered_tables.find(old_table) != altered_tables.end()) {
+		ThrowAlteredTableConflict();
+	}
+	// no connection sharing the transaction creates a storage of the old version that the ALTER would then drop
+	altered_tables.insert(old_table);
+	return nullptr;
 }
 
 bool LocalTableManager::IsEmpty() const {
@@ -413,10 +431,12 @@ shared_ptr<LocalTableStorage> LocalTableManager::MoveEntry(DataTable &table) {
 
 void LocalTableManager::ReplaceEntry(DataTable &old_table, DataTable &new_table, shared_ptr<LocalTableStorage> entry) {
 	lock_guard<mutex> l(table_storage_lock);
-	// lookups of the old version fail from now on, also for a table without a storage
-	altered_tables.insert(old_table);
 	auto old_entry = table_storage.find(old_table);
+	// the ALTER locked the storage, or GetStorageForAlter rejected the old version before one could be created
 	D_ASSERT((old_entry != table_storage.end()) == (entry != nullptr));
+	D_ASSERT(entry || altered_tables.find(old_table) != altered_tables.end());
+	// lookups of the old version fail from now on
+	altered_tables.insert(old_table);
 	if (old_entry != table_storage.end()) {
 		old_entry->second->replaced_by_alter = true;
 		table_storage.erase(old_entry);
@@ -918,9 +938,9 @@ void LocalStorage::MoveStorage(ClientContext &context, DataTable &old_dt, DataTa
 }
 
 shared_ptr<LocalTableStorage> LocalStorage::BeginAlter(DataTable &old_dt, LocalStorageAlterLocks &locks) {
-	auto storage = table_manager.GetStorage(old_dt);
+	auto storage = table_manager.GetStorageForAlter(old_dt);
 	if (!storage) {
-		// the table has no transaction-local rows, only its old version is recorded
+		// the table has no transaction-local rows and its old version is rejected from now on
 		return nullptr;
 	}
 	// statements of other connections that share the transaction can be using the storage
