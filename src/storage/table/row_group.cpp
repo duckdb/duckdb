@@ -751,21 +751,22 @@ FilterPropagateResult RowGroup::CheckRowIdFilter(const TableFilter &filter, idx_
 	return expr_filter.CheckStatistics(rowid_stats);
 }
 
-bool RowGroup::CheckZonemap(optional_ptr<ClientContext> context, ScanFilterInfo &filters, idx_t row_start) {
-	for (const auto &filter : filters.GetPruningFilters()) {
+static bool CheckPruningFilters(const RowGroup &row_group, optional_ptr<ClientContext> context,
+                                const vector<ScanFilterPruningState> &filters, idx_t row_start) {
+	for (const auto &filter : filters) {
 		vector<BaseStatistics> input_stats;
 		input_stats.reserve(filter.column_ids.size());
 		bool supported = true;
 		for (const auto &storage_index : filter.column_ids) {
 			if (storage_index.IsRowIdColumn()) {
-				input_stats.push_back(CreateRowIdStats(row_start, row_start + count));
+				input_stats.push_back(CreateRowIdStats(row_start, row_start + row_group.count));
 				continue;
 			}
 			if (storage_index.IsRowNumberColumn()) {
 				supported = false;
 				break;
 			}
-			auto column_stats = GetStatistics(storage_index);
+			auto column_stats = row_group.GetStatistics(storage_index);
 			if (!column_stats) {
 				supported = false;
 				break;
@@ -782,6 +783,10 @@ bool RowGroup::CheckZonemap(optional_ptr<ClientContext> context, ScanFilterInfo 
 			return false;
 		}
 	}
+	return true;
+}
+
+bool RowGroup::CheckZonemap(optional_ptr<ClientContext> context, ScanFilterInfo &filters, idx_t row_start) {
 	auto &filter_list = filters.GetFilterList();
 	// new row group - label all filters as up for grabs again
 	filters.CheckAllFilters();
@@ -810,7 +815,8 @@ bool RowGroup::CheckZonemap(optional_ptr<ClientContext> context, ScanFilterInfo 
 			filters.SetFilterAlwaysTrue(i);
 		}
 	}
-	return true;
+	// A single column can rule out the group before we collect statistics for a multi-column predicate.
+	return CheckPruningFilters(*this, context, filters.GetPruningFilters(), row_start);
 }
 
 bool RowGroup::CheckZonemapSegments(CollectionScanState &state) {
@@ -1101,9 +1107,11 @@ void RowGroup::VerifyScannedValues(const DataChunk &chunk) {
 // Row positions for one vector. Column filters operate on physical rows. A multi-column predicate can
 // also operate on compact inputs when a decoder gathers only the rows that passed the column filters.
 struct RowGroup::FilteredScan {
-	FilteredScan(RowGroup &group, CollectionScanState &state, DataChunk &result, ScanOptions &options)
+	FilteredScan(RowGroup &group, CollectionScanState &state, DataChunk &result, ScanOptions &options,
+	             optional_ptr<const ProjectedScanColumns> projection)
 	    : group(group), state(state), result(result), options(options), filters(state.GetFilterInfo()),
-	      max_count(state.prepared_vector.max_count), count(state.prepared_vector.visible_count) {
+	      max_count(state.prepared_vector.max_count), projection(projection),
+	      count(state.prepared_vector.visible_count) {
 		auto &prepared = state.prepared_vector;
 		if (prepared.has_sample_selection && count != max_count) {
 			physical_rows.Initialize(STANDARD_VECTOR_SIZE);
@@ -1203,7 +1211,8 @@ private:
 				next_input++;
 			}
 			if (read_for_predicate || filters.ColumnHasFilters(i)) {
-				if (count) {
+				// The predicate has consumed this vector. Only the output needs its surviving values.
+				if (count && (!projection || projection->ReturnsColumn(i))) {
 					const bool gathered = read_for_predicate && gathered_count.IsValid();
 					const auto input_count = gathered ? gathered_count.GetIndex() : max_count;
 					if (count < input_count || result.data[i].size() > count) {
@@ -1235,6 +1244,7 @@ private:
 	ScanOptions &options;
 	ScanFilterInfo &filters;
 	const idx_t max_count;
+	optional_ptr<const ProjectedScanColumns> projection;
 	optional_ptr<const vector<ProjectionIndex>> read_inputs;
 	optional_idx gathered_count;
 	SelectionVector compact_selection;
@@ -1243,7 +1253,17 @@ private:
 	SelectionVector physical_rows;
 };
 
-void RowGroup::ProcessPreparedScan(ScanOptions options, CollectionScanState &state, DataChunk &result) {
+void RowGroup::ProcessPreparedScan(ScanOptions options, CollectionScanState &state, DataChunk &result,
+                                   optional_ptr<ProjectedScanColumns> projection) {
+	if (projection) {
+		projection->scratch.Reset();
+		if (projection->NeedsFullValidation() || state.GetFilterInfo().HasMultiColumnRowFilters()) {
+			ProcessPreparedScan(options, state, projection->scratch);
+			result.ReferenceColumns(projection->scratch, projection->column_ids);
+			return;
+		}
+	}
+	auto &columns = projection ? projection->scratch : result;
 	const auto &column_ids = state.GetColumnIds();
 	auto &filter_info = state.GetFilterInfo();
 	auto &transaction = options.transaction;
@@ -1264,26 +1284,29 @@ void RowGroup::ProcessPreparedScan(ScanOptions options, CollectionScanState &sta
 			auto &col_data = GetColumn(column);
 			state.column_scans[i].update_scan_type = options.update_type;
 			// pass max_count explicitly, concurrent inserts can grow the column past the count captured at scan init
-			col_data.Scan(transaction, state.vector_index, state.column_scans[i], result.data[i], max_count);
+			col_data.Scan(transaction, state.vector_index, state.column_scans[i], columns.data[i], max_count);
 			if (has_sample_selection) {
-				result.data[i].Slice(sample_sel, sample_count);
+				columns.data[i].Slice(sample_sel, sample_count);
 			}
 		}
 		if (has_sample_selection) {
 			count = sample_count;
 		}
 	} else {
-		FilteredScan scan(*this, state, result, options);
+		FilteredScan scan(*this, state, columns, options, projection.get());
 		if (!scan.HasVisibleRows()) {
 			NextVector(state);
 			return;
 		}
 		count = scan.Scan(filter_before_fetch);
 		if (count == 0) {
-			result.Reset();
+			columns.Reset();
 			FinishVector(state);
 			return;
 		}
+	}
+	if (projection) {
+		result.ReferenceColumns(columns, projection->column_ids);
 	}
 	result.SetChildCardinality(count);
 	VerifyScannedValues(result);

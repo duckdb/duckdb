@@ -358,6 +358,14 @@ public:
 
 	BoundStatement Bind(TableRef &ref);
 
+	//! Remote binding: a statement that refers to a remote catalog is
+	//! pushed down into it. Called by the planner for the statement the binder is about to bind
+	void EnableRemoteBinding(const SQLStatement &statement);
+	//! The remote catalog a table reference resolves to using the binder's own name resolution, or nullptr
+	optional_ptr<Catalog> ResolveRemoteTable(BaseTableRef &ref);
+	//! Whether a remote resolves an unqualified name in this schema: its top-level default schema
+	static bool IsRemoteDefaultSchema(SchemaCatalogEntry &schema);
+
 	//! Generates an unused index for a table
 	TableIndex GenerateTableIndex();
 
@@ -512,6 +520,10 @@ private:
 	reference_set_t<CatalogEntry> bound_table_macros;
 	//! Used to retrieve CatalogEntry's
 	CatalogEntryRetriever entry_retriever;
+	//! Whether the next statement bound by this binder uses remote binding
+	bool remote_binding_enabled = false;
+	//! The statement that replaced a fully remote statement (kept alive while the plan is in use)
+	unique_ptr<SQLStatement> remote_statement;
 	//! Unnamed subquery index
 	idx_t unnamed_subquery_index = 1;
 	//! The number of innermost enclosing scopes that are lateral scopes of the FROM clause being bound
@@ -540,6 +552,9 @@ private:
 	BoundStatement BindWithReplacementScan(ClientContext &context, BaseTableRef &ref);
 
 	BoundStatement Bind(SelectStatement &stmt);
+	//! The statement that executes a fully remote statement remotely, or nullptr if the statement is bound as is.
+	//! Statements that are only partially remote are rewritten in place
+	unique_ptr<SQLStatement> TryRemoteStatement(SQLStatement &statement);
 	BoundStatement Bind(InsertStatement &stmt);
 	BoundStatement Bind(CopyStatement &stmt, CopyToType copy_to_type);
 	BoundStatement Bind(DeleteStatement &stmt);
