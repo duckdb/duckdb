@@ -163,12 +163,14 @@ void TopN::PushdownDynamicFilters(LogicalTopN &op) {
 	}
 }
 
+// Return true if expr directly references a column in the current query (depth zero).
 static bool IsTopNJoinColumn(const Expression &expr) {
 	return expr.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF &&
 	       expr.Cast<BoundColumnRefExpression>().Depth() == 0;
 }
 
-// Reordering the join may skip work on either input. Only accept plain scans and unions of projected columns.
+// Return true if the subtree rooted at op contains only plain table scans, column projections and UNION ALL.
+// Reordering the join can skip work on either input, including expressions that could throw.
 static bool IsSimpleTopNJoinInput(const LogicalOperator &op) {
 	switch (op.type) {
 	case LogicalOperatorType::LOGICAL_GET: {
@@ -199,8 +201,10 @@ static bool IsSimpleTopNJoinInput(const LogicalOperator &op) {
 	return true;
 }
 
+// Try to add a second Top-N to the preserved input of the outer join below topn.
+// Use context for row estimates and optimizer settings. Update the plan in place only if all checks pass.
 static void PushTopNThroughOuterJoin(ClientContext &context, LogicalTopN &topn) {
-	// Check before adding the offset, and avoid a second heap for large bounds.
+	// Check the bound before adding to avoid overflow. Skip offsets already adjusted by row group pruning.
 	if (!topn.limit || topn.limit > SMALL_TOP_N_LIMIT || topn.offset > SMALL_TOP_N_LIMIT - topn.limit ||
 	    topn.unpruned_offset.IsValid()) {
 		return;
@@ -216,10 +220,13 @@ static void PushTopNThroughOuterJoin(ClientContext &context, LogicalTopN &topn) 
 		return;
 	}
 	const auto bound = topn.limit + topn.offset;
+	// Every row on the preserved side produces at least one result, even without a match.
 	auto &preserved = join.children[join.join_type == JoinType::LEFT ? 0 : 1];
+	// Only pay for a second Top-N when it keeps at most 1% of the estimated scan rows.
 	if (preserved->type != LogicalOperatorType::LOGICAL_GET || bound > preserved->EstimateCardinality(context) / 100) {
 		return;
 	}
+	// Limiting the input could skip a failing cast in a join key or a volatile expression in the projection.
 	for (auto &condition : join.conditions) {
 		if (!condition.IsComparison() || condition.GetComparisonType() != ExpressionType::COMPARE_EQUAL ||
 		    !IsTopNJoinColumn(condition.GetLHS()) || !IsTopNJoinColumn(condition.GetRHS())) {
@@ -231,6 +238,7 @@ static void PushTopNThroughOuterJoin(ClientContext &context, LogicalTopN &topn) 
 			return;
 		}
 	}
+	// Resolve each ORDER BY key through the projection. All keys must come from the preserved scan.
 	vector<BoundOrderByNode> orders;
 	for (auto &order : topn.orders) {
 		if (!IsTopNJoinColumn(*order.expression)) {
@@ -246,7 +254,8 @@ static void PushTopNThroughOuterJoin(ClientContext &context, LogicalTopN &topn) 
 		return;
 	}
 
-	// Each preserved row produces at least one result with the same sort keys. Keep the upper Top-N for fanout.
+	// Keep the best LIMIT + OFFSET rows. Each yields at least one result with the same sort keys.
+	// One row can have multiple matches, so apply the final LIMIT and OFFSET after the join.
 	auto lower = make_uniq<LogicalTopN>(std::move(orders), bound, 0);
 	lower->SetEstimatedCardinality(bound);
 	lower->AddChild(std::move(preserved));
