@@ -168,12 +168,12 @@ public:
 	void ReplaceEntry(DataTable &old_table, DataTable &new_table, shared_ptr<LocalTableStorage> entry);
 	reference_map_t<const DataTable, shared_ptr<LocalTableStorage>> MoveEntries();
 	vector<shared_ptr<LocalTableStorage>> GetEntries() const;
-	//! The storage of the table, null if it has none; throws if an ALTER of the transaction replaced the table
+	//! The storage of the table, null if it has none. Throws if an ALTER of the transaction replaced the table
 	shared_ptr<LocalTableStorage> GetStorage(const DataTable &table) const;
-	//! Creates the storage of the table if it has none; throws if an ALTER of the transaction replaced the table
+	//! Creates the storage of the table if it has none. Throws if an ALTER of the transaction replaced the table
 	shared_ptr<LocalTableStorage> GetOrCreateStorage(Context &context, DataTable &table);
 	//! The storage of the table an ALTER replaces. A table without one is rejected right away, so that no storage of
-	//! the old version appears before ReplaceEntry; throws if an ALTER of the transaction replaced the table already
+	//! the old version appears before ReplaceEntry. Throws if an ALTER of the transaction replaced the table already
 	shared_ptr<LocalTableStorage> GetStorageForAlter(const DataTable &old_table);
 	idx_t EstimatedSize() const;
 	bool IsEmpty() const;
@@ -184,7 +184,7 @@ public:
 private:
 	mutable mutex table_storage_lock;
 	reference_map_t<const DataTable, shared_ptr<LocalTableStorage>> table_storage;
-	//! The old versions of the tables an ALTER of the transaction replaces: recorded with the storage, or as soon as
+	//! The old versions of the tables an ALTER of the transaction replaces, recorded with the storage or as soon as
 	//! the ALTER finds none
 	reference_set_t<const DataTable> altered_tables;
 	//! Kept for the transaction, independent of the storage of the table, which an index can precede. Keyed by the
