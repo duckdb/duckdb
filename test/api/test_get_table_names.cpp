@@ -584,6 +584,77 @@ TEST_CASE("GetTableNames preserves dependencies through uncertain column names",
 	REQUIRE_NO_FAIL(con.Query(by_name));
 }
 
+TEST_CASE("GetTableNames discovers replacements beyond an aliased wildcard prefix", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query(
+	    "CREATE TABLE dest(v INTEGER); CREATE TABLE extra_table(v INTEGER); INSERT INTO extra_table VALUES (77); "
+	    "CREATE MACRO keep_arg(x) AS x; CREATE MACRO omit_arg(x) AS 42"));
+	const string expr = "coalesce(*COLUMNS(* REPLACE ((SELECT max(v) FROM extra_table) AS b)))";
+	const string source = " FROM (SELECT * FROM missing_input) q(a)";
+	const unordered_set<string> with_replacement {"extra_table", "missing_input"};
+	const unordered_set<string> input_only {"missing_input"};
+	for (bool qualified : {false, true}) {
+		CHECK(con.GetTableNames("SELECT " + expr + source, qualified) == with_replacement);
+		const unordered_set<string> inserted {"dest", "extra_table", "missing_input"};
+		CHECK(con.GetTableNames("INSERT INTO dest SELECT " + expr + source, qualified) == inserted);
+		CHECK(con.GetTableNames("SELECT keep_arg(" + expr + ")" + source, qualified) == with_replacement);
+		CHECK(con.GetTableNames("SELECT omit_arg(" + expr + ")" + source, qualified) == input_only);
+	}
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE missing_input(a INTEGER)"));
+	CHECK(con.GetTableNames("SELECT " + expr + source) == input_only);
+	CHECK(con.GetTableNames("SELECT keep_arg(" + expr + ")" + source) == input_only);
+	REQUIRE_NO_FAIL(
+	    con.Query("ALTER TABLE missing_input ADD COLUMN b INTEGER; INSERT INTO missing_input VALUES (NULL, 5)"));
+	auto result = con.Query("SELECT keep_arg(" + expr + ")" + source);
+	REQUIRE(CHECK_COLUMN(result, 0, {77}));
+}
+
+TEST_CASE("GetTableNames preserves the first operand's fixed prefix in UNION BY NAME", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query(
+	    "CREATE TABLE dest(v INTEGER); CREATE TABLE extra_table(v INTEGER); CREATE MACRO keep_first(x, y) AS x"));
+	const string query = "SELECT keep_first(*COLUMNS(* REPLACE ((SELECT max(v) FROM extra_table) AS b))) "
+	                     "FROM (SELECT 0 AS a UNION ALL BY NAME SELECT * FROM missing_input) u";
+	const unordered_set<string> input_only {"missing_input"};
+	CHECK(con.GetTableNames(query) == input_only);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE missing_input(b INTEGER)"));
+	CHECK(con.GetTableNames(query) == input_only);
+	auto result = con.Query(query);
+	REQUIRE(CHECK_COLUMN(result, 0, {0}));
+}
+
+TEST_CASE("GetTableNames preserves macro argument use across uncertain replacement positions", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(
+	    con.Query("CREATE TABLE extra_table(v INTEGER); CREATE TABLE wide(c1 INTEGER, c2 INTEGER, c3 INTEGER); "
+	              "CREATE MACRO keep_arg(x) AS x; CREATE MACRO drop_arg(x) AS 42; "
+	              "CREATE MACRO keep_last(x, y, z) AS z"));
+	const string unpack = "*COLUMNS(* REPLACE ((SELECT max(v) FROM extra_table) AS c1))";
+	const string source = " FROM (SELECT * FROM missing_input UNION ALL SELECT * FROM wide) u";
+	const unordered_set<string> with_replacement {"extra_table", "missing_input", "wide"};
+	const unordered_set<string> inputs {"missing_input", "wide"};
+	for (bool qualified : {false, true}) {
+		CHECK(con.GetTableNames("SELECT keep_arg(coalesce(" + unpack + "))" + source, qualified) == with_replacement);
+		CHECK(con.GetTableNames("SELECT drop_arg(coalesce(" + unpack + "))" + source, qualified) == inputs);
+		CHECK(con.GetTableNames("SELECT keep_last(" + unpack + ")" + source, qualified) == with_replacement);
+	}
+}
+
+TEST_CASE("GetTableNames preserves type-dependent COALESCE macro overloads", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE extra_table(v INTEGER); CREATE TABLE wide(c1 INTEGER, c2 BIGINT); "
+	                          "CREATE TABLE first_dep(a INTEGER); CREATE TABLE second_dep(b INTEGER); "
+	                          "CREATE MACRO choose_arg(x INTEGER) AS (SELECT max(a) FROM first_dep), "
+	                          "(x BIGINT) AS (SELECT max(b) FROM second_dep)"));
+	const unordered_set<string> tables {"extra_table", "first_dep", "missing_input", "second_dep", "wide"};
+	CHECK(con.GetTableNames("SELECT choose_arg(coalesce(*COLUMNS(* REPLACE ((SELECT max(v) FROM extra_table) AS c1)))) "
+	                        "FROM (SELECT * FROM missing_input UNION ALL SELECT * FROM wide) u") == tables);
+}
+
 TEST_CASE("GetTableNames preserves unpacked macro argument positions", "[api]") {
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -1322,6 +1393,46 @@ TEST_CASE("GetTableNames keeps the optional macro limit for unknown-width unpack
 	REQUIRE(CHECK_COLUMN(kept, 0, {13}));
 	auto discarded = con.Query(keep_first);
 	REQUIRE(CHECK_COLUMN(discarded, 0, {2}));
+}
+
+TEST_CASE("GetTableNames respects MERGE action scopes", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE numbers(k INTEGER, n INTEGER, payload STRUCT(v INTEGER)); "
+	                          "CREATE TABLE strings(k VARCHAR, n INTEGER, payload STRUCT(v INTEGER)); "
+	                          "INSERT INTO strings VALUES ('x', 0, {'v': 3}); "
+	                          "CREATE TABLE int_dep(v INTEGER); INSERT INTO int_dep VALUES (10); "
+	                          "CREATE TABLE text_dep(v INTEGER); INSERT INTO text_dep VALUES (20); "
+	                          "CREATE MACRO dep(p INTEGER) AS (SELECT max(v) FROM int_dep), "
+	                          "(p VARCHAR) AS (SELECT max(v) FROM text_dep)"));
+
+	const unordered_set<string> tables {"numbers", "strings"};
+	const unordered_set<string> text_names {"numbers", "strings", "text_dep"};
+	const unordered_set<string> int_names {"numbers", "strings", "int_dep"};
+	const unordered_set<string> both_names {"numbers", "strings", "int_dep", "text_dep"};
+	const char *insert = "MERGE INTO numbers USING strings ON false WHEN NOT MATCHED AND dep(k) = 20 "
+	                     "THEN INSERT (n) VALUES (dep(k)) RETURNING n";
+	const char *update = "MERGE INTO strings USING numbers ON false WHEN NOT MATCHED BY SOURCE AND dep(k) = 20 "
+	                     "THEN UPDATE SET n = dep(k) RETURNING n";
+	const char *expand = "MERGE INTO numbers USING strings ON false WHEN NOT MATCHED THEN INSERT (n) "
+	                     "VALUES ((SELECT payload.*)) RETURNING n";
+	for (bool qualified : {false, true}) {
+		CHECK(con.GetTableNames(insert, qualified) == text_names);
+		CHECK(con.GetTableNames(update, qualified) == text_names);
+		CHECK(con.GetTableNames(expand, qualified) == tables);
+		CHECK(con.GetTableNames("MERGE INTO numbers USING strings ON dep(strings.k) = 20 "
+		                        "WHEN MATCHED THEN UPDATE SET n = dep(numbers.k)",
+		                        qualified) == both_names);
+		CHECK(con.GetTableNames("MERGE INTO numbers USING strings ON false WHEN NOT MATCHED "
+		                        "THEN INSERT (n) VALUES (1) RETURNING dep(k)",
+		                        qualified) == int_names);
+	}
+	auto inserted = con.Query(insert);
+	REQUIRE(CHECK_COLUMN(inserted, 0, {20}));
+	auto updated = con.Query(update);
+	REQUIRE(CHECK_COLUMN(updated, 0, {20}));
+	auto expanded = con.Query(expand);
+	REQUIRE(CHECK_COLUMN(expanded, 0, {3}));
 }
 
 TEST_CASE("GetTableNames follows MERGE and ON CONFLICT actions", "[api]") {

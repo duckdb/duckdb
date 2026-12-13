@@ -1,4 +1,6 @@
 #include "duckdb/planner/binder.hpp"
+#include "duckdb/catalog/catalog_entry/scalar_macro_catalog_entry.hpp"
+#include "duckdb/function/scalar_macro_function.hpp"
 #include "duckdb/planner/table_binding.hpp"
 #include "duckdb/parser/expression/star_expression.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
@@ -500,6 +502,24 @@ unique_ptr<ParsedExpression> BaseSelectBinder::TryRewriteQualifiedCountStar(cons
 	return result;
 }
 
+static bool CanReplayCoalesceOnce(Binder &binder, const FunctionExpression &function) {
+	EntryLookupInfo lookup(CatalogType::SCALAR_FUNCTION_ENTRY, function.GetQualifiedName(),
+	                       QueryErrorContext(function.GetQueryLocation()));
+	auto entry = binder.GetCatalogEntry(lookup, OnEntryNotFound::RETURN_NULL);
+	if (!entry || entry->type != CatalogType::MACRO_ENTRY) {
+		return false;
+	}
+	// Replacing different column types can change the COALESCE result type and thus overload selection.
+	// Only simple macros that forward or discard the argument have no nested dispatch to consider.
+	auto &macros = entry->Cast<ScalarMacroCatalogEntry>().macros;
+	if (macros.size() != 1) {
+		return false;
+	}
+	auto &body = macros.front()->Cast<ScalarMacroFunction>().expression;
+	return body->GetExpressionClass() == ExpressionClass::COLUMN_REF ||
+	       body->GetExpressionClass() == ExpressionClass::CONSTANT;
+}
+
 bool Binder::ExpandStarExpression(unique_ptr<ParsedExpression> expr,
                                   vector<unique_ptr<ParsedExpression>> &new_select_list,
                                   optional_ptr<const star_dependency_callback_t> collect_dependency,
@@ -533,14 +553,25 @@ bool Binder::ExpandStarExpression(unique_ptr<ParsedExpression> expr,
 			ExpressionBinder::BindForTableNames(*this, std::move(dependency));
 		}
 	};
-	const auto binds_each_column = [&]() {
-		if (expr->GetExpressionType() != ExpressionType::OPERATOR_COALESCE) {
+	const auto direct_coalesce = [&](const ParsedExpression &candidate) {
+		if (candidate.GetExpressionType() != ExpressionType::OPERATOR_COALESCE) {
 			return false;
 		}
-		const auto &children = expr->Cast<OperatorExpression>().GetChildren();
+		const auto &children = candidate.Cast<OperatorExpression>().GetChildren();
 		return children.size() == 1 && StarExpression::IsColumnsUnpacked(*children.front()) &&
 		       children.front()->Cast<OperatorExpression>().GetChildren().front().get() == star;
-	}();
+	};
+	const auto wrapped_coalesce = [&]() {
+		if (expr->GetExpressionClass() != ExpressionClass::FUNCTION) {
+			return false;
+		}
+		const auto &function = expr->Cast<FunctionExpression>();
+		if (function.Filter() || (function.OrderBy() && !function.OrderBy()->orders.empty())) {
+			return false;
+		}
+		const auto &args = function.GetArguments();
+		return args.size() == 1 && direct_coalesce(args.front().GetExpression());
+	};
 	for (auto &replacement : expansion_info.unmatched_replacements) {
 		// Bind copies in the original scope so macro substitution decides which arguments get bound.
 		if (star_type != StarExpressionType::UNPACKED) {
@@ -549,17 +580,38 @@ bool Binder::ExpandStarExpression(unique_ptr<ParsedExpression> expr,
 			bind_dependency(std::move(dependency));
 			continue;
 		}
-		if (binds_each_column && !expansion_info.uncertain_replacement_positions.empty()) {
+		const auto &positions = expansion_info.uncertain_replacement_positions;
+		if (positions.empty() && !has_unknown_column_count) {
+			continue;
+		}
+		if (direct_coalesce(*expr)) {
 			// A direct COALESCE argument is bound at every position. Visit the dependency once.
 			bind_dependency(replacement->Copy());
 			continue;
 		}
+		const bool wrapped = wrapped_coalesce();
+		if (positions.empty() && wrapped) {
+			// Aliases may cover every placeholder. Replay a possible extra column inside the original wrapper.
+			const auto position = expansion_info.fixed_column_ranges.prefix;
+			star_list.insert(star_list.begin() + position, ConstantExpression::Null());
+			auto dependency = CreateUnpackedStarDependency(*expr, star_list, *star, position, replacement, true);
+			star_list.erase(star_list.begin() + position);
+			if (dependency) {
+				bind_dependency(std::move(dependency));
+			}
+			continue;
+		}
+		const bool replay_once =
+		    positions.size() > 1 && wrapped && CanReplayCoalesceOnce(*this, expr->Cast<FunctionExpression>());
 		// Try the replacement in each uncertain slot without shifting the other arguments.
-		for (auto position : expansion_info.uncertain_replacement_positions) {
+		for (auto position : positions) {
 			auto dependency =
 			    CreateUnpackedStarDependency(*expr, star_list, *star, position, replacement, has_unknown_column_count);
 			if (dependency) {
 				bind_dependency(std::move(dependency));
+				if (replay_once) {
+					break;
+				}
 			}
 		}
 	}

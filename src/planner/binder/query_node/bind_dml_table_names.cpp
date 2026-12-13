@@ -153,15 +153,31 @@ BoundStatement Binder::BindDMLTableNames(QueryNode &node) {
 	case QueryNodeType::MERGE_QUERY_NODE: {
 		auto &merge = node.Cast<MergeQueryNode>();
 		bind_table_target(*merge.target);
-		bind_source(*merge.source);
-		bind_expression(merge.join_condition);
-		for (auto &group : merge.actions) {
-			for (auto &action : group.second) {
+		auto source = CreateBinder(context, *this);
+		bound_tables.push_back(source->Bind(*merge.source));
+		auto bind_actions = [&](MergeActionCondition condition) {
+			auto group = merge.actions.find(condition);
+			if (group == merge.actions.end()) {
+				return;
+			}
+			for (auto &action : group->second) {
 				bind_expression(action->condition);
 				bind_set(action->update_info);
 				bind_expressions(action->expressions);
 			}
-		}
+		};
+
+		// Unmatched actions can only reference the side that exists.
+		bind_actions(MergeActionCondition::WHEN_NOT_MATCHED_BY_SOURCE);
+		auto target = std::move(reads);
+		reads = source;
+		bind_actions(MergeActionCondition::WHEN_NOT_MATCHED_BY_TARGET);
+
+		// Reuse both bindings for the join and matched actions.
+		reads = std::move(target);
+		reads->bind_context.AddContext(std::move(source->bind_context));
+		bind_expression(merge.join_condition);
+		bind_actions(MergeActionCondition::WHEN_MATCHED);
 		returning.select_list = std::move(merge.returning_list);
 		break;
 	}

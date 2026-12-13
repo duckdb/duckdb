@@ -524,6 +524,10 @@ BoundStatement Binder::BindNode(SetOperationNode &statement) {
 	result_statement.has_unknown_column_count = has_unknown_column_count;
 	if (result.setop_type == SetOperationType::UNION_BY_NAME) {
 		if (has_unknown_column_count) {
+			// UNION BY NAME appends new columns after those of the first operand.
+			const auto &first = result.bound_children.front();
+			result_statement.fixed_column_ranges.prefix =
+			    first.has_unknown_column_count ? first.fixed_column_ranges.prefix : first.names.size();
 			for (idx_t i = 0; i < result_statement.names.size(); i++) {
 				if (known_by_name_columns.find(result_statement.names[i]) == known_by_name_columns.end()) {
 					result_statement.unknown_column_name_positions.push_back(i);
