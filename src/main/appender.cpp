@@ -728,6 +728,7 @@ QueryAppender::QueryAppender(Connection &con, string query_p, vector<LogicalType
 }
 
 QueryAppender::~QueryAppender() {
+	Destructor();
 }
 
 void QueryAppender::FlushInternal(ColumnDataCollection &collection) {
