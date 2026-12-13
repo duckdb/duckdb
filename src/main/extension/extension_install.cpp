@@ -101,7 +101,7 @@ vector<string> ExtensionHelper::GetExtensionDirectoryPath(ClientContext &context
 	return GetExtensionDirectoryPath(db, fs);
 }
 
-vector<string> ExtensionHelper::GetExtensionDirectoryPath(DatabaseInstance &db, FileSystem &fs) {
+vector<string> ExtensionHelper::GetUnexpandedExtensionDirectories(DatabaseInstance &db, FileSystem &fs) {
 	vector<string> extension_directories;
 	auto &config = db.config;
 
@@ -120,6 +120,11 @@ vector<string> ExtensionHelper::GetExtensionDirectoryPath(DatabaseInstance &db, 
 			extension_directories.push_back(default_dir);
 		}
 	}
+	return extension_directories;
+}
+
+vector<string> ExtensionHelper::GetExtensionDirectoryPath(DatabaseInstance &db, FileSystem &fs) {
+	auto extension_directories = GetUnexpandedExtensionDirectories(db, fs);
 
 	// Process all directories with common path operations
 	auto path_components = PathComponents();
@@ -192,26 +197,23 @@ string ExtensionHelper::ExtensionDirectory(DatabaseInstance &db, FileSystem &fs)
 	string extension_directory = extension_directories[0]; // Use first/primary directory
 	{
 		if (!fs.DirectoryExists(extension_directory)) {
-			string home_directory = fs.GetHomeDirectory();
-			if (home_directory.empty()) {
-				// no home directory (HOME unset, as in containers and serverless runtimes): the default extension
-				// directory lives under the home directory and cannot be derived, an explicitly configured extension
-				// directory does not depend on it and is created as is
-				auto &config = db.config;
-				if (Settings::Get<ExtensionDirectorySetting>(config).empty() &&
-				    config.GetExtensionDirectories().empty()) {
+			// a selected directory starting with ~ expands into the home directory, so it needs a usable one
+			auto unexpanded_directory = GetUnexpandedExtensionDirectories(db, fs)[0];
+			if (!unexpanded_directory.empty() && unexpanded_directory[0] == '~') {
+				string home_directory = fs.GetHomeDirectory();
+				if (home_directory.empty()) {
+					// no home directory (HOME unset, as in containers and serverless runtimes)
 					throw IOException(
 					    "Can't find the home directory: no home directory is set\nSpecify a home directory "
 					    "using the SET GLOBAL home_directory='/path/to/dir' option, or an extension "
 					    "directory using the SET extension_directories=['/path/to/dir'] option.");
 				}
-			} else if (StringUtil::StartsWith(extension_directory, home_directory) &&
-			           !fs.DirectoryExists(home_directory)) {
-				// the default extension directory lives under the home directory: report a home directory that does
-				// not exist instead of failing to create a directory below it
-				throw IOException("Can't find the home directory at '%s'\nSpecify a home directory using the SET "
-				                  "home_directory='/path/to/dir' option.",
-				                  home_directory);
+				if (!fs.DirectoryExists(home_directory)) {
+					// report the missing home directory rather than failing to create a directory below it
+					throw IOException("Can't find the home directory at '%s'\nSpecify a home directory using the SET "
+					                  "GLOBAL home_directory='/path/to/dir' option.",
+					                  home_directory);
+				}
 			}
 			fs.CreateDirectoriesRecursive(extension_directory);
 		}

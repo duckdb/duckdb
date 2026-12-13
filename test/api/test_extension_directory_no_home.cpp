@@ -54,28 +54,68 @@ private:
 TEST_CASE("Test extension directory is created when there is no home directory", "[api]") {
 	NoHomeDirectoryScope no_home;
 	REQUIRE(FileSystem::GetDefaultHomeDirectory().empty());
-
-	// an explicit extension directory does not depend on the home directory, so it must be created without one
-	auto extension_directory = TestCreatePath("extension_dir_no_home");
-	DBConfig config;
-	config.SetOptionByName("extension_directory", extension_directory);
-	DuckDB db(nullptr, &config);
-	Connection con(db);
-
 	auto &fs = TestLocalFileSystem();
-	string directory;
-	REQUIRE_NOTHROW(directory = ExtensionHelper::ExtensionDirectory(*db.instance, fs));
-	REQUIRE(fs.DirectoryExists(directory));
-	REQUIRE(StringUtil::StartsWith(directory, fs.ConvertSeparators(extension_directory)));
 
-	// the same through SQL: a failing install reports the repository, not a missing home directory
+	// an explicitly configured extension directory does not depend on the home directory, so it must be created
+	// without one
+	auto require_created = [&](DBConfig &config, const string &extension_directory) {
+		TestDeleteDirectory(extension_directory);
+		DuckDB db(nullptr, &config);
+		string directory;
+		REQUIRE_NOTHROW(directory = ExtensionHelper::ExtensionDirectory(*db.instance, fs));
+		REQUIRE(fs.DirectoryExists(directory));
+		REQUIRE(StringUtil::StartsWith(directory, fs.ConvertSeparators(extension_directory)));
+	};
+
+	{
+		// the extension_directories setting
+		auto extension_directory = TestCreatePath("extension_dirs_no_home");
+		DBConfig config;
+		config.SetOptionByName("extension_directories",
+		                       Value::LIST(LogicalType::VARCHAR, {Value(extension_directory)}));
+		require_created(config, extension_directory);
+	}
+	{
+		// the deprecated extension_directory setting
+		auto extension_directory = TestCreatePath("extension_dir_no_home");
+		DBConfig config;
+		config.SetOptionByName("extension_directory", Value(extension_directory));
+		require_created(config, extension_directory);
+	}
+}
+
+TEST_CASE("Test INSTALL creates the configured extension directory when there is no home directory", "[api]") {
+	NoHomeDirectoryScope no_home;
+	REQUIRE(FileSystem::GetDefaultHomeDirectory().empty());
+	auto &fs = TestLocalFileSystem();
+
+	auto extension_directory = TestCreatePath("extension_dir_no_home_install");
+	TestDeleteDirectory(extension_directory);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET extension_directories=['" + extension_directory + "']"));
+
+	// a failing install created the configured directory and reports the repository, not a missing home directory
 	auto result = con.Query("INSTALL json FROM '" + TestCreatePath("no_such_repository") + "'");
 	REQUIRE(result->HasError());
 	REQUIRE(!StringUtil::Contains(result->GetError(), "home directory"));
+	REQUIRE(fs.DirectoryExists(fs.ConvertSeparators(extension_directory)));
+}
+
+TEST_CASE("Test a ~ extension directory without a home directory is reported", "[api]") {
+	NoHomeDirectoryScope no_home;
+	REQUIRE(FileSystem::GetDefaultHomeDirectory().empty());
+
+	// a configured directory starting with ~ expands into the home directory, so without one it cannot be created
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET extension_directories=['~/extension_dir_no_home_probe']"));
+	REQUIRE_THROWS_WITH(ExtensionHelper::ExtensionDirectory(*con.context),
+	                    Catch::Contains("Can't find the home directory: no home directory is set"));
 }
 
 TEST_CASE("Test extension directory under a missing home directory is reported", "[api]") {
-	// the default extension directory lives under the home directory: a home directory that does not exist is an
+	// the default extension directory expands into the home directory: a home directory that does not exist is an
 	// error that names the directory, rather than a failed directory creation
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -89,7 +129,7 @@ TEST_CASE("Test default extension directory without a home directory is reported
 	NoHomeDirectoryScope no_home;
 	REQUIRE(FileSystem::GetDefaultHomeDirectory().empty());
 
-	// the default extension directory lives under the home directory, so without one it cannot be derived
+	// the default extension directory expands into the home directory, so without one it cannot be derived
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_THROWS_WITH(ExtensionHelper::ExtensionDirectory(*con.context),

@@ -595,23 +595,7 @@ bool ExtensionHelper::TryInitialLoad(DatabaseInstance &db, FileSystem &fs, const
 		};
 
 		// Collect all directories to search for extensions
-		vector<string> search_directories;
-		auto custom_extension_directory = Settings::Get<ExtensionDirectorySetting>(db);
-		if (!custom_extension_directory.empty()) {
-			search_directories.push_back(custom_extension_directory);
-		}
-
-		// Add all configured extension directories
-		for (auto &dir : db.config.GetExtensionDirectories()) {
-			search_directories.push_back(std::move(dir));
-		}
-
-		// Add default extension directory if no custom directories configured
-		if (search_directories.empty()) {
-			for (const auto &path : ExtensionHelper::DefaultExtensionFolders(fs)) {
-				search_directories.push_back(path);
-			}
-		}
+		auto search_directories = ExtensionHelper::GetUnexpandedExtensionDirectories(db, fs);
 
 		// Try each directory in sequence until extension is found
 		const string user_repository = expect_user_repo ? repository_name : string();
