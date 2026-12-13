@@ -28,7 +28,8 @@ optional_ptr<CatalogEntry> DependencyCatalogSet::GetEntry(CatalogTransaction tra
 }
 
 void DependencyCatalogSet::Scan(CatalogTransaction transaction, const std::function<void(CatalogEntry &)> &callback) {
-	// Include the '\0' separator from MangledDependencyName so prefix-colliding names are not scanned
+	// The separator skips names that only extend this one. Entries of a nested schema
+	// with the same name still match, which the check below filters.
 	auto prefix = Identifier(mangled_name.name + '\0');
 	set.ScanWithPrefix(
 	    transaction,
