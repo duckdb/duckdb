@@ -255,26 +255,37 @@ DuckTableEntry::GetStatistics(ClientContext &context, const StorageIndex &column
 		// connections sharing the transaction can write values outside of the statistics before the query reads them
 		return nullptr;
 	}
-	// Get the committed statistics
-	auto stats = storage->GetStatistics(context, column_id, distinct_statistics);
-	if (!stats) {
-		return nullptr;
-	}
-	// Merge the transaction-local statistics in so the result describes the transaction-visible data.
 	auto &local_storage = LocalStorage::Get(context, ParentCatalog());
 	auto local_table_storage = local_storage.GetStorage(*storage);
 	if (!local_table_storage) {
-		return stats;
+		return storage->GetStatistics(context, column_id, distinct_statistics);
 	}
-	if (distinct_statistics) {
-		// The stored sketch only describes committed data.
-		distinct_statistics->reset();
+
+	// Merge copies of both sketches even when the caller only needs the count.
+	unique_ptr<DistinctStatistics> committed_distinct, local_distinct;
+	auto &sketch = distinct_statistics ? *distinct_statistics : committed_distinct;
+	auto stats = storage->GetStatistics(context, column_id, sketch);
+	if (!stats) {
+		return nullptr;
 	}
-	auto local_stats = local_table_storage->GetCollection().CopyStats(column_id);
+	auto local_stats = local_table_storage->GetCollection().CopyStats(column_id, local_distinct);
 	if (!local_stats) {
+		sketch.reset();
 		return stats;
+	}
+	if (local_stats->CanHaveNoNull()) {
+		if (!stats->CanHaveNoNull()) {
+			sketch = std::move(local_distinct);
+		} else if (sketch && local_distinct) {
+			sketch->Merge(*local_distinct);
+		} else {
+			sketch.reset();
+		}
 	}
 	stats->Merge(*local_stats);
+	if (sketch) {
+		stats->SetDistinctCount(sketch->GetCount());
+	}
 	return stats;
 }
 
