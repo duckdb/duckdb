@@ -34,4 +34,4 @@ SELECT sum(x.v),sum(y.v)
 FROM (SELECT p.* FROM p JOIN (SELECT 100+unnest(range((SELECT 20000)))%200 AS g) t USING(g)) x
 JOIN (SELECT p.* FROM p JOIN c USING(g)) y ON x.g=y.g-400;
 ----
-analyzed_plan	<REGEX>:(?s).*"Table": "[^"]*[.]dates"[^}]*"Dynamic Filters": (?:"[^"]* OR [^"]*"|\[[^]]*"[^"]* OR [^"]*"[^]]*\])[^}]*},\s*"intermediate_rows": [4-9][0-9]{3},.*
+analyzed_plan	<REGEX>:(?s).*"Table": "(?:[^"\\]|\\.)*[.]dates"[^}]*"Dynamic Filters": (?:"[^"]* OR [^"]*"|\[[^]]*"[^"]* OR [^"]*"[^]]*\])[^}]*},\s*"intermediate_rows": [4-9][0-9]{3},.*
