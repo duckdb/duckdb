@@ -129,10 +129,20 @@ SELECT length(x) FROM test WHERE x = repeat('c', 100);
 ----
 100
 
+query II
+EXPLAIN ANALYZE SELECT length(x) FROM test WHERE x > repeat('b', 64);
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
 query I
 SELECT length(x) FROM test WHERE x > repeat('b', 64);
 ----
 100
+
+query II
+EXPLAIN ANALYZE SELECT length(x) FROM test WHERE x < repeat('a', 64) ORDER BY x;
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
 
 query I
 SELECT length(x) FROM test WHERE x < repeat('a', 64) ORDER BY x;
