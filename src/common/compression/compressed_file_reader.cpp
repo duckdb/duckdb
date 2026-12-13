@@ -198,6 +198,11 @@ void CompressedFileReader::WakeWaiters() {
 	}
 }
 
+void CompressedFileReader::Fail(ErrorData new_error) {
+	ReaderGuard guard(*this);
+	SetError(std::move(new_error));
+}
+
 void CompressedFileReader::SetError(ErrorData new_error) {
 	if (!has_error) {
 		has_error = true;
@@ -618,9 +623,20 @@ public:
 	//! Decode from the input, returns false once the decoder makes no progress (it needs more input, or the stream
 	//! is complete). With is_last the stream ends with the input
 	bool Decode(const_data_ptr_t &in, const_data_ptr_t in_end, bool is_last) {
-		// skipped bytes are decoded into the buffer as well, and overwritten
-		auto out = skip > 0 ? buffer : buffer + produced;
-		auto out_capacity = skip > 0 ? MinValue<idx_t>(skip, capacity) : capacity - produced;
+		auto out = buffer + produced;
+		auto out_capacity = capacity - produced;
+		if (skip > 0) {
+			// skipped bytes are decoded into the buffer and overwritten, or into scratch space if the buffer is small
+			out = buffer;
+			out_capacity = MinValue<idx_t>(skip, capacity);
+			if (out_capacity < skip && out_capacity < FileDecompressionExecutor::MAX_OUTPUT_SLICE) {
+				if (!scratch) {
+					scratch = make_unsafe_uniq_array_uninitialized<data_t>(FileDecompressionExecutor::MAX_OUTPUT_SLICE);
+				}
+				out = scratch.get();
+				out_capacity = MinValue<idx_t>(skip, FileDecompressionExecutor::MAX_OUTPUT_SLICE);
+			}
+		}
 		const auto previous_in = in;
 		const auto output = decoder.Decode(in, in_end, out, out_capacity, is_last);
 		const bool progress = in != previous_in || output > 0;
@@ -640,6 +656,8 @@ public:
 	idx_t skip;
 	idx_t capacity;
 	idx_t produced = 0;
+	//! Space for skipped bytes that do not fit the buffer
+	unsafe_unique_array<data_t> scratch;
 };
 
 //! A run of frames of a block that is decoded on its own, the unit in which the threads that need the block split

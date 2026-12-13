@@ -1,8 +1,14 @@
 #include "duckdb/optimizer/join_order/cardinality_estimator.hpp"
 
 #include "duckdb/optimizer/join_order/cardinality_estimation.hpp"
+#include "duckdb/optimizer/join_order/query_graph_manager.hpp"
 
 namespace duckdb {
+
+CardinalityEstimator::CardinalityEstimator(QueryGraphManager &graph)
+    : estimation(make_uniq<CardinalityEstimation>(graph.set_manager, graph.GetPredicateModel(),
+                                                  graph.relation_manager.GetSharedGroupDomains())) {
+}
 
 CardinalityEstimator::CardinalityEstimator(JoinRelationSetManager &set_manager,
                                            const JoinPredicateModel &predicate_model)
