@@ -1132,8 +1132,9 @@ void RowGroupCollection::Update(TransactionData transaction, DuckTableEntry &tab
 		for (idx_t i = 0; i < column_ids.size(); i++) {
 			auto &column_stats = stats.GetStats(*l, column_ids[i].index);
 			if (column_stats.HasDistinctStats()) {
-				DistinctStatistics::UpdateSampleSketch(*column_stats.DistinctStats().log, updates.data[i],
-				                                       updates.size(), hashes);
+				DistinctStatistics batch;
+				batch.UpdateSample(updates.data[i], updates.size(), hashes);
+				column_stats.DistinctStats().MergeUpdate(batch);
 			}
 		}
 	}
@@ -2577,7 +2578,7 @@ RowGroupCollection::CopyStats(const StorageIndex &column_id,
 	return stats.CopyStats(column_id, distinct_statistics);
 }
 
-void RowGroupCollection::MergeDistinctUpdates(const unordered_map<idx_t, HyperLogLog> &updates) {
+void RowGroupCollection::MergeDistinctUpdates(const unordered_map<idx_t, DistinctStatistics> &updates) {
 	stats.MergeDistinctUpdates(updates);
 }
 

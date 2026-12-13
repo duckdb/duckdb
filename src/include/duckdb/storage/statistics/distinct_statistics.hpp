@@ -30,12 +30,13 @@ public:
 
 public:
 	void Merge(const DistinctStatistics &other);
+	bool WouldChangeSketch(const DistinctStatistics &other) const;
+	void MergeUpdate(const DistinctStatistics &update);
 
 	unique_ptr<DistinctStatistics> Copy() const;
 
 	void UpdateSample(const Vector &new_data, idx_t count, Vector &hashes);
 	void Update(const Vector &new_data, idx_t count, Vector &hashes);
-	static idx_t UpdateSampleSketch(HyperLogLog &sketch, const Vector &new_data, idx_t count, Vector &hashes);
 
 	string ToString() const;
 	idx_t GetCount() const;

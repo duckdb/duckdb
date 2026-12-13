@@ -123,3 +123,63 @@ SELECT stats(g)['approx_unique']::UBIGINT > 6, count(DISTINCT g) OVER ()
 FROM read_duckdb('{TEST_DIR}/read_duckdb_updated_stats_wal.db') LIMIT 1;
 ----
 true	12000
+
+# Sparse updates sample more of each input vector than a bulk insert does.
+statement ok
+SET threads=1;
+CREATE TABLE sparse AS SELECT 'old' AS g, 'old' AS h, 'K' || i AS k FROM range(20480) r(i);
+
+query I nosort original_keys
+SELECT (stats(k)).approx_unique FROM sparse LIMIT 1;
+----
+
+statement ok
+BEGIN;
+UPDATE sparse SET g = 'new_' || rowid, h = 'new_' || rowid WHERE rowid % 5 = 0;
+UPDATE sparse SET h = 'new_' || rowid WHERE rowid % 5 = 0;
+COMMIT;
+UPDATE sparse SET k = k;
+
+query I nosort original_keys
+SELECT (stats(k)).approx_unique FROM sparse LIMIT 1;
+----
+
+# Allow a factor of two for the estimate of the 4096 new keys and one old key.
+query III
+SELECT (stats(g)).approx_unique BETWEEN 2048 AND 8194,
+       (stats(g)).approx_unique = (stats(h)).approx_unique, count(DISTINCT g) OVER ()
+FROM sparse LIMIT 1;
+----
+true	true	4097
+
+query I nosort sparse_keys
+SELECT (stats(h)).approx_unique FROM sparse LIMIT 1;
+----
+
+statement ok
+UPDATE sparse SET g = 'new_' || rowid WHERE rowid % 5 = 0;
+
+query I nosort sparse_keys
+SELECT (stats(g)).approx_unique FROM sparse LIMIT 1;
+----
+
+# Updates to locally appended rows need the same sample accounting.
+statement ok
+CREATE TABLE pending (i BIGINT, g VARCHAR);
+BEGIN;
+INSERT INTO pending SELECT i, 'old' FROM range(20480) r(i);
+UPDATE pending SET g = 'new_' || i WHERE i % 5 = 0;
+
+# Check the local sketch before a persistent commit can resample the rows on append.
+query I
+SELECT (stats(g)).approx_unique BETWEEN 2048 AND 8194 FROM pending LIMIT 1;
+----
+true
+
+statement ok
+COMMIT;
+
+query I
+SELECT count(DISTINCT g) FROM pending;
+----
+4097

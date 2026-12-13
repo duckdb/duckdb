@@ -37,7 +37,7 @@ struct DistinctUpdateState {
 		}
 
 		shared_ptr<RowGroupCollection> collection;
-		unordered_map<idx_t, HyperLogLog> columns;
+		unordered_map<idx_t, DistinctStatistics> columns;
 	};
 
 	reference_map_t<RowGroupCollection, CollectionUpdates> collections;
@@ -154,15 +154,18 @@ void DuckTransaction::StageDistinctUpdate(const shared_ptr<RowGroupCollection> &
 	if (!DistinctStatistics::TypeIsSupported(values.GetType())) {
 		return;
 	}
-	HyperLogLog sketch;
+	DistinctStatistics batch;
 	Vector hashes(LogicalType::HASH);
-	DistinctStatistics::UpdateSampleSketch(sketch, values, count, hashes);
+	batch.UpdateSample(values, count, hashes);
 	lock_guard<mutex> lock(distinct_update_lock);
 	if (!distinct_updates) {
 		distinct_updates = make_uniq<DistinctUpdateState>();
 	}
 	auto &updates = distinct_updates->collections.try_emplace(*collection, collection).first->second;
-	updates.columns[column_index].Merge(sketch);
+	auto &column = updates.columns[column_index];
+	if (column.WouldChangeSketch(batch)) {
+		column.Merge(batch);
+	}
 }
 
 void DuckTransaction::PushSequenceUsage(SequenceCatalogEntry &sequence, const SequenceData &data) {

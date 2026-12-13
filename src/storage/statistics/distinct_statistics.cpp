@@ -107,7 +107,34 @@ void DistinctStatistics::Merge(const DistinctStatistics &other) {
 	total_count += other.total_count;
 }
 
-idx_t DistinctStatistics::UpdateSampleSketch(HyperLogLog &sketch, const Vector &new_data, idx_t count, Vector &hashes) {
+bool DistinctStatistics::WouldChangeSketch(const DistinctStatistics &other) const {
+	for (idx_t i = 0; i < HyperLogLog::M; i++) {
+		if (other.log->GetRegister(i) > log->GetRegister(i)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+void DistinctStatistics::MergeUpdate(const DistinctStatistics &update) {
+	const auto rows = total_count.load();
+	const auto updated = update.total_count.load();
+	if (!rows || !updated || !WouldChangeSketch(update)) {
+		return;
+	}
+	log->Merge(*update.log);
+
+	// Blend the sampling rates of untouched rows and replacements. A row can be updated more than once.
+	const auto replaced = MinValue(rows, updated);
+	const auto old_rate = static_cast<double>(sample_count.load()) / static_cast<double>(rows);
+	const auto new_rate = static_cast<double>(update.sample_count.load()) / static_cast<double>(updated);
+	const auto samples =
+	    std::round(old_rate * static_cast<double>(rows - replaced) + new_rate * static_cast<double>(replaced));
+	sample_count = MinValue(rows, MaxValue<idx_t>(1, LossyNumericCast<idx_t>(samples)));
+}
+
+void DistinctStatistics::UpdateSample(const Vector &new_data, idx_t count, Vector &hashes) {
+	total_count += count;
 	const auto original_count = count;
 	const auto sample_rate = new_data.GetType().IsIntegral() ? INTEGRAL_SAMPLE_RATE : BASE_SAMPLE_RATE;
 	// Sample up to 'sample_rate' of STANDARD_VECTOR_SIZE of this vector (at least 1)
@@ -116,9 +143,8 @@ idx_t DistinctStatistics::UpdateSampleSketch(HyperLogLog &sketch, const Vector &
 	count = MinValue<idx_t>(count, original_count);
 
 	if (original_count != STANDARD_VECTOR_SIZE || count == original_count) {
-		VectorOperations::Hash(new_data, hashes, count);
-		sketch.Update(new_data, hashes);
-		return count;
+		UpdateInternal(new_data, count, hashes);
+		return;
 	}
 
 	static NoDestructor<SelectionVector> integral_sample(CreateSampleSelection(
@@ -126,20 +152,14 @@ idx_t DistinctStatistics::UpdateSampleSketch(HyperLogLog &sketch, const Vector &
 	static NoDestructor<SelectionVector> other_sample(
 	    CreateSampleSelection(MaxValue<idx_t>(LossyNumericCast<idx_t>(BASE_SAMPLE_RATE * STANDARD_VECTOR_SIZE), 1)));
 	auto &sample_selection = new_data.GetType().IsIntegral() ? *integral_sample : *other_sample;
-	if (TryUpdateSampleValues(sketch, new_data, sample_selection, count)) {
-		return count;
+	if (TryUpdateSampleValues(*log, new_data, sample_selection, count)) {
+		sample_count += count;
+		return;
 	}
 	// Borrow the static indices to avoid reference-count contention between insertion threads.
 	SelectionVector selection(sample_selection.data(), count);
 	Vector sample(new_data, selection, count);
-	VectorOperations::Hash(sample, hashes, count);
-	sketch.Update(sample, hashes);
-	return count;
-}
-
-void DistinctStatistics::UpdateSample(const Vector &new_data, idx_t count, Vector &hashes) {
-	total_count += count;
-	sample_count += UpdateSampleSketch(*log, new_data, count, hashes);
+	UpdateInternal(sample, count, hashes);
 }
 
 void DistinctStatistics::Update(const Vector &new_data, idx_t count, Vector &hashes) {
