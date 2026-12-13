@@ -25,7 +25,7 @@ SELECT
 	CASE WHEN i % 7 = 0 THEN NULL ELSE [i, NULL, i + 2]::INTEGER[3] END AS arr
 FROM range(lo, hi) r(i)
 
-# create and checkpoint all base tables once so none of the subsequent appends are truncated from the WAL
+# create base tables without checkpointing so subsequent appends stay in row group 0
 statement ok
 CREATE TABLE t AS FROM gen(0, 3000)
 
@@ -44,16 +44,7 @@ CREATE TABLE t_geo (id INTEGER, g GEOMETRY)
 statement ok
 INSERT INTO t_geo SELECT i, CASE WHEN i % 5 = 0 THEN NULL ELSE ('POINT(' || i || ' ' || (i + 1) || ')')::GEOMETRY END FROM range(3000) r(i)
 
-statement ok
-SET variant_minimum_shredding_size = 0
-
-statement ok
-SET geometry_minimum_shredding_size = 0
-
-statement ok
-CHECKPOINT
-
-# the last vector of the checkpointed data is not full, so the following appends start mid-vector
+# the last vector of the initial data is not full, so the following appends start mid-vector
 loop i 3000 3020
 
 statement ok
@@ -173,7 +164,10 @@ statement ok
 INSERT INTO rg.t FROM gen(3010, 4500)
 
 statement ok
-INSERT INTO rg.t FROM gen(4500, 8000)
+INSERT INTO rg.t FROM gen(4500, 5500)
+
+statement ok
+INSERT INTO rg.t FROM gen(5500, 8000)
 
 query I
 SELECT count(*) FROM (FROM t EXCEPT ALL FROM gen(0, 12085))
@@ -189,6 +183,11 @@ query I
 SELECT count(*) FROM (SELECT * FROM t_upd WHERE i NOT IN (10, 2500) EXCEPT ALL SELECT * FROM gen(0, 3500) WHERE i NOT IN (10, 2500))
 ----
 0
+
+query I
+SELECT count(*) FROM t_upd
+----
+3500
 
 query IIII
 SELECT i, b, l, st FROM t_upd WHERE i IN (10, 2500) ORDER BY i
@@ -253,6 +252,11 @@ query I
 SELECT count(*) FROM (SELECT * FROM t_upd WHERE i NOT IN (10, 2500) EXCEPT ALL SELECT * FROM gen(0, 3500) WHERE i NOT IN (10, 2500))
 ----
 0
+
+query I
+SELECT count(*) FROM t_upd
+----
+3500
 
 query IIII
 SELECT i, b, l, st FROM t_upd WHERE i IN (10, 2500) ORDER BY i
