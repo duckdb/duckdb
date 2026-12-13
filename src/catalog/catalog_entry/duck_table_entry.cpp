@@ -1364,6 +1364,7 @@ unique_ptr<CatalogEntry> DuckTableEntry::AddForeignKeyConstraint(AlterForeignKey
 	D_ASSERT(info.type == AlterForeignKeyType::AFT_ADD);
 	auto create_info = make_uniq<CreateTableInfo>(schema, name);
 	create_info->temporary = temporary;
+	create_info->dependencies = dependencies;
 	create_info->comment = comment;
 	create_info->tags = tags;
 
