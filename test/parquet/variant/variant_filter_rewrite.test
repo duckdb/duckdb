@@ -199,8 +199,8 @@ CREATE TABLE date_shredded AS SELECT n::VARIANT AS v FROM (
 statement ok
 CHECKPOINT
 
-# a shredded UHUGEINT cannot be unified with a signed constant - the only common type is DOUBLE, and
-# casting the shredded value to it is not invertible, so the comparison must be left alone
+# a shredded UHUGEINT has no common integral type with a signed constant - widening would need 129 bits, so
+# the comparison has to be left alone
 query II
 EXPLAIN SELECT count(*) FROM unsigned_shredded WHERE v > 5
 ----

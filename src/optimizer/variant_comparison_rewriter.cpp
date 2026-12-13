@@ -82,15 +82,97 @@ unique_ptr<Expression> CreateVariantShreddedCast(ClientContext &context, unique_
 	return BoundCastExpression::AddCastToType(context, std::move(input), target_type);
 }
 
+//! Returns the bit width and signedness of an integral type
+static bool TryGetIntegralRange(const LogicalType &type, idx_t &bits, bool &is_signed) {
+	switch (type.id()) {
+	case LogicalTypeId::TINYINT:
+		bits = 8;
+		is_signed = true;
+		return true;
+	case LogicalTypeId::SMALLINT:
+		bits = 16;
+		is_signed = true;
+		return true;
+	case LogicalTypeId::INTEGER:
+		bits = 32;
+		is_signed = true;
+		return true;
+	case LogicalTypeId::BIGINT:
+		bits = 64;
+		is_signed = true;
+		return true;
+	case LogicalTypeId::HUGEINT:
+		bits = 128;
+		is_signed = true;
+		return true;
+	case LogicalTypeId::UTINYINT:
+		bits = 8;
+		is_signed = false;
+		return true;
+	case LogicalTypeId::USMALLINT:
+		bits = 16;
+		is_signed = false;
+		return true;
+	case LogicalTypeId::UINTEGER:
+		bits = 32;
+		is_signed = false;
+		return true;
+	case LogicalTypeId::UBIGINT:
+		bits = 64;
+		is_signed = false;
+		return true;
+	case LogicalTypeId::UHUGEINT:
+		bits = 128;
+		is_signed = false;
+		return true;
+	default:
+		return false;
+	}
+}
+
+//! Returns the narrowest integral type that can hold every value of both input types
+static bool TryGetCommonIntegralType(const LogicalType &left, const LogicalType &right, LogicalType &result) {
+	idx_t left_bits;
+	idx_t right_bits;
+	bool left_signed;
+	bool right_signed;
+	if (!TryGetIntegralRange(left, left_bits, left_signed) || !TryGetIntegralRange(right, right_bits, right_signed)) {
+		return false;
+	}
+	idx_t bits;
+	auto is_signed = left_signed || right_signed;
+	if (left_signed == right_signed) {
+		bits = left_bits > right_bits ? left_bits : right_bits;
+	} else {
+		// signed types have no sign bit to spare, so the unsigned side needs one extra bit
+		auto signed_bits = left_signed ? left_bits : right_bits;
+		auto unsigned_bits = left_signed ? right_bits : left_bits;
+		bits = signed_bits > unsigned_bits + 1 ? signed_bits : unsigned_bits + 1;
+	}
+	if (bits <= 8) {
+		result = is_signed ? LogicalType::TINYINT : LogicalType::UTINYINT;
+	} else if (bits <= 16) {
+		result = is_signed ? LogicalType::SMALLINT : LogicalType::USMALLINT;
+	} else if (bits <= 32) {
+		result = is_signed ? LogicalType::INTEGER : LogicalType::UINTEGER;
+	} else if (bits <= 64) {
+		result = is_signed ? LogicalType::BIGINT : LogicalType::UBIGINT;
+	} else if (bits <= 128) {
+		result = is_signed ? LogicalType::HUGEINT : LogicalType::UHUGEINT;
+	} else {
+		// no integral type holds both ranges, e.g. UHUGEINT next to a signed type
+		return false;
+	}
+	return true;
+}
+
 bool TryGetVariantIntegralComparisonType(const LogicalType &shredded_type, const LogicalType &constant_type,
                                          LogicalType &result) {
 	if (!shredded_type.IsIntegral() || !constant_type.IsIntegral()) {
 		return false;
 	}
-	if (!LogicalType::DefaultTryGetMaxLogicalTypeUnchecked(shredded_type, constant_type, result)) {
-		return false;
-	}
-	return result.IsIntegral();
+	// the comparison type has to hold the shredded values as well as the constant without narrowing either side
+	return TryGetCommonIntegralType(shredded_type, constant_type, result);
 }
 
 //! Evaluates the child of a VARIANT wrapper into a constant, returns false if it is not a constant
