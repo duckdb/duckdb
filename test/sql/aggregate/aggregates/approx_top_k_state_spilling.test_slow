@@ -16,9 +16,9 @@ SET preserve_insertion_order=false;
 statement ok
 CREATE MACRO expected_s() AS (SELECT list_sort(list(md5(j::VARCHAR))) FROM range(4) r(j));
 
-# 15624 groups x ~800 bytes of first() payload plus the approx_top_k states are far above the limit
+# Leave room for four workers to reload partitions while the aggregate states still force spilling.
 statement ok
-SET memory_limit='32MB';
+SET memory_limit='64MB';
 
 # per group k: i % 4 == k % 4 (15624 is divisible by 4), and i // 15624 takes each of 0..3 once
 query I
