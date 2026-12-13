@@ -312,11 +312,6 @@ public:
 				}
 			}
 
-			if (phase_to_be_performed != ExecutionPhase::STORAGE) {
-				// Release cached storage pins once this worker leaves the STORAGE phase
-				l_state.fetch_state.ReleasePins();
-			}
-
 			switch (phase_to_be_performed) {
 			case ExecutionPhase::NONE: {
 				// No work to be picked up

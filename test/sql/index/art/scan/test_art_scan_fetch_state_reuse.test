@@ -1,0 +1,54 @@
+# name: test/sql/index/art/scan/test_art_scan_fetch_state_reuse.test
+# description: Multi-batch index scans reuse column scan states across segments and row groups
+# group: [scan]
+
+statement ok
+ATTACH '{TEST_DIR}/fetch_state_reuse.db' AS db
+
+statement ok
+CREATE TABLE db.t AS SELECT i AS id,
+    CASE WHEN i % 17 = 0 THEN NULL ELSE (i // 11)::INTEGER END AS v,
+    CASE WHEN i % 23 = 0 THEN NULL ELSE {'a': (i // 7)::INTEGER, 'b': 'b' || (i % 13)} END AS s,
+    CASE WHEN i < 122880 THEN {'x': i::INTEGER}::VARIANT ELSE (i * 3)::VARIANT END AS var
+FROM range(300000) r(i)
+
+statement ok
+CREATE UNIQUE INDEX t_id ON db.t(id)
+
+statement ok
+CHECKPOINT db
+
+statement ok
+SET index_scan_max_count = 0
+
+statement ok
+SET index_scan_percentage = 1
+
+query II
+EXPLAIN ANALYZE SELECT v FROM db.t WHERE id BETWEEN 100000 AND 140000
+----
+analyzed_plan	<REGEX>:.*Index Scan.*
+
+query IIII nosort range
+SELECT id, v, s.a::BIGINT, var::VARCHAR FROM db.t WHERE id BETWEEN 100000 AND 140000 ORDER BY id
+----
+
+query IIII nosort stride
+SELECT id, v, s.b, var::VARCHAR FROM db.t WHERE id BETWEEN 1000 AND 290000 AND id % 97 = 0 ORDER BY id
+----
+
+statement ok
+SET index_scan_percentage = 0
+
+query II
+EXPLAIN ANALYZE SELECT v FROM db.t WHERE id BETWEEN 100000 AND 140000
+----
+analyzed_plan	<!REGEX>:.*Index Scan.*
+
+query IIII nosort range
+SELECT id, v, s.a::BIGINT, var::VARCHAR FROM db.t WHERE id BETWEEN 100000 AND 140000 ORDER BY id
+----
+
+query IIII nosort stride
+SELECT id, v, s.b, var::VARCHAR FROM db.t WHERE id BETWEEN 1000 AND 290000 AND id % 97 = 0 ORDER BY id
+----

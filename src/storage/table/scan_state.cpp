@@ -358,33 +358,6 @@ void ColumnScanState::ReleasePins() {
 	}
 }
 
-void ColumnFetchState::EnsureColumnScanStates(idx_t count) {
-	if (column_scan_states.size() < count) {
-		column_scan_states.reserve(count);
-		while (column_scan_states.size() < count) {
-			column_scan_states.emplace_back(nullptr, context);
-		}
-	}
-}
-
-void ColumnFetchState::SetRowGroup(SegmentNode<RowGroup> &row_group_p) {
-	if (pinned_row_group.get() == &row_group_p.GetNode()) {
-		return;
-	}
-	ReleasePins();
-	pinned_row_group = row_group_p.ReferenceNode();
-}
-
-void ColumnFetchState::ReleasePins() {
-	if (!pinned_row_group) {
-		return;
-	}
-	for (auto &scan_state : column_scan_states) {
-		scan_state.ReleasePins();
-	}
-	pinned_row_group.reset();
-}
-
 const vector<StorageIndex> &CollectionScanState::GetColumnIds() {
 	return parent.GetColumnIds();
 }

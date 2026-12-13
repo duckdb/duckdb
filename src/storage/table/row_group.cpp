@@ -1465,8 +1465,6 @@ void RowGroup::FetchRows(TransactionData transaction, ColumnFetchState &state, c
 		return;
 	}
 
-	D_ASSERT(state.GetPinnedRowGroup().get() == this);
-	state.EnsureColumnScanStates(column_ids.size());
 	for (idx_t col_idx = 0; col_idx < column_ids.size(); col_idx++) {
 		auto &column = column_ids[col_idx];
 		auto &result_vector = result.data[col_idx];
@@ -1477,8 +1475,9 @@ void RowGroup::FetchRows(TransactionData transaction, ColumnFetchState &state, c
 			continue;
 		}
 		auto &col_data = GetColumn(column);
-		col_data.FetchRows(transaction, state.GetColumnScanState(col_idx), column, offsets, visible_sel, visible_count,
-		                   result_vector, result_offset);
+		col_data.FetchRows(transaction, state.scan_state, column, offsets, visible_sel, visible_count, result_vector,
+		                   result_offset);
+		state.scan_state.ReleasePins();
 	}
 }
 
