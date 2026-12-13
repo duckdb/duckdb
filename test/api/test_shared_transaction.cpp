@@ -1270,6 +1270,101 @@ TEST_CASE("A DELETE of a joined connection planned before ALTER TABLE ADD COLUMN
 	RequireValue(owner, "SELECT count(*) FROM p", 1);
 }
 
+TEST_CASE("A DELETE of committed and transaction-local rows fails with a transaction conflict when ALTER TABLE ADD "
+          "COLUMN of a joined connection replaces the table between them",
+          "[api][transaction]") {
+	ScheduleDatabase schedule;
+	auto &owner = *schedule.owner;
+	auto &deleter = *schedule.joined;
+	RegisterHolds(owner);
+	REQUIRE_NO_FAIL(owner.Query("SET threads = 1"));
+	REQUIRE_NO_FAIL(owner.Query("CREATE TABLE t(i BIGINT PRIMARY KEY, j BIGINT)"));
+	REQUIRE_NO_FAIL(owner.Query("INSERT INTO t SELECT range, range FROM range(100)"));
+	// as an index key, holds the delete while it gives the delete indexes the key of its committed row
+	REQUIRE_NO_FAIL(owner.Query("CREATE UNIQUE INDEX ux ON t(hold_delete(i))"));
+	// the delete fetches its transaction-local rows to check the foreign key
+	REQUIRE_NO_FAIL(owner.Query("CREATE TABLE c(i BIGINT REFERENCES t(i))"));
+	REQUIRE_NO_FAIL(owner.Query("BEGIN"));
+	REQUIRE_NO_FAIL(owner.Query("INSERT INTO t SELECT range, range FROM range(100, 200)"));
+	auto share_id = ShareTransaction(owner);
+	REQUIRE_NO_FAIL(deleter.Query("JOIN TRANSACTION '" + share_id + "'"));
+
+	// one chunk holds the committed row 50 and the transaction-local row 150, which are deleted one after the other
+	delete_hold.Arm();
+	ScheduledStatement deletes(deleter,
+	                           "DELETE FROM t USING range(10000) r(k) WHERE t.i = r.k AND (t.i = 50 OR t.i = 150)");
+	bool delete_held = WaitUntil([&]() { return delete_hold.held.load(); });
+	// the alter replaces the table and moves its storage without the new-index lock
+	auto alter_result = owner.Query("ALTER TABLE t ADD COLUMN k INTEGER");
+	delete_hold.Release();
+	bool finished = schedule.Finish({deletes});
+	REQUIRE(delete_held);
+	REQUIRE(finished);
+	REQUIRE_NO_FAIL(*alter_result);
+	REQUIRE_FAIL(deletes.Result());
+	REQUIRE(StringUtil::Contains(deletes.Result()->GetError(), "altered"));
+	// the conflict aborted the transaction and the database stays usable
+	REQUIRE_NO_FAIL(owner.Query("ROLLBACK"));
+	REQUIRE_NO_FAIL(deleter.Query("ROLLBACK"));
+	RequireValue(owner, "SELECT count(*) FROM t", 100);
+	REQUIRE_NO_FAIL(owner.Query("INSERT INTO t VALUES (100, 100)"));
+	RequireValue(owner, "SELECT count(*) FROM t", 101);
+}
+
+TEST_CASE("A DELETE that checks a foreign key against a table ALTER TABLE SET NOT NULL of a joined connection "
+          "replaces meanwhile fails with a transaction conflict",
+          "[api][transaction]") {
+	ScheduleDatabase schedule;
+	auto &owner = *schedule.owner;
+	auto &deleter = *schedule.joined;
+	RegisterHolds(owner);
+	REQUIRE_NO_FAIL(owner.Query("SET threads = 1"));
+	REQUIRE_NO_FAIL(owner.Query("CREATE TABLE p(i BIGINT PRIMARY KEY)"));
+	REQUIRE_NO_FAIL(owner.Query("INSERT INTO p SELECT range FROM range(100)"));
+	// binding the new version of c holds the alter right before it takes the new-index lock
+	REQUIRE_NO_FAIL(owner.Query("CREATE TABLE c(i BIGINT REFERENCES p(i), x BIGINT, CHECK (hold_alter(x) >= 0))"));
+	REQUIRE_NO_FAIL(owner.Query("BEGIN"));
+	REQUIRE_NO_FAIL(owner.Query("INSERT INTO c VALUES (1, 1)"));
+	auto share_id = ShareTransaction(owner);
+	REQUIRE_NO_FAIL(deleter.Query("JOIN TRANSACTION '" + share_id + "'"));
+	auto &c_table = GetTable(owner, "c");
+	auto c_storage = LocalStorage::Get(*owner.context, c_table.db).GetStorage(c_table);
+	REQUIRE(c_storage);
+
+	// the delete is held in its scan, before it looks up c for the foreign key check
+	delete_hold.Arm();
+	ScheduledStatement deletes(deleter, "DELETE FROM p WHERE hold_delete(i) = 1");
+	bool delete_held = WaitUntil([&]() { return delete_hold.held.load(); });
+	// the alter takes the new-index lock of c, then verifies the constraint, which waits for the storage lock the test
+	// holds. The test cannot see either wait, so the statements get the time to reach them.
+	auto c_flush_key = c_storage->flush_lock.GetExclusiveLock();
+	alter_hold.Arm();
+	ScheduledStatement alter(owner, "ALTER TABLE c ALTER COLUMN x SET NOT NULL");
+	bool alter_held = WaitUntil([&]() { return alter_hold.held.load(); });
+	alter_hold.Release();
+	bool alter_waits = StaysFalse([&]() { return alter.Done(); }, SCHEDULE_REACH_MS);
+	// the delete looks up the old version of c, then waits for the new-index lock
+	delete_hold.Release();
+	bool delete_waits = StaysFalse([&]() { return deletes.Done(); }, SCHEDULE_REACH_MS);
+	// the alter replaces c and its storage, then the delete goes on with the old version
+	c_flush_key.reset();
+	bool finished = schedule.Finish({deletes, alter});
+	REQUIRE(delete_held);
+	REQUIRE(alter_held);
+	REQUIRE(alter_waits);
+	REQUIRE(delete_waits);
+	REQUIRE(finished);
+	REQUIRE_NO_FAIL(*alter.Result());
+	REQUIRE_FAIL(deletes.Result());
+	REQUIRE(StringUtil::Contains(deletes.Result()->GetError(), "altered concurrently"));
+	// the conflict aborted the transaction, the database stays usable and c keeps no row without a parent
+	REQUIRE_NO_FAIL(owner.Query("ROLLBACK"));
+	REQUIRE_NO_FAIL(deleter.Query("ROLLBACK"));
+	REQUIRE_NO_FAIL(owner.Query("INSERT INTO c VALUES (1, 1)"));
+	REQUIRE_FAIL(owner.Query("DELETE FROM p WHERE i = 1"));
+	RequireValue(owner, "SELECT count(*) FROM c WHERE i NOT IN (SELECT i FROM p)", 0);
+}
+
 static atomic<bool> rebind_update_armed {false};
 static string rebind_update_error;
 

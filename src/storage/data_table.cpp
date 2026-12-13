@@ -908,7 +908,7 @@ void DataTable::VerifyForeignKeyConstraint(optional_ptr<LocalTableStorage> stora
 	auto &data_table = table_entry.GetStorage();
 	auto &local_storage = LocalStorage::Get(context, db);
 	// a new constraint index of the transaction on the referenced table is checked once it holds the keys the
-	// transaction deleted
+	// transaction deleted, and the lookup fails if an ALTER of the transaction replaced the table meanwhile
 	auto index_key = local_storage.LockNewIndexShared(data_table);
 	auto sibling_storage = local_storage.GetStorage(data_table);
 	auto sibling_delete_indexes = sibling_storage ? &sibling_storage->GetDeleteIndexes() : nullptr;

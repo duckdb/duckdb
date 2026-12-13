@@ -371,7 +371,14 @@ void LocalTableStorage::Rollback() {
 shared_ptr<LocalTableStorage> LocalTableManager::GetStorage(const DataTable &table) const {
 	lock_guard<mutex> l(table_storage_lock);
 	auto entry = table_storage.find(table);
-	return entry == table_storage.end() ? nullptr : entry->second;
+	if (entry != table_storage.end()) {
+		return entry->second;
+	}
+	if (altered_tables.find(table) != altered_tables.end()) {
+		// the statement bound the table before an ALTER of a connection sharing the transaction replaced it
+		throw TransactionException("The table was altered concurrently by a connection sharing the transaction");
+	}
+	return nullptr;
 }
 
 shared_ptr<LocalTableStorage> LocalTableManager::GetOrCreateStorage(Context &context, DataTable &table) {
@@ -406,13 +413,18 @@ shared_ptr<LocalTableStorage> LocalTableManager::MoveEntry(DataTable &table) {
 
 void LocalTableManager::ReplaceEntry(DataTable &old_table, DataTable &new_table, shared_ptr<LocalTableStorage> entry) {
 	lock_guard<mutex> l(table_storage_lock);
-	auto old_entry = table_storage.find(old_table);
-	D_ASSERT(old_entry != table_storage.end());
-	old_entry->second->replaced_by_alter = true;
-	table_storage.erase(old_entry);
+	// lookups of the old version fail from now on, also for a table without a storage
 	altered_tables.insert(old_table);
-	D_ASSERT(table_storage.find(new_table) == table_storage.end());
-	table_storage[new_table] = std::move(entry);
+	auto old_entry = table_storage.find(old_table);
+	D_ASSERT((old_entry != table_storage.end()) == (entry != nullptr));
+	if (old_entry != table_storage.end()) {
+		old_entry->second->replaced_by_alter = true;
+		table_storage.erase(old_entry);
+	}
+	if (entry) {
+		D_ASSERT(table_storage.find(new_table) == table_storage.end());
+		table_storage[new_table] = std::move(entry);
+	}
 }
 
 reference_map_t<const DataTable, shared_ptr<LocalTableStorage>> LocalTableManager::MoveEntries() {
@@ -695,13 +707,13 @@ idx_t LocalStorage::Delete(Context &context, DataTable &table, DuckTableEntry &t
                            idx_t count) {
 	// A delete waits until a new index of another connection holds every appended row. Deletes do not exclude each
 	// other. An ALTER of another connection that adds a constraint replaces the table under the exclusive lock, so
-	// the version is final. Other ALTERs replace the table and its storage without the lock.
+	// the version is final. Other ALTERs replace the table and its storage without the lock, which fails the lookup
+	// of the storage.
 	auto index_key = LockNewIndexShared(table);
 	table.VerifyMainTable("delete from");
 	auto storage = table_manager.GetStorage(table);
-	if (!storage) {
-		throw TransactionException("The table was altered concurrently by a connection sharing the transaction");
-	}
+	// the deleted rows were scanned from the storage of this version of the table
+	D_ASSERT(storage);
 	auto flush_key = storage->LockShared();
 	CountWrite(context);
 	auto ids = FlatVector::GetDataMutable<row_t>(row_ids);
@@ -740,12 +752,9 @@ idx_t LocalStorage::Delete(Context &context, DataTable &table, DuckTableEntry &t
 void LocalStorage::Update(Context &context, DataTable &table, DuckTableEntry &table_entry, Vector &row_ids,
                           const vector<PhysicalIndex> &column_ids, DataChunk &updates) {
 	D_ASSERT(updates.size() >= 1);
+	// an ALTER of another connection that replaced the table and its storage after the version check fails the lookup
 	auto storage = table_manager.GetStorage(table);
-	if (!storage) {
-		// an ALTER of another connection replaced the table and its storage after the update checked its version
-		throw TransactionException("The table was altered concurrently by a connection sharing the transaction");
-	}
-
+	D_ASSERT(storage);
 	auto flush_key = storage->LockShared();
 	CountWrite(context);
 	auto ids = FlatVector::GetDataMutable<row_t>(row_ids);
@@ -899,18 +908,19 @@ void LocalStorage::DropTable(DataTable &table) {
 }
 
 void LocalStorage::MoveStorage(ClientContext &context, DataTable &old_dt, DataTable &new_dt) {
-	// check if there are any pending appends for the old version of the table
 	LocalStorageAlterLocks locks;
 	auto storage = BeginAlter(old_dt, locks);
-	if (!storage) {
-		return;
+	shared_ptr<LocalTableStorage> new_storage;
+	if (storage) {
+		new_storage = make_shared_ptr<LocalTableStorage>(context, new_dt, *storage);
 	}
-	FinishAlter(old_dt, new_dt, make_shared_ptr<LocalTableStorage>(context, new_dt, *storage));
+	FinishAlter(old_dt, new_dt, std::move(new_storage));
 }
 
 shared_ptr<LocalTableStorage> LocalStorage::BeginAlter(DataTable &old_dt, LocalStorageAlterLocks &locks) {
 	auto storage = table_manager.GetStorage(old_dt);
 	if (!storage) {
+		// the table has no transaction-local rows, only its old version is recorded
 		return nullptr;
 	}
 	// statements of other connections that share the transaction can be using the storage
@@ -923,45 +933,43 @@ shared_ptr<LocalTableStorage> LocalStorage::BeginAlter(DataTable &old_dt, LocalS
 }
 
 void LocalStorage::FinishAlter(DataTable &old_dt, DataTable &new_dt, shared_ptr<LocalTableStorage> new_storage) {
-	// statements that wait for the locks of the old storage see that it was replaced
+	// statements that wait for the locks of the old storage see that it was replaced, lookups of the old table fail
 	table_manager.ReplaceEntry(old_dt, new_dt, std::move(new_storage));
 }
 
 void LocalStorage::AddColumn(ClientContext &context, DataTable &old_dt, DataTable &new_dt, ColumnDefinition &new_column,
                              ExpressionExecutor &default_executor) {
-	// check if there are any pending appends for the old version of the table
 	LocalStorageAlterLocks locks;
 	auto storage = BeginAlter(old_dt, locks);
-	if (!storage) {
-		return;
+	shared_ptr<LocalTableStorage> new_storage;
+	if (storage) {
+		new_storage = make_shared_ptr<LocalTableStorage>(context, new_dt, *storage, new_column, default_executor);
 	}
-	FinishAlter(old_dt, new_dt,
-	            make_shared_ptr<LocalTableStorage>(context, new_dt, *storage, new_column, default_executor));
+	FinishAlter(old_dt, new_dt, std::move(new_storage));
 }
 
 void LocalStorage::DropColumn(ClientContext &context, DataTable &old_dt, DataTable &new_dt,
                               const idx_t drop_column_index) {
-	// check if there are any pending appends for the old version of the table
 	LocalStorageAlterLocks locks;
 	auto storage = BeginAlter(old_dt, locks);
-	if (!storage) {
-		return;
+	shared_ptr<LocalTableStorage> new_storage;
+	if (storage) {
+		new_storage = make_shared_ptr<LocalTableStorage>(context, new_dt, *storage, drop_column_index);
 	}
-	FinishAlter(old_dt, new_dt, make_shared_ptr<LocalTableStorage>(context, new_dt, *storage, drop_column_index));
+	FinishAlter(old_dt, new_dt, std::move(new_storage));
 }
 
 void LocalStorage::ChangeType(ClientContext &context, DataTable &old_dt, DataTable &new_dt, idx_t changed_idx,
                               const LogicalType &target_type, const vector<StorageIndex> &bound_columns,
                               ExpressionExecutor &cast_executor) {
-	// check if there are any pending appends for the old version of the table
 	LocalStorageAlterLocks locks;
 	auto storage = BeginAlter(old_dt, locks);
-	if (!storage) {
-		return;
+	shared_ptr<LocalTableStorage> new_storage;
+	if (storage) {
+		new_storage = make_shared_ptr<LocalTableStorage>(context, new_dt, *storage, changed_idx, target_type,
+		                                                 bound_columns, cast_executor, transaction);
 	}
-	FinishAlter(old_dt, new_dt,
-	            make_shared_ptr<LocalTableStorage>(context, new_dt, *storage, changed_idx, target_type, bound_columns,
-	                                               cast_executor, transaction));
+	FinishAlter(old_dt, new_dt, std::move(new_storage));
 }
 
 void LocalStorage::FetchChunk(DataTable &table, const Vector &row_ids, idx_t count, const vector<StorageIndex> &col_ids,

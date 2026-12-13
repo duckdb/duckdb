@@ -164,22 +164,24 @@ private:
 class LocalTableManager {
 public:
 	shared_ptr<LocalTableStorage> MoveEntry(DataTable &table);
-	//! Replaces the storage of a table by the storage of its altered version
+	//! Replaces the storage of a table, if any, by the storage of its altered version and rejects the old version
 	void ReplaceEntry(DataTable &old_table, DataTable &new_table, shared_ptr<LocalTableStorage> entry);
 	reference_map_t<const DataTable, shared_ptr<LocalTableStorage>> MoveEntries();
 	vector<shared_ptr<LocalTableStorage>> GetEntries() const;
+	//! The storage of the table, null if it has none; throws if an ALTER of the transaction replaced the table
 	shared_ptr<LocalTableStorage> GetStorage(const DataTable &table) const;
+	//! Creates the storage of the table if it has none; throws if an ALTER of the transaction replaced the table
 	shared_ptr<LocalTableStorage> GetOrCreateStorage(Context &context, DataTable &table);
 	idx_t EstimatedSize() const;
 	bool IsEmpty() const;
 	void InsertEntry(DataTable &table, shared_ptr<LocalTableStorage> entry);
-	//! The lock of a table that a constraint index the transaction adds is published and initialized under
+	//! The lock a new constraint index is published under and a constraint-adding ALTER replaces the table under
 	StorageLock &GetNewIndexLock(const DataTableInfo &info);
 
 private:
 	mutable mutex table_storage_lock;
 	reference_map_t<const DataTable, shared_ptr<LocalTableStorage>> table_storage;
-	//! The old versions of the tables whose storage was replaced by an ALTER
+	//! The old versions of the tables an ALTER of the transaction replaced, with or without a storage
 	reference_set_t<const DataTable> altered_tables;
 	//! Kept for the transaction, independent of the storage of the table, which an index can precede. Keyed by the
 	//! table info, which every version of a table shares, so the lock survives an ALTER that replaces the table.
@@ -326,7 +328,8 @@ private:
 private:
 	//! Takes the locks of the storage of the table that an ALTER replaces. Throws if other statements use it
 	shared_ptr<LocalTableStorage> BeginAlter(DataTable &old_dt, LocalStorageAlterLocks &locks);
-	//! Replaces the storage of the old version of the table by the one of the new version
+	//! Replaces the storage of the old version of the table, if any, by the one of the new version. Statements that
+	//! bound the old version fail their lookups from now on
 	void FinishAlter(DataTable &old_dt, DataTable &new_dt, shared_ptr<LocalTableStorage> new_storage);
 	//! Flushes the local rows into the shared table and indexes; invalidates the database if they cannot be restored
 	void Flush(Context &context, DataTable &table, LocalTableStorage &storage,
