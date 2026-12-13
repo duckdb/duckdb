@@ -68,4 +68,19 @@ SELECT TRY_CAST(ts AS TIMESTAMP_NS) IS NOT DISTINCT FROM NULL FROM issue30232_ns
 ----
 true
 
+# A TRY_CAST that cannot fail is still removed
+statement ok
+CREATE TABLE issue30232_int AS SELECT range::INTEGER AS i FROM range(100);
+
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM issue30232_int WHERE TRY_CAST(i AS BIGINT) = 42;
+----
+analyzed_plan	<REGEX>:.*Filters: i = 42.*
+
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM issue30232_int WHERE TRY_CAST(i AS BIGINT) > 41;
+----
+analyzed_plan	<REGEX>:.*Filters: i > 41.*
+
+
 
