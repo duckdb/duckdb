@@ -3,6 +3,12 @@
 # group: [dependencies]
 
 statement ok
+ATTACH ':memory:' AS nested_schema_dep_db;
+
+statement ok
+USE nested_schema_dep_db;
+
+statement ok
 CREATE SCHEMA s;
 
 statement ok
