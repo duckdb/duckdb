@@ -1356,6 +1356,33 @@ TEST_CASE("An INSERT of a joined connection planned before ALTER TABLE ADD COLUM
 	RequireValue(owner, "SELECT count(*) FROM t", 2);
 }
 
+TEST_CASE("ALTER rejects the old version of a table without transaction-local storage before it replaces it",
+          "[api][transaction]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE old_table(i INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE new_table(i INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query("BEGIN"));
+	auto &old_table = GetTable(con, "old_table");
+	auto &new_table = GetTable(con, "new_table");
+	auto &context = con.context->GetContext();
+	auto conflict = Catch::Contains("altered concurrently by a connection sharing the transaction");
+
+	// the ALTER finds no storage of the table it replaces
+	LocalTableManager manager;
+	REQUIRE(manager.GetStorageForAlter(old_table) == nullptr);
+	// a statement bound to the old version can neither create nor find a storage of it before the ALTER finishes
+	REQUIRE_THROWS_WITH(manager.GetOrCreateStorage(context, old_table), conflict);
+	REQUIRE_THROWS_WITH(manager.GetStorage(old_table), conflict);
+	manager.ReplaceEntry(old_table, new_table, nullptr);
+	REQUIRE_THROWS_WITH(manager.GetStorage(old_table), conflict);
+	// the new version starts without a storage and gets one on demand
+	REQUIRE(manager.GetStorage(new_table) == nullptr);
+	REQUIRE(manager.GetOrCreateStorage(context, new_table) != nullptr);
+	REQUIRE(manager.GetStorage(new_table) != nullptr);
+	REQUIRE_NO_FAIL(con.Query("ROLLBACK"));
+}
+
 TEST_CASE("A DELETE that checks a foreign key against a table ALTER TABLE SET NOT NULL of a joined connection "
           "replaces meanwhile fails with a transaction conflict",
           "[api][transaction]") {
