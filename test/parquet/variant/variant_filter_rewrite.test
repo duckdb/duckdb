@@ -427,16 +427,18 @@ SELECT count(*) FROM date_shredded WHERE v > DATE '2020-01-02'
 ----
 2
 
-# filters that are only pushed into a CTE after this pass still keep the comparator
+# the pass only rewrites filters sitting directly on a scan: a filter that is
+# pushed into a CTE only later keeps the comparator, even though the same
+# predicate over the same table is rewritten when it sits on the scan itself
 query II
-EXPLAIN WITH cte AS (SELECT v FROM unsigned_shredded) SELECT count(*) FROM cte WHERE v > 5
+EXPLAIN WITH cte AS (SELECT v FROM unsigned_bigint_shredded) SELECT count(*) FROM cte WHERE v > 5
 ----
 physical_plan	<REGEX>:.*variant_comparator.*
 
 query I
-WITH cte AS (SELECT v FROM unsigned_shredded) SELECT count(*) FROM cte WHERE v > 5
+WITH cte AS (SELECT v FROM unsigned_bigint_shredded) SELECT count(*) FROM cte WHERE v > 5
 ----
-3
+2
 
 statement ok
 RESET variant_minimum_shredding_size
