@@ -2,10 +2,11 @@
 # description: Auto-vectorized functions evaluate densely over dictionary inputs that share one selection
 # group: [optimizer]
 
-# a dense result is a dictionary over the filter's selection; forced row fetches, vector verification and the disabled
-# optimizer change the vectors a filter hands on, so the representation checks only run on plain vectors
+# a dense result is a dictionary over the filter's selection; forced row fetches, vector, chunk and statement verification
+# (exported SQL casts the operands of decimal arithmetic) and the disabled optimizer change the vectors an expression
+# gets, so the representation checks only run on plain vectors
 statement ok
-CREATE MACRO plain() AS NOT current_setting('debug_force_fetch_row') AND NOT current_setting('debug_disable_optimizer') AND current_setting('debug_verify_vector') = 'NONE'
+CREATE MACRO plain() AS NOT current_setting('debug_force_fetch_row') AND NOT current_setting('debug_disable_optimizer') AND current_setting('debug_verify_vector') = 'NONE' AND current_setting('debug_verification_mode') = 'NONE' AND current_setting('debug_verify_statement') = 'NONE'
 
 # the scan filters below leave at least a quarter of every vector, which is where the dense evaluation starts
 statement ok
