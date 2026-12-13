@@ -12,7 +12,7 @@ FROM 'data/parquet-testing/shredded_variant/case-088.parquet';
 ----
 1	[comedy, drama]
 
-# case-038: a shredded object with a field group that only contains 'typed_value'
+# case-038: a shredded object whose field groups only contain 'value' (the opposite omission, no 'typed_value')
 
 query II
 FROM 'data/parquet-testing/shredded_variant/case-038.parquet';
