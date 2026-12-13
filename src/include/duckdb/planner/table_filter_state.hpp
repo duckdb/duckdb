@@ -118,6 +118,7 @@ public:
 
 	unique_ptr<ExpressionExecutor> executor;
 	unique_ptr<ExpressionFilterExecutor> fast_executor;
+	SelectionVector result_selection;
 	bool can_cache_result = false;
 
 private:

@@ -52,6 +52,11 @@ public:
 	bool IsAutoCommit() const {
 		return auto_commit;
 	}
+	//! Whether a transaction is being committed or rolled back, which the registered states are told about: no
+	//! transaction is active, and none may begin
+	bool IsEnding() const {
+		return ending;
+	}
 
 	void SetReadOnly();
 
@@ -94,6 +99,8 @@ private:
 	bool auto_rollback = false;
 	//! Whether the current transaction was inherited from another connection
 	bool inherited = false;
+	//! Whether a transaction is being committed or rolled back
+	bool ending = false;
 
 	//! Guards replacing current_transaction against reads from other connections (GetSharedTransaction)
 	mutex current_transaction_lock;
