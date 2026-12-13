@@ -1253,13 +1253,15 @@ TEST_CASE("A DELETE of a joined connection planned before ALTER TABLE ADD COLUMN
 	ScheduledStatement deletes(
 	    deleter, "DELETE FROM p USING range(10000) r(k) WHERE p.i = r.k AND hold_delete(p.i + r.k) >= 100");
 	bool delete_held = WaitUntil([&]() { return delete_hold.held.load(); });
-	// the alter replaces the table and its storage without the new-index lock
-	auto alter_result = owner.Query("ALTER TABLE p ADD COLUMN k INTEGER");
+	// the alter replaces the table and its storage without the new-index lock, while the delete is held
+	ScheduledStatement alter(owner, "ALTER TABLE p ADD COLUMN k INTEGER");
+	bool alter_done = WaitUntil([&]() { return alter.Done(); });
 	delete_hold.Release();
-	bool finished = schedule.Finish({deletes});
+	bool finished = schedule.Finish({deletes, alter});
 	REQUIRE(delete_held);
+	REQUIRE(alter_done);
 	REQUIRE(finished);
-	REQUIRE_NO_FAIL(*alter_result);
+	REQUIRE_NO_FAIL(*alter.Result());
 	REQUIRE_FAIL(deletes.Result());
 	REQUIRE(StringUtil::Contains(deletes.Result()->GetError(), "Transaction conflict"));
 	// the failed delete aborted the transaction and the database stays usable
@@ -1294,13 +1296,15 @@ TEST_CASE("A DELETE of committed and transaction-local rows fails with a transac
 	ScheduledStatement deletes(deleter,
 	                           "DELETE FROM t USING range(10000) r(k) WHERE t.i = r.k AND (t.i = 50 OR t.i = 150)");
 	bool delete_held = WaitUntil([&]() { return delete_hold.held.load(); });
-	// the alter replaces the table and moves its storage without the new-index lock
-	auto alter_result = owner.Query("ALTER TABLE t ADD COLUMN k INTEGER");
+	// the alter replaces the table and moves its storage without the new-index lock, while the delete is held
+	ScheduledStatement alter(owner, "ALTER TABLE t ADD COLUMN k INTEGER");
+	bool alter_done = WaitUntil([&]() { return alter.Done(); });
 	delete_hold.Release();
-	bool finished = schedule.Finish({deletes});
+	bool finished = schedule.Finish({deletes, alter});
 	REQUIRE(delete_held);
+	REQUIRE(alter_done);
 	REQUIRE(finished);
-	REQUIRE_NO_FAIL(*alter_result);
+	REQUIRE_NO_FAIL(*alter.Result());
 	REQUIRE_FAIL(deletes.Result());
 	REQUIRE(StringUtil::Contains(deletes.Result()->GetError(), "altered"));
 	// the conflict aborted the transaction and the database stays usable
