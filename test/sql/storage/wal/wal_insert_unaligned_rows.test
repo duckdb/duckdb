@@ -25,13 +25,29 @@ SELECT
 	CASE WHEN i % 7 = 0 THEN NULL ELSE [i, NULL, i + 2]::INTEGER[3] END AS arr
 FROM range(lo, hi) r(i)
 
-# the last vector of the checkpointed data is not full, so the following appends start mid-vector
+# create and checkpoint all base tables once so none of the subsequent appends are truncated from the WAL
 statement ok
 CREATE TABLE t AS FROM gen(0, 3000)
 
 statement ok
+CREATE TABLE t_upd AS FROM gen(0, 3000)
+
+statement ok
+CREATE TABLE t_var (id INTEGER, v VARIANT)
+
+statement ok
+INSERT INTO t_var SELECT i, CASE WHEN i % 5 = 0 THEN NULL WHEN i % 2 = 0 THEN i::VARIANT ELSE ('variant_long_string_' || i)::VARIANT END FROM range(3000) r(i)
+
+statement ok
+CREATE TABLE t_geo (id INTEGER, g GEOMETRY)
+
+statement ok
+INSERT INTO t_geo SELECT i, CASE WHEN i % 5 = 0 THEN NULL ELSE ('POINT(' || i || ' ' || (i + 1) || ')')::GEOMETRY END FROM range(3000) r(i)
+
+statement ok
 CHECKPOINT
 
+# the last vector of the checkpointed data is not full, so the following appends start mid-vector
 loop i 3000 3020
 
 statement ok
@@ -96,12 +112,6 @@ COMMIT
 
 # update earlier rows in the same row group and same vector, then append unaligned rows
 statement ok
-CREATE TABLE t_upd AS FROM gen(0, 3000)
-
-statement ok
-CHECKPOINT
-
-statement ok
 UPDATE t_upd SET b = -1, l = 'updated_long_string_' || i, st = {'a': -i, 'v': 'updated_struct_' || i} WHERE i IN (10, 2500)
 
 loop i 3000 3010
@@ -115,15 +125,6 @@ statement ok
 INSERT INTO t_upd FROM gen(3010, 3500)
 
 # variant column with unaligned appends
-statement ok
-CREATE TABLE t_var (id INTEGER, v VARIANT)
-
-statement ok
-INSERT INTO t_var SELECT i, CASE WHEN i % 5 = 0 THEN NULL WHEN i % 2 = 0 THEN i::VARIANT ELSE ('variant_long_string_' || i)::VARIANT END FROM range(3000) r(i)
-
-statement ok
-CHECKPOINT
-
 loop i 3000 3010
 
 statement ok
@@ -135,15 +136,6 @@ statement ok
 INSERT INTO t_var SELECT i, CASE WHEN i % 5 = 0 THEN NULL WHEN i % 2 = 0 THEN i::VARIANT ELSE ('variant_long_string_' || i)::VARIANT END FROM range(3010, 5200) r(i)
 
 # geometry column with unaligned appends
-statement ok
-CREATE TABLE t_geo (id INTEGER, g GEOMETRY)
-
-statement ok
-INSERT INTO t_geo SELECT i, CASE WHEN i % 5 = 0 THEN NULL ELSE ('POINT(' || i || ' ' || (i + 1) || ')')::GEOMETRY END FROM range(3000) r(i)
-
-statement ok
-CHECKPOINT
-
 loop i 3000 3010
 
 statement ok
