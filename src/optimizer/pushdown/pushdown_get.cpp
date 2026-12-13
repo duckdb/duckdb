@@ -8,6 +8,7 @@
 #include "duckdb/planner/operator/logical_empty_result.hpp"
 #include "duckdb/planner/expression/expression_barrier.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
+#include "duckdb/planner/filter/expression_filter.hpp"
 
 namespace duckdb {
 
@@ -42,7 +43,12 @@ void FilterPushdown::PushdownBarrierFilters(LogicalGet &get, vector<unique_ptr<F
 		// have to stay on top as well, so that they are evaluated after it
 		return;
 	}
-
+	for (const auto &filter : get.table_filters.GetMultiColumnFilters()) {
+		if (!ExpressionFilter::IsPruningOnlyExpression(*filter->Cast<ExpressionFilter>().expr)) {
+			// The native unary prefix runs before mapped row predicates.
+			return;
+		}
+	}
 	// only push into a table scan we control the filter order of - external scans may evaluate a pushed-down
 	// expression against values (e.g. partition constants) that no surviving row ever has
 	auto table = get.GetTable();
@@ -54,7 +60,7 @@ void FilterPushdown::PushdownBarrierFilters(LogicalGet &get, vector<unique_ptr<F
 		if (expr.IsVolatile()) {
 			continue;
 		}
-		// Multi-column predicates remain residual and may also provide a pruning hint.
+		// The unary prefix preserves the existing barrier order; mapped barriers stay above the scan.
 		vector<ColumnBinding> bindings;
 		ExtractFilterBindings(expr, bindings);
 		if (bindings.empty()) {

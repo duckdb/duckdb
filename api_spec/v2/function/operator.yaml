@@ -137,7 +137,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   operator_create:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-25"]
+      - ["unstable", "v2.1.0", "2026-11-25"]
     description: |
       Creates a new operator through a factory.
 
@@ -169,7 +169,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   operator_set_user_data:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-25"]
+      - ["unstable", "v2.1.0", "2026-11-25"]
     description: |
       Sets arbitrary user data on the operator.
 
@@ -193,7 +193,7 @@ functions:
 
   operator_set_init_global_callback:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-25"]
+      - ["unstable", "v2.1.0", "2026-11-25"]
     description: |
       Sets the optional global init callback of the operator.
 
@@ -216,7 +216,7 @@ functions:
 
   operator_set_init_local_callback:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-25"]
+      - ["unstable", "v2.1.0", "2026-11-25"]
     description: |
       Sets the optional local init callback of the operator.
 
@@ -238,7 +238,7 @@ functions:
 
   operator_set_execute_callback:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-25"]
+      - ["unstable", "v2.1.0", "2026-11-25"]
     description: |
       Sets the execute callback of the operator.
 
@@ -263,7 +263,7 @@ functions:
 
   operator_set_finalize_callback:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-25"]
+      - ["unstable", "v2.1.0", "2026-11-25"]
     description: |
       Sets the optional finalize callback of the operator.
 
@@ -293,7 +293,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   operator_init_global_get_user_data:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-25"]
+      - ["unstable", "v2.1.0", "2026-11-25"]
     description: Retrieves the user data set via `[[operator_set_user_data]]`.
     parameters:
       info:
@@ -313,7 +313,7 @@ functions:
 
   operator_init_global_get_bind_data:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-25"]
+      - ["unstable", "v2.1.0", "2026-11-25"]
     description: |
       Retrieves the bind data of the call the operator runs for, e.g. the bind data set by the bind callback of the
       table function the operator was handed to.
@@ -335,7 +335,7 @@ functions:
 
   operator_init_global_set_global_state:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-25"]
+      - ["unstable", "v2.1.0", "2026-11-25"]
     description: |
       Sets the operator's "global state" from the global init callback.
 
@@ -359,7 +359,7 @@ functions:
 
   operator_init_global_set_max_threads:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-25"]
+      - ["unstable", "v2.1.0", "2026-11-25"]
     description: |
       Sets how many threads may run the operator in parallel.
 
@@ -386,7 +386,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   operator_init_local_get_user_data:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-25"]
+      - ["unstable", "v2.1.0", "2026-11-25"]
     description: Retrieves the user data set via `[[operator_set_user_data]]`.
     parameters:
       info:
@@ -406,7 +406,7 @@ functions:
 
   operator_init_local_get_bind_data:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-25"]
+      - ["unstable", "v2.1.0", "2026-11-25"]
     description: Retrieves the bind data of the call the operator runs for (see
       `[[operator_init_global_get_bind_data]]`).
     parameters:
@@ -427,7 +427,7 @@ functions:
 
   operator_init_local_get_global_state:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-25"]
+      - ["unstable", "v2.1.0", "2026-11-25"]
     description: Retrieves the global state set via `[[operator_init_global_set_global_state]]`.
     parameters:
       info:
@@ -447,7 +447,7 @@ functions:
 
   operator_init_local_set_local_state:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-25"]
+      - ["unstable", "v2.1.0", "2026-11-25"]
     description: |
       Sets the "local state" of the thread from the local init callback.
 
@@ -474,7 +474,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   operator_execute_get_user_data:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-25"]
+      - ["unstable", "v2.1.0", "2026-11-25"]
     description: Retrieves the user data set via `[[operator_set_user_data]]`.
     parameters:
       info:
@@ -494,7 +494,7 @@ functions:
 
   operator_execute_get_bind_data:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-25"]
+      - ["unstable", "v2.1.0", "2026-11-25"]
     description: Retrieves the bind data of the call the operator runs for (see
       `[[operator_init_global_get_bind_data]]`).
     parameters:
@@ -515,7 +515,7 @@ functions:
 
   operator_execute_get_global_state:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-25"]
+      - ["unstable", "v2.1.0", "2026-11-25"]
     description: Retrieves the global state set via `[[operator_init_global_set_global_state]]`.
     parameters:
       info:
@@ -535,7 +535,7 @@ functions:
 
   operator_execute_get_local_state:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-25"]
+      - ["unstable", "v2.1.0", "2026-11-25"]
     description: Retrieves the local state set via `[[operator_init_local_set_local_state]]`.
     parameters:
       info:
@@ -555,7 +555,7 @@ functions:
 
   operator_execute_get_input_chunk:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-25"]
+      - ["unstable", "v2.1.0", "2026-11-25"]
     description: |
       Retrieves the input chunk the execute callback processes.
 
@@ -584,7 +584,7 @@ functions:
 
   operator_execute_get_output_chunk:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-25"]
+      - ["unstable", "v2.1.0", "2026-11-25"]
     description: |
       Retrieves the output chunk the execute callback writes the rows it produces into.
 
@@ -612,7 +612,7 @@ functions:
 
   operator_execute_set_result:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-25"]
+      - ["unstable", "v2.1.0", "2026-11-25"]
     description: |
       Reports whether the execute callback is done with the input chunk. Defaults to `OPERATOR_RESULT_NEED_MORE_INPUT`;
       see `[[OPERATOR_RESULT]]` for what each result makes the engine do next.
@@ -635,7 +635,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   operator_finalize_get_user_data:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-25"]
+      - ["unstable", "v2.1.0", "2026-11-25"]
     description: Retrieves the user data set via `[[operator_set_user_data]]`.
     parameters:
       info:
@@ -655,7 +655,7 @@ functions:
 
   operator_finalize_get_bind_data:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-25"]
+      - ["unstable", "v2.1.0", "2026-11-25"]
     description: Retrieves the bind data of the call the operator runs for (see
       `[[operator_init_global_get_bind_data]]`).
     parameters:
@@ -676,7 +676,7 @@ functions:
 
   operator_finalize_get_global_state:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-25"]
+      - ["unstable", "v2.1.0", "2026-11-25"]
     description: Retrieves the global state set via `[[operator_init_global_set_global_state]]`.
     parameters:
       info:
@@ -696,7 +696,7 @@ functions:
 
   operator_finalize_get_local_state:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-25"]
+      - ["unstable", "v2.1.0", "2026-11-25"]
     description: Retrieves the local state set via `[[operator_init_local_set_local_state]]`.
     parameters:
       info:
@@ -716,7 +716,7 @@ functions:
 
   operator_finalize_get_output_chunk:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-25"]
+      - ["unstable", "v2.1.0", "2026-11-25"]
     description: |
       Retrieves the output chunk the finalize callback writes the rows it produces into. It is laid out and sized like
       the output chunk of the execute callback (see `[[operator_execute_get_output_chunk]]`). Borrowed; valid only for
@@ -739,7 +739,7 @@ functions:
 
   operator_finalize_set_have_more_output:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-25"]
+      - ["unstable", "v2.1.0", "2026-11-25"]
     description: |
       Reports whether the finalize callback has more output after this invocation. Defaults to false: the operator is
       done on this thread. With true, the engine calls the finalize callback again once it has consumed the output.
@@ -762,7 +762,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   operator_destroy:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-25"]
+      - ["unstable", "v2.1.0", "2026-11-25"]
     description: |
       Destroys the operator, releasing its resources.
 

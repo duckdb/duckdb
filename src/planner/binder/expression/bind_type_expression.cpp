@@ -102,7 +102,7 @@ BindResult ExpressionBinder::BindExpression(TypeExpression &type_expr, idx_t dep
 
 		// Otherwise we need to evaluate the expression
 		auto bound_param = ExpressionExecutor::EvaluateScalar(context, *bound_expr);
-		bound_parameters.emplace_back(param->GetAlias(), bound_param, location);
+		bound_parameters.emplace_back(param->GetAlias(), std::move(bound_param), location);
 	};
 
 	// Select the matching constructor and call it, binding decimals within the limit of the binder

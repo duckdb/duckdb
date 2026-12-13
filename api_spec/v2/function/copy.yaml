@@ -1141,7 +1141,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   copy_from_set_data_source:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-26"]
+      - ["unstable", "v2.1.0", "2026-11-26"]
     description: |
       Makes the scan of the COPY FROM side of the copy function the given data source.
 
@@ -1682,7 +1682,7 @@ functions:
 
   copy_to_set_file_size_callback:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-12-07"]
+      - ["unstable", "v2.1.0", "2026-12-07"]
     description: |
       Sets the optional file size callback of the `COPY ... TO` side.
 
@@ -1706,7 +1706,7 @@ functions:
 
   copy_to_statistics_set_footer_size:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-12-07"]
+      - ["unstable", "v2.1.0", "2026-12-07"]
     description: Reports the size of the footer of the written file in bytes. Reported as NULL when the callback does
       not set it.
     parameters:
@@ -1725,7 +1725,7 @@ functions:
 
   copy_to_statistics_set_extra_info:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-12-07"]
+      - ["unstable", "v2.1.0", "2026-12-07"]
     description: |
       Reports a named, unsigned integer entry in the extra information of the written file. The entries are returned in
       the `extra_info` map of `RETURN_STATS`. Setting a name again replaces its value.
