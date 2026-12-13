@@ -782,22 +782,25 @@ TEST_CASE("Test PhysicalExpressionScan chunk sizing with VALUES", "[api]") {
 		REQUIRE(CHECK_COLUMN(result, 1, {5000, 5001}));
 		REQUIRE(CHECK_COLUMN(result, 2, {4999, 5000}));
 	}
+}
 
-	SECTION("Non-foldable VALUES at 2048 and 2049 rows") {
-		for (idx_t row_count : {idx_t(2048), idx_t(2049)}) {
-			string sql = "SELECT COUNT(*), SUM(v) FROM (VALUES ";
-			for (idx_t i = 0; i < row_count; i++) {
-				if (i > 0) {
-					sql += ", ";
-				}
-				sql += "(" + std::to_string(i) + " + CAST(random() * 0 AS BIGINT))";
+TEST_CASE("Test PhysicalExpressionScan non-foldable VALUES at 2048 and 2049 rows", "[api][.]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+
+	for (idx_t row_count : {idx_t(2048), idx_t(2049)}) {
+		string sql = "SELECT COUNT(*), SUM(v) FROM (VALUES ";
+		for (idx_t i = 0; i < row_count; i++) {
+			if (i > 0) {
+				sql += ", ";
 			}
-			sql += ") AS t(v)";
-
-			auto result = con.Query(sql);
-			int64_t expected_sum = static_cast<int64_t>(row_count * (row_count - 1) / 2);
-			REQUIRE(CHECK_COLUMN(result, 0, {Value::BIGINT(static_cast<int64_t>(row_count))}));
-			REQUIRE(CHECK_COLUMN(result, 1, {Value::HUGEINT(expected_sum)}));
+			sql += "(" + std::to_string(i) + " + CAST(random() * 0 AS BIGINT))";
 		}
+		sql += ") AS t(v)";
+
+		auto result = con.Query(sql);
+		int64_t expected_sum = static_cast<int64_t>(row_count * (row_count - 1) / 2);
+		REQUIRE(CHECK_COLUMN(result, 0, {Value::BIGINT(static_cast<int64_t>(row_count))}));
+		REQUIRE(CHECK_COLUMN(result, 1, {Value::HUGEINT(expected_sum)}));
 	}
 }
