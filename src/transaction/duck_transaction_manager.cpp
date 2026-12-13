@@ -12,6 +12,7 @@
 #include "duckdb/catalog/dependency_manager.hpp"
 #include "duckdb/storage/storage_manager.hpp"
 #include "duckdb/storage/block_manager.hpp"
+#include "duckdb/storage/table/column_segment_tree.hpp"
 #include "duckdb/transaction/commit_state.hpp"
 #include "duckdb/transaction/duck_transaction.hpp"
 #include "duckdb/transaction/transaction_data.hpp"
@@ -95,6 +96,7 @@ Transaction &DuckTransactionManager::StartTransaction(Context &context, MetaTran
 
 	// obtain the start time and transaction ID of this transaction
 	transaction_t start_time = current_start_timestamp++;
+	last_start_time.store(start_time, std::memory_order_relaxed);
 	transaction_t transaction_id = current_transaction_id++;
 	// snapshots must not observe commits that are not yet durable, nor a newer catalog version
 	auto durable = GetDurableSnapshot();
@@ -386,6 +388,14 @@ void DuckTransactionManager::WaitForDurability() {
 	durability_cv.wait(guard, [&]() { return !HasUnsyncedCommits(); });
 }
 
+void DuckTransactionManager::RetainRevertedSegments(vector<unique_ptr<SegmentNode<ColumnSegment>>> &nodes,
+                                                    idx_t first) {
+	lock_guard<mutex> guard(cleanup_queue_lock);
+	auto &retained = reverted_segments[LastStartTime()];
+	retained.insert(retained.end(), std::make_move_iterator(nodes.begin() + UnsafeNumericCast<int64_t>(first)),
+	                std::make_move_iterator(nodes.end()));
+}
+
 void DuckTransactionManager::CleanupTransactions() {
 	unique_lock<mutex> c_lock(cleanup_lock);
 	// read before the cleanups run: every cleanup that this start time allows is queued by now
@@ -395,6 +405,7 @@ void DuckTransactionManager::CleanupTransactions() {
 		{
 			lock_guard<mutex> q_lock(cleanup_queue_lock);
 			if (cleanup_queue.empty()) {
+				reverted_segments.erase(reverted_segments.begin(), reverted_segments.lower_bound(lowest_start));
 				// all transactions have been cleaned up - done
 				break;
 			}

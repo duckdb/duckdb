@@ -11,14 +11,18 @@
 #include "duckdb/transaction/transaction_manager.hpp"
 #include "duckdb/storage/storage_lock.hpp"
 #include "duckdb/common/enums/checkpoint_type.hpp"
+#include "duckdb/common/map.hpp"
 #include "duckdb/common/queue.hpp"
 
 #include <condition_variable>
 
 namespace duckdb {
+class ColumnSegment;
 class DataTable;
 class DuckTransactionManager;
 class DuckTransaction;
+template <class T>
+struct SegmentNode;
 struct UndoBufferProperties;
 
 //! CleanupInfo collects transactions awaiting cleanup.
@@ -57,6 +61,10 @@ public:
 	transaction_t GetLastCommit() const {
 		return last_commit;
 	}
+	//! The latest transaction that could have seen the tail of a reverted append.
+	transaction_t LastStartTime() const {
+		return last_start_time.load(std::memory_order_relaxed);
+	}
 	//! Wait until every published commit is durable. Called under the commit lock, so no new commit can
 	//! enter its sync window and the wait is bounded by the syncs in flight
 	void WaitForDurability();
@@ -72,6 +80,8 @@ public:
 	void ResetActiveCheckpoint(bool checkpoint_succeeded);
 	//! Hands dropped tables over to the running checkpoint, which frees them. False if none runs: the commit does
 	bool DeferDroppedTables(const vector<shared_ptr<DataTable>> &tables);
+	//! Keep detached column segments alive while an older scan can still point into them.
+	void RetainRevertedSegments(vector<unique_ptr<SegmentNode<ColumnSegment>>> &nodes, idx_t first);
 	//! The next start time, and the earliest of the active transactions: the same if none, 0 if a cleanup waits
 	void GetStartTimes(transaction_t &next_start, transaction_t &lowest_active_start);
 
@@ -144,6 +154,8 @@ private:
 private:
 	//! The current start timestamp used by transactions
 	transaction_t current_start_timestamp;
+	//! A failed append can roll back outside the transaction lock.
+	atomic<transaction_t> last_start_time {0};
 	//! The current transaction ID used by transactions
 	transaction_t current_transaction_id;
 	//! The lowest bound any active transaction reads at. A version preceding it is visible to
@@ -193,6 +205,8 @@ private:
 	//! E.g., if one transaction drops a table, and another creates a table,
 	//! inverting the cleanup order can result in catalog errors.
 	queue<unique_ptr<DuckCleanupInfo>> cleanup_queue;
+	//! Guarded by cleanup_queue_lock, grouped by the last transaction start before detachment.
+	map<transaction_t, vector<unique_ptr<SegmentNode<ColumnSegment>>>> reverted_segments;
 
 protected:
 	virtual void OnCommitCheckpointDecision(const CheckpointDecision &decision, DuckTransaction &transaction) {

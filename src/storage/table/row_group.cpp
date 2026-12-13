@@ -6,6 +6,7 @@
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/type_visitor.hpp"
 #include "duckdb/common/numeric_utils.hpp"
+#include "duckdb/common/optional.hpp"
 #include "duckdb/common/serializer/binary_serializer.hpp"
 #include "duckdb/common/serializer/deserializer.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
@@ -26,6 +27,7 @@
 #include "duckdb/storage/table/append_state.hpp"
 #include "duckdb/storage/table/column_checkpoint_state.hpp"
 #include "duckdb/storage/table/column_data.hpp"
+#include "duckdb/storage/table/column_segment.hpp"
 #include "duckdb/storage/table/row_version_manager.hpp"
 #include "duckdb/storage/table/scan_state.hpp"
 #include "duckdb/storage/table_storage_info.hpp"
@@ -434,6 +436,11 @@ bool RowGroup::InitializeScanWithOffset(CollectionScanState &state, SegmentNode<
 
 void RowGroup::InitializeColumnScans(CollectionScanState &state) {
 	D_ASSERT(state.column_scans_pending);
+	annotated_shared_lock<annotated_shared_mutex> guard(GetScanLock());
+	state.column_scans_pending = false;
+	if (!state.RemainingAssignmentRows()) {
+		return;
+	}
 	const auto &column_ids = state.GetColumnIds();
 	auto row_number = state.vector_index * STANDARD_VECTOR_SIZE;
 	for (idx_t i = 0; i < column_ids.size(); i++) {
@@ -441,7 +448,6 @@ void RowGroup::InitializeColumnScans(CollectionScanState &state) {
 		column_data.InitializeScanWithOffset(state.column_scans[i], row_number);
 		state.column_scans[i].scan_options = &state.GetOptions();
 	}
-	state.column_scans_pending = false;
 }
 
 bool RowGroup::InitializeScan(CollectionScanState &state, SegmentNode<RowGroup> &node) {
@@ -680,7 +686,12 @@ void RowGroup::FinishVector(CollectionScanState &state) {
 }
 
 void RowGroup::NextVector(CollectionScanState &state) {
+	annotated_shared_lock<annotated_shared_mutex> guard(GetScanLock());
 	FinishVector(state);
+	// There is no next vector to position the columns for if the assignment ended here.
+	if (!state.RemainingAssignmentRows()) {
+		return;
+	}
 	const auto &column_ids = state.GetColumnIds();
 	for (idx_t i = 0; i < column_ids.size(); i++) {
 		const auto &column = column_ids[i];
@@ -865,6 +876,11 @@ bool RowGroup::CheckZonemapSegments(CollectionScanState &state) {
 
 void RowGroup::CollectScanBlocks(CollectionScanState &state, idx_t start_row, idx_t end_row,
                                  PrefetchState &prefetch_state) const {
+	annotated_shared_lock<annotated_shared_mutex> guard(GetScanLock());
+	end_row = MinValue(end_row, state.vector_index * STANDARD_VECTOR_SIZE + state.RemainingAssignmentRows());
+	if (start_row >= end_row) {
+		return;
+	}
 	const auto &column_ids = state.GetColumnIds();
 	for (idx_t i = 0; i < column_ids.size(); i++) {
 		GetColumn(column_ids[i]).InitializePrefetch(prefetch_state, state.column_scans[i], start_row, end_row);
@@ -902,8 +918,8 @@ vector<unique_ptr<AsyncTask>> RowGroup::CollectAssignmentIOTasks(CollectionScanS
 
 void RowGroup::CollectAssignmentBlocks(CollectionScanState &state, PrefetchState &prefetch_state) const {
 	const auto &filters = state.GetFilterInfo().GetFilterList();
-	const idx_t end_row = state.max_row_group_row;
 	idx_t row = state.vector_index * STANDARD_VECTOR_SIZE;
+	const idx_t end_row = row + state.RemainingAssignmentRows();
 	while (row < end_row) {
 		// the rows from row that a zonemap rejects, or up to which every zonemap keeps its result
 		idx_t rejected_end = row;
@@ -993,8 +1009,6 @@ bool RowGroup::PrepareScan(ScanOptions options, CollectionScanState &state) {
 			NextVector(state);
 			continue;
 		}
-		state.rows_scanned += count;
-
 		prepared.prepare_state = VectorPrepareState::PREPARED;
 		prepared.max_count = max_count;
 		prepared.visible_count = count;
@@ -1180,9 +1194,13 @@ private:
 			const auto &column_idx = filter.table_column_index;
 
 			auto &result_vector = result.data[scan_idx];
-			if (count == 0) {
-				auto &col_data = group.GetColumn(column_idx);
-				col_data.Skip(state.column_scans[scan_idx]);
+			if (count == 0 || needs_scan_lock) {
+				// A filter can run another query. Release the scan lock before evaluating it.
+				ReadColumn(scan_idx, true);
+				if (count) {
+					FlatVector::SetSize(result_vector, count_t(max_count));
+					ColumnSegment::FilterSelection(physical_rows, result_vector, table_filter_state, max_count, count);
+				}
 				continue;
 			}
 			auto &col_data = group.GetColumn(column_idx);
@@ -1241,19 +1259,26 @@ private:
 						result.data[i].Slice(gathered ? compact_selection : physical_rows, count);
 					}
 				}
-			} else if (count == 0) {
-				group.GetColumn(column_ids[i]).Skip(state.column_scans[i]);
 			} else {
 				ReadColumn(i);
 			}
 		}
 	}
 
-	void ReadColumn(idx_t i) {
+	void ReadColumn(idx_t i, bool filter_column = false) {
+		annotated_shared_lock guard(group.GetScanLock(), std::defer_lock);
+		if (needs_scan_lock) {
+			guard.lock();
+			max_count = MinValue(max_count, state.RemainingAssignmentRows());
+		}
 		auto &column = group.GetColumn(state.GetColumnIds()[i]);
 		auto &scan = state.column_scans[i];
+		if (count == 0) {
+			column.Skip(scan, max_count);
+			return;
+		}
 		SetUpdateScanType(scan, options.update_type);
-		if (read_inputs && count == max_count) {
+		if (filter_column || (read_inputs && count == max_count)) {
 			column.Scan(options.transaction, state.vector_index, scan, result.data[i], max_count);
 		} else {
 			column.Select(options.transaction, state.vector_index, scan, result.data[i], physical_rows, count);
@@ -1265,7 +1290,8 @@ private:
 	DataChunk &result;
 	ScanOptions &options;
 	ScanFilterInfo &filters;
-	const idx_t max_count;
+	const bool needs_scan_lock = state.prepared_vector.visible_count < STANDARD_VECTOR_SIZE;
+	idx_t max_count;
 	optional_ptr<const ProjectedScanColumns> projection;
 	optional_ptr<const vector<ProjectionIndex>> read_inputs;
 	optional_idx gathered_count;
@@ -1297,6 +1323,17 @@ void RowGroup::ProcessPreparedScan(ScanOptions options, CollectionScanState &sta
 	idx_t sample_count = prepared.sample_count;
 	auto &sample_sel = prepared.sample_sel;
 
+	// A full vector visible under MVCC cannot overlap a pending append.
+	optional<annotated_shared_lock<annotated_shared_mutex>> scan_guard;
+	if (options.insert_type == InsertedScanType::ALL_ROWS || count < STANDARD_VECTOR_SIZE) {
+		scan_guard.emplace(GetScanLock());
+		if (max_count > state.RemainingAssignmentRows()) {
+			prepared.Reset();
+			return;
+		}
+	}
+	state.rows_scanned += count;
+
 	const bool filter_before_fetch = state.CanFilterBeforeFetch(options.update_type);
 	D_ASSERT(!filter_before_fetch || filter_info.HasMultiColumnRowFilters());
 	if (count == max_count && !filter_info.HasActiveSingleColumnFilters() && !filter_before_fetch) {
@@ -1314,7 +1351,9 @@ void RowGroup::ProcessPreparedScan(ScanOptions options, CollectionScanState &sta
 		if (has_sample_selection) {
 			count = sample_count;
 		}
+		scan_guard.reset();
 	} else {
+		scan_guard.reset();
 		FilteredScan scan(*this, state, columns, options, projection.get());
 		if (!scan.HasVisibleRows()) {
 			NextVector(state);
@@ -1527,15 +1566,15 @@ void RowGroup::CommitAppend(transaction_t commit_id, idx_t row_group_start, idx_
 }
 
 void RowGroup::RevertAppend(idx_t new_count) {
+	annotated_lock_guard<annotated_shared_mutex> scan_guard(GetScanLock());
 	if (new_count > this->count) {
 		throw InternalException("RowGroup::RevertAppend new_count out of range");
 	}
-	// set before reverting: once the reverted rows look visible, readers must already see the flag
 	version_info->MarkRevertedAppend();
 	// version info or columns that are not loaded hold no appended rows
 	auto vinfo = GetVersionInfoIfLoaded();
 	if (vinfo) {
-		vinfo->RevertAppend(new_count);
+		vinfo->MarkRevertedAppend(DuckTransactionManager::Get(GetCollection().GetAttached()).LastStartTime());
 	}
 	for (idx_t c = 0; c < GetColumnCount(); c++) {
 		if (ColumnIsLoaded(c)) {
@@ -1837,8 +1876,10 @@ idx_t RowGroup::GetVisibleRowCount(TransactionData transaction) {
 }
 
 idx_t RowGroup::GetVisibleRowCount(TransactionData transaction, idx_t start_vector, idx_t scan_count) {
-	D_ASSERT(start_vector * STANDARD_VECTOR_SIZE <= count);
-	D_ASSERT(scan_count <= count - start_vector * STANDARD_VECTOR_SIZE);
+	// A parallel assignment can have been shortened since it was claimed.
+	const auto start = start_vector * STANDARD_VECTOR_SIZE;
+	const auto end = count.load();
+	scan_count = start < end ? MinValue(scan_count, end - start) : 0;
 	auto vinfo = GetVersionInfo();
 	if (!vinfo) {
 		return scan_count;

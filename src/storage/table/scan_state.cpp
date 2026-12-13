@@ -464,13 +464,19 @@ bool CollectionScanState::Scan(DuckTransaction &transaction, DataChunk &result) 
 	return Scan(ScanOptions(TransactionData(transaction)), result);
 }
 
+static idx_t ScanEnd(const CollectionScanState &state) {
+	// The old tree retains the rollback boundary even if the row group has since grown again.
+	return state.row_groups ? MinValue(state.max_row, state.row_groups->reverted_end.load()) : state.max_row;
+}
+
 bool CollectionScanState::Scan(ScanOptions options, DataChunk &result, optional_ptr<SegmentLock> l) {
 	while (row_group) {
 		pinned_row_group->Scan(options, *this, result);
 		if (result.size() > 0) {
 			return true;
 		}
-		if (max_row <= row_group->GetRowStart() + pinned_row_group->count) {
+		const auto end = ScanEnd(*this);
+		if (end <= row_group->GetRowStart() + pinned_row_group->count) {
 			SetRowGroup(nullptr);
 			return false;
 		}
@@ -481,7 +487,7 @@ bool CollectionScanState::Scan(ScanOptions options, DataChunk &result, optional_
 				SetRowGroup(GetNextRowGroup(*row_group));
 			}
 			if (row_group) {
-				if (row_group->GetRowStart() >= max_row) {
+				if (row_group->GetRowStart() >= end) {
 					SetRowGroup(nullptr);
 					break;
 				}
@@ -524,7 +530,7 @@ bool CollectionScanState::PrepareScanIO(DuckTransaction &transaction, vector<uni
 	ScanOptions options {TransactionData(transaction)};
 	if (!current_row_group.PrepareScan(options, *this)) {
 		// the assignment is exhausted
-		D_ASSERT(max_row <= row_group->GetRowStart() + current_row_group.count);
+		D_ASSERT(RemainingAssignmentRows() == 0);
 		SetRowGroup(nullptr);
 		return false;
 	}
@@ -567,7 +573,7 @@ bool CollectionScanState::InitializeRowGroupScan(SegmentNode<RowGroup> &node, sh
 	pinned_row_group = std::move(payload);
 	vector_index = vector_offset;
 	max_row_group_row = end_row;
-	if (max_row_group_row == 0) {
+	if (RemainingAssignmentRows() == 0) {
 		return false;
 	}
 	D_ASSERT(column_scans.size() == GetColumnIds().size());
@@ -713,7 +719,13 @@ void TableScanState::ReleasePins() {
 
 idx_t CollectionScanState::RemainingAssignmentRows() const {
 	const idx_t current_row = vector_index * STANDARD_VECTOR_SIZE;
-	return current_row < max_row_group_row ? max_row_group_row - current_row : 0;
+	auto end_row = max_row_group_row;
+	const auto end = ScanEnd(*this);
+	if (end < max_row && row_group) {
+		const auto start = row_group->GetRowStart();
+		end_row = start < end ? MinValue(end_row, end - start) : 0;
+	}
+	return current_row < end_row ? end_row - current_row : 0;
 }
 
 ProjectedScanColumns::ProjectedScanColumns(ClientContext &context, const vector<LogicalType> &types,
@@ -748,9 +760,6 @@ bool CollectionScanState::RecheckPreparedRowGroup() {
 	                                   row_group->GetRowStart())) {
 		return true;
 	}
-	// the prepared vector was counted as scanned when it was prepared, it is never decoded
-	D_ASSERT(rows_scanned >= prepared_vector.visible_count);
-	rows_scanned -= prepared_vector.visible_count;
 	prepared_vector.Reset();
 	SetRowGroup(nullptr);
 	return false;

@@ -29,6 +29,9 @@ public:
 	//! The number of row groups, including the ones that are not loaded yet, without loading them
 	idx_t GetRowGroupCountWithoutLoading() const;
 
+	//! Scans holding this tree must stop here even if the last row group grows again in its replacement.
+	atomic<idx_t> reverted_end {DConstants::INVALID_INDEX};
+
 protected:
 	optional<LoadedSegment<RowGroup>> LoadSegment() const override;
 

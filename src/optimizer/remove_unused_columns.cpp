@@ -3,6 +3,7 @@
 #include "duckdb/common/assert.hpp"
 #include "duckdb/common/pair.hpp"
 #include "duckdb/function/aggregate/distributive_functions.hpp"
+#include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/function/function_binder.hpp"
 #include "duckdb/function/scalar/struct_functions.hpp"
 #include "duckdb/function/scalar/variant_functions.hpp"
@@ -1205,7 +1206,11 @@ void RemoveUnusedColumns::WritePushdownExtractColumns(
 		}
 		D_ASSERT(struct_extract.components.size() > depth);
 		auto &component = struct_extract.components[depth];
-		auto &expr = component.cast ? *component.cast : component.extract;
+		// A registered cast can run another query and must stay outside the scan lock.
+		const bool push_cast =
+		    component.cast && !CastFunctionSet::Get(context).CanOverrideDefaultCast(component.extract->GetReturnType(),
+		                                                                            (*component.cast)->GetReturnType());
+		auto &expr = push_cast ? *component.cast : component.extract;
 
 		auto return_type = expr->GetReturnType();
 
@@ -1213,7 +1218,7 @@ void RemoveUnusedColumns::WritePushdownExtractColumns(
 		auto old_binding = colref.Binding();
 		auto source = root.active_secure_views.empty() ? nullptr : expr->Copy();
 
-		auto column_index = callback(*entry, component.cast ? &(*component.cast)->GetReturnType() : nullptr);
+		auto column_index = callback(*entry, push_cast ? &return_type : nullptr);
 		auto new_binding = ColumnBinding(old_binding.table_index, column_index);
 		expr = make_uniq<BoundColumnRefExpression>(colref.GetAlias(), return_type, new_binding, colref.Depth(),
 		                                           colref.GetQueryLocation());
