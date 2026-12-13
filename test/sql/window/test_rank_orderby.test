@@ -151,3 +151,51 @@ WHERE fast_rank IS DISTINCT FROM tree_rank
    OR fast_percent_rank IS DISTINCT FROM tree_percent_rank;
 ----
 0
+
+# Inverted ROWS frames must not underflow when clamping.
+query IIRIR
+SELECT x,
+       rank(ORDER BY x) OVER w,
+       percent_rank(ORDER BY x) OVER w,
+       rank(ORDER BY x + 1) OVER w,
+       percent_rank(ORDER BY x + 1) OVER w
+FROM range(4) t(x)
+WINDOW w AS (ORDER BY x ROWS BETWEEN 1 PRECEDING AND 3 PRECEDING)
+ORDER BY x;
+----
+0	1	0.0	1	0.0
+1	1	0.0	1	0.0
+2	1	0.0	1	0.0
+3	1	0.0	1	0.0
+
+# Fast-path and token-tree ranks agree for GROUPS frames.
+query I
+WITH ranks AS (
+    SELECT rank(ORDER BY x) OVER w AS fast_rank,
+           rank(ORDER BY x + 1) OVER w AS tree_rank,
+           percent_rank(ORDER BY x) OVER w AS fast_percent_rank,
+           percent_rank(ORDER BY x + 1) OVER w AS tree_percent_rank
+    FROM (SELECT i // 2 AS x FROM range(8) t(i))
+    WINDOW w AS (ORDER BY x GROUPS BETWEEN 3 PRECEDING AND 2 PRECEDING)
+)
+SELECT count(*) FROM ranks
+WHERE fast_rank IS DISTINCT FROM tree_rank
+   OR fast_percent_rank IS DISTINCT FROM tree_percent_rank;
+----
+0
+
+# Fast-path and token-tree ranks agree for RANGE frames.
+query I
+WITH ranks AS (
+    SELECT rank(ORDER BY x) OVER w AS fast_rank,
+           rank(ORDER BY x + 1) OVER w AS tree_rank,
+           percent_rank(ORDER BY x) OVER w AS fast_percent_rank,
+           percent_rank(ORDER BY x + 1) OVER w AS tree_percent_rank
+    FROM (SELECT i // 2 AS x FROM range(8) t(i))
+    WINDOW w AS (ORDER BY x RANGE BETWEEN 3 PRECEDING AND 2 PRECEDING)
+)
+SELECT count(*) FROM ranks
+WHERE fast_rank IS DISTINCT FROM tree_rank
+   OR fast_percent_rank IS DISTINCT FROM tree_percent_rank;
+----
+0
