@@ -165,10 +165,10 @@
     },
     {
         "name": "arrow_output_version",
-        "description": "Whether strings should be produced by DuckDB in Utf8View format instead of Utf8.",
+        "description": "The Arrow format version (1.0 to 1.5) that the export to the Arrow format targets. It determines which Arrow types can be produced: 1.1 adds decimal256 (DECIMAL wider than 38 digits and UHUGEINT), 1.4 adds the view types (BLOB as BinaryView, and Utf8View / ListView when enabled), 1.5 adds 32-bit and 64-bit decimals.",
         "type": "ENUM<ArrowFormatVersion>",
         "default_scope": "global",
-        "default_value": "1.0"
+        "default_value": "1.1"
     },
     {
         "name": "asof_loop_join_threshold",
@@ -578,6 +578,14 @@
         "type": "BOOLEAN",
         "default_scope": "global",
         "default_value": "false",
+        "is_debug": true
+    },
+    {
+        "name": "debug_variant_key_encoding_version",
+        "description": "Record this variant_comparator encoding version for the VARIANT keys of checkpointed indexes, as if another engine had computed them (0: the version this engine computes).",
+        "type": "UBIGINT",
+        "scope": "global",
+        "default_value": "0",
         "is_debug": true
     },
     {
@@ -1070,7 +1078,7 @@
     },
     {
         "name": "external_file_cache_request_sizing",
-        "description": "How reads of cached files are sized: AUTO lets each reader choose, GRID reads the aligned blocks of the cache block size around each read, EXACT reads exactly the requested bytes. Reads of files that are not cached are always exact.",
+        "description": "How external file reads are sized: AUTO lets each reader choose, GRID aligns cached reads to cache block boundaries, and EXACT uses reader-sized ranges. When the external file cache is disabled, EXACT also skips splitting reads at the cache block size.",
         "type": "ENUM<ExternalFileCacheRequestSizing>",
         "scope": "global",
         "default_value": "AUTO"
@@ -1216,6 +1224,13 @@
         "type": "BOOLEAN",
         "default_scope": "global",
         "default_value": "false"
+    },
+    {
+        "name": "implicit_lateral_subqueries",
+        "description": "How to handle a FROM-clause subquery that references an earlier FROM item without the LATERAL keyword. 'allow' binds it as a lateral join, 'warn' does the same but logs a deprecation warning, and 'error' throws. 'default' currently behaves as 'warn'.",
+        "type": "ENUM<ImplicitLateralSubqueries>",
+        "default_scope": "local",
+        "default_value": "DEFAULT"
     },
     {
         "name": "index_scan_max_count",

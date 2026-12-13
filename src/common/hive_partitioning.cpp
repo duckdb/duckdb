@@ -518,7 +518,7 @@ static void GetHivePartitionValuesTypeSwitch(const Vector &input, vector<HivePar
 void HivePartitionedColumnData::ComputePartitionIndices(PartitionedColumnDataAppendState &state, DataChunk &input) {
 	const auto count = input.size();
 
-	input.Hash(group_by_columns, hashes_v);
+	hasher.Hash(input, hashes_v);
 	hashes_v.Flatten();
 
 	for (idx_t col_idx = 0; col_idx < group_by_columns.size(); col_idx++) {
@@ -554,7 +554,7 @@ HivePartitionedColumnData::HivePartitionedColumnData(ClientContext &context, vec
                                                      shared_ptr<GlobalHivePartitionState> global_state)
     : PartitionedColumnData(PartitionedColumnDataType::HIVE, context, std::move(types)),
       global_state(std::move(global_state)), group_by_columns(std::move(partition_by_cols)),
-      hashes_v(LogicalType::HASH) {
+      hasher(context, this->types, group_by_columns), hashes_v(LogicalType::HASH) {
 	InitializeKeys();
 	CreateAllocator();
 }
@@ -565,11 +565,9 @@ void HivePartitionedColumnData::AddNewPartition(HivePartitionKey key, idx_t part
 
 	if (state.partition_append_states.size() <= partition_id) {
 		state.partition_append_states.resize(partition_id + 1);
-		state.partition_buffers.resize(partition_id + 1);
 		partitions.resize(partition_id + 1);
 	}
 	state.partition_append_states[partition_id] = make_uniq<ColumnDataAppendState>();
-	state.partition_buffers[partition_id] = CreatePartitionBuffer();
 	partitions[partition_id] = CreatePartitionCollection(0);
 	partitions[partition_id]->InitializeAppend(*state.partition_append_states[partition_id]);
 }

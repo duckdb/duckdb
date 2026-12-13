@@ -1,0 +1,127 @@
+# name: test/optimizer/pushdown/join_filter_pushdown_right_preserved.test
+# description: Join filters pass through joins whose preserved input is on the right
+# group: [pushdown]
+
+statement ok
+SET threads=4;
+
+statement ok
+SET disabled_optimizers='join_order,compressed_materialization';
+
+statement ok
+CREATE TABLE join_filter_small AS
+SELECT i::BIGINT AS k, (i % 7)::INTEGER AS v FROM range(10000) t(i);
+
+# Keys below 100 do not occur in the big input.
+statement ok
+CREATE TABLE join_filter_big AS
+SELECT (100 + i % 50000)::BIGINT AS k, (i % 11)::INTEGER AS v FROM range(500000) t(i);
+
+statement ok
+CREATE TABLE join_filter_keys(k BIGINT);
+
+statement ok
+INSERT INTO join_filter_keys
+SELECT i FROM range(8) t(i) UNION ALL SELECT 100 + i FROM range(8) t(i) UNION ALL SELECT NULL::BIGINT;
+
+statement ok
+CREATE TABLE join_filter_orders AS
+SELECT i::BIGINT AS k, (i % 13)::INTEGER AS v FROM range(100100) t(i);
+
+# Use a separate outer key to distinguish the outer filter from the RIGHT JOIN's own filter.
+statement ok
+CREATE TABLE join_filter_lineitem AS
+SELECT (i % 100000)::BIGINT AS k, (i % 100000)::BIGINT AS outer_k, (i % 17)::INTEGER AS v
+FROM range(200000) t(i);
+
+query II
+EXPLAIN (ANALYZE, FORMAT JSON)
+SELECT count(*) FROM (
+    SELECT o.k FROM join_filter_lineitem l RIGHT JOIN join_filter_orders o ON l.k = o.k
+) p JOIN join_filter_keys f ON p.k = f.k;
+----
+analyzed_plan	<REGEX>:(?s).*"Join Type": "RIGHT".*"Table": "[^"]*[.]join_filter_orders"[^}]*"Dynamic Filters": [^}]*k IN (PRF|BF)\(k\).*
+
+query I
+SELECT count(*) FROM (
+    SELECT o.k FROM join_filter_lineitem l RIGHT JOIN join_filter_orders o ON l.k = o.k
+) p JOIN join_filter_keys f ON p.k = f.k;
+----
+32
+
+query II
+EXPLAIN (ANALYZE, FORMAT JSON)
+SELECT count(*) FROM (
+    SELECT s.k FROM join_filter_small s SEMI JOIN join_filter_big b ON s.k = b.k
+) p JOIN join_filter_keys f ON p.k = f.k;
+----
+analyzed_plan	<REGEX>:(?s).*"Join Type": "RIGHT_SEMI".*"Table": "[^"]*[.]join_filter_small"[^}]*"Dynamic Filters": [^}]*k IN (PRF|BF)\(k\).*
+
+query I
+SELECT count(*) FROM (
+    SELECT s.k FROM join_filter_small s SEMI JOIN join_filter_big b ON s.k = b.k
+) p JOIN join_filter_keys f ON p.k = f.k;
+----
+8
+
+query II
+EXPLAIN (ANALYZE, FORMAT JSON)
+SELECT count(*) FROM (
+    SELECT s.k FROM join_filter_small s ANTI JOIN join_filter_big b ON s.k = b.k
+) p JOIN join_filter_keys f ON p.k = f.k;
+----
+analyzed_plan	<REGEX>:(?s).*"Join Type": "RIGHT_ANTI".*"Table": "[^"]*[.]join_filter_small"[^}]*"Dynamic Filters": [^}]*k IN (PRF|BF)\(k\).*
+
+query I
+SELECT count(*) FROM (
+    SELECT s.k FROM join_filter_small s ANTI JOIN join_filter_big b ON s.k = b.k
+) p JOIN join_filter_keys f ON p.k = f.k;
+----
+8
+
+# The left input of a RIGHT JOIN generates NULLs and must not receive the outer filter.
+query II
+EXPLAIN (ANALYZE, FORMAT JSON)
+SELECT count(right_k) FROM (
+    SELECT l.outer_k AS k, o.k AS right_k FROM join_filter_lineitem l RIGHT JOIN join_filter_orders o ON l.k = o.k
+) p JOIN join_filter_keys f ON p.k IS NOT DISTINCT FROM f.k;
+----
+analyzed_plan	<!REGEX>:(?s).*outer_k IN (PRF|BF)\(.*
+
+query I
+SELECT count(right_k) FROM (
+    SELECT l.outer_k AS k, o.k AS right_k FROM join_filter_lineitem l RIGHT JOIN join_filter_orders o ON l.k = o.k
+) p JOIN join_filter_keys f ON p.k IS NOT DISTINCT FROM f.k;
+----
+132
+
+statement ok
+SET disabled_optimizers='join_order,compressed_materialization,join_filter_pushdown';
+
+query I
+SELECT count(*) FROM (
+    SELECT o.k FROM join_filter_lineitem l RIGHT JOIN join_filter_orders o ON l.k = o.k
+) p JOIN join_filter_keys f ON p.k = f.k;
+----
+32
+
+query I
+SELECT count(*) FROM (
+    SELECT s.k FROM join_filter_small s SEMI JOIN join_filter_big b ON s.k = b.k
+) p JOIN join_filter_keys f ON p.k = f.k;
+----
+8
+
+query I
+SELECT count(*) FROM (
+    SELECT s.k FROM join_filter_small s ANTI JOIN join_filter_big b ON s.k = b.k
+) p JOIN join_filter_keys f ON p.k = f.k;
+----
+8
+
+query I
+SELECT count(right_k) FROM (
+    SELECT l.outer_k AS k, o.k AS right_k FROM join_filter_lineitem l RIGHT JOIN join_filter_orders o ON l.k = o.k
+) p JOIN join_filter_keys f ON p.k IS NOT DISTINCT FROM f.k;
+----
+132

@@ -2,8 +2,6 @@
 
 #include "duckdb/main/http/http_retry_budget.hpp"
 #include "duckdb/main/http/http_util.hpp"
-#include "duckdb/common/error_data.hpp"
-#include "duckdb/common/exception/http_exception.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb.hpp"
 #include "test_helpers.hpp"
@@ -453,7 +451,7 @@ TEST_CASE("Core retries a final-looking status only when the provider says so", 
 	REQUIRE_FALSE(timeout.ShouldRetry());
 	REQUIRE_FALSE(HTTPUtil::IsRetryableStatus(HTTPStatusCode::BadRequest_400));
 
-	auto run_sends = [&](HTTPUtil &http_util, const string &body, bool thrown) {
+	auto run_sends = [&](HTTPUtil &http_util, const string &body) {
 		HTTPParams params(http_util);
 		params.retries = 2;
 		params.retry_wait_ms = 0;
@@ -465,28 +463,20 @@ TEST_CASE("Core retries a final-looking status only when the provider says so", 
 		auto response = HTTPUtil::RunRequestWithRetry(
 		    [&]() -> unique_ptr<HTTPResponse> {
 			    sends++;
-			    auto failed = MakeResponse(HTTPStatusCode::BadRequest_400, body);
-			    if (thrown) {
-				    // Handlers turn error statuses into exceptions before the loop sees the response
-				    throw HTTPException(*failed, "HTTP GET error reading '%s' (HTTP 400 Bad Request)", url);
-			    }
-			    return failed;
+			    return MakeResponse(HTTPStatusCode::BadRequest_400, body);
 		    },
 		    request, {});
 		REQUIRE_FALSE(response->Success());
 		return sends;
 	};
 
-	// Without a provider classification the request fails after one send, received or thrown
-	REQUIRE(run_sends(core_util, S3_REQUEST_TIMEOUT_BODY, false) == 1);
-	REQUIRE(run_sends(core_util, S3_REQUEST_TIMEOUT_BODY, true) == 1);
+	// Without a provider classification the request fails after one send
+	REQUIRE(run_sends(core_util, S3_REQUEST_TIMEOUT_BODY) == 1);
 	// The provider's ShouldRetry reads the error document, in the forms its own parser accepts
-	REQUIRE(run_sends(provider_util, S3_REQUEST_TIMEOUT_BODY, false) == 3);
-	REQUIRE(run_sends(provider_util, S3_REQUEST_TIMEOUT_BODY, true) == 3);
-	REQUIRE(run_sends(provider_util, S3_NAMESPACED_REQUEST_TIMEOUT_BODY, true) == 3);
+	REQUIRE(run_sends(provider_util, S3_REQUEST_TIMEOUT_BODY) == 3);
+	REQUIRE(run_sends(provider_util, S3_NAMESPACED_REQUEST_TIMEOUT_BODY) == 3);
 	// A different error code behind the same status stays final
-	REQUIRE(run_sends(provider_util, S3_INVALID_PART_BODY, false) == 1);
-	REQUIRE(run_sends(provider_util, S3_INVALID_PART_BODY, true) == 1);
+	REQUIRE(run_sends(provider_util, S3_INVALID_PART_BODY) == 1);
 }
 
 TEST_CASE("The coordinator's explicit outcome settles the host quota", "[http]") {
@@ -809,25 +799,30 @@ TEST_CASE("A returned transport error carries the quota exhaustion note where Ge
 	auto quota = http_util.GetRetryQuota("http://flaky.example.com");
 	// Room for exactly one transport-failure retry
 	REQUIRE(quota->TryAcquire(HTTPRetryQuota::INITIAL_CAPACITY - HTTPRetryQuota::TRANSIENT_RETRY_COST));
+	const string message = GENERATE("Connection reset by peer",
+	                                R"({"exception_type":"IO","exception_message":"Connection reset by peer"})");
 
 	idx_t sends = 0;
 	auto response = HTTPUtil::RunRequestWithRetry(
 	    [&]() {
 		    sends++;
 		    auto failed = make_uniq<HTTPResponse>(HTTPStatusCode::INVALID);
-		    failed->request_error = "Connection reset by peer";
+		    failed->request_error = {HTTPRequestErrorType::TRANSPORT, message};
 		    return failed;
 	    },
 	    request, {});
 	REQUIRE(sends == 2);
 	REQUIRE_FALSE(response->Success());
 	REQUIRE(response->HasRequestError());
-	REQUIRE(StringUtil::Contains(response->GetError(), "Connection reset by peer"));
-	REQUIRE(StringUtil::Contains(response->GetError(), "retry quota for 'http://flaky.example.com' exhausted"));
+	REQUIRE(response->GetRequestError().GetType() == HTTPRequestErrorType::TRANSPORT);
+	const string quota_note =
+	    " (retry quota for 'http://flaky.example.com' exhausted: requests to this host keep failing)";
+	REQUIRE(response->GetRequestError().GetMessage() == message + quota_note);
+	REQUIRE(response->GetError() == "TRANSPORT: " + message + quota_note);
 	REQUIRE(quota->Available() == 0);
 }
 
-TEST_CASE("A returned HTTP error with the quota exhaustion note still parses as the HTTP error", "[http]") {
+TEST_CASE("A received HTTP error retains its details when the retry quota is exhausted", "[http]") {
 	HTTPUtil http_util;
 	HTTPParams params(http_util);
 	params.retries = 10;
@@ -838,33 +833,27 @@ TEST_CASE("A returned HTTP error with the quota exhaustion note still parses as 
 	auto quota = http_util.GetRetryQuota("http://throttled.example.com");
 	HTTPResponse throttled(HTTPStatusCode::TooManyRequests_429);
 	throttled.reason = "Too Many Requests";
-	throttled.headers.Insert("ETag", "W/\"bf-0ojpck62M0d8\"");
-	HTTPException error_sent(throttled, "HTTP HEAD error on '%s' (HTTP 429 Too Many Requests)", request.url);
+	throttled.headers.InsertIfAbsent("ETag", "W/\"bf-0ojpck62M0d8\"");
+	throttled.body = "Request rate exceeded";
 
-	unique_ptr<HTTPResponse> response;
-	SECTION("The request throws the error") {
-		// Room for exactly one throttled retry
-		REQUIRE(quota->TryAcquire(HTTPRetryQuota::INITIAL_CAPACITY - HTTPRetryQuota::RETRY_COST));
-		response = HTTPUtil::RunRequestWithRetry([&]() -> unique_ptr<HTTPResponse> { throw error_sent; }, request, {});
-	}
-	SECTION("The request returns the error") {
-		// Room for exactly one transport-failure retry
-		REQUIRE(quota->TryAcquire(HTTPRetryQuota::INITIAL_CAPACITY - HTTPRetryQuota::TRANSIENT_RETRY_COST));
-		response = HTTPUtil::RunRequestWithRetry(
-		    [&]() {
-			    auto failed = make_uniq<HTTPResponse>(HTTPStatusCode::INVALID);
-			    failed->request_error = error_sent.what();
-			    return failed;
-		    },
-		    request, {});
-	}
-	REQUIRE(response->HasRequestError());
-	ErrorData error(response->GetRequestError());
-	REQUIRE(error.Type() == ExceptionType::HTTP);
-	REQUIRE(error.ExtraInfo().at("status_code") == "429");
-	REQUIRE(error.ExtraInfo().at("header_ETag") == "W/\"bf-0ojpck62M0d8\"");
-	REQUIRE(StringUtil::Contains(error.RawMessage(), "(HTTP 429 Too Many Requests)"));
-	REQUIRE(StringUtil::Contains(error.RawMessage(), "retry quota for 'http://throttled.example.com' exhausted"));
+	// Room for exactly one throttled retry
+	REQUIRE(quota->TryAcquire(HTTPRetryQuota::INITIAL_CAPACITY - HTTPRetryQuota::RETRY_COST));
+	idx_t sends = 0;
+	auto response = HTTPUtil::RunRequestWithRetry(
+	    [&]() {
+		    sends++;
+		    return make_uniq<HTTPResponse>(throttled);
+	    },
+	    request, {});
+	REQUIRE(sends == 2);
+	REQUIRE_FALSE(response->Success());
+	REQUIRE_FALSE(response->HasRequestError());
+	REQUIRE(response->status == HTTPStatusCode::TooManyRequests_429);
+	REQUIRE(response->GetHeaderValue("ETag") == "W/\"bf-0ojpck62M0d8\"");
+	REQUIRE(response->body == throttled.body);
+	REQUIRE(response->reason == "Too Many Requests (retry quota for 'http://throttled.example.com' exhausted: requests "
+	                            "to this host keep failing)");
+	REQUIRE(response->GetError() == response->reason);
 	REQUIRE(quota->Available() == 0);
 }
 

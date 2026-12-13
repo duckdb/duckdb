@@ -1,3 +1,4 @@
+#include "duckdb/common/enum_util.hpp"
 #include "duckdb/common/types/data_chunk.hpp"
 #include "duckdb/parallel/executor_task.hpp"
 #include "duckdb/parallel/async_result.hpp"
@@ -5,6 +6,9 @@
 #include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/parallel/task_executor.hpp"
 #include "duckdb/execution/executor.hpp"
+#include "duckdb/execution/execution_context.hpp"
+#include "duckdb/execution/physical_operator_states.hpp"
+#include "duckdb/parallel/pipeline.hpp"
 #include "duckdb/execution/physical_table_scan_enum.hpp"
 #include "duckdb/logging/log_type.hpp"
 #include "duckdb/logging/logger.hpp"
@@ -97,12 +101,14 @@ AsyncResult::AsyncResult(vector<unique_ptr<AsyncTask>> &&tasks, TaskSchedulerTyp
 AsyncResult &AsyncResult::operator=(duckdb::SourceResultType t) {
 	result_type = GetAsyncResultType(t);
 	async_tasks.clear();
+	prepared_io_size = 0;
 	return *this;
 }
 
 AsyncResult &AsyncResult::operator=(duckdb::AsyncResultType t) {
 	result_type = t;
 	async_tasks.clear();
+	prepared_io_size = 0;
 	return *this;
 }
 
@@ -110,6 +116,7 @@ AsyncResult &AsyncResult::operator=(AsyncResult &&other) noexcept {
 	result_type = other.result_type;
 	async_tasks = std::move(other.async_tasks);
 	pool_type = other.pool_type;
+	prepared_io_size = other.prepared_io_size;
 	return *this;
 }
 
@@ -133,6 +140,7 @@ void AsyncResult::ScheduleTasks(InterruptState &interrupt_state, Executor &execu
 
 	async_tasks.clear();
 	result_type = AsyncResultType::INVALID;
+	prepared_io_size = 0;
 }
 
 void AsyncResult::ExecuteTasksSynchronously() {
@@ -151,6 +159,7 @@ void AsyncResult::ExecuteTasksSynchronously() {
 	async_tasks.clear();
 
 	result_type = AsyncResultType::HAVE_MORE_OUTPUT;
+	prepared_io_size = 0;
 }
 
 //! Runs one AsyncTask as a task of a TaskExecutor
@@ -193,13 +202,28 @@ void AsyncResult::ExecuteTasksSynchronously(ClientContext &context) {
 	}
 	async_tasks.clear();
 	result_type = AsyncResultType::HAVE_MORE_OUTPUT;
+	prepared_io_size = 0;
 }
 
-AsyncResult AsyncResult::FromTasks(vector<unique_ptr<AsyncTask>> &&tasks, TaskSchedulerType pool_type) {
-	if (tasks.empty()) {
-		return AsyncResult(SourceResultType::HAVE_MORE_OUTPUT);
+SourceResultType AsyncResult::ScheduleOrExecute(ExecutionContext &context, OperatorSourceInput &input,
+                                                StateWithBlockableTasks &state) {
+	if (input.interrupt_state.CanCallback()) {
+		annotated_lock_guard<annotated_mutex> guard(state.lock);
+		if (state.CanBlock()) {
+			ScheduleTasks(input.interrupt_state, context.pipeline->executor);
+			return SourceResultType::BLOCKED;
+		}
 	}
-	return AsyncResult(std::move(tasks), pool_type);
+	ExecuteTasksSynchronously(context.client);
+	return SourceResultType::HAVE_MORE_OUTPUT;
+}
+
+AsyncResult AsyncResult::FromTasks(vector<unique_ptr<AsyncTask>> &&tasks, TaskSchedulerType pool_type,
+                                   idx_t prepared_io_size) {
+	auto result =
+	    tasks.empty() ? AsyncResult(SourceResultType::HAVE_MORE_OUTPUT) : AsyncResult(std::move(tasks), pool_type);
+	result.prepared_io_size = prepared_io_size;
+	return result;
 }
 
 AsyncResult AsyncResult::FromChunk(const DataChunk &chunk) {
@@ -248,6 +272,7 @@ AsyncResultType AsyncResult::GetResultType() const {
 vector<unique_ptr<AsyncTask>> &&AsyncResult::ExtractAsyncTasks() {
 	D_ASSERT(result_type != AsyncResultType::INVALID);
 	result_type = AsyncResultType::INVALID;
+	prepared_io_size = 0;
 	return std::move(async_tasks);
 }
 
@@ -265,9 +290,11 @@ bool AsyncResult::TryGenerateTestResult(AsyncResult &result) {
 		tasks.push_back(make_uniq<SleepAsyncTask>(rand() % 32));
 		tasks.push_back(make_uniq<SleepAsyncTask>(rand() % 32));
 		tasks.push_back(make_uniq<SleepAsyncTask>(rand() % 32));
+		break;
 #ifndef AVOID_DUCKDB_DEBUG_ASYNC_THROW
 	case 1:
 		tasks.push_back(make_uniq<ThrowAsyncTask>(rand() % 32));
+		break;
 #endif
 	default:
 		break;
