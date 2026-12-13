@@ -322,12 +322,12 @@ unique_ptr<Expression> ComparisonSimplificationRule::Apply(LogicalOperator &op, 
 		//! We can do this if the cast itself is invertible and casting the constant is
 		//! invertible in practice.
 		auto &cast_expression = column_ref_expr.Cast<BoundFunctionExpression>();
-		if (BoundCastExpression::IsTryCast(cast_expression)) {
-			// TRY_CAST turns cast failures (e.g., out-of-range DATE -> TIMESTAMP) into NULL,
-			// so stripping the cast would turn NULL comparison results into true/false.
+		auto target_type = BoundCastExpression::SourceType(cast_expression);
+		if (BoundCastExpression::IsTryCast(cast_expression) &&
+		    BoundCastExpression::CastCanThrow(target_type, cast_expression.GetReturnType(), false)) {
+			// A TRY_CAST that can fail turns failing values into NULL, which is lost when the cast is removed.
 			return nullptr;
 		}
-		auto target_type = BoundCastExpression::SourceType(cast_expression);
 		auto &casts = CastFunctionSet::Get(GetContext());
 		if (!constant_value.IsNull() && IsEqualityComparisonType(expr.GetExpressionType()) &&
 		    BoundCastExpression::CastIsInvertibleForEquality(casts, target_type, cast_expression.GetReturnType())) {
