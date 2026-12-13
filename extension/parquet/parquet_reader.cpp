@@ -890,6 +890,8 @@ static ColumnIndex CreateVariantProjectionPrune(const ParquetColumnSchema &shred
 	vector<ColumnIndex> field_children;
 	auto value_index = field_schema.GetChildIndexByName("value");
 	auto nested_typed_value_index = field_schema.GetChildIndexByName("typed_value");
+	//! A field group is allowed to omit 'value' or 'typed_value', so only a complete one can be restricted; a partial
+	//! one is read as a whole and 'Convert' falls back to whatever the field does have
 	if (field_path.HasChildren() && value_index.IsValid() && nested_typed_value_index.IsValid()) {
 		auto &nested_schema = field_schema.GetChildByIndex(nested_typed_value_index.GetIndex());
 		//! Only a shredded OBJECT can be restricted to a single field
