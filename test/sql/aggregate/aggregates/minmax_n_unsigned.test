@@ -128,7 +128,7 @@ FROM (
 ----
 [2 months, 1 day]	[NULL, 2 months, 1 day, '03:00:00']
 
-# Grouped parallel combine path
+# Grouped query across multiple groups
 query III
 SELECT g, min(v, 2), arg_max(v, k, 2)
 FROM (SELECT i % 3 AS g, i::UHUGEINT AS v, (10000 - i)::UBIGINT AS k FROM range(10000) r(i))
@@ -138,6 +138,19 @@ ORDER BY g;
 0	[0, 3]	[0, 3]
 1	[1, 4]	[1, 4]
 2	[2, 5]	[2, 5]
+
+# Deterministic merge of two populated heaps via EXPORT_STATE / combine_aggr
+query II
+WITH partial AS (
+	SELECT i % 2 AS p,
+	       min(i::UHUGEINT, 2) EXPORT_STATE AS s1,
+	       arg_max(i::UHUGEINT, (7 - i)::UBIGINT, 2) EXPORT_STATE AS s2
+	FROM range(8) r(i)
+	GROUP BY p
+)
+SELECT finalize(combine_aggr(s1)), finalize(combine_aggr(s2)) FROM partial;
+----
+[0, 1]	[0, 1]
 
 # The export verification config wraps aggregates in first(), which does not keep the sign of -0.0 in a list
 statement ok
