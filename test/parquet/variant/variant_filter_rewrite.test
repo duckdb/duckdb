@@ -440,6 +440,155 @@ WITH cte AS (SELECT v FROM unsigned_bigint_shredded) SELECT count(*) FROM cte WH
 ----
 2
 
+# the rewritten comparisons agree with the variant comparator: the counts below
+# come from the pass being disabled, the first block re-checks them with it on
+statement ok
+SET disabled_optimizers='variant_comparison_rewriter'
+
+query II
+SELECT 'unsigned_bigint_gt', count(*) FROM unsigned_bigint_shredded WHERE v > 5
+UNION ALL SELECT 'unsigned_bigint_ge', count(*) FROM unsigned_bigint_shredded WHERE v >= 5
+UNION ALL SELECT 'unsigned_bigint_lt', count(*) FROM unsigned_bigint_shredded WHERE v < 5
+UNION ALL SELECT 'unsigned_bigint_le', count(*) FROM unsigned_bigint_shredded WHERE v <= 5
+UNION ALL SELECT 'unsigned_bigint_eq', count(*) FROM unsigned_bigint_shredded WHERE v = 5
+UNION ALL SELECT 'unsigned_bigint_ne', count(*) FROM unsigned_bigint_shredded WHERE v <> 5
+UNION ALL SELECT 'unsigned_bigint_rev', count(*) FROM unsigned_bigint_shredded WHERE 5 < v
+UNION ALL SELECT 'unsigned_bigint_btw', count(*) FROM unsigned_bigint_shredded WHERE v BETWEEN 5 AND 10
+UNION ALL SELECT 'unsigned_bigint_nbtw', count(*) FROM unsigned_bigint_shredded WHERE v NOT BETWEEN 5 AND 10
+ORDER BY 1
+----
+unsigned_bigint_btw	0
+unsigned_bigint_eq	0
+unsigned_bigint_ge	2
+unsigned_bigint_gt	2
+unsigned_bigint_le	1
+unsigned_bigint_lt	1
+unsigned_bigint_nbtw	3
+unsigned_bigint_ne	3
+unsigned_bigint_rev	2
+
+query II
+SELECT 'unsigned_int_gt', count(*) FROM unsigned_int_shredded WHERE v > 1
+UNION ALL SELECT 'unsigned_int_lt', count(*) FROM unsigned_int_shredded WHERE v < 1
+UNION ALL SELECT 'unsigned_int_eq', count(*) FROM unsigned_int_shredded WHERE v = 1
+UNION ALL SELECT 'unsigned_int_ne', count(*) FROM unsigned_int_shredded WHERE v <> 1
+UNION ALL SELECT 'unsigned_int_btw', count(*) FROM unsigned_int_shredded WHERE v BETWEEN 0 AND 1
+ORDER BY 1
+----
+unsigned_int_btw	2
+unsigned_int_eq	1
+unsigned_int_gt	1
+unsigned_int_lt	1
+unsigned_int_ne	2
+
+query II
+SELECT 'signed_gt', count(*) FROM signed_shredded WHERE v > 0
+UNION ALL SELECT 'signed_lt', count(*) FROM signed_shredded WHERE v < 0
+UNION ALL SELECT 'signed_eq', count(*) FROM signed_shredded WHERE v = 0
+UNION ALL SELECT 'signed_ne', count(*) FROM signed_shredded WHERE v <> 0
+UNION ALL SELECT 'signed_nbtw', count(*) FROM signed_shredded WHERE v NOT BETWEEN -1 AND 1
+UNION ALL SELECT 'signed_null', count(*) FROM signed_shredded WHERE v IS NULL
+ORDER BY 1
+----
+signed_eq	1
+signed_gt	2
+signed_lt	2
+signed_nbtw	2
+signed_ne	4
+signed_null	1
+
+query II
+SELECT 'unsigned_128_gt', count(*) FROM unsigned_shredded WHERE v > 5
+UNION ALL SELECT 'unsigned_128_ge', count(*) FROM unsigned_shredded WHERE v >= 5
+UNION ALL SELECT 'unsigned_128_lt', count(*) FROM unsigned_shredded WHERE v < 5
+UNION ALL SELECT 'unsigned_128_eq', count(*) FROM unsigned_shredded WHERE v = 5
+UNION ALL SELECT 'unsigned_128_ne', count(*) FROM unsigned_shredded WHERE v <> 5
+UNION ALL SELECT 'unsigned_128_rev', count(*) FROM unsigned_shredded WHERE 5 < v
+UNION ALL SELECT 'unsigned_128_nbtw', count(*) FROM unsigned_shredded WHERE v NOT BETWEEN 1 AND 5
+ORDER BY 1
+----
+unsigned_128_eq	1
+unsigned_128_ge	4
+unsigned_128_gt	3
+unsigned_128_lt	2
+unsigned_128_nbtw	4
+unsigned_128_ne	5
+unsigned_128_rev	3
+
+statement ok
+RESET disabled_optimizers
+
+# the same counts with the rewrite enabled
+query II
+SELECT 'unsigned_bigint_gt', count(*) FROM unsigned_bigint_shredded WHERE v > 5
+UNION ALL SELECT 'unsigned_bigint_ge', count(*) FROM unsigned_bigint_shredded WHERE v >= 5
+UNION ALL SELECT 'unsigned_bigint_lt', count(*) FROM unsigned_bigint_shredded WHERE v < 5
+UNION ALL SELECT 'unsigned_bigint_le', count(*) FROM unsigned_bigint_shredded WHERE v <= 5
+UNION ALL SELECT 'unsigned_bigint_eq', count(*) FROM unsigned_bigint_shredded WHERE v = 5
+UNION ALL SELECT 'unsigned_bigint_ne', count(*) FROM unsigned_bigint_shredded WHERE v <> 5
+UNION ALL SELECT 'unsigned_bigint_rev', count(*) FROM unsigned_bigint_shredded WHERE 5 < v
+UNION ALL SELECT 'unsigned_bigint_btw', count(*) FROM unsigned_bigint_shredded WHERE v BETWEEN 5 AND 10
+UNION ALL SELECT 'unsigned_bigint_nbtw', count(*) FROM unsigned_bigint_shredded WHERE v NOT BETWEEN 5 AND 10
+ORDER BY 1
+----
+unsigned_bigint_btw	0
+unsigned_bigint_eq	0
+unsigned_bigint_ge	2
+unsigned_bigint_gt	2
+unsigned_bigint_le	1
+unsigned_bigint_lt	1
+unsigned_bigint_nbtw	3
+unsigned_bigint_ne	3
+unsigned_bigint_rev	2
+
+query II
+SELECT 'unsigned_int_gt', count(*) FROM unsigned_int_shredded WHERE v > 1
+UNION ALL SELECT 'unsigned_int_lt', count(*) FROM unsigned_int_shredded WHERE v < 1
+UNION ALL SELECT 'unsigned_int_eq', count(*) FROM unsigned_int_shredded WHERE v = 1
+UNION ALL SELECT 'unsigned_int_ne', count(*) FROM unsigned_int_shredded WHERE v <> 1
+UNION ALL SELECT 'unsigned_int_btw', count(*) FROM unsigned_int_shredded WHERE v BETWEEN 0 AND 1
+ORDER BY 1
+----
+unsigned_int_btw	2
+unsigned_int_eq	1
+unsigned_int_gt	1
+unsigned_int_lt	1
+unsigned_int_ne	2
+
+query II
+SELECT 'signed_gt', count(*) FROM signed_shredded WHERE v > 0
+UNION ALL SELECT 'signed_lt', count(*) FROM signed_shredded WHERE v < 0
+UNION ALL SELECT 'signed_eq', count(*) FROM signed_shredded WHERE v = 0
+UNION ALL SELECT 'signed_ne', count(*) FROM signed_shredded WHERE v <> 0
+UNION ALL SELECT 'signed_nbtw', count(*) FROM signed_shredded WHERE v NOT BETWEEN -1 AND 1
+UNION ALL SELECT 'signed_null', count(*) FROM signed_shredded WHERE v IS NULL
+ORDER BY 1
+----
+signed_eq	1
+signed_gt	2
+signed_lt	2
+signed_nbtw	2
+signed_ne	4
+signed_null	1
+
+query II
+SELECT 'unsigned_128_gt', count(*) FROM unsigned_shredded WHERE v > 5
+UNION ALL SELECT 'unsigned_128_ge', count(*) FROM unsigned_shredded WHERE v >= 5
+UNION ALL SELECT 'unsigned_128_lt', count(*) FROM unsigned_shredded WHERE v < 5
+UNION ALL SELECT 'unsigned_128_eq', count(*) FROM unsigned_shredded WHERE v = 5
+UNION ALL SELECT 'unsigned_128_ne', count(*) FROM unsigned_shredded WHERE v <> 5
+UNION ALL SELECT 'unsigned_128_rev', count(*) FROM unsigned_shredded WHERE 5 < v
+UNION ALL SELECT 'unsigned_128_nbtw', count(*) FROM unsigned_shredded WHERE v NOT BETWEEN 1 AND 5
+ORDER BY 1
+----
+unsigned_128_eq	1
+unsigned_128_ge	4
+unsigned_128_gt	3
+unsigned_128_lt	2
+unsigned_128_nbtw	4
+unsigned_128_ne	5
+unsigned_128_rev	3
+
 statement ok
 RESET variant_minimum_shredding_size
 
