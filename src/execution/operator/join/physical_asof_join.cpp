@@ -154,7 +154,7 @@ public:
 	}
 
 	//! Finalize a side the probe handles, so the operator skips sorting it
-	bool FinalizeProbe(ClientContext &client) {
+	bool FinalizeProbe() {
 		if (!probe_table) {
 			return false;
 		}
@@ -419,7 +419,7 @@ SinkFinalizeType PhysicalAsOfJoin::Finalize(Pipeline &pipeline, Event &event, Cl
 	auto &gstate = finalize.global_state.Cast<AsOfGlobalSinkState>();
 
 	//	A right side small enough to keep whole is probed by the left side, which is then never sorted
-	if (gstate.FinalizeProbe(client)) {
+	if (gstate.FinalizeProbe()) {
 		return SinkFinalizeType::READY;
 	}
 

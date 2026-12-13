@@ -1,5 +1,5 @@
 # name: test/sql/join/asof/test_asof_probe_memory_no_spill.test
-# description: Without a temporary directory, the ASOF probe keeps only the memory every operator is guaranteed
+# description: Without a temporary directory, the ASOF probes of a query keep together only the memory every operator is guaranteed
 # group: [asof]
 
 statement ok

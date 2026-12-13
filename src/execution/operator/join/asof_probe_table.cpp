@@ -5,12 +5,14 @@
 #include "duckdb/common/radix.hpp"
 #include "duckdb/common/types/hash.hpp"
 #include "duckdb/common/vector/array_vector.hpp"
+#include "duckdb/common/vector/dictionary_vector.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector/list_vector.hpp"
 #include "duckdb/common/vector/struct_vector.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/execution/operator/join/physical_asof_join.hpp"
+#include "duckdb/logging/log_manager.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 
@@ -315,10 +317,10 @@ bool AsOfProbeTable::SinkRight(AsOfProbeRightState &state, DataChunk &chunk,
 		return false;
 	}
 	//	A right side over the threshold is sorted, so its keys are not evaluated here
-	if (right_count + chunk.size() > threshold) {
+	if (ExceedsRows(right_count + chunk.size())) {
 		lock_guard<mutex> guard(capture_lock);
 		if (right_capture) {
-			GiveUp(released);
+			GiveUp(released, "rows");
 		}
 		return false;
 	}
@@ -331,7 +333,7 @@ bool AsOfProbeTable::SinkRight(AsOfProbeRightState &state, DataChunk &chunk,
 	if (key_bytes > state.encoding && !memory->Resize(client, state.encoding, key_bytes)) {
 		lock_guard<mutex> guard(capture_lock);
 		if (right_capture) {
-			GiveUp(released);
+			GiveUp(released, "memory");
 		}
 		return false;
 	}
@@ -367,13 +369,15 @@ bool AsOfProbeTable::SinkRight(AsOfProbeRightState &state, DataChunk &chunk,
 			}
 		}
 	} else {
-		GiveUp(released);
+		GiveUp(released, ExceedsRows(count) ? "rows" : "memory");
 	}
 	return keep;
 }
 
-void AsOfProbeTable::GiveUp(unique_ptr<ColumnDataCollection> &released) {
+void AsOfProbeTable::GiveUp(unique_ptr<ColumnDataCollection> &released, const char *reason) {
 	//	Too large to probe, so the right side is sorted after all
+	DUCKDB_LOG(client, PhysicalOperatorLogType, op, "PhysicalAsOfJoin", "ProbeGiveUp",
+	           {{"kept_rows", to_string(right_count.load())}, {"reason", reason}});
 	capturing = false;
 	released = std::move(right_capture);
 	unsafe_vector<uint64_t>().swap(right_fixed_keys);
@@ -384,8 +388,12 @@ void AsOfProbeTable::GiveUp(unique_ptr<ColumnDataCollection> &released) {
 	heap.Destroy();
 }
 
+bool AsOfProbeTable::ExceedsRows(idx_t row_count) const {
+	return row_count > threshold || row_count > NumericLimits<uint32_t>::Maximum();
+}
+
 bool AsOfProbeTable::CanKeep(idx_t row_count, idx_t chunk_bytes) {
-	if (row_count > threshold || row_count > NumericLimits<uint32_t>::Maximum()) {
+	if (ExceedsRows(row_count)) {
 		return false;
 	}
 	//	Building copies the right rows once more
@@ -401,55 +409,85 @@ void AsOfProbeTable::ReleaseMemory() {
 	memory->Resize(client, reserved, 0);
 }
 
-//! The memory count rows of the vector take once copied, at the average size of its own rows
-static idx_t VectorCopySize(const Vector &vec, idx_t count) {
+//! The memory a copy of the count rows that sel selects takes, with strings and nested values counted wherever stored
+static idx_t VectorCopySize(const Vector &vec, const SelectionVector &sel, idx_t count) {
 	const auto physical_type = vec.GetType().InternalType();
 	if (TypeIsConstantSize(physical_type)) {
 		return count * GetTypeIdSize(physical_type);
 	}
-	//	Scale what the vector's own rows hold to count rows
-	auto scale = [&](idx_t bytes, idx_t rows) {
-		return rows ? LossyNumericCast<idx_t>(double(bytes) * double(count) / double(rows)) : 0;
-	};
 	switch (physical_type) {
 	case PhysicalType::VARCHAR: {
 		auto values = vec.Values<string_t>();
 		idx_t bytes = 0;
-		for (auto entry : values) {
+		for (idx_t i = 0; i < count; ++i) {
+			auto entry = values[sel.get_index(i)];
 			if (entry.IsValid() && !entry.GetValue().IsInlined()) {
 				bytes += entry.GetValue().GetSize();
 			}
 		}
-		return count * sizeof(string_t) + scale(bytes, values.size());
+		return count * sizeof(string_t) + bytes;
 	}
 	case PhysicalType::LIST: {
+		//	Only the child elements these lists reach are copied, not the whole child
 		auto lists = vec.Values<list_entry_t>();
 		idx_t elements = 0;
-		for (auto entry : lists) {
+		for (idx_t i = 0; i < count; ++i) {
+			auto entry = lists[sel.get_index(i)];
 			if (entry.IsValid()) {
 				elements += entry.GetValue().length;
 			}
 		}
-		return count * sizeof(list_entry_t) + VectorCopySize(ListVector::GetChild(vec), scale(elements, lists.size()));
+		SelectionVector child_sel(elements);
+		idx_t next = 0;
+		for (idx_t i = 0; i < count; ++i) {
+			auto entry = lists[sel.get_index(i)];
+			if (!entry.IsValid()) {
+				continue;
+			}
+			const auto &list = entry.GetValue();
+			for (idx_t k = 0; k < list.length; ++k) {
+				child_sel.set_index(next++, list.offset + k);
+			}
+		}
+		return count * sizeof(list_entry_t) + VectorCopySize(ListVector::GetChild(vec), child_sel, elements);
 	}
-	case PhysicalType::ARRAY:
-		return VectorCopySize(ArrayVector::GetChild(vec), count * ArrayType::GetSize(vec.GetType()));
+	case PhysicalType::ARRAY: {
+		const auto array_size = ArrayType::GetSize(vec.GetType());
+		//	The child holds the elements of the rows under a dictionary, or of the one row of a constant vector
+		const bool is_dictionary = vec.GetVectorType() == VectorType::DICTIONARY_VECTOR;
+		const bool is_constant = vec.GetVectorType() == VectorType::CONSTANT_VECTOR;
+		SelectionVector child_sel(count * array_size);
+		for (idx_t i = 0; i < count; ++i) {
+			auto row = sel.get_index(i);
+			if (is_dictionary) {
+				row = DictionaryVector::SelVector(vec).get_index(row);
+			} else if (is_constant) {
+				row = 0;
+			}
+			for (idx_t k = 0; k < array_size; ++k) {
+				child_sel.set_index(i * array_size + k, row * array_size + k);
+			}
+		}
+		return VectorCopySize(ArrayVector::GetChild(vec), child_sel, count * array_size);
+	}
 	case PhysicalType::STRUCT: {
 		idx_t size = 0;
 		for (auto &child : StructVector::GetEntries(vec)) {
-			size += VectorCopySize(child, count);
+			size += VectorCopySize(child, sel, count);
 		}
 		return size;
 	}
 	default:
-		return scale(vec.GetAllocationSize(), vec.size());
+		return vec.size()
+		           ? LossyNumericCast<idx_t>(double(vec.GetAllocationSize()) * double(count) / double(vec.size()))
+		           : 0;
 	}
 }
 
 idx_t AsOfProbeTable::CopySize(DataChunk &chunk) {
 	idx_t size = 0;
 	for (auto &vec : chunk.data) {
-		size += VectorCopySize(vec, chunk.size());
+		size += VectorCopySize(vec, *FlatVector::IncrementalSelectionVector(), chunk.size());
 	}
 	return size;
 }
@@ -614,6 +652,8 @@ void AsOfProbeTable::Build() {
 	//	Hold only what the left side probes
 	memory->Resize(client, reserved, MinValue(BuiltSize(), reserved));
 	active = true;
+	DUCKDB_LOG(client, PhysicalOperatorLogType, op, "PhysicalAsOfJoin", "ProbeBuild",
+	           {{"rows", to_string(row_count)}, {"reserved", to_string(reserved)}});
 }
 
 void AsOfProbeTable::Release() {

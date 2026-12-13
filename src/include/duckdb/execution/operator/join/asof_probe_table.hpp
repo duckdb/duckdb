@@ -127,10 +127,13 @@ private:
 	void Probe(const AsOfProbeKeys &keys, unsafe_vector<idx_t> &matches) const;
 	template <bool FIXED_VALUE>
 	void ProbeValues(const AsOfProbeKeys &keys, unsafe_vector<idx_t> &matches) const;
+	//! Are row_count rows more than the probe keeps, whatever their size?
+	bool ExceedsRows(idx_t row_count) const;
 	//! Can the probe keep and build row_count rows, reserving chunk_bytes more than the rows kept so far?
 	bool CanKeep(idx_t row_count, idx_t chunk_bytes);
-	//! Stop keeping right chunks, and give the rows kept so far back in released
-	void GiveUp(unique_ptr<ColumnDataCollection> &released);
+	//! Stop keeping right chunks, and give the rows kept so far back in released, because of too many rows or
+	//! too much memory
+	void GiveUp(unique_ptr<ColumnDataCollection> &released, const char *reason);
 	//! The memory the built table holds
 	idx_t BuiltSize();
 	//! The memory Build takes to index row_count rows

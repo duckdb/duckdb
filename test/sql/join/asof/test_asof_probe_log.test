@@ -1,0 +1,100 @@
+# name: test/sql/join/asof/test_asof_probe_log.test
+# description: The ASOF probe logs whether it builds a right side or gives it up, and why
+# group: [asof]
+
+require skip_reload
+
+statement ok
+SET threads = 1;
+
+statement ok
+SET asof_loop_join_threshold = 0;
+
+statement ok
+SET memory_limit = '200MB';
+
+statement ok
+CREATE TABLE lists AS
+SELECT i AS t, CASE WHEN i % 4 = 0 THEN [repeat('x', 40000)] ELSE list_transform(range(100), lambda x: 'a') END AS payload
+FROM range(2048) src(i);
+
+statement ok
+CALL enable_logging('PhysicalOperator');
+
+# A small right side is built
+query II
+SELECT count(*), sum(r.v)
+FROM range(1000) l(t)
+ASOF LEFT JOIN (SELECT i AS t, i AS v FROM range(100) src(i)) r
+ON l.t >= r.t;
+----
+1000	94050
+
+query II
+SELECT event, info['rows']
+FROM duckdb_logs_parsed('PhysicalOperator') WHERE class = 'PhysicalAsOfJoin';
+----
+ProbeBuild	100
+
+statement ok
+CALL truncate_duckdb_logs();
+
+# A right side with more rows than the threshold is given up
+statement ok
+SET asof_probe_threshold = 50;
+
+query II
+SELECT count(*), sum(r.v)
+FROM range(1000) l(t)
+ASOF LEFT JOIN (SELECT i AS t, i AS v FROM range(100) src(i)) r
+ON l.t >= r.t;
+----
+1000	94050
+
+query II
+SELECT event, info['reason']
+FROM duckdb_logs_parsed('PhysicalOperator') WHERE class = 'PhysicalAsOfJoin';
+----
+ProbeGiveUp	rows
+
+statement ok
+CALL truncate_duckdb_logs();
+
+statement ok
+RESET asof_probe_threshold;
+
+# A right side of about 88MB is over the 11MB share, which the memory limit sets
+query II
+SELECT count(*), sum(length(r.v))
+FROM range(1000) l(t)
+ASOF LEFT JOIN (SELECT repeat('x', 16000) || lpad(i::VARCHAR, 6, '0') AS v FROM range(5500) src(i)) r
+ON repeat('x', 16000) || lpad((l.t * 5)::VARCHAR, 6, '0') >= r.v;
+----
+1000	16006000
+
+query II
+SELECT event, info['reason']
+FROM duckdb_logs_parsed('PhysicalOperator') WHERE class = 'PhysicalAsOfJoin';
+----
+ProbeGiveUp	memory
+
+statement ok
+CALL truncate_duckdb_logs();
+
+# Filtering a table's lists keeps their whole child, so they are sized by the elements the kept lists reach
+query II
+SELECT count(*), sum(length(r.payload[1]))
+FROM range(1000) l(t)
+ASOF LEFT JOIN (FROM lists WHERE len(payload) = 1) r
+ON l.t >= r.t;
+----
+1000	40000000
+
+query II
+SELECT event, info['reason']
+FROM duckdb_logs_parsed('PhysicalOperator') WHERE class = 'PhysicalAsOfJoin';
+----
+ProbeGiveUp	memory
+
+statement ok
+CALL disable_logging();

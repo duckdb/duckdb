@@ -17,7 +17,7 @@ ON repeat('x', 16000) || lpad((l.t * 5)::VARCHAR, 6, '0') >= r.v;
 ----
 1000	16006000
 
-# A right side of about 120MB that the probe gives up, and that the sort takes over while the probe still holds it
+# A right side of about 120MB, over the probe's share from its first chunk, so the sort takes it directly
 query III
 SELECT count(*), count(r.t), sum(length(r.payload))
 FROM range(1000) l(t)
