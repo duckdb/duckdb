@@ -61,8 +61,7 @@ MetadataManager::~MetadataManager() {
 MetadataHandle MetadataManager::AllocateHandle() {
 	// check if there is any free space left in a transient block
 	// if not allocate a new block
-	// disk-backed blocks are never written to: the active header can still reference them, and an
-	// in-place rewrite that tears on a crash would corrupt the checkpoint that header points to
+	// never reuse a disk-backed block - the on-disk header can still reference it
 	MetadataPointer pointer;
 	unique_lock<mutex> guard(block_lock);
 	block_id_t free_block = INVALID_BLOCK;
@@ -277,8 +276,7 @@ void MetadataManager::Flush(Context &context) {
 		memset(handle.GetDataMutable() + total_metadata_size, 0, block_manager.GetBlockSize() - total_metadata_size);
 		D_ASSERT(kv.first == block.block_id);
 		if (block_handle->BlockId() < MAXIMUM_BLOCK) {
-			// a disk-backed block is never rewritten in place: the active header can still reference
-			// it, and a crash during the rewrite would corrupt the checkpoint that header points to
+			// never write to a block the on-disk header can still reference
 			throw InternalException("Dirty metadata blocks must be transient");
 		}
 		// Convert the temporary block to a persistent block.
