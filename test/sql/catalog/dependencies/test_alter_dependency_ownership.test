@@ -545,19 +545,13 @@ statement ok
 CREATE SEQUENCE sequence2;
 
 statement ok
-CREATE TABLE tablename (
-    id integer PRIMARY KEY,
-    colname integer DEFAULT nextval('sequence2')
-);
+CREATE TABLE tablename (id integer PRIMARY KEY, colname integer DEFAULT nextval('sequence2'));
 
 statement ok
 ALTER SEQUENCE sequence1 OWNED BY tablename;
 
 statement ok
-CREATE TABLE child_table (
-    pid integer,
-    FOREIGN KEY (pid) REFERENCES tablename(id)
-);
+CREATE TABLE child_table (pid integer, FOREIGN KEY (pid) REFERENCES tablename(id));
 
 statement ok
 COMMENT ON TABLE tablename IS 'owned table';
