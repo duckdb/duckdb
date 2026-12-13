@@ -73,11 +73,11 @@ FROM read_duckdb('{TEST_DIR}/read_duckdb_collation_binary.db') LIMIT 1;
 statement ok
 RESET default_collation;
 
-# A native sketch describes bytewise values, not the domain of a collated comparison.
+# A native scan keeps the two bytewise variants as an approximate join domain.
 statement ok
 ATTACH '{TEST_DIR}/read_duckdb_collation_first.db' AS nocase_first (READ_ONLY);
 
 query TT
 EXPLAIN (FORMAT JSON) SELECT count(*) FROM nocase_first.items a JOIN nocase_first.items b ON a.g = b.g;
 ----
-physical_plan	<REGEX>:[\s\S]*"Conditions": "g = g",\s*"Estimated Cardinality": "60000"[\s\S]*
+physical_plan	<REGEX>:[\s\S]*"Conditions": "g = g",\s*"Estimated Cardinality": "72000000"[\s\S]*

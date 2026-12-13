@@ -52,10 +52,11 @@ static idx_t GetMinMaxDistinctCount(const BaseStatistics &base_stats, idx_t base
 }
 
 static DistinctCount GetDistinctCountFromStats(const BaseStatistics &base_stats, idx_t base_table_cardinality,
-                                               bool binary_equality) {
+                                               bool binary_equality, bool native_table) {
 	auto distinct_count = base_stats.GetDistinctCount();
 	const bool exact = base_stats.GetDistinctCountType() == DistinctCountType::EXACT;
-	if (distinct_count > 0 && binary_equality) {
+	// A native sketch can still estimate a collated domain even if it counts case variants separately.
+	if (distinct_count > 0 && (binary_equality || (native_table && !exact))) {
 		auto source = exact ? DistinctCountSource::SCAN_EXACT : DistinctCountSource::HLL;
 		return DistinctCount(distinct_count, source);
 	}
@@ -628,7 +629,9 @@ RelationStats RelationStatisticsHelper::ExtractGetStats(LogicalGet &get, ClientC
 		result.max_cardinality = optional_idx(source_stats.max_cardinality);
 	}
 	result.row_retention = result.IsEmpty() ? 0 : 1;
-	result.table_name = get.GetTable() ? get.GetTable()->name : Identifier(get.GetName());
+	auto table = get.GetTable();
+	const bool native_table = table && table->IsDuckTable();
+	result.table_name = table ? table->name : Identifier(get.GetName());
 
 	// Include hidden filter columns, and acquire each scanned column's provider statistics once.
 	vector<BaseStatistics> scan_statistics;
@@ -640,9 +643,9 @@ RelationStats RelationStatisticsHelper::ExtractGetStats(LogicalGet &get, ClientC
 		auto &column_type = get.GetColumnType(column_id);
 		const bool binary_equality = column_type.id() != LogicalTypeId::VARCHAR ||
 		                             CollationBinding::IsBinaryVarcharCollation(context, column_type);
-		auto total_domain = column_statistics
-		                        ? GetDistinctCountFromStats(*column_statistics, base_table_cardinality, binary_equality)
-		                        : DistinctCount(0, DistinctCountSource::CARDINALITY);
+		auto total_domain = column_statistics ? GetDistinctCountFromStats(*column_statistics, base_table_cardinality,
+		                                                                  binary_equality, native_table)
+		                                      : DistinctCount(0, DistinctCountSource::CARDINALITY);
 		if (total_domain.distinct_count == 0) {
 			total_domain = DistinctCount(base_table_cardinality, DistinctCountSource::CARDINALITY);
 		}
