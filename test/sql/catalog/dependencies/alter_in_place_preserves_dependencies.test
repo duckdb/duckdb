@@ -165,3 +165,48 @@ COMMIT;
 
 statement ok
 DROP TABLE conc_t;
+
+# Concurrent in-place ALTER with outgoing-edge replacement does not conflict with dropping a dependent view
+statement ok
+CREATE SEQUENCE conc_old_seq;
+
+statement ok
+CREATE SEQUENCE conc_new_seq;
+
+statement ok
+CREATE TABLE conc_t2 (i INTEGER DEFAULT nextval('conc_old_seq'));
+
+statement ok
+CREATE VIEW conc_v2 AS SELECT i FROM conc_t2;
+
+statement ok con1
+BEGIN;
+
+statement ok con2
+BEGIN;
+
+statement ok con1
+ALTER TABLE conc_t2 ALTER COLUMN i SET DEFAULT nextval('conc_new_seq');
+
+statement ok con2
+DROP VIEW conc_v2;
+
+statement ok con1
+COMMIT;
+
+statement ok con2
+COMMIT;
+
+statement ok
+DROP SEQUENCE conc_old_seq;
+
+statement error
+DROP SEQUENCE conc_new_seq;
+----
+table "conc_t2" depends on sequence "conc_new_seq".
+
+statement ok
+DROP TABLE conc_t2;
+
+statement ok
+DROP SEQUENCE conc_new_seq;
