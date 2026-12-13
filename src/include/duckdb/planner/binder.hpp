@@ -67,6 +67,7 @@ class FunctionSignature;
 class TableFunction;
 class BoundTableFunction;
 class TableStorageInfo;
+class StorageManager;
 class BoundConstraint;
 class ForeignKeyConstraint;
 class AtClause;
@@ -237,6 +238,8 @@ struct GlobalBinderState {
 	optional_ptr<TableCatalogEntry> trigger_creation_table;
 	//! Name of the trigger being created (for error messages)
 	Identifier trigger_creation_name;
+	//! Whether a STRUCT or UNION member was extracted by an empty name, which engines before v2.1.0 reject
+	bool extracts_empty_member_name = false;
 };
 
 //! Bind the parsed query tree to the actual columns present in the catalog.
@@ -324,7 +327,7 @@ public:
 	static void BindView(ClientContext &context, const SelectStatement &stmt, const Identifier &catalog_name,
 	                     const vector<Identifier> &schema_path, optional_ptr<LogicalDependencyList> dependencies,
 	                     const vector<Identifier> &aliases, vector<LogicalType> &result_types,
-	                     vector<Identifier> &result_names);
+	                     vector<Identifier> &result_names, optional_ptr<const StorageManager> stored_in = nullptr);
 
 	void SearchSchema(CreateInfo &info);
 	//! Resolve the leading component of a (possibly qualified) name into a catalog: if it names an attached database it
@@ -354,6 +357,14 @@ public:
 	unique_ptr<BoundPragmaInfo> BindPragma(PragmaInfo &info, QueryErrorContext error_context);
 
 	BoundStatement Bind(TableRef &ref);
+
+	//! Remote binding: a statement that refers to a remote catalog is
+	//! pushed down into it. Called by the planner for the statement the binder is about to bind
+	void EnableRemoteBinding(const SQLStatement &statement);
+	//! The remote catalog a table reference resolves to using the binder's own name resolution, or nullptr
+	optional_ptr<Catalog> ResolveRemoteTable(BaseTableRef &ref);
+	//! Whether a remote resolves an unqualified name in this schema: its top-level default schema
+	static bool IsRemoteDefaultSchema(SchemaCatalogEntry &schema);
 
 	//! Generates an unused index for a table
 	TableIndex GenerateTableIndex();
@@ -443,6 +454,11 @@ public:
 	void SetCanContainNulls(bool can_contain_nulls);
 	bool CanContainNulls() const;
 	void SetAlwaysRequireRebind();
+	//! Records that the query extracts a STRUCT or UNION member by an empty name
+	DUCKDB_API void SetExtractsEmptyMemberName();
+	//! Whether a member was extracted by an empty name since the last reset
+	bool ExtractsEmptyMemberName() const;
+	void ResetExtractsEmptyMemberName();
 	void SetInsideSubquery();
 	bool IsInsideSubquery() const;
 	//! Set while binding the key expressions of an index
@@ -504,6 +520,10 @@ private:
 	reference_set_t<CatalogEntry> bound_table_macros;
 	//! Used to retrieve CatalogEntry's
 	CatalogEntryRetriever entry_retriever;
+	//! Whether the next statement bound by this binder uses remote binding
+	bool remote_binding_enabled = false;
+	//! The statement that replaced a fully remote statement (kept alive while the plan is in use)
+	unique_ptr<SQLStatement> remote_statement;
 	//! Unnamed subquery index
 	idx_t unnamed_subquery_index = 1;
 	//! The number of innermost enclosing scopes that are lateral scopes of the FROM clause being bound
@@ -532,6 +552,9 @@ private:
 	BoundStatement BindWithReplacementScan(ClientContext &context, BaseTableRef &ref);
 
 	BoundStatement Bind(SelectStatement &stmt);
+	//! The statement that executes a fully remote statement remotely, or nullptr if the statement is bound as is.
+	//! Statements that are only partially remote are rewritten in place
+	unique_ptr<SQLStatement> TryRemoteStatement(SQLStatement &statement);
 	BoundStatement Bind(InsertStatement &stmt);
 	BoundStatement Bind(CopyStatement &stmt, CopyToType copy_to_type);
 	BoundStatement Bind(DeleteStatement &stmt);

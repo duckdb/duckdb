@@ -142,3 +142,100 @@ query I
 SELECT octet_length(system.compression.zstd_decompress(content)) FROM read_blob('data/csv/zstd/zstd_frames.csv.zst')
 ----
 329346
+
+# the sized overload decompresses a stream whose decompressed size is known
+query I
+SELECT system.compression.gzip_decompress(system.compression.gzip_compress('hello world'::BLOB), 11)
+----
+hello world
+
+query I
+SELECT system.compression.zstd_decompress(system.compression.zstd_compress(repeat('hello', 1000)::BLOB), 5000) = repeat('hello', 1000)::BLOB
+----
+true
+
+query I
+SELECT system.compression.zstd_decompress(system.compression.zstd_compress(''::BLOB), 0)
+----
+(empty)
+
+query I
+SELECT system.compression.gzip_decompress(NULL::BLOB, 10)
+----
+NULL
+
+statement error
+SELECT system.compression.gzip_decompress(system.compression.gzip_compress('hello world'::BLOB), 20)
+----
+GZIP uncompressed data size mismatch (expected 20, actual: 11)
+
+statement error
+SELECT system.compression.gzip_decompress(system.compression.gzip_compress('hello world'::BLOB), 5)
+----
+output buffer is too small
+
+statement error
+SELECT system.compression.zstd_decompress(system.compression.zstd_compress('hello world'::BLOB), 5)
+----
+ZSTD Decompression failure
+
+statement error
+SELECT system.compression.zstd_decompress('not zstd'::BLOB, 5)
+----
+ZSTD Decompression failure
+
+statement error
+SELECT system.compression.zstd_decompress('x'::BLOB, 10000000000)
+----
+exceeds the maximum BLOB size
+
+# the sized overload accepts the member headers the unsized one accepts: FNAME, FEXTRA and BGZF
+query I
+SELECT system.compression.gzip_decompress(unhex('1f8b08080000000002ff68656c6c6f2e74787400cb48cdc9c95728cf2fca49010085114a0d0b000000'), 11)
+----
+hello world
+
+query I
+SELECT system.compression.gzip_decompress(unhex('1f8b08040000000002030000cb48cdc9c9070086a6103605000000'), 5)
+----
+hello
+
+query I
+SELECT system.compression.gzip_decompress(content, octet_length(system.compression.gzip_decompress(content))::UBIGINT) = system.compression.gzip_decompress(content)
+FROM read_blob('data/csv/test/bgzf_members.csv.gz')
+----
+true
+
+query I
+SELECT system.compression.gzip_decompress(content, 946) = system.compression.gzip_decompress(content)
+FROM read_blob('data/csv/test/bgzf.gz')
+----
+true
+
+# empty input is not a gzip stream
+statement error
+SELECT system.compression.gzip_decompress(''::BLOB, 0)
+----
+Input is not a GZIP stream
+
+statement error
+SELECT system.compression.gzip_decompress(''::BLOB)
+----
+Input is not a GZIP stream
+
+# a truncated file name
+statement error
+SELECT system.compression.gzip_decompress(unhex('1f8b08080000000002ff68656c6c6f'), 11)
+----
+Invalid Input Error: Failed to decompress GZIP block: unexpected end of compressed data
+
+# a truncated extra field
+statement error
+SELECT system.compression.gzip_decompress(unhex('1f8b080400000000020305000000'), 5)
+----
+Invalid Input Error: Failed to decompress GZIP block: unexpected end of compressed data
+
+statement error
+SELECT system.compression.gzip_decompress('not a gzip stream'::BLOB, 5)
+----
+Invalid Input Error: Input is not a GZIP stream

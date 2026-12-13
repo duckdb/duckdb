@@ -1,4 +1,5 @@
 #include "catch.hpp"
+#include "test_exception_matcher.hpp"
 #include "test_helpers.hpp"
 #include "duckdb/main/http/http_util.hpp"
 #include "duckdb/execution/operator/helper/physical_set.hpp"
@@ -462,14 +463,10 @@ TEST_CASE("Test allowed options", "[api]") {
 		option = "disabled_log_types";
 	}
 
-	try {
-		DBConfig config(config_dict, false);
-	} catch (std::exception &ex) {
-		ErrorData error_data(ex);
-		REQUIRE(error_data.Type() == ExceptionType::INVALID_INPUT);
-		REQUIRE(error_data.RawMessage() ==
-		        StringUtil::Format("Cannot change/set %s before the database is started", option));
-	}
+	REQUIRE_THROWS_MATCHES(DBConfig(config_dict, false), std::exception,
+	                       ExceptionMatches(ExceptionType::INVALID_INPUT,
+	                                        Catch::Equals(StringUtil::Format(
+	                                            "Cannot change/set %s before the database is started", option))));
 }
 
 TEST_CASE("Test user_agent", "[api]") {
