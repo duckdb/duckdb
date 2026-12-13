@@ -4,8 +4,6 @@
 
 require json
 
-require parquet
-
 # objects are inferred as VARIANT, scalars are unaffected
 query IIII
 SELECT typeof(id), typeof(obj), typeof(arr), typeof(name) FROM read_json_auto('{DATA_DIR}/json/infer_object_variant.ndjson', infer_object='variant') LIMIT 1
@@ -94,6 +92,29 @@ SELECT bn::VARCHAR, variant_typeof(bn) FROM read_json('{DATA_DIR}/json/infer_obj
 3	UINT64
 1.8446744073709552e+19	DOUBLE
 
+# a DECIMAL keeps the numbers of the document as text (YYJSON_READ_NUMBER_AS_RAW), which must not change how
+# the numbers of a VARIANT column are read: they are still the integers they were written as
+query III
+WITH t AS (SELECT from_json('{"d": 1.25, "v": 9007199254740993}', '{"d": "DECIMAL(4,2)", "v": "VARIANT"}') AS r)
+SELECT r.d, variant_typeof(r.v), r.v::VARCHAR FROM t
+----
+1.25	UINT64	9007199254740993
+
+query III
+SELECT d, variant_typeof(u), u::VARCHAR
+FROM read_json('{DATA_DIR}/json/infer_object_variant_numbers.ndjson', columns = {d: 'DECIMAL(4,2)', u: 'VARIANT'})
+WHERE d = 1.5
+----
+1.50	UINT64	18446744073709551615
+
+# numbers that do not fit a 64-bit integer stay doubles, also when they are kept as text
+query II
+SELECT variant_typeof(bn), bn::VARCHAR
+FROM read_json('{DATA_DIR}/json/infer_object_variant_numbers.ndjson', columns = {d: 'DECIMAL(4,2)', bn: 'VARIANT'})
+WHERE d = 1.5
+----
+DOUBLE	1.8446744073709552e+19
+
 # the option works for read_json and for multiple files at once
 query II
 SELECT count(*), typeof(any_value(obj)) FROM read_json(['{DATA_DIR}/json/infer_object_variant.ndjson', '{DATA_DIR}/json/infer_object_variant.ndjson'], infer_object='variant')
@@ -165,24 +186,72 @@ SELECT id, o::VARCHAR FROM read_json_auto(['{DATA_DIR}/json/infer_object_variant
 3	{'b': x, 'd': true}
 4	{'b': y, 'd': false}
 
-# the inferred type is still used for shredding the VARIANT column
+# a VARIANT holds keys that only differ in case, so the duplicate-key check of the inferred type is skipped for it
 statement ok
-CREATE TABLE shred AS SELECT * FROM read_json_auto('{DATA_DIR}/json/infer_object_variant_mismatch.ndjson', sample_size=1, infer_object='variant')
-
-statement ok
-COPY shred TO '{TEST_DIR}/infer_object_variant_shredded.parquet' (FORMAT parquet)
+COPY (SELECT '{"o":{"a":1,"A":2}}' AS c) TO '{TEST_DIR}/infer_object_variant_case_keys.ndjson' (FORMAT CSV, HEADER false, QUOTE '', ESCAPE '');
 
 query I
-SELECT count(*) > 0 FROM parquet_schema('{TEST_DIR}/infer_object_variant_shredded.parquet') WHERE name = 'typed_value' AND duckdb_type = 'BIGINT'
+SELECT o::VARCHAR FROM read_json('{TEST_DIR}/infer_object_variant_case_keys.ndjson', infer_object='variant')
 ----
-true
+<REGEX>:.*'a': 1.*'A': 2.*
 
+# the values are the same as for an explicitly declared VARIANT column
 query I
-SELECT count(*) FROM (SELECT * FROM shred EXCEPT ALL SELECT * FROM '{TEST_DIR}/infer_object_variant_shredded.parquet')
+SELECT count(*) FROM (
+	(SELECT o FROM read_json('{TEST_DIR}/infer_object_variant_case_keys.ndjson', infer_object='variant'))
+	EXCEPT ALL
+	(SELECT o FROM read_json('{TEST_DIR}/infer_object_variant_case_keys.ndjson', columns={'o': 'VARIANT'}))
+)
 ----
 0
 
-# reading more than one vector batch must start every batch from a clean unshredded VARIANT
+# the option also applies to the properties of GeoJSON features
+statement ok
+COPY (SELECT '{"type":"FeatureCollection","features":[{"type":"Feature","geometry":{"type":"Point","coordinates":[1,2]},"properties":{"name":"alpha","meta":{"k":1,"s":"x"}}},{"type":"Feature","geometry":null,"properties":{"name":"beta"}}]}' AS c) TO '{TEST_DIR}/infer_object_variant.geojson' (FORMAT CSV, HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM read_json('{TEST_DIR}/infer_object_variant.geojson'))
+----
+geometry	GEOMETRY
+name	VARCHAR
+meta	STRUCT(k BIGINT, s VARCHAR)
+
+query II
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM read_json('{TEST_DIR}/infer_object_variant.geojson', infer_object='variant'))
+----
+geometry	GEOMETRY
+name	VARCHAR
+meta	VARIANT
+
+query II
+SELECT name, variant_typeof(meta) FROM read_json('{TEST_DIR}/infer_object_variant.geojson', infer_object='variant') ORDER BY name
+----
+alpha	OBJECT(k, s)
+beta	NULL
+
+# GeoJSON properties that do not match the sample are kept instead of failing the read
+statement ok
+COPY (SELECT * FROM (VALUES
+	('{"type":"Feature","geometry":{"type":"Point","coordinates":[1,2]},"properties":{"o":{"a":1}}}'),
+	('{"type":"Feature","geometry":{"type":"Point","coordinates":[3,4]},"properties":{"o":{"a":"text"}}}')
+) t(line)) TO '{TEST_DIR}/infer_object_variant.geojsonl' (FORMAT CSV, HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT o::VARCHAR, variant_typeof(o.a) FROM read_json('{TEST_DIR}/infer_object_variant.geojsonl', sample_size=1, infer_object='variant') ORDER BY 1
+----
+{'a': 1}	UINT64
+{'a': text}	VARCHAR
+
+# scalars of GeoJSON features are unaffected
+query II
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM read_json('{DATA_DIR}/json/geojson/features.geojson', infer_object='variant'))
+----
+geometry	GEOMETRY
+name	VARCHAR
+pop	BIGINT
+area	DOUBLE
+
+# reading more than one vector batch must convert every batch to VARIANT
 statement ok
 COPY (SELECT json_object('a', i, 'v', CASE WHEN i % 1000 = 0 THEN to_json('text') ELSE to_json(i) END) AS o FROM range(3000) t(i)) TO '{TEST_DIR}/infer_object_variant_batches.ndjson' (FORMAT json, ARRAY false)
 
@@ -191,7 +260,7 @@ SELECT count(*), count(DISTINCT o) FROM read_json_auto('{TEST_DIR}/infer_object_
 ----
 3000	3000
 
-# values that do not conform to the inferred type are unshredded in every batch
+# values of different types in the same column are kept as they are
 query ITT
 SELECT variant_extract(o, 'a')::BIGINT, variant_typeof(o.v), variant_extract(o, 'v')::VARCHAR FROM read_json_auto('{TEST_DIR}/infer_object_variant_batches.ndjson', sample_size=100, infer_object='variant') WHERE variant_extract(o, 'a')::BIGINT IN (0, 1, 2000, 2049) ORDER BY 1
 ----

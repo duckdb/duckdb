@@ -68,16 +68,6 @@ JSONScanGlobalState::JSONScanGlobalState(ClientContext &context, const JSONScanD
 
 JSONScanLocalState::JSONScanLocalState(ClientContext &context, JSONScanGlobalState &gstate)
     : transform_options(gstate.transform_options), scan_state(context, gstate.allocator, gstate.buffer_capacity) {
-	// each thread gets its own shredders - the shredded data they own is referenced by the VARIANT vectors
-	auto &shred_types = gstate.json_data.variant_shred_types;
-	for (auto &column_index : gstate.column_indices) {
-		const auto col_id = column_index.GetPrimaryIndex();
-		if (col_id >= shred_types.size() || shred_types[col_id].id() == LogicalTypeId::INVALID) {
-			variant_shredders.emplace_back();
-			continue;
-		}
-		variant_shredders.push_back(make_uniq<variant::VariantShredder>(shred_types[col_id]));
-	}
 }
 
 JSONGlobalTableFunctionState::JSONGlobalTableFunctionState(ClientContext &context, const JSONScanData &json_data,
@@ -526,17 +516,16 @@ void ReadJSONFunction(ClientContext &context, JSONReader &json_reader, JSONScanG
 		D_ASSERT(gstate.json_data.options.record_type != JSONRecordType::AUTO_DETECT);
 		bool success;
 		if (gstate.json_data.options.record_type == JSONRecordType::RECORDS) {
-			success = JSONTransform::TransformObject(
-			    values, scan_state.allocator.GetYYAlc(), count, gstate.names, result_vectors, lstate.transform_options,
-			    gstate.column_indices, lstate.transform_options.error_unknown_key, &lstate.variant_shredders);
+			success = JSONTransform::TransformObject(values, scan_state.allocator.GetYYAlc(), count, gstate.names,
+			                                         result_vectors, lstate.transform_options, gstate.column_indices,
+			                                         lstate.transform_options.error_unknown_key);
 		} else if (gstate.json_data.options.record_type == JSONRecordType::FEATURES) {
 			success = TransformGeoJSONFeatures(values, scan_state.allocator.GetYYAlc(), count, gstate, result_vectors,
 			                                   lstate.transform_options);
 		} else {
 			D_ASSERT(gstate.json_data.options.record_type == JSONRecordType::VALUES);
 			success = JSONTransform::Transform(values, scan_state.allocator.GetYYAlc(), *result_vectors[0], count,
-			                                   lstate.transform_options, gstate.column_indices[0],
-			                                   lstate.variant_shredders[0].get());
+			                                   lstate.transform_options, gstate.column_indices[0]);
 		}
 
 		if (!success) {

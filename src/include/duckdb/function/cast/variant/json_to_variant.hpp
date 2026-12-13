@@ -26,6 +26,17 @@ static inline string_t GetString(yyjson_val *val) {
 	return string_t(unsafe_yyjson_get_str(val), NumericCast<uint32_t>(unsafe_yyjson_get_len(val)));
 }
 
+//! The flags JSON documents are read with: numbers that do not fit the default flags are kept as text
+static constexpr auto JSON_READ_FLAG =
+    YYJSON_READ_ALLOW_INF_AND_NAN | YYJSON_READ_ALLOW_TRAILING_COMMAS | YYJSON_READ_BIGNUM_AS_RAW;
+
+//! Parses a number kept as text as the default flags would have; false if those keep it as text too (big numbers)
+static inline bool ReadRawNumber(yyjson_val *val, yyjson_val &number) {
+	D_ASSERT(unsafe_yyjson_is_raw(val));
+	return yyjson_read_number(unsafe_yyjson_get_str(val), &number, JSON_READ_FLAG, nullptr, nullptr) &&
+	       !unsafe_yyjson_is_raw(&number);
+}
+
 struct JSONObjectEntry {
 	yyjson_val *key;
 	yyjson_val *value;
@@ -177,20 +188,33 @@ static bool ConvertJSONPrimitive(yyjson_val *val, ToVariantGlobalResultData &res
 		OffsetData::AddBlobOffset(blob_offset_data[result_index], sizeof(int64_t));
 		break;
 	}
-	case YYJSON_TYPE_RAW | YYJSON_SUBTYPE_NONE:
-	case YYJSON_TYPE_NUM | YYJSON_SUBTYPE_REAL: {
+	case YYJSON_TYPE_RAW | YYJSON_SUBTYPE_NONE: {
+		//! A number kept as text (YYJSON_READ_NUMBER_AS_RAW, used when a DECIMAL is read as well) can still be an
+		//! integer: read it as the default flags would have, so the types of the VARIANT do not depend on the
+		//! other columns of the scan
+		yyjson_val number;
+		if (ReadRawNumber(val, number)) {
+			return ConvertJSONPrimitive<WRITE_DATA>(&number, result, result_index, is_root);
+		}
+		//! The default flags keep it as text too, so it is a number that does not fit a 64-bit integer
 		WriteVariantMetadata<WRITE_DATA>(result, result_index, values_offset_data, blob_offset_data[result_index],
 		                                 nullptr, 0, VariantLogicalType::DOUBLE);
 		double value;
 		if (WRITE_DATA) {
-			if (json_tag == (YYJSON_TYPE_RAW | YYJSON_SUBTYPE_NONE)) {
-				auto success = TryCast::Operation<string_t, double>(GetString(val), value, true);
-				if (!success) {
-					return false;
-				}
-			} else {
-				value = unsafe_yyjson_get_real(val);
+			auto success = TryCast::Operation<string_t, double>(GetString(val), value, true);
+			if (!success) {
+				return false;
 			}
+			memcpy(blob_data + blob_offset_data[result_index], const_data_ptr_cast(&value), sizeof(double));
+		}
+		OffsetData::AddBlobOffset(blob_offset_data[result_index], sizeof(double));
+		break;
+	}
+	case YYJSON_TYPE_NUM | YYJSON_SUBTYPE_REAL: {
+		WriteVariantMetadata<WRITE_DATA>(result, result_index, values_offset_data, blob_offset_data[result_index],
+		                                 nullptr, 0, VariantLogicalType::DOUBLE);
+		if (WRITE_DATA) {
+			auto value = unsafe_yyjson_get_real(val);
 			memcpy(blob_data + blob_offset_data[result_index], const_data_ptr_cast(&value), sizeof(double));
 		}
 		OffsetData::AddBlobOffset(blob_offset_data[result_index], sizeof(double));
@@ -314,10 +338,8 @@ bool ConvertJSONToVariant(ToVariantSourceData &source, ToVariantGlobalResultData
 		}
 
 		auto &val = source_data[source_index];
-		auto doc = yyjson_read_opts(val.GetDataWriteable(), val.GetSize(),
-		                            YYJSON_READ_ALLOW_INF_AND_NAN | YYJSON_READ_ALLOW_TRAILING_COMMAS |
-		                                YYJSON_READ_BIGNUM_AS_RAW,
-		                            json_allocator.GetYYAlc(), nullptr);
+		auto doc =
+		    yyjson_read_opts(val.GetDataWriteable(), val.GetSize(), JSON_READ_FLAG, json_allocator.GetYYAlc(), nullptr);
 		if (!doc) {
 			json_allocator.Reset();
 			if (!IGNORE_NULLS) {

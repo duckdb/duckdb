@@ -38,7 +38,7 @@ static inline LogicalType RemoveDuplicateStructKeys(const LogicalType &type, con
 	}
 }
 
-//! Replaces nested objects that were inferred in a container with VARIANT
+//! Replaces objects that were inferred, also nested ones, with VARIANT
 static LogicalType InferObjectAsVariant(const LogicalType &type) {
 	switch (type.id()) {
 	case LogicalTypeId::STRUCT:
@@ -53,20 +53,13 @@ static LogicalType InferObjectAsVariant(const LogicalType &type) {
 	}
 }
 
-//! Replaces the inferred type of a column with VARIANT for "infer_object=variant", recording the inferred type
-//! as the type that the VARIANT is shredded into
-static LogicalType ApplyInferObjectOption(const JSONReaderOptions &options, const LogicalType &type,
-                                          vector<LogicalType> &variant_shred_types) {
-	const auto is_object = type.id() == LogicalTypeId::STRUCT || type.id() == LogicalTypeId::MAP || type.IsJSONType();
+//! The type of a column that auto-detection inferred as 'type'
+static LogicalType InferColumnType(const JSONReaderOptions &options, const LogicalType &type) {
 	if (!options.InferObjectAsVariant()) {
-		variant_shred_types.emplace_back();
-		return type;
+		return RemoveDuplicateStructKeys(type, options.ignore_errors);
 	}
-	if (is_object) {
-		variant_shred_types.push_back(type);
-		return LogicalType::VARIANT();
-	}
-	variant_shred_types.emplace_back();
+	//! Every object becomes a VARIANT, which can hold keys that only differ in case, so the duplicate-key check
+	//! that the inferred STRUCT needs does not apply
 	return InferObjectAsVariant(type);
 }
 
@@ -209,12 +202,13 @@ static bool IsGeoJSONFeatureType(const LogicalType &type) {
 //! every member of "properties" becomes a column of its own.
 //! The Feature's own members are emitted first, so that a property of the same name is the one that gets
 //! deduplicated by the usual column name collision handling.
-static void UnnestGeoJSONFeature(const LogicalType &type, const bool ignore_errors, vector<LogicalType> &return_types,
-                                 vector<Identifier> &names, vector<JSONFeatureColumn> &feature_columns) {
+static void UnnestGeoJSONFeature(const JSONReaderOptions &options, const LogicalType &type,
+                                 vector<LogicalType> &return_types, vector<Identifier> &names,
+                                 vector<JSONFeatureColumn> &feature_columns) {
 	const auto add_column = [&](const Identifier &name, const LogicalType &column_type, const bool from_properties,
 	                            string key) {
 		names.emplace_back(name);
-		return_types.emplace_back(RemoveDuplicateStructKeys(column_type, ignore_errors));
+		return_types.emplace_back(InferColumnType(options, column_type));
 		feature_columns.push_back(JSONFeatureColumn {from_properties, std::move(key)});
 	};
 
@@ -320,12 +314,11 @@ unique_ptr<JSONStructureNode> JSONScan::DetectStructure(ClientContext &context, 
 }
 
 void JSONScan::StructureToColumns(ClientContext &context, JSONReaderOptions &options, const JSONStructureNode &node,
-                                  vector<JSONFeatureColumn> &feature_columns, vector<LogicalType> &variant_shred_types,
-                                  vector<LogicalType> &return_types, vector<Identifier> &names) {
+                                  vector<JSONFeatureColumn> &feature_columns, vector<LogicalType> &return_types,
+                                  vector<Identifier> &names) {
 	// Convert structure to logical type
 	auto type = JSONStructure::StructureToType(context, node, options.max_depth, options.field_appearance_threshold,
 	                                           options.map_inference_threshold);
-	variant_shred_types.clear();
 
 	// Auto-detect record type
 	if (options.record_type == JSONRecordType::AUTO_DETECT) {
@@ -340,7 +333,7 @@ void JSONScan::StructureToColumns(ClientContext &context, JSONReaderOptions &opt
 
 	if (options.record_type == JSONRecordType::FEATURES) {
 		if (names.empty()) {
-			UnnestGeoJSONFeature(type, options.ignore_errors, return_types, names, feature_columns);
+			UnnestGeoJSONFeature(options, type, return_types, names, feature_columns);
 		} else {
 			// COPY - we already have names/types, but we still need to know where each of them is read from
 			BindGeoJSONFeatureColumns(type, names, feature_columns);
@@ -360,8 +353,7 @@ void JSONScan::StructureToColumns(ClientContext &context, JSONReaderOptions &opt
 			return_types.reserve(child_types.size());
 			names.reserve(child_types.size());
 			for (auto &child_type : child_types) {
-				auto column_type = RemoveDuplicateStructKeys(child_type.second, options.ignore_errors);
-				return_types.emplace_back(ApplyInferObjectOption(options, column_type, variant_shred_types));
+				return_types.emplace_back(InferColumnType(options, child_type.second));
 				names.emplace_back(child_type.first);
 			}
 		} else {
@@ -370,8 +362,7 @@ void JSONScan::StructureToColumns(ClientContext &context, JSONReaderOptions &opt
 		}
 	} else {
 		D_ASSERT(options.record_type == JSONRecordType::VALUES);
-		auto column_type = RemoveDuplicateStructKeys(type, options.ignore_errors);
-		return_types.emplace_back(ApplyInferObjectOption(options, column_type, variant_shred_types));
+		return_types.emplace_back(InferColumnType(options, type));
 		// Newline-delimited bare geometries produce a single GEOMETRY column, which "json" would be a poor name for
 		names.emplace_back(type.id() == LogicalTypeId::GEOMETRY ? "geometry" : "json");
 	}
@@ -382,8 +373,7 @@ void JSONScan::AutoDetect(ClientContext &context, JSONScanData &json_data, const
                           vector<Identifier> &names) {
 	json_data.record_type_auto_detected = json_data.options.record_type == JSONRecordType::AUTO_DETECT;
 	auto node = DetectStructure(context, json_data, files, sampled_readers);
-	StructureToColumns(context, json_data.options, *node, json_data.feature_columns, json_data.variant_shred_types,
-	                   return_types, names);
+	StructureToColumns(context, json_data.options, *node, json_data.feature_columns, return_types, names);
 	if (json_data.keep_structure) {
 		// keep the structure around so it can be combined with the structures of other files later on
 		json_data.structure = std::move(node);

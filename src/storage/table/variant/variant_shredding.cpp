@@ -704,7 +704,7 @@ void DuckDBVariantShredding::WriteVariantValues(UnifiedVariantVectorData &varian
 	}
 }
 
-void VariantShredding::ShredWithFallback(const Vector &input, Vector &output, idx_t count) {
+void VariantColumnData::ShredVariantData(const Vector &input, Vector &output, idx_t count) {
 	RecursiveUnifiedVectorFormat recursive_format;
 	Vector::RecursiveToUnifiedFormat(input, recursive_format);
 	UnifiedVariantVectorData variant(recursive_format);
@@ -823,10 +823,6 @@ void VariantShredding::ShredWithFallback(const Vector &input, Vector &output, id
 	}
 
 #endif
-}
-
-void VariantColumnData::ShredVariantData(const Vector &input, Vector &output, idx_t count) {
-	VariantShredding::ShredWithFallback(input, output, count);
 }
 
 void VariantColumnData::DebugShred(Vector &variant, idx_t count) {
