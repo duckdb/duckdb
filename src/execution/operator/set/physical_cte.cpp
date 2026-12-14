@@ -410,8 +410,8 @@ void PhysicalCTE::BuildPipelines(Pipeline &current, MetaPipeline &meta_pipeline)
 	// children[1] (the query side) must run after the CTE completes.
 	// We follow the same pattern as PhysicalJoin::BuildJoinPipelines: capture the side-effecting pipelines
 	// and the current last child before building children[1], then call AddRecursiveDependencies
-	// with RecursiveDependencyMode::FORCE so ordering is always enforced (not just when pipelines can saturate
-	// the threads, as is the case for join build dependencies).
+	// with RecursiveDependencyMode::FORCE so ordering is always enforced (not just when pipelines exceed the
+	// thread count, as is the case for join build dependencies).
 	vector<shared_ptr<Pipeline>> side_effect_pipelines;
 	optional_ptr<MetaPipeline> last_child_ptr;
 	if (cte_body_has_side_effects) {

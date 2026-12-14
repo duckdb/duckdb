@@ -117,8 +117,6 @@ void Executor::ScheduleEventsInternal(ScheduleEventData &event_data) {
 			ScheduleRuntimeFilters(*schedule);
 		}
 	}
-	// Rescheduled pipelines skip runtime filters but still want their optional orderings.
-	AddOptionalScheduleDependencies(*schedule);
 	events.reserve(schedule->stages.size());
 	for (auto &stage : schedule->stages) {
 		events.push_back(CreatePipelineScheduleEvent(stage, event_data.initial_schedule));

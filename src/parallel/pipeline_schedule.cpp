@@ -2,7 +2,6 @@
 
 #include "duckdb/execution/operator/scan/physical_table_scan.hpp"
 #include "duckdb/parallel/meta_pipeline.hpp"
-#include "duckdb/parallel/pipeline.hpp"
 
 namespace duckdb {
 
@@ -276,15 +275,9 @@ unique_ptr<PipelineSchedule> BuildPipelineSchedule(const vector<shared_ptr<MetaP
 				}
 				continue;
 			}
-			if (intra_dependency.type == PipelineDependencyType::OPTIONAL_DEPENDENCY) {
-				result->optional_dependencies.emplace_back(entry.second.execute, dependency_entry->second.execute);
-			} else {
-				AddDependency(*result, entry.second.execute, dependency_entry->second.execute);
-			}
+			AddDependency(*result, entry.second.execute, dependency_entry->second.execute);
 		}
 	}
-	// stage_map iterates in pointer order, so sort to drop the same optional orderings on every run
-	std::sort(result->optional_dependencies.begin(), result->optional_dependencies.end());
 
 	// These dependencies make sibling join builds run in this order:
 	// 1. all child pipelines execute through Combine

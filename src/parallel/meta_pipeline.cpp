@@ -156,6 +156,15 @@ vector<shared_ptr<Pipeline>> MetaPipeline::AddDependenciesFrom(Pipeline &dependa
 	return created_pipelines;
 }
 
+static bool PipelineExceedsThreadCount(Pipeline &pipeline, const idx_t thread_count) {
+#ifdef DEBUG
+	// we always add the dependency in debug mode so that this is well-tested
+	return true;
+#else
+	return pipeline.GetSource()->EstimatedThreadCount() > thread_count;
+#endif
+}
+
 void MetaPipeline::AddRecursiveDependencies(const vector<shared_ptr<Pipeline>> &new_dependencies,
                                             const MetaPipeline &last_child, RecursiveDependencyMode dependency_mode,
                                             DataflowDependencyMode dataflow_mode) {
@@ -179,10 +188,11 @@ void MetaPipeline::AddRecursiveDependencies(const vector<shared_ptr<Pipeline>> &
 	// by only adding the dependencies if the source operator can likely keep all threads busy.
 	// when dependencies are forced (e.g. for DML CTEs), we always add them regardless,
 	// because the ordering is required for correctness, not just performance.
+	const auto thread_count = TaskScheduler::GetScheduler(executor.context).NumberOfThreads();
 	for (; it != child_meta_pipelines.end(); it++) {
 		for (auto &pipeline : it->get()->pipelines) {
 			if (dependency_mode == RecursiveDependencyMode::RESPECT_PARALLELISM &&
-			    !pipeline->GetSource()->CanSaturateThreads(executor.context)) {
+			    !PipelineExceedsThreadCount(*pipeline, thread_count)) {
 				continue;
 			}
 			auto dependency_type = dependency_mode == RecursiveDependencyMode::FORCE
@@ -204,7 +214,7 @@ void MetaPipeline::AddRecursiveDependencies(const vector<shared_ptr<Pipeline>> &
 					}
 				}
 				if (dependency_mode == RecursiveDependencyMode::RESPECT_PARALLELISM &&
-				    !new_dependency->GetSource()->CanSaturateThreads(executor.context)) {
+				    !PipelineExceedsThreadCount(*new_dependency, thread_count)) {
 					continue;
 				}
 				AddPipelineDependency(*pipeline, *new_dependency, dependency_type);

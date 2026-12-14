@@ -207,103 +207,10 @@ static void ScheduleRuntimeFiltersInternal(PipelineSchedule &schedule, bool clea
 	}
 }
 
-// Orders the stages so every edge in 'graph' points backwards, following the optional edges too while they don't
-// cycle. Stages a cycle leaves unordered get DConstants::INVALID_INDEX. Checking each optional edge on its own is
-// quadratic, and a 1000 branch UNION ALL has hundreds of thousands of them.
-static vector<idx_t> OrderWithOptionalDependencies(const PipelineSchedule &graph,
-                                                   const vector<pair<idx_t, idx_t>> &optional) {
-	const auto count = graph.stages.size();
-	vector<idx_t> waiting(count, 0);
-	vector<idx_t> optional_waiting(count, 0);
-	vector<vector<idx_t>> dependents(count);
-	vector<vector<idx_t>> optional_dependents(count);
-	for (idx_t stage_idx = 0; stage_idx < count; stage_idx++) {
-		for (auto dependency : graph.stages[stage_idx].dependencies) {
-			waiting[stage_idx]++;
-			dependents[dependency].push_back(stage_idx);
-		}
-	}
-	for (auto &edge : optional) {
-		optional_waiting[edge.first]++;
-		optional_dependents[edge.second].push_back(edge.first);
-	}
-	vector<idx_t> position(count, DConstants::INVALID_INDEX);
-	vector<idx_t> ready;
-	for (idx_t stage_idx = 0; stage_idx < count; stage_idx++) {
-		if (waiting[stage_idx] == 0 && optional_waiting[stage_idx] == 0) {
-			ready.push_back(stage_idx);
-		}
-	}
-	idx_t placed = 0;
-	idx_t first_unplaced = 0;
-	while (placed < count) {
-		if (ready.empty()) {
-			// Only optional edges are in the way, so the lowest stage they hold back goes first and drops them.
-			while (first_unplaced < count && position[first_unplaced] != DConstants::INVALID_INDEX) {
-				first_unplaced++;
-			}
-			for (idx_t stage_idx = first_unplaced; stage_idx < count; stage_idx++) {
-				if (position[stage_idx] == DConstants::INVALID_INDEX && waiting[stage_idx] == 0) {
-					ready.push_back(stage_idx);
-					break;
-				}
-			}
-			if (ready.empty()) {
-				// the other edges cycle on their own
-				break;
-			}
-		}
-		auto stage = ready.back();
-		ready.pop_back();
-		if (position[stage] != DConstants::INVALID_INDEX) {
-			continue;
-		}
-		position[stage] = placed++;
-		for (auto dependent : dependents[stage]) {
-			if (--waiting[dependent] == 0 && optional_waiting[dependent] == 0) {
-				ready.push_back(dependent);
-			}
-		}
-		for (auto dependent : optional_dependents[stage]) {
-			if (--optional_waiting[dependent] == 0 && waiting[dependent] == 0) {
-				ready.push_back(dependent);
-			}
-		}
-	}
-	return position;
-}
-
-void AddOptionalScheduleDependencies(PipelineSchedule &schedule) {
-	if (schedule.optional_dependencies.empty()) {
-		return;
-	}
-	// An optional ordering only keeps a source that fills every thread from competing with the next build. A
-	// runtime filter or a streaming dataflow wait is worth more, so an ordering that would cycle with one is dropped.
-	auto dependency_check = RuntimeFilterDependencyCheck(schedule);
-	auto position = OrderWithOptionalDependencies(dependency_check, schedule.optional_dependencies);
-	for (auto &edge : schedule.optional_dependencies) {
-		auto dependent = position[edge.first];
-		auto dependency = position[edge.second];
-		bool add;
-		if (dependency == DConstants::INVALID_INDEX) {
-			// Only a cycle among the other edges leaves stages unordered. Ordered stages never wait on these.
-			add = dependent == DConstants::INVALID_INDEX && dependency_check.TryAddDependency(edge.first, edge.second);
-		} else {
-			// Following the order can't close a cycle. An unordered stage can wait on an ordered one.
-			add = dependent == DConstants::INVALID_INDEX || dependency < dependent;
-		}
-		if (add) {
-			schedule.stages[edge.first].dependencies.push_back(edge.second);
-		}
-	}
-	schedule.optional_dependencies.clear();
-}
-
 void ScheduleRuntimeFilters(PipelineSchedule &schedule) {
 	// Executor entry point when no resolved schedule was handed over: adds the ordering edges and clears stale
 	// filters before any scan snapshot (clearing is idempotent and sink initialization clears again).
 	ScheduleRuntimeFiltersInternal(schedule, true, true);
-	AddOptionalScheduleDependencies(schedule);
 }
 
 void ClearRuntimeFilters(PipelineSchedule &schedule) {
@@ -316,7 +223,6 @@ void AddRuntimeFilterScheduleDependencies(PipelineSchedule &schedule) {
 	// Pure edge addition for the schedules ResolveExternalInputs analyzes: no filter clearing, which belongs to
 	// the executor pass on the final schedule.
 	ScheduleRuntimeFiltersInternal(schedule, false, true);
-	AddOptionalScheduleDependencies(schedule);
 }
 
 } // namespace duckdb

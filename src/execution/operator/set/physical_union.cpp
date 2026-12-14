@@ -17,15 +17,6 @@ PhysicalUnion::PhysicalUnion(PhysicalPlan &physical_plan, vector<LogicalType> ty
 	}
 }
 
-idx_t PhysicalUnion::EstimatedThreadCount() const {
-	// union pipelines can run in parallel, so the thread counts of the children add up
-	idx_t result = 0;
-	for (auto &child : children) {
-		result += child.get().EstimatedThreadCount();
-	}
-	return result;
-}
-
 //===--------------------------------------------------------------------===//
 // Pipeline Construction
 //===--------------------------------------------------------------------===//
