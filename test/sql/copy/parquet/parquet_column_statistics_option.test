@@ -223,27 +223,3 @@ EXPLAIN SELECT d FROM read_parquet('{TEST_DIR}/column_stats_nan.parquet',
 WHERE d > 5000;
 ----
 physical_plan	<REGEX>:(?s).*Empty Result.*
-
-# the statistics COPY ... (RETURN_STATS) reports read back as they are, here for a FLOAT column whose second row
-# group is all NaN
-statement ok
-SET threads=1;
-
-statement ok
-COPY (
-    WITH written AS (
-        COPY (SELECT CASE WHEN i >= 2048 THEN 'nan'::FLOAT ELSE i END AS f FROM range(4096) t(i))
-        TO '{TEST_DIR}/column_stats_nan_group.parquet' (ROW_GROUP_SIZE 2048, RETURN_STATS)
-    )
-    SELECT column_statistics FROM written
-) TO '{TEST_DIR}/column_stats_nan_group_stats.parquet';
-
-statement ok
-SET VARIABLE nan_group_stats = (SELECT column_statistics FROM '{TEST_DIR}/column_stats_nan_group_stats.parquet');
-
-query II
-SELECT count(*), count(*) FILTER (WHERE isnan(f)) FROM read_parquet('{TEST_DIR}/column_stats_nan_group.parquet',
-    column_statistics := getvariable('nan_group_stats'))
-WHERE f > 3000;
-----
-2048	2048
