@@ -917,7 +917,8 @@ static unique_ptr<ColumnReader> CreateInt96StructReader(ClientContext &context, 
 }
 
 unique_ptr<ColumnReader> ParquetReader::CreateReaderRecursive(ClientContext &context, const ColumnIndex &column_id,
-                                                              const ParquetColumnSchema &schema) const {
+                                                              const ParquetColumnSchema &schema,
+                                                              optional_ptr<VariantReaders> variants) const {
 	auto &indexes = column_id.GetChildIndexes();
 
 	switch (schema.schema_type) {
@@ -1016,6 +1017,12 @@ unique_ptr<ColumnReader> ParquetReader::CreateReaderRecursive(ClientContext &con
 		// Create the VariantColumnReader with the column index, so we can perform the extract at Read
 		auto column_reader = make_uniq<VariantColumnReader>(context, *this, schema, std::move(children), column_id);
 
+		if (variants && column_id.IsPushdownExtract()) {
+			auto entry = variants->emplace(column_id.GetPrimaryIndex(), *column_reader);
+			if (!entry.second) {
+				column_reader->ShareBatch(entry.first->second.get());
+			}
+		}
 		if (!column_id.IsPushdownExtract() || column_id.GetScanType().id() == LogicalTypeId::VARIANT) {
 			return std::move(column_reader);
 		}
@@ -2584,6 +2591,7 @@ void ParquetReader::InitializeScan(ClientContext &context, ParquetReaderScanStat
 	if (!state.page_decompressor) {
 		state.page_decompressor = make_uniq<ParquetPageDecompressor>(context);
 	}
+	VariantReaders variants;
 	state.column_readers.resize(column_indexes.size());
 	for (idx_t i = 0; i < column_indexes.size(); i++) {
 		auto it = expression_map.find(ProjectionIndex(i));
@@ -2616,7 +2624,7 @@ void ParquetReader::InitializeScan(ClientContext &context, ParquetReaderScanStat
 			auto &index = column_indexes[i];
 			auto column_id = index.GetPrimaryIndex();
 			auto &schema = root_schema->children[column_id];
-			auto column_reader = CreateReaderRecursive(context, index, schema);
+			auto column_reader = CreateReaderRecursive(context, index, schema, &variants);
 			state.column_readers[i] = std::move(column_reader);
 		}
 	}

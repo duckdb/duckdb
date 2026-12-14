@@ -29,7 +29,7 @@ SELECT id, try_cast(data.x AS INTEGER), try_cast(data.info.label AS VARCHAR) FRO
 query II
 EXPLAIN SELECT data.x, data.missing FROM v;
 ----
-physical_plan	<REGEX>:.*Projections: data .*
+physical_plan	<REGEX>:.*Projections: data\.x.*data\.missing.*
 
 # Keep the full object when it is also referenced.
 query II
@@ -37,7 +37,7 @@ SELECT data.x::VARCHAR, data::VARCHAR LIKE '%three%' FROM v WHERE id = 3;
 ----
 bad	true
 
-# Read an unshredded VARIANT once when several keys are requested.
+# The scan shares the unshredded VARIANT between projected paths.
 statement ok
 CREATE TEMP TABLE variant_input AS
 SELECT * FROM (VALUES
@@ -62,7 +62,7 @@ foreach source v_unshredded v_table
 query II
 EXPLAIN SELECT try_cast(data.x AS INTEGER), try_cast(data.info.label AS VARCHAR) FROM {source};
 ----
-physical_plan	<REGEX>:.*Projections: data .*
+physical_plan	<REGEX>:.*Projections: data\.x.*data\.info\.label.*
 
 query II
 EXPLAIN SELECT try_cast(data.x AS INTEGER) FROM {source};
@@ -79,3 +79,10 @@ SELECT id, try_cast(data.x AS INTEGER), try_cast(data.info.label AS VARCHAR) FRO
 5	NULL	NULL
 
 endloop
+
+# The same scan can use typed fields in one file and shared fallback reads in another.
+query III
+SELECT count(*), sum(try_cast(data.x AS INTEGER)), count(data.info.label::VARCHAR)
+FROM read_parquet(['{TEST_DIR}/variant_view_projection.parquet', '{TEST_DIR}/variant_view_unshredded.parquet']);
+----
+8	84	3

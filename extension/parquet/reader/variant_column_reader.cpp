@@ -106,9 +106,18 @@ ColumnReader &VariantColumnReader::GetChildReader(idx_t child_idx) {
 	return *child_readers[child_idx].get();
 }
 
+void VariantColumnReader::ShareBatch(VariantColumnReader &other) {
+	if (!other.batch) {
+		other.batch = make_shared_ptr<Batch>();
+	}
+	batch = other.batch;
+}
+
 void VariantColumnReader::InitializeRead(idx_t row_group_idx_p, idx_t row_group_num_rows,
                                          const duckdb_parquet::ColumnChunkList &columns, TProtocol &protocol_p,
                                          ParquetPageDecompressor &decompressor_p) {
+	group = row_group_idx_p;
+	offset = 0;
 	for (auto &child : child_readers) {
 		if (!child) {
 			continue;
@@ -165,6 +174,12 @@ idx_t VariantColumnReader::Read(ColumnReaderInput &input, Vector &result) {
 	// So, we just initialize them to all be valid beforehand
 	std::fill_n(define_out, num_values, MaxDefine());
 
+	// Filters can change reader order or skip a batch for only some projections.
+	if (batch && batch->group == group && batch->offset == offset && batch->values.size() == num_values) {
+		Skip(num_values);
+		VariantUtils::VariantExtract(batch->values, extract_path, result, num_values);
+		return num_values;
+	}
 	auto group_type = GetIntermediateGroupType(typed_value_reader);
 	PrepareChunk(intermediate_chunk, intermediate_capacity, {LogicalType::BLOB, group_type}, num_values);
 	auto &metadata_intermediate = intermediate_chunk.data[0];
@@ -196,6 +211,12 @@ idx_t VariantColumnReader::Read(ColumnReaderInput &input, Vector &result) {
 	}
 	// convert the actual columns
 	Convert(metadata_intermediate, intermediate_group, result, num_values);
+	if (batch) {
+		batch->group = group;
+		batch->offset = offset;
+		batch->values.Reference(result);
+	}
+	offset += value_values;
 	if (index.IsPushdownExtract()) {
 		D_ASSERT(!extract_path.empty());
 		Vector extract_result(LogicalType::VARIANT(), num_values);
@@ -207,6 +228,7 @@ idx_t VariantColumnReader::Read(ColumnReaderInput &input, Vector &result) {
 }
 
 void VariantColumnReader::Skip(idx_t num_values) {
+	offset += num_values;
 	for (auto &child : child_readers) {
 		if (!child) {
 			continue;
