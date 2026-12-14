@@ -1,0 +1,204 @@
+# name: test/sql/join/nearest/nearest_lateral_equivalence.test
+# description: Joins planned as a LogicalNearestJoin return the results of the lateral top-k join they replace
+# group: [nearest]
+
+statement ok
+CREATE TABLE l AS SELECT * FROM (VALUES (1), (2)) v(x);
+
+statement ok
+CREATE TABLE t(y INT, id INT);
+
+# count(tbl.*) of a LEFT lateral top-k subquery, with and without a hidden ORDER BY column
+query II
+SELECT count(sub.*), count(*)
+FROM l LEFT JOIN LATERAL (SELECT t.id, abs(t.y - l.x) AS d FROM t ORDER BY d LIMIT 1) sub ON true;
+----
+0	2
+
+query II
+SELECT count(sub.*), count(*)
+FROM l LEFT JOIN LATERAL (SELECT t.id FROM t ORDER BY abs(t.y - l.x) LIMIT 1) sub ON true;
+----
+0	2
+
+statement ok
+INSERT INTO t VALUES (1, 7), (5, 8);
+
+query III
+SELECT count(sub.*), count(*), sum(sub.id)
+FROM l LEFT JOIN LATERAL (SELECT t.id, abs(t.y - l.x) AS d FROM t ORDER BY d LIMIT 1) sub ON true;
+----
+2	2	14
+
+query III
+SELECT count(sub.*), count(*), sum(sub.id)
+FROM l LEFT JOIN LATERAL (SELECT t.id FROM t ORDER BY abs(t.y - l.x) LIMIT 1) sub ON true;
+----
+2	2	14
+
+# names in the ranking resolve to the target before the left side: s.f is the field of the column r.s
+statement ok
+CREATE TABLE s AS SELECT 1 AS f, 10 AS id;
+
+statement ok
+CREATE TABLE r AS SELECT * FROM (VALUES ({'f': 100}, 1), ({'f': 2}, 2)) v(s, rid);
+
+query II
+SELECT s.id, r.rid FROM s JOIN r NEAREST 1 BY DISTANCE abs(s.f - r.rid);
+----
+10	2
+
+statement error
+SELECT s.id, r.rid FROM s JOIN r NEAREST 1 BY DISTANCE abs(s.id - r.rid);
+----
+<REGEX>:Binder Error:.*Could not find key "id" in struct.*
+
+query II
+SELECT s.id, r.rid FROM s JOIN r NEAREST 1 BY DISTANCE abs(id - rid - 8);
+----
+10	2
+
+# the select list is not evaluated for target rows that the NOT NULL filter removes
+statement ok
+CREATE TABLE r2 AS SELECT * FROM (VALUES (NULL, 'abc'), (5, '7')) v(y, s);
+
+query II
+SELECT l.x, t.v
+FROM (VALUES (1)) l(x),
+  LATERAL (SELECT r2.s::INT AS v FROM r2 WHERE abs(r2.y - l.x) IS NOT NULL ORDER BY abs(r2.y - l.x) LIMIT 1) t;
+----
+1	7
+
+# a volatile select list is evaluated for every left row
+query I
+SELECT count(DISTINCT t.v)
+FROM range(100) l(x) JOIN LATERAL (SELECT random() AS v FROM (VALUES (0)) r(y) ORDER BY l.x + r.y LIMIT 1) t ON true;
+----
+100
+
+# a volatile ranking is evaluated once per pair
+statement ok
+CREATE SEQUENCE seq START 1;
+
+query I
+SELECT t.d
+FROM (VALUES (0)) l(x) JOIN LATERAL (SELECT nextval('seq') + l.x AS d FROM (VALUES (1)) r(y) ORDER BY d LIMIT 1) t ON true;
+----
+1
+
+query I
+SELECT currval('seq');
+----
+1
+
+# the ranking is not evaluated for a left row without a match
+query II
+SELECT l.x, r.y
+FROM (VALUES (1)) l(x) LEFT JOIN (SELECT 1 AS y WHERE false) r
+  NEAREST 1 BY DISTANCE coalesce(r.y, error('unmatched'));
+----
+1	NULL
+
+# the sign of a floating point zero is kept, also inside nested types
+query RI
+SELECT r.z, signbit(r.z)
+FROM (VALUES (1)) l(x) JOIN (VALUES ('-0.0'::DOUBLE)) r(z) NEAREST 1 BY DISTANCE l.x + r.z;
+----
+-0.0	true
+
+statement ok
+CREATE TABLE zeros AS SELECT * FROM (VALUES ('-0.0'::DOUBLE, 5), (1.0, 6)) v(z, k);
+
+query RI
+SELECT s.z, signbit(s.z) FROM (VALUES (1)) l(x), LATERAL (SELECT z FROM zeros ORDER BY l.x + k LIMIT 1) s;
+----
+-0.0	true
+
+query II
+SELECT signbit(r.zs[1]), signbit(r.st.a)
+FROM (VALUES (1)) l(x) JOIN (VALUES (['-0.0'::DOUBLE], {'a': '-0.0'::FLOAT}, 5)) r(zs, st, k)
+  NEAREST 1 BY DISTANCE l.x + k;
+----
+true	true
+
+# floating point targets: INNER, LEFT, largest first, returned rankings and NULL rankings
+statement ok
+CREATE TABLE lp(id INT, x DOUBLE);
+
+statement ok
+INSERT INTO lp VALUES (1, 1.0), (2, 10.0), (3, NULL);
+
+statement ok
+CREATE TABLE rp(y DOUBLE, tag VARCHAR);
+
+statement ok
+INSERT INTO rp VALUES (1.5, 'a'), (2.5, 'b'), (9.0, 'c'), (NULL, 'd');
+
+query ITR
+SELECT lp.id, rp.tag, rp.y FROM lp JOIN rp NEAREST 2 BY DISTANCE abs(lp.x - rp.y) ORDER BY ALL;
+----
+1	a	1.5
+1	b	2.5
+2	b	2.5
+2	c	9.0
+
+query ITR
+SELECT lp.id, rp.tag, rp.y FROM lp LEFT JOIN rp NEAREST 2 BY DISTANCE abs(lp.x - rp.y) ORDER BY ALL;
+----
+1	a	1.5
+1	b	2.5
+2	b	2.5
+2	c	9.0
+3	NULL	NULL
+
+query ITR
+SELECT lp.id, rp.tag, rp.y FROM lp LEFT JOIN rp NEAREST 1 BY SIMILARITY abs(lp.x - rp.y) ORDER BY ALL;
+----
+1	c	9.0
+2	a	1.5
+3	NULL	NULL
+
+query ITR
+SELECT lp.id, t.tag, t.d
+FROM lp LEFT JOIN LATERAL (SELECT tag, abs(lp.x - rp.y) AS d FROM rp ORDER BY d LIMIT 4) t ON true
+ORDER BY ALL;
+----
+1	a	0.5
+1	b	1.5
+1	c	8.0
+1	d	NULL
+2	a	8.5
+2	b	7.5
+2	c	1.0
+2	d	NULL
+3	a	NULL
+3	b	NULL
+3	c	NULL
+3	d	NULL
+
+query ITR
+SELECT lp.id, t.tag, t.d
+FROM lp,
+  LATERAL (SELECT tag, abs(lp.x - rp.y) AS d FROM rp WHERE abs(lp.x - rp.y) IS NOT NULL ORDER BY d DESC LIMIT 1) t
+ORDER BY ALL;
+----
+1	c	8.0
+2	a	8.5
+
+# counts at the limit of the top-k aggregates
+query I
+SELECT count(*) FROM (VALUES (1)) l(x) JOIN (VALUES (2)) r(y) NEAREST 1000000 BY DISTANCE abs(l.x - r.y);
+----
+1
+
+query I
+SELECT count(*)
+FROM (VALUES (1), (2)) l(x) LEFT JOIN (VALUES (2), (3), (NULL)) r(y) NEAREST 1000000 BY DISTANCE abs(l.x - r.y);
+----
+4
+
+query I
+SELECT count(*)
+FROM (VALUES (1)) l(x), LATERAL (SELECT y FROM (VALUES (2), (3)) r(y) ORDER BY abs(l.x - y) LIMIT 1000000) t;
+----
+2

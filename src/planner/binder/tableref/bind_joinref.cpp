@@ -16,7 +16,9 @@
 #include "duckdb/common/case_insensitive_map.hpp"
 #include "duckdb/planner/expression_binder/lateral_binder.hpp"
 #include "duckdb/planner/query_node/bound_select_node.hpp"
+#include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/operator/logical_nearest_join.hpp"
 
 namespace duckdb {
@@ -217,26 +219,44 @@ BoundStatement Binder::BindNearestJoin(JoinRef &ref) {
 		}
 	}
 
-	// Bind the ranking expression in a separate binder so we can still fall back if it turns out to be correlated
-	auto ranking_binder = Binder::CreateBinder(context, this);
-	ranking_binder->bind_context.AddContext(std::move(left_binder->bind_context));
-	ranking_binder->bind_context.AddContext(std::move(right_binder->bind_context));
-	ExpressionBinder ranking_expr_binder(*ranking_binder, context);
+	// Names in the ranking resolve to the target before the left side, like in the lateral join
 	unique_ptr<Expression> ranking;
-	try {
-		ranking = ranking_expr_binder.Bind(ref.ranking_expression);
-	} catch (std::exception &ex) {
-		ErrorData error(ex);
-		if (error.Type() != ExceptionType::BINDER) {
-			throw;
+	{
+		LateralBinder lateral_binder(*left_binder, context);
+		right_binder->BeginSubqueryBind(*left_binder, lateral_binder);
+		ExpressionBinder ranking_binder(*right_binder, context);
+		try {
+			ranking = ranking_binder.Bind(*ref.ranking_expression);
+		} catch (std::exception &ex) {
+			ErrorData error(ex);
+			if (error.Type() != ExceptionType::BINDER) {
+				throw;
+			}
 		}
-		// names in the ranking resolve to the target first, which only the lateral join models
+		right_binder->FinishSubqueryBind();
+	}
+	if (!ranking) {
+		// the lateral join reports the error
 		return bind_lateral();
 	}
-	if (!ranking_binder->correlated_columns.empty() || ranking->HasSubquery()) {
+	// Only references to the left side can be planned, and a volatile ranking is evaluated once per pair
+	for (auto &correlated : right_binder->correlated_columns) {
+		if (correlated.depth != 1) {
+			return bind_lateral();
+		}
+	}
+	if (ranking->HasSubquery() || ranking->IsVolatile()) {
 		return bind_lateral();
 	}
-	bind_context.AddContext(std::move(ranking_binder->bind_context));
+	ExpressionIterator::VisitExpressionMutable<BoundColumnRefExpression>(
+	    ranking, [&](BoundColumnRefExpression &col, unique_ptr<Expression> &expr) {
+		    if (col.Depth() == 1) {
+			    auto left_ref = col.WithDepth(0);
+			    expr = std::move(left_ref);
+		    }
+	    });
+	bind_context.AddContext(std::move(left_binder->bind_context));
+	bind_context.AddContext(std::move(right_binder->bind_context));
 
 	auto join = make_uniq<LogicalNearestJoin>(ref.type, std::move(ranking), ref.nearest_count, ref.nearest_order_type,
 	                                          ref.nearest_approx);

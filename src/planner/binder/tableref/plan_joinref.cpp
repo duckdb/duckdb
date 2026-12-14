@@ -534,7 +534,7 @@ static unique_ptr<LogicalOperator> TryPlanLateralNearestJoin(Binder &binder, Bou
 
 	// the ranking can reference the left side and the columns of the target
 	auto &ranking = projection.expressions[ranking_index];
-	if (ranking->HasSubquery()) {
+	if (ranking->HasSubquery() || ranking->IsVolatile()) {
 		return nullptr;
 	}
 	unordered_set<TableIndex> left_bindings;
@@ -583,13 +583,18 @@ static unique_ptr<LogicalOperator> TryPlanLateralNearestJoin(Binder &binder, Bou
 		if (HasCorrelatedColumns(expr) || expr.HasSubquery()) {
 			return nullptr;
 		}
+		// the nearest join evaluates the select list once per target row, also for rows that do not rank
+		if (expr.IsVolatile() || expr.CanThrow()) {
+			return nullptr;
+		}
 	}
 	if (filter) {
 		for (idx_t i = 0; i < filter->expressions.size(); i++) {
 			if (not_null_index.IsValid() && i == not_null_index.GetIndex()) {
 				continue;
 			}
-			if (HasCorrelatedColumns(*filter->expressions[i]) || filter->expressions[i]->HasSubquery()) {
+			auto &expr = *filter->expressions[i];
+			if (HasCorrelatedColumns(expr) || expr.HasSubquery() || expr.IsVolatile()) {
 				return nullptr;
 			}
 		}
@@ -655,7 +660,11 @@ static unique_ptr<LogicalOperator> TryPlanLateralNearestJoin(Binder &binder, Bou
 	if (prune) {
 		prune->children[0] = std::move(order.children[0]);
 	} else {
-		right = std::move(order.children[0]);
+		auto target = std::move(order.children[0]);
+		for (auto &binding : binder.bind_context.GetBindingsList()) {
+			binding->ReplaceNullExtendedInput(*right, *target);
+		}
+		right = std::move(target);
 	}
 	join->children.push_back(std::move(left));
 	join->children.push_back(std::move(right));

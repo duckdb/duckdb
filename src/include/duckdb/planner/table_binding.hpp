@@ -64,6 +64,8 @@ public:
 	//! Marks this binding as the NULL-producing side of an outer join
 	void SetNullExtended(LogicalOperator &input);
 	optional_ptr<LogicalOperator> GetNullExtendedInput() const;
+	//! Moves the NULL-extended input to the operator that replaces it in the plan
+	void ReplaceNullExtendedInput(const LogicalOperator &input, LogicalOperator &replacement);
 
 	static BindingAlias GetAlias(const Identifier &explicit_alias, const StandardEntry &entry);
 	static BindingAlias GetAlias(const Identifier &explicit_alias, optional_ptr<StandardEntry> entry);

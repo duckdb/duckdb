@@ -72,6 +72,12 @@ optional_ptr<LogicalOperator> Binding::GetNullExtendedInput() const {
 	return null_extended_input;
 }
 
+void Binding::ReplaceNullExtendedInput(const LogicalOperator &input, LogicalOperator &replacement) {
+	if (null_extended_input.get() == &input) {
+		null_extended_input = replacement;
+	}
+}
+
 const Identifier &Binding::GetAlias() const {
 	return alias.GetAlias();
 }
