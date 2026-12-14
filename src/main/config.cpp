@@ -470,7 +470,7 @@ void DBConfig::SetOption(optional_ptr<DatabaseInstance> db, const ConfigurationO
 	option.set_global(db.get(), *this, input);
 }
 
-//! Forgets the selected user options, so that the config compares as if they were never set
+//! Erases the user options that match the predicate
 template <class PREDICATE>
 static void EraseUserOptions(identifier_map_t<Value> &user_options, PREDICATE &&is_reset) {
 	for (auto entry = user_options.begin(); entry != user_options.end();) {
@@ -501,7 +501,7 @@ void DBConfig::ResetOption(optional_ptr<DatabaseInstance> db, const Configuratio
 		option.reset_global(db.get(), *this);
 	}
 	if (is_user_config) {
-		// the reset went through, under every name the option was set with
+		// forget the option under all its names, including aliases
 		EraseUserOptions(options.user_options, [&](const Identifier &name) {
 			auto user_option = GetOptionByName(name);
 			return user_option && StringUtil::Equals(user_option->name, option.name);
