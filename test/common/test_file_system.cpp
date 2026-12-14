@@ -144,6 +144,22 @@ public:
 
 } // namespace
 
+TEST_CASE("Remote file paths are recognized", "[file_system]") {
+	for (const auto *path :
+	     {"http://example.com/path", "https://example.com/path", "s3://bucket/path", "s3a://bucket/path",
+	      "s3n://bucket/path", "gcs://bucket/path", "gs://bucket/path", "r2://bucket/path", "azure://container/path",
+	      "az://container/path", "abfss://container/path", "oss://bucket/path", "cos://bucket/path",
+	      "tos://bucket/path", "hf://dataset/path"}) {
+		CAPTURE(path);
+		REQUIRE(FileSystem::IsRemoteFile(path));
+	}
+
+	for (const auto *path : {"s3:/bucket/path", "/tmp/s3://bucket/path", "file:///tmp/file"}) {
+		CAPTURE(path);
+		REQUIRE_FALSE(FileSystem::IsRemoteFile(path));
+	}
+}
+
 TEST_CASE("Make sure the file:// protocol works as expected", "[file_system]") {
 	auto &fs = TestLocalFileSystem();
 	auto dname = TestMakeAbsolute(TestCreatePath("TEST_DIR"), FileSystem::GetWorkingDirectory());
