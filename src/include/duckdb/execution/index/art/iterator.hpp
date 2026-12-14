@@ -93,6 +93,11 @@ public:
 		// No-op: we don't need keys for row ID output.
 	}
 
+	//! Set whether incoming row IDs may contain duplicates; stays enabled once rows have been collected.
+	void SetMayHaveDuplicates(bool may_have_duplicates_p) {
+		may_have_duplicates = may_have_duplicates_p || !row_ids.empty();
+	}
+
 	//! The Row IDs collected so far, unordered and possibly repeated.
 	const unsafe_vector<row_t> &Rows() const {
 		return row_ids;
@@ -104,6 +109,8 @@ private:
 private:
 	unsafe_vector<row_t> row_ids;
 	const idx_t capacity;
+	bool strictly_increasing = true;
+	bool may_have_duplicates = true;
 };
 
 //! Output policy for scanning keys and row IDs.
