@@ -15,6 +15,9 @@ void CheckBitpackingLayout(idx_t groups) {
 	for (bitpacking_width_t width = 0; width <= sizeof(T) * 8; width++) {
 		for (idx_t i = 0; i < count; i++) {
 			values[i] = T((i + 1) * UINT64_C(0x9e3779b97f4a7c15));
+			if constexpr (std::is_same<T, uhugeint_t>::value) {
+				values[i].upper = (i + 1) * UINT64_C(0xd6e8feb86659fd93);
+			}
 		}
 		CAPTURE(groups);
 		CAPTURE(width);
