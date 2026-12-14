@@ -6,8 +6,10 @@ add_library_unity(
   decimal_column_writer.cpp
   enum_column_writer.cpp
   list_column_writer.cpp
+  parquet_cdc.cpp
+  parquet_cdc_chunker.cpp
+  parquet_cdc_config.cpp
   parquet_cdc_gear_tables.cpp
-  parquet_cdc_scan.cpp
   primitive_column_writer.cpp
   struct_column_writer.cpp
   variant_column_writer.cpp)
