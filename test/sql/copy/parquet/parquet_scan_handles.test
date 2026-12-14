@@ -1,0 +1,50 @@
+# name: test/sql/copy/parquet/parquet_scan_handles.test
+# description: A Parquet reader uses one file handle for its footer and all row groups
+# group: [parquet]
+
+require parquet
+
+require noforcestorage
+
+require skip_reload
+
+statement ok
+SET enable_external_file_cache=false
+
+statement ok
+SET threads=4
+
+# The first file supplies the schema. Only the execution reader opens the second file,
+# even when plan verification binds the query more than once.
+statement ok
+COPY (SELECT 0::BIGINT AS v) TO '{TEST_DIR}/scan_schema.parquet'
+
+statement ok
+COPY (SELECT i AS v FROM range(8192) t(i)) TO '{TEST_DIR}/scan_handles.parquet' (ROW_GROUP_SIZE 2048)
+
+foreach disable_prefetch false true
+
+statement ok
+SET disable_parquet_prefetching={disable_prefetch}
+
+statement ok
+CALL enable_logging('FileSystem')
+
+query I
+SELECT sum(v) FROM read_parquet(['{TEST_DIR}/scan_schema.parquet', '{TEST_DIR}/scan_handles.parquet'])
+----
+33550336
+
+statement ok
+CALL disable_logging()
+
+query II
+SELECT count(*) FILTER (WHERE op='OPEN'), count(*) FILTER (WHERE op='CLOSE')
+FROM duckdb_logs_parsed('FileSystem') WHERE parse_filename(path) = 'scan_handles.parquet'
+----
+1	1
+
+statement ok
+CALL truncate_duckdb_logs()
+
+endloop

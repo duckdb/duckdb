@@ -1130,7 +1130,7 @@ void RowGroupCollection::Update(TransactionData transaction, DuckTableEntry &tab
 
 void RowGroupCollection::RemoveFromIndexes(Context &context, TableIndexList &indexes, Vector &row_identifiers,
                                            idx_t count, IndexRemovalType removal_type, optional_idx active_checkpoint,
-                                           VisibilityBound bound) {
+                                           VisibilityBound bound, transaction_t commit_id) {
 	if (count == 0) {
 		return;
 	}
@@ -1167,7 +1167,7 @@ void RowGroupCollection::RemoveFromIndexes(Context &context, TableIndexList &ind
 	}
 	result_chunk.SetCardinalityUnsafe(fetch_chunk.size());
 
-	indexes.RemoveFromIndexes(result_chunk, row_identifiers, removal_type, active_checkpoint, bound);
+	indexes.RemoveFromIndexes(result_chunk, row_identifiers, removal_type, active_checkpoint, bound, commit_id);
 }
 
 void RowGroupCollection::UpdateColumn(TransactionData transaction, DuckTableEntry &table_entry, Vector &row_ids,

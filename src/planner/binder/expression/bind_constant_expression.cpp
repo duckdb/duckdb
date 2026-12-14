@@ -6,7 +6,7 @@
 
 namespace duckdb {
 
-BindResult ExpressionBinder::BindExpression(ConstantExpression &expr, idx_t depth) {
+BindResult ExpressionBinder::BindExpression(const ConstantExpression &expr, idx_t depth) {
 	auto value = expr.GetLiteral().ToValue();
 	if (value.type().id() == LogicalTypeId::DECIMAL) {
 		// a literal wider than the max_decimal_width setting is refused like a wider type: binding it to another type
