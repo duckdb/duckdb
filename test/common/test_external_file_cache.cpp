@@ -20,6 +20,7 @@
 
 #include <chrono>
 #include <condition_variable>
+#include <future>
 #include <thread>
 
 namespace duckdb {
@@ -257,6 +258,57 @@ TEST_CASE("Reads cache exactly the requested bytes", "[external_file_cache]") {
 	}
 	REQUIRE(recording_fs->TakeReads().empty());
 	REQUIRE(CountCachedBlocks(cache) == 2);
+}
+
+TEST_CASE("Resident reads share lookup locks and defer to writers", "[external_file_cache]") {
+	DuckDB db = MakeCacheLocalFilesDB();
+	Connection con(db);
+	REQUIRE(!con.Query("SET external_file_cache_local_max_block_size=4096")->HasError());
+	const auto content = MakeTestContent(3 * 4096);
+	EFCTestFileGuard test_file("test_efc_resident_locks.bin", content);
+	EFCTrackingFileSystem recording_fs;
+	BoundFileSystem cfs_bound(recording_fs, db.instance->GetContext());
+	CachingFileSystem cfs(cfs_bound, *db.instance);
+	auto handle =
+	    cfs.OpenFile(db.instance->GetContext(), MakeTestOpenFileInfo(test_file.GetPath()), ReaderSizedFlags());
+	REQUIRE(ReadFull(*handle, content.size()) == content);
+	recording_fs.TakeReads();
+	auto &cache = db.instance->GetExternalFileCache();
+	auto cached_file = cache.GetOrCreateCachedFile(test_file.GetPath());
+	const bool metadata = GENERATE(false, true);
+	const bool writer = GENERATE(false, true);
+	auto &lock = metadata ? cached_file->meta_lock : cached_file->map_lock;
+	// The probe runs on another thread: recursively locking a shared mutex is undefined.
+	auto probe = [&]() {
+		return handle->TryReadResident(content.size(), 0);
+	};
+	std::future<optional<FileBufferHandleGroup>> reader;
+	std::future_status completion;
+	if (writer) {
+		const annotated_lock_guard<annotated_shared_mutex> guard(lock);
+		reader = std::async(std::launch::async, probe);
+		completion = reader.wait_for(std::chrono::seconds(5));
+	} else {
+		const annotated_shared_lock<annotated_shared_mutex> guard(lock);
+		reader = std::async(std::launch::async, probe);
+		completion = reader.wait_for(std::chrono::seconds(5));
+	}
+	// Release the lock before joining, so a blocking-probe regression fails without deadlocking the test.
+	auto resident = reader.get();
+	REQUIRE(completion == std::future_status::ready);
+	REQUIRE(bool(resident) == !writer);
+	REQUIRE(recording_fs.TakeReads().empty());
+	if (resident) {
+		// Dropping the map after lookup must preserve the retained data and invalidate subsequent probes.
+		cache.DropBlocks(*cached_file);
+		REQUIRE_FALSE(handle->TryReadResident(content.size(), 0));
+		string result(content.size(), '\0');
+		resident->CopyTo(reinterpret_cast<data_ptr_t>(&result[0]), result.size());
+		REQUIRE(result == content);
+	} else {
+		REQUIRE(handle->TryReadResident(content.size(), 0));
+	}
+	REQUIRE(recording_fs.TakeReads().empty());
 }
 
 TEST_CASE("Resident reads require valid bytes throughout the requested range", "[external_file_cache]") {
@@ -1151,7 +1203,7 @@ TEST_CASE("File with freshness deadline but no validators is cached and reused",
 	auto cached_file = cache.GetOrCreateCachedFile(test_file.GetPath());
 	optional<timestamp_t> original_valid_until;
 	{
-		annotated_lock_guard<annotated_mutex> guard(cached_file->meta_lock);
+		annotated_lock_guard<annotated_shared_mutex> guard(cached_file->meta_lock);
 		original_valid_until = cached_file->validation_info.cache_valid_until;
 	}
 
@@ -1166,7 +1218,7 @@ TEST_CASE("File with freshness deadline but no validators is cached and reused",
 	}
 	REQUIRE(CountCachedBlocks(cache) == 1);
 	{
-		annotated_lock_guard<annotated_mutex> guard(cached_file->meta_lock);
+		annotated_lock_guard<annotated_shared_mutex> guard(cached_file->meta_lock);
 		REQUIRE(cached_file->validation_info.cache_valid_until == original_valid_until);
 	}
 }
@@ -1196,7 +1248,7 @@ TEST_CASE("NO_VALIDATION retains and enforces the initial freshness deadline", "
 	auto cached_file = cache.GetOrCreateCachedFile(test_file.GetPath());
 	const auto expired_deadline = timestamp_t(0);
 	{
-		annotated_lock_guard<annotated_mutex> guard(cached_file->meta_lock);
+		annotated_lock_guard<annotated_shared_mutex> guard(cached_file->meta_lock);
 		REQUIRE(cached_file->validation_info.cache_valid_until != nullopt);
 		cached_file->validation_info.cache_valid_until = expired_deadline;
 	}
@@ -1210,7 +1262,7 @@ TEST_CASE("NO_VALIDATION retains and enforces the initial freshness deadline", "
 
 	// Validate cache metadata.
 	{
-		annotated_lock_guard<annotated_mutex> guard(cached_file->meta_lock);
+		annotated_lock_guard<annotated_shared_mutex> guard(cached_file->meta_lock);
 		REQUIRE(cached_file->validation_info.cache_valid_until != nullopt);
 		REQUIRE(*cached_file->validation_info.cache_valid_until != expired_deadline);
 	}
@@ -1287,7 +1339,7 @@ TEST_CASE("Long-lived handle does not use cache after the freshness deadline", "
 
 	auto cached_file = cache.GetOrCreateCachedFile(test_file.GetPath());
 	{
-		annotated_lock_guard<annotated_mutex> guard(cached_file->meta_lock);
+		annotated_lock_guard<annotated_shared_mutex> guard(cached_file->meta_lock);
 		cached_file->validation_info.cache_valid_until = timestamp_t(Timestamp::GetCurrentTimestamp().value - 1);
 	}
 
@@ -1316,7 +1368,7 @@ TEST_CASE("Long-lived handle with validators stops using cache after the freshne
 
 	auto cached_file = cache.GetOrCreateCachedFile(test_file.GetPath());
 	{
-		annotated_lock_guard<annotated_mutex> guard(cached_file->meta_lock);
+		annotated_lock_guard<annotated_shared_mutex> guard(cached_file->meta_lock);
 		cached_file->validation_info.cache_valid_until = timestamp_t(Timestamp::GetCurrentTimestamp().value - 1);
 	}
 	WriteTestContent(test_file.GetPath(), content_b);
@@ -1436,7 +1488,7 @@ TEST_CASE("Cache-only reads do not undo a renewed freshness deadline", "[externa
 	REQUIRE(lazy->TryReadResident(content.size(), 0));
 	REQUIRE(ReadFull(*lazy, content.size()) == content);
 	auto cached = db.instance->GetExternalFileCache().GetOrCreateCachedFile(file.GetPath());
-	annotated_lock_guard<annotated_mutex> guard(cached->meta_lock);
+	annotated_lock_guard<annotated_shared_mutex> guard(cached->meta_lock);
 	REQUIRE(cached->validation_info.cache_valid_until);
 	REQUIRE(*cached->validation_info.cache_valid_until == fs.cache_valid_until);
 	REQUIRE(fs.stats_count == 2);
@@ -1469,7 +1521,7 @@ TEST_CASE("Resident reads defer validator and deadline reconciliation to the ord
 	auto &cache = db.instance->GetExternalFileCache();
 	auto cached = cache.GetOrCreateCachedFile(file.GetPath());
 	{
-		annotated_lock_guard<annotated_mutex> guard(cached->meta_lock);
+		annotated_lock_guard<annotated_shared_mutex> guard(cached->meta_lock);
 		REQUIRE(cached->validation_info.version_tag == fs.version_tag);
 		REQUIRE(cached->validation_info.cache_valid_until == optional<timestamp_t>(fs.cache_valid_until));
 	}
@@ -1479,7 +1531,7 @@ TEST_CASE("Resident reads defer validator and deadline reconciliation to the ord
 	// A failed resident attempt leaves the normal read to apply its policy.
 	REQUIRE(ReadFull(*initial, content.size()) == content);
 	{
-		annotated_lock_guard<annotated_mutex> guard(cached->meta_lock);
+		annotated_lock_guard<annotated_shared_mutex> guard(cached->meta_lock);
 		REQUIRE(cached->validation_info.version_tag == "v1");
 		REQUIRE(cached->validation_info.cache_valid_until == optional<timestamp_t>(initial_deadline));
 	}
@@ -1737,7 +1789,7 @@ TEST_CASE("Metadata eviction stops when enough memory is reclaimed", "[external_
 	// The newest files keep their metadata; looking up an evicted file creates an empty one.
 	for (idx_t i = 0; i < FILE_COUNT; i++) {
 		auto file = cache.GetOrCreateCachedFile(StringUtil::Format("metadata-eviction-%02llu", i));
-		const annotated_lock_guard<annotated_mutex> guard(file->map_lock);
+		const annotated_lock_guard<annotated_shared_mutex> guard(file->map_lock);
 		REQUIRE(file->blocks.size() == (i < EVICT_COUNT ? 0 : block_count));
 	}
 }
@@ -1772,7 +1824,7 @@ TEST_CASE("Metadata eviction accounts for files retained by readers", "[external
 	REQUIRE(buffer_pool.GetUsedMemory() == limit);
 	REQUIRE(cache.GetCachedFileCount() == 1);
 	{
-		const annotated_lock_guard<annotated_mutex> guard(retained_file->map_lock);
+		const annotated_lock_guard<annotated_shared_mutex> guard(retained_file->map_lock);
 		REQUIRE(retained_file->blocks.size() == BLOCK_COUNT);
 	}
 

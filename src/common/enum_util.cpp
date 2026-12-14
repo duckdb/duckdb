@@ -99,6 +99,7 @@
 #include "duckdb/common/file_buffer.hpp"
 #include "duckdb/common/file_open_flags.hpp"
 #include "duckdb/common/filename_pattern.hpp"
+#include "duckdb/common/gzip/deflate.hpp"
 #include "duckdb/common/multi_file/multi_file_data.hpp"
 #include "duckdb/common/multi_file/multi_file_list.hpp"
 #include "duckdb/common/multi_file/multi_file_options.hpp"
@@ -140,6 +141,7 @@
 #include "duckdb/execution/operator/set/physical_cte.hpp"
 #include "duckdb/execution/operator/set/physical_recursive_cte.hpp"
 #include "duckdb/execution/operator/set/physical_recursive_cte_state.hpp"
+#include "duckdb/execution/operator/set/recursive_cte_scheduling.hpp"
 #include "duckdb/execution/physical_operator.hpp"
 #include "duckdb/execution/physical_table_scan_enum.hpp"
 #include "duckdb/execution/reservoir_sample.hpp"
@@ -182,9 +184,9 @@
 #include "duckdb/optimizer/aggregate_rewrite.hpp"
 #include "duckdb/optimizer/build_probe_side_optimizer.hpp"
 #include "duckdb/optimizer/compressed_materialization.hpp"
-#include "duckdb/optimizer/distinctness.hpp"
 #include "duckdb/optimizer/join_order/join_order_operator.hpp"
 #include "duckdb/optimizer/join_simplification.hpp"
+#include "duckdb/optimizer/relation_properties.hpp"
 #include "duckdb/optimizer/relation_statistics/relation_statistics.hpp"
 #include "duckdb/optimizer/remove_unused_columns.hpp"
 #include "duckdb/optimizer/rule/like_optimizations.hpp"
@@ -322,6 +324,25 @@ const char* EnumUtil::ToChars<ARTScanProgress>(ARTScanProgress value) {
 template<>
 ARTScanProgress EnumUtil::FromString<ARTScanProgress>(const char *value) {
 	return static_cast<ARTScanProgress>(StringUtil::StringToEnum(GetARTScanProgressValues(), 2, "ARTScanProgress", value));
+}
+
+const StringUtil::EnumStringLiteral *GetARTScanTypeValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(ARTScanType::EQUALITY), "EQUALITY" },
+		{ static_cast<uint32_t>(ARTScanType::RANGE), "RANGE" },
+		{ static_cast<uint32_t>(ARTScanType::BATCH_EQUALITY), "BATCH_EQUALITY" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<ARTScanType>(ARTScanType value) {
+	return StringUtil::EnumToString(GetARTScanTypeValues(), 3, "ARTScanType", static_cast<uint32_t>(value));
+}
+
+template<>
+ARTScanType EnumUtil::FromString<ARTScanType>(const char *value) {
+	return static_cast<ARTScanType>(StringUtil::StringToEnum(GetARTScanTypeValues(), 3, "ARTScanType", value));
 }
 
 const StringUtil::EnumStringLiteral *GetARTSearchResultValues() {
@@ -2320,19 +2341,20 @@ const StringUtil::EnumStringLiteral *GetExceptionTypeValues() {
 		{ static_cast<uint32_t>(ExceptionType::SEQUENCE), "SEQUENCE" },
 		{ static_cast<uint32_t>(ExceptionType::INVALID_CONFIGURATION), "INVALID_CONFIGURATION" },
 		{ static_cast<uint32_t>(ExceptionType::DATA_CORRUPTION), "DATA_CORRUPTION" },
-		{ static_cast<uint32_t>(ExceptionType::RESOURCE_IN_USE), "RESOURCE_IN_USE" }
+		{ static_cast<uint32_t>(ExceptionType::RESOURCE_IN_USE), "RESOURCE_IN_USE" },
+		{ static_cast<uint32_t>(ExceptionType::FILE_NOT_FOUND), "FILE_NOT_FOUND" }
 	};
 	return values;
 }
 
 template<>
 const char* EnumUtil::ToChars<ExceptionType>(ExceptionType value) {
-	return StringUtil::EnumToString(GetExceptionTypeValues(), 45, "ExceptionType", static_cast<uint32_t>(value));
+	return StringUtil::EnumToString(GetExceptionTypeValues(), 46, "ExceptionType", static_cast<uint32_t>(value));
 }
 
 template<>
 ExceptionType EnumUtil::FromString<ExceptionType>(const char *value) {
-	return static_cast<ExceptionType>(StringUtil::StringToEnum(GetExceptionTypeValues(), 45, "ExceptionType", value));
+	return static_cast<ExceptionType>(StringUtil::StringToEnum(GetExceptionTypeValues(), 46, "ExceptionType", value));
 }
 
 const StringUtil::EnumStringLiteral *GetExplainOutputTypeValues() {
@@ -2434,6 +2456,7 @@ const StringUtil::EnumStringLiteral *GetExpressionClassValues() {
 		{ static_cast<uint32_t>(ExpressionClass::BOUND_UNNEST), "BOUND_UNNEST" },
 		{ static_cast<uint32_t>(ExpressionClass::BOUND_LAMBDA), "BOUND_LAMBDA" },
 		{ static_cast<uint32_t>(ExpressionClass::BOUND_LAMBDA_REF), "BOUND_LAMBDA_REF" },
+		{ static_cast<uint32_t>(ExpressionClass::BOUND_CASE_OPERAND), "BOUND_CASE_OPERAND" },
 		{ static_cast<uint32_t>(ExpressionClass::BOUND_EXPANDED), "BOUND_EXPANDED" }
 	};
 	return values;
@@ -2441,12 +2464,12 @@ const StringUtil::EnumStringLiteral *GetExpressionClassValues() {
 
 template<>
 const char* EnumUtil::ToChars<ExpressionClass>(ExpressionClass value) {
-	return StringUtil::EnumToString(GetExpressionClassValues(), 41, "ExpressionClass", static_cast<uint32_t>(value));
+	return StringUtil::EnumToString(GetExpressionClassValues(), 42, "ExpressionClass", static_cast<uint32_t>(value));
 }
 
 template<>
 ExpressionClass EnumUtil::FromString<ExpressionClass>(const char *value) {
-	return static_cast<ExpressionClass>(StringUtil::StringToEnum(GetExpressionClassValues(), 41, "ExpressionClass", value));
+	return static_cast<ExpressionClass>(StringUtil::StringToEnum(GetExpressionClassValues(), 42, "ExpressionClass", value));
 }
 
 const StringUtil::EnumStringLiteral *GetExpressionDepthKindValues() {
@@ -2569,19 +2592,20 @@ const StringUtil::EnumStringLiteral *GetExpressionTypeValues() {
 		{ static_cast<uint32_t>(ExpressionType::LAMBDA), "LAMBDA" },
 		{ static_cast<uint32_t>(ExpressionType::POSITIONAL_REFERENCE), "POSITIONAL_REFERENCE" },
 		{ static_cast<uint32_t>(ExpressionType::BOUND_LAMBDA_REF), "BOUND_LAMBDA_REF" },
-		{ static_cast<uint32_t>(ExpressionType::BOUND_EXPANDED), "BOUND_EXPANDED" }
+		{ static_cast<uint32_t>(ExpressionType::BOUND_EXPANDED), "BOUND_EXPANDED" },
+		{ static_cast<uint32_t>(ExpressionType::CASE_OPERAND), "CASE_OPERAND" }
 	};
 	return values;
 }
 
 template<>
 const char* EnumUtil::ToChars<ExpressionType>(ExpressionType value) {
-	return StringUtil::EnumToString(GetExpressionTypeValues(), 79, "ExpressionType", static_cast<uint32_t>(value));
+	return StringUtil::EnumToString(GetExpressionTypeValues(), 80, "ExpressionType", static_cast<uint32_t>(value));
 }
 
 template<>
 ExpressionType EnumUtil::FromString<ExpressionType>(const char *value) {
-	return static_cast<ExpressionType>(StringUtil::StringToEnum(GetExpressionTypeValues(), 79, "ExpressionType", value));
+	return static_cast<ExpressionType>(StringUtil::StringToEnum(GetExpressionTypeValues(), 80, "ExpressionType", value));
 }
 
 const StringUtil::EnumStringLiteral *GetExtensionABITypeValues() {
@@ -3319,6 +3343,28 @@ HTTPClientCachePolicy EnumUtil::FromString<HTTPClientCachePolicy>(const char *va
 	return static_cast<HTTPClientCachePolicy>(StringUtil::StringToEnum(GetHTTPClientCachePolicyValues(), 2, "HTTPClientCachePolicy", value));
 }
 
+const StringUtil::EnumStringLiteral *GetHTTPRequestErrorTypeValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(HTTPRequestErrorType::NONE), "NONE" },
+		{ static_cast<uint32_t>(HTTPRequestErrorType::UNKNOWN), "UNKNOWN" },
+		{ static_cast<uint32_t>(HTTPRequestErrorType::TIMEOUT), "TIMEOUT" },
+		{ static_cast<uint32_t>(HTTPRequestErrorType::CONNECT), "CONNECT" },
+		{ static_cast<uint32_t>(HTTPRequestErrorType::TLS), "TLS" },
+		{ static_cast<uint32_t>(HTTPRequestErrorType::TRANSPORT), "TRANSPORT" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<HTTPRequestErrorType>(HTTPRequestErrorType value) {
+	return StringUtil::EnumToString(GetHTTPRequestErrorTypeValues(), 6, "HTTPRequestErrorType", static_cast<uint32_t>(value));
+}
+
+template<>
+HTTPRequestErrorType EnumUtil::FromString<HTTPRequestErrorType>(const char *value) {
+	return static_cast<HTTPRequestErrorType>(StringUtil::StringToEnum(GetHTTPRequestErrorTypeValues(), 6, "HTTPRequestErrorType", value));
+}
+
 const StringUtil::EnumStringLiteral *GetHTTPRetryOutcomeOwnerValues() {
 	static constexpr StringUtil::EnumStringLiteral values[] {
 		{ static_cast<uint32_t>(HTTPRetryOutcomeOwner::STATUS), "STATUS" },
@@ -3590,6 +3636,26 @@ const char* EnumUtil::ToChars<IndexDeltaType>(IndexDeltaType value) {
 template<>
 IndexDeltaType EnumUtil::FromString<IndexDeltaType>(const char *value) {
 	return static_cast<IndexDeltaType>(StringUtil::StringToEnum(GetIndexDeltaTypeValues(), 3, "IndexDeltaType", value));
+}
+
+const StringUtil::EnumStringLiteral *GetInflateStatusValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(InflateStatus::NEED_INPUT), "NEED_INPUT" },
+		{ static_cast<uint32_t>(InflateStatus::NEED_OUTPUT), "NEED_OUTPUT" },
+		{ static_cast<uint32_t>(InflateStatus::STREAM_END), "STREAM_END" },
+		{ static_cast<uint32_t>(InflateStatus::DATA_ERROR), "DATA_ERROR" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<InflateStatus>(InflateStatus value) {
+	return StringUtil::EnumToString(GetInflateStatusValues(), 4, "InflateStatus", static_cast<uint32_t>(value));
+}
+
+template<>
+InflateStatus EnumUtil::FromString<InflateStatus>(const char *value) {
+	return static_cast<InflateStatus>(StringUtil::StringToEnum(GetInflateStatusValues(), 4, "InflateStatus", value));
 }
 
 const StringUtil::EnumStringLiteral *GetInsertColumnOrderValues() {
@@ -6067,19 +6133,20 @@ const StringUtil::EnumStringLiteral *GetRequestTypeValues() {
 		{ static_cast<uint32_t>(RequestType::HEAD_REQUEST), "HEAD" },
 		{ static_cast<uint32_t>(RequestType::DELETE_REQUEST), "DELETE" },
 		{ static_cast<uint32_t>(RequestType::POST_REQUEST), "POST" },
-		{ static_cast<uint32_t>(RequestType::OPTIONS_REQUEST), "OPTIONS" }
+		{ static_cast<uint32_t>(RequestType::OPTIONS_REQUEST), "OPTIONS" },
+		{ static_cast<uint32_t>(RequestType::PATCH_REQUEST), "PATCH" }
 	};
 	return values;
 }
 
 template<>
 const char* EnumUtil::ToChars<RequestType>(RequestType value) {
-	return StringUtil::EnumToString(GetRequestTypeValues(), 6, "RequestType", static_cast<uint32_t>(value));
+	return StringUtil::EnumToString(GetRequestTypeValues(), 7, "RequestType", static_cast<uint32_t>(value));
 }
 
 template<>
 RequestType EnumUtil::FromString<RequestType>(const char *value) {
-	return static_cast<RequestType>(StringUtil::StringToEnum(GetRequestTypeValues(), 6, "RequestType", value));
+	return static_cast<RequestType>(StringUtil::StringToEnum(GetRequestTypeValues(), 7, "RequestType", value));
 }
 
 const StringUtil::EnumStringLiteral *GetResultLifetimeValues() {
@@ -6106,19 +6173,20 @@ const StringUtil::EnumStringLiteral *GetResultModifierTypeValues() {
 		{ static_cast<uint32_t>(ResultModifierType::LIMIT_MODIFIER), "LIMIT_MODIFIER" },
 		{ static_cast<uint32_t>(ResultModifierType::ORDER_MODIFIER), "ORDER_MODIFIER" },
 		{ static_cast<uint32_t>(ResultModifierType::DISTINCT_MODIFIER), "DISTINCT_MODIFIER" },
-		{ static_cast<uint32_t>(ResultModifierType::LEGACY_LIMIT_PERCENT_MODIFIER), "LEGACY_LIMIT_PERCENT_MODIFIER" }
+		{ static_cast<uint32_t>(ResultModifierType::LEGACY_LIMIT_PERCENT_MODIFIER), "LEGACY_LIMIT_PERCENT_MODIFIER" },
+		{ static_cast<uint32_t>(ResultModifierType::LIMIT_BY_MODIFIER), "LIMIT_BY_MODIFIER" }
 	};
 	return values;
 }
 
 template<>
 const char* EnumUtil::ToChars<ResultModifierType>(ResultModifierType value) {
-	return StringUtil::EnumToString(GetResultModifierTypeValues(), 4, "ResultModifierType", static_cast<uint32_t>(value));
+	return StringUtil::EnumToString(GetResultModifierTypeValues(), 5, "ResultModifierType", static_cast<uint32_t>(value));
 }
 
 template<>
 ResultModifierType EnumUtil::FromString<ResultModifierType>(const char *value) {
-	return static_cast<ResultModifierType>(StringUtil::StringToEnum(GetResultModifierTypeValues(), 4, "ResultModifierType", value));
+	return static_cast<ResultModifierType>(StringUtil::StringToEnum(GetResultModifierTypeValues(), 5, "ResultModifierType", value));
 }
 
 const StringUtil::EnumStringLiteral *GetResultOrderingValues() {

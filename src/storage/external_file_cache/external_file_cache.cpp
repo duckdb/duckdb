@@ -132,7 +132,7 @@ static idx_t CountSmallAvailableBlocksLocked(const map<idx_t, shared_ptr<CacheBl
 
 idx_t ExternalFileCache::CountSmallAvailableBlocks(CachedFile &cached_file, idx_t location, idx_t nr_bytes,
                                                    idx_t max_block_size) {
-	const annotated_lock_guard<annotated_mutex> map_guard(cached_file.map_lock);
+	const annotated_shared_lock<annotated_shared_mutex> map_guard(cached_file.map_lock);
 	return CountSmallAvailableBlocksLocked(cached_file.blocks, location, location + nr_bytes, max_block_size);
 }
 
@@ -158,7 +158,7 @@ static bool IsRangeAvailableLocked(const map<idx_t, shared_ptr<CacheBlock>> &blo
 }
 
 bool ExternalFileCache::IsRangeAvailable(CachedFile &cached_file, idx_t location, idx_t nr_bytes) {
-	const annotated_lock_guard<annotated_mutex> map_guard(cached_file.map_lock);
+	const annotated_shared_lock<annotated_shared_mutex> map_guard(cached_file.map_lock);
 	return IsRangeAvailableLocked(cached_file.blocks, location, location + nr_bytes);
 }
 
@@ -183,14 +183,33 @@ vector<shared_ptr<CacheBlock>> ExternalFileCache::AcquireBlocks(CachedFile &cach
 	D_ASSERT(max_block_size > 0);
 	const idx_t end = location + nr_bytes;
 
-	annotated_unique_lock<annotated_mutex> map_guard(cached_file.map_lock, std::defer_lock);
 	if (lookup == BlockLookup::EXISTING_ONLY) {
+		const auto &file = cached_file;
+		annotated_shared_lock<annotated_shared_mutex> map_guard(file.map_lock, std::defer_lock);
 		if (!map_guard.try_lock()) {
 			return {};
 		}
-	} else {
-		map_guard.lock();
+		auto it = file.blocks.upper_bound(location);
+		if (it != file.blocks.begin()) {
+			--it;
+		}
+		vector<shared_ptr<CacheBlock>> result;
+		idx_t pos = location;
+		for (; it != file.blocks.end() && pos < end; ++it) {
+			const auto block_end = it->first + it->second->size;
+			if (block_end <= pos) {
+				continue;
+			}
+			if (it->first > pos) {
+				return {};
+			}
+			result.push_back(it->second);
+			pos = block_end;
+		}
+		return pos >= end ? std::move(result) : vector<shared_ptr<CacheBlock>> {};
 	}
+
+	const annotated_lock_guard<annotated_shared_mutex> map_guard(cached_file.map_lock);
 	auto &blocks = cached_file.blocks;
 	// smaller cached blocks between two gaps are re-fetched with them when that saves a request; within the ranges a
 	// read asks for (a column chunk read whole after point lookups left pages of it in the cache) that holds for
@@ -214,7 +233,7 @@ vector<shared_ptr<CacheBlock>> ExternalFileCache::AcquireBlocks(CachedFile &cach
 	idx_t pos = location;
 	while (pos < end) {
 		if (it != blocks.end() && it->first <= pos) {
-			if (lookup == BlockLookup::EXISTING_ONLY || !IsDroppedBlock(*it->second) || it->second.use_count() > 1) {
+			if (!IsDroppedBlock(*it->second) || it->second.use_count() > 1) {
 				result.push_back(it->second);
 				pos = it->first + it->second->size;
 				++it;
@@ -222,9 +241,6 @@ vector<shared_ptr<CacheBlock>> ExternalFileCache::AcquireBlocks(CachedFile &cach
 			}
 			// re-fetch a dropped block only as far as this read needs it
 			it = blocks.erase(it);
-		}
-		if (lookup == BlockLookup::EXISTING_ONLY) {
-			return {};
 		}
 		// create blocks for the missing bytes up to the next cached block
 		idx_t gap_end = it == blocks.end() ? end : MinValue(end, it->first);
@@ -253,21 +269,19 @@ vector<shared_ptr<CacheBlock>> ExternalFileCache::AcquireBlocks(CachedFile &cach
 			pos += size;
 		}
 	}
-	if (lookup == BlockLookup::CREATE_MISSING) {
-		cached_file.UpdateBlockReservation();
-	}
+	cached_file.UpdateBlockReservation();
 	return result;
 }
 
 void ExternalFileCache::DropBlocks(CachedFile &cached_file) {
-	const annotated_lock_guard<annotated_mutex> map_guard(cached_file.map_lock);
+	const annotated_lock_guard<annotated_shared_mutex> map_guard(cached_file.map_lock);
 	cached_file.blocks.clear();
 	cached_file.content_generation++;
 	cached_file.UpdateBlockReservation();
 }
 
 idx_t ExternalFileCache::GetContentGeneration(CachedFile &cached_file) {
-	const annotated_lock_guard<annotated_mutex> map_guard(cached_file.map_lock);
+	const annotated_shared_lock<annotated_shared_mutex> map_guard(cached_file.map_lock);
 	return cached_file.content_generation;
 }
 
@@ -389,7 +403,7 @@ vector<CachedFileInformation> ExternalFileCache::GetCachedFileInformation() cons
 			continue;
 		}
 		auto file = entry->GetCachedFile();
-		const annotated_lock_guard<annotated_mutex> map_guard(file->map_lock);
+		const annotated_shared_lock<annotated_shared_mutex> map_guard(file->map_lock);
 		for (const auto &block_entry : file->blocks) {
 			const auto &block = *block_entry.second;
 

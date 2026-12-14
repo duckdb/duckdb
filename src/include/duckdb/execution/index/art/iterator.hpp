@@ -83,7 +83,7 @@ struct RowIdSetOutput {
 	}
 };
 
-//! Stores Row IDs in an unsafe_vector with sorting and deduplication.
+//! Stores Row IDs in an unsafe_vector, deduplicating them when the capacity is reached.
 class RowIdVectorOutput {
 public:
 	explicit RowIdVectorOutput(idx_t capacity);
@@ -93,10 +93,10 @@ public:
 		// No-op: we don't need keys for row ID output.
 	}
 
-	//! Clear all collection state while retaining reusable vector storage.
-	void Reset();
-	//! Normalize and transfer ownership of the contiguous Row IDs.
-	unsafe_vector<row_t> TakeRows();
+	//! The Row IDs collected so far, unordered and possibly repeated.
+	const unsafe_vector<row_t> &Rows() const {
+		return row_ids;
+	}
 
 private:
 	void Normalize();

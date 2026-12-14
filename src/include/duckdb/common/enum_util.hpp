@@ -38,6 +38,8 @@ enum class ARTScanNodeResult : uint8_t;
 
 enum class ARTScanProgress : uint8_t;
 
+enum class ARTScanType : uint8_t;
+
 enum class ARTSearchResult : uint8_t;
 
 enum class ARTSerializationFormat : uint8_t;
@@ -318,6 +320,8 @@ enum class HLLStorageType : uint8_t;
 
 enum class HTTPClientCachePolicy : uint8_t;
 
+enum class HTTPRequestErrorType : uint8_t;
+
 enum class HTTPRetryOutcomeOwner : uint8_t;
 
 enum class HTTPStatusCode : uint16_t;
@@ -339,6 +343,8 @@ enum class IndexCheckpointMode : uint8_t;
 enum class IndexConstraintType : uint8_t;
 
 enum class IndexDeltaType : uint8_t;
+
+enum class InflateStatus : uint8_t;
 
 enum class InsertColumnOrder : uint8_t;
 
@@ -749,6 +755,9 @@ const char* EnumUtil::ToChars<ARTScanNodeResult>(ARTScanNodeResult value);
 
 template<>
 const char* EnumUtil::ToChars<ARTScanProgress>(ARTScanProgress value);
+
+template<>
+const char* EnumUtil::ToChars<ARTScanType>(ARTScanType value);
 
 template<>
 const char* EnumUtil::ToChars<ARTSearchResult>(ARTSearchResult value);
@@ -1171,6 +1180,9 @@ template<>
 const char* EnumUtil::ToChars<HTTPClientCachePolicy>(HTTPClientCachePolicy value);
 
 template<>
+const char* EnumUtil::ToChars<HTTPRequestErrorType>(HTTPRequestErrorType value);
+
+template<>
 const char* EnumUtil::ToChars<HTTPRetryOutcomeOwner>(HTTPRetryOutcomeOwner value);
 
 template<>
@@ -1202,6 +1214,9 @@ const char* EnumUtil::ToChars<IndexConstraintType>(IndexConstraintType value);
 
 template<>
 const char* EnumUtil::ToChars<IndexDeltaType>(IndexDeltaType value);
+
+template<>
+const char* EnumUtil::ToChars<InflateStatus>(InflateStatus value);
 
 template<>
 const char* EnumUtil::ToChars<InsertColumnOrder>(InsertColumnOrder value);
@@ -1814,6 +1829,9 @@ template<>
 ARTScanProgress EnumUtil::FromString<ARTScanProgress>(const char *value);
 
 template<>
+ARTScanType EnumUtil::FromString<ARTScanType>(const char *value);
+
+template<>
 ARTSearchResult EnumUtil::FromString<ARTSearchResult>(const char *value);
 
 template<>
@@ -2234,6 +2252,9 @@ template<>
 HTTPClientCachePolicy EnumUtil::FromString<HTTPClientCachePolicy>(const char *value);
 
 template<>
+HTTPRequestErrorType EnumUtil::FromString<HTTPRequestErrorType>(const char *value);
+
+template<>
 HTTPRetryOutcomeOwner EnumUtil::FromString<HTTPRetryOutcomeOwner>(const char *value);
 
 template<>
@@ -2265,6 +2286,9 @@ IndexConstraintType EnumUtil::FromString<IndexConstraintType>(const char *value)
 
 template<>
 IndexDeltaType EnumUtil::FromString<IndexDeltaType>(const char *value);
+
+template<>
+InflateStatus EnumUtil::FromString<InflateStatus>(const char *value);
 
 template<>
 InsertColumnOrder EnumUtil::FromString<InsertColumnOrder>(const char *value);
