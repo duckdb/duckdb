@@ -61,9 +61,8 @@ static vector<VariantPathComponent> GetVariantExtractPath(const ColumnIndex &ind
 // Variant Column Reader
 //===--------------------------------------------------------------------===//
 //! A 'ColumnIndex' without a pushed-down extract, for the constructor that does not take one
-static const ColumnIndex &NoExtractColumnIndex() {
-	static const ColumnIndex no_extract;
-	return no_extract;
+static ColumnIndex NoExtractColumnIndex() {
+	return ColumnIndex();
 }
 
 VariantColumnReader::VariantColumnReader(ClientContext &context, const ParquetReader &reader,
