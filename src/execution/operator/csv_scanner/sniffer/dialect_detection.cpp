@@ -135,12 +135,7 @@ DialectCandidates::DialectCandidates(const CSVStateMachineOptions &options) {
 void CSVSniffer::GenerateStateMachineSearchSpace(vector<unique_ptr<ColumnCountScanner>> &column_count_scanners,
                                                  const DialectCandidates &dialect_candidates) {
 	// Generate state machines for all option combinations
-	NewLineIdentifier new_line_id;
-	if (options.dialect_options.state_machine_options.new_line.IsSetByUser()) {
-		new_line_id = options.dialect_options.state_machine_options.new_line.GetValue();
-	} else {
-		new_line_id = DetectNewLineDelimiter(*buffer_manager);
-	}
+	const bool new_line_set_by_user = options.dialect_options.state_machine_options.new_line.IsSetByUser();
 	CSVIterator first_iterator;
 	bool iterator_set = false;
 	for (const auto &comment : dialect_candidates.comment_candidates) {
@@ -148,8 +143,13 @@ void CSVSniffer::GenerateStateMachineSearchSpace(vector<unique_ptr<ColumnCountSc
 			for (const auto &delimiter : dialect_candidates.delim_candidates) {
 				D_ASSERT(buffer_manager);
 				CSVStateMachineOptions state_machine_options(
-				    delimiter, quote_escape_candidate.quote, quote_escape_candidate.escape, comment, new_line_id,
+				    delimiter, quote_escape_candidate.quote, quote_escape_candidate.escape, comment,
+				    options.dialect_options.state_machine_options.new_line.GetValue(),
 				    options.dialect_options.state_machine_options.strict_mode.GetValue());
+				if (!new_line_set_by_user) {
+					state_machine_options.new_line =
+					    DetectNewLineDelimiter(*buffer_manager, state_machine_cache, state_machine_options);
+				}
 				auto sniffing_state_machine =
 				    make_shared_ptr<CSVStateMachine>(options, state_machine_options, state_machine_cache);
 				if (options.dialect_options.skip_rows.IsSetByUser()) {
@@ -575,21 +575,55 @@ void CSVSniffer::RefineCandidates() {
 	}
 }
 
-NewLineIdentifier CSVSniffer::DetectNewLineDelimiter(CSVBufferManager &buffer_manager) {
+NewLineIdentifier CSVSniffer::DetectNewLineDelimiter(CSVBufferManager &buffer_manager,
+                                                     CSVStateMachineCache &state_machine_cache,
+                                                     const CSVStateMachineOptions &candidate_options) {
+	auto probe_options = candidate_options;
+	probe_options.new_line = NewLineIdentifier::NOT_SET;
+	const auto &transition_array = state_machine_cache.Get(probe_options);
+
 	// Get first buffer
 	auto buffer = buffer_manager.GetBuffer(0);
 	auto buffer_ptr = buffer->Ptr();
 	bool carriage_return = false;
 	bool n = false;
+	bool raw_cr = false;
+	bool raw_n = false;
+	bool raw_done = false;
+	CSVState cur_state = CSVState::NOT_SET;
 	for (idx_t i = 0; i < buffer->actual_size; i++) {
-		if (buffer_ptr[i] == '\r') {
-			carriage_return = true;
-		} else if (buffer_ptr[i] == '\n') {
-			n = true;
-			break;
+		char c = buffer_ptr[i];
+		if (!raw_done) {
+			if (c == '\r') {
+				raw_cr = true;
+			} else if (c == '\n') {
+				raw_n = true;
+				raw_done = true;
+			} else if (raw_cr) {
+				raw_done = true;
+			}
+		}
+		CSVState prev_state = cur_state;
+		cur_state = transition_array[static_cast<uint8_t>(c)][static_cast<uint8_t>(cur_state)];
+		if (prev_state == CSVState::UNQUOTED_ESCAPE && c == '\r' && i + 1 < buffer->actual_size &&
+		    buffer_ptr[i + 1] == '\n') {
+			// Only CARRY_ON handles escaped CRLF (ESCAPED_RETURN) while still splitting bare LF.
+			return NewLineIdentifier::CARRY_ON;
+		}
+		if (cur_state == CSVState::RECORD_SEPARATOR) {
+			if (c == '\r') {
+				carriage_return = true;
+			} else if (c == '\n') {
+				n = true;
+				break;
+			}
 		} else if (carriage_return) {
 			break;
 		}
+	}
+	if (!carriage_return && !n && (raw_cr || raw_n)) {
+		carriage_return = raw_cr;
+		n = raw_n;
 	}
 	if (carriage_return && n) {
 		return NewLineIdentifier::CARRY_ON;
