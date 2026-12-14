@@ -131,9 +131,9 @@ struct WindowPeerExecutor : public WindowExecutor {
 	                                             const ValidityMask &order_mask);
 
 	//! Streaming APIs
-	static bool CanStream(ClientContext &client, const BoundWindowExpression &wexpr, int64_t &delta) {
+	static WindowStreaming CanStream(ClientContext &client, const BoundWindowExpression &wexpr, int64_t &delta) {
 		delta = 0;
-		return true;
+		return WindowStreaming::SERIAL;
 	}
 	static void StreamData(ExecutionContext &context, DataChunk &input, DataChunk &delayed, idx_t delayed_capacity,
 	                       Vector &result, WindowExecutorStreamingState &state) {
@@ -172,8 +172,9 @@ struct WindowRankExecutor : public WindowPeerExecutor {
 	                    idx_t row_idx, OperatorSinkInput &sink);
 
 	//! Streaming APIs
-	static unique_ptr<WindowExecutorStreamingState> GetStreamingState(ClientContext &client, DataChunk &input,
-	                                                                  const BoundWindowExpression &wexpr) {
+	static unique_ptr<WindowExecutorStreamingState>
+	GetStreamingState(ClientContext &client, DataChunk &input, const BoundWindowExpression &wexpr,
+	                  optional_ptr<WindowExecutorStreamingGlobalState>) {
 		return make_uniq<WindowPeerStreamingState>(Value((int64_t)1));
 	}
 };
@@ -270,8 +271,9 @@ struct WindowDenseRankExecutor : public WindowPeerExecutor {
 	                    idx_t row_idx, OperatorSinkInput &sink);
 
 	//! Streaming APIs
-	static unique_ptr<WindowExecutorStreamingState> GetStreamingState(ClientContext &client, DataChunk &input,
-	                                                                  const BoundWindowExpression &wexpr) {
+	static unique_ptr<WindowExecutorStreamingState>
+	GetStreamingState(ClientContext &client, DataChunk &input, const BoundWindowExpression &wexpr,
+	                  optional_ptr<WindowExecutorStreamingGlobalState>) {
 		return make_uniq<WindowPeerStreamingState>(Value((int64_t)1));
 	}
 };
@@ -383,8 +385,9 @@ struct WindowPercentRankExecutor : public WindowPeerExecutor {
 	                    idx_t row_idx, OperatorSinkInput &sink);
 
 	//! Streaming APIs
-	static unique_ptr<WindowExecutorStreamingState> GetStreamingState(ClientContext &client, DataChunk &input,
-	                                                                  const BoundWindowExpression &wexpr) {
+	static unique_ptr<WindowExecutorStreamingState>
+	GetStreamingState(ClientContext &client, DataChunk &input, const BoundWindowExpression &wexpr,
+	                  optional_ptr<WindowExecutorStreamingGlobalState>) {
 		return make_uniq<WindowPeerStreamingState>(Value((double)0));
 	}
 };

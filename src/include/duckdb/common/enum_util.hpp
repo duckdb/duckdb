@@ -740,6 +740,8 @@ enum class WindowExcludeMode : uint8_t;
 
 enum class WindowMergeSortStage : uint8_t;
 
+enum class WindowStreaming : uint8_t;
+
 
 template<>
 const char* EnumUtil::ToChars<ARTConflictType>(ARTConflictType value);
@@ -1803,6 +1805,9 @@ const char* EnumUtil::ToChars<WindowExcludeMode>(WindowExcludeMode value);
 template<>
 const char* EnumUtil::ToChars<WindowMergeSortStage>(WindowMergeSortStage value);
 
+template<>
+const char* EnumUtil::ToChars<WindowStreaming>(WindowStreaming value);
+
 
 template<>
 ARTConflictType EnumUtil::FromString<ARTConflictType>(const char *value);
@@ -2865,6 +2870,9 @@ WindowExcludeMode EnumUtil::FromString<WindowExcludeMode>(const char *value);
 
 template<>
 WindowMergeSortStage EnumUtil::FromString<WindowMergeSortStage>(const char *value);
+
+template<>
+WindowStreaming EnumUtil::FromString<WindowStreaming>(const char *value);
 
 
 }

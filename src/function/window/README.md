@@ -206,7 +206,29 @@ A function that could potentially stream under these constraints can provide a `
 * `ClientContext &client` - The query's execution context;
 * `const BoundWindowExpression &wexpr` - The function being checked;
 * `int64_t &delta` - The number of rows the function would need to have buffered in order to stream (positive for lags, negative for leads).
-If the function says it can stream, then it _must_ provide the other two APIs: state construction and evaluation.
+
+It returns a `WindowStreaming` value:
+
+* `NONE` - The function cannot stream;
+* `SERIAL` - The function streams, but one thread has to see the rows in order;
+* `PARALLEL` - The function streams, and threads can evaluate chunks in any order.
+
+If the function says it can stream, then it _must_ provide the state construction and evaluation APIs.
+
+The operator only streams in parallel when every function is `PARALLEL` and no rows are buffered.
+Each thread then has its own streaming state, sees only some of the chunks,
+and shares nothing with the other threads but the streaming global state.
+A `PARALLEL` function still has to work as a `SERIAL` one, with a single streaming state.
+
+### Streaming Global State
+
+The optional `window_streaming_global_function_t` API returns a subclass of `WindowExecutorStreamingGlobalState`.
+There is one per function, it is created before any thread starts streaming, and all threads share it,
+so a `PARALLEL` function has to make it thread-safe.
+The arguments are:
+
+* `ClientContext &client` - The query context for the state;
+* `const BoundWindowExpression &wexpr` - The function whose state is being constructed.
 
 ### Streaming State
 
@@ -217,8 +239,9 @@ It defaults to zero, but the subclass can override it.
 The arguments are:
 
 * `ClientContext &client` - The query context for the state;
-* `DataChunk &input` - The _first_ input chunk that is being streamed;
-* `const BoundWindowExpression &wexpr` - The function whose state is being constructed.
+* `DataChunk &input` - The _first_ input chunk that is being streamed (by this thread);
+* `const BoundWindowExpression &wexpr` - The function whose state is being constructed;
+* `optional_ptr<WindowExecutorStreamingGlobalState> gstate` - The streaming global state of the function (if it has one).
 
 ### Streaming Evaluation
 

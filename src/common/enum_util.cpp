@@ -163,6 +163,7 @@
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/function/window/match_recognize_matcher.hpp"
 #include "duckdb/function/window/window_merge_sort_tree.hpp"
+#include "duckdb/function/window_function.hpp"
 #include "duckdb/logging/log_sink.hpp"
 #include "duckdb/logging/logging.hpp"
 #include "duckdb/main/appender.hpp"
@@ -8180,6 +8181,25 @@ const char* EnumUtil::ToChars<WindowMergeSortStage>(WindowMergeSortStage value) 
 template<>
 WindowMergeSortStage EnumUtil::FromString<WindowMergeSortStage>(const char *value) {
 	return static_cast<WindowMergeSortStage>(StringUtil::StringToEnum(GetWindowMergeSortStageValues(), 6, "WindowMergeSortStage", value));
+}
+
+const StringUtil::EnumStringLiteral *GetWindowStreamingValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(WindowStreaming::NONE), "NONE" },
+		{ static_cast<uint32_t>(WindowStreaming::SERIAL), "SERIAL" },
+		{ static_cast<uint32_t>(WindowStreaming::PARALLEL), "PARALLEL" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<WindowStreaming>(WindowStreaming value) {
+	return StringUtil::EnumToString(GetWindowStreamingValues(), 3, "WindowStreaming", static_cast<uint32_t>(value));
+}
+
+template<>
+WindowStreaming EnumUtil::FromString<WindowStreaming>(const char *value) {
+	return static_cast<WindowStreaming>(StringUtil::StringToEnum(GetWindowStreamingValues(), 3, "WindowStreaming", value));
 }
 
 }

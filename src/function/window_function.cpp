@@ -19,10 +19,10 @@ unique_ptr<LocalSinkState> BoundWindowFunction::GetLocalState(ExecutionContext &
 }
 
 unique_ptr<WindowExecutorStreamingState>
-BoundWindowFunction::GetStreamingState(ClientContext &client, DataChunk &input,
-                                       const BoundWindowExpression &wexpr) const {
+BoundWindowFunction::GetStreamingState(ClientContext &client, DataChunk &input, const BoundWindowExpression &wexpr,
+                                       optional_ptr<WindowExecutorStreamingGlobalState> gstate) const {
 	D_ASSERT(HasStreamingStateCallback());
-	return GetStreamingStateCallback()(client, input, wexpr);
+	return GetStreamingStateCallback()(client, input, wexpr, gstate);
 }
 
 unique_ptr<BoundWindowExpression> WindowFunction::Bind(ClientContext &context) const {

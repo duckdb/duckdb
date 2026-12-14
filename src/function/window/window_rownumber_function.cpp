@@ -123,12 +123,13 @@ struct WindowRowNumberExecutor {
 	}
 
 	//! Streaming APIs
-	static bool CanStream(ClientContext &client, const BoundWindowExpression &wexpr, int64_t &delta) {
+	static WindowStreaming CanStream(ClientContext &client, const BoundWindowExpression &wexpr, int64_t &delta) {
 		delta = 0;
-		return true;
+		return WindowStreaming::SERIAL;
 	}
-	static unique_ptr<WindowExecutorStreamingState> GetStreamingState(ClientContext &client, DataChunk &input,
-	                                                                  const BoundWindowExpression &wexpr) {
+	static unique_ptr<WindowExecutorStreamingState>
+	GetStreamingState(ClientContext &client, DataChunk &input, const BoundWindowExpression &wexpr,
+	                  optional_ptr<WindowExecutorStreamingGlobalState>) {
 		return make_uniq<WindowRowNumberStreamingState>();
 	}
 	static void StreamData(ExecutionContext &context, DataChunk &input, DataChunk &delayed, idx_t delayed_capacity,
@@ -155,24 +156,42 @@ WindowFunction RowNumberFun::GetFunction() {
 // WindowAnyRowNumberExecutor
 //===--------------------------------------------------------------------===//
 // ANY_ROW_NUMBER is ROW_NUMBER without a defined order, so streaming can number the chunks as they arrive
+class WindowAnyRowNumberStreamingGlobalState : public WindowExecutorStreamingGlobalState {
+public:
+	//! The next unclaimed row number
+	atomic<int64_t> next_row_number {1};
+};
+
 class WindowAnyRowNumberStreamingState : public WindowExecutorStreamingState {
 public:
+	explicit WindowAnyRowNumberStreamingState(WindowAnyRowNumberStreamingGlobalState &gstate) : gstate(gstate) {
+	}
+
 	void Evaluate(idx_t count, Vector &result) {
 		// Claim a block of row numbers for the chunk
-		auto row_number = next_row_number.fetch_add(UnsafeNumericCast<int64_t>(count));
+		auto row_number = gstate.next_row_number.fetch_add(UnsafeNumericCast<int64_t>(count));
 		auto rdata = FlatVector::Writer<int64_t>(result, count);
 		for (idx_t i = 0; i < count; i++) {
 			rdata.WriteValue(row_number++);
 		}
 	}
-	//! The next unclaimed row number, shared by all threads
-	atomic<int64_t> next_row_number {1};
+
+	WindowAnyRowNumberStreamingGlobalState &gstate;
 };
 
 struct WindowAnyRowNumberExecutor : public WindowRowNumberExecutor {
-	static unique_ptr<WindowExecutorStreamingState> GetStreamingState(ClientContext &client, DataChunk &input,
-	                                                                  const BoundWindowExpression &wexpr) {
-		return make_uniq<WindowAnyRowNumberStreamingState>();
+	static WindowStreaming CanStream(ClientContext &client, const BoundWindowExpression &wexpr, int64_t &delta) {
+		delta = 0;
+		return WindowStreaming::PARALLEL;
+	}
+	static unique_ptr<WindowExecutorStreamingGlobalState> GetStreamingGlobalState(ClientContext &client,
+	                                                                              const BoundWindowExpression &wexpr) {
+		return make_uniq<WindowAnyRowNumberStreamingGlobalState>();
+	}
+	static unique_ptr<WindowExecutorStreamingState>
+	GetStreamingState(ClientContext &client, DataChunk &input, const BoundWindowExpression &wexpr,
+	                  optional_ptr<WindowExecutorStreamingGlobalState> gstate) {
+		return make_uniq<WindowAnyRowNumberStreamingState>(gstate->Cast<WindowAnyRowNumberStreamingGlobalState>());
 	}
 	static void StreamData(ExecutionContext &context, DataChunk &input, DataChunk &delayed, idx_t delayed_capacity,
 	                       Vector &result, WindowExecutorStreamingState &state) {
@@ -186,12 +205,11 @@ WindowFunction AnyRowNumberFun::GetFunction() {
 	                   WindowAnyRowNumberExecutor::GetGlobal, WindowAnyRowNumberExecutor::GetLocal,
 	                   WindowRowNumberLocalState::Sinker, WindowRowNumberLocalState::Finalizer,
 	                   WindowAnyRowNumberExecutor::GetData);
-	fun.SetIsRanking(true);
 	fun.SetCanOrderBy(false);
 	// The numbering differs between evaluations
 	fun.SetVolatile();
 	fun.SetCanStreamCallback(WindowAnyRowNumberExecutor::CanStream);
-	fun.SetCanStreamInParallel(true);
+	fun.SetStreamingGlobalCallback(WindowAnyRowNumberExecutor::GetStreamingGlobalState);
 	fun.SetStreamingStateCallback(WindowAnyRowNumberExecutor::GetStreamingState);
 	fun.SetStreamingDataCallback(WindowAnyRowNumberExecutor::StreamData);
 

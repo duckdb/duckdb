@@ -13,6 +13,7 @@
 #include "duckdb/planner/expression/bound_window_expression.hpp"
 
 namespace duckdb {
+class StreamingWindowState;
 
 //! PhysicalStreamingWindow implements streaming window functions (i.e. with an empty OVER clause)
 class PhysicalStreamingWindow : public PhysicalOperator {
@@ -22,7 +23,7 @@ public:
 	static bool IsStreamingFunction(ClientContext &context, BoundWindowExpression &wexpr);
 
 public:
-	PhysicalStreamingWindow(PhysicalPlan &physical_plan, vector<LogicalType> types,
+	PhysicalStreamingWindow(PhysicalPlan &physical_plan, ClientContext &context, vector<LogicalType> types,
 	                        vector<unique_ptr<Expression>> select_list, idx_t estimated_cardinality,
 	                        optional_idx partition_limit = optional_idx());
 
@@ -30,13 +31,16 @@ public:
 	vector<unique_ptr<Expression>> select_list;
 	//! The partition size limit (if any)
 	optional_idx partition_limit;
-	//! Whether every function can stream in parallel
+	//! Whether rows are held back for a function that looks ahead
+	bool buffering = false;
+	//! Whether every thread streams its chunks with its own state
 	bool parallel = false;
 
 public:
 	PipelineSourceConsumption GetSourceConsumption() const override;
 
 	unique_ptr<GlobalOperatorState> GetGlobalOperatorState(ClientContext &context) const override;
+	unique_ptr<OperatorState> GetOperatorState(ExecutionContext &context) const override;
 
 	OperatorResultType Execute(ExecutionContext &context, DataChunk &input, DataChunk &chunk,
 	                           GlobalOperatorState &gstate, OperatorState &state) const override;
@@ -45,7 +49,7 @@ public:
 	                                        OperatorState &state) const final;
 
 	bool RequiresFinalExecute() const final {
-		return !parallel;
+		return buffering;
 	}
 
 	bool ParallelOperator() const override {
@@ -59,14 +63,16 @@ public:
 	InsertionOrderPreservingMap<string> ParamsToString() const override;
 
 private:
+	//! The state of the calling thread
+	StreamingWindowState &GetState(GlobalOperatorState &gstate, OperatorState &lstate) const;
 	void ExecuteFunctions(ExecutionContext &context, DataChunk &chunk, DataChunk &delayed,
-	                      GlobalOperatorState &gstate_p) const;
+	                      StreamingWindowState &state) const;
 	void ExecuteInput(ExecutionContext &context, DataChunk &delayed, DataChunk &input, DataChunk &chunk,
-	                  GlobalOperatorState &gstate) const;
+	                  StreamingWindowState &state) const;
 	void ExecuteDelayed(ExecutionContext &context, DataChunk &delayed, DataChunk &input, DataChunk &chunk,
-	                    GlobalOperatorState &gstate) const;
+	                    StreamingWindowState &state) const;
 	void ExecuteShifted(ExecutionContext &context, DataChunk &delayed, DataChunk &input, DataChunk &chunk,
-	                    GlobalOperatorState &gstate) const;
+	                    StreamingWindowState &state) const;
 };
 
 } // namespace duckdb

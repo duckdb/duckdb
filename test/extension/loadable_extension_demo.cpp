@@ -314,14 +314,15 @@ public:
 		Vector arg;
 	};
 
-	static bool CanStream(ClientContext &client, const BoundWindowExpression &wexpr, int64_t &delta) {
+	static WindowStreaming CanStream(ClientContext &client, const BoundWindowExpression &wexpr, int64_t &delta) {
 		//	We don't need buffering
 		delta = 0;
 		//	We use the default framing.
-		return true;
+		return WindowStreaming::SERIAL;
 	}
-	static unique_ptr<WindowExecutorStreamingState> GetStreamingState(ClientContext &client, DataChunk &input,
-	                                                                  const BoundWindowExpression &wexpr) {
+	static unique_ptr<WindowExecutorStreamingState>
+	GetStreamingState(ClientContext &client, DataChunk &input, const BoundWindowExpression &wexpr,
+	                  optional_ptr<WindowExecutorStreamingGlobalState>) {
 		return make_uniq<StreamingState>(client, input, wexpr);
 	}
 	static void StreamData(ExecutionContext &context, DataChunk &input, DataChunk &delayed, idx_t delayed_capacity,

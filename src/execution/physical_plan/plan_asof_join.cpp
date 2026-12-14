@@ -266,7 +266,7 @@ optional_ptr<PhysicalOperator> PhysicalPlanGenerator::PlanAsOfLoopJoin(LogicalCo
 	auto window_types = probe.GetTypes();
 	window_types.emplace_back(pk_type);
 
-	auto &window = Make<PhysicalStreamingWindow>(window_types, std::move(window_select), join_cardinality);
+	auto &window = Make<PhysicalStreamingWindow>(context, window_types, std::move(window_select), join_cardinality);
 	window.children.emplace_back(probe);
 
 	auto &join = Make<PhysicalNestedLoopJoin>(context, join_op, build, window, std::move(join_op.conditions),

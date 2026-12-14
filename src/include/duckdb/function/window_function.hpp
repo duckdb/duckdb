@@ -21,10 +21,24 @@ class LocalSinkState;
 class WindowCollection;
 class BoundWindowFunction;
 
+//! The state of a streaming function that is shared by all threads
+class WindowExecutorStreamingGlobalState : public GlobalSourceState {};
+
+//! The thread-local state of a streaming function
 class WindowExecutorStreamingState : public LocalSourceState {
 public:
 	//! The constant offset
 	int64_t offset = 0;
+};
+
+//! How the streaming operator can evaluate a window function
+enum class WindowStreaming : uint8_t {
+	//! The function cannot stream
+	NONE,
+	//! One thread has to see the rows in order
+	SERIAL,
+	//! Threads can evaluate chunks in any order, sharing only the streaming global state
+	PARALLEL
 };
 
 //	Column indexes of the bounds chunk
@@ -128,16 +142,23 @@ typedef void (*window_finalize_function_t)(ExecutionContext &context, optional_p
 typedef void (*window_evaluate_function_t)(ExecutionContext &context, DataChunk &eval_chunk, DataChunk &bounds,
                                            Vector &result, idx_t row_idx, OperatorSinkInput &sink);
 
-//! Does the function support streaming? And if so, how much buffering does it require?
-typedef bool (*window_canstream_function_t)(ClientContext &client, const BoundWindowExpression &wexpr, int64_t &delta);
+//! How does the function support streaming? And if it does, how much buffering does it require?
+typedef WindowStreaming (*window_canstream_function_t)(ClientContext &client, const BoundWindowExpression &wexpr,
+                                                       int64_t &delta);
 
 //! Does the function support limiting? And if so, what is its row offset (negative values look ahead)?
 typedef bool (*window_canlimit_function_t)(ClientContext &client, const BoundWindowExpression &wexpr, bool ucc,
                                            int64_t &delta);
 
+//! Constructs the state of the streaming function that all threads share.
+//! If not provided, the function has no shared streaming state.
+typedef unique_ptr<WindowExecutorStreamingGlobalState> (*window_streaming_global_function_t)(
+    ClientContext &client, const BoundWindowExpression &wexpr);
+
 //! Constructs a thread local state for the streaming function
 typedef unique_ptr<WindowExecutorStreamingState> (*window_streaming_state_function_t)(
-    ClientContext &client, DataChunk &input, const BoundWindowExpression &wexpr);
+    ClientContext &client, DataChunk &input, const BoundWindowExpression &wexpr,
+    optional_ptr<WindowExecutorStreamingGlobalState> gstate);
 
 //! Evaluates the next chunk of the streaming function
 typedef void (*window_stream_function_t)(ExecutionContext &context, DataChunk &input, DataChunk &delayed,
@@ -170,6 +191,8 @@ public:
 
 	//! Can the function stream?
 	window_canstream_function_t can_stream = nullptr;
+	//! Get the shared streaming state object
+	window_streaming_global_function_t streaming_global = nullptr;
 	//! Get the streaming state object
 	window_streaming_state_function_t streaming_state = nullptr;
 	//! The streaming evaluation function
@@ -199,8 +222,6 @@ public:
 	bool is_ranking = false;
 	//! Does the function read the ORDER BY values, so that a redundant key must be kept?
 	bool requires_ordering = false;
-	//! Can threads call the streaming function concurrently on one shared streaming state?
-	bool can_stream_in_parallel = false;
 };
 
 class BaseWindowFunction {
@@ -240,7 +261,6 @@ public: // Properties
 	bool CanIgnoreNulls() const { return properties.can_ignore_nulls; }
 	bool IsRanking() const { return properties.is_ranking; }
 	bool RequiresOrdering() const { return properties.requires_ordering; }
-	bool CanStreamInParallel() const { return properties.can_stream_in_parallel; }
 
 	void SetCanDistinct(bool value) { properties.can_distinct = value; }
 	void SetCanFilter(bool value) { properties.can_filter = value; }
@@ -249,7 +269,6 @@ public: // Properties
 	void SetCanIgnoreNulls(bool value) { properties.can_ignore_nulls = value; }
 	void SetIsRanking(bool value) { properties.is_ranking = value; }
 	void SetRequiresOrdering(bool value) { properties.requires_ordering = value; }
-	void SetCanStreamInParallel(bool value) { properties.can_stream_in_parallel = value; }
 
 public: // Callbacks
 
@@ -288,6 +307,10 @@ public: // Callbacks
 	auto HasCanStreamCallback() const -> bool { return callbacks.can_stream != nullptr; }
 	auto GetCanStreamCallback() const -> window_canstream_function_t { return callbacks.can_stream; }
 	auto SetCanStreamCallback(window_canstream_function_t callback) -> void { callbacks.can_stream = callback; }
+
+	auto HasStreamingGlobalCallback() const -> bool { return callbacks.streaming_global != nullptr; }
+	auto GetStreamingGlobalCallback() const -> window_streaming_global_function_t { return callbacks.streaming_global; }
+	auto SetStreamingGlobalCallback(window_streaming_global_function_t callback) -> void { callbacks.streaming_global = callback; }
 
 	auto HasStreamingStateCallback() const -> bool { return callbacks.streaming_state != nullptr; }
 	auto GetStreamingStateCallback() const -> window_streaming_state_function_t { return callbacks.streaming_state; }
@@ -480,13 +503,24 @@ public:
 		return GetEvaluateCallback()(context, eval_chunk, bounds, result, row_idx, sink);
 	}
 
-	bool CanStream(ClientContext &client, const BoundWindowExpression &wexpr, int64_t &delta) const {
-		D_ASSERT(HasCanStreamCallback());
+	WindowStreaming CanStream(ClientContext &client, const BoundWindowExpression &wexpr, int64_t &delta) const {
+		if (!HasCanStreamCallback()) {
+			return WindowStreaming::NONE;
+		}
 		return GetCanStreamCallback()(client, wexpr, delta);
 	}
 
-	DUCKDB_API unique_ptr<WindowExecutorStreamingState> GetStreamingState(ClientContext &client, DataChunk &input,
-	                                                                      const BoundWindowExpression &wexpr) const;
+	unique_ptr<WindowExecutorStreamingGlobalState> GetStreamingGlobalState(ClientContext &client,
+	                                                                       const BoundWindowExpression &wexpr) const {
+		if (!HasStreamingGlobalCallback()) {
+			return nullptr;
+		}
+		return GetStreamingGlobalCallback()(client, wexpr);
+	}
+
+	DUCKDB_API unique_ptr<WindowExecutorStreamingState>
+	GetStreamingState(ClientContext &client, DataChunk &input, const BoundWindowExpression &wexpr,
+	                  optional_ptr<WindowExecutorStreamingGlobalState> gstate) const;
 
 	void GetStreamingData(ExecutionContext &context, DataChunk &input, DataChunk &delayed, idx_t delayed_capacity,
 	                      Vector &result, WindowExecutorStreamingState &lstate) const {
