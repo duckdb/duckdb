@@ -42,7 +42,7 @@ struct ColumnUpdates {
 //! Per vector, a root holds the newest values and a chain holds the older ones
 class UpdateSegment {
 public:
-	explicit UpdateSegment(ColumnData &column_data);
+	UpdateSegment(ColumnData &column_data, const vector<column_t> &column_path);
 	~UpdateSegment();
 
 public:

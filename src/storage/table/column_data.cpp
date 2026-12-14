@@ -486,9 +486,9 @@ void ColumnData::FetchUpdateRow(TransactionData transaction, row_t row_id, Vecto
 	updates_ref->FetchRows(transaction, &offset, *FlatVector::IncrementalSelectionVector(), 1, result, result_idx);
 }
 
-void ColumnData::UpdateInternal(TransactionData transaction, DuckTableEntry &table_entry, idx_t column_index,
-                                Vector &update_vector, row_t *row_ids, idx_t update_count, const Vector &base_vector,
-                                idx_t row_group_start) {
+void ColumnData::UpdateInternal(TransactionData transaction, DuckTableEntry &table_entry,
+                                const vector<column_t> &column_path, Vector &update_vector, row_t *row_ids,
+                                idx_t update_count, const Vector &base_vector, idx_t row_group_start) {
 	optional_ptr<UpdateSegment> segment;
 	{
 		// the segment lives as long as the shared object, so the update can run without this lock
@@ -496,11 +496,11 @@ void ColumnData::UpdateInternal(TransactionData transaction, DuckTableEntry &tab
 		if (!updates->segment) {
 			// publish before construction so readers synchronize through the lock
 			updates->may_exist.store(true, std::memory_order_release);
-			updates->segment = make_uniq<UpdateSegment>(*this);
+			updates->segment = make_uniq<UpdateSegment>(*this, column_path);
 		}
 		segment = updates->segment.get();
 	}
-	segment->Update(transaction, table_entry, column_index, update_vector, row_ids, update_count, base_vector,
+	segment->Update(transaction, table_entry, column_path[0], update_vector, row_ids, update_count, base_vector,
 	                row_group_start);
 	if (segment->HasUpdates()) {
 		stats_inexact = true;
@@ -1019,12 +1019,12 @@ void ColumnData::FetchBaseRows(const row_t *row_ids, idx_t count, Vector &result
 	              0);
 }
 
-void ColumnData::Update(TransactionData transaction, DuckTableEntry &table_entry, idx_t column_index,
+void ColumnData::Update(TransactionData transaction, DuckTableEntry &table_entry, const vector<column_t> &column_path,
                         Vector &update_vector, row_t *row_ids, idx_t update_count, idx_t row_group_start) {
 	Vector base_vector(type, update_count);
 	FetchBaseRows(row_ids, update_count, base_vector, row_group_start);
 
-	UpdateInternal(transaction, table_entry, column_index, update_vector, row_ids, update_count, base_vector,
+	UpdateInternal(transaction, table_entry, column_path, update_vector, row_ids, update_count, base_vector,
 	               row_group_start);
 }
 
@@ -1033,7 +1033,7 @@ void ColumnData::UpdateColumn(TransactionData transaction, DuckTableEntry &table
                               idx_t update_count, idx_t depth, idx_t row_group_start) {
 	// this method should only be called at the end of the path in the base column case
 	D_ASSERT(depth >= column_path.size());
-	ColumnData::Update(transaction, table_entry, column_path[0], update_vector, row_ids, update_count, row_group_start);
+	ColumnData::Update(transaction, table_entry, column_path, update_vector, row_ids, update_count, row_group_start);
 }
 
 void ColumnData::AppendTransientSegment(SegmentLock &l, optional_ptr<SuballocationBlock> transient,

@@ -21,18 +21,10 @@ static UpdateSegment::fetch_rows_function_t GetFetchRowsFunction(PhysicalType ty
 static UpdateSegment::get_effective_updates_t GetEffectiveUpdatesFunction(PhysicalType type);
 static UpdateSegment::store_base_values_function_t GetStoreBaseValuesFunction(PhysicalType type);
 
-UpdateSegment::UpdateSegment(ColumnData &column_data)
-    : type(column_data.type), buffer_manager(column_data.block_manager.buffer_manager), newest_commit(0),
-      stats(column_data.type) {
+UpdateSegment::UpdateSegment(ColumnData &column_data, const vector<column_t> &column_path)
+    : type(column_data.type), nested_column_path(column_path.begin() + 1, column_path.end()),
+      buffer_manager(column_data.block_manager.buffer_manager), newest_commit(0), stats(column_data.type) {
 	auto physical_type = type.InternalType();
-
-	// the WAL writer describes the updated column through the segment
-	reference<const ColumnData> current_column = column_data;
-	while (current_column.get().HasParent()) {
-		nested_column_path.push_back(current_column.get().column_index);
-		current_column = current_column.get().Parent();
-	}
-	std::reverse(nested_column_path.begin(), nested_column_path.end());
 
 	this->type_size = GetTypeIdSize(physical_type);
 

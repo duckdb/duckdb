@@ -1605,13 +1605,13 @@ void RowGroup::Update(TransactionData transaction, DuckTableEntry &table_entry, 
 		auto column = column_ids[i];
 		auto &col_data = GetColumn(column.index);
 		D_ASSERT(col_data.type.id() == update_chunk.data[i].GetType().id());
+		vector<column_t> column_path {column.index};
 		if (offset > 0) {
 			Vector sliced_vector(update_chunk.data[i], offset, offset + count);
 			sliced_vector.Flatten();
-			col_data.Update(transaction, table_entry, column.index, sliced_vector, ids + offset, count,
-			                row_group_start);
+			col_data.Update(transaction, table_entry, column_path, sliced_vector, ids + offset, count, row_group_start);
 		} else {
-			col_data.Update(transaction, table_entry, column.index, update_chunk.data[i], ids, count, row_group_start);
+			col_data.Update(transaction, table_entry, column_path, update_chunk.data[i], ids, count, row_group_start);
 		}
 		// a no-op update leaves no update statistics behind
 		auto update_stats = col_data.GetUpdateStatistics();

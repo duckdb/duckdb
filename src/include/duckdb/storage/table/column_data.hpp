@@ -211,7 +211,8 @@ public:
 	void FetchScannedRows(ColumnScanState &state, const SelectionVector &sel, idx_t count, Vector &result,
 	                      idx_t result_offset);
 
-	virtual void Update(TransactionData transaction, DuckTableEntry &table_entry, idx_t column_index,
+	//! The column path leads from the top-level column to this column
+	virtual void Update(TransactionData transaction, DuckTableEntry &table_entry, const vector<column_t> &column_path,
 	                    Vector &update_vector, row_t *row_ids, idx_t update_count, idx_t row_group_start);
 	virtual void UpdateColumn(TransactionData transaction, DuckTableEntry &table_entry,
 	                          const vector<column_t> &column_path, Vector &update_vector, row_t *row_ids,
@@ -280,7 +281,7 @@ protected:
 	void FetchUpdates(TransactionData transaction, idx_t vector_index, Vector &result, idx_t scan_count,
 	                  UpdateScanType update_type);
 	void FetchUpdateRow(TransactionData transaction, row_t row_id, Vector &result, idx_t result_idx);
-	void UpdateInternal(TransactionData transaction, DuckTableEntry &table_entry, idx_t column_index,
+	void UpdateInternal(TransactionData transaction, DuckTableEntry &table_entry, const vector<column_t> &column_path,
 	                    Vector &update_vector, row_t *row_ids, idx_t update_count, const Vector &base_vector,
 	                    idx_t row_group_start);
 	idx_t GetVectorCount(idx_t vector_index) const;

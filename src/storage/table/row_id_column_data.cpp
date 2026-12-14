@@ -174,8 +174,9 @@ void RowIdColumnData::RevertAppend(row_t new_count) {
 	throw InternalException("RowIdColumnData cannot be appended to");
 }
 
-void RowIdColumnData::Update(TransactionData transaction, DuckTableEntry &table_entry, idx_t column_index,
-                             Vector &update_vector, row_t *row_ids, idx_t update_count, idx_t row_group_start) {
+void RowIdColumnData::Update(TransactionData transaction, DuckTableEntry &table_entry,
+                             const vector<column_t> &column_path, Vector &update_vector, row_t *row_ids,
+                             idx_t update_count, idx_t row_group_start) {
 	throw InternalException("RowIdColumnData cannot be updated");
 }
 
