@@ -8,6 +8,7 @@
 #include "duckdb/parser/common_table_expression_info.hpp"
 #include "duckdb/parser/statement/select_statement.hpp"
 #include "duckdb/parser/query_node.hpp"
+#include "duckdb/function/macro_function.hpp"
 #include "duckdb/parser/result_modifier.hpp"
 #include "duckdb/planner/tableref/bound_at_clause.hpp"
 #include "duckdb/planner/bound_result_modifier.hpp"

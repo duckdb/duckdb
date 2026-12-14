@@ -1142,7 +1142,6 @@ WithEntry PEGTransformerFactory::TransformWithCTEStatement(PEGTransformer &trans
                                                            unique_ptr<TableRef> cte_body) {
 	VerifyNonEmptyName(col_id_or_string, "CTE");
 	auto result = make_uniq<CommonTableExpressionInfo>();
-	auto cte_name = col_id_or_string;
 	if (column_aliases) {
 		result->aliases = StringsToIdentifiers(*column_aliases);
 	}
@@ -1161,7 +1160,7 @@ WithEntry PEGTransformerFactory::TransformWithCTEStatement(PEGTransformer &trans
 	auto subquery_ref = unique_ptr_cast<TableRef, SubqueryRef>(std::move(cte_body));
 	result->query_node = std::move(subquery_ref->subquery->node);
 	WithEntry entry;
-	entry.name = cte_name;
+	entry.name = col_id_or_string;
 	entry.cte = std::move(result);
 	return entry;
 }
