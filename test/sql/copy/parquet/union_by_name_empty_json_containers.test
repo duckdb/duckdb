@@ -125,10 +125,11 @@ TO '{TEST_DIR}/late.json' (FORMAT CSV, quote '', header 0)
 statement error
 SELECT o FROM read_json_auto('{TEST_DIR}/late.json');
 ----
-<REGEX>:.*Cannot cast JSON value of type number to type NULL.*
+<REGEX>:.*Cannot cast JSON value of type uint to type NULL.*
 
 # with ignore_errors the values outside the sample become NULL instead
-query I
-SELECT COUNT(*) FROM read_json_auto('{TEST_DIR}/late.json', ignore_errors = true);
+query II
+SELECT o, count(*) FROM read_json_auto('{TEST_DIR}/late.json', ignore_errors = true) GROUP BY ALL ORDER BY ALL;
 ----
-30010
+{}	30000
+{k=NULL}	10

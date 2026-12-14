@@ -208,6 +208,9 @@ struct TableFunctionMultiFileSettings {
 	//! TableFunctionFileInitInput::cast_map. The function then reports the schema of its own file, and still
 	//! produces the types of the scan
 	bool supports_cast_map = false;
+	//! Whether the function converts values to the bound types while reading, so columns and fields of type NULL must
+	//! be passed to the function instead of being replaced with NULL
+	bool validates_null_columns = false;
 	//! Whether the function counts the bytes it scans, reported as operator.bytes_scanned of the scan
 	bool reports_bytes_scanned = false;
 };
@@ -251,6 +254,7 @@ public:
 public:
 	string GetReaderType() const override;
 	bool UseCastMap() const override;
+	bool ValidateNullColumns() const override;
 	shared_ptr<BaseUnionData> GetUnionData(idx_t file_idx) override;
 	unique_ptr<BaseStatistics> GetStatistics(ClientContext &context, const Identifier &name) override;
 	unique_ptr<BaseStatistics> GetVirtualColumnStatistics(ClientContext &context, column_t virtual_column_id) override;

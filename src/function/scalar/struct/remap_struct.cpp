@@ -373,8 +373,14 @@ struct RemapEntry {
 		}
 		if (source_is_nested || target_is_nested || !struct_val.IsNull()) {
 			if (source_type.id() != target_type.id()) {
-				throw BinderException("Can't change source type (%s) to target type (%s), type conversion not allowed",
-				                      source_type.ToString(), target_type.ToString());
+				const bool map_of_nulls_to_struct = struct_val.IsNull() && source_type.id() == LogicalTypeId::MAP &&
+				                                    target_type.id() == LogicalTypeId::STRUCT &&
+				                                    MapType::ValueType(source_type).id() == LogicalTypeId::SQLNULL;
+				if (!map_of_nulls_to_struct) {
+					throw BinderException(
+					    "Can't change source type (%s) to target type (%s), type conversion not allowed",
+					    source_type.ToString(), target_type.ToString());
+				}
 			}
 			if (!struct_val.IsNull()) {
 				// this is a struct - we actually need all 3 of these to be true (or none of them to be true)

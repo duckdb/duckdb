@@ -3,6 +3,7 @@
 #include "duckdb/function/cast_rules.hpp"
 #include "duckdb/common/helper.hpp"
 #include "duckdb/common/numeric_utils.hpp"
+#include "duckdb/common/identifier.hpp"
 #include "duckdb/common/insertion_order_preserving_map.hpp"
 
 namespace duckdb {
@@ -388,7 +389,7 @@ static bool UnequalMatchesStringLiteral(const LogicalType &left, const LogicalTy
 	return left.id() == LogicalTypeId::STRING_LITERAL || right.id() == LogicalTypeId::STRING_LITERAL;
 }
 
-//! A MAP with VARCHAR keys can take over the field types of a STRUCT (e.g. an empty JSON object becoming a STRUCT)
+//! A MAP with VARCHAR keys can absorb the fields of a STRUCT (or, when the MAP is empty, become the STRUCT)
 static bool UnequalMatchesMapAndStruct(const LogicalType &left, const LogicalType &right) {
 	if (left.id() == right.id()) {
 		// rule only applies to unequal types
@@ -402,11 +403,51 @@ static bool UnequalMatchesMapAndStruct(const LogicalType &left, const LogicalTyp
 	return MapType::KeyType(map).id() == LogicalTypeId::VARCHAR;
 }
 
-//! Whether every value of the source type can be converted to the target type without an explicit cast
-static bool CanImplicitlyCast(LogicalTypeResolver &logical_type_resolver, const LogicalType &source,
-                              const LogicalType &target) {
-	if (source.id() == LogicalTypeId::SQLNULL || target.id() == LogicalTypeId::SQLNULL) {
-		// NULL values can be converted to any type, and any NULL value can be converted to the NULL type
+//! Whether every value of the source type can be converted to the target type without losing values or raising
+//! an error
+static bool CanLosslesslyConvert(LogicalTypeResolver &logical_type_resolver, const LogicalType &source,
+                                 const LogicalType &target) {
+	if (source.id() == LogicalTypeId::SQLNULL) {
+		// NULL values can be converted to any type
+		return true;
+	}
+	if (target.id() == LogicalTypeId::SQLNULL) {
+		// non-NULL values cannot be converted to the NULL type
+		return false;
+	}
+	if (source.id() == LogicalTypeId::STRUCT && target.id() == LogicalTypeId::STRUCT) {
+		auto &source_children = StructType::GetChildTypes(source);
+		auto &target_children = StructType::GetChildTypes(target);
+		if (source_children.empty() || target_children.empty() || StructType::IsUnnamed(source) ||
+		    StructType::IsUnnamed(target)) {
+			// unnamed STRUCTs are converted positionally, so they need the same number of fields
+			if (source_children.size() != target_children.size()) {
+				return false;
+			}
+			for (idx_t i = 0; i < source_children.size(); i++) {
+				if (!CanLosslesslyConvert(logical_type_resolver, source_children[i].second,
+				                          target_children[i].second)) {
+					return false;
+				}
+			}
+			return true;
+		}
+		// named STRUCTs are converted by field name: every field of the source has to exist in the target, while
+		// target fields without a source field become NULL
+		identifier_map_t<idx_t> target_fields;
+		for (idx_t i = 0; i < target_children.size(); i++) {
+			target_fields[target_children[i].first] = i;
+		}
+		for (auto &field : source_children) {
+			auto target_field = target_fields.find(field.first);
+			if (target_field == target_fields.end()) {
+				return false;
+			}
+			if (!CanLosslesslyConvert(logical_type_resolver, field.second,
+			                          target_children[target_field->second].second)) {
+				return false;
+			}
+		}
 		return true;
 	}
 	auto cost = logical_type_resolver.context
@@ -422,19 +463,28 @@ static bool CombineMapAndStruct(LogicalTypeResolver &logical_type_resolver, cons
 	auto &struct_children = StructType::GetChildTypes(struct_type);
 	auto &map_value_type = MapType::ValueType(map);
 	// the fields of the STRUCT become the values of the MAP, so their types are merged into the MAP value type.
-	// We start at the value type of the MAP: an empty MAP has NULL values and takes over the field types, while a
-	// MAP that holds values keeps their type and widens it where the field types require that
+	// an empty MAP has NULL values and takes over the field types, while a MAP that holds values keeps their type
+	// and widens it where the field types require that
 	LogicalType value_type = map_value_type;
 	bool compatible = true;
-	for (auto &child : struct_children) {
+	for (auto &field : struct_children) {
 		LogicalType new_value_type;
-		// every field has to be convertible to the resulting value type, otherwise the STRUCT cannot become a MAP
-		if (!logical_type_resolver.Operation(value_type, child.second, new_value_type) ||
-		    !CanImplicitlyCast(logical_type_resolver, child.second, new_value_type)) {
+		if (!logical_type_resolver.Operation(value_type, field.second, new_value_type)) {
 			compatible = false;
 			break;
 		}
 		value_type = std::move(new_value_type);
+	}
+	// every value the MAP holds and every field of the STRUCT has to be convertible to the resulting value type,
+	// otherwise the MAP cannot take over the STRUCT without losing values or raising a cast error
+	if (compatible) {
+		compatible = CanLosslesslyConvert(logical_type_resolver, map_value_type, value_type);
+		for (auto &field : struct_children) {
+			if (!compatible) {
+				break;
+			}
+			compatible = CanLosslesslyConvert(logical_type_resolver, field.second, value_type);
+		}
 	}
 	if (!compatible) {
 		if (map_value_type.id() != LogicalTypeId::SQLNULL) {

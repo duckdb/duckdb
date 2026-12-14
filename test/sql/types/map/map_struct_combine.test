@@ -4,7 +4,7 @@
 
 # a map that only holds NULLs combines with a struct by turning into a map
 query I
-SELECT typeof(m) FROM (SELECT MAP {'a': NULL} AS m UNION ALL SELECT {'b': 1}) t;
+SELECT DISTINCT typeof(m) FROM (SELECT MAP {'a': NULL} AS m UNION ALL SELECT {'b': 1}) t;
 ----
 MAP(VARCHAR, INTEGER)
 
@@ -17,7 +17,7 @@ b	1
 
 # a map that holds values combines with a struct as well, as long as the field types can be cast to the map value type
 query I
-SELECT typeof(m) FROM (SELECT MAP {'a': 1} AS m UNION ALL SELECT {'b': 2}) t;
+SELECT DISTINCT typeof(m) FROM (SELECT MAP {'a': 1} AS m UNION ALL SELECT {'b': 2}) t;
 ----
 MAP(VARCHAR, INTEGER)
 

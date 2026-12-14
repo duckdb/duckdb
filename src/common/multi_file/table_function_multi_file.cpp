@@ -72,6 +72,10 @@ bool TableFunctionFileReader::UseCastMap() const {
 	return settings.supports_cast_map;
 }
 
+bool TableFunctionFileReader::ValidateNullColumns() const {
+	return settings.validates_null_columns;
+}
+
 void TableFunctionFileReader::BindFunction(ClientContext &context, const TableFunctionFileReaderOptions &options,
                                            const MultiFileOptions &file_options, bool schema_only,
                                            optional_ptr<const FunctionData> file_bind_data) {

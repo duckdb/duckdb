@@ -75,3 +75,32 @@ select * from '{TEST_DIR}/data.parquet';
 ----
 val11	{'k1': val11, 'k2': {}}
 val21	{'k1': val21, 'k2': {}}
+
+# a field that is typed NULL because the sample held no data for it still reads when it is NULL or missing
+statement ok
+copy (select unnest(['{"s": {"x": null, "y": 1}}', '{"s": {"y": 2}}'])) to '{TEST_DIR}/null_field.ndjson' (FORMAT CSV, quote '', header 0)
+
+query I
+select s.x from read_json_auto('{TEST_DIR}/null_field.ndjson');
+----
+NULL
+NULL
+
+statement ok
+copy (select unnest(['{"l": [{"x": null, "y": 1}, {"y": 2}]}'])) to '{TEST_DIR}/null_field_list.ndjson' (FORMAT CSV, quote '', header 0)
+
+query II
+select l[2].x is null, l[2].y from read_json_auto('{TEST_DIR}/null_field_list.ndjson');
+----
+true	2
+
+# missing keys do not crash when transforming to the NULL type
+query I
+select json_transform('{}', '{"a": "NULL"}').a is null;
+----
+true
+
+statement error
+select cast('{}'::JSON as STRUCT(a "NULL"));
+----
+Object {} does not have key "a"

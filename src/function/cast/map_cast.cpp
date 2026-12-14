@@ -219,7 +219,7 @@ static void SetStructFieldsToNull(Vector &result, const idx_t count) {
 static bool MapOfNullsToStructCast(Vector &source, Vector &result, idx_t count, CastParameters &parameters) {
 	SetStructFieldsToNull(result, count);
 	UnifiedVectorFormat source_format;
-	source.ToUnifiedFormat(count, source_format);
+	source.ToUnifiedFormat(source_format);
 	auto &result_validity = FlatVector::ValidityMutable(result);
 	for (idx_t i = 0; i < count; i++) {
 		if (!source_format.validity.RowIsValid(source_format.sel->get_index(i))) {
