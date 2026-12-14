@@ -190,7 +190,7 @@ Binder Error: read_json_auto "field_appearance_threshold" parameter must be betw
 statement error
 select * from read_json_auto('{DATA_DIR}/json/inconsistent_schemas.ndjson', sample_size=1, convert_strings_to_integers=true)
 ----
-Invalid Input Error: JSON transform error in file "{DATA_DIR}/json/inconsistent_schemas.ndjson", in line 3
+Invalid Input Error: JSON transform error in file "{DATA_DIR}/json/inconsistent_schemas.ndjson", in line 2: Cannot cast JSON value of type string to type NULL
 
 # if we increase the sample size to 2, we can read it just fine
 query II
