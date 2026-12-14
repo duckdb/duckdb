@@ -28,6 +28,9 @@ physical_plan	<!REGEX>:.*Parallel: true.*
 statement ok
 CREATE TABLE lists AS SELECT i, [i, i + 1] AS l FROM range(500000) t(i);
 
+statement ok
+CREATE TABLE build AS SELECT range * 500000 AS t, range AS v FROM range(2);
+
 foreach threads 1 8
 
 statement ok
@@ -47,7 +50,7 @@ FROM (SELECT i, any_row_number() OVER () AS rn FROM tbl WHERE o < 500);
 ----
 250000	250000	62498125000
 
-# Multiple sources share the numbering
+# Multiple sources are numbered together
 query II
 SELECT count(*), count(DISTINCT rn)
 FROM (
@@ -106,21 +109,62 @@ FROM (SELECT any_row_number() OVER (ORDER BY o, i) AS rn FROM tbl);
 ----
 500000	500000
 
+# The frame does not matter
+query II
+SELECT count(*), count(DISTINCT rn)
+FROM (SELECT any_row_number() OVER (ROWS BETWEEN CURRENT ROW AND CURRENT ROW) AS rn FROM tbl);
+----
+500000	500000
+
+# Streaming next to a function that holds rows back
+query III
+SELECT count(*), count(DISTINCT rn), count(next_i)
+FROM (SELECT any_row_number() OVER () AS rn, lead(i) OVER () AS next_i FROM tbl);
+----
+500000	500000	499999
+
+# A CTE that is read twice numbers its rows once
+query I
+WITH numbered AS (
+	SELECT * FROM (SELECT i, any_row_number() OVER () AS rn FROM tbl)
+	UNION ALL
+	SELECT -1, -1
+)
+SELECT count(*) FROM numbered a JOIN numbered b USING (rn) WHERE a.i <> b.i LIMIT 1;
+----
+0
+
 # Row keys of a correlated subquery over a filtered input
 query I
-SELECT sum((SELECT sum(x) FROM unnest(l) t(x))) FROM lists WHERE i % 10 <> 3;
+SELECT count(*)
+FROM (SELECT i, (SELECT sum(x) FROM unnest(l) t(x)) AS actual FROM lists WHERE i % 10 <> 3)
+WHERE actual IS DISTINCT FROM 2 * i + 1;
 ----
-225000150000
+0
 
 # Row keys of the ASOF loop join
 statement ok
-SET asof_loop_join_threshold = 1000000;
+SET asof_loop_join_threshold = 2000000;
 
 query II
 SELECT count(*), sum(b.t)
 FROM (SELECT i FROM tbl WHERE o < 10) l ASOF JOIN (SELECT range * 1000 AS t FROM range(500)) b ON l.i >= b.t;
 ----
 5000	1247500000
+
+# Multiple sources share the numbering of the ASOF loop join
+query TT
+EXPLAIN
+SELECT count(*)
+FROM (SELECT i FROM tbl UNION ALL SELECT i + 500000 FROM tbl) l ASOF JOIN build b ON l.i >= b.t;
+----
+physical_plan	<REGEX>:.*Parallel: true.*
+
+query III
+SELECT count(*), sum(b.v), count(DISTINCT l.i)
+FROM (SELECT i FROM tbl UNION ALL SELECT i + 500000 FROM tbl) l ASOF JOIN build b ON l.i >= b.t;
+----
+1000000	500000	1000000
 
 statement ok
 RESET asof_loop_join_threshold;
@@ -157,6 +201,17 @@ SELECT count(*), count(DISTINCT rn) FROM numbered;
 # Older releases cannot read a view that calls the function
 statement ok
 DROP VIEW numbered;
+
+# An alias would evaluate the function again
+statement error
+SELECT any_row_number() OVER () AS a, a AS b FROM tbl;
+----
+<REGEX>:Binder Error:.*referenced - but the expression has side effects.*
+
+statement error
+SELECT any_row_number() OVER () AS rn FROM tbl QUALIFY rn % 2 = 0;
+----
+<REGEX>:Binder Error:.*referenced - but the expression has side effects.*
 
 # The function only makes sense as a window function without arguments
 statement error
