@@ -137,7 +137,8 @@ CompressedFileWriter::CompressedFileWriter(ClientContext &context, const string 
 		state->idle_executors.push_back(make_uniq<BlockCompressionExecutor>(context, *compress, optional<int32_t>()));
 	}
 	if (max_tasks > 0) {
-		executor = make_uniq<TaskExecutor>(context);
+		// not attached to the query: writes run under operator locks that the query's progress also takes
+		executor = make_uniq<TaskExecutor>(TaskScheduler::GetScheduler(context));
 	}
 	state->frames.push_back(make_uniq<PendingFrame>());
 	state->frames.back()->input = make_unsafe_uniq_array_uninitialized<data_t>(frame_size);
