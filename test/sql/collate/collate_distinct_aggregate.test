@@ -183,6 +183,40 @@ FROM ordered_values;
 ----
 true
 
+# Original GROUP BY columns precede the comparison keys.
+query II
+SELECT g, len(list(DISTINCT s COLLATE NOCASE ORDER BY ascii(s COLLATE NOCASE)))
+FROM tbl GROUP BY g ORDER BY g;
+----
+1	2
+2	1
+
+# A sort expression can depend on both collated and plain arguments.
+statement ok
+CREATE TABLE mixed_args(s VARCHAR COLLATE NOCASE, n INTEGER);
+
+statement ok
+INSERT INTO mixed_args VALUES ('a', 1), ('A', 1), ('z', 2);
+
+query I
+SELECT len(arg_min(DISTINCT s, n, 10 ORDER BY ascii(s) + n)) FROM mixed_args;
+----
+2
+
+# Signed zeros compare equal even though their string representations differ.
+query I
+SELECT len(arg_min(DISTINCT s COLLATE NOCASE, d, 10 ORDER BY d::VARCHAR))
+FROM (VALUES ('a', '0.0'::DOUBLE), ('A', '-0.0'::DOUBLE)) t(s, d);
+----
+1
+
+# INTERVAL comparison normalizes a month to 30 days while date_part distinguishes them.
+query I
+SELECT len(list(DISTINCT i ORDER BY date_part('month', i)))
+FROM (VALUES (INTERVAL '1 month'), (INTERVAL '30 days'), (INTERVAL '20 days')) t(i);
+----
+2
+
 # aggregates that disagree on the collation of their argument do not share a deduplication
 query II
 SELECT count(DISTINCT s COLLATE NOCASE), count(DISTINCT s) FROM (VALUES ('a'), ('A'), ('Z')) t(s)

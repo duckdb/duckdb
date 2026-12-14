@@ -207,7 +207,6 @@ static BranchResult CreateDistinctBranch(Optimizer &optimizer, LogicalAggregate 
 	// Group on comparison keys, but pass original values to the final aggregate. When these differ,
 	// FIRST carries a representative, just as for collated GROUP BY.
 	vector<unique_ptr<Expression>> distinct_aggregates;
-	vector<reference<Expression>> representative_args;
 	vector<ColumnBinding> value_columns;
 	value_columns.reserve(source_aggregate.GetChildren().size());
 	FunctionBinder function_binder(optimizer.GetContext());
@@ -224,19 +223,24 @@ static BranchResult CreateDistinctBranch(Optimizer &optimizer, LogicalAggregate 
 		auto &key = set.keys[child_idx];
 		auto value_binding = ColumnBinding(distinct_group_index, ProjectionIndex(distinct_groups.size()));
 		if (!Expression::Equals(*child, *key)) {
-			representative_args.emplace_back(*child);
 			value_binding = add_representative(*child);
 		}
 		value_columns.push_back(value_binding);
 		distinct_groups.push_back(AggregateRewriteHelper::CopyAndRebind(*key, input_replacements));
 	}
-	// Sort expressions derived from a collated value must follow its representative.
+	// A representative's sort key can depend on any combination of the aggregate arguments.
+	vector<reference<Expression>> argument_refs;
+	if (!distinct_aggregates.empty() && !set.order_expressions.empty()) {
+		argument_refs.reserve(source_aggregate.GetChildren().size());
+		for (auto &child : source_aggregate.GetChildren()) {
+			argument_refs.emplace_back(*child);
+		}
+	}
 	// A pre-cast sort key can still distinguish values lost in the argument cast.
 	vector<ColumnBinding> order_columns;
 	order_columns.reserve(set.order_expressions.size());
 	for (auto &order_expr : set.order_expressions) {
-		if (!representative_args.empty() &&
-		    BaseSelectBinder::IsFunctionallyDependent(order_expr, representative_args)) {
+		if (!argument_refs.empty() && BaseSelectBinder::IsFunctionallyDependent(order_expr, argument_refs)) {
 			order_columns.push_back(add_representative(*order_expr));
 		} else {
 			auto index = ColumnBinding::PushExpression(
