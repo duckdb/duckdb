@@ -143,6 +143,29 @@ reset preserve_insertion_order;
 statement ok
 reset threads;
 
+# Rotating output keeps scanning, preparing and flushing against the file each row group lands in - the
+# chunkers belong to that file, and they reset when it rotates
+statement ok
+copy (select range i, repeat(md5(range::varchar), 4) s from range(200_000)) to '{TEST_DIR}/rotating' (format parquet, compression uncompressed, row_group_size 25_000, file_size_bytes '1MB', overwrite true, content_defined_chunking {min_chunk_size: 65536, max_chunk_size: 131072});
+
+query I
+select count(*) from glob('{TEST_DIR}/rotating/*.parquet');
+----
+8
+
+query II
+select count(*), sum(i) from read_parquet('{TEST_DIR}/rotating/*.parquet');
+----
+200000	19999900000
+
+query I
+select min(p) from (select sum((s).count) p
+                    from (select unnest(encoding_stats) s from parquet_metadata('{TEST_DIR}/rotating/*.parquet')
+                          where path_in_schema = 's')
+                    where (s).page_type = 'DATA_PAGE');
+----
+249
+
 # RETURN_STATS reports the same rows and row groups when the page cuts come from content
 statement ok
 copy (select i from range(200_000) tbl(i)) to '{TEST_DIR}/stats.parquet' (format parquet, compression uncompressed, row_group_size 25_000, content_defined_chunking {min_chunk_size: 65536, max_chunk_size: 131072}, return_stats true);
