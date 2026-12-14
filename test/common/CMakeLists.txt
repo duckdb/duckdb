@@ -15,6 +15,7 @@ add_library_unity(
   test_column_data_allocator.cpp
   test_column_data_append.cpp
   test_cow_ptr.cpp
+  test_csv_error_handler.cpp
   test_encode_truncated_utf8.cpp
   test_buffer_ptr.cpp
   test_column_data_compact.cpp
