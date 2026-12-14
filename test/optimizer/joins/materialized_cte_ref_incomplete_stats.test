@@ -1,0 +1,19 @@
+# name: test/optimizer/joins/materialized_cte_ref_incomplete_stats.test
+# description: A materialized CTE reference keeps the definition's cardinality when its statistics are incomplete
+# group: [joins]
+
+statement ok
+CREATE TABLE fact AS SELECT range AS id, 'payload-' || range AS payload FROM range(100000);
+
+statement ok
+CREATE TABLE dim AS SELECT range AS id, range % 7 AS grp FROM range(50000);
+
+statement ok
+SET explain_output='optimized_only';
+
+query II
+EXPLAIN (FORMAT JSON)
+WITH c AS MATERIALIZED (SELECT id, payload FROM fact USING SAMPLE 99 PERCENT (bernoulli, 42))
+SELECT d.grp, count(*), max(c.payload), (SELECT count(*) FROM c) FROM c LEFT JOIN dim d ON d.id = c.id GROUP BY ALL;
+----
+logical_opt	<REGEX>:.*"Join Type":\s*"LEFT".*"name":\s*"CTE_SCAN.*"Estimated Cardinality":\s*"99000".*

@@ -1018,6 +1018,10 @@ bool RelationManager::ExtractJoinRelation(JoinOrderOptimizer &optimizer, Pending
 		auto cte_stats = optimizer.GetMaterializedCTEStats(cte_ref.cte_index);
 		auto rebound_stats = RelationStatisticsHelper::RebindOutputStats(cte_stats, cte_ref);
 		if (!rebound_stats) {
+			auto definition = optimizer.GetMaterializedCTEDefinition(cte_ref.cte_index);
+			if (definition) {
+				cte_ref.SetEstimatedCardinality(definition->EstimateCardinality(context));
+			}
 			stats_complete = false;
 			return false;
 		}
