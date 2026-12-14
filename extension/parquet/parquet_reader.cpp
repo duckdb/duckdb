@@ -692,13 +692,25 @@ ParquetColumnSchema ParquetReader::ParseColumnSchema(const SchemaElement &s_ele,
 	                                              parquet_options);
 }
 
+static bool HasLegacyEnumCounts(const FileMetaData &metadata) {
+	// Before v2.0.1 DuckDB counted all ENUM labels. The physical schema cannot distinguish ENUM from VARCHAR.
+	std::string_view writer = metadata.created_by;
+	constexpr std::string_view prefix = "DuckDB version v";
+	if (!StringUtil::StartsWith(writer, prefix)) {
+		return false;
+	}
+	writer.remove_prefix(prefix.size());
+	return StringUtil::StartsWith(writer, "0.") || StringUtil::StartsWith(writer, "1.") ||
+	       StringUtil::StartsWith(writer, "2.0.0");
+}
+
 static unique_ptr<BaseStatistics> ReadColumnStatistics(const FileMetaData &file_meta_data,
                                                        const ParquetColumnSchema &column,
                                                        const ParquetOptions &parquet_options) {
 	unique_ptr<BaseStatistics> column_stats;
 	const bool read_distinct_count = column.type.id() == LogicalTypeId::VARCHAR &&
 	                                 column.parquet_type == Type::BYTE_ARRAY && column.max_repeat == 0 &&
-	                                 !parquet_options.RepairsInvalidUTF8();
+	                                 !parquet_options.RepairsInvalidUTF8() && !HasLegacyEnumCounts(file_meta_data);
 
 	for (idx_t row_group_idx = 0; row_group_idx < file_meta_data.row_groups.size(); row_group_idx++) {
 		auto &row_group = file_meta_data.row_groups[row_group_idx];

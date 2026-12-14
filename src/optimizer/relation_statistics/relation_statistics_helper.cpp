@@ -65,11 +65,14 @@ optional<DistinctCount> RelationStatisticsHelper::SelectTotalDomain(const vector
 			break;
 		}
 	}
-	if (reliable) {
-		return reliable;
-	}
-	if (min_max) {
-		return min_max;
+	auto preferred = reliable ? reliable : min_max;
+	if (preferred) {
+		// Even an observed count on one side cannot shrink the domain below the other side's largest row group.
+		if (bounded_estimate) {
+			preferred->distinct_count =
+			    MaxValue(preferred->distinct_count, CardinalityValue(bounded_estimate->lower_bound));
+		}
+		return preferred;
 	}
 	if (bounded_estimate) {
 		if (fallback) {

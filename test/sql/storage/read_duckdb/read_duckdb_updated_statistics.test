@@ -187,6 +187,8 @@ SELECT count(DISTINCT g) FROM pending;
 # Later batches still change sampling coverage after the sketch registers stabilize.
 statement ok
 CREATE TABLE many_batches AS SELECT 'old' AS g, 'old' AS h FROM range(1000000);
+-- Persist the sketches of optimistically written row groups before a WAL-only restart.
+CHECKPOINT;
 BEGIN;
 UPDATE many_batches SET g = 'new_' || rowid, h = 'new_' || rowid WHERE rowid % 5 = 0;
 UPDATE many_batches SET h = 'new_' || rowid WHERE rowid % 5 = 0;

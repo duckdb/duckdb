@@ -38,6 +38,38 @@ FROM read_parquet('{TEST_DIR}/parquet_ndv_single.parquet', utf8_validation='repl
 ----
 NULL
 
+# DuckDB v1.5.0 stored the eight ENUM labels even though only two occur in the file.
+# The second fixture replaces the writer tag and sets the count to 33 for 32 rows.
+foreach file,ndv legacy_enum_stats,8 invalid_distinct_count,33
+
+query I
+SELECT stats_distinct_count = {ndv} FROM parquet_metadata('{DATA_DIR}/parquet-testing/{file}.parquet');
+----
+true
+
+query II
+SELECT (stats(k)).approx_unique, count(DISTINCT k) OVER ()
+FROM '{DATA_DIR}/parquet-testing/{file}.parquet' LIMIT 1;
+----
+NULL	2
+
+endloop
+
+statement ok
+COPY (SELECT CASE WHEN i > 0 THEN 'G' || (i % 6) END AS g FROM range(6144) t(i))
+TO '{TEST_DIR}/parquet_ndv_nullable.parquet' (FORMAT PARQUET);
+
+query II
+SELECT stats_distinct_count, stats_null_count
+FROM parquet_metadata('{TEST_DIR}/parquet_ndv_nullable.parquet');
+----
+6	1
+
+query I
+SELECT (stats(g)).approx_unique FROM '{TEST_DIR}/parquet_ndv_nullable.parquet' LIMIT 1;
+----
+NULL
+
 # Footer counts describe the domain without measuring the frequency of a literal.
 query II
 EXPLAIN (FORMAT JSON) SELECT g FROM '{TEST_DIR}/parquet_ndv_single.parquet' WHERE g = 'G0';
@@ -129,6 +161,43 @@ JOIN '{TEST_DIR}/parquet_ndv_{rhs}.parquet' b USING (k);
 physical_plan	<REGEX>:[\s\S]*"Conditions": "k = k",\s*"Estimated Cardinality": "96000"[\s\S]*
 
 endloop
+
+# Two of the 128 keys match.
+query II
+EXPLAIN (FORMAT JSON) SELECT count(*)
+FROM '{TEST_DIR}/parquet_ndv_fact_2048.parquet' f
+SEMI JOIN (SELECT DISTINCT k FROM '{TEST_DIR}/parquet_ndv_two_keys.parquet') d USING (k);
+----
+physical_plan	<REGEX>:[\s\S]*"Conditions": "k = k",\s*"Estimated Cardinality": "192"[\s\S]*
+
+query II
+EXPLAIN (FORMAT JSON) SELECT count(*)
+FROM '{TEST_DIR}/parquet_ndv_fact_2048.parquet' f
+ANTI JOIN (SELECT DISTINCT k FROM '{TEST_DIR}/parquet_ndv_two_keys.parquet') d USING (k);
+----
+physical_plan	<REGEX>:[\s\S]*"Conditions": "k = k",\s*"Estimated Cardinality": "12096"[\s\S]*
+
+# The filtered build estimates 200 rows, so LEFT adds 12096 unmatched rows to 19200 matching pairs.
+query II
+EXPLAIN (FORMAT JSON) SELECT count(*)
+FROM '{TEST_DIR}/parquet_ndv_fact_2048.parquet' f
+LEFT JOIN (SELECT * FROM '{TEST_DIR}/parquet_ndv_two_keys.parquet' WHERE k IN ('K1', 'K2')) d USING (k);
+----
+physical_plan	<REGEX>:[\s\S]*"Conditions": "k = k",\s*"Estimated Cardinality": "31296"[\s\S]*
+
+# Bytewise counts alone cannot establish membership under a collation.
+statement ok
+SET default_collation='nocase';
+
+query II
+EXPLAIN (FORMAT JSON) SELECT count(*)
+FROM '{TEST_DIR}/parquet_ndv_fact_2048.parquet' f
+SEMI JOIN (SELECT DISTINCT k FROM '{TEST_DIR}/parquet_ndv_two_keys.parquet') d USING (k);
+----
+physical_plan	<REGEX>:[\s\S]*"Conditions": "k = k",\s*"Estimated Cardinality": "2457"[\s\S]*
+
+statement ok
+RESET default_collation;
 
 # An estimated 64 input rows cannot override the 128 values observed in one row group.
 query II
