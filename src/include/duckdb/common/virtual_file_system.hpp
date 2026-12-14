@@ -18,6 +18,7 @@ struct FileSystemRegistry;
 class DatabaseInstance;
 class ClientContext;
 class Context;
+class CompressedStreamFileSystem;
 
 struct RegisteredFileSystem {
 	string name;
@@ -53,9 +54,6 @@ public:
 	//! Registers a sub-file-system. ExtensionLoader::RegisterFileSystem passes its extension's name as
 	//! extension_name, attributing the file system to that extension.
 	DUCKDB_API void RegisterSubSystem(unique_ptr<BaseFileSystem> fs, string extension_name = string());
-	DUCKDB_API void RegisterCompressionFilesystem(unique_ptr<CompressedFileSystem> fs);
-	//! The compression type a user named: a built-in one or one a registered file system handles. Throws otherwise.
-	DUCKDB_API FileCompressionType ParseCompression(const string &compression);
 	DUCKDB_API void UnregisterSubSystem(const string &name);
 	DUCKDB_API unique_ptr<BaseFileSystem> ExtractSubSystem(const string &name);
 	DUCKDB_API vector<string> ListSubSystems();
@@ -67,6 +65,11 @@ public:
 	DUCKDB_API bool SubSystemIsDisabled(const string &name);
 	DUCKDB_API bool IsDisabledForPath(const string &path);
 
+	//! The codec a file opened with the compression is decompressed (or compressed) with, empty if it is opened as it
+	//! is. Throws if the compression has no functions
+	DUCKDB_API static string FindCodec(ClientContext &client_context, const FileCompressionType &compression,
+	                                   const string &path, bool for_writing);
+
 	//! The file system of paths no sub-system handles. Does not check whether it is disabled.
 	DUCKDB_API BaseFileSystem &GetDefaultFileSystem();
 
@@ -76,16 +79,13 @@ private:
 	BaseFileSystem &FindFileSystem(shared_ptr<FileSystemRegistry> &registry, const string &path,
 	                               optional_ptr<DatabaseInstance> autoload_db);
 	optional_ptr<BaseFileSystem> FindFileSystemInternal(FileSystemRegistry &registry, const string &path);
-	// Return nullptr if compression is not involved, throw exception if compression is requested but no usable
-	// filesystem gets registered.
-	optional_ptr<BaseFileSystem> FindCompressionFileSystem(FileSystemRegistry &registry,
-	                                                       const FileCompressionType &compression, const string &path,
-	                                                       bool for_writing);
 
 private:
 	mutex registry_lock;
 	shared_ptr<FileSystemRegistry> file_system_registry;
 	vector<unique_ptr<BaseFileSystem>> unregistered_file_systems;
+	//! The file system of the files opened with a compression
+	unique_ptr<CompressedStreamFileSystem> compressed_file_system;
 };
 
 } // namespace duckdb

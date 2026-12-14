@@ -115,14 +115,7 @@ void CSVReaderOptions::SetHeader(bool input) {
 }
 
 void CSVReaderOptions::SetCompression(Context &context, const string &compression_p) {
-	auto client_context = context.TryGetClientContext();
-	if (!FileCompressionType::IsBuiltIn(compression_p) && client_context &&
-	    FileCompressionFunction::Exists(*client_context, compression_p)) {
-		// a codec defined by functions in the compression schema
-		this->compression = FileCompressionType(StringUtil::Lower(compression_p));
-		return;
-	}
-	this->compression = VirtualFileSystem::Get(context.GetDatabase()).ParseCompression(compression_p);
+	this->compression = FileCompressionFunction::ParseCompression(context.TryGetClientContext(), compression_p);
 }
 
 void CSVReaderOptions::SetEscape(const string &input) {

@@ -87,11 +87,19 @@ SELECT system.compression.gzip_decompress(system.compression.gzip_compress(repea
 ----
 Unexpected end of GZIP stream
 
-# a plain gzip member does not store its compressed size, BGZF members do
+# gzip_compress writes a BGZF member, which stores its compressed size, when it fits in 64KB
 query I
 SELECT system.compression.gzip_frames(system.compression.gzip_compress('hello'::BLOB), true).recognized
 ----
-false
+true
+
+# a member that does not fit is a plain gzip member, without its compressed size
+query II
+SELECT f.recognized, octet_length(system.compression.gzip_decompress(c))
+FROM (SELECT c, system.compression.gzip_frames(c, true) f
+      FROM (SELECT system.compression.gzip_compress(string_agg(md5(i::VARCHAR), '')::BLOB) c FROM range(10000) t(i)))
+----
+false	320000
 
 query II
 SELECT len(f.frames), f.recognized

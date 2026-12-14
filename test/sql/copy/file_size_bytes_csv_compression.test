@@ -16,7 +16,8 @@ SELECT count(*) FROM read_csv_auto('{TEST_DIR}/file_size_bytes_csv_gzip/*.csv.gz
 ----
 100000
 
+# the 20MB of CSV compress into frames of about 100 bytes each, so a file holds a few hundred KB of CSV
 query I
-SELECT count(*) < 10 FROM glob('{TEST_DIR}/file_size_bytes_csv_gzip/*.csv.gz');
+SELECT count(*) BETWEEN 2 AND 200 FROM glob('{TEST_DIR}/file_size_bytes_csv_gzip/*.csv.gz');
 ----
 true

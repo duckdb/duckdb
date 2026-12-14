@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/common/winapi.hpp"
+#include "duckdb/common/string.hpp"
 #include "duckdb/common/typedefs.hpp"
 
 namespace duckdb {
@@ -24,6 +25,11 @@ struct GZipStream {
 	DUCKDB_API static idx_t MaxCompressedLength(idx_t input_size);
 	DUCKDB_API static void InitializeGZIPHeader(unsigned char *gzip_header);
 	DUCKDB_API static void InitializeGZIPFooter(unsigned char *gzip_footer, uint32_t crc, idx_t uncompressed_size);
+	//! Whether the data starts with a gzip header
+	DUCKDB_API static bool IsGZip(const char *data, idx_t size);
+	//! Decompress a complete gzip stream of one or more members
+	DUCKDB_API static string DecompressString(const char *data, idx_t size);
+	DUCKDB_API static string DecompressString(const string &data);
 
 	//! Compresses into out_data, which must have room for MaxCompressedLength(uncompressed_size) bytes.
 	//! out_size is set to the compressed size. Throws on failure.

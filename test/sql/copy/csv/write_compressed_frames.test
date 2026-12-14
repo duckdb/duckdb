@@ -1,0 +1,137 @@
+# name: test/sql/copy/csv/write_compressed_frames.test
+# description: Compressed CSV and JSON files are written as frames that are decompressed on their own
+# group: [csv]
+
+require json
+
+statement ok
+COPY (SELECT i, md5(i::VARCHAR) AS h FROM range(400000) t(i)) TO '{TEMP_DIR}/frames.csv.gz'
+
+statement ok
+COPY (SELECT i, md5(i::VARCHAR) AS h FROM range(400000) t(i)) TO '{TEMP_DIR}/frames.csv.zst'
+
+statement ok
+COPY (SELECT i, md5(i::VARCHAR) AS h FROM range(400000) t(i)) TO '{TEMP_DIR}/frames.json.gz'
+
+statement ok
+COPY (SELECT i, md5(i::VARCHAR) AS h FROM range(400000) t(i)) TO '{TEMP_DIR}/frames.json.zst'
+
+# gzip is written as BGZF: members of at most 64KB, whose header holds their size
+query I
+SELECT content[1:4] = '\x1F\x8B\x08\x04'::BLOB AND content[13:14] = 'BC'::BLOB FROM read_blob('{TEMP_DIR}/frames.csv.gz')
+----
+true
+
+# every frame stores its decompressed size, so the frames are found without decompressing
+foreach file frames.csv.gz frames.json.gz
+
+query III
+SELECT len(f.frames) > 100, list_bool_and(list_transform(f.frames, lambda x: x.decompressed_size IS NOT NULL)), f.recognized
+FROM (SELECT system.compression.gzip_frames(content, true) f FROM read_blob('{TEMP_DIR}/{file}'))
+----
+true	true	true
+
+endloop
+
+foreach file frames.csv.zst frames.json.zst
+
+query III
+SELECT len(f.frames) > 10, list_bool_and(list_transform(f.frames, lambda x: x.decompressed_size IS NOT NULL)), f.recognized
+FROM (SELECT system.compression.zstd_frames(content, true) f FROM read_blob('{TEMP_DIR}/{file}'))
+----
+true	true	true
+
+endloop
+
+# the files read back, on one thread and in parallel
+foreach threads 1 8
+
+statement ok
+SET threads={threads}
+
+foreach codec gz zst
+
+query III
+SELECT count(*), sum(i), count(*) FILTER (WHERE h <> md5(i::VARCHAR)) FROM read_csv('{TEMP_DIR}/frames.csv.{codec}')
+----
+400000	79999800000	0
+
+query III
+SELECT count(*), sum(i), count(*) FILTER (WHERE h <> md5(i::VARCHAR)) FROM read_json('{TEMP_DIR}/frames.json.{codec}')
+----
+400000	79999800000	0
+
+endloop
+
+endloop
+
+statement ok
+RESET threads
+
+# the whole stream decompresses in one go as well
+query I
+SELECT octet_length(system.compression.gzip_decompress(content)) = (SELECT sum(strlen(i::VARCHAR || ',' || md5(i::VARCHAR) || chr(10))) + 4 FROM range(400000) t(i))
+FROM read_blob('{TEMP_DIR}/frames.csv.gz')
+----
+true
+
+# an explicit compression without a file extension
+statement ok
+COPY (SELECT 42 AS i) TO '{TEMP_DIR}/explicit.csv' (COMPRESSION zstd)
+
+query I
+SELECT * FROM read_csv('{TEMP_DIR}/explicit.csv', compression = 'zstd')
+----
+42
+
+# an empty output is a valid compressed stream
+foreach codec gz zst
+
+statement ok
+COPY (SELECT 42 AS i WHERE false) TO '{TEMP_DIR}/empty.csv.{codec}' (HEADER false)
+
+query I
+SELECT count(*) FROM read_csv('{TEMP_DIR}/empty.csv.{codec}', columns = {'i': 'INTEGER'})
+----
+0
+
+endloop
+
+# files written per thread and partitioned files are compressed on their own
+statement ok
+COPY (SELECT i, i % 3 AS p FROM range(100000) t(i)) TO '{TEMP_DIR}/partitioned' (FORMAT csv, COMPRESSION gzip, PARTITION_BY p)
+
+query II
+SELECT count(*), sum(i) FROM read_csv('{TEMP_DIR}/partitioned/*/*.csv.gz')
+----
+100000	4999950000
+
+statement ok
+SET threads=4
+
+statement ok
+COPY (SELECT i FROM range(1000000) t(i)) TO '{TEMP_DIR}/per_thread' (FORMAT json, COMPRESSION zstd, PER_THREAD_OUTPUT true)
+
+query II
+SELECT count(*), sum(i) FROM read_json('{TEMP_DIR}/per_thread/*.json.zst')
+----
+1000000	499999500000
+
+statement ok
+RESET threads
+
+# a blob written with a compression is compressed the same way
+statement ok
+COPY (SELECT repeat('abc', 100000)::BLOB AS content) TO '{TEMP_DIR}/blob.bin' (FORMAT BLOB, COMPRESSION gzip)
+
+query II
+SELECT len((system.compression.gzip_frames(content, true)).frames), octet_length(system.compression.gzip_decompress(content))
+FROM read_blob('{TEMP_DIR}/blob.bin')
+----
+5	300000
+
+# a compression without functions cannot be written
+statement error
+COPY (SELECT 42 AS i) TO '{TEMP_DIR}/unknown.csv' (COMPRESSION 'no_such_codec')
+----
+compression type is not supported

@@ -2,7 +2,6 @@
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/gzip/deflate.hpp"
 #include "duckdb/common/gzip/gzip_stream.hpp"
-#include "duckdb/common/gzip_file_system.hpp"
 #include "duckdb/common/helper.hpp"
 #include "duckdb/common/limits.hpp"
 #include "duckdb/common/numeric_utils.hpp"
@@ -16,6 +15,23 @@
 namespace duckdb {
 
 namespace {
+
+constexpr uint8_t GZIP_COMPRESSION_DEFLATE = 0x08;
+constexpr uint8_t GZIP_FLAG_ASCII = 0x1;
+constexpr uint8_t GZIP_FLAG_MULTIPART = 0x2;
+constexpr uint8_t GZIP_FLAG_EXTRA = 0x4;
+constexpr uint8_t GZIP_FLAG_NAME = 0x8;
+constexpr uint8_t GZIP_FLAG_COMMENT = 0x10;
+constexpr uint8_t GZIP_FLAG_ENCRYPT = 0x20;
+constexpr uint8_t GZIP_FLAG_UNSUPPORTED = GZIP_FLAG_ASCII | GZIP_FLAG_MULTIPART | GZIP_FLAG_COMMENT | GZIP_FLAG_ENCRYPT;
+constexpr uint8_t GZIP_HEADER_MINSIZE = 10;
+constexpr idx_t GZIP_HEADER_MAXSIZE = 1u << 15;
+constexpr uint8_t GZIP_FOOTER_SIZE = 8;
+//! The extra field of a BGZF member: the "BC" subfield, which holds the size of the member minus one
+constexpr uint8_t BGZF_EXTRA_SIZE = 8;
+constexpr idx_t BGZF_MAX_MEMBER_SIZE = 1u << 16;
+//! The input of a member that bgzip writes, so that the compressed member stays below BGZF_MAX_MEMBER_SIZE
+constexpr idx_t BGZF_FRAME_SIZE = 65280;
 
 enum class GZipDecodeState : uint8_t { HEADER, EXTRA_LENGTH, EXTRA_DATA, FILE_NAME, DEFLATE, FOOTER };
 
@@ -259,19 +275,33 @@ private:
 
 constexpr int32_t GZIP_DEFAULT_LEVEL = 6;
 
+//! Compresses a gzip member. A member that fits in BGZF_MAX_MEMBER_SIZE records its size in a "BC" extra field, as
+//! in BGZF, so that readers find the members of a file without decoding it
 void GZipCompress(const_data_ptr_t input, idx_t input_size, int32_t level, string &output) {
 	if (level < 1 || level > 9) {
 		throw InvalidInputException("gzip_compress: the level must be between 1 and 9, not %d", level);
 	}
 	const auto start = output.size();
-	output.resize(start + GZipStream::MaxCompressedLength(input_size));
+	const idx_t header_size = GZIP_HEADER_MINSIZE + BGZF_EXTRA_SIZE;
+	output.resize(start + GZipStream::MaxCompressedLength(input_size) + BGZF_EXTRA_SIZE);
 	auto header = reinterpret_cast<unsigned char *>(&output[start]);
-	GZipStream::InitializeGZIPHeader(header);
 	DeflateCompressor compressor(level);
-	const auto compressed_size = compressor.Compress(input, input_size, header + GZIP_HEADER_MINSIZE);
-	auto footer = header + GZIP_HEADER_MINSIZE + compressed_size;
+	const auto compressed_size = compressor.Compress(input, input_size, header + header_size);
+	GZipStream::InitializeGZIPHeader(header);
+	auto member_size = header_size + compressed_size + GZIP_FOOTER_SIZE;
+	if (member_size <= BGZF_MAX_MEMBER_SIZE) {
+		header[3] |= GZIP_FLAG_EXTRA;
+		const auto block_size = member_size - 1;
+		const uint8_t extra[BGZF_EXTRA_SIZE] = {
+		    6, 0, 'B', 'C', 2, 0, static_cast<uint8_t>(block_size & 0xFF), static_cast<uint8_t>(block_size >> 8)};
+		memcpy(header + GZIP_HEADER_MINSIZE, extra, BGZF_EXTRA_SIZE);
+	} else {
+		memmove(header + GZIP_HEADER_MINSIZE, header + header_size, compressed_size);
+		member_size -= BGZF_EXTRA_SIZE;
+	}
+	auto footer = header + member_size - GZIP_FOOTER_SIZE;
 	GZipStream::InitializeGZIPFooter(footer, GZipCRC32(0, input, input_size), input_size);
-	output.resize(start + GZIP_HEADER_MINSIZE + compressed_size + GZIP_FOOTER_SIZE);
+	output.resize(start + member_size);
 }
 
 [[noreturn]] void GZipTruncated() {
@@ -575,6 +605,41 @@ void ZstdCompress(const_data_ptr_t input, idx_t input_size, int32_t level, strin
 
 } // namespace
 
+bool GZipStream::IsGZip(const char *data, idx_t size) {
+	auto bytes = const_data_ptr_cast(data);
+	return size >= GZIP_HEADER_MINSIZE && bytes[0] == 0x1F && bytes[1] == 0x8B && bytes[2] == GZIP_COMPRESSION_DEFLATE;
+}
+
+string GZipStream::DecompressString(const char *data, idx_t size) {
+	GZipDecoder decoder;
+	FileDecodeBuffers buffers;
+	buffers.in = const_data_ptr_cast(data);
+	buffers.in_end = buffers.in + size;
+	string result;
+	idx_t result_size = 0;
+	while (true) {
+		if (result_size == result.size()) {
+			result.resize(MaxValue<idx_t>(result.size() * 2, MaxValue<idx_t>(size * 2, 4096)));
+		}
+		auto out_start = data_ptr_cast(&result[0]) + result_size;
+		buffers.out = out_start;
+		buffers.out_end = data_ptr_cast(&result[0]) + result.size();
+		auto in_start = buffers.in;
+		decoder.Decode(buffers);
+		result_size += NumericCast<idx_t>(buffers.out - out_start);
+		if (buffers.out != buffers.out_end && (buffers.in == buffers.in_end || buffers.in == in_start)) {
+			break;
+		}
+	}
+	decoder.Finish();
+	result.resize(result_size);
+	return result;
+}
+
+string GZipStream::DecompressString(const string &data) {
+	return DecompressString(data.data(), data.size());
+}
+
 void BuiltinFunctions::RegisterFileCompressionCodec(FileCompressionCodecFunctions &codec) {
 	for (auto &set : codec.CreateFunctions()) {
 		CreateScalarFunctionInfo info(std::move(set));
@@ -603,6 +668,7 @@ void BuiltinFunctions::RegisterFileCompressionFunctions() {
 	gzip.decompress_sized = GZipDecompressSized;
 	gzip.compress = GZipCompress;
 	gzip.default_level = GZIP_DEFAULT_LEVEL;
+	gzip.frame_size = BGZF_FRAME_SIZE;
 	RegisterFileCompressionCodec(gzip);
 
 	FileCompressionCodecFunctions zstd;
