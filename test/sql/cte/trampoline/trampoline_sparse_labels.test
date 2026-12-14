@@ -225,9 +225,10 @@ SELECT o.k, q.n FROM (VALUES (1), (2), (3)) o(k), LATERAL (
 2	2
 3	603
 
-# a view stores the labels, and a prepared statement re-executes with them
+# a view stores the labels (TEMP: the default storage of the persistent configs predates v2.1.0),
+# and a prepared statement re-executes with them
 statement ok
-CREATE VIEW sparse_view AS WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+CREATE TEMP VIEW sparse_view AS WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
 	(SELECT 20, 0)
 	BRANCH 20: (SELECT 0, n + 1 FROM t)
 	BRANCH 3 TEE: (SELECT 0, n FROM t)
