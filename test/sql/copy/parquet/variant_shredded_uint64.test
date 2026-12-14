@@ -67,6 +67,12 @@ ORDER BY ALL
 v, typed_value, a, typed_value	0
 v, typed_value, a, value	1
 
+# the shredded value itself survives the round-trip, not just its placement
+query II
+SELECT variant_typeof(v.a), v.a::BIGINT FROM '{TEST_DIR}/variant_uint64_max.parquet'
+----
+INT64	9223372036854775807
+
 # one above INT64_MAX does not fit and fails to write, instead of silently losing the value
 statement error
 COPY (SELECT {'a': 9223372036854775808::UBIGINT}::VARIANT AS v) TO '{TEST_DIR}/variant_uint64_overflow.parquet'

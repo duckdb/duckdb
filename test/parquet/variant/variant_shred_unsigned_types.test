@@ -34,7 +34,7 @@ select stats(obj.field1) from '{TEST_DIR}/{type}_variant.parquet' limit 1;
 
 endloop
 
-# UBIGINT has no Parquet equivalent either, but its values fit an INT64 when they are small enough
+# UBIGINT has no Parquet VARIANT equivalent either, but its values fit an INT64 when they are small enough
 statement ok
 COPY (
 	SELECT {'field1': i::ubigint}::VARIANT AS obj
@@ -50,7 +50,7 @@ SELECT p.obj.field1 FROM '{TEST_DIR}/ubigint_variant.parquet' p;
 3
 4
 
-# the field is shredded into a BIGINT, so the original UBIGINT type is lost
+# a UBIGINT reads back as INT64, as it did before it was shredded
 query I
 SELECT variant_typeof(p.obj.field1) FROM '{TEST_DIR}/ubigint_variant.parquet' p LIMIT 1;
 ----
