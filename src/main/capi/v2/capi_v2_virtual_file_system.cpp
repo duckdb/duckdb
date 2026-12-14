@@ -302,8 +302,7 @@ protected:
 		}
 
 		CV2VirtualFileOpenInfo info;
-		// A handle shared between clients outlives the client opening it, so its open must not see that client.
-		auto system_info = SystemInfo(flags.MultiClientAccess() ? nullptr : &context);
+		auto system_info = SystemInfo(&context);
 		auto flag_list = FlagList(flags);
 		// What a listing knew about the file and the caller's hints, for the callback to read.
 		auto metadata = CV2FileMetadata::FromOptions(file);

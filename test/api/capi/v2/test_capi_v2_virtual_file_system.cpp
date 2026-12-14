@@ -1144,7 +1144,8 @@ TEST_CASE("V2 virtual file system: a database file is closed, not aborted, on DE
 	REQUIRE(mem.opens == mem.closes);
 }
 
-TEST_CASE("V2 virtual file system: a file shared between clients is opened without a context", "[capi_v2][vfs]") {
+TEST_CASE("V2 virtual file system: a file shared between clients is opened with the context of its opener",
+          "[capi_v2][vfs]") {
 	MemFs mem;
 	EnvFixture fx;
 	RegisterMemFs(fx.conn, mem);
@@ -1162,10 +1163,9 @@ TEST_CASE("V2 virtual file system: a file shared between clients is opened witho
 	REQUIRE(rows == std::vector<std::string> {"1010"});
 	ExecSQL(fx.conn, "DETACH d");
 
-	// The database and its WAL outlive the client that opened them, so their opens for writing saw no context.
+	// The database and its WAL outlive the client that opened them, but their opens saw the client that opened them.
 	REQUIRE(mem.files.count("mem://shared.duckdb") == 1);
-	REQUIRE(mem.written_with_context.count("mem://shared.duckdb") == 0);
-	REQUIRE(mem.written_with_context.count("mem://shared.duckdb.wal") == 0);
+	REQUIRE(mem.written_with_context.count("mem://shared.duckdb") == 1);
 	// A file a query writes is opened with the query's context.
 	ExecSQL(fx.conn, "COPY (SELECT 1 AS i) TO 'mem://out/c.csv'");
 	REQUIRE(mem.written_with_context.count("mem://out/c.csv") == 1);

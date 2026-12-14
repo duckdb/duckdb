@@ -19362,8 +19362,9 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vfs_info_get_file_system(duckdb_v2_vfs_in
  * context: a call through it joins the connection's transaction, or runs in one of its own when there is none. That
  * file system is for use outside the connection's queries: a callback of a query on the connection uses the file system
  * of the context it receives instead. The open of a file the engine shares between clients, such as an attached
- * database or its WAL, returns null, since that file outlives the query that opens it, and so does an operation that no
- * client performs, such as one through `duckdb_v2_vfs_info_get_file_system()`.
+ * database or its WAL, receives the context of the client that opens it. The file outlives that client, so the context,
+ * and anything borrowed from it, must not be kept past the open. An operation that no client performs, such as one
+ * through `duckdb_v2_vfs_info_get_file_system()`, has none.
  *
  * A call through the connection's context takes the connection's lock, which a query on the connection holds while it
  * calls into the file system. A file system must therefore not hold a lock of its own across a call through the
