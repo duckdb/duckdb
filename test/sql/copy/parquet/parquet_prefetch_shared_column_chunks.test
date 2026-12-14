@@ -52,14 +52,16 @@ ORDER BY row_group_id
 0	column_wise_eager
 1	column_wise_eager
 
+# 'a' is constant and 'y'/'z' are wide strings, so every field group of the row group is dominated by 'o': extracting
+# 'o.x' reads a small fraction of the row group (which 'prefetch_filters' reports) while reading the whole 'o' does not
 statement ok
 COPY (
 	SELECT CASE WHEN i % 7 = 0 THEN NULL ELSE i END AS i,
-	       {'a': i::INT, 'o': {'x': CASE WHEN i % 100 = 0 THEN ('s' || i)::VARIANT ELSE i::INT::VARIANT END,
-	                            'y': i::INT, 'z': i::INT}}::VARIANT AS v
+	       {'a': 1, 'o': {'x': CASE WHEN i % 100 = 0 THEN ('s' || i)::VARIANT ELSE i::INT::VARIANT END,
+	                      'y': md5(i::VARCHAR), 'z': md5((i + 1)::VARCHAR)}}::VARIANT AS v
 	FROM range(10000) t(i)
 ) TO '{TEST_DIR}/nested_pruning.parquet' (
-	SHREDDING {'v': 'STRUCT(a INTEGER, o STRUCT(x INTEGER, y INTEGER, z INTEGER))'},
+	SHREDDING {'v': 'STRUCT(a INTEGER, o STRUCT(x INTEGER, y VARCHAR, z VARCHAR))'},
 	ROW_GROUP_SIZE 5000
 );
 
@@ -80,6 +82,24 @@ ORDER BY row_group_id
 ----
 0	column_wise_eager
 1	column_wise_eager
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# reading the whole 'o' group scans nearly the entire row group, so it is no longer prefetched eagerly column by column
+query I
+SELECT count(v.o::VARCHAR) FROM read_parquet('{TEST_DIR}/nested_pruning.parquet') WHERE i >= 0
+----
+8571
+
+query II
+SELECT row_group_id, strategy
+FROM duckdb_logs_parsed('ParquetPrefetch')
+WHERE file_path LIKE '%nested_pruning.parquet'
+ORDER BY row_group_id
+----
+0	prefetch_filters
+1	prefetch_filters
 
 statement ok
 CALL truncate_duckdb_logs()

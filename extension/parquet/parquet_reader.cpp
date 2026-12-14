@@ -1038,8 +1038,6 @@ unique_ptr<ColumnReader> ParquetReader::CreateReaderRecursive(ClientContext &con
 		idx_t typed_value_idx = schema.children.size() == 3 ? 2 : DConstants::INVALID_INDEX;
 		bool skip_typed_value = false;
 		unique_ptr<ColumnIndex> typed_value_projection;
-		//! The shredded field the extract descends into, decided here so the reader does not have to redo it
-		optional_idx typed_value_field;
 		if (schema.children.size() == 3 && column_id.IsPushdownExtract()) {
 			//! VARIANT is shredded - it has a 'typed_value' column
 			auto &typed_value_schema = schema.children[2];
@@ -1064,7 +1062,6 @@ unique_ptr<ColumnReader> ParquetReader::CreateReaderRecursive(ClientContext &con
 					//! Only read the shredded fields that the extracted path can descend into
 					typed_value_projection = make_uniq<ColumnIndex>(CreateVariantProjectionPrune(
 					    typed_value_schema, typed_value_idx, matched_field.GetIndex(), component));
-					typed_value_field = matched_field;
 				} else {
 					//! The extracted field is not shredded, so only 'value' can hold it
 					skip_typed_value = true;
@@ -1084,8 +1081,7 @@ unique_ptr<ColumnReader> ParquetReader::CreateReaderRecursive(ClientContext &con
 			children[child_index] = CreateReaderRecursive(context, child_column_id, schema.children[child_index]);
 		}
 		// Create the VariantColumnReader with the column index, so we can perform the extract at Read
-		auto column_reader =
-		    make_uniq<VariantColumnReader>(context, *this, schema, std::move(children), column_id, typed_value_field);
+		auto column_reader = make_uniq<VariantColumnReader>(context, *this, schema, std::move(children), column_id);
 
 		if (!column_id.IsPushdownExtract() || column_id.GetScanType().id() == LogicalTypeId::VARIANT) {
 			return std::move(column_reader);
