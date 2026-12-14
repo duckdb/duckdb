@@ -207,6 +207,8 @@ struct PreparedScanFilters {
 	unique_ptr<const Expression> row_expression;
 	//! Referenced scan columns, in projection order.
 	vector<ProjectionIndex> row_inputs;
+	//! Scan columns whose filters must run first. An empty mask keeps the row predicate last.
+	vector<bool> row_filter_predecessors;
 };
 
 //! Final scan filters and their storage projection.
@@ -273,6 +275,7 @@ public:
 private:
 	friend class TableScanState;
 	friend class RowGroup;
+	idx_t RowFilterPosition(const vector<idx_t> &column_order) const;
 	idx_t SelectFromColumns(DataChunk &result, idx_t input_count, SelectionVector &rows, idx_t count);
 	void Initialize(optional_ptr<ClientContext> context, TableScanInput &input);
 	//! Drop retained input vectors and function state before a reader returns to the pool.
@@ -306,6 +309,27 @@ enum class VectorPrepareState : uint8_t {
 	PREPARED,
 	//! A vector is prepared and its I/O has been registered
 	IO_REGISTERED
+};
+
+//! Worker-owned scratch and the ordered scan columns exposed by a projected persistent scan.
+class ProjectedScanColumns {
+public:
+	ProjectedScanColumns(ClientContext &context, const vector<LogicalType> &types, const vector<idx_t> &column_ids);
+
+	DataChunk scratch;
+	const vector<idx_t> &column_ids;
+
+public:
+	bool ReturnsColumn(idx_t scan_index) const {
+		return returned[scan_index];
+	}
+	bool NeedsFullValidation() const {
+		return needs_full_validation;
+	}
+
+private:
+	vector<bool> returned;
+	bool needs_full_validation = false;
 };
 
 //! Eligibility state of one vector, computed by RowGroup::PrepareScan and consumed by ProcessPreparedScan
@@ -433,7 +457,8 @@ public:
 	//! Collects assignment block handles and optionally prepares prefetch tasks.
 	void PrepareAssignmentBlocks(PrefetchState &blocks, vector<unique_ptr<AsyncTask>> &tasks, bool prefetch);
 	//! Processes the vector prepared by PrepareScanIO
-	void ProcessPreparedScan(DuckTransaction &transaction, DataChunk &result);
+	void ProcessPreparedScan(DuckTransaction &transaction, DataChunk &result,
+	                         optional_ptr<ProjectedScanColumns> projection = nullptr);
 	//! Drops the prepared row group and returns false when the current filters prune it
 	bool RecheckPreparedRowGroup();
 	//! Releases the row group and the blocks the column scans pin, the next assignment initializes them again
