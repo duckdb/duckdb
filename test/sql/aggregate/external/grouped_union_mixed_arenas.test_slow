@@ -67,7 +67,7 @@ SELECT count(*), sum(length(fs)), sum(bit_count(b)) FROM (
 
 statement ok
 SET threads=2;
-SET memory_limit='768MB';
+SET memory_limit='512MB';
 
 # The highest qualifying branch must be selected regardless of scan order.
 query III
@@ -79,9 +79,10 @@ SELECT count(*), count(*) FILTER (WHERE picked = 6 AND fs = repeat(md5(k::VARCHA
 ----
 50000	50000	200000
 
-# Keep DISTINCT in the same hash aggregate so its replay updates only the count.
+# Replay of the regular aggregates must preserve the separately computed DISTINCT count.
 statement ok
 SET threads=1;
+SET memory_limit='384MB';
 SET disabled_optimizers='distinct_aggregate_rewrite';
 
 query I
@@ -93,3 +94,29 @@ SELECT count(*) FROM (
 ) groups;
 ----
 50000
+
+# Small arenas across four workers fit without spilling, even with eight overlapping scans.
+statement ok
+RESET disabled_optimizers;
+SET threads=4;
+
+statement ok
+COPY (SELECT i % 512 AS k, repeat(md5((i % 512)::VARCHAR), 4) AS s FROM range(400000) t(i))
+TO '{TEST_DIR}/grouped_union_small_arenas.csv' (HEADER);
+
+statement ok
+CREATE OR REPLACE VIEW file_rows AS
+SELECT * FROM read_csv('{TEST_DIR}/grouped_union_small_arenas.csv', header=true, auto_detect=false,
+                       columns={'k':'BIGINT','s':'VARCHAR'}, buffer_size=2097152, max_line_size=1024);
+
+statement ok
+SET memory_limit='96MB';
+SET max_temp_directory_size='0B';
+
+query III
+SELECT count(*), sum(length(fs)), sum(bit_count(b)) FROM (
+    SELECT k, first(s) AS fs, bitstring_agg((k % 4096)::INTEGER, 0, 4095) AS b
+    FROM scan_rows GROUP BY k
+) groups;
+----
+512	65536	512

@@ -164,6 +164,10 @@ void RadixHTLocalSinkState::PublishLiveMemory(const RadixHTGlobalSinkState &gsta
 	}
 }
 
+static idx_t NextArenaBlockSize(idx_t arena_size) {
+	return MinValue(arena_size, ArenaAllocator::ARENA_ALLOCATOR_MAX_CAPACITY);
+}
+
 static idx_t InputWriterSize(const RadixHTGlobalSinkState &gstate, const DataChunk &groups, const DataChunk &payload) {
 	const auto bytes =
 	    gstate.block_alloc_size + groups.size() * sizeof(hash_t) + groups.GetDataSize() + payload.GetDataSize();
@@ -190,7 +194,7 @@ RadixHTSharedPressure RadixHTLocalSinkState::CheckSharedPressure(const RadixHTGl
 				input_writer_size = InputWriterSize(gstate, group_chunk, *payload);
 			}
 			writer = MaxValue(writer, input_writer_size);
-			growth = MaxValue(additional_bytes, ArenaAllocator::ARENA_ALLOCATOR_MAX_CAPACITY);
+			growth = NextArenaBlockSize(live_arena_bytes);
 		}
 		const auto per_thread =
 		    (gstate.memory_limit - MinValue(gstate.memory_limit, retained)) / gstate.number_of_threads;
@@ -421,7 +425,7 @@ static idx_t ArenaDemand(const RadixHTLocalSinkState &lstate) {
 		// Combine moved the rows out, no more chunks follow
 		return arena_size;
 	}
-	return arena_size + MinValue(arena_size, ArenaAllocator::ARENA_ALLOCATOR_MAX_CAPACITY);
+	return arena_size + NextArenaBlockSize(arena_size);
 }
 
 bool RadixHTGlobalSinkState::StatePressureExceeded(const RadixHTLocalSinkState &lstate) const {
