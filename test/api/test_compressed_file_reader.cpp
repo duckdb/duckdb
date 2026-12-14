@@ -1,4 +1,5 @@
 #include "catch.hpp"
+#include "test_exception_matcher.hpp"
 #include "duckdb.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/common/base_file_system.hpp"
@@ -272,21 +273,36 @@ TEST_CASE("CompressedFileReader: a decoder that cannot be created fails the deco
 	}
 }
 
+TEST_CASE("CompressedFileReader: failing the reader ends the decodes that wait for a block nobody decodes", "[api]") {
+	static constexpr idx_t BLOCK_SIZE = 4 * TEST_FRAME_SIZE;
+	DuckDB db(nullptr);
+	Connection con(db);
+	// without frames, the stream is decoded in order: block 1 waits for block 0, which no thread decodes
+	RegisterCodec(db, "test_identity", false, true);
+	con.BeginTransaction();
+	FailingReadFileSystem fs(string(4 * BLOCK_SIZE, 'x'), NumericLimits<idx_t>::Maximum());
+	auto reader = make_shared_ptr<CompressedFileReader>(*con.context, fs.Open(), "test_identity", BLOCK_SIZE);
+	REQUIRE(DecodeBounded(reader, 1, true).outcome == CallOutcome::PARKED);
+	auto waiting = std::async(std::launch::async, [reader]() { return DecodeBounded(reader, 1, false); });
+	std::this_thread::sleep_for(std::chrono::milliseconds(100));
+	reader->Fail(ErrorData(IOException("block 0 was abandoned")));
+	RequireThrows(waiting.get(), "block 0 was abandoned");
+	RequireThrows(DecodeBounded(reader, 1, true), "block 0 was abandoned");
+	RequireThrows(DecodeBounded(reader, 0, false), "block 0 was abandoned");
+}
+
 //! Fill the memory with pinned buffers until it runs out, which destroys every buffer the buffer manager can destroy
 static void EvictEverything(DuckDB &db) {
 	auto &buffer_manager = BufferManager::GetBufferManager(*db.instance);
 	static constexpr idx_t FILL_SIZE = 1ULL << 20;
 	vector<BufferHandle> pinned;
-	bool out_of_memory = false;
-	try {
+	auto exhaust_memory = [&]() {
 		for (idx_t i = 0; i <= buffer_manager.GetMaxMemory() / FILL_SIZE; i++) {
 			pinned.push_back(buffer_manager.Allocate(MemoryTag::EXTENSION, FILL_SIZE, false));
 		}
-	} catch (std::exception &ex) {
-		ErrorData error(ex);
-		out_of_memory = error.Type() == ExceptionType::OUT_OF_MEMORY;
-	}
-	REQUIRE(out_of_memory);
+	};
+	REQUIRE_THROWS_MATCHES(exhaust_memory(), std::exception,
+	                       ExceptionMatches(ExceptionType::OUT_OF_MEMORY, Catch::Contains("could not allocate block")));
 }
 
 TEST_CASE("CompressedFileReader: input that the buffer manager destroyed is read again", "[api]") {

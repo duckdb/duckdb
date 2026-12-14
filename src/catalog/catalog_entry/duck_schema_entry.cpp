@@ -1,5 +1,6 @@
 #include "duckdb/catalog/catalog_entry/duck_schema_entry.hpp"
 #include "duckdb/catalog/catalog.hpp"
+#include "duckdb/catalog/similar_catalog_entry.hpp"
 #include "duckdb/planner/legacy_case.hpp"
 #include "duckdb/planner/legacy_named_lambda.hpp"
 
@@ -40,6 +41,7 @@
 #include "duckdb/parser/parsed_data/drop_info.hpp"
 #include "duckdb/planner/parsed_data/bound_create_table_info.hpp"
 #include "duckdb/storage/data_table.hpp"
+#include "duckdb/storage/storage_manager.hpp"
 #include "duckdb/transaction/duck_transaction.hpp"
 #include "duckdb/transaction/meta_transaction.hpp"
 #include "duckdb/parser/parsed_data/create_window_function_info.hpp"
@@ -53,6 +55,14 @@ static void CheckStoredNamedLambda(CatalogTransaction transaction, Catalog &cata
 		return;
 	}
 	LegacyNamedLambda::Check(transaction.GetContext(), catalog, info);
+}
+
+// a catalog API caller can create a view or a macro without going through the CREATE binder
+static void CheckStoredQueryIsSupported(Catalog &catalog, const CreateInfo &info) {
+	auto &attached = catalog.GetAttached();
+	if (attached.HasStorageManager()) {
+		attached.GetStorageManager().CheckLimitByIsSupported(info);
+	}
 }
 
 static void FindForeignKeyInformation(TableCatalogEntry &table, AlterForeignKeyType alter_fk_type,
@@ -249,6 +259,7 @@ optional_ptr<CatalogEntry> DuckSchemaEntry::CreateFunction(CatalogTransaction tr
 	case CatalogType::TABLE_MACRO_ENTRY:
 		CheckStoredNamedLambda(transaction, catalog, GetCatalogSet(info.type), info);
 		LegacyCase::Normalize(catalog, info);
+		CheckStoredQueryIsSupported(catalog, info);
 		function = MacroCatalogEntry::Create(catalog, *this, info.Cast<CreateMacroInfo>());
 		break;
 	case CatalogType::AGGREGATE_FUNCTION_ENTRY:
@@ -290,6 +301,7 @@ optional_ptr<CatalogEntry> DuckSchemaEntry::CreateView(CatalogTransaction transa
 	// Catalog API callers can install a parsed view without going through the CREATE binder.
 	CheckStoredNamedLambda(transaction, catalog, GetCatalogSet(CatalogType::VIEW_ENTRY), info);
 	LegacyCase::Normalize(catalog, info);
+	CheckStoredQueryIsSupported(catalog, info);
 	auto view = make_uniq<ViewCatalogEntry>(catalog, *this, info);
 	return AddEntry(transaction, std::move(view), info.on_conflict);
 }

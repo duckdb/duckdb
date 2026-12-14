@@ -1,0 +1,25 @@
+# name: test/sql/filter/implicit_selection_all_pass.test
+# description: A native scan keeps the projected vector unwrapped when every row passes an expression filter
+# group: [filter]
+
+statement ok
+SET VARIABLE batch_size = current_setting('standard_vector_size')::BIGINT
+
+statement ok
+ATTACH ':memory:' AS plain
+
+# The first batch is all even. Only the first row of the second batch is odd.
+statement ok
+CREATE TABLE plain.t AS
+SELECT i AS payload, 2 * i + (i = getvariable('batch_size'))::BIGINT AS gate
+FROM range(2 * getvariable('batch_size')) r(i)
+
+# Forced row fetches and debug_verify_vector can change the observed representation.
+query III
+SELECT count(*) = 2 * getvariable('batch_size') - 1,
+       count(*) FILTER (WHERE payload = getvariable('batch_size')),
+       current_setting('debug_force_fetch_row') OR current_setting('debug_verify_vector') <> 'NONE'
+       OR bool_and(vector_type(payload) <> 'DICTIONARY_VECTOR') FILTER (WHERE payload < getvariable('batch_size'))
+FROM plain.t WHERE gate % 2 = 0
+----
+true	0	true

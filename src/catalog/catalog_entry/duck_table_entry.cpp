@@ -1249,8 +1249,7 @@ unique_ptr<CatalogEntry> DuckTableEntry::ChangeColumnType(ClientContext &context
 	auto binder = Binder::CreateBinder(context);
 	vector<LogicalIndex> bound_columns;
 	AlterBinder expr_binder(*binder, context, *this, bound_columns, info.target_type);
-	auto expression = info.expression->Copy();
-	auto bound_expression = expr_binder.Bind(expression);
+	auto bound_expression = expr_binder.Bind(*info.expression);
 
 	// Infer the target_type from the USING expression, if not set explicitly.
 	if (info.target_type == LogicalType::UNKNOWN) {
@@ -1598,6 +1597,10 @@ optional_ptr<CatalogEntry> DuckTableEntry::CreateTrigger(CatalogTransaction tran
 		LegacyNamedLambda::Check(transaction.GetContext(), catalog, info);
 	}
 	LegacyCase::Normalize(catalog, info);
+	if (catalog.GetAttached().HasStorageManager()) {
+		// a catalog API caller does not go through the CREATE binder
+		catalog.GetAttached().GetStorageManager().CheckLimitByIsSupported(info);
+	}
 	auto trigger = make_uniq<TriggerCatalogEntry>(catalog, schema, info);
 	auto entry_name = trigger->name;
 	LogicalDependencyList dependencies = trigger->dependencies;

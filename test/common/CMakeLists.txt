@@ -9,11 +9,14 @@ add_library_unity(
   test_cast.cpp
   test_checked_integer.cpp
   test_checksum.cpp
+  test_count_zeros.cpp
+  test_crc.cpp
   test_dictionary_hash_cache.cpp
   test_vector_hash.cpp
   test_column_data_allocator.cpp
   test_column_data_append.cpp
   test_cow_ptr.cpp
+  test_csv_error_handler.cpp
   test_encode_truncated_utf8.cpp
   test_buffer_ptr.cpp
   test_column_data_compact.cpp
@@ -40,6 +43,7 @@ add_library_unity(
   test_list_stats.cpp
   test_literal.cpp
   test_lru_cache.cpp
+  test_map_value.cpp
   test_minmax_n_heap.cpp
   test_numeric_utils.cpp
   test_optional_idx.cpp
@@ -89,7 +93,7 @@ add_library_unity(
   test_vector_to_string.cpp
   test_wide_decimal_cast.cpp
   test_lazy_vector.cpp
-  test_musl_stack_size.cpp)
+  test_thread_stack_size.cpp)
 
 # Keep platform semaphore headers separate from DuckDB using-directives.
 target_sources(test_common PRIVATE test_concurrentqueue.cpp)
