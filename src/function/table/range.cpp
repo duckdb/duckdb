@@ -490,6 +490,10 @@ static OperatorResultType RangeDateTimeFunction(ExecutionContext &context, Table
 	}
 }
 
+bool RangeTableFunction::IsIntegerRange(const BoundTableFunction &function) {
+	return function.cardinality == RangeCardinality;
+}
+
 void RangeTableFunction::RegisterFunction(BuiltinFunctions &set) {
 	TableFunctionSet range("range");
 

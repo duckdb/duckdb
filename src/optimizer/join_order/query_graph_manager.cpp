@@ -5,6 +5,7 @@
 
 #include "duckdb/common/assert.hpp"
 #include "duckdb/common/enums/join_type.hpp"
+#include "duckdb/function/table/range.hpp"
 #include "duckdb/main/settings.hpp"
 #include "duckdb/optimizer/column_binding_replacer.hpp"
 #include "duckdb/planner/column_binding_map.hpp"
@@ -13,6 +14,7 @@
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/logical_operator.hpp"
@@ -369,94 +371,92 @@ static bool RelationSetsEqual(const JoinRelationSet &left, const JoinRelationSet
 	return JoinRelationSet::IsSubset(left, right) && JoinRelationSet::IsSubset(right, left);
 }
 
-static bool IsIntegralSum(const Expression &expr) {
+static bool IsStrictIntegralFunction(const Expression &expr) {
 	if (expr.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION || !expr.GetReturnType().IsIntegral()) {
 		return false;
 	}
 	auto &function = expr.Cast<BoundFunctionExpression>();
-	auto &name = function.Function().GetName();
-	return (name == "+" || name == "-") && function.GetChildren().size() == 2 && !function.IsVolatile();
+	auto &args = function.GetChildren();
+	return args.size() == 2 && args[0]->GetReturnType().IsIntegral() && args[1]->GetReturnType().IsIntegral() &&
+	       IsStrict(function.Function().GetArgProperties(0).monotonicity) &&
+	       IsStrict(function.Function().GetArgProperties(1).monotonicity) && !function.IsVolatile();
 }
 
-// Scan cardinality alone does not imply distinctness. Recognize integer
-// sequences when the scan has no distinct statistics.
-static bool IsSequenceScan(const LogicalOperator &op, ColumnBinding source) {
-	if (op.type != LogicalOperatorType::LOGICAL_GET) {
-		return false;
+static ColumnBinding GetSequenceInput(const Expression &expr) {
+	if (IsStrictIntegralFunction(expr)) {
+		auto &args = expr.Cast<BoundFunctionExpression>().GetChildren();
+		for (idx_t i = 0; i < 2; i++) {
+			if (args[i]->GetExpressionClass() == ExpressionClass::BOUND_CONSTANT &&
+			    !args[i]->Cast<BoundConstantExpression>().GetValue().IsNull()) {
+				return JoinOrderUtil::GetEquivalenceBinding(*args[1 - i]);
+			}
+		}
 	}
-	auto &get = op.Cast<LogicalGet>();
-	if (get.table_index != source.table_index || source.column_index.GetIndex() != 0) {
-		return false;
+	if (BoundCastExpression::IsCast(expr)) {
+		// Even a narrowing integer cast preserves distinctness on success. TRY_CAST can introduce NULLs.
+		auto &cast = expr.Cast<BoundFunctionExpression>();
+		if (!BoundCastExpression::IsTryCast(cast) && expr.GetReturnType().IsIntegral() &&
+		    BoundCastExpression::SourceType(cast).IsIntegral()) {
+			return JoinOrderUtil::GetEquivalenceBinding(BoundCastExpression::Child(cast));
+		}
 	}
-	auto &name = get.function.GetName();
-	if (name == "range" || name == "generate_series") {
-		return true;
-	}
-	if (name != "unnest" || get.parameters.size() != 1) {
-		return false;
-	}
-	auto &list = get.parameters[0];
-	if (list.IsNull() || list.type().id() != LogicalTypeId::LIST || !ListType::GetChildType(list.type()).IsIntegral()) {
-		return false;
-	}
-	// Bound planning work when checking a constant list for strict monotonicity.
-	auto &values = ListValue::GetChildren(list);
-	if (values.empty() || values.size() > 16384 || values[0].IsNull()) {
-		return false;
-	}
-	for (idx_t i = 1; i < values.size(); i++) {
-		if (values[i].IsNull() || values[i] <= values[i - 1]) {
+	return JoinOrderUtil::GetEquivalenceBinding(expr);
+}
+
+// Row removal and strictly monotone projections preserve distinctness of a sequence.
+static bool IsSequenceColumn(const LogicalOperator &root, ColumnBinding source) {
+	reference<const LogicalOperator> current = root;
+	while (true) {
+		auto &op = current.get();
+		switch (op.type) {
+		case LogicalOperatorType::LOGICAL_GET: {
+			auto &get = op.Cast<LogicalGet>();
+			return get.table_index == source.table_index && source.column_index.GetIndex() == 0 &&
+			       get.children.empty() && get.bind_data && RangeTableFunction::IsIntegerRange(get.function);
+		}
+		case LogicalOperatorType::LOGICAL_LIMIT:
+		case LogicalOperatorType::LOGICAL_FILTER:
+		case LogicalOperatorType::LOGICAL_ORDER_BY:
+			break;
+		case LogicalOperatorType::LOGICAL_PROJECTION: {
+			auto &projection = op.Cast<LogicalProjection>();
+			if (projection.table_index != source.table_index) {
+				return false;
+			}
+			source = GetSequenceInput(*projection.expressions[source.column_index.GetIndex()]);
+			if (!source.table_index.IsValid()) {
+				return false;
+			}
+			break;
+		}
+		default:
 			return false;
 		}
+		current = *op.children[0];
 	}
-	return true;
 }
 
-static bool HasAddendDomain(const RelationManager &manager, ColumnBinding binding) {
+enum class AddendEvidence : uint8_t { NONE, SEQUENCE, MIN_MAX, OBSERVED };
+
+static AddendEvidence GetAddendEvidence(const RelationManager &manager, ColumnBinding binding) {
 	auto &relation = manager.GetRelation(JoinOrderUtil::GetBindingRelation(binding));
-	auto index = binding.column_index.GetIndex();
-	if (relation.stats.columns[index].total_domain.CanEstimateCoverage() ||
-	    IsSequenceScan(relation.op, relation.stats.columns[index].binding)) {
-		return true;
+	auto &column = relation.stats.columns[binding.column_index.GetIndex()];
+	if (column.total_domain.CanEstimateCoverage()) {
+		return column.total_domain.IsObserved() ? AddendEvidence::OBSERVED : AddendEvidence::MIN_MAX;
 	}
-	// Translating a column by a constant preserves its domain size. An arbitrary
-	// projection (e.g. i % 20) can collapse many rows to a handful of values.
-	if (relation.op.type != LogicalOperatorType::LOGICAL_PROJECTION || index >= relation.op.expressions.size()) {
-		return false;
-	}
-	auto &expr = *relation.op.expressions[index];
-	if (!IsIntegralSum(expr)) {
-		return false;
-	}
-	auto &args = expr.Cast<BoundFunctionExpression>().GetChildren();
-	auto key = args[0]->GetExpressionClass() == ExpressionClass::BOUND_CONSTANT ? 1 : 0;
-	if (args[key]->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
-	    args[1 - key]->GetExpressionClass() != ExpressionClass::BOUND_CONSTANT) {
-		return false;
-	}
-	auto source = args[key]->Cast<BoundColumnRefExpression>().Binding();
-	auto &child = *relation.op.children[0];
-	if (IsSequenceScan(child, source)) {
-		return true;
-	}
-	for (auto &input : child.children) {
-		if (IsSequenceScan(*input, source)) {
-			return true;
-		}
-	}
-	return false;
+	return IsSequenceColumn(relation.op, column.binding) ? AddendEvidence::SEQUENCE : AddendEvidence::NONE;
 }
 
 static void BindAdditiveDomain(const RelationManager &manager, const Expression &expr, ColumnBinding &binding) {
-	if (!IsIntegralSum(expr)) {
+	if (!IsStrictIntegralFunction(expr)) {
 		return;
 	}
 	auto &args = expr.Cast<BoundFunctionExpression>().GetChildren();
 	ColumnBinding inputs[2];
 	CardinalityValue domains[2] = {0, 0};
 	for (idx_t i = 0; i < 2; i++) {
-		if (args[i]->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
-		    !manager.TryNormalizeBinding(args[i]->Cast<BoundColumnRefExpression>().Binding(), inputs[i])) {
+		auto source = JoinOrderUtil::GetEquivalenceBinding(*args[i]);
+		if (!source.table_index.IsValid() || !manager.TryNormalizeBinding(source, inputs[i])) {
 			return;
 		}
 		auto &stats = manager.GetRelation(JoinOrderUtil::GetBindingRelation(inputs[i])).stats;
@@ -469,13 +469,21 @@ static void BindAdditiveDomain(const RelationManager &manager, const Expression 
 	// Holding one addend fixed preserves every distinct value of the other.
 	// Pick a stable costing endpoint without introducing an equality between the keys.
 	if (domains[0] == domains[1]) {
-		binding = inputs[0].table_index.index < inputs[1].table_index.index ? inputs[0] : inputs[1];
+		// Prefer a supported domain, then the scan-backed estimate over a local fallback.
+		auto left = GetAddendEvidence(manager, inputs[0]);
+		auto right = GetAddendEvidence(manager, inputs[1]);
+		auto &sources = manager.GetColumnSources();
+		if (left != right) {
+			binding = left > right ? inputs[0] : inputs[1];
+		} else {
+			binding = sources.count(inputs[0]) ? inputs[0] : inputs[1];
+		}
 		return;
 	}
 	if (domains[0] < domains[1]) {
 		std::swap(inputs[0], inputs[1]);
 	}
-	binding = HasAddendDomain(manager, inputs[0]) ? inputs[0] : inputs[1];
+	binding = GetAddendEvidence(manager, inputs[0]) != AddendEvidence::NONE ? inputs[0] : inputs[1];
 }
 
 void QueryGraphManager::BindFilterEndpoints() {
@@ -512,8 +520,9 @@ void QueryGraphManager::BindFilterEndpoints() {
 				if (!RelationSetsEqual(filter_info->set.get(), condition_set)) {
 					filter_info->SetLeftSet(nullptr);
 					filter_info->SetRightSet(nullptr);
-				} else if (filter_info->join_type == JoinType::INNER &&
-				           filter->GetExpressionType() == ExpressionType::COMPARE_EQUAL && condition_set.count == 3) {
+				} else if (filter_info->join_type == JoinType::INNER && condition_set.count == 3 &&
+				           (filter->GetExpressionType() == ExpressionType::COMPARE_EQUAL ||
+				            filter->GetExpressionType() == ExpressionType::COMPARE_NOT_DISTINCT_FROM)) {
 					if (left_bindings.size() == 2 && right.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
 						BindAdditiveDomain(relation_manager, left, filter_info->left_binding);
 					} else if (right_bindings.size() == 2 &&

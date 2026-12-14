@@ -22,6 +22,7 @@ struct GlobTableFunction {
 };
 
 struct RangeTableFunction {
+	static bool IsIntegerRange(const BoundTableFunction &function);
 	static void RegisterFunction(BuiltinFunctions &set);
 };
 
