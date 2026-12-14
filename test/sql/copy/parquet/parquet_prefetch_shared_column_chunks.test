@@ -52,8 +52,8 @@ ORDER BY row_group_id
 0	column_wise_eager
 1	column_wise_eager
 
-# 'a' is constant and 'y'/'z' are wide strings, so every field group of the row group is dominated by 'o': extracting
-# 'o.x' reads a small fraction of the row group (which 'prefetch_filters' reports) while reading the whole 'o' does not
+# 'a' is constant and 'y'/'z' are wide strings, so 'o' dominates the row group: extracting 'o.x' reads only a small
+# fraction of it and is prefetched column by column, while reading the whole 'o' reads nearly all of it
 statement ok
 COPY (
 	SELECT CASE WHEN i % 7 = 0 THEN NULL ELSE i END AS i,
@@ -86,20 +86,20 @@ ORDER BY row_group_id
 statement ok
 CALL truncate_duckdb_logs()
 
-# reading the whole 'o' group scans nearly the entire row group, so it is no longer prefetched eagerly column by column
+# reading the whole 'o' group scans nearly the entire row group, so it is no longer prefetched column by column
 query I
 SELECT count(v.o::VARCHAR) FROM read_parquet('{TEST_DIR}/nested_pruning.parquet') WHERE i >= 0
 ----
 8571
 
-query II
-SELECT row_group_id, strategy
+# whether the whole group is prefetched lazily ('prefetch_filters') or eagerly ('whole_group') depends on read-ahead,
+# but either way it is never prefetched column by column
+query I
+SELECT count(*)
 FROM duckdb_logs_parsed('ParquetPrefetch')
-WHERE file_path LIKE '%nested_pruning.parquet'
-ORDER BY row_group_id
+WHERE file_path LIKE '%nested_pruning.parquet' AND strategy = 'column_wise_eager'
 ----
-0	prefetch_filters
-1	prefetch_filters
+0
 
 statement ok
 CALL truncate_duckdb_logs()
