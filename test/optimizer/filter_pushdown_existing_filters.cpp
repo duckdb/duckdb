@@ -2101,8 +2101,9 @@ TEST_CASE("A ready scan predicate filters the input to the next column filter", 
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
 	REQUIRE_NO_FAIL(con.Query("SET force_compression='uncompressed'"));
-	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t AS SELECT i::INTEGER a, (i+i%2)::INTEGER b, i::INTEGER c "
-	                          "FROM range(128) r(i)"));
+	REQUIRE_NO_FAIL(
+	    con.Query("CREATE TABLE t AS SELECT (i+1000)::INTEGER payload, i::INTEGER a, i::INTEGER c, (i+i%2)::INTEGER b "
+	              "FROM range(128) r(i)"));
 	REQUIRE_NO_FAIL(con.Query("CHECKPOINT"));
 	con.BeginTransaction();
 	ScalarFunction check_c("check_c", {LogicalType::INTEGER}, LogicalType::BOOLEAN,
@@ -2115,9 +2116,9 @@ TEST_CASE("A ready scan predicate filters the input to the next column filter", 
 		check_c.SetErrorMode(FunctionErrors::CAN_THROW_RUNTIME_ERROR);
 	}
 	TableFilterSet filters;
-	filters.PushFilter(ProjectionIndex(0), ExpressionFilter::CreateComparisonFilter(
-	                                           ExpressionType::COMPARE_GREATERTHANOREQUALTO, Value::INTEGER(1)));
 	filters.PushFilter(ProjectionIndex(1), ExpressionFilter::CreateComparisonFilter(
+	                                           ExpressionType::COMPARE_GREATERTHANOREQUALTO, Value::INTEGER(1)));
+	filters.PushFilter(ProjectionIndex(3), ExpressionFilter::CreateComparisonFilter(
 	                                           ExpressionType::COMPARE_LESSTHANOREQUALTO, Value::INTEGER(upper_bound)));
 	vector<unique_ptr<Expression>> arguments;
 	arguments.push_back(make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0ULL));
@@ -2136,11 +2137,11 @@ TEST_CASE("A ready scan predicate filters the input to the next column filter", 
 		row_predicate = make_uniq<BoundFunctionExpression>(BoundScalarFunction(identity), std::move(children), nullptr);
 	}
 	filters.PushFilter(make_uniq<ExpressionFilter>(std::move(row_predicate),
-	                                               vector<ProjectionIndex> {ProjectionIndex(0), ProjectionIndex(1)}));
+	                                               vector<ProjectionIndex> {ProjectionIndex(1), ProjectionIndex(3)}));
 
 	auto &table = Catalog::GetEntry<TableCatalogEntry>(*con.context, QualifiedName::Parse("t"));
 	auto &transaction = DuckTransaction::Get(*con.context, table.ParentCatalog());
-	vector<StorageIndex> columns {StorageIndex(0), StorageIndex(1), StorageIndex(2)};
+	vector<StorageIndex> columns {StorageIndex(0), StorageIndex(1), StorageIndex(2), StorageIndex(3)};
 	TableScanState reader;
 	reader.Initialize(columns, *con.context, &filters);
 	table.GetStorage().GetRowGroupCollection()->InitializeScan(con.context->GetContext(), reader.table_state, columns,
@@ -2151,7 +2152,11 @@ TEST_CASE("A ready scan predicate filters the input to the next column filter", 
 	REQUIRE(reader.table_state.Scan(transaction, chunk));
 	REQUIRE(chunk.size() == 32);
 	for (idx_t row = 0; row < chunk.size(); row++) {
-		REQUIRE(chunk.GetValue(2, row).GetValue<int32_t>() == NumericCast<int32_t>(row * 4 + 1));
+		const auto i = NumericCast<int32_t>(row * 4 + 1);
+		REQUIRE(chunk.GetValue(0, row).GetValue<int32_t>() == i + 1000);
+		REQUIRE(chunk.GetValue(1, row).GetValue<int32_t>() == i);
+		REQUIRE(chunk.GetValue(2, row).GetValue<int32_t>() == i);
+		REQUIRE(chunk.GetValue(3, row).GetValue<int32_t>() == i + 1);
 	}
 	if (upper_bound == 128) {
 		// The zone map proves b <= 128, so its column filter never reads b.

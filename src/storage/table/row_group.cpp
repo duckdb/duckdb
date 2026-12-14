@@ -1152,6 +1152,8 @@ private:
 			ApplyRowFilter();
 		}
 		if (position < order.size()) {
+			// Later column filters refine physical row positions. All inputs to an early row filter must use them.
+			D_ASSERT(!gathered_count.IsValid());
 			ApplyColumnFilters(order, position, order.size());
 		}
 	}

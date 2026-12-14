@@ -275,8 +275,8 @@ idx_t ScanFilterInfo::RowFilterPosition(const vector<idx_t> &column_order) const
 	}
 	idx_t position = column_order.size();
 	while (position > 0) {
-		const auto column = filter_list[column_order[position - 1]].scan_column_index;
-		if (predecessors[column]) {
+		const auto &filter = filter_list[column_order[position - 1]];
+		if (predecessors[filter.scan_column_index] && !filter.IsAlwaysTrue()) {
 			break;
 		}
 		position--;
