@@ -24,7 +24,8 @@ struct CompressedFileWriterState;
 //! Calls into the writer must be serialized.
 class CompressedFileWriter : public WriteStream {
 public:
-	DUCKDB_API CompressedFileWriter(ClientContext &context, const string &codec, WriteStream &target, string path);
+	DUCKDB_API CompressedFileWriter(ClientContext &context, const string &codec, WriteStream &target,
+	                                const string &path);
 	DUCKDB_API ~CompressedFileWriter() override;
 
 public:

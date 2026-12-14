@@ -122,7 +122,7 @@ private:
 } // namespace
 
 CompressedFileWriter::CompressedFileWriter(ClientContext &context, const string &codec, WriteStream &target_p,
-                                           string path)
+                                           const string &path)
     : target(target_p), state(make_shared_ptr<CompressedFileWriterState>()) {
 	auto compress = FileCompressionFunction::GetCompress(context, codec, false);
 	if (!compress) {
