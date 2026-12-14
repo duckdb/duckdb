@@ -74,10 +74,12 @@ SELECT count(*), sum(n), count(*) FILTER (WHERE n = 8), count(*) FILTER (WHERE n
 statement ok
 SET memory_limit='384MB';
 
-foreach worker_count 1 2
+# A limited temporary directory still has room to defer rows for these high-cardinality scans.
+foreach worker_count,temp_limit 1,DEFAULT 2,DEFAULT 1,'192MB' 2,'192MB'
 
 statement ok
 SET threads={worker_count};
+SET max_temp_directory_size={temp_limit};
 
 query II
 SELECT count(*), sum(bit_count(s)) FROM (

@@ -27,16 +27,13 @@ SELECT *, 2 FROM file_rows UNION ALL SELECT *, 3 FROM file_rows UNION ALL
 SELECT *, 4 FROM file_rows UNION ALL SELECT *, 5 FROM file_rows UNION ALL
 SELECT *, 6 FROM file_rows UNION ALL SELECT *, 7 FROM file_rows;
 
-statement ok
-SET memory_limit='768MB';
-
-statement ok
-SET max_temp_directory_size='512MB';
-
-foreach worker_count 1 2
+# The groups fit in memory even when deferred rows would exhaust the temporary directory.
+foreach worker_count,memory_limit,temp_limit 2,1GB,0B 2,768MB,64MB 2,768MB,128MB 1,768MB,512MB 2,768MB,512MB
 
 statement ok
 SET threads={worker_count};
+SET memory_limit='{memory_limit}';
+SET max_temp_directory_size='{temp_limit}';
 
 # Each scan sees 50,000 distinct keys before it revisits the same arena-backed states.
 query III

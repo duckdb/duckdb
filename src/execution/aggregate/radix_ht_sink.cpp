@@ -231,8 +231,22 @@ RadixHTSharedPressure RadixHTLocalSinkState::CheckSharedPressure(const RadixHTGl
 	// Recheck the whole grant before spilling or deferring input. Optional index growth keeps its headroom.
 	const auto available_for_input = payload && (gstate.spill_plan || live_memory->arena_bytes.load());
 	const auto usable = available_for_input ? available_reservation() : usable_reservation();
-	if (live_memory->tables <= gstate.number_of_threads || live_memory->GetDemand() <= usable) {
+	const auto current_demand = live_memory->GetDemand();
+	if (live_memory->tables <= gstate.number_of_threads || current_demand <= usable) {
 		return RadixHTSharedPressure::NONE;
+	}
+	// Deferral can buffer repeated payloads even when their aggregate states fit in memory.
+	// Use the same split between resident arenas and spilled data as ArenaDemand.
+	if (payload && live_memory->arena_bytes.load()) {
+		auto &buffer_manager = BufferManager::GetBufferManager(gstate.context);
+		const auto limit = buffer_manager.GetMaxSwap();
+		if (limit.IsValid()) {
+			const auto used = buffer_manager.GetUsedSwap();
+			const auto replay = current_demand - current_demand / RadixHTConfig::AGGREGATE_STATE_PRESSURE_DIVISOR;
+			if (used >= limit.GetIndex() || replay > limit.GetIndex() - used) {
+				return RadixHTSharedPressure::NONE;
+			}
+		}
 	}
 	if (live_memory->spillable_bytes.load() > usable) {
 		return RadixHTSharedPressure::COMPACT;
