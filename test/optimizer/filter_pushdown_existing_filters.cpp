@@ -2093,6 +2093,10 @@ TEST_CASE("Mapped adaptive row filters remain visible in scan plans", "[optimize
 }
 
 TEST_CASE("A ready scan predicate filters the input to the next column filter", "[optimizer][filter_pushdown]") {
+	// The input counts check the initial filter order across all 128 rows in a single vector.
+	if (STANDARD_VECTOR_SIZE < 128) {
+		return;
+	}
 	const bool can_throw = GENERATE(false, true);
 	const bool expensive_row_filter = GENERATE(false, true);
 	const int32_t upper_bound = GENERATE(126, 128);
