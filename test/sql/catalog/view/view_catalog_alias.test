@@ -147,7 +147,7 @@ CREATE VIEW db2.v_other AS SELECT * FROM db2.t UNION ALL SELECT * FROM other.t;
 query I
 SELECT trim(sql, chr(10)) FROM duckdb_views() WHERE view_name='v_other';
 ----
-CREATE VIEW v_other AS (SELECT * FROM main.t) UNION ALL (SELECT * FROM other.t);
+CREATE VIEW v_other AS (SELECT * FROM main.t) UNION ALL (SELECT * FROM other.main.t);
 
 query I
 SELECT * FROM db2.v_other ORDER BY 1;

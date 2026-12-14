@@ -466,20 +466,30 @@ static void EnumerateFunctionNames(QueryNode &node, const entry_name_callback_t 
 	    node, [&](unique_ptr<ParsedExpression> &child) { EnumerateFunctionNames(*child, callback); });
 }
 
-//! Gives a reference to the catalog that names no schema ("db1.t") the schema it resolves to
+//! Gives a reference to a catalog that names no schema ("db1.t") the schema it resolves to
 static void QualifyCatalogEntryName(CatalogEntryRetriever &retriever, CatalogType type, QualifiedName &name,
                                     const Identifier &catalog_name, QueryErrorContext error_context) {
 	// "db1.t" parses as schema.name
 	bool names_catalog_only = name.Catalog().empty() ? name.Schema() == catalog_name
 	                                                 : name.Catalog() == catalog_name && name.Schema().empty();
-	if (!names_catalog_only) {
+	Identifier catalog;
+	if (names_catalog_only) {
+		catalog = catalog_name;
+	} else if (name.Path().size() == 2 && type != CatalogType::SCALAR_FUNCTION_ENTRY &&
+	           type != CatalogType::AGGREGATE_FUNCTION_ENTRY) {
+		// "x.f()" can also be a call on a column, a function call keeps the name of another catalog as written
+		catalog = Binder::BindTableName(retriever, name).Catalog();
+	}
+	if (catalog.empty()) {
 		return;
 	}
-	EntryLookupInfo lookup(type, QualifiedName(catalog_name, Identifier(), name.Name()), error_context);
-	auto &entry = *retriever.GetEntry(lookup);
+	EntryLookupInfo lookup(type, QualifiedName(catalog, Identifier(), name.Name()), error_context);
+	// a reference to another catalog that does not resolve is left for the binder to report
+	auto entry = retriever.GetEntry(lookup, names_catalog_only ? OnEntryNotFound::THROW_EXCEPTION
+	                                                           : OnEntryNotFound::RETURN_NULL);
 	// a built-in type is an entry of every schema
-	if (!entry.internal) {
-		name = entry.ParentSchema().GetQualifiedName(name.Name());
+	if (entry && !entry->internal) {
+		name = entry->ParentSchema().GetQualifiedName(name.Name());
 	}
 }
 
