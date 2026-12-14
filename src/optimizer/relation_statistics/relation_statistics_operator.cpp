@@ -7,6 +7,7 @@
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_unnest_expression.hpp"
 #include "duckdb/planner/operator/list.hpp"
+#include "duckdb/storage/statistics/bignum_stats.hpp"
 #include "duckdb/storage/statistics/numeric_stats.hpp"
 
 #include <algorithm>
@@ -367,6 +368,29 @@ struct UnionColumnRange {
 	CardinalityValue current;
 };
 
+static optional<UnionColumnRange> GetUnionColumnRange(const RelationColumnStats &column) {
+	auto &bounds = column.value_bounds;
+	if (!bounds || !bounds->CanHaveNoNull()) {
+		return {};
+	}
+	auto &type = bounds->GetType();
+	if (!type.IsIntegral() && type.id() != LogicalTypeId::DATE && !LogicalType::TypeIsTimestamp(type) &&
+	    type.id() != LogicalTypeId::DECIMAL) {
+		return {};
+	}
+	if (bounds->GetStatsType() == StatisticsType::BIGNUM_STATS) {
+		// Wide DECIMAL bounds may be rounded outwards, which still suffices to prove disjointness.
+		if (BignumStats::HasMinMax(*bounds)) {
+			return UnionColumnRange {BignumStats::Min(*bounds), BignumStats::Max(*bounds),
+			                         column.total_domain.distinct_count, column.current_domain.distinct_count};
+		}
+	} else if (NumericStats::HasMinMax(*bounds)) {
+		return UnionColumnRange {NumericStats::Min(*bounds), NumericStats::Max(*bounds),
+		                         column.total_domain.distinct_count, column.current_domain.distinct_count};
+	}
+	return {};
+}
+
 static void CombineDisjointUnionRanges(vector<UnionColumnRange> &ranges, DistinctCount &total, DistinctCount &current) {
 	if (ranges.size() < 2) {
 		return;
@@ -419,16 +443,15 @@ EstimateUnionColumn(const vector<reference<const RelationStats>> &children,
 		}
 		total.distinct_count = MaxValue(total.distinct_count, column.total_domain.distinct_count);
 		current.distinct_count = MaxValue(current.distinct_count, column.current_domain.distinct_count);
-		auto &bounds = column.value_bounds;
-		if (bounds && bounds->GetType().IsIntegral() && bounds->CanHaveNoNull() && NumericStats::HasMinMax(*bounds)) {
+		auto range = GetUnionColumnRange(column);
+		if (range) {
 			if (ranges.empty()) {
 				ranges.reserve(children.size());
 			} else {
 				// A direct UNION input already has the common output type. A cast has no native column origin.
-				D_ASSERT(bounds->GetType() == ranges.front().min.type());
+				D_ASSERT(range->min.type() == ranges.front().min.type());
 			}
-			ranges.push_back({NumericStats::Min(*bounds), NumericStats::Max(*bounds),
-			                  column.total_domain.distinct_count, column.current_domain.distinct_count});
+			ranges.push_back(std::move(*range));
 		}
 	}
 	CombineDisjointUnionRanges(ranges, total, current);
