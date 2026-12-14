@@ -1231,20 +1231,22 @@ unique_ptr<TableRef> PEGTransformerFactory::TransformTrampolineCTEBody(PEGTransf
                                                                        vector<TrampolineBranch> branches) {
 	auto node = make_uniq<TrampolineCTENode>();
 	node->seed = std::move(seed->node);
-	node->branches.resize(branches.size());
-	node->branch_options.resize(branches.size());
+	// labels are any distinct positive integers: the branches are stored in ascending label order
+	unordered_set<idx_t> seen_labels;
 	for (auto &branch : branches) {
-		if (branch.label > branches.size()) {
-			throw ParserException(branch.label_location, "BRANCH labels must form the contiguous range 1..%llu",
-			                      branches.size());
-		}
-		auto &slot = node->branches[branch.label - 1];
-		if (slot) {
+		if (!seen_labels.insert(branch.label).second) {
 			throw ParserException(branch.label_location, "duplicate BRANCH label %llu", branch.label);
 		}
-		slot = std::move(branch.statement->node);
-		node->branch_options[branch.label - 1] = branch.options;
 	}
+	std::sort(branches.begin(), branches.end(),
+	          [](const TrampolineBranch &a, const TrampolineBranch &b) { return a.label < b.label; });
+	vector<idx_t> labels;
+	for (auto &branch : branches) {
+		labels.push_back(branch.label);
+		node->branches.push_back(std::move(branch.statement->node));
+		node->branch_options.push_back(branch.options);
+	}
+	node->branch_labels = TrampolineBranchLabels::Normalize(std::move(labels));
 	auto statement = make_uniq<SelectStatement>();
 	statement->node = std::move(node);
 	return make_uniq<SubqueryRef>(std::move(statement));

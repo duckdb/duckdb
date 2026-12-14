@@ -52,7 +52,16 @@ SELECT * FROM t;
 ----
 <REGEX>:Parser Error.*
 
-# branch labels must be contiguous (no gaps)
+# branch labels need not be contiguous: a gap is no error, routing to it is
+query II
+WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+    (SELECT 2, 0)
+    BRANCH 2: (SELECT 0, n + 1 FROM t)
+)
+SELECT * FROM t;
+----
+0	1
+
 statement error
 WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
     (SELECT 1, 0)
@@ -60,13 +69,14 @@ WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
 )
 SELECT * FROM t;
 ----
-<REGEX>:Parser Error.*
+<REGEX>:Invalid Input Error: Invalid TRAMPOLINE branch selector value 1 \(expected 0 or one of 2\).*
 
-# errors about the set of labels point at the offending BRANCH label
-statement error
+query I
 WITH RECURSIVE t(b) USING TRAMPOLINE (b) AS ((SELECT 1) BRANCH 1: (SELECT 0) BRANCH 3: (SELECT 0)) FROM t;
 ----
-<REGEX>:Parser Error: BRANCH labels must form the contiguous range 1\.\.2\n\nLINE 1: .*BRANCH 3: \(SELECT 0\)\) FROM t;\n {70}\^.*
+0
+
+# errors about the set of labels point at the offending BRANCH label
 
 statement error
 WITH RECURSIVE t(b) USING TRAMPOLINE (b) AS ((SELECT 1) BRANCH 1: (SELECT 0) BRANCH 1: (SELECT 0)) FROM t;

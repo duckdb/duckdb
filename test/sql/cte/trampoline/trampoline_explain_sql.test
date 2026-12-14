@@ -107,3 +107,24 @@ EXPLAIN (SQL) WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
 ) SELECT n FROM t;
 ----
 sql	<REGEX>:.*MERGE.*
+
+# the exported SQL keeps sparse BRANCH labels, so the selector values still route
+query II
+EXPLAIN (SQL) WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+    (SELECT 1000000, 0)
+    BRANCH 1000000: (SELECT CASE WHEN n < 3 THEN 1000000 ELSE 5 END, n + 1 FROM t)
+    BRANCH 5: (SELECT 0, n * 10 FROM t)
+)
+SELECT * FROM t;
+----
+sql	<REGEX>:.*BRANCH 5: .*BRANCH 1000000: .*
+
+query II
+WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+    (SELECT 1000000, 0)
+    BRANCH 1000000: (SELECT CASE WHEN n < 3 THEN 1000000 ELSE 5 END, n + 1 FROM t)
+    BRANCH 5: (SELECT 0, n * 10 FROM t)
+)
+SELECT * FROM t;
+----
+0	40
