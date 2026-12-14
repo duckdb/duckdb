@@ -235,21 +235,26 @@ EXPLAIN INSERT INTO t VALUES (1, 'a', 5) ON CONFLICT DO NOTHING
 ----
 physical_plan	<!REGEX>:.*Update.*
 
-# RETURNING writes every column, also in MERGE and ON CONFLICT DO UPDATE
+# RETURNING materializes every column without writing unmodified ones, also in MERGE and ON CONFLICT DO UPDATE
 query II
 EXPLAIN UPDATE t SET v = 1 RETURNING v
+----
+physical_plan	<REGEX>:.*Update Mode: In Place.*
+
+query II
+EXPLAIN UPDATE t SET name = 'b' RETURNING v
 ----
 physical_plan	<REGEX>:.*Update Mode: Delete \+ Insert.*
 
 query II
 EXPLAIN INSERT INTO t VALUES (1, 'a', 5) ON CONFLICT (id) DO UPDATE SET v = excluded.v RETURNING v
 ----
-physical_plan	<REGEX>:.*Update Mode: Delete \+ Insert.*
+physical_plan	<REGEX>:.*Update Mode: In Place.*
 
 query II
 EXPLAIN MERGE INTO t USING s ON t.id = s.id WHEN MATCHED THEN UPDATE SET v = s.v RETURNING v
 ----
-physical_plan	<REGEX>:.*Update Mode: Delete \+ Insert.*
+physical_plan	<REGEX>:.*Update Mode: In Place.*
 
 query II
 EXPLAIN UPDATE n SET v = 1 RETURNING v
@@ -262,7 +267,7 @@ CREATE TABLE nl (a INTEGER, l INTEGER[]);
 query II
 EXPLAIN UPDATE nl SET a = 1 RETURNING a
 ----
-physical_plan	<REGEX>:.*Update Mode: Delete \+ Insert.*
+physical_plan	<REGEX>:.*Update Mode: In Place.*
 
 # an UPDATE trigger that fires acts like RETURNING (TEMP tables, as triggers also need a newer storage version)
 statement ok
@@ -277,7 +282,7 @@ CREATE TRIGGER trg_pk_upd AFTER UPDATE ON trg_pk FOR EACH STATEMENT INSERT INTO 
 query II
 EXPLAIN UPDATE trg_pk SET v = 1
 ----
-physical_plan	<REGEX>:.*Update Mode: Delete \+ Insert.*
+physical_plan	<REGEX>:.*Update Mode: In Place.*
 
 statement ok
 CREATE TEMP TABLE trg_n (a INTEGER, v INTEGER);
@@ -305,7 +310,7 @@ CREATE TRIGGER trg_ins_ins AFTER INSERT ON trg_ins FOR EACH STATEMENT INSERT INT
 query II
 EXPLAIN INSERT INTO trg_ins VALUES (1, 1) ON CONFLICT (id) DO UPDATE SET v = excluded.v
 ----
-physical_plan	<REGEX>:.*Update Mode: Delete \+ Insert.*
+physical_plan	<REGEX>:.*Update Mode: In Place.*
 
 # a trigger on UPDATE OF other columns does not fire, so it adds nothing
 statement ok
@@ -319,7 +324,7 @@ EXPLAIN UPDATE trg_of SET v = 1
 ----
 physical_plan	<REGEX>:.*Update Mode: In Place.*
 
-# a CHECK over two or more columns adds all of them to every UPDATE, even one that writes none of them
+# a CHECK over two or more columns materializes all of them without writing unmodified ones
 statement ok
 CREATE TABLE chk (a INTEGER, b INTEGER, c INTEGER, CHECK (a <= b));
 
@@ -334,7 +339,7 @@ CREATE INDEX chk_b ON chk(b);
 query II
 EXPLAIN UPDATE chk SET c = 1
 ----
-physical_plan	<REGEX>:.*Update Mode: Delete \+ Insert.*
+physical_plan	<REGEX>:.*Update Mode: In Place.*
 
 statement ok
 CREATE TABLE chk_list (a INTEGER, c INTEGER, l INTEGER[], CHECK (a <= len(l)));
@@ -342,7 +347,7 @@ CREATE TABLE chk_list (a INTEGER, c INTEGER, l INTEGER[], CHECK (a <= len(l)));
 query II
 EXPLAIN UPDATE chk_list SET c = 1
 ----
-physical_plan	<REGEX>:.*Update Mode: Delete \+ Insert.*
+physical_plan	<REGEX>:.*Update Mode: In Place.*
 
 # a one-column CHECK adds nothing
 statement ok
