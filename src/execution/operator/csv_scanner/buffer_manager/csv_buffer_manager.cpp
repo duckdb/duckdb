@@ -26,7 +26,11 @@ shared_ptr<CSVBufferManager> CSVBufferManager::Open(ClientContext &context, cons
 		file_handle = ReadCSV::OpenCSV(file, options, context);
 	}
 	if (file_handle->GetCompressedReader()) {
-		return make_shared_ptr<CSVCompressedBufferManager>(context, options, file, per_file_single_threaded,
+		// such a manager records only the last bytes of its buffers, so the rules that need exact ends read the
+		// file single threaded
+		const bool single_threaded =
+		    per_file_single_threaded || ReadsExactEnds(options.dialect_options.state_machine_options);
+		return make_shared_ptr<CSVCompressedBufferManager>(context, options, file, single_threaded,
 		                                                   std::move(file_handle));
 	}
 	if (file_handle->HasKnownBufferRanges()) {

@@ -109,11 +109,9 @@ bool CSVGlobalState::Next(shared_ptr<CSVFileScan> &current_file_ptr, CSVLocalSta
 	if (!initialized) {
 		// initialize the boundary for this file
 		current_boundary = current_file.start_iterator;
-		// a manager that hands out parts before the file is read records no buffer ends, so the rules whose
-		// escapes work outside quotes read its file single threaded
-		const bool file_single_threaded =
-		    single_threaded || (current_file.buffer_manager->HasPredictableBufferRanges() &&
-		                        CSVBufferManager::ReadsExactEnds(current_file.state_machine->state_machine_options));
+		// a manager can require a single scanner itself, e.g. a compressed one under the rules that need the
+		// exact buffer ends it does not record
+		const bool file_single_threaded = single_threaded || current_file.buffer_manager->PerFileSingleThreaded();
 		current_boundary.SetCurrentBoundaryToPosition(file_single_threaded, current_file.options);
 		if (!file_single_threaded) {
 			// the scanners starting behind a buffer end read their first bytes in its context

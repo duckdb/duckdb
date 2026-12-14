@@ -32,6 +32,10 @@ bool CSVCompressedBufferManager::TryLoadBuffer(const idx_t buffer_idx, const Int
 bool CSVCompressedBufferManager::TryPinDecoded(const idx_t buffer_idx, shared_ptr<CSVBufferHandle> &result) {
 	if (buffer_idx < cached_buffers.size() && cached_buffers[buffer_idx]) {
 		result = PinCached(buffer_idx);
+		if (per_file_single_threaded && buffer_idx >= 2) {
+			// a single scanner never returns to the buffers behind the one before this one
+			ReleaseBufferInternal(buffer_idx - 2);
+		}
 		return true;
 	}
 	if (buffer_idx < decoded.size() && decoded[buffer_idx]) {
@@ -84,9 +88,10 @@ bool CSVCompressedBufferManager::TryGetBuffer(const idx_t buffer_idx,
 	if (!reader.TryDecode(buffer_idx, decode_pin->handle.GetDataMutable(), interrupt_state, size)) {
 		return false;
 	}
+	const char last_byte = size > 0 ? decode_pin->Ptr()[size - 1] : '\0';
 	lock_guard<mutex> guard(main_mutex);
 	if (buffer_idx >= decoded.size() || !decoded[buffer_idx]) {
-		FinishBuffer(buffer_idx, std::move(buffer), size);
+		FinishBuffer(buffer_idx, std::move(buffer), size, last_byte);
 	}
 	if (!TryPinDecoded(buffer_idx, result)) {
 		throw InternalException("CSV buffer %llu of \"%s\" was not decoded", buffer_idx, GetFilePath());
@@ -94,12 +99,20 @@ bool CSVCompressedBufferManager::TryGetBuffer(const idx_t buffer_idx,
 	return true;
 }
 
-void CSVCompressedBufferManager::FinishBuffer(const idx_t buffer_idx, shared_ptr<CSVBuffer> buffer, idx_t size) {
+void CSVCompressedBufferManager::FinishBuffer(const idx_t buffer_idx, shared_ptr<CSVBuffer> buffer, idx_t size,
+                                              char last_byte) {
 	pending.erase(buffer_idx);
 	if (decoded.size() <= buffer_idx) {
 		decoded.resize(buffer_idx + 1, false);
 	}
 	decoded[buffer_idx] = true;
+	if (size > 0) {
+		// the last byte outlives the buffer: it is the context the start search behind the buffer reads on from
+		if (last_bytes.size() <= buffer_idx) {
+			last_bytes.resize(buffer_idx + 1, '\0');
+		}
+		last_bytes[buffer_idx] = last_byte;
+	}
 	buffer->SetDecodedSize(size, size < buffer_size || reader.GetBlockExtent(buffer_idx).is_last);
 	// buffers are decoded out of order: the ones before the end that were not decoded yet still exist
 	const idx_t past_end = size == 0             ? buffer_idx
@@ -163,6 +176,7 @@ bool CSVCompressedBufferManager::NeededAgain(const idx_t buffer_idx) const {
 }
 
 void CSVCompressedBufferManager::ResetDecoded() {
+	last_bytes.clear();
 	if (!pending.empty()) {
 		throw InternalException("CSV buffers of \"%s\" are decoded again while others are being decoded",
 		                        GetFilePath());
@@ -206,6 +220,10 @@ vector<unique_ptr<AsyncTask>> CSVCompressedBufferManager::ScheduleBufferLoad(con
 
 void CSVCompressedBufferManager::ResetBuffer(const idx_t buffer_idx) {
 	lock_guard<mutex> guard(main_mutex);
+	ReleaseBufferInternal(buffer_idx);
+}
+
+void CSVCompressedBufferManager::ReleaseBufferInternal(const idx_t buffer_idx) {
 	if (buffer_idx >= cached_buffers.size() || !cached_buffers[buffer_idx]) {
 		// Nothing to reset
 		return;
@@ -224,6 +242,18 @@ void CSVCompressedBufferManager::ResetBuffer(const idx_t buffer_idx) {
 		reset_when_possible.erase(cur_buffer);
 		cur_buffer++;
 	}
+}
+
+bool CSVCompressedBufferManager::GetBufferEnd(idx_t buffer_idx, CSVBufferEnd &buffer_end, bool) {
+	lock_guard<mutex> guard(main_mutex);
+	if (buffer_idx >= decoded.size() || !decoded[buffer_idx] || buffer_idx >= last_bytes.size()) {
+		return false;
+	}
+	// only the last byte, the context the start search of the rules without exact ends reads on from
+	buffer_end.last_byte = last_bytes[buffer_idx];
+	buffer_end.known = true;
+	buffer_end.read = true;
+	return true;
 }
 
 bool CSVCompressedBufferManager::Done() const {

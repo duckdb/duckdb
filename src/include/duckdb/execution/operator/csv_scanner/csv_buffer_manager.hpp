@@ -110,7 +110,11 @@ public:
 	void ReadBufferEnds(shared_ptr<CSVStateMachine> state_machine, idx_t range_size, idx_t scan_start_buffer,
 	                    idx_t scan_start_pos);
 	//! The end of a buffer, false while buffer ends are not read, refined through inexact ends before it when asked to
-	bool GetBufferEnd(idx_t buffer_idx, CSVBufferEnd &buffer_end, bool through_inexact = false);
+	virtual bool GetBufferEnd(idx_t buffer_idx, CSVBufferEnd &buffer_end, bool through_inexact = false);
+	//! Whether one scanner reads this manager's file on its own
+	bool PerFileSingleThreaded() const {
+		return per_file_single_threaded;
+	}
 	//! The exact state at a range start inside a buffer, false when the buffer end was not read exactly
 	bool GetRangeStart(idx_t buffer_idx, idx_t buffer_pos, CSVBufferEnd &range_start, bool through_inexact = false);
 	//! Where the scan starts inside the buffer, INVALID_INDEX when it starts in another buffer
