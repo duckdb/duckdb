@@ -1,0 +1,30 @@
+# name: test/sql/cte/materialized/cte_streaming_consumer_fanout.test
+# description: Many early-stopping consumers of one CTE resolve their optional orderings without one schedule rebuild per ordering
+# group: [materialized]
+
+# The exchange sizes below assume standard vectors.
+require exact_vector_size 2048
+
+set query_timeout 60
+
+statement ok
+SET threads=4;
+
+# Each consumer nests one more cross product.
+statement ok
+SET max_expression_depth=10000;
+
+# Each scalar subquery is an early-stopping consumer, and the cross products chain them with optional
+# orderings. Resolving those one at a time rebuilds the whole schedule about 4.5 times per consumer.
+statement ok
+SET VARIABLE cte_consumer_fanout_query = (
+	SELECT 'WITH c AS MATERIALIZED (SELECT i FROM range(10000000) r(i)) SELECT ' ||
+	       string_agg('(SELECT count(*) FROM (SELECT * FROM c LIMIT 1)) AS x' || k::VARCHAR, ', ' ORDER BY k)
+	FROM range(2000) t(k)
+);
+
+# Every consumer still sees its one row.
+query I
+SELECT count(*) FROM query(getvariable('cte_consumer_fanout_query')) WHERE COLUMNS(*) = 1;
+----
+1
