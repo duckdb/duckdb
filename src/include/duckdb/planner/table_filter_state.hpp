@@ -61,7 +61,7 @@ protected:
 
 private:
 	friend struct TableFilterState;
-	//! Set only when evaluating an immutable predicate selected exactly one dictionary entry.
+	//! Set only when an immutable predicate selects exactly one dictionary entry and that entry is non-NULL.
 	optional_idx single_matching_value_index;
 	shared_ptr<TableFilterCacheIdentity> identity;
 };
