@@ -366,12 +366,12 @@ WHERE time_bucket(INTERVAL '2 microseconds', ts, INTERVAL '1 month -30 days') = 
 # time_bucket with a month-free zero offset stays within the full TIMESTAMP domain and is still rewritten
 query II
 EXPLAIN SELECT count(*) FROM bucket_repro
-WHERE time_bucket(INTERVAL '1 day', ts, INTERVAL '0 hours') = TIMESTAMP '2020-01-30 00:00:00';
+WHERE time_bucket(INTERVAL '2 microseconds', ts, INTERVAL '0 hours') = TIMESTAMP '2020-01-30 12:00:00';
 ----
 logical_opt	<!REGEX>:.*time_bucket.*
 
 query I
 SELECT count(*) FROM bucket_repro
-WHERE time_bucket(INTERVAL '1 day', ts, INTERVAL '0 hours') = TIMESTAMP '2020-01-30 00:00:00';
+WHERE time_bucket(INTERVAL '2 microseconds', ts, INTERVAL '0 hours') = TIMESTAMP '2020-01-30 12:00:00';
 ----
 1
