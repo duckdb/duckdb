@@ -1405,7 +1405,7 @@ struct FillSlope {
 };
 
 template <typename T>
-static FillSlope FillSlopeFunc(WindowCursor &cursor, idx_t row_idx, idx_t prev_valid, idx_t next_valid, bool exact) {
+static FillSlope FillSlopeFunc(WindowCursor &cursor, idx_t row_idx, idx_t prev_valid, idx_t next_valid) {
 	const auto row = cursor.GetCell<T>(0, row_idx);
 	const auto prev = cursor.GetCell<T>(0, prev_valid);
 	const auto next = cursor.GetCell<T>(0, next_valid);
@@ -1415,8 +1415,8 @@ static FillSlope FillSlopeFunc(WindowCursor &cursor, idx_t row_idx, idx_t prev_v
 
 	auto den = (x1 - x0);
 	if constexpr (std::is_integral<T>::value) {
-		if (exact && prev != next && (row < MinValue(prev, next) || row > MaxValue(prev, next))) {
-			// Preserve the exact ratio for BIGINT extrapolation, including descending keys.
+		if (prev != next && (row < MinValue(prev, next) || row > MaxValue(prev, next))) {
+			// Preserve the exact ratio for integer extrapolation, including descending keys.
 			const auto start = Hugeint::Convert(prev);
 			const auto n = Hugeint::Convert(row) - start;
 			const auto d = Hugeint::Convert(next) - start;
@@ -1436,7 +1436,7 @@ static FillSlope FillSlopeFunc(WindowCursor &cursor, idx_t row_idx, idx_t prev_v
 	return {num / den};
 }
 
-typedef FillSlope (*fill_slope_t)(WindowCursor &cursor, idx_t row_idx, idx_t prev_valid, idx_t next_valid, bool exact);
+typedef FillSlope (*fill_slope_t)(WindowCursor &cursor, idx_t row_idx, idx_t prev_valid, idx_t next_valid);
 
 static fill_slope_t GetFillSlopeFunction(const LogicalType &type) {
 	switch (type.InternalType()) {
@@ -1471,63 +1471,8 @@ static fill_slope_t GetFillSlopeFunction(const LogicalType &type) {
 	}
 }
 
-struct TryExtrapolateOperator {
-	template <typename T>
-	static bool Operation(const T &lo, const double d, const T &hi, T &result) {
-		if (lo > hi) {
-			//	Swap the endpoints to keep the offset positive.
-			//	The slope in the exchanged frame is (1 - d), not (-d):
-			//	lo + d*(hi - lo) == hi + (1 - d)*(lo - hi)
-			return Operation<T>(hi, 1 - d, lo, result);
-		}
-		const auto delta = LossyNumericCast<double>(hi) - LossyNumericCast<double>(lo);
-		const auto distance = delta * std::abs(d);
-		T offset;
-		if (TryCast::Operation(distance, offset)) {
-			return d < 0 ? TrySubtractOperator::Operation(lo, offset, result)
-			             : TryAddOperator::Operation(lo, offset, result);
-		}
-
-		// A signed result can fit even when the distance spans more than half the type's range.
-		if constexpr (std::is_signed<T>::value) {
-			uint64_t wide_offset;
-			if (TryCast::Operation(distance, wide_offset)) {
-				const hugeint_t anchor(lo);
-				const hugeint_t magnitude(0, wide_offset);
-				return Hugeint::TryCast(d < 0 ? anchor - magnitude : anchor + magnitude, result);
-			}
-		}
-		return false;
-	}
-};
-
-template <>
-bool TryExtrapolateOperator::Operation(const double &lo, const double d, const double &hi, double &result) {
-	result = InterpolateOperator::Operation<double>(lo, d, hi);
-	return true;
-}
-
-template <>
-bool TryExtrapolateOperator::Operation(const float &lo, const double d, const float &hi, float &result) {
-	result = InterpolateOperator::Operation<float>(lo, d, hi);
-	return true;
-}
-
-template <>
-bool TryExtrapolateOperator::Operation(const hugeint_t &lo, const double d, const hugeint_t &hi, hugeint_t &result) {
-	double temp;
-	return Operation(Hugeint::Cast<double>(lo), d, Hugeint::Cast<double>(hi), temp) &&
-	       Hugeint::TryConvert(temp, result);
-}
-
-template <>
-bool TryExtrapolateOperator::Operation(const uhugeint_t &lo, const double d, const uhugeint_t &hi, uhugeint_t &result) {
-	double temp;
-	return Operation(Uhugeint::Cast<double>(lo), d, Uhugeint::Cast<double>(hi), temp) &&
-	       Uhugeint::TryConvert(temp, result);
-}
-
-static bool TryExtrapolateBigint(int64_t lo, int64_t hi, const FillSlope &slope, int64_t &result) {
+template <typename T>
+static bool TryExtrapolateInteger(T lo, T hi, const FillSlope &slope, T &result) {
 	if (lo == hi) {
 		result = lo;
 		return std::isfinite(slope.value);
@@ -1541,12 +1486,12 @@ static bool TryExtrapolateBigint(int64_t lo, int64_t hi, const FillSlope &slope,
 		numerator = static_cast<uhugeint_t>(negative ? -n : n);
 		denominator = static_cast<uhugeint_t>(slope.denominator);
 	} else {
-		// For non-integral keys, scale by the exact binary value of the computed slope.
+		// Without an exact key ratio, scale by the binary value of the computed slope.
 		const auto d = reverse ? 1 - slope.value : slope.value;
 		if (!std::isfinite(d) || std::abs(d) >= 0x1p64) {
 			return false;
 		}
-		// Even the full BIGINT span rounds to a zero offset below this slope.
+		// Even the full 64-bit span rounds to a zero offset below this slope.
 		if (std::abs(d) <= 0x1p-65) {
 			result = MinValue(lo, hi);
 			return true;
@@ -1560,8 +1505,8 @@ static bool TryExtrapolateBigint(int64_t lo, int64_t hi, const FillSlope &slope,
 		denominator = uhugeint_t(1) << MaxValue(0, shift);
 	}
 
-	const hugeint_t anchor(MinValue(lo, hi));
-	const auto delta = static_cast<uhugeint_t>(hugeint_t(MaxValue(lo, hi)) - anchor);
+	const auto anchor = Hugeint::Convert(MinValue(lo, hi));
+	const auto delta = static_cast<uhugeint_t>(Hugeint::Convert(MaxValue(lo, hi)) - anchor);
 	// Both factors fit in 64 bits. Round the offset once, with ties to even.
 	uhugeint_t remainder;
 	auto offset = Uhugeint::DivMod(delta * numerator, denominator, remainder);
@@ -1586,12 +1531,21 @@ static void FillInterpolateFunc(Vector &result, idx_t i, WindowCursor &cursor, i
 	const auto y0 = cursor.GetCell<T>(0, lo);
 	const auto y1 = cursor.GetCell<T>(0, hi);
 	auto data = FlatVector::GetDataMutable<T>(result);
-	if (ratio.denominator != 0 || slope < 0 || slope > 1) {
+	if (slope < 0 || slope > 1 || (std::is_integral<T>::value && ratio.denominator != 0)) {
 		bool success;
-		if constexpr (std::is_same<T, int64_t>::value) {
-			success = TryExtrapolateBigint(y0, y1, ratio, data[i]);
+		if constexpr (std::is_integral<T>::value) {
+			success = TryExtrapolateInteger(y0, y1, ratio, data[i]);
+		} else if constexpr (std::is_same<T, hugeint_t>::value) {
+			const auto value =
+			    InterpolateOperator::Operation<double>(Hugeint::Cast<double>(y0), slope, Hugeint::Cast<double>(y1));
+			success = Hugeint::TryConvert(value, data[i]);
+		} else if constexpr (std::is_same<T, uhugeint_t>::value) {
+			const auto value =
+			    InterpolateOperator::Operation<double>(Uhugeint::Cast<double>(y0), slope, Uhugeint::Cast<double>(y1));
+			success = Uhugeint::TryConvert(value, data[i]);
 		} else {
-			success = TryExtrapolateOperator::Operation(y0, slope, y1, data[i]);
+			data[i] = InterpolateOperator::Operation<T>(y0, slope, y1);
+			success = true;
 		}
 		if (success) {
 			FlatVector::SetNull(result, i, false);
@@ -2047,7 +2001,6 @@ void WindowFillExecutor::GetData(ExecutionContext &context, DataChunk &eval_chun
 
 	const auto &wexpr = gfstate.executor.wexpr;
 	const auto &fill_type = wexpr.GetChildren()[0]->GetReturnType();
-	const auto exact = fill_type.InternalType() == PhysicalType::INT64;
 	auto interpolate_func = GetFillInterpolateFunction(fill_type);
 	auto validate_func = GetFillValidateFunction(fill_type);
 	auto interpolate = [&](idx_t i, idx_t lo, idx_t hi, const FillSlope &ratio) {
@@ -2165,7 +2118,7 @@ void WindowFillExecutor::GetData(ExecutionContext &context, DataChunk &eval_chun
 
 			//	Two values, so interpolate
 			//	y = y0 + (y1 - y0) / (x1 - x0) * (x - x0)
-			const auto slope = slope_func(order_cursor, row_idx, prev_valid, next_valid, exact);
+			const auto slope = slope_func(order_cursor, row_idx, prev_valid, next_valid);
 			interpolate(i, prev_valid, next_valid, slope);
 		}
 		return;
@@ -2273,7 +2226,7 @@ void WindowFillExecutor::GetData(ExecutionContext &context, DataChunk &eval_chun
 
 		//	Two values, so interpolate
 		//	y = y0 + (y1 - y0) / (x1 - x0) * (x - x0)
-		const auto slope = slope_func(order_cursor, row_idx, prev_valid, next_valid, exact);
+		const auto slope = slope_func(order_cursor, row_idx, prev_valid, next_valid);
 		interpolate(i, prev_valid, next_valid, slope);
 	}
 }
