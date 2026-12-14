@@ -1,5 +1,4 @@
 #include "duckdb/storage/table/validity_column_data.hpp"
-#include "duckdb/storage/table/append_state.hpp"
 #include "duckdb/storage/table/column_checkpoint_state.hpp"
 #include "duckdb/storage/table/scan_state.hpp"
 #include "duckdb/common/vector/dictionary_vector.hpp"
@@ -102,13 +101,15 @@ void ValidityColumnData::FetchBaseRows(Context &context, const idx_t *offsets, c
 }
 
 void ValidityColumnData::AppendData(ColumnAppendState &state, UnifiedVectorFormat &vdata, idx_t count) {
+	if (!may_have_null.load(std::memory_order_relaxed) && !vdata.validity.CannotHaveNull()) {
+		for (idx_t i = 0; i < count; i++) {
+			if (!vdata.validity.RowIsValidUnsafe(vdata.sel->get_index(i))) {
+				may_have_null.store(true, std::memory_order_release);
+				break;
+			}
+		}
+	}
 	ColumnData::AppendData(state, vdata, count);
-	if (may_have_null.load(std::memory_order_relaxed) || vdata.validity.CannotHaveNull()) {
-		return;
-	}
-	if (state.append_stats->CanHaveNull() || (state.full_append_stats && state.full_append_stats->CanHaveNull())) {
-		may_have_null.store(true, std::memory_order_release);
-	}
 }
 
 void ValidityColumnData::InitializeColumn(PersistentColumnData &column_data, BaseStatistics &target_stats) {
