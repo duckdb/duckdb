@@ -37,8 +37,10 @@
 #endif
 #if defined(_MSC_VER)
 #define DUCKDB_BITPACKING_RESTRICT
+#define DUCKDB_NOINLINE __declspec(noinline)
 #else
 #define DUCKDB_BITPACKING_RESTRICT __restrict // MSVC cannot parse dependent __restrict pointers
+#define DUCKDB_NOINLINE            __attribute__((noinline))
 #endif
 // Pin the unroll of hot dense loops: ops with no vector instruction compile to a placement-sensitive scalar loop.
 #if defined(__clang__)

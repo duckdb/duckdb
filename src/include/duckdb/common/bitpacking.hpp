@@ -44,6 +44,20 @@ static constexpr uint64_t Mask() {
 		return (uint64_t(1) << WIDTH) - 1;
 	}
 }
+//! BITS (at most 64) bits of the 32-bit word stream, starting at bit OFFSET
+template <uint32_t BITS, idx_t OFFSET>
+static inline uint64_t LoadBits(const uint32_t *DUCKDB_BITPACKING_RESTRICT in) {
+	constexpr idx_t word_index = OFFSET / 32;
+	constexpr uint32_t shift = OFFSET % 32;
+	uint64_t value = uint64_t(LoadWord(in + word_index)) >> shift;
+	if constexpr (shift + BITS > 32) { // guard, or the last value of a group reads past the packed buffer
+		value |= uint64_t(LoadWord(in + word_index + 1)) << (32 - shift);
+	}
+	if constexpr (shift + BITS > 64) {
+		value |= uint64_t(LoadWord(in + word_index + 2)) << (64 - shift);
+	}
+	return value & Mask<BITS>();
+}
 template <uint32_t WIDTH, class OUT_T, std::size_t INDEX>
 static inline void UnpackValue(const uint32_t *DUCKDB_BITPACKING_RESTRICT in, OUT_T *DUCKDB_BITPACKING_RESTRICT out,
                                OUT_T frame) {
@@ -63,19 +77,18 @@ static inline void UnpackValue(const uint32_t *DUCKDB_BITPACKING_RESTRICT in, OU
 			                         mask) +
 			                   frame);
 		}
+	} else if constexpr (sizeof(OUT_T) == sizeof(uint64_t)) {
+		out[INDEX] = OUT_T(LoadBits<WIDTH, INDEX * WIDTH>(in) + frame);
 	} else {
-		constexpr idx_t bit_position = INDEX * WIDTH;
-		constexpr idx_t word_index = bit_position / 32;
-		constexpr uint32_t shift = bit_position % 32;
-		constexpr uint64_t mask = Mask<WIDTH>();
-		uint64_t value = uint64_t(LoadWord(in + word_index)) >> shift;
-		if constexpr (shift + WIDTH > 32) { // guard, or the last value of a group reads past the packed buffer
-			value |= uint64_t(LoadWord(in + word_index + 1)) << (32 - shift);
+		// a 128-bit value is two 64-bit pieces of the stream; the frame is added with carry to stay inline
+		constexpr uint32_t low = WIDTH < 64 ? WIDTH : 64;
+		const uint64_t lower = LoadBits<low, INDEX * WIDTH>(in);
+		uint64_t upper = 0;
+		if constexpr (WIDTH > 64) {
+			upper = LoadBits<WIDTH - 64, INDEX * WIDTH + 64>(in);
 		}
-		if constexpr (shift + WIDTH > 64) {
-			value |= uint64_t(LoadWord(in + word_index + 2)) << (64 - shift);
-		}
-		out[INDEX] = OUT_T(OUT_T(value & mask) + frame);
+		const uint64_t sum = lower + frame.lower;
+		out[INDEX] = OUT_T(upper + frame.upper + (sum < lower), sum);
 	}
 }
 template <uint32_t WIDTH, class OUT_T, std::size_t... I>
@@ -156,10 +169,11 @@ static GroupKernels<OUT_T> GroupKernelsFor(uint32_t width) {
 
 //! Gather rows from an input of total_groups groups, decoding a group when the next row leaves the current one.
 //! row_at(k) gives ascending row offsets and DConstants::INVALID_INDEX ends them; returns the first k not gathered.
+//! Out of line, so that the placement of its loop does not depend on the caller.
 template <class OUT_T, class ROW_AT>
-static inline idx_t UnpackGather(const uint32_t *DUCKDB_BITPACKING_RESTRICT in, idx_t total_groups, uint32_t width,
-                                 OUT_T frame, ROW_AT row_at, idx_t first, idx_t count,
-                                 OUT_T *DUCKDB_BITPACKING_RESTRICT out) {
+static DUCKDB_NOINLINE idx_t UnpackGather(const uint32_t *DUCKDB_BITPACKING_RESTRICT in, idx_t total_groups,
+                                          uint32_t width, OUT_T frame, ROW_AT row_at, idx_t first, idx_t count,
+                                          OUT_T *DUCKDB_BITPACKING_RESTRICT out) {
 	const auto kernels = GroupKernelsFor<OUT_T>(width);
 	const idx_t fast_limit = total_groups > kernels.reserve ? total_groups - kernels.reserve : 0;
 	OUT_T scratch[BITPACKING_GROUP_SIZE];
@@ -180,23 +194,36 @@ static inline idx_t UnpackGather(const uint32_t *DUCKDB_BITPACKING_RESTRICT in, 
 	}
 	return k;
 }
-template <uint32_t WIDTH, class T, std::size_t INDEX>
-static inline void PackValue(const T *DUCKDB_BITPACKING_RESTRICT in, uint8_t *DUCKDB_BITPACKING_RESTRICT out) {
-	using Word = PackedWord<T>;
+//! Stores the low BITS (at most 64) bits of value at bit OFFSET of the word stream; values are packed in order,
+//! so only the first word of a value can hold earlier bits
+template <class Word, uint32_t BITS, idx_t OFFSET>
+static inline void StoreBits(uint64_t value, uint8_t *DUCKDB_BITPACKING_RESTRICT out) {
 	constexpr auto WORD_BITS = sizeof(Word) * 8;
-	constexpr auto SHIFT = (INDEX * WIDTH) % WORD_BITS;
-	auto word = out + (INDEX * WIDTH / WORD_BITS) * sizeof(Word);
-	const uint64_t value = in[INDEX] & Mask<WIDTH>();
+	constexpr auto SHIFT = OFFSET % WORD_BITS;
+	auto word = out + (OFFSET / WORD_BITS) * sizeof(Word);
 	Word first = Word(value << SHIFT);
 	if constexpr (SHIFT != 0) {
 		first |= duckdb::Load<Word>(word);
 	}
 	duckdb::Store<Word>(first, word);
-	if constexpr (SHIFT + WIDTH > WORD_BITS) {
+	if constexpr (SHIFT + BITS > WORD_BITS) {
 		duckdb::Store<Word>(Word(value >> (WORD_BITS - SHIFT)), word + sizeof(Word));
 	}
-	if constexpr (SHIFT + WIDTH > 2 * WORD_BITS) {
+	if constexpr (SHIFT + BITS > 2 * WORD_BITS) {
 		duckdb::Store<Word>(Word(value >> (2 * WORD_BITS - SHIFT)), word + 2 * sizeof(Word));
+	}
+}
+template <uint32_t WIDTH, class T, std::size_t INDEX>
+static inline void PackValue(const T *DUCKDB_BITPACKING_RESTRICT in, uint8_t *DUCKDB_BITPACKING_RESTRICT out) {
+	using Word = PackedWord<T>;
+	if constexpr (sizeof(T) <= sizeof(uint64_t)) {
+		StoreBits<Word, WIDTH, INDEX * WIDTH>(uint64_t(in[INDEX]) & Mask<WIDTH>(), out);
+	} else {
+		constexpr uint32_t low = WIDTH < 64 ? WIDTH : 64;
+		StoreBits<Word, low, INDEX * WIDTH>(in[INDEX].lower & Mask<low>(), out);
+		if constexpr (WIDTH > 64) {
+			StoreBits<Word, WIDTH - 64, INDEX * WIDTH + 64>(in[INDEX].upper & Mask<WIDTH - 64>(), out);
+		}
 	}
 }
 
@@ -230,57 +257,48 @@ static inline void DispatchWidth(uint32_t width, FUNC &&func) {
 	}
 }
 
-//! Route a runtime width to T's compile-time kernel; false for types with no fast path (hugeint).
+template <class T>
+static constexpr bool HasKernel() {
+	return (std::is_integral<T>::value && !std::is_same<T, bool>::value) || std::is_same<T, hugeint_t>::value ||
+	       std::is_same<T, uhugeint_t>::value;
+}
+//! Route a runtime width to T's compile-time kernel, which runs on the unsigned type
 template <class T, class FUNC>
-static inline bool DispatchIntegral(const uint32_t bit, FUNC &&func) {
-	if constexpr (std::is_integral<T>::value && !std::is_same<T, bool>::value) {
-		using U = typename std::make_unsigned<T>::type;
-		DispatchWidth<sizeof(T) * 8>(bit, [&](auto width) { func(width, U {}); });
-		return true;
-	} else {
-		return false;
-	}
+static inline void DispatchType(const uint32_t bit, FUNC &&func) {
+	static_assert(HasKernel<T>(), "Unsupported type for bitpacking");
+	using U = typename MakeUnsigned<T>::type;
+	DispatchWidth<sizeof(T) * 8>(bit, [&](auto width) { func(width, U {}); });
 }
 template <class T>
-inline bool TryFastPack(const T *DUCKDB_BITPACKING_RESTRICT in, void *DUCKDB_BITPACKING_RESTRICT out,
-                        const uint32_t bit, const idx_t groups) {
-	return DispatchIntegral<T>(bit, [&](auto width, auto u) {
+inline void Pack(const T *DUCKDB_BITPACKING_RESTRICT in, void *DUCKDB_BITPACKING_RESTRICT out, const uint32_t bit,
+                 const idx_t groups) {
+	DispatchType<T>(bit, [&](auto width, auto u) {
 		PackBuffer<decltype(width)::value>(reinterpret_cast<const decltype(u) *>(in), static_cast<data_ptr_t>(out),
 		                                   groups);
 	});
 }
 template <class T>
-inline bool TryFastUnpack(const void *DUCKDB_BITPACKING_RESTRICT in, T *DUCKDB_BITPACKING_RESTRICT out,
-                          const uint32_t bit, const idx_t groups, const T frame = 0) {
-	return DispatchIntegral<T>(bit, [&](auto width, auto u) {
+inline void Unpack(const void *DUCKDB_BITPACKING_RESTRICT in, T *DUCKDB_BITPACKING_RESTRICT out, const uint32_t bit,
+                   const idx_t groups, const T frame) {
+	DispatchType<T>(bit, [&](auto width, auto u) {
 		using U = decltype(u);
 		UnpackBuffer<decltype(width)::value>(reinterpret_cast<const uint32_t *>(in), reinterpret_cast<U *>(out), groups,
 		                                     static_cast<U>(frame));
 	});
 }
-
 template <class T, class ROW_AT>
-inline bool TryFastUnpackGather(const void *DUCKDB_BITPACKING_RESTRICT in, T *DUCKDB_BITPACKING_RESTRICT out,
-                                const idx_t total_groups, const uint32_t bit, const T frame, ROW_AT row_at,
-                                idx_t &first, const idx_t count) {
-	if constexpr (std::is_integral<T>::value && !std::is_same<T, bool>::value) {
-		using U = typename std::make_unsigned<T>::type;
-		first = UnpackGather<U>(reinterpret_cast<const uint32_t *>(in), total_groups, bit, static_cast<U>(frame),
-		                        row_at, first, count, reinterpret_cast<U *>(out));
-		return true;
-	} else {
-		return false;
-	}
+inline idx_t Gather(const void *DUCKDB_BITPACKING_RESTRICT in, T *DUCKDB_BITPACKING_RESTRICT out,
+                    const idx_t total_groups, const uint32_t bit, const T frame, ROW_AT row_at, idx_t first,
+                    const idx_t count) {
+	static_assert(HasKernel<T>(), "Unsupported type for bitpacking");
+	using U = typename MakeUnsigned<T>::type;
+	return UnpackGather<U>(reinterpret_cast<const uint32_t *>(in), total_groups, bit, static_cast<U>(frame), row_at,
+	                       first, count, reinterpret_cast<U *>(out));
 }
 
 } // namespace bitpacking
 
 using bitpacking_width_t = uint8_t;
-
-struct HugeIntPacker {
-	static void Pack(const uhugeint_t *__restrict in, uint32_t *__restrict out, bitpacking_width_t width);
-	static void Unpack(const uint32_t *__restrict in, uhugeint_t *__restrict out, bitpacking_width_t width);
-};
 
 class BitpackingPrimitives {
 public:
@@ -308,16 +326,7 @@ public:
 			misaligned_count = count % BITPACKING_ALGORITHM_GROUP_SIZE;
 			count -= misaligned_count;
 		}
-		const auto groups = count / BITPACKING_ALGORITHM_GROUP_SIZE;
-		if (!bitpacking::TryFastPack<T>(src, dst, static_cast<uint32_t>(width), groups)) {
-			if (!std::is_same<T, hugeint_t>::value && !std::is_same<T, uhugeint_t>::value) {
-				throw InternalException("Unsupported type for bitpacking");
-			}
-			for (idx_t group = 0; group < groups; group++) {
-				HugeIntPacker::Pack(reinterpret_cast<const uhugeint_t *>(src) + group * BITPACKING_ALGORITHM_GROUP_SIZE,
-				                    reinterpret_cast<uint32_t *>(dst) + group * width, width);
-			}
-		}
+		bitpacking::Pack<T>(src, dst, static_cast<uint32_t>(width), count / BITPACKING_ALGORITHM_GROUP_SIZE);
 		// If the input was not aligned, pack the leftover values via a zero-padded group.
 		if (misaligned_count) {
 			T tmp_buffer[BITPACKING_ALGORITHM_GROUP_SIZE] = {0};
@@ -326,27 +335,20 @@ public:
 		}
 	}
 
+	// Unpacks unsigned residuals of any integral width and adds the frame inline; dst must hold the rounded count
+	template <class T>
+	inline static void UnPackBufferWithFrame(data_ptr_t dst, const_data_ptr_t src, idx_t count,
+	                                         bitpacking_width_t width, T frame) {
+		const auto groups = RoundUpToAlgorithmGroupSize(count) / BITPACKING_ALGORITHM_GROUP_SIZE;
+		bitpacking::Unpack<T>(src, reinterpret_cast<T *>(dst), static_cast<uint32_t>(width), groups, frame);
+	}
+
 	template <class T>
 	inline static void UnPackBuffer(data_ptr_t dst, const_data_ptr_t src, idx_t count, bitpacking_width_t width,
-	                                bool skip_sign_extension = false, T frame_of_reference = 0) { // adds frame inline
-		const auto rounded_count = RoundUpToAlgorithmGroupSize(count); // dst must hold the rounded count
-		const auto groups = rounded_count / BITPACKING_ALGORITHM_GROUP_SIZE;
-		if (!bitpacking::TryFastUnpack<T>(src, reinterpret_cast<T *>(dst), static_cast<uint32_t>(width), groups,
-		                                  frame_of_reference)) {
-			if constexpr (std::is_same<T, hugeint_t>::value || std::is_same<T, uhugeint_t>::value) {
-				for (idx_t group = 0; group < groups; group++) {
-					HugeIntPacker::Unpack(reinterpret_cast<const uint32_t *>(src) + group * width,
-					                      reinterpret_cast<uhugeint_t *>(dst) + group * BITPACKING_ALGORITHM_GROUP_SIZE,
-					                      width);
-				}
-				ApplyFrameOfReference<T>(reinterpret_cast<T *>(dst), frame_of_reference, rounded_count);
-			} else {
-				throw InternalException("Unsupported type for bitpacking");
-			}
-		}
-
+	                                bool skip_sign_extension = false) {
+		UnPackBufferWithFrame<T>(dst, src, count, width, T(0));
 		if (NumericLimits<T>::IsSigned() && !skip_sign_extension && width > 0 && width < sizeof(T) * 8) {
-			SignExtend<T>(dst, width, rounded_count);
+			SignExtend<T>(dst, width, RoundUpToAlgorithmGroupSize(count));
 		}
 	}
 
@@ -362,39 +364,7 @@ public:
 	template <class T, class ROW_AT>
 	inline static idx_t UnPackGather(T *dst, const_data_ptr_t src, idx_t total_groups, bitpacking_width_t width,
 	                                 T frame, ROW_AT row_at, idx_t first, idx_t count) {
-		if (bitpacking::TryFastUnpackGather<T>(src, dst, total_groups, static_cast<uint32_t>(width), frame, row_at,
-		                                       first, count)) {
-			return first;
-		}
-		if constexpr (std::is_same<T, hugeint_t>::value || std::is_same<T, uhugeint_t>::value) {
-			T scratch[BITPACKING_ALGORITHM_GROUP_SIZE];
-			idx_t current = DConstants::INVALID_INDEX;
-			for (; first < count; first++) {
-				const idx_t row = row_at(first);
-				if (row == DConstants::INVALID_INDEX) {
-					break;
-				}
-				const idx_t group = row / BITPACKING_ALGORITHM_GROUP_SIZE;
-				if (group != current) {
-					current = group;
-					HugeIntPacker::Unpack(reinterpret_cast<const uint32_t *>(src) + group * width,
-					                      reinterpret_cast<uhugeint_t *>(scratch), width);
-					ApplyFrameOfReference<T>(scratch, frame, BITPACKING_ALGORITHM_GROUP_SIZE);
-				}
-				dst[first] = scratch[row % BITPACKING_ALGORITHM_GROUP_SIZE];
-			}
-			return first;
-		} else {
-			throw InternalException("Unsupported type for bitpacking");
-		}
-	}
-
-	// Unpacks unsigned residuals of any integral width and adds the frame inline
-	template <class T>
-	inline static void UnPackBufferWithFrame(data_ptr_t dst, const_data_ptr_t src, idx_t count,
-	                                         bitpacking_width_t width, T frame) {
-		D_ASSERT(count % BITPACKING_ALGORITHM_GROUP_SIZE == 0);
-		UnPackBuffer<T>(dst, src, count, width, true, frame);
+		return bitpacking::Gather<T>(src, dst, total_groups, static_cast<uint32_t>(width), frame, row_at, first, count);
 	}
 
 	// Calculates the minimum required number of bits per value that can store all values
