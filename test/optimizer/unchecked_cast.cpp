@@ -424,6 +424,27 @@ static string ExplainPhysicalPlan(Connection &connection, const string &sql) {
 	return "";
 }
 
+static bool PlanContainsFunction(const LogicalOperator &op, const string &name) {
+	bool found = false;
+	LogicalOperatorVisitor::EnumerateExpressions(op, [&](const unique_ptr<Expression> *expr) {
+		ExpressionIterator::VisitExpression<BoundFunctionExpression>(**expr,
+		                                                             [&](const BoundFunctionExpression &function) {
+			                                                             if (function.Function().GetName() == name) {
+				                                                             found = true;
+			                                                             }
+		                                                             });
+	});
+	if (found) {
+		return true;
+	}
+	for (auto &child : op.children) {
+		if (PlanContainsFunction(*child, name)) {
+			return true;
+		}
+	}
+	return false;
+}
+
 TEST_CASE("Compressed materialization skips small integer aggregate casts", "[optimizer][compressed_materialization]") {
 	DuckDB db;
 	Connection connection(db);
@@ -431,7 +452,8 @@ TEST_CASE("Compressed materialization skips small integer aggregate casts", "[op
 	REQUIRE_NO_FAIL(connection.Query("SET profiling_renderer_settings = MAP {'operator_casing': 'upper'}"));
 	REQUIRE_NO_FAIL(connection.Query(
 	    "CREATE TABLE t_2048 AS SELECT chr(65 + (hash(i) % 26)::INTEGER) AS s, (hash(i) % 26)::BIGINT AS k, "
-	    "(hash(i) % 26)::HUGEINT AS h, (i % 5)::BIGINT AS b, (i % 3)::BIGINT AS c FROM range(2048) r(i)"));
+	    "(hash(i) % 26)::HUGEINT AS h, (2000 + (hash(i) % 26))::INTEGER AS off, (i % 5)::BIGINT AS b, "
+	    "(i % 3)::BIGINT AS c FROM range(2048) r(i)"));
 	REQUIRE_NO_FAIL(connection.Query(
 	    "CREATE TABLE t_2049 AS SELECT chr(65 + (hash(i) % 26)::INTEGER) AS s, (hash(i) % 26)::BIGINT AS k, "
 	    "(i % 5)::BIGINT AS b, (i % 3)::BIGINT AS c FROM range(2049) r(i)"));
@@ -466,6 +488,15 @@ TEST_CASE("Compressed materialization skips small integer aggregate casts", "[op
 	auto small_computed =
 	    CountPlanCasts(*OptimizeQuery(connection, "SELECT k * 2, count(*) FROM t_2048 GROUP BY k * 2"));
 	REQUIRE(small_computed.specialized + small_computed.checked == 0);
+
+	// Removing a parent operator (e.g., redundant LIMIT) does not re-compress an already-propagated aggregate
+	auto small_limit =
+	    CountPlanCasts(*OptimizeQuery(connection, "SELECT k, count(*) FROM t_2048 GROUP BY k LIMIT 5000"));
+	REQUIRE(small_limit.specialized + small_limit.checked == 0);
+
+	// Offset-encoded integer keys (no value-preserving narrowing cast) keep function-based compression at 2048 rows
+	auto offset_plan = OptimizeQuery(connection, "SELECT off, count(*) FROM t_2048 GROUP BY off");
+	REQUIRE(PlanContainsFunction(*offset_plan, "__internal_compress_integral_utinyint"));
 
 	auto large_group = CountPlanCasts(*OptimizeQuery(connection, "SELECT k, count(*) FROM t_2049 GROUP BY k"));
 	REQUIRE(large_group.specialized + large_group.checked > 0);
