@@ -23,8 +23,7 @@ ANALYZE high_keys;
 statement ok
 ANALYZE facts;
 
-# Preserve the larger UNION domain instead of the small fact domain.
-# The containment estimate does not know that these two inputs are disjoint.
+# These complete native key ranges are disjoint; both populations contribute to the join domain.
 query I
 SELECT count(*) FROM (FROM low_keys UNION ALL FROM high_keys) u JOIN facts USING (k);
 ----
@@ -33,7 +32,7 @@ SELECT count(*) FROM (FROM low_keys UNION ALL FROM high_keys) u JOIN facts USING
 query II
 EXPLAIN SELECT * FROM (FROM low_keys UNION ALL FROM high_keys) u JOIN facts USING (k);
 ----
-physical_plan	<REGEX>:(?s).*HASH_JOIN[^~]*~20,000 rows.*
+physical_plan	<REGEX>:(?s).*HASH_JOIN[^~]*~10,000 rows.*
 
 # The overlap estimate does not establish uniqueness or remove grouping.
 query I
@@ -45,6 +44,24 @@ query I
 SELECT count(*) FROM (SELECT k FROM (FROM low_keys UNION ALL FROM low_keys) u GROUP BY k);
 ----
 1000
+
+# Arm order does not change a disjoint domain.
+query II
+EXPLAIN SELECT * FROM (FROM high_keys UNION ALL FROM low_keys) u JOIN facts USING (k);
+----
+physical_plan	<REGEX>:(?s).*HASH_JOIN[^~]*~10,000 rows.*
+
+# Touching endpoints can share a key. The extent of overlap is unknown.
+statement ok
+CREATE TABLE touching_keys AS SELECT i k FROM range(999,1999) t(i);
+
+statement ok
+ANALYZE touching_keys;
+
+query II
+EXPLAIN SELECT * FROM (FROM low_keys UNION ALL FROM touching_keys) u JOIN facts USING (k);
+----
+physical_plan	<REGEX>:(?s).*HASH_JOIN[^~]*~20,000 rows.*
 
 # Repeating a complete population adds rows, but does not add distinct values.
 query I
@@ -100,7 +117,7 @@ query II
 EXPLAIN SELECT * FROM (FROM low_keys UNION ALL FROM high_keys) u
 JOIN facts ON u.k IS NOT DISTINCT FROM facts.k;
 ----
-physical_plan	<REGEX>:(?s).*HASH_JOIN[^~]*~20,000 rows.*
+physical_plan	<REGEX>:(?s).*HASH_JOIN[^~]*~10,000 rows.*
 
 # A filtered arm no longer describes the complete population. Retain fallback estimation.
 query I

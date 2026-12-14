@@ -4,6 +4,7 @@
 #include "duckdb/common/operator/multiply.hpp"
 #include "duckdb/optimizer/column_origin.hpp"
 #include "duckdb/optimizer/join_order/join_predicate.hpp"
+#include "duckdb/optimizer/statistics_propagator.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_unnest_expression.hpp"
 #include "duckdb/planner/operator/list.hpp"
@@ -357,6 +358,17 @@ static optional<RelationStats> ExtractCrossProductStats(LogicalOperator &op,
 	return ProjectChildStats(op, child_stats, bindings, cardinality, maximum);
 }
 
+static bool HaveDisjointIntegralValues(const RelationColumnStats &left, const RelationColumnStats &right) {
+	if (!left.value_bounds || !right.value_bounds || !left.value_bounds->GetType().IsIntegral() ||
+	    left.value_bounds->GetType() != right.value_bounds->GetType()) {
+		return false;
+	}
+	auto comparison = StatisticsPropagator::PropagateComparison(*left.value_bounds, *right.value_bounds,
+	                                                            ExpressionType::COMPARE_EQUAL);
+	return comparison == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
+	       comparison == FilterPropagateResult::FILTER_FALSE_OR_NULL;
+}
+
 static optional<RelationColumnStats>
 EstimateUnionColumn(const vector<reference<const RelationStats>> &children,
                     const vector<vector<optional<TableColumnOrigin>>> &child_origins, idx_t column_index,
@@ -376,6 +388,13 @@ EstimateUnionColumn(const vector<reference<const RelationStats>> &children,
 		if (!origin || !origin->table.get().TryGetDuckTableEntry() || !origin->column.HasPrimaryIndex() ||
 		    origin->column.HasChildren() || origin->column.IsPushdownExtract()) {
 			return {};
+		}
+		// Non-NULL distinct counts add when the two complete populations cannot share a value.
+		if (children.size() == 2 && child_index == 1 &&
+		    HaveDisjointIntegralValues(children[0].get().columns[column_index], column)) {
+			total.distinct_count += column.total_domain.distinct_count;
+			current.distinct_count += column.current_domain.distinct_count;
+			continue;
 		}
 		// The arms may share values. Use the largest input domain for unknown overlap.
 		total.distinct_count = MaxValue(total.distinct_count, column.total_domain.distinct_count);
