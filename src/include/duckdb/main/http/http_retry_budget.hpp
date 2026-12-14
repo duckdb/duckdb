@@ -145,6 +145,7 @@ public:
 public:
 	//! Run once, then consume budget and wait before each requested retry. Exhaustion returns normally.
 	//! Callbacks establish replay safety; exceptions propagate without further retries.
+	//! Back-off here does not observe a caller; nested requests check their own caller before sending.
 	DUCKDB_API void Run(const std::function<HTTPRetryDecision()> &attempt);
 	//! Retries admitted for HTTP 429 or 503 responses.
 	DUCKDB_API uint64_t ThrottledRetries() const;

@@ -16,6 +16,8 @@
 #include "duckdb/common/time_point.hpp"
 #include "duckdb/main/database_file_system.hpp"
 #include "duckdb/main/extension_helper.hpp"
+#include "duckdb/main/extension_manager.hpp"
+#include "duckdb/main/extension_repository_manager.hpp"
 #include "duckdb/main/client_context.hpp"
 
 #include <atomic>
@@ -1386,7 +1388,47 @@ TEST_CASE("Core extension downloads use managed HTTP transports", "[http_transpo
 		CHECK(provider->state->live == 1);
 	}
 
+	SECTION("interrupting the caller stops the download without another attempt") {
+		auto provider = make_shared_ptr<MockHTTPUtil>(HTTPTransportReusePolicy::SHARED);
+		provider->state->response_body = extension_body;
+		provider->state->retries = 1;
+		auto failure_mode = GENERATE(MockResponseMode::REQUEST_ERROR, MockResponseMode::RETRYABLE_HTTP_ERROR);
+		provider->state->response_sequence = {failure_mode, MockResponseMode::SUCCESS};
+		provider->state->request_callback = [&]() {
+			connection.Interrupt();
+		};
+		db.instance->config.SetHTTPUtil(provider);
+		ExtensionInstallOptions options;
+		options.force_install = true;
+		CHECK_THROWS_MATCHES(ExtensionHelper::InstallExtension(*connection.context, extension_url, options),
+		                     std::exception, ExceptionMatches(ExceptionType::INTERRUPT, Catch::Matchers::Contains("")));
+		CHECK(provider->state->response_attempt == 1);
+	}
+
 	TestDeleteDirectory(extension_directory);
+}
+
+TEST_CASE("Repository host reads stop when the caller is interrupted", "[http_transport_manager]") {
+	DuckDB db(nullptr);
+	Connection connection(db);
+	// Host reads require the remote file system extension to be loaded; the mock provider serves the request.
+	auto load = ExtensionManager::Get(*db.instance).BeginLoad(ExtensionLoadOptions("httpfs"));
+	if (load) {
+		ExtensionInstallInfo install_info;
+		load->FinishLoad(install_info);
+	}
+	auto provider = make_shared_ptr<MockHTTPUtil>(HTTPTransportReusePolicy::SHARED);
+	provider->state->retries = 1;
+	auto failure_mode = GENERATE(MockResponseMode::REQUEST_ERROR, MockResponseMode::RETRYABLE_HTTP_ERROR);
+	provider->state->response_sequence = {failure_mode, MockResponseMode::SUCCESS};
+	provider->state->request_callback = [&]() {
+		connection.Interrupt();
+	};
+	db.instance->config.SetHTTPUtil(provider);
+	CHECK_THROWS_MATCHES(
+	    ExtensionRepositoryManager::ResolveRepositoryFromHost(*db.instance, connection.context.get(), "mock.test"),
+	    std::exception, ExceptionMatches(ExceptionType::INTERRUPT, Catch::Matchers::Contains("")));
+	CHECK(provider->state->response_attempt == 1);
 }
 
 TEST_CASE("UPDATE EXTENSIONS does not send an etag to a moved repository", "[http_transport_manager]") {

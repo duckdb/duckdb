@@ -31,21 +31,50 @@ TEST_CASE("HTTP request deadlines do not need a client context", "[http][intraqu
 		CHECK(attempts == 0);
 	}
 #ifndef DUCKDB_NO_THREADS
-	SECTION("retry backoff") {
-		const auto start = TimePoint::GetTickMs();
-		request.deadline = NumericCast<idx_t>(start + 200);
-		CHECK_THROWS_MATCHES(HTTPUtil::RunRequestWithRetry(
-		                         [&]() {
-			                         attempts++;
-			                         auto response = make_uniq<HTTPResponse>(HTTPStatusCode::ServiceUnavailable_503);
-			                         response->headers.InsertIfAbsent("Retry-After", "5");
-			                         return response;
-		                         },
-		                         request, {}),
-		                     std::exception, ExceptionMatches(ExceptionType::INTERRUPT, Catch::Matchers::Contains("")));
-		CHECK(attempts == 1);
-		CHECK(TimePoint::GetTickMs() - start < 1500);
-		CHECK(http.GetRetryQuota(request.proto_host_port)->Available() == HTTPRetryQuota::INITIAL_CAPACITY);
+	SECTION("a retry that cannot start before the deadline ends with the last response") {
+		for (const bool try_request : {false, true}) {
+			INFO("try_request=" << try_request);
+			request.try_request = try_request;
+			attempts = 0;
+			const auto start = TimePoint::GetTickMs();
+			request.deadline = NumericCast<idx_t>(start + 1000);
+			auto send = [&]() {
+				return HTTPUtil::RunRequestWithRetry(
+				    [&]() {
+					    attempts++;
+					    auto response = make_uniq<HTTPResponse>(HTTPStatusCode::ServiceUnavailable_503);
+					    response->headers.InsertIfAbsent("Retry-After", "5");
+					    return response;
+				    },
+				    request, {});
+			};
+			if (try_request) {
+				auto response = send();
+				REQUIRE(response);
+				CHECK(response->status == HTTPStatusCode::ServiceUnavailable_503);
+				CHECK(!response->Success());
+			} else {
+				CHECK_THROWS_MATCHES(send(), std::exception,
+				                     ExceptionMatches(ExceptionType::HTTP, Catch::Matchers::Contains("HTTP 503")));
+			}
+			CHECK(attempts == 1);
+			CHECK(TimePoint::GetTickMs() - start < 1000);
+			CHECK(http.GetRetryQuota(request.proto_host_port)->Available() == HTTPRetryQuota::INITIAL_CAPACITY);
+		}
+	}
+	SECTION("a retry that fits before the deadline is sent") {
+		params.retry_wait_ms = 10;
+		request.deadline = NumericCast<idx_t>(TimePoint::GetTickMs() + 60000);
+		auto response = HTTPUtil::RunRequestWithRetry(
+		    [&]() {
+			    attempts++;
+			    return make_uniq<HTTPResponse>(attempts == 1 ? HTTPStatusCode::InternalServerError_500
+			                                                 : HTTPStatusCode::OK_200);
+		    },
+		    request, {});
+		REQUIRE(response);
+		CHECK(response->Success());
+		CHECK(attempts == 2);
 	}
 #endif
 }

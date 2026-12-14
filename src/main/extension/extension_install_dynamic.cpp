@@ -240,6 +240,7 @@ static unique_ptr<HTTPResponse> RequestExtension(DatabaseInstance &db, optional_
 
 	GetRequestInfo get_request(url, headers, params, nullptr, nullptr);
 	get_request.try_request = true;
+	get_request.interrupt_context = context;
 
 	return session.Request(get_request);
 }

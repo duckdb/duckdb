@@ -512,6 +512,7 @@ static string ReadAuthenticatedHTTPS(DatabaseInstance &db, optional_ptr<ClientCo
 	HTTPHeaders headers(db);
 	GetRequestInfo get_request(url, headers, params, response_handler, content_handler);
 	get_request.try_request = true;
+	get_request.interrupt_context = context;
 	auto response = session.Request(get_request);
 	if (too_large) {
 		throw IOException("Failed to read the %s '%s': it is larger than the %llu bytes a repository metadata file can "
@@ -602,6 +603,8 @@ ExtensionRepositoryManager::ResolveRepositoryFromHost(DatabaseInstance &db, opti
 	try {
 		contents = ReadAuthenticatedHTTPS(db, context, metadata_path, "host's metadata file");
 	} catch (MissingExtensionException &) {
+		throw;
+	} catch (InterruptException &) {
 		throw;
 	} catch (InvalidInputException &) {
 		// a policy refusal (verification switched off for the url): not something the host did

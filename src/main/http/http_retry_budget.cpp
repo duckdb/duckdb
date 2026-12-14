@@ -368,8 +368,9 @@ bool HTTPRetryBudget::ConsumeAndWait(const HTTPRetryDecision &decision, optional
 		const auto now = NumericCast<idx_t>(TimePoint::GetTickMs());
 		const auto deadline = request->deadline.GetIndex();
 		if (deadline <= now || sleep_ms >= deadline - now) {
-			// This retry cannot be sent before the deadline, so do not consume shared host quota for it.
-			throw InterruptException("HTTP request deadline exceeded");
+			// The retry cannot be sent before the deadline: end with the last response, without charging quota.
+			ForgetLastRetry();
+			return false;
 		}
 	}
 #endif
