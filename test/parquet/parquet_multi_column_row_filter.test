@@ -80,6 +80,10 @@ WHERE a < b ORDER BY payload;
 statement ok
 COPY (SELECT 'bad' AS payload, 10::INTEGER a, 1::INTEGER b) TO '{TEST_DIR}/bad_payload.parquet';
 
+# These checks rely on the optimizer pushing the comparison into the scan.
+statement ok
+SET debug_disable_optimizer=false;
+
 # The comparison rejects the second file's row before the payload cast.
 query I
 SELECT payload FROM read_parquet(['{TEST_DIR}/first.parquet','{TEST_DIR}/bad_payload.parquet']) WHERE a < b;
@@ -133,13 +137,17 @@ SELECT sum(length(payload)) FROM read_parquet('{TEST_DIR}/strict_aggregate.parqu
 ----
 not valid UTF8
 
-# The first group rejects every row. Its payload is never needed for the comparison.
+# Keep the scan and its in-memory prefetch log in the same transaction when the runner forces restarts.
+statement ok
+BEGIN;
+
 statement ok
 SET threads=1;
 
 statement ok
 SET read_ahead_depth=1;
 
+# The first group rejects every row. Its payload is never needed for the comparison.
 statement ok
 COPY (SELECT i a, i+IF(i<2048,-1,1) b,
              repeat(md5(i::VARCHAR)||md5((i+1)::VARCHAR)||md5((i+2)::VARCHAR),2)::BLOB payload
@@ -179,6 +187,9 @@ WHERE file_path LIKE '%short_circuit.parquet' ORDER BY row_group_id;
 ----
 0	[gate]
 1	[gate]
+
+statement ok
+COMMIT;
 
 # The logical names and types match the physical schema, but the field IDs swap a and b.
 statement ok
