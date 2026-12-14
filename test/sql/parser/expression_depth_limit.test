@@ -34,7 +34,7 @@ FROM query('SELECT ' || repeat('CASE WHEN false THEN 1 ELSE ', 249) || '0' || re
 0
 
 statement ok
-CREATE MACRO classify(x) AS CASE WHEN x > 0 THEN 1 ELSE 0 END;
+CREATE MACRO larger_of(x, y) AS CASE WHEN x > y THEN x ELSE y END;
 
 statement ok
 CREATE MACRO cast_case(x) AS CAST(CASE WHEN false THEN 1 ELSE x END AS INTEGER);
@@ -51,11 +51,12 @@ SELECT if(false, 1, 0);
 ----
 0
 
-# The expanded CASE binds directly to the grouping key.
+# Use columns so the expanded CASE matches the grouping key even when literals become parameters.
 query I
-SELECT classify(i) FROM range(1) t(i) GROUP BY CASE WHEN i > 0 THEN 1 ELSE 0 END;
+SELECT larger_of(i, j) FROM (VALUES (1, 0), (0, 1)) t(i, j)
+GROUP BY CASE WHEN i > j THEN i ELSE j END;
 ----
-0
+1
 
 statement ok
 SET max_expression_depth TO 15;
