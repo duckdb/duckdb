@@ -70,7 +70,10 @@
 
 namespace duckdb {
 
-Optimizer::Optimizer(Binder &binder, ClientContext &context) : context(context), binder(binder), rewriter(context) {
+Optimizer::Optimizer(Binder &binder, ClientContext &context)
+    : context(context), binder(binder), rewriter(context),
+      enable_optimizer(Settings::Get<EnableOptimizerSetting>(context)),
+      verify_column_bindings(Settings::Get<DebugVerifyColumnBindingsSetting>(context)) {
 }
 
 ClientContext &Optimizer::GetContext() {
@@ -78,7 +81,7 @@ ClientContext &Optimizer::GetContext() {
 }
 
 bool Optimizer::OptimizerDisabled(OptimizerType type) {
-	return OptimizerDisabled(context, type);
+	return !enable_optimizer || DBConfig::GetConfig(context).IsOptimizerDisabled(type);
 }
 
 bool Optimizer::OptimizerDisabled(ClientContext &context_p, OptimizerType type) {
@@ -115,7 +118,9 @@ void Optimizer::RunOptimizer(OptimizerType type, const std::function<void()> &ca
 }
 
 void Optimizer::Verify(LogicalOperator &op) {
-	LogicalPlanVerifier::Verify(context, op);
+	if (verify_column_bindings) {
+		LogicalPlanVerifier::Verify(context, op);
+	}
 }
 
 // RemoveUnusedColumns renumbers bindings, so RemapProjectionMap can match a stale binding to a
@@ -636,7 +641,7 @@ unique_ptr<LogicalOperator> Optimizer::LowerMandatoryAggregateRewrites(unique_pt
 
 unique_ptr<LogicalOperator> Optimizer::Optimize(unique_ptr<LogicalOperator> plan_p) {
 	plan_p = LowerMandatoryAggregateRewrites(std::move(plan_p));
-	if (!Settings::Get<EnableOptimizerSetting>(context)) {
+	if (!enable_optimizer) {
 		CTEFilterDependency::Clear(*plan_p);
 		return plan_p;
 	}
