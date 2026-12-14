@@ -291,3 +291,82 @@ query I
 SELECT query.total_rows_scanned::BIGINT FROM '{TEST_DIR}/profiling_output.json';
 ----
 100
+
+# a deletion filter removes rows before they are scanned, like the deleted rows of a table
+statement ok
+SET enable_profiling = 'json';
+
+statement ok
+SET profiling_output = '{TEST_DIR}/profiling_output.json';
+
+statement ok
+SET tracked_metrics = ['query.total_rows_scanned'];
+
+query I
+SELECT sum(x) FROM read_parquet([{'filename': '{TEST_DIR}/rows_scanned_100.parquet', 'filter_query': 'SELECT 96::BIGINT, 100::BIGINT, NULL::BIT'}]);
+----
+390
+
+statement ok
+PRAGMA disable_profiling;
+
+query I
+SELECT query.total_rows_scanned::BIGINT FROM '{TEST_DIR}/profiling_output.json';
+----
+4
+
+# the rows the deletion filter keeps are counted before the other filters
+statement ok
+SET enable_profiling = 'json';
+
+statement ok
+SET profiling_output = '{TEST_DIR}/profiling_output.json';
+
+statement ok
+SET tracked_metrics = ['query.total_rows_scanned'];
+
+query I
+SELECT sum(x) FROM read_parquet([{'filename': '{TEST_DIR}/rows_scanned_100.parquet', 'filter_query': 'SELECT 96::BIGINT, 100::BIGINT, NULL::BIT'}]) WHERE x >= 98;
+----
+197
+
+statement ok
+PRAGMA disable_profiling;
+
+query I
+SELECT query.total_rows_scanned::BIGINT FROM '{TEST_DIR}/profiling_output.json';
+----
+4
+
+# CSV and JSON still report the rows they return: the filter runs above their scan
+statement ok
+COPY (SELECT range AS x FROM range(100)) TO '{TEST_DIR}/rows_scanned_100.csv' (FORMAT csv);
+
+statement ok
+COPY (SELECT range AS x FROM range(100)) TO '{TEST_DIR}/rows_scanned_100.json' (FORMAT json);
+
+foreach format csv json
+
+statement ok
+SET enable_profiling = 'json';
+
+statement ok
+SET profiling_output = '{TEST_DIR}/profiling_output.json';
+
+statement ok
+SET tracked_metrics = ['query.total_rows_scanned'];
+
+query I
+SELECT count(*) FROM '{TEST_DIR}/rows_scanned_100.{format}' WHERE x >= 96;
+----
+4
+
+statement ok
+PRAGMA disable_profiling;
+
+query I
+SELECT query.total_rows_scanned::BIGINT FROM '{TEST_DIR}/profiling_output.json';
+----
+100
+
+endloop

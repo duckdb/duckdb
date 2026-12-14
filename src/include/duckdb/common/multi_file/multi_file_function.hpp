@@ -1492,11 +1492,13 @@ public:
 
 	static void MultiFileGetMetrics(TableFunctionGetMetricsInput &input) {
 		auto &gstate = input.global_state->Cast<MultiFileGlobalState>();
-		if (input.local_state) {
+		auto reader_interface = input.bind_data ? input.bind_data->Cast<MultiFileBindData>().interface.get() : nullptr;
+		if (input.local_state && !(reader_interface && reader_interface->ReportsRowsScanned())) {
+			// a reader that counts the rows it reads reports those itself
 			auto &local = input.local_state->Cast<MultiFileLocalState>();
 			input.operator_metrics.rows_scanned = local.rows_scanned;
 		}
-		if (input.bind_data && input.bind_data->Cast<MultiFileBindData>().interface->ReportsBytesScanned()) {
+		if (reader_interface && reader_interface->ReportsBytesScanned()) {
 			input.operator_metrics.bytes_scanned_reported = true;
 		}
 		auto files_loaded = gstate.files_opened.load();

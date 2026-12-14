@@ -917,14 +917,9 @@ unique_ptr<FunctionData> TableFunctionMultiFileWrapper::MultiFileBindCopyWith(
 //! Report the metrics of the scan: the shared multi-file ones, plus those the wrapped function keeps for each of
 //! the files that have been opened
 static void TableFunctionMultiFileGetMetrics(TableFunctionGetMetricsInput &input) {
-	// a function that counts the rows it reads reports those instead of the rows the scan returned
 	auto reports_rows_scanned =
 	    input.bind_data && input.bind_data->Cast<MultiFileBindData>().interface->ReportsRowsScanned();
-	auto rows_scanned_before = input.operator_metrics.rows_scanned;
 	TableFunctionMultiFileFunction::MultiFileGetMetrics(input);
-	if (reports_rows_scanned) {
-		input.operator_metrics.rows_scanned = rows_scanned_before;
-	}
 	if (!input.global_state) {
 		return;
 	}

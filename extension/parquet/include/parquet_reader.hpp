@@ -251,6 +251,8 @@ public:
 	idx_t filter_head_count = 0;
 	//! Surviving row count
 	idx_t filter_count = 0;
+	//! Rows of the current chunk that the deletion filter keeps
+	idx_t deletion_filter_count = 0;
 
 	ParquetPrefetchMetrics prefetch_metrics;
 
