@@ -39,7 +39,7 @@ index ab58496..37ea596 100644
  	default:
  		throw NotImplementedException("Cannot make request of type %s", EnumUtil::ToString(request_type));
 diff --git a/src/catalog/rest/api/catalog_api.cpp b/src/catalog/rest/api/catalog_api.cpp
-index e280efc..ec19b43 100644
+index e280efc..efb6121 100644
 --- a/src/catalog/rest/api/catalog_api.cpp
 +++ b/src/catalog/rest/api/catalog_api.cpp
 @@ -55,9 +55,7 @@ vector<string> IRCAPI::ParseSchemaName(const string &namespace_name) {
@@ -53,7 +53,24 @@ index e280efc..ec19b43 100644
  	if (response.HasRequestError()) {
  		//! Request error - this means something went wrong performing the request
  		throw IOException("%s request to endpoint '%s' failed: (ERROR %s)", method, url,
-@@ -112,12 +110,14 @@ bool IRCAPI::VerifyResponse(ClientContext &context, IcebergCatalog &catalog, IRC
+@@ -80,6 +78,16 @@ vector<string> IRCAPI::ParseSchemaName(const string &namespace_name) {
+ 	                    int(response.status));
+ }
+ 
++static rest_api_objects::IcebergErrorResponse ParseErrorResponse(const HTTPResponse &response) {
++	unique_ptr<JSONDocument> error_doc;
++	auto error_obj = ICUtils::GetErrorMessage(response.body, error_doc);
++	rest_api_objects::IcebergErrorResponse error;
++	if (error_obj.IsValid() && error.TryFromJSON(error_obj).empty()) {
++		return error;
++	}
++	IRCAPI::ThrowException(response.url, response, "GET");
++}
++
+ static IRCEntryLookupStatus CheckVerificationResponse(ClientContext &context, HTTPStatusCode &status) {
+ 	// Only a 404 establishes absence. Permission errors must not trigger IF EXISTS / IF NOT EXISTS behavior.
+ 	switch (status) {
+@@ -112,12 +120,14 @@ bool IRCAPI::VerifyResponse(ClientContext &context, IcebergCatalog &catalog, IRC
  	if (execute_head) {
  		// First response of Head request
  		response = catalog.auth_handler->Request(RequestType::HEAD_REQUEST, context, url_builder, headers);
@@ -70,7 +87,7 @@ index e280efc..ec19b43 100644
  		entry_status = CheckVerificationResponse(context, response->status);
  		switch (entry_status) {
  		case IRCEntryLookupStatus::EXISTS:
-@@ -129,9 +129,8 @@ bool IRCAPI::VerifyResponse(ClientContext &context, IcebergCatalog &catalog, IRC
+@@ -129,9 +139,8 @@ bool IRCAPI::VerifyResponse(ClientContext &context, IcebergCatalog &catalog, IRC
  		}
  	}
  	D_ASSERT(entry_status == IRCEntryLookupStatus::API_ERROR);
@@ -81,7 +98,7 @@ index e280efc..ec19b43 100644
  	entry_status = CheckVerificationResponse(context, response->status);
  	switch (entry_status) {
  	case IRCEntryLookupStatus::EXISTS:
-@@ -139,8 +138,6 @@ bool IRCAPI::VerifyResponse(ClientContext &context, IcebergCatalog &catalog, IRC
+@@ -139,8 +148,6 @@ bool IRCAPI::VerifyResponse(ClientContext &context, IcebergCatalog &catalog, IRC
  	case IRCEntryLookupStatus::NOT_FOUND:
  		return false;
  	default:
@@ -90,34 +107,51 @@ index e280efc..ec19b43 100644
  		ThrowException(url_builder.GetURLEncoded(), *response, "GET");
  	}
  }
-@@ -194,7 +191,7 @@ IcebergLoadTableResult IcebergLoadTableRequest::Execute(ClientContext &context,
- 		unique_ptr<JSONDocument> out_doc;
- 		auto error_obj = ICUtils::GetErrorMessage(result->body, out_doc);
- 		if (!error_obj.IsValid()) {
+@@ -191,12 +198,7 @@ IcebergLoadTableResult IcebergLoadTableRequest::Execute(ClientContext &context,
+ 	IcebergLoadTableResult ret;
+ 	ret.status_ = result->status;
+ 	if (result->status != HTTPStatusCode::OK_200) {
+-		unique_ptr<JSONDocument> out_doc;
+-		auto error_obj = ICUtils::GetErrorMessage(result->body, out_doc);
+-		if (!error_obj.IsValid()) {
 -			throw InvalidConfigurationException(result->body);
-+			IRCAPI::ThrowException(result->url, *result, "GET");
- 		}
- 		ret.error_ = rest_api_objects::IcebergErrorResponse::FromJSON(error_obj);
+-		}
+-		ret.error_ = rest_api_objects::IcebergErrorResponse::FromJSON(error_obj);
++		ret.error_ = ParseErrorResponse(*result);
  		return ret;
-@@ -257,7 +254,7 @@ APIResult<IRCAPICredentials> IRCAPI::GetTableCredentials(ClientContext &context,
- 		unique_ptr<JSONDocument> out_doc;
- 		auto error_obj = ICUtils::GetErrorMessage(result->body, out_doc);
- 		if (!error_obj.IsValid()) {
+ 	}
+ 	auto doc = ICUtils::APIResultToDoc(result->body);
+@@ -254,13 +256,8 @@ APIResult<IRCAPICredentials> IRCAPI::GetTableCredentials(ClientContext &context,
+ 	}
+ 	auto result = LoadCredentials(context, catalog, schema, table_name);
+ 	if (result->status != HTTPStatusCode::OK_200) {
+-		unique_ptr<JSONDocument> out_doc;
+-		auto error_obj = ICUtils::GetErrorMessage(result->body, out_doc);
+-		if (!error_obj.IsValid()) {
 -			throw InvalidConfigurationException(result->body);
-+			IRCAPI::ThrowException(result->url, *result, "GET");
- 		}
+-		}
  		ret.status_ = result->status;
- 		ret.error_ = rest_api_objects::IcebergErrorResponse::FromJSON(error_obj);
-@@ -294,7 +291,7 @@ IRCAPI::GetNamespace(ClientContext &context, IcebergCatalog &catalog, const Iceb
- 		unique_ptr<JSONDocument> out_doc;
- 		auto error_obj = ICUtils::GetErrorMessage(result->body, out_doc);
- 		if (!error_obj.IsValid()) {
+-		ret.error_ = rest_api_objects::IcebergErrorResponse::FromJSON(error_obj);
++		ret.error_ = ParseErrorResponse(*result);
+ 		return ret;
+ 	}
+ 	auto doc = ICUtils::APIResultToDoc(result->body);
+@@ -291,13 +288,8 @@ IRCAPI::GetNamespace(ClientContext &context, IcebergCatalog &catalog, const Iceb
+ 	auto result = catalog.auth_handler->Request(RequestType::GET_REQUEST, context, url_builder, headers);
+ 
+ 	if (result->status != HTTPStatusCode::OK_200) {
+-		unique_ptr<JSONDocument> out_doc;
+-		auto error_obj = ICUtils::GetErrorMessage(result->body, out_doc);
+-		if (!error_obj.IsValid()) {
 -			throw InvalidConfigurationException(result->body);
-+			IRCAPI::ThrowException(result->url, *result, "GET");
- 		}
+-		}
  		ret.status_ = result->status;
- 		ret.error_ = rest_api_objects::IcebergErrorResponse::FromJSON(error_obj);
-@@ -351,7 +348,7 @@ IcebergListTablesResult IcebergListTablesRequest::Execute(ClientContext &context
+-		ret.error_ = rest_api_objects::IcebergErrorResponse::FromJSON(error_obj);
++		ret.error_ = ParseErrorResponse(*result);
+ 		return ret;
+ 	}
+ 	auto doc = ICUtils::APIResultToDoc(result->body);
+@@ -351,7 +343,7 @@ IcebergListTablesResult IcebergListTablesRequest::Execute(ClientContext &context
  				return nullopt;
  			}
  			auto url = url_builder.GetURLEncoded();
@@ -126,7 +160,7 @@ index e280efc..ec19b43 100644
  		}
  
  		auto doc = ICUtils::APIResultToDoc(response->body);
-@@ -412,7 +409,7 @@ IcebergListSchemasResult IcebergListSchemasRequest::Execute(ClientContext &conte
+@@ -412,7 +404,7 @@ IcebergListSchemasResult IcebergListSchemasRequest::Execute(ClientContext &conte
  				return result;
  			}
  			auto url = url_builder.GetURLEncoded();
@@ -135,7 +169,7 @@ index e280efc..ec19b43 100644
  		}
  
  		auto doc = ICUtils::APIResultToDoc(response->body);
-@@ -688,7 +685,7 @@ IcebergListViewsResult IcebergListViewsRequest::Execute(ClientContext &context,
+@@ -688,7 +680,7 @@ IcebergListViewsResult IcebergListViewsRequest::Execute(ClientContext &context,
  				return nullopt;
  			}
  			auto url = url_builder.GetURLEncoded();
@@ -144,15 +178,20 @@ index e280efc..ec19b43 100644
  		}
  
  		auto doc = ICUtils::APIResultToDoc(response->body);
-@@ -736,7 +733,7 @@ IcebergLoadViewResult IcebergLoadViewRequest::Execute(ClientContext &context, Ic
- 		unique_ptr<JSONDocument> out_doc;
- 		auto error_obj = ICUtils::GetErrorMessage(response->body, out_doc);
- 		if (!error_obj.IsValid()) {
+@@ -733,12 +725,7 @@ IcebergLoadViewResult IcebergLoadViewRequest::Execute(ClientContext &context, Ic
+ 	auto response = catalog.auth_handler->Request(RequestType::GET_REQUEST, context, url_builder, headers);
+ 	ret.status_ = response->status;
+ 	if (response->status != HTTPStatusCode::OK_200) {
+-		unique_ptr<JSONDocument> out_doc;
+-		auto error_obj = ICUtils::GetErrorMessage(response->body, out_doc);
+-		if (!error_obj.IsValid()) {
 -			throw InvalidConfigurationException(response->body);
-+			IRCAPI::ThrowException(response->url, *response, "GET");
- 		}
- 		ret.error_ = rest_api_objects::IcebergErrorResponse::FromJSON(error_obj);
+-		}
+-		ret.error_ = rest_api_objects::IcebergErrorResponse::FromJSON(error_obj);
++		ret.error_ = ParseErrorResponse(*response);
  		return ret;
+ 	}
+ 	auto doc = ICUtils::APIResultToDoc(response->body);
 diff --git a/src/catalog/rest/api/iceberg_scan_planning.cpp b/src/catalog/rest/api/iceberg_scan_planning.cpp
 index 491c974..ff6fce4 100644
 --- a/src/catalog/rest/api/iceberg_scan_planning.cpp
@@ -245,6 +284,47 @@ index d15c6bd..d997420 100644
  	//! Returns 'nullopt' if the catalog refused the listing, which must not be read as "the schema is empty".
  	static IcebergListTablesResult GetTables(ClientContext &context, IcebergCatalog &catalog,
  	                                         const IcebergSchemaEntry &schema);
+diff --git a/test/native_catalog/catalog_model.hpp b/test/native_catalog/catalog_model.hpp
+index 56c9bbe..f5d75de 100644
+--- a/test/native_catalog/catalog_model.hpp
++++ b/test/native_catalog/catalog_model.hpp
+@@ -14,6 +14,7 @@ using Identifier = std::pair<Namespace, string>;
+ struct Reply {
+ 	int status;
+ 	Json body;
++	map<string, string> headers;
+ };
+ 
+ class Catalog {
+diff --git a/test/native_catalog/catalog_router.cpp b/test/native_catalog/catalog_router.cpp
+index 9439a01..7ea62bb 100644
+--- a/test/native_catalog/catalog_router.cpp
++++ b/test/native_catalog/catalog_router.cpp
+@@ -26,7 +26,13 @@ Reply Catalog::Route(const string &method, const string &path, const Json &body)
+ 		if (response_path.empty() || response_path[0] != '/' || status < 200 || status > 599) {
+ 			Invalid("Scripted responses require an absolute path and an HTTP status from 200 to 599");
+ 		}
+-		responses[response_method + " " + response_path] = {static_cast<int>(status), body.At("body")};
++		Reply reply {static_cast<int>(status), body.At("body")};
++		if (body.Has("headers")) {
++			for (auto &header : body.At("headers").Members()) {
++				reply.headers.emplace(header.first, header.second.String());
++			}
++		}
++		responses[response_method + " " + response_path] = std::move(reply);
+ 		return {204, Json()};
+ 	}
+ 	if (path == "/__test/response" && method == "DELETE") {
+@@ -178,6 +184,9 @@ unique_ptr<HTTPResponse> Catalog::Request(const string &method, const string &pa
+ 	response->body = reply.body.IsNull() ? "" : reply.body.Dump();
+ 	response->headers.Insert("Content-Type", "application/json");
+ 	response->headers.Insert("Content-Length", std::to_string(response->body.size()));
++	for (auto &header : reply.headers) {
++		response->headers.InsertIfAbsent(header.first, header.second);
++	}
+ 	auto truncate = [](const string &text) {
+ 		return text.size() <= 16384 ? text : text.substr(0, 16384) + "... [truncated]";
+ 	};
 diff --git a/test/native_catalog/catalog_transport.cpp b/test/native_catalog/catalog_transport.cpp
 index 4c702be..d4fe986 100644
 --- a/test/native_catalog/catalog_transport.cpp
@@ -375,6 +455,70 @@ index d17c3a2..5823695 100644
  # Overrides replace native signing options after the initial config request.
  query I
  SELECT * FROM config_response('{"default_schema":"default"}',
+diff --git a/test/sql/local/native_catalog/error_response.test b/test/sql/local/native_catalog/error_response.test
+new file mode 100644
+index 0000000..e273d45
+--- /dev/null
++++ b/test/sql/local/native_catalog/error_response.test
+@@ -0,0 +1,58 @@
++# name: test/sql/local/native_catalog/error_response.test
++# description: Invalid Iceberg error fields preserve the table load's HTTP exception metadata
++# group: [native_catalog]
++
++require-env CATALOG_TEST_CONFIG_SETUP mock
++
++include test/sql/init_requires
++
++statement ok
++SET http_retries=0;
++
++query I
++SELECT status FROM iceberg_test_catalog_request('POST', '/__test/response',
++	'{"method":"GET","path":"/v1/namespaces/default/tables/busy","status":503,
++	  "body":{"error":{"message":"busy","type":"Unavailable","code":"503"}},
++	  "headers":{"X-Request-ID":"iceberg-decoder-503"}}');
++----
++204
++
++statement ok
++SET errors_as_json=true;
++
++# Repeat the same failed table load to check independent fields without relying on JSON key order.
++statement error
++SELECT * FROM my_datalake.default.busy;
++----
++"exception_type":"HTTP"
++
++statement error
++SELECT * FROM my_datalake.default.busy;
++----
++GET request to endpoint 'http://iceberg-mock.invalid/v1/namespaces/default/tables/busy'
++
++statement error
++SELECT * FROM my_datalake.default.busy;
++----
++"status_code":"503"
++
++statement error
++SELECT * FROM my_datalake.default.busy;
++----
++"header_X-Request-ID":"iceberg-decoder-503"
++
++statement error
++SELECT * FROM my_datalake.default.busy;
++----
++"response_body":"{\"error\":{\"code\":\"503\",\"message\":\"busy\",\"type\":\"Unavailable\"}}"
++
++statement ok
++RESET errors_as_json;
++
++query I
++SELECT status FROM iceberg_test_catalog_request('DELETE', '/__test/response', NULL);
++----
++204
++
++statement ok
++RESET http_retries;
 diff --git a/test/sql/local/native_catalog/namespace_existence.test b/test/sql/local/native_catalog/namespace_existence.test
 index a12118a..bab4269 100644
 --- a/test/sql/local/native_catalog/namespace_existence.test
