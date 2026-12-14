@@ -825,8 +825,20 @@ void SpecializeArgMinMaxNFunction(PhysicalType arg_type, BoundAggregateFunction 
 	case PhysicalType::INT32:
 		SpecializeArgMinMaxNFunction<VAL_TYPE, MinMaxFixedValue<int32_t>, COMPARATOR>(function);
 		break;
+	case PhysicalType::UINT32:
+		SpecializeArgMinMaxNFunction<VAL_TYPE, MinMaxFixedValue<uint32_t>, COMPARATOR>(function);
+		break;
 	case PhysicalType::INT64:
 		SpecializeArgMinMaxNFunction<VAL_TYPE, MinMaxFixedValue<int64_t>, COMPARATOR>(function);
+		break;
+	case PhysicalType::UINT64:
+		SpecializeArgMinMaxNFunction<VAL_TYPE, MinMaxFixedValue<uint64_t>, COMPARATOR>(function);
+		break;
+	case PhysicalType::INT128:
+		SpecializeArgMinMaxNFunction<VAL_TYPE, MinMaxFixedValue<hugeint_t>, COMPARATOR>(function);
+		break;
+	case PhysicalType::UINT128:
+		SpecializeArgMinMaxNFunction<VAL_TYPE, MinMaxFixedValue<uhugeint_t>, COMPARATOR>(function);
 		break;
 	case PhysicalType::FLOAT:
 		SpecializeArgMinMaxNFunction<VAL_TYPE, MinMaxFixedValue<float>, COMPARATOR>(function);
@@ -848,17 +860,21 @@ void SpecializeArgMinMaxNFunction(PhysicalType val_type, PhysicalType arg_type, 
 	case PhysicalType::VARCHAR:
 		SpecializeArgMinMaxNFunction<MinMaxStringValue, COMPARATOR>(arg_type, function);
 		break;
+	// Width-erase fixed-size payloads (4/8/16B) to avoid 2D template bloat
 	case PhysicalType::INT32:
-		SpecializeArgMinMaxNFunction<MinMaxFixedValue<int32_t>, COMPARATOR>(arg_type, function);
+	case PhysicalType::UINT32:
+	case PhysicalType::FLOAT:
+		SpecializeArgMinMaxNFunction<MinMaxFixedPayload<uint32_t>, COMPARATOR>(arg_type, function);
 		break;
 	case PhysicalType::INT64:
-		SpecializeArgMinMaxNFunction<MinMaxFixedValue<int64_t>, COMPARATOR>(arg_type, function);
-		break;
-	case PhysicalType::FLOAT:
-		SpecializeArgMinMaxNFunction<MinMaxFixedValue<float>, COMPARATOR>(arg_type, function);
-		break;
+	case PhysicalType::UINT64:
 	case PhysicalType::DOUBLE:
-		SpecializeArgMinMaxNFunction<MinMaxFixedValue<double>, COMPARATOR>(arg_type, function);
+		SpecializeArgMinMaxNFunction<MinMaxFixedPayload<uint64_t>, COMPARATOR>(arg_type, function);
+		break;
+	case PhysicalType::INT128:
+	case PhysicalType::UINT128:
+	case PhysicalType::INTERVAL:
+		SpecializeArgMinMaxNFunction<MinMaxFixedPayload<hugeint_t>, COMPARATOR>(arg_type, function);
 		break;
 #endif
 	default:
@@ -892,8 +908,21 @@ void SpecializeArgMinMaxNullNFunction(PhysicalType arg_type, BoundAggregateFunct
 	case PhysicalType::INT32:
 		SpecializeArgMinMaxNullNFunction<VAL_TYPE, MinMaxFixedValueOrNull<int32_t, NULLS_LAST>, COMPARATOR>(function);
 		break;
+	case PhysicalType::UINT32:
+		SpecializeArgMinMaxNullNFunction<VAL_TYPE, MinMaxFixedValueOrNull<uint32_t, NULLS_LAST>, COMPARATOR>(function);
+		break;
 	case PhysicalType::INT64:
 		SpecializeArgMinMaxNullNFunction<VAL_TYPE, MinMaxFixedValueOrNull<int64_t, NULLS_LAST>, COMPARATOR>(function);
+		break;
+	case PhysicalType::UINT64:
+		SpecializeArgMinMaxNullNFunction<VAL_TYPE, MinMaxFixedValueOrNull<uint64_t, NULLS_LAST>, COMPARATOR>(function);
+		break;
+	case PhysicalType::INT128:
+		SpecializeArgMinMaxNullNFunction<VAL_TYPE, MinMaxFixedValueOrNull<hugeint_t, NULLS_LAST>, COMPARATOR>(function);
+		break;
+	case PhysicalType::UINT128:
+		SpecializeArgMinMaxNullNFunction<VAL_TYPE, MinMaxFixedValueOrNull<uhugeint_t, NULLS_LAST>, COMPARATOR>(
+		    function);
 		break;
 	case PhysicalType::FLOAT:
 		SpecializeArgMinMaxNullNFunction<VAL_TYPE, MinMaxFixedValueOrNull<float, NULLS_LAST>, COMPARATOR>(function);
@@ -915,21 +944,24 @@ void SpecializeArgMinMaxNullNFunction(PhysicalType val_type, PhysicalType arg_ty
 	case PhysicalType::VARCHAR:
 		SpecializeArgMinMaxNullNFunction<MinMaxFallbackValue, NULLS_LAST, COMPARATOR>(arg_type, function);
 		break;
+	// Width-erase fixed-size payloads (4/8/16B) to avoid 2D template bloat
 	case PhysicalType::INT32:
-		SpecializeArgMinMaxNullNFunction<MinMaxFixedValueOrNull<int32_t, NULLS_LAST>, NULLS_LAST, COMPARATOR>(arg_type,
-		                                                                                                      function);
+	case PhysicalType::UINT32:
+	case PhysicalType::FLOAT:
+		SpecializeArgMinMaxNullNFunction<MinMaxFixedPayloadOrNull<uint32_t>, NULLS_LAST, COMPARATOR>(arg_type,
+		                                                                                             function);
 		break;
 	case PhysicalType::INT64:
-		SpecializeArgMinMaxNullNFunction<MinMaxFixedValueOrNull<int64_t, NULLS_LAST>, NULLS_LAST, COMPARATOR>(arg_type,
-		                                                                                                      function);
-		break;
-	case PhysicalType::FLOAT:
-		SpecializeArgMinMaxNullNFunction<MinMaxFixedValueOrNull<float, NULLS_LAST>, NULLS_LAST, COMPARATOR>(arg_type,
-		                                                                                                    function);
-		break;
+	case PhysicalType::UINT64:
 	case PhysicalType::DOUBLE:
-		SpecializeArgMinMaxNullNFunction<MinMaxFixedValueOrNull<double, NULLS_LAST>, NULLS_LAST, COMPARATOR>(arg_type,
-		                                                                                                     function);
+		SpecializeArgMinMaxNullNFunction<MinMaxFixedPayloadOrNull<uint64_t>, NULLS_LAST, COMPARATOR>(arg_type,
+		                                                                                             function);
+		break;
+	case PhysicalType::INT128:
+	case PhysicalType::UINT128:
+	case PhysicalType::INTERVAL:
+		SpecializeArgMinMaxNullNFunction<MinMaxFixedPayloadOrNull<hugeint_t>, NULLS_LAST, COMPARATOR>(arg_type,
+		                                                                                              function);
 		break;
 #endif
 	default:

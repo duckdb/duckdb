@@ -132,13 +132,13 @@ void ShreddedVariantIterator::Build(const Vector &vec) {
 		auto &entries = StructVector::GetEntries(vec);
 		auto &fields = StructType::GetChildTypes(logical_type);
 		children.resize(entries.size());
-		field_names.reserve(entries.size());
-		sorted_fields.reserve(entries.size());
+		field_names.resize(entries.size());
+		sorted_fields.resize(entries.size());
 		for (idx_t i = 0; i < entries.size(); i++) {
 			children[i].Build(entries[i]);
 			auto &name = fields[i].first;
-			field_names.emplace_back(name.c_str(), NumericCast<uint32_t>(name.size()));
-			sorted_fields.push_back(i);
+			field_names[i] = string_t(name.c_str(), NumericCast<uint32_t>(name.size()));
+			sorted_fields[i] = i;
 		}
 		std::sort(sorted_fields.begin(), sorted_fields.end(),
 		          [&](idx_t a, idx_t b) { return field_names[a] < field_names[b]; });
@@ -540,6 +540,15 @@ VariantObjectEntry VariantObjectIterator::RawEntry(idx_t raw_pos) const {
 	auto key_idx = unshredded.GetKeysIndex(row, child_idx);
 	auto value_idx = unshredded.GetValuesIndex(row, child_idx);
 	return VariantObjectEntry {unshredded.GetKey(row, key_idx), VariantNode::MakeUnshredded(state_ref, row, value_idx)};
+}
+
+string_t VariantObjectIterator::RawKey(idx_t raw_pos) const {
+	if (shredded && raw_pos < typed_field_count) {
+		return content->field_names[raw_pos];
+	}
+	auto &unshredded = state.get().unshredded;
+	auto child_idx = shredded ? overlay_base + (raw_pos - typed_field_count) : base + raw_pos;
+	return unshredded.GetKey(row, unshredded.GetKeysIndex(row, child_idx));
 }
 
 VariantNode VariantObjectIterator::TypedFieldValue(idx_t field) const {

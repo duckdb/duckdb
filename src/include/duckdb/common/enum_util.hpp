@@ -38,6 +38,8 @@ enum class ARTScanNodeResult : uint8_t;
 
 enum class ARTScanProgress : uint8_t;
 
+enum class ARTScanType : uint8_t;
+
 enum class ARTSearchResult : uint8_t;
 
 enum class ARTSerializationFormat : uint8_t;
@@ -749,6 +751,9 @@ const char* EnumUtil::ToChars<ARTScanNodeResult>(ARTScanNodeResult value);
 
 template<>
 const char* EnumUtil::ToChars<ARTScanProgress>(ARTScanProgress value);
+
+template<>
+const char* EnumUtil::ToChars<ARTScanType>(ARTScanType value);
 
 template<>
 const char* EnumUtil::ToChars<ARTSearchResult>(ARTSearchResult value);
@@ -1812,6 +1817,9 @@ ARTScanNodeResult EnumUtil::FromString<ARTScanNodeResult>(const char *value);
 
 template<>
 ARTScanProgress EnumUtil::FromString<ARTScanProgress>(const char *value);
+
+template<>
+ARTScanType EnumUtil::FromString<ARTScanType>(const char *value);
 
 template<>
 ARTSearchResult EnumUtil::FromString<ARTSearchResult>(const char *value);
