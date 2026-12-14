@@ -1131,23 +1131,35 @@ struct RowGroup::FilteredScan {
 
 	idx_t Scan(bool filter_before_fetch) {
 		auto filter_state = filters.BeginFilter();
-		if (filters.HasActiveSingleColumnFilters()) {
-			ApplyColumnFilters();
-		}
-		if (count && filter_before_fetch) {
-			ApplyRowFilter();
-		}
+		ApplyFilters(filter_before_fetch);
 		FetchRemainingColumns();
 		filters.EndFilter(filter_state);
 		return count;
 	}
 
 private:
-	void ApplyColumnFilters() {
+	void ApplyFilters(bool filter_before_fetch) {
+		if (!filters.HasActiveSingleColumnFilters()) {
+			if (filter_before_fetch) {
+				ApplyRowFilter();
+			}
+			return;
+		}
+		const auto &order = filters.GetAdaptiveFilter()->GetPermutation();
+		const auto position = filter_before_fetch ? filters.RowFilterPosition(order) : order.size();
+		ApplyColumnFilters(order, 0, position);
+		if (count && filter_before_fetch) {
+			ApplyRowFilter();
+		}
+		if (position < order.size()) {
+			ApplyColumnFilters(order, position, order.size());
+		}
+	}
+
+	void ApplyColumnFilters(const vector<idx_t> &order, idx_t begin, idx_t end) {
 		auto &filter_list = filters.GetFilterList();
-		const auto &permutation = filters.GetAdaptiveFilter()->GetPermutation();
-		for (idx_t i = 0; i < filter_list.size(); i++) {
-			auto filter_idx = permutation[i];
+		for (idx_t i = begin; i < end; i++) {
+			auto filter_idx = order[i];
 			auto &filter = filter_list[filter_idx];
 			if (filter.IsAlwaysTrue()) {
 				continue;

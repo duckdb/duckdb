@@ -8,6 +8,7 @@
 
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/common/reference_map.hpp"
+#include "duckdb/common/vector_operations/unary_executor.hpp"
 #include "duckdb/common/serializer/binary_deserializer.hpp"
 #include "duckdb/common/serializer/binary_serializer.hpp"
 #include "duckdb/common/serializer/memory_stream.hpp"
@@ -2088,5 +2089,75 @@ TEST_CASE("Mapped adaptive row filters remain visible in scan plans", "[optimize
 		scan = &scan->children[0].get();
 	}
 	REQUIRE(scan->ParamsToString()["Filters"] == logical_filters);
+	con.Rollback();
+}
+
+TEST_CASE("A ready scan predicate filters the input to the next column filter", "[optimizer][filter_pushdown]") {
+	const bool can_throw = GENERATE(false, true);
+	const bool expensive_row_filter = GENERATE(false, true);
+	const int32_t upper_bound = GENERATE(126, 128);
+	idx_t inspected = 0;
+	DuckDB db;
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET force_compression='uncompressed'"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t AS SELECT i::INTEGER a, (i+i%2)::INTEGER b, i::INTEGER c "
+	                          "FROM range(128) r(i)"));
+	REQUIRE_NO_FAIL(con.Query("CHECKPOINT"));
+	con.BeginTransaction();
+	ScalarFunction check_c("check_c", {LogicalType::INTEGER}, LogicalType::BOOLEAN,
+	                       [&inspected](DataChunk &args, ExpressionState &, Vector &result) {
+		                       inspected += args.size();
+		                       UnaryExecutor::Execute<int32_t, bool>(args.data[0], result, args.size(),
+		                                                             [](int32_t c) { return c % 4 <= 1; });
+	                       });
+	if (can_throw) {
+		check_c.SetErrorMode(FunctionErrors::CAN_THROW_RUNTIME_ERROR);
+	}
+	TableFilterSet filters;
+	filters.PushFilter(ProjectionIndex(0), ExpressionFilter::CreateComparisonFilter(
+	                                           ExpressionType::COMPARE_GREATERTHANOREQUALTO, Value::INTEGER(1)));
+	filters.PushFilter(ProjectionIndex(1), ExpressionFilter::CreateComparisonFilter(
+	                                           ExpressionType::COMPARE_LESSTHANOREQUALTO, Value::INTEGER(upper_bound)));
+	vector<unique_ptr<Expression>> arguments;
+	arguments.push_back(make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0ULL));
+	filters.PushFilter(ProjectionIndex(2), make_uniq<ExpressionFilter>(make_uniq<BoundFunctionExpression>(
+	                                           BoundScalarFunction(check_c), std::move(arguments), nullptr)));
+	auto row_predicate = BoundComparisonExpression::Create(
+	    ExpressionType::COMPARE_LESSTHAN, make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0ULL),
+	    make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 1ULL));
+	if (expensive_row_filter) {
+		// The extra function call makes this predicate cost more than check_c in the initial order heuristic.
+		ScalarFunction identity(
+		    "row_identity", {LogicalType::BOOLEAN}, LogicalType::BOOLEAN,
+		    [](DataChunk &args, ExpressionState &, Vector &result) { result.Reference(args.data[0]); });
+		vector<unique_ptr<Expression>> children;
+		children.push_back(std::move(row_predicate));
+		row_predicate = make_uniq<BoundFunctionExpression>(BoundScalarFunction(identity), std::move(children), nullptr);
+	}
+	filters.PushFilter(make_uniq<ExpressionFilter>(std::move(row_predicate),
+	                                               vector<ProjectionIndex> {ProjectionIndex(0), ProjectionIndex(1)}));
+
+	auto &table = Catalog::GetEntry<TableCatalogEntry>(*con.context, QualifiedName::Parse("t"));
+	auto &transaction = DuckTransaction::Get(*con.context, table.ParentCatalog());
+	vector<StorageIndex> columns {StorageIndex(0), StorageIndex(1), StorageIndex(2)};
+	TableScanState reader;
+	reader.Initialize(columns, *con.context, &filters);
+	table.GetStorage().GetRowGroupCollection()->InitializeScan(con.context->GetContext(), reader.table_state, columns,
+	                                                           &filters);
+	DataChunk chunk;
+	chunk.Initialize(*con.context, table.GetStorage().GetTypes());
+	// One vector keeps the initial column order (a, b, check_c) throughout the scan.
+	REQUIRE(reader.table_state.Scan(transaction, chunk));
+	REQUIRE(chunk.size() == 32);
+	for (idx_t row = 0; row < chunk.size(); row++) {
+		REQUIRE(chunk.GetValue(2, row).GetValue<int32_t>() == NumericCast<int32_t>(row * 4 + 1));
+	}
+	if (upper_bound == 128) {
+		// The zone map proves b <= 128, so its column filter never reads b.
+		REQUIRE(inspected == 127);
+	} else {
+		REQUIRE(inspected == (can_throw || expensive_row_filter ? 126 : 63));
+	}
 	con.Rollback();
 }
