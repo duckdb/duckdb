@@ -343,6 +343,9 @@ private:
 	void SerializeInternal(Serializer &serializer, bool serialize_type) const;
 	static void SerializeChildren(Serializer &serializer, const vector<Value> &children,
 	                              const LogicalType &parent_type);
+	//! Create a map value from keys and values, check_cast_keys is false if the keys were already checked as given
+	static Value MapInternal(const LogicalType &key_type, const LogicalType &value_type, vector<Value> keys,
+	                         vector<Value> values, bool check_cast_keys);
 
 private:
 	//! The logical of the value
