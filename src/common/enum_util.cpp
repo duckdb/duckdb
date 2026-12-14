@@ -122,6 +122,7 @@
 #include "duckdb/common/types/row/partitioned_tuple_data.hpp"
 #include "duckdb/common/types/row/tuple_data_states.hpp"
 #include "duckdb/common/types/timestamp.hpp"
+#include "duckdb/common/types/value.hpp"
 #include "duckdb/common/types/variant.hpp"
 #include "duckdb/common/types/variant_comparison.hpp"
 #include "duckdb/common/types/vector_buffer.hpp"
@@ -7797,6 +7798,27 @@ const char* EnumUtil::ToChars<VacuumIndexStrategy>(VacuumIndexStrategy value) {
 template<>
 VacuumIndexStrategy EnumUtil::FromString<VacuumIndexStrategy>(const char *value) {
 	return static_cast<VacuumIndexStrategy>(StringUtil::StringToEnum(GetVacuumIndexStrategyValues(), 4, "VacuumIndexStrategy", value));
+}
+
+const StringUtil::EnumStringLiteral *GetValueInfoTypeValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(ValueInfoType::NULL_VALUE_INFO), "NULL_VALUE_INFO" },
+		{ static_cast<uint32_t>(ValueInfoType::FIXED_VALUE_INFO), "FIXED_VALUE_INFO" },
+		{ static_cast<uint32_t>(ValueInfoType::STRING_VALUE_INFO), "STRING_VALUE_INFO" },
+		{ static_cast<uint32_t>(ValueInfoType::NESTED_VALUE_INFO), "NESTED_VALUE_INFO" },
+		{ static_cast<uint32_t>(ValueInfoType::TYPE_VALUE_INFO), "TYPE_VALUE_INFO" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<ValueInfoType>(ValueInfoType value) {
+	return StringUtil::EnumToString(GetValueInfoTypeValues(), 5, "ValueInfoType", static_cast<uint32_t>(value));
+}
+
+template<>
+ValueInfoType EnumUtil::FromString<ValueInfoType>(const char *value) {
+	return static_cast<ValueInfoType>(StringUtil::StringToEnum(GetValueInfoTypeValues(), 5, "ValueInfoType", value));
 }
 
 const StringUtil::EnumStringLiteral *GetVariantChildLookupModeValues() {
