@@ -217,11 +217,15 @@ unique_ptr<FileHandle> VirtualFileSystem::WrapOpenedFile(Context &context, uniqu
 		if (file_handle->GetType() == FileType::FILE_TYPE_FIFO) {
 			file_handle = PipeFileSystem::OpenPipe(handle_context, std::move(file_handle));
 		} else if (!compression.IsUncompressed()) {
-			if (!compressed_file_system) {
-				throw NotImplementedException(
-				    "Compressed files can only be opened through the file system of a database");
+			// a file system that is not the one of a database uses the compressed file system of the database
+			auto compressed_fs = compressed_file_system.get();
+			if (!compressed_fs) {
+				compressed_fs = VirtualFileSystem::Get(context.GetDatabase()).compressed_file_system.get();
 			}
-			file_handle = compressed_file_system->WrapFile(context, std::move(file_handle), file, flags);
+			if (!compressed_fs) {
+				throw InternalException("The file system of the database has no compressed file system");
+			}
+			file_handle = compressed_fs->WrapFile(context, std::move(file_handle), file, flags);
 		}
 	} catch (...) {
 		auto error = std::current_exception();
