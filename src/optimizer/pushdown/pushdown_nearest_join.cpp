@@ -19,7 +19,8 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownNearestJoin(unique_ptr<Logic
 		const bool left_only =
 		    !bindings.empty() && std::all_of(bindings.begin(), bindings.end(),
 		                                     [&](TableIndex index) { return left_bindings.count(index) > 0; });
-		if (left_only) {
+		// a volatile filter is evaluated once per joined row
+		if (left_only && !filters[i]->filter->IsVolatile()) {
 			left_pushdown.filters.push_back(std::move(filters[i]));
 			filters.erase_at(i);
 			i--;

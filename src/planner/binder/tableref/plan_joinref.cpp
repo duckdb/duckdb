@@ -7,6 +7,7 @@
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/planner/expression/expression_barrier.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/planner/expression_binder/lateral_binder.hpp"
@@ -599,6 +600,10 @@ static unique_ptr<LogicalOperator> TryPlanLateralNearestJoin(Binder &binder, Bou
 			}
 			auto &expr = *filter->expressions[i];
 			if (HasCorrelatedColumns(expr) || expr.HasSubquery() || expr.IsVolatile()) {
+				return nullptr;
+			}
+			// a barrier must not see the rows that the NOT NULL filter on the ranking removes
+			if (not_null_index.IsValid() && ExpressionBarrier::Contains(expr)) {
 				return nullptr;
 			}
 		}

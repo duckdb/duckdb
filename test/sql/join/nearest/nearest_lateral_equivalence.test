@@ -231,3 +231,139 @@ SELECT count(*)
 FROM (VALUES (1)) l(x), LATERAL (SELECT y FROM (VALUES (2), (3)) r(y) ORDER BY abs(l.x - y) LIMIT 1000000) t;
 ----
 2
+
+# the sign of a floating point zero is kept in nested columns of the left side
+query TII
+SELECT l.e, signbit(l.e[1]), r.y
+FROM (VALUES (['-0.0'::DOUBLE], 1)) l(e, x) JOIN (VALUES (1), (2)) r(y) NEAREST 1 BY DISTANCE abs(r.y - l.x);
+----
+[-0.0]	1	1
+
+# and in the columns that the ranking references
+query I
+SELECT r.y
+FROM (VALUES (['-0.0'::DOUBLE]), ([0.0::DOUBLE])) l(e) JOIN (VALUES (1), (0)) r(y)
+  NEAREST 1 BY DISTANCE abs(r.y - signbit(l.e[1])::INT)
+ORDER BY ALL;
+----
+0
+1
+
+# the ranking is ordered by its collation
+statement ok
+CREATE TABLE iv(k INT, v INTERVAL, z DOUBLE);
+
+statement ok
+INSERT INTO iv VALUES (1, INTERVAL '1 month', 1.0), (2, INTERVAL '31 days', 2.0);
+
+query IR
+SELECT iv.k, iv.z FROM (VALUES (1)) l(x) JOIN iv NEAREST 1 BY SIMILARITY iv.v * l.x;
+----
+2	2.0
+
+statement ok
+CREATE TABLE names(s VARCHAR COLLATE nocase, z DOUBLE);
+
+statement ok
+INSERT INTO names VALUES ('a', 1.0), ('B', 2.0);
+
+query TR
+SELECT names.s, names.z FROM (VALUES (0)) l(x) JOIN names NEAREST 1 BY DISTANCE names.s;
+----
+a	1.0
+
+# both sides are bound once
+statement ok
+CREATE SEQUENCE bind_seq;
+
+query I
+SELECT count(*)
+FROM range(nextval('bind_seq')) l(x) JOIN (VALUES (0)) r(y) NEAREST 1 BY DISTANCE (SELECT 0);
+----
+1
+
+query I
+SELECT currval('bind_seq');
+----
+1
+
+query I
+SELECT count(*)
+FROM range(nextval('bind_seq')) a(x) JOIN range(nextval('bind_seq')) b(y) NEAREST 1 BY DISTANCE random()
+  JOIN range(nextval('bind_seq')) c(z) NEAREST 1 BY DISTANCE abs(a.x - c.z);
+----
+2
+
+query I
+SELECT currval('bind_seq');
+----
+4
+
+# a volatile filter on the left side is evaluated once per joined row
+statement ok
+CREATE SEQUENCE filter_seq;
+
+query I
+SELECT count(*)
+FROM (VALUES (0)) l(x) JOIN (VALUES (1), (2)) r(y) NEAREST 2 BY DISTANCE abs(r.y - l.x)
+WHERE nextval('filter_seq') <= l.x + 1;
+----
+1
+
+query I
+SELECT currval('filter_seq');
+----
+2
+
+# a barrier is not evaluated for target rows that the NOT NULL filter removes
+statement ok
+CREATE TABLE barred(y INTEGER, s VARCHAR);
+
+statement ok
+INSERT INTO barred VALUES (NULL, 'bad'), (1, '2');
+
+query I
+SELECT t.y
+FROM (VALUES (0)) l(x),
+  LATERAL (SELECT y FROM barred WHERE abs(barred.y - l.x) IS NOT NULL AND __internal_barrier(barred.s::INT > 0)
+           ORDER BY abs(barred.y - l.x) LIMIT 1) t;
+----
+1
+
+# a ranking that does not reference the left side keeps the column metadata of both sides
+statement ok
+CREATE TABLE dl(x INTEGER PRIMARY KEY DEFAULT 7);
+
+statement ok
+CREATE TABLE dr(y INTEGER NOT NULL DEFAULT 9);
+
+query TTTTTT
+DESCRIBE SELECT dl.x, dr.y FROM dl JOIN dr NEAREST 1 BY DISTANCE dr.y;
+----
+x	INTEGER	NO	PRI	7	NULL
+y	INTEGER	NO	NULL	9	NULL
+
+# joins that are not planned as a LogicalNearestJoin: volatile and correlated rankings, correlated targets
+query IIT
+SELECT lp.id, t.tag, t.y
+FROM lp LEFT JOIN rp t NEAREST 1 BY DISTANCE abs(lp.x - t.y) + (random() * 0)::INT
+ORDER BY ALL;
+----
+1	a	1.5
+2	c	9.0
+3	NULL	NULL
+
+query IT
+SELECT lp.id, t.tag
+FROM lp JOIN LATERAL (SELECT * FROM rp WHERE rp.y > lp.x) t NEAREST 1 BY DISTANCE abs(lp.x - t.y)
+ORDER BY ALL;
+----
+1	a
+
+query IT
+SELECT lp.id, (SELECT t.tag FROM (VALUES (1)) v(o) JOIN rp t NEAREST 1 BY DISTANCE abs(lp.x - t.y) + o)
+FROM lp ORDER BY ALL;
+----
+1	a
+2	c
+3	NULL
