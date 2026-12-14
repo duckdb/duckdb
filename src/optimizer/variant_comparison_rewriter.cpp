@@ -2,6 +2,7 @@
 
 #include "duckdb/common/enums/expression_type.hpp"
 #include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/optimizer/statistics_propagator.hpp"
@@ -80,6 +81,26 @@ unique_ptr<Expression> CreateVariantShreddedCast(ClientContext &context, unique_
 		return input;
 	}
 	return BoundCastExpression::AddCastToType(context, std::move(input), target_type);
+}
+
+static bool IsCastRegistered(CastFunctionSet &casts, const LogicalType &source_type, const LogicalType &target_type) {
+	for (auto &registered_source : casts.GetRegisteredCastSourceTypes(target_type)) {
+		if (registered_source == source_type) {
+			return true;
+		}
+	}
+	return false;
+}
+
+//! The rewrite replaces variant_comparator with casts of the shredded VARIANT - a registered cast need not preserve the
+//! values, so comparing through it would change the filter's result
+static bool UsesOnlyBuiltinCasts(ClientContext &context, const LogicalType &shredded_type,
+                                 const LogicalType &target_type) {
+	auto &casts = CastFunctionSet::Get(context);
+	if (IsCastRegistered(casts, LogicalType::VARIANT(), shredded_type)) {
+		return false;
+	}
+	return shredded_type == target_type || !IsCastRegistered(casts, shredded_type, target_type);
 }
 
 //! Returns the bit width and signedness of an integral type
@@ -303,6 +324,9 @@ void VariantComparisonRewriter::RewriteComparison(unique_ptr<Expression> &expr) 
 	if (!BoundCastExpression::CastIsInvertible(shredded_type, target_type)) {
 		return;
 	}
+	if (!UsesOnlyBuiltinCasts(context, shredded_type, target_type)) {
+		return;
+	}
 	auto cast_constant = constant.DefaultTryCastAs(target_type);
 	if (!cast_constant) {
 		return;
@@ -341,6 +365,9 @@ void VariantComparisonRewriter::RewriteBetween(unique_ptr<Expression> &expr) {
 		return;
 	}
 	if (!BoundCastExpression::CastIsInvertible(shredded_type, target_type)) {
+		return;
+	}
+	if (!UsesOnlyBuiltinCasts(context, shredded_type, target_type)) {
 		return;
 	}
 	auto cast_lower = lower.DefaultTryCastAs(target_type);

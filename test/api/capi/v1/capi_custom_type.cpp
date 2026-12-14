@@ -328,4 +328,23 @@ TEST_CASE("Test optimizer rewrites with registered casts", "[capi]") {
 	result = tester.Query("SELECT count(*) FROM enums WHERE l::VARCHAR = r::VARCHAR");
 	REQUIRE_NO_FAIL(*result);
 	REQUIRE(result->Fetch<int64_t>(0, 0) == 2);
+
+	// the VARIANT comparison rewrite replaces variant_comparator with a VARIANT -> INTEGER cast
+	REQUIRE_NO_FAIL(tester.Query("SET variant_minimum_shredding_size = 0"));
+	REQUIRE_NO_FAIL(
+	    tester.Query("CREATE TABLE shredded_variant AS SELECT i::INTEGER::VARIANT AS v FROM range(100) t(i)"));
+	REQUIRE_NO_FAIL(tester.Query("CHECKPOINT"));
+
+	auto variant_type = duckdb_create_logical_type(DUCKDB_TYPE_VARIANT);
+	auto integer_type = duckdb_create_logical_type(DUCKDB_TYPE_INTEGER);
+	RegisterCast(tester.connection, variant_type, integer_type, CastToNull);
+	duckdb_destroy_logical_type(&variant_type);
+	duckdb_destroy_logical_type(&integer_type);
+
+	result = tester.Query("SELECT count(*) FROM shredded_variant WHERE v > 5");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->Fetch<int64_t>(0, 0) == 94);
+	result = tester.Query("SELECT count(*) FROM shredded_variant WHERE v BETWEEN 10 AND 19");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->Fetch<int64_t>(0, 0) == 10);
 }
