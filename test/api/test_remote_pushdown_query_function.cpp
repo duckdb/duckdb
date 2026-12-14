@@ -171,6 +171,7 @@ TEST_CASE("query() calls that cannot be inlined are left to the binder", "[api]"
 	RequireErrorNotPushed(con, "FROM query('CREATE TABLE x (i INTEGER)')", "Expected a single SELECT statement");
 	RequireErrorNotPushed(con, "FROM query('SELEC count(*) FROM s.tbl')", "Parser Error");
 	RequireErrorNotPushed(con, "FROM query(NULL)", "Cannot use NULL as function argument");
+	RequireErrorNotPushed(con, "FROM query(42)", "No function matches");
 
 	// a query() argument that is not a constant is not inlined
 	REQUIRE_NO_FAIL(con.Query("PREPARE p1 AS SELECT * FROM query($1)"));

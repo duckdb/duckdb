@@ -116,17 +116,22 @@ static unique_ptr<TableRef> QueryBindReplace(ClientContext &context, TableFuncti
 	return std::move(subquery_ref);
 }
 
-bool QueryTableFunction::IsQueryFunction(const TableFunction &function) {
-	return function.bind_replace == QueryBindReplace;
-}
-
-unique_ptr<SubqueryRef> QueryTableFunction::TryParseQuery(ClientContext &context, const string &query) {
+static unique_ptr<TableRef> QueryConstantReplace(ClientContext &context, const vector<Value> &arguments) {
+	if (arguments.size() != 1 || arguments[0].IsNull() || arguments[0].type().id() != LogicalTypeId::VARCHAR) {
+		return nullptr;
+	}
+	unique_ptr<SubqueryRef> subquery_ref;
 	try {
-		return ParseSubquery(context, query, nullptr, QUERY_ERROR_MESSAGE);
+		subquery_ref = ParseSubquery(context, StringValue::Get(arguments[0]), nullptr, QUERY_ERROR_MESSAGE);
 	} catch (std::exception &) {
 		// leave the error to the binder, which parses the argument again
 		return nullptr;
 	}
+	if (!subquery_ref->subquery->named_param_map.empty()) {
+		// the binder checks parameters inside the string against those of the outer statement
+		return nullptr;
+	}
+	return std::move(subquery_ref);
 }
 
 static unique_ptr<TableRef> TableBindReplace(ClientContext &context, TableFunctionBindInput &input) {
@@ -139,6 +144,7 @@ void QueryTableFunction::RegisterFunction(BuiltinFunctions &set) {
 	TableFunction query("query", FunctionSignature().AddPositionalOnly("query", LogicalType::VARCHAR), nullptr,
 	                    nullptr);
 	query.bind_replace = QueryBindReplace;
+	query.constant_replace = QueryConstantReplace;
 	set.AddFunction(query);
 
 	TableFunctionSet query_table("query_table");

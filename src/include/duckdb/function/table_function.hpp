@@ -351,6 +351,8 @@ public:
 typedef unique_ptr<FunctionData> (*table_function_bind_t)(ClientContext &context, TableFunctionBindInput &input,
                                                           vector<LogicalType> &return_types, vector<Identifier> &names);
 typedef unique_ptr<TableRef> (*table_function_bind_replace_t)(ClientContext &context, TableFunctionBindInput &input);
+typedef unique_ptr<TableRef> (*table_function_constant_replace_t)(ClientContext &context,
+                                                                  const vector<Value> &arguments);
 typedef unique_ptr<LogicalOperator> (*table_function_bind_operator_t)(ClientContext &context,
                                                                       TableFunctionBindInput &input,
                                                                       TableIndex bind_index,
@@ -476,6 +478,10 @@ public:
 	//! to generate a logical plan that replaces the LogicalGet of a regularly bound TableFunction. The BindReplace can
 	//! also return a nullptr to indicate a regular bind needs to be performed instead.
 	table_function_bind_replace_t bind_replace;
+	//! (Optional) Constant replace function
+	//! This function is called before binding, on a call whose arguments are all unnamed constants. It returns the
+	//! TableRef that bind_replace replaces the call with, or a nullptr to leave the call to the binder.
+	table_function_constant_replace_t constant_replace = nullptr;
 	//! (Optional) Bind operator function
 	//! This function is called before the regular bind function - similar to bind_replace - but allows returning a
 	//! custom LogicalOperator instead.
