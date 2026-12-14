@@ -393,7 +393,7 @@ private:
 	static rc_ptr<const ValueInfo> GetNullInfo(LogicalType type);
 
 private:
-	//! Never null - a moved-from value is left as a NULL of the builtin type of its id
+	//! Never null - a moved-from value is left as an untyped (SQLNULL) NULL
 	rc_ptr<const ValueInfo> info_; // NOLINT
 
 private:

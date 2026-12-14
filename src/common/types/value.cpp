@@ -256,12 +256,12 @@ Value::Value(std::string_view val) : info_(StringInfo(LogicalType::VARCHAR, stri
 }
 
 Value::Value(Value &&other) noexcept : info_(std::move(other.info_)) {
-	other.info_ = rc_ptr<const ValueInfo>::adopt(TryGetBuiltinNullInfo(info_->type.id()));
+	other.info_ = rc_ptr<const ValueInfo>::adopt(TryGetBuiltinNullInfo(LogicalTypeId::SQLNULL));
 }
 
 const ValueInfo &Value::ReleaseValueInfo() && {
 	auto &result = *info_.release();
-	info_ = rc_ptr<const ValueInfo>::adopt(TryGetBuiltinNullInfo(result.type.id()));
+	info_ = rc_ptr<const ValueInfo>::adopt(TryGetBuiltinNullInfo(LogicalTypeId::SQLNULL));
 	return result;
 }
 
