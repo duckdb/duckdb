@@ -22,6 +22,21 @@ index 3e165d5..f2074d6 100644
  void HTTPFSUtil::PrepareAttempt(BaseRequest &request, idx_t attempt, idx_t max_attempts) {
  	HTTPUtil::PrepareAttempt(request, attempt, max_attempts);
  	if (attempt <= 1 || !request.params.logger ||
+diff --git a/src/include/http/httpfs.hpp b/src/include/http/httpfs.hpp
+index 33a2fbd..1d76794 100644
+--- a/src/include/http/httpfs.hpp
++++ b/src/include/http/httpfs.hpp
+@@ -49,6 +49,10 @@ struct HTTPRequestResult : public HTTPResultBase {
+ 	CapturedHTTPRequestSnapshot captured;
+ 	//! Provider-selected path for diagnostics.
+ 	string display_url;
++	//! Consumer loop's stop reason, separate from HTTPResponse's request loop outcome.
++	HTTPRetryStopReason retry_stop_reason = HTTPRetryStopReason::NONE;
++	//! Host whose quota was bound to the final request.
++	string proto_host_port;
+ };
+ 
+ class RangeRequestNotSupportedException {
 diff --git a/src/include/http/httpfs_client.hpp b/src/include/http/httpfs_client.hpp
 index c2bf5f0..963497c 100644
 --- a/src/include/http/httpfs_client.hpp
@@ -36,23 +51,42 @@ index c2bf5f0..963497c 100644
  	void PrepareAttempt(BaseRequest &request, idx_t attempt, idx_t max_attempts) override;
  	HTTPTransportReusePolicy GetTransportReusePolicy() const override;
 diff --git a/src/include/s3/s3_request.hpp b/src/include/s3/s3_request.hpp
-index 1ccd31c..c654f54 100644
+index 1ccd31c..febd97a 100644
 --- a/src/include/s3/s3_request.hpp
 +++ b/src/include/s3/s3_request.hpp
-@@ -122,6 +122,8 @@ struct S3RequestContext {
+@@ -122,6 +122,10 @@ struct S3RequestContext {
  	string display_url;
  	//! Retries admitted for HTTP 429 or 503 responses.
  	idx_t throttled_retries = 0;
 +	//! Outer S3 loop's stop reason, separate from the request loop's reason on HTTPResponse.
 +	HTTPRetryStopReason retry_stop_reason = HTTPRetryStopReason::NONE;
++	//! Host whose quota was bound to the final request.
++	string proto_host_port;
  
  	const S3AuthParams &GetAuthParams() const {
  		D_ASSERT(captured.snapshot);
+@@ -166,6 +170,8 @@ public:
+ private:
+ 	//! Borrowed from the executor for this operation, including all reconstructed requests.
+ 	HTTPRetryBudget &retry_budget;
++	//! Captured from the request, not the diagnostic URL.
++	string proto_host_port;
+ };
+ 
+ struct S3RequestUtil {
 diff --git a/src/s3/s3_request.cpp b/src/s3/s3_request.cpp
-index cbff611..53a6acf 100644
+index cbff611..6b5f7c5 100644
 --- a/src/s3/s3_request.cpp
 +++ b/src/s3/s3_request.cpp
-@@ -713,7 +713,7 @@ S3RequestResult S3RequestExecutor::Run(EncryptionUtil &encryption_util, HTTPRequ
+@@ -7,6 +7,7 @@
+ #include "create_secret_functions.hpp"
+ #include "http/http_state.hpp"
+ 
++#include "duckdb/common/error_data.hpp"
+ #include "duckdb/common/exception/http_exception.hpp"
+ #include "duckdb/common/hash_functions.hpp"
+ #include "duckdb/common/helper.hpp"
+@@ -713,7 +714,7 @@ S3RequestResult S3RequestExecutor::Run(EncryptionUtil &encryption_util, HTTPRequ
                                         const ReceivedResponseCallback &response_callback) {
  	HTTPRetryBudget retry_budget(session.Capture().snapshot->Params());
  	S3RequestResult result {};
@@ -61,12 +95,63 @@ index cbff611..53a6acf 100644
  		auto request_data = CreateRequestData(encryption_util, session.Capture(), spec, retry_budget);
  		auto attempt = request(request_data);
  		auto &response = attempt.response;
-@@ -736,6 +736,7 @@ S3RequestResult S3RequestExecutor::Run(EncryptionUtil &encryption_util, HTTPRequ
+@@ -733,9 +734,11 @@ S3RequestResult S3RequestExecutor::Run(EncryptionUtil &encryption_util, HTTPRequ
+ 		// Keep the last attempt's outcome if the budget refuses another send.
+ 		result = {std::move(attempt), S3RequestContext {request_data.operation, std::move(request_data.captured),
+ 		                                                std::move(request_data.target.display_url)}};
++		result.context.proto_host_port = std::move(request_data.proto_host_port);
  		return decision;
  	});
  	result.context.throttled_retries = retry_budget.ThrottledRetries();
 +	result.context.retry_stop_reason = stop_reason;
  	return result;
+ }
+ 
+@@ -859,6 +862,7 @@ unique_ptr<HTTPResponse> S3RequestExecutor::SendSessionRequest(HTTPRequestSessio
+                                                                BaseRequest &request) {
+ 	D_ASSERT(&request.params == request_data.http_params.get());
+ 	request.retry_budget = request_data.retry_budget;
++	request_data.proto_host_port = request.proto_host_port;
+ 	// Return failures for S3 recovery and caller-side reporting.
+ 	request.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
+ 	auto response = session.Request(request);
+@@ -881,8 +885,17 @@ HTTPException S3RequestUtil::GetRequestError(const S3RequestData &request_data,
+ 
+ HTTPException S3RequestUtil::GetRequestError(const S3RequestContext &request_context, const HTTPResponse &response) {
+ 	auto &operation_info = GetOperationInfo(request_context.operation);
+-	return S3RequestUtil::GetError(request_context.GetAuthParams(), response, operation_info.request_type,
+-	                               operation_info.description, request_context.display_url);
++	auto error = S3RequestUtil::GetError(request_context.GetAuthParams(), response, operation_info.request_type,
++	                                     operation_info.description, request_context.display_url);
++	// Core already annotates inner quota refusals. Only add a note for an outer-only refusal.
++	if (request_context.retry_stop_reason == HTTPRetryStopReason::HOST_QUOTA &&
++	    response.retry_stop_reason != HTTPRetryStopReason::HOST_QUOTA) {
++		const ErrorData error_data(error);
++		auto note = StringUtil::Format(" (retry quota for '%s' exhausted: requests to this host keep failing)",
++		                               request_context.proto_host_port);
++		return HTTPException(error_data.ExtraInfo(), error_data.RawMessage() + note);
++	}
++	return error;
+ }
+ 
+ S3RequestSnapshot::S3RequestSnapshot(const HTTPFSParams &http_params, const S3AuthParams &auth_params_p,
+@@ -993,7 +1006,8 @@ void S3FileSystem::ValidateResponseVersion(HTTPFileHandle &handle, const HTTPReq
+ 
+ static HTTPRequestResult ToHTTPRequestResult(S3RequestResult result) {
+ 	HTTPResultBase &attempt = result;
+-	return {std::move(attempt), std::move(result.context.captured), std::move(result.context.display_url)};
++	return {std::move(attempt), std::move(result.context.captured), std::move(result.context.display_url),
++	        result.context.retry_stop_reason, std::move(result.context.proto_host_port)};
+ }
+ 
+ HTTPRequestResult S3FileSystem::HeadRequest(FileHandle &handle, const string &s3_url, HTTPHeaders header_map) {
+@@ -1017,6 +1031,8 @@ HTTPException S3FileSystem::GetHTTPError(const HTTPRequestResult &result, Reques
+ 	auto operation =
+ 	    request_type == RequestType::HEAD_REQUEST ? S3RequestOperation::HEAD_OBJECT : S3RequestOperation::GET_OBJECT;
+ 	S3RequestContext context {operation, result.captured, result.display_url};
++	context.retry_stop_reason = result.retry_stop_reason;
++	context.proto_host_port = result.proto_host_port;
+ 	return S3RequestUtil::GetRequestError(context, *result.response);
  }
  
 diff --git a/test/unittest/http/hffs_test.cpp b/test/unittest/http/hffs_test.cpp
@@ -271,7 +356,7 @@ index 63db222..a21c922 100644
  			// Even the final response must invalidate the connection when no retry can be admitted.
  			auto followup = session->Capture().snapshot->CreateRequest();
 diff --git a/test/unittest/s3/s3_retry_test.cpp b/test/unittest/s3/s3_retry_test.cpp
-index fa22e8c..3009ac0 100644
+index fa22e8c..4deae97 100644
 --- a/test/unittest/s3/s3_retry_test.cpp
 +++ b/test/unittest/s3/s3_retry_test.cpp
 @@ -71,31 +71,6 @@ TEST_CASE("HTTP retry driver owns admission and callback execution", "[httpfs][r
@@ -400,7 +485,88 @@ index fa22e8c..3009ac0 100644
  }
  
  static void RunSharedReadBudgetScenario(const string &client, bool range, bool caching, idx_t retries, idx_t failures,
-@@ -1225,13 +1239,13 @@ TEST_CASE("HTTPFS retries transient S3 RequestTimeout across request types", "[h
+@@ -501,6 +515,59 @@ static void RunSharedReadBudgetScenario(const string &client, bool range, bool c
+ 	}
+ }
+ 
++static void RunReadQuotaDiagnosticScenario(const string &client, bool caching, bool range) {
++	MockS3ServerConfig config;
++	config.auth.refresh_target = MockS3RefreshTarget::DELETE_OBJECT;
++	config.failures.transient_get_failures = 1000;
++	MockS3Server server(std::move(config));
++	DuckDB db(nullptr);
++	Connection con(db);
++	S3TestHelper::ConfigureRefresh(db, con, server, client, caching);
++	S3TestHelper::RequireQueryOk(con, "SET http_retries=3");
++	S3TestHelper::RequireQueryOk(con, "SET http_retry_wait_ms=0");
++	S3TestHelper::RequireQueryOk(con, "SET force_download=" + string(range ? "false" : "true"));
++	S3TestHelper::RequireQueryOk(con, "SET force_download_threshold=0");
++	con.BeginTransaction();
++	auto &fs = FileSystem::GetFileSystem(*con.context);
++	unique_ptr<FileHandle> handle;
++	if (range) {
++		// Open before draining the quota, a successful HEAD would otherwise refill it.
++		handle = fs.OpenFile(S3TestHelper::S3_PATH, FileFlags::FILE_FLAGS_READ | FileFlags::FILE_FLAGS_DIRECT_IO);
++	}
++	const auto host = "http://" + server.Endpoint();
++	auto quota = HTTPUtil::Get(*db.instance).GetRetryQuota(host);
++	REQUIRE(quota->TryAcquire(HTTPRetryQuota::INITIAL_CAPACITY));
++	ErrorData error;
++	RequireError(
++	    [&]() {
++		    if (!handle) {
++			    handle = fs.OpenFile(S3TestHelper::S3_PATH, FileFlags::FILE_FLAGS_READ);
++		    }
++		    string buffer(8, '\0');
++		    handle->Read(*con.context, &buffer[0], buffer.size(), 7);
++	    },
++	    error);
++	CHECK(error.Type() == ExceptionType::HTTP);
++	const auto &message = error.RawMessage();
++	INFO(message);
++	CHECK(StringUtil::Contains(message, "RequestTimeout"));
++	CHECK(StringUtil::Contains(message, "HTTP GET error reading '" + string(S3TestHelper::S3_PATH) + "'"));
++	const auto note = "retry quota for '" + host + "' exhausted: requests to this host keep failing";
++	CHECK(StringUtil::Contains(message, note));
++	CHECK(message.find("retry quota") == message.rfind("retry quota"));
++	CHECK(error.ExtraInfo().at("status_code") == "400");
++	CHECK(error.ExtraInfo().at("reason") == "Bad Request");
++	CHECK(StringUtil::Contains(error.ExtraInfo().at("response_body"), "<Code>RequestTimeout</Code>"));
++	con.Rollback();
++	auto observations = server.Observations();
++	INFO(MockS3DescribeObservations(observations));
++	CHECK(observations.size() == (range ? 2 : 1));
++	CHECK(S3TestHelper::CountObservations(observations, "HEAD", S3TestHelper::STALE_KEY_ID, 200) == (range ? 1 : 0));
++	CHECK(S3TestHelper::CountObservations(observations, "GET", S3TestHelper::STALE_KEY_ID, 400) == 1);
++	REQUIRE_FALSE(observations.empty());
++	CHECK(observations.back().range.empty() == !range);
++}
++
+ static void RunTransientDeleteRetryScenario(const string &client_implementation) {
+ 	MockS3ServerConfig config;
+ 	config.object.bucket = S3TestHelper::BUCKET;
+@@ -1217,6 +1284,20 @@ TEST_CASE("S3 exhausted HEAD status failures do not gain a GET fallback", "[http
+ 	}
+ }
+ 
++TEST_CASE("S3 file reads explain exhausted host retry quota", "[httpfs][s3][retry]") {
++	const bool range = GENERATE(false, true);
++	CAPTURE(range);
++	SECTION("httplib") {
++		RunReadQuotaDiagnosticScenario("httplib", false, range);
++	}
++	SECTION("session-local curl") {
++		RunReadQuotaDiagnosticScenario("curl", false, range);
++	}
++	SECTION("shared curl") {
++		RunReadQuotaDiagnosticScenario("curl", true, range);
++	}
++}
++
+ TEST_CASE("HTTPFS retries transient S3 RequestTimeout across request types", "[httpfs][s3][upload]") {
+ 	SECTION("httplib") {
+ 		RunAllTransientRetryScenarios("httplib");
+@@ -1225,13 +1306,13 @@ TEST_CASE("HTTPFS retries transient S3 RequestTimeout across request types", "[h
  		RunAllTransientRetryScenarios("curl");
  	}
  	SECTION("httplib retries RequestTimeout on a fresh connection") {
@@ -417,7 +583,30 @@ index fa22e8c..3009ac0 100644
  	}
  }
  
-@@ -1739,7 +1753,7 @@ TEST_CASE("S3 parallel glob does not reissue thrown throttling errors", "[httpfs
+@@ -1626,13 +1707,20 @@ static void RunParallelGlobExhaustedThrottlingTest(const string &client_implemen
+ 	auto observations = server.Observations();
+ 	INFO(MockS3DescribeObservations(observations));
+ 	REQUIRE(result->HasError());
+-	REQUIRE(StringUtil::Contains(result->GetError(), "503"));
++	REQUIRE(result->GetErrorType() == ExceptionType::HTTP);
++	const auto &message = result->GetError();
++	INFO(message);
++	REQUIRE(StringUtil::Contains(message, "503"));
++	REQUIRE(StringUtil::Contains(message, "SlowDown"));
++	const auto host = "http://" + server.Endpoint();
++	REQUIRE(
++	    StringUtil::Contains(message, "retry quota for '" + host + "' exhausted: requests to this host keep failing"));
++	REQUIRE(message.find("retry quota") == message.rfind("retry quota"));
+ 
+ 	// Sixteen parallel requests and one sequential re-issue, cut short by the host's retry quota.
+ 	REQUIRE(CountListObservations(observations, 200) == 2);
+ 	auto quota_retries = HTTPRetryQuota::INITIAL_CAPACITY / HTTPRetryQuota::RETRY_COST;
+ 	REQUIRE(CountListObservations(observations, 503) == idx_t(16 + 1 + quota_retries));
+-	REQUIRE(StringUtil::Contains(result->GetError(), "retry quota"));
+ 	REQUIRE(CountShrinkWarnings(con) >= 1);
+ }
+ 
+@@ -1739,7 +1827,7 @@ TEST_CASE("S3 parallel glob does not reissue thrown throttling errors", "[httpfs
  	CHECK(CountShrinkWarnings(con) == 0);
  }
  
@@ -426,7 +615,7 @@ index fa22e8c..3009ac0 100644
  	class FailingListHTTPUtil : public HTTPFSCurlUtil {
  	public:
  		explicit FailingListHTTPUtil(DatabaseInstance &db) : HTTPFSCurlUtil(false, &db) {
-@@ -1747,7 +1761,7 @@ TEST_CASE("S3 parallel glob reports request-error text without reissuing", "[htt
+@@ -1747,7 +1835,7 @@ TEST_CASE("S3 parallel glob reports request-error text without reissuing", "[htt
  
  		unique_ptr<HTTPResponse> SendRequest(BaseRequest &request, unique_ptr<HTTPClient> &client) override {
  			if (StringUtil::Contains(request.url, "d05")) {
@@ -435,7 +624,7 @@ index fa22e8c..3009ac0 100644
  				prefix_attempts++;
  				auto response = make_uniq<HTTPResponse>(HTTPStatusCode::ServiceUnavailable_503);
  				response->request_error = {HTTPRequestErrorType::UNKNOWN, request_error};
-@@ -1783,7 +1797,8 @@ TEST_CASE("S3 parallel glob reports request-error text without reissuing", "[htt
+@@ -1783,7 +1871,8 @@ TEST_CASE("S3 parallel glob reports request-error text without reissuing", "[htt
  	REQUIRE_THROWS_MATCHES(list(), std::exception,
  	                       ExceptionMatches(ExceptionType::IO, Catch::StartsWith("UNKNOWN: " + provider->request_error +
  	                                                                             " error for HTTP GET to '")));
