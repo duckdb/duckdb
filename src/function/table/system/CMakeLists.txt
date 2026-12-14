@@ -34,6 +34,7 @@ add_library_unity(
   duckdb_schemas.cpp
   duckdb_secrets.cpp
   duckdb_prepared_statements.cpp
+  duckdb_replacement_scans.cpp
   duckdb_which_secret.cpp
   duckdb_secret_type_parameters.cpp
   duckdb_secret_types.cpp

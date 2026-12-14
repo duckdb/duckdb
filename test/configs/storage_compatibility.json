@@ -17,15 +17,16 @@
     "VARIANT index keys are not supported in storage versions prior to v2.1.0",
     "Typed macro parameters are only supported for storage versions v1.4.0 and higher",
     "CREATE SECURE VIEW is only supported for storage versions v2.0.0 and higher",
-    "Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0"
+    "Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0",
+    "STRUCT columns with an empty first member name are not supported in storage versions prior to v2.0.0",
+    "STRUCT types with an empty first member name are not supported in storage versions prior to v2.0.0"
   ],
   "skip_compiled": "true",
   "skip_tests": [
     {
       "reason": "Older versions cannot read the types of the tables left behind by the test.",
       "paths": [
-        "test/sql/index/art/create_index_time_zone_dependent.test",
-        "test/sql/export/export_empty_names.test"
+        "test/sql/index/art/create_index_time_zone_dependent.test"
       ]
     },
     {

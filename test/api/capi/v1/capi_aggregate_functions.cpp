@@ -239,6 +239,45 @@ TEST_CASE("Test Aggregate Functions C API", "[capi]") {
 	}
 }
 
+void NullErrorUpdate(duckdb_function_info info, duckdb_data_chunk input, duckdb_aggregate_state *states) {
+	// a NULL error is ignored and does not fail the query
+	duckdb_aggregate_function_set_error(info, nullptr);
+	WeightedSumUpdate(info, input, states);
+}
+
+static void CAPIRegisterNullErrorWeightedSum(duckdb_connection connection, const char *name) {
+	auto function = duckdb_create_aggregate_function();
+	duckdb_aggregate_function_set_name(function, name);
+
+	auto type = duckdb_create_logical_type(DUCKDB_TYPE_BIGINT);
+	duckdb_aggregate_function_add_parameter(function, type);
+	duckdb_aggregate_function_add_parameter(function, type);
+	duckdb_aggregate_function_set_return_type(function, type);
+	duckdb_destroy_logical_type(&type);
+
+	duckdb_aggregate_function_set_functions(function, WeightedSumSize, WeightedSumInit, NullErrorUpdate,
+	                                        WeightedSumCombine, WeightedSumFinalize);
+	REQUIRE(duckdb_register_aggregate_function(connection, function) == DuckDBSuccess);
+	duckdb_destroy_aggregate_function(&function);
+}
+
+TEST_CASE("Test NULL handling of the aggregate function info C API", "[capi]") {
+	// NULL arguments must not crash and must have no effect
+	REQUIRE(duckdb_aggregate_function_get_extra_info(nullptr) == nullptr);
+	duckdb_aggregate_function_set_error(nullptr, "error");
+	duckdb_aggregate_function_set_error(nullptr, nullptr);
+
+	CAPITester tester;
+	duckdb::unique_ptr<CAPIResult> result;
+
+	REQUIRE(tester.OpenDatabase(nullptr));
+	CAPIRegisterNullErrorWeightedSum(tester.connection, "null_error_weighted_sum");
+
+	result = tester.Query("SELECT null_error_weighted_sum(40, 2)");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->Fetch<int64_t>(0, 0) == 80);
+}
+
 struct RepeatedStringAggState {
 	char *data;
 	idx_t size;

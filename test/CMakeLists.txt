@@ -78,6 +78,14 @@ if(TARGET shell)
 endif()
 
 if(${ENABLE_UNITTEST_CPP_TESTS})
+  if(TARGET parquet_extension)
+    duckdb_add_test_bundle(parquet_dbp_tests SOURCES
+                           parquet/test_dbp_decoder.cpp)
+    target_include_directories(
+      parquet_dbp_tests_loadable_extension
+      PRIVATE "${PROJECT_SOURCE_DIR}/extension/parquet/include")
+  endif()
+
   duckdb_add_test_bundle(duckdb_tests SOURCES ${UNITTEST_OBJECT_FILES})
   target_compile_definitions(duckdb_tests_loadable_extension
                              PRIVATE DUCKDB_TEST_BUNDLE_DEBUG_FS)

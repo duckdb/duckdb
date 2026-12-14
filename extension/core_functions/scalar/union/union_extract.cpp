@@ -2,6 +2,7 @@
 #include "core_functions/scalar/union_functions.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_parameter_expression.hpp"
 
@@ -67,10 +68,10 @@ unique_ptr<FunctionData> UnionExtractBind(BindScalarFunctionInput &input) {
 	auto key_val = input.GetNonNullConstant(1);
 	D_ASSERT(key_val.type().id() == LogicalTypeId::VARCHAR);
 	auto &key_str = StringValue::Get(key_val);
-	if (key_str.empty()) {
-		throw BinderException("Key name for union_extract must not be empty");
-	}
 	auto key = Identifier(key_str);
+	if (key_str.empty() && input.HasBinder()) {
+		input.GetBinder().SetExtractsEmptyMemberName();
+	}
 
 	LogicalType return_type;
 	idx_t key_index = 0;

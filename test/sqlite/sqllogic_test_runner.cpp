@@ -726,6 +726,9 @@ RequireResult SQLLogicTestRunner::CheckRequire(SQLLogicParser &parser, const vec
 		}
 		return RequireResult::MISSING;
 	}
+	if (ExtensionHelper::IsBuiltInExtension(param)) {
+		return RequireResult::PRESENT;
+	}
 
 	bool excluded_from_autoloading = true;
 	for (const auto &ext : AUTOLOADABLE_EXTENSIONS) {
