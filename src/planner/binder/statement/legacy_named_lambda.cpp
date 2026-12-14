@@ -124,7 +124,7 @@ private:
 			if (check_mapping) {
 				CheckCall(function, resolved.entry, call);
 			}
-			scope = ColumnQualifier::GetLambdaArgumentScope(call, resolved.entry);
+			scope = qualifier->GetLambdaArgumentScope(call, resolved.entry);
 			if (has_receiver && scope.index.IsValid()) {
 				// Visit the original arguments without the receiver.
 				auto index = scope.index.GetIndex();
@@ -361,7 +361,7 @@ private:
 			if (resolved.entry && resolved.entry->type == CatalogType::SCALAR_FUNCTION_ENTRY) {
 				scope = RewriteScalarCall(function, resolved, can_forward);
 			} else {
-				scope = ColumnQualifier::GetLambdaArgumentScope(function, resolved.entry);
+				scope = qualifier->GetLambdaArgumentScope(function, resolved.entry);
 			}
 		}
 		qualifier->VisitFunctionChildren(function, scope, lambda_params,
@@ -380,7 +380,7 @@ private:
 		auto &call = qualified ? qualified->Cast<FunctionExpression>() : function;
 		auto &functions = resolved.entry->Cast<ScalarFunctionCatalogEntry>().functions;
 		bool use_argument_names = true;
-		auto index = ExpressionBinder::GetLambdaArgumentIndex(functions, call, use_argument_names);
+		auto index = ExpressionBinder::GetLambdaArgumentIndex(functions, call, use_argument_names, qualifier.get());
 		optional_idx forwarded_index;
 		if (can_forward) {
 			auto &call_args = call.GetArguments();

@@ -140,7 +140,7 @@ TEST_CASE("Lambda binding follows registered scalar function signatures", "[api]
 		REQUIRE(correlated->RowCount() == 2);
 		REQUIRE(CHECK_COLUMN(correlated, 0, {"[a]", "[a]"}));
 
-		for (const auto &args : {"[4], t.x -> 'a'", "1, x -> 'a'"}) {
+		for (const auto &args : {"[4], t.x -> 'a'", "1, x -> 'a'", "1 + 1, x -> 'a'"}) {
 			INFO(args);
 			auto json = con.Query(StringUtil::Format("SELECT (SELECT max(json_or_lambda(%s))) "
 			                                         "FROM (VALUES ('{\"a\":9}'::JSON), ('{\"a\":8}'::JSON)) t(x)",

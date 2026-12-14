@@ -366,7 +366,8 @@ LambdaArgumentScope ColumnQualifier::GetLambdaArgumentScope(FunctionExpression &
                                                             optional_ptr<CatalogEntry> entry) {
 	if (entry && entry->type == CatalogType::SCALAR_FUNCTION_ENTRY && function.IsLambdaFunction()) {
 		auto &scalar = entry->Cast<ScalarFunctionCatalogEntry>();
-		return {ExpressionBinder::GetLambdaArgumentIndex(scalar.functions, function), false};
+		bool use_argument_names;
+		return {ExpressionBinder::GetLambdaArgumentIndex(scalar.functions, function, use_argument_names, this), false};
 	}
 	// Preserve the treatment of arrows forwarded through unexpanded macros.
 	return {optional_idx(), !entry || entry->type == CatalogType::MACRO_ENTRY};

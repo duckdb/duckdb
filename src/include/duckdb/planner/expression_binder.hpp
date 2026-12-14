@@ -264,7 +264,8 @@ public:
 	static optional_idx GetLambdaArgumentIndex(const ScalarFunctionSet &functions, const FunctionExpression &function);
 	//! The same position, together with whether the binding uses argument names.
 	static optional_idx GetLambdaArgumentIndex(const ScalarFunctionSet &functions, const FunctionExpression &function,
-	                                           bool &use_argument_names);
+	                                           bool &use_argument_names,
+	                                           optional_ptr<ColumnQualifier> qualifier = nullptr);
 
 	//! Continues the expression depth of the binder this one binds a nested expression for
 	void ContinueStackDepth(const ExpressionBinder &parent);

@@ -65,7 +65,7 @@ public:
 	                                   OnAmbiguousQualifier on_ambiguous = OnAmbiguousQualifier::THROW_EXCEPTION);
 
 	//! Classify lambda arguments of an already resolved call, including its receiver.
-	static LambdaArgumentScope GetLambdaArgumentScope(FunctionExpression &function, optional_ptr<CatalogEntry> entry);
+	LambdaArgumentScope GetLambdaArgumentScope(FunctionExpression &function, optional_ptr<CatalogEntry> entry);
 	//! Resolve a call for an expression walk and insert its receiver if it resolves to a scalar function.
 	LambdaArgumentScope
 	ResolveLambdaArgumentScope(FunctionExpression &function,

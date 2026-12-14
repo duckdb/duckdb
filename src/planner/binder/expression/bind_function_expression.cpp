@@ -518,9 +518,48 @@ bool HasValidLambdaParameters(const LambdaExpression &lambda) {
 	       });
 }
 
-// Check literal arguments without binding subqueries or registering columns during scope discovery.
+// Inspect fixed scalar signatures without executing bind callbacks or binding subqueries during scope discovery.
+optional<LogicalType> ArrowArgumentType(const ParsedExpression &expr, optional_ptr<ColumnQualifier> qualifier) {
+	if (expr.GetExpressionClass() == ExpressionClass::CONSTANT) {
+		BoundConstantExpression constant(expr.Cast<ConstantExpression>().GetLiteral().ToValue());
+		return ExpressionBinder::GetExpressionReturnType(constant);
+	}
+	if (!qualifier || expr.GetExpressionClass() != ExpressionClass::FUNCTION) {
+		return nullopt;
+	}
+	auto &function = expr.Cast<FunctionExpression>();
+	if (!function.IsOperator() || ExpressionBinder::IsUnnestFunction(function.FunctionName())) {
+		return nullopt;
+	}
+	vector<FunctionCallArgument> arguments;
+	for (auto &arg : function.GetArguments()) {
+		auto type = ArrowArgumentType(arg.GetExpression(), qualifier);
+		if (!type) {
+			return nullopt;
+		}
+		arguments.emplace_back(*type, arg.GetName());
+	}
+	auto resolved = qualifier->ResolveFunction(function, ColumnBindType::DO_NOT_EXPAND_GENERATED_COLUMNS,
+	                                           OnAmbiguousQualifier::RETURN_UNRESOLVED);
+	if (!resolved.entry || resolved.receiver || resolved.entry->type != CatalogType::SCALAR_FUNCTION_ENTRY) {
+		return nullopt;
+	}
+	auto &overloads = resolved.entry->Cast<ScalarFunctionCatalogEntry>().functions;
+	auto result = FunctionBinder::SelectFunction(nullptr, overloads, FunctionCallArguments(std::move(arguments)));
+	if (!result) {
+		return nullopt;
+	}
+	auto &binding = result.GetBinding();
+	auto scalar = binding.GetFunction<ScalarFunction>();
+	if (scalar->HasBindCallback() || scalar->HasResolveTypesCallback() || scalar->HasBindExpressionCallback() ||
+	    !binding.return_type.IsComplete()) {
+		return nullopt;
+	}
+	return binding.return_type;
+}
+
 bool CanBindArrow(const ScalarFunctionSet &functions, const FunctionExpression &function,
-                  const LambdaCallBinding &binding) {
+                  const LambdaCallBinding &binding, optional_ptr<ColumnQualifier> qualifier) {
 	auto &args = function.GetArguments();
 	auto &arrow = args[binding.call_index].GetExpression();
 	if (arrow.GetExpressionClass() != ExpressionClass::LAMBDA ||
@@ -532,11 +571,11 @@ bool CanBindArrow(const ScalarFunctionSet &functions, const FunctionExpression &
 		auto &expr = arg.GetExpression();
 		LogicalType type = LogicalType::LAMBDA;
 		if (&expr != &arrow) {
-			if (expr.GetExpressionClass() != ExpressionClass::CONSTANT) {
+			auto argument_type = ArrowArgumentType(expr, qualifier);
+			if (!argument_type) {
 				return true;
 			}
-			BoundConstantExpression constant(expr.Cast<ConstantExpression>().GetLiteral().ToValue());
-			type = ExpressionBinder::GetExpressionReturnType(constant);
+			type = std::move(*argument_type);
 		}
 		call.emplace_back(std::move(type), binding.use_argument_names ? arg.GetName() : Identifier());
 	}
@@ -816,11 +855,12 @@ optional_idx ExpressionBinder::GetLambdaArgumentIndex(const ScalarFunctionSet &f
 }
 
 optional_idx ExpressionBinder::GetLambdaArgumentIndex(const ScalarFunctionSet &functions,
-                                                      const FunctionExpression &function, bool &use_argument_names) {
+                                                      const FunctionExpression &function, bool &use_argument_names,
+                                                      optional_ptr<ColumnQualifier> qualifier) {
 	ErrorData error;
 	bool ordinary_shape_match = false;
 	auto binding = ResolveLambdaCall(functions, function, error, ordinary_shape_match);
-	if (!binding || (ordinary_shape_match && !CanBindArrow(functions, function, *binding))) {
+	if (!binding || (ordinary_shape_match && !CanBindArrow(functions, function, *binding, qualifier))) {
 		return optional_idx();
 	}
 	use_argument_names = binding->use_argument_names;
