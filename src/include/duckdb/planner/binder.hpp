@@ -793,18 +793,8 @@ private:
 
 	bool DebugAggregateStateExportVerify(BoundSelectNode &statement, unique_ptr<LogicalOperator> &root);
 
-	//! Gives the references to a table or table function of the catalog that name no schema ("db1.t") the schema they
-	//! resolve to
-	static void QualifyCatalogTableNames(CatalogEntryRetriever &retriever, QueryNode &node,
-	                                     const Identifier &catalog_name);
-	static void QualifyCatalogTableNames(CatalogEntryRetriever &retriever, ParsedExpression &expr,
-	                                     const Identifier &catalog_name);
-	static void QualifyCatalogTableName(CatalogEntryRetriever &retriever, TableRef &ref, const Identifier &catalog_name);
-	//! The same for the functions and types
-	static void QualifyCatalogFunctionNames(CatalogEntryRetriever &retriever, QueryNode &node,
-	                                        const Identifier &catalog_name);
-	static void QualifyCatalogFunctionNames(CatalogEntryRetriever &retriever, ParsedExpression &expr,
-	                                        const Identifier &catalog_name);
+	//! Gives the references of a stored query to entries of its own catalog the name of that catalog back
+	static void RestoreCatalogName(ClientContext &context, Catalog &catalog, QueryNode &node);
 
 private:
 	Binder(ClientContext &context, shared_ptr<Binder> parent, BinderType binder_type);

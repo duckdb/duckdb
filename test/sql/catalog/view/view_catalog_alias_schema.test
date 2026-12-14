@@ -84,7 +84,7 @@ SELECT * FROM db2.v_full;
 ----
 84
 
-# another database takes over the old alias: the name is ambiguous again
+# the name is ambiguous again once another database takes over the old alias
 statement ok
 ATTACH ':memory:' AS db1;
 
@@ -93,31 +93,5 @@ CREATE TABLE db1.t AS SELECT 7 AS i;
 
 statement error
 SELECT * FROM db2.v_full;
-----
-Ambiguous reference to catalog or schema
-
-# a qualifier that names another database is not read as a schema of the same name that is created later
-statement ok
-ATTACH ':memory:' AS other;
-
-statement ok
-CREATE TABLE other.t AS SELECT 7 AS i;
-
-statement ok
-CREATE VIEW db2.v_other AS SELECT * FROM other.t;
-
-query I
-SELECT * FROM db2.v_other;
-----
-7
-
-statement ok
-CREATE SCHEMA db2.other;
-
-statement ok
-CREATE TABLE db2.other.t AS SELECT 21 AS i;
-
-statement error
-SELECT * FROM db2.v_other;
 ----
 Ambiguous reference to catalog or schema

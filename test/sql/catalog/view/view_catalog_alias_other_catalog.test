@@ -1,0 +1,98 @@
+# name: test/sql/catalog/view/view_catalog_alias_other_catalog.test
+# description: Test views that reference another database when their own catalog has a schema of that name
+# group: [view]
+
+statement ok
+ATTACH ':memory:' AS db1;
+
+statement ok
+ATTACH ':memory:' AS other;
+
+statement ok
+CREATE TABLE other.main.t AS SELECT 'other' AS w;
+
+statement ok
+CREATE MACRO other.main.f() AS 'other';
+
+statement ok
+CREATE VIEW db1.v_table AS SELECT w FROM other.t;
+
+statement ok
+CREATE VIEW db1.v_function AS SELECT other.f() AS w;
+
+query I
+SELECT * FROM db1.v_table;
+----
+other
+
+query I
+SELECT * FROM db1.v_function;
+----
+other
+
+# the catalog of the views gets a schema of that name with the same entries
+statement ok
+CREATE SCHEMA db1.other;
+
+statement ok
+CREATE TABLE db1.other.t AS SELECT 'schema' AS w;
+
+statement ok
+CREATE MACRO db1.other.f() AS 'schema';
+
+# the table is ambiguous, it is not read as the table of the schema
+statement error
+SELECT * FROM db1.v_table;
+----
+Ambiguous reference to catalog or schema
+
+# the function is still the function of the other database
+query I
+SELECT * FROM db1.v_function;
+----
+other
+
+# a view that is created now reads the same function, also through a macro
+statement ok
+CREATE MACRO db1.main.scalar_wrapper() AS other.f();
+
+statement ok
+CREATE MACRO db1.main.table_wrapper() AS TABLE SELECT other.f() AS w;
+
+statement ok
+CREATE VIEW db1.v_function_new AS SELECT other.f() AS w;
+
+statement ok
+CREATE VIEW db1.v_scalar_wrapper AS SELECT db1.main.scalar_wrapper() AS w;
+
+statement ok
+CREATE VIEW db1.v_table_wrapper AS SELECT * FROM db1.main.table_wrapper();
+
+query I
+SELECT * FROM db1.v_function_new;
+----
+other
+
+query I
+SELECT * FROM db1.v_scalar_wrapper;
+----
+other
+
+query I
+SELECT * FROM db1.v_table_wrapper;
+----
+other
+
+# a table in a macro body is ambiguous inside a view, like a table in the view itself
+statement ok
+CREATE MACRO db1.main.table_reader() AS TABLE SELECT w FROM other.t;
+
+query I
+SELECT * FROM db1.main.table_reader();
+----
+other
+
+statement error
+CREATE VIEW db1.v_table_reader AS SELECT * FROM db1.main.table_reader();
+----
+Ambiguous reference to catalog or schema
