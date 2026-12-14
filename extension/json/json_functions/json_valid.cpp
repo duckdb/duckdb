@@ -2,21 +2,13 @@
 
 namespace duckdb {
 
-//! The text size of the documents json_valid parses before it frees them
-static constexpr idx_t JSON_VALID_RESET_SIZE = 65536;
-
 static void ValidFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	auto &lstate = JSONFunctionLocalState::ResetAndGet(state);
 	auto alc = lstate.json_allocator->GetYYAlc();
 	const auto &inputs = args.data[0];
-	idx_t parsed_size = 0;
+	JSONResetBySize reset(*lstate.json_allocator);
 	UnaryExecutor::Execute<string_t, bool>(inputs, result, [&](string_t input) {
-		// Free the previous documents once they add up to the reset size, the result does not point into them
-		parsed_size += input.GetSize();
-		if (parsed_size > JSON_VALID_RESET_SIZE) {
-			lstate.json_allocator->Reset();
-			parsed_size = input.GetSize();
-		}
+		reset.BeforeParse(input.GetSize());
 		return JSONCommon::ReadDocumentUnsafe(input, JSONCommon::READ_FLAG, alc);
 	});
 }
