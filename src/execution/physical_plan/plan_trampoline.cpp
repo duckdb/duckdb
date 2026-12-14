@@ -2,6 +2,7 @@
 #include "duckdb/execution/operator/join/physical_join.hpp"
 #include "duckdb/execution/operator/set/physical_trampoline.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
+#include "duckdb/parser/trampoline_branch_options.hpp"
 #include "duckdb/planner/operator/logical_trampoline.hpp"
 #include "duckdb/planner/logical_operator_visitor.hpp"
 #include "duckdb/planner/expression.hpp"
@@ -161,11 +162,12 @@ bool CollectSelectorConstants(ClientContext &context, const Expression &expr, ve
 	return false;
 }
 
-//! The set of selector values a branch can route to, when statically bounded: the root
-//! must be a projection whose selector expression yields a bounded set of constants.
-//! NULL and out-of-range constants raise at execution time, so they make the set unbounded.
+//! The set of routing targets (0 emits, slot + 1 routes to a branch slot) a branch can route to, when
+//! statically bounded: the root must be a projection whose selector expression yields a bounded set of
+//! constants. NULL constants and constants naming no BRANCH label raise at execution time, so they make
+//! the set unbounded.
 bool AnalyzeSelectorTargets(ClientContext &context, const PhysicalOperator &branch, idx_t selector_idx,
-                            idx_t branch_count, set<idx_t> &targets) {
+                            const vector<idx_t> &labels, idx_t branch_count, set<idx_t> &targets) {
 	if (branch.type != PhysicalOperatorType::PROJECTION) {
 		return false;
 	}
@@ -185,11 +187,19 @@ bool AnalyzeSelectorTargets(ClientContext &context, const PhysicalOperator &bran
 		if (!as_bigint || as_bigint->IsNull()) {
 			return false;
 		}
-		const auto target = BigIntValue::Get(*as_bigint);
-		if (target < 0 || target > NumericCast<int64_t>(branch_count)) {
+		const auto selector_value = BigIntValue::Get(*as_bigint);
+		if (selector_value < 0) {
 			return false;
 		}
-		targets.insert(NumericCast<idx_t>(target));
+		if (selector_value == 0) {
+			targets.insert(0);
+			continue;
+		}
+		const auto slot = TrampolineBranchLabels::Slot(labels, branch_count, NumericCast<idx_t>(selector_value));
+		if (slot == DConstants::INVALID_INDEX) {
+			return false;
+		}
+		targets.insert(slot + 1);
 	}
 	return true;
 }
@@ -241,6 +251,16 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalTrampoline &op) {
 	trampoline.non_repeatable_operators = non_repeatable_operators;
 	trampoline.branch_options = op.branch_options;
 	trampoline.branch_options.resize(branches.size());
+	D_ASSERT(op.branch_labels.empty() || op.branch_labels.size() == branches.size());
+	trampoline.branch_labels = op.branch_labels;
+	if (!op.branch_labels.empty() && op.branch_labels.back() <= PhysicalTrampoline::DENSE_LABEL_LIMIT) {
+		// small labels route through a table indexed by selector value
+		trampoline.label_targets.assign(op.branch_labels.back() + 1, DConstants::INVALID_INDEX);
+		trampoline.label_targets[0] = 0;
+		for (idx_t slot = 0; slot < op.branch_labels.size(); slot++) {
+			trampoline.label_targets[op.branch_labels[slot]] = slot + 1;
+		}
+	}
 	trampoline.frontier_rounds = op.reads_frontier;
 	trampoline.frontier_table = frontier_table;
 	for (auto &options : trampoline.branch_options) {
@@ -258,7 +278,7 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalTrampoline &op) {
 		                      !branch_volatile[branch_idx] &&
 		                      PhysicalSubtreeIsRepeatable(branches[branch_idx].get(), non_repeatable_operators);
 		targets_known[branch_idx] = AnalyzeSelectorTargets(context, branches[branch_idx].get(), op.selector_idx,
-		                                                   branches.size(), targets[branch_idx]);
+		                                                   op.branch_labels, branches.size(), targets[branch_idx]);
 	}
 	// merging a branch coarsens the wave partitioning of every branch its rows can reach,
 	// transitively: a linear branch maps one input wave to one output wave, so coarsened

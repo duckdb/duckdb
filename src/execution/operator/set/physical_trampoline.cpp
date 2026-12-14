@@ -269,20 +269,64 @@ void TrampolineLocalSinkState::GatherTargets(Vector &selector, idx_t count) {
 	auto values = selector.Values<T>();
 	D_ASSERT(values.size() == count);
 	(void)count;
+	auto invalid = [&](const string &value) {
+		return InvalidInputException("Invalid TRAMPOLINE branch selector value %s (expected %s)", value,
+		                             TrampolineBranchLabels::ValidValues(op.branch_labels, branch_count));
+	};
+	auto null_selector = [&]() {
+		return InvalidInputException("TRAMPOLINE branch selector value may not be NULL (expected %s)",
+		                             TrampolineBranchLabels::ValidValues(op.branch_labels, branch_count));
+	};
+	if (op.branch_labels.empty()) {
+		// labels 1..n: the selector value is the routing target
+		for (auto entry : values) {
+			if (!entry.IsValid()) {
+				throw null_selector();
+			}
+			const auto value = entry.GetValue();
+			bool out_of_range = std::is_signed<T>::value && value < 0;
+			out_of_range = out_of_range || static_cast<uint64_t>(value) > branch_count;
+			if (out_of_range) {
+				throw invalid(std::to_string(value));
+			}
+			const auto target = static_cast<idx_t>(value);
+			selections[target].set_index(counts[target]++, entry.GetIndex());
+		}
+		return;
+	}
+	if (!op.label_targets.empty()) {
+		// small labels: one table lookup per row
+		const auto table_size = op.label_targets.size();
+		for (auto entry : values) {
+			if (!entry.IsValid()) {
+				throw null_selector();
+			}
+			const auto value = entry.GetValue();
+			const bool in_table = !(std::is_signed<T>::value && value < 0) && static_cast<uint64_t>(value) < table_size;
+			const auto target = in_table ? op.label_targets[static_cast<idx_t>(value)] : DConstants::INVALID_INDEX;
+			if (target == DConstants::INVALID_INDEX) {
+				throw invalid(std::to_string(value));
+			}
+			selections[target].set_index(counts[target]++, entry.GetIndex());
+		}
+		return;
+	}
+	// large labels: binary search over the ascending labels
 	for (auto entry : values) {
 		if (!entry.IsValid()) {
-			throw InvalidInputException("TRAMPOLINE branch selector value may not be NULL "
-			                            "(expected 0 to %llu)",
-			                            branch_count);
+			throw null_selector();
 		}
 		const auto value = entry.GetValue();
-		bool out_of_range = std::is_signed<T>::value && value < 0;
-		out_of_range = out_of_range || static_cast<uint64_t>(value) > branch_count;
-		if (out_of_range) {
-			throw InvalidInputException("Invalid TRAMPOLINE branch selector value %s (expected 0 to %llu)",
-			                            std::to_string(value), branch_count);
+		idx_t target = DConstants::INVALID_INDEX;
+		if (value == 0) {
+			target = 0;
+		} else if (!(std::is_signed<T>::value && value < 0)) {
+			const auto slot = TrampolineBranchLabels::Slot(op.branch_labels, branch_count, static_cast<idx_t>(value));
+			target = slot == DConstants::INVALID_INDEX ? slot : slot + 1;
 		}
-		const auto target = static_cast<idx_t>(value);
+		if (target == DConstants::INVALID_INDEX) {
+			throw invalid(std::to_string(value));
+		}
 		selections[target].set_index(counts[target]++, entry.GetIndex());
 	}
 }
@@ -649,7 +693,8 @@ InsertionOrderPreservingMap<string> PhysicalTrampoline::ParamsToString() const {
 		string merged_list;
 		for (idx_t branch_idx = 0; branch_idx < branch_wave_merge.size(); branch_idx++) {
 			if (branch_wave_merge[branch_idx]) {
-				merged_list += (merged_list.empty() ? "" : ",") + to_string(branch_idx + 1);
+				merged_list += (merged_list.empty() ? "" : ",") +
+				               to_string(TrampolineBranchLabels::Label(branch_labels, branch_idx));
 			}
 		}
 		result["Merged Branches"] = merged_list;
@@ -660,13 +705,16 @@ InsertionOrderPreservingMap<string> PhysicalTrampoline::ParamsToString() const {
 	for (idx_t branch_idx = 0; branch_idx < branch_options.size(); branch_idx++) {
 		auto &options = branch_options[branch_idx];
 		if (options.tee) {
-			tee_list += (tee_list.empty() ? "" : ",") + to_string(branch_idx + 1);
+			tee_list +=
+			    (tee_list.empty() ? "" : ",") + to_string(TrampolineBranchLabels::Label(branch_labels, branch_idx));
 		}
 		if (options.Distinct()) {
-			distinct_list += (distinct_list.empty() ? "" : ",") + to_string(branch_idx + 1);
+			distinct_list += (distinct_list.empty() ? "" : ",") +
+			                 to_string(TrampolineBranchLabels::Label(branch_labels, branch_idx));
 		}
 		if (options.Merge()) {
-			merge_list += (merge_list.empty() ? "" : ",") + to_string(branch_idx + 1);
+			merge_list +=
+			    (merge_list.empty() ? "" : ",") + to_string(TrampolineBranchLabels::Label(branch_labels, branch_idx));
 		}
 	}
 	if (!tee_list.empty()) {

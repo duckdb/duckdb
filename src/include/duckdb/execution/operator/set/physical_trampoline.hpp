@@ -126,8 +126,16 @@ public:
 	//! repeatable, and so is every branch its rows can transitively reach along the
 	//! selector routing graph (coarsened partitioning must stay unobservable)
 	vector<bool> branch_wave_merge;
-	//! Options of branch i+1: input mode (DEFAULT, DISTINCT or MERGE) and the TEE flag
+	//! Options of the branch in slot i (children[i + 1]): input mode (DEFAULT, DISTINCT or MERGE) and the TEE flag
 	vector<TrampolineBranchOptions> branch_options;
+	//! Ascending BRANCH labels of the slots; empty when the labels are 1..n, so a selector value is its target
+	vector<idx_t> branch_labels;
+	//! For labels that are not 1..n but small: the routing target (0 emits, slot + 1 routes) of every selector
+	//! value up to the largest label, INVALID_INDEX for a value that names no branch. Empty for large labels,
+	//! which are looked up in branch_labels.
+	vector<idx_t> label_targets;
+	//! Largest label up to which label_targets is used instead of a binary search
+	static constexpr idx_t DENSE_LABEL_LIMIT = 4096;
 	//! Whether any branch read frontier.<ctename> at binding: the round contract
 	//! holds even when optimization pruned every surviving frontier scan
 	bool frontier_rounds = false;
