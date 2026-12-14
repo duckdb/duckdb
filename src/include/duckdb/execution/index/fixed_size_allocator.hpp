@@ -31,8 +31,7 @@ public:
 	static constexpr uint8_t VACUUM_THRESHOLD = 10;
 
 public:
-	//! Construct a new fixed-size allocator. With releasable buffer pins, segments are only reachable through
-	//! segment handles, and the buffer manager can evict the memory of buffers that no handle uses.
+	//! Construct a new fixed-size allocator. Releasable buffer pins require segment handles for all accesses.
 	FixedSizeAllocator(const idx_t segment_size, BlockManager &block_manager,
 	                   MemoryTag memory_tag = MemoryTag::ART_INDEX,
 	                   FixedSizeBufferPin buffer_pin = FixedSizeBufferPin::PERMANENT);

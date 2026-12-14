@@ -298,8 +298,7 @@ IndexPointer FixedSizeAllocator::VacuumPointer(const IndexPointer old_ptr) {
 		throw;
 	}
 
-	// Free the old segment, so that an aborted vacuum leaves exact segment counts. Its buffer is not in
-	// buffers_with_free_space, so no new segment goes there.
+	// Free the old segment to keep exact counts for an aborted vacuum; vacuum buffers get no new segments.
 	auto &old_buffer = buffers.find(old_ptr.GetBufferId())->second;
 	old_buffer->FreeSegment(old_ptr.GetOffset(), available_segments_per_buffer);
 	total_segment_count--;

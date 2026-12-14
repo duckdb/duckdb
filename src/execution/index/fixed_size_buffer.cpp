@@ -101,8 +101,7 @@ data_ptr_t FixedSizeBuffer::GetDeprecated(const bool dirty_p) {
 
 void FixedSizeBuffer::Pin() {
 	D_ASSERT(!IsPinned());
-	// Pinning reserves memory, which can make the registry try the lock of every registered buffer. The caller
-	// holds the lock of this one.
+	// Pinning can make the registry try-lock registered buffers, and the caller holds the lock of this one.
 	D_ASSERT(!idle_pin_registry || !idle_pin_registry->IsRegistered(*this));
 	if (idle_pin_registry && idle_pin_registry->ShouldFailPin()) {
 		throw IOException("Failed to pin an index buffer (debug_fail_index_buffer_pin)");
