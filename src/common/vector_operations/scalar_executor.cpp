@@ -23,7 +23,7 @@ bool ScalarExecutor::PrepareGenericResultValidity(UnifiedVectorFormat *formats, 
 	}
 
 	if (inputs_can_have_null || !preserve_result_validity) {
-		result_validity.Reset(count);
+		result_validity.ResetForCache(count);
 	} else if (adds_nulls && result_validity.CanHaveNull()) {
 		ValidityMask preserved(result_validity, count);
 		result_validity.Initialize(preserved);
