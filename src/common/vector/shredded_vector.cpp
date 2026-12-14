@@ -33,20 +33,18 @@ void ShreddedVectorBuffer::VerifyInternal(const LogicalType &type, const Selecti
 	D_ASSERT(vector_type == VectorType::SHREDDED_VECTOR);
 	shredded_data->Verify(sel, count);
 	D_ASSERT(shredded_data->size() == Size());
-#ifdef D_ASSERT_IS_ENABLED
-	// Several validity-only fast paths rely on the top-level validity of the shredded component being
-	// the per-row validity of the VARIANT - verify that this invariant actually holds
+	// the top-level validity of the shredded component must match the row validity
 	auto &entries = StructVector::GetEntries(*shredded_data);
 	auto &shredded = entries[1];
 	VariantIterator iterator(entries[0], shredded);
 	UnifiedVectorFormat format;
 	shredded.ToUnifiedFormat(format);
 	for (idx_t i = 0; i < count; i++) {
-		auto row = sel.IsSet() ? sel.get_index(i) : i;
-		auto valid = format.validity.RowIsValid(format.sel->get_index(row));
-		D_ASSERT(valid == !iterator.Root(row).IsNull());
+		auto row = sel.get_index(i);
+		if (format.validity.RowIsValid(format.sel->get_index(row)) != iterator.RowIsValid(row)) {
+			throw InternalException("Shredded vector validity does not match the VARIANT row validity at row %d", row);
+		}
 	}
-#endif
 }
 
 string ShreddedVectorBuffer::ToString(const LogicalType &type, idx_t count) const {
@@ -197,18 +195,22 @@ bool ShreddedVector::IsFullyShredded(const Vector &vec) {
 	return false;
 }
 
-optional_ptr<const ValidityMask> ShreddedVector::TryGetRowValidity(const Vector &vec) {
-	VerifyShreddedVector(vec);
-	// the top-level validity of the shredded component holds the per-row validity of the VARIANT
-	auto &shredded = GetShreddedVector(vec);
-	if (shredded.GetVectorType() != VectorType::FLAT_VECTOR) {
-		return nullptr;
+const Vector &ShreddedVector::GetRowValidityVector(const Vector &vec) {
+	if (vec.GetVectorType() != VectorType::SHREDDED_VECTOR) {
+		return vec;
 	}
-	return FlatVector::Validity(shredded);
+	return GetShreddedVector(vec);
+}
+
+Vector &ShreddedVector::GetRowValidityVector(Vector &vec) {
+	if (vec.GetVectorType() != VectorType::SHREDDED_VECTOR) {
+		return vec;
+	}
+	return GetShreddedVector(vec);
 }
 
 void VectorIteratorGetShreddedFormat(const Vector &vector, UnifiedVectorFormat &format) {
-	ShreddedVector::GetShreddedVector(vector).ToUnifiedFormat(format);
+	ShreddedVector::GetRowValidityVector(vector).ToUnifiedFormat(format);
 }
 
 } // namespace duckdb

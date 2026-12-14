@@ -3,7 +3,6 @@
 #include "duckdb/common/operator/add.hpp"
 #include "duckdb/common/operator/multiply.hpp"
 #include "duckdb/common/vector/shredded_vector.hpp"
-#include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/function/aggregate/distributive_functions.hpp"
 #include "duckdb/function/aggregate/distributive_function_utils.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
@@ -11,27 +10,6 @@
 namespace duckdb {
 
 namespace {
-//! Obtain the per-row validity without triggering an (expensive) unshredding
-optional_ptr<const ValidityMask> TryGetValidity(const Vector &input) {
-	switch (input.GetVectorType()) {
-	case VectorType::FLAT_VECTOR:
-		return FlatVector::Validity(input);
-	case VectorType::SHREDDED_VECTOR:
-		return ShreddedVector::TryGetRowValidity(input);
-	default:
-		return nullptr;
-	}
-}
-
-//! Obtain the per-row validity as a unified format, also without unshredding a SHREDDED_VECTOR
-void GetRowValidityFormat(const Vector &input, UnifiedVectorFormat &format) {
-	if (input.GetVectorType() == VectorType::SHREDDED_VECTOR) {
-		VectorIteratorGetShreddedFormat(input, format);
-	} else {
-		input.ToUnifiedFormat(format);
-	}
-}
-
 struct BaseCountFunction {
 	template <class STATE, class OP>
 	static void Combine(const STATE &source, STATE &target, AggregateInputData &) {
@@ -188,14 +166,15 @@ struct CountFunction : public BaseCountFunction {
 	}
 
 	static void CountScatterClusteredGeneric(Vector &input, const ClusteredAggr &cs, idx_t count) {
-		auto validity = TryGetValidity(input);
-		if (validity) {
-			CountClusteredRuns(cs, *validity,
+		auto &validity_vector = ShreddedVector::GetRowValidityVector(input);
+		if (validity_vector.GetVectorType() == VectorType::FLAT_VECTOR) {
+			auto &validity = FlatVector::Validity(validity_vector);
+			CountClusteredRuns(cs, validity,
 			                   [&](const sel_t *run_sel, idx_t, idx_t k) { return run_sel ? run_sel[k] : k; });
 			return;
 		}
 		UnifiedVectorFormat idata;
-		GetRowValidityFormat(input, idata);
+		validity_vector.ToUnifiedFormat(idata);
 		CountClusteredRuns(cs, idata.validity, [&](const sel_t *run_sel, idx_t, idx_t k) {
 			return idata.sel->get_index(run_sel ? run_sel[k] : k);
 		});
@@ -253,18 +232,18 @@ struct CountFunction : public BaseCountFunction {
 			return;
 		}
 		auto &input = inputs[0];
-		if (states.GetVectorType() == VectorType::FLAT_VECTOR) {
-			auto validity = TryGetValidity(input);
-			if (validity) {
-				auto sdata = FlatVector::GetDataMutable<STATE *>(states);
-				CountFlatLoop(sdata, *validity, count);
-				return;
-			}
+		auto &validity_vector = ShreddedVector::GetRowValidityVector(input);
+		if (validity_vector.GetVectorType() == VectorType::FLAT_VECTOR &&
+		    states.GetVectorType() == VectorType::FLAT_VECTOR) {
+			auto sdata = FlatVector::GetDataMutable<STATE *>(states);
+			CountFlatLoop(sdata, FlatVector::Validity(validity_vector), count);
+		} else {
+			UnifiedVectorFormat idata, sdata;
+			validity_vector.ToUnifiedFormat(idata);
+			states.ToUnifiedFormat(sdata);
+			CountScatterLoop(UnifiedVectorFormat::GetData<STATE *>(sdata), *idata.sel, *sdata.sel, idata.validity,
+			                 count);
 		}
-		UnifiedVectorFormat idata, sdata;
-		GetRowValidityFormat(input, idata);
-		states.ToUnifiedFormat(sdata);
-		CountScatterLoop(UnifiedVectorFormat::GetData<STATE *>(sdata), *idata.sel, *sdata.sel, idata.validity, count);
 	}
 
 	static inline void CountFlatUpdateLoop(STATE &result, const ValidityMask &mask, idx_t count) {

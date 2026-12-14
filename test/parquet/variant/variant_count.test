@@ -135,3 +135,30 @@ query II
 select count(a), count(*) from '{TEST_DIR}/variant_count_nested_null.parquet'
 ----
 2	3
+
+# a VARCHAR column read from dictionary pages gives a dictionary shredded component
+statement ok
+COPY (SELECT i AS id, CASE WHEN i % 5 = 0 THEN NULL ELSE ('s' || (i % 3)::VARCHAR)::VARIANT END AS a FROM range(5000) t(i)) TO '{TEST_DIR}/variant_count_varchar.parquet' (SHREDDING {a: 'VARCHAR'})
+
+query III
+select count(a), count(a) filter (where id % 2 = 0), sum((a is null)::int) from '{TEST_DIR}/variant_count_varchar.parquet'
+----
+4000	2000	1000
+
+query III
+select id % 5 as g, count(a), count(*) from '{TEST_DIR}/variant_count_varchar.parquet' group by g order by g
+----
+0	0	1000
+1	1000	1000
+2	1000	1000
+3	1000	1000
+4	1000	1000
+
+# FILTER slices a primitive shredded component into a dictionary
+statement ok
+COPY (SELECT i AS id, (CASE WHEN i % 3 = 0 THEN NULL ELSE i::INTEGER END)::VARIANT AS a FROM range(5000) t(i)) TO '{TEST_DIR}/variant_count_int.parquet' (SHREDDING {a: 'INTEGER'})
+
+query II
+select count(a) filter (where id % 2 = 1), sum((a is null)::int) from '{TEST_DIR}/variant_count_int.parquet'
+----
+1667	1667
