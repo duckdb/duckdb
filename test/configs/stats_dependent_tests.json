@@ -86,6 +86,7 @@
         "test/sql/storage/concurrent_checkpoint_update_commit_mid_checkpoint.test",
         "test/sql/storage/concurrent_checkpoint_update_mid_checkpoint_reuse.test",
         "test/sql/parallelism/interquery/concurrent_checkpoint_updates.test_slow",
+        "test/sql/storage/wal/wal_null_update_statistics.test",
         "test/sql/storage/min_string_length_too_large.test_slow",
         "test/sql/storage/total_string_length_repeated_insert.test",
         "test/sql/storage/total_string_length_multi_row_group.test",
