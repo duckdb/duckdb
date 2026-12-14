@@ -116,7 +116,7 @@ class ExtensionLinkageTest(unittest.TestCase):
                     "-G",
                     "Ninja",
                     f"-DCMAKE_BUILD_TYPE={build_type}",
-                    "-DBUILD_EXTENSIONS=json",
+                    "-DBUILD_EXTENSIONS=tpcds",
                     "-DSTATICALLY_LINK_EXTENSIONS=core_functions;json;test",
                     f"-DEXTENSION_STATIC_BUILD={int(static_build)}",
                     f"-DWASM_LOADABLE_EXTENSIONS={int(wasm_source_build)}",
@@ -192,7 +192,8 @@ class ExtensionLinkageTest(unittest.TestCase):
                     self.assertNotIn(archive, linked)
 
             self.assertIn("test_loadable_extension", dependencies("duckdb_local_extension_repo"))
-            self.assertIn("json_loadable_extension", dependencies("duckdb_local_extension_repo"))
+            for extension in ("json", "tpcds"):
+                self.assertIn(f"{extension}_loadable_extension", dependencies("duckdb_local_extension_repo"))
             if prebuilt:
                 self.assertEqual(targets["duckdb_re2"]["type"], "STATIC_LIBRARY")
                 self.assertIn("duckdb_re2", dependencies("test_loadable_extension"))
@@ -215,7 +216,8 @@ class ExtensionLinkageTest(unittest.TestCase):
                         or (name == "test_loadable_extension" and static_build)
                         or sys.platform == "win32"
                     ):
-                        self.assertLess(linked.index("test_helpers"), linked.rindex("duckdb_static"), linked)
+                        test_helpers_index = linked.index("test_helpers", linked.index(test_prebuilt_archive))
+                        self.assertLess(test_helpers_index, linked.rindex("duckdb_static"), linked)
             if sanitized and not thread_sanitizer and (force_assert or force_debug or build_type == "Debug"):
                 for name in ("test_extension", "shell"):
                     compile_flags = " ".join(
@@ -225,12 +227,15 @@ class ExtensionLinkageTest(unittest.TestCase):
                     )
                     self.assertIn("-fsanitize=address", compile_flags, name)
             # Static consumers still need the core archive after their extension archives.
-            for name, extension in (("shell", "json"), ("static_link_smoke", "parquet")):
+            static_consumers = [("shell", "json"), ("static_link_smoke", "parquet")]
+            if static_build:
+                static_consumers.append(("test_loadable_extension", "json"))
+            for name, extension in static_consumers:
                 if name == "shell" and shared_shell:
                     continue
                 linked = libraries(name)
                 self.assertIn("duckdb_static", linked)
-                self.assertLess(linked.index(f"{extension}_extension"), linked.rindex("duckdb_static"))
+                self.assertLess(linked.rindex(f"{extension}_extension"), linked.rindex("duckdb_static"), name)
 
     @unittest.skipIf(sys.platform == "win32", "Windows requires EXTENSION_STATIC_BUILD")
     def test_dynamic_loadable_uses_host_duckdb(self):
