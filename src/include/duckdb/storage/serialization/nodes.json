@@ -57,6 +57,30 @@
         "id": 100,
         "name": "map",
         "type": "InsertionOrderPreservingMap<CommonTableExpressionInfo*, Identifier, identifier_map_t<idx_t>>"
+      },
+      {
+        "id": 101,
+        "name": "macros",
+        "type": "vector<CommonTableExpressionMacro>"
+      }
+    ],
+    "pointer_type": "none"
+  },
+  {
+    "class": "CommonTableExpressionMacro",
+    "includes": [
+      "duckdb/parser/common_table_expression_info.hpp"
+    ],
+    "members": [
+      {
+        "id": 100,
+        "name": "name",
+        "type": "Identifier"
+      },
+      {
+        "id": 101,
+        "name": "functions",
+        "type": "vector<MacroFunction*>"
       }
     ],
     "pointer_type": "none"

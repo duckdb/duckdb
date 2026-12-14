@@ -53,6 +53,8 @@ class OrderBinder;
 class TableCatalogEntry;
 class ViewCatalogEntry;
 class TableMacroCatalogEntry;
+class MacroCatalogEntry;
+class CommonTableExpressionMap;
 class UpdateSetInfo;
 class LogicalProjection;
 class LogicalGet;
@@ -373,6 +375,8 @@ public:
 	                                           const EntryLookupInfo &lookup_info, OnEntryNotFound on_entry_not_found);
 	//! Look up an entry using the qualification carried in the lookup info (which can be a nested schema path)
 	optional_ptr<CatalogEntry> GetCatalogEntry(const EntryLookupInfo &lookup_info, OnEntryNotFound on_entry_not_found);
+	//! Find a macro defined in an enclosing WITH clause that matches the (unqualified) lookup
+	optional_ptr<CatalogEntry> FindScopedMacro(const EntryLookupInfo &lookup_info);
 
 	//! Find all candidate common table expression by name; returns empty vector if none exists
 	optional_ptr<CTEBinding> GetCTEBinding(const BindingAlias &name);
@@ -380,6 +384,9 @@ public:
 	//! Add the view to the set of currently bound views - used for detecting recursive view definitions
 	void AddBoundView(ViewCatalogEntry &view);
 	void AddBoundTableMacro(CatalogEntry &table_macro);
+
+	//! Register the macros defined in a WITH clause: they are visible to this binder and the binders created below it
+	void AddScopedMacros(const CommonTableExpressionMap &cte_map);
 
 	void BeginSubqueryBind(Binder &parent, ExpressionBinder &binder);
 	//! The innermost enclosing scope
@@ -518,6 +525,8 @@ private:
 	reference_set_t<ViewCatalogEntry> bound_views;
 	//! The table macros that are being expanded by this binder
 	reference_set_t<CatalogEntry> bound_table_macros;
+	//! Macros defined in the WITH clause this binder binds (WITH MACRO f(x) AS ...)
+	vector<unique_ptr<MacroCatalogEntry>> scoped_macros;
 	//! Used to retrieve CatalogEntry's
 	CatalogEntryRetriever entry_retriever;
 	//! Whether the next statement bound by this binder uses remote binding

@@ -39,6 +39,7 @@
 #include "duckdb/parser/peg/ast/trigger_event_info.hpp"
 #include "duckdb/parser/peg/ast/trigger_table_referencing_info.hpp"
 #include "duckdb/parser/peg/ast/window_frame.hpp"
+#include "duckdb/parser/peg/ast/with_entry.hpp"
 #include "duckdb/function/macro_function.hpp"
 #include "duckdb/common/optional.hpp"
 #include "duckdb/parser/query_node/set_operation_node.hpp"
@@ -172,6 +173,7 @@ DUCKDB_REGISTER_TRANSFORM_RESULT_TYPE("duckdb.transform_result.Value", Value);
 DUCKDB_REGISTER_TRANSFORM_RESULT_TYPE("duckdb.transform_result.WindowBoundaryExpression", WindowBoundaryExpression);
 DUCKDB_REGISTER_TRANSFORM_RESULT_TYPE("duckdb.transform_result.WindowExcludeMode", WindowExcludeMode);
 DUCKDB_REGISTER_TRANSFORM_RESULT_TYPE("duckdb.transform_result.WindowFrame", WindowFrame);
+DUCKDB_REGISTER_TRANSFORM_RESULT_TYPE("duckdb.transform_result.WithEntry", WithEntry);
 DUCKDB_REGISTER_TRANSFORM_RESULT_TYPE("duckdb.transform_result.arena_ptr<TransformResultValue>",
                                       arena_ptr<TransformResultValue>);
 DUCKDB_REGISTER_TRANSFORM_RESULT_TYPE("duckdb.transform_result.bool", bool);
@@ -179,8 +181,6 @@ DUCKDB_REGISTER_TRANSFORM_RESULT_TYPE("duckdb.transform_result.case_insensitive_
                                       case_insensitive_map_t<unique_ptr<ParsedExpression>>);
 DUCKDB_REGISTER_TRANSFORM_RESULT_TYPE("duckdb.transform_result.int64_t", int64_t);
 DUCKDB_REGISTER_TRANSFORM_RESULT_TYPE("duckdb.transform_result.optional_idx", optional_idx);
-DUCKDB_REGISTER_TRANSFORM_RESULT_TYPE("duckdb.transform_result.pair<Identifier, unique_ptr<CommonTableExpressionInfo>>",
-                                      pair<Identifier, unique_ptr<CommonTableExpressionInfo>>);
 DUCKDB_REGISTER_TRANSFORM_RESULT_TYPE("duckdb.transform_result.pair<Identifier, unique_ptr<ParsedExpression>>",
                                       pair<Identifier, unique_ptr<ParsedExpression>>);
 DUCKDB_REGISTER_TRANSFORM_RESULT_TYPE("duckdb.transform_result.pair<MergeActionCondition, unique_ptr<MergeIntoAction>>",
@@ -2394,8 +2394,12 @@ public:
 	                                                                          GeneratedTransformProcess &process);
 	static arena_ptr<TransformResultValue> FinalizeFromSelectClauseTrampoline(PEGTransformer &transformer,
 	                                                                          GeneratedTransformProcess &process);
-	static arena_ptr<TransformResultValue> FinalizeWithStatementTrampoline(PEGTransformer &transformer,
-	                                                                       GeneratedTransformProcess &process);
+	static arena_ptr<TransformResultValue> FinalizeWithMacroStatementTrampoline(PEGTransformer &transformer,
+	                                                                            GeneratedTransformProcess &process);
+	static arena_ptr<TransformResultValue> FinalizeWithMacroOverloadTrampoline(PEGTransformer &transformer,
+	                                                                           GeneratedTransformProcess &process);
+	static arena_ptr<TransformResultValue> FinalizeWithCTEStatementTrampoline(PEGTransformer &transformer,
+	                                                                          GeneratedTransformProcess &process);
 	static arena_ptr<TransformResultValue> FinalizeCTESelectBodyTrampoline(PEGTransformer &transformer,
 	                                                                       GeneratedTransformProcess &process);
 	static arena_ptr<TransformResultValue> FinalizeCTEDMLBodyTrampoline(PEGTransformer &transformer,
@@ -4282,11 +4286,16 @@ public:
 	static unique_ptr<SelectNode> TransformFromSelectClause(PEGTransformer &transformer,
 	                                                        unique_ptr<TableRef> from_clause,
 	                                                        optional<unique_ptr<SelectNode>> select_clause);
-	static pair<Identifier, unique_ptr<CommonTableExpressionInfo>>
-	TransformWithStatement(PEGTransformer &transformer, const Identifier &col_id_or_string,
-	                       const optional<vector<string>> &column_aliases,
-	                       optional<vector<unique_ptr<ParsedExpression>>> using_key, const optional<bool> &materialized,
-	                       unique_ptr<TableRef> cte_body);
+	static WithEntry TransformWithMacroStatement(PEGTransformer &transformer, const bool &macro_or_function,
+	                                             const Identifier &col_id_or_string,
+	                                             unique_ptr<MacroFunction> macro_definition,
+	                                             optional<vector<unique_ptr<MacroFunction>>> overloads);
+	static unique_ptr<MacroFunction> TransformWithMacroOverload(PEGTransformer &transformer,
+	                                                            unique_ptr<MacroFunction> macro_definition);
+	static WithEntry TransformWithCTEStatement(PEGTransformer &transformer, const Identifier &col_id_or_string,
+	                                           const optional<vector<string>> &column_aliases,
+	                                           optional<vector<unique_ptr<ParsedExpression>>> using_key,
+	                                           const optional<bool> &materialized, unique_ptr<TableRef> cte_body);
 	static unique_ptr<TableRef> TransformCTESelectBody(PEGTransformer &transformer,
 	                                                   unique_ptr<SelectStatement> select_statement_internal);
 	static unique_ptr<TableRef> TransformCTEDMLBody(PEGTransformer &transformer, unique_ptr<SQLStatement> statement);

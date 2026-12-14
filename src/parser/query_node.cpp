@@ -7,9 +7,18 @@
 #include "duckdb/common/limits.hpp"
 #include "duckdb/parser/common_table_expression_info.hpp"
 #include "duckdb/parser/result_modifier.hpp"
+#include "duckdb/function/macro_function.hpp"
+
 namespace duckdb {
 
 CommonTableExpressionMap::CommonTableExpressionMap() {
+}
+
+CommonTableExpressionMap::CommonTableExpressionMap(CommonTableExpressionMap &&other) noexcept = default;
+
+CommonTableExpressionMap &CommonTableExpressionMap::operator=(CommonTableExpressionMap &&other) noexcept = default;
+
+CommonTableExpressionMap::~CommonTableExpressionMap() {
 }
 
 CommonTableExpressionMap CommonTableExpressionMap::Copy() const {
@@ -17,12 +26,15 @@ CommonTableExpressionMap CommonTableExpressionMap::Copy() const {
 	for (auto &kv : this->map) {
 		res.map[kv.first] = kv.second->Copy();
 	}
+	for (auto &macro : macros) {
+		res.macros.push_back(macro.Copy());
+	}
 
 	return res;
 }
 
 string CommonTableExpressionMap::ToString() const {
-	if (map.empty()) {
+	if (Empty()) {
 		return string();
 	}
 	// check if there are any recursive CTEs
@@ -39,6 +51,13 @@ string CommonTableExpressionMap::ToString() const {
 	}
 	bool first_cte = true;
 
+	for (auto &macro : macros) {
+		if (!first_cte) {
+			result += ", ";
+		}
+		result += macro.ToString();
+		first_cte = false;
+	}
 	for (auto &kv : map) {
 		if (!first_cte) {
 			result += ", ";
@@ -133,8 +152,14 @@ bool QueryNode::Equals(const QueryNode *other) const {
 		}
 	}
 	// WITH clauses (CTEs)
-	if (cte_map.map.size() != other->cte_map.map.size()) {
+	if (cte_map.map.size() != other->cte_map.map.size() || cte_map.macros.size() != other->cte_map.macros.size()) {
 		return false;
+	}
+	for (idx_t i = 0; i < cte_map.macros.size(); i++) {
+		// macro bodies are compared through their SQL representation
+		if (cte_map.macros[i].ToString() != other->cte_map.macros[i].ToString()) {
+			return false;
+		}
 	}
 
 	for (auto &entry : cte_map.map) {
@@ -166,6 +191,9 @@ void QueryNode::CopyProperties(QueryNode &other) const {
 	}
 	for (auto &kv : cte_map.map) {
 		other.cte_map.map[kv.first] = kv.second->Copy();
+	}
+	for (auto &macro : cte_map.macros) {
+		other.cte_map.macros.push_back(macro.Copy());
 	}
 }
 

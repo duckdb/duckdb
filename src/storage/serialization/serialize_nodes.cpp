@@ -326,13 +326,27 @@ unique_ptr<CommonTableExpressionInfo> CommonTableExpressionInfo::Deserialize(Des
 	return result;
 }
 
+void CommonTableExpressionMacro::Serialize(Serializer &serializer) const {
+	serializer.WritePropertyWithDefault<Identifier>(100, "name", name);
+	serializer.WritePropertyWithDefault<vector<unique_ptr<MacroFunction>>>(101, "functions", functions);
+}
+
+CommonTableExpressionMacro CommonTableExpressionMacro::Deserialize(Deserializer &deserializer) {
+	CommonTableExpressionMacro result;
+	deserializer.ReadPropertyWithDefault<Identifier>(100, "name", result.name);
+	deserializer.ReadPropertyWithDefault<vector<unique_ptr<MacroFunction>>>(101, "functions", result.functions);
+	return result;
+}
+
 void CommonTableExpressionMap::Serialize(Serializer &serializer) const {
 	serializer.WritePropertyWithDefault<InsertionOrderPreservingMap<unique_ptr<CommonTableExpressionInfo>, Identifier, identifier_map_t<idx_t>>>(100, "map", map);
+	serializer.WritePropertyWithDefault<vector<CommonTableExpressionMacro>>(101, "macros", macros);
 }
 
 CommonTableExpressionMap CommonTableExpressionMap::Deserialize(Deserializer &deserializer) {
 	CommonTableExpressionMap result;
 	deserializer.ReadPropertyWithDefault<InsertionOrderPreservingMap<unique_ptr<CommonTableExpressionInfo>, Identifier, identifier_map_t<idx_t>>>(100, "map", result.map);
+	deserializer.ReadPropertyWithDefault<vector<CommonTableExpressionMacro>>(101, "macros", result.macros);
 	return result;
 }
 

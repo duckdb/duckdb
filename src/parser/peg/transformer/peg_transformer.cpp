@@ -483,6 +483,9 @@ void PEGTransformer::ExtractCTEsRecursive(CommonTableExpressionMap &cte_map) {
 				cte_map.map[entry.first] = entry.second->Copy();
 			}
 		}
+		for (auto &macro : current_scope.macros) {
+			cte_map.macros.push_back(macro.Copy());
+		}
 	}
 }
 
