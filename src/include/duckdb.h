@@ -3600,8 +3600,9 @@ DUCKDB_C_API duckdb_value duckdb_client_context_get_config_option(duckdb_client_
 
 #if DUCKDB_API_VERSION_AT_LEAST(1, 1, 0)
 /*!
- * Returns the root node of the profiling information. Returns nullptr, if profiling is not enabled, or if the query has
- * not finished yet.
+ * Returns the root node of the profiling information. Returns nullptr if profiling is not enabled, or if the query has
+ * not finished yet: while it is pending, or while its streaming result has not been fetched to the end or destroyed.
+ * The returned object stays valid until the next statement is prepared or run on the connection.
  *
  * history:
  * - stable: v1.1.0
