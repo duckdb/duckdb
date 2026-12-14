@@ -136,8 +136,9 @@ BoundStatement Binder::BindNode(TrampolineCTENode &statement) {
 		MoveCorrelatedExpressions(*branch_binder);
 		if (branch.types.size() != result.types.size()) {
 			throw BinderException(
-			    "BRANCH %llu of TRAMPOLINE CTE \"%s\" returns %llu columns, but the seed defines %llu", branch_idx + 1,
-			    ctename.GetIdentifierName(), branch.types.size(), result.types.size());
+			    "BRANCH %llu of TRAMPOLINE CTE \"%s\" returns %llu columns, but the seed defines %llu",
+			    TrampolineBranchLabels::Label(statement.branch_labels, branch_idx), ctename.GetIdentifierName(),
+			    branch.types.size(), result.types.size());
 		}
 		branch_plans.push_back(CastLogicalOperatorToTypes(branch.types, result.types, std::move(branch.plan)));
 	}
@@ -148,6 +149,7 @@ BoundStatement Binder::BindNode(TrampolineCTENode &statement) {
 	                                         std::move(seed_plan), std::move(branch_plans));
 	root->branch_options = statement.branch_options;
 	root->branch_options.resize(statement.branches.size());
+	root->branch_labels = statement.branch_labels;
 	bool wants_admission = statement.emit_distinct;
 	for (auto &options : root->branch_options) {
 		wants_admission = wants_admission || options.Distinct();

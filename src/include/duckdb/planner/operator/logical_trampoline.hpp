@@ -32,8 +32,10 @@ public:
 
 	//! Index of the selector column in the trampoline schema
 	idx_t selector_idx;
-	//! Options of branch i+1: input mode (DEFAULT, DISTINCT or MERGE) and the TEE flag
+	//! Options of the branch in slot i (children[i + 1]): input mode (DEFAULT, DISTINCT or MERGE) and the TEE flag
 	vector<TrampolineBranchOptions> branch_options;
+	//! Ascending BRANCH labels of the slots; empty when the labels are 1..n (see TrampolineBranchLabels)
+	vector<idx_t> branch_labels;
 	//! Whether any branch reads frontier.<ctename>; decided at binding and kept
 	//! through optimization so pruning a reference cannot change the round contract
 	bool reads_frontier = false;

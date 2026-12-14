@@ -8,6 +8,9 @@
 #pragma once
 
 #include "duckdb/common/common.hpp"
+#include "duckdb/common/numeric_utils.hpp"
+
+#include <algorithm>
 
 namespace duckdb {
 
@@ -50,6 +53,47 @@ struct TrampolineBranchOptions {
 
 	void Serialize(Serializer &serializer) const;
 	static TrampolineBranchOptions Deserialize(Deserializer &deserializer);
+};
+
+//! The BRANCH labels of a trampoline. Branch slot i holds the i-th smallest label. An empty
+//! list stands for the labels 1..n, the common case, so routing can index by selector value.
+struct TrampolineBranchLabels {
+	//! The label of branch slot i
+	static idx_t Label(const vector<idx_t> &labels, idx_t slot) {
+		return labels.empty() ? slot + 1 : labels[slot];
+	}
+	//! The slot of a positive label, or INVALID_INDEX when no branch carries it
+	static idx_t Slot(const vector<idx_t> &labels, idx_t branch_count, idx_t label) {
+		if (labels.empty()) {
+			return label >= 1 && label <= branch_count ? label - 1 : DConstants::INVALID_INDEX;
+		}
+		auto entry = std::lower_bound(labels.begin(), labels.end(), label);
+		if (entry == labels.end() || *entry != label) {
+			return DConstants::INVALID_INDEX;
+		}
+		return NumericCast<idx_t>(entry - labels.begin());
+	}
+	//! The labels in ascending order, or an empty list when they are exactly 1..n
+	static vector<idx_t> Normalize(vector<idx_t> labels) {
+		std::sort(labels.begin(), labels.end());
+		for (idx_t slot = 0; slot < labels.size(); slot++) {
+			if (labels[slot] != slot + 1) {
+				return labels;
+			}
+		}
+		return vector<idx_t>();
+	}
+	//! The valid selector values, for error messages
+	static string ValidValues(const vector<idx_t> &labels, idx_t branch_count) {
+		if (labels.empty()) {
+			return "0 to " + to_string(branch_count);
+		}
+		string result = "0 or one of ";
+		for (idx_t slot = 0; slot < labels.size(); slot++) {
+			result += (slot == 0 ? "" : ", ") + to_string(labels[slot]);
+		}
+		return result;
+	}
 };
 
 } // namespace duckdb

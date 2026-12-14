@@ -243,6 +243,16 @@ void QueryNode::VerifyDeserialized(const unique_ptr<QueryNode> &node) {
 				throw SerializationException("Failed to deserialize query node: missing trampoline branch");
 			}
 		}
+		auto &labels = cte_node.branch_labels;
+		if (!labels.empty()) {
+			bool valid_labels = labels.size() == cte_node.branches.size() && labels[0] >= 1;
+			for (idx_t slot = 1; valid_labels && slot < labels.size(); slot++) {
+				valid_labels = labels[slot] > labels[slot - 1];
+			}
+			if (!valid_labels) {
+				throw SerializationException("Failed to deserialize query node: invalid trampoline branch labels");
+			}
+		}
 		break;
 	}
 	default:

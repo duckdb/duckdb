@@ -266,6 +266,7 @@ void TrampolineCTENode::Serialize(Serializer &serializer) const {
 	serializer.WritePropertyWithDefault<vector<Identifier>>(204, "aliases", aliases);
 	serializer.WritePropertyWithDefault<vector<TrampolineBranchOptions>>(205, "branch_options", branch_options);
 	serializer.WritePropertyWithDefault<bool>(206, "emit_distinct", emit_distinct);
+	serializer.WritePropertyWithDefault<vector<idx_t>>(207, "branch_labels", branch_labels, vector<idx_t>());
 }
 
 unique_ptr<QueryNode> TrampolineCTENode::Deserialize(Deserializer &deserializer) {
@@ -277,6 +278,7 @@ unique_ptr<QueryNode> TrampolineCTENode::Deserialize(Deserializer &deserializer)
 	deserializer.ReadPropertyWithDefault<vector<Identifier>>(204, "aliases", result->aliases);
 	deserializer.ReadPropertyWithDefault<vector<TrampolineBranchOptions>>(205, "branch_options", result->branch_options);
 	deserializer.ReadPropertyWithDefault<bool>(206, "emit_distinct", result->emit_distinct);
+	deserializer.ReadPropertyWithExplicitDefault<vector<idx_t>>(207, "branch_labels", result->branch_labels, vector<idx_t>());
 	return std::move(result);
 }
 

@@ -368,6 +368,7 @@ LogicalPlanSQLExportResult LogicalTrampoline::ExportSQLDefinition(LogicalPlanSQL
 	query->seed = std::move(seed.GetValue().query);
 	query->branch_options = trampoline.branch_options;
 	query->branch_options.resize(trampoline.children.size() - 1);
+	query->branch_labels = trampoline.branch_labels;
 	query->emit_distinct = trampoline.emit_distinct;
 	for (idx_t branch_idx = 1; branch_idx < trampoline.children.size(); branch_idx++) {
 		export_context.PushNamedRelation(trampoline.table_index, name, false);

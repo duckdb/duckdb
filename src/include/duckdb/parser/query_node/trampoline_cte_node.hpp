@@ -30,10 +30,12 @@ public:
 	Identifier selector;
 	//! The seed query producing the initial rows
 	unique_ptr<QueryNode> seed;
-	//! Branch queries; branches[i] is BRANCH i+1
+	//! Branch queries in ascending label order; branches[i] carries BRANCH label branch_labels[i]
 	vector<unique_ptr<QueryNode>> branches;
 	//! Options of branches[i]: input mode (DEFAULT, DISTINCT or MERGE) and the TEE flag
 	vector<TrampolineBranchOptions> branch_options;
+	//! Ascending BRANCH labels of branches[i]; empty when the labels are 1..n (see TrampolineBranchLabels)
+	vector<idx_t> branch_labels;
 	//! Whether emitted rows are deduplicated against all rows ever emitted
 	bool emit_distinct = false;
 	//! Aliases of the trampoline CTE node

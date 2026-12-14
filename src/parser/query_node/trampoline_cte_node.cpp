@@ -10,8 +10,9 @@ string TrampolineCTENode::ToString() const {
 	for (idx_t branch_idx = 0; branch_idx < branches.size(); branch_idx++) {
 		const auto options =
 		    branch_idx < branch_options.size() ? branch_options[branch_idx] : TrampolineBranchOptions();
-		result += StringUtil::Format(" BRANCH %llu%s%s%s: (", branch_idx + 1, options.Distinct() ? " DISTINCT" : "",
-		                             options.Merge() ? " MERGE" : "", options.tee ? " TEE" : "");
+		result += StringUtil::Format(" BRANCH %llu%s%s%s: (", TrampolineBranchLabels::Label(branch_labels, branch_idx),
+		                             options.Distinct() ? " DISTINCT" : "", options.Merge() ? " MERGE" : "",
+		                             options.tee ? " TEE" : "");
 		result += branches[branch_idx]->ToString();
 		result += ")";
 	}
@@ -38,6 +39,9 @@ bool TrampolineCTENode::Equals(const QueryNode *other_p) const {
 	if (branch_options != other.branch_options) {
 		return false;
 	}
+	if (branch_labels != other.branch_labels) {
+		return false;
+	}
 	if (emit_distinct != other.emit_distinct) {
 		return false;
 	}
@@ -58,6 +62,7 @@ unique_ptr<QueryNode> TrampolineCTENode::Copy() const {
 		result->branches.push_back(branch->Copy());
 	}
 	result->branch_options = branch_options;
+	result->branch_labels = branch_labels;
 	result->emit_distinct = emit_distinct;
 	result->aliases = aliases;
 	this->CopyProperties(*result);
