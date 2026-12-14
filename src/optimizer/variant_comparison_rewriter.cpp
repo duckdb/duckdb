@@ -85,22 +85,24 @@ unique_ptr<Expression> CreateVariantShreddedCast(ClientContext &context, unique_
 
 static bool IsCastRegistered(CastFunctionSet &casts, const LogicalType &source_type, const LogicalType &target_type) {
 	for (auto &registered_source : casts.GetRegisteredCastSourceTypes(target_type)) {
-		if (registered_source == source_type) {
+		// a cast registered from ANY applies to every source type
+		if (registered_source == source_type || registered_source.id() == LogicalTypeId::ANY) {
 			return true;
 		}
 	}
 	return false;
 }
 
-//! The rewrite replaces variant_comparator with casts of the shredded VARIANT - a registered cast need not preserve the
-//! values, so comparing through it would change the filter's result
-static bool UsesOnlyBuiltinCasts(ClientContext &context, const LogicalType &shredded_type,
-                                 const LogicalType &target_type) {
+bool UsesOnlyBuiltinCasts(ClientContext &context, const LogicalType &shredded_type, const LogicalType &target_type) {
 	auto &casts = CastFunctionSet::Get(context);
 	if (IsCastRegistered(casts, LogicalType::VARIANT(), shredded_type)) {
 		return false;
 	}
-	return shredded_type == target_type || !IsCastRegistered(casts, shredded_type, target_type);
+	if (shredded_type == target_type) {
+		return true;
+	}
+	// simplifying the comparison later casts the constant back to the shredded type
+	return !IsCastRegistered(casts, shredded_type, target_type) && !IsCastRegistered(casts, target_type, shredded_type);
 }
 
 //! Returns the bit width and signedness of an integral type

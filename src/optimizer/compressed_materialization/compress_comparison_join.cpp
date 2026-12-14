@@ -80,6 +80,10 @@ bool CompressedMaterialization::TryCompressVariantComparisonJoinKey(JoinConditio
 	    !target_type.IsIntegral()) {
 		return false;
 	}
+	if (!UsesOnlyBuiltinCasts(context, left.shredded_type, target_type) ||
+	    !UsesOnlyBuiltinCasts(context, right.shredded_type, target_type)) {
+		return false;
+	}
 
 	auto left_stats = CastVariantJoinKeyStats(left, target_type);
 	auto right_stats = CastVariantJoinKeyStats(right, target_type);

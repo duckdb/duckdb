@@ -181,3 +181,35 @@ TEST_CASE("VARIANT[] and VARIANT[N] casts respect registered casts", "[variant][
 		              Value());
 	}
 }
+
+TEST_CASE("VARIANT comparison rewrite respects casts registered from ANY", "[variant][variant_cast]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET variant_minimum_shredding_size = 0"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t AS SELECT i::INTEGER::VARIANT AS v FROM range(100) t(i)"));
+	REQUIRE_NO_FAIL(con.Query("CHECKPOINT"));
+	// a cast registered from ANY also replaces the VARIANT -> INTEGER cast of the rewrite
+	CastFunctionSet::Get(*con.context)
+	    .RegisterCastFunction(LogicalType::ANY, LogicalType::INTEGER, BoundCastInfo(DefaultCasts::TryVectorNullCast));
+	auto result = con.Query("SELECT count(*) FROM t WHERE v > 5");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(CHECK_COLUMN(result, 0, {94}));
+	result = con.Query("SELECT count(*) FROM t WHERE v BETWEEN 10 AND 19");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(CHECK_COLUMN(result, 0, {10}));
+}
+
+TEST_CASE("VARIANT comparison rewrite respects casts registered back to the shredded type", "[variant][variant_cast]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET variant_minimum_shredding_size = 0"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t AS SELECT i::INTEGER::VARIANT AS v FROM range(100) t(i)"));
+	REQUIRE_NO_FAIL(con.Query("CHECKPOINT"));
+	// simplifying the BIGINT comparison casts the constant back to INTEGER
+	CastFunctionSet::Get(*con.context)
+	    .RegisterCastFunction(LogicalType::BIGINT, LogicalType::INTEGER,
+	                          BoundCastInfo(DefaultCasts::TryVectorNullCast));
+	auto result = con.Query("SELECT count(*) FROM t WHERE v > 5::BIGINT");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(CHECK_COLUMN(result, 0, {94}));
+}

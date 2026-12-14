@@ -34,6 +34,9 @@ bool TryGetFullyShreddedIntegralType(const BaseStatistics &stats, LogicalType &r
 //! Casts a VARIANT expression to its shredded type, and then to target_type if that type is wider
 unique_ptr<Expression> CreateVariantShreddedCast(ClientContext &context, unique_ptr<Expression> input,
                                                  const LogicalType &shredded_type, const LogicalType &target_type);
+//! Whether the casts replacing variant_comparator are the built-in ones: a registered cast need not preserve the
+//! values, so comparing through it would change the filter's result
+bool UsesOnlyBuiltinCasts(ClientContext &context, const LogicalType &shredded_type, const LogicalType &target_type);
 //! Unifies the shredded type of a fully shredded VARIANT with the type of a constant being compared against it.
 //! Only unifies integral types, and only when the constant can be cast to the result without losing information
 bool TryGetVariantIntegralComparisonType(const LogicalType &shredded_type, const LogicalType &constant_type,
