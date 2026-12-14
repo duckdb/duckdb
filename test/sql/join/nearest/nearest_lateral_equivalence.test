@@ -272,33 +272,6 @@ SELECT names.s, names.z FROM (VALUES (0)) l(x) JOIN names NEAREST 1 BY DISTANCE 
 ----
 a	1.0
 
-# both sides are bound once
-statement ok
-CREATE SEQUENCE bind_seq;
-
-query I
-SELECT count(*)
-FROM range(nextval('bind_seq')) l(x) JOIN (VALUES (0)) r(y) NEAREST 1 BY DISTANCE (SELECT 0);
-----
-1
-
-query I
-SELECT currval('bind_seq');
-----
-1
-
-query I
-SELECT count(*)
-FROM range(nextval('bind_seq')) a(x) JOIN range(nextval('bind_seq')) b(y) NEAREST 1 BY DISTANCE random()
-  JOIN range(nextval('bind_seq')) c(z) NEAREST 1 BY DISTANCE abs(a.x - c.z);
-----
-2
-
-query I
-SELECT currval('bind_seq');
-----
-4
-
 # a volatile filter on the left side is evaluated once per joined row
 statement ok
 CREATE SEQUENCE filter_seq;

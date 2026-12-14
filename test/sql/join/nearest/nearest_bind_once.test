@@ -1,0 +1,31 @@
+# name: test/sql/join/nearest/nearest_bind_once.test
+# description: The inputs of a NEAREST BY join are bound once, so a table function argument is evaluated once
+# group: [nearest]
+
+# a ranking with a subquery is not planned as a LogicalNearestJoin
+statement ok
+CREATE SEQUENCE bind_seq;
+
+query I
+SELECT count(*)
+FROM range(nextval('bind_seq')) l(x) JOIN (VALUES (0)) r(y) NEAREST 1 BY DISTANCE (SELECT 0);
+----
+1
+
+query I
+SELECT currval('bind_seq');
+----
+1
+
+# chained joins
+query I
+SELECT count(*)
+FROM range(nextval('bind_seq')) a(x) JOIN range(nextval('bind_seq')) b(y) NEAREST 1 BY DISTANCE random()
+  JOIN range(nextval('bind_seq')) c(z) NEAREST 1 BY DISTANCE abs(a.x - c.z);
+----
+2
+
+query I
+SELECT currval('bind_seq');
+----
+4
