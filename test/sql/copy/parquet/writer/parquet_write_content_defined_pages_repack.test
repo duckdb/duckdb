@@ -1,0 +1,88 @@
+# name: test/sql/copy/parquet/writer/parquet_write_content_defined_pages_repack.test
+# description: Content-defined cuts survive repacking - a scalar column next to a VARIANT column keeps its
+#              page boundaries when its rows arrive in many partial segments that are re-batched on the way in
+# group: [writer]
+
+require parquet
+
+statement ok
+create macro file_digest(file) as (select md5(hex(content)) from read_blob(file));
+
+# the same rows as one table, written once with one thread and once with four. Four threads means the copy's
+# local states hold partial segments of the stream, and the batches handed to the writer are repacked from
+# slices of them - the values a page-cutting scan and a page-preparing writer see arrive in different chunks
+# than a single-segment write would deliver. The VARIANT column is prepared next to the scalar ones throughout;
+# its writer is not cut by content, so the scalar columns' cuts have to survive its presence too.
+statement ok
+create table big(i bigint, s varchar, v variant);
+insert into big select range, repeat(md5(range::varchar), 4), range::varchar::VARIANT from range(100_000);
+
+statement ok
+set threads=1;
+
+statement ok
+copy (select i, s, i::varchar::VARIANT v from big order by i) to '{TEST_DIR}/single_segment.parquet' (format parquet, compression uncompressed, row_group_size 25_000, content_defined_chunking {min_chunk_size: 65536, max_chunk_size: 131072});
+
+statement ok
+set threads=4;
+
+statement ok
+copy (select i, s, i::varchar::VARIANT v from big order by i) to '{TEST_DIR}/repacked.parquet' (format parquet, compression uncompressed, row_group_size 25_000, content_defined_chunking {min_chunk_size: 65536, max_chunk_size: 131072});
+
+# repacking moves no value: every page, and therefore every content-defined boundary, is where it was
+query I
+select file_digest('{TEST_DIR}/single_segment.parquet') = file_digest('{TEST_DIR}/repacked.parquet');
+----
+true
+
+# and the boundaries are content ones: pinning the number of data pages of the string column of every row
+# group. The chunker state carries across row groups, so the counts are not the same from one group to the
+# next even though the groups hold the same number of rows.
+query I
+select list(pages) from (select row_group_id, sum((s).count) pages
+                         from (select row_group_id, unnest(encoding_stats) s
+                               from parquet_metadata('{TEST_DIR}/single_segment.parquet') where path_in_schema = 's')
+                         where (s).page_type = 'DATA_PAGE' group by row_group_id order by row_group_id);
+----
+[33, 34, 32, 25]
+
+query I
+select list(pages) from (select row_group_id, sum((s).count) pages
+                         from (select row_group_id, unnest(encoding_stats) s
+                               from parquet_metadata('{TEST_DIR}/repacked.parquet') where path_in_schema = 's')
+                         where (s).page_type = 'DATA_PAGE' group by row_group_id order by row_group_id);
+----
+[33, 34, 32, 25]
+
+# the bigint column cuts too, more coarsely: eight-byte values hash eight times fewer bytes each
+query I
+select list(pages) from (select row_group_id, sum((s).count) pages
+                         from (select row_group_id, unnest(encoding_stats) s
+                               from parquet_metadata('{TEST_DIR}/repacked.parquet') where path_in_schema = 'i')
+                         where (s).page_type = 'DATA_PAGE' group by row_group_id order by row_group_id);
+----
+[3, 3, 3, 3]
+
+# the VARIANT column is not cut by content, and does not disturb the columns that are: it round-trips
+query I
+select count(*) from (select i, v from read_parquet('{TEST_DIR}/repacked.parquet') except all
+                      select i, i::varchar::VARIANT from big);
+----
+0
+
+query II
+select count(*), sum(i) from read_parquet('{TEST_DIR}/repacked.parquet');
+----
+100000	4999950000
+
+# the same rows keep cutting the same way when they are written again through the batched path
+statement ok
+copy (select i, s, i::varchar::VARIANT v from read_parquet('{TEST_DIR}/repacked.parquet') order by i) to '{TEST_DIR}/again.parquet' (format parquet, compression uncompressed, row_group_size 25_000, content_defined_chunking {min_chunk_size: 65536, max_chunk_size: 131072});
+
+query I
+select file_digest('{TEST_DIR}/single_segment.parquet') = file_digest('{TEST_DIR}/again.parquet');
+----
+true
+
+statement ok
+reset threads;
