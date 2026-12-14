@@ -498,8 +498,9 @@ TEST_CASE("Runtime IN row policy follows each target's filter eligibility", "[dy
 	pushdown.FinalizeFilters(context, join, std::move(min_max), *ht, allow_bloom, true, global_state);
 	const auto expect_prf = eligible_targets && !wide_span && prf_supported;
 	const auto expect_bloom = eligible_targets && !expect_prf && allow_bloom;
-	REQUIRE(global_state.deferred_runtime_filters.size() == (expect_prf || expect_bloom ? 2 : 0));
-	for (auto &filter : global_state.deferred_runtime_filters) {
+	REQUIRE_FALSE(global_state.deferred_composite_filter);
+	REQUIRE(global_state.deferred_column_filters.size() == (expect_prf || expect_bloom ? 2 : 0));
+	for (auto &filter : global_state.deferred_column_filters) {
 		REQUIRE(filter.type ==
 		        (expect_prf ? DeferredRuntimeFilterType::PREFIX_RANGE : DeferredRuntimeFilterType::BLOOM_FILTER));
 	}

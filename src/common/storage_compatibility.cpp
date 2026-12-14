@@ -44,16 +44,10 @@ StorageCompatibility StorageCompatibility::Default() {
 	res.manually_set = false;
 	return res;
 #else
-#ifdef DUCKDB_LATEST_STORAGE
-	auto res = FromString("latest");
-	res.manually_set = false;
-	return res;
-#else
 	auto res = FromIndex(StorageVersionInfo::GetStorageVersionDefault());
 	res.duckdb_version = "latest";
 	res.manually_set = false;
 	return res;
-#endif
 #endif
 }
 

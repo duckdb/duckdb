@@ -1539,18 +1539,23 @@ TEST_CASE("Mapped scan predicates specialize arithmetic on the original input bo
 	const auto &filter = *get.table_filters.GetMultiColumnFilters()[0];
 	const auto &expression = *filter.Cast<ExpressionFilter>().expr;
 	REQUIRE(expression.CanThrow() == !accepted);
-	DataChunk input;
-	input.Initialize(*con.context, vector<LogicalType>(3, LogicalType::INTEGER));
-	for (idx_t column = 0; column < input.ColumnCount(); column++) {
-		input.data[column].Append(Value::INTEGER(column == 2 ? 3 : column));
-		input.data[column].Append(Value::INTEGER(column == 2 ? 0 : column + 1));
-		input.data[column].Append(Value(LogicalType::INTEGER));
-	}
-	input.CheckCardinality(3);
 	ExpressionExecutor executor(*con.context, expression);
-	SelectionVector selected(STANDARD_VECTOR_SIZE);
-	REQUIRE(executor.SelectExpression(input, selected) == 1);
-	REQUIRE(selected.get_index(0) == 0);
+	for (idx_t offset = 0; offset < 3; offset += STANDARD_VECTOR_SIZE) {
+		const auto count = MinValue<idx_t>(STANDARD_VECTOR_SIZE, 3 - offset);
+		DataChunk input;
+		input.Initialize(*con.context, vector<LogicalType>(3, LogicalType::INTEGER));
+		for (idx_t column = 0; column < input.ColumnCount(); column++) {
+			for (idx_t row = offset; row < offset + count; row++) {
+				input.data[column].Append(row == 2 ? Value(LogicalType::INTEGER)
+				                                   : Value::INTEGER(column == 2 ? (row == 0 ? 3 : 0) : column + row));
+			}
+		}
+		SelectionVector selected(count);
+		REQUIRE(executor.SelectExpression(input, selected) == (offset == 0 ? 1 : 0));
+		if (offset == 0) {
+			REQUIRE(selected.get_index(0) == 0);
+		}
+	}
 	con.Rollback();
 }
 
