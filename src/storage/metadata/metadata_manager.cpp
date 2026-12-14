@@ -269,11 +269,15 @@ bool MetadataManager::ShouldCompactAllMetadata() {
 		if (block.block->BlockId() >= MAXIMUM_BLOCK) {
 			continue;
 		}
-		disk_blocks++;
 		idx_t free_count = block.free_blocks.size();
 		for (idx_t mask = block.pending_reuse; mask != 0; mask &= mask - 1) {
 			free_count++;
 		}
+		if (free_count == METADATA_BLOCK_COUNT) {
+			// a fully free or pending block is already scheduled for reclamation and pins nothing
+			continue;
+		}
+		disk_blocks++;
 		used_sub_blocks += METADATA_BLOCK_COUNT - free_count;
 	}
 	if (disk_blocks < 2) {

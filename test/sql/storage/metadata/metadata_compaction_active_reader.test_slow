@@ -1,0 +1,71 @@
+# name: test/sql/storage/metadata/metadata_compaction_active_reader.test_slow
+# description: Compaction must not re-fire on every checkpoint while an old reader pins freed blocks
+# group: [metadata]
+
+require block_size 262144
+
+load {TEST_DIR}/metadata_compaction_active_reader.db
+
+statement ok
+SET checkpoint_threshold = '999999GB';
+
+# many small tables so that the live metadata spans several blocks
+loop i 0 1000
+
+statement ok
+CREATE TABLE t{i} AS SELECT 1 AS a, 2 AS b;
+
+endloop
+
+statement ok
+CHECKPOINT;
+
+statement ok
+CREATE TABLE block_count_before AS SELECT count(*) c FROM pragma_metadata_info();
+
+statement ok
+CHECKPOINT;
+
+# an old reader turns every metadata block freed by a checkpoint into a pending block
+statement ok con1
+BEGIN TRANSACTION;
+
+statement ok con1
+SELECT count(*) FROM t0;
+
+loop i 0 25
+
+statement ok
+INSERT INTO t0 VALUES (3, 4);
+
+statement ok con2
+CHECKPOINT;
+
+endloop
+
+# each checkpoint may add the chains it rewrites, but it must not rewrite all metadata every time
+query I
+SELECT count(*) - (SELECT c FROM block_count_before) <= 25 + 15 FROM pragma_metadata_info();
+----
+true
+
+statement ok con1
+COMMIT;
+
+statement ok
+INSERT INTO t0 VALUES (3, 4);
+
+statement ok
+CHECKPOINT;
+
+statement ok
+INSERT INTO t0 VALUES (3, 4);
+
+statement ok
+CHECKPOINT;
+
+# once the reader is gone the pending blocks are reclaimed and compaction catches up
+query I
+SELECT count(*) <= sum(64 - length(free_list)) // 16 + 3 FROM pragma_metadata_info();
+----
+true
