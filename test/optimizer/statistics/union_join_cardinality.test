@@ -176,7 +176,7 @@ ANALYZE partitions.late_keys;
 foreach key d ts n w
 
 query II
-EXPLAIN (FORMAT JSON) SELECT ${key}, count(*) FROM (FROM partitions.early_keys UNION ALL FROM partitions.late_keys) u GROUP BY ${key};
+EXPLAIN (FORMAT JSON) SELECT {key}, count(*) FROM (FROM partitions.early_keys UNION ALL FROM partitions.late_keys) u GROUP BY {key};
 ----
 physical_plan	<REGEX>:(?s).*"Groups": [^}]*"Estimated Cardinality": "2".*
 
