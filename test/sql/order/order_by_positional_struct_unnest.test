@@ -141,7 +141,7 @@ p3	n2	C
 p1	n3	B
 
 # an ORDER BY expression that is not in the select list becomes a hidden entry behind the written ones: #2 is
-# the second result column, not that entry
+# the second result column, not that entry, and the hidden entry has no position
 query TT
 SELECT unnest(s) FROM m ORDER BY 2, lower(x)
 ----
@@ -156,12 +156,15 @@ p2	n1
 p3	n2
 p1	n3
 
-query TT
+statement error
+SELECT unnest(s) FROM m ORDER BY 3 DESC, lower(x)
+----
+ORDER term out of range - should be between 1 and 2
+
+statement error
 SELECT unnest(s) FROM m ORDER BY #3 DESC, lower(x)
 ----
-p3	n2
-p1	n3
-p2	n1
+ORDER term out of range - should be between 1 and 2
 
 # the same column by a positional reference, an ordinal and a name is one DISTINCT ON column
 query T

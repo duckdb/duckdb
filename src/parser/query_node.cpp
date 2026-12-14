@@ -84,20 +84,27 @@ string CommonTableExpressionMap::ToString() const {
 }
 
 string QueryNode::ResultModifiersToString(const string &node) const {
-	// a statement level holds one ORDER BY followed by one LIMIT / OFFSET, so a modifier that does not fit the level
-	// was written behind a parenthesized select, and everything in front of it is printed in parentheses again
+	// a statement level holds one ORDER BY, one LIMIT BY and one LIMIT / OFFSET, in that order, so a modifier that
+	// does not fit the level was written behind a parenthesized select, and everything in front of it is printed in
+	// parentheses again
 	string result;
 	idx_t parenthesized_levels = 0;
 	bool has_order = false;
+	bool has_limit_by = false;
 	bool has_limit = false;
+	auto close_level = [&]() {
+		result += ")";
+		parenthesized_levels++;
+		has_order = false;
+		has_limit_by = false;
+		has_limit = false;
+	};
 	for (idx_t modifier_idx = 0; modifier_idx < modifiers.size(); modifier_idx++) {
 		auto &modifier = *modifiers[modifier_idx];
 		if (modifier.type == ResultModifierType::ORDER_MODIFIER) {
 			auto &order_modifier = modifier.Cast<OrderModifier>();
-			if (has_order || has_limit) {
-				result += ")";
-				parenthesized_levels++;
-				has_limit = false;
+			if (has_order || has_limit_by || has_limit) {
+				close_level();
 			}
 			has_order = true;
 			result += " ORDER BY ";
@@ -113,9 +120,7 @@ string QueryNode::ResultModifiersToString(const string &node) const {
 				continue;
 			}
 			if (has_limit) {
-				result += ")";
-				parenthesized_levels++;
-				has_order = false;
+				close_level();
 			}
 			has_limit = true;
 			if (limit_modifier.limit) {
@@ -129,6 +134,10 @@ string QueryNode::ResultModifiersToString(const string &node) const {
 				result += " OFFSET " + limit_modifier.offset->ToString();
 			}
 		} else if (modifier.type == ResultModifierType::LIMIT_BY_MODIFIER) {
+			if (has_limit_by || has_limit) {
+				close_level();
+			}
+			has_limit_by = true;
 			result += modifier.Cast<LimitByModifier>().ToString();
 		}
 	}
