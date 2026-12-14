@@ -952,3 +952,100 @@ TEST_CASE("Test appender on a view keeps the open transaction", "[appender]") {
 	auto result = con.Query("SELECT k FROM u ORDER BY k");
 	REQUIRE(CHECK_COLUMN(result, 0, {1, 2}));
 }
+
+TEST_CASE("Test AppendDefault with generated columns and out-of-bounds", "[appender]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+
+	SECTION("Generated column before default columns with AddColumn") {
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE t(g INT AS (a + 1), a INT DEFAULT 42, b INT DEFAULT 99)"));
+		Appender appender(con, "t");
+
+		// AddColumn("a"): must write a's default (42), not b's default (99).
+		appender.AddColumn("a");
+		appender.BeginRow();
+		appender.AppendDefault();
+		appender.EndRow();
+		appender.Flush();
+
+		auto result = con.Query("SELECT g, a, b FROM t");
+		REQUIRE(CHECK_COLUMN(result, 0, {43}));
+		REQUIRE(CHECK_COLUMN(result, 1, {42}));
+		REQUIRE(CHECK_COLUMN(result, 2, {99}));
+
+		// AddColumn("b") and ClearColumns(): must resolve defaults by logical index.
+		appender.ClearColumns();
+		appender.AddColumn("b");
+		appender.BeginRow();
+		appender.AppendDefault();
+		appender.EndRow();
+
+		appender.ClearColumns();
+		appender.BeginRow();
+		appender.AppendDefault();
+		appender.AppendDefault();
+		appender.EndRow();
+		appender.Close();
+
+		result = con.Query("SELECT g, a, b FROM t");
+		REQUIRE(CHECK_COLUMN(result, 0, {43, 43, 43}));
+		REQUIRE(CHECK_COLUMN(result, 1, {42, 42, 42}));
+		REQUIRE(CHECK_COLUMN(result, 2, {99, 99, 99}));
+	}
+
+	SECTION("Implicit NULL default after generated column with AddColumn") {
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE t(g INT AS (a + 1), a INT, b INT DEFAULT 99)"));
+		Appender appender(con, "t");
+
+		appender.AddColumn("a");
+		appender.BeginRow();
+		appender.AppendDefault();
+		appender.EndRow();
+		appender.Close();
+
+		auto result = con.Query("SELECT g, a, b FROM t");
+		REQUIRE(CHECK_COLUMN(result, 0, {Value()}));
+		REQUIRE(CHECK_COLUMN(result, 1, {Value()}));
+		REQUIRE(CHECK_COLUMN(result, 2, {99}));
+	}
+
+	SECTION("AppendDefault on DataChunk with generated column and reordered AddColumn") {
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE t(g INT AS (a + 1), a INT DEFAULT 42, b INT DEFAULT 99)"));
+		Appender appender(con, "t");
+
+		appender.AddColumn("b");
+		appender.AddColumn("a");
+
+		DataChunk chunk;
+		chunk.Initialize(Allocator::DefaultAllocator(), appender.GetActiveTypes());
+		appender.AppendDefault(chunk, 0, 0);
+		appender.AppendDefault(chunk, 1, 0);
+		chunk.SetChildCardinality(1);
+		appender.AppendDataChunk(chunk);
+		appender.Close();
+
+		auto result = con.Query("SELECT g, a, b FROM t");
+		REQUIRE(CHECK_COLUMN(result, 0, {43}));
+		REQUIRE(CHECK_COLUMN(result, 1, {42}));
+		REQUIRE(CHECK_COLUMN(result, 2, {99}));
+	}
+
+	SECTION("Non-foldable default error reports correct column name") {
+		REQUIRE_NO_FAIL(con.Query("CREATE SEQUENCE seq"));
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE t(g INT AS (a + 1), a INT DEFAULT nextval('seq'))"));
+		Appender appender(con, "t");
+		appender.BeginRow();
+		REQUIRE_THROWS_MATCHES(appender.AppendDefault(), std::exception,
+		                       ExceptionMatches(ExceptionType::NOT_IMPLEMENTED, Catch::Contains("column \"a\"")));
+	}
+
+	SECTION("Out-of-bounds AppendDefault without AddColumn") {
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE plain(a INT DEFAULT 1)"));
+		Appender appender(con, "plain");
+		appender.BeginRow();
+		REQUIRE_NOTHROW(appender.AppendDefault());
+		REQUIRE_THROWS_MATCHES(
+		    appender.AppendDefault(), std::exception,
+		    ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("Column index out of bounds")));
+	}
+}

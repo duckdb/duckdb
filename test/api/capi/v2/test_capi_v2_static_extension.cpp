@@ -52,6 +52,12 @@ TEST_CASE("Test loading a statically linked V2 C API extension", "[capi_v2]") {
 	auto claimed = con.Query("SELECT answer FROM cpp_demo_scan_target");
 	REQUIRE(CHECK_COLUMN(claimed, 0, {42}));
 
+	// The index type it registered through duckdb_v2_extension_register_index_type is attributed too.
+	auto index_types =
+	    con.Query("SELECT internal, extension_name FROM duckdb_index_types() WHERE name = 'cpp_demo_index'");
+	REQUIRE(CHECK_COLUMN(index_types, 0, {false}));
+	REQUIRE(CHECK_COLUMN(index_types, 1, {"cpp_api_static_demo"}));
+
 	// Loading it a second time is a no-op rather than an error
 	db.LoadStaticCAPIExtensionV2("cpp_api_static_demo", cpp_api_static_demo_init_c_api_v2);
 }
