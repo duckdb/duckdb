@@ -131,18 +131,20 @@ void TableFilterCache::Filter(const SelectionVector &values, SelectionVector &se
 }
 
 void TableFilterCache::FilterDictionary(const buffer_ptr<DictionaryEntry> &dictionary,
-                                        const SelectionVector &value_indices, idx_t vector_count, Vector &result,
-                                        SelectionVector &sel, idx_t &count) {
-	Filter(value_indices, sel, count);
-	if (count == 0) {
+                                        const SelectionVector &value_indices, idx_t input_row_count, Vector &result,
+                                        SelectionVector &sel, idx_t &selected_count) {
+	D_ASSERT(selected_count <= input_row_count);
+	D_ASSERT(result.GetType() == dictionary->data.GetType());
+	Filter(value_indices, sel, selected_count);
+	if (selected_count == 0) {
 		return;
 	}
 	if (single_matching_value_index.IsValid()) {
 		auto &values = dictionary->data;
-		ConstantVector::Reference(result, count_t(vector_count), values, single_matching_value_index.GetIndex(),
+		ConstantVector::Reference(result, count_t(input_row_count), values, single_matching_value_index.GetIndex(),
 		                          values.size());
 	} else {
-		result.Dictionary(dictionary, value_indices, vector_count);
+		result.Dictionary(dictionary, value_indices, input_row_count);
 	}
 }
 

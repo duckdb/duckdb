@@ -460,6 +460,41 @@ TEST_CASE("Pure filter caches expose borrowed masks with root lifetime checks", 
 #endif
 }
 
+TEST_CASE("Singleton dictionary output preserves physical row positions and string lifetime",
+          "[filter][adaptive_cache]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	const string expected = "a matching string too long to inline";
+	Vector result(LogicalType::VARCHAR);
+	{
+		auto dictionary = DictionaryVector::CreateReusableDictionary(LogicalType::VARCHAR, 2);
+		{
+			auto writer = FlatVector::Writer<string_t>(dictionary->data, 2);
+			writer.WriteValue(string_t("other"));
+			writer.WriteValue(string_t(expected));
+		}
+		auto filter = ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_EQUAL, Value(expected));
+		auto state = TableFilterState::Initialize(*con.context, *filter);
+		auto cache = state->CreateCache(dictionary->data, dictionary->data.size());
+
+		// Row 0 also matches the predicate, but an earlier filter excluded it.
+		SelectionVector codes(4), selected(2);
+		codes.set_index(0, 1);
+		codes.set_index(1, 0);
+		codes.set_index(2, 0);
+		codes.set_index(3, 1);
+		selected.set_index(0, 1);
+		selected.set_index(1, 3);
+		idx_t selected_count = 2;
+		cache->FilterDictionary(dictionary, codes, 4, result, selected, selected_count);
+		REQUIRE(selected_count == 1);
+		REQUIRE(selected.get_index(0) == 3);
+	}
+	REQUIRE(result.size() == 4);
+	REQUIRE(result.GetVectorType() == VectorType::CONSTANT_VECTOR);
+	REQUIRE(result.GetValue(3) == Value(expected));
+}
+
 TEST_CASE("Adaptive roots never expose a static pure mask", "[filter][adaptive_cache]") {
 	DuckDB db(nullptr);
 	Connection con(db);

@@ -30,9 +30,10 @@ public:
 
 	bool IsValidFor(const TableFilterState &state) const;
 	void Filter(const SelectionVector &value_indices, SelectionVector &sel, idx_t &count);
-	//! Apply a cache built on dictionary->data. Only positions surviving in sel may be read from result.
+	//! Apply a cache built on dictionary->data. On a nonempty result, sel indexes the original input rows.
+	//! Only those positions may be read. With zero surviving rows, result is untouched.
 	void FilterDictionary(const buffer_ptr<DictionaryEntry> &dictionary, const SelectionVector &value_indices,
-	                      idx_t vector_count, Vector &result, SelectionVector &sel, idx_t &count);
+	                      idx_t input_row_count, Vector &result, SelectionVector &sel, idx_t &selected_count);
 	void FilterConstant(idx_t value_index, idx_t &count);
 	//! Selection indexes runs; row_counts supplies the logical row weight of each run.
 	void FilterRuns(const SelectionVector &value_indices, array_ptr<const idx_t> row_counts, SelectionVector &sel,
