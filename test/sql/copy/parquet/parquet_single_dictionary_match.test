@@ -29,6 +29,15 @@ SELECT count(*) FROM ((TABLE wanted EXCEPT ALL TABLE retained) UNION ALL (TABLE 
 ----
 0
 
+# With ordinary scan vectors, only the row groups with a single matching entry produce constants.
+query I
+SELECT current_setting('standard_vector_size') <> 2048 OR current_setting('debug_verify_vector') <> 'NONE'
+    OR current_setting('debug_disable_optimizer')
+    OR bool_and(vector_type(k) = CASE WHEN id < 8192 THEN 'CONSTANT_VECTOR' ELSE 'DICTIONARY_VECTOR' END)
+FROM '{TEST_DIR}/dict_single_match.parquet' WHERE k LIKE 'accepted%'
+----
+true
+
 # The nullable dictionary has a single NULL entry.
 query II
 SELECT count(*), count(k) FROM '{TEST_DIR}/dict_single_match.parquet' WHERE k IS NULL
