@@ -266,22 +266,15 @@ unique_ptr<TableRef> JSONFunctions::ReadJSONReplacement(ClientContext &context, 
 
 static bool CastVarcharToJSON(Vector &source, Vector &result, idx_t count, CastParameters &parameters) {
 	auto &lstate = parameters.local_state->Cast<JSONFunctionLocalState>();
-	lstate.json_allocator->Reset();
-	auto alc = lstate.json_allocator->GetYYAlc();
-	JSONResetBySize reset(*lstate.json_allocator);
+	JSONTransientParser parser(*lstate.json_allocator);
 
 	bool success = true;
 	UnaryExecutor::Execute<string_t, string_t>(source, result, count, [&](string_t input) -> optional<string_t> {
-		auto data = input.GetDataWriteable();
-		const auto length = input.GetSize();
-		reset.BeforeParse(length);
-
 		yyjson_read_err error;
-		auto doc = JSONCommon::ReadDocumentUnsafe(data, length, JSONCommon::READ_FLAG, alc, &error);
-
-		if (!doc) {
+		if (!parser.Parse(input, &error)) {
 			if (success) {
-				HandleCastError::AssignError(JSONCommon::FormatParseError(data, length, error), parameters);
+				HandleCastError::AssignError(JSONCommon::FormatParseError(input.GetData(), input.GetSize(), error),
+				                             parameters);
 				success = false;
 			}
 			return nullopt;

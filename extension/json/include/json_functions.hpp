@@ -76,26 +76,31 @@ public:
 	shared_ptr<JSONAllocator> json_allocator;
 };
 
-//! Frees the documents parsed into a JSON allocator once their text adds up to RESET_SIZE.
-//! Only for functions whose results do not point into the parsed documents
-struct JSONResetBySize {
+//! Parses documents that are used only until the next one is parsed, such as to validate them.
+//! Frees the earlier documents once their text adds up to RESET_SIZE, so it never holds a vector of large documents
+//! at once
+class JSONTransientParser {
 public:
 	static constexpr idx_t RESET_SIZE = 65536;
 
-	explicit JSONResetBySize(JSONAllocator &allocator_p) : allocator(allocator_p) {
+	//! Frees all documents parsed with the allocator before
+	explicit JSONTransientParser(JSONAllocator &allocator_p) : allocator(allocator_p) {
+		allocator.Reset();
 	}
 
-	//! Call before parsing a document of the given size
-	void BeforeParse(idx_t size) {
-		parsed_size += size;
+	//! Parses a document that is valid until the next call, or returns nullptr if the input is not valid JSON
+	yyjson_doc *Parse(const string_t &input, yyjson_read_err *error = nullptr) {
+		parsed_size += input.GetSize();
 		if (parsed_size > RESET_SIZE) {
 			allocator.Reset();
-			parsed_size = size;
+			parsed_size = input.GetSize();
 		}
+		return JSONCommon::ReadDocumentUnsafe(input, JSONCommon::READ_FLAG, allocator.GetYYAlc(), error);
 	}
 
 private:
 	JSONAllocator &allocator;
+	//! The text size of the documents parsed since the last reset
 	idx_t parsed_size = 0;
 };
 

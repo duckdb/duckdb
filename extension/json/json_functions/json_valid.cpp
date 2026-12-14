@@ -3,14 +3,11 @@
 namespace duckdb {
 
 static void ValidFunction(DataChunk &args, ExpressionState &state, Vector &result) {
-	auto &lstate = JSONFunctionLocalState::ResetAndGet(state);
-	auto alc = lstate.json_allocator->GetYYAlc();
+	auto &lstate = ExecuteFunctionState::GetFunctionState(state)->Cast<JSONFunctionLocalState>();
+	JSONTransientParser parser(*lstate.json_allocator);
 	const auto &inputs = args.data[0];
-	JSONResetBySize reset(*lstate.json_allocator);
-	UnaryExecutor::Execute<string_t, bool>(inputs, result, [&](string_t input) {
-		reset.BeforeParse(input.GetSize());
-		return JSONCommon::ReadDocumentUnsafe(input, JSONCommon::READ_FLAG, alc);
-	});
+	UnaryExecutor::Execute<string_t, bool>(inputs, result,
+	                                       [&](string_t input) { return parser.Parse(input) != nullptr; });
 }
 
 static void GetValidFunctionInternal(ScalarFunctionSet &set, const LogicalType &input_type) {
