@@ -1,0 +1,58 @@
+# name: test/sql/copy/parquet/encryption/aad_stale_metadata_cache.test
+# description: Fall back from stale encrypted metadata before validating its AAD prefix
+# group: [encryption]
+
+require parquet
+
+require noforcestorage
+
+statement ok
+PRAGMA add_parquet_key('aad_cache_key', '0123456789abcdef')
+
+statement ok
+SET parquet_metadata_cache=true
+
+statement ok
+COPY (SELECT content FROM read_blob('{DATA_DIR}/parquet-testing/encryption/arrow_cpp_aad_external.parquet'))
+TO '{TEST_DIR}/aad_a.parquet' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT content FROM read_blob('{DATA_DIR}/parquet-testing/encryption/parquet_java_aad_stored.parquet'))
+TO '{TEST_DIR}/aad_b.parquet' (FORMAT BLOB);
+
+query I
+SELECT count(*) FROM read_parquet('{TEST_DIR}/aad_a.parquet',
+    encryption_config={footer_key: 'aad_cache_key', aad_prefix: 'duckdb-pyarrow-aad\x00\xFF'::BLOB});
+----
+1024
+
+query I
+SELECT count(*) FROM read_parquet('{TEST_DIR}/aad_b.parquet',
+    encryption_config={footer_key: 'aad_cache_key'});
+----
+300
+
+# Replace the second file with one carrying a different stored prefix.
+statement ok
+COPY (SELECT content FROM read_blob('{DATA_DIR}/parquet-testing/encryption/arrow_cpp_aad_stored.parquet'))
+TO '{TEST_DIR}/aad_b.parquet' (FORMAT BLOB);
+
+query I
+SELECT count(*) FROM read_parquet(['{TEST_DIR}/aad_a.parquet', '{TEST_DIR}/aad_b.parquet'],
+    encryption_config={footer_key: 'aad_cache_key', aad_prefix: 'duckdb-pyarrow-aad\x00\xFF'::BLOB});
+----
+2048
+
+# Once refreshed, valid cached statistics should still answer the aggregate.
+query II
+EXPLAIN SELECT count(*) FROM read_parquet(['{TEST_DIR}/aad_a.parquet', '{TEST_DIR}/aad_b.parquet'],
+    encryption_config={footer_key: 'aad_cache_key', aad_prefix: 'duckdb-pyarrow-aad\x00\xFF'::BLOB});
+----
+physical_plan	<REGEX>:(?s).*Column Data Scan.*
+
+# A prefix mismatch must still fail when the cached entry is valid.
+statement error
+SELECT count(*) FROM read_parquet(['{TEST_DIR}/aad_b.parquet', '{TEST_DIR}/aad_a.parquet'],
+    encryption_config={footer_key: 'aad_cache_key', aad_prefix: 'wrong-prefix'});
+----
+aad_prefix does not match the file AAD prefix
