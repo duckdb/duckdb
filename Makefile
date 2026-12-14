@@ -169,9 +169,6 @@ endif
 ifeq (${BUILD_BENCHMARK}, 1)
 	CMAKE_VARS:=${CMAKE_VARS} -DBUILD_BENCHMARKS=1
 endif
-ifeq (${BUILD_AUTOCOMPLETE}, 1)
-	BUILD_EXTENSIONS:=${BUILD_EXTENSIONS};autocomplete
-endif
 ifeq (${BUILD_ICU}, 1)
 	BUILD_EXTENSIONS:=${BUILD_EXTENSIONS};icu
 endif
@@ -236,6 +233,10 @@ endif
 TIDY_SHARD_COUNT ?= 1
 TIDY_SHARD_INDEX ?= 0
 TIDY_SHARD_PARAMETERS := --shard-count ${TIDY_SHARD_COUNT} --shard-index ${TIDY_SHARD_INDEX}
+ifneq ($(TIDY_CHANGED_FILES),)
+	export TIDY_CHANGED_FILES
+	TIDY_CHANGED_FILES_PARAMETER := --changed-files "$$TIDY_CHANGED_FILES"
+endif
 CLANGD_TIDY_VERSION := 1.1.1
 CLANGD_TIDY_VENV ?= $(abspath build/clangd-tidy-venv)
 ifeq ($(CLANGD_TIDY_BINARY),)
@@ -335,12 +336,6 @@ ifeq (${DISABLE_POINTER_SALT}, 1)
 endif
 ifeq (${HASH_ZERO}, 1)
 	CMAKE_VARS:=${CMAKE_VARS} -DHASH_ZERO=1
-endif
-ifeq (${LATEST_STORAGE}, 1)
-	CMAKE_VARS:=${CMAKE_VARS} -DLATEST_STORAGE=1
-endif
-ifeq (${BLOCK_VERIFICATION}, 1)
-	CMAKE_VARS:=${CMAKE_VARS} -DBLOCK_VERIFICATION=1
 endif
 ifneq (${DISABLE_CPP_UNITTESTS}, )
 	CMAKE_VARS:=${CMAKE_VARS} -DENABLE_UNITTEST_CPP_TESTS=0
@@ -878,10 +873,14 @@ test_benchmark_sql:
 
 
 tidy-check:
+	case "$$TIDY_CHANGED_FILES" in \
+		""|/*) ;; \
+		*) export TIDY_CHANGED_FILES="$$PWD/$$TIDY_CHANGED_FILES" ;; \
+	esac; \
 	mkdir -p ./build/tidy && \
 	cd build/tidy && \
 	cmake -DCLANG_TIDY=1 -DSTATIC_LIFETIME_WARNINGS=1 -DDISABLE_UNITY=1 -DBUILD_EXTENSIONS=parquet -DBUILD_SHELL=0 ../.. && \
-	$(PYTHON) ../../scripts/run-clang-tidy.py -quiet -j $(CI_CPU_COUNT) ${TIDY_BINARY_PARAMETER} ${TIDY_SHARD_PARAMETERS} ${TIDY_PERFORM_CHECKS}
+	$(PYTHON) ../../scripts/run-clang-tidy.py -quiet -j $(CI_CPU_COUNT) ${TIDY_BINARY_PARAMETER} ${TIDY_SHARD_PARAMETERS} ${TIDY_CHANGED_FILES_PARAMETER} ${TIDY_PERFORM_CHECKS}
 
 install-clangd-tidy:
 	mkdir -p $(dir $(CLANGD_TIDY_VENV)) && \
@@ -1072,4 +1071,4 @@ cleanup-vcpkg:
 	rm -rf vcpkg
 
 test-utils:
-	make release EXTENSION_CONFIGS='.github/config/extensions/httpfs.cmake;.github/config/extensions/test-utils.cmake;.github/config/extensions/inet.cmake' STATICALLY_LINK_EXTENSIONS='core_functions;parquet;json;icu;tpcds;tpch;autocomplete;httpfs;inet;test_utils' DUCKDB_EXTENSIONS='tpcds;icu;autocomplete;tpch;json'
+	make release EXTENSION_CONFIGS='.github/config/extensions/httpfs.cmake;.github/config/extensions/test-utils.cmake;.github/config/extensions/inet.cmake' STATICALLY_LINK_EXTENSIONS='core_functions;parquet;json;icu;tpcds;tpch;httpfs;inet;test_utils' DUCKDB_EXTENSIONS='tpcds;icu;tpch;json'

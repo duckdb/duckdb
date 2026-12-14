@@ -406,9 +406,6 @@ ParsedExtensionMetaData ExtensionHelper::ParseExtensionMetaData(const char *meta
 }
 
 ParsedExtensionMetaData ExtensionHelper::ParseExtensionMetaData(FileHandle &handle) {
-	const string engine_version = string(ExtensionHelper::GetVersionDirectoryName());
-	const string engine_platform = string(DuckDB::Platform());
-
 	string metadata_segment;
 	metadata_segment.resize(ParsedExtensionMetaData::FOOTER_SIZE);
 
@@ -845,6 +842,32 @@ string ExtensionHelper::GetExtensionName(const string &original_name) {
 	return ExtensionHelper::ApplyExtensionAlias(splits.front());
 }
 
+//! Former extensions whose functions are now part of the core library
+static constexpr const char *BUILT_IN_EXTENSIONS[] = {"autocomplete"};
+
+bool ExtensionHelper::IsBuiltInExtension(const string &extension, const string &repository) {
+	if (IsFullPath(extension)) {
+		return false;
+	}
+	if (!repository.empty()) {
+		// only the core repositories ship the former extension; others are handled as usual
+		auto repository_name = ExtensionRepository::TryConvertUrlToKnownRepository(repository);
+		ExtensionRepository known_repository;
+		if (!ExtensionRepository::TryGetKnownRepository(repository_name.empty() ? repository : repository_name,
+		                                                known_repository) ||
+		    known_repository.type != ExtensionRepositoryType::CORE) {
+			return false;
+		}
+	}
+	auto name = GetExtensionName(extension);
+	for (auto built_in : BUILT_IN_EXTENSIONS) {
+		if (name == built_in) {
+			return true;
+		}
+	}
+	return false;
+}
+
 //! Describes where a loaded extension came from, for error messages
 static string DescribeLoadedOrigin(const ExtensionInfo &loaded) {
 	auto &install_info = *loaded.install_info;
@@ -950,6 +973,9 @@ bool ExtensionHelper::LoadCheckedCopy(DatabaseInstance &db, FileSystem &fs, cons
 
 void ExtensionHelper::LoadExternalExtension(DatabaseInstance &db, FileSystem &fs, const ExtensionLoadOptions &options,
                                             optional_ptr<ClientContext> context) {
+	if (IsBuiltInExtension(options.extension_name, options.repository)) {
+		return;
+	}
 	if (!LoadCheckedCopy(db, fs, options, context)) {
 		CheckLoadedOrigin(db, fs, options);
 	}

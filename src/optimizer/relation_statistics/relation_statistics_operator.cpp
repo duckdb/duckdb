@@ -20,25 +20,27 @@ static optional<RelationStats> ProjectChildStats(LogicalOperator &op,
 	result.max_cardinality = maximum;
 	result.stats_initialized = true;
 	result.table_name = Identifier(op.GetName());
-	RelationColumnStatsLookup child_columns;
+	vector<RelationColumnStatsLookup> child_columns;
+	child_columns.reserve(children.size());
 	for (auto &child : children) {
-		child_columns.AddRelation(child.get());
+		child_columns.emplace_back(child.get());
 	}
 	for (auto &binding : bindings) {
-		auto source = child_columns.Find(binding);
-		if (!source) {
-			return {};
-		}
-		result.columns.emplace_back(binding, source->total_domain, source->current_domain, source->name);
+		optional_ptr<const RelationColumnStats> source;
 		CardinalityValue source_cardinality = 0;
 		bool null_extended = false;
 		for (idx_t child_idx = 0; child_idx < children.size(); child_idx++) {
-			if (children[child_idx].get().GetColumnStats(binding)) {
+			source = child_columns[child_idx].Find(binding);
+			if (source) {
 				source_cardinality = children[child_idx].get().cardinality;
 				null_extended = child_idx < null_extended_children.size() && null_extended_children[child_idx];
 				break;
 			}
 		}
+		if (!source) {
+			return {};
+		}
+		result.columns.emplace_back(binding, source->total_domain, source->current_domain, source->name);
 		// base stats do not account for NULLs added by an outer join
 		if (!null_extended) {
 			result.columns.back().base_stats = source->base_stats;

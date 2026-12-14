@@ -30,7 +30,7 @@ functions:
     return_type: ERROR
   connection_create_in_transaction:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-26"]
+      - ["unstable", "v2.1.0", "2026-11-26"]
     description: |
       Opens a connection that runs in the transaction of a context.
 
@@ -66,7 +66,7 @@ functions:
     return_type: ERROR
   context_interrupt_check:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-27"]
+      - ["unstable", "v2.1.0", "2026-11-27"]
     description: |
       Checks whether the query of a context was interrupted, e.g. by `[[connection_interrupt]]` or because it ran past
       the `max_execution_time` setting.
