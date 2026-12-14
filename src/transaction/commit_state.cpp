@@ -298,9 +298,6 @@ void CommitState::CommitEntry(UndoFlags type, data_ptr_t data, CommitInfo &commi
 		auto &old_entry = *Load<CatalogEntry *>(data);
 		D_ASSERT(old_entry.HasParent());
 
-		auto &catalog = old_entry.ParentCatalog();
-		D_ASSERT(catalog.IsDuckCatalog());
-
 		auto &new_entry = old_entry.Parent();
 		if (old_entry.type == CatalogType::TABLE_ENTRY && new_entry.type == CatalogType::TABLE_ENTRY) {
 			auto &old_storage = old_entry.Cast<DuckTableEntry>().GetStorage();
@@ -323,8 +320,7 @@ void CommitState::CommitEntry(UndoFlags type, data_ptr_t data, CommitInfo &commi
 			old_entry.set->VerifyCommitDrop(commit_id, transaction.view.visibility_bound, old_entry);
 		}
 		// Grab a write lock on the catalog
-		auto &duck_catalog = catalog.Cast<DuckCatalog>();
-		lock_guard<mutex> write_lock(duck_catalog.GetWriteLock());
+		lock_guard<mutex> write_lock(old_entry.set->GetWriteLock());
 		lock_guard<mutex> read_lock(old_entry.set->GetCatalogLock());
 
 		// For a genuine CREATE TRIGGER (not an ALTER propagation), verify that the table version
@@ -339,13 +335,15 @@ void CommitState::CommitEntry(UndoFlags type, data_ptr_t data, CommitInfo &commi
 		if (new_entry.type == CatalogType::TRIGGER_ENTRY && old_entry.type != CatalogType::TRIGGER_ENTRY) {
 			auto &trig = new_entry.Cast<TriggerCatalogEntry>();
 			if (!trig.columns.empty()) {
+				auto &trigger_catalog = trig.ParentCatalog();
 				auto &table_set = trig.schema.Cast<DuckSchemaEntry>().GetCatalogSet(CatalogType::TABLE_ENTRY);
 				// Transaction view at bind time (what the trigger saw when it was created).
 				// Use commit_id as the transaction_id so that earlier catalog changes in this
 				// same transaction (already stamped with commit_id) are visible here.
-				CatalogTransaction bind_txn(duck_catalog.GetDatabase(), commit_id, transaction.view.visibility_bound);
+				CatalogTransaction bind_txn(trigger_catalog.GetDatabase(), commit_id,
+				                            transaction.view.visibility_bound);
 				// Transaction view at commit time (all changes committed before this commit)
-				CatalogTransaction commit_txn(duck_catalog.GetDatabase(), MAX_TRANSACTION_ID,
+				CatalogTransaction commit_txn(trigger_catalog.GetDatabase(), MAX_TRANSACTION_ID,
 				                              VisibilityBound::Through(commit_id));
 
 				auto bound_table = trig.schema.GetEntry(bind_txn, CatalogType::TABLE_ENTRY, trig.base_table->Table());

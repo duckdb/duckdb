@@ -67,7 +67,7 @@ unique_ptr<StandardEntry> SchemaCatalogEntry::CreateFunctionEntry(Catalog &catal
 }
 
 CatalogTransaction SchemaCatalogEntry::GetCatalogTransaction(ClientContext &context) {
-	return CatalogTransaction(catalog, context);
+	return catalog.GetCatalogTransaction(context);
 }
 
 optional_ptr<CatalogEntry> SchemaCatalogEntry::CreateIndex(ClientContext &context, CreateIndexInfo &info,

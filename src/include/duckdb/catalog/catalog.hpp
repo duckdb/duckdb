@@ -155,7 +155,7 @@ public:
 	DUCKDB_API idx_t GetOid();
 	DUCKDB_API virtual string GetCatalogType() = 0;
 
-	DUCKDB_API CatalogTransaction GetCatalogTransaction(ClientContext &context);
+	DUCKDB_API virtual CatalogTransaction GetCatalogTransaction(ClientContext &context);
 
 	//! Creates a schema in the catalog.
 	DUCKDB_API virtual optional_ptr<CatalogEntry> CreateSchema(CatalogTransaction transaction,

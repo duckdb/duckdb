@@ -84,7 +84,7 @@ public:
 	//! Verify we can still drop the entry while committing
 	DUCKDB_API void CommitDrop(transaction_t commit_id, VisibilityBound visibility_bound, CatalogEntry &entry);
 
-	DUCKDB_API DuckCatalog &GetCatalog();
+	DUCKDB_API Catalog &GetCatalog();
 
 	bool AlterOwnership(CatalogTransaction transaction, ChangeOwnershipInfo &info);
 
@@ -138,10 +138,12 @@ public:
 	mutex &GetCatalogLock() {
 		return catalog_lock;
 	}
+	//! The lock serializing writes: the catalog-wide write lock of a DuckCatalog, or a lock of this set otherwise
+	mutex &GetWriteLock();
 
 	void Verify(Catalog &catalog);
 
-	//! Override the default generator - this should not be used after the catalog set has been used
+	//! Set the default generator of a catalog set that does not have one yet, before the set is used
 	void SetDefaultGenerator(unique_ptr<DefaultGenerator> defaults);
 
 private:
@@ -174,9 +176,11 @@ private:
 	                         AlterInfo &alter_info, unique_lock<mutex> &read_lock);
 
 private:
-	DuckCatalog &catalog;
+	Catalog &catalog;
 	//! The catalog lock is used to make changes to the data
 	mutex catalog_lock;
+	//! The write lock of a set that is not part of a DuckCatalog
+	mutex set_write_lock;
 	CatalogEntryMap map;
 	//! The generator used to generate default internal entries
 	unique_ptr<DefaultGenerator> defaults;

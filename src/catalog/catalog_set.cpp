@@ -93,8 +93,7 @@ CatalogSet::CatalogSet(Catalog &catalog_p) : CatalogSet(catalog_p, nullptr) {
 }
 
 CatalogSet::CatalogSet(Catalog &catalog_p, unique_ptr<DefaultGenerator> defaults)
-    : catalog(catalog_p.Cast<DuckCatalog>()), defaults(std::move(defaults)) {
-	D_ASSERT(catalog_p.IsDuckCatalog());
+    : catalog(catalog_p), defaults(std::move(defaults)) {
 }
 CatalogSet::~CatalogSet() {
 }
@@ -213,10 +212,13 @@ bool CatalogSet::CreateEntry(CatalogTransaction transaction, const Identifier &n
 	// Mark this entry as being created by the current active transaction
 	value->timestamp = transaction.GetTransactionId();
 	value->set = this;
-	catalog.GetDependencyManager()->AddObject(transaction, *value, dependencies);
+	auto dependency_manager = catalog.GetDependencyManager();
+	if (dependency_manager) {
+		dependency_manager->AddObject(transaction, *value, dependencies);
+	}
 
 	// lock the catalog for writing
-	lock_guard<mutex> write_lock(catalog.GetWriteLock());
+	lock_guard<mutex> write_lock(GetWriteLock());
 	// lock this catalog set to disallow reading
 	unique_lock<mutex> read_lock(catalog_lock);
 
@@ -225,7 +227,7 @@ bool CatalogSet::CreateEntry(CatalogTransaction transaction, const Identifier &n
 
 bool CatalogSet::CreateEntry(ClientContext &context, const Identifier &name, unique_ptr<CatalogEntry> value,
                              const LogicalDependencyList &dependencies) {
-	return CreateEntry(catalog.GetCatalogTransaction(context), name, std::move(value), dependencies);
+	return CreateEntry(CatalogTransaction(catalog, context), name, std::move(value), dependencies);
 }
 
 //! This method is used to retrieve an entry for the purpose of making a new version, through an alter/drop/create
@@ -253,7 +255,7 @@ optional_ptr<CatalogEntry> CatalogSet::GetEntryInternal(CatalogTransaction trans
 
 bool CatalogSet::AlterOwnership(CatalogTransaction transaction, ChangeOwnershipInfo &info) {
 	// lock the catalog for writing
-	unique_lock<mutex> write_lock(catalog.GetWriteLock());
+	unique_lock<mutex> write_lock(GetWriteLock());
 
 	auto entry = GetEntryInternal(transaction, info.GetQualifiedName().Name());
 	if (!entry) {
@@ -275,7 +277,11 @@ bool CatalogSet::AlterOwnership(CatalogTransaction transaction, ChangeOwnershipI
 		                       info.owner_name.GetIdentifierName());
 	}
 	write_lock.unlock();
-	catalog.GetDependencyManager()->AddOwnership(transaction, *owner_entry, *entry);
+	auto dependency_manager = catalog.GetDependencyManager();
+	if (!dependency_manager) {
+		throw CatalogException("Catalog %s does not support ownership", catalog.GetName());
+	}
+	dependency_manager->AddOwnership(transaction, *owner_entry, *entry);
 	return true;
 }
 
@@ -335,10 +341,7 @@ bool CatalogSet::AlterEntry(CatalogTransaction transaction, const Identifier &na
 	unique_ptr<CatalogEntry> value;
 	if (alter_info.type == AlterType::SET_COMMENT) {
 		// Copy the existing entry; we are only changing metadata here
-		if (!transaction.context) {
-			throw InternalException("Cannot AlterEntry::SET_COMMENT without client context");
-		}
-		value = entry->Copy(*transaction.context);
+		value = entry->Copy(transaction.GetContext());
 		value->comment = alter_info.Cast<SetCommentInfo>().comment_value;
 	} else {
 		// Use the existing entry to create the altered entry
@@ -355,7 +358,7 @@ bool CatalogSet::AlterEntry(CatalogTransaction transaction, const Identifier &na
 		auto new_entry = value->Cast<TableCatalogEntry>().TryGetDuckTableEntry();
 		if (new_entry) {
 			auto &new_storage = new_entry->GetStorage();
-			auto lstorage = LocalStorage::Get(*transaction.context, new_storage.db).GetStorage(new_storage);
+			auto lstorage = LocalStorage::Get(transaction.GetContext(), new_storage.db).GetStorage(new_storage);
 			if (lstorage) {
 				lstorage->table_entry = new_entry;
 			}
@@ -363,7 +366,7 @@ bool CatalogSet::AlterEntry(CatalogTransaction transaction, const Identifier &na
 	}
 
 	// lock the catalog for writing
-	unique_lock<mutex> write_lock(catalog.GetWriteLock());
+	unique_lock<mutex> write_lock(GetWriteLock());
 	// lock this catalog set to disallow reading
 	unique_lock<mutex> read_lock(catalog_lock);
 
@@ -407,7 +410,7 @@ bool CatalogSet::AlterEntry(CatalogTransaction transaction, const Identifier &na
 		DuckTransactionManager::Get(GetCatalog().GetAttached())
 		    .PushCatalogEntry(*transaction.transaction, new_entry->Child(), stream.GetData(), stream.GetPosition());
 	} else {
-		// if we don't have a transaction this alter is non-transactional
+		// without a transaction (e.g. while loading a checkpoint) the alter is non-transactional
 		// in that case we are able to just directly destroy the child (if there is any)
 		entry_to_destroy = new_entry->TakeChild();
 	}
@@ -421,7 +424,10 @@ bool CatalogSet::AlterEntry(CatalogTransaction transaction, const Identifier &na
 	write_lock.unlock();
 
 	// Check the dependency manager to verify that there are no conflicting dependencies with this alter
-	catalog.GetDependencyManager()->AlterObject(transaction, *entry, *new_entry, alter_info);
+	auto dependency_manager = catalog.GetDependencyManager();
+	if (dependency_manager) {
+		dependency_manager->AlterObject(transaction, *entry, *new_entry, alter_info);
+	}
 	return true;
 }
 
@@ -435,9 +441,10 @@ bool CatalogSet::DropDependencies(CatalogTransaction transaction, const Identifi
 		throw CatalogException("Cannot drop entry %s because it is an internal system entry", entry->name);
 	}
 	// check any dependencies of this object
-	D_ASSERT(entry->ParentCatalog().IsDuckCatalog());
-	auto &duck_catalog = entry->ParentCatalog().Cast<DuckCatalog>();
-	duck_catalog.GetDependencyManager()->DropObject(transaction, *entry, cascade);
+	auto dependency_manager = entry->ParentCatalog().GetDependencyManager();
+	if (dependency_manager) {
+		dependency_manager->DropObject(transaction, *entry, cascade);
+	}
 	return true;
 }
 
@@ -475,13 +482,13 @@ bool CatalogSet::DropEntry(CatalogTransaction transaction, const Identifier &nam
 	if (!DropDependencies(transaction, name, cascade, allow_drop_internal)) {
 		return false;
 	}
-	lock_guard<mutex> write_lock(catalog.GetWriteLock());
+	lock_guard<mutex> write_lock(GetWriteLock());
 	lock_guard<mutex> read_lock(catalog_lock);
 	return DropEntryInternal(transaction, name, allow_drop_internal);
 }
 
 bool CatalogSet::DropEntry(ClientContext &context, const Identifier &name, bool cascade, bool allow_drop_internal) {
-	return DropEntry(catalog.GetCatalogTransaction(context), name, cascade, allow_drop_internal);
+	return DropEntry(CatalogTransaction(catalog, context), name, cascade, allow_drop_internal);
 }
 
 //! Verify that the object referenced by the dependency still exists when we commit the dependency
@@ -500,7 +507,9 @@ void CatalogSet::VerifyExistenceOfDependency(transaction_t commit_id, Visibility
 
 	D_ASSERT(entry.type == CatalogType::DEPENDENCY_ENTRY);
 	auto &dep = entry.Cast<DependencyEntry>();
-	duck_catalog.GetDependencyManager()->VerifyExistence(commit_transaction, snapshot_transaction, dep);
+	auto dependency_manager = duck_catalog.GetDependencyManager();
+	D_ASSERT(dependency_manager);
+	dependency_manager->VerifyExistence(commit_transaction, snapshot_transaction, dep);
 }
 
 //! Verify that no dependencies creations were committed since our transaction started, that reference the entry we're
@@ -515,7 +524,10 @@ void CatalogSet::VerifyCommitDrop(transaction_t commit_id, VisibilityBound visib
 	CatalogTransaction commit_transaction(duck_catalog.GetDatabase(), transaction_id,
 	                                      VisibilityBound::Before(commit_id));
 
-	duck_catalog.GetDependencyManager()->VerifyCommitDrop(commit_transaction, visibility_bound, entry);
+	auto dependency_manager = duck_catalog.GetDependencyManager();
+	if (dependency_manager) {
+		dependency_manager->VerifyCommitDrop(commit_transaction, visibility_bound, entry);
+	}
 }
 
 void CatalogSet::CommitDrop(transaction_t commit_id, VisibilityBound visibility_bound, CatalogEntry &entry) {
@@ -523,13 +535,20 @@ void CatalogSet::CommitDrop(transaction_t commit_id, VisibilityBound visibility_
 	VerifyCommitDrop(commit_id, visibility_bound, entry);
 }
 
-DuckCatalog &CatalogSet::GetCatalog() {
+Catalog &CatalogSet::GetCatalog() {
 	return catalog;
+}
+
+mutex &CatalogSet::GetWriteLock() {
+	if (catalog.IsDuckCatalog()) {
+		return catalog.Cast<DuckCatalog>().GetWriteLock();
+	}
+	return set_write_lock;
 }
 
 void CatalogSet::CleanupEntry(CatalogEntry &catalog_entry) {
 	// destroy the backed up entry: it is no longer required
-	lock_guard<mutex> write_lock(catalog.GetWriteLock());
+	lock_guard<mutex> write_lock(GetWriteLock());
 	lock_guard<mutex> lock(catalog_lock);
 	auto &parent = catalog_entry.Parent();
 	map.DropEntry(catalog_entry);
@@ -678,7 +697,7 @@ optional_ptr<CatalogEntry> CatalogSet::GetEntry(CatalogTransaction transaction, 
 }
 
 optional_ptr<CatalogEntry> CatalogSet::GetEntry(ClientContext &context, const Identifier &name) {
-	return GetEntry(catalog.GetCatalogTransaction(context), name);
+	return GetEntry(CatalogTransaction(catalog, context), name);
 }
 
 void CatalogSet::UpdateTimestamp(CatalogEntry &entry, transaction_t timestamp) {
@@ -686,7 +705,7 @@ void CatalogSet::UpdateTimestamp(CatalogEntry &entry, transaction_t timestamp) {
 }
 
 void CatalogSet::Undo(CatalogEntry &entry) {
-	lock_guard<mutex> write_lock(catalog.GetWriteLock());
+	lock_guard<mutex> write_lock(GetWriteLock());
 	lock_guard<mutex> lock(catalog_lock);
 
 	// entry has to be restored
@@ -791,11 +810,11 @@ void CatalogSet::ScanWithConflictDetection(CatalogTransaction transaction,
 }
 
 void CatalogSet::Scan(ClientContext &context, const std::function<void(CatalogEntry &)> &callback) {
-	Scan(catalog.GetCatalogTransaction(context), callback);
+	Scan(CatalogTransaction(catalog, context), callback);
 }
 
 void CatalogSet::ScanWithReturn(ClientContext &context, const std::function<bool(CatalogEntry &)> &callback) {
-	ScanWithReturn(catalog.GetCatalogTransaction(context), callback);
+	ScanWithReturn(CatalogTransaction(catalog, context), callback);
 }
 
 void CatalogSet::ScanWithPrefix(CatalogTransaction transaction, const std::function<void(CatalogEntry &)> &callback,
@@ -829,22 +848,7 @@ void CatalogSet::Scan(VisibilityBound bound, const std::function<void(CatalogEnt
 
 void CatalogSet::SetDefaultGenerator(unique_ptr<DefaultGenerator> defaults_p) {
 	lock_guard<mutex> lock(catalog_lock);
-	if (defaults && !defaults->created_all_entries) {
-		// Materialize the current generator's entries before replacing it, so that built-in default entries
-		// (e.g. the default coordinate systems) remain resolvable regardless of extension load order
-		auto transaction = CatalogTransaction::GetSystemTransaction(catalog.GetDatabase());
-		for (auto &default_entry : defaults->GetDefaultEntries()) {
-			if (map.GetEntry(default_entry)) {
-				continue;
-			}
-			auto entry = defaults->CreateDefaultEntry(transaction, default_entry);
-			if (!entry) {
-				// this generator requires a client context to create its entries - we cannot materialize them here
-				continue;
-			}
-			CreateCommittedEntry(std::move(entry));
-		}
-	}
+	D_ASSERT(!defaults);
 	defaults = std::move(defaults_p);
 }
 

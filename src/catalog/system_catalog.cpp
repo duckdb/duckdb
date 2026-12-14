@@ -6,11 +6,14 @@
 #include "duckdb/function/function_list.hpp"
 #include "duckdb/parser/parsed_data/create_schema_info.hpp"
 #include "duckdb/parser/parsed_data/drop_info.hpp"
+#include "duckdb/storage/database_size.hpp"
+#include "duckdb/transaction/duck_transaction_manager.hpp"
+#include "duckdb/transaction/transaction.hpp"
 
 namespace duckdb {
 
 SystemCatalog::SystemCatalog(AttachedDatabase &db)
-    : DuckCatalog(db), schemas(*this, make_uniq<DefaultSchemaGenerator>(*this)) {
+    : Catalog(db), schemas(*this, make_uniq<DefaultSchemaGenerator>(*this)) {
 }
 
 SystemCatalog::~SystemCatalog() {
@@ -33,6 +36,17 @@ void SystemCatalog::Initialize(bool load_builtin) {
 	}
 
 	Verify();
+}
+
+CatalogTransaction SystemCatalog::GetCatalogTransaction(ClientContext &context) {
+	auto transaction = CatalogTransaction::GetSystemTransaction(GetDatabase());
+	transaction.context = &context;
+	return transaction;
+}
+
+optional_idx SystemCatalog::GetCatalogVersion(ClientContext &context) {
+	auto &transaction = Transaction::Get(context, *this);
+	return DuckTransactionManager::Get(db).GetCatalogVersion(transaction);
 }
 
 optional_ptr<CatalogEntry> SystemCatalog::CreateSchema(CatalogTransaction transaction, CreateSchemaInfo &info) {
@@ -88,19 +102,35 @@ optional_ptr<SchemaCatalogEntry> SystemCatalog::LookupSchema(CatalogTransaction 
 	});
 }
 
+PhysicalOperator &SystemCatalog::PlanCreateTableAs(ClientContext &context, PhysicalPlanGenerator &planner,
+                                                   LogicalCreateTable &op, PhysicalOperator &plan) {
+	throw CatalogException("Cannot create a table in the system catalog");
+}
+
+PhysicalOperator &SystemCatalog::PlanInsert(ClientContext &context, PhysicalPlanGenerator &planner, LogicalInsert &op,
+                                            optional_ptr<PhysicalOperator> plan) {
+	throw CatalogException("Cannot insert into the system catalog");
+}
+
+PhysicalOperator &SystemCatalog::PlanDelete(ClientContext &context, PhysicalPlanGenerator &planner, LogicalDelete &op,
+                                            PhysicalOperator &plan) {
+	throw CatalogException("Cannot delete from the system catalog");
+}
+
+PhysicalOperator &SystemCatalog::PlanUpdate(ClientContext &context, PhysicalPlanGenerator &planner, LogicalUpdate &op,
+                                            PhysicalOperator &plan) {
+	throw CatalogException("Cannot update the system catalog");
+}
+
+DatabaseSize SystemCatalog::GetDatabaseSize(ClientContext &context) {
+	throw InternalException("The system catalog does not have storage");
+}
+
 bool SystemCatalog::InMemory() {
 	return true;
 }
 
 string SystemCatalog::GetDBPath() {
-	return string();
-}
-
-bool SystemCatalog::IsEncrypted() const {
-	return false;
-}
-
-string SystemCatalog::GetEncryptionCipher() const {
 	return string();
 }
 

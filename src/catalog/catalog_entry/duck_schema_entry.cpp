@@ -107,7 +107,7 @@ optional_ptr<CatalogEntry> DuckSchemaEntry::AddEntryInternal(CatalogTransaction 
 		auto &meta = MetaTransaction::Get(transaction.GetContext());
 		auto modified_database = meta.ModifiedDatabase();
 		auto &db = ParentCatalog().GetAttached();
-		if (!db.IsTemporary() && !db.IsSystem()) {
+		if (!db.IsTemporary()) {
 			if (!modified_database || !RefersToSameObject(*modified_database, ParentCatalog().GetAttached())) {
 				throw InternalException(
 				    "DuckSchemaEntry::AddEntryInternal called but this database is not marked as modified");
