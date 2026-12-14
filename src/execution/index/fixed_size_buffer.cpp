@@ -56,10 +56,10 @@ FixedSizeBuffer::FixedSizeBuffer(BlockManager &block_manager, const idx_t segmen
 FixedSizeBuffer::FixedSizeBuffer(BlockManager &block_manager, const idx_t segment_count, const idx_t allocation_size,
                                  const BlockPointer &block_pointer_p, FixedSizeBufferPin pin)
     : FixedSizeBuffer(block_manager, segment_count, allocation_size, pin) {
-	block_pointer = block_pointer_p;
-	D_ASSERT(block_pointer.IsValid());
-	block_handle = block_manager.RegisterBlock(block_pointer.block_id, MemoryTag::BASE_TABLE);
+	D_ASSERT(block_pointer_p.IsValid());
+	block_handle = block_manager.RegisterBlock(block_pointer_p.block_id, MemoryTag::BASE_TABLE);
 	D_ASSERT(block_handle->BlockId() < MAXIMUM_BLOCK);
+	block_pointer = block_pointer_p;
 }
 
 FixedSizeBuffer::~FixedSizeBuffer() {

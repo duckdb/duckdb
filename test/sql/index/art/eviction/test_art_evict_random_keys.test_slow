@@ -5,6 +5,12 @@
 require vector_size 2048
 
 statement ok
+ATTACH ':memory:' AS mem;
+
+statement ok
+USE mem;
+
+statement ok
 SET threads = 2;
 
 statement ok

@@ -61,9 +61,9 @@ SELECT memory_usage_bytes > 12 * 1024 * 1024, temporary_storage_bytes FROM duckd
 ----
 true	0
 
-# The aggregate does not fit next to the index: the index releases its pins.
+# The aggregate does not fit next to the index and the table: the index releases its pins.
 query I
-SELECT count(*) FROM (SELECT DISTINCT i FROM big);
+SELECT count(*) FROM (SELECT DISTINCT i, s FROM big);
 ----
 400000
 
