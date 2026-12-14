@@ -340,33 +340,78 @@ statement ok
 SET default_collation = 'nocase';
 
 statement ok
-CREATE TABLE ordered_default AS SELECT first(v ORDER BY k) EXPORT_STATE AS s FROM (VALUES (3, 'C'), (4, 'b')) t(v, k);
+CREATE TEMP TABLE ordered_default AS SELECT first(v ORDER BY k) EXPORT_STATE AS s FROM (VALUES (3, 'C'), (4, 'b')) t(v, k);
 
 statement ok
 RESET default_collation;
-
-statement error
-SELECT finalize(combine(ordered_default.s, ordered_binary.s)) FROM ordered_default, ordered_binary;
-----
-<REGEX>:Binder Error: Cannot COMBINE aggregate states of "first" that were created with different collations.*
-
-query I
-SELECT finalize(combine(ordered_default.s, ordered_nocase.s)) FROM ordered_default, ordered_nocase;
-----
-2
 
 # nor through the type of a UNION ALL
 statement error
 SELECT finalize(combine_aggr(s)) FROM (SELECT s FROM ordered_default UNION ALL SELECT s FROM ordered_binary);
 ----
-<REGEX>:.*Cannot cast an aggregate state to the state of a different aggregate.*
+<REGEX>:.*Cannot cast an aggregate state to a state of the same aggregate that was created with different collations.*
 
-# states that differ only in the collation of a value combine through UNION ALL in either order
-statement ok
-CREATE TEMP TABLE ordered_values AS SELECT list(k ORDER BY v) EXPORT_STATE AS p, list(k COLLATE nocase ORDER BY v) EXPORT_STATE AS q FROM (VALUES (1, 'B'), (2, 'a')) t(v, k);
-
-query TT
-SELECT (SELECT finalize(combine_aggr(x)) FROM (SELECT p x FROM ordered_values UNION ALL SELECT q FROM ordered_values)),
-       (SELECT finalize(combine_aggr(x)) FROM (SELECT q x FROM ordered_values UNION ALL SELECT p FROM ordered_values));
+# nor through any other function that combines the types of its arguments
+statement error
+SELECT finalize(combine_aggr(u)) FROM (SELECT unnest([ordered_default.s, ordered_binary.s]) u FROM ordered_default, ordered_binary);
 ----
-[B, B, a, a]	[B, B, a, a]
+<REGEX>:.*list_value\(AGGREGATE_STATE, AGGREGATE_STATE\).*
+
+# COLLATE "binary", C and POSIX order like no collation
+query TTTT
+SELECT finalize(combine(first(v ORDER BY k) EXPORT_STATE, first(v ORDER BY k COLLATE "binary") EXPORT_STATE)),
+       finalize(combine(list(v ORDER BY k COLLATE C) EXPORT_STATE, list(v ORDER BY k) EXPORT_STATE)),
+       finalize(combine(arg_max(v, k COLLATE POSIX) EXPORT_STATE, arg_max(v, k) EXPORT_STATE)),
+       finalize(combine(first(k ORDER BY k) EXPORT_STATE, first(k ORDER BY k COLLATE "binary") EXPORT_STATE))
+FROM (VALUES (1, 'b'), (2, 'B')) t(v, k);
+----
+2	[2, 2, 1, 1]	1	B
+
+statement ok
+SET default_collation = 'nocase';
+
+statement ok
+CREATE TEMP TABLE ordered_explicit_binary AS SELECT first(v ORDER BY k COLLATE "binary") EXPORT_STATE AS s FROM (VALUES (3, 'C'), (4, 'b')) t(v, k);
+
+statement ok
+RESET default_collation;
+
+query I
+SELECT finalize(combine_aggr(s)) FROM (SELECT s FROM ordered_explicit_binary UNION ALL SELECT s FROM ordered_binary);
+----
+3
+
+statement ok
+CREATE TEMP TABLE ordered_binary_args AS SELECT string_agg(k, ',' ORDER BY k) EXPORT_STATE p, string_agg(k COLLATE "binary", ',' ORDER BY k COLLATE "binary") EXPORT_STATE q FROM (VALUES ('a'), ('B')) t(k);
+
+query T
+SELECT finalize(combine_aggr(x)) FROM (SELECT p x FROM ordered_binary_args UNION ALL SELECT q FROM ordered_binary_args);
+----
+B,B,a,a
+
+# an argument only shares the buffered column of an ORDER BY key with the same collation
+statement error
+SELECT finalize(combine(nc, bn)) FROM
+    (SELECT arg_max(v, k COLLATE nocase ORDER BY system.collations.nocase(k) COLLATE "binary") EXPORT_STATE nc FROM (VALUES (1, 'A')) t(v, k)),
+    (SELECT arg_max(v, k COLLATE "binary" ORDER BY k COLLATE "binary") EXPORT_STATE bn FROM (VALUES (2, 'Z')) t(v, k));
+----
+<REGEX>:Binder Error: Cannot COMBINE aggregate states of "arg_max" that were created with different parameters.*
+
+# a window default is checked like any other state
+statement error
+SELECT finalize(combine(d.s, lag(d.s, 1, b.s) OVER ())) FROM ordered_default d, ordered_binary b;
+----
+<REGEX>:.*Cannot cast an aggregate state to a state of the same aggregate that was created with different collations.*
+
+# two binary spellings of a key combine to the same state in either order
+query I
+SELECT get_type(combine(c, p)) = get_type(combine(p, c))
+FROM (SELECT first(s COLLATE C ORDER BY s COLLATE C) EXPORT_STATE c, first(s COLLATE POSIX ORDER BY s COLLATE POSIX) EXPORT_STATE p FROM (VALUES ('X')) t(s));
+----
+true
+
+# a binary collation inside an ARRAY key counts as no collation
+query I
+SELECT finalize(combine(first(v ORDER BY array_value(k COLLATE "binary")) EXPORT_STATE, first(v ORDER BY array_value(k)) EXPORT_STATE)) FROM (VALUES (1, 'a'), (2, 'B')) t(v, k);
+----
+2

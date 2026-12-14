@@ -285,9 +285,13 @@ BindResult BaseSelectBinder::BindAggregate(FunctionExpression &aggr, AggregateFu
 		for (idx_t order_idx = 0; order_idx < aggr.OrderByMutable()->orders.size(); order_idx++) {
 			auto &order = aggr.OrderByMutable()->orders[order_idx];
 			auto order_expr = std::move(bound_orders[order_idx]);
-			order_collations.push_back(
-			    CollationBinding::GetCollatedType(context, order_expr->GetReturnType(), CollationType::ALL_COLLATIONS));
+			auto collated_type =
+			    CollationBinding::GetCollatedType(context, order_expr->GetReturnType(), CollationType::ALL_COLLATIONS);
 			PushCollation(context, order_expr, order_expr->GetReturnType());
+			// only states record their ORDER BY keys, the optimizer may remove the keys of other aggregates
+			if (aggr.ExportState()) {
+				order_collations.push_back(CollationBinding::AddCollations(order_expr->GetReturnType(), collated_type));
+			}
 			const auto sense = config.ResolveOrder(context, order.type);
 			const auto null_order = config.ResolveNullOrder(context, sense, order.null_order);
 			order_bys->orders.emplace_back(sense, null_order, std::move(order_expr));

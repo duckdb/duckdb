@@ -111,13 +111,12 @@ struct ArgMinMaxSortKeyState : ArgMinMaxState<string_t, string_t> {
 	                                                     OptionalStateType<StateSortKey<StateInputType<1>, ORDER>>>>;
 };
 
-//! Collates the "by" argument, unless it is the collation key of an earlier bind
+//! Collates the "by" argument
 static void PushKeyCollation(BindAggregateFunctionInput &input) {
 	auto &key = input.GetArguments()[1];
-	if (input.ArgumentsCollated()) {
+	// a key without a collation is recorded too, so that states know which argument is the key
+	if (!input.PushKeyCollation(key, 1)) {
 		input.RecordKeyCollation(key->GetReturnType(), 1);
-	} else {
-		input.PushKeyCollation(key, 1);
 	}
 }
 

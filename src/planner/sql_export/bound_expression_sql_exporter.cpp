@@ -115,8 +115,9 @@ BoundExpressionSQLExportState::PreserveCollation(const LogicalType &type, BoundE
 		return result;
 	}
 	if (type.id() == LogicalTypeId::VARCHAR) {
+		// COLLATE applies to plain strings, not to aliased types such as aggregate states
 		auto collation = StringType::GetCollation(type);
-		if (!collation.empty()) {
+		if (!collation.empty() && !type.HasAlias()) {
 			result.GetValue() = make_uniq<CollateExpression>(std::move(collation), std::move(result.GetValue()));
 		}
 	} else if (BoundExpressionSQLExportState::HasNestedCollation(type)) {

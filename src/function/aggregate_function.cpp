@@ -341,8 +341,21 @@ BindAggregateFunctionInput::BindAggregateFunctionInput(ClientContext &context_p,
 }
 
 bool BindAggregateFunctionInput::PushKeyCollation(unique_ptr<Expression> &key, idx_t argument_index) {
-	RecordKeyCollation(key->GetReturnType(), argument_index);
-	return ExpressionBinder::PushCollation(GetClientContext(), key, key->GetReturnType(), GetCollationType());
+	auto collated_type =
+	    CollationBinding::GetCollatedType(GetClientContext(), key->GetReturnType(), GetCollationType());
+	// a rebound key has its string collations applied, the comparators of other types still convert it
+	auto key_type = key->GetReturnType();
+	auto push_type = arguments_collated ? CollationBinding::RemoveCollations(key_type) : key_type;
+	if (!ExpressionBinder::PushCollation(GetClientContext(), key, push_type, GetCollationType())) {
+		return false;
+	}
+	if (arguments_collated) {
+		// the push rebuilt the key from the type without its string collations
+		key->SetReturnType(CollationBinding::AddCollations(key->GetReturnType(), key_type));
+	}
+	bound_function.SetKeyCollation(argument_index,
+	                               CollationBinding::AddCollations(key->GetReturnType(), collated_type));
+	return true;
 }
 
 void BindAggregateFunctionInput::RecordKeyCollation(const LogicalType &key_type, idx_t argument_index) {

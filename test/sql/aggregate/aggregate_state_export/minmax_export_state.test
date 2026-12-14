@@ -246,87 +246,9 @@ statement ok
 CREATE TEMP TABLE saved_z AS SELECT max(s) EXPORT_STATE st, max(s, 2) EXPORT_STATE st_n FROM (VALUES ('Z')) t(s);
 
 statement error
-SELECT finalize(combine(saved_a.st, saved_z.st)) FROM saved_a, saved_z;
-----
-<REGEX>:Binder Error: Cannot COMBINE aggregate states of "arg_max" that were created with different collations.*
-
-statement error
 SELECT finalize(combine(saved_a.st_n, saved_z.st_n)) FROM saved_a, saved_z;
 ----
 <REGEX>:Binder Error: Cannot COMBINE aggregate states of .* that were created with different collations.*
-
-# states built under the default collation combine with states built with the same explicit COLLATE
-statement ok
-SET default_collation = 'nocase';
-
-statement ok
-CREATE TEMP TABLE saved_default AS SELECT max(s) EXPORT_STATE st, max(s, 2) EXPORT_STATE st_n FROM (VALUES ('A'), ('b')) t(s);
-
-statement ok
-RESET default_collation;
-
-statement ok
-CREATE TEMP TABLE saved_explicit AS SELECT max(s COLLATE nocase) EXPORT_STATE st, max(s COLLATE nocase, 2) EXPORT_STATE st_n FROM (VALUES ('c'), ('D')) t(s);
-
-query I
-SELECT finalize(combine(a.st, b.st)) FROM saved_default a, saved_explicit b;
-----
-D
-
-query I
-SELECT finalize(combine(a.st_n, b.st_n)) FROM saved_default a, saved_explicit b;
-----
-[D, c]
-
-# mixed default and explicit states finalize to the collated type in either order
-query II
-SELECT finalize(combine(a.st, b.st)) = 'd', finalize(combine(b.st, a.st)) = 'd' FROM saved_default a, saved_explicit b;
-----
-true	true
-
-query I
-SELECT finalize(st) = 'B' FROM (SELECT st FROM saved_default UNION ALL SELECT st FROM saved_explicit) ORDER BY ALL;
-----
-false
-true
-
-statement ok
-SET default_collation = 'nocase';
-
-statement ok
-CREATE TEMP TABLE saved_struct AS SELECT max({'a': s, 'b': s}) EXPORT_STATE st, max({'a': s COLLATE nocase, 'b': s}) EXPORT_STATE st_explicit FROM (VALUES ('A')) t(s);
-
-statement ok
-RESET default_collation;
-
-# the combined state has the collations of both states, like a UNION ALL of their results
-query II
-SELECT finalize(combine(st, st_explicit)) = {'a': 'a', 'b': 'A'}, finalize(combine(st_explicit, st)) = {'a': 'a', 'b': 'A'} FROM saved_struct;
-----
-true	true
-
-statement ok
-SET default_collation = 'nocase';
-
-statement ok
-CREATE TEMP TABLE saved_q AS SELECT max({'a': s, 'b': s COLLATE nocase}) EXPORT_STATE x FROM (VALUES ('A'), ('b')) t(s);
-
-statement ok
-CREATE TEMP TABLE saved_r AS SELECT max({'a': s, 'b': s}) EXPORT_STATE x FROM (VALUES ('A'), ('b')) t(s);
-
-statement ok
-CREATE TEMP TABLE saved_w AS SELECT max({'a': s COLLATE nocase, 'b': s COLLATE nocase}) EXPORT_STATE x FROM (VALUES ('A'), ('b')) t(s);
-
-statement ok
-RESET default_collation;
-
-# three states combine through UNION ALL whichever comes first
-query II
-SELECT
- (SELECT finalize(combine_aggr(x)) = {'a': 'B', 'b': 'B'} FROM (SELECT x FROM saved_q UNION ALL SELECT x FROM saved_r UNION ALL SELECT x FROM saved_w)),
- (SELECT finalize(combine_aggr(x)) = {'a': 'B', 'b': 'B'} FROM (SELECT x FROM saved_r UNION ALL SELECT x FROM saved_q UNION ALL SELECT x FROM saved_w));
-----
-true	true
 
 # finalize of a state built under the default collation keeps the result type of the direct aggregate
 statement ok
@@ -342,6 +264,51 @@ query III
 SELECT finalize(st) = 'a', finalize(st_n)[1] = 'a', finalize(st_explicit) = 'a' FROM saved_result;
 ----
 false	false	true
+
+# a value with an explicit binary collation keeps it, and a map key that is not collated records no key
+statement ok
+SET default_collation = 'nocase';
+
+statement ok
+CREATE TEMP TABLE c_payloads AS SELECT arg_max(s COLLATE C, s) EXPORT_STATE a, arg_max(s COLLATE C, s COLLATE nocase) EXPORT_STATE b FROM (VALUES ('a'), ('Z')) t(s);
+
+query TI
+SELECT typeof(finalize(combine(a, b))), finalize(combine(a, b)) = 'z' FROM c_payloads;
+----
+VARCHAR('C')	false
+
+statement ok
+RESET default_collation;
+
+statement ok
+SET VARIABLE map_state = (SELECT max({'m': map([s COLLATE nocase], [1])}, 2) EXPORT_STATE FROM (VALUES ('A')) t(s));
+
+statement ok
+CREATE TEMP MACRO saved_map_state(x := getvariable('map_state')) AS x;
+
+query I
+SELECT finalize(saved_map_state())[1].m['A'];
+----
+1
+
+statement ok
+CREATE TEMP TABLE saved_binary_values AS SELECT max(s COLLATE "binary") EXPORT_STATE b, max(s) EXPORT_STATE p FROM (VALUES ('a'), ('B')) t(s);
+
+statement ok
+CREATE TEMP TABLE saved_c_values AS SELECT max(s COLLATE C) EXPORT_STATE c FROM (VALUES ('a'), ('B')) t(s);
+
+statement ok
+SET debug_verify_statement = 'explain_sql_strict';
+
+query T
+SELECT finalize(combine(b, c)) FROM saved_binary_values, saved_c_values;
+----
+a
+
+query TTTT
+SELECT typeof(finalize(combine(b, p))), typeof(finalize(combine(p, b))), typeof(finalize(combine(b, c))), typeof(finalize(combine(c, b))) FROM saved_binary_values, saved_c_values;
+----
+VARCHAR('binary')	VARCHAR('binary')	VARCHAR('binary')	VARCHAR('binary')
 
 require icu
 

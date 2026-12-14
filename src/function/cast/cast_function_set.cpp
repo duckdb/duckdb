@@ -124,7 +124,10 @@ BoundCastInfo CastFunctionSet::GetCastFunction(const LogicalType &source, const 
 	const bool both_states = source.IsAggregateState() && target.IsAggregateState();
 	if (both_states && !ExportAggregateFunction::TryCombineStateTypes(source, target, combined_state)) {
 		throw TypeMismatchException(get_input.query_location, source, target,
-		                            "Cannot cast an aggregate state to the state of a different aggregate");
+		                            ExportAggregateFunction::HaveSameSignature(source, target)
+		                                ? "Cannot cast an aggregate state to a state of the same aggregate that "
+		                                  "was created with different collations"
+		                                : "Cannot cast an aggregate state to the state of a different aggregate");
 	}
 	if (source == target || both_states) {
 		// states that combine differ only in collations, which do not change the values they hold

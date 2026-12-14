@@ -76,13 +76,9 @@ public:
 	CollationType GetCollationType() const {
 		return arguments_collated ? CollationType::EXPLICIT_COLLATIONS : CollationType::ALL_COLLATIONS;
 	}
-	//! Whether the arguments are the collation keys of an earlier bind
-	bool ArgumentsCollated() const {
-		return arguments_collated;
-	}
-	//! Records the collation of the ordering key that becomes argument "argument_index" and pushes it
+	//! Pushes the collation of the ordering key that becomes argument "argument_index" and records it if it pushed one
 	DUCKDB_API bool PushKeyCollation(unique_ptr<Expression> &key, idx_t argument_index);
-	//! Records the collation of an ordering key that is collated already
+	//! Records the collation of an ordering key without pushing it
 	DUCKDB_API void RecordKeyCollation(const LogicalType &key_type, idx_t argument_index);
 
 private:
@@ -1048,12 +1044,19 @@ public:
 	//! Sizes an aggregate state by constructing an AggregateStateInput and invoking the state-size callback
 	DUCKDB_API idx_t GetStateSize(optional_ptr<const FunctionData> bind_data) const;
 
-	//! The type with collations of each input (the arguments, then the ORDER BY keys) that is an ordering key, or
-	//! INVALID for the other inputs
+	//! The type with collations of an input (the arguments, then the ORDER BY keys) that is an ordering key, or
+	//! nullptr for the other inputs
+	optional_ptr<const LogicalType> GetKeyCollation(idx_t input_index) const {
+		if (input_index >= key_collations.size() || key_collations[input_index].id() == LogicalTypeId::INVALID) {
+			return nullptr;
+		}
+		return &key_collations[input_index];
+	}
+	DUCKDB_API void SetKeyCollation(idx_t input_index, LogicalType collated_type);
+	//! The key collations of all inputs, INVALID for the inputs that are not keys
 	const vector<LogicalType> &GetKeyCollations() const {
 		return key_collations;
 	}
-	DUCKDB_API void SetKeyCollation(idx_t input_index, LogicalType collated_type);
 
 private:
 	void SetLogicalArguments(vector<LogicalType> arguments_p) {

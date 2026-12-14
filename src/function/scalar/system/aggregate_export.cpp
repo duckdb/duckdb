@@ -17,6 +17,7 @@
 #include "duckdb/function/scalar/system_functions.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/database.hpp"
+#include "duckdb/planner/collation_binding.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
@@ -352,13 +353,6 @@ void ParseStateParameters(const Value &parameters, vector<LogicalType> &argument
 	}
 }
 
-// whether a VARCHAR field of the type has a collation
-bool HasCollation(const LogicalType &type) {
-	return TypeVisitor::Contains(type, [](const LogicalType &child) {
-		return child.id() == LogicalTypeId::VARCHAR && !StringType::GetCollation(child).empty();
-	});
-}
-
 // the collations of the VARCHAR fields of the type
 vector<string> GetCollations(const LogicalType &type) {
 	vector<string> collations;
@@ -379,11 +373,62 @@ bool CollationsCompatible(const LogicalType &left, const LogicalType &right) {
 		return false;
 	}
 	for (idx_t i = 0; i < left_collations.size(); i++) {
-		if (!left_collations[i].empty() && !right_collations[i].empty() && left_collations[i] != right_collations[i]) {
+		const auto &left_collation = left_collations[i];
+		const auto &right_collation = right_collations[i];
+		if (!left_collation.empty() && !right_collation.empty() &&
+		    CollationBinding::GetCanonicalCollation(left_collation) !=
+		        CollationBinding::GetCanonicalCollation(right_collation)) {
 			return false;
 		}
 	}
 	return true;
+}
+
+// the type with the collations of both, which hold no two different collations in one field
+LogicalType MergeCollations(const LogicalType &left, const LogicalType &right) {
+	if (left.EqualsIncludingCollation(right) || left.HasAlias() || left.HasExtensionInfo()) {
+		return left;
+	}
+	switch (left.id()) {
+	case LogicalTypeId::VARCHAR: {
+		if (StringType::GetCollation(left).empty()) {
+			return right;
+		}
+		if (StringType::GetCollation(right).empty()) {
+			return left;
+		}
+		// two spellings of one collation
+		auto canonical = CollationBinding::GetCanonicalCollation(StringType::GetCollation(left));
+		return LogicalType::VARCHAR_COLLATION(canonical.empty() ? "binary" : std::move(canonical));
+	}
+	case LogicalTypeId::STRUCT:
+	case LogicalTypeId::TUPLE: {
+		auto children = StructType::GetChildTypes(left);
+		auto &right_children = StructType::GetChildTypes(right);
+		for (idx_t i = 0; i < children.size(); i++) {
+			children[i].second = MergeCollations(children[i].second, right_children[i].second);
+		}
+		return left.id() == LogicalTypeId::TUPLE ? LogicalType::TUPLE(std::move(children))
+		                                         : LogicalType::STRUCT(std::move(children));
+	}
+	case LogicalTypeId::UNION: {
+		auto members = UnionType::CopyMemberTypes(left);
+		for (idx_t i = 0; i < members.size(); i++) {
+			members[i].second = MergeCollations(members[i].second, UnionType::GetMemberType(right, i));
+		}
+		return LogicalType::UNION(std::move(members));
+	}
+	case LogicalTypeId::LIST:
+		return LogicalType::LIST(MergeCollations(ListType::GetChildType(left), ListType::GetChildType(right)));
+	case LogicalTypeId::ARRAY:
+		return LogicalType::ARRAY(MergeCollations(ArrayType::GetChildType(left), ArrayType::GetChildType(right)),
+		                          ArrayType::GetSize(left));
+	case LogicalTypeId::MAP:
+		return LogicalType::MAP(MergeCollations(MapType::KeyType(left), MapType::KeyType(right)),
+		                        MergeCollations(MapType::ValueType(left), MapType::ValueType(right)));
+	default:
+		return left;
+	}
 }
 
 // the state layout without the AGGREGATE_STATE alias and the extension info
@@ -446,7 +491,8 @@ void EncodeKeyCollations(ExtensionTypeInfo &ext_info, const vector<LogicalType> 
 			values.emplace_back(LogicalType::TYPE());
 			continue;
 		}
-		values.push_back(Value::TYPE(HasCollation(key_collations[i]) ? key_collations[i] : column_types[i]));
+		auto &key_type = CollationBinding::HasCollation(key_collations[i]) ? key_collations[i] : column_types[i];
+		values.push_back(Value::TYPE(CollationBinding::NormalizeCollations(key_type)));
 		has_key = true;
 	}
 	ext_info.properties.erase("key_collations");
@@ -455,8 +501,9 @@ void EncodeKeyCollations(ExtensionTypeInfo &ext_info, const vector<LogicalType> 
 	}
 }
 
-// whether the states are of the same aggregate, signature and layout, apart from collations
-bool HaveSameSignature(const LogicalType &left, const LogicalType &right) {
+} // namespace
+
+bool ExportAggregateFunction::HaveSameSignature(const LogicalType &left, const LogicalType &right) {
 	if (!left.IsAggregateState() || !right.IsAggregateState() || !left.GetExtensionInfo() ||
 	    !right.GetExtensionInfo()) {
 		return false;
@@ -481,6 +528,8 @@ bool HaveSameSignature(const LogicalType &left, const LogicalType &right) {
 	       GetStateLayout(left) == GetStateLayout(right);
 }
 
+namespace {
+
 // the parameters with the collations of both lists
 Value CombineStateParameters(const Value &left, const Value &right) {
 	auto &left_entries = ListValue::GetChildren(left);
@@ -490,15 +539,15 @@ Value CombineStateParameters(const Value &left, const Value &right) {
 		auto &left_entry = left_entries[i];
 		auto &right_entry = right_entries[i];
 		if (left_entry.type().id() == LogicalTypeId::TYPE) {
-			entries.push_back(Value::TYPE(LogicalType::DefaultForceMaxLogicalType(TypeValue::GetType(left_entry),
-			                                                                      TypeValue::GetType(right_entry))));
+			entries.push_back(
+			    Value::TYPE(MergeCollations(TypeValue::GetType(left_entry), TypeValue::GetType(right_entry))));
 			continue;
 		}
 		auto &left_pair = StructValue::GetChildren(left_entry);
 		auto &right_pair = StructValue::GetChildren(right_entry);
 		child_list_t<Value> pair;
-		pair.emplace_back("type", Value::TYPE(LogicalType::DefaultForceMaxLogicalType(
-		                              TypeValue::GetType(left_pair[0]), TypeValue::GetType(right_pair[0]))));
+		pair.emplace_back(
+		    "type", Value::TYPE(MergeCollations(TypeValue::GetType(left_pair[0]), TypeValue::GetType(right_pair[0]))));
 		pair.emplace_back("value", left_pair[1]);
 		entries.push_back(Value::STRUCT(std::move(pair)));
 	}
@@ -569,15 +618,15 @@ unique_ptr<ExportAggregateBindData> BindAggregateStateInternal(FunctionBinder &f
 
 [[noreturn]] void ThrowCombineError(const LogicalType &left_type, const LogicalType &right_type) {
 	if (left_type.IsAggregateState() && right_type.IsAggregateState()) {
-		// both are aggregate states but they are not equal - if the function and signature match, the states
-		// were bound with different constant parameters (e.g. string_agg states with different separators)
+		// both are aggregate states that cannot be combined, of different collations if the function and signature
+		// match, otherwise of different constant parameters (e.g. string_agg states with different separators)
 		auto &left_props = left_type.GetExtensionInfo()->properties;
 		auto &right_props = right_type.GetExtensionInfo()->properties;
 		auto left_name = left_props.find("function_name");
 		auto right_name = right_props.find("function_name");
 		if (left_name != left_props.end() && right_name != right_props.end() &&
 		    left_name->second == right_name->second) {
-			if (HaveSameSignature(left_type, right_type)) {
+			if (ExportAggregateFunction::HaveSameSignature(left_type, right_type)) {
 				throw BinderException(
 				    "Cannot COMBINE aggregate states of \"%s\" that were created with different collations",
 				    StringValue::Get(left_name->second));
@@ -826,18 +875,17 @@ LogicalType CreateSortedAggregateStateType(const BoundAggregateFunction &inner_f
 	auto ext_info = make_uniq<ExtensionTypeInfo>();
 	EncodeStateParameters(*ext_info, inner_function, inner_function.GetStateType(inner_bind_data));
 	// the inputs are the arguments, which are the leading buffered columns, then the ORDER BY keys
-	auto &input_collations = inner_function.GetKeyCollations();
 	const auto argument_count = inner_function.GetArguments().size();
 	vector<LogicalType> column_types;
 	for (auto &column : StructType::GetChildTypes(buffer_struct)) {
 		column_types.push_back(column.second);
 	}
 	vector<LogicalType> key_collations(column_types.size());
-	for (idx_t input_idx = 0; input_idx < MinValue(input_collations.size(), argument_count + orders.size());
-	     input_idx++) {
+	for (idx_t input_idx = 0; input_idx < argument_count + orders.size(); input_idx++) {
 		const auto column = input_idx < argument_count ? input_idx : orders[input_idx - argument_count].column;
-		if (input_collations[input_idx].id() != LogicalTypeId::INVALID) {
-			key_collations[column] = input_collations[input_idx];
+		auto key_collation = inner_function.GetKeyCollation(input_idx);
+		if (key_collation) {
+			key_collations[column] = *key_collation;
 		}
 	}
 	EncodeKeyCollations(*ext_info, key_collations, column_types);
@@ -1088,7 +1136,8 @@ unique_ptr<ParsedExpression> ExportAggregateFunction::StateToSQL(const LogicalTy
 	auto columns = GetStateColumnTypes(type);
 	auto keys = GetStateKeyCollations(type, columns.size());
 	for (idx_t i = 0; i < columns.size(); i++) {
-		if (keys[i].id() == LogicalTypeId::INVALID || keys[i].EqualsIncludingCollation(columns[i])) {
+		if (keys[i].id() == LogicalTypeId::INVALID ||
+		    keys[i].EqualsIncludingCollation(CollationBinding::NormalizeCollations(columns[i]))) {
 			continue;
 		}
 		if (keys[i] != columns[i]) {
@@ -1157,6 +1206,10 @@ LogicalType ExportAggregateFunction::GetStateStorageType(const LogicalType &stat
 
 bool ExportAggregateFunction::TryCombineStateTypes(const LogicalType &left, const LogicalType &right,
                                                    LogicalType &result) {
+	if (left.EqualsIncludingCollation(right)) {
+		result = left;
+		return true;
+	}
 	if (!HaveSameSignature(left, right)) {
 		return false;
 	}
@@ -1166,12 +1219,13 @@ bool ExportAggregateFunction::TryCombineStateTypes(const LogicalType &left, cons
 	auto right_keys = GetStateKeyCollations(right, right_columns.size());
 	if (std::none_of(left_keys.begin(), left_keys.end(), IsKey) &&
 	    std::none_of(right_keys.begin(), right_keys.end(), IsKey)) {
-		// without recorded keys the collations of keys and values cannot be told apart
-		if (!left.EqualsIncludingCollation(right)) {
-			return false;
+		// without recorded keys the collations of keys and values cannot be told apart, so they must match
+		for (idx_t i = 0; i < left_columns.size(); i++) {
+			if (!CollationBinding::NormalizeCollations(left_columns[i])
+			         .EqualsIncludingCollation(CollationBinding::NormalizeCollations(right_columns[i]))) {
+				return false;
+			}
 		}
-		result = left;
-		return true;
 	}
 	vector<LogicalType> keys(left_columns.size());
 	for (idx_t i = 0; i < left_columns.size(); i++) {
@@ -1183,19 +1237,19 @@ bool ExportAggregateFunction::TryCombineStateTypes(const LogicalType &left, cons
 			continue;
 		}
 		// a key without a record has the collation of its type, as in states written before keys were recorded
-		auto &left_key = IsKey(left_keys[i]) ? left_keys[i] : left_columns[i];
-		auto &right_key = IsKey(right_keys[i]) ? right_keys[i] : right_columns[i];
+		auto left_key = CollationBinding::NormalizeCollations(IsKey(left_keys[i]) ? left_keys[i] : left_columns[i]);
+		auto right_key = CollationBinding::NormalizeCollations(IsKey(right_keys[i]) ? right_keys[i] : right_columns[i]);
 		if (!left_key.EqualsIncludingCollation(right_key)) {
 			return false;
 		}
-		keys[i] = left_key;
+		keys[i] = std::move(left_key);
 	}
 	// the combined state has the collations of both, as a UNION ALL of their results would
 	auto ext_info = make_uniq<ExtensionTypeInfo>(*left.GetExtensionInfo());
 	ext_info->properties["parameters"] =
 	    CombineStateParameters(*GetStateProperty(left, "parameters"), *GetStateProperty(right, "parameters"));
 	EncodeKeyCollations(*ext_info, keys, left_columns);
-	result = LogicalType::DefaultForceMaxLogicalType(GetStateLayout(left), GetStateLayout(right))
+	result = MergeCollations(GetStateLayout(left), GetStateLayout(right))
 	             .WithAlias("AGGREGATE_STATE")
 	             .WithExtensionInfo(std::move(ext_info));
 	return true;
