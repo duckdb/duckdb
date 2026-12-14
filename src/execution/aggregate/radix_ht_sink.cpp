@@ -178,7 +178,7 @@ static idx_t InputWriterSize(const RadixHTGlobalSinkState &gstate, const DataChu
 RadixHTSharedPressure RadixHTLocalSinkState::CheckSharedPressure(const RadixHTGlobalSinkState &gstate,
                                                                  idx_t additional_bytes,
                                                                  optional_ptr<const DataChunk> payload) {
-	if (!live_memory) {
+	if (!live_memory || live_memory->stop_deferring) {
 		return RadixHTSharedPressure::NONE;
 	}
 
@@ -662,6 +662,33 @@ void RadixHTLocalSinkState::BufferInput(RadixHTGlobalSinkState &gstate, DataChun
 	collection.Append(rows);
 }
 
+void RadixHTLocalSinkState::ResumeNativeSinkIfNeeded(RadixHTGlobalSinkState &gstate) {
+	if (!raw_hasher) {
+		return;
+	}
+	if (!gstate.live_memory->stop_deferring) {
+		auto &manager = BufferManager::GetBufferManager(gstate.context);
+		const auto limit = manager.GetMaxSwap();
+		// Leave a quarter of the quota for replay. Resident buffers may never reach disk.
+		if (!limit.IsValid() || manager.GetUsedSwap() < limit.GetIndex() - limit.GetIndex() / 4) {
+			return;
+		}
+		gstate.live_memory->stop_deferring = true;
+	}
+	if (!ht) {
+		local_sink_capacity = gstate.GetSinkCapacity();
+		ht = gstate.radix_ht.CreateHT(gstate.context, local_sink_capacity, gstate.config.GetRadixBits());
+	}
+	auto &partitions = contribution->raw[0];
+	for (auto &run : partitions.front()) {
+		run.Replay(gstate.context, *ht);
+		run.data.reset();
+	}
+	partitions.clear();
+	raw_hasher.reset();
+	deferred_lookup.reset();
+}
+
 bool RadixHTLocalSinkState::TryDeferInput(RadixHTGlobalSinkState &gstate, DataChunk &payload,
                                           const unsafe_vector<idx_t> &filter) {
 	// Replace the projected insert charge with the current table charge before reserving a writer.
@@ -670,7 +697,8 @@ bool RadixHTLocalSinkState::TryDeferInput(RadixHTGlobalSinkState &gstate, DataCh
 	} else if (live_memory) {
 		UpdateLiveMemory(0, 0);
 	}
-	if (ht && ht->Count()) {
+	// Once a whole chunk is buffered, later rows must follow it in replay order.
+	if (ht && ht->Count() && (!raw_hasher || deferred_lookup)) {
 		if (!deferred_lookup) {
 			deferred_lookup = make_uniq<AggregateHTLookupState>();
 		}
@@ -712,11 +740,16 @@ bool RadixHTLocalSinkState::TryDeferInput(RadixHTGlobalSinkState &gstate, DataCh
 			}
 		}
 	}
-	if (!ReserveInputWriter(gstate, group_chunk, payload, true)) {
-		return false;
-	}
-	if (ht || live_memory) {
-		SealForDeferredInput(gstate);
+	// Keep the table for local replay if the writer fits without releasing it.
+	if (ht && ReserveInputWriter(gstate, group_chunk, payload, false)) {
+		deferred_lookup.reset();
+	} else {
+		if (!ReserveInputWriter(gstate, group_chunk, payload, true)) {
+			return false;
+		}
+		if (ht || live_memory) {
+			SealForDeferredInput(gstate);
+		}
 	}
 	BufferInput(gstate, group_chunk, payload, filter);
 	return true;
@@ -732,6 +765,7 @@ void RadixPartitionedHashTable::Sink(ExecutionContext &context, DataChunk &chunk
 		gstate.active_threads++;
 		lstate.registered = true;
 	}
+	lstate.ResumeNativeSinkIfNeeded(gstate);
 	bool buffer_input = false;
 	if (!lstate.raw_hasher && lstate.TrackLiveMemory(gstate)) {
 		const auto pressure =
@@ -815,6 +849,7 @@ void RadixPartitionedHashTable::Combine(ExecutionContext &context, GlobalSinkSta
                                         LocalSinkState &lstate_p) const {
 	auto &gstate = gstate_p.Cast<RadixHTGlobalSinkState>();
 	auto &lstate = lstate_p.Cast<RadixHTLocalSinkState>();
+	lstate.ResumeNativeSinkIfNeeded(gstate);
 	if (lstate.raw_hasher) {
 		if (lstate.ht) {
 			lstate.SealForDeferredInput(gstate);

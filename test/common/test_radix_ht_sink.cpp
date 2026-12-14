@@ -1643,6 +1643,33 @@ TEST_CASE("Spillable aggregates use the full grant for required input", "[radix_
 	REQUIRE(memory.GetReservation() == grant);
 }
 
+TEST_CASE("Deferred groups are replayed before native inserts or combine at the quota boundary", "[radix_ht_sink]") {
+	for (const bool more_input : {false, true}) {
+		CAPTURE(more_input);
+		RadixSinkFixture fixture("512MB", true, LogicalType::VARCHAR, 1, "first(i::VARCHAR)");
+		const Value initial(string(128, 'a'));
+		fixture.SetPayload(initial);
+		fixture.Keys(0, 2 * STANDARD_VECTOR_SIZE);
+		fixture.Sink();
+
+		auto &local = fixture.Local();
+		auto &global = fixture.Global();
+		fixture.Keys(STANDARD_VECTOR_SIZE, 2 * STANDARD_VECTOR_SIZE);
+		local.group_chunk.Reference(fixture.chunk);
+		REQUIRE(local.TryDeferInput(global, fixture.payload, fixture.filter));
+		REQUIRE_NO_FAIL(fixture.con.Query("SET max_temp_directory_size='0B'"));
+		REQUIRE_FALSE(local.contribution->raw[0].empty());
+		if (more_input) {
+			fixture.SetPayload(Value("later"));
+			fixture.Sink();
+			REQUIRE(local.contribution->raw[0].empty());
+		}
+		fixture.Combine(0);
+		REQUIRE(global.contributions.front()->raw[0].empty());
+		REQUIRE(fixture.ScanGroupCount(initial) == 2 * STANDARD_VECTOR_SIZE);
+	}
+}
+
 TEST_CASE("Lookup updates can reuse initialized first and bitstring states", "[radix_ht_sink]") {
 	const auto hit_count = (STANDARD_VECTOR_SIZE + 1) / 2;
 	const auto group_count = MinValue<idx_t>(512, hit_count);

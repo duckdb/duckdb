@@ -32,6 +32,8 @@ struct RadixHTLiveMemory {
 	atomic<idx_t> arena_bytes {0};
 	//! All other live demand, including projected growth.
 	atomic<idx_t> spillable_bytes {0};
+	//! Once temporary space runs low, all owners resume native aggregation.
+	atomic<bool> stop_deferring {false};
 
 	idx_t GetDemand() const {
 		return spillable_bytes.load() + arena_bytes.load();
@@ -151,6 +153,7 @@ public:
 	                                          optional_ptr<const DataChunk> payload = nullptr);
 	void PublishLiveMemory(const RadixHTGlobalSinkState &gstate);
 	bool TryDeferInput(RadixHTGlobalSinkState &gstate, DataChunk &payload, const unsafe_vector<idx_t> &filter);
+	void ResumeNativeSinkIfNeeded(RadixHTGlobalSinkState &gstate);
 	void SealForDeferredInput(RadixHTGlobalSinkState &gstate);
 	void ReleaseLiveMemory();
 
@@ -182,7 +185,7 @@ public:
 	RadixHTConfig::LocalState partitioning;
 	RadixHTAdaptivity adaptivity;
 
-	//! Group hash for deferred input. Once allocated, this owner cannot insert new native groups.
+	//! Group hash for deferred input. Replay buffered rows before inserting new native groups.
 	unique_ptr<ChunkHasher> raw_hasher;
 
 	//! Native and exported local contributions at their actual widths.

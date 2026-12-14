@@ -216,10 +216,10 @@ void RadixHTLocalSourceState::ExecuteTask(RadixHTGlobalSinkState &sink, RadixHTG
 	}
 }
 
-static void ReplayRawInput(ClientContext &context, GroupedAggregateHashTable &ht, RadixHTRawInput &input,
-                           atomic<idx_t> &combined_chunks) {
+void RadixHTRawInput::Replay(ClientContext &context, GroupedAggregateHashTable &ht,
+                             optional_ptr<atomic<idx_t>> combined_chunks) {
 	const auto hash_column = ht.GetLayout().ColumnCount() - 1;
-	const auto &types = input.data->Types();
+	const auto &types = data->Types();
 	D_ASSERT(hash_column < types.size() && types[hash_column] == LogicalType::HASH);
 	const auto hash_type = types.begin() + NumericCast<vector<LogicalType>::difference_type>(hash_column);
 
@@ -230,9 +230,9 @@ static void ReplayRawInput(ClientContext &context, GroupedAggregateHashTable &ht
 
 	ColumnDataScanState state;
 	DataChunk chunk;
-	input.data->InitializeScan(state);
-	input.data->InitializeScanChunk(chunk);
-	while (input.data->Scan(state, chunk)) {
+	data->InitializeScan(state);
+	data->InitializeScanChunk(chunk);
+	while (data->Scan(state, chunk)) {
 		context.FastInterruptCheck();
 		for (idx_t i = 0; i < groups.ColumnCount(); i++) {
 			groups.data[i].Reference(chunk.data[i]);
@@ -242,8 +242,10 @@ static void ReplayRawInput(ClientContext &context, GroupedAggregateHashTable &ht
 		}
 		groups.SetChildCardinality(chunk.size());
 		payload.SetChildCardinality(chunk.size());
-		ht.AddChunk(groups, chunk.data[hash_column], payload, input.filter);
-		combined_chunks++;
+		ht.AddChunk(groups, chunk.data[hash_column], payload, filter);
+		if (combined_chunks) {
+			(*combined_chunks)++;
+		}
 	}
 }
 
@@ -293,7 +295,7 @@ void RadixHTLocalSourceState::Finalize(RadixHTGlobalSinkState &sink, RadixHTGlob
 		partition.exported_data.clear();
 	}
 	for (auto &input : partition.raw_data) {
-		ReplayRawInput(gstate.context, *ht, input, partition.combined_chunks);
+		input.Replay(gstate.context, *ht, partition.combined_chunks);
 		input.data.reset();
 	}
 	partition.raw_data.clear();
