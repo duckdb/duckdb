@@ -195,13 +195,6 @@ bool ShreddedVector::IsFullyShredded(const Vector &vec) {
 	return false;
 }
 
-const Vector &ShreddedVector::GetRowValidityVector(const Vector &vec) {
-	if (vec.GetVectorType() != VectorType::SHREDDED_VECTOR) {
-		return vec;
-	}
-	return GetShreddedVector(vec);
-}
-
 Vector &ShreddedVector::GetRowValidityVector(Vector &vec) {
 	if (vec.GetVectorType() != VectorType::SHREDDED_VECTOR) {
 		return vec;
@@ -210,7 +203,7 @@ Vector &ShreddedVector::GetRowValidityVector(Vector &vec) {
 }
 
 void VectorIteratorGetShreddedFormat(const Vector &vector, UnifiedVectorFormat &format) {
-	ShreddedVector::GetRowValidityVector(vector).ToUnifiedFormat(format);
+	ShreddedVector::GetShreddedVector(vector).ToUnifiedFormat(format);
 }
 
 } // namespace duckdb
