@@ -2,6 +2,7 @@
 
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
+#include "duckdb/function/table/range.hpp"
 #include "duckdb/planner/operator/logical_cteref.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
 #include "duckdb/parser/constraints/not_null_constraint.hpp"
@@ -221,11 +222,14 @@ const vector<column_binding_set_t> &RelationProperties::GetUniqueSets(LogicalOpe
 }
 
 vector<column_binding_set_t> RelationProperties::ComputeScanUniqueSets(LogicalGet &get) {
-	// the PRIMARY KEY / UNIQUE NOT NULL constraints of a scanned table, if all of their columns are scanned
 	vector<column_binding_set_t> result;
 	// Table-in/out functions need not preserve the multiplicity of their input keys.
+	if (!get.children.empty() || get.GetColumnIds().empty()) {
+		return result;
+	}
 	auto table = get.GetTable();
-	if (!table || !table->IsDuckTable() || !get.children.empty() || get.GetColumnIds().empty()) {
+	const bool integer_range = get.bind_data && RangeTableFunction::IsIntegerRange(get.function);
+	if (!integer_range && (!table || !table->IsDuckTable())) {
 		return result;
 	}
 	unordered_map<idx_t, ColumnBinding> column_bindings;
@@ -236,6 +240,15 @@ vector<column_binding_set_t> RelationProperties::ComputeScanUniqueSets(LogicalGe
 		}
 		column_bindings.emplace(column_index.GetPrimaryIndex(), binding);
 	}
+	// A single integer range or generate_series emits each value at most once.
+	if (integer_range) {
+		auto entry = column_bindings.find(0);
+		if (entry != column_bindings.end()) {
+			result.push_back({entry->second});
+		}
+		return result;
+	}
+	// PRIMARY KEY / UNIQUE NOT NULL constraints, if all of their columns are scanned.
 	auto &columns = table->GetColumns();
 	auto &constraints = table->GetConstraints();
 	unordered_set<idx_t> not_null_columns;

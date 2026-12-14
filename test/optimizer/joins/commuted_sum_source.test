@@ -1,0 +1,44 @@
+# name: test/optimizer/joins/commuted_sum_source.test
+# description: Break ties between observed addend domains using the scan's row count
+# group: [joins]
+
+require parquet
+
+statement ok
+CREATE TABLE tie_a AS SELECT i % 20 AS pos FROM range(100) t(i);
+
+statement ok
+CREATE TABLE tie_c AS SELECT i % 20 AS d FROM range(6000) t(i);
+
+statement ok
+ANALYZE;
+
+statement ok
+COPY (SELECT range AS pos FROM range(6000)) TO '{TEST_DIR}/tie_positions.parquet' (FORMAT PARQUET);
+
+statement ok
+SET explain_output = 'optimized_only';
+
+# Both addends have 20 distinct values. Only tie_c has enough rows to support the Parquet domain.
+foreach first,second tie_a,tie_c tie_c,tie_a
+
+foreach lhs,rhs tie_a.pos,tie_c.d tie_c.d,tie_a.pos
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT count(*)
+FROM {first} CROSS JOIN {second}
+JOIN read_parquet('{TEST_DIR}/tie_positions.parquet') b ON b.pos = {lhs} + {rhs};
+----
+logical_opt	<REGEX>:.*"Join Type":\s*"INNER"[^}]*"Estimated Cardinality":\s*"600000".*
+
+query I
+SELECT count(*)
+FROM {first} CROSS JOIN {second}
+JOIN read_parquet('{TEST_DIR}/tie_positions.parquet') b ON b.pos = {lhs} + {rhs};
+----
+600000
+
+endloop
+
+endloop
