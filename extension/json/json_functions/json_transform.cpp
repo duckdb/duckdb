@@ -15,6 +15,7 @@
 #include "duckdb/common/serializer/deserializer.hpp"
 #include "duckdb/common/types/geometry.hpp"
 #include "duckdb/common/types/value_map.hpp"
+#include "duckdb/function/cast/variant/json_to_variant.hpp"
 #include "json_geojson.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
 #include "duckdb/common/types.hpp"
@@ -1212,6 +1213,9 @@ bool JSONTransform::Transform(yyjson_val *vals[], yyjson_alc *alc, Vector &resul
 		return TransformValueIntoUnion(vals, alc, result, count, options);
 	case LogicalTypeId::ARRAY:
 		return TransformArrayToArray(vals, alc, result, count, options);
+	case LogicalTypeId::VARIANT:
+		// read the JSON values directly into the (unshredded) VARIANT
+		return variant::ConvertJSONValuesToVariant(vals, count, result);
 	default:
 		throw NotImplementedException("Cannot read a value of type %s from a json file", result_type.ToString());
 	}

@@ -38,6 +38,31 @@ static inline LogicalType RemoveDuplicateStructKeys(const LogicalType &type, con
 	}
 }
 
+//! Replaces objects that were inferred, also nested ones, with VARIANT
+static LogicalType InferObjectAsVariant(const LogicalType &type) {
+	switch (type.id()) {
+	case LogicalTypeId::STRUCT:
+	case LogicalTypeId::MAP:
+		return LogicalType::VARIANT();
+	case LogicalTypeId::LIST:
+		return LogicalType::LIST(InferObjectAsVariant(ListType::GetChildType(type)));
+	case LogicalTypeId::ARRAY:
+		return LogicalType::ARRAY(InferObjectAsVariant(ArrayType::GetChildType(type)), ArrayType::GetSize(type));
+	default:
+		return type.IsJSONType() ? LogicalType::VARIANT() : type;
+	}
+}
+
+//! The type of a column that auto-detection inferred as 'type'
+static LogicalType InferColumnType(const JSONReaderOptions &options, const LogicalType &type) {
+	if (!options.InferObjectAsVariant()) {
+		return RemoveDuplicateStructKeys(type, options.ignore_errors);
+	}
+	//! Every object becomes a VARIANT, which can hold keys that only differ in case, so the duplicate-key check
+	//! that the inferred STRUCT needs does not apply
+	return InferObjectAsVariant(type);
+}
+
 struct AutoDetectState {
 	AutoDetectState(ClientContext &context_p, JSONScanData &json_data_p, const vector<OpenFileInfo> &files,
 	                vector<shared_ptr<JSONReader>> &sampled_readers_p, MutableDateFormatMap &date_format_map)
@@ -177,12 +202,13 @@ static bool IsGeoJSONFeatureType(const LogicalType &type) {
 //! every member of "properties" becomes a column of its own.
 //! The Feature's own members are emitted first, so that a property of the same name is the one that gets
 //! deduplicated by the usual column name collision handling.
-static void UnnestGeoJSONFeature(const LogicalType &type, const bool ignore_errors, vector<LogicalType> &return_types,
-                                 vector<Identifier> &names, vector<JSONFeatureColumn> &feature_columns) {
+static void UnnestGeoJSONFeature(const JSONReaderOptions &options, const LogicalType &type,
+                                 vector<LogicalType> &return_types, vector<Identifier> &names,
+                                 vector<JSONFeatureColumn> &feature_columns) {
 	const auto add_column = [&](const Identifier &name, const LogicalType &column_type, const bool from_properties,
 	                            string key) {
 		names.emplace_back(name);
-		return_types.emplace_back(RemoveDuplicateStructKeys(column_type, ignore_errors));
+		return_types.emplace_back(InferColumnType(options, column_type));
 		feature_columns.push_back(JSONFeatureColumn {from_properties, std::move(key)});
 	};
 
@@ -307,7 +333,7 @@ void JSONScan::StructureToColumns(ClientContext &context, JSONReaderOptions &opt
 
 	if (options.record_type == JSONRecordType::FEATURES) {
 		if (names.empty()) {
-			UnnestGeoJSONFeature(type, options.ignore_errors, return_types, names, feature_columns);
+			UnnestGeoJSONFeature(options, type, return_types, names, feature_columns);
 		} else {
 			// COPY - we already have names/types, but we still need to know where each of them is read from
 			BindGeoJSONFeatureColumns(type, names, feature_columns);
@@ -327,7 +353,7 @@ void JSONScan::StructureToColumns(ClientContext &context, JSONReaderOptions &opt
 			return_types.reserve(child_types.size());
 			names.reserve(child_types.size());
 			for (auto &child_type : child_types) {
-				return_types.emplace_back(RemoveDuplicateStructKeys(child_type.second, options.ignore_errors));
+				return_types.emplace_back(InferColumnType(options, child_type.second));
 				names.emplace_back(child_type.first);
 			}
 		} else {
@@ -336,7 +362,7 @@ void JSONScan::StructureToColumns(ClientContext &context, JSONReaderOptions &opt
 		}
 	} else {
 		D_ASSERT(options.record_type == JSONRecordType::VALUES);
-		return_types.emplace_back(RemoveDuplicateStructKeys(type, options.ignore_errors));
+		return_types.emplace_back(InferColumnType(options, type));
 		// Newline-delimited bare geometries produce a single GEOMETRY column, which "json" would be a poor name for
 		names.emplace_back(type.id() == LogicalTypeId::GEOMETRY ? "geometry" : "json");
 	}

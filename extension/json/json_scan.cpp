@@ -67,7 +67,7 @@ JSONScanGlobalState::JSONScanGlobalState(ClientContext &context, const JSONScanD
 }
 
 JSONScanLocalState::JSONScanLocalState(ClientContext &context, JSONScanGlobalState &gstate)
-    : scan_state(context, gstate.allocator, gstate.buffer_capacity) {
+    : transform_options(gstate.transform_options), scan_state(context, gstate.allocator, gstate.buffer_capacity) {
 }
 
 JSONGlobalTableFunctionState::JSONGlobalTableFunctionState(ClientContext &context, const JSONScanData &json_data,
@@ -150,7 +150,8 @@ void JSONScan::AddReadJSONParameters(TableFunction &table_function) {
 		    .Add("records", LogicalType::ANY)
 		    .Add("array", LogicalType::BOOLEAN)
 		    .Add("maximum_sample_files", LogicalType::BIGINT)
-		    .Add("case_insensitive_keys", LogicalType::BOOLEAN);
+		    .Add("case_insensitive_keys", LogicalType::BOOLEAN)
+		    .Add("infer_object", LogicalType::VARCHAR);
 	});
 }
 
@@ -357,6 +358,14 @@ bool JSONScan::ParseOption(ClientContext &context, const Identifier &key, const 
 	}
 	if (key == "case_insensitive_keys") {
 		options.case_insensitive_keys = BooleanValue::Get(value);
+		return true;
+	}
+	if (key == "infer_object") {
+		auto arg = StringUtil::Lower(StringValue::Get(value));
+		if (arg != "variant") {
+			throw BinderException("infer_object must be 'variant', not '%s'", arg);
+		}
+		options.infer_object = JSONInferObject::VARIANT;
 		return true;
 	}
 	return false;

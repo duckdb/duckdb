@@ -1,0 +1,405 @@
+# name: test/sql/json/table/read_json_infer_object_variant.test
+# description: Test the infer_object read option
+# group: [table]
+
+require json
+
+# objects are inferred as VARIANT, scalars are unaffected
+query IIII
+SELECT typeof(id), typeof(obj), typeof(arr), typeof(name) FROM read_json_auto('{DATA_DIR}/json/infer_object_variant.ndjson', infer_object='variant') LIMIT 1
+----
+BIGINT	VARIANT	VARIANT[]	VARCHAR
+
+# without the option the same file is inferred as STRUCT
+query IIII
+SELECT typeof(id), typeof(obj), typeof(arr), typeof(name) FROM read_json_auto('{DATA_DIR}/json/infer_object_variant.ndjson') LIMIT 1
+----
+BIGINT	STRUCT(a BIGINT, b VARCHAR)	STRUCT(c BIGINT)[]	VARCHAR
+
+query IIII
+SELECT id, obj::VARCHAR, arr::VARCHAR, name FROM read_json_auto('{DATA_DIR}/json/infer_object_variant.ndjson', infer_object='variant') ORDER BY id
+----
+1	{'a': 1, 'b': x}	[{'c': 2}]	row1
+2	{'a': 2, 'b': y}	[]	row2
+3	{'a': 3}	[{'c': 4}, {'c': 5}]	row3
+4	NULL	NULL	row4
+5	NULL	[{'c': 6}]	row5
+
+query II
+SELECT variant_typeof(obj), variant_typeof(arr[1]) FROM read_json_auto('{DATA_DIR}/json/infer_object_variant.ndjson', infer_object='variant') WHERE id = 1
+----
+OBJECT(a, b)	OBJECT(c)
+
+# nested objects stay VARIANT, also when they are several levels deep
+query III
+SELECT typeof(o), typeof(l), o.a.b.c::VARCHAR FROM read_json_auto('{DATA_DIR}/json/infer_object_variant_nested.ndjson', infer_object='variant') WHERE id = 1
+----
+VARIANT	VARIANT[]	1
+
+query III
+SELECT id, o::VARCHAR, l::VARCHAR FROM read_json_auto('{DATA_DIR}/json/infer_object_variant_nested.ndjson', infer_object='variant') ORDER BY id
+----
+1	{'a': {'b': {'c': 1}}, 's': x}	[{'d': 2}]
+2	{'a': {'b': {'c': 2}}, 's': y}	[]
+3	NULL	NULL
+
+# values that are inferred as JSON become VARIANT as well
+query II
+SELECT typeof(x), x::VARCHAR FROM read_json_auto('{DATA_DIR}/json/infer_object_variant_mixed.ndjson', infer_object='variant') WHERE id = 1
+----
+VARIANT	{'a': 1}
+
+query II
+SELECT variant_typeof(x), x::VARCHAR FROM read_json_auto('{DATA_DIR}/json/infer_object_variant_mixed.ndjson', infer_object='variant') WHERE id = 2
+----
+ARRAY(2)	[1, 2]
+
+# reading objects directly into a VARIANT column also works
+query II
+SELECT obj::VARCHAR, variant_typeof(obj) FROM read_json('{DATA_DIR}/json/infer_object_variant.ndjson', columns = {id: 'BIGINT', obj: 'VARIANT', arr: 'VARIANT[]', name: 'VARCHAR'}) WHERE id = 1
+----
+{'a': 1, 'b': x}	OBJECT(a, b)
+
+# explicit types are not overridden by the option
+query II
+SELECT typeof(obj), typeof(arr) FROM read_json('{DATA_DIR}/json/infer_object_variant.ndjson', columns = {obj: 'STRUCT(a BIGINT, b VARCHAR)', arr: 'STRUCT(c BIGINT)[]'}, infer_object='variant') LIMIT 1
+----
+STRUCT(a BIGINT, b VARCHAR)	STRUCT(c BIGINT)[]
+
+# objects that inference turns into a MAP become VARIANT as well
+statement ok
+COPY (SELECT * FROM (VALUES
+	('{"o":{"a":1,"b":2,"c":3}}'),
+	('{"o":{"a":4,"d":5,"e":6}}')
+) t(line)) TO '{TEST_DIR}/infer_object_variant_map.ndjson' (FORMAT CSV, HEADER false, QUOTE '', ESCAPE '');
+
+query I
+SELECT typeof(o) FROM read_json('{TEST_DIR}/infer_object_variant_map.ndjson', map_inference_threshold=2) LIMIT 1
+----
+MAP(VARCHAR, BIGINT)
+
+query I
+SELECT typeof(o) FROM read_json('{TEST_DIR}/infer_object_variant_map.ndjson', map_inference_threshold=2, infer_object='variant') LIMIT 1
+----
+VARIANT
+
+query II
+SELECT variant_typeof(o), variant_extract(o, 'd')::BIGINT FROM read_json('{TEST_DIR}/infer_object_variant_map.ndjson', map_inference_threshold=2, infer_object='variant') ORDER BY 1
+----
+OBJECT(a, b, c)	NULL
+OBJECT(a, d, e)	5
+
+# an explicit MAP of VARIANT and an explicit VARIANT array are read directly
+statement ok
+COPY (SELECT '{"m":{"a":{"x":1}},"l":[{"x":1},{"y":2}]}' AS line) TO '{TEST_DIR}/infer_object_variant_targets.ndjson' (FORMAT CSV, HEADER false, QUOTE '', ESCAPE '');
+
+query III
+SELECT typeof(m), typeof(l), variant_typeof(m['a']) FROM read_json('{TEST_DIR}/infer_object_variant_targets.ndjson', columns = {m: 'MAP(VARCHAR, VARIANT)', l: 'VARIANT[2]'})
+----
+MAP(VARCHAR, VARIANT)	VARIANT[2]	OBJECT(x)
+
+query II
+SELECT variant_typeof(l[1]), variant_typeof(l[2]) FROM read_json('{TEST_DIR}/infer_object_variant_targets.ndjson', columns = {m: 'MAP(VARCHAR, VARIANT)', l: 'VARIANT[2]'})
+----
+OBJECT(x)	OBJECT(y)
+
+# with records = false every document value itself becomes one VARIANT
+query II
+SELECT typeof(json), variant_extract(json, 'id')::BIGINT FROM read_json('{DATA_DIR}/json/infer_object_variant.ndjson', records = false, infer_object = 'variant') ORDER BY 2
+----
+VARIANT	1
+VARIANT	2
+VARIANT	3
+VARIANT	4
+VARIANT	5
+
+# COPY ... FROM reads into a VARIANT column too
+statement ok
+CREATE TABLE copy_variant (id BIGINT, obj VARIANT, arr VARIANT[], name VARCHAR);
+
+statement ok
+COPY copy_variant FROM '{DATA_DIR}/json/infer_object_variant.ndjson' (FORMAT json);
+
+query III
+SELECT count(*), count(obj), typeof(any_value(obj)) FROM copy_variant
+----
+5	3	VARIANT
+
+query II
+SELECT id, obj::VARCHAR FROM copy_variant ORDER BY id
+----
+1	{'a': 1, 'b': x}
+2	{'a': 2, 'b': y}
+3	{'a': 3}
+4	NULL
+5	NULL
+
+# numbers follow the VARIANT integer rules: signed, unsigned and double
+query II
+SELECT i::VARCHAR, variant_typeof(i) FROM read_json('{DATA_DIR}/json/infer_object_variant_numbers.ndjson', columns = {i: 'VARIANT'}) ORDER BY i
+----
+-9223372036854775808	INT64
+1	UINT64
+
+query II
+SELECT u::VARCHAR, variant_typeof(u) FROM read_json('{DATA_DIR}/json/infer_object_variant_numbers.ndjson', columns = {u: 'VARIANT'}) ORDER BY u
+----
+2	UINT64
+18446744073709551615	UINT64
+
+query II
+SELECT d::VARCHAR, variant_typeof(d) FROM read_json('{DATA_DIR}/json/infer_object_variant_numbers.ndjson', columns = {d: 'VARIANT'}) ORDER BY d
+----
+1.5	DOUBLE
+2.5	DOUBLE
+
+# integers that do not fit a 64-bit integer are read as doubles
+query II
+SELECT bn::VARCHAR, variant_typeof(bn) FROM read_json('{DATA_DIR}/json/infer_object_variant_numbers.ndjson', columns = {bn: 'VARIANT'}) ORDER BY bn
+----
+3	UINT64
+1.8446744073709552e+19	DOUBLE
+
+# a DECIMAL keeps the numbers of the document as text (YYJSON_READ_NUMBER_AS_RAW), which must not change how
+# the numbers of a VARIANT column are read: they are still the integers they were written as
+query III
+WITH t AS (SELECT from_json('{"d": 1.25, "v": 9007199254740993}', '{"d": "DECIMAL(4,2)", "v": "VARIANT"}') AS r)
+SELECT r.d, variant_typeof(r.v), r.v::VARCHAR FROM t
+----
+1.25	UINT64	9007199254740993
+
+query III
+SELECT d, variant_typeof(u), u::VARCHAR
+FROM read_json('{DATA_DIR}/json/infer_object_variant_numbers.ndjson', columns = {d: 'DECIMAL(4,2)', u: 'VARIANT'})
+WHERE d = 1.5
+----
+1.50	UINT64	18446744073709551615
+
+# numbers that do not fit a 64-bit integer stay doubles, also when they are kept as text
+query II
+SELECT variant_typeof(bn), bn::VARCHAR
+FROM read_json('{DATA_DIR}/json/infer_object_variant_numbers.ndjson', columns = {d: 'DECIMAL(4,2)', bn: 'VARIANT'})
+WHERE d = 1.5
+----
+DOUBLE	1.8446744073709552e+19
+
+# the option works for read_json and for multiple files at once
+query II
+SELECT count(*), typeof(any_value(obj)) FROM read_json(['{DATA_DIR}/json/infer_object_variant.ndjson', '{DATA_DIR}/json/infer_object_variant.ndjson'], infer_object='variant')
+----
+10	VARIANT
+
+# the value is case insensitive
+query I
+SELECT typeof(obj) FROM read_json_auto('{DATA_DIR}/json/infer_object_variant.ndjson', infer_object='VARIANT') LIMIT 1
+----
+VARIANT
+
+# prepared statements work too
+statement ok
+PREPARE p AS SELECT typeof(obj) FROM read_json_auto('{DATA_DIR}/json/infer_object_variant.ndjson', infer_object='variant') LIMIT 1
+
+query I
+EXECUTE p
+----
+VARIANT
+
+# unknown values are rejected
+statement error
+SELECT * FROM read_json_auto('{DATA_DIR}/json/infer_object_variant.ndjson', infer_object='nope')
+----
+Binder Error: infer_object must be 'variant', not 'nope'
+
+statement error
+SELECT * FROM read_json('{DATA_DIR}/json/infer_object_variant.ndjson', infer_object='struct')
+----
+Binder Error: infer_object must be 'variant', not 'struct'
+
+# the option does not change the inferred scalars
+query IIII
+SELECT typeof(i), typeof(u), typeof(d), typeof(bn) FROM read_json_auto('{DATA_DIR}/json/infer_object_variant_numbers.ndjson', infer_object='variant') LIMIT 1
+----
+HUGEINT	HUGEINT	DOUBLE	DOUBLE
+
+# values that do not match the inferred type are kept as they are instead of being cast to it
+query III
+SELECT id, o::VARCHAR, m::VARCHAR FROM read_json_auto('{DATA_DIR}/json/infer_object_variant_mismatch.ndjson', sample_size=1, infer_object='variant') ORDER BY id
+----
+1	{'a': 1, 'b': x, 'l': [1, 2]}	{'k': {'n': 1}}
+2	{'a': true, 'b': 2, 'l': [3, four]}	{'k': [1, 2]}
+3	{'a': 1.75, 'b': NULL, 'l': not a list}	{'k': {'n': deep}}
+4	{'a': [1, 2], 'l': {'x': 1}}	{}
+5	{}	NULL
+6	{'c': new key}	NULL
+7	NULL	NULL
+
+# the typed values keep their own type, they are not converted to the inferred one
+query III
+SELECT variant_typeof(o.a), variant_typeof(o.b), variant_typeof(o.l[2]) FROM read_json_auto('{DATA_DIR}/json/infer_object_variant_mismatch.ndjson', sample_size=1, infer_object='variant') WHERE id = 2
+----
+BOOL_TRUE	UINT64	VARCHAR
+
+# an empty object does not get the keys of the inferred type
+query II
+SELECT o::VARCHAR, variant_typeof(o) FROM read_json_auto('{DATA_DIR}/json/infer_object_variant_mismatch.ndjson', sample_size=1, infer_object='variant') WHERE id = 5
+----
+{}	OBJECT()
+
+# files with a different structure do not get the keys of the other files
+query II
+SELECT id, o::VARCHAR FROM read_json_auto(['{DATA_DIR}/json/infer_object_variant_cols1.ndjson', '{DATA_DIR}/json/infer_object_variant_cols2.ndjson'], sample_size=1, infer_object='variant') ORDER BY id
+----
+1	{'a': 1, 'c': 3}
+2	{'a': 2, 'c': 4}
+3	{'b': x, 'd': true}
+4	{'b': y, 'd': false}
+
+# a VARIANT holds keys that only differ in case, so the duplicate-key check of the inferred type is skipped for it
+statement ok
+COPY (SELECT '{"o":{"a":1,"A":2}}' AS c) TO '{TEST_DIR}/infer_object_variant_case_keys.ndjson' (FORMAT CSV, HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT variant_extract(o, 'a')::BIGINT, variant_extract(o, 'A')::BIGINT FROM read_json('{TEST_DIR}/infer_object_variant_case_keys.ndjson', infer_object='variant')
+----
+1	2
+
+# the values are the same as for an explicitly declared VARIANT column
+query I
+SELECT count(*) FROM (
+	(SELECT o FROM read_json('{TEST_DIR}/infer_object_variant_case_keys.ndjson', infer_object='variant'))
+	EXCEPT ALL
+	(SELECT o FROM read_json('{TEST_DIR}/infer_object_variant_case_keys.ndjson', columns={'o': 'VARIANT'}))
+)
+----
+0
+
+# the option also applies to the properties of GeoJSON features
+statement ok
+COPY (SELECT '{"type":"FeatureCollection","features":[{"type":"Feature","geometry":{"type":"Point","coordinates":[1,2]},"properties":{"name":"alpha","meta":{"k":1,"s":"x"}}},{"type":"Feature","geometry":null,"properties":{"name":"beta"}}]}' AS c) TO '{TEST_DIR}/infer_object_variant.geojson' (FORMAT CSV, HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM read_json('{TEST_DIR}/infer_object_variant.geojson'))
+----
+geometry	GEOMETRY
+name	VARCHAR
+meta	STRUCT(k BIGINT, s VARCHAR)
+
+query II
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM read_json('{TEST_DIR}/infer_object_variant.geojson', infer_object='variant'))
+----
+geometry	GEOMETRY
+name	VARCHAR
+meta	VARIANT
+
+# a feature without a properties.meta object reads meta as SQL NULL
+query ITI
+SELECT name, variant_typeof(meta), CAST(meta IS NULL AS INTEGER) FROM read_json('{TEST_DIR}/infer_object_variant.geojson', infer_object='variant') ORDER BY name
+----
+alpha	OBJECT(k, s)	0
+beta	VARIANT_NULL	1
+
+# GeoJSON properties that do not match the sample are kept instead of failing the read
+statement ok
+COPY (SELECT * FROM (VALUES
+	('{"type":"Feature","geometry":{"type":"Point","coordinates":[1,2]},"properties":{"o":{"a":1}}}'),
+	('{"type":"Feature","geometry":{"type":"Point","coordinates":[3,4]},"properties":{"o":{"a":"text"}}}')
+) t(line)) TO '{TEST_DIR}/infer_object_variant.geojsonl' (FORMAT CSV, HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT o::VARCHAR, variant_typeof(o.a) FROM read_json('{TEST_DIR}/infer_object_variant.geojsonl', sample_size=1, infer_object='variant') ORDER BY 1
+----
+{'a': 1}	UINT64
+{'a': text}	VARCHAR
+
+# GeoJSON properties that inference turns into a MAP become one VARIANT column
+statement ok
+COPY (SELECT * FROM (VALUES
+	('{"type":"Feature","geometry":{"type":"Point","coordinates":[1,2]},"properties":{"a":1,"b":2,"c":3}}'),
+	('{"type":"Feature","geometry":{"type":"Point","coordinates":[3,4]},"properties":{"a":4,"d":5,"e":6}}')
+) t(line)) TO '{TEST_DIR}/infer_object_variant_properties.geojsonl' (FORMAT CSV, HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM read_json('{TEST_DIR}/infer_object_variant_properties.geojsonl', map_inference_threshold=2))
+----
+geometry	GEOMETRY
+properties	MAP(VARCHAR, BIGINT)
+
+query II
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM read_json('{TEST_DIR}/infer_object_variant_properties.geojsonl', map_inference_threshold=2, infer_object='variant'))
+----
+geometry	GEOMETRY
+properties	VARIANT
+
+query II
+SELECT variant_typeof(properties), variant_extract(properties, 'd')::BIGINT FROM read_json('{TEST_DIR}/infer_object_variant_properties.geojsonl', map_inference_threshold=2, infer_object='variant') ORDER BY 1
+----
+OBJECT(a, b, c)	NULL
+OBJECT(a, d, e)	5
+
+# scalars of GeoJSON features are unaffected
+query II
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM read_json('{DATA_DIR}/json/geojson/features.geojson', infer_object='variant'))
+----
+geometry	GEOMETRY
+name	VARCHAR
+pop	BIGINT
+area	DOUBLE
+
+# reading more than one vector batch must convert every batch to VARIANT
+statement ok
+COPY (SELECT json_object('a', i, 'v', CASE WHEN i % 1000 = 0 THEN to_json('text') ELSE to_json(i) END) AS o FROM range(3000) t(i)) TO '{TEST_DIR}/infer_object_variant_batches.ndjson' (FORMAT json, ARRAY false)
+
+query II
+SELECT count(*), count(DISTINCT o) FROM read_json_auto('{TEST_DIR}/infer_object_variant_batches.ndjson', sample_size=100, infer_object='variant')
+----
+3000	3000
+
+# values of different types in the same column are kept as they are
+query ITT
+SELECT variant_extract(o, 'a')::BIGINT, variant_typeof(o.v), variant_extract(o, 'v')::VARCHAR FROM read_json_auto('{TEST_DIR}/infer_object_variant_batches.ndjson', sample_size=100, infer_object='variant') WHERE variant_extract(o, 'a')::BIGINT IN (0, 1, 2000, 2049) ORDER BY 1
+----
+0	VARCHAR	text
+1	UINT64	1
+2000	VARCHAR	text
+2049	UINT64	2049
+
+# the VARIANT values do not depend on how many batches they were read in
+query I
+SELECT count(*) FROM ((SELECT o FROM read_json_auto('{TEST_DIR}/infer_object_variant_batches.ndjson', sample_size=100, infer_object='variant')) EXCEPT ALL (SELECT o::VARIANT FROM read_json_auto('{TEST_DIR}/infer_object_variant_batches.ndjson', columns={'o':'JSON'})))
+----
+0
+
+statement ok
+CREATE TABLE batches AS SELECT o FROM read_json_auto('{TEST_DIR}/infer_object_variant_batches.ndjson', sample_size=100, infer_object='variant')
+
+statement ok
+CHECKPOINT
+
+query III
+SELECT count(*), count(DISTINCT o), count(*) FILTER (WHERE variant_typeof(o) = 'OBJECT(a, v)') FROM batches
+----
+3000	3000	3000
+
+# a list of more than 2048 objects in one row spans several vectors
+statement ok
+COPY (SELECT to_json({'l': list({'i': i})}) AS line FROM range(3000) t(i)) TO '{TEST_DIR}/infer_object_variant_long_list.ndjson' (FORMAT CSV, HEADER false, QUOTE '', ESCAPE '');
+
+query I
+SELECT count(*) FROM read_json('{TEST_DIR}/infer_object_variant_long_list.ndjson', infer_object='variant')
+----
+1
+
+query III
+SELECT variant_extract(l[1], 'i')::BIGINT, variant_extract(l[3000], 'i')::BIGINT, len(l) FROM read_json('{TEST_DIR}/infer_object_variant_long_list.ndjson', infer_object='variant')
+----
+0	2999	3000
+
+query II
+SELECT count(*), sum(variant_extract(u.v, 'i')::BIGINT) FROM read_json('{TEST_DIR}/infer_object_variant_long_list.ndjson', infer_object='variant'), LATERAL unnest(l) AS u(v)
+----
+3000	4498500
+
+query I
+SELECT variant_typeof(l[1]) FROM read_json('{TEST_DIR}/infer_object_variant_long_list.ndjson', infer_object='variant')
+----
+OBJECT(i)
