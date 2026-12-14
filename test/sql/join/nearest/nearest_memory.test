@@ -1,0 +1,29 @@
+# name: test/sql/join/nearest/nearest_memory.test
+# description: The fallback plan of a NEAREST BY join does not materialize the columns of every pair
+# group: [nearest]
+
+statement ok
+SET memory_limit='300MB';
+
+statement ok
+SET temp_directory='';
+
+statement ok
+CREATE TABLE q AS
+SELECT i AS id, list_transform(range(256), lambda x: ((hash(i * 1000 + x) % 1000)::FLOAT / 1000))::FLOAT[256] AS e
+FROM range(50) t(i);
+
+statement ok
+CREATE TABLE t AS
+SELECT i AS id, list_transform(range(256), lambda x: ((hash(i * 1000 + x + 7) % 1000)::FLOAT / 1000))::FLOAT[256] AS e
+FROM range(2000) t(i);
+
+query II
+SELECT count(*), sum(q.id) FROM q JOIN t NEAREST 10 BY DISTANCE abs(q.e[1] - t.e[1]);
+----
+500	12250
+
+query II
+SELECT count(*), sum(q.id) FROM q LEFT JOIN t NEAREST 10 BY SIMILARITY abs(q.e[1] - t.e[1]);
+----
+500	12250
