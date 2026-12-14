@@ -20,21 +20,24 @@ namespace variant {
 
 using namespace duckdb_yyjson; // NOLINT
 
-namespace {
-
-static inline string_t GetString(yyjson_val *val) {
-	return string_t(unsafe_yyjson_get_str(val), NumericCast<uint32_t>(unsafe_yyjson_get_len(val)));
-}
-
 //! The flags JSON documents are read with: numbers that do not fit the default flags are kept as text
+//! Also used by 'JSONCommon' (json extension), so that every JSON to type conversion agrees on number types
 static constexpr auto JSON_READ_FLAG =
     YYJSON_READ_ALLOW_INF_AND_NAN | YYJSON_READ_ALLOW_TRAILING_COMMAS | YYJSON_READ_BIGNUM_AS_RAW;
 
 //! Parses a number kept as text as the default flags would have; false if those keep it as text too (big numbers)
+static inline bool ReadRawNumber(const char *str, yyjson_val &number) {
+	return yyjson_read_number(str, &number, JSON_READ_FLAG, nullptr, nullptr) && !unsafe_yyjson_is_raw(&number);
+}
 static inline bool ReadRawNumber(yyjson_val *val, yyjson_val &number) {
 	D_ASSERT(unsafe_yyjson_is_raw(val));
-	return yyjson_read_number(unsafe_yyjson_get_str(val), &number, JSON_READ_FLAG, nullptr, nullptr) &&
-	       !unsafe_yyjson_is_raw(&number);
+	return ReadRawNumber(unsafe_yyjson_get_str(val), number);
+}
+
+namespace {
+
+static inline string_t GetString(yyjson_val *val) {
+	return string_t(unsafe_yyjson_get_str(val), NumericCast<uint32_t>(unsafe_yyjson_get_len(val)));
 }
 
 struct JSONObjectEntry {

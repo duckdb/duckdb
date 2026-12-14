@@ -223,12 +223,12 @@ geometry	GEOMETRY
 name	VARCHAR
 meta	VARIANT
 
-# a feature without a properties.meta object is read as an empty VARIANT
-query II
-SELECT name, variant_typeof(meta) FROM read_json('{TEST_DIR}/infer_object_variant.geojson', infer_object='variant') ORDER BY name
+# a feature without a properties.meta object reads meta as SQL NULL
+query ITB
+SELECT name, variant_typeof(meta), meta IS NULL FROM read_json('{TEST_DIR}/infer_object_variant.geojson', infer_object='variant') ORDER BY name
 ----
-alpha	OBJECT(k, s)
-beta	VARIANT_NULL
+alpha	OBJECT(k, s)	false
+beta	VARIANT_NULL	true
 
 # GeoJSON properties that do not match the sample are kept instead of failing the read
 statement ok

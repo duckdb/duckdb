@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/common/operator/cast_operators.hpp"
+#include "duckdb/function/cast/variant/json_to_variant.hpp"
 #include "yyjson.hpp"
 
 using namespace duckdb_yyjson; // NOLINT
@@ -136,8 +137,9 @@ public:
 	//! Maximum recursion depth for recursive functions
 	static constexpr idx_t MAX_RECURSION_DEPTH = 128;
 	//! Read/Write flags
-	static constexpr auto READ_FLAG =
-	    YYJSON_READ_ALLOW_INF_AND_NAN | YYJSON_READ_ALLOW_TRAILING_COMMAS | YYJSON_READ_BIGNUM_AS_RAW;
+	//! The read flags and the helper that re-parses numbers kept as text live in core ('json_to_variant.hpp'), so that
+	//! typed and VARIANT conversions cannot disagree on number types
+	static constexpr auto READ_FLAG = variant::JSON_READ_FLAG;
 	static constexpr auto READ_STOP_FLAG = READ_FLAG | YYJSON_READ_STOP_WHEN_DONE;
 	static constexpr auto READ_INSITU_FLAG = READ_STOP_FLAG | YYJSON_READ_INSITU;
 	static constexpr auto WRITE_FLAG = YYJSON_WRITE_ALLOW_INF_AND_NAN;
@@ -150,11 +152,10 @@ public:
 	static yyjson_read_flag GetReadFlag(yyjson_read_flag flag, bool numbers_as_raw);
 	//! Parses a number kept as text as the default flags would have; false if those keep it as text too (big numbers)
 	static inline bool ReadRawNumber(const char *str, yyjson_val &number) {
-		return yyjson_read_number(str, &number, READ_FLAG, nullptr, nullptr) && !unsafe_yyjson_is_raw(&number);
+		return variant::ReadRawNumber(str, number);
 	}
 	static inline bool ReadRawNumber(yyjson_val *val, yyjson_val &number) {
-		D_ASSERT(unsafe_yyjson_is_raw(val));
-		return ReadRawNumber(unsafe_yyjson_get_str(val), number);
+		return variant::ReadRawNumber(val, number);
 	}
 
 public:
