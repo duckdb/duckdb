@@ -735,6 +735,26 @@ void DependencyManager::ReorderEntries(catalog_entry_vector_t &entries, CatalogT
 	entries = reordered;
 }
 
+// Returns whether this alter is permitted when other catalog entries depend on the target object.
+static bool AlterAllowsDependents(const AlterInfo &alter_info) {
+	switch (alter_info.type) {
+	case AlterType::ALTER_TABLE:
+		switch (alter_info.Cast<AlterTableInfo>().alter_table_type) {
+		case AlterTableType::FOREIGN_KEY_CONSTRAINT:
+		case AlterTableType::ADD_COLUMN:
+		case AlterTableType::SET_DEFAULT:
+			return true;
+		default:
+			return false;
+		}
+	case AlterType::SET_COLUMN_COMMENT:
+	case AlterType::SET_COMMENT:
+		return true;
+	default:
+		return false;
+	}
+}
+
 void DependencyManager::AlterObject(CatalogTransaction transaction, CatalogEntry &old_obj, CatalogEntry &new_obj,
                                     AlterInfo &alter_info) {
 	if (IsSystemEntry(new_obj)) {
@@ -745,64 +765,55 @@ void DependencyManager::AlterObject(CatalogTransaction transaction, CatalogEntry
 
 	const auto old_info = GetLookupProperties(old_obj);
 	const auto new_info = GetLookupProperties(new_obj);
+	const bool identity_changed = !(old_info == new_info);
+	const bool allows_dependents = AlterAllowsDependents(alter_info);
 
 	vector<DependencyInfo> dependencies;
-	// Other entries that depend on us
-	ScanDependents(transaction, old_info, [&](DependencyEntry &dep) {
-		// It makes no sense to have a schema depend on anything
-		D_ASSERT(dep.EntryInfo().type != CatalogType::SCHEMA_ENTRY);
+	if (identity_changed || !allows_dependents) {
+		const bool renames_owning_table =
+		    alter_info.type == AlterType::ALTER_TABLE &&
+		    alter_info.Cast<AlterTableInfo>().alter_table_type == AlterTableType::RENAME_TABLE;
+		// Other entries that depend on us
+		ScanDependents(transaction, old_info, [&](DependencyEntry &dep) {
+			// It makes no sense to have a schema depend on anything
+			D_ASSERT(dep.EntryInfo().type != CatalogType::SCHEMA_ENTRY);
 
-		bool disallow_alter = true;
-		switch (alter_info.type) {
-		case AlterType::ALTER_TABLE: {
-			auto &alter_table = alter_info.Cast<AlterTableInfo>();
-			switch (alter_table.alter_table_type) {
-			case AlterTableType::FOREIGN_KEY_CONSTRAINT: {
-				// These alters are made as part of a CREATE or DROP table statement when a foreign key column is
-				// present either adding or removing a reference to the referenced primary key table
-				disallow_alter = false;
-				break;
-			}
-			case AlterTableType::ADD_COLUMN:
-			case AlterTableType::SET_DEFAULT: {
-				disallow_alter = false;
-				break;
-			}
-			default:
-				break;
-			}
-			break;
-		}
-		case AlterType::SET_COLUMN_COMMENT:
-		case AlterType::SET_COMMENT: {
-			disallow_alter = false;
-			break;
-		}
-		default:
-			break;
-		}
-
-		bool renames_owning_table = alter_info.type == AlterType::ALTER_TABLE &&
-		                            alter_info.Cast<AlterTableInfo>().alter_table_type == AlterTableType::RENAME_TABLE;
-		if (dep.EntryInfo().type == CatalogType::TRIGGER_ENTRY && !dep.Dependent().flags.IsAlterBlocking() &&
-		    !renames_owning_table) {
 			// a trigger does not prevent altering the table it is defined on unless its body reads from it too
 			// or the table is being renamed (its stored identity is keyed on the table's name)
-			disallow_alter = false;
-		}
-		if (disallow_alter) {
-			throw DependencyException("Cannot alter entry %s because there are entries that "
-			                          "depend on it.",
-			                          old_obj.name);
-		}
+			const bool exempt_trigger = dep.EntryInfo().type == CatalogType::TRIGGER_ENTRY &&
+			                            !dep.Dependent().flags.IsAlterBlocking() && !renames_owning_table;
+			if (!allows_dependents && !exempt_trigger) {
+				throw DependencyException("Cannot alter entry %s because there are entries that "
+				                          "depend on it.",
+				                          old_obj.name);
+			}
+			if (identity_changed) {
+				auto dep_info = DependencyInfo::FromDependent(dep);
+				dep_info.subject.entry = new_info;
+				dependencies.emplace_back(dep_info);
+			}
+		});
+	}
 
-		auto dep_info = DependencyInfo::FromDependent(dep);
-		dep_info.subject.entry = new_info;
-		dependencies.emplace_back(dep_info);
-	});
+	bool has_new_dependencies = alter_info.new_dependencies.get();
+	if (!identity_changed) {
+		if (has_new_dependencies) {
+			// Only outgoing non-ownership dependencies changed; keep incoming and ownership edges intact
+			vector<DependencyInfo> to_remove;
+			ScanSubjects(transaction, old_info, [&](DependencyEntry &dep) {
+				if (!dep.Subject().flags.IsOwnership()) {
+					to_remove.push_back(DependencyInfo::FromSubject(dep));
+				}
+			});
+			for (auto &dep : to_remove) {
+				RemoveDependency(transaction, dep);
+			}
+			CreateDependencies(transaction, new_obj, *alter_info.new_dependencies);
+		}
+		return;
+	}
 
 	// Keep old dependencies
-	bool has_new_dependencies = alter_info.new_dependencies.get();
 	ScanSubjects(transaction, old_info, [&](DependencyEntry &dep) {
 		if (has_new_dependencies && !dep.Subject().flags.IsOwnership()) {
 			// The alter provided updated dependencies - skip old non-ownership subject dependencies
@@ -819,11 +830,7 @@ void DependencyManager::AlterObject(CatalogTransaction transaction, CatalogEntry
 		dependencies.emplace_back(dep_info);
 	});
 
-	if (has_new_dependencies || !(old_obj.name == new_obj.name)) {
-		// The dependencies have changed (e.g. SET DEFAULT) or the name has changed
-		// We need to recreate the dependency links
-		CleanupDependencies(transaction, old_obj);
-	}
+	CleanupDependencies(transaction, old_obj);
 
 	if (has_new_dependencies) {
 		// Add the new dependencies
