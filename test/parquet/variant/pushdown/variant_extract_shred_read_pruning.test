@@ -574,6 +574,7 @@ ORDER BY id
 5000	overflow5000	5000
 
 endloop
+
 # 'CreateVariantProjectionPrune' can still hand the reader a field it cannot narrow: a remaining key that the matched
 # object does not shred, and a field below a non-STRUCT 'typed_value'. Both have to be read whole together with the
 # object, so the results have to match an unshredded write
@@ -589,22 +590,6 @@ COPY (
 	) t(id, v)
 ) TO '{TEST_DIR}/variant_shred_read_pruning_fallback.parquet' (SHREDDING {'v': 'STRUCT(a INTEGER, o STRUCT(x INTEGER))'});
 
-# 'extra' is not shredded, so it lives in 'value': extracting it can only prune down to the whole 'o' field group
-query II
-SELECT id, v.o.extra::VARCHAR FROM '{TEST_DIR}/variant_shred_read_pruning_fallback.parquet' ORDER BY id
-----
-1	e1
-2	NULL
-3	{'deep': 3}
-
-# 'a' is a shredded INTEGER in two of the rows, so there is no STRUCT field group to descend into
-query II
-SELECT id, v.a.deep::VARCHAR FROM '{TEST_DIR}/variant_shred_read_pruning_fallback.parquet' ORDER BY id
-----
-1	NULL
-2	2
-3	NULL
-
 onlyif shredded=false
 statement ok
 COPY (
@@ -615,6 +600,7 @@ COPY (
 	) t(id, v)
 ) TO '{TEST_DIR}/variant_shred_read_pruning_fallback.parquet' (SHREDDING {'v': 'NULL'});
 
+# 'extra' is not shredded, so it lives in 'value': extracting it can only prune down to the whole 'o' field group
 query II
 SELECT id, v.o.extra::VARCHAR FROM '{TEST_DIR}/variant_shred_read_pruning_fallback.parquet' ORDER BY id
 ----
@@ -622,6 +608,7 @@ SELECT id, v.o.extra::VARCHAR FROM '{TEST_DIR}/variant_shred_read_pruning_fallba
 2	NULL
 3	{'deep': 3}
 
+# 'a' is a shredded INTEGER in two of the rows, so there is no STRUCT field group to descend into
 query II
 SELECT id, v.a.deep::VARCHAR FROM '{TEST_DIR}/variant_shred_read_pruning_fallback.parquet' ORDER BY id
 ----

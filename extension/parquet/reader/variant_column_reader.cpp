@@ -200,9 +200,9 @@ idx_t VariantColumnReader::Read(ColumnReaderInput &input, Vector &result) {
 		}
 	}
 	// convert the actual columns
-	//! Only the extracted field can contribute to the result. The pruned shredded siblings are left constant NULL by
-	//! the reader, and 'ShreddedGroupView::Build' skips a field group that is NULL in every row, so 'Convert' rebuilds
-	//! just the shredded field that the extract reaches
+	//! With a pushed-down extract only the extracted field can contribute to the result. The pruned shredded siblings
+	//! are left constant NULL by the reader, and 'ShreddedGroupView::Build' skips a constant-NULL field group, so
+	//! 'Convert' rebuilds just the shredded field that the extract reaches
 	Convert(metadata_intermediate, intermediate_group, result, num_values);
 	if (index.IsPushdownExtract()) {
 		D_ASSERT(!extract_path.empty());

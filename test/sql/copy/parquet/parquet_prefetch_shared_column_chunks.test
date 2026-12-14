@@ -94,12 +94,14 @@ SELECT count(v.o::VARCHAR) FROM read_parquet('{TEST_DIR}/nested_pruning.parquet'
 
 # whether the whole group is prefetched lazily ('prefetch_filters') or eagerly ('whole_group') depends on read-ahead,
 # but either way it is never prefetched column by column
-query I
-SELECT count(*)
+query II
+SELECT row_group_id, strategy <> 'column_wise_eager'
 FROM duckdb_logs_parsed('ParquetPrefetch')
-WHERE file_path LIKE '%nested_pruning.parquet' AND strategy = 'column_wise_eager'
+WHERE file_path LIKE '%nested_pruning.parquet'
+ORDER BY row_group_id
 ----
-0
+0	true
+1	true
 
 statement ok
 CALL truncate_duckdb_logs()

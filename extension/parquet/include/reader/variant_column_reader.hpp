@@ -11,7 +11,6 @@
 #include "column_reader.hpp"
 #include "parquet_arena.h"
 #include "reader/templated_column_reader.hpp"
-#include "duckdb/common/optional_idx.hpp"
 #include "duckdb/common/types/data_chunk.hpp"
 
 namespace duckdb {
