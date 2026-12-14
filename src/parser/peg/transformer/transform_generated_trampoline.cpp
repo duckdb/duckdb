@@ -3,6 +3,7 @@
 #include "duckdb/parser/peg/transformer/peg_transformer.hpp"
 #include "duckdb/parser/expression/star_expression.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
+#include "duckdb/common/no_destructor.hpp"
 
 namespace duckdb {
 
@@ -4389,12 +4390,19 @@ static const TransformFramePlan FRAME_PLAN_AtTimeZoneExpressionTail = {
 static const TransformChildPlan FRAME_CHILDREN_CustomPrefixExpression[] = {{PEGRuleId::TildeExpression,
                                                                             TransformChildKind::REQUIRED,
                                                                             1,
+                                                                            1,
+                                                                            false,
+                                                                            {0, TRANSFORM_PATH_END, 0},
+                                                                            {0, TRANSFORM_PATH_END, 0}},
+                                                                           {PEGRuleId::CustomPrefixOperator,
+                                                                            TransformChildKind::REQUIRED,
+                                                                            0,
                                                                             0,
                                                                             false,
                                                                             {0, TRANSFORM_PATH_END, 0},
                                                                             {0, TRANSFORM_PATH_END, 0}}};
 static const TransformFramePlan FRAME_PLAN_CustomPrefixExpression = {
-    FRAME_CHILDREN_CustomPrefixExpression, 1, 1, false, 0, {}};
+    FRAME_CHILDREN_CustomPrefixExpression, 2, 2, false, 0, {}};
 static const TransformChildPlan FRAME_CHILDREN_BaseExpression[] = {{PEGRuleId::IndirectionList,
                                                                     TransformChildKind::OPTIONAL,
                                                                     1,
@@ -6606,12 +6614,19 @@ static const TransformChildPlan FRAME_CHILDREN_NearestJoinBare[] = {{PEGRuleId::
 static const TransformFramePlan FRAME_PLAN_NearestJoinBare = {FRAME_CHILDREN_NearestJoinBare, 5, 5, false, 0, {}};
 static const TransformChildPlan FRAME_CHILDREN_NearestValuesRef[] = {{PEGRuleId::ValuesClause,
                                                                       TransformChildKind::REQUIRED,
+                                                                      1,
+                                                                      1,
+                                                                      false,
+                                                                      {0, TRANSFORM_PATH_END, 0},
+                                                                      {0, TRANSFORM_PATH_END, 0}},
+                                                                     {PEGRuleId::TableAliasColon,
+                                                                      TransformChildKind::OPTIONAL,
                                                                       0,
                                                                       0,
                                                                       false,
                                                                       {0, TRANSFORM_PATH_END, 0},
                                                                       {0, TRANSFORM_PATH_END, 0}}};
-static const TransformFramePlan FRAME_PLAN_NearestValuesRef = {FRAME_CHILDREN_NearestValuesRef, 1, 1, false, 0, {}};
+static const TransformFramePlan FRAME_PLAN_NearestValuesRef = {FRAME_CHILDREN_NearestValuesRef, 2, 2, false, 0, {}};
 static const TransformChildPlan FRAME_CHILDREN_NearestTableFunction[] = {{PEGRuleId::WithOrdinality,
                                                                           TransformChildKind::OPTIONAL,
                                                                           3,
@@ -6644,12 +6659,19 @@ static const TransformFramePlan FRAME_PLAN_NearestTableFunction = {
     FRAME_CHILDREN_NearestTableFunction, 4, 4, false, 0, {}};
 static const TransformChildPlan FRAME_CHILDREN_NearestTableSubquery[] = {{PEGRuleId::SubqueryReference,
                                                                           TransformChildKind::REQUIRED,
+                                                                          2,
+                                                                          2,
+                                                                          false,
+                                                                          {0, TRANSFORM_PATH_END, 0},
+                                                                          {0, TRANSFORM_PATH_END, 0}},
+                                                                         {PEGRuleId::Lateral,
+                                                                          TransformChildKind::OPTIONAL,
                                                                           1,
                                                                           1,
                                                                           false,
                                                                           {0, TRANSFORM_PATH_END, 0},
                                                                           {0, TRANSFORM_PATH_END, 0}},
-                                                                         {PEGRuleId::Lateral,
+                                                                         {PEGRuleId::TableAliasColon,
                                                                           TransformChildKind::OPTIONAL,
                                                                           0,
                                                                           0,
@@ -6657,46 +6679,60 @@ static const TransformChildPlan FRAME_CHILDREN_NearestTableSubquery[] = {{PEGRul
                                                                           {0, TRANSFORM_PATH_END, 0},
                                                                           {0, TRANSFORM_PATH_END, 0}}};
 static const TransformFramePlan FRAME_PLAN_NearestTableSubquery = {
-    FRAME_CHILDREN_NearestTableSubquery, 2, 2, false, 0, {}};
+    FRAME_CHILDREN_NearestTableSubquery, 3, 3, false, 0, {}};
 static const TransformChildPlan FRAME_CHILDREN_NearestBaseTableRef[] = {{PEGRuleId::SampleClause,
                                                                          TransformChildKind::OPTIONAL,
-                                                                         2,
-                                                                         2,
+                                                                         3,
+                                                                         3,
                                                                          false,
                                                                          {0, TRANSFORM_PATH_END, 0},
                                                                          {0, TRANSFORM_PATH_END, 0}},
                                                                         {PEGRuleId::AtClause,
                                                                          TransformChildKind::OPTIONAL,
-                                                                         1,
-                                                                         1,
+                                                                         2,
+                                                                         2,
                                                                          false,
                                                                          {0, TRANSFORM_PATH_END, 0},
                                                                          {0, TRANSFORM_PATH_END, 0}},
                                                                         {PEGRuleId::BaseTableName,
                                                                          TransformChildKind::REQUIRED,
+                                                                         1,
+                                                                         1,
+                                                                         false,
+                                                                         {0, TRANSFORM_PATH_END, 0},
+                                                                         {0, TRANSFORM_PATH_END, 0}},
+                                                                        {PEGRuleId::TableAliasColon,
+                                                                         TransformChildKind::OPTIONAL,
                                                                          0,
                                                                          0,
                                                                          false,
                                                                          {0, TRANSFORM_PATH_END, 0},
                                                                          {0, TRANSFORM_PATH_END, 0}}};
 static const TransformFramePlan FRAME_PLAN_NearestBaseTableRef = {
-    FRAME_CHILDREN_NearestBaseTableRef, 3, 3, false, 0, {}};
+    FRAME_CHILDREN_NearestBaseTableRef, 4, 4, false, 0, {}};
 static const TransformChildPlan FRAME_CHILDREN_NearestParensTableRef[] = {{PEGRuleId::SampleClause,
                                                                            TransformChildKind::OPTIONAL,
-                                                                           1,
-                                                                           1,
+                                                                           2,
+                                                                           2,
                                                                            false,
                                                                            {0, TRANSFORM_PATH_END, 0},
                                                                            {0, TRANSFORM_PATH_END, 0}},
                                                                           {PEGRuleId::JoinedTableRef,
                                                                            TransformChildKind::REQUIRED,
+                                                                           1,
+                                                                           1,
+                                                                           false,
+                                                                           {1, TRANSFORM_PATH_END, 0},
+                                                                           {0, TRANSFORM_PATH_END, 0}},
+                                                                          {PEGRuleId::TableAliasColon,
+                                                                           TransformChildKind::OPTIONAL,
                                                                            0,
                                                                            0,
                                                                            false,
-                                                                           {1, TRANSFORM_PATH_END, 0},
+                                                                           {0, TRANSFORM_PATH_END, 0},
                                                                            {0, TRANSFORM_PATH_END, 0}}};
 static const TransformFramePlan FRAME_PLAN_NearestParensTableRef = {
-    FRAME_CHILDREN_NearestParensTableRef, 2, 2, false, 0, {}};
+    FRAME_CHILDREN_NearestParensTableRef, 3, 3, false, 0, {}};
 static const TransformChildPlan FRAME_CHILDREN_RegularJoinClause[] = {{PEGRuleId::JoinQualifier,
                                                                        TransformChildKind::REQUIRED,
                                                                        4,
@@ -8700,8 +8736,13 @@ static const TransformFrameOps GENERATED_FRAME_OPS[] = {
      &PEGTransformerFactory::FinalizePassthroughTrampoline, &FRAME_PLAN_ChoiceThrow},
     {"PrefixExpression", &PEGTransformerFactory::InitializePrefixExpressionTrampoline,
      &PEGTransformerFactory::FinalizePrefixExpressionTrampoline, nullptr},
+    {"PrefixedCustomExpression", &PEGTransformerFactory::InitializePrefixExpressionTrampoline,
+     &PEGTransformerFactory::FinalizePrefixedCustomExpressionTrampoline, nullptr},
     {"CustomPrefixExpression", &PEGTransformerFactory::InitializePlannedTrampoline,
      &PEGTransformerFactory::FinalizeCustomPrefixExpressionTrampoline, &FRAME_PLAN_CustomPrefixExpression},
+    {"CustomPrefixOperator", &PEGTransformerFactory::InitializePlannedChoiceTrampoline,
+     &PEGTransformerFactory::FinalizeCustomPrefixOperatorTrampoline,
+     &FRAME_PLAN_ChoiceEarlyIdentifierKeywordStringOperatorThrow},
     {"PrefixOperator", &PEGTransformerFactory::InitializePlannedChoiceTrampoline,
      &PEGTransformerFactory::FinalizePrefixOperatorTrampoline,
      &FRAME_PLAN_ChoiceEarlyIdentifierKeywordStringOperatorThrow},
@@ -9675,8 +9716,9 @@ static case_insensitive_map_t<const TransformFrameOps *> BuildGeneratedTransform
 }
 
 const case_insensitive_map_t<const TransformFrameOps *> &PEGTransformerFactory::GeneratedTransformFrameOps() {
-	static const case_insensitive_map_t<const TransformFrameOps *> result = BuildGeneratedTransformFrameOps();
-	return result;
+	static const NoDestructor<case_insensitive_map_t<const TransformFrameOps *>> result(
+	    BuildGeneratedTransformFrameOps());
+	return *result;
 }
 
 void PEGTransformerFactory::InitializeStatementTrampoline(PEGTransformer &transformer,
@@ -16155,11 +16197,34 @@ PEGTransformerFactory::FinalizeAtTimeZoneExpressionTailTrampoline(PEGTransformer
 arena_ptr<TransformResultValue>
 PEGTransformerFactory::FinalizeCustomPrefixExpressionTrampoline(PEGTransformer &transformer,
                                                                 GeneratedTransformProcess &process) {
-	auto &list_pr = process.parse_result.Cast<ListParseResult>();
-	auto operator_literal = list_pr.GetChild(0).Cast<OperatorParseResult>().operator_token;
-	auto tilde_expression = process.TakeResult<unique_ptr<ParsedExpression>>(0);
-	auto result = TransformCustomPrefixExpression(transformer, operator_literal, std::move(tilde_expression));
+	auto custom_prefix_operator = process.TakeResult<string>(0);
+	auto tilde_expression = process.TakeResult<unique_ptr<ParsedExpression>>(1);
+	auto result = TransformCustomPrefixExpression(transformer, custom_prefix_operator, std::move(tilde_expression));
 	return transformer.MakeResult<unique_ptr<ParsedExpression>>(std::move(result));
+}
+
+arena_ptr<TransformResultValue>
+PEGTransformerFactory::FinalizeCustomPrefixOperatorTrampoline(PEGTransformer &transformer,
+                                                              GeneratedTransformProcess &process) {
+	string result;
+	if (process.child_results[0]) {
+		result = process.TakeResult<string>(0);
+	} else {
+		auto &list_pr = process.parse_result.Cast<ListParseResult>();
+		auto &choice_result = list_pr.Child<ChoiceParseResult>(0).GetResult();
+		if (choice_result.type == ParseResultType::IDENTIFIER) {
+			result = choice_result.Cast<IdentifierParseResult>().identifier.GetIdentifierName();
+		} else if (choice_result.type == ParseResultType::KEYWORD) {
+			result = choice_result.Cast<KeywordParseResult>().keyword;
+		} else if (choice_result.type == ParseResultType::STRING) {
+			result = choice_result.Cast<StringLiteralParseResult>().result;
+		} else if (choice_result.type == ParseResultType::OPERATOR) {
+			result = choice_result.Cast<OperatorParseResult>().operator_token;
+		} else {
+			result = transformer.Transform<string>(choice_result);
+		}
+	}
+	return transformer.MakeResult<string>(result);
 }
 
 arena_ptr<TransformResultValue>
@@ -19009,8 +19074,12 @@ PEGTransformerFactory::FinalizeNearestJoinBareTrampoline(PEGTransformer &transfo
 arena_ptr<TransformResultValue>
 PEGTransformerFactory::FinalizeNearestValuesRefTrampoline(PEGTransformer &transformer,
                                                           GeneratedTransformProcess &process) {
-	auto values_clause = process.TakeResult<unique_ptr<SelectStatement>>(0);
-	auto result = TransformNearestValuesRef(transformer, std::move(values_clause));
+	optional<Identifier> table_alias_colon {};
+	if (process.child_results[0]) {
+		table_alias_colon = process.TakeResult<Identifier>(0);
+	}
+	auto values_clause = process.TakeResult<unique_ptr<SelectStatement>>(1);
+	auto result = TransformNearestValuesRef(transformer, table_alias_colon, std::move(values_clause));
 	return transformer.MakeResult<unique_ptr<TableRef>>(std::move(result));
 }
 
@@ -19035,41 +19104,54 @@ PEGTransformerFactory::FinalizeNearestTableFunctionTrampoline(PEGTransformer &tr
 arena_ptr<TransformResultValue>
 PEGTransformerFactory::FinalizeNearestTableSubqueryTrampoline(PEGTransformer &transformer,
                                                               GeneratedTransformProcess &process) {
-	optional<bool> lateral {};
+	optional<Identifier> table_alias_colon {};
 	if (process.child_results[0]) {
-		lateral = process.TakeResult<bool>(0);
+		table_alias_colon = process.TakeResult<Identifier>(0);
 	}
-	auto subquery_reference = process.TakeResult<unique_ptr<TableRef>>(1);
-	auto result = TransformNearestTableSubquery(transformer, lateral, std::move(subquery_reference));
+	optional<bool> lateral {};
+	if (process.child_results[1]) {
+		lateral = process.TakeResult<bool>(1);
+	}
+	auto subquery_reference = process.TakeResult<unique_ptr<TableRef>>(2);
+	auto result = TransformNearestTableSubquery(transformer, table_alias_colon, lateral, std::move(subquery_reference));
 	return transformer.MakeResult<unique_ptr<TableRef>>(std::move(result));
 }
 
 arena_ptr<TransformResultValue>
 PEGTransformerFactory::FinalizeNearestBaseTableRefTrampoline(PEGTransformer &transformer,
                                                              GeneratedTransformProcess &process) {
-	auto base_table_name = process.TakeResult<unique_ptr<BaseTableRef>>(0);
+	optional<Identifier> table_alias_colon {};
+	if (process.child_results[0]) {
+		table_alias_colon = process.TakeResult<Identifier>(0);
+	}
+	auto base_table_name = process.TakeResult<unique_ptr<BaseTableRef>>(1);
 	optional<unique_ptr<AtClause>> at_clause {};
-	if (process.child_results[1]) {
-		at_clause = process.TakeResult<unique_ptr<AtClause>>(1);
+	if (process.child_results[2]) {
+		at_clause = process.TakeResult<unique_ptr<AtClause>>(2);
 	}
 	optional<unique_ptr<SampleOptions>> sample_clause {};
-	if (process.child_results[2]) {
-		sample_clause = process.TakeResult<unique_ptr<SampleOptions>>(2);
+	if (process.child_results[3]) {
+		sample_clause = process.TakeResult<unique_ptr<SampleOptions>>(3);
 	}
-	auto result = TransformNearestBaseTableRef(transformer, std::move(base_table_name), std::move(at_clause),
-	                                           std::move(sample_clause));
+	auto result = TransformNearestBaseTableRef(transformer, table_alias_colon, std::move(base_table_name),
+	                                           std::move(at_clause), std::move(sample_clause));
 	return transformer.MakeResult<unique_ptr<TableRef>>(std::move(result));
 }
 
 arena_ptr<TransformResultValue>
 PEGTransformerFactory::FinalizeNearestParensTableRefTrampoline(PEGTransformer &transformer,
                                                                GeneratedTransformProcess &process) {
-	auto joined_table_ref = process.TakeResult<unique_ptr<TableRef>>(0);
-	optional<unique_ptr<SampleOptions>> sample_clause {};
-	if (process.child_results[1]) {
-		sample_clause = process.TakeResult<unique_ptr<SampleOptions>>(1);
+	optional<Identifier> table_alias_colon {};
+	if (process.child_results[0]) {
+		table_alias_colon = process.TakeResult<Identifier>(0);
 	}
-	auto result = TransformNearestParensTableRef(transformer, std::move(joined_table_ref), std::move(sample_clause));
+	auto joined_table_ref = process.TakeResult<unique_ptr<TableRef>>(1);
+	optional<unique_ptr<SampleOptions>> sample_clause {};
+	if (process.child_results[2]) {
+		sample_clause = process.TakeResult<unique_ptr<SampleOptions>>(2);
+	}
+	auto result = TransformNearestParensTableRef(transformer, table_alias_colon, std::move(joined_table_ref),
+	                                             std::move(sample_clause));
 	return transformer.MakeResult<unique_ptr<TableRef>>(std::move(result));
 }
 

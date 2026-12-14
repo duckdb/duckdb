@@ -1,4 +1,5 @@
 #include "duckdb/function/table/read_duckdb.hpp"
+#include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/logging/log_manager.hpp"
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
@@ -129,8 +130,6 @@ private:
 	unique_ptr<FunctionData> bind_data;
 	unique_ptr<GlobalTableFunctionState> global_state;
 	atomic<bool> finished;
-	//! The column indexes to scan - the row id is scanned if no columns are projected
-	vector<ColumnIndex> scan_column_indexes;
 	//! The subset of the filters that is pushed into the table scan - only set when some columns are converted
 	unique_ptr<TableFilterSet> scan_filters;
 	idx_t column_count;
@@ -153,8 +152,6 @@ struct DuckDBConvertedColumn {
 struct DuckDBReadLocalState : LocalTableFunctionState {
 	unique_ptr<LocalTableFunctionState> local_state;
 	shared_ptr<AttachedDatabaseWrapper> attached_database;
-	//! The chunk to scan into when no columns are projected (we then scan the row ids)
-	DataChunk row_id_chunk;
 	//! The columns of the current file that are converted after the table scan
 	vector<DuckDBConvertedColumn> converted_columns;
 	//! For each scan column, whether it is one of the converted columns
@@ -186,11 +183,13 @@ string DuckDBFileReaderOptions::GetCandidates(const vector<reference<TableCatalo
 			candidate_list.push_back(table.name.GetIdentifierName());
 		}
 	}
-	string search_term = schema_name.GetIdentifierName();
-	if (!search_term.empty()) {
-		search_term += ".";
+	string search_term;
+	if (schema_name.IsSet() && !schema_name.empty()) {
+		search_term = schema_name.GetIdentifierName() + ".";
 	}
-	search_term += table_name;
+	if (table_name.IsSet()) {
+		search_term += table_name.GetIdentifierName();
+	}
 	return StringUtil::CandidatesErrorMessage(candidate_list, search_term, "Candidates");
 }
 
@@ -339,11 +338,6 @@ bool DuckDBReader::TryInitializeScan(ClientContext &context, GlobalTableFunction
 			}
 		}
 
-		scan_column_indexes = column_indexes;
-		if (scan_column_indexes.empty()) {
-			// the table scan requires at least one column - scan the row id if no columns are projected
-			scan_column_indexes.emplace_back(COLUMN_IDENTIFIER_ROW_ID);
-		}
 		if (filters && !expression_map.empty()) {
 			// a filter on a converted column is written against the converted values, not against those of the file -
 			// it is applied after the conversion, the table scan only evaluates the filters on the other columns
@@ -355,19 +349,16 @@ bool DuckDBReader::TryInitializeScan(ClientContext &context, GlobalTableFunction
 			}
 		}
 		// initialize the scan over this table
-		TableFunctionInitInput input(bind_data.get(), scan_column_indexes, vector<idx_t>(), GetScanFilters());
+		TableFunctionInitInput input(bind_data.get(), column_indexes, vector<idx_t>(), GetScanFilters());
 		global_state = scan_function.init_global(context, input);
 	}
 	AssignSharedPointer(lstate.attached_database, db_wrapper);
 	// initialize the local scan
 	ThreadContext thread(context);
 	ExecutionContext exec_context(context, thread, nullptr);
-	TableFunctionInitInput input(bind_data.get(), scan_column_indexes, vector<idx_t>(), GetScanFilters());
+	TableFunctionInitInput input(bind_data.get(), column_indexes, vector<idx_t>(), GetScanFilters());
 	lstate.local_state = scan_function.init_local(exec_context, input, global_state.get());
 	InitializeConvertedColumns(context, lstate);
-	if (column_indexes.empty() && lstate.row_id_chunk.ColumnCount() == 0) {
-		lstate.row_id_chunk.Initialize(context, {LogicalType::ROW_TYPE});
-	}
 	return true;
 }
 
@@ -394,19 +385,19 @@ void DuckDBReader::InitializeConvertedColumns(ClientContext &context, DuckDBRead
 		ExpressionIterator::VisitExpression<BoundReferenceExpression>(
 		    *converted.expression,
 		    [&](const BoundReferenceExpression &ref) { input_types[ref.Index()] = ref.GetReturnType(); });
-		if (converted.position + input_types.size() > scan_column_indexes.size()) {
+		if (converted.position + input_types.size() > column_indexes.size()) {
 			throw InternalException("Converted column %llu of read_duckdb is out of range", converted.position);
 		}
 		converted.input = make_uniq<DataChunk>();
 		converted.input->InitializeEmpty(input_types);
-		lstate.converted_position.resize(scan_column_indexes.size(), false);
+		lstate.converted_position.resize(column_indexes.size(), false);
 		lstate.converted_position[converted.position] = true;
 		lstate.converted_columns.push_back(std::move(converted));
 	}
 	if (lstate.converted_columns.empty() || !filters) {
 		return;
 	}
-	for (auto &entry : *filters) {
+	for (auto &entry : filters->ColumnFilters()) {
 		if (expression_map.find(entry.GetIndex()) != expression_map.end()) {
 			lstate.converted_filters.emplace_back(entry.GetIndex().GetIndex(),
 			                                      TableFilterState::Initialize(context, entry.Filter()));
@@ -479,12 +470,7 @@ AsyncResult DuckDBReader::Scan(ClientContext &context, GlobalTableFunctionState 
 	} else {
 		input.async_result = AsyncResultType::IMPLICIT;
 		input.results_execution_mode = AsyncResultsExecutionMode::TASK_EXECUTOR;
-		if (column_indexes.empty()) {
-			// no columns are projected - scan the row ids and only emit the count
-			lstate.row_id_chunk.Reset();
-			scan_function.function(context, input, lstate.row_id_chunk);
-			chunk.SetChildCardinality(lstate.row_id_chunk.size());
-		} else if (!lstate.converted_columns.empty()) {
+		if (!lstate.converted_columns.empty()) {
 			ScanConvertedColumns(context, input, lstate, chunk);
 		} else {
 			scan_function.function(context, input, chunk);
@@ -687,8 +673,8 @@ static vector<column_t> DuckDBGetRowIdColumns(ClientContext &, optional_ptr<cons
 	return result;
 }
 
-static bool DuckDBScanPushdownExpression(ClientContext &context, const LogicalGet &get, Expression &expr) {
-	return true;
+static bool DuckDBScanPushdownExpression(ClientContext &context, const LogicalGet &get, Expression &expression) {
+	return get.GetExpressionColumn(expression).IsValid();
 }
 
 TableFunction ReadDuckDBTableFunction::GetFunction() {

@@ -9,6 +9,7 @@
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/string.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/common/unique_ptr.hpp"
 #include "duckdb/common/vector.hpp"
 #include "duckdb/common/virtual_file_system.hpp"
@@ -23,6 +24,7 @@
 #include "duckdb/common/windows.hpp"
 #endif
 
+#include <atomic>
 #include <thread>
 
 using namespace duckdb;
@@ -461,6 +463,108 @@ TEST_CASE("Test file operations", "[file_system]") {
 	fs.RemoveFile(fname);
 }
 
+TEST_CASE("Truncate shrinks a file and grows it with zero-fill", "[file_system]") {
+	auto &fs = TestLocalFileSystem();
+	auto fname = TestCreatePath("truncate_semantics_file");
+	fs.TryRemoveFile(fname);
+
+	auto handle = fs.OpenFile(fname, FileFlags::FILE_FLAGS_READ | FileFlags::FILE_FLAGS_WRITE |
+	                                     FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+	vector<char> payload(4096, 'x');
+	handle->Write(FsTestContext(), payload.data(), payload.size(), 0);
+	REQUIRE(handle->GetFileSize() == 4096);
+
+	// shrinking cuts the file at exactly new_size
+	handle->Truncate(1000);
+	REQUIRE(handle->GetFileSize() == 1000);
+
+	// growing extends the file with zero bytes
+	handle->Truncate(3000);
+	REQUIRE(handle->GetFileSize() == 3000);
+	vector<char> read_back(3000);
+	handle->Read(FsTestContext(), read_back.data(), read_back.size(), 0);
+	vector<char> expected(3000, '\0');
+	std::fill(expected.begin(), expected.begin() + 1000, 'x');
+	REQUIRE(read_back == expected);
+
+	handle->Truncate(0);
+	REQUIRE(handle->GetFileSize() == 0);
+
+	handle.reset();
+	fs.RemoveFile(fname);
+}
+
+TEST_CASE("Truncate cuts at the requested size under concurrent reads", "[file_system]") {
+	auto &fs = TestLocalFileSystem();
+	auto fname = TestCreatePath("truncate_concurrent_read_file");
+	fs.TryRemoveFile(fname);
+
+	// readers only touch [0, READ_REGION), truncation oscillates between sizes well above it
+	constexpr idx_t READ_REGION = 64 * 1024;
+	constexpr idx_t SMALL_SIZE = 256 * 1024;
+	constexpr idx_t LARGE_SIZE = 512 * 1024;
+	constexpr idx_t TRUNCATE_ITERATIONS = 200;
+
+	auto handle = fs.OpenFile(fname, FileFlags::FILE_FLAGS_READ | FileFlags::FILE_FLAGS_WRITE |
+	                                     FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+	vector<char> payload(LARGE_SIZE, 'x');
+	handle->Write(FsTestContext(), payload.data(), payload.size(), 0);
+	REQUIRE(handle->GetFileSize() == NumericCast<int64_t>(LARGE_SIZE));
+
+	// positional reads on a shared handle must not perturb concurrent truncation
+	atomic<bool> done {false};
+	atomic<idx_t> reader_errors {0};
+	atomic<idx_t> reads_done {0};
+	vector<std::thread> readers;
+	for (idx_t t = 0; t < 2; t++) {
+		readers.emplace_back([&, t]() {
+			vector<char> buffer(4096);
+			const vector<char> expected(4096, 'x');
+			idx_t offset = t * 8192;
+			while (!done) {
+				try {
+					handle->Read(FsTestContext(), buffer.data(), buffer.size(), offset);
+					if (buffer != expected) {
+						reader_errors++;
+						break;
+					}
+					reads_done++;
+				} catch (...) {
+					reader_errors++;
+					break;
+				}
+				offset = (offset + 4096) % READ_REGION;
+			}
+		});
+	}
+
+	// start truncating only once the readers are actively moving the file pointer
+	while (reads_done == 0 && reader_errors == 0) {
+		std::this_thread::yield();
+	}
+
+	idx_t size_errors = 0;
+	for (idx_t i = 0; i < TRUNCATE_ITERATIONS; i++) {
+		auto new_size = i % 2 == 0 ? SMALL_SIZE : LARGE_SIZE;
+		handle->Truncate(NumericCast<int64_t>(new_size));
+		if (handle->GetFileSize() != NumericCast<int64_t>(new_size)) {
+			size_errors++;
+			break;
+		}
+	}
+	done = true;
+	for (auto &reader : readers) {
+		reader.join();
+	}
+
+	REQUIRE(size_errors == 0);
+	REQUIRE(reader_errors == 0);
+	REQUIRE(handle->GetFileSize() == NumericCast<int64_t>(LARGE_SIZE));
+
+	handle.reset();
+	fs.RemoveFile(fname);
+}
+
 TEST_CASE("GetStatsIfExists returns path metadata", "[file_system]") {
 	auto &fs = TestLocalFileSystem();
 	auto fname = TestCreatePath("stats_if_exists");
@@ -611,6 +715,96 @@ TEST_CASE("re-register subsystem", "[file_system]") {
 	// Re-register an already registered subfilesystem should throw.
 	duckdb::unique_ptr<BaseFileSystem> second_local_filesystem = make_uniq<LocalFileSystem>();
 	REQUIRE_THROWS(vfs.RegisterSubSystem(std::move(second_local_filesystem)));
+}
+
+namespace {
+
+//! A file system that only carries a name, for registry metadata tests
+class NamedTestFileSystem : public BaseFileSystem {
+public:
+	explicit NamedTestFileSystem(string name_p) : fs_name(std::move(name_p)) {
+	}
+	string GetName() const override {
+		return fs_name;
+	}
+	bool CanHandleFile(const string &fpath) override {
+		return false;
+	}
+
+private:
+	string fs_name;
+};
+
+optional_ptr<RegisteredFileSystem> FindListed(duckdb::vector<RegisteredFileSystem> &listed, const string &name) {
+	for (auto &fs : listed) {
+		if (fs.name == name) {
+			return &fs;
+		}
+	}
+	return nullptr;
+}
+
+} // namespace
+
+TEST_CASE("file system listings expose registration metadata across extraction", "[file_system]") {
+	duckdb::VirtualFileSystem vfs;
+	vfs.RegisterSubSystem(make_uniq<NamedTestFileSystem>("MetaFS"), "ext_one");
+
+	auto listed = vfs.ListRegisteredSubSystems();
+	auto entry = FindListed(listed, "MetaFS");
+	REQUIRE(entry);
+	REQUIRE(entry->extension_name == "ext_one");
+	REQUIRE(!entry->internal);
+
+	// duplicate registration is refused by the file system registry itself
+	REQUIRE_THROWS_WITH(vfs.RegisterSubSystem(make_uniq<NamedTestFileSystem>("MetaFS")),
+	                    Catch::Contains("has already been registered"));
+
+	// extraction removes the entry from both listings
+	auto extracted = vfs.ExtractSubSystem("MetaFS");
+	REQUIRE(extracted);
+	listed = vfs.ListRegisteredSubSystems();
+	REQUIRE(!FindListed(listed, "MetaFS"));
+	for (auto &name : vfs.ListSubSystems()) {
+		REQUIRE(name != "MetaFS");
+	}
+
+	// re-registration exposes the metadata of the new registration
+	vfs.RegisterSubSystem(std::move(extracted), "ext_two");
+	listed = vfs.ListRegisteredSubSystems();
+	entry = FindListed(listed, "MetaFS");
+	REQUIRE(entry);
+	REQUIRE(entry->extension_name == "ext_two");
+}
+
+TEST_CASE("file system listing concurrent with extraction reads only stored metadata", "[file_system]") {
+	duckdb::VirtualFileSystem vfs;
+	vfs.RegisterSubSystem(make_uniq<NamedTestFileSystem>("ChurnFS"), "churn_ext");
+
+	std::atomic<bool> done {false};
+	std::atomic<idx_t> bad_entries {0};
+	std::thread lister([&]() {
+		while (!done.load()) {
+			for (auto &fs : vfs.ListRegisteredSubSystems()) {
+				if (fs.name.empty() || (fs.name == "ChurnFS" && fs.extension_name != "churn_ext")) {
+					bad_entries++;
+				}
+			}
+			for (auto &name : vfs.ListSubSystems()) {
+				if (name.empty()) {
+					bad_entries++;
+				}
+			}
+		}
+	});
+	for (idx_t i = 0; i < 1000; i++) {
+		auto extracted = vfs.ExtractSubSystem("ChurnFS");
+		REQUIRE(extracted);
+		vfs.RegisterSubSystem(std::move(extracted), "churn_ext");
+	}
+	done = true;
+	lister.join();
+	REQUIRE(bad_entries.load() == 0);
 }
 
 struct CanonicalizationTest {
@@ -786,6 +980,11 @@ TEST_CASE("Test path canonicalization with symlinks", "[file_system]") {
 	test_cases.emplace_back("fake_dir/dangling_link", "real_dir/missing_file",
 	                        "follow dangling symlink in symlink dir");
 	test_cases.emplace_back("real_dir/dangling_chain", "real_dir/missing_file", "follow chain of dangling symlinks");
+
+	// nested/to_real -> real_dir, so nested/to_real/.. is the test dir, not nested
+	TestCreateDirectory(TestCreatePath("nested"));
+	TestCreateSymlink(fs.JoinPath(TestCreatePath("nested"), "to_real"),
+	                  fs.JoinPath(FileSystem::GetWorkingDirectory(), real_dir), true);
 #endif
 
 	// prepend everything with the test dir
@@ -794,7 +993,34 @@ TEST_CASE("Test path canonicalization with symlinks", "[file_system]") {
 		test_case.b = fs.JoinPath(test_dir, test_case.b);
 	}
 
+#ifndef _WIN32
+	// joining the paths would remove the '..' before the symlink is followed, so these are written out
+	auto absolute_test_dir = fs.JoinPath(FileSystem::GetWorkingDirectory(), test_dir);
+	test_cases.emplace_back(absolute_test_dir + "/nested/to_real/../real_dir/real_file",
+	                        absolute_test_dir + "/real_dir/real_file", "follow a symlink before the parent directory");
+	test_cases.emplace_back(absolute_test_dir + "/nested/to_real/../missing_file", absolute_test_dir + "/missing_file",
+	                        "follow a symlink before the parent directory of a missing file");
+#endif
+
 	CanonicalizationTest::Test(test_cases);
+
+#ifndef _WIN32
+	// a relative path is made absolute with its '..', which follow the symlink as well
+	auto relative_path = test_dir + "/nested/to_real/../real_dir/real_file";
+	if (!fs.IsPathAbsolute(relative_path)) {
+		REQUIRE(fs.CanonicalizePath(relative_path) == fs.CanonicalizePath(absolute_test_dir + "/real_dir/real_file"));
+	}
+#endif
+}
+
+TEST_CASE("Test path canonicalization keeps a URI as an absolute path", "[file_system]") {
+	auto &fs = TestLocalFileSystem();
+	// the local file system canonicalizes the paths of a file system that is not loaded yet
+	for (auto &path : {string("s3://bucket/dir/"), string("https://blobs.duckdb.org/databases/stations.duckdb")}) {
+		auto canonical = fs.CanonicalizePath(path);
+		REQUIRE(StringUtil::StartsWith(canonical, StringUtil::Split(path, "://")[0] + "://"));
+		REQUIRE(!StringUtil::Contains(canonical, FileSystem::GetWorkingDirectory()));
+	}
 }
 
 TEST_CASE("filesystem concurrent access and deletion", "[file_system]") {
@@ -1604,3 +1830,42 @@ TEST_CASE("JoinPath keeps a remote URL's query string at the end of the path", "
 	// A '?' in a plain (non-URL) path is a literal character, not a query delimiter.
 	REQUIRE(fs.JoinPath("/tmp/weird?name", "file.parquet") == "/tmp/weird?name/file.parquet");
 }
+
+#ifndef _WIN32
+TEST_CASE("file_search_path skips inaccessible directories for exact and glob lookups", "[file_system]") {
+	if (geteuid() == 0) {
+		return;
+	}
+	auto &fs = TestLocalFileSystem();
+	auto base_dir = TestCreatePath("file_search_path_eacces");
+	auto blocked_dir = fs.JoinPath(base_dir, "blocked");
+	auto readable_dir = fs.JoinPath(base_dir, "readable");
+	auto csv_path = fs.JoinPath(readable_dir, "present.csv");
+
+	fs.RemoveDirectory(base_dir);
+	fs.CreateDirectory(base_dir);
+	fs.CreateDirectory(blocked_dir);
+	fs.CreateDirectory(readable_dir);
+	{
+		ofstream out(csv_path);
+		out << "x\n42\n";
+	}
+
+	constexpr mode_t NO_PERMISSIONS = 0000;
+	constexpr mode_t OWNER_RWX = 0700;
+	REQUIRE(chmod(blocked_dir.c_str(), NO_PERMISSIONS) == 0);
+
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto set_res = con.Query(StringUtil::Format("SET file_search_path='%s,%s'", blocked_dir, readable_dir));
+	auto exact = con.Query("SELECT * FROM read_csv('present.csv')");
+	auto globbed = con.Query("SELECT * FROM read_csv('present*.csv')");
+
+	chmod(blocked_dir.c_str(), OWNER_RWX);
+	fs.RemoveDirectory(base_dir);
+
+	REQUIRE_NO_FAIL(std::move(set_res));
+	REQUIRE(CHECK_COLUMN(exact, 0, {42}));
+	REQUIRE(CHECK_COLUMN(globbed, 0, {42}));
+}
+#endif

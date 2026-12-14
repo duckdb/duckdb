@@ -127,6 +127,12 @@ SELECT count(shadow.*), count(shadow.v) FROM a LEFT JOIN shadow ON a.id = shadow
 ----
 2	2
 
+query III
+SELECT count(shadow.*), count(shadow.rowid), count(*)
+FROM shadow FULL JOIN (SELECT 1) t ON false;
+----
+2	0	3
+
 # a relation that wraps an outer join is not NULL-extended itself
 query II
 SELECT COUNT(t.*), COUNT(t.id) FROM (SELECT b.* FROM a LEFT JOIN b ON a.id = b.id) t;
@@ -356,6 +362,70 @@ SELECT count(t.*) FROM (VALUES (1, 2), (NULL, NULL)) t(x, y);
 ----
 2
 
+# All-NULL VALUES rows count on both sides of a FULL JOIN.
+query III
+SELECT count(v.*), count(w.*), count(*)
+FROM (VALUES (NULL, NULL), (NULL, NULL)) v(x, y)
+FULL JOIN (VALUES (NULL)) w(z) ON false;
+----
+2	1	3
+
+# Both preserved rows match the same real all-NULL subquery row.
+query I
+SELECT count(b.*) FROM (VALUES (1), (2)) a(i)
+LEFT JOIN (SELECT NULL::INT x) b ON true;
+----
+2
+
+# A later outer join must preserve earlier padding for each binding.
+query IIII
+SELECT count(a.*), count(b.*), count(c.*), count(*)
+FROM ((VALUES (1), (2)) a(i) LEFT JOIN (SELECT NULL::INT x) b ON a.i = 1)
+FULL JOIN (VALUES (3)) c(j) ON false;
+----
+2	1	1	3
+
+# The window count tracks row presence while b.* exposes only the input columns.
+query IIII
+SELECT a.*, b.*, count(b.*) OVER (PARTITION BY a.i), count(b.*) OVER ()
+FROM (VALUES (1), (2)) a(i) LEFT JOIN (SELECT NULL::INT x) b ON a.i = 1
+ORDER BY a.i;
+----
+1	NULL	1	1
+2	NULL	0	1
+
+# The ROLLUP total omits b.x, so the grouped window has no argument to count.
+query III
+SELECT b.x, grouping(b.x), count(b.*) OVER (PARTITION BY grouping(b.x))
+FROM (VALUES (1), (2)) a(i) LEFT JOIN (VALUES (7)) b(x) ON a.i = 1
+GROUP BY ROLLUP (b.x)
+ORDER BY grouping(b.x), b.x NULLS LAST;
+----
+7	0	1
+NULL	0	1
+NULL	1	0
+
+# Grouped windows still count the grouped argument, which is NULL here.
+query II
+SELECT b.x, count(b.*) OVER ()
+FROM (VALUES (1), (2)) a(i) LEFT JOIN (SELECT NULL::INT x) b ON a.i = 1
+GROUP BY b.x;
+----
+NULL	0
+
+query I
+SELECT count(b.*) OVER ()
+FROM (VALUES (1), (2)) a(i) LEFT JOIN (VALUES (NULL::INT, NULL::INT)) b(x, y) ON a.i = 1
+GROUP BY (b.x IS NOT NULL OR b.y IS NOT NULL);
+----
+0
+
+statement error
+SELECT count(*), count(b.*) OVER ()
+FROM (VALUES (1), (2)) a(i) LEFT JOIN (SELECT NULL::INT x) b ON a.i = 1;
+----
+must appear in the GROUP BY clause
+
 # window over rows in which all columns are NULL
 query II
 SELECT count(*) OVER (), count(t.*) OVER () FROM (VALUES (NULL::INT, NULL::INT)) AS t(x, y);
@@ -367,6 +437,14 @@ query II
 SELECT count(p.*), count(q.*) FROM range(3) p POSITIONAL JOIN range(1) q;
 ----
 3	1
+
+# In positional order the second right row is real and all-NULL, and the fourth is padded.
+query II
+SELECT count(b.*) FILTER (WHERE a.i IN (2, 4)), sum(a.i * b.x)
+FROM (VALUES (1), (2), (3), (4)) a(i)
+POSITIONAL JOIN (SELECT nullif(j, 2) AS x FROM range(1, 4) t(j) ORDER BY j DESC) b;
+----
+1	6
 
 # struct columns are expanded as well
 query I
@@ -384,6 +462,54 @@ query I
 SELECT count(st.*) FROM l LEFT JOIN (SELECT 2 AS id, {'x': NULL} AS st) t ON l.id = t.id;
 ----
 1
+
+# The marker projection includes scan columns requested after the qualified COUNT.
+query TT
+EXPLAIN (FORMAT JSON)
+SELECT count(b.*), sum(b.j)
+FROM range(4) a(i) LEFT JOIN range(2) b(j) ON a.i = b.j;
+----
+physical_plan	<REGEX>:.*"Projections":\s*\[\s*"#0",\s*"true"\s*\].*
+
+statement ok
+CREATE TABLE late_payload(rowid INT, k INT, late INT);
+INSERT INTO late_payload VALUES (NULL, 1, 40), (NULL, 2, 90);
+
+query IIII
+SELECT count(b.*), count(b.*) FILTER (WHERE a.i >= 2), max((SELECT b.late)), sum(b.k)
+FROM range(4) a(i) LEFT JOIN late_payload b ON a.i = b.k;
+----
+2	1	90	3
+
+# The inner input has its own earlier padding boundary.
+query IIIII
+SELECT count(a.*), count(b.*), count(c.*), sum(b.j), max((SELECT a.i))
+FROM (range(2) a(i) LEFT JOIN range(1) b(j) ON a.i = b.j)
+FULL JOIN range(5) c(k) ON a.i = c.k;
+----
+2	1	5	0	1
+
+# Count real rows across CTE scopes and lateral evaluation.
+query III
+WITH b AS MATERIALIZED (SELECT NULL::INT x FROM range(2))
+SELECT count(b.*), count(b.x), count(*)
+FROM range(4) a(i) LEFT JOIN b ON a.i = 0;
+----
+2	0	5
+
+query III
+WITH b AS NOT MATERIALIZED (SELECT NULL::INT x FROM range(2))
+SELECT count(b.*), count(b.x), count(*)
+FROM range(4) a(i) LEFT JOIN b ON a.i = 0;
+----
+2	0	5
+
+query III
+SELECT count(b.*), count(b.x), max(b.late)
+FROM range(4) a(i) LEFT JOIN LATERAL
+(SELECT NULL::INT x, a.i + 11 AS late WHERE a.i % 2 = 0) b ON true;
+----
+2	0	13
 
 # ---- statements that re-bind the expression ----
 

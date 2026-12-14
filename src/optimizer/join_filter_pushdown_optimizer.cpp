@@ -8,26 +8,34 @@
 #include "duckdb/function/builtin_function_lookup.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/function/scalar/struct_utils.hpp"
+#include "duckdb/optimizer/cte_filter_helpers.hpp"
 #include "duckdb/optimizer/filter_combiner.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
+#include "duckdb/optimizer/statistics_propagator.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
+#include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression/bound_window_expression.hpp"
+#include "duckdb/planner/expression/expression_barrier.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/filter/table_filter_functions.hpp"
+#include "duckdb/planner/logical_operator_repeatability.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
 #include "duckdb/planner/operator/logical_any_join.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_cteref.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
+#include "duckdb/planner/operator/logical_materialized_cte.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
+#include "duckdb/planner/operator/logical_recursive_cte.hpp"
 #include "duckdb/planner/operator/logical_set_operation.hpp"
 #include "duckdb/planner/operator/logical_unnest.hpp"
 #include "duckdb/planner/operator/logical_window.hpp"
+#include "duckdb/storage/statistics/numeric_stats.hpp"
 
 namespace duckdb {
 
@@ -37,6 +45,33 @@ struct FilterTarget {
 
 	LogicalOperator &op;
 	vector<JoinFilterPushdownColumn> columns;
+};
+
+struct FilterTargets {
+	explicit FilterTargets(bool collect_p) : collect(collect_p) {
+	}
+
+	void Add(LogicalOperator &op, vector<JoinFilterPushdownColumn> columns) {
+		found = true;
+		if (collect) {
+			targets.emplace_back(op, std::move(columns));
+		}
+	}
+
+	void Merge(FilterTargets &other) {
+		found |= other.found;
+		for (auto &target : other.targets) {
+			targets.push_back(std::move(target));
+		}
+	}
+
+	bool Complete() const {
+		return found && !collect;
+	}
+
+	const bool collect;
+	bool found = false;
+	vector<FilterTarget> targets;
 };
 
 JoinFilterPushdownOptimizer::JoinFilterPushdownOptimizer(Optimizer &optimizer) : optimizer(optimizer) {
@@ -232,19 +267,33 @@ struct FilterColumnEquality {
 using filter_column_set_t = unordered_set<JoinFilterPushdownColumn, FilterColumnHash, FilterColumnEquality>;
 using filter_equality_graph_t = column_binding_map_t<vector<ColumnBinding>>;
 
-enum class FilterTargetMode : uint8_t { SCANS, SCANS_AND_CTE_REFERENCES };
+enum class FilterTargetMode : uint8_t { SCANS, CTE_REFERENCES };
+
+class FilterTargetCacheState {
+public:
+	using group_targets_t = unordered_map<JoinFilterPushdownColumn, bool, FilterColumnHash, FilterColumnEquality>;
+	reference_map_t<const LogicalOperator, group_targets_t> grouped_targets;
+	reference_map_t<const LogicalOperator, bool> skippable_subtrees;
+};
 
 class FilterTargetFinder {
 public:
 	explicit FilterTargetFinder(FilterTargetMode mode,
 	                            EqualityPropagation equality_propagation = EqualityPropagation::DISABLED,
-	                            bool cross_secure_views = false)
-	    : mode(mode), equality_propagation(equality_propagation), cross_secure_views(cross_secure_views) {
+	                            bool cross_secure_views = false, optional_ptr<FilterTargetCacheState> cache = nullptr)
+	    : mode(mode), equality_propagation(equality_propagation), cross_secure_views(cross_secure_views), cache(cache) {
 	}
 
-	void Find(LogicalOperator &op, const vector<JoinFilterPushdownColumn> &columns, vector<FilterTarget> &targets) {
+	explicit FilterTargetFinder(reference_map_t<LogicalRecursiveCTE, vector<bool>> &invariant_columns_p)
+	    : FilterTargetFinder(FilterTargetMode::SCANS, EqualityPropagation::ENABLED, true) {
+		invariant_columns = invariant_columns_p;
+	}
+
+	void Find(LogicalOperator &op, const vector<JoinFilterPushdownColumn> &columns, FilterTargets &targets) {
 		FindTargets(op, FilterColumns(columns), targets);
 	}
+
+	bool HasGroupTargets(LogicalAggregate &aggregate, vector<JoinFilterPushdownColumn> &group_columns);
 
 private:
 	//! Borrowed for synchronous traversal; remapped columns start without an expansion region.
@@ -258,14 +307,14 @@ private:
 		const optional_ptr<const filter_equality_graph_t> expanded_for;
 	};
 
-	void FindTargets(LogicalOperator &op, const FilterColumns &state, vector<FilterTarget> &targets);
-	void FindJoinFilterTargets(LogicalOperator &op, const FilterColumns &state, vector<FilterTarget> &targets);
+	void FindTargets(LogicalOperator &op, const FilterColumns &state, FilterTargets &targets);
+	void FindJoinFilterTargets(LogicalOperator &op, const FilterColumns &state, FilterTargets &targets);
 	void FindSetOperationFilterTargets(LogicalSetOperation &setop, const vector<JoinFilterPushdownColumn> &columns,
-	                                   vector<FilterTarget> &targets);
+	                                   FilterTargets &targets);
 	void FindWindowFilterTargets(LogicalWindow &window, const vector<JoinFilterPushdownColumn> &columns,
-	                             vector<FilterTarget> &targets);
+	                             FilterTargets &targets);
 	static void FindScanFilterTargets(LogicalGet &get, const vector<JoinFilterPushdownColumn> &columns,
-	                                  vector<FilterTarget> &targets);
+	                                  FilterTargets &targets);
 	static void PushdownProjectionColumns(LogicalProjection &proj, const vector<JoinFilterPushdownColumn> &columns,
 	                                      vector<JoinFilterPushdownColumn> &projected_columns);
 	static void PushdownAggregateColumns(LogicalAggregate &aggr, const vector<JoinFilterPushdownColumn> &columns,
@@ -277,18 +326,24 @@ private:
 	static void CollectJoinFilterEqualities(const LogicalComparisonJoin &join, filter_equality_graph_t &equalities);
 	static bool OperatorHasVolatileExpressions(const LogicalOperator &op);
 	static bool FilterTargetPreservesLeftInput(JoinType type);
+	static bool FilterTargetPreservesRightInput(JoinType type);
 
 	const filter_equality_graph_t &GetEqualities(const LogicalOperator &op);
 	void CollectEqualities(const LogicalOperator &op, const shared_ptr<filter_equality_graph_t> &graph);
-	bool CanSkipSubtree(const LogicalOperator &op);
-	bool CanSkipSubtreeInternal(const LogicalOperator &op);
+	bool CanPropagateEqualities(JoinType join_type) const;
+	bool CanTraverse(LogicalOperator &op) const;
+	bool CanSkipSubtree(LogicalOperator &op);
+	bool CanSkipSubtreeInternal(LogicalOperator &op);
 
 private:
 	const FilterTargetMode mode;
 	const EqualityPropagation equality_propagation;
 	const bool cross_secure_views;
+	optional_ptr<FilterTargetCacheState> cache;
+	optional_ptr<reference_map_t<LogicalRecursiveCTE, vector<bool>>> invariant_columns;
 	reference_map_t<const LogicalOperator, bool> skippable_subtrees;
 	reference_map_t<const LogicalOperator, shared_ptr<filter_equality_graph_t>> equality_graphs;
+	unordered_set<TableIndex> skippable_ctes;
 };
 
 void FilterTargetFinder::PushdownProjectionColumns(LogicalProjection &proj,
@@ -353,31 +408,27 @@ void FilterTargetFinder::CollectJoinFilterEqualities(const LogicalComparisonJoin
 }
 
 void FilterTargetFinder::FindScanFilterTargets(LogicalGet &get, const vector<JoinFilterPushdownColumn> &columns,
-                                               vector<FilterTarget> &targets) {
+                                               FilterTargets &targets) {
 	if (!get.function.filter_pushdown || get.ordinality_idx.IsValid() || get.extra_info.sample_options) {
 		return;
 	}
-	const auto bindings = get.GetColumnBindings();
+	const unordered_set<ProjectionIndex> projected(get.projection_ids.begin(), get.projection_ids.end());
 	vector<JoinFilterPushdownColumn> accepted_columns;
 	filter_column_set_t seen;
 	for (auto &input_filter : columns) {
-		if (input_filter.probe_column_index.table_index != get.table_index) {
+		const auto &binding = input_filter.probe_column_index;
+		if (binding.table_index != get.table_index || !binding.column_index.IsValid() ||
+		    binding.column_index >= get.GetColumnIds().size() ||
+		    (!projected.empty() && !projected.count(binding.column_index))) {
 			continue;
 		}
-		if (get.function.supports_pushdown_type) {
-			auto column_id = get.GetColumnIndex(input_filter.probe_column_index).GetPrimaryIndex();
-			if (!get.function.supports_pushdown_type(*get.bind_data, column_id)) {
-				continue;
-			}
+		const auto &column_id = get.GetColumnIndex(binding);
+		if (get.function.supports_pushdown_type &&
+		    !get.function.supports_pushdown_type(*get.bind_data, column_id.GetPrimaryIndex())) {
+			continue;
 		}
 		auto filter = input_filter.Copy();
-		for (idx_t i = 0; i < bindings.size(); i++) {
-			if (filter.probe_column_index.column_index == bindings[i].column_index) {
-				filter.storage_type = get.GetColumnType(get.GetColumnIndex(bindings[i]));
-				break;
-			}
-		}
-		D_ASSERT(filter.storage_type != LogicalType::INVALID);
+		filter.storage_type = get.GetColumnType(column_id);
 		if (filter.input_expression && !RuntimeFilterInputMatchesType(*filter.input_expression, filter.storage_type)) {
 			continue;
 		}
@@ -393,7 +444,7 @@ void FilterTargetFinder::FindScanFilterTargets(LogicalGet &get, const vector<Joi
 		}
 	}
 	if (!accepted_columns.empty()) {
-		targets.emplace_back(get, std::move(accepted_columns));
+		targets.Add(get, std::move(accepted_columns));
 	}
 }
 
@@ -406,7 +457,7 @@ bool FilterTargetFinder::OperatorHasVolatileExpressions(const LogicalOperator &o
 
 void FilterTargetFinder::FindSetOperationFilterTargets(LogicalSetOperation &setop,
                                                        const vector<JoinFilterPushdownColumn> &columns,
-                                                       vector<FilterTarget> &targets) {
+                                                       FilterTargets &targets) {
 	for (auto &child : setop.children) {
 		vector<JoinFilterPushdownColumn> child_columns;
 		const auto child_bindings = child->GetColumnBindings();
@@ -419,7 +470,9 @@ void FilterTargetFinder::FindSetOperationFilterTargets(LogicalSetOperation &seto
 			child_columns.push_back(std::move(candidate));
 		}
 		FindTargets(*child, FilterColumns(child_columns), targets);
-		if (setop.type == LogicalOperatorType::LOGICAL_EXCEPT) {
+		// INTERSECT can match a collated witness and an empty right side can skip the left input.
+		if (targets.Complete() || setop.type == LogicalOperatorType::LOGICAL_EXCEPT ||
+		    (setop.type == LogicalOperatorType::LOGICAL_INTERSECT && mode == FilterTargetMode::CTE_REFERENCES)) {
 			break;
 		}
 	}
@@ -440,6 +493,17 @@ bool FilterTargetFinder::FilterTargetPreservesLeftInput(JoinType type) {
 	}
 }
 
+bool FilterTargetFinder::FilterTargetPreservesRightInput(JoinType type) {
+	switch (type) {
+	case JoinType::RIGHT:
+	case JoinType::RIGHT_SEMI:
+	case JoinType::RIGHT_ANTI:
+		return true;
+	default:
+		return false;
+	}
+}
+
 const filter_equality_graph_t &FilterTargetFinder::GetEqualities(const LogicalOperator &op) {
 	auto entry = equality_graphs.find(op);
 	if (entry != equality_graphs.end()) {
@@ -450,13 +514,27 @@ const filter_equality_graph_t &FilterTargetFinder::GetEqualities(const LogicalOp
 	return *graph;
 }
 
-bool FilterTargetFinder::CanSkipSubtree(const LogicalOperator &op) {
-	auto entry = skippable_subtrees.find(op);
-	if (entry != skippable_subtrees.end()) {
+bool FilterTargetFinder::CanPropagateEqualities(JoinType type) const {
+	// A semi join's matching witness shares its equality key with the surviving output row.
+	return type == JoinType::INNER ||
+	       (mode == FilterTargetMode::CTE_REFERENCES && (type == JoinType::SEMI || type == JoinType::RIGHT_SEMI));
+}
+
+bool FilterTargetFinder::CanTraverse(LogicalOperator &op) const {
+	if (mode == FilterTargetMode::CTE_REFERENCES) {
+		return ClassifyLogicalOperatorLocalRepeatability(op) == LogicalOperatorRepeatability::REPEATABLE;
+	}
+	return !OperatorHasVolatileExpressions(op);
+}
+
+bool FilterTargetFinder::CanSkipSubtree(LogicalOperator &op) {
+	auto &skippable = cache ? cache->skippable_subtrees : skippable_subtrees;
+	auto entry = skippable.find(op);
+	if (entry != skippable.end()) {
 		return entry->second;
 	}
 	const auto result = CanSkipSubtreeInternal(op);
-	skippable_subtrees.emplace(op, result);
+	skippable.emplace(op, result);
 	return result;
 }
 
@@ -465,7 +543,7 @@ void FilterTargetFinder::CollectEqualities(const LogicalOperator &op,
 	switch (op.type) {
 	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN: {
 		auto &join = op.Cast<LogicalComparisonJoin>();
-		if (join.join_type != JoinType::INNER) {
+		if (!CanPropagateEqualities(join.join_type)) {
 			return;
 		}
 		CollectJoinFilterEqualities(join, *graph);
@@ -496,20 +574,11 @@ void FilterTargetFinder::CollectEqualities(const LogicalOperator &op,
 	}
 }
 
-bool FilterTargetFinder::CanSkipSubtreeInternal(const LogicalOperator &op) {
-	switch (op.type) {
-	case LogicalOperatorType::LOGICAL_INSERT:
-	case LogicalOperatorType::LOGICAL_UPDATE:
-	case LogicalOperatorType::LOGICAL_DELETE:
-	case LogicalOperatorType::LOGICAL_MERGE_INTO:
-	case LogicalOperatorType::LOGICAL_COPY_TO_FILE:
-	case LogicalOperatorType::LOGICAL_CTE_REF:
-	case LogicalOperatorType::LOGICAL_RECURSIVE_CTE:
-		return false;
-	default:
-		break;
+bool FilterTargetFinder::CanSkipSubtreeInternal(LogicalOperator &op) {
+	if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
+		return skippable_ctes.count(op.Cast<LogicalCTERef>().cte_index) != 0;
 	}
-	if (OperatorHasVolatileExpressions(op)) {
+	if (op.type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE || op.HasLocalSideEffects() || !CanTraverse(op)) {
 		return false;
 	}
 	for (auto &child : op.children) {
@@ -575,17 +644,26 @@ FilterTargetFinder::ExpandEquivalentFilterColumns(const filter_equality_graph_t 
 }
 
 void FilterTargetFinder::FindJoinFilterTargets(LogicalOperator &op, const FilterColumns &state,
-                                               vector<FilterTarget> &targets) {
-	if (OperatorHasVolatileExpressions(op)) {
-		return;
-	}
-	const auto inner = op.type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT ||
-	                   op.Cast<LogicalComparisonJoin>().join_type == JoinType::INNER;
-	if (!inner && !FilterTargetPreservesLeftInput(op.Cast<LogicalComparisonJoin>().join_type)) {
-		return;
+                                               FilterTargets &targets) {
+	const bool both_inputs = op.type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT ||
+	                         CanPropagateEqualities(op.Cast<LogicalComparisonJoin>().join_type);
+	if (!both_inputs) {
+		const auto join_type = op.Cast<LogicalComparisonJoin>().join_type;
+		if (FilterTargetPreservesRightInput(join_type)) {
+			FilterTargets right_targets(targets.collect);
+			FindTargets(*op.children[1], state, right_targets);
+			// An empty build can skip the probe input, including expressions outside the filtered branch.
+			if (right_targets.found && CanSkipSubtree(*op.children[0])) {
+				targets.Merge(right_targets);
+			}
+			return;
+		}
+		if (!FilterTargetPreservesLeftInput(join_type)) {
+			return;
+		}
 	}
 	optional_ptr<const filter_equality_graph_t> equalities;
-	if (inner && equality_propagation == EqualityPropagation::ENABLED) {
+	if (both_inputs && equality_propagation == EqualityPropagation::ENABLED) {
 		equalities = GetEqualities(op);
 	}
 	const auto needs_expansion = equalities && state.expanded_for.get() != equalities.get() && !equalities->empty();
@@ -596,21 +674,19 @@ void FilterTargetFinder::FindJoinFilterTargets(LogicalOperator &op, const Filter
 	// Remapping creates fresh state; unchanged columns share their expansion within the same equality region.
 	const FilterColumns child_state(needs_expansion ? expanded_columns : state.columns, equalities);
 	FindTargets(*op.children[0], child_state, targets);
-	if (!inner) {
+	if (!both_inputs || targets.Complete()) {
 		return;
 	}
-	vector<FilterTarget> right_targets;
+	FilterTargets right_targets(targets.collect);
 	FindTargets(*op.children[1], child_state, right_targets);
 	// An empty build can skip the probe input, including expressions outside the filtered branch.
-	if (!right_targets.empty() && CanSkipSubtree(*op.children[0])) {
-		for (auto &target : right_targets) {
-			targets.push_back(std::move(target));
-		}
+	if (right_targets.found && CanSkipSubtree(*op.children[0])) {
+		targets.Merge(right_targets);
 	}
 }
 
 void FilterTargetFinder::FindWindowFilterTargets(LogicalWindow &window, const vector<JoinFilterPushdownColumn> &columns,
-                                                 vector<FilterTarget> &targets) {
+                                                 FilterTargets &targets) {
 	vector<JoinFilterPushdownColumn> partition_columns;
 	for (auto &filter : columns) {
 		bool shared_partition = filter.probe_column_index.table_index != window.window_index;
@@ -632,17 +708,19 @@ void FilterTargetFinder::FindWindowFilterTargets(LogicalWindow &window, const ve
 	FindTargets(*window.children[0], FilterColumns(partition_columns), targets);
 }
 
-void FilterTargetFinder::FindTargets(LogicalOperator &op, const FilterColumns &state, vector<FilterTarget> &targets) {
+void FilterTargetFinder::FindTargets(LogicalOperator &op, const FilterColumns &state, FilterTargets &targets) {
 	const auto &columns = state.columns;
-	if (columns.empty() || OperatorHasVolatileExpressions(op)) {
+	if (columns.empty() || !CanTraverse(op)) {
 		return;
 	}
 	switch (op.type) {
 	case LogicalOperatorType::LOGICAL_GET:
-		FindScanFilterTargets(op.Cast<LogicalGet>(), columns, targets);
+		if (mode == FilterTargetMode::SCANS) {
+			FindScanFilterTargets(op.Cast<LogicalGet>(), columns, targets);
+		}
 		break;
 	case LogicalOperatorType::LOGICAL_CTE_REF: {
-		if (mode != FilterTargetMode::SCANS_AND_CTE_REFERENCES) {
+		if (mode != FilterTargetMode::CTE_REFERENCES) {
 			break;
 		}
 		auto &ref = op.Cast<LogicalCTERef>();
@@ -667,7 +745,7 @@ void FilterTargetFinder::FindTargets(LogicalOperator &op, const FilterColumns &s
 			accepted.push_back(std::move(column));
 		}
 		if (!accepted.empty()) {
-			targets.emplace_back(ref, std::move(accepted));
+			targets.Add(ref, std::move(accepted));
 		}
 		break;
 	}
@@ -679,8 +757,13 @@ void FilterTargetFinder::FindTargets(LogicalOperator &op, const FilterColumns &s
 	}
 	case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY: {
 		vector<JoinFilterPushdownColumn> group_columns;
-		PushdownAggregateColumns(op.Cast<LogicalAggregate>(), columns, group_columns);
-		FindTargets(*op.children[0], FilterColumns(group_columns), targets);
+		auto &aggregate = op.Cast<LogicalAggregate>();
+		PushdownAggregateColumns(aggregate, columns, group_columns);
+		if (cache) {
+			targets.found |= HasGroupTargets(aggregate, group_columns);
+		} else {
+			FindTargets(*op.children[0], FilterColumns(group_columns), targets);
+		}
 		break;
 	}
 	case LogicalOperatorType::LOGICAL_ANY_JOIN: {
@@ -714,8 +797,38 @@ void FilterTargetFinder::FindTargets(LogicalOperator &op, const FilterColumns &s
 	case LogicalOperatorType::LOGICAL_WINDOW:
 		FindWindowFilterTargets(op.Cast<LogicalWindow>(), columns, targets);
 		break;
+	case LogicalOperatorType::LOGICAL_RECURSIVE_CTE: {
+		if (!invariant_columns) {
+			break;
+		}
+		auto &cte = op.Cast<LogicalRecursiveCTE>();
+		auto entry = invariant_columns->find(cte);
+		if (entry == invariant_columns->end()) {
+			entry = invariant_columns->emplace(cte, CTEFilterInfo::GetInvariantRecursiveColumns(cte)).first;
+		}
+		auto &invariant = entry->second;
+		if (invariant.empty()) {
+			break;
+		}
+		auto seed_bindings = cte.children[0]->GetColumnBindings();
+		vector<JoinFilterPushdownColumn> seed_columns;
+		for (auto &column : columns) {
+			auto binding = column.probe_column_index;
+			if (binding.table_index == cte.table_index && invariant[binding.column_index]) {
+				auto candidate = column.Copy();
+				candidate.probe_column_index = seed_bindings[binding.column_index];
+				seed_columns.push_back(std::move(candidate));
+			}
+		}
+		FindTargets(*cte.children[0], FilterColumns(seed_columns), targets);
+		break;
+	}
 	case LogicalOperatorType::LOGICAL_MATERIALIZED_CTE:
 		if (CanSkipSubtree(*op.children[0])) {
+			if (mode == FilterTargetMode::CTE_REFERENCES) {
+				// An empty build may skip readers of this effect-free producer.
+				skippable_ctes.insert(op.Cast<LogicalMaterializedCTE>().table_index);
+			}
 			FindTargets(*op.children[1], state, targets);
 		}
 		break;
@@ -737,15 +850,60 @@ void FilterTargetFinder::FindTargets(LogicalOperator &op, const FilterColumns &s
 	}
 }
 
+bool FilterTargetFinder::HasGroupTargets(LogicalAggregate &aggregate, vector<JoinFilterPushdownColumn> &group_columns) {
+	// Group remapping starts a new equality region, independent of the path used to reach the aggregate.
+	auto &answers = cache->grouped_targets[aggregate];
+	for (auto &column : group_columns) {
+		auto entry = answers.find(column);
+		if (entry != answers.end()) {
+			if (entry->second) {
+				return true;
+			}
+			continue;
+		}
+		vector<JoinFilterPushdownColumn> input;
+		input.push_back(std::move(column));
+		FilterTargets result(false);
+		FindTargets(*aggregate.children[0], FilterColumns(input), result);
+		answers.emplace(std::move(input[0]), result.found);
+		if (result.found) {
+			return true;
+		}
+	}
+	return false;
+}
+
+JoinFilterTargetCache::JoinFilterTargetCache() : state(make_uniq<FilterTargetCacheState>()) {
+}
+
+JoinFilterTargetCache::~JoinFilterTargetCache() = default;
+
+bool JoinFilterTargetCache::HasTargets(LogicalAggregate &aggregate) {
+	D_ASSERT(aggregate.groups.size() == 1);
+	JoinFilterPushdownColumn column;
+	if (!JoinFilterPushdownUtil::PushdownJoinFilterExpression(*aggregate.groups[0], column)) {
+		return false;
+	}
+	vector<JoinFilterPushdownColumn> group_columns;
+	group_columns.push_back(std::move(column));
+	FilterTargetFinder finder(FilterTargetMode::SCANS, EqualityPropagation::ENABLED, false, state.get());
+	return finder.HasGroupTargets(aggregate, group_columns);
+}
+
+void JoinFilterTargetCache::Invalidate(const LogicalOperator &op) {
+	state->grouped_targets.erase(op);
+	state->skippable_subtrees.erase(op);
+}
+
 void JoinFilterPushdownOptimizer::GetPushdownFilterTargets(LogicalOperator &op,
                                                            const vector<JoinFilterPushdownColumn> &columns,
                                                            vector<PushdownFilterTarget> &targets,
                                                            EqualityPropagation equality_propagation,
                                                            bool cross_secure_views) {
 	FilterTargetFinder finder(FilterTargetMode::SCANS, equality_propagation, cross_secure_views);
-	vector<FilterTarget> result;
+	FilterTargets result(true);
 	finder.Find(op, columns, result);
-	for (auto &target : result) {
+	for (auto &target : result.targets) {
 		targets.emplace_back(target.op.Cast<LogicalGet>(), std::move(target.columns));
 	}
 }
@@ -753,13 +911,10 @@ void JoinFilterPushdownOptimizer::GetPushdownFilterTargets(LogicalOperator &op,
 void JoinFilterPushdownOptimizer::GetCTEFilterTargets(
     LogicalOperator &op, const vector<JoinFilterPushdownColumn> &columns,
     reference_map_t<LogicalCTERef, vector<JoinFilterPushdownColumn>> &targets) {
-	FilterTargetFinder finder(FilterTargetMode::SCANS_AND_CTE_REFERENCES);
-	vector<FilterTarget> result;
+	FilterTargetFinder finder(FilterTargetMode::CTE_REFERENCES, EqualityPropagation::ENABLED);
+	FilterTargets result(true);
 	finder.Find(op, columns, result);
-	for (auto &target : result) {
-		if (target.op.type != LogicalOperatorType::LOGICAL_CTE_REF) {
-			continue;
-		}
+	for (auto &target : result.targets) {
 		auto &cte_columns = targets[target.op.Cast<LogicalCTERef>()];
 		for (auto &column : target.columns) {
 			cte_columns.push_back(std::move(column));
@@ -767,7 +922,11 @@ void JoinFilterPushdownOptimizer::GetCTEFilterTargets(
 	}
 }
 
-bool JoinFilterPushdownOptimizer::IsFiltering(const unique_ptr<LogicalOperator> &op) {
+bool JoinFilterPushdownOptimizer::IsFiltering(const unique_ptr<LogicalOperator> &op, GroupingTraversal grouping) {
+	if (grouping == GroupingTraversal::STOP && (op->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY ||
+	                                            op->type == LogicalOperatorType::LOGICAL_DISTINCT)) {
+		return false;
+	}
 	switch (op->type) {
 	case LogicalOperatorType::LOGICAL_GET: {
 		auto &get = op->Cast<LogicalGet>();
@@ -781,12 +940,78 @@ bool JoinFilterPushdownOptimizer::IsFiltering(const unique_ptr<LogicalOperator> 
 	}
 	default:
 		for (const unique_ptr<LogicalOperator> &child : op->children) {
-			if (IsFiltering(child)) {
+			if (IsFiltering(child, grouping)) {
 				return true;
 			}
 		}
 		return false;
 	}
+}
+
+//! Collect the casts of input (outermost first) when it is a chain of built-in integral casts over the scan value
+static bool GetIntegralCastChain(ClientContext &context, const Expression &input,
+                                 vector<reference<const BoundFunctionExpression>> &casts) {
+	auto &cast_functions = CastFunctionSet::Get(context);
+	optional_ptr<const Expression> current = &input;
+	while (BoundCastExpression::IsCast(*current)) {
+		auto &cast = current->Cast<BoundFunctionExpression>();
+		const auto &source_type = BoundCastExpression::Child(cast).GetReturnType();
+		const auto &target_type = cast.GetReturnType();
+		if (!IsJoinFilterPushdownIntegralType(source_type) || !IsJoinFilterPushdownIntegralType(target_type) ||
+		    !RuntimeFilterCastUtil::IsBuiltinCast(cast) ||
+		    cast_functions.CanOverrideDefaultCast(source_type, target_type)) {
+			return false;
+		}
+		casts.push_back(cast);
+		current = BoundCastExpression::Child(cast);
+	}
+	return current->GetExpressionClass() == ExpressionClass::BOUND_REF;
+}
+
+//! Prove from the statistics of the scanned column that every cast of the filter input succeeds and returns its
+//! input value. A built-in integral cast returns the value of every input its target type can represent, and the
+//! represented values of an integral type are a contiguous range, so the column's min/max decide it.
+static void ProveValuePreservingInput(ClientContext &context, LogicalGet &get, JoinFilterPushdownColumn &column) {
+	if (column.mode != JoinFilterPushdownMode::RECONSTRUCT_EXPRESSION || !column.input_expression ||
+	    !IsJoinFilterPushdownIntegralType(column.storage_type)) {
+		return;
+	}
+	vector<reference<const BoundFunctionExpression>> casts;
+	if (!GetIntegralCastChain(context, *column.input_expression, casts) || casts.empty()) {
+		return;
+	}
+	// the filter values have the outermost target type and are compared in the storage type
+	auto &filter_type = column.input_expression->GetReturnType();
+	if (!Value::MinimumValue(filter_type).DefaultTryCastAs(column.storage_type, nullptr, true) ||
+	    !Value::MaximumValue(filter_type).DefaultTryCastAs(column.storage_type, nullptr, true)) {
+		return;
+	}
+	auto &column_index = column.probe_column_index.column_index;
+	auto stats = StatisticsPropagator::GetColumnStatistics(context, get, get.GetColumnIndex(column_index));
+	if (!stats) {
+		return;
+	}
+	// optional filters are wrapped in a function and do not narrow the statistics
+	auto filter = get.table_filters.TryGetFilterByColumnIndex(column_index);
+	if (filter) {
+		StatisticsPropagator::UpdateFilterStatistics(*stats, *filter);
+	}
+	if (!NumericStats::HasMinMax(*stats)) {
+		return;
+	}
+	auto min = NumericStats::Min(*stats);
+	auto max = NumericStats::Max(*stats);
+	for (idx_t i = casts.size(); i > 0; i--) {
+		auto &target_type = casts[i - 1].get().GetReturnType();
+		auto cast_min = min.DefaultTryCastAs(target_type, nullptr, true);
+		auto cast_max = max.DefaultTryCastAs(target_type, nullptr, true);
+		if (!cast_min || !cast_max) {
+			return;
+		}
+		min = std::move(*cast_min);
+		max = std::move(*cast_max);
+	}
+	column.value_preserving_input = true;
 }
 
 static void SimplifyJoinFilterCastChain(ClientContext &context, JoinFilterPushdownColumn &column,
@@ -796,21 +1021,8 @@ static void SimplifyJoinFilterCastChain(ClientContext &context, JoinFilterPushdo
 		return;
 	}
 	auto &cast_functions = CastFunctionSet::Get(context);
-	optional_ptr<const Expression> current = column.input_expression.get();
-	idx_t cast_count = 0;
-	while (BoundCastExpression::IsCast(*current)) {
-		auto &cast = current->Cast<BoundFunctionExpression>();
-		const auto &source_type = BoundCastExpression::Child(cast).GetReturnType();
-		const auto &target_type = cast.GetReturnType();
-		if (!IsJoinFilterPushdownIntegralType(source_type) || !IsJoinFilterPushdownIntegralType(target_type) ||
-		    !RuntimeFilterCastUtil::IsBuiltinCast(cast) ||
-		    cast_functions.CanOverrideDefaultCast(source_type, target_type)) {
-			return;
-		}
-		cast_count++;
-		current = BoundCastExpression::Child(cast);
-	}
-	if (cast_count < 2 || current->GetExpressionClass() != ExpressionClass::BOUND_REF ||
+	vector<reference<const BoundFunctionExpression>> casts;
+	if (!GetIntegralCastChain(context, *column.input_expression, casts) || casts.size() < 2 ||
 	    cast_functions.CanOverrideDefaultCast(column.storage_type, column.input_expression->GetReturnType())) {
 		return;
 	}
@@ -849,7 +1061,7 @@ static bool IsScanKeyConstraint(const LogicalGet &get, ProjectionIndex column_in
 		return false;
 	}
 	auto &expression = filter.Cast<ExpressionFilter>();
-	if (!expression.column_indexes.empty()) {
+	if (expression.GetColumnIndexes().size() > 1) {
 		return false;
 	}
 	auto &column = get.GetColumnIds()[column_index];
@@ -886,7 +1098,7 @@ static void MakeRedundantProbeFiltersAdaptive(LogicalComparisonJoin &join) {
 		}
 	}
 	// Pausing a probe filter must not expose unsafe scan expressions to additional rows.
-	for (auto &entry : probe.table_filters) {
+	for (auto &entry : probe.table_filters.ColumnFilters()) {
 		if (!IsScanKeyConstraint(probe, entry.GetIndex(), entry.Filter())) {
 			return;
 		}
@@ -907,7 +1119,7 @@ static void MakeRedundantProbeFiltersAdaptive(LogicalComparisonJoin &join) {
 		}
 		auto &probe_expression = probe_filter->Cast<ExpressionFilter>();
 		auto &build_expression = build_filter->Cast<ExpressionFilter>();
-		if (!probe_expression.Equals(build_expression)) {
+		if (!probe_expression.expr->Equals(*build_expression.expr)) {
 			continue;
 		}
 		// The build predicate and equality still enforce this constraint on every output row.
@@ -918,11 +1130,127 @@ static void MakeRedundantProbeFiltersAdaptive(LogicalComparisonJoin &join) {
 	}
 }
 
+// These operators preserve the origin of each row, so the ordinary column targets also describe the tuple.
+static bool CanPushCompositeFilterTo(const LogicalOperator &op, const LogicalGet &get) {
+	switch (op.type) {
+	case LogicalOperatorType::LOGICAL_GET:
+	case LogicalOperatorType::LOGICAL_PROJECTION:
+	case LogicalOperatorType::LOGICAL_FILTER:
+	case LogicalOperatorType::LOGICAL_ORDER_BY:
+		break;
+	default:
+		return false;
+	}
+	bool can_reorder = true;
+	LogicalOperatorVisitor::EnumerateExpressions(op, [&](const unique_ptr<Expression> *expression) {
+		can_reorder &= !(*expression)->CanThrow() && !ExpressionBarrier::Contains(**expression);
+	});
+	if (!can_reorder) {
+		return false;
+	}
+	if (op.type == LogicalOperatorType::LOGICAL_GET) {
+		return &op == &get;
+	}
+	return CanPushCompositeFilterTo(*op.children[0], get);
+}
+
+static idx_t GetCompositeFilterKeyCount(const LogicalComparisonJoin &join,
+                                        const vector<JoinFilterPushdownColumn> &columns,
+                                        const JoinFilterPushdownInfo &pushdown) {
+	idx_t key_count = 0;
+	for (idx_t i = 0; i < join.conditions.size(); i++) {
+		const auto &condition = join.conditions[i];
+		if (!condition.IsComparison()) {
+			return 0;
+		}
+		// Probe expressions run before the hash lookup, including those for inequalities.
+		const auto &probe_key = condition.GetLHS();
+		if (probe_key.CanThrow() || probe_key.IsVolatile() || ExpressionBarrier::Contains(probe_key)) {
+			return 0;
+		}
+		if (condition.GetComparisonType() == ExpressionType::COMPARE_NOT_DISTINCT_FROM) {
+			return 0;
+		}
+		if (condition.GetComparisonType() == ExpressionType::COMPARE_EQUAL) {
+			// Equality conditions come first. Every one must have reached this scan in join-key order.
+			if (key_count == columns.size() || pushdown.join_condition[columns[key_count].join_filter_idx] != i) {
+				return 0;
+			}
+			key_count++;
+		}
+	}
+	return key_count;
+}
+
+static unique_ptr<ExpressionFilter> CreateCompositeFilter(ClientContext &context, LogicalGet &get,
+                                                          const vector<JoinFilterPushdownColumn> &columns,
+                                                          const LogicalComparisonJoin &join,
+                                                          const JoinFilterPushdownInfo &pushdown) {
+	if (columns.size() < 2 || !CanPushCompositeFilterTo(*join.children[0], get)) {
+		return nullptr;
+	}
+	auto table = get.GetTable();
+	if (!table || !table->IsDuckTable() || !get.CanReorderFilters()) {
+		return nullptr;
+	}
+	const auto key_count = GetCompositeFilterKeyCount(join, columns, pushdown);
+	if (key_count < 2) {
+		return nullptr;
+	}
+	vector<LogicalType> key_types;
+	vector<unique_ptr<Expression>> keys;
+	key_types.reserve(key_count);
+	keys.reserve(key_count);
+	for (idx_t i = 0; i < key_count; i++) {
+		const auto &column = columns[i];
+		if (column.mode != JoinFilterPushdownMode::RECONSTRUCT_EXPRESSION) {
+			return nullptr;
+		}
+		bool preserves_cast_errors = false;
+		auto input = RuntimeFilterCastUtil::CreateRuntimeFilterInputExpression(context, column, preserves_cast_errors);
+		const auto &condition = join.conditions[pushdown.join_condition[column.join_filter_idx]];
+		if (preserves_cast_errors || input->CanThrow() ||
+		    input->GetReturnType() != condition.GetLHS().GetReturnType()) {
+			return nullptr;
+		}
+		BoundColumnRefExpression reference(column.storage_type, column.probe_column_index);
+		ExpressionFilter::ReplaceExpressionRecursive(input, reference);
+		key_types.push_back(input->GetReturnType());
+		keys.push_back(std::move(input));
+	}
+	float threshold;
+	idx_t vectors;
+	GetThresholdAndVectorsToCheck(SelectivityOptionalFilterType::BF, threshold, vectors);
+	auto bloom = BoundScalarFunction(BloomFilterScalarFun::GetFunction(key_types));
+	auto data = make_uniq<BloomFilterFunctionData>(nullptr, false, "tuple", LogicalType::HASH, threshold, vectors);
+	BoundFunctionExpression expression(std::move(bloom), std::move(keys), std::move(data));
+	auto filter = get.BindPushdownExpression(context, expression);
+	// The build hashes keys in join order. A reader rewrite must preserve that same tuple.
+	if (!filter) {
+		return nullptr;
+	}
+	const auto &indexes = filter->GetColumnIndexes();
+	if (!expression.Equals(
+	        *filter->ToExpression(get, array_ptr<const ProjectionIndex>(indexes.data(), indexes.size())))) {
+		return nullptr;
+	}
+	return filter;
+}
+
 void JoinFilterPushdownOptimizer::GenerateJoinFilters(LogicalComparisonJoin &join) {
-	if (!CanGenerateJoinFilters(join)) {
+	const auto can_pushdown = CanGenerateJoinFilters(join);
+	const auto can_collect_probe_bounds =
+	    join.conditions.size() == 1 && join.conditions[0].IsComparison() &&
+	    join.conditions[0].GetComparisonType() == ExpressionType::COMPARE_EQUAL &&
+	    !join.conditions[0].GetLHS().IsVolatile() &&
+	    PrefixRangeFilter::SupportedType(join.conditions[0].GetRHS().GetReturnType()) &&
+	    (!can_pushdown || join.conditions[0].GetRHS().GetReturnType().IsIntegral());
+	if (!can_pushdown && !can_collect_probe_bounds) {
 		return;
 	}
-	MakeRedundantProbeFiltersAdaptive(join);
+	if (can_pushdown) {
+		MakeRedundantProbeFiltersAdaptive(join);
+	}
 	// re-order conditions here - otherwise this will happen later on and invalidate the indexes we generate
 	PhysicalComparisonJoin::ReorderConditions(join.conditions);
 	auto pushdown_info = make_uniq<JoinFilterPushdownInfo>();
@@ -945,24 +1273,33 @@ void JoinFilterPushdownOptimizer::GenerateJoinFilters(LogicalComparisonJoin &joi
 			continue;
 		}
 
-		JoinFilterPushdownColumn pushdown_col;
-		if (!JoinFilterPushdownUtil::PushdownJoinFilterExpression(cond.GetLHS(), pushdown_col)) {
-			continue;
+		if (can_pushdown) {
+			JoinFilterPushdownColumn pushdown_col;
+			if (!JoinFilterPushdownUtil::PushdownJoinFilterExpression(cond.GetLHS(), pushdown_col)) {
+				continue;
+			}
+			pushdown_col.join_filter_idx = pushdown_info->join_condition.size();
+			pushdown_columns.push_back(std::move(pushdown_col));
 		}
-
-		pushdown_col.join_filter_idx = pushdown_info->join_condition.size();
-		pushdown_columns.push_back(std::move(pushdown_col));
 		pushdown_info->join_condition.push_back(cond_idx);
 	}
-	if (pushdown_columns.empty()) {
+	if (pushdown_info->join_condition.empty() && !can_collect_probe_bounds) {
 		// could not generate any filters - bail-out
 		return;
 	}
 	// recurse the query tree to find the LogicalGets in which we can push the filter info
-	vector<PushdownFilterTarget> pushdown_filter_targets;
-	GetPushdownFilterTargets(*join.children[0], pushdown_columns, pushdown_filter_targets, EqualityPropagation::ENABLED,
-	                         true);
-	for (auto &target : pushdown_filter_targets) {
+	FilterTargets pushdown_filter_targets(true);
+	if (!pushdown_columns.empty()) {
+		FilterTargetFinder finder(invariant_columns);
+		finder.Find(*join.children[0], pushdown_columns, pushdown_filter_targets);
+	}
+	for (auto &target : pushdown_filter_targets.targets) {
+		auto &get = target.op.Cast<LogicalGet>();
+		JoinFilterPushdownFilter get_filter;
+		if (pushdown_filter_targets.targets.size() == 1) {
+			get_filter.composite_filter =
+			    CreateCompositeFilter(optimizer.GetContext(), get, target.columns, join, *pushdown_info);
+		}
 		vector<JoinFilterPushdownColumn> get_columns;
 		for (auto &column : target.columns) {
 			const auto comparison =
@@ -971,24 +1308,23 @@ void JoinFilterPushdownOptimizer::GenerateJoinFilters(LogicalComparisonJoin &joi
 			    column.mode != JoinFilterPushdownMode::RECONSTRUCT_EXPRESSION) {
 				continue;
 			}
+			if (use_scan_statistics) {
+				ProveValuePreservingInput(optimizer.GetContext(), get, column);
+			}
 			SimplifyJoinFilterCastChain(optimizer.GetContext(), column, comparison);
 			get_columns.push_back(std::move(column));
 		}
 		if (get_columns.empty()) {
 			continue;
 		}
-		auto &get = target.get;
 		// pushdown info can be applied to this LogicalGet - push the dynamic table filter set
 		if (!get.dynamic_filters) {
 			get.dynamic_filters = make_shared_ptr<DynamicTableFilterSet>();
 		}
 
-		JoinFilterPushdownFilter get_filter;
 		get_filter.dynamic_filters = get.dynamic_filters;
 		get_filter.columns = std::move(get_columns);
-		if (get.has_estimated_cardinality) {
-			get_filter.estimated_scan_cardinality = get.estimated_cardinality;
-		}
+		get_filter.estimated_scan_cardinality = get.EstimateRuntimeFilterInput();
 		pushdown_info->probe_info.push_back(std::move(get_filter));
 	}
 
@@ -1008,8 +1344,16 @@ void JoinFilterPushdownOptimizer::GenerateJoinFilters(LogicalComparisonJoin &joi
 	}
 
 	if (pushdown_info->probe_info.empty()) {
-		// no table sources found in which we can push down filters
-		return;
+		if (!can_collect_probe_bounds) {
+			return;
+		}
+		// A join-local probe filter can use the build bounds even when pushdown found no destination.
+		auto &context = optimizer.GetContext();
+		if (!JoinFilterPushdownUtil::CanBuildProbeFilter(join.children[1]->EstimateCardinality(context),
+		                                                 join.children[0]->EstimateCardinality(context))) {
+			return;
+		}
+		pushdown_info->join_condition = {0};
 	}
 
 	// set up the min/max aggregates for each of the filters

@@ -1,6 +1,7 @@
 #define CATCH_CONFIG_RUNNER
 #include "catch.hpp"
 
+#include "duckdb/common/no_destructor.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
 #include "duckdb_test/test_registry.hpp"
 #include "test_config.hpp"
@@ -287,8 +288,8 @@ static void ConfigureTestFlags(const char *const *test_flags, uint64_t test_flag
 
 static void RunTests(void *, const char *const *test_names, uint64_t test_count, const char *const *test_flags,
                      uint64_t test_flag_count, test_result_callback_t callback, void *callback_data) {
-	static mutex run_lock;
-	lock_guard<mutex> guard(run_lock);
+	static NoDestructor<mutex> run_lock;
+	lock_guard<mutex> guard(*run_lock);
 	TestEnvironmentScope environment_scope;
 	ConfigureTestFlags(test_flags, test_flag_count);
 	TempDirReclaimer temp_dir_reclaimer;

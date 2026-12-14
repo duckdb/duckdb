@@ -190,6 +190,7 @@ PEGTransformerFactory::PEGTransformerFactory(ParsedGrammar &grammar_p) : grammar
 	grammar.SetExpressionDepth("CollateExpression", ExpressionDepthKind::CHAIN);
 	grammar.SetExpressionDepth("AtTimeZoneExpression", ExpressionDepthKind::CHAIN);
 	grammar.SetExpressionDepth("PrefixExpression", ExpressionDepthKind::CHAIN);
+	grammar.SetExpressionDepth("PrefixedCustomExpression", ExpressionDepthKind::CHAIN);
 	grammar.SetExpressionDepth("IndirectionList", ExpressionDepthKind::CHAIN);
 	//===--------------------------------------------------------------------===//
 	// END GENERATED EXPRESSION DEPTH RULES
@@ -262,8 +263,14 @@ QualifiedName PEGTransformerFactory::StringToQualifiedName(vector<string> input)
 	// schemas. The leading component is resolved to a catalog at bind time (Binder::BindTableName).
 	vector<Identifier> path;
 	path.reserve(input.size());
-	for (auto &part : input) {
-		path.emplace_back(std::move(part));
+	for (idx_t i = 0; i < input.size(); i++) {
+		Identifier part(std::move(input[i]));
+		if (i + 1 == input.size()) {
+			VerifyNonEmptyName(part, "entry");
+		} else {
+			VerifyNonEmptyName(part, i == 0 && input.size() > 2 ? "catalog" : "schema");
+		}
+		path.push_back(std::move(part));
 	}
 	return QualifiedName::FromPath(std::move(path));
 }

@@ -68,7 +68,8 @@ static bool IsDeleteId(transaction_t id) {
 	return id < UPDATE_MARKER_BIT;
 }
 
-//! Whether writing new_id into a row conflicts with its id: a write by a transaction that the writer does not see
+//! Whether writing new_id into a row conflicts with its id: a write by a transaction that the writer does not see,
+//! or a delete that it sees
 static bool IsConflictingId(TransactionData transaction, transaction_t id, transaction_t new_id) {
 	if (id == NOT_DELETED_ID || id == new_id) {
 		return false;
@@ -76,15 +77,9 @@ static bool IsConflictingId(TransactionData transaction, transaction_t id, trans
 	if (!transaction.view.Sees(GetWriter(id))) {
 		return true;
 	}
-	if (IsDeleteId(id)) {
-		if (GetWriter(id) == GetWriter(new_id)) {
-			// a concurrent statement of this transaction deleted the row after this write found it
-			return true;
-		}
-		// a transaction cannot see a row whose delete it sees, so it never writes it
-		throw InternalException("ChunkVectorInfo: write of a row whose delete the transaction sees");
-	}
-	return false;
+	// a delete the writer sees: a concurrent statement of this transaction that deleted the row after this write
+	// found it, a MERGE that matches the row twice, or the replay of a WAL that deletes it twice
+	return IsDeleteId(id);
 }
 
 ChunkVectorInfo::ChunkVectorInfo(FixedSizeAllocator &allocator_p, idx_t start, transaction_t insert_id_p)
@@ -176,10 +171,9 @@ idx_t ChunkVectorInfo::TemplatedGetSelVector(const SnapshotView &view, optional_
 					}
 					continue;
 				}
+				// deleted rows are often scattered, so a branch per row mispredicts
 				for (idx_t i = base; i < entry_end; i++) {
-					if (!ValidityMask::RowIsValid(entry, i - base)) {
-						sel_vector->set_index(count++, i);
-					}
+					sel_vector->AppendIf(count, i, !ValidityMask::RowIsValid(entry, i - base));
 				}
 			}
 			return count;
@@ -213,14 +207,15 @@ idx_t ChunkVectorInfo::TemplatedGetSelVector(const SnapshotView &view, optional_
 			idx_t count = 0;
 			auto segment = allocator.GetHandle(GetDeletedPointer());
 			auto deleted = segment.GetPtr<transaction_t>();
+			if (!sel_vector) {
+				for (idx_t i = 0; i < max_count; i++) {
+					count += !DELETE_OP::IsDeleted(view, deleted[i]);
+				}
+				return count;
+			}
+			// deleted rows are often scattered, so a branch per row mispredicts
 			for (idx_t i = 0; i < max_count; i++) {
-				if (DELETE_OP::IsDeleted(view, deleted[i])) {
-					continue;
-				}
-				if (sel_vector) {
-					sel_vector->set_index(count, i);
-				}
-				count++;
+				sel_vector->AppendIf(count, i, !DELETE_OP::IsDeleted(view, deleted[i]));
 			}
 			return count;
 		}
@@ -857,40 +852,6 @@ bool ChunkVectorInfo::HasDeletes(VisibilityBound visibility_bound, idx_t row_cou
 	}
 	default:
 		throw InternalException("Unknown DeleteIdState in HasDeletes");
-	}
-}
-
-bool ChunkVectorInfo::HasUncommittedChanges() const {
-	if (HasConstantInsertionId()) {
-		if (!IsCommitted(ConstantInsertId())) {
-			return true;
-		}
-	} else {
-		auto insert_segment = allocator.GetHandle(GetInsertedPointer());
-		auto inserted = insert_segment.GetPtr<transaction_t>();
-		for (idx_t i = 0; i < STANDARD_VECTOR_SIZE; i++) {
-			if (!IsCommitted(inserted[i])) {
-				return true;
-			}
-		}
-	}
-	switch (delete_state) {
-	case DeleteIdState::CONSTANT:
-		return IsDeleteId(ConstantDeleteId()) && !IsCommitted(ConstantDeleteId());
-	case DeleteIdState::MASKED:
-		return IsDeleteId(mask_delete_id) && !IsCommitted(mask_delete_id);
-	case DeleteIdState::ARRAY: {
-		auto delete_segment = allocator.GetHandle(GetDeletedPointer());
-		auto deleted = delete_segment.GetPtr<transaction_t>();
-		for (idx_t i = 0; i < STANDARD_VECTOR_SIZE; i++) {
-			if (IsDeleteId(deleted[i]) && !IsCommitted(deleted[i])) {
-				return true;
-			}
-		}
-		return false;
-	}
-	default:
-		throw InternalException("Unknown DeleteIdState in HasUncommittedChanges");
 	}
 }
 
