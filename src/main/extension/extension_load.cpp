@@ -86,8 +86,8 @@ struct ExtensionAccess {
 		load_state.has_error = true;
 		load_state.error_data =
 		    error ? ErrorData(error)
-		          : ErrorData(ExceptionType::UNKNOWN_TYPE, "Extension has indicated an error occurred during "
-		                                                   "initialization, but did not set an error message.");
+			      : ErrorData(ExceptionType::UNKNOWN_TYPE, "Extension has indicated an error occurred during "
+			                                               "initialization, but did not set an error message.");
 	}
 
 	//! Called by the extension get a pointer to the database that is loading it
@@ -133,9 +133,9 @@ struct ExtensionAccess {
 			load_state.has_error = true;
 			load_state.error_data =
 			    ErrorData(ExceptionType::UNKNOWN_TYPE,
-			              StringUtil::Format("Unknown ABI Type of value '%d' found when loading extension '%s'",
-			                                 static_cast<uint8_t>(load_state.init_result.abi_type),
-			                                 load_state.init_result.filename));
+				          StringUtil::Format("Unknown ABI Type of value '%d' found when loading extension '%s'",
+				                             static_cast<uint8_t>(load_state.init_result.abi_type),
+				                             load_state.init_result.filename));
 			return nullptr;
 		}
 
@@ -560,9 +560,9 @@ bool ExtensionHelper::TryInitialLoad(DatabaseInstance &db, FileSystem &fs, const
 		char *str = (char *)EM_ASM_PTR(
 		    {
 			    var jsString = ((typeof runtime == 'object') && runtime && (typeof runtime.whereToLoad == 'function') &&
-			                    runtime.whereToLoad)
-			                       ? runtime.whereToLoad(UTF8ToString($0))
-			                       : (UTF8ToString($1));
+				                runtime.whereToLoad)
+				                   ? runtime.whereToLoad(UTF8ToString($0))
+				                   : (UTF8ToString($1));
 			    var lengthBytes = lengthBytesUTF8(jsString) + 1;
 			    // 'jsString.length' would return the length of the string as UTF-16
 			    // units, but Emscripten C strings operate as UTF-8.

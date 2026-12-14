@@ -629,7 +629,7 @@ TEST_CASE("Stable C++API: ScalarExecutor tuple arguments read STRUCT fields", "[
 	// A NULL struct row and a NULL non-optional field both null the row.
 	auto rows = CollectNullableInts(
 	    conn.Execute("SELECT exec_psum(s::STRUCT(x INTEGER, y INTEGER)) FROM (VALUES ({'x': 1, 'y': 2}), (NULL), "
-	                 "({'x': 4, 'y': NULL})) t(s)"));
+		             "({'x': 4, 'y': NULL})) t(s)"));
 	auto expected = std::vector<std::pair<bool, int32_t>> {{true, 3}, {false, 0}, {false, 0}};
 	REQUIRE(rows == expected);
 
@@ -641,7 +641,7 @@ TEST_CASE("Stable C++API: ScalarExecutor tuple arguments read STRUCT fields", "[
 
 	rows = CollectNullableInts(
 	    conn.Execute("SELECT exec_psum_opt(s::STRUCT(x INTEGER, y INTEGER)) FROM (VALUES ({'x': 1, 'y': 2}), (NULL), "
-	                 "({'x': 4, 'y': NULL})) t(s)"));
+		             "({'x': 4, 'y': NULL})) t(s)"));
 	expected = std::vector<std::pair<bool, int32_t>> {{true, 3}, {false, 0}, {true, 4}};
 	REQUIRE(rows == expected);
 }

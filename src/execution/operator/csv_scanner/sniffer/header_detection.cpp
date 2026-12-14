@@ -137,7 +137,7 @@ static void ReplaceNames(vector<Identifier> &detected_names, CSVStateMachine &st
 			// we throw an error
 			const auto error =
 			    CSVError::HeaderSniffingError(options, best_header_row, options.name_list.size(),
-			                                  state_machine.dialect_options.state_machine_options.delimiter.GetValue());
+				                              state_machine.dialect_options.state_machine_options.delimiter.GetValue());
 			error_handler.Error(error);
 		} else {
 			for (idx_t i = 0; i < options.name_list.size(); i++) {
@@ -253,7 +253,7 @@ vector<Identifier> CSVSniffer::DetectHeaderInternal(
 		}
 		auto error =
 		    CSVError::HeaderSniffingError(options, best_header_row, best_sql_types_candidates_per_column_idx.size(),
-		                                  state_machine.dialect_options.state_machine_options.delimiter.GetValue());
+			                              state_machine.dialect_options.state_machine_options.delimiter.GetValue());
 		error_handler.Error(error);
 	}
 	bool has_header;

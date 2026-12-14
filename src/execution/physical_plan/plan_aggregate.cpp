@@ -309,7 +309,7 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalAggregate &op) {
 	if (can_use_simple_aggregation && CanUsePartitionedAggregate(context, op, plan, partition_columns)) {
 		auto &group_by =
 		    Make<PhysicalPartitionedAggregate>(context, op.types, std::move(op.expressions), std::move(op.groups),
-		                                       std::move(partition_columns), op.estimated_cardinality);
+			                                   std::move(partition_columns), op.estimated_cardinality);
 		group_by.children.push_back(plan);
 		return group_by;
 	}

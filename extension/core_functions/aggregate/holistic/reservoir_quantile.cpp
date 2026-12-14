@@ -172,7 +172,7 @@ struct ReservoirQuantileState {
 				const auto new_size = new_capacity * sizeof(T);
 				v = reinterpret_cast<T *>(
 				    v ? allocator.ReallocateAligned(data_ptr_cast(v), AlignValue<idx_t>(capacity * sizeof(T)), new_size)
-				      : allocator.AllocateAligned(new_size));
+					  : allocator.AllocateAligned(new_size));
 				capacity = new_capacity;
 			}
 			v[pos++] = ReservoirQuantileValue<T>::Own(element, allocator);
@@ -524,28 +524,28 @@ static void SetDecimalImplementation(BoundAggregateFunction &function, const Log
 		case PhysicalType::INT16:
 			function.ReplaceImplementation(
 			    AggregateFunction::UnaryAggregate<ReservoirQuantileState<int16_t>, int16_t, int16_t,
-			                                      ReservoirQuantileScalarOperation>(decimal_type, decimal_type));
+				                                  ReservoirQuantileScalarOperation>(decimal_type, decimal_type));
 			break;
 		case PhysicalType::INT32:
 			function.ReplaceImplementation(
 			    AggregateFunction::UnaryAggregate<ReservoirQuantileState<int32_t>, int32_t, int32_t,
-			                                      ReservoirQuantileScalarOperation>(decimal_type, decimal_type));
+				                                  ReservoirQuantileScalarOperation>(decimal_type, decimal_type));
 			break;
 		case PhysicalType::INT64:
 			function.ReplaceImplementation(
 			    AggregateFunction::UnaryAggregate<ReservoirQuantileState<int64_t>, int64_t, int64_t,
-			                                      ReservoirQuantileScalarOperation>(decimal_type, decimal_type));
+				                                  ReservoirQuantileScalarOperation>(decimal_type, decimal_type));
 			break;
 		case PhysicalType::INT128:
 			function.ReplaceImplementation(
 			    AggregateFunction::UnaryAggregate<ReservoirQuantileState<hugeint_t>, hugeint_t, hugeint_t,
-			                                      ReservoirQuantileScalarOperation>(decimal_type, decimal_type));
+				                                  ReservoirQuantileScalarOperation>(decimal_type, decimal_type));
 			break;
 		case PhysicalType::VARCHAR:
 			// the bignum_t tier (above 38 digits) samples the BIGNUM blobs of the unscaled values
 			function.ReplaceImplementation(
 			    AggregateFunction::UnaryAggregate<ReservoirQuantileState<bignum_t>, bignum_t, bignum_t,
-			                                      ReservoirQuantileScalarOperation>(decimal_type, decimal_type));
+				                                  ReservoirQuantileScalarOperation>(decimal_type, decimal_type));
 			break;
 		case PhysicalType::DOUBLE:
 			// plans serialized before the bignum_t tier had a reservoir quantile aggregated wide decimals as DOUBLE

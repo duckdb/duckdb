@@ -256,7 +256,7 @@ optional<LogicalType> ExpressionBinder::LowerTrySubquery(const ParsedExpression 
 				    projection.expressions[binding.column_index]->Cast<BoundColumnRefExpression>().Binding();
 				reference<Expression> source(distinct_binding.table_index == distinct_aggregate.group_index
 				                                 ? *distinct_aggregate.groups[distinct_binding.column_index]
-				                                 : *distinct_aggregate.expressions[distinct_binding.column_index]);
+												 : *distinct_aggregate.expressions[distinct_binding.column_index]);
 				if (source.get().GetExpressionClass() == ExpressionClass::BOUND_AGGREGATE) {
 					source = *source.get().Cast<BoundAggregateExpression>().GetChildren()[0];
 				}

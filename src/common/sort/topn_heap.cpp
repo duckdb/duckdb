@@ -327,7 +327,7 @@ TopNHeap::TopNHeap(ExecutionContext &context, const vector<LogicalType> &payload
                    const vector<BoundOrderByNode> &orders, const vector<unique_ptr<Expression>> &not_distinct_from,
                    idx_t limit, idx_t offset)
     : TopNHeap(context.client, BufferAllocator::Get(context.client), payload_types, orders, not_distinct_from, limit,
-               offset) {
+	           offset) {
 }
 
 bool TopNHeap::CanOptimize(idx_t limit, idx_t cardinality) {
@@ -448,7 +448,7 @@ bool TopNHeap::CheckBoundaryValues(DataChunk &sort_chunk, DataChunk &payload, To
 	// boundary (the heap holds the boundary row itself), in any order
 	const auto final_count =
 	    boundary_selector->Select(sort_chunk, boundary_selector->BoundaryValues(), nullptr, sort_chunk.size(),
-	                              TopNBoundaryTies::EXCLUDE, TopNBoundaryRowOrder::ANY, final_sel);
+		                          TopNBoundaryTies::EXCLUDE, TopNBoundaryRowOrder::ANY, final_sel);
 	if (final_count == 0) {
 		return false;
 	}

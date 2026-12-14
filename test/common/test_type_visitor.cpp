@@ -32,7 +32,7 @@ TEST_CASE("TypeVisitor preserves child order and visits replaced children before
 TEST_CASE("TypeVisitor Contains visits children in order and short circuits", "[type_visitor]") {
 	const auto type =
 	    LogicalType::STRUCT({{"a", LogicalType::MAP(LogicalType::INTEGER, LogicalType::LIST(LogicalType::VARCHAR))},
-	                         {"b", LogicalType::ARRAY(LogicalType::BOOLEAN, 3)}});
+		                     {"b", LogicalType::ARRAY(LogicalType::BOOLEAN, 3)}});
 	duckdb::vector<LogicalTypeId> visited;
 	REQUIRE(TypeVisitor::Contains(type, [&](const LogicalType &child) {
 		visited.push_back(child.id());

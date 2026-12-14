@@ -100,8 +100,8 @@ PhysicalRecursiveCTEKeyJoin::PhysicalRecursiveCTEKeyJoin(
     vector<idx_t> right_projection_map_p, idx_t estimated_cardinality)
     : CachingPhysicalOperator(physical_plan, PhysicalOperatorType::RECURSIVE_KEY_JOIN, op.types, estimated_cardinality),
       layout(state_scan_p, probe, state_on_left_p, std::move(state_key_indices_p), std::move(probe_key_indices_p),
-             std::move(key_comparisons_p), std::move(probe_key_normalizers_p), std::move(left_projection_map_p),
-             std::move(right_projection_map_p)) {
+	         std::move(key_comparisons_p), std::move(probe_key_normalizers_p), std::move(left_projection_map_p),
+	         std::move(right_projection_map_p)) {
 	children.push_back(probe);
 }
 
@@ -392,7 +392,7 @@ RecursiveCTEKeyJoinResult RecursiveCTEKeyJoinState::ProbePartialKey(DataChunk &i
 		idx_t no_match_count = 0;
 		const auto match_count =
 		    partial_matcher.Match(candidate_keys, match_chunk_state.vector_data, candidate_match_sel, candidate_count,
-		                          candidate_addresses, nullptr, no_match_count);
+			                      candidate_addresses, nullptr, no_match_count);
 		if (match_count == 0 && has_more) {
 			continue;
 		}

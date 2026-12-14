@@ -119,7 +119,7 @@ static void SetBitOperation(DataChunk &args, ExpressionState &state, Vector &res
 		    }
 		    if (n < 0 || UnsafeNumericCast<idx_t>(n) >= Bit::BitLength(input)) {
 			    throw OutOfRangeException("bit index %s out of valid range (0..%s)", NumericHelper::ToString(n),
-			                              NumericHelper::ToString(Bit::BitLength(input) - 1));
+				                          NumericHelper::ToString(Bit::BitLength(input) - 1));
 		    }
 		    string_t target = StringVector::EmptyString(result, input.GetSize());
 		    memcpy(target.GetDataWriteable(), input.GetData(), input.GetSize());

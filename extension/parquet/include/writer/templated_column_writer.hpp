@@ -255,9 +255,9 @@ public:
 	StandardColumnWriterState(ParquetWriter &writer, duckdb_parquet::RowGroup &row_group, idx_t col_idx)
 	    : PrimitiveColumnWriterState(writer, row_group, col_idx),
 	      dictionary(BufferAllocator::Get(writer.GetContext()),
-	                 writer.DictionarySizeLimit().IsValid() ? writer.DictionarySizeLimit().GetIndex()
-	                                                        : NumericCast<idx_t>(row_group.num_rows) / 5,
-	                 writer.StringDictionaryPageSizeLimit()),
+		             writer.DictionarySizeLimit().IsValid() ? writer.DictionarySizeLimit().GetIndex()
+		                                                    : NumericCast<idx_t>(row_group.num_rows) / 5,
+		             writer.StringDictionaryPageSizeLimit()),
 	      encoding(duckdb_parquet::Encoding::PLAIN) {
 	}
 	~StandardColumnWriterState() override = default;
@@ -515,7 +515,7 @@ public:
 			    state.dictionary.GetSize() * OP::template BloomFilterEntriesPerValue<SRC, TGT>();
 			state.bloom_filter =
 			    ParquetBloomFilter::Create(BufferAllocator::Get(writer.GetContext()), bloom_filter_entries,
-			                               writer.BloomFilterFalsePositiveRatio());
+				                           writer.BloomFilterFalsePositiveRatio());
 		}
 
 		// the chunk statistics are the merged page statistics when the page index is written

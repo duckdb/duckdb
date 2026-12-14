@@ -348,7 +348,7 @@ static bool MinMaxUsesCollation(ClientContext &context, const LogicalType &input
 	const auto varchar_collation =
 	    input_type.id() == LogicalTypeId::VARCHAR &&
 	    (!StringType::GetCollation(input_type).empty() || (collation_type != CollationType::EXPLICIT_COLLATIONS &&
-	                                                       !Settings::Get<DefaultCollationSetting>(context).empty()));
+		                                                   !Settings::Get<DefaultCollationSetting>(context).empty()));
 	const auto nested_collation = StructType::IsStruct(input_type) || input_type.id() == LogicalTypeId::LIST ||
 	                              input_type.id() == LogicalTypeId::ARRAY;
 	return input_type.id() == LogicalTypeId::BIT || input_type.id() == LogicalTypeId::TIME_TZ ||

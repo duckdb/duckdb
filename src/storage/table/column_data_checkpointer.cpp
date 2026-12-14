@@ -310,7 +310,7 @@ bool ColumnDataCheckpointer::ValidityCoveredByBasedata(vector<CheckpointAnalyzeR
 }
 
 void ColumnDataCheckpointer::WriteToDisk() { // Analyze the candidate functions to select one of them to use for
-	                                         // compression
+                                             // compression
 	auto analyze_result = DetectBestCompressionMethod();
 	// Readers prior to v1.4.0 treat any segment without a block as a constant segment,
 	// so the block-less COMPRESSION_EMPTY segments can only be written to v1.4.0+ files.

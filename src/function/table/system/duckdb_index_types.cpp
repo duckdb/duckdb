@@ -14,7 +14,7 @@ void DuckDBIndexTypesFun::RegisterFunction(BuiltinFunctions &set) {
 	    [](ClientContext &context, RowAppender &rows) {
 		    for (auto &type : DBConfig::GetConfig(context).GetIndexTypes().GetIndexTypes()) {
 			    rows.Append(type.name, Value::BOOLEAN(type.internal),
-			                type.extension_name.empty() ? Value() : Value(type.extension_name));
+				            type.extension_name.empty() ? Value() : Value(type.extension_name));
 		    }
 	    });
 	// another connection can register an index type between two scans

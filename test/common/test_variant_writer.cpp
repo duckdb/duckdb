@@ -25,7 +25,7 @@ struct VariantSource {
 				(1.25::DECIMAL(5, 2)::VARIANT)
 			) t(v)
 		)",
-	                    8) {
+		                8) {
 	}
 	VariantSource(Connection &con, const string &query, idx_t row_count) {
 		result = con.Query(query);

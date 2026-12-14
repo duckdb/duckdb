@@ -275,8 +275,8 @@ class PipeSQLGrammarChange final : public GrammarExtension {
 public:
 	PipeSQLGrammarChange()
 	    : GrammarExtension("pipe_query_syntax",
-	                       "Add Pipe query syntax, inspired by "
-	                       "https://docs.cloud.google.com/bigquery/docs/reference/standard-sql/pipe-syntax") {
+		                   "Add Pipe query syntax, inspired by "
+		                   "https://docs.cloud.google.com/bigquery/docs/reference/standard-sql/pipe-syntax") {
 	}
 
 	vector<GrammarChange> GetChanges() const override {
@@ -325,7 +325,7 @@ public:
 		changes.push_back(GrammarChange::AddChoice("UnreservedKeyword", "'WRAPPED_BAD'"));
 		changes.push_back(
 		    GrammarChange::AddRule("WrappedSelectAtom <- 'WRAPPED' (LimitClause / OffsetClause) OffsetClause?",
-		                           StartWrappedSelectAtomTransform));
+			                       StartWrappedSelectAtomTransform));
 		changes.push_back(GrammarChange::AddRule("WrappedNestedAtom <- 'WRAPPED_NESTED' (LimitClause / OffsetClause)?",
 		                                         StartWrappedNestedAtomTransform));
 		changes.push_back(GrammarChange::AddRule("WrappedChildAtom <- 'WRAPPED_CHILD' (LimitClause / OffsetClause)",
@@ -359,14 +359,14 @@ class BlockSQLGrammarChange final : public GrammarExtension {
 public:
 	BlockSQLGrammarChange()
 	    : GrammarExtension("block_statement_syntax",
-	                       "Add a BEGIN_DEMO_BLOCK ... END_DEMO_BLOCK statement containing embedded semicolons") {
+		                   "Add a BEGIN_DEMO_BLOCK ... END_DEMO_BLOCK statement containing embedded semicolons") {
 	}
 
 	vector<GrammarChange> GetChanges() const override {
 		vector<GrammarChange> changes;
 		changes.push_back(
 		    GrammarChange::AddRule("DemoBlockStatement <- 'BEGIN_DEMO_BLOCK' (Statement ';')* 'END_DEMO_BLOCK'",
-		                           StartDemoBlockStatementTransform));
+			                       StartDemoBlockStatementTransform));
 		changes.push_back(GrammarChange::PrependChoice("Statement", "DemoBlockStatement"));
 		return changes;
 	}

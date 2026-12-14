@@ -484,7 +484,7 @@ LogicalPlanSQLExporter::ExportWithSources(ClientContext &context, LogicalOperato
 	auto success = LogicalPlanSQLExportResult::Success(std::move(result));
 	return options.output_names
 	           ? LogicalPlanSQLExportHelpers::ApplyOutputNames(std::move(success), *options.output_names)
-	           : std::move(success);
+			   : std::move(success);
 }
 
 } // namespace duckdb

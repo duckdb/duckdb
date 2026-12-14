@@ -329,8 +329,8 @@ static unique_ptr<Expression> PlanUncorrelatedSubquery(Binder &binder, BoundSubq
 			vector<unique_ptr<Expression>> error_children;
 			error_children.push_back(make_uniq<BoundConstantExpression>(
 			    Value("More than one row returned by a subquery used as an expression - scalar subqueries can only "
-			          "return a single row.\n\nUse \"SET scalar_subquery_error_on_multiple_rows=false\" to revert to "
-			          "previous behavior of returning a random row.")));
+				      "return a single row.\n\nUse \"SET scalar_subquery_error_on_multiple_rows=false\" to revert to "
+				      "previous behavior of returning a random row.")));
 			auto error_expr = BindBuiltinScalarFunction(binder.context, ErrorFun::Name, std::move(error_children));
 			error_expr->SetReturnType(first_ref->GetReturnType());
 			auto case_expr =

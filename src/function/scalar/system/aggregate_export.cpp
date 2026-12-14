@@ -244,7 +244,7 @@ unique_ptr<ExportAggregateBindData> BindExportedAggregate(FunctionBinder &functi
 	auto &context = function_binder.context;
 	auto &func = Catalog::GetSystemCatalog(context).GetEntry<AggregateFunctionCatalogEntry>(
 	    context, QualifiedName(Catalog::GetSystemCatalog(context).GetName(), Identifier::DefaultSchema(),
-	                           Identifier(function_name)));
+		                       Identifier(function_name)));
 	if (func.type != CatalogType::AGGREGATE_FUNCTION_ENTRY) {
 		throw BinderException("Could not find aggregate %s", function_name);
 	}
@@ -973,7 +973,7 @@ void ExportAggregateFunction::SetStateExport(BoundAggregateExpression &aggregate
 	// functions with an explicit export callback use it as the finalize; others use the field-based serialization
 	bound_function.SetStateFinalizeCallback(bound_function.HasExportAggregateStateCallback()
 	                                            ? bound_function.GetExportAggregateStateCallback()
-	                                            : ExportAggregateFinalize);
+												: ExportAggregateFinalize);
 	// statistics propagation is no longer correct post
 	bound_function.SetStatisticsCallback(nullptr);
 	bound_function.SetReturnType(state_layout);

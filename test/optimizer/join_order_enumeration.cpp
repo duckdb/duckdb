@@ -400,7 +400,7 @@ TEST_CASE("Scalar cross-product planning matches exhaustive costs", "[optimizer]
 				optimizer.AddMaterializedCTEStats(definition, std::move(stats));
 				unique_ptr<LogicalOperator> input =
 				    make_uniq<LogicalCTERef>(TableIndex(20 + i), definition, vector<LogicalType> {LogicalType::BIGINT},
-				                             vector<Identifier> {"i"});
+					                         vector<Identifier> {"i"});
 				plan = plan ? LogicalCrossProduct::Create(std::move(plan), std::move(input)) : std::move(input);
 			}
 			QueryGraphManager graph(*connection.context);

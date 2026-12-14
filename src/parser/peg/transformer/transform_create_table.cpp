@@ -186,7 +186,7 @@ PEGTransformerFactory::TransformCreateTableColumnList(PEGTransformer &transforme
 				} else if (constraint_type.type == ConstraintType::UNIQUE) {
 					result.constraints.push_back(
 					    make_uniq<UniqueConstraint>(column_index, column_result.column_definition.GetName(),
-					                                constraint_type.is_primary_key, constraint_type.check_mode));
+						                            constraint_type.is_primary_key, constraint_type.check_mode));
 				}
 			}
 			result.columns.AddColumn(std::move(column_result.column_definition));

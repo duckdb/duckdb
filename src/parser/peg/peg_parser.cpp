@@ -246,7 +246,7 @@ void PEGParser::ParseRules(const char *grammar) {
 				}
 				parameters.insert(
 				    make_pair(string_t(grammar + parameter_start, UnsafeNumericCast<uint32_t>(c - parameter_start)),
-				              parameters.size()));
+					          parameters.size()));
 				if (grammar[c] != ')') {
 					throw InternalException("Failed to parse grammar - expected closing bracket at position %d", c);
 				}

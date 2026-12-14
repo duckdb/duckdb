@@ -15,12 +15,12 @@ ScopedCTEDefinitions::ScopedCTEDefinitions(optional_ptr<const CTEDefinitionScope
           [this](TableIndex index) {
 	          auto entry = definitions.find(index);
 	          return entry == definitions.end() ? (this->outer ? this->outer->Find(index) : nullptr)
-	                                            : optional_ptr<LogicalOperator>(entry->second);
+			                                    : optional_ptr<LogicalOperator>(entry->second);
           },
           [this](const LogicalCTERef &reference) {
 	          auto entry = definitions.find(reference.cte_index);
 	          return entry == definitions.end() ? (this->outer ? this->outer->Find(reference) : nullptr)
-	                                            : optional_ptr<LogicalOperator>(entry->second);
+			                                    : optional_ptr<LogicalOperator>(entry->second);
           }) {
 	active_scope = scope;
 }

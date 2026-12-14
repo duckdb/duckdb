@@ -116,8 +116,8 @@ TEST_CASE("Small runtime filter builds bound input work", "[runtime_filter_sched
 	                                               JoinType::INNER, 1);
 	auto &scan =
 	    plan.Make<PhysicalTableScan>(vector<LogicalType> {}, BoundTableFunction(), nullptr, vector<LogicalType> {},
-	                                 vector<ColumnIndex> {}, vector<idx_t> {}, vector<string> {}, nullptr, 1000000,
-	                                 ExtraOperatorInfo(), vector<Value> {}, virtual_column_map_t {})
+		                             vector<ColumnIndex> {}, vector<idx_t> {}, vector<string> {}, nullptr, 1000000,
+		                             ExtraOperatorInfo(), vector<Value> {}, virtual_column_map_t {})
 	        .Cast<PhysicalTableScan>();
 	scan.dynamic_filters = make_shared_ptr<DynamicTableFilterSet>();
 	auto &nested_join = plan.Make<PhysicalCrossProduct>(vector<LogicalType> {}, probe, scan, 100000);

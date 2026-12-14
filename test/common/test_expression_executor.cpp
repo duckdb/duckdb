@@ -77,7 +77,7 @@ static void VerifyBooleanSelection(ExpressionExecutor &executor, DataChunk &inpu
 				SelectionVector false_sel(input.size());
 				auto true_count =
 				    executor.SelectExpression(mapped ? input : prefix, outputs & 1 ? &true_sel : nullptr,
-				                              outputs & 2 ? &false_sel : nullptr, mapped ? &mapping : nullptr, count);
+					                          outputs & 2 ? &false_sel : nullptr, mapped ? &mapping : nullptr, count);
 				REQUIRE(true_count == expected_true.size());
 				if (outputs & 1) {
 					for (idx_t i = 0; i < expected_true.size(); i++) {
@@ -295,11 +295,11 @@ TEST_CASE("TRY restores the outer CASE operand and selected input", "[expression
 	    make_uniq<BoundFunctionExpression>(BoundScalarFunction(fail), vector<unique_ptr<Expression>>(), nullptr);
 	auto inner =
 	    make_uniq<BoundCaseExpression>(make_uniq<BoundCaseOperandExpression>(LogicalType::BOOLEAN),
-	                                   make_uniq<BoundConstantExpression>(Value::INTEGER(0)), std::move(throw_expr));
+		                               make_uniq<BoundConstantExpression>(Value::INTEGER(0)), std::move(throw_expr));
 	// An operand in the body is bound; the same reference in the operand expression is free.
 	inner->OperandMutable() =
 	    make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_NOT, LogicalType::BOOLEAN,
-	                                       make_uniq<BoundCaseOperandExpression>(LogicalType::BOOLEAN));
+		                                   make_uniq<BoundCaseOperandExpression>(LogicalType::BOOLEAN));
 	REQUIRE(BoundCaseOperandExpression::HasFreeReference(*inner));
 	inner->OperandMutable() = make_uniq<BoundConstantExpression>(Value::BOOLEAN(false));
 	REQUIRE_FALSE(BoundCaseOperandExpression::HasFreeReference(*inner));

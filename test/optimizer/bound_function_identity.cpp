@@ -390,7 +390,7 @@ TEST_CASE("Exported recursive payload aggregates resolve qualified schemas",
 		CreateAggregateFunctionInfo info(std::move(functions));
 		info.SetQualifiedName(
 		    schema == 2 ? QualifiedName(vector<Identifier> {"memory", "outer_schema", "inner_schema"}, "payload_choice")
-		                : QualifiedName("memory", schema == 0 ? "main" : "payload_schema", "payload_choice"));
+			            : QualifiedName("memory", schema == 0 ? "main" : "payload_schema", "payload_choice"));
 		info.internal = false;
 		catalog.CreateFunction(*connection.context, info);
 	}

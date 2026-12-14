@@ -15,7 +15,7 @@ BoundWindowExpression::~BoundWindowExpression() = default;
 BoundWindowExpression::BoundWindowExpression(LogicalType return_type, unique_ptr<BoundAggregateFunction> aggregate,
                                              unique_ptr<BoundWindowFunction> window, cow_ptr<FunctionData> bind_info)
     : Expression(window.get() ? window->window_enum : ExpressionType::WINDOW_AGGREGATE, ExpressionClass::BOUND_WINDOW,
-                 std::move(return_type)),
+	             std::move(return_type)),
       aggregate(std::move(aggregate)), window(std::move(window)), bind_info(std::move(bind_info)), ignore_nulls(false),
       distinct(false) {
 }

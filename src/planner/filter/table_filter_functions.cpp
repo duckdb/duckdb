@@ -100,7 +100,7 @@ unique_ptr<Expression> ExpandOptionalFilterExpression(const BoundFunctionExpress
 	ExpressionIterator::VisitExpressionMutable<BoundReferenceExpression>(
 	    result, [&](BoundReferenceExpression &ref, unique_ptr<Expression> &slot) {
 		    if (ref.Index() >= expression.GetChildren().size() ||
-		        ref.GetReturnType() != expression.GetChildren()[ref.Index()]->GetReturnType()) {
+			    ref.GetReturnType() != expression.GetChildren()[ref.Index()]->GetReturnType()) {
 			    throw InternalException("Optional filter reference does not match its input");
 		    }
 		    slot = expression.GetChildren()[ref.Index()]->Copy();

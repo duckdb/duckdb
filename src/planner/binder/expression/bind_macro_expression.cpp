@@ -149,7 +149,7 @@ static bool ApplyWindowToMacroAggregate(unique_ptr<ParsedExpression> &expr, Func
 		// Two FILTER clauses: combine
 		window_expr.FilterMutable() =
 		    make_uniq<ConjunctionExpression>(ExpressionType::CONJUNCTION_AND, std::move(window_expr.FilterMutable()),
-		                                     std::move(agg_fn_expr.FilterMutable()));
+			                                 std::move(agg_fn_expr.FilterMutable()));
 	} else if (agg_fn_expr.Filter()) {
 		//	One FILTER from the MACRO
 		window_expr.FilterMutable() = std::move(agg_fn_expr.FilterMutable());

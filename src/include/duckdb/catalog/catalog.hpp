@@ -324,14 +324,14 @@ public:
 	[[deprecated("Fold the schema into the EntryLookupInfo and use GetEntry(context, EntryLookupInfo)")]] DUCKDB_API
 	    optional_ptr<CatalogEntry>
 	    GetEntry(ClientContext &context, const Identifier &schema, const EntryLookupInfo &lookup_info,
-	             OnEntryNotFound if_not_found);
+		         OnEntryNotFound if_not_found);
 	[[deprecated("Fold the schema into the EntryLookupInfo and use GetEntry(retriever, EntryLookupInfo)")]] DUCKDB_API
 	    optional_ptr<CatalogEntry>
 	    GetEntry(CatalogEntryRetriever &retriever, const Identifier &schema, const EntryLookupInfo &lookup_info,
-	             OnEntryNotFound if_not_found);
-	[[deprecated("Fold the schema into the EntryLookupInfo and use GetEntry(context, EntryLookupInfo)")]] DUCKDB_API
-	    CatalogEntry &
-	    GetEntry(ClientContext &context, const Identifier &schema, const EntryLookupInfo &lookup_info);
+		         OnEntryNotFound if_not_found);
+	[[deprecated("Fold the schema into the EntryLookupInfo and use GetEntry(context, "
+	             "EntryLookupInfo)")]] DUCKDB_API CatalogEntry &
+	GetEntry(ClientContext &context, const Identifier &schema, const EntryLookupInfo &lookup_info);
 	[[deprecated("Fold catalog/schema into the EntryLookupInfo and use GetEntry(context, "
 	             "EntryLookupInfo)")]] DUCKDB_API static optional_ptr<CatalogEntry>
 	GetEntry(ClientContext &context, const Identifier &catalog, const Identifier &schema,
@@ -535,7 +535,7 @@ public:
 	    "Fold the schema into the EntryLookupInfo and use LookupEntry(retriever, EntryLookupInfo)")]] DUCKDB_API
 	    CatalogEntryLookup
 	    LookupEntry(CatalogEntryRetriever &retriever, const string &schema, const EntryLookupInfo &lookup_info,
-	                OnEntryNotFound if_not_found);
+		            OnEntryNotFound if_not_found);
 
 private:
 	//! Look up an entry within this catalog and handle autoloading and errors

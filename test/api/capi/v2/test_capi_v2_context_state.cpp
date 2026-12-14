@@ -423,7 +423,7 @@ TEST_CASE("V2 connection state: init and destructor may use the context", "[capi
 		auto recorder = new Recorder();
 		REQUIRE(RunWithDeadline([&]() {
 			        return duckdb_v2_connection_get_or_create_state(conn, key, std::strlen(key), InitUsingContext,
-			                                                        recorder, nullptr, nullptr);
+					                                                recorder, nullptr, nullptr);
 		        }) == DUCKDB_V2_ERROR_NONE);
 		bool found = false;
 		// the init configured nothing, the other key holds the recorder
@@ -452,7 +452,7 @@ TEST_CASE("V2 connection state: init and destructor may use the context", "[capi
 		void *data = nullptr;
 		REQUIRE(RunWithDeadline([&]() {
 			        return duckdb_v2_connection_get_or_create_state(conn, key, std::strlen(key), InitRegisteringOwnKey,
-			                                                        recorders, &data, nullptr);
+					                                                recorders, &data, nullptr);
 		        }) == DUCKDB_V2_ERROR_NONE);
 		REQUIRE(data == winner);
 		REQUIRE(loser_destroyed);

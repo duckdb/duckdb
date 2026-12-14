@@ -100,12 +100,12 @@ struct SortedAggregateBindData : public FunctionData {
 	    ClientContext &context, BoundAggregateExpression &expr,
 	    optional_ptr<const pair<LogicalType, vector<SortedAggregateStateOrder>>> fixed_layout = nullptr)
 	    : SortedAggregateBindData(context, expr.GetChildrenMutable(), expr.FunctionMutable(), expr.BindInfoMutable(),
-	                              expr.GetOrderBysMutable()->orders, fixed_layout) {
+		                          expr.GetOrderBysMutable()->orders, fixed_layout) {
 	}
 
 	SortedAggregateBindData(ClientContext &context, BoundWindowExpression &expr)
 	    : SortedAggregateBindData(context, expr.GetChildrenMutable(), *expr.AggregateFunction(), expr.BindInfoMutable(),
-	                              expr.ArgOrdersMutable()) {
+		                          expr.ArgOrdersMutable()) {
 	}
 
 	//! Reconstruct from an exported buffer state - the buffer struct, the per-key (column, modifiers) and the leading

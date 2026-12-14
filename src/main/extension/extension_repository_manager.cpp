@@ -145,8 +145,8 @@ static void LoadExtensionForRemotePath(DatabaseInstance &db, optional_ptr<Client
 		if (!context || !Settings::Get<AutoloadKnownExtensionsSetting>(*context)) {
 			throw MissingExtensionException(
 			    StringUtil::Format("reading '%s' requires the %s extension, which is not loaded: run `INSTALL AND LOAD "
-			                       "%s;` first",
-			                       path, required_extension, required_extension));
+				                   "%s;` first",
+				                   path, required_extension, required_extension));
 		}
 		try {
 			ExtensionHelper::AutoLoadExtension(*context, required_extension);

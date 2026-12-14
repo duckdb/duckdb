@@ -200,8 +200,8 @@ vector<RegisteredStorageExtension> ExtensionCallbackManager::GetStorageExtension
 		}
 		result.push_back(
 		    RegisteredStorageExtension {entry.first, registration.storage_extension->attach != nullptr,
-		                                registration.storage_extension->create_transaction_manager != nullptr,
-		                                registration.extension_name, registration.internal});
+			                            registration.storage_extension->create_transaction_manager != nullptr,
+			                            registration.extension_name, registration.internal});
 	}
 	std::sort(result.begin(), result.end(),
 	          [](const RegisteredStorageExtension &a, const RegisteredStorageExtension &b) { return a.name < b.name; });

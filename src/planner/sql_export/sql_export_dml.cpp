@@ -243,7 +243,7 @@ static LogicalPlanSQLExportResult ExportMergeNode(LogicalMergeInto &op, LogicalP
 	if (op.actions.count(MergeActionCondition::WHEN_NOT_MATCHED_BY_SOURCE)) {
 		return LogicalPlanSQLExportResult::Failure(
 		    {UnsupportedDML(path, "merge_not_matched_by_source",
-		                    "WHEN NOT MATCHED BY SOURCE actions cannot be keyed by the exported row id")});
+			                "WHEN NOT MATCHED BY SOURCE actions cannot be keyed by the exported row id")});
 	}
 	auto row_id = ExportedRowIdName(op.table, path);
 	if (row_id.HasError()) {
@@ -578,19 +578,19 @@ ReturningBindingContext(ClientContext &client, const LogicalProjection &projecti
 		ExpressionIterator::VisitExpression<BoundColumnRefExpression>(
 		    *expression, [&](const BoundColumnRefExpression &column) {
 			    if (unsupported || column.Binding().table_index != table_index ||
-			        column.Binding().column_index < physical_count) {
+				    column.Binding().column_index < physical_count) {
 				    return;
 			    }
 			    for (auto &entry : statement_columns) {
 				    if (entry.name != column.GetAlias() || table.ColumnExists(entry.name) ||
-				        !entry.type.EqualsIncludingCollation(column.GetReturnType())) {
+					    !entry.type.EqualsIncludingCollation(column.GetReturnType())) {
 					    continue;
 				    }
 				    entries.emplace(column.Binding(), ResolvedSQLColumnReference {{entry.name}, entry.type});
 				    return;
 			    }
 			    unsupported = UnsupportedDML(path, "dml_returning_reference",
-			                                 "RETURNING references a column SQL cannot name on the modified table");
+				                             "RETURNING references a column SQL cannot name on the modified table");
 		    });
 	}
 	if (unsupported) {

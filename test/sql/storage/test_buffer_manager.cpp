@@ -288,7 +288,9 @@ TEST_CASE("Test evicted_data not double-decremented for variable-sized blocks", 
 	}
 
 	// Read block_a back from disk.
-	{ auto pin = buffer_manager.Pin(block_a); }
+	{
+		auto pin = buffer_manager.Pin(block_a);
+	}
 
 	// Destroy both handles, so remaining temp files are cleaned up.
 	block_a.reset();

@@ -57,7 +57,7 @@ void BaseAppender::Destructor() {
 	try {
 		Close();
 	} catch (...) { // NOLINT
-		            // FIXME: Make any log context available here.
+	                // FIXME: Make any log context available here.
 	}
 }
 

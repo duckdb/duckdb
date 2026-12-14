@@ -1579,7 +1579,7 @@ void ParquetWriter::FlushBloomFilters() {
 	std::sort(bloom_filters.begin(), bloom_filters.end(),
 	          [](const ParquetBloomFilterEntry &a, const ParquetBloomFilterEntry &b) {
 		          return a.column_idx < b.column_idx ||
-		                 (a.column_idx == b.column_idx && a.row_group_idx < b.row_group_idx);
+				         (a.column_idx == b.column_idx && a.row_group_idx < b.row_group_idx);
 	          });
 	for (auto &bloom_filter_entry : bloom_filters) {
 		// write nonsense bloom filter header

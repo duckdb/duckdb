@@ -72,11 +72,11 @@ static idx_t DamerauLevenshteinDistance(Context &context, const T *source_str, i
 			distance[source_idx + 2][target_idx + 2] = MinValue(
 			    distance[source_idx + 1][target_idx + 1] + cost_diagonal_shift,
 			    MinValue(distance[source_idx + 2][target_idx + 1] + COST_INSERTION,
-			             MinValue(distance[source_idx + 1][target_idx + 2] + COST_DELETION,
-			                      distance[largest_source_chr_matching_target][largest_target_chr_matching_source] +
-			                          (source_idx - largest_source_chr_matching_target) * COST_DELETION +
-			                          COST_TRANSPOSITION +
-			                          (target_idx - largest_target_chr_matching_source) * COST_INSERTION)));
+				         MinValue(distance[source_idx + 1][target_idx + 2] + COST_DELETION,
+				                  distance[largest_source_chr_matching_target][largest_target_chr_matching_source] +
+				                      (source_idx - largest_source_chr_matching_target) * COST_DELETION +
+				                      COST_TRANSPOSITION +
+				                      (target_idx - largest_target_chr_matching_source) * COST_INSERTION)));
 		}
 		largest_source_chr_matching[source_str[source_idx]] = source_idx + 1;
 	}

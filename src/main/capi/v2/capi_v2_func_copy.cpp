@@ -128,7 +128,7 @@ static auto CV2CopyCollectOptions(const identifier_map_t<vector<Value>> &options
 	std::sort(result.begin(), result.end(),
 	          [](const CV2CopyOptionList::value_type &a, const CV2CopyOptionList::value_type &b) {
 		          return StringUtil::Lower(a.first->GetIdentifierName()) <
-		                 StringUtil::Lower(b.first->GetIdentifierName());
+				         StringUtil::Lower(b.first->GetIdentifierName());
 	          });
 	return result;
 }

@@ -21,7 +21,7 @@ public:
 public:
 	PhysicalCreateSecret(PhysicalPlan &physical_plan, CreateSecretInput input_p, idx_t estimated_cardinality)
 	    : PhysicalOperator(physical_plan, PhysicalOperatorType::CREATE_SECRET, {LogicalType::BOOLEAN},
-	                       estimated_cardinality),
+		                   estimated_cardinality),
 	      create_input(std::move(input_p)) {
 	}
 

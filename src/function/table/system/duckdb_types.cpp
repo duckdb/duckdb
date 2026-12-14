@@ -165,7 +165,7 @@ void DuckDBTypesFunction(ClientContext &context, TableFunctionInput &data_p, Dat
 		auto internal_type = type.InternalType();
 		type_size.Append(internal_type == PhysicalType::INVALID
 		                     ? Value()
-		                     : Value::BIGINT(NumericCast<int64_t>(GetTypeIdSize(internal_type))));
+							 : Value::BIGINT(NumericCast<int64_t>(GetTypeIdSize(internal_type))));
 		logical_type.Append(Value(EnumUtil::ToString(type.id())));
 		string category;
 		switch (type.id()) {

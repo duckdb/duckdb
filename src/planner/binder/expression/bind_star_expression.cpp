@@ -635,7 +635,7 @@ void Binder::ExpandStarExpression(unique_ptr<ParsedExpression> expr,
 				} else {
 					new_expr->SetAlias(
 					    Identifier(ReplaceColumnsAlias(new_expr->GetAlias().GetIdentifierName(),
-					                                   colref.GetColumnName().GetIdentifierName(), regex.get())));
+						                               colref.GetColumnName().GetIdentifierName(), regex.get())));
 				}
 			}
 		}

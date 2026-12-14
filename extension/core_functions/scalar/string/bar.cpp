@@ -83,7 +83,7 @@ static void BarFunction(DataChunk &args, ExpressionState &state, Vector &result)
 		                                   PrimitiveType<double>, PrimitiveType<string_t>>(
 		    x_arg, min_arg, max_arg, width_arg, result,
 		    [&](PrimitiveType<double> x, PrimitiveType<double> min, PrimitiveType<double> max,
-		        PrimitiveType<double> width) {
+			    PrimitiveType<double> width) {
 			    return heap.AddString(BarScalarFunction(x.val, min.val, max.val, width.val, buffer));
 		    });
 	}

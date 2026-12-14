@@ -362,7 +362,7 @@ static unique_ptr<TableFilter> CreateColumnRuntimeFilter(ClientContext &context,
 		expression = make_uniq<BoundFunctionExpression>(
 		    BoundScalarFunction(BloomFilterScalarFun::GetFunction(input_type)), std::move(children),
 		    make_uniq<BloomFilterFunctionData>(std::move(bloom), filters_null_values, key_name, key_type, threshold,
-		                                       vectors, locality));
+			                                   vectors, locality));
 		break;
 	case DeferredRuntimeFilterType::PREFIX_RANGE: {
 		auto prf = ht.GetPrefixRangeFilter(key_idx);
@@ -430,7 +430,7 @@ static void CreateDynamicMinMaxFilter(const PhysicalComparisonJoin &op, const Jo
 		info.dynamic_filters->PushFilter(
 		    op, filter_col_idx,
 		    ExpressionFilter::CreateSelectivityOptionalFilter(std::move(filter_expr), column_type,
-		                                                      SelectivityOptionalFilterType::MIN_MAX));
+			                                                  SelectivityOptionalFilterType::MIN_MAX));
 	} else {
 		info.dynamic_filters->PushFilter(
 		    op, filter_col_idx,
@@ -599,7 +599,7 @@ static void CreateDynamicMinMaxFilters(const PhysicalComparisonJoin &op, const J
 		CreateDynamicMinMaxFilter(
 		    op, info, filter_col_idx,
 		    CreateJoinFilterComparisonExpression(context, column, ExpressionType::COMPARE_GREATERTHANOREQUALTO, min_val,
-		                                         condition_type, reconstruct_expression, retain_nulls),
+			                                     condition_type, reconstruct_expression, retain_nulls),
 		    filter_column_type, selectivity_optional);
 		break;
 	}
@@ -614,7 +614,7 @@ static void CreateDynamicMinMaxFilters(const PhysicalComparisonJoin &op, const J
 		CreateDynamicMinMaxFilter(
 		    op, info, filter_col_idx,
 		    CreateJoinFilterComparisonExpression(context, column, ExpressionType::COMPARE_LESSTHANOREQUALTO, max_val,
-		                                         condition_type, reconstruct_expression, retain_nulls),
+			                                     condition_type, reconstruct_expression, retain_nulls),
 		    filter_column_type, selectivity_optional);
 		break;
 	}
@@ -777,7 +777,7 @@ void JoinFilterPushdownInfo::FilterFinalizer::FinalizeCandidate(const JoinFilter
 	bool registered_prf =
 	    can_emit_prf && (ht->GetPrefixRangeFilter(key_idx) || span < exact_prf_bits) &&
 	    pushdown.TryRegisterPrefixRangeFilter(info, *ht, pushdown_column, filter_col_idx, key_idx, min_val_before_cast,
-	                                          max_val_before_cast, exact_prf_bits, *gstate);
+		                                      max_val_before_cast, exact_prf_bits, *gstate);
 
 	if (can_emit_prf && !registered_prf) {
 		auto build_count = ht->Count();
@@ -788,7 +788,7 @@ void JoinFilterPushdownInfo::FilterFinalizer::FinalizeCandidate(const JoinFilter
 		registered_prf =
 		    span <= bloom_filter_bits &&
 		    pushdown.TryRegisterPrefixRangeFilter(info, *ht, pushdown_column, filter_col_idx, key_idx,
-		                                          min_val_before_cast, max_val_before_cast, bloom_filter_bits, *gstate);
+			                                      min_val_before_cast, max_val_before_cast, bloom_filter_bits, *gstate);
 	}
 	const auto can_use_bloom = !registered_prf && allow_bloom_filters && can_emit_runtime_filters &&
 	                           (ht->HasPublishableBloomFilter(key_idx) || allow_prefix_range_filters);

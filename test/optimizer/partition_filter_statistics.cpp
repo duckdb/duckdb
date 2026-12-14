@@ -130,7 +130,7 @@ TEST_CASE("Optional filter recognition does not depend on binder identity",
 		    ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_GREATERTHAN, Value::INTEGER(42));
 		auto expression =
 		    adaptive ? CreateSelectivityOptionalFilterExpression(predicate->expr->Copy(), LogicalType::INTEGER, 0.5f, 6)
-		             : CreateOptionalFilterExpression(predicate->expr->Copy(), LogicalType::INTEGER);
+			         : CreateOptionalFilterExpression(predicate->expr->Copy(), LogicalType::INTEGER);
 		auto &function = expression->Cast<BoundFunctionExpression>();
 		// The protected name and bind data identify the bound hint, independently of a module-local binder address.
 		function.FunctionMutable().SetBindCallback(nullptr);
@@ -186,7 +186,7 @@ TEST_CASE("Complete scan filter traversal includes mapped hints", "[optimizer][p
 	TableFilterSet filters;
 	filters.PushFilter(
 	    ExpressionFilter::CreateOptionalFilter(InputComparison(ExpressionType::COMPARE_LESSTHAN, 0, 1),
-	                                           vector<ProjectionIndex> {ProjectionIndex(2), ProjectionIndex(0)}));
+		                                       vector<ProjectionIndex> {ProjectionIndex(2), ProjectionIndex(0)}));
 	REQUIRE(filters.HasFilters());
 	REQUIRE(filters.ColumnFilterCount() == 0);
 	idx_t column_entries = 0;

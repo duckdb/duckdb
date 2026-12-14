@@ -242,7 +242,7 @@ ExportOrderModifier(LogicalOperator &op, LogicalPlanSQLExportContext &context, c
 		modifier->orders.emplace_back(
 		    order.type, order.null_order,
 		    SQLExportHelpers::OrderExpression(SemanticExpressionType(*order.expression, expression_context),
-		                                      std::move(expression.GetValue())));
+			                                  std::move(expression.GetValue())));
 	}
 	return Result::Success(std::move(modifier));
 }
@@ -470,7 +470,7 @@ LogicalPlanSQLExportResult LogicalAggregate::ToSQL(LogicalPlanSQLExportContext &
 			} else {
 				auto expression =
 				    export_context.ExportExpression(aggregate, expressions, expression_index, expression_context, path,
-				                                    composed ? &composition : nullptr);
+					                                composed ? &composition : nullptr);
 				if (expression.HasError()) {
 					return LogicalPlanSQLExportResult::Failure(expression);
 				}

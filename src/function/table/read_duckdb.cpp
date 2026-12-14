@@ -581,7 +581,7 @@ void DuckDBMultiFileInfo::BindReader(ClientContext &context, vector<LogicalType>
 	auto &duckdb_bind_data = bind_data.bind_data->Cast<DuckDBReadBindData>();
 	bind_data.reader_bind =
 	    bind_data.multi_file_reader->BindReader(context, return_types, names, *bind_data.file_list, bind_data,
-	                                            *duckdb_bind_data.options, bind_data.file_options);
+		                                        *duckdb_bind_data.options, bind_data.file_options);
 }
 
 unique_ptr<GlobalTableFunctionState> DuckDBMultiFileInfo::InitializeGlobalState(ClientContext &context,

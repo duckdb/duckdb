@@ -1159,7 +1159,7 @@ void ParquetPageIndexProcessor::ReadRow(vector<reference<Vector>> &output, idx_t
 	// path_in_schema
 	output[3].get().Append(
 	    ParquetStringValue(StringUtil::Join(column.meta_data.path_in_schema, ", ",
-	                                        [](const duckdb_parquet::ParquetString &part) { return string(part); })));
+		                                    [](const duckdb_parquet::ParquetString &part) { return string(part); })));
 	// page_id
 	output[4].get().Append(Value::BIGINT(NumericCast<int64_t>(page_idx)));
 
@@ -1489,74 +1489,74 @@ double ParquetMetaDataOperator::Progress(ClientContext &context, const FunctionD
 
 ParquetMetaDataFunction::ParquetMetaDataFunction()
     : TableFunction("parquet_metadata", FunctionSignature().AddPositionalOnly("path", LogicalType::VARCHAR),
-                    ParquetMetaDataOperator::Function,
-                    ParquetMetaDataOperator::Bind<ParquetMetadataOperatorType::META_DATA>,
-                    ParquetMetaDataOperator::InitGlobal,
-                    ParquetMetaDataOperator::InitLocal<ParquetMetadataOperatorType::META_DATA>) {
+	                ParquetMetaDataOperator::Function,
+	                ParquetMetaDataOperator::Bind<ParquetMetadataOperatorType::META_DATA>,
+	                ParquetMetaDataOperator::InitGlobal,
+	                ParquetMetaDataOperator::InitLocal<ParquetMetadataOperatorType::META_DATA>) {
 	table_scan_progress = ParquetMetaDataOperator::Progress;
 	get_partition_data = ParquetMetaDataOperator::GetPartitionData;
 }
 
 ParquetSchemaFunction::ParquetSchemaFunction()
     : TableFunction("parquet_schema", FunctionSignature().AddPositionalOnly("path", LogicalType::VARCHAR),
-                    ParquetMetaDataOperator::Function,
-                    ParquetMetaDataOperator::Bind<ParquetMetadataOperatorType::SCHEMA>,
-                    ParquetMetaDataOperator::InitGlobal,
-                    ParquetMetaDataOperator::InitLocal<ParquetMetadataOperatorType::SCHEMA>) {
+	                ParquetMetaDataOperator::Function,
+	                ParquetMetaDataOperator::Bind<ParquetMetadataOperatorType::SCHEMA>,
+	                ParquetMetaDataOperator::InitGlobal,
+	                ParquetMetaDataOperator::InitLocal<ParquetMetadataOperatorType::SCHEMA>) {
 	table_scan_progress = ParquetMetaDataOperator::Progress;
 	get_partition_data = ParquetMetaDataOperator::GetPartitionData;
 }
 
 ParquetKeyValueMetadataFunction::ParquetKeyValueMetadataFunction()
     : TableFunction("parquet_kv_metadata", FunctionSignature().AddPositionalOnly("path", LogicalType::VARCHAR),
-                    ParquetMetaDataOperator::Function,
-                    ParquetMetaDataOperator::Bind<ParquetMetadataOperatorType::KEY_VALUE_META_DATA>,
-                    ParquetMetaDataOperator::InitGlobal,
-                    ParquetMetaDataOperator::InitLocal<ParquetMetadataOperatorType::KEY_VALUE_META_DATA>) {
+	                ParquetMetaDataOperator::Function,
+	                ParquetMetaDataOperator::Bind<ParquetMetadataOperatorType::KEY_VALUE_META_DATA>,
+	                ParquetMetaDataOperator::InitGlobal,
+	                ParquetMetaDataOperator::InitLocal<ParquetMetadataOperatorType::KEY_VALUE_META_DATA>) {
 	table_scan_progress = ParquetMetaDataOperator::Progress;
 	get_partition_data = ParquetMetaDataOperator::GetPartitionData;
 }
 
 ParquetFileMetadataFunction::ParquetFileMetadataFunction()
     : TableFunction("parquet_file_metadata", FunctionSignature().AddPositionalOnly("path", LogicalType::VARCHAR),
-                    ParquetMetaDataOperator::Function,
-                    ParquetMetaDataOperator::Bind<ParquetMetadataOperatorType::FILE_META_DATA>,
-                    ParquetMetaDataOperator::InitGlobal,
-                    ParquetMetaDataOperator::InitLocal<ParquetMetadataOperatorType::FILE_META_DATA>) {
+	                ParquetMetaDataOperator::Function,
+	                ParquetMetaDataOperator::Bind<ParquetMetadataOperatorType::FILE_META_DATA>,
+	                ParquetMetaDataOperator::InitGlobal,
+	                ParquetMetaDataOperator::InitLocal<ParquetMetadataOperatorType::FILE_META_DATA>) {
 	table_scan_progress = ParquetMetaDataOperator::Progress;
 	get_partition_data = ParquetMetaDataOperator::GetPartitionData;
 }
 
 ParquetBloomProbeFunction::ParquetBloomProbeFunction()
     : TableFunction("parquet_bloom_probe",
-                    FunctionSignature()
-                        .AddPositionalOnly("path", LogicalType::VARCHAR)
-                        .AddPositionalOnly("column_name", LogicalType::VARCHAR)
-                        .AddPositionalOnly("value", LogicalType::ANY),
-                    ParquetMetaDataOperator::Function,
-                    ParquetMetaDataOperator::Bind<ParquetMetadataOperatorType::BLOOM_PROBE>,
-                    ParquetMetaDataOperator::InitGlobal,
-                    ParquetMetaDataOperator::InitLocal<ParquetMetadataOperatorType::BLOOM_PROBE>) {
+	                FunctionSignature()
+	                    .AddPositionalOnly("path", LogicalType::VARCHAR)
+	                    .AddPositionalOnly("column_name", LogicalType::VARCHAR)
+	                    .AddPositionalOnly("value", LogicalType::ANY),
+	                ParquetMetaDataOperator::Function,
+	                ParquetMetaDataOperator::Bind<ParquetMetadataOperatorType::BLOOM_PROBE>,
+	                ParquetMetaDataOperator::InitGlobal,
+	                ParquetMetaDataOperator::InitLocal<ParquetMetadataOperatorType::BLOOM_PROBE>) {
 	table_scan_progress = ParquetMetaDataOperator::Progress;
 	get_partition_data = ParquetMetaDataOperator::GetPartitionData;
 }
 
 ParquetPageIndexFunction::ParquetPageIndexFunction()
     : TableFunction("parquet_page_index", FunctionSignature().AddPositionalOnly("path", LogicalType::VARCHAR),
-                    ParquetMetaDataOperator::Function,
-                    ParquetMetaDataOperator::Bind<ParquetMetadataOperatorType::PAGE_INDEX>,
-                    ParquetMetaDataOperator::InitGlobal,
-                    ParquetMetaDataOperator::InitLocal<ParquetMetadataOperatorType::PAGE_INDEX>) {
+	                ParquetMetaDataOperator::Function,
+	                ParquetMetaDataOperator::Bind<ParquetMetadataOperatorType::PAGE_INDEX>,
+	                ParquetMetaDataOperator::InitGlobal,
+	                ParquetMetaDataOperator::InitLocal<ParquetMetadataOperatorType::PAGE_INDEX>) {
 	table_scan_progress = ParquetMetaDataOperator::Progress;
 	get_partition_data = ParquetMetaDataOperator::GetPartitionData;
 }
 
 ParquetFullMetadataFunction::ParquetFullMetadataFunction()
     : TableFunction("parquet_full_metadata", FunctionSignature().AddPositionalOnly("path", LogicalType::VARCHAR),
-                    ParquetMetaDataOperator::Function,
-                    ParquetMetaDataOperator::Bind<ParquetMetadataOperatorType::FULL_METADATA>,
-                    ParquetMetaDataOperator::InitGlobal,
-                    ParquetMetaDataOperator::InitLocal<ParquetMetadataOperatorType::FULL_METADATA>) {
+	                ParquetMetaDataOperator::Function,
+	                ParquetMetaDataOperator::Bind<ParquetMetadataOperatorType::FULL_METADATA>,
+	                ParquetMetaDataOperator::InitGlobal,
+	                ParquetMetaDataOperator::InitLocal<ParquetMetadataOperatorType::FULL_METADATA>) {
 	table_scan_progress = ParquetMetaDataOperator::Progress;
 	get_partition_data = ParquetMetaDataOperator::GetPartitionData;
 }

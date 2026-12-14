@@ -72,7 +72,7 @@ TEST_CASE("CD-C honors conditional SEMI join associativity", "[optimizer][join_o
 		vector<unique_ptr<JoinOrderOperator>> operators;
 		operators.push_back(
 		    make_uniq<JoinOrderOperator>(0, JoinOrderOperatorType::SEMI, r0, r1, r0_r1,
-		                                 Comparison(TableIndex(0), TableIndex(1), ExpressionType::COMPARE_EQUAL)));
+			                             Comparison(TableIndex(0), TableIndex(1), ExpressionType::COMPARE_EQUAL)));
 		operators.push_back(make_uniq<JoinOrderOperator>(1, JoinOrderOperatorType::SEMI, r0_r1, r2, r1_r2,
 		                                                 Comparison(TableIndex(1), TableIndex(2), comparison_type)));
 		operators.back()->left_operators.push_back(*operators[0]);
@@ -135,7 +135,7 @@ TEST_CASE("CD-C tests conditional associativity against the shared input", "[opt
 	                                                 NonRejectingDisjunction(TableIndex(1), TableIndex(2))));
 	operators.push_back(
 	    make_uniq<JoinOrderOperator>(1, JoinOrderOperatorType::SEMI, r0, r1_r2, r0_r1,
-	                                 Comparison(TableIndex(0), TableIndex(1), ExpressionType::COMPARE_EQUAL)));
+		                             Comparison(TableIndex(0), TableIndex(1), ExpressionType::COMPARE_EQUAL)));
 	operators.back()->right_operators.push_back(*operators[0]);
 
 	unordered_map<TableIndex, RelationIndex> relation_mapping;

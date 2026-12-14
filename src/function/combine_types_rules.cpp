@@ -162,7 +162,7 @@ static bool CombineEqualDecimal(LogicalTypeResolver &logical_type_resolver, cons
 	result =
 	    LogicalType::DECIMAL(decimal_width_limit.CheckedWidth(
 	                             width, max_input_width, "Combining " + left.ToString() + " and " + right.ToString()),
-	                         scale);
+		                     scale);
 	return true;
 }
 static bool CombineEqualList(LogicalTypeResolver &logical_type_resolver, const LogicalType &left,

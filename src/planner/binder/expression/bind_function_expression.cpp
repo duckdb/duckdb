@@ -96,7 +96,7 @@ LogicalType ListReduceBindLambdaOverride(ClientContext &context, const vector<Lo
 
 using bind_lambda_expression_t =
     std::function<BindResult(const LambdaExpression &, idx_t, const vector<LogicalType> &,
-                             optional_ptr<bind_lambda_function_t>, optional_ptr<BindLambdaContext>)>;
+	                         optional_ptr<bind_lambda_function_t>, optional_ptr<BindLambdaContext>)>;
 
 struct ListReduceRebindResult {
 	bool did_rebind = false;
@@ -517,7 +517,7 @@ BindResult ExpressionBinder::BindLambdaFunction(const FunctionExpression &functi
 	}
 	auto bind_lambda_expression =
 	    [&](const LambdaExpression &expr, idx_t lambda_depth, const vector<LogicalType> &types,
-	        optional_ptr<bind_lambda_function_t> bind_lambda_fn, optional_ptr<BindLambdaContext> bind_lambda_context) {
+		    optional_ptr<bind_lambda_function_t> bind_lambda_fn, optional_ptr<BindLambdaContext> bind_lambda_context) {
 		    return BindExpression(expr, lambda_depth, types, bind_lambda_fn, bind_lambda_context);
 	    };
 

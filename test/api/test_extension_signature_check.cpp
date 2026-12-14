@@ -72,7 +72,7 @@ unique_ptr<DuckDB> OpenDatabaseWithSigningKey(DBConfig &config, const string &re
 	Connection con(*db);
 	REQUIRE_NO_FAIL(con.Query(
 	    StringUtil::Format("CREATE EXTENSION REPOSITORY signed WITH PREFIX 'http://signed.test' USING PUBLIC KEY '%s'",
-	                       SIGNING_PUBLIC_KEY)));
+		                   SIGNING_PUBLIC_KEY)));
 	return db;
 }
 

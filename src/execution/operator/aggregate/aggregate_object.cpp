@@ -18,8 +18,8 @@ AggregateObject::AggregateObject(BoundAggregateFunction function, optional_ptr<c
 
 AggregateObject::AggregateObject(BoundAggregateExpression &aggr)
     : AggregateObject(aggr.Function(), aggr.BindInfo().get(), aggr.GetChildren().size(),
-                      AlignValue(aggr.Function().GetStateSize(aggr.BindInfo().get())), aggr.GetAggregateType(),
-                      aggr.GetReturnType().InternalType(), aggr.GetFilter().get()) {
+	                  AlignValue(aggr.Function().GetStateSize(aggr.BindInfo().get())), aggr.GetAggregateType(),
+	                  aggr.GetReturnType().InternalType(), aggr.GetFilter().get()) {
 }
 
 AggregateObject::AggregateObject(BoundAggregateExpression *aggr) : AggregateObject(*aggr) {
@@ -27,9 +27,9 @@ AggregateObject::AggregateObject(BoundAggregateExpression *aggr) : AggregateObje
 
 AggregateObject::AggregateObject(const BoundWindowExpression &window)
     : AggregateObject(*window.AggregateFunction(), window.BindInfo().get(), window.GetChildren().size(),
-                      AlignValue(window.AggregateFunction()->GetStateSize(window.BindInfo().get())),
-                      window.Distinct() ? AggregateType::DISTINCT : AggregateType::NON_DISTINCT,
-                      window.GetReturnType().InternalType(), window.Filter().get()) {
+	                  AlignValue(window.AggregateFunction()->GetStateSize(window.BindInfo().get())),
+	                  window.Distinct() ? AggregateType::DISTINCT : AggregateType::NON_DISTINCT,
+	                  window.GetReturnType().InternalType(), window.Filter().get()) {
 }
 
 vector<AggregateObject> AggregateObject::CreateAggregateObjects(const vector<BoundAggregateExpression *> &bindings) {

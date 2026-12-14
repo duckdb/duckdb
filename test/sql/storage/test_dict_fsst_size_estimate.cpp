@@ -122,14 +122,14 @@ TEST_CASE("DICT_FSST size estimate follows the way the writer encodes a segment"
 	    {"encoded dictionary", "(SELECT " + hex_text + " FROM range(180) x)", 2000, 262144},
 	    // FSST_ONLY for every segment but the first, which has to store the repeated value in a dictionary
 	    {"unique values with a duplicate", "CASE WHEN i = 1 THEN '0' ELSE i::VARCHAR END || repeat('abcdefgh', 500)",
-	     20000, 262144},
+		 20000, 262144},
 	    // NULLs rule out FSST_ONLY, so the selection buffer is paid for in every segment
 	    {"unique values with NULLs", "CASE WHEN i % 10 = 0 THEN NULL ELSE i::VARCHAR || repeat('abcdefgh', 500) END",
-	     20000, 262144},
+		 20000, 262144},
 	    {"small blocks", "i::VARCHAR || repeat('abcdefgh', 120)", 20000, 16384},
 	    // a dictionary that does not compress is left as it is
 	    {"incompressible values",
-	     "(SELECT string_agg(chr(33 + (hash(i * 3000 + x) % 90)::INT), '') FROM range(2000) x)", 4000, 262144},
+		 "(SELECT string_agg(chr(33 + (hash(i * 3000 + x) % 90)::INT), '') FROM range(2000) x)", 4000, 262144},
 	};
 	for (auto &scenario : scenarios) {
 		DuckDB db(nullptr);

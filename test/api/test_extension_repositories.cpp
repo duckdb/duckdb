@@ -162,7 +162,7 @@ TEST_CASE("Test that adding trusted extension repositories must be opted into", 
 		REQUIRE(KeyIsTrusted(*db.instance, ExtensionRepositoryType::USER_PROVIDED, "acme", TEST_PUBLIC_KEY));
 		REQUIRE_NO_FAIL(
 		    con.Query(StringUtil::Format("CREATE EXTENSION REPOSITORY local WITH PREFIX '%s' USING PUBLIC KEY '%s'",
-		                                 local_prefix, TEST_PUBLIC_KEY)));
+			                             local_prefix, TEST_PUBLIC_KEY)));
 
 		// the decision cannot be reverted
 		REQUIRE_FAIL(con.Query("SET allow_extension_repositories='hosts'"));
@@ -179,7 +179,7 @@ TEST_CASE("Test that adding trusted extension repositories must be opted into", 
 		REQUIRE(KeyIsTrusted(*db.instance, ExtensionRepositoryType::USER_PROVIDED, "acme", TEST_PUBLIC_KEY));
 		REQUIRE_FAIL(con.Query(
 		    StringUtil::Format("CREATE EXTENSION REPOSITORY other WITH PREFIX 'http://other.com' USING PUBLIC KEY '%s'",
-		                       OTHER_PUBLIC_KEY)));
+			                   OTHER_PUBLIC_KEY)));
 
 		// installing from a trusted repository is not gated by the opt-in: the (empty) repository is consulted
 		auto install = con.Query("INSTALL some_extension FROM local");
@@ -197,7 +197,7 @@ TEST_CASE("Test that adding trusted extension repositories must be opted into", 
 
 		REQUIRE_NO_FAIL(con.Query(
 		    StringUtil::Format("CREATE EXTENSION REPOSITORY other WITH PREFIX 'http://other.com' USING PUBLIC KEY '%s'",
-		                       OTHER_PUBLIC_KEY)));
+			                   OTHER_PUBLIC_KEY)));
 		REQUIRE(KeyIsTrusted(*db.instance, ExtensionRepositoryType::USER_PROVIDED, "other", OTHER_PUBLIC_KEY));
 	}
 }
@@ -299,7 +299,7 @@ TEST_CASE("Test that a repository resolved from its host does not need the opt-i
 	// by the manager when handed in through the API; the pinned key stays
 	REQUIRE_FAIL(con.Query(
 	    StringUtil::Format("CREATE OR REPLACE EXTENSION REPOSITORY listed.example WITH PREFIX '' USING PUBLIC KEY '%s'",
-	                       OTHER_PUBLIC_KEY)));
+		                   OTHER_PUBLIC_KEY)));
 	{
 		ExtensionRepository requested("listed.example", "", {OTHER_PUBLIC_KEY});
 		REQUIRE_THROWS(ExtensionRepositoryManager::CreateRepository(*db.instance, FileSystem::GetLocal(*db.instance),
@@ -568,7 +568,7 @@ TEST_CASE("Test that duckdb_extensions lists extensions installed from user-prov
 
 	REQUIRE_NO_FAIL(con.Query(
 	    StringUtil::Format("CREATE EXTENSION REPOSITORY my_repo WITH PREFIX 'http://my_repo.com' USING PUBLIC KEY '%s'",
-	                       TEST_PUBLIC_KEY)));
+		                   TEST_PUBLIC_KEY)));
 	REQUIRE_NO_FAIL(con.Query(StringUtil::Format(
 	    "CREATE EXTENSION REPOSITORY other WITH PREFIX 'http://other.com' USING PUBLIC KEY '%s'", OTHER_PUBLIC_KEY)));
 	REQUIRE(ExtensionRows(con, "dns").empty());

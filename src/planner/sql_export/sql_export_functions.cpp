@@ -75,7 +75,7 @@ BoundExpressionSQLExportResult BoundExpressionSQLExportState::CompressedMaterial
 	return BoundExpressionSQLExportResult::Failure({BoundExpressionSQLExportState::UnsupportedFunction(
 	    path,
 	    BoundExpressionSQLExportState::DefinitionFunctionIdentity(*definition, function.GetLogicalArguments(),
-	                                                              function.GetLogicalReturnType()),
+		                                                          function.GetLogicalReturnType()),
 	    std::move(message))});
 }
 

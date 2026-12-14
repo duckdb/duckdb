@@ -861,13 +861,13 @@ data_ptr_t BufferAllocatorData::Reallocate(data_ptr_t pointer, idx_t old_size, i
 
 BufferAllocator::BufferAllocator(StandardBufferManager &manager)
     : Allocator([](PrivateAllocatorData *data, idx_t size) { return data->Cast<BufferAllocatorData>().Allocate(size); },
-                [](PrivateAllocatorData *data, data_ptr_t pointer, idx_t size) {
+	            [](PrivateAllocatorData *data, data_ptr_t pointer, idx_t size) {
 	                data->Cast<BufferAllocatorData>().Free(pointer, size);
                 },
-                [](PrivateAllocatorData *data, data_ptr_t pointer, idx_t old_size, idx_t size) {
+	            [](PrivateAllocatorData *data, data_ptr_t pointer, idx_t old_size, idx_t size) {
 	                return data->Cast<BufferAllocatorData>().Reallocate(pointer, old_size, size);
                 },
-                make_uniq<BufferAllocatorData>(manager)) {
+	            make_uniq<BufferAllocatorData>(manager)) {
 }
 
 HugeAllocation BufferAllocator::AllocateHuge(idx_t size) {

@@ -173,7 +173,7 @@ void DictFSSTAnalyzeState::MeasureFSST() {
 	vector<unsigned char *> encoded_pointers(lengths.size());
 	const auto encoded_count =
 	    duckdb_fsst_compress(encoder, lengths.size(), lengths.data(), pointers.data(), output.size(), output.data(),
-	                         encoded_lengths.data(), encoded_pointers.data());
+		                     encoded_lengths.data(), encoded_pointers.data());
 	vector<unsigned char> symbol_table(sizeof(duckdb_fsst_decoder_t));
 	const idx_t symbol_table_size = duckdb_fsst_export(encoder, symbol_table.data());
 	duckdb_fsst_destroy(encoder);
@@ -278,7 +278,7 @@ void DictFSSTAnalyzeState::AddNewString(const string_t &str, optional_idx hash) 
 		// a new value changes the dictionary size and with it the alignment of the sections after it: recompute
 		required_space =
 		    BlockRequiredSpace(current_tuple_count + 1, current_unique_count + 1, current_dict_size + stored_length,
-		                       MaxValue(current_max_string_length, stored_length));
+			                   MaxValue(current_max_string_length, stored_length));
 		idx_t admission_space = required_space;
 		if (current_mode == DictionaryAppendState::ENCODED) {
 			// The writer encodes the values it adds later, and reserves twice their length until then. It only

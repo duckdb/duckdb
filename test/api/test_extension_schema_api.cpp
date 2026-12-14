@@ -355,7 +355,7 @@ TEST_CASE("Stored CASE views use the destination format at creation and after re
 							}
 							MetaTransaction::Get(*con.context)
 							    .ModifyDatabase(*con.context, catalog.GetAttached(),
-							                    DatabaseModificationType::CREATE_CATALOG_ENTRY);
+								                DatabaseModificationType::CREATE_CATALOG_ENTRY);
 							catalog.CreateView(*con.context, *info);
 						});
 					}

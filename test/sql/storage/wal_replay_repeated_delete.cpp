@@ -66,7 +66,7 @@ static void TestReplayRepeatedDelete(const string &name, idx_t row_count, idx_t 
 		REQUIRE_THROWS_MATCHES(
 		    DuckDB(storage_database, config.get()), std::exception,
 		    ExceptionMatches(ExceptionType::DATA_CORRUPTION,
-		                     Catch::Contains("Corrupt WAL: delete of a row that is already deleted")));
+			                 Catch::Contains("Corrupt WAL: delete of a row that is already deleted")));
 	}
 	DeleteDatabase(storage_database);
 }

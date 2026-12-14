@@ -124,360 +124,360 @@ struct ExpectedPushdown {
 // binder. Statements that mix remote and local tables must stay local, so nothing is pushed for them
 static const vector<ExpectedPushdown> EXPECTED_PUSHDOWN = {
     {R"SQL(SELECT * FROM s.tbl)SQL",
-     {
+	 {
          R"SQL(SELECT * FROM tbl)SQL",
      },
-     false},
+	 false},
     {R"SQL(SELECT i + 1 FROM s.tbl WHERE i > 1 ORDER BY i LIMIT 2)SQL",
-     {
+	 {
          R"SQL(SELECT (i + 1) FROM tbl WHERE (i > 1) ORDER BY i LIMIT 2)SQL",
      },
-     false},
+	 false},
     {R"SQL(SELECT a.i FROM s.tbl a JOIN s.tbl2 b ON a.i = b.i)SQL",
-     {
+	 {
          R"SQL(SELECT a.i FROM (tbl AS a INNER JOIN tbl2 AS b ON ((a.i = b.i))))SQL",
      },
-     false},
+	 false},
     {R"SQL(SELECT a.i FROM s.tbl a, s.tbl2 b WHERE a.i = b.i)SQL",
-     {
+	 {
          R"SQL(SELECT a.i FROM tbl AS a , tbl2 AS b WHERE (a.i = b.i))SQL",
      },
-     false},
+	 false},
     {R"SQL(SELECT * FROM (SELECT i FROM s.tbl) t WHERE i > 1)SQL",
-     {
+	 {
          R"SQL(SELECT * FROM (SELECT i FROM tbl) AS t WHERE (i > 1))SQL",
      },
-     false},
+	 false},
     {R"SQL(SELECT i, count(*) FROM s.tbl GROUP BY i HAVING count(*) > 0)SQL",
-     {
+	 {
          R"SQL(SELECT i, count_star() FROM tbl GROUP BY i HAVING (count_star() > 0))SQL",
      },
-     false},
+	 false},
     {R"SQL(SELECT DISTINCT i FROM s.tbl)SQL",
-     {
+	 {
          R"SQL(SELECT DISTINCT i FROM tbl)SQL",
      },
-     false},
+	 false},
     {R"SQL(SELECT * FROM s.tbl WHERE i = 1 + 1)SQL",
-     {
+	 {
          R"SQL(SELECT * FROM tbl WHERE (i = 2))SQL",
      },
-     false},
+	 false},
     {R"SQL(SELECT i, 1 + 1, now() IS NOT NULL FROM s.tbl)SQL",
-     {
+	 {
          R"SQL(SELECT i, 2 AS "(1 + 1)", true AS "(now() IS NOT NULL)" FROM tbl)SQL",
      },
-     false},
+	 false},
     {R"SQL(SELECT 1, (SELECT 2) FROM s.tbl)SQL",
-     {
+	 {
          R"SQL(SELECT 1, (SELECT 2) FROM tbl)SQL",
      },
-     false},
+	 false},
     {R"SQL(SELECT * FROM s.tbl, local_tbl)SQL", {}, false},
     {R"SQL(SELECT * FROM s.tbl a JOIN local_tbl b ON a.i = b.i)SQL", {}, false},
     {R"SQL(SELECT * FROM (SELECT i FROM s.tbl) t, local_tbl)SQL", {}, false},
     {R"SQL(SELECT MAP {1: 2} FROM s.tbl)SQL", {}, false},
     {R"SQL(SELECT * FROM s.tbl WHERE i IN (SELECT i FROM s.tbl2))SQL",
-     {
+	 {
          R"SQL(SELECT * FROM tbl WHERE (i = ANY(SELECT i FROM tbl2)))SQL",
      },
-     false},
+	 false},
     {R"SQL(SELECT 1)SQL", {}, false},
     {R"SQL(SELECT * FROM local_tbl WHERE i > 0)SQL", {}, false},
     {R"SQL(WITH c AS (SELECT * FROM s.tbl) SELECT * FROM c)SQL",
-     {
+	 {
          R"SQL(WITH c AS (SELECT * FROM tbl) SELECT * FROM c)SQL",
      },
-     false},
+	 false},
     {R"SQL(WITH c AS (SELECT * FROM s.tbl) SELECT * FROM c, local_tbl)SQL", {}, false},
     {R"SQL(WITH c AS (SELECT * FROM local_tbl) SELECT * FROM c, s.tbl)SQL", {}, false},
     {R"SQL(WITH c AS MATERIALIZED (SELECT * FROM s.tbl) SELECT * FROM c a JOIN c b USING (i))SQL",
-     {
+	 {
          R"SQL(WITH c AS MATERIALIZED (SELECT * FROM tbl) SELECT * FROM (c AS a INNER JOIN c AS b USING (i)))SQL",
      },
-     false},
+	 false},
     {R"SQL(WITH RECURSIVE r(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM r WHERE x < 3) SELECT * FROM r, s.tbl)SQL",
-     {
+	 {
          R"SQL(WITH RECURSIVE r (x) AS ((SELECT 1) UNION ALL (SELECT (x + 1) FROM r WHERE (x < 3))) SELECT * FROM r , tbl)SQL",
      },
-     false},
+	 false},
     // without a schema, the pushed reference would bind to a CTE of the same name on the remote
     {R"SQL(WITH tbl AS (SELECT 99 AS i) SELECT i FROM s.tbl)SQL", {}, false},
     {R"SQL(WITH tbl AS (SELECT * FROM s.tbl WHERE i > 2) SELECT count(*) FROM s.tbl)SQL", {}, false},
     {R"SQL(WITH tbl AS (SELECT 99 AS i) SELECT (SELECT max(i) FROM s.tbl))SQL", {}, false},
     // a written schema is kept, so the CTE does not capture it
     {R"SQL(WITH tbl AS (SELECT 99 AS i) SELECT i FROM s.main.tbl)SQL",
-     {
+	 {
          R"SQL(WITH tbl AS (SELECT 99 AS i) SELECT i FROM main.tbl)SQL",
      },
-     false},
+	 false},
     {R"SQL(SELECT * FROM s.tbl UNION ALL SELECT * FROM s.tbl2)SQL",
-     {
+	 {
          R"SQL((SELECT * FROM tbl) UNION ALL (SELECT * FROM tbl2))SQL",
      },
-     false},
+	 false},
     {R"SQL(SELECT * FROM s.tbl UNION ALL SELECT * FROM local_tbl)SQL",
-     {
+	 {
          R"SQL(SELECT * FROM tbl)SQL",
      },
-     false},
+	 false},
     {R"SQL(SELECT * FROM local_tbl UNION SELECT * FROM s.tbl ORDER BY 1)SQL", {}, false},
     {R"SQL(SELECT i + 1 FROM s.tbl UNION ALL SELECT i FROM local_tbl ORDER BY 1)SQL", {}, false},
     {R"SQL(SELECT * FROM (SELECT * FROM s.tbl UNION ALL SELECT * FROM s.tbl2) t)SQL",
-     {
+	 {
          R"SQL(SELECT * FROM ((SELECT * FROM tbl) UNION ALL (SELECT * FROM tbl2)) AS t)SQL",
      },
-     false},
+	 false},
     {R"SQL(SELECT * FROM (SELECT * FROM s.tbl EXCEPT SELECT * FROM s.tbl2) t, local_tbl)SQL", {}, false},
     {R"SQL(SELECT i, row_number() OVER (ORDER BY i) FROM s.tbl)SQL",
-     {
+	 {
          R"SQL(SELECT i, row_number() OVER (ORDER BY i) FROM tbl)SQL",
      },
-     false},
+	 false},
     {R"SQL(SELECT i, sum(i) OVER (PARTITION BY i % 2 ORDER BY i) FROM s.tbl QUALIFY i > 1)SQL",
-     {
+	 {
          R"SQL(SELECT i, sum(i) OVER (PARTITION BY (i % 2) ORDER BY i) FROM tbl QUALIFY (i > 1))SQL",
      },
-     false},
+	 false},
     {R"SQL(SELECT * FROM s.tbl, range(3))SQL",
-     {
+	 {
          R"SQL(SELECT * FROM tbl , "range"(3))SQL",
      },
-     false},
+	 false},
     {R"SQL(SELECT * FROM s.tbl a, LATERAL (SELECT a.i + 1) t(x))SQL",
-     {
+	 {
          R"SQL(SELECT * FROM tbl AS a , LATERAL (SELECT (a.i + 1)) AS t(x))SQL",
      },
-     false},
+	 false},
     {R"SQL(SELECT * FROM (VALUES (1), (2)) t(x), s.tbl)SQL",
-     {
+	 {
          R"SQL(SELECT * FROM (SELECT * FROM (VALUES (1), (2)) AS valueslist) AS t(x) , tbl)SQL",
      },
-     false},
+	 false},
     {R"SQL(SELECT * FROM s.tbl WHERE i IN (SELECT i FROM local_tbl))SQL", {}, false},
     {R"SQL(SELECT * FROM local_tbl WHERE i IN (SELECT i FROM s.tbl))SQL", {}, false},
     {R"SQL(SELECT * FROM s.tbl a WHERE EXISTS (SELECT 1 FROM s.tbl2 b WHERE b.i = a.i))SQL",
-     {
+	 {
          R"SQL(SELECT * FROM tbl AS a WHERE EXISTS(SELECT 1 FROM tbl2 AS b WHERE (b.i = a.i)))SQL",
      },
-     false},
+	 false},
     {R"SQL(SELECT * FROM s.tbl a WHERE EXISTS (SELECT 1 FROM local_tbl b WHERE b.i = a.i))SQL", {}, false},
     {R"SQL(SELECT * FROM local_tbl a WHERE EXISTS (SELECT 1 FROM s.tbl b WHERE b.i = a.i))SQL", {}, false},
     // a branch that is correlated with a local table is not pushed alone
     {R"SQL(SELECT a.i FROM local_tbl a WHERE EXISTS (SELECT b.i FROM s.tbl b WHERE b.i = a.i + 100 UNION ALL SELECT i FROM local_tbl WHERE false))SQL",
-     {},
-     false},
+	 {},
+	 false},
     {R"SQL(SELECT l.i, t.i AS j FROM local_tbl l, LATERAL (SELECT i FROM s.tbl2 WHERE tbl2.i = l.i + 1 UNION ALL SELECT i FROM local_tbl WHERE false) t)SQL",
-     {},
-     false},
+	 {},
+	 false},
     // every subquery and join side has its own CTE scope
     {R"SQL(SELECT * FROM (WITH a AS (SELECT 1 AS x) SELECT * FROM a) s1, (WITH b AS (SELECT 2 AS y) SELECT * FROM b) s2)SQL",
-     {},
-     false},
+	 {},
+	 false},
     {R"SQL(SELECT (SELECT count(*) FROM local_tbl) AS n FROM (WITH local_tbl AS (SELECT * FROM s.tbl) SELECT * FROM local_tbl) r)SQL",
-     {},
-     false},
+	 {},
+	 false},
     {R"SQL(SELECT (SELECT max(i) FROM s.tbl2 b WHERE b.i <= a.i) FROM s.tbl a)SQL",
-     {
+	 {
          R"SQL(SELECT (SELECT max(i) FROM tbl2 AS b WHERE (b.i <= a.i)) FROM tbl AS a)SQL",
      },
-     false},
+	 false},
     {R"SQL(SELECT (SELECT max(i) FROM s.tbl2 b WHERE b.i <= a.i) FROM local_tbl a)SQL", {}, false},
     {R"SQL(SELECT * FROM s.tbl TABLESAMPLE (50 PERCENT))SQL",
-     {
+	 {
          R"SQL(SELECT * FROM tbl TABLESAMPLE System(50.0 PERCENT))SQL",
      },
-     false},
+	 false},
     {R"SQL(SELECT * FROM s.tbl a ASOF JOIN s.tbl2 b ON a.i >= b.i)SQL",
-     {
+	 {
          R"SQL(SELECT * FROM (tbl AS a ASOF INNER JOIN tbl2 AS b ON ((a.i >= b.i))))SQL",
      },
-     false},
+	 false},
     {R"SQL(SELECT * FROM s.tbl a POSITIONAL JOIN s.tbl2 b)SQL",
-     {
+	 {
          R"SQL(SELECT * FROM (tbl AS a POSITIONAL JOIN tbl2 AS b))SQL",
      },
-     false},
+	 false},
     {R"SQL(SELECT * FROM s.tbl a LEFT JOIN s.tbl2 b ON a.i = b.i AND b.i > 1)SQL",
-     {
+	 {
          R"SQL(SELECT * FROM (tbl AS a LEFT JOIN tbl2 AS b ON (((a.i = b.i) AND (b.i > 1)))))SQL",
      },
-     false},
+	 false},
     {R"SQL(SELECT * FROM s.tbl a SEMI JOIN s.tbl2 b ON a.i = b.i)SQL",
-     {
+	 {
          R"SQL(SELECT * FROM (tbl AS a SEMI JOIN tbl2 AS b ON ((a.i = b.i))))SQL",
      },
-     false},
+	 false},
     {R"SQL(SELECT * FROM s.tbl a NATURAL JOIN s.tbl2 b)SQL",
-     {
+	 {
          R"SQL(SELECT * FROM (tbl AS a NATURAL INNER JOIN tbl2 AS b))SQL",
      },
-     false},
+	 false},
     {R"SQL(SELECT * EXCLUDE (i) , 1 AS one FROM s.tbl)SQL",
-     {
+	 {
          R"SQL(SELECT * EXCLUDE (i), 1 AS one FROM tbl)SQL",
      },
-     false},
+	 false},
     {R"SQL(SELECT t.* FROM s.tbl AS t(j))SQL",
-     {
+	 {
          R"SQL(SELECT t.* FROM tbl AS t(j))SQL",
      },
-     false},
+	 false},
     {R"SQL(PIVOT s.tbl ON i USING count(*))SQL", {}, false},
     {R"SQL(SELECT unnest([1, 2, 3]) FROM s.tbl)SQL",
-     {
+	 {
          R"SQL(SELECT unnest("system".main.list_value(1, 2, 3)) FROM tbl)SQL",
      },
-     false},
+	 false},
     {R"SQL(SELECT i FROM s.tbl ORDER BY i DESC NULLS LAST LIMIT 2 OFFSET 1)SQL",
-     {
+	 {
          R"SQL(SELECT i FROM tbl ORDER BY i DESC NULLS LAST LIMIT 2 OFFSET 1)SQL",
      },
-     false},
+	 false},
     {R"SQL(SELECT DISTINCT ON (i % 2) i FROM s.tbl ORDER BY i % 2, i)SQL",
-     {
+	 {
          R"SQL(SELECT DISTINCT ON ((i % 2)) i FROM tbl ORDER BY (i % 2), i)SQL",
      },
-     false},
+	 false},
     {R"SQL(SELECT i, count(*) FROM s.tbl GROUP BY ALL ORDER BY ALL)SQL",
-     {
+	 {
          R"SQL(SELECT i, count_star() FROM tbl GROUP BY ALL ORDER BY COLUMNS(*))SQL",
      },
-     false},
+	 false},
     {R"SQL(SELECT i, count(*) FROM s.tbl GROUP BY GROUPING SETS ((i), ()))SQL",
-     {
+	 {
          R"SQL(SELECT i, count_star() FROM tbl GROUP BY GROUPING SETS ((i),()))SQL",
      },
-     false},
+	 false},
     {R"SQL(SELECT now() - now(), current_setting('threads') > 0, random() < 2 FROM s.tbl)SQL",
-     {
+	 {
          R"SQL(SELECT "system".main."add"("system".main."add"("system".main.to_months(0), "system".main.to_days(0)), "system".main.to_microseconds(CAST(0 AS BIGINT))) AS "(now() - now())", true AS "(current_setting('threads') > 0)", (random() < 2) FROM tbl)SQL",
      },
-     false},
+	 false},
     {R"SQL(SELECT list_transform([1, 2], x -> x + i) FROM s.tbl)SQL",
-     {
+	 {
          R"SQL(SELECT list_transform("system".main.list_value(1, 2), (x -> (x + i))) FROM tbl)SQL",
      },
-     false},
+	 false},
     {R"SQL(SELECT i::VARCHAR, CAST(i AS BIGINT), TRY_CAST(i AS TINYINT) FROM s.tbl)SQL",
-     {
+	 {
          R"SQL(SELECT CAST(i AS VARCHAR), CAST(i AS BIGINT), TRY_CAST(i AS TINYINT) FROM tbl)SQL",
      },
-     false},
+	 false},
     {R"SQL(SELECT CASE WHEN i > 1 THEN 'a' ELSE 'b' END, i BETWEEN 1 AND 2, i IS NULL, i IN (1, 2) FROM s.tbl)SQL",
-     {
+	 {
          R"SQL(SELECT CASE  WHEN ((i > 1)) THEN ('a') ELSE 'b' END, (i BETWEEN 1 AND 2), (i IS NULL), (i IN (1, 2)) FROM tbl)SQL",
      },
-     false},
+	 false},
     {R"SQL(SELECT * FROM s.tbl WHERE i > 1 AND i < 4 OR i = 0)SQL",
-     {
+	 {
          R"SQL(SELECT * FROM tbl WHERE (((i > 1) AND (i < 4)) OR (i = 0)))SQL",
      },
-     false},
+	 false},
     {R"SQL(SELECT s.tbl.i FROM s.tbl)SQL",
-     {
+	 {
          R"SQL(SELECT tbl.i FROM tbl)SQL",
      },
-     false},
+	 false},
     {R"SQL(SELECT tbl.i FROM s.tbl)SQL",
-     {
+	 {
          R"SQL(SELECT tbl.i FROM tbl)SQL",
      },
-     false},
+	 false},
     {R"SQL(SELECT s.tbl.* FROM s.tbl)SQL", {}, true},
     {R"SQL(SELECT memory.main.local_tbl.i FROM memory.main.local_tbl, s.tbl)SQL", {}, false},
     {R"SQL(SELECT * FROM s.main.tbl)SQL",
-     {
+	 {
          R"SQL(SELECT * FROM main.tbl)SQL",
      },
-     false},
+	 false},
     {R"SQL(SELECT * FROM memory.main.local_tbl)SQL", {}, false},
     {R"SQL(SELECT * FROM local_view)SQL", {}, false},
     {R"SQL(SELECT * FROM s.remote_view)SQL",
-     {
+	 {
          R"SQL(SELECT * FROM remote_view)SQL",
      },
-     false},
+	 false},
     {R"SQL(SELECT m(i), m2(i), mt.x FROM s.tbl, mt(3))SQL", {}, true},
     {R"SQL(SELECT * FROM mt(3), s.tbl)SQL", {}, false},
     {R"SQL(SELECT * FROM s.tbl WHERE i > $1)SQL", {}, true},
     {R"SQL(SELECT * FROM s.tbl AT (VERSION => 1))SQL",
-     {
+	 {
          R"SQL(SELECT * FROM tbl AT (VERSION => 1))SQL",
      },
-     false},
+	 false},
     {R"SQL(SELECT * FROM 'does_not_exist.csv', s.tbl)SQL", {}, true},
     {R"SQL(SELECT * FROM s.tbl a, s.tbl2 b, local_tbl c WHERE a.i = b.i AND b.i = c.i)SQL", {}, false},
     {R"SQL(SELECT * FROM (SELECT * FROM s.tbl) a JOIN (SELECT * FROM local_tbl) b USING (i))SQL", {}, false},
     {R"SQL(SELECT * FROM (SELECT * FROM s.tbl) a JOIN (SELECT * FROM s.tbl2) b USING (i))SQL",
-     {
+	 {
          R"SQL(SELECT * FROM ((SELECT * FROM tbl) AS a INNER JOIN (SELECT * FROM tbl2) AS b USING (i)))SQL",
      },
-     false},
+	 false},
     {R"SQL(SELECT summary FROM (SUMMARIZE s.tbl))SQL", {}, true},
     {R"SQL(SELECT * FROM s.tbl; )SQL",
-     {
+	 {
          R"SQL(SELECT * FROM tbl)SQL",
      },
-     false},
+	 false},
     {R"SQL(SELECT * FROM s.does_not_exist)SQL", {}, true},
     {R"SQL(SELECT nope FROM s.tbl)SQL",
-     {
+	 {
          R"SQL(SELECT nope FROM tbl)SQL",
      },
-     false},
+	 false},
     // DML, DDL and EXPLAIN
     {R"SQL(INSERT INTO s.tbl VALUES (1))SQL",
-     {
+	 {
          R"SQL(INSERT INTO tbl (VALUES (1)))SQL",
      },
-     false},
+	 false},
     {R"SQL(INSERT INTO s.tbl SELECT i FROM local_tbl)SQL", {}, false},
     {R"SQL(UPDATE s.tbl SET i = i + 1 WHERE i > 2)SQL",
-     {
+	 {
          R"SQL(UPDATE tbl SET i = (i + 1) WHERE (i > 2))SQL",
      },
-     false},
+	 false},
     {R"SQL(DELETE FROM s.tbl WHERE i = 1)SQL",
-     {
+	 {
          R"SQL(DELETE FROM tbl WHERE (i = 1))SQL",
      },
-     false},
+	 false},
     {R"SQL(CREATE TABLE s.new_tbl AS SELECT * FROM s.tbl)SQL",
-     {
+	 {
          R"SQL(STATEMENT: CREATE TABLE new_tbl AS SELECT * FROM tbl)SQL",
      },
-     false},
+	 false},
     {R"SQL(EXPLAIN SELECT * FROM s.tbl)SQL",
-     {
+	 {
          R"SQL(SELECT * FROM tbl)SQL",
      },
-     false},
+	 false},
     // an INSERT nested in a CTE loses the catalog alias as well
     {R"SQL(WITH ins AS (INSERT INTO s.tbl VALUES (42) RETURNING i) SELECT * FROM ins)SQL",
-     {
+	 {
          R"SQL(WITH ins AS (INSERT INTO tbl (VALUES (42)) RETURNING i) SELECT * FROM ins)SQL",
      },
-     false},
+	 false},
     {R"SQL(WITH ins AS (INSERT INTO s.main.tbl VALUES (42) RETURNING i) SELECT * FROM ins)SQL",
-     {
+	 {
          R"SQL(WITH ins AS (INSERT INTO main.tbl (VALUES (42)) RETURNING i) SELECT * FROM ins)SQL",
      },
-     false},
+	 false},
 };
 
 // resolved through the search path of the remote database
 static const vector<ExpectedPushdown> EXPECTED_UNQUALIFIED_PUSHDOWN = {
     {R"SQL(SELECT * FROM tbl)SQL",
-     {
+	 {
          R"SQL(SELECT * FROM tbl)SQL",
      },
-     false},
+	 false},
     {R"SQL(SELECT * FROM tbl a JOIN tbl2 b USING (i))SQL",
-     {
+	 {
          R"SQL(SELECT * FROM (tbl AS a INNER JOIN tbl2 AS b USING (i)))SQL",
      },
-     false},
+	 false},
     {R"SQL(SELECT * FROM tbl, local_tbl)SQL", {}, true},
 };
 

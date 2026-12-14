@@ -59,8 +59,8 @@ static void WarnDeprecatedPragma(ClientContext &context, const char *name) {
 	DUCKDB_LOG_WARNING(
 	    context,
 	    StringUtil::Format("The '%s' pragma no longer has any effect; it is deprecated and will be removed in a "
-	                       "future release.",
-	                       name));
+		                   "future release.",
+		                   name));
 }
 
 static void PragmaEnableVerification(ClientContext &context, const FunctionParameters &parameters) {

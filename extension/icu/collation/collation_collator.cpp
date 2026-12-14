@@ -1064,7 +1064,7 @@ static void WriteSimpleSortKey(const vector<collation_element_t> &elements, cons
 				}
 				secondaries.AppendByte(secondary < COMMON_WEIGHT
 				                           ? SEC_COMMON_LOW + static_cast<uint32_t>(common_secondaries)
-				                           : SEC_COMMON_HIGH - static_cast<uint32_t>(common_secondaries));
+										   : SEC_COMMON_HIGH - static_cast<uint32_t>(common_secondaries));
 				common_secondaries = 0;
 			}
 			secondaries.AppendWeight16(secondary);
@@ -1082,7 +1082,7 @@ static void WriteSimpleSortKey(const vector<collation_element_t> &elements, cons
 				}
 				tertiaries.AppendByte(tertiary < COMMON_WEIGHT
 				                          ? TER_ONLY_COMMON_LOW + static_cast<uint32_t>(common_tertiaries)
-				                          : TER_ONLY_COMMON_HIGH - static_cast<uint32_t>(common_tertiaries));
+										  : TER_ONLY_COMMON_HIGH - static_cast<uint32_t>(common_tertiaries));
 				common_tertiaries = 0;
 			}
 			if (tertiary > COMMON_WEIGHT) {
@@ -1109,7 +1109,7 @@ static void WriteSimpleSortKey(const vector<collation_element_t> &elements, cons
 				}
 				tertiaries.AppendByte(tertiary < (TER_UPPER_FIRST_COMMON_LOW << 8)
 				                          ? TER_UPPER_FIRST_COMMON_LOW + static_cast<uint32_t>(common_tertiaries)
-				                          : TER_UPPER_FIRST_COMMON_HIGH - static_cast<uint32_t>(common_tertiaries));
+										  : TER_UPPER_FIRST_COMMON_HIGH - static_cast<uint32_t>(common_tertiaries));
 				common_tertiaries = 0;
 			}
 			tertiaries.AppendWeight16(tertiary);
@@ -1250,7 +1250,7 @@ bool Collator::GetFastSortKey(const char *data, idx_t size, CollationBuffer &buf
 					}
 					secondaries.AppendByte(secondary < COMMON_WEIGHT
 					                           ? SEC_COMMON_LOW + static_cast<uint32_t>(common_secondaries)
-					                           : SEC_COMMON_HIGH - static_cast<uint32_t>(common_secondaries));
+											   : SEC_COMMON_HIGH - static_cast<uint32_t>(common_secondaries));
 					common_secondaries = 0;
 				}
 				secondaries.AppendWeight16(secondary);
@@ -1268,7 +1268,7 @@ bool Collator::GetFastSortKey(const char *data, idx_t size, CollationBuffer &buf
 					}
 					tertiaries.AppendByte(tertiary < COMMON_WEIGHT
 					                          ? TER_ONLY_COMMON_LOW + static_cast<uint32_t>(common_tertiaries)
-					                          : TER_ONLY_COMMON_HIGH - static_cast<uint32_t>(common_tertiaries));
+											  : TER_ONLY_COMMON_HIGH - static_cast<uint32_t>(common_tertiaries));
 					common_tertiaries = 0;
 				}
 				if (tertiary > COMMON_WEIGHT) {
@@ -1295,7 +1295,7 @@ bool Collator::GetFastSortKey(const char *data, idx_t size, CollationBuffer &buf
 					}
 					tertiaries.AppendByte(tertiary < (TER_UPPER_FIRST_COMMON_LOW << 8)
 					                          ? TER_UPPER_FIRST_COMMON_LOW + static_cast<uint32_t>(common_tertiaries)
-					                          : TER_UPPER_FIRST_COMMON_HIGH - static_cast<uint32_t>(common_tertiaries));
+											  : TER_UPPER_FIRST_COMMON_HIGH - static_cast<uint32_t>(common_tertiaries));
 					common_tertiaries = 0;
 				}
 				tertiaries.AppendWeight16(tertiary);

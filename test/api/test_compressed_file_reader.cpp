@@ -406,7 +406,7 @@ TEST_CASE("CompressedFileReader: a BGZF member that states a wrong size fails th
 			INFO("size off by " << delta << ", buffer size " << buffer_size);
 			auto result =
 			    con.Query("SELECT count(*), sum(a), sum(b) FROM read_csv('" + path +
-			              "', header=false, columns={'a': 'BIGINT', 'b': 'BIGINT'}, buffer_size=" + buffer_size + ")");
+				          "', header=false, columns={'a': 'BIGINT', 'b': 'BIGINT'}, buffer_size=" + buffer_size + ")");
 			// a block that holds the member checks its size - a member decoded in order is decoded without it
 			if (result->HasError()) {
 				REQUIRE(StringUtil::Contains(result->GetError(), "decompress to a different size than they state"));
@@ -581,7 +581,7 @@ TEST_CASE("Block executors run plain codec functions through their expression", 
 		string sized_output(out_size, '\0');
 		REQUIRE_THROWS_WITH(
 		    decompressor.Decompress(const_data_ptr_cast(reversed.data()), reversed.size(),
-		                            data_ptr_cast(&sized_output[0]), out_size),
+			                        data_ptr_cast(&sized_output[0]), out_size),
 		    Catch::Contains(StringUtil::Format("returned %llu bytes instead of %llu", input.size(), out_size)));
 	}
 	REQUIRE(plain_codec_calls == 8);

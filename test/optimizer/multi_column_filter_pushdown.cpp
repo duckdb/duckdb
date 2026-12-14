@@ -131,7 +131,7 @@ TEST_CASE("Mapped optional serialization validates private argument domains",
 	                                                   make_uniq<BoundConstantExpression>(Value::INTEGER(42)));
 	auto expression =
 	    adaptive ? CreateSelectivityOptionalFilterExpression(std::move(predicate), LogicalType::INTEGER, 0.5f, 6)
-	             : CreateOptionalFilterExpression(std::move(predicate), LogicalType::INTEGER);
+		         : CreateOptionalFilterExpression(std::move(predicate), LogicalType::INTEGER);
 	if (nested) {
 		expression = CreateOptionalFilterExpression(std::move(expression), LogicalType::INTEGER);
 	}
@@ -147,7 +147,7 @@ TEST_CASE("Mapped optional serialization validates private argument domains",
 	                       : outer;
 	auto &private_predicate =
 	    adaptive ? wrapper.BindInfoMutable().write().Cast<SelectivityOptionalFilterFunctionData>().child_filter_expr
-	             : wrapper.BindInfoMutable().write().Cast<OptionalFilterFunctionData>().child_filter_expr;
+		         : wrapper.BindInfoMutable().write().Cast<OptionalFilterFunctionData>().child_filter_expr;
 	// Keep every visible reference well typed and in range; only the private predicate is malformed.
 	REQUIRE(wrapper.GetChildren().size() == 1);
 	REQUIRE(wrapper.GetChildren()[0]->GetReturnType() == LogicalType::INTEGER);
@@ -617,7 +617,7 @@ TEST_CASE("Supplied plans check the provider against used mapped filter inputs",
 	};
 	auto get =
 	    make_uniq<LogicalGet>(TableIndex(42), BoundTableFunction(function), make_uniq<MultiColumnPushdownData>(),
-	                          vector<LogicalType>(3, LogicalType::INTEGER), vector<Identifier> {"a", "b", "unused"});
+		                      vector<LogicalType>(3, LogicalType::INTEGER), vector<Identifier> {"a", "b", "unused"});
 	get->AddColumnId(0);
 	get->AddColumnId(1);
 	get->AddColumnId(2);
@@ -812,7 +812,7 @@ TEST_CASE("Mapped filter ingress rejects volatile row predicates and conflicting
 		} else {
 			raw.current.push_back(
 			    make_uniq<ExpressionFilter>(make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)),
-			                                vector<ProjectionIndex> {ProjectionIndex(invalid == "reversed" ? 1 : 0)}));
+				                            vector<ProjectionIndex> {ProjectionIndex(invalid == "reversed" ? 1 : 0)}));
 		}
 		raw.current.push_back(make_uniq<ExpressionFilter>(make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)),
 		                                                  vector<ProjectionIndex> {ProjectionIndex(0)}));
@@ -898,8 +898,8 @@ TEST_CASE("Native supplied and restored mapped filters respect virtual column ca
 	    ProjectionIndex(0), ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_EQUAL, Value::BIGINT(42)));
 	get.table_filters.PushFilter(make_uniq<ExpressionFilter>(
 	    BoundComparisonExpression::Create(ExpressionType::COMPARE_EQUAL,
-	                                      make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 0ULL),
-	                                      make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 1ULL)),
+		                                  make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 0ULL),
+		                                  make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 1ULL)),
 	    vector<ProjectionIndex> {ProjectionIndex(0), column}));
 	plan->ResolveOperatorTypes();
 	if (serialized) {
@@ -952,8 +952,8 @@ TEST_CASE("Native scans retain unused virtual mapped inputs when an index is ava
 	    ProjectionIndex(0), ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_EQUAL, Value::BIGINT(42)));
 	get.table_filters.PushFilter(make_uniq<ExpressionFilter>(
 	    BoundComparisonExpression::Create(ExpressionType::COMPARE_LESSTHAN,
-	                                      make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 0ULL),
-	                                      make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 1ULL)),
+		                                  make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 0ULL),
+		                                  make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 1ULL)),
 	    vector<ProjectionIndex> {ProjectionIndex(0), ProjectionIndex(1), unused}));
 	plan->ResolveOperatorTypes();
 	if (serialized) {
@@ -1286,7 +1286,7 @@ TEST_CASE("Required mapped filters and legacy specializations validate inputs be
 		vector<ProjectionIndex> columns {ProjectionIndex(0), ProjectionIndex(invalid == "range" ? 2 : 1)};
 		get.table_filters.PushFilter(
 		    optional ? ExpressionFilter::CreateOptionalFilter(std::move(predicate), std::move(columns))
-		             : make_uniq<ExpressionFilter>(std::move(predicate), std::move(columns)));
+			         : make_uniq<ExpressionFilter>(std::move(predicate), std::move(columns)));
 	} else {
 		if (optional) {
 			predicate = CreateOptionalFilterExpression(std::move(predicate), type);
@@ -1409,8 +1409,8 @@ TEST_CASE("Mapped verification copies preserve declared and scan-input positions
 	    ExpressionType::CONJUNCTION_AND,
 	    BoundComparisonExpression::Create(ExpressionType::COMPARE_GREATERTHAN, std::move(first_b), std::move(a)),
 	    BoundComparisonExpression::Create(ExpressionType::COMPARE_LESSTHAN,
-	                                      make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 2ULL),
-	                                      make_uniq<BoundConstantExpression>(Value::INTEGER(200))));
+		                                  make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 2ULL),
+		                                  make_uniq<BoundConstantExpression>(Value::INTEGER(200))));
 	ExpressionFilter filter(std::move(expression),
 	                        vector<ProjectionIndex> {ProjectionIndex(2), ProjectionIndex(2), ProjectionIndex(0)});
 	auto stored = filter.CopyWithVerificationStats();
@@ -1563,7 +1563,7 @@ TEST_CASE("Arithmetic specialization preserves scan admission and sibling errors
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE arithmetic_guards(a INTEGER, b INTEGER, c INTEGER, txt VARCHAR)"));
 	REQUIRE_NO_FAIL(con.Query(mode == "overflow"
 	                              ? "INSERT INTO arithmetic_guards VALUES (2147483647,1,3,'bad'), (0,0,1,'1')"
-	                              : "INSERT INTO arithmetic_guards VALUES (1,1,0,'bad'), (0,0,1,'1')"));
+								  : "INSERT INTO arithmetic_guards VALUES (1,1,0,'bad'), (0,0,1,'1')"));
 	REQUIRE_NO_FAIL(con.Query(verify ? "SET debug_verify_stats=true" : "SET debug_verify_stats=false"));
 	con.BeginTransaction();
 	Parser parser(*con.context);
@@ -1606,7 +1606,7 @@ TEST_CASE("Arithmetic specialization preserves scan admission and sibling errors
 	} else if (mode == "safe_siblings") {
 		get.table_filters.PushFilter(make_uniq<ExpressionFilter>(
 		    ExpressionFilter::ToScanExpression(std::move(projection.expressions[2]), get,
-		                                       array_ptr<const ProjectionIndex>(columns.data(), columns.size())),
+			                                   array_ptr<const ProjectionIndex>(columns.data(), columns.size())),
 		    columns));
 	} else if (mode == "overflow") {
 		get.table_filters.PushFilter(ProjectionIndex(0), ExpressionFilter::CreateComparisonFilter(
@@ -1690,7 +1690,7 @@ TEST_CASE("Mapped scan specialization retains children outside its proof", "[opt
 	vector<ProjectionIndex> columns {ProjectionIndex(0), ProjectionIndex(1)};
 	get.table_filters.PushFilter(make_uniq<ExpressionFilter>(
 	    ExpressionFilter::ToScanExpression(std::move(projection.expressions[0]), get,
-	                                       array_ptr<const ProjectionIndex>(columns.data(), columns.size())),
+		                                   array_ptr<const ProjectionIndex>(columns.data(), columns.size())),
 	    columns));
 	Optimizer optimizer(*planner.binder, *con.context);
 	StatisticsPropagator stats(optimizer, root);
@@ -1816,7 +1816,7 @@ TEST_CASE("Fresh reader arity reduction preserves protected scan predecessors", 
 	ScalarFunction selector("fresh_selector", {LogicalType::INTEGER, LogicalType::INTEGER}, LogicalType::BOOLEAN,
 	                        [](DataChunk &args, ExpressionState &, Vector &result) {
 		                        UnaryExecutor::Execute<int32_t, bool>(args.data[1], result, args.size(),
-		                                                              [](int32_t b) { return b > 0; });
+								                                      [](int32_t b) { return b > 0; });
 	                        });
 	// The unused first argument may be NULL without making the result NULL.
 	selector.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
@@ -1913,7 +1913,7 @@ TEST_CASE("Supplied and restored mapped IN programs remain enforceable", "[optim
 	vector<ProjectionIndex> columns {ProjectionIndex(0), ProjectionIndex(1)};
 	get.table_filters.PushFilter(make_uniq<ExpressionFilter>(
 	    ExpressionFilter::ToScanExpression(std::move(predicate), get,
-	                                       array_ptr<const ProjectionIndex>(columns.data(), columns.size())),
+		                                   array_ptr<const ProjectionIndex>(columns.data(), columns.size())),
 	    columns));
 	root->ResolveOperatorTypes();
 	if (restored) {
@@ -1983,8 +1983,8 @@ TEST_CASE("Mapped readmission retains untouched objects and commits only accepte
 	}
 	auto mapped_hint = ExpressionFilter::CreateOptionalFilter(
 	    BoundComparisonExpression::Create(ExpressionType::COMPARE_LESSTHAN,
-	                                      make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 1ULL),
-	                                      make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 2ULL)),
+		                                  make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 1ULL),
+		                                  make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 2ULL)),
 	    vector<ProjectionIndex> {ProjectionIndex(2), ProjectionIndex(2), ProjectionIndex(3)});
 	auto mapped_pointer = mapped_hint.get();
 	auto mapped_expression = mapped_hint->expr.get();
@@ -1997,8 +1997,8 @@ TEST_CASE("Mapped readmission retains untouched objects and commits only accepte
 	get.table_filters.PushFilter(std::move(mapped_hint));
 	auto unary_hint = make_uniq<ExpressionFilter>(CreateOptionalFilterExpression(
 	    BoundComparisonExpression::Create(ExpressionType::COMPARE_GREATERTHAN,
-	                                      make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0ULL),
-	                                      make_uniq<BoundConstantExpression>(Value::INTEGER(0))),
+		                                  make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0ULL),
+		                                  make_uniq<BoundConstantExpression>(Value::INTEGER(0))),
 	    LogicalType::INTEGER));
 	auto unary_pointer = unary_hint.get();
 	auto &unary_visible = *unary_hint->expr->Cast<BoundFunctionExpression>().GetChildren()[0];
@@ -2039,7 +2039,7 @@ TEST_CASE("Mapped readmission retains untouched objects and commits only accepte
 	} else {
 		const auto &installed =
 		    mode == "unary" ? get.table_filters.GetFilterByColumnIndex(ProjectionIndex(1)).Cast<ExpressionFilter>()
-		                    : get.table_filters.GetMultiColumnFilters()[0]->Cast<ExpressionFilter>();
+			                : get.table_filters.GetMultiColumnFilters()[0]->Cast<ExpressionFilter>();
 		REQUIRE(installed.expr->GetAlias() == "accepted");
 		REQUIRE(installed.expr->GetQueryLocation() == QueryLocation(123, 7));
 		REQUIRE(installed.GetColumnIndexes() ==
@@ -2076,8 +2076,8 @@ TEST_CASE("Mapped replacement into an occupied unary column preserves optional a
 	get.AddColumnId(1);
 	auto hint = CreateOptionalFilterExpression(
 	    BoundComparisonExpression::Create(ExpressionType::COMPARE_GREATERTHAN,
-	                                      make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0ULL),
-	                                      make_uniq<BoundConstantExpression>(Value::INTEGER(0))),
+		                                  make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0ULL),
+		                                  make_uniq<BoundConstantExpression>(Value::INTEGER(0))),
 	    LogicalType::INTEGER);
 	auto hint_pointer = hint.get();
 	auto &visible = *hint->Cast<BoundFunctionExpression>().GetChildren()[0];
@@ -2088,8 +2088,8 @@ TEST_CASE("Mapped replacement into an occupied unary column preserves optional a
 	get.table_filters.PushFilter(ProjectionIndex(1), make_uniq<ExpressionFilter>(std::move(hint)));
 	get.table_filters.PushFilter(make_uniq<ExpressionFilter>(
 	    BoundComparisonExpression::Create(ExpressionType::COMPARE_GREATERTHAN,
-	                                      make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 1ULL),
-	                                      make_uniq<BoundConstantExpression>(Value::INTEGER(0))),
+		                                  make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 1ULL),
+		                                  make_uniq<BoundConstantExpression>(Value::INTEGER(0))),
 	    vector<ProjectionIndex> {ProjectionIndex(0), ProjectionIndex(1)}));
 	REQUIRE(get.RebindTableFilters(*con.context));
 	REQUIRE_FALSE(get.table_filters.HasMultiColumnFilters());
@@ -2190,8 +2190,8 @@ TEST_CASE("Statistics binding replacement preserves unrelated optional verificat
 	get.table_filters.PushFilter(get.BindPushdownExpression(*con.context, *projection.expressions[0]));
 	auto hint = ExpressionFilter::CreateOptionalFilter(
 	    BoundComparisonExpression::Create(ExpressionType::COMPARE_LESSTHAN,
-	                                      make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0ULL),
-	                                      make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 1ULL)),
+		                                  make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0ULL),
+		                                  make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 1ULL)),
 	    vector<ProjectionIndex> {ProjectionIndex(2), ProjectionIndex(3)});
 	auto hint_pointer = hint.get();
 	auto &visible = *hint->expr->Cast<BoundFunctionExpression>().GetChildren()[0];

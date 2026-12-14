@@ -35,7 +35,7 @@ PhysicalRightDelimJoin::PhysicalRightDelimJoin(PhysicalPlan &physical_plan, Phys
                                                const vector<const_reference<PhysicalOperator>> &delim_scans,
                                                idx_t estimated_cardinality, optional_idx delim_idx)
     : PhysicalDelimJoin(physical_plan, PhysicalOperatorType::RIGHT_DELIM_JOIN, std::move(types), original_join,
-                        distinct, delim_scans, estimated_cardinality, delim_idx) {
+	                    distinct, delim_scans, estimated_cardinality, delim_idx) {
 	D_ASSERT(join.children.size() == 2);
 	// now for the original join
 	// we take its right child, this is the side that we will duplicate eliminate

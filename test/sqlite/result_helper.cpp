@@ -27,7 +27,7 @@ void TestResultHelper::SortQueryResult(SortStyle sort_style, vector<string> &res
 		// row-sort failed: result is not row-wise aligned, bail
 		TEST_FAIL(
 		    StringUtil::Format("Failed to sort query result - result is not aligned. Found %d rows with %d columns",
-		                       result.size(), ncols));
+			                   result.size(), ncols));
 		return;
 	}
 	// row-oriented sorting

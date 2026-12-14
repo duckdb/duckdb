@@ -107,13 +107,13 @@ LogicalType BindTypeByNameV2(ClientContext &context, const QualifiedName &name, 
 	} else if (!DatabaseManager::Get(context).HasAttachedDatabase()) {
 		entry = retriever.GetEntry(
 		    EntryLookupInfo(lookup, QualifiedName(Identifier::SystemCatalog(), Identifier::InvalidSchema(),
-		                                          lookup.GetEntryIdentifier())));
+			                                      lookup.GetEntryIdentifier())));
 	} else {
 		entry = retriever.GetEntry(lookup, OnEntryNotFound::RETURN_NULL);
 		if (!IsValidTypeEntry(entry)) {
 			entry = retriever.GetEntry(
 			    EntryLookupInfo(lookup, QualifiedName(Identifier::SystemCatalog(), Identifier::DefaultSchema(),
-			                                          lookup.GetEntryIdentifier())),
+				                                      lookup.GetEntryIdentifier())),
 			    OnEntryNotFound::THROW_EXCEPTION);
 		}
 	}

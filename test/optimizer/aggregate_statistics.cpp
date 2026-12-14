@@ -108,8 +108,8 @@ TEST_CASE("Metadata aggregates preserve active mapped adaptive filters", "[optim
 			    CreateSelectivityOptionalFilterExpression(std::move(predicate), LogicalType::BIGINT, 0.9f, 6);
 			adaptive->Cast<BoundFunctionExpression>().GetChildrenMutable()[0] =
 			    make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_COALESCE, LogicalType::BIGINT,
-			                                       make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 0ULL),
-			                                       make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 1ULL));
+				                                   make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 0ULL),
+				                                   make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 1ULL));
 			get.table_filters.PushFilter(
 			    make_uniq<ExpressionFilter>(std::move(adaptive), vector<ProjectionIndex> {input, unused}));
 			if (copied) {
