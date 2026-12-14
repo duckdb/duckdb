@@ -163,6 +163,15 @@ class ExtensionLinkageTest(unittest.TestCase):
                 target["name"]: json.loads((reply / target["jsonFile"]).read_text())
                 for target in model["configurations"][0]["targets"]
             }
+            # the result of the libatomic check in test/CMakeLists.txt, which only runs on Linux
+            atomic_check = next(
+                (
+                    line.split("=", 1)[1]
+                    for line in (build / "CMakeCache.txt").read_text().splitlines()
+                    if line.startswith("DUCKDB_TESTS_ATOMIC_WITHOUT_LIBATOMIC:")
+                ),
+                None,
+            )
 
             if wasm_source_build:
                 for name in ("test_extension", "test_loadable_extension"):
@@ -204,6 +213,10 @@ class ExtensionLinkageTest(unittest.TestCase):
                 elif name == "duckdb_tests_loadable_extension":
                     for library in ("duckdb_static", "core_functions_extension", "parquet_extension"):
                         self.assertNotIn(library, linked, f"{name}: {linked}")
+                    # libatomic is linked exactly when std::atomic<T>::is_lock_free() needs it
+                    if atomic_check is not None:
+                        needs_libatomic = atomic_check in ("", "0")
+                        self.assertEqual("-latomic" in linked.split(), needs_libatomic, f"{name}: {linked}")
             target_names = {target["id"]: name for name, target in targets.items()}
 
             def dependencies(name):
@@ -234,13 +247,16 @@ class ExtensionLinkageTest(unittest.TestCase):
                 )
                 for name in ("shell", "test_loadable_extension"):
                     linked = libraries(name).replace("\\", "/")
-                    self.assertLess(linked.index(test_prebuilt_archive), linked.index("test_helpers"), linked)
+                    # the prebuilt archive resolves its symbols from the first test_helpers archive behind it
+                    prebuilt_position = linked.index(test_prebuilt_archive)
+                    self.assertIn("test_helpers", linked[prebuilt_position:], linked)
+                    helpers_position = linked.index("test_helpers", prebuilt_position)
                     if (
                         name == "shell"
                         or (name == "test_loadable_extension" and static_build)
                         or sys.platform == "win32"
                     ):
-                        self.assertLess(linked.index("test_helpers"), linked.rindex("duckdb_static"), linked)
+                        self.assertLess(helpers_position, linked.rindex("duckdb_static"), linked)
             if sanitized and not thread_sanitizer and (force_assert or force_debug or build_type == "Debug"):
                 for name in ("test_extension", "shell"):
                     compile_flags = " ".join(
