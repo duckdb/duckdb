@@ -348,61 +348,85 @@ TEST_CASE("Native mapped filter readers share programs and own selections", "[st
 	execution_input = TableScanInput();
 	REQUIRE_FALSE(lifetime.expired());
 
-	DataChunk input;
-	input.Initialize(*con.context, {LogicalType::INTEGER, LogicalType::INTEGER, LogicalType::INTEGER});
 	vector<Value> left {Value::INTEGER(5),           Value::INTEGER(5), Value::INTEGER(3),
 	                    Value(LogicalType::INTEGER), Value::INTEGER(5), Value::INTEGER(10)};
 	vector<Value> right {Value::INTEGER(1), Value::INTEGER(7),           Value::INTEGER(1),
 	                     Value::INTEGER(2), Value(LogicalType::INTEGER), Value::INTEGER(1)};
-	for (idx_t i = 0; i < left.size(); i++) {
-		input.data[0].Append(left[i]);
-		input.data[1].Append(Value::INTEGER(99));
-		input.data[2].Append(right[i]);
+	for (idx_t offset = 0; offset < left.size(); offset += STANDARD_VECTOR_SIZE) {
+		const auto count = MinValue<idx_t>(STANDARD_VECTOR_SIZE, left.size() - offset);
+		DataChunk input;
+		input.Initialize(*con.context, {LogicalType::INTEGER, LogicalType::INTEGER, LogicalType::INTEGER});
+		vector<idx_t> expected;
+		SelectionVector rejected(count);
+		idx_t rejected_count = 0;
+		for (idx_t i = 0; i < count; i++) {
+			const auto row = offset + i;
+			input.data[0].Append(left[row]);
+			input.data[1].Append(Value::INTEGER(99));
+			input.data[2].Append(right[row]);
+			if (row == 0 || row == 2 || row == 5) {
+				expected.push_back(i);
+			} else {
+				rejected.set_index(rejected_count++, i);
+			}
+		}
+		SelectionVector selected;
+		REQUIRE(first_filters.SelectRows(input, selected, count) == expected.size());
+		SelectionVector reversed(count);
+		for (idx_t i = 0; i < count; i++) {
+			reversed.set_index(i, count - i - 1);
+		}
+		REQUIRE(second_filters.SelectRows(input, reversed, count) == expected.size());
+		for (idx_t i = 0; i < expected.size(); i++) {
+			REQUIRE(selected.get_index(i) == expected[i]);
+			REQUIRE(reversed.get_index(i) == expected[expected.size() - i - 1]);
+		}
+		SelectionVector prefix;
+		const auto prefix_count = expected.size() - (!expected.empty() && expected.back() == count - 1 ? 1 : 0);
+		REQUIRE(second_filters.SelectRows(input, prefix, count - 1) == prefix_count);
+		for (idx_t i = 0; i < prefix_count; i++) {
+			REQUIRE(prefix.get_index(i) == expected[i]);
+		}
+		SelectionVector full;
+		REQUIRE(second_filters.SelectRows(input, full, count) == expected.size());
+		for (idx_t i = 0; i < expected.size(); i++) {
+			REQUIRE(full.get_index(i) == expected[i]);
+			REQUIRE(selected.get_index(i) == expected[i]);
+		}
+		REQUIRE(second_filters.SelectRows(input, full, expected.size()) == expected.size());
+		for (idx_t i = 0; i < expected.size(); i++) {
+			REQUIRE(full.get_index(i) == expected[i]);
+		}
+		REQUIRE(second_filters.SelectRows(input, rejected, rejected_count) == 0);
+		REQUIRE(input.size() == count);
+		for (idx_t i = 0; i < count; i++) {
+			REQUIRE(Value::NotDistinctFrom(input.GetValue(0, i), left[offset + i]));
+			REQUIRE(Value::NotDistinctFrom(input.GetValue(2, i), right[offset + i]));
+		}
 	}
-	input.CheckCardinality(left.size());
-	SelectionVector selected;
-	REQUIRE(first_filters.SelectRows(input, selected, input.size()) == 3);
-	REQUIRE(selected.get_index(0) == 0);
-	REQUIRE(selected.get_index(1) == 2);
-	REQUIRE(selected.get_index(2) == 5);
-	REQUIRE(input.size() == 6);
-	REQUIRE(input.GetValue(2, 1) == Value::INTEGER(7));
-
-	SelectionVector sparse(3);
-	sparse.set_index(0, 5);
-	sparse.set_index(1, 1);
-	sparse.set_index(2, 2);
-	REQUIRE(second_filters.SelectRows(input, sparse, 3) == 2);
-	REQUIRE(sparse.get_index(0) == 5);
-	REQUIRE(sparse.get_index(1) == 2);
-	REQUIRE(selected.get_index(0) == 0);
-	REQUIRE(selected.get_index(1) == 2);
-	REQUIRE(selected.get_index(2) == 5);
-	SelectionVector prefix;
-	REQUIRE(second_filters.SelectRows(input, prefix, 3) == 2);
-	REQUIRE(prefix.get_index(0) == 0);
-	REQUIRE(prefix.get_index(1) == 2);
-	REQUIRE(input.size() == 6);
-	REQUIRE(input.data[0].size() == 6);
-	REQUIRE(input.data[2].size() == 6);
-	SelectionVector full;
-	REQUIRE(second_filters.SelectRows(input, full, input.size()) == 3);
-	REQUIRE(full.get_index(0) == 0);
-	REQUIRE(full.get_index(1) == 2);
-	REQUIRE(full.get_index(2) == 5);
 	first.Initialize(columns);
 	REQUIRE_FALSE(first_filters.HasMultiColumnRowFilters());
 	REQUIRE_FALSE(lifetime.expired());
-	SelectionVector all_selected(2);
-	all_selected.set_index(0, 2);
-	all_selected.set_index(1, 0);
-	REQUIRE(second_filters.SelectRows(input, all_selected, 2) == 2);
-	REQUIRE(all_selected.get_index(0) == 2);
-	REQUIRE(all_selected.get_index(1) == 0);
-	SelectionVector none_selected(2);
-	none_selected.set_index(0, 1);
-	none_selected.set_index(1, 4);
-	REQUIRE(second_filters.SelectRows(input, none_selected, 2) == 0);
+	// The second reader still runs the shared program after the first released it.
+	const auto select_pair = [&](idx_t first_row, idx_t second_row, idx_t expected_count) {
+		DataChunk input;
+		input.Initialize(*con.context, {LogicalType::INTEGER, LogicalType::INTEGER, LogicalType::INTEGER});
+		for (const auto row : {first_row, second_row}) {
+			input.data[0].Append(left[row]);
+			input.data[1].Append(Value::INTEGER(99));
+			input.data[2].Append(right[row]);
+		}
+		SelectionVector descending(2);
+		descending.set_index(0, 1);
+		descending.set_index(1, 0);
+		REQUIRE(second_filters.SelectRows(input, descending, 2) == expected_count);
+		if (expected_count == 2) {
+			REQUIRE(descending.get_index(0) == 1);
+			REQUIRE(descending.get_index(1) == 0);
+		}
+	};
+	select_pair(0, 2, 2);
+	select_pair(1, 4, 0);
 	second.Initialize(columns);
 	REQUIRE_FALSE(second_filters.HasMultiColumnRowFilters());
 	REQUIRE(lifetime.expired());
@@ -410,6 +434,8 @@ TEST_CASE("Native mapped filter readers share programs and own selections", "[st
 }
 
 TEST_CASE("Mapped filter selections keep emitted chunks stable across reader reuse", "[storage][filter_pushdown]") {
+	const auto row_count = MinValue<idx_t>(4, STANDARD_VECTOR_SIZE);
+	const auto selected_count = row_count / 2;
 	DuckDB db;
 	Connection con(db);
 	TableFilterSet filters;
@@ -427,7 +453,7 @@ TEST_CASE("Mapped filter selections keep emitted chunks stable across reader reu
 	first.Initialize(*con.context, types);
 	second.Initialize(*con.context, types);
 	retained.Initialize(*con.context, types);
-	for (idx_t i = 0; i < 4; i++) {
+	for (idx_t i = 0; i < row_count; i++) {
 		first.data[0].Append(Value::INTEGER(0));
 		first.data[1].Append(Value::INTEGER(i % 2));
 		first.data[2].Append(Value::INTEGER(10 + i));
@@ -435,22 +461,22 @@ TEST_CASE("Mapped filter selections keep emitted chunks stable across reader reu
 		second.data[1].Append(Value::INTEGER((i + 1) % 2));
 		second.data[2].Append(Value::INTEGER(20 + i));
 	}
-	first.CheckCardinality(4);
-	second.CheckCardinality(4);
+	first.CheckCardinality(row_count);
+	second.CheckCardinality(row_count);
 	SelectionVector selected;
-	REQUIRE(reader.GetFilterInfo().SelectRows(first, selected, 4) == 2);
+	REQUIRE(reader.GetFilterInfo().SelectRows(first, selected, row_count) == selected_count);
 	retained.Reference(first);
-	retained.Slice(selected, 2);
+	retained.Slice(selected, selected_count);
 	selected.Initialize(nullptr);
 	REQUIRE(retained.GetValue(2, 0) == Value::INTEGER(10));
-	REQUIRE(retained.GetValue(2, 1) == Value::INTEGER(12));
-	REQUIRE(reader.GetFilterInfo().SelectRows(second, selected, 4) == 2);
+	REQUIRE(retained.GetValue(2, selected_count - 1) == Value::INTEGER(10 + row_count - 2));
+	REQUIRE(reader.GetFilterInfo().SelectRows(second, selected, row_count) == selected_count);
 	REQUIRE(selected.get_index(0) == 1);
-	REQUIRE(selected.get_index(1) == 3);
+	REQUIRE(selected.get_index(selected_count - 1) == row_count - 1);
 	REQUIRE(retained.GetValue(2, 0) == Value::INTEGER(10));
-	REQUIRE(retained.GetValue(2, 1) == Value::INTEGER(12));
+	REQUIRE(retained.GetValue(2, selected_count - 1) == Value::INTEGER(10 + row_count - 2));
 	reader.Initialize({StorageIndex(0)});
-	REQUIRE(retained.GetValue(2, 1) == Value::INTEGER(12));
+	REQUIRE(retained.GetValue(2, selected_count - 1) == Value::INTEGER(10 + row_count - 2));
 }
 
 TEST_CASE("Pooled mapped filter readers release input buffers before reuse", "[storage][filter_pushdown]") {
@@ -492,16 +518,24 @@ TEST_CASE("Pooled mapped filter readers release input buffers before reuse", "[s
 	REQUIRE_FALSE(lifetime.expired());
 	REQUIRE(reader.GetFilterInfo().HasMultiColumnRowFilters());
 
-	input.Initialize(*con.context, {LogicalType::VARCHAR, LogicalType::VARCHAR});
-	for (idx_t i = 0; i < 3; i++) {
-		input.data[0].Append(Value("same"));
-		input.data[1].Append(Value(i == 1 ? "different" : "same"));
+	for (idx_t offset = 0; offset < 3; offset += STANDARD_VECTOR_SIZE) {
+		const auto count = MinValue<idx_t>(STANDARD_VECTOR_SIZE, 3 - offset);
+		input.Initialize(*con.context, {LogicalType::VARCHAR, LogicalType::VARCHAR});
+		vector<idx_t> expected;
+		for (idx_t i = 0; i < count; i++) {
+			input.data[0].Append(Value("same"));
+			input.data[1].Append(Value(offset + i == 1 ? "different" : "same"));
+			if (offset + i != 1) {
+				expected.push_back(i);
+			}
+		}
+		selection.Initialize(nullptr);
+		REQUIRE(reader.GetFilterInfo().SelectRows(input, selection, count) == expected.size());
+		for (idx_t i = 0; i < expected.size(); i++) {
+			REQUIRE(selection.get_index(i) == expected[i]);
+		}
+		input.Destroy();
 	}
-	input.CheckCardinality(3);
-	selection.Initialize(nullptr);
-	REQUIRE(reader.GetFilterInfo().SelectRows(input, selection, 3) == 2);
-	REQUIRE(selection.get_index(0) == 0);
-	REQUIRE(selection.get_index(1) == 2);
 	reader.ReleasePins();
 	REQUIRE_FALSE(lifetime.expired());
 	reader.Initialize(columns);
