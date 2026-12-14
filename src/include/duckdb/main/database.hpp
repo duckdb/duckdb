@@ -108,17 +108,16 @@ public:
 	                                                    AttachOptions &options);
 
 private:
-	//! Initializes the instance without attaching a database: the system catalog is the only catalog until one is
-	//! attached (ATTACH, or DatabaseManager::AttachDatabase).
-	void InitializeEmpty(DBConfig *config);
-	//! Initializes everything up to the main database.
+	//! Initializes everything up to the main database. Without one, the system catalog is the only catalog until a
+	//! database is attached (ATTACH, or DatabaseManager::AttachDatabase).
 	void InitializeInstance(const char *path, DBConfig *config);
 	//! Launches the scheduler threads; last, since storage init races on the catalog otherwise.
 	void StartScheduler();
 	void LoadExtensionSettings();
-	void CreateMainDatabase();
-	//! Attaches the main database (in-memory when the path is null) and makes it the default.
-	void AttachMainDatabase();
+	//! Attaches the main database (in-memory when the path is null) and returns its name.
+	Identifier CreateMainDatabase();
+	//! Makes the main database the default, attaching it unless a storage extension did so during initialization.
+	void AttachMainDatabase(bool attached_during_initialization);
 
 	void Configure(DBConfig &config, const char *path);
 
