@@ -116,6 +116,29 @@ STRUCT(x BIGINT, y BIGINT[])	false
 
 endloop
 
+# map fields whose value types differ from the map value type are not compatible either, so the struct keeps its maps
+statement ok
+COPY (SELECT {'a': MAP {'k': 1}, 'b': MAP {'k': DATE '2020-01-01'}} AS o) TO '{TEST_DIR}/map_fields.parquet' (FORMAT PARQUET)
+
+foreach first,second map,map_fields map_fields,map
+
+query III
+SELECT typeof(o), o.a IS NULL, o.b IS NULL FROM read_parquet(['{TEST_DIR}/{first}.parquet', '{TEST_DIR}/{second}.parquet'],
+                                                             union_by_name = true)
+ORDER BY 2 DESC, 3 DESC;
+----
+STRUCT(a MAP(VARCHAR, INTEGER), b MAP(VARCHAR, DATE))	true	true
+STRUCT(a MAP(VARCHAR, INTEGER), b MAP(VARCHAR, DATE))	false	false
+
+query II
+SELECT map_values(o.a)[1], map_values(o.b)[1] FROM read_parquet(['{TEST_DIR}/{first}.parquet', '{TEST_DIR}/{second}.parquet'],
+                                                                 union_by_name = true)
+WHERE o.a IS NOT NULL;
+----
+1	2020-01-01
+
+endloop
+
 # containers that were empty throughout the sample are typed NULL, so content that only shows up after the sample is
 # an error instead of silently turning into NULL
 statement ok

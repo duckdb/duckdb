@@ -208,11 +208,7 @@ static void SetStructFieldsToNull(Vector &result, const idx_t count) {
 	result.SetVectorType(VectorType::FLAT_VECTOR);
 	FlatVector::ValidityMutable(result).SetAllValid(count);
 	for (auto &child : StructVector::GetEntries(result)) {
-		if (child.GetType().InternalType() == PhysicalType::STRUCT) {
-			SetStructFieldsToNull(child, count);
-		} else {
-			child.Reference(Value(child.GetType()), count_t(count));
-		}
+		child.Reference(Value(child.GetType()), count_t(count));
 	}
 }
 

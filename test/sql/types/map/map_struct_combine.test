@@ -77,3 +77,27 @@ query I
 SELECT TRY_CAST(MAP {'a': NULL} AS STRUCT(x INTEGER)) IS NULL;
 ----
 true
+
+statement ok
+SET debug_verification_mode = 'verify_vectors'
+
+# nested struct fields, VARIANT fields and NULL maps all become NULL fields
+query II
+SELECT r IS NULL, r.s IS NULL FROM (SELECT CAST(m AS STRUCT(s STRUCT(x INTEGER))) AS r FROM (VALUES (MAP {}::MAP(VARCHAR, "NULL")), (NULL)) AS inputs(m)) t
+ORDER BY 1, 2;
+----
+false	true
+true	true
+
+query II
+SELECT r IS NULL, r.v IS NULL FROM (SELECT CAST(MAP {}::MAP(VARCHAR, "NULL") AS STRUCT(v VARIANT)) AS r) t;
+----
+false	true
+
+query II
+SELECT r IS NULL, r.s IS NULL FROM (SELECT TRY_CAST(MAP {'a': NULL} AS STRUCT(s STRUCT(x INTEGER))) AS r) t;
+----
+true	true
+
+statement ok
+RESET debug_verification_mode

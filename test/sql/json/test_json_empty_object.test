@@ -104,3 +104,27 @@ statement error
 select cast('{}'::JSON as STRUCT(a "NULL"));
 ----
 Object {} does not have key "a"
+
+# a failing cast invalidates the NULL-typed field for the whole vector, also with TRY_CAST
+query I
+SELECT count(*) FROM (
+    SELECT TRY_CAST(j::JSON AS STRUCT(a "NULL", b INTEGER)) AS r
+    FROM (VALUES ('{"a": null, "b": 1}'), ('{"a": 1, "b": 2}')) AS inputs(j)
+) WHERE r.a IS NULL;
+----
+2
+
+statement ok
+SET debug_verification_mode = 'verify_vectors'
+
+query II
+SELECT r IS NULL, r.a IS NULL FROM (
+    SELECT TRY_CAST(j::JSON AS STRUCT(a "NULL")) AS r
+    FROM (VALUES ('null'), ('{"a": 1}')) AS inputs(j)
+) t ORDER BY 1 DESC, 2 DESC;
+----
+true	true
+false	true
+
+statement ok
+RESET debug_verification_mode

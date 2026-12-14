@@ -450,6 +450,13 @@ static bool CanLosslesslyConvert(LogicalTypeResolver &logical_type_resolver, con
 		}
 		return true;
 	}
+	if (source.id() == LogicalTypeId::MAP && target.id() == LogicalTypeId::MAP) {
+		// implicit casting accepts every MAP -> MAP conversion, so compare the key and value types recursively
+		if (!CanLosslesslyConvert(logical_type_resolver, MapType::KeyType(source), MapType::KeyType(target))) {
+			return false;
+		}
+		return CanLosslesslyConvert(logical_type_resolver, MapType::ValueType(source), MapType::ValueType(target));
+	}
 	auto cost = logical_type_resolver.context
 	                ? CastFunctionSet::ImplicitCastCost(*logical_type_resolver.context, source, target)
 	                : CastRules::ImplicitCast(source, target);

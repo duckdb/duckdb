@@ -1124,8 +1124,8 @@ static bool TransformValueIntoUnion(yyjson_val **vals, yyjson_alc *alc, Vector &
 //! Only JSON nulls and empty arrays and objects can be represented by the NULL type, everything else is a value that
 //! the sample did not observe (e.g. a container that was empty in the sample, but not in the remaining data)
 static bool TransformToNull(yyjson_val *vals[], Vector &result, const idx_t count, JSONTransformOptions &options) {
+	FlatVector::ValidityMutable(result).SetAllInvalid(count);
 	if (!options.strict_cast) {
-		FlatVector::ValidityMutable(result).SetAllInvalid(count);
 		return true;
 	}
 	for (idx_t i = 0; i < count; i++) {
@@ -1143,7 +1143,6 @@ static bool TransformToNull(yyjson_val *vals[], Vector &result, const idx_t coun
 		options.object_index = i;
 		return false;
 	}
-	FlatVector::ValidityMutable(result).SetAllInvalid(count);
 	return true;
 }
 
