@@ -658,7 +658,7 @@ struct CopyFunctionExtractor {
 		return Value();
 	}
 
-	static Value GetMacroDefinition(CopyFunctionCatalogEntry &entry, idx_t offset) {
+	static Value GetMacroDefinition(ClientContext &, CopyFunctionCatalogEntry &entry, idx_t offset) {
 		return Value();
 	}
 
@@ -894,8 +894,8 @@ void DuckDBFunctionsFunction(ClientContext &context, TableFunctionInput &data_p,
 			    context, entry, data.offset_in_entry, output);
 			break;
 		case CatalogType::COPY_FUNCTION_ENTRY:
-			finished = ExtractFunctionData<CopyFunctionCatalogEntry, CopyFunctionExtractor>(entry, data.offset_in_entry,
-			                                                                                output);
+			finished = ExtractFunctionData<CopyFunctionCatalogEntry, CopyFunctionExtractor>(
+			    context, entry, data.offset_in_entry, output);
 			break;
 		default:
 			throw InternalException("FIXME: unrecognized function type in duckdb_functions");
