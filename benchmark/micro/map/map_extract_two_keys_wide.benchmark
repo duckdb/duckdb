@@ -1,0 +1,18 @@
+# name: benchmark/micro/map/map_extract_two_keys_wide.benchmark
+# description: lookup of 2 constant keys in the same map, with many long keys per map
+# group: [map]
+
+name Lookup 2 keys in wide maps
+group micro
+subgroup map
+
+load
+CREATE TABLE maps AS
+SELECT map_from_entries([{'key': 'long_shared_key_prefix_' || ((i + j) % 40), 'value': 'value ' || j} FOR j IN range(40)]) AS m
+FROM range(300000) t(i);
+
+run
+SELECT count(m['long_shared_key_prefix_0']) + count(m['long_shared_key_prefix_1']) FROM maps;
+
+result I
+600000

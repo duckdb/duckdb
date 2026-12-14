@@ -1,0 +1,150 @@
+# name: test/sql/types/map/map_extract_values.test
+# description: __internal_map_extract_values looks up several constant keys in a MAP at once
+# group: [map]
+
+query I
+SELECT __internal_map_extract_values(MAP {'a': 1, 'b': 2}, 'b', 'c', 'a');
+----
+(2, NULL, 1)
+
+query I
+SELECT __internal_map_extract_values(NULL::MAP(VARCHAR, INTEGER), 'a', 'b');
+----
+(NULL, NULL)
+
+query I
+SELECT __internal_map_extract_values(m, 'a', 'b') FROM (VALUES (MAP {'a': NULL, 'c': 3}), (MAP {})) t(m);
+----
+(NULL, NULL)
+(NULL, NULL)
+
+# keys that fold to constants, but aren't literals when the optimizer is off
+query I
+SELECT __internal_map_extract_values(m, 1 + 1, 4 - 1) FROM (VALUES (MAP {1: 'a', 2: 'b', 3: 'c'})) t(m);
+----
+(b, c)
+
+# keys that are equal but written differently return the right value
+query II
+SELECT
+	__internal_map_extract_values(MAP {-0.0::DOUBLE: 'zero', 1.5::DOUBLE: 'x'}, 0.0::DOUBLE, 1.5::DOUBLE),
+	__internal_map_extract_values(MAP {INTERVAL '30 days': 'month'}, INTERVAL '1 month', INTERVAL '1 day');
+----
+(zero, x)	(month, NULL)
+
+# more than 4 keys use the hash table
+query I
+SELECT __internal_map_extract_values(MAP {-0.0::DOUBLE: 'zero', 1.5::DOUBLE: 'x', 3.0::DOUBLE: 'y'}, 0.0::DOUBLE, 1.0::DOUBLE, 2.0::DOUBLE, 3.0::DOUBLE, 4.0::DOUBLE, 1.5::DOUBLE);
+----
+(zero, NULL, NULL, y, NULL, x)
+
+# nested values; a missing key also NULLs the fields of a STRUCT
+query III
+SELECT t, struct_extract(t, 1).x, struct_extract(t, 2)
+FROM (
+	SELECT __internal_map_extract_values(m, 'a', 'b') AS t
+	FROM (VALUES (MAP {'a': {'x': 1, 'y': 'one'}}), (MAP {'b': {'x': 2, 'y': NULL}}), (NULL)) v(m)
+);
+----
+({'x': 1, 'y': one}, NULL)	1	NULL
+(NULL, {'x': 2, 'y': NULL})	NULL	{'x': 2, 'y': NULL}
+(NULL, NULL)	NULL	NULL
+
+query I
+SELECT __internal_map_extract_values(m, 1, 2, 3)
+FROM (VALUES (MAP {1: [1, 2], 2: NULL, 4: [3]}), (MAP {3: [9]})) t(m);
+----
+([1, 2], NULL, NULL)
+(NULL, NULL, [9])
+
+# many rows and keys, compared against map_extract; long keys share a prefix, and some values are NULL
+statement ok
+CREATE MACRO k(i) AS 'key_with_a_long_prefix_' || i;
+
+statement ok
+CREATE MACRO ref(m, i) AS map_extract(m, k(i))[1];
+
+statement ok
+CREATE TABLE maps AS
+SELECT i, CASE WHEN i % 97 = 0 THEN NULL ELSE
+	map_from_entries([{'key': k((i * 7 + j) % 200), 'value': CASE WHEN j % 5 = 3 THEN NULL ELSE 'value ' || i || ' ' || j END} FOR j IN range(i % 20)])
+END AS m
+FROM range(5000) t(i);
+
+# 2 keys use the linear scan; both are found in some rows
+query III
+SELECT
+	count(*) FILTER (WHERE t::VARCHAR IS DISTINCT FROM ROW(ref(m, 3), ref(m, 20))::VARCHAR),
+	count(struct_extract(t, 1)) > 0,
+	count(struct_extract(t, 2)) > 0
+FROM (SELECT m, __internal_map_extract_values(m, k(3), k(20)) AS t FROM maps);
+----
+0	true	true
+
+# 6 keys use the hash table; key 200 is never present
+query III
+SELECT
+	count(*) FILTER (WHERE t::VARCHAR IS DISTINCT FROM ROW(ref(m, 0), ref(m, 5), ref(m, 13), ref(m, 99), ref(m, 199), ref(m, 200))::VARCHAR),
+	count(struct_extract(t, 1)) > 0,
+	count(struct_extract(t, 6))
+FROM (SELECT m, __internal_map_extract_values(m, k(0), k(5), k(13), k(99), k(199), k(200)) AS t FROM maps);
+----
+0	true	0
+
+# the map comes through a join, so it is a dictionary vector
+query I
+SELECT count(*) FILTER (WHERE __internal_map_extract_values(m, 'a', 'b')::VARCHAR IS DISTINCT FROM ROW(map_extract(m, 'a')[1], map_extract(m, 'b')[1])::VARCHAR)
+FROM range(5000) t(i) JOIN (VALUES (0, MAP {'a': 'x', 'b': 'y'}), (1, MAP {'b': 'z'}), (2, NULL)) g(g, m) ON i % 3 = g;
+----
+0
+
+statement error
+SELECT __internal_map_extract_values(MAP {'a': 1}, NULL::VARCHAR);
+----
+<REGEX>:.*Binder Error.*NULL.*
+
+statement error
+SELECT __internal_map_extract_values(m, i::VARCHAR) FROM (VALUES (MAP {'a': 1}, 1)) t(m, i);
+----
+<REGEX>:.*Binder Error.*constant.*
+
+statement error
+SELECT __internal_map_extract_values(MAP {'a': 1}, 1);
+----
+<REGEX>:.*Binder Error.*key type VARCHAR.*
+
+statement error
+SELECT __internal_map_extract_values([1, 2], 1);
+----
+<REGEX>:.*Binder Error.*expects a MAP.*
+
+statement error
+SELECT __internal_map_extract_values(MAP {[1]: 1}, [1]);
+----
+<REGEX>:.*Binder Error.*does not support MAP keys.*
+
+statement error
+SELECT __internal_map_extract_values(MAP {'a' COLLATE NOCASE: 1}, 'a' COLLATE NOCASE);
+----
+<REGEX>:.*Binder Error.*does not support MAP keys.*
+
+statement error
+SELECT __internal_map_extract_values(MAP {'a': 1});
+----
+<REGEX>:.*Binder Error.*at least one key.*
+
+statement error
+SELECT __internal_map_extract_values(MAP {'a': 1}, 'a', 'b', 'a');
+----
+<REGEX>:.*Binder Error.*distinct.*
+
+# keys that compare equal count as duplicates
+statement error
+SELECT __internal_map_extract_values(MAP {0.0::DOUBLE: 'zero'}, 0.0::DOUBLE, -0.0::DOUBLE);
+----
+<REGEX>:.*Binder Error.*distinct.*
+
+statement error
+SELECT __internal_map_extract_values(MAP {INTERVAL '30 days': 1}, INTERVAL '1 month', INTERVAL '30 days');
+----
+<REGEX>:.*Binder Error.*distinct.*

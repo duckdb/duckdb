@@ -1,0 +1,170 @@
+# name: test/optimizer/map_extract_fusion.test
+# description: Lookups of several constant keys in the same MAP are fused into one pass over the map
+# group: [optimizer]
+
+statement ok
+SET explain_output = 'PHYSICAL_ONLY';
+
+statement ok
+CREATE TABLE t(m MAP(VARCHAR, VARCHAR), n MAP(INTEGER, INTEGER));
+
+statement ok
+INSERT INTO t VALUES (MAP {'a': 'x', 'b': 'y'}, MAP {1: 2});
+
+statement ok
+CREATE TABLE flags(g INTEGER, f MAP(VARCHAR, BOOLEAN), s STRUCT(m MAP(VARCHAR, VARCHAR)));
+
+statement ok
+CREATE TABLE collated AS SELECT MAP {'a' COLLATE NOCASE: 1, 'b' COLLATE NOCASE: 2} AS c;
+
+query II
+EXPLAIN SELECT m['a'], upper(m['b']), m['a'] || m['c'] FROM t;
+----
+physical_plan	<REGEX>:.*__internal_map_extract_values\(m, 'a', 'b', 'c'\).*
+
+# the fused lookups replace the original ones
+query II
+EXPLAIN SELECT m['a'], upper(m['b']), m['a'] || m['c'] FROM t;
+----
+physical_plan	<!REGEX>:.*map_extract_value\(.*
+
+# one lookup per map is left alone
+query II
+EXPLAIN SELECT m['a'], n[1] FROM t;
+----
+physical_plan	<REGEX>:.*map_extract_value\(m, 'a'\).*map_extract_value\(n, 1\).*
+
+# each map gets its own fused lookup
+query II
+EXPLAIN SELECT m['a'], m['b'], n[1], n[2] FROM t;
+----
+physical_plan	<REGEX>:.*__internal_map_extract_values\(m, 'a', 'b'\).*__internal_map_extract_values\(n, 1, 2\).*
+
+query II
+EXPLAIN SELECT count(m['a']), max(m['b']) FROM t;
+----
+physical_plan	<REGEX>:.*__internal_map_extract_values\(m, 'a', 'b'\).*
+
+query II
+EXPLAIN SELECT count(m['a']), max(m['b']) FROM t;
+----
+physical_plan	<!REGEX>:.*map_extract_value\(.*
+
+query II
+EXPLAIN SELECT m['a'], m['b'], count(*) FROM t GROUP BY ALL;
+----
+physical_plan	<REGEX>:.*__internal_map_extract_values\(m, 'a', 'b'\).*
+
+query II
+EXPLAIN SELECT 1 FROM t ORDER BY m['a'], m['b'];
+----
+physical_plan	<REGEX>:.*__internal_map_extract_values\(m, 'a', 'b'\).*
+
+# lookups that may not be evaluated are only fused when the map is also looked up unconditionally
+query II
+EXPLAIN SELECT CASE WHEN n[1] = 0 THEN m['a'] || m['b'] END FROM t;
+----
+physical_plan	<REGEX>:.*map_extract_value\(m, 'a'\).*map_extract_value\(m, 'b'\).*
+
+query II
+EXPLAIN SELECT n[1] = 0 AND m['a'] = m['b'] FROM t;
+----
+physical_plan	<REGEX>:.*map_extract_value\(m, 'a'\).*map_extract_value\(m, 'b'\).*
+
+query II
+EXPLAIN SELECT m['a'], CASE WHEN n[1] = 0 THEN m['b'] ELSE m['c'] END FROM t;
+----
+physical_plan	<REGEX>:.*__internal_map_extract_values\(m, 'a', 'b', 'c'\).*
+
+# the first WHEN, and the first operand of AND or OR, is always evaluated
+query II
+EXPLAIN SELECT CASE WHEN m['a'] = 'x' THEN m['b'] END FROM t;
+----
+physical_plan	<REGEX>:.*__internal_map_extract_values\(m, 'a', 'b'\).*
+
+query II
+EXPLAIN SELECT m['a'] = 'x' OR m['b'] = 'y' FROM t;
+----
+physical_plan	<REGEX>:.*__internal_map_extract_values\(m, 'a', 'b'\).*
+
+# COALESCE isn't treated as short-circuiting
+query II
+EXPLAIN SELECT coalesce(m['a'], m['b']) FROM t;
+----
+physical_plan	<REGEX>:.*__internal_map_extract_values\(m, 'a', 'b'\).*
+
+# lookups inside TRY are fused, since a lookup can't throw
+query II
+EXPLAIN SELECT try(m['a'] || m['b']) FROM t;
+----
+physical_plan	<REGEX>:.*__internal_map_extract_values\(m, 'a', 'b'\).*
+
+# lookups inside a lambda are not fused, since the captured map isn't a column ref there
+query II
+EXPLAIN SELECT m['a'], m['b'], list_transform([1], lambda x: m['c'] || m['d'] || x) FROM t;
+----
+physical_plan	<REGEX>:.*map_extract_value\(m, 'c'\).*map_extract_value\(m, 'd'\).*__internal_map_extract_values\(m, 'a', 'b'\).*
+
+# lookups in window expressions are not fused
+query II
+EXPLAIN SELECT m['a'], m['b'], first(m['c']) OVER (ORDER BY m['d']) FROM t;
+----
+physical_plan	<REGEX>:.*__internal_map_extract_values\(m, 'a', 'b'\).*map_extract_value\(m, 'c'\).*map_extract_value\(m, 'd'\).*
+
+# lookups in aggregate filters are fused, whether they are the whole filter or part of it
+query II
+EXPLAIN SELECT count(*) FILTER (WHERE f['a']), count(*) FILTER (WHERE f['b']), count(*) FILTER (WHERE f['c'] AND f['d']) FROM flags;
+----
+physical_plan	<REGEX>:.*__internal_map_extract_values\(f, 'a', 'b', 'c', 'd'\).*
+
+query II
+EXPLAIN SELECT g, count(*) FILTER (WHERE f['a']), count(*) FILTER (WHERE f['b']) FROM flags GROUP BY g;
+----
+physical_plan	<REGEX>:.*__internal_map_extract_values\(f, 'a', 'b'\).*
+
+# struct field pushdown turns s.m into a scan column, so its lookups are fused
+query II
+EXPLAIN SELECT s.m['a'], s.m['b'] FROM flags;
+----
+physical_plan	<REGEX>:.*__internal_map_extract_values\(s, 'a', 'b'\).*
+
+# selecting s too keeps s.m a struct_extract, which isn't fused
+query II
+EXPLAIN SELECT s, s.m['a'], s.m['b'] FROM flags;
+----
+physical_plan	<REGEX>:.*map_extract_value\([^)]*'a'\).*map_extract_value\([^)]*'b'\).*
+
+# filters keep their own lookups, so scans can still use them for pushdown
+query II
+EXPLAIN SELECT m['b'], m['c'] FROM t WHERE m['a'] = 'x';
+----
+physical_plan	<REGEX>:.*__internal_map_extract_values\(m, 'b', 'c'\).*Filters: map_extract_value\(m, 'a'\) = 'x'.*
+
+# lookups with a collation are not fused
+query II
+EXPLAIN SELECT c['a'], c['b'] FROM collated;
+----
+physical_plan	<REGEX>:.*map_extract_value\(c, 'a'\).*map_extract_value\(c, 'b'\).*
+
+# lookups with a non-constant key are not fused
+query II
+EXPLAIN SELECT n[1], n[list_count(map_keys(n))] FROM t;
+----
+physical_plan	<!REGEX>:.*__internal_map_extract_values.*
+
+# EXECUTE binds parameters as constants, so parameter keys are fused too
+statement ok
+PREPARE q AS SELECT m[?], m['a'], m['b'] FROM t;
+
+query II
+EXPLAIN EXECUTE q('c');
+----
+physical_plan	<REGEX>:.*__internal_map_extract_values\(m, 'c', 'a', 'b'\).*
+
+statement ok
+SET disabled_optimizers = 'map_extract_fusion';
+
+query II
+EXPLAIN SELECT m['a'], m['b'] FROM t;
+----
+physical_plan	<REGEX>:.*map_extract_value\(m, 'a'\).*map_extract_value\(m, 'b'\).*

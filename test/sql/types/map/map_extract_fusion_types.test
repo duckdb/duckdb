@@ -1,0 +1,238 @@
+# name: test/sql/types/map/map_extract_fusion_types.test
+# description: Fused MAP lookups return the same results as unfused ones for every supported key type and several value types
+# group: [map]
+
+# each case compares against the same queries with map_extract_fusion disabled
+
+statement ok
+CREATE TYPE e AS ENUM (SELECT 'e' || i FROM range(41) t(i));
+
+# each macro maps distinct integers to distinct keys of one type
+statement ok
+CREATE MACRO key_tinyint(i) AS i::TINYINT;
+
+statement ok
+CREATE MACRO key_smallint(i) AS i::SMALLINT;
+
+statement ok
+CREATE MACRO key_integer(i) AS i::INTEGER;
+
+statement ok
+CREATE MACRO key_bigint(i) AS i::BIGINT;
+
+statement ok
+CREATE MACRO key_hugeint(i) AS i::HUGEINT << 70;
+
+statement ok
+CREATE MACRO key_utinyint(i) AS i::UTINYINT;
+
+statement ok
+CREATE MACRO key_usmallint(i) AS i::USMALLINT;
+
+statement ok
+CREATE MACRO key_uinteger(i) AS i::UINTEGER;
+
+statement ok
+CREATE MACRO key_ubigint(i) AS i::UBIGINT;
+
+statement ok
+CREATE MACRO key_uhugeint(i) AS i::UHUGEINT << 70;
+
+statement ok
+CREATE MACRO key_float(i) AS (i / 4)::FLOAT;
+
+statement ok
+CREATE MACRO key_double(i) AS i / 3;
+
+statement ok
+CREATE MACRO key_dec4(i) AS (i / 10)::DECIMAL(4, 1);
+
+statement ok
+CREATE MACRO key_dec18(i) AS (i / 1000)::DECIMAL(18, 3);
+
+statement ok
+CREATE MACRO key_dec38(i) AS (i / 7)::DECIMAL(38, 10);
+
+statement ok
+CREATE MACRO key_date(i) AS DATE '2000-01-01' + i::INTEGER;
+
+statement ok
+CREATE MACRO key_time(i) AS TIME '00:00:00' + to_seconds(i);
+
+statement ok
+CREATE MACRO key_timetz(i) AS (TIME '00:00:00' + to_seconds(i))::TIMETZ;
+
+statement ok
+CREATE MACRO key_timestamp(i) AS TIMESTAMP '2000-01-01' + to_microseconds(i);
+
+statement ok
+CREATE MACRO key_timestamp_s(i) AS (TIMESTAMP '2000-01-01' + to_seconds(i))::TIMESTAMP_S;
+
+statement ok
+CREATE MACRO key_timestamp_ms(i) AS (TIMESTAMP '2000-01-01' + to_milliseconds(i))::TIMESTAMP_MS;
+
+statement ok
+CREATE MACRO key_timestamp_ns(i) AS (TIMESTAMP '2000-01-01' + to_microseconds(i))::TIMESTAMP_NS;
+
+statement ok
+CREATE MACRO key_timestamptz(i) AS (TIMESTAMP '2000-01-01' + to_hours(i))::TIMESTAMPTZ;
+
+statement ok
+CREATE MACRO key_interval(i) AS to_days(i);
+
+statement ok
+CREATE MACRO key_varchar(i) AS 'k' || i;
+
+statement ok
+CREATE MACRO key_long_varchar(i) AS 'key:with:a:long:prefix:' || i;
+
+statement ok
+CREATE MACRO key_blob(i) AS ('blob' || i)::BLOB;
+
+statement ok
+CREATE MACRO key_bit(i) AS i::BIT;
+
+statement ok
+CREATE MACRO key_uuid(i) AS ('00000000-0000-0000-0000-' || lpad(i::VARCHAR, 12, '0'))::UUID;
+
+statement ok
+CREATE MACRO key_enum(i) AS ('e' || i)::e;
+
+# 2 lookups use the linear scan, 6 the hash table (in separate views, or they would be fused together); key 40 is
+# never present
+foreach type tinyint smallint integer bigint hugeint utinyint usmallint uinteger ubigint uhugeint float double dec4 dec18 dec38 date time timetz timestamp timestamp_s timestamp_ms timestamp_ns timestamptz interval varchar long_varchar blob bit uuid enum
+
+statement ok
+CREATE OR REPLACE TABLE keyed AS
+SELECT i, CASE WHEN i % 97 = 0 THEN NULL ELSE
+	map_from_entries([{'key': key_{type}((i * 7 + j) % 40), 'value': 'value ' || (i * 100 + j)} FOR j IN range(i % 12)])
+END AS m
+FROM range(3000) t(i);
+
+statement ok
+CREATE OR REPLACE VIEW linear AS SELECT i, [m[key_{type}(1)], m[key_{type}(13)]]::VARCHAR AS r FROM keyed;
+
+statement ok
+CREATE OR REPLACE VIEW hashed AS
+SELECT i, [m[key_{type}(0)], m[key_{type}(5)], m[key_{type}(13)], m[key_{type}(22)], m[key_{type}(39)], m[key_{type}(40)]]::VARCHAR AS r
+FROM keyed;
+
+statement ok
+SET disabled_optimizers = 'map_extract_fusion';
+
+statement ok
+CREATE OR REPLACE TABLE expected_linear AS FROM linear;
+
+statement ok
+CREATE OR REPLACE TABLE expected_hashed AS FROM hashed;
+
+statement ok
+RESET disabled_optimizers;
+
+query I
+SELECT count(*) FROM ((FROM linear EXCEPT ALL FROM expected_linear) UNION ALL (FROM expected_linear EXCEPT ALL FROM linear));
+----
+0
+
+query I
+SELECT count(*) FROM ((FROM hashed EXCEPT ALL FROM expected_hashed) UNION ALL (FROM expected_hashed EXCEPT ALL FROM hashed));
+----
+0
+
+endloop
+
+# boolean keys only have two values
+query II
+SELECT m[true], m[false] FROM (VALUES (MAP {true: 'yes', false: 'no'}), (MAP {false: 'no'}), (MAP {})) t(m);
+----
+yes	no
+NULL	no
+NULL	NULL
+
+# values of each physical type, including nested ones that are copied rather than scattered
+statement ok
+CREATE MACRO val_boolean(x) AS x % 3 = 0;
+
+statement ok
+CREATE MACRO val_smallint(x) AS (x % 30000)::SMALLINT;
+
+statement ok
+CREATE MACRO val_hugeint(x) AS x::HUGEINT << 80;
+
+statement ok
+CREATE MACRO val_double(x) AS x / 7;
+
+statement ok
+CREATE MACRO val_interval(x) AS to_minutes(x);
+
+statement ok
+CREATE MACRO val_varchar(x) AS 'a value longer than the inline limit ' || x;
+
+statement ok
+CREATE MACRO val_blob(x) AS ('blob value ' || x)::BLOB;
+
+statement ok
+CREATE MACRO val_bit(x) AS x::BIT;
+
+statement ok
+CREATE MACRO val_uuid(x) AS ('00000000-0000-0000-0000-' || lpad(x::VARCHAR, 12, '0'))::UUID;
+
+statement ok
+CREATE MACRO val_list(x) AS [x, NULL, x + 1];
+
+statement ok
+CREATE MACRO val_array(x) AS [x, x + 1]::BIGINT[2];
+
+statement ok
+CREATE MACRO val_struct(x) AS {'a': x, 'b': 'str ' || x};
+
+statement ok
+CREATE MACRO val_map(x) AS MAP {'a': x};
+
+statement ok
+CREATE MACRO val_union(x) AS CASE WHEN x % 2 = 0
+	THEN union_value(n := x)::UNION(n BIGINT, s VARCHAR)
+	ELSE union_value(s := 'str ' || x)::UNION(n BIGINT, s VARCHAR)
+END;
+
+statement ok
+CREATE MACRO val_variant(x) AS CASE WHEN x % 2 = 0 THEN x::VARIANT ELSE ('str ' || x)::VARIANT END;
+
+foreach type boolean smallint hugeint double interval varchar blob bit uuid list array struct map union variant
+
+statement ok
+CREATE OR REPLACE TABLE valued AS
+SELECT i, CASE WHEN i % 97 = 0 THEN NULL ELSE
+	map_from_entries([{'key': (i * 7 + j) % 40, 'value': CASE WHEN j % 5 = 3 THEN NULL ELSE val_{type}(i * 100 + j) END} FOR j IN range(i % 12)])
+END AS m
+FROM range(3000) t(i);
+
+statement ok
+CREATE OR REPLACE VIEW linear AS SELECT i, [m[1], m[13]]::VARCHAR AS r FROM valued;
+
+statement ok
+CREATE OR REPLACE VIEW hashed AS SELECT i, [m[0], m[5], m[13], m[22], m[39], m[40]]::VARCHAR AS r FROM valued;
+
+statement ok
+SET disabled_optimizers = 'map_extract_fusion';
+
+statement ok
+CREATE OR REPLACE TABLE expected_linear AS FROM linear;
+
+statement ok
+CREATE OR REPLACE TABLE expected_hashed AS FROM hashed;
+
+statement ok
+RESET disabled_optimizers;
+
+query I
+SELECT count(*) FROM ((FROM linear EXCEPT ALL FROM expected_linear) UNION ALL (FROM expected_linear EXCEPT ALL FROM linear));
+----
+0
+
+query I
+SELECT count(*) FROM ((FROM hashed EXCEPT ALL FROM expected_hashed) UNION ALL (FROM expected_hashed EXCEPT ALL FROM hashed));
+----
+0
+
+endloop

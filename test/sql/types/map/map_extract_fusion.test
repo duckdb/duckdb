@@ -1,0 +1,317 @@
+# name: test/sql/types/map/map_extract_fusion.test
+# description: Several constant-key lookups in the same MAP return the same results when fused
+# group: [map]
+
+statement ok
+CREATE TABLE tags(id INTEGER, m MAP(VARCHAR, VARCHAR));
+
+# synthetic data; the shape alludes to what you might get from an OpenStreetMap PBF file
+statement ok
+INSERT INTO tags VALUES
+	(1, MAP {'amenity': 'cafe', 'name': 'Joes', 'cuisine': 'coffee_shop'}),
+	(2, MAP {'shop': 'bakery', 'name': 'a name that is longer than the inline limit'}),
+	(3, MAP {'name': NULL, 'amenity': 'bench'}),
+	(4, MAP {}),
+	(5, NULL);
+
+query IIIII
+SELECT id, m['amenity'], m['name'], m['shop'], m['missing'] FROM tags ORDER BY id;
+----
+1	cafe	Joes	NULL	NULL
+2	NULL	a name that is longer than the inline limit	bakery	NULL
+3	bench	NULL	NULL	NULL
+4	NULL	NULL	NULL	NULL
+5	NULL	NULL	NULL	NULL
+
+# the same key more than once, inside other expressions, inside CASE branches, next to the map itself
+query IIIIII
+SELECT
+	id,
+	upper(m['name']),
+	m['name'] || '!',
+	CASE WHEN m['amenity'] IS NOT NULL THEN m['amenity'] ELSE coalesce(m['shop'], m['cuisine'], '-') END,
+	cardinality(m),
+	m.amenity
+FROM tags ORDER BY id;
+----
+1	JOES	Joes!	cafe	3	cafe
+2	A NAME THAT IS LONGER THAN THE INLINE LIMIT	a name that is longer than the inline limit!	bakery	2	NULL
+3	NULL	NULL	bench	2	bench
+4	NULL	NULL	-	0	NULL
+5	NULL	NULL	-	NULL	NULL
+
+# lookups in two different maps
+query IIII
+SELECT a.id, a.m['name'], b.m['name'], a.m['amenity'] = b.m['amenity']
+FROM tags a JOIN tags b ON a.id = b.id + 2 ORDER BY a.id;
+----
+3	NULL	Joes	false
+4	NULL	a name that is longer than the inline limit	NULL
+5	NULL	NULL	NULL
+
+# aggregates
+query III
+SELECT count(m['amenity']), count(m['name']), max(m['shop']) FROM tags;
+----
+2	2	bakery
+
+query III
+SELECT m['amenity'] AS amenity, m['shop'] AS shop, count(*) FROM tags GROUP BY ALL ORDER BY ALL;
+----
+bench	NULL	1
+cafe	NULL	1
+NULL	bakery	1
+NULL	NULL	2
+
+query II
+SELECT count(*) FILTER (WHERE m['amenity'] IS NOT NULL), string_agg(m['name'], ',' ORDER BY m['cuisine'], id) FROM tags;
+----
+2	Joes,a name that is longer than the inline limit
+
+# boolean values used directly as aggregate filters
+statement ok
+CREATE TABLE flags AS FROM (VALUES
+	(1, MAP {'a': true, 'b': false, 'c': true}, MAP {'v': 10, 'w': 1}),
+	(2, MAP {'a': true, 'b': NULL}, MAP {'v': 20, 'w': 2}),
+	(3, MAP {'b': true, 'c': true}, MAP {'v': 30, 'w': 3}),
+	(4, NULL, MAP {'v': 40, 'w': 4})
+) t(i, m, n);
+
+query IIIIIIII
+SELECT
+	count(*) FILTER (WHERE m['a']),
+	count(*) FILTER (WHERE m['b']),
+	count(*) FILTER (WHERE m['a'] AND m['c']),
+	sum(n['v']) FILTER (WHERE m['a']),
+	count(DISTINCT n['v']) FILTER (WHERE m['b']),
+	max(n['w']) FILTER (WHERE m['c']),
+	min(n['w']),
+	list(i ORDER BY i DESC) FILTER (WHERE m['c'])
+FROM flags;
+----
+2	1	1	30	1	3	1	[3, 1]
+
+query II
+SELECT count(*) FILTER (WHERE m['a']), count(*) FILTER (WHERE m['b']) FROM flags GROUP BY GROUPING SETS (());
+----
+2	1
+
+query II
+SELECT count(*) FILTER (WHERE m['a'] AND random() < 2), count(*) FILTER (WHERE m['b']) FROM flags;
+----
+2	1
+
+query III
+SELECT i % 2, count(*) FILTER (WHERE m['a']), count(*) FILTER (WHERE m['b']) FROM flags GROUP BY ALL ORDER BY ALL;
+----
+0	1	0
+1	1	1
+
+# lookups in a branch next to an unconditional lookup
+query III
+SELECT
+	m['type'],
+	CASE WHEN m['type'] = 'primary' THEN m['ref'] ELSE m['name'] END,
+	m['type'] = 'primary' AND m['ref'] = m['name']
+FROM (VALUES (MAP {'type': 'primary', 'ref': 'A1', 'name': 'A1'}), (MAP {'type': 'minor', 'ref': 'B2', 'name': 'Elm St'}), (MAP {})) t(m);
+----
+primary	A1	true
+minor	Elm St	false
+NULL	NULL	NULL
+
+query I
+SELECT coalesce(m['shop'], m['amenity'], m['name']) FROM tags ORDER BY id;
+----
+cafe
+bakery
+bench
+NULL
+NULL
+
+query I
+SELECT id FROM tags ORDER BY m['amenity'], m['shop'], id;
+----
+3
+1
+2
+4
+5
+
+# lookups in a window expression stay unfused, next to fused lookups outside it
+query IIII
+SELECT id, m['amenity'], m['shop'], lag(m['name']) OVER (ORDER BY id) FROM tags ORDER BY id;
+----
+1	cafe	NULL	NULL
+2	NULL	bakery	Joes
+3	bench	NULL	a name that is longer than the inline limit
+4	NULL	NULL	NULL
+5	NULL	NULL	NULL
+
+# lookups inside TRY: the cast error still becomes NULL
+query II
+SELECT try(m['a']::INTEGER), try(m['b']::INTEGER)
+FROM (VALUES (MAP {'a': '1', 'b': 'x'}), (MAP {'a': 'y', 'b': '2'})) t(m);
+----
+1	NULL
+NULL	2
+
+# lookups inside a lambda stay unfused, next to fused lookups of the same map outside it
+query III
+SELECT m['amenity'], m['shop'], list_transform([1, 2], lambda x: coalesce(m['name'], m['shop']) || x) FROM tags ORDER BY id;
+----
+cafe	NULL	[Joes1, Joes2]
+NULL	bakery	[a name that is longer than the inline limit1, a name that is longer than the inline limit2]
+bench	NULL	[NULL, NULL]
+NULL	NULL	[NULL, NULL]
+NULL	NULL	[NULL, NULL]
+
+# prepared statement with a parameter key
+statement ok
+PREPARE q AS SELECT m[?], m['name'], m['amenity'] FROM tags ORDER BY id;
+
+query III
+EXECUTE q('shop');
+----
+NULL	Joes	cafe
+bakery	a name that is longer than the inline limit	NULL
+NULL	NULL	bench
+NULL	NULL	NULL
+NULL	NULL	NULL
+
+# integer keys and nested values
+query IIII
+SELECT m[1], m[2], m[3], m[-1]
+FROM (VALUES (MAP {1: [1, 2], 2: NULL, 4: [3]}), (MAP {3: [9], -1: []}), (NULL)) t(m);
+----
+[1, 2]	NULL	NULL	NULL
+NULL	NULL	[9]	[]
+NULL	NULL	NULL	NULL
+
+query III
+SELECT m['a'].x, m['b'], m['c']
+FROM (VALUES (MAP {'a': {'x': 1, 'y': 'one'}, 'c': {'x': 3, 'y': NULL}}), (MAP {'b': {'x': 2, 'y': 'two'}})) t(m);
+----
+1	NULL	{'x': 3, 'y': NULL}
+NULL	{'x': 2, 'y': two}	NULL
+
+query II
+SELECT m['outer']['inner'], m['other']
+FROM (VALUES (MAP {'outer': MAP {'inner': 42}, 'other': MAP {}})) t(m);
+----
+42	{}
+
+# floating point keys: -0.0 and 0.0 are equal map keys
+query III
+SELECT m[0.0::DOUBLE], m[-0.0::DOUBLE], m[1.5::DOUBLE]
+FROM (VALUES (MAP {0.0::DOUBLE: 'zero', 1.5::DOUBLE: 'one and a half'})) t(m);
+----
+zero	zero	one and a half
+
+# interval keys compare by normalized value
+query II
+SELECT m[INTERVAL '1 month'], m[INTERVAL '1 day']
+FROM (VALUES (MAP {INTERVAL '30 days': 'month', INTERVAL '24 hours': 'day'})) t(m);
+----
+month	day
+
+# collated keys are not fused, but give the same result
+query II
+SELECT m['A'], m['b']
+FROM (VALUES (MAP {'a' COLLATE NOCASE: 1, 'B' COLLATE NOCASE: 2})) t(m);
+----
+NULL	NULL
+
+# statistics: values are never NULL in the map, but missing keys and NULL maps still give NULL
+statement ok
+CREATE TABLE no_null_values AS SELECT MAP {'a': i, 'b': i + 1} AS m, NULL::MAP(VARCHAR, INTEGER) AS z FROM range(3) t(i);
+
+query IIII
+SELECT DISTINCT m['a'] IS NULL, m['missing'] IS NULL, z['a'] IS NULL, z['b'] IS NULL FROM no_null_values;
+----
+false	true	true	true
+
+# the rest of the file compares against the same queries with map_extract_fusion disabled
+
+# many keys and many rows, crossing vector boundaries
+statement ok
+CREATE TABLE wide AS
+SELECT i, map_from_entries([{'key': 'k' || ((i * 7 + j) % 200), 'value': i * 1000 + j} FOR j IN range(i % 20)]) AS m
+FROM range(5000) t(i);
+
+statement ok
+CREATE VIEW wide_lookups AS
+SELECT i, m['k0'] AS k0, m['k3'] AS k3, m['k7'] AS k7, m['k20'] AS k20, m['k99'] AS k99, m['k150'] AS k150,
+	m['k199'] AS k199, m['k200'] AS k200
+FROM wide;
+
+statement ok
+SET disabled_optimizers = 'map_extract_fusion';
+
+statement ok
+CREATE TABLE expected_wide AS FROM wide_lookups;
+
+statement ok
+RESET disabled_optimizers;
+
+query I
+SELECT count(*) FROM ((FROM wide_lookups EXCEPT ALL FROM expected_wide) UNION ALL (FROM expected_wide EXCEPT ALL FROM wide_lookups));
+----
+0
+
+query II
+SELECT count(k7) > 0, count(k200) FROM expected_wide;
+----
+true	0
+
+# grouping sets
+statement ok
+CREATE VIEW rollup AS SELECT m['amenity'] AS amenity, m['shop'] AS shop, count(*) AS n FROM tags GROUP BY ROLLUP (m['amenity'], m['shop']);
+
+statement ok
+SET disabled_optimizers = 'map_extract_fusion';
+
+statement ok
+CREATE TABLE expected_rollup AS FROM rollup;
+
+statement ok
+RESET disabled_optimizers;
+
+query I
+SELECT count(*) FROM ((FROM rollup EXCEPT ALL FROM expected_rollup) UNION ALL (FROM expected_rollup EXCEPT ALL FROM rollup));
+----
+0
+
+# string values from a DICT_FSST-compressed column
+statement ok
+ATTACH '{TEST_DIR}/map_extract_fusion_fsst.db' AS fsst;
+
+statement ok
+SET force_compression = 'dict_fsst';
+
+statement ok
+CREATE TABLE fsst.t AS
+SELECT i, MAP {'a': 'value number ' || (i % 50) || ' with some padding', 'b': 'another value ' || (i % 7), 'c': 'x'} AS m
+FROM range(10000) t(i);
+
+statement ok
+CHECKPOINT fsst;
+
+statement ok
+RESET force_compression;
+
+statement ok
+CREATE VIEW fsst_lookups AS SELECT i, m['a'] AS a, m['b'] AS b, m['d'] AS d FROM fsst.t;
+
+statement ok
+SET disabled_optimizers = 'map_extract_fusion';
+
+statement ok
+CREATE TABLE expected_fsst AS FROM fsst_lookups;
+
+statement ok
+RESET disabled_optimizers;
+
+query I
+SELECT count(*) FROM ((FROM fsst_lookups EXCEPT ALL FROM expected_fsst) UNION ALL (FROM expected_fsst EXCEPT ALL FROM fsst_lookups));
+----
+0

@@ -1,0 +1,18 @@
+# name: benchmark/micro/map/map_extract_many_keys.benchmark
+# description: lookup of 32 constant keys in the same map
+# group: [map]
+
+name Lookup 32 keys
+group micro
+subgroup map
+
+load
+CREATE TABLE maps AS
+SELECT map_from_entries([{'key': 'k' || ((i * 13 + j * 7) % 64), 'value': 'value ' || j} FOR j IN range(8)]) AS m
+FROM range(1000000) t(i);
+
+run
+SELECT count(m['k0']) + count(m['k1']) + count(m['k2']) + count(m['k3']) + count(m['k4']) + count(m['k5']) + count(m['k6']) + count(m['k7']) + count(m['k8']) + count(m['k9']) + count(m['k10']) + count(m['k11']) + count(m['k12']) + count(m['k13']) + count(m['k14']) + count(m['k15']) + count(m['k16']) + count(m['k17']) + count(m['k18']) + count(m['k19']) + count(m['k20']) + count(m['k21']) + count(m['k22']) + count(m['k23']) + count(m['k24']) + count(m['k25']) + count(m['k26']) + count(m['k27']) + count(m['k28']) + count(m['k29']) + count(m['k30']) + count(m['k31']) FROM maps;
+
+result I
+4000000

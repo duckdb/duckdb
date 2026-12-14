@@ -29,6 +29,7 @@
 #include "duckdb/optimizer/join_order/join_order_optimizer.hpp"
 #include "duckdb/optimizer/join_simplification.hpp"
 #include "duckdb/optimizer/limit_pushdown.hpp"
+#include "duckdb/optimizer/map_extract_fusion.hpp"
 #include "duckdb/optimizer/mark_join_simplifier.hpp"
 #include "duckdb/optimizer/regex_range_filter.hpp"
 #include "duckdb/optimizer/remove_duplicate_groups.hpp"
@@ -454,6 +455,13 @@ void Optimizer::RunBuiltInOptimizers() {
 	RunOptimizer(OptimizerType::DUPLICATE_GROUPS, [&]() {
 		RemoveDuplicateGroups remove(*this);
 		remove.VisitOperator(*plan);
+	});
+
+	// fuses lookups of several constant keys in the same map. Runs after filter pushdown, which inspects
+	// map_extract_value in filters, and before CSE, which would turn repeated lookups into plain column refs
+	RunOptimizer(OptimizerType::MAP_EXTRACT_FUSION, [&]() {
+		MapExtractFusion map_extract_fusion(*this);
+		map_extract_fusion.VisitOperator(*plan);
 	});
 
 	// then we extract common subexpressions inside the different operators
