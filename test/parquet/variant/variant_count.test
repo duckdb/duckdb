@@ -19,7 +19,7 @@ create macro data() AS TABLE (
 	) t(id, a)
 )
 
-# all rows shred completely - the SQL NULLs (including the JSON 'null', which converts to SQL NULL)
+# all rows shred completely, the SQL NULLs (including the JSON 'null', which converts to SQL NULL)
 # are NULL in the shredded component itself, none of them ends up in a leftover
 statement ok
 COPY (from data()) TO '{TEST_DIR}/variant_count.parquet' (

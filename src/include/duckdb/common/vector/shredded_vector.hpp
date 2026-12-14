@@ -65,7 +65,7 @@ struct ShreddedVector {
 	DUCKDB_API static const Vector &GetShreddedVector(const Vector &vec);
 	//! Get the underlying vector holding the shredded data
 	DUCKDB_API static Vector &GetShreddedVector(Vector &vec);
-	//! Get the vector holding the per-row validity: the shredded component of a SHREDDED_VECTOR, 'vec' otherwise
+	//! Get the vector holding the per-row validity, the shredded component of a SHREDDED_VECTOR or 'vec' itself
 	DUCKDB_API static Vector &GetRowValidityVector(Vector &vec);
 
 	//! Unshred a shredded vector
