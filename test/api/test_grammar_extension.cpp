@@ -3573,10 +3573,14 @@ TEST_CASE("A grammar extension that is not active is named behind the hint of th
 	REQUIRE(named_count == 4);
 }
 
-TEST_CASE("A grammar extension that is not active is given the failing statement and nothing behind it",
+TEST_CASE("A grammar extension that is not active is given the failing statement with its terminator and nothing "
+          "behind it",
           "[api][grammar_extension]") {
 	DuckDB db(nullptr);
 	std::atomic<idx_t> compilations(0);
+	GrammarExtension::Register(*db.instance,
+	                           make_shared_ptr<KeywordStatementExtension>("test_terminated", "TestTerminated",
+	                                                                      "'TESTTERMINATED' ';'", compilations));
 	GrammarExtension::Register(
 	    *db.instance, make_shared_ptr<KeywordStatementExtension>(
 	                      "test_block", "TestBlock", "'TESTBLOCKSTART' (Statement ';')* 'TESTBLOCKEND'", compilations));
@@ -3605,40 +3609,93 @@ TEST_CASE("A grammar extension that is not active is given the failing statement
 	auto message = InactiveGrammarExtensionError(con, values, extensions);
 	REQUIRE(extensions.empty());
 	REQUIRE(!StringUtil::Contains(message, "grammar extension"));
+
+	// the statement is given with its terminator, which the rule of an extension may take: the extension is named
+	// for the text that parses once it is active
+	InactiveGrammarExtensionError(con, "TESTTERMINATED;", extensions);
+	REQUIRE(extensions == vector<string> {"test_terminated"});
+	InactiveGrammarExtensionError(con, "TESTTERMINATED", extensions);
+	REQUIRE(extensions.empty());
+	REQUIRE_NO_FAIL(con.Query("CALL add_grammar_extension('test_terminated')"));
+	REQUIRE_NO_FAIL(con.Query("TESTTERMINATED;"));
+	REQUIRE_FAIL(con.Query("TESTTERMINATED"));
 }
 
-TEST_CASE("The grammars a syntax error tries are composed once and evict no grammar that is in use",
+TEST_CASE("The grammars a syntax error tries are kept up to a limit and evict no grammar that is in use",
           "[api][grammar_extension]") {
-	// more grammar extensions than the parser cache keeps grammars for
-	const idx_t extension_count = ParserCache::MAX_CACHED_EXTENSION_MATCHERS + 4;
+	// more grammar extensions than grammars are kept of the ones a syntax error tries
+	const idx_t limit = ParserCache::MAX_CACHED_CANDIDATE_MATCHERS;
+	const idx_t extension_count = limit + 4;
 	DuckDB db(nullptr);
+	auto &parser_cache = db.instance->GetParserCache();
 	std::atomic<idx_t> compilations(0);
+	auto number = [](idx_t i) {
+		return (i < 10 ? "0" : "") + to_string(i);
+	};
 	for (idx_t i = 0; i < extension_count; i++) {
-		auto number = to_string(i);
-		GrammarExtension::Register(
-		    *db.instance, make_shared_ptr<KeywordStatementExtension>("test_keyword_" + number, "TestKeyword" + number,
-		                                                             "'TESTKEYWORD" + number + "'", compilations));
+		GrammarExtension::Register(*db.instance, make_shared_ptr<KeywordStatementExtension>(
+		                                             "test_keyword_" + number(i), "TestKeyword" + number(i),
+		                                             "'TESTKEYWORD" + number(i) + "'", compilations));
 	}
+	// How often a grammar extension was compiled into a grammar: once for each extension of a grammar that is composed
+	vector<string> extensions;
+	auto compiled_by = [&](Connection &connection, const string &sql) {
+		const idx_t before = compilations;
+		REQUIRE_NO_FAIL(connection.Query(sql));
+		return compilations.load() - before;
+	};
+	auto compiled_by_error = [&](Connection &connection, const string &sql) {
+		const idx_t before = compilations;
+		InactiveGrammarExtensionError(connection, sql, extensions);
+		return compilations.load() - before;
+	};
+
 	// a connection that uses a grammar of its own
 	Connection other(db);
-	REQUIRE_NO_FAIL(other.Query("SET active_grammar_extensions = ['test_keyword_3']"));
-	REQUIRE(compilations == 1);
+	REQUIRE(compiled_by(other, "SET active_grammar_extensions = ['test_keyword_03']") == 1);
 
-	// every extension is tried: the first and the last one by name
+	// Every extension is tried, also the ones whose grammar is not kept: the first and the last one by name. The
+	// first syntax error composes each grammar once, except the one the other connection uses, which is shared.
 	Connection con(db);
-	vector<string> extensions;
-	InactiveGrammarExtensionError(con, "TESTKEYWORD0", extensions);
-	REQUIRE(extensions == vector<string> {"test_keyword_0"});
-	InactiveGrammarExtensionError(con, "TESTKEYWORD9", extensions);
-	REQUIRE(extensions == vector<string> {"test_keyword_9"});
-	InactiveGrammarExtensionError(con, "SELEC 1", extensions);
+	const auto last_number = number(extension_count - 1);
+	REQUIRE(compiled_by_error(con, "TESTKEYWORD00") == extension_count - 1);
+	REQUIRE(extensions == vector<string> {"test_keyword_00"});
+	REQUIRE(parser_cache.CandidateMatcherCount() == limit);
+	// the grammars that are kept are not composed again, the ones over the limit are
+	const idx_t over_limit = extension_count - 1 - limit;
+	REQUIRE(compiled_by_error(con, "TESTKEYWORD" + last_number) == over_limit);
+	REQUIRE(extensions == vector<string> {"test_keyword_" + last_number});
+	REQUIRE(compiled_by_error(con, "SELEC 1") == over_limit);
 	REQUIRE(extensions.empty());
-	// each grammar was composed once, and the one the other connection uses was not composed again
-	REQUIRE(compilations == extension_count);
-	// that grammar is still in the parser cache
+	REQUIRE(parser_cache.CandidateMatcherCount() == limit);
+
+	// activating an extension takes over the grammar that is kept for it
+	Connection second(db);
+	REQUIRE(compiled_by(second, "CALL add_grammar_extension('test_keyword_00')") == 0);
+	REQUIRE(compiled_by(second, "TESTKEYWORD00") == 0);
+	REQUIRE(parser_cache.CandidateMatcherCount() == limit - 1);
+
+	// The limit is on the grammars of all selections together. Under another selection each grammar has two
+	// extensions, and the grammars that are kept take the places of the ones of the first selection.
+	REQUIRE(compiled_by_error(second, "SELEC 1") == 2 * (extension_count - 1));
+	REQUIRE(parser_cache.CandidateMatcherCount() == limit);
+	REQUIRE(compiled_by_error(second, "SELEC 1") == 2 * (extension_count - 1 - limit));
+	REQUIRE(parser_cache.CandidateMatcherCount() == limit);
 	Connection third(db);
-	REQUIRE_NO_FAIL(third.Query("SET active_grammar_extensions = ['test_keyword_3']"));
-	REQUIRE(compilations == extension_count);
+	REQUIRE_NO_FAIL(third.Query("SET active_grammar_extensions = ['test_keyword_01', 'test_keyword_02']"));
+	vector<reference<Connection>> connections {con, third, second, con};
+	for (auto &connection : connections) {
+		InactiveGrammarExtensionError(connection.get(), "TESTKEYWORD" + last_number, extensions);
+		REQUIRE(extensions == vector<string> {"test_keyword_" + last_number});
+		REQUIRE(parser_cache.CandidateMatcherCount() == limit);
+	}
+
+	// no syntax error evicted a grammar that a connection uses
+	Connection fourth(db);
+	REQUIRE(compiled_by(fourth, "SET active_grammar_extensions = ['test_keyword_03']") == 0);
+	REQUIRE(compiled_by(fourth, "TESTKEYWORD03") == 0);
+	REQUIRE(compiled_by(fourth, "SET active_grammar_extensions = ['test_keyword_01', 'test_keyword_02']") == 0);
+	REQUIRE(compiled_by(fourth, "TESTKEYWORD02") == 0);
 }
 
 //! The line of a syntax error that names grammar extensions
@@ -3774,6 +3831,61 @@ TEST_CASE("A grammar extension that is not active and throws leaves the syntax e
 	auto result = con.Query("SELECT 1");
 	REQUIRE(result->HasError());
 	REQUIRE(result->GetErrorObject().Type() == ExceptionType::IO);
+}
+
+//! A matcher that needs the text of the statement, which the parser gives a matcher (TokenIterator::Source). Only
+//! what it is given is tested: the rule has no transform that fits the matcher.
+class SourceTestMatcher final : public Matcher {
+public:
+	SourceTestMatcher() : child("SOURCETEST", KeywordInfo()) {
+	}
+
+	arena_ptr<MatchProcess> StartMatch(MatchState &state) const override {
+		if (!state.token_iterator.Source()) {
+			throw IOException("the matcher of a grammar extension is given no statement text");
+		}
+		return state.Make<GrammarExtensionTestMatchProcess>(child, state);
+	}
+
+	SuggestionType AddSuggestionInternal(MatchState &state) const override {
+		return child.AddSuggestion(state);
+	}
+
+	string ToString() const override {
+		return "SourceTestMatcher";
+	}
+
+private:
+	KeywordMatcher child;
+};
+
+class SourceStatementExtension final : public GrammarExtension {
+public:
+	SourceStatementExtension() : GrammarExtension("source_statement", "SourceStatementExtension") {
+	}
+
+	vector<GrammarChange> GetChanges() const override {
+		vector<GrammarChange> changes;
+		changes.push_back(
+		    GrammarChange::AddRule("SourceTestStatement <- 'SOURCETEST'", StartKeywordStatementTransform));
+		changes.push_back(GrammarChange::PrependChoice("Statement", "SourceTestStatement"));
+		changes.push_back(GrammarChange::AddTerminalRuleOverride(
+		    "SourceTestStatement", [](const PEGKeywordHelper &) { return make_uniq<SourceTestMatcher>(); }));
+		return changes;
+	}
+};
+
+TEST_CASE("A grammar extension that is not active is matched the way the parser matches a statement",
+          "[api][grammar_extension]") {
+	DuckDB db(nullptr);
+	GrammarExtension::Register(*db.instance, make_shared_ptr<SourceStatementExtension>());
+	Connection con(db);
+	vector<string> extensions;
+	// its matchers are given the text of the statement
+	InactiveGrammarExtensionError(con, "SOURCETEST", extensions);
+	REQUIRE(extensions == vector<string> {"source_statement"});
+	InactiveGrammarExtensionError(con, "SELEC 1", extensions);
+	REQUIRE(extensions.empty());
 }
 
 struct MatchProcessLifetimeState {

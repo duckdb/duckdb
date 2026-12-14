@@ -252,6 +252,8 @@ public:
 
 	//! The maximum number of grammars compiled for grammar extensions that are kept
 	static constexpr idx_t MAX_CACHED_EXTENSION_MATCHERS = 16;
+	//! The maximum number of grammars that are kept of the ones syntax errors tried (see GetCandidateMatcher)
+	static constexpr idx_t MAX_CACHED_CANDIDATE_MATCHERS = 16;
 
 	shared_ptr<CompiledGrammar> GetMatcher();
 	//! The grammar compiled for the given grammar extensions, in order - shared by all connections that use them
@@ -259,26 +261,34 @@ public:
 	//! The grammar that forwards statements instead of interpreting them, used while CONNECT-ed
 	shared_ptr<CompiledGrammar> GetPassthroughMatcher(const ClientContext &context);
 	//! The grammar for `active_extensions` with the grammar extension `name` applied behind them, or nullptr if they
-	//! do not compose: what a syntax error matches a statement against to see whether the extension accepts it.
-	//! These are kept apart from the grammars connections use, so a syntax error never evicts one of those, and a
+	//! do not compose: what a syntax error matches a statement against to see whether the extension accepts it. It
+	//! is the grammar GetMatcher gives for these names, which takes it over once the extension is activated.
+	//! A syntax error never evicts a grammar that connections use: what it composes is kept apart, at most
+	//! MAX_CACHED_CANDIDATE_MATCHERS grammars, and a grammar that is not kept is released with the result. A
 	//! composition that failed is remembered as well, until a grammar extension is registered.
 	shared_ptr<CompiledGrammar> GetCandidateMatcher(const ClientContext &context,
 	                                                const vector<string> &active_extensions, const string &name);
+	//! The number of grammars that are kept of the ones syntax errors tried
+	idx_t CandidateMatcherCount();
 
 private:
-	//! The candidates of a selection of grammar extensions, by the name of the extension that is added
-	using candidate_matchers_t = case_insensitive_map_t<shared_ptr<CompiledGrammar>>;
+	//! Compiled grammars with the names of their grammar extensions in order, from least to most recently used
+	using grammar_cache_t = vector<pair<vector<string>, shared_ptr<CompiledGrammar>>>;
+
+	//! Where the grammar of the grammar extensions `extension_names` is in a cache, if it is there
+	static optional_idx FindGrammar(const grammar_cache_t &cache, const vector<string> &extension_names);
+	//! Makes a grammar the most recently used one of a cache
+	static void MoveToBack(grammar_cache_t &cache, idx_t index);
 
 private:
 	std::mutex mutex;
 	shared_ptr<CompiledGrammar> matcher;
 	//! Guards what follows
 	std::mutex extension_mutex;
-	//! The compiled grammars with the names of their grammar extensions in order, from least to most recently used
-	vector<pair<vector<string>, shared_ptr<CompiledGrammar>>> extension_matchers;
-	//! The candidates per selection of grammar extensions, from least to most recently used: of as many selections
-	//! as extension_matchers keeps grammars
-	vector<pair<vector<string>, candidate_matchers_t>> candidate_matchers;
+	//! The grammars that connections use
+	grammar_cache_t extension_matchers;
+	//! The grammars that syntax errors tried (nullptr: the grammar extensions do not compose)
+	grammar_cache_t candidate_matchers;
 	//! The version of the registry of grammar extensions the candidates were composed with
 	idx_t candidate_registry_version = 0;
 	std::mutex passthrough_mutex;

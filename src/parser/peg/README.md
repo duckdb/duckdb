@@ -596,17 +596,25 @@ Did you mean "VACUUM"?
 The grammar extension "shell" accepts this statement as it is written, but it is not active. To activate it, ...
 ```
 
-- The statement is only matched. What an extension that is not active transforms a statement with does not run,
-  so an extension is also named for a statement that it matches and then rejects: with the extension active, the
-  error is the one of the extension.
+- The statement is only matched, by the parser itself (`ParserOptions::match_only`): the matchers of the extension
+  are given the text of the statement, and the memory of the match counts against the memory limit of the
+  database. What an extension that is not active transforms a statement with does not run, so an extension is also
+  named for a statement that it matches and then rejects: with the extension active, the error is the one of the
+  extension.
 - The extension tokenizes the statement itself, since it has keywords and operators of its own. Like everything
-  else about a hint it is given the failing statement and nothing of what follows it in the query text, so a
-  statement of an extension that contains semicolons is not recognized.
-- The grammars come from the parser cache of the database (`ParserCache::GetCandidateMatcher`): each is composed
-  once, and it is the grammar the connection uses once the extension is activated. They are kept apart from the
-  grammars that connections use, so a syntax error never evicts one of those, however many extensions are not
-  active. An extension that does not compose with the grammar of the connection is passed over, and that it does
-  not compose is remembered as well. Registering a grammar extension starts them over.
+  else about a hint it is given the failing statement and nothing of what follows it in the query text: the
+  statement with its semicolon, which a rule of an extension may take. A statement of an extension that contains
+  semicolons is therefore not recognized, and a rule that takes the semicolon is named also where another statement
+  follows, which it does not parse with.
+- The grammars come from the parser cache of the database (`ParserCache::GetCandidateMatcher`), under the names of
+  their grammar extensions in order, like the grammars that connections use: activating the extension takes the
+  grammar over instead of composing it again. They are kept apart from the grammars that connections use, so a
+  syntax error never evicts one of those, and at most `MAX_CACHED_CANDIDATE_MATCHERS` of them are kept, for all
+  selections together. Every extension is still tried: a grammar over the limit is composed for the syntax error and
+  released behind it. A grammar takes the place of the least recently used one of another selection and never of
+  one of its own selection, so the ones of a selection that are kept are not composed again. An extension that does
+  not compose with the grammar of the connection is passed over, and that it does not compose is remembered as
+  well. Registering a grammar extension starts them over.
 - One parse of the statement per extension that is not active, and none for a statement that is too large to get a
   hint.
 - An extension that is not active never turns the syntax error into another error: if composing or matching its

@@ -2593,6 +2593,21 @@ void StatementTextRange(const TokenIterator &tokens, idx_t &begin, idx_t &end) {
 	}
 }
 
+//! The text of the statement as the parser is given it: with its terminator, if it has one (StatementTextRange is
+//! the text a suggested statement replaces, which ends in front of the terminator)
+string StatementTextWithTerminator(const TokenIterator &tokens) {
+	auto source = tokens.Source();
+	D_ASSERT(source);
+	const idx_t statement_end = StatementEnd(tokens);
+	const idx_t begin = MinValue<idx_t>(tokens.GetToken(0).offset, source->size());
+	idx_t end = source->size();
+	if (statement_end < tokens.Size() && tokens.GetToken(statement_end).type == TokenType::TERMINATOR) {
+		auto &terminator = tokens.GetToken(statement_end);
+		end = MinValue<idx_t>(terminator.offset + terminator.length, source->size());
+	}
+	return source->substr(begin, MaxValue<idx_t>(end, begin) - begin);
+}
+
 //! A statement with edits applied
 struct EditedText {
 	//! The text of the statement; empty if the edits cannot be applied
@@ -3012,9 +3027,9 @@ string ToJSONArray(const vector<string> &values) {
 //===--------------------------------------------------------------------===//
 //! The grammar extensions that are registered, are not part of the grammar the statement failed with, and accept the
 //! statement as it is written: it matches the grammar of the connection with that one extension added, which is the
-//! grammar CALL add_grammar_extension gives. The statement is only matched: what an extension that is not active
-//! transforms a statement with does not run. Each extension costs one parse of the statement and, the first time, a
-//! grammar to compile, which the parser cache of the database keeps.
+//! grammar CALL add_grammar_extension gives. The statement is only matched (ParserOptions::match_only): what an
+//! extension that is not active transforms a statement with does not run. Each extension costs one parse of the
+//! statement and a grammar to compile, unless the parser cache of the database has it.
 vector<string> AcceptingGrammarExtensions(const TokenIterator &tokens, const CompiledGrammar &grammar,
                                           const ParserOptions &options) {
 	vector<string> accepting;
@@ -3043,10 +3058,11 @@ vector<string> AcceptingGrammarExtensions(const TokenIterator &tokens, const Com
 		return accepting;
 	}
 	std::sort(inactive.begin(), inactive.end());
-	// an extension has keywords and operators of its own: its grammar tokenizes the statement itself
-	idx_t begin, end;
-	StatementTextRange(tokens, begin, end);
-	auto text = source->substr(begin, end - begin);
+	// An extension has keywords and operators of its own: its grammar tokenizes the statement itself. It is given
+	// what it is given once it is active: the statement with its terminator, which a rule of an extension may take.
+	auto text = StatementTextWithTerminator(tokens);
+	auto probe_options = options;
+	probe_options.match_only = true;
 	for (auto &name : inactive) {
 		// An extension that is not active must not turn the syntax error into another error: whatever it throws
 		// while its grammar is composed or matched, it is passed over
@@ -3058,8 +3074,11 @@ vector<string> AcceptingGrammarExtensions(const TokenIterator &tokens, const Com
 			}
 			ParserTokenizerBehavior behavior(text);
 			candidate->GetTokenizer().TokenizeInput(behavior);
-			idx_t furthest;
-			if (Recognize(behavior.tokens, *candidate, options, furthest)) {
+			TokenIterator input(behavior);
+			optional_idx failure_index;
+			auto statement =
+			    PEGTransformerFactory::TransformTopLevelStatement(input, probe_options, *candidate, failure_index);
+			if (statement && input.AtEnd()) {
 				accepting.push_back(name);
 			}
 		} catch (std::exception &) { // NOLINT
