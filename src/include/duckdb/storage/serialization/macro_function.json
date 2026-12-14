@@ -53,7 +53,9 @@
       {
         "id": 200,
         "name": "expression",
-        "type": "ParsedExpression*"
+        "type": "ParsedExpression*",
+        "serialize_type": "optionally_owned_ptr<const ParsedExpression>",
+        "serialize_property": "ExpressionForSerialization(serializer)"
       }
     ]
   },

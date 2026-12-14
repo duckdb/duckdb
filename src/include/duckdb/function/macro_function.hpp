@@ -56,6 +56,8 @@ public:
 
 	vector<unique_ptr<ParsedExpression>> GetPositionalParametersForSerialization(Serializer &serializer) const;
 	void FinalizeDeserialization();
+	//! Whether an older reader needs to derive a quantified projection name at bind time.
+	bool UseLegacySerialization() const;
 
 	static MacroBindResult BindMacroFunction(
 	    Binder &binder, const vector<unique_ptr<MacroFunction>> &macro_functions, const Identifier &name,

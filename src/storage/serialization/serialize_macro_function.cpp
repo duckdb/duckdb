@@ -50,7 +50,7 @@ unique_ptr<MacroFunction> MacroFunction::Deserialize(Deserializer &deserializer)
 
 void ScalarMacroFunction::Serialize(Serializer &serializer) const {
 	MacroFunction::Serialize(serializer);
-	serializer.WritePropertyWithDefault<unique_ptr<ParsedExpression>>(200, "expression", expression);
+	serializer.WritePropertyWithDefault<optionally_owned_ptr<const ParsedExpression>>(200, "expression", ExpressionForSerialization(serializer));
 }
 
 unique_ptr<MacroFunction> ScalarMacroFunction::Deserialize(Deserializer &deserializer) {

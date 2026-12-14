@@ -58,11 +58,15 @@ void ParsedExpressionIterator::EnumerateChildren(
 	}
 }
 
-void ParsedExpressionIterator::EnumerateQueryNodeModifiers(
-    QueryNode &node, const std::function<void(unique_ptr<ParsedExpression> &child)> &callback) {
+static void EnumerateModifierExpressions(QueryNode &node,
+                                         const std::function<void(unique_ptr<ParsedExpression> &child)> &callback,
+                                         bool include_limit) {
 	for (auto &modifier : node.modifiers) {
 		switch (modifier->type) {
 		case ResultModifierType::LIMIT_MODIFIER: {
+			if (!include_limit) {
+				break;
+			}
 			auto &limit_modifier = modifier->Cast<LimitModifier>();
 			if (limit_modifier.limit) {
 				callback(limit_modifier.limit);
@@ -92,6 +96,11 @@ void ParsedExpressionIterator::EnumerateQueryNodeModifiers(
 	}
 }
 
+void ParsedExpressionIterator::EnumerateQueryNodeModifiers(
+    QueryNode &node, const std::function<void(unique_ptr<ParsedExpression> &child)> &callback) {
+	EnumerateModifierExpressions(node, callback, true);
+}
+
 namespace {
 
 static bool CanBindByName(const ParsedExpression &expr) {
@@ -118,13 +127,14 @@ static bool CanBindByName(const ParsedExpression &expr) {
 
 static bool HasNamedModifiers(QueryNode &node) {
 	bool found = false;
-	ParsedExpressionIterator::EnumerateQueryNodeModifiers(
-	    node, [&](unique_ptr<ParsedExpression> &expr) { found = found || CanBindByName(*expr); });
+	// LIMIT and OFFSET bind in a separate scope without projection aliases.
+	EnumerateModifierExpressions(
+	    node, [&](unique_ptr<ParsedExpression> &expr) { found = found || CanBindByName(*expr); }, false);
 	return found;
 }
 
 struct QueryExpressionIterator {
-	using named_select_callback_t = std::function<void(const SelectNode &, idx_t)>;
+	using named_select_callback_t = std::function<void(SelectNode &, idx_t)>;
 	const std::function<void(unique_ptr<ParsedExpression> &)> &expr_callback;
 	const std::function<void(TableRef &)> &ref_callback;
 	bool all_expressions;
@@ -489,8 +499,8 @@ static void VisitSelectsInTableFunction(FunctionExpression &function,
 	for (auto &child : function.ChildrenMutable()) {
 		bool subquery_output_names_used = false;
 		if (argument != arguments.end() && &child == &argument->GetExpressionMutable()) {
-			// A direct positional subquery can supply a table whose column names the function publishes.
-			subquery_output_names_used = !argument->HasName();
+			// A direct subquery argument can supply a table whose column names the function publishes.
+			subquery_output_names_used = true;
 			++argument;
 		}
 		VisitSelectsInExpression(*child, callback, subquery_output_names_used);
@@ -513,8 +523,13 @@ static void VisitNamedSelects(QueryNode &node, const QueryExpressionIterator::na
 } // namespace
 
 void ParsedExpressionIterator::EnumerateNamedSelects(
-    QueryNode &node, const std::function<void(const SelectNode &, idx_t aliased_columns)> &callback) {
+    QueryNode &node, const std::function<void(SelectNode &, idx_t aliased_columns)> &callback) {
 	VisitNamedSelects(node, callback, true);
+}
+
+void ParsedExpressionIterator::EnumerateNamedSelects(
+    ParsedExpression &expr, const std::function<void(SelectNode &, idx_t aliased_columns)> &callback) {
+	VisitSelectsInExpression(expr, callback);
 }
 
 void ParsedExpressionIterator::VisitExpressionClass(

@@ -48,7 +48,9 @@ public:
 
 	//! Visit SELECT projections whose names can be used by another query or by their own binding clauses.
 	static void EnumerateNamedSelects(QueryNode &node,
-	                                  const std::function<void(const SelectNode &, idx_t aliased_columns)> &callback);
+	                                  const std::function<void(SelectNode &, idx_t aliased_columns)> &callback);
+	static void EnumerateNamedSelects(ParsedExpression &expr,
+	                                  const std::function<void(SelectNode &, idx_t aliased_columns)> &callback);
 
 	static void
 	EnumerateQueryNodeModifiers(QueryNode &node,

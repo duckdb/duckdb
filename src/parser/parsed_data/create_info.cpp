@@ -2,12 +2,7 @@
 
 #include "duckdb/parser/parsed_data/create_index_info.hpp"
 #include "duckdb/parser/parsed_data/alter_info.hpp"
-#include "duckdb/parser/parsed_data/create_macro_info.hpp"
 #include "duckdb/parser/parsed_data/create_table_info.hpp"
-#include "duckdb/parser/parsed_data/create_view_info.hpp"
-#include "duckdb/parser/query_node/select_node.hpp"
-#include "duckdb/parser/statement/select_statement.hpp"
-#include "duckdb/function/table_macro_function.hpp"
 #include "duckdb/common/serializer/binary_deserializer.hpp"
 #include "duckdb/common/serializer/binary_serializer.hpp"
 #include "duckdb/common/serializer/memory_stream.hpp"
@@ -24,58 +19,19 @@ string QuantifiedCatalogTag() {
 	return string(QUANTIFIED_CATALOG_TAG, sizeof(QUANTIFIED_CATALOG_TAG) - 1);
 }
 
-template <class T>
-unique_ptr<T> LowerCatalogDefinition(const T &definition, const SerializationOptions &options) {
-	MemoryStream stream;
-	BinarySerializer::Serialize(definition, stream, options);
-	MemoryStream lowered(stream.GetData(), stream.GetPosition());
-	return BinaryDeserializer::Deserialize<T>(lowered);
-}
-
-bool SameTableMacroSignature(const MacroFunction &left, const MacroFunction &right) {
-	if (left.types != right.types || left.return_type != right.return_type ||
-	    !ParsedExpression::ListEquals(left.parameters, right.parameters) ||
-	    left.default_parameters.size() != right.default_parameters.size()) {
-		return false;
-	}
-	for (auto &parameter : left.default_parameters) {
-		auto match = right.default_parameters.find(parameter.first);
-		if (match == right.default_parameters.end() || !parameter.second->Equals(*match->second)) {
-			return false;
-		}
-	}
-	return true;
-}
-
 } // namespace
 
-InsertionOrderPreservingMap<string> CreateInfo::TagsForSerialization(Serializer &serializer) const {
-	auto result = tags;
-	const auto target = serializer.GetOptions().storage_compatibility;
-	if (target.CanPersistListQuantifier()) {
-		return result;
-	}
-	vector<optional_ptr<const MacroFunction>> deferred_macros;
-	if (type == CatalogType::VIEW_ENTRY) {
-		auto &view = Cast<CreateViewInfo>();
-		if (!view.query || !view.query->node || !SelectNode::NeedsQuantifiedListDefinition(*view.query->node)) {
-			return result;
-		}
-	} else if (type == CatalogType::TABLE_MACRO_ENTRY) {
-		for (auto &macro : Cast<CreateMacroInfo>().macros) {
-			if (macro->Cast<TableMacroFunction>().UseLegacySerialization()) {
-				deferred_macros.emplace_back(*macro);
-			}
-		}
-		if (deferred_macros.empty()) {
-			return result;
-		}
-	} else {
-		return result;
-	}
+InsertionOrderPreservingMap<string> CreateInfo::TagsForSerialization(Serializer &) const {
+	return tags;
+}
 
-	// Older readers preserve deferred macro names using the historical lowering, including its NULL behavior.
-	// Newer readers use this companion to restore the typed definition.
+void CreateInfo::RestoreQuantifiedCatalogDefinition(Deserializer &) {
+}
+
+InsertionOrderPreservingMap<string>
+CreateInfo::WithQuantifiedDefinition(Serializer &serializer, const std::function<void(Serializer &)> &write) const {
+	auto result = tags;
+	const auto &target = serializer.GetOptions().storage_compatibility;
 	MemoryStream stream;
 	SerializationOptions options;
 	options.storage_compatibility = StorageCompatibility::FromIndex(StorageVersion::V2_1_0);
@@ -83,23 +39,15 @@ InsertionOrderPreservingMap<string> CreateInfo::TagsForSerialization(Serializer 
 	payload.Begin();
 	payload.WriteProperty<CatalogType>(100, "type", type);
 	payload.WriteProperty<StorageVersion>(101, "target", target.GetStorageVersionCompatibility());
-	if (type == CatalogType::VIEW_ENTRY) {
-		auto &view = Cast<CreateViewInfo>();
-		payload.WriteProperty(102, "query", view.query);
-		payload.WriteProperty(103, "aliases", view.aliases);
-	} else {
-		payload.WriteProperty(104, "macros", deferred_macros);
-	}
+	write(payload);
 	payload.End();
 	result[QuantifiedCatalogTag()] =
 	    Blob::ToBase64(string_t(const_char_ptr_cast(stream.GetData()), NumericCast<uint32_t>(stream.GetPosition())));
 	return result;
 }
 
-void CreateInfo::RestoreQuantifiedCatalogDefinition(Deserializer &deserializer) {
-	if (type != CatalogType::VIEW_ENTRY && type != CatalogType::TABLE_MACRO_ENTRY) {
-		return;
-	}
+void CreateInfo::ReadQuantifiedDefinition(
+    Deserializer &deserializer, const std::function<void(Deserializer &, const SerializationOptions &)> &read) {
 	auto entry = tags.find(QuantifiedCatalogTag());
 	if (entry == tags.end()) {
 		return;
@@ -121,45 +69,7 @@ void CreateInfo::RestoreQuantifiedCatalogDefinition(Deserializer &deserializer) 
 	}
 	SerializationOptions portable;
 	portable.storage_compatibility = StorageCompatibility::FromIndex(storage_version);
-	if (type == CatalogType::VIEW_ENTRY) {
-		auto query = payload.ReadProperty<unique_ptr<SelectStatement>>(102, "query");
-		auto aliases = payload.ReadProperty<vector<Identifier>>(103, "aliases");
-		auto &view = Cast<CreateViewInfo>();
-		if (!query || !query->node || !view.query || !SelectNode::HasListQuantifier(*query->node)) {
-			throw SerializationException("Quantified catalog definition is missing its view query");
-		}
-		if (LowerCatalogDefinition(*query, portable)->Equals(*view.query)) {
-			view.query = std::move(query);
-			view.aliases = std::move(aliases);
-		}
-	} else {
-		auto macros = payload.ReadProperty<vector<unique_ptr<MacroFunction>>>(104, "macros");
-		vector<unique_ptr<MacroFunction>> lowered;
-		for (auto &macro : macros) {
-			if (!macro || macro->type != MacroType::TABLE_MACRO || !macro->Cast<TableMacroFunction>().query_node) {
-				throw SerializationException("Quantified catalog definition contains an invalid table macro");
-			}
-			lowered.push_back(LowerCatalogDefinition(*macro, portable));
-		}
-		// Match current overloads by AST because older writers may reorder unordered fields.
-		for (auto &macro : Cast<CreateMacroInfo>().macros) {
-			auto &query = macro->Cast<TableMacroFunction>().query_node;
-			if (!query) {
-				continue;
-			}
-			for (idx_t i = 0; i < lowered.size(); i++) {
-				if (!macros[i] || !SameTableMacroSignature(*lowered[i], *macro)) {
-					continue;
-				}
-				auto &lowered_query = lowered[i]->Cast<TableMacroFunction>().query_node;
-				if (!query->Equals(lowered_query.get())) {
-					continue;
-				}
-				macro = std::move(macros[i]);
-				break;
-			}
-		}
-	}
+	read(payload, portable);
 	payload.End();
 	if (stream.GetPosition() != stream.GetCapacity()) {
 		throw SerializationException("Quantified catalog definition has trailing data");

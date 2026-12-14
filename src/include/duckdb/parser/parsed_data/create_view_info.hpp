@@ -13,6 +13,7 @@
 
 #include "duckdb/common/enums/view_security_type.hpp"
 #include "duckdb/common/identifier.hpp"
+#include "duckdb/common/optionally_owned_ptr.hpp"
 namespace duckdb {
 class Parser;
 class SchemaCatalogEntry;
@@ -67,8 +68,11 @@ public:
 private:
 	CreateViewInfo(vector<Identifier> names, vector<Value> comments, identifier_map_t<Value> column_comments);
 
+	optionally_owned_ptr<const SelectStatement> QueryForSerialization(Serializer &serializer) const;
 	vector<Value> GetColumnCommentsList() const;
 	vector<Identifier> AliasesForSerialization(Serializer &serializer) const;
+	InsertionOrderPreservingMap<string> TagsForSerialization(Serializer &serializer) const override;
+	void RestoreQuantifiedCatalogDefinition(Deserializer &deserializer) override;
 };
 
 } // namespace duckdb

@@ -20,6 +20,7 @@
 
 namespace duckdb {
 struct AlterInfo;
+class SerializationOptions;
 
 struct CreateInfo : public ParseInfo {
 public:
@@ -105,8 +106,13 @@ public:
 	}
 
 protected:
-	InsertionOrderPreservingMap<string> TagsForSerialization(Serializer &serializer) const;
-	void RestoreQuantifiedCatalogDefinition(Deserializer &deserializer);
+	virtual InsertionOrderPreservingMap<string> TagsForSerialization(Serializer &serializer) const;
+	virtual void RestoreQuantifiedCatalogDefinition(Deserializer &deserializer);
+
+	InsertionOrderPreservingMap<string> WithQuantifiedDefinition(Serializer &serializer,
+	                                                             const std::function<void(Serializer &)> &write) const;
+	void ReadQuantifiedDefinition(Deserializer &deserializer,
+	                              const std::function<void(Deserializer &, const SerializationOptions &)> &read);
 
 	//! Qualified name of the created entry (catalog.schema.name)
 	QualifiedName qualified_name;

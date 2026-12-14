@@ -9,7 +9,6 @@
 #include "duckdb/function/table_macro_function.hpp"
 
 #include "duckdb/common/serializer/serializer.hpp"
-#include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/query_node/select_node.hpp"
 
 namespace duckdb {
@@ -30,20 +29,6 @@ unique_ptr<MacroFunction> TableMacroFunction::Copy() const {
 
 string TableMacroFunction::ToSQL() const {
 	return MacroFunction::ToSQL() + StringUtil::Format("TABLE (%s)", query_node->ToString());
-}
-
-bool TableMacroFunction::UseLegacySerialization() const {
-	if (!query_node) {
-		return false;
-	}
-	identifier_set_t parameter_names;
-	for (auto &parameter : parameters) {
-		parameter_names.insert(parameter->Cast<ColumnRefExpression>().GetColumnName());
-	}
-	for (auto &parameter : default_parameters) {
-		parameter_names.insert(parameter.first);
-	}
-	return SelectNode::NeedsQuantifiedMacroNames(*query_node, parameter_names);
 }
 
 optionally_owned_ptr<const QueryNode> TableMacroFunction::QueryForSerialization(Serializer &serializer) const {

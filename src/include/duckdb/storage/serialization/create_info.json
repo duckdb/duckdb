@@ -260,7 +260,9 @@
       {
         "id": 203,
         "name": "query",
-        "type": "SelectStatement*"
+        "type": "SelectStatement*",
+        "serialize_type": "optionally_owned_ptr<const SelectStatement>",
+        "serialize_property": "QueryForSerialization(serializer)"
       },
       {
         "id": 204,

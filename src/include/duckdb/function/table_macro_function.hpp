@@ -33,8 +33,6 @@ public:
 
 	void Serialize(Serializer &serializer) const override;
 	static unique_ptr<MacroFunction> Deserialize(Deserializer &deserializer);
-	//! Whether an older reader needs to derive a quantified projection name at bind time.
-	bool UseLegacySerialization() const;
 
 private:
 	optionally_owned_ptr<const QueryNode> QueryForSerialization(Serializer &serializer) const;

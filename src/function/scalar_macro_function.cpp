@@ -14,6 +14,8 @@
 #include "duckdb/function/macro_function.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/parsed_expression_iterator.hpp"
+#include "duckdb/parser/query_node/select_node.hpp"
+#include "duckdb/common/serializer/serializer.hpp"
 
 namespace duckdb {
 
@@ -47,6 +49,17 @@ string ScalarMacroFunction::ToSQL() const {
 	auto expression_copy = expression->Copy();
 	RemoveQualificationRecursive(expression_copy);
 	return MacroFunction::ToSQL() + StringUtil::Format("(%s)", expression_copy->ToString());
+}
+
+optionally_owned_ptr<const ParsedExpression>
+ScalarMacroFunction::ExpressionForSerialization(Serializer &serializer) const {
+	if (serializer.GetOptions().storage_compatibility.CanPersistListQuantifier() || !UseLegacySerialization()) {
+		return expression.get();
+	}
+	auto legacy_expression = expression->Copy();
+	SelectNode::LowerListQuantifiersForLegacyNames(legacy_expression);
+	unique_ptr<const ParsedExpression> result(std::move(legacy_expression));
+	return result;
 }
 
 } // namespace duckdb

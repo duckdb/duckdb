@@ -10,6 +10,13 @@ CREATE MACRO saved.quantified(x) AS TABLE
 SELECT * FROM summary((SELECT x = ANY([5]), x = ANY(NULL::INT[])))
 
 statement ok
+CREATE MACRO saved.inner_named(a, p := NULL) AS TABLE SELECT * FROM summary(p)
+
+statement ok
+CREATE MACRO saved.outer_named(x) AS TABLE
+SELECT * FROM saved.inner_named(1, p := (SELECT x = ANY([5]), x = ANY(NULL::INT[])))
+
+statement ok
 CREATE MACRO saved.aliased(x) AS TABLE
 SELECT * FROM summary((SELECT x = ANY(NULL::INT[]) AS answer))
 
@@ -17,6 +24,13 @@ query II
 SELECT "(5 = ANY(SELECT unnest(list_value(5))))",
        "(5 = ANY(SELECT unnest(CAST(NULL AS INTEGER[]))))"
 FROM saved.quantified(5)
+----
+true	NULL
+
+query II
+SELECT "(5 = ANY(SELECT unnest(list_value(5))))",
+       "(5 = ANY(SELECT unnest(CAST(NULL AS INTEGER[]))))"
+FROM saved.outer_named(5)
 ----
 true	NULL
 
@@ -33,6 +47,13 @@ query II
 SELECT "(5 = ANY(SELECT unnest(list_value(5))))",
        "(5 = ANY(SELECT unnest(CAST(NULL AS INTEGER[]))))"
 FROM saved.quantified(5)
+----
+true	NULL
+
+query II
+SELECT "(5 = ANY(SELECT unnest(list_value(5))))",
+       "(5 = ANY(SELECT unnest(CAST(NULL AS INTEGER[]))))"
+FROM saved.outer_named(5)
 ----
 true	NULL
 

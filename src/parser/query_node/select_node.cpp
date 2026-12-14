@@ -64,6 +64,10 @@ static void LowerQuantifiersForName(unique_ptr<ParsedExpression> &expr, bool mar
 	}
 }
 
+void SelectNode::LowerListQuantifiersForLegacyNames(unique_ptr<ParsedExpression> &expr) {
+	LowerQuantifiersForName(expr);
+}
+
 void SelectNode::LowerListQuantifiersForLegacyNames(QueryNode &query) {
 	ParsedExpressionIterator::EnumerateQueryNodeChildren(
 	    query, [](unique_ptr<ParsedExpression> &expr) { LowerQuantifiersForName(expr); });
@@ -150,6 +154,21 @@ static bool UsesExpandedExpressionName(const ParsedExpression &expr) {
 	return false;
 }
 
+void SelectNode::LowerNestedViewNames(QueryNode &query) {
+	// View aliases cover the output, but inner names must still bind before the aliases apply.
+	ParsedExpressionIterator::EnumerateNamedSelects(query, [&](SelectNode &select, idx_t) {
+		if (&select == &query) {
+			return;
+		}
+		for (auto &expr : select.select_list) {
+			if (!expr->HasAlias() && ContainsInScope(*expr, UsesExpandedExpressionName) &&
+			    ContainsListQuantifier(*expr)) {
+				LowerQuantifiersForName(expr);
+			}
+		}
+	});
+}
+
 static bool ReferencesMacroParameter(const ParsedExpression &expr, const identifier_set_t &parameters,
                                      vector<identifier_set_t> &lambda_parameters) {
 	if (expr.GetExpressionClass() == ExpressionClass::COLUMN_REF) {
@@ -201,8 +220,7 @@ static bool MayExpandProjection(const ParsedExpression &expr, const identifier_s
 	    expr, [](const ParsedExpression &child) { return child.GetExpressionClass() == ExpressionClass::STAR; });
 }
 
-bool SelectNode::NeedsQuantifiedMacroNames(QueryNode &query, const identifier_set_t &parameters) {
-	bool found = false;
+bool SelectNode::NeedsQuantifiedMacroNames(idx_t aliased_columns, const identifier_set_t &parameters) const {
 	vector<identifier_set_t> lambda_parameters;
 	const auto needs_expanded_name = [&](const ParsedExpression &expr) {
 		if (UsesExpandedExpressionName(expr)) {
@@ -217,24 +235,22 @@ bool SelectNode::NeedsQuantifiedMacroNames(QueryNode &query, const identifier_se
 		}
 		return false;
 	};
-	ParsedExpressionIterator::EnumerateNamedSelects(query, [&](const SelectNode &select, idx_t aliased_columns) {
-		for (idx_t i = 0; i < select.select_list.size() && !found; i++) {
-			auto &expr = select.select_list[i];
-			// Expansion can shift the positions covered by the enclosing alias list.
-			if (i < aliased_columns && MayExpandProjection(*expr, parameters)) {
-				aliased_columns = 0;
-			}
-			if (i < aliased_columns || expr->HasAlias() || !ContainsListQuantifier(*expr)) {
-				continue;
-			}
-			if (ContainsInScope(*expr, StarExpression::IsColumns)) {
-				found = ContainsInScope(*expr, needs_expanded_name);
-			} else {
-				found = ReferencesMacroParameter(*expr, parameters, lambda_parameters);
-			}
+	for (idx_t i = 0; i < select_list.size(); i++) {
+		auto &expr = *select_list[i];
+		// Expansion can shift the positions covered by the enclosing alias list.
+		if (i < aliased_columns && MayExpandProjection(expr, parameters)) {
+			aliased_columns = 0;
 		}
-	});
-	return found;
+		if (i < aliased_columns || expr.HasAlias() || !ContainsListQuantifier(expr)) {
+			continue;
+		}
+		if (ContainsInScope(expr, StarExpression::IsColumns)
+		        ? ContainsInScope(expr, needs_expanded_name)
+		        : ReferencesMacroParameter(expr, parameters, lambda_parameters)) {
+			return true;
+		}
+	}
+	return false;
 }
 
 optionally_owned_ptr<const vector<unique_ptr<ParsedExpression>>>

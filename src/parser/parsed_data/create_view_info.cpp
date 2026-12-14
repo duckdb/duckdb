@@ -7,10 +7,57 @@
 #include "duckdb/parser/statement/create_statement.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
 #include "duckdb/parser/query_node/select_node.hpp"
+#include "duckdb/parser/parsed_data/quantified_catalog.hpp"
 
 #include <algorithm>
 
 namespace duckdb {
+
+static bool NeedsViewCompanion(Serializer &serializer, const unique_ptr<SelectStatement> &query) {
+	return !serializer.GetOptions().storage_compatibility.CanPersistListQuantifier() && query && query->node &&
+	       SelectNode::NeedsQuantifiedListDefinition(*query->node);
+}
+
+static optionally_owned_ptr<const SelectStatement> LegacyViewQuery(const SelectStatement &query) {
+	auto copy = unique_ptr_cast<SQLStatement, SelectStatement>(query.Copy());
+	SelectNode::LowerNestedViewNames(*copy->node);
+	unique_ptr<const SelectStatement> result(std::move(copy));
+	return result;
+}
+
+optionally_owned_ptr<const SelectStatement> CreateViewInfo::QueryForSerialization(Serializer &serializer) const {
+	if (!NeedsViewCompanion(serializer, query)) {
+		return query.get();
+	}
+	return LegacyViewQuery(*query);
+}
+
+InsertionOrderPreservingMap<string> CreateViewInfo::TagsForSerialization(Serializer &serializer) const {
+	if (!NeedsViewCompanion(serializer, query)) {
+		return tags;
+	}
+	return WithQuantifiedDefinition(serializer, [&](Serializer &payload) {
+		payload.WriteProperty(102, "query", query);
+		payload.WriteProperty(103, "aliases", aliases);
+	});
+}
+
+void CreateViewInfo::RestoreQuantifiedCatalogDefinition(Deserializer &deserializer) {
+	ReadQuantifiedDefinition(deserializer, [&](Deserializer &payload, const SerializationOptions &portable) {
+		auto stored_query = payload.ReadProperty<unique_ptr<SelectStatement>>(102, "query");
+		auto stored_aliases = payload.ReadProperty<vector<Identifier>>(103, "aliases");
+
+		if (!stored_query || !stored_query->node || !query || !SelectNode::HasListQuantifier(*stored_query->node)) {
+			throw SerializationException("Quantified catalog definition is missing its view query");
+		}
+		auto legacy = LegacyViewQuery(*stored_query);
+		if (LowerCatalogDefinition(*legacy, portable)->Equals(*query) ||
+		    (!stored_query->Equals(*legacy) && LowerCatalogDefinition(*stored_query, portable)->Equals(*query))) {
+			query = std::move(stored_query);
+			aliases = std::move(stored_aliases);
+		}
+	});
+}
 
 vector<Identifier> CreateViewInfo::AliasesForSerialization(Serializer &serializer) const {
 	if (serializer.GetOptions().storage_compatibility.CanPersistListQuantifier() || !query ||
