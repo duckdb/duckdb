@@ -738,7 +738,7 @@ DUCKDB_V2_ERROR duckdb_v2_index_info_get_option_value(duckdb_v2_index_info_handl
 	*value = nullptr;
 	return WithErrorHandler(err, [&]() {
 		auto &option = GetIndexOption(*Convert(info), index, "duckdb_v2_index_info_get_option_value");
-		*value = Convert(new duckdb::Value(option.second));
+		*value = Convert(duckdb::Value(option.second));
 	});
 }
 
@@ -798,7 +798,7 @@ DUCKDB_V2_ERROR duckdb_v2_index_scan_keys_get_argument(duckdb_v2_index_scan_keys
 			throw duckdb::InvalidInputException(
 			    "Argument index out of bounds in duckdb_v2_index_scan_keys_get_argument");
 		}
-		*value = Convert(new duckdb::Value(arguments[argument_index]));
+		*value = Convert(duckdb::Value(arguments[argument_index]));
 	});
 }
 

@@ -1324,7 +1324,8 @@ duckdb_v2_data_source_partition_data_set_partition_value(duckdb_v2_data_source_p
 			    "Index out of bounds in duckdb_v2_data_source_partition_data_set_partition_value");
 		}
 		const auto &expected_type = (*args.in_column_types)[(*args.in_partition_columns)[index]];
-		const auto &actual = *Convert(value);
+		auto actual_ref = Convert(value);
+		const auto &actual = *actual_ref;
 		if (actual.type() != expected_type) {
 			throw duckdb::InvalidInputException(
 			    "duckdb_v2_data_source_partition_data_set_partition_value: expected type %s for the "

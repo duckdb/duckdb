@@ -145,7 +145,7 @@ DUCKDB_V2_ERROR duckdb_v2_function_bind_get_arg_value(duckdb_v2_function_bind_in
 	return WithErrorHandler(err, [&]() {
 		auto &bind_info = *Convert(info);
 		CheckArgIndex(bind_info, index, "duckdb_v2_function_bind_get_arg_value");
-		*value = Convert(new duckdb::Value(bind_info.GetArgValue(index)));
+		*value = Convert(duckdb::Value(bind_info.GetArgValue(index)));
 	});
 }
 

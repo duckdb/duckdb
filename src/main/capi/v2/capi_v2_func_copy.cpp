@@ -754,12 +754,12 @@ template <class INFO>
 static auto GetOptionValue(INFO &args, idx_t index, const char *function) -> duckdb_v2_value_handle {
 	const auto &values = *GetOption(args, index, function).second;
 	if (values.empty()) {
-		return Convert(new Value(Value::BOOLEAN(true)));
+		return Convert(Value::BOOLEAN(true));
 	}
 	if (values.size() == 1) {
-		return Convert(new Value(values[0]));
+		return Convert(Value(values[0]));
 	}
-	return Convert(new Value(Value::TUPLE(values)));
+	return Convert(Value::TUPLE(values));
 }
 
 } // namespace duckdb::capiv2

@@ -114,6 +114,11 @@ public:
 	inline const ValueInfo &GetValueInfo() const {
 		return *info_;
 	}
+	//! Gives up this value's reference to its info without releasing it - the reference must be taken back with
+	//! AdoptValueInfo. Used to hand values across an ABI boundary (e.g. the C API) without copying them.
+	DUCKDB_API const ValueInfo &ReleaseValueInfo() &&;
+	//! Creates a value that takes over a reference given up by ReleaseValueInfo
+	DUCKDB_API static Value AdoptValueInfo(const ValueInfo &info);
 	//! Whether the value is within the domain of its type (e.g. valid UTF-8, ENUM index within the dictionary)
 	DUCKDB_API bool IsValid() const;
 
@@ -377,10 +382,13 @@ private:
 	//! Shares "info"
 	explicit Value(rc_ptr<const ValueInfo> info) : info_(std::move(info)) {
 	}
-	//! The immortal info of a NULL of a type without parameters - created once per id
-	static const ValueInfo &GetBuiltinNullInfo(LogicalTypeId id);
+	struct BuiltinInfos;
+	//! The immortal infos shared by all values - creating them never allocates, so cannot fail
+	static const BuiltinInfos &GetBuiltinInfos() noexcept;
+	//! The immortal info of a NULL of a type without parameters, or nullptr for an invalid id
+	static const ValueInfo *TryGetBuiltinNullInfo(LogicalTypeId id) noexcept;
 	//! The immortal info of BOOLEAN true or false
-	static const ValueInfo &GetBuiltinBooleanInfo(bool value);
+	static const ValueInfo &GetBuiltinBooleanInfo(bool value) noexcept;
 	//! The info of a NULL of the given type
 	static rc_ptr<const ValueInfo> GetNullInfo(LogicalType type);
 

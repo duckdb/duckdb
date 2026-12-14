@@ -179,7 +179,10 @@ DUCKDB_V2_ERROR duckdb_v2_custom_option_set_default_value(duckdb_v2_custom_optio
                                                           duckdb_v2_error_info_handle *err) {
 	DUCKDB_CHECK_ARG(option);
 	DUCKDB_CHECK_ARG(value);
-	return WithErrorHandler(err, [&]() { Convert(option)->default_value = *Convert(value); });
+	return WithErrorHandler(err, [&]() {
+		auto v = Convert(value);
+		Convert(option)->default_value = *v;
+	});
 }
 
 DUCKDB_V2_ERROR duckdb_v2_custom_option_set_description(duckdb_v2_custom_option_handle option, const char *description,
@@ -240,7 +243,7 @@ DUCKDB_V2_ERROR duckdb_v2_custom_option_update_get_value(duckdb_v2_custom_option
 	DUCKDB_CHECK_ARG(info);
 	DUCKDB_CHECK_ARG(value);
 	*value = nullptr;
-	return WithErrorHandler(err, [&]() { *value = Convert(new duckdb::Value(Convert(info)->value)); });
+	return WithErrorHandler(err, [&]() { *value = Convert(duckdb::Value(Convert(info)->value)); });
 }
 
 DUCKDB_V2_ERROR duckdb_v2_custom_option_update_set_value(duckdb_v2_custom_option_update_info_handle info,

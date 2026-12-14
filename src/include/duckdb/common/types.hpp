@@ -502,6 +502,9 @@ private:
 	rc_ptr<const LogicalTypeInfo> type_info_; // NOLINT: allow this naming for legacy reasons
 
 private:
+	//! Builds its builtin values on top of the builtin type infos
+	friend class Value;
+
 	//! The immortal type info of a type without parameters - created once per id
 	DUCKDB_API static const LogicalTypeInfo &GetBuiltinTypeInfo(LogicalTypeId id);
 	//! The builtin info for an id, or nullptr for an invalid id - creating the builtins never allocates, so cannot fail

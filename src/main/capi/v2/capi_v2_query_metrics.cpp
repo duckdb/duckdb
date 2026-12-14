@@ -203,7 +203,7 @@ DUCKDB_V2_ERROR duckdb_v2_query_metrics_node_get_metric_value(duckdb_v2_query_me
 	*value = nullptr;
 	return WithErrorHandler(err, [&]() {
 		auto &metric = GetCheckedQueryMetric(*Convert(node), index, __func__);
-		*value = Convert(new duckdb::Value(metric.second));
+		*value = Convert(duckdb::Value(metric.second));
 	});
 }
 
@@ -220,7 +220,7 @@ DUCKDB_V2_ERROR duckdb_v2_query_metrics_node_get_metric(duckdb_v2_query_metrics_
 		auto key = Convert(name, name_length);
 		for (auto &metric : Convert(node)->metrics) {
 			if (metric.first == key) {
-				*value = Convert(new duckdb::Value(metric.second));
+				*value = Convert(duckdb::Value(metric.second));
 				*present = true;
 				return;
 			}

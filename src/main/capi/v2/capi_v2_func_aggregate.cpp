@@ -530,8 +530,10 @@ DUCKDB_V2_ERROR duckdb_v2_aggregate_function_set_generic_property(duckdb_v2_aggr
 	DUCKDB_CHECK_ARG(function);
 	DUCKDB_CHECK_STR_ARG(name, name_length);
 	DUCKDB_CHECK_ARG(value);
-	return WithErrorHandler(
-	    err, [&]() { SetGenericFunctionProperty(Convert(function)->properties, name, name_length, *Convert(value)); });
+	return WithErrorHandler(err, [&]() {
+		auto v = Convert(value);
+		SetGenericFunctionProperty(Convert(function)->properties, name, name_length, *v);
+	});
 }
 
 DUCKDB_V2_ERROR duckdb_v2_aggregate_function_get_generic_property(duckdb_v2_aggregate_function_handle function,

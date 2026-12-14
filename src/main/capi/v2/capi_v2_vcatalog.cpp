@@ -1621,7 +1621,7 @@ DUCKDB_V2_ERROR duckdb_v2_vcatalog_attach_get_option(duckdb_v2_vcatalog_attach_i
 		auto option = Convert(info)->FindOption(duckdb::string(Convert(name, name_length)));
 		*present = option != nullptr;
 		if (option) {
-			*value = Convert(new duckdb::Value(*option));
+			*value = Convert(duckdb::Value(*option));
 		}
 	});
 }

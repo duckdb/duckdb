@@ -1,16 +1,7 @@
 #include "test_capi_v2.hpp"
 
-#include "duckdb.h" // V1 C API: used only by the [v1_v2_bridge] cross-API parity pin.
-
 // ---------------------------------------------------------------------------
 // V2 value tests — primitive surface.
-//
-// Same identity-cast invariant as the logical_type bridge: both V1
-// duckdb_value and V2 duckdb_v2_value_handle are heap-allocated duckdb::Value
-// cast to void *. We rely on it to round-trip a V1-built fixture through V2
-// destroy in one place (the V1-built leaf test), the same way the
-// logical_type tests reuse V1 fixtures. If a wrapper is added later, this
-// file must change.
 //
 // Borrow contract being verified throughout: the string value_get_varchar and
 // value_get_blob hand back stays valid until value_destroy is called. That
@@ -19,13 +10,6 @@
 // ---------------------------------------------------------------------------
 
 namespace test_capi_v2 {
-namespace {
-
-duckdb_v2_value_handle V1ValueToV2(duckdb_value v) {
-	return reinterpret_cast<duckdb_v2_value_handle>(v);
-}
-
-} // namespace
 
 // ===========================================================================
 // Lifecycle: destroy null-safety
@@ -562,19 +546,6 @@ TEST_CASE("V2: BIT values are built from text and read as storage bytes", "[capi
 	auto storage = ConsumeBlob(v);
 	REQUIRE(storage.size() == 2);
 	REQUIRE(static_cast<uint8_t>(storage[0]) == 3);
-}
-
-TEST_CASE("V2: V1-built leaf values read through the typed getters", "[capi_v2][value][typed][v1_v2_bridge]") {
-	// Same identity-cast invariant as before: V1 and V2 value handles are
-	// both bare heap duckdb::Value.
-	auto v1_int = V1ValueToV2(duckdb_create_int64(-77));
-	REQUIRE(ConsumeValue<int64_t>(v1_int) == -77);
-	duckdb_v2_value_destroy(&v1_int);
-
-	const uint8_t blob_bytes[3] = {1, 0, 2};
-	auto v1_blob = V1ValueToV2(duckdb_create_blob(blob_bytes, 3));
-	REQUIRE(ConsumeBlob(v1_blob) == std::string("\x01\x00\x02", 3));
-	duckdb_v2_value_destroy(&v1_blob);
 }
 
 TEST_CASE("V2: value_to_string null handle / short buffer", "[capi_v2][value][to_string]") {

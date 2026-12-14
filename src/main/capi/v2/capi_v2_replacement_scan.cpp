@@ -236,7 +236,8 @@ DUCKDB_V2_ERROR duckdb_v2_replacement_scan_add_argument(duckdb_v2_replacement_sc
 	return WithErrorHandler(err, [&]() {
 		auto &args = *Convert(info);
 		args.RequireFunctionClaim("duckdb_v2_replacement_scan_add_argument");
-		args.out_arguments.push_back(*Convert(value));
+		auto v = Convert(value);
+		args.out_arguments.push_back(*v);
 	});
 }
 
@@ -250,8 +251,8 @@ DUCKDB_V2_ERROR duckdb_v2_replacement_scan_add_named_argument(duckdb_v2_replacem
 	return WithErrorHandler(err, [&]() {
 		auto &args = *Convert(info);
 		args.RequireFunctionClaim("duckdb_v2_replacement_scan_add_named_argument");
-		args.out_named_arguments.emplace_back(duckdb::Identifier(ConvertIdentifierName(name, name_length)),
-		                                      *Convert(value));
+		auto v = Convert(value);
+		args.out_named_arguments.emplace_back(duckdb::Identifier(ConvertIdentifierName(name, name_length)), *v);
 	});
 }
 

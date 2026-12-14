@@ -150,42 +150,53 @@ static const FixedValueData &FixedData(const Value &value) {
 //===--------------------------------------------------------------------===//
 // Value
 //===--------------------------------------------------------------------===//
-//! Stores a new immortal info in "entry", unless another thread stored one first - returns the stored info
-static const ValueInfo &StoreBuiltinInfo(atomic<const ValueInfo *> &entry, unique_ptr<ValueInfo> new_info) {
-	const ValueInfo *expected = nullptr;
-	if (!entry.compare_exchange_strong(expected, new_info.get())) {
-		return *expected;
-	}
-	return *new_info.release();
+static constexpr idx_t BUILTIN_NULL_INFO_COUNT = NumericLimits<uint8_t>::Maximum() + 1;
+
+struct Value::BuiltinInfos {
+	//! The NULL info for each type id - nullptr for an invalid id
+	const ValueInfo *nulls[BUILTIN_NULL_INFO_COUNT] = {};
+	//! The infos of BOOLEAN false and true
+	const ValueInfo *booleans[2] = {};
+	//! The infos are created in place, so creating them never allocates
+	alignas(ValueInfo) char null_storage[BUILTIN_NULL_INFO_COUNT][sizeof(ValueInfo)];
+	alignas(FixedValueInfo) char boolean_storage[2][sizeof(FixedValueInfo)];
+};
+
+const Value::BuiltinInfos &Value::GetBuiltinInfos() noexcept {
+	static const auto *builtins = []() noexcept {
+		// zero-initialized and never destroyed - values can still be destroyed during static destruction
+		static BuiltinInfos result;
+		for (idx_t i = 0; i < BUILTIN_NULL_INFO_COUNT; i++) {
+			auto type_info = LogicalType::TryGetBuiltinTypeInfo(static_cast<LogicalTypeId>(i));
+			if (!type_info) {
+				continue;
+			}
+			auto &info = *new (result.null_storage[i])
+			                 ValueInfo(ValueInfoType::NULL_VALUE_INFO, LogicalType::AdoptTypeInfo(*type_info));
+			info.SetImmortal();
+			result.nulls[i] = &info;
+		}
+		auto &boolean_type = *LogicalType::TryGetBuiltinTypeInfo(LogicalTypeId::BOOLEAN);
+		for (idx_t i = 0; i < 2; i++) {
+			FixedValueData data;
+			memset(static_cast<void *>(&data), 0, sizeof(FixedValueData));
+			data.boolean = i == 1;
+			ValueInfo &info =
+			    *new (result.boolean_storage[i]) FixedValueInfo(LogicalType::AdoptTypeInfo(boolean_type), data);
+			info.SetImmortal();
+			result.booleans[i] = &info;
+		}
+		return &result;
+	}();
+	return *builtins;
 }
 
-const ValueInfo &Value::GetBuiltinNullInfo(LogicalTypeId id) {
-	// zero-initialized and never destroyed - values can still be destroyed during static destruction
-	static atomic<const ValueInfo *> builtin_nulls[NumericLimits<uint8_t>::Maximum() + 1];
-	auto &entry = builtin_nulls[static_cast<uint8_t>(id)];
-	auto info = entry.load(std::memory_order_acquire);
-	if (info) {
-		return *info;
-	}
-	auto new_info = make_uniq<ValueInfo>(ValueInfoType::NULL_VALUE_INFO, LogicalType(id));
-	new_info->SetImmortal();
-	return StoreBuiltinInfo(entry, std::move(new_info));
+const ValueInfo *Value::TryGetBuiltinNullInfo(LogicalTypeId id) noexcept {
+	return GetBuiltinInfos().nulls[static_cast<uint8_t>(id)];
 }
 
-const ValueInfo &Value::GetBuiltinBooleanInfo(bool value) {
-	// zero-initialized and never destroyed - values can still be destroyed during static destruction
-	static atomic<const ValueInfo *> builtin_booleans[2];
-	auto &entry = builtin_booleans[value ? 1 : 0];
-	auto info = entry.load(std::memory_order_acquire);
-	if (info) {
-		return *info;
-	}
-	FixedValueData data;
-	memset(static_cast<void *>(&data), 0, sizeof(FixedValueData));
-	data.boolean = value;
-	auto new_info = make_uniq<FixedValueInfo>(LogicalType::BOOLEAN, data);
-	new_info->SetImmortal();
-	return StoreBuiltinInfo(entry, std::move(new_info));
+const ValueInfo &Value::GetBuiltinBooleanInfo(bool value) noexcept {
+	return *GetBuiltinInfos().booleans[value ? 1 : 0];
 }
 
 rc_ptr<const ValueInfo> Value::GetNullInfo(LogicalType type) {
@@ -193,7 +204,7 @@ rc_ptr<const ValueInfo> Value::GetNullInfo(LogicalType type) {
 		return make_rc<ValueInfo>(ValueInfoType::NULL_VALUE_INFO, std::move(type));
 	}
 	// immortal, so there is no reference to take
-	return rc_ptr<const ValueInfo>::adopt(&GetBuiltinNullInfo(type.id()));
+	return rc_ptr<const ValueInfo>::adopt(TryGetBuiltinNullInfo(type.id()));
 }
 
 Value::Value(LogicalType type) : info_(GetNullInfo(std::move(type))) {
@@ -245,7 +256,17 @@ Value::Value(std::string_view val) : info_(StringInfo(LogicalType::VARCHAR, stri
 }
 
 Value::Value(Value &&other) noexcept : info_(std::move(other.info_)) {
-	other.info_ = rc_ptr<const ValueInfo>::adopt(&GetBuiltinNullInfo(info_->type.id()));
+	other.info_ = rc_ptr<const ValueInfo>::adopt(TryGetBuiltinNullInfo(info_->type.id()));
+}
+
+const ValueInfo &Value::ReleaseValueInfo() && {
+	auto &result = *info_.release();
+	info_ = rc_ptr<const ValueInfo>::adopt(TryGetBuiltinNullInfo(result.type.id()));
+	return result;
+}
+
+Value Value::AdoptValueInfo(const ValueInfo &info) {
+	return Value(rc_ptr<const ValueInfo>::adopt(&info));
 }
 
 Value Value::MinimumValue(const LogicalType &type) {
