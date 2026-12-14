@@ -17,11 +17,7 @@
 #include "duckdb/catalog/catalog_entry/type_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/view_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/window_function_catalog_entry.hpp"
-#include "duckdb/catalog/default/default_coordinate_systems.hpp"
-#include "duckdb/catalog/default/default_functions.hpp"
-#include "duckdb/catalog/default/default_table_functions.hpp"
 #include "duckdb/catalog/default/default_types.hpp"
-#include "duckdb/catalog/default/default_views.hpp"
 #include "duckdb/catalog/dependency_list.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/database.hpp"
@@ -72,16 +68,11 @@ static void FindForeignKeyInformation(TableCatalogEntry &table, AlterForeignKeyT
 
 DuckSchemaEntry::DuckSchemaEntry(Catalog &catalog, CreateSchemaInfo &info,
                                  optional_ptr<SchemaCatalogEntry> parent_schema_p)
-    : SchemaCatalogEntry(catalog, info, parent_schema_p), schemas(catalog),
-      tables(catalog, catalog.IsSystemCatalog() ? make_uniq<DefaultViewGenerator>(catalog, *this) : nullptr),
-      indexes(catalog),
-      table_functions(catalog,
-                      catalog.IsSystemCatalog() ? make_uniq<DefaultTableFunctionGenerator>(catalog, *this) : nullptr),
-      copy_functions(catalog), pragma_functions(catalog),
-      functions(catalog, catalog.IsSystemCatalog() ? make_uniq<DefaultFunctionGenerator>(catalog, *this) : nullptr),
-      sequences(catalog), types(catalog, make_uniq<DefaultTypeGenerator>(catalog, *this)),
-      coordinate_systems(
-          catalog, catalog.IsSystemCatalog() ? make_uniq<DefaultCoordinateSystemGenerator>(catalog, *this) : nullptr) {
+    : SchemaCatalogEntry(catalog, info, parent_schema_p), schemas(catalog), tables(catalog), indexes(catalog),
+      table_functions(catalog), copy_functions(catalog), pragma_functions(catalog), functions(catalog),
+      sequences(catalog), types(catalog, make_uniq<DefaultTypeGenerator>(catalog, *this)), coordinate_systems(catalog) {
+	// the system catalog uses the non-transactional SystemSchemaEntry
+	D_ASSERT(!catalog.IsSystemCatalog());
 }
 
 unique_ptr<CatalogEntry> DuckSchemaEntry::Copy(ClientContext &context) const {
@@ -225,37 +216,7 @@ optional_ptr<CatalogEntry> DuckSchemaEntry::CreateFunction(CatalogTransaction tr
 			return nullptr;
 		}
 	}
-	unique_ptr<StandardEntry> function;
-	switch (info.type) {
-	case CatalogType::SCALAR_FUNCTION_ENTRY:
-		function = make_uniq_base<StandardEntry, ScalarFunctionCatalogEntry>(catalog, *this,
-		                                                                     info.Cast<CreateScalarFunctionInfo>());
-		break;
-	case CatalogType::TABLE_FUNCTION_ENTRY:
-		function = make_uniq_base<StandardEntry, TableFunctionCatalogEntry>(catalog, *this,
-		                                                                    info.Cast<CreateTableFunctionInfo>());
-		break;
-	case CatalogType::MACRO_ENTRY:
-	case CatalogType::TABLE_MACRO_ENTRY:
-		LegacyCase::Normalize(catalog, info);
-		function = MacroCatalogEntry::Create(catalog, *this, info.Cast<CreateMacroInfo>());
-		break;
-	case CatalogType::AGGREGATE_FUNCTION_ENTRY:
-		D_ASSERT(info.type == CatalogType::AGGREGATE_FUNCTION_ENTRY);
-		// create an aggregate function
-		function = make_uniq_base<StandardEntry, AggregateFunctionCatalogEntry>(
-		    catalog, *this, info.Cast<CreateAggregateFunctionInfo>());
-		break;
-	case CatalogType::WINDOW_FUNCTION_ENTRY:
-		D_ASSERT(info.type == CatalogType::WINDOW_FUNCTION_ENTRY);
-		// create a window function
-		function = make_uniq_base<StandardEntry, WindowFunctionCatalogEntry>(catalog, *this,
-		                                                                     info.Cast<CreateWindowFunctionInfo>());
-		break;
-	default:
-		throw InternalException("Unknown function type \"%s\"", CatalogTypeToString(info.type));
-	}
-	function->internal = info.internal;
+	auto function = CreateFunctionEntry(catalog, *this, info);
 	return AddEntry(transaction, std::move(function), info.on_conflict);
 }
 
