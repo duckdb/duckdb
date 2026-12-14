@@ -236,13 +236,19 @@ RadixHTSharedPressure RadixHTLocalSinkState::CheckSharedPressure(const RadixHTGl
 		return RadixHTSharedPressure::NONE;
 	}
 	// Deferral can buffer repeated payloads even when their aggregate states fit in memory.
-	// Use the same split between resident arenas and spilled data as ArenaDemand.
 	if (payload && live_memory->arena_bytes.load()) {
 		auto &buffer_manager = BufferManager::GetBufferManager(gstate.context);
 		const auto limit = buffer_manager.GetMaxSwap();
 		if (limit.IsValid()) {
+			// Only discount resident states when hits can be updated without buffering the entire chunk.
+			auto replay = current_demand - current_demand / RadixHTConfig::AGGREGATE_STATE_PRESSURE_DIVISOR;
+			for (const auto &aggregate : gstate.radix_ht.GetLayout().GetAggregates()) {
+				if (!aggregate.function.GetUpdateWithoutAllocationCallback()) {
+					replay = current_demand;
+					break;
+				}
+			}
 			const auto used = buffer_manager.GetUsedSwap();
-			const auto replay = current_demand - current_demand / RadixHTConfig::AGGREGATE_STATE_PRESSURE_DIVISOR;
 			if (used >= limit.GetIndex() || replay > limit.GetIndex() - used) {
 				return RadixHTSharedPressure::NONE;
 			}

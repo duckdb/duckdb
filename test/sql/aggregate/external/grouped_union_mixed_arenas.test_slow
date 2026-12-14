@@ -46,6 +46,24 @@ SELECT count(*), sum(length(fs)), sum(bit_count(b)) FROM (
 
 endloop
 
+# With count(*) the sink can buffer whole chunks. Tight disk space favors native updates, tight RAM needs replay.
+foreach memory_limit,temp_limit 768MB,288MB 512MB,4GB
+
+statement ok
+SET threads=2;
+SET memory_limit='{memory_limit}';
+SET max_temp_directory_size='{temp_limit}';
+
+query IIII
+SELECT count(*), sum(length(fs)), sum(bit_count(b)), sum(n) FROM (
+    SELECT k, first(s) AS fs, bitstring_agg((k % 4096)::INTEGER, 0, 4095) AS b, count(*) AS n
+    FROM scan_rows GROUP BY k
+) groups;
+----
+50000	6400000	50000	3200000
+
+endloop
+
 statement ok
 RESET max_temp_directory_size;
 
