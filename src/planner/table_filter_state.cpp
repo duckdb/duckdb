@@ -108,10 +108,6 @@ bool TableFilterCache::IsValidFor(const TableFilterState &state) const {
 	return identity && identity->valid && identity == state.cache_identity;
 }
 
-optional_idx TableFilterCache::GetSingleMatchingValueIndex() const {
-	return (!identity || identity->valid) ? single_matching_value_index : optional_idx();
-}
-
 bool TableFilterCache::CanSkipAll() const {
 	return (!identity || identity->valid) && CanSkipAllInternal();
 }
@@ -132,6 +128,22 @@ void TableFilterCache::Filter(const SelectionVector &values, SelectionVector &se
 		throw InternalException("Filter cache outlived its filter state");
 	}
 	FilterInternal(values, sel, count);
+}
+
+void TableFilterCache::FilterDictionary(const buffer_ptr<DictionaryEntry> &dictionary,
+                                        const SelectionVector &value_indices, idx_t vector_count, Vector &result,
+                                        SelectionVector &sel, idx_t &count) {
+	Filter(value_indices, sel, count);
+	if (count == 0) {
+		return;
+	}
+	if (single_matching_value_index.IsValid()) {
+		auto &values = dictionary->data;
+		ConstantVector::Reference(result, count_t(vector_count), values, single_matching_value_index.GetIndex(),
+		                          values.size());
+	} else {
+		result.Dictionary(dictionary, value_indices, vector_count);
+	}
 }
 
 void TableFilterCache::FilterConstant(idx_t value_index, idx_t &count) {

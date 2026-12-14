@@ -17,7 +17,6 @@
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/common/types/vector.hpp"
 #include "duckdb/common/vector.hpp"
-#include "duckdb/common/vector/constant_vector.hpp"
 #include "duckdb/common/vector/dictionary_vector.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector/unified_vector_format.hpp"
@@ -203,16 +202,8 @@ void DictionaryDecoder::Filter(uint8_t *defines, const idx_t read_count, Vector 
                                idx_t &approved_tuple_count) {
 	ReadIndices(defines, read_count, 0);
 	D_ASSERT(filter_cache);
-	const auto match_index = filter_cache->GetSingleMatchingValueIndex();
-	if (!match_index.IsValid()) {
-		result.Dictionary(dictionary, dictionary_selection_vector, read_count);
-	}
-	filter_cache->Filter(dictionary_selection_vector, sel, approved_tuple_count);
-	if (match_index.IsValid() && approved_tuple_count != 0) {
-		// Only the selected rows are consumed, and they all refer to this entry.
-		ConstantVector::Reference(result, count_t(read_count), dictionary->data, match_index.GetIndex(),
-		                          dictionary->data.size());
-	}
+	filter_cache->FilterDictionary(dictionary, dictionary_selection_vector, read_count, result, sel,
+	                               approved_tuple_count);
 }
 
 } // namespace duckdb
