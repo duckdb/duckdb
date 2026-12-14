@@ -23,7 +23,7 @@ static void RegisterRefusedMacro(Extension &extension, Context &context, const s
 	try {
 		extension.Register(macro);
 		context.Log(LogLevel::LOG_INFO, name + " registered", LOG_TYPE);
-	} catch (const Exception &ex) {
+	} catch (const std::exception &ex) {
 		context.Log(LogLevel::LOG_INFO, name + " refused: " + ex.what(), LOG_TYPE);
 	}
 }

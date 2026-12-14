@@ -1365,10 +1365,10 @@ public:
 		auto &result = *state;
 		config.options.enable_block_allocator = false;
 		config.allocator = make_uniq<Allocator>(
-		    [](PrivateAllocatorData *data, idx_t size) {
+		    [](PrivateAllocatorData *data, idx_t size) -> data_ptr_t {
 			    auto &failure = data->Cast<AggregateAllocationFailure>();
 			    if (size >= failure.minimum_size && failure.matches++ >= failure.allowed) {
-				    throw OutOfMemoryException("injected aggregate allocation failure");
+				    return nullptr;
 			    }
 			    return Allocator::DefaultAllocator().AllocateData(size);
 		    },
@@ -1495,7 +1495,7 @@ TEST_CASE("Failed aggregate repartition leaves partially copied states owned by 
 		failure.FailAfter(*fixture.con.context, fixture.Global().block_alloc_size, 1);
 		REQUIRE_THROWS_MATCHES(
 		    source.Repartition(*fixture.con.context, 0, 0, 1), std::exception,
-		    ExceptionMatches(ExceptionType::OUT_OF_MEMORY, Catch::Contains("injected aggregate allocation failure")));
+		    ExceptionMatches(ExceptionType::OUT_OF_MEMORY, Catch::Contains("Failed to allocate block")));
 		failure.Disable();
 		REQUIRE(source.Rows().Count() == group_count);
 		REQUIRE(counts->destructor_visits.load() == 0);
@@ -1663,6 +1663,10 @@ TEST_CASE("Abandoned aggregate blocks can be evicted before the next sink call",
 }
 
 TEST_CASE("Aggregate partition growth uses shared work without counting it twice", "[radix_ht_sink]") {
+	// Growing 64 hash tables without going external needs a memory limit above 2GB, out of reach for 32-bit
+	if (sizeof(void *) != 8) {
+		return;
+	}
 	const idx_t workers = 64;
 	RadixSinkFixture fixture("8GB", false, LogicalType::BIGINT, workers);
 	auto &global = fixture.Global();

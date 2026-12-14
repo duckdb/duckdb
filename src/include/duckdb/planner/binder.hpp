@@ -357,9 +357,17 @@ public:
 	static void CheckTrampolineStorageVersion(Catalog &catalog, const CreateMacroInfo &info);
 	SchemaCatalogEntry &BindCreateTriggerInfo(CreateTriggerInfo &info);
 
-	unique_ptr<BoundPragmaInfo> BindPragma(PragmaInfo &info, QueryErrorContext error_context);
+	unique_ptr<BoundPragmaInfo> BindPragma(const PragmaInfo &info, QueryErrorContext error_context);
 
 	BoundStatement Bind(TableRef &ref);
+
+	//! Remote binding: a statement that refers to a remote catalog is
+	//! pushed down into it. Called by the planner for the statement the binder is about to bind
+	void EnableRemoteBinding(const SQLStatement &statement);
+	//! The remote catalog a table reference resolves to using the binder's own name resolution, or nullptr
+	optional_ptr<Catalog> ResolveRemoteTable(BaseTableRef &ref);
+	//! Whether a remote resolves an unqualified name in this schema: its top-level default schema
+	static bool IsRemoteDefaultSchema(SchemaCatalogEntry &schema);
 
 	//! Generates an unused index for a table
 	TableIndex GenerateTableIndex();
@@ -515,6 +523,10 @@ private:
 	reference_set_t<CatalogEntry> bound_table_macros;
 	//! Used to retrieve CatalogEntry's
 	CatalogEntryRetriever entry_retriever;
+	//! Whether the next statement bound by this binder uses remote binding
+	bool remote_binding_enabled = false;
+	//! The statement that replaced a fully remote statement (kept alive while the plan is in use)
+	unique_ptr<SQLStatement> remote_statement;
 	//! Unnamed subquery index
 	idx_t unnamed_subquery_index = 1;
 	//! The number of innermost enclosing scopes that are lateral scopes of the FROM clause being bound
@@ -543,6 +555,9 @@ private:
 	BoundStatement BindWithReplacementScan(ClientContext &context, BaseTableRef &ref);
 
 	BoundStatement Bind(SelectStatement &stmt);
+	//! The statement that executes a fully remote statement remotely, or nullptr if the statement is bound as is.
+	//! Statements that are only partially remote are rewritten in place
+	unique_ptr<SQLStatement> TryRemoteStatement(SQLStatement &statement);
 	BoundStatement Bind(InsertStatement &stmt);
 	BoundStatement Bind(CopyStatement &stmt, CopyToType copy_to_type);
 	BoundStatement Bind(DeleteStatement &stmt);
@@ -573,7 +588,7 @@ private:
 	BoundStatement Bind(DisconnectStatement &stmt);
 	BoundStatement Bind(ExternalResourceStatement &stmt);
 	//! Bind + constant-fold a single EXTERNAL RESOURCE expression (a create param, or the REGISTER handle).
-	Value BindExternalResourceValue(unique_ptr<ParsedExpression> &expr);
+	Value BindExternalResourceValue(const ParsedExpression &expr);
 	//! Bind + constant-fold the create params of an EXTERNAL RESOURCE statement or clause.
 	void BindExternalResourceParams(case_insensitive_map_t<unique_ptr<ParsedExpression>> &parsed_params,
 	                                unordered_map<string, Value> &params);
