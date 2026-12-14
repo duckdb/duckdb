@@ -521,10 +521,15 @@ static bool TryResolveLoadRepository(DatabaseInstance &db, FileSystem &fs, const
 	return true;
 }
 
-//! Whether an extension with this install info was installed from exactly this repository. Sharing signing keys is not
-//! enough: core and core_nightly are different origins, and a custom path or unknown install has no repository
+//! Whether an extension with this install info was installed from exactly this repository.
 static bool InstalledFromRepository(const ExtensionInstallInfo &install_info, const ExtensionRepository &repository) {
-	if (install_info.mode != ExtensionInstallMode::REPOSITORY || install_info.repository_type != repository.type) {
+	if (install_info.mode != ExtensionInstallMode::REPOSITORY) {
+		return false;
+	}
+
+	bool installed_from_user_repository = install_info.repository_type == ExtensionRepositoryType::USER_PROVIDED;
+	bool is_user_repository = repository.type == ExtensionRepositoryType::USER_PROVIDED;
+	if (installed_from_user_repository != is_user_repository) {
 		return false;
 	}
 	if (!install_info.repository_name.empty()) {

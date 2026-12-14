@@ -1001,6 +1001,27 @@ TEST_CASE("Test that a loaded extension matches its repository by name and ident
 		REQUIRE_NO_FAIL(con.Query("LOAD " + name));
 		require_error(con, "LOAD " + name + " FROM core", "so it cannot also be loaded from repository 'core'");
 	}
+
+	SECTION("an install by the community url is an install from community") {
+		// an install by url records the repository it resolves to, with the default CORE type
+		{
+			auto db = stage_flat("li_cm", ExtensionInstallMode::REPOSITORY, "community",
+			                     ExtensionRepository::COMMUNITY_REPOSITORY_URL);
+			Connection con(*db);
+			REQUIRE_NO_FAIL(con.Query("LOAD " + name + " FROM community"));
+			REQUIRE_NO_FAIL(con.Query("LOAD " + name + " FROM community"));
+			require_error(con, "LOAD " + name + " FROM core", "is already loaded from repository 'community'");
+		}
+		// an https url resolves to no repository name, so only the url is recorded
+		{
+			auto db =
+			    stage_flat("li_ch", ExtensionInstallMode::REPOSITORY, "", "https://community-extensions.duckdb.org");
+			Connection con(*db);
+			REQUIRE_NO_FAIL(con.Query("LOAD " + name));
+			REQUIRE_NO_FAIL(con.Query("LOAD " + name + " FROM community"));
+			require_error(con, "LOAD " + name + " FROM core", "so it cannot also be loaded from repository 'core'");
+		}
+	}
 }
 
 // Copy a file into the reserved '.duckdb_extension' domain, as an install does
