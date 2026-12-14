@@ -268,11 +268,13 @@ static bool CastVarcharToJSON(Vector &source, Vector &result, idx_t count, CastP
 	auto &lstate = parameters.local_state->Cast<JSONFunctionLocalState>();
 	lstate.json_allocator->Reset();
 	auto alc = lstate.json_allocator->GetYYAlc();
+	JSONResetBySize reset(*lstate.json_allocator);
 
 	bool success = true;
 	UnaryExecutor::Execute<string_t, string_t>(source, result, count, [&](string_t input) -> optional<string_t> {
 		auto data = input.GetDataWriteable();
 		const auto length = input.GetSize();
+		reset.BeforeParse(length);
 
 		yyjson_read_err error;
 		auto doc = JSONCommon::ReadDocumentUnsafe(data, length, JSONCommon::READ_FLAG, alc, &error);

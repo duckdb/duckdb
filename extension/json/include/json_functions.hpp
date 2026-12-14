@@ -76,6 +76,29 @@ public:
 	shared_ptr<JSONAllocator> json_allocator;
 };
 
+//! Frees the documents parsed into a JSON allocator once their text adds up to RESET_SIZE.
+//! Only for functions whose results do not point into the parsed documents
+struct JSONResetBySize {
+public:
+	static constexpr idx_t RESET_SIZE = 65536;
+
+	explicit JSONResetBySize(JSONAllocator &allocator_p) : allocator(allocator_p) {
+	}
+
+	//! Call before parsing a document of the given size
+	void BeforeParse(idx_t size) {
+		parsed_size += size;
+		if (parsed_size > RESET_SIZE) {
+			allocator.Reset();
+			parsed_size = size;
+		}
+	}
+
+private:
+	JSONAllocator &allocator;
+	idx_t parsed_size = 0;
+};
+
 class JSONFunctions {
 public:
 	static vector<ScalarFunctionSet> GetScalarFunctions();
