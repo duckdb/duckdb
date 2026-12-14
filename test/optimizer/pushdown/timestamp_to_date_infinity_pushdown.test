@@ -70,3 +70,30 @@ query I
 select count(*) from ts_inf_extra where cast(t as date) = date '-infinity' or (t = timestamp '-infinity' and y = 1);
 ----
 1
+
+# Also cover timestamp_comparison without OR when statistics_propagation does not unwrap a 1-child AND
+statement ok
+create table log_tbl(i integer);
+
+query II
+with ins as (insert into log_tbl values (1) returning i)
+select t, cast(t as date) = date 'infinity' as p from ts_inf, ins order by t nulls last;
+----
+-infinity	false
+2025-01-01 00:00:00	false
+infinity	true
+NULL	NULL
+
+statement ok
+set disabled_optimizers = 'statistics_propagation';
+
+query II
+select t, cast(t as date) = date 'infinity' as p from ts_inf order by t nulls last;
+----
+-infinity	false
+2025-01-01 00:00:00	false
+infinity	true
+NULL	NULL
+
+statement ok
+reset disabled_optimizers;
