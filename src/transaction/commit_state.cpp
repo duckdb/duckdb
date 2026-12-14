@@ -144,7 +144,7 @@ void IndexDataRemover::Flush(DataTable &table, row_t *row_numbers, idx_t count) 
 	// data, hence the transaction cannot be guaranteed.
 	try {
 		table.RemoveFromIndexes(context, row_identifiers, count, removal_type, checkpoint_id,
-		                        VisibilityBound::Before(transaction.commit_id));
+		                        VisibilityBound::Before(transaction.commit_id), transaction.commit_id);
 	} catch (std::exception &ex) {
 		throw FatalException(ErrorData(ex).Message());
 	} catch (...) {
