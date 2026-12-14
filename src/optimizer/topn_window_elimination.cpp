@@ -277,6 +277,9 @@ unique_ptr<LogicalOperator> TopNWindowElimination::OptimizeInternal(unique_ptr<L
 		}
 	}
 	const bool used_late_materialization = late_mat_lhs != nullptr;
+	if (!used_late_materialization && params.keep_window_without_late_materialization) {
+		return op;
+	}
 	if (!AggregateKeepsZeroSign(window, aggregate_payload, params)) {
 		return op;
 	}
@@ -1045,6 +1048,7 @@ bool TopNWindowElimination::CanUseLateMaterialization(const LogicalWindow &windo
 			// If there is a join, we only allow late materialization if the projected output stems from a single table.
 			// However, we allow replacing references to join columns as they are equal to the other side by condition.
 			column_binding_map_t<ColumnBinding> replaceable_bindings;
+			column_binding_set_t non_identical_float_join_bindings;
 			for (auto &condition : join.conditions) {
 				// A condition that is not a left/right comparison has no bindings to replace
 				if (!condition.IsComparison()) {
@@ -1060,6 +1064,19 @@ bool TopNWindowElimination::CanUseLateMaterialization(const LogicalWindow &windo
 				ColumnBinding right_binding;
 				if (!ExtractSingleBinding(&condition.RightReference(), right_binding, true)) {
 					return false;
+				}
+				const auto &lhs_type = condition.GetLHS().GetReturnType();
+				const auto &rhs_type = condition.GetRHS().GetReturnType();
+				if (!lhs_type.EqualValuesAreIdentical() || !rhs_type.EqualValuesAreIdentical()) {
+					// Record refused FLOAT/DOUBLE keys whose struct-packed fallback would lose signed zeros.
+					if (TypeVisitor::Contains(lhs_type, LogicalTypeId::FLOAT) ||
+					    TypeVisitor::Contains(lhs_type, LogicalTypeId::DOUBLE) ||
+					    TypeVisitor::Contains(rhs_type, LogicalTypeId::FLOAT) ||
+					    TypeVisitor::Contains(rhs_type, LogicalTypeId::DOUBLE)) {
+						non_identical_float_join_bindings.insert(left_binding);
+						non_identical_float_join_bindings.insert(right_binding);
+					}
+					continue;
 				}
 
 				replaceable_bindings[left_binding] = right_binding;
@@ -1078,6 +1095,8 @@ bool TopNWindowElimination::CanUseLateMaterialization(const LogicalWindow &windo
 
 			bool all_left_replaceable = true;
 			bool all_right_replaceable = true;
+			bool all_left_replaceable_ignoring_float = true;
+			bool all_right_replaceable_ignoring_float = true;
 			for (const auto &projection : projections) {
 				const bool is_left = left_bindings.find(projection) != left_bindings.end();
 				if (!is_left && right_bindings.find(projection) == right_bindings.end()) {
@@ -1088,11 +1107,26 @@ bool TopNWindowElimination::CanUseLateMaterialization(const LogicalWindow &windo
 				}
 				if (is_left) {
 					all_left_replaceable = false;
+					if (non_identical_float_join_bindings.find(projection) == non_identical_float_join_bindings.end()) {
+						all_left_replaceable_ignoring_float = false;
+					}
 				} else {
 					all_right_replaceable = false;
+					if (non_identical_float_join_bindings.find(projection) == non_identical_float_join_bindings.end()) {
+						all_right_replaceable_ignoring_float = false;
+					}
 				}
 			}
 
+			// With every key substituted, the traversal would scan the left side if the right projections were
+			// replaceable, otherwise the right side. When a refused FLOAT/DOUBLE key takes that side away, falling
+			// back to struct-packed arg_min/arg_max loses signed zeros via sort-key encoding.
+			const bool substituted_scans_left = all_right_replaceable_ignoring_float;
+			const bool substituted_scans_right = !substituted_scans_left && all_left_replaceable_ignoring_float;
+			if ((substituted_scans_left && !all_right_replaceable) ||
+			    (substituted_scans_right && !all_left_replaceable)) {
+				params.keep_window_without_late_materialization = true;
+			}
 			if (!all_left_replaceable && !all_right_replaceable) {
 				// We cannot use late materialization by scanning a single table.
 				return false;
