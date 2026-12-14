@@ -674,7 +674,8 @@ void DuckTransactionManager::RollbackTransaction(ClientContext &, Transaction &t
 
 	DUCKDB_LOG(db.GetDatabase(), TransactionLogType, db, "Rollback", transaction.GetTransactionId());
 
-	// Roll back outside transaction_lock so concurrent readers and writers are not blocked.
+	// Roll back outside transaction_lock so concurrent transactions are not stalled; writers touching unreverted
+	// rows or catalog entries may still see normal optimistic write-write conflicts until rollback finishes.
 	ErrorData error = transaction.Rollback();
 
 	{
