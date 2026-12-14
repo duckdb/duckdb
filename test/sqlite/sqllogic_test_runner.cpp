@@ -679,9 +679,7 @@ RequireResult SQLLogicTestRunner::CheckRequire(SQLLogicParser &parser, const vec
 	}
 
 	if (param == "no_latest_storage") {
-#ifdef DUCKDB_LATEST_STORAGE
-		return RequireResult::MISSING;
-#elif defined(DUCKDB_ALTERNATIVE_VERIFY)
+#ifdef DUCKDB_ALTERNATIVE_VERIFY
 		//! ALTERNATIVE_VERIFY also forces latest storage
 		return RequireResult::MISSING;
 #else
@@ -725,6 +723,9 @@ RequireResult SQLLogicTestRunner::CheckRequire(SQLLogicParser &parser, const vec
 			return RequireResult::PRESENT;
 		}
 		return RequireResult::MISSING;
+	}
+	if (ExtensionHelper::IsBuiltInExtension(param)) {
+		return RequireResult::PRESENT;
 	}
 
 	bool excluded_from_autoloading = true;
