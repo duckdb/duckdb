@@ -169,7 +169,7 @@ private:
 	                           const TrampolineDomainScope &scope, const vector<idx_t> &domain_columns = {});
 	//! Wraps the observable predicates of a pushed-down correlated branch in a barrier, so that
 	//! filter pushdown does not evaluate them below the branch's wave restrictions
-	static void HoldBranchPredicatesAboveRestrictions(LogicalOperator &op);
+	static void HoldBranchPredicatesAboveRestrictions(LogicalOperator &op, TableIndex cte_index);
 	//! Restricts a read of a correlated CTE defined outside the innermost trampoline branch
 	//! to the wave's domains, also from the flattener of a subquery nested in the branch
 	void RestrictCorrelatedCTERef(unique_ptr<LogicalOperator> &plan, const vector<optional_idx> &positions);

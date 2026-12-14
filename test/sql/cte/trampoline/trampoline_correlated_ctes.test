@@ -250,6 +250,42 @@ SELECT o.k, q.n FROM (VALUES (1), (2)) o(k), LATERAL (
 ----
 1	1
 
+# an observable predicate over a plain table reads no restricted input, so it is not held: it runs on the same
+# table rows whichever outer rows are active, and still filters the scan below the join
+statement ok
+CREATE TABLE big AS SELECT range AS i, range::VARCHAR AS s FROM range(200000);
+
+query II
+EXPLAIN SELECT o.k, q.n FROM (VALUES (1), (2)) o(k), LATERAL (
+	WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT 1, o.k)
+		BRANCH 1: (SELECT 0, i FROM t JOIN big ON big.i = t.n WHERE CAST(big.s AS INTEGER) < 10)
+	) SELECT n FROM t
+) q;
+----
+physical_plan	<!REGEX>:.*__internal_barrier.*
+
+query II
+EXPLAIN SELECT o.k, q.n FROM (VALUES (1), (2)) o(k), LATERAL (
+	WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT 1, o.k)
+		BRANCH 1: (SELECT 0, i FROM t JOIN big ON big.i = t.n WHERE CAST(big.s AS INTEGER) < 10)
+	) SELECT n FROM t
+) q;
+----
+physical_plan	<REGEX>:.*Hash Join.*CAST\(s AS INTEGER\) < 10.*Seq Scan.*
+
+query II
+SELECT o.k, q.n FROM (VALUES (1), (2)) o(k), LATERAL (
+	WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT 1, o.k)
+		BRANCH 1: (SELECT 0, i FROM t JOIN big ON big.i = t.n WHERE CAST(big.s AS INTEGER) < 10)
+	) SELECT n FROM t
+) q ORDER BY ALL;
+----
+1	1
+2	2
+
 # a volatile predicate advances the sequence once per active domain (1 and 3), as the
 # per-row queries do
 statement ok

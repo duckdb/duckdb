@@ -1708,7 +1708,7 @@ FlattenDependentJoins::PushDownTrampoline(unique_ptr<LogicalOperator> &plan, boo
 		ColumnBindingRewrite::ApplyToChild(plan, branch_idx, std::move(old_bindings), branch_state.replacement_graph);
 		result.replacement_graph.Merge(branch_state.replacement_graph);
 		RestrictBranchFrontierScans(plan->children[branch_idx], *trampoline_domain_scope);
-		HoldBranchPredicatesAboveRestrictions(*plan->children[branch_idx]);
+		HoldBranchPredicatesAboveRestrictions(*plan->children[branch_idx], cte.table_index);
 	}
 	trampoline_domain_scope = std::move(saved_domain_scope);
 	RewriteCorrelatedBindings(*plan, cte_state);
@@ -1724,44 +1724,173 @@ FlattenDependentJoins::PushDownTrampoline(unique_ptr<LogicalOperator> &plan, boo
 	return result;
 }
 
-static void HoldPredicate(unique_ptr<Expression> &expr) {
-	if (expr && ExpressionBarrier::Required(*expr) && !ExpressionBarrier::Contains(*expr)) {
-		expr = ExpressionBarrier::Wrap(std::move(expr));
-	}
-}
+namespace {
 
-//! The wave restrictions of a correlated branch are joins, and filter pushdown may move a predicate
-//! below them, where it would also run for outer rows whose wave is empty. A barrier keeps an
-//! observable predicate (one that can throw, is volatile, or holds a subquery) above every join.
-//! A comparison join condition wraps its observable operand only: the condition stays a join key,
-//! and a filter the combiner derives from it (operand = constant) carries the barrier.
-void FlattenDependentJoins::HoldBranchPredicatesAboveRestrictions(LogicalOperator &op) {
-	switch (op.type) {
-	case LogicalOperatorType::LOGICAL_FILTER:
-		for (auto &expr : op.expressions) {
-			HoldPredicate(expr);
-		}
-		break;
-	case LogicalOperatorType::LOGICAL_ANY_JOIN:
-		HoldPredicate(op.Cast<LogicalAnyJoin>().condition);
-		break;
-	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
-	case LogicalOperatorType::LOGICAL_DELIM_JOIN:
-		for (auto &cond : op.Cast<LogicalComparisonJoin>().conditions) {
-			if (!cond.IsComparison()) {
-				HoldPredicate(cond.JoinExpressionReference());
-				continue;
+//! Finds the predicates of a pushed-down correlated branch that read a restricted input and holds the observable
+//! ones above the restrictions. Restricted inputs are the branch's wave, its frontier and the wave-derived domain
+//! feeds (references to the trampoline), correlated CTE reads and domain scans, and everything computed from them.
+class BranchPredicateHolder {
+public:
+	explicit BranchPredicateHolder(TableIndex cte_index_p) : cte_index(cte_index_p) {
+	}
+
+	//! Returns the output bindings of op that carry restricted data
+	column_binding_set_t Visit(LogicalOperator &op) {
+		if (op.type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE ||
+		    op.type == LogicalOperatorType::LOGICAL_TRAMPOLINE ||
+		    op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
+			// a reference to the CTE carries restricted data if its definition reads restricted data
+			if (ReadsRestricted(op)) {
+				tainted_ctes.insert(op.Cast<LogicalCTE>().table_index.index);
 			}
-			HoldPredicate(cond.LeftReference());
-			HoldPredicate(cond.RightReference());
 		}
-		break;
-	default:
-		break;
+		column_binding_set_t child_taint;
+		for (auto &child : op.children) {
+			for (auto &binding : Visit(*child)) {
+				child_taint.insert(binding);
+			}
+		}
+		HoldPredicates(op, child_taint);
+		return OutputTaint(op, child_taint);
 	}
-	for (auto &child : op.children) {
-		HoldBranchPredicatesAboveRestrictions(*child);
+
+private:
+	bool IsRestrictedRead(const LogicalOperator &op) const {
+		if (op.type == LogicalOperatorType::LOGICAL_DELIM_GET) {
+			return true;
+		}
+		if (op.type != LogicalOperatorType::LOGICAL_CTE_REF) {
+			return false;
+		}
+		auto &ref = op.Cast<LogicalCTERef>();
+		return ref.cte_index == cte_index || ref.correlated_columns > 0 || tainted_ctes.count(ref.cte_index.index) > 0;
 	}
+
+	bool ReadsRestricted(const LogicalOperator &op) const {
+		if (IsRestrictedRead(op)) {
+			return true;
+		}
+		for (auto &child : op.children) {
+			if (ReadsRestricted(*child)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	static bool References(const Expression &expr, const column_binding_set_t &taint) {
+		if (taint.empty()) {
+			return false;
+		}
+		bool found = false;
+		ExpressionIterator::VisitExpression<BoundColumnRefExpression>(expr, [&](const BoundColumnRefExpression &ref) {
+			found = found || (ref.Depth() == 0 && taint.count(ref.Binding()) > 0);
+		});
+		return found;
+	}
+
+	//! Whether evaluating the predicate depends on restricted data: it reads a restricted column, or it reads no
+	//! column at all, so filter pushdown may move it onto any input of the operator, a restricted one included
+	static bool DependsOnRestricted(const Expression &expr, const column_binding_set_t &taint) {
+		if (taint.empty()) {
+			return false;
+		}
+		bool reads_columns = false;
+		ExpressionIterator::VisitExpression<BoundColumnRefExpression>(
+		    expr, [&](const BoundColumnRefExpression &) { reads_columns = true; });
+		return !reads_columns || References(expr, taint);
+	}
+
+	static void Hold(unique_ptr<Expression> &expr, const column_binding_set_t &taint) {
+		if (expr && ExpressionBarrier::Required(*expr) && !ExpressionBarrier::Contains(*expr) &&
+		    DependsOnRestricted(*expr, taint)) {
+			expr = ExpressionBarrier::Wrap(std::move(expr));
+		}
+	}
+
+	//! A comparison join condition wraps its observable operand only: the condition stays a join key, and a filter
+	//! the combiner derives from it (operand = constant) carries the barrier
+	static void HoldPredicates(LogicalOperator &op, const column_binding_set_t &taint) {
+		switch (op.type) {
+		case LogicalOperatorType::LOGICAL_FILTER:
+			for (auto &expr : op.expressions) {
+				Hold(expr, taint);
+			}
+			break;
+		case LogicalOperatorType::LOGICAL_ANY_JOIN:
+			Hold(op.Cast<LogicalAnyJoin>().condition, taint);
+			break;
+		case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
+		case LogicalOperatorType::LOGICAL_DELIM_JOIN:
+			for (auto &cond : op.Cast<LogicalComparisonJoin>().conditions) {
+				if (!cond.IsComparison()) {
+					Hold(cond.JoinExpressionReference(), taint);
+					continue;
+				}
+				Hold(cond.LeftReference(), taint);
+				Hold(cond.RightReference(), taint);
+			}
+			break;
+		default:
+			break;
+		}
+	}
+
+	column_binding_set_t OutputTaint(LogicalOperator &op, const column_binding_set_t &child_taint) const {
+		column_binding_set_t result;
+		const bool restricted_read = IsRestrictedRead(op);
+		const auto own_tables = op.GetTableIndex();
+		for (auto &binding : op.GetColumnBindings()) {
+			// a binding of an input passes through, a binding of op itself is computed by it
+			const bool computed =
+			    std::find(own_tables.begin(), own_tables.end(), binding.table_index) != own_tables.end();
+			if (restricted_read || child_taint.count(binding) > 0 ||
+			    (computed && ComputesTaint(op, binding, child_taint))) {
+				result.insert(binding);
+			}
+		}
+		return result;
+	}
+
+	//! Whether a column computed by op from its input carries restricted data
+	static bool ComputesTaint(LogicalOperator &op, const ColumnBinding &binding, const column_binding_set_t &taint) {
+		if (taint.empty()) {
+			return false;
+		}
+		switch (op.type) {
+		case LogicalOperatorType::LOGICAL_PROJECTION: {
+			auto &proj = op.Cast<LogicalProjection>();
+			return binding.table_index == proj.table_index &&
+			       References(*proj.expressions[binding.column_index.GetIndex()], taint);
+		}
+		case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY: {
+			auto &aggr = op.Cast<LogicalAggregate>();
+			if (binding.table_index == aggr.group_index) {
+				return References(*aggr.groups[binding.column_index.GetIndex()], taint);
+			}
+			if (binding.table_index == aggr.aggregate_index) {
+				return References(*aggr.expressions[binding.column_index.GetIndex()], taint);
+			}
+			return true;
+		}
+		default:
+			// a column the operator adds may depend on any of its input rows
+			return true;
+		}
+	}
+
+	TableIndex cte_index;
+	unordered_set<idx_t> tainted_ctes;
+};
+
+} // namespace
+
+//! The wave restrictions of a correlated branch are joins, and filter pushdown may move a predicate below them,
+//! where it would also run for outer rows whose wave is empty. A barrier keeps an observable predicate (one that can
+//! throw, is volatile, or holds a subquery) that reads restricted data above every join. A predicate over plain
+//! tables only is left alone: it evaluates the same rows whichever outer rows are active.
+void FlattenDependentJoins::HoldBranchPredicatesAboveRestrictions(LogicalOperator &op, TableIndex cte_index) {
+	BranchPredicateHolder(cte_index).Visit(op);
 }
 
 //! Creates the domain feed of one decorrelated consumer. Ordinary decorrelation scans
