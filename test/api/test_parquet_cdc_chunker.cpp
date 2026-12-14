@@ -1,5 +1,11 @@
 #include "catch.hpp"
+#include "duckdb.hpp"
+#include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/common/serializer/binary_deserializer.hpp"
+#include "duckdb/common/serializer/binary_serializer.hpp"
+#include "duckdb/common/serializer/memory_stream.hpp"
 #include "writer/parquet_cdc_chunker.hpp"
+#include "writer/parquet_cdc_config.hpp"
 
 #include <cstring>
 #include <vector>
@@ -38,20 +44,23 @@ static std::vector<uint8_t> MakeValue(SplitMix64 &rng) {
 	return value;
 }
 
-static ParquetContentDefinedChunker::Options TestOptions() {
-	ParquetContentDefinedChunker::Options options;
-	options.min_chunk_size = 65536;
-	options.max_chunk_size = 262144;
-	options.norm_level = 0;
-	return options;
+struct TestChunkerOptions {
+	idx_t min_chunk_size = 65536;
+	idx_t max_chunk_size = 262144;
+	int32_t norm_level = 0;
+};
+
+static ParquetContentDefinedChunker MakeChunker(TestChunkerOptions options = {}) {
+	return ParquetContentDefinedChunker(
+	    ParquetCdcConfig::CalculateMask(options.min_chunk_size, options.max_chunk_size, options.norm_level),
+	    options.min_chunk_size, options.max_chunk_size);
 }
 
 //! The indices of the values that open a new chunk, feeding the whole stream in one run. When with_levels is
 //! set, every seventh value is a null: the definition level is hashed and no value bytes are, like the writer
 //! does for an OPTIONAL column.
 static std::vector<idx_t> FeedCuts(const std::vector<std::vector<uint8_t>> &values, bool with_levels) {
-	ParquetContentDefinedChunker chunker;
-	chunker.Reset(TestOptions());
+	auto chunker = MakeChunker();
 	std::vector<idx_t> cuts;
 	for (idx_t i = 0; i < values.size(); i++) {
 		const bool is_null = with_levels && (i % 7) == 3;
@@ -70,9 +79,15 @@ static std::vector<idx_t> FeedCuts(const std::vector<std::vector<uint8_t>> &valu
 
 } // namespace
 
-TEST_CASE("Parquet CDC chunker pins Arrow's default mask", "[parquet_cdc]") {
-	REQUIRE(ParquetContentDefinedChunker::CalculateMask(PARQUET_CDC_DEFAULT_MIN_CHUNK_SIZE,
-	                                                    PARQUET_CDC_DEFAULT_MAX_CHUNK_SIZE, 0) == (~uint64_t(0) << 49));
+TEST_CASE("Parquet CDC config pins Arrow's default mask", "[parquet_cdc]") {
+	// a default-constructed config is disabled and carries Arrow's default sizes
+	const ParquetCdcConfig defaults;
+	REQUIRE(!defaults.enabled);
+	REQUIRE(defaults.min_chunk_size == 256ULL * 1024ULL);
+	REQUIRE(defaults.max_chunk_size == 1024ULL * 1024ULL);
+	REQUIRE(defaults.norm_level == 0);
+	REQUIRE(ParquetCdcConfig::CalculateMask(defaults.min_chunk_size, defaults.max_chunk_size, defaults.norm_level) ==
+	        (~uint64_t(0) << 49));
 }
 
 TEST_CASE("Parquet CDC chunker cut positions are frozen", "[parquet_cdc]") {
@@ -107,8 +122,7 @@ TEST_CASE("Parquet CDC chunker state carries across segments", "[parquet_cdc]") 
 	const auto reference = FeedCuts(values, false);
 
 	// two segments with no Reset between them, as successive row groups of one column reach the chunker
-	ParquetContentDefinedChunker chunker;
-	chunker.Reset(TestOptions());
+	auto chunker = MakeChunker();
 	std::vector<idx_t> carried;
 	for (idx_t segment = 0; segment < 2; segment++) {
 		const idx_t begin = segment * (NUM_VALUES / 2);
@@ -124,11 +138,8 @@ TEST_CASE("Parquet CDC chunker state carries across segments", "[parquet_cdc]") 
 }
 
 TEST_CASE("Parquet CDC chunker maximum is a hard cut", "[parquet_cdc]") {
-	ParquetContentDefinedChunker chunker;
-	ParquetContentDefinedChunker::Options options;
-	options.min_chunk_size = 2048;
-	options.max_chunk_size = 4096;
-	chunker.Reset(options);
+	TestChunkerOptions options {2048, 4096, 0};
+	auto chunker = MakeChunker(options);
 
 	// identical values: whatever the hash does, no chunk may span more than max_chunk_size of value bytes
 	const std::vector<uint8_t> same(VAL_LEN, 'x');
@@ -149,11 +160,103 @@ TEST_CASE("Parquet CDC chunker maximum is a hard cut", "[parquet_cdc]") {
 	}
 }
 
-TEST_CASE("Parquet CDC chunker mask rejects unusable sizes", "[parquet_cdc]") {
-	REQUIRE_THROWS_AS(ParquetContentDefinedChunker::CalculateMask(1024, 1024, 0), BinderException);
-	REQUIRE_THROWS_AS(ParquetContentDefinedChunker::CalculateMask(2048, 1024, 0), BinderException);
+TEST_CASE("Parquet CDC config rejects unusable sizes", "[parquet_cdc]") {
+	REQUIRE_THROWS_AS(ParquetCdcConfig::CalculateMask(1024, 1024, 0), BinderException);
+	REQUIRE_THROWS_AS(ParquetCdcConfig::CalculateMask(2048, 1024, 0), BinderException);
 	// (min + max) / 2 - min below one gear-table run of bytes leaves no usable bits
-	REQUIRE_THROWS_AS(ParquetContentDefinedChunker::CalculateMask(8, 16, 0), BinderException);
+	REQUIRE_THROWS_AS(ParquetCdcConfig::CalculateMask(8, 16, 0), BinderException);
 	// raising norm_level below one bit is the same failure
-	REQUIRE_THROWS_AS(ParquetContentDefinedChunker::CalculateMask(65536, 262144, 14), BinderException);
+	REQUIRE_THROWS_AS(ParquetCdcConfig::CalculateMask(65536, 262144, 14), BinderException);
+}
+
+namespace {
+
+//! Stands in for the serialized bind data: the option reaches a prepared COPY statement as one nested
+//! ParquetCdcConfig property, exactly like this
+struct ConfigCarrier {
+	ParquetCdcConfig config;
+
+	void Serialize(Serializer &serializer) const {
+		serializer.WritePropertyWithDefault<ParquetCdcConfig>(100, "config", config, ParquetCdcConfig());
+	}
+
+	static unique_ptr<ConfigCarrier> Deserialize(Deserializer &deserializer) {
+		auto result = make_uniq<ConfigCarrier>();
+		deserializer.ReadPropertyWithExplicitDefault<ParquetCdcConfig>(100, "config", result->config,
+		                                                               ParquetCdcConfig());
+		return result;
+	}
+};
+
+} // namespace
+
+TEST_CASE("Parquet CDC config parses COPY option values", "[parquet_cdc]") {
+	// the writer's absolute page cap, PrimitiveColumnWriter::MAX_UNCOMPRESSED_PAGE_SIZE
+	const idx_t page_limit = 104857600ULL;
+
+	auto on = ParquetCdcConfig::Parse(Value::BOOLEAN(true), page_limit);
+	REQUIRE(on.enabled);
+	REQUIRE(on.min_chunk_size == ParquetCdcConfig().min_chunk_size);
+	REQUIRE(on.max_chunk_size == ParquetCdcConfig().max_chunk_size);
+	REQUIRE(on.norm_level == ParquetCdcConfig().norm_level);
+
+	auto off = ParquetCdcConfig::Parse(Value::BOOLEAN(false), page_limit);
+	REQUIRE(!off.enabled);
+	REQUIRE(off == ParquetCdcConfig());
+
+	REQUIRE_THROWS_AS(ParquetCdcConfig::Parse(Value(), page_limit), BinderException);
+
+	// the struct form arrives from SQL, where the option is folded into a STRUCT value
+	DuckDB db;
+	Connection connection(db);
+	const auto parse = [&](const string &sql) {
+		return connection.Query("SELECT " + sql)->Fetch()->GetValue(0, 0);
+	};
+
+	auto sized = ParquetCdcConfig::Parse(parse("{'min_chunk_size': 65536, 'max_chunk_size': '256KiB'}"), page_limit);
+	REQUIRE(sized.enabled);
+	REQUIRE(sized.min_chunk_size == 65536);
+	REQUIRE(sized.max_chunk_size == 262144);
+	REQUIRE(sized.norm_level == ParquetCdcConfig().norm_level);
+
+	auto norm = ParquetCdcConfig::Parse(parse("{'norm_level': 3}"), page_limit);
+	REQUIRE(norm.enabled);
+	REQUIRE(norm.min_chunk_size == ParquetCdcConfig().min_chunk_size);
+	REQUIRE(norm.max_chunk_size == ParquetCdcConfig().max_chunk_size);
+	REQUIRE(norm.norm_level == 3);
+
+	REQUIRE_THROWS_AS(ParquetCdcConfig::Parse(parse("{'min_chunk_size': 1024, 'max_chunk_size': 1024}"), page_limit),
+	                  BinderException);
+	REQUIRE_THROWS_AS(
+	    ParquetCdcConfig::Parse(parse("{'min_chunk_size': '64KB', 'max_chunk_size': '63KB'}"), page_limit),
+	    BinderException);
+	REQUIRE_THROWS_AS(ParquetCdcConfig::Parse(parse("{'nope': 1}"), page_limit), BinderException);
+	REQUIRE_THROWS_AS(ParquetCdcConfig::Parse(parse("{'min_chunk_size': 100000000000}"), page_limit), BinderException);
+	// a scalar that is neither boolean nor a struct
+	REQUIRE_THROWS(ParquetCdcConfig::Parse(Value("banana"), page_limit));
+}
+
+TEST_CASE("Parquet CDC config round-trips through the bind data serialization", "[parquet_cdc]") {
+	Allocator allocator;
+	MemoryStream stream(allocator);
+	SerializationOptions options;
+
+	ConfigCarrier in;
+	in.config = ParquetCdcConfig::Parse(Value::BOOLEAN(true), 104857600ULL);
+	in.config.min_chunk_size = 65536;
+	in.config.max_chunk_size = 262144;
+	in.config.norm_level = 2;
+
+	BinarySerializer::Serialize(in, stream, options);
+	stream.Rewind();
+	auto out_ptr = BinaryDeserializer::Deserialize<ConfigCarrier>(stream);
+	REQUIRE(out_ptr->config == in.config);
+
+	// a disabled config serializes as its default and comes back the same
+	ConfigCarrier off;
+	stream.Rewind();
+	BinarySerializer::Serialize(off, stream, options);
+	stream.Rewind();
+	auto out_off = BinaryDeserializer::Deserialize<ConfigCarrier>(stream);
+	REQUIRE(out_off->config == ParquetCdcConfig());
 }

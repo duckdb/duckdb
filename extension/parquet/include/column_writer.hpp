@@ -206,20 +206,6 @@ public:
 	virtual void Prepare(ColumnWriterState &state, ColumnWriterState *parent, Vector &vector, idx_t count,
 	                     bool vector_can_span_multiple_pages) = 0;
 
-	//! Content-defined chunking: whether this writer's values get cut by content, and rolling the chunker
-	//! over one chunk exactly as Prepare would, returning the value indices opening a new page, writing
-	//! nothing. ParquetCdcScan::Scan is the only caller of the second, and the only thing that rolls a chunker.
-	virtual bool CutsByContent() const {
-		return false;
-	}
-	virtual vector<idx_t> RollCdcChunk(Vector &vector, idx_t count) {
-		return {};
-	}
-	//! Hand this column's write state the row-group-relative cut positions, borrowed for the duration of
-	//! preparing one row group. Nothing outside a writer that cuts by content looks at them.
-	virtual void SetContentDefinedCuts(ColumnWriterState &state, const vector<idx_t> *cut_positions) const {
-	}
-
 	virtual void BeginWrite(ColumnWriterState &state) = 0;
 	virtual void Write(ColumnWriterState &state, Vector &vector, idx_t count) = 0;
 	virtual void PrepareWrite(ColumnWriterState &state) = 0;

@@ -74,14 +74,6 @@ static PageWriteInformation CreateDictionaryPageWriteInformation(idx_t uncompres
 PrimitiveColumnWriter::PrimitiveColumnWriter(ParquetWriter &writer, ParquetColumnSchema &&column_schema,
                                              vector<Identifier> schema_path)
     : ColumnWriter(writer, std::move(column_schema), std::move(schema_path)) {
-	cdc_cut_pages = writer.ContentDefinedChunking();
-	if (cdc_cut_pages) {
-		ParquetContentDefinedChunker::Options options;
-		options.min_chunk_size = writer.CdcMinChunkSize();
-		options.max_chunk_size = writer.CdcMaxChunkSize();
-		options.norm_level = writer.CdcNormLevel();
-		cdc_chunker.Reset(options);
-	}
 }
 
 unique_ptr<ColumnWriterState> PrimitiveColumnWriter::InitializeWriteState(duckdb_parquet::RowGroup &row_group) {
@@ -108,9 +100,15 @@ unique_ptr<ColumnWriterPageState> PrimitiveColumnWriter::InitializePageState(Pri
 void PrimitiveColumnWriter::FlushPageState(WriteStream &temp_writer, ColumnWriterPageState *state) {
 }
 
-//! The types that get content-defined boundaries, and the bytes they are hashed as, are in
-//! writer/parquet_cdc_chunker.hpp - both are Arrow's, so that a column cut here and the same column cut by an
-//! Arrow writer land between the same values.
+//! The one way a new page opens on the current one: it starts after the rows the current page holds.
+//! Both the content-defined boundaries and the page size limit go through this.
+static void OpenPage(ColumnWriterState &state_p, reference<PageInformation> &page_info_ref) {
+	auto &state = state_p.Cast<PrimitiveColumnWriterState>();
+	PageInformation new_info;
+	new_info.offset = page_info_ref.get().offset + page_info_ref.get().row_count;
+	state.page_info.push_back(new_info);
+	page_info_ref = state.page_info.back();
+}
 
 void PrimitiveColumnWriter::Prepare(ColumnWriterState &state_p, ColumnWriterState *parent, Vector &vector, idx_t count,
                                     bool vector_can_span_multiple_pages) {
@@ -131,10 +129,9 @@ void PrimitiveColumnWriter::Prepare(ColumnWriterState &state_p, ColumnWriterStat
 	const bool check_parent_empty = parent && !parent->is_empty.empty();
 	// Content-defined boundaries are only applied to top-level columns. A column under a list or a struct has its
 	// page membership entangled with the parent's level/`is_empty` bookkeeping, and Arrow cuts those at record
-	// boundaries (repetition level 0) rather than per value, which this loop does not track.
-	const bool cut_by_content = CutsByContent() && parent == nullptr;
-	const duckdb::vector<idx_t> *cuts = nullptr;
-	idx_t cut_pos = 0;
+	// boundaries (repetition level 0) rather than per value, which this loop does not track. The cursor is bound
+	// by ParquetCdc for exactly the columns whose pages this row group cuts by content.
+	const bool cut_by_content = parent == nullptr && state.cdc_cuts.Active();
 	idx_t row_offset = 0;
 	if (!cut_by_content && !check_parent_empty && validity.CannotHaveNull() &&
 	    TypeIsConstantSize(vector.GetType().InternalType()) &&
@@ -145,19 +142,10 @@ void PrimitiveColumnWriter::Prepare(ColumnWriterState &state_p, ColumnWriterStat
 		page_info.row_count += vcount;
 		page_info.estimated_page_size += GetRowSize(vector, vector_index, state) * vcount;
 	} else {
-		// A nullable column's definition levels are part of what the chunker sees, exactly as they are in Arrow -
-		// which means a null moves the hash, so null density shifts boundaries - and a non-nullable column has no
-		// levels to feed, in Arrow either. The chunker is never rolled here: ParquetCdcScan rolled it through this
-		// chunk in file order and the cut positions below are its answers.
+		// The chunker is never rolled here: ParquetCdc rolled it through this row group in file order and the
+		// cut positions below are its answers.
 		if (cut_by_content) {
-			if (!state.cdc_cut_positions) {
-				// preparation only ever happens from the cuts taken for this row group
-				throw InternalException("Preparing a content-defined column without its page cuts");
-			}
-			cuts = state.cdc_cut_positions;
-			cut_pos = state.cdc_cut_idx;
-			row_offset = state.cdc_row_offset;
-			D_ASSERT(cut_pos <= cuts->size());
+			row_offset = state.cdc_cuts.RowsSeen();
 		}
 		for (idx_t i = 0; i < vcount; i++) {
 			if (check_parent_empty && parent->is_empty[parent_index + i]) {
@@ -171,23 +159,14 @@ void PrimitiveColumnWriter::Prepare(ColumnWriterState &state_p, ColumnWriterStat
 			// its chunker hands back chunks as [previous boundary, this level), boundary value included in the
 			// chunk after. Matching it is not a detail - a value counted on one side and not the other moves every
 			// following page's first value, which is the whole thing this is trying to keep still.
-			bool cut_before = false;
-			if (cuts) {
-				cut_before = cut_pos < cuts->size() && (*cuts)[cut_pos] == row_offset + i;
-				if (cut_before) {
-					cut_pos++;
-				}
-			}
+			const bool cut_before = cut_by_content && state.cdc_cuts.CutAt(row_offset + i);
 			// a vector that cannot span multiple pages stays on the page it started on, and a page that is still
 			// empty is already at a boundary: the writer erases an empty page only at the end of the row group, so
 			// opening a second one here would leave a hole in the middle of it. This is the one case where a
 			// boundary goes unmatched, and it needs a single value bigger than max_chunk_size to happen - Arrow
 			// emits a zero-level chunk for it, which is not something this writer can represent.
 			if (cut_before && page_info_ref.get().row_count > 0 && (vector_can_span_multiple_pages || i == 0)) {
-				PageInformation new_info;
-				new_info.offset = page_info_ref.get().offset + page_info_ref.get().row_count;
-				state.page_info.push_back(new_info);
-				page_info_ref = state.page_info.back();
+				OpenPage(state, page_info_ref);
 			}
 			auto &page_info = page_info_ref.get();
 			page_info.row_count++;
@@ -202,117 +181,14 @@ void PrimitiveColumnWriter::Prepare(ColumnWriterState &state_p, ColumnWriterStat
 				page_info.null_count++;
 			}
 			if (cut_after && (vector_can_span_multiple_pages || i == 0)) {
-				PageInformation new_info;
-				new_info.offset = page_info.offset + page_info.row_count;
-				state.page_info.push_back(new_info);
-				page_info_ref = state.page_info.back();
+				OpenPage(state, page_info_ref);
 			}
 			vector_index++;
 		}
-	}
-	if (parent == nullptr && state.cdc_cut_positions) {
-		state.cdc_cut_idx = cut_pos;
-		state.cdc_row_offset = row_offset + vcount;
-	}
-}
-
-template <typename T>
-static void RollCdcFixedWidthValues(ParquetContentDefinedChunker &chunker, Vector &input, idx_t count,
-                                    uint16_t max_define, vector<idx_t> &cuts) {
-	auto values = input.Values<T>();
-	const bool feed_levels = max_define > 0;
-	for (idx_t i = 0; i < count; i++) {
-		auto entry = values[i];
-		const bool is_valid = entry.IsValid();
-		if (feed_levels) {
-			chunker.RollLevel(is_valid ? max_define : static_cast<uint16_t>(max_define - 1));
-		}
-		if (is_valid) {
-			chunker.RollFixedWidth(entry.GetValue());
-		}
-		if (chunker.NeedNewChunk()) {
-			cuts.push_back(i);
+		if (cut_by_content) {
+			state.cdc_cuts.AdvanceRows(vcount);
 		}
 	}
-}
-
-static void RollCdcStringValues(ParquetContentDefinedChunker &chunker, Vector &input, idx_t count, uint16_t max_define,
-                                vector<idx_t> &cuts) {
-	auto values = input.Values<string_t>();
-	const bool feed_levels = max_define > 0;
-	for (idx_t i = 0; i < count; i++) {
-		auto entry = values[i];
-		const bool is_valid = entry.IsValid();
-		if (feed_levels) {
-			chunker.RollLevel(is_valid ? max_define : static_cast<uint16_t>(max_define - 1));
-		}
-		if (is_valid) {
-			auto &value = entry.GetValue();
-			chunker.RollBytes(const_data_ptr_cast(value.GetData()), value.GetSize());
-		}
-		if (chunker.NeedNewChunk()) {
-			cuts.push_back(i);
-		}
-	}
-}
-
-vector<idx_t> PrimitiveColumnWriter::RollCdcChunk(Vector &vector, idx_t count) {
-	duckdb::vector<idx_t> cuts;
-	D_ASSERT(ParquetCdcSupportedType(vector.GetType()));
-	const auto max_define = static_cast<uint16_t>(MaxDefine());
-	switch (vector.GetType().id()) {
-	case LogicalTypeId::BOOLEAN:
-		RollCdcFixedWidthValues<bool>(cdc_chunker, vector, count, max_define, cuts);
-		break;
-	case LogicalTypeId::TINYINT:
-		RollCdcFixedWidthValues<int8_t>(cdc_chunker, vector, count, max_define, cuts);
-		break;
-	case LogicalTypeId::SMALLINT:
-		RollCdcFixedWidthValues<int16_t>(cdc_chunker, vector, count, max_define, cuts);
-		break;
-	case LogicalTypeId::INTEGER:
-		RollCdcFixedWidthValues<int32_t>(cdc_chunker, vector, count, max_define, cuts);
-		break;
-	case LogicalTypeId::BIGINT:
-		RollCdcFixedWidthValues<int64_t>(cdc_chunker, vector, count, max_define, cuts);
-		break;
-	case LogicalTypeId::UTINYINT:
-		RollCdcFixedWidthValues<uint8_t>(cdc_chunker, vector, count, max_define, cuts);
-		break;
-	case LogicalTypeId::USMALLINT:
-		RollCdcFixedWidthValues<uint16_t>(cdc_chunker, vector, count, max_define, cuts);
-		break;
-	case LogicalTypeId::UINTEGER:
-		RollCdcFixedWidthValues<uint32_t>(cdc_chunker, vector, count, max_define, cuts);
-		break;
-	case LogicalTypeId::UBIGINT:
-		RollCdcFixedWidthValues<uint64_t>(cdc_chunker, vector, count, max_define, cuts);
-		break;
-	case LogicalTypeId::FLOAT:
-		RollCdcFixedWidthValues<float>(cdc_chunker, vector, count, max_define, cuts);
-		break;
-	case LogicalTypeId::DOUBLE:
-		RollCdcFixedWidthValues<double>(cdc_chunker, vector, count, max_define, cuts);
-		break;
-	case LogicalTypeId::DATE:
-		RollCdcFixedWidthValues<int32_t>(cdc_chunker, vector, count, max_define, cuts);
-		break;
-	case LogicalTypeId::TIMESTAMP:
-	case LogicalTypeId::TIMESTAMP_SEC:
-	case LogicalTypeId::TIMESTAMP_MS:
-	case LogicalTypeId::TIMESTAMP_NS:
-	case LogicalTypeId::TIMESTAMP_TZ:
-	case LogicalTypeId::TIMESTAMP_TZ_NS:
-		RollCdcFixedWidthValues<int64_t>(cdc_chunker, vector, count, max_define, cuts);
-		break;
-	case LogicalTypeId::VARCHAR:
-	case LogicalTypeId::BLOB:
-		RollCdcStringValues(cdc_chunker, vector, count, max_define, cuts);
-		break;
-	default:
-		throw InternalException("RollCdcChunk called for unsupported type %s", vector.GetType().ToString());
-	}
-	return cuts;
 }
 
 duckdb_parquet::Encoding::type PrimitiveColumnWriter::GetEncoding(PrimitiveColumnWriterState &state) {

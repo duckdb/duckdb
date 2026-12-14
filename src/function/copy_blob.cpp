@@ -128,8 +128,8 @@ struct WriteBlobPreparedBatch final : public PreparedBatchData {
 };
 
 unique_ptr<PreparedBatchData> WriteBlobPrepareBatch(ClientContext &context, FunctionData &bind_data,
-                                                    GlobalFunctionData &gstate,
-                                                    unique_ptr<ColumnDataCollection> collection) {
+                                                    GlobalFunctionData &gstate, CopyBatch batch) {
+	auto collection = std::move(batch.collection);
 	auto result = make_uniq<WriteBlobPreparedBatch>();
 
 	for (auto &chunk : collection->Chunks()) {

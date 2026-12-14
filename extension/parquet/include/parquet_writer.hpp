@@ -31,8 +31,7 @@
 #include "parquet_shredding.hpp"
 #include "parquet_types.h"
 #include "parquet_geometry.hpp"
-#include "writer/parquet_cdc_chunker.hpp"
-#include "writer/parquet_cdc_scan.hpp"
+#include "writer/parquet_cdc.hpp"
 #include "writer/parquet_write_stats.hpp"
 #include "thrift/protocol/TCompactProtocol.h"
 #include "duckdb/execution/expression_executor.hpp"
@@ -141,6 +140,8 @@ struct ParquetWriteGlobalState : public GlobalFunctionData {
 public:
 	ParquetWriteGlobalState();
 
+	bool NeedsBatchPlanning() const override;
+
 public:
 	unique_ptr<ParquetWriter> writer;
 	optional_ptr<const PhysicalOperator> op;
@@ -176,15 +177,7 @@ struct ParquetWriterOptions {
 	//! Cut data pages at content-defined boundaries rather than only when they reach the size limit above. This
 	//! changes *where* pages end, not what is in them: a page that contains no changed value comes out of a
 	//! rewrite byte-identical, which is what lets a content-addressed store keep the bytes it already has.
-	bool content_defined_chunking = false;
-	//! The smallest page a content-defined cut will produce, in uncompressed value bytes. Together with the maximum
-	//! it fixes the average page, which comes out (min + max) / 2 long - Arrow's semantics, see
-	//! writer/parquet_cdc_chunker.hpp.
-	idx_t cdc_min_chunk_size = PARQUET_CDC_DEFAULT_MIN_CHUNK_SIZE;
-	//! The largest page a content-defined cut will produce, in uncompressed value bytes
-	idx_t cdc_max_chunk_size = PARQUET_CDC_DEFAULT_MAX_CHUNK_SIZE;
-	//! Bits taken off the boundary mask on top of what the two sizes imply; 0 is Arrow's default
-	int32_t cdc_norm_level = PARQUET_CDC_DEFAULT_NORM_LEVEL;
+	ParquetCdcConfig cdc_config;
 	//! Whether to use bloom filters or not
 	bool enable_bloom_filters;
 	//! Maximum ratio of false-positives to allow in the written bloom filter
@@ -214,7 +207,7 @@ public:
 	//! they are only borrowed for the duration of the call.
 	void PrepareRowGroup(ColumnDataCollection &buffer, PreparedRowGroup &result,
 	                     unique_ptr<ParquetWriteTransformData> &transform_data,
-	                     const ParquetCdcBoundaries *cdc_boundaries = nullptr);
+	                     const ParquetCdcBoundaries *boundaries = nullptr);
 	void FlushRowGroup(PreparedRowGroup &row_group);
 	//! Prepares and writes a row group. COPY flushes one batch at a time per file, which content-defined
 	//! chunking relies on because its chunkers carry state across row groups.
@@ -261,16 +254,10 @@ public:
 		return options.data_page_size_limit;
 	}
 	bool ContentDefinedChunking() const {
-		return options.content_defined_chunking;
+		return options.cdc_config.enabled;
 	}
-	idx_t CdcMinChunkSize() const {
-		return options.cdc_min_chunk_size;
-	}
-	idx_t CdcMaxChunkSize() const {
-		return options.cdc_max_chunk_size;
-	}
-	int32_t CdcNormLevel() const {
-		return options.cdc_norm_level;
+	const ParquetCdcConfig &CdcConfig() const {
+		return options.cdc_config;
 	}
 	bool EnableBloomFilters() const {
 		return options.enable_bloom_filters;
@@ -346,6 +333,9 @@ private:
 	std::mutex lock;
 
 	vector<unique_ptr<ColumnWriter>> column_writers;
+
+	//! The content-defined chunking of this file, created on demand - see ScanRowGroup
+	unique_ptr<ParquetCdc> cdc;
 
 	unique_ptr<GeoParquetFileMetadata> geoparquet_data;
 	vector<ParquetBloomFilterEntry> bloom_filters;

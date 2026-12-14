@@ -565,6 +565,12 @@ ParquetWriter::ParquetWriter(ClientContext &context, FileSystem &fs, ParquetWrit
 	}
 
 	InitializeColumnWriters();
+
+	if (options.cdc_config.enabled) {
+		// the CDC component is built from the file's schema once, when the file is opened: which columns
+		// get their pages cut by content, and the chunkers whose state carries across its row groups
+		cdc = make_uniq<ParquetCdc>(options.cdc_config, column_writers);
+	}
 }
 
 void ParquetWriter::InitializeColumnWriters() {
@@ -707,9 +713,9 @@ void ParquetWriter::InitializePreprocessing(unique_ptr<ParquetWriteTransformData
 
 void ParquetWriter::PrepareRowGroup(ColumnDataCollection &raw_buffer, PreparedRowGroup &result,
                                     unique_ptr<ParquetWriteTransformData> &transform_data,
-                                    const ParquetCdcBoundaries *cdc_boundaries) {
+                                    const ParquetCdcBoundaries *boundaries) {
 	// content-defined files are always prepared from cuts taken in file order
-	D_ASSERT(cdc_boundaries || !ContentDefinedChunking());
+	D_ASSERT(boundaries || !ContentDefinedChunking());
 	AnalyzeSchema(raw_buffer, column_writers);
 
 	bool requires_transform = false;
@@ -759,14 +765,9 @@ void ParquetWriter::PrepareRowGroup(ColumnDataCollection &raw_buffer, PreparedRo
 			col_writers.emplace_back(*column_writers[column_ids.back()]);
 			auto &col_writer = col_writers.back().get();
 			write_states.emplace_back(col_writer.InitializeWriteState(row_group));
-			if (cdc_boundaries) {
-				auto *cuts = cdc_boundaries->FindColumn(column_ids.back());
-				if (col_writer.CutsByContent() && !cuts) {
-					throw InternalException("No content-defined page cuts taken for column %llu", column_ids.back());
-				}
-				// cuts are row-group-relative, so Prepare can apply them independent of its input chunks
-				col_writer.SetContentDefinedCuts(*write_states.back(), cuts ? &cuts->cut_positions : nullptr);
-			}
+			// cuts are row-group-relative, so Prepare can apply them independent of its input chunks; the
+			// ones this column does not have are left alone
+			ParquetCdc::AttachColumnCuts(col_writer, *write_states.back(), column_ids.back(), boundaries);
 		}
 
 		for (auto &chunk : buffer.Chunks(column_ids)) {
@@ -794,10 +795,11 @@ void ParquetWriter::PrepareRowGroup(ColumnDataCollection &raw_buffer, PreparedRo
 			}
 		}
 
-		if (cdc_boundaries) {
-			// the cuts are the caller's, borrowed for preparation alone: a prepared batch carries no CDC state
+		if (boundaries) {
+			// the cuts are the caller's, borrowed for preparation alone: check they were consumed fully, then
+			// drop them - a prepared row group carries no CDC state
 			for (idx_t i = 0; i < next; i++) {
-				col_writers[i].get().SetContentDefinedCuts(*write_states[i], nullptr);
+				ParquetCdc::FinishColumnCuts(*write_states[i], buffer.Count());
 			}
 		}
 
@@ -822,8 +824,8 @@ void ParquetWriter::PrepareRowGroup(ColumnDataCollection &raw_buffer, PreparedRo
 }
 
 unique_ptr<ParquetCdcBoundaries> ParquetWriter::ScanRowGroup(ColumnDataCollection &buffer) {
-	D_ASSERT(ContentDefinedChunking());
-	return ParquetCdcScan::Scan(column_writers, buffer, context);
+	D_ASSERT(cdc);
+	return cdc->Scan(buffer, context);
 }
 
 // Validation code adapted from Impala
@@ -915,7 +917,7 @@ void ParquetWriter::Flush(ColumnDataCollection &buffer, unique_ptr<ParquetWriteT
 	PreparedRowGroup prepared_row_group;
 	if (ContentDefinedChunking()) {
 		// this is the only thread writing row groups, so the chunkers see values in file order
-		auto boundaries = ParquetCdcScan::Scan(column_writers, buffer, context);
+		auto boundaries = ScanRowGroup(buffer);
 		PrepareRowGroup(buffer, prepared_row_group, transform_data, boundaries.get());
 	} else {
 		PrepareRowGroup(buffer, prepared_row_group, transform_data);
@@ -1554,5 +1556,10 @@ void ParquetWriter::SetWrittenStatistics(CopyFunctionFileStatistics &written_sta
 }
 
 ParquetWriteGlobalState::ParquetWriteGlobalState() = default;
+
+bool ParquetWriteGlobalState::NeedsBatchPlanning() const {
+	// ordinary parquet exports never enter the ordered planning stage
+	return writer && writer->ContentDefinedChunking();
+}
 
 } // namespace duckdb

@@ -14,7 +14,7 @@
 
 #include "column_writer.hpp"
 #include "duckdb/common/serializer/async_file_writer.hpp"
-#include "writer/parquet_cdc_chunker.hpp"
+#include "writer/parquet_cdc.hpp"
 #include "writer/parquet_write_stats.hpp"
 #include "duckdb/common/serializer/memory_stream.hpp"
 #include "parquet_statistics.hpp"
@@ -70,10 +70,10 @@ public:
 	vector<PageWriteInformation> write_info;
 	unique_ptr<ColumnWriterStatistics> stats_state;
 	idx_t current_page = 0;
-	//! Borrowed row-group-relative cut positions; consumed by Prepare through a running row offset
-	const vector<idx_t> *cdc_cut_positions = nullptr;
-	idx_t cdc_cut_idx = 0;
-	idx_t cdc_row_offset = 0;
+	//! The content-defined cuts this row group is being prepared from, scoped to the preparation: bound
+	//! by ParquetCdc before the column's values are prepared, consumed by Prepare, and checked for full
+	//! consumption when the column is done. Inactive for columns that are not cut by content.
+	ParquetCdcCutCursor cdc_cuts;
 
 	unique_ptr<ParquetBloomFilter> bloom_filter;
 };
@@ -100,30 +100,8 @@ public:
 	void PrepareWrite(ColumnWriterState &state) override;
 	void FinalizeWrite(ColumnWriterState &state) override;
 	idx_t FinalizeSchema(vector<duckdb_parquet::SchemaElement> &schemas) override;
-	//! Rolls the chunker over one chunk exactly as Prepare would, returning the value indices opening a
-	//! new page, and writes nothing. Paired with Prepare consuming precomputed ParquetCdcBoundaries.
-	vector<idx_t> RollCdcChunk(Vector &vector, idx_t count) override;
-	bool CutsByContent() const override {
-		// the type predicate lives here, not in Prepare, so the scan that takes the cuts and the prepare that
-		// reads them cannot disagree about whether a column is cut
-		return cdc_cut_pages && ParquetCdcSupportedType(Type());
-	}
-	void SetContentDefinedCuts(ColumnWriterState &state_p, const vector<idx_t> *cut_positions) const override {
-		auto &state = state_p.Cast<PrimitiveColumnWriterState>();
-		state.cdc_cut_positions = cut_positions;
-		state.cdc_cut_idx = 0;
-		state.cdc_row_offset = 0;
-	}
 
 protected:
-	//! Whether the file asked for content-defined page boundaries at all, for a column of a type the chunker can
-	//! read - see CutsByContent. That a column gets them still additionally depends on it being a top-level one.
-	bool cdc_cut_pages = false;
-	//! Decides where this column's content-defined pages end (see writer/parquet_cdc_chunker.hpp). One per column
-	//! per file, so its state carries over from one row group to the next, as in Arrow. Only the ordered boundary
-	//! scan advances it - every prepare, batched or not, only reads the cuts that scan left behind.
-	ParquetContentDefinedChunker cdc_chunker;
-
 	static void WriteLevels(Allocator &allocator, WriteStream &temp_writer, const unsafe_vector<uint16_t> &levels,
 	                        idx_t max_value, idx_t start_offset, idx_t count, optional_idx null_count = optional_idx());
 
