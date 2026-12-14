@@ -1,0 +1,19 @@
+# name: benchmark/csv/multiple_gzip_files.benchmark
+# description: Unordered scan over 16 gzip CSV files of several buffers each with 8 threads
+# group: [csv]
+
+name CSV Read Benchmark over multiple gzip files
+group csv
+
+load
+COPY (SELECT i, md5(i::VARCHAR) AS h, i % 977 AS k, i // 1500000 AS p FROM range(24000000) t(i))
+TO '${BENCHMARK_DIR}/multiple_gzip_files' (FORMAT csv, HEADER, COMPRESSION gzip, PARTITION_BY (p), OVERWRITE_OR_IGNORE);
+
+init
+SET threads=8;
+
+run
+SELECT count(*), sum(i) FROM read_csv('${BENCHMARK_DIR}/multiple_gzip_files/*/*.csv.gz')
+
+result II
+24000000	287999988000000
