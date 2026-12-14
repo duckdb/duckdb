@@ -923,8 +923,30 @@ static void CheckLoadedOrigin(DatabaseInstance &db, FileSystem &fs, const Extens
 		case ExtensionInstallMode::REPOSITORY:
 			same_origin = InstalledFromRepository(install_info, repository);
 			break;
+		case ExtensionInstallMode::NOT_INSTALLED: {
+			same_origin = false;
+			auto extension_name = ExtensionHelper::ApplyExtensionAlias(extension);
+			for (auto &directory : ExtensionHelper::GetExtensionDirectoryPath(db, fs)) {
+				auto install_directory = directory;
+				if (repository.type == ExtensionRepositoryType::USER_PROVIDED) {
+					install_directory = fs.JoinPath(fs.JoinPath(install_directory, "repositories"), repository.name);
+				}
+				auto path = fs.JoinPath(install_directory, extension_name + ".duckdb_extension");
+				if (!fs.FileExists(path)) {
+					continue;
+				}
+
+				if (fs.CanonicalizePath(path) == loaded->file_path) {
+					auto path_info = ExtensionInstallInfo::TryReadInfoFile(db.GetContext(), fs, path + ".info",
+					                                                       StringUtil::Lower(extension_name));
+					same_origin = path_info && InstalledFromRepository(*path_info, repository);
+				}
+				break;
+			}
+			break;
+		}
 		default:
-			// a custom path, a direct load or a missing .info records no repository
+			// a custom path or a missing .info records no repository
 			same_origin = false;
 			break;
 		}

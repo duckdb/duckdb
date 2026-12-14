@@ -806,6 +806,28 @@ TEST_CASE("Test that a loaded extension cannot be loaded again from another repo
 	auto core = con.Query("LOAD " + name + " FROM core");
 	REQUIRE(core->HasError());
 	REQUIRE(StringUtil::Contains(core->GetError(), "cannot also be loaded from repository 'core'"));
+
+	// loading the installed file by its path first gives the same result as the reverse order
+	{
+		auto path_first = make_db();
+		Connection path_con(*path_first);
+		REQUIRE_NO_FAIL(path_con.Query(StringUtil::Format("LOAD '%s'", private_path)));
+		REQUIRE_NO_FAIL(path_con.Query("LOAD " + name + " FROM private"));
+		auto other = path_con.Query("LOAD " + name + " FROM work");
+		REQUIRE(other->HasError());
+		REQUIRE(StringUtil::Contains(other->GetError(), "is already loaded from file"));
+		REQUIRE(StringUtil::Contains(other->GetError(), "so it cannot also be loaded from repository 'work'"));
+	}
+	// a file that the repository load would not open is another origin
+	{
+		auto path_first = make_db();
+		Connection path_con(*path_first);
+		REQUIRE_NO_FAIL(path_con.Query(StringUtil::Format("LOAD '%s'", work_path)));
+		REQUIRE_NO_FAIL(path_con.Query("LOAD " + name + " FROM work"));
+		auto other = path_con.Query("LOAD " + name + " FROM private");
+		REQUIRE(other->HasError());
+		REQUIRE(StringUtil::Contains(other->GetError(), "so it cannot also be loaded from repository 'private'"));
+	}
 }
 
 TEST_CASE("Test that a linked extension loaded from a file is not loaded again from core", "[api]") {
