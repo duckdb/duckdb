@@ -14,6 +14,7 @@
 #include "duckdb/common/enums/on_entry_not_found.hpp"
 #include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/common/case_insensitive_map.hpp"
+#include "duckdb/common/mutex.hpp"
 
 namespace duckdb {
 
@@ -24,7 +25,6 @@ class FileSystem;
 struct SecretMatch;
 struct SecretEntry;
 class SecretManager;
-class TransactionalSecretSet;
 
 //! Base class for SecretStorage API
 class SecretStorage {
@@ -110,7 +110,8 @@ private:
 	identifier_map_t<unique_ptr<SecretEntry>> secrets;
 };
 
-//! Base implementation for the secret storages shared by all connections: their secrets are transactional
+//! Base implementation for the secret storages shared by all connections. Their secrets are not transactional: a
+//! change is visible to all connections immediately and is not undone when the transaction that made it rolls back.
 class GlobalSecretStorage : public SecretStorage {
 public:
 	GlobalSecretStorage(DatabaseInstance &db_instance, const string &name_p, const int64_t offset);
@@ -140,8 +141,15 @@ protected:
 	virtual void LoadSecret(const Identifier &name);
 	virtual void LoadAllSecrets();
 
-	//! The secrets
-	shared_ptr<TransactionalSecretSet> secrets;
+	//! The stored secret with the name, or nullptr
+	unique_ptr<SecretEntry> GetSecretInternal(const Identifier &name);
+	//! Adds a lazily loaded secret, unless a secret with the name is stored already
+	void AddLoadedSecret(const Identifier &name, unique_ptr<SecretEntry> secret);
+
+	//! Guards secrets
+	mutex secret_lock;
+	//! The secrets, by name
+	identifier_tree_t<unique_ptr<SecretEntry>> secrets;
 	//! DB instance the secrets belong to
 	DatabaseInstance &db;
 	//! Serializes stores and drops, WriteSecret and RemoveSecret included, so a secret's file and entry change together
@@ -215,7 +223,7 @@ protected:
 //! connections. A context-less lookup (e.g. a system/background call) simply returns no match, so it never leaks
 //! across connections and never resolves where there is no connection to attribute the request to.
 //! The container keeps the pre-image of every secret the active transaction touched, so a CREATE or DROP inside an
-//! aborted transaction is undone, like in the global storages.
+//! aborted transaction is undone (unlike in the global storages).
 class ConnectionSecretStorage : public SecretStorage {
 public:
 	explicit ConnectionSecretStorage(const string &name_p) : SecretStorage(name_p, CONNECTION_STORAGE_OFFSET) {

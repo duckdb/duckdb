@@ -10,7 +10,6 @@
 #include "duckdb/transaction/transaction_manager.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/main/secret/secret_storage.hpp"
-#include "duckdb/main/secret/transactional_secret_set.hpp"
 
 namespace duckdb {
 
@@ -21,9 +20,7 @@ MetaTransaction::MetaTransaction(DatabaseInstance &db, shared_ptr<AttachedDataba
       finished(false) {
 }
 
-MetaTransaction::~MetaTransaction() {
-	EndSecretSets(false);
-}
+MetaTransaction::~MetaTransaction() = default;
 
 MetaTransaction &MetaTransaction::Get(ClientContext &context) {
 	return context.transaction.ActiveTransaction();
@@ -166,7 +163,6 @@ ErrorData MetaTransaction::Commit(ClientContext &context) {
 			transaction_ref.state = TransactionState::ROLLED_BACK;
 		}
 	}
-	EndSecretSets(!error.HasError());
 	return error;
 }
 
@@ -194,31 +190,8 @@ void MetaTransaction::Rollback(ClientContext &context) {
 		}
 		transaction_ref.state = TransactionState::ROLLED_BACK;
 	}
-	EndSecretSets(false);
 	if (error.HasError()) {
 		error.Throw();
-	}
-}
-
-bool MetaTransaction::RegisterSecretSet(shared_ptr<TransactionalSecretSet> secret_set) {
-	lock_guard<mutex> guard(secret_set_lock);
-	if (secret_sets_ended) {
-		return false;
-	}
-	secret_sets.push_back(std::move(secret_set));
-	return true;
-}
-
-void MetaTransaction::EndSecretSets(bool commit) {
-	vector<shared_ptr<TransactionalSecretSet>> ended_sets;
-	{
-		lock_guard<mutex> guard(secret_set_lock);
-		secret_sets_ended = true;
-		ended_sets = std::move(secret_sets);
-		secret_sets.clear();
-	}
-	for (auto &secret_set : ended_sets) {
-		secret_set->EndTransaction(global_transaction_id, commit);
 	}
 }
 

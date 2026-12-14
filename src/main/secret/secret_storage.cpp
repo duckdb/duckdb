@@ -12,7 +12,6 @@
 #include "duckdb/main/extension_helper.hpp"
 #include "duckdb/main/secret/secret_storage.hpp"
 #include "duckdb/main/secret/secret_manager.hpp"
-#include "duckdb/main/secret/transactional_secret_set.hpp"
 #include "duckdb/parser/parsed_data/create_secret_info.hpp"
 #include "duckdb/parser/statement/create_statement.hpp"
 #include "duckdb/catalog/catalog_transaction.hpp"
@@ -130,7 +129,7 @@ SecretMatch SecretStorage::SelectBestMatch(SecretEntry &secret_entry, const stri
 }
 
 GlobalSecretStorage::GlobalSecretStorage(DatabaseInstance &db_instance, const string &name_p, const int64_t offset)
-    : SecretStorage(name_p, offset), secrets(make_shared_ptr<TransactionalSecretSet>()), db(db_instance) {
+    : SecretStorage(name_p, offset), db(db_instance) {
 }
 
 GlobalSecretStorage::~GlobalSecretStorage() {
@@ -142,7 +141,7 @@ unique_ptr<SecretEntry> GlobalSecretStorage::StoreSecret(unique_ptr<const BaseSe
 	lock_guard<mutex> guard(store_lock);
 	auto secret_name = secret->GetName();
 	LoadSecret(secret_name);
-	auto existing = secrets->GetSecret(transaction, secret_name);
+	auto existing = GetSecretInternal(secret_name);
 	if (existing) {
 		if (on_conflict == OnCreateConflict::ERROR_ON_CONFLICT) {
 			string persist_string = persistent ? "Persistent" : "Temporary";
@@ -156,20 +155,24 @@ unique_ptr<SecretEntry> GlobalSecretStorage::StoreSecret(unique_ptr<const BaseSe
 		}
 	}
 
-	// the secret is written completely before the set changes, so a failed write leaves the set as it was
+	// the secret is written completely before it is stored, so a failed write leaves the stored secrets as they were
 	WriteSecret(*secret, on_conflict);
 	auto secret_entry = make_uniq<SecretEntry>(std::move(secret));
 	secret_entry->storage_mode = storage_name;
 	secret_entry->persist_type = persistent ? SecretPersistType::PERSISTENT : SecretPersistType::TEMPORARY;
 	auto result = make_uniq<SecretEntry>(*secret_entry);
-	secrets->PutSecret(transaction, secret_name, std::move(secret_entry));
+	lock_guard<mutex> secret_guard(secret_lock);
+	secrets[secret_name] = std::move(secret_entry);
 	return result;
 }
 
 vector<SecretEntry> GlobalSecretStorage::AllSecrets(optional_ptr<CatalogTransaction> transaction) {
 	LoadAllSecrets();
 	vector<SecretEntry> ret_value;
-	secrets->Scan(transaction, [&](SecretEntry &entry) { ret_value.push_back(entry); });
+	lock_guard<mutex> secret_guard(secret_lock);
+	for (auto &entry : secrets) {
+		ret_value.push_back(*entry.second);
+	}
 	return ret_value;
 }
 
@@ -177,8 +180,7 @@ void GlobalSecretStorage::DropSecretByName(const Identifier &name, OnEntryNotFou
                                            optional_ptr<CatalogTransaction> transaction) {
 	lock_guard<mutex> guard(store_lock);
 	LoadSecret(name);
-	auto entry = secrets->GetSecret(transaction, name);
-	if (!entry) {
+	if (!GetSecretInternal(name)) {
 		if (on_entry_not_found == OnEntryNotFound::THROW_EXCEPTION) {
 			string persist_string = persistent ? "persistent" : "temporary";
 			string storage_string = persistent ? " in secret storage '" + storage_name + "'" : "";
@@ -188,7 +190,10 @@ void GlobalSecretStorage::DropSecretByName(const Identifier &name, OnEntryNotFou
 		return;
 	}
 
-	secrets->PutSecret(transaction, name, nullptr);
+	{
+		lock_guard<mutex> secret_guard(secret_lock);
+		secrets.erase(name);
+	}
 	RemoveSecret(name.GetIdentifierName(), on_entry_not_found);
 }
 
@@ -196,11 +201,12 @@ SecretMatch GlobalSecretStorage::LookupSecret(const string &path, const string &
                                               optional_ptr<CatalogTransaction> transaction) {
 	LoadAllSecrets();
 	auto best_match = SecretMatch();
-	secrets->Scan(transaction, [&](SecretEntry &entry) {
-		if (entry.secret->GetType() == type) {
-			best_match = SelectBestMatch(entry, path, tie_break_offset, best_match);
+	lock_guard<mutex> secret_guard(secret_lock);
+	for (auto &entry : secrets) {
+		if (entry.second->secret->GetType() == type) {
+			best_match = SelectBestMatch(*entry.second, path, tie_break_offset, best_match);
 		}
-	});
+	}
 	return best_match;
 }
 
@@ -208,7 +214,21 @@ unique_ptr<SecretEntry> GlobalSecretStorage::GetSecretByName(const string &name,
                                                              optional_ptr<CatalogTransaction> transaction) {
 	Identifier secret_name(name);
 	LoadSecret(secret_name);
-	return secrets->GetSecret(transaction, secret_name);
+	return GetSecretInternal(secret_name);
+}
+
+unique_ptr<SecretEntry> GlobalSecretStorage::GetSecretInternal(const Identifier &name) {
+	lock_guard<mutex> secret_guard(secret_lock);
+	auto entry = secrets.find(name);
+	if (entry == secrets.end()) {
+		return nullptr;
+	}
+	return make_uniq<SecretEntry>(*entry->second);
+}
+
+void GlobalSecretStorage::AddLoadedSecret(const Identifier &name, unique_ptr<SecretEntry> secret) {
+	lock_guard<mutex> secret_guard(secret_lock);
+	secrets.emplace(name, std::move(secret));
 }
 
 void GlobalSecretStorage::WriteSecret(const BaseSecret &secret, OnCreateConflict on_conflict) {
@@ -346,7 +366,7 @@ void LocalFileSecretStorage::LoadSecret(const Identifier &entry_name) {
 
 			persistent_secrets.erase(secret_lu);
 			files->Set(entry->secret->GetName(), secret_path);
-			secrets->AddInitialSecret(entry_name, std::move(entry));
+			AddLoadedSecret(entry_name, std::move(entry));
 			return;
 		}
 	} catch (std::exception &ex) {
@@ -532,8 +552,8 @@ constexpr const char *CONNECTION_SECRET_STATE_KEY = "connection_secret_storage";
 
 //! Per-connection secret container. Lives on the ClientContext's RegisteredStateManager, so it is destroyed exactly
 //! when the connection (its ClientContext) goes away - giving automatic, crash-robust cleanup with no cooperation.
-//! Rollback is implemented here rather than by storing the secrets in a CatalogSet: the container is private to a
-//! single connection, and a connection runs one transaction at a time, so there is never a second snapshot to serve.
+//! Rollback needs no versioning: the container is private to a single connection, and a connection runs one
+//! transaction at a time, so there is never a second snapshot to serve.
 //! All that is needed is undo - the pre-image of every secret the active transaction touched, replayed if it aborts.
 struct ConnectionSecretState : public ClientContextState {
 	mutex lock;
