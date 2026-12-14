@@ -602,14 +602,23 @@ The grammar extension "shell" accepts this statement as it is written, but it is
 - The extension tokenizes the statement itself, since it has keywords and operators of its own. Like everything
   else about a hint it is given the failing statement and nothing of what follows it in the query text, so a
   statement of an extension that contains semicolons is not recognized.
-- The grammars come from the parser cache of the database: each is compiled once, and it is the grammar the
-  connection uses once the extension is activated. An extension that does not compose with the grammar of the
-  connection is passed over.
+- The grammars come from the parser cache of the database (`ParserCache::GetCandidateMatcher`): each is composed
+  once, and it is the grammar the connection uses once the extension is activated. They are kept apart from the
+  grammars that connections use, so a syntax error never evicts one of those, however many extensions are not
+  active. An extension that does not compose with the grammar of the connection is passed over, and that it does
+  not compose is remembered as well. Registering a grammar extension starts them over.
 - One parse of the statement per extension that is not active, and none for a statement that is too large to get a
-  hint. The parser cache keeps a fixed number of grammars: a database with more grammar extensions that are not
-  active than that compiles some of them again for every syntax error.
+  hint.
+- An extension that is not active never turns the syntax error into another error: if composing or matching its
+  grammar throws, whatever it throws, the extension is passed over.
+- The line names the ways that work in the connection. `CALL add_grammar_extension` is named unless a locked
+  configuration refuses it (`DBConfig::TryCheckLock`, the check of the function itself). The setting
+  `default_grammar_extensions` is named only for a connection that follows it: one with a selection of its own
+  (every connection of the CLI) is not changed by it. When the configuration is locked and leaves neither, the line
+  says so.
 - A statement that needs two extensions that are not active is not recognized, and neither is anything under a
-  dialect, which grammar extensions do not apply to.
+  dialect, which grammar extensions do not apply to, or while CONNECT-ed, where the statement that activates an
+  extension goes to the connected database.
 
 ### What recovery rules cannot do
 

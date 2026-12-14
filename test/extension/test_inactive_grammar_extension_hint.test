@@ -17,7 +17,7 @@ INSERT INTO produce VALUES ('apples', 10), ('bananas', 20);
 statement error
 FROM produce |> WHERE item != 'bananas';
 ----
-<REGEX>:Parser Error: syntax error at or near "\|>"\nThe grammar extension "pipe_query_syntax" accepts this statement as it is written, but it is not active\. To activate it, run CALL add_grammar_extension\('pipe_query_syntax'\) in this connection, or add it to the database-wide setting default_grammar_extensions.*
+<REGEX>:Parser Error: syntax error at or near "\|>"\nThe grammar extension "pipe_query_syntax" accepts this statement as it is written, but it is not active\. To activate it, run CALL add_grammar_extension\('pipe_query_syntax'\) in this connection, or add it to the database-wide setting default_grammar_extensions\n.*
 
 statement error
 WRAPPED LIMIT 3;
@@ -68,11 +68,12 @@ FROM produce |> WHERE item != 'bananas';
 ----
 apples	10
 
-# an extension is tried on top of the ones that are active
+# an extension is tried on top of the ones that are active; the connection has a selection of its own now, which the
+# database default does not change
 statement error
 WRAPPED LIMIT 3;
 ----
-The grammar extension "wrapped_transform_nodes" accepts this statement as it is written, but it is not active
+<REGEX>:Parser Error: syntax error at or near "WRAPPED"\nThe grammar extension "wrapped_transform_nodes" accepts this statement as it is written, but it is not active\. To activate it, run CALL add_grammar_extension\('wrapped_transform_nodes'\) in this connection\n.*
 
 statement ok
 CALL add_grammar_extension('wrapped_transform_nodes');
@@ -99,15 +100,16 @@ apples	10
 statement error
 WRAPPED LIMIT 3;
 ----
-The grammar extension "wrapped_transform_nodes" accepts this statement as it is written, but it is not active
+<REGEX>:.*but it is not active\. To activate it, run CALL add_grammar_extension\('wrapped_transform_nodes'\) in this connection, or add it to the database-wide setting default_grammar_extensions\n.*
 
 statement ok
 SET active_grammar_extensions = [];
 
+# the default has the extension already: adding it there is not what activates it in this connection
 statement error
 FROM produce |> WHERE item != 'bananas';
 ----
-The grammar extension "pipe_query_syntax" accepts this statement as it is written, but it is not active
+<REGEX>:.*but it is not active\. To activate it, run CALL add_grammar_extension\('pipe_query_syntax'\) in this connection\n.*
 
 statement ok
 RESET active_grammar_extensions;
@@ -122,7 +124,7 @@ SET lock_configuration = true;
 statement error
 FROM produce |> WHERE item != 'bananas';
 ----
-<REGEX>:Parser Error: syntax error at or near "\|>"\nThe grammar extension "pipe_query_syntax" accepts this statement as it is written, but it is not active, and the configuration is locked: a grammar extension has to be in the setting default_grammar_extensions before the configuration is locked.*
+<REGEX>:Parser Error: syntax error at or near "\|>"\nThe grammar extension "pipe_query_syntax" accepts this statement as it is written, but it is not active, and the configuration is locked: a grammar extension has to be activated before the configuration is locked\n.*
 
 statement error
 CALL add_grammar_extension('pipe_query_syntax');

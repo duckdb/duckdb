@@ -94,6 +94,12 @@ shared_ptr<CompiledGrammar> CompiledGrammar::Create(const ClientContext &context
 	return context.db->GetParserCache().GetMatcher(context, active_extensions);
 }
 
+shared_ptr<CompiledGrammar> CompiledGrammar::CreateCandidate(const ClientContext &context,
+                                                             const vector<string> &active_extensions,
+                                                             const string &name) {
+	return context.db->GetParserCache().GetCandidateMatcher(context, active_extensions, name);
+}
+
 ParserCache::ParserCache() {
 }
 
@@ -139,14 +145,91 @@ shared_ptr<CompiledGrammar> ParserCache::GetMatcher(const ClientContext &context
 			return extension_matchers.back().second;
 		}
 	}
-	// compile before evicting, so a grammar that fails to compile does not evict a valid one
-	auto new_matcher = CompiledGrammar::Create(selected_extensions);
+	// the grammar may be there as a candidate: a syntax error composed it to name its last extension
+	shared_ptr<CompiledGrammar> new_matcher;
+	if (!extension_names.empty() && candidate_registry_version == callback_manager.GrammarRegistryVersion()) {
+		const vector<string> selection(extension_names.begin(), extension_names.end() - 1);
+		for (auto &candidates : candidate_matchers) {
+			if (candidates.first != selection) {
+				continue;
+			}
+			auto candidate = candidates.second.find(extension_names.back());
+			if (candidate != candidates.second.end()) {
+				new_matcher = candidate->second;
+			}
+		}
+	}
+	if (!new_matcher) {
+		// compile before evicting, so a grammar that fails to compile does not evict a valid one
+		new_matcher = CompiledGrammar::Create(selected_extensions);
+	}
 	if (extension_matchers.size() >= MAX_CACHED_EXTENSION_MATCHERS) {
 		// connections that still use the evicted grammar keep their own reference to it
 		extension_matchers.erase(extension_matchers.begin());
 	}
 	extension_matchers.emplace_back(std::move(extension_names), std::move(new_matcher));
 	return extension_matchers.back().second;
+}
+
+shared_ptr<CompiledGrammar> ParserCache::GetCandidateMatcher(const ClientContext &context,
+                                                             const vector<string> &active_extensions,
+                                                             const string &name) {
+	auto &callback_manager = ExtensionCallbackManager::Get(context);
+	auto registry_version = callback_manager.GrammarRegistryVersion();
+	lock_guard<std::mutex> lock(extension_mutex);
+	if (candidate_registry_version != registry_version) {
+		// a grammar extension registered since: the candidates are composed again
+		candidate_matchers.clear();
+		candidate_registry_version = registry_version;
+	}
+	idx_t index = 0;
+	while (index < candidate_matchers.size() && candidate_matchers[index].first != active_extensions) {
+		index++;
+	}
+	if (index == candidate_matchers.size()) {
+		if (candidate_matchers.size() >= MAX_CACHED_EXTENSION_MATCHERS) {
+			candidate_matchers.erase(candidate_matchers.begin());
+		}
+		candidate_matchers.emplace_back(active_extensions, candidate_matchers_t());
+	} else if (index + 1 < candidate_matchers.size()) {
+		// move the selection to the back, which holds the most recently used one
+		auto entry = std::move(candidate_matchers[index]);
+		candidate_matchers.erase(candidate_matchers.begin() + NumericCast<int64_t>(index));
+		candidate_matchers.push_back(std::move(entry));
+	}
+	auto &candidates = candidate_matchers.back().second;
+	auto entry = candidates.find(name);
+	if (entry != candidates.end()) {
+		return entry->second;
+	}
+	auto extension_names = active_extensions;
+	extension_names.push_back(name);
+	shared_ptr<CompiledGrammar> candidate;
+	// a connection may use the grammar already
+	for (auto &extension_matcher : extension_matchers) {
+		if (extension_matcher.first == extension_names) {
+			candidate = extension_matcher.second;
+		}
+	}
+	if (!candidate) {
+		vector<reference<GrammarExtension>> selected_extensions;
+		for (auto &extension_name : extension_names) {
+			auto grammar_extension = callback_manager.FindGrammarExtension(extension_name);
+			if (grammar_extension) {
+				selected_extensions.emplace_back(*grammar_extension);
+			}
+		}
+		if (selected_extensions.size() == extension_names.size()) {
+			try {
+				candidate = CompiledGrammar::Create(selected_extensions);
+			} catch (std::exception &) { // NOLINT
+				// the grammar extension does not compose with the selection: remembered as nullptr
+				candidate.reset();
+			}
+		}
+	}
+	candidates.emplace(name, candidate);
+	return candidate;
 }
 
 shared_ptr<CompiledGrammar> ParserCache::GetPassthroughMatcher(const ClientContext &context) {

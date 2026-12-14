@@ -6,6 +6,9 @@
 #include "duckdb/parser/peg/compiled_grammar.hpp"
 #include "duckdb/parser/peg/matcher.hpp"
 #include "duckdb/parser/token_iterator.hpp"
+#include "duckdb/main/client_config.hpp"
+#include "duckdb/main/client_context.hpp"
+#include "duckdb/main/config.hpp"
 #include "duckdb/main/context.hpp"
 #include "duckdb/main/extension_callback_manager.hpp"
 #include "duckdb/main/settings.hpp"
@@ -3017,8 +3020,11 @@ vector<string> AcceptingGrammarExtensions(const TokenIterator &tokens, const Com
 	vector<string> accepting;
 	auto source = tokens.Source();
 	auto client = Context::TryGetClientContext(options.context);
-	// (grammar extensions do not apply to the grammar of a dialect)
-	if (!options.extensions || !client || !source || !grammar.ComposedOfGrammarExtensions()) {
+	if (!options.extensions || !client || !source || !grammar.SupportsGrammarExtensions()) {
+		return accepting;
+	}
+	if (client->IsConnected()) {
+		// the statements go to the connected database, CALL add_grammar_extension as well
 		return accepting;
 	}
 	auto &active = grammar.GrammarExtensionNames();
@@ -3042,34 +3048,49 @@ vector<string> AcceptingGrammarExtensions(const TokenIterator &tokens, const Com
 	StatementTextRange(tokens, begin, end);
 	auto text = source->substr(begin, end - begin);
 	for (auto &name : inactive) {
-		auto names = active;
-		names.push_back(name);
-		shared_ptr<CompiledGrammar> candidate;
+		// An extension that is not active must not turn the syntax error into another error: whatever it throws
+		// while its grammar is composed or matched, it is passed over
 		try {
-			candidate = CompiledGrammar::Create(*client, names);
-		} catch (std::exception &) { // NOLINT
-			// the extension does not compose with the grammar of the connection: it cannot be activated here
-			continue;
-		}
-		try {
+			// nullptr: the extension does not compose with the grammar of the connection
+			auto candidate = CompiledGrammar::CreateCandidate(*client, active, name);
+			if (!candidate) {
+				continue;
+			}
 			ParserTokenizerBehavior behavior(text);
 			candidate->GetTokenizer().TokenizeInput(behavior);
 			idx_t furthest;
 			if (Recognize(behavior.tokens, *candidate, options, furthest)) {
 				accepting.push_back(name);
 			}
-		} catch (const Exception &exception) {
-			if (!RejectsStatement(exception)) {
-				throw;
-			}
+		} catch (std::exception &) { // NOLINT
+			continue;
 		}
 	}
 	return accepting;
 }
 
-//! The hint for a statement that grammar extensions accept which are not active: it names them and how one is
-//! activated. Under a locked configuration a connection cannot activate one.
-string InactiveGrammarExtensionHint(const vector<string> &extensions, bool configuration_locked) {
+//! How the connection can activate a grammar extension that is not active
+struct GrammarExtensionActivation {
+	//! With CALL add_grammar_extension
+	bool in_connection = false;
+	//! With the setting default_grammar_extensions
+	bool in_database_default = false;
+};
+
+GrammarExtensionActivation GetGrammarExtensionActivation(ClientContext &client) {
+	GrammarExtensionActivation result;
+	auto &config = DBConfig::GetConfig(client);
+	// the check of add_grammar_extension
+	result.in_connection = config.TryCheckLock(ActiveGrammarExtensionsSetting::Name);
+	// the default only applies to a connection without a selection of its own
+	result.in_database_default = !ClientConfig::GetConfig(client).active_grammar_extensions.atomic_load() &&
+	                             config.TryCheckLock(DefaultGrammarExtensionsSetting::Name);
+	return result;
+}
+
+//! The hint for a statement that grammar extensions accept which are not active: it names them and the ways one can
+//! be activated in the connection. Under a locked configuration there may be none.
+string InactiveGrammarExtensionHint(const vector<string> &extensions, GrammarExtensionActivation activation) {
 	D_ASSERT(!extensions.empty());
 	const bool single = extensions.size() == 1;
 	string list;
@@ -3079,17 +3100,22 @@ string InactiveGrammarExtensionHint(const vector<string> &extensions, bool confi
 	auto result =
 	    (single ? "The grammar extension " + list + " accepts" : "The grammar extensions " + list + " accept") +
 	    " this statement as it is written, but " + (single ? "it is" : "they are") + " not active";
-	if (configuration_locked) {
-		return result + ", and the configuration is locked: a grammar extension has to be in the setting "
-		                "default_grammar_extensions before the configuration is locked";
+	if (!activation.in_connection && !activation.in_database_default) {
+		return result + ", and the configuration is locked: a grammar extension has to be activated before the "
+		                "configuration is locked";
 	}
-	if (single) {
-		result += ". To activate it, run CALL add_grammar_extension('" + StringUtil::Replace(extensions[0], "'", "''") +
+	result += single ? ". To activate it, " : ". To activate one, ";
+	if (activation.in_connection && single) {
+		result += "run CALL add_grammar_extension('" + StringUtil::Replace(extensions[0], "'", "''") +
 		          "') in this connection";
-	} else {
-		result += ". To activate one, run CALL add_grammar_extension with its name in this connection";
+	} else if (activation.in_connection) {
+		result += "run CALL add_grammar_extension with its name in this connection";
 	}
-	return result + ", or add it to the database-wide setting default_grammar_extensions";
+	if (activation.in_database_default) {
+		result += string(activation.in_connection ? ", or " : "") +
+		          "add it to the database-wide setting default_grammar_extensions";
+	}
+	return result;
 }
 
 struct SyntaxErrorMessage {
@@ -3171,9 +3197,8 @@ ParserException StatementSyntaxError(const TokenIterator &tokens, idx_t error_in
 		grammar_extensions = AcceptingGrammarExtensions(tokens, grammar, options);
 	}
 	if (!grammar_extensions.empty()) {
-		auto client = Context::TryGetClientContext(options.context);
-		error.message += "\n" + InactiveGrammarExtensionHint(
-		                            grammar_extensions, client && Settings::Get<LockConfigurationSetting>(*client));
+		auto &client = *Context::TryGetClientContext(options.context);
+		error.message += "\n" + InactiveGrammarExtensionHint(grammar_extensions, GetGrammarExtensionActivation(client));
 	}
 	auto extra_info = Exception::InitializeExtraInfo("SYNTAX_ERROR", error.location);
 	if (!hint.recovery_rule.empty()) {

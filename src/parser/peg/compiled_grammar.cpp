@@ -709,7 +709,7 @@ shared_ptr<CompiledGrammar> CompiledGrammar::Create(const vector<reference<Gramm
 	// the recovery rules are not compiled here: they are only needed once a statement fails to parse (see
 	// GetRecoveryGrammar)
 	new_matcher->grammar_changes = std::move(grammar_changes);
-	new_matcher->composed_of_grammar_extensions = true;
+	new_matcher->supports_grammar_extensions = true;
 	new_matcher->grammar_extension_names = std::move(extension_names);
 	return new_matcher;
 }
