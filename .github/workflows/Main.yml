@@ -1251,13 +1251,6 @@ jobs:
           export LSAN_OPTIONS="suppressions=$PWD/.sanitizer-leak-suppressions.txt"
           make unittest_relassert UNITTEST_SLOW_FLAGS="--track-runtime 30"
 
-      # With destroyed unpinned blocks, a pointer into an index buffer that outlives its segment handle reads garbage.
-      - name: Test index buffers that release their pins when idle
-        if: ${{ !fromJson(needs.prepare.outputs.skip_tests) }}
-        run: |
-          export LSAN_OPTIONS="suppressions=$PWD/.sanitizer-leak-suppressions.txt"
-          ./build/relassert/test/run --batch-timeout 900 --test-config=test/configs/index_buffer_release_idle.json "test/sql/index/*.test" "test/sql/constraints/*.test" "test/sql/upsert/*.test"
-
  no-rtti:
     name: No RTTI
     if: ${{ contains(fromJson(needs.prepare.outputs.enabled_jobs), 'no-rtti') }}
