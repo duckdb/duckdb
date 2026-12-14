@@ -146,7 +146,8 @@ static GroupKernels<OUT_T> MakeGroupKernels() {
 #if DUCKDB_AUTOVEC
 	if constexpr (UseShuffleUnpack<OUT_T>(WIDTH)) {
 		if (CpuBenefitsFromAutoVec()) {
-			return {ShuffleUnpackGroup<WIDTH, OUT_T>, UnpackBlock<WIDTH, OUT_T>, ShuffleKernel<WIDTH, OUT_T>::reserve};
+			return {ShuffleUnpackGroup<WIDTH, OUT_T>, UnpackBlock<WIDTH, OUT_T>,
+			        ByteWindowUnpack<WIDTH, OUT_T>::reserve};
 		}
 	}
 #endif
