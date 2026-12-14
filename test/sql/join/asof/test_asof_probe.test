@@ -104,6 +104,18 @@ SELECT t.id, p.price FROM trades t ASOF FULL JOIN (FROM prices WHERE price < 0) 
 7	NULL
 8	NULL
 
+# Right rows tied on key and value, either one is a valid match
+query III
+SELECT l.t, r.t, (r.t = 10 AND r.rid IN (1, 2)) OR (r.t = 20 AND r.rid IN (3, 4))
+FROM (VALUES (1, 10), (1, 15), (1, 20), (1, 25)) l(k, t)
+ASOF JOIN (VALUES (1, 10, 1), (1, 10, 2), (1, 20, 3), (1, 20, 4)) r(k, t, rid) ON l.k = r.k AND l.t >= r.t
+ORDER BY ALL;
+----
+10	10	true
+15	10	true
+20	20	true
+25	20	true
+
 endloop
 
 # Probe mode against the ASOF operator, by value type and key layout

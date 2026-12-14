@@ -20,7 +20,7 @@ ON repeat('x', 16000) || lpad((l.t * 5)::VARCHAR, 6, '0') >= r.v;
 ----
 1000	16006000
 
-# Fifty-five ASOF joins of small right sides, each probe freed once its join has emitted its rows
+# Fifty-five ASOF joins of small right sides, whose probe buffers are freed once each join has emitted its rows, so they do not add up past the memory limit
 statement ok
 SET memory_limit = '64MB';
 
