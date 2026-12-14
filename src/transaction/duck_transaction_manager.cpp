@@ -65,7 +65,7 @@ DuckTransactionManager::DuckTransactionManager(AttachedDatabase &db) : Transacti
 	active_checkpoint = 0;
 	if (!db.GetCatalog().IsDuckCatalog() && !db.IsSystem()) {
 		// Specifically the StorageManager of the DuckCatalog is relied on, with `db.GetStorageManager`
-		// The system database has no storage: its transactions only hold the (transactional) secrets
+		// The system database has no storage: its transactions only roll back ATTACH and DETACH
 		throw InternalException("DuckTransactionManager should only be created together with a DuckCatalog");
 	}
 }

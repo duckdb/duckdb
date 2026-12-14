@@ -12,6 +12,7 @@
 #include "duckdb/main/extension_helper.hpp"
 #include "duckdb/main/secret/secret_storage.hpp"
 #include "duckdb/main/secret/secret_manager.hpp"
+#include "duckdb/main/secret/transactional_secret_set.hpp"
 #include "duckdb/parser/parsed_data/create_secret_info.hpp"
 #include "duckdb/parser/statement/create_statement.hpp"
 #include "duckdb/catalog/catalog_transaction.hpp"
@@ -128,12 +129,20 @@ SecretMatch SecretStorage::SelectBestMatch(SecretEntry &secret_entry, const stri
 	}
 }
 
-unique_ptr<SecretEntry> CatalogSetSecretStorage::StoreSecret(unique_ptr<const BaseSecret> secret,
-                                                             OnCreateConflict on_conflict,
-                                                             optional_ptr<CatalogTransaction> transaction) {
+GlobalSecretStorage::GlobalSecretStorage(DatabaseInstance &db_instance, const string &name_p, const int64_t offset)
+    : SecretStorage(name_p, offset), secrets(make_shared_ptr<TransactionalSecretSet>()), db(db_instance) {
+}
+
+GlobalSecretStorage::~GlobalSecretStorage() {
+}
+
+unique_ptr<SecretEntry> GlobalSecretStorage::StoreSecret(unique_ptr<const BaseSecret> secret,
+                                                         OnCreateConflict on_conflict,
+                                                         optional_ptr<CatalogTransaction> transaction) {
 	lock_guard<mutex> guard(store_lock);
 	auto secret_name = secret->GetName();
-	auto existing = secrets->GetEntry(GetTransactionOrDefault(transaction), secret_name);
+	LoadSecret(secret_name);
+	auto existing = secrets->GetSecret(transaction, secret_name);
 	if (existing) {
 		if (on_conflict == OnCreateConflict::ERROR_ON_CONFLICT) {
 			string persist_string = persistent ? "Persistent" : "Temporary";
@@ -147,37 +156,28 @@ unique_ptr<SecretEntry> CatalogSetSecretStorage::StoreSecret(unique_ptr<const Ba
 		}
 	}
 
-	// the secret is written completely before the catalog changes, so a failed write leaves the catalog as it was
+	// the secret is written completely before the set changes, so a failed write leaves the set as it was
 	WriteSecret(*secret, on_conflict);
-	if (existing) {
-		secrets->DropEntry(GetTransactionOrDefault(transaction), secret_name, true, true);
-	}
-	auto secret_entry = make_uniq<SecretCatalogEntry>(std::move(secret), Catalog::GetSystemCatalog(db));
-	secret_entry->temporary = !persistent;
-	secret_entry->secret->storage_mode = storage_name;
-	secret_entry->secret->persist_type = persistent ? SecretPersistType::PERSISTENT : SecretPersistType::TEMPORARY;
-	LogicalDependencyList l;
-	secrets->CreateEntry(GetTransactionOrDefault(transaction), secret_name, std::move(secret_entry), l);
-
-	auto secret_catalog_entry =
-	    &secrets->GetEntry(GetTransactionOrDefault(transaction), secret_name)->Cast<SecretCatalogEntry>();
-	return make_uniq<SecretEntry>(*secret_catalog_entry->secret);
+	auto secret_entry = make_uniq<SecretEntry>(std::move(secret));
+	secret_entry->storage_mode = storage_name;
+	secret_entry->persist_type = persistent ? SecretPersistType::PERSISTENT : SecretPersistType::TEMPORARY;
+	auto result = make_uniq<SecretEntry>(*secret_entry);
+	secrets->PutSecret(transaction, secret_name, std::move(secret_entry));
+	return result;
 }
 
-vector<SecretEntry> CatalogSetSecretStorage::AllSecrets(optional_ptr<CatalogTransaction> transaction) {
+vector<SecretEntry> GlobalSecretStorage::AllSecrets(optional_ptr<CatalogTransaction> transaction) {
+	LoadAllSecrets();
 	vector<SecretEntry> ret_value;
-	const std::function<void(CatalogEntry &)> callback = [&](CatalogEntry &entry) {
-		auto &cast_entry = entry.Cast<SecretCatalogEntry>();
-		ret_value.push_back(*cast_entry.secret);
-	};
-	secrets->Scan(GetTransactionOrDefault(transaction), callback);
+	secrets->Scan(transaction, [&](SecretEntry &entry) { ret_value.push_back(entry); });
 	return ret_value;
 }
 
-void CatalogSetSecretStorage::DropSecretByName(const Identifier &name, OnEntryNotFound on_entry_not_found,
-                                               optional_ptr<CatalogTransaction> transaction) {
+void GlobalSecretStorage::DropSecretByName(const Identifier &name, OnEntryNotFound on_entry_not_found,
+                                           optional_ptr<CatalogTransaction> transaction) {
 	lock_guard<mutex> guard(store_lock);
-	auto entry = secrets->GetEntry(GetTransactionOrDefault(transaction), Identifier(name));
+	LoadSecret(name);
+	auto entry = secrets->GetSecret(transaction, name);
 	if (!entry) {
 		if (on_entry_not_found == OnEntryNotFound::THROW_EXCEPTION) {
 			string persist_string = persistent ? "persistent" : "temporary";
@@ -188,39 +188,43 @@ void CatalogSetSecretStorage::DropSecretByName(const Identifier &name, OnEntryNo
 		return;
 	}
 
-	secrets->DropEntry(GetTransactionOrDefault(transaction), Identifier(name), true, true);
+	secrets->PutSecret(transaction, name, nullptr);
 	RemoveSecret(name.GetIdentifierName(), on_entry_not_found);
 }
 
-SecretMatch CatalogSetSecretStorage::LookupSecret(const string &path, const string &type,
-                                                  optional_ptr<CatalogTransaction> transaction) {
+SecretMatch GlobalSecretStorage::LookupSecret(const string &path, const string &type,
+                                              optional_ptr<CatalogTransaction> transaction) {
+	LoadAllSecrets();
 	auto best_match = SecretMatch();
-
-	const std::function<void(CatalogEntry &)> callback = [&](CatalogEntry &entry) {
-		auto &cast_entry = entry.Cast<SecretCatalogEntry>();
-		if (cast_entry.secret->secret->GetType() == type) {
-			best_match = SelectBestMatch(*cast_entry.secret, path, tie_break_offset, best_match);
+	secrets->Scan(transaction, [&](SecretEntry &entry) {
+		if (entry.secret->GetType() == type) {
+			best_match = SelectBestMatch(entry, path, tie_break_offset, best_match);
 		}
-	};
-	secrets->Scan(GetTransactionOrDefault(transaction), callback);
-
-	if (best_match.HasMatch()) {
-		return best_match;
-	}
-
-	return SecretMatch();
+	});
+	return best_match;
 }
 
-unique_ptr<SecretEntry> CatalogSetSecretStorage::GetSecretByName(const string &name,
-                                                                 optional_ptr<CatalogTransaction> transaction) {
-	auto res = secrets->GetEntry(GetTransactionOrDefault(transaction), Identifier(name));
+unique_ptr<SecretEntry> GlobalSecretStorage::GetSecretByName(const string &name,
+                                                             optional_ptr<CatalogTransaction> transaction) {
+	Identifier secret_name(name);
+	LoadSecret(secret_name);
+	return secrets->GetSecret(transaction, secret_name);
+}
 
-	if (res) {
-		auto &cast_entry = res->Cast<SecretCatalogEntry>();
-		return make_uniq<SecretEntry>(*cast_entry.secret);
-	}
+void GlobalSecretStorage::WriteSecret(const BaseSecret &secret, OnCreateConflict on_conflict) {
+	// By default, this writes nothing
+}
 
-	return nullptr;
+void GlobalSecretStorage::RemoveSecret(const string &name, OnEntryNotFound on_entry_not_found) {
+	// By default, this writes nothing
+}
+
+void GlobalSecretStorage::LoadSecret(const Identifier &name) {
+	// By default, all secrets are in memory
+}
+
+void GlobalSecretStorage::LoadAllSecrets() {
+	// By default, all secrets are in memory
 }
 
 void PersistentSecretFiles::Set(const Identifier &secret_name, const string &path) {
@@ -271,7 +275,8 @@ static bool TryReadSecretName(Context &context, FileSystem &fs, const string &pa
 
 LocalFileSecretStorage::LocalFileSecretStorage(SecretManager &manager, DatabaseInstance &db_p, const string &name_p,
                                                const string &secret_path_p)
-    : CatalogSetSecretStorage(db_p, name_p, LOCAL_FILE_STORAGE_OFFSET), files(make_shared_ptr<PersistentSecretFiles>()),
+    : GlobalSecretStorage(db_p, name_p, LOCAL_FILE_STORAGE_OFFSET), manager(manager),
+      files(make_shared_ptr<PersistentSecretFiles>()),
       secret_path(FileSystem::ExpandPathWithHome(secret_path_p, FileSystem::GetDefaultHomeDirectory())) {
 	persistent = true;
 
@@ -301,24 +306,84 @@ LocalFileSecretStorage::LocalFileSecretStorage(SecretManager &manager, DatabaseI
 			throw;
 		}
 	}
-
-	auto &catalog = Catalog::GetSystemCatalog(db);
-	secrets = make_uniq<CatalogSet>(Catalog::GetSystemCatalog(db),
-	                                make_uniq<DefaultSecretGenerator>(catalog, manager, persistent_secrets, files));
 }
 
-void CatalogSetSecretStorage::WriteSecret(const BaseSecret &secret, OnCreateConflict on_conflict) {
-	// By default, this writes nothing
-}
-void CatalogSetSecretStorage::RemoveSecret(const string &name, OnEntryNotFound on_entry_not_found) {
-	// By default, this writes nothing
-}
-
-CatalogTransaction CatalogSetSecretStorage::GetTransactionOrDefault(optional_ptr<CatalogTransaction> transaction) {
-	if (transaction) {
-		return *transaction;
+void LocalFileSecretStorage::LoadSecret(const Identifier &entry_name) {
+	lock_guard<mutex> guard(load_lock);
+	auto secret_lu = persistent_secrets.find(entry_name);
+	if (secret_lu == persistent_secrets.end()) {
+		return;
 	}
-	return CatalogTransaction::GetSystemTransaction(db);
+
+	auto &fs = FileSystem::GetLocal(db);
+
+	// the file that was found for this secret, as the file name does not always identify the secret
+	string secret_path = files->Get(entry_name);
+	if (secret_path.empty()) {
+		return;
+	}
+
+	// Note each file should contain 1 secret
+	try {
+		auto file_reader = BufferedFileReader(fs, secret_path.c_str());
+
+		if (!LocalFileSystem::IsPrivateFile(secret_path)) {
+			throw IOException(
+			    "The secret file '%s' has incorrect permissions! Please set correct permissions or remove file",
+			    secret_path);
+		}
+
+		if (!file_reader.Finished()) {
+			BinaryDeserializer deserializer(file_reader);
+
+			deserializer.Begin();
+			auto deserialized_secret = manager.DeserializeSecret(deserializer, secret_path);
+			deserializer.End();
+
+			auto entry = make_uniq<SecretEntry>(std::move(deserialized_secret));
+			entry->storage_mode = SecretManager::LOCAL_FILE_STORAGE_NAME;
+			entry->persist_type = SecretPersistType::PERSISTENT;
+
+			persistent_secrets.erase(secret_lu);
+			files->Set(entry->secret->GetName(), secret_path);
+			secrets->AddInitialSecret(entry_name, std::move(entry));
+			return;
+		}
+	} catch (std::exception &ex) {
+		ErrorData error(ex);
+		switch (error.Type()) {
+		case ExceptionType::SERIALIZATION:
+			throw SerializationException(
+			    "Failed to deserialize the persistent secret file: '%s'. The file maybe be "
+			    "corrupt, please remove the file, restart and try again. (error message: '%s')",
+			    secret_path, error.RawMessage());
+		case ExceptionType::IO:
+		case ExceptionType::FILE_NOT_FOUND:
+			throw IOException(
+			    "Failed to open the persistent secret file: '%s'. Some other process may have removed it, "
+			    "please restart and try again. (error message: '%s')",
+			    secret_path, error.RawMessage());
+		default:
+			throw;
+		}
+	}
+
+	throw SerializationException("Failed to deserialize secret %s from '%s': file appears empty! Please remove the "
+	                             "file, restart and try again",
+	                             entry_name, secret_path);
+}
+
+void LocalFileSecretStorage::LoadAllSecrets() {
+	vector<Identifier> names;
+	{
+		lock_guard<mutex> guard(load_lock);
+		for (auto &name : persistent_secrets) {
+			names.push_back(name);
+		}
+	}
+	for (auto &name : names) {
+		LoadSecret(name);
+	}
 }
 
 static void WriteSecretFileToDisk(Context &context, FileSystem &fs, const string &path, const BaseSecret &secret) {
@@ -441,7 +506,10 @@ void LocalFileSecretStorage::RemoveSecret(const string &secret, OnEntryNotFound 
 		file = fs.JoinPath(secret_path, SecretFileName(secret));
 	}
 	files->Remove(Identifier(secret));
-	persistent_secrets.erase(Identifier(secret));
+	{
+		lock_guard<mutex> guard(load_lock);
+		persistent_secrets.erase(Identifier(secret));
+	}
 	try {
 		fs.RemoveFile(file);
 	} catch (std::exception &ex) {

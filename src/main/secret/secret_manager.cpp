@@ -25,17 +25,6 @@
 
 namespace duckdb {
 
-SecretCatalogEntry::SecretCatalogEntry(unique_ptr<SecretEntry> secret_p, Catalog &catalog)
-    : InCatalogEntry(CatalogType::SECRET_ENTRY, catalog, secret_p->secret->GetName()), secret(std::move(secret_p)) {
-	internal = true;
-}
-
-SecretCatalogEntry::SecretCatalogEntry(unique_ptr<const BaseSecret> secret_p, Catalog &catalog)
-    : InCatalogEntry(CatalogType::SECRET_ENTRY, catalog, secret_p->GetName()) {
-	internal = true;
-	secret = make_uniq<SecretEntry>(std::move(secret_p));
-}
-
 const BaseSecret &SecretMatch::GetSecret() const {
 	return *secret_entry->secret;
 }
@@ -810,101 +799,6 @@ vector<reference<SecretStorage>> SecretManager::GetSecretStorages() {
 	}
 
 	return result;
-}
-
-DefaultSecretGenerator::DefaultSecretGenerator(Catalog &catalog, SecretManager &secret_manager,
-                                               identifier_set_t &persistent_secrets,
-                                               shared_ptr<PersistentSecretFiles> files_p)
-    : DefaultGenerator(catalog), secret_manager(secret_manager), persistent_secrets(persistent_secrets),
-      files(std::move(files_p)) {
-}
-
-unique_ptr<CatalogEntry> DefaultSecretGenerator::CreateDefaultEntryInternal(const Identifier &entry_name) {
-	lock_guard<mutex> guard(lock);
-	auto secret_lu = persistent_secrets.find(Identifier(entry_name));
-	if (secret_lu == persistent_secrets.end()) {
-		return nullptr;
-	}
-
-	auto &fs = FileSystem::GetLocal(catalog.GetDatabase());
-
-	// the file that was found for this secret, as the file name does not always identify the secret
-	string secret_path = files->Get(entry_name);
-	if (secret_path.empty()) {
-		return nullptr;
-	}
-
-	// Note each file should contain 1 secret
-	try {
-		auto file_reader = BufferedFileReader(fs, secret_path.c_str());
-
-		if (!LocalFileSystem::IsPrivateFile(secret_path)) {
-			throw IOException(
-			    "The secret file '%s' has incorrect permissions! Please set correct permissions or remove file",
-			    secret_path);
-		}
-
-		if (!file_reader.Finished()) {
-			BinaryDeserializer deserializer(file_reader);
-
-			deserializer.Begin();
-			auto deserialized_secret = secret_manager.DeserializeSecret(deserializer, secret_path);
-			deserializer.End();
-
-			auto entry = make_uniq<SecretCatalogEntry>(std::move(deserialized_secret), catalog);
-			entry->secret->storage_mode = SecretManager::LOCAL_FILE_STORAGE_NAME;
-			entry->secret->persist_type = SecretPersistType::PERSISTENT;
-
-			// Finally: we remove the default entry from the persistent_secrets, otherwise we aren't able to drop it
-			// later
-			persistent_secrets.erase(secret_lu);
-			files->Set(entry->secret->secret->GetName(), secret_path);
-
-			return std::move(entry);
-		}
-	} catch (std::exception &ex) {
-		ErrorData error(ex);
-		switch (error.Type()) {
-		case ExceptionType::SERIALIZATION:
-			throw SerializationException(
-			    "Failed to deserialize the persistent secret file: '%s'. The file maybe be "
-			    "corrupt, please remove the file, restart and try again. (error message: '%s')",
-			    secret_path, error.RawMessage());
-		case ExceptionType::IO:
-		case ExceptionType::FILE_NOT_FOUND:
-			throw IOException(
-			    "Failed to open the persistent secret file: '%s'. Some other process may have removed it, "
-			    "please restart and try again. (error message: '%s')",
-			    secret_path, error.RawMessage());
-		default:
-			throw;
-		}
-	}
-
-	throw SerializationException("Failed to deserialize secret %s from '%s': file appears empty! Please remove the "
-	                             "file, restart and try again",
-	                             entry_name, secret_path);
-}
-
-unique_ptr<CatalogEntry> DefaultSecretGenerator::CreateDefaultEntry(CatalogTransaction transaction,
-                                                                    const Identifier &entry_name) {
-	return CreateDefaultEntryInternal(entry_name);
-}
-
-unique_ptr<CatalogEntry> DefaultSecretGenerator::CreateDefaultEntry(ClientContext &context,
-                                                                    const Identifier &entry_name) {
-	return CreateDefaultEntryInternal(entry_name);
-}
-
-vector<Identifier> DefaultSecretGenerator::GetDefaultEntries() {
-	vector<Identifier> ret;
-
-	lock_guard<mutex> guard(lock);
-	for (const auto &res : persistent_secrets) {
-		ret.emplace_back(res.GetIdentifierName());
-	}
-
-	return ret;
 }
 
 SecretManager &SecretManager::Get(ClientContext &context) {

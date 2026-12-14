@@ -25,6 +25,7 @@ class ClientContext;
 class DatabaseInstance;
 class SecretManager;
 class SecretStorage;
+class TransactionalSecretSet;
 struct DatabaseModificationType;
 class Transaction;
 
@@ -121,6 +122,13 @@ public:
 	shared_ptr<AttachedDatabase> GetReferencedDatabaseOwning(const Identifier &name);
 	AttachedDatabase &UseDatabase(shared_ptr<AttachedDatabase> &database);
 	void DetachDatabase(AttachedDatabase &database);
+	//! Registers a secret set the transaction accessed, which is notified when the transaction ends. Returns false if
+	//! the transaction already ended.
+	bool RegisterSecretSet(shared_ptr<TransactionalSecretSet> secret_set);
+
+private:
+	//! Publishes (commit) or discards the secret changes of the transaction
+	void EndSecretSets(bool commit);
 
 private:
 	friend class SecretManager;
@@ -159,6 +167,12 @@ private:
 	string share_id;
 	//! Secrets that only live for the duration of this transaction.
 	unique_ptr<SecretStorage> transaction_secret_storage;
+	//! Guards secret_sets and secret_sets_ended
+	mutex secret_set_lock;
+	//! The global secret sets the transaction accessed
+	vector<shared_ptr<TransactionalSecretSet>> secret_sets;
+	//! Whether the secret sets were notified of the end of the transaction
+	bool secret_sets_ended = false;
 };
 
 } // namespace duckdb
