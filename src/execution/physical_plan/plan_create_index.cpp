@@ -1,4 +1,5 @@
 #include "duckdb/execution/index/index_type_set.hpp"
+#include "duckdb/execution/index/default_index_build.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/function/table/table_scan.hpp"
@@ -29,27 +30,41 @@ static PhysicalOperator &AddCreateIndex(PhysicalPlanGenerator &plan, LogicalCrea
 	return cindex;
 }
 
-//! Returns an empty index to build in place, or nullptr if the index type does not support it
-static shared_ptr<const BoundIndex> CreateIndexTemplate(ClientContext &context, LogicalCreateIndex &op,
-                                                        const IndexType &index_type) {
-	if (index_type.create_plan || !index_type.create_instance) {
-		return nullptr;
-	}
+static vector<column_t> GetStorageIds(LogicalCreateIndex &op) {
 	auto &table = op.table.Cast<DuckTableEntry>();
-	auto &storage = table.GetStorage();
 	vector<column_t> storage_ids;
 	for (auto &column_id : op.info->column_ids) {
 		storage_ids.push_back(table.GetColumns().LogicalToPhysical(LogicalIndex(column_id)).index);
 	}
+	return storage_ids;
+}
+
+//! Returns an empty index to build in place, or nullptr if the index type does not support delta indexes
+static shared_ptr<const BoundIndex> CreateIndexTemplate(ClientContext &context, LogicalCreateIndex &op,
+                                                        const IndexType &index_type) {
+	if (!index_type.create_instance || !DefaultIndexBuild::HasBuildCallbacks(index_type)) {
+		return nullptr;
+	}
+	auto &storage = op.table.Cast<DuckTableEntry>().GetStorage();
+	const auto storage_ids = GetStorageIds(op);
 	IndexStorageInfo storage_info;
 	CreateIndexInput input(context, TableIOManager::Get(storage), storage.db, IndexConstraintType::NONE,
-	                       op.info->GetIndexName(), storage_ids, op.unbound_expressions, storage_info,
-	                       op.info->options);
+	                       op.info->GetIndexName(), storage_ids, op.unbound_expressions, storage_info, op.info->options,
+	                       index_type.index_info);
 	auto index = index_type.create_instance(input);
 	if (!index || !index->SupportsDeltaIndexes()) {
 		return nullptr;
 	}
 	return shared_ptr<const BoundIndex>(std::move(index));
+}
+
+//! Returns the description of an index without deltas, whose in-place build buffers concurrent changes
+static shared_ptr<const CreateIndexInfo> CreateIndexBuildInfo(LogicalCreateIndex &op) {
+	auto build_info = unique_ptr_cast<CreateInfo, CreateIndexInfo>(op.info->Copy());
+	build_info->column_ids = GetStorageIds(op);
+	// a building index never enforces its constraint
+	build_info->constraint_type = IndexConstraintType::NONE;
+	return shared_ptr<const CreateIndexInfo>(std::move(build_info));
 }
 
 static PhysicalOperator &AddFilter(PhysicalPlanGenerator &plan, LogicalCreateIndex &op, PhysicalOperator &prev) {
@@ -159,9 +174,20 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalCreateIndex &op) {
 	D_ASSERT(op.info->scan_types.size() - 1 <= op.info->names.size());
 	D_ASSERT(op.info->scan_types.size() - 1 <= op.info->column_ids.size());
 
+	const auto has_build_callbacks = DefaultIndexBuild::HasBuildCallbacks(*index_type);
+	if (!index_type->create_plan && !has_build_callbacks && !index_type->create_instance) {
+		throw NotImplementedException("Index type \"%s\" does not support creating indexes", index_type->name);
+	}
+
 	D_ASSERT(op.children.size() == 1);
 	auto &get = op.children[0]->Cast<LogicalGet>();
-	get.bind_data.write().Cast<TableScanBindData>().index_template = CreateIndexTemplate(context, op, *index_type);
+	if (!index_type->create_plan) {
+		auto &scan_bind_data = get.bind_data.write().Cast<TableScanBindData>();
+		scan_bind_data.index_template = CreateIndexTemplate(context, op, *index_type);
+		if (!scan_bind_data.index_template) {
+			scan_bind_data.index_build_info = CreateIndexBuildInfo(op);
+		}
+	}
 	auto &scan = CreatePlanRecursive(*op.children[0]);
 
 	// Index has a plan replacement function
@@ -174,14 +200,22 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalCreateIndex &op) {
 	// SCAN -> PROJECTION -> [FILTER] -> [SORT] -> CREATE INDEX
 
 	// "Bind" the index and determine if we need a sort.
-	auto &duck_table = op.table.Cast<DuckTableEntry>();
-	IndexBuildBindInput bind_input {context, duck_table, *op.info, op.unbound_expressions};
-	auto bind_data = index_type->build_bind(bind_input);
+	auto build_type = *index_type;
+	unique_ptr<IndexBuildBindData> bind_data;
+	if (has_build_callbacks) {
+		auto &duck_table = op.table.Cast<DuckTableEntry>();
+		IndexBuildBindInput bind_input {context, duck_table, *op.info, op.unbound_expressions,
+		                                build_type.index_info.get()};
+		bind_data = build_type.build_bind(bind_input);
+	} else {
+		// An index type that only creates instances is built by inserting into one
+		bind_data = DefaultIndexBuild::Bind(build_type);
+	}
 
 	auto need_sort = false;
-	if (index_type->build_sort) {
-		IndexBuildSortInput sort_input {bind_data.get()};
-		need_sort = index_type->build_sort(sort_input);
+	if (build_type.build_sort) {
+		IndexBuildSortInput sort_input {bind_data.get(), build_type.index_info.get()};
+		need_sort = build_type.build_sort(sort_input);
 	}
 
 	// CREATE INDEX and ALTER ADD UNIQUE skip NULL keys. ALTER ADD PRIMARY KEY must see NULLs to reject them.
@@ -198,7 +232,7 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalCreateIndex &op) {
 	if (need_sort) {
 		plan = &AddSort(*this, op, *plan);
 	}
-	plan = &AddCreateIndex(*this, op, *plan, *index_type, std::move(bind_data));
+	plan = &AddCreateIndex(*this, op, *plan, build_type, std::move(bind_data));
 
 	return *plan;
 }

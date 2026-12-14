@@ -20,12 +20,12 @@
 #include "duckdb/execution/index/art/node256_leaf.hpp"
 #include "duckdb/execution/index/art/node48.hpp"
 #include "duckdb/execution/index/art/prefix_handle.hpp"
-#include "duckdb/optimizer/matcher/expression_matcher.hpp"
-#include "duckdb/planner/expression/bound_between_expression.hpp"
-#include "duckdb/planner/expression/bound_comparison_expression.hpp"
-#include "duckdb/planner/expression/bound_conjunction_expression.hpp"
+#include "duckdb/function/scalar/comparison_functions.hpp"
+#include "duckdb/function/scalar/list_functions.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/common/types/value_map.hpp"
+#include "duckdb/common/value_operations/value_operations.hpp"
 #include "duckdb/storage/arena_allocator.hpp"
 #include "duckdb/storage/index_storage_info.hpp"
 #include "duckdb/storage/metadata/metadata_reader.hpp"
@@ -40,33 +40,6 @@
 #include <utility>
 
 namespace duckdb {
-
-enum class ARTScanType : uint8_t {
-	//! Equality lookup for one key.
-	EQUALITY,
-	//! Range lookup with one or two bounds.
-	RANGE,
-	//! Equality lookups for multiple keys.
-	BATCH_EQUALITY
-};
-
-struct ARTIndexScanState : public IndexScanState {
-	explicit ARTIndexScanState(ARTScanType scan_type) : scan_type(scan_type) {
-	}
-	ARTIndexScanState(ARTScanType scan_type, unique_ptr<DataChunk> key_columns)
-	    : scan_type(scan_type), batch_equality_keys(std::move(key_columns)) {
-		D_ASSERT(scan_type == ARTScanType::BATCH_EQUALITY);
-		D_ASSERT(batch_equality_keys);
-	}
-
-	ARTScanType scan_type;
-	unique_ptr<DataChunk> batch_equality_keys;
-	//! The predicates to scan.
-	//! A single predicate for point lookups, and two predicates for range scans.
-	Value values[2];
-	//! The expressions over the scan predicates.
-	ExpressionType expressions[2] = {ExpressionType::INVALID, ExpressionType::INVALID};
-};
 
 //===--------------------------------------------------------------------===//
 // ART
@@ -206,73 +179,70 @@ uint8_t ART::GetAllocatorCount(const ARTSerializationFormat format) {
 // Initialize Scans
 //===--------------------------------------------------------------------===//
 
-static unique_ptr<IndexScanState> InitializeScanSinglePredicate(const Value &value,
-                                                                const ExpressionType expression_type) {
-	auto scan_type = expression_type == ExpressionType::COMPARE_EQUAL ? ARTScanType::EQUALITY : ARTScanType::RANGE;
-	auto result = make_uniq<ARTIndexScanState>(scan_type);
-	result->values[0] = value;
-	result->expressions[0] = expression_type;
-	return std::move(result);
+//! The filter strategies of an ART: the comparison of the key with the argument of the scan key.
+enum class ARTStrategy : idx_t { EQUAL, NOT_EQUAL, LESS, LESS_EQUAL, GREATER, GREATER_EQUAL, IN_LIST };
+
+void ART::AddFilterStrategies(IndexType &index_type) {
+	auto add = [&](const char *function_name, idx_t key_argument, ARTStrategy strategy) {
+		index_type.AddFilterStrategy(function_name, key_argument, static_cast<idx_t>(strategy));
+	};
+	// "constant < key" is "key > constant"
+	add(OperatorEqualFun::Name, 0, ARTStrategy::EQUAL);
+	add(OperatorEqualFun::Name, 1, ARTStrategy::EQUAL);
+	// Table filters discard NULL and false alike, so IS NOT DISTINCT FROM a non-NULL constant is an equality.
+	add(IsNotDistinctFromFun::Name, 0, ARTStrategy::EQUAL);
+	add(IsNotDistinctFromFun::Name, 1, ARTStrategy::EQUAL);
+	add(OperatorNotEqualFun::Name, 0, ARTStrategy::NOT_EQUAL);
+	add(OperatorNotEqualFun::Name, 1, ARTStrategy::NOT_EQUAL);
+	add(OperatorLessThanFun::Name, 0, ARTStrategy::LESS);
+	add(OperatorLessThanFun::Name, 1, ARTStrategy::GREATER);
+	add(OperatorLessThanEqualsFun::Name, 0, ARTStrategy::LESS_EQUAL);
+	add(OperatorLessThanEqualsFun::Name, 1, ARTStrategy::GREATER_EQUAL);
+	add(OperatorGreaterThanFun::Name, 0, ARTStrategy::GREATER);
+	add(OperatorGreaterThanFun::Name, 1, ARTStrategy::LESS);
+	add(OperatorGreaterThanEqualsFun::Name, 0, ARTStrategy::GREATER_EQUAL);
+	add(OperatorGreaterThanEqualsFun::Name, 1, ARTStrategy::LESS_EQUAL);
+	add(ListContainsFun::Name, 1, ARTStrategy::IN_LIST);
 }
 
-static unique_ptr<IndexScanState> InitializeScanTwoPredicates(const Value &low_value,
-                                                              const ExpressionType low_expression_type,
-                                                              const Value &high_value,
-                                                              const ExpressionType high_expression_type) {
-	auto result = make_uniq<ARTIndexScanState>(ARTScanType::RANGE);
+static ExpressionType GetComparisonType(const ARTStrategy strategy) {
+	switch (strategy) {
+	case ARTStrategy::EQUAL:
+		return ExpressionType::COMPARE_EQUAL;
+	case ARTStrategy::NOT_EQUAL:
+		return ExpressionType::COMPARE_NOTEQUAL;
+	case ARTStrategy::LESS:
+		return ExpressionType::COMPARE_LESSTHAN;
+	case ARTStrategy::LESS_EQUAL:
+		return ExpressionType::COMPARE_LESSTHANOREQUALTO;
+	case ARTStrategy::GREATER:
+		return ExpressionType::COMPARE_GREATERTHAN;
+	case ARTStrategy::GREATER_EQUAL:
+		return ExpressionType::COMPARE_GREATERTHANOREQUALTO;
+	default:
+		throw InternalException("ART filter strategy is not a comparison");
+	}
+}
+
+static unique_ptr<ARTScanData> InitializeScanSinglePredicate(const Value &value, const ExpressionType expression_type) {
+	auto result = make_uniq<ARTScanData>();
+	result->scan_type = expression_type == ExpressionType::COMPARE_EQUAL ? ARTScanType::EQUALITY : ARTScanType::RANGE;
+	result->values[0] = value;
+	result->expressions[0] = expression_type;
+	return result;
+}
+
+static unique_ptr<ARTScanData> InitializeScanTwoPredicates(const Value &low_value,
+                                                           const ExpressionType low_expression_type,
+                                                           const Value &high_value,
+                                                           const ExpressionType high_expression_type) {
+	auto result = make_uniq<ARTScanData>();
+	result->scan_type = ARTScanType::RANGE;
 	result->values[0] = low_value;
 	result->expressions[0] = low_expression_type;
 	result->values[1] = high_value;
 	result->expressions[1] = high_expression_type;
-	return std::move(result);
-}
-
-//! Matches a comparison between the index expression and a non-NULL constant.
-static bool TryMatchComparison(const Expression &expr, const Expression &filter_expr, ExpressionType &comparison_type,
-                               Value &constant_value) {
-	ComparisonExpressionMatcher matcher;
-
-	// Match on a comparison type.
-	matcher.expr_type = make_uniq<ComparisonExpressionTypeMatcher>();
-
-	// Match on a constant comparison with the indexed expression.
-	matcher.matchers.push_back(make_uniq<ExpressionEqualityMatcher>(expr));
-	matcher.matchers.push_back(make_uniq<ConstantExpressionMatcher>());
-	matcher.policy = SetMatcher::Policy::UNORDERED;
-
-	vector<reference<Expression>> bindings;
-	if (!matcher.Match(const_cast<Expression &>(filter_expr), bindings)) { // NOLINT: Match does not alter the expr.
-		return false;
-	}
-	// 		bindings[0] = the expression
-	// 		bindings[1] = the index expression
-	// 		bindings[2] = the constant
-	auto &comparison = bindings[0].get().Cast<BoundFunctionExpression>();
-	constant_value = bindings[2].get().Cast<BoundConstantExpression>().GetValue();
-	comparison_type = comparison.GetExpressionType();
-
-	auto &left = BoundComparisonExpression::Left(comparison);
-	if (left.GetExpressionType() == ExpressionType::VALUE_CONSTANT) {
-		// The expression is on the right side, we flip the comparison expression.
-		comparison_type = FlipComparisonExpression(comparison_type);
-	}
-	if (comparison_type == ExpressionType::COMPARE_NOT_DISTINCT_FROM) {
-		// Table filters discard NULL and false alike, so IS NOT DISTINCT FROM a
-		// non-NULL constant selects the same rows as equality.
-		comparison_type = ExpressionType::COMPARE_EQUAL;
-	}
-	// NULL is not indexed.
-	return !constant_value.IsNull();
-}
-
-static void CollectConjunctionChildren(const Expression &expr, vector<reference<const Expression>> &result) {
-	if (expr.GetExpressionType() != ExpressionType::CONJUNCTION_AND) {
-		result.push_back(expr);
-		return;
-	}
-	for (auto &child : expr.Cast<BoundConjunctionExpression>().GetChildren()) {
-		CollectConjunctionChildren(*child, result);
-	}
+	return result;
 }
 
 static bool IsLowerBound(const ExpressionType comparison_type) {
@@ -280,13 +250,137 @@ static bool IsLowerBound(const ExpressionType comparison_type) {
 	       comparison_type == ExpressionType::COMPARE_GREATERTHANOREQUALTO;
 }
 
-unique_ptr<IndexScanState> ART::TryInitializeScan(const Expression &expr, const Expression &filter_expr) const {
-	for (auto &type : logical_types) {
-		if (type.id() == LogicalTypeId::VARIANT) {
-			// Constants are not converted to variant_comparator keys, so VARIANT indexes are not used for scans.
+struct ComparisonCondition {
+	ExpressionType type;
+	Value constant;
+};
+
+//! Collects the values of IN lists and equalities, and the comparisons with a constant.
+//! Returns false for any other scan key.
+static bool CollectValuesAndComparisons(const IndexScanKey &scan_key, const LogicalType &key_type,
+                                        value_set_t &in_values, vector<ComparisonCondition> &comparisons) {
+	const auto strategy = static_cast<ARTStrategy>(scan_key.strategy_id);
+	if (scan_key.arguments.size() != 1) {
+		return false;
+	}
+	auto &value = scan_key.arguments[0];
+	if (value.IsNull()) {
+		return false;
+	}
+	if (strategy == ARTStrategy::IN_LIST) {
+		if (value.type() != LogicalType::LIST(key_type)) {
+			return false;
+		}
+		for (auto &element : ListValue::GetChildren(value)) {
+			if (!element.IsNull()) {
+				in_values.insert(element);
+			}
+		}
+		return true;
+	}
+	if (strategy == ARTStrategy::EQUAL) {
+		in_values.insert(value);
+	}
+	comparisons.push_back({GetComparisonType(strategy), value});
+	return true;
+}
+
+//! Check if a value qualifies against all extracted comparison conditions.
+static bool ValueQualifies(const Value &value, const vector<ComparisonCondition> &comparisons) {
+	for (auto &comp : comparisons) {
+		bool passes;
+		switch (comp.type) {
+		case ExpressionType::COMPARE_EQUAL:
+			passes = ValueOperations::Equals(value, comp.constant);
+			break;
+		case ExpressionType::COMPARE_NOTEQUAL:
+			passes = ValueOperations::NotEquals(value, comp.constant);
+			break;
+		case ExpressionType::COMPARE_GREATERTHAN:
+			passes = ValueOperations::GreaterThan(value, comp.constant);
+			break;
+		case ExpressionType::COMPARE_GREATERTHANOREQUALTO:
+			passes = ValueOperations::GreaterThanEquals(value, comp.constant);
+			break;
+		case ExpressionType::COMPARE_LESSTHAN:
+			passes = ValueOperations::LessThan(value, comp.constant);
+			break;
+		case ExpressionType::COMPARE_LESSTHANOREQUALTO:
+			passes = ValueOperations::LessThanEquals(value, comp.constant);
+			break;
+		default:
+			return true;
+		}
+		if (!passes) {
+			return false;
+		}
+	}
+	return true;
+}
+
+//! Extracts the keys to look up, if every scan key is an IN list or a comparison with a constant.
+static unique_ptr<DataChunk> ExtractLookupKeys(const vector<IndexScanKey> &scan_keys, const LogicalType &key_type) {
+	value_set_t in_values;
+	vector<ComparisonCondition> comparisons;
+	for (auto &scan_key : scan_keys) {
+		if (!CollectValuesAndComparisons(scan_key, key_type, in_values, comparisons)) {
 			return nullptr;
 		}
 	}
+	if (in_values.empty()) {
+		return nullptr;
+	}
+	auto key_columns = make_uniq<DataChunk>();
+	key_columns->Initialize(Allocator::DefaultAllocator(), {key_type}, in_values.size());
+	for (const auto &value : in_values) {
+		if (!ValueQualifies(value, comparisons)) {
+			continue;
+		}
+		if (value.type() != key_type) {
+			return nullptr;
+		}
+		key_columns->data[0].Append(value);
+	}
+	if (key_columns->size() == 0) {
+		return nullptr;
+	}
+	return key_columns;
+}
+
+static bool HasVariantKey(const vector<LogicalType> &logical_types) {
+	// Constants are not converted to variant_comparator keys, so VARIANT indexes are not used for scans.
+	for (auto &type : logical_types) {
+		if (type.id() == LogicalTypeId::VARIANT) {
+			return true;
+		}
+	}
+	return false;
+}
+
+unique_ptr<ARTScanData> ART::TryInitializeScan(const vector<IndexScanKey> &scan_keys) const {
+	// FIXME: No support for index scans on compound ARTs.
+	if (logical_types.size() != 1 || column_ids.size() != 1) {
+		return nullptr;
+	}
+
+	auto key_columns = ExtractLookupKeys(scan_keys, logical_types[0]);
+	if (key_columns) {
+		if (key_columns->size() > 1) {
+			auto result = make_uniq<ARTScanData>();
+			result->scan_type = ARTScanType::BATCH_EQUALITY;
+			result->batch_equality_keys = std::move(key_columns);
+			return result;
+		}
+		if (HasVariantKey(logical_types)) {
+			return nullptr;
+		}
+		return InitializeScanSinglePredicate(key_columns->GetValue(0, 0), ExpressionType::COMPARE_EQUAL);
+	}
+
+	if (HasVariantKey(logical_types)) {
+		return nullptr;
+	}
+
 	Value low_value, high_value;
 	ExpressionType low_comparison_type = ExpressionType::INVALID;
 	ExpressionType high_comparison_type = ExpressionType::INVALID;
@@ -301,39 +395,31 @@ unique_ptr<IndexScanState> ART::TryInitializeScan(const Expression &expr, const 
 		}
 	};
 
-	// Use the conjuncts that form a key range, the caller applies the remaining ones to the fetched rows.
-	vector<reference<const Expression>> comparisons;
-	CollectConjunctionChildren(filter_expr, comparisons);
-	for (auto &comparison_ref : comparisons) {
-		auto &comparison = comparison_ref.get();
-		if (comparison.GetExpressionType() == ExpressionType::COMPARE_BETWEEN) {
-			auto &between = comparison.Cast<BoundFunctionExpression>();
-			auto &lower_bound = BoundBetweenExpression::LowerBound(between);
-			auto &upper_bound = BoundBetweenExpression::UpperBound(between);
-			if (!BoundBetweenExpression::Input(between).Equals(expr) ||
-			    lower_bound.GetExpressionType() != ExpressionType::VALUE_CONSTANT ||
-			    upper_bound.GetExpressionType() != ExpressionType::VALUE_CONSTANT) {
+	// Use the required scan keys that form a key range, the caller applies all filters to the fetched rows.
+	for (auto &scan_key : scan_keys) {
+		if (scan_key.optional) {
+			continue;
+		}
+		const auto strategy = static_cast<ARTStrategy>(scan_key.strategy_id);
+		if (strategy == ARTStrategy::IN_LIST || strategy == ARTStrategy::NOT_EQUAL || scan_key.arguments.size() != 1) {
+			continue;
+		}
+		auto &constant_value = scan_key.arguments[0];
+		if (constant_value.IsNull()) {
+			if (strategy == ARTStrategy::EQUAL) {
+				// NULL is not indexed.
 				continue;
 			}
-			auto &lower_value = lower_bound.Cast<BoundConstantExpression>().GetValue();
-			auto &upper_value = upper_bound.Cast<BoundConstantExpression>().GetValue();
 			// A NULL bound matches no rows.
-			if (lower_value.IsNull() || upper_value.IsNull()) {
-				return nullptr;
-			}
-			add_bound(lower_value, BoundBetweenExpression::LowerComparisonType(between));
-			add_bound(upper_value, BoundBetweenExpression::UpperComparisonType(between));
+			return nullptr;
+		}
+		if (constant_value.type() != logical_types[0]) {
 			continue;
 		}
-		ExpressionType comparison_type;
-		Value constant_value;
-		if (!TryMatchComparison(expr, comparison, comparison_type, constant_value)) {
-			continue;
-		}
-		if (comparison_type == ExpressionType::COMPARE_EQUAL) {
+		if (strategy == ARTStrategy::EQUAL) {
 			return InitializeScanSinglePredicate(constant_value, ExpressionType::COMPARE_EQUAL);
 		}
-		add_bound(constant_value, comparison_type);
+		add_bound(constant_value, GetComparisonType(strategy));
 	}
 
 	// We cannot use an index scan.
@@ -352,13 +438,6 @@ unique_ptr<IndexScanState> ART::TryInitializeScan(const Expression &expr, const 
 	}
 	// Greater-than predicate.
 	return InitializeScanSinglePredicate(high_value, high_comparison_type);
-}
-
-unique_ptr<IndexScanState> ART::InitializeBatchScan(unique_ptr<DataChunk> key_columns) const {
-	if (!key_columns || key_columns->GetTypes() != logical_types) {
-		throw InternalException("ART batch scan keys must have the index's logical types");
-	}
-	return make_uniq<ARTIndexScanState>(ARTScanType::BATCH_EQUALITY, std::move(key_columns));
 }
 
 //===--------------------------------------------------------------------===//
@@ -936,16 +1015,11 @@ ARTSearchResult ART::ScanBatch(DataChunk &input, RowIdVectorOutput &row_ids) con
 	return ARTSearchResult::COMPLETED;
 }
 
-bool ART::Scan(IndexScanState &state, RowIdVectorOutput &row_ids) const {
-	if (ScanInternal(state, row_ids) == ARTSearchResult::CAPACITY_EXCEEDED) {
-		row_ids.Reset();
-		return false;
-	}
-	return true;
+bool ART::Scan(ARTScanData &scan_data, RowIdVectorOutput &row_ids) const {
+	return ScanInternal(scan_data, row_ids) != ARTSearchResult::CAPACITY_EXCEEDED;
 }
 
-ARTSearchResult ART::ScanInternal(IndexScanState &state, RowIdVectorOutput &row_ids) const {
-	auto &scan_state = state.Cast<ARTIndexScanState>();
+ARTSearchResult ART::ScanInternal(ARTScanData &scan_state, RowIdVectorOutput &row_ids) const {
 	switch (scan_state.scan_type) {
 	case ARTScanType::EQUALITY: {
 		D_ASSERT(!scan_state.batch_equality_keys);
@@ -970,7 +1044,7 @@ ARTSearchResult ART::ScanInternal(IndexScanState &state, RowIdVectorOutput &row_
 	}
 }
 
-ARTSearchResult ART::ScanRange(ARTIndexScanState &scan_state, RowIdVectorOutput &row_ids) const {
+ARTSearchResult ART::ScanRange(ARTScanData &scan_state, RowIdVectorOutput &row_ids) const {
 	D_ASSERT(scan_state.values[0].type().InternalType() == types[0]);
 	ArenaAllocator arena_allocator(Allocator::Get(db));
 
