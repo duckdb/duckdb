@@ -68,9 +68,6 @@
 #include "shell_progress_bar.hpp"
 #include "shell_prompt.hpp"
 #include "highlighting.hpp"
-#ifdef SHELL_INLINE_AUTOCOMPLETE
-#include "autocomplete_extension.hpp"
-#endif
 #include "shell_extension.hpp"
 #include <ctype.h>
 #include <algorithm>
@@ -1344,9 +1341,6 @@ void ShellState::OpenDB(ShellOpenFlags flags) {
 			// no terminal to draw a progress bar on - print periodic progress lines to stderr instead
 			client_config.display_create_func = CreateAgentProgressBar;
 		}
-#ifdef SHELL_INLINE_AUTOCOMPLETE
-		db->LoadStaticExtension<duckdb::AutocompleteExtension>();
-#endif
 		db->LoadStaticExtension<duckdb::ShellExtension>();
 		// bare expressions / table names as statements - only in the CLI, so it is opt-in grammar
 		// appended rather than SET, so grammar extensions that activated themselves on this connection stay active
@@ -2510,12 +2504,13 @@ MetadataResult ShellState::DisplayManual(const vector<string> &args) {
 
 	// each part is used directly as a case-insensitive LIKE pattern: a plain word matches exactly,
 	// while wildcards ("%abs") are honored. A pattern may resolve to several distinct functions - each
-	// is rendered as its own manual entry
+	// is rendered as its own manual entry. Copy functions (COPY ... (FORMAT x)) have no SQL signature to
+	// document and are left out
 	auto prepared = con.Prepare(R"(
 SELECT function_name, function_type, return_type, parameters, parameter_types, varargs, description, examples,
        database_name, schema_name
 FROM duckdb_functions()
-WHERE database_name ILIKE ? AND schema_name ILIKE ? AND function_name ILIKE ?
+WHERE database_name ILIKE ? AND schema_name ILIKE ? AND function_name ILIKE ? AND function_type <> 'copy'
 ORDER BY function_name, function_type, database_name, schema_name, length(parameter_types), parameter_types)");
 	if (prepared->HasError()) {
 		PrintDatabaseError(prepared->GetError());
@@ -2551,7 +2546,7 @@ ORDER BY function_name, function_type, database_name, schema_name, length(parame
 SELECT name FROM (
   SELECT min(function_name) AS name, max(jaro_winkler_similarity(lower(function_name), lower(?))) AS score
   FROM duckdb_functions()
-  WHERE database_name ILIKE ? AND schema_name ILIKE ?
+  WHERE database_name ILIKE ? AND schema_name ILIKE ? AND function_type <> 'copy'
   GROUP BY lower(function_name)
 )
 WHERE score >= 0.7
