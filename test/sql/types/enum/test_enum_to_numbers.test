@@ -120,10 +120,9 @@ create table t2 (a enum_strings);
 statement ok
 insert into t2 values ('hello'), ('goodbye'), ('mr duck'),  ('mr duck'), ('hello'), ('goodbye');
 
-# enums behave like strings so we first cast to varchar, then to int64 for 
-# integer comparison. This should error since 'hello' Cannot be converted to INT64
+# Force the comparison on joined rows so an inferred TRY_CAST key cannot discard invalid enum labels.
 statement error
-Select * from t1, t2 where t1.a = t2.a;
+Select * from t1, t2 where __internal_barrier(t1.a = t2.a);
 ----
 Conversion Error: Could not convert string 'hello' to INT64
 
@@ -203,32 +202,32 @@ statement ok
 create table t2 as select * from VALUES ('294247-01-10 04:00:54.775806'::new_type), ('83 years 3 months 999 days 00:16:39.999999'::new_type), ('1677-09-21 00:12:43.145225'::new_type), ('other enum type'::new_type), ('another 1'::new_type), ('~~~'::new_type) t(b);
 
 statement error
-select count(*) from t1, t2 where t1.date = t2.b;
+select count(*) from t1, t2 where __internal_barrier(t1.date = t2.b);
 ----
 Conversion Error
 
 statement error
-select count(*) from t1, t2 where t1.time = t2.b;
+select count(*) from t1, t2 where __internal_barrier(t1.time = t2.b);
 ----
 Conversion Error
 
 statement error
-select count(*) from t1, t2 where t1.timestamp = t2.b;
+select count(*) from t1, t2 where __internal_barrier(t1.timestamp = t2.b);
 ----
 Conversion Error
 
 statement error
-select count(*) from t1, t2 where t1.timestamp_s = t2.b;
+select count(*) from t1, t2 where __internal_barrier(t1.timestamp_s = t2.b);
 ----
 Conversion Error
 
 statement error
-select count(*) from t1, t2 where t1.timestamp_ms = t2.b;
+select count(*) from t1, t2 where __internal_barrier(t1.timestamp_ms = t2.b);
 ----
 Conversion Error
 
 statement error
-select count(*) from t1, t2 where t1.timestamp_ns = t2.b;
+select count(*) from t1, t2 where __internal_barrier(t1.timestamp_ns = t2.b);
 ----
 Conversion Error
 
@@ -236,17 +235,17 @@ Conversion Error
 # than varchar, causing a direct cast from varchar to the type to happen. 
 
 statement error
-select count(*) from t1, t2 where t1.time_tz = t2.b;
+select count(*) from t1, t2 where __internal_barrier(t1.time_tz = t2.b);
 ----
 Conversion Error
 
 statement error
-select count(*) from t1, t2 where t1.timestamp_tz = t2.b;
+select count(*) from t1, t2 where __internal_barrier(t1.timestamp_tz = t2.b);
 ----
 Conversion Error
 
 statement error
-select count(*) from t1, t2 where t1.interval = t2.b;
+select count(*) from t1, t2 where __internal_barrier(t1.interval = t2.b);
 ----
 Conversion Error
 
@@ -270,6 +269,6 @@ statement ok
 create table t2 as select * from values ('11001010110'::enum_bits), ('110'::enum_bits), ('0101001010101'::enum_bits), ('some enum val that cannot be cast to bit'::enum_bits) t(b);
 
 statement error
-select count(*) from t1, t2 where t1.a = t2.b;
+select count(*) from t1, t2 where __internal_barrier(t1.a = t2.b);
 ----
 Conversion Error
