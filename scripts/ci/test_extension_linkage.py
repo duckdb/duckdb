@@ -163,15 +163,15 @@ class ExtensionLinkageTest(unittest.TestCase):
                 target["name"]: json.loads((reply / target["jsonFile"]).read_text())
                 for target in model["configurations"][0]["targets"]
             }
-            # the result of the libatomic check in test/CMakeLists.txt, which only runs on Linux
-            atomic_check = next(
-                (
-                    line.split("=", 1)[1]
-                    for line in (build / "CMakeCache.txt").read_text().splitlines()
-                    if line.startswith("DUCKDB_TESTS_ATOMIC_WITHOUT_LIBATOMIC:")
-                ),
-                None,
-            )
+            # the results of the libatomic probes in test/CMakeLists.txt, which only run on Linux
+            cache = (build / "CMakeCache.txt").read_text().splitlines()
+
+            def probe_result(variable):
+                value = next((line.split("=", 1)[1] for line in cache if line.startswith(f"{variable}:")), None)
+                return None if value is None else value not in ("", "0")
+
+            atomic_without_libatomic = probe_result("DUCKDB_TESTS_ATOMIC_WITHOUT_LIBATOMIC")
+            atomic_with_libatomic = probe_result("DUCKDB_TESTS_ATOMIC_WITH_LIBATOMIC")
 
             if wasm_source_build:
                 for name in ("test_extension", "test_loadable_extension"):
@@ -195,8 +195,8 @@ class ExtensionLinkageTest(unittest.TestCase):
                 )
 
             tpcds_libraries = libraries("tpcds_loadable_extension")
-            self.assertIn("tpcds_extension", tpcds_libraries)
-            self.assertEqual("duckdb_static" in tpcds_libraries, static_build, tpcds_libraries)
+            self.assertIn("duckdb_cpp_api_loadable", tpcds_libraries)
+            self.assertNotIn("duckdb_static", tpcds_libraries, tpcds_libraries)
             test_libraries = libraries("test_loadable_extension")
             self.assertEqual("duckdb_static" in test_libraries, static_build, test_libraries)
             for extension in ("core_functions_extension", "tpcds_extension"):
@@ -213,9 +213,9 @@ class ExtensionLinkageTest(unittest.TestCase):
                 elif name == "duckdb_tests_loadable_extension":
                     for library in ("duckdb_static", "core_functions_extension", "parquet_extension"):
                         self.assertNotIn(library, linked, f"{name}: {linked}")
-                    # libatomic is linked exactly when std::atomic<T>::is_lock_free() needs it
-                    if atomic_check is not None:
-                        needs_libatomic = atomic_check in ("", "0")
+                    # libatomic is linked exactly when std::atomic<T>::is_lock_free() needs it and links with it
+                    if atomic_without_libatomic is not None:
+                        needs_libatomic = not atomic_without_libatomic and bool(atomic_with_libatomic)
                         self.assertEqual("-latomic" in linked.split(), needs_libatomic, f"{name}: {linked}")
             target_names = {target["id"]: name for name, target in targets.items()}
 
