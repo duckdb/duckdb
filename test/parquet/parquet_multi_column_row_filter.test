@@ -20,7 +20,7 @@ SET debug_verify_stats=true;
 loop n 1 5
 
 statement ok
-SET threads=${n};
+SET threads={n};
 
 query II
 SELECT count(*), sum(payload) FROM read_parquet('{TEST_DIR}/comparisons.parquet') WHERE a < b;
