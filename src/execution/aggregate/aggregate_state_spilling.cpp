@@ -4,8 +4,8 @@
 #include "duckdb/function/scalar/generic_common.hpp"
 
 #include "duckdb/storage/arena_allocator.hpp"
-#include "duckdb/common/radix_partitioning.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
+#include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/execution/operator/aggregate/aggregate_object.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
@@ -82,93 +82,66 @@ unique_ptr<AggregateStateSpillPlan> AggregateStateSpilling::TryCreateSpillPlan(c
 	return plan;
 }
 
-void AggregateStateSpilling::ExportStates(ClientContext &context, const TupleDataLayout &layout,
-                                          const AggregateStateSpillPlan &plan, TupleDataCollection &source,
-                                          vector<unique_ptr<ColumnDataCollection>> &exported, idx_t exported_radix_bits,
-                                          ArenaAllocator &allocator) {
-	auto &exported_types = plan.exported_types;
+AggregateStateExporter::AggregateStateExporter(ClientContext &context_p, const AggregateStateSpillPlan &plan_p,
+                                               TupleDataCollection &source, idx_t batch_size_p)
+    : context(context_p), plan(plan_p), batch_size(batch_size_p), allocator(BufferAllocator::Get(context)),
+      state_addresses(LogicalType::POINTER) {
+	D_ASSERT(batch_size > 0 && batch_size <= STANDARD_VECTOR_SIZE);
+	source.InitializeScan(scan_state, TupleDataPinProperties::DESTROY_AFTER_DONE);
+	source.InitializeScanChunk(scan_state, group_chunk);
+	exported_chunk.Initialize(BufferAllocator::Get(context), plan.exported_types);
+}
+
+void AggregateStateExporter::Export(TupleDataCollection &source, ColumnDataCollection &exported) {
 	if (source.Count() == 0) {
 		return;
 	}
+	auto &layout = source.GetLayout();
+	D_ASSERT(group_chunk.GetTypes() == layout.GetTypes());
 	auto &aggregates = layout.GetAggregates();
 	const auto column_count = layout.ColumnCount();
-
-	DataChunk group_chunk;
-	group_chunk.Initialize(Allocator::Get(context), layout.GetTypes());
-	DataChunk exported_chunk;
-	exported_chunk.Initialize(Allocator::Get(context), exported_types);
-
-	Vector state_addresses(LogicalType::POINTER);
 	auto state_address_data = FlatVector::GetDataMutable<data_ptr_t>(state_addresses);
-
-	const auto hash_col_idx = layout.ColumnCount() - 1;
-	DataChunk target_chunk;
-	target_chunk.Initialize(Allocator::Get(context), exported_types);
-	SelectionVector sel(STANDARD_VECTOR_SIZE);
-
-	TupleDataScanState scan_state;
-	source.InitializeScan(scan_state, TupleDataPinProperties::DESTROY_AFTER_DONE);
+	scan_state.Restart(TupleDataPinProperties::DESTROY_AFTER_DONE);
 	while (source.Scan(scan_state, group_chunk)) {
-		context.FastInterruptCheck();
-		const auto count = group_chunk.size();
-		exported_chunk.Reset();
-		for (idx_t col_idx = 0; col_idx < column_count; col_idx++) {
-			exported_chunk.data[col_idx].Reference(group_chunk.data[col_idx]);
-		}
-
 		const auto row_locations = FlatVector::GetData<data_ptr_t>(scan_state.chunk_state.row_locations);
-		idx_t aggr_offset = layout.GetAggrOffset();
-		for (idx_t aggr_idx = 0; aggr_idx < aggregates.size(); aggr_idx++) {
-			auto &aggr = aggregates[aggr_idx];
-			for (idx_t i = 0; i < count; i++) {
-				state_address_data[i] = row_locations[i] + aggr_offset;
+		for (idx_t offset = 0; offset < group_chunk.size(); offset += batch_size) {
+			context.FastInterruptCheck();
+			const auto count = MinValue(batch_size, group_chunk.size() - offset);
+			exported_chunk.Reset();
+			allocator.Reset();
+			for (idx_t col_idx = 0; col_idx < column_count; col_idx++) {
+				if (count == group_chunk.size()) {
+					exported_chunk.data[col_idx].Reference(group_chunk.data[col_idx]);
+				} else {
+					VectorOperations::Copy(group_chunk.data[col_idx], exported_chunk.data[col_idx],
+					                       *FlatVector::IncrementalSelectionVector(), group_chunk.size(), offset, 0,
+					                       count);
+				}
 			}
-			auto &result = exported_chunk.data[column_count + aggr_idx];
-			auto &serializer = plan.serializers[aggr_idx];
-			AggregateStateSerialization::SerializeStates(serializer.function, serializer.bind_data, serializer.layout,
-			                                             state_addresses, count, result, allocator, 0);
-			aggr_offset += aggr.payload_size;
-		}
-		exported_chunk.SetChildCardinality(count);
 
-		// route the rows to their exported partitions. rows of one source partition can only go
-		// to the partitions covering the same hash prefix, so the number of targets is small
-		const auto hashes = FlatVector::GetData<hash_t>(group_chunk.data[hash_col_idx]);
-		idx_t partition_of[STANDARD_VECTOR_SIZE];
-		for (idx_t i = 0; i < count; i++) {
-			partition_of[i] = RadixPartitioning::ApplyMask(hashes[i], exported_radix_bits);
-		}
-		idx_t routed = 0;
-		while (routed < count) {
-			// find the first row that has not been routed yet, and route all rows of its partition
-			idx_t partition_idx = DConstants::INVALID_INDEX;
-			idx_t sel_count = 0;
-			for (idx_t i = 0; i < count; i++) {
-				if (partition_of[i] == DConstants::INVALID_INDEX) {
-					continue;
+			idx_t aggr_offset = layout.GetAggrOffset();
+			for (idx_t aggr_idx = 0; aggr_idx < aggregates.size(); aggr_idx++) {
+				auto &aggr = aggregates[aggr_idx];
+				for (idx_t i = 0; i < count; i++) {
+					state_address_data[i] = row_locations[offset + i] + aggr_offset;
 				}
-				if (partition_idx == DConstants::INVALID_INDEX) {
-					partition_idx = partition_of[i];
-				}
-				if (partition_of[i] == partition_idx) {
-					sel.set_index(sel_count++, i);
-					partition_of[i] = DConstants::INVALID_INDEX;
-				}
+				auto &result = exported_chunk.data[column_count + aggr_idx];
+				auto &serializer = plan.serializers[aggr_idx];
+				AggregateStateSerialization::SerializeStates(serializer.function, serializer.bind_data,
+				                                             serializer.layout, state_addresses, count, result,
+				                                             allocator, 0);
+				aggr_offset += aggr.payload_size;
 			}
-			routed += sel_count;
-			auto &target = exported[partition_idx];
-			if (!target) {
-				target = make_uniq<ColumnDataCollection>(BufferManager::GetBufferManager(context), exported_types);
-			}
-			if (sel_count == count) {
-				target->Append(exported_chunk);
-				break;
-			}
-			target_chunk.Reset();
-			target_chunk.Slice(exported_chunk, sel, sel_count);
-			target->Append(target_chunk);
+			exported_chunk.SetChildCardinality(count);
+
+			exported.InitializeAppend(append_state);
+			exported.Append(append_state, exported_chunk);
+			append_state.current_chunk_state.handles.clear();
 		}
 	}
+	scan_state.Restart(TupleDataPinProperties::DESTROY_AFTER_DONE);
+	group_chunk.Reset();
+	exported_chunk.Reset();
 }
 
 void AggregateStateSpilling::ImportStates(ClientContext &context, const shared_ptr<TupleDataLayout> &layout,
@@ -181,34 +154,37 @@ void AggregateStateSpilling::ImportStates(ClientContext &context, const shared_p
 	auto &aggregates = layout->GetAggregates();
 	const auto column_count = layout->ColumnCount();
 
+	D_ASSERT(!layout->HasDestructor());
+	auto &buffer_allocator = BufferAllocator::Get(context);
 	DataChunk exported_chunk;
-	exported_chunk.Initialize(Allocator::Get(context), exported.Types());
+	exported_chunk.Initialize(buffer_allocator, exported.Types());
 	DataChunk group_chunk;
-	group_chunk.Initialize(Allocator::Get(context), layout->GetTypes());
+	group_chunk.Initialize(buffer_allocator, layout->GetTypes());
 
-	// scratch buffer holding one vector of deserialized states, packed consecutively
+	// One vector of deserialized states, packed consecutively.
 	idx_t max_state_size = 0;
 	for (auto &serializer : plan.serializers) {
 		max_state_size = MaxValue(max_state_size, serializer.layout.total_state_size);
 	}
-	auto state_buffer = make_unsafe_uniq_array<data_t>(max_state_size * STANDARD_VECTOR_SIZE);
+	auto state_buffer = buffer_allocator.Allocate(max_state_size * STANDARD_VECTOR_SIZE);
 	Vector state_addresses(LogicalType::POINTER);
 	auto state_address_data = FlatVector::GetDataMutable<data_ptr_t>(state_addresses);
 
+	TupleDataAppendState append_state;
+	TupleDataCollection::InitializeChunkState(append_state.chunk_state, layout->GetTypes(), {}, buffer_allocator);
 	ColumnDataScanState scan_state;
 	exported.InitializeScan(scan_state, ColumnDataScanProperties::DISALLOW_ZERO_COPY);
 	while (exported.Scan(scan_state, exported_chunk)) {
 		const auto count = exported_chunk.size();
-		auto result = make_uniq<TupleDataCollection>(BufferManager::GetBufferManager(context), layout,
-		                                             MemoryTag::HASH_TABLE, nullptr, context);
-		TupleDataAppendState append_state;
-		result->InitializeAppend(append_state, TupleDataPinProperties::UNPIN_AFTER_DONE);
+		TupleDataCollection result(BufferManager::GetBufferManager(context), layout, MemoryTag::HASH_TABLE, nullptr,
+		                           context);
+		result.InitializeAppend(append_state.pin_state, TupleDataPinProperties::UNPIN_AFTER_DONE);
 		group_chunk.Reset();
 		for (idx_t col_idx = 0; col_idx < column_count; col_idx++) {
 			group_chunk.data[col_idx].Reference(exported_chunk.data[col_idx]);
 		}
 		group_chunk.SetChildCardinality(count);
-		result->Append(append_state, group_chunk);
+		result.Append(append_state, group_chunk);
 
 		const auto row_locations = FlatVector::GetData<data_ptr_t>(append_state.chunk_state.row_locations);
 		idx_t aggr_offset = layout->GetAggrOffset();
@@ -218,7 +194,7 @@ void AggregateStateSpilling::ImportStates(ClientContext &context, const shared_p
 			const auto state_size = serializer.layout.total_state_size;
 			D_ASSERT(state_size == aggr.payload_size);
 
-			// initialize scratch states, deserialize into them, then place them in the rows
+			// Initialize states, deserialize into them, then place them in the rows.
 			AggregateStateInput state_input(aggr.function, aggr.GetFunctionData());
 			for (idx_t i = 0; i < count; i++) {
 				state_address_data[i] = state_buffer.get() + i * state_size;
@@ -232,7 +208,8 @@ void AggregateStateSpilling::ImportStates(ClientContext &context, const shared_p
 			}
 			aggr_offset += aggr.payload_size;
 		}
-		combine(*result);
+		result.FinalizePinState(append_state.pin_state);
+		combine(result);
 	}
 	exported.Reset();
 }
