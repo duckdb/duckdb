@@ -263,6 +263,18 @@ SELECT count(*) FROM unsigned_bigint_shredded WHERE v = '18446744073709551615'::
 ----
 1
 
+# only an integral constant can be moved into the comparison type: a BOOLEAN does not order against a
+# number the way its cast does, so the comparator has to be kept
+query II
+EXPLAIN SELECT count(*) FROM unsigned_bigint_shredded WHERE v > TRUE
+----
+physical_plan	<REGEX>:.*variant_comparator.*
+
+query I
+SELECT count(*) FROM unsigned_bigint_shredded WHERE v > TRUE
+----
+3
+
 query II
 EXPLAIN SELECT count(*) FROM unsigned_int_shredded WHERE v > 1
 ----
