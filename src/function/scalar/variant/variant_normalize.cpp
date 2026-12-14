@@ -277,19 +277,9 @@ void EmitNormalized(const VariantNode &node, idx_t depth, VariantBuilder &builde
 	if (type_id == VariantLogicalType::OBJECT) {
 		const auto children = node.GetObjectChildren(VariantIterationOrder::LEXICOGRAPHIC);
 		auto &entries = children.GetOrderedEntries();
-		const auto block = builder.BeginContainer(VariantLogicalType::OBJECT, entries.size());
-		if (!block.IsValid()) {
-			return;
-		}
-		const auto first_key = builder.LocalKey();
-		for (auto &entry : entries) {
-			builder.key_slots.push_back(builder.GetOrCreateKeyIndex(entry.key));
-		}
-		for (idx_t i = 0; i < entries.size(); i++) {
-			builder.child_value_ids[block.GetIndex() + i] = builder.LocalValue();
-			builder.child_key_ids[block.GetIndex() + i] = first_key + NumericCast<uint32_t>(i);
-			EmitNormalized(entries[i].value, depth + 1, builder);
-		}
+		builder.EmitObjectKeysFirst(
+		    entries.size(), [&](idx_t i) { return entries[i].key; },
+		    [&](idx_t i) { EmitNormalized(entries[i].value, depth + 1, builder); });
 		return;
 	}
 	if (type_id == VariantLogicalType::ARRAY) {
