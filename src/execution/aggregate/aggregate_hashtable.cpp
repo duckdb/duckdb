@@ -1307,11 +1307,11 @@ idx_t GroupedAggregateHashTable::LookupGroups(DataChunk &groups, AggregateHTLook
 	return found_count;
 }
 
-bool GroupedAggregateHashTable::CanUpdateExistingGroups(const AggregateHTLookupState &lookup,
-                                                        const SelectionVector &found, idx_t count,
-                                                        const unsafe_vector<idx_t> &filter) const {
+optional_idx GroupedAggregateHashTable::SelectUpdatableGroups(const AggregateHTLookupState &lookup,
+                                                              SelectionVector &found, idx_t count,
+                                                              const unsafe_vector<idx_t> &filter) const {
 	if (count == 0 || filter.empty()) {
-		return true;
+		return count;
 	}
 	D_ASSERT(lookup.owner.get() == this);
 	const auto addresses = FlatVector::GetData<data_ptr_t>(lookup.addresses);
@@ -1325,15 +1325,18 @@ bool GroupedAggregateHashTable::CanUpdateExistingGroups(const AggregateHTLookupS
 		}
 		const auto check = aggregates[selected].function.GetUpdateWithoutAllocationCallback();
 		if (!check) {
-			return false;
+			return optional_idx::Invalid();
 		}
+		idx_t kept = 0;
 		for (idx_t i = 0; i < count; i++) {
-			if (!check(addresses[found.get_index(i)] + offset)) {
-				return false;
+			const auto row = found.get_index(i);
+			if (check(addresses[row] + offset)) {
+				found.set_index(kept++, row);
 			}
 		}
+		count = kept;
 	}
-	return true;
+	return count;
 }
 
 void GroupedAggregateHashTable::UpdateExistingGroups(AggregateHTLookupState &lookup, const SelectionVector &found,
@@ -1342,7 +1345,10 @@ void GroupedAggregateHashTable::UpdateExistingGroups(AggregateHTLookupState &loo
 	if (count == 0 || filter.empty()) {
 		return;
 	}
-	D_ASSERT(CanUpdateExistingGroups(lookup, found, count, filter));
+#ifdef DEBUG
+	SelectionVector selected_hits(found);
+	D_ASSERT(SelectUpdatableGroups(lookup, selected_hits, count, filter) == count);
+#endif
 	const auto addresses = FlatVector::GetData<data_ptr_t>(lookup.addresses);
 	const auto offsets = FlatVector::GetData<uint64_t>(lookup.ht_offsets);
 	auto target_offsets = FlatVector::GetDataMutable<uint64_t>(state.ht_offsets);

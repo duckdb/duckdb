@@ -676,14 +676,16 @@ bool RadixHTLocalSinkState::TryDeferInput(RadixHTGlobalSinkState &gstate, DataCh
 		}
 		auto &lookup = *deferred_lookup;
 		SelectionVector hits(STANDARD_VECTOR_SIZE);
-		const auto hit_count = ht->LookupGroups(group_chunk, lookup, hits);
-		if (ht->CanUpdateExistingGroups(lookup, hits, hit_count, filter)) {
+		const auto found = ht->LookupGroups(group_chunk, lookup, hits);
+		const auto updatable = ht->SelectUpdatableGroups(lookup, hits, found, filter);
+		if (updatable.IsValid()) {
+			const auto hit_count = updatable.GetIndex();
 			const auto miss_count = group_chunk.size() - hit_count;
 			if (!miss_count) {
 				ht->UpdateExistingGroups(lookup, hits, hit_count, payload, filter);
 				return true;
 			}
-			// LookupGroups reports hits in input order.
+			// Buffer misses and hits that need new state in input order.
 			SelectionVector misses(STANDARD_VECTOR_SIZE);
 			idx_t hit = 0;
 			idx_t miss = 0;
