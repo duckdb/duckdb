@@ -203,3 +203,88 @@ SELECT count(*), count(DISTINCT id) FROM duplicate_keys WHERE key IN (1, 3)
 
 statement ok
 ROLLBACK
+
+# Mixed Node256Leaf word layout (full word 0, empty word 1, sparse words 2-3) and shrink across all 4 words.
+
+statement ok
+CREATE TABLE leaf_words AS
+SELECT
+	i::BIGINT AS id,
+	CASE
+		WHEN i < 64 OR i IN (128, 192, 255) THEN 1
+		WHEN i >= 256 AND i < 512 THEN 2
+		ELSE 3
+	END::INTEGER AS k
+FROM range(512) t(i)
+
+statement ok
+CREATE INDEX idx_leaf_words ON leaf_words(k)
+
+statement ok
+SET index_scan_max_count = 256
+
+query II
+EXPLAIN ANALYZE SELECT count(*), sum(id) FROM leaf_words WHERE k = 1
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query II
+SELECT count(*), sum(id) FROM leaf_words WHERE k = 1
+----
+67	2591
+
+statement ok
+DELETE FROM leaf_words WHERE k = 2 AND (id - 256) NOT IN (0, 63, 64, 127, 128, 191, 192, 255)
+
+query II
+EXPLAIN ANALYZE SELECT count(*), sum(id) FROM leaf_words WHERE k = 2
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query II
+SELECT count(*), sum(id) FROM leaf_words WHERE k = 2
+----
+8	3068
+
+# Duplicate IN probes remain deduplicated under exact capacity.
+statement ok
+SET index_scan_max_count = 5000
+
+query II
+EXPLAIN ANALYZE SELECT count(*), count(DISTINCT id) FROM duplicate_keys WHERE key IN (1, 1, 3)
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query II
+SELECT count(*), count(DISTINCT id) FROM duplicate_keys WHERE key IN (1, 1, 3)
+----
+5000	5000
+
+# Unsorted range scan still returns rows in ascending row ID order.
+statement ok
+SET threads = 1
+
+statement ok
+SET index_scan_percentage = 0
+
+statement ok
+SET index_scan_max_count = 100000
+
+statement ok
+CREATE TABLE unsorted_order AS
+SELECT i AS id, ((i * 15485863) % 65536)::BIGINT AS key
+FROM range(65536) t(i)
+
+statement ok
+CREATE INDEX idx_unsorted_order ON unsorted_order(key)
+
+query II
+EXPLAIN ANALYZE SELECT list(id) FROM unsorted_order WHERE key < 4
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query I
+SELECT list(id) FROM unsorted_order WHERE key < 4
+----
+[0, 1093, 22574, 44055]
+
