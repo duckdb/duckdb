@@ -9,10 +9,10 @@ statement ok
 CREATE SCHEMA db1.s1;
 
 statement ok
-CREATE RECURSIVE VIEW db1.nums(n) AS VALUES (1) UNION ALL SELECT n + 1 FROM nums WHERE n < 3;
+CREATE RECURSIVE VIEW db1.nums(n) AS SELECT 1 UNION ALL SELECT n + 1 FROM nums WHERE n < 3;
 
 statement ok
-CREATE RECURSIVE VIEW db1.s1.nums(n) AS VALUES (1) UNION ALL SELECT n + 1 FROM nums WHERE n < 4;
+CREATE RECURSIVE VIEW db1.s1.nums(n) AS SELECT 1 UNION ALL SELECT n + 1 FROM nums WHERE n < 4;
 
 query I
 SELECT count(*) FROM db1.nums;
@@ -26,7 +26,7 @@ SELECT count(*) FROM db1.s1.nums;
 
 # replacing the view does not make it read the view that is replaced
 statement ok
-CREATE OR REPLACE RECURSIVE VIEW db1.nums(n) AS VALUES (1) UNION ALL SELECT n + 1 FROM nums WHERE n < 6;
+CREATE OR REPLACE RECURSIVE VIEW db1.nums(n) AS SELECT 1 UNION ALL SELECT n + 1 FROM nums WHERE n < 6;
 
 query I
 SELECT count(*) FROM db1.nums;
@@ -37,4 +37,4 @@ SELECT count(*) FROM db1.nums;
 query I
 SELECT trim(sql, chr(10)) FROM duckdb_views() WHERE database_name = 'db1' AND schema_name = 's1';
 ----
-CREATE VIEW s1.nums (n) AS WITH RECURSIVE nums (n) AS ((SELECT * FROM (VALUES (1)) AS valueslist) UNION ALL (SELECT (n + 1) FROM nums WHERE (n < 4))) SELECT n FROM nums;
+CREATE VIEW s1.nums (n) AS WITH RECURSIVE nums (n) AS ((SELECT 1) UNION ALL (SELECT (n + 1) FROM nums WHERE (n < 4))) SELECT n FROM nums;
