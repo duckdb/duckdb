@@ -533,7 +533,7 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 			lock.reset();
 		}
 
-		// Roll back outside transaction_lock; if acquired, held_commit_lock still serializes storage/index reverts.
+		// Roll back outside transaction_lock. If acquired, held_commit_lock still serializes storage/index reverts.
 		t_lock.unlock();
 		auto rollback_error = transaction.Rollback();
 		if (rollback_error.HasError()) {

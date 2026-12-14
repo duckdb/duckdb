@@ -59,22 +59,16 @@ statement ok
 ROLLBACK
 
 onlyif threadid=2
-statement maybe
+statement ok
 INSERT INTO t VALUES (1000 + {i}, {i})
-----
-TransactionContext Error
 
 onlyif threadid=3
-statement maybe
+statement ok
 UPDATE t SET v = v + 1 WHERE id = {i} % 100
-----
-TransactionContext Error
 
 onlyif threadid=3
-statement maybe
+statement ok
 DELETE FROM t WHERE id = 2000 + {i}
-----
-TransactionContext Error
 
 onlyif threadid=3
 query III
@@ -97,10 +91,12 @@ SELECT count(*) FROM t_drop
 ----
 100
 
-query I
-SELECT count(*) FROM t WHERE id < 100
+query IIIII
+SELECT count(*) FILTER (id < 100), sum(v) FILTER (id < 100), count(*) FILTER (id BETWEEN 1000 AND 1049),
+       sum(v) FILTER (id BETWEEN 1000 AND 1049), count(*) FILTER (id >= 2000)
+FROM t
 ----
-100
+100	50	50	1225	0
 
 # Part 2: concurrent bulk rollbacks and PK-conflict rollbacks alongside concurrent reads
 statement ok

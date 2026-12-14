@@ -54,8 +54,8 @@ void RollbackState::RollbackEntry(UndoFlags type, data_ptr_t data) {
 		// after this transaction detached it, another connection can have attached a database under the name
 		auto attached_db = db_manager.DetachInternal(db->name, db);
 		if (attached_db) {
-			// Teardown runs SQL, which may fail and cannot run inside rollback. Extracting the
-			// deleter is a field move, safe here; the DatabaseManager drains the queue once rollback completes.
+			// Teardown runs SQL, which may fail and cannot run inside rollback. Extracting the deleter is
+			// a field move and safe here. The DatabaseManager drains the queue once rollback completes.
 			auto deleter = attached_db->ExtractDeleter();
 			if (deleter) {
 				db_manager.AddPendingTeardown(std::move(deleter));
