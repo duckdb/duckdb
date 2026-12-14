@@ -221,6 +221,31 @@ SELECT count(*) FROM z WHERE id IN (1, 2, 3, 4, 5, 6) OR id IS NULL
 ----
 6
 
+# the pruning-only copy still skips row groups
+statement ok
+ATTACH '{TEST_DIR}/not_in_prune.duckdb' AS prune_db (ROW_GROUP_SIZE 2048);
+
+statement ok
+CREATE TABLE prune_db.p AS SELECT CASE WHEN i < 4096 THEN i % 5 ELSE i END AS id FROM range(6144) r(i);
+
+query I
+SELECT count(*) FROM prune_db.p WHERE id NOT IN (0, 1, 2, 3, 4)
+----
+2048
+
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM prune_db.p WHERE id NOT IN (0, 1, 2, 3, 4)
+----
+analyzed_plan	<REGEX>:.*Row Groups Scanned: 1 / 3.*
+
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM prune_db.p WHERE id IN (1, 3, 5, 7, 9, 11) OR id IS NULL
+----
+analyzed_plan	<REGEX>:.*Row Groups Scanned: 2 / 3.*
+
+statement ok
+DETACH prune_db;
+
 # with in_clause disabled the filter is pushed into the scan as usual
 statement ok
 SET disabled_optimizers = 'in_clause';
@@ -278,3 +303,30 @@ query I
 SELECT count(*) FROM guarded WHERE k = 0 OR CAST(s AS INTEGER) IN (1, 3, 5, 7, 9)
 ----
 3
+
+# later arms are rewritten only when every IN probes a column
+statement ok
+CREATE TABLE payloads AS SELECT i AS id, i::VARCHAR AS payload FROM range(100) r(i);
+
+query II
+EXPLAIN SELECT count(*) FROM payloads
+WHERE CASE WHEN id < 99 THEN true ELSE md5(payload) NOT IN ('a', 'b', 'c', 'd', 'e') END
+----
+logical_opt	<!REGEX>:.*COMPARISON_JOIN.*
+
+query II
+EXPLAIN SELECT count(*) FROM payloads
+WHERE CASE WHEN id < 99 THEN true ELSE id > 0 AND md5(payload) IN ('a', 'b', 'c', 'd', 'e') END
+----
+logical_opt	<!REGEX>:.*COMPARISON_JOIN.*
+
+query II
+EXPLAIN SELECT count(*) FROM payloads WHERE id < 50 OR id IN (60, 61, 62, 63, 64, 65)
+----
+logical_opt	<REGEX>:.*COMPARISON_JOIN.*
+
+query I
+SELECT count(*) FROM payloads
+WHERE CASE WHEN id < 99 THEN true ELSE md5(payload) NOT IN ('a', 'b', 'c', 'd', 'e') END
+----
+100

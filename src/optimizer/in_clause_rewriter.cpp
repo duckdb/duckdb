@@ -18,13 +18,30 @@ static bool IsGuarded(const Expression &expr) {
 	       expr.GetExpressionType() == ExpressionType::OPERATOR_COALESCE;
 }
 
-// Match VisitExpression: skip TRY / HAS_ERROR, and later AND/OR/CASE/COALESCE arms that can throw or are volatile.
+// True if every IN / NOT IN in this tree compares a column reference
+static bool ProbesOnlyColumns(const Expression &expr) {
+	if (expr.GetExpressionType() == ExpressionType::COMPARE_IN ||
+	    expr.GetExpressionType() == ExpressionType::COMPARE_NOT_IN) {
+		return expr.Cast<BoundOperatorExpression>().GetChildren()[0]->GetExpressionClass() ==
+		       ExpressionClass::BOUND_COLUMN_REF;
+	}
+	bool result = true;
+	ExpressionIterator::EnumerateChildren(expr, [&](const Expression &child) {
+		if (result && !ProbesOnlyColumns(child)) {
+			result = false;
+		}
+	});
+	return result;
+}
+
+// Match VisitExpression: skip TRY / HAS_ERROR, and later AND/OR/CASE/COALESCE arms that can throw, are volatile,
+// or probe more than a column.
 static bool RecurseIntoChild(const Expression &parent, const Expression &child, bool first) {
 	auto type = parent.GetExpressionType();
 	if (type == ExpressionType::OPERATOR_TRY || type == ExpressionType::OPERATOR_HAS_ERROR) {
 		return false;
 	}
-	return !IsGuarded(parent) || first || (!child.CanThrow() && !child.IsVolatile());
+	return !IsGuarded(parent) || first || (!child.CanThrow() && !child.IsVolatile() && ProbesOnlyColumns(child));
 }
 
 bool InClauseRewriter::HasRewritableInClause(const Expression &expr) {

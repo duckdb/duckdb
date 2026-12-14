@@ -32,7 +32,7 @@ public:
 	static bool HasRewritableInClause(const Expression &expr);
 	unique_ptr<LogicalOperator> Rewrite(unique_ptr<LogicalOperator> op);
 	//! Rewrites large constant IN to a mark join. Skips TRY / HAS_ERROR. Later AND/OR/CASE/COALESCE
-	//! arms are rewritten only when they cannot throw and are not volatile.
+	//! arms are rewritten only when they cannot throw, are not volatile and probe only columns.
 	void VisitExpression(unique_ptr<Expression> *expression) override;
 	unique_ptr<Expression> VisitReplace(BoundOperatorExpression &expr, unique_ptr<Expression> *expr_ptr) override;
 };

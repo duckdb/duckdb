@@ -3,6 +3,8 @@
 #include "duckdb/optimizer/in_clause_rewriter.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/planner/expression/bound_parameter_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
@@ -36,6 +38,24 @@ static void NormalizeColumnRefAliases(unique_ptr<Expression> &expr, const Logica
 		const ColumnIndex &col_idx = column_ids[binding.column_index];
 		slot = RenameColumnRef(ref, get.GetColumnAlias(col_idx));
 	});
+}
+
+// True for NOT (x IN (...)) whose list contains a NULL constant
+static bool IsNotInWithNull(const Expression &expr) {
+	if (expr.GetExpressionType() != ExpressionType::OPERATOR_NOT) {
+		return false;
+	}
+	auto &in_expr = *expr.Cast<BoundOperatorExpression>().GetChildren()[0];
+	if (in_expr.GetExpressionType() != ExpressionType::COMPARE_IN) {
+		return false;
+	}
+	for (auto &child : in_expr.Cast<BoundOperatorExpression>().GetChildren()) {
+		if (child->GetExpressionType() == ExpressionType::VALUE_CONSTANT &&
+		    child->Cast<BoundConstantExpression>().GetValue().IsNull()) {
+			return true;
+		}
+	}
+	return false;
 }
 
 void FilterPushdown::PushdownBarrierFilters(LogicalGet &get, vector<unique_ptr<Filter>> &barrier_filters) {
@@ -183,7 +203,8 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownGet(unique_ptr<LogicalOperat
 		if (expr.IsVolatile()) {
 			continue;
 		}
-		if (rewrite_in_clauses && InClauseRewriter::HasRewritableInClause(expr)) {
+		// Scan statistics can prove a NOT IN with a NULL constant empty, so it is not held back
+		if (rewrite_in_clauses && !IsNotInWithNull(expr) && InClauseRewriter::HasRewritableInClause(expr)) {
 			combiner.TryPushdownPruningFilter(get, expr);
 			continue;
 		}
