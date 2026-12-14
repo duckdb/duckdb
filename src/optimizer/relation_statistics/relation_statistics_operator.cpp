@@ -4,10 +4,12 @@
 #include "duckdb/common/operator/multiply.hpp"
 #include "duckdb/optimizer/column_origin.hpp"
 #include "duckdb/optimizer/join_order/join_predicate.hpp"
-#include "duckdb/optimizer/statistics_propagator.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_unnest_expression.hpp"
 #include "duckdb/planner/operator/list.hpp"
+#include "duckdb/storage/statistics/numeric_stats.hpp"
+
+#include <algorithm>
 
 namespace duckdb {
 
@@ -358,15 +360,40 @@ static optional<RelationStats> ExtractCrossProductStats(LogicalOperator &op,
 	return ProjectChildStats(op, child_stats, bindings, cardinality, maximum);
 }
 
-static bool HaveDisjointIntegralValues(const RelationColumnStats &left, const RelationColumnStats &right) {
-	if (!left.value_bounds || !right.value_bounds || !left.value_bounds->GetType().IsIntegral() ||
-	    left.value_bounds->GetType() != right.value_bounds->GetType()) {
-		return false;
+struct UnionColumnRange {
+	Value min;
+	Value max;
+	CardinalityValue total;
+	CardinalityValue current;
+};
+
+static void CombineDisjointUnionRanges(vector<UnionColumnRange> &ranges, DistinctCount &total, DistinctCount &current) {
+	if (ranges.size() < 2) {
+		return;
 	}
-	auto comparison = StatisticsPropagator::PropagateComparison(*left.value_bounds, *right.value_bounds,
-	                                                            ExpressionType::COMPARE_EQUAL);
-	return comparison == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
-	       comparison == FilterPropagateResult::FILTER_FALSE_OR_NULL;
+	auto by_max = [](const UnionColumnRange &a, const UnionColumnRange &b) {
+		return a.max < b.max;
+	};
+	if (!std::is_sorted(ranges.begin(), ranges.end(), by_max)) {
+		std::sort(ranges.begin(), ranges.end(), by_max);
+	}
+	// Each prefix stores the largest sum supported by pairwise disjoint ranges. Either skip the next
+	// range, or add its domain to the best prefix ending strictly before its minimum.
+	for (auto it = ranges.begin() + 1; it != ranges.end(); ++it) {
+		auto compatible_end =
+		    std::lower_bound(ranges.begin(), it, it->min,
+		                     [](const UnionColumnRange &prior, const Value &min) { return prior.max < min; });
+		if (compatible_end != ranges.begin()) {
+			auto &prefix = *(compatible_end - 1);
+			it->total += prefix.total;
+			it->current += prefix.current;
+		}
+		auto &previous = *(it - 1);
+		it->total = MaxValue(it->total, previous.total);
+		it->current = MaxValue(it->current, previous.current);
+	}
+	total.distinct_count = MaxValue(total.distinct_count, ranges.back().total);
+	current.distinct_count = MaxValue(current.distinct_count, ranges.back().current);
 }
 
 static optional<RelationColumnStats>
@@ -375,6 +402,7 @@ EstimateUnionColumn(const vector<reference<const RelationStats>> &children,
                     ColumnBinding binding) {
 	DistinctCount total(0, DistinctCountSource::COMBINED);
 	DistinctCount current(0, DistinctCountSource::CARDINALITY);
+	vector<UnionColumnRange> ranges;
 	for (idx_t child_index = 0; child_index < children.size(); child_index++) {
 		auto &column = children[child_index].get().columns[column_index];
 		if (!column.total_domain.IsObserved()) {
@@ -389,17 +417,21 @@ EstimateUnionColumn(const vector<reference<const RelationStats>> &children,
 		    origin->column.HasChildren() || origin->column.IsPushdownExtract()) {
 			return {};
 		}
-		// Non-NULL distinct counts add when the two complete populations cannot share a value.
-		if (children.size() == 2 && child_index == 1 &&
-		    HaveDisjointIntegralValues(children[0].get().columns[column_index], column)) {
-			total.distinct_count += column.total_domain.distinct_count;
-			current.distinct_count += column.current_domain.distinct_count;
-			continue;
-		}
-		// The arms may share values. Use the largest input domain for unknown overlap.
 		total.distinct_count = MaxValue(total.distinct_count, column.total_domain.distinct_count);
 		current.distinct_count = MaxValue(current.distinct_count, column.current_domain.distinct_count);
+		auto &bounds = column.value_bounds;
+		if (bounds && bounds->GetType().IsIntegral() && bounds->CanHaveNoNull() && NumericStats::HasMinMax(*bounds)) {
+			if (ranges.empty()) {
+				ranges.reserve(children.size());
+			} else {
+				// A direct UNION input already has the common output type. A cast has no native column origin.
+				D_ASSERT(bounds->GetType() == ranges.front().min.type());
+			}
+			ranges.push_back({NumericStats::Min(*bounds), NumericStats::Max(*bounds),
+			                  column.total_domain.distinct_count, column.current_domain.distinct_count});
+		}
 	}
+	CombineDisjointUnionRanges(ranges, total, current);
 	return RelationColumnStats(binding, total, current, children[0].get().columns[column_index].name);
 }
 

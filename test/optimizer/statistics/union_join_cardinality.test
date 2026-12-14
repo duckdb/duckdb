@@ -63,6 +63,14 @@ EXPLAIN SELECT * FROM (FROM low_keys UNION ALL FROM touching_keys) u JOIN facts 
 ----
 physical_plan	<REGEX>:(?s).*HASH_JOIN[^~]*~20,000 rows.*
 
+# Repeated populations overlap within each range. The low and high ranges are disjoint.
+query II
+EXPLAIN SELECT * FROM (
+	FROM high_keys UNION ALL FROM low_keys UNION ALL FROM high_keys UNION ALL FROM low_keys
+) u JOIN facts USING (k);
+----
+physical_plan	<REGEX>:(?s).*HASH_JOIN[^~]*~20,000 rows.*
+
 # Repeating a complete population adds rows, but does not add distinct values.
 query I
 SELECT count(*) FROM (FROM low_keys UNION ALL FROM low_keys) u JOIN facts USING (k);
