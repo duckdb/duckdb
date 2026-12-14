@@ -25,6 +25,7 @@
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_expanded_expression.hpp"
+#include "duckdb/planner/expression/bound_window_expression.hpp"
 #include "duckdb/planner/expression_binder/column_alias_binder.hpp"
 #include "duckdb/planner/expression_binder/constant_binder.hpp"
 #include "duckdb/planner/expression_binder/group_binder.hpp"
@@ -715,6 +716,7 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 		// where the flag would have no consumer, so such items bind as plain subqueries
 		select_binder.SetTransportTryErrors(i == 0 && IsBindingTrySubquery() &&
 		                                    statement.aggregate_handling != AggregateHandling::FORCE_AGGREGATES);
+		const auto window_count = result.windows.size();
 		auto expr = select_binder.Bind(statement.select_list[i], &result_type, true);
 		select_binder.SetTransportTryErrors(false);
 		bool is_original_column = i < result.column_count;
@@ -746,7 +748,13 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 			continue;
 		}
 
-		if (expr->IsVolatile()) {
+		bool is_volatile = expr->IsVolatile();
+		// the item only refers to its windows, which are bound into the window list
+		for (idx_t window_idx = window_count; window_idx < result.windows.size(); window_idx++) {
+			auto &window = result.windows[window_idx]->Cast<BoundWindowExpression>();
+			is_volatile = is_volatile || window.FunctionIsVolatile();
+		}
+		if (is_volatile) {
 			bind_state.SetExpressionIsVolatile(i);
 		}
 		if (expr->HasSubquery()) {
