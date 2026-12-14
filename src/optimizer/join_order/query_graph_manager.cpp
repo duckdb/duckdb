@@ -454,14 +454,28 @@ static AddendEvidence GetAddendEvidence(const RelationManager &manager, ColumnBi
 	return IsSequenceColumn(relation.op, column.binding) ? AddendEvidence::UNIQUE : AddendEvidence::NONE;
 }
 
-static bool PreferLeftAddendSource(const join_column_sources_t &sources, ColumnBinding left, ColumnBinding right) {
+static bool PreferLeftAddendSource(const join_column_sources_t &sources, ColumnBinding left, ColumnBinding right,
+                                   AddendEvidence evidence, CardinalityValue domain) {
 	auto lhs = sources.find(left);
 	if (lhs == sources.end()) {
 		return false;
 	}
 	auto rhs = sources.find(right);
+	if (rhs == sources.end()) {
+		return true;
+	}
+	auto &left_source = lhs->second.direct;
+	auto &right_source = rhs->second.direct;
+	if (evidence == AddendEvidence::MIN_MAX) {
+		// DomainEstimate::Update caps min/max candidates by the filtered scan size.
+		auto left_domain = MinValue(domain, left_source.scan_cardinality);
+		auto right_domain = MinValue(domain, right_source.scan_cardinality);
+		if (left_domain != right_domain) {
+			return left_domain > right_domain;
+		}
+	}
 	// A larger source can support a wider min/max domain in GetSourceDistinctCount.
-	return rhs == sources.end() || lhs->second.direct.source_cardinality >= rhs->second.direct.source_cardinality;
+	return left_source.source_cardinality >= right_source.source_cardinality;
 }
 
 static void BindAdditiveDomain(const RelationManager &manager, const Expression &expr, ColumnBinding &binding) {
@@ -500,7 +514,9 @@ static void BindAdditiveDomain(const RelationManager &manager, const Expression 
 		if (left != right) {
 			binding = left > right ? inputs[0] : inputs[1];
 		} else {
-			binding = PreferLeftAddendSource(manager.GetColumnSources(), inputs[0], inputs[1]) ? inputs[0] : inputs[1];
+			auto prefer_left =
+			    PreferLeftAddendSource(manager.GetColumnSources(), inputs[0], inputs[1], left, domains[0]);
+			binding = prefer_left ? inputs[0] : inputs[1];
 		}
 		return;
 	}

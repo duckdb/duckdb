@@ -42,3 +42,33 @@ JOIN read_parquet('{TEST_DIR}/tie_positions.parquet') b ON b.pos = {lhs} + {rhs}
 endloop
 
 endloop
+
+# Equal min/max domains and source sizes, but the filter caps one scan's domain.
+statement ok
+CREATE VIEW all_positions AS SELECT pos FROM read_parquet('{TEST_DIR}/tie_positions.parquet');
+
+statement ok
+CREATE VIEW odd_positions AS SELECT pos FROM all_positions WHERE pos % 2 = 1;
+
+foreach first,second all_positions,odd_positions odd_positions,all_positions
+
+foreach lhs,rhs all_positions.pos,odd_positions.pos odd_positions.pos,all_positions.pos
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT count(*)
+FROM {first} CROSS JOIN {second}
+JOIN tie_c ON tie_c.d = {lhs} + {rhs};
+----
+logical_opt	<REGEX>:.*"Join Type":\s*"INNER"[^}]*"Estimated Cardinality":\s*"7200000".*
+
+query I
+SELECT count(*)
+FROM {first} CROSS JOIN {second}
+JOIN tie_c ON tie_c.d = {lhs} + {rhs};
+----
+30000
+
+endloop
+
+endloop
