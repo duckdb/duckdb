@@ -20,12 +20,13 @@ namespace variant {
 
 using namespace duckdb_yyjson; // NOLINT
 
-//! The flags JSON documents are read with: numbers that do not fit the default flags are kept as text
-//! Also used by 'JSONCommon' (json extension), so that every JSON to type conversion agrees on number types
+//! The flags JSON documents are read with. Numbers that do not fit are kept as text.
+//! 'JSONCommon' uses these too, so typed and VARIANT conversions agree on number types.
 static constexpr auto JSON_READ_FLAG =
     YYJSON_READ_ALLOW_INF_AND_NAN | YYJSON_READ_ALLOW_TRAILING_COMMAS | YYJSON_READ_BIGNUM_AS_RAW;
 
-//! Parses a number kept as text as the default flags would have; false if those keep it as text too (big numbers)
+//! Parse a number that was kept as text the way the default flags would have.
+//! Returns false if the default flags keep it as text too, which means it is a big number.
 static inline bool ReadRawNumber(const char *str, yyjson_val &number) {
 	return yyjson_read_number(str, &number, JSON_READ_FLAG, nullptr, nullptr) && !unsafe_yyjson_is_raw(&number);
 }
@@ -192,9 +193,9 @@ static bool ConvertJSONPrimitive(yyjson_val *val, ToVariantGlobalResultData &res
 		break;
 	}
 	case YYJSON_TYPE_RAW | YYJSON_SUBTYPE_NONE: {
-		//! A number kept as text (YYJSON_READ_NUMBER_AS_RAW, used when a DECIMAL is read as well) can still be an
-		//! integer: read it as the default flags would have, so the types of the VARIANT do not depend on the
-		//! other columns of the scan
+		//! A number kept as text (YYJSON_READ_NUMBER_AS_RAW, used when a DECIMAL is read as well)
+		//! can still be an integer. Read it the way the default flags would have.
+		//! The VARIANT types then do not depend on the other columns of the scan.
 		yyjson_val number;
 		if (ReadRawNumber(val, number)) {
 			return ConvertJSONPrimitive<WRITE_DATA>(&number, result, result_index, is_root);
@@ -361,7 +362,8 @@ bool ConvertJSONToVariant(ToVariantSourceData &source, ToVariantGlobalResultData
 	return true;
 }
 
-//! Convert already-parsed JSON values to their (unshredded) VARIANT representation; a 'nullptr' value yields NULL
+//! Convert already-parsed JSON values to their unshredded VARIANT representation.
+//! A 'nullptr' value yields NULL.
 DUCKDB_API bool ConvertJSONValuesToVariant(yyjson_val *values[], idx_t count, Vector &result);
 
 } // namespace variant

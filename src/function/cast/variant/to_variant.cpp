@@ -97,17 +97,17 @@ static void InitializeVariants(DataChunk &offsets, Vector &result, SelectionVect
 }
 
 static bool GatherOffsetsAndSizes(ToVariantSourceData &source, ToVariantGlobalResultData &result, idx_t count) {
-	//! First pass - collect sizes/offsets
+	//! First pass. Collect the sizes and offsets.
 	return ConvertToVariant<false>(source, result, count, nullptr, nullptr, true);
 }
 
 static bool WriteVariantResultData(ToVariantSourceData &source, ToVariantGlobalResultData &result, idx_t count) {
-	//! Second pass - actually construct the variants
+	//! Second pass. Construct the variants.
 	return ConvertToVariant<true>(source, result, count, nullptr, nullptr, true);
 }
 
-//! Builds a VARIANT vector in two passes: 'prepare' collects the sizes/offsets that the result needs, and 'write'
-//! then constructs the variants themselves
+//! Build a VARIANT vector in two passes. 'prepare' collects the sizes and offsets.
+//! 'write' then constructs the variants.
 template <class PREPARE, class WRITE>
 static bool BuildVariant(Vector &result, idx_t count, Allocator &allocator, PREPARE prepare, WRITE write) {
 	DataChunk offsets;
@@ -163,12 +163,12 @@ bool ConvertJSONValuesToVariant(yyjson_val *values[], idx_t count, Vector &resul
 	}
 	D_ASSERT(result.GetType().id() == LogicalTypeId::VARIANT);
 
-	//! First pass - collect sizes/offsets
+	//! First pass. Collect the sizes and offsets.
 	auto prepare = [&](ToVariantGlobalResultData &result_data, DataChunk &offsets) {
 		vector<JSONConversionFrame> stack;
 		for (idx_t i = 0; i < count; i++) {
 			if (!values[i]) {
-				//! No value - the row stays empty and is set to NULL in the second pass
+				//! No value. The row stays empty and is set to NULL in the second pass.
 				continue;
 			}
 			if (!ConvertJSON<false, false>(values[i], result_data, i, true, stack)) {
@@ -178,7 +178,7 @@ bool ConvertJSONValuesToVariant(yyjson_val *values[], idx_t count, Vector &resul
 		return true;
 	};
 
-	//! Second pass - actually construct the variants
+	//! Second pass. Construct the variants.
 	auto write = [&](ToVariantGlobalResultData &result_data, DataChunk &offsets) {
 		auto values_offsets = OffsetData::GetValues(offsets);
 		auto blob_offsets = OffsetData::GetBlob(offsets);
@@ -309,12 +309,12 @@ static bool TryToShreddedCast(Vector &source, Vector &result, idx_t count, Varia
 static bool ConvertUnshredded(Vector &source, Vector &result, idx_t count, Allocator &allocator) {
 	ToVariantSourceData source_data(source, count);
 
-	//! First pass - collect sizes/offsets
+	//! First pass. Collect the sizes and offsets.
 	auto prepare = [&](ToVariantGlobalResultData &result_data, DataChunk &offsets) {
 		return GatherOffsetsAndSizes(source_data, result_data, count);
 	};
 
-	//! Second pass - actually construct the variants
+	//! Second pass. Construct the variants.
 	auto write = [&](ToVariantGlobalResultData &result_data, DataChunk &offsets) {
 		return WriteVariantResultData(source_data, result_data, count);
 	};
@@ -338,7 +338,7 @@ static bool CastToVARIANT(Vector &source, Vector &result, idx_t count, CastParam
 BoundCastInfo DefaultCasts::ImplicitToVariantCast(BindCastInput &input, const LogicalType &source,
                                                   const LogicalType &target) {
 	if (TypeVisitor::Contains(source, LogicalTypeId::TYPE)) {
-		//! TYPE has no VARIANT representation - only NULL values can be cast
+		//! TYPE has no VARIANT representation. Only NULL values can be cast.
 		return TryVectorNullCast;
 	}
 	return BoundCastInfo(variant::CastToVARIANT, make_uniq<variant::VariantCastData>(source),

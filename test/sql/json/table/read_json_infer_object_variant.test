@@ -66,6 +66,74 @@ SELECT typeof(obj), typeof(arr) FROM read_json('{DATA_DIR}/json/infer_object_var
 ----
 STRUCT(a BIGINT, b VARCHAR)	STRUCT(c BIGINT)[]
 
+# objects that inference turns into a MAP become VARIANT as well
+statement ok
+COPY (SELECT * FROM (VALUES
+	('{"o":{"a":1,"b":2,"c":3}}'),
+	('{"o":{"a":4,"d":5,"e":6}}')
+) t(line)) TO '{TEST_DIR}/infer_object_variant_map.ndjson' (FORMAT CSV, HEADER false, QUOTE '', ESCAPE '');
+
+query I
+SELECT typeof(o) FROM read_json('{TEST_DIR}/infer_object_variant_map.ndjson', map_inference_threshold=2) LIMIT 1
+----
+MAP(VARCHAR, BIGINT)
+
+query I
+SELECT typeof(o) FROM read_json('{TEST_DIR}/infer_object_variant_map.ndjson', map_inference_threshold=2, infer_object='variant') LIMIT 1
+----
+VARIANT
+
+query II
+SELECT variant_typeof(o), variant_extract(o, 'd')::BIGINT FROM read_json('{TEST_DIR}/infer_object_variant_map.ndjson', map_inference_threshold=2, infer_object='variant') ORDER BY 1
+----
+OBJECT(a, b, c)	NULL
+OBJECT(a, d, e)	5
+
+# an explicit MAP of VARIANT and an explicit VARIANT array are read directly
+statement ok
+COPY (SELECT '{"m":{"a":{"x":1}},"l":[{"x":1},{"y":2}]}' AS line) TO '{TEST_DIR}/infer_object_variant_targets.ndjson' (FORMAT CSV, HEADER false, QUOTE '', ESCAPE '');
+
+query III
+SELECT typeof(m), typeof(l), variant_typeof(m['a']) FROM read_json('{TEST_DIR}/infer_object_variant_targets.ndjson', columns = {m: 'MAP(VARCHAR, VARIANT)', l: 'VARIANT[2]'})
+----
+MAP(VARCHAR, VARIANT)	VARIANT[2]	OBJECT(x)
+
+query II
+SELECT variant_typeof(l[1]), variant_typeof(l[2]) FROM read_json('{TEST_DIR}/infer_object_variant_targets.ndjson', columns = {m: 'MAP(VARCHAR, VARIANT)', l: 'VARIANT[2]'})
+----
+OBJECT(x)	OBJECT(y)
+
+# with records = false every document value itself becomes one VARIANT
+query II
+SELECT typeof(json), variant_extract(json, 'id')::BIGINT FROM read_json('{DATA_DIR}/json/infer_object_variant.ndjson', records = false, infer_object = 'variant') ORDER BY 2
+----
+VARIANT	1
+VARIANT	2
+VARIANT	3
+VARIANT	4
+VARIANT	5
+
+# COPY ... FROM reads into a VARIANT column too
+statement ok
+CREATE TABLE copy_variant (id BIGINT, obj VARIANT, arr VARIANT[], name VARCHAR);
+
+statement ok
+COPY copy_variant FROM '{DATA_DIR}/json/infer_object_variant.ndjson' (FORMAT json);
+
+query III
+SELECT count(*), count(obj), typeof(any_value(obj)) FROM copy_variant
+----
+5	3	VARIANT
+
+query II
+SELECT id, obj::VARCHAR FROM copy_variant ORDER BY id
+----
+1	{'a': 1, 'b': x}
+2	{'a': 2, 'b': y}
+3	{'a': 3}
+4	NULL
+5	NULL
+
 # numbers follow the VARIANT integer rules: signed, unsigned and double
 query II
 SELECT i::VARCHAR, variant_typeof(i) FROM read_json('{DATA_DIR}/json/infer_object_variant_numbers.ndjson', columns = {i: 'VARIANT'}) ORDER BY i
@@ -243,6 +311,31 @@ SELECT o::VARCHAR, variant_typeof(o.a) FROM read_json('{TEST_DIR}/infer_object_v
 {'a': 1}	UINT64
 {'a': text}	VARCHAR
 
+# GeoJSON properties that inference turns into a MAP become one VARIANT column
+statement ok
+COPY (SELECT * FROM (VALUES
+	('{"type":"Feature","geometry":{"type":"Point","coordinates":[1,2]},"properties":{"a":1,"b":2,"c":3}}'),
+	('{"type":"Feature","geometry":{"type":"Point","coordinates":[3,4]},"properties":{"a":4,"d":5,"e":6}}')
+) t(line)) TO '{TEST_DIR}/infer_object_variant_properties.geojsonl' (FORMAT CSV, HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM read_json('{TEST_DIR}/infer_object_variant_properties.geojsonl', map_inference_threshold=2))
+----
+geometry	GEOMETRY
+properties	MAP(VARCHAR, BIGINT)
+
+query II
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM read_json('{TEST_DIR}/infer_object_variant_properties.geojsonl', map_inference_threshold=2, infer_object='variant'))
+----
+geometry	GEOMETRY
+properties	VARIANT
+
+query II
+SELECT variant_typeof(properties), variant_extract(properties, 'd')::BIGINT FROM read_json('{TEST_DIR}/infer_object_variant_properties.geojsonl', map_inference_threshold=2, infer_object='variant') ORDER BY 1
+----
+OBJECT(a, b, c)	NULL
+OBJECT(a, d, e)	5
+
 # scalars of GeoJSON features are unaffected
 query II
 SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM read_json('{DATA_DIR}/json/geojson/features.geojson', infer_object='variant'))
@@ -286,3 +379,27 @@ query III
 SELECT count(*), count(DISTINCT o), count(*) FILTER (WHERE variant_typeof(o) = 'OBJECT(a, v)') FROM batches
 ----
 3000	3000	3000
+
+# a list of more than 2048 objects in one row spans several vectors
+statement ok
+COPY (SELECT to_json({'l': list({'i': i})}) AS line FROM range(3000) t(i)) TO '{TEST_DIR}/infer_object_variant_long_list.ndjson' (FORMAT CSV, HEADER false, QUOTE '', ESCAPE '');
+
+query I
+SELECT count(*) FROM read_json('{TEST_DIR}/infer_object_variant_long_list.ndjson', infer_object='variant')
+----
+1
+
+query III
+SELECT variant_extract(l[1], 'i')::BIGINT, variant_extract(l[3000], 'i')::BIGINT, len(l) FROM read_json('{TEST_DIR}/infer_object_variant_long_list.ndjson', infer_object='variant')
+----
+0	2999	3000
+
+query II
+SELECT count(*), sum(variant_extract(u.v, 'i')::BIGINT) FROM read_json('{TEST_DIR}/infer_object_variant_long_list.ndjson', infer_object='variant'), LATERAL unnest(l) AS u(v)
+----
+3000	4498500
+
+query I
+SELECT variant_typeof(l[1]) FROM read_json('{TEST_DIR}/infer_object_variant_long_list.ndjson', infer_object='variant')
+----
+OBJECT(i)
