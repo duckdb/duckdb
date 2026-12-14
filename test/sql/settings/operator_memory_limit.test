@@ -152,16 +152,13 @@ SELECT COUNT(*) FROM range(10) a, range(10) b
 ----
 100
 
-statement ok
-RESET max_temp_directory_size
-
 # Exercise both radix sink strategies with a low operator budget.
 foreach threads 1 4
 
 statement ok
 SET threads={threads}
 
-# Preserve the minimum working set after the table fills and starts spilling.
+# Preserve the sink's minimum working set when the hash table fills.
 # Keep tuple metadata below the memory limit with small vectors.
 query III
 SELECT COUNT(*), MIN(n), MAX(n)

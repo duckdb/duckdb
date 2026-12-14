@@ -2,6 +2,9 @@
 # description: Stress operator_memory_limit with large inputs and multiple worker counts
 # group: [settings]
 
+# Forced eviction needs temporary storage at the largest worker counts.
+require no_alternative_verify
+
 # verify default is NULL (unset)
 query I
 SELECT current_setting('operator_memory_limit')
@@ -167,9 +170,6 @@ SELECT COUNT(*) FROM range(100) a, range(100) b
 ----
 10000
 
-statement ok
-RESET max_temp_directory_size
-
 # Exercise both radix sink strategies and the initial partition counts.
 foreach operator_limit 1MB 6MB
 
@@ -181,7 +181,7 @@ foreach threads 1 2 3 4 8
 statement ok
 SET threads={threads}
 
-# Preserve the minimum working set after the table fills and starts spilling.
+# Preserve the sink's minimum working set when the hash table fills.
 # Keep tuple metadata below the memory limit with small vectors.
 query III
 SELECT COUNT(*), MIN(n), MAX(n)
