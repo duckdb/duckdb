@@ -1,0 +1,24 @@
+# name: test/sql/table_function/duckdb_tables_projection.test_slow
+# description: duckdb_tables() output spanning more than one vector
+# group: [table_function]
+
+statement ok
+ATTACH ':memory:' AS attached
+
+statement ok
+CREATE SCHEMA attached.s
+
+loop i 0 2049
+
+statement ok
+CREATE TABLE attached.s.chunk_{i}(i INTEGER)
+
+endloop
+
+statement ok
+SET debug_verify_progress = 'error'
+
+query III
+SELECT count(*), sum(column_count), sum(index_count) FROM duckdb_tables() WHERE database_name = 'attached'
+----
+2049	2049	0

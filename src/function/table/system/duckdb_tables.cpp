@@ -5,6 +5,7 @@
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/common/atomic.hpp"
 #include "duckdb/common/exception.hpp"
+#include "duckdb/common/optional.hpp"
 #include "duckdb/function/table/system_catalog_scanner.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/client_data.hpp"
@@ -16,13 +17,12 @@
 namespace duckdb {
 
 struct DuckDBTablesData : public GlobalTableFunctionState {
-	DuckDBTablesData() : offset(0), needs_storage_info(false) {
+	DuckDBTablesData() : offset(0) {
 	}
 
 	vector<reference<CatalogEntry>> entries;
 	vector<ColumnIndex> column_ids;
 	atomic<idx_t> offset;
-	bool needs_storage_info;
 	SystemCatalogScannerStats stats;
 };
 
@@ -88,12 +88,6 @@ unique_ptr<GlobalTableFunctionState> DuckDBTablesInit(ClientContext &context, Ta
 	// collect the tables that survive the pushed-down filters
 	result->entries = SystemCatalogScanner::GetEntries(context, input, CatalogType::TABLE_ENTRY, result->stats);
 	result->column_ids = input.column_indexes;
-	for (auto &column_id : result->column_ids) {
-		// estimated_size and index_count require storage information.
-		if (column_id.GetPrimaryIndex() == 11 || column_id.GetPrimaryIndex() == 13) {
-			result->needs_storage_info = true;
-		}
-	}
 	return std::move(result);
 }
 
@@ -125,10 +119,14 @@ void DuckDBTablesFunction(ClientContext &context, TableFunctionInput &data_p, Da
 			continue;
 		}
 		auto &table = entry.Cast<TableCatalogEntry>();
-		TableStorageInfo storage_info;
-		if (data.needs_storage_info) {
-			storage_info = table.GetStorageInfo(context);
-		}
+		// fetched on first use by estimated_size or index_count
+		optional<TableStorageInfo> storage_info;
+		auto get_storage_info = [&]() -> const TableStorageInfo & {
+			if (!storage_info) {
+				storage_info = table.GetStorageInfo(context);
+			}
+			return *storage_info;
+		};
 		for (idx_t c = 0; c < data.column_ids.size(); c++) {
 			auto column_id = data.column_ids[c].GetPrimaryIndex();
 			auto &col_vector = output.data[c];
@@ -179,10 +177,9 @@ void DuckDBTablesFunction(ClientContext &context, TableFunctionInput &data_p, Da
 				break;
 			case 11: {
 				// estimated_size, BIGINT
-				Value cardinality = !storage_info.cardinality.IsValid()
-				                        ? Value()
-				                        : Value::BIGINT(NumericCast<int64_t>(storage_info.cardinality.GetIndex()));
-				col_vector.Append(cardinality);
+				auto &cardinality = get_storage_info().cardinality;
+				col_vector.Append(!cardinality.IsValid() ? Value()
+				                                         : Value::BIGINT(NumericCast<int64_t>(cardinality.GetIndex())));
 				break;
 			}
 			case 12:
@@ -191,7 +188,7 @@ void DuckDBTablesFunction(ClientContext &context, TableFunctionInput &data_p, Da
 				break;
 			case 13:
 				// index_count, BIGINT
-				col_vector.Append(Value::BIGINT(NumericCast<int64_t>(storage_info.index_info.size())));
+				col_vector.Append(Value::BIGINT(NumericCast<int64_t>(get_storage_info().index_info.size())));
 				break;
 			case 14:
 				// check_constraint_count, BIGINT
