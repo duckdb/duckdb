@@ -322,8 +322,14 @@ INSERT INTO v1.t VALUES (key(4999), 0);
 ----
 violates primary key constraint
 
+# Another row for a value with many rows: the v1.0.0 checkpoint transforms its nested leaf.
 statement ok
-INSERT INTO v1.t VALUES (key(5), 5);
+INSERT INTO v1.t VALUES (key(5), 6);
+
+query I
+SELECT count(*) FROM v1.t WHERE j = 6;
+----
+251
 
 statement ok
 CHECKPOINT v1;

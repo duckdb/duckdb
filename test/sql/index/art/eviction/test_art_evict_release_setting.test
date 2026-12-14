@@ -71,19 +71,34 @@ DROP TABLE db.t;
 
 endloop
 
-# The setting survives a restart.
-statement ok
-SET memory_limit = '1GB';
-
+# The new buffer pool gets the release mode and the failure countdown at a restart.
 statement ok
 SET debug_index_buffer_release = 'WHEN_IDLE';
 
+statement ok
+SET debug_fail_index_buffer_pin = 1;
+
 restart
 
-query I
-SELECT current_setting('debug_index_buffer_release');
+query II
+SELECT current_setting('debug_index_buffer_release'), current_setting('debug_fail_index_buffer_pin');
 ----
-WHEN_IDLE
+WHEN_IDLE	1
+
+statement ok
+ATTACH ':memory:' AS mem;
+
+statement ok
+CREATE TABLE mem.t (k INTEGER PRIMARY KEY);
+
+# The insert's handles release their pin when they close, so the next access pins again: the first pin fails.
+statement error
+INSERT INTO mem.t VALUES (1), (2), (3);
+----
+Failed to pin an index buffer
+
+statement ok
+RESET debug_fail_index_buffer_pin;
 
 statement ok
 RESET debug_index_buffer_release;
