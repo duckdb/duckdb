@@ -914,8 +914,8 @@ static void CheckLoadedOrigin(DatabaseInstance &db, FileSystem &fs, const Extens
 	}
 }
 
-void ExtensionHelper::LoadExternalExtension(DatabaseInstance &db, FileSystem &fs, const ExtensionLoadOptions &options,
-                                            optional_ptr<ClientContext> context) {
+bool ExtensionHelper::LoadCheckedCopy(DatabaseInstance &db, FileSystem &fs, const ExtensionLoadOptions &options,
+                                      optional_ptr<ClientContext> context) {
 	// Loading a second copy of an extension that is already linked into this binary is an ODR
 	// violation, so ask the registry of extensions linked into this binary first.
 	// Statically linked extensions are inherently core-trusted, so only take this shortcut for a bare
@@ -925,7 +925,7 @@ void ExtensionHelper::LoadExternalExtension(DatabaseInstance &db, FileSystem &fs
 		auto logical_name = ExtensionHelper::GetExtensionName(options.extension_name);
 		DuckDB db_wrapper(db);
 		if (ExtensionHelper::LoadExtension(db_wrapper, logical_name) == ExtensionLoadResult::LOADED_EXTENSION) {
-			return;
+			return false;
 		}
 	}
 
@@ -935,8 +935,7 @@ void ExtensionHelper::LoadExternalExtension(DatabaseInstance &db, FileSystem &fs
 	auto &manager = ExtensionManager::Get(db);
 	auto info = manager.BeginLoad(options);
 	if (!info) {
-		CheckLoadedOrigin(db, fs, options);
-		return;
+		return false;
 	}
 	try {
 		LoadExternalExtensionInternal(db, fs, options.extension_name, options.repository, options.core_only, *info,
@@ -945,6 +944,14 @@ void ExtensionHelper::LoadExternalExtension(DatabaseInstance &db, FileSystem &fs
 		ErrorData error(ex);
 		info->LoadFail(error);
 		throw;
+	}
+	return true;
+}
+
+void ExtensionHelper::LoadExternalExtension(DatabaseInstance &db, FileSystem &fs, const ExtensionLoadOptions &options,
+                                            optional_ptr<ClientContext> context) {
+	if (!LoadCheckedCopy(db, fs, options, context)) {
+		CheckLoadedOrigin(db, fs, options);
 	}
 }
 

@@ -808,6 +808,52 @@ TEST_CASE("Test that a loaded extension cannot be loaded again from another repo
 	REQUIRE(StringUtil::Contains(core->GetError(), "cannot also be loaded from repository 'core'"));
 }
 
+TEST_CASE("Test that a linked extension loaded from a file is not loaded again from core", "[api]") {
+	auto &fs = TestLocalFileSystem();
+	auto json_file = fs.JoinPath(TestBuildDirectory(), "extension/json/json.duckdb_extension");
+	if (!fs.FileExists(json_file)) {
+		return;
+	}
+	// linked extensions are not loaded at startup, so json can be loaded from its file first
+	auto make_db = []() {
+		DBConfig config;
+		config.options.load_extensions = false;
+		config.SetOptionByName("allow_unsigned_extensions", true);
+		return make_uniq<DuckDB>(nullptr, &config);
+	};
+	{
+		auto db = make_db();
+		bool linked = false;
+		for (auto &entry : DBConfig::GetConfig(*db->instance).linked_extensions) {
+			linked = linked || entry.name == "json";
+		}
+		if (!linked) {
+			return;
+		}
+	}
+
+	SECTION("a copy loaded from a file") {
+		auto db = make_db();
+		Connection con(*db);
+		REQUIRE_NO_FAIL(con.Query(StringUtil::Format("LOAD '%s'", json_file)));
+		// a bare load names no origin
+		REQUIRE_NO_FAIL(con.Query("LOAD json"));
+		auto result = con.Query("LOAD json FROM core");
+		REQUIRE(result->HasError());
+		REQUIRE(StringUtil::Contains(result->GetError(), "Extension 'json' is already loaded from file"));
+		REQUIRE(StringUtil::Contains(result->GetError(), "so it cannot also be loaded from repository 'core'"));
+	}
+
+	SECTION("the linked copy") {
+		auto db = make_db();
+		Connection con(*db);
+		REQUIRE_NO_FAIL(con.Query("LOAD json FROM core"));
+		REQUIRE_NO_FAIL(con.Query("LOAD json FROM core"));
+		REQUIRE(CHECK_COLUMN(*con.Query("SELECT install_mode FROM duckdb_extensions() WHERE extension_name = 'json'"),
+		                     0, {"STATICALLY_LINKED"}));
+	}
+}
+
 TEST_CASE("Test that a loaded extension matches its repository by name and identity", "[api]") {
 	// short names: the test name is part of the path, and LoadLibrary rejects paths over MAX_PATH on Windows
 	auto repository_directory = TestCreatePath("li_repo");
