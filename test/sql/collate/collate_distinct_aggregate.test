@@ -196,12 +196,13 @@ statement ok
 CREATE TABLE mixed_args(s VARCHAR COLLATE NOCASE, n INTEGER);
 
 statement ok
-INSERT INTO mixed_args VALUES ('a', 1), ('A', 1), ('z', 2);
+INSERT INTO mixed_args VALUES ('a', 1), ('A', 1), ('z', 2), ('a', 3);
 
+# Merge spellings at n = 1 but retain the distinct pair at n = 3.
 query I
-SELECT len(arg_min(DISTINCT s, n, 10 ORDER BY ascii(s) + n)) FROM mixed_args;
+SELECT list_transform(arg_min(DISTINCT s, n, 10 ORDER BY ascii(s) + n), lambda x: lower(x)) FROM mixed_args;
 ----
-2
+[a, z, a]
 
 # Signed zeros compare equal even though their string representations differ.
 query I
