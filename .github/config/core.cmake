@@ -1,5 +1,4 @@
 if (NOT DEFINED DUCKDB_MAIN_EXTENSION_CONFIG_TYPE OR DUCKDB_MAIN_EXTENSION_CONFIG_TYPE STREQUAL "IN_TREE")
-    duckdb_extension_load(autocomplete)
     duckdb_extension_load(core_functions)
     duckdb_extension_load(icu)
     duckdb_extension_load(tpcds)

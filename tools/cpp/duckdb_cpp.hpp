@@ -125,6 +125,10 @@ class FileListingView;
 class FileListing;
 class VirtualFile;
 class VirtualFileSystem;
+class Secret;
+class SecretFunction;
+class ContextState;
+class Context;
 class MultiFileFunction;
 class ScalarFunction;
 class AggregateFunction;
@@ -403,6 +407,32 @@ public:
 	explicit FileNotFoundException(const std::string &message, std::string raw_message = {});
 };
 
+/// A file that already exists where it was to be created exclusively. A file system reports it from its open callback
+/// for `FileFlags::EXCLUSIVE_CREATE`, and a caller that asked to get no file in that case gets none.
+class FileExistsException : public Exception {
+public:
+	explicit FileExistsException(const std::string &message, std::string raw_message = {});
+};
+
+/// An I/O failure other than a missing file: a read, write or request that did not go through.
+class IOException : public Exception {
+public:
+	explicit IOException(const std::string &message, std::string raw_message = {});
+};
+
+/// A configuration that is not valid, e.g. a setting or a secret option whose value cannot be used.
+class InvalidConfigurationException : public Exception {
+public:
+	explicit InvalidConfigurationException(const std::string &message, std::string raw_message = {});
+};
+
+/// An operation the configuration does not allow, e.g. one that needs external access while `enable_external_access`
+/// is off.
+class PermissionException : public Exception {
+public:
+	explicit PermissionException(const std::string &message, std::string raw_message = {});
+};
+
 //----------------------------------------------------------------------------------------------------------------------
 // Instance Option
 //----------------------------------------------------------------------------------------------------------------------
@@ -524,6 +554,16 @@ enum class LogLevel : uint32_t {
 	LOG_FATAL = 60,
 };
 
+/// What `CreateSecret` does when a secret of the same name exists. The names stay clear of the `<windows.h>` macros.
+enum class SecretOnConflict : uint8_t {
+	/// Fail, as a plain `CREATE SECRET` does.
+	FAIL = 0,
+	/// Keep the existing secret and succeed, as `CREATE SECRET IF NOT EXISTS` does.
+	KEEP = 1,
+	/// Replace the existing secret, as `CREATE OR REPLACE SECRET` does.
+	REPLACE = 2,
+};
+
 /// A borrowed handle to the scope values, types and data chunks are created in: taken from an `Instance`, a
 /// `Connection` or a `Context`, and valid for as long as its source is. A factory resolves in the scope of its source:
 /// a connection's or a context's factory reaches the catalog and the client's settings, while an instance's factory
@@ -592,6 +632,82 @@ private:
 	explicit Factory(void *impl);
 };
 
+//----------------------------------------------------------------------------------------------------------------------
+// Context State
+//----------------------------------------------------------------------------------------------------------------------
+
+/// State of your own that lives as long as a connection does: an object of an extension's, registered on a connection
+/// under a key with `Context::GetOrCreateState`. It is told when queries and transactions begin and end, can add to
+/// the text rendering of a query profile, and is destroyed with the connection. Derive from it and override the
+/// events you care about; the others do nothing.
+///
+/// The events of one connection arrive one at a time, but a state is reached from the threads of a query too: guard
+/// what they share. Unstable API.
+class ContextState {
+	friend class Context;
+
+public:
+	/// Receives the text a state adds to the profile of a query. Borrowed, valid only for the profiling event.
+	class ProfileWriter {
+		friend detail::HandleFactory;
+
+	public:
+		/// Appends text to the profile, next to what other states wrote.
+		auto Write(std::string_view text) -> void;
+
+	private:
+		explicit ProfileWriter(void *profile) : profile(profile) {
+		}
+
+		void *profile;
+	};
+
+	virtual ~ContextState() = default;
+
+	/// A query starts on the connection, before any of it runs; also for the queries DuckDB runs on behalf of another.
+	/// No transaction is guaranteed to be active. Throwing fails the query, which still ends: every state, this one
+	/// included, receives the error in `OnQueryEnd`.
+	virtual void OnQueryBegin(Context &context) {
+		(void)context;
+	}
+	/// A query ends on the connection, whether it succeeded, failed or was canceled: the place to drop what was only
+	/// meant to last for one query. Must not throw.
+	/// @param error The message of the error that ended the query, or empty if it succeeded.
+	virtual void OnQueryEnd(Context &context, std::optional<std::string_view> error) {
+		(void)context;
+		(void)error;
+	}
+	/// A transaction starts on the connection, explicitly or automatically, and is active. Throwing fails the
+	/// statement starting it and rolls the transaction back.
+	virtual void OnTransactionBegin(Context &context) {
+		(void)context;
+	}
+	/// A transaction committed. No transaction is active any longer. Must not throw.
+	virtual void OnTransactionCommit(Context &context) {
+		(void)context;
+	}
+	/// A transaction was rolled back, explicitly or because its statement failed, or because its commit failed. Must
+	/// not throw.
+	virtual void OnTransactionRollback(Context &context) {
+		(void)context;
+	}
+	/// The text rendering of the profile of a query is written, as `EXPLAIN ANALYZE` does; what is written comes out
+	/// next to what other states wrote. An exception is dropped.
+	virtual void OnProfile(ProfileWriter &writer) {
+		(void)writer;
+	}
+
+private:
+	template <class T>
+	static auto TypeTag() -> const void * {
+		static const char tag = 0;
+		return &tag;
+	}
+
+	/// The type the state was registered as, standing in for RTTI.
+	const void *type_tag = nullptr;
+};
+
 /// A borrowed handle to a client context: the one a callback is handed, valid only for the duration of that callback.
 class Context final : public detail::Handle<Context> {
 	friend detail::HandleFactory;
@@ -639,8 +755,67 @@ public:
 	/// @param log_type The log type to record under, matched case-sensitively. Empty selects the default type.
 	auto Log(LogLevel level, std::string_view message, std::string_view log_type = {}) const -> void;
 
+	/// Looks up the secret of a type that applies best to a path, the way DuckDB resolves the credentials of a file it
+	/// opens: of the secrets of the type visible to this context's transaction, the one whose scope is the longest
+	/// prefix of the path wins, and a secret without scope matches every path with the lowest score. Also sees the
+	/// secrets created in the transaction with the `transaction` persist type.
+	/// @return A copy of the secret, or nothing when none matches.
+	auto LookupSecret(std::string_view path, std::string_view type) const -> std::optional<Secret>;
+	/// Looks up a secret by its name, across all storages.
+	/// @return A copy of the secret, or nothing when none has the name.
+	/// @throws Exception When more than one storage holds a secret of the name.
+	auto GetSecretByName(std::string_view name) const -> std::optional<Secret>;
+	/// Creates a secret as the equivalent `CREATE SECRET` statement would, in this context's transaction. The keys of
+	/// the secret are the named parameters of the statement, and its provider decides which keys of the stored secret
+	/// are redacted. Fails when `enable_external_access` is off, as `CREATE SECRET` does.
+	/// @return A copy of the secret that exists now, which with `SecretOnConflict::KEEP` is the existing one.
+	/// @throws Exception When the secret cannot be created, e.g. its name is taken and `on_conflict` is `FAIL`.
+	auto CreateSecret(const Secret &secret, SecretOnConflict on_conflict = SecretOnConflict::FAIL) const -> Secret;
+
+	/// Gets the state of your own registered under a key on this context's connection, creating it with `create` first
+	/// when there is none. `T` must derive from `ContextState`. The state lives until `RemoveState` or until the
+	/// connection is destroyed. When threads race to create the same key each may run `create`, but only one state is
+	/// registered, and all of them receive it. Valid for as long as the state is registered.
+	/// @param key The key of the state, which has to be used with one type only: the state is registered as exactly
+	/// `T`, and only `T` finds it again, not a base or another derived class.
+	/// @param create Makes a new state, run outside the lock of the connection's states, so it may use the context.
+	/// @throws InvalidInputException When the key holds a state registered as another type than `T`, or `create`
+	/// returns null.
+	template <class T, class CREATE>
+	auto GetOrCreateState(std::string_view key, CREATE &&create) const -> T & {
+		std::function<std::unique_ptr<ContextState>(Context &)> factory = [&create](Context &context) {
+			std::unique_ptr<ContextState> state(create(context));
+			if (state) {
+				state->type_tag = ContextState::TypeTag<T>();
+			}
+			return state;
+		};
+		auto &state = GetOrCreateStateInternal(key, factory);
+		if (state.type_tag != ContextState::TypeTag<T>()) {
+			throw InvalidInputException("the state under this key is not of the requested type");
+		}
+		return static_cast<T &>(state);
+	}
+	/// Gets the state registered under a key on this context's connection.
+	/// @return The state, or null when there is none or it was registered as another type than exactly `T`.
+	template <class T>
+	auto GetState(std::string_view key) const -> T * {
+		auto *state = GetStateInternal(key);
+		if (!state || state->type_tag != ContextState::TypeTag<T>()) {
+			return nullptr;
+		}
+		return static_cast<T *>(state);
+	}
+	/// Unregisters and destroys the state under a key; nothing happens when there is none. Do not remove a state
+	/// from one of its own callbacks.
+	auto RemoveState(std::string_view key) const -> void;
+
 private:
 	explicit Context(void *impl);
+	auto GetOrCreateStateInternal(std::string_view key,
+	                              std::function<std::unique_ptr<ContextState>(Context &)> &create) const
+	    -> ContextState &;
+	auto GetStateInternal(std::string_view key) const -> ContextState *;
 
 	Factory factory;
 	Config config;
@@ -1056,6 +1231,28 @@ public:
 	/// data set via `SetUserData` is consumed by the first registration.
 	/// @throws InvalidInputException When the name, or both the type and the default value, are missing, the default
 	/// value does not cast to the type, the scopes are inconsistent, or an option of the same name already exists.
+	/// Registers the secret function, defining its secret type when it is the type's first provider. Not
+	/// transactional: it is visible to every connection at once, and a rollback does not undo it. The function object
+	/// remains valid; user data set via `SetUserData` is consumed by the first registration.
+	/// @throws InvalidInputException When the type, provider or create callback is missing, or the type and provider
+	/// are already registered.
+	auto Register(SecretFunction &secret_function) -> void;
+
+	/// Looks up the secret of a type that applies best to a path, the way DuckDB resolves the credentials of a file it
+	/// opens: of the secrets of the type visible to the connection's transaction, the one whose scope is the longest
+	/// prefix of the path wins, and a secret without scope matches every path with the lowest score.
+	/// @return A copy of the secret, or nothing when none matches.
+	auto LookupSecret(std::string_view path, std::string_view type) const -> std::optional<Secret>;
+	/// Looks up a secret by its name, across all storages.
+	/// @return A copy of the secret, or nothing when none has the name.
+	/// @throws Exception When more than one storage holds a secret of the name.
+	auto GetSecretByName(std::string_view name) const -> std::optional<Secret>;
+	/// Creates a secret as the equivalent `CREATE SECRET` statement would. The keys of the secret are the named
+	/// parameters of the statement and its provider decides which keys of the stored secret are redacted.
+	/// @return A copy of the secret that exists now, which with `SecretOnConflict::KEEP` is the existing one.
+	/// @throws Exception When the secret cannot be created, e.g. its name is taken and `on_conflict` is `FAIL`.
+	auto CreateSecret(const Secret &secret, SecretOnConflict on_conflict = SecretOnConflict::FAIL) const -> Secret;
+
 	auto Register(CustomOption &custom_option) -> void;
 	/// Registers the scan. Scans are consulted in registration order within
 	/// their scope, connection-scoped ones before database-wide ones, and the first to claim a name wins. A scan can
@@ -1547,6 +1744,12 @@ public:
 	/// @throws InvalidInputException When the name or write callback is missing, or the name is taken, by a sink
 	/// DuckDB provides itself or by one registered before.
 	auto Register(LogSink &log_sink) -> void;
+	/// Registers the secret function, defining its secret type when it is the type's first provider. Not
+	/// transactional; the function lives as long as the database. The function object remains valid; user data set via
+	/// `SetUserData` is consumed by the first registration.
+	/// @throws InvalidInputException When the type, provider or create callback is missing, or the type and provider
+	/// are already registered.
+	auto Register(SecretFunction &secret_function) -> void;
 
 private:
 	explicit Extension(void *impl);
@@ -8068,6 +8271,180 @@ public:
 		std::optional<FileMetadata> reported;
 		std::string_view path;
 		std::vector<FileFlags> flags;
+	};
+};
+
+//----------------------------------------------------------------------------------------------------------------------
+// Secret
+//----------------------------------------------------------------------------------------------------------------------
+
+/// A key/value secret: a few string properties (type, provider, name, storage, persist type), scopes, and a set of keys
+/// with values of any type, some of which are marked as redacted. It is what a lookup returns, what a secret
+/// function's create callback receives and fills, and what `Context::CreateSecret` stores. DuckDB stores, persists and
+/// drops it like any other secret.
+///
+/// Owned when built with `Create` or returned by a lookup: a copy, so a secret dropped or replaced afterwards does not
+/// change it, and changing it does not change the stored secret. Borrowed when a create callback receives it, and then
+/// valid only for the duration of the callback; its input is read-only. Unstable API.
+class Secret final : public detail::Handle<Secret> {
+	friend detail::HandleFactory;
+
+public:
+	Secret(Secret &&) noexcept = default;
+	Secret &operator=(Secret &&) noexcept = default;
+
+	~Secret() override;
+
+	/// Creates a new, empty secret through `factory`, to fill in and hand to `Context::CreateSecret`.
+	static auto Create(Factory &factory) -> Secret;
+
+	/// The secret type, e.g. `s3`.
+	auto GetType() const -> std::string;
+	/// The provider the secret is created with, e.g. `config`.
+	auto GetProvider() const -> std::string;
+	/// The name of the secret. A secret created without one is named `__default_<type>`; only a secret built with
+	/// `Create` and not named yet reads back empty.
+	auto GetName() const -> std::string;
+	/// The name of the storage the secret lives in, e.g. `memory` or `local_file`. Empty when DuckDB chooses.
+	auto GetStorage() const -> std::string;
+	/// Where the secret lives, one of `default`, `temporary`, `persistent` or `transaction`, in lower case.
+	auto GetPersistType() const -> std::string;
+
+	/// Sets the secret type.
+	auto SetType(std::string_view type) -> Secret &;
+	/// Sets the provider.
+	auto SetProvider(std::string_view provider) -> Secret &;
+	/// Sets the name.
+	auto SetName(std::string_view name) -> Secret &;
+	/// Sets the name of the storage to store the secret in.
+	auto SetStorage(std::string_view storage) -> Secret &;
+	/// Sets where the secret lives: `default`, `temporary`, `persistent` or `transaction`, matched case-insensitively.
+	auto SetPersistType(std::string_view persist_type) -> Secret &;
+
+	/// The path prefixes the secret applies to. Empty for a secret that applies to every path.
+	auto GetScopes() const -> std::vector<std::string>;
+	/// Adds a path prefix the secret applies to.
+	auto AddScope(std::string_view scope) -> Secret &;
+	/// Removes all scopes. In a create callback, the output keeps the scope of the statement until this is called.
+	auto ClearScopes() -> Secret &;
+
+	/// The keys of the secret, in the order the secret keeps them.
+	auto GetKeys() const -> std::vector<std::string>;
+	/// The value of a key.
+	/// @return The value, or nothing when the secret has no such key.
+	auto GetValue(std::string_view key) const -> std::optional<Value>;
+	/// Sets the value of a key, replacing any.
+	auto SetValue(std::string_view key, const Value &value) -> Secret &;
+	/// Marks a key as sensitive: DuckDB shows its value as `redacted`, while `GetValue` still returns it. The key does
+	/// not have to hold a value yet.
+	auto AddRedactedKey(std::string_view key) -> Secret &;
+	/// Whether a key is marked as redacted.
+	auto IsKeyRedacted(std::string_view key) const -> bool;
+
+private:
+	Secret(void *impl, bool owned);
+
+	bool owned;
+};
+
+/// One provider of a secret type, which `CREATE SECRET (TYPE <type>, PROVIDER <provider>, ...)` runs to turn the
+/// options of the statement into a secret. Create one through a `Factory` of the database it will be registered in,
+/// describe it (type, provider, named parameters, create callback), then register it with `Extension::Register` or
+/// `Connection::Register`. Registering the first function of a type defines the type; the function marked with
+/// `SetDefault` is the provider used when the statement names none. A type DuckDB or one of its extensions defines
+/// (e.g. `s3`) is never defined here: registering a provider for it loads that extension first. The function object
+/// may be destroyed after registration.
+///
+/// Registration is not transactional: a registered secret function is visible to every connection at once, is not
+/// undone by a rollback, and lives for as long as the database does. Custom secret storages are not part of this API.
+/// Unstable API.
+class SecretFunction final : public detail::Handle<SecretFunction> {
+	friend detail::HandleFactory;
+	friend class Connection;
+	friend class Extension;
+
+public:
+	class CreateInput;
+
+	/// Builds the secret of a `CREATE SECRET` statement. Runs on the thread running the statement, with a transaction
+	/// active. Throwing fails the statement and creates no secret.
+	using CreateCallback = void (*)(CreateInput &input);
+
+	SecretFunction(SecretFunction &&) noexcept = default;
+	SecretFunction &operator=(SecretFunction &&) noexcept = default;
+
+	~SecretFunction() override;
+
+	/// Creates an empty secret function through `factory`.
+	static auto Create(Factory &factory) -> SecretFunction;
+
+	/// Sets the secret type, as `TYPE` of the statement names it.
+	auto SetType(std::string_view type) & -> SecretFunction &;
+	/// Sets the provider, as `PROVIDER` of the statement names it.
+	auto SetProvider(std::string_view provider) & -> SecretFunction &;
+	/// Marks this function as the provider that `CREATE SECRET (TYPE <type>)` uses when no provider is named.
+	auto SetDefault(bool is_default = true) & -> SecretFunction &;
+	/// Declares an option the statement accepts, cast to `type` before the create callback sees it.
+	auto AddNamedParameter(std::string_view name, const LogicalType &type) & -> SecretFunction &;
+	/// Sets the callback that builds the secret. Required.
+	auto SetCreateCallback(CreateCallback callback) & -> SecretFunction &;
+
+	/// Constructs user data of type `T`, carried by the registered function and freed when the database closes; read
+	/// it from the callback via `CreateInput::GetUserData<T>`. Consumed by registration.
+	template <class T, class... ARGS>
+	auto SetUserData(ARGS &&...args) & -> SecretFunction & {
+		auto ptr = new T(std::forward<ARGS>(args)...);
+		SetUserDataInternal(ptr, detail::TypedDelete<T>);
+		return *this;
+	}
+
+private:
+	explicit SecretFunction(void *impl);
+	//! Moves what the callbacks need into the C handle, right before it is registered.
+	auto PrepareRegistration() -> void;
+
+	auto SetUserDataInternal(void *data, void (*destructor)(void *)) -> void;
+
+	CreateCallback create_callback = nullptr;
+	detail::UserData user_data;
+
+public:
+	/// What the create callback works with. Borrowed, valid only for the callback duration.
+	class CreateInput {
+		friend detail::HandleFactory;
+
+	public:
+		/// The `CREATE SECRET` statement, read-only: its type, provider, name, storage, persist type and scope, and the
+		/// options the user gave as keys with their values, each already cast to the type its named parameter declares.
+		auto GetInput() const -> const Secret & {
+			return input;
+		}
+		/// The secret to fill. It starts out with the type, provider, name and scope of the input and no keys: set its
+		/// keys with `SetValue` and mark sensitive ones with `AddRedactedKey`. Its scope can be changed, its other
+		/// properties cannot. When the callback returns without throwing, the secret is stored.
+		auto GetOutput() -> Secret & {
+			return output;
+		}
+		/// The context running `CREATE SECRET`, e.g. to read the settings the secret is derived from.
+		auto GetContext() -> Context & {
+			return *context;
+		}
+		/// The user data set via `SecretFunction::SetUserData`.
+		/// @throws InvalidInputException When none was set.
+		template <class T>
+		auto GetUserData() const -> T & {
+			return *static_cast<T *>(GetUserDataInternal());
+		}
+
+	private:
+		CreateInput(Secret input, Secret output, std::unique_ptr<Context> context, void *user_data);
+
+		Secret input;
+		Secret output;
+		std::unique_ptr<Context> context;
+		void *user_data;
+
+		void *GetUserDataInternal() const;
 	};
 };
 

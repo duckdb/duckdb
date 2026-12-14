@@ -26,7 +26,7 @@ OrderBinder::OrderBinder(vector<reference<Binder>> binders, SelectNode &node, Se
 	this->extra_list = &node.select_list;
 }
 
-unique_ptr<Expression> OrderBinder::CreateProjectionReference(ParsedExpression &expr, const idx_t index) {
+unique_ptr<Expression> OrderBinder::CreateProjectionReference(const ParsedExpression &expr, const idx_t index) {
 	Identifier alias;
 	if (extra_list && index < extra_list->size()) {
 		alias = Identifier(extra_list->at(index)->ToString());
@@ -49,7 +49,7 @@ unique_ptr<Expression> OrderBinder::CreateExtraReference(unique_ptr<ParsedExpres
 	return result;
 }
 
-optional_idx OrderBinder::TryGetProjectionReference(ParsedExpression &expr) const {
+optional_idx OrderBinder::TryGetProjectionReference(const ParsedExpression &expr) const {
 	switch (expr.GetExpressionClass()) {
 	case ExpressionClass::CONSTANT: {
 		auto &constant = expr.Cast<ConstantExpression>();
@@ -122,7 +122,7 @@ void OrderBinder::SetQueryComponent(string component) {
 	}
 }
 
-unique_ptr<Expression> OrderBinder::BindConstant(ParsedExpression &expr) {
+unique_ptr<Expression> OrderBinder::BindConstant(const ParsedExpression &expr) {
 	auto index = TryGetProjectionReference(expr);
 	if (!index.IsValid()) {
 		return nullptr;
@@ -188,7 +188,7 @@ unique_ptr<Expression> OrderBinder::Bind(unique_ptr<ParsedExpression> expr) {
 	}
 	case ExpressionClass::COLLATE: {
 		auto &collation = expr->Cast<CollateExpression>();
-		auto &child = *collation.ChildMutable();
+		auto &child = collation.Child();
 		auto collation_index = TryGetProjectionReference(child);
 		if (collation_index.IsValid()) {
 			// a column reference is an entry of the select list, a constant is a position of the result

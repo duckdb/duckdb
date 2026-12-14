@@ -27,6 +27,8 @@ Exception::Exception(const unordered_map<string, string> &extra_info, ExceptionT
     : std::runtime_error(ToJSON(extra_info, exception_type, message)) {
 }
 
+Exception::~Exception() = default;
+
 string Exception::ToJSON(ExceptionType type, const string &message) {
 	unordered_map<string, string> extra_info;
 	return ToJSON(extra_info, type, message);
@@ -422,6 +424,8 @@ InvalidConfigurationException::InvalidConfigurationException(const unordered_map
 OutOfMemoryException::OutOfMemoryException(const string &msg)
     : Exception(ExceptionType::OUT_OF_MEMORY, ExtendOutOfMemoryError(msg)) {
 }
+
+OutOfMemoryException::~OutOfMemoryException() = default;
 
 string OutOfMemoryException::ExtendOutOfMemoryError(const string &msg) {
 	string link = "https://duckdb.org/docs/current/guides/performance/how_to_tune_workloads";

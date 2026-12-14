@@ -8,6 +8,7 @@
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/virtual_file_system.hpp"
 #include "duckdb/function/scalar/string_common.hpp"
+#include "duckdb/logging/file_system_logger.hpp"
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/main/context.hpp"
 #include "duckdb/transaction/transaction_context.hpp"
@@ -319,6 +320,9 @@ protected:
 			if (err.code == DUCKDB_V2_ERROR_IO_FILE_NOT_FOUND && flags.ReturnNullIfNotExists()) {
 				return nullptr;
 			}
+			if (err.code == DUCKDB_V2_ERROR_IO_FILE_EXISTS && flags.ReturnNullIfExists()) {
+				return nullptr;
+			}
 			err.ThrowAsException();
 		}
 		if (!info.data.GetData()) {
@@ -339,6 +343,8 @@ protected:
 			handle->end = NumericCast<idx_t>(GetFileSize(*handle));
 			handle->position = handle->end;
 		}
+		handle->TryAddLogger(context);
+		DUCKDB_LOG_FILE_SYSTEM_OPEN((*handle));
 		return std::move(handle);
 	}
 
@@ -758,6 +764,7 @@ private:
 		if (!handle.is_seekable) {
 			handle.position += bytes_read;
 		}
+		DUCKDB_LOG_FILE_SYSTEM_READ(handle, bytes_read, location);
 		return bytes_read;
 	}
 
@@ -780,6 +787,7 @@ private:
 		if (!handle.is_seekable) {
 			handle.position += written;
 		}
+		DUCKDB_LOG_FILE_SYSTEM_WRITE(handle, written, location);
 		// Several threads may write disjoint ranges at once, so the end only ever moves forward.
 		auto end = handle.end.load();
 		while (location + written > end && !handle.end.compare_exchange_weak(end, location + written)) {
@@ -900,6 +908,7 @@ void CV2VirtualFile::Close() {
 		return;
 	}
 	closed = true;
+	DUCKDB_LOG_FILE_SYSTEM_CLOSE((*this));
 	file_system.Cast<CV2VirtualFileSystem>().CloseFile(*this);
 }
 
