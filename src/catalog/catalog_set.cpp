@@ -1,4 +1,6 @@
 #include "duckdb/catalog/catalog_set.hpp"
+#include "duckdb/catalog/default/default_generator.hpp"
+#include "duckdb/catalog/similar_catalog_entry.hpp"
 #include "duckdb/transaction/transaction_data.hpp"
 
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
@@ -85,6 +87,9 @@ optional_ptr<CatalogEntry> CatalogEntryMap::GetEntry(const Identifier &name) {
 		return nullptr;
 	}
 	return entry->second.get();
+}
+
+CatalogSet::CatalogSet(Catalog &catalog_p) : CatalogSet(catalog_p, nullptr) {
 }
 
 CatalogSet::CatalogSet(Catalog &catalog_p, unique_ptr<DefaultGenerator> defaults)
