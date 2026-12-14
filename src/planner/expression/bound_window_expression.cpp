@@ -20,9 +20,13 @@ BoundWindowExpression::BoundWindowExpression(LogicalType return_type, unique_ptr
       distinct(false) {
 }
 
-bool BoundWindowExpression::IsVolatile() const {
+bool BoundWindowExpression::FunctionIsVolatile() const {
 	auto stability = aggregate ? aggregate->GetStability() : window->GetStability();
-	return stability == FunctionStability::VOLATILE || Expression::IsVolatile();
+	return stability == FunctionStability::VOLATILE;
+}
+
+bool BoundWindowExpression::IsVolatile() const {
+	return FunctionIsVolatile() || Expression::IsVolatile();
 }
 
 bool BoundWindowExpression::CanThrow() const {

@@ -162,6 +162,8 @@ public:
 		return false;
 	}
 	bool IsVolatile() const override;
+	//! Whether the function itself is volatile, whatever its arguments are
+	bool FunctionIsVolatile() const;
 	bool CanThrow() const override;
 
 	string ToString() const override;
