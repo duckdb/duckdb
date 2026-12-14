@@ -100,7 +100,7 @@ bool BoundComparisonExpression::TryBindComparison(ClientContext &context, const 
 			uint32_t width, scale;
 			auto can_convert = argument_types[i].GetDecimalProperties(width, scale);
 			if (!can_convert) {
-				result_type = res;
+				result_type = std::move(res);
 				return true;
 			}
 			max_width = MaxValue<uint32_t>(width, max_width);
@@ -137,7 +137,7 @@ bool BoundComparisonExpression::TryBindComparison(ClientContext &context, const 
 	default:
 		break;
 	}
-	result_type = res;
+	result_type = std::move(res);
 	return true;
 }
 

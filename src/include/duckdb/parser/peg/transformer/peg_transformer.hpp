@@ -755,6 +755,8 @@ public:
 	static vector<reference<ParseResult>> ExtractParseResultsFromList(ParseResult &parse_result);
 	static bool ExpressionIsEmptyStar(const ParsedExpression &expr);
 	static QualifiedName StringToQualifiedName(vector<string> input);
+	//! Throws if a catalog/schema/table name is empty - empty names are only allowed for columns
+	static void VerifyNonEmptyName(const Identifier &name, const char *kind);
 	static QualifiedColumnName StringToQualifiedColumnName(const vector<string> &input);
 	static LogicalType GetIntervalTargetType(DatePartSpecifier date_part);
 	static LogicalType ApplyColumnCollation(const optional<LogicalType> &type, unique_ptr<ParsedExpression> collation);
@@ -4411,6 +4413,7 @@ public:
 	                         optional<unique_ptr<ParsedExpression>> number_literal,
 	                         const OrderType &distance_or_similarity, unique_ptr<ParsedExpression> expression);
 	static unique_ptr<TableRef> TransformNearestValuesRef(PEGTransformer &transformer,
+	                                                      const optional<Identifier> &table_alias_colon,
 	                                                      unique_ptr<SelectStatement> values_clause);
 	static unique_ptr<TableRef> TransformNearestTableFunction(PEGTransformer &transformer,
 	                                                          const optional<bool> &lateral,
@@ -4418,13 +4421,16 @@ public:
 	                                                          vector<FunctionArgument> table_function_arguments,
 	                                                          const optional<bool> &with_ordinality);
 	static unique_ptr<TableRef> TransformNearestTableSubquery(PEGTransformer &transformer,
+	                                                          const optional<Identifier> &table_alias_colon,
 	                                                          const optional<bool> &lateral,
 	                                                          unique_ptr<TableRef> subquery_reference);
 	static unique_ptr<TableRef> TransformNearestBaseTableRef(PEGTransformer &transformer,
+	                                                         const optional<Identifier> &table_alias_colon,
 	                                                         unique_ptr<BaseTableRef> base_table_name,
 	                                                         optional<unique_ptr<AtClause>> at_clause,
 	                                                         optional<unique_ptr<SampleOptions>> sample_clause);
 	static unique_ptr<TableRef> TransformNearestParensTableRef(PEGTransformer &transformer,
+	                                                           const optional<Identifier> &table_alias_colon,
 	                                                           unique_ptr<TableRef> table_ref,
 	                                                           optional<unique_ptr<SampleOptions>> sample_clause);
 	static bool TransformNearestApprox(PEGTransformer &transformer);

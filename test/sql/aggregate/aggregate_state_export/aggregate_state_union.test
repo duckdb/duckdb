@@ -1,5 +1,5 @@
 # name: test/sql/aggregate/aggregate_state_export/aggregate_state_union.test
-# description: A plain value does not implicitly become an aggregate state in a UNION
+# description: A plain value or a state of another aggregate does not implicitly become an aggregate state
 # group: [aggregate_state_export]
 
 statement error
@@ -21,3 +21,27 @@ query I
 SELECT typeof(s) FROM (SELECT sum(1) EXPORT_STATE AS s UNION ALL SELECT sum(2) EXPORT_STATE) t LIMIT 1;
 ----
 AGGREGATE_STATE
+
+# states of different aggregates do not mix
+statement error
+SELECT finalize(combine_aggr(s)) FROM (SELECT arg_max(1, 'Z') EXPORT_STATE AS s UNION ALL SELECT arg_min(2, 'A') EXPORT_STATE);
+----
+<REGEX>:.*Cannot cast an aggregate state to the state of a different aggregate.*
+
+statement error
+SELECT finalize(combine_aggr(s)) FROM (SELECT sum(1.5::DECIMAL(4,1)) EXPORT_STATE AS s UNION ALL SELECT sum(2.25::DECIMAL(18,2)) EXPORT_STATE);
+----
+<REGEX>:.*Cannot cast an aggregate state to the state of a different aggregate.*
+
+statement error
+SELECT finalize(combine_aggr(s)) FROM (SELECT arg_max(1, 'Z') EXPORT_STATE AS s UNION ALL SELECT arg_max(2, 'A' COLLATE nocase) EXPORT_STATE);
+----
+<REGEX>:.*Cannot cast an aggregate state to the state of a different aggregate.*
+
+statement ok
+CREATE TEMP TABLE varchar_key_states AS SELECT arg_max(1, 'Z') EXPORT_STATE AS s;
+
+statement error
+INSERT INTO varchar_key_states SELECT arg_max(2, 100) EXPORT_STATE;
+----
+<REGEX>:.*Cannot cast an aggregate state to the state of a different aggregate.*
