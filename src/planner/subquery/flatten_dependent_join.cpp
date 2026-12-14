@@ -1724,13 +1724,6 @@ FlattenDependentJoins::PushDownTrampoline(unique_ptr<LogicalOperator> &plan, boo
 	return result;
 }
 
-static bool ReferencesColumns(const Expression &expr) {
-	bool found = false;
-	ExpressionIterator::VisitExpression<BoundColumnRefExpression>(
-	    expr, [&](const BoundColumnRefExpression &) { found = true; });
-	return found;
-}
-
 static void HoldPredicate(unique_ptr<Expression> &expr) {
 	if (expr && ExpressionBarrier::Required(*expr) && !ExpressionBarrier::Contains(*expr)) {
 		expr = ExpressionBarrier::Wrap(std::move(expr));
@@ -1740,7 +1733,8 @@ static void HoldPredicate(unique_ptr<Expression> &expr) {
 //! The wave restrictions of a correlated branch are joins, and filter pushdown may move a predicate
 //! below them, where it would also run for outer rows whose wave is empty. A barrier keeps an
 //! observable predicate (one that can throw, is volatile, or holds a subquery) above every join.
-//! Comparison join conditions are evaluated at their join and only move when one side is constant.
+//! A comparison join condition wraps its observable operand only: the condition stays a join key,
+//! and a filter the combiner derives from it (operand = constant) carries the barrier.
 void FlattenDependentJoins::HoldBranchPredicatesAboveRestrictions(LogicalOperator &op) {
 	switch (op.type) {
 	case LogicalOperatorType::LOGICAL_FILTER:
@@ -1758,12 +1752,8 @@ void FlattenDependentJoins::HoldBranchPredicatesAboveRestrictions(LogicalOperato
 				HoldPredicate(cond.JoinExpressionReference());
 				continue;
 			}
-			if (!ReferencesColumns(cond.GetRHS())) {
-				HoldPredicate(cond.LeftReference());
-			}
-			if (!ReferencesColumns(cond.GetLHS())) {
-				HoldPredicate(cond.RightReference());
-			}
+			HoldPredicate(cond.LeftReference());
+			HoldPredicate(cond.RightReference());
 		}
 		break;
 	default:

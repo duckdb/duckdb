@@ -165,6 +165,91 @@ SELECT o.k, q.n FROM o, LATERAL (
 3	4
 3	4
 
+# a fallible operand of a two-sided join key: the filter combiner derives operand = 1 from operand = i
+# and i = 1, which must not run below the restriction either
+statement ok
+CREATE TABLE cast_probe AS SELECT range::INTEGER AS i FROM range(3);
+
+query II
+SELECT o.k, q.n FROM (VALUES (1), (2)) o(k), LATERAL (
+	WITH RECURSIVE c(v) AS MATERIALIZED (SELECT o.k),
+	t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT 1, o.k WHERE o.k = 1)
+		BRANCH 1: (SELECT 0, v FROM c JOIN cast_probe ON CAST(CASE WHEN v = 2 THEN 'bad' ELSE '1' END AS INTEGER) = i WHERE i = 1)
+	) SELECT n FROM t
+) q;
+----
+1	1
+
+query II
+SELECT o.k, q.n FROM (VALUES (1), (2)) o(k), LATERAL (
+	WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT o.k, o.k)
+		BRANCH 1: (SELECT 0, t.n FROM t, frontier.t f JOIN cast_probe ON CAST(CASE WHEN f.n = 2 THEN 'bad' ELSE '1' END AS INTEGER) = i WHERE i = 1)
+		BRANCH 2: (SELECT 0, n FROM t)
+	) SELECT n FROM t
+) q ORDER BY ALL;
+----
+1	1
+2	2
+
+# the held operand stays a hash join key
+query II
+EXPLAIN SELECT o.k, q.n FROM (VALUES (1), (2)) o(k), LATERAL (
+	WITH RECURSIVE c(v) AS MATERIALIZED (SELECT o.k),
+	t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT 1, o.k WHERE o.k = 1)
+		BRANCH 1: (SELECT 0, v FROM c JOIN cast_probe ON CAST(CASE WHEN v = 2 THEN 'bad' ELSE '1' END AS INTEGER) = i WHERE i = 1)
+	) SELECT n FROM t
+) q;
+----
+physical_plan	<REGEX>:.*Hash Join.*__internal_barrier\(CAST\(CASE  WHEN \(\(v = 2\)\) THEN \('bad'\) ELSE '1' END AS INTEGER\)\) = i.*
+
+query II
+EXPLAIN SELECT o.k, q.n FROM (VALUES (1), (2)) o(k), LATERAL (
+	WITH RECURSIVE c(v) AS MATERIALIZED (SELECT o.k),
+	t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT 1, o.k WHERE o.k = 1)
+		BRANCH 1: (SELECT 0, v FROM c JOIN cast_probe ON CAST(CASE WHEN v = 2 THEN 'bad' ELSE '1' END AS INTEGER) = i WHERE i = 1)
+	) SELECT n FROM t
+) q;
+----
+physical_plan	<!REGEX>:.*CROSS_PRODUCT.*
+
+# a non-fallible two-sided key is left alone: it stays a hash join key and i = 1 reaches the scan
+query II
+EXPLAIN SELECT o.k, q.n FROM (VALUES (1), (2)) o(k), LATERAL (
+	WITH RECURSIVE c(v) AS MATERIALIZED (SELECT o.k),
+	t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT 1, o.k WHERE o.k = 1)
+		BRANCH 1: (SELECT 0, v FROM c JOIN cast_probe ON v = i WHERE i = 1)
+	) SELECT n FROM t
+) q;
+----
+physical_plan	<REGEX>:.*Conditions: v = i.*Filters: i = 1.*
+
+query II
+EXPLAIN SELECT o.k, q.n FROM (VALUES (1), (2)) o(k), LATERAL (
+	WITH RECURSIVE c(v) AS MATERIALIZED (SELECT o.k),
+	t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT 1, o.k WHERE o.k = 1)
+		BRANCH 1: (SELECT 0, v FROM c JOIN cast_probe ON v = i WHERE i = 1)
+	) SELECT n FROM t
+) q;
+----
+physical_plan	<!REGEX>:.*__internal_barrier.*
+
+query II
+SELECT o.k, q.n FROM (VALUES (1), (2)) o(k), LATERAL (
+	WITH RECURSIVE c(v) AS MATERIALIZED (SELECT o.k),
+	t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT 1, o.k WHERE o.k = 1)
+		BRANCH 1: (SELECT 0, v FROM c JOIN cast_probe ON v = i WHERE i = 1)
+	) SELECT n FROM t
+) q;
+----
+1	1
+
 # a volatile predicate advances the sequence once per active domain (1 and 3), as the
 # per-row queries do
 statement ok
