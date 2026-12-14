@@ -94,6 +94,26 @@ SELECT max(active_jobs) FROM duckdb_logs_parsed('ReadAheadBudget');
 ----
 2
 
+# A filter makes the output row count unknown. Start with one job.
+statement ok
+CALL truncate_duckdb_logs();
+
+query I
+SELECT i FROM read_parquet('{TEST_DIR}/small_ordered_limit.parquet') WHERE i > 0 LIMIT 1;
+----
+1
+
+query I
+SELECT max(active_jobs) FROM duckdb_logs_parsed('ReadAheadBudget');
+----
+1
+
+# Keep requesting jobs when earlier row groups have no matches.
+query I
+SELECT i FROM read_parquet('{TEST_DIR}/small_ordered_limit.parquet') WHERE i >= 7000 LIMIT 1;
+----
+7000
+
 statement ok
 RESET disabled_optimizers;
 

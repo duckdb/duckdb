@@ -301,7 +301,8 @@ unique_ptr<ScanReadAhead> ScanReadAhead::Create(ClientContext &context, ScanRead
 		return nullptr;
 	}
 	if (configured_depth < 0) {
-		if (auto_row_limit.IsValid() && auto_row_limit.GetIndex() > STANDARD_VECTOR_SIZE) {
+		if (policy != ScanReadAheadPolicy::ORDERED ||
+		    (auto_row_limit.IsValid() && auto_row_limit.GetIndex() > STANDARD_VECTOR_SIZE)) {
 			auto_row_limit.SetInvalid();
 		}
 		return make_uniq<ScanReadAhead>(context, policy, NumericLimits<idx_t>::Maximum(),

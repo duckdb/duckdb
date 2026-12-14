@@ -1,5 +1,6 @@
 #include "catch.hpp"
 #include "duckdb/common/multi_file/table_function_multi_file.hpp"
+#include "duckdb/common/vector_size.hpp"
 #include "duckdb/parallel/scan_read_ahead.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/storage/temporary_memory_manager.hpp"
@@ -154,7 +155,21 @@ TEST_CASE("Automatic read-ahead grows its backlog within the memory budget", "[a
 	REQUIRE(produced == job_count);
 }
 
-TEST_CASE("Ordered read-ahead starts growing when a batch has unknown row count", "[api]") {
+TEST_CASE("Only automatic ordered read-ahead tracks a row limit", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET async_threads=1"));
+	const auto use_affinity = GENERATE(false, true);
+	const auto automatic = GENERATE(false, true);
+	REQUIRE_NO_FAIL(con.Query(automatic ? "SET read_ahead_depth=-1" : "SET read_ahead_depth=4"));
+
+	auto policy = use_affinity ? ScanReadAheadPolicy::AFFINITY : ScanReadAheadPolicy::ORDERED;
+	auto read_ahead = ScanReadAhead::Create(*con.context, policy, true, 2, 2, 1);
+	REQUIRE(read_ahead);
+	REQUIRE(read_ahead->TracksRowLimit() == (automatic && !use_affinity));
+}
+
+TEST_CASE("Ordered read-ahead bounds speculative work without truncating the scan", "[api]") {
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET threads=2"));
@@ -162,11 +177,24 @@ TEST_CASE("Ordered read-ahead starts growing when a batch has unknown row count"
 	REQUIRE_NO_FAIL(con.Query("SET read_ahead_depth=-1"));
 	REQUIRE_NO_FAIL(con.Query("SET memory_limit='1GB'"));
 
-	// Leave demand for the unknown batch while fitting in a two-row vector.
-	auto read_ahead = ScanReadAhead::Create(*con.context, ScanReadAheadPolicy::ORDERED, true, 1, 0, 2);
+	idx_t row_limit = STANDARD_VECTOR_SIZE;
+	duckdb::vector<optional_idx> row_counts {1, STANDARD_VECTOR_SIZE - 1, 1, 1};
+	duckdb::vector<idx_t> expected_produced;
+	SECTION("A covered row budget only refills on demand") {
+		expected_produced = {2, 2, 3, 4};
+	}
+	SECTION("An unknown count starts the growing window after the known prefix") {
+		row_counts[1].SetInvalid();
+		expected_produced = {2, 3, 4, 4};
+	}
+	SECTION("A limit above one vector starts with one job") {
+		row_limit++;
+		expected_produced = {1, 3, 4, 4};
+	}
+
+	auto read_ahead = ScanReadAhead::Create(*con.context, ScanReadAheadPolicy::ORDERED, true, 1, 0, row_limit);
 	REQUIRE(read_ahead);
 	struct JobState {};
-	const duckdb::vector<optional_idx> row_counts {1, {}, 1, 1};
 	idx_t produced = 0;
 	auto produce = [&](AsyncResult &) -> duckdb::unique_ptr<ScanReadAheadJob> {
 		if (produced == row_counts.size()) {
@@ -182,12 +210,7 @@ TEST_CASE("Ordered read-ahead starts growing when a batch has unknown row count"
 		duckdb::unique_ptr<ScanReadAheadJob> job;
 		REQUIRE(read_ahead->AcquireJob(*con.context, input, produce, job) == ScanReadAheadAcquire::ACQUIRED);
 		REQUIRE(job->batch_index == consumed);
-		if (consumed == 0) {
-			// Admit the known prefix and the unknown batch before starting the fallback window.
-			REQUIRE(produced == 2);
-		} else if (consumed == 1) {
-			REQUIRE(produced == 3);
-		}
+		REQUIRE(produced == expected_produced[consumed]);
 	}
 	duckdb::unique_ptr<ScanReadAheadJob> job;
 	REQUIRE(read_ahead->AcquireJob(*con.context, input, produce, job) == ScanReadAheadAcquire::EXHAUSTED);
