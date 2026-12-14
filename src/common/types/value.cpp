@@ -150,6 +150,15 @@ static const FixedValueData &FixedData(const Value &value) {
 //===--------------------------------------------------------------------===//
 // Value
 //===--------------------------------------------------------------------===//
+//! Stores a new immortal info in "entry", unless another thread stored one first - returns the stored info
+static const ValueInfo &StoreBuiltinInfo(atomic<const ValueInfo *> &entry, unique_ptr<ValueInfo> new_info) {
+	const ValueInfo *expected = nullptr;
+	if (!entry.compare_exchange_strong(expected, new_info.get())) {
+		return *expected;
+	}
+	return *new_info.release();
+}
+
 const ValueInfo &Value::GetBuiltinNullInfo(LogicalTypeId id) {
 	// zero-initialized and never destroyed - values can still be destroyed during static destruction
 	static atomic<const ValueInfo *> builtin_nulls[NumericLimits<uint8_t>::Maximum() + 1];
@@ -160,12 +169,23 @@ const ValueInfo &Value::GetBuiltinNullInfo(LogicalTypeId id) {
 	}
 	auto new_info = make_uniq<ValueInfo>(ValueInfoType::NULL_VALUE_INFO, LogicalType(id));
 	new_info->SetImmortal();
-	const ValueInfo *expected = nullptr;
-	if (!entry.compare_exchange_strong(expected, new_info.get())) {
-		// another thread created the info first
-		return *expected;
+	return StoreBuiltinInfo(entry, std::move(new_info));
+}
+
+const ValueInfo &Value::GetBuiltinBooleanInfo(bool value) {
+	// zero-initialized and never destroyed - values can still be destroyed during static destruction
+	static atomic<const ValueInfo *> builtin_booleans[2];
+	auto &entry = builtin_booleans[value ? 1 : 0];
+	auto info = entry.load(std::memory_order_acquire);
+	if (info) {
+		return *info;
 	}
-	return *new_info.release();
+	FixedValueData data;
+	memset(static_cast<void *>(&data), 0, sizeof(FixedValueData));
+	data.boolean = value;
+	auto new_info = make_uniq<FixedValueInfo>(LogicalType::BOOLEAN, data);
+	new_info->SetImmortal();
+	return StoreBuiltinInfo(entry, std::move(new_info));
 }
 
 rc_ptr<const ValueInfo> Value::GetNullInfo(LogicalType type) {
@@ -182,7 +202,7 @@ Value::Value(LogicalType type) : info_(GetNullInfo(std::move(type))) {
 Value::Value(int32_t val) : info_(FixedInfo(LogicalType::INTEGER, val)) {
 }
 
-Value::Value(bool val) : info_(FixedInfo(LogicalType::BOOLEAN, val)) {
+Value::Value(bool val) : info_(rc_ptr<const ValueInfo>::adopt(&GetBuiltinBooleanInfo(val))) {
 }
 
 Value::Value(int64_t val) : info_(FixedInfo(LogicalType::BIGINT, val)) {
@@ -453,7 +473,8 @@ Value Value::NegativeInfinity(const LogicalType &type) {
 }
 
 Value Value::BOOLEAN(bool value) {
-	return Value(FixedInfo(LogicalType::BOOLEAN, value));
+	// immortal, so there is no reference to take
+	return Value(rc_ptr<const ValueInfo>::adopt(&GetBuiltinBooleanInfo(value)));
 }
 
 Value Value::TINYINT(int8_t value) {
@@ -2086,6 +2107,10 @@ Value Value::DefaultCastAs(const LogicalType &target_type, bool strict) const {
 }
 
 Value Value::WithType(LogicalType new_type) const {
+	if (RefersToSameObject(new_type.GetTypeInfo(), info_->type.GetTypeInfo())) {
+		// already of this exact type
+		return *this;
+	}
 	switch (info_->info_type) {
 	case ValueInfoType::NULL_VALUE_INFO:
 		return Value(std::move(new_type));

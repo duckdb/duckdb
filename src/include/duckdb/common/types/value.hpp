@@ -379,6 +379,8 @@ private:
 	}
 	//! The immortal info of a NULL of a type without parameters - created once per id
 	static const ValueInfo &GetBuiltinNullInfo(LogicalTypeId id);
+	//! The immortal info of BOOLEAN true or false
+	static const ValueInfo &GetBuiltinBooleanInfo(bool value);
 	//! The info of a NULL of the given type
 	static rc_ptr<const ValueInfo> GetNullInfo(LogicalType type);
 
