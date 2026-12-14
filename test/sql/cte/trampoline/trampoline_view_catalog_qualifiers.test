@@ -130,3 +130,73 @@ query I
 SELECT * FROM db2.v;
 ----
 42
+
+# a view without a trampoline keeps no catalog: frontier is an ordinary schema there, so the view
+# reads its own database under any alias
+statement ok
+ATTACH '{TEST_DIR}/trampoline_view_catalog_plain.db' AS db3;
+
+statement ok
+CREATE SCHEMA db3.frontier;
+
+statement ok
+CREATE TABLE db3.frontier.t AS SELECT 42 AS n;
+
+statement ok
+CREATE VIEW db3.v AS SELECT n FROM db3.frontier.t;
+
+query I
+SELECT sql FROM duckdb_views() WHERE database_name = 'db3' AND view_name = 'v';
+----
+CREATE VIEW v AS SELECT n FROM frontier.t;
+
+statement ok
+DETACH db3;
+
+statement ok
+ATTACH ':memory:' AS db3;
+
+statement ok
+CREATE SCHEMA db3.frontier;
+
+statement ok
+CREATE TABLE db3.frontier.t AS SELECT 7 AS n;
+
+statement ok
+ATTACH '{TEST_DIR}/trampoline_view_catalog_plain.db' AS prod;
+
+query I
+SELECT * FROM prod.v;
+----
+42
+
+# in a database attached as frontier, the two-part frontier.t of a branch is the frontier, not a
+# catalog qualifier to strip
+statement ok
+ATTACH ':memory:' AS frontier;
+
+statement ok
+CREATE VIEW frontier.v AS
+WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(VALUES (1, 7), (2, 99))
+	BRANCH 1: (SELECT 0, max(n) FROM frontier.t)
+	BRANCH 2: (SELECT 0, n FROM t)
+)
+SELECT n FROM t;
+
+query I
+SELECT n FROM frontier.v ORDER BY n;
+----
+99
+99
+
+query I
+WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(VALUES (1, 7), (2, 99))
+	BRANCH 1: (SELECT 0, max(n) FROM frontier.t)
+	BRANCH 2: (SELECT 0, n FROM t)
+)
+SELECT n FROM t ORDER BY n;
+----
+99
+99
