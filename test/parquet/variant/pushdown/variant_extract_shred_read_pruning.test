@@ -490,4 +490,87 @@ SELECT id, v.a.b::VARCHAR FROM '{TEST_DIR}/variant_shred_read_pruning_dotted_key
 2	2
 3	4
 
+# A VARIANT member of the shredding struct gets a 'value'-only field group, so it has no 'typed_value' to prune and
+# is read as a whole
+onlyif shredded=true
+statement ok
+COPY (
+	FROM (VALUES
+		(1, {'a': 1, 'b': {'x': 10}, 'o': {'x': 1, 'y': {'z': 100}}}::VARIANT),
+		(2, {'a': 2, 'b': 'str', 'o': {'x': 'mismatch', 'y': 5}}::VARIANT)
+	) t(id, v)
+) TO '{TEST_DIR}/variant_shred_read_pruning_value_only.parquet' (
+	SHREDDING {'v': 'STRUCT(a INTEGER, b VARIANT, o STRUCT(x INTEGER, y VARIANT))'}
+);
+
+onlyif shredded=false
+statement ok
+COPY (
+	FROM (VALUES
+		(1, {'a': 1, 'b': {'x': 10}, 'o': {'x': 1, 'y': {'z': 100}}}::VARIANT),
+		(2, {'a': 2, 'b': 'str', 'o': {'x': 'mismatch', 'y': 5}}::VARIANT)
+	) t(id, v)
+) TO '{TEST_DIR}/variant_shred_read_pruning_value_only.parquet' (SHREDDING {'v': 'NULL'});
+
+query IIII
+SELECT id, v.b.x::VARCHAR, v.o.y.z::VARCHAR, v.o.x::VARCHAR
+FROM '{TEST_DIR}/variant_shred_read_pruning_value_only.parquet' ORDER BY id
+----
+1	10	100	1
+2	NULL	NULL	mismatch
+
+endloop
+
+# The narrowing decision is taken per vector, so extracting a field also has to hold across vector and row group
+# boundaries: 5000 rows do not fit one vector, and ROW_GROUP_SIZE 2048 gives row groups of 2048, 2048 and 904 rows
+foreach shredded true false
+
+onlyif shredded=true
+statement ok
+COPY (
+	SELECT i AS id,
+	       {'a': i::INTEGER,
+	        'nested': {'x': CASE WHEN i % 1000 = 0 THEN ('overflow' || i)::VARIANT ELSE ((i * 2)::INTEGER)::VARIANT END,
+	                   'other': (i * 3)::INTEGER}}::VARIANT AS v
+	FROM range(1, 5001) t(i)
+) TO '{TEST_DIR}/variant_shred_read_pruning_row_groups.parquet' (
+	SHREDDING {'v': 'STRUCT(a INTEGER, nested STRUCT(x INTEGER, other INTEGER))'},
+	ROW_GROUP_SIZE 2048
+);
+
+onlyif shredded=false
+statement ok
+COPY (
+	SELECT i AS id,
+	       {'a': i::INTEGER,
+	        'nested': {'x': CASE WHEN i % 1000 = 0 THEN ('overflow' || i)::VARIANT ELSE ((i * 2)::INTEGER)::VARIANT END,
+	                   'other': (i * 3)::INTEGER}}::VARIANT AS v
+	FROM range(1, 5001) t(i)
+) TO '{TEST_DIR}/variant_shred_read_pruning_row_groups.parquet' (SHREDDING {'v': 'NULL'}, ROW_GROUP_SIZE 2048);
+
+query I
+SELECT count(DISTINCT row_group_id) FROM parquet_metadata('{TEST_DIR}/variant_shred_read_pruning_row_groups.parquet')
+----
+3
+
+query III
+SELECT count(*), sum(v.a::INTEGER), sum(TRY_CAST(v.nested.x AS BIGINT))
+FROM '{TEST_DIR}/variant_shred_read_pruning_row_groups.parquet'
+----
+5000	12502500	24975000
+
+# Rows right before and after a row group boundary, and the last row (which falls back to the value column)
+query III
+SELECT id, v.nested.x::VARCHAR, v.a::VARCHAR
+FROM '{TEST_DIR}/variant_shred_read_pruning_row_groups.parquet'
+WHERE id IN (1000, 2048, 2049, 4096, 4097, 5000)
+ORDER BY id
+----
+1000	overflow1000	1000
+2048	4096	2048
+2049	4098	2049
+4096	8192	4096
+4097	8194	4097
+5000	overflow5000	5000
+
 endloop

@@ -51,3 +51,50 @@ ORDER BY row_group_id
 ----
 0	column_wise_eager
 1	column_wise_eager
+
+statement ok
+COPY (
+	SELECT CASE WHEN i % 7 = 0 THEN NULL ELSE i END AS i,
+	       {'a': i::INT, 'o': {'x': CASE WHEN i % 100 = 0 THEN ('s' || i)::VARIANT ELSE i::INT::VARIANT END,
+	                            'y': i::INT, 'z': i::INT}}::VARIANT AS v
+	FROM range(10000) t(i)
+) TO '{TEST_DIR}/nested_pruning.parquet' (
+	SHREDDING {'v': 'STRUCT(a INTEGER, o STRUCT(x INTEGER, y INTEGER, z INTEGER))'},
+	ROW_GROUP_SIZE 5000
+);
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# a key nested inside a shredded struct is extracted from that shredded field alone
+query I
+SELECT max(v.o.x::VARCHAR) FROM read_parquet('{TEST_DIR}/nested_pruning.parquet') WHERE i >= 0
+----
+s9900
+
+query II
+SELECT row_group_id, strategy
+FROM duckdb_logs_parsed('ParquetPrefetch')
+WHERE file_path LIKE '%nested_pruning.parquet'
+ORDER BY row_group_id
+----
+0	column_wise_eager
+1	column_wise_eager
+
+statement ok
+CALL truncate_duckdb_logs()
+
+# a key that is not shredded skips the shredded subtree, so only 'metadata' and 'value' are read
+query I
+SELECT max(v.q::VARCHAR) FROM read_parquet('{TEST_DIR}/nested_pruning.parquet') WHERE i >= 0
+----
+NULL
+
+query II
+SELECT row_group_id, strategy
+FROM duckdb_logs_parsed('ParquetPrefetch')
+WHERE file_path LIKE '%nested_pruning.parquet'
+ORDER BY row_group_id
+----
+0	column_wise_eager
+1	column_wise_eager

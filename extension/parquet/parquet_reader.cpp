@@ -890,8 +890,9 @@ static ColumnIndex CreateVariantProjectionPrune(const ParquetColumnSchema &shred
 	vector<ColumnIndex> field_children;
 	auto value_index = field_schema.GetChildIndexByName("value");
 	auto nested_typed_value_index = field_schema.GetChildIndexByName("typed_value");
-	//! A field group is allowed to omit 'value' or 'typed_value', so only a complete one can be restricted; a partial
-	//! one is read as a whole and 'Convert' falls back to whatever the field does have
+	//! A field group can omit 'value' or 'typed_value': DuckDB's writer emits 'value'-only groups for VARIANT members
+	//! of a SHREDDING struct. A partial group is read whole and 'Convert' falls back to the child the field does have;
+	//! a 'typed_value'-only group is still rejected by 'ShreddedGroupView::Build', as it is without pruning
 	if (field_path.HasChildren() && value_index.IsValid() && nested_typed_value_index.IsValid()) {
 		auto &nested_schema = field_schema.GetChildByIndex(nested_typed_value_index.GetIndex());
 		//! Only a shredded OBJECT can be restricted to a single field

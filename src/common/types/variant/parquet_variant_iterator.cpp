@@ -3,6 +3,7 @@
 #include "duckdb/common/types/variant/variant_builder.hpp"
 #include "duckdb/common/vector/struct_vector.hpp"
 #include "duckdb/common/vector/list_vector.hpp"
+#include "duckdb/common/vector/constant_vector.hpp"
 #include "duckdb/common/types/decimal.hpp"
 #include "duckdb/common/types/hugeint.hpp"
 #include "duckdb/common/hugeint.hpp"
@@ -352,7 +353,21 @@ void ShreddedGroupView::Build(Vector &group) {
 		typed_validity = make_uniq<VectorValidityIterator>(*typed_vec);
 		auto &fields_meta = StructType::GetChildTypes(typed_type);
 		auto &field_entries = StructVector::GetEntries(*typed_vec);
+		//! The reader leaves the field groups it does not read as constant NULL, and a field group that is NULL in
+		//! every row is missing in every row, so those groups can be left out of the object
+		idx_t constant_null_fields = 0;
+		for (auto &field_entry : field_entries) {
+			if (field_entry.GetVectorType() == VectorType::CONSTANT_VECTOR && ConstantVector::IsNull(field_entry)) {
+				constant_null_fields++;
+			}
+		}
+		//! Only skip them while another field group is left, so a shredded object stays an object
+		const bool skip_constant_null = constant_null_fields < field_entries.size();
 		for (idx_t i = 0; i < field_entries.size(); i++) {
+			if (skip_constant_null && field_entries[i].GetVectorType() == VectorType::CONSTANT_VECTOR &&
+			    ConstantVector::IsNull(field_entries[i])) {
+				continue;
+			}
 			field_names.push_back(fields_meta[i].first.GetIdentifierName());
 			auto field_view = make_uniq<ShreddedGroupView>();
 			field_view->Build(field_entries[i]);
