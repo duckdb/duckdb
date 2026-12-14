@@ -1,4 +1,6 @@
+#include "duckdb/common/algorithm.hpp"
 #include "duckdb/common/enums/optimizer_type.hpp"
+#include "duckdb/common/reference_map.hpp"
 #include "duckdb/optimizer/filter_pushdown.hpp"
 #include "duckdb/optimizer/in_clause_rewriter.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
@@ -56,6 +58,12 @@ static bool IsNotInWithNull(const Expression &expr) {
 		}
 	}
 	return false;
+}
+
+// True for a filter that InClauseRewriter will turn into a join
+static bool IsRewritableInFilter(const Expression &expr) {
+	// Scan statistics can prove a NOT IN with a NULL constant empty, so it stays in the scan
+	return !IsNotInWithNull(expr) && InClauseRewriter::HasRewritableInClause(expr);
 }
 
 void FilterPushdown::PushdownBarrierFilters(LogicalGet &get, vector<unique_ptr<Filter>> &barrier_filters) {
@@ -189,7 +197,13 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownGet(unique_ptr<LogicalOperat
 		pushdown_results.push_back(FilterPushdownResult::NO_PUSHDOWN);
 	}
 
-	const bool rewrite_in_clauses = !optimizer.OptimizerDisabled(OptimizerType::IN_CLAUSE);
+	// Rewritable IN filters are held back above the scan for InClauseRewriter. Volatile filters can be reordered
+	// ahead of them and barriers keep their own order, so either keeps every filter on the scan path.
+	bool hold_back_in_filters = !optimizer.OptimizerDisabled(OptimizerType::IN_CLAUSE) && barrier_filters.empty();
+	for (auto &filter : filters) {
+		hold_back_in_filters = hold_back_in_filters && !filter->filter->IsVolatile();
+	}
+	reference_set_t<Filter> held_back;
 	// for any filters we did not manage to push into specialized table filters - try to push them as a generic
 	// expression
 	for (idx_t i = 0; i < filters.size(); ++i) {
@@ -203,9 +217,9 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownGet(unique_ptr<LogicalOperat
 		if (expr.IsVolatile()) {
 			continue;
 		}
-		// Scan statistics can prove a NOT IN with a NULL constant empty, so it is not held back
-		if (rewrite_in_clauses && !IsNotInWithNull(expr) && InClauseRewriter::HasRewritableInClause(expr)) {
+		if (hold_back_in_filters && IsRewritableInFilter(expr)) {
 			combiner.TryPushdownPruningFilter(get, expr);
+			held_back.insert(*filters[i]);
 			continue;
 		}
 		// Throwing IN stays a FILTER. The scan path checks every list value.
@@ -223,6 +237,11 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownGet(unique_ptr<LogicalOperat
 			i--;
 		}
 	}
+
+	// The scan would have run held-back filters first. Moving one that cannot throw ahead only drops rows earlier.
+	std::stable_partition(filters.begin(), filters.end(), [&](const unique_ptr<Filter> &filter) {
+		return held_back.count(*filter) && !filter->filter->CanThrow();
+	});
 
 	PushdownBarrierFilters(get, barrier_filters);
 	restore_barrier_filters();

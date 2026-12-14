@@ -35,6 +35,14 @@ public:
 	//! arms are rewritten only when they cannot throw, are not volatile and probe only columns.
 	void VisitExpression(unique_ptr<Expression> *expression) override;
 	unique_ptr<Expression> VisitReplace(BoundOperatorExpression &expr, unique_ptr<Expression> *expr_ptr) override;
+
+private:
+	//! True if a join may compute this probe before the other conditions of the current filter
+	bool CanProbeEveryRow(const Expression &probe) const;
+
+private:
+	//! True while visiting a filter with more than one condition
+	bool in_multi_condition_filter = false;
 };
 
 } // namespace duckdb

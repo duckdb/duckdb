@@ -78,6 +78,7 @@ unique_ptr<LogicalOperator> InClauseRewriter::Rewrite(unique_ptr<LogicalOperator
 	case LogicalOperatorType::LOGICAL_PROJECTION:
 	case LogicalOperatorType::LOGICAL_FILTER: {
 		current_op = op.get();
+		in_multi_condition_filter = op->type == LogicalOperatorType::LOGICAL_FILTER && op->expressions.size() > 1;
 		root = std::move(op->children[0]);
 		VisitOperatorExpressions(*op);
 		op->children[0] = std::move(root);
@@ -110,6 +111,11 @@ void InClauseRewriter::VisitExpression(unique_ptr<Expression> *expression) {
 	LogicalOperatorVisitor::VisitExpression(expression);
 }
 
+bool InClauseRewriter::CanProbeEveryRow(const Expression &probe) const {
+	// A join computes the probe for every input row, before the filter's other conditions
+	return !in_multi_condition_filter || (!probe.CanThrow() && !probe.IsVolatile());
+}
+
 unique_ptr<Expression> InClauseRewriter::VisitReplace(BoundOperatorExpression &expr, unique_ptr<Expression> *expr_ptr) {
 	if (expr.GetExpressionType() != ExpressionType::COMPARE_IN &&
 	    expr.GetExpressionType() != ExpressionType::COMPARE_NOT_IN) {
@@ -128,6 +134,10 @@ unique_ptr<Expression> InClauseRewriter::VisitReplace(BoundOperatorExpression &e
 		}
 	}
 	const bool rewrite_to_join = expr.GetChildren().size() >= IN_CLAUSE_REWRITE_THRESHOLD && all_scalar;
+	if (rewrite_to_join && !CanProbeEveryRow(*expr.GetChildren()[0])) {
+		VisitExpressionChildren(expr);
+		return nullptr;
+	}
 	if (!rewrite_to_join) {
 		VisitExpressionChildren(expr);
 	}
