@@ -64,9 +64,8 @@ static void *MinimumThreadStackProbe(void *) {
 	return nullptr;
 }
 
-// Thread startup code, such as sanitizer hooks, can need more stack than a minimum size probe stack has left.
-// Each probe stack gets this reserve below it, which the glibc size check does not count, and an inaccessible guard
-// page below the reserve, so a startup that needs even more faults instead of writing into a neighbouring mapping.
+// Extra stack below each probe stack (with a guard page below it) for thread startup code such as sanitizer hooks.
+// The probe only measures glibc's per-thread overhead; worker threads get the requested size on top of it.
 static constexpr size_t PROBE_STACK_RESERVE = 16384;
 
 static ThreadStackProbeResult TryThreadStackSize(size_t stack_size, size_t page_size, string &error) {
