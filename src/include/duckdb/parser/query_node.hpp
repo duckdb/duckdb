@@ -53,6 +53,8 @@ public:
 	}
 	string ToString() const;
 	CommonTableExpressionMap Copy() const;
+	//! Throws when the target storage version cannot store the macros
+	const vector<CommonTableExpressionMacro> &GetMacrosForSerialization(Serializer &serializer) const;
 
 	void Serialize(Serializer &serializer) const;
 	static CommonTableExpressionMap Deserialize(Deserializer &deserializer);

@@ -61,7 +61,8 @@
       {
         "id": 101,
         "name": "macros",
-        "type": "vector<CommonTableExpressionMacro>"
+        "type": "vector<CommonTableExpressionMacro>",
+        "serialize_property": "GetMacrosForSerialization(serializer)"
       }
     ],
     "pointer_type": "none"

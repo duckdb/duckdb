@@ -2,6 +2,9 @@
 # description: Test macros defined in a WITH clause
 # group: [cte]
 
+# persisting a WITH MACRO needs storage v2.1.0+, so this test manages persistence itself
+require noforcestorage
+
 # scalar macro
 query I
 WITH MACRO my_function(a, b) AS a + b
@@ -311,6 +314,45 @@ SELECT * FROM g(1) UNION ALL SELECT v, v FROM t ORDER BY ALL;
 ----
 1	2
 5	5
+
+# a view with a WITH MACRO is stored from storage v2.1.0 on
+statement ok
+ATTACH '{TEST_DIR}/cte_macro_new_version.db' AS new_db (STORAGE_VERSION 'v2.1.0');
+
+statement ok
+CREATE VIEW new_db.v_with_macro AS WITH MACRO f(a) AS a + 1 SELECT f(i) AS x FROM range(3) t(i);
+
+statement ok
+DETACH new_db;
+
+statement ok
+ATTACH '{TEST_DIR}/cte_macro_new_version.db' AS new_db;
+
+query I
+SELECT * FROM new_db.v_with_macro ORDER BY ALL;
+----
+1
+2
+3
+
+statement ok
+DETACH new_db;
+
+# below v2.1.0 it is rejected instead of being written in a form older engines cannot read
+statement ok
+ATTACH '{TEST_DIR}/cte_macro_old_version.db' AS old_db (STORAGE_VERSION 'v2.0.0');
+
+statement error
+CREATE VIEW old_db.v_with_macro AS WITH MACRO f(a) AS a + 1 SELECT f(i) AS x FROM range(3) t(i);
+----
+Macros in WITH clauses are not supported in storage versions prior to v2.1.0
+
+# a view without macros is still stored
+statement ok
+CREATE VIEW old_db.v_plain AS WITH t AS (SELECT 1 AS i) SELECT i FROM t;
+
+statement ok
+DETACH old_db;
 
 # serialization
 require json

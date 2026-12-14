@@ -341,7 +341,7 @@ CommonTableExpressionMacro CommonTableExpressionMacro::Deserialize(Deserializer 
 
 void CommonTableExpressionMap::Serialize(Serializer &serializer) const {
 	serializer.WritePropertyWithDefault<InsertionOrderPreservingMap<unique_ptr<CommonTableExpressionInfo>, Identifier, identifier_map_t<idx_t>>>(100, "map", map);
-	serializer.WritePropertyWithDefault<vector<CommonTableExpressionMacro>>(101, "macros", macros);
+	serializer.WritePropertyWithDefault<vector<CommonTableExpressionMacro>>(101, "macros", GetMacrosForSerialization(serializer));
 }
 
 CommonTableExpressionMap CommonTableExpressionMap::Deserialize(Deserializer &deserializer) {

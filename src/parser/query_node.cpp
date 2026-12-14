@@ -5,6 +5,7 @@
 #include "duckdb/parser/query_node/recursive_cte_node.hpp"
 #include "duckdb/parser/query_node/cte_node.hpp"
 #include "duckdb/common/limits.hpp"
+#include "duckdb/common/serializer/serializer.hpp"
 #include "duckdb/parser/common_table_expression_info.hpp"
 #include "duckdb/parser/result_modifier.hpp"
 #include "duckdb/function/macro_function.hpp"
@@ -31,6 +32,17 @@ CommonTableExpressionMap CommonTableExpressionMap::Copy() const {
 	}
 
 	return res;
+}
+
+const vector<CommonTableExpressionMacro> &
+CommonTableExpressionMap::GetMacrosForSerialization(Serializer &serializer) const {
+	// reject instead of writing a field that older engines cannot read, or silently dropping the macros
+	if (!macros.empty() && !serializer.ShouldSerialize(StorageVersion::V2_1_0)) {
+		throw SerializationException(
+		    "Macros in WITH clauses are not supported in storage versions prior to v2.1.0. Re-attach with "
+		    "(STORAGE_VERSION 'v2.1.0') or define the macro with CREATE MACRO");
+	}
+	return macros;
 }
 
 string CommonTableExpressionMap::ToString() const {

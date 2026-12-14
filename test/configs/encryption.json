@@ -23,6 +23,12 @@
       ]
     },
     {
+      "reason": "Storing a macro defined in a WITH clause requires storage version v2.1.0 but encrypted databases use an older default storage version",
+      "paths": [
+        "test/sql/cte/cte_macro.test"
+      ]
+    },
+    {
       "reason": "DECIMAL columns wider than 38 digits require storage version v2.1.0 but encrypted databases use an older default storage version",
       "paths": [
         "test/sql/copy/csv/csv_wide_decimal_separator.test",
