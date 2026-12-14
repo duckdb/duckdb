@@ -71,43 +71,19 @@ DROP TABLE db.t;
 
 endloop
 
-# The setting survives a restart. A restart can replay the WAL, which then has to fit into the memory limit.
+# The setting survives a restart.
 statement ok
 SET memory_limit = '1GB';
 
 statement ok
-SET debug_index_buffer_release = 'NEVER';
+SET debug_index_buffer_release = 'WHEN_IDLE';
 
 restart
 
 query I
 SELECT current_setting('debug_index_buffer_release');
 ----
-NEVER
-
-statement ok
-ATTACH '{TEST_DIR}/art_evict_release_setting_16kb.db' AS db (BLOCK_SIZE 16384);
-
-statement ok
-SET threads = 1;
-
-statement ok
-SET wal_autocheckpoint = '1TB';
-
-statement ok
-CREATE TEMP MACRO key(i) AS lpad(i::VARCHAR, 10, '0') || repeat('abcdefghij', 6);
-
-statement ok
-SET memory_limit = '4MB';
-
-statement ok
-CREATE TABLE db.t (k VARCHAR PRIMARY KEY);
-
-# NEVER keeps every pin: the index has to fit into the memory limit.
-statement error
-INSERT INTO db.t SELECT key(range) FROM range(40000);
-----
-Out of Memory Error
+WHEN_IDLE
 
 statement ok
 RESET debug_index_buffer_release;

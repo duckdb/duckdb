@@ -61,18 +61,7 @@ SELECT memory_usage_bytes > 12 * 1024 * 1024, temporary_storage_bytes FROM duckd
 ----
 true	0
 
-# The aggregate does not fit next to the index: with the release switched off, it fails.
-statement ok
-SET debug_index_buffer_release = 'NEVER';
-
-statement error
-SELECT count(*) FROM (SELECT DISTINCT i FROM big);
-----
-Out of Memory Error
-
-statement ok
-SET debug_index_buffer_release = 'ON_MEMORY_PRESSURE';
-
+# The aggregate does not fit next to the index: the index releases its pins.
 query I
 SELECT count(*) FROM (SELECT DISTINCT i FROM big);
 ----

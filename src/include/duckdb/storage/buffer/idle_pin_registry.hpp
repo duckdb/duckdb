@@ -24,9 +24,7 @@ enum class IdlePinRelease : uint8_t {
 	//! As soon as a pin is idle (debug).
 	WHEN_IDLE,
 	//! Before every reservation of buffer memory (debug).
-	BEFORE_EVERY_RESERVATION,
-	//! Idle pins are kept.
-	NEVER
+	BEFORE_EVERY_RESERVATION
 };
 
 //! An IdlePinHolder keeps a pin on buffer memory while nothing uses it, and can release it on request.

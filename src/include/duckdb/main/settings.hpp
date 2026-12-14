@@ -1080,7 +1080,7 @@ struct DebugIndexBufferReleaseSetting {
 	static constexpr const char *Name = "debug_index_buffer_release";
 	static constexpr const char *Description =
 	    "When ART index buffers release the pins on their memory, so that it can be evicted (ON_MEMORY_PRESSURE, "
-	    "WHEN_IDLE, BEFORE_EVERY_RESERVATION or NEVER).";
+	    "WHEN_IDLE or BEFORE_EVERY_RESERVATION).";
 	static constexpr const char *InputType = "VARCHAR";
 	static constexpr bool IsDebug = true;
 	static constexpr bool IsDeprecated = false;

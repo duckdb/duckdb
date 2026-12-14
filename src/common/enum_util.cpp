@@ -3506,20 +3506,19 @@ const StringUtil::EnumStringLiteral *GetIdlePinReleaseValues() {
 	static constexpr StringUtil::EnumStringLiteral values[] {
 		{ static_cast<uint32_t>(IdlePinRelease::ON_MEMORY_PRESSURE), "ON_MEMORY_PRESSURE" },
 		{ static_cast<uint32_t>(IdlePinRelease::WHEN_IDLE), "WHEN_IDLE" },
-		{ static_cast<uint32_t>(IdlePinRelease::BEFORE_EVERY_RESERVATION), "BEFORE_EVERY_RESERVATION" },
-		{ static_cast<uint32_t>(IdlePinRelease::NEVER), "NEVER" }
+		{ static_cast<uint32_t>(IdlePinRelease::BEFORE_EVERY_RESERVATION), "BEFORE_EVERY_RESERVATION" }
 	};
 	return values;
 }
 
 template<>
 const char* EnumUtil::ToChars<IdlePinRelease>(IdlePinRelease value) {
-	return StringUtil::EnumToString(GetIdlePinReleaseValues(), 4, "IdlePinRelease", static_cast<uint32_t>(value));
+	return StringUtil::EnumToString(GetIdlePinReleaseValues(), 3, "IdlePinRelease", static_cast<uint32_t>(value));
 }
 
 template<>
 IdlePinRelease EnumUtil::FromString<IdlePinRelease>(const char *value) {
-	return static_cast<IdlePinRelease>(StringUtil::StringToEnum(GetIdlePinReleaseValues(), 4, "IdlePinRelease", value));
+	return static_cast<IdlePinRelease>(StringUtil::StringToEnum(GetIdlePinReleaseValues(), 3, "IdlePinRelease", value));
 }
 
 const StringUtil::EnumStringLiteral *GetImplicitLateralSubqueriesValues() {

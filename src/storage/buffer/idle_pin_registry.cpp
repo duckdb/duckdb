@@ -26,9 +26,6 @@ bool IdlePinRegistry::IsRegistered(IdlePinHolder &holder) {
 }
 
 idx_t IdlePinRegistry::ReleaseIdlePins() {
-	if (GetRelease() == IdlePinRelease::NEVER) {
-		return 0;
-	}
 	lock_guard<mutex> guard(lock);
 	idx_t released = 0;
 	// The oldest pins tend to be on the memory used most, e.g., the top of a tree: releasing them last puts them

@@ -553,7 +553,7 @@
     },
     {
         "name": "debug_index_buffer_release",
-        "description": "When ART index buffers release the pins on their memory, so that it can be evicted (ON_MEMORY_PRESSURE, WHEN_IDLE, BEFORE_EVERY_RESERVATION or NEVER).",
+        "description": "When ART index buffers release the pins on their memory, so that it can be evicted (ON_MEMORY_PRESSURE, WHEN_IDLE or BEFORE_EVERY_RESERVATION).",
         "type": "ENUM<IdlePinRelease>",
         "scope": "global",
         "default_value": "ON_MEMORY_PRESSURE",

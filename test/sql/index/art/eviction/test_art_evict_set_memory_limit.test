@@ -36,18 +36,6 @@ SELECT memory_usage_bytes > 4 * 1024 * 1024, temporary_storage_bytes FROM duckdb
 ----
 true	0
 
-# With the release switched off, the pinned index keeps the limit from going below its size.
-statement ok
-SET debug_index_buffer_release = 'NEVER';
-
-statement error
-SET memory_limit = '4MB';
-----
-could not free up enough memory for the new limit
-
-statement ok
-SET debug_index_buffer_release = 'ON_MEMORY_PRESSURE';
-
 statement ok
 SET memory_limit = '4MB';
 
