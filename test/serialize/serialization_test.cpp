@@ -168,6 +168,20 @@ TEST_CASE("COLUMNS replacement with a parameter keeps its name in the v2.0 body"
 	CHECK(chunk->GetValue(0, 0) == Value::BOOLEAN(true));
 }
 
+TEST_CASE("View aliases cover positional set operation names in legacy storage", "[serialization]") {
+	const string projection = "SELECT greatest(*COLUMNS(*)) = ANY(NULL::INT[]) FROM t";
+	auto keeps_quantifier = [](const string &body) {
+		auto parser = Parser::GetBuiltinParser();
+		parser.ParseQuery("CREATE VIEW v AS " + body);
+		auto &view = parser.statements[0]->Cast<CreateStatement>().info->Cast<CreateViewInfo>();
+		SelectNode::LowerNestedViewNames(*view.query->node);
+		return SelectNode::HasListQuantifier(*view.query->node);
+	};
+	CHECK(keeps_quantifier(projection + " UNION ALL SELECT true"));
+	CHECK_FALSE(keeps_quantifier(projection + " UNION ALL BY NAME SELECT true"));
+	CHECK_FALSE(keeps_quantifier("SELECT * FROM (" + projection + " UNION ALL SELECT true) q"));
+}
+
 TEST_CASE("Legacy quantifier recovery follows deferred projection names", "[serialization]") {
 	const auto restores_quantifier = [](const string &sql, const string &storage_version, idx_t overload = 0) {
 		auto parser = Parser::GetBuiltinParser();

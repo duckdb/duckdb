@@ -155,18 +155,18 @@ static bool UsesExpandedExpressionName(const ParsedExpression &expr) {
 }
 
 void SelectNode::LowerNestedViewNames(QueryNode &query) {
-	// View aliases cover the output, but inner names must still bind before the aliases apply.
-	ParsedExpressionIterator::EnumerateNamedSelects(query, [&](SelectNode &select, idx_t) {
-		if (&select == &query) {
-			return;
-		}
-		for (auto &expr : select.select_list) {
-			if (!expr->HasAlias() && ContainsInScope(*expr, UsesExpandedExpressionName) &&
-			    ContainsListQuantifier(*expr)) {
-				LowerQuantifiersForName(expr);
-			}
-		}
-	});
+	// Stored aliases cover the view output, including the left side of positional set operations.
+	ParsedExpressionIterator::EnumerateNamedSelects(
+	    query,
+	    [](SelectNode &select, idx_t) {
+		    for (auto &expr : select.select_list) {
+			    if (!expr->HasAlias() && ContainsInScope(*expr, UsesExpandedExpressionName) &&
+			        ContainsListQuantifier(*expr)) {
+				    LowerQuantifiersForName(expr);
+			    }
+		    }
+	    },
+	    false);
 }
 
 static bool ReferencesMacroParameter(const ParsedExpression &expr, const identifier_set_t &parameters,

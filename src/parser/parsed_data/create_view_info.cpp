@@ -51,8 +51,7 @@ void CreateViewInfo::RestoreQuantifiedCatalogDefinition(Deserializer &deserializ
 			throw SerializationException("Quantified catalog definition is missing its view query");
 		}
 		auto legacy = LegacyViewQuery(*stored_query);
-		if (LowerCatalogDefinition(*legacy, portable)->Equals(*query) ||
-		    (!stored_query->Equals(*legacy) && LowerCatalogDefinition(*stored_query, portable)->Equals(*query))) {
+		if (LowerCatalogDefinition(*legacy, portable)->Equals(*query)) {
 			query = std::move(stored_query);
 			aliases = std::move(stored_aliases);
 		}

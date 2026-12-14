@@ -523,8 +523,8 @@ static void VisitNamedSelects(QueryNode &node, const QueryExpressionIterator::na
 } // namespace
 
 void ParsedExpressionIterator::EnumerateNamedSelects(
-    QueryNode &node, const std::function<void(SelectNode &, idx_t aliased_columns)> &callback) {
-	VisitNamedSelects(node, callback, true);
+    QueryNode &node, const std::function<void(SelectNode &, idx_t aliased_columns)> &callback, bool output_names_used) {
+	VisitNamedSelects(node, callback, output_names_used);
 }
 
 void ParsedExpressionIterator::EnumerateNamedSelects(
