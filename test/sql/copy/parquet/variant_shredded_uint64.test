@@ -18,7 +18,7 @@ ORDER BY ALL
 v, typed_value, a, typed_value	0
 v, typed_value, a, value	10
 
-# JSON number inference produces UINT64, so this covers every numeric field read from JSON
+# JSON number inference produces UINT64 for every non-negative integer
 statement ok
 COPY (SELECT ('{"a":' || i || '}')::JSON::VARIANT AS v FROM range(10) r(i)) TO '{TEST_DIR}/variant_uint64_json.parquet'
 
@@ -54,3 +54,42 @@ query I
 SELECT string_agg(v.a::VARCHAR, ',' ORDER BY v.a::BIGINT) FROM read_parquet('{TEST_DIR}/variant_uint64_mixed_sign.parquet')
 ----
 -7,-6,-5,-4,-3,-2,-1,0,1,2
+
+# INT64_MAX is the last UINT64 value that still fits an INT64
+statement ok
+COPY (SELECT {'a': 9223372036854775807::UBIGINT}::VARIANT AS v) TO '{TEST_DIR}/variant_uint64_max.parquet'
+
+query II
+SELECT path_in_schema, stats_null_count FROM parquet_metadata('{TEST_DIR}/variant_uint64_max.parquet')
+WHERE path_in_schema LIKE 'v, typed_value, a%'
+ORDER BY ALL
+----
+v, typed_value, a, typed_value	0
+v, typed_value, a, value	1
+
+# one above INT64_MAX does not fit and fails to write, instead of silently losing the value
+statement error
+COPY (SELECT {'a': 9223372036854775808::UBIGINT}::VARIANT AS v) TO '{TEST_DIR}/variant_uint64_overflow.parquet'
+----
+value is out of range
+
+# INT64 and UINT64 counts are combined during analysis, so a field holding a mix of both is still shredded when a
+# minority of its values are not integers
+statement ok
+COPY (
+	SELECT ('{"a":' || x || '}')::JSON::VARIANT AS v
+	FROM (VALUES ('-3'), ('-2'), ('-1'), ('0'), ('1'), ('2'), ('"w"'), ('"x"'), ('"y"'), ('"z"')) t(x)
+) TO '{TEST_DIR}/variant_uint64_split_sign.parquet'
+
+query II
+SELECT path_in_schema, stats_null_count FROM parquet_metadata('{TEST_DIR}/variant_uint64_split_sign.parquet')
+WHERE path_in_schema LIKE 'v, typed_value, a%'
+ORDER BY ALL
+----
+v, typed_value, a, typed_value	4
+v, typed_value, a, value	6
+
+query I
+SELECT string_agg(v.a::VARCHAR, ',' ORDER BY v.a::VARCHAR) FROM read_parquet('{TEST_DIR}/variant_uint64_split_sign.parquet')
+----
+-1,-2,-3,0,1,2,w,x,y,z
