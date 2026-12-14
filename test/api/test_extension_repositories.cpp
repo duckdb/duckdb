@@ -967,6 +967,18 @@ TEST_CASE("Test that a loaded extension matches its repository by name and ident
 		REQUIRE_NO_FAIL(con.Query("LOAD " + name));
 		require_error(con, "LOAD " + name + " FROM core", "so it cannot also be loaded from repository 'core'");
 	}
+
+	SECTION("an install without an .info file is not an install from core") {
+		auto db =
+		    stage_flat("li_n", ExtensionInstallMode::REPOSITORY, "core", ExtensionRepository::CORE_REPOSITORY_URL);
+		auto dir = ExtensionHelper::ExtensionDirectory(*db->instance, fs);
+		fs.TryRemoveFile(fs.JoinPath(dir, name + ".duckdb_extension.info"));
+		Connection con(*db);
+		// a first load from core fails, as the missing .info records no repository
+		require_error(con, "LOAD " + name + " FROM core", "was not installed from repository 'core'");
+		REQUIRE_NO_FAIL(con.Query("LOAD " + name));
+		require_error(con, "LOAD " + name + " FROM core", "so it cannot also be loaded from repository 'core'");
+	}
 }
 
 // Copy a file into the reserved '.duckdb_extension' domain, as an install does
