@@ -117,10 +117,18 @@ def parse_records(text):
     in_quote = False  # True if we're inside a double-quoted string
     inside_braces = False  # True if we're inside a { ... } block
 
-    for char in text:
-        if char == '"':
-            # Toggle the quote state and always include the quote.
+    def finish_item():
+        token = ''.join(current_item).strip()
+        if token:
+            current_record.append(json.loads(token) if token.startswith('"') else token)
+
+    chars = iter(text)
+    for char in chars:
+        if char == '\\' and in_quote:
+            current_item.extend((char, next(chars)))
+        elif char == '"':
             in_quote = not in_quote
+            current_item.append(char)
         elif char == '{' and not in_quote:
             # Start of a new record.
             inside_braces = True
@@ -129,9 +137,7 @@ def parse_records(text):
             current_item = []
         elif char == '}' and not in_quote and inside_braces:
             # End of the current record.
-            token = ''.join(current_item).strip()
-            if token:
-                current_record.append(token)
+            finish_item()
             records.append(current_record)
             # Reset state for subsequent records.
             current_record = []
@@ -139,9 +145,7 @@ def parse_records(text):
             inside_braces = False
         elif char == ',' and not in_quote and inside_braces:
             # A comma outside quotes indicates the end of the current item.
-            token = ''.join(current_item).strip()
-            if token:
-                current_record.append(token)
+            finish_item()
             current_item = []
         else:
             # Otherwise, just add the character if we're inside braces.
@@ -257,18 +261,6 @@ class ExtensionCopyFunction(NamedTuple):
         return output
 
 
-class ExtensionType(NamedTuple):
-    extension: str
-    name: str
-
-    @staticmethod
-    def create_map(input: List[Tuple[str, str]]) -> Dict[str, "ExtensionType"]:
-        output: Dict[str, "ExtensionType"] = {}
-        for x in input:
-            output[x[0]] = ExtensionType(x[1], x[0])
-        return output
-
-
 class ParsedEntries:
     def __init__(self, file_path):
         self.path = file_path
@@ -277,7 +269,6 @@ class ParsedEntries:
         self.settings = {}
         self.secret_types = {}
         self.external_resource_types = {}
-        self.types = {}
         self.copy_functions = {}
 
         with open(file_path, 'r') as file:
@@ -319,11 +310,8 @@ class ParsedEntries:
         res = [(x[0], x[1]) for x in res]
         self.copy_functions = ExtensionCopyFunction.create_map(res)
 
-        # Get the extension types
-        ext_types_file_blob = get_slice_of_file("EXTENSION_TYPES", file_blob)
-        res = parse_records(ext_types_file_blob)
-        res = [(x[0], x[1]) for x in res]
-        self.types = ExtensionType.create_map(res)
+        self.types = dict(parse_records(get_slice_of_file("EXTENSION_TYPES", file_blob)))
+        self.collations = dict(parse_records(get_slice_of_file("EXTENSION_COLLATIONS", file_blob)))
 
     def strip_unloaded_extensions(self, extensions: List[str], functions):
         return [x for x in functions if x.extension not in extensions]
@@ -341,7 +329,8 @@ class ParsedEntries:
         self.external_resource_types = {
             k: v for k, v in self.external_resource_types.items() if v.extension not in extensions
         }
-        self.types = {k: v for k, v in self.types.items() if v.extension not in extensions}
+        self.types = {name: owner for name, owner in self.types.items() if owner not in extensions}
+        self.collations = {name: owner for name, owner in self.collations.items() if owner not in extensions}
 
 
 def check_prerequisites():
@@ -510,6 +499,17 @@ def get_external_resource_types(load="") -> Set[str]:
     return res
 
 
+def get_types_and_collations(load="") -> Set[Tuple[str, str]]:
+    query = """
+        SELECT 'type' AS kind, type_name AS name FROM duckdb_types() WHERE database_name = 'system'
+        UNION ALL
+        SELECT 'collation' AS kind, collname AS name FROM pragma_collations();
+    """
+    # DuckDB identifiers compare case-insensitively for ASCII letters.
+    lowercase = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+    return {(row['kind'], row['name'].translate(lowercase)) for row in get_query(query, load)}
+
+
 class ExtensionData:
     def __init__(self):
         # Map of extension -> ExtensionFunction
@@ -520,6 +520,8 @@ class ExtensionData:
         self.secret_types_map: Dict[str, ExtensionSecretType] = {}
         # Map of external resource type -> ExtensionExternalResourceType
         self.external_resource_types_map: Dict[str, ExtensionExternalResourceType] = {}
+        self.types: Dict[str, str] = {}
+        self.collations: Dict[str, str] = {}
         # Map of function -> extension function overloads
         self.function_overloads: Dict[Function, List[ExtensionFunctionOverload]] = {}
         # All function overloads (also ones that will not be written to the file)
@@ -535,7 +537,7 @@ class ExtensionData:
         self.extension_external_resource_types: Dict[str, Set[str]] = {}
         self.extension_functions: Dict[str, Set[Function]] = {}
 
-        self.added_extensions: Set[str] = set()
+        self.extension_types_and_collations: Dict[str, Set[Tuple[str, str]]] = {}
 
         # Map of extension -> extension_path
         self.extensions: Dict[str, str] = get_extension_path_map()
@@ -552,6 +554,7 @@ class ExtensionData:
         self.base_settings: Set[str] = get_settings()
         self.base_secret_types: Set[str] = get_secret_types()
         self.base_external_resource_types: Set[str] = get_external_resource_types()
+        self.base_types_and_collations = get_types_and_collations()
 
     def add_entries(self, entries: ParsedEntries):
         self.function_map.update(entries.functions)
@@ -559,6 +562,8 @@ class ExtensionData:
         self.settings_map.update(entries.settings)
         self.secret_types_map.update(entries.secret_types)
         self.external_resource_types_map.update(entries.external_resource_types)
+        self.types.update(entries.types)
+        self.collations.update(entries.collations)
 
     def load_dependencies(self, extension_name: str) -> str:
         if extension_name not in EXTENSION_DEPENDENCIES:
@@ -576,11 +581,6 @@ class ExtensionData:
         return res
 
     def add_extension(self, extension_name: str):
-        if extension_name in EXTENSION_DEPENDENCIES:
-            for item in EXTENSION_DEPENDENCIES[extension_name]:
-                if item not in self.added_extensions:
-                    self.add_extension(item)
-
         if extension_name in self.extensions:
             # Perform a LOAD and add the added settings/functions/secret_types
             extension_path = self.extensions[extension_name]
@@ -598,6 +598,7 @@ class ExtensionData:
             self.add_settings(extension_name, extension_settings)
             self.add_secret_types(extension_name, extension_secret_types)
             self.add_external_resource_types(extension_name, extension_external_resource_types)
+            self.add_types_and_collations(extension_name, get_types_and_collations(load))
             self.add_functions(extension_name, extension_functions, function_overloads)
         elif extension_name in self.stored_functions or extension_name in self.stored_settings:
             # Retrieve the list of settings/functions from our hardcoded list
@@ -615,7 +616,19 @@ class ExtensionData:
 Please double check if '{args.extension_repository}' is the right location to look for ./**/*.duckdb_extension files"""
             log(error)
             exit(1)
-        self.added_extensions.add(extension_name)
+
+    def add_types_and_collations(self, extension_name: str, names: Set[Tuple[str, str]]):
+        self.extension_types_and_collations[extension_name] = names
+        added = names - self.base_types_and_collations
+        for dependency in EXTENSION_DEPENDENCIES.get(extension_name, []):
+            added.difference_update(self.extension_types_and_collations[dependency])
+        for kind, name in added:
+            if len(name.encode("utf-8")) >= 48:
+                raise ValueError(f"{kind} name too long for ExtensionEntry: {name!r}")
+            owners = self.types if kind == 'type' else self.collations
+            if name in owners and owners[name] != extension_name:
+                raise ValueError(f"Ambiguous autoload entry for {kind} '{name}': {owners[name]} and {extension_name}")
+            owners[name] = extension_name
 
     def add_settings(self, extension_name: str, settings_list: List[str]):
         extension_name = extension_name.lower()
@@ -754,12 +767,22 @@ Please double check if '{args.extension_repository}' is the right location to lo
             log("ExternalResourceTypes map mismatches:")
             print_map_diff(self.external_resource_types_map, parsed_entries.external_resource_types)
             exit(1)
+        for label, generated, stored in (
+            ("Types", self.types, parsed_entries.types),
+            ("Collations", self.collations, parsed_entries.collations),
+        ):
+            if generated != stored:
+                log(f"{label} map mismatches:")
+                print_map_diff(generated, stored)
+                exit(1)
 
         log("All entries found: ")
         log(" > functions: " + str(len(parsed_entries.functions)))
         log(" > settings:  " + str(len(parsed_entries.settings)))
         log(" > secret_types:  " + str(len(parsed_entries.secret_types)))
         log(" > external_resource_types:  " + str(len(parsed_entries.external_resource_types)))
+        log(" > types:  " + str(len(parsed_entries.types)))
+        log(" > collations:  " + str(len(parsed_entries.collations)))
 
     def verify_export(self):
         if len(self.function_map) == 0 or len(self.settings_map) == 0 or len(self.secret_types_map) == 0:
@@ -857,6 +880,14 @@ def get_slice_of_file(var_name, file_str):
     return file_str[begin:end]
 
 
+def export_name_map(section: str, owners: Dict[str, str]) -> str:
+    lines = [f"\nstatic constexpr ExtensionEntry {section}[] = {{"]
+    for name, extension in sorted(owners.items()):
+        lines.append(f'\t{{{json.dumps(name, ensure_ascii=False)}, {json.dumps(extension, ensure_ascii=False)}}},')
+    lines.append(f"}}; // END_OF_{section}\n")
+    return "\n".join(lines)
+
+
 def print_map_diff(d1, d2):
     s1 = sorted(set(d1.items()))
     s2 = sorted(set(d2.items()))
@@ -934,43 +965,9 @@ static constexpr ExtensionEntry EXTENSION_COPY_FUNCTIONS[] = {
 
 // Note: these are currently hardcoded in scripts/generate_extensions_function.py
 // TODO: automate by passing though to script via duckdb
-static constexpr ExtensionEntry EXTENSION_TYPES[] = {
-    {"json", "json"},
-    {"inet", "inet"},
-    {"parquet_variant", "parquet"},
-}; // END_OF_EXTENSION_TYPES
-
-// Note: these are currently hardcoded in scripts/generate_extensions_function.py
-// TODO: automate by passing though to script via duckdb
 static constexpr ExtensionEntry EXTENSION_STORAGE_EXTENSIONS[] = {
     {"arn", "aws"},
 }; // END_OF_EXTENSION_STORAGE_EXTENSIONS
-
-// Note: these are currently hardcoded in scripts/generate_extensions_function.py
-// TODO: automate by passing though to script via duckdb
-static constexpr ExtensionEntry EXTENSION_COLLATIONS[] = {
-    {"af", "icu"},    {"am", "icu"},    {"ar", "icu"},     {"ar_sa", "icu"}, {"as", "icu"},    {"az", "icu"},
-    {"be", "icu"},    {"bg", "icu"},    {"bn", "icu"},     {"bo", "icu"},    {"br", "icu"},    {"bs", "icu"},
-    {"ca", "icu"},    {"ceb", "icu"},   {"chr", "icu"},    {"cs", "icu"},    {"cy", "icu"},    {"da", "icu"},
-    {"de", "icu"},    {"de_at", "icu"}, {"dsb", "icu"},    {"dz", "icu"},    {"ee", "icu"},    {"el", "icu"},
-    {"en", "icu"},    {"en_us", "icu"}, {"eo", "icu"},     {"es", "icu"},    {"et", "icu"},    {"fa", "icu"},
-    {"fa_af", "icu"}, {"ff", "icu"},    {"fi", "icu"},     {"fil", "icu"},   {"fo", "icu"},    {"fr", "icu"},
-    {"fr_ca", "icu"}, {"fy", "icu"},    {"ga", "icu"},     {"gl", "icu"},    {"gu", "icu"},    {"ha", "icu"},
-    {"haw", "icu"},   {"he", "icu"},    {"he_il", "icu"},  {"hi", "icu"},    {"hr", "icu"},    {"hsb", "icu"},
-    {"hu", "icu"},    {"hy", "icu"},    {"id", "icu"},     {"id_id", "icu"}, {"ig", "icu"},    {"is", "icu"},
-    {"it", "icu"},    {"ja", "icu"},    {"ka", "icu"},     {"kk", "icu"},    {"kl", "icu"},    {"km", "icu"},
-    {"kn", "icu"},    {"ko", "icu"},    {"kok", "icu"},    {"ku", "icu"},    {"ky", "icu"},    {"lb", "icu"},
-    {"lkt", "icu"},   {"ln", "icu"},    {"lo", "icu"},     {"lt", "icu"},    {"lv", "icu"},    {"mk", "icu"},
-    {"ml", "icu"},    {"mn", "icu"},    {"mr", "icu"},     {"ms", "icu"},    {"mt", "icu"},    {"my", "icu"},
-    {"nb", "icu"},    {"nb_no", "icu"}, {"ne", "icu"},     {"nl", "icu"},    {"nn", "icu"},    {"om", "icu"},
-    {"or", "icu"},    {"pa", "icu"},    {"pa_in", "icu"},  {"pl", "icu"},    {"ps", "icu"},    {"pt", "icu"},
-    {"ro", "icu"},    {"ru", "icu"},    {"sa", "icu"},     {"se", "icu"},    {"si", "icu"},    {"sk", "icu"},
-    {"sl", "icu"},    {"smn", "icu"},   {"sq", "icu"},     {"sr", "icu"},    {"sr_ba", "icu"}, {"sr_me", "icu"},
-    {"sr_rs", "icu"}, {"sv", "icu"},    {"sw", "icu"},     {"ta", "icu"},    {"te", "icu"},    {"th", "icu"},
-    {"tk", "icu"},    {"to", "icu"},    {"tr", "icu"},     {"ug", "icu"},    {"uk", "icu"},    {"ur", "icu"},
-    {"uz", "icu"},    {"vi", "icu"},    {"wae", "icu"},    {"wo", "icu"},    {"xh", "icu"},    {"yi", "icu"},
-    {"yo", "icu"},    {"yue", "icu"},   {"yue_cn", "icu"}, {"zh", "icu"},    {"zh_cn", "icu"}, {"zh_hk", "icu"},
-    {"zh_mo", "icu"}, {"zh_sg", "icu"}, {"zh_tw", "icu"},  {"zu", "icu"}}; // END_OF_EXTENSION_COLLATIONS
 
 // Note: these are currently hardcoded in scripts/generate_extensions_function.py
 // TODO: automate by passing though to script via duckdb
@@ -1088,6 +1085,8 @@ static constexpr const char *AUTOLOADABLE_EXTENSIONS[] = {
     exported_external_resource_types = data.export_external_resource_types()
     file.write(exported_external_resource_types)
 
+    file.write(export_name_map("EXTENSION_TYPES", data.types))
+    file.write(export_name_map("EXTENSION_COLLATIONS", data.collations))
     file.write(INCLUDE_FOOTER)
     file.close()
 
@@ -1100,10 +1099,25 @@ HARDCODED_EXTENSION_FUNCTIONS = ExtensionFunction.create_map(
 )
 
 
+def include_dependencies(extension_names: List[str]) -> List[str]:
+    ordered = []
+
+    def add(name):
+        if name in ordered:
+            return
+        for dependency in EXTENSION_DEPENDENCIES.get(name, []):
+            add(dependency)
+        ordered.append(name)
+
+    for name in extension_names:
+        add(name)
+    return ordered
+
+
 def main():
     check_prerequisites()
 
-    extension_names: List[str] = get_extension_names()
+    extension_names = include_dependencies(get_extension_names())
 
     extension_data = ExtensionData()
     # Collect the list of functions/settings without any extensions loaded
@@ -1118,8 +1132,7 @@ def main():
 
     for extension_name in extension_names:
         # For every extension, add the functions/settings added by the extension
-        if extension_name not in extension_data.added_extensions:
-            extension_data.add_extension(extension_name)
+        extension_data.add_extension(extension_name)
 
     # Add hardcoded extension entries (
     for key, value in HARDCODED_EXTENSION_FUNCTIONS.items():

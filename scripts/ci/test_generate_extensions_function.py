@@ -17,7 +17,15 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 class ExtensionEntriesTest(unittest.TestCase):
     CLOUD_EXTENSIONS = {"avro", "aws", "azure", "ducklake", "glue", "httpfs", "iceberg", "json", "parquet"}
-    ENTRY_FIELDS = ("functions", "function_overloads", "settings", "secret_types", "external_resource_types")
+    ENTRY_FIELDS = (
+        "functions",
+        "function_overloads",
+        "settings",
+        "secret_types",
+        "external_resource_types",
+        "types",
+        "collations",
+    )
 
     @classmethod
     def setUpClass(cls):
@@ -67,14 +75,20 @@ class ExtensionEntriesTest(unittest.TestCase):
 
         return query
 
-    def regenerate(self, extensions, artifacts=None, functions=None):
+    def types_and_collations(self, sql=""):
+        loaded = self.loaded_extensions(sql)
+        return {("type", name) for name, owner in self.original.types.items() if owner in loaded} | {
+            ("collation", name) for name, owner in self.original.collations.items() if owner in loaded
+        }
+
+    def regenerate(self, extensions, artifacts=None, functions=None, types_and_collations=None, validate=False):
         for name in extensions if artifacts is None else artifacts:
             (self.repository / f"{name}.duckdb_extension").touch()
         args = self.generator["argparse"].Namespace(
             extensions=",".join(sorted(extensions)),
             extension_repository=str(self.repository),
             shell=str(self.shell),
-            validate=False,
+            validate=validate,
         )
         overrides = {
             "args": args,
@@ -84,6 +98,7 @@ class ExtensionEntriesTest(unittest.TestCase):
             "get_settings": self.names("settings"),
             "get_secret_types": self.names("secret_types"),
             "get_external_resource_types": self.names("external_resource_types"),
+            "get_types_and_collations": types_and_collations or self.types_and_collations,
         }
         with mock.patch.dict(self.generator, overrides), redirect_stderr(StringIO()):
             self.generator["main"]()
@@ -116,6 +131,55 @@ class ExtensionEntriesTest(unittest.TestCase):
             {key: value for key, value in regenerated.functions.items() if value.extension != "avro"},
             {key: value for key, value in self.original.functions.items() if value.extension != "avro"},
         )
+
+    def test_refresh_replaces_dependency_entries_and_excludes_builtins(self):
+        def names(sql=""):
+            loaded = self.loaded_extensions(sql)
+            result = {("type", "integer"), ("collation", "nocase")}
+            if "parquet" in loaded:
+                result.add(("type", "new_name"))
+            if "iceberg" in loaded:
+                result.add(("collation", "new_name"))
+            return result
+
+        artifacts = {"iceberg", "avro", "parquet"}
+        refreshed = self.regenerate({"iceberg"}, artifacts=artifacts, types_and_collations=names)
+        expected_types = {name: owner for name, owner in self.original.types.items() if owner not in artifacts}
+        expected_types["new_name"] = "parquet"
+        self.assertEqual(refreshed.types, expected_types)
+        self.assertEqual(refreshed.collations, {**self.original.collations, "new_name": "iceberg"})
+        self.assertCountEqual(self.queried_extensions, ["avro", "parquet", "iceberg"])
+
+    def test_validate_detects_stale_types_and_collations(self):
+        self.regenerate({"json"}, validate=True)
+        for kind in ("type", "collation"):
+            with self.subTest(kind=kind):
+
+                def names(sql=""):
+                    result = self.types_and_collations(sql)
+                    if self.loaded_extensions(sql):
+                        result.add((kind, "new_name"))
+                    return result
+
+                with self.assertRaises(SystemExit) as error:
+                    self.regenerate({"json"}, types_and_collations=names, validate=True)
+                self.assertEqual(error.exception.code, 1)
+
+    def test_refresh_detects_conflicting_type_owners(self):
+        def names(sql=""):
+            return {("type", "inet")} if self.loaded_extensions(sql) else set()
+
+        with self.assertRaisesRegex(ValueError, "Ambiguous autoload entry for type 'inet': inet and json"):
+            self.regenerate({"json"}, types_and_collations=names)
+
+    def test_quoted_identifier_survives_partial_refresh(self):
+        name = 'a "quoted", \\type'
+
+        def names(sql=""):
+            return {("type", name)} if self.loaded_extensions(sql) else set()
+
+        self.regenerate({"json"}, types_and_collations=names)
+        self.assertEqual(self.regenerate({"icu"}).types[name], "json")
 
     def test_missing_expected_artifact_fails_without_rewriting_header(self):
         original_content = self.header.read_text(encoding="utf-8")
@@ -175,6 +239,17 @@ class ExtensionEntriesTest(unittest.TestCase):
         read_json = self.generator["Function"]("read_json", self.generator["CatalogType"].TABLE)
         self.assertNotIn(read_json, baseline)
         self.assertIn(read_json, loaded)
+
+    @unittest.skipUnless(os.environ.get("DUCKDB_TEST_BINARY"), "requires DUCKDB_TEST_BINARY")
+    def test_shell_catalog_exposes_extension_types_and_collations(self):
+        shell = Path(os.environ["DUCKDB_TEST_BINARY"]).resolve()
+        with mock.patch.dict(self.generator, {"DUCKDB_PATH": str(shell)}):
+            baseline = self.generator["get_types_and_collations"]()
+            loaded = self.generator["get_types_and_collations"]("LOAD parquet; LOAD icu;")
+        added = loaded - baseline
+        self.assertIn(("type", "parquet_variant"), added)
+        self.assertIn(("collation", "icu_noaccent"), added)
+        self.assertNotIn(("collation", "nocase"), added)
 
     @unittest.skipUnless(os.environ.get("DUCKDB_TEST_BINARY"), "requires DUCKDB_TEST_BINARY")
     def test_shell_catalog_excludes_placeholders_and_exposes_shared_extension_overloads(self):
