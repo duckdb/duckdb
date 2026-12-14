@@ -1,0 +1,32 @@
+# name: test/extension/autoloading_drop_type_if_exists.test
+# description: DROP TYPE IF EXISTS tolerates a missing extension providing the type name
+# group: [extension]
+
+require skip_reload
+
+statement ok
+SET autoinstall_known_extensions=false;
+
+statement ok
+SET autoload_known_extensions=true;
+
+statement ok
+SET extension_directories=['{TEST_DIR}/empty_extensions'];
+
+# Qualify the type so the second drop is a no-op even when Iceberg is linked into DuckDB.
+statement ok
+CREATE SCHEMA local_types;
+
+statement ok
+CREATE TYPE local_types.iceberg_fixed AS INTEGER;
+
+statement ok
+DROP TYPE IF EXISTS local_types.iceberg_fixed;
+
+statement ok
+DROP TYPE IF EXISTS local_types.iceberg_fixed;
+
+query I
+SELECT count(*) FROM duckdb_types() WHERE schema_name='local_types' AND type_name='iceberg_fixed';
+----
+0

@@ -878,7 +878,8 @@ static bool CompareCatalogTypes(CatalogType type_a, CatalogType type_b) {
 	return false;
 }
 
-bool Catalog::AutoLoadExtensionByCatalogEntry(DatabaseInstance &db, CatalogType type, const Identifier &entry_name) {
+bool Catalog::AutoLoadExtensionByCatalogEntry(DatabaseInstance &db, CatalogType type, const Identifier &entry_name,
+                                              OnEntryNotFound if_not_found) {
 	if (Settings::Get<AutoloadKnownExtensionsSetting>(db)) {
 		string extension_name;
 		if (IsAutoloadableFunction(type)) {
@@ -903,7 +904,14 @@ bool Catalog::AutoLoadExtensionByCatalogEntry(DatabaseInstance &db, CatalogType 
 		}
 
 		if (!extension_name.empty() && ExtensionHelper::CanAutoloadExtension(db, extension_name)) {
-			ExtensionHelper::AutoLoadExtension(db, extension_name);
+			try {
+				ExtensionHelper::AutoLoadExtension(db, extension_name);
+			} catch (const AutoloadException &) {
+				if (if_not_found == OnEntryNotFound::RETURN_NULL) {
+					return false;
+				}
+				throw;
+			}
 			return true;
 		}
 	}
@@ -911,14 +919,18 @@ bool Catalog::AutoLoadExtensionByCatalogEntry(DatabaseInstance &db, CatalogType 
 	return false;
 }
 
+CatalogException Catalog::MissingExtensionEntryError(ClientContext &context, const string &entry_type,
+                                                     const Identifier &name, const string &extension_name) {
+	auto message = StringUtil::Format("%s with name %s is not in the catalog, but it exists in the %s extension.",
+	                                  entry_type, name, extension_name);
+	return CatalogException(ExtensionHelper::AddExtensionInstallHintToErrorMsg(context, message, extension_name));
+}
+
 CatalogException Catalog::UnrecognizedConfigurationError(ClientContext &context, const Identifier &name) {
 	// check if the setting exists in any extensions
 	auto extension_name = ExtensionHelper::FindExtensionInEntries(name, EXTENSION_SETTINGS);
 	if (!extension_name.empty()) {
-		auto error_message = StringUtil::Format(
-		    "Setting with name %s is not in the catalog, but it exists in the %s extension.", name, extension_name);
-		error_message = ExtensionHelper::AddExtensionInstallHintToErrorMsg(context, error_message, extension_name);
-		return CatalogException(error_message);
+		return MissingExtensionEntryError(context, "Setting", name, extension_name);
 	}
 	// the setting is not in an extension
 	// get a list of all options
@@ -1009,11 +1021,7 @@ CatalogException Catalog::CreateMissingEntryException(CatalogEntryRetriever &ret
 
 	// if we found an extension that can handle this catalog entry, create an error hinting the user
 	if (!extension_name.empty()) {
-		auto error_message =
-		    StringUtil::Format("%s with name %s is not in the catalog, but it exists in the %s extension.",
-		                       CatalogTypeToString(type), entry_name, extension_name);
-		error_message = ExtensionHelper::AddExtensionInstallHintToErrorMsg(context, error_message, extension_name);
-		return CatalogException(error_message);
+		return MissingExtensionEntryError(context, CatalogTypeToString(type), entry_name, extension_name);
 	}
 
 	// entries in other schemas get a penalty
@@ -1390,7 +1398,7 @@ optional_ptr<CatalogEntry> Catalog::GetEntry(CatalogEntryRetriever &retriever, c
 	// Try autoloading extension to resolve lookup
 	if (!result.Found()) {
 		if (AutoLoadExtensionByCatalogEntry(*retriever.GetContext().db, lookup_info.GetCatalogType(),
-		                                    lookup_info.GetEntryIdentifier())) {
+		                                    lookup_info.GetEntryIdentifier(), if_not_found)) {
 			result = TryLookupEntryAcrossCatalogs(retriever, lookup_info, if_not_found);
 		}
 	}
@@ -1453,7 +1461,7 @@ optional_ptr<CatalogEntry> Catalog::GetEntryInCatalog(CatalogEntryRetriever &ret
 	// Try autoloading extension to resolve lookup
 	if (!result.Found()) {
 		if (AutoLoadExtensionByCatalogEntry(*retriever.GetContext().db, lookup_info.GetCatalogType(),
-		                                    lookup_info.GetEntryIdentifier())) {
+		                                    lookup_info.GetEntryIdentifier(), if_not_found)) {
 			result = TryLookupEntry(retriever, lookup_info, if_not_found);
 		}
 	}
