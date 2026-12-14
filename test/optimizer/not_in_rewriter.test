@@ -159,3 +159,122 @@ statement error
 SELECT s FROM t WHERE NOT (s::INTEGER IN (1, 2, 3))
 ----
 <REGEX>:.*Could not convert.*
+
+# volatile later arms are not rewritten: they must only run for rows that reach them
+statement ok
+CREATE TABLE r AS SELECT range AS i FROM range(20);
+
+query II
+EXPLAIN SELECT i FROM r WHERE i < 10 OR (random() < 0.5) IN (true, false, true, false, true)
+----
+logical_opt	<!REGEX>:.*COMPARISON_JOIN.*
+
+query II
+EXPLAIN SELECT CASE WHEN i < 10 THEN true ELSE (random() < 0.5) NOT IN (true, false, true, false, true) END FROM r
+----
+logical_opt	<!REGEX>:.*COMPARISON_JOIN.*
+
+query II
+EXPLAIN SELECT COALESCE(i > 10, (random() < 0.5) IN (true, false, true, false, true)) FROM r
+----
+logical_opt	<!REGEX>:.*COMPARISON_JOIN.*
+
+# a later arm that is neither volatile nor throwing is still rewritten
+query II
+EXPLAIN SELECT CASE WHEN i < 10 THEN true ELSE i NOT IN (11, 12, 13, 14, 15, 16) END FROM r
+----
+logical_opt	<REGEX>:.*COMPARISON_JOIN.*
+
+# held-back filters keep a pruning-only copy in the scan
+statement ok
+CREATE TABLE z AS SELECT range AS id FROM range(500000);
+
+statement ok
+SET explain_output = 'physical_only';
+
+query II
+EXPLAIN SELECT count(*) FROM z WHERE id NOT IN (0, 1, 2, 3, 4)
+----
+physical_plan	<REGEX>:.*HASH_JOIN.*Filters:.*optional:.*NOT \(id IN \(0, 1, 2, 3, 4\)\).*
+
+query II
+EXPLAIN SELECT count(*) FROM z WHERE id IN (1, 2, 3, 4, 5, 6) OR id IS NULL
+----
+physical_plan	<REGEX>:.*HASH_JOIN.*Filters:.*optional:.*id IS NULL.*
+
+# filters that can throw get no pruning copy
+query II
+EXPLAIN SELECT count(*) FROM t WHERE NOT (s::INTEGER IN (1, 2, 3, 4, 5, 6))
+----
+physical_plan	<!REGEX>:.*optional:.*
+
+statement ok
+SET explain_output = 'optimized_only';
+
+query I
+SELECT count(*) FROM z WHERE id NOT IN (0, 1, 2, 3, 4)
+----
+499995
+
+query I
+SELECT count(*) FROM z WHERE id IN (1, 2, 3, 4, 5, 6) OR id IS NULL
+----
+6
+
+# with in_clause disabled the filter is pushed into the scan as usual
+statement ok
+SET disabled_optimizers = 'in_clause';
+
+statement ok
+SET explain_output = 'physical_only';
+
+query II
+EXPLAIN SELECT count(*) FROM z WHERE id NOT IN (0, 1, 2, 3, 4)
+----
+physical_plan	<REGEX>:.*SEQ_SCAN.*Filters: NOT \(id IN \(0, 1, 2, 3, 4\)\).*
+
+statement ok
+SET explain_output = 'optimized_only';
+
+query I
+SELECT count(*) FROM z WHERE id NOT IN (0, 1, 2, 3, 4)
+----
+499995
+
+statement ok
+RESET disabled_optimizers;
+
+# rewritten later CASE / COALESCE arms keep NOT IN NULL semantics
+statement ok
+CREATE TABLE arms(seq INTEGER, id INTEGER, guard BOOLEAN);
+
+statement ok
+INSERT INTO arms VALUES (1, 1, true), (2, 9, false), (3, NULL, NULL), (4, 2, false);
+
+query II
+EXPLAIN SELECT seq, CASE WHEN guard THEN false ELSE id NOT IN (1, 3, 5, 7, NULL) END FROM arms
+----
+logical_opt	<REGEX>:.*COMPARISON_JOIN.*
+
+query III
+SELECT seq,
+       CASE WHEN guard THEN false ELSE id NOT IN (1, 3, 5, 7, NULL) END,
+       coalesce(guard, id NOT IN (1, 3, 5, 7, NULL))
+FROM arms ORDER BY seq
+----
+1	false	true
+2	NULL	false
+3	NULL	NULL
+4	NULL	false
+
+# a throwing later arm stays guarded by the earlier arm
+statement ok
+CREATE TABLE guarded(k INTEGER, s VARCHAR);
+
+statement ok
+INSERT INTO guarded VALUES (0, 'bad'), (1, '1'), (2, '9');
+
+query I
+SELECT count(*) FROM guarded WHERE k = 0 OR CAST(s AS INTEGER) IN (1, 3, 5, 7, 9)
+----
+3

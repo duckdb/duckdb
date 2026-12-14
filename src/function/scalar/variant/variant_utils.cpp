@@ -37,6 +37,12 @@ void VariantUtils::Available(idx_t blob_size, idx_t offset, idx_t size) {
 	}
 }
 
+void VariantUtils::VerifyDecimalType(uint32_t width, uint32_t scale) {
+	if (width == 0 || scale > width) {
+		throw DataCorruptionException("Variant DECIMAL value has an invalid width (%d) and scale (%d)", width, scale);
+	}
+}
+
 bool VariantUtils::IsNestedType(const UnifiedVariantVectorData &variant, idx_t row, uint32_t value_index) {
 	auto type_id = variant.GetTypeId(row, value_index);
 	return type_id == VariantLogicalType::ARRAY || type_id == VariantLogicalType::OBJECT;
@@ -54,6 +60,7 @@ VariantDecimalData VariantUtils::DecodeDecimalData(const UnifiedVariantVectorDat
 
 	auto width = VarintDecode<uint32_t>(ptr);
 	auto scale = VarintDecode<uint32_t>(ptr);
+	VariantUtils::VerifyDecimalType(width, scale);
 	auto value_ptr = ptr;
 	VariantUtils::Available(blob_size, NumericCast<idx_t>(value_ptr - data), 0);
 	return VariantDecimalData(width, scale, value_ptr);
@@ -127,7 +134,8 @@ void VariantUtils::FindChildValues(const UnifiedVariantVectorData &variant, cons
 		}
 		auto &nested_data_entry = nested_data[i];
 		if (component.lookup_mode == VariantChildLookupMode::BY_INDEX) {
-			auto child_idx = component.index;
+			D_ASSERT(component.index >= 0);
+			auto child_idx = static_cast<idx_t>(component.index);
 			if (child_idx >= nested_data_entry.child_count) {
 				//! The list is too small to contain this index
 				res_validity.SetInvalid(i);

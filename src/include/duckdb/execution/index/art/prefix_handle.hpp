@@ -22,7 +22,12 @@ struct PrefixChain;
 class PrefixHandle {
 public:
 	static constexpr NType PREFIX = NType::PREFIX;
+
+	static constexpr uint8_t ROW_ID_SIZE = sizeof(row_t);
+	static constexpr uint8_t ROW_ID_COUNT = ROW_ID_SIZE - 1;
 	static constexpr uint8_t DEPRECATED_COUNT = 15;
+	// The child pointer and the count byte.
+	static constexpr uint8_t METADATA_SIZE = sizeof(NodePtr) + 1;
 
 public:
 	explicit PrefixHandle(NodeHandle &&handle_p) : handle(std::move(handle_p)) {
@@ -45,6 +50,10 @@ public:
 	//! the split byte before calling and attach the returned child to branching_node4_ptr under that byte. Gate status
 	//! is handled internally; the caller does not need to set it after splitting.
 	static NodePtr Split(ART &art, NodePtr &prefix_ptr, NodePtr &branching_node4_ptr, const uint8_t pos);
+
+	//! Removes the bytes up to and including pos from the prefix, and merges any subsequent prefix nodes into it.
+	//! If no bytes remain, frees the prefix and sets node_ptr to its child. The prefix is no longer a gate.
+	static void Reduce(ART &art, NodePtr &node_ptr, const idx_t pos);
 
 	//! Replaces a freed Node4 that had one remaining child: concatenates parent -> byte -> child.
 	//! parent_ptr points to the inner node above the Node4, or to the head of the prefix chain ending at the Node4.

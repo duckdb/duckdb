@@ -43,8 +43,8 @@ StringValueResult::StringValueResult(CSVStates &states, CSVStateMachine &state_m
 	// Vector information
 	D_ASSERT(number_of_columns > 0);
 	if (!buffer_handle) {
-		// It Was Over Before It Even Began
-		D_ASSERT(iterator.done);
+		// It Was Over Before It Even Began: the iterator is done, or the part lies past the end of the file, which
+		// Initialize detects (parts can be handed out before the file was read)
 		return;
 	}
 	buffer_handles[buffer_handle->buffer_idx] = buffer_handle;
@@ -225,11 +225,8 @@ bool StringValueResult::UnsetComment(StringValueResult &result, idx_t buffer_pos
 		result.first_line_is_comment = true;
 	}
 	result.comment = false;
-	if (result.state_machine.dialect_options.state_machine_options.new_line.GetValue() != NewLineIdentifier::CARRY_ON) {
-		result.last_position.buffer_pos = buffer_pos + 1;
-	} else {
-		result.last_position.buffer_pos = buffer_pos + 2;
-	}
+	// The next line starts behind the line break that ended the comment
+	result.SetLastPositionAfterNewline(buffer_pos);
 	LinePosition current_line_start = {result.iterator.pos.buffer_idx, result.iterator.pos.buffer_pos,
 	                                   result.buffer_size};
 	result.current_line_position.begin = result.current_line_position.end;
@@ -483,12 +480,7 @@ void StringValueResult::AddValueToVector(const char *value_ptr, idx_t size, bool
 		// We only evaluate if a string is utf8 valid, if it's actually a varchar
 		if (parse_types[chunk_col_id].validate_utf8 && !ascii_value &&
 		    !Utf8Proc::IsValid(value_ptr, UnsafeNumericCast<uint32_t>(size))) {
-			bool force_error = !state_machine.options.ignore_errors.GetValue() && sniffing;
-			// Invalid unicode, we must error
-			if (force_error) {
-				HandleUnicodeError(cur_col_id, last_position);
-			}
-			// If we got here, we are ignoring errors, hence we must ignore this line.
+			// Invalid unicode: the error is reported when the full row has been scanned, in HandleErrors
 			current_errors.Insert(INVALID_ENCODING, cur_col_id, chunk_col_id, last_position);
 			static_cast<string_t *>(vector_ptr[chunk_col_id])[number_of_rows] = StringVector::AddStringOrBlob(
 			    parse_chunk.data[chunk_col_id], string_t(value_ptr, UnsafeNumericCast<uint32_t>(0)));
@@ -695,23 +687,6 @@ void StringValueResult::SkipValue(StringValueResult &result, const idx_t buffer_
 	result.last_position.buffer_pos = buffer_pos + 1;
 }
 
-void StringValueResult::HandleUnicodeError(idx_t col_idx, LinePosition &error_position) {
-	bool first_nl = false;
-	auto borked_line = current_line_position.ReconstructCurrentLine(first_nl, buffer_handles, PrintErrorLine());
-	LinesPerBoundary lines_per_batch(iterator.GetBoundaryIdx(), lines_read);
-	if (current_line_position.begin == error_position) {
-		auto csv_error = CSVError::InvalidUTF8(state_machine.options, col_idx, lines_per_batch, borked_line,
-		                                       current_line_position.begin.GetGlobalPosition(requested_size, first_nl),
-		                                       error_position.GetGlobalPosition(requested_size, first_nl), path);
-		error_handler.Error(csv_error, true);
-	} else {
-		auto csv_error = CSVError::InvalidUTF8(state_machine.options, col_idx, lines_per_batch, borked_line,
-		                                       current_line_position.begin.GetGlobalPosition(requested_size, first_nl),
-		                                       error_position.GetGlobalPosition(requested_size), path);
-		error_handler.Error(csv_error, true);
-	}
-}
-
 bool LineError::HandleErrors(StringValueResult &result) {
 	bool skip_sniffing = false;
 	for (auto &cur_error : current_errors) {
@@ -719,7 +694,8 @@ bool LineError::HandleErrors(StringValueResult &result) {
 			skip_sniffing = true;
 		}
 	}
-	skip_sniffing = result.sniffing && skip_sniffing;
+	// when errors are not ignored, an invalid encoding found while sniffing must be reported, not skipped
+	skip_sniffing = result.sniffing && skip_sniffing && result.state_machine.options.ignore_errors.GetValue();
 
 	if ((ignore_errors || skip_sniffing) && is_error_in_line && !result.figure_out_new_line) {
 		result.RemoveLastLine();
@@ -762,6 +738,10 @@ bool LineError::HandleErrors(StringValueResult &result) {
 				    result.state_machine.options, col_idx, lines_per_batch, borked_line,
 				    result.current_line_position.begin.GetGlobalPosition(result.requested_size, first_nl),
 				    line_pos.GetGlobalPosition(result.requested_size), result.path);
+			}
+			if (result.sniffing && !result.state_machine.options.ignore_errors.GetValue()) {
+				// the sniffer must abort on an invalid encoding, even when the error handler would hold the error
+				result.error_handler.Error(csv_error, true);
 			}
 			// the value is invalid: make it NULL so that casting the column does not report a second error for it
 			if (cur_error.chunk_idx < result.validity_mask.size()) {
@@ -878,9 +858,13 @@ void StringValueResult::StoreLinePosition() {
 
 bool StringValueResult::AddRowInternal() {
 	LinePosition current_line_start = {iterator.pos.buffer_idx, iterator.pos.buffer_pos, buffer_size};
-	idx_t current_line_size = current_line_start - current_line_position.end;
+	return AddRowInternal(current_line_start);
+}
+
+bool StringValueResult::AddRowInternal(LinePosition line_end) {
+	idx_t current_line_size = line_end - current_line_position.end;
 	current_line_position.begin = current_line_position.end;
-	current_line_position.end = current_line_start;
+	current_line_position.end = line_end;
 	if (current_line_size > state_machine.options.maximum_line_size.GetValue()) {
 		current_errors.Insert(MAXIMUM_LINE_SIZE, 1, chunk_col_id, last_position, current_line_size);
 	}
@@ -1023,6 +1007,17 @@ void StringValueResult::InvalidState(StringValueResult &result) {
 	}
 }
 
+void StringValueResult::StartLineAfterEmptyLine() {
+	// The empty lines before a row are not part of its size: the next line starts at the last byte of this line break
+	idx_t line_break_pos = iterator.pos.buffer_pos;
+	if (states.IsCarriageReturn() &&
+	    state_machine.dialect_options.state_machine_options.new_line == NewLineIdentifier::CARRY_ON) {
+		line_break_pos++;
+	}
+	current_line_position.begin = current_line_position.end;
+	current_line_position.end = {iterator.pos.buffer_idx, line_break_pos, buffer_size};
+}
+
 bool StringValueResult::EmptyLine(StringValueResult &result, const idx_t buffer_pos) {
 	// We care about empty lines if this is a single column csv file
 	result.last_position = {result.iterator.pos.buffer_idx, result.iterator.pos.buffer_pos + 1, result.buffer_size};
@@ -1030,6 +1025,7 @@ bool StringValueResult::EmptyLine(StringValueResult &result, const idx_t buffer_
 	    result.state_machine.dialect_options.state_machine_options.new_line == NewLineIdentifier::CARRY_ON) {
 		result.last_position.buffer_pos++;
 	}
+	result.StartLineAfterEmptyLine();
 	if (result.number_of_columns == 1) {
 		bool empty_is_null = false;
 		for (idx_t i = 0; i < result.null_str_count && !empty_is_null; i++) {
@@ -1288,6 +1284,19 @@ void StringValueScanner::Flush(DataChunk &insert_chunk) {
 void StringValueScanner::Initialize() {
 	states.Initialize();
 
+	const bool past_end = !cur_buffer_handle || (!iterator.first_one && cur_buffer_handle->is_last_buffer &&
+	                                             iterator.pos.buffer_pos >= cur_buffer_handle->actual_size);
+	if (past_end) {
+		// a part of the file that was handed out before the file was read, which lies past its end
+		iterator.done = true;
+		start_pos = iterator.GetGlobalCurrentPos();
+		const idx_t buffer_size = cur_buffer_handle ? cur_buffer_handle->actual_size : 0;
+		result.last_position = {iterator.pos.buffer_idx, iterator.pos.buffer_pos, buffer_size};
+		result.current_line_position.begin = result.last_position;
+		result.current_line_position.end = result.current_line_position.begin;
+		return;
+	}
+
 	if (result.result_size != 1 && !(sniffing && state_machine->options.null_padding &&
 	                                 !state_machine->options.dialect_options.skip_rows.IsSetByUser())) {
 		SetStart();
@@ -1452,6 +1461,16 @@ void StringValueScanner::ProcessOverBufferValue() {
 
 	string over_buffer_string;
 	auto previous_buffer = previous_buffer_handle->Ptr();
+	if (state_machine->dialect_options.state_machine_options.new_line == NewLineIdentifier::CARRY_ON &&
+	    result.cur_col_id == 0 && result.last_position.buffer_pos >= 2 &&
+	    result.last_position.buffer_pos <= previous_buffer_handle->actual_size &&
+	    previous_buffer[result.last_position.buffer_pos - 2] == '\r' &&
+	    previous_buffer[result.last_position.buffer_pos - 1] ==
+	        state_machine->dialect_options.state_machine_options.quote.GetValue()) {
+		// The start of a line is set two bytes behind a carriage return. If a quote followed it instead of a line
+		// feed, the value starts at that quote
+		result.last_position.buffer_pos--;
+	}
 	idx_t j = 0;
 	result.quoted = false;
 	for (idx_t i = result.last_position.buffer_pos; i < previous_buffer_handle->actual_size; i++) {
@@ -1484,7 +1503,9 @@ void StringValueScanner::ProcessOverBufferValue() {
 	if (over_buffer_string.empty() &&
 	    state_machine->dialect_options.state_machine_options.new_line == NewLineIdentifier::CARRY_ON) {
 		if (!iterator.IsBoundarySet()) {
-			if (buffer_handle_ptr[iterator.pos.buffer_pos] == '\n') {
+			// Skip the line feed of a \r\n that the buffer end split, a line feed of its own ends a line
+			if (buffer_handle_ptr[iterator.pos.buffer_pos] == '\n' && previous_buffer_handle->actual_size > 0 &&
+			    previous_buffer[previous_buffer_handle->actual_size - 1] == '\r') {
 				iterator.pos.buffer_pos++;
 			}
 		} else {
@@ -1533,6 +1554,9 @@ void StringValueScanner::ProcessOverBufferValue() {
 			if (state_machine->dialect_options.num_cols == 1) {
 				break;
 			}
+			if (result.cur_col_id == 0) {
+				result.StartLineAfterEmptyLine();
+			}
 			continue;
 		}
 		if (states.NewRow() || states.NewValue()) {
@@ -1559,10 +1583,17 @@ void StringValueScanner::ProcessOverBufferValue() {
 		// the file ended inside a quoted value: record that before the value itself is added
 		result.current_errors.Insert(UNTERMINATED_QUOTES, result.cur_col_id, result.chunk_col_id, result.last_position);
 	}
+	// With a single column, a record separator read right after a state reset is an empty line only when it does not
+	// end an open row or comment
+	const bool single_column_empty_line = states.EmptyLine() && state_machine->dialect_options.num_cols == 1;
+	const bool empty_line = single_column_empty_line && result.cur_col_id == 0 && !result.comment;
 	bool skip_value = false;
 	if (result.projecting_columns) {
 		if (result.cur_col_id < result.number_of_columns && !result.projected_columns[result.cur_col_id]) {
-			result.cur_col_id++;
+			// only count a skipped column if we would have added a value, the text of a comment is not a value
+			if (single_column_empty_line || (!states.IsNotSet() && (!result.comment || !over_buffer_string.empty()))) {
+				result.cur_col_id++;
+			}
 			skip_value = true;
 		}
 	}
@@ -1648,8 +1679,10 @@ void StringValueScanner::ProcessOverBufferValue() {
 				}
 			}
 		}
-		if (states.EmptyLine() && state_machine->dialect_options.num_cols == 1) {
-			result.EmptyLine(result, iterator.pos.buffer_pos);
+		if (single_column_empty_line) {
+			if (empty_line) {
+				result.EmptyLine(result, iterator.pos.buffer_pos);
+			}
 		} else if (!states.IsNotSet() && (!result.comment || !value.Empty())) {
 			idx_t value_size = value.GetSize();
 			if (!removed_extra_delimiter_bytes) {
@@ -1661,16 +1694,14 @@ void StringValueScanner::ProcessOverBufferValue() {
 			}
 			result.AddValueToVector(value.GetData(), value_size, true);
 		}
-	} else {
-		if (states.EmptyLine() && state_machine->dialect_options.num_cols == 1) {
-			result.EmptyLine(result, iterator.pos.buffer_pos);
-		}
+	} else if (empty_line) {
+		result.EmptyLine(result, iterator.pos.buffer_pos);
 	}
 
 	if (states.NewRow() && !states.IsNotSet()) {
 		if (result.IsCommentSet(result)) {
 			result.UnsetComment(result, iterator.pos.buffer_pos);
-		} else {
+		} else if (!empty_line) {
 			result.AddRowInternal();
 		}
 		lines_read++;
@@ -1718,18 +1749,15 @@ StringValueScanner::MoveBufferResult StringValueScanner::TryMoveToNextBuffer() {
 	// This means we reached the end of the file, we must add a last line if there is any to be added
 	if (states.EmptyLine() || states.NewRow() || result.added_last_line || states.IsCurrentNewRow() ||
 	    states.IsNotSet()) {
-		if (result.cur_col_id == result.number_of_columns && !result.IsStateCurrent(CSVState::INVALID)) {
-			// the last value was already added: this row ends at the end of the file
-			LinePosition line_end = {iterator.pos.buffer_idx, previous_buffer_handle->actual_size, result.buffer_size};
-			result.current_line_position.begin = result.current_line_position.end;
-			result.current_line_position.end = line_end;
-			// handle the errors recorded for the row before counting it, as AddRowInternal does
-			const auto chunk_col_id_before = result.chunk_col_id;
-			if (result.current_errors.HandleErrors(result)) {
-				result.InvalidateUnwrittenColumns(chunk_col_id_before);
-			}
-			result.line_positions_per_row[static_cast<idx_t>(result.number_of_rows)] = result.current_line_position;
-			result.number_of_rows++;
+		if (result.cur_col_id > 0 && !states.IsCurrentNewRow() && !result.IsStateCurrent(CSVState::INVALID)) {
+			// the last value was already added: finish the row that ends at the end of the file, padding or
+			// erroring its missing columns and handling the errors recorded for it, as a newline would.
+			// a newline state means the row was already finished: trailing empty lines leave a value that
+			// does not start a row and must not be finished
+			const LinePosition line_end = {iterator.pos.buffer_idx, previous_buffer_handle->actual_size,
+			                               result.buffer_size};
+			result.AddRowInternal(line_end);
+			lines_read++;
 		}
 		result.cur_col_id = 0;
 		result.chunk_col_id = 0;
@@ -1750,6 +1778,14 @@ StringValueScanner::MoveBufferResult StringValueScanner::TryMoveToNextBuffer() {
 		result.current_line_position.begin = result.current_line_position.end;
 		result.current_line_position.end = current_line_start;
 		result.InvalidState(result);
+		if (!iterator.IsBoundarySet()) {
+			// without a boundary there is no FinishBoundaryScan to handle the error of this row
+			const auto chunk_col_id_before = result.chunk_col_id;
+			if (result.current_errors.HandleErrors(result)) {
+				result.InvalidateUnwrittenColumns(chunk_col_id_before);
+				result.number_of_rows++;
+			}
+		}
 	} else {
 		if (result.IsCommentSet(result)) {
 			result.UnsetComment(result, iterator.pos.buffer_pos);

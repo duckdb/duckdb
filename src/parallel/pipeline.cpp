@@ -127,12 +127,31 @@ void Pipeline::GetDetailedProgress(PipelineProgress &progress) {
 	auto state = GetSourceState();
 	if (state) {
 		progress.source = source->GetProgress(client, *state);
+	} else if (IsExternalInput()) {
+		// this pipeline has no source state: its producers push their chunks into it, so it advances with them
+		progress.source.done = 0;
+		progress.source.total = 0;
+		for (auto &producer_ref : external_input_producers) {
+			auto producer = producer_ref.lock();
+			D_ASSERT(producer);
+			PipelineProgress producer_progress;
+			producer->GetDetailedProgress(producer_progress);
+			producer_progress.source.Normalize(1.0);
+			progress.source.Add(producer_progress.source);
+		}
 	} else {
 		progress.source.done = 0;
 		progress.source.total = double(source_cardinality);
 	}
 	progress.pipeline = progress.source;
 	progress.pipeline.Normalize(double(source_cardinality));
+	for (auto &op_ref : operators) {
+		auto &op = op_ref.get();
+		lock_guard<mutex> guard(op.lock);
+		if (op.op_state) {
+			progress.pipeline = op.GetOperatorProgress(client, *op.op_state, progress.pipeline);
+		}
+	}
 	if (sink) {
 		lock_guard<mutex> guard(sink->lock);
 		if (sink->sink_state) {
@@ -455,6 +474,7 @@ void Pipeline::InvalidateOperatorStateForReschedule(ClientContext &client, Physi
 
 void Pipeline::ResetSourceForReschedule() {
 	NotifyProgressReset();
+	finished_operator = nullptr;
 	if (source && !source->IsSource()) {
 		throw InternalException("Source of pipeline does not have IsSource set");
 	}
@@ -1453,8 +1473,7 @@ void PipelineBuildState::AddCTEPipelineSelection(PhysicalCTE &cte, Pipeline &pip
 }
 
 unique_ptr<PipelineSchedule>
-PipelineBuildState::ResolveExternalInputs(const vector<shared_ptr<MetaPipeline>> &meta_pipelines,
-                                          bool model_runtime_filter_edges) {
+PipelineBuildState::ResolveExternalInputs(const vector<shared_ptr<MetaPipeline>> &meta_pipelines) {
 	if (data->external_input_candidates.empty() && data->buffered_consumers.empty()) {
 		return nullptr;
 	}
@@ -1515,17 +1534,8 @@ PipelineBuildState::ResolveExternalInputs(const vector<shared_ptr<MetaPipeline>>
 	unique_ptr<PipelineSchedule> validated_schedule;
 	while (true) {
 		auto schedule = BuildPipelineSchedule(meta_pipelines);
-		if (model_runtime_filter_edges) {
-			// The executor adds runtime-filter ordering edges to the final schedule under the same condition
-			// (Executor::ScheduleEventsInternal, initial schedule without recursive CTEs). Cycle detection and
-			// the exchange liveness analysis must see those edges: an edge they never saw can gate a buffered
-			// exchange consumer invisibly and deadlock the producer at the exchange watermark. The selection is
-			// a deterministic function of the schedule graph, so the final iteration models exactly the edges
-			// the executor will add. The suppression check inside the selection already refuses edges that would
-			// cycle through streaming EOF waits, so an admitted edge cannot close a WITH_ANALYSIS cycle; it can
-			// still gate a consumer through producer backpressure, which the liveness analysis resolves.
-			AddRuntimeFilterScheduleDependencies(*schedule);
-		}
+		// Include runtime-filter edges in the cycle and exchange liveness checks before scheduling the scans.
+		AddRuntimeFilterScheduleDependencies(*schedule);
 		auto cycle = schedule->GetCycle();
 		if (cycle.empty()) {
 			vector<pair<reference<Pipeline>, reference<Pipeline>>> optional_candidates;
@@ -1571,9 +1581,7 @@ PipelineBuildState::ResolveExternalInputs(const vector<shared_ptr<MetaPipeline>>
 		auto &removed = removed_dependencies[removed_idx - 1];
 		MetaPipeline::AddOptionalDependency(removed.pipeline, removed.dependency);
 		auto probe_schedule = BuildPipelineSchedule(meta_pipelines);
-		if (model_runtime_filter_edges) {
-			AddRuntimeFilterScheduleDependencies(*probe_schedule);
-		}
+		AddRuntimeFilterScheduleDependencies(*probe_schedule);
 		vector<pair<reference<Pipeline>, reference<Pipeline>>> probe_candidates;
 		if (!probe_schedule->HasCycle() &&
 		    !FindExchangeStarvedBufferedConsumer(*data, *probe_schedule, probe_candidates)) {
@@ -1608,9 +1616,7 @@ PipelineBuildState::ResolveExternalInputs(const vector<shared_ptr<MetaPipeline>>
 #ifdef D_ASSERT_IS_ENABLED
 	{
 		auto final_schedule = BuildPipelineSchedule(meta_pipelines);
-		if (model_runtime_filter_edges) {
-			AddRuntimeFilterScheduleDependencies(*final_schedule);
-		}
+		AddRuntimeFilterScheduleDependencies(*final_schedule);
 		D_ASSERT(!final_schedule->HasCycle());
 	}
 #endif

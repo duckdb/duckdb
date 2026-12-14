@@ -1,9 +1,13 @@
+#include "test_helpers.hpp"
 #include "catch.hpp"
+#include "bound_file_system.hpp"
+#include "duckdb/common/file_system.hpp"
 #include "caching_test_utils.hpp"
 #include "duckdb/common/algorithm.hpp"
 #include "test_helpers.hpp"
 #include "duckdb/common/array.hpp"
 #include "duckdb/common/atomic.hpp"
+#include "duckdb/common/checksum.hpp"
 #include "duckdb/common/gzip_file_system.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/thread.hpp"
@@ -16,6 +20,7 @@
 
 #include <chrono>
 #include <condition_variable>
+#include <future>
 #include <thread>
 
 namespace duckdb {
@@ -155,8 +160,7 @@ string MakeTestContent(idx_t size) {
 	return content;
 }
 
-string ReadFull(CachingFileHandle &handle, idx_t size, idx_t offset = 0,
-                const vector<pair<idx_t, idx_t>> &absorb_ranges = {}) {
+string ReadFull(CachingFileHandle &handle, idx_t size, idx_t offset = 0, const vector<FileRange> &absorb_ranges = {}) {
 	auto group = handle.Read(size, offset, absorb_ranges);
 	string result(size, '\0');
 	group.CopyTo(reinterpret_cast<data_ptr_t>(&result[0]), size);
@@ -174,7 +178,7 @@ string ReadSequential(CachingFileHandle &handle, idx_t size) {
 void WriteTestContent(const string &path, const string &content) {
 	auto &local_fs = TestLocalFileSystem();
 	auto handle = local_fs.OpenFile(path, FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE);
-	handle->Write(QueryContext(), const_cast<char *>(content.data()), content.size(), 0);
+	handle->Write(TestServicesContext(), const_cast<char *>(content.data()), content.size(), 0);
 	handle->Sync();
 }
 
@@ -207,24 +211,148 @@ TEST_CASE("Reads cache exactly the requested bytes", "[external_file_cache]") {
 	auto content = MakeTestContent(FILE_SIZE);
 	EFCTestFileGuard test_file("test_efc_exact_ranges.bin", content);
 
-	CachingFileSystem cfs(*recording_fs, db_instance);
-	auto handle = cfs.OpenFile(MakeTestOpenFileInfo(test_file.GetPath()), ReaderSizedFlags());
+	BoundFileSystem cfs_bound(*recording_fs, db.instance->GetContext());
+
+	CachingFileSystem cfs(cfs_bound, db_instance);
+	auto handle =
+	    cfs.OpenFile(db.instance->GetContext(), MakeTestOpenFileInfo(test_file.GetPath()), ReaderSizedFlags());
 	auto &cache = db_instance.GetExternalFileCache();
 
+	REQUIRE_FALSE(handle->TryReadResident(5000, 1000));
+	REQUIRE(recording_fs->TakeReads().empty());
+	REQUIRE(CountCachedBlocks(cache) == 0);
+
 	REQUIRE(ReadFull(*handle, 5000, 1000) == content.substr(1000, 5000));
-	REQUIRE(recording_fs->TakeReads() == vector<pair<idx_t, idx_t>> {{1000, 5000}});
+	REQUIRE(recording_fs->TakeReads() == vector<FileRange> {{1000, 5000}});
 	REQUIRE(CountCachedBlocks(cache) == 1);
 	REQUIRE(TotalCachedBytes(cache) == 5000);
 
 	// A repeated read is served from the cache
 	REQUIRE(ReadFull(*handle, 5000, 1000) == content.substr(1000, 5000));
 	REQUIRE(recording_fs->TakeReads().empty());
+	{
+		auto resident = handle->TryReadResident(5000, 1000);
+		REQUIRE(resident);
+		string result(5000, '\0');
+		resident->CopyTo(reinterpret_cast<data_ptr_t>(&result[0]), result.size());
+		REQUIRE(result == content.substr(1000, 5000));
+	}
+	REQUIRE(recording_fs->TakeReads().empty());
 
 	// An overlapping read only fetches the bytes that are not cached yet
+	REQUIRE_FALSE(handle->TryReadResident(8000, 2000));
+	REQUIRE(recording_fs->TakeReads().empty());
+	REQUIRE(CountCachedBlocks(cache) == 1);
 	REQUIRE(ReadFull(*handle, 8000, 2000) == content.substr(2000, 8000));
-	REQUIRE(recording_fs->TakeReads() == vector<pair<idx_t, idx_t>> {{6000, 4000}});
+	REQUIRE(recording_fs->TakeReads() == vector<FileRange> {{6000, 4000}});
 	REQUIRE(CountCachedBlocks(cache) == 2);
 	REQUIRE(TotalCachedBytes(cache) == 9000);
+	// The complete resident range can span multiple buffers.
+	{
+		auto resident = handle->TryReadResident(8000, 2000);
+		REQUIRE(resident);
+		REQUIRE(resident->GetHandles().size() == 2);
+		string result(8000, '\0');
+		resident->CopyTo(reinterpret_cast<data_ptr_t>(&result[0]), result.size());
+		REQUIRE(result == content.substr(2000, 8000));
+	}
+	REQUIRE(recording_fs->TakeReads().empty());
+	REQUIRE(CountCachedBlocks(cache) == 2);
+}
+
+TEST_CASE("Resident reads share lookup locks and defer to writers", "[external_file_cache]") {
+	DuckDB db = MakeCacheLocalFilesDB();
+	Connection con(db);
+	REQUIRE(!con.Query("SET external_file_cache_local_max_block_size=4096")->HasError());
+	const auto content = MakeTestContent(3 * 4096);
+	EFCTestFileGuard test_file("test_efc_resident_locks.bin", content);
+	EFCTrackingFileSystem recording_fs;
+	BoundFileSystem cfs_bound(recording_fs, db.instance->GetContext());
+	CachingFileSystem cfs(cfs_bound, *db.instance);
+	auto handle =
+	    cfs.OpenFile(db.instance->GetContext(), MakeTestOpenFileInfo(test_file.GetPath()), ReaderSizedFlags());
+	REQUIRE(ReadFull(*handle, content.size()) == content);
+	recording_fs.TakeReads();
+	auto &cache = db.instance->GetExternalFileCache();
+	auto cached_file = cache.GetOrCreateCachedFile(test_file.GetPath());
+	const bool metadata = GENERATE(false, true);
+	const bool writer = GENERATE(false, true);
+	auto &lock = metadata ? cached_file->meta_lock : cached_file->map_lock;
+	// The probe runs on another thread: recursively locking a shared mutex is undefined.
+	auto probe = [&]() {
+		return handle->TryReadResident(content.size(), 0);
+	};
+	std::future<optional<FileBufferHandleGroup>> reader;
+	std::future_status completion;
+	if (writer) {
+		const annotated_lock_guard<annotated_shared_mutex> guard(lock);
+		reader = std::async(std::launch::async, probe);
+		completion = reader.wait_for(std::chrono::seconds(5));
+	} else {
+		const annotated_shared_lock<annotated_shared_mutex> guard(lock);
+		reader = std::async(std::launch::async, probe);
+		completion = reader.wait_for(std::chrono::seconds(5));
+	}
+	// Release the lock before joining, so a blocking-probe regression fails without deadlocking the test.
+	auto resident = reader.get();
+	REQUIRE(completion == std::future_status::ready);
+	REQUIRE(bool(resident) == !writer);
+	REQUIRE(recording_fs.TakeReads().empty());
+	if (resident) {
+		// Dropping the map after lookup must preserve the retained data and invalidate subsequent probes.
+		cache.DropBlocks(*cached_file);
+		REQUIRE_FALSE(handle->TryReadResident(content.size(), 0));
+		string result(content.size(), '\0');
+		resident->CopyTo(reinterpret_cast<data_ptr_t>(&result[0]), result.size());
+		REQUIRE(result == content);
+	} else {
+		REQUIRE(handle->TryReadResident(content.size(), 0));
+	}
+	REQUIRE(recording_fs.TakeReads().empty());
+}
+
+TEST_CASE("Resident reads require valid bytes throughout the requested range", "[external_file_cache]") {
+	DuckDB db = MakeCacheLocalFilesDB();
+	Connection con(db);
+	constexpr idx_t BLOCK_SIZE = 4096;
+	REQUIRE(!con.Query("SET external_file_cache_local_max_block_size=4096")->HasError());
+	auto content = MakeTestContent(3 * BLOCK_SIZE);
+	EFCTestFileGuard test_file("test_efc_short_resident_block.bin", content);
+	EFCTrackingFileSystem recording_fs;
+	BoundFileSystem cfs_bound(recording_fs, db.instance->GetContext());
+	CachingFileSystem cfs(cfs_bound, *db.instance);
+	auto handle =
+	    cfs.OpenFile(db.instance->GetContext(), MakeTestOpenFileInfo(test_file.GetPath()), ReaderSizedFlags());
+	REQUIRE(ReadFull(*handle, content.size()) == content);
+	recording_fs.TakeReads();
+
+	// Loaded blocks can contain only a prefix of their nominal range. Keep a later block resident
+	// as well: summing the returned lengths alone would not detect an interior gap.
+	auto &cache = db.instance->GetExternalFileCache();
+	auto cached_file = cache.GetOrCreateCachedFile(test_file.GetPath());
+	auto blocks = cache.AcquireBlocks(*cached_file, 0, content.size(), BLOCK_SIZE);
+	REQUIRE(blocks.size() == 3);
+	const idx_t short_block = GENERATE(0, 1);
+	{
+		auto &block = *blocks[short_block];
+		const annotated_lock_guard<annotated_mutex> guard(block.mtx);
+		block.nr_bytes = BLOCK_SIZE / 2;
+#ifdef DEBUG
+		auto pin = cache.GetBufferManager().Pin(block.block_handle);
+		block.checksum = Checksum(pin.Ptr(), block.nr_bytes);
+#endif
+	}
+	const auto location = short_block * BLOCK_SIZE;
+	auto prefix = handle->TryReadResident(BLOCK_SIZE / 2, location);
+	REQUIRE(prefix);
+	string result(BLOCK_SIZE / 2, '\0');
+	prefix->CopyTo(reinterpret_cast<data_ptr_t>(&result[0]), result.size());
+	REQUIRE(result == content.substr(location, result.size()));
+	REQUIRE_FALSE(handle->TryReadResident(BLOCK_SIZE, location));
+	REQUIRE_FALSE(handle->TryReadResident(BLOCK_SIZE / 2, location + BLOCK_SIZE / 2));
+	REQUIRE_FALSE(handle->TryReadResident(BLOCK_SIZE + 1, location));
+	REQUIRE_FALSE(handle->TryReadResident(2 * BLOCK_SIZE, location));
+	REQUIRE(recording_fs.TakeReads().empty());
 }
 
 TEST_CASE("Large reads are split at the cache block size", "[external_file_cache]") {
@@ -240,13 +368,16 @@ TEST_CASE("Large reads are split at the cache block size", "[external_file_cache
 	auto content = MakeTestContent(FILE_SIZE);
 	EFCTestFileGuard test_file("test_efc_split_reads.bin", content);
 
-	CachingFileSystem cfs(*recording_fs, db_instance);
-	auto handle = cfs.OpenFile(MakeTestOpenFileInfo(test_file.GetPath()), ReaderSizedFlags());
+	BoundFileSystem cfs_bound(*recording_fs, db.instance->GetContext());
+
+	CachingFileSystem cfs(cfs_bound, db_instance);
+	auto handle =
+	    cfs.OpenFile(db.instance->GetContext(), MakeTestOpenFileInfo(test_file.GetPath()), ReaderSizedFlags());
 	auto &cache = db_instance.GetExternalFileCache();
 
 	REQUIRE(ReadFull(*handle, FILE_SIZE) == content);
 	REQUIRE(recording_fs->TakeReads() ==
-	        vector<pair<idx_t, idx_t>> {
+	        vector<FileRange> {
 	            {0, BLOCK_SIZE}, {BLOCK_SIZE, BLOCK_SIZE}, {2 * BLOCK_SIZE, BLOCK_SIZE}, {3 * BLOCK_SIZE, 100}});
 	REQUIRE(CountCachedBlocks(cache) == 4);
 	REQUIRE(TotalCachedBytes(cache) == FILE_SIZE);
@@ -273,19 +404,22 @@ TEST_CASE("Uncached reads are split at the cache block size", "[external_file_ca
 	auto content = MakeTestContent(FILE_SIZE);
 	EFCTestFileGuard test_file("test_efc_uncached_split_reads.bin", content);
 
-	CachingFileSystem cfs(*recording_fs, db_instance);
-	auto handle = cfs.OpenFile(MakeTestOpenFileInfo(test_file.GetPath()), FileFlags::FILE_FLAGS_READ);
+	BoundFileSystem cfs_bound(*recording_fs, db.instance->GetContext());
+
+	CachingFileSystem cfs(cfs_bound, db_instance);
+	auto handle =
+	    cfs.OpenFile(db.instance->GetContext(), MakeTestOpenFileInfo(test_file.GetPath()), FileFlags::FILE_FLAGS_READ);
 
 	// The same reads as with the cache enabled, but nothing is kept
 	REQUIRE(ReadFull(*handle, FILE_SIZE) == content);
 	REQUIRE(recording_fs->TakeReads() ==
-	        vector<pair<idx_t, idx_t>> {
+	        vector<FileRange> {
 	            {0, BLOCK_SIZE}, {BLOCK_SIZE, BLOCK_SIZE}, {2 * BLOCK_SIZE, BLOCK_SIZE}, {3 * BLOCK_SIZE, 100}});
 	REQUIRE(CountCachedBlocks(cache) == 0);
 
 	// A read of at most one block stays a single read
 	REQUIRE(ReadFull(*handle, BLOCK_SIZE, 100) == content.substr(100, BLOCK_SIZE));
-	REQUIRE(recording_fs->TakeReads() == vector<pair<idx_t, idx_t>> {{100, BLOCK_SIZE}});
+	REQUIRE(recording_fs->TakeReads() == vector<FileRange> {{100, BLOCK_SIZE}});
 
 	// Without async threads, worker threads still run the pieces in parallel, so the read is still split
 	REQUIRE(!con.Query("SET threads=4")->HasError());
@@ -296,7 +430,40 @@ TEST_CASE("Uncached reads are split at the cache block size", "[external_file_ca
 	// Without any other thread the pieces cannot run in parallel, so the read stays whole
 	REQUIRE(!con.Query("SET threads=1")->HasError());
 	REQUIRE(ReadFull(*handle, FILE_SIZE) == content);
-	REQUIRE(recording_fs->TakeReads() == vector<pair<idx_t, idx_t>> {{0, FILE_SIZE}});
+	REQUIRE(recording_fs->TakeReads() == vector<FileRange> {{0, FILE_SIZE}});
+}
+
+TEST_CASE("Uncached remote reads honor EXACT request sizing", "[external_file_cache]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	const idx_t BLOCK_SIZE = 16384;
+	REQUIRE(!con.Query("SET threads=4")->HasError());
+	REQUIRE(!con.Query("SET async_threads=0")->HasError());
+	REQUIRE(!con.Query("SET enable_external_file_cache=false")->HasError());
+	REQUIRE(
+	    !con.Query(StringUtil::Format("SET external_file_cache_remote_max_block_size=%llu", BLOCK_SIZE))->HasError());
+
+	const idx_t READ_OFFSET = 100;
+	const idx_t READ_SIZE = 2 * BLOCK_SIZE + 1;
+	auto content = MakeTestContent(READ_OFFSET + READ_SIZE);
+	EFCTestFileGuard test_file("test_efc_uncached_exact_reads.bin", content);
+	EFCTrackingFileSystem recording_fs;
+	BoundFileSystem cfs_bound(recording_fs, db.instance->GetContext());
+	CachingFileSystem cfs(cfs_bound, *db.instance);
+	auto handle =
+	    cfs.OpenFile(db.instance->GetContext(), MakeTestOpenFileInfo(CACHING_TEST_REMOTE_PREFIX + test_file.GetPath()),
+	                 FileFlags::FILE_FLAGS_READ);
+
+	REQUIRE(ReadFull(*handle, READ_SIZE, READ_OFFSET) == content.substr(READ_OFFSET));
+	REQUIRE(recording_fs.TakeReads() == vector<FileRange> {{READ_OFFSET, BLOCK_SIZE},
+	                                                       {READ_OFFSET + BLOCK_SIZE, BLOCK_SIZE},
+	                                                       {READ_OFFSET + 2 * BLOCK_SIZE, 1}});
+
+	REQUIRE(!con.Query("SET external_file_cache_request_sizing='EXACT'")->HasError());
+	REQUIRE(ReadFull(*handle, READ_SIZE, READ_OFFSET) == content.substr(READ_OFFSET));
+	auto reads = recording_fs.TakeReads();
+	REQUIRE(reads.size() == 1);
+	REQUIRE(reads[0] == FileRange(READ_OFFSET, READ_SIZE));
 }
 
 TEST_CASE("Reads of files the cache does not handle are not split", "[external_file_cache]") {
@@ -312,12 +479,15 @@ TEST_CASE("Reads of files the cache does not handle are not split", "[external_f
 	auto content = MakeTestContent(FILE_SIZE);
 	EFCTestFileGuard test_file("test_efc_local_unsplit_reads.bin", content);
 
-	CachingFileSystem cfs(*recording_fs, db_instance);
-	auto handle = cfs.OpenFile(MakeTestOpenFileInfo(test_file.GetPath()), FileFlags::FILE_FLAGS_READ);
+	BoundFileSystem cfs_bound(*recording_fs, db.instance->GetContext());
+
+	CachingFileSystem cfs(cfs_bound, db_instance);
+	auto handle =
+	    cfs.OpenFile(db.instance->GetContext(), MakeTestOpenFileInfo(test_file.GetPath()), FileFlags::FILE_FLAGS_READ);
 
 	// Local files are not cached by default, so their reads stay whole
 	REQUIRE(ReadFull(*handle, FILE_SIZE) == content);
-	REQUIRE(recording_fs->TakeReads() == vector<pair<idx_t, idx_t>> {{0, FILE_SIZE}});
+	REQUIRE(recording_fs->TakeReads() == vector<FileRange> {{0, FILE_SIZE}});
 }
 
 TEST_CASE("A handle can still read after its caching file system is destroyed", "[external_file_cache]") {
@@ -330,8 +500,10 @@ TEST_CASE("A handle can still read after its caching file system is destroyed", 
 	EFCTestFileGuard test_file("test_efc_handle_outlives_fs.bin", content);
 
 	// Readers own their caching file system, but read-ahead tasks can keep the handle alive longer
-	auto cfs = make_uniq<CachingFileSystem>(*recording_fs, db_instance);
-	auto handle = cfs->OpenFile(MakeTestOpenFileInfo(test_file.GetPath()), ReaderSizedFlags());
+	BoundFileSystem recording_bound_fs(*recording_fs, db.instance->GetContext());
+	auto cfs = make_uniq<CachingFileSystem>(recording_bound_fs, db_instance);
+	auto handle =
+	    cfs->OpenFile(db.instance->GetContext(), MakeTestOpenFileInfo(test_file.GetPath()), ReaderSizedFlags());
 	cfs.reset();
 
 	REQUIRE(ReadFull(*handle, FILE_SIZE) == content);
@@ -351,7 +523,7 @@ TEST_CASE("Compressed remote files are read in chunks of up to the file size", "
 	GZipFileSystem gzip_fs;
 	SimpleTrackingFileSystem tracking_fs;
 	auto open_compressed = [&](const string &path) {
-		auto child = tracking_fs.OpenFile(path, FileFlags::FILE_FLAGS_READ);
+		auto child = tracking_fs.OpenFile(*con.context, path, FileFlags::FILE_FLAGS_READ);
 		return gzip_fs.OpenCompressedFile(*con.context, std::move(child), false);
 	};
 	auto read_all = [](FileHandle &handle) {
@@ -396,8 +568,11 @@ TEST_CASE("A read spanning cached ranges only fetches the gaps between them", "[
 	auto content = MakeTestContent(FILE_SIZE);
 	EFCTestFileGuard test_file("test_efc_fill_gaps.bin", content);
 
-	CachingFileSystem cfs(*recording_fs, db_instance);
-	auto handle = cfs.OpenFile(MakeTestOpenFileInfo(test_file.GetPath()), ReaderSizedFlags());
+	BoundFileSystem cfs_bound(*recording_fs, db.instance->GetContext());
+
+	CachingFileSystem cfs(cfs_bound, db_instance);
+	auto handle =
+	    cfs.OpenFile(db.instance->GetContext(), MakeTestOpenFileInfo(test_file.GetPath()), ReaderSizedFlags());
 	auto &cache = db_instance.GetExternalFileCache();
 
 	REQUIRE(ReadFull(*handle, 4096, 0) == content.substr(0, 4096));
@@ -405,7 +580,7 @@ TEST_CASE("A read spanning cached ranges only fetches the gaps between them", "[
 	recording_fs->TakeReads();
 
 	REQUIRE(ReadFull(*handle, FILE_SIZE) == content);
-	REQUIRE(recording_fs->TakeReads() == vector<pair<idx_t, idx_t>> {{4096, 12288}});
+	REQUIRE(recording_fs->TakeReads() == vector<FileRange> {{4096, 12288}});
 	REQUIRE(CountCachedBlocks(cache) == 3);
 	REQUIRE(TotalCachedBytes(cache) == FILE_SIZE);
 }
@@ -424,8 +599,11 @@ TEST_CASE("Small cached ranges between gaps are fetched with the gaps", "[extern
 	auto content = MakeTestContent(FILE_SIZE);
 	EFCTestFileGuard test_file("test_efc_absorb.bin", content);
 
-	CachingFileSystem cfs(*recording_fs, db_instance);
-	auto handle = cfs.OpenFile(MakeTestOpenFileInfo(test_file.GetPath()), ReaderSizedFlags());
+	BoundFileSystem cfs_bound(*recording_fs, db.instance->GetContext());
+
+	CachingFileSystem cfs(cfs_bound, db_instance);
+	auto handle =
+	    cfs.OpenFile(db.instance->GetContext(), MakeTestOpenFileInfo(test_file.GetPath()), ReaderSizedFlags());
 	auto &cache = db_instance.GetExternalFileCache();
 
 	REQUIRE(ReadFull(*handle, 4096, 8192) == content.substr(8192, 4096));
@@ -436,8 +614,7 @@ TEST_CASE("Small cached ranges between gaps are fetched with the gaps", "[extern
 	REQUIRE(ReadFull(*handle, FILE_SIZE) == content);
 	const idx_t after = 20480 + ABSORB_SIZE;
 	REQUIRE(recording_fs->TakeReads() ==
-	        vector<pair<idx_t, idx_t>> {
-	            {0, 20480}, {after, BLOCK_SIZE}, {after + BLOCK_SIZE, FILE_SIZE - after - BLOCK_SIZE}});
+	        vector<FileRange> {{0, 20480}, {after, BLOCK_SIZE}, {after + BLOCK_SIZE, FILE_SIZE - after - BLOCK_SIZE}});
 	REQUIRE(CountCachedBlocks(cache) == 4);
 	REQUIRE(TotalCachedBytes(cache) == FILE_SIZE);
 
@@ -459,15 +636,18 @@ TEST_CASE("Small cached ranges are kept when fetching them with the gaps saves n
 	auto content = MakeTestContent(FILE_SIZE);
 	EFCTestFileGuard test_file("test_efc_absorb_no_saving.bin", content);
 
-	CachingFileSystem cfs(*recording_fs, db_instance);
-	auto handle = cfs.OpenFile(MakeTestOpenFileInfo(test_file.GetPath()), ReaderSizedFlags());
+	BoundFileSystem cfs_bound(*recording_fs, db.instance->GetContext());
+
+	CachingFileSystem cfs(cfs_bound, db_instance);
+	auto handle =
+	    cfs.OpenFile(db.instance->GetContext(), MakeTestOpenFileInfo(test_file.GetPath()), ReaderSizedFlags());
 	auto &cache = db_instance.GetExternalFileCache();
 
 	REQUIRE(ReadFull(*handle, 4096, 8192) == content.substr(8192, 4096));
 	recording_fs->TakeReads();
 
 	REQUIRE(ReadFull(*handle, FILE_SIZE) == content);
-	REQUIRE(recording_fs->TakeReads() == vector<pair<idx_t, idx_t>> {{0, 8192}, {12288, 61440}});
+	REQUIRE(recording_fs->TakeReads() == vector<FileRange> {{0, 8192}, {12288, 61440}});
 	REQUIRE(CountCachedBlocks(cache) == 3);
 	REQUIRE(TotalCachedBytes(cache) == FILE_SIZE);
 }
@@ -488,13 +668,16 @@ TEST_CASE("A read re-fetches the cached ranges with the gaps only within the ran
 	EFCTestFileGuard elsewhere_file("test_efc_absorb_elsewhere.bin", content);
 	EFCTestFileGuard absorbed_file("test_efc_absorb_asked.bin", content);
 
-	CachingFileSystem cfs(*recording_fs, db_instance);
+	BoundFileSystem cfs_bound(*recording_fs, db.instance->GetContext());
+
+	CachingFileSystem cfs(cfs_bound, db_instance);
 	auto &cache = db_instance.GetExternalFileCache();
-	const vector<pair<idx_t, idx_t>> kept_reads {
+	const vector<FileRange> kept_reads {
 	    {0, 8192}, {24576, BLOCK_SIZE}, {24576 + BLOCK_SIZE, FILE_SIZE - 24576 - BLOCK_SIZE}};
 
 	// a cached range larger than an eighth of the block is kept by an ordinary read: the gaps around it are fetched
-	auto plain = cfs.OpenFile(MakeTestOpenFileInfo(plain_file.GetPath()), ReaderSizedFlags());
+	auto plain =
+	    cfs.OpenFile(db.instance->GetContext(), MakeTestOpenFileInfo(plain_file.GetPath()), ReaderSizedFlags());
 	REQUIRE(ReadFull(*plain, 16384, 8192) == content.substr(8192, 16384));
 	recording_fs->TakeReads();
 	REQUIRE(ReadFull(*plain, FILE_SIZE) == content);
@@ -502,20 +685,21 @@ TEST_CASE("A read re-fetches the cached ranges with the gaps only within the ran
 	REQUIRE(CountCachedBlocks(cache) == 4);
 
 	// a read that asks for absorption elsewhere in the file keeps the range as well
-	auto elsewhere = cfs.OpenFile(MakeTestOpenFileInfo(elsewhere_file.GetPath()), ReaderSizedFlags());
+	auto elsewhere =
+	    cfs.OpenFile(db.instance->GetContext(), MakeTestOpenFileInfo(elsewhere_file.GetPath()), ReaderSizedFlags());
 	REQUIRE(ReadFull(*elsewhere, 16384, 8192) == content.substr(8192, 16384));
 	recording_fs->TakeReads();
-	REQUIRE(ReadFull(*elsewhere, FILE_SIZE, 0, {{50000, FILE_SIZE}}) == content);
+	REQUIRE(ReadFull(*elsewhere, FILE_SIZE, 0, {{50000, FILE_SIZE - 50000}}) == content);
 	REQUIRE(recording_fs->TakeReads() == kept_reads);
 	REQUIRE(CountCachedBlocks(cache) == 8);
 
 	// a read whose asked-for range covers it re-fetches it with its gaps, saving a request
-	auto absorbed = cfs.OpenFile(MakeTestOpenFileInfo(absorbed_file.GetPath()), ReaderSizedFlags());
+	auto absorbed =
+	    cfs.OpenFile(db.instance->GetContext(), MakeTestOpenFileInfo(absorbed_file.GetPath()), ReaderSizedFlags());
 	REQUIRE(ReadFull(*absorbed, 16384, 8192) == content.substr(8192, 16384));
 	recording_fs->TakeReads();
-	REQUIRE(ReadFull(*absorbed, FILE_SIZE, 0, {{0, 30000}}) == content);
-	REQUIRE(recording_fs->TakeReads() ==
-	        vector<pair<idx_t, idx_t>> {{0, BLOCK_SIZE}, {BLOCK_SIZE, FILE_SIZE - BLOCK_SIZE}});
+	REQUIRE(ReadFull(*absorbed, FILE_SIZE, 0, {{8192, 16384}}) == content);
+	REQUIRE(recording_fs->TakeReads() == vector<FileRange> {{0, BLOCK_SIZE}, {BLOCK_SIZE, FILE_SIZE - BLOCK_SIZE}});
 	REQUIRE(CountCachedBlocks(cache) == 10);
 	REQUIRE(TotalCachedBytes(cache) == 3 * FILE_SIZE);
 
@@ -533,8 +717,11 @@ TEST_CASE("Cached ranges of local files between gaps are kept at the default blo
 	auto content = MakeTestContent(FILE_SIZE);
 	EFCTestFileGuard test_file("test_efc_keep_local.bin", content);
 
-	CachingFileSystem cfs(*recording_fs, db_instance);
-	auto handle = cfs.OpenFile(MakeTestOpenFileInfo(test_file.GetPath()), ReaderSizedFlags());
+	BoundFileSystem cfs_bound(*recording_fs, db.instance->GetContext());
+
+	CachingFileSystem cfs(cfs_bound, db_instance);
+	auto handle =
+	    cfs.OpenFile(db.instance->GetContext(), MakeTestOpenFileInfo(test_file.GetPath()), ReaderSizedFlags());
 	auto &cache = db_instance.GetExternalFileCache();
 
 	REQUIRE(ReadFull(*handle, 4096, 4096) == content.substr(4096, 4096));
@@ -542,7 +729,7 @@ TEST_CASE("Cached ranges of local files between gaps are kept at the default blo
 	recording_fs->TakeReads();
 
 	REQUIRE(ReadFull(*handle, FILE_SIZE) == content);
-	REQUIRE(recording_fs->TakeReads() == vector<pair<idx_t, idx_t>> {{0, 4096}, {8192, 4096}, {16384, 4096}});
+	REQUIRE(recording_fs->TakeReads() == vector<FileRange> {{0, 4096}, {8192, 4096}, {16384, 4096}});
 	REQUIRE(CountCachedBlocks(cache) == 5);
 	REQUIRE(TotalCachedBytes(cache) == FILE_SIZE);
 }
@@ -556,12 +743,15 @@ TEST_CASE("A file no larger than the block size is fetched whole on the first re
 	auto content = MakeTestContent(FILE_SIZE);
 	EFCTestFileGuard test_file("test_efc_small_file.bin", content);
 
-	CachingFileSystem cfs(*recording_fs, db_instance);
-	auto handle = cfs.OpenFile(MakeTestOpenFileInfo(test_file.GetPath()), ReaderSizedFlags());
+	BoundFileSystem cfs_bound(*recording_fs, db.instance->GetContext());
+
+	CachingFileSystem cfs(cfs_bound, db_instance);
+	auto handle =
+	    cfs.OpenFile(db.instance->GetContext(), MakeTestOpenFileInfo(test_file.GetPath()), ReaderSizedFlags());
 	auto &cache = db_instance.GetExternalFileCache();
 
 	REQUIRE(ReadFull(*handle, 100, 2800) == content.substr(2800, 100));
-	REQUIRE(recording_fs->TakeReads() == vector<pair<idx_t, idx_t>> {{0, FILE_SIZE}});
+	REQUIRE(recording_fs->TakeReads() == vector<FileRange> {{0, FILE_SIZE}});
 	REQUIRE(CountCachedBlocks(cache) == 1);
 	REQUIRE(TotalCachedBytes(cache) == FILE_SIZE);
 
@@ -583,26 +773,29 @@ TEST_CASE("Reads of remote files are rounded out to the minimum blocks around th
 	auto content = MakeTestContent(FILE_SIZE);
 	EFCTestFileGuard test_file("test_efc_min_block.bin", content);
 
-	CachingFileSystem cfs(*remote_fs, db_instance);
+	BoundFileSystem cfs_bound(*remote_fs, db.instance->GetContext());
+
+	CachingFileSystem cfs(cfs_bound, db_instance);
 	auto handle =
-	    cfs.OpenFile(MakeTestOpenFileInfo(CACHING_TEST_REMOTE_PREFIX + test_file.GetPath()), ReaderSizedFlags());
+	    cfs.OpenFile(db.instance->GetContext(), MakeTestOpenFileInfo(CACHING_TEST_REMOTE_PREFIX + test_file.GetPath()),
+	                 ReaderSizedFlags());
 
 	REQUIRE(ReadFull(*handle, 1, 5000) == content.substr(5000, 1));
-	REQUIRE(remote_fs->TakeReads() == vector<pair<idx_t, idx_t>> {{MIN_BLOCK_SIZE, MIN_BLOCK_SIZE}});
+	REQUIRE(remote_fs->TakeReads() == vector<FileRange> {{MIN_BLOCK_SIZE, MIN_BLOCK_SIZE}});
 
 	REQUIRE(ReadFull(*handle, 10, 6000) == content.substr(6000, 10));
 	REQUIRE(remote_fs->TakeReads().empty());
 
 	REQUIRE(ReadFull(*handle, 100, 2 * MIN_BLOCK_SIZE - 50) == content.substr(2 * MIN_BLOCK_SIZE - 50, 100));
-	REQUIRE(remote_fs->TakeReads() == vector<pair<idx_t, idx_t>> {{2 * MIN_BLOCK_SIZE, MIN_BLOCK_SIZE}});
+	REQUIRE(remote_fs->TakeReads() == vector<FileRange> {{2 * MIN_BLOCK_SIZE, MIN_BLOCK_SIZE}});
 
 	const idx_t long_read = 5 * MIN_BLOCK_SIZE + 10;
 	REQUIRE(ReadFull(*handle, MAX_BLOCK_SIZE + 1, long_read) == content.substr(long_read, MAX_BLOCK_SIZE + 1));
 	REQUIRE(remote_fs->TakeReads() ==
-	        vector<pair<idx_t, idx_t>> {{5 * MIN_BLOCK_SIZE, MAX_BLOCK_SIZE}, {9 * MIN_BLOCK_SIZE, MIN_BLOCK_SIZE}});
+	        vector<FileRange> {{5 * MIN_BLOCK_SIZE, MAX_BLOCK_SIZE}, {9 * MIN_BLOCK_SIZE, MIN_BLOCK_SIZE}});
 
 	REQUIRE(ReadFull(*handle, 10, FILE_SIZE - 10) == content.substr(FILE_SIZE - 10, 10));
-	REQUIRE(remote_fs->TakeReads() == vector<pair<idx_t, idx_t>> {{16 * MIN_BLOCK_SIZE, 100}});
+	REQUIRE(remote_fs->TakeReads() == vector<FileRange> {{16 * MIN_BLOCK_SIZE, 100}});
 }
 
 TEST_CASE("Short reads of local files are not widened", "[external_file_cache]") {
@@ -614,11 +807,14 @@ TEST_CASE("Short reads of local files are not widened", "[external_file_cache]")
 	auto content = MakeTestContent(FILE_SIZE);
 	EFCTestFileGuard test_file("test_efc_local_short.bin", content);
 
-	CachingFileSystem cfs(*recording_fs, db_instance);
-	auto handle = cfs.OpenFile(MakeTestOpenFileInfo(test_file.GetPath()), ReaderSizedFlags());
+	BoundFileSystem cfs_bound(*recording_fs, db.instance->GetContext());
+
+	CachingFileSystem cfs(cfs_bound, db_instance);
+	auto handle =
+	    cfs.OpenFile(db.instance->GetContext(), MakeTestOpenFileInfo(test_file.GetPath()), ReaderSizedFlags());
 
 	REQUIRE(ReadFull(*handle, 1, 5000) == content.substr(5000, 1));
-	REQUIRE(recording_fs->TakeReads() == vector<pair<idx_t, idx_t>> {{5000, 1}});
+	REQUIRE(recording_fs->TakeReads() == vector<FileRange> {{5000, 1}});
 }
 
 TEST_CASE("Reads sized by the cache fetch the cache blocks around them", "[external_file_cache]") {
@@ -632,11 +828,14 @@ TEST_CASE("Reads sized by the cache fetch the cache blocks around them", "[exter
 	auto content = MakeTestContent(FILE_SIZE);
 	EFCTestFileGuard test_file("test_efc_cache_sized.bin", content);
 
-	CachingFileSystem cfs(*recording_fs, db_instance);
-	auto handle = cfs.OpenFile(MakeTestOpenFileInfo(test_file.GetPath()), FileFlags::FILE_FLAGS_READ);
+	BoundFileSystem cfs_bound(*recording_fs, db.instance->GetContext());
+
+	CachingFileSystem cfs(cfs_bound, db_instance);
+	auto handle =
+	    cfs.OpenFile(db.instance->GetContext(), MakeTestOpenFileInfo(test_file.GetPath()), FileFlags::FILE_FLAGS_READ);
 
 	REQUIRE(ReadFull(*handle, 100, 0) == content.substr(0, 100));
-	REQUIRE(recording_fs->TakeReads() == vector<pair<idx_t, idx_t>> {{0, BLOCK_SIZE}});
+	REQUIRE(recording_fs->TakeReads() == vector<FileRange> {{0, BLOCK_SIZE}});
 
 	for (idx_t offset = 100; offset + 1000 <= BLOCK_SIZE; offset += 1000) {
 		REQUIRE(ReadFull(*handle, 1000, offset) == content.substr(offset, 1000));
@@ -644,13 +843,13 @@ TEST_CASE("Reads sized by the cache fetch the cache blocks around them", "[exter
 	REQUIRE(recording_fs->TakeReads().empty());
 
 	REQUIRE(ReadFull(*handle, 100, BLOCK_SIZE) == content.substr(BLOCK_SIZE, 100));
-	REQUIRE(recording_fs->TakeReads() == vector<pair<idx_t, idx_t>> {{BLOCK_SIZE, BLOCK_SIZE}});
+	REQUIRE(recording_fs->TakeReads() == vector<FileRange> {{BLOCK_SIZE, BLOCK_SIZE}});
 
 	REQUIRE(ReadFull(*handle, 100, 2 * BLOCK_SIZE + 100) == content.substr(2 * BLOCK_SIZE + 100, 100));
-	REQUIRE(recording_fs->TakeReads() == vector<pair<idx_t, idx_t>> {{2 * BLOCK_SIZE, BLOCK_SIZE}});
+	REQUIRE(recording_fs->TakeReads() == vector<FileRange> {{2 * BLOCK_SIZE, BLOCK_SIZE}});
 
 	REQUIRE(ReadFull(*handle, 10, FILE_SIZE - 10) == content.substr(FILE_SIZE - 10, 10));
-	REQUIRE(recording_fs->TakeReads() == vector<pair<idx_t, idx_t>> {{3 * BLOCK_SIZE, 50}});
+	REQUIRE(recording_fs->TakeReads() == vector<FileRange> {{3 * BLOCK_SIZE, 50}});
 	REQUIRE(CountCachedBlocks(cache) == 4);
 }
 
@@ -665,8 +864,11 @@ TEST_CASE("Reads past the end of the file fetch only the bytes in it", "[externa
 	auto content = MakeTestContent(FILE_SIZE);
 	EFCTestFileGuard test_file("test_efc_past_end.bin", content);
 
-	CachingFileSystem cfs(*recording_fs, db_instance);
-	auto handle = cfs.OpenFile(MakeTestOpenFileInfo(test_file.GetPath()), FileFlags::FILE_FLAGS_READ);
+	BoundFileSystem cfs_bound(*recording_fs, db.instance->GetContext());
+
+	CachingFileSystem cfs(cfs_bound, db_instance);
+	auto handle =
+	    cfs.OpenFile(db.instance->GetContext(), MakeTestOpenFileInfo(test_file.GetPath()), FileFlags::FILE_FLAGS_READ);
 
 	auto group = handle->Read(100, FILE_SIZE - 10);
 	REQUIRE(group.GetHandles().size() == 1);
@@ -674,7 +876,7 @@ TEST_CASE("Reads past the end of the file fetch only the bytes in it", "[externa
 	string tail(10, '\0');
 	group.CopyTo(reinterpret_cast<data_ptr_t>(&tail[0]), 10);
 	REQUIRE(tail == content.substr(FILE_SIZE - 10));
-	REQUIRE(recording_fs->TakeReads() == vector<pair<idx_t, idx_t>> {{2 * BLOCK_SIZE, 50}});
+	REQUIRE(recording_fs->TakeReads() == vector<FileRange> {{2 * BLOCK_SIZE, 50}});
 
 	REQUIRE(handle->Read(10, FILE_SIZE).GetHandles().empty());
 	REQUIRE(recording_fs->TakeReads().empty());
@@ -691,7 +893,8 @@ TEST_CASE("Disabled external file cache does not insert into ObjectCache", "[ext
 	EFCTestFileGuard test_file("test_efc_disabled.bin", content);
 
 	auto tracking_fs = make_uniq<EFCTrackingFileSystem>();
-	CachingFileSystem cfs(*tracking_fs, db_instance);
+	BoundFileSystem cfs_bound(*tracking_fs, db.instance->GetContext());
+	CachingFileSystem cfs(cfs_bound, db_instance);
 
 	// Disable the cache.
 	cache.SetEnabled(false);
@@ -700,7 +903,8 @@ TEST_CASE("Disabled external file cache does not insert into ObjectCache", "[ext
 
 	// Open and fully read the file with caching disabled.
 	{
-		auto handle = cfs.OpenFile(MakeTestOpenFileInfo(test_file.GetPath()), FileFlags::FILE_FLAGS_READ);
+		auto handle = cfs.OpenFile(db.instance->GetContext(), MakeTestOpenFileInfo(test_file.GetPath()),
+		                           FileFlags::FILE_FLAGS_READ);
 		REQUIRE(ReadFull(*handle, FILE_SIZE) == content);
 	}
 
@@ -711,7 +915,8 @@ TEST_CASE("Disabled external file cache does not insert into ObjectCache", "[ext
 	// When cache enabled, opening and reading the file does populate the map.
 	cache.SetEnabled(true);
 	{
-		auto handle = cfs.OpenFile(MakeTestOpenFileInfo(test_file.GetPath()), FileFlags::FILE_FLAGS_READ);
+		auto handle = cfs.OpenFile(db.instance->GetContext(), MakeTestOpenFileInfo(test_file.GetPath()),
+		                           FileFlags::FILE_FLAGS_READ);
 		REQUIRE(ReadFull(*handle, FILE_SIZE) == content);
 	}
 	REQUIRE(cache.GetCachedFileCount() == 1);
@@ -727,8 +932,11 @@ TEST_CASE("Sequential read preserves its position when the cache is disabled", "
 	const string second_block(block_size, 'B');
 	EFCTestFileGuard test_file("test_efc_disabled_sequential_position.bin", first_block + second_block);
 
-	CachingFileSystem cfs(*tracking_fs, *db.instance);
-	auto handle = cfs.OpenFile(MakeTestOpenFileInfo(test_file.GetPath()), FileFlags::FILE_FLAGS_READ);
+	BoundFileSystem cfs_bound(*tracking_fs, db.instance->GetContext());
+
+	CachingFileSystem cfs(cfs_bound, *db.instance);
+	auto handle =
+	    cfs.OpenFile(db.instance->GetContext(), MakeTestOpenFileInfo(test_file.GetPath()), FileFlags::FILE_FLAGS_READ);
 	REQUIRE(ReadSequential(*handle, block_size) == first_block);
 	REQUIRE(CountCachedBlocks(cache) == 1);
 
@@ -746,9 +954,11 @@ TEST_CASE("Re-enabled external file cache refreshes live handle metadata", "[ext
 	EFCTestFileGuard test_file("test_efc_reenabled_live_handle_metadata.bin", content_a);
 
 	auto tracking_fs = make_uniq<EFCTrackingFileSystem>();
-	CachingFileSystem cfs(*tracking_fs, db_instance);
+	BoundFileSystem cfs_bound(*tracking_fs, db.instance->GetContext());
+	CachingFileSystem cfs(cfs_bound, db_instance);
 
-	auto handle = cfs.OpenFile(MakeTestOpenFileInfo(test_file.GetPath()), FileFlags::FILE_FLAGS_READ);
+	auto handle =
+	    cfs.OpenFile(db.instance->GetContext(), MakeTestOpenFileInfo(test_file.GetPath()), FileFlags::FILE_FLAGS_READ);
 	REQUIRE(handle->GetFileSize() == content_a.size());
 	REQUIRE(cache.GetCachedFileCount() == 1);
 
@@ -770,7 +980,8 @@ TEST_CASE("Concurrent SET and Read do not corrupt data or cache state", "[extern
 	EFCTestFileGuard test_file("test_efc_set_vs_read.bin", content);
 
 	auto tracking_fs = make_uniq<EFCTrackingFileSystem>();
-	CachingFileSystem cfs(*tracking_fs, db_instance);
+	BoundFileSystem cfs_bound(*tracking_fs, db.instance->GetContext());
+	CachingFileSystem cfs(cfs_bound, db_instance);
 
 	constexpr idx_t READER_COUNT = 4;
 	constexpr idx_t SETTER_COUNT = 2;
@@ -796,7 +1007,8 @@ TEST_CASE("Concurrent SET and Read do not corrupt data or cache state", "[extern
 
 	for (idx_t r = 0; r < READER_COUNT; r++) {
 		threads.emplace_back([&, r]() {
-			auto handle = cfs.OpenFile(MakeTestOpenFileInfo(test_file.GetPath()), FileFlags::FILE_FLAGS_READ);
+			auto handle = cfs.OpenFile(db.instance->GetContext(), MakeTestOpenFileInfo(test_file.GetPath()),
+			                           FileFlags::FILE_FLAGS_READ);
 			idx_t i = r;
 			while (!stop.load()) {
 				const auto &fx = FIXTURES[i % FIXTURES.size()];
@@ -836,15 +1048,18 @@ TEST_CASE("Concurrent SET and Read do not corrupt data or cache state", "[extern
 	}
 
 	REQUIRE(total_cached_bytes <= FILE_SIZE);
-	auto handle = cfs.OpenFile(MakeTestOpenFileInfo(test_file.GetPath()), FileFlags::FILE_FLAGS_READ);
+	auto handle =
+	    cfs.OpenFile(db.instance->GetContext(), MakeTestOpenFileInfo(test_file.GetPath()), FileFlags::FILE_FLAGS_READ);
 	REQUIRE(ReadFull(*handle, FILE_SIZE) == content);
 }
 
 TEST_CASE("Disabling external file cache clears ObjectCache sentinels", "[external_file_cache]") {
+	const bool keep_lazy_handle = GENERATE(false, true);
 	DuckDB db = MakeCacheLocalFilesDB();
 	auto &db_instance = *db.instance;
 	auto tracking_fs = make_uniq<EFCTrackingFileSystem>();
-	CachingFileSystem cfs(*tracking_fs, db_instance);
+	BoundFileSystem cfs_bound(*tracking_fs, db.instance->GetContext());
+	CachingFileSystem cfs(cfs_bound, db_instance);
 	auto &cache = db_instance.GetExternalFileCache();
 	auto &object_cache = db_instance.GetObjectCache();
 
@@ -853,12 +1068,20 @@ TEST_CASE("Disabling external file cache clears ObjectCache sentinels", "[extern
 	EFCTestFileGuard test_file("test_efc_object_cache_disable.bin", content);
 
 	{
-		auto handle = cfs.OpenFile(MakeTestOpenFileInfo(test_file.GetPath()), FileFlags::FILE_FLAGS_READ);
+		auto handle = cfs.OpenFile(db.instance->GetContext(), MakeTestOpenFileInfo(test_file.GetPath()),
+		                           FileFlags::FILE_FLAGS_READ);
 		REQUIRE(ReadFull(*handle, block_size) == content);
 	}
 
 	REQUIRE(CountCachedBlocks(cache) == 1);
 	REQUIRE(object_cache.GetCurrentMemory() > 0);
+
+	unique_ptr<CachingFileHandle> handle;
+	if (keep_lazy_handle) {
+		handle = cfs.OpenFile(db.instance->GetContext(), MakeTestOpenFileInfo(test_file.GetPath()),
+		                      FileFlags::FILE_FLAGS_READ);
+		REQUIRE(handle->GetFileSize() == block_size);
+	}
 
 	cache.SetEnabled(false);
 	REQUIRE(CountCachedBlocks(cache) == 0);
@@ -866,7 +1089,17 @@ TEST_CASE("Disabling external file cache clears ObjectCache sentinels", "[extern
 	REQUIRE(object_cache.GetCurrentMemory() == 0);
 
 	cache.SetEnabled(true);
-	auto handle = cfs.OpenFile(MakeTestOpenFileInfo(test_file.GetPath()), FileFlags::FILE_FLAGS_READ);
+	SECTION("replacement has no blocks") {
+	}
+	SECTION("replacement metadata is uninitialized despite having block placeholders") {
+		auto replacement = cache.GetOrCreateCachedFile(test_file.GetPath());
+		cache.AcquireBlocks(*replacement, 0, block_size, block_size);
+	}
+	if (!handle) {
+		handle = cfs.OpenFile(db.instance->GetContext(), MakeTestOpenFileInfo(test_file.GetPath()),
+		                      FileFlags::FILE_FLAGS_READ);
+	}
+	REQUIRE(handle->GetFileSize() == block_size);
 	REQUIRE(ReadFull(*handle, block_size) == content);
 	REQUIRE(CountCachedBlocks(cache) == 1);
 	REQUIRE(cache.GetCachedFileCount() == 1);
@@ -876,7 +1109,8 @@ TEST_CASE("Entry evicted while referenced allows re-creation of the same path", 
 	DuckDB db = MakeCacheLocalFilesDB();
 	auto &db_instance = *db.instance;
 	auto tracking_fs = make_uniq<EFCTrackingFileSystem>();
-	CachingFileSystem cfs(*tracking_fs, db_instance);
+	BoundFileSystem cfs_bound(*tracking_fs, db.instance->GetContext());
+	CachingFileSystem cfs(cfs_bound, db_instance);
 	auto &cache = db_instance.GetExternalFileCache();
 	auto &object_cache = db_instance.GetObjectCache();
 
@@ -885,7 +1119,8 @@ TEST_CASE("Entry evicted while referenced allows re-creation of the same path", 
 	EFCTestFileGuard test_file("test_efc_evict_referenced_entry.bin", content);
 
 	{
-		auto handle = cfs.OpenFile(MakeTestOpenFileInfo(test_file.GetPath()), FileFlags::FILE_FLAGS_READ);
+		auto handle = cfs.OpenFile(db.instance->GetContext(), MakeTestOpenFileInfo(test_file.GetPath()),
+		                           FileFlags::FILE_FLAGS_READ);
 		REQUIRE(ReadFull(*handle, content.size()) == content);
 	}
 	REQUIRE(cache.GetCachedFileCount() == 1);
@@ -897,7 +1132,8 @@ TEST_CASE("Entry evicted while referenced allows re-creation of the same path", 
 	REQUIRE(cache.GetCachedFileCount() == 1);
 
 	{
-		auto handle = cfs.OpenFile(MakeTestOpenFileInfo(test_file.GetPath()), FileFlags::FILE_FLAGS_READ);
+		auto handle = cfs.OpenFile(db.instance->GetContext(), MakeTestOpenFileInfo(test_file.GetPath()),
+		                           FileFlags::FILE_FLAGS_READ);
 		REQUIRE(ReadFull(*handle, content.size()) == content);
 	}
 	REQUIRE(cache.GetCachedFileCount() == 1);
@@ -910,7 +1146,8 @@ TEST_CASE("Failed CachingFileHandle construction leaves evictable cached file en
 	DuckDB db = MakeCacheLocalFilesDB();
 	auto &db_instance = *db.instance;
 	auto tracking_fs = make_uniq<EFCTrackingFileSystem>();
-	CachingFileSystem cfs(*tracking_fs, db_instance);
+	BoundFileSystem cfs_bound(*tracking_fs, db.instance->GetContext());
+	CachingFileSystem cfs(cfs_bound, db_instance);
 	auto &cache = db_instance.GetExternalFileCache();
 
 	auto &local_fs = TestLocalFileSystem();
@@ -919,15 +1156,18 @@ TEST_CASE("Failed CachingFileHandle construction leaves evictable cached file en
 	local_fs.TryRemoveFile(missing_a);
 	local_fs.TryRemoveFile(missing_b);
 
-	REQUIRE_THROWS(cfs.OpenFile(MakeTestOpenFileInfo(missing_a), FileFlags::FILE_FLAGS_READ));
-	REQUIRE_THROWS(cfs.OpenFile(MakeTestOpenFileInfo(missing_b), FileFlags::FILE_FLAGS_READ));
+	REQUIRE_THROWS(
+	    cfs.OpenFile(db.instance->GetContext(), MakeTestOpenFileInfo(missing_a), FileFlags::FILE_FLAGS_READ));
+	REQUIRE_THROWS(
+	    cfs.OpenFile(db.instance->GetContext(), MakeTestOpenFileInfo(missing_b), FileFlags::FILE_FLAGS_READ));
 
 	REQUIRE(cache.GetCachedFileCount() == 2);
 
 	const auto content = MakeTestContent(cache.GetCacheMaxBlockSize(missing_a));
 	WriteTestContent(missing_a, content);
 	{
-		auto handle = cfs.OpenFile(MakeTestOpenFileInfo(missing_a), FileFlags::FILE_FLAGS_READ);
+		auto handle =
+		    cfs.OpenFile(db.instance->GetContext(), MakeTestOpenFileInfo(missing_a), FileFlags::FILE_FLAGS_READ);
 		REQUIRE(ReadFull(*handle, content.size()) == content);
 	}
 	REQUIRE(cache.GetCachedFileCount() == 2);
@@ -949,18 +1189,21 @@ TEST_CASE("File with freshness deadline but no validators is cached and reused",
 	const string content_b(BLOCK_SIZE, 'B'); // same size as content_a
 	EFCTestFileGuard test_file("test_efc_freshness_reuse.bin", content_a);
 
-	CachingFileSystem cfs(*fresh_fs, db_instance);
+	BoundFileSystem cfs_bound(*fresh_fs, db.instance->GetContext());
+
+	CachingFileSystem cfs(cfs_bound, db_instance);
 
 	// First read populates the cache.
 	{
-		auto handle = cfs.OpenFile(MakeValidatingOpenFileInfo(test_file.GetPath()), FileFlags::FILE_FLAGS_READ);
+		auto handle = cfs.OpenFile(db.instance->GetContext(), MakeValidatingOpenFileInfo(test_file.GetPath()),
+		                           FileFlags::FILE_FLAGS_READ);
 		REQUIRE(ReadFull(*handle, BLOCK_SIZE) == content_a);
 	}
 	REQUIRE(CountCachedBlocks(cache) == 1);
 	auto cached_file = cache.GetOrCreateCachedFile(test_file.GetPath());
 	optional<timestamp_t> original_valid_until;
 	{
-		annotated_lock_guard<annotated_mutex> guard(cached_file->meta_lock);
+		annotated_lock_guard<annotated_shared_mutex> guard(cached_file->meta_lock);
 		original_valid_until = cached_file->validation_info.cache_valid_until;
 	}
 
@@ -969,12 +1212,13 @@ TEST_CASE("File with freshness deadline but no validators is cached and reused",
 	WriteTestContent(test_file.GetPath(), content_b);
 	fresh_fs->max_age_micros *= 2;
 	{
-		auto handle = cfs.OpenFile(MakeValidatingOpenFileInfo(test_file.GetPath()), FileFlags::FILE_FLAGS_READ);
+		auto handle = cfs.OpenFile(db.instance->GetContext(), MakeValidatingOpenFileInfo(test_file.GetPath()),
+		                           FileFlags::FILE_FLAGS_READ);
 		REQUIRE(ReadFull(*handle, BLOCK_SIZE) == content_a);
 	}
 	REQUIRE(CountCachedBlocks(cache) == 1);
 	{
-		annotated_lock_guard<annotated_mutex> guard(cached_file->meta_lock);
+		annotated_lock_guard<annotated_shared_mutex> guard(cached_file->meta_lock);
 		REQUIRE(cached_file->validation_info.cache_valid_until == original_valid_until);
 	}
 }
@@ -992,36 +1236,41 @@ TEST_CASE("NO_VALIDATION retains and enforces the initial freshness deadline", "
 	const string content_c(BLOCK_SIZE, 'C');
 	EFCTestFileGuard test_file("test_efc_no_validation_freshness.bin", content_a);
 
-	CachingFileSystem cfs(*fresh_fs, db_instance);
+	BoundFileSystem cfs_bound(*fresh_fs, db.instance->GetContext());
+
+	CachingFileSystem cfs(cfs_bound, db_instance);
 	{
-		auto handle = cfs.OpenFile(MakeTestOpenFileInfo(test_file.GetPath()), FileFlags::FILE_FLAGS_READ);
+		auto handle = cfs.OpenFile(db.instance->GetContext(), MakeTestOpenFileInfo(test_file.GetPath()),
+		                           FileFlags::FILE_FLAGS_READ);
 		REQUIRE(ReadFull(*handle, BLOCK_SIZE) == content_a);
 	}
 
 	auto cached_file = cache.GetOrCreateCachedFile(test_file.GetPath());
 	const auto expired_deadline = timestamp_t(0);
 	{
-		annotated_lock_guard<annotated_mutex> guard(cached_file->meta_lock);
+		annotated_lock_guard<annotated_shared_mutex> guard(cached_file->meta_lock);
 		REQUIRE(cached_file->validation_info.cache_valid_until != nullopt);
 		cached_file->validation_info.cache_valid_until = expired_deadline;
 	}
 
 	WriteTestContent(test_file.GetPath(), content_b);
 	{
-		auto handle = cfs.OpenFile(MakeTestOpenFileInfo(test_file.GetPath()), FileFlags::FILE_FLAGS_READ);
+		auto handle = cfs.OpenFile(db.instance->GetContext(), MakeTestOpenFileInfo(test_file.GetPath()),
+		                           FileFlags::FILE_FLAGS_READ);
 		REQUIRE(ReadFull(*handle, BLOCK_SIZE) == content_b);
 	}
 
 	// Validate cache metadata.
 	{
-		annotated_lock_guard<annotated_mutex> guard(cached_file->meta_lock);
+		annotated_lock_guard<annotated_shared_mutex> guard(cached_file->meta_lock);
 		REQUIRE(cached_file->validation_info.cache_valid_until != nullopt);
 		REQUIRE(*cached_file->validation_info.cache_valid_until != expired_deadline);
 	}
 
 	// The refreshed metadata allows the current file contents to be cached again.
 	{
-		auto handle = cfs.OpenFile(MakeTestOpenFileInfo(test_file.GetPath()), FileFlags::FILE_FLAGS_READ);
+		auto handle = cfs.OpenFile(db.instance->GetContext(), MakeTestOpenFileInfo(test_file.GetPath()),
+		                           FileFlags::FILE_FLAGS_READ);
 		REQUIRE(ReadFull(*handle, BLOCK_SIZE) == content_b);
 	}
 	REQUIRE(CountCachedBlocks(cache) == 1);
@@ -1029,7 +1278,8 @@ TEST_CASE("NO_VALIDATION retains and enforces the initial freshness deadline", "
 	// NO_VALIDATION reuses the refreshed cache while its new deadline is fresh.
 	WriteTestContent(test_file.GetPath(), content_c);
 	{
-		auto handle = cfs.OpenFile(MakeTestOpenFileInfo(test_file.GetPath()), FileFlags::FILE_FLAGS_READ);
+		auto handle = cfs.OpenFile(db.instance->GetContext(), MakeTestOpenFileInfo(test_file.GetPath()),
+		                           FileFlags::FILE_FLAGS_READ);
 		REQUIRE(ReadFull(*handle, BLOCK_SIZE) == content_b);
 	}
 }
@@ -1046,10 +1296,13 @@ TEST_CASE("File with freshness deadline is invalidated when the file size change
 	const string content_b(BLOCK_SIZE * 2, 'B');
 	EFCTestFileGuard test_file("test_efc_freshness_size_change.bin", content_a);
 
-	CachingFileSystem cfs(*fresh_fs, db_instance);
+	BoundFileSystem cfs_bound(*fresh_fs, db.instance->GetContext());
+
+	CachingFileSystem cfs(cfs_bound, db_instance);
 
 	{
-		auto handle = cfs.OpenFile(MakeValidatingOpenFileInfo(test_file.GetPath()), FileFlags::FILE_FLAGS_READ);
+		auto handle = cfs.OpenFile(db.instance->GetContext(), MakeValidatingOpenFileInfo(test_file.GetPath()),
+		                           FileFlags::FILE_FLAGS_READ);
 		REQUIRE(ReadFull(*handle, BLOCK_SIZE) == content_a);
 	}
 	REQUIRE(CountCachedBlocks(cache) == 1);
@@ -1057,7 +1310,8 @@ TEST_CASE("File with freshness deadline is invalidated when the file size change
 	// Overwrite with larger content: the size mismatch invalidates the cache despite the freshness deadline.
 	WriteTestContent(test_file.GetPath(), content_b);
 	{
-		auto handle = cfs.OpenFile(MakeValidatingOpenFileInfo(test_file.GetPath()), FileFlags::FILE_FLAGS_READ);
+		auto handle = cfs.OpenFile(db.instance->GetContext(), MakeValidatingOpenFileInfo(test_file.GetPath()),
+		                           FileFlags::FILE_FLAGS_READ);
 		REQUIRE(handle->GetFileSize() == content_b.size());
 		REQUIRE(ReadFull(*handle, content_b.size()) == content_b);
 	}
@@ -1076,13 +1330,16 @@ TEST_CASE("Long-lived handle does not use cache after the freshness deadline", "
 	const string content_b(BLOCK_SIZE, 'B');
 	EFCTestFileGuard test_file("test_efc_freshness_long_lived_handle.bin", content_a);
 
-	CachingFileSystem cfs(*fresh_fs, db_instance);
-	auto handle = cfs.OpenFile(MakeValidatingOpenFileInfo(test_file.GetPath()), FileFlags::FILE_FLAGS_READ);
+	BoundFileSystem cfs_bound(*fresh_fs, db.instance->GetContext());
+
+	CachingFileSystem cfs(cfs_bound, db_instance);
+	auto handle = cfs.OpenFile(db.instance->GetContext(), MakeValidatingOpenFileInfo(test_file.GetPath()),
+	                           FileFlags::FILE_FLAGS_READ);
 	REQUIRE(ReadFull(*handle, BLOCK_SIZE) == content_a);
 
 	auto cached_file = cache.GetOrCreateCachedFile(test_file.GetPath());
 	{
-		annotated_lock_guard<annotated_mutex> guard(cached_file->meta_lock);
+		annotated_lock_guard<annotated_shared_mutex> guard(cached_file->meta_lock);
 		cached_file->validation_info.cache_valid_until = timestamp_t(Timestamp::GetCurrentTimestamp().value - 1);
 	}
 
@@ -1101,14 +1358,17 @@ TEST_CASE("Long-lived handle with validators stops using cache after the freshne
 	const string content_b(block_size, 'B');
 	EFCTestFileGuard test_file("test_efc_validator_freshness_long_lived_handle.bin", content_a);
 
-	CachingFileSystem cfs(*validating_fs, *db.instance);
-	auto handle = cfs.OpenFile(MakeValidatingOpenFileInfo(test_file.GetPath()), FileFlags::FILE_FLAGS_READ);
+	BoundFileSystem cfs_bound(*validating_fs, db.instance->GetContext());
+
+	CachingFileSystem cfs(cfs_bound, *db.instance);
+	auto handle = cfs.OpenFile(db.instance->GetContext(), MakeValidatingOpenFileInfo(test_file.GetPath()),
+	                           FileFlags::FILE_FLAGS_READ);
 	REQUIRE(ReadFull(*handle, block_size) == content_a);
 	REQUIRE(validating_fs->stats_count == 1);
 
 	auto cached_file = cache.GetOrCreateCachedFile(test_file.GetPath());
 	{
-		annotated_lock_guard<annotated_mutex> guard(cached_file->meta_lock);
+		annotated_lock_guard<annotated_shared_mutex> guard(cached_file->meta_lock);
 		cached_file->validation_info.cache_valid_until = timestamp_t(Timestamp::GetCurrentTimestamp().value - 1);
 	}
 	WriteTestContent(test_file.GetPath(), content_b);
@@ -1126,10 +1386,12 @@ TEST_CASE("File marked as not cacheable does not retain cached blocks", "[extern
 	const string content_a(block_size, 'A');
 	const string content_b(block_size, 'B');
 	EFCTestFileGuard test_file("test_efc_no_store.bin", content_a);
-	CachingFileSystem cfs(*policy_fs, *db.instance);
+	BoundFileSystem cfs_bound(*policy_fs, db.instance->GetContext());
+	CachingFileSystem cfs(cfs_bound, *db.instance);
 
 	{
-		auto handle = cfs.OpenFile(MakeValidatingOpenFileInfo(test_file.GetPath()), FileFlags::FILE_FLAGS_READ);
+		auto handle = cfs.OpenFile(db.instance->GetContext(), MakeValidatingOpenFileInfo(test_file.GetPath()),
+		                           FileFlags::FILE_FLAGS_READ);
 		REQUIRE(ReadFull(*handle, block_size) == content_a);
 	}
 	REQUIRE(CountCachedBlocks(cache) == 1);
@@ -1138,7 +1400,8 @@ TEST_CASE("File marked as not cacheable does not retain cached blocks", "[extern
 	policy_fs->cache_valid_until = timestamp_t::ninfinity();
 	policy_fs->version_tag = "v2";
 	{
-		auto handle = cfs.OpenFile(MakeValidatingOpenFileInfo(test_file.GetPath()), FileFlags::FILE_FLAGS_READ);
+		auto handle = cfs.OpenFile(db.instance->GetContext(), MakeValidatingOpenFileInfo(test_file.GetPath()),
+		                           FileFlags::FILE_FLAGS_READ);
 		REQUIRE(ReadFull(*handle, block_size) == content_b);
 	}
 	REQUIRE(CountCachedBlocks(cache) == 0);
@@ -1154,17 +1417,20 @@ TEST_CASE("Explicit cache reuse prohibition is honored under NO_VALIDATION", "[e
 	const string content_a(block_size, 'A');
 	const string content_b(block_size, 'B');
 	EFCTestFileGuard test_file("test_efc_no_reuse_no_validation.bin", content_a);
-	CachingFileSystem cfs(*policy_fs, *db.instance);
+	BoundFileSystem cfs_bound(*policy_fs, db.instance->GetContext());
+	CachingFileSystem cfs(cfs_bound, *db.instance);
 
 	{
-		auto handle = cfs.OpenFile(MakeTestOpenFileInfo(test_file.GetPath()), FileFlags::FILE_FLAGS_READ);
+		auto handle = cfs.OpenFile(db.instance->GetContext(), MakeTestOpenFileInfo(test_file.GetPath()),
+		                           FileFlags::FILE_FLAGS_READ);
 		REQUIRE(ReadFull(*handle, block_size) == content_a);
 	}
 	REQUIRE(CountCachedBlocks(cache) == 0);
 
 	WriteTestContent(test_file.GetPath(), content_b);
 	{
-		auto handle = cfs.OpenFile(MakeTestOpenFileInfo(test_file.GetPath()), FileFlags::FILE_FLAGS_READ);
+		auto handle = cfs.OpenFile(db.instance->GetContext(), MakeTestOpenFileInfo(test_file.GetPath()),
+		                           FileFlags::FILE_FLAGS_READ);
 		REQUIRE(ReadFull(*handle, block_size) == content_b);
 	}
 	REQUIRE(CountCachedBlocks(cache) == 0);
@@ -1183,19 +1449,94 @@ TEST_CASE("Expired freshness deadline is not served from cache", "[external_file
 	const string content_b(BLOCK_SIZE, 'B'); // same size as content_a
 	EFCTestFileGuard test_file("test_efc_freshness_expired.bin", content_a);
 
-	CachingFileSystem cfs(*fresh_fs, db_instance);
+	BoundFileSystem cfs_bound(*fresh_fs, db.instance->GetContext());
+
+	CachingFileSystem cfs(cfs_bound, db_instance);
 
 	{
-		auto handle = cfs.OpenFile(MakeValidatingOpenFileInfo(test_file.GetPath()), FileFlags::FILE_FLAGS_READ);
+		auto handle = cfs.OpenFile(db.instance->GetContext(), MakeValidatingOpenFileInfo(test_file.GetPath()),
+		                           FileFlags::FILE_FLAGS_READ);
 		REQUIRE(ReadFull(*handle, BLOCK_SIZE) == content_a);
 	}
 
 	// Overwrite with same-size content: the expired deadline prevents serving stale cached data.
 	WriteTestContent(test_file.GetPath(), content_b);
 	{
-		auto handle = cfs.OpenFile(MakeValidatingOpenFileInfo(test_file.GetPath()), FileFlags::FILE_FLAGS_READ);
+		auto handle = cfs.OpenFile(db.instance->GetContext(), MakeValidatingOpenFileInfo(test_file.GetPath()),
+		                           FileFlags::FILE_FLAGS_READ);
 		REQUIRE(ReadFull(*handle, BLOCK_SIZE) == content_b);
 	}
+}
+
+TEST_CASE("Cache-only reads do not undo a renewed freshness deadline", "[external_file_cache]") {
+	DuckDB db = MakeCacheLocalFilesDB();
+	CachePolicyFileSystem fs;
+	BoundFileSystem bound(fs, db.instance->GetContext());
+	CachingFileSystem cfs(bound, *db.instance);
+	const string content(4096, 'x');
+	EFCTestFileGuard file("test_efc_renewed_deadline.bin", content);
+	fs.cache_valid_until = timestamp_t(Timestamp::GetCurrentTimestamp().value + 60LL * 1000000);
+	auto initial =
+	    cfs.OpenFile(db.instance->GetContext(), MakeValidatingOpenFileInfo(file.GetPath()), FileFlags::FILE_FLAGS_READ);
+	REQUIRE(ReadFull(*initial, content.size()) == content);
+	auto lazy =
+	    cfs.OpenFile(db.instance->GetContext(), MakeTestOpenFileInfo(file.GetPath()), FileFlags::FILE_FLAGS_READ);
+
+	fs.cache_valid_until = timestamp_t(fs.cache_valid_until.value + 60LL * 1000000);
+	auto renewed =
+	    cfs.OpenFile(db.instance->GetContext(), MakeValidatingOpenFileInfo(file.GetPath()), FileFlags::FILE_FLAGS_READ);
+	REQUIRE(lazy->TryReadResident(content.size(), 0));
+	REQUIRE(ReadFull(*lazy, content.size()) == content);
+	auto cached = db.instance->GetExternalFileCache().GetOrCreateCachedFile(file.GetPath());
+	annotated_lock_guard<annotated_shared_mutex> guard(cached->meta_lock);
+	REQUIRE(cached->validation_info.cache_valid_until);
+	REQUIRE(*cached->validation_info.cache_valid_until == fs.cache_valid_until);
+	REQUIRE(fs.stats_count == 2);
+}
+
+TEST_CASE("Resident reads defer validator and deadline reconciliation to the ordinary path", "[external_file_cache]") {
+	const bool change_version = GENERATE(false, true);
+	DuckDB db = MakeCacheLocalFilesDB();
+	CachePolicyFileSystem fs;
+	BoundFileSystem bound(fs, db.instance->GetContext());
+	CachingFileSystem cfs(bound, *db.instance);
+	const string content(4096, 'x');
+	EFCTestFileGuard file("test_efc_resident_reconciliation.bin", content);
+	const auto initial_deadline = timestamp_t(Timestamp::GetCurrentTimestamp().value + 60LL * 1000000);
+	fs.cache_valid_until = initial_deadline;
+	auto initial =
+	    cfs.OpenFile(db.instance->GetContext(), MakeValidatingOpenFileInfo(file.GetPath()), FileFlags::FILE_FLAGS_READ);
+	REQUIRE(ReadFull(*initial, content.size()) == content);
+
+	fs.cache_valid_until = timestamp_t(initial_deadline.value + 60LL * 1000000);
+	if (change_version) {
+		fs.version_tag = "v2";
+	}
+	auto renewed =
+	    cfs.OpenFile(db.instance->GetContext(), MakeValidatingOpenFileInfo(file.GetPath()), FileFlags::FILE_FLAGS_READ);
+	REQUIRE(ReadFull(*renewed, content.size()) == content);
+	REQUIRE(renewed->TryReadResident(content.size(), 0));
+	REQUIRE_FALSE(initial->TryReadResident(content.size(), 0));
+
+	auto &cache = db.instance->GetExternalFileCache();
+	auto cached = cache.GetOrCreateCachedFile(file.GetPath());
+	{
+		annotated_lock_guard<annotated_shared_mutex> guard(cached->meta_lock);
+		REQUIRE(cached->validation_info.version_tag == fs.version_tag);
+		REQUIRE(cached->validation_info.cache_valid_until == optional<timestamp_t>(fs.cache_valid_until));
+	}
+	REQUIRE(CountCachedBlocks(cache) == 1);
+	REQUIRE(fs.stats_count == 2);
+
+	// A failed resident attempt leaves the normal read to apply its policy.
+	REQUIRE(ReadFull(*initial, content.size()) == content);
+	{
+		annotated_lock_guard<annotated_shared_mutex> guard(cached->meta_lock);
+		REQUIRE(cached->validation_info.version_tag == "v1");
+		REQUIRE(cached->validation_info.cache_valid_until == optional<timestamp_t>(initial_deadline));
+	}
+	REQUIRE(CountCachedBlocks(cache) == (change_version ? 0 : 1));
+	REQUIRE(fs.stats_count == 2);
 }
 
 TEST_CASE("Waiter on a loading block refetches when the response prohibits sharing", "[external_file_cache]") {
@@ -1206,11 +1547,14 @@ TEST_CASE("Waiter on a loading block refetches when the response prohibits shari
 	const idx_t block_size = cache.GetCacheMaxBlockSize(TestDirectoryPath());
 	const string content(block_size, 'A');
 	EFCTestFileGuard test_file("test_efc_loading_waiter.bin", content);
-	CachingFileSystem cfs(*policy_fs, *db.instance);
+	BoundFileSystem cfs_bound(*policy_fs, db.instance->GetContext());
+	CachingFileSystem cfs(cfs_bound, *db.instance);
 
 	// Open both handles while the policy still allows sharing.
-	auto handle_a = cfs.OpenFile(MakeValidatingOpenFileInfo(test_file.GetPath()), FileFlags::FILE_FLAGS_READ);
-	auto handle_b = cfs.OpenFile(MakeValidatingOpenFileInfo(test_file.GetPath()), FileFlags::FILE_FLAGS_READ);
+	auto handle_a = cfs.OpenFile(db.instance->GetContext(), MakeValidatingOpenFileInfo(test_file.GetPath()),
+	                             FileFlags::FILE_FLAGS_READ);
+	auto handle_b = cfs.OpenFile(db.instance->GetContext(), MakeValidatingOpenFileInfo(test_file.GetPath()),
+	                             FileFlags::FILE_FLAGS_READ);
 
 	// Content responses prohibit reuse, and hang until released.
 	policy_fs->cache_valid_until = timestamp_t::ninfinity();
@@ -1221,6 +1565,7 @@ TEST_CASE("Waiter on a loading block refetches when the response prohibits shari
 	std::thread reader_a([&]() { result_a = ReadFull(*handle_a, block_size); });
 	// Once reader A's fetch is in flight, the block is LOADING, so reader B waits on it.
 	policy_fs->WaitForReadCount(1);
+	const bool resident_while_loading = bool(handle_b->TryReadResident(block_size, 0));
 
 	annotated_mutex reader_b_lock;
 	std::condition_variable reader_b_started;
@@ -1241,6 +1586,7 @@ TEST_CASE("Waiter on a loading block refetches when the response prohibits shari
 
 	reader_a.join();
 	reader_b.join();
+	REQUIRE_FALSE(resident_while_loading);
 	REQUIRE(result_a == content);
 	REQUIRE(result_b == content);
 	// Reader B must not consume reader A's response: each reader issues its own request.
@@ -1249,6 +1595,7 @@ TEST_CASE("Waiter on a loading block refetches when the response prohibits shari
 }
 
 TEST_CASE("An evicted block held by an in-flight read is fetched once", "[external_file_cache]") {
+	const bool resident_prefix = GENERATE(false, true);
 	DuckDB db = MakeCacheLocalFilesDB();
 	Connection con(db);
 	REQUIRE(!con.Query("SET threads=1")->HasError());
@@ -1261,29 +1608,55 @@ TEST_CASE("An evicted block held by an in-flight read is fetched once", "[extern
 	auto content = MakeTestContent(BLOCK_SIZE * 3);
 	EFCTestFileGuard test_file("test_efc_held_evicted_block.bin", content);
 	auto blocking_fs = make_uniq<LocationBlockingFileSystem>();
-	CachingFileSystem cfs(*blocking_fs, *db.instance);
-	auto handle_a = cfs.OpenFile(MakeTestOpenFileInfo(test_file.GetPath()), ReaderSizedFlags());
-	auto handle_b = cfs.OpenFile(MakeTestOpenFileInfo(test_file.GetPath()), FileFlags::FILE_FLAGS_READ);
+	BoundFileSystem cfs_bound(*blocking_fs, db.instance->GetContext());
+	CachingFileSystem cfs(cfs_bound, *db.instance);
+	auto handle_a =
+	    cfs.OpenFile(db.instance->GetContext(), MakeTestOpenFileInfo(test_file.GetPath()), ReaderSizedFlags());
+	auto handle_b =
+	    cfs.OpenFile(db.instance->GetContext(), MakeTestOpenFileInfo(test_file.GetPath()), FileFlags::FILE_FLAGS_READ);
 
 	REQUIRE(ReadFull(*handle_b, 100, BLOCK_SIZE) == content.substr(BLOCK_SIZE, 100));
-	REQUIRE(blocking_fs->TakeReads() == vector<pair<idx_t, idx_t>> {{BLOCK_SIZE, BLOCK_SIZE}});
+	REQUIRE(blocking_fs->TakeReads() == vector<FileRange> {{BLOCK_SIZE, BLOCK_SIZE}});
+
+	const idx_t read_start = BLOCK_SIZE - SMALL_READ * (resident_prefix ? 2 : 1);
+	const idx_t read_size = BLOCK_SIZE + 100 - read_start;
+	if (resident_prefix) {
+		REQUIRE(ReadFull(*handle_a, SMALL_READ, read_start) == content.substr(read_start, SMALL_READ));
+		REQUIRE(blocking_fs->TakeReads() == vector<FileRange> {{read_start, SMALL_READ}});
+	}
 
 	blocking_fs->BlockReadsAt(BLOCK_SIZE - SMALL_READ);
 	string result_a;
-	std::thread reader_a([&]() { result_a = ReadFull(*handle_a, SMALL_READ + 100, BLOCK_SIZE - SMALL_READ); });
+	std::thread reader_a([&]() { result_a = ReadFull(*handle_a, read_size, read_start); });
 	blocking_fs->WaitForBlockedRead();
+	auto cached_file = db.instance->GetExternalFileCache().GetOrCreateCachedFile(test_file.GetPath());
+	auto blocks = db.instance->GetExternalFileCache().AcquireBlocks(*cached_file, read_start, read_size, BLOCK_SIZE);
+	auto prefix_readers = [&]() {
+		if (!resident_prefix) {
+			return 0;
+		}
+		annotated_lock_guard<annotated_mutex> guard(blocks[0]->mtx);
+		return blocks[0]->block_handle->GetMemory().GetReaders();
+	};
+	const auto readers_before = prefix_readers();
+	const bool resident_while_loading = bool(handle_a->TryReadResident(read_size, read_start));
+	const auto readers_after = prefix_readers();
+	blocks.clear();
 	auto evict = con.Query("SET memory_limit='2MB'");
 	auto restore = con.Query("SET memory_limit='1GB'");
 	auto result_b = ReadFull(*handle_b, 100, BLOCK_SIZE);
 	blocking_fs->ReleaseReads();
 	reader_a.join();
 
+	REQUIRE_FALSE(resident_while_loading);
+	REQUIRE((!resident_prefix || readers_before > 0));
+	REQUIRE(readers_before == readers_after);
 	REQUIRE(!evict->HasError());
 	REQUIRE(!restore->HasError());
-	REQUIRE(result_a == content.substr(BLOCK_SIZE - SMALL_READ, SMALL_READ + 100));
+	REQUIRE(result_a == content.substr(read_start, read_size));
 	REQUIRE(result_b == content.substr(BLOCK_SIZE, 100));
 	REQUIRE(blocking_fs->TakeReads() ==
-	        vector<pair<idx_t, idx_t>> {{BLOCK_SIZE - SMALL_READ, SMALL_READ}, {BLOCK_SIZE, BLOCK_SIZE}});
+	        vector<FileRange> {{BLOCK_SIZE - SMALL_READ, SMALL_READ}, {BLOCK_SIZE, BLOCK_SIZE}});
 }
 
 TEST_CASE("Content response can prohibit cache reuse", "[external_file_cache]") {
@@ -1295,9 +1668,11 @@ TEST_CASE("Content response can prohibit cache reuse", "[external_file_cache]") 
 	const string content_a(block_size, 'A');
 	const string content_b(block_size, 'B');
 	EFCTestFileGuard test_file("test_efc_content_policy.bin", content_a);
-	CachingFileSystem cfs(*policy_fs, *db.instance);
+	BoundFileSystem cfs_bound(*policy_fs, db.instance->GetContext());
+	CachingFileSystem cfs(cfs_bound, *db.instance);
 
-	auto handle = cfs.OpenFile(MakeValidatingOpenFileInfo(test_file.GetPath()), FileFlags::FILE_FLAGS_READ);
+	auto handle = cfs.OpenFile(db.instance->GetContext(), MakeValidatingOpenFileInfo(test_file.GetPath()),
+	                           FileFlags::FILE_FLAGS_READ);
 	// Cache validation expiration is found after a successful open.
 	policy_fs->cache_valid_until = timestamp_t::ninfinity();
 	REQUIRE(ReadFull(*handle, block_size) == content_a);
@@ -1320,11 +1695,14 @@ TEST_CASE("No-metadata file is not cached and always returns fresh content", "[e
 	const string content_b(BLOCK_SIZE * 2, 'B');
 	EFCTestFileGuard test_file("test_efc_no_metadata.bin", content_a);
 
-	CachingFileSystem cfs(*no_meta_fs, db_instance);
+	BoundFileSystem cfs_bound(*no_meta_fs, db.instance->GetContext());
+
+	CachingFileSystem cfs(cfs_bound, db_instance);
 
 	// First read: data is fetched from source.  No blocks should be stored in the cache.
 	{
-		auto handle = cfs.OpenFile(MakeValidatingOpenFileInfo(test_file.GetPath()), FileFlags::FILE_FLAGS_READ);
+		auto handle = cfs.OpenFile(db.instance->GetContext(), MakeValidatingOpenFileInfo(test_file.GetPath()),
+		                           FileFlags::FILE_FLAGS_READ);
 		REQUIRE(handle->GetFileSize() == content_a.size());
 		REQUIRE(ReadFull(*handle, BLOCK_SIZE) == content_a);
 	}
@@ -1335,7 +1713,8 @@ TEST_CASE("No-metadata file is not cached and always returns fresh content", "[e
 
 	// Second read: file size and content must reflect the new version, not the cached one.
 	{
-		auto handle = cfs.OpenFile(MakeValidatingOpenFileInfo(test_file.GetPath()), FileFlags::FILE_FLAGS_READ);
+		auto handle = cfs.OpenFile(db.instance->GetContext(), MakeValidatingOpenFileInfo(test_file.GetPath()),
+		                           FileFlags::FILE_FLAGS_READ);
 		REQUIRE(handle->GetFileSize() == content_b.size());
 		REQUIRE(ReadFull(*handle, content_b.size()) == content_b);
 	}
@@ -1403,14 +1782,14 @@ TEST_CASE("Metadata eviction stops when enough memory is reclaimed", "[external_
 	REQUIRE(buffer_pool.GetUsedMemory() == initial_memory + FILE_COUNT * file_memory);
 
 	const auto limit = initial_memory + (FILE_COUNT - EVICT_COUNT) * file_memory;
-	buffer_pool.SetLimit(limit, "");
+	buffer_pool.SetLimit(db.instance->GetContext(), limit, "");
 	REQUIRE(buffer_pool.GetUsedMemory() == limit);
 	REQUIRE(cache.GetCachedFileCount() == FILE_COUNT - EVICT_COUNT);
 
 	// The newest files keep their metadata; looking up an evicted file creates an empty one.
 	for (idx_t i = 0; i < FILE_COUNT; i++) {
 		auto file = cache.GetOrCreateCachedFile(StringUtil::Format("metadata-eviction-%02llu", i));
-		const annotated_lock_guard<annotated_mutex> guard(file->map_lock);
+		const annotated_lock_guard<annotated_shared_mutex> guard(file->map_lock);
 		REQUIRE(file->blocks.size() == (i < EVICT_COUNT ? 0 : block_count));
 	}
 }
@@ -1441,11 +1820,11 @@ TEST_CASE("Metadata eviction accounts for files retained by readers", "[external
 
 	// Removing the oldest entry only frees its entry reservation while a reader retains the file.
 	const auto limit = total_memory - entry_memory - file_memory;
-	buffer_pool.SetLimit(limit, "");
+	buffer_pool.SetLimit(db.instance->GetContext(), limit, "");
 	REQUIRE(buffer_pool.GetUsedMemory() == limit);
 	REQUIRE(cache.GetCachedFileCount() == 1);
 	{
-		const annotated_lock_guard<annotated_mutex> guard(retained_file->map_lock);
+		const annotated_lock_guard<annotated_shared_mutex> guard(retained_file->map_lock);
 		REQUIRE(retained_file->blocks.size() == BLOCK_COUNT);
 	}
 
@@ -1468,12 +1847,14 @@ TEST_CASE("Request sizing can make every read cover the aligned blocks around it
 	EFCTestFileGuard test_file("test_efc_request_sizing_grid.bin", content);
 
 	// a reader that sizes its own requests reads whole blocks
-	CachingFileSystem cfs(*recording_fs, db_instance);
-	auto handle = cfs.OpenFile(MakeTestOpenFileInfo(test_file.GetPath()), ReaderSizedFlags());
+	BoundFileSystem cfs_bound(*recording_fs, db.instance->GetContext());
+	CachingFileSystem cfs(cfs_bound, db_instance);
+	auto handle =
+	    cfs.OpenFile(db.instance->GetContext(), MakeTestOpenFileInfo(test_file.GetPath()), ReaderSizedFlags());
 	recording_fs->TakeReads();
 
 	REQUIRE(ReadFull(*handle, 100, BLOCK_SIZE + 10) == content.substr(BLOCK_SIZE + 10, 100));
-	REQUIRE(recording_fs->TakeReads() == vector<pair<idx_t, idx_t>> {{BLOCK_SIZE, BLOCK_SIZE}});
+	REQUIRE(recording_fs->TakeReads() == vector<FileRange> {{BLOCK_SIZE, BLOCK_SIZE}});
 }
 
 TEST_CASE("Request sizing can make every read cover exactly the requested bytes", "[external_file_cache]") {
@@ -1491,12 +1872,14 @@ TEST_CASE("Request sizing can make every read cover exactly the requested bytes"
 	EFCTestFileGuard test_file("test_efc_request_sizing_exact.bin", content);
 
 	// a reader sized by the cache reads exactly the requested bytes
-	CachingFileSystem cfs(*recording_fs, db_instance);
-	auto handle = cfs.OpenFile(MakeTestOpenFileInfo(test_file.GetPath()), FileFlags::FILE_FLAGS_READ);
+	BoundFileSystem cfs_bound(*recording_fs, db.instance->GetContext());
+	CachingFileSystem cfs(cfs_bound, db_instance);
+	auto handle =
+	    cfs.OpenFile(db.instance->GetContext(), MakeTestOpenFileInfo(test_file.GetPath()), FileFlags::FILE_FLAGS_READ);
 	recording_fs->TakeReads();
 
 	REQUIRE(ReadFull(*handle, 100, BLOCK_SIZE + 10) == content.substr(BLOCK_SIZE + 10, 100));
-	REQUIRE(recording_fs->TakeReads() == vector<pair<idx_t, idx_t>> {{BLOCK_SIZE + 10, 100}});
+	REQUIRE(recording_fs->TakeReads() == vector<FileRange> {{BLOCK_SIZE + 10, 100}});
 }
 
 } // namespace duckdb

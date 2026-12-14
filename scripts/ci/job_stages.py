@@ -20,6 +20,10 @@ EXTENSION_GROUP_CONFIGS = {
     "external": "external_extensions.cmake",
 }
 MAIN_EXTENSION_GROUPS = ("core", "cloud", "search", "scanner")
+LINUX_AMD64_ONLY_EXCLUDE_ARCHS = (
+    "linux_arm64;linux_amd64_musl;linux_arm64_musl;osx_amd64;osx_arm64;"
+    "windows_amd64;windows_arm64;windows_amd64_mingw;windows_amd64_rtools;wasm_mvp;wasm_eh;wasm_threads"
+)
 RUST_EXTENSION_EXCLUDE_ARCHS = (
     "wasm_mvp;wasm_eh;wasm_threads;windows_amd64_rtools;windows_amd64_mingw;"
     "linux_amd64_musl;windows_arm64;linux_arm64_musl"
@@ -37,15 +41,14 @@ COMMON_JOBS = [
     "linux-release-musl",
     "swift",
     "windows",
-    "no-string-inline",
     "no-rtti",
-    "vector-sizes",
     "threadsan",
     "linux-configs",
 ]
 
 PULL_REQUEST_ONLY_JOBS = [
     "regression",
+    "check-patches",
 ]
 
 PULL_REQUEST_JOBS = COMMON_JOBS + PULL_REQUEST_ONLY_JOBS
@@ -60,14 +63,16 @@ NIGHTLY_JOBS = COMMON_JOBS + NIGHTLY_ONLY_JOBS
 MERGE_GROUP_JOBS = [
     "linux-relassert",
     "linux-release",
-    "linux-release-tests",
     "tidy-check",
+    "check-patches",
 ]
 
 RELEASE_JOBS = [
     "osx",
     "codecov",
     "extensions-install",
+    "no-string-inline",
+    "vector-sizes",
 ]
 
 SKIP_TESTS_JOBS = {
@@ -136,13 +141,13 @@ def extension_group_members() -> dict[str, set[str]]:
     return members
 
 
-def select_extension_groups(selection_input: JobSelectionInput, members: dict[str, set[str]]) -> list[str]:
+def select_expanded_extension_groups(selection_input: JobSelectionInput, members: dict[str, set[str]]) -> list[str]:
     if selection_input.event_name != "pull_request" or selection_input.changed_extension_files is None:
         return list(EXTENSION_GROUP_CONFIGS)
     if not selection_input.changed_extension_files:
         if "extensions" in selection_input.changed_keys:
             return list(EXTENSION_GROUP_CONFIGS)
-        return list(MAIN_EXTENSION_GROUPS)
+        return []
 
     selected = set()
     for filename in selection_input.changed_extension_files:
@@ -162,12 +167,16 @@ def select_extension_groups(selection_input: JobSelectionInput, members: dict[st
     return [group for group in EXTENSION_GROUP_CONFIGS if group in selected]
 
 
-def configure_extension_groups(groups: list[str], opt_in_archs: str) -> dict[str, dict[str, str]]:
+def configure_extension_groups(
+    groups: list[str], expanded_groups: list[str], opt_in_archs: str
+) -> dict[str, dict[str, str]]:
     result = {}
     for group in groups:
         config = {"config": f"duckdb/.github/config/{EXTENSION_GROUP_CONFIGS[group]}"}
         if group in MAIN_EXTENSION_GROUPS:
             config.update(extra_toolchains="unixodbc;parser_tools", opt_in_archs=opt_in_archs, toolchain="main")
+            if group not in expanded_groups:
+                config.update(default_exclude_archs=LINUX_AMD64_ONLY_EXCLUDE_ARCHS, opt_in_archs="")
         else:
             config.update(default_exclude_archs=RUST_EXTENSION_EXCLUDE_ARCHS, toolchain="rust")
         result[group] = config
@@ -271,7 +280,7 @@ def compatibility_release_config(*, runner: str, arch: str, optimized_release: b
         "publish_static": not optimized_release,
         "publish_source": is_amd64,
         "test_static": not optimized_release,
-        "run_smoke": is_amd64,
+        "ci_fast_tests": is_amd64,
         "run_arm_tests": not is_amd64 and not optimized_release,
     }
 
@@ -301,7 +310,7 @@ def optimized_release_config(*, runner: str, arch: str) -> dict[str, object]:
         "publish_static": True,
         "publish_source": False,
         "test_static": True,
-        "run_smoke": True,
+        "ci_fast_tests": True,
         "run_arm_tests": not is_amd64,
     }
 
@@ -309,11 +318,8 @@ def optimized_release_config(*, runner: str, arch: str) -> dict[str, object]:
 def linux_release_matrix(
     selection_input: JobSelectionInput, optimized_release: bool, full_extension_matrix: bool
 ) -> list[dict[str, object]]:
-    result = [
-        compatibility_release_config(
-            runner=selection_input.runners.get("linux_x64", ""), arch="amd64", optimized_release=optimized_release
-        )
-    ]
+    runner_amd64 = selection_input.runners.get("linux_x64_8xlarge", selection_input.runners.get("linux_x64", ""))
+    result = [compatibility_release_config(runner=runner_amd64, arch="amd64", optimized_release=optimized_release)]
     if selection_input.event_name not in {"pull_request", "merge_group"} or full_extension_matrix:
         result.append(
             compatibility_release_config(
@@ -325,7 +331,7 @@ def linux_release_matrix(
     if optimized_release:
         result.extend(
             [
-                optimized_release_config(runner=selection_input.runners.get("linux_x64", ""), arch="amd64"),
+                optimized_release_config(runner=runner_amd64, arch="amd64"),
                 optimized_release_config(runner=selection_input.runners.get("linux_arm64", ""), arch="arm64"),
             ]
         )
@@ -367,9 +373,10 @@ def configure_runners(selection_input: JobSelectionInput) -> dict[str, str]:
 
 
 def compute_job_selection(selection_input: JobSelectionInput) -> JobSelection:
+    reduced_ci_mode_override = os.getenv("OVERRIDE_REDUCED_CI_MODE")
     reduced_ci_mode = resolve_reduced_ci_mode(
         selection_input.reduced_ci_mode,
-        os.getenv("OVERRIDE_REDUCED_CI_MODE"),
+        reduced_ci_mode_override,
         event_name=selection_input.event_name,
         changed_keys=selection_input.changed_keys,
     )
@@ -379,7 +386,11 @@ def compute_job_selection(selection_input: JobSelectionInput) -> JobSelection:
     runners = configure_runners(selection_input)
     configured_input = replace(selection_input, runners=runners)
     members = extension_group_members()
-    groups = select_extension_groups(selection_input, members)
+    expanded_groups = select_expanded_extension_groups(selection_input, members)
+    groups = [group for group in EXTENSION_GROUP_CONFIGS if group in MAIN_EXTENSION_GROUPS or group in expanded_groups]
+    # Explicit full-matrix requests also expand unaffected baseline groups.
+    if resolve_reduced_ci_mode(selection_input.reduced_ci_mode, reduced_ci_mode_override) == "disabled":
+        expanded_groups = groups
     opt_in_archs = extension_opt_in_archs(selection_input)
     entry_extensions = set().union(*(members[group] for group in groups if group in MAIN_EXTENSION_GROUPS))
     return JobSelection(
@@ -392,7 +403,7 @@ def compute_job_selection(selection_input: JobSelectionInput) -> JobSelection:
         runners=runners,
         linux_release_matrix=linux_release_matrix(configured_input, optimized_release, full_extension_matrix),
         linux_musl_matrix=linux_musl_matrix(configured_input),
-        extension_groups=configure_extension_groups(groups, opt_in_archs),
+        extension_groups=configure_extension_groups(groups, expanded_groups, opt_in_archs),
         extension_entries=",".join(sorted(entry_extensions)),
     )
 

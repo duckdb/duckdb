@@ -173,6 +173,36 @@ SELECT recursive_rows(),semi_joins();
 ----
 9	1
 
+# A shared source can restrict two independent recursive domains.
+statement ok
+CREATE VIEW longer_walk AS
+SELECT i.id,r.x FROM person i, LATERAL (
+    WITH RECURSIVE walk(x) USING KEY(x) AS (
+        SELECT i.id UNION SELECT x+1 FROM walk WHERE x<i.id+3
+    ) SELECT max(x) x FROM walk
+) r;
+
+statement ok
+SET enable_profiling='json';
+
+query II
+WITH chosen AS MATERIALIZED (SELECT id FROM person WHERE selected)
+SELECT sum(n),sum(x) FROM (
+    SELECT count(*) n,sum(q.x) x FROM chosen o JOIN plain_walk q ON o.id=q.id
+    UNION ALL
+    SELECT count(*) n,sum(q.x) x FROM chosen o JOIN longer_walk q ON o.id=q.id
+) branches;
+----
+6	157
+
+statement ok
+PRAGMA disable_profiling;
+
+query II
+SELECT recursive_rows(),semi_joins();
+----
+21	2
+
 # A nonselective join source must retain all recursive partitions.
 statement ok
 SET enable_profiling='json';

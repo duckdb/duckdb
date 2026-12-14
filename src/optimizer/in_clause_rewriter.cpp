@@ -18,13 +18,13 @@ static bool IsGuarded(const Expression &expr) {
 	       expr.GetExpressionType() == ExpressionType::OPERATOR_COALESCE;
 }
 
-// Match VisitExpression: skip TRY / HAS_ERROR, and later AND/OR/CASE/COALESCE arms that can throw.
+// Match VisitExpression: skip TRY / HAS_ERROR, and later AND/OR/CASE/COALESCE arms that can throw or are volatile.
 static bool RecurseIntoChild(const Expression &parent, const Expression &child, bool first) {
 	auto type = parent.GetExpressionType();
 	if (type == ExpressionType::OPERATOR_TRY || type == ExpressionType::OPERATOR_HAS_ERROR) {
 		return false;
 	}
-	return !IsGuarded(parent) || first || !child.CanThrow();
+	return !IsGuarded(parent) || first || (!child.CanThrow() && !child.IsVolatile());
 }
 
 bool InClauseRewriter::HasRewritableInClause(const Expression &expr) {
@@ -32,7 +32,7 @@ bool InClauseRewriter::HasRewritableInClause(const Expression &expr) {
 	    (expr.GetExpressionType() == ExpressionType::COMPARE_IN ||
 	     expr.GetExpressionType() == ExpressionType::COMPARE_NOT_IN)) {
 		auto &op = expr.Cast<BoundOperatorExpression>();
-		if (op.GetChildren().size() >= InClauseRewriter::IN_CLAUSE_REWRITE_THRESHOLD) {
+		if (op.GetChildren().size() >= IN_CLAUSE_REWRITE_THRESHOLD) {
 			bool all_foldable = true;
 			for (idx_t child_idx = 1; child_idx < op.GetChildren().size(); child_idx++) {
 				if (!op.GetChildren()[child_idx]->IsFoldable()) {

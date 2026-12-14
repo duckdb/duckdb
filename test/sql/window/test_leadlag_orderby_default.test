@@ -1,0 +1,110 @@
+# name: test/sql/window/test_leadlag_orderby_default.test
+# description: Test LEAD/LAG with secondary ORDER BY and IGNORE NULLS returns the default value (issue #29538)
+# group: [window]
+
+statement ok
+CREATE TABLE t (o INTEGER, v INTEGER);
+
+statement ok
+INSERT INTO t VALUES (1, 10), (2, NULL), (3, NULL), (4, NULL);
+
+# the value tree holds a single value, so every forward offset past it overflows
+query III
+SELECT o,
+	LEAD(v, 1, 999 ORDER BY v IGNORE NULLS)
+		OVER (ORDER BY o ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING),
+	COALESCE(LEAD(v, 1 ORDER BY v IGNORE NULLS)
+		OVER (ORDER BY o ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING), 999)
+FROM t
+ORDER BY o
+----
+1	999	999
+2	999	999
+3	999	999
+4	999	999
+
+# without a default the overflow is NULL
+query II
+SELECT o,
+	LEAD(v, 1 ORDER BY v IGNORE NULLS)
+		OVER (ORDER BY o ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
+FROM t
+ORDER BY o
+----
+1	NULL
+2	NULL
+3	NULL
+4	NULL
+
+statement ok
+CREATE TABLE u (o INTEGER, v INTEGER);
+
+statement ok
+INSERT INTO u VALUES (1, 10), (2, 20), (3, 30), (4, NULL);
+
+# offsets that land on a value are unaffected
+query IIII
+SELECT o,
+	LEAD(v, 2, 999 ORDER BY v IGNORE NULLS)
+		OVER (ORDER BY o ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING),
+	LEAD(v, -1, 999 ORDER BY v IGNORE NULLS)
+		OVER (ORDER BY o ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING),
+	LAG(v, -1, 999 ORDER BY v IGNORE NULLS)
+		OVER (ORDER BY o ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
+FROM u
+ORDER BY o
+----
+1	30	999	20
+2	999	10	30
+3	999	20	999
+4	999	30	999
+
+# descending secondary ordering
+query II
+SELECT o,
+	LEAD(v, 1, 999 ORDER BY v DESC IGNORE NULLS)
+		OVER (ORDER BY o ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
+FROM u
+ORDER BY o
+----
+1	999
+2	10
+3	20
+4	999
+
+# the default is per partition: the all-NULL partition has no values at all
+statement ok
+CREATE TABLE p (o INTEGER, g INTEGER, v INTEGER);
+
+statement ok
+INSERT INTO p VALUES (1, 1, 10), (2, 1, 30), (3, 1, NULL), (4, 2, NULL), (5, 2, NULL);
+
+query II
+SELECT o,
+	LEAD(v, 1, 999 ORDER BY v IGNORE NULLS)
+		OVER (PARTITION BY g ORDER BY o ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
+FROM p
+ORDER BY o
+----
+1	30
+2	999
+3	999
+4	999
+5	999
+
+statement ok
+CREATE TABLE s (o INTEGER, v VARCHAR);
+
+statement ok
+INSERT INTO s VALUES (1, 'a'), (2, NULL), (3, NULL);
+
+query II
+SELECT o,
+	LEAD(v, 1, 'none' ORDER BY v IGNORE NULLS)
+		OVER (ORDER BY o ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
+FROM s
+ORDER BY o
+----
+1	none
+2	none
+3	none

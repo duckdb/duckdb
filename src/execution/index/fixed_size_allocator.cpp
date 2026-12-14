@@ -350,10 +350,7 @@ vector<IndexBufferInfo> FixedSizeAllocator::InitSerializationToWAL() {
 		}
 
 		buffer->SetAllocationSize(available_segments_per_buffer, segment_size, bitmask_offset);
-
-		// Get a handle to the buffer's memory (offset 0).
-		SegmentHandle handle(*buffer, 0);
-		buffer_infos.emplace_back(handle.GetPtr(), buffer->allocation_size);
+		buffer_infos.emplace_back(buffer, buffer->allocation_size);
 	}
 	return buffer_infos;
 }
