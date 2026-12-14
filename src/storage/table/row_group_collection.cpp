@@ -1099,7 +1099,8 @@ optional_ptr<SegmentNode<RowGroup>> RowGroupCollection::NextUpdateRowGroup(RowGr
 }
 
 void RowGroupCollection::Update(TransactionData transaction, DuckTableEntry &table_entry, row_t *ids,
-                                const vector<PhysicalIndex> &column_ids, DataChunk &updates) {
+                                const vector<PhysicalIndex> &column_ids, DataChunk &updates,
+                                optional_ptr<unordered_map<idx_t, DistinctUpdate>> local_updates) {
 	D_ASSERT(updates.size() >= 1);
 	idx_t pos = 0;
 	auto row_groups = GetRowGroups();
@@ -1131,7 +1132,16 @@ void RowGroupCollection::Update(TransactionData transaction, DuckTableEntry &tab
 		Vector hashes(LogicalType::HASH);
 		for (idx_t i = 0; i < column_ids.size(); i++) {
 			auto &column_stats = stats.GetStats(*l, column_ids[i].index);
-			if (column_stats.HasDistinctStats()) {
+			if (!column_stats.HasDistinctStats()) {
+				continue;
+			}
+			if (local_updates) {
+				// The statistics lock also protects the statement's observations across parallel sinks.
+				auto &update = (*local_updates)[column_ids[i].index];
+				update.observations.UpdateSample(updates.data[i], updates.size(), hashes);
+				update.replaced_rows += updates.size();
+			} else {
+				// ON CONFLICT applies its updates directly.
 				DistinctStatistics batch;
 				batch.UpdateSample(updates.data[i], updates.size(), hashes);
 				column_stats.DistinctStats().MergeUpdate(batch, updates.size());
@@ -2576,6 +2586,11 @@ unique_ptr<BaseStatistics>
 RowGroupCollection::CopyStats(const StorageIndex &column_id,
                               optional_ptr<unique_ptr<DistinctStatistics>> distinct_statistics) {
 	return stats.CopyStats(column_id, distinct_statistics);
+}
+
+const ColumnStatistics &RowGroupCollection::GetColumnStatsIdentity(idx_t column_index) {
+	auto lock = stats.GetLock();
+	return stats.GetStats(*lock, column_index);
 }
 
 void RowGroupCollection::MergeDistinctUpdates(const unordered_map<idx_t, DistinctUpdate> &updates) {

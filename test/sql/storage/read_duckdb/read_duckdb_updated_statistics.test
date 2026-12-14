@@ -167,12 +167,12 @@ SELECT (stats(g)).approx_unique FROM sparse LIMIT 1;
 statement ok
 CREATE TABLE pending (i BIGINT, g VARCHAR);
 BEGIN;
-INSERT INTO pending SELECT i, 'old' FROM range(20480) r(i);
+INSERT INTO pending SELECT i, 'old' FROM range(1000000) r(i);
 UPDATE pending SET g = 'new_' || i WHERE i % 5 = 0;
 
 # Check the local sketch before a persistent commit can resample the rows on append.
 query I
-SELECT (stats(g)).approx_unique BETWEEN 2048 AND 8194 FROM pending LIMIT 1;
+SELECT (stats(g)).approx_unique BETWEEN 100000 AND 400002 FROM pending LIMIT 1;
 ----
 true
 
@@ -182,7 +182,21 @@ COMMIT;
 query I
 SELECT count(DISTINCT g) FROM pending;
 ----
-4097
+200001
+
+# ALTER shares the column statistics and can reuse the first update's undo entries.
+statement ok
+CREATE TABLE altered AS SELECT i, 'old' AS g FROM range(2048) r(i);
+BEGIN;
+UPDATE altered SET g = 'intermediate';
+ALTER TABLE altered ADD COLUMN extra INTEGER;
+UPDATE altered SET g = 'K' || i;
+COMMIT;
+
+query I
+SELECT (stats(g)).approx_unique > 1024 FROM altered LIMIT 1;
+----
+true
 
 # Later batches still change sampling coverage after the sketch registers stabilize.
 statement ok

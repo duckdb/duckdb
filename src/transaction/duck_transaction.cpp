@@ -42,6 +42,8 @@ struct DistinctUpdateState {
 	};
 
 	reference_map_t<RowGroupCollection, CollectionUpdates> collections;
+	//! ALTER can share column statistics across collections and reuse the original undo entry.
+	reference_map_t<const ColumnStatistics, reference<DistinctUpdate>> columns;
 };
 
 TransactionData::TransactionData(DuckTransaction &transaction_p) // NOLINT
@@ -162,8 +164,13 @@ void DuckTransaction::StageDistinctUpdate(const shared_ptr<RowGroupCollection> &
 	if (!distinct_updates) {
 		distinct_updates = make_uniq<DistinctUpdateState>();
 	}
-	auto &updates = distinct_updates->collections.try_emplace(*collection, collection).first->second;
-	updates.columns[column_index].observations.Merge(batch);
+	auto &identity = collection->GetColumnStatsIdentity(column_index);
+	auto column = distinct_updates->columns.find(identity);
+	if (column == distinct_updates->columns.end()) {
+		auto &updates = distinct_updates->collections.try_emplace(*collection, collection).first->second;
+		column = distinct_updates->columns.emplace(identity, updates.columns[column_index]).first;
+	}
+	column->second.get().observations.Merge(batch);
 }
 
 void DuckTransaction::CountDistinctReplacements(const UpdateInfo &info) {
@@ -171,14 +178,10 @@ void DuckTransaction::CountDistinctReplacements(const UpdateInfo &info) {
 		return;
 	}
 	// The live undo entry contains each changed value row once per transaction.
-	auto collection = distinct_updates->collections.find(*info.table->GetStorage().GetRowGroupCollection());
-	if (collection == distinct_updates->collections.end()) {
-		return;
-	}
-	auto &columns = collection->second.columns;
-	auto column = columns.find(info.column_index);
-	if (column != columns.end()) {
-		column->second.replaced_rows += info.N;
+	auto &collection = *info.table->GetStorage().GetRowGroupCollection();
+	auto column = distinct_updates->columns.find(collection.GetColumnStatsIdentity(info.column_index));
+	if (column != distinct_updates->columns.end()) {
+		column->second.get().replaced_rows += info.N;
 	}
 }
 

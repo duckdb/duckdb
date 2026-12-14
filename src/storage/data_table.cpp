@@ -1680,7 +1680,8 @@ void DataTable::Update(TableUpdateState &state, ClientContext &context, DuckTabl
 	// row id > MAX_ROW_ID? transaction-local storage
 	if (n_local_update > 0) {
 		SliceUpdates(updates, row_ids, sel_local_update, n_local_update, updates_slice, row_ids_slice);
-		LocalStorage::Get(context, db).Update(*this, table_entry, row_ids_slice, column_ids, updates_slice);
+		LocalStorage::Get(context, db)
+		    .Update(*this, table_entry, row_ids_slice, column_ids, updates_slice, state.local_updates);
 	}
 
 	// otherwise global storage

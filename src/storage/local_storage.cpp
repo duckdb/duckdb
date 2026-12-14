@@ -697,14 +697,16 @@ idx_t LocalStorage::Delete(Context &context, DataTable &table, DuckTableEntry &t
 }
 
 void LocalStorage::Update(DataTable &table, DuckTableEntry &table_entry, Vector &row_ids,
-                          const vector<PhysicalIndex> &column_ids, DataChunk &updates) {
+                          const vector<PhysicalIndex> &column_ids, DataChunk &updates,
+                          optional_ptr<unordered_map<idx_t, DistinctUpdate>> local_updates) {
 	D_ASSERT(updates.size() >= 1);
 	auto storage = table_manager.GetStorage(table);
 	D_ASSERT(storage);
 
 	auto flush_key = storage->LockShared();
 	auto ids = FlatVector::GetDataMutable<row_t>(row_ids);
-	storage->GetCollection().Update(TransactionData::Unversioned(), table_entry, ids, column_ids, updates);
+	storage->GetCollection().Update(TransactionData::Unversioned(), table_entry, ids, column_ids, updates,
+	                                local_updates);
 }
 
 void LocalStorage::Flush(Context &context, DataTable &table, LocalTableStorage &storage,
