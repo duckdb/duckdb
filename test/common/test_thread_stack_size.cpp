@@ -3,8 +3,9 @@
 #include <array>
 #include <thread>
 
-TEST_CASE("Check that 7MB can be allocated on stack with musl libc", "[musl_stack_size]") {
-#ifndef __MUSL_ENABLED__
+// musl and 64-bit Windows link with an 8 MiB stack reserve, which default-sized threads must inherit
+TEST_CASE("Check that 7MB can be allocated on the stack of a default-sized thread", "[thread_stack_size]") {
+#if !defined(__MUSL_ENABLED__) && !defined(_WIN64)
 	return;
 #endif
 

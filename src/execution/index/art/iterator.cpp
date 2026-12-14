@@ -33,12 +33,6 @@ bool RowIdVectorOutput::TryAdd(const row_t row_id) {
 	return true;
 }
 
-void RowIdVectorOutput::Reset() {
-	row_ids.clear();
-	strictly_increasing = true;
-	may_have_duplicates = true;
-}
-
 void RowIdVectorOutput::Normalize() {
 	if (strictly_increasing) {
 		return;
@@ -52,11 +46,6 @@ void RowIdVectorOutput::Normalize() {
 		}
 	}
 	strictly_increasing = true;
-}
-
-unsafe_vector<row_t> RowIdVectorOutput::TakeRows() {
-	Normalize();
-	return std::move(row_ids);
 }
 
 //===--------------------------------------------------------------------===//
