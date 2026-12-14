@@ -80,8 +80,14 @@ static std::vector<idx_t> FeedCuts(const std::vector<std::vector<uint8_t>> &valu
 } // namespace
 
 TEST_CASE("Parquet CDC config pins Arrow's default mask", "[parquet_cdc]") {
-	REQUIRE(ParquetCdcConfig::CalculateMask(PARQUET_CDC_DEFAULT_MIN_CHUNK_SIZE, PARQUET_CDC_DEFAULT_MAX_CHUNK_SIZE,
-	                                        0) == (~uint64_t(0) << 49));
+	// a default-constructed config is disabled and carries Arrow's default sizes
+	const ParquetCdcConfig defaults;
+	REQUIRE(!defaults.enabled);
+	REQUIRE(defaults.min_chunk_size == 256ULL * 1024ULL);
+	REQUIRE(defaults.max_chunk_size == 1024ULL * 1024ULL);
+	REQUIRE(defaults.norm_level == 0);
+	REQUIRE(ParquetCdcConfig::CalculateMask(defaults.min_chunk_size, defaults.max_chunk_size, defaults.norm_level) ==
+	        (~uint64_t(0) << 49));
 }
 
 TEST_CASE("Parquet CDC chunker cut positions are frozen", "[parquet_cdc]") {
@@ -190,9 +196,9 @@ TEST_CASE("Parquet CDC config parses COPY option values", "[parquet_cdc]") {
 
 	auto on = ParquetCdcConfig::Parse(Value::BOOLEAN(true), page_limit);
 	REQUIRE(on.enabled);
-	REQUIRE(on.min_chunk_size == PARQUET_CDC_DEFAULT_MIN_CHUNK_SIZE);
-	REQUIRE(on.max_chunk_size == PARQUET_CDC_DEFAULT_MAX_CHUNK_SIZE);
-	REQUIRE(on.norm_level == PARQUET_CDC_DEFAULT_NORM_LEVEL);
+	REQUIRE(on.min_chunk_size == ParquetCdcConfig().min_chunk_size);
+	REQUIRE(on.max_chunk_size == ParquetCdcConfig().max_chunk_size);
+	REQUIRE(on.norm_level == ParquetCdcConfig().norm_level);
 
 	auto off = ParquetCdcConfig::Parse(Value::BOOLEAN(false), page_limit);
 	REQUIRE(!off.enabled);
@@ -211,12 +217,12 @@ TEST_CASE("Parquet CDC config parses COPY option values", "[parquet_cdc]") {
 	REQUIRE(sized.enabled);
 	REQUIRE(sized.min_chunk_size == 65536);
 	REQUIRE(sized.max_chunk_size == 262144);
-	REQUIRE(sized.norm_level == PARQUET_CDC_DEFAULT_NORM_LEVEL);
+	REQUIRE(sized.norm_level == ParquetCdcConfig().norm_level);
 
 	auto norm = ParquetCdcConfig::Parse(parse("{'norm_level': 3}"), page_limit);
 	REQUIRE(norm.enabled);
-	REQUIRE(norm.min_chunk_size == PARQUET_CDC_DEFAULT_MIN_CHUNK_SIZE);
-	REQUIRE(norm.max_chunk_size == PARQUET_CDC_DEFAULT_MAX_CHUNK_SIZE);
+	REQUIRE(norm.min_chunk_size == ParquetCdcConfig().min_chunk_size);
+	REQUIRE(norm.max_chunk_size == ParquetCdcConfig().max_chunk_size);
 	REQUIRE(norm.norm_level == 3);
 
 	REQUIRE_THROWS_AS(ParquetCdcConfig::Parse(parse("{'min_chunk_size': 1024, 'max_chunk_size': 1024}"), page_limit),

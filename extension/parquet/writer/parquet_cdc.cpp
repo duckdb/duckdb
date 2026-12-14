@@ -19,7 +19,7 @@ namespace duckdb {
 
 //! The types that get content-defined boundaries, and the bytes they are hashed as, are Arrow's, so
 //! that a column cut here and the same column cut by an Arrow writer land between the same values.
-bool ParquetCdcSupportedType(const LogicalType &type) {
+bool ParquetCdc::SupportedType(const LogicalType &type) {
 	switch (type.id()) {
 	case LogicalTypeId::BOOLEAN:
 	case LogicalTypeId::TINYINT:
@@ -91,12 +91,32 @@ static void RollCdcStringValues(ParquetContentDefinedChunker &chunker, Vector &i
 	}
 }
 
+const ParquetCdcBoundaries::ColumnCuts *ParquetCdcBoundaries::FindColumn(idx_t column_index) const {
+	for (auto &column : columns) {
+		if (column.column_index == column_index) {
+			return &column;
+		}
+	}
+	return nullptr;
+}
+
+void ParquetCdcCutCursor::Finish(idx_t row_count) {
+	if (cuts && (next_cut != cuts->size() || rows_seen != row_count)) {
+		throw InternalException("Content-defined page cuts were not fully consumed (%llu of %llu cuts, %llu of "
+		                        "%llu rows)",
+		                        next_cut, cuts->size(), rows_seen, row_count);
+	}
+	cuts = nullptr;
+	next_cut = 0;
+	rows_seen = 0;
+}
+
 //! Rolls one column's chunker over one chunk of its values. A nullable column's definition levels are
 //! part of what the chunker sees, exactly as they are in Arrow - which means a null moves the hash,
 //! so null density shifts boundaries - and a non-nullable column has no levels to feed, in Arrow either.
 static void RollCdcValues(ParquetContentDefinedChunker &chunker, Vector &input, idx_t count, uint16_t max_define,
                           idx_t row_offset, vector<idx_t> &cuts) {
-	D_ASSERT(ParquetCdcSupportedType(input.GetType()));
+	D_ASSERT(ParquetCdc::SupportedType(input.GetType()));
 	switch (input.GetType().id()) {
 	case LogicalTypeId::BOOLEAN:
 		RollCdcFixedWidthValues<bool>(chunker, input, count, max_define, row_offset, cuts);
@@ -151,28 +171,23 @@ static void RollCdcValues(ParquetContentDefinedChunker &chunker, Vector &input, 
 	}
 }
 
-void ParquetCdc::InitializeSchema(const vector<unique_ptr<ColumnWriter>> &column_writers) {
-	if (schema_initialized) {
+ParquetCdc::ParquetCdc(const ParquetCdcConfig &config_p, const vector<unique_ptr<ColumnWriter>> &column_writers) {
+	if (!config_p.enabled) {
 		return;
 	}
-	// only the first scan reads the schema: afterwards the cut columns, and the chunkers that carry
-	// their state across the row groups of the file, are fixed
-	schema_initialized = true;
-	if (!config.enabled) {
-		return;
-	}
-	const auto mask = ParquetCdcConfig::CalculateMask(config.min_chunk_size, config.max_chunk_size, config.norm_level);
+	const auto mask =
+	    ParquetCdcConfig::CalculateMask(config_p.min_chunk_size, config_p.max_chunk_size, config_p.norm_level);
 	for (idx_t i = 0; i < column_writers.size(); i++) {
 		auto &column_writer = *column_writers[i];
-		if (!ParquetCdcSupportedType(column_writer.Type())) {
+		if (!SupportedType(column_writer.Type())) {
 			continue;
 		}
 		if (column_writer.HasTransform()) {
 			throw NotImplementedException("Content-defined chunking is not supported for transformed column '%s'",
 			                              column_writer.Schema().name);
 		}
-		chunkers.emplace_back(i, static_cast<uint16_t>(column_writer.MaxDefine()), mask, config.min_chunk_size,
-		                      config.max_chunk_size);
+		chunkers.emplace_back(i, static_cast<uint16_t>(column_writer.MaxDefine()), mask, config_p.min_chunk_size,
+		                      config_p.max_chunk_size);
 	}
 }
 
@@ -185,10 +200,7 @@ idx_t ParquetCdc::FindChunkerIndex(idx_t column_index) const {
 	return DConstants::INVALID_INDEX;
 }
 
-unique_ptr<ParquetCdcBoundaries> ParquetCdc::Scan(const vector<unique_ptr<ColumnWriter>> &column_writers,
-                                                  ColumnDataCollection &buffer, ClientContext &context) {
-	D_ASSERT(buffer.ColumnCount() == column_writers.size());
-	InitializeSchema(column_writers);
+unique_ptr<ParquetCdcBoundaries> ParquetCdc::Scan(ColumnDataCollection &buffer, ClientContext &context) {
 	auto result = make_uniq<ParquetCdcBoundaries>();
 	if (chunkers.empty()) {
 		return result;
@@ -246,7 +258,7 @@ void ParquetCdc::AttachColumnCuts(const ColumnWriter &column_writer, ColumnWrite
 	}
 	// the scan and the prepare read the same eligibility, which only admits top-level columns of types
 	// the chunker can read: those are exactly the ones with a primitive writer and write state
-	D_ASSERT(ParquetCdcSupportedType(column_writer.Type()));
+	D_ASSERT(ParquetCdc::SupportedType(column_writer.Type()));
 	state.Cast<PrimitiveColumnWriterState>().cdc_cuts = ParquetCdcCutCursor(cuts->cut_positions);
 }
 

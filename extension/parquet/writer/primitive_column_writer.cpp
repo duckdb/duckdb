@@ -100,6 +100,16 @@ unique_ptr<ColumnWriterPageState> PrimitiveColumnWriter::InitializePageState(Pri
 void PrimitiveColumnWriter::FlushPageState(WriteStream &temp_writer, ColumnWriterPageState *state) {
 }
 
+//! The one way a new page opens on the current one: it starts after the rows the current page holds.
+//! Both the content-defined boundaries and the page size limit go through this.
+static void OpenPage(ColumnWriterState &state_p, reference<PageInformation> &page_info_ref) {
+	auto &state = state_p.Cast<PrimitiveColumnWriterState>();
+	PageInformation new_info;
+	new_info.offset = page_info_ref.get().offset + page_info_ref.get().row_count;
+	state.page_info.push_back(new_info);
+	page_info_ref = state.page_info.back();
+}
+
 void PrimitiveColumnWriter::Prepare(ColumnWriterState &state_p, ColumnWriterState *parent, Vector &vector, idx_t count,
                                     bool vector_can_span_multiple_pages) {
 	auto &state = state_p.Cast<PrimitiveColumnWriterState>();
@@ -156,10 +166,7 @@ void PrimitiveColumnWriter::Prepare(ColumnWriterState &state_p, ColumnWriterStat
 			// boundary goes unmatched, and it needs a single value bigger than max_chunk_size to happen - Arrow
 			// emits a zero-level chunk for it, which is not something this writer can represent.
 			if (cut_before && page_info_ref.get().row_count > 0 && (vector_can_span_multiple_pages || i == 0)) {
-				PageInformation new_info;
-				new_info.offset = page_info_ref.get().offset + page_info_ref.get().row_count;
-				state.page_info.push_back(new_info);
-				page_info_ref = state.page_info.back();
+				OpenPage(state, page_info_ref);
 			}
 			auto &page_info = page_info_ref.get();
 			page_info.row_count++;
@@ -174,10 +181,7 @@ void PrimitiveColumnWriter::Prepare(ColumnWriterState &state_p, ColumnWriterStat
 				page_info.null_count++;
 			}
 			if (cut_after && (vector_can_span_multiple_pages || i == 0)) {
-				PageInformation new_info;
-				new_info.offset = page_info.offset + page_info.row_count;
-				state.page_info.push_back(new_info);
-				page_info_ref = state.page_info.back();
+				OpenPage(state, page_info_ref);
 			}
 			vector_index++;
 		}

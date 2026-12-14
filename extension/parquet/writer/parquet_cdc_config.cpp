@@ -16,13 +16,52 @@
 
 namespace duckdb {
 
+//! Default for the minimum page size, matching Arrow's parquet::WriterProperties defaults
+static constexpr idx_t PARQUET_CDC_DEFAULT_MIN_CHUNK_SIZE = 256ULL * 1024ULL;
+//! Default for the maximum page size, matching Arrow's defaults
+static constexpr idx_t PARQUET_CDC_DEFAULT_MAX_CHUNK_SIZE = 1024ULL * 1024ULL;
+//! Default normalisation level, matching Arrow's default. Raising it makes boundaries rarer and
+//! pages more uniform; Arrow recommends leaving it alone on spinning disk, raising it to 1-3 on
+//! systems that read many files concurrently.
+static constexpr int32_t PARQUET_CDC_DEFAULT_NORM_LEVEL = 0;
+
+//! floor(log2(value)), and 0 for value 0 - which is what Arrow's bit_width(target) - 1 comes out to.
+static constexpr idx_t ParquetCdcFloorLog2(idx_t value) {
+	idx_t bits = 0;
+	while (value > 1) {
+		value >>= 1;
+		bits++;
+	}
+	return bits;
+}
+
+//! The arithmetic behind CalculateMask, constexpr so it can be asserted against Arrow's numbers. Assumes
+//! max_chunk_size > min_chunk_size, which CalculateMask checks before calling.
+static constexpr int64_t ParquetCdcMaskBitsFor(idx_t min_chunk_size, idx_t max_chunk_size, int32_t norm_level) {
+	idx_t avg_chunk_size = (min_chunk_size + max_chunk_size) / 2;
+	idx_t target_chunk_size = (avg_chunk_size - min_chunk_size) / PARQUET_CDC_NUM_GEAR_TABLES;
+	return static_cast<int64_t>(ParquetCdcFloorLog2(target_chunk_size)) - norm_level;
+}
+
+//! Arrow's own unit test pins the mask implied by its default sizes to the top 15 bits of the 64 bit hash. A
+//! port that does not reproduce that number is not running the same algorithm, so this is the cheapest piece of
+//! cross-implementation conformance there is.
+static_assert(ParquetCdcMaskBitsFor(PARQUET_CDC_DEFAULT_MIN_CHUNK_SIZE, PARQUET_CDC_DEFAULT_MAX_CHUNK_SIZE,
+                                    PARQUET_CDC_DEFAULT_NORM_LEVEL) == 15,
+              "Arrow's default chunk sizes must imply a 15 bit mask");
+
+ParquetCdcConfig::ParquetCdcConfig()
+    : min_chunk_size(PARQUET_CDC_DEFAULT_MIN_CHUNK_SIZE), max_chunk_size(PARQUET_CDC_DEFAULT_MAX_CHUNK_SIZE),
+      norm_level(PARQUET_CDC_DEFAULT_NORM_LEVEL) {
+}
+
 uint64_t ParquetCdcConfig::CalculateMask(idx_t min_chunk_size, idx_t max_chunk_size, int32_t norm_level) {
 	if (max_chunk_size <= min_chunk_size) {
 		throw BinderException("content_defined_chunking: max_chunk_size (%llu) must be greater than "
 		                      "min_chunk_size (%llu)",
 		                      max_chunk_size, min_chunk_size);
 	}
-	int64_t effective_bits = MaskBitsFor(min_chunk_size, max_chunk_size, norm_level);
+	int64_t effective_bits = ParquetCdcMaskBitsFor(min_chunk_size, max_chunk_size, norm_level);
 	if (effective_bits < 1 || effective_bits > 63) {
 		throw BinderException("content_defined_chunking: the number of bits in the CDC mask must be between 1 and "
 		                      "63, got %d - adjust min_chunk_size, max_chunk_size or norm_level",
@@ -125,13 +164,9 @@ ParquetCdcConfig ParquetCdcConfig::Parse(const Value &value, idx_t max_page_size
 		CalculateMask(result.min_chunk_size, result.max_chunk_size, result.norm_level);
 		result.enabled = true;
 	} else {
+		// a plain boolean: true takes the defaults, false leaves the configuration exactly as not asking
+		// for chunking at all, sizes included
 		result.enabled = BooleanValue::Get(value.DefaultCastAs(LogicalType::BOOLEAN));
-		if (!result.enabled) {
-			// switching it off is the same as not asking for it, sizes included
-			result.min_chunk_size = PARQUET_CDC_DEFAULT_MIN_CHUNK_SIZE;
-			result.max_chunk_size = PARQUET_CDC_DEFAULT_MAX_CHUNK_SIZE;
-			result.norm_level = PARQUET_CDC_DEFAULT_NORM_LEVEL;
-		}
 	}
 	return result;
 }
@@ -156,12 +191,5 @@ ParquetCdcConfig ParquetCdcConfig::Deserialize(Deserializer &deserializer) {
 	                                                      PARQUET_CDC_DEFAULT_NORM_LEVEL);
 	return result;
 }
-
-//! Arrow's own unit test pins the mask implied by its default sizes to the top 15 bits of the 64 bit hash. A
-//! port that does not reproduce that number is not running the same algorithm, so this is the cheapest piece of
-//! cross-implementation conformance there is - and it is the reason MaskBitsFor is constexpr.
-static_assert(ParquetCdcConfig::MaskBitsFor(PARQUET_CDC_DEFAULT_MIN_CHUNK_SIZE, PARQUET_CDC_DEFAULT_MAX_CHUNK_SIZE,
-                                            PARQUET_CDC_DEFAULT_NORM_LEVEL) == 15,
-              "Arrow's default chunk sizes must imply a 15 bit mask");
 
 } // namespace duckdb

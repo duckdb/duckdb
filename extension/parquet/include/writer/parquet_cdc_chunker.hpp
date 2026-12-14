@@ -30,7 +30,7 @@ namespace duckdb {
 //!
 //! The hash is fed the column's values in Arrow's canonical form - the value's bytes, plus the two
 //! bytes of its definition level when the column is nullable - so a null is content too, exactly as
-//! it is there. Which types get that treatment is ParquetCdcSupportedType in writer/parquet_cdc.hpp.
+//! it is there. Which types get that treatment is ParquetCdc::SupportedType in writer/parquet_cdc.hpp.
 //!
 //! The mask and the sizes come from ParquetCdcConfig; the mask is computed once per file and every
 //! chunker of the file is given the same one.

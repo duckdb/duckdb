@@ -20,19 +20,6 @@ class ColumnDataCollection;
 class ColumnWriter;
 class ColumnWriterState;
 
-//! The types whose bytes DuckDB and an Arrow writer are guaranteed to agree on, which is what makes
-//! boundaries comparable across clients: the fixed width integers, floats, dates and timestamps of
-//! the same unit, and the bytes of strings and blobs with no length prefix.
-//!
-//! Everything else is left out because its canonical bytes are DuckDB's own, and cutting at content
-//! with bytes no one else hashes would produce boundaries that look comparable and are not: DECIMAL
-//! (Arrow's chunker reads decimal128 arrays, sixteen bytes, where DuckDB stores a DECIMAL(9,2) in
-//! four), ENUM (the dictionary codes, whose numbering is DuckDB's), HUGEINT, UUID (Arrow's is a
-//! sixteen byte fixed size binary), INTERVAL and BIT (no Arrow equivalent), TIME (Arrow's is 32 or
-//! 64 bits depending on unit while DuckDB's is always 64), and everything nested, which Arrow cuts
-//! at repetition level boundaries rather than per value and which is not handled here at all.
-bool ParquetCdcSupportedType(const LogicalType &type);
-
 //! Content-defined page boundaries for one row group: the row-group-relative value indices opening a new page,
 //! per CDC-cut top-level column. ParquetCdc produces them; page preparation only reads them.
 struct ParquetCdcBoundaries {
@@ -41,14 +28,7 @@ struct ParquetCdcBoundaries {
 		vector<idx_t> cut_positions;
 	};
 
-	const ColumnCuts *FindColumn(idx_t column_index) const {
-		for (auto &column : columns) {
-			if (column.column_index == column_index) {
-				return &column;
-			}
-		}
-		return nullptr;
-	}
+	const ColumnCuts *FindColumn(idx_t column_index) const;
 
 	vector<ColumnCuts> columns;
 };
@@ -73,7 +53,8 @@ public:
 
 	//! Whether the value at 'row' opens a new page, consuming the cut when it does. A cut behind the
 	//! row it is asked about means the positions are not the ordered, row-group-relative ones the
-	//! scan produced - a broken plan would silently misplace every page after it.
+	//! scan produced - a broken plan would silently misplace every page after it. Called once per
+	//! value of a cut column, so it stays inline.
 	bool CutAt(idx_t row) {
 		if (next_cut >= cuts->size()) {
 			return false;
@@ -97,16 +78,7 @@ public:
 
 	//! The row group is done: every cut was offered a row and every row was seen. Then the borrowed
 	//! cuts are forgotten - a prepared row group carries no CDC state.
-	void Finish(idx_t row_count) {
-		if (cuts && (next_cut != cuts->size() || rows_seen != row_count)) {
-			throw InternalException("Content-defined page cuts were not fully consumed (%llu of %llu cuts, %llu of "
-			                        "%llu rows)",
-			                        next_cut, cuts->size(), rows_seen, row_count);
-		}
-		cuts = nullptr;
-		next_cut = 0;
-		rows_seen = 0;
-	}
+	void Finish(idx_t row_count);
 
 private:
 	const vector<idx_t> *cuts = nullptr;
@@ -122,14 +94,26 @@ private:
 //! being prepared.
 class ParquetCdc {
 public:
-	explicit ParquetCdc(const ParquetCdcConfig &config_p) : config(config_p) {
-	}
+	//! The types whose bytes DuckDB and an Arrow writer are guaranteed to agree on, which is what makes
+	//! boundaries comparable across clients: the fixed width integers, floats, dates and timestamps of
+	//! the same unit, and the bytes of strings and blobs with no length prefix.
+	//!
+	//! Everything else is left out because its canonical bytes are DuckDB's own, and cutting at content
+	//! with bytes no one else hashes would produce boundaries that look comparable and are not: DECIMAL
+	//! (Arrow's chunker reads decimal128 arrays, sixteen bytes, where DuckDB stores a DECIMAL(9,2) in
+	//! four), ENUM (the dictionary codes, whose numbering is DuckDB's), HUGEINT, UUID (Arrow's is a
+	//! sixteen byte fixed size binary), INTERVAL and BIT (no Arrow equivalent), TIME (Arrow's is 32 or
+	//! 64 bits depending on unit while DuckDB's is always 64), and everything nested, which Arrow cuts
+	//! at repetition level boundaries rather than per value and which is not handled here at all.
+	static bool SupportedType(const LogicalType &type);
+
+	//! Builds the CDC component of one file from its configuration and its top-level column writers:
+	//! which columns get their pages cut by content, and one chunker per such column
+	ParquetCdc(const ParquetCdcConfig &config, const vector<unique_ptr<ColumnWriter>> &column_writers);
 
 	//! Rolls the chunkers over a row group in file order, writing nothing. COPY guarantees that order;
-	//! see PhysicalBatchCopyToFile. The first call fixes which columns are cut, from the file's
-	//! top-level column writers.
-	unique_ptr<ParquetCdcBoundaries> Scan(const vector<unique_ptr<ColumnWriter>> &column_writers,
-	                                      ColumnDataCollection &buffer, ClientContext &context);
+	//! see PhysicalBatchCopyToFile.
+	unique_ptr<ParquetCdcBoundaries> Scan(ColumnDataCollection &buffer, ClientContext &context);
 
 	//! Binds one column's cuts to its write state for the duration of preparing one row group. No-op
 	//! for a row group that was not prepared from cuts, and for columns without cuts.
@@ -153,11 +137,8 @@ private:
 		ParquetContentDefinedChunker chunker;
 	};
 
-	void InitializeSchema(const vector<unique_ptr<ColumnWriter>> &column_writers);
 	idx_t FindChunkerIndex(idx_t column_index) const;
 
-	ParquetCdcConfig config;
-	bool schema_initialized = false;
 	vector<ColumnChunker> chunkers;
 };
 

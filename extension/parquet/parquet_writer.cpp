@@ -565,6 +565,12 @@ ParquetWriter::ParquetWriter(ClientContext &context, FileSystem &fs, ParquetWrit
 	}
 
 	InitializeColumnWriters();
+
+	if (options.cdc_config.enabled) {
+		// the CDC component is built from the file's schema once, when the file is opened: which columns
+		// get their pages cut by content, and the chunkers whose state carries across its row groups
+		cdc = make_uniq<ParquetCdc>(options.cdc_config, column_writers);
+	}
 }
 
 void ParquetWriter::InitializeColumnWriters() {
@@ -818,11 +824,8 @@ void ParquetWriter::PrepareRowGroup(ColumnDataCollection &raw_buffer, PreparedRo
 }
 
 unique_ptr<ParquetCdcBoundaries> ParquetWriter::ScanRowGroup(ColumnDataCollection &buffer) {
-	D_ASSERT(ContentDefinedChunking());
-	if (!cdc) {
-		cdc = make_uniq<ParquetCdc>(options.cdc_config);
-	}
-	return cdc->Scan(column_writers, buffer, context);
+	D_ASSERT(cdc);
+	return cdc->Scan(buffer, context);
 }
 
 // Validation code adapted from Impala
