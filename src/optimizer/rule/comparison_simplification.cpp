@@ -214,21 +214,29 @@ ComparisonSimplificationRule::ComparisonSimplificationRule(ExpressionRewriter &r
 //! type the comparison is made in. A row returns an unnamed TUPLE, so that cast pairs the fields positionally; longer
 //! chains are not followed, since a later cast can pair STRUCT fields by name or lose precision. Apply rejects volatile
 //! and can-throw sides before extracting, so the cast that is followed cannot throw.
-static optional_ptr<BoundFunctionExpression> UnwrapRowConstructor(Expression &expr, LogicalType &effective_type) {
+static optional_ptr<BoundFunctionExpression> UnwrapRowConstructor(ClientContext &context, Expression &expr,
+                                                                  LogicalType &effective_type) {
+	optional_ptr<BoundFunctionExpression> cast;
 	auto *current = &expr;
 	if (BoundCastExpression::IsCast(*current)) {
-		auto &cast = current->Cast<BoundFunctionExpression>();
-		if (BoundCastExpression::IsTryCast(cast)) {
+		auto &cast_expr = current->Cast<BoundFunctionExpression>();
+		if (BoundCastExpression::IsTryCast(cast_expr)) {
 			// a failing try_cast yields NULL instead of an error - we cannot replicate that in the decomposed filters
 			return nullptr;
 		}
-		current = BoundCastExpression::ChildMutable(cast).get();
+		cast = &cast_expr;
+		current = BoundCastExpression::ChildMutable(cast_expr).get();
 	}
 	if (current->GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
 		return nullptr;
 	}
 	auto &function = current->Cast<BoundFunctionExpression>();
 	if (function.Function().GetName() != "row") {
+		return nullptr;
+	}
+	// a registered row-type cast replaces the built-in positional cast, which the per-field casts do not reproduce
+	if (cast && CastFunctionSet::Get(context).HasRegisteredCast(BoundCastExpression::SourceType(*cast),
+	                                                            cast->GetReturnType())) {
 		return nullptr;
 	}
 	effective_type = expr.GetReturnType();
@@ -238,7 +246,7 @@ static optional_ptr<BoundFunctionExpression> UnwrapRowConstructor(Expression &ex
 //! Classify one side of a row comparison: a row constructor (possibly wrapped in one cast), or a folded TUPLE/STRUCT
 //! constant, e.g. row(42, 2) or {'y': 1, 'x': 2}. Does not modify the expression, so Apply can still reject the
 //! rewrite, and returns no row constructor for a constant side.
-static bool IsRowComparisonSide(Expression &expr, LogicalType &type, idx_t &field_count,
+static bool IsRowComparisonSide(ClientContext &context, Expression &expr, LogicalType &type, idx_t &field_count,
                                 optional_ptr<BoundFunctionExpression> &row) {
 	row = nullptr;
 	if (expr.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
@@ -254,7 +262,7 @@ static bool IsRowComparisonSide(Expression &expr, LogicalType &type, idx_t &fiel
 		field_count = StructValue::GetChildren(constant.GetValue()).size();
 		return true;
 	}
-	row = UnwrapRowConstructor(expr, type);
+	row = UnwrapRowConstructor(context, expr, type);
 	if (!row) {
 		return false;
 	}
@@ -329,8 +337,8 @@ unique_ptr<Expression> RowComparisonSimplificationRule::Apply(LogicalOperator &o
 	idx_t right_count = 0;
 	optional_ptr<BoundFunctionExpression> left_row;
 	optional_ptr<BoundFunctionExpression> right_row;
-	if (!IsRowComparisonSide(left, left_type, left_count, left_row) ||
-	    !IsRowComparisonSide(right, right_type, right_count, right_row)) {
+	if (!IsRowComparisonSide(GetContext(), left, left_type, left_count, left_row) ||
+	    !IsRowComparisonSide(GetContext(), right, right_type, right_count, right_row)) {
 		return nullptr;
 	}
 	// an empty row has nothing to unpack, and a failing field skips the rest, so volatile or can-throw children must
@@ -351,17 +359,19 @@ unique_ptr<Expression> RowComparisonSimplificationRule::Apply(LogicalOperator &o
 	MoveRowComparisonSide(left, left_row, left_children);
 	MoveRowComparisonSide(right, right_row, right_children);
 	// row comparisons compare fields with IS NOT DISTINCT FROM, which is equivalent in any context
-	auto result = make_uniq<BoundConjunctionExpression>(ExpressionType::CONJUNCTION_AND);
+	vector<unique_ptr<Expression>> comparisons;
+	comparisons.reserve(left_children.size());
 	for (idx_t child_idx = 0; child_idx < left_children.size(); child_idx++) {
 		// the unwrapped children carry their original types - compare them in the aligned field type
 		auto left_child = BoundCastExpression::AddCastToType(GetContext(), std::move(left_children[child_idx]),
 		                                                     child_types[child_idx].second);
 		auto right_child = BoundCastExpression::AddCastToType(GetContext(), std::move(right_children[child_idx]),
 		                                                      child_types[child_idx].second);
-		result->GetChildrenMutable().push_back(BoundComparisonExpression::Create(
-		    ExpressionType::COMPARE_NOT_DISTINCT_FROM, std::move(left_child), std::move(right_child)));
+		comparisons.push_back(BoundComparisonExpression::Create(ExpressionType::COMPARE_NOT_DISTINCT_FROM,
+		                                                        std::move(left_child), std::move(right_child)));
 	}
-	return std::move(result);
+	// a one-field row yields a single comparison, not a one-child conjunction
+	return BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_AND, std::move(comparisons));
 }
 
 unique_ptr<Expression> ComparisonSimplificationRule::Apply(LogicalOperator &op, vector<reference<Expression>> &bindings,

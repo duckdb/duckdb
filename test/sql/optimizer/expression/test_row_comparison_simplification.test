@@ -301,3 +301,35 @@ SELECT * FROM cc;
 ----
 0	0
 1	0
+
+# A one-field row comparison unpacks to a single comparison, not a one-child conjunction. MERGE conditions are
+# not visited by statistics propagation, so the conjunction is executed as written.
+statement ok
+CREATE TABLE merge_rows (k INTEGER, i INTEGER, j INTEGER, b BOOLEAN);
+
+statement ok
+INSERT INTO merge_rows VALUES (1, 1, 1, NULL), (2, 1, 2, NULL);
+
+statement ok
+MERGE INTO merge_rows USING (SELECT 1 AS k UNION ALL SELECT 2) s ON merge_rows.k = s.k
+WHEN MATCHED AND row(merge_rows.i) = row(merge_rows.j) THEN UPDATE SET b = true
+WHEN MATCHED THEN UPDATE SET b = false;
+
+query II
+SELECT k, b FROM merge_rows ORDER BY k;
+----
+1	true
+2	false
+
+# Projections keep the unpacked comparison as well when statistics propagation does not collapse it.
+statement ok
+SET disabled_optimizers='statistics_propagation';
+
+query I
+SELECT row(i) = row(j) FROM merge_rows ORDER BY k;
+----
+true
+false
+
+statement ok
+RESET disabled_optimizers;

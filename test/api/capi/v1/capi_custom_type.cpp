@@ -271,6 +271,22 @@ static bool TimestampToDatePlusOneDay(duckdb_function_info info, idx_t count, du
 	return true;
 }
 
+static bool CastRowToX99(duckdb_function_info info, idx_t count, duckdb_vector input, duckdb_vector output) {
+	auto output_data = static_cast<int64_t *>(duckdb_vector_get_data(duckdb_struct_vector_get_child(output, 0)));
+	for (idx_t i = 0; i < count; i++) {
+		output_data[i] = 99;
+	}
+	return true;
+}
+
+static bool CastStructAToB(duckdb_function_info info, idx_t count, duckdb_vector input, duckdb_vector output) {
+	auto output_data = static_cast<int32_t *>(duckdb_vector_get_data(duckdb_struct_vector_get_child(output, 0)));
+	for (idx_t i = 0; i < count; i++) {
+		output_data[i] = 99;
+	}
+	return true;
+}
+
 static bool CastToNull(duckdb_function_info info, idx_t count, duckdb_vector input, duckdb_vector output) {
 	duckdb_vector_ensure_validity_writable(output);
 	auto validity = duckdb_vector_get_validity(output);
@@ -328,4 +344,45 @@ TEST_CASE("Test optimizer rewrites with registered casts", "[capi]") {
 	result = tester.Query("SELECT count(*) FROM enums WHERE l::VARCHAR = r::VARCHAR");
 	REQUIRE_NO_FAIL(*result);
 	REQUIRE(result->Fetch<int64_t>(0, 0) == 2);
+
+	// row comparison unpacking drops the cast above row(...), so a registered row cast keeps the comparison whole
+	result = tester.Query("SELECT row(1::INTEGER)");
+	REQUIRE_NO_FAIL(*result);
+	auto row_type = duckdb_column_logical_type(&result->InternalResult(), 0);
+	auto bigint_type = duckdb_create_logical_type(DUCKDB_TYPE_BIGINT);
+	const char *member_names[] = {"x"};
+	auto struct_type = duckdb_create_struct_type(&bigint_type, member_names, 1);
+	RegisterCast(tester.connection, row_type, struct_type, CastRowToX99);
+	duckdb_destroy_logical_type(&row_type);
+	duckdb_destroy_logical_type(&bigint_type);
+	duckdb_destroy_logical_type(&struct_type);
+
+	REQUIRE_NO_FAIL(tester.Query("CREATE TABLE row_casts AS SELECT 1::INTEGER AS i"));
+	result = tester.Query("SELECT (row(i)::STRUCT(x BIGINT))::VARCHAR FROM row_casts");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->Fetch<string>(0, 0) == "{'x': 99}");
+	result = tester.Query("SELECT row(i)::STRUCT(x BIGINT) = {'x': 99::BIGINT} FROM row_casts");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->Fetch<bool>(0, 0) == true);
+
+	// a registered cast on the row fields keeps the row cast built-in, so the comparison unpacks and still resolves
+	// the field cast through the registered cast
+	auto integer_type = duckdb_create_logical_type(DUCKDB_TYPE_INTEGER);
+	const char *a_name[] = {"a"};
+	const char *b_name[] = {"b"};
+	auto struct_a_type = duckdb_create_struct_type(&integer_type, a_name, 1);
+	auto struct_b_type = duckdb_create_struct_type(&integer_type, b_name, 1);
+	RegisterCast(tester.connection, struct_a_type, struct_b_type, CastStructAToB);
+	duckdb_destroy_logical_type(&struct_a_type);
+	duckdb_destroy_logical_type(&struct_b_type);
+	duckdb_destroy_logical_type(&integer_type);
+
+	REQUIRE_NO_FAIL(tester.Query("CREATE TABLE struct_casts AS SELECT row({'a': 1}) AS r, row({'b': 99}) AS u, "
+	                             "{'a': 1} AS s, {'b': 99} AS v"));
+	result = tester.Query("SELECT CAST(r AS TUPLE(STRUCT(b INTEGER))) = u FROM struct_casts");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->Fetch<bool>(0, 0) == true);
+	result = tester.Query("SELECT CAST([s] AS STRUCT(b INTEGER)[]) = [v] FROM struct_casts");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->Fetch<bool>(0, 0) == true);
 }
