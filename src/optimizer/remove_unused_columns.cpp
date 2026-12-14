@@ -7,6 +7,8 @@
 #include "duckdb/function/scalar/struct_functions.hpp"
 #include "duckdb/function/scalar/variant_functions.hpp"
 #include "duckdb/function/builtin_function_lookup.hpp"
+#include "duckdb/optimizer/statistics_propagator.hpp"
+#include "duckdb/storage/statistics/variant_stats.hpp"
 #include "duckdb/parser/parsed_data/vacuum_info.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/column_binding_map.hpp"
@@ -1316,6 +1318,24 @@ void RemoveUnusedColumns::RewriteExpressions(LogicalProjection &proj, idx_t expr
 	proj.expressions = std::move(expressions);
 }
 
+static bool CanPushDownVariantPaths(ClientContext &context, LogicalGet &get, const ColumnIndex &column,
+                                    const column_index_set &paths) {
+	if (paths.size() < 2 || get.GetColumnType(column).id() != LogicalTypeId::VARIANT) {
+		return true;
+	}
+	// Each unshredded path would decode the entire VARIANT again.
+	auto stats = StatisticsPropagator::GetColumnStatistics(context, get, column);
+	if (!stats) {
+		return false;
+	}
+	for (auto &path : paths) {
+		if (!VariantStats::IsShredded(*stats, ColumnIndex(column.GetPrimaryIndex(), {path}))) {
+			return false;
+		}
+	}
+	return true;
+}
+
 void RemoveUnusedColumns::CheckPushdownExtract(LogicalOperator &op) {
 	D_ASSERT(mode == RemoveUnusedColumnsMode::APPLY);
 	switch (op.type) {
@@ -1352,11 +1372,16 @@ void RemoveUnusedColumns::CheckPushdownExtract(LogicalOperator &op) {
 				continue;
 			}
 			D_ASSERT(get.bind_data);
-			if (get.function.supports_pushdown_extract(*get.bind_data, logical_column_index)) {
-				col.supports_pushdown_extract = PushdownExtractSupport::ENABLED;
-			} else {
+			if (!get.function.supports_pushdown_extract(*get.bind_data, logical_column_index)) {
 				col.supports_pushdown_extract = PushdownExtractSupport::DISABLED;
+				continue;
 			}
+			if (!CanPushDownVariantPaths(context, get, column_id, col.unique_paths)) {
+				col.child_columns.clear();
+				col.supports_pushdown_extract = PushdownExtractSupport::DISABLED;
+				continue;
+			}
+			col.supports_pushdown_extract = PushdownExtractSupport::ENABLED;
 		}
 		return;
 	}

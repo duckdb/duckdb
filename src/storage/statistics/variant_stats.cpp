@@ -304,10 +304,7 @@ bool VariantStats::IsShredded(const BaseStatistics &stats, const ColumnIndex &in
 	if (!VariantShreddedStats::IsFullyShredded(shredded_stats.get())) {
 		return false;
 	}
-	auto &typed_value_stats = StructStats::GetChildStats(shredded_stats.get(), VariantStats::TYPED_VALUE_INDEX);
-	auto &typed_value_type = typed_value_stats.GetType();
-
-	return !typed_value_type.IsNested();
+	return !GetTypedStats(shredded_stats.get()).GetType().IsNested();
 }
 
 BaseStatistics VariantStats::CreateShredded(const LogicalType &shredded_type) {
