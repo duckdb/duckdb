@@ -36,3 +36,11 @@ query I
 SELECT typeof(CASE WHEN TRUE THEN MAP {'a': NULL} ELSE {'b': 1} END);
 ----
 MAP(VARCHAR, INTEGER)
+
+# a map that only holds NULLs gives way to a struct whose field types cannot all become the map value type
+query II
+SELECT typeof(m), m.x IS NULL FROM (SELECT MAP {'a': NULL} AS m UNION ALL SELECT {'x': 1, 'y': [1, 2]}) t
+ORDER BY 2 DESC;
+----
+STRUCT(x INTEGER, y INTEGER[])	true
+STRUCT(x INTEGER, y INTEGER[])	false

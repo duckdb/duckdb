@@ -100,6 +100,22 @@ NULL
 
 endloop
 
+# a struct whose field types cannot all become the map value type absorbs the empty map, with every field NULL
+statement ok
+COPY (SELECT {'x': 1::BIGINT, 'y': [1::BIGINT, 2::BIGINT]} AS o) TO '{TEST_DIR}/incompatible.parquet' (FORMAT PARQUET)
+
+foreach first,second map,incompatible incompatible,map
+
+query II
+SELECT typeof(o), o.x IS NULL FROM read_parquet(['{TEST_DIR}/{first}.parquet', '{TEST_DIR}/{second}.parquet'],
+                                                union_by_name = true)
+ORDER BY 2 DESC;
+----
+STRUCT(x BIGINT, y BIGINT[])	true
+STRUCT(x BIGINT, y BIGINT[])	false
+
+endloop
+
 # containers that were empty throughout the sample are typed NULL, so content that only shows up after the sample is
 # an error instead of silently turning into NULL
 statement ok

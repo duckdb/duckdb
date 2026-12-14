@@ -4,6 +4,7 @@
 #include "duckdb/common/vector/list_vector.hpp"
 #include "duckdb/common/vector/map_vector.hpp"
 #include "duckdb/common/vector/string_vector.hpp"
+#include "duckdb/common/vector/struct_vector.hpp"
 #include "duckdb/function/cast/default_casts.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/function/cast/bound_cast_data.hpp"
@@ -201,6 +202,34 @@ static bool MapToMapCast(Vector &source, Vector &result, idx_t count, CastParame
 	return all_valid;
 }
 
+//! A map that only holds NULL values is what an empty JSON object is inferred as. Such a map can become a struct in
+//! which every field is NULL, which is what it needs to combine with a struct that has fields the map does not have.
+static void SetStructFieldsToNull(Vector &result, const idx_t count) {
+	result.SetVectorType(VectorType::FLAT_VECTOR);
+	FlatVector::ValidityMutable(result).SetAllValid(count);
+	for (auto &child : StructVector::GetEntries(result)) {
+		if (child.GetType().InternalType() == PhysicalType::STRUCT) {
+			SetStructFieldsToNull(child, count);
+		} else {
+			child.Reference(Value(child.GetType()), count_t(count));
+		}
+	}
+}
+
+static bool MapOfNullsToStructCast(Vector &source, Vector &result, idx_t count, CastParameters &parameters) {
+	SetStructFieldsToNull(result, count);
+	UnifiedVectorFormat source_format;
+	source.ToUnifiedFormat(count, source_format);
+	auto &result_validity = FlatVector::ValidityMutable(result);
+	for (idx_t i = 0; i < count; i++) {
+		if (!source_format.validity.RowIsValid(source_format.sel->get_index(i))) {
+			// a NULL map becomes a NULL struct
+			result_validity.SetInvalid(i);
+		}
+	}
+	return true;
+}
+
 BoundCastInfo DefaultCasts::MapCastSwitch(BindCastInput &input, const LogicalType &source, const LogicalType &target) {
 	switch (target.id()) {
 	case LogicalTypeId::MAP:
@@ -222,6 +251,13 @@ BoundCastInfo DefaultCasts::MapCastSwitch(BindCastInput &input, const LogicalTyp
 		}
 		return BoundCastInfo(MapToVarcharCast, std::move(cast_data), ListBoundCastData::InitListLocalState);
 	}
+	case LogicalTypeId::STRUCT:
+		if (MapType::ValueType(source).id() != LogicalTypeId::SQLNULL) {
+			// a map that holds values cannot become a struct
+			return TryVectorNullCast;
+		}
+		// a map that only holds NULL values is an empty object, so all fields of the struct become NULL
+		return BoundCastInfo(MapOfNullsToStructCast);
 	default:
 		return TryVectorNullCast;
 	}

@@ -420,23 +420,30 @@ static bool CombineMapAndStruct(LogicalTypeResolver &logical_type_resolver, cons
 	auto &map = left.id() == LogicalTypeId::MAP ? left : right;
 	auto &struct_type = left.id() == LogicalTypeId::MAP ? right : left;
 	auto &struct_children = StructType::GetChildTypes(struct_type);
+	auto &map_value_type = MapType::ValueType(map);
 	// the fields of the STRUCT become the values of the MAP, so their types are merged into the MAP value type.
 	// We start at the value type of the MAP: an empty MAP has NULL values and takes over the field types, while a
 	// MAP that holds values keeps their type and widens it where the field types require that
-	LogicalType value_type = MapType::ValueType(map);
+	LogicalType value_type = map_value_type;
+	bool compatible = true;
 	for (auto &child : struct_children) {
 		LogicalType new_value_type;
-		if (!logical_type_resolver.Operation(value_type, child.second, new_value_type)) {
-			return false;
+		// every field has to be convertible to the resulting value type, otherwise the STRUCT cannot become a MAP
+		if (!logical_type_resolver.Operation(value_type, child.second, new_value_type) ||
+		    !CanImplicitlyCast(logical_type_resolver, child.second, new_value_type)) {
+			compatible = false;
+			break;
 		}
 		value_type = std::move(new_value_type);
 	}
-	// every field has to be convertible to the resulting value type, otherwise the STRUCT cannot become a MAP.
-	// In that case we leave the merge to the default resolution, which does not change the pre-existing behavior
-	for (auto &child : struct_children) {
-		if (!CanImplicitlyCast(logical_type_resolver, child.second, value_type)) {
+	if (!compatible) {
+		if (map_value_type.id() != LogicalTypeId::SQLNULL) {
+			// a MAP that holds values cannot absorb the fields, leave the merge to the default resolution
 			return false;
 		}
+		// an all-NULL MAP is an empty object, so it becomes the STRUCT with every field set to NULL
+		result = struct_type;
+		return true;
 	}
 	result = LogicalType::MAP(LogicalType::VARCHAR, value_type);
 	return true;
