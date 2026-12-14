@@ -375,7 +375,7 @@ static optional<UnionColumnRange> GetUnionColumnRange(const RelationColumnStats 
 	}
 	auto &type = bounds->GetType();
 	if (!type.IsIntegral() && type.id() != LogicalTypeId::DATE && !LogicalType::TypeIsTimestamp(type) &&
-	    type.id() != LogicalTypeId::DECIMAL) {
+	    type.id() != LogicalTypeId::TIMESTAMP_TZ_NS && type.id() != LogicalTypeId::DECIMAL) {
 		return {};
 	}
 	if (bounds->GetStatsType() == StatisticsType::BIGNUM_STATS) {
