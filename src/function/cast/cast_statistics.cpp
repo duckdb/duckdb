@@ -341,7 +341,7 @@ unique_ptr<BaseStatistics> CastStatistics::PropagateListToList(CastStatisticsInp
 	ListStats::SetLengthData(result, ListStats::GetLengthData(list_stats));
 	auto element_stats =
 	    input.PropagateChild(ListBoundCastData::ELEMENT_CAST, ListType::GetChildType(input.source_type),
-	                         ListType::GetChildType(input.target_type), ListStats::GetChildStats(list_stats));
+		                     ListType::GetChildType(input.target_type), ListStats::GetChildStats(list_stats));
 	if (element_stats) {
 		ListStats::SetChildStats(result, std::move(element_stats));
 	}
@@ -359,7 +359,7 @@ unique_ptr<BaseStatistics> CastStatistics::PropagateArrayToArray(CastStatisticsI
 	result.CopyValidity(array_stats);
 	auto element_stats =
 	    input.PropagateChild(ArrayBoundCastData::ELEMENT_CAST, ArrayType::GetChildType(input.source_type),
-	                         ArrayType::GetChildType(input.target_type), ArrayStats::GetChildStats(array_stats));
+		                     ArrayType::GetChildType(input.target_type), ArrayStats::GetChildStats(array_stats));
 	if (element_stats) {
 		ArrayStats::SetChildStats(result, std::move(element_stats));
 	}

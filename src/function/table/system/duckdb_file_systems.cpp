@@ -14,10 +14,10 @@ void DuckDBFileSystemsFun::RegisterFunction(BuiltinFunctions &set) {
 	    [](ClientContext &context, RowAppender &rows) {
 		    auto file_systems = VirtualFileSystem::Get(context).ListRegisteredSubSystems();
 		    std::sort(file_systems.begin(), file_systems.end(),
-		              [](const RegisteredFileSystem &a, const RegisteredFileSystem &b) { return a.name < b.name; });
+			          [](const RegisteredFileSystem &a, const RegisteredFileSystem &b) { return a.name < b.name; });
 		    for (auto &fs : file_systems) {
 			    rows.Append(fs.name, Value::BOOLEAN(fs.internal),
-			                fs.extension_name.empty() ? Value() : Value(fs.extension_name));
+				            fs.extension_name.empty() ? Value() : Value(fs.extension_name));
 		    }
 	    });
 	// another connection can register a file system between two scans

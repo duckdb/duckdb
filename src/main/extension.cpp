@@ -78,9 +78,9 @@ string ParsedExtensionMetaData::GetInvalidMetadataError() {
 			// no V2 function is stable yet, so a V2 extension loads only when pinned to this DuckDB version
 			result +=
 			    StringUtil::Format("The file was built for DuckDB C API version '%s', but the V2 C API has no stable "
-			                       "surface yet: only V2 extensions built specifically for this version of DuckDB can "
-			                       "be loaded.",
-			                       duckdb_capi_version);
+				                   "surface yet: only V2 extensions built specifically for this version of DuckDB can "
+				                   "be loaded.",
+				                   duckdb_capi_version);
 		} else if (!VersioningUtils::IsSupportedCAPIVersion(major, minor, patch)) {
 			const auto max_minor = major == DUCKDB_EXTENSION_API_VERSION_MAJOR ? DUCKDB_EXTENSION_API_VERSION_MINOR
 			                                                                   : DUCKDB_EXTENSION_API_V2_VERSION_MINOR;
@@ -88,8 +88,8 @@ string ParsedExtensionMetaData::GetInvalidMetadataError() {
 			                                                                   : DUCKDB_EXTENSION_API_V2_VERSION_PATCH;
 			result +=
 			    StringUtil::Format("The file was built for DuckDB C API version '%s', but we can only load extensions "
-			                       "built for DuckDB C API 'v%lld.%lld.%lld' and lower.",
-			                       duckdb_capi_version, major, max_minor, max_patch);
+				                   "built for DuckDB C API 'v%lld.%lld.%lld' and lower.",
+				                   duckdb_capi_version, major, max_minor, max_patch);
 		}
 	} else {
 		return StringUtil::Format("Unknown ABI type for extension: '%s'", PrettyPrintString(extension_abi_metadata));

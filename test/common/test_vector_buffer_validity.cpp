@@ -208,7 +208,7 @@ TEST_CASE("Buffer slices retain their payload after the source is destroyed", "[
 	const duckdb::vector<Value> values {
 	    Value::BIGINT(42), Value("a sliced string longer than the inline representation"),
 	    Value::LIST(LogicalType::VARCHAR,
-	                {Value("a nested string longer than the inline representation"), Value(LogicalType::VARCHAR)})};
+		            {Value("a nested string longer than the inline representation"), Value(LogicalType::VARCHAR)})};
 	for (auto &value : values) {
 		for (idx_t mode = 0; mode < 4; mode++) {
 			INFO(value.type().ToString());

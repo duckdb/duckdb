@@ -1233,7 +1233,7 @@ static void MakeRedundantProbeFiltersAdaptive(LogicalComparisonJoin &join) {
 		probe.table_filters.SetFilterByColumnIndex(
 		    probe_column,
 		    ExpressionFilter::CreateSelectivityOptionalFilter(probe_expression.expr->Copy(), probe_key.GetReturnType(),
-		                                                      SelectivityOptionalFilterType::MIN_MAX));
+			                                                  SelectivityOptionalFilterType::MIN_MAX));
 	}
 }
 
@@ -1404,7 +1404,7 @@ void JoinFilterPushdownOptimizer::GenerateJoinFilters(LogicalComparisonJoin &joi
 		if (targets.scans.size() == 1) {
 			get_filter.composite_filter =
 			    CreateCompositeFilter(optimizer.GetContext(), target, join, pushdown_info->join_condition,
-			                          CompositeFilterKeys::FULL_JOIN_KEY);
+				                      CompositeFilterKeys::FULL_JOIN_KEY);
 		}
 		vector<JoinFilterPushdownColumn> get_columns;
 		for (auto &column : target.columns) {

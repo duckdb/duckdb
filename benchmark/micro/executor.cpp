@@ -308,8 +308,8 @@ ExecutorBenchmark binary_select_constant_dictionary("ScalarExecutorBinarySelectC
                                                     ExecutorBenchmarkType::BINARY_SELECT, 0x1, 0x2);
 ExecutorBenchmark
     binary_select_greater_equals_dictionary_constant("ScalarExecutorBinarySelectGreaterEqualsDictionaryConstant",
-                                                     ExecutorBenchmarkType::BINARY_SELECT_GREATER_THAN_EQUALS, 0x2,
-                                                     0x1);
+	                                                 ExecutorBenchmarkType::BINARY_SELECT_GREATER_THAN_EQUALS, 0x2,
+	                                                 0x1);
 ExecutorBenchmark ternary_select_flat("ScalarExecutorTernarySelectFlat", ExecutorBenchmarkType::TERNARY_SELECT);
 ExecutorBenchmark ternary_select_fcc_true("ScalarExecutorTernarySelectFlatConstantConstantTrueOnly50",
                                           ExecutorBenchmarkType::TERNARY_SELECT, 0x5, 0, ExecutorNullProfile::NONE, 50,

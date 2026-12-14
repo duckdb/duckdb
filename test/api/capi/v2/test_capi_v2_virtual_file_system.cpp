@@ -875,12 +875,12 @@ TEST_CASE("V2 virtual file system: the glob callback decides what a pattern expa
 	REQUIRE(duckdb_v2_vfs_set_glob_callback(
 	            vfs,
 	            [](duckdb_v2_vfs_info_handle, duckdb_v2_vfs_glob_info_handle, const char *, idx_t,
-	               duckdb_v2_file_listing_handle *list, duckdb_v2_error_info_handle *err) {
+				   duckdb_v2_file_listing_handle *list, duckdb_v2_error_info_handle *err) {
 		            // The metadata of an entry is optional.
 		            auto mem_data_b_csv_str = std::string_view("mem://data/b.csv");
 		            duckdb_v2_file_listing_create(list, err);
 		            duckdb_v2_file_listing_add_entry(*list, mem_data_b_csv_str.data(), mem_data_b_csv_str.size(),
-		                                             DUCKDB_V2_FILE_TYPE_REGULAR, nullptr, err);
+					                                 DUCKDB_V2_FILE_TYPE_REGULAR, nullptr, err);
 	            },
 	            nullptr) == DUCKDB_V2_ERROR_NONE);
 	REQUIRE(duckdb_v2_vfs_register(vfs, nullptr) == DUCKDB_V2_ERROR_NONE);
@@ -994,7 +994,7 @@ TEST_CASE("V2 virtual file system: partitioned COPY TO uses the directory callba
 
 	auto rows =
 	    VfsQueryStrings(fx.conn, "SELECT count(*) FROM read_csv('mem://part/**/*.csv', hive_partitioning = true) "
-	                             "WHERE p = 1");
+		                         "WHERE p = 1");
 	REQUIRE(rows == std::vector<std::string> {"3"});
 }
 
@@ -1011,8 +1011,8 @@ TEST_CASE("V2 virtual file system: a failed partitioned COPY keeps the directori
 	ExecSQL(fx.conn, "SET threads = 1");
 	auto text =
 	    VfsQueryError(fx.conn, "COPY (SELECT range % 2 AS p, CASE WHEN range = 5000 THEN error('boom') ELSE "
-	                           "range END AS i FROM range(10000)) TO 'mem://out' (FORMAT CSV, PARTITION_BY (p), "
-	                           "OVERWRITE_OR_IGNORE)");
+		                       "range END AS i FROM range(10000)) TO 'mem://out' (FORMAT CSV, PARTITION_BY (p), "
+		                       "OVERWRITE_OR_IGNORE)");
 	REQUIRE(text.find("boom") != std::string::npos);
 	// The file system cannot say which directories the COPY created, nor remove one only if it is empty, so the
 	// engine removes none of them.
@@ -1377,7 +1377,7 @@ TEST_CASE("V2 virtual file system: every type of a listing entry comes through t
 	REQUIRE(duckdb_v2_vfs_set_list_callback(
 	            vfs,
 	            [](duckdb_v2_vfs_info_handle, duckdb_v2_vfs_list_info_handle, const char *, idx_t,
-	               duckdb_v2_file_listing_handle *list, duckdb_v2_error_info_handle *err) {
+				   duckdb_v2_file_listing_handle *list, duckdb_v2_error_info_handle *err) {
 		            duckdb_v2_file_listing_create(list, err);
 		            const std::pair<const char *, DUCKDB_V2_FILE_TYPE> entries[] = {
 		                {"file", DUCKDB_V2_FILE_TYPE_REGULAR},
@@ -1386,7 +1386,7 @@ TEST_CASE("V2 virtual file system: every type of a listing entry comes through t
 		                {"device", DUCKDB_V2_FILE_TYPE_OTHER}};
 		            for (auto &entry : entries) {
 			            duckdb_v2_file_listing_add_entry(*list, entry.first, std::strlen(entry.first), entry.second,
-			                                             nullptr, err);
+						                                 nullptr, err);
 		            }
 	            },
 	            nullptr) == DUCKDB_V2_ERROR_NONE);
@@ -1560,7 +1560,7 @@ TEST_CASE("V2 virtual file system: parallel access reads and writes at offsets",
 	{
 		auto handle =
 		    VfsOpen(fs, "mem://p.bin",
-		            {DUCKDB_V2_FILE_FLAG_WRITE, DUCKDB_V2_FILE_FLAG_CREATE_NEW, DUCKDB_V2_FILE_FLAG_PARALLEL_ACCESS});
+			        {DUCKDB_V2_FILE_FLAG_WRITE, DUCKDB_V2_FILE_FLAG_CREATE_NEW, DUCKDB_V2_FILE_FLAG_PARALLEL_ACCESS});
 		REQUIRE(mem.last_open_parallel);
 		REQUIRE(mem.last_open_for_write);
 		idx_t written = 0;
@@ -1623,8 +1623,8 @@ TEST_CASE("V2 virtual file system: parallel access reads and writes at offsets",
 		        // Interleave the threads' chunks, so that neighbouring ranges belong to different threads.
 		        auto location = (c * THREADS + t) * CHUNK;
 		        return duckdb_v2_file_write_at(shared, data.data(), CHUNK, location, &written, nullptr) ==
-		                   DUCKDB_V2_ERROR_NONE &&
-		               written == CHUNK;
+				           DUCKDB_V2_ERROR_NONE &&
+				       written == CHUNK;
 	        }) == 0);
 	REQUIRE(mem.files["mem://q.bin"].size() == THREADS * CHUNKS * CHUNK);
 	REQUIRE(run([&](idx_t t, idx_t c) {
@@ -1632,8 +1632,8 @@ TEST_CASE("V2 virtual file system: parallel access reads and writes at offsets",
 		        idx_t read = 0;
 		        auto location = (c * THREADS + t) * CHUNK;
 		        return duckdb_v2_file_read_at(shared, buffer, CHUNK, location, &read, nullptr) ==
-		                   DUCKDB_V2_ERROR_NONE &&
-		               std::string(buffer, read) == chunk_of(t, c);
+				           DUCKDB_V2_ERROR_NONE &&
+				       std::string(buffer, read) == chunk_of(t, c);
 	        }) == 0);
 	duckdb_v2_file_destroy(&shared);
 	REQUIRE(mem.opens == mem.closes);
@@ -1915,8 +1915,8 @@ TEST_CASE("V2 virtual file system: an open that attaches no file data fails", "[
 	REQUIRE(duckdb_v2_vfs_set_file_open_callback(
 	            vfs,
 	            [](duckdb_v2_vfs_info_handle, duckdb_v2_vfs_file_open_info_handle, const char *, idx_t,
-	               const DUCKDB_V2_FILE_FLAG *, idx_t, duckdb_v2_file_metadata_view_handle,
-	               duckdb_v2_file_metadata_handle *, duckdb_v2_error_info_handle *) {},
+				   const DUCKDB_V2_FILE_FLAG *, idx_t, duckdb_v2_file_metadata_view_handle,
+				   duckdb_v2_file_metadata_handle *, duckdb_v2_error_info_handle *) {},
 	            nullptr) == DUCKDB_V2_ERROR_NONE);
 	REQUIRE(duckdb_v2_vfs_set_file_read_at_callback(vfs, MemReadAt, nullptr) == DUCKDB_V2_ERROR_NONE);
 	REQUIRE(duckdb_v2_vfs_set_file_stat_callback(vfs, MemStat, nullptr) == DUCKDB_V2_ERROR_NONE);

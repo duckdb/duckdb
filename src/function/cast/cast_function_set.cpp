@@ -117,7 +117,7 @@ BoundCastInfo CastFunctionSet::GetCastFunction(const LogicalType &source, const 
 		                            ExportAggregateFunction::HaveSameSignature(source, target)
 		                                ? "Cannot cast an aggregate state to a state of the same aggregate that "
 		                                  "was created with different collations"
-		                                : "Cannot cast an aggregate state to the state of a different aggregate");
+										: "Cannot cast an aggregate state to the state of a different aggregate");
 	}
 	if (source == target || both_states) {
 		// states that combine differ only in collations, which do not change the values they hold

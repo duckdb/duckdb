@@ -7,7 +7,7 @@ namespace duckdb {
 
 CardinalityEstimator::CardinalityEstimator(QueryGraphManager &graph)
     : estimation(make_uniq<CardinalityEstimation>(graph.set_manager, graph.GetPredicateModel(),
-                                                  graph.relation_manager.GetSharedGroupDomains())) {
+	                                              graph.relation_manager.GetSharedGroupDomains())) {
 }
 
 CardinalityEstimator::CardinalityEstimator(JoinRelationSetManager &set_manager,

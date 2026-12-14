@@ -265,7 +265,7 @@ struct GlobalWriteCSVData : public GlobalFunctionData {
 	    : file_writer(OpenCSVFileWriter(context, file_path)),
 	      compressed_writer(OpenCompressedWriter(context, compression, *file_writer, file_path)),
 	      writer(options, *file_writer,
-	             compressed_writer ? static_cast<WriteStream &>(*compressed_writer) : *file_writer) {
+		         compressed_writer ? static_cast<WriteStream &>(*compressed_writer) : *file_writer) {
 	}
 
 	//! Set when RETURN_STATS is requested; filled in at finalize

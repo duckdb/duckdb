@@ -79,7 +79,7 @@ class CV2BoundIndex : public BoundIndex {
 public:
 	CV2BoundIndex(CreateIndexInput &input, shared_ptr<IndexTypeInfo> info_p, CV2IndexOptions options_p)
 	    : BoundIndex(input.name, info_p->Cast<CV2IndexTypeInfo>().name, input.constraint_type, input.column_ids,
-	                 input.table_io_manager, input.unbound_expressions, input.db),
+		             input.table_io_manager, input.unbound_expressions, input.db),
 	      info_holder(std::move(info_p)), info(info_holder->Cast<CV2IndexTypeInfo>()), options(std::move(options_p)) {
 	}
 

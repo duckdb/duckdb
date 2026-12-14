@@ -379,7 +379,7 @@ struct GetRequestInfo : public BaseRequest {
 	               std::function<HTTPResponseAction(const_data_ptr_t data, idx_t data_length)>
 	                   response_content_handler_p = nullptr)
 	    : BaseRequest(RequestType::GET_REQUEST, url, headers, params, std::move(response_headers_handler_p),
-	                  std::move(response_content_handler_p)) {
+		              std::move(response_content_handler_p)) {
 	}
 
 	DUCKDB_API ~GetRequestInfo();

@@ -111,7 +111,7 @@ struct CompressedFileWriterState {
 		} catch (...) {
 			frame->error =
 			    ErrorData(ExceptionType::UNKNOWN_TYPE,
-			              "Failed to compress \"" + path + "\": the compress function threw an unknown error");
+				          "Failed to compress \"" + path + "\": the compress function threw an unknown error");
 		}
 		return true;
 	}

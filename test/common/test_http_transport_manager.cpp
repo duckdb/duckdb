@@ -391,7 +391,7 @@ public:
 			state->response_attempt++;
 			return make_uniq<HTTPResponse>(state->response_mode == MockResponseMode::RETRYABLE_HTTP_ERROR
 			                                   ? HTTPStatusCode::InternalServerError_500
-			                                   : HTTPStatusCode::OK_200);
+											   : HTTPStatusCode::OK_200);
 		}
 		if (state->response_mode == MockResponseMode::NULL_RESPONSE) {
 			return nullptr;
@@ -1357,7 +1357,7 @@ TEST_CASE("Core extension downloads use managed HTTP transports", "[http_transpo
 		CHECK(StringUtil::Contains(client_error, "\"exception_type\":\"IO\""));
 		CHECK(StringUtil::Contains(client_error, failure_mode == MockResponseMode::CLIENT_THROW
 		                                             ? "mock client request failure"
-		                                             : "HTTP provider returned no response"));
+													 : "HTTP provider returned no response"));
 		CHECK(provider->state->response_attempt == 1);
 		CHECK(provider->state->created == 2);
 		CHECK(provider->state->destroyed == 2);
@@ -1470,7 +1470,7 @@ TEST_CASE("UPDATE EXTENSIONS does not send an etag to a moved repository", "[htt
 	auto create_repository = [&](const string &prefix) {
 		REQUIRE_NO_FAIL(connection.Query(
 		    StringUtil::Format("CREATE OR REPLACE EXTENSION REPOSITORY my_repo WITH PREFIX '%s' USING PUBLIC KEY '%s'",
-		                       prefix, PUBLIC_KEY)));
+			                   prefix, PUBLIC_KEY)));
 	};
 
 	auto update = [&]() {
@@ -1543,7 +1543,7 @@ TEST_CASE("Completed HTTP failures keep the pooled client", "[http_transport_man
 		REQUIRE_THROWS_MATCHES(
 		    session.Request(request), std::exception,
 		    ExceptionMatches(ExceptionType::HTTP,
-		                     Catch::Contains(attempts > 1 ? "retry limit reached" : "Request returned HTTP")));
+			                 Catch::Contains(attempts > 1 ? "retry limit reached" : "Request returned HTTP")));
 	}
 	CHECK(provider->state->requests_started == attempts);
 	CHECK(provider->state->live == 1);

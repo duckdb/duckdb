@@ -473,9 +473,9 @@ TEST_CASE("Stable C++API: copy function binds its reader as a SQL call does", "[
 	auto keyword_reader = MakeProbeReader(factory, "cpp_probe_keyword", LogicalTypeId::VARCHAR);
 	keyword_reader.GetSignature()
 	    .AddParameter("items", factory.ParseType("BIGINT[]"), Value::CreateNull(factory, factory.ParseType("BIGINT[]")),
-	                  FunctionParameterKind::NAMED_ONLY)
+		              FunctionParameterKind::NAMED_ONLY)
 	    .AddParameter("flag", factory.CreateType(LogicalTypeId::ANY), Value::Create(factory, false),
-	                  FunctionParameterKind::NAMED_ONLY);
+		              FunctionParameterKind::NAMED_ONLY);
 	conn.Register(keyword_reader);
 	RegisterProbeCopy(conn, "cpp_probe_keyword_copy", "cpp_probe_keyword");
 	REQUIRE(copy("cpp_probe_keyword_copy", ", items (1, 2)") == 3);
@@ -507,9 +507,9 @@ TEST_CASE("Stable C++API: copy function binds list options of both kinds of read
 	const auto add_options = [&](TableFunction &reader) {
 		reader.GetSignature()
 		    .AddParameter("items", factory.ParseType("BIGINT[]"),
-		                  Value::CreateNull(factory, factory.ParseType("BIGINT[]")), FunctionParameterKind::NAMED_ONLY)
+			              Value::CreateNull(factory, factory.ParseType("BIGINT[]")), FunctionParameterKind::NAMED_ONLY)
 		    .AddParameter("flag", factory.CreateType(LogicalTypeId::ANY), Value::Create(factory, false),
-		                  FunctionParameterKind::NAMED_ONLY);
+			              FunctionParameterKind::NAMED_ONLY);
 	};
 	auto plain = MakeProbeReader(factory, "cpp_probe_options_plain", LogicalTypeId::VARCHAR);
 	add_options(plain);

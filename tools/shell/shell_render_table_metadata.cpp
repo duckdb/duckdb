@@ -568,7 +568,7 @@ void ShellState::RenderTableMetadata(vector<ShellTableInfo> &tables) {
 						     component_idx++) {
 							new_max_component_widths.push_back(
 							    duckdb::MaxValue<idx_t>(existing_line.max_component_widths[component_idx],
-							                            current_table.max_component_widths[component_idx]));
+								                        current_table.max_component_widths[component_idx]));
 						}
 						idx_t new_column_render_width = 3;
 						for (auto &component_width : new_max_component_widths) {

@@ -58,7 +58,7 @@ private:
 			}
 		}
 		~DeserializeContext() { // NOLINT(bugprone-exception-escape): Unset only throws if the stack invariant is
-			                    // broken.
+		                        // broken.
 			deserializer.Unset<const_expression_list_t>();
 			deserializer.Unset<LogicalType>();
 		}
@@ -179,7 +179,7 @@ public:
 		const auto is_collation =
 		    (return_id == LogicalTypeId::BLOB && entry.ParentSchema().name == CollationFunctions::GetSchema()) ||
 		    (return_id == LogicalTypeId::VARCHAR &&
-		     StringUtil::StartsWith(function.GetName().GetIdentifierName(), "icu_collate_"));
+			 StringUtil::StartsWith(function.GetName().GetIdentifierName(), "icu_collate_"));
 		if (is_collation && signature.GetParameterCount() == 1 &&
 		    signature.GetParameter(0).GetType().id() == LogicalTypeId::VARCHAR) {
 			deserializer.ReadObject(504, "function_data", [](Deserializer &obj) {

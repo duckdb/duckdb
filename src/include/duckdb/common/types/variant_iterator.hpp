@@ -56,7 +56,7 @@ enum class VariantIterationOrder {
 class UnshreddedVariantIterator {
 	using UnshreddedVariantLayout =
 	    VectorStructType<VectorListType<string_t>, VectorListType<VectorStructType<uint32_t, uint32_t>>,
-	                     VectorListType<VectorStructType<uint8_t, uint32_t>>, string_t>;
+		                 VectorListType<VectorStructType<uint8_t, uint32_t>>, string_t>;
 	//! Child indices into the unshredded layout
 	static constexpr idx_t KEYS_INDEX = 0;
 	static constexpr idx_t CHILDREN_INDEX = 1;

@@ -53,7 +53,7 @@ static data_ptr_t ArenaAllocateReallocate(PrivateAllocatorData *private_data, da
 ArenaAllocator::ArenaAllocator(Allocator &allocator, idx_t initial_capacity)
     : allocator(allocator), initial_capacity(initial_capacity),
       arena_allocator(ArenaAllocatorAllocate, ArenaAllocatorFree, ArenaAllocateReallocate,
-                      make_uniq<ArenaAllocatorData>(*this)) {
+	                  make_uniq<ArenaAllocatorData>(*this)) {
 	head = nullptr;
 	tail = nullptr;
 }

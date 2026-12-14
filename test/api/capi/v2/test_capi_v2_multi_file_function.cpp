@@ -78,7 +78,7 @@ void MultiFileRowsBindCb(duckdb_v2_function_bind_info_handle info, duckdb_v2_tab
 		duckdb_v2_logical_type_handle none = nullptr;
 		multi_file_rows_probe.expected_out_of_bounds_fails =
 		    duckdb_v2_table_function_bind_get_expected_column_type(result, multi_file_rows_probe.expected_count, &none,
-		                                                           nullptr) != DUCKDB_V2_ERROR_NONE;
+			                                                       nullptr) != DUCKDB_V2_ERROR_NONE;
 	}
 	int64_t rows = 0;
 	if (multi_file_rows_probe.rows_found) {

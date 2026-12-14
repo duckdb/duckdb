@@ -33,13 +33,13 @@ public:
 	template <typename... ARGS>
 	explicit HTTPException(const HTTPResponse &response, const string &msg, ARGS &&...params)
 	    : HTTPException(static_cast<int>(response.status), response.body, response.headers, response.GetDiagnostic(),
-	                    msg, std::forward<ARGS>(params)...) {
+		                msg, std::forward<ARGS>(params)...) {
 	}
 
 	template <class RESPONSE, typename ResponseShape<decltype(RESPONSE::status)>::status = 0, typename... ARGS>
 	explicit HTTPException(const RESPONSE &response, const string &msg, ARGS &&...params)
 	    : HTTPException(static_cast<int>(response.status), response.body, response.headers, response.reason, msg,
-	                    std::forward<ARGS>(params)...) {
+		                std::forward<ARGS>(params)...) {
 	}
 
 	template <typename>
@@ -50,14 +50,14 @@ public:
 	template <class RESPONSE, typename ResponseWrapperShape<decltype(RESPONSE::code)>::code = 0, typename... ARGS>
 	explicit HTTPException(RESPONSE &response, const string &msg, ARGS &&...params)
 	    : HTTPException(static_cast<int>(response.code), response.body, response.headers, response.error, msg,
-	                    std::forward<ARGS>(params)...) {
+		                std::forward<ARGS>(params)...) {
 	}
 
 	template <class HEADERS, typename... ARGS>
 	explicit HTTPException(int status_code, const string &response_body, const HEADERS &headers, const string &reason,
 	                       const string &msg, ARGS &&...params)
 	    : Exception(HTTPExtraInfo(status_code, response_body, headers, reason), ExceptionType::HTTP,
-	                ConstructMessage(msg, std::forward<ARGS>(params)...)) {
+		            ConstructMessage(msg, std::forward<ARGS>(params)...)) {
 	}
 
 	template <class HEADERS>

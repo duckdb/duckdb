@@ -627,8 +627,8 @@ DUCKDB_V2_ERROR duckdb_v2_statement_execute_arrow(
 	return WithErrorHandler(err, [&]() {
 		*out_result = ConvertArrowResult(
 		    ExecuteStatementV2(Convert(conn)->context, *Convert(statement),
-		                       string_view_array(parameter_names, parameter_names_lengths, parameter_count),
-		                       parameter_values, parameter_count, __func__, ArrowResultFormat(batch_size))
+			                   string_view_array(parameter_names, parameter_names_lengths, parameter_count),
+			                   parameter_values, parameter_count, __func__, ArrowResultFormat(batch_size))
 		        .release());
 	});
 }

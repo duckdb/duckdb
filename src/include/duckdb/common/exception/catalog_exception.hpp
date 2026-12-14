@@ -32,7 +32,7 @@ public:
 	template <typename... ARGS>
 	explicit CatalogException(QueryErrorContext error_context, const string &msg, ARGS &&...params)
 	    : CatalogException(Exception::InitializeExtraInfo(error_context),
-	                       ConstructMessage(msg, std::forward<ARGS>(params)...)) {
+		                   ConstructMessage(msg, std::forward<ARGS>(params)...)) {
 	}
 
 	static CatalogException MissingEntry(const EntryLookupInfo &lookup_info, const string &suggestion);

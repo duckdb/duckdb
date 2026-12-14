@@ -866,7 +866,7 @@ struct duckdb_result {
  */
 typedef struct _duckdb_instance_cache {
 	void *internal_ptr;
-} * duckdb_instance_cache;
+} *duckdb_instance_cache;
 
 /*!
  * A database object. Must be closed with duckdb_close.
@@ -876,7 +876,7 @@ typedef struct _duckdb_instance_cache {
  */
 typedef struct _duckdb_database {
 	void *internal_ptr;
-} * duckdb_database;
+} *duckdb_database;
 
 /*!
  * A connection to a duckdb database. Must be closed with duckdb_disconnect.
@@ -886,7 +886,7 @@ typedef struct _duckdb_database {
  */
 typedef struct _duckdb_connection {
 	void *internal_ptr;
-} * duckdb_connection;
+} *duckdb_connection;
 
 /*!
  * A client context of a duckdb connection. Must be destroyed with duckdb_destroy_client_context.
@@ -897,7 +897,7 @@ typedef struct _duckdb_connection {
  */
 typedef struct _duckdb_client_context {
 	void *internal_ptr;
-} * duckdb_client_context;
+} *duckdb_client_context;
 
 /*!
  * A prepared statement. Must be destroyed with duckdb_destroy_prepare.
@@ -907,7 +907,7 @@ typedef struct _duckdb_client_context {
  */
 typedef struct _duckdb_prepared_statement {
 	void *internal_ptr;
-} * duckdb_prepared_statement;
+} *duckdb_prepared_statement;
 
 /*!
  * Extracted statements. Must be destroyed with duckdb_destroy_extracted.
@@ -917,7 +917,7 @@ typedef struct _duckdb_prepared_statement {
  */
 typedef struct _duckdb_extracted_statements {
 	void *internal_ptr;
-} * duckdb_extracted_statements;
+} *duckdb_extracted_statements;
 
 /*!
  * A pending query result. Must be destroyed with duckdb_destroy_pending.
@@ -927,7 +927,7 @@ typedef struct _duckdb_extracted_statements {
  */
 typedef struct _duckdb_pending_result {
 	void *internal_ptr;
-} * duckdb_pending_result;
+} *duckdb_pending_result;
 
 /*!
  * The appender enables fast data loading into DuckDB. Must be destroyed with duckdb_appender_destroy.
@@ -937,7 +937,7 @@ typedef struct _duckdb_pending_result {
  */
 typedef struct _duckdb_appender {
 	void *internal_ptr;
-} * duckdb_appender;
+} *duckdb_appender;
 
 /*!
  * The table description allows querying information about the table. Must be destroyed with
@@ -948,7 +948,7 @@ typedef struct _duckdb_appender {
  */
 typedef struct _duckdb_table_description {
 	void *internal_ptr;
-} * duckdb_table_description;
+} *duckdb_table_description;
 
 /*!
  * The configuration for opening a database. Must be destroyed with duckdb_destroy_config.
@@ -958,7 +958,7 @@ typedef struct _duckdb_table_description {
  */
 typedef struct _duckdb_config {
 	void *internal_ptr;
-} * duckdb_config;
+} *duckdb_config;
 
 /*!
  * A custom configuration option instance. Must be destroyed with duckdb_destroy_config_option.
@@ -969,7 +969,7 @@ typedef struct _duckdb_config {
  */
 typedef struct _duckdb_config_option {
 	void *internal_ptr;
-} * duckdb_config_option;
+} *duckdb_config_option;
 
 /*!
  * A logical type. Must be destroyed with duckdb_destroy_logical_type.
@@ -979,7 +979,7 @@ typedef struct _duckdb_config_option {
  */
 typedef struct _duckdb_logical_type {
 	void *internal_ptr;
-} * duckdb_logical_type;
+} *duckdb_logical_type;
 
 /*!
  * Holds extra information to register a custom logical type. Reserved for future use.
@@ -989,7 +989,7 @@ typedef struct _duckdb_logical_type {
  */
 typedef struct _duckdb_create_type_info {
 	void *internal_ptr;
-} * duckdb_create_type_info;
+} *duckdb_create_type_info;
 
 /*!
  * Contains a data chunk of a duckdb_result. Must be destroyed with duckdb_destroy_data_chunk.
@@ -999,7 +999,7 @@ typedef struct _duckdb_create_type_info {
  */
 typedef struct _duckdb_data_chunk {
 	void *internal_ptr;
-} * duckdb_data_chunk;
+} *duckdb_data_chunk;
 
 /*!
  * A value of a logical type. Must be destroyed with duckdb_destroy_value.
@@ -1009,7 +1009,7 @@ typedef struct _duckdb_data_chunk {
  */
 typedef struct _duckdb_value {
 	void *internal_ptr;
-} * duckdb_value;
+} *duckdb_value;
 
 /*!
  * Holds a recursive tree containing profiling metrics.
@@ -1019,7 +1019,7 @@ typedef struct _duckdb_value {
  */
 typedef struct _duckdb_profiling_info {
 	void *internal_ptr;
-} * duckdb_profiling_info;
+} *duckdb_profiling_info;
 
 /*!
  * Holds error data. Must be destroyed with duckdb_destroy_error_data.
@@ -1030,7 +1030,7 @@ typedef struct _duckdb_profiling_info {
  */
 typedef struct _duckdb_error_data {
 	void *internal_ptr;
-} * duckdb_error_data;
+} *duckdb_error_data;
 
 /*!
  * Holds a bound expression. Must be destroyed with duckdb_destroy_expression.
@@ -1041,7 +1041,7 @@ typedef struct _duckdb_error_data {
  */
 typedef struct _duckdb_expression {
 	void *internal_ptr;
-} * duckdb_expression;
+} *duckdb_expression;
 
 /*!
  * A vector, either standalone or a column in a data chunk.
@@ -1051,7 +1051,7 @@ typedef struct _duckdb_expression {
  */
 typedef struct _duckdb_vector {
 	void *internal_ptr;
-} * duckdb_vector;
+} *duckdb_vector;
 
 /*!
  * A selection vector defining a selection on top of a vector. Must be destroyed with duckdb_destroy_selection_vector.
@@ -1062,7 +1062,7 @@ typedef struct _duckdb_vector {
  */
 typedef struct _duckdb_selection_vector {
 	void *internal_ptr;
-} * duckdb_selection_vector;
+} *duckdb_selection_vector;
 
 /*!
  * Arrow options for transforming DuckDB schema/chunks to Arrow. Must be destroyed with duckdb_destroy_arrow_options.
@@ -1073,7 +1073,7 @@ typedef struct _duckdb_selection_vector {
  */
 typedef struct _duckdb_arrow_options {
 	void *internal_ptr;
-} * duckdb_arrow_options;
+} *duckdb_arrow_options;
 
 /*!
  * An arrow result set. Must be destroyed with duckdb_destroy_arrow.
@@ -1084,7 +1084,7 @@ typedef struct _duckdb_arrow_options {
  */
 typedef struct _duckdb_arrow {
 	void *internal_ptr;
-} * duckdb_arrow;
+} *duckdb_arrow;
 
 /*!
  * An arrow stream wrapper. Must be destroyed with duckdb_destroy_arrow_stream.
@@ -1095,7 +1095,7 @@ typedef struct _duckdb_arrow {
  */
 typedef struct _duckdb_arrow_stream {
 	void *internal_ptr;
-} * duckdb_arrow_stream;
+} *duckdb_arrow_stream;
 
 /*!
  * An arrow schema wrapper.
@@ -1106,7 +1106,7 @@ typedef struct _duckdb_arrow_stream {
  */
 typedef struct _duckdb_arrow_schema {
 	void *internal_ptr;
-} * duckdb_arrow_schema;
+} *duckdb_arrow_schema;
 
 /*!
  * An arrow array wrapper.
@@ -1117,7 +1117,7 @@ typedef struct _duckdb_arrow_schema {
  */
 typedef struct _duckdb_arrow_array {
 	void *internal_ptr;
-} * duckdb_arrow_array;
+} *duckdb_arrow_array;
 
 /*!
  * Holds a converted Arrow schema. Must be destroyed with duckdb_destroy_arrow_converted_schema.
@@ -1128,7 +1128,7 @@ typedef struct _duckdb_arrow_array {
  */
 typedef struct _duckdb_arrow_converted_schema {
 	void *internal_ptr;
-} * duckdb_arrow_converted_schema;
+} *duckdb_arrow_converted_schema;
 
 /*!
  * File open options. Must be destroyed with duckdb_destroy_file_open_options.
@@ -1139,7 +1139,7 @@ typedef struct _duckdb_arrow_converted_schema {
  */
 typedef struct _duckdb_file_open_options {
 	void *internal_ptr;
-} * duckdb_file_open_options;
+} *duckdb_file_open_options;
 
 /*!
  * A file system instance. Must be destroyed with duckdb_destroy_file_system.
@@ -1150,7 +1150,7 @@ typedef struct _duckdb_file_open_options {
  */
 typedef struct _duckdb_file_system {
 	void *internal_ptr;
-} * duckdb_file_system;
+} *duckdb_file_system;
 
 /*!
  * A file handle. Must be destroyed with duckdb_destroy_file_handle.
@@ -1161,7 +1161,7 @@ typedef struct _duckdb_file_system {
  */
 typedef struct _duckdb_file_handle {
 	void *internal_ptr;
-} * duckdb_file_handle;
+} *duckdb_file_handle;
 
 /*!
  * A handle to a database catalog. Must be destroyed with duckdb_destroy_catalog.
@@ -1172,7 +1172,7 @@ typedef struct _duckdb_file_handle {
  */
 typedef struct _duckdb_catalog {
 	void *internal_ptr;
-} * duckdb_catalog;
+} *duckdb_catalog;
 
 /*!
  * A handle to a catalog entry. Must be destroyed with duckdb_destroy_catalog_entry.
@@ -1183,7 +1183,7 @@ typedef struct _duckdb_catalog {
  */
 typedef struct _duckdb_catalog_entry {
 	void *internal_ptr;
-} * duckdb_catalog_entry;
+} *duckdb_catalog_entry;
 
 /*!
  * Used for threading, contains a task state. Must be destroyed with duckdb_destroy_task_state.
@@ -1201,7 +1201,7 @@ typedef void *duckdb_task_state;
  */
 typedef struct _duckdb_scalar_function {
 	void *internal_ptr;
-} * duckdb_scalar_function;
+} *duckdb_scalar_function;
 
 /*!
  * A scalar function set. Must be destroyed with duckdb_destroy_scalar_function_set.
@@ -1211,7 +1211,7 @@ typedef struct _duckdb_scalar_function {
  */
 typedef struct _duckdb_scalar_function_set {
 	void *internal_ptr;
-} * duckdb_scalar_function_set;
+} *duckdb_scalar_function_set;
 
 /*!
  * An aggregate function. Must be destroyed with duckdb_destroy_aggregate_function.
@@ -1221,7 +1221,7 @@ typedef struct _duckdb_scalar_function_set {
  */
 typedef struct _duckdb_aggregate_function {
 	void *internal_ptr;
-} * duckdb_aggregate_function;
+} *duckdb_aggregate_function;
 
 /*!
  * An aggregate function set. Must be destroyed with duckdb_destroy_aggregate_function_set.
@@ -1231,7 +1231,7 @@ typedef struct _duckdb_aggregate_function {
  */
 typedef struct _duckdb_aggregate_function_set {
 	void *internal_ptr;
-} * duckdb_aggregate_function_set;
+} *duckdb_aggregate_function_set;
 
 /*!
  * The state of an aggregate function.
@@ -1241,7 +1241,7 @@ typedef struct _duckdb_aggregate_function_set {
  */
 typedef struct _duckdb_aggregate_state {
 	void *internal_ptr;
-} * duckdb_aggregate_state;
+} *duckdb_aggregate_state;
 
 /*!
  * A table function. Must be destroyed with duckdb_destroy_table_function.
@@ -1251,7 +1251,7 @@ typedef struct _duckdb_aggregate_state {
  */
 typedef struct _duckdb_table_function {
 	void *internal_ptr;
-} * duckdb_table_function;
+} *duckdb_table_function;
 
 /*!
  * A cast function. Must be destroyed with duckdb_destroy_cast_function.
@@ -1261,7 +1261,7 @@ typedef struct _duckdb_table_function {
  */
 typedef struct _duckdb_cast_function {
 	void *internal_ptr;
-} * duckdb_cast_function;
+} *duckdb_cast_function;
 
 /*!
  * A COPY function. Must be destroyed with duckdb_destroy_copy_function.
@@ -1272,7 +1272,7 @@ typedef struct _duckdb_cast_function {
  */
 typedef struct _duckdb_copy_function {
 	void *internal_ptr;
-} * duckdb_copy_function;
+} *duckdb_copy_function;
 
 /*!
  * Info for the bind function of a COPY function.
@@ -1283,7 +1283,7 @@ typedef struct _duckdb_copy_function {
  */
 typedef struct _duckdb_copy_function_bind_info {
 	void *internal_ptr;
-} * duckdb_copy_function_bind_info;
+} *duckdb_copy_function_bind_info;
 
 /*!
  * Info for the global initialization function of a COPY function.
@@ -1294,7 +1294,7 @@ typedef struct _duckdb_copy_function_bind_info {
  */
 typedef struct _duckdb_copy_function_global_init_info {
 	void *internal_ptr;
-} * duckdb_copy_function_global_init_info;
+} *duckdb_copy_function_global_init_info;
 
 /*!
  * Info for the sink function of a COPY function.
@@ -1305,7 +1305,7 @@ typedef struct _duckdb_copy_function_global_init_info {
  */
 typedef struct _duckdb_copy_function_sink_info {
 	void *internal_ptr;
-} * duckdb_copy_function_sink_info;
+} *duckdb_copy_function_sink_info;
 
 /*!
  * Info for the finalize function of a COPY function.
@@ -1316,7 +1316,7 @@ typedef struct _duckdb_copy_function_sink_info {
  */
 typedef struct _duckdb_copy_function_finalize_info {
 	void *internal_ptr;
-} * duckdb_copy_function_finalize_info;
+} *duckdb_copy_function_finalize_info;
 
 /*!
  * Info passed to a replacement scan callback.
@@ -1326,7 +1326,7 @@ typedef struct _duckdb_copy_function_finalize_info {
  */
 typedef struct _duckdb_replacement_scan_info {
 	void *internal_ptr;
-} * duckdb_replacement_scan_info;
+} *duckdb_replacement_scan_info;
 
 /*!
  * A log storage instance. Must be destroyed with duckdb_destroy_log_storage.
@@ -1337,7 +1337,7 @@ typedef struct _duckdb_replacement_scan_info {
  */
 typedef struct _duckdb_log_storage {
 	void *internal_ptr;
-} * duckdb_log_storage;
+} *duckdb_log_storage;
 
 /*!
  * Additional function info.
@@ -1347,7 +1347,7 @@ typedef struct _duckdb_log_storage {
  */
 typedef struct _duckdb_function_info {
 	void *internal_ptr;
-} * duckdb_function_info;
+} *duckdb_function_info;
 
 /*!
  * The bind info of a function.
@@ -1357,7 +1357,7 @@ typedef struct _duckdb_function_info {
  */
 typedef struct _duckdb_bind_info {
 	void *internal_ptr;
-} * duckdb_bind_info;
+} *duckdb_bind_info;
 
 /*!
  * Additional function initialization info.
@@ -1367,7 +1367,7 @@ typedef struct _duckdb_bind_info {
  */
 typedef struct _duckdb_init_info {
 	void *internal_ptr;
-} * duckdb_init_info;
+} *duckdb_init_info;
 
 /*!
  * Holds the state of the C API extension initialization process.
@@ -1377,7 +1377,7 @@ typedef struct _duckdb_init_info {
  */
 typedef struct _duckdb_extension_info {
 	void *internal_ptr;
-} * duckdb_extension_info;
+} *duckdb_extension_info;
 
 /*!
  * Type definition for the data pointers of selection vectors.

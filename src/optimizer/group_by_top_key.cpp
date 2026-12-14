@@ -336,7 +336,7 @@ unique_ptr<LogicalOperator> GroupByTopKey::LimitToTopN(unique_ptr<LogicalOperato
 	orders.emplace_back(
 	    OrderType::ASCENDING, OrderByNullType::NULLS_LAST,
 	    make_uniq<BoundColumnRefExpression>(aggregate.groups[key_idx.GetIndex()]->GetReturnType(),
-	                                        ColumnBinding(aggregate.group_index, ProjectionIndex(key_idx.GetIndex()))));
+		                                    ColumnBinding(aggregate.group_index, ProjectionIndex(key_idx.GetIndex()))));
 	auto topn = make_uniq<LogicalTopN>(std::move(orders), limit_value, offset_value);
 	topn->unpruned_offset = limit.unpruned_offset;
 	auto cardinality = limit_value;

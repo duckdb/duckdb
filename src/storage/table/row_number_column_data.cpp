@@ -5,7 +5,7 @@ namespace duckdb {
 
 RowNumberColumnData::RowNumberColumnData(BlockManager &block_manager, DataTableInfo &info)
     : ColumnData(block_manager, info, COLUMN_IDENTIFIER_ROW_NUMBER, LogicalType(LogicalTypeId::BIGINT),
-                 ColumnDataType::MAIN_TABLE, nullptr) {
+	             ColumnDataType::MAIN_TABLE, nullptr) {
 	stats->statistics.SetHasNoNullFast();
 }
 

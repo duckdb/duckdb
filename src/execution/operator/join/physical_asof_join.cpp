@@ -19,7 +19,7 @@ PhysicalAsOfJoin::PhysicalAsOfJoin(PhysicalPlan &physical_plan, LogicalCompariso
                                    PhysicalOperator &right, vector<column_t> lhs_partition_cols,
                                    vector<column_t> rhs_partition_cols)
     : PhysicalComparisonJoin(physical_plan, op, PhysicalOperatorType::ASOF_JOIN, std::move(op.conditions), op.join_type,
-                             op.estimated_cardinality),
+	                         op.estimated_cardinality),
       comparison_type(ExpressionType::INVALID) {
 	// Convert the conditions partitions and sorts
 	for (auto &cond : conditions) {
@@ -853,7 +853,7 @@ struct SortKeyPrefixComparison {
 			const auto has_null =
 			    col.type != SortKeyPrefixComparisonType::NESTED &&
 			    (CreateSortKeyHelpers::IsNullSortKey(const_data_ptr_cast(lhs_ptr), modifiers.null_type) ||
-			     CreateSortKeyHelpers::IsNullSortKey(const_data_ptr_cast(rhs_ptr), modifiers.null_type));
+				 CreateSortKeyHelpers::IsNullSortKey(const_data_ptr_cast(rhs_ptr), modifiers.null_type));
 			if (has_null) {
 				lhs_width = 1;
 				rhs_width = 1;

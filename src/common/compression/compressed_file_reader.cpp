@@ -441,7 +441,7 @@ void CompressedFileReader::IndependentInput(idx_t block_idx, idx_t &compressed_s
 	auto find_frame = [&](idx_t decompressed_offset) {
 		auto entry =
 		    std::upper_bound(frames.begin(), frames.end(), decompressed_offset,
-		                     [](idx_t offset, const FrameEntry &frame) { return offset < frame.decompressed_start; });
+			                 [](idx_t offset, const FrameEntry &frame) { return offset < frame.decompressed_start; });
 		D_ASSERT(entry != frames.begin());
 		return std::prev(entry);
 	};

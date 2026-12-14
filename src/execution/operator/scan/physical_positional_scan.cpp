@@ -26,7 +26,7 @@ static PhysicalOperator &GetPositionalSource(PhysicalOperator &input) {
 PhysicalPositionalScan::PhysicalPositionalScan(PhysicalPlan &physical_plan, vector<LogicalType> types,
                                                PhysicalOperator &left, PhysicalOperator &right)
     : PhysicalOperator(physical_plan, PhysicalOperatorType::POSITIONAL_SCAN, std::move(types),
-                       MaxValue(left.estimated_cardinality, right.estimated_cardinality)) {
+	                   MaxValue(left.estimated_cardinality, right.estimated_cardinality)) {
 	D_ASSERT(IsSupportedInput(left));
 	D_ASSERT(IsSupportedInput(right));
 	auto append_input = [&](PhysicalOperator &input) {

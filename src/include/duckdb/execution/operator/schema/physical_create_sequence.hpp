@@ -22,7 +22,7 @@ public:
 	explicit PhysicalCreateSequence(PhysicalPlan &physical_plan, unique_ptr<CreateSequenceInfo> info,
 	                                idx_t estimated_cardinality)
 	    : PhysicalOperator(physical_plan, PhysicalOperatorType::CREATE_SEQUENCE, {LogicalType::BIGINT},
-	                       estimated_cardinality),
+		                   estimated_cardinality),
 	      info(std::move(info)) {
 	}
 

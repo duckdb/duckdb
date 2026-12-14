@@ -4,9 +4,9 @@ namespace duckdb {
 
 DependencySubjectEntry::DependencySubjectEntry(Catalog &catalog, const DependencyInfo &info)
     : DependencyEntry(catalog, DependencyEntryType::SUBJECT,
-                      MangledDependencyName(DependencyManager::MangleName(info.dependent.entry),
-                                            DependencyManager::MangleName(info.subject.entry)),
-                      info) {
+	                  MangledDependencyName(DependencyManager::MangleName(info.dependent.entry),
+	                                        DependencyManager::MangleName(info.subject.entry)),
+	                  info) {
 }
 
 const MangledEntryName &DependencySubjectEntry::EntryMangledName() const {

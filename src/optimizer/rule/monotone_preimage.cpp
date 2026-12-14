@@ -424,7 +424,7 @@ unique_ptr<Expression> MonotonePreimageRule::Apply(LogicalOperator &op, vector<r
 	if (need_lower && below_sentinel_matches) {
 		lower =
 		    BoundComparisonExpression::Create(ExpressionType::COMPARE_NOTEQUAL, col.Copy(),
-		                                      make_uniq<BoundConstantExpression>(Value::NegativeInfinity(col_type)));
+			                                  make_uniq<BoundConstantExpression>(Value::NegativeInfinity(col_type)));
 	} else if (need_lower) {
 		lower = MakeColBound(true, col, col_type, a, dom_lo, has_infinity);
 	}

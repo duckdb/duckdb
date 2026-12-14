@@ -893,7 +893,7 @@ void Linenoise::RefreshMultiLine() {
 		// add continuation markers
 		highlight_buffer =
 		    AddContinuationMarkers(render_buf, render_len, plen, y_scroll > 0 ? new_cursor_row + 1 : new_cursor_row,
-		                           y_scroll > 0 ? rows : rows - 1, tokens, truncation);
+			                       y_scroll > 0 ? rows : rows - 1, tokens, truncation);
 		render_buf = (char *)highlight_buffer.c_str();
 		render_len = highlight_buffer.size();
 	}

@@ -111,7 +111,7 @@ public:
 #elif defined(__GNUC__) || defined(__clang__)
 	__attribute__((noinline))
 #endif
-	    static void ThrowOutOfBuffer() {
+	static void ThrowOutOfBuffer() {
 		throw std::runtime_error("Out of buffer");
 	}
 

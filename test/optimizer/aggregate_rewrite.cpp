@@ -67,7 +67,7 @@ static unique_ptr<AggregateRewritePlan> RewriteDagAggregate(AggregateRewriteInpu
 	vector<unique_ptr<Expression>> max_aggregates;
 	max_aggregates.push_back(
 	    BindAggregate(input.context, "max",
-	                  make_uniq<BoundColumnRefExpression>(
+		              make_uniq<BoundColumnRefExpression>(
 	                      LogicalType::BIGINT, ColumnBinding(distinct_group_index, ProjectionIndex(group_count)))));
 	auto max_group_index = optimizer.binder.GenerateTableIndex();
 	auto max_aggregate_index = optimizer.binder.GenerateTableIndex();
@@ -82,7 +82,7 @@ static unique_ptr<AggregateRewritePlan> RewriteDagAggregate(AggregateRewriteInpu
 	vector<unique_ptr<Expression>> min_aggregates;
 	min_aggregates.push_back(
 	    BindAggregate(input.context, "min",
-	                  make_uniq<BoundColumnRefExpression>(
+		              make_uniq<BoundColumnRefExpression>(
 	                      LogicalType::BIGINT, ColumnBinding(distinct_group_index, ProjectionIndex(group_count)))));
 	auto min_group_index = optimizer.binder.GenerateTableIndex();
 	auto min_aggregate_index = optimizer.binder.GenerateTableIndex();
@@ -97,12 +97,12 @@ static unique_ptr<AggregateRewritePlan> RewriteDagAggregate(AggregateRewriteInpu
 	vector<unique_ptr<Expression>> final_aggregates;
 	final_aggregates.push_back(
 	    BindAggregate(input.context, "max",
-	                  make_uniq<BoundColumnRefExpression>(LogicalType::BIGINT,
-	                                                      ColumnBinding(max_aggregate_index, ProjectionIndex(0)))));
+		              make_uniq<BoundColumnRefExpression>(LogicalType::BIGINT,
+		                                                  ColumnBinding(max_aggregate_index, ProjectionIndex(0)))));
 	final_aggregates.push_back(
 	    BindAggregate(input.context, "min",
-	                  make_uniq<BoundColumnRefExpression>(LogicalType::BIGINT,
-	                                                      ColumnBinding(min_aggregate_index, ProjectionIndex(0)))));
+		              make_uniq<BoundColumnRefExpression>(LogicalType::BIGINT,
+		                                                  ColumnBinding(min_aggregate_index, ProjectionIndex(0)))));
 	auto final_group_index = optimizer.binder.GenerateTableIndex();
 	auto final_aggregate_index = optimizer.binder.GenerateTableIndex();
 	plan->stages.emplace_back(
@@ -114,9 +114,9 @@ static unique_ptr<AggregateRewritePlan> RewriteDagAggregate(AggregateRewriteInpu
 	plan->result = optimizer.BindScalarFunction(
 	    "+",
 	    make_uniq<BoundColumnRefExpression>(LogicalType::BIGINT,
-	                                        ColumnBinding(final_aggregate_index, ProjectionIndex(0))),
+		                                    ColumnBinding(final_aggregate_index, ProjectionIndex(0))),
 	    make_uniq<BoundColumnRefExpression>(LogicalType::BIGINT,
-	                                        ColumnBinding(final_aggregate_index, ProjectionIndex(1))));
+		                                    ColumnBinding(final_aggregate_index, ProjectionIndex(1))));
 	return plan;
 }
 

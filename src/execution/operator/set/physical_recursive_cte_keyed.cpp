@@ -196,8 +196,8 @@ void RecursiveCTEFinalizedValues::BindLayout(const TupleDataLayout &layout) {
 		D_ASSERT(
 		    !projections[agg_idx].IsValid() ||
 		    (projections[agg_idx].value_offset + projections[agg_idx].value_width <= aggregates[agg_idx].payload_size &&
-		     MaxValue(projections[agg_idx].flag_offsets[0], projections[agg_idx].flag_offsets[1]) <
-		         aggregates[agg_idx].payload_size));
+			 MaxValue(projections[agg_idx].flag_offsets[0], projections[agg_idx].flag_offsets[1]) <
+			     aggregates[agg_idx].payload_size));
 		state_offset += aggregates[agg_idx].payload_size;
 	}
 }
@@ -1501,7 +1501,7 @@ public:
 PhysicalRecursiveCTEStateScan::PhysicalRecursiveCTEStateScan(PhysicalPlan &physical_plan, vector<LogicalType> types,
                                                              idx_t estimated_cardinality, TableIndex cte_index)
     : PhysicalColumnDataScan(physical_plan, std::move(types), PhysicalOperatorType::RECURSIVE_RECURRING_CTE_SCAN,
-                             estimated_cardinality, cte_index) {
+	                         estimated_cardinality, cte_index) {
 }
 
 unique_ptr<GlobalSourceState> PhysicalRecursiveCTEStateScan::GetGlobalSourceState(ClientContext &context) const {

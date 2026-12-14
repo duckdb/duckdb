@@ -162,24 +162,21 @@ public:
 #ifdef DUCKDB_CLANG_TIDY
 	[[clang::reinitializes]]
 #endif
-	void
-	reset() { // NOLINT: invalid case style
+	void reset() { // NOLINT: invalid case style
 		internal.reset();
 	}
 	template <typename U>
 #ifdef DUCKDB_CLANG_TIDY
 	[[clang::reinitializes]]
 #endif
-	void
-	reset(U *ptr) { // NOLINT: invalid case style
+	void reset(U *ptr) { // NOLINT: invalid case style
 		internal.reset(ptr);
 	}
 	template <typename U, typename DELETER>
 #ifdef DUCKDB_CLANG_TIDY
 	[[clang::reinitializes]]
 #endif
-	void
-	reset(U *ptr, DELETER deleter) { // NOLINT: invalid case style
+	void reset(U *ptr, DELETER deleter) { // NOLINT: invalid case style
 		internal.reset(ptr, deleter);
 	}
 

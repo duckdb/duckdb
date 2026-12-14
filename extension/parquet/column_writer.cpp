@@ -383,7 +383,7 @@ unique_ptr<ColumnWriter> ColumnWriter::CreateWriterRecursive(ClientContext &cont
 		path_in_schema.push_back("list");
 		auto child_writer =
 		    CreateWriterRecursive(context, writer, path_in_schema, child_type, "element", allow_geometry,
-		                          child_field_ids, shredding_type, max_repeat + 1, max_define + 2, true);
+			                      child_field_ids, shredding_type, max_repeat + 1, max_define + 2, true);
 
 		auto list_column =
 		    ParquetColumnSchema::FromLogicalType(name, type, max_define, max_repeat, 0, null_type, allow_geometry);
@@ -421,14 +421,14 @@ unique_ptr<ColumnWriter> ColumnWriter::CreateWriterRecursive(ClientContext &cont
 			auto &child_type = key_value[i].second;
 			auto child_writer =
 			    CreateWriterRecursive(context, writer, path_in_schema, child_type, child_name, allow_geometry,
-			                          child_field_ids, shredding_type, max_repeat + 1, max_define + 2, !is_key);
+				                      child_field_ids, shredding_type, max_repeat + 1, max_define + 2, !is_key);
 
 			child_writers.push_back(std::move(child_writer));
 		}
 
 		auto key_value_schema =
 		    ParquetColumnSchema::FromLogicalType("key_value", key_value_type, max_define + 1, max_repeat + 1, 0,
-		                                         FieldRepetitionType::REPEATED, allow_geometry);
+			                                     FieldRepetitionType::REPEATED, allow_geometry);
 		auto struct_writer = make_uniq<StructColumnWriter>(writer, std::move(key_value_schema), path_in_schema,
 		                                                   std::move(child_writers));
 		return make_uniq<ListColumnWriter>(writer, std::move(map_column), path_in_schema, std::move(struct_writer));

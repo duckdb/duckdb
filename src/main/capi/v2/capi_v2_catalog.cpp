@@ -68,8 +68,8 @@ DUCKDB_V2_ERROR duckdb_v2_table_description_get_column(duckdb_v2_table_descripti
 			throw duckdb::Exception(
 			    duckdb::ExceptionType::OUT_OF_RANGE,
 			    duckdb::StringUtil::Format("Column index %llu is out of range for a table with %llu "
-			                               "columns in duckdb_v2_table_description_get_column.",
-			                               static_cast<uint64_t>(index), static_cast<uint64_t>(columns.size())));
+				                           "columns in duckdb_v2_table_description_get_column.",
+				                           static_cast<uint64_t>(index), static_cast<uint64_t>(columns.size())));
 		}
 		*column = Convert(new duckdb::ColumnDefinition(columns[index].Copy()));
 	});

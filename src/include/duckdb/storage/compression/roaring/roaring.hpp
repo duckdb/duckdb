@@ -570,7 +570,7 @@ public:
 	UncompressedArrayContainerScanState(idx_t container_index, idx_t container_size, idx_t count,
 	                                    unsafe_array_ptr<const uint16_t> data)
 	    : ArrayContainerScanState<INVERTED, UncompressedArrayContainerScanState<INVERTED>>(container_index,
-	                                                                                       container_size, count),
+		                                                                                   container_size, count),
 	      data(data) {
 	}
 
@@ -609,7 +609,7 @@ public:
 	CompressedArrayContainerScanState(idx_t container_index, idx_t container_size, idx_t count,
 	                                  unsafe_array_ptr<const uint8_t> segments, unsafe_array_ptr<const uint8_t> data)
 	    : ArrayContainerScanState<INVERTED, CompressedArrayContainerScanState<INVERTED>>(container_index,
-	                                                                                     container_size, count),
+		                                                                                 container_size, count),
 	      data(data), segments(segments), segment(segments) {
 		D_ASSERT(count >= COMPRESSED_ARRAY_THRESHOLD);
 	}

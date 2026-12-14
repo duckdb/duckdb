@@ -9,7 +9,7 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalTopN &op) {
 	auto &plan = CreatePlanRecursive(*op.children[0]);
 	auto &top_n =
 	    Make<PhysicalTopN>(context, op.types, std::move(op.orders), NumericCast<idx_t>(op.limit),
-	                       NumericCast<idx_t>(op.offset), std::move(op.dynamic_filter), op.estimated_cardinality);
+		                   NumericCast<idx_t>(op.offset), std::move(op.dynamic_filter), op.estimated_cardinality);
 	top_n.children.push_back(plan);
 	return top_n;
 }

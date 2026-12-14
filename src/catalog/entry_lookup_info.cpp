@@ -27,7 +27,7 @@ EntryLookupInfo::EntryLookupInfo(const EntryLookupInfo &parent, QualifiedName na
 
 EntryLookupInfo::EntryLookupInfo(const EntryLookupInfo &parent, optional_ptr<BoundAtClause> at_clause)
     : EntryLookupInfo(parent.catalog_type, parent.name, parent.at_clause ? parent.at_clause : at_clause,
-                      parent.error_context) {
+	                  parent.error_context) {
 }
 
 EntryLookupInfo EntryLookupInfo::SchemaLookup(const EntryLookupInfo &parent, vector<Identifier> schema_path) {

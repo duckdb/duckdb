@@ -133,7 +133,7 @@ BindResult ExpressionBinder::BindExpression(const ParsedExpression &expr, idx_t 
 	default:
 		return BindResult(
 		    NotImplementedException("Unimplemented expression class in ExpressionBinder::BindExpression: %s",
-		                            EnumUtil::ToString(expr.GetExpressionClass())));
+			                        EnumUtil::ToString(expr.GetExpressionClass())));
 	}
 }
 
