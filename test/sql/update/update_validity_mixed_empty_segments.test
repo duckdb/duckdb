@@ -2,6 +2,8 @@
 # description: Update a vector whose validity spans an Empty Validity segment and an appended segment
 # group: [update]
 
+require skip_reload
+
 load {TEST_DIR}/update_validity_mixed_empty_segments.db readwrite v1.4.0
 
 statement ok
