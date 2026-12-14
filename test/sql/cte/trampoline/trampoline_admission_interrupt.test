@@ -1,0 +1,39 @@
+# name: test/sql/cte/trampoline/trampoline_admission_interrupt.test
+# description: DISTINCT admission of a large wave observes the execution deadline while it runs
+# group: [trampoline]
+
+statement ok
+SET threads = 1;
+
+statement ok
+SET max_execution_time = 500;
+
+# EMIT DISTINCT admits the whole emitted wave within one source call
+statement error
+WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) EMIT DISTINCT AS (
+	(SELECT 0, i FROM range(20000000) AS g(i))
+	BRANCH 1: (SELECT 0, n FROM t)
+) SELECT count(*) FROM t;
+----
+<REGEX>:INTERRUPT Error:.*maximum execution time.*
+
+# so does BRANCH DISTINCT for a routed wave
+statement error
+WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(SELECT 1, i FROM range(20000000) AS g(i))
+	BRANCH 1 DISTINCT: (SELECT 0, n FROM t)
+) SELECT count(*) FROM t;
+----
+<REGEX>:INTERRUPT Error:.*maximum execution time.*
+
+statement ok
+RESET max_execution_time;
+
+# a wave within the budget is admitted as before
+query I
+WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) EMIT DISTINCT AS (
+	(SELECT 0, i % 1000 FROM range(100000) AS g(i))
+	BRANCH 1: (SELECT 0, n FROM t)
+) SELECT count(*) FROM t;
+----
+1000

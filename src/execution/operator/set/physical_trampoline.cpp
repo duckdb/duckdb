@@ -422,6 +422,8 @@ unique_ptr<ColumnDataCollection> TrampolineState::FilterSeenRows(idx_t target, C
 	ColumnDataScanState scan;
 	rows.InitializeScan(scan);
 	while (rows.Scan(scan, admission_chunk)) {
+		// admission runs a whole wave within one GetData call, so cancellation is checked per chunk
+		context.FastInterruptCheck();
 		const auto candidate_count = admission_chunk.size();
 		const auto admit_start =
 		    collect_metrics ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();
