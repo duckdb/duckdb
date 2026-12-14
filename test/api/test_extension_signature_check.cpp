@@ -1,4 +1,5 @@
 #include "catch.hpp"
+#include "test_exception_matcher.hpp"
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/common/base_file_system.hpp"
 #include "duckdb/common/optional_idx.hpp"
@@ -137,16 +138,8 @@ bool FileSignatureVerifies(DuckDB &db, SignedFileSystem &file_system) {
 
 //! The check of a file with an unreadable chunk fails with the read error of that chunk
 void RequireReadError(DuckDB &db, SignedFileSystem &file_system) {
-	bool failed = false;
-	try {
-		FileSignatureVerifies(db, file_system);
-	} catch (std::exception &ex) {
-		ErrorData error(ex);
-		REQUIRE(error.Type() == ExceptionType::IO);
-		REQUIRE(StringUtil::Contains(error.RawMessage(), "could not be read"));
-		failed = true;
-	}
-	REQUIRE(failed);
+	REQUIRE_THROWS_MATCHES(FileSignatureVerifies(db, file_system), std::exception,
+	                       ExceptionMatches(ExceptionType::IO, Catch::Contains("could not be read")));
 }
 
 #ifdef SIGNATURE_CHECK_TEST_HAS_DEFAULT_PTHREAD_ATTRIBUTES
