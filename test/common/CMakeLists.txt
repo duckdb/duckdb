@@ -86,6 +86,7 @@ add_library_unity(
   test_value_to_sql_string.cpp
   test_value_to_expression.cpp
   test_variant_cast.cpp
+  test_variant_normalize.cpp
   test_variant_size.cpp
   test_variant_writer.cpp
   test_validity_mask_slice_in_place.cpp
