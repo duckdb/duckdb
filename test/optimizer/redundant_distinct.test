@@ -164,6 +164,12 @@ EXPLAIN SELECT k FROM pk GROUP BY k;
 ----
 logical_opt	<!REGEX>:(?s).*─ Aggregate ─.*
 
+# A single integer range is already distinct.
+query II
+EXPLAIN SELECT DISTINCT i FROM range(5) t(i);
+----
+logical_opt	<!REGEX>:(?s).*─ Aggregate ─.*
+
 # half of a composite key, a non-key column of a keyed table, a table function (siblings: section 1)
 query II
 EXPLAIN SELECT DISTINCT a FROM cpk;
@@ -176,7 +182,7 @@ EXPLAIN SELECT DISTINCT c FROM pk;
 logical_opt	<REGEX>:(?s).*─ Aggregate ─.*
 
 query II
-EXPLAIN SELECT DISTINCT i FROM range(5) t(i);
+EXPLAIN SELECT DISTINCT i FROM unnest([1, 1, 2]) t(i);
 ----
 logical_opt	<REGEX>:(?s).*─ Aggregate ─.*
 
