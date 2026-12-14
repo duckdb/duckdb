@@ -52,8 +52,10 @@ runs:
          chmod +x "$shim_dir/unzip"
          echo "$shim_dir" >> "$GITHUB_PATH"
 
+     # Without ccache on PATH, CMake finds no compiler launcher and the build runs uncached
      - name: Setup Ccache
        if: ${{ github.workflow != 'NightlyTests' }}
+       continue-on-error: true
        uses: hendrikmuhs/ccache-action@v1.2.22
        with:
          key: ${{ steps.cache-key.outputs.key }}
