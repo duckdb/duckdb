@@ -276,7 +276,6 @@ void BoundWindowExpression::Serialize(Serializer &serializer) const {
 		D_ASSERT(window);
 		FunctionSerializer::Serialize(serializer, *window, bind_info.get());
 	} // else the expression type is all we need as there is no binding info.
-	auto null_expr = unique_ptr<Expression>();
 	serializer.WriteProperty(202, "partitions", partitions);
 	serializer.WriteProperty(203, "orders", orders);
 	serializer.WritePropertyWithDefault(204, "filters", filter_expr, unique_ptr<Expression>());

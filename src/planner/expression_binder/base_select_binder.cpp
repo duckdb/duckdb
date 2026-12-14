@@ -201,7 +201,6 @@ BindResult BaseSelectBinder::BindGroup(const ParsedExpression &expr, idx_t depth
 		auto collated_group_expression = make_uniq<BoundColumnRefExpression>(
 		    Identifier(expr.GetName()), group->GetReturnType(), ColumnBinding(node.group_index, group_index), depth);
 
-		auto sql_null = make_uniq<BoundConstantExpression>(Value(return_type));
 		auto when_expr = make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_IS_NULL, LogicalType::BOOLEAN,
 		                                                    std::move(collated_group_expression));
 		auto then_expr = make_uniq<BoundConstantExpression>(Value(return_type));
