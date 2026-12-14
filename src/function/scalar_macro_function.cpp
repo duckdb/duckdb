@@ -60,6 +60,14 @@ void RemoveQualificationRecursive(unique_ptr<ParsedExpression> &root_expr, const
 	if (root_expr->GetExpressionClass() == ExpressionClass::FUNCTION) {
 		auto &function = root_expr->Cast<FunctionExpression>();
 		if (function.IsLambdaFunction()) {
+			if (function.FilterMutable()) {
+				RemoveQualificationRecursive(function.FilterMutable(), macro_name, parameters, lambda_params);
+			}
+			if (function.OrderByMutable()) {
+				for (auto &order : function.OrderByMutable()->orders) {
+					RemoveQualificationRecursive(order.expression, macro_name, parameters, lambda_params);
+				}
+			}
 			for (auto &child : function.GetArgumentsMutable()) {
 				if (child.GetExpression().GetExpressionClass() != ExpressionClass::LAMBDA) {
 					RemoveQualificationRecursive(child.GetExpressionMutable(), macro_name, parameters, lambda_params);
@@ -79,6 +87,8 @@ void RemoveQualificationRecursive(unique_ptr<ParsedExpression> &root_expr, const
 				}
 				if (has_qualified_ref) {
 					RemoveQualificationRecursive(lambda.LeftMutable(), macro_name, parameters, lambda_params);
+					RemoveQualificationRecursive(lambda.RightMutable(), macro_name, parameters, lambda_params);
+					continue;
 				}
 				lambda_params.emplace_back();
 				for (const auto &ref : refs) {

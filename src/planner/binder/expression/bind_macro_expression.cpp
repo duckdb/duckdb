@@ -39,6 +39,14 @@ static void QualifyStoredMacroParameters(ParsedExpression &expr, DummyBinding &b
 	if (expr.GetExpressionClass() == ExpressionClass::FUNCTION) {
 		auto &function = expr.Cast<FunctionExpression>();
 		if (function.IsLambdaFunction()) {
+			if (function.FilterMutable()) {
+				QualifyStoredMacroParameters(*function.FilterMutable(), binding, lambda_params);
+			}
+			if (function.OrderByMutable()) {
+				for (auto &order : function.OrderByMutable()->orders) {
+					QualifyStoredMacroParameters(*order.expression, binding, lambda_params);
+				}
+			}
 			for (auto &child : function.GetArgumentsMutable()) {
 				if (child.GetExpression().GetExpressionClass() != ExpressionClass::LAMBDA) {
 					QualifyStoredMacroParameters(*child.GetExpressionMutable(), binding, lambda_params);
@@ -58,6 +66,8 @@ static void QualifyStoredMacroParameters(ParsedExpression &expr, DummyBinding &b
 				}
 				if (has_qualified_ref) {
 					QualifyStoredMacroParameters(*lambda.LeftMutable(), binding, lambda_params);
+					QualifyStoredMacroParameters(*lambda.RightMutable(), binding, lambda_params);
+					continue;
 				}
 				lambda_params.emplace_back();
 				for (const auto &ref : refs) {
