@@ -1,0 +1,125 @@
+# name: test/sql/transactions/test_deferred_local_storage_destruction.test_slow
+# description: Test concurrent commit, rollback, DDL, and checkpoint with deferred LocalTableStorage destruction
+# group: [transactions]
+
+load {TEST_DIR}/deferred_local_storage_destruction.db
+
+statement ok
+SET debug_verify_blocks = true
+
+statement ok
+CREATE TABLE pk_tbl(id INTEGER PRIMARY KEY, payload VARCHAR)
+
+statement ok
+CREATE TABLE bulk_tbl(id BIGINT, payload VARCHAR)
+
+statement ok
+CREATE TABLE churn_tbl(id INTEGER, payload VARCHAR)
+
+# Persistent DB: concurrent PK conflicts, 130000-row bulk inserts, rollbacks, DROP/CREATE, and CHECKPOINT
+loop round 0 2
+
+concurrentloop i 0 8
+
+# Conflicting primary-key inserts
+statement maybe
+BEGIN TRANSACTION
+----
+
+statement maybe
+INSERT INTO pk_tbl VALUES ({round} * 100 + ({i} % 2), 'pk_' || {i})
+----
+
+statement maybe
+COMMIT
+----
+
+statement maybe
+ROLLBACK
+----
+
+# Explicit rollback of transaction-local storage
+statement ok
+BEGIN TRANSACTION
+
+statement ok
+INSERT INTO bulk_tbl SELECT {i} * 1000 + range, 'rb_' || range FROM range(200)
+
+statement ok
+ROLLBACK
+
+# Large bulk insert (over one row group) on some connections, small inserts + DDL on others
+statement ok
+INSERT INTO bulk_tbl SELECT {round} * 1000000 + {i} * 130000 + range, 'bulk_' || range FROM range(130000) WHERE {i} % 4 = 0
+
+statement maybe
+INSERT INTO churn_tbl SELECT range, 'churn_' || {i} FROM range(100)
+----
+
+statement maybe
+DROP TABLE IF EXISTS churn_tbl
+----
+
+statement maybe
+CREATE TABLE IF NOT EXISTS churn_tbl(id INTEGER, payload VARCHAR)
+----
+
+endloop
+
+statement ok
+CHECKPOINT
+
+endloop
+
+query I
+SELECT count(*) >= 2 FROM pk_tbl
+----
+true
+
+query I
+SELECT count(*) FROM bulk_tbl
+----
+520000
+
+restart
+
+statement ok
+SET debug_verify_blocks = true
+
+query I
+SELECT count(*) >= 2 FROM pk_tbl
+----
+true
+
+query I
+SELECT count(*) FROM bulk_tbl
+----
+520000
+
+# In-memory rollback-heavy variant exercising RollbackTransaction deferred destruction
+load
+
+statement ok
+CREATE TABLE mem_rb(id INTEGER, payload VARCHAR)
+
+concurrentloop i 0 8
+
+loop r 0 25
+
+statement ok
+BEGIN TRANSACTION
+
+statement ok
+INSERT INTO mem_rb SELECT {i} * 10000 + {r} * 100 + range, 'mem_' || range FROM range(100)
+
+statement ok
+ROLLBACK
+
+endloop
+
+endloop
+
+query I
+SELECT count(*) FROM mem_rb
+----
+0

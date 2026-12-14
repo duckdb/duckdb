@@ -801,14 +801,19 @@ void LocalStorage::FlushBulkAppendBlocksAndSync(Context &context, AttachedDataba
 }
 
 void LocalStorage::Commit(Context &context, optional_ptr<StorageCommitState> commit_state) {
-	// commit local storage and defer freeing the table storages until commit/transaction locks are released
+	// commit local storage and defer freeing small or single-table storages until commit/transaction locks are released
 	auto table_storage = table_manager.MoveEntries();
 	retired_entries.reserve(retired_entries.size() + table_storage.size());
+	const bool single_table = table_storage.size() == 1;
 	for (auto &entry : table_storage) {
 		auto storage = entry.second.get();
 		D_ASSERT(RefersToSameObject(entry.first, storage->table_ref));
 		Flush(context, storage->table_ref, *storage, commit_state);
-		retired_entries.push_back(std::move(entry.second));
+		if (single_table || storage->GetCollection().GetTotalRows() <= STANDARD_VECTOR_SIZE) {
+			retired_entries.push_back(std::move(entry.second));
+		} else {
+			entry.second.reset();
+		}
 	}
 }
 
