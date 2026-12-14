@@ -12,6 +12,7 @@
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/common/shared_ptr.hpp"
 #include "duckdb/common/optional.hpp"
+#include "duckdb/common/optional_idx.hpp"
 
 namespace duckdb {
 
@@ -33,6 +34,8 @@ public:
 	//! Selection indexes runs; row_counts supplies the logical row weight of each run.
 	void FilterRuns(const SelectionVector &value_indices, array_ptr<const idx_t> row_counts, SelectionVector &sel,
 	                idx_t &count);
+	//! The sole matching index in the values passed to CreateCache, if known.
+	optional_idx GetSingleMatchingValueIndex() const;
 	bool CanSkipAll() const;
 	//! Whether this batch can be filtered without reading value indices. Does not advance adaptive feedback.
 	bool CanAcceptAll() const;
@@ -56,6 +59,7 @@ protected:
 
 private:
 	friend struct TableFilterState;
+	optional_idx single_matching_value_index;
 	shared_ptr<TableFilterCacheIdentity> identity;
 };
 

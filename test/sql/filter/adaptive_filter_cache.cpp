@@ -426,6 +426,7 @@ TEST_CASE("Pure filter caches expose borrowed masks with root lifetime checks", 
 	auto mask = cache->GetPureMask();
 	REQUIRE(mask.has_value());
 	REQUIRE(mask->size() == dictionary.size());
+	REQUIRE(cache->GetSingleMatchingValueIndex() == optional_idx(1));
 	REQUIRE_FALSE((*mask)[0]);
 	REQUIRE((*mask)[1]);
 	REQUIRE_FALSE((*mask)[2]);
@@ -433,6 +434,7 @@ TEST_CASE("Pure filter caches expose borrowed masks with root lifetime checks", 
 	REQUIRE(mask->data() == cache->GetPureMask()->data());
 	auto replacement = state->CreateCache(dictionary, dictionary.size());
 	state.reset();
+	REQUIRE_FALSE(cache->GetSingleMatchingValueIndex().IsValid());
 	REQUIRE_FALSE(cache->CanAcceptAll());
 	REQUIRE_FALSE(cache->CanSkipAll());
 #ifndef DUCKDB_CRASH_ON_ASSERT
@@ -457,6 +459,7 @@ TEST_CASE("Adaptive roots never expose a static pure mask", "[filter][adaptive_c
 				REQUIRE(cache->CanAcceptAll());
 			}
 			REQUIRE_FALSE(cache->GetPureMask().has_value());
+			REQUIRE_FALSE(cache->GetSingleMatchingValueIndex().IsValid());
 			idx_t count = STANDARD_VECTOR_SIZE;
 			cache->FilterConstant(0, count);
 		}

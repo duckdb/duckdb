@@ -108,6 +108,10 @@ bool TableFilterCache::IsValidFor(const TableFilterState &state) const {
 	return identity && identity->valid && identity == state.cache_identity;
 }
 
+optional_idx TableFilterCache::GetSingleMatchingValueIndex() const {
+	return (!identity || identity->valid) ? single_matching_value_index : optional_idx();
+}
+
 bool TableFilterCache::CanSkipAll() const {
 	return (!identity || identity->valid) && CanSkipAllInternal();
 }
@@ -158,6 +162,9 @@ unique_ptr<TableFilterCache> TableFilterState::CreateCache(Vector &values, idx_t
 		auto selected_count = count;
 		ColumnSegment::FilterSelection(selected, values, *this, count, selected_count);
 		result = make_uniq<BooleanFilterCache>(selected, selected_count, count);
+		if (selected_count == 1) {
+			result->single_matching_value_index = selected.get_index(0);
+		}
 	} else {
 		result = state.fast_executor->CreateCache(values, count);
 	}
