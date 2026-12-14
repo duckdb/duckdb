@@ -1,4 +1,6 @@
 #include "duckdb/function/combine_types_rule.hpp"
+#include "duckdb/function/cast/cast_function_set.hpp"
+#include "duckdb/function/cast_rules.hpp"
 #include "duckdb/common/helper.hpp"
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/common/insertion_order_preserving_map.hpp"
@@ -386,8 +388,8 @@ static bool UnequalMatchesStringLiteral(const LogicalType &left, const LogicalTy
 	return left.id() == LogicalTypeId::STRING_LITERAL || right.id() == LogicalTypeId::STRING_LITERAL;
 }
 
-//! A MAP whose values are all NULL (e.g. an empty JSON object) can take over the field types of a STRUCT
-static bool UnequalMatchesMapOfNullsAndStruct(const LogicalType &left, const LogicalType &right) {
+//! A MAP with VARCHAR keys can take over the field types of a STRUCT (e.g. an empty JSON object becoming a STRUCT)
+static bool UnequalMatchesMapAndStruct(const LogicalType &left, const LogicalType &right) {
 	if (left.id() == right.id()) {
 		// rule only applies to unequal types
 		return false;
@@ -397,24 +399,44 @@ static bool UnequalMatchesMapOfNullsAndStruct(const LogicalType &left, const Log
 	if (map.id() != LogicalTypeId::MAP || struct_type.id() != LogicalTypeId::STRUCT) {
 		return false;
 	}
-	auto &map_children = StructType::GetChildTypes(ListType::GetChildType(map));
-	if (map_children.size() != 2 || map_children[0].second.id() != LogicalTypeId::VARCHAR) {
-		return false;
-	}
-	return map_children[1].second.id() == LogicalTypeId::SQLNULL;
+	return MapType::KeyType(map).id() == LogicalTypeId::VARCHAR;
 }
 
-static bool CombineMapOfNullsAndStruct(LogicalTypeResolver &logical_type_resolver, const LogicalType &left,
-                                       const LogicalType &right, LogicalType &result) {
+//! Whether every value of the source type can be converted to the target type without an explicit cast
+static bool CanImplicitlyCast(LogicalTypeResolver &logical_type_resolver, const LogicalType &source,
+                              const LogicalType &target) {
+	if (source.id() == LogicalTypeId::SQLNULL || target.id() == LogicalTypeId::SQLNULL) {
+		// NULL values can be converted to any type, and any NULL value can be converted to the NULL type
+		return true;
+	}
+	auto cost = logical_type_resolver.context
+	                ? CastFunctionSet::ImplicitCastCost(*logical_type_resolver.context, source, target)
+	                : CastRules::ImplicitCast(source, target);
+	return cost >= 0;
+}
+
+static bool CombineMapAndStruct(LogicalTypeResolver &logical_type_resolver, const LogicalType &left,
+                                const LogicalType &right, LogicalType &result) {
+	auto &map = left.id() == LogicalTypeId::MAP ? left : right;
 	auto &struct_type = left.id() == LogicalTypeId::MAP ? right : left;
-	// the values of the MAP are unknown, so we merge the types of all fields into the MAP value type
-	LogicalType value_type = LogicalType::SQLNULL;
-	for (auto &child : StructType::GetChildTypes(struct_type)) {
+	auto &struct_children = StructType::GetChildTypes(struct_type);
+	// the fields of the STRUCT become the values of the MAP, so their types are merged into the MAP value type.
+	// We start at the value type of the MAP: an empty MAP has NULL values and takes over the field types, while a
+	// MAP that holds values keeps their type and widens it where the field types require that
+	LogicalType value_type = MapType::ValueType(map);
+	for (auto &child : struct_children) {
 		LogicalType new_value_type;
 		if (!logical_type_resolver.Operation(value_type, child.second, new_value_type)) {
 			return false;
 		}
 		value_type = std::move(new_value_type);
+	}
+	// every field has to be convertible to the resulting value type, otherwise the STRUCT cannot become a MAP.
+	// In that case we leave the merge to the default resolution, which does not change the pre-existing behavior
+	for (auto &child : struct_children) {
+		if (!CanImplicitlyCast(logical_type_resolver, child.second, value_type)) {
+			return false;
+		}
 	}
 	result = LogicalType::MAP(LogicalType::VARCHAR, value_type);
 	return true;
@@ -428,7 +450,7 @@ const vector<CombineTypesRule> &DefaultCombineTypesRules() {
 	    {UnequalMatchesNullOrUnknown, CombineNullOrUnknown},
 	    {UnequalMatchesEnum, CombineEnum},
 	    {UnequalMatchesStruct, CombineStructTypes},
-	    {UnequalMatchesMapOfNullsAndStruct, CombineMapOfNullsAndStruct},
+	    {UnequalMatchesMapAndStruct, CombineMapAndStruct},
 	    {UnequalMatchesStringLiteral, CombineStringLiteral},
 	    {EqualMatchesStringLiteral, CombineEqualStringLiteral},
 	    {EqualMatchesIntegerLiteral, CombineEqualIntegerLiteral},

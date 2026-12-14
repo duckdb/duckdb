@@ -613,7 +613,7 @@ static LogicalType StructureToTypeArray(ClientContext &context, const JSONStruct
 	const auto &desc = node.descriptions[0];
 	D_ASSERT(desc.children.size() == 1);
 
-	// elements of an array that was always empty are unknown - use the NULL type, which combines with any type
+	// Elements of an array that was always empty are unknown, so we use the NULL type, which combines with any type
 	return LogicalType::LIST(JSONStructure::StructureToType(context, desc.children[0], max_depth,
 	                                                        field_appearance_threshold, map_inference_threshold,
 	                                                        depth + 1, LogicalType::SQLNULL));
@@ -885,7 +885,7 @@ LogicalType JSONStructure::StructureToType(ClientContext &context, const JSONStr
 		return LogicalType::JSON();
 	}
 	if (node.descriptions.empty()) {
-		// no data observed - the NULL type for empty containers, JSON when nothing was sampled at all
+		// Nothing was observed here, so we return the NULL type for empty containers and JSON for an empty document
 		return null_type;
 	}
 	if (node.descriptions.size() != 1) { // Inconsistent types, so we resort to JSON

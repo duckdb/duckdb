@@ -65,3 +65,54 @@ SELECT a, b, c FROM read_json('{TEST_DIR}/roundtrip.json',
 ----
 []	{}	[]
 [1,2]	{"k":"hello"}	["1, 2"]
+
+# the empty object is combined with two files that hold structs of a different type
+statement ok
+COPY (SELECT '{"o": {}}') TO '{TEST_DIR}/map.json' (FORMAT CSV, quote '', header 0)
+
+statement ok
+COPY (SELECT * FROM read_json_auto('{TEST_DIR}/map.json')) TO '{TEST_DIR}/map.parquet' (FORMAT PARQUET)
+
+statement ok
+COPY (SELECT {'n': 1::BIGINT} AS o) TO '{TEST_DIR}/bigint.parquet' (FORMAT PARQUET)
+
+statement ok
+COPY (SELECT {'n': 1.25::DOUBLE} AS o) TO '{TEST_DIR}/double.parquet' (FORMAT PARQUET)
+
+foreach first,second,third map,bigint,double double,bigint,map
+
+# the merge keeps combining the empty map with the struct, so the result does not depend on the order of the files
+query I
+SELECT typeof(o) FROM read_parquet(['{TEST_DIR}/{first}.parquet', '{TEST_DIR}/{second}.parquet',
+                                    '{TEST_DIR}/{third}.parquet'], union_by_name = true) LIMIT 1;
+----
+MAP(VARCHAR, DOUBLE)
+
+# no value is truncated by the type that the empty map was inferred as
+query I
+SELECT map_values(o)[1] FROM read_parquet(['{TEST_DIR}/{first}.parquet', '{TEST_DIR}/{second}.parquet',
+                                           '{TEST_DIR}/{third}.parquet'], union_by_name = true)
+ORDER BY 1;
+----
+1.0
+1.25
+NULL
+
+endloop
+
+# containers that were empty throughout the sample are typed NULL, so content that only shows up after the sample is
+# an error instead of silently turning into NULL
+statement ok
+COPY (SELECT CASE WHEN i < 30000 THEN '{"o": {}}' ELSE '{"o": {"k": 1}}' END FROM range(30010) t(i) ORDER BY i)
+TO '{TEST_DIR}/late.json' (FORMAT CSV, quote '', header 0)
+
+statement error
+SELECT o FROM read_json_auto('{TEST_DIR}/late.json');
+----
+<REGEX>:.*Cannot cast JSON value of type number to type NULL.*
+
+# with ignore_errors the values outside the sample become NULL instead
+query I
+SELECT COUNT(*) FROM read_json_auto('{TEST_DIR}/late.json', ignore_errors = true);
+----
+30010
