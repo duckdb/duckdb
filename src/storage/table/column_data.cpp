@@ -1180,7 +1180,7 @@ static PersistentColumnData GetPersistentColumnDataType(Deserializer &deserializ
 		// WKB is stored as the column's own type, which may carry type parameters (e.g., a CRS)
 		PersistentColumnData result(geometry_data.storage_type == GeometryStorageType::WKB
 		                                ? deserializer.Get<const LogicalType &>()
-		                                : Geometry::GetVectorizedType(geometry_data.storage_type));
+										: Geometry::GetVectorizedType(geometry_data.storage_type));
 		result.extra_data = std::move(extra_data);
 		return result;
 	}

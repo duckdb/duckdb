@@ -595,7 +595,7 @@ void StorageManager::CheckEmptyMemberNamesAreSupported(const LogicalType &type, 
 	// v1.x engines read a STRUCT whose first member name is empty as unnamed
 	if (GetStorageVersion() < StorageVersion::V2_0_0 && TypeVisitor::Contains(type, [](const LogicalType &child) {
 		    return child.id() == LogicalTypeId::STRUCT && child.HasParameters() &&
-		           StructType::GetChildCount(child) > 0 && StructType::GetChildName(child, 0).empty();
+			       StructType::GetChildCount(child) > 0 && StructType::GetChildName(child, 0).empty();
 	    })) {
 		throw InvalidInputException(GetUnsupportedPriorToVersionReason(
 		    StringUtil::Format("STRUCT %s with an empty first member name", subject), StorageVersion::V2_0_0));

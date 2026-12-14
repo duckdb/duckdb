@@ -98,7 +98,7 @@ DUCKDB_V2_ERROR duckdb_v2_connection_get_query_metrics(duckdb_v2_connection_hand
 		snapshot->root.name = "QUERY";
 		duckdb::QueryProfiler::Get(context).GetFinalizedProfileUnderLock(
 		    [&](duckdb::optional_ptr<const duckdb::GatheredMetrics> gathered,
-		        duckdb::optional_ptr<const duckdb::ProfilingNode> root) {
+			    duckdb::optional_ptr<const duckdb::ProfilingNode> root) {
 			    if (!gathered) {
 				    return;
 			    }

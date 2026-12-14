@@ -34,7 +34,7 @@ PhysicalBatchCopyToFile::PhysicalBatchCopyToFile(PhysicalPlan &physical_plan, ve
                                                  CopyFunction function_p, cow_ptr<FunctionData> bind_data_p,
                                                  idx_t estimated_cardinality)
     : PhysicalOperator(physical_plan, PhysicalOperatorType::BATCH_COPY_TO_FILE, std::move(types),
-                       estimated_cardinality),
+	                   estimated_cardinality),
       function(std::move(function_p)), bind_data(std::move(bind_data_p)) {
 	if (!function.flush_batch || !function.prepare_batch) {
 		throw InternalException("PhysicalFixedBatchCopy created for copy function that does not have "
@@ -324,7 +324,7 @@ public:
 		const CopyFunctionBatchAnalyzer batch_analyzer(*batch_data->collection, op.batch_size, op.batch_size_bytes);
 		auto prepared_batch =
 		    op.function.prepare_batch(context, *op.bind_data, *gstate.prepare_state.load(std::memory_order_acquire),
-		                              std::move(batch_data->collection));
+			                          std::move(batch_data->collection));
 		gstate.AddBatchData(batch_index, std::move(prepared_batch), memory_usage, batch_analyzer);
 		op.FlushBatchData(context, gstate);
 	}
@@ -368,7 +368,7 @@ void PhysicalBatchCopyToFile::RepartitionBatches(ClientContext &context, GlobalS
 	TaskExecutor executor(context);
 	const auto max_tasks =
 	    MinValue<idx_t>(TaskScheduler::GetScheduler(context).NumberOfThreads(),
-	                    gstate.memory_manager.AvailableMemory() / gstate.minimum_memory_per_thread + 1);
+		                gstate.memory_manager.AvailableMemory() / gstate.minimum_memory_per_thread + 1);
 	idx_t pending_tasks = 0;
 	auto schedule_batch = [&](unique_ptr<FixedRawBatchData> batch) {
 		executor.ScheduleTask(make_uniq<PrepareBatchTask>(executor, *this, context, gstate,

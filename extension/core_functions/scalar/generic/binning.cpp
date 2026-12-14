@@ -448,17 +448,17 @@ void EquiWidthBinFunction(DataChunk &args, ExpressionState &state, Vector &resul
 	                                   GenericListType<PrimitiveType<T>>>(
 	    min_arg, max_arg, bin_count, nice_rounding, intermediate_result,
 	    [&](PrimitiveType<T> min_p, PrimitiveType<T> max_p, PrimitiveType<int64_t> bins_p,
-	        PrimitiveType<bool> nice_rounding_p) {
+		    PrimitiveType<bool> nice_rounding_p) {
 		    if (max_p.val < min_p.val) {
 			    throw InvalidInputException(state.expr,
-			                                "Invalid input for bin function - max value is smaller than min value");
+				                            "Invalid input for bin function - max value is smaller than min value");
 		    }
 		    if (bins_p.val <= 0) {
 			    throw InvalidInputException(state.expr, "Invalid input for bin function - there must be > 0 bins");
 		    }
 		    if (bins_p.val > MAX_BIN_COUNT) {
 			    throw InvalidInputException(state.expr, "Invalid input for bin function - max bin count of %d exceeded",
-			                                MAX_BIN_COUNT);
+				                            MAX_BIN_COUNT);
 		    }
 		    GenericListType<PrimitiveType<T>> result_bins;
 		    if (max_p.val == min_p.val) {
@@ -466,7 +466,7 @@ void EquiWidthBinFunction(DataChunk &args, ExpressionState &state, Vector &resul
 			    result_bins.values.push_back(max_p.val);
 		    } else {
 			    result_bins.values = OP::Operation(state.expr, min_p.val, max_p.val, static_cast<idx_t>(bins_p.val),
-			                                       nice_rounding_p.val);
+				                                   nice_rounding_p.val);
 			    // last bin should always be the input max
 			    if (result_bins.values[0].val < max_p.val) {
 				    result_bins.values[0].val = max_p.val;

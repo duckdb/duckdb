@@ -14,8 +14,8 @@ ChangeOwnershipInfo::ChangeOwnershipInfo(CatalogType entry_catalog_type, Identif
                                          Identifier entry_schema_p, Identifier entry_name_p, Identifier owner_schema_p,
                                          Identifier owner_name_p, OnEntryNotFound if_not_found)
     : AlterInfo(AlterType::CHANGE_OWNERSHIP,
-                QualifiedName(std::move(entry_catalog_p), std::move(entry_schema_p), std::move(entry_name_p)),
-                if_not_found),
+	            QualifiedName(std::move(entry_catalog_p), std::move(entry_schema_p), std::move(entry_name_p)),
+	            if_not_found),
       entry_catalog_type(entry_catalog_type), owner_schema(std::move(owner_schema_p)),
       owner_name(std::move(owner_name_p)) {
 }
@@ -62,8 +62,8 @@ SetCommentInfo::SetCommentInfo(CatalogType entry_catalog_type, QualifiedName qua
 SetCommentInfo::SetCommentInfo(CatalogType entry_catalog_type, Identifier entry_catalog, Identifier entry_schema,
                                Identifier entry_name, Value new_comment_value_p, OnEntryNotFound if_not_found)
     : SetCommentInfo(entry_catalog_type,
-                     QualifiedName(std::move(entry_catalog), std::move(entry_schema), std::move(entry_name)),
-                     std::move(new_comment_value_p), if_not_found) {
+	                 QualifiedName(std::move(entry_catalog), std::move(entry_schema), std::move(entry_name)),
+	                 std::move(new_comment_value_p), if_not_found) {
 }
 
 CatalogType SetCommentInfo::GetCatalogType() const {

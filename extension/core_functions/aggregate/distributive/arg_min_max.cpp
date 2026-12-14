@@ -425,8 +425,8 @@ AggregateFunction GetVectorArgMinMaxFunctionInternal(const LogicalType &by_type,
 	auto bind = GetBindFunction<OP>(null_handling);
 	auto function =
 	    AggregateFunction({}, type, AggregateFunction::StateSize<STATE>, AggregateFunction::StateInitialize<STATE, OP>,
-	                      OP::template Update<STATE>, AggregateFunction::StateCombine<STATE, OP>,
-	                      AggregateFunction::StateVoidFinalize<STATE, OP>, nullptr, bind);
+		                  OP::template Update<STATE>, AggregateFunction::StateCombine<STATE, OP>,
+		                  AggregateFunction::StateVoidFinalize<STATE, OP>, nullptr, bind);
 	function.GetSignature().AddParameter("arg", type).AddParameter("val", by_type);
 	AggregateFunction::WireStructStateType<STATE>(function);
 	function.SetStatisticsCallback(AggregateFunction::PropagateInputValueStats);

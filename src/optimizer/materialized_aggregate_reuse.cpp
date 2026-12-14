@@ -395,7 +395,7 @@ static bool SourceFiltersMatch(const RelationGraph &core, const RelationGraph &p
 		    [&](const TableFilter &filter, array_ptr<const ProjectionIndex> columns) {
 			    if (!ExpressionFilter::IsPruningOnlyExpression(
 			            *ExpressionFilter::GetExpressionFilter(filter, "SourceFiltersMatch").expr) &&
-			        !HasMatchingSourceFilter(core_source, *producer_source, filter, columns)) {
+				    !HasMatchingSourceFilter(core_source, *producer_source, filter, columns)) {
 				    matched = false;
 			    }
 		    });

@@ -54,7 +54,7 @@ struct MultiFileColumnMap {
 	MultiFileColumnMap(MultiFileLocalIndex index, const LogicalType &local_type_p, const LogicalType &global_type_p)
 	    : mapping(index), local_type(local_type_p), global_type(global_type_p),
 	      filter_conversion(local_type == global_type ? FilterConversionType::COPY_DIRECTLY
-	                                                  : FilterConversionType::CAST_FILTER) {
+		                                              : FilterConversionType::CAST_FILTER) {
 	}
 	MultiFileColumnMap(MultiFileIndexMapping mapping_p, const LogicalType &local_type_p,
 	                   const LogicalType &global_type_p, FilterConversionType filter_conversion)

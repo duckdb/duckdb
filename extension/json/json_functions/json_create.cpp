@@ -168,7 +168,7 @@ public:
 		                                           : nullptr;
 		result.timestamptz_ns_format_expression =
 		    timestamptz_ns_format_expression ? optional_ptr<const Expression>(timestamptz_ns_format_expression.get())
-		                                     : nullptr;
+			                                 : nullptr;
 		return result;
 	}
 

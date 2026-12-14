@@ -554,7 +554,7 @@ TEST_CASE("V2: vector_set_null strides ARRAY elements", "[capi_v2][vector_write]
 	EnvFixture fx;
 	auto array_type =
 	    MakeType(fx.factory, "array", nullptr,
-	             {MakeTypeValue(fx.factory, DUCKDB_V2_LOGICAL_TYPE_ID_VARCHAR), MakeInt32Value(fx.factory, 3)});
+		         {MakeTypeValue(fx.factory, DUCKDB_V2_LOGICAL_TYPE_ID_VARCHAR), MakeInt32Value(fx.factory, 3)});
 	duckdb_v2_logical_type_handle types[1] = {array_type};
 
 	duckdb_v2_data_chunk_handle chunk = nullptr;

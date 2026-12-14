@@ -233,7 +233,7 @@ static void CheckCompressionOrigins(ClientContext &context, LogicalOperator &pla
 			    bound_parameter_map_t parameters;
 			    auto copy = BinaryDeserializer::Deserialize<Expression>(stream, context, parameters);
 			    REQUIRE(CMUtils::GetExpressionType(copy->Cast<BoundFunctionExpression>()) ==
-			            CMUtils::GetExpressionType(expression));
+				        CMUtils::GetExpressionType(expression));
 		    });
 	});
 	for (auto &child : plan.children) {

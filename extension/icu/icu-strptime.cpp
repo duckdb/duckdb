@@ -250,7 +250,7 @@ struct ICUStrptime : public ICUDateFunc {
 			if (!info.is_try) {
 				throw ConversionException(std::is_same<T, timestamp_tz_ns_t>::value
 				                              ? "ICU date overflows timestamp_ns range"
-				                              : "ICU date overflows timestamp range");
+											  : "ICU date overflows timestamp range");
 			}
 		}
 		return false;

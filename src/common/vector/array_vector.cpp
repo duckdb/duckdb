@@ -15,7 +15,7 @@ VectorArrayBuffer::VectorArrayBuffer(unique_ptr<Vector> child_vector, idx_t arra
 
 VectorArrayBuffer::VectorArrayBuffer(const LogicalType &array, capacity_t initial)
     : VectorArrayBuffer(make_uniq<Vector>(ArrayType::GetChildType(array), initial * ArrayType::GetSize(array)),
-                        ArrayType::GetSize(array), initial) {
+	                    ArrayType::GetSize(array), initial) {
 }
 
 VectorArrayBuffer::~VectorArrayBuffer() {

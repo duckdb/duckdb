@@ -76,7 +76,7 @@ AggregateInputData::AggregateInputData(const BoundAggregateExpression &expr, Are
 AggregateInputData::AggregateInputData(const AggregateObject &aggr, ArenaAllocator &allocator_p,
                                        AggregateCombineType combine_type_p)
     : AggregateInputData(aggr.function, aggr.bind_data_wrapper ? aggr.bind_data_wrapper->function_data.get() : nullptr,
-                         allocator_p, combine_type_p) {
+	                     allocator_p, combine_type_p) {
 }
 
 bool AggregateExecutor::CombineNeverRetainsSource(const AggregateInputData &aggr_input_data) {
@@ -334,7 +334,7 @@ BindAggregateFunctionInput::BindAggregateFunctionInput(ClientContext &context_p,
                                                        optional_ptr<const DecimalWidthLimit> decimal_width_limit_p,
                                                        bool arguments_collated_p)
     : BindFunctionInput(context_p, bound_function_p, bound_function_p.GetDefinition()->GetSignature(), arguments_p,
-                        binder_p, decimal_width_limit_p),
+	                    binder_p, decimal_width_limit_p),
       bound_function(bound_function_p), arguments_collated(arguments_collated_p) {
 }
 

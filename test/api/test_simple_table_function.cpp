@@ -18,7 +18,7 @@ void RegisterSimpleFunctions(DuckDB &db) {
 	// fixed columns, no arguments
 	loader.RegisterFunction(
 	    SimpleTableFunction::Create("simple_things", {{"name", LogicalType::VARCHAR}, {"value", LogicalType::BIGINT}},
-	                                [](ClientContext &context, RowAppender &rows) {
+		                            [](ClientContext &context, RowAppender &rows) {
 		                                rows.Append("a", 1);
 		                                rows.Append("b", Value());
 		                                rows.Append(Value(), 3);

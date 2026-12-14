@@ -120,7 +120,7 @@ LogicalPlanSQLExportHelpers::CreateBindingContext(ClientContext &context,
 			auto &field = child.relation.fields[i];
 			auto names =
 			    plain ? plain->select_list[i]->Cast<ColumnRefExpression>().ColumnNames()
-			          : vector<Identifier> {child.relation_alias, LogicalPlanSQLExportHelpers::FieldIdentifier(i)};
+				      : vector<Identifier> {child.relation_alias, LogicalPlanSQLExportHelpers::FieldIdentifier(i)};
 			entries.emplace(field.source_binding,
 			                ResolvedSQLColumnReference {std::move(names), field.type, field.optimizer_type});
 		}

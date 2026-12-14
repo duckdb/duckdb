@@ -173,8 +173,8 @@ struct LifecycleCopyGlobalData : GlobalFunctionData {
 	LifecycleCopyGlobalData(ClientContext &context, string path_p)
 	    : path(std::move(path_p)),
 	      handle(FileSystem::GetFileSystem(context).OpenFile(path, FileFlags::FILE_FLAGS_WRITE |
-	                                                                   FileFlags::FILE_FLAGS_FILE_CREATE_NEW |
-	                                                                   FileFlags::FILE_FLAGS_EXCLUSIVE_CREATE)) {
+		                                                               FileFlags::FILE_FLAGS_FILE_CREATE_NEW |
+		                                                               FileFlags::FILE_FLAGS_EXCLUSIVE_CREATE)) {
 	}
 
 	~LifecycleCopyGlobalData() override {
@@ -815,8 +815,8 @@ TEST_CASE("Abandoning multi-chunk COPY statistics preserves finalized files", "[
 
 	auto result =
 	    connection.Query(StringUtil::Format("COPY (SELECT i AS p, 42 AS v FROM range(%d) t(i)) TO '%s' "
-	                                        "(FORMAT copy_lifecycle_abandon_stats, PARTITION_BY (p), RETURN_STATS)",
-	                                        STANDARD_VECTOR_SIZE + 1, output));
+		                                    "(FORMAT copy_lifecycle_abandon_stats, PARTITION_BY (p), RETURN_STATS)",
+		                                    STANDARD_VECTOR_SIZE + 1, output));
 	REQUIRE_NO_FAIL(*result);
 	auto first_chunk = result->Fetch();
 	REQUIRE(first_chunk);

@@ -388,7 +388,7 @@ void HivePartitioning::ApplyFiltersToFileList(ClientContext &context, vector<Ope
 		    std::move(retained), [&](const BoundColumnRefExpression &column) -> unique_ptr<Expression> {
 			    auto binding = column.Binding();
 			    if (column.Depth() != 0 || binding.table_index != table_index ||
-			        binding.column_index.GetIndex() >= info.column_indexes.size()) {
+				    binding.column_index.GetIndex() >= info.column_indexes.size()) {
 				    representable = false;
 				    return nullptr;
 			    }
@@ -398,7 +398,7 @@ void HivePartitioning::ApplyFiltersToFileList(ClientContext &context, vector<Ope
 				    return nullptr;
 			    }
 			    return column.WithBinding(ColumnBinding(TableIndex(ExtraOperatorInfo::FILE_FILTER_TABLE_INDEX),
-			                                            ProjectionIndex(index.GetPrimaryIndex())));
+				                                        ProjectionIndex(index.GetPrimaryIndex())));
 		    });
 		if (!representable) {
 			info.extra_info.file_filter_expressions.reset();

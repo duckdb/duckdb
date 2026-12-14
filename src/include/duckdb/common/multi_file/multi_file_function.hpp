@@ -114,7 +114,7 @@ public:
 	explicit MultiFileFunction(
 	    Identifier name_p, MultiFileReader::MultiFileParameters parameters = MultiFileReader::MultiFileParameters::ALL)
 	    : TableFunction(std::move(name_p), FunctionSignature().AddPositionalOnly("path", LogicalType::VARCHAR),
-	                    MultiFileScan, MultiFileBind, MultiFileInitGlobal, MultiFileInitLocal) {
+		                MultiFileScan, MultiFileBind, MultiFileInitGlobal, MultiFileInitLocal) {
 		cardinality = MultiFileCardinality;
 		table_scan_progress = MultiFileProgress;
 		get_partition_data = MultiFileGetPartitionData;
@@ -900,7 +900,7 @@ public:
 		} else if (!bind_data.union_readers.empty() &&
 		           (bind_data.union_readers.size() == 1
 		                ? bind_data.union_readers[0]->GetFileName() == file_list.GetFirstFile().path
-		                : bind_data.union_readers.size() == file_list.GetTotalFileCount())) {
+						: bind_data.union_readers.size() == file_list.GetTotalFileCount())) {
 			for (auto &file : bind_data.union_readers) {
 				if (bind_data.initial_reader && bind_data.initial_reader->GetFileName() == file->GetFileName()) {
 					result->readers.push_back(make_uniq<MultiFileReaderData>(std::move(bind_data.initial_reader)));
@@ -1226,7 +1226,7 @@ public:
 			return bind_data.initial_reader
 			           ? bind_data.initial_reader->GetVirtualColumnStatistics(
 			                 context, MultiFileReader::COLUMN_IDENTIFIER_FILE_ROW_NUMBER)
-			           : file->GetVirtualColumnStatistics(context, MultiFileReader::COLUMN_IDENTIFIER_FILE_ROW_NUMBER);
+					   : file->GetVirtualColumnStatistics(context, MultiFileReader::COLUMN_IDENTIFIER_FILE_ROW_NUMBER);
 		}
 
 		// a hive partitioning column overrides any file column of the same name - the statistics stored in the

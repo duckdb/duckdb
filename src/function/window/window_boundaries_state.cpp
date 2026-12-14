@@ -427,7 +427,7 @@ WindowBoundariesState::WindowBoundariesState(ExecutionContext &context, const Wi
       boundary_start_idx(gstate.executor.boundary_start_idx), boundary_end_idx(gstate.executor.boundary_end_idx),
       partition_count(gstate.executor.wexpr.Partitions().size()), order_count(gstate.executor.wexpr.OrderBy().size()),
       range_sense(gstate.executor.wexpr.OrderBy().empty() ? OrderType::INVALID
-                                                          : gstate.executor.wexpr.OrderBy()[0].type),
+	                                                      : gstate.executor.wexpr.OrderBy()[0].type),
       has_preceding_range(HasPrecedingRange(gstate.executor.wexpr)),
       has_following_range(HasFollowingRange(gstate.executor.wexpr)), range_idx(gstate.executor.range_idx) {
 	if (gstate.executor.wexpr.WindowFunction()) {

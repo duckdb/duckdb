@@ -248,7 +248,7 @@ PairDependentJoinPlan PairDependentFullOuterJoinBuilder::Build() {
 	AddMarkerCondition(right_match_conditions, marker_binding);
 	auto right_with_match =
 	    LogicalComparisonJoin::CreateJoin(JoinType::LEFT, JoinRefType::REGULAR, std::move(right_ref.plan),
-	                                      std::move(match_projection), std::move(right_match_conditions));
+		                                  std::move(match_projection), std::move(right_match_conditions));
 
 	// R FULL JOIN the matching domain restores matching pairs and the unmatched R rows.
 	auto left_ref = CreatePairDependentSideRef(binder, left_side);
@@ -282,8 +282,8 @@ PairDependentJoinPlan PairDependentFullOuterJoinBuilder::Build() {
 	unique_ptr<LogicalOperator> plan = std::move(output);
 	plan =
 	    make_uniq<LogicalMaterializedCTE>(Identifier("__duckdb_pair_right_" + to_string(right_side.cte_index.index)),
-	                                      right_side.cte_index, right_side.types.size(), std::move(right_side.source),
-	                                      std::move(plan), CTEMaterialize::CTE_MATERIALIZE_DEFAULT);
+		                                  right_side.cte_index, right_side.types.size(), std::move(right_side.source),
+		                                  std::move(plan), CTEMaterialize::CTE_MATERIALIZE_DEFAULT);
 	plan = make_uniq<LogicalMaterializedCTE>(Identifier("__duckdb_pair_left_" + to_string(left_side.cte_index.index)),
 	                                         left_side.cte_index, left_side.types.size(), std::move(left_side.source),
 	                                         std::move(plan), CTEMaterialize::CTE_MATERIALIZE_DEFAULT);

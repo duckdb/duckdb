@@ -474,7 +474,7 @@ ScalarFunctionSet RegexpMatchesFun::GetFunctions() {
 	ScalarFunctionSet regexp_partial_match("regexp_matches");
 	regexp_partial_match.AddFunction(
 	    MakeRegexFunction({{"string", LogicalType::VARCHAR}, {"regex", LogicalType::VARCHAR}}, LogicalType::BOOLEAN,
-	                      RegexpMatchesFunction<RegexPartialMatch>, RegexpMatchesBind, RegexInitLocalState));
+		                  RegexpMatchesFunction<RegexPartialMatch>, RegexpMatchesBind, RegexInitLocalState));
 	regexp_partial_match.AddFunction(MakeRegexFunction(
 	    {{"string", LogicalType::VARCHAR}, {"regex", LogicalType::VARCHAR}, {"options", LogicalType::VARCHAR}},
 	    LogicalType::BOOLEAN, RegexpMatchesFunction<RegexPartialMatch>, RegexpMatchesBind, RegexInitLocalState));

@@ -62,7 +62,7 @@ void LogicalAnyJoin::TrySpecialize(unique_ptr<LogicalOperator> &op) {
 
 	auto specialized =
 	    LogicalComparisonJoin::CreateJoin(any_join.join_type, JoinRefType::REGULAR, std::move(any_join.children[0]),
-	                                      std::move(any_join.children[1]), std::move(conditions));
+		                                  std::move(any_join.children[1]), std::move(conditions));
 	D_ASSERT(specialized->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN);
 	LogicalJoin::MoveJoinState(any_join, specialized->Cast<LogicalJoin>());
 	op = std::move(specialized);

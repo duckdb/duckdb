@@ -23,7 +23,7 @@ public:
 public:
 	PhysicalExternalResource(PhysicalPlan &physical_plan, BoundExternalResource data, idx_t estimated_cardinality)
 	    : PhysicalOperator(physical_plan, PhysicalOperatorType::EXTERNAL_RESOURCE, {LogicalType::BOOLEAN},
-	                       estimated_cardinality),
+		                   estimated_cardinality),
 	      data(std::move(data)) {
 	}
 

@@ -22,7 +22,7 @@ public:
 	explicit PhysicalCreateFunction(PhysicalPlan &physical_plan, unique_ptr<CreateMacroInfo> info,
 	                                idx_t estimated_cardinality)
 	    : PhysicalOperator(physical_plan, PhysicalOperatorType::CREATE_MACRO, {LogicalType::BIGINT},
-	                       estimated_cardinality),
+		                   estimated_cardinality),
 	      info(std::move(info)) {
 	}
 

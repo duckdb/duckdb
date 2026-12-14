@@ -213,8 +213,8 @@ optional_ptr<BaseFileSystem> VirtualFileSystem::FindCompressionFileSystem(FileSy
 	if (compression.IsAutoDetect()) {
 		hint +=
 		    StringUtil::Format("\nThe compression was detected from the name of \"%s\"; set compression = 'none' to "
-		                       "treat it as uncompressed",
-		                       filepath);
+			                   "treat it as uncompressed",
+			                   filepath);
 	}
 	throw UnsupportedCompression(resolved.ToString(), hint);
 }

@@ -1921,7 +1921,7 @@ static DateCastResult TryConvertDateCast(string_t input, date_t &result, bool st
 	timestamp_t timestamp;
 	auto timestamp_result =
 	    Timestamp::TryConvertTimestamp(input.GetData(), input.GetSize(), timestamp, /*use_offset=*/false, nullptr,
-	                                   /*strict=*/false);
+		                               /*strict=*/false);
 	if (timestamp_result == TimestampCastResult::SUCCESS) {
 		return DateCastResult::SUCCESS;
 	}
@@ -3375,7 +3375,7 @@ static void CastDecimalToFloatingPointRounded(hugeint_t input, DST &result, uint
 	auto rounded = duckdb_fast_float::compute_float<binary>(exponent, mantissa);
 	const bool truncation_matters =
 	    remainder != 0 && (mantissa == NumericLimits<uint64_t>::Maximum() ||
-	                       rounded != duckdb_fast_float::compute_float<binary>(exponent, mantissa + 1));
+		                   rounded != duckdb_fast_float::compute_float<binary>(exponent, mantissa + 1));
 	if (truncation_matters || rounded.power2 < 0) {
 		rounded = ComputeFloatFromDigits<DST>(input, scale);
 	}
@@ -3561,7 +3561,7 @@ static bool TryCastBignumDecimalToFloatingPoint(bignum_t input, DST &result, Cas
 	if (!success) {
 		string error =
 		    StringUtil::Format("Casting value \"%s\" to type %s failed: value is out of range!",
-		                       DecimalHelper<bignum_t>::ToString(input, width, scale, context), GetTypeId<DST>());
+			                   DecimalHelper<bignum_t>::ToString(input, width, scale, context), GetTypeId<DST>());
 		HandleCastError::AssignError(error, parameters);
 		return false;
 	}

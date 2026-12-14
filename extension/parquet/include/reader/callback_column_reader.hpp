@@ -21,7 +21,7 @@ class CallbackColumnReader
                                    CallbackParquetValueConversion<PARQUET_PHYSICAL_TYPE, DUCKDB_PHYSICAL_TYPE, FUNC>> {
 	using BaseType =
 	    TemplatedColumnReader<DUCKDB_PHYSICAL_TYPE,
-	                          CallbackParquetValueConversion<PARQUET_PHYSICAL_TYPE, DUCKDB_PHYSICAL_TYPE, FUNC>>;
+		                      CallbackParquetValueConversion<PARQUET_PHYSICAL_TYPE, DUCKDB_PHYSICAL_TYPE, FUNC>>;
 
 public:
 	static constexpr const PhysicalType TYPE = PhysicalType::INVALID;
@@ -29,7 +29,7 @@ public:
 public:
 	CallbackColumnReader(const ParquetReader &reader, const ParquetColumnSchema &schema)
 	    : TemplatedColumnReader<DUCKDB_PHYSICAL_TYPE,
-	                            CallbackParquetValueConversion<PARQUET_PHYSICAL_TYPE, DUCKDB_PHYSICAL_TYPE, FUNC>>(
+		                        CallbackParquetValueConversion<PARQUET_PHYSICAL_TYPE, DUCKDB_PHYSICAL_TYPE, FUNC>>(
 	          reader, schema) {
 	}
 

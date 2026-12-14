@@ -265,7 +265,7 @@ LogicalPlanSQLExportContext::ExportNamedProducer(LogicalOperator &op, const Logi
 			// ON CONFLICT inserts bind to MERGE INTO, which SQL does not accept as a CTE body
 			return LogicalPlanVerificationResult<LogicalPlanSQLExportedChild>::Failure(
 			    {LogicalPlanSQLExportHelpers::PlanUnsupportedFeature(path, "cte_merge_body",
-			                                                         "MERGE INTO cannot be exported as a CTE body")});
+				                                                     "MERGE INTO cannot be exported as a CTE body")});
 		}
 		return LogicalPlanVerificationResult<LogicalPlanSQLExportedChild>::Success(
 		    {std::move(exported.GetValue()), NextRelationAlias()});

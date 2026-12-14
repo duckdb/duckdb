@@ -28,7 +28,7 @@ WindowNaiveAggregator::WindowNaiveAggregator(const WindowAggregateExecutor &exec
 			auto &arg_type = arg_types[arg_idx];
 			arg_equals.push_back(
 			    BoundComparisonExpression::CreateOnColumns(client, ExpressionType::COMPARE_NOT_DISTINCT_FROM, arg_type,
-			                                               arg_idx, arg_type, arg_types.size() + arg_idx));
+				                                           arg_idx, arg_type, arg_types.size() + arg_idx));
 		}
 		args_equal = BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_AND, std::move(arg_equals));
 		args_hash = BoundHashExpression::CreateOnColumns(client, arg_types);

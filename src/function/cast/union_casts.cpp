@@ -160,7 +160,7 @@ static BoundCastInfo BindUnionToUnionCast(BindCastInput &input, const LogicalTyp
 			// no matching member tag found in the target set
 			auto message =
 			    StringUtil::Format("Type %s can't be cast as %s. The member %s is not present in target union",
-			                       source.ToString(), target.ToString(), source_member_name);
+				                   source.ToString(), target.ToString(), source_member_name);
 			throw ConversionException(message);
 		}
 	}

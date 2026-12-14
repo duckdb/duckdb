@@ -70,7 +70,7 @@
 #define CHECK_THROWS_MATCHES(expr, exception_type, matcher)                                                            \
 	DUCKDB_CATCH_EXCEPTION_ASSERTION(                                                                                  \
 	    exception_type, INTERNAL_CATCH_THROWS_MATCHES("CHECK_THROWS_MATCHES", exception_type,                          \
-	                                                  Catch::ResultDisposition::ContinueOnFailure, matcher, expr))
+		                                              Catch::ResultDisposition::ContinueOnFailure, matcher, expr))
 #endif
 
 #ifdef CATCH_REQUIRE_THROWS_MATCHES
@@ -86,5 +86,5 @@
 #define CATCH_CHECK_THROWS_MATCHES(expr, exception_type, matcher)                                                      \
 	DUCKDB_CATCH_EXCEPTION_ASSERTION(                                                                                  \
 	    exception_type, INTERNAL_CATCH_THROWS_MATCHES("CATCH_CHECK_THROWS_MATCHES", exception_type,                    \
-	                                                  Catch::ResultDisposition::ContinueOnFailure, matcher, expr))
+		                                              Catch::ResultDisposition::ContinueOnFailure, matcher, expr))
 #endif

@@ -1368,7 +1368,7 @@ string ExpressionFilter::ToString(array_ptr<const string> column_names) const {
 			    throw InternalException("Table filter input name is out of range");
 		    }
 		    return make_uniq<BoundReferenceExpression>(Identifier(column_names[reference.Index()]),
-		                                               reference.GetReturnType(), reference.Index());
+			                                           reference.GetReturnType(), reference.Index());
 	    });
 	if (named->GetExpressionClass() == ExpressionClass::BOUND_FUNCTION) {
 		const auto &function = named->Cast<BoundFunctionExpression>();

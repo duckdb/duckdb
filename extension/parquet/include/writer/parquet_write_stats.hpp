@@ -289,13 +289,13 @@ public:
 		auto &other = other_p.Cast<StringStatisticsState>();
 		return LessThan::Operation(string_t(min), string_t(other.min))
 		           ? -1
-		           : (GreaterThan::Operation(string_t(min), string_t(other.min)) ? 1 : 0);
+				   : (GreaterThan::Operation(string_t(min), string_t(other.min)) ? 1 : 0);
 	}
 	int CompareMax(const ColumnWriterStatistics &other_p) const override {
 		auto &other = other_p.Cast<StringStatisticsState>();
 		return LessThan::Operation(string_t(max), string_t(other.max))
 		           ? -1
-		           : (GreaterThan::Operation(string_t(max), string_t(other.max)) ? 1 : 0);
+				   : (GreaterThan::Operation(string_t(max), string_t(other.max)) ? 1 : 0);
 	}
 };
 

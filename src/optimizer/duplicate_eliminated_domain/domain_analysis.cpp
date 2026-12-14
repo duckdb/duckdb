@@ -40,7 +40,7 @@ DomainAnalysis::DomainAnalysis(ClientContext &context_p)
           [this](TableIndex index) -> optional_ptr<LogicalOperator> {
 	          auto owner = FindOwner(index);
 	          return owner && owner->type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE ? owner->children[0].get()
-	                                                                                       : nullptr;
+			                                                                               : nullptr;
           },
           properties, [this](const LogicalCTERef &ref) { return estimates->Definition(ref); }),
       estimates(make_uniq<DomainStatistics>(context, *this, statistics)) {
@@ -389,7 +389,7 @@ optional_ptr<const LogicalMaterializedCTE> DomainAnalysis::FindMaterializedOwner
 	auto owner = FindOwner(index);
 	return owner && owner->type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE
 	           ? &owner->Cast<LogicalMaterializedCTE>()
-	           : nullptr;
+			   : nullptr;
 }
 
 const DomainInput &DomainAnalysis::Get(const LogicalOperator &op) const {
@@ -505,7 +505,7 @@ optional_idx DomainAnalysis::ReferenceIndex(const Expression &expression, Logica
 	return index.IsValid() && expression.GetReturnType().EqualsIncludingCollation(type) &&
 	               op.types[index.GetIndex()].EqualsIncludingCollation(type)
 	           ? index
-	           : optional_idx();
+			   : optional_idx();
 }
 
 bool DomainAnalysis::HasRuntimeFilterTargets(LogicalAggregate &aggregate) {

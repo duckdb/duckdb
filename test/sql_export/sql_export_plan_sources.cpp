@@ -240,7 +240,7 @@ TEST_CASE("Logical plan SQL export retains consumed file predicates",
 	TestDeleteDirectory(directory);
 	REQUIRE_NO_FAIL(
 	    connection.Query("COPY (SELECT * FROM (VALUES (10,1), (10,1), (NULL,1), (20,2), (30,NULL)) t(i,p)) TO " +
-	                     Value(directory).ToSQLString() + " (FORMAT parquet, PARTITION_BY(p))"));
+		                 Value(directory).ToSQLString() + " (FORMAT parquet, PARTITION_BY(p))"));
 	connection.BeginTransaction();
 	auto source = "read_parquet(" + Value(directory + "/*/*.parquet").ToSQLString() + ", hive_partitioning := true)";
 	auto sql = "SELECT i FROM " + source + " WHERE p = 1 ORDER BY i";
@@ -499,8 +499,8 @@ TEST_CASE("Table SQL export distinguishes pruning hints from row filters",
 		auto adaptive = CreateSelectivityOptionalFilterExpression(std::move(predicate), LogicalType::BIGINT, 0.9f, 6);
 		adaptive->Cast<BoundFunctionExpression>().GetChildrenMutable()[0] =
 		    make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_COALESCE, LogicalType::BIGINT,
-		                                       make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 0ULL),
-		                                       make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 1ULL));
+			                                   make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 0ULL),
+			                                   make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 1ULL));
 		adaptive_get.table_filters.PushFilter(make_uniq<ExpressionFilter>(
 		    std::move(adaptive), vector<ProjectionIndex> {ProjectionIndex(0), ProjectionIndex(1)}));
 		if (binary) {
@@ -613,7 +613,7 @@ TEST_CASE("Table SQL export preserves required predicates mixed with optional hi
 			    make_uniq<BoundConstantExpression>(Value::BIGINT(25)));
 			auto optional =
 			    adaptive ? CreateSelectivityOptionalFilterExpression(std::move(predicate), LogicalType::BIGINT, 0.9f, 6)
-			             : CreateOptionalFilterExpression(std::move(predicate), LogicalType::BIGINT);
+				         : CreateOptionalFilterExpression(std::move(predicate), LogicalType::BIGINT);
 			get.table_filters.PushFilter(ProjectionIndex(0), make_uniq<ExpressionFilter>(std::move(optional)));
 			if (binary) {
 				plan = plan->Copy(*connection.context);
@@ -892,8 +892,8 @@ TEST_CASE("Source replacement materialization is selected per boundary",
 	vector<LogicalPlanSQLExportReplacement> replacements;
 	replacements.push_back(
 	    {*cross->children[0],
-	     ReplacementRelation(connection, *cross->children[0], "SELECT nextval('source_calls') FROM range(3)"),
-	     CTEMaterialize::CTE_MATERIALIZE_ALWAYS});
+		 ReplacementRelation(connection, *cross->children[0], "SELECT nextval('source_calls') FROM range(3)"),
+		 CTEMaterialize::CTE_MATERIALIZE_ALWAYS});
 	replacements.push_back(
 	    {*cross->children[1], ReplacementRelation(connection, *cross->children[1], "SELECT 42::BIGINT")});
 	idx_t expected_materialized = 1;

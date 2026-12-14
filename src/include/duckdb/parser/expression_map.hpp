@@ -40,10 +40,10 @@ using expression_set_t =
 template <typename T>
 using parsed_expression_map_t =
     unordered_map<const_reference<ParsedExpression>, T, ExpressionHashFunction<ParsedExpression>,
-                  ExpressionEquality<ParsedExpression>>;
+	              ExpressionEquality<ParsedExpression>>;
 
 using parsed_expression_set_t =
     unordered_set<const_reference<ParsedExpression>, ExpressionHashFunction<ParsedExpression>,
-                  ExpressionEquality<ParsedExpression>>;
+	              ExpressionEquality<ParsedExpression>>;
 
 } // namespace duckdb

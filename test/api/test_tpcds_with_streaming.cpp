@@ -164,7 +164,7 @@ TEST_CASE("Test TPC-DS dsdgen parallel output matches sequential output", "[tpcd
 	for (auto &table : tables) {
 		auto diff =
 		    con.Query("SELECT count(*) FROM ((SELECT * FROM " + table + "_seq EXCEPT ALL SELECT * FROM " + table +
-		              "_par) UNION ALL (SELECT * FROM " + table + "_par EXCEPT ALL SELECT * FROM " + table + "_seq))");
+			          "_par) UNION ALL (SELECT * FROM " + table + "_par EXCEPT ALL SELECT * FROM " + table + "_seq))");
 		REQUIRE_NO_FAIL(*diff);
 		REQUIRE(diff->Collection().GetValue(0, 0).GetValue<int64_t>() == 0);
 	}

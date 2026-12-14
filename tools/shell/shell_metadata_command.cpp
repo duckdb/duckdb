@@ -929,19 +929,19 @@ static const MetadataCommand metadata_commands[] = {
     {"changes", 2, ToggleChanges, "on|off", "Show number of rows changed by SQL", 3, ""},
     {"columns", 1, SetColumnRendering, "", "Column-wise rendering of query results", 0, ""},
     {"connect_command", 0, SetConnectCommand, "COMMAND", "Set the command executed by -connect", 0,
-     "Placeholders of the form {parameter|default} are replaced by the -host/-port/-token arguments"},
+	 "Placeholders of the form {parameter|default} are replaced by the -host/-port/-token arguments"},
 #ifdef HAVE_LINENOISE
     {"comment", 2, SetHighlightingColor<DeprecatedHighlightColors::COMMENT>, "?COLOR?",
-     "DEPRECATED: Sets the syntax highlighting color used for comment values", 0, nullptr},
+	 "DEPRECATED: Sets the syntax highlighting color used for comment values", 0, nullptr},
     {"constant", 2, SetHighlightingColor<DeprecatedHighlightColors::CONSTANT>, "?COLOR?",
-     "DEPRECATED: Sets the syntax highlighting color used for constant values", 0, nullptr},
+	 "DEPRECATED: Sets the syntax highlighting color used for constant values", 0, nullptr},
     {"cont", 2, SetHighlightingColor<DeprecatedHighlightColors::CONT>, "?COLOR?",
-     "DEPRECATED: Sets the syntax highlighting color used for continuation markers", 0, nullptr},
+	 "DEPRECATED: Sets the syntax highlighting color used for continuation markers", 0, nullptr},
     {"cont_sel", 2, SetHighlightingColor<DeprecatedHighlightColors::CONT_SEL>, "?COLOR?",
-     "DEPRECATED: Sets the syntax highlighting color used for continuation markers", 0, nullptr},
+	 "DEPRECATED: Sets the syntax highlighting color used for continuation markers", 0, nullptr},
 #endif
     {"decimal_sep", 0, SetDecimalSep, "SEP",
-     "Sets the decimal separator used when rendering numbers. Only for duckbox mode.", 3, ""},
+	 "Sets the decimal separator used when rendering numbers. Only for duckbox mode.", 3, ""},
     {"databases", 1, ShowDatabases, "", "List names and files of attached databases", 2, ""},
     {
         "dump",
@@ -956,15 +956,15 @@ static const MetadataCommand metadata_commands[] = {
     {"display_colors", 0, DisplayColors, "[bold|underline]", "Display all terminal colors and their names", 0, ""},
     {"echo", 2, ToggleEcho, "on|off", "Turn command echo on or off", 3, ""},
     {"edit", 0, nullptr, "", "Opens an external text editor to edit a query.", 0,
-     "Notes:\n\t* The editor is read from the environment variables\n\t  DUCKDB_EDITOR, EDITOR, VISUAL in-order\n\t* "
-     "If "
-     "none of these are set, the default editor is vi\n\t* \\e can be used as an alias for .edit"},
+	 "Notes:\n\t* The editor is read from the environment variables\n\t  DUCKDB_EDITOR, EDITOR, VISUAL in-order\n\t* "
+	 "If "
+	 "none of these are set, the default editor is vi\n\t* \\e can be used as an alias for .edit"},
 #ifdef HAVE_LINENOISE
     {"error", 2, SetHighlightingColor<DeprecatedHighlightColors::ERROR>, "?COLOR?",
-     "DEPRECATED: Sets the syntax highlighting color used for errors", 0, nullptr},
+	 "DEPRECATED: Sets the syntax highlighting color used for errors", 0, nullptr},
 #endif
     {"excel", 0, SetOutputExcel, "", "Display the output of next command in spreadsheet", 0,
-     "--bom\tPut a UTF8 byte-order mark on intermediate file"},
+	 "--bom\tPut a UTF8 byte-order mark on intermediate file"},
     {"exit", 0, ExitProcess, "?CODE?", "Exit this program with return-code CODE", 0, ""},
     {"headers", 2, ToggleHeaders, "on|off", "Turn display of headers on or off", 0, ""},
     {"help", 0, ShowHelp, "?-all? ?PATTERN?", "Show help text for PATTERN (.help agent: the agent mode)", 0, ""},
@@ -972,113 +972,113 @@ static const MetadataCommand metadata_commands[] = {
     {"highlight_colors", 0, SetHighlightColors, "OPTIONS", "Configure highlighting colors", 0, ""},
     {"highlight_errors", 2, ToggleHighlightErrors, "on|off", "Turn highlighting of errors on or off", 0, ""},
     {"highlight_mode", 2, ToggleHighlightMode, "mixed|dark|light", "Toggle the highlight mode to dark or light mode", 0,
-     ""},
+	 ""},
     {"highlight_results", 2, ToggleHighlightResult, "on|off", "Turn highlighting of results on or off", 0, ""},
     {"history", 0, PrintHistory, "?N?", "Show the command history with syntax highlighting", 0,
-     "If N is given, only the last N entries are shown.\nUse the shell_history() table function to query the history."},
+	 "If N is given, only the last N entries are shown.\nUse the shell_history() table function to query the history."},
     {"import", 0, ImportData, "FILE TABLE", "Import data from FILE into TABLE", 0,
-     "Options:\n\t--csv\tImport data from CSV (read_csv)\n\t--json\tImport data from JSON "
-     "(read_json)\n\t--parquet\tImport data from Parquet (read_parquet)\n\t--[parameter] [value]\tProvides a parameter "
-     "to the reader function\n\tNotes:\n\t* If TABLE does not exist, it is created.\n\t* If file type is not selected, "
-     "the input mode is derived from the file extension\n\t* Generic parameters are passed to the reader functions"},
+	 "Options:\n\t--csv\tImport data from CSV (read_csv)\n\t--json\tImport data from JSON "
+	 "(read_json)\n\t--parquet\tImport data from Parquet (read_parquet)\n\t--[parameter] [value]\tProvides a parameter "
+	 "to the reader function\n\tNotes:\n\t* If TABLE does not exist, it is created.\n\t* If file type is not selected, "
+	 "the input mode is derived from the file extension\n\t* Generic parameters are passed to the reader functions"},
     {"indexes", 0, ShowIndexes, "?TABLE?", "Show names of indexes", 0,
-     "Notes:\n\t* If TABLE is specified, only show indexes for\n\t  tables matching TABLE using the LIKE operator."},
+	 "Notes:\n\t* If TABLE is specified, only show indexes for\n\t  tables matching TABLE using the LIKE operator."},
     {"indices", 0, ShowIndexes, "?TABLE?", "Show names of indexes", 0},
 #ifdef HAVE_LINENOISE
     {"keyword", 2, SetHighlightingColor<DeprecatedHighlightColors::KEYWORD>, "?COLOR?",
-     "DEPRECATED: Sets the syntax highlighting color used for keywords", 0, nullptr},
+	 "DEPRECATED: Sets the syntax highlighting color used for keywords", 0, nullptr},
 #endif
     {"last", 1, RenderLastResult, "",
-     "Render the last result in full (after EXPLAIN ANALYZE: the full, expanded query tree)", 0, ""},
+	 "Render the last result in full (after EXPLAIN ANALYZE: the full, expanded query tree)", 0, ""},
     {"large_number_rendering", 2, SetLargeNumberRendering, "MODE",
-     "Toggle readable rendering of large numbers (duckbox only)", 0, "Mode: all|footer|off"},
+	 "Toggle readable rendering of large numbers (duckbox only)", 0, "Mode: all|footer|off"},
     {"log", 2, ToggleLog, "FILE|off", "Turn logging on or off.  FILE can be stderr/stdout", 0, ""},
     {"manual", 2, ShowManual, "FUNCTION", "Show the manual page for a SQL function", 0,
-     "Displays the signatures, descriptions and examples of all overloads of FUNCTION.\n"
-     "FUNCTION may be qualified: [database.][schema.]function."},
+	 "Displays the signatures, descriptions and examples of all overloads of FUNCTION.\n"
+	 "FUNCTION may be qualified: [database.][schema.]function."},
     {"maxbytes", 0, SetMaxBytes, "COUNT",
-     "Sets the maximum number of bytes of rows for display (0 = all). Only for markdown mode in -agent mode.", 0, ""},
+	 "Sets the maximum number of bytes of rows for display (0 = all). Only for markdown mode in -agent mode.", 0, ""},
     {"maxcellwidth", 0, SetMaxCellWidth, "COUNT",
-     "Sets the maximum number of characters per cell (0 = all). Only for markdown mode in -agent mode.", 0, ""},
+	 "Sets the maximum number of characters per cell (0 = all). Only for markdown mode in -agent mode.", 0, ""},
     {"maxrows", 0, SetMaxRows, "COUNT",
-     "Sets the maximum number of rows for display (default: 40, -1 = all). Only for duckbox mode and for markdown "
-     "mode in -agent mode.",
-     0, ""},
+	 "Sets the maximum number of rows for display (default: 40, -1 = all). Only for duckbox mode and for markdown "
+	 "mode in -agent mode.",
+	 0, ""},
     {"maxwidth", 0, SetMaxWidth, "COUNT",
-     "Sets the maximum width in characters. 0 defaults to terminal width. Only for duckbox mode.", 0, ""},
+	 "Sets the maximum width in characters. 0 defaults to terminal width. Only for duckbox mode.", 0, ""},
     {"mode", 0, SetOutputMode, "MODE ?TABLE?", "Set output mode", 0,
-     "MODE is one of:\n\tascii\tColumns/rows delimited by 0x1F and 0x1E\n\tbox\tTables using unicode box-drawing "
-     "characters\n\tcsv\tComma-separated values\n\tcolumn\tOutput in columns. (See .width)\n\tduckbox\tTables "
-     "with extensive features\n\thtml\tHTML <table> code\n\tinsert\tSQL insert statements for TABLE\n\t"
-     "json\tResults in a JSON array\n\tjsonlines\tResults in a NDJSON\n\tlatex\tLaTeX tabular environment code\n\t"
-     "line\tOne value per line\n\tlist\tValues delimited by \"|\"\n\tmarkdown\tMarkdown table format\n\t"
-     "quote\tEscape answers as for SQL\n\ttable\tASCII-art table\n\ttabs\tTab-separated values\n\ttcl\tTCL list "
-     "elements\n\ttrash\tNo output"},
+	 "MODE is one of:\n\tascii\tColumns/rows delimited by 0x1F and 0x1E\n\tbox\tTables using unicode box-drawing "
+	 "characters\n\tcsv\tComma-separated values\n\tcolumn\tOutput in columns. (See .width)\n\tduckbox\tTables "
+	 "with extensive features\n\thtml\tHTML <table> code\n\tinsert\tSQL insert statements for TABLE\n\t"
+	 "json\tResults in a JSON array\n\tjsonlines\tResults in a NDJSON\n\tlatex\tLaTeX tabular environment code\n\t"
+	 "line\tOne value per line\n\tlist\tValues delimited by \"|\"\n\tmarkdown\tMarkdown table format\n\t"
+	 "quote\tEscape answers as for SQL\n\ttable\tASCII-art table\n\ttabs\tTab-separated values\n\ttcl\tTCL list "
+	 "elements\n\ttrash\tNo output"},
 #ifdef HAVE_LINENOISE
     {"multiline", 1, ToggleMultiLine, "", "Sets the render mode to multi-line", 0, ""},
 #endif
     {"nullvalue", 2, ShellState::SetNullValue, "STRING", "Use STRING in place of NULL values", 0, ""},
 
     {"open", 0, OpenDatabase, "?OPTIONS? ?FILE?", "Close existing database and reopen FILE", 2,
-     "Options:\n\t--new\tInitialize FILE to an empty database\n\t--nofollow\tDo not follow symbolic "
-     "links\n\t--readonly\tOpen FILE in read-only mode\n\t--sql\tSet FILE using SQL"},
+	 "Options:\n\t--new\tInitialize FILE to an empty database\n\t--nofollow\tDo not follow symbolic "
+	 "links\n\t--readonly\tOpen FILE in read-only mode\n\t--sql\tSet FILE using SQL"},
     {"once", 0, SetOutputOnce, "?FILE?", "Output for the next SQL command only to FILE", 0,
-     "If FILE begins with '|' then open as a pipe\n\t--bom\tPut a UTF8 byte-order mark at the beginning\n\t-e\tSend "
-     "output to the system text editor\n\t-x\tSend output as CSV to a spreadsheet (same as \".excel\")"},
+	 "If FILE begins with '|' then open as a pipe\n\t--bom\tPut a UTF8 byte-order mark at the beginning\n\t-e\tSend "
+	 "output to the system text editor\n\t-x\tSend output as CSV to a spreadsheet (same as \".excel\")"},
     {"output", 0, SetOutput, "?FILE?", "Send output to FILE or stdout if FILE is omitted", 0,
-     "If FILE begins with '|' then open as a pipe\n\t--bom\tPut a UTF8 byte-order mark at the beginning\n\t-e\tSend "
-     "output to the system text editor\n\t-x\tSend output as CSV to a spreadsheet (same as \".excel\")"},
+	 "If FILE begins with '|' then open as a pipe\n\t--bom\tPut a UTF8 byte-order mark at the beginning\n\t-e\tSend "
+	 "output to the system text editor\n\t-x\tSend output as CSV to a spreadsheet (same as \".excel\")"},
     {"pager", 0, SetPager, "OPTIONS", "Control pager usage for output", 0,
-     "Options:\n\t[on|off|automatic]\tToggle pager mode (default: automatic)\n\tset_[row|column]_threshold "
-     "THRESHOLD\tIn automatic mode, trigger the pager when the result has more rows/columns than "
-     "this\n\t[pager_command]\tSet the pager command to invoke\nNote: Set DUCKDB_PAGER or PAGER environment variable "
-     "or <cmd> to configure default pager"},
+	 "Options:\n\t[on|off|automatic]\tToggle pager mode (default: automatic)\n\tset_[row|column]_threshold "
+	 "THRESHOLD\tIn automatic mode, trigger the pager when the result has more rows/columns than "
+	 "this\n\t[pager_command]\tSet the pager command to invoke\nNote: Set DUCKDB_PAGER or PAGER environment variable "
+	 "or <cmd> to configure default pager"},
     {"print", 0, PrintArguments, "STRING...", "Print literal STRING", 3, ""},
     {"progress_bar", 0, ConfigureProgressBar, "OPTIONS", "Configure the progress bar display", 0,
-     "OPTIONS:\n\t--add [COMPONENT]\tAdd a component to the progress bar\n\t--clear\tClear all components"},
+	 "OPTIONS:\n\t--add [COMPONENT]\tAdd a component to the progress bar\n\t--clear\tClear all components"},
     {"prompt", 0, SetPrompt, "MAIN CONTINUE", "Replace the standard prompts", 0, ""},
 
     {"quit", 0, QuitProcess, "", "Exit this program", 0, ""},
     {"read", 2, ReadFromFile, "FILE", "Read input from FILE", 3, ""},
     {"read_line_version", 2, SetReadLineVersion, "linenoise|fallback",
-     "Sets the library used for processing interactive input", 0, ""},
+	 "Sets the library used for processing interactive input", 0, ""},
 #ifdef HAVE_LINENOISE
     {"render_completion", 2, ToggleCompletionRendering, "on|off",
-     "Toggle displaying of completion prompts in the shell on/off", 0, ""},
+	 "Toggle displaying of completion prompts in the shell on/off", 0, ""},
     {"render_errors", 2, ToggleErrorRendering, "on|off", "Toggle rendering of errors in the shell on/off", 0, ""},
 #endif
     {"rows", 1, SetRowRendering, "", "Row-wise rendering of query results (default)", 0, ""},
     {"safe_mode", 0, ShellState::EnableSafeMode, "", "Enable safe-mode", 0, ""},
     {"separator", 0, ShellState::SetSeparator, "COL ?ROW?", "Change the column and row separators", 0, ""},
     {"serve_command", 0, SetServeCommand, "COMMAND", "Set the command executed by -serve", 0,
-     "Placeholders of the form {parameter|default} are replaced by the -host/-port/-token arguments"},
+	 "Placeholders of the form {parameter|default} are replaced by the -host/-port/-token arguments"},
     {"schema", 0, DisplaySchemas, "?PATTERN?", "Show the CREATE statements matching PATTERN", 0,
-     "By default the schema is pretty-printed using the SQL formatter.\nOptions:\n\t--no-indent\tPrint the schema as "
-     "it is stored, without formatting\n\t--no-format\tAlias for --no-indent\n\t--indent\tForce pretty-printing (the "
-     "default)\n\t--format\tAlias for --indent"},
+	 "By default the schema is pretty-printed using the SQL formatter.\nOptions:\n\t--no-indent\tPrint the schema as "
+	 "it is stored, without formatting\n\t--no-format\tAlias for --no-indent\n\t--indent\tForce pretty-printing (the "
+	 "default)\n\t--format\tAlias for --indent"},
     {"shell", 0, RunShellCommand, "CMD ARGS...", "Run CMD ARGS... in a system shell (shorthand: !CMD ARGS...)", 0, "",
-     true},
+	 true},
     {"show", 1, ShowConfiguration, "", "Show the current values for various settings", 0, ""},
 #ifdef HAVE_LINENOISE
     {"singleline", 1, ToggleSingleLine, "", "Sets the render mode to single-line", 0, ""},
 #endif
     {"startup_text", 2, SetStartupText, "none|version|all",
-     "Start-up text to display. Set this as the first line in .duckdbrc", 0, ""},
+	 "Start-up text to display. Set this as the first line in .duckdbrc", 0, ""},
     {"system", 0, RunShellCommand, "CMD ARGS...", "Run CMD ARGS... in a system shell (shorthand: !CMD ARGS...)", 0, "",
-     true},
+	 true},
     {"tables", 0, ShowTables, "?TABLE?", "List names of tables matching LIKE pattern TABLE", 2, ""},
     {"thousand_sep", 0, SetThousandSep, "SEP",
-     "Sets the thousand separator used when rendering numbers. Only for duckbox mode.", 4, ""},
+	 "Sets the thousand separator used when rendering numbers. Only for duckbox mode.", 4, ""},
     {"timer", 0, ShellState::ToggleTimer, "on|off [DIGITS]",
-     "Turn SQL timer on or off, DIGITS decimals for the real time (default 3)", 0, ""},
+	 "Turn SQL timer on or off, DIGITS decimals for the real time (default 3)", 0, ""},
     {"ui_command", 0, SetUICommand, "[command]", "Set the UI command", 0, ""},
     {"version", 1, ShowVersion, "", "Show the version", 0, ""},
     {"web", 1, OpenProfileWeb, "", "Open the last query profile (EXPLAIN ANALYZE) in a web browser", 0, ""},
     {"width", 0, SetWidths, "NUM1 NUM2 ...", "Set minimum column widths for columnar output", 0,
-     "Negative values right-justify"},
+	 "Negative values right-justify"},
 #if defined(_WIN32) || defined(WIN32)
     {"utf8", 1, [](ShellState &, const vector<string> &) -> MetadataResult { return MetadataResult::SUCCESS; }, "",
-     "Deprecated. This option is accepted for compatibility but has no effect.", 0, ""},
+	 "Deprecated. This option is accepted for compatibility but has no effect.", 0, ""},
 #endif
     {nullptr, 0, nullptr, 0, nullptr}};
 

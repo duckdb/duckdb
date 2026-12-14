@@ -16,7 +16,7 @@ TEST_CASE("Completed broadcast spools support concurrent spilling scans", "[broa
 	REQUIRE_NO_FAIL(con.Query("SET temp_directory=" + Value(TestCreatePath("broadcast_spool_spill")).ToSQLString()));
 	auto source =
 	    con.Query("SELECT i, CASE WHEN i % 7 != 0 THEN repeat('abcdefghijklmnopqrstuvwxyz', 16) || i::VARCHAR "
-	              "END s, [s, NULL, s] l FROM range(1, 998) t(i)");
+		          "END s, [s, NULL, s] l FROM range(1, 998) t(i)");
 	REQUIRE_NO_FAIL(*source);
 	auto input = source->Fetch();
 	REQUIRE(input);

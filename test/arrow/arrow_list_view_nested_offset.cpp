@@ -102,7 +102,7 @@ TEST_CASE("Arrow scan of ListView with disjoint child ranges", "[arrow]") {
 	ListViewColumn<int32_t> column({4, 0}, {3, 2}, {0, 1, 2, 3, 4, 5, 6});
 	REQUIRE(
 	    ListViewScanMatches(column.schema, column.array,
-	                        "SELECT CASE WHEN r = 0 THEN [4, 5, 6]::INT[] ELSE [0, 1]::INT[] END FROM range(2) t(r)"));
+		                    "SELECT CASE WHEN r = 0 THEN [4, 5, 6]::INT[] ELSE [0, 1]::INT[] END FROM range(2) t(r)"));
 }
 
 TEST_CASE("Arrow scan of ListView with overlapping child ranges", "[arrow]") {

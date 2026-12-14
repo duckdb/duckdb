@@ -114,15 +114,15 @@ PhysicalHashAggregate::PhysicalHashAggregate(PhysicalPlan &physical_plan, Client
                                              vector<LogicalType> types, vector<unique_ptr<Expression>> expressions,
                                              idx_t estimated_cardinality)
     : PhysicalHashAggregate(physical_plan, context, std::move(types), std::move(expressions), {},
-                            estimated_cardinality) {
+	                        estimated_cardinality) {
 }
 
 PhysicalHashAggregate::PhysicalHashAggregate(PhysicalPlan &physical_plan, ClientContext &context,
                                              vector<LogicalType> types, vector<unique_ptr<Expression>> expressions,
                                              vector<unique_ptr<Expression>> groups_p, idx_t estimated_cardinality)
     : PhysicalHashAggregate(physical_plan, context, std::move(types), std::move(expressions), std::move(groups_p), {},
-                            {}, estimated_cardinality, TupleDataValidityType::CAN_HAVE_NULL_VALUES,
-                            TupleDataValidityType::CAN_HAVE_NULL_VALUES) {
+	                        {}, estimated_cardinality, TupleDataValidityType::CAN_HAVE_NULL_VALUES,
+	                        TupleDataValidityType::CAN_HAVE_NULL_VALUES) {
 }
 
 PhysicalHashAggregate::PhysicalHashAggregate(PhysicalPlan &physical_plan, ClientContext &context,

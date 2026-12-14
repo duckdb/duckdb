@@ -24,7 +24,7 @@ BinderException BinderException::ColumnNotFound(const Identifier &name, const ve
 	} else {
 		return BinderException(
 		    extra_info, StringUtil::Format("Referenced column \"%s\" was not found because the FROM clause is missing",
-		                                   name.GetIdentifierName()));
+			                               name.GetIdentifierName()));
 	}
 }
 

@@ -697,7 +697,7 @@ TEST_CASE("Stable C++API: a cast containing a failing registered cast reports an
 	// as the cast can fail, TRY turns its error into NULL
 	REQUIRE(
 	    CollectMaybeInts(conn.Execute("SELECT count(*)::INTEGER FROM input WHERE TRY(CAST([value] AS VARCHAR[])) IS "
-	                                  "NULL")) == std::vector<std::optional<int32_t>> {2});
+		                              "NULL")) == std::vector<std::optional<int32_t>> {2});
 }
 
 TEST_CASE("Stable C++API: a try cast that fails before writing leaves zero values", "[cpp_api]") {

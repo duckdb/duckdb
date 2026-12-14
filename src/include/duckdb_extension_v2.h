@@ -81,2178 +81,2405 @@
 typedef struct {
 	// capigen:begin appended
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
-	DUCKDB_V2_ERROR(*duckdb_v2_arena_allocate)
-	(duckdb_v2_arena_handle arena, idx_t byte_len, uint8_t **out_ptr, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_bignum_decode)
-	(const uint8_t *in_data, idx_t in_length, uint8_t *out_data, idx_t out_capacity, idx_t *out_length,
-	 bool *out_is_negative, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_bignum_encode)
-	(const uint8_t *in_data, idx_t in_length, bool is_negative, uint8_t *out_data, idx_t out_capacity,
-	 idx_t *out_length, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_column_data_collection_append)
-	(duckdb_v2_column_data_collection_handle collection, duckdb_v2_column_data_collection_append_state_handle state,
-	 duckdb_v2_data_chunk_handle chunk, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_column_data_collection_append_state_create)
-	(duckdb_v2_column_data_collection_handle collection,
-	 duckdb_v2_column_data_collection_append_state_handle *out_state, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_column_data_collection_append_state_destroy)
-	(duckdb_v2_column_data_collection_append_state_handle *state);
-	DUCKDB_V2_ERROR(*duckdb_v2_column_data_collection_combine)
-	(duckdb_v2_column_data_collection_handle target, duckdb_v2_column_data_collection_handle *source,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_column_data_collection_create)
-	(duckdb_v2_factory_handle factory, const duckdb_v2_logical_type_handle *types_array, idx_t types_count,
-	 duckdb_v2_column_data_collection_handle *out_collection, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_arena_allocate)(duckdb_v2_arena_handle arena, idx_t byte_len, uint8_t **out_ptr,
+	                                            duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_bignum_decode)(const uint8_t *in_data, idx_t in_length, uint8_t *out_data,
+	                                           idx_t out_capacity, idx_t *out_length, bool *out_is_negative,
+	                                           duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_bignum_encode)(const uint8_t *in_data, idx_t in_length, bool is_negative,
+	                                           uint8_t *out_data, idx_t out_capacity, idx_t *out_length,
+	                                           duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_column_data_collection_append)(
+	    duckdb_v2_column_data_collection_handle collection, duckdb_v2_column_data_collection_append_state_handle state,
+	    duckdb_v2_data_chunk_handle chunk, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_column_data_collection_append_state_create)(
+	    duckdb_v2_column_data_collection_handle collection,
+	    duckdb_v2_column_data_collection_append_state_handle *out_state, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_column_data_collection_append_state_destroy)(
+	    duckdb_v2_column_data_collection_append_state_handle *state);
+	DUCKDB_V2_ERROR (*duckdb_v2_column_data_collection_combine)(duckdb_v2_column_data_collection_handle target,
+	                                                            duckdb_v2_column_data_collection_handle *source,
+	                                                            duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_column_data_collection_create)(duckdb_v2_factory_handle factory,
+	                                                           const duckdb_v2_logical_type_handle *types_array,
+	                                                           idx_t types_count,
+	                                                           duckdb_v2_column_data_collection_handle *out_collection,
+	                                                           duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR (*duckdb_v2_column_data_collection_destroy)(duckdb_v2_column_data_collection_handle *collection);
-	DUCKDB_V2_ERROR(*duckdb_v2_column_data_collection_reset)
-	(duckdb_v2_column_data_collection_handle collection, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_column_data_collection_row_count)
-	(duckdb_v2_column_data_collection_handle collection, idx_t *out_row_count, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_column_data_collection_scan)
-	(duckdb_v2_column_data_collection_handle collection,
-	 duckdb_v2_column_data_collection_shared_scan_state_handle shared_state,
-	 duckdb_v2_column_data_collection_worker_scan_state_handle worker_state, duckdb_v2_data_chunk_handle out_chunk,
-	 bool *did_produce_chunk, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_column_data_collection_shared_scan_state_create)
-	(duckdb_v2_column_data_collection_handle collection,
-	 duckdb_v2_column_data_collection_shared_scan_state_handle *out_state, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_column_data_collection_shared_scan_state_destroy)
-	(duckdb_v2_column_data_collection_shared_scan_state_handle *state);
-	DUCKDB_V2_ERROR(*duckdb_v2_column_data_collection_worker_scan_state_create)
-	(duckdb_v2_column_data_collection_handle collection,
-	 duckdb_v2_column_data_collection_worker_scan_state_handle *out_state, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_column_data_collection_worker_scan_state_destroy)
-	(duckdb_v2_column_data_collection_worker_scan_state_handle *state);
-	DUCKDB_V2_ERROR(*duckdb_v2_config_get_option_by_index)
-	(duckdb_v2_config_handle config, idx_t index, duckdb_v2_option_handle *out_option,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_config_get_option_by_name)
-	(duckdb_v2_config_handle config, const char *name, idx_t name_length, duckdb_v2_option_handle *out_option,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_config_get_option_count)
-	(duckdb_v2_config_handle config, idx_t *out_count, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_connection_create)
-	(duckdb_v2_instance_handle instance, duckdb_v2_connection_handle *out_conn, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_column_data_collection_reset)(duckdb_v2_column_data_collection_handle collection,
+	                                                          duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_column_data_collection_row_count)(duckdb_v2_column_data_collection_handle collection,
+	                                                              idx_t *out_row_count,
+	                                                              duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_column_data_collection_scan)(
+	    duckdb_v2_column_data_collection_handle collection,
+	    duckdb_v2_column_data_collection_shared_scan_state_handle shared_state,
+	    duckdb_v2_column_data_collection_worker_scan_state_handle worker_state, duckdb_v2_data_chunk_handle out_chunk,
+	    bool *did_produce_chunk, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_column_data_collection_shared_scan_state_create)(
+	    duckdb_v2_column_data_collection_handle collection,
+	    duckdb_v2_column_data_collection_shared_scan_state_handle *out_state, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_column_data_collection_shared_scan_state_destroy)(
+	    duckdb_v2_column_data_collection_shared_scan_state_handle *state);
+	DUCKDB_V2_ERROR (*duckdb_v2_column_data_collection_worker_scan_state_create)(
+	    duckdb_v2_column_data_collection_handle collection,
+	    duckdb_v2_column_data_collection_worker_scan_state_handle *out_state, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_column_data_collection_worker_scan_state_destroy)(
+	    duckdb_v2_column_data_collection_worker_scan_state_handle *state);
+	DUCKDB_V2_ERROR (*duckdb_v2_config_get_option_by_index)(duckdb_v2_config_handle config, idx_t index,
+	                                                        duckdb_v2_option_handle *out_option,
+	                                                        duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_config_get_option_by_name)(duckdb_v2_config_handle config, const char *name,
+	                                                       idx_t name_length, duckdb_v2_option_handle *out_option,
+	                                                       duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_config_get_option_count)(duckdb_v2_config_handle config, idx_t *out_count,
+	                                                     duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_connection_create)(duckdb_v2_instance_handle instance,
+	                                               duckdb_v2_connection_handle *out_conn,
+	                                               duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR (*duckdb_v2_connection_destroy)(duckdb_v2_connection_handle *conn);
-	DUCKDB_V2_ERROR(*duckdb_v2_connection_interrupt)
-	(duckdb_v2_connection_handle conn, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_connection_progress_get)
-	(duckdb_v2_connection_handle conn, double *out_percentage, uint64_t *out_rows_processed,
-	 uint64_t *out_total_rows_to_process, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_data_chunk_copy)
-	(duckdb_v2_factory_handle factory, duckdb_v2_data_chunk_handle chunk, duckdb_v2_data_chunk_handle *out_chunk,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_data_chunk_create)
-	(duckdb_v2_factory_handle factory, const duckdb_v2_logical_type_handle *types, idx_t column_count,
-	 duckdb_v2_data_chunk_handle *out_chunk, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_connection_interrupt)(duckdb_v2_connection_handle conn,
+	                                                  duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_connection_progress_get)(duckdb_v2_connection_handle conn, double *out_percentage,
+	                                                     uint64_t *out_rows_processed,
+	                                                     uint64_t *out_total_rows_to_process,
+	                                                     duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_data_chunk_copy)(duckdb_v2_factory_handle factory, duckdb_v2_data_chunk_handle chunk,
+	                                             duckdb_v2_data_chunk_handle *out_chunk,
+	                                             duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_data_chunk_create)(duckdb_v2_factory_handle factory,
+	                                               const duckdb_v2_logical_type_handle *types, idx_t column_count,
+	                                               duckdb_v2_data_chunk_handle *out_chunk,
+	                                               duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR (*duckdb_v2_data_chunk_destroy)(duckdb_v2_data_chunk_handle *chunk);
-	DUCKDB_V2_ERROR(*duckdb_v2_data_chunk_get_size)
-	(duckdb_v2_data_chunk_handle chunk, idx_t *out_size, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_data_chunk_get_vector)
-	(duckdb_v2_data_chunk_handle chunk, idx_t index, duckdb_v2_vector_handle *out_vector,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_data_chunk_get_vector_count)
-	(duckdb_v2_data_chunk_handle chunk, idx_t *out_count, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_environment_create)
-	(duckdb_v2_environment_handle *out_env, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_data_chunk_get_size)(duckdb_v2_data_chunk_handle chunk, idx_t *out_size,
+	                                                 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_data_chunk_get_vector)(duckdb_v2_data_chunk_handle chunk, idx_t index,
+	                                                   duckdb_v2_vector_handle *out_vector,
+	                                                   duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_data_chunk_get_vector_count)(duckdb_v2_data_chunk_handle chunk, idx_t *out_count,
+	                                                         duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_environment_create)(duckdb_v2_environment_handle *out_env,
+	                                                duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR (*duckdb_v2_environment_destroy)(duckdb_v2_environment_handle *env);
-	DUCKDB_V2_ERROR(*duckdb_v2_environment_get_instance_count)
-	(duckdb_v2_environment_handle env, idx_t *out_count, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_environment_get_instance_count)(duckdb_v2_environment_handle env, idx_t *out_count,
+	                                                            duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR (*duckdb_v2_error_info_destroy)(duckdb_v2_error_info_handle *info);
 	DUCKDB_V2_ERROR (*duckdb_v2_error_info_get_code)(duckdb_v2_error_info_handle info, DUCKDB_V2_ERROR *out_code);
-	DUCKDB_V2_ERROR(*duckdb_v2_error_info_get_raw_text)
-	(duckdb_v2_error_info_handle info, const char **out_raw_text, idx_t *out_raw_text_length);
-	DUCKDB_V2_ERROR(*duckdb_v2_error_info_get_text)
-	(duckdb_v2_error_info_handle info, const char **out_text, idx_t *out_text_length);
+	DUCKDB_V2_ERROR (*duckdb_v2_error_info_get_raw_text)(duckdb_v2_error_info_handle info, const char **out_raw_text,
+	                                                     idx_t *out_raw_text_length);
+	DUCKDB_V2_ERROR (*duckdb_v2_error_info_get_text)(duckdb_v2_error_info_handle info, const char **out_text,
+	                                                 idx_t *out_text_length);
 	DUCKDB_V2_ERROR (*duckdb_v2_error_info_set_code)(duckdb_v2_error_info_handle info, DUCKDB_V2_ERROR code);
-	DUCKDB_V2_ERROR(*duckdb_v2_error_info_set_text)
-	(duckdb_v2_error_info_handle info, const char *text, idx_t text_length);
-	DUCKDB_V2_ERROR(*duckdb_v2_factory_create_type_from_id)
-	(duckdb_v2_factory_handle factory, DUCKDB_V2_LOGICAL_TYPE_ID type_id, const char *const *param_names,
-	 const idx_t *param_names_lengths, const duckdb_v2_value_handle *param_values, idx_t param_count,
-	 duckdb_v2_logical_type_handle *out_type, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_factory_create_type_from_name)
-	(duckdb_v2_factory_handle factory, duckdb_v2_qname_handle name, const char *const *param_names,
-	 const idx_t *param_names_lengths, const duckdb_v2_value_handle *param_values, idx_t param_count,
-	 duckdb_v2_logical_type_handle *out_type, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_factory_create_type_from_text)
-	(duckdb_v2_factory_handle factory, const char *text, idx_t text_length, duckdb_v2_logical_type_handle *out_type,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_factory_create_type_with_alias)
-	(duckdb_v2_factory_handle factory, duckdb_v2_logical_type_handle base_type, const char *alias_name,
-	 idx_t alias_name_length, duckdb_v2_logical_type_handle *out_type, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_instance_attach)
-	(duckdb_v2_instance_handle instance, const char *name, idx_t name_length, const char *path, idx_t path_length,
-	 duckdb_v2_attach_options_handle options, bool make_default, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_instance_create)
-	(duckdb_v2_environment_handle env, duckdb_v2_instance_handle *out_instance, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_instance_create_with_options)
-	(duckdb_v2_environment_handle env, const char *const *option_names, const idx_t *option_names_lengths,
-	 const char *const *option_values, const idx_t *option_values_lengths, idx_t option_count,
-	 duckdb_v2_instance_handle *out_instance, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_error_info_set_text)(duckdb_v2_error_info_handle info, const char *text,
+	                                                 idx_t text_length);
+	DUCKDB_V2_ERROR (*duckdb_v2_factory_create_type_from_id)(
+	    duckdb_v2_factory_handle factory, DUCKDB_V2_LOGICAL_TYPE_ID type_id, const char *const *param_names,
+	    const idx_t *param_names_lengths, const duckdb_v2_value_handle *param_values, idx_t param_count,
+	    duckdb_v2_logical_type_handle *out_type, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_factory_create_type_from_name)(
+	    duckdb_v2_factory_handle factory, duckdb_v2_qname_handle name, const char *const *param_names,
+	    const idx_t *param_names_lengths, const duckdb_v2_value_handle *param_values, idx_t param_count,
+	    duckdb_v2_logical_type_handle *out_type, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_factory_create_type_from_text)(duckdb_v2_factory_handle factory, const char *text,
+	                                                           idx_t text_length,
+	                                                           duckdb_v2_logical_type_handle *out_type,
+	                                                           duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_factory_create_type_with_alias)(duckdb_v2_factory_handle factory,
+	                                                            duckdb_v2_logical_type_handle base_type,
+	                                                            const char *alias_name, idx_t alias_name_length,
+	                                                            duckdb_v2_logical_type_handle *out_type,
+	                                                            duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_instance_attach)(duckdb_v2_instance_handle instance, const char *name,
+	                                             idx_t name_length, const char *path, idx_t path_length,
+	                                             duckdb_v2_attach_options_handle options, bool make_default,
+	                                             duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_instance_create)(duckdb_v2_environment_handle env,
+	                                             duckdb_v2_instance_handle *out_instance,
+	                                             duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_instance_create_with_options)(
+	    duckdb_v2_environment_handle env, const char *const *option_names, const idx_t *option_names_lengths,
+	    const char *const *option_values, const idx_t *option_values_lengths, idx_t option_count,
+	    duckdb_v2_instance_handle *out_instance, duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR (*duckdb_v2_instance_destroy)(duckdb_v2_instance_handle *instance);
-	DUCKDB_V2_ERROR(*duckdb_v2_instance_detach)
-	(duckdb_v2_instance_handle instance, const char *name, idx_t name_length, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_library_version)
-	(const char **out_version, idx_t *out_version_length, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_logical_type_copy)
-	(duckdb_v2_logical_type_handle type, duckdb_v2_logical_type_handle *out_type, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_instance_detach)(duckdb_v2_instance_handle instance, const char *name,
+	                                             idx_t name_length, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_library_version)(const char **out_version, idx_t *out_version_length,
+	                                             duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_logical_type_copy)(duckdb_v2_logical_type_handle type,
+	                                               duckdb_v2_logical_type_handle *out_type,
+	                                               duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR (*duckdb_v2_logical_type_destroy)(duckdb_v2_logical_type_handle *type);
-	DUCKDB_V2_ERROR(*duckdb_v2_logical_type_get_id)
-	(duckdb_v2_logical_type_handle type, DUCKDB_V2_LOGICAL_TYPE_ID *out_id, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_logical_type_get_name)
-	(duckdb_v2_logical_type_handle type, const char **out_name, idx_t *out_name_length,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_logical_type_get_param)
-	(duckdb_v2_logical_type_handle type, idx_t index, const char **out_name, idx_t *out_name_length,
-	 duckdb_v2_value_handle *out_value, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_logical_type_get_param_count)
-	(duckdb_v2_logical_type_handle type, idx_t *out_count, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_logical_type_is_equal)
-	(duckdb_v2_logical_type_handle left, duckdb_v2_logical_type_handle right, bool *result,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_logical_type_to_text)
-	(duckdb_v2_logical_type_handle type, char *out_text, idx_t out_capacity, idx_t *out_length,
-	 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_logical_type_get_id)(duckdb_v2_logical_type_handle type,
+	                                                 DUCKDB_V2_LOGICAL_TYPE_ID *out_id,
+	                                                 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_logical_type_get_name)(duckdb_v2_logical_type_handle type, const char **out_name,
+	                                                   idx_t *out_name_length, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_logical_type_get_param)(duckdb_v2_logical_type_handle type, idx_t index,
+	                                                    const char **out_name, idx_t *out_name_length,
+	                                                    duckdb_v2_value_handle *out_value,
+	                                                    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_logical_type_get_param_count)(duckdb_v2_logical_type_handle type, idx_t *out_count,
+	                                                          duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_logical_type_is_equal)(duckdb_v2_logical_type_handle left,
+	                                                   duckdb_v2_logical_type_handle right, bool *result,
+	                                                   duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_logical_type_to_text)(duckdb_v2_logical_type_handle type, char *out_text,
+	                                                  idx_t out_capacity, idx_t *out_length,
+	                                                  duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR (*duckdb_v2_option_destroy)(duckdb_v2_option_handle *option);
-	DUCKDB_V2_ERROR(*duckdb_v2_option_get_alias)
-	(duckdb_v2_option_handle option, idx_t index, const char **out_alias, idx_t *out_alias_length,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_option_get_alias_count)
-	(duckdb_v2_option_handle option, idx_t *out_count, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_option_get_default_value)
-	(duckdb_v2_option_handle option, duckdb_v2_value_handle *out_value, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_option_get_description)
-	(duckdb_v2_option_handle option, const char **out_description, idx_t *out_description_length,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_option_get_name)
-	(duckdb_v2_option_handle option, const char **out_name, idx_t *out_name_length, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_parse_sql)
-	(duckdb_v2_connection_handle conn, const char *sql, idx_t sql_length, bool apply_invalidation_policy,
-	 duckdb_v2_statement_iterator_handle *out_iterator, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_option_get_alias)(duckdb_v2_option_handle option, idx_t index, const char **out_alias,
+	                                              idx_t *out_alias_length, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_option_get_alias_count)(duckdb_v2_option_handle option, idx_t *out_count,
+	                                                    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_option_get_default_value)(duckdb_v2_option_handle option,
+	                                                      duckdb_v2_value_handle *out_value,
+	                                                      duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_option_get_description)(duckdb_v2_option_handle option, const char **out_description,
+	                                                    idx_t *out_description_length,
+	                                                    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_option_get_name)(duckdb_v2_option_handle option, const char **out_name,
+	                                             idx_t *out_name_length, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_parse_sql)(duckdb_v2_connection_handle conn, const char *sql, idx_t sql_length,
+	                                       bool apply_invalidation_policy,
+	                                       duckdb_v2_statement_iterator_handle *out_iterator,
+	                                       duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR (*duckdb_v2_result_destroy)(duckdb_v2_result_handle *result);
-	DUCKDB_V2_ERROR(*duckdb_v2_result_drain)
-	(duckdb_v2_result_handle result, idx_t *out_rows_changed, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_result_fetch_chunk)
-	(duckdb_v2_result_handle result, duckdb_v2_data_chunk_handle *out_chunk, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_result_get_result_type)
-	(duckdb_v2_result_handle result, DUCKDB_V2_RESULT_TYPE *out_type, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_result_get_schema)
-	(duckdb_v2_result_handle result, duckdb_v2_schema_handle *out_schema, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_result_get_statement_type)
-	(duckdb_v2_result_handle result, DUCKDB_V2_STATEMENT_TYPE *out_type, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_result_render_box)
-	(duckdb_v2_result_handle *result, idx_t max_rows, idx_t max_width, idx_t max_col_width, const char *null_value,
-	 idx_t null_value_length, idx_t render_mode, idx_t limit, duckdb_v2_text_sink_fn sink, void *user_data,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_result_step)
-	(duckdb_v2_result_handle result, duckdb_v2_data_chunk_handle *out_chunk, DUCKDB_V2_RESULT_STEP_STATUS *out_status,
-	 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_result_drain)(duckdb_v2_result_handle result, idx_t *out_rows_changed,
+	                                          duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_result_fetch_chunk)(duckdb_v2_result_handle result,
+	                                                duckdb_v2_data_chunk_handle *out_chunk,
+	                                                duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_result_get_result_type)(duckdb_v2_result_handle result, DUCKDB_V2_RESULT_TYPE *out_type,
+	                                                    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_result_get_schema)(duckdb_v2_result_handle result, duckdb_v2_schema_handle *out_schema,
+	                                               duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_result_get_statement_type)(duckdb_v2_result_handle result,
+	                                                       DUCKDB_V2_STATEMENT_TYPE *out_type,
+	                                                       duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_result_render_box)(duckdb_v2_result_handle *result, idx_t max_rows, idx_t max_width,
+	                                               idx_t max_col_width, const char *null_value, idx_t null_value_length,
+	                                               idx_t render_mode, idx_t limit, duckdb_v2_text_sink_fn sink,
+	                                               void *user_data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_result_step)(duckdb_v2_result_handle result, duckdb_v2_data_chunk_handle *out_chunk,
+	                                         DUCKDB_V2_RESULT_STEP_STATUS *out_status,
+	                                         duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR (*duckdb_v2_result_wait)(duckdb_v2_result_handle result, duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR (*duckdb_v2_schema_destroy)(duckdb_v2_schema_handle *schema);
-	DUCKDB_V2_ERROR(*duckdb_v2_schema_get_count)
-	(duckdb_v2_schema_handle schema, idx_t *out_count, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_schema_get_field)
-	(duckdb_v2_schema_handle schema, idx_t index, const char **out_name, idx_t *out_name_length,
-	 duckdb_v2_logical_type_handle *out_type, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_schema_get_count)(duckdb_v2_schema_handle schema, idx_t *out_count,
+	                                              duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_schema_get_field)(duckdb_v2_schema_handle schema, idx_t index, const char **out_name,
+	                                              idx_t *out_name_length, duckdb_v2_logical_type_handle *out_type,
+	                                              duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR (*duckdb_v2_sql_statement_destroy)(duckdb_v2_sql_statement_handle *statement);
-	DUCKDB_V2_ERROR(*duckdb_v2_statement_bind)
-	(duckdb_v2_connection_handle conn, duckdb_v2_sql_statement_handle statement, duckdb_v2_schema_handle *out_schema,
-	 duckdb_v2_schema_handle *out_parameters, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_statement_execute)
-	(duckdb_v2_connection_handle conn, duckdb_v2_sql_statement_handle statement, const char *const *parameter_names,
-	 const idx_t *parameter_names_lengths, const duckdb_v2_value_handle *parameter_values, idx_t parameter_count,
-	 duckdb_v2_result_handle *out_result, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_statement_bind)(duckdb_v2_connection_handle conn,
+	                                            duckdb_v2_sql_statement_handle statement,
+	                                            duckdb_v2_schema_handle *out_schema,
+	                                            duckdb_v2_schema_handle *out_parameters,
+	                                            duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_statement_execute)(
+	    duckdb_v2_connection_handle conn, duckdb_v2_sql_statement_handle statement, const char *const *parameter_names,
+	    const idx_t *parameter_names_lengths, const duckdb_v2_value_handle *parameter_values, idx_t parameter_count,
+	    duckdb_v2_result_handle *out_result, duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR (*duckdb_v2_statement_iterator_destroy)(duckdb_v2_statement_iterator_handle *iterator);
-	DUCKDB_V2_ERROR(*duckdb_v2_statement_iterator_next)
-	(duckdb_v2_statement_iterator_handle iterator, duckdb_v2_sql_statement_handle *out_statement,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_value_cast)
-	(duckdb_v2_factory_handle factory, duckdb_v2_value_handle value, duckdb_v2_logical_type_handle target_type,
-	 duckdb_v2_value_handle *out_value, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_value_create_array)
-	(duckdb_v2_factory_handle factory, duckdb_v2_logical_type_handle child_type, const duckdb_v2_value_handle *children,
-	 idx_t child_count, duckdb_v2_value_handle *out_value, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_value_create_bigint)
-	(duckdb_v2_factory_handle factory, int64_t in_value, duckdb_v2_value_handle *out_value,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_value_create_bignum)
-	(duckdb_v2_factory_handle factory, const char *in_value, idx_t in_value_length, duckdb_v2_value_handle *out_value,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_value_create_bit)
-	(duckdb_v2_factory_handle factory, const char *in_value, idx_t in_value_length, duckdb_v2_value_handle *out_value,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_value_create_blob)
-	(duckdb_v2_factory_handle factory, const char *in_value, idx_t in_value_length, duckdb_v2_value_handle *out_value,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_value_create_bool)
-	(duckdb_v2_factory_handle factory, bool in_value, duckdb_v2_value_handle *out_value,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_value_create_date)
-	(duckdb_v2_factory_handle factory, int32_t in_value, duckdb_v2_value_handle *out_value,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_value_create_decimal)
-	(duckdb_v2_factory_handle factory, const duckdb_v2_hugeint_t *in_value, uint32_t width, uint32_t scale,
-	 duckdb_v2_value_handle *out_value, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_value_create_double)
-	(duckdb_v2_factory_handle factory, double in_value, duckdb_v2_value_handle *out_value,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_value_create_float)
-	(duckdb_v2_factory_handle factory, float in_value, duckdb_v2_value_handle *out_value,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_value_create_hugeint)
-	(duckdb_v2_factory_handle factory, const duckdb_v2_hugeint_t *in_value, duckdb_v2_value_handle *out_value,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_value_create_int)
-	(duckdb_v2_factory_handle factory, int32_t in_value, duckdb_v2_value_handle *out_value,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_value_create_interval)
-	(duckdb_v2_factory_handle factory, const duckdb_v2_interval_t *in_value, duckdb_v2_value_handle *out_value,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_value_create_list)
-	(duckdb_v2_factory_handle factory, duckdb_v2_logical_type_handle child_type, const duckdb_v2_value_handle *children,
-	 idx_t child_count, duckdb_v2_value_handle *out_value, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_value_create_map)
-	(duckdb_v2_factory_handle factory, duckdb_v2_logical_type_handle key_type, duckdb_v2_logical_type_handle value_type,
-	 const duckdb_v2_value_handle *keys, const duckdb_v2_value_handle *values, idx_t entry_count,
-	 duckdb_v2_value_handle *out_value, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_value_create_null)
-	(duckdb_v2_factory_handle factory, duckdb_v2_logical_type_handle type, duckdb_v2_value_handle *out_value,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_value_create_smallint)
-	(duckdb_v2_factory_handle factory, int16_t in_value, duckdb_v2_value_handle *out_value,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_value_create_struct)
-	(duckdb_v2_factory_handle factory, const char *const *names, const idx_t *names_lengths,
-	 const duckdb_v2_value_handle *children, idx_t field_count, duckdb_v2_value_handle *out_value,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_value_create_time)
-	(duckdb_v2_factory_handle factory, int64_t in_value, duckdb_v2_value_handle *out_value,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_value_create_time_ns)
-	(duckdb_v2_factory_handle factory, int64_t in_value, duckdb_v2_value_handle *out_value,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_value_create_time_tz)
-	(duckdb_v2_factory_handle factory, uint64_t in_value, duckdb_v2_value_handle *out_value,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_value_create_timestamp)
-	(duckdb_v2_factory_handle factory, int64_t in_value, duckdb_v2_value_handle *out_value,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_value_create_timestamp_ms)
-	(duckdb_v2_factory_handle factory, int64_t in_value, duckdb_v2_value_handle *out_value,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_value_create_timestamp_ns)
-	(duckdb_v2_factory_handle factory, int64_t in_value, duckdb_v2_value_handle *out_value,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_value_create_timestamp_sec)
-	(duckdb_v2_factory_handle factory, int64_t in_value, duckdb_v2_value_handle *out_value,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_value_create_timestamp_tz)
-	(duckdb_v2_factory_handle factory, int64_t in_value, duckdb_v2_value_handle *out_value,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_value_create_timestamp_tz_ns)
-	(duckdb_v2_factory_handle factory, int64_t in_value, duckdb_v2_value_handle *out_value,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_value_create_tinyint)
-	(duckdb_v2_factory_handle factory, int8_t in_value, duckdb_v2_value_handle *out_value,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_value_create_tuple)
-	(duckdb_v2_factory_handle factory, const duckdb_v2_value_handle *children, idx_t field_count,
-	 duckdb_v2_value_handle *out_value, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_value_create_type)
-	(duckdb_v2_factory_handle factory, duckdb_v2_logical_type_handle in_type, duckdb_v2_value_handle *out_value,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_value_create_ubigint)
-	(duckdb_v2_factory_handle factory, uint64_t in_value, duckdb_v2_value_handle *out_value,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_value_create_uhugeint)
-	(duckdb_v2_factory_handle factory, const duckdb_v2_uhugeint_t *in_value, duckdb_v2_value_handle *out_value,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_value_create_uint)
-	(duckdb_v2_factory_handle factory, uint32_t in_value, duckdb_v2_value_handle *out_value,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_value_create_usmallint)
-	(duckdb_v2_factory_handle factory, uint16_t in_value, duckdb_v2_value_handle *out_value,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_value_create_utinyint)
-	(duckdb_v2_factory_handle factory, uint8_t in_value, duckdb_v2_value_handle *out_value,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_value_create_uuid)
-	(duckdb_v2_factory_handle factory, const duckdb_v2_hugeint_t *in_value, duckdb_v2_value_handle *out_value,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_value_create_varchar)
-	(duckdb_v2_factory_handle factory, const char *in_value, idx_t in_value_length, duckdb_v2_value_handle *out_value,
-	 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_statement_iterator_next)(duckdb_v2_statement_iterator_handle iterator,
+	                                                     duckdb_v2_sql_statement_handle *out_statement,
+	                                                     duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_value_cast)(duckdb_v2_factory_handle factory, duckdb_v2_value_handle value,
+	                                        duckdb_v2_logical_type_handle target_type,
+	                                        duckdb_v2_value_handle *out_value, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_value_create_array)(duckdb_v2_factory_handle factory,
+	                                                duckdb_v2_logical_type_handle child_type,
+	                                                const duckdb_v2_value_handle *children, idx_t child_count,
+	                                                duckdb_v2_value_handle *out_value,
+	                                                duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_value_create_bigint)(duckdb_v2_factory_handle factory, int64_t in_value,
+	                                                 duckdb_v2_value_handle *out_value,
+	                                                 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_value_create_bignum)(duckdb_v2_factory_handle factory, const char *in_value,
+	                                                 idx_t in_value_length, duckdb_v2_value_handle *out_value,
+	                                                 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_value_create_bit)(duckdb_v2_factory_handle factory, const char *in_value,
+	                                              idx_t in_value_length, duckdb_v2_value_handle *out_value,
+	                                              duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_value_create_blob)(duckdb_v2_factory_handle factory, const char *in_value,
+	                                               idx_t in_value_length, duckdb_v2_value_handle *out_value,
+	                                               duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_value_create_bool)(duckdb_v2_factory_handle factory, bool in_value,
+	                                               duckdb_v2_value_handle *out_value, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_value_create_date)(duckdb_v2_factory_handle factory, int32_t in_value,
+	                                               duckdb_v2_value_handle *out_value, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_value_create_decimal)(duckdb_v2_factory_handle factory,
+	                                                  const duckdb_v2_hugeint_t *in_value, uint32_t width,
+	                                                  uint32_t scale, duckdb_v2_value_handle *out_value,
+	                                                  duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_value_create_double)(duckdb_v2_factory_handle factory, double in_value,
+	                                                 duckdb_v2_value_handle *out_value,
+	                                                 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_value_create_float)(duckdb_v2_factory_handle factory, float in_value,
+	                                                duckdb_v2_value_handle *out_value,
+	                                                duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_value_create_hugeint)(duckdb_v2_factory_handle factory,
+	                                                  const duckdb_v2_hugeint_t *in_value,
+	                                                  duckdb_v2_value_handle *out_value,
+	                                                  duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_value_create_int)(duckdb_v2_factory_handle factory, int32_t in_value,
+	                                              duckdb_v2_value_handle *out_value, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_value_create_interval)(duckdb_v2_factory_handle factory,
+	                                                   const duckdb_v2_interval_t *in_value,
+	                                                   duckdb_v2_value_handle *out_value,
+	                                                   duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_value_create_list)(duckdb_v2_factory_handle factory,
+	                                               duckdb_v2_logical_type_handle child_type,
+	                                               const duckdb_v2_value_handle *children, idx_t child_count,
+	                                               duckdb_v2_value_handle *out_value, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_value_create_map)(duckdb_v2_factory_handle factory,
+	                                              duckdb_v2_logical_type_handle key_type,
+	                                              duckdb_v2_logical_type_handle value_type,
+	                                              const duckdb_v2_value_handle *keys,
+	                                              const duckdb_v2_value_handle *values, idx_t entry_count,
+	                                              duckdb_v2_value_handle *out_value, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_value_create_null)(duckdb_v2_factory_handle factory, duckdb_v2_logical_type_handle type,
+	                                               duckdb_v2_value_handle *out_value, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_value_create_smallint)(duckdb_v2_factory_handle factory, int16_t in_value,
+	                                                   duckdb_v2_value_handle *out_value,
+	                                                   duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_value_create_struct)(duckdb_v2_factory_handle factory, const char *const *names,
+	                                                 const idx_t *names_lengths, const duckdb_v2_value_handle *children,
+	                                                 idx_t field_count, duckdb_v2_value_handle *out_value,
+	                                                 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_value_create_time)(duckdb_v2_factory_handle factory, int64_t in_value,
+	                                               duckdb_v2_value_handle *out_value, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_value_create_time_ns)(duckdb_v2_factory_handle factory, int64_t in_value,
+	                                                  duckdb_v2_value_handle *out_value,
+	                                                  duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_value_create_time_tz)(duckdb_v2_factory_handle factory, uint64_t in_value,
+	                                                  duckdb_v2_value_handle *out_value,
+	                                                  duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_value_create_timestamp)(duckdb_v2_factory_handle factory, int64_t in_value,
+	                                                    duckdb_v2_value_handle *out_value,
+	                                                    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_value_create_timestamp_ms)(duckdb_v2_factory_handle factory, int64_t in_value,
+	                                                       duckdb_v2_value_handle *out_value,
+	                                                       duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_value_create_timestamp_ns)(duckdb_v2_factory_handle factory, int64_t in_value,
+	                                                       duckdb_v2_value_handle *out_value,
+	                                                       duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_value_create_timestamp_sec)(duckdb_v2_factory_handle factory, int64_t in_value,
+	                                                        duckdb_v2_value_handle *out_value,
+	                                                        duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_value_create_timestamp_tz)(duckdb_v2_factory_handle factory, int64_t in_value,
+	                                                       duckdb_v2_value_handle *out_value,
+	                                                       duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_value_create_timestamp_tz_ns)(duckdb_v2_factory_handle factory, int64_t in_value,
+	                                                          duckdb_v2_value_handle *out_value,
+	                                                          duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_value_create_tinyint)(duckdb_v2_factory_handle factory, int8_t in_value,
+	                                                  duckdb_v2_value_handle *out_value,
+	                                                  duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_value_create_tuple)(duckdb_v2_factory_handle factory,
+	                                                const duckdb_v2_value_handle *children, idx_t field_count,
+	                                                duckdb_v2_value_handle *out_value,
+	                                                duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_value_create_type)(duckdb_v2_factory_handle factory,
+	                                               duckdb_v2_logical_type_handle in_type,
+	                                               duckdb_v2_value_handle *out_value, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_value_create_ubigint)(duckdb_v2_factory_handle factory, uint64_t in_value,
+	                                                  duckdb_v2_value_handle *out_value,
+	                                                  duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_value_create_uhugeint)(duckdb_v2_factory_handle factory,
+	                                                   const duckdb_v2_uhugeint_t *in_value,
+	                                                   duckdb_v2_value_handle *out_value,
+	                                                   duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_value_create_uint)(duckdb_v2_factory_handle factory, uint32_t in_value,
+	                                               duckdb_v2_value_handle *out_value, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_value_create_usmallint)(duckdb_v2_factory_handle factory, uint16_t in_value,
+	                                                    duckdb_v2_value_handle *out_value,
+	                                                    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_value_create_utinyint)(duckdb_v2_factory_handle factory, uint8_t in_value,
+	                                                   duckdb_v2_value_handle *out_value,
+	                                                   duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_value_create_uuid)(duckdb_v2_factory_handle factory,
+	                                               const duckdb_v2_hugeint_t *in_value,
+	                                               duckdb_v2_value_handle *out_value, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_value_create_varchar)(duckdb_v2_factory_handle factory, const char *in_value,
+	                                                  idx_t in_value_length, duckdb_v2_value_handle *out_value,
+	                                                  duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR (*duckdb_v2_value_destroy)(duckdb_v2_value_handle *value);
-	DUCKDB_V2_ERROR(*duckdb_v2_value_get_bigint)
-	(duckdb_v2_value_handle value, int64_t *out, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_value_get_blob)
-	(duckdb_v2_value_handle value, const char **out, idx_t *out_length, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_value_get_bool)
-	(duckdb_v2_value_handle value, bool *out, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_value_get_child)
-	(duckdb_v2_value_handle value, idx_t index, duckdb_v2_value_handle *out_child, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_value_get_child_count)
-	(duckdb_v2_value_handle value, idx_t *out_count, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_value_get_date)
-	(duckdb_v2_value_handle value, int32_t *out, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_value_get_decimal)
-	(duckdb_v2_value_handle value, duckdb_v2_hugeint_t *out, uint32_t *out_width, uint32_t *out_scale,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_value_get_double)
-	(duckdb_v2_value_handle value, double *out, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_value_get_float)
-	(duckdb_v2_value_handle value, float *out, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_value_get_hugeint)
-	(duckdb_v2_value_handle value, duckdb_v2_hugeint_t *out, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_value_get_int)
-	(duckdb_v2_value_handle value, int32_t *out, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_value_get_interval)
-	(duckdb_v2_value_handle value, duckdb_v2_interval_t *out, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_value_get_logical_type)
-	(duckdb_v2_value_handle value, duckdb_v2_logical_type_handle *out_type, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_value_get_smallint)
-	(duckdb_v2_value_handle value, int16_t *out, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_value_get_time)
-	(duckdb_v2_value_handle value, int64_t *out, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_value_get_time_ns)
-	(duckdb_v2_value_handle value, int64_t *out, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_value_get_time_tz)
-	(duckdb_v2_value_handle value, uint64_t *out, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_value_get_timestamp)
-	(duckdb_v2_value_handle value, int64_t *out, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_value_get_timestamp_ms)
-	(duckdb_v2_value_handle value, int64_t *out, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_value_get_timestamp_ns)
-	(duckdb_v2_value_handle value, int64_t *out, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_value_get_timestamp_sec)
-	(duckdb_v2_value_handle value, int64_t *out, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_value_get_timestamp_tz)
-	(duckdb_v2_value_handle value, int64_t *out, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_value_get_timestamp_tz_ns)
-	(duckdb_v2_value_handle value, int64_t *out, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_value_get_tinyint)
-	(duckdb_v2_value_handle value, int8_t *out, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_value_get_type)
-	(duckdb_v2_value_handle value, duckdb_v2_logical_type_handle *out_type, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_value_get_ubigint)
-	(duckdb_v2_value_handle value, uint64_t *out, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_value_get_uhugeint)
-	(duckdb_v2_value_handle value, duckdb_v2_uhugeint_t *out, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_value_get_uint)
-	(duckdb_v2_value_handle value, uint32_t *out, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_value_get_usmallint)
-	(duckdb_v2_value_handle value, uint16_t *out, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_value_get_utinyint)
-	(duckdb_v2_value_handle value, uint8_t *out, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_value_get_uuid)
-	(duckdb_v2_value_handle value, duckdb_v2_hugeint_t *out, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_value_get_varchar)
-	(duckdb_v2_value_handle value, const char **out, idx_t *out_length, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_value_is_null)
-	(duckdb_v2_value_handle value, bool *out_is_null, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_value_to_string)
-	(duckdb_v2_value_handle value, char *out_string, idx_t out_capacity, idx_t *out_length,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vector_constant_set_valid)
-	(duckdb_v2_vector_handle vector, bool validity, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vector_flat_get_validity_mutable)
-	(duckdb_v2_vector_handle vector, uint64_t **out_validity, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_value_get_bigint)(duckdb_v2_value_handle value, int64_t *out,
+	                                              duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_value_get_blob)(duckdb_v2_value_handle value, const char **out, idx_t *out_length,
+	                                            duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_value_get_bool)(duckdb_v2_value_handle value, bool *out,
+	                                            duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_value_get_child)(duckdb_v2_value_handle value, idx_t index,
+	                                             duckdb_v2_value_handle *out_child, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_value_get_child_count)(duckdb_v2_value_handle value, idx_t *out_count,
+	                                                   duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_value_get_date)(duckdb_v2_value_handle value, int32_t *out,
+	                                            duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_value_get_decimal)(duckdb_v2_value_handle value, duckdb_v2_hugeint_t *out,
+	                                               uint32_t *out_width, uint32_t *out_scale,
+	                                               duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_value_get_double)(duckdb_v2_value_handle value, double *out,
+	                                              duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_value_get_float)(duckdb_v2_value_handle value, float *out,
+	                                             duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_value_get_hugeint)(duckdb_v2_value_handle value, duckdb_v2_hugeint_t *out,
+	                                               duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_value_get_int)(duckdb_v2_value_handle value, int32_t *out,
+	                                           duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_value_get_interval)(duckdb_v2_value_handle value, duckdb_v2_interval_t *out,
+	                                                duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_value_get_logical_type)(duckdb_v2_value_handle value,
+	                                                    duckdb_v2_logical_type_handle *out_type,
+	                                                    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_value_get_smallint)(duckdb_v2_value_handle value, int16_t *out,
+	                                                duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_value_get_time)(duckdb_v2_value_handle value, int64_t *out,
+	                                            duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_value_get_time_ns)(duckdb_v2_value_handle value, int64_t *out,
+	                                               duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_value_get_time_tz)(duckdb_v2_value_handle value, uint64_t *out,
+	                                               duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_value_get_timestamp)(duckdb_v2_value_handle value, int64_t *out,
+	                                                 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_value_get_timestamp_ms)(duckdb_v2_value_handle value, int64_t *out,
+	                                                    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_value_get_timestamp_ns)(duckdb_v2_value_handle value, int64_t *out,
+	                                                    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_value_get_timestamp_sec)(duckdb_v2_value_handle value, int64_t *out,
+	                                                     duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_value_get_timestamp_tz)(duckdb_v2_value_handle value, int64_t *out,
+	                                                    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_value_get_timestamp_tz_ns)(duckdb_v2_value_handle value, int64_t *out,
+	                                                       duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_value_get_tinyint)(duckdb_v2_value_handle value, int8_t *out,
+	                                               duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_value_get_type)(duckdb_v2_value_handle value, duckdb_v2_logical_type_handle *out_type,
+	                                            duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_value_get_ubigint)(duckdb_v2_value_handle value, uint64_t *out,
+	                                               duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_value_get_uhugeint)(duckdb_v2_value_handle value, duckdb_v2_uhugeint_t *out,
+	                                                duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_value_get_uint)(duckdb_v2_value_handle value, uint32_t *out,
+	                                            duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_value_get_usmallint)(duckdb_v2_value_handle value, uint16_t *out,
+	                                                 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_value_get_utinyint)(duckdb_v2_value_handle value, uint8_t *out,
+	                                                duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_value_get_uuid)(duckdb_v2_value_handle value, duckdb_v2_hugeint_t *out,
+	                                            duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_value_get_varchar)(duckdb_v2_value_handle value, const char **out, idx_t *out_length,
+	                                               duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_value_is_null)(duckdb_v2_value_handle value, bool *out_is_null,
+	                                           duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_value_to_string)(duckdb_v2_value_handle value, char *out_string, idx_t out_capacity,
+	                                             idx_t *out_length, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vector_constant_set_valid)(duckdb_v2_vector_handle vector, bool validity,
+	                                                       duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vector_flat_get_validity_mutable)(duckdb_v2_vector_handle vector,
+	                                                              uint64_t **out_validity,
+	                                                              duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR (*duckdb_v2_vector_flatten)(duckdb_v2_vector_handle vector, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vector_get_arena)
-	(duckdb_v2_vector_handle vector, duckdb_v2_arena_handle *out_arena, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vector_get_child)
-	(duckdb_v2_vector_handle vector, idx_t index, duckdb_v2_vector_handle *out_child, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vector_get_child_count)
-	(duckdb_v2_vector_handle vector, idx_t *out_count, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vector_get_data_mutable)
-	(duckdb_v2_vector_handle vector, void **out_data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vector_get_logical_type)
-	(duckdb_v2_vector_handle vector, duckdb_v2_logical_type_handle *out_type, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vector_get_size)
-	(duckdb_v2_vector_handle vector, idx_t *out_size, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vector_get_value)
-	(duckdb_v2_vector_handle vector, idx_t row, duckdb_v2_value_handle *out_value, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vector_get_vector_type)
-	(duckdb_v2_vector_handle vector, DUCKDB_V2_VECTOR_TYPE *out_type, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vector_get_view)
-	(duckdb_v2_vector_handle vector, duckdb_v2_vector_view *out_view, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vector_make_constant)
-	(duckdb_v2_vector_handle vector, duckdb_v2_value_handle value, idx_t count, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vector_make_sequence)
-	(duckdb_v2_vector_handle vector, int64_t start, int64_t increment, idx_t count, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vector_reference)
-	(duckdb_v2_vector_handle vector, duckdb_v2_vector_handle source, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vector_set_null)
-	(duckdb_v2_vector_handle vector, idx_t row, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vector_set_size)
-	(duckdb_v2_vector_handle vector, idx_t size, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vector_set_value)
-	(duckdb_v2_vector_handle vector, idx_t row, duckdb_v2_value_handle value, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_connection_register_scalar_function)
-	(duckdb_v2_connection_handle conn, duckdb_v2_scalar_function_handle function, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_context_log)
-	(duckdb_v2_context_handle ctx, DUCKDB_V2_LOG_LEVEL level, const char *log_type, idx_t log_type_length,
-	 const char *message, idx_t message_length, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_extension_register_scalar_function)
-	(duckdb_v2_extension_handle extension, duckdb_v2_scalar_function_handle function, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_function_signature_add_parameter)
-	(duckdb_v2_function_signature_handle sig, const char *name, idx_t name_length, duckdb_v2_logical_type_handle type,
-	 duckdb_v2_value_handle value, DUCKDB_V2_FUNCTION_PARAMETER_KIND kind, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_function_signature_set_return_type)
-	(duckdb_v2_function_signature_handle sig, duckdb_v2_logical_type_handle type, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_scalar_function_create)
-	(duckdb_v2_factory_handle factory, duckdb_v2_scalar_function_handle *function, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vector_get_arena)(duckdb_v2_vector_handle vector, duckdb_v2_arena_handle *out_arena,
+	                                              duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vector_get_child)(duckdb_v2_vector_handle vector, idx_t index,
+	                                              duckdb_v2_vector_handle *out_child, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vector_get_child_count)(duckdb_v2_vector_handle vector, idx_t *out_count,
+	                                                    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vector_get_data_mutable)(duckdb_v2_vector_handle vector, void **out_data,
+	                                                     duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vector_get_logical_type)(duckdb_v2_vector_handle vector,
+	                                                     duckdb_v2_logical_type_handle *out_type,
+	                                                     duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vector_get_size)(duckdb_v2_vector_handle vector, idx_t *out_size,
+	                                             duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vector_get_value)(duckdb_v2_vector_handle vector, idx_t row,
+	                                              duckdb_v2_value_handle *out_value, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vector_get_vector_type)(duckdb_v2_vector_handle vector, DUCKDB_V2_VECTOR_TYPE *out_type,
+	                                                    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vector_get_view)(duckdb_v2_vector_handle vector, duckdb_v2_vector_view *out_view,
+	                                             duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vector_make_constant)(duckdb_v2_vector_handle vector, duckdb_v2_value_handle value,
+	                                                  idx_t count, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vector_make_sequence)(duckdb_v2_vector_handle vector, int64_t start, int64_t increment,
+	                                                  idx_t count, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vector_reference)(duckdb_v2_vector_handle vector, duckdb_v2_vector_handle source,
+	                                              duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vector_set_null)(duckdb_v2_vector_handle vector, idx_t row,
+	                                             duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vector_set_size)(duckdb_v2_vector_handle vector, idx_t size,
+	                                             duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vector_set_value)(duckdb_v2_vector_handle vector, idx_t row,
+	                                              duckdb_v2_value_handle value, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_connection_register_scalar_function)(duckdb_v2_connection_handle conn,
+	                                                                 duckdb_v2_scalar_function_handle function,
+	                                                                 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_context_log)(duckdb_v2_context_handle ctx, DUCKDB_V2_LOG_LEVEL level,
+	                                         const char *log_type, idx_t log_type_length, const char *message,
+	                                         idx_t message_length, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_extension_register_scalar_function)(duckdb_v2_extension_handle extension,
+	                                                                duckdb_v2_scalar_function_handle function,
+	                                                                duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_function_signature_add_parameter)(duckdb_v2_function_signature_handle sig,
+	                                                              const char *name, idx_t name_length,
+	                                                              duckdb_v2_logical_type_handle type,
+	                                                              duckdb_v2_value_handle value,
+	                                                              DUCKDB_V2_FUNCTION_PARAMETER_KIND kind,
+	                                                              duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_function_signature_set_return_type)(duckdb_v2_function_signature_handle sig,
+	                                                                duckdb_v2_logical_type_handle type,
+	                                                                duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_scalar_function_create)(duckdb_v2_factory_handle factory,
+	                                                    duckdb_v2_scalar_function_handle *function,
+	                                                    duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR (*duckdb_v2_scalar_function_destroy)(duckdb_v2_scalar_function_handle *function);
-	DUCKDB_V2_ERROR(*duckdb_v2_scalar_function_exec_get_arg)
-	(duckdb_v2_scalar_function_exec_info_handle info, idx_t index, duckdb_v2_vector_handle *vector,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_scalar_function_exec_get_arg_count)
-	(duckdb_v2_scalar_function_exec_info_handle info, idx_t *positional_fixed, idx_t *positional_variadic,
-	 idx_t *named_fixed, idx_t *named_variadic, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_scalar_function_exec_get_bind_data)
-	(duckdb_v2_scalar_function_exec_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_scalar_function_exec_get_init_data)
-	(duckdb_v2_scalar_function_exec_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_scalar_function_exec_get_result)
-	(duckdb_v2_scalar_function_exec_info_handle info, duckdb_v2_vector_handle *vector,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_scalar_function_exec_get_row_count)
-	(duckdb_v2_scalar_function_exec_info_handle info, idx_t *count, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_scalar_function_exec_get_user_data)
-	(duckdb_v2_scalar_function_exec_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_scalar_function_get_signature)
-	(duckdb_v2_scalar_function_handle function, duckdb_v2_function_signature_handle *sig,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_scalar_function_init_get_bind_data)
-	(duckdb_v2_scalar_function_init_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_scalar_function_init_get_user_data)
-	(duckdb_v2_scalar_function_init_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_scalar_function_init_set_init_data)
-	(duckdb_v2_scalar_function_init_info_handle info, duckdb_v2_opaque *data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_scalar_function_set_bind_callback)
-	(duckdb_v2_scalar_function_handle function, duckdb_v2_scalar_function_bind_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_scalar_function_set_exec_callback)
-	(duckdb_v2_scalar_function_handle function, duckdb_v2_scalar_function_exec_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_scalar_function_set_init_callback)
-	(duckdb_v2_scalar_function_handle function, duckdb_v2_scalar_function_init_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_scalar_function_set_name)
-	(duckdb_v2_scalar_function_handle function, const char *name, idx_t name_length, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_scalar_function_set_user_data)
-	(duckdb_v2_scalar_function_handle function, duckdb_v2_opaque *data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_aggregate_function_bind_set_return_type)
-	(duckdb_v2_aggregate_function_bind_info_handle info, duckdb_v2_logical_type_handle return_type,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_aggregate_function_combine_get_bind_data)
-	(duckdb_v2_aggregate_function_combine_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_aggregate_function_combine_get_sources)
-	(duckdb_v2_aggregate_function_combine_info_handle info, void ***states, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_aggregate_function_combine_get_state_count)
-	(duckdb_v2_aggregate_function_combine_info_handle info, idx_t *count, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_aggregate_function_combine_get_targets)
-	(duckdb_v2_aggregate_function_combine_info_handle info, void ***states, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_aggregate_function_combine_get_user_data)
-	(duckdb_v2_aggregate_function_combine_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_aggregate_function_create)
-	(duckdb_v2_factory_handle factory, duckdb_v2_aggregate_function_handle *function, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_scalar_function_exec_get_arg)(duckdb_v2_scalar_function_exec_info_handle info,
+	                                                          idx_t index, duckdb_v2_vector_handle *vector,
+	                                                          duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_scalar_function_exec_get_arg_count)(duckdb_v2_scalar_function_exec_info_handle info,
+	                                                                idx_t *positional_fixed, idx_t *positional_variadic,
+	                                                                idx_t *named_fixed, idx_t *named_variadic,
+	                                                                duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_scalar_function_exec_get_bind_data)(duckdb_v2_scalar_function_exec_info_handle info,
+	                                                                void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_scalar_function_exec_get_init_data)(duckdb_v2_scalar_function_exec_info_handle info,
+	                                                                void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_scalar_function_exec_get_result)(duckdb_v2_scalar_function_exec_info_handle info,
+	                                                             duckdb_v2_vector_handle *vector,
+	                                                             duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_scalar_function_exec_get_row_count)(duckdb_v2_scalar_function_exec_info_handle info,
+	                                                                idx_t *count, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_scalar_function_exec_get_user_data)(duckdb_v2_scalar_function_exec_info_handle info,
+	                                                                void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_scalar_function_get_signature)(duckdb_v2_scalar_function_handle function,
+	                                                           duckdb_v2_function_signature_handle *sig,
+	                                                           duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_scalar_function_init_get_bind_data)(duckdb_v2_scalar_function_init_info_handle info,
+	                                                                void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_scalar_function_init_get_user_data)(duckdb_v2_scalar_function_init_info_handle info,
+	                                                                void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_scalar_function_init_set_init_data)(duckdb_v2_scalar_function_init_info_handle info,
+	                                                                duckdb_v2_opaque *data,
+	                                                                duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_scalar_function_set_bind_callback)(duckdb_v2_scalar_function_handle function,
+	                                                               duckdb_v2_scalar_function_bind_callback_fn callback,
+	                                                               duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_scalar_function_set_exec_callback)(duckdb_v2_scalar_function_handle function,
+	                                                               duckdb_v2_scalar_function_exec_callback_fn callback,
+	                                                               duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_scalar_function_set_init_callback)(duckdb_v2_scalar_function_handle function,
+	                                                               duckdb_v2_scalar_function_init_callback_fn callback,
+	                                                               duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_scalar_function_set_name)(duckdb_v2_scalar_function_handle function, const char *name,
+	                                                      idx_t name_length, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_scalar_function_set_user_data)(duckdb_v2_scalar_function_handle function,
+	                                                           duckdb_v2_opaque *data,
+	                                                           duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_aggregate_function_bind_set_return_type)(
+	    duckdb_v2_aggregate_function_bind_info_handle info, duckdb_v2_logical_type_handle return_type,
+	    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_aggregate_function_combine_get_bind_data)(
+	    duckdb_v2_aggregate_function_combine_info_handle info, void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_aggregate_function_combine_get_sources)(
+	    duckdb_v2_aggregate_function_combine_info_handle info, void ***states, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_aggregate_function_combine_get_state_count)(
+	    duckdb_v2_aggregate_function_combine_info_handle info, idx_t *count, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_aggregate_function_combine_get_targets)(
+	    duckdb_v2_aggregate_function_combine_info_handle info, void ***states, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_aggregate_function_combine_get_user_data)(
+	    duckdb_v2_aggregate_function_combine_info_handle info, void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_aggregate_function_create)(duckdb_v2_factory_handle factory,
+	                                                       duckdb_v2_aggregate_function_handle *function,
+	                                                       duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR (*duckdb_v2_aggregate_function_destroy)(duckdb_v2_aggregate_function_handle *function);
-	DUCKDB_V2_ERROR(*duckdb_v2_aggregate_function_destroy_get_bind_data)
-	(duckdb_v2_aggregate_function_destroy_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_aggregate_function_destroy_get_state_count)
-	(duckdb_v2_aggregate_function_destroy_info_handle info, idx_t *count, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_aggregate_function_destroy_get_states)
-	(duckdb_v2_aggregate_function_destroy_info_handle info, void ***states, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_aggregate_function_destroy_get_user_data)
-	(duckdb_v2_aggregate_function_destroy_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_aggregate_function_finalize_get_bind_data)
-	(duckdb_v2_aggregate_function_finalize_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_aggregate_function_finalize_get_result)
-	(duckdb_v2_aggregate_function_finalize_info_handle info, duckdb_v2_vector_handle *vector,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_aggregate_function_finalize_get_result_offset)
-	(duckdb_v2_aggregate_function_finalize_info_handle info, idx_t *offset, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_aggregate_function_finalize_get_state_count)
-	(duckdb_v2_aggregate_function_finalize_info_handle info, idx_t *count, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_aggregate_function_finalize_get_states)
-	(duckdb_v2_aggregate_function_finalize_info_handle info, void ***states, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_aggregate_function_finalize_get_user_data)
-	(duckdb_v2_aggregate_function_finalize_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_aggregate_function_get_signature)
-	(duckdb_v2_aggregate_function_handle function, duckdb_v2_function_signature_handle *sig,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_aggregate_function_init_get_bind_data)
-	(duckdb_v2_aggregate_function_init_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_aggregate_function_init_get_state_count)
-	(duckdb_v2_aggregate_function_init_info_handle info, idx_t *count, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_aggregate_function_init_get_states)
-	(duckdb_v2_aggregate_function_init_info_handle info, void ***states, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_aggregate_function_init_get_user_data)
-	(duckdb_v2_aggregate_function_init_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_aggregate_function_set_bind_callback)
-	(duckdb_v2_aggregate_function_handle function, duckdb_v2_aggregate_function_bind_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_aggregate_function_set_combine_callback)
-	(duckdb_v2_aggregate_function_handle function, duckdb_v2_aggregate_function_combine_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_aggregate_function_set_destroy_callback)
-	(duckdb_v2_aggregate_function_handle function, duckdb_v2_aggregate_function_destroy_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_aggregate_function_set_finalize_callback)
-	(duckdb_v2_aggregate_function_handle function, duckdb_v2_aggregate_function_finalize_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_aggregate_function_set_init_callback)
-	(duckdb_v2_aggregate_function_handle function, duckdb_v2_aggregate_function_init_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_aggregate_function_set_name)
-	(duckdb_v2_aggregate_function_handle function, const char *name, idx_t name_length,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_aggregate_function_set_size_callback)
-	(duckdb_v2_aggregate_function_handle function, duckdb_v2_aggregate_function_size_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_aggregate_function_set_update_callback)
-	(duckdb_v2_aggregate_function_handle function, duckdb_v2_aggregate_function_update_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_aggregate_function_set_user_data)
-	(duckdb_v2_aggregate_function_handle function, duckdb_v2_opaque *data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_aggregate_function_size_get_bind_data)
-	(duckdb_v2_aggregate_function_size_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_aggregate_function_size_get_user_data)
-	(duckdb_v2_aggregate_function_size_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_aggregate_function_size_set_state_size)
-	(duckdb_v2_aggregate_function_size_info_handle info, idx_t size, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_aggregate_function_update_get_arg)
-	(duckdb_v2_aggregate_function_update_info_handle info, idx_t index, duckdb_v2_vector_handle *vector,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_aggregate_function_update_get_arg_count)
-	(duckdb_v2_aggregate_function_update_info_handle info, idx_t *positional_fixed, idx_t *positional_variadic,
-	 idx_t *named_fixed, idx_t *named_variadic, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_aggregate_function_update_get_bind_data)
-	(duckdb_v2_aggregate_function_update_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_aggregate_function_update_get_row_count)
-	(duckdb_v2_aggregate_function_update_info_handle info, idx_t *count, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_aggregate_function_update_get_states)
-	(duckdb_v2_aggregate_function_update_info_handle info, void ***states, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_aggregate_function_update_get_user_data)
-	(duckdb_v2_aggregate_function_update_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_connection_register_aggregate_function)
-	(duckdb_v2_connection_handle conn, duckdb_v2_aggregate_function_handle function, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_extension_register_aggregate_function)
-	(duckdb_v2_extension_handle extension, duckdb_v2_aggregate_function_handle function,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_aggregate_function_set_property)
-	(duckdb_v2_aggregate_function_handle function, DUCKDB_V2_FUNCTION_PROPERTY_KEY key,
-	 DUCKDB_V2_FUNCTION_PROPERTY_VALUE value, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_scalar_function_set_property)
-	(duckdb_v2_scalar_function_handle function, DUCKDB_V2_FUNCTION_PROPERTY_KEY key,
-	 DUCKDB_V2_FUNCTION_PROPERTY_VALUE value, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_connection_register_table_function)
-	(duckdb_v2_connection_handle conn, duckdb_v2_table_function_handle function, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_data_source_exec_get_bind_data)
-	(duckdb_v2_data_source_exec_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_data_source_exec_get_global_state)
-	(duckdb_v2_data_source_exec_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_data_source_exec_get_local_state)
-	(duckdb_v2_data_source_exec_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_data_source_exec_get_output_chunk)
-	(duckdb_v2_data_source_exec_info_handle info, duckdb_v2_data_chunk_handle *chunk, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_data_source_exec_get_user_data)
-	(duckdb_v2_data_source_exec_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_data_source_init_global_get_bind_data)
-	(duckdb_v2_data_source_init_global_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_data_source_init_global_get_user_data)
-	(duckdb_v2_data_source_init_global_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_data_source_init_global_set_global_state)
-	(duckdb_v2_data_source_init_global_info_handle info, duckdb_v2_opaque *data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_data_source_init_global_set_max_threads)
-	(duckdb_v2_data_source_init_global_info_handle info, idx_t max_threads, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_data_source_init_local_get_bind_data)
-	(duckdb_v2_data_source_init_local_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_data_source_init_local_get_global_state)
-	(duckdb_v2_data_source_init_local_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_data_source_init_local_get_user_data)
-	(duckdb_v2_data_source_init_local_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_data_source_init_local_set_local_state)
-	(duckdb_v2_data_source_init_local_info_handle info, duckdb_v2_opaque *data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_data_source_progress_get_bind_data)
-	(duckdb_v2_data_source_progress_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_data_source_progress_get_global_state)
-	(duckdb_v2_data_source_progress_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_data_source_progress_get_user_data)
-	(duckdb_v2_data_source_progress_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_data_source_progress_set_progress)
-	(duckdb_v2_data_source_progress_info_handle info, double progress, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_extension_register_table_function)
-	(duckdb_v2_extension_handle extension, duckdb_v2_table_function_handle function, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_table_function_bind_add_result_column)
-	(duckdb_v2_table_function_bind_info_handle info, const char *name, idx_t name_length,
-	 duckdb_v2_logical_type_handle type, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_table_function_bind_set_cardinality)
-	(duckdb_v2_table_function_bind_info_handle info, idx_t cardinality, bool is_exact,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_table_function_create)
-	(duckdb_v2_factory_handle factory, duckdb_v2_table_function_handle *function, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_aggregate_function_destroy_get_bind_data)(
+	    duckdb_v2_aggregate_function_destroy_info_handle info, void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_aggregate_function_destroy_get_state_count)(
+	    duckdb_v2_aggregate_function_destroy_info_handle info, idx_t *count, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_aggregate_function_destroy_get_states)(
+	    duckdb_v2_aggregate_function_destroy_info_handle info, void ***states, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_aggregate_function_destroy_get_user_data)(
+	    duckdb_v2_aggregate_function_destroy_info_handle info, void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_aggregate_function_finalize_get_bind_data)(
+	    duckdb_v2_aggregate_function_finalize_info_handle info, void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_aggregate_function_finalize_get_result)(
+	    duckdb_v2_aggregate_function_finalize_info_handle info, duckdb_v2_vector_handle *vector,
+	    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_aggregate_function_finalize_get_result_offset)(
+	    duckdb_v2_aggregate_function_finalize_info_handle info, idx_t *offset, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_aggregate_function_finalize_get_state_count)(
+	    duckdb_v2_aggregate_function_finalize_info_handle info, idx_t *count, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_aggregate_function_finalize_get_states)(
+	    duckdb_v2_aggregate_function_finalize_info_handle info, void ***states, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_aggregate_function_finalize_get_user_data)(
+	    duckdb_v2_aggregate_function_finalize_info_handle info, void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_aggregate_function_get_signature)(duckdb_v2_aggregate_function_handle function,
+	                                                              duckdb_v2_function_signature_handle *sig,
+	                                                              duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_aggregate_function_init_get_bind_data)(
+	    duckdb_v2_aggregate_function_init_info_handle info, void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_aggregate_function_init_get_state_count)(
+	    duckdb_v2_aggregate_function_init_info_handle info, idx_t *count, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_aggregate_function_init_get_states)(duckdb_v2_aggregate_function_init_info_handle info,
+	                                                                void ***states, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_aggregate_function_init_get_user_data)(
+	    duckdb_v2_aggregate_function_init_info_handle info, void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_aggregate_function_set_bind_callback)(
+	    duckdb_v2_aggregate_function_handle function, duckdb_v2_aggregate_function_bind_callback_fn callback,
+	    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_aggregate_function_set_combine_callback)(
+	    duckdb_v2_aggregate_function_handle function, duckdb_v2_aggregate_function_combine_callback_fn callback,
+	    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_aggregate_function_set_destroy_callback)(
+	    duckdb_v2_aggregate_function_handle function, duckdb_v2_aggregate_function_destroy_callback_fn callback,
+	    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_aggregate_function_set_finalize_callback)(
+	    duckdb_v2_aggregate_function_handle function, duckdb_v2_aggregate_function_finalize_callback_fn callback,
+	    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_aggregate_function_set_init_callback)(
+	    duckdb_v2_aggregate_function_handle function, duckdb_v2_aggregate_function_init_callback_fn callback,
+	    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_aggregate_function_set_name)(duckdb_v2_aggregate_function_handle function,
+	                                                         const char *name, idx_t name_length,
+	                                                         duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_aggregate_function_set_size_callback)(
+	    duckdb_v2_aggregate_function_handle function, duckdb_v2_aggregate_function_size_callback_fn callback,
+	    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_aggregate_function_set_update_callback)(
+	    duckdb_v2_aggregate_function_handle function, duckdb_v2_aggregate_function_update_callback_fn callback,
+	    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_aggregate_function_set_user_data)(duckdb_v2_aggregate_function_handle function,
+	                                                              duckdb_v2_opaque *data,
+	                                                              duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_aggregate_function_size_get_bind_data)(
+	    duckdb_v2_aggregate_function_size_info_handle info, void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_aggregate_function_size_get_user_data)(
+	    duckdb_v2_aggregate_function_size_info_handle info, void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_aggregate_function_size_set_state_size)(
+	    duckdb_v2_aggregate_function_size_info_handle info, idx_t size, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_aggregate_function_update_get_arg)(duckdb_v2_aggregate_function_update_info_handle info,
+	                                                               idx_t index, duckdb_v2_vector_handle *vector,
+	                                                               duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_aggregate_function_update_get_arg_count)(
+	    duckdb_v2_aggregate_function_update_info_handle info, idx_t *positional_fixed, idx_t *positional_variadic,
+	    idx_t *named_fixed, idx_t *named_variadic, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_aggregate_function_update_get_bind_data)(
+	    duckdb_v2_aggregate_function_update_info_handle info, void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_aggregate_function_update_get_row_count)(
+	    duckdb_v2_aggregate_function_update_info_handle info, idx_t *count, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_aggregate_function_update_get_states)(
+	    duckdb_v2_aggregate_function_update_info_handle info, void ***states, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_aggregate_function_update_get_user_data)(
+	    duckdb_v2_aggregate_function_update_info_handle info, void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_connection_register_aggregate_function)(duckdb_v2_connection_handle conn,
+	                                                                    duckdb_v2_aggregate_function_handle function,
+	                                                                    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_extension_register_aggregate_function)(duckdb_v2_extension_handle extension,
+	                                                                   duckdb_v2_aggregate_function_handle function,
+	                                                                   duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_aggregate_function_set_property)(duckdb_v2_aggregate_function_handle function,
+	                                                             DUCKDB_V2_FUNCTION_PROPERTY_KEY key,
+	                                                             DUCKDB_V2_FUNCTION_PROPERTY_VALUE value,
+	                                                             duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_scalar_function_set_property)(duckdb_v2_scalar_function_handle function,
+	                                                          DUCKDB_V2_FUNCTION_PROPERTY_KEY key,
+	                                                          DUCKDB_V2_FUNCTION_PROPERTY_VALUE value,
+	                                                          duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_connection_register_table_function)(duckdb_v2_connection_handle conn,
+	                                                                duckdb_v2_table_function_handle function,
+	                                                                duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_data_source_exec_get_bind_data)(duckdb_v2_data_source_exec_info_handle info,
+	                                                            void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_data_source_exec_get_global_state)(duckdb_v2_data_source_exec_info_handle info,
+	                                                               void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_data_source_exec_get_local_state)(duckdb_v2_data_source_exec_info_handle info,
+	                                                              void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_data_source_exec_get_output_chunk)(duckdb_v2_data_source_exec_info_handle info,
+	                                                               duckdb_v2_data_chunk_handle *chunk,
+	                                                               duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_data_source_exec_get_user_data)(duckdb_v2_data_source_exec_info_handle info,
+	                                                            void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_data_source_init_global_get_bind_data)(
+	    duckdb_v2_data_source_init_global_info_handle info, void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_data_source_init_global_get_user_data)(
+	    duckdb_v2_data_source_init_global_info_handle info, void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_data_source_init_global_set_global_state)(
+	    duckdb_v2_data_source_init_global_info_handle info, duckdb_v2_opaque *data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_data_source_init_global_set_max_threads)(
+	    duckdb_v2_data_source_init_global_info_handle info, idx_t max_threads, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_data_source_init_local_get_bind_data)(duckdb_v2_data_source_init_local_info_handle info,
+	                                                                  void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_data_source_init_local_get_global_state)(
+	    duckdb_v2_data_source_init_local_info_handle info, void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_data_source_init_local_get_user_data)(duckdb_v2_data_source_init_local_info_handle info,
+	                                                                  void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_data_source_init_local_set_local_state)(
+	    duckdb_v2_data_source_init_local_info_handle info, duckdb_v2_opaque *data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_data_source_progress_get_bind_data)(duckdb_v2_data_source_progress_info_handle info,
+	                                                                void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_data_source_progress_get_global_state)(duckdb_v2_data_source_progress_info_handle info,
+	                                                                   void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_data_source_progress_get_user_data)(duckdb_v2_data_source_progress_info_handle info,
+	                                                                void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_data_source_progress_set_progress)(duckdb_v2_data_source_progress_info_handle info,
+	                                                               double progress, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_extension_register_table_function)(duckdb_v2_extension_handle extension,
+	                                                               duckdb_v2_table_function_handle function,
+	                                                               duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_table_function_bind_add_result_column)(duckdb_v2_table_function_bind_info_handle info,
+	                                                                   const char *name, idx_t name_length,
+	                                                                   duckdb_v2_logical_type_handle type,
+	                                                                   duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_table_function_bind_set_cardinality)(duckdb_v2_table_function_bind_info_handle info,
+	                                                                 idx_t cardinality, bool is_exact,
+	                                                                 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_table_function_create)(duckdb_v2_factory_handle factory,
+	                                                   duckdb_v2_table_function_handle *function,
+	                                                   duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR (*duckdb_v2_table_function_destroy)(duckdb_v2_table_function_handle *function);
-	DUCKDB_V2_ERROR(*duckdb_v2_table_function_get_signature)
-	(duckdb_v2_table_function_handle function, duckdb_v2_function_signature_handle *sig,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_table_function_set_bind_callback)
-	(duckdb_v2_table_function_handle function, duckdb_v2_table_function_bind_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_table_function_set_name)
-	(duckdb_v2_table_function_handle function, const char *name, idx_t name_length, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_table_function_set_user_data)
-	(duckdb_v2_table_function_handle function, duckdb_v2_opaque *data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_cast_function_create)
-	(duckdb_v2_factory_handle factory, duckdb_v2_cast_function_handle *function, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_table_function_get_signature)(duckdb_v2_table_function_handle function,
+	                                                          duckdb_v2_function_signature_handle *sig,
+	                                                          duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_table_function_set_bind_callback)(duckdb_v2_table_function_handle function,
+	                                                              duckdb_v2_table_function_bind_callback_fn callback,
+	                                                              duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_table_function_set_name)(duckdb_v2_table_function_handle function, const char *name,
+	                                                     idx_t name_length, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_table_function_set_user_data)(duckdb_v2_table_function_handle function,
+	                                                          duckdb_v2_opaque *data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_cast_function_create)(duckdb_v2_factory_handle factory,
+	                                                  duckdb_v2_cast_function_handle *function,
+	                                                  duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR (*duckdb_v2_cast_function_destroy)(duckdb_v2_cast_function_handle *function);
-	DUCKDB_V2_ERROR(*duckdb_v2_cast_function_set_implicit_cast_cost)
-	(duckdb_v2_cast_function_handle function, int64_t cost, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_cast_function_set_source_type)
-	(duckdb_v2_cast_function_handle function, duckdb_v2_logical_type_handle source_type,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_cast_function_set_target_type)
-	(duckdb_v2_cast_function_handle function, duckdb_v2_logical_type_handle target_type,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_column_data_collection_clear)
-	(duckdb_v2_column_data_collection_handle collection, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_connection_register_cast_function)
-	(duckdb_v2_connection_handle conn, duckdb_v2_cast_function_handle function, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_connection_register_custom_type)
-	(duckdb_v2_connection_handle conn, duckdb_v2_custom_type_handle type, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_connection_register_replacement_scan)
-	(duckdb_v2_connection_handle conn, duckdb_v2_replacement_scan_handle scan, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_context_get_file_system)
-	(duckdb_v2_context_handle context, duckdb_v2_file_system_handle *file_system, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_custom_type_create)
-	(duckdb_v2_factory_handle factory, duckdb_v2_custom_type_handle *type, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_cast_function_set_implicit_cast_cost)(duckdb_v2_cast_function_handle function,
+	                                                                  int64_t cost, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_cast_function_set_source_type)(duckdb_v2_cast_function_handle function,
+	                                                           duckdb_v2_logical_type_handle source_type,
+	                                                           duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_cast_function_set_target_type)(duckdb_v2_cast_function_handle function,
+	                                                           duckdb_v2_logical_type_handle target_type,
+	                                                           duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_column_data_collection_clear)(duckdb_v2_column_data_collection_handle collection,
+	                                                          duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_connection_register_cast_function)(duckdb_v2_connection_handle conn,
+	                                                               duckdb_v2_cast_function_handle function,
+	                                                               duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_connection_register_custom_type)(duckdb_v2_connection_handle conn,
+	                                                             duckdb_v2_custom_type_handle type,
+	                                                             duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_connection_register_replacement_scan)(duckdb_v2_connection_handle conn,
+	                                                                  duckdb_v2_replacement_scan_handle scan,
+	                                                                  duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_context_get_file_system)(duckdb_v2_context_handle context,
+	                                                     duckdb_v2_file_system_handle *file_system,
+	                                                     duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_custom_type_create)(duckdb_v2_factory_handle factory,
+	                                                duckdb_v2_custom_type_handle *type,
+	                                                duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR (*duckdb_v2_custom_type_destroy)(duckdb_v2_custom_type_handle *type);
-	DUCKDB_V2_ERROR(*duckdb_v2_custom_type_set_base_type)
-	(duckdb_v2_custom_type_handle type, duckdb_v2_logical_type_handle base_type, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_custom_type_set_name)
-	(duckdb_v2_custom_type_handle type, const char *name, idx_t name_length, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_extension_register_cast_function)
-	(duckdb_v2_extension_handle extension, duckdb_v2_cast_function_handle function, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_extension_register_custom_type)
-	(duckdb_v2_extension_handle extension, duckdb_v2_custom_type_handle type, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_extension_register_replacement_scan)
-	(duckdb_v2_extension_handle extension, duckdb_v2_replacement_scan_handle scan, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_custom_type_set_base_type)(duckdb_v2_custom_type_handle type,
+	                                                       duckdb_v2_logical_type_handle base_type,
+	                                                       duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_custom_type_set_name)(duckdb_v2_custom_type_handle type, const char *name,
+	                                                  idx_t name_length, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_extension_register_cast_function)(duckdb_v2_extension_handle extension,
+	                                                              duckdb_v2_cast_function_handle function,
+	                                                              duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_extension_register_custom_type)(duckdb_v2_extension_handle extension,
+	                                                            duckdb_v2_custom_type_handle type,
+	                                                            duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_extension_register_replacement_scan)(duckdb_v2_extension_handle extension,
+	                                                                 duckdb_v2_replacement_scan_handle scan,
+	                                                                 duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR (*duckdb_v2_file_close)(duckdb_v2_file_handle file, duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR (*duckdb_v2_file_destroy)(duckdb_v2_file_handle *file);
-	DUCKDB_V2_ERROR(*duckdb_v2_file_read)
-	(duckdb_v2_file_handle file, void *buffer, idx_t buffer_size, idx_t *bytes_read, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_file_read_at)
-	(duckdb_v2_file_handle file, void *buffer, idx_t buffer_size, idx_t location, idx_t *bytes_read,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_file_seek)
-	(duckdb_v2_file_handle file, idx_t position, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_file_read)(duckdb_v2_file_handle file, void *buffer, idx_t buffer_size,
+	                                       idx_t *bytes_read, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_file_read_at)(duckdb_v2_file_handle file, void *buffer, idx_t buffer_size,
+	                                          idx_t location, idx_t *bytes_read, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_file_seek)(duckdb_v2_file_handle file, idx_t position,
+	                                       duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR (*duckdb_v2_file_size)(duckdb_v2_file_handle file, idx_t *size, duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR (*duckdb_v2_file_sync)(duckdb_v2_file_handle file, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_file_system_open)
-	(duckdb_v2_file_system_handle file_system, const char *file_path, idx_t file_path_length,
-	 const DUCKDB_V2_FILE_FLAG *flags, idx_t flag_count, duckdb_v2_file_metadata_view_handle metadata,
-	 duckdb_v2_file_handle *file, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_file_tell)
-	(duckdb_v2_file_handle file, idx_t *position, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_file_write)
-	(duckdb_v2_file_handle file, const void *buffer, idx_t buffer_size, idx_t *bytes_written,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_file_write_at)
-	(duckdb_v2_file_handle file, const void *buffer, idx_t buffer_size, idx_t location, idx_t *bytes_written,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_instance_register_replacement_scan)
-	(duckdb_v2_instance_handle instance, duckdb_v2_replacement_scan_handle scan, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_qname_create)
-	(const char *const *parts, const idx_t *parts_lengths, idx_t part_count, duckdb_v2_qname_handle *name,
-	 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_file_system_open)(duckdb_v2_file_system_handle file_system, const char *file_path,
+	                                              idx_t file_path_length, const DUCKDB_V2_FILE_FLAG *flags,
+	                                              idx_t flag_count, duckdb_v2_file_metadata_view_handle metadata,
+	                                              duckdb_v2_file_handle *file, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_file_tell)(duckdb_v2_file_handle file, idx_t *position,
+	                                       duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_file_write)(duckdb_v2_file_handle file, const void *buffer, idx_t buffer_size,
+	                                        idx_t *bytes_written, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_file_write_at)(duckdb_v2_file_handle file, const void *buffer, idx_t buffer_size,
+	                                           idx_t location, idx_t *bytes_written, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_instance_register_replacement_scan)(duckdb_v2_instance_handle instance,
+	                                                                duckdb_v2_replacement_scan_handle scan,
+	                                                                duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_qname_create)(const char *const *parts, const idx_t *parts_lengths, idx_t part_count,
+	                                          duckdb_v2_qname_handle *name, duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR (*duckdb_v2_qname_destroy)(duckdb_v2_qname_handle *name);
-	DUCKDB_V2_ERROR(*duckdb_v2_qname_equals)
-	(duckdb_v2_qname_handle left, duckdb_v2_qname_handle right, bool *result, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_qname_get_part)
-	(duckdb_v2_qname_handle name, idx_t index, const char **part, idx_t *part_length, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_qname_get_part_count)
-	(duckdb_v2_qname_handle name, idx_t *count, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_qname_hash)
-	(duckdb_v2_qname_handle name, uint64_t *hash, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_qname_parse)
-	(const char *text, idx_t text_length, duckdb_v2_qname_handle *name, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_qname_render)
-	(duckdb_v2_qname_handle name, char *out_text, idx_t out_capacity, idx_t *out_length,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_replacement_scan_add_argument)
-	(duckdb_v2_replacement_scan_info_handle info, duckdb_v2_value_handle value, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_replacement_scan_add_named_argument)
-	(duckdb_v2_replacement_scan_info_handle info, const char *name, idx_t name_length, duckdb_v2_value_handle value,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_replacement_scan_create)
-	(duckdb_v2_factory_handle factory, duckdb_v2_replacement_scan_handle *scan, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_qname_equals)(duckdb_v2_qname_handle left, duckdb_v2_qname_handle right, bool *result,
+	                                          duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_qname_get_part)(duckdb_v2_qname_handle name, idx_t index, const char **part,
+	                                            idx_t *part_length, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_qname_get_part_count)(duckdb_v2_qname_handle name, idx_t *count,
+	                                                  duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_qname_hash)(duckdb_v2_qname_handle name, uint64_t *hash,
+	                                        duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_qname_parse)(const char *text, idx_t text_length, duckdb_v2_qname_handle *name,
+	                                         duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_qname_render)(duckdb_v2_qname_handle name, char *out_text, idx_t out_capacity,
+	                                          idx_t *out_length, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_replacement_scan_add_argument)(duckdb_v2_replacement_scan_info_handle info,
+	                                                           duckdb_v2_value_handle value,
+	                                                           duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_replacement_scan_add_named_argument)(duckdb_v2_replacement_scan_info_handle info,
+	                                                                 const char *name, idx_t name_length,
+	                                                                 duckdb_v2_value_handle value,
+	                                                                 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_replacement_scan_create)(duckdb_v2_factory_handle factory,
+	                                                     duckdb_v2_replacement_scan_handle *scan,
+	                                                     duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR (*duckdb_v2_replacement_scan_destroy)(duckdb_v2_replacement_scan_handle *scan);
-	DUCKDB_V2_ERROR(*duckdb_v2_replacement_scan_get_name)
-	(duckdb_v2_replacement_scan_info_handle info, duckdb_v2_qname_handle *name, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_replacement_scan_get_user_data)
-	(duckdb_v2_replacement_scan_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_replacement_scan_set_alias)
-	(duckdb_v2_replacement_scan_info_handle info, const char *alias, idx_t alias_length,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_replacement_scan_set_callback)
-	(duckdb_v2_replacement_scan_handle scan, duckdb_v2_replacement_scan_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_replacement_scan_set_collection)
-	(duckdb_v2_replacement_scan_info_handle info, duckdb_v2_column_data_collection_handle collection,
-	 const char *const *column_names, const idx_t *column_names_lengths, idx_t column_count,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_replacement_scan_set_function_name)
-	(duckdb_v2_replacement_scan_info_handle info, duckdb_v2_qname_handle name, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_replacement_scan_set_subquery)
-	(duckdb_v2_replacement_scan_info_handle info, const char *sql, idx_t sql_length, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_replacement_scan_set_user_data)
-	(duckdb_v2_replacement_scan_handle scan, duckdb_v2_opaque *data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_arrow_exporter_append)
-	(duckdb_v2_arrow_exporter_handle exporter, duckdb_v2_data_chunk_handle *chunk, bool consume, bool flush,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_arrow_exporter_create)
-	(duckdb_v2_context_handle context, const duckdb_v2_logical_type_handle *types, const char *const *names,
-	 const idx_t *names_lengths, idx_t count, idx_t batch_size, duckdb_v2_arrow_exporter_handle *out_exporter,
-	 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_replacement_scan_get_name)(duckdb_v2_replacement_scan_info_handle info,
+	                                                       duckdb_v2_qname_handle *name,
+	                                                       duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_replacement_scan_get_user_data)(duckdb_v2_replacement_scan_info_handle info,
+	                                                            void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_replacement_scan_set_alias)(duckdb_v2_replacement_scan_info_handle info,
+	                                                        const char *alias, idx_t alias_length,
+	                                                        duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_replacement_scan_set_callback)(duckdb_v2_replacement_scan_handle scan,
+	                                                           duckdb_v2_replacement_scan_callback_fn callback,
+	                                                           duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_replacement_scan_set_collection)(duckdb_v2_replacement_scan_info_handle info,
+	                                                             duckdb_v2_column_data_collection_handle collection,
+	                                                             const char *const *column_names,
+	                                                             const idx_t *column_names_lengths, idx_t column_count,
+	                                                             duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_replacement_scan_set_function_name)(duckdb_v2_replacement_scan_info_handle info,
+	                                                                duckdb_v2_qname_handle name,
+	                                                                duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_replacement_scan_set_subquery)(duckdb_v2_replacement_scan_info_handle info,
+	                                                           const char *sql, idx_t sql_length,
+	                                                           duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_replacement_scan_set_user_data)(duckdb_v2_replacement_scan_handle scan,
+	                                                            duckdb_v2_opaque *data,
+	                                                            duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_arrow_exporter_append)(duckdb_v2_arrow_exporter_handle exporter,
+	                                                   duckdb_v2_data_chunk_handle *chunk, bool consume, bool flush,
+	                                                   duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_arrow_exporter_create)(duckdb_v2_context_handle context,
+	                                                   const duckdb_v2_logical_type_handle *types,
+	                                                   const char *const *names, const idx_t *names_lengths,
+	                                                   idx_t count, idx_t batch_size,
+	                                                   duckdb_v2_arrow_exporter_handle *out_exporter,
+	                                                   duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR (*duckdb_v2_arrow_exporter_destroy)(duckdb_v2_arrow_exporter_handle *exporter);
-	DUCKDB_V2_ERROR(*duckdb_v2_arrow_exporter_get_schema)
-	(duckdb_v2_arrow_exporter_handle exporter, struct ArrowSchema *out_schema, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_arrow_exporter_next_array)
-	(duckdb_v2_arrow_exporter_handle exporter, struct ArrowArray *out_array, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_arrow_importer_append)
-	(duckdb_v2_arrow_importer_handle importer, struct ArrowArray *array, bool consume, bool flush,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_arrow_importer_create)
-	(duckdb_v2_context_handle context, const struct ArrowSchema *schema, idx_t batch_size,
-	 duckdb_v2_arrow_importer_handle *out_importer, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_arrow_exporter_get_schema)(duckdb_v2_arrow_exporter_handle exporter,
+	                                                       struct ArrowSchema *out_schema,
+	                                                       duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_arrow_exporter_next_array)(duckdb_v2_arrow_exporter_handle exporter,
+	                                                       struct ArrowArray *out_array,
+	                                                       duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_arrow_importer_append)(duckdb_v2_arrow_importer_handle importer,
+	                                                   struct ArrowArray *array, bool consume, bool flush,
+	                                                   duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_arrow_importer_create)(duckdb_v2_context_handle context,
+	                                                   const struct ArrowSchema *schema, idx_t batch_size,
+	                                                   duckdb_v2_arrow_importer_handle *out_importer,
+	                                                   duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR (*duckdb_v2_arrow_importer_destroy)(duckdb_v2_arrow_importer_handle *importer);
-	DUCKDB_V2_ERROR(*duckdb_v2_arrow_importer_get_schema)
-	(duckdb_v2_arrow_importer_handle importer, duckdb_v2_schema_handle *out_schema, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_arrow_importer_next_chunk)
-	(duckdb_v2_arrow_importer_handle importer, duckdb_v2_data_chunk_handle *out_chunk,
-	 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_arrow_importer_get_schema)(duckdb_v2_arrow_importer_handle importer,
+	                                                       duckdb_v2_schema_handle *out_schema,
+	                                                       duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_arrow_importer_next_chunk)(duckdb_v2_arrow_importer_handle importer,
+	                                                       duckdb_v2_data_chunk_handle *out_chunk,
+	                                                       duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR (*duckdb_v2_column_description_destroy)(duckdb_v2_column_description_handle *column);
-	DUCKDB_V2_ERROR(*duckdb_v2_column_description_get_name)
-	(duckdb_v2_column_description_handle column, const char **name, idx_t *name_length,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_column_description_get_type)
-	(duckdb_v2_column_description_handle column, duckdb_v2_logical_type_handle *type, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_column_description_has_default)
-	(duckdb_v2_column_description_handle column, bool *has_default, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_column_description_has_generated)
-	(duckdb_v2_column_description_handle column, bool *has_generated, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_connection_describe_table)
-	(duckdb_v2_connection_handle conn, duckdb_v2_qname_handle name, duckdb_v2_table_description_handle *desc,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_connection_register_copy_function)
-	(duckdb_v2_connection_handle conn, duckdb_v2_copy_function_handle function, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_copy_from_bind_get_column_count)
-	(duckdb_v2_copy_from_bind_info_handle info, idx_t *count, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_copy_from_bind_get_column_name)
-	(duckdb_v2_copy_from_bind_info_handle info, idx_t index, const char **name, idx_t *name_length,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_copy_from_bind_get_column_type)
-	(duckdb_v2_copy_from_bind_info_handle info, idx_t index, duckdb_v2_logical_type_handle *type,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_copy_from_bind_get_file_path)
-	(duckdb_v2_copy_from_bind_info_handle info, const char **path, idx_t *path_length,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_copy_from_bind_get_option_count)
-	(duckdb_v2_copy_from_bind_info_handle info, idx_t *count, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_copy_from_bind_get_option_name)
-	(duckdb_v2_copy_from_bind_info_handle info, idx_t index, const char **name, idx_t *name_length,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_copy_from_bind_get_option_value)
-	(duckdb_v2_copy_from_bind_info_handle info, idx_t index, duckdb_v2_value_handle *value,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_copy_from_bind_get_user_data)
-	(duckdb_v2_copy_from_bind_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_copy_from_bind_set_bind_data)
-	(duckdb_v2_copy_from_bind_info_handle info, duckdb_v2_opaque *data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_copy_from_bind_set_cardinality)
-	(duckdb_v2_copy_from_bind_info_handle info, idx_t cardinality, bool is_exact, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_copy_from_set_bind_callback)
-	(duckdb_v2_copy_function_handle function, duckdb_v2_copy_from_bind_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_copy_function_create)
-	(duckdb_v2_factory_handle factory, duckdb_v2_copy_function_handle *function, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_column_description_get_name)(duckdb_v2_column_description_handle column,
+	                                                         const char **name, idx_t *name_length,
+	                                                         duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_column_description_get_type)(duckdb_v2_column_description_handle column,
+	                                                         duckdb_v2_logical_type_handle *type,
+	                                                         duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_column_description_has_default)(duckdb_v2_column_description_handle column,
+	                                                            bool *has_default, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_column_description_has_generated)(duckdb_v2_column_description_handle column,
+	                                                              bool *has_generated,
+	                                                              duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_connection_describe_table)(duckdb_v2_connection_handle conn,
+	                                                       duckdb_v2_qname_handle name,
+	                                                       duckdb_v2_table_description_handle *desc,
+	                                                       duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_connection_register_copy_function)(duckdb_v2_connection_handle conn,
+	                                                               duckdb_v2_copy_function_handle function,
+	                                                               duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_copy_from_bind_get_column_count)(duckdb_v2_copy_from_bind_info_handle info,
+	                                                             idx_t *count, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_copy_from_bind_get_column_name)(duckdb_v2_copy_from_bind_info_handle info, idx_t index,
+	                                                            const char **name, idx_t *name_length,
+	                                                            duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_copy_from_bind_get_column_type)(duckdb_v2_copy_from_bind_info_handle info, idx_t index,
+	                                                            duckdb_v2_logical_type_handle *type,
+	                                                            duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_copy_from_bind_get_file_path)(duckdb_v2_copy_from_bind_info_handle info,
+	                                                          const char **path, idx_t *path_length,
+	                                                          duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_copy_from_bind_get_option_count)(duckdb_v2_copy_from_bind_info_handle info,
+	                                                             idx_t *count, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_copy_from_bind_get_option_name)(duckdb_v2_copy_from_bind_info_handle info, idx_t index,
+	                                                            const char **name, idx_t *name_length,
+	                                                            duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_copy_from_bind_get_option_value)(duckdb_v2_copy_from_bind_info_handle info, idx_t index,
+	                                                             duckdb_v2_value_handle *value,
+	                                                             duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_copy_from_bind_get_user_data)(duckdb_v2_copy_from_bind_info_handle info, void **data,
+	                                                          duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_copy_from_bind_set_bind_data)(duckdb_v2_copy_from_bind_info_handle info,
+	                                                          duckdb_v2_opaque *data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_copy_from_bind_set_cardinality)(duckdb_v2_copy_from_bind_info_handle info,
+	                                                            idx_t cardinality, bool is_exact,
+	                                                            duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_copy_from_set_bind_callback)(duckdb_v2_copy_function_handle function,
+	                                                         duckdb_v2_copy_from_bind_callback_fn callback,
+	                                                         duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_copy_function_create)(duckdb_v2_factory_handle factory,
+	                                                  duckdb_v2_copy_function_handle *function,
+	                                                  duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR (*duckdb_v2_copy_function_destroy)(duckdb_v2_copy_function_handle *function);
-	DUCKDB_V2_ERROR(*duckdb_v2_copy_function_set_name)
-	(duckdb_v2_copy_function_handle function, const char *name, idx_t name_length, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_copy_function_set_user_data)
-	(duckdb_v2_copy_function_handle function, duckdb_v2_opaque *data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_copy_to_batch_get_bind_data)
-	(duckdb_v2_copy_to_batch_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_copy_to_batch_get_init_data)
-	(duckdb_v2_copy_to_batch_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_copy_to_batch_get_user_data)
-	(duckdb_v2_copy_to_batch_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_copy_to_batch_set_batch_data)
-	(duckdb_v2_copy_to_batch_info_handle info, duckdb_v2_opaque *data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_copy_to_batch_size_get_bind_data)
-	(duckdb_v2_copy_to_batch_size_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_copy_to_batch_size_get_user_data)
-	(duckdb_v2_copy_to_batch_size_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_copy_to_batch_size_set_target)
-	(duckdb_v2_copy_to_batch_size_info_handle info, idx_t rows, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_copy_to_batch_take_input)
-	(duckdb_v2_copy_to_batch_info_handle info, duckdb_v2_column_data_collection_handle *collection,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_copy_to_bind_get_column_count)
-	(duckdb_v2_copy_to_bind_info_handle info, idx_t *count, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_copy_to_bind_get_column_name)
-	(duckdb_v2_copy_to_bind_info_handle info, idx_t index, const char **name, idx_t *name_length,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_copy_to_bind_get_column_type)
-	(duckdb_v2_copy_to_bind_info_handle info, idx_t index, duckdb_v2_logical_type_handle *type,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_copy_to_bind_get_file_path)
-	(duckdb_v2_copy_to_bind_info_handle info, const char **path, idx_t *path_length, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_copy_to_bind_get_option_count)
-	(duckdb_v2_copy_to_bind_info_handle info, idx_t *count, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_copy_to_bind_get_option_name)
-	(duckdb_v2_copy_to_bind_info_handle info, idx_t index, const char **name, idx_t *name_length,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_copy_to_bind_get_option_value)
-	(duckdb_v2_copy_to_bind_info_handle info, idx_t index, duckdb_v2_value_handle *value,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_copy_to_bind_get_user_data)
-	(duckdb_v2_copy_to_bind_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_copy_to_bind_set_bind_data)
-	(duckdb_v2_copy_to_bind_info_handle info, duckdb_v2_opaque *data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_copy_to_finalize_get_bind_data)
-	(duckdb_v2_copy_to_finalize_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_copy_to_finalize_get_init_data)
-	(duckdb_v2_copy_to_finalize_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_copy_to_finalize_get_user_data)
-	(duckdb_v2_copy_to_finalize_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_copy_to_flush_get_batch_data)
-	(duckdb_v2_copy_to_flush_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_copy_to_flush_get_bind_data)
-	(duckdb_v2_copy_to_flush_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_copy_to_flush_get_init_data)
-	(duckdb_v2_copy_to_flush_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_copy_to_flush_get_user_data)
-	(duckdb_v2_copy_to_flush_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_copy_to_init_get_bind_data)
-	(duckdb_v2_copy_to_init_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_copy_to_init_get_file_path)
-	(duckdb_v2_copy_to_init_info_handle info, const char **path, idx_t *path_length, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_copy_to_init_get_user_data)
-	(duckdb_v2_copy_to_init_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_copy_to_init_set_init_data)
-	(duckdb_v2_copy_to_init_info_handle info, duckdb_v2_opaque *data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_copy_to_set_batch_callback)
-	(duckdb_v2_copy_function_handle function, duckdb_v2_copy_to_batch_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_copy_to_set_batch_size_callback)
-	(duckdb_v2_copy_function_handle function, duckdb_v2_copy_to_batch_size_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_copy_to_set_bind_callback)
-	(duckdb_v2_copy_function_handle function, duckdb_v2_copy_to_bind_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_copy_to_set_finalize_callback)
-	(duckdb_v2_copy_function_handle function, duckdb_v2_copy_to_finalize_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_copy_to_set_flush_callback)
-	(duckdb_v2_copy_function_handle function, duckdb_v2_copy_to_flush_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_copy_to_set_init_callback)
-	(duckdb_v2_copy_function_handle function, duckdb_v2_copy_to_init_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_data_source_exec_get_column_count)
-	(duckdb_v2_data_source_exec_info_handle info, idx_t *count, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_data_source_exec_get_column_index)
-	(duckdb_v2_data_source_exec_info_handle info, idx_t index, idx_t *column_index, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_data_source_init_global_get_column_count)
-	(duckdb_v2_data_source_init_global_info_handle info, idx_t *count, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_data_source_init_global_get_column_index)
-	(duckdb_v2_data_source_init_global_info_handle info, idx_t index, idx_t *column_index,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_data_source_init_local_get_column_count)
-	(duckdb_v2_data_source_init_local_info_handle info, idx_t *count, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_data_source_init_local_get_column_index)
-	(duckdb_v2_data_source_init_local_info_handle info, idx_t index, idx_t *column_index,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_expression_cast_get_mode)
-	(duckdb_v2_expression_handle expression, DUCKDB_V2_CAST_MODE *mode, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_expression_column_ref_get_index)
-	(duckdb_v2_expression_handle expression, idx_t *index, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_expression_constant_get_value)
-	(duckdb_v2_expression_handle expression, duckdb_v2_value_handle *value, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_expression_function_get_name)
-	(duckdb_v2_expression_handle expression, const char **name, idx_t *name_length, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_expression_function_get_qname)
-	(duckdb_v2_expression_handle expression, duckdb_v2_qname_handle *name, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_expression_get_child)
-	(duckdb_v2_expression_handle expression, idx_t index, duckdb_v2_expression_handle *child,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_expression_get_child_count)
-	(duckdb_v2_expression_handle expression, idx_t *count, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_expression_get_return_type)
-	(duckdb_v2_expression_handle expression, duckdb_v2_logical_type_handle *type, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_expression_get_type)
-	(duckdb_v2_expression_handle expression, DUCKDB_V2_EXPRESSION_TYPE *type, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_extension_register_copy_function)
-	(duckdb_v2_extension_handle extension, duckdb_v2_copy_function_handle function, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_identifier_render_quoted)
-	(const char *name, idx_t name_length, char *out_text, idx_t out_capacity, idx_t *out_length,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_prepared_statement_create)
-	(duckdb_v2_connection_handle conn, duckdb_v2_sql_statement_handle statement, bool require_cacheable,
-	 duckdb_v2_prepared_statement_handle *out_prepared, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_copy_function_set_name)(duckdb_v2_copy_function_handle function, const char *name,
+	                                                    idx_t name_length, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_copy_function_set_user_data)(duckdb_v2_copy_function_handle function,
+	                                                         duckdb_v2_opaque *data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_copy_to_batch_get_bind_data)(duckdb_v2_copy_to_batch_info_handle info, void **data,
+	                                                         duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_copy_to_batch_get_init_data)(duckdb_v2_copy_to_batch_info_handle info, void **data,
+	                                                         duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_copy_to_batch_get_user_data)(duckdb_v2_copy_to_batch_info_handle info, void **data,
+	                                                         duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_copy_to_batch_set_batch_data)(duckdb_v2_copy_to_batch_info_handle info,
+	                                                          duckdb_v2_opaque *data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_copy_to_batch_size_get_bind_data)(duckdb_v2_copy_to_batch_size_info_handle info,
+	                                                              void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_copy_to_batch_size_get_user_data)(duckdb_v2_copy_to_batch_size_info_handle info,
+	                                                              void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_copy_to_batch_size_set_target)(duckdb_v2_copy_to_batch_size_info_handle info,
+	                                                           idx_t rows, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_copy_to_batch_take_input)(duckdb_v2_copy_to_batch_info_handle info,
+	                                                      duckdb_v2_column_data_collection_handle *collection,
+	                                                      duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_copy_to_bind_get_column_count)(duckdb_v2_copy_to_bind_info_handle info, idx_t *count,
+	                                                           duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_copy_to_bind_get_column_name)(duckdb_v2_copy_to_bind_info_handle info, idx_t index,
+	                                                          const char **name, idx_t *name_length,
+	                                                          duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_copy_to_bind_get_column_type)(duckdb_v2_copy_to_bind_info_handle info, idx_t index,
+	                                                          duckdb_v2_logical_type_handle *type,
+	                                                          duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_copy_to_bind_get_file_path)(duckdb_v2_copy_to_bind_info_handle info, const char **path,
+	                                                        idx_t *path_length, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_copy_to_bind_get_option_count)(duckdb_v2_copy_to_bind_info_handle info, idx_t *count,
+	                                                           duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_copy_to_bind_get_option_name)(duckdb_v2_copy_to_bind_info_handle info, idx_t index,
+	                                                          const char **name, idx_t *name_length,
+	                                                          duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_copy_to_bind_get_option_value)(duckdb_v2_copy_to_bind_info_handle info, idx_t index,
+	                                                           duckdb_v2_value_handle *value,
+	                                                           duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_copy_to_bind_get_user_data)(duckdb_v2_copy_to_bind_info_handle info, void **data,
+	                                                        duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_copy_to_bind_set_bind_data)(duckdb_v2_copy_to_bind_info_handle info,
+	                                                        duckdb_v2_opaque *data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_copy_to_finalize_get_bind_data)(duckdb_v2_copy_to_finalize_info_handle info,
+	                                                            void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_copy_to_finalize_get_init_data)(duckdb_v2_copy_to_finalize_info_handle info,
+	                                                            void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_copy_to_finalize_get_user_data)(duckdb_v2_copy_to_finalize_info_handle info,
+	                                                            void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_copy_to_flush_get_batch_data)(duckdb_v2_copy_to_flush_info_handle info, void **data,
+	                                                          duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_copy_to_flush_get_bind_data)(duckdb_v2_copy_to_flush_info_handle info, void **data,
+	                                                         duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_copy_to_flush_get_init_data)(duckdb_v2_copy_to_flush_info_handle info, void **data,
+	                                                         duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_copy_to_flush_get_user_data)(duckdb_v2_copy_to_flush_info_handle info, void **data,
+	                                                         duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_copy_to_init_get_bind_data)(duckdb_v2_copy_to_init_info_handle info, void **data,
+	                                                        duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_copy_to_init_get_file_path)(duckdb_v2_copy_to_init_info_handle info, const char **path,
+	                                                        idx_t *path_length, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_copy_to_init_get_user_data)(duckdb_v2_copy_to_init_info_handle info, void **data,
+	                                                        duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_copy_to_init_set_init_data)(duckdb_v2_copy_to_init_info_handle info,
+	                                                        duckdb_v2_opaque *data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_copy_to_set_batch_callback)(duckdb_v2_copy_function_handle function,
+	                                                        duckdb_v2_copy_to_batch_callback_fn callback,
+	                                                        duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_copy_to_set_batch_size_callback)(duckdb_v2_copy_function_handle function,
+	                                                             duckdb_v2_copy_to_batch_size_callback_fn callback,
+	                                                             duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_copy_to_set_bind_callback)(duckdb_v2_copy_function_handle function,
+	                                                       duckdb_v2_copy_to_bind_callback_fn callback,
+	                                                       duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_copy_to_set_finalize_callback)(duckdb_v2_copy_function_handle function,
+	                                                           duckdb_v2_copy_to_finalize_callback_fn callback,
+	                                                           duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_copy_to_set_flush_callback)(duckdb_v2_copy_function_handle function,
+	                                                        duckdb_v2_copy_to_flush_callback_fn callback,
+	                                                        duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_copy_to_set_init_callback)(duckdb_v2_copy_function_handle function,
+	                                                       duckdb_v2_copy_to_init_callback_fn callback,
+	                                                       duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_data_source_exec_get_column_count)(duckdb_v2_data_source_exec_info_handle info,
+	                                                               idx_t *count, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_data_source_exec_get_column_index)(duckdb_v2_data_source_exec_info_handle info,
+	                                                               idx_t index, idx_t *column_index,
+	                                                               duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_data_source_init_global_get_column_count)(
+	    duckdb_v2_data_source_init_global_info_handle info, idx_t *count, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_data_source_init_global_get_column_index)(
+	    duckdb_v2_data_source_init_global_info_handle info, idx_t index, idx_t *column_index,
+	    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_data_source_init_local_get_column_count)(
+	    duckdb_v2_data_source_init_local_info_handle info, idx_t *count, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_data_source_init_local_get_column_index)(
+	    duckdb_v2_data_source_init_local_info_handle info, idx_t index, idx_t *column_index,
+	    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_expression_cast_get_mode)(duckdb_v2_expression_handle expression,
+	                                                      DUCKDB_V2_CAST_MODE *mode, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_expression_column_ref_get_index)(duckdb_v2_expression_handle expression, idx_t *index,
+	                                                             duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_expression_constant_get_value)(duckdb_v2_expression_handle expression,
+	                                                           duckdb_v2_value_handle *value,
+	                                                           duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_expression_function_get_name)(duckdb_v2_expression_handle expression, const char **name,
+	                                                          idx_t *name_length, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_expression_function_get_qname)(duckdb_v2_expression_handle expression,
+	                                                           duckdb_v2_qname_handle *name,
+	                                                           duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_expression_get_child)(duckdb_v2_expression_handle expression, idx_t index,
+	                                                  duckdb_v2_expression_handle *child,
+	                                                  duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_expression_get_child_count)(duckdb_v2_expression_handle expression, idx_t *count,
+	                                                        duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_expression_get_return_type)(duckdb_v2_expression_handle expression,
+	                                                        duckdb_v2_logical_type_handle *type,
+	                                                        duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_expression_get_type)(duckdb_v2_expression_handle expression,
+	                                                 DUCKDB_V2_EXPRESSION_TYPE *type, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_extension_register_copy_function)(duckdb_v2_extension_handle extension,
+	                                                              duckdb_v2_copy_function_handle function,
+	                                                              duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_identifier_render_quoted)(const char *name, idx_t name_length, char *out_text,
+	                                                      idx_t out_capacity, idx_t *out_length,
+	                                                      duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_prepared_statement_create)(duckdb_v2_connection_handle conn,
+	                                                       duckdb_v2_sql_statement_handle statement,
+	                                                       bool require_cacheable,
+	                                                       duckdb_v2_prepared_statement_handle *out_prepared,
+	                                                       duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR (*duckdb_v2_prepared_statement_destroy)(duckdb_v2_prepared_statement_handle *prepared);
-	DUCKDB_V2_ERROR(*duckdb_v2_prepared_statement_execute)
-	(duckdb_v2_prepared_statement_handle prepared, const char *const *parameter_names,
-	 const idx_t *parameter_names_lengths, const duckdb_v2_value_handle *parameter_values, idx_t parameter_count,
-	 duckdb_v2_result_handle *out_result, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_prepared_statement_reuses_plan)
-	(duckdb_v2_prepared_statement_handle prepared, bool *out_reuses, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_prepared_statement_execute)(duckdb_v2_prepared_statement_handle prepared,
+	                                                        const char *const *parameter_names,
+	                                                        const idx_t *parameter_names_lengths,
+	                                                        const duckdb_v2_value_handle *parameter_values,
+	                                                        idx_t parameter_count, duckdb_v2_result_handle *out_result,
+	                                                        duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_prepared_statement_reuses_plan)(duckdb_v2_prepared_statement_handle prepared,
+	                                                            bool *out_reuses, duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR (*duckdb_v2_table_description_destroy)(duckdb_v2_table_description_handle *desc);
-	DUCKDB_V2_ERROR(*duckdb_v2_table_description_get_column)
-	(duckdb_v2_table_description_handle desc, idx_t index, duckdb_v2_column_description_handle *column,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_table_description_get_column_count)
-	(duckdb_v2_table_description_handle desc, idx_t *count, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_table_description_get_qname)
-	(duckdb_v2_table_description_handle desc, duckdb_v2_qname_handle *name, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_table_description_is_readonly)
-	(duckdb_v2_table_description_handle desc, bool *readonly, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_table_function_filter_pushdown_accept)
-	(duckdb_v2_table_function_filter_pushdown_info_handle info, idx_t index, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_table_function_filter_pushdown_get_bind_data)
-	(duckdb_v2_table_function_filter_pushdown_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_table_function_filter_pushdown_get_column_count)
-	(duckdb_v2_table_function_filter_pushdown_info_handle info, idx_t *count, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_table_function_filter_pushdown_get_column_index)
-	(duckdb_v2_table_function_filter_pushdown_info_handle info, idx_t index, idx_t *column_index,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_table_function_filter_pushdown_get_filter)
-	(duckdb_v2_table_function_filter_pushdown_info_handle info, idx_t index, duckdb_v2_expression_handle *filter,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_table_function_filter_pushdown_get_filter_count)
-	(duckdb_v2_table_function_filter_pushdown_info_handle info, idx_t *count, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_table_function_filter_pushdown_get_user_data)
-	(duckdb_v2_table_function_filter_pushdown_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_table_function_set_filter_pushdown_callback)
-	(duckdb_v2_table_function_handle function, duckdb_v2_table_function_filter_pushdown_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_table_function_set_projection_pushdown)
-	(duckdb_v2_table_function_handle function, bool enable, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_sql_statement_get_parameter_count)
-	(duckdb_v2_sql_statement_handle statement, idx_t *out_count, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_sql_statement_get_parameter_name)
-	(duckdb_v2_sql_statement_handle statement, idx_t index, const char **out_name, idx_t *out_name_length,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_sql_statement_get_text)
-	(duckdb_v2_sql_statement_handle statement, const char **out_text, idx_t *out_text_length,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_sql_statement_get_type)
-	(duckdb_v2_sql_statement_handle statement, DUCKDB_V2_STATEMENT_TYPE *out_type, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_table_description_get_column)(duckdb_v2_table_description_handle desc, idx_t index,
+	                                                          duckdb_v2_column_description_handle *column,
+	                                                          duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_table_description_get_column_count)(duckdb_v2_table_description_handle desc,
+	                                                                idx_t *count, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_table_description_get_qname)(duckdb_v2_table_description_handle desc,
+	                                                         duckdb_v2_qname_handle *name,
+	                                                         duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_table_description_is_readonly)(duckdb_v2_table_description_handle desc, bool *readonly,
+	                                                           duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_table_function_filter_pushdown_accept)(
+	    duckdb_v2_table_function_filter_pushdown_info_handle info, idx_t index, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_table_function_filter_pushdown_get_bind_data)(
+	    duckdb_v2_table_function_filter_pushdown_info_handle info, void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_table_function_filter_pushdown_get_column_count)(
+	    duckdb_v2_table_function_filter_pushdown_info_handle info, idx_t *count, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_table_function_filter_pushdown_get_column_index)(
+	    duckdb_v2_table_function_filter_pushdown_info_handle info, idx_t index, idx_t *column_index,
+	    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_table_function_filter_pushdown_get_filter)(
+	    duckdb_v2_table_function_filter_pushdown_info_handle info, idx_t index, duckdb_v2_expression_handle *filter,
+	    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_table_function_filter_pushdown_get_filter_count)(
+	    duckdb_v2_table_function_filter_pushdown_info_handle info, idx_t *count, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_table_function_filter_pushdown_get_user_data)(
+	    duckdb_v2_table_function_filter_pushdown_info_handle info, void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_table_function_set_filter_pushdown_callback)(
+	    duckdb_v2_table_function_handle function, duckdb_v2_table_function_filter_pushdown_callback_fn callback,
+	    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_table_function_set_projection_pushdown)(duckdb_v2_table_function_handle function,
+	                                                                    bool enable, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_sql_statement_get_parameter_count)(duckdb_v2_sql_statement_handle statement,
+	                                                               idx_t *out_count, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_sql_statement_get_parameter_name)(duckdb_v2_sql_statement_handle statement, idx_t index,
+	                                                              const char **out_name, idx_t *out_name_length,
+	                                                              duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_sql_statement_get_text)(duckdb_v2_sql_statement_handle statement, const char **out_text,
+	                                                    idx_t *out_text_length, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_sql_statement_get_type)(duckdb_v2_sql_statement_handle statement,
+	                                                    DUCKDB_V2_STATEMENT_TYPE *out_type,
+	                                                    duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR (*duckdb_v2_token_iterator_destroy)(duckdb_v2_token_iterator_handle *iterator);
-	DUCKDB_V2_ERROR(*duckdb_v2_token_iterator_ends_unterminated)
-	(duckdb_v2_token_iterator_handle iterator, bool *out_ends_unterminated, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_token_iterator_next)
-	(duckdb_v2_token_iterator_handle iterator, DUCKDB_V2_TOKEN_TYPE *out_type, idx_t *out_start, idx_t *out_length,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_tokenize_sql)
-	(duckdb_v2_connection_handle conn, const char *sql, idx_t sql_length, duckdb_v2_token_iterator_handle *out_iterator,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_attach_options_create)
-	(duckdb_v2_instance_handle instance, duckdb_v2_attach_options_handle *out_options,
-	 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_token_iterator_ends_unterminated)(duckdb_v2_token_iterator_handle iterator,
+	                                                              bool *out_ends_unterminated,
+	                                                              duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_token_iterator_next)(duckdb_v2_token_iterator_handle iterator,
+	                                                 DUCKDB_V2_TOKEN_TYPE *out_type, idx_t *out_start,
+	                                                 idx_t *out_length, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_tokenize_sql)(duckdb_v2_connection_handle conn, const char *sql, idx_t sql_length,
+	                                          duckdb_v2_token_iterator_handle *out_iterator,
+	                                          duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_attach_options_create)(duckdb_v2_instance_handle instance,
+	                                                   duckdb_v2_attach_options_handle *out_options,
+	                                                   duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR (*duckdb_v2_attach_options_destroy)(duckdb_v2_attach_options_handle *options);
-	DUCKDB_V2_ERROR(*duckdb_v2_attach_options_set)
-	(duckdb_v2_attach_options_handle options, const char *key, idx_t key_length, const char *setting,
-	 idx_t setting_length, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_data_source_partition_data_get_bind_data)
-	(duckdb_v2_data_source_partition_data_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_data_source_partition_data_get_global_state)
-	(duckdb_v2_data_source_partition_data_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_data_source_partition_data_get_local_state)
-	(duckdb_v2_data_source_partition_data_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_data_source_partition_data_get_partition_column_count)
-	(duckdb_v2_data_source_partition_data_info_handle info, idx_t *count, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_data_source_partition_data_get_partition_column_index)
-	(duckdb_v2_data_source_partition_data_info_handle info, idx_t index, idx_t *column_index,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_data_source_partition_data_get_user_data)
-	(duckdb_v2_data_source_partition_data_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_data_source_partition_data_requires_batch_index)
-	(duckdb_v2_data_source_partition_data_info_handle info, bool *required, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_data_source_partition_data_requires_partition_columns)
-	(duckdb_v2_data_source_partition_data_info_handle info, bool *required, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_data_source_partition_data_set_batch_index)
-	(duckdb_v2_data_source_partition_data_info_handle info, idx_t batch_index, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_data_source_partition_data_set_partition_value)
-	(duckdb_v2_data_source_partition_data_info_handle info, idx_t index, duckdb_v2_value_handle value,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_instance_set_default)
-	(duckdb_v2_instance_handle instance, const char *name, idx_t name_length, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_table_function_partitioning_get_bind_data)
-	(duckdb_v2_table_function_partitioning_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_table_function_partitioning_get_partition_column_count)
-	(duckdb_v2_table_function_partitioning_info_handle info, idx_t *count, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_table_function_partitioning_get_partition_column_index)
-	(duckdb_v2_table_function_partitioning_info_handle info, idx_t index, idx_t *column_index,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_table_function_partitioning_get_user_data)
-	(duckdb_v2_table_function_partitioning_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_table_function_partitioning_set_partition_info)
-	(duckdb_v2_table_function_partitioning_info_handle info, DUCKDB_V2_TABLE_PARTITION_INFO partition_info,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_table_function_set_partitioning_callback)
-	(duckdb_v2_table_function_handle function, duckdb_v2_table_function_partitioning_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_attach_options_set)(duckdb_v2_attach_options_handle options, const char *key,
+	                                                idx_t key_length, const char *setting, idx_t setting_length,
+	                                                duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_data_source_partition_data_get_bind_data)(
+	    duckdb_v2_data_source_partition_data_info_handle info, void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_data_source_partition_data_get_global_state)(
+	    duckdb_v2_data_source_partition_data_info_handle info, void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_data_source_partition_data_get_local_state)(
+	    duckdb_v2_data_source_partition_data_info_handle info, void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_data_source_partition_data_get_partition_column_count)(
+	    duckdb_v2_data_source_partition_data_info_handle info, idx_t *count, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_data_source_partition_data_get_partition_column_index)(
+	    duckdb_v2_data_source_partition_data_info_handle info, idx_t index, idx_t *column_index,
+	    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_data_source_partition_data_get_user_data)(
+	    duckdb_v2_data_source_partition_data_info_handle info, void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_data_source_partition_data_requires_batch_index)(
+	    duckdb_v2_data_source_partition_data_info_handle info, bool *required, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_data_source_partition_data_requires_partition_columns)(
+	    duckdb_v2_data_source_partition_data_info_handle info, bool *required, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_data_source_partition_data_set_batch_index)(
+	    duckdb_v2_data_source_partition_data_info_handle info, idx_t batch_index, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_data_source_partition_data_set_partition_value)(
+	    duckdb_v2_data_source_partition_data_info_handle info, idx_t index, duckdb_v2_value_handle value,
+	    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_instance_set_default)(duckdb_v2_instance_handle instance, const char *name,
+	                                                  idx_t name_length, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_table_function_partitioning_get_bind_data)(
+	    duckdb_v2_table_function_partitioning_info_handle info, void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_table_function_partitioning_get_partition_column_count)(
+	    duckdb_v2_table_function_partitioning_info_handle info, idx_t *count, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_table_function_partitioning_get_partition_column_index)(
+	    duckdb_v2_table_function_partitioning_info_handle info, idx_t index, idx_t *column_index,
+	    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_table_function_partitioning_get_user_data)(
+	    duckdb_v2_table_function_partitioning_info_handle info, void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_table_function_partitioning_set_partition_info)(
+	    duckdb_v2_table_function_partitioning_info_handle info, DUCKDB_V2_TABLE_PARTITION_INFO partition_info,
+	    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_table_function_set_partitioning_callback)(
+	    duckdb_v2_table_function_handle function, duckdb_v2_table_function_partitioning_callback_fn callback,
+	    duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR (*duckdb_v2_file_abort)(duckdb_v2_file_handle file, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_file_listing_add_entry)
-	(duckdb_v2_file_listing_handle listing, const char *path, idx_t path_length, DUCKDB_V2_FILE_TYPE type,
-	 duckdb_v2_file_metadata_view_handle metadata, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_file_listing_add_entry)(duckdb_v2_file_listing_handle listing, const char *path,
+	                                                    idx_t path_length, DUCKDB_V2_FILE_TYPE type,
+	                                                    duckdb_v2_file_metadata_view_handle metadata,
+	                                                    duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR (*duckdb_v2_file_listing_destroy)(duckdb_v2_file_listing_handle *listing);
-	DUCKDB_V2_ERROR(*duckdb_v2_file_listing_view_get_entry_count)
-	(duckdb_v2_file_listing_view_handle listing, idx_t *count, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_file_listing_view_get_entry_metadata)
-	(duckdb_v2_file_listing_view_handle listing, idx_t index, duckdb_v2_file_metadata_view_handle *metadata,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_file_listing_view_get_entry_path)
-	(duckdb_v2_file_listing_view_handle listing, idx_t index, const char **path, idx_t *path_length,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_file_listing_view_get_entry_type)
-	(duckdb_v2_file_listing_view_handle listing, idx_t index, DUCKDB_V2_FILE_TYPE *type,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_file_metadata_copy)
-	(duckdb_v2_file_metadata_handle target, duckdb_v2_file_metadata_view_handle source,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_file_metadata_create)
-	(duckdb_v2_file_metadata_handle *metadata, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_file_listing_view_get_entry_count)(duckdb_v2_file_listing_view_handle listing,
+	                                                               idx_t *count, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_file_listing_view_get_entry_metadata)(duckdb_v2_file_listing_view_handle listing,
+	                                                                  idx_t index,
+	                                                                  duckdb_v2_file_metadata_view_handle *metadata,
+	                                                                  duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_file_listing_view_get_entry_path)(duckdb_v2_file_listing_view_handle listing,
+	                                                              idx_t index, const char **path, idx_t *path_length,
+	                                                              duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_file_listing_view_get_entry_type)(duckdb_v2_file_listing_view_handle listing,
+	                                                              idx_t index, DUCKDB_V2_FILE_TYPE *type,
+	                                                              duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_file_metadata_copy)(duckdb_v2_file_metadata_handle target,
+	                                                duckdb_v2_file_metadata_view_handle source,
+	                                                duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_file_metadata_create)(duckdb_v2_file_metadata_handle *metadata,
+	                                                  duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR (*duckdb_v2_file_metadata_destroy)(duckdb_v2_file_metadata_handle *metadata);
-	DUCKDB_V2_ERROR(*duckdb_v2_file_metadata_set_last_modified)
-	(duckdb_v2_file_metadata_handle metadata, int64_t last_modified, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_file_metadata_set_size)
-	(duckdb_v2_file_metadata_handle metadata, idx_t size, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_file_metadata_set_type)
-	(duckdb_v2_file_metadata_handle metadata, DUCKDB_V2_FILE_TYPE type, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_file_metadata_set_value)
-	(duckdb_v2_file_metadata_handle metadata, const char *name, idx_t name_length, duckdb_v2_value_handle value,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_file_metadata_set_version_tag)
-	(duckdb_v2_file_metadata_handle metadata, const char *version_tag, idx_t version_tag_length,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_file_metadata_view_get_last_modified)
-	(duckdb_v2_file_metadata_view_handle metadata, int64_t *last_modified, bool *is_known,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_file_metadata_view_get_size)
-	(duckdb_v2_file_metadata_view_handle metadata, idx_t *size, bool *is_known, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_file_metadata_view_get_type)
-	(duckdb_v2_file_metadata_view_handle metadata, DUCKDB_V2_FILE_TYPE *type, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_file_metadata_view_get_value)
-	(duckdb_v2_file_metadata_view_handle metadata, const char *name, idx_t name_length, duckdb_v2_value_handle *value,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_file_metadata_view_get_version_tag)
-	(duckdb_v2_file_metadata_view_handle metadata, const char **version_tag, idx_t *version_tag_length, bool *is_known,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_file_stat)
-	(duckdb_v2_file_handle file, duckdb_v2_file_metadata_handle *metadata, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_file_system_create_directory)
-	(duckdb_v2_file_system_handle file_system, const char *path, idx_t path_length, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_file_system_list)
-	(duckdb_v2_file_system_handle file_system, const char *path, idx_t path_length,
-	 duckdb_v2_file_listing_handle *listing, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_file_system_remove_directory)
-	(duckdb_v2_file_system_handle file_system, const char *path, idx_t path_length, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_file_system_stat)
-	(duckdb_v2_file_system_handle file_system, const char *path, idx_t path_length,
-	 duckdb_v2_file_metadata_handle *metadata, bool *exists, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_file_truncate)
-	(duckdb_v2_file_handle file, idx_t size, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vfs_add_prefix)
-	(duckdb_v2_vfs_handle file_system, const char *prefix, idx_t prefix_length, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vfs_create_with_connection)
-	(duckdb_v2_connection_handle connection, duckdb_v2_vfs_handle *file_system, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vfs_create_with_extension)
-	(duckdb_v2_extension_handle extension, duckdb_v2_vfs_handle *file_system, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_file_metadata_set_last_modified)(duckdb_v2_file_metadata_handle metadata,
+	                                                             int64_t last_modified,
+	                                                             duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_file_metadata_set_size)(duckdb_v2_file_metadata_handle metadata, idx_t size,
+	                                                    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_file_metadata_set_type)(duckdb_v2_file_metadata_handle metadata,
+	                                                    DUCKDB_V2_FILE_TYPE type, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_file_metadata_set_value)(duckdb_v2_file_metadata_handle metadata, const char *name,
+	                                                     idx_t name_length, duckdb_v2_value_handle value,
+	                                                     duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_file_metadata_set_version_tag)(duckdb_v2_file_metadata_handle metadata,
+	                                                           const char *version_tag, idx_t version_tag_length,
+	                                                           duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_file_metadata_view_get_last_modified)(duckdb_v2_file_metadata_view_handle metadata,
+	                                                                  int64_t *last_modified, bool *is_known,
+	                                                                  duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_file_metadata_view_get_size)(duckdb_v2_file_metadata_view_handle metadata, idx_t *size,
+	                                                         bool *is_known, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_file_metadata_view_get_type)(duckdb_v2_file_metadata_view_handle metadata,
+	                                                         DUCKDB_V2_FILE_TYPE *type,
+	                                                         duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_file_metadata_view_get_value)(duckdb_v2_file_metadata_view_handle metadata,
+	                                                          const char *name, idx_t name_length,
+	                                                          duckdb_v2_value_handle *value,
+	                                                          duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_file_metadata_view_get_version_tag)(duckdb_v2_file_metadata_view_handle metadata,
+	                                                                const char **version_tag, idx_t *version_tag_length,
+	                                                                bool *is_known, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_file_stat)(duckdb_v2_file_handle file, duckdb_v2_file_metadata_handle *metadata,
+	                                       duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_file_system_create_directory)(duckdb_v2_file_system_handle file_system,
+	                                                          const char *path, idx_t path_length,
+	                                                          duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_file_system_list)(duckdb_v2_file_system_handle file_system, const char *path,
+	                                              idx_t path_length, duckdb_v2_file_listing_handle *listing,
+	                                              duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_file_system_remove_directory)(duckdb_v2_file_system_handle file_system,
+	                                                          const char *path, idx_t path_length,
+	                                                          duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_file_system_stat)(duckdb_v2_file_system_handle file_system, const char *path,
+	                                              idx_t path_length, duckdb_v2_file_metadata_handle *metadata,
+	                                              bool *exists, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_file_truncate)(duckdb_v2_file_handle file, idx_t size,
+	                                           duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vfs_add_prefix)(duckdb_v2_vfs_handle file_system, const char *prefix,
+	                                            idx_t prefix_length, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vfs_create_with_connection)(duckdb_v2_connection_handle connection,
+	                                                        duckdb_v2_vfs_handle *file_system,
+	                                                        duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vfs_create_with_extension)(duckdb_v2_extension_handle extension,
+	                                                       duckdb_v2_vfs_handle *file_system,
+	                                                       duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR (*duckdb_v2_vfs_destroy)(duckdb_v2_vfs_handle *file_system);
-	DUCKDB_V2_ERROR(*duckdb_v2_vfs_file_open_set_data)
-	(duckdb_v2_vfs_file_open_info_handle info, duckdb_v2_opaque *data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vfs_file_open_set_property)
-	(duckdb_v2_vfs_file_open_info_handle info, DUCKDB_V2_FILE_PROPERTY property, bool value,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vfs_info_get_file_system)
-	(duckdb_v2_vfs_info_handle info, duckdb_v2_file_system_handle *file_system, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vfs_info_get_user_data)
-	(duckdb_v2_vfs_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vfs_info_try_get_context)
-	(duckdb_v2_vfs_info_handle info, duckdb_v2_context_handle *context, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vfs_file_open_set_data)(duckdb_v2_vfs_file_open_info_handle info,
+	                                                    duckdb_v2_opaque *data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vfs_file_open_set_property)(duckdb_v2_vfs_file_open_info_handle info,
+	                                                        DUCKDB_V2_FILE_PROPERTY property, bool value,
+	                                                        duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vfs_info_get_file_system)(duckdb_v2_vfs_info_handle info,
+	                                                      duckdb_v2_file_system_handle *file_system,
+	                                                      duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vfs_info_get_user_data)(duckdb_v2_vfs_info_handle info, void **data,
+	                                                    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vfs_info_try_get_context)(duckdb_v2_vfs_info_handle info,
+	                                                      duckdb_v2_context_handle *context,
+	                                                      duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR (*duckdb_v2_vfs_register)(duckdb_v2_vfs_handle file_system, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vfs_set_claim_callback)
-	(duckdb_v2_vfs_handle file_system, duckdb_v2_vfs_claim_callback_fn callback, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vfs_set_create_directory_callback)
-	(duckdb_v2_vfs_handle file_system, duckdb_v2_vfs_create_directory_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vfs_set_file_abort_callback)
-	(duckdb_v2_vfs_handle file_system, duckdb_v2_vfs_file_abort_callback_fn callback, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vfs_set_file_close_callback)
-	(duckdb_v2_vfs_handle file_system, duckdb_v2_vfs_file_close_callback_fn callback, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vfs_set_file_open_callback)
-	(duckdb_v2_vfs_handle file_system, duckdb_v2_vfs_file_open_callback_fn callback, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vfs_set_file_read_at_callback)
-	(duckdb_v2_vfs_handle file_system, duckdb_v2_vfs_file_read_at_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vfs_set_file_stat_callback)
-	(duckdb_v2_vfs_handle file_system, duckdb_v2_vfs_file_stat_callback_fn callback, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vfs_set_file_sync_callback)
-	(duckdb_v2_vfs_handle file_system, duckdb_v2_vfs_file_sync_callback_fn callback, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vfs_set_file_truncate_callback)
-	(duckdb_v2_vfs_handle file_system, duckdb_v2_vfs_file_truncate_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vfs_set_file_write_at_callback)
-	(duckdb_v2_vfs_handle file_system, duckdb_v2_vfs_file_write_at_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vfs_set_glob_callback)
-	(duckdb_v2_vfs_handle file_system, duckdb_v2_vfs_glob_callback_fn callback, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vfs_set_list_callback)
-	(duckdb_v2_vfs_handle file_system, duckdb_v2_vfs_list_callback_fn callback, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vfs_set_move_callback)
-	(duckdb_v2_vfs_handle file_system, duckdb_v2_vfs_move_callback_fn callback, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vfs_set_name)
-	(duckdb_v2_vfs_handle file_system, const char *name, idx_t name_length, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vfs_set_remove_directory_callback)
-	(duckdb_v2_vfs_handle file_system, duckdb_v2_vfs_remove_directory_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vfs_set_remove_file_callback)
-	(duckdb_v2_vfs_handle file_system, duckdb_v2_vfs_remove_file_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vfs_set_stat_callback)
-	(duckdb_v2_vfs_handle file_system, duckdb_v2_vfs_stat_callback_fn callback, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vfs_set_user_data)
-	(duckdb_v2_vfs_handle file_system, duckdb_v2_opaque *data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vfs_set_claim_callback)(duckdb_v2_vfs_handle file_system,
+	                                                    duckdb_v2_vfs_claim_callback_fn callback,
+	                                                    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vfs_set_create_directory_callback)(duckdb_v2_vfs_handle file_system,
+	                                                               duckdb_v2_vfs_create_directory_callback_fn callback,
+	                                                               duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vfs_set_file_abort_callback)(duckdb_v2_vfs_handle file_system,
+	                                                         duckdb_v2_vfs_file_abort_callback_fn callback,
+	                                                         duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vfs_set_file_close_callback)(duckdb_v2_vfs_handle file_system,
+	                                                         duckdb_v2_vfs_file_close_callback_fn callback,
+	                                                         duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vfs_set_file_open_callback)(duckdb_v2_vfs_handle file_system,
+	                                                        duckdb_v2_vfs_file_open_callback_fn callback,
+	                                                        duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vfs_set_file_read_at_callback)(duckdb_v2_vfs_handle file_system,
+	                                                           duckdb_v2_vfs_file_read_at_callback_fn callback,
+	                                                           duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vfs_set_file_stat_callback)(duckdb_v2_vfs_handle file_system,
+	                                                        duckdb_v2_vfs_file_stat_callback_fn callback,
+	                                                        duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vfs_set_file_sync_callback)(duckdb_v2_vfs_handle file_system,
+	                                                        duckdb_v2_vfs_file_sync_callback_fn callback,
+	                                                        duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vfs_set_file_truncate_callback)(duckdb_v2_vfs_handle file_system,
+	                                                            duckdb_v2_vfs_file_truncate_callback_fn callback,
+	                                                            duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vfs_set_file_write_at_callback)(duckdb_v2_vfs_handle file_system,
+	                                                            duckdb_v2_vfs_file_write_at_callback_fn callback,
+	                                                            duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vfs_set_glob_callback)(duckdb_v2_vfs_handle file_system,
+	                                                   duckdb_v2_vfs_glob_callback_fn callback,
+	                                                   duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vfs_set_list_callback)(duckdb_v2_vfs_handle file_system,
+	                                                   duckdb_v2_vfs_list_callback_fn callback,
+	                                                   duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vfs_set_move_callback)(duckdb_v2_vfs_handle file_system,
+	                                                   duckdb_v2_vfs_move_callback_fn callback,
+	                                                   duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vfs_set_name)(duckdb_v2_vfs_handle file_system, const char *name, idx_t name_length,
+	                                          duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vfs_set_remove_directory_callback)(duckdb_v2_vfs_handle file_system,
+	                                                               duckdb_v2_vfs_remove_directory_callback_fn callback,
+	                                                               duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vfs_set_remove_file_callback)(duckdb_v2_vfs_handle file_system,
+	                                                          duckdb_v2_vfs_remove_file_callback_fn callback,
+	                                                          duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vfs_set_stat_callback)(duckdb_v2_vfs_handle file_system,
+	                                                   duckdb_v2_vfs_stat_callback_fn callback,
+	                                                   duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vfs_set_user_data)(duckdb_v2_vfs_handle file_system, duckdb_v2_opaque *data,
+	                                               duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR (*duckdb_v2_validate_utf8)(const char *text, idx_t text_length, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_connection_register_multi_file_function)
-	(duckdb_v2_connection_handle conn, duckdb_v2_multi_file_function_handle function, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_copy_to_set_statistics_callback)
-	(duckdb_v2_copy_function_handle function, duckdb_v2_copy_to_statistics_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_copy_to_statistics_get_bind_data)
-	(duckdb_v2_copy_to_statistics_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_copy_to_statistics_get_init_data)
-	(duckdb_v2_copy_to_statistics_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_copy_to_statistics_get_user_data)
-	(duckdb_v2_copy_to_statistics_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_copy_to_statistics_set_file_size)
-	(duckdb_v2_copy_to_statistics_info_handle info, idx_t file_size_bytes, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_copy_to_statistics_set_row_count)
-	(duckdb_v2_copy_to_statistics_info_handle info, idx_t row_count, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_data_chunk_get_capacity)
-	(duckdb_v2_data_chunk_handle chunk, idx_t *out_capacity, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_data_source_claim_batch_get_bind_data)
-	(duckdb_v2_data_source_claim_batch_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_data_source_claim_batch_get_global_state)
-	(duckdb_v2_data_source_claim_batch_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_data_source_claim_batch_get_local_state)
-	(duckdb_v2_data_source_claim_batch_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_data_source_claim_batch_get_user_data)
-	(duckdb_v2_data_source_claim_batch_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_data_source_claim_batch_set_claimed)
-	(duckdb_v2_data_source_claim_batch_info_handle info, bool claimed, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_extension_register_multi_file_function)
-	(duckdb_v2_extension_handle extension, duckdb_v2_multi_file_function_handle function,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_multi_file_function_create)
-	(duckdb_v2_factory_handle factory, duckdb_v2_multi_file_function_handle *function,
-	 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_connection_register_multi_file_function)(duckdb_v2_connection_handle conn,
+	                                                                     duckdb_v2_multi_file_function_handle function,
+	                                                                     duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_copy_to_set_statistics_callback)(duckdb_v2_copy_function_handle function,
+	                                                             duckdb_v2_copy_to_statistics_callback_fn callback,
+	                                                             duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_copy_to_statistics_get_bind_data)(duckdb_v2_copy_to_statistics_info_handle info,
+	                                                              void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_copy_to_statistics_get_init_data)(duckdb_v2_copy_to_statistics_info_handle info,
+	                                                              void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_copy_to_statistics_get_user_data)(duckdb_v2_copy_to_statistics_info_handle info,
+	                                                              void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_copy_to_statistics_set_file_size)(duckdb_v2_copy_to_statistics_info_handle info,
+	                                                              idx_t file_size_bytes,
+	                                                              duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_copy_to_statistics_set_row_count)(duckdb_v2_copy_to_statistics_info_handle info,
+	                                                              idx_t row_count, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_data_chunk_get_capacity)(duckdb_v2_data_chunk_handle chunk, idx_t *out_capacity,
+	                                                     duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_data_source_claim_batch_get_bind_data)(
+	    duckdb_v2_data_source_claim_batch_info_handle info, void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_data_source_claim_batch_get_global_state)(
+	    duckdb_v2_data_source_claim_batch_info_handle info, void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_data_source_claim_batch_get_local_state)(
+	    duckdb_v2_data_source_claim_batch_info_handle info, void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_data_source_claim_batch_get_user_data)(
+	    duckdb_v2_data_source_claim_batch_info_handle info, void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_data_source_claim_batch_set_claimed)(duckdb_v2_data_source_claim_batch_info_handle info,
+	                                                                 bool claimed, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_extension_register_multi_file_function)(duckdb_v2_extension_handle extension,
+	                                                                    duckdb_v2_multi_file_function_handle function,
+	                                                                    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_multi_file_function_create)(duckdb_v2_factory_handle factory,
+	                                                        duckdb_v2_multi_file_function_handle *function,
+	                                                        duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR (*duckdb_v2_multi_file_function_destroy)(duckdb_v2_multi_file_function_handle *function);
-	DUCKDB_V2_ERROR(*duckdb_v2_multi_file_function_set_file_extension)
-	(duckdb_v2_multi_file_function_handle function, const char *extension, idx_t extension_length,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_multi_file_function_set_name)
-	(duckdb_v2_multi_file_function_handle function, const char *name, idx_t name_length,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_multi_file_function_set_reader_type)
-	(duckdb_v2_multi_file_function_handle function, const char *reader_type, idx_t reader_type_length,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_multi_file_function_set_single_file_function)
-	(duckdb_v2_multi_file_function_handle function, const char *name, idx_t name_length,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_function_bind_get_arg_count)
-	(duckdb_v2_function_bind_info_handle info, idx_t *positional_fixed, idx_t *positional_variadic, idx_t *named_fixed,
-	 idx_t *named_variadic, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_function_bind_get_arg_index)
-	(duckdb_v2_function_bind_info_handle info, const char *name, idx_t name_length, idx_t *index, bool *found,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_function_bind_get_arg_name)
-	(duckdb_v2_function_bind_info_handle info, idx_t index, const char **name, idx_t *name_length,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_function_bind_get_arg_type)
-	(duckdb_v2_function_bind_info_handle info, idx_t index, duckdb_v2_logical_type_handle *type,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_function_bind_get_arg_value)
-	(duckdb_v2_function_bind_info_handle info, idx_t index, duckdb_v2_value_handle *value,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_function_bind_get_user_data)
-	(duckdb_v2_function_bind_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_function_bind_set_bind_data)
-	(duckdb_v2_function_bind_info_handle info, duckdb_v2_opaque *data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_table_function_bind_set_order_preservation)
-	(duckdb_v2_table_function_bind_info_handle info, DUCKDB_V2_ORDER_PRESERVATION order,
-	 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_multi_file_function_set_file_extension)(duckdb_v2_multi_file_function_handle function,
+	                                                                    const char *extension, idx_t extension_length,
+	                                                                    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_multi_file_function_set_name)(duckdb_v2_multi_file_function_handle function,
+	                                                          const char *name, idx_t name_length,
+	                                                          duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_multi_file_function_set_reader_type)(duckdb_v2_multi_file_function_handle function,
+	                                                                 const char *reader_type, idx_t reader_type_length,
+	                                                                 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_multi_file_function_set_single_file_function)(
+	    duckdb_v2_multi_file_function_handle function, const char *name, idx_t name_length,
+	    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_function_bind_get_arg_count)(duckdb_v2_function_bind_info_handle info,
+	                                                         idx_t *positional_fixed, idx_t *positional_variadic,
+	                                                         idx_t *named_fixed, idx_t *named_variadic,
+	                                                         duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_function_bind_get_arg_index)(duckdb_v2_function_bind_info_handle info, const char *name,
+	                                                         idx_t name_length, idx_t *index, bool *found,
+	                                                         duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_function_bind_get_arg_name)(duckdb_v2_function_bind_info_handle info, idx_t index,
+	                                                        const char **name, idx_t *name_length,
+	                                                        duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_function_bind_get_arg_type)(duckdb_v2_function_bind_info_handle info, idx_t index,
+	                                                        duckdb_v2_logical_type_handle *type,
+	                                                        duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_function_bind_get_arg_value)(duckdb_v2_function_bind_info_handle info, idx_t index,
+	                                                         duckdb_v2_value_handle *value,
+	                                                         duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_function_bind_get_user_data)(duckdb_v2_function_bind_info_handle info, void **data,
+	                                                         duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_function_bind_set_bind_data)(duckdb_v2_function_bind_info_handle info,
+	                                                         duckdb_v2_opaque *data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_table_function_bind_set_order_preservation)(
+	    duckdb_v2_table_function_bind_info_handle info, DUCKDB_V2_ORDER_PRESERVATION order,
+	    duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR (*duckdb_v2_arrow_result_destroy)(duckdb_v2_arrow_result_handle *result);
-	DUCKDB_V2_ERROR(*duckdb_v2_arrow_result_drain)
-	(duckdb_v2_arrow_result_handle result, idx_t *out_rows_changed, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_arrow_result_fetch_array)
-	(duckdb_v2_arrow_result_handle result, struct ArrowArray *out_array, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_arrow_result_get_result_type)
-	(duckdb_v2_arrow_result_handle result, DUCKDB_V2_RESULT_TYPE *out_type, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_arrow_result_get_schema)
-	(duckdb_v2_arrow_result_handle result, struct ArrowSchema *out_schema, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_arrow_result_get_statement_type)
-	(duckdb_v2_arrow_result_handle result, DUCKDB_V2_STATEMENT_TYPE *out_type, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_arrow_result_step)
-	(duckdb_v2_arrow_result_handle result, struct ArrowArray *out_array, DUCKDB_V2_RESULT_STEP_STATUS *out_status,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_arrow_result_to_arrow_c_stream)
-	(duckdb_v2_arrow_result_handle *result, struct ArrowArrayStream *out_stream, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_arrow_result_wait)
-	(duckdb_v2_arrow_result_handle result, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_prepared_statement_execute_arrow)
-	(duckdb_v2_prepared_statement_handle prepared, const char *const *parameter_names,
-	 const idx_t *parameter_names_lengths, const duckdb_v2_value_handle *parameter_values, idx_t parameter_count,
-	 idx_t batch_size, duckdb_v2_arrow_result_handle *out_result, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_statement_execute_arrow)
-	(duckdb_v2_connection_handle conn, duckdb_v2_sql_statement_handle statement, const char *const *parameter_names,
-	 const idx_t *parameter_names_lengths, const duckdb_v2_value_handle *parameter_values, idx_t parameter_count,
-	 idx_t batch_size, duckdb_v2_arrow_result_handle *out_result, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_aggregate_function_set_stats_callback)
-	(duckdb_v2_aggregate_function_handle function, duckdb_v2_aggregate_function_stats_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_aggregate_function_stats_get_arg_count)
-	(duckdb_v2_aggregate_function_stats_info_handle info, idx_t *positional_fixed, idx_t *positional_variadic,
-	 idx_t *named_fixed, idx_t *named_variadic, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_aggregate_function_stats_get_arg_stats)
-	(duckdb_v2_aggregate_function_stats_info_handle info, idx_t index, duckdb_v2_stats_handle *stats,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_aggregate_function_stats_get_bind_data)
-	(duckdb_v2_aggregate_function_stats_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_aggregate_function_stats_get_result_stats)
-	(duckdb_v2_aggregate_function_stats_info_handle info, duckdb_v2_stats_handle *stats,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_aggregate_function_stats_get_user_data)
-	(duckdb_v2_aggregate_function_stats_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_scalar_function_set_stats_callback)
-	(duckdb_v2_scalar_function_handle function, duckdb_v2_scalar_function_stats_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_scalar_function_stats_get_arg_count)
-	(duckdb_v2_scalar_function_stats_info_handle info, idx_t *positional_fixed, idx_t *positional_variadic,
-	 idx_t *named_fixed, idx_t *named_variadic, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_scalar_function_stats_get_arg_stats)
-	(duckdb_v2_scalar_function_stats_info_handle info, idx_t index, duckdb_v2_stats_handle *stats,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_scalar_function_stats_get_bind_data)
-	(duckdb_v2_scalar_function_stats_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_scalar_function_stats_get_result_stats)
-	(duckdb_v2_scalar_function_stats_info_handle info, duckdb_v2_stats_handle *stats, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_scalar_function_stats_get_user_data)
-	(duckdb_v2_scalar_function_stats_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_stats_can_have_null)
-	(duckdb_v2_stats_handle stats, bool *out, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_stats_can_have_valid)
-	(duckdb_v2_stats_handle stats, bool *out, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_stats_set_can_have_null)
-	(duckdb_v2_stats_handle stats, bool value, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_stats_set_can_have_valid)
-	(duckdb_v2_stats_handle stats, bool value, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_table_function_set_stats_callback)
-	(duckdb_v2_table_function_handle function, duckdb_v2_table_function_stats_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_table_function_stats_get_bind_data)
-	(duckdb_v2_table_function_stats_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_table_function_stats_get_column_index)
-	(duckdb_v2_table_function_stats_info_handle info, idx_t *column_index, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_table_function_stats_get_result_stats)
-	(duckdb_v2_table_function_stats_info_handle info, duckdb_v2_stats_handle *stats, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_table_function_stats_get_user_data)
-	(duckdb_v2_table_function_stats_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_scalar_function_resolve_types_set_return_type)
-	(duckdb_v2_scalar_function_resolve_types_info_handle info, duckdb_v2_logical_type_handle return_type,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_scalar_function_set_resolve_types_callback)
-	(duckdb_v2_scalar_function_handle function, duckdb_v2_scalar_function_resolve_types_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_table_function_get_bind_info_get_bind_data)
-	(duckdb_v2_table_function_get_bind_info_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_table_function_get_bind_info_get_user_data)
-	(duckdb_v2_table_function_get_bind_info_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_table_function_get_bind_info_set_column_identifier)
-	(duckdb_v2_table_function_get_bind_info_info_handle info, idx_t column_index, const idx_t *child_path,
-	 idx_t child_path_length, duckdb_v2_value_handle identifier, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_table_function_get_bind_info_set_option)
-	(duckdb_v2_table_function_get_bind_info_info_handle info, const char *key, idx_t key_length,
-	 duckdb_v2_value_handle value, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_table_function_set_get_bind_info_callback)
-	(duckdb_v2_table_function_handle function, duckdb_v2_table_function_get_bind_info_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_connection_get_factory)
-	(duckdb_v2_connection_handle conn, duckdb_v2_factory_handle *out_factory, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_context_get_factory)
-	(duckdb_v2_context_handle ctx, duckdb_v2_factory_handle *out_factory, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_instance_get_factory)
-	(duckdb_v2_instance_handle instance, duckdb_v2_factory_handle *out_factory, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_scalar_function_bind_set_bind_data)
-	(duckdb_v2_scalar_function_bind_info_handle info, duckdb_v2_opaque *data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_config_get_option_value)
-	(duckdb_v2_config_handle config, const char *name, idx_t name_length, duckdb_v2_value_handle *out_value,
-	 DUCKDB_V2_SETTING_SCOPE *out_scope, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_config_set_option_text)
-	(duckdb_v2_config_handle config, const char *name, idx_t name_length, const char *setting, idx_t setting_length,
-	 DUCKDB_V2_SETTING_SCOPE scope, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_config_set_option_value)
-	(duckdb_v2_config_handle config, const char *name, idx_t name_length, duckdb_v2_value_handle value,
-	 DUCKDB_V2_SETTING_SCOPE scope, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_connection_get_config)
-	(duckdb_v2_connection_handle conn, duckdb_v2_config_handle *out_config, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_connection_get_file_system)
-	(duckdb_v2_connection_handle conn, duckdb_v2_file_system_handle *file_system, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_connection_log)
-	(duckdb_v2_connection_handle conn, DUCKDB_V2_LOG_LEVEL level, const char *log_type, idx_t log_type_length,
-	 const char *message, idx_t message_length, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_context_get_config)
-	(duckdb_v2_context_handle ctx, duckdb_v2_config_handle *out_config, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_instance_get_config)
-	(duckdb_v2_instance_handle instance, duckdb_v2_config_handle *out_config, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_instance_get_file_system)
-	(duckdb_v2_instance_handle instance, duckdb_v2_file_system_handle *file_system, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_instance_log)
-	(duckdb_v2_instance_handle instance, DUCKDB_V2_LOG_LEVEL level, const char *log_type, idx_t log_type_length,
-	 const char *message, idx_t message_length, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_option_get_default_scope)
-	(duckdb_v2_option_handle option, DUCKDB_V2_SETTING_SCOPE *out_scope, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_option_supports_scope)
-	(duckdb_v2_option_handle option, DUCKDB_V2_SETTING_SCOPE scope, bool *out_supported,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_aggregate_function_get_docs)
-	(duckdb_v2_aggregate_function_handle function, duckdb_v2_function_docs_handle *docs,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_connection_register_pragma_function)
-	(duckdb_v2_connection_handle conn, duckdb_v2_pragma_function_handle function, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_extension_register_pragma_function)
-	(duckdb_v2_extension_handle extension, duckdb_v2_pragma_function_handle function, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_factory_create_common_type)
-	(duckdb_v2_factory_handle factory, const duckdb_v2_logical_type_handle *types, idx_t type_count,
-	 duckdb_v2_logical_type_handle *out_type, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_function_docs_add_category)
-	(duckdb_v2_function_docs_handle docs, const char *category, idx_t category_length,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_function_docs_add_example)
-	(duckdb_v2_function_docs_handle docs, const char *title, idx_t title_length, const char *example,
-	 idx_t example_length, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_function_docs_set_description)
-	(duckdb_v2_function_docs_handle docs, const char *description, idx_t description_length,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_pragma_function_create)
-	(duckdb_v2_factory_handle factory, duckdb_v2_pragma_function_handle *function, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_arrow_result_drain)(duckdb_v2_arrow_result_handle result, idx_t *out_rows_changed,
+	                                                duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_arrow_result_fetch_array)(duckdb_v2_arrow_result_handle result,
+	                                                      struct ArrowArray *out_array,
+	                                                      duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_arrow_result_get_result_type)(duckdb_v2_arrow_result_handle result,
+	                                                          DUCKDB_V2_RESULT_TYPE *out_type,
+	                                                          duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_arrow_result_get_schema)(duckdb_v2_arrow_result_handle result,
+	                                                     struct ArrowSchema *out_schema,
+	                                                     duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_arrow_result_get_statement_type)(duckdb_v2_arrow_result_handle result,
+	                                                             DUCKDB_V2_STATEMENT_TYPE *out_type,
+	                                                             duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_arrow_result_step)(duckdb_v2_arrow_result_handle result, struct ArrowArray *out_array,
+	                                               DUCKDB_V2_RESULT_STEP_STATUS *out_status,
+	                                               duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_arrow_result_to_arrow_c_stream)(duckdb_v2_arrow_result_handle *result,
+	                                                            struct ArrowArrayStream *out_stream,
+	                                                            duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_arrow_result_wait)(duckdb_v2_arrow_result_handle result,
+	                                               duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_prepared_statement_execute_arrow)(
+	    duckdb_v2_prepared_statement_handle prepared, const char *const *parameter_names,
+	    const idx_t *parameter_names_lengths, const duckdb_v2_value_handle *parameter_values, idx_t parameter_count,
+	    idx_t batch_size, duckdb_v2_arrow_result_handle *out_result, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_statement_execute_arrow)(
+	    duckdb_v2_connection_handle conn, duckdb_v2_sql_statement_handle statement, const char *const *parameter_names,
+	    const idx_t *parameter_names_lengths, const duckdb_v2_value_handle *parameter_values, idx_t parameter_count,
+	    idx_t batch_size, duckdb_v2_arrow_result_handle *out_result, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_aggregate_function_set_stats_callback)(
+	    duckdb_v2_aggregate_function_handle function, duckdb_v2_aggregate_function_stats_callback_fn callback,
+	    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_aggregate_function_stats_get_arg_count)(
+	    duckdb_v2_aggregate_function_stats_info_handle info, idx_t *positional_fixed, idx_t *positional_variadic,
+	    idx_t *named_fixed, idx_t *named_variadic, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_aggregate_function_stats_get_arg_stats)(
+	    duckdb_v2_aggregate_function_stats_info_handle info, idx_t index, duckdb_v2_stats_handle *stats,
+	    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_aggregate_function_stats_get_bind_data)(
+	    duckdb_v2_aggregate_function_stats_info_handle info, void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_aggregate_function_stats_get_result_stats)(
+	    duckdb_v2_aggregate_function_stats_info_handle info, duckdb_v2_stats_handle *stats,
+	    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_aggregate_function_stats_get_user_data)(
+	    duckdb_v2_aggregate_function_stats_info_handle info, void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_scalar_function_set_stats_callback)(
+	    duckdb_v2_scalar_function_handle function, duckdb_v2_scalar_function_stats_callback_fn callback,
+	    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_scalar_function_stats_get_arg_count)(duckdb_v2_scalar_function_stats_info_handle info,
+	                                                                 idx_t *positional_fixed,
+	                                                                 idx_t *positional_variadic, idx_t *named_fixed,
+	                                                                 idx_t *named_variadic,
+	                                                                 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_scalar_function_stats_get_arg_stats)(duckdb_v2_scalar_function_stats_info_handle info,
+	                                                                 idx_t index, duckdb_v2_stats_handle *stats,
+	                                                                 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_scalar_function_stats_get_bind_data)(duckdb_v2_scalar_function_stats_info_handle info,
+	                                                                 void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_scalar_function_stats_get_result_stats)(
+	    duckdb_v2_scalar_function_stats_info_handle info, duckdb_v2_stats_handle *stats,
+	    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_scalar_function_stats_get_user_data)(duckdb_v2_scalar_function_stats_info_handle info,
+	                                                                 void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_stats_can_have_null)(duckdb_v2_stats_handle stats, bool *out,
+	                                                 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_stats_can_have_valid)(duckdb_v2_stats_handle stats, bool *out,
+	                                                  duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_stats_set_can_have_null)(duckdb_v2_stats_handle stats, bool value,
+	                                                     duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_stats_set_can_have_valid)(duckdb_v2_stats_handle stats, bool value,
+	                                                      duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_table_function_set_stats_callback)(duckdb_v2_table_function_handle function,
+	                                                               duckdb_v2_table_function_stats_callback_fn callback,
+	                                                               duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_table_function_stats_get_bind_data)(duckdb_v2_table_function_stats_info_handle info,
+	                                                                void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_table_function_stats_get_column_index)(duckdb_v2_table_function_stats_info_handle info,
+	                                                                   idx_t *column_index,
+	                                                                   duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_table_function_stats_get_result_stats)(duckdb_v2_table_function_stats_info_handle info,
+	                                                                   duckdb_v2_stats_handle *stats,
+	                                                                   duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_table_function_stats_get_user_data)(duckdb_v2_table_function_stats_info_handle info,
+	                                                                void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_scalar_function_resolve_types_set_return_type)(
+	    duckdb_v2_scalar_function_resolve_types_info_handle info, duckdb_v2_logical_type_handle return_type,
+	    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_scalar_function_set_resolve_types_callback)(
+	    duckdb_v2_scalar_function_handle function, duckdb_v2_scalar_function_resolve_types_callback_fn callback,
+	    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_table_function_get_bind_info_get_bind_data)(
+	    duckdb_v2_table_function_get_bind_info_info_handle info, void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_table_function_get_bind_info_get_user_data)(
+	    duckdb_v2_table_function_get_bind_info_info_handle info, void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_table_function_get_bind_info_set_column_identifier)(
+	    duckdb_v2_table_function_get_bind_info_info_handle info, idx_t column_index, const idx_t *child_path,
+	    idx_t child_path_length, duckdb_v2_value_handle identifier, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_table_function_get_bind_info_set_option)(
+	    duckdb_v2_table_function_get_bind_info_info_handle info, const char *key, idx_t key_length,
+	    duckdb_v2_value_handle value, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_table_function_set_get_bind_info_callback)(
+	    duckdb_v2_table_function_handle function, duckdb_v2_table_function_get_bind_info_callback_fn callback,
+	    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_connection_get_factory)(duckdb_v2_connection_handle conn,
+	                                                    duckdb_v2_factory_handle *out_factory,
+	                                                    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_context_get_factory)(duckdb_v2_context_handle ctx,
+	                                                 duckdb_v2_factory_handle *out_factory,
+	                                                 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_instance_get_factory)(duckdb_v2_instance_handle instance,
+	                                                  duckdb_v2_factory_handle *out_factory,
+	                                                  duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_scalar_function_bind_set_bind_data)(duckdb_v2_scalar_function_bind_info_handle info,
+	                                                                duckdb_v2_opaque *data,
+	                                                                duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_config_get_option_value)(duckdb_v2_config_handle config, const char *name,
+	                                                     idx_t name_length, duckdb_v2_value_handle *out_value,
+	                                                     DUCKDB_V2_SETTING_SCOPE *out_scope,
+	                                                     duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_config_set_option_text)(duckdb_v2_config_handle config, const char *name,
+	                                                    idx_t name_length, const char *setting, idx_t setting_length,
+	                                                    DUCKDB_V2_SETTING_SCOPE scope,
+	                                                    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_config_set_option_value)(duckdb_v2_config_handle config, const char *name,
+	                                                     idx_t name_length, duckdb_v2_value_handle value,
+	                                                     DUCKDB_V2_SETTING_SCOPE scope,
+	                                                     duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_connection_get_config)(duckdb_v2_connection_handle conn,
+	                                                   duckdb_v2_config_handle *out_config,
+	                                                   duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_connection_get_file_system)(duckdb_v2_connection_handle conn,
+	                                                        duckdb_v2_file_system_handle *file_system,
+	                                                        duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_connection_log)(duckdb_v2_connection_handle conn, DUCKDB_V2_LOG_LEVEL level,
+	                                            const char *log_type, idx_t log_type_length, const char *message,
+	                                            idx_t message_length, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_context_get_config)(duckdb_v2_context_handle ctx, duckdb_v2_config_handle *out_config,
+	                                                duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_instance_get_config)(duckdb_v2_instance_handle instance,
+	                                                 duckdb_v2_config_handle *out_config,
+	                                                 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_instance_get_file_system)(duckdb_v2_instance_handle instance,
+	                                                      duckdb_v2_file_system_handle *file_system,
+	                                                      duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_instance_log)(duckdb_v2_instance_handle instance, DUCKDB_V2_LOG_LEVEL level,
+	                                          const char *log_type, idx_t log_type_length, const char *message,
+	                                          idx_t message_length, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_option_get_default_scope)(duckdb_v2_option_handle option,
+	                                                      DUCKDB_V2_SETTING_SCOPE *out_scope,
+	                                                      duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_option_supports_scope)(duckdb_v2_option_handle option, DUCKDB_V2_SETTING_SCOPE scope,
+	                                                   bool *out_supported, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_aggregate_function_get_docs)(duckdb_v2_aggregate_function_handle function,
+	                                                         duckdb_v2_function_docs_handle *docs,
+	                                                         duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_connection_register_pragma_function)(duckdb_v2_connection_handle conn,
+	                                                                 duckdb_v2_pragma_function_handle function,
+	                                                                 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_extension_register_pragma_function)(duckdb_v2_extension_handle extension,
+	                                                                duckdb_v2_pragma_function_handle function,
+	                                                                duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_factory_create_common_type)(duckdb_v2_factory_handle factory,
+	                                                        const duckdb_v2_logical_type_handle *types,
+	                                                        idx_t type_count, duckdb_v2_logical_type_handle *out_type,
+	                                                        duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_function_docs_add_category)(duckdb_v2_function_docs_handle docs, const char *category,
+	                                                        idx_t category_length, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_function_docs_add_example)(duckdb_v2_function_docs_handle docs, const char *title,
+	                                                       idx_t title_length, const char *example,
+	                                                       idx_t example_length, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_function_docs_set_description)(duckdb_v2_function_docs_handle docs,
+	                                                           const char *description, idx_t description_length,
+	                                                           duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_pragma_function_create)(duckdb_v2_factory_handle factory,
+	                                                    duckdb_v2_pragma_function_handle *function,
+	                                                    duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR (*duckdb_v2_pragma_function_destroy)(duckdb_v2_pragma_function_handle *function);
-	DUCKDB_V2_ERROR(*duckdb_v2_pragma_function_get_docs)
-	(duckdb_v2_pragma_function_handle function, duckdb_v2_function_docs_handle *docs, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_pragma_function_get_signature)
-	(duckdb_v2_pragma_function_handle function, duckdb_v2_function_signature_handle *sig,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_pragma_function_query_set_query)
-	(duckdb_v2_pragma_function_query_info_handle info, const char *query, idx_t query_length,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_pragma_function_set_exec_callback)
-	(duckdb_v2_pragma_function_handle function, duckdb_v2_pragma_function_exec_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_pragma_function_set_name)
-	(duckdb_v2_pragma_function_handle function, const char *name, idx_t name_length, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_pragma_function_set_query_callback)
-	(duckdb_v2_pragma_function_handle function, duckdb_v2_pragma_function_query_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_pragma_function_set_user_data)
-	(duckdb_v2_pragma_function_handle function, duckdb_v2_opaque *data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_scalar_function_get_docs)
-	(duckdb_v2_scalar_function_handle function, duckdb_v2_function_docs_handle *docs, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_table_function_get_docs)
-	(duckdb_v2_table_function_handle function, duckdb_v2_function_docs_handle *docs, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_connection_register_custom_option)
-	(duckdb_v2_connection_handle conn, duckdb_v2_custom_option_handle option, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_custom_option_create)
-	(duckdb_v2_factory_handle factory, duckdb_v2_custom_option_handle *option, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_pragma_function_get_docs)(duckdb_v2_pragma_function_handle function,
+	                                                      duckdb_v2_function_docs_handle *docs,
+	                                                      duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_pragma_function_get_signature)(duckdb_v2_pragma_function_handle function,
+	                                                           duckdb_v2_function_signature_handle *sig,
+	                                                           duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_pragma_function_query_set_query)(duckdb_v2_pragma_function_query_info_handle info,
+	                                                             const char *query, idx_t query_length,
+	                                                             duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_pragma_function_set_exec_callback)(duckdb_v2_pragma_function_handle function,
+	                                                               duckdb_v2_pragma_function_exec_callback_fn callback,
+	                                                               duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_pragma_function_set_name)(duckdb_v2_pragma_function_handle function, const char *name,
+	                                                      idx_t name_length, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_pragma_function_set_query_callback)(
+	    duckdb_v2_pragma_function_handle function, duckdb_v2_pragma_function_query_callback_fn callback,
+	    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_pragma_function_set_user_data)(duckdb_v2_pragma_function_handle function,
+	                                                           duckdb_v2_opaque *data,
+	                                                           duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_scalar_function_get_docs)(duckdb_v2_scalar_function_handle function,
+	                                                      duckdb_v2_function_docs_handle *docs,
+	                                                      duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_table_function_get_docs)(duckdb_v2_table_function_handle function,
+	                                                     duckdb_v2_function_docs_handle *docs,
+	                                                     duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_connection_register_custom_option)(duckdb_v2_connection_handle conn,
+	                                                               duckdb_v2_custom_option_handle option,
+	                                                               duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_custom_option_create)(duckdb_v2_factory_handle factory,
+	                                                  duckdb_v2_custom_option_handle *option,
+	                                                  duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR (*duckdb_v2_custom_option_destroy)(duckdb_v2_custom_option_handle *option);
-	DUCKDB_V2_ERROR(*duckdb_v2_custom_option_set_default_scope)
-	(duckdb_v2_custom_option_handle option, DUCKDB_V2_SETTING_SCOPE scope, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_custom_option_set_default_value)
-	(duckdb_v2_custom_option_handle option, duckdb_v2_value_handle value, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_custom_option_set_description)
-	(duckdb_v2_custom_option_handle option, const char *description, idx_t description_length,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_custom_option_set_name)
-	(duckdb_v2_custom_option_handle option, const char *name, idx_t name_length, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_custom_option_set_supports_scope)
-	(duckdb_v2_custom_option_handle option, DUCKDB_V2_SETTING_SCOPE scope, bool supported,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_custom_option_set_type)
-	(duckdb_v2_custom_option_handle option, duckdb_v2_logical_type_handle type, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_custom_option_set_update_callback)
-	(duckdb_v2_custom_option_handle option, duckdb_v2_custom_option_update_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_custom_option_set_user_data)
-	(duckdb_v2_custom_option_handle option, duckdb_v2_opaque *data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_custom_option_update_get_scope)
-	(duckdb_v2_custom_option_update_info_handle info, DUCKDB_V2_SETTING_SCOPE *scope, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_custom_option_update_get_user_data)
-	(duckdb_v2_custom_option_update_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_custom_option_update_get_value)
-	(duckdb_v2_custom_option_update_info_handle info, duckdb_v2_value_handle *value, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_custom_option_update_is_reset)
-	(duckdb_v2_custom_option_update_info_handle info, bool *is_reset, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_custom_option_update_set_value)
-	(duckdb_v2_custom_option_update_info_handle info, duckdb_v2_value_handle value, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_extension_register_custom_option)
-	(duckdb_v2_extension_handle extension, duckdb_v2_custom_option_handle option, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_extension_register_log_sink)
-	(duckdb_v2_extension_handle extension, duckdb_v2_log_sink_handle sink, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_extension_register_macro_function)
-	(duckdb_v2_extension_handle extension, duckdb_v2_macro_function_handle function, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_file_system_path_exists)
-	(duckdb_v2_file_system_handle file_system, const char *path, idx_t path_length, bool *out_exists,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_file_system_path_expand)
-	(duckdb_v2_file_system_handle file_system, const char *path, idx_t path_length, duckdb_v2_text_sink_fn sink,
-	 void *user_data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_file_system_path_is_remote)
-	(duckdb_v2_file_system_handle file_system, const char *path, idx_t path_length, bool *out_is_remote,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_instance_register_log_sink)
-	(duckdb_v2_instance_handle instance, duckdb_v2_log_sink_handle sink, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_log_sink_create)
-	(duckdb_v2_factory_handle factory, duckdb_v2_log_sink_handle *sink, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_custom_option_set_default_scope)(duckdb_v2_custom_option_handle option,
+	                                                             DUCKDB_V2_SETTING_SCOPE scope,
+	                                                             duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_custom_option_set_default_value)(duckdb_v2_custom_option_handle option,
+	                                                             duckdb_v2_value_handle value,
+	                                                             duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_custom_option_set_description)(duckdb_v2_custom_option_handle option,
+	                                                           const char *description, idx_t description_length,
+	                                                           duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_custom_option_set_name)(duckdb_v2_custom_option_handle option, const char *name,
+	                                                    idx_t name_length, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_custom_option_set_supports_scope)(duckdb_v2_custom_option_handle option,
+	                                                              DUCKDB_V2_SETTING_SCOPE scope, bool supported,
+	                                                              duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_custom_option_set_type)(duckdb_v2_custom_option_handle option,
+	                                                    duckdb_v2_logical_type_handle type,
+	                                                    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_custom_option_set_update_callback)(duckdb_v2_custom_option_handle option,
+	                                                               duckdb_v2_custom_option_update_callback_fn callback,
+	                                                               duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_custom_option_set_user_data)(duckdb_v2_custom_option_handle option,
+	                                                         duckdb_v2_opaque *data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_custom_option_update_get_scope)(duckdb_v2_custom_option_update_info_handle info,
+	                                                            DUCKDB_V2_SETTING_SCOPE *scope,
+	                                                            duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_custom_option_update_get_user_data)(duckdb_v2_custom_option_update_info_handle info,
+	                                                                void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_custom_option_update_get_value)(duckdb_v2_custom_option_update_info_handle info,
+	                                                            duckdb_v2_value_handle *value,
+	                                                            duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_custom_option_update_is_reset)(duckdb_v2_custom_option_update_info_handle info,
+	                                                           bool *is_reset, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_custom_option_update_set_value)(duckdb_v2_custom_option_update_info_handle info,
+	                                                            duckdb_v2_value_handle value,
+	                                                            duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_extension_register_custom_option)(duckdb_v2_extension_handle extension,
+	                                                              duckdb_v2_custom_option_handle option,
+	                                                              duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_extension_register_log_sink)(duckdb_v2_extension_handle extension,
+	                                                         duckdb_v2_log_sink_handle sink,
+	                                                         duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_extension_register_macro_function)(duckdb_v2_extension_handle extension,
+	                                                               duckdb_v2_macro_function_handle function,
+	                                                               duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_file_system_path_exists)(duckdb_v2_file_system_handle file_system, const char *path,
+	                                                     idx_t path_length, bool *out_exists,
+	                                                     duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_file_system_path_expand)(duckdb_v2_file_system_handle file_system, const char *path,
+	                                                     idx_t path_length, duckdb_v2_text_sink_fn sink,
+	                                                     void *user_data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_file_system_path_is_remote)(duckdb_v2_file_system_handle file_system, const char *path,
+	                                                        idx_t path_length, bool *out_is_remote,
+	                                                        duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_instance_register_log_sink)(duckdb_v2_instance_handle instance,
+	                                                        duckdb_v2_log_sink_handle sink,
+	                                                        duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_log_sink_create)(duckdb_v2_factory_handle factory, duckdb_v2_log_sink_handle *sink,
+	                                             duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR (*duckdb_v2_log_sink_destroy)(duckdb_v2_log_sink_handle *sink);
-	DUCKDB_V2_ERROR(*duckdb_v2_log_sink_set_flush_callback)
-	(duckdb_v2_log_sink_handle sink, duckdb_v2_log_sink_flush_callback_fn callback, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_log_sink_set_name)
-	(duckdb_v2_log_sink_handle sink, const char *name, idx_t name_length, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_log_sink_set_user_data)
-	(duckdb_v2_log_sink_handle sink, duckdb_v2_opaque *data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_log_sink_set_write_callback)
-	(duckdb_v2_log_sink_handle sink, duckdb_v2_log_sink_write_callback_fn callback, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_log_sink_write_info_get_connection_id)
-	(duckdb_v2_log_sink_write_info_handle info, idx_t *id, bool *present, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_log_sink_write_info_get_query_id)
-	(duckdb_v2_log_sink_write_info_handle info, idx_t *id, bool *present, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_log_sink_write_info_get_thread_id)
-	(duckdb_v2_log_sink_write_info_handle info, idx_t *id, bool *present, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_log_sink_write_info_get_transaction_id)
-	(duckdb_v2_log_sink_write_info_handle info, idx_t *id, bool *present, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_macro_function_create)
-	(duckdb_v2_factory_handle factory, DUCKDB_V2_MACRO_FUNCTION_TYPE type, duckdb_v2_macro_function_handle *function,
-	 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_log_sink_set_flush_callback)(duckdb_v2_log_sink_handle sink,
+	                                                         duckdb_v2_log_sink_flush_callback_fn callback,
+	                                                         duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_log_sink_set_name)(duckdb_v2_log_sink_handle sink, const char *name, idx_t name_length,
+	                                               duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_log_sink_set_user_data)(duckdb_v2_log_sink_handle sink, duckdb_v2_opaque *data,
+	                                                    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_log_sink_set_write_callback)(duckdb_v2_log_sink_handle sink,
+	                                                         duckdb_v2_log_sink_write_callback_fn callback,
+	                                                         duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_log_sink_write_info_get_connection_id)(duckdb_v2_log_sink_write_info_handle info,
+	                                                                   idx_t *id, bool *present,
+	                                                                   duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_log_sink_write_info_get_query_id)(duckdb_v2_log_sink_write_info_handle info, idx_t *id,
+	                                                              bool *present, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_log_sink_write_info_get_thread_id)(duckdb_v2_log_sink_write_info_handle info, idx_t *id,
+	                                                               bool *present, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_log_sink_write_info_get_transaction_id)(duckdb_v2_log_sink_write_info_handle info,
+	                                                                    idx_t *id, bool *present,
+	                                                                    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_macro_function_create)(duckdb_v2_factory_handle factory,
+	                                                   DUCKDB_V2_MACRO_FUNCTION_TYPE type,
+	                                                   duckdb_v2_macro_function_handle *function,
+	                                                   duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR (*duckdb_v2_macro_function_destroy)(duckdb_v2_macro_function_handle *function);
-	DUCKDB_V2_ERROR(*duckdb_v2_macro_function_get_docs)
-	(duckdb_v2_macro_function_handle function, duckdb_v2_function_docs_handle *docs, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_macro_function_get_signature)
-	(duckdb_v2_macro_function_handle function, duckdb_v2_function_signature_handle *sig,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_macro_function_set_body)
-	(duckdb_v2_macro_function_handle function, const char *body, idx_t body_length, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_macro_function_set_name)
-	(duckdb_v2_macro_function_handle function, const char *name, idx_t name_length, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vector_cast)
-	(duckdb_v2_factory_handle factory, duckdb_v2_vector_handle source, duckdb_v2_vector_handle target,
-	 DUCKDB_V2_CAST_MODE mode, bool *out_converted, duckdb_v2_error_info_handle *cast_err,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_connection_enable_profiling)
-	(duckdb_v2_connection_handle conn, bool enabled, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_connection_get_query_metrics)
-	(duckdb_v2_connection_handle conn, duckdb_v2_query_metrics_handle *metrics, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_copy_function_set_file_extension)
-	(duckdb_v2_copy_function_handle function, const char *extension, idx_t extension_length,
-	 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_macro_function_get_docs)(duckdb_v2_macro_function_handle function,
+	                                                     duckdb_v2_function_docs_handle *docs,
+	                                                     duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_macro_function_get_signature)(duckdb_v2_macro_function_handle function,
+	                                                          duckdb_v2_function_signature_handle *sig,
+	                                                          duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_macro_function_set_body)(duckdb_v2_macro_function_handle function, const char *body,
+	                                                     idx_t body_length, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_macro_function_set_name)(duckdb_v2_macro_function_handle function, const char *name,
+	                                                     idx_t name_length, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vector_cast)(duckdb_v2_factory_handle factory, duckdb_v2_vector_handle source,
+	                                         duckdb_v2_vector_handle target, DUCKDB_V2_CAST_MODE mode,
+	                                         bool *out_converted, duckdb_v2_error_info_handle *cast_err,
+	                                         duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_connection_enable_profiling)(duckdb_v2_connection_handle conn, bool enabled,
+	                                                         duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_connection_get_query_metrics)(duckdb_v2_connection_handle conn,
+	                                                          duckdb_v2_query_metrics_handle *metrics,
+	                                                          duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_copy_function_set_file_extension)(duckdb_v2_copy_function_handle function,
+	                                                              const char *extension, idx_t extension_length,
+	                                                              duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR (*duckdb_v2_data_chunk_clear)(duckdb_v2_data_chunk_handle chunk, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_file_system_path_glob)
-	(duckdb_v2_file_system_handle file_system, const char *pattern, idx_t pattern_length,
-	 duckdb_v2_file_system_path_glob_callback_fn callback, void *user_data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_file_system_path_move)
-	(duckdb_v2_file_system_handle file_system, const char *source, idx_t source_length, const char *target,
-	 idx_t target_length, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_file_system_path_remove)
-	(duckdb_v2_file_system_handle file_system, const char *path, idx_t path_length, bool *out_removed,
-	 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_file_system_path_glob)(duckdb_v2_file_system_handle file_system, const char *pattern,
+	                                                   idx_t pattern_length,
+	                                                   duckdb_v2_file_system_path_glob_callback_fn callback,
+	                                                   void *user_data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_file_system_path_move)(duckdb_v2_file_system_handle file_system, const char *source,
+	                                                   idx_t source_length, const char *target, idx_t target_length,
+	                                                   duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_file_system_path_remove)(duckdb_v2_file_system_handle file_system, const char *path,
+	                                                     idx_t path_length, bool *out_removed,
+	                                                     duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR (*duckdb_v2_query_metrics_destroy)(duckdb_v2_query_metrics_handle *metrics);
-	DUCKDB_V2_ERROR(*duckdb_v2_query_metrics_get_root)
-	(duckdb_v2_query_metrics_handle metrics, duckdb_v2_query_metrics_node_handle *node,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_query_metrics_node_get_child)
-	(duckdb_v2_query_metrics_node_handle node, idx_t index, duckdb_v2_query_metrics_node_handle *child,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_query_metrics_node_get_child_count)
-	(duckdb_v2_query_metrics_node_handle node, idx_t *count, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_query_metrics_node_get_metric)
-	(duckdb_v2_query_metrics_node_handle node, const char *name, idx_t name_length, duckdb_v2_value_handle *value,
-	 bool *present, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_query_metrics_node_get_metric_count)
-	(duckdb_v2_query_metrics_node_handle node, idx_t *count, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_query_metrics_node_get_metric_name)
-	(duckdb_v2_query_metrics_node_handle node, idx_t index, const char **name, idx_t *name_length,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_query_metrics_node_get_metric_value)
-	(duckdb_v2_query_metrics_node_handle node, idx_t index, duckdb_v2_value_handle *value,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_query_metrics_node_get_name)
-	(duckdb_v2_query_metrics_node_handle node, const char **name, idx_t *name_length, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_statement_add_collection)
-	(duckdb_v2_sql_statement_handle statement, const char *name, idx_t name_length,
-	 duckdb_v2_column_data_collection_handle collection, const char *const *column_names,
-	 const idx_t *column_names_lengths, idx_t column_count, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_data_source_metrics_get_bind_data)
-	(duckdb_v2_data_source_metrics_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_data_source_metrics_get_global_state)
-	(duckdb_v2_data_source_metrics_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_data_source_metrics_get_user_data)
-	(duckdb_v2_data_source_metrics_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_data_source_metrics_set)
-	(duckdb_v2_data_source_metrics_info_handle info, const char *name, idx_t name_length, uint64_t value,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_table_function_add_virtual_column)
-	(duckdb_v2_table_function_handle function, DUCKDB_V2_TABLE_VIRTUAL_COLUMN column, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_expression_check_statistics)
-	(duckdb_v2_context_handle context, duckdb_v2_expression_handle expression, duckdb_v2_stats_handle stats,
-	 DUCKDB_V2_FILTER_PROPAGATE_RESULT *result, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_stats_create)
-	(duckdb_v2_factory_handle factory, duckdb_v2_logical_type_handle type, duckdb_v2_stats_handle *stats,
-	 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_query_metrics_get_root)(duckdb_v2_query_metrics_handle metrics,
+	                                                    duckdb_v2_query_metrics_node_handle *node,
+	                                                    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_query_metrics_node_get_child)(duckdb_v2_query_metrics_node_handle node, idx_t index,
+	                                                          duckdb_v2_query_metrics_node_handle *child,
+	                                                          duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_query_metrics_node_get_child_count)(duckdb_v2_query_metrics_node_handle node,
+	                                                                idx_t *count, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_query_metrics_node_get_metric)(duckdb_v2_query_metrics_node_handle node,
+	                                                           const char *name, idx_t name_length,
+	                                                           duckdb_v2_value_handle *value, bool *present,
+	                                                           duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_query_metrics_node_get_metric_count)(duckdb_v2_query_metrics_node_handle node,
+	                                                                 idx_t *count, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_query_metrics_node_get_metric_name)(duckdb_v2_query_metrics_node_handle node,
+	                                                                idx_t index, const char **name, idx_t *name_length,
+	                                                                duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_query_metrics_node_get_metric_value)(duckdb_v2_query_metrics_node_handle node,
+	                                                                 idx_t index, duckdb_v2_value_handle *value,
+	                                                                 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_query_metrics_node_get_name)(duckdb_v2_query_metrics_node_handle node,
+	                                                         const char **name, idx_t *name_length,
+	                                                         duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_statement_add_collection)(duckdb_v2_sql_statement_handle statement, const char *name,
+	                                                      idx_t name_length,
+	                                                      duckdb_v2_column_data_collection_handle collection,
+	                                                      const char *const *column_names,
+	                                                      const idx_t *column_names_lengths, idx_t column_count,
+	                                                      duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_data_source_metrics_get_bind_data)(duckdb_v2_data_source_metrics_info_handle info,
+	                                                               void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_data_source_metrics_get_global_state)(duckdb_v2_data_source_metrics_info_handle info,
+	                                                                  void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_data_source_metrics_get_user_data)(duckdb_v2_data_source_metrics_info_handle info,
+	                                                               void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_data_source_metrics_set)(duckdb_v2_data_source_metrics_info_handle info,
+	                                                     const char *name, idx_t name_length, uint64_t value,
+	                                                     duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_table_function_add_virtual_column)(duckdb_v2_table_function_handle function,
+	                                                               DUCKDB_V2_TABLE_VIRTUAL_COLUMN column,
+	                                                               duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_expression_check_statistics)(duckdb_v2_context_handle context,
+	                                                         duckdb_v2_expression_handle expression,
+	                                                         duckdb_v2_stats_handle stats,
+	                                                         DUCKDB_V2_FILTER_PROPAGATE_RESULT *result,
+	                                                         duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_stats_create)(duckdb_v2_factory_handle factory, duckdb_v2_logical_type_handle type,
+	                                          duckdb_v2_stats_handle *stats, duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR (*duckdb_v2_stats_destroy)(duckdb_v2_stats_handle *stats);
-	DUCKDB_V2_ERROR(*duckdb_v2_stats_merge)
-	(duckdb_v2_stats_handle stats, duckdb_v2_stats_handle other, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_stats_assign)
-	(duckdb_v2_stats_handle stats, duckdb_v2_stats_handle other, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_connection_register_vcatalog)
-	(duckdb_v2_connection_handle conn, duckdb_v2_vcatalog_handle vcatalog, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_extension_register_vcatalog)
-	(duckdb_v2_extension_handle extension, duckdb_v2_vcatalog_handle vcatalog, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_stats_get_value)
-	(duckdb_v2_stats_handle stats, duckdb_v2_value_handle *value, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_stats_set_value)
-	(duckdb_v2_stats_handle stats, duckdb_v2_value_handle value, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_attach_get_name)
-	(duckdb_v2_vcatalog_attach_info_handle info, const char **name, idx_t *name_length,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_attach_get_option)
-	(duckdb_v2_vcatalog_attach_info_handle info, const char *name, idx_t name_length, duckdb_v2_value_handle *value,
-	 bool *present, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_attach_get_path)
-	(duckdb_v2_vcatalog_attach_info_handle info, const char **path, idx_t *path_length,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_attach_is_read_only)
-	(duckdb_v2_vcatalog_attach_info_handle info, bool *read_only, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_attach_set_catalog_state)
-	(duckdb_v2_vcatalog_attach_info_handle info, duckdb_v2_opaque *data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_create)
-	(duckdb_v2_factory_handle factory, duckdb_v2_vcatalog_handle *vcatalog, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_stats_merge)(duckdb_v2_stats_handle stats, duckdb_v2_stats_handle other,
+	                                         duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_stats_assign)(duckdb_v2_stats_handle stats, duckdb_v2_stats_handle other,
+	                                          duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_connection_register_vcatalog)(duckdb_v2_connection_handle conn,
+	                                                          duckdb_v2_vcatalog_handle vcatalog,
+	                                                          duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_extension_register_vcatalog)(duckdb_v2_extension_handle extension,
+	                                                         duckdb_v2_vcatalog_handle vcatalog,
+	                                                         duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_stats_get_value)(duckdb_v2_stats_handle stats, duckdb_v2_value_handle *value,
+	                                             duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_stats_set_value)(duckdb_v2_stats_handle stats, duckdb_v2_value_handle value,
+	                                             duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_attach_get_name)(duckdb_v2_vcatalog_attach_info_handle info, const char **name,
+	                                                      idx_t *name_length, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_attach_get_option)(duckdb_v2_vcatalog_attach_info_handle info,
+	                                                        const char *name, idx_t name_length,
+	                                                        duckdb_v2_value_handle *value, bool *present,
+	                                                        duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_attach_get_path)(duckdb_v2_vcatalog_attach_info_handle info, const char **path,
+	                                                      idx_t *path_length, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_attach_is_read_only)(duckdb_v2_vcatalog_attach_info_handle info,
+	                                                          bool *read_only, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_attach_set_catalog_state)(duckdb_v2_vcatalog_attach_info_handle info,
+	                                                               duckdb_v2_opaque *data,
+	                                                               duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_create)(duckdb_v2_factory_handle factory, duckdb_v2_vcatalog_handle *vcatalog,
+	                                             duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_destroy)(duckdb_v2_vcatalog_handle *vcatalog);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_set_attach_callback)
-	(duckdb_v2_vcatalog_handle vcatalog, duckdb_v2_vcatalog_attach_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_set_name)
-	(duckdb_v2_vcatalog_handle vcatalog, const char *name, idx_t name_length, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_set_transaction_begin_callback)
-	(duckdb_v2_vcatalog_handle vcatalog, duckdb_v2_vcatalog_transaction_begin_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_set_transaction_commit_callback)
-	(duckdb_v2_vcatalog_handle vcatalog, duckdb_v2_vcatalog_transaction_commit_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_set_transaction_rollback_callback)
-	(duckdb_v2_vcatalog_handle vcatalog, duckdb_v2_vcatalog_transaction_rollback_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_set_user_data)
-	(duckdb_v2_vcatalog_handle vcatalog, duckdb_v2_opaque *data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_transaction_begin_is_read_only)
-	(duckdb_v2_vcatalog_transaction_begin_info_handle info, bool *read_only, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_transaction_begin_set_transaction_state)
-	(duckdb_v2_vcatalog_transaction_begin_info_handle info, duckdb_v2_opaque *data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_database_get_catalog_state)
-	(duckdb_v2_vcatalog_database_handle database, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_database_get_user_data)
-	(duckdb_v2_vcatalog_database_handle database, void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_set_attach_callback)(duckdb_v2_vcatalog_handle vcatalog,
+	                                                          duckdb_v2_vcatalog_attach_callback_fn callback,
+	                                                          duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_set_name)(duckdb_v2_vcatalog_handle vcatalog, const char *name,
+	                                               idx_t name_length, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_set_transaction_begin_callback)(
+	    duckdb_v2_vcatalog_handle vcatalog, duckdb_v2_vcatalog_transaction_begin_callback_fn callback,
+	    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_set_transaction_commit_callback)(
+	    duckdb_v2_vcatalog_handle vcatalog, duckdb_v2_vcatalog_transaction_commit_callback_fn callback,
+	    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_set_transaction_rollback_callback)(
+	    duckdb_v2_vcatalog_handle vcatalog, duckdb_v2_vcatalog_transaction_rollback_callback_fn callback,
+	    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_set_user_data)(duckdb_v2_vcatalog_handle vcatalog, duckdb_v2_opaque *data,
+	                                                    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_transaction_begin_is_read_only)(
+	    duckdb_v2_vcatalog_transaction_begin_info_handle info, bool *read_only, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_transaction_begin_set_transaction_state)(
+	    duckdb_v2_vcatalog_transaction_begin_info_handle info, duckdb_v2_opaque *data,
+	    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_database_get_catalog_state)(duckdb_v2_vcatalog_database_handle database,
+	                                                                 void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_database_get_user_data)(duckdb_v2_vcatalog_database_handle database,
+	                                                             void **data, duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_schema_destroy)(duckdb_v2_vcatalog_schema_handle *schema);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_schema_find_get_name)
-	(duckdb_v2_vcatalog_schema_find_info_handle info, const char **name, idx_t *name_length,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_schema_find_set_schema)
-	(duckdb_v2_vcatalog_schema_find_info_handle info, duckdb_v2_vcatalog_schema_handle schema,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_schema_get_database)
-	(duckdb_v2_vcatalog_schema_handle schema, duckdb_v2_vcatalog_database_handle *database,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_schema_get_name)
-	(duckdb_v2_vcatalog_schema_handle schema, const char **name, idx_t *name_length, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_schema_get_state)
-	(duckdb_v2_vcatalog_schema_handle schema, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_schema_list_add_schema)
-	(duckdb_v2_vcatalog_schema_list_info_handle info, duckdb_v2_vcatalog_schema_handle schema,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_set_schema_find_callback)
-	(duckdb_v2_vcatalog_handle vcatalog, duckdb_v2_vcatalog_schema_find_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_set_schema_list_callback)
-	(duckdb_v2_vcatalog_handle vcatalog, duckdb_v2_vcatalog_schema_list_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_entry_create_get_name)
-	(duckdb_v2_vcatalog_entry_create_info_handle info, const char **name, idx_t *name_length,
-	 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_schema_find_get_name)(duckdb_v2_vcatalog_schema_find_info_handle info,
+	                                                           const char **name, idx_t *name_length,
+	                                                           duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_schema_find_set_schema)(duckdb_v2_vcatalog_schema_find_info_handle info,
+	                                                             duckdb_v2_vcatalog_schema_handle schema,
+	                                                             duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_schema_get_database)(duckdb_v2_vcatalog_schema_handle schema,
+	                                                          duckdb_v2_vcatalog_database_handle *database,
+	                                                          duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_schema_get_name)(duckdb_v2_vcatalog_schema_handle schema, const char **name,
+	                                                      idx_t *name_length, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_schema_get_state)(duckdb_v2_vcatalog_schema_handle schema, void **data,
+	                                                       duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_schema_list_add_schema)(duckdb_v2_vcatalog_schema_list_info_handle info,
+	                                                             duckdb_v2_vcatalog_schema_handle schema,
+	                                                             duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_set_schema_find_callback)(duckdb_v2_vcatalog_handle vcatalog,
+	                                                               duckdb_v2_vcatalog_schema_find_callback_fn callback,
+	                                                               duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_set_schema_list_callback)(duckdb_v2_vcatalog_handle vcatalog,
+	                                                               duckdb_v2_vcatalog_schema_list_callback_fn callback,
+	                                                               duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_entry_create_get_name)(duckdb_v2_vcatalog_entry_create_info_handle info,
+	                                                            const char **name, idx_t *name_length,
+	                                                            duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_entry_destroy)(duckdb_v2_vcatalog_entry_handle *table);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_entry_drop_is_cascade)
-	(duckdb_v2_vcatalog_entry_drop_info_handle info, bool *cascade, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_entry_get_name)
-	(duckdb_v2_vcatalog_entry_handle entry, const char **name, idx_t *name_length, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_entry_get_schema)
-	(duckdb_v2_vcatalog_entry_handle entry, duckdb_v2_vcatalog_schema_handle *schema, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_entry_get_state)
-	(duckdb_v2_vcatalog_entry_handle entry, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_schema_builder_build)
-	(duckdb_v2_vcatalog_schema_builder_handle *builder, duckdb_v2_vcatalog_schema_handle *schema,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_schema_builder_create)
-	(duckdb_v2_vcatalog_database_handle database, const char *name, idx_t name_length,
-	 duckdb_v2_vcatalog_schema_builder_handle *builder, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_entry_drop_is_cascade)(duckdb_v2_vcatalog_entry_drop_info_handle info,
+	                                                            bool *cascade, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_entry_get_name)(duckdb_v2_vcatalog_entry_handle entry, const char **name,
+	                                                     idx_t *name_length, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_entry_get_schema)(duckdb_v2_vcatalog_entry_handle entry,
+	                                                       duckdb_v2_vcatalog_schema_handle *schema,
+	                                                       duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_entry_get_state)(duckdb_v2_vcatalog_entry_handle entry, void **data,
+	                                                      duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_schema_builder_build)(duckdb_v2_vcatalog_schema_builder_handle *builder,
+	                                                           duckdb_v2_vcatalog_schema_handle *schema,
+	                                                           duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_schema_builder_create)(duckdb_v2_vcatalog_database_handle database,
+	                                                            const char *name, idx_t name_length,
+	                                                            duckdb_v2_vcatalog_schema_builder_handle *builder,
+	                                                            duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_schema_builder_destroy)(duckdb_v2_vcatalog_schema_builder_handle *builder);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_schema_builder_set_state)
-	(duckdb_v2_vcatalog_schema_builder_handle builder, duckdb_v2_opaque *data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_schema_create_set_schema)
-	(duckdb_v2_vcatalog_schema_create_info_handle info, duckdb_v2_vcatalog_schema_handle schema,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_set_schema_create_callback)
-	(duckdb_v2_vcatalog_handle vcatalog, duckdb_v2_vcatalog_schema_create_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_set_schema_drop_callback)
-	(duckdb_v2_vcatalog_handle vcatalog, duckdb_v2_vcatalog_schema_drop_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_set_table_create_callback)
-	(duckdb_v2_vcatalog_handle vcatalog, duckdb_v2_vcatalog_table_create_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_set_table_drop_callback)
-	(duckdb_v2_vcatalog_handle vcatalog, duckdb_v2_vcatalog_table_drop_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_set_table_find_callback)
-	(duckdb_v2_vcatalog_handle vcatalog, duckdb_v2_vcatalog_table_find_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_set_table_list_callback)
-	(duckdb_v2_vcatalog_handle vcatalog, duckdb_v2_vcatalog_table_list_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_set_view_create_callback)
-	(duckdb_v2_vcatalog_handle vcatalog, duckdb_v2_vcatalog_view_create_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_set_view_drop_callback)
-	(duckdb_v2_vcatalog_handle vcatalog, duckdb_v2_vcatalog_view_drop_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_table_builder_add_column)
-	(duckdb_v2_vcatalog_table_builder_handle builder, const char *name, idx_t name_length,
-	 duckdb_v2_logical_type_handle type, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_table_builder_build)
-	(duckdb_v2_vcatalog_table_builder_handle *builder, duckdb_v2_vcatalog_entry_handle *entry,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_table_builder_create)
-	(duckdb_v2_vcatalog_schema_handle schema, const char *name, idx_t name_length,
-	 duckdb_v2_vcatalog_table_builder_handle *builder, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_schema_builder_set_state)(duckdb_v2_vcatalog_schema_builder_handle builder,
+	                                                               duckdb_v2_opaque *data,
+	                                                               duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_schema_create_set_schema)(duckdb_v2_vcatalog_schema_create_info_handle info,
+	                                                               duckdb_v2_vcatalog_schema_handle schema,
+	                                                               duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_set_schema_create_callback)(
+	    duckdb_v2_vcatalog_handle vcatalog, duckdb_v2_vcatalog_schema_create_callback_fn callback,
+	    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_set_schema_drop_callback)(duckdb_v2_vcatalog_handle vcatalog,
+	                                                               duckdb_v2_vcatalog_schema_drop_callback_fn callback,
+	                                                               duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_set_table_create_callback)(
+	    duckdb_v2_vcatalog_handle vcatalog, duckdb_v2_vcatalog_table_create_callback_fn callback,
+	    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_set_table_drop_callback)(duckdb_v2_vcatalog_handle vcatalog,
+	                                                              duckdb_v2_vcatalog_table_drop_callback_fn callback,
+	                                                              duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_set_table_find_callback)(duckdb_v2_vcatalog_handle vcatalog,
+	                                                              duckdb_v2_vcatalog_table_find_callback_fn callback,
+	                                                              duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_set_table_list_callback)(duckdb_v2_vcatalog_handle vcatalog,
+	                                                              duckdb_v2_vcatalog_table_list_callback_fn callback,
+	                                                              duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_set_view_create_callback)(duckdb_v2_vcatalog_handle vcatalog,
+	                                                               duckdb_v2_vcatalog_view_create_callback_fn callback,
+	                                                               duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_set_view_drop_callback)(duckdb_v2_vcatalog_handle vcatalog,
+	                                                             duckdb_v2_vcatalog_view_drop_callback_fn callback,
+	                                                             duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_table_builder_add_column)(duckdb_v2_vcatalog_table_builder_handle builder,
+	                                                               const char *name, idx_t name_length,
+	                                                               duckdb_v2_logical_type_handle type,
+	                                                               duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_table_builder_build)(duckdb_v2_vcatalog_table_builder_handle *builder,
+	                                                          duckdb_v2_vcatalog_entry_handle *entry,
+	                                                          duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_table_builder_create)(duckdb_v2_vcatalog_schema_handle schema,
+	                                                           const char *name, idx_t name_length,
+	                                                           duckdb_v2_vcatalog_table_builder_handle *builder,
+	                                                           duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_table_builder_destroy)(duckdb_v2_vcatalog_table_builder_handle *builder);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_table_builder_set_state)
-	(duckdb_v2_vcatalog_table_builder_handle builder, duckdb_v2_opaque *data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_table_create_get_column_count)
-	(duckdb_v2_vcatalog_table_create_info_handle info, idx_t *count, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_table_create_get_column_default)
-	(duckdb_v2_vcatalog_table_create_info_handle info, idx_t index, const char **sql, idx_t *sql_length, bool *present,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_table_create_get_column_name)
-	(duckdb_v2_vcatalog_table_create_info_handle info, idx_t index, const char **name, idx_t *name_length,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_table_create_get_column_type)
-	(duckdb_v2_vcatalog_table_create_info_handle info, idx_t index, duckdb_v2_logical_type_handle *type,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_table_create_get_constraint)
-	(duckdb_v2_vcatalog_table_create_info_handle info, idx_t index, const char **sql, idx_t *sql_length,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_table_create_get_constraint_count)
-	(duckdb_v2_vcatalog_table_create_info_handle info, idx_t *count, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_table_create_is_column_not_null)
-	(duckdb_v2_vcatalog_table_create_info_handle info, idx_t index, bool *not_null, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_table_create_set_entry)
-	(duckdb_v2_vcatalog_table_create_info_handle info, duckdb_v2_vcatalog_entry_handle entry,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_table_find_get_name)
-	(duckdb_v2_vcatalog_table_find_info_handle info, const char **name, idx_t *name_length,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_table_find_set_entry)
-	(duckdb_v2_vcatalog_table_find_info_handle info, duckdb_v2_vcatalog_entry_handle entry,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_table_list_add_entry)
-	(duckdb_v2_vcatalog_table_list_info_handle info, duckdb_v2_vcatalog_entry_handle entry,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_table_scan_bind_set_bind_data)
-	(duckdb_v2_vcatalog_table_scan_bind_info_handle info, duckdb_v2_opaque *data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_table_scan_bind_set_cardinality)
-	(duckdb_v2_vcatalog_table_scan_bind_info_handle info, idx_t cardinality, bool is_exact,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_table_scan_bind_set_order_preservation)
-	(duckdb_v2_vcatalog_table_scan_bind_info_handle info, DUCKDB_V2_ORDER_PRESERVATION order,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_view_builder_add_column_alias)
-	(duckdb_v2_vcatalog_view_builder_handle builder, const char *name, idx_t name_length,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_view_builder_build)
-	(duckdb_v2_vcatalog_view_builder_handle *builder, duckdb_v2_vcatalog_entry_handle *entry,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_view_builder_create)
-	(duckdb_v2_vcatalog_schema_handle schema, const char *name, idx_t name_length,
-	 duckdb_v2_vcatalog_view_builder_handle *builder, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_view_builder_create_from_sql)
-	(duckdb_v2_vcatalog_schema_handle schema, const char *sql, idx_t sql_length,
-	 duckdb_v2_vcatalog_view_builder_handle *builder, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_table_builder_set_state)(duckdb_v2_vcatalog_table_builder_handle builder,
+	                                                              duckdb_v2_opaque *data,
+	                                                              duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_table_create_get_column_count)(
+	    duckdb_v2_vcatalog_table_create_info_handle info, idx_t *count, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_table_create_get_column_default)(
+	    duckdb_v2_vcatalog_table_create_info_handle info, idx_t index, const char **sql, idx_t *sql_length,
+	    bool *present, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_table_create_get_column_name)(duckdb_v2_vcatalog_table_create_info_handle info,
+	                                                                   idx_t index, const char **name,
+	                                                                   idx_t *name_length,
+	                                                                   duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_table_create_get_column_type)(duckdb_v2_vcatalog_table_create_info_handle info,
+	                                                                   idx_t index, duckdb_v2_logical_type_handle *type,
+	                                                                   duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_table_create_get_constraint)(duckdb_v2_vcatalog_table_create_info_handle info,
+	                                                                  idx_t index, const char **sql, idx_t *sql_length,
+	                                                                  duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_table_create_get_constraint_count)(
+	    duckdb_v2_vcatalog_table_create_info_handle info, idx_t *count, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_table_create_is_column_not_null)(
+	    duckdb_v2_vcatalog_table_create_info_handle info, idx_t index, bool *not_null,
+	    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_table_create_set_entry)(duckdb_v2_vcatalog_table_create_info_handle info,
+	                                                             duckdb_v2_vcatalog_entry_handle entry,
+	                                                             duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_table_find_get_name)(duckdb_v2_vcatalog_table_find_info_handle info,
+	                                                          const char **name, idx_t *name_length,
+	                                                          duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_table_find_set_entry)(duckdb_v2_vcatalog_table_find_info_handle info,
+	                                                           duckdb_v2_vcatalog_entry_handle entry,
+	                                                           duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_table_list_add_entry)(duckdb_v2_vcatalog_table_list_info_handle info,
+	                                                           duckdb_v2_vcatalog_entry_handle entry,
+	                                                           duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_table_scan_bind_set_bind_data)(
+	    duckdb_v2_vcatalog_table_scan_bind_info_handle info, duckdb_v2_opaque *data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_table_scan_bind_set_cardinality)(
+	    duckdb_v2_vcatalog_table_scan_bind_info_handle info, idx_t cardinality, bool is_exact,
+	    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_table_scan_bind_set_order_preservation)(
+	    duckdb_v2_vcatalog_table_scan_bind_info_handle info, DUCKDB_V2_ORDER_PRESERVATION order,
+	    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_view_builder_add_column_alias)(duckdb_v2_vcatalog_view_builder_handle builder,
+	                                                                    const char *name, idx_t name_length,
+	                                                                    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_view_builder_build)(duckdb_v2_vcatalog_view_builder_handle *builder,
+	                                                         duckdb_v2_vcatalog_entry_handle *entry,
+	                                                         duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_view_builder_create)(duckdb_v2_vcatalog_schema_handle schema, const char *name,
+	                                                          idx_t name_length,
+	                                                          duckdb_v2_vcatalog_view_builder_handle *builder,
+	                                                          duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_view_builder_create_from_sql)(duckdb_v2_vcatalog_schema_handle schema,
+	                                                                   const char *sql, idx_t sql_length,
+	                                                                   duckdb_v2_vcatalog_view_builder_handle *builder,
+	                                                                   duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_view_builder_destroy)(duckdb_v2_vcatalog_view_builder_handle *builder);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_view_builder_set_query)
-	(duckdb_v2_vcatalog_view_builder_handle builder, const char *sql, idx_t sql_length,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_view_builder_set_state)
-	(duckdb_v2_vcatalog_view_builder_handle builder, duckdb_v2_opaque *data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_view_create_get_column_alias)
-	(duckdb_v2_vcatalog_view_create_info_handle info, idx_t index, const char **name, idx_t *name_length,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_view_create_get_column_alias_count)
-	(duckdb_v2_vcatalog_view_create_info_handle info, idx_t *count, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_view_create_get_query)
-	(duckdb_v2_vcatalog_view_create_info_handle info, const char **sql, idx_t *sql_length,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_view_create_set_entry)
-	(duckdb_v2_vcatalog_view_create_info_handle info, duckdb_v2_vcatalog_entry_handle entry,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_aggregate_function_get_generic_property)
-	(duckdb_v2_aggregate_function_handle function, const char *name, idx_t name_length,
-	 duckdb_v2_value_handle *out_value, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_aggregate_function_set_generic_property)
-	(duckdb_v2_aggregate_function_handle function, const char *name, idx_t name_length, duckdb_v2_value_handle value,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_scalar_function_get_generic_property)
-	(duckdb_v2_scalar_function_handle function, const char *name, idx_t name_length, duckdb_v2_value_handle *out_value,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_scalar_function_set_generic_property)
-	(duckdb_v2_scalar_function_handle function, const char *name, idx_t name_length, duckdb_v2_value_handle value,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_scalar_function_set_schema)
-	(duckdb_v2_scalar_function_handle function, const char *schema, idx_t schema_length,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_connection_create_secret)
-	(duckdb_v2_connection_handle conn, duckdb_v2_secret_handle secret, DUCKDB_V2_SECRET_ON_CONFLICT on_conflict,
-	 duckdb_v2_secret_handle *created, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_connection_get_or_create_state)
-	(duckdb_v2_connection_handle conn, const char *key, idx_t key_length, duckdb_v2_context_state_init_callback_fn init,
-	 void *init_user_data, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_connection_get_secret_by_name)
-	(duckdb_v2_connection_handle conn, const char *name, idx_t name_length, duckdb_v2_secret_handle *secret,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_connection_get_state)
-	(duckdb_v2_connection_handle conn, const char *key, idx_t key_length, bool *found, void **data,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_connection_lookup_secret)
-	(duckdb_v2_connection_handle conn, const char *path, idx_t path_length, const char *type, idx_t type_length,
-	 duckdb_v2_secret_handle *secret, int64_t *score, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_connection_register_secret_function)
-	(duckdb_v2_connection_handle conn, duckdb_v2_secret_function_handle function, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_connection_remove_state)
-	(duckdb_v2_connection_handle conn, const char *key, idx_t key_length, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_context_create_secret)
-	(duckdb_v2_context_handle ctx, duckdb_v2_secret_handle secret, DUCKDB_V2_SECRET_ON_CONFLICT on_conflict,
-	 duckdb_v2_secret_handle *created, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_context_get_object_cache)
-	(duckdb_v2_context_handle context, duckdb_v2_object_cache_handle *cache, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_context_get_or_create_state)
-	(duckdb_v2_context_handle context, const char *key, idx_t key_length, duckdb_v2_context_state_init_callback_fn init,
-	 void *init_user_data, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_context_get_secret_by_name)
-	(duckdb_v2_context_handle ctx, const char *name, idx_t name_length, duckdb_v2_secret_handle *secret,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_context_get_state)
-	(duckdb_v2_context_handle context, const char *key, idx_t key_length, bool *found, void **data,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_context_lookup_secret)
-	(duckdb_v2_context_handle ctx, const char *path, idx_t path_length, const char *type, idx_t type_length,
-	 duckdb_v2_secret_handle *secret, int64_t *score, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_context_remove_state)
-	(duckdb_v2_context_handle context, const char *key, idx_t key_length, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_context_state_profile_write)
-	(duckdb_v2_context_state_profile_handle profile, const char *text, idx_t text_length,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_context_state_set_profiling_callback)
-	(duckdb_v2_context_state_handle state, duckdb_v2_context_state_profiling_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_context_state_set_query_begin_callback)
-	(duckdb_v2_context_state_handle state, duckdb_v2_context_state_query_begin_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_context_state_set_query_end_callback)
-	(duckdb_v2_context_state_handle state, duckdb_v2_context_state_query_end_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_context_state_set_transaction_begin_callback)
-	(duckdb_v2_context_state_handle state, duckdb_v2_context_state_transaction_begin_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_context_state_set_transaction_commit_callback)
-	(duckdb_v2_context_state_handle state, duckdb_v2_context_state_transaction_end_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_context_state_set_transaction_rollback_callback)
-	(duckdb_v2_context_state_handle state, duckdb_v2_context_state_transaction_end_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_context_state_set_user_data)
-	(duckdb_v2_context_state_handle state, duckdb_v2_opaque *data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_crypto_cipher_create)
-	(duckdb_v2_instance_handle instance, DUCKDB_V2_CRYPTO_CIPHER cipher, DUCKDB_V2_CRYPTO_MODE mode, const uint8_t *key,
-	 idx_t key_length, duckdb_v2_crypto_cipher_handle *stream, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_view_builder_set_query)(duckdb_v2_vcatalog_view_builder_handle builder,
+	                                                             const char *sql, idx_t sql_length,
+	                                                             duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_view_builder_set_state)(duckdb_v2_vcatalog_view_builder_handle builder,
+	                                                             duckdb_v2_opaque *data,
+	                                                             duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_view_create_get_column_alias)(duckdb_v2_vcatalog_view_create_info_handle info,
+	                                                                   idx_t index, const char **name,
+	                                                                   idx_t *name_length,
+	                                                                   duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_view_create_get_column_alias_count)(
+	    duckdb_v2_vcatalog_view_create_info_handle info, idx_t *count, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_view_create_get_query)(duckdb_v2_vcatalog_view_create_info_handle info,
+	                                                            const char **sql, idx_t *sql_length,
+	                                                            duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_view_create_set_entry)(duckdb_v2_vcatalog_view_create_info_handle info,
+	                                                            duckdb_v2_vcatalog_entry_handle entry,
+	                                                            duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_aggregate_function_get_generic_property)(duckdb_v2_aggregate_function_handle function,
+	                                                                     const char *name, idx_t name_length,
+	                                                                     duckdb_v2_value_handle *out_value,
+	                                                                     duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_aggregate_function_set_generic_property)(duckdb_v2_aggregate_function_handle function,
+	                                                                     const char *name, idx_t name_length,
+	                                                                     duckdb_v2_value_handle value,
+	                                                                     duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_scalar_function_get_generic_property)(duckdb_v2_scalar_function_handle function,
+	                                                                  const char *name, idx_t name_length,
+	                                                                  duckdb_v2_value_handle *out_value,
+	                                                                  duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_scalar_function_set_generic_property)(duckdb_v2_scalar_function_handle function,
+	                                                                  const char *name, idx_t name_length,
+	                                                                  duckdb_v2_value_handle value,
+	                                                                  duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_scalar_function_set_schema)(duckdb_v2_scalar_function_handle function,
+	                                                        const char *schema, idx_t schema_length,
+	                                                        duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_connection_create_secret)(duckdb_v2_connection_handle conn,
+	                                                      duckdb_v2_secret_handle secret,
+	                                                      DUCKDB_V2_SECRET_ON_CONFLICT on_conflict,
+	                                                      duckdb_v2_secret_handle *created,
+	                                                      duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_connection_get_or_create_state)(duckdb_v2_connection_handle conn, const char *key,
+	                                                            idx_t key_length,
+	                                                            duckdb_v2_context_state_init_callback_fn init,
+	                                                            void *init_user_data, void **data,
+	                                                            duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_connection_get_secret_by_name)(duckdb_v2_connection_handle conn, const char *name,
+	                                                           idx_t name_length, duckdb_v2_secret_handle *secret,
+	                                                           duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_connection_get_state)(duckdb_v2_connection_handle conn, const char *key,
+	                                                  idx_t key_length, bool *found, void **data,
+	                                                  duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_connection_lookup_secret)(duckdb_v2_connection_handle conn, const char *path,
+	                                                      idx_t path_length, const char *type, idx_t type_length,
+	                                                      duckdb_v2_secret_handle *secret, int64_t *score,
+	                                                      duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_connection_register_secret_function)(duckdb_v2_connection_handle conn,
+	                                                                 duckdb_v2_secret_function_handle function,
+	                                                                 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_connection_remove_state)(duckdb_v2_connection_handle conn, const char *key,
+	                                                     idx_t key_length, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_context_create_secret)(duckdb_v2_context_handle ctx, duckdb_v2_secret_handle secret,
+	                                                   DUCKDB_V2_SECRET_ON_CONFLICT on_conflict,
+	                                                   duckdb_v2_secret_handle *created,
+	                                                   duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_context_get_object_cache)(duckdb_v2_context_handle context,
+	                                                      duckdb_v2_object_cache_handle *cache,
+	                                                      duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_context_get_or_create_state)(duckdb_v2_context_handle context, const char *key,
+	                                                         idx_t key_length,
+	                                                         duckdb_v2_context_state_init_callback_fn init,
+	                                                         void *init_user_data, void **data,
+	                                                         duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_context_get_secret_by_name)(duckdb_v2_context_handle ctx, const char *name,
+	                                                        idx_t name_length, duckdb_v2_secret_handle *secret,
+	                                                        duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_context_get_state)(duckdb_v2_context_handle context, const char *key, idx_t key_length,
+	                                               bool *found, void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_context_lookup_secret)(duckdb_v2_context_handle ctx, const char *path,
+	                                                   idx_t path_length, const char *type, idx_t type_length,
+	                                                   duckdb_v2_secret_handle *secret, int64_t *score,
+	                                                   duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_context_remove_state)(duckdb_v2_context_handle context, const char *key,
+	                                                  idx_t key_length, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_context_state_profile_write)(duckdb_v2_context_state_profile_handle profile,
+	                                                         const char *text, idx_t text_length,
+	                                                         duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_context_state_set_profiling_callback)(
+	    duckdb_v2_context_state_handle state, duckdb_v2_context_state_profiling_callback_fn callback,
+	    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_context_state_set_query_begin_callback)(
+	    duckdb_v2_context_state_handle state, duckdb_v2_context_state_query_begin_callback_fn callback,
+	    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_context_state_set_query_end_callback)(
+	    duckdb_v2_context_state_handle state, duckdb_v2_context_state_query_end_callback_fn callback,
+	    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_context_state_set_transaction_begin_callback)(
+	    duckdb_v2_context_state_handle state, duckdb_v2_context_state_transaction_begin_callback_fn callback,
+	    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_context_state_set_transaction_commit_callback)(
+	    duckdb_v2_context_state_handle state, duckdb_v2_context_state_transaction_end_callback_fn callback,
+	    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_context_state_set_transaction_rollback_callback)(
+	    duckdb_v2_context_state_handle state, duckdb_v2_context_state_transaction_end_callback_fn callback,
+	    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_context_state_set_user_data)(duckdb_v2_context_state_handle state,
+	                                                         duckdb_v2_opaque *data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_crypto_cipher_create)(duckdb_v2_instance_handle instance,
+	                                                  DUCKDB_V2_CRYPTO_CIPHER cipher, DUCKDB_V2_CRYPTO_MODE mode,
+	                                                  const uint8_t *key, idx_t key_length,
+	                                                  duckdb_v2_crypto_cipher_handle *stream,
+	                                                  duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR (*duckdb_v2_crypto_cipher_destroy)(duckdb_v2_crypto_cipher_handle *stream);
-	DUCKDB_V2_ERROR(*duckdb_v2_crypto_cipher_finalize)
-	(duckdb_v2_crypto_cipher_handle stream, uint8_t *tag, idx_t tag_length, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_crypto_cipher_init)
-	(duckdb_v2_crypto_cipher_handle stream, const uint8_t *iv, idx_t iv_length, const uint8_t *aad, idx_t aad_length,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_crypto_cipher_update)
-	(duckdb_v2_crypto_cipher_handle stream, const uint8_t *in, idx_t in_length, uint8_t *out, idx_t out_capacity,
-	 idx_t *out_length, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_crypto_hash)
-	(duckdb_v2_instance_handle instance, DUCKDB_V2_CRYPTO_HASH_FUNCTION function, const uint8_t *data, idx_t length,
-	 uint8_t *digest, idx_t digest_capacity, idx_t *digest_length, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_crypto_hash_digest_size)
-	(DUCKDB_V2_CRYPTO_HASH_FUNCTION function, idx_t *size, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_crypto_hmac)
-	(duckdb_v2_instance_handle instance, DUCKDB_V2_CRYPTO_HASH_FUNCTION function, const uint8_t *key, idx_t key_length,
-	 const uint8_t *data, idx_t length, uint8_t *mac, idx_t mac_capacity, idx_t *mac_length,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_crypto_provider_create)
-	(duckdb_v2_factory_handle factory, duckdb_v2_crypto_provider_handle *provider, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_crypto_cipher_finalize)(duckdb_v2_crypto_cipher_handle stream, uint8_t *tag,
+	                                                    idx_t tag_length, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_crypto_cipher_init)(duckdb_v2_crypto_cipher_handle stream, const uint8_t *iv,
+	                                                idx_t iv_length, const uint8_t *aad, idx_t aad_length,
+	                                                duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_crypto_cipher_update)(duckdb_v2_crypto_cipher_handle stream, const uint8_t *in,
+	                                                  idx_t in_length, uint8_t *out, idx_t out_capacity,
+	                                                  idx_t *out_length, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_crypto_hash)(duckdb_v2_instance_handle instance,
+	                                         DUCKDB_V2_CRYPTO_HASH_FUNCTION function, const uint8_t *data, idx_t length,
+	                                         uint8_t *digest, idx_t digest_capacity, idx_t *digest_length,
+	                                         duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_crypto_hash_digest_size)(DUCKDB_V2_CRYPTO_HASH_FUNCTION function, idx_t *size,
+	                                                     duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_crypto_hmac)(duckdb_v2_instance_handle instance,
+	                                         DUCKDB_V2_CRYPTO_HASH_FUNCTION function, const uint8_t *key,
+	                                         idx_t key_length, const uint8_t *data, idx_t length, uint8_t *mac,
+	                                         idx_t mac_capacity, idx_t *mac_length, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_crypto_provider_create)(duckdb_v2_factory_handle factory,
+	                                                    duckdb_v2_crypto_provider_handle *provider,
+	                                                    duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR (*duckdb_v2_crypto_provider_destroy)(duckdb_v2_crypto_provider_handle *provider);
-	DUCKDB_V2_ERROR(*duckdb_v2_crypto_provider_set_cipher_create_callback)
-	(duckdb_v2_crypto_provider_handle provider, duckdb_v2_crypto_provider_cipher_create_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_crypto_provider_set_cipher_destroy_callback)
-	(duckdb_v2_crypto_provider_handle provider, duckdb_v2_crypto_provider_cipher_destroy_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_crypto_provider_set_cipher_finalize_callback)
-	(duckdb_v2_crypto_provider_handle provider, duckdb_v2_crypto_provider_cipher_finalize_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_crypto_provider_set_cipher_init_callback)
-	(duckdb_v2_crypto_provider_handle provider, duckdb_v2_crypto_provider_cipher_init_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_crypto_provider_set_cipher_update_callback)
-	(duckdb_v2_crypto_provider_handle provider, duckdb_v2_crypto_provider_cipher_update_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_crypto_provider_set_hash_callback)
-	(duckdb_v2_crypto_provider_handle provider, duckdb_v2_crypto_provider_hash_callback_fn callback,
-	 const DUCKDB_V2_CRYPTO_HASH_FUNCTION *functions, idx_t function_count, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_crypto_provider_set_hmac_callback)
-	(duckdb_v2_crypto_provider_handle provider, duckdb_v2_crypto_provider_hmac_callback_fn callback,
-	 const DUCKDB_V2_CRYPTO_HASH_FUNCTION *functions, idx_t function_count, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_crypto_provider_set_random_callback)
-	(duckdb_v2_crypto_provider_handle provider, duckdb_v2_crypto_provider_random_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_crypto_provider_set_user_data)
-	(duckdb_v2_crypto_provider_handle provider, duckdb_v2_opaque *data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_crypto_random_bytes)
-	(duckdb_v2_instance_handle instance, uint8_t *data, idx_t length, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_crypto_supports_hash)
-	(duckdb_v2_instance_handle instance, DUCKDB_V2_CRYPTO_HASH_FUNCTION function, bool *supported,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_crypto_supports_hmac)
-	(duckdb_v2_instance_handle instance, DUCKDB_V2_CRYPTO_HASH_FUNCTION function, bool *supported,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_extension_register_crypto_provider)
-	(duckdb_v2_extension_handle extension, duckdb_v2_crypto_provider_handle provider, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_extension_register_secret_function)
-	(duckdb_v2_extension_handle extension, duckdb_v2_secret_function_handle function, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_instance_get_object_cache)
-	(duckdb_v2_instance_handle instance, duckdb_v2_object_cache_handle *cache, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_instance_register_crypto_provider)
-	(duckdb_v2_instance_handle instance, duckdb_v2_crypto_provider_handle provider, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_object_cache_delete)
-	(duckdb_v2_object_cache_handle cache, const char *type, idx_t type_length, const char *key, idx_t key_length,
-	 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_crypto_provider_set_cipher_create_callback)(
+	    duckdb_v2_crypto_provider_handle provider, duckdb_v2_crypto_provider_cipher_create_callback_fn callback,
+	    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_crypto_provider_set_cipher_destroy_callback)(
+	    duckdb_v2_crypto_provider_handle provider, duckdb_v2_crypto_provider_cipher_destroy_callback_fn callback,
+	    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_crypto_provider_set_cipher_finalize_callback)(
+	    duckdb_v2_crypto_provider_handle provider, duckdb_v2_crypto_provider_cipher_finalize_callback_fn callback,
+	    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_crypto_provider_set_cipher_init_callback)(
+	    duckdb_v2_crypto_provider_handle provider, duckdb_v2_crypto_provider_cipher_init_callback_fn callback,
+	    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_crypto_provider_set_cipher_update_callback)(
+	    duckdb_v2_crypto_provider_handle provider, duckdb_v2_crypto_provider_cipher_update_callback_fn callback,
+	    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_crypto_provider_set_hash_callback)(duckdb_v2_crypto_provider_handle provider,
+	                                                               duckdb_v2_crypto_provider_hash_callback_fn callback,
+	                                                               const DUCKDB_V2_CRYPTO_HASH_FUNCTION *functions,
+	                                                               idx_t function_count,
+	                                                               duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_crypto_provider_set_hmac_callback)(duckdb_v2_crypto_provider_handle provider,
+	                                                               duckdb_v2_crypto_provider_hmac_callback_fn callback,
+	                                                               const DUCKDB_V2_CRYPTO_HASH_FUNCTION *functions,
+	                                                               idx_t function_count,
+	                                                               duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_crypto_provider_set_random_callback)(
+	    duckdb_v2_crypto_provider_handle provider, duckdb_v2_crypto_provider_random_callback_fn callback,
+	    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_crypto_provider_set_user_data)(duckdb_v2_crypto_provider_handle provider,
+	                                                           duckdb_v2_opaque *data,
+	                                                           duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_crypto_random_bytes)(duckdb_v2_instance_handle instance, uint8_t *data, idx_t length,
+	                                                 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_crypto_supports_hash)(duckdb_v2_instance_handle instance,
+	                                                  DUCKDB_V2_CRYPTO_HASH_FUNCTION function, bool *supported,
+	                                                  duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_crypto_supports_hmac)(duckdb_v2_instance_handle instance,
+	                                                  DUCKDB_V2_CRYPTO_HASH_FUNCTION function, bool *supported,
+	                                                  duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_extension_register_crypto_provider)(duckdb_v2_extension_handle extension,
+	                                                                duckdb_v2_crypto_provider_handle provider,
+	                                                                duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_extension_register_secret_function)(duckdb_v2_extension_handle extension,
+	                                                                duckdb_v2_secret_function_handle function,
+	                                                                duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_instance_get_object_cache)(duckdb_v2_instance_handle instance,
+	                                                       duckdb_v2_object_cache_handle *cache,
+	                                                       duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_instance_register_crypto_provider)(duckdb_v2_instance_handle instance,
+	                                                               duckdb_v2_crypto_provider_handle provider,
+	                                                               duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_object_cache_delete)(duckdb_v2_object_cache_handle cache, const char *type,
+	                                                 idx_t type_length, const char *key, idx_t key_length,
+	                                                 duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR (*duckdb_v2_object_cache_entry_destroy)(duckdb_v2_object_cache_entry_handle *entry);
-	DUCKDB_V2_ERROR(*duckdb_v2_object_cache_entry_get_data)
-	(duckdb_v2_object_cache_entry_handle entry, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_object_cache_get)
-	(duckdb_v2_object_cache_handle cache, const char *type, idx_t type_length, const char *key, idx_t key_length,
-	 duckdb_v2_object_cache_entry_handle *entry, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_object_cache_get_or_create)
-	(duckdb_v2_object_cache_handle cache, const char *type, idx_t type_length, const char *key, idx_t key_length,
-	 duckdb_v2_object_cache_create_callback_fn create, void *create_user_data,
-	 duckdb_v2_object_cache_entry_handle *entry, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_object_cache_put)
-	(duckdb_v2_object_cache_handle cache, const char *type, idx_t type_length, const char *key, idx_t key_length,
-	 duckdb_v2_opaque *data, idx_t size_bytes, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_secret_add_redacted_key)
-	(duckdb_v2_secret_handle secret, const char *key, idx_t key_length, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_secret_add_scope)
-	(duckdb_v2_secret_handle secret, const char *scope, idx_t scope_length, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_object_cache_entry_get_data)(duckdb_v2_object_cache_entry_handle entry, void **data,
+	                                                         duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_object_cache_get)(duckdb_v2_object_cache_handle cache, const char *type,
+	                                              idx_t type_length, const char *key, idx_t key_length,
+	                                              duckdb_v2_object_cache_entry_handle *entry,
+	                                              duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_object_cache_get_or_create)(duckdb_v2_object_cache_handle cache, const char *type,
+	                                                        idx_t type_length, const char *key, idx_t key_length,
+	                                                        duckdb_v2_object_cache_create_callback_fn create,
+	                                                        void *create_user_data,
+	                                                        duckdb_v2_object_cache_entry_handle *entry,
+	                                                        duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_object_cache_put)(duckdb_v2_object_cache_handle cache, const char *type,
+	                                              idx_t type_length, const char *key, idx_t key_length,
+	                                              duckdb_v2_opaque *data, idx_t size_bytes,
+	                                              duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_secret_add_redacted_key)(duckdb_v2_secret_handle secret, const char *key,
+	                                                     idx_t key_length, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_secret_add_scope)(duckdb_v2_secret_handle secret, const char *scope, idx_t scope_length,
+	                                              duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR (*duckdb_v2_secret_clear_scope)(duckdb_v2_secret_handle secret, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_secret_create)
-	(duckdb_v2_factory_handle factory, duckdb_v2_secret_handle *secret, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_secret_create)(duckdb_v2_factory_handle factory, duckdb_v2_secret_handle *secret,
+	                                           duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR (*duckdb_v2_secret_destroy)(duckdb_v2_secret_handle *secret);
-	DUCKDB_V2_ERROR(*duckdb_v2_secret_function_add_named_parameter)
-	(duckdb_v2_secret_function_handle function, const char *name, idx_t name_length, duckdb_v2_logical_type_handle type,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_secret_function_create)
-	(duckdb_v2_factory_handle factory, duckdb_v2_secret_function_handle *function, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_secret_function_add_named_parameter)(duckdb_v2_secret_function_handle function,
+	                                                                 const char *name, idx_t name_length,
+	                                                                 duckdb_v2_logical_type_handle type,
+	                                                                 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_secret_function_create)(duckdb_v2_factory_handle factory,
+	                                                    duckdb_v2_secret_function_handle *function,
+	                                                    duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR (*duckdb_v2_secret_function_destroy)(duckdb_v2_secret_function_handle *function);
-	DUCKDB_V2_ERROR(*duckdb_v2_secret_function_set_create_callback)
-	(duckdb_v2_secret_function_handle function, duckdb_v2_secret_create_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_secret_function_set_default)
-	(duckdb_v2_secret_function_handle function, bool is_default, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_secret_function_set_provider)
-	(duckdb_v2_secret_function_handle function, const char *provider, idx_t provider_length,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_secret_function_set_type)
-	(duckdb_v2_secret_function_handle function, const char *type, idx_t type_length, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_secret_function_set_user_data)
-	(duckdb_v2_secret_function_handle function, duckdb_v2_opaque *data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_secret_get_key)
-	(duckdb_v2_secret_handle secret, idx_t index, const char **key, idx_t *key_length,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_secret_get_key_count)
-	(duckdb_v2_secret_handle secret, idx_t *count, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_secret_get_property)
-	(duckdb_v2_secret_handle secret, DUCKDB_V2_SECRET_PROPERTY property, const char **value, idx_t *value_length,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_secret_get_scope)
-	(duckdb_v2_secret_handle secret, idx_t index, const char **scope, idx_t *scope_length,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_secret_get_scope_count)
-	(duckdb_v2_secret_handle secret, idx_t *count, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_secret_get_value)
-	(duckdb_v2_secret_handle secret, const char *key, idx_t key_length, duckdb_v2_value_handle *value,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_secret_is_key_redacted)
-	(duckdb_v2_secret_handle secret, const char *key, idx_t key_length, bool *redacted,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_secret_set_property)
-	(duckdb_v2_secret_handle secret, DUCKDB_V2_SECRET_PROPERTY property, const char *value, idx_t value_length,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_secret_set_value)
-	(duckdb_v2_secret_handle secret, const char *key, idx_t key_length, duckdb_v2_value_handle value,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_table_function_set_to_string_callback)
-	(duckdb_v2_table_function_handle function, duckdb_v2_table_function_to_string_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_table_function_to_string_get_bind_data)
-	(duckdb_v2_table_function_to_string_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_table_function_to_string_get_user_data)
-	(duckdb_v2_table_function_to_string_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_table_function_to_string_set)
-	(duckdb_v2_table_function_to_string_info_handle info, const char *key, idx_t key_length, const char *value,
-	 idx_t value_length, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_instance_open_shared)
-	(duckdb_v2_environment_handle env, const char *path, idx_t path_length, const char *const *option_names,
-	 const idx_t *option_names_lengths, const char *const *option_values, const idx_t *option_values_lengths,
-	 idx_t option_count, duckdb_v2_instance_init_callback_fn init, void *init_user_data,
-	 duckdb_v2_instance_handle *out_instance, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_connection_get_profiling_information)
-	(duckdb_v2_connection_handle conn, const char *format, idx_t format_length, duckdb_v2_text_sink_fn sink,
-	 void *user_data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_data_source_create)
-	(duckdb_v2_factory_handle factory, duckdb_v2_data_source_handle *source, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_secret_function_set_create_callback)(duckdb_v2_secret_function_handle function,
+	                                                                 duckdb_v2_secret_create_callback_fn callback,
+	                                                                 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_secret_function_set_default)(duckdb_v2_secret_function_handle function, bool is_default,
+	                                                         duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_secret_function_set_provider)(duckdb_v2_secret_function_handle function,
+	                                                          const char *provider, idx_t provider_length,
+	                                                          duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_secret_function_set_type)(duckdb_v2_secret_function_handle function, const char *type,
+	                                                      idx_t type_length, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_secret_function_set_user_data)(duckdb_v2_secret_function_handle function,
+	                                                           duckdb_v2_opaque *data,
+	                                                           duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_secret_get_key)(duckdb_v2_secret_handle secret, idx_t index, const char **key,
+	                                            idx_t *key_length, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_secret_get_key_count)(duckdb_v2_secret_handle secret, idx_t *count,
+	                                                  duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_secret_get_property)(duckdb_v2_secret_handle secret, DUCKDB_V2_SECRET_PROPERTY property,
+	                                                 const char **value, idx_t *value_length,
+	                                                 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_secret_get_scope)(duckdb_v2_secret_handle secret, idx_t index, const char **scope,
+	                                              idx_t *scope_length, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_secret_get_scope_count)(duckdb_v2_secret_handle secret, idx_t *count,
+	                                                    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_secret_get_value)(duckdb_v2_secret_handle secret, const char *key, idx_t key_length,
+	                                              duckdb_v2_value_handle *value, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_secret_is_key_redacted)(duckdb_v2_secret_handle secret, const char *key,
+	                                                    idx_t key_length, bool *redacted,
+	                                                    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_secret_set_property)(duckdb_v2_secret_handle secret, DUCKDB_V2_SECRET_PROPERTY property,
+	                                                 const char *value, idx_t value_length,
+	                                                 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_secret_set_value)(duckdb_v2_secret_handle secret, const char *key, idx_t key_length,
+	                                              duckdb_v2_value_handle value, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_table_function_set_to_string_callback)(
+	    duckdb_v2_table_function_handle function, duckdb_v2_table_function_to_string_callback_fn callback,
+	    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_table_function_to_string_get_bind_data)(
+	    duckdb_v2_table_function_to_string_info_handle info, void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_table_function_to_string_get_user_data)(
+	    duckdb_v2_table_function_to_string_info_handle info, void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_table_function_to_string_set)(duckdb_v2_table_function_to_string_info_handle info,
+	                                                          const char *key, idx_t key_length, const char *value,
+	                                                          idx_t value_length, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_instance_open_shared)(
+	    duckdb_v2_environment_handle env, const char *path, idx_t path_length, const char *const *option_names,
+	    const idx_t *option_names_lengths, const char *const *option_values, const idx_t *option_values_lengths,
+	    idx_t option_count, duckdb_v2_instance_init_callback_fn init, void *init_user_data,
+	    duckdb_v2_instance_handle *out_instance, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_connection_get_profiling_information)(duckdb_v2_connection_handle conn,
+	                                                                  const char *format, idx_t format_length,
+	                                                                  duckdb_v2_text_sink_fn sink, void *user_data,
+	                                                                  duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_data_source_create)(duckdb_v2_factory_handle factory,
+	                                                duckdb_v2_data_source_handle *source,
+	                                                duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR (*duckdb_v2_data_source_destroy)(duckdb_v2_data_source_handle *source);
-	DUCKDB_V2_ERROR(*duckdb_v2_data_source_set_claim_batch_callback)
-	(duckdb_v2_data_source_handle source, duckdb_v2_data_source_claim_batch_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_data_source_set_exec_callback)
-	(duckdb_v2_data_source_handle source, duckdb_v2_data_source_exec_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_data_source_set_init_global_callback)
-	(duckdb_v2_data_source_handle source, duckdb_v2_data_source_init_global_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_data_source_set_init_local_callback)
-	(duckdb_v2_data_source_handle source, duckdb_v2_data_source_init_local_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_data_source_set_metrics_callback)
-	(duckdb_v2_data_source_handle source, duckdb_v2_data_source_metrics_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_data_source_set_partition_data_callback)
-	(duckdb_v2_data_source_handle source, duckdb_v2_data_source_partition_data_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_data_source_set_progress_callback)
-	(duckdb_v2_data_source_handle source, duckdb_v2_data_source_progress_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_data_source_set_user_data)
-	(duckdb_v2_data_source_handle source, duckdb_v2_opaque *data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_operator_create)
-	(duckdb_v2_factory_handle factory, duckdb_v2_operator_handle *op, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_data_source_set_claim_batch_callback)(
+	    duckdb_v2_data_source_handle source, duckdb_v2_data_source_claim_batch_callback_fn callback,
+	    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_data_source_set_exec_callback)(duckdb_v2_data_source_handle source,
+	                                                           duckdb_v2_data_source_exec_callback_fn callback,
+	                                                           duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_data_source_set_init_global_callback)(
+	    duckdb_v2_data_source_handle source, duckdb_v2_data_source_init_global_callback_fn callback,
+	    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_data_source_set_init_local_callback)(
+	    duckdb_v2_data_source_handle source, duckdb_v2_data_source_init_local_callback_fn callback,
+	    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_data_source_set_metrics_callback)(duckdb_v2_data_source_handle source,
+	                                                              duckdb_v2_data_source_metrics_callback_fn callback,
+	                                                              duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_data_source_set_partition_data_callback)(
+	    duckdb_v2_data_source_handle source, duckdb_v2_data_source_partition_data_callback_fn callback,
+	    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_data_source_set_progress_callback)(duckdb_v2_data_source_handle source,
+	                                                               duckdb_v2_data_source_progress_callback_fn callback,
+	                                                               duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_data_source_set_user_data)(duckdb_v2_data_source_handle source, duckdb_v2_opaque *data,
+	                                                       duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_operator_create)(duckdb_v2_factory_handle factory, duckdb_v2_operator_handle *op,
+	                                             duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR (*duckdb_v2_operator_destroy)(duckdb_v2_operator_handle *op);
-	DUCKDB_V2_ERROR(*duckdb_v2_operator_execute_get_bind_data)
-	(duckdb_v2_operator_execute_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_operator_execute_get_global_state)
-	(duckdb_v2_operator_execute_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_operator_execute_get_input_chunk)
-	(duckdb_v2_operator_execute_info_handle info, duckdb_v2_data_chunk_handle *chunk, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_operator_execute_get_local_state)
-	(duckdb_v2_operator_execute_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_operator_execute_get_output_chunk)
-	(duckdb_v2_operator_execute_info_handle info, duckdb_v2_data_chunk_handle *chunk, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_operator_execute_get_user_data)
-	(duckdb_v2_operator_execute_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_operator_execute_set_result)
-	(duckdb_v2_operator_execute_info_handle info, DUCKDB_V2_OPERATOR_RESULT result, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_operator_finalize_get_bind_data)
-	(duckdb_v2_operator_finalize_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_operator_finalize_get_global_state)
-	(duckdb_v2_operator_finalize_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_operator_finalize_get_local_state)
-	(duckdb_v2_operator_finalize_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_operator_finalize_get_output_chunk)
-	(duckdb_v2_operator_finalize_info_handle info, duckdb_v2_data_chunk_handle *chunk,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_operator_finalize_get_user_data)
-	(duckdb_v2_operator_finalize_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_operator_finalize_set_have_more_output)
-	(duckdb_v2_operator_finalize_info_handle info, bool have_more_output, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_operator_init_global_get_bind_data)
-	(duckdb_v2_operator_init_global_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_operator_init_global_get_user_data)
-	(duckdb_v2_operator_init_global_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_operator_init_global_set_global_state)
-	(duckdb_v2_operator_init_global_info_handle info, duckdb_v2_opaque *data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_operator_init_global_set_max_threads)
-	(duckdb_v2_operator_init_global_info_handle info, idx_t max_threads, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_operator_init_local_get_bind_data)
-	(duckdb_v2_operator_init_local_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_operator_init_local_get_global_state)
-	(duckdb_v2_operator_init_local_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_operator_init_local_get_user_data)
-	(duckdb_v2_operator_init_local_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_operator_init_local_set_local_state)
-	(duckdb_v2_operator_init_local_info_handle info, duckdb_v2_opaque *data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_operator_set_execute_callback)
-	(duckdb_v2_operator_handle op, duckdb_v2_operator_execute_callback_fn callback, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_operator_set_finalize_callback)
-	(duckdb_v2_operator_handle op, duckdb_v2_operator_finalize_callback_fn callback, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_operator_set_init_global_callback)
-	(duckdb_v2_operator_handle op, duckdb_v2_operator_init_global_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_operator_set_init_local_callback)
-	(duckdb_v2_operator_handle op, duckdb_v2_operator_init_local_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_operator_set_user_data)
-	(duckdb_v2_operator_handle op, duckdb_v2_opaque *data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_table_function_bind_get_input_column_count)
-	(duckdb_v2_table_function_bind_info_handle info, idx_t *count, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_table_function_bind_get_input_column_name)
-	(duckdb_v2_table_function_bind_info_handle info, idx_t index, const char **name, idx_t *name_length,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_table_function_bind_get_input_column_type)
-	(duckdb_v2_table_function_bind_info_handle info, idx_t index, duckdb_v2_logical_type_handle *type,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_table_function_set_data_source)
-	(duckdb_v2_table_function_handle function, duckdb_v2_data_source_handle data_source,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_table_function_set_operator)
-	(duckdb_v2_table_function_handle function, duckdb_v2_operator_handle op, DUCKDB_V2_TABLE_OPERATOR_INPUT input,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_value_variant_to_value)
-	(duckdb_v2_value_handle value, duckdb_v2_value_handle *out_value, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_connection_create_in_transaction)
-	(duckdb_v2_context_handle ctx, duckdb_v2_connection_handle *out_conn, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_copy_from_set_data_source)
-	(duckdb_v2_copy_function_handle function, duckdb_v2_data_source_handle data_source,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_attach_set_default_schema)
-	(duckdb_v2_vcatalog_attach_info_handle info, const char *name, idx_t name_length, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_entry_get_column_count)
-	(duckdb_v2_vcatalog_entry_handle entry, idx_t *count, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_entry_get_column_name)
-	(duckdb_v2_vcatalog_entry_handle entry, idx_t index, const char **name, idx_t *name_length,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_entry_get_column_type)
-	(duckdb_v2_vcatalog_entry_handle entry, idx_t index, duckdb_v2_logical_type_handle *type,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_entry_is_column_not_null)
-	(duckdb_v2_vcatalog_entry_handle entry, idx_t index, bool *not_null, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_table_builder_set_column_not_null)
-	(duckdb_v2_vcatalog_table_builder_handle builder, idx_t index, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_context_interrupt_check)
-	(duckdb_v2_context_handle context, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_data_source_exec_add_task)
-	(duckdb_v2_data_source_exec_info_handle info, duckdb_v2_data_source_task_callback_fn task, duckdb_v2_opaque *data,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_data_source_exec_set_result)
-	(duckdb_v2_data_source_exec_info_handle info, DUCKDB_V2_DATA_SOURCE_RESULT result,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_scalar_function_bind_replace_call)
-	(duckdb_v2_scalar_function_bind_info_handle info, const char *name, idx_t name_length, const idx_t *arg_indices,
-	 idx_t arg_count, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_scalar_function_bind_set_argument_monotonicity)
-	(duckdb_v2_scalar_function_bind_info_handle info, idx_t index, DUCKDB_V2_FUNCTION_MONOTONICITY monotonicity,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_scalar_function_bind_set_property)
-	(duckdb_v2_scalar_function_bind_info_handle info, DUCKDB_V2_FUNCTION_PROPERTY_KEY key,
-	 DUCKDB_V2_FUNCTION_PROPERTY_VALUE value, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_scalar_function_set_argument_monotonicity)
-	(duckdb_v2_scalar_function_handle function, idx_t index, DUCKDB_V2_FUNCTION_MONOTONICITY monotonicity,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_scalar_function_stats_propagate_monotone_bounds)
-	(duckdb_v2_scalar_function_stats_info_handle info, bool *propagated, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_table_function_set_property)
-	(duckdb_v2_table_function_handle function, DUCKDB_V2_FUNCTION_PROPERTY_KEY key,
-	 DUCKDB_V2_FUNCTION_PROPERTY_VALUE value, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_cast_function_set_function)
-	(duckdb_v2_cast_function_handle function, duckdb_v2_scalar_function_handle scalar_function,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_cast_function_set_try_function)
-	(duckdb_v2_cast_function_handle function, duckdb_v2_scalar_function_handle scalar_function,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_cast_get_implicit_cast_cost)
-	(duckdb_v2_factory_handle factory, duckdb_v2_logical_type_handle source_type,
-	 duckdb_v2_logical_type_handle target_type, int64_t *cost, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_copy_to_set_file_size_callback)
-	(duckdb_v2_copy_function_handle function, duckdb_v2_copy_to_file_size_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_copy_to_statistics_set_extra_info)
-	(duckdb_v2_copy_to_statistics_info_handle info, const char *name, idx_t name_length, idx_t value,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_copy_to_statistics_set_footer_size)
-	(duckdb_v2_copy_to_statistics_info_handle info, idx_t footer_size_bytes, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_file_listing_as_view)
-	(duckdb_v2_file_listing_handle listing, duckdb_v2_file_listing_view_handle *view, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_file_listing_create)
-	(duckdb_v2_file_listing_handle *listing, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_file_metadata_as_view)
-	(duckdb_v2_file_metadata_handle metadata, duckdb_v2_file_metadata_view_handle *view,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_entry_get_kind)
-	(duckdb_v2_vcatalog_entry_handle entry, DUCKDB_V2_VCATALOG_ENTRY_KIND *kind, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_scan_create)
-	(duckdb_v2_vcatalog_database_handle database, duckdb_v2_table_function_handle function,
-	 duckdb_v2_vcatalog_scan_handle *scan, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_operator_execute_get_bind_data)(duckdb_v2_operator_execute_info_handle info,
+	                                                            void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_operator_execute_get_global_state)(duckdb_v2_operator_execute_info_handle info,
+	                                                               void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_operator_execute_get_input_chunk)(duckdb_v2_operator_execute_info_handle info,
+	                                                              duckdb_v2_data_chunk_handle *chunk,
+	                                                              duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_operator_execute_get_local_state)(duckdb_v2_operator_execute_info_handle info,
+	                                                              void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_operator_execute_get_output_chunk)(duckdb_v2_operator_execute_info_handle info,
+	                                                               duckdb_v2_data_chunk_handle *chunk,
+	                                                               duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_operator_execute_get_user_data)(duckdb_v2_operator_execute_info_handle info,
+	                                                            void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_operator_execute_set_result)(duckdb_v2_operator_execute_info_handle info,
+	                                                         DUCKDB_V2_OPERATOR_RESULT result,
+	                                                         duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_operator_finalize_get_bind_data)(duckdb_v2_operator_finalize_info_handle info,
+	                                                             void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_operator_finalize_get_global_state)(duckdb_v2_operator_finalize_info_handle info,
+	                                                                void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_operator_finalize_get_local_state)(duckdb_v2_operator_finalize_info_handle info,
+	                                                               void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_operator_finalize_get_output_chunk)(duckdb_v2_operator_finalize_info_handle info,
+	                                                                duckdb_v2_data_chunk_handle *chunk,
+	                                                                duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_operator_finalize_get_user_data)(duckdb_v2_operator_finalize_info_handle info,
+	                                                             void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_operator_finalize_set_have_more_output)(duckdb_v2_operator_finalize_info_handle info,
+	                                                                    bool have_more_output,
+	                                                                    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_operator_init_global_get_bind_data)(duckdb_v2_operator_init_global_info_handle info,
+	                                                                void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_operator_init_global_get_user_data)(duckdb_v2_operator_init_global_info_handle info,
+	                                                                void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_operator_init_global_set_global_state)(duckdb_v2_operator_init_global_info_handle info,
+	                                                                   duckdb_v2_opaque *data,
+	                                                                   duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_operator_init_global_set_max_threads)(duckdb_v2_operator_init_global_info_handle info,
+	                                                                  idx_t max_threads,
+	                                                                  duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_operator_init_local_get_bind_data)(duckdb_v2_operator_init_local_info_handle info,
+	                                                               void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_operator_init_local_get_global_state)(duckdb_v2_operator_init_local_info_handle info,
+	                                                                  void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_operator_init_local_get_user_data)(duckdb_v2_operator_init_local_info_handle info,
+	                                                               void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_operator_init_local_set_local_state)(duckdb_v2_operator_init_local_info_handle info,
+	                                                                 duckdb_v2_opaque *data,
+	                                                                 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_operator_set_execute_callback)(duckdb_v2_operator_handle op,
+	                                                           duckdb_v2_operator_execute_callback_fn callback,
+	                                                           duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_operator_set_finalize_callback)(duckdb_v2_operator_handle op,
+	                                                            duckdb_v2_operator_finalize_callback_fn callback,
+	                                                            duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_operator_set_init_global_callback)(duckdb_v2_operator_handle op,
+	                                                               duckdb_v2_operator_init_global_callback_fn callback,
+	                                                               duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_operator_set_init_local_callback)(duckdb_v2_operator_handle op,
+	                                                              duckdb_v2_operator_init_local_callback_fn callback,
+	                                                              duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_operator_set_user_data)(duckdb_v2_operator_handle op, duckdb_v2_opaque *data,
+	                                                    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_table_function_bind_get_input_column_count)(
+	    duckdb_v2_table_function_bind_info_handle info, idx_t *count, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_table_function_bind_get_input_column_name)(
+	    duckdb_v2_table_function_bind_info_handle info, idx_t index, const char **name, idx_t *name_length,
+	    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_table_function_bind_get_input_column_type)(
+	    duckdb_v2_table_function_bind_info_handle info, idx_t index, duckdb_v2_logical_type_handle *type,
+	    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_table_function_set_data_source)(duckdb_v2_table_function_handle function,
+	                                                            duckdb_v2_data_source_handle data_source,
+	                                                            duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_table_function_set_operator)(duckdb_v2_table_function_handle function,
+	                                                         duckdb_v2_operator_handle op,
+	                                                         DUCKDB_V2_TABLE_OPERATOR_INPUT input,
+	                                                         duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_value_variant_to_value)(duckdb_v2_value_handle value, duckdb_v2_value_handle *out_value,
+	                                                    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_connection_create_in_transaction)(duckdb_v2_context_handle ctx,
+	                                                              duckdb_v2_connection_handle *out_conn,
+	                                                              duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_copy_from_set_data_source)(duckdb_v2_copy_function_handle function,
+	                                                       duckdb_v2_data_source_handle data_source,
+	                                                       duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_attach_set_default_schema)(duckdb_v2_vcatalog_attach_info_handle info,
+	                                                                const char *name, idx_t name_length,
+	                                                                duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_entry_get_column_count)(duckdb_v2_vcatalog_entry_handle entry, idx_t *count,
+	                                                             duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_entry_get_column_name)(duckdb_v2_vcatalog_entry_handle entry, idx_t index,
+	                                                            const char **name, idx_t *name_length,
+	                                                            duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_entry_get_column_type)(duckdb_v2_vcatalog_entry_handle entry, idx_t index,
+	                                                            duckdb_v2_logical_type_handle *type,
+	                                                            duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_entry_is_column_not_null)(duckdb_v2_vcatalog_entry_handle entry, idx_t index,
+	                                                               bool *not_null, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_table_builder_set_column_not_null)(
+	    duckdb_v2_vcatalog_table_builder_handle builder, idx_t index, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_context_interrupt_check)(duckdb_v2_context_handle context,
+	                                                     duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_data_source_exec_add_task)(duckdb_v2_data_source_exec_info_handle info,
+	                                                       duckdb_v2_data_source_task_callback_fn task,
+	                                                       duckdb_v2_opaque *data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_data_source_exec_set_result)(duckdb_v2_data_source_exec_info_handle info,
+	                                                         DUCKDB_V2_DATA_SOURCE_RESULT result,
+	                                                         duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_scalar_function_bind_replace_call)(duckdb_v2_scalar_function_bind_info_handle info,
+	                                                               const char *name, idx_t name_length,
+	                                                               const idx_t *arg_indices, idx_t arg_count,
+	                                                               duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_scalar_function_bind_set_argument_monotonicity)(
+	    duckdb_v2_scalar_function_bind_info_handle info, idx_t index, DUCKDB_V2_FUNCTION_MONOTONICITY monotonicity,
+	    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_scalar_function_bind_set_property)(duckdb_v2_scalar_function_bind_info_handle info,
+	                                                               DUCKDB_V2_FUNCTION_PROPERTY_KEY key,
+	                                                               DUCKDB_V2_FUNCTION_PROPERTY_VALUE value,
+	                                                               duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_scalar_function_set_argument_monotonicity)(duckdb_v2_scalar_function_handle function,
+	                                                                       idx_t index,
+	                                                                       DUCKDB_V2_FUNCTION_MONOTONICITY monotonicity,
+	                                                                       duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_scalar_function_stats_propagate_monotone_bounds)(
+	    duckdb_v2_scalar_function_stats_info_handle info, bool *propagated, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_table_function_set_property)(duckdb_v2_table_function_handle function,
+	                                                         DUCKDB_V2_FUNCTION_PROPERTY_KEY key,
+	                                                         DUCKDB_V2_FUNCTION_PROPERTY_VALUE value,
+	                                                         duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_cast_function_set_function)(duckdb_v2_cast_function_handle function,
+	                                                        duckdb_v2_scalar_function_handle scalar_function,
+	                                                        duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_cast_function_set_try_function)(duckdb_v2_cast_function_handle function,
+	                                                            duckdb_v2_scalar_function_handle scalar_function,
+	                                                            duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_cast_get_implicit_cast_cost)(duckdb_v2_factory_handle factory,
+	                                                         duckdb_v2_logical_type_handle source_type,
+	                                                         duckdb_v2_logical_type_handle target_type, int64_t *cost,
+	                                                         duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_copy_to_set_file_size_callback)(duckdb_v2_copy_function_handle function,
+	                                                            duckdb_v2_copy_to_file_size_callback_fn callback,
+	                                                            duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_copy_to_statistics_set_extra_info)(duckdb_v2_copy_to_statistics_info_handle info,
+	                                                               const char *name, idx_t name_length, idx_t value,
+	                                                               duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_copy_to_statistics_set_footer_size)(duckdb_v2_copy_to_statistics_info_handle info,
+	                                                                idx_t footer_size_bytes,
+	                                                                duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_file_listing_as_view)(duckdb_v2_file_listing_handle listing,
+	                                                  duckdb_v2_file_listing_view_handle *view,
+	                                                  duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_file_listing_create)(duckdb_v2_file_listing_handle *listing,
+	                                                 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_file_metadata_as_view)(duckdb_v2_file_metadata_handle metadata,
+	                                                   duckdb_v2_file_metadata_view_handle *view,
+	                                                   duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_entry_get_kind)(duckdb_v2_vcatalog_entry_handle entry,
+	                                                     DUCKDB_V2_VCATALOG_ENTRY_KIND *kind,
+	                                                     duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_scan_create)(duckdb_v2_vcatalog_database_handle database,
+	                                                  duckdb_v2_table_function_handle function,
+	                                                  duckdb_v2_vcatalog_scan_handle *scan,
+	                                                  duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_scan_destroy)(duckdb_v2_vcatalog_scan_handle *scan);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_scan_set_bind_callback)
-	(duckdb_v2_vcatalog_scan_handle scan, duckdb_v2_vcatalog_table_scan_bind_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_table_builder_add_constraint)
-	(duckdb_v2_vcatalog_table_builder_handle builder, const char *sql, idx_t sql_length,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_table_builder_set_column_comment)
-	(duckdb_v2_vcatalog_table_builder_handle builder, idx_t index, const char *comment, idx_t comment_length,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_table_builder_set_column_default)
-	(duckdb_v2_vcatalog_table_builder_handle builder, idx_t index, const char *sql, idx_t sql_length,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_table_builder_set_comment)
-	(duckdb_v2_vcatalog_table_builder_handle builder, const char *comment, idx_t comment_length,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_table_builder_set_scan)
-	(duckdb_v2_vcatalog_table_builder_handle builder, duckdb_v2_vcatalog_scan_handle scan,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_table_list_get_kind)
-	(duckdb_v2_vcatalog_table_list_info_handle info, DUCKDB_V2_VCATALOG_ENTRY_KIND *kind,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_transaction_begin_is_auto_commit)
-	(duckdb_v2_vcatalog_transaction_begin_info_handle info, bool *auto_commit, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_transaction_get_state)
-	(duckdb_v2_vcatalog_transaction_handle transaction, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_view_builder_set_comment)
-	(duckdb_v2_vcatalog_view_builder_handle builder, const char *comment, idx_t comment_length,
-	 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_scan_set_bind_callback)(
+	    duckdb_v2_vcatalog_scan_handle scan, duckdb_v2_vcatalog_table_scan_bind_callback_fn callback,
+	    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_table_builder_add_constraint)(duckdb_v2_vcatalog_table_builder_handle builder,
+	                                                                   const char *sql, idx_t sql_length,
+	                                                                   duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_table_builder_set_column_comment)(
+	    duckdb_v2_vcatalog_table_builder_handle builder, idx_t index, const char *comment, idx_t comment_length,
+	    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_table_builder_set_column_default)(
+	    duckdb_v2_vcatalog_table_builder_handle builder, idx_t index, const char *sql, idx_t sql_length,
+	    duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_table_builder_set_comment)(duckdb_v2_vcatalog_table_builder_handle builder,
+	                                                                const char *comment, idx_t comment_length,
+	                                                                duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_table_builder_set_scan)(duckdb_v2_vcatalog_table_builder_handle builder,
+	                                                             duckdb_v2_vcatalog_scan_handle scan,
+	                                                             duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_table_list_get_kind)(duckdb_v2_vcatalog_table_list_info_handle info,
+	                                                          DUCKDB_V2_VCATALOG_ENTRY_KIND *kind,
+	                                                          duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_transaction_begin_is_auto_commit)(
+	    duckdb_v2_vcatalog_transaction_begin_info_handle info, bool *auto_commit, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_transaction_get_state)(duckdb_v2_vcatalog_transaction_handle transaction,
+	                                                            void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_vcatalog_view_builder_set_comment)(duckdb_v2_vcatalog_view_builder_handle builder,
+	                                                               const char *comment, idx_t comment_length,
+	                                                               duckdb_v2_error_info_handle *err);
 #endif
 	// capigen:end appended
 } duckdb_ext_api_v2;
@@ -5167,8 +5394,8 @@ typedef struct {
 	DUCKDB_EXTENSION_EXTERN_C_GUARD_OPEN DUCKDB_CAPI_ENTRY_VISIBILITY DUCKDB_EXTENSION_API void DUCKDB_EXTENSION_GLUE( \
 	    DUCKDB_EXTENSION_NAME, _init_c_api_v2)(struct duckdb_v2_extension_input * input) {                             \
 		DUCKDB_EXTENSION_API_INIT(input, DUCKDB_EXTENSION_API_VERSION_STRING);                                         \
-		DUCKDB_EXTENSION_GLUE(DUCKDB_EXTENSION_NAME, _init_c_api_v2_internal)                                          \
-		(input->extension, input->context, input->err);                                                                \
+		DUCKDB_EXTENSION_GLUE(DUCKDB_EXTENSION_NAME, _init_c_api_v2_internal)(input->extension, input->context,        \
+		                                                                      input->err);                             \
 	}                                                                                                                  \
 	DUCKDB_EXTENSION_EXTERN_C_GUARD_CLOSE static void DUCKDB_EXTENSION_GLUE(DUCKDB_EXTENSION_NAME,                     \
 	                                                                        _init_c_api_v2_internal)

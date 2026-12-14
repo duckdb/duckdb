@@ -642,8 +642,8 @@ public:
 	                  aggregate_window_batch_t window = nullptr, aggregate_serialize_t serialize = nullptr,
 	                  aggregate_deserialize_t deserialize = nullptr)
 	    : AggregateFunction(Identifier(), arguments, return_type, state_size, initialize, update, combine, finalize,
-	                        null_handling, cluster_update_p, bind, destructor, statistics, window, serialize,
-	                        deserialize) {
+		                    null_handling, cluster_update_p, bind, destructor, statistics, window, serialize,
+		                    deserialize) {
 	}
 
 	AggregateFunction(const vector<LogicalType> &arguments, const LogicalType &return_type, aggregate_size_t state_size,
@@ -653,8 +653,8 @@ public:
 	                  aggregate_statistics_t statistics = nullptr, aggregate_window_batch_t window = nullptr,
 	                  aggregate_serialize_t serialize = nullptr, aggregate_deserialize_t deserialize = nullptr)
 	    : AggregateFunction(Identifier(), arguments, return_type, state_size, initialize, update, combine, finalize,
-	                        FunctionNullHandling::DEFAULT_NULL_HANDLING, cluster_update_p, bind, destructor, statistics,
-	                        window, serialize, deserialize) {
+		                    FunctionNullHandling::DEFAULT_NULL_HANDLING, cluster_update_p, bind, destructor, statistics,
+		                    window, serialize, deserialize) {
 	}
 
 	// Window constructor

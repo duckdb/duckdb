@@ -112,7 +112,7 @@ ScalarFunctionSet SwitchFun::GetFunctions() {
 	vector<pair<vector<pair<Identifier, LogicalType>>, bind_scalar_function_t>> function_variations = {
 	    {{{"key", key_type}, {"map", LogicalType::MAP(key_type, val_type)}}, SwitchBindReturnType<1>},
 	    {{{"key", key_type}, {"map", LogicalType::MAP(key_type, val_type)}, {"value", val_type}},
-	     SwitchBindReturnType<1>},
+		 SwitchBindReturnType<1>},
 	    {{{"map", LogicalType::MAP(key_type, val_type)}, {"value", val_type}}, SwitchBindReturnType<0>},
 	    {{{"map", LogicalType::MAP(key_type, val_type)}}, SwitchBindReturnType<0>}};
 

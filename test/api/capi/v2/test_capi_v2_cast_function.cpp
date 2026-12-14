@@ -236,7 +236,7 @@ void RegisterTemperatureCasts(duckdb_v2_connection_handle conn, duckdb_v2_logica
                               duckdb_v2_logical_type_handle varchar, int64_t cost) {
 	auto to_varchar =
 	    MakeCastFunction(conn, temperature, varchar, -1, MakeCast(conn, temperature, varchar, TempToVarchar),
-	                     MakeCast(conn, temperature, varchar, TryTempToVarchar));
+		                 MakeCast(conn, temperature, varchar, TryTempToVarchar));
 	REQUIRE(duckdb_v2_connection_register_cast_function(conn, to_varchar, nullptr) == DUCKDB_V2_ERROR_NONE);
 	REQUIRE(duckdb_v2_cast_function_destroy(&to_varchar) == DUCKDB_V2_ERROR_NONE);
 	REQUIRE(to_varchar == nullptr);

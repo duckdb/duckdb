@@ -175,7 +175,7 @@ private:
 				auto distance = common_exponent - value.exponent;
 				return distance > std::numeric_limits<double>::digits
 				           ? 0.0
-				           : std::ldexp(value.significand, -static_cast<int>(distance));
+						   : std::ldexp(value.significand, -static_cast<int>(distance));
 			};
 			Product result(scale(*this) + (operation == Operation::SUBTRACT ? -scale(other) : scale(other)));
 			if (result.significand != 0) {

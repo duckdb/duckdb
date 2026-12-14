@@ -205,7 +205,7 @@ struct BignumDecimalScaleInput {
 	      source_scale(source_scale_p), target_width(target_width_p), target_scale(target_scale_p),
 	      fallback(DefaultCasts::WideDecimalCastContext(parameters)),
 	      rescale_state((parameters.local_state ? parameters.local_state->Cast<WideDecimalCastState>() : fallback)
-	                        .GetRescaleState()) {
+		                    .GetRescaleState()) {
 		const auto source_integer_digits = source_width - source_scale;
 		const auto target_integer_digits = target_width - target_scale;
 		// Scaling down can round into an extra integer digit.

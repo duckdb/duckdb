@@ -31,14 +31,14 @@ static inline void CalendarAddHour(Calendar *calendar, int64_t interval_hour) {
 		while (interval_hour > 0) {
 			calendar->Add(CAL_HOUR, interval_hour > NumericLimits<int32_t>::Maximum()
 			                            ? NumericLimits<int32_t>::Maximum()
-			                            : static_cast<int32_t>(interval_hour));
+										: static_cast<int32_t>(interval_hour));
 			interval_hour -= NumericLimits<int32_t>::Maximum();
 		}
 	} else {
 		while (interval_hour < 0) {
 			calendar->Add(CAL_HOUR, interval_hour < NumericLimits<int32_t>::Minimum()
 			                            ? NumericLimits<int32_t>::Minimum()
-			                            : static_cast<int32_t>(interval_hour));
+										: static_cast<int32_t>(interval_hour));
 			interval_hour -= NumericLimits<int32_t>::Minimum();
 		}
 	}

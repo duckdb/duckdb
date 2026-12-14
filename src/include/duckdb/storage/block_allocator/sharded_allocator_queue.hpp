@@ -26,8 +26,7 @@ class ShardedAllocatorQueue {
 public:
 	struct alignas(64) Shard {
 		bool Enqueue(T value) {
-			return EnqueueInternal(
-			    1, [&] { return q.enqueue(value); }, [&] { return EnqueueOverflow(&value, 1); });
+			return EnqueueInternal(1, [&] { return q.enqueue(value); }, [&] { return EnqueueOverflow(&value, 1); });
 		}
 		template <class ITERATOR>
 		bool EnqueueBulk(ITERATOR begin, idx_t size) {

@@ -1096,7 +1096,7 @@ TEST_CASE("V2: TYPE value round-trips a composite type", "[capi_v2][value][type_
 	std::vector<const char *> names = {"a", "b"};
 	auto t =
 	    MakeType(fx.factory, "struct", &names,
-	             {MakeTypeValue(fx.factory, list_type), MakeTypeValue(fx.factory, DUCKDB_V2_LOGICAL_TYPE_ID_VARCHAR)});
+		         {MakeTypeValue(fx.factory, list_type), MakeTypeValue(fx.factory, DUCKDB_V2_LOGICAL_TYPE_ID_VARCHAR)});
 	duckdb_v2_logical_type_destroy(&list_type);
 
 	duckdb_v2_value_handle v = nullptr;
@@ -1341,7 +1341,7 @@ TEST_CASE("V2: LIST round-trips elements and NULLs", "[capi_v2][value][composite
 	EnvFixture fx;
 	auto list =
 	    V2Build({V2I32(fx.factory, 1), V2NullOf(fx.factory, DUCKDB_V2_LOGICAL_TYPE_ID_INTEGER), V2I32(fx.factory, 3)},
-	            ListCall(fx.factory));
+		        ListCall(fx.factory));
 	REQUIRE(V2ChildCount(list) == 3);
 	REQUIRE(V2TypeOf(list) == "INTEGER[]");
 	REQUIRE(V2ChildText(list, 0) == "1");

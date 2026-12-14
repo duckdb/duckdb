@@ -92,7 +92,7 @@ TEST_CASE("Test WAL add column entry with a type that no column can have", "[sto
 	TestReplayInvalidAlterInfo(
 	    "wal_add_column_literal_type",
 	    make_uniq<AddColumnInfo>(data, ColumnDefinition(Identifier("c"), LogicalType(LogicalTypeId::INTEGER_LITERAL)),
-	                             false, AddColumnConstraints()),
+		                         false, AddColumnConstraints()),
 	    "add column entry with a type that no column can have");
 	TestReplayInvalidAlterInfo(
 	    "wal_add_column_list_of_literal_type",

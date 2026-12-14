@@ -65,7 +65,7 @@ public:
 	TopKeyFilterState(ExecutionContext &context, const PhysicalTopKeyFilter &op)
 	    : op(op), executor(context.client),
 	      selector(context.client, BufferManager::GetBufferManager(context.client).GetBufferAllocator(), op.orders,
-	               op.not_distinct_from),
+		           op.not_distinct_from),
 	      seen(SEEN_HASH_SLOTS, 0), hashes(LogicalType::HASH), pass_sel(STANDARD_VECTOR_SIZE),
 	      candidate_sel(STANDARD_VECTOR_SIZE), new_sel(STANDARD_VECTOR_SIZE) {
 		vector<LogicalType> key_types;
@@ -242,7 +242,7 @@ OperatorResultType PhysicalTopKeyFilter::Execute(ExecutionContext &context, Data
 		// input (the aggregate may depend on it)
 		pass_count =
 		    state.selector.Select(state.key_chunk, state.selector.BoundaryValues(), nullptr, count,
-		                          TopNBoundaryTies::INCLUDE, TopNBoundaryRowOrder::INPUT_ORDER, state.pass_sel);
+			                      TopNBoundaryTies::INCLUDE, TopNBoundaryRowOrder::INPUT_ORDER, state.pass_sel);
 		if (!dynamic_filter && !warming_up) {
 			// without a dynamic filter in the scans this operator sees every row: if too many of them pass, the
 			// filter costs more than the aggregate saves. Passing every row is always correct. Every compared chunk

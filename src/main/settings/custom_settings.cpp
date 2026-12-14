@@ -1249,7 +1249,7 @@ void LogQueryPathSetting::OnSet(SettingCallbackInfo &info, Value &input) {
 	} else {
 		client_data.log_query_writer =
 		    make_uniq<BufferedFileWriter>(FileSystem::GetFileSystem(*info.context), info.context->GetContext(), path,
-		                                  BufferedFileWriter::DEFAULT_OPEN_FLAGS);
+			                              BufferedFileWriter::DEFAULT_OPEN_FLAGS);
 	}
 }
 

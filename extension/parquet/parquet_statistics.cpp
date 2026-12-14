@@ -631,10 +631,10 @@ unique_ptr<BaseStatistics> ParquetStatisticsUtils::TransformParquetStatistics(
 		const bool use_deprecated = CanUseDeprecatedMinMax(schema, parquet_stats);
 		const bool has_min_stats =
 		    TryGetStringStats(parquet_stats.min_value, parquet_stats.__isset.min_value, parquet_stats.min,
-		                      use_deprecated && parquet_stats.__isset.min, is_varchar, min_stats_type, min_stats);
+			                  use_deprecated && parquet_stats.__isset.min, is_varchar, min_stats_type, min_stats);
 		const bool has_max_stats =
 		    TryGetStringStats(parquet_stats.max_value, parquet_stats.__isset.max_value, parquet_stats.max,
-		                      use_deprecated && parquet_stats.__isset.max, is_varchar, max_stats_type, max_stats);
+			                  use_deprecated && parquet_stats.__isset.max, is_varchar, max_stats_type, max_stats);
 		if (has_min_stats && has_max_stats && min_stats_type == StringStatsType::EXACT_STATS &&
 		    max_stats_type == StringStatsType::EXACT_STATS && min_stats == max_stats) {
 			auto constant_stats = StringStats::CreateEmpty(type);

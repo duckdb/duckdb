@@ -118,7 +118,7 @@ bool BoundAggregateExpression::Equals(const BaseExpression &other_p) const {
 bool BoundAggregateExpression::PropagatesNullValues() const {
 	return function.GetProperties().GetNullHandling() == FunctionNullHandling::SPECIAL_HANDLING
 	           ? false
-	           : Expression::PropagatesNullValues();
+			   : Expression::PropagatesNullValues();
 }
 
 bool BoundAggregateExpression::CanForwardSingletonInputDomain() const {
