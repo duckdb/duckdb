@@ -1196,13 +1196,14 @@ void BitpackingSelect(ColumnSegment &segment, ColumnScanState &state, idx_t vect
 	T *result_data = FlatVector::GetDataMutable<T>(result) + result_offset;
 
 	idx_t previous_index = 0;
-	auto next_index = [&](idx_t sel_idx) {
-		const idx_t index = sel.get_index(sel_idx);
-		if (index < previous_index) {
+	auto in_order = [](idx_t index, idx_t bound) {
+		if (index < bound) {
 			InternalException::Throw("Error in BitpackingSelect - selection vector indices are not ordered");
 		}
-		previous_index = index;
 		return index;
+	};
+	auto next_index = [&](idx_t sel_idx) {
+		return previous_index = in_order(sel.get_index(sel_idx), previous_index);
 	};
 
 	idx_t pos = 0;
@@ -1302,10 +1303,11 @@ void BitpackingSelect(ColumnSegment &segment, ColumnScanState &state, idx_t vect
 			if (!group.payload) {
 				InternalException::Throw("Bitpacking algorithm group has no payload");
 			}
-			const idx_t base = group.offset - pos;
-			auto row_at = [&](idx_t k) {
-				const idx_t index = next_index(k);
-				return index < run_end ? base + index : DConstants::INVALID_INDEX;
+			// rows counted from the group's first vector row; a row past the group ends the gather
+			const idx_t first_row = pos - group.offset;
+			auto row_at = [&sel, first_row, count = group.count](idx_t k) {
+				const idx_t row = sel.get_index(k) - first_row;
+				return row < count ? row : DConstants::INVALID_INDEX;
 			};
 			i = BitpackingPrimitives::UnPackGather<T_U>(reinterpret_cast<T_U *>(result_data), group.payload->data(),
 			                                            group.algorithm_group_count, group.width, frame, row_at, i,
@@ -1320,7 +1322,8 @@ void BitpackingSelect(ColumnSegment &segment, ColumnScanState &state, idx_t vect
 			InternalException::Throw("Unexpected bitpacking mode in select");
 		}
 		// move the group offset to the last selected row so that it matches 'pos'
-		const idx_t last_row = sel.get_index(i - 1);
+		const idx_t last_row = in_order(sel.get_index(i - 1), pos);
+		previous_index = MaxValue(previous_index, last_row);
 		group.Advance(last_row - pos);
 		pos = last_row;
 	}
