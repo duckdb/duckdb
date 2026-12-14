@@ -101,6 +101,9 @@ public:
 	}
 
 	rc_ptr &operator=(const rc_ptr &other) noexcept {
+		if (this == &other) {
+			return *this;
+		}
 		rc_ptr(other).swap(*this);
 		return *this;
 	}
