@@ -28,7 +28,7 @@ constexpr const idx_t BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE;
 static constexpr const idx_t BITPACKING_METADATA_GROUP_SIZE = STANDARD_VECTOR_SIZE > 512 ? STANDARD_VECTOR_SIZE : 2048;
 //! Scan tuning limit in values, independent of the on-disk algorithm group size.
 static constexpr idx_t BITPACKING_DELTA_BATCH_SIZE = 128;
-//! A selection of at least this fraction of the vector decodes the vector and gathers from it
+//! A selection of at least this fraction of the vector, spread over it, decodes the vector and gathers from it
 static constexpr idx_t BITPACKING_SELECT_DENSE_FRACTION = 32;
 
 typedef struct {
@@ -1195,18 +1195,6 @@ void BitpackingSelect(ColumnSegment &segment, ColumnScanState &state, idx_t vect
 	result.SetVectorType(VectorType::FLAT_VECTOR);
 	T *result_data = FlatVector::GetDataMutable<T>(result) + result_offset;
 
-	// a selection of many rows spread over the vector decodes the vector and gathers from it
-	if (sel_count * BITPACKING_SELECT_DENSE_FRACTION >= vector_count &&
-	    (sel.get_index(sel_count - 1) - sel.get_index(0)) * 2 >= vector_count) {
-		auto scanned = scan_state.GetSelectBuffer(vector_count);
-		BitpackingScanData<T>(scan_state, vector_count, scanned, 0);
-		for (idx_t i = 0; i < sel_count; i++) {
-			const idx_t index = sel.get_index(i);
-			D_ASSERT(index < vector_count);
-			result_data[i] = scanned[index];
-		}
-		return;
-	}
 	idx_t previous_index = 0;
 	auto next_index = [&](idx_t sel_idx) {
 		const idx_t index = sel.get_index(sel_idx);
@@ -1219,24 +1207,59 @@ void BitpackingSelect(ColumnSegment &segment, ColumnScanState &state, idx_t vect
 
 	idx_t pos = 0;
 	idx_t i = 0;
-	while (i < sel_count) {
-		const idx_t target = next_index(i);
-		D_ASSERT(target >= pos && target < vector_count);
-		// load the group the next row starts in, so that its mode is known before skipping into it
+	// at least 1/32 of the rows spanning at least half of the vector, with four evenly spaced rows in different
+	// algorithm groups: fewer groups are cheaper decoded one by one
+	auto dense = [&]() {
+		auto group_of = [&](idx_t sel_idx) {
+			return sel.get_index(sel_idx) / BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE;
+		};
+		return sel_count * BITPACKING_SELECT_DENSE_FRACTION >= vector_count &&
+		       (sel.get_index(sel_count - 1) - sel.get_index(0)) * 2 >= vector_count &&
+		       group_of(0) < group_of(sel_count / 3) && group_of(sel_count / 3) < group_of(2 * sel_count / 3) &&
+		       group_of(2 * sel_count / 3) < group_of(sel_count - 1);
+	};
+	// load the group the next row starts in, so that its mode is known before skipping into it
+	auto load_group = [&]() {
 		if (scan_state.IsInitial()) {
 			scan_state.LoadGroup(0);
 		} else if (scan_state.HasCurrentGroup() && scan_state.GetCurrentGroup().AtEnd() &&
 		           scan_state.GetCurrentGroup().index + 1 < scan_state.group_count) {
 			scan_state.LoadGroup(scan_state.GetCurrentGroup().index + 1);
 		}
-		if (scan_state.HasCurrentGroup() && scan_state.GetCurrentGroup().metadata.mode == BitpackingMode::DELTA_FOR) {
-			// a prefix sum reads every delta before the last selected row anyway: decode the rest of the vector at once
+	};
+	// decode the rest of the vector at once and gather the rows from the first one on
+	auto gather_rest = [&](idx_t first) {
+		const idx_t start = pos;
+		auto scanned = scan_state.GetSelectBuffer(vector_count);
+		BitpackingScanData<T>(scan_state, vector_count - start, scanned, 0);
+		for (idx_t k = first; k < sel_count; k++) {
+			const idx_t index = sel.get_index(k);
+			D_ASSERT(index >= start && index < vector_count);
+			result_data[k] = scanned[index - start];
+		}
+	};
+	load_group();
+	if (scan_state.HasCurrentGroup()) {
+		const auto mode = scan_state.GetCurrentGroup().metadata.mode;
+		// a prefix sum reads every delta before the last selected row anyway
+		if (mode == BitpackingMode::DELTA_FOR || (mode == BitpackingMode::FOR && dense())) {
 			auto scanned = scan_state.GetSelectBuffer(vector_count);
-			BitpackingScanData<T>(scan_state, vector_count - pos, scanned, 0);
-			result_data[i++] = scanned[target - pos];
-			for (; i < sel_count; i++) {
-				result_data[i] = scanned[next_index(i) - pos];
+			BitpackingScanData<T>(scan_state, vector_count, scanned, 0);
+			for (idx_t i = 0; i < sel_count; i++) {
+				const idx_t index = sel.get_index(i);
+				D_ASSERT(index < vector_count);
+				result_data[i] = scanned[index];
 			}
+			return;
+		}
+	}
+	while (i < sel_count) {
+		const idx_t target = next_index(i);
+		D_ASSERT(target >= pos && target < vector_count);
+		load_group();
+		if (scan_state.HasCurrentGroup() && scan_state.GetCurrentGroup().metadata.mode == BitpackingMode::DELTA_FOR) {
+			// a later group of the vector: decode the rest of it at once
+			gather_rest(i);
 			return;
 		}
 		scan_state.Skip(target - pos);
@@ -1289,6 +1312,10 @@ void BitpackingSelect(ColumnSegment &segment, ColumnScanState &state, idx_t vect
 			                                            sel_count);
 			break;
 		}
+		case BitpackingMode::DELTA_FOR:
+			// the skip crossed into a DELTA_FOR group
+			gather_rest(i);
+			return;
 		default:
 			InternalException::Throw("Unexpected bitpacking mode in select");
 		}

@@ -60,9 +60,9 @@ SELECT count(*)>0 AND bool_and(v IS NOT DISTINCT FROM expected(id)::{type}) FROM
 ----
 true
 
-# Two 16-row clusters touch only two groups despite spanning the whole vector.
+# Two 32-row clusters are 1/32 of the vector and span it, yet touch only two groups.
 query I
-SELECT count(*)>0 AND bool_and(v IS NOT DISTINCT FROM expected(id)::{type}) FROM db.t WHERE k2048 < 16 OR k2048 >= 2032;
+SELECT count(*)>0 AND bool_and(v IS NOT DISTINCT FROM expected(id)::{type}) FROM db.t WHERE k2048 < 32 OR k2048 >= 2016;
 ----
 true
 
@@ -140,3 +140,34 @@ statement ok
 DROP TABLE db.wide;
 
 endloop
+
+# A row fetch skips from a CONSTANT group into a DELTA_FOR group of the same vector.
+statement ok
+SET force_bitpacking_mode='auto';
+
+statement ok
+CREATE TABLE db.modes(id INTEGER PRIMARY KEY, v BIGINT USING COMPRESSION bitpacking);
+
+statement ok
+INSERT INTO db.modes SELECT i, CASE WHEN i < 2048 THEN 7 ELSE i * 3 + i % 2 END FROM range(4096) t(i);
+
+statement ok
+CHECKPOINT db;
+
+statement ok
+DETACH db;
+
+statement ok
+ATTACH '{TEST_DIR}/sparse_bitpacking.db' AS db;
+
+query II
+SELECT id, v FROM db.modes WHERE id IN (1984, 2112) ORDER BY id;
+----
+1984	7
+2112	6336
+
+# CONSTANT groups compute the selected rows instead of decoding the vector.
+query I
+SELECT sum(v) FROM db.modes WHERE id % 32 = 0;
+----
+587200
