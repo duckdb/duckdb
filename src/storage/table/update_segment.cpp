@@ -614,7 +614,18 @@ void UpdateSegment::FetchCommitted(idx_t vector_index, Vector &result) {
 	// FIXME: normalify if this is not the case... need to pass in count?
 	D_ASSERT(result.GetVectorType() == VectorType::FLAT_VECTOR);
 	auto pin = node.Pin();
-	fetch_committed_function(UpdateInfo::Get(pin), result);
+	auto &info = UpdateInfo::Get(pin);
+	fetch_committed_function(info, result);
+	if (vector_index < root->null_rows.size() && root->null_rows[vector_index].CanHaveNull()) {
+		auto &null_rows = root->null_rows[vector_index];
+		auto &result_validity = FlatVector::ValidityMutable(result);
+		auto tuples = info.GetTuples();
+		for (idx_t i = 0; i < info.N; i++) {
+			if (!null_rows.RowIsValid(tuples[i])) {
+				result_validity.SetInvalid(tuples[i]);
+			}
+		}
+	}
 	AddStringHeapReference(*lock_handle, vector_index, result);
 }
 
@@ -1545,6 +1556,23 @@ void UpdateSegment::ReallocateRootInfoIfNeeded(UpdateInfo &current_info, idx_t u
 	root->info[vector_index] = new_handle.GetBufferPointer();
 }
 
+static void SetNullRows(UpdateNode &root, idx_t vector_index, UnifiedVectorFormat &update, row_t *ids, idx_t count,
+                        const SelectionVector &sel, idx_t vector_offset) {
+	if (update.validity.CannotHaveNull() &&
+	    (vector_index >= root.null_rows.size() || root.null_rows[vector_index].CannotHaveNull())) {
+		return;
+	}
+	if (root.null_rows.size() <= vector_index) {
+		root.null_rows.resize(vector_index + 1);
+	}
+	auto &null_rows = root.null_rows[vector_index];
+	for (idx_t i = 0; i < count; i++) {
+		auto idx = sel.get_index(i);
+		auto row_idx = UnsafeNumericCast<idx_t>(ids[idx]) - vector_offset;
+		null_rows.Set(row_idx, update.validity.RowIsValid(update.sel->get_index(idx)));
+	}
+}
+
 void UpdateSegment::Update(TransactionData transaction, DuckTableEntry &table_entry, idx_t column_index,
                            Vector &update_p, row_t *ids, idx_t count, const Vector &base_data, idx_t row_group_start) {
 	// obtain an exclusive lock
@@ -1622,6 +1650,10 @@ void UpdateSegment::Update(TransactionData transaction, DuckTableEntry &table_en
 	auto root_pointer = root->info[vector_index];
 	auto root_pin = root_pointer.Pin();
 	auto &root_info = UpdateInfo::Get(root_pin);
+	if (type.InternalType() != PhysicalType::BIT) {
+		// the WAL writes these rows as NULL instead of the zeros in the root
+		SetNullRows(*root, vector_index, update_format, ids, count, sel, vector_offset);
+	}
 	// for strings - copy the new strings into the string heap of the vector before modifying anything
 	unique_ptr<Vector> heap_strings;
 	idx_t new_size = 0;

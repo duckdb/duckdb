@@ -167,6 +167,8 @@ struct UpdateNode {
 	vector<UndoBufferPointer> info;
 	//! For strings - the heap of each vector. Scans hold a reference, so a heap can be replaced when compacting it
 	vector<shared_ptr<UpdateStringHeap>> string_heaps;
+	//! Per vector, the rows that the newest update set to NULL, whose values in the root are zeros
+	vector<ValidityMask> null_rows;
 };
 
 } // namespace duckdb
