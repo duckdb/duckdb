@@ -470,6 +470,7 @@ static void QualifyCatalogEntryName(CatalogEntryRetriever &retriever, CatalogTyp
 	} else if (name.Path().size() == 2 && type != CatalogType::SCALAR_FUNCTION_ENTRY &&
 	           type != CatalogType::AGGREGATE_FUNCTION_ENTRY) {
 		// "x.f()" can also be a call on a column, a function call keeps the name of another catalog as written
+		// the catalog stays empty if the qualifier is a schema
 		catalog = Binder::BindTableName(retriever, name).Catalog();
 	}
 	if (catalog.empty()) {

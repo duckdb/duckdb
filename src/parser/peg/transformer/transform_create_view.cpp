@@ -73,7 +73,7 @@ void PEGTransformerFactory::WrapRecursiveView(unique_ptr<CreateViewInfo> &info, 
 		outer_select->select_list.push_back(make_uniq<ColumnRefExpression>(column));
 	}
 
-	// the CTE is referenced by its bare name - a qualified name refers to an entry of the catalog
+	// a qualified name refers to an entry of the catalog, the CTE has a bare name
 	auto table_description = TableDescription(QualifiedName(info->GetViewName()));
 	outer_select->from_table = make_uniq<BaseTableRef>(table_description);
 

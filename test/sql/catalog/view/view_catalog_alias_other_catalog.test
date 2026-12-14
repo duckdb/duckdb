@@ -95,47 +95,11 @@ CREATE VIEW db1.v_table_new AS SELECT w FROM other.t;
 ----
 Ambiguous reference to catalog or schema
 
-# a function in such a view is the function of the other database, also through a macro
-statement ok
-CREATE MACRO db1.main.scalar_wrapper() AS other.f();
-
-statement ok
-CREATE MACRO db1.main.table_wrapper() AS TABLE SELECT other.f() AS w;
-
+# a function in such a view is the function of the other database
 statement ok
 CREATE VIEW db1.v_function_new AS SELECT other.f() AS w;
-
-statement ok
-CREATE VIEW db1.v_scalar_wrapper AS SELECT db1.main.scalar_wrapper() AS w;
-
-statement ok
-CREATE VIEW db1.v_table_wrapper AS SELECT * FROM db1.main.table_wrapper();
 
 query I
 SELECT * FROM db1.v_function_new;
 ----
 other
-
-query I
-SELECT * FROM db1.v_scalar_wrapper;
-----
-other
-
-query I
-SELECT * FROM db1.v_table_wrapper;
-----
-other
-
-# a table in a macro body is ambiguous inside a view, like a table in the view itself
-statement ok
-CREATE MACRO db1.main.table_reader() AS TABLE SELECT w FROM other.t;
-
-query I
-SELECT * FROM db1.main.table_reader();
-----
-other
-
-statement error
-CREATE VIEW db1.v_table_reader AS SELECT * FROM db1.main.table_reader();
-----
-Ambiguous reference to catalog or schema

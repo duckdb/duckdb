@@ -349,8 +349,7 @@ BoundStatement Binder::Bind(BaseTableRef &ref) {
 		// when binding a view, we always look into the catalog/schema where the view is stored first
 		auto view_search_path =
 		    GetSearchPath(view_catalog_entry.ParentCatalog(), view_catalog_entry.ParentSchema().GetSchemaPath(), true);
-		// a view in the temporary or system catalog has no search path of its own - it is bound with that of the
-		// client, not with that of a view that reads it
+		// a view in the temporary or system catalog is bound with the search path of the client
 		view_binder->entry_retriever.ResetSearchPath();
 		view_binder->entry_retriever.SetSearchPath(std::move(view_search_path));
 		// propagate the AT clause through the view

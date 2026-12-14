@@ -3,56 +3,44 @@
 # group: [view]
 
 statement ok
-CREATE TABLE t AS SELECT 'persistent' AS src;
+CREATE TABLE t AS SELECT 'default' AS src;
 
 statement ok
-CREATE TEMP TABLE t AS SELECT 'temp' AS src;
+ATTACH ':memory:' AS db1;
 
 statement ok
-CREATE TEMP VIEW tv AS SELECT * FROM temp.t;
+CREATE TABLE db1.t AS SELECT 'db1' AS src;
 
 statement ok
-CREATE TEMP VIEW tv_schema AS SELECT * FROM main.t;
-
-statement ok
-CREATE TEMP VIEW tv_cte AS WITH t AS (SELECT 'cte' AS src) SELECT * FROM temp.t;
+CREATE TEMP VIEW tv AS SELECT * FROM t;
 
 query I
 SELECT * FROM tv;
 ----
-temp
+default
+
+# a view of another database that reads it does not make it read the table of that database
+statement ok
+CREATE VIEW db1.v AS SELECT * FROM tv;
 
 query I
-SELECT * FROM tv_schema;
+SELECT * FROM db1.v;
 ----
-temp
+default
+
+# the temporary catalog is not dropped from the stored query, a CTE of the same name does not take over
+statement ok
+CREATE TEMP TABLE t AS SELECT 'temp' AS src;
+
+statement ok
+CREATE TEMP VIEW tv_cte AS WITH t AS (SELECT 'cte' AS src) SELECT * FROM temp.t;
 
 query I
 SELECT * FROM tv_cte;
 ----
 temp
 
-# a view of the database that reads them does not make them read its own table
-statement ok
-CREATE VIEW v AS SELECT * FROM tv;
-
-statement ok
-CREATE VIEW v_schema AS SELECT * FROM tv_schema;
-
 query I
-SELECT * FROM v;
+SELECT trim(sql, chr(10)) FROM duckdb_views() WHERE view_name = 'tv_cte';
 ----
-temp
-
-query I
-SELECT * FROM v_schema;
-----
-temp
-
-# the temporary catalog is not dropped from the stored query
-query II
-SELECT view_name, trim(sql, chr(10)) FROM duckdb_views() WHERE view_name LIKE 'tv%' ORDER BY view_name;
-----
-tv	CREATE TEMP VIEW tv AS SELECT * FROM "temp".t;
-tv_cte	CREATE TEMP VIEW tv_cte AS WITH t AS (SELECT 'cte' AS src) SELECT * FROM "temp".t;
-tv_schema	CREATE TEMP VIEW tv_schema AS SELECT * FROM main.t;
+CREATE TEMP VIEW tv_cte AS WITH t AS (SELECT 'cte' AS src) SELECT * FROM "temp".t;

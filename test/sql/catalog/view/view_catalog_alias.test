@@ -196,3 +196,29 @@ query I
 SELECT * FROM db2.v_unqualified;
 ----
 2
+
+# in a nested schema a reference without a schema is stored with the path of that schema
+statement ok
+ATTACH ':memory:' AS nested;
+
+statement ok
+CREATE SCHEMA nested.s1;
+
+statement ok
+CREATE SCHEMA nested.s1.s2;
+
+statement ok
+CREATE TABLE nested.s1.s2.shadowed AS SELECT 3 AS i;
+
+statement ok
+CREATE VIEW nested.s1.s2.v_nested AS SELECT * FROM nested.shadowed;
+
+query I
+SELECT trim(sql, chr(10)) FROM duckdb_views() WHERE view_name='v_nested';
+----
+CREATE VIEW s1.s2.v_nested AS SELECT * FROM s1.s2.shadowed;
+
+query I
+SELECT * FROM nested.s1.s2.v_nested;
+----
+3
