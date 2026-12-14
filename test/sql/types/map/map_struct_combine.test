@@ -53,10 +53,27 @@ SELECT MAP {'a': NULL} = {'b': 1};
 ----
 false
 
-# a map that only holds NULLs gives way to a struct whose field types cannot all become the map value type
+# an empty VARCHAR-keyed map gives way to a struct whose field types cannot all become the map value type
 query II
-SELECT typeof(m), m.x IS NULL FROM (SELECT MAP {'a': NULL} AS m UNION ALL SELECT {'x': 1, 'y': [1, 2]}) t
+SELECT typeof(m), m.x IS NULL FROM (SELECT MAP {}::MAP(VARCHAR, "NULL") AS m UNION ALL SELECT {'x': 1, 'y': [1, 2]}) t
 ORDER BY 2 DESC;
 ----
 STRUCT(x INTEGER, y INTEGER[])	true
 STRUCT(x INTEGER, y INTEGER[])	false
+
+# an empty map casts to a struct whose fields are all NULL
+query I
+SELECT MAP {}::STRUCT(x INTEGER);
+----
+{'x': NULL}
+
+# a map that holds entries cannot be cast to a struct without losing them
+statement error
+SELECT MAP {'a': NULL}::STRUCT(x INTEGER);
+----
+Failed to cast map to struct: only an empty map can be cast to a struct
+
+query I
+SELECT TRY_CAST(MAP {'a': NULL} AS STRUCT(x INTEGER)) IS NULL;
+----
+true

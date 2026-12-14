@@ -218,16 +218,41 @@ static void SetStructFieldsToNull(Vector &result, const idx_t count) {
 
 static bool MapOfNullsToStructCast(Vector &source, Vector &result, idx_t count, CastParameters &parameters) {
 	SetStructFieldsToNull(result, count);
-	UnifiedVectorFormat source_format;
-	source.ToUnifiedFormat(source_format);
 	auto &result_validity = FlatVector::ValidityMutable(result);
-	for (idx_t i = 0; i < count; i++) {
-		if (!source_format.validity.RowIsValid(source_format.sel->get_index(i))) {
+	auto source_data = source.Values<list_entry_t>();
+	const auto is_constant = source.GetVectorType() == VectorType::CONSTANT_VECTOR;
+	const idx_t entry_count = is_constant ? MinValue<idx_t>(count, 1) : count;
+	auto set_invalid = [&](idx_t row) {
+		if (is_constant) {
+			result_validity.SetAllInvalid(count);
+		} else {
+			result_validity.SetInvalid(row);
+		}
+	};
+	bool all_valid = true;
+	for (idx_t i = 0; i < entry_count; i++) {
+		auto source_list = source_data[i];
+		if (!source_list.IsValid()) {
 			// a NULL map becomes a NULL struct
-			result_validity.SetInvalid(i);
+			set_invalid(i);
+			continue;
+		}
+		auto entry = source_list.GetValue();
+		if (entry.length == 0) {
+			continue;
+		}
+		// a non-empty map cannot become a struct without losing its entries
+		if (all_valid) {
+			HandleCastError::AssignError("Failed to cast map to struct: only an empty map can be cast to a struct",
+			                             parameters);
+			all_valid = false;
+		}
+		if (parameters.error_message) {
+			// TRY_CAST: nullify the invalid struct
+			set_invalid(i);
 		}
 	}
-	return true;
+	return all_valid;
 }
 
 BoundCastInfo DefaultCasts::MapCastSwitch(BindCastInput &input, const LogicalType &source, const LogicalType &target) {
