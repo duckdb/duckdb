@@ -44,142 +44,154 @@
 namespace duckdb {
 
 //===--------------------------------------------------------------------===//
-// Extra Value Info
+// Value Info
 //===--------------------------------------------------------------------===//
-enum class ExtraValueInfoType : uint8_t {
-	INVALID_TYPE_INFO = 0,
-	STRING_VALUE_INFO = 1,
-	NESTED_VALUE_INFO = 2,
-	TYPE_VALUE_INFO = 3
+//! The payload of a value of a constant-size type
+union FixedValueData {
+	bool boolean;
+	int8_t tinyint;
+	int16_t smallint;
+	int32_t integer;
+	int64_t bigint;
+	uint8_t utinyint;
+	uint16_t usmallint;
+	uint32_t uinteger;
+	uint64_t ubigint;
+	hugeint_t hugeint;
+	uhugeint_t uhugeint;
+	float float_;   // NOLINT
+	double double_; // NOLINT
+	uintptr_t pointer;
+	uint64_t hash;
+	date_t date;
+	dtime_t time;
+	dtime_ns_t time_ns;
+	dtime_tz_t timetz;
+	timestamp_t timestamp;
+	timestamp_sec_t timestamp_s;
+	timestamp_ms_t timestamp_ms;
+	timestamp_ns_t timestamp_ns;
+	timestamp_tz_t timestamp_tz;
+	timestamp_tz_ns_t timestamp_tz_ns;
+	interval_t interval;
 };
 
-struct ExtraValueInfo {
-	explicit ExtraValueInfo(ExtraValueInfoType type) : type(type) {
-	}
-	virtual ~ExtraValueInfo() {
-	}
-
-	ExtraValueInfoType type;
+struct FixedValueInfo : public ValueInfo {
+	static constexpr const ValueInfoType TYPE = ValueInfoType::FIXED_VALUE_INFO;
 
 public:
-	bool Equals(ExtraValueInfo *other_p) const {
-		if (!other_p) {
-			return false;
-		}
-		if (type != other_p->type) {
-			return false;
-		}
-		return EqualsInternal(other_p);
+	FixedValueInfo(LogicalType type, const FixedValueData &data) : ValueInfo(TYPE, std::move(type)), data(data) {
 	}
 
-	template <class T>
-	T &Get() {
-		if (type != T::TYPE) {
-			throw InternalException("ExtraValueInfo type mismatch");
-		}
-		return (T &)*this;
-	}
-
-protected:
-	virtual bool EqualsInternal(ExtraValueInfo *other_p) const {
-		return true;
-	}
+	const FixedValueData data;
 };
 
-//===--------------------------------------------------------------------===//
-// String Value Info
-//===--------------------------------------------------------------------===//
-struct StringValueInfo : public ExtraValueInfo {
-	static constexpr const ExtraValueInfoType TYPE = ExtraValueInfoType::STRING_VALUE_INFO;
+struct StringValueInfo : public ValueInfo {
+	static constexpr const ValueInfoType TYPE = ValueInfoType::STRING_VALUE_INFO;
 
 public:
-	explicit StringValueInfo(string str_p)
-	    : ExtraValueInfo(ExtraValueInfoType::STRING_VALUE_INFO), str(std::move(str_p)) {
+	StringValueInfo(LogicalType type, string str_p) : ValueInfo(TYPE, std::move(type)), str(std::move(str_p)) {
 	}
 
-	const string &GetString() {
-		return str;
-	}
-
-protected:
-	bool EqualsInternal(ExtraValueInfo *other_p) const override {
-		return other_p->Get<StringValueInfo>().str == str;
-	}
-
-	string str;
+	const string str;
 };
 
-//===--------------------------------------------------------------------===//
-// Nested Value Info
-//===--------------------------------------------------------------------===//
-struct NestedValueInfo : public ExtraValueInfo {
-	static constexpr const ExtraValueInfoType TYPE = ExtraValueInfoType::NESTED_VALUE_INFO;
+struct NestedValueInfo : public ValueInfo {
+	static constexpr const ValueInfoType TYPE = ValueInfoType::NESTED_VALUE_INFO;
 
 public:
-	NestedValueInfo() : ExtraValueInfo(ExtraValueInfoType::NESTED_VALUE_INFO) {
-	}
-	explicit NestedValueInfo(vector<Value> values_p)
-	    : ExtraValueInfo(ExtraValueInfoType::NESTED_VALUE_INFO), values(std::move(values_p)) {
+	NestedValueInfo(LogicalType type, vector<Value> values_p)
+	    : ValueInfo(TYPE, std::move(type)), values(std::move(values_p)) {
 	}
 
-	const vector<Value> &GetValues() {
-		return values;
-	}
-
-protected:
-	bool EqualsInternal(ExtraValueInfo *other_p) const override {
-		return other_p->Get<NestedValueInfo>().values == values;
-	}
-
-	vector<Value> values;
+	const vector<Value> values;
 };
-//===--------------------------------------------------------------------===//
-// Type Value Info
-//===--------------------------------------------------------------------===//
-struct TypeValueInfo : public ExtraValueInfo {
-	static constexpr const ExtraValueInfoType TYPE = ExtraValueInfoType::TYPE_VALUE_INFO;
+
+struct TypeValueInfo : public ValueInfo {
+	static constexpr const ValueInfoType TYPE = ValueInfoType::TYPE_VALUE_INFO;
 
 public:
-	explicit TypeValueInfo(LogicalType type_p)
-	    : ExtraValueInfo(ExtraValueInfoType::TYPE_VALUE_INFO), type(std::move(type_p)) {
+	TypeValueInfo(LogicalType type, LogicalType type_value_p)
+	    : ValueInfo(TYPE, std::move(type)), type_value(std::move(type_value_p)) {
 	}
 
-	const LogicalType &GetType() {
-		return type;
-	}
-
-protected:
-	bool EqualsInternal(ExtraValueInfo *other_p) const override {
-		return other_p->Get<TypeValueInfo>().type.EqualsIncludingCollation(type);
-	}
-
-	LogicalType type;
+	//! The type that the TYPE value holds
+	const LogicalType type_value;
 };
+
+template <class T>
+static rc_ptr<const ValueInfo> FixedInfo(LogicalType type, T value) {
+	static_assert(std::is_trivially_copyable<T>::value && sizeof(T) <= sizeof(FixedValueData),
+	              "Not the payload of a constant-size type");
+	FixedValueData data;
+	memset(static_cast<void *>(&data), 0, sizeof(FixedValueData));
+	memcpy(static_cast<void *>(&data), &value, sizeof(T));
+	return make_rc<FixedValueInfo>(std::move(type), data);
+}
+
+static rc_ptr<const ValueInfo> StringInfo(LogicalType type, string str) {
+	return make_rc<StringValueInfo>(std::move(type), std::move(str));
+}
+
+static rc_ptr<const ValueInfo> NestedInfo(LogicalType type, vector<Value> values) {
+	return make_rc<NestedValueInfo>(std::move(type), std::move(values));
+}
+
+//! The payload of a value of a constant-size type - all zeroes for a NULL
+static const FixedValueData &FixedData(const Value &value) {
+	static const FixedValueData NULL_DATA = {};
+	auto &info = value.GetValueInfo();
+	if (info.info_type == ValueInfoType::NULL_VALUE_INFO) {
+		return NULL_DATA;
+	}
+	return info.Cast<FixedValueInfo>().data;
+}
 
 //===--------------------------------------------------------------------===//
 // Value
 //===--------------------------------------------------------------------===//
-Value::Value(LogicalType type) : type_(std::move(type)), is_null(true) {
+const ValueInfo &Value::GetBuiltinNullInfo(LogicalTypeId id) {
+	// zero-initialized and never destroyed - values can still be destroyed during static destruction
+	static atomic<const ValueInfo *> builtin_nulls[NumericLimits<uint8_t>::Maximum() + 1];
+	auto &entry = builtin_nulls[static_cast<uint8_t>(id)];
+	auto info = entry.load(std::memory_order_acquire);
+	if (info) {
+		return *info;
+	}
+	auto new_info = make_uniq<ValueInfo>(ValueInfoType::NULL_VALUE_INFO, LogicalType(id));
+	new_info->SetImmortal();
+	const ValueInfo *expected = nullptr;
+	if (!entry.compare_exchange_strong(expected, new_info.get())) {
+		// another thread created the info first
+		return *expected;
+	}
+	return *new_info.release();
 }
 
-Value::Value(int32_t val) : type_(LogicalType::INTEGER), is_null(false) {
-	value_.integer = val;
+rc_ptr<const ValueInfo> Value::GetNullInfo(LogicalType type) {
+	if (type.GetTypeInfo().type != LogicalTypeInfoType::INVALID_TYPE_INFO) {
+		return make_rc<ValueInfo>(ValueInfoType::NULL_VALUE_INFO, std::move(type));
+	}
+	// immortal, so there is no reference to take
+	return rc_ptr<const ValueInfo>::adopt(&GetBuiltinNullInfo(type.id()));
 }
 
-Value::Value(bool val) : type_(LogicalType::BOOLEAN), is_null(false) {
-	value_.boolean = val;
+Value::Value(LogicalType type) : info_(GetNullInfo(std::move(type))) {
 }
 
-Value::Value(int64_t val) : type_(LogicalType::BIGINT), is_null(false) {
-	value_.bigint = val;
+Value::Value(int32_t val) : info_(FixedInfo(LogicalType::INTEGER, val)) {
 }
 
-Value::Value(float val) : type_(LogicalType::FLOAT), is_null(false) {
-	value_.float_ = val;
+Value::Value(bool val) : info_(FixedInfo(LogicalType::BOOLEAN, val)) {
 }
 
-Value::Value(double val) : type_(LogicalType::DOUBLE), is_null(false) {
-	value_.double_ = val;
+Value::Value(int64_t val) : info_(FixedInfo(LogicalType::BIGINT, val)) {
+}
+
+Value::Value(float val) : info_(FixedInfo(LogicalType::FLOAT, val)) {
+}
+
+Value::Value(double val) : info_(FixedInfo(LogicalType::DOUBLE, val)) {
 }
 
 Value::Value(const Identifier &val) : Value(val.GetIdentifierName()) {
@@ -200,50 +212,20 @@ Value::Value(std::nullptr_t val) : Value(LogicalType::VARCHAR) {
 Value::Value(string_t val) : Value(val.GetString()) {
 }
 
-Value::Value(string val) : type_(LogicalType::VARCHAR), is_null(false) {
-	value_info_ = make_shared_ptr<StringValueInfo>(std::move(val));
+Value::Value(string val) : info_(StringInfo(LogicalType::VARCHAR, std::move(val))) {
 	VerifyStringValue(*this);
 }
 
-Value::Value(String val) : type_(LogicalType::VARCHAR), is_null(false) {
-	value_info_ = make_shared_ptr<StringValueInfo>(val.ToStdString());
+Value::Value(String val) : info_(StringInfo(LogicalType::VARCHAR, val.ToStdString())) {
 	VerifyStringValue(*this);
 }
 
-Value::Value(std::string_view val) : type_(LogicalType::VARCHAR), is_null(false) {
-	value_info_ = make_shared_ptr<StringValueInfo>(string(val));
+Value::Value(std::string_view val) : info_(StringInfo(LogicalType::VARCHAR, string(val))) {
 	VerifyStringValue(*this);
 }
 
-Value::~Value() {
-}
-
-Value::Value(const Value &other)
-    : type_(other.type_), is_null(other.is_null), value_(other.value_), value_info_(other.value_info_) {
-}
-
-Value::Value(Value &&other) noexcept
-    : type_(std::move(other.type_)), is_null(other.is_null), value_(other.value_),
-      value_info_(std::move(other.value_info_)) {
-}
-
-Value &Value::operator=(const Value &other) {
-	if (this == &other) {
-		return *this;
-	}
-	type_ = other.type_;
-	is_null = other.is_null;
-	value_ = other.value_;
-	value_info_ = other.value_info_;
-	return *this;
-}
-
-Value &Value::operator=(Value &&other) noexcept {
-	type_ = std::move(other.type_);
-	is_null = other.is_null;
-	value_ = other.value_;
-	value_info_ = std::move(other.value_info_);
-	return *this;
+Value::Value(Value &&other) noexcept : info_(std::move(other.info_)) {
+	other.info_ = rc_ptr<const ValueInfo>::adopt(&GetBuiltinNullInfo(info_->type.id()));
 }
 
 Value Value::MinimumValue(const LogicalType &type) {
@@ -471,94 +453,55 @@ Value Value::NegativeInfinity(const LogicalType &type) {
 }
 
 Value Value::BOOLEAN(bool value) {
-	Value result(LogicalType::BOOLEAN);
-	result.value_.boolean = value;
-	result.is_null = false;
-	return result;
+	return Value(FixedInfo(LogicalType::BOOLEAN, value));
 }
 
 Value Value::TINYINT(int8_t value) {
-	Value result(LogicalType::TINYINT);
-	result.value_.tinyint = value;
-	result.is_null = false;
-	return result;
+	return Value(FixedInfo(LogicalType::TINYINT, value));
 }
 
 Value Value::SMALLINT(int16_t value) {
-	Value result(LogicalType::SMALLINT);
-	result.value_.smallint = value;
-	result.is_null = false;
-	return result;
+	return Value(FixedInfo(LogicalType::SMALLINT, value));
 }
 
 Value Value::INTEGER(int32_t value) {
-	Value result(LogicalType::INTEGER);
-	result.value_.integer = value;
-	result.is_null = false;
-	return result;
+	return Value(FixedInfo(LogicalType::INTEGER, value));
 }
 
 Value Value::BIGINT(int64_t value) {
-	Value result(LogicalType::BIGINT);
-	result.value_.bigint = value;
-	result.is_null = false;
-	return result;
+	return Value(FixedInfo(LogicalType::BIGINT, value));
 }
 
 Value Value::HUGEINT(hugeint_t value) {
-	Value result(LogicalType::HUGEINT);
-	result.value_.hugeint = value;
-	result.is_null = false;
-	return result;
+	return Value(FixedInfo(LogicalType::HUGEINT, value));
 }
 
 Value Value::UHUGEINT(uhugeint_t value) {
-	Value result(LogicalType::UHUGEINT);
-	result.value_.uhugeint = value;
-	result.is_null = false;
-	return result;
+	return Value(FixedInfo(LogicalType::UHUGEINT, value));
 }
 
 Value Value::UUID(hugeint_t value) {
-	Value result(LogicalType::UUID);
-	result.value_.hugeint = value;
-	result.is_null = false;
-	return result;
+	return Value(FixedInfo(LogicalType::UUID, value));
 }
 
 Value Value::UUID(const string &value) {
-	Value result(LogicalType::UUID);
-	result.value_.hugeint = UUID::FromString(value);
-	result.is_null = false;
-	return result;
+	return Value(FixedInfo(LogicalType::UUID, UUID::FromString(value)));
 }
 
 Value Value::UTINYINT(uint8_t value) {
-	Value result(LogicalType::UTINYINT);
-	result.value_.utinyint = value;
-	result.is_null = false;
-	return result;
+	return Value(FixedInfo(LogicalType::UTINYINT, value));
 }
 
 Value Value::USMALLINT(uint16_t value) {
-	Value result(LogicalType::USMALLINT);
-	result.value_.usmallint = value;
-	result.is_null = false;
-	return result;
+	return Value(FixedInfo(LogicalType::USMALLINT, value));
 }
 
 Value Value::UINTEGER(uint32_t value) {
-	Value result(LogicalType::UINTEGER);
-	result.value_.uinteger = value;
-	result.is_null = false;
-	return result;
+	return Value(FixedInfo(LogicalType::UINTEGER, value));
 }
 
 Value Value::UBIGINT(uint64_t value) {
-	Value result(LogicalType::UBIGINT);
-	result.value_.ubigint = value;
-	result.is_null = false;
-	return result;
+	return Value(FixedInfo(LogicalType::UBIGINT, value));
 }
 
 bool Value::FloatIsFinite(float value) {
@@ -629,27 +572,20 @@ Value Value::DECIMAL(int32_t value, uint32_t width, uint32_t scale) {
 
 Value Value::DECIMAL(int64_t value, uint32_t width, uint32_t scale) {
 	auto decimal_type = LogicalType::DECIMAL(width, scale);
-	Value result(decimal_type);
+	decimal_type.Verify();
 	switch (decimal_type.InternalType()) {
 	case PhysicalType::INT16:
-		result.value_.smallint = NumericCast<int16_t>(value);
-		break;
+		return Value(FixedInfo(decimal_type, NumericCast<int16_t>(value)));
 	case PhysicalType::INT32:
-		result.value_.integer = NumericCast<int32_t>(value);
-		break;
+		return Value(FixedInfo(decimal_type, NumericCast<int32_t>(value)));
 	case PhysicalType::INT64:
-		result.value_.bigint = value;
-		break;
+		return Value(FixedInfo(decimal_type, value));
 	case PhysicalType::VARCHAR:
 		// the unscaled value of a wide decimal is a BIGNUM blob
 		return Value::DECIMAL(hugeint_t(value), width, scale);
 	default:
-		result.value_.hugeint = value;
-		break;
+		return Value(FixedInfo(decimal_type, hugeint_t(value)));
 	}
-	result.type_.Verify();
-	result.is_null = false;
-	return result;
 }
 
 Value Value::DECIMAL(hugeint_t value, uint32_t width, uint32_t scale) {
@@ -659,10 +595,7 @@ Value Value::DECIMAL(hugeint_t value, uint32_t width, uint32_t scale) {
 		return Value::DECIMAL(bignum_t(string_t(blob)), width, scale);
 	}
 	D_ASSERT(width >= Decimal::MAX_WIDTH_INT64 && width <= Decimal::MAX_WIDTH_INT128);
-	Value result(LogicalType::DECIMAL(width, scale));
-	result.value_.hugeint = value;
-	result.is_null = false;
-	return result;
+	return Value(FixedInfo(LogicalType::DECIMAL(width, scale), value));
 }
 
 Value Value::DECIMAL(bignum_t value, uint32_t width, uint32_t scale) {
@@ -681,45 +614,27 @@ Value Value::DECIMAL(bignum_t value, uint32_t width, uint32_t scale) {
 		}
 		return Value::DECIMAL(narrow, width, scale);
 	}
-	Value result(LogicalType::DECIMAL(width, scale));
-	result.is_null = false;
-	result.value_info_ = make_shared_ptr<StringValueInfo>(value.data.GetString());
-	return result;
+	return Value(StringInfo(LogicalType::DECIMAL(width, scale), value.data.GetString()));
 }
 
 Value Value::FLOAT(float value) {
-	Value result(LogicalType::FLOAT);
-	result.value_.float_ = value;
-	result.is_null = false;
-	return result;
+	return Value(FixedInfo(LogicalType::FLOAT, value));
 }
 
 Value Value::DOUBLE(double value) {
-	Value result(LogicalType::DOUBLE);
-	result.value_.double_ = value;
-	result.is_null = false;
-	return result;
+	return Value(FixedInfo(LogicalType::DOUBLE, value));
 }
 
 Value Value::HASH(hash_t value) {
-	Value result(LogicalType::HASH);
-	result.value_.hash = value;
-	result.is_null = false;
-	return result;
+	return Value(FixedInfo(LogicalType::HASH, value));
 }
 
 Value Value::POINTER(uintptr_t value) {
-	Value result(LogicalType::POINTER);
-	result.value_.pointer = value;
-	result.is_null = false;
-	return result;
+	return Value(FixedInfo(LogicalType::POINTER, value));
 }
 
 Value Value::DATE(date_t value) {
-	Value result(LogicalType::DATE);
-	result.value_.date = value;
-	result.is_null = false;
-	return result;
+	return Value(FixedInfo(LogicalType::DATE, value));
 }
 
 Value Value::DATE(int32_t year, int32_t month, int32_t day) {
@@ -727,24 +642,15 @@ Value Value::DATE(int32_t year, int32_t month, int32_t day) {
 }
 
 Value Value::TIME(dtime_t value) {
-	Value result(LogicalType::TIME);
-	result.value_.time = value;
-	result.is_null = false;
-	return result;
+	return Value(FixedInfo(LogicalType::TIME, value));
 }
 
 Value Value::TIME_NS(dtime_ns_t value) {
-	Value result(LogicalType::TIME_NS);
-	result.value_.time_ns = value;
-	result.is_null = false;
-	return result;
+	return Value(FixedInfo(LogicalType::TIME_NS, value));
 }
 
 Value Value::TIMETZ(dtime_tz_t value) {
-	Value result(LogicalType::TIME_TZ);
-	result.value_.timetz = value;
-	result.is_null = false;
-	return result;
+	return Value(FixedInfo(LogicalType::TIME_TZ, value));
 }
 
 Value Value::TIME(int32_t hour, int32_t min, int32_t sec, int32_t micros) {
@@ -752,45 +658,27 @@ Value Value::TIME(int32_t hour, int32_t min, int32_t sec, int32_t micros) {
 }
 
 Value Value::TIMESTAMP(timestamp_t value) {
-	Value result(LogicalType::TIMESTAMP);
-	result.value_.timestamp = value;
-	result.is_null = false;
-	return result;
+	return Value(FixedInfo(LogicalType::TIMESTAMP, value));
 }
 
 Value Value::TIMESTAMPSEC(timestamp_sec_t timestamp) {
-	Value result(LogicalType::TIMESTAMP_S);
-	result.value_.timestamp_s = timestamp;
-	result.is_null = false;
-	return result;
+	return Value(FixedInfo(LogicalType::TIMESTAMP_S, timestamp));
 }
 
 Value Value::TIMESTAMPMS(timestamp_ms_t timestamp) {
-	Value result(LogicalType::TIMESTAMP_MS);
-	result.value_.timestamp_ms = timestamp;
-	result.is_null = false;
-	return result;
+	return Value(FixedInfo(LogicalType::TIMESTAMP_MS, timestamp));
 }
 
 Value Value::TIMESTAMPNS(timestamp_ns_t timestamp) {
-	Value result(LogicalType::TIMESTAMP_NS);
-	result.value_.timestamp_ns = timestamp;
-	result.is_null = false;
-	return result;
+	return Value(FixedInfo(LogicalType::TIMESTAMP_NS, timestamp));
 }
 
 Value Value::TIMESTAMPTZ(timestamp_tz_t value) {
-	Value result(LogicalType::TIMESTAMP_TZ);
-	result.value_.timestamp_tz = value;
-	result.is_null = false;
-	return result;
+	return Value(FixedInfo(LogicalType::TIMESTAMP_TZ, value));
 }
 
 Value Value::TIMESTAMPTZNS(timestamp_tz_ns_t value) {
-	Value result(LogicalType::TIMESTAMP_TZ_NS);
-	result.value_.timestamp_tz_ns = value;
-	result.is_null = false;
-	return result;
+	return Value(FixedInfo(LogicalType::TIMESTAMP_TZ_NS, value));
 }
 
 Value Value::TIMESTAMP(date_t date, dtime_t time) {
@@ -801,21 +689,15 @@ Value Value::TIMESTAMP(int32_t year, int32_t month, int32_t day, int32_t hour, i
                        int32_t micros) {
 	auto date = Date::FromDate(year, month, day);
 	auto time = Time::FromTime(hour, min, sec, micros);
-	auto val = Value::TIMESTAMP(date, time);
-	val.type_ = LogicalType::TIMESTAMP;
-	return val;
+	return Value::TIMESTAMP(date, time);
 }
 
 Value Value::STRUCT(const LogicalType &type, vector<Value> struct_values) {
-	Value result;
 	auto child_types = StructType::GetChildTypes(type);
 	for (size_t i = 0; i < struct_values.size(); i++) {
 		struct_values[i] = struct_values[i].DefaultCastAs(child_types[i].second);
 	}
-	result.value_info_ = make_shared_ptr<NestedValueInfo>(std::move(struct_values));
-	result.type_ = type;
-	result.is_null = false;
-	return result;
+	return Value(NestedInfo(type, std::move(struct_values)));
 }
 
 Value Value::STRUCT(child_list_t<Value> values) {
@@ -889,10 +771,6 @@ Value Value::MAP(const LogicalType &key_type, const LogicalType &value_type, vec
 Value Value::MapInternal(const LogicalType &key_type, const LogicalType &value_type, vector<Value> keys,
                          vector<Value> values, bool check_cast_keys) {
 	D_ASSERT(keys.size() == values.size());
-	Value result;
-
-	result.type_ = LogicalType::MAP(key_type, value_type);
-	result.is_null = false;
 	value_set_t unique_keys;
 
 	for (idx_t i = 0; i < keys.size(); i++) {
@@ -921,20 +799,15 @@ Value Value::MapInternal(const LogicalType &key_type, const LogicalType &value_t
 		values[i] = Value::STRUCT(struct_type, std::move(new_children));
 	}
 
-	result.value_info_ = make_shared_ptr<NestedValueInfo>(std::move(values));
-	return result;
+	return Value(NestedInfo(LogicalType::MAP(key_type, value_type), std::move(values)));
 }
 
 Value Value::MAP(const InsertionOrderPreservingMap<string> &kv_pairs) {
-	Value result;
-	result.type_ = LogicalType::MAP(LogicalType::VARCHAR, LogicalType::VARCHAR);
-	result.is_null = false;
 	vector<Value> pairs;
 	for (auto &kv : kv_pairs) {
 		pairs.push_back(Value::STRUCT({{"key", Value(kv.first)}, {"value", Value(kv.second)}}));
 	}
-	result.value_info_ = make_shared_ptr<NestedValueInfo>(std::move(pairs));
-	return result;
+	return Value(NestedInfo(LogicalType::MAP(LogicalType::VARCHAR, LogicalType::VARCHAR), std::move(pairs)));
 }
 
 Value Value::UNION(child_list_t<LogicalType> members, uint8_t tag, Value value) {
@@ -944,8 +817,6 @@ Value Value::UNION(child_list_t<LogicalType> members, uint8_t tag, Value value) 
 
 	D_ASSERT(value.type() == members[tag].second);
 
-	Value result;
-	result.is_null = false;
 	// add the tag to the front of the struct
 	vector<Value> union_values;
 	union_values.emplace_back(Value::UTINYINT(tag));
@@ -957,20 +828,14 @@ Value Value::UNION(child_list_t<LogicalType> members, uint8_t tag, Value value) 
 		}
 	}
 	union_values[tag + 1] = std::move(value);
-	result.value_info_ = make_shared_ptr<NestedValueInfo>(std::move(union_values));
-	result.type_ = LogicalType::UNION(std::move(members));
-	return result;
+	return Value(NestedInfo(LogicalType::UNION(std::move(members)), std::move(union_values)));
 }
 
 Value Value::LIST(const LogicalType &child_type, vector<Value> values) {
-	Value result;
-	result.type_ = LogicalType::LIST(child_type);
-	result.is_null = false;
 	for (auto &val : values) {
 		val = val.DefaultCastAs(child_type);
 	}
-	result.value_info_ = make_shared_ptr<NestedValueInfo>(std::move(values));
-	return result;
+	return Value(NestedInfo(LogicalType::LIST(child_type), std::move(values)));
 }
 
 Value Value::LIST(vector<Value> values) {
@@ -983,21 +848,15 @@ Value Value::LIST(vector<Value> values) {
 }
 
 Value Value::ARRAY(const LogicalType &child_type, vector<Value> values) {
-	Value result;
-	result.type_ = LogicalType::ARRAY(child_type, values.size());
+	auto array_type = LogicalType::ARRAY(child_type, values.size());
 	for (auto &val : values) {
 		val = val.DefaultCastAs(child_type);
 	}
-	result.value_info_ = make_shared_ptr<NestedValueInfo>(std::move(values));
-	result.is_null = false;
-	return result;
+	return Value(NestedInfo(std::move(array_type), std::move(values)));
 }
 
 Value Value::BLOB(const_data_ptr_t data, idx_t len) {
-	Value result(LogicalType::BLOB);
-	result.is_null = false;
-	result.value_info_ = make_shared_ptr<StringValueInfo>(string(const_char_ptr_cast(data), len));
-	return result;
+	return Value(StringInfo(LogicalType::BLOB, string(const_char_ptr_cast(data), len)));
 }
 
 Value Value::BIGNUM(const_data_ptr_t data, idx_t len) {
@@ -1005,49 +864,27 @@ Value Value::BIGNUM(const_data_ptr_t data, idx_t len) {
 }
 
 Value Value::BIGNUM(const string &data) {
-	Value result(LogicalType::BIGNUM);
-	result.is_null = false;
-	result.value_info_ = make_shared_ptr<StringValueInfo>(data);
-	return result;
+	return Value(StringInfo(LogicalType::BIGNUM, data));
 }
 
 Value Value::GEOMETRY(const_data_ptr_t data, idx_t len, const CoordinateReferenceSystem &crs) {
-	Value result;
-	result.type_ = LogicalType::GEOMETRY(crs); // construct type explicitly so that we get the LogicalTypeInfo
-	result.is_null = false;
-	result.value_info_ = make_shared_ptr<StringValueInfo>(string(const_char_ptr_cast(data), len));
-	return result;
+	return Value(StringInfo(LogicalType::GEOMETRY(crs), string(const_char_ptr_cast(data), len)));
 }
 
 Value Value::GEOMETRY(const_data_ptr_t data, idx_t len) {
-	Value result;
-	result.type_ = LogicalType::GEOMETRY(); // construct type explicitly so that we get the LogicalTypeInfo
-	result.is_null = false;
-	result.value_info_ = make_shared_ptr<StringValueInfo>(string(const_char_ptr_cast(data), len));
-	return result;
+	return Value(StringInfo(LogicalType::GEOMETRY(), string(const_char_ptr_cast(data), len)));
 }
 
 Value Value::GEOGRAPHY(const_data_ptr_t data, idx_t len, const CoordinateReferenceSystem &crs) {
-	Value result;
-	result.type_ = LogicalType::GEOGRAPHY(crs); // construct type explicitly so that we get the ExtraTypeInfo
-	result.is_null = false;
-	result.value_info_ = make_shared_ptr<StringValueInfo>(string(const_char_ptr_cast(data), len));
-	return result;
+	return Value(StringInfo(LogicalType::GEOGRAPHY(crs), string(const_char_ptr_cast(data), len)));
 }
 
 Value Value::GEOGRAPHY(const_data_ptr_t data, idx_t len) {
-	Value result;
-	result.type_ = LogicalType::GEOGRAPHY(); // construct type explicitly so that we get the ExtraTypeInfo
-	result.is_null = false;
-	result.value_info_ = make_shared_ptr<StringValueInfo>(string(const_char_ptr_cast(data), len));
-	return result;
+	return Value(StringInfo(LogicalType::GEOGRAPHY(), string(const_char_ptr_cast(data), len)));
 }
 
 Value Value::TYPE(const LogicalType &type) {
-	Value result(LogicalType::TYPE());
-	result.is_null = false;
-	result.value_info_ = make_shared_ptr<TypeValueInfo>(type);
-	return result;
+	return Value(make_rc<TypeValueInfo>(LogicalType::TYPE(), type));
 }
 
 Value Value::TYPE(const string_t &serialized_type) {
@@ -1057,60 +894,41 @@ Value Value::TYPE(const string_t &serialized_type) {
 }
 
 Value Value::BLOB(const string &data) {
-	Value result(LogicalType::BLOB);
-	result.is_null = false;
-	result.value_info_ = make_shared_ptr<StringValueInfo>(Blob::ToBlob(string_t(data)));
-	return result;
+	return Value(StringInfo(LogicalType::BLOB, Blob::ToBlob(string_t(data))));
 }
 
 Value Value::LEGACY_AGGREGATE_STATE(const LogicalType &type, const_data_ptr_t data, idx_t len) { // NOLINT
-	Value result(type);
-	result.is_null = false;
-	result.value_info_ = make_shared_ptr<StringValueInfo>(string(const_char_ptr_cast(data), len));
-	return result;
+	return Value(StringInfo(type, string(const_char_ptr_cast(data), len)));
 }
 
 Value Value::BIT(const_data_ptr_t data, idx_t len) {
-	Value result(LogicalType::BIT);
-	result.is_null = false;
-	result.value_info_ = make_shared_ptr<StringValueInfo>(string(const_char_ptr_cast(data), len));
-	return result;
+	return Value(StringInfo(LogicalType::BIT, string(const_char_ptr_cast(data), len)));
 }
 
 Value Value::BIT(const string &data) {
-	Value result(LogicalType::BIT);
-	result.is_null = false;
-	result.value_info_ = make_shared_ptr<StringValueInfo>(Bit::ToBit(string_t(data)));
-	return result;
+	return Value(StringInfo(LogicalType::BIT, Bit::ToBit(string_t(data))));
 }
 
 Value Value::ENUM(uint64_t value, const LogicalType &original_type) {
 	D_ASSERT(original_type.id() == LogicalTypeId::ENUM);
-	Value result(original_type);
 	switch (original_type.InternalType()) {
 	case PhysicalType::UINT8:
-		result.value_.utinyint = NumericCast<uint8_t>(value);
-		break;
+		return Value(FixedInfo(original_type, NumericCast<uint8_t>(value)));
 	case PhysicalType::UINT16:
-		result.value_.usmallint = NumericCast<uint16_t>(value);
-		break;
+		return Value(FixedInfo(original_type, NumericCast<uint16_t>(value)));
 	case PhysicalType::UINT32:
-		result.value_.uinteger = NumericCast<uint32_t>(value);
-		break;
+		return Value(FixedInfo(original_type, NumericCast<uint32_t>(value)));
 	default:
 		throw InternalException("Incorrect Physical Type for ENUM");
 	}
-	result.is_null = false;
-	return result;
 }
 
 Value Value::INTERVAL(int32_t months, int32_t days, int64_t micros) {
-	Value result(LogicalType::INTERVAL);
-	result.is_null = false;
-	result.value_.interval.months = months;
-	result.value_.interval.days = days;
-	result.value_.interval.micros = micros;
-	return result;
+	interval_t interval;
+	interval.months = months;
+	interval.days = days;
+	interval.micros = micros;
+	return Value(FixedInfo(LogicalType::INTERVAL, interval));
 }
 
 Value Value::INTERVAL(interval_t interval) {
@@ -1268,74 +1086,74 @@ T Value::GetValueInternal() const {
 	if (IsNull()) {
 		InternalException::Throw("Calling GetValueInternal on a value that is NULL");
 	}
-	switch (type_.id()) {
+	switch (type().id()) {
 	case LogicalTypeId::BOOLEAN:
-		return Cast::Operation<bool, T>(value_.boolean);
+		return Cast::Operation<bool, T>(FixedData(*this).boolean);
 	case LogicalTypeId::TINYINT:
-		return Cast::Operation<int8_t, T>(value_.tinyint);
+		return Cast::Operation<int8_t, T>(FixedData(*this).tinyint);
 	case LogicalTypeId::SMALLINT:
-		return Cast::Operation<int16_t, T>(value_.smallint);
+		return Cast::Operation<int16_t, T>(FixedData(*this).smallint);
 	case LogicalTypeId::INTEGER:
-		return Cast::Operation<int32_t, T>(value_.integer);
+		return Cast::Operation<int32_t, T>(FixedData(*this).integer);
 	case LogicalTypeId::BIGINT:
-		return Cast::Operation<int64_t, T>(value_.bigint);
+		return Cast::Operation<int64_t, T>(FixedData(*this).bigint);
 	case LogicalTypeId::HUGEINT:
 	case LogicalTypeId::UUID:
-		return Cast::Operation<hugeint_t, T>(value_.hugeint);
+		return Cast::Operation<hugeint_t, T>(FixedData(*this).hugeint);
 	case LogicalTypeId::UHUGEINT:
-		return Cast::Operation<uhugeint_t, T>(value_.uhugeint);
+		return Cast::Operation<uhugeint_t, T>(FixedData(*this).uhugeint);
 	case LogicalTypeId::DATE:
-		return Cast::Operation<date_t, T>(value_.date);
+		return Cast::Operation<date_t, T>(FixedData(*this).date);
 	case LogicalTypeId::TIME:
-		return Cast::Operation<dtime_t, T>(value_.time);
+		return Cast::Operation<dtime_t, T>(FixedData(*this).time);
 	case LogicalTypeId::TIME_NS:
-		return Cast::Operation<dtime_ns_t, T>(value_.time_ns);
+		return Cast::Operation<dtime_ns_t, T>(FixedData(*this).time_ns);
 	case LogicalTypeId::TIME_TZ:
-		return Cast::Operation<dtime_tz_t, T>(value_.timetz);
+		return Cast::Operation<dtime_tz_t, T>(FixedData(*this).timetz);
 	case LogicalTypeId::TIMESTAMP:
-		return Cast::Operation<timestamp_t, T>(value_.timestamp);
+		return Cast::Operation<timestamp_t, T>(FixedData(*this).timestamp);
 	case LogicalTypeId::TIMESTAMP_SEC:
-		return Cast::Operation<timestamp_sec_t, T>(value_.timestamp_s);
+		return Cast::Operation<timestamp_sec_t, T>(FixedData(*this).timestamp_s);
 	case LogicalTypeId::TIMESTAMP_MS:
-		return Cast::Operation<timestamp_ms_t, T>(value_.timestamp_ms);
+		return Cast::Operation<timestamp_ms_t, T>(FixedData(*this).timestamp_ms);
 	case LogicalTypeId::TIMESTAMP_NS:
-		return Cast::Operation<timestamp_ns_t, T>(value_.timestamp_ns);
+		return Cast::Operation<timestamp_ns_t, T>(FixedData(*this).timestamp_ns);
 	case LogicalTypeId::TIMESTAMP_TZ:
-		return Cast::Operation<timestamp_tz_t, T>(value_.timestamp_tz);
+		return Cast::Operation<timestamp_tz_t, T>(FixedData(*this).timestamp_tz);
 	case LogicalTypeId::TIMESTAMP_TZ_NS:
-		return Cast::Operation<timestamp_tz_ns_t, T>(value_.timestamp_tz_ns);
+		return Cast::Operation<timestamp_tz_ns_t, T>(FixedData(*this).timestamp_tz_ns);
 	case LogicalTypeId::UTINYINT:
-		return Cast::Operation<uint8_t, T>(value_.utinyint);
+		return Cast::Operation<uint8_t, T>(FixedData(*this).utinyint);
 	case LogicalTypeId::USMALLINT:
-		return Cast::Operation<uint16_t, T>(value_.usmallint);
+		return Cast::Operation<uint16_t, T>(FixedData(*this).usmallint);
 	case LogicalTypeId::UINTEGER:
-		return Cast::Operation<uint32_t, T>(value_.uinteger);
+		return Cast::Operation<uint32_t, T>(FixedData(*this).uinteger);
 	case LogicalTypeId::UBIGINT:
-		return Cast::Operation<uint64_t, T>(value_.ubigint);
+		return Cast::Operation<uint64_t, T>(FixedData(*this).ubigint);
 	case LogicalTypeId::FLOAT:
-		return Cast::Operation<float, T>(value_.float_);
+		return Cast::Operation<float, T>(FixedData(*this).float_);
 	case LogicalTypeId::DOUBLE:
-		return Cast::Operation<double, T>(value_.double_);
+		return Cast::Operation<double, T>(FixedData(*this).double_);
 	case LogicalTypeId::VARCHAR:
 		return Cast::Operation<string_t, T>(StringValue::Get(*this).c_str());
 	case LogicalTypeId::INTERVAL:
-		return Cast::Operation<interval_t, T>(value_.interval);
+		return Cast::Operation<interval_t, T>(FixedData(*this).interval);
 	case LogicalTypeId::DECIMAL:
 		return DefaultCastAs(LogicalType::DOUBLE).GetValueInternal<T>();
 	case LogicalTypeId::ENUM: {
-		switch (type_.InternalType()) {
+		switch (type().InternalType()) {
 		case PhysicalType::UINT8:
-			return Cast::Operation<uint8_t, T>(value_.utinyint);
+			return Cast::Operation<uint8_t, T>(FixedData(*this).utinyint);
 		case PhysicalType::UINT16:
-			return Cast::Operation<uint16_t, T>(value_.usmallint);
+			return Cast::Operation<uint16_t, T>(FixedData(*this).usmallint);
 		case PhysicalType::UINT32:
-			return Cast::Operation<uint32_t, T>(value_.uinteger);
+			return Cast::Operation<uint32_t, T>(FixedData(*this).uinteger);
 		default:
 			InternalException::Throw("Invalid Internal Type for ENUMs");
 		}
 	}
 	default:
-		throw NotImplementedException("Unimplemented type \"%s\" for GetValue()", type_.ToString());
+		throw NotImplementedException("Unimplemented type \"%s\" for GetValue()", type().ToString());
 	}
 }
 
@@ -1353,8 +1171,8 @@ int16_t Value::GetValue() const {
 }
 template <>
 int32_t Value::GetValue() const {
-	if (type_.id() == LogicalTypeId::DATE) {
-		return value_.integer;
+	if (type().id() == LogicalTypeId::DATE) {
+		return FixedData(*this).integer;
 	}
 	return GetValueInternal<int32_t>();
 }
@@ -1363,21 +1181,21 @@ int64_t Value::GetValue() const {
 	if (IsNull()) {
 		throw InternalException("Calling GetValue on a value that is NULL");
 	}
-	switch (type_.id()) {
+	switch (type().id()) {
 	case LogicalTypeId::TIMESTAMP:
-		return value_.timestamp.value;
+		return FixedData(*this).timestamp.value;
 	case LogicalTypeId::TIMESTAMP_SEC:
-		return value_.timestamp_s.value;
+		return FixedData(*this).timestamp_s.value;
 	case LogicalTypeId::TIMESTAMP_MS:
-		return value_.timestamp_ms.value;
+		return FixedData(*this).timestamp_ms.value;
 	case LogicalTypeId::TIMESTAMP_NS:
-		return value_.timestamp_ns.value;
+		return FixedData(*this).timestamp_ns.value;
 	case LogicalTypeId::TIMESTAMP_TZ:
-		return value_.timestamp_tz.value;
+		return FixedData(*this).timestamp_tz.value;
 	case LogicalTypeId::TIMESTAMP_TZ_NS:
-		return value_.timestamp_tz_ns.value;
+		return FixedData(*this).timestamp_tz_ns.value;
 	case LogicalTypeId::TIME:
-		return value_.bigint;
+		return FixedData(*this).bigint;
 	default:
 		return GetValueInternal<int64_t>();
 	}
@@ -1484,7 +1302,7 @@ DUCKDB_API Identifier Value::GetValue() const {
 
 uintptr_t Value::GetPointer() const {
 	D_ASSERT(type() == LogicalType::POINTER);
-	return value_.pointer;
+	return FixedData(*this).pointer;
 }
 
 Value Value::Numeric(const LogicalType &type, int64_t value) {
@@ -1588,73 +1406,73 @@ Value Value::Numeric(const LogicalType &type, uhugeint_t value) {
 //===--------------------------------------------------------------------===//
 template <>
 DUCKDB_API bool Value::GetValueUnsafe() const {
-	D_ASSERT(type_.InternalType() == PhysicalType::BOOL);
-	return value_.boolean;
+	D_ASSERT(type().InternalType() == PhysicalType::BOOL);
+	return FixedData(*this).boolean;
 }
 
 template <>
 int8_t Value::GetValueUnsafe() const {
-	D_ASSERT(type_.InternalType() == PhysicalType::INT8 || type_.InternalType() == PhysicalType::BOOL);
-	return value_.tinyint;
+	D_ASSERT(type().InternalType() == PhysicalType::INT8 || type().InternalType() == PhysicalType::BOOL);
+	return FixedData(*this).tinyint;
 }
 
 template <>
 int16_t Value::GetValueUnsafe() const {
-	D_ASSERT(type_.InternalType() == PhysicalType::INT16);
-	return value_.smallint;
+	D_ASSERT(type().InternalType() == PhysicalType::INT16);
+	return FixedData(*this).smallint;
 }
 
 template <>
 int32_t Value::GetValueUnsafe() const {
-	D_ASSERT(type_.InternalType() == PhysicalType::INT32);
-	return value_.integer;
+	D_ASSERT(type().InternalType() == PhysicalType::INT32);
+	return FixedData(*this).integer;
 }
 
 template <>
 int64_t Value::GetValueUnsafe() const {
-	D_ASSERT(type_.InternalType() == PhysicalType::INT64);
-	return value_.bigint;
+	D_ASSERT(type().InternalType() == PhysicalType::INT64);
+	return FixedData(*this).bigint;
 }
 
 template <>
 hugeint_t Value::GetValueUnsafe() const {
-	D_ASSERT(type_.InternalType() == PhysicalType::INT128);
-	return value_.hugeint;
+	D_ASSERT(type().InternalType() == PhysicalType::INT128);
+	return FixedData(*this).hugeint;
 }
 
 template <>
 uint8_t Value::GetValueUnsafe() const {
-	D_ASSERT(type_.InternalType() == PhysicalType::UINT8);
-	return value_.utinyint;
+	D_ASSERT(type().InternalType() == PhysicalType::UINT8);
+	return FixedData(*this).utinyint;
 }
 
 template <>
 uint16_t Value::GetValueUnsafe() const {
-	D_ASSERT(type_.InternalType() == PhysicalType::UINT16);
-	return value_.usmallint;
+	D_ASSERT(type().InternalType() == PhysicalType::UINT16);
+	return FixedData(*this).usmallint;
 }
 
 template <>
 uint32_t Value::GetValueUnsafe() const {
-	D_ASSERT(type_.InternalType() == PhysicalType::UINT32);
-	return value_.uinteger;
+	D_ASSERT(type().InternalType() == PhysicalType::UINT32);
+	return FixedData(*this).uinteger;
 }
 
 template <>
 uint64_t Value::GetValueUnsafe() const {
-	D_ASSERT(type_.InternalType() == PhysicalType::UINT64);
-	return value_.ubigint;
+	D_ASSERT(type().InternalType() == PhysicalType::UINT64);
+	return FixedData(*this).ubigint;
 }
 
 template <>
 uhugeint_t Value::GetValueUnsafe() const {
-	D_ASSERT(type_.InternalType() == PhysicalType::UINT128);
-	return value_.uhugeint;
+	D_ASSERT(type().InternalType() == PhysicalType::UINT128);
+	return FixedData(*this).uhugeint;
 }
 
 template <>
 string Value::GetValueUnsafe() const {
-	if (type_.id() == LogicalTypeId::TYPE) {
+	if (type().id() == LogicalTypeId::TYPE) {
 		return TypeValue::GetSerialized(*this);
 	}
 	return StringValue::Get(*this);
@@ -1672,88 +1490,88 @@ DUCKDB_API bignum_t Value::GetValueUnsafe() const {
 
 template <>
 float Value::GetValueUnsafe() const {
-	D_ASSERT(type_.InternalType() == PhysicalType::FLOAT);
-	return value_.float_;
+	D_ASSERT(type().InternalType() == PhysicalType::FLOAT);
+	return FixedData(*this).float_;
 }
 
 template <>
 double Value::GetValueUnsafe() const {
-	D_ASSERT(type_.InternalType() == PhysicalType::DOUBLE);
-	return value_.double_;
+	D_ASSERT(type().InternalType() == PhysicalType::DOUBLE);
+	return FixedData(*this).double_;
 }
 
 template <>
 date_t Value::GetValueUnsafe() const {
-	D_ASSERT(type_.InternalType() == PhysicalType::INT32);
-	return value_.date;
+	D_ASSERT(type().InternalType() == PhysicalType::INT32);
+	return FixedData(*this).date;
 }
 
 template <>
 dtime_t Value::GetValueUnsafe() const {
-	D_ASSERT(type_.InternalType() == PhysicalType::INT64);
-	return value_.time;
+	D_ASSERT(type().InternalType() == PhysicalType::INT64);
+	return FixedData(*this).time;
 }
 
 template <>
 dtime_ns_t Value::GetValueUnsafe() const {
-	D_ASSERT(type_.InternalType() == PhysicalType::INT64);
-	return value_.time_ns;
+	D_ASSERT(type().InternalType() == PhysicalType::INT64);
+	return FixedData(*this).time_ns;
 }
 
 template <>
 dtime_tz_t Value::GetValueUnsafe() const {
-	D_ASSERT(type_.InternalType() == PhysicalType::INT64);
-	return value_.timetz;
+	D_ASSERT(type().InternalType() == PhysicalType::INT64);
+	return FixedData(*this).timetz;
 }
 
 template <>
 timestamp_t Value::GetValueUnsafe() const {
-	D_ASSERT(type_.InternalType() == PhysicalType::INT64);
-	return value_.timestamp;
+	D_ASSERT(type().InternalType() == PhysicalType::INT64);
+	return FixedData(*this).timestamp;
 }
 
 template <>
 timestamp_sec_t Value::GetValueUnsafe() const {
-	D_ASSERT(type_.InternalType() == PhysicalType::INT64);
-	return value_.timestamp_s;
+	D_ASSERT(type().InternalType() == PhysicalType::INT64);
+	return FixedData(*this).timestamp_s;
 }
 
 template <>
 timestamp_ms_t Value::GetValueUnsafe() const {
-	D_ASSERT(type_.InternalType() == PhysicalType::INT64);
-	return value_.timestamp_ms;
+	D_ASSERT(type().InternalType() == PhysicalType::INT64);
+	return FixedData(*this).timestamp_ms;
 }
 
 template <>
 timestamp_ns_t Value::GetValueUnsafe() const {
-	D_ASSERT(type_.InternalType() == PhysicalType::INT64);
-	return value_.timestamp_ns;
+	D_ASSERT(type().InternalType() == PhysicalType::INT64);
+	return FixedData(*this).timestamp_ns;
 }
 
 template <>
 timestamp_tz_t Value::GetValueUnsafe() const {
-	D_ASSERT(type_.InternalType() == PhysicalType::INT64);
-	return value_.timestamp_tz;
+	D_ASSERT(type().InternalType() == PhysicalType::INT64);
+	return FixedData(*this).timestamp_tz;
 }
 
 template <>
 timestamp_tz_ns_t Value::GetValueUnsafe() const {
-	D_ASSERT(type_.InternalType() == PhysicalType::INT64);
-	return value_.timestamp_tz_ns;
+	D_ASSERT(type().InternalType() == PhysicalType::INT64);
+	return FixedData(*this).timestamp_tz_ns;
 }
 
 template <>
 interval_t Value::GetValueUnsafe() const {
-	D_ASSERT(type_.InternalType() == PhysicalType::INTERVAL);
-	return value_.interval;
+	D_ASSERT(type().InternalType() == PhysicalType::INTERVAL);
+	return FixedData(*this).interval;
 }
 
 //===--------------------------------------------------------------------===//
 // GetPointerToData
 //===--------------------------------------------------------------------===//
 const_data_ptr_t Value::GetPointerToData() const {
-	D_ASSERT(TypeIsConstantSize(type_.InternalType()));
-	return const_data_ptr_cast(&value_);
+	D_ASSERT(TypeIsConstantSize(type().InternalType()));
+	return const_data_ptr_cast(&FixedData(*this));
 }
 
 //===--------------------------------------------------------------------===//
@@ -1783,12 +1601,12 @@ string Value::ToString() const {
 string Value::ToSQLString() const {
 	if (IsNull()) {
 		auto res = ToString();
-		if (type_.id() != LogicalTypeId::SQLNULL) {
-			res += "::" + type_.ToString();
+		if (type().id() != LogicalTypeId::SQLNULL) {
+			res += "::" + type().ToString();
 		}
 		return res;
 	}
-	switch (type_.id()) {
+	switch (type().id()) {
 	case LogicalTypeId::UUID:
 	case LogicalTypeId::DATE:
 	case LogicalTypeId::TIME:
@@ -1805,7 +1623,7 @@ string Value::ToSQLString() const {
 	case LogicalTypeId::BIT:
 	case LogicalTypeId::GEOMETRY:
 	case LogicalTypeId::GEOGRAPHY:
-		return "'" + ToString() + "'::" + type_.ToString();
+		return "'" + ToString() + "'::" + type().ToString();
 	case LogicalTypeId::VARCHAR:
 	case LogicalTypeId::ENUM: {
 		auto str_val = ToString();
@@ -1846,28 +1664,28 @@ string Value::ToSQLString() const {
 		return NestedToSQLString(*this, [](const Value &child) { return child.ToSQLString(); });
 	case LogicalTypeId::DECIMAL:
 		// a bare literal would be reparsed as DOUBLE or BIGNUM and lose precision, so emit an explicit cast
-		if (type_.InternalType() == PhysicalType::VARCHAR) {
-			return "'" + ToString() + "'::" + type_.ToString();
+		if (type().InternalType() == PhysicalType::VARCHAR) {
+			return "'" + ToString() + "'::" + type().ToString();
 		}
 		return ToString();
 	case LogicalTypeId::FLOAT:
 		if (!FloatIsFinite(FloatValue::Get(*this)) ||
 		    (FloatValue::Get(*this) == 0 && std::signbit(FloatValue::Get(*this)))) {
-			return "'" + ToString() + "'::" + type_.ToString();
+			return "'" + ToString() + "'::" + type().ToString();
 		}
 		return ToString();
 	case LogicalTypeId::DOUBLE: {
 		double val = DoubleValue::Get(*this);
 		// A numeric -0.0 literal is parsed as DECIMAL, losing the floating-point sign.
 		if (val == 0 && std::signbit(val)) {
-			return "'" + ToString() + "'::" + type_.ToString();
+			return "'" + ToString() + "'::" + type().ToString();
 		}
 		if (!DoubleIsFinite(val)) {
 			if (!Value::IsNan(val)) {
 				// to infinity and beyond
 				return val < 0 ? "-1e1000" : "1e1000";
 			}
-			return "'" + ToString() + "'::" + type_.ToString();
+			return "'" + ToString() + "'::" + type().ToString();
 		}
 		return ToString();
 	}
@@ -1998,36 +1816,33 @@ double DoubleValue::Get(const Value &value) {
 }
 
 const string &StringValue::Get(const Value &value) {
-	if (value.is_null) {
+	if (value.IsNull()) {
 		throw InternalException("Calling StringValue::Get on a NULL value");
 	}
 	D_ASSERT(value.type().InternalType() == PhysicalType::VARCHAR);
-	D_ASSERT(value.value_info_);
 	if (value.type().id() == LogicalTypeId::TYPE) {
 		throw InternalException("Calling StringValue::Get on a TYPE value, it holds a type and not its bytes");
 	}
-	return value.value_info_->Get<StringValueInfo>().GetString();
+	return value.GetValueInfo().Cast<StringValueInfo>().str;
 }
 
 LogicalType TypeValue::GetType(const Value &value) {
-	if (value.is_null) {
+	if (value.IsNull()) {
 		throw InternalException("Calling TypeValue::GetType on a NULL value");
 	}
 	D_ASSERT(value.type().id() == LogicalTypeId::TYPE);
-	D_ASSERT(value.value_info_);
-	return value.value_info_->Get<TypeValueInfo>().GetType();
+	return value.GetValueInfo().Cast<TypeValueInfo>().type_value;
 }
 
 string TypeValue::GetSerialized(const Value &value) {
-	if (value.is_null) {
+	if (value.IsNull()) {
 		throw InternalException("Calling TypeValue::GetSerialized on a NULL value");
 	}
 	D_ASSERT(value.type().id() == LogicalTypeId::TYPE);
-	D_ASSERT(value.value_info_);
 	MemoryStream stream;
 	SerializationOptions options;
 	options.storage_compatibility = StorageCompatibility::Latest();
-	BinarySerializer::Serialize(value.value_info_->Get<TypeValueInfo>().GetType(), stream, options);
+	BinarySerializer::Serialize(value.GetValueInfo().Cast<TypeValueInfo>().type_value, stream, options);
 	return string(const_char_ptr_cast(stream.GetData()), stream.GetPosition());
 }
 
@@ -2068,40 +1883,36 @@ interval_t IntervalValue::Get(const Value &value) {
 }
 
 const vector<Value> &StructValue::GetChildren(const Value &value) {
-	if (value.is_null) {
+	if (value.IsNull()) {
 		throw InternalException("Calling StructValue::GetChildren on a NULL value");
 	}
 	D_ASSERT(value.type().InternalType() == PhysicalType::STRUCT);
-	D_ASSERT(value.value_info_);
-	return value.value_info_->Get<NestedValueInfo>().GetValues();
+	return value.GetValueInfo().Cast<NestedValueInfo>().values;
 }
 
 const vector<Value> &MapValue::GetChildren(const Value &value) {
-	if (value.is_null) {
+	if (value.IsNull()) {
 		throw InternalException("Calling MapValue::GetChildren on a NULL value");
 	}
 	D_ASSERT(value.type().id() == LogicalTypeId::MAP);
 	D_ASSERT(value.type().InternalType() == PhysicalType::LIST);
-	D_ASSERT(value.value_info_);
-	return value.value_info_->Get<NestedValueInfo>().GetValues();
+	return value.GetValueInfo().Cast<NestedValueInfo>().values;
 }
 
 const vector<Value> &ListValue::GetChildren(const Value &value) {
-	if (value.is_null) {
+	if (value.IsNull()) {
 		throw InternalException("Calling ListValue::GetChildren on a NULL value");
 	}
 	D_ASSERT(value.type().InternalType() == PhysicalType::LIST);
-	D_ASSERT(value.value_info_);
-	return value.value_info_->Get<NestedValueInfo>().GetValues();
+	return value.GetValueInfo().Cast<NestedValueInfo>().values;
 }
 
 const vector<Value> &ArrayValue::GetChildren(const Value &value) {
-	if (value.is_null) {
+	if (value.IsNull()) {
 		throw InternalException("Calling ArrayValue::GetChildren on a NULL value");
 	}
 	D_ASSERT(value.type().InternalType() == PhysicalType::ARRAY);
-	D_ASSERT(value.value_info_);
-	return value.value_info_->Get<NestedValueInfo>().GetValues();
+	return value.GetValueInfo().Cast<NestedValueInfo>().values;
 }
 
 const Value &UnionValue::GetValue(const Value &value) {
@@ -2188,32 +1999,32 @@ bool Value::operator>=(const Value &rhs) const {
 }
 
 bool Value::operator==(const int64_t &rhs) const {
-	return *this == Value::Numeric(type_, rhs);
+	return *this == Value::Numeric(type(), rhs);
 }
 
 bool Value::operator!=(const int64_t &rhs) const {
-	return *this != Value::Numeric(type_, rhs);
+	return *this != Value::Numeric(type(), rhs);
 }
 
 bool Value::operator<(const int64_t &rhs) const {
-	return *this < Value::Numeric(type_, rhs);
+	return *this < Value::Numeric(type(), rhs);
 }
 
 bool Value::operator>(const int64_t &rhs) const {
-	return *this > Value::Numeric(type_, rhs);
+	return *this > Value::Numeric(type(), rhs);
 }
 
 bool Value::operator<=(const int64_t &rhs) const {
-	return *this <= Value::Numeric(type_, rhs);
+	return *this <= Value::Numeric(type(), rhs);
 }
 
 bool Value::operator>=(const int64_t &rhs) const {
-	return *this >= Value::Numeric(type_, rhs);
+	return *this >= Value::Numeric(type(), rhs);
 }
 
 optional<Value> Value::TryCastAs(CastFunctionSet &set, GetCastFunctionInput &get_input, const LogicalType &target_type,
                                  string *error_message, bool strict) const {
-	if (type_ == target_type) {
+	if (type() == target_type) {
 		return Copy();
 	}
 	Vector input(*this, count_t(1));
@@ -2275,9 +2086,20 @@ Value Value::DefaultCastAs(const LogicalType &target_type, bool strict) const {
 }
 
 Value Value::WithType(LogicalType new_type) const {
-	Value result = *this;
-	result.type_ = std::move(new_type);
-	return result;
+	switch (info_->info_type) {
+	case ValueInfoType::NULL_VALUE_INFO:
+		return Value(std::move(new_type));
+	case ValueInfoType::FIXED_VALUE_INFO:
+		return Value(make_rc<FixedValueInfo>(std::move(new_type), info_->Cast<FixedValueInfo>().data));
+	case ValueInfoType::STRING_VALUE_INFO:
+		return Value(StringInfo(std::move(new_type), info_->Cast<StringValueInfo>().str));
+	case ValueInfoType::NESTED_VALUE_INFO:
+		return Value(NestedInfo(std::move(new_type), info_->Cast<NestedValueInfo>().values));
+	case ValueInfoType::TYPE_VALUE_INFO:
+		return Value(make_rc<TypeValueInfo>(std::move(new_type), info_->Cast<TypeValueInfo>().type_value));
+	default:
+		throw InternalException("Unknown ValueInfoType in Value::WithType");
+	}
 }
 
 static const LogicalType &GetChildType(const LogicalType &parent_type, idx_t i) {
@@ -2327,71 +2149,71 @@ void Value::SerializeInternal(Serializer &serializer, bool serialize_type) const
 	if (serialize_type || !serializer.ShouldSerialize(StorageVersion::V1_2_0)) {
 		// only the root value needs to serialize its type
 		// for forwards compatibility reasons, we also serialize the type always when targeting versions < v1.2.0
-		serializer.WriteProperty(100, "type", type_);
+		serializer.WriteProperty(100, "type", type());
 	}
-	serializer.WriteProperty(101, "is_null", is_null);
+	serializer.WriteProperty(101, "is_null", IsNull());
 	if (IsNull()) {
 		return;
 	}
 
-	if (type_.id() == LogicalTypeId::TYPE) {
+	if (type().id() == LogicalTypeId::TYPE) {
 		// special case for TYPE values: serialize the type as a nested object
 		auto type_value = TypeValue::GetType(*this);
 		serializer.WriteProperty(102, "value", type_value);
 		return;
 	}
 
-	switch (type_.InternalType()) {
+	switch (type().InternalType()) {
 	case PhysicalType::BIT:
 		throw InternalException("BIT type should not be serialized");
 	case PhysicalType::BOOL:
-		serializer.WriteProperty(102, "value", value_.boolean);
+		serializer.WriteProperty(102, "value", FixedData(*this).boolean);
 		break;
 	case PhysicalType::INT8:
-		serializer.WriteProperty(102, "value", value_.tinyint);
+		serializer.WriteProperty(102, "value", FixedData(*this).tinyint);
 		break;
 	case PhysicalType::INT16:
-		serializer.WriteProperty(102, "value", value_.smallint);
+		serializer.WriteProperty(102, "value", FixedData(*this).smallint);
 		break;
 	case PhysicalType::INT32:
-		serializer.WriteProperty(102, "value", value_.integer);
+		serializer.WriteProperty(102, "value", FixedData(*this).integer);
 		break;
 	case PhysicalType::INT64:
-		serializer.WriteProperty(102, "value", value_.bigint);
+		serializer.WriteProperty(102, "value", FixedData(*this).bigint);
 		break;
 	case PhysicalType::UINT8:
-		serializer.WriteProperty(102, "value", value_.utinyint);
+		serializer.WriteProperty(102, "value", FixedData(*this).utinyint);
 		break;
 	case PhysicalType::UINT16:
-		serializer.WriteProperty(102, "value", value_.usmallint);
+		serializer.WriteProperty(102, "value", FixedData(*this).usmallint);
 		break;
 	case PhysicalType::UINT32:
-		serializer.WriteProperty(102, "value", value_.uinteger);
+		serializer.WriteProperty(102, "value", FixedData(*this).uinteger);
 		break;
 	case PhysicalType::UINT64:
-		serializer.WriteProperty(102, "value", value_.ubigint);
+		serializer.WriteProperty(102, "value", FixedData(*this).ubigint);
 		break;
 	case PhysicalType::INT128:
-		serializer.WriteProperty(102, "value", value_.hugeint);
+		serializer.WriteProperty(102, "value", FixedData(*this).hugeint);
 		break;
 	case PhysicalType::UINT128:
-		serializer.WriteProperty(102, "value", value_.uhugeint);
+		serializer.WriteProperty(102, "value", FixedData(*this).uhugeint);
 		break;
 	case PhysicalType::FLOAT:
-		serializer.WriteProperty(102, "value", value_.float_);
+		serializer.WriteProperty(102, "value", FixedData(*this).float_);
 		break;
 	case PhysicalType::DOUBLE:
-		serializer.WriteProperty(102, "value", value_.double_);
+		serializer.WriteProperty(102, "value", FixedData(*this).double_);
 		break;
 	case PhysicalType::INTERVAL:
-		serializer.WriteProperty(102, "value", value_.interval);
+		serializer.WriteProperty(102, "value", FixedData(*this).interval);
 		break;
 	case PhysicalType::VARCHAR: {
-		if (type_.id() == LogicalTypeId::BLOB) {
+		if (type().id() == LogicalTypeId::BLOB) {
 			auto blob_str = Blob::ToString(StringValue::Get(*this));
 			serializer.WriteProperty(102, "value", blob_str);
-		} else if (type_.id() == LogicalTypeId::GEOMETRY || type_.id() == LogicalTypeId::GEOGRAPHY) {
-			if (type_.id() == LogicalTypeId::GEOMETRY && !serializer.ShouldSerialize(StorageVersion::V1_5_0)) {
+		} else if (type().id() == LogicalTypeId::GEOMETRY || type().id() == LogicalTypeId::GEOGRAPHY) {
+			if (type().id() == LogicalTypeId::GEOMETRY && !serializer.ShouldSerialize(StorageVersion::V1_5_0)) {
 				// Write as old-style SPATIAL format (GEOMETRY only - GEOGRAPHY has no legacy form)
 				string blob;
 				Geometry::ToSpatialGeometry(StringValue::Get(*this), blob);
@@ -2408,13 +2230,13 @@ void Value::SerializeInternal(Serializer &serializer, bool serialize_type) const
 		}
 	} break;
 	case PhysicalType::LIST:
-		SerializeChildren(serializer, ListValue::GetChildren(*this), type_);
+		SerializeChildren(serializer, ListValue::GetChildren(*this), type());
 		break;
 	case PhysicalType::STRUCT:
-		SerializeChildren(serializer, StructValue::GetChildren(*this), type_);
+		SerializeChildren(serializer, StructValue::GetChildren(*this), type());
 		break;
 	case PhysicalType::ARRAY:
-		SerializeChildren(serializer, ArrayValue::GetChildren(*this), type_);
+		SerializeChildren(serializer, ArrayValue::GetChildren(*this), type());
 		break;
 	default:
 		throw NotImplementedException("Unimplemented type for Serialize");
@@ -2560,14 +2382,14 @@ bool Value::IsValid() const {
 	if (!ValueIsValidShallow(*this)) {
 		return false;
 	}
-	if (is_null) {
+	if (IsNull()) {
 		return true;
 	}
-	switch (type_.InternalType()) {
+	switch (type().InternalType()) {
 	case PhysicalType::STRUCT:
 	case PhysicalType::LIST:
 	case PhysicalType::ARRAY:
-		for (auto &child : value_info_->Get<NestedValueInfo>().GetValues()) {
+		for (auto &child : info_->Cast<NestedValueInfo>().values) {
 			if (!child.IsValid()) {
 				return false;
 			}
@@ -2589,11 +2411,10 @@ Value Value::Deserialize(Deserializer &deserializer) {
 		type = deserializer.Get<const LogicalType &>();
 	}
 	auto is_null = deserializer.ReadProperty<bool>(101, "is_null");
-	Value new_value = Value(type);
 	if (is_null) {
-		return new_value;
+		return Value(type);
 	}
-	new_value.is_null = false;
+	Value new_value;
 	if (type.IsNested() && !type.HasParameters()) {
 		throw SerializationException("Failed to deserialize value: type %s is missing its type info", type.ToString());
 	}
@@ -2608,79 +2429,79 @@ Value Value::Deserialize(Deserializer &deserializer) {
 	case PhysicalType::BIT:
 		throw InternalException("BIT type should not be deserialized");
 	case PhysicalType::BOOL:
-		new_value.value_.boolean = deserializer.ReadProperty<bool>(102, "value");
+		new_value = Value(FixedInfo(type, deserializer.ReadProperty<bool>(102, "value")));
 		break;
 	case PhysicalType::UINT8:
-		new_value.value_.utinyint = deserializer.ReadProperty<uint8_t>(102, "value");
+		new_value = Value(FixedInfo(type, deserializer.ReadProperty<uint8_t>(102, "value")));
 		break;
 	case PhysicalType::INT8:
-		new_value.value_.tinyint = deserializer.ReadProperty<int8_t>(102, "value");
+		new_value = Value(FixedInfo(type, deserializer.ReadProperty<int8_t>(102, "value")));
 		break;
 	case PhysicalType::UINT16:
-		new_value.value_.usmallint = deserializer.ReadProperty<uint16_t>(102, "value");
+		new_value = Value(FixedInfo(type, deserializer.ReadProperty<uint16_t>(102, "value")));
 		break;
 	case PhysicalType::INT16:
-		new_value.value_.smallint = deserializer.ReadProperty<int16_t>(102, "value");
+		new_value = Value(FixedInfo(type, deserializer.ReadProperty<int16_t>(102, "value")));
 		break;
 	case PhysicalType::UINT32:
-		new_value.value_.uinteger = deserializer.ReadProperty<uint32_t>(102, "value");
+		new_value = Value(FixedInfo(type, deserializer.ReadProperty<uint32_t>(102, "value")));
 		break;
 	case PhysicalType::INT32:
-		new_value.value_.integer = deserializer.ReadProperty<int32_t>(102, "value");
+		new_value = Value(FixedInfo(type, deserializer.ReadProperty<int32_t>(102, "value")));
 		break;
 	case PhysicalType::UINT64:
-		new_value.value_.ubigint = deserializer.ReadProperty<uint64_t>(102, "value");
+		new_value = Value(FixedInfo(type, deserializer.ReadProperty<uint64_t>(102, "value")));
 		break;
 	case PhysicalType::INT64:
-		new_value.value_.bigint = deserializer.ReadProperty<int64_t>(102, "value");
+		new_value = Value(FixedInfo(type, deserializer.ReadProperty<int64_t>(102, "value")));
 		break;
 	case PhysicalType::UINT128:
-		new_value.value_.uhugeint = deserializer.ReadProperty<uhugeint_t>(102, "value");
+		new_value = Value(FixedInfo(type, deserializer.ReadProperty<uhugeint_t>(102, "value")));
 		break;
 	case PhysicalType::INT128:
-		new_value.value_.hugeint = deserializer.ReadProperty<hugeint_t>(102, "value");
+		new_value = Value(FixedInfo(type, deserializer.ReadProperty<hugeint_t>(102, "value")));
 		break;
 	case PhysicalType::FLOAT:
-		new_value.value_.float_ = deserializer.ReadProperty<float>(102, "value");
+		new_value = Value(FixedInfo(type, deserializer.ReadProperty<float>(102, "value")));
 		break;
 	case PhysicalType::DOUBLE:
-		new_value.value_.double_ = deserializer.ReadProperty<double>(102, "value");
+		new_value = Value(FixedInfo(type, deserializer.ReadProperty<double>(102, "value")));
 		break;
 	case PhysicalType::INTERVAL:
-		new_value.value_.interval = deserializer.ReadProperty<interval_t>(102, "value");
+		new_value = Value(FixedInfo(type, deserializer.ReadProperty<interval_t>(102, "value")));
 		break;
 	case PhysicalType::VARCHAR: {
 		if (type.id() == LogicalTypeId::BLOB) {
 			auto str = deserializer.ReadProperty<string>(102, "value");
-			new_value.value_info_ = make_shared_ptr<StringValueInfo>(Blob::ToBlob(str));
+			new_value = Value(StringInfo(type, Blob::ToBlob(str)));
 		} else if (type.id() == LogicalTypeId::GEOMETRY || type.id() == LogicalTypeId::GEOGRAPHY) {
 			auto text = deserializer.ReadProperty<string>(102, "value");
 			// GEOGRAPHY is always WKB; GEOMETRY defaults to the legacy SPATIAL format when the property is absent.
 			const auto default_format =
 			    type.id() == LogicalTypeId::GEOGRAPHY ? GeometryStorageType::WKB : GeometryStorageType::SPATIAL;
-			auto type = deserializer.ReadPropertyWithExplicitDefault<GeometryStorageType>(103, "geometry_format",
-			                                                                              default_format);
+			auto format = deserializer.ReadPropertyWithExplicitDefault<GeometryStorageType>(103, "geometry_format",
+			                                                                                default_format);
 
 			auto blob = Blob::ToBlob(text);
-			if (type == GeometryStorageType::WKB) {
-				new_value.value_info_ = make_shared_ptr<StringValueInfo>(std::move(blob));
-			} else if (type == GeometryStorageType::SPATIAL) {
+			if (format == GeometryStorageType::WKB) {
+				new_value = Value(StringInfo(type, std::move(blob)));
+			} else if (format == GeometryStorageType::SPATIAL) {
 				string geom;
 				Geometry::FromSpatialGeometry(blob, geom);
-				new_value.value_info_ = make_shared_ptr<StringValueInfo>(std::move(geom));
+				new_value = Value(StringInfo(type, std::move(geom)));
 			} else {
 				throw InternalException("Unknown geometry format in value deserialization");
 			}
 		} else {
 			auto str = deserializer.ReadProperty<string>(102, "value");
-			new_value.value_info_ = make_shared_ptr<StringValueInfo>(std::move(str));
+			new_value = Value(StringInfo(type, std::move(str)));
 		}
 	} break;
 	case PhysicalType::LIST: {
 		deserializer.Set<const LogicalType &>(ListType::GetChildType(type));
 		deserializer.ReadObject(102, "value", [&](Deserializer &obj) {
 			auto children = obj.ReadProperty<vector<Value>>(100, "children");
-			new_value.value_info_ = make_shared_ptr<NestedValueInfo>(children);
+			new_value = Value(NestedInfo(type, std::move(children)));
 		});
 		deserializer.Unset<LogicalType>();
 	} break;
@@ -2697,14 +2518,14 @@ Value Value::Deserialize(Deserializer &deserializer) {
 				deserializer.Unset<LogicalType>();
 				children.push_back(std::move(child));
 			});
-			new_value.value_info_ = make_shared_ptr<NestedValueInfo>(children);
+			new_value = Value(NestedInfo(type, std::move(children)));
 		});
 	} break;
 	case PhysicalType::ARRAY: {
 		deserializer.Set<const LogicalType &>(ArrayType::GetChildType(type));
 		deserializer.ReadObject(102, "value", [&](Deserializer &obj) {
 			auto children = obj.ReadProperty<vector<Value>>(100, "children");
-			new_value.value_info_ = make_shared_ptr<NestedValueInfo>(children);
+			new_value = Value(NestedInfo(type, std::move(children)));
 		});
 		deserializer.Unset<LogicalType>();
 	} break;
@@ -2746,17 +2567,17 @@ bool Value::ValuesAreEqual(CastFunctionSet &set, GetCastFunctionInput &get_input
 		// NULL = NULL in checking code
 		return true;
 	}
-	switch (value.type_.id()) {
+	switch (value.type().id()) {
 	case LogicalTypeId::FLOAT: {
 		auto other = result_value.CastAs(set, get_input, LogicalType::FLOAT);
-		float ldecimal = value.value_.float_;
-		float rdecimal = other.value_.float_;
+		float ldecimal = FixedData(value).float_;
+		float rdecimal = FixedData(other).float_;
 		return ApproxEqual(ldecimal, rdecimal);
 	}
 	case LogicalTypeId::DOUBLE: {
 		auto other = result_value.CastAs(set, get_input, LogicalType::DOUBLE);
-		double ldecimal = value.value_.double_;
-		double rdecimal = other.value_.double_;
+		double ldecimal = FixedData(value).double_;
+		double rdecimal = FixedData(other).double_;
 		return ApproxEqual(ldecimal, rdecimal);
 	}
 	case LogicalTypeId::VARCHAR: {
@@ -2766,7 +2587,7 @@ bool Value::ValuesAreEqual(CastFunctionSet &set, GetCastFunctionInput &get_input
 		return left == right;
 	}
 	default:
-		if (result_value.type_.id() == LogicalTypeId::FLOAT || result_value.type_.id() == LogicalTypeId::DOUBLE) {
+		if (result_value.type().id() == LogicalTypeId::FLOAT || result_value.type().id() == LogicalTypeId::DOUBLE) {
 			return Value::ValuesAreEqual(set, get_input, value, result_value);
 		}
 		return value == result_value;

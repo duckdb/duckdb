@@ -204,6 +204,10 @@ bool ValueOperations::Equals(const Value &left, const Value &right) {
 	if (left.IsNull() || right.IsNull()) {
 		throw InternalException("Comparison on NULL values");
 	}
+	if (RefersToSameObject(left.GetValueInfo(), right.GetValueInfo())) {
+		// copies of a value share its info
+		return true;
+	}
 	return TemplatedBooleanOperation<duckdb::Equals>(left, right);
 }
 
@@ -231,6 +235,10 @@ bool ValueOperations::LessThanEquals(const Value &left, const Value &right) {
 }
 
 bool ValueOperations::NotDistinctFrom(const Value &left, const Value &right) {
+	if (RefersToSameObject(left.GetValueInfo(), right.GetValueInfo())) {
+		// copies of a value share its info
+		return true;
+	}
 	if (left.IsNull() && right.IsNull()) {
 		return true;
 	}

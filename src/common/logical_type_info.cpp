@@ -87,7 +87,8 @@ LogicalTypeInfo::LogicalTypeInfo(LogicalTypeInfoType type, string alias) : type(
 LogicalTypeInfo::~LogicalTypeInfo() {
 }
 
-LogicalTypeInfo::LogicalTypeInfo(const LogicalTypeInfo &other) : type(other.type), alias(other.alias) {
+LogicalTypeInfo::LogicalTypeInfo(const LogicalTypeInfo &other)
+    : RefCounted(other), type(other.type), alias(other.alias) {
 	if (other.extension_info) {
 		extension_info = make_uniq<ExtensionTypeInfo>(*other.extension_info);
 	}

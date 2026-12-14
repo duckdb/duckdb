@@ -15,6 +15,7 @@
 #include "duckdb/common/vector.hpp"
 #include "duckdb/common/helper.hpp"
 #include "duckdb/common/atomic.hpp"
+#include "duckdb/common/ref_counted.hpp"
 
 #include <limits>
 
@@ -278,13 +279,10 @@ enum class LogicalTypeInfoType : uint8_t {
 
 //! The intrusively ref-counted data behind a LogicalType. Types without parameters use an INVALID_TYPE_INFO.
 //! Once adopted by a LogicalType the info is shared and only ever accessed as const.
-struct LogicalTypeInfo {
+struct LogicalTypeInfo : public RefCounted {
 	explicit LogicalTypeInfo(LogicalTypeInfoType type) noexcept;
 	explicit LogicalTypeInfo(LogicalTypeInfoType type, string alias);
-	virtual ~LogicalTypeInfo();
-
-private:
-	mutable atomic<uint32_t> ref_count {0};
+	~LogicalTypeInfo() override;
 
 public:
 	//! Keep immutable metadata beyond the refcount's 128-byte region.
@@ -295,8 +293,6 @@ private:
 	//! The id and physical type of the LogicalType that owns this info - set when a LogicalType adopts it
 	LogicalTypeId id = LogicalTypeId::INVALID;
 	PhysicalType physical_type = PhysicalType::INVALID;
-	//! Immortal infos (e.g. the one behind LogicalType::INTEGER) are shared without ref-counting and never freed.
-	bool immortal = false;
 	//! The hash of what Equals compares - set when a LogicalType adopts the info
 	hash_t hash = 0;
 
@@ -310,27 +306,6 @@ protected:
 
 public:
 	LogicalTypeInfo &operator=(const LogicalTypeInfo &other) = delete;
-
-	inline void AddRef() const {
-		if (immortal) {
-			return;
-		}
-		auto previous = ref_count.fetch_add(1, std::memory_order_relaxed);
-		D_ASSERT(previous < (std::numeric_limits<uint32_t>::max)());
-		(void)previous;
-	}
-	inline void Release() const {
-		if (immortal) {
-			return;
-		}
-		auto previous = ref_count.fetch_sub(1, std::memory_order_release);
-		D_ASSERT(previous > 0);
-		if (previous == 1) {
-			// Synchronize with prior releases before destroying the info.
-			(void)ref_count.load(std::memory_order_acquire);
-			delete this;
-		}
-	}
 
 	bool Equals(const LogicalTypeInfo &other) const;
 	//! A hash of what Equals compares: equal infos of the same type id hash the same
@@ -370,24 +345,18 @@ struct LogicalType {
 	DUCKDB_API LogicalType();
 	DUCKDB_API LogicalType(LogicalTypeId id); // NOLINT: Allow implicit conversion from `LogicalTypeId`
 	DUCKDB_API LogicalType(LogicalTypeId id, unique_ptr<LogicalTypeInfo> type_info);
-	inline LogicalType(const LogicalType &other) : type_info_(other.type_info_) {
-		type_info_.get().AddRef();
-	}
+	LogicalType(const LogicalType &other) = default;
 	DUCKDB_API LogicalType(LogicalType &&other) noexcept;
 
-	inline ~LogicalType() {
-		type_info_.get().Release();
-	}
-
 	inline LogicalTypeId id() const { // NOLINT: mimic std casing
-		return type_info_.get().id;
+		return type_info_->id;
 	}
 	inline PhysicalType InternalType() const {
-		return type_info_.get().physical_type;
+		return type_info_->physical_type;
 	}
 	//! The type info - always present, of type INVALID_TYPE_INFO for types without parameters
 	inline const LogicalTypeInfo &GetTypeInfo() const {
-		return type_info_.get();
+		return *type_info_;
 	}
 	inline bool IsNested() const {
 		auto internal = InternalType();
@@ -423,15 +392,10 @@ struct LogicalType {
 	bool EqualTypeInfo(const LogicalType &rhs) const;
 
 	// copy assignment
-	inline LogicalType &operator=(const LogicalType &other) {
-		other.type_info_.get().AddRef();
-		type_info_.get().Release();
-		type_info_ = other.type_info_;
-		return *this;
-	}
+	LogicalType &operator=(const LogicalType &other) = default;
 	// move assignment
 	inline LogicalType &operator=(LogicalType &&other) noexcept {
-		std::swap(type_info_, other.type_info_);
+		type_info_.swap(other.type_info_);
 		return *this;
 	}
 
@@ -530,10 +494,12 @@ struct LogicalType {
 
 private:
 	//! Takes over a reference to "type_info"
-	explicit LogicalType(const LogicalTypeInfo &type_info) : type_info_(type_info) {
+	explicit LogicalType(const LogicalTypeInfo &type_info)
+	    : type_info_(rc_ptr<const LogicalTypeInfo>::adopt(&type_info)) {
 	}
 
-	const_reference<LogicalTypeInfo> type_info_; // NOLINT: allow this naming for legacy reasons
+	//! Never null - a moved-from type is left with the builtin info of its id
+	rc_ptr<const LogicalTypeInfo> type_info_; // NOLINT: allow this naming for legacy reasons
 
 private:
 	//! The immortal type info of a type without parameters - created once per id
