@@ -55,8 +55,23 @@ SELECT count(*) FROM duckdb_dependencies()
 ----
 0
 
-# WAL replay of a cascaded drop removing a foreign key reference
+# WAL replay of a cascaded drop removing a foreign key reference preserves parent's other dependencies
 load {TEST_DIR}/fk_drop_cascade_wal.db
+
+statement ok
+CREATE SEQUENCE wal_keep_seq
+
+statement ok
+CREATE SEQUENCE wal_seq
+
+statement ok
+CREATE TABLE wal_parent (id INTEGER PRIMARY KEY DEFAULT nextval('wal_keep_seq'))
+
+statement ok
+CREATE TABLE wal_child (id INTEGER DEFAULT nextval('wal_seq'), fk INTEGER REFERENCES wal_parent(id))
+
+statement ok
+CHECKPOINT
 
 statement ok
 PRAGMA disable_checkpoint_on_shutdown
@@ -65,18 +80,20 @@ statement ok
 SET wal_autocheckpoint='1TB'
 
 statement ok
-CREATE SEQUENCE wal_seq
-
-statement ok
-CREATE TABLE wal_parent (id INTEGER PRIMARY KEY)
-
-statement ok
-CREATE TABLE wal_child (id INTEGER DEFAULT nextval('wal_seq'), fk INTEGER REFERENCES wal_parent(id))
-
-statement ok
 DROP SEQUENCE wal_seq CASCADE
 
 restart
 
+statement error
+DROP SEQUENCE wal_keep_seq
+----
+Dependency Error
+
+statement ok
+INSERT INTO wal_parent DEFAULT VALUES
+
 statement ok
 DROP TABLE wal_parent
+
+statement ok
+DROP SEQUENCE wal_keep_seq
