@@ -176,8 +176,13 @@ unique_ptr<TableFilterCache> TableFilterState::CreateCache(Vector &values, idx_t
 		auto selected_count = count;
 		ColumnSegment::FilterSelection(selected, values, *this, count, selected_count);
 		result = make_uniq<BooleanFilterCache>(selected, selected_count, count);
-		if (selected_count == 1) {
-			result->single_matching_value_index = selected.get_index(0);
+		// Storage dictionaries have flat or FSST entries. Inspect their validity without decoding the payload.
+		auto type = values.GetVectorType();
+		if (selected_count == 1 && (type == VectorType::FLAT_VECTOR || type == VectorType::FSST_VECTOR)) {
+			auto index = selected.get_index(0);
+			if (values.Buffer().GetValidityMask().RowIsValid(index)) {
+				result->single_matching_value_index = index;
+			}
 		}
 	} else {
 		result = state.fast_executor->CreateCache(values, count);

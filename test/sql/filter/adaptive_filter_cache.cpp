@@ -460,6 +460,34 @@ TEST_CASE("Pure filter caches expose borrowed masks with root lifetime checks", 
 #endif
 }
 
+TEST_CASE("A singleton NULL dictionary match retains row indices", "[filter][adaptive_cache]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto entry = DictionaryVector::CreateReusableDictionary(LogicalType::BIGINT, 2);
+	{
+		auto writer = FlatVector::Writer<int64_t>(entry->data, 2);
+		writer.WriteValue(42);
+		writer.WriteNull();
+	}
+	ExpressionFilter filter(ExpressionFilter::CreateNullCheckExpression(
+	    make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 0), ExpressionType::OPERATOR_IS_NULL));
+	auto state = TableFilterState::Initialize(*con.context, filter);
+	auto cache = state->CreateCache(entry->data, entry->data.size());
+	SelectionVector codes(3), selected;
+	codes.set_index(0, 1);
+	codes.set_index(1, 0);
+	codes.set_index(2, 1);
+	Vector result(LogicalType::BIGINT);
+	idx_t count = 3;
+	cache->FilterDictionary(entry, codes, 3, result, selected, count);
+	REQUIRE(count == 2);
+	REQUIRE(selected.get_index(0) == 0);
+	REQUIRE(selected.get_index(1) == 2);
+	REQUIRE(result.GetVectorType() == VectorType::DICTIONARY_VECTOR);
+	REQUIRE(result.GetValue(0).IsNull());
+	REQUIRE(result.GetValue(2).IsNull());
+}
+
 TEST_CASE("Singleton dictionary output preserves physical row positions and string lifetime",
           "[filter][adaptive_cache]") {
 	DuckDB db(nullptr);
