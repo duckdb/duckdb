@@ -69,6 +69,35 @@ FROM (VALUES (1)) l(x),
 ----
 1	7
 
+# without that filter a select list that can throw still uses the nearest join
+statement ok
+CREATE TABLE r3 AS SELECT * FROM (VALUES (9, '8'), (5, '7')) v(y, s);
+
+statement ok
+SET explain_output='optimized_only';
+
+query II
+EXPLAIN SELECT l.x, t.v
+FROM (VALUES (1)) l(x), LATERAL (SELECT r3.s::INT AS v FROM r3 ORDER BY abs(r3.y - l.x) LIMIT 1) t;
+----
+logical_opt	<REGEX>:.*Nearest Join.*
+
+query II
+EXPLAIN SELECT l.x, t.v
+FROM (VALUES (1)) l(x),
+  LATERAL (SELECT r3.s::INT AS v FROM r3 WHERE abs(r3.y - l.x) IS NOT NULL ORDER BY abs(r3.y - l.x) LIMIT 1) t;
+----
+logical_opt	<!REGEX>:.*Nearest Join.*
+
+statement ok
+RESET explain_output;
+
+query II
+SELECT l.x, t.v
+FROM (VALUES (1)) l(x), LATERAL (SELECT r3.s::INT AS v FROM r3 ORDER BY abs(r3.y - l.x) LIMIT 1) t;
+----
+1	7
+
 # a volatile select list is evaluated for every left row
 query I
 SELECT count(DISTINCT t.v)

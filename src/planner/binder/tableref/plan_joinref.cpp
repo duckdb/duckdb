@@ -583,8 +583,12 @@ static unique_ptr<LogicalOperator> TryPlanLateralNearestJoin(Binder &binder, Bou
 		if (HasCorrelatedColumns(expr) || expr.HasSubquery()) {
 			return nullptr;
 		}
-		// the nearest join evaluates the select list once per target row, also for rows that do not rank
-		if (expr.IsVolatile() || expr.CanThrow()) {
+		// the nearest join evaluates the select list once per target row instead of once per pair
+		if (expr.IsVolatile()) {
+			return nullptr;
+		}
+		// and also for the target rows that the NOT NULL filter on the ranking removes
+		if (not_null_index.IsValid() && expr.CanThrow()) {
 			return nullptr;
 		}
 	}
