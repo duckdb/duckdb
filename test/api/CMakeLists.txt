@@ -17,6 +17,7 @@ set(TEST_API_OBJECTS
     test_temporary_file_owner.cpp
     test_task_error_out_of_memory.cpp
     test_bind_statement.cpp
+    test_bind_parsed_expression_immutable.cpp
     test_function_binding.cpp
     test_monotone_preimage.cpp
     test_client_context_register_function.cpp
@@ -38,6 +39,7 @@ set(TEST_API_OBJECTS
     test_connect_prepare.cpp
     test_nested_schema_capability.cpp
     test_remote_pushdown_macro_arguments.cpp
+    test_remote_binding.cpp
     test_remote_pushdown_merge.cpp
     test_os_util.cpp
     test_compression_select.cpp

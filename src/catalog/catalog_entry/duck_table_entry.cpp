@@ -75,7 +75,7 @@ static void CheckFieldAlterIsSupported(const AlterInfo &info, const LogicalType 
 	if (storage_manager.GetStorageVersion() >= StorageManager::EMPTY_MEMBER_NAMES_VERSION_ADDED) {
 		return;
 	}
-	if (TypeExpression::HasEmptyStructMemberName(old_type) || TypeExpression::HasEmptyStructMemberName(new_type)) {
+	if (TypeExpression::HasEmptyMemberName(old_type) || TypeExpression::HasEmptyMemberName(new_type)) {
 		throw InvalidInputException(storage_manager.GetUnsupportedPriorToVersionReason(
 		    "ALTERs that add, drop or rename a field of a STRUCT with an empty member name",
 		    StorageManager::EMPTY_MEMBER_NAMES_VERSION_ADDED));
@@ -476,6 +476,7 @@ unique_ptr<CatalogEntry> DuckTableEntry::RenameColumn(ClientContext &context, Re
 		}
 		if (col.Generated() && column_dependency_manager.IsDependencyOf(col.Logical(), rename_idx)) {
 			RenameExpression(copy.GeneratedExpressionMutable(), info, name);
+			CheckAlterExpressionIsSupported(info, copy.GeneratedExpression(), catalog.GetAttached());
 		}
 		create_info->columns.AddColumn(std::move(copy));
 	}
@@ -489,6 +490,7 @@ unique_ptr<CatalogEntry> DuckTableEntry::RenameColumn(ClientContext &context, Re
 			// CHECK constraint: need to rename column references that refer to the renamed column
 			auto &check = copy->Cast<CheckConstraint>();
 			RenameExpression(*check.expression, info, name);
+			CheckAlterExpressionIsSupported(info, *check.expression, catalog.GetAttached());
 			break;
 		}
 		case ConstraintType::UNIQUE: {
@@ -1245,8 +1247,7 @@ unique_ptr<CatalogEntry> DuckTableEntry::ChangeColumnType(ClientContext &context
 	auto binder = Binder::CreateBinder(context);
 	vector<LogicalIndex> bound_columns;
 	AlterBinder expr_binder(*binder, context, *this, bound_columns, info.target_type);
-	auto expression = info.expression->Copy();
-	auto bound_expression = expr_binder.Bind(expression);
+	auto bound_expression = expr_binder.Bind(*info.expression);
 
 	// Infer the target_type from the USING expression, if not set explicitly.
 	if (info.target_type == LogicalType::UNKNOWN) {
