@@ -82,20 +82,14 @@ void ValidityColumnData::UpdateWithBase(TransactionData transaction, DuckTableEn
 	if (row_ids[0] < UnsafeNumericCast<row_t>(row_group_start)) {
 		throw InternalException("ValidityColumnData::UpdateWithBase - row id out of range");
 	}
-	const idx_t row_offset = UnsafeNumericCast<idx_t>(row_ids[0]) - row_group_start;
 	Vector base_vector(base.type, update_count);
 	auto compression = GetCompressionFunction();
-	bool is_empty;
-	if (compression) {
-		is_empty = compression->type == CompressionType::COMPRESSION_EMPTY;
-	} else {
-		is_empty =
-		    data.GetSegment(row_offset)->GetNode().GetCompressionFunction().type == CompressionType::COMPRESSION_EMPTY;
-	}
-	if (is_empty) {
-		// The validity is actually covered by the data, so we read it to get the validity for UpdateInternal.
+	const bool all_empty = compression && compression->type == CompressionType::COMPRESSION_EMPTY;
+	if (!compression || all_empty) {
+		// Empty validity segments are covered by the data, so we read it to get their validity for UpdateInternal.
 		base.FetchBaseRows(row_ids, update_count, base_vector, row_group_start);
-	} else {
+	}
+	if (!all_empty) {
 		FetchBaseRows(row_ids, update_count, base_vector, row_group_start);
 	}
 
