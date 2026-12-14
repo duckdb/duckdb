@@ -129,6 +129,40 @@ TEST_CASE("Lambda binding follows registered scalar function signatures", "[api]
 		    ScalarFunction("json_or_lambda", {LogicalType::ANY, LogicalType::ANY}, LogicalType::INTEGER, ReturnInteger),
 		    json_or_lambda);
 		register_function(copy_function(Identifier("list_transform")), json_or_lambda);
+		auto shadowed =
+		    con.Query("SELECT json_or_lambda([4], x -> 'a')::VARCHAR FROM (VALUES ('{\"a\":9}'::JSON)) t(x)");
+		REQUIRE_NO_FAIL(*shadowed);
+		REQUIRE(CHECK_COLUMN(shadowed, 0, {"[a]"}));
+
+		auto correlated = con.Query("SELECT (SELECT max(json_or_lambda([4], x -> 'a')))::VARCHAR "
+		                            "FROM (VALUES ('{\"a\":9}'::JSON), ('{\"a\":8}'::JSON)) t(x)");
+		REQUIRE_NO_FAIL(*correlated);
+		REQUIRE(correlated->RowCount() == 2);
+		REQUIRE(CHECK_COLUMN(correlated, 0, {"[a]", "[a]"}));
+
+		for (const auto &args : {"[4], t.x -> 'a'", "1, x -> 'a'"}) {
+			INFO(args);
+			auto json = con.Query(StringUtil::Format("SELECT (SELECT max(json_or_lambda(%s))) "
+			                                         "FROM (VALUES ('{\"a\":9}'::JSON), ('{\"a\":8}'::JSON)) t(x)",
+			                                         args));
+			REQUIRE_NO_FAIL(*json);
+			REQUIRE(json->RowCount() == 1);
+			REQUIRE(CHECK_COLUMN(json, 0, {1}));
+		}
+
+		auto path = TestCreatePath("mixed_lambda.db");
+		TestDeleteFile(path);
+		REQUIRE_NO_FAIL(con.Query("ATTACH '" + path + "' AS saved (STORAGE_VERSION 'v1.5.0')"));
+		REQUIRE_NO_FAIL(con.Query("CREATE VIEW saved.v AS SELECT json_or_lambda([4], x -> 'a') AS r "
+		                          "FROM (VALUES ('{\"a\":9}'::JSON)) t(x)"));
+		REQUIRE_NO_FAIL(con.Query("DETACH saved"));
+		REQUIRE_NO_FAIL(con.Query("ATTACH '" + path + "' AS saved"));
+		auto reopened = con.Query("SELECT r::VARCHAR FROM saved.v");
+		REQUIRE_NO_FAIL(*reopened);
+		REQUIRE(CHECK_COLUMN(reopened, 0, {"[a]"}));
+		REQUIRE_NO_FAIL(con.Query("DETACH saved"));
+		TestDeleteFile(path);
+
 		for (const auto &sql : {"SELECT json_or_lambda(1, j -> 'x') FROM (VALUES ('{\"x\":1}'::JSON)) t(j)",
 		                        "SELECT 1 FROM (VALUES ('{\"x\":1}'::JSON)) t(j) WHERE json_or_lambda(1, j -> 'x') = 1",
 		                        "SELECT json_or_lambda([4], t.j -> 'x') FROM (VALUES ('{\"x\":1}'::JSON)) t(j)"}) {
@@ -148,6 +182,22 @@ TEST_CASE("Lambda binding follows registered scalar function signatures", "[api]
 		auto result = con.Query(sql);
 		REQUIRE_NO_FAIL(*result);
 		REQUIRE(CHECK_COLUMN(result, 0, {5}));
+	}
+
+	for (const auto &name : {"unary_first", "unary_last"}) {
+		const QualifiedName target(Identifier("system"), Identifier::DefaultSchema(), Identifier(name));
+		ScalarFunction unary(name, {LogicalType::ANY}, LogicalType::INTEGER, ReturnInteger);
+		auto transform = copy_function(Identifier("list_transform"));
+		if (string(name) == "unary_first") {
+			std::swap(unary, transform);
+		}
+		register_function(std::move(transform), target);
+		register_function(std::move(unary), target);
+		auto result = con.Query(StringUtil::Format("SELECT %s(lambda x: x)", name));
+		REQUIRE_FAIL(result);
+		CHECK(result->GetErrorType() == ExceptionType::BINDER);
+		INFO(result->GetError());
+		CHECK(StringUtil::Contains(result->GetError(), "No function matches"));
 	}
 
 	auto default_lambda = copy_function(Identifier("list_transform"));

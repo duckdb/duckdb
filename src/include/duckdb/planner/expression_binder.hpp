@@ -26,8 +26,6 @@
 
 namespace duckdb {
 
-enum class LambdaSyntaxType : uint8_t;
-
 class Binder;
 class ClientContext;
 class ColumnQualifier;
@@ -377,7 +375,7 @@ protected:
 	bool transport_try_errors = false;
 
 	BindResult TryBindLambdaOrJson(FunctionExpression &function, idx_t depth, CatalogEntry &func,
-	                               const LambdaSyntaxType syntax_type);
+	                               const ParsedExpression &first_lambda);
 
 	virtual void ThrowIfUnnestInLambda(const ColumnBinding &column_binding);
 };

@@ -8,6 +8,7 @@
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/function/function_binder.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
+#include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/expression/lambda_expression.hpp"
 #include "duckdb/parser/expression/operator_expression.hpp"
@@ -205,7 +206,23 @@ ListReduceRebindResult MaybeRebindListReduceLambda(ClientContext &context, const
 } // namespace
 
 BindResult ExpressionBinder::TryBindLambdaOrJson(FunctionExpression &function, idx_t depth, CatalogEntry &func,
-                                                 const LambdaSyntaxType syntax_type) {
+                                                 const ParsedExpression &first_lambda) {
+	// When a call also has JSON arrows, only the mapped lambda controls the syntax.
+	auto syntax_type = first_lambda.Cast<LambdaExpression>().GetLambdaSyntaxType();
+	for (auto &arg : function.GetArguments()) {
+		if (&arg.GetExpression() == &first_lambda ||
+		    arg.GetExpression().GetExpressionClass() != ExpressionClass::LAMBDA) {
+			continue;
+		}
+		auto index = GetLambdaArgumentIndex(func.Cast<ScalarFunctionCatalogEntry>().functions, function);
+		if (index.IsValid()) {
+			auto &lambda = function.GetArguments()[index.GetIndex()].GetExpression();
+			if (lambda.GetExpressionClass() == ExpressionClass::LAMBDA) {
+				syntax_type = lambda.Cast<LambdaExpression>().GetLambdaSyntaxType();
+			}
+		}
+		break;
+	}
 	if (syntax_type == LambdaSyntaxType::LAMBDA_KEYWORD) {
 		// lambda x: x + 1 syntax.
 		return BindLambdaFunction(function, func.Cast<ScalarFunctionCatalogEntry>(), depth);
@@ -329,24 +346,7 @@ BindResult ExpressionBinder::BindExpression(FunctionExpression &function, idx_t 
 		}
 		auto child = function.IsLambdaFunction();
 		if (child) {
-			auto &scalar = func.Cast<ScalarFunctionCatalogEntry>();
-			for (auto &arg : function.GetArguments()) {
-				if (&arg.GetExpression() == child.get() ||
-				    arg.GetExpression().GetExpressionClass() != ExpressionClass::LAMBDA) {
-					continue;
-				}
-				// Other arrow expressions can be JSON arguments. Only the mapped lambda controls the syntax.
-				auto lambda_index = GetLambdaArgumentIndex(scalar.functions, function);
-				if (lambda_index.IsValid()) {
-					auto &lambda_arg = function.GetArgumentsMutable()[lambda_index.GetIndex()];
-					if (lambda_arg.GetExpression().GetExpressionClass() == ExpressionClass::LAMBDA) {
-						child = *lambda_arg.GetExpressionMutable();
-					}
-				}
-				break;
-			}
-			auto syntax_type = child->Cast<LambdaExpression>().GetLambdaSyntaxType();
-			return TryBindLambdaOrJson(function, depth, func, syntax_type);
+			return TryBindLambdaOrJson(function, depth, func, *child);
 		}
 		return BindFunction(function, func.Cast<ScalarFunctionCatalogEntry>(), depth);
 	}
@@ -501,6 +501,50 @@ struct LambdaCallBinding {
 	vector<idx_t> overload_indices;
 };
 
+ScalarFunctionSet LambdaOverloads(const ScalarFunctionSet &functions, const LambdaCallBinding &binding) {
+	ScalarFunctionSet result(functions.GetName());
+	for (auto index : binding.overload_indices) {
+		result.AddFunction(functions.GetFunctionByOffset(index));
+	}
+	return result;
+}
+
+bool HasValidLambdaParameters(const LambdaExpression &lambda) {
+	string error;
+	auto parameters = lambda.ExtractColumnRefExpressions(error);
+	return error.empty() &&
+	       std::none_of(parameters.begin(), parameters.end(), [](const reference<const ParsedExpression> &param) {
+		       return param.get().Cast<ColumnRefExpression>().IsQualified();
+	       });
+}
+
+// Check literal arguments without binding subqueries or registering columns during scope discovery.
+bool CanBindArrow(const ScalarFunctionSet &functions, const FunctionExpression &function,
+                  const LambdaCallBinding &binding) {
+	auto &args = function.GetArguments();
+	auto &arrow = args[binding.call_index].GetExpression();
+	if (arrow.GetExpressionClass() != ExpressionClass::LAMBDA ||
+	    !HasValidLambdaParameters(arrow.Cast<LambdaExpression>())) {
+		return false;
+	}
+	vector<FunctionCallArgument> call;
+	for (auto &arg : args) {
+		auto &expr = arg.GetExpression();
+		LogicalType type = LogicalType::LAMBDA;
+		if (&expr != &arrow) {
+			if (expr.GetExpressionClass() != ExpressionClass::CONSTANT) {
+				return true;
+			}
+			BoundConstantExpression constant(expr.Cast<ConstantExpression>().GetLiteral().ToValue());
+			type = ExpressionBinder::GetExpressionReturnType(constant);
+		}
+		call.emplace_back(std::move(type), binding.use_argument_names ? arg.GetName() : Identifier());
+	}
+	return FunctionBinder::SelectFunction(nullptr, LambdaOverloads(functions, binding),
+	                                      FunctionCallArguments(std::move(call)))
+	    .IsSuccess();
+}
+
 optional<LambdaCallBinding> MatchLambdaCall(const ScalarFunctionSet &functions, const FunctionExpression &function,
                                             bool use_argument_names, ErrorData &error,
                                             optional_ptr<bool> ordinary_shape_match = nullptr) {
@@ -607,19 +651,19 @@ optional<LambdaCallBinding> MatchLambdaCall(const ScalarFunctionSet &functions, 
 }
 
 optional<LambdaCallBinding> ResolveLambdaCall(const ScalarFunctionSet &functions, const FunctionExpression &function,
-                                              ErrorData &error, optional_ptr<bool> ordinary_shape_match = nullptr) {
+                                              ErrorData &error, bool &ordinary_shape_match) {
 	for (auto &overload : functions.functions) {
 		if (!overload->GetBindLambdaCallback()) {
 			continue;
 		}
 		if (function.UsesPositionalLambdaArguments()) {
-			return MatchLambdaCall(functions, function, false, error, ordinary_shape_match);
+			return MatchLambdaCall(functions, function, false, error, &ordinary_shape_match);
 		}
 		if (!function.IsLegacyFunctionCall()) {
-			return MatchLambdaCall(functions, function, true, error, ordinary_shape_match);
+			return MatchLambdaCall(functions, function, true, error, &ordinary_shape_match);
 		}
 		// Old storage represented argument names as aliases. Legacy calls prefer the positional interpretation.
-		auto positional = MatchLambdaCall(functions, function, false, error, ordinary_shape_match);
+		auto positional = MatchLambdaCall(functions, function, false, error, &ordinary_shape_match);
 		auto &args = function.GetArguments();
 		if (positional) {
 			auto &lambda = args[positional->call_index].GetExpression();
@@ -636,7 +680,7 @@ optional<LambdaCallBinding> ResolveLambdaCall(const ScalarFunctionSet &functions
 		for (auto &arg : args) {
 			if (arg.HasName()) {
 				ErrorData named_error;
-				auto named = MatchLambdaCall(functions, function, true, named_error, ordinary_shape_match);
+				auto named = MatchLambdaCall(functions, function, true, named_error, &ordinary_shape_match);
 				if (named) {
 					error = ErrorData();
 					return named;
@@ -774,8 +818,9 @@ optional_idx ExpressionBinder::GetLambdaArgumentIndex(const ScalarFunctionSet &f
 optional_idx ExpressionBinder::GetLambdaArgumentIndex(const ScalarFunctionSet &functions,
                                                       const FunctionExpression &function, bool &use_argument_names) {
 	ErrorData error;
-	auto binding = ResolveLambdaCall(functions, function, error);
-	if (!binding) {
+	bool ordinary_shape_match = false;
+	auto binding = ResolveLambdaCall(functions, function, error, ordinary_shape_match);
+	if (!binding || (ordinary_shape_match && !CanBindArrow(functions, function, *binding))) {
 		return optional_idx();
 	}
 	use_argument_names = binding->use_argument_names;
@@ -786,7 +831,7 @@ BindResult ExpressionBinder::BindLambdaFunction(FunctionExpression &function, Sc
                                                 idx_t depth) {
 	ErrorData error;
 	bool ordinary_shape_match = false;
-	auto binding = ResolveLambdaCall(func.functions, function, error, &ordinary_shape_match);
+	auto binding = ResolveLambdaCall(func.functions, function, error, ordinary_shape_match);
 	auto &args = function.GetArgumentsMutable();
 	if (!binding) {
 		if (error.HasError()) {
@@ -823,8 +868,15 @@ BindResult ExpressionBinder::BindLambdaFunction(FunctionExpression &function, Sc
 			arguments.emplace_back(std::move(type), use_argument_names ? arg.GetName() : Identifier(),
 			                       expression.GetQueryLocation());
 		}
+		// An ordinary ANY overload can accept LAMBDA, but cannot bind a keyword lambda.
+		ScalarFunctionSet lambda_functions(func.functions.GetName());
+		for (auto &overload : func.functions.functions) {
+			if (overload->GetBindLambdaCallback()) {
+				lambda_functions.AddFunction(overload);
+			}
+		}
 		auto selection =
-		    FunctionBinder::SelectFunction(nullptr, func.functions, FunctionCallArguments(std::move(arguments)));
+		    FunctionBinder::SelectFunction(nullptr, lambda_functions, FunctionCallArguments(std::move(arguments)));
 		return BindResult(selection.GetError());
 	}
 	const auto lambda_expr_idx = binding->call_index;
@@ -834,16 +886,8 @@ BindResult ExpressionBinder::BindLambdaFunction(FunctionExpression &function, Sc
 	auto &lambda_arg = args[lambda_expr_idx];
 	auto &lambda_expr = lambda_arg.GetExpressionMutable()->Cast<LambdaExpression>();
 
-	if (ordinary_shape_match) {
-		// Invalid parameters can still be the left operand of a JSON arrow.
-		string message;
-		auto parameters = lambda_expr.ExtractColumnRefExpressions(message);
-		if (!message.empty() ||
-		    std::any_of(parameters.begin(), parameters.end(), [](const reference<const ParsedExpression> &param) {
-			    return param.get().Cast<ColumnRefExpression>().IsQualified();
-		    })) {
-			return BindResult(LambdaExpression::InvalidParametersErrorMessage());
-		}
+	if (ordinary_shape_match && !HasValidLambdaParameters(lambda_expr)) {
+		return BindResult(LambdaExpression::InvalidParametersErrorMessage());
 	}
 
 	bool preserve_lambda = false;
@@ -884,10 +928,7 @@ BindResult ExpressionBinder::BindLambdaFunction(FunctionExpression &function, Sc
 		}
 	}
 
-	ScalarFunctionSet lambda_functions(func.functions.GetName());
-	for (auto overload_index : binding->overload_indices) {
-		lambda_functions.AddFunction(func.functions.GetFunctionByOffset(overload_index));
-	}
+	auto lambda_functions = LambdaOverloads(func.functions, *binding);
 	if (ordinary_shape_match) {
 		// A lambda callback can throw on incompatible input types before the JSON fallback runs.
 		vector<FunctionCallArgument> call;

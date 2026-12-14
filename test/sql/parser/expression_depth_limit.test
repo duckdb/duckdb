@@ -66,6 +66,14 @@ SELECT cast_case(0);
 0
 
 statement ok
+SET max_expression_depth TO 17;
+
+query I
+SELECT if(false, 1, if(false, 2, 0));
+----
+0
+
+statement ok
 SET max_expression_depth TO 20;
 
 query I
