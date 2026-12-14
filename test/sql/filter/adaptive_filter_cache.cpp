@@ -466,6 +466,7 @@ TEST_CASE("Singleton dictionary output preserves physical row positions and stri
 	Connection con(db);
 	const string expected = "a matching string too long to inline";
 	Vector result(LogicalType::VARCHAR);
+	SelectionVector selected(2);
 	{
 		auto dictionary = DictionaryVector::CreateReusableDictionary(LogicalType::VARCHAR, 2);
 		{
@@ -478,7 +479,7 @@ TEST_CASE("Singleton dictionary output preserves physical row positions and stri
 		auto cache = state->CreateCache(dictionary->data, dictionary->data.size());
 
 		// Row 0 also matches the predicate, but an earlier filter excluded it.
-		SelectionVector codes(4), selected(2);
+		SelectionVector codes(4);
 		codes.set_index(0, 1);
 		codes.set_index(1, 0);
 		codes.set_index(2, 0);
@@ -492,7 +493,12 @@ TEST_CASE("Singleton dictionary output preserves physical row positions and stri
 	}
 	REQUIRE(result.size() == 4);
 	REQUIRE(result.GetVectorType() == VectorType::CONSTANT_VECTOR);
-	REQUIRE(result.GetValue(3) == Value(expected));
+	auto retained = Vector::Ref(result);
+	result.Slice(selected, 1);
+	REQUIRE(result.size() == 1);
+	REQUIRE(result.GetValue(0) == Value(expected));
+	REQUIRE(retained.size() == 4);
+	REQUIRE(retained.GetValue(3) == Value(expected));
 }
 
 TEST_CASE("Adaptive roots never expose a static pure mask", "[filter][adaptive_cache]") {
