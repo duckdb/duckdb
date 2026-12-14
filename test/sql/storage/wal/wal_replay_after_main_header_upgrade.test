@@ -2,6 +2,8 @@
 # description: A WAL written after the main header was upgraded from version 64 replays on the next attach
 # group: [wal]
 
+require 64bit
+
 require skip_reload
 
 require noforcestorage
