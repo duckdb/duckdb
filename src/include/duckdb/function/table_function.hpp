@@ -168,6 +168,8 @@ struct TableFunctionInitInput {
 	optional_ptr<const PhysicalOperator> op;
 	//! Optional ordered row demand for automatic read-ahead, supplied during local initialization.
 	optional_idx read_ahead_row_limit;
+	//! A LIMIT can stop the scan early even when filters prevent a row budget.
+	bool has_limit = false;
 	//! (Optional) Set when a multi-file scan initializes this function to read one of its files
 	optional_ptr<const TableFunctionFileInitInput> multi_file_input;
 	//! Runtime pipeline requirements, supplied only when initializing the source's local state.

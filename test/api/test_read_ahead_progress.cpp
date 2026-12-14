@@ -121,7 +121,8 @@ TEST_CASE("Automatic read-ahead grows its backlog within the memory budget", "[a
 		expect_overlap = false;
 	}
 
-	auto read_ahead = ScanReadAhead::Create(*con.context, ScanReadAheadPolicy::ORDERED);
+	auto read_ahead =
+	    ScanReadAhead::Create(*con.context, ScanReadAheadPolicy::ORDERED, true, 1, 0, optional_idx(), true);
 	REQUIRE(read_ahead);
 	struct JobState {};
 	const idx_t job_count = 32;
@@ -164,7 +165,7 @@ TEST_CASE("Only automatic ordered read-ahead tracks a row limit", "[api]") {
 	REQUIRE_NO_FAIL(con.Query(automatic ? "SET read_ahead_depth=-1" : "SET read_ahead_depth=4"));
 
 	auto policy = use_affinity ? ScanReadAheadPolicy::AFFINITY : ScanReadAheadPolicy::ORDERED;
-	auto read_ahead = ScanReadAhead::Create(*con.context, policy, true, 2, 2, 1);
+	auto read_ahead = ScanReadAhead::Create(*con.context, policy, true, 2, 2, 1, true);
 	REQUIRE(read_ahead);
 	REQUIRE(read_ahead->TracksRowLimit() == (automatic && !use_affinity));
 }
@@ -177,7 +178,7 @@ TEST_CASE("Ordered read-ahead bounds speculative work without truncating the sca
 	REQUIRE_NO_FAIL(con.Query("SET read_ahead_depth=-1"));
 	REQUIRE_NO_FAIL(con.Query("SET memory_limit='1GB'"));
 
-	idx_t row_limit = STANDARD_VECTOR_SIZE;
+	optional_idx row_limit = STANDARD_VECTOR_SIZE;
 	duckdb::vector<optional_idx> row_counts {1, STANDARD_VECTOR_SIZE - 1, 1, 1};
 	duckdb::vector<idx_t> expected_produced;
 	SECTION("A covered row budget only refills on demand") {
@@ -187,12 +188,17 @@ TEST_CASE("Ordered read-ahead bounds speculative work without truncating the sca
 		row_counts[1].SetInvalid();
 		expected_produced = {2, 3, 4, 4};
 	}
-	SECTION("A limit above one vector starts with one job") {
-		row_limit++;
-		expected_produced = {1, 3, 4, 4};
+	SECTION("A limit above one vector queues the covering prefix") {
+		row_limit = STANDARD_VECTOR_SIZE + 1;
+		expected_produced = {3, 3, 3, 4};
+	}
+	SECTION("A full scan can fill its backlog before the first claim") {
+		row_limit.SetInvalid();
+		expected_produced = {4, 4, 4, 4};
 	}
 
-	auto read_ahead = ScanReadAhead::Create(*con.context, ScanReadAheadPolicy::ORDERED, true, 1, 0, row_limit);
+	auto read_ahead =
+	    ScanReadAhead::Create(*con.context, ScanReadAheadPolicy::ORDERED, true, 1, 0, row_limit, row_limit.IsValid());
 	REQUIRE(read_ahead);
 	struct JobState {};
 	idx_t produced = 0;

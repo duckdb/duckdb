@@ -195,16 +195,17 @@ class ScanReadAhead {
 public:
 	ScanReadAhead(ClientContext &context, ScanReadAheadPolicy policy, idx_t read_ahead_depth,
 	              unique_ptr<ManagedAsyncMemoryGovernor> memory_governor, bool prefetch_enabled = true,
-	              idx_t shard_count = 1, idx_t scan_concurrency = 0, optional_idx auto_row_limit = {});
+	              idx_t shard_count = 1, idx_t scan_concurrency = 0, optional_idx auto_row_limit = {},
+	              bool has_limit = false);
 	~ScanReadAhead();
 
 	//! Create a driver with a fixed scheduling policy; prefetch also requires async threads and read_ahead_depth.
 	//! -1 uses a temp-memory reservation to bound the backlog.
-	//! Automatic ordered read-ahead uses a row budget or grows its admission window on claims.
+	//! Under LIMIT, automatic ordered scans use a row budget or grow their window on claims.
 	//! Without prefetch, ordered scans need no driver; affinity scans retain their fixed assignment window.
 	static unique_ptr<ScanReadAhead> Create(ClientContext &context, ScanReadAheadPolicy policy, bool prefetch = true,
 	                                        idx_t shard_count = 1, idx_t scan_concurrency = 0,
-	                                        optional_idx auto_row_limit = {});
+	                                        optional_idx auto_row_limit = {}, bool has_limit = false);
 	bool TracksRowLimit() const {
 		return track_row_limit;
 	}
@@ -351,7 +352,7 @@ private:
 	const idx_t job_window;
 	//! Async memory governor
 	unique_ptr<ManagedAsyncMemoryGovernor> memory_governor;
-	//! Automatic ordered admission grows on claims when a reliable row budget is unavailable.
+	//! Under LIMIT, grow on claims when the row budget is unknown.
 	atomic<idx_t> reservation_window;
 	//! Maximum files opening or open ahead of decoding
 	const idx_t open_window;

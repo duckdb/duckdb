@@ -859,7 +859,7 @@ public:
 		}
 		const auto policy = affinity_shards ? ScanReadAheadPolicy::AFFINITY : ScanReadAheadPolicy::ORDERED;
 		gstate.read_ahead = ScanReadAhead::Create(context, policy, true, MaxValue<idx_t>(affinity_shards, 1),
-		                                          input.max_threads, input.read_ahead_row_limit);
+		                                          input.max_threads, input.read_ahead_row_limit, input.has_limit);
 		gstate.scheduling = affinity_shards     ? MultiFileScheduling::AFFINITY
 		                    : gstate.read_ahead ? MultiFileScheduling::ORDERED
 		                                        : MultiFileScheduling::DIRECT;

@@ -2,7 +2,6 @@
 #include "duckdb/parallel/scan_read_ahead.hpp"
 
 #include "duckdb/common/file_system.hpp"
-#include "duckdb/common/vector_size.hpp"
 #include "duckdb/execution/executor.hpp"
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/logging/log_type.hpp"
@@ -260,11 +259,13 @@ idx_t ScanReadAhead::JobWindow(ScanReadAheadPolicy policy, idx_t read_ahead_dept
 
 ScanReadAhead::ScanReadAhead(ClientContext &context, ScanReadAheadPolicy policy, idx_t read_ahead_depth,
                              unique_ptr<ManagedAsyncMemoryGovernor> memory_governor_p, bool prefetch_enabled_p,
-                             idx_t shard_count, idx_t scan_concurrency, optional_idx auto_row_limit)
+                             idx_t shard_count, idx_t scan_concurrency, optional_idx auto_row_limit, bool has_limit)
     : context(context), prefetch_enabled(prefetch_enabled_p),
       job_window(JobWindow(policy, read_ahead_depth, scan_concurrency)), memory_governor(std::move(memory_governor_p)),
-      reservation_window(
-          memory_governor && policy == ScanReadAheadPolicy::ORDERED && !auto_row_limit.IsValid() ? 1 : job_window),
+      reservation_window(memory_governor && policy == ScanReadAheadPolicy::ORDERED && has_limit &&
+                                 !auto_row_limit.IsValid()
+                             ? 1
+                             : job_window),
       open_window(MaxValue<idx_t>(TaskScheduler::GetScheduler(context).NumberOfAsyncThreads() * 2,
                                   memory_governor ? 0 : read_ahead_depth)),
       open_file_budget(GetOpenFileBudget(context)), open_file_memory(make_shared_ptr<ReadAheadOpenFileMemory>(context)),
@@ -289,8 +290,8 @@ void ScanReadAhead::CancelAndDrain() {
 }
 
 unique_ptr<ScanReadAhead> ScanReadAhead::Create(ClientContext &context, ScanReadAheadPolicy policy, bool prefetch,
-                                                idx_t shard_count, idx_t scan_concurrency,
-                                                optional_idx auto_row_limit) {
+                                                idx_t shard_count, idx_t scan_concurrency, optional_idx auto_row_limit,
+                                                bool has_limit) {
 	const auto configured_depth = Settings::Get<ReadAheadDepthSetting>(context);
 	prefetch = prefetch && TaskScheduler::GetScheduler(context).NumberOfAsyncThreads() > 0 && configured_depth != 0;
 	if (!prefetch) {
@@ -301,13 +302,12 @@ unique_ptr<ScanReadAhead> ScanReadAhead::Create(ClientContext &context, ScanRead
 		return nullptr;
 	}
 	if (configured_depth < 0) {
-		if (policy != ScanReadAheadPolicy::ORDERED ||
-		    (auto_row_limit.IsValid() && auto_row_limit.GetIndex() > STANDARD_VECTOR_SIZE)) {
+		if (policy != ScanReadAheadPolicy::ORDERED) {
 			auto_row_limit.SetInvalid();
 		}
 		return make_uniq<ScanReadAhead>(context, policy, NumericLimits<idx_t>::Maximum(),
 		                                make_uniq<ManagedAsyncMemoryGovernor>(context.GetContext()), true, shard_count,
-		                                scan_concurrency, auto_row_limit);
+		                                scan_concurrency, auto_row_limit, has_limit);
 	}
 	return make_uniq<ScanReadAhead>(context, policy, NumericCast<idx_t>(configured_depth), nullptr, true, shard_count,
 	                                scan_concurrency);

@@ -94,6 +94,20 @@ SELECT max(active_jobs) FROM duckdb_logs_parsed('ReadAheadBudget');
 ----
 2
 
+# OFFSET pushes demand past one vector. Only the first two row groups are needed.
+statement ok
+CALL truncate_duckdb_logs();
+
+query I
+SELECT i FROM read_parquet('{TEST_DIR}/small_ordered_limit.parquet') LIMIT 1 OFFSET 2048;
+----
+2048
+
+query I
+SELECT sum(task_count) FROM duckdb_logs_parsed('AsyncTaskSchedule') WHERE pool = 'READ_AHEAD';
+----
+2
+
 # A filter makes the output row count unknown. Start with one job.
 statement ok
 CALL truncate_duckdb_logs();

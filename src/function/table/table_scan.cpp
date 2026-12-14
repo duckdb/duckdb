@@ -464,7 +464,7 @@ private:
 		const bool prefetch = !bind_data.is_create_index && !repeatable_percentage_sample && blocks.Prefetch();
 		const auto policy = affinity_shards ? ScanReadAheadPolicy::AFFINITY : ScanReadAheadPolicy::ORDERED;
 		read_ahead = ScanReadAhead::Create(context.client, policy, prefetch, MaxValue<idx_t>(affinity_shards, 1),
-		                                   input.max_threads);
+		                                   input.max_threads, optional_idx(), input.has_limit);
 		scheduling = affinity_shards ? TableScanScheduling::AFFINITY
 		             : read_ahead    ? TableScanScheduling::ORDERED
 		                             : TableScanScheduling::DIRECT;
