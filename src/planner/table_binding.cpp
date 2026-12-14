@@ -17,23 +17,20 @@ namespace duckdb {
 
 Binding::Binding(BindingType binding_type, BindingAlias alias_p, vector<LogicalType> coltypes,
                  vector<Identifier> colnames, TableIndex index)
-    : binding_type(binding_type), alias(std::move(alias_p)), index(index), types(std::move(coltypes)) {
-	names.reserve(colnames.size());
-	for (auto &colname : colnames) {
-		names.emplace_back(std::move(colname));
-	}
+    : binding_type(binding_type), alias(std::move(alias_p)), index(index), types(std::move(coltypes)),
+      names(std::move(colnames)) {
 	Initialize();
 }
 
 void Binding::Initialize() {
 	D_ASSERT(types.size() == names.size());
+	name_map.reserve(names.size());
 	for (idx_t i = 0; i < names.size(); i++) {
 		auto &name = names[i];
-		D_ASSERT(!name.empty());
-		if (name_map.find(name) != name_map.end()) {
+		D_ASSERT(name.IsSet());
+		if (!name_map.emplace(name, i).second) {
 			throw BinderException("table %s has duplicate column name %s", alias.GetAlias(), name);
 		}
-		name_map[name] = i;
 	}
 }
 
@@ -104,11 +101,7 @@ bool Binding::HasMatchingBinding(const Identifier &column_name) {
 
 void Binding::AddColumnAlias(const Identifier &column_alias, column_t column_index) {
 	D_ASSERT(column_index < names.size());
-	if (name_map.find(column_alias) != name_map.end()) {
-		// a column with this name already exists - the alias is not required
-		return;
-	}
-	name_map[column_alias] = column_index;
+	name_map.emplace(column_alias, column_index);
 }
 
 const Identifier &Binding::GetRegisteredColumnName(const Identifier &column_name) {
@@ -116,11 +109,11 @@ const Identifier &Binding::GetRegisteredColumnName(const Identifier &column_name
 	return entry == name_map.end() ? column_name : entry->first;
 }
 
-void Binding::SetBoundColumnAlias(ColumnRefExpression &colref) {
-	if (!colref.GetAlias().empty()) {
-		return;
+Identifier Binding::GetBoundColumnName(const ColumnRefExpression &colref) {
+	if (colref.HasAlias()) {
+		return colref.GetAlias();
 	}
-	colref.SetAlias(GetRegisteredColumnName(colref.GetColumnName()));
+	return GetRegisteredColumnName(colref.GetColumnName());
 }
 
 ErrorData Binding::ColumnNotFoundError(const Identifier &column_name) const {
@@ -128,7 +121,7 @@ ErrorData Binding::ColumnNotFoundError(const Identifier &column_name) const {
 	                 StringUtil::Format("Values list %s does not have a column named %s", GetAlias(), column_name));
 }
 
-BindResult Binding::Bind(ColumnRefExpression &colref, idx_t depth) {
+BindResult Binding::Bind(const ColumnRefExpression &colref, idx_t depth) {
 	column_t column_index;
 	bool success = false;
 	success = TryGetBindingIndex(colref.GetColumnName(), column_index);
@@ -139,8 +132,7 @@ BindResult Binding::Bind(ColumnRefExpression &colref, idx_t depth) {
 	binding.table_index = index;
 	binding.column_index = ProjectionIndex(column_index);
 	LogicalType sql_type = types[column_index];
-	SetBoundColumnAlias(colref);
-	return BindResult(make_uniq<BoundColumnRefExpression>(Identifier(colref.GetName()), sql_type, binding, depth));
+	return BindResult(make_uniq<BoundColumnRefExpression>(GetBoundColumnName(colref), sql_type, binding, depth));
 }
 
 optional_ptr<StandardEntry> Binding::GetStandardEntry() {
@@ -196,9 +188,7 @@ TableBinding::TableBinding(const Identifier &alias, vector<LogicalType> types_p,
 			// the row_number column cannot be queried by the user
 			continue;
 		}
-		if (name_map.find(name) == name_map.end()) {
-			name_map[name] = idx;
-		}
+		name_map.emplace(name, idx);
 	}
 }
 
@@ -289,7 +279,7 @@ ColumnBinding TableBinding::GetColumnBinding(column_t column_index) {
 	return binding;
 }
 
-BindResult TableBinding::Bind(ColumnRefExpression &colref, idx_t depth) {
+BindResult TableBinding::Bind(const ColumnRefExpression &colref, idx_t depth) {
 	auto &column_name = colref.GetColumnName();
 	column_t column_index;
 	bool success = false;
@@ -309,17 +299,19 @@ BindResult TableBinding::Bind(ColumnRefExpression &colref, idx_t depth) {
 	}
 	// fetch the type of the column
 	LogicalType col_type;
+	Identifier name;
 	auto ventry = virtual_columns.find(column_index);
 	if (ventry != virtual_columns.end()) {
 		// virtual column - fetch type from there
 		col_type = ventry->second.type;
+		name = colref.GetName();
 	} else {
 		// normal column: fetch type from base column
 		col_type = types[column_index];
-		SetBoundColumnAlias(colref);
+		name = GetBoundColumnName(colref);
 	}
 	ColumnBinding binding = GetColumnBinding(column_index);
-	return BindResult(make_uniq<BoundColumnRefExpression>(Identifier(colref.GetName()), col_type, binding, depth));
+	return BindResult(make_uniq<BoundColumnRefExpression>(std::move(name), col_type, binding, depth));
 }
 
 optional_ptr<StandardEntry> TableBinding::GetStandardEntry() {
@@ -350,7 +342,7 @@ bool DummyBinding::IsMacroParameter(const ColumnRefExpression &col_ref) {
 	return names[0] == GetAlias();
 }
 
-BindResult DummyBinding::Bind(ColumnRefExpression &colref, idx_t depth) {
+BindResult DummyBinding::Bind(const ColumnRefExpression &colref, idx_t depth) {
 	column_t column_index;
 	if (!TryGetBindingIndex(colref.GetColumnName(), column_index)) {
 		throw InternalException("Column %s not found in bindings", colref.GetColumnName());
@@ -362,7 +354,7 @@ BindResult DummyBinding::Bind(ColumnRefExpression &colref, idx_t depth) {
 	    make_uniq<BoundColumnRefExpression>(Identifier(colref.GetName()), types[column_index], binding, depth));
 }
 
-BindResult DummyBinding::Bind(LambdaRefExpression &lambdaref, idx_t depth) {
+BindResult DummyBinding::Bind(const LambdaRefExpression &lambdaref, idx_t depth) {
 	column_t column_index;
 	if (!TryGetBindingIndex(Identifier(lambdaref.GetName()), column_index)) {
 		throw InternalException("Column %s not found in bindings", lambdaref.GetName());
@@ -372,7 +364,7 @@ BindResult DummyBinding::Bind(LambdaRefExpression &lambdaref, idx_t depth) {
 	                                                      lambdaref.LambdaIndex(), depth));
 }
 
-unique_ptr<ParsedExpression> DummyBinding::ParamToArg(ColumnRefExpression &colref) {
+unique_ptr<ParsedExpression> DummyBinding::ParamToArg(const ColumnRefExpression &colref) {
 	column_t column_index;
 	if (!TryGetBindingIndex(colref.GetColumnName(), column_index)) {
 		throw InternalException("Column %s not found in macro", colref.GetColumnName());

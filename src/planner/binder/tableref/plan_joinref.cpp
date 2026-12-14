@@ -303,10 +303,9 @@ unique_ptr<LogicalOperator> LogicalComparisonJoin::CreateJoin(JoinType type, Joi
 	}
 
 	// Reconstruct full conditions vector
-	vector<JoinCondition> all_conditions;
-	for (auto &cond : comparison_conditions) {
-		all_conditions.push_back(std::move(cond));
-	}
+	const auto has_comparison = !comparison_conditions.empty();
+	auto all_conditions = std::move(comparison_conditions);
+	all_conditions.reserve(all_conditions.size() + non_comparison_conditions.size());
 	for (auto &cond : non_comparison_conditions) {
 		all_conditions.push_back(std::move(cond));
 	}
@@ -322,7 +321,7 @@ unique_ptr<LogicalOperator> LogicalComparisonJoin::CreateJoin(JoinType type, Joi
 	}
 
 	// Case 2: No comparison conditions - use any join
-	if (comparison_conditions.empty()) {
+	if (!has_comparison) {
 		if (all_conditions.empty()) {
 			all_conditions.emplace_back(make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)));
 		}

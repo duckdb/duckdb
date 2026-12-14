@@ -8,10 +8,17 @@
 
 #pragma once
 
+#include "duckdb/common/reference_map.hpp"
+#include "duckdb/common/enums/physical_operator_type.hpp"
 #include "duckdb/common/common.hpp"
 #include "duckdb/main/profiler/gathered_metrics.hpp"
 
 namespace duckdb {
+
+class DataChunk;
+class PhysicalOperator;
+class GlobalSourceState;
+class LocalSourceState;
 
 struct OperatorMetrics {
 	explicit OperatorMetrics() {

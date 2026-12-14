@@ -127,7 +127,7 @@ BoundExpressionSQLExportState::ExportScalarFunction(const BoundFunctionExpressio
 			return BoundExpressionSQLExportResult::Failure({BoundExpressionSQLExportState::UnsupportedFunction(
 			    path, std::move(identity), "Internal table filters require their complete logical plan")});
 		}
-		D_ASSERT(expression.GetReturnType() == LogicalType::BOOLEAN && expression.GetChildren().size() == 1);
+		D_ASSERT(expression.GetReturnType() == LogicalType::BOOLEAN);
 		return BoundExpressionSQLExportResult::Success(ConstantExpression::FromValue(Value::BOOLEAN(true)));
 	}
 	auto compressed = TryExportCompressedMaterialization(expression, path);

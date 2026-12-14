@@ -1,0 +1,13 @@
+diff --git a/src/mysql_filter_pushdown.cpp b/src/mysql_filter_pushdown.cpp
+index 5f607b5..40aa150 100644
+--- a/src/mysql_filter_pushdown.cpp
++++ b/src/mysql_filter_pushdown.cpp
+@@ -116,7 +116,7 @@ string MySQLFilterPushdown::TransformFilters(const vector<column_t> &column_ids,
+ 	auto pushdown_config = CreatePushdownConfig();
+ 
+ 	string result;
+-	for (auto &entry : *filters) {
++	for (auto &entry : filters->ColumnFilters()) {
+ 		column_t col_id = column_ids[entry.GetIndex()];
+ 		auto column_name = names[col_id];
+ 		auto &filter = entry.Filter();

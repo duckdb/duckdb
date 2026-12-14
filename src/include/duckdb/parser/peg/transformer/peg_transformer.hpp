@@ -1,5 +1,7 @@
 #pragma once
 
+#include "duckdb/common/enums/date_part_specifier.hpp"
+#include "duckdb/parser/tableref/showref.hpp"
 #include "duckdb/common/deque.hpp"
 #include "duckdb/parser/peg/ast/unpivot_name_values.hpp"
 #include "duckdb/parser/qualified_name_set.hpp"
@@ -753,6 +755,8 @@ public:
 	static vector<reference<ParseResult>> ExtractParseResultsFromList(ParseResult &parse_result);
 	static bool ExpressionIsEmptyStar(const ParsedExpression &expr);
 	static QualifiedName StringToQualifiedName(vector<string> input);
+	//! Throws if a catalog/schema/table name is empty - empty names are only allowed for columns
+	static void VerifyNonEmptyName(const Identifier &name, const char *kind);
 	static QualifiedColumnName StringToQualifiedColumnName(const vector<string> &input);
 	static LogicalType GetIntervalTargetType(DatePartSpecifier date_part);
 	static LogicalType ApplyColumnCollation(const optional<LogicalType> &type, unique_ptr<ParsedExpression> collation);
@@ -2615,6 +2619,10 @@ public:
 	                                                                    GeneratedTransformProcess &process);
 	static arena_ptr<TransformResultValue> FinalizeLimitClauseTrampoline(PEGTransformer &transformer,
 	                                                                     GeneratedTransformProcess &process);
+	static arena_ptr<TransformResultValue> FinalizeLimitByClauseTrampoline(PEGTransformer &transformer,
+	                                                                       GeneratedTransformProcess &process);
+	static arena_ptr<TransformResultValue> FinalizeLimitByTargetsTrampoline(PEGTransformer &transformer,
+	                                                                        GeneratedTransformProcess &process);
 	static arena_ptr<TransformResultValue> FinalizeOffsetClauseTrampoline(PEGTransformer &transformer,
 	                                                                      GeneratedTransformProcess &process);
 	static arena_ptr<TransformResultValue> FinalizeOffsetValueTrampoline(PEGTransformer &transformer,
@@ -4253,6 +4261,7 @@ public:
 	static SetOperationType TransformSetopExcept(PEGTransformer &transformer);
 	static vector<unique_ptr<ResultModifier>>
 	TransformResultModifiers(PEGTransformer &transformer, optional<vector<OrderByNode>> order_by_clause,
+	                         optional<unique_ptr<ResultModifier>> limit_by_clause,
 	                         optional<unique_ptr<ResultModifier>> limit_offset);
 	static unique_ptr<ResultModifier> TransformLimitOffsetClause(PEGTransformer &transformer,
 	                                                             LimitPercentResult limit_clause,
@@ -4409,6 +4418,7 @@ public:
 	                         optional<unique_ptr<ParsedExpression>> number_literal,
 	                         const OrderType &distance_or_similarity, unique_ptr<ParsedExpression> expression);
 	static unique_ptr<TableRef> TransformNearestValuesRef(PEGTransformer &transformer,
+	                                                      const optional<Identifier> &table_alias_colon,
 	                                                      unique_ptr<SelectStatement> values_clause);
 	static unique_ptr<TableRef> TransformNearestTableFunction(PEGTransformer &transformer,
 	                                                          const optional<bool> &lateral,
@@ -4416,13 +4426,16 @@ public:
 	                                                          vector<FunctionArgument> table_function_arguments,
 	                                                          const optional<bool> &with_ordinality);
 	static unique_ptr<TableRef> TransformNearestTableSubquery(PEGTransformer &transformer,
+	                                                          const optional<Identifier> &table_alias_colon,
 	                                                          const optional<bool> &lateral,
 	                                                          unique_ptr<TableRef> subquery_reference);
 	static unique_ptr<TableRef> TransformNearestBaseTableRef(PEGTransformer &transformer,
+	                                                         const optional<Identifier> &table_alias_colon,
 	                                                         unique_ptr<BaseTableRef> base_table_name,
 	                                                         optional<unique_ptr<AtClause>> at_clause,
 	                                                         optional<unique_ptr<SampleOptions>> sample_clause);
 	static unique_ptr<TableRef> TransformNearestParensTableRef(PEGTransformer &transformer,
+	                                                           const optional<Identifier> &table_alias_colon,
 	                                                           unique_ptr<TableRef> table_ref,
 	                                                           optional<unique_ptr<SampleOptions>> sample_clause);
 	static bool TransformNearestApprox(PEGTransformer &transformer);
@@ -4510,6 +4523,12 @@ public:
 	static vector<OrderByNode> TransformOrderByAll(PEGTransformer &transformer, const optional<OrderType> &desc_or_asc,
 	                                               const optional<OrderByNullType> &nulls_first_or_last);
 	static LimitPercentResult TransformLimitClause(PEGTransformer &transformer, LimitPercentResult limit_value);
+	static unique_ptr<ResultModifier> TransformLimitByClause(PEGTransformer &transformer,
+	                                                         unique_ptr<ParsedExpression> expression,
+	                                                         optional<LimitPercentResult> offset_clause,
+	                                                         vector<unique_ptr<ParsedExpression>> limit_by_targets);
+	static vector<unique_ptr<ParsedExpression>>
+	TransformLimitByTargets(PEGTransformer &transformer, vector<unique_ptr<ParsedExpression>> expression);
 	static LimitPercentResult TransformOffsetClause(PEGTransformer &transformer, LimitPercentResult offset_value);
 	static LimitPercentResult TransformOffsetValue(PEGTransformer &transformer, unique_ptr<ParsedExpression> expression,
 	                                               const bool &has_result);

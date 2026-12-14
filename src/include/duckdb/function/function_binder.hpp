@@ -399,7 +399,9 @@ public:
 	ClientContext &context;
 	//! The fixed limit of the DECIMAL widths a bind outside of a query constructs, if any
 	optional_ptr<const DecimalWidthLimit> decimal_width_limit;
-	//! Set when the arguments were bound before, so their collations are not pushed again
+	//! Set when the arguments were bound before. A scalar function keeps the collations of that bind: its arguments
+	//! hold their collation keys already, so no collation is derived from the argument types again. The bind
+	//! callback of an aggregate applies the collations its argument types state, but not the default collation
 	bool arguments_collated = false;
 
 public:

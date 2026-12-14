@@ -113,7 +113,7 @@ unique_ptr<BoundAtClause> Binder::BindAtClause(optional_ptr<AtClause> at_clause)
 		return nullptr;
 	}
 	ConstantBinder binder(*this, context, "AT clause");
-	auto expr = binder.Bind(at_clause->ExpressionMutable());
+	auto expr = binder.Bind(*at_clause->Expression());
 	auto val = ExpressionExecutor::EvaluateScalar(context, *expr);
 	return make_uniq<BoundAtClause>(at_clause->Unit(), std::move(val));
 }
@@ -170,7 +170,8 @@ BoundStatement Binder::Bind(BaseTableRef &ref) {
 		BoundStatement result;
 		result.types = ctebinding->GetColumnTypes();
 		result.names = names;
-		result.plan = make_uniq<LogicalCTERef>(index, ctebinding->GetIndex(), result.types, names, is_recurring);
+		result.plan =
+		    make_uniq<LogicalCTERef>(index, ctebinding->GetIndex(), result.types, std::move(names), is_recurring);
 		return result;
 	}
 
@@ -273,7 +274,6 @@ BoundStatement Binder::Bind(BaseTableRef &ref) {
 		// TODO: bundle the type and name vector in a struct (e.g PackedColumnMetadata)
 		vector<LogicalType> table_types;
 		vector<Identifier> table_names;
-		vector<TableColumnType> table_categories;
 
 		auto &columns = table.GetColumns();
 		table_types.reserve(columns.LogicalColumnCount());
@@ -309,8 +309,8 @@ BoundStatement Binder::Bind(BaseTableRef &ref) {
 			bind_context.AddBaseTable(table_index, ref.alias, table_names, table_types, col_ids, *table_entry);
 		}
 		BoundStatement result;
-		result.types = table_types;
-		result.names = table_names;
+		result.types = std::move(table_types);
+		result.names = std::move(table_names);
 		result.plan = std::move(logical_get);
 		return result;
 	}

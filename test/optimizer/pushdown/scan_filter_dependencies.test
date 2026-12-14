@@ -108,3 +108,90 @@ SELECT count(*) FROM filter_dependencies_pruned.t
 JOIN (VALUES (0), (1), (2), (3), (4)) keys(e) USING (e) WHERE a < b;
 ----
 100
+
+# Rebuilding a filter on an extracted field must preserve an unrelated pruning hint.
+statement ok
+CREATE TABLE filter_dependencies_pruned.nested AS
+SELECT {'x': i % 2, 'unused': repeat('wide', 100)} AS s,
+       i AS a, i % 100 + 1 AS b, i % 5 AS e
+FROM range(8192) r(i);
+
+statement ok
+CHECKPOINT filter_dependencies_pruned;
+
+query II
+EXPLAIN ANALYZE
+SELECT count(*) FROM filter_dependencies_pruned.nested
+JOIN (VALUES (0), (1), (2), (3), (4)) keys(e) USING (e) WHERE s.x > 0 AND a < b;
+----
+analyzed_plan	<REGEX>:.*Row Groups Scanned: 1 / 4.*
+
+query I
+SELECT count(*) FROM filter_dependencies_pruned.nested
+JOIN (VALUES (0), (1), (2), (3), (4)) keys(e) USING (e) WHERE s.x > 0 AND a < b;
+----
+50
+
+# A pruning expression over a nested field retains its whole-column dependency.
+statement ok
+CREATE TABLE filter_dependencies_pruned.nested_hint AS
+SELECT {'x': i, 'unused': repeat('wide', 100)} AS s, i % 100 + 1 AS b, i % 5 AS e
+FROM range(8192) r(i);
+
+statement ok
+CHECKPOINT filter_dependencies_pruned;
+
+query II
+EXPLAIN ANALYZE
+SELECT count(*) FROM filter_dependencies_pruned.nested_hint
+JOIN (VALUES (0), (1), (2), (3), (4)) keys(e) USING (e) WHERE s.x < b;
+----
+analyzed_plan	<REGEX>:.*Row Groups Scanned: 1 / 4.*
+
+query I
+SELECT count(*) FROM filter_dependencies_pruned.nested_hint
+JOIN (VALUES (0), (1), (2), (3), (4)) keys(e) USING (e) WHERE s.x < b;
+----
+100
+
+# A row predicate that expands from one STRUCT input into two fields keeps its NULL semantics.
+statement ok
+CREATE TABLE extracted_field_comparison(s STRUCT(x INTEGER, y INTEGER), payload INTEGER);
+
+statement ok
+INSERT INTO extracted_field_comparison VALUES
+    ({'x': 1, 'y': 2}, 10), ({'x': 3, 'y': 2}, 20),
+    ({'x': NULL, 'y': 2}, 30), ({'x': 1, 'y': NULL}, 40), (NULL, 50);
+
+query I
+SELECT payload FROM extracted_field_comparison WHERE s.x < s.y;
+----
+10
+
+# Optional predicates still need context-dependent function statistics.
+statement ok
+CREATE TABLE filter_dependencies_pruned.functions AS
+SELECT i::DOUBLE + 0.25 AS a, (i % 100 + 1)::DOUBLE AS b, i % 5 AS e
+FROM range(8192) r(i);
+
+statement ok
+CHECKPOINT filter_dependencies_pruned;
+
+query II
+EXPLAIN ANALYZE
+SELECT count(*) FROM filter_dependencies_pruned.functions
+JOIN (VALUES (0), (1), (2), (3), (4)) keys(e) USING (e) WHERE floor(a) < b;
+----
+analyzed_plan	<REGEX>:.*Row Groups Scanned: 1 / 4.*
+
+query I
+SELECT count(*) FROM filter_dependencies_pruned.functions
+JOIN (VALUES (0), (1), (2), (3), (4)) keys(e) USING (e) WHERE floor(a) < b;
+----
+100
+
+# Repeated and reordered inputs retain the predicate's own argument binding.
+query I
+SELECT count(*) FROM filter_dependencies_pruned.functions WHERE b > floor(a) AND floor(a) < b;
+----
+100

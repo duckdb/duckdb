@@ -1,0 +1,67 @@
+# name: test/sql/subquery/lateral/lateral_unnest_two_cross_join_subqueries.test
+# description: Two LATERAL unnests each read back through their own CROSS JOIN LATERAL subquery (issue #29204)
+# group: [lateral]
+
+query III rowsort
+SELECT id, m.j, n.j
+FROM (SELECT range AS id, [1, 2] AS xs, [3] AS ys FROM range(3)) t,
+     LATERAL unnest(xs) AS a(j), LATERAL unnest(ys) AS b(j)
+CROSS JOIN LATERAL (SELECT a.j AS j) AS m
+CROSS JOIN LATERAL (SELECT b.j AS j) AS n
+WHERE m.j = 1
+----
+0	1	3
+1	1	3
+2	1	3
+
+query III rowsort
+SELECT id, m.j, n.j
+FROM (SELECT range AS id, [1, 2] AS xs, [3] AS ys FROM range(3)) t,
+     LATERAL unnest(xs) AS a(j), LATERAL unnest(ys) AS b(j)
+CROSS JOIN LATERAL (SELECT a.j AS j) AS m
+CROSS JOIN LATERAL (SELECT b.j AS j) AS n
+----
+0	1	3
+0	2	3
+1	1	3
+1	2	3
+2	1	3
+2	2	3
+
+query III rowsort
+SELECT id, m.j, b.j
+FROM (SELECT range AS id, [1, 2] AS xs, [3] AS ys FROM range(3)) t,
+     LATERAL unnest(xs) AS a(j), LATERAL unnest(ys) AS b(j)
+CROSS JOIN LATERAL (SELECT a.j AS j) AS m
+WHERE m.j = 1
+----
+0	1	3
+1	1	3
+2	1	3
+
+# the lateral subqueries can also compute expressions over the unnested values
+query III rowsort
+SELECT id, m.k, n.k
+FROM (SELECT range AS id, [1, 2] AS xs, [3] AS ys FROM range(3)) t,
+     LATERAL unnest(xs) AS a(j), LATERAL unnest(ys) AS b(j)
+CROSS JOIN LATERAL (SELECT a.j + 1 AS k) AS m
+CROSS JOIN LATERAL (SELECT b.j + 1 AS k) AS n
+----
+0	2	4
+0	3	4
+1	2	4
+1	3	4
+2	2	4
+2	3	4
+
+query III rowsort
+SELECT id, m.k, n.k
+FROM (SELECT range AS id, [1, 2] AS xs, [3] AS ys FROM range(3)) t,
+     LATERAL unnest(xs) AS a(j), LATERAL unnest(ys) AS b(j)
+CROSS JOIN LATERAL (SELECT a.j + 1 AS k) AS m
+CROSS JOIN LATERAL (SELECT b.j + 1 AS k) AS n
+WHERE m.k = 2
+----
+0	2	4
+1	2	4
+2	2	4

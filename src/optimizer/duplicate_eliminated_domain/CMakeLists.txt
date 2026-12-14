@@ -10,6 +10,7 @@ add_library_unity(
   domain_recovery.cpp
   domain_restriction.cpp
   domain_scan_source.cpp
+  domain_statistics.cpp
   existence_domain.cpp)
 set(ALL_OBJECT_FILES
     ${ALL_OBJECT_FILES}

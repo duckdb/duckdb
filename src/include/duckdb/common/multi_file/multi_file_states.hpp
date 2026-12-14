@@ -164,6 +164,8 @@ struct MultiFileReaderData {
 	OpenFileInfo file_to_be_opened;
 };
 
+enum class MultiFileScheduling { UNINITIALIZED, DIRECT, ORDERED, AFFINITY };
+
 struct MultiFileGlobalState : public GlobalTableFunctionState {
 	explicit MultiFileGlobalState(MultiFileList &file_list_p);
 	explicit MultiFileGlobalState(unique_ptr<MultiFileList> owned_file_list_p);
@@ -205,6 +207,8 @@ struct MultiFileGlobalState : public GlobalTableFunctionState {
 	unique_ptr<GlobalTableFunctionState> global_state;
 
 	unique_ptr<ScanReadAhead> read_ahead;
+	//! Scheduling is fixed by the first local initialization, when pipeline ordering is known.
+	MultiFileScheduling scheduling = MultiFileScheduling::UNINITIALIZED;
 	ScanStatePool<LocalTableFunctionState> state_pool;
 
 	optional_ptr<const PhysicalOperator> op;
@@ -241,7 +245,20 @@ enum class MultiFileClaimResult : uint8_t {
 };
 
 //! A single, independently schedulable unit of scan work (e.g. one Parquet row group of one file)
-struct MultiFileScanJobState {
+struct MultiFileScanJob : public ScanReadAheadJob {
+	//! Conservative reader/decode-state estimate, separate from the scheduled I/O bytes.
+	static constexpr idx_t ESTIMATED_MEMORY = 16ULL * 1024 * 1024;
+
+	~MultiFileScanJob() override {
+		SettleIO();
+	}
+	optional_idx ResolveAffinity() override {
+		return reader->GetScanAffinity(*scan_state);
+	}
+	idx_t GetMemoryUsage() const override {
+		return ESTIMATED_MEMORY;
+	}
+
 	//! The reader producing this job
 	shared_ptr<BaseFileReader> reader;
 	//! Per-file data for the reader
@@ -259,7 +276,7 @@ public:
 
 public:
 	//! The job currently being scanned by this thread
-	unique_ptr<ScanReadAheadJobWrapper<MultiFileScanJobState>> job;
+	unique_ptr<MultiFileScanJob> job;
 	//! Job's state
 	MultiFileJobState job_state = MultiFileJobState::NONE;
 	//! The chunk written to by the reader, handed to FinalizeChunk to transform to the global schema

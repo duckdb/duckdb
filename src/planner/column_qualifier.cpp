@@ -80,7 +80,7 @@ unique_ptr<ParsedExpression> Binder::GetSQLValueFunction(const Identifier &colum
 
 unique_ptr<ParsedExpression> ColumnQualifier::CreateStructExtract(unique_ptr<ParsedExpression> base,
                                                                   const Identifier &field_name) {
-	vector<unique_ptr<ParsedExpression>> children;
+	auto children = vector<unique_ptr<ParsedExpression>>::WithCapacity(2);
 	children.push_back(std::move(base));
 	children.push_back(ConstantExpression::String(field_name.GetIdentifierName()));
 	auto extract_fun = make_uniq<OperatorExpression>(ExpressionType::STRUCT_EXTRACT, std::move(children));
@@ -90,18 +90,22 @@ unique_ptr<ParsedExpression> ColumnQualifier::CreateStructExtract(unique_ptr<Par
 // Build the candidate table-qualification interpretations for a reference "[qualifiers...].table", in precedence
 // order (most top-level first): "catalog + schema path" before "schema path only".
 static vector<BindingAlias> GetTableQualifications(const vector<Identifier> &names, idx_t table_index) {
-	vector<BindingAlias> result;
+	auto result = vector<BindingAlias>::WithCapacity(table_index >= 1 ? 2 : 1);
 	auto &table = names[table_index];
+	if (table.empty()) {
+		// tables cannot have an empty name
+		return result;
+	}
 	if (table_index >= 1) {
 		// interpret names[0] as the catalog and names[1..table_index-1] as the schema path
-		vector<Identifier> schema_path;
+		auto schema_path = vector<Identifier>::WithCapacity(table_index - 1);
 		for (idx_t i = 1; i < table_index; i++) {
 			schema_path.push_back(names[i]);
 		}
 		result.emplace_back(names[0], std::move(schema_path), table);
 	}
 	// interpret all qualifiers as a (nested) schema path with no catalog
-	vector<Identifier> schema_path;
+	auto schema_path = vector<Identifier>::WithCapacity(table_index);
 	for (idx_t i = 0; i < table_index; i++) {
 		schema_path.push_back(names[i]);
 	}
@@ -109,7 +113,7 @@ static vector<BindingAlias> GetTableQualifications(const vector<Identifier> &nam
 	return result;
 }
 
-unique_ptr<ParsedExpression> ColumnQualifier::CreateStructPack(ColumnRefExpression &col_ref) {
+unique_ptr<ParsedExpression> ColumnQualifier::CreateStructPack(const ColumnRefExpression &col_ref) {
 	D_ASSERT(!col_ref.ColumnNames().empty());
 
 	// the whole reference names a table - try to interpret it as "[catalog.][schema path.]table"
@@ -209,7 +213,7 @@ void ColumnQualifier::QualifyColumnNames(unique_ptr<ParsedExpression> &expr, vec
 		auto new_expr = QualifyColumnName(col_ref, error);
 
 		if (new_expr) {
-			if (!expr->GetAlias().empty()) {
+			if (expr->HasAlias()) {
 				// Pre-existing aliases are added to the qualified column reference
 				new_expr->SetAlias(expr->GetAlias());
 			} else if (within_function_expression) {
@@ -226,7 +230,7 @@ void ColumnQualifier::QualifyColumnNames(unique_ptr<ParsedExpression> &expr, vec
 	}
 	case ExpressionType::POSITIONAL_REFERENCE: {
 		auto &ref = expr->Cast<PositionalReferenceExpression>();
-		if (ref.GetAlias().empty() && !within_function_expression) {
+		if (!ref.HasAlias() && !within_function_expression) {
 			Identifier table_name, column_name;
 			auto error = binder.bind_context.BindColumn(ref, table_name, column_name);
 			if (error.empty()) {
@@ -270,7 +274,8 @@ bool ColumnQualifier::IsActiveLambdaParameter(const Identifier &name) {
 	return LambdaRefExpression::FindMatchingBinding(lambda_bindings, name) != nullptr;
 }
 
-optional_ptr<CatalogEntry> ColumnQualifier::QualifyFunction(FunctionExpression &function) {
+optional_ptr<CatalogEntry> ColumnQualifier::ResolveFunction(const FunctionExpression &function,
+                                                            FunctionQualification &result) {
 	D_ASSERT(!ExpressionBinder::IsUnnestFunction(function.FunctionName()));
 	// lookup the function in the catalog
 	QueryErrorContext error_context(function.GetQueryLocation());
@@ -284,10 +289,9 @@ optional_ptr<CatalogEntry> ColumnQualifier::QualifyFunction(FunctionExpression &
 		                                   OnEntryNotFound::RETURN_NULL);
 		if (func) {
 			// leave the parameter as an unqualified column reference - the lambda binding resolves it
-			unique_ptr<ParsedExpression> param_ref =
-			    make_uniq<ColumnRefExpression>(function.GetQualifiedName().Schema());
-			function.GetArgumentsMutable().insert(function.GetArgumentsMutable().begin(), std::move(param_ref));
-			function.SetQualifiedName(QualifiedName(function.GetQualifiedName().Name()));
+			result.rewritten = true;
+			result.name = QualifiedName(function.GetQualifiedName().Name());
+			result.receiver = make_uniq<ColumnRefExpression>(function.GetQualifiedName().Schema());
 			return func;
 		}
 		// the function is not on the search path - fall through to the catalog and schema interpretation
@@ -295,19 +299,24 @@ optional_ptr<CatalogEntry> ColumnQualifier::QualifyFunction(FunctionExpression &
 
 	// promote a lone qualifier that names an attached database to a catalog, so that "db.f()" is not mistaken for a
 	// dot-call on a column named "db" by the rewrite below
-	binder.BindSchemaOrCatalog(function.GetQualifiedNameMutable());
+	auto qualified_name = function.GetQualifiedName();
+	binder.BindSchemaOrCatalog(qualified_name);
+	if (!(qualified_name == function.GetQualifiedName())) {
+		result.rewritten = true;
+		result.name = qualified_name;
+	}
 
 	// resolve the qualification: this decides whether a leading component (e.g. "s1" in "s1.s2.my_macro()") is a
 	// catalog or the outermost schema of a nested schema path. The name as written is left alone - the dot-call
 	// rewrite below turns the qualification into a column reference and needs it unresolved.
-	auto bound_name = Binder::BindTableName(binder.EntryRetriever(), function.GetQualifiedName());
+	auto bound_name = Binder::BindTableName(binder.EntryRetriever(), qualified_name);
 	auto func = binder.GetCatalogEntry(EntryLookupInfo(function_lookup, bound_name), OnEntryNotFound::RETURN_NULL);
 	if (func) {
 		// found the function - we are done
 		return func;
 	}
 	// not a table function - check if the schema is set
-	if (function.GetQualifiedName().Schema().empty()) {
+	if (qualified_name.Schema().empty()) {
 		// schema is not set - leave it as-is
 		return nullptr;
 	}
@@ -322,11 +331,10 @@ optional_ptr<CatalogEntry> ColumnQualifier::QualifyFunction(FunctionExpression &
 	// the function exists in the system catalog - turn this into a dot call
 	ErrorData error;
 	unique_ptr<ColumnRefExpression> colref;
-	if (function.GetQualifiedName().Catalog().empty()) {
-		colref = make_uniq<ColumnRefExpression>(function.GetQualifiedName().Schema());
+	if (qualified_name.Catalog().empty()) {
+		colref = make_uniq<ColumnRefExpression>(qualified_name.Schema());
 	} else {
-		colref =
-		    make_uniq<ColumnRefExpression>(function.GetQualifiedName().Schema(), function.GetQualifiedName().Catalog());
+		colref = make_uniq<ColumnRefExpression>(qualified_name.Schema(), qualified_name.Catalog());
 	}
 	auto new_colref = QualifyColumnName(*colref, error);
 	if (!new_colref) {
@@ -335,8 +343,38 @@ optional_ptr<CatalogEntry> ColumnQualifier::QualifyFunction(FunctionExpression &
 	new_colref->ClearAlias();
 	// we can! transform this into a function call on the column
 	// i.e. "x.lower()" becomes "lower(x)"
-	function.GetArgumentsMutable().insert(function.GetArgumentsMutable().begin(), std::move(new_colref));
-	function.SetQualifiedName(QualifiedName(function.GetQualifiedName().Name()));
+	result.rewritten = true;
+	result.name = QualifiedName(qualified_name.Name());
+	result.receiver = std::move(new_colref);
+	return func;
+}
+
+static void ApplyFunctionQualification(FunctionExpression &function,
+                                       ColumnQualifier::FunctionQualification &qualification) {
+	if (qualification.receiver) {
+		function.GetArgumentsMutable().insert(function.GetArgumentsMutable().begin(),
+		                                      std::move(qualification.receiver));
+	}
+	function.SetQualifiedName(qualification.name);
+}
+
+optional_ptr<CatalogEntry> ColumnQualifier::QualifyFunction(const FunctionExpression &function,
+                                                            unique_ptr<FunctionExpression> &qualified) {
+	FunctionQualification qualification;
+	auto func = ResolveFunction(function, qualification);
+	if (qualification.rewritten) {
+		qualified = unique_ptr_cast<ParsedExpression, FunctionExpression>(function.Copy());
+		ApplyFunctionQualification(*qualified, qualification);
+	}
+	return func;
+}
+
+optional_ptr<CatalogEntry> ColumnQualifier::QualifyFunction(FunctionExpression &function) {
+	FunctionQualification qualification;
+	auto func = ResolveFunction(function, qualification);
+	if (qualification.rewritten) {
+		ApplyFunctionQualification(function, qualification);
+	}
 	return func;
 }
 
@@ -390,7 +428,7 @@ void ColumnQualifier::QualifyColumnNamesInLambda(FunctionExpression &function,
 	}
 }
 
-unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnNameWithManyDotsInternal(ColumnRefExpression &col_ref,
+unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnNameWithManyDotsInternal(const ColumnRefExpression &col_ref,
                                                                                     ErrorData &error,
                                                                                     idx_t &struct_extract_start) {
 	// two or more dots (i.e. "part1.part2.part3.part4...")
@@ -476,7 +514,7 @@ bool ColumnQualifier::TableBindingExists(const BindingAlias &alias) {
 	}
 }
 
-unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnNameWithManyDots(ColumnRefExpression &col_ref,
+unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnNameWithManyDots(const ColumnRefExpression &col_ref,
                                                                             ErrorData &error) {
 	idx_t struct_extract_start = col_ref.ColumnNames().size();
 	auto result_expr = QualifyColumnNameWithManyDotsInternal(col_ref, error, struct_extract_start);
@@ -492,7 +530,7 @@ unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnNameWithManyDots(Colu
 	return result_expr;
 }
 
-unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnName(ColumnRefExpression &colref, ErrorData &error) {
+unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnName(const ColumnRefExpression &colref, ErrorData &error) {
 	auto qualified_colref = QualifyColumnNameInternal(colref, error);
 	if (!qualified_colref) {
 		if (alias_binder) {
@@ -513,7 +551,7 @@ unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnName(ColumnRefExpress
 	return qualified_colref;
 }
 
-unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnNameInternal(ColumnRefExpression &col_ref,
+unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnNameInternal(const ColumnRefExpression &col_ref,
                                                                         ErrorData &error) {
 	if (!col_ref.IsQualified()) {
 		// Try binding as a lambda parameter.
