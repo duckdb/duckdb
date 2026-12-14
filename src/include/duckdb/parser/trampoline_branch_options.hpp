@@ -9,6 +9,7 @@
 
 #include "duckdb/common/common.hpp"
 #include "duckdb/common/numeric_utils.hpp"
+#include "duckdb/common/to_string.hpp"
 
 #include <algorithm>
 
