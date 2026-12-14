@@ -1234,14 +1234,14 @@
     },
     {
         "name": "index_scan_max_count",
-        "description": "The maximum index scan count sets a threshold for index scans. If fewer than MAX(index_scan_max_count, index_scan_percentage * total_row_count) rows match, we perform an index scan instead of a table scan.",
+        "description": "The maximum index scan count sets a threshold for scans of ART indexes. If fewer than MAX(index_scan_max_count, index_scan_percentage * total_row_count) rows match, we perform an ART index scan instead of a table scan. Other index types may set their own limits.",
         "type": "UBIGINT",
         "default_scope": "global",
         "default_value": 2048
     },
     {
         "name": "index_scan_percentage",
-        "description": "The index scan percentage sets a threshold for index scans. If fewer than MAX(index_scan_max_count, index_scan_percentage * total_row_count) rows match, we perform an index scan instead of a table scan.",
+        "description": "The index scan percentage sets a threshold for scans of ART indexes. If fewer than MAX(index_scan_max_count, index_scan_percentage * total_row_count) rows match, we perform an ART index scan instead of a table scan. Other index types may set their own limits.",
         "type": "DOUBLE",
         "default_scope": "global",
         "default_value": "0.001",

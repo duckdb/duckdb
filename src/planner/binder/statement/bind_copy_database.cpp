@@ -40,8 +40,8 @@ unique_ptr<LogicalOperator> Binder::BindCopyDatabaseSchema(Catalog &from_databas
 		auto create_info = entry.get().GetInfo();
 		// re-root the entry (keeping its possibly nested schema path) in the target database
 		create_info->SetQualifiedName(create_info->GetQualifiedName().WithCatalog(target_database_name));
+		// this path bypasses the CREATE binder, enforce the storage-version gates here
 		if (create_info->type == CatalogType::MACRO_ENTRY || create_info->type == CatalogType::TABLE_MACRO_ENTRY) {
-			// this path bypasses the CREATE binder, enforce the storage-version gate here
 			CheckMacroStorageVersion(target_catalog, create_info->Cast<CreateMacroInfo>());
 		}
 		auto &target_attached = target_catalog.GetAttached();
@@ -70,6 +70,9 @@ unique_ptr<LogicalOperator> Binder::BindCopyDatabaseSchema(Catalog &from_databas
 					storage_manager.CheckExpressionEmptyMemberNamesAreSupported(*expr, true);
 				}
 			}
+		}
+		if (target_attached.HasStorageManager()) {
+			target_attached.GetStorageManager().CheckLimitByIsSupported(*create_info);
 		}
 		LegacyCase::Normalize(target_catalog, *create_info);
 		auto on_conflict = create_info->type == CatalogType::SCHEMA_ENTRY ? OnCreateConflict::IGNORE_ON_CONFLICT
