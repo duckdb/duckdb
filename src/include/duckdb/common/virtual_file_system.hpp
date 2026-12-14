@@ -54,6 +54,8 @@ public:
 	//! Registers a sub-file-system. ExtensionLoader::RegisterFileSystem passes its extension's name as
 	//! extension_name, attributing the file system to that extension.
 	DUCKDB_API void RegisterSubSystem(unique_ptr<BaseFileSystem> fs, string extension_name = string());
+	//! Set the file system that opens files with a compression; the database sets it
+	DUCKDB_API void SetCompressedFileSystem(unique_ptr<CompressedStreamFileSystem> fs);
 	DUCKDB_API void UnregisterSubSystem(const string &name);
 	DUCKDB_API unique_ptr<BaseFileSystem> ExtractSubSystem(const string &name);
 	DUCKDB_API vector<string> ListSubSystems();

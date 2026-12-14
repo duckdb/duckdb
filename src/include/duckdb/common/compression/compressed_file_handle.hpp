@@ -23,6 +23,10 @@ class FileDecompressionExecutor;
 //! of the codec in the compression schema
 class CompressedStreamFileSystem : public BaseFileSystem {
 public:
+	//! Open a handle that was opened uncompressed with the compression of flags, if it names a codec. Virtual, so
+	//! that the VirtualFileSystem, which calls it, does not link the codecs
+	virtual unique_ptr<FileHandle> WrapFile(Context &context, unique_ptr<FileHandle> handle, const OpenFileInfo &file,
+	                                        const FileOpenFlags &flags);
 	//! Open a compressed file over a handle that was opened uncompressed. The codec functions run in the client
 	//! context, which the handle keeps alive if it is given as owned_client_context
 	unique_ptr<FileHandle> OpenCompressedFile(Context &context, ClientContext &client_context,

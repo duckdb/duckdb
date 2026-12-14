@@ -109,8 +109,11 @@ VirtualFileSystem::VirtualFileSystem() : VirtualFileSystem(make_uniq<LocalFileSy
 }
 
 VirtualFileSystem::VirtualFileSystem(unique_ptr<BaseFileSystem> &&inner)
-    : file_system_registry(make_shared_ptr<FileSystemRegistry>(std::move(inner))),
-      compressed_file_system(make_uniq<CompressedStreamFileSystem>()) {
+    : file_system_registry(make_shared_ptr<FileSystemRegistry>(std::move(inner))) {
+}
+
+void VirtualFileSystem::SetCompressedFileSystem(unique_ptr<CompressedStreamFileSystem> fs) {
+	compressed_file_system = std::move(fs);
 }
 
 VirtualFileSystem::~VirtualFileSystem() {
@@ -214,23 +217,11 @@ unique_ptr<FileHandle> VirtualFileSystem::WrapOpenedFile(Context &context, uniqu
 		if (file_handle->GetType() == FileType::FILE_TYPE_FIFO) {
 			file_handle = PipeFileSystem::OpenPipe(handle_context, std::move(file_handle));
 		} else if (!compression.IsUncompressed()) {
-			// the codec functions run in a client context: the one of the caller, or one of the file's own if the
-			// caller has none or the handle is shared between clients
-			shared_ptr<ClientContext> owned_client_context;
-			optional_ptr<ClientContext> client_context;
-			if (!flags.MultiClientAccess()) {
-				client_context = context.TryGetClientContext();
+			if (!compressed_file_system) {
+				throw NotImplementedException(
+				    "Compressed files can only be opened through the file system of a database");
 			}
-			if (!client_context) {
-				owned_client_context = make_shared_ptr<ClientContext>(context.GetDatabase().shared_from_this());
-				client_context = owned_client_context.get();
-			}
-			auto codec = FindCodec(*client_context, compression, file.path, flags.OpenForWriting());
-			if (!codec.empty()) {
-				file_handle = compressed_file_system->OpenCompressedFile(
-				    handle_context, *client_context, std::move(owned_client_context), std::move(file_handle), codec,
-				    flags.OpenForWriting());
-			}
+			file_handle = compressed_file_system->WrapFile(context, std::move(file_handle), file, flags);
 		}
 	} catch (...) {
 		auto error = std::current_exception();

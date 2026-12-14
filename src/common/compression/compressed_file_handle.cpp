@@ -2,9 +2,11 @@
 
 #include "duckdb/common/compression/compressed_file_writer.hpp"
 #include "duckdb/common/file_system.hpp"
+#include "duckdb/common/virtual_file_system.hpp"
 #include "duckdb/function/file_compression_function.hpp"
 #include "duckdb/logging/log_manager.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/main/database.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 
 namespace duckdb {
@@ -172,6 +174,29 @@ void CompressedStreamFileHandle::AbortCompressedWrite() {
 	if (child) {
 		child->AbortWrite();
 	}
+}
+
+unique_ptr<FileHandle> CompressedStreamFileSystem::WrapFile(Context &context, unique_ptr<FileHandle> handle,
+                                                            const OpenFileInfo &file, const FileOpenFlags &flags) {
+	// a handle shared between clients must not hold on to the context of the client that opened it
+	auto &handle_context = flags.MultiClientAccess() ? context.GetDatabase().GetContext() : context;
+	// the codec functions run in a client context: the one of the caller, or one of the file's own if the caller has
+	// none or the handle is shared between clients
+	shared_ptr<ClientContext> owned_client_context;
+	optional_ptr<ClientContext> client_context;
+	if (!flags.MultiClientAccess()) {
+		client_context = context.TryGetClientContext();
+	}
+	if (!client_context) {
+		owned_client_context = make_shared_ptr<ClientContext>(context.GetDatabase().shared_from_this());
+		client_context = owned_client_context.get();
+	}
+	auto codec = VirtualFileSystem::FindCodec(*client_context, flags.Compression(), file.path, flags.OpenForWriting());
+	if (codec.empty()) {
+		return handle;
+	}
+	return OpenCompressedFile(handle_context, *client_context, std::move(owned_client_context), std::move(handle),
+	                          codec, flags.OpenForWriting());
 }
 
 unique_ptr<FileHandle> CompressedStreamFileSystem::OpenCompressedFile(Context &context, ClientContext &client_context,
