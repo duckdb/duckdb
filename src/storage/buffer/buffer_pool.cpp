@@ -456,7 +456,7 @@ BufferPool::EvictionResult BufferPool::EvictBlocks(Context &context, MemoryTag t
 
 BufferPool::EvictionResult BufferPool::EvictBlocksAndIdlePins(Context &context, MemoryTag tag, idx_t extra_memory,
                                                               idx_t memory_limit, unique_ptr<FileBuffer> *buffer) {
-	if (idle_pin_registry.GetRelease() == IdlePinRelease::BEFORE_EVERY_RESERVATION) {
+	if (idle_pin_registry.GetReleaseMode() == IdlePinRelease::BEFORE_EVERY_RESERVATION) {
 		idle_pin_registry.ReleaseIdlePins();
 	}
 	auto released_pins = idle_pin_registry.GetReleasedPinCount();

@@ -55,21 +55,20 @@ public:
 	//! Unregisters a holder that released its pin, or that is about to be destroyed.
 	void Unregister(IdlePinHolder &holder);
 	//! Returns true, if the holder is registered.
-	bool IsRegistered(IdlePinHolder &holder);
+	bool IsRegistered(const IdlePinHolder &holder);
 	//! Asks the registered holders, newest pin first, to release their idle pins, and unregisters those that did.
-	//! Returns the number of released pins.
-	idx_t ReleaseIdlePins();
+	void ReleaseIdlePins();
 	//! Returns the number of pins that all calls of ReleaseIdlePins released so far.
 	idx_t GetReleasedPinCount() const {
 		return released_pin_count.load(std::memory_order_relaxed);
 	}
 
 	//! The release mode is shared by all databases that use the buffer pool.
-	IdlePinRelease GetRelease() const {
-		return release.load(std::memory_order_relaxed);
+	IdlePinRelease GetReleaseMode() const {
+		return release_mode.load(std::memory_order_relaxed);
 	}
-	void SetRelease(IdlePinRelease release_p) {
-		release = release_p;
+	void SetReleaseMode(IdlePinRelease release_mode_p) {
+		release_mode = release_mode_p;
 	}
 
 	//! Makes the n-th call of ShouldFailPin return true, once (debug). 0 disables it.
@@ -83,7 +82,7 @@ private:
 	mutex lock;
 	//! The holders that hold their pin, in the order in which they took it.
 	list<reference<IdlePinHolder>> holders;
-	atomic<IdlePinRelease> release {IdlePinRelease::ON_MEMORY_PRESSURE};
+	atomic<IdlePinRelease> release_mode {IdlePinRelease::ON_MEMORY_PRESSURE};
 	atomic<idx_t> released_pin_count {0};
 	atomic<idx_t> fail_pin_countdown {0};
 };

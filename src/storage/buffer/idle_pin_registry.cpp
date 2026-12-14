@@ -20,12 +20,12 @@ void IdlePinRegistry::Unregister(IdlePinHolder &holder) {
 	holder.registered = false;
 }
 
-bool IdlePinRegistry::IsRegistered(IdlePinHolder &holder) {
+bool IdlePinRegistry::IsRegistered(const IdlePinHolder &holder) {
 	lock_guard<mutex> guard(lock);
 	return holder.registered;
 }
 
-idx_t IdlePinRegistry::ReleaseIdlePins() {
+void IdlePinRegistry::ReleaseIdlePins() {
 	lock_guard<mutex> guard(lock);
 	idx_t released = 0;
 	// The oldest pins tend to be on the memory used most, e.g., the top of a tree: releasing them last puts them
@@ -41,7 +41,6 @@ idx_t IdlePinRegistry::ReleaseIdlePins() {
 		released++;
 	}
 	released_pin_count += released;
-	return released;
 }
 
 bool IdlePinRegistry::ShouldFailPin() {

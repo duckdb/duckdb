@@ -87,14 +87,14 @@ private:
 	bool ReleaseIdlePin();
 	//! Releases the idle pin for the buffer pool, unless the buffer is in use.
 	bool TryReleaseIdlePin() override;
-	//! Registers the pin of a buffer with a releasable pin.
+	//! Registers the pin with the idle pin registry, if the pin is releasable.
 	void RegisterPin();
 	//! Removes a segment handle from the readers, and releases the pin, if that left it idle and due for release.
 	void RemoveReader() noexcept {
 		if (--readers != 0 || !idle_pin_registry) {
 			return;
 		}
-		if (idle_pin_registry->GetRelease() != IdlePinRelease::WHEN_IDLE) {
+		if (idle_pin_registry->GetReleaseMode() != IdlePinRelease::WHEN_IDLE) {
 			return;
 		}
 		lock_guard<mutex> l(lock);

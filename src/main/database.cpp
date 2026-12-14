@@ -611,7 +611,7 @@ void DatabaseInstance::Configure(DBConfig &new_config, const char *database_path
 		    Settings::Get<BufferManagerTrackEvictionTimestampsSetting>(config),
 		    DBConfig::ParseMemoryLimitOrMaximum(Settings::Get<AllocatorBulkDeallocationFlushThresholdSetting>(config)));
 		auto &idle_pin_registry = config.buffer_pool->GetIdlePinRegistry();
-		idle_pin_registry.SetRelease(Settings::Get<DebugIndexBufferReleaseSetting>(config));
+		idle_pin_registry.SetReleaseMode(Settings::Get<DebugIndexBufferReleaseSetting>(config));
 		idle_pin_registry.SetFailPinCountdown(Settings::Get<DebugFailIndexBufferPinSetting>(config));
 	}
 	config.block_allocator->SetBufferPool(config.buffer_pool);
