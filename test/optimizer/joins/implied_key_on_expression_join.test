@@ -20,11 +20,12 @@ CREATE OR REPLACE VIEW enriched AS
 SELECT grp, year, moy, total, max_price
 FROM sales JOIN monthly_total USING (grp, year, moy) JOIN monthly_max USING (grp, year, moy);
 
+# DECIMAL addition and subtraction widen the rank so the neighbor expressions cannot overflow.
 statement ok
 CREATE OR REPLACE VIEW ranked AS
 SELECT grp, year, moy, rn
 FROM enriched JOIN (
-  SELECT *, row_number() OVER (PARTITION BY grp ORDER BY year, moy) AS rn
+  SELECT *, (row_number() OVER (PARTITION BY grp ORDER BY year, moy))::DECIMAL(19,0) AS rn
   FROM (SELECT DISTINCT * FROM enriched)
 ) USING (grp, year, moy, total, max_price);
 

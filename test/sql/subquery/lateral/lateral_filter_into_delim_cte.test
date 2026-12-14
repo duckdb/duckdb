@@ -83,14 +83,13 @@ WHERE json_extract_string(item, '$.type') = 'a';
 ----
 4
 
-# with an ordinality column the second unnest stays a delim join that is rewritten into CTEs, and the filter is applied
-# to the output of the table function
+# With ordinality, the join is rewritten into CTEs and the fallible filter stays above the join.
 query II
 EXPLAIN (FORMAT compact) SELECT count(*)
 FROM docs, unnest(CAST(docs.doc AS JSON[])) AS t(thread), unnest(CAST(json_extract(thread, '$.items') AS JSON[])) WITH ORDINALITY AS i(item, ord)
 WHERE json_extract_string(item, '$.type') = 'a';
 ----
-physical_plan	<REGEX>:.*CTE Name.*FILTER[^\n]*json_extract_string\(item, '\$\.type'\) = 'a'[^\n]*\n( *PROJECTION[^\n]*\n)* *INOUT_FUNCTION[^\n]*Name: unnest.*
+physical_plan	<REGEX>:.*CTE Name.*FILTER[^\n]*json_extract_string\(item, '\$\.type'\) = 'a'[^\n]*\n( *PROJECTION[^\n]*\n)* *HASH_JOIN.*INOUT_FUNCTION[^\n]*Name: unnest.*
 
 query I
 SELECT count(*)
@@ -108,7 +107,7 @@ EXPLAIN (FORMAT compact) SELECT count(*)
 FROM docs, unnest(CAST(docs.doc AS JSON[])) AS t(thread), unnest(CAST(json_extract(thread, '$.items') AS JSON[])) AS i(item)
 WHERE json_extract_string(item, '$.type') = 'a';
 ----
-physical_plan	<REGEX>:.*FILTER[^\n]*json_extract_string\(item, '\$\.type'\) = 'a'[^\n]*\n( *PROJECTION[^\n]*\n)* *INOUT_FUNCTION[^\n]*Name: unnest.*
+physical_plan	<REGEX>:.*FILTER[^\n]*json_extract_string\(item, '\$\.type'\) = 'a'[^\n]*\n( *PROJECTION[^\n]*\n)* *HASH_JOIN.*INOUT_FUNCTION[^\n]*Name: unnest.*
 
 query I
 SELECT count(*)
@@ -175,3 +174,24 @@ query II
 SELECT max(sub.pad1) = repeat('a', 50), count(*) FROM (SELECT d.*, t.i FROM wide d, range(0, d.id % 3) t(i) WHERE t.i = 0) sub;
 ----
 true	666
+
+# Fold constant bounds before materializing the correlated keys.
+query II
+EXPLAIN (FORMAT compact)
+SELECT count(*) FROM wide a WHERE a.id BETWEEN 70 AND 70 + 5
+AND (SELECT count(*) FROM wide b WHERE b.id > a.id) > 0;
+----
+physical_plan	<REGEX>:.*CTE[^\n]*CTE Name: __duckdb_delim_[^\n]*\n *SEQ_SCAN[^\n]*Table: [^\n]*\.wide;[^\n]*Filters: \(\(id >= 70\) AND \(id <= 75\)\).*
+
+# A constant bound that throws still belongs after the correlated join.
+query I
+SELECT count(*) FROM wide a WHERE a.id BETWEEN 70 AND CAST('bad' AS BIGINT)
+AND EXISTS (SELECT 1 FROM wide b WHERE b.id > a.id AND b.id >= 1000);
+----
+0
+
+statement error
+SELECT count(*) FROM wide a WHERE a.id BETWEEN 70 AND CAST('bad' AS BIGINT)
+AND EXISTS (SELECT 1 FROM wide b WHERE b.id > a.id);
+----
+Could not convert string 'bad' to INT64

@@ -10,6 +10,12 @@
       ]
     },
     {
+      "reason": "Aggregate-state export replaces plain count(*) with an exported state and a finalizing aggregate, bypassing preserved-side filter pushdown.",
+      "paths": [
+        "test/sql/optimizer/preserved_join_filter_plan.test"
+      ]
+    },
+    {
       "reason": "Explain/profiling output is different due to verification",
       "paths": [
         "test/optimizer/aggregate_reuse.test",

@@ -24,6 +24,12 @@
       ]
     },
     {
+      "reason": "Deserialized plans can omit the runtime pruning that keeps the invalid probe value out of the cast.",
+      "paths": [
+        "test/sql/join/runtime_filter_fallible_probe_pruning.test"
+      ]
+    },
+    {
       "reason": "Plan serialization discards cardinality estimates, so the probe consumer is kept materialized by cost and no cycle demotion occurs.",
       "paths": [
         "test/sql/cte/materialized/cte_buffered_consumer_cycle_demotion.test"

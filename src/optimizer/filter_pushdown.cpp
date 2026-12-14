@@ -21,6 +21,7 @@ FilterPushdown::FilterPushdown(Optimizer &optimizer, ProjectionMode projection_m
 FilterPushdown::FilterPushdown(const FilterPushdown &parent, ProjectionMode projection_mode)
     : FilterPushdown(parent.optimizer, projection_mode) {
 	cte_state = parent.cte_state;
+	preserve_input = parent.preserve_input;
 }
 
 FilterPushdown FilterPushdown::CreateChildPushdown() const {
@@ -44,10 +45,10 @@ bool FilterPushdown::BarrierCanPassThrough(LogicalOperatorType type) {
 	}
 }
 
-vector<unique_ptr<Expression>> FilterPushdown::ExtractBarrierFilters() {
+vector<unique_ptr<Expression>> FilterPushdown::ExtractProtectedFilters(bool (*additional)(const Expression &)) {
 	vector<unique_ptr<Expression>> result;
 	for (idx_t i = 0; i < filters.size(); i++) {
-		if (!filters[i]->has_barrier) {
+		if (!filters[i]->has_barrier && (!additional || !additional(*filters[i]->filter))) {
 			continue;
 		}
 		result.push_back(std::move(filters[i]->filter));
@@ -61,24 +62,25 @@ unique_ptr<LogicalOperator> FilterPushdown::Rewrite(unique_ptr<LogicalOperator> 
 	D_ASSERT(!combiner.HasFilters());
 	if (!BarrierCanPassThrough(op->type)) {
 		// this operator can remove rows - barred expressions must be evaluated on top of it instead of below it
-		auto barrier_expressions = ExtractBarrierFilters();
+		auto barrier_expressions = ExtractProtectedFilters();
 		if (!barrier_expressions.empty()) {
+			preserve_input = true;
 			auto result = Rewrite(std::move(op));
 			return AddLogicalFilter(std::move(result), std::move(barrier_expressions));
 		}
 	}
 	switch (op->type) {
 	case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY:
+		preserve_input = false;
 		return PushdownAggregate(std::move(op));
 	case LogicalOperatorType::LOGICAL_FILTER:
 		return PushdownFilter(std::move(op));
 	case LogicalOperatorType::LOGICAL_CROSS_PRODUCT:
-		return PushdownCrossProduct(std::move(op));
 	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
 	case LogicalOperatorType::LOGICAL_ANY_JOIN:
 	case LogicalOperatorType::LOGICAL_ASOF_JOIN:
 	case LogicalOperatorType::LOGICAL_DELIM_JOIN:
-		return PushdownJoin(std::move(op));
+		return RewriteJoin(std::move(op));
 	case LogicalOperatorType::LOGICAL_PROJECTION:
 		return PushdownProjection(std::move(op));
 	case LogicalOperatorType::LOGICAL_INTERSECT:
@@ -86,6 +88,7 @@ unique_ptr<LogicalOperator> FilterPushdown::Rewrite(unique_ptr<LogicalOperator> 
 	case LogicalOperatorType::LOGICAL_UNION:
 		return PushdownSetOperation(std::move(op));
 	case LogicalOperatorType::LOGICAL_ORDER_BY:
+		preserve_input = false;
 		// we can just push directly through these operations without any rewriting
 		RewriteChild(*op, 0);
 		return op;
@@ -96,6 +99,7 @@ unique_ptr<LogicalOperator> FilterPushdown::Rewrite(unique_ptr<LogicalOperator> 
 	case LogicalOperatorType::LOGICAL_GET:
 		return PushdownGet(std::move(op));
 	case LogicalOperatorType::LOGICAL_LIMIT:
+		preserve_input = true;
 		return PushdownLimit(std::move(op));
 	case LogicalOperatorType::LOGICAL_WINDOW:
 		return PushdownWindow(std::move(op));
@@ -110,6 +114,29 @@ unique_ptr<LogicalOperator> FilterPushdown::Rewrite(unique_ptr<LogicalOperator> 
 
 ClientContext &FilterPushdown::GetContext() {
 	return optimizer.GetContext();
+}
+
+unique_ptr<LogicalOperator> FilterPushdown::RewriteJoin(unique_ptr<LogicalOperator> op) {
+	// FULL join pushdown checks fallible siblings before splitting predicates across its inputs.
+	if (op->type != LogicalOperatorType::LOGICAL_CROSS_PRODUCT &&
+	    op->Cast<LogicalJoin>().join_type == JoinType::OUTER) {
+		return PushdownJoin(std::move(op));
+	}
+	// Keep the marker and volatile conjuncts together so a SEMI conversion cannot change their call count.
+	if (op->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
+	    op->Cast<LogicalJoin>().join_type == JoinType::MARK &&
+	    std::any_of(filters.begin(), filters.end(),
+	                [](const unique_ptr<Filter> &f) { return f->filter->IsVolatile(); })) {
+		return FinishPushdown(std::move(op));
+	}
+	auto remaining = ExtractProtectedFilters(ExpressionBarrier::Required);
+	if (!remaining.empty() && !preserve_input && !cte_state &&
+	    !optimizer.OptimizerDisabled(OptimizerType::JOIN_ORDER)) {
+		InferJoinFilters(*op, remaining);
+	}
+	auto result = op->type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT ? PushdownCrossProduct(std::move(op))
+	                                                                     : PushdownJoin(std::move(op));
+	return AddLogicalFilter(std::move(result), std::move(remaining));
 }
 
 unique_ptr<LogicalOperator> FilterPushdown::PushdownJoin(unique_ptr<LogicalOperator> op) {
@@ -233,6 +260,9 @@ unique_ptr<LogicalOperator> FilterPushdown::PushFinalFilters(unique_ptr<LogicalO
 unique_ptr<LogicalOperator> FilterPushdown::PushFiltersIntoDelimJoin(unique_ptr<LogicalOperator> op) {
 	for (idx_t i = 0; i < filters.size(); i++) {
 		auto &f = *filters[i];
+		if (f.filter->IsVolatile()) {
+			continue;
+		}
 		for (idx_t child_idx = 0; child_idx < op->children.size(); child_idx++) {
 			auto pushdown = CreateChildPushdown();
 

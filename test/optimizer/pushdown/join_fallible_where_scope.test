@@ -1,0 +1,136 @@
+# name: test/optimizer/pushdown/join_fallible_where_scope.test
+# description: A fallible WHERE filter observes the output of its original join scope
+# group: [pushdown]
+
+statement ok
+CREATE TABLE a (k INTEGER, x INTEGER, s VARCHAR);
+INSERT INTO a VALUES (1, 0, 'x'), (2, 5, '7');
+CREATE TABLE b (k INTEGER);
+INSERT INTO b VALUES (0), (3);
+CREATE TABLE c (k INTEGER);
+INSERT INTO c VALUES (0), (2), (3);
+
+# The key range covers the bad row but the join removes it.
+query IITI
+SELECT a.k, a.x, a.s, b.k FROM a JOIN b ON a.k = b.k
+WHERE 10 // a.x > 1;
+----
+
+query IITI
+SELECT a.k, a.x, a.s, b.k FROM a JOIN b ON a.k = b.k
+WHERE CAST(a.s AS INTEGER) > 1;
+----
+
+query IITI
+SELECT a.k, a.x, a.s, b.k FROM a, b
+WHERE a.k = b.k AND CAST(a.s AS INTEGER) > 1;
+----
+
+query IITI
+SELECT a.k, a.x, a.s, b.k FROM b LEFT JOIN a ON a.k = b.k
+WHERE 10 // a.x > 1;
+----
+
+# An outer join can supply NULLs to the original WHERE.
+query II rowsort
+SELECT b.k, a.k FROM b LEFT JOIN a ON a.k = b.k
+WHERE COALESCE(CAST(a.s AS INTEGER), 7) > 1;
+----
+0	NULL
+3	NULL
+
+statement ok
+INSERT INTO b VALUES (1), (2);
+
+# The first join matches the invalid row, and the second removes it.
+query IITII
+SELECT a.k, a.x, a.s, b.k, c.k
+FROM a JOIN b ON a.k = b.k JOIN c ON a.k = c.k
+WHERE CAST(a.s AS INTEGER) > 1;
+----
+2	5	7	2	2
+
+# The residual may use columns from two tables even in a comma join.
+query IITII
+SELECT a.k, a.x, a.s, b.k, c.k
+FROM a, c, b
+WHERE a.k = b.k AND a.k = c.k AND 10 // (a.x + b.k - 1) > 0;
+----
+2	5	7	2	2
+
+# This filter belongs to the materialized query, where the invalid row matches.
+statement error
+WITH owned AS MATERIALIZED (
+	SELECT a.k FROM a JOIN b ON a.k = b.k WHERE CAST(a.s AS INTEGER) > 1
+)
+SELECT owned.k FROM owned JOIN c ON owned.k = c.k;
+----
+Could not convert string 'x' to INT32
+
+statement ok
+CREATE TABLE nested_cast_input (s VARCHAR, t VARCHAR);
+INSERT INTO nested_cast_input VALUES ('0', 'bad'), ('2', '3');
+
+# The inner predicate rejects the invalid input to the outer cast.
+query T
+SELECT t
+FROM (SELECT t FROM nested_cast_input WHERE CAST(s AS INTEGER) > 1) q
+WHERE CAST(t AS INTEGER) > 1;
+----
+3
+
+# A zero divisor that matches the join still raises.
+statement error
+SELECT a.k FROM a JOIN b ON a.k = b.k
+WHERE 10 // a.x > 1;
+----
+Division by zero
+
+statement error
+SELECT a.k FROM a JOIN b ON a.k = b.k LEFT JOIN c ON a.k = c.k
+WHERE 10 // a.x > 1;
+----
+Division by zero
+
+statement ok
+INSERT INTO b VALUES (2);
+INSERT INTO c VALUES (2);
+
+# Keep multiplicity when a passing row matches both inputs more than once.
+query IITII
+SELECT a.k, a.x, a.s, b.k, c.k
+FROM a JOIN b ON a.k = b.k JOIN c ON a.k = c.k
+WHERE 10 // a.x > 1;
+----
+2	5	7	2	2
+2	5	7	2	2
+2	5	7	2	2
+2	5	7	2	2
+
+query II
+EXPLAIN (FORMAT JSON) SELECT a.k FROM a, b
+WHERE a.k = b.k AND CAST(a.s AS INTEGER) > 1;
+----
+physical_plan	<REGEX>:.*"name": "HASH_JOIN".*
+
+statement ok
+CREATE TABLE lateral_input(id INTEGER, s VARCHAR, items VARCHAR[]);
+INSERT INTO lateral_input VALUES (1, 'x', []), (2, '7', ['ok']), (3, '7', ['x', '8']);
+
+# A lateral input that emits no rows never reaches WHERE.
+query IT rowsort
+SELECT d.id, t.item
+FROM lateral_input d JOIN LATERAL unnest(d.items) WITH ORDINALITY t(item, ord) ON true
+WHERE CAST(d.s AS INTEGER) > 1;
+----
+2	ok
+3	8
+3	x
+
+# The ON condition rejects the invalid item before WHERE evaluates it.
+query IT
+SELECT d.id, t.item
+FROM lateral_input d JOIN LATERAL unnest(d.items) WITH ORDINALITY t(item, ord) ON t.ord = 2
+WHERE CAST(t.item AS INTEGER) > 1;
+----
+3	8

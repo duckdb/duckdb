@@ -6,6 +6,7 @@
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/parser/statement/logical_plan_statement.hpp"
 #include "duckdb/planner/operator/logical_any_join.hpp"
+#include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/planner.hpp"
 
 using namespace duckdb;
@@ -54,4 +55,61 @@ TEST_CASE("Inner join pushdown preserves projected columns when the join disappe
 	REQUIRE(row->GetValue(0, 0) == Value("left"));
 	REQUIRE(row->GetValue(1, 0) == Value::INTEGER(1));
 	REQUIRE(row->GetValue(2, 0) == Value::INTEGER(3));
+}
+
+TEST_CASE("Pushdown partitions outer predicates at a fallible filter", "[optimizer][filter_pushdown]") {
+	DuckDB db;
+	Connection con(db);
+	con.Query("CREATE TABLE input (k INTEGER, s VARCHAR, t VARCHAR)")->ThrowIfError();
+	con.Query("INSERT INTO input VALUES (2, '7', '8')")->ThrowIfError();
+	bool volatile_inner = false;
+	SECTION("The safe outer predicate can prevent an inner cast error") {
+		con.Query("INSERT INTO input VALUES (1, 'bad', 'bad'), (2, '0', 'bad')")->ThrowIfError();
+	}
+	SECTION("The throwing outer predicate stays above the inner filter") {
+		con.Query("INSERT INTO input VALUES (2, '0', 'bad')")->ThrowIfError();
+	}
+	SECTION("The volatile inner predicate evaluates rows the safe outer predicate rejects") {
+		con.Query("CREATE SEQUENCE filter_count")->ThrowIfError();
+		con.Query("INSERT INTO input VALUES (1, '7', '8')")->ThrowIfError();
+		volatile_inner = true;
+	}
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	string select = "SELECT k, CAST(s AS INTEGER) > 1, k = 2, CAST(t AS INTEGER) > 1";
+	if (volatile_inner) {
+		select += ", nextval('filter_count') > 0";
+	}
+	parser.ParseQuery(select + " FROM input");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	auto &project = *planner.plan;
+	REQUIRE(project.type == LogicalOperatorType::LOGICAL_PROJECTION);
+	auto inner = make_uniq<LogicalFilter>(std::move(project.expressions[1]));
+	if (volatile_inner) {
+		inner->expressions.push_back(std::move(project.expressions[4]));
+	}
+	inner->children.push_back(std::move(project.children[0]));
+	auto outer = make_uniq<LogicalFilter>();
+	outer->expressions.push_back(std::move(project.expressions[2]));
+	outer->expressions.push_back(std::move(project.expressions[3]));
+	outer->children.push_back(std::move(inner));
+	project.children[0] = std::move(outer);
+	project.expressions.resize(1);
+
+	Optimizer optimizer(*planner.binder, *con.context);
+	FilterPushdown pushdown(optimizer);
+	auto rewritten = pushdown.Rewrite(std::move(planner.plan));
+	rewritten->ResolveOperatorTypes();
+	con.Query("SET enable_optimizer = false")->ThrowIfError();
+	auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(rewritten)));
+	result->ThrowIfError();
+	REQUIRE(result->RowCount() == 1);
+	auto row = result->Fetch();
+	REQUIRE(row->GetValue(0, 0) == Value::INTEGER(2));
+	if (volatile_inner) {
+		auto sequence = con.Query("SELECT currval('filter_count')");
+		sequence->ThrowIfError();
+		REQUIRE(sequence->Fetch()->GetValue(0, 0) == Value::BIGINT(2));
+	}
 }

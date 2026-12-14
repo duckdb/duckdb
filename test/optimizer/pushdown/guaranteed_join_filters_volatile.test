@@ -90,7 +90,7 @@ SELECT currval('join_filter_sequence');
 ----
 3
 
-# Left predicates can still be pending in filter pushdown, outside the join's child tree.
+# Only the two matching SEMI join rows reach the volatile WHERE predicate.
 statement ok
 CREATE OR REPLACE SEQUENCE join_filter_sequence;
 
@@ -99,13 +99,14 @@ SELECT count(*) FROM volatile_lhs l
 SEMI JOIN (SELECT i FROM volatile_rhs WHERE i <> 1 ORDER BY i LIMIT 10) r USING (i)
 WHERE nextval('join_filter_sequence') + l.i > 3;
 ----
-2
+1
 
 query I
 SELECT currval('join_filter_sequence');
 ----
-3
+2
 
+# Before IN, the volatile conjunct still sees all three probe rows.
 statement ok
 CREATE OR REPLACE SEQUENCE join_filter_sequence;
 

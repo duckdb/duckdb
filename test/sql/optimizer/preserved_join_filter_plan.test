@@ -1,0 +1,21 @@
+# name: test/sql/optimizer/preserved_join_filter_plan.test
+# description: Push a fallible filter into the preserved input of an eligible count
+# group: [optimizer]
+
+statement ok
+SET threads=1;
+SET debug_disable_optimizer=false;
+SET disabled_optimizers='join_elimination,unused_columns';
+CREATE TABLE fact AS SELECT i::INTEGER k, (i % 10)::VARCHAR s FROM range(1000) t(i);
+CREATE TABLE dim(k INTEGER PRIMARY KEY);
+INSERT INTO dim SELECT i FROM range(100) t(i);
+
+# The PRIMARY KEY proves SINGLE cannot fail due to duplicate matches.
+foreach jointype LEFT MARK SINGLE
+
+query II
+EXPLAIN (FORMAT JSON) SELECT count(*) FROM fact f JOIN BY (TYPE {jointype}) dim d ON f.k=d.k WHERE s::INTEGER=5;
+----
+physical_plan	<REGEX>:(?s).*"Table": "[^"]*fact"[^}]*"Filters": "[^"]*CAST\(s AS INTEGER\) = 5.*
+
+endloop

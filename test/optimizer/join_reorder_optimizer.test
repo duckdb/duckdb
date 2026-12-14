@@ -2,8 +2,9 @@
 # description: Make sure we can emit a vaild join order by DPhyp if hypergraph is connected
 # group: [optimizer]
 
+# The arithmetic connecting all four tables must be safe to evaluate as a join key.
 statement ok
-CREATE TABLE t1(c1 int, c2 int, c3 int, c4 int);
+CREATE TABLE t1(c1 DOUBLE, c2 DOUBLE, c3 DOUBLE, c4 DOUBLE);
 
 statement ok
 INSERT INTO t1 VALUES (1, 1, 1, 1);
