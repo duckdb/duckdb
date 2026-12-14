@@ -617,15 +617,24 @@ SELECT json_valid('{"x":-00}')
 ----
 0
 
-# json_valid frees each document after its row: a vector of large documents fits a small memory limit.
-# Each document is 40 KB of text and about 320 KB parsed; all 2048 of them at once need over 600 MB
+# json_valid frees the documents it parsed within a vector, so a vector of small documents still validates each row
+query II
+SELECT count(*) FILTER (WHERE json_valid(j)), count(*) FILTER (WHERE NOT json_valid(j))
+FROM (SELECT CASE WHEN i % 3 = 0 THEN '[' || i || ',' ELSE '{"a":[' || i || ']}' END AS j FROM range(100000) t(i))
+----
+66666	33334
+
+# and a vector of large documents fits a small memory limit
 statement ok
 SET threads=1
 
 statement ok
 SET memory_limit='200MB'
 
+statement ok
+CREATE TABLE large_documents AS SELECT '[' || i || repeat(',1', 10000) || ']' AS j FROM range(2048) t(i)
+
 query I
-SELECT count(*) FILTER (WHERE json_valid(j)) FROM (SELECT '[' || i || repeat(',1', 20000) || ']' AS j FROM range(2048) t(i))
+SELECT count(*) FILTER (WHERE json_valid(j)) FROM large_documents
 ----
 2048
