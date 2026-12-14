@@ -29,6 +29,7 @@
 #include "duckdb/main/db_instance_cache.hpp"
 #include "duckdb/common/open_file_info.hpp"
 
+#include <cerrno>
 #include <deque>
 
 // DuckDB internals used by the option set/get bridge.
@@ -1089,6 +1090,9 @@ struct CV2ErrorInfo {
 				throw FileNotFoundException(text);
 			}
 			if (*type == ExceptionType::IO) {
+				if (code == DUCKDB_V2_ERROR_IO_FILE_EXISTS) {
+					throw IOException({{"errno", std::to_string(EEXIST)}}, text);
+				}
 				throw IOException(ExceptionType::IO, text);
 			}
 			throw duckdb::Exception(*type, text);

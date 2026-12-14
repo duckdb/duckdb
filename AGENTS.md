@@ -33,6 +33,25 @@ build/reldebug/test/unittest "*"
 
 It is recommended to use `make reldebug` and `build/reldebug/test/unittest` unless a good reason exists to use the debug build - the debug build is much slower than the reldebug build.
 
+### Testing Exceptions
+
+Do not rely on DuckDB exception C++ types in tests: their RTTI identities are not stable across dynamic shared object boundaries. Avoid typed `catch` clauses and `REQUIRE_THROWS_AS` / `CHECK_THROWS_AS` with DuckDB exception classes. Assert that an operation throws and match a stable substring of its message instead:
+
+```cpp
+REQUIRE_THROWS_WITH(operation(), Catch::Contains("specific error message"));
+```
+
+When the error category also matters, use `ExceptionMatches` from `test_exception_matcher.hpp` with `std::exception`. This checks the serialized error category without relying on DuckDB exception RTTI:
+
+```cpp
+REQUIRE_THROWS_MATCHES(operation(), std::exception,
+                      ExceptionMatches(ExceptionType::OUT_OF_MEMORY, Catch::Contains("specific error message")));
+```
+
+Keep manual catches for handling errors, cleanup, or inspecting structured error data, rather than just asserting that an operation throws.
+
+When injecting allocation failures that DuckDB catches internally, return `nullptr` from the allocation callback and let DuckDB's allocator throw the exception. This keeps the throw and its typed catch in the same shared object.
+
 ### Debugging with LLDB
 
 Before using LLDB to investigate DuckDB code or a failing sqllogictest, or modifying the LLDB helpers, read [scripts/lldb/AGENTS.md](scripts/lldb/AGENTS.md). It covers SQL-aware breakpoints, smart-pointer and array printing, and stepping past wrapper checks.

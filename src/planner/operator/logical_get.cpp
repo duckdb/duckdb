@@ -14,7 +14,6 @@
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
-#include <algorithm>
 
 namespace duckdb {
 
@@ -264,8 +263,9 @@ bool LogicalGet::SupportsFilterPushdown() const {
 	       (children.empty() || !function.supports_pushdown_type);
 }
 
-static bool CollectScanExpressionInputs(const LogicalGet &get, const Expression &expression,
-                                        vector<ProjectionIndex> &columns, unordered_set<idx_t> &checked_columns) {
+template <class VISITOR>
+static bool VisitScanExpressionInputs(const LogicalGet &get, const Expression &expression,
+                                      unordered_set<idx_t> &checked_columns, const VISITOR &visit) {
 	if (expression.GetExpressionClass() == ExpressionClass::BOUND_REF) {
 		return false;
 	}
@@ -280,9 +280,7 @@ static bool CollectScanExpressionInputs(const LogicalGet &get, const Expression 
 		if (ref.GetReturnType() != get.GetColumnType(column)) {
 			return false;
 		}
-		if (std::find(columns.begin(), columns.end(), binding.column_index) == columns.end()) {
-			columns.push_back(binding.column_index);
-		}
+		visit(binding.column_index);
 		if (get.function.supports_pushdown_type) {
 			if (!get.bind_data || !column.HasPrimaryIndex()) {
 				return false;
@@ -294,7 +292,7 @@ static bool CollectScanExpressionInputs(const LogicalGet &get, const Expression 
 	}
 	bool supported = true;
 	ExpressionIterator::EnumerateChildren(expression, [&](const Expression &child) {
-		supported = supported && CollectScanExpressionInputs(get, child, columns, checked_columns);
+		supported = supported && VisitScanExpressionInputs(get, child, checked_columns, visit);
 	});
 	return supported;
 }
@@ -320,9 +318,10 @@ unique_ptr<ExpressionFilter> LogicalGet::BindPushdownExpression(ClientContext &c
 	    expression.GetReturnType() != LogicalType::BOOLEAN) {
 		return nullptr;
 	}
-	vector<ProjectionIndex> columns;
 	unordered_set<idx_t> checked_columns;
-	if (!CollectScanExpressionInputs(*this, expression, columns, checked_columns) || columns.empty()) {
+	bool has_input = false;
+	if (!VisitScanExpressionInputs(*this, expression, checked_columns, [&](ProjectionIndex) { has_input = true; }) ||
+	    !has_input) {
 		return nullptr;
 	}
 	auto accepted = expression.Copy();
@@ -330,10 +329,16 @@ unique_ptr<ExpressionFilter> LogicalGet::BindPushdownExpression(ClientContext &c
 	if (!function.pushdown_expression(context, *this, *accepted)) {
 		return nullptr;
 	}
-	// Mutability includes the logical inputs. Never install a mapping derived before acceptance.
-	columns.clear();
+	// The reader can rewrite the inputs. Assign slots in the order they occur in the accepted expression.
+	vector<ProjectionIndex> columns;
+	unordered_set<ProjectionIndex> additional_columns;
+	auto collect = [&](ProjectionIndex input) {
+		if (columns.empty() || (input != columns.front() && additional_columns.insert(input).second)) {
+			columns.push_back(input);
+		}
+	};
 	if (accepted->GetReturnType() != LogicalType::BOOLEAN || accepted->IsVolatile() ||
-	    !CollectScanExpressionInputs(*this, *accepted, columns, checked_columns) || columns.empty()) {
+	    !VisitScanExpressionInputs(*this, *accepted, checked_columns, collect) || columns.empty()) {
 		return nullptr;
 	}
 	auto bound = ExpressionFilter::ToScanExpression(std::move(accepted), *this,

@@ -16,6 +16,7 @@
 namespace duckdb {
 class Optimizer;
 class LogicalCTERef;
+class LogicalRecursiveCTE;
 class LogicalAggregate;
 class FilterTargetCacheState;
 
@@ -67,6 +68,8 @@ private:
 private:
 	Optimizer &optimizer;
 	bool use_scan_statistics = false;
+	//! Preserve the proof when several joins install dynamic filters on the same seed.
+	reference_map_t<LogicalRecursiveCTE, vector<bool>> invariant_columns;
 	reference_map_t<LogicalComparisonJoin, vector<JoinFilterPushdownFilter>> cte_filters;
 };
 } // namespace duckdb

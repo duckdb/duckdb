@@ -355,7 +355,7 @@ TEST_CASE("Retained and reconstructed stages agree about duplicate filter occurr
 			    definition, CreateStats({ColumnBinding(definition, ProjectionIndex(0))}, {100}, 1000));
 			QueryGraphManager graph(*connection.context);
 			REQUIRE(graph.Build(optimizer, *plan));
-			CardinalityEstimator estimator(graph.set_manager, graph.GetPredicateModel());
+			CardinalityEstimator estimator(graph);
 			auto &root =
 			    graph.set_manager.GetJoinRelation(unordered_set<RelationIndex> {RelationIndex(0), RelationIndex(1)});
 			if (reconstruct) {
@@ -462,7 +462,7 @@ TEST_CASE("Retained stages follow internal predicate occurrences",
 	plan->ResolveOperatorTypes();
 	QueryGraphManager graph(*connection.context);
 	REQUIRE(graph.Build(optimizer, *plan));
-	CardinalityEstimator estimator(graph.set_manager, graph.GetPredicateModel());
+	CardinalityEstimator estimator(graph);
 	estimator.Initialize(graph.relation_manager.GetRelationStats(), graph.GetJoinOperators(),
 	                     graph.relation_manager.GetColumnSources());
 	unordered_set<RelationIndex> inputs;
@@ -2945,7 +2945,7 @@ TEST_CASE("Grouped membership statistics reach enumeration and parent cost befor
 	JoinOrderOptimizer optimizer(*connection.context);
 	QueryGraphManager graph(*connection.context);
 	REQUIRE(graph.Build(optimizer, *plan));
-	CardinalityEstimator estimator(graph.set_manager, graph.GetPredicateModel());
+	CardinalityEstimator estimator(graph);
 	CostModel cost(estimator);
 	PlanEnumerator enumeration(graph, cost, graph.GetQueryGraphEdges());
 	enumeration.InitLeafPlans();

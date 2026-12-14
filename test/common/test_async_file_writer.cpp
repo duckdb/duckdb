@@ -2035,15 +2035,8 @@ TEST_CASE("AsyncFileWriter rethrows non-positional async write errors on close",
 	writer.WriteData(make_uniq<StringAsyncWriteBuffer>("tail"));
 
 	fs.ReleaseWrites();
-	try {
-		writer.Close();
-		FAIL("Expected async write failure");
-	} catch (const std::exception &ex) {
-		string error = ex.what();
-		CAPTURE(error);
-		REQUIRE(error.find("Async write failed for range [offset=0, size=") != string::npos);
-		REQUIRE(error.find("Injected async write failure") != string::npos);
-	}
+	REQUIRE_THROWS_WITH(writer.Close(), Catch::Contains("Async write failed for range [offset=0, size=") &&
+	                                        Catch::Contains("Injected async write failure"));
 
 	if (fs.FileExists(TestContext(), path)) {
 		fs.RemoveFile(TestContext(), path);
@@ -2084,17 +2077,13 @@ TEST_CASE("AsyncFileWriter rethrows asynchronous write errors on close", "[async
 	BoundFileSystem bound_fs_26(fs, TestContext());
 
 	AsyncFileWriter writer(con->context->GetContext(), bound_fs_26, path);
-	try {
+	auto write_and_close = [&]() {
 		auto batch_guard = writer.StartBatch();
 		writer.WriteData(make_uniq<StringAsyncWriteBuffer>("abcd"));
 		writer.Close();
-		FAIL("Expected async write failure");
-	} catch (const std::exception &ex) {
-		string error = ex.what();
-		CAPTURE(error);
-		REQUIRE(error.find("Async write failed for range [offset=0, size=4]") != string::npos);
-		REQUIRE(error.find("Injected async write failure") != string::npos);
-	}
+	};
+	REQUIRE_THROWS_WITH(write_and_close(), Catch::Contains("Async write failed for range [offset=0, size=4]") &&
+	                                           Catch::Contains("Injected async write failure"));
 
 	if (fs.FileExists(TestContext(), path)) {
 		fs.RemoveFile(TestContext(), path);
@@ -2176,15 +2165,8 @@ TEST_CASE("AsyncFileWriter close discards unscheduled writes after async write e
 	writer.WriteData(make_uniq<StringAsyncWriteBuffer>("tail"));
 
 	fs.FailFirstWrite();
-	try {
-		writer.Close();
-		FAIL("Expected async write failure");
-	} catch (const std::exception &ex) {
-		string error = ex.what();
-		CAPTURE(error);
-		REQUIRE(error.find("Async write failed for range [offset=0, size=") != string::npos);
-		REQUIRE(error.find("Injected async write failure") != string::npos);
-	}
+	REQUIRE_THROWS_WITH(writer.Close(), Catch::Contains("Async write failed for range [offset=0, size=") &&
+	                                        Catch::Contains("Injected async write failure"));
 
 	if (fs.FileExists(TestContext(), path)) {
 		fs.RemoveFile(TestContext(), path);

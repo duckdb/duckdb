@@ -241,7 +241,8 @@ callbacks:
 
       A failed open reports the reason through `err`. State attached before the failure is destroyed. Report a missing
       file as `ERROR_IO_FILE_NOT_FOUND`, which lets the engine give a precise error message, and lets callers that asked
-      for it receive a null file instead of an error.
+      for it receive a null file instead of an error. Report an existing file that `FILE_FLAG_EXCLUSIVE_CREATE` was to
+      create as `ERROR_IO_FILE_EXISTS`, and callers that asked for it likewise receive a null file.
     parameters:
       info:
         type: vfs_info

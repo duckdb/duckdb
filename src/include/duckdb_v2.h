@@ -496,6 +496,9 @@ typedef enum DUCKDB_V2_ERROR {
 	//! An HTTP request issued by the database failed.
 	DUCKDB_V2_ERROR_IO_HTTP = 1006,
 
+	//! The file already exists, where it was to be created exclusively.
+	DUCKDB_V2_ERROR_IO_FILE_EXISTS = 1007,
+
 	//! General invalid input error.
 	DUCKDB_V2_ERROR_INPUT_INVALID = 2001,
 
@@ -3728,7 +3731,8 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_connection_get_file_system(duckdb_v2_conn
  * rather than rejected. The view is borrowed for the call only.
  *
  * Failure to open -- a missing file without `FILE_FLAG_CREATE`, insufficient permissions, an existing file under
- * `FILE_FLAG_EXCLUSIVE_CREATE` -- is reported as an error. A missing file is reported as `ERROR_IO_FILE_NOT_FOUND`.
+ * `FILE_FLAG_EXCLUSIVE_CREATE` -- is reported as an error. A missing file is reported as `ERROR_IO_FILE_NOT_FOUND`, and
+ * an existing file under `FILE_FLAG_EXCLUSIVE_CREATE` as `ERROR_IO_FILE_EXISTS`.
  *
  * Flag combinations that contradict each other, such as naming neither read nor write or combining `FILE_FLAG_CREATE`
  * with `FILE_FLAG_CREATE_NEW`, are a programming error rather than a supported input. An assertion build catches them;
@@ -16300,7 +16304,8 @@ typedef void (*duckdb_v2_vfs_claim_callback_fn)(duckdb_v2_vfs_info_handle info, 
  *
  * A failed open reports the reason through `err`. State attached before the failure is destroyed. Report a missing file
  * as `ERROR_IO_FILE_NOT_FOUND`, which lets the engine give a precise error message, and lets callers that asked for it
- * receive a null file instead of an error.
+ * receive a null file instead of an error. Report an existing file that `FILE_FLAG_EXCLUSIVE_CREATE` was to create as
+ * `ERROR_IO_FILE_EXISTS`, and callers that asked for it likewise receive a null file.
  */
 typedef void (*duckdb_v2_vfs_file_open_callback_fn)(duckdb_v2_vfs_info_handle info,
                                                     duckdb_v2_vfs_file_open_info_handle op_info, const char *path,
