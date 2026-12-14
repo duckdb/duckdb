@@ -604,7 +604,7 @@ DUCKDB_V2_ERROR duckdb_v2_file_metadata_view_get_value(duckdb_v2_file_metadata_v
 		auto &values = Convert(metadata)->data.extended_file_info;
 		auto entry = values.find(duckdb::string(Convert(name, name_length)));
 		if (entry != values.end()) {
-			*value = Convert(new duckdb::Value(entry->second));
+			*value = Convert(duckdb::Value(entry->second));
 		}
 	});
 }
@@ -625,7 +625,8 @@ DUCKDB_V2_ERROR duckdb_v2_file_metadata_set_value(duckdb_v2_file_metadata_handle
 			                                    "has a setter of its own",
 			                                    key);
 		}
-		Convert(metadata)->data.extended_file_info[key] = *Convert(value);
+		auto v = Convert(value);
+		Convert(metadata)->data.extended_file_info[key] = *v;
 	});
 }
 

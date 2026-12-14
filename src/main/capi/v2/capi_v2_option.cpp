@@ -27,7 +27,7 @@ DUCKDB_V2_ERROR duckdb_v2_option_get_default_value(duckdb_v2_option_handle optio
 	DUCKDB_CHECK_ARG(option);
 	DUCKDB_CHECK_ARG(out_value);
 	*out_value = nullptr;
-	return WithErrorHandler(err, [&]() { *out_value = Convert(new duckdb::Value(Convert(option)->default_value)); });
+	return WithErrorHandler(err, [&]() { *out_value = Convert(duckdb::Value(Convert(option)->default_value)); });
 }
 
 DUCKDB_V2_ERROR duckdb_v2_option_get_description(duckdb_v2_option_handle option, const char **out_description,

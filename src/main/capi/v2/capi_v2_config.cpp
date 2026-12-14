@@ -98,7 +98,7 @@ DUCKDB_V2_ERROR duckdb_v2_config_get_option_value(duckdb_v2_config_handle config
 	return WithErrorHandler(err, [&]() {
 		duckdb::Value value;
 		*out_scope = Convert(config)->ReadValue(ConvertIdentifierName(name, name_length), value);
-		*out_value = Convert(new duckdb::Value(std::move(value)));
+		*out_value = Convert(std::move(value));
 	});
 }
 
@@ -109,7 +109,8 @@ DUCKDB_V2_ERROR duckdb_v2_config_set_option_value(duckdb_v2_config_handle config
 	DUCKDB_CHECK_STR_ARG(name, name_length);
 	DUCKDB_CHECK_ARG(value);
 	return WithErrorHandler(err, [&]() {
-		Convert(config)->Write(duckdb::Identifier(ConvertIdentifierName(name, name_length)), *Convert(value), scope);
+		auto v = Convert(value);
+		Convert(config)->Write(duckdb::Identifier(ConvertIdentifierName(name, name_length)), *v, scope);
 	});
 }
 

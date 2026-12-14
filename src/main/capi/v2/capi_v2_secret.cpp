@@ -400,7 +400,8 @@ DUCKDB_V2_ERROR duckdb_v2_secret_set_value(duckdb_v2_secret_handle secret, const
 	return WithErrorHandler(err, [&]() {
 		auto &self = *Convert(secret);
 		self.CheckWritable(false);
-		self.values[duckdb::Identifier(ConvertIdentifierName(key, key_length))] = *Convert(value);
+		auto v = Convert(value);
+		self.values[duckdb::Identifier(ConvertIdentifierName(key, key_length))] = *v;
 	});
 }
 
@@ -511,7 +512,7 @@ DUCKDB_V2_ERROR duckdb_v2_secret_get_value(duckdb_v2_secret_handle secret, const
 		auto &self = *Convert(secret);
 		auto entry = self.values.find(duckdb::Identifier(ConvertIdentifierName(key, key_length)));
 		if (entry != self.values.end()) {
-			*value = Convert(new duckdb::Value(entry->second));
+			*value = Convert(duckdb::Value(entry->second));
 		}
 	});
 }

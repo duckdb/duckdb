@@ -1469,7 +1469,8 @@ duckdb_v2_table_function_get_bind_info_set_column_identifier(duckdb_v2_table_fun
 			throw duckdb::InvalidInputException("duckdb_v2_table_function_get_bind_info_set_column_identifier: the "
 			                                    "child path cannot be null unless it is empty");
 		}
-		const auto &value = *Convert(identifier);
+		auto value_ref = Convert(identifier);
+		const auto &value = *value_ref;
 		const auto identifier_type = value.type().id();
 		if (value.IsNull() ||
 		    (identifier_type != duckdb::LogicalTypeId::INTEGER && identifier_type != duckdb::LogicalTypeId::VARCHAR)) {
@@ -1502,7 +1503,8 @@ duckdb_v2_table_function_get_bind_info_set_option(duckdb_v2_table_function_get_b
 	DUCKDB_CHECK_STR_ARG(key, key_length);
 	DUCKDB_CHECK_ARG(value);
 	return WithErrorHandler(err, [&]() {
-		Convert(info)->out_bind_info.options[duckdb::string(Convert(key, key_length))] = *Convert(value);
+		auto v = Convert(value);
+		Convert(info)->out_bind_info.options[duckdb::string(Convert(key, key_length))] = *v;
 	});
 }
 

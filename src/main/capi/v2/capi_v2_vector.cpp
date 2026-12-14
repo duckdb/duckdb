@@ -224,7 +224,7 @@ DUCKDB_V2_ERROR duckdb_v2_vector_make_constant(duckdb_v2_vector_handle vector, d
 	DUCKDB_CHECK_ARG(value);
 	return WithErrorHandler(err, [&]() {
 		auto *vec = Convert(vector);
-		auto *val = Convert(value);
+		auto val = Convert(value);
 		// The engine only debug-asserts this in ConstantVector::Reference; a
 		// mismatch in release would corrupt the vector silently.
 		if (vec->GetType() != val->type()) {
@@ -437,7 +437,7 @@ DUCKDB_V2_ERROR duckdb_v2_vector_get_value(duckdb_v2_vector_handle vector, idx_t
 		}
 		// Buffer-dispatched read: total over vector representations (constant
 		// clamps, dictionary resolves through its selection vector).
-		*out_value = Convert(new duckdb::Value(vec->GetValue(row)));
+		*out_value = Convert(duckdb::Value(vec->GetValue(row)));
 	});
 }
 
@@ -455,7 +455,8 @@ DUCKDB_V2_ERROR duckdb_v2_vector_set_value(duckdb_v2_vector_handle vector, idx_t
 			throw duckdb::InvalidInputException("row out of range in duckdb_v2_vector_set_value");
 		}
 		// The buffer casts the value to the vector's type; cast failures propagate.
-		vec->SetValue(row, *Convert(value));
+		auto v = Convert(value);
+		vec->SetValue(row, *v);
 	});
 }
 

@@ -276,7 +276,8 @@ CollectTypeArgsV2(const string_view_array &param_names, const duckdb_v2_value_ha
 		if (!param_values[i]) {
 			throw duckdb::InvalidInputException("null parameter value at index %llu", i);
 		}
-		args.emplace_back(duckdb::string(param_name), *Convert(param_values[i]));
+		auto param_value = Convert(param_values[i]);
+		args.emplace_back(duckdb::string(param_name), *param_value);
 	}
 	return args;
 }
@@ -486,9 +487,9 @@ DUCKDB_V2_ERROR duckdb_v2_logical_type_get_param(duckdb_v2_logical_type_handle t
 			throw duckdb::InvalidInputException("parameter index out of range in duckdb_v2_logical_type_get_param");
 		}
 		std::string_view name;
-		auto *value = new duckdb::Value(TypeParamValue(lt, index, name));
+		duckdb::Value value = TypeParamValue(lt, index, name);
 		SetStringOut(out_name, out_name_length, name);
-		*out_value = Convert(value);
+		*out_value = Convert(std::move(value));
 	});
 }
 

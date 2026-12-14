@@ -710,6 +710,8 @@ enum class UnionInvalidReason : uint8_t;
 
 enum class VacuumIndexStrategy : uint8_t;
 
+enum class ValueInfoType : uint8_t;
+
 enum class VariantChildLookupMode : uint8_t;
 
 enum class VariantComparisonType : uint8_t;
@@ -1759,6 +1761,9 @@ const char* EnumUtil::ToChars<UnionInvalidReason>(UnionInvalidReason value);
 
 template<>
 const char* EnumUtil::ToChars<VacuumIndexStrategy>(VacuumIndexStrategy value);
+
+template<>
+const char* EnumUtil::ToChars<ValueInfoType>(ValueInfoType value);
 
 template<>
 const char* EnumUtil::ToChars<VariantChildLookupMode>(VariantChildLookupMode value);
@@ -2825,6 +2830,9 @@ UnionInvalidReason EnumUtil::FromString<UnionInvalidReason>(const char *value);
 
 template<>
 VacuumIndexStrategy EnumUtil::FromString<VacuumIndexStrategy>(const char *value);
+
+template<>
+ValueInfoType EnumUtil::FromString<ValueInfoType>(const char *value);
 
 template<>
 VariantChildLookupMode EnumUtil::FromString<VariantChildLookupMode>(const char *value);

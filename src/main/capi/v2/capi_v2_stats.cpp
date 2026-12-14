@@ -70,7 +70,7 @@ DUCKDB_V2_ERROR duckdb_v2_stats_get_value(duckdb_v2_stats_handle stats, duckdb_v
 	*value = nullptr;
 	return WithErrorHandler(err, [&]() {
 		// the statistics as they are (string bounds as their bytes, geometry types), not the rendering stats() shows
-		*value = Convert(new Value(Convert(stats)->GetStats().ToStruct(true)));
+		*value = Convert(Value(Convert(stats)->GetStats().ToStruct(true)));
 	});
 }
 
@@ -82,7 +82,8 @@ DUCKDB_V2_ERROR duckdb_v2_stats_set_value(duckdb_v2_stats_handle stats, duckdb_v
 		auto &result = Convert(stats)->GetMutableStats("duckdb_v2_stats_set_value");
 		// set a copy so that a refused value leaves the statistics as they were
 		auto updated = result.Copy();
-		updated.SetFromStruct(*Convert(value));
+		auto v = Convert(value);
+		updated.SetFromStruct(*v);
 		result = std::move(updated);
 	});
 }

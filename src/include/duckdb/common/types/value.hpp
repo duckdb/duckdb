@@ -30,20 +30,41 @@ class Context;
 class String;
 class CastFunctionSet;
 struct GetCastFunctionInput;
-struct ExtraValueInfo;
 struct bignum_t;
+
+enum class ValueInfoType : uint8_t {
+	NULL_VALUE_INFO = 0,
+	FIXED_VALUE_INFO = 1,
+	STRING_VALUE_INFO = 2,
+	NESTED_VALUE_INFO = 3,
+	TYPE_VALUE_INFO = 4
+};
+
+//! The intrusively ref-counted data behind a Value: its type and, in a subclass, its payload.
+//! Once a Value holds the info it is shared and only ever accessed as const.
+struct ValueInfo : public RefCounted {
+	ValueInfo(ValueInfoType info_type, LogicalType type) : info_type(info_type), type(std::move(type)) {
+	}
+
+	const ValueInfoType info_type;
+	const LogicalType type;
+
+public:
+	template <class TARGET>
+	const TARGET &Cast() const {
+		if (info_type != TARGET::TYPE) {
+			throw InternalException("ValueInfo type mismatch");
+		}
+		return static_cast<const TARGET &>(*this);
+	}
+
+private:
+	friend class Value;
+};
 
 //! The Value object holds a single arbitrary value of any type that can be
 //! stored in the database.
 class Value {
-	friend struct StringValue;
-	friend struct StructValue;
-	friend struct ListValue;
-	friend struct UnionValue;
-	friend struct ArrayValue;
-	friend struct MapValue;
-	friend struct TypeValue;
-
 public:
 	//! Create an empty NULL value of the specified type
 	DUCKDB_API explicit Value(LogicalType type = LogicalType::SQLNULL);
@@ -71,23 +92,33 @@ public:
 	//! Create a VARCHAR value
 	DUCKDB_API Value(std::string_view val); // NOLINT: Allow implicit conversion from `std::string_view`
 	//! Copy constructor
-	DUCKDB_API Value(const Value &other);
+	Value(const Value &other) = default;
 	//! Move constructor
 	DUCKDB_API Value(Value &&other) noexcept;
-	//! Destructor
-	DUCKDB_API ~Value();
 
 	// copy assignment
-	DUCKDB_API Value &operator=(const Value &other);
+	Value &operator=(const Value &other) = default;
 	// move assignment
-	DUCKDB_API Value &operator=(Value &&other) noexcept;
+	inline Value &operator=(Value &&other) noexcept {
+		info_.swap(other.info_);
+		return *this;
+	}
 
 	inline const LogicalType &type() const { // NOLINT
-		return type_;
+		return info_->type;
 	}
 	inline bool IsNull() const {
-		return is_null;
+		return info_->info_type == ValueInfoType::NULL_VALUE_INFO;
 	}
+	//! The value info - always present
+	inline const ValueInfo &GetValueInfo() const {
+		return *info_;
+	}
+	//! Gives up this value's reference to its info without releasing it - the reference must be taken back with
+	//! AdoptValueInfo. Used to hand values across an ABI boundary (e.g. the C API) without copying them.
+	DUCKDB_API const ValueInfo &ReleaseValueInfo() &&;
+	//! Creates a value that takes over a reference given up by ReleaseValueInfo
+	DUCKDB_API static Value AdoptValueInfo(const ValueInfo &info);
 	//! Whether the value is within the domain of its type (e.g. valid UTF-8, ENUM index within the dictionary)
 	DUCKDB_API bool IsValid() const;
 
@@ -245,8 +276,8 @@ public:
 	template <class T>
 	T GetValueUnsafe() const;
 
-	//! Pointer to the inline-stored payload bytes. Only valid for constant-size physical types; the
-	//! pointer borrows the Value's storage and is valid until the Value is destroyed.
+	//! Pointer to the payload bytes. Only valid for constant-size physical types; the pointer borrows
+	//! the Value's storage and is valid until the Value is destroyed.
 	DUCKDB_API const_data_ptr_t GetPointerToData() const;
 
 	//! Return a copy of this value
@@ -348,43 +379,22 @@ private:
 	                         vector<Value> values, bool check_cast_keys);
 
 private:
-	//! The logical of the value
-	LogicalType type_; // NOLINT
+	//! Shares "info"
+	explicit Value(rc_ptr<const ValueInfo> info) : info_(std::move(info)) {
+	}
+	struct BuiltinInfos;
+	//! The immortal infos shared by all values - creating them never allocates, so cannot fail
+	static const BuiltinInfos &GetBuiltinInfos() noexcept;
+	//! The immortal info of a NULL of a type without parameters, or nullptr for an invalid id
+	static const ValueInfo *TryGetBuiltinNullInfo(LogicalTypeId id) noexcept;
+	//! The immortal info of BOOLEAN true or false
+	static const ValueInfo &GetBuiltinBooleanInfo(bool value) noexcept;
+	//! The info of a NULL of the given type
+	static rc_ptr<const ValueInfo> GetNullInfo(LogicalType type);
 
-	//! Whether or not the value is NULL
-	bool is_null;
-
-	//! The value of the object, if it is of a constant size Type
-	union Val {
-		bool boolean;
-		int8_t tinyint;
-		int16_t smallint;
-		int32_t integer;
-		int64_t bigint;
-		uint8_t utinyint;
-		uint16_t usmallint;
-		uint32_t uinteger;
-		uint64_t ubigint;
-		hugeint_t hugeint;
-		uhugeint_t uhugeint;
-		float float_;   // NOLINT
-		double double_; // NOLINT
-		uintptr_t pointer;
-		uint64_t hash;
-		date_t date;
-		dtime_t time;
-		dtime_ns_t time_ns;
-		dtime_tz_t timetz;
-		timestamp_t timestamp;
-		timestamp_sec_t timestamp_s;
-		timestamp_ms_t timestamp_ms;
-		timestamp_ns_t timestamp_ns;
-		timestamp_tz_t timestamp_tz;
-		timestamp_tz_ns_t timestamp_tz_ns;
-		interval_t interval;
-	} value_; // NOLINT
-
-	shared_ptr<ExtraValueInfo> value_info_; // NOLINT
+private:
+	//! Never null - a moved-from value is left as an untyped (SQLNULL) NULL
+	rc_ptr<const ValueInfo> info_; // NOLINT
 
 private:
 	template <class T>

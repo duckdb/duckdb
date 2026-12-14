@@ -21,7 +21,7 @@ void RequireTypedValue(duckdb_v2_value_handle value, LogicalTypeId expected) {
 	if (!value) {
 		throw InvalidInputException("value handle cannot be null");
 	}
-	auto *v = Convert(value);
+	auto v = Convert(value);
 	if (v->type().id() != expected) {
 		throw InvalidInputException("value is a " + v->type().ToString() + ", not a " +
 		                            LogicalType(expected).ToString());
@@ -69,7 +69,8 @@ T ReadAs(duckdb_v2_value_handle value, LogicalTypeId expected) {
 	if (!value) {
 		throw InvalidInputException("value handle cannot be null");
 	}
-	auto &v = *Convert(value);
+	auto v_ref = Convert(value);
+	auto &v = *v_ref;
 	if (v.IsNull()) {
 		throw InvalidInputException("value is NULL");
 	}
@@ -87,7 +88,7 @@ T ReadAs(duckdb_v2_value_handle value, LogicalTypeId expected) {
 
 // Hands a freshly built value to the caller.
 duckdb_v2_value_handle Emit(Value value) {
-	return Convert(new Value(std::move(value)));
+	return Convert(std::move(value));
 }
 
 // Gate for the constructors that take a type rather than a payload. ANY is a
@@ -166,7 +167,7 @@ DUCKDB_V2_ERROR duckdb_v2_value_destroy(duckdb_v2_value_handle *value) {
 			return;
 		}
 		if (*value) {
-			delete Convert(*value);
+			TakeOwnership(*value);
 			*value = nullptr;
 		}
 	});
@@ -288,7 +289,8 @@ DUCKDB_V2_ERROR duckdb_v2_value_get_varchar(duckdb_v2_value_handle value, const 
 	DUCKDB_CHECK_ARG(out_length);
 	return WithErrorHandler(err, [&]() {
 		RequireTypedValue(value, duckdb::LogicalTypeId::VARCHAR);
-		SetStringOut(out, out_length, duckdb::StringValue::Get(*Convert(value)));
+		auto v = Convert(value);
+		SetStringOut(out, out_length, duckdb::StringValue::Get(*v));
 	});
 }
 
@@ -298,7 +300,8 @@ DUCKDB_V2_ERROR duckdb_v2_value_get_blob(duckdb_v2_value_handle value, const cha
 	DUCKDB_CHECK_ARG(out);
 	DUCKDB_CHECK_ARG(out_length);
 	return WithErrorHandler(err, [&]() {
-		auto &v = *Convert(value);
+		auto v_ref = Convert(value);
+		auto &v = *v_ref;
 		// The byte-string reader: BLOB plus the kinds whose payload is opaque
 		// storage bytes (BIT's padding header + data, BIGNUM's bignum_decode
 		// input). VARCHAR is text, and has its own getter.
@@ -328,7 +331,8 @@ DUCKDB_V2_ERROR duckdb_v2_value_get_type(duckdb_v2_value_handle value, duckdb_v2
 	return WithErrorHandler(err, [&]() {
 		RequireTypedValue(value, duckdb::LogicalTypeId::TYPE);
 		// TypeValue::GetType deserializes the stored type into a fresh copy.
-		*out_type = Convert(duckdb::TypeValue::GetType(*Convert(value)));
+		auto v = Convert(value);
+		*out_type = Convert(duckdb::TypeValue::GetType(*v));
 	});
 }
 
@@ -350,7 +354,8 @@ DUCKDB_V2_ERROR duckdb_v2_value_get_decimal(duckdb_v2_value_handle value, duckdb
 	DUCKDB_CHECK_ARG(out_scale);
 	return WithErrorHandler(err, [&]() {
 		RequireTypedValue(value, duckdb::LogicalTypeId::DECIMAL);
-		auto &v = *Convert(value);
+		auto v_ref = Convert(value);
+		auto &v = *v_ref;
 		auto &type = v.type();
 		*out_width = duckdb::DecimalType::GetWidth(type);
 		*out_scale = duckdb::DecimalType::GetScale(type);
@@ -776,7 +781,8 @@ duckdb::vector<duckdb::Value> CollectChildren(const duckdb_v2_value_handle *chil
 		if (!children[i]) {
 			throw duckdb::InvalidInputException("child values cannot be null");
 		}
-		values.push_back(*Convert(children[i]));
+		auto child = Convert(children[i]);
+		values.push_back(*child);
 	}
 	return values;
 }
@@ -917,7 +923,10 @@ DUCKDB_V2_ERROR duckdb_v2_value_get_child_count(duckdb_v2_value_handle value, id
                                                 duckdb_v2_error_info_handle *err) {
 	DUCKDB_CHECK_ARG(value);
 	DUCKDB_CHECK_ARG(out_count);
-	return WithErrorHandler(err, [&]() { *out_count = CompositeChildCount(*Convert(value)); });
+	return WithErrorHandler(err, [&]() {
+		auto v = Convert(value);
+		*out_count = CompositeChildCount(*v);
+	});
 }
 
 DUCKDB_V2_ERROR duckdb_v2_value_variant_to_value(duckdb_v2_value_handle value, duckdb_v2_value_handle *out_value,
@@ -926,7 +935,8 @@ DUCKDB_V2_ERROR duckdb_v2_value_variant_to_value(duckdb_v2_value_handle value, d
 	DUCKDB_CHECK_ARG(out_value);
 	*out_value = nullptr;
 	return WithErrorHandler(err, [&]() {
-		auto &v = *Convert(value);
+		auto v_ref = Convert(value);
+		auto &v = *v_ref;
 		if (v.type().id() != duckdb::LogicalTypeId::VARIANT) {
 			throw duckdb::InvalidInputException("duckdb_v2_value_variant_to_value expects a VARIANT value");
 		}
@@ -949,7 +959,8 @@ DUCKDB_V2_ERROR duckdb_v2_value_get_child(duckdb_v2_value_handle value, idx_t in
 	DUCKDB_CHECK_ARG(out_child);
 	*out_child = nullptr;
 	return WithErrorHandler(err, [&]() {
-		auto &v = *Convert(value);
+		auto v_ref = Convert(value);
+		auto &v = *v_ref;
 		if (index >= CompositeChildCount(v)) {
 			throw duckdb::InvalidInputException("child index out of range in duckdb_v2_value_get_child");
 		}
@@ -979,7 +990,7 @@ DUCKDB_V2_ERROR duckdb_v2_value_get_child(duckdb_v2_value_handle value, idx_t in
 		default:
 			throw duckdb::InternalException("unreachable: bounds check rejects non-composites");
 		}
-		*out_child = Convert(new duckdb::Value(std::move(child)));
+		*out_child = Convert(std::move(child));
 	});
 }
 
@@ -991,7 +1002,7 @@ static void CastValueV2(CV2Factory &factory, duckdb_v2_value_handle value, duckd
 	auto target = Convert(target_type);
 	auto context = factory.TryGetClientContext();
 	auto casted = context ? Convert(value)->CastAs(*context, *target) : Convert(value)->DefaultCastAs(*target);
-	*out_value = Convert(new duckdb::Value(std::move(casted)));
+	*out_value = Convert(std::move(casted));
 }
 
 DUCKDB_V2_ERROR duckdb_v2_value_cast(duckdb_v2_factory_handle factory, duckdb_v2_value_handle value,

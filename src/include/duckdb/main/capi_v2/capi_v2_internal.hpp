@@ -700,12 +700,54 @@ inline auto Convert(CV2ColumnDataCollection *cdc) -> duckdb_v2_column_data_colle
 
 using CV2Value = duckdb::Value;
 
-inline auto Convert(duckdb_v2_value_handle val) -> CV2Value * {
-	return reinterpret_cast<CV2Value *>(val);
-}
+//! A value handle is the ValueInfo of the value. An owned handle holds one reference to it; a borrowed handle holds
+//! none and stays valid for as long as the value it was taken from.
 
-inline auto Convert(CV2Value *val) -> duckdb_v2_value_handle {
-	return reinterpret_cast<duckdb_v2_value_handle>(val);
+//! Views the value behind a handle without touching its reference count
+class CV2ValueRef {
+public:
+	explicit CV2ValueRef(duckdb_v2_value_handle handle)
+	    : value(CV2Value::AdoptValueInfo(*reinterpret_cast<const duckdb::ValueInfo *>(handle))) {
+	}
+	~CV2ValueRef() {
+		std::move(value).ReleaseValueInfo();
+	}
+	CV2ValueRef(const CV2ValueRef &) = delete;
+	CV2ValueRef &operator=(const CV2ValueRef &) = delete;
+
+	//! Only on a named view - a reference into a temporary view would dangle
+	const CV2Value &operator*() const & {
+		return value;
+	}
+	const CV2Value &operator*() const && = delete;
+	const CV2Value *operator->() const {
+		return &value;
+	}
+
+private:
+	CV2Value value;
+};
+
+inline auto Convert(duckdb_v2_value_handle handle) -> CV2ValueRef {
+	return CV2ValueRef(handle);
+}
+inline auto ConvertValueInfo(const duckdb::ValueInfo &info) -> duckdb_v2_value_handle {
+	// the handle is opaque - the value info is only ever read through it
+	return reinterpret_cast<duckdb_v2_value_handle>(reinterpret_cast<uintptr_t>(&info));
+}
+//! Creates an owned handle, transferring the reference of "value" to it
+inline auto Convert(CV2Value value) -> duckdb_v2_value_handle {
+	return ConvertValueInfo(std::move(value).ReleaseValueInfo());
+}
+//! A pointer would otherwise convert to a BOOLEAN value
+auto Convert(const CV2Value *value) -> duckdb_v2_value_handle = delete;
+//! Creates a borrowed handle to "value"
+inline auto ConvertBorrowed(const CV2Value &value) -> duckdb_v2_value_handle {
+	return ConvertValueInfo(value.GetValueInfo());
+}
+//! Takes back the reference held by an owned handle
+inline auto TakeOwnership(duckdb_v2_value_handle handle) -> CV2Value {
+	return CV2Value::AdoptValueInfo(*reinterpret_cast<const duckdb::ValueInfo *>(handle));
 }
 
 using CV2Expression = duckdb::Expression;
@@ -1318,7 +1360,8 @@ inline void BuildParameterMap(const string_view_array &parameter_names, const du
 			throw InvalidInputException("null parameter value passed to %s", function_name);
 		}
 		Identifier key = name.empty() ? Identifier(std::to_string(i + 1)) : Identifier(name);
-		out[key] = BoundParameterData(*Convert(parameter_values[i]));
+		auto value = Convert(parameter_values[i]);
+		out[key] = BoundParameterData(*value);
 	}
 }
 

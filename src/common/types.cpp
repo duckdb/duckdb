@@ -207,7 +207,7 @@ const LogicalTypeInfo *LogicalType::TryGetBuiltinTypeInfo(LogicalTypeId id) noex
 			auto &info = *new (result.storage[i]) LogicalTypeInfo(LogicalTypeInfoType::INVALID_TYPE_INFO);
 			if (TryGetBuiltinPhysicalType(builtin_id, info.physical_type)) {
 				info.id = builtin_id;
-				info.immortal = true;
+				info.SetImmortal();
 				info.hash = info.ComputeHash();
 				result.infos[i] = &info;
 			}
@@ -250,7 +250,7 @@ const LogicalTypeInfo &LogicalType::GetBuiltinTypeInfo(LogicalTypeId id) {
 LogicalType::LogicalType() : LogicalType(LogicalTypeId::INVALID) {
 }
 
-LogicalType::LogicalType(LogicalTypeId id) : type_info_(GetBuiltinTypeInfo(id)) {
+LogicalType::LogicalType(LogicalTypeId id) : LogicalType(GetBuiltinTypeInfo(id)) {
 }
 
 const LogicalTypeInfo &LogicalType::AdoptNewTypeInfo(LogicalTypeId id, unique_ptr<LogicalTypeInfo> type_info) {
@@ -272,24 +272,24 @@ const LogicalTypeInfo &LogicalType::AdoptNewTypeInfo(LogicalTypeId id, unique_pt
 	}
 	type_info->id = id;
 	type_info->hash = type_info->ComputeHash();
-	type_info->ref_count = 1;
+	type_info->Increment();
 	return *type_info.release();
 }
 
 LogicalType::LogicalType(LogicalTypeId id, unique_ptr<LogicalTypeInfo> type_info)
-    : type_info_(AdoptNewTypeInfo(id, std::move(type_info))) {
+    : LogicalType(AdoptNewTypeInfo(id, std::move(type_info))) {
 }
 
-LogicalType::LogicalType(LogicalType &&other) noexcept : type_info_(other.type_info_) {
+LogicalType::LogicalType(LogicalType &&other) noexcept : type_info_(std::move(other.type_info_)) {
 	// the moved-from type keeps its id, but loses its parameters
 	// it may come from another copy of DuckDB (e.g. the host of a loadable extension that statically links its own
 	// copy), so this can be the first use of the builtins of this copy
-	other.type_info_ = *TryGetBuiltinTypeInfo(type_info_.get().id);
+	other.type_info_ = rc_ptr<const LogicalTypeInfo>::adopt(TryGetBuiltinTypeInfo(type_info_->id));
 }
 
 const LogicalTypeInfo &LogicalType::ReleaseTypeInfo() && {
-	auto &result = type_info_.get();
-	type_info_ = *TryGetBuiltinTypeInfo(result.id);
+	auto &result = *type_info_.release();
+	type_info_ = rc_ptr<const LogicalTypeInfo>::adopt(TryGetBuiltinTypeInfo(result.id));
 	return result;
 }
 
@@ -298,16 +298,16 @@ LogicalType LogicalType::AdoptTypeInfo(const LogicalTypeInfo &type_info) {
 }
 
 LogicalType LogicalType::CreateImmortal(LogicalTypeId id, unique_ptr<LogicalTypeInfo> type_info) {
-	type_info->immortal = true;
+	type_info->SetImmortal();
 	return LogicalType(id, std::move(type_info));
 }
 
 hash_t LogicalType::Hash() const {
-	return type_info_.get().Hash();
+	return type_info_->Hash();
 }
 
 bool LogicalType::HasParameters() const {
-	auto info_type = type_info_.get().type;
+	auto info_type = type_info_->type;
 	switch (id()) {
 	case LogicalTypeId::LIST:
 	case LogicalTypeId::MAP:
@@ -1592,7 +1592,7 @@ void LogicalType::Serialize(Serializer &serializer) const {
 	serializer.WriteProperty<LogicalTypeId>(100, "id", serialized_id);
 	// types without parameters are written without type info
 	optional_ptr<const LogicalTypeInfo> type_info;
-	if (type_info_.get().type != LogicalTypeInfoType::INVALID_TYPE_INFO) {
+	if (type_info_->type != LogicalTypeInfoType::INVALID_TYPE_INFO) {
 		type_info = type_info_.get();
 	}
 	serializer.WritePropertyWithDefault<optional_ptr<const LogicalTypeInfo>>(101, "type_info", type_info);
@@ -1668,8 +1668,8 @@ LogicalType LogicalType::Deserialize(Deserializer &deserializer) {
 // Extra Type Info
 //===--------------------------------------------------------------------===//
 LogicalType LogicalType::Copy() const {
-	auto &info = type_info_.get();
-	if (info.immortal || info.type == LogicalTypeInfoType::INVALID_TYPE_INFO ||
+	auto &info = *type_info_;
+	if (info.IsImmortal() || info.type == LogicalTypeInfoType::INVALID_TYPE_INFO ||
 	    info.type == LogicalTypeInfoType::ENUM_TYPE_INFO) {
 		// enum type info is kept shared to avoid rebuilding the dictionary lookup map
 		return *this;
@@ -1686,33 +1686,33 @@ static unique_ptr<LogicalTypeInfo> CopyTypeInfo(const LogicalTypeInfo &info) {
 }
 
 LogicalType LogicalType::WithAlias(string alias) const {
-	if (type_info_.get().alias == alias) {
+	if (type_info_->alias == alias) {
 		// avoid copying the (potentially expensive) type info if the alias does not change
 		return *this;
 	}
-	auto new_info = CopyTypeInfo(type_info_.get());
+	auto new_info = CopyTypeInfo(*type_info_);
 	new_info->alias = std::move(alias);
 	return LogicalType(id(), std::move(new_info));
 }
 
 string LogicalType::GetAlias() const {
-	return type_info_.get().alias;
+	return type_info_->alias;
 }
 
 bool LogicalType::HasAlias() const {
-	return !type_info_.get().alias.empty();
+	return !type_info_->alias.empty();
 }
 
 bool LogicalType::HasExtensionInfo() const {
-	return type_info_.get().extension_info != nullptr;
+	return type_info_->extension_info != nullptr;
 }
 
 optional_ptr<const ExtensionTypeInfo> LogicalType::GetExtensionInfo() const {
-	return type_info_.get().extension_info.get();
+	return type_info_->extension_info.get();
 }
 
 LogicalType LogicalType::WithExtensionInfo(unique_ptr<ExtensionTypeInfo> info) const {
-	auto new_info = CopyTypeInfo(type_info_.get());
+	auto new_info = CopyTypeInfo(*type_info_);
 	new_info->extension_info = std::move(info);
 	return LogicalType(id(), std::move(new_info));
 }
@@ -2390,10 +2390,10 @@ LogicalType UnboundType::TryDefaultBind(const ParsedExpression &type_expr) {
 //===--------------------------------------------------------------------===//
 
 bool LogicalType::EqualTypeInfo(const LogicalType &rhs) const {
-	if (RefersToSameObject(type_info_, rhs.type_info_)) {
+	if (type_info_ == rhs.type_info_) {
 		return true;
 	}
-	return type_info_.get().Equals(rhs.type_info_.get());
+	return type_info_->Equals(*rhs.type_info_);
 }
 
 bool LogicalType::EqualsIncludingCollation(const LogicalType &rhs) const {
@@ -2426,7 +2426,7 @@ bool LogicalType::EqualsIncludingCollation(const LogicalType &rhs) const {
 }
 
 bool LogicalType::operator==(const LogicalType &rhs) const {
-	if (RefersToSameObject(type_info_, rhs.type_info_)) {
+	if (type_info_ == rhs.type_info_) {
 		return true;
 	}
 	if (id() != rhs.id()) {

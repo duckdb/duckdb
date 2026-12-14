@@ -33,7 +33,8 @@ duckdb_v2_function_signature_add_parameter(duckdb_v2_function_signature_handle s
 		auto param_name = duckdb::Identifier(ConvertIdentifierName(name, name_length));
 		duckdb::optional<duckdb::Value> default_value;
 		if (value) {
-			default_value = *Convert(value);
+			auto v = Convert(value);
+			default_value = *v;
 		}
 		auto param_type = Convert(type);
 		// parameters of different kinds can be added in any order, the signature orders them by kind

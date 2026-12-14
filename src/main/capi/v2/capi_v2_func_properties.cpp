@@ -206,7 +206,7 @@ auto GetGenericFunctionProperty(const FunctionProperties &props, const char *nam
 	if (!value) {
 		return nullptr;
 	}
-	return Convert(new Value(*value));
+	return Convert(Value(*value));
 }
 
 } // namespace duckdb::capiv2

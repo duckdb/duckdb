@@ -205,7 +205,7 @@ DUCKDB_V2_ERROR duckdb_v2_expression_constant_get_value(duckdb_v2_expression_han
 		const auto &node = *Convert(expression);
 		CV2ExpressionRequireType(node, duckdb::ExpressionType::VALUE_CONSTANT,
 		                         "duckdb_v2_expression_constant_get_value");
-		*value = Convert(new duckdb::Value(node.Cast<duckdb::BoundConstantExpression>().GetValue()));
+		*value = Convert(duckdb::Value(node.Cast<duckdb::BoundConstantExpression>().GetValue()));
 	});
 }
 
