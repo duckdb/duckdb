@@ -72,9 +72,12 @@ CHECKPOINT
 endloop
 
 query I
-SELECT count(*) >= 2 FROM pk_tbl
+SELECT id FROM pk_tbl ORDER BY id
 ----
-true
+0
+1
+100
+101
 
 query I
 SELECT count(*) FROM bulk_tbl
@@ -87,14 +90,61 @@ statement ok
 SET debug_verify_blocks = true
 
 query I
-SELECT count(*) >= 2 FROM pk_tbl
+SELECT id FROM pk_tbl ORDER BY id
 ----
-true
+0
+1
+100
+101
 
 query I
 SELECT count(*) FROM bulk_tbl
 ----
 520000
+
+# Multi-table transactions: exercise both deferred retention (<= 2048 rows) and immediate reset (> 2048 rows)
+statement ok
+CREATE TABLE small_multi(id INTEGER, payload VARCHAR)
+
+statement ok
+CREATE TABLE large_multi(id INTEGER, payload VARCHAR)
+
+statement ok
+BEGIN TRANSACTION
+
+statement ok
+INSERT INTO small_multi SELECT range, 'small_' || range FROM range(100)
+
+statement ok
+INSERT INTO large_multi SELECT range, 'large_' || range FROM range(3000)
+
+statement ok
+COMMIT
+
+statement ok
+SET debug_force_commit_failure = true
+
+statement ok
+BEGIN TRANSACTION
+
+statement ok
+INSERT INTO small_multi SELECT 1000 + range, 'fail_s_' || range FROM range(100)
+
+statement ok
+INSERT INTO large_multi SELECT 10000 + range, 'fail_l_' || range FROM range(3000)
+
+statement error
+COMMIT
+----
+Forced commit failure
+
+statement ok
+SET debug_force_commit_failure = false
+
+query II
+SELECT (SELECT count(*) FROM small_multi), (SELECT count(*) FROM large_multi)
+----
+100	3000
 
 # In-memory rollback-heavy variant exercising RollbackTransaction deferred destruction
 load
