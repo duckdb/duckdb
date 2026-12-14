@@ -39,10 +39,10 @@ index ab58496..37ea596 100644
  	default:
  		throw NotImplementedException("Cannot make request of type %s", EnumUtil::ToString(request_type));
 diff --git a/src/catalog/rest/api/catalog_api.cpp b/src/catalog/rest/api/catalog_api.cpp
-index e280efc..efb6121 100644
+index e280efc..928ec1d 100644
 --- a/src/catalog/rest/api/catalog_api.cpp
 +++ b/src/catalog/rest/api/catalog_api.cpp
-@@ -55,9 +55,7 @@ vector<string> IRCAPI::ParseSchemaName(const string &namespace_name) {
+@@ -55,29 +55,37 @@ vector<string> IRCAPI::ParseSchemaName(const string &namespace_name) {
  	return ret;
  }
  
@@ -53,11 +53,35 @@ index e280efc..efb6121 100644
  	if (response.HasRequestError()) {
  		//! Request error - this means something went wrong performing the request
  		throw IOException("%s request to endpoint '%s' failed: (ERROR %s)", method, url,
-@@ -80,6 +78,16 @@ vector<string> IRCAPI::ParseSchemaName(const string &namespace_name) {
- 	                    int(response.status));
- }
+ 		                  response.GetRequestError().ToString());
+ 	}
++	auto detail = response.GetError();
+ 	unique_ptr<JSONDocument> error_doc;
+ 	auto error_obj = ICUtils::GetErrorMessage(response.body, error_doc);
+ 	rest_api_objects::IcebergErrorResponse error;
+ 	if (error_obj.IsValid() && error.TryFromJSON(error_obj).empty()) {
+-		throw HTTPException(response, "%s request to endpoint '%s' returned an error response (HTTP %n). %s: %s",
+-		                    method, url, int(response.status), error._error.type, error._error.message);
+-	}
+-	if (!response.reason.empty()) {
+-		throw HTTPException(response, "%s request to endpoint '%s' returned an error response (HTTP %n). Reason: %s",
+-		                    method, url, int(response.status), response.reason);
++		if (!detail.empty()) {
++			detail += ". ";
++		}
++		detail += StringUtil::Format("%s: %s", error._error.type, error._error.message);
+ 	}
++	throw HTTPException(response, "%s request to endpoint '%s' returned an error response (HTTP %n)%s", method, url,
++	                    int(response.status), detail.empty() ? "" : ". " + detail);
++}
  
+-	//! If this was not a request error this means the server responded - report the response status and response
+-	throw HTTPException(response, "%s request to endpoint '%s' returned an error response (HTTP %n)", method, url,
+-	                    int(response.status));
 +static rest_api_objects::IcebergErrorResponse ParseErrorResponse(const HTTPResponse &response) {
++	if (response.retry_stop_reason != HTTPRetryStopReason::NONE) {
++		IRCAPI::ThrowException(response.url, response, "GET");
++	}
 +	unique_ptr<JSONDocument> error_doc;
 +	auto error_obj = ICUtils::GetErrorMessage(response.body, error_doc);
 +	rest_api_objects::IcebergErrorResponse error;
@@ -65,11 +89,9 @@ index e280efc..efb6121 100644
 +		return error;
 +	}
 +	IRCAPI::ThrowException(response.url, response, "GET");
-+}
-+
+ }
+ 
  static IRCEntryLookupStatus CheckVerificationResponse(ClientContext &context, HTTPStatusCode &status) {
- 	// Only a 404 establishes absence. Permission errors must not trigger IF EXISTS / IF NOT EXISTS behavior.
- 	switch (status) {
 @@ -112,12 +120,14 @@ bool IRCAPI::VerifyResponse(ClientContext &context, IcebergCatalog &catalog, IRC
  	if (execute_head) {
  		// First response of Head request
@@ -457,25 +479,29 @@ index d17c3a2..5823695 100644
  SELECT * FROM config_response('{"default_schema":"default"}',
 diff --git a/test/sql/local/native_catalog/error_response.test b/test/sql/local/native_catalog/error_response.test
 new file mode 100644
-index 0000000..e273d45
+index 0000000..af5b7b8
 --- /dev/null
 +++ b/test/sql/local/native_catalog/error_response.test
-@@ -0,0 +1,58 @@
+@@ -0,0 +1,98 @@
 +# name: test/sql/local/native_catalog/error_response.test
-+# description: Invalid Iceberg error fields preserve the table load's HTTP exception metadata
++# description: Refused table load retries preserve HTTP context and service details
 +# group: [native_catalog]
 +
 +require-env CATALOG_TEST_CONFIG_SETUP mock
 +
 +include test/sql/init_requires
 +
++require json
++
 +statement ok
 +SET http_retries=0;
++
++foreach code 503 "503"
 +
 +query I
 +SELECT status FROM iceberg_test_catalog_request('POST', '/__test/response',
 +	'{"method":"GET","path":"/v1/namespaces/default/tables/busy","status":503,
-+	  "body":{"error":{"message":"busy","type":"Unavailable","code":"503"}},
++	  "body":{"error":{"message":"busy","type":"Unavailable","code":{code}}},
 +	  "headers":{"X-Request-ID":"iceberg-decoder-503"}}');
 +----
 +204
@@ -507,10 +533,42 @@ index 0000000..e273d45
 +statement error
 +SELECT * FROM my_datalake.default.busy;
 +----
-+"response_body":"{\"error\":{\"code\":\"503\",\"message\":\"busy\",\"type\":\"Unavailable\"}}"
++<REGEX>:.*"response_body":"\{\\"error\\":\{\\"code\\":(503|\\"503\\"),\\"message\\":\\"busy\\",\\"type\\":\\"Unavailable\\"\}\}".*
 +
 +statement ok
 +RESET errors_as_json;
++
++endloop
++
++# Exercise the core's quota note with zero-wait retries against the in-process catalog.
++statement ok
++SET http_retries=200;
++SET http_retry_wait_ms=0;
++SET http_retry_throttled_wait_ms=0;
++SET http_retry_quota_throttled=true;
++CALL enable_logging('HTTP');
++CALL truncate_duckdb_logs();
++
++query I
++SELECT status FROM iceberg_test_catalog_request('POST', '/__test/response',
++	'{"method":"GET","path":"/v1/namespaces/default/tables/busy","status":503,
++	  "body":{"error":{"message":"busy","type":"Unavailable","code":503}},
++	  "headers":{"X-Request-ID":"iceberg-decoder-503"}}');
++----
++204
++
++statement error
++SELECT * FROM my_datalake.default.busy;
++----
++Service Unavailable (retry quota for 'http://iceberg-mock.invalid' exhausted: requests to this host keep failing). Unavailable: busy
++
++# The default host quota admits 100 retries, before the configured request limit of 200.
++query II
++SELECT count(*), count(*) FILTER (WHERE request.type = 'GET' AND response.status = 'ServiceUnavailable_503')
++FROM duckdb_logs_parsed('HTTP')
++WHERE request.url = 'http://iceberg-mock.invalid/v1/namespaces/default/tables/busy';
++----
++101	101
 +
 +query I
 +SELECT status FROM iceberg_test_catalog_request('DELETE', '/__test/response', NULL);
@@ -519,6 +577,10 @@ index 0000000..e273d45
 +
 +statement ok
 +RESET http_retries;
++RESET http_retry_wait_ms;
++RESET http_retry_throttled_wait_ms;
++RESET http_retry_quota_throttled;
++CALL disable_logging();
 diff --git a/test/sql/local/native_catalog/namespace_existence.test b/test/sql/local/native_catalog/namespace_existence.test
 index a12118a..bab4269 100644
 --- a/test/sql/local/native_catalog/namespace_existence.test
