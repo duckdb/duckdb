@@ -168,6 +168,7 @@ struct VariantScanBatch {
 };
 
 struct VariantExtractState : SegmentScanState {
+	optional_ptr<SegmentNode<RowGroup>> row_group;
 	shared_ptr<VariantScanBatch> batch;
 };
 
@@ -203,6 +204,7 @@ void VariantColumnData::CreateScanStates(ColumnScanState &state) {
 	}
 	// Only fallback extracts of the same top-level column share a batch in this row group.
 	auto extract = make_uniq<VariantExtractState>();
+	extract->row_group = state.parent->GetRowGroup();
 	for (auto &other : state.parent->column_scans) {
 		if (&other == &state) {
 			break;
@@ -212,6 +214,9 @@ void VariantColumnData::CreateScanStates(ColumnScanState &state) {
 			continue;
 		}
 		auto &previous = other.scan_state->Cast<VariantExtractState>();
+		if (previous.row_group != extract->row_group) {
+			continue;
+		}
 		if (!previous.batch) {
 			previous.batch = make_shared_ptr<VariantScanBatch>();
 		}
