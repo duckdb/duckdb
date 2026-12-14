@@ -1,6 +1,7 @@
 #include "catch.hpp"
 #include "test_helpers.hpp"
 #include "duckdb/execution/operator/scan/physical_column_data_scan.hpp"
+#include "duckdb/execution/operator/set/physical_union.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/parallel/pipeline.hpp"
@@ -193,6 +194,20 @@ private:
 	idx_t limit;
 };
 
+class FixedEstimateOperator : public PhysicalOperator {
+public:
+	FixedEstimateOperator(PhysicalPlan &plan, idx_t estimate_p)
+	    : PhysicalOperator(plan, PhysicalOperatorType::INVALID, {LogicalType::INTEGER}, 0), estimate(estimate_p) {
+	}
+
+	idx_t EstimatedThreadCount() const override {
+		return estimate;
+	}
+
+private:
+	idx_t estimate;
+};
+
 } // namespace
 
 // SQL cannot supply a sink callback that raises the accumulated source/operator limit.
@@ -224,6 +239,27 @@ TEST_CASE("Pipeline sink thread limits cannot raise source or operator caps", "[
 		auto &sink_state = sink.sink_state->Cast<ThreadCapSinkState>();
 		REQUIRE(sink_state.calls == 1);
 		REQUIRE(sink_state.input_limit == limits.sink_input);
+	}
+}
+
+// An override can return the maximum to mean "always parallel", and summing that across union children used to wrap
+// around to a tiny estimate. We check EstimatedThreadCount directly because CanSaturateThreads is always true in DEBUG.
+TEST_CASE("Union thread estimate saturates instead of wrapping", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	const auto max = NumericLimits<idx_t>::Maximum();
+	struct Estimates {
+		idx_t left, right, expected;
+	};
+	const Estimates cases[] = {{3, 4, 7}, {max, 1, max}, {1, max, max}, {max, max, max}, {max - 1, 1, max}};
+	for (const auto &estimates : cases) {
+		CAPTURE(estimates.left, estimates.right);
+		PhysicalPlan plan(Allocator::Get(*con.context));
+		ArenaLinkedList<reference<PhysicalOperator>> children(plan.ArenaRef());
+		children.push_back(plan.Make<FixedEstimateOperator>(estimates.left));
+		children.push_back(plan.Make<FixedEstimateOperator>(estimates.right));
+		auto &union_op = plan.Make<PhysicalUnion>(vector<LogicalType> {LogicalType::INTEGER}, children, 0, false);
+		REQUIRE(union_op.EstimatedThreadCount() == estimates.expected);
 	}
 }
 
