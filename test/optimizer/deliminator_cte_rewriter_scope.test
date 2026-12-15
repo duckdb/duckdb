@@ -1,0 +1,160 @@
+# name: test/optimizer/deliminator_cte_rewriter_scope.test
+# description: Test scoped bottom-up binding replacement in DelimJoinCTERewriter
+# group: [optimizer]
+
+statement ok
+SET explain_output = 'optimized_only';
+
+statement ok
+SET profiling_renderer_settings = MAP {'operator_casing': 'upper'};
+
+statement ok
+CREATE TABLE resources AS SELECT * FROM (VALUES
+	(1, 'ak0'),
+	(2, 'bk1'),
+	(3, NULL),
+	(4, 'z')
+) t(id, resource);
+
+statement ok
+CREATE TABLE rhs_vals AS SELECT * FROM (VALUES
+	(1, 100),
+	(2, 200),
+	(2, 201),
+	(5, 500)
+) t(id, val);
+
+statement ok
+CREATE TABLE pairs AS SELECT * FROM (VALUES
+	(1, 2),
+	(2, 4),
+	(3, 4),
+	(4, NULL)
+) t(x, y);
+
+# Multi-branch UNION ALL with chained CROSS JOIN LATERAL and EXISTS (issue #28181 shape).
+# All generated delimiter CTE joins are eliminated cleanly across both branches.
+query II
+EXPLAIN SELECT * FROM (
+	SELECT r.id, _l0_0.c0_v AS col0, _l0_1.c1_v AS col1
+	FROM resources r
+	CROSS JOIN LATERAL (
+		SELECT CASE WHEN length(resource) > 2 THEN upper(substr(CASE WHEN resource LIKE '%k0%' THEN 'v0' || resource WHEN resource IS NULL THEN NULL ELSE '~' END, 1, 10)) ELSE 'short' END AS c0_v
+	) AS _l0_0
+	CROSS JOIN LATERAL (
+		SELECT CASE WHEN length(resource) > 2 THEN upper(substr(CASE WHEN resource LIKE '%k1%' THEN 'v1' || resource WHEN resource IS NULL THEN NULL ELSE '~' END, 1, 10)) ELSE 'short' END AS c1_v
+	) AS _l0_1
+	WHERE EXISTS (SELECT 1 FROM resources r2 WHERE r2.id = r.id)
+	UNION ALL
+	SELECT r.id + 10, _l1_0.c0_v AS col0, _l1_1.c1_v AS col1
+	FROM resources r
+	CROSS JOIN LATERAL (
+		SELECT CASE WHEN length(resource) > 2 THEN upper(substr(CASE WHEN resource LIKE '%k0%' THEN 'w0' || resource WHEN resource IS NULL THEN NULL ELSE '~' END, 1, 10)) ELSE 'short' END AS c0_v
+	) AS _l1_0
+	CROSS JOIN LATERAL (
+		SELECT CASE WHEN length(resource) > 2 THEN upper(substr(CASE WHEN resource LIKE '%k1%' THEN 'w1' || resource WHEN resource IS NULL THEN NULL ELSE '~' END, 1, 10)) ELSE 'short' END AS c1_v
+	) AS _l1_1
+	WHERE EXISTS (SELECT 1 FROM resources r2 WHERE r2.id = r.id)
+) u;
+----
+logical_opt	<!REGEX>:.*__duckdb_delim.*
+
+query ITT
+SELECT * FROM (
+	SELECT r.id, _l0_0.c0_v AS col0, _l0_1.c1_v AS col1
+	FROM resources r
+	CROSS JOIN LATERAL (
+		SELECT CASE WHEN length(resource) > 2 THEN upper(substr(CASE WHEN resource LIKE '%k0%' THEN 'v0' || resource WHEN resource IS NULL THEN NULL ELSE '~' END, 1, 10)) ELSE 'short' END AS c0_v
+	) AS _l0_0
+	CROSS JOIN LATERAL (
+		SELECT CASE WHEN length(resource) > 2 THEN upper(substr(CASE WHEN resource LIKE '%k1%' THEN 'v1' || resource WHEN resource IS NULL THEN NULL ELSE '~' END, 1, 10)) ELSE 'short' END AS c1_v
+	) AS _l0_1
+	WHERE EXISTS (SELECT 1 FROM resources r2 WHERE r2.id = r.id)
+	UNION ALL
+	SELECT r.id + 10, _l1_0.c0_v AS col0, _l1_1.c1_v AS col1
+	FROM resources r
+	CROSS JOIN LATERAL (
+		SELECT CASE WHEN length(resource) > 2 THEN upper(substr(CASE WHEN resource LIKE '%k0%' THEN 'w0' || resource WHEN resource IS NULL THEN NULL ELSE '~' END, 1, 10)) ELSE 'short' END AS c0_v
+	) AS _l1_0
+	CROSS JOIN LATERAL (
+		SELECT CASE WHEN length(resource) > 2 THEN upper(substr(CASE WHEN resource LIKE '%k1%' THEN 'w1' || resource WHEN resource IS NULL THEN NULL ELSE '~' END, 1, 10)) ELSE 'short' END AS c1_v
+	) AS _l1_1
+	WHERE EXISTS (SELECT 1 FROM resources r2 WHERE r2.id = r.id)
+) u
+ORDER BY id;
+----
+1	V0AK0	~
+2	~	V1BK1
+3	short	short
+4	short	short
+11	W0AK0	~
+12	~	W1BK1
+13	short	short
+14	short	short
+
+# Unprojected join (SELECT *) with both derived expression output and duplicate column-ref aliases.
+query ITTTT
+SELECT *
+FROM resources r
+CROSS JOIN LATERAL (
+	SELECT upper(r.resource) || '_tag' AS c_expr, r.resource AS r_a, r.resource AS r_b
+) _l
+ORDER BY r.id;
+----
+1	ak0	AK0_tag	ak0	ak0
+2	bk1	BK1_tag	bk1	bk1
+3	NULL	NULL	NULL	NULL
+4	z	Z_tag	z	z
+
+# Right-hand dedup elimination (dedup_ref_count == 0) must propagate replacements above the delim join.
+query III
+SELECT r.id, s.rid, s.val
+FROM resources r
+CROSS JOIN LATERAL (
+	SELECT r.id AS rid, v.val FROM rhs_vals v WHERE v.id = r.id
+) s
+ORDER BY r.id, s.val;
+----
+1	1	100
+2	2	200
+2	2	201
+
+# Equality join against a derived domain expression must retain the predicate filter.
+query III
+SELECT p.x, p.y, l.x_plus_1
+FROM pairs p
+JOIN LATERAL (SELECT p.x + 1 AS x_plus_1, p.x AS k) l ON p.y = l.x_plus_1
+ORDER BY p.x;
+----
+1	2	2
+3	4	4
+
+# Nested correlated EXISTS / NOT EXISTS inside LATERAL (nested LOGICAL_DELIM_JOIN and PRESERVE path).
+query IT
+SELECT r.id, l.tag
+FROM resources r
+CROSS JOIN LATERAL (
+	SELECT upper(coalesce(r.resource, 'none')) AS tag
+	WHERE EXISTS (
+		SELECT 1 FROM rhs_vals v
+		WHERE v.id = r.id
+		  AND NOT EXISTS (SELECT 1 FROM pairs p WHERE p.x = v.id AND p.y = r.id + 1)
+	)
+) l
+ORDER BY r.id;
+----
+2	BK1
+
+# Filtered outer input with LEFT JOIN LATERAL + projected NOT EXISTS preserves domain semantics and NULL extension.
+query ITT
+SELECT r.id, l.tag, NOT EXISTS (SELECT 1 FROM rhs_vals v WHERE v.id = r.id) AS missing_rhs
+FROM (SELECT * FROM resources WHERE id <= 3) r
+LEFT JOIN LATERAL (
+	SELECT upper(r.resource) || '_ok' AS tag
+	WHERE EXISTS (SELECT 1 FROM rhs_vals v WHERE v.id = r.id)
+) l ON true
+ORDER BY r.id;
+----
+1	AK0_ok	false
+2	BK1_ok	false
+3	NULL	true
