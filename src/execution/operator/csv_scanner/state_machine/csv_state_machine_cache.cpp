@@ -639,11 +639,13 @@ void CSVStateMachineCache::Insert(const CSVStateMachineOptions &state_machine_op
 		if (state_machine_options.LineRecords()) {
 			end_record_in_quotes(CSVState::FIELD_QUOTE);
 		}
-		// after a close with the field flag off an escape is inert and a quote is a pair staying inside quotes
+		// with the field flag off the escape is inert only where it escapes just quotes
+		const auto flag_off_escape = escape_quotes_only ? CSVState::FIELD_START : CSVState::UNQUOTED_ESCAPE;
+		// after a close with the field flag off a quote is a pair staying inside quotes
 		InitializeTransitionArray(transition_array, CSVState::UNQUOTED, CSVState::STANDARD);
 		transition_array[quote][unquoted] = doubled ? CSVState::QUOTED_NO_FIELD : CSVState::QUOTED;
 		if (enable_unquoted_escape) {
-			transition_array[escape][unquoted] = CSVState::FIELD_START;
+			transition_array[escape][unquoted] = flag_off_escape;
 		}
 		split_on_delimiter(CSVState::UNQUOTED);
 		end_record_or_invalid(CSVState::UNQUOTED);
@@ -665,7 +667,7 @@ void CSVStateMachineCache::Insert(const CSVStateMachineOptions &state_machine_op
 		InitializeTransitionArray(transition_array, CSVState::STANDARD_NO_FIELD, CSVState::STANDARD);
 		transition_array[quote][standard_no_field] = CSVState::QUOTED;
 		if (enable_unquoted_escape) {
-			transition_array[escape][standard_no_field] = CSVState::FIELD_START;
+			transition_array[escape][standard_no_field] = flag_off_escape;
 		}
 		split_on_delimiter(CSVState::STANDARD_NO_FIELD);
 		end_record_or_invalid(CSVState::STANDARD_NO_FIELD);

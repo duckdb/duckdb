@@ -642,6 +642,67 @@ SELECT * FROM read_csv('{TEST_DIR}/rule_pair_comment.csv', columns={'v': 'VARCHA
 ----
 ab"
 
+# an escape after a closing quote follows the line break rules of an escape in a plain field
+statement ok
+COPY (SELECT encode('"a"\' || chr(10) || 'b' || chr(10))) TO '{TEST_DIR}/rule_toggle_escape_lf.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT encode('"a"\' || chr(13) || chr(10) || 'b' || chr(13) || chr(10))) TO '{TEST_DIR}/rule_toggle_escape_crlf.csv' (FORMAT BLOB);
+
+foreach embedded_quotes toggle doubled_toggle
+
+foreach escape_mode anywhere quotes_only
+
+query T
+SELECT hex(v) FROM read_csv('{TEST_DIR}/rule_toggle_escape_lf.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='\', escape_mode='{escape_mode}', embedded_quotes='{embedded_quotes}', unterminated_quote='null_at_line_end', new_line='\n');
+----
+61
+62
+
+query T
+SELECT hex(v) FROM read_csv('{TEST_DIR}/rule_toggle_escape_crlf.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='\', escape_mode='{escape_mode}', embedded_quotes='{embedded_quotes}', unterminated_quote='null_at_line_end', new_line=['\n', '\r\n']);
+----
+61
+62
+
+endloop
+
+# without the line rule the escaped pair is data where the escape escapes any character
+query T
+SELECT hex(v) FROM read_csv('{TEST_DIR}/rule_toggle_escape_crlf.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='\', escape_mode='anywhere', embedded_quotes='{embedded_quotes}', new_line='\r\n');
+----
+610D0A62
+
+endloop
+
+# and after a literal pair
+statement ok
+COPY (SELECT encode('a""\' || chr(10) || 'b' || chr(10))) TO '{TEST_DIR}/rule_pair_escape_lf.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT encode('a""\' || chr(13) || chr(10) || 'b' || chr(13) || chr(10))) TO '{TEST_DIR}/rule_pair_escape_crlf.csv' (FORMAT BLOB);
+
+foreach escape_mode anywhere quotes_only
+
+query T
+SELECT hex(v) FROM read_csv('{TEST_DIR}/rule_pair_escape_lf.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='\', escape_mode='{escape_mode}', embedded_quotes='doubled_toggle', unterminated_quote='null_at_line_end', new_line='\n');
+----
+6122
+62
+
+query T
+SELECT hex(v) FROM read_csv('{TEST_DIR}/rule_pair_escape_crlf.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='\', escape_mode='{escape_mode}', embedded_quotes='doubled_toggle', unterminated_quote='null_at_line_end', new_line=['\n', '\r\n']);
+----
+6122
+62
+
+endloop
+
+query T
+SELECT hex(v) FROM read_csv('{TEST_DIR}/rule_pair_escape_crlf.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='\', escape_mode='anywhere', embedded_quotes='doubled_toggle', new_line='\r\n');
+----
+61220D0A62
+
 # under the toggle alone a doubled quote is two toggles, each kept by the position rule
 statement ok
 COPY (SELECT '1,a""b,2' AS line) TO '{TEST_DIR}/rule_two_toggles.csv' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');

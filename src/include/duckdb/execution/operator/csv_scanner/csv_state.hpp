@@ -38,7 +38,7 @@ enum class CSVState : uint8_t {
 	FIELD_START = 19,    //! At the start of a field after an inert escape under escape_mode 'quotes_only'
 	FIELD_QUOTE = 20,    //! A quote inside an unquoted field, under doubled_quotes a doubled quote is one quote
 	//! The NO_FIELD and IN_FIELD states track the embedded quote field flag, flipped by every quote event
-	STANDARD_NO_FIELD = 21, //! Outside quotes with the field flag off, so escapes are inert and a quote opens quotes
+	STANDARD_NO_FIELD = 21, //! Outside quotes with the field flag off, so a quote opens quotes
 	QUOTED_NO_FIELD = 22,   //! Inside quotes with the field flag off, so the next close leaves the flag on
 	ESCAPE_NO_FIELD = 23,   //! An escape inside quotes while the field flag is off
 	UNQUOTED_IN_FIELD = 24, //! Left a quoted section with the field flag on, so escapes escape and a quote is a pair
