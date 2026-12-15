@@ -1311,3 +1311,35 @@ TEST_CASE("Test a parser error while iterating statements in autocommit mode", "
 	auto result = con.Query("SELECT COUNT(*) FROM audit");
 	REQUIRE(CHECK_COLUMN(result, 0, {1}));
 }
+
+TEST_CASE("Test ColumnDataCollection::GetValue direct lookup across chunks and types", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+
+	auto result = con.Query("SELECT i, CASE WHEN i % 7 = 0 THEN NULL ELSE 'val_' || i END, "
+	                        "[i, i + 1], {'a': i, 'b': 's_' || i} "
+	                        "FROM range(5000) t(i)");
+	REQUIRE_NO_FAIL(*result);
+	auto &collection = result->Collection();
+	REQUIRE(collection.Count() == 5000);
+
+	for (idx_t row :
+	     {idx_t(0), idx_t(1), idx_t(7), idx_t(2047), idx_t(2048), idx_t(2049), idx_t(4095), idx_t(4096), idx_t(4999)}) {
+		REQUIRE(collection.GetValue(0, row) == Value::BIGINT(static_cast<int64_t>(row)));
+		if (row % 7 == 0) {
+			REQUIRE(collection.GetValue(1, row).IsNull());
+		} else {
+			REQUIRE(collection.GetValue(1, row) == Value("val_" + std::to_string(row)));
+		}
+		auto list_val = collection.GetValue(2, row);
+		auto &children = ListValue::GetChildren(list_val);
+		REQUIRE(children.size() == 2);
+		REQUIRE(children[0] == Value::BIGINT(static_cast<int64_t>(row)));
+		REQUIRE(children[1] == Value::BIGINT(static_cast<int64_t>(row + 1)));
+
+		auto struct_val = collection.GetValue(3, row);
+		auto &schildren = StructValue::GetChildren(struct_val);
+		REQUIRE(schildren[0] == Value::BIGINT(static_cast<int64_t>(row)));
+		REQUIRE(schildren[1] == Value("s_" + std::to_string(row)));
+	}
+}

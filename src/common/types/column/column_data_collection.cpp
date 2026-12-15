@@ -2140,7 +2140,30 @@ ColumnDataRowCollection ColumnDataCollection::GetRows() const {
 }
 
 Value ColumnDataCollection::GetValue(idx_t column, idx_t index) const {
-	return GetRows().GetValue(column, index);
+	D_ASSERT(column < types.size());
+	D_ASSERT(index < count);
+	idx_t row_offset = 0;
+	for (auto &segment : segments) {
+		if (index < row_offset + segment->count) {
+			idx_t seg_row = index - row_offset;
+			idx_t chunk_offset = 0;
+			for (idx_t chunk_idx = 0; chunk_idx < segment->chunk_data.size(); chunk_idx++) {
+				auto &chunk_meta = segment->chunk_data[chunk_idx];
+				if (seg_row < chunk_offset + chunk_meta.count) {
+					ChunkManagementState state;
+					state.properties = ColumnDataScanProperties::ALLOW_ZERO_COPY;
+					segment->InitializeChunkState(chunk_idx, state);
+					Vector vec(types[column], chunk_meta.count);
+					segment->ReadVector(state, chunk_meta.vector_data[column], vec);
+					return vec.GetValue(seg_row - chunk_offset);
+				}
+				chunk_offset += chunk_meta.count;
+			}
+			break;
+		}
+		row_offset += segment->count;
+	}
+	throw InternalException("ColumnDataCollection::GetValue index %llu out of range (count %llu)", index, count);
 }
 
 //===--------------------------------------------------------------------===//

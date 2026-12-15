@@ -33,7 +33,7 @@ DUCKDB_V2_RESULT_TYPE MapResultType(StatementReturnType t) {
 //! The count is the first row of the single BIGINT column.
 void ReadChangedRows(const DataChunk &chunk, idx_t &rows_changed) {
 	if (chunk.size() > 0) {
-		rows_changed = static_cast<idx_t>(chunk.GetValue(0, 0).GetValue<int64_t>());
+		rows_changed = static_cast<idx_t>(chunk.data[0].Values<int64_t>()[0].GetValue());
 	}
 }
 
