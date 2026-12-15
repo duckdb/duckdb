@@ -36,3 +36,16 @@ SELECT count(*)
 FROM range(150000) t(i) USING SAMPLE 100 PERCENT (reservoir, 42);
 ----
 150000
+
+# The first row after the switch to weighted sampling can be sampled. It is kept with chance k/n = 122879/122881.
+query I
+SELECT max(i) FROM range(122881) t(i) USING SAMPLE 122879 ROWS (reservoir, 1);
+----
+122880
+
+# Keep sampling rows after the replacements per chunk drop below one.
+query I
+SELECT count(*) FILTER (WHERE i >= 122880) >= 5
+FROM range(1000000) t(i) USING SAMPLE 10 ROWS (reservoir, 1);
+----
+true

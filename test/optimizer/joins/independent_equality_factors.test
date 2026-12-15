@@ -1,5 +1,5 @@
 # name: test/optimizer/joins/independent_equality_factors.test
-# description: Count distinct equality connections in cycles without composite joins
+# description: Count equality connections and retain composite joint-domain estimates
 # group: [joins]
 
 statement ok
@@ -78,13 +78,13 @@ SELECT count(*) FROM repeated_coordinates a JOIN repeated_coordinates b USING (x
 ----
 1024
 
-# The fallback applies to the whole region, including its two-way subsets.
+# Each contributing composite pair uses the same joint-domain estimate of eight.
 query II
 EXPLAIN (FORMAT JSON)
 SELECT a.v FROM repeated_coordinates a JOIN repeated_coordinates b USING (x, y)
 JOIN repeated_coordinates c USING (x, y);
 ----
-logical_opt	<REGEX>:(?s).*"Estimated Cardinality":\s*"524288"\s*}\s*}\s*\]\s*$
+logical_opt	<REGEX>:(?s).*"Estimated Cardinality":\s*"262144"\s*}\s*}\s*\]\s*$
 
 query I
 SELECT count(*) FROM repeated_coordinates a JOIN repeated_coordinates b USING (x, y)
@@ -109,7 +109,7 @@ SELECT count(*) FROM correlated a JOIN correlated b USING (x, y);
 ----
 1024
 
-# Unknown domains retain the existing fallback even without a composite pair.
+# Row-count fallbacks do not establish an independent dimension for every connection.
 query II
 EXPLAIN (FORMAT JSON)
 WITH coordinates AS NOT MATERIALIZED (
@@ -119,3 +119,13 @@ SELECT a.v FROM coordinates a JOIN coordinates b ON a.x=b.x
 JOIN coordinates c ON b.y=c.y AND c.z=a.z;
 ----
 logical_opt	<REGEX>:(?s).*"Estimated Cardinality":\s*"64"\s*}\s*}\s*\]\s*$
+
+query II
+EXPLAIN (FORMAT JSON)
+WITH coordinates AS NOT MATERIALIZED (
+    SELECT (i%4)::INTEGER x, ((i//4)%4)::INTEGER y, ((i//16)%4)::INTEGER z, i v FROM range(512) t(i)
+)
+SELECT a.v FROM coordinates a JOIN coordinates b ON a.x=b.x
+JOIN coordinates c ON b.y=c.y AND c.z=a.z;
+----
+logical_opt	<REGEX>:(?s).*"Estimated Cardinality":\s*"512"\s*}\s*}\s*\]\s*$

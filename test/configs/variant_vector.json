@@ -34,6 +34,12 @@
 			"paths": [
 				"test/sql/unnest/unnest_constant_reference_types.test"
 			]
+		},
+		{
+			"reason": "Loads a cast to VARIANT that fails for every value of its type, which the VARIANT round trip of this config runs",
+			"paths": [
+				"test/extension/capi_v2_cast_index.test"
+			]
 		}
 	]
 }

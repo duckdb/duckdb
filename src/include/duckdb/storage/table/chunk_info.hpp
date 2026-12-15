@@ -95,7 +95,6 @@ public:
 
 	//! Whether any of the first row_count rows are deleted (or not yet committed) as of visibility_bound
 	bool HasDeletes(VisibilityBound visibility_bound, idx_t row_count) const;
-	bool HasUncommittedChanges() const;
 	bool AnyDeleted() const;
 	bool HasConstantInsertionId() const;
 	transaction_t ConstantInsertId() const;

@@ -29,7 +29,6 @@ class ARTKeySection;
 class RowIdVectorOutput;
 class FixedSizeAllocator;
 
-struct ARTIndexScanState;
 struct ARTPrefixScanState;
 
 struct ARTScanRange {
@@ -41,6 +40,14 @@ struct ARTScanRange {
 	bool HasBounds() const {
 		return !lower.IsNull() || !upper.IsNull();
 	}
+};
+
+//! The scan an ART does for a set of scan keys.
+struct ARTScanData {
+	//! Per-column equality/IN values for a leading prefix of the index columns.
+	vector<vector<Value>> prefix_values;
+	//! Optional range bounds on the column immediately following prefix_values.
+	ARTScanRange trailing_range;
 };
 
 struct DeleteIndexInfo {
@@ -59,6 +66,8 @@ public:
 public:
 	//! Index type name for the ART.
 	static constexpr const char *TYPE_NAME = "ART";
+	//! The storage option recording the variant_comparator encoding version of stored VARIANT keys
+	static constexpr const char *VARIANT_KEY_ENCODING_OPTION = "variant_key_encoding";
 	//! FixedSizeAllocator count of the ART.
 	static constexpr uint8_t ALLOCATOR_COUNT = 9;
 	//! FixedSizeAllocator count of deprecated ARTs.
@@ -92,11 +101,14 @@ public:
 	StorageVersion storage_version;
 
 public:
-	//! Initializes a scan for a prefix of equality/IN value sets and an optional trailing range predicate.
-	unique_ptr<IndexScanState> InitializeScan(vector<vector<Value>> prefix_values, ARTScanRange trailing_range) const;
+	//! Declares the filters an ART can scan for.
+	static void AddFilterStrategies(IndexType &index_type);
+	//! Try to initialize a scan on the ART for scan keys of its filter strategies, or return nullptr.
+	//! The scan can return a superset of the rows matching the scan keys.
+	unique_ptr<ARTScanData> TryInitializeScan(const vector<IndexScanKey> &scan_keys, idx_t max_count) const;
 	//! Scans the ART and appends matching row IDs to the output collection.
-	//! Returns true on completion, or false and clears the entire collection if its capacity is exceeded.
-	bool Scan(IndexScanState &state, RowIdVectorOutput &row_ids) const DUCKDB_EXCLUDES(lock);
+	//! Returns true on completion, or false if the capacity of the collection is exceeded.
+	bool Scan(ARTScanData &scan_data, RowIdVectorOutput &row_ids) const DUCKDB_EXCLUDES(lock);
 
 	//! Simple merge: scan source ART and delete each (key, rowid) from this ART.
 	// FIXME: replace with structural tree delete merge.
@@ -183,6 +195,10 @@ public:
 	//! Returns true if this ART may hold GEOMETRY keys in the legacy pre-v1.5.0 encoding,
 	//! which key generation cannot reproduce byte-identically.
 	bool HasLegacyGeometryKeys() const;
+	//! Why the stored VARIANT keys of an ART with these key types cannot be matched by the variant_comparator keys
+	//! this engine computes, empty when they can
+	static string DescribeVariantKeyEncodingDifference(const vector<LogicalType> &key_types,
+	                                                   const IndexStorageInfo &info);
 
 	//! Verifies the nodes.
 	void Verify(IndexLock &l) override DUCKDB_REQUIRES(l);
@@ -208,7 +224,7 @@ private:
 	//! Returns how many allocators are used based on the target serialization format.
 	static uint8_t GetAllocatorCount(ARTSerializationFormat format);
 
-	ARTSearchResult ScanInternal(IndexScanState &state, RowIdVectorOutput &row_ids) const;
+	ARTSearchResult ScanInternal(ARTScanData &scan_state, RowIdVectorOutput &row_ids) const;
 	ARTSearchResult ScanPrefix(ARTPrefixScanState &scan, RowIdVectorOutput &row_ids) const;
 	ARTSearchResult ScanPrefixRecursive(ARTPrefixScanState &scan, idx_t col_idx, RowIdVectorOutput &row_ids) const;
 	ARTSearchResult SearchEqual(const ARTKey &key, RowIdVectorOutput &row_ids) const;

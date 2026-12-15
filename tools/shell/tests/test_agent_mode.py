@@ -183,8 +183,8 @@ def test_compact_explain_analyze(shell):
     result.check_stdout("UNGROUPED_AGGREGATE (est=")
     result.check_stdout(", rows=1, time=")
 
-def test_compact_explain_analyze_without_operators(shell):
-    # a count(*) over a table is answered from metadata: no operator tree, but still a summary line
+def test_compact_explain_analyze_count_from_metadata(shell):
+    # a count(*) over a table is answered from metadata: the plan is the scan of that one row, below the summary line
     test = (
         agent_shell(shell)
         .statement("CREATE TABLE t AS SELECT range AS i FROM range(10)")
@@ -192,6 +192,7 @@ def test_compact_explain_analyze_without_operators(shell):
     )
     result = test.run()
     result.check_stdout("QUERY (time=")
+    result.check_stdout("COLUMN_DATA_SCAN (est=1, rows=1, time=")
 
 def test_explicit_explain_format_wins(shell):
     test = agent_shell(shell).statement("EXPLAIN (FORMAT json) SELECT 42")
@@ -522,7 +523,7 @@ def test_timeout_is_a_json_error(shell):
     result.check_stderr("Query exceeded maximum execution time")
 
 def test_streamed_error_is_reported(shell):
-    # an error raised while the result streams (after the header went out) is reported, not swallowed
+    # an error raised while the result streams is reported, not swallowed
     test = agent_shell(shell).statement("SELECT (1 / (r - 5))::INTEGER AS x FROM range(10) t(r)")
     result = test.run()
     assert result.status_code == 1

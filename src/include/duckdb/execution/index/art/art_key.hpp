@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/allocator.hpp"
 #include "duckdb/common/common.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/radix.hpp"
@@ -32,11 +33,6 @@ public:
 	static inline ARTKey CreateARTKey(ArenaAllocator &allocator, T value) {
 		auto data = ARTKey::CreateData<T>(allocator, value);
 		return ARTKey(data, sizeof(value));
-	}
-
-	template <class T>
-	static inline ARTKey CreateARTKey(ArenaAllocator &allocator, const Value &value) {
-		return CreateARTKey(allocator, value.GetValueUnsafe<T>());
 	}
 
 	template <class T>
@@ -96,5 +92,27 @@ template <>
 ARTKey ARTKey::CreateARTKey(ArenaAllocator &allocator, const char *value);
 template <>
 void ARTKey::CreateARTKey(ArenaAllocator &allocator, ARTKey &key, string_t value);
+
+//! Owns storage for a single ARTKey, keeping small keys inline and spilling larger keys to the heap.
+class OwnedARTKey {
+public:
+	static constexpr idx_t INLINE_CAPACITY = 64;
+
+	OwnedARTKey(Allocator &allocator, const Value &value, StorageVersion storage_version);
+	OwnedARTKey(const OwnedARTKey &) = delete;
+	OwnedARTKey &operator=(const OwnedARTKey &) = delete;
+	OwnedARTKey(OwnedARTKey &&) = delete;
+	OwnedARTKey &operator=(OwnedARTKey &&) = delete;
+
+public:
+	const ARTKey &GetKey() const {
+		return key;
+	}
+
+private:
+	data_t inline_data[INLINE_CAPACITY];
+	AllocatedData heap_data;
+	ARTKey key;
+};
 
 } // namespace duckdb
