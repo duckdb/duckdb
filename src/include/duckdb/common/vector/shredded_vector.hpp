@@ -59,10 +59,14 @@ struct ShreddedVector {
 	DUCKDB_API static const Vector &GetUnshreddedVector(const Vector &vec);
 	//! Get the underlying vector holding the unshredded data
 	DUCKDB_API static Vector &GetUnshreddedVector(Vector &vec);
-	//! Get the underlying vector holding the shredded data
+	//! Get the underlying vector holding the shredded data.
+	//! The top-level validity of the shredded component is the per-row validity of the VARIANT, so readers
+	//! that only need validity can use it instead of unshredding.
 	DUCKDB_API static const Vector &GetShreddedVector(const Vector &vec);
 	//! Get the underlying vector holding the shredded data
 	DUCKDB_API static Vector &GetShreddedVector(Vector &vec);
+	//! Get the vector holding the per-row validity, the shredded component of a SHREDDED_VECTOR or 'vec' itself
+	DUCKDB_API static Vector &GetRowValidityVector(Vector &vec);
 
 	//! Unshred a shredded vector
 	DUCKDB_API static void Unshred(const Vector &vec, idx_t count);
