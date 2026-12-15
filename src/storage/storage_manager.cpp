@@ -1244,9 +1244,7 @@ idx_t SingleFileStorageCommitState::FlushCommit(transaction_t commit_id, bool sy
 	if (wal.GetTotalWritten() > initial_written) {
 		auto abort_mode = Settings::Get<DebugCheckpointAbortSetting>(storage.GetDatabase());
 		if (abort_mode == CheckpointAbort::DEBUG_ABORT_BEFORE_WAL_FLUSH) {
-			auto &writer = wal.Initialize();
-			writer.Sync();
-			storage.SetWALSize(writer.GetFileSize());
+			wal.Sync();
 			storage.GetAttached().Invalidate("of a simulated crash", "Simulated crash before WAL_FLUSH write");
 			// Prevent `RevertCommit` from truncating the WAL so the torn records are kept for crash recovery
 			state = WALCommitState::FLUSHED;
