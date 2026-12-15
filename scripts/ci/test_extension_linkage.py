@@ -104,6 +104,7 @@ class ExtensionLinkageTest(unittest.TestCase):
         force_assert=None,
         force_debug=False,
         thread_sanitizer=False,
+        cmake_args=(),
     ):
         if force_assert is None:
             force_assert = sanitized
@@ -151,6 +152,7 @@ class ExtensionLinkageTest(unittest.TestCase):
                     f"-DENABLE_THREAD_SANITIZER={int(thread_sanitizer)}",
                     "-DENABLE_UBSAN=OFF",
                     *extra_flags,
+                    *cmake_args,
                 ],
                 capture_output=True,
                 text=True,
@@ -309,6 +311,10 @@ class ExtensionLinkageTest(unittest.TestCase):
     @unittest.skipIf(sys.platform == "win32", "Windows uses a static shell")
     def test_thread_sanitizer_keeps_static_shell(self):
         self.check_linkage(False, sanitized=True, thread_sanitizer=True)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "the libatomic probes only run on Linux")
+    def test_unrelated_probe_failure_does_not_link_libatomic(self):
+        self.check_linkage(False, cmake_args=["-DCMAKE_REQUIRED_LINK_OPTIONS=-Wl,--no-such-linker-option"])
 
 
 if __name__ == "__main__":
