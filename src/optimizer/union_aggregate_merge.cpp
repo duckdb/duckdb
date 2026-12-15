@@ -2,6 +2,8 @@
 
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
 #include "duckdb/common/in_clause.hpp"
+#include "duckdb/common/types/hugeint.hpp"
+#include "duckdb/common/types/uhugeint.hpp"
 #include "duckdb/common/unordered_map.hpp"
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/common/value_operations/value_operations.hpp"
@@ -819,6 +821,75 @@ private:
 		double merged_tasks = 0;
 	};
 
+	//! Whether the row groups of a column of this type have numeric statistics whose bounds are read as numbers
+	//! (NumericBounds). Decimals wider than 38 digits are stored as BIGNUM, with statistics of their own
+	static bool HasNumericBounds(const LogicalType &type) {
+		return BaseStatistics::GetStatsType(type) == StatisticsType::NUMERIC_STATS &&
+		       type.InternalType() != PhysicalType::INTERVAL;
+	}
+
+	//! The bounds of numeric statistics as numbers, through the physical type, as dates and timestamps are integers
+	//! as well. False where the statistics have no bounds
+	static bool NumericBounds(const BaseStatistics &stats, double &min, double &max) {
+		if (!NumericStats::HasMinMax(stats)) {
+			return false;
+		}
+		switch (stats.GetType().InternalType()) {
+		case PhysicalType::BOOL:
+			min = NumericStats::GetMin<bool>(stats);
+			max = NumericStats::GetMax<bool>(stats);
+			return true;
+		case PhysicalType::INT8:
+			min = NumericStats::GetMin<int8_t>(stats);
+			max = NumericStats::GetMax<int8_t>(stats);
+			return true;
+		case PhysicalType::INT16:
+			min = NumericStats::GetMin<int16_t>(stats);
+			max = NumericStats::GetMax<int16_t>(stats);
+			return true;
+		case PhysicalType::INT32:
+			min = NumericStats::GetMin<int32_t>(stats);
+			max = NumericStats::GetMax<int32_t>(stats);
+			return true;
+		case PhysicalType::INT64:
+			min = double(NumericStats::GetMin<int64_t>(stats));
+			max = double(NumericStats::GetMax<int64_t>(stats));
+			return true;
+		case PhysicalType::UINT8:
+			min = NumericStats::GetMin<uint8_t>(stats);
+			max = NumericStats::GetMax<uint8_t>(stats);
+			return true;
+		case PhysicalType::UINT16:
+			min = NumericStats::GetMin<uint16_t>(stats);
+			max = NumericStats::GetMax<uint16_t>(stats);
+			return true;
+		case PhysicalType::UINT32:
+			min = NumericStats::GetMin<uint32_t>(stats);
+			max = NumericStats::GetMax<uint32_t>(stats);
+			return true;
+		case PhysicalType::UINT64:
+			min = double(NumericStats::GetMin<uint64_t>(stats));
+			max = double(NumericStats::GetMax<uint64_t>(stats));
+			return true;
+		case PhysicalType::INT128:
+			return Hugeint::TryCast(NumericStats::GetMin<hugeint_t>(stats), min) &&
+			       Hugeint::TryCast(NumericStats::GetMax<hugeint_t>(stats), max);
+		case PhysicalType::UINT128:
+			return Uhugeint::TryCast(NumericStats::GetMin<uhugeint_t>(stats), min) &&
+			       Uhugeint::TryCast(NumericStats::GetMax<uhugeint_t>(stats), max);
+		case PhysicalType::FLOAT:
+			min = NumericStats::GetMin<float>(stats);
+			max = NumericStats::GetMax<float>(stats);
+			return true;
+		case PhysicalType::DOUBLE:
+			min = NumericStats::GetMin<double>(stats);
+			max = NumericStats::GetMax<double>(stats);
+			return true;
+		default:
+			return false;
+		}
+	}
+
 	//! The shares of the rows of a scan, and the row groups, that the branches together and the merged plan read
 	//! where the scan is joined to the varying scan on column. The hash join builds on the varying side, the smaller
 	//! one, and the scan skips the row groups whose bounds of the column lie outside of the keys of the build side
@@ -827,7 +898,7 @@ private:
 	//! branches, anywhere in the domain of the column, so a row group is read with the probability that its bounds
 	//! and such a range meet. The merged plan builds on the rows of all branches. Where the scan is not clustered by
 	//! the column the bounds of its row groups span the domain and every branch reads them all. False where the row
-	//! groups are not known or the varying side is not the smaller one
+	//! groups are not known, the column has no numeric statistics or the varying side is not the smaller one
 	bool JoinedScanShares(LogicalGet &get, ProjectionIndex column, double varying_rows, double branch_share,
 	                      double branch_count, double &branch_rows, double &merged_rows, double &branch_tasks,
 	                      double &merged_tasks) {
@@ -843,7 +914,7 @@ private:
 			return false;
 		}
 		const auto type = get.GetColumnType(column_id);
-		if (!type.IsNumeric() || varying_rows > double(get.EstimateCardinality(context))) {
+		if (!HasNumericBounds(type) || varying_rows > double(get.EstimateCardinality(context))) {
 			return false;
 		}
 		auto &storage = table->Cast<DuckTableEntry>().GetStorage();
@@ -871,14 +942,14 @@ private:
 			if (partition.partition_row_group) {
 				statistics = partition.partition_row_group->GetColumnStatistics(storage_index);
 			}
+			double min;
+			double max;
 			if (!statistics || !statistics->GetType().EqualsIncludingCollation(type) ||
-			    !NumericStats::HasMinMax(*statistics)) {
+			    !NumericBounds(*statistics, min, max)) {
 				// read by every branch
 				bounds.emplace_back(0, std::numeric_limits<double>::infinity());
 				continue;
 			}
-			const auto min = NumericStats::Min(*statistics).GetValue<double>();
-			const auto max = NumericStats::Max(*statistics).GetValue<double>();
 			domain_min = domain_known ? MinValue(domain_min, min) : min;
 			domain_max = domain_known ? MaxValue(domain_max, max) : max;
 			domain_known = true;
@@ -888,7 +959,7 @@ private:
 			return false;
 		}
 		// a key is a point of the domain for a fractional column, one of its values for an integral one
-		const auto point = type.IsIntegral() ? 1 : 0;
+		const auto point = TypeIsIntegral(type.InternalType()) ? 1 : 0;
 		const auto domain = domain_max - domain_min + point;
 		const auto merged_share = MinValue<double>(1, branch_share * branch_count);
 		branch_rows = 0;

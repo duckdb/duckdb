@@ -63,8 +63,45 @@ CREATE TABLE cl.fact AS SELECT (i // 1024)::INTEGER AS fk, (i % 100)::BIGINT AS 
 statement ok
 CREATE TABLE cl.shuffled AS SELECT (hash(i) % 64)::INTEGER AS fk, (i % 100)::BIGINT AS amount FROM range(65536) r(i);
 
+# the same join on dates and on timestamps
+statement ok
+CREATE TABLE cl.dim_date AS SELECT DATE '2000-01-01' + i::INTEGER AS id, (i // 16)::INTEGER AS grp FROM range(64) r(i);
+
+statement ok
+CREATE TABLE cl.fact_date AS SELECT DATE '2000-01-01' + (i // 1024)::INTEGER AS fk, (i % 100)::BIGINT AS amount FROM range(65536) r(i);
+
+statement ok
+CREATE TABLE cl.dim_ts AS SELECT TIMESTAMP '2000-01-01' + to_hours(i) AS id, (i // 16)::INTEGER AS grp FROM range(64) r(i);
+
+statement ok
+CREATE TABLE cl.fact_ts AS SELECT TIMESTAMP '2000-01-01' + to_hours(i // 1024) AS fk, (i % 100)::BIGINT AS amount FROM range(65536) r(i);
+
 statement ok
 CHECKPOINT cl;
+
+# decimals wider than 38 digits are stored as BIGNUM, without numeric statistics of their row groups
+statement ok
+ATTACH '{TEST_DIR}/union_aggregate_merge_wide.db' AS wd (ROW_GROUP_SIZE 2048, STORAGE_VERSION 'latest');
+
+statement ok
+CREATE TABLE wd.wide_dim AS SELECT i::DECIMAL(40,0) AS id, i::INTEGER AS bucket FROM range(12) r(i);
+
+statement ok
+CREATE TABLE wd.wide_fact AS SELECT (i % 12)::DECIMAL(40,0) AS fk FROM range(1200) r(i);
+
+statement ok
+CREATE TABLE wd.scaled_dim AS SELECT i::DECIMAL(38,10) * 1.5 AS id, i::INTEGER AS bucket FROM range(12) r(i);
+
+statement ok
+CREATE TABLE wd.scaled_fact AS SELECT (i % 12)::DECIMAL(38,10) * 1.5 AS fk FROM range(1200) r(i);
+
+statement ok
+CHECKPOINT wd;
+
+query I
+SELECT typeof(id) FROM wd.scaled_dim LIMIT 1;
+----
+DECIMAL(40,11)
 
 foreach threads 1 4
 
@@ -948,6 +985,34 @@ SELECT 0 AS g, sum(f.amount), count(*) FROM cl.shuffled f JOIN cl.dim d ON f.fk 
 1	805019	16437
 2	810936	16383
 3	816049	16461
+
+query III
+SELECT 0 AS g, sum(f.amount), count(*) FROM cl.fact_date f JOIN cl.dim_date d ON f.fk = d.id WHERE d.grp = 0 UNION ALL SELECT 1, sum(f.amount), count(*) FROM cl.fact_date f JOIN cl.dim_date d ON f.fk = d.id WHERE d.grp = 1 UNION ALL SELECT 2, sum(f.amount), count(*) FROM cl.fact_date f JOIN cl.dim_date d ON f.fk = d.id WHERE d.grp = 2 UNION ALL SELECT 3, sum(f.amount), count(*) FROM cl.fact_date f JOIN cl.dim_date d ON f.fk = d.id WHERE d.grp = 3;
+----
+0	810336	16384
+1	810592	16384
+2	810848	16384
+3	811104	16384
+
+query III
+SELECT 0 AS g, sum(f.amount), count(*) FROM cl.fact_ts f JOIN cl.dim_ts d ON f.fk = d.id WHERE d.grp = 0 UNION ALL SELECT 1, sum(f.amount), count(*) FROM cl.fact_ts f JOIN cl.dim_ts d ON f.fk = d.id WHERE d.grp = 1 UNION ALL SELECT 2, sum(f.amount), count(*) FROM cl.fact_ts f JOIN cl.dim_ts d ON f.fk = d.id WHERE d.grp = 2 UNION ALL SELECT 3, sum(f.amount), count(*) FROM cl.fact_ts f JOIN cl.dim_ts d ON f.fk = d.id WHERE d.grp = 3;
+----
+0	810336	16384
+1	810592	16384
+2	810848	16384
+3	811104	16384
+
+query I
+SELECT count(*) FROM wd.wide_fact JOIN wd.wide_dim ON wide_fact.fk = wide_dim.id WHERE wide_dim.bucket = 1 UNION ALL SELECT count(*) FROM wd.wide_fact JOIN wd.wide_dim ON wide_fact.fk = wide_dim.id WHERE wide_dim.bucket = 2;
+----
+100
+100
+
+query I
+SELECT count(*) FROM wd.scaled_fact JOIN wd.scaled_dim ON scaled_fact.fk = scaled_dim.id WHERE scaled_dim.bucket = 1 UNION ALL SELECT count(*) FROM wd.scaled_fact JOIN wd.scaled_dim ON scaled_fact.fk = scaled_dim.id WHERE scaled_dim.bucket = 2;
+----
+100
+100
 
 endloop
 

@@ -843,6 +843,71 @@ EXPLAIN SELECT 0 AS g, sum(f.amount), count(*) FROM cl.shuffled f JOIN cl.dim d 
 ----
 physical_plan	<!REGEX>:.*Union.*
 
+# the keys of the join can be dates or timestamps, whose zonemaps are read as numbers as well, or decimals of at
+# most 38 digits
+statement ok
+CREATE TABLE cl.dim_date AS SELECT DATE '2000-01-01' + i::INTEGER AS id, (i // 16)::INTEGER AS grp FROM range(64) r(i);
+
+statement ok
+CREATE TABLE cl.fact_date AS SELECT DATE '2000-01-01' + (i // 1024)::INTEGER AS fk, (i % 100)::BIGINT AS amount FROM range(65536) r(i);
+
+statement ok
+CREATE TABLE cl.shuffled_date AS SELECT DATE '2000-01-01' + (hash(i) % 64)::INTEGER AS fk, (i % 100)::BIGINT AS amount FROM range(65536) r(i);
+
+statement ok
+CREATE TABLE cl.dim_ts AS SELECT TIMESTAMP '2000-01-01' + to_hours(i) AS id, (i // 16)::INTEGER AS grp FROM range(64) r(i);
+
+statement ok
+CREATE TABLE cl.fact_ts AS SELECT TIMESTAMP '2000-01-01' + to_hours(i // 1024) AS fk, (i % 100)::BIGINT AS amount FROM range(65536) r(i);
+
+statement ok
+CREATE TABLE cl.dim_dec AS SELECT i::DECIMAL(38,0) AS id, (i // 16)::INTEGER AS grp FROM range(64) r(i);
+
+statement ok
+CREATE TABLE cl.fact_dec AS SELECT (i // 1024)::DECIMAL(38,0) AS fk, (i % 100)::BIGINT AS amount FROM range(65536) r(i);
+
+statement ok
+CHECKPOINT cl;
+
+# decimals wider than 38 digits are stored as BIGNUM, whose row groups have no numeric statistics, so every branch
+# counts as reading the whole table
+statement ok
+ATTACH '{TEST_DIR}/union_aggregate_merge_wide_plan.db' AS wd (ROW_GROUP_SIZE 2048, STORAGE_VERSION 'latest');
+
+statement ok
+CREATE TABLE wd.dim_wide AS SELECT i::DECIMAL(40,0) AS id, (i // 16)::INTEGER AS grp FROM range(64) r(i);
+
+statement ok
+CREATE TABLE wd.fact_wide AS SELECT (i // 1024)::DECIMAL(40,0) AS fk, (i % 100)::BIGINT AS amount FROM range(65536) r(i);
+
+statement ok
+CHECKPOINT wd;
+
+query II
+EXPLAIN SELECT 0 AS g, sum(f.amount), count(*) FROM cl.fact_date f JOIN cl.dim_date d ON f.fk = d.id WHERE d.grp = 0 UNION ALL SELECT 1, sum(f.amount), count(*) FROM cl.fact_date f JOIN cl.dim_date d ON f.fk = d.id WHERE d.grp = 1 UNION ALL SELECT 2, sum(f.amount), count(*) FROM cl.fact_date f JOIN cl.dim_date d ON f.fk = d.id WHERE d.grp = 2 UNION ALL SELECT 3, sum(f.amount), count(*) FROM cl.fact_date f JOIN cl.dim_date d ON f.fk = d.id WHERE d.grp = 3;
+----
+physical_plan	<REGEX>:.*Union.*
+
+query II
+EXPLAIN SELECT 0 AS g, sum(f.amount), count(*) FROM cl.shuffled_date f JOIN cl.dim_date d ON f.fk = d.id WHERE d.grp = 0 UNION ALL SELECT 1, sum(f.amount), count(*) FROM cl.shuffled_date f JOIN cl.dim_date d ON f.fk = d.id WHERE d.grp = 1 UNION ALL SELECT 2, sum(f.amount), count(*) FROM cl.shuffled_date f JOIN cl.dim_date d ON f.fk = d.id WHERE d.grp = 2 UNION ALL SELECT 3, sum(f.amount), count(*) FROM cl.shuffled_date f JOIN cl.dim_date d ON f.fk = d.id WHERE d.grp = 3;
+----
+physical_plan	<!REGEX>:.*Union.*
+
+query II
+EXPLAIN SELECT 0 AS g, sum(f.amount), count(*) FROM cl.fact_ts f JOIN cl.dim_ts d ON f.fk = d.id WHERE d.grp = 0 UNION ALL SELECT 1, sum(f.amount), count(*) FROM cl.fact_ts f JOIN cl.dim_ts d ON f.fk = d.id WHERE d.grp = 1 UNION ALL SELECT 2, sum(f.amount), count(*) FROM cl.fact_ts f JOIN cl.dim_ts d ON f.fk = d.id WHERE d.grp = 2 UNION ALL SELECT 3, sum(f.amount), count(*) FROM cl.fact_ts f JOIN cl.dim_ts d ON f.fk = d.id WHERE d.grp = 3;
+----
+physical_plan	<REGEX>:.*Union.*
+
+query II
+EXPLAIN SELECT 0 AS g, sum(f.amount), count(*) FROM cl.fact_dec f JOIN cl.dim_dec d ON f.fk = d.id WHERE d.grp = 0 UNION ALL SELECT 1, sum(f.amount), count(*) FROM cl.fact_dec f JOIN cl.dim_dec d ON f.fk = d.id WHERE d.grp = 1 UNION ALL SELECT 2, sum(f.amount), count(*) FROM cl.fact_dec f JOIN cl.dim_dec d ON f.fk = d.id WHERE d.grp = 2 UNION ALL SELECT 3, sum(f.amount), count(*) FROM cl.fact_dec f JOIN cl.dim_dec d ON f.fk = d.id WHERE d.grp = 3;
+----
+physical_plan	<REGEX>:.*Union.*
+
+query II
+EXPLAIN SELECT 0 AS g, sum(f.amount), count(*) FROM wd.fact_wide f JOIN wd.dim_wide d ON f.fk = d.id WHERE d.grp = 0 UNION ALL SELECT 1, sum(f.amount), count(*) FROM wd.fact_wide f JOIN wd.dim_wide d ON f.fk = d.id WHERE d.grp = 1 UNION ALL SELECT 2, sum(f.amount), count(*) FROM wd.fact_wide f JOIN wd.dim_wide d ON f.fk = d.id WHERE d.grp = 2 UNION ALL SELECT 3, sum(f.amount), count(*) FROM wd.fact_wide f JOIN wd.dim_wide d ON f.fk = d.id WHERE d.grp = 3;
+----
+physical_plan	<!REGEX>:.*Union.*
+
 # the rule can be disabled
 statement ok
 SET disabled_optimizers = 'union_aggregate_merge';
