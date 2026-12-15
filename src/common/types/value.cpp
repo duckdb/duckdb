@@ -46,7 +46,12 @@ namespace duckdb {
 //===--------------------------------------------------------------------===//
 // Extra Value Info
 //===--------------------------------------------------------------------===//
-enum class ExtraValueInfoType : uint8_t { INVALID_TYPE_INFO = 0, STRING_VALUE_INFO = 1, NESTED_VALUE_INFO = 2 };
+enum class ExtraValueInfoType : uint8_t {
+	INVALID_TYPE_INFO = 0,
+	STRING_VALUE_INFO = 1,
+	NESTED_VALUE_INFO = 2,
+	TYPE_VALUE_INFO = 3
+};
 
 struct ExtraValueInfo {
 	explicit ExtraValueInfo(ExtraValueInfoType type) : type(type) {
@@ -128,6 +133,29 @@ protected:
 
 	vector<Value> values;
 };
+//===--------------------------------------------------------------------===//
+// Type Value Info
+//===--------------------------------------------------------------------===//
+struct TypeValueInfo : public ExtraValueInfo {
+	static constexpr const ExtraValueInfoType TYPE = ExtraValueInfoType::TYPE_VALUE_INFO;
+
+public:
+	explicit TypeValueInfo(LogicalType type_p)
+	    : ExtraValueInfo(ExtraValueInfoType::TYPE_VALUE_INFO), type(std::move(type_p)) {
+	}
+
+	const LogicalType &GetType() {
+		return type;
+	}
+
+protected:
+	bool EqualsInternal(ExtraValueInfo *other_p) const override {
+		return other_p->Get<TypeValueInfo>().type.EqualsIncludingCollation(type);
+	}
+
+	LogicalType type;
+};
+
 //===--------------------------------------------------------------------===//
 // Value
 //===--------------------------------------------------------------------===//
@@ -1016,24 +1044,16 @@ Value Value::GEOGRAPHY(const_data_ptr_t data, idx_t len) {
 }
 
 Value Value::TYPE(const LogicalType &type) {
-	MemoryStream stream;
-	SerializationOptions options;
-	options.storage_compatibility = StorageCompatibility::Latest();
-	BinarySerializer::Serialize(type, stream, options);
-	auto data_ptr = const_char_ptr_cast(stream.GetData());
-	auto data_len = stream.GetPosition();
-
 	Value result(LogicalType::TYPE());
 	result.is_null = false;
-	result.value_info_ = make_shared_ptr<StringValueInfo>(string(data_ptr, data_len));
+	result.value_info_ = make_shared_ptr<TypeValueInfo>(type);
 	return result;
 }
 
 Value Value::TYPE(const string_t &serialized_type) {
-	Value result(LogicalType::TYPE());
-	result.is_null = false;
-	result.value_info_ = make_shared_ptr<StringValueInfo>(serialized_type.GetString());
-	return result;
+	MemoryStream stream(data_ptr_cast(serialized_type.GetDataWriteable()), serialized_type.GetSize());
+	BinaryDeserializer deserializer(stream);
+	return Value::TYPE(LogicalType::Deserialize(deserializer));
 }
 
 Value Value::BLOB(const string &data) {
@@ -1634,6 +1654,9 @@ uhugeint_t Value::GetValueUnsafe() const {
 
 template <>
 string Value::GetValueUnsafe() const {
+	if (type_.id() == LogicalTypeId::TYPE) {
+		return TypeValue::GetSerialized(*this);
+	}
 	return StringValue::Get(*this);
 }
 
@@ -1980,6 +2003,9 @@ const string &StringValue::Get(const Value &value) {
 	}
 	D_ASSERT(value.type().InternalType() == PhysicalType::VARCHAR);
 	D_ASSERT(value.value_info_);
+	if (value.type().id() == LogicalTypeId::TYPE) {
+		throw InternalException("Calling StringValue::Get on a TYPE value, it holds a type and not its bytes");
+	}
 	return value.value_info_->Get<StringValueInfo>().GetString();
 }
 
@@ -1989,11 +2015,20 @@ LogicalType TypeValue::GetType(const Value &value) {
 	}
 	D_ASSERT(value.type().id() == LogicalTypeId::TYPE);
 	D_ASSERT(value.value_info_);
-	auto &type_str = value.value_info_->Get<StringValueInfo>().GetString();
-	auto str = string_t(type_str);
-	MemoryStream stream(data_ptr_cast(str.GetDataWriteable()), str.GetSize());
-	BinaryDeserializer deserializer(stream);
-	return LogicalType::Deserialize(deserializer);
+	return value.value_info_->Get<TypeValueInfo>().GetType();
+}
+
+string TypeValue::GetSerialized(const Value &value) {
+	if (value.is_null) {
+		throw InternalException("Calling TypeValue::GetSerialized on a NULL value");
+	}
+	D_ASSERT(value.type().id() == LogicalTypeId::TYPE);
+	D_ASSERT(value.value_info_);
+	MemoryStream stream;
+	SerializationOptions options;
+	options.storage_compatibility = StorageCompatibility::Latest();
+	BinarySerializer::Serialize(value.value_info_->Get<TypeValueInfo>().GetType(), stream, options);
+	return string(const_char_ptr_cast(stream.GetData()), stream.GetPosition());
 }
 
 date_t DateValue::Get(const Value &value) {
@@ -2182,7 +2217,7 @@ optional<Value> Value::TryCastAs(CastFunctionSet &set, GetCastFunctionInput &get
 		return Copy();
 	}
 	Vector input(*this, count_t(1));
-	Vector result(target_type);
+	Vector result(target_type, 1);
 	// always pass an error string - VectorOperations::TryCast throws instead of returning false without one
 	string local_error;
 	if (!VectorOperations::TryCast(set, get_input, input, result, 1, error_message ? error_message : &local_error,

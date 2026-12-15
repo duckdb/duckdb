@@ -350,11 +350,7 @@ unique_ptr<ExpressionFilter> LogicalGet::BindPushdownExpression(ClientContext &c
 }
 
 bool LogicalGet::CanReorderFilters() const {
-	bool reorder = true;
-	table_filters.VisitFilters([&](const TableFilter &filter, array_ptr<const ProjectionIndex>) {
-		reorder &= filter.Cast<ExpressionFilter>().CanReorder();
-	});
-	return reorder;
+	return table_filters.CanReorder();
 }
 
 column_t LogicalGet::GetAnyColumn() const {

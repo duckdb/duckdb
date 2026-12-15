@@ -373,6 +373,7 @@ ResultModifier:
   by_value: true
   rules:
     - LimitOffset
+    - LimitByClause
     - OffsetLimitClause
     - LimitOffsetClause
     - OffsetFetchClause
@@ -672,6 +673,7 @@ ExpressionList:
     - ReturningClause
     - WindowPartition
     - DistinctOnTargets
+    - LimitByTargets
     - ValuesExpressions
     - MapStructExpression
     - MapStructField

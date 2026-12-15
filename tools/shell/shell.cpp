@@ -663,7 +663,6 @@ static int hexDigitValue(char c) {
 ** Interpret zArg as an integer value, possibly with suffixes.
 */
 int64_t ShellState::StringToInt(const string &arg) {
-	int64_t v = 0;
 	static const struct {
 		const char *zSuffix;
 		int iMult;
@@ -681,26 +680,39 @@ int64_t ShellState::StringToInt(const string &arg) {
 	} else if (zArg[0] == '+') {
 		zArg++;
 	}
+	// the magnitude, which also holds that of the minimum of int64_t
+	uint64_t magnitude = 0;
+	const uint64_t limit =
+	    isNeg ? uint64_t(duckdb::NumericLimits<int64_t>::Maximum()) + 1 : duckdb::NumericLimits<int64_t>::Maximum();
+	auto append_digit = [&](uint64_t base, uint64_t digit) {
+		if (magnitude > (limit - digit) / base) {
+			throw duckdb::InvalidInputException("The number \"%s\" is out of range", arg);
+		}
+		magnitude = magnitude * base + digit;
+	};
 	if (zArg[0] == '0' && zArg[1] == 'x') {
 		int x;
 		zArg += 2;
 		while ((x = hexDigitValue(zArg[0])) >= 0) {
-			v = (v << 4) + x;
+			append_digit(16, uint64_t(x));
 			zArg++;
 		}
 	} else {
 		while (IsDigit(zArg[0])) {
-			v = v * 10 + zArg[0] - '0';
+			append_digit(10, uint64_t(zArg[0] - '0'));
 			zArg++;
 		}
 	}
 	for (i = 0; i < ArraySize(aMult); i++) {
 		if (StringUtil::CIEquals(aMult[i].zSuffix, zArg)) {
-			v *= aMult[i].iMult;
+			append_digit(uint64_t(aMult[i].iMult), 0);
 			break;
 		}
 	}
-	return isNeg ? -v : v;
+	if (isNeg) {
+		return magnitude == limit ? duckdb::NumericLimits<int64_t>::Minimum() : -int64_t(magnitude);
+	}
+	return int64_t(magnitude);
 }
 
 string ShellState::ModeToString(RenderMode mode) {
@@ -2791,6 +2803,7 @@ MetadataResult ShellState::ToggleTimer(ShellState &state, const vector<string> &
 	if (args.size() < 2 || args.size() > 3) {
 		return MetadataResult::PRINT_USAGE;
 	}
+	auto enable_timer = state.StringToBool(args[1]);
 	if (args.size() == 3) {
 		auto digits = ShellState::StringToInt(args[2]);
 		if (digits < 0 || digits > 9) {
@@ -2799,7 +2812,7 @@ MetadataResult ShellState::ToggleTimer(ShellState &state, const vector<string> &
 		}
 		timerDigits = static_cast<int>(digits);
 	}
-	enableTimer = state.StringToBool(args[1]);
+	enableTimer = enable_timer;
 	if (enableTimer && !HAS_TIMER) {
 		state.PrintF(PrintOutput::STDERR, "Error: timer not available on this system.\n");
 		enableTimer = false;
@@ -3710,7 +3723,9 @@ void ShellState::DetectDarkLightMode() {
 		return;
 	}
 	if (!stdout_is_console) {
-		// not printing to console - don't auto-detect
+		// not printing to console - don't auto-detect, messages on the console use the mixed palette
+		highlight_mode = HighlightMode::MIXED_MODE;
+		highlight.ToggleMode(HighlightMode::MIXED_MODE);
 		return;
 	}
 	// detect terminal colors
@@ -3725,6 +3740,7 @@ void ShellState::DetectDarkLightMode() {
 		highlight.ToggleMode(HighlightMode::LIGHT_MODE);
 	} else {
 		highlight_mode = HighlightMode::MIXED_MODE;
+		highlight.ToggleMode(HighlightMode::MIXED_MODE);
 	}
 #endif
 }

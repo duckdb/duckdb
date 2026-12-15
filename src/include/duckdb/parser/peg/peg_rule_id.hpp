@@ -1158,6 +1158,8 @@ enum class PEGRuleId : uint32_t {
 	OrderByExpressionList,
 	OrderByAll,
 	LimitClause,
+	LimitByClause,
+	LimitByTargets,
 	OffsetClause,
 	OffsetValue,
 	RowOrRows,

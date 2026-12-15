@@ -574,6 +574,9 @@ SchemaCatalogEntry &Binder::BindCreateFunctionInfo(CreateInfo &info) {
 	vector_of_logical_type_set_t type_overloads;
 	auto &base = info.Cast<CreateMacroInfo>();
 	CheckMacroStorageVersion(catalog, base);
+	if (attached.HasStorageManager()) {
+		attached.GetStorageManager().CheckLimitByIsSupported(base);
+	}
 	LegacyCase::Normalize(catalog, base);
 	for (auto &function : base.macros) {
 		if (!store_types) {
@@ -807,6 +810,7 @@ SchemaCatalogEntry &Binder::BindCreateTriggerInfo(CreateTriggerInfo &create_trig
 			if (!storage_manager.InMemory()) {
 				storage_manager.CheckQueryScopedMacrosAreSupported(*create_trigger_info.trigger_action);
 			}
+			storage_manager.CheckLimitByIsSupported(create_trigger_info);
 			stored_in = storage_manager;
 		}
 	}
@@ -1022,6 +1026,7 @@ BoundStatement Binder::Bind(CreateStatement &stmt) {
 				if (!attached.GetStorageManager().InMemory()) {
 					attached.GetStorageManager().CheckQueryScopedMacrosAreSupported(*base.query->node);
 				}
+				attached.GetStorageManager().CheckLimitByIsSupported(base);
 			}
 		}
 		BindCreateViewInfo(schema.ParentCatalog(), base);
