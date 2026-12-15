@@ -208,7 +208,7 @@ void ART::AddFilterStrategies(IndexType &index_type) {
 
 struct ComparisonCondition {
 	ARTStrategy strategy;
-	Value constant;
+	reference<const Value> constant;
 };
 
 //! Check if a value qualifies against all extracted comparison conditions.
@@ -217,19 +217,19 @@ static bool ValueQualifies(const Value &value, const vector<ComparisonCondition>
 		bool passes;
 		switch (comp.strategy) {
 		case ARTStrategy::NOT_EQUAL:
-			passes = ValueOperations::NotEquals(value, comp.constant);
+			passes = ValueOperations::NotEquals(value, comp.constant.get());
 			break;
 		case ARTStrategy::GREATER:
-			passes = ValueOperations::GreaterThan(value, comp.constant);
+			passes = ValueOperations::GreaterThan(value, comp.constant.get());
 			break;
 		case ARTStrategy::GREATER_EQUAL:
-			passes = ValueOperations::GreaterThanEquals(value, comp.constant);
+			passes = ValueOperations::GreaterThanEquals(value, comp.constant.get());
 			break;
 		case ARTStrategy::LESS:
-			passes = ValueOperations::LessThan(value, comp.constant);
+			passes = ValueOperations::LessThan(value, comp.constant.get());
 			break;
 		case ARTStrategy::LESS_EQUAL:
-			passes = ValueOperations::LessThanEquals(value, comp.constant);
+			passes = ValueOperations::LessThanEquals(value, comp.constant.get());
 			break;
 		default:
 			continue;
@@ -261,6 +261,53 @@ static bool HasVariantKey(const vector<LogicalType> &logical_types) {
 }
 
 enum class ColumnPredicateKind : uint8_t { NONE, EMPTY, VALUES, RANGE };
+
+static ColumnPredicateKind ExtractInListValues(const vector<reference<const vector<Value>>> &in_lists,
+                                               const vector<ComparisonCondition> &comparisons, const idx_t max_values,
+                                               vector<Value> &values) {
+	idx_t smallest_idx = 0;
+	for (idx_t i = 1; i < in_lists.size(); i++) {
+		if (in_lists[i].get().size() < in_lists[smallest_idx].get().size()) {
+			smallest_idx = i;
+		}
+	}
+	value_set_t in_values;
+	for (const auto &element : in_lists[smallest_idx].get()) {
+		if (element.IsNull() || !ValueQualifies(element, comparisons)) {
+			continue;
+		}
+		in_values.insert(element);
+		if (in_lists.size() == 1 && in_values.size() > max_values) {
+			return ColumnPredicateKind::NONE;
+		}
+	}
+	if (in_values.empty()) {
+		return ColumnPredicateKind::EMPTY;
+	}
+	for (idx_t i = 0; i < in_lists.size(); i++) {
+		if (i == smallest_idx) {
+			continue;
+		}
+		value_set_t intersection;
+		for (const auto &element : in_lists[i].get()) {
+			if (!element.IsNull() && in_values.find(element) != in_values.end()) {
+				intersection.insert(element);
+			}
+		}
+		in_values = std::move(intersection);
+		if (in_values.empty()) {
+			return ColumnPredicateKind::EMPTY;
+		}
+	}
+	if (in_values.size() > max_values) {
+		return ColumnPredicateKind::NONE;
+	}
+	values.reserve(in_values.size());
+	for (const auto &value : in_values) {
+		values.push_back(value);
+	}
+	return ColumnPredicateKind::VALUES;
+}
 
 static ColumnPredicateKind ExtractColumnPredicate(const vector<IndexScanKey> &scan_keys, const idx_t col_idx,
                                                   const LogicalType &key_type, const idx_t max_values,
@@ -341,72 +388,25 @@ static ColumnPredicateKind ExtractColumnPredicate(const vector<IndexScanKey> &sc
 		return ColumnPredicateKind::VALUES;
 	}
 	if (!in_lists.empty()) {
-		value_set_t in_values;
-		if (in_lists.size() == 1) {
-			for (const auto &element : in_lists[0].get()) {
-				if (element.IsNull() || !ValueQualifies(element, comparisons)) {
-					continue;
-				}
-				if (in_values.insert(element).second) {
-					values.push_back(element);
-					if (values.size() > max_values) {
-						break;
-					}
-				}
-			}
-			if (values.empty()) {
-				return ColumnPredicateKind::EMPTY;
-			}
-			if (values.size() <= max_values) {
-				return ColumnPredicateKind::VALUES;
-			}
-			values.clear();
-		} else {
-			idx_t smallest_idx = 0;
-			for (idx_t i = 1; i < in_lists.size(); i++) {
-				if (in_lists[i].get().size() < in_lists[smallest_idx].get().size()) {
-					smallest_idx = i;
-				}
-			}
-			for (const auto &element : in_lists[smallest_idx].get()) {
-				if (!element.IsNull() && ValueQualifies(element, comparisons)) {
-					in_values.insert(element);
-				}
-			}
-			if (in_values.empty()) {
-				return ColumnPredicateKind::EMPTY;
-			}
-			for (idx_t i = 0; i < in_lists.size(); i++) {
-				if (i == smallest_idx) {
-					continue;
-				}
-				value_set_t intersection;
-				for (const auto &element : in_lists[i].get()) {
-					if (!element.IsNull() && in_values.find(element) != in_values.end()) {
-						intersection.insert(element);
-					}
-				}
-				in_values = std::move(intersection);
-				if (in_values.empty()) {
-					return ColumnPredicateKind::EMPTY;
-				}
-			}
-			if (in_values.size() <= max_values) {
-				values.reserve(in_values.size());
-				for (const auto &value : in_values) {
-					values.push_back(value);
-				}
-				return ColumnPredicateKind::VALUES;
-			}
+		const auto in_kind = ExtractInListValues(in_lists, comparisons, max_values, values);
+		if (in_kind != ColumnPredicateKind::NONE) {
+			return in_kind;
 		}
 	}
 	if (!range.HasBounds()) {
 		return ColumnPredicateKind::NONE;
 	}
-	if (!range.lower.IsNull() && !range.upper.IsNull() &&
-	    (ValueOperations::GreaterThan(range.lower, range.upper) ||
-	     (!(range.lower_inclusive && range.upper_inclusive) && ValueOperations::Equals(range.lower, range.upper)))) {
-		return ColumnPredicateKind::EMPTY;
+	if (!range.lower.IsNull() && !range.upper.IsNull()) {
+		if (ValueOperations::GreaterThan(range.lower, range.upper)) {
+			return ColumnPredicateKind::EMPTY;
+		}
+		if (ValueOperations::Equals(range.lower, range.upper)) {
+			if (!range.lower_inclusive || !range.upper_inclusive || !ValueQualifies(range.lower, comparisons)) {
+				return ColumnPredicateKind::EMPTY;
+			}
+			values.push_back(std::move(range.lower));
+			return ColumnPredicateKind::VALUES;
+		}
 	}
 	return ColumnPredicateKind::RANGE;
 }
