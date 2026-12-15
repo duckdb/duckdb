@@ -100,9 +100,11 @@ public:
 	DUCKDB_API idx_t CountCachedBlocks(idx_t location, idx_t nr_bytes);
 	//! Whether the cache can serve all of [location, location + nr_bytes) without a read; false without a cache
 	DUCKDB_API bool IsCached(idx_t location, idx_t nr_bytes);
-	//! The file of 'external_file_cache_directory' for a block of the version of the file this handle reads;
-	//! empty if the block cannot be stored there
-	DUCKDB_API string GetDirectoryBlockPath(idx_t location, idx_t nr_bytes);
+	//! Read through 'external_file_cache_directory': from the blocks stored there, and the rest in one read of
+	//! the file, which is then stored there. Returns false if nothing was read, because the range is not made of
+	//! directory blocks or the file cannot be stored there. Sets from_file if the file was read.
+	DUCKDB_API bool ReadThroughDirectory(Context &context, data_ptr_t buffer, idx_t nr_bytes, idx_t location,
+	                                     bool &from_file);
 	//! The memory limit of the buffer manager that holds the cached blocks
 	DUCKDB_API idx_t GetMaxMemory() const;
 	DUCKDB_API idx_t SeekPosition();

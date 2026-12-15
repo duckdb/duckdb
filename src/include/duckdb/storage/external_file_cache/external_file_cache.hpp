@@ -140,10 +140,12 @@ public:
 	//! dropped, as are blocks below the block allocation size, which would each need their own file.
 	static BufferHandle AllocateCacheBuffer(BufferManager &buffer_manager, const string &path, idx_t nr_bytes);
 
-	//! The file that holds the bytes [location, location + nr_bytes) of the given version of a remote file in
+	//! The size of the blocks in which a remote file is stored in 'external_file_cache_directory'. Reads of the
+	//! file are rounded out to these blocks, so that any read finds the bytes an earlier read stored.
+	idx_t GetDirectoryBlockSize(const string &path) const;
+	//! The file that holds the block with the given index of the given version of a remote file in
 	//! 'external_file_cache_directory'. Empty if the setting is not set or the file has no version to key the block by.
-	string GetDirectoryBlockPath(const string &path, const CacheValidationInfo &info, idx_t location,
-	                             idx_t nr_bytes) const;
+	string GetDirectoryBlockPath(const string &path, const CacheValidationInfo &info, idx_t block_index) const;
 	//! Read a block from the cache directory. Returns false if it is absent, incomplete or damaged.
 	bool TryReadDirectoryBlock(Context &context, const string &block_path, data_ptr_t buffer, idx_t nr_bytes);
 	//! Publish a block to the cache directory for other readers. Never throws: the directory is only an accelerator.

@@ -114,7 +114,16 @@ idx_t ExternalFileCache::GetCacheMinBlockSize(const string &path) const {
 		return 1;
 	}
 	auto &db = buffer_manager.GetDatabase();
-	return Settings::Get<ExternalFileCacheRemoteMinBlockSizeSetting>(db);
+	const idx_t min_block_size = Settings::Get<ExternalFileCacheRemoteMinBlockSizeSetting>(db);
+	if (Settings::Get<ExternalFileCacheDirectorySetting>(db).empty()) {
+		return min_block_size;
+	}
+	return MaxValue(min_block_size, GetDirectoryBlockSize(path));
+}
+
+idx_t ExternalFileCache::GetDirectoryBlockSize(const string &path) const {
+	static constexpr idx_t DIRECTORY_BLOCK_SIZE = 1024ULL * 1024ULL;
+	return MinValue(DIRECTORY_BLOCK_SIZE, GetCacheMaxBlockSize(path));
 }
 
 bool ExternalFileCache::ShouldCacheFile(const string &path) const {
@@ -461,8 +470,8 @@ BufferHandle ExternalFileCache::AllocateCacheBuffer(BufferManager &buffer_manage
 	return buffer_manager.Allocate(MemoryTag::EXTERNAL_FILE_CACHE, nr_bytes, !spill);
 }
 
-string ExternalFileCache::GetDirectoryBlockPath(const string &path, const CacheValidationInfo &info, idx_t location,
-                                                idx_t nr_bytes) const {
+string ExternalFileCache::GetDirectoryBlockPath(const string &path, const CacheValidationInfo &info,
+                                                idx_t block_index) const {
 	auto &db = buffer_manager.GetDatabase();
 	if (!FileSystem::IsRemoteFile(path) || info.IsCacheReuseProhibited()) {
 		return string();
@@ -483,7 +492,8 @@ string ExternalFileCache::GetDirectoryBlockPath(const string &path, const CacheV
 		version = to_string(info.last_modified.value);
 	}
 	string key = path;
-	for (auto &part : {version, to_string(info.file_size), to_string(location), to_string(nr_bytes)}) {
+	for (auto &part :
+	     {version, to_string(info.file_size), to_string(GetDirectoryBlockSize(path)), to_string(block_index)}) {
 		key += '\0';
 		key += part;
 	}

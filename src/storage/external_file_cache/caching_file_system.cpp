@@ -152,24 +152,17 @@ public:
 					const idx_t to_read = MinValue(block->size, file_size - offset);
 					auto buf =
 					    ExternalFileCache::AllocateCacheBuffer(buffer_manager, caching_file_handle.GetPath(), to_read);
-					// a block that this or another process stored in the cache directory is read from there
-					auto &cache = ExternalFileCache::Get(buffer_manager.GetDatabase());
-					const auto directory_block = caching_file_handle.GetDirectoryBlockPath(offset, to_read);
-					const bool in_directory =
-					    !directory_block.empty() &&
-					    cache.TryReadDirectoryBlock(context, directory_block, buf.GetDataMutable(), to_read);
-					if (in_directory) {
-						LogCacheEvent(context, caching_file_handle, ExternalFileCacheLogType::HIT_EVENT, to_read,
-						              offset);
-					} else {
+					// what this or another process stored in the cache directory is read from there
+					bool from_file = true;
+					if (!caching_file_handle.ReadThroughDirectory(context, buf.GetDataMutable(), to_read, offset,
+					                                              from_file)) {
 						caching_file_handle.ReadAndRecord(context, buf.GetDataMutable(), to_read, offset);
-						LogCacheEvent(context, caching_file_handle, ExternalFileCacheLogType::MISS_EVENT, to_read,
-						              offset);
 					}
+					LogCacheEvent(context, caching_file_handle,
+					              from_file ? ExternalFileCacheLogType::MISS_EVENT
+					                        : ExternalFileCacheLogType::HIT_EVENT,
+					              to_read, offset);
 					const bool share_block = !caching_file_handle.IsCacheReuseProhibited();
-					if (share_block && !in_directory && !directory_block.empty()) {
-						cache.WriteDirectoryBlock(context, directory_block, buf.Ptr(), to_read);
-					}
 
 					lk.lock();
 					if (!share_block) {
@@ -846,9 +839,10 @@ bool CachingFileHandle::IsCached(idx_t location, idx_t nr_bytes) {
 	return ExternalFileCache::IsRangeAvailable(*current_cached_file, location, nr_bytes);
 }
 
-string CachingFileHandle::GetDirectoryBlockPath(idx_t location, idx_t nr_bytes) {
+bool CachingFileHandle::ReadThroughDirectory(Context &context, data_ptr_t buffer, idx_t nr_bytes, idx_t location,
+                                             bool &from_file) {
 	if (!IsRemoteFile()) {
-		return string();
+		return false;
 	}
 	CacheValidationInfo info;
 	if (!Validate()) {
@@ -860,7 +854,46 @@ string CachingFileHandle::GetDirectoryBlockPath(idx_t location, idx_t nr_bytes) 
 		annotated_shared_lock<annotated_shared_mutex> guard(file_handle_mutex);
 		info = validation_info;
 	}
-	return external_file_cache.GetDirectoryBlockPath(path.path, info, location, nr_bytes);
+	// cache blocks that were created while the directory was not set need not consist of directory blocks
+	const idx_t block_size = external_file_cache.GetDirectoryBlockSize(path.path);
+	if (location % block_size != 0 || (nr_bytes % block_size != 0 && location + nr_bytes != info.file_size) ||
+	    external_file_cache.GetDirectoryBlockPath(path.path, info, 0).empty()) {
+		return false;
+	}
+	const idx_t block_count = (nr_bytes + block_size - 1) / block_size;
+	auto try_read = [&](idx_t block_idx) {
+		const auto block_path =
+		    external_file_cache.GetDirectoryBlockPath(path.path, info, location / block_size + block_idx);
+		return external_file_cache.TryReadDirectoryBlock(context, block_path, buffer + block_idx * block_size,
+		                                                 MinValue(block_size, nr_bytes - block_idx * block_size));
+	};
+	// the blocks at the start and at the end of the range that are in the directory
+	idx_t first_missing = 0;
+	while (first_missing < block_count && try_read(first_missing)) {
+		first_missing++;
+	}
+	from_file = first_missing < block_count;
+	if (!from_file) {
+		return true;
+	}
+	idx_t end_missing = block_count;
+	while (end_missing > first_missing + 1 && try_read(end_missing - 1)) {
+		end_missing--;
+	}
+	// one read of the file for the blocks in between, which are stored for the next reader
+	const idx_t file_offset = first_missing * block_size;
+	const idx_t file_bytes = MinValue(end_missing * block_size, nr_bytes) - file_offset;
+	ReadAndRecord(context, buffer + file_offset, file_bytes, location + file_offset);
+	if (IsCacheReuseProhibited()) {
+		return true;
+	}
+	for (idx_t block_idx = first_missing; block_idx < end_missing; block_idx++) {
+		const auto block_path =
+		    external_file_cache.GetDirectoryBlockPath(path.path, info, location / block_size + block_idx);
+		external_file_cache.WriteDirectoryBlock(context, block_path, buffer + block_idx * block_size,
+		                                        MinValue(block_size, nr_bytes - block_idx * block_size));
+	}
+	return true;
 }
 
 idx_t CachingFileHandle::GetMaxMemory() const {

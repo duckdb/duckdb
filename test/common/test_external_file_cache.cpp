@@ -2120,4 +2120,38 @@ TEST_CASE("Only versioned remote files are stored in the cache directory", "[ext
 	REQUIRE(ListDirectoryBlocks(directory).size() == 2);
 }
 
+TEST_CASE("Reads of different ranges find the blocks of the cache directory", "[external_file_cache]") {
+	const auto directory = EmptyCacheDirectory("efc_directory_ranges");
+	const idx_t MB = 1024ULL * 1024ULL;
+	const idx_t FILE_SIZE = 5 * MB + 100;
+	const auto content = MakeTestContent(FILE_SIZE);
+	EFCTestFileGuard test_file("test_efc_directory_ranges.bin", content);
+	const auto remote_path = CACHING_TEST_REMOTE_PREFIX + test_file.GetPath();
+	// every read below is a new instance with an empty cache in memory, at the default block size
+	auto read = [&](idx_t offset, idx_t size) {
+		DirectoryCacheInstance instance(directory);
+		instance.Run("RESET external_file_cache_remote_max_block_size");
+		// sized by the reader, as the reads of Parquet files are
+		auto handle = instance.cfs.OpenFile(instance.db.instance->GetContext(), MakeValidatingOpenFileInfo(remote_path),
+		                                    ReaderSizedFlags());
+		REQUIRE(ReadFull(*handle, size, offset) == content.substr(offset, size));
+		return instance.fs.TakeReads();
+	};
+	// a read that straddles two directory blocks fetches and stores both
+	REQUIRE(read(MB + MB / 2, MB) == vector<FileRange> {{MB, 2 * MB}});
+	REQUIRE(ListDirectoryBlocks(directory).size() == 2);
+	// reads contained in the stored blocks, at other offsets and lengths, read nothing from the file
+	REQUIRE(read(MB + 10, 100).empty());
+	REQUIRE(read(2 * MB - 1000, 2000).empty());
+	REQUIRE(read(MB, 2 * MB).empty());
+	// a read that overlaps the stored blocks fetches the rest
+	REQUIRE(read(2 * MB + MB / 2, MB + MB / 2 + 10) == vector<FileRange> {{3 * MB, MB}, {4 * MB, MB}});
+	// a read of the whole file fetches what is left at both ends
+	REQUIRE(read(0, FILE_SIZE) == vector<FileRange> {{0, MB}, {5 * MB, 100}});
+	REQUIRE(read(0, FILE_SIZE).empty());
+	// every byte of the file is stored once
+	REQUIRE(ListDirectoryBlocks(directory).size() == 6);
+	REQUIRE(DirectorySize(directory) == FILE_SIZE + 6 * 24);
+}
+
 } // namespace duckdb
