@@ -1,0 +1,26 @@
+diff --git a/src/quack_active_connections.cpp b/src/quack_active_connections.cpp
+--- a/src/quack_active_connections.cpp
++++ b/src/quack_active_connections.cpp
+@@ -1,3 +1,4 @@
+ #include "quack_active_connections.hpp"
++#include "duckdb/function/table_function_input.hpp"
+ #include "duckdb.hpp"
+ #include "duckdb/main/database.hpp"
+diff --git a/src/quack_cancel.cpp b/src/quack_cancel.cpp
+--- a/src/quack_cancel.cpp
++++ b/src/quack_cancel.cpp
+@@ -1,4 +1,5 @@
+ #include "quack_cancel.hpp"
++#include "duckdb/function/table_function_input.hpp"
+ #include "duckdb.hpp"
+ #include "quack_client.hpp"
+ #include "quack_message.hpp"
+diff --git a/src/quack_start_stop.cpp b/src/quack_start_stop.cpp
+--- a/src/quack_start_stop.cpp
++++ b/src/quack_start_stop.cpp
+@@ -1,3 +1,5 @@
+ #include "duckdb/main/database.hpp"
++#include "duckdb/function/table_function_input.hpp"
++#include "duckdb/function/table_function_set.hpp"
+ #include "duckdb/main/client_context.hpp"
+ #include "duckdb/main/client_data.hpp"
