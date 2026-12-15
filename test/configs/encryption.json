@@ -25,7 +25,8 @@
     {
       "reason": "Storing a macro defined in a WITH clause requires storage version v2.1.0 but encrypted databases use an older default storage version",
       "paths": [
-        "test/sql/cte/cte_macro.test"
+        "test/sql/cte/cte_macro.test",
+        "test/sql/cte/cte_macro_isolation.test"
       ]
     },
     {
