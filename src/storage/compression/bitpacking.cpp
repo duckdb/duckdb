@@ -1228,22 +1228,24 @@ void BitpackingSelect(ColumnSegment &segment, ColumnScanState &state, idx_t vect
 			scan_state.LoadGroup(scan_state.GetCurrentGroup().index + 1);
 		}
 	};
-	// decode the rest of the vector at once and gather the rows from the first one on
+	// decode through the last selected row at once and gather the rows from the first one on
 	auto gather_rest = [&](idx_t first) {
 		const idx_t start = pos;
+		// a prefix sum reads every delta before the last selected row anyway
+		pos = sel.get_index(sel_count - 1) + 1;
 		auto scanned = scan_state.GetSelectBuffer(vector_count);
-		BitpackingScanData<T>(scan_state, vector_count - start, scanned, 0);
+		BitpackingScanData<T>(scan_state, pos - start, scanned, 0);
 		for (idx_t k = first; k < sel_count; k++) {
 			const idx_t index = sel.get_index(k);
-			D_ASSERT(index >= start && index < vector_count);
+			D_ASSERT(index >= start && index < pos);
 			result_data[k] = scanned[index - start];
 		}
+		i = sel_count;
 	};
 	load_group();
 	if (scan_state.HasCurrentGroup()) {
 		const auto mode = scan_state.GetCurrentGroup().metadata.mode;
-		// a prefix sum reads every delta before the last selected row anyway
-		if (mode == BitpackingMode::DELTA_FOR || (mode == BitpackingMode::FOR && dense())) {
+		if (mode == BitpackingMode::FOR && dense()) {
 			auto scanned = scan_state.GetSelectBuffer(vector_count);
 			BitpackingScanData<T>(scan_state, vector_count, scanned, 0);
 			for (idx_t i = 0; i < sel_count; i++) {
@@ -1261,7 +1263,7 @@ void BitpackingSelect(ColumnSegment &segment, ColumnScanState &state, idx_t vect
 		if (scan_state.HasCurrentGroup() && scan_state.GetCurrentGroup().metadata.mode == BitpackingMode::DELTA_FOR) {
 			// a later group of the vector: decode the rest of it at once
 			gather_rest(i);
-			return;
+			break;
 		}
 		scan_state.Skip(target - pos);
 		pos = target;
@@ -1317,7 +1319,7 @@ void BitpackingSelect(ColumnSegment &segment, ColumnScanState &state, idx_t vect
 		case BitpackingMode::DELTA_FOR:
 			// the skip crossed into a DELTA_FOR group
 			gather_rest(i);
-			return;
+			continue;
 		default:
 			InternalException::Throw("Unexpected bitpacking mode in select");
 		}
