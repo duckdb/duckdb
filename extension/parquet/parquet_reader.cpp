@@ -508,70 +508,72 @@ LogicalType ParquetReader::DeriveLogicalType(const SchemaElement &s_ele, const P
 				return LogicalType(ParquetTimeTzLogicalType(schema.type_info));
 			}
 			return LogicalType(ParquetTimeLogicalType(schema.type_info));
-		} else if (s_ele.logicalType.__isset.STRING || s_ele.logicalType.__isset.ENUM) {
-			switch (s_ele.type) {
-			case Type::BYTE_ARRAY:
-			case Type::FIXED_LEN_BYTE_ARRAY:
-				return LogicalType::VARCHAR;
-			default:
-				throw IOException("STRING logical type can only be set for Type::(FIXED_LEN_)BYTE_ARRAY");
-			}
-		} else if (s_ele.logicalType.__isset.DATE) {
-			if (s_ele.type == Type::INT32) {
-				return LogicalType::DATE;
-			} else {
-				throw IOException("DATE logical type can only be set for value of Type::INT32");
-			}
-		} else if (s_ele.logicalType.__isset.INTEGER) {
-			const auto &int_type = s_ele.logicalType.INTEGER;
-			if (int_type.bitWidth == 8) {
-				if (s_ele.type != Type::INT32) {
-					throw IOException("INT8 logical type can only be set for value of Type::INT32");
+		} else if (!s_ele.__isset.converted_type) {
+			if (s_ele.logicalType.__isset.STRING || s_ele.logicalType.__isset.ENUM) {
+				switch (s_ele.type) {
+				case Type::BYTE_ARRAY:
+				case Type::FIXED_LEN_BYTE_ARRAY:
+					return LogicalType::VARCHAR;
+				default:
+					throw IOException("STRING/ENUM logical type can only be set for Type::(FIXED_LEN_)BYTE_ARRAY");
 				}
-				return int_type.isSigned ? LogicalType::TINYINT : LogicalType::UTINYINT;
-			} else if (int_type.bitWidth == 16) {
-				if (s_ele.type != Type::INT32) {
-					throw IOException("INT16 logical type can only be set for value of Type::INT32");
+			} else if (s_ele.logicalType.__isset.DATE) {
+				if (s_ele.type == Type::INT32) {
+					return LogicalType::DATE;
+				} else {
+					throw IOException("DATE logical type can only be set for value of Type::INT32");
 				}
-				return int_type.isSigned ? LogicalType::SMALLINT : LogicalType::USMALLINT;
-			} else if (int_type.bitWidth == 32) {
-				if (s_ele.type != Type::INT32) {
-					throw IOException("INT32 logical type can only be set for value of Type::INT32");
+			} else if (s_ele.logicalType.__isset.INTEGER) {
+				const auto &int_type = s_ele.logicalType.INTEGER;
+				if (int_type.bitWidth == 8) {
+					if (s_ele.type != Type::INT32) {
+						throw IOException("INT8 logical type can only be set for value of Type::INT32");
+					}
+					return int_type.isSigned ? LogicalType::TINYINT : LogicalType::UTINYINT;
+				} else if (int_type.bitWidth == 16) {
+					if (s_ele.type != Type::INT32) {
+						throw IOException("INT16 logical type can only be set for value of Type::INT32");
+					}
+					return int_type.isSigned ? LogicalType::SMALLINT : LogicalType::USMALLINT;
+				} else if (int_type.bitWidth == 32) {
+					if (s_ele.type != Type::INT32) {
+						throw IOException("INT32 logical type can only be set for value of Type::INT32");
+					}
+					return int_type.isSigned ? LogicalType::INTEGER : LogicalType::UINTEGER;
+				} else if (int_type.bitWidth == 64) {
+					if (s_ele.type != Type::INT64) {
+						throw IOException("INT64 logical type can only be set for value of Type::INT64");
+					}
+					return int_type.isSigned ? LogicalType::BIGINT : LogicalType::UBIGINT;
+				} else {
+					throw IOException("Unsupported INTEGER logical type bitWidth (%d)", (int32_t)int_type.bitWidth);
 				}
-				return int_type.isSigned ? LogicalType::INTEGER : LogicalType::UINTEGER;
-			} else if (int_type.bitWidth == 64) {
-				if (s_ele.type != Type::INT64) {
-					throw IOException("INT64 logical type can only be set for value of Type::INT64");
+			} else if (s_ele.logicalType.__isset.DECIMAL) {
+				const auto &dec_type = s_ele.logicalType.DECIMAL;
+				if (dec_type.precision < 1 || dec_type.scale < 0 || dec_type.scale > dec_type.precision) {
+					throw IOException("Invalid DECIMAL precision %d and scale %d", dec_type.precision, dec_type.scale);
 				}
-				return int_type.isSigned ? LogicalType::BIGINT : LogicalType::UBIGINT;
-			} else {
-				throw IOException("Unsupported INTEGER logical type bitWidth (%d)", (int32_t)int_type.bitWidth);
+				schema.type_scale = NumericCast<uint32_t>(dec_type.scale);
+				switch (s_ele.type) {
+				case Type::BYTE_ARRAY:
+				case Type::FIXED_LEN_BYTE_ARRAY:
+					schema.type_info = ParquetExtraTypeInfo::DECIMAL_BYTE_ARRAY;
+					break;
+				case Type::INT32:
+					schema.type_info = ParquetExtraTypeInfo::DECIMAL_INT32;
+					break;
+				case Type::INT64:
+					schema.type_info = ParquetExtraTypeInfo::DECIMAL_INT64;
+					break;
+				default:
+					throw IOException(
+					    "DECIMAL logical type can only be set for value of Type::(FIXED_LEN_)BYTE_ARRAY/INT32/INT64");
+				}
+				return LogicalType::DECIMAL(NumericCast<uint32_t>(dec_type.precision),
+				                            NumericCast<uint32_t>(dec_type.scale));
+			} else if (s_ele.logicalType.__isset.JSON) {
+				return LogicalType::JSON();
 			}
-		} else if (s_ele.logicalType.__isset.DECIMAL) {
-			const auto &dec_type = s_ele.logicalType.DECIMAL;
-			if (dec_type.precision < 1 || dec_type.scale < 0 || dec_type.scale > dec_type.precision) {
-				throw IOException("Invalid DECIMAL precision %d and scale %d", dec_type.precision, dec_type.scale);
-			}
-			schema.type_scale = NumericCast<uint32_t>(dec_type.scale);
-			switch (s_ele.type) {
-			case Type::BYTE_ARRAY:
-			case Type::FIXED_LEN_BYTE_ARRAY:
-				schema.type_info = ParquetExtraTypeInfo::DECIMAL_BYTE_ARRAY;
-				break;
-			case Type::INT32:
-				schema.type_info = ParquetExtraTypeInfo::DECIMAL_INT32;
-				break;
-			case Type::INT64:
-				schema.type_info = ParquetExtraTypeInfo::DECIMAL_INT64;
-				break;
-			default:
-				throw IOException(
-				    "DECIMAL logical type can only be set for value of Type::(FIXED_LEN_)BYTE_ARRAY/INT32/INT64");
-			}
-			return LogicalType::DECIMAL(NumericCast<uint32_t>(dec_type.precision),
-			                            NumericCast<uint32_t>(dec_type.scale));
-		} else if (s_ele.logicalType.__isset.JSON) {
-			return LogicalType::JSON();
 		}
 	}
 	if (s_ele.__isset.converted_type) {
