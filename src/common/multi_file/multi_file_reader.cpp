@@ -556,6 +556,12 @@ bool MultiFileReader::IsOption(const Identifier &key) {
 	return StaticStringSet(OPTION_NAMES).Contains(key);
 }
 
+void MultiFileReader::VerifySampleFilesOptions(const named_argument_map_t &named_parameters) {
+	if (named_parameters.contains("maximum_sample_files") && named_parameters.contains("files_to_sniff")) {
+		throw BinderException("Cannot set both 'maximum_sample_files' and its deprecated alias 'files_to_sniff'");
+	}
+}
+
 bool MultiFileReader::ParseOption(const Identifier &key, const Value &val, MultiFileOptions &options,
                                   ClientContext &context) {
 	if (!IsOption(key)) {

@@ -330,7 +330,9 @@ void CSVSnifferFunction::RegisterFunction(BuiltinFunctions &set) {
 	ReadCSVTableFunction::ReadCSVAddNamedParameters(csv_sniffer);
 	MultiFileReader::AddParameters(csv_sniffer);
 	csv_sniffer.GetSignature().ExtendTypedKwargs([](TypedKwargs &options) {
-		options.Add("force_match", LogicalType::BOOLEAN).Add("files_to_sniff", LogicalType::BIGINT);
+		options.Add("force_match", LogicalType::BOOLEAN)
+		    .Add("maximum_sample_files", LogicalType::BIGINT)
+		    .Add("files_to_sniff", LogicalType::BIGINT);
 	});
 	set.AddFunction(csv_sniffer);
 }

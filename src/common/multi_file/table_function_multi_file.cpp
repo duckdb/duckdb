@@ -1013,9 +1013,7 @@ TableFunction TableFunctionMultiFileWrapper::CreateFunction(TableFunction single
 		signature.ExtendTypedKwargs([&](TypedKwargs &options) { options = options.Merge(keyword_parameters); });
 	}
 	// the number of files sampled to determine the schema is an option of the multi-file function
-	signature.ExtendTypedKwargs([](TypedKwargs &options) {
-		options.Add("maximum_sample_files", LogicalType::BIGINT).Add("files_to_sniff", LogicalType::BIGINT);
-	});
+	signature.ExtendTypedKwargs([](TypedKwargs &options) { options.Add("maximum_sample_files", LogicalType::BIGINT); });
 	result.projection_pushdown = single_file_function.projection_pushdown;
 	result.filter_pushdown = single_file_function.filter_pushdown;
 	result.filter_prune = single_file_function.filter_prune;

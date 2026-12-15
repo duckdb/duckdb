@@ -581,7 +581,12 @@ TableFunction ReadCSVTableFunction::GetMultiFileFunction(Identifier name) {
 	// the scanner converts to the types the scan asks for while parsing, rather than casting its output
 	settings.supports_cast_map = true;
 	settings.reports_bytes_scanned = true;
-	return TableFunctionMultiFileWrapper::CreateFunction(GetSingleFileFunction(), std::move(name), std::move(settings));
+	auto result =
+	    TableFunctionMultiFileWrapper::CreateFunction(GetSingleFileFunction(), std::move(name), std::move(settings));
+	// deprecated alias of "maximum_sample_files", only accepted by the CSV reader
+	result.GetSignature().ExtendTypedKwargs(
+	    [](TypedKwargs &options) { options.Add("files_to_sniff", LogicalType::BIGINT); });
+	return result;
 }
 
 } // namespace duckdb
