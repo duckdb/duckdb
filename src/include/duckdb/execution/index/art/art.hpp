@@ -225,7 +225,6 @@ private:
 	static uint8_t GetAllocatorCount(ARTSerializationFormat format);
 
 	ARTSearchResult ScanInternal(const ARTScanData &scan_state, RowIdVectorOutput &row_ids) const;
-	ARTSearchResult ScanPrefix(ARTPrefixScanState &scan, RowIdVectorOutput &row_ids) const;
 	ARTSearchResult ScanPrefixRecursive(ARTPrefixScanState &scan, idx_t col_idx, RowIdVectorOutput &row_ids) const;
 	ARTSearchResult SearchEqual(const ARTKey &key, RowIdVectorOutput &row_ids) const;
 	ARTSearchResult SearchGreater(const ARTKey &key, bool equal, RowIdVectorOutput &row_ids) const;

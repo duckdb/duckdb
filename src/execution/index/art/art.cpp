@@ -920,17 +920,17 @@ bool ART::HasLegacyGeometryKeys() const {
 // Point and range lookups
 //===--------------------------------------------------------------------===//
 ARTSearchResult ART::SearchEqual(const ARTKey &key, RowIdVectorOutput &row_ids) const {
-	auto leaf_ptr = ARTOperator::Lookup(*this, root_ptr, key, 0);
-	if (!leaf_ptr) {
+	auto node_ptr = ARTOperator::Lookup(*this, root_ptr, key, 0);
+	if (!node_ptr) {
 		return ARTSearchResult::COMPLETED;
 	}
-	if (leaf_ptr.Get().GetType() == NType::LEAF_INLINED) {
-		return row_ids.TryAdd(leaf_ptr.Get().GetRowId()) ? ARTSearchResult::COMPLETED
+	if (node_ptr.Get().GetType() == NType::LEAF_INLINED) {
+		return row_ids.TryAdd(node_ptr.Get().GetRowId()) ? ARTSearchResult::COMPLETED
 		                                                 : ARTSearchResult::CAPACITY_EXCEEDED;
 	}
 
 	Iterator it(*this);
-	it.FindMinimum(leaf_ptr.Get());
+	it.FindMinimum(node_ptr.Get());
 	const auto empty_key = ARTKey();
 	return it.Scan(empty_key, row_ids, false) == ARTScanProgress::COMPLETED ? ARTSearchResult::COMPLETED
 	                                                                        : ARTSearchResult::CAPACITY_EXCEEDED;
@@ -1005,24 +1005,20 @@ static ARTKey ConcatKeys(const ARTKey &prefix, const ARTKey &suffix, unsafe_vect
 	return ARTKey(buf.data(), buf.size());
 }
 
-ARTSearchResult ART::ScanPrefix(ARTPrefixScanState &scan, RowIdVectorOutput &row_ids) const {
-	ARTKey prefix(scan.prefix_buf.data(), scan.prefix_buf.size());
-	D_ASSERT(!prefix.Empty());
-	if (scan.lower_key.Empty() && scan.upper_key.Empty()) {
-		return SearchEqual(prefix, row_ids);
-	}
-	// A missing bound falls back to the prefix (inclusive).
-	auto lower = ConcatKeys(prefix, scan.lower_key, scan.lower_buf);
-	auto upper = ConcatKeys(prefix, scan.upper_key, scan.upper_buf);
-	const auto lower_inclusive = scan.lower_key.Empty() || scan.lower_inclusive;
-	const auto upper_inclusive = scan.upper_key.Empty() || scan.upper_inclusive;
-	return SearchCloseRange(lower, upper, lower_inclusive, upper_inclusive, row_ids);
-}
-
 ARTSearchResult ART::ScanPrefixRecursive(ARTPrefixScanState &scan, const idx_t col_idx,
                                          RowIdVectorOutput &row_ids) const {
 	if (col_idx == scan.prefix_keys.size()) {
-		return ScanPrefix(scan, row_ids);
+		ARTKey prefix(scan.prefix_buf.data(), scan.prefix_buf.size());
+		D_ASSERT(!prefix.Empty());
+		if (scan.lower_key.Empty() && scan.upper_key.Empty()) {
+			return SearchEqual(prefix, row_ids);
+		}
+		// A missing bound falls back to the prefix (inclusive).
+		auto lower = ConcatKeys(prefix, scan.lower_key, scan.lower_buf);
+		auto upper = ConcatKeys(prefix, scan.upper_key, scan.upper_buf);
+		const auto lower_inclusive = scan.lower_key.Empty() || scan.lower_inclusive;
+		const auto upper_inclusive = scan.upper_key.Empty() || scan.upper_inclusive;
+		return SearchCloseRange(lower, upper, lower_inclusive, upper_inclusive, row_ids);
 	}
 	auto &prefix_buf = scan.prefix_buf;
 	const auto base_len = prefix_buf.size();
@@ -1053,6 +1049,7 @@ ARTSearchResult ART::ScanInternal(const ARTScanData &scan_state, RowIdVectorOutp
 	const auto &range = scan_state.trailing_range;
 	bool is_single_prefix = true;
 	for (const auto &values : scan_state.prefix_values) {
+		D_ASSERT(!values.empty());
 		if (values.size() != 1) {
 			is_single_prefix = false;
 			break;

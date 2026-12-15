@@ -52,18 +52,6 @@ void RowIdVectorOutput::Normalize() {
 // IteratorKey
 //===--------------------------------------------------------------------===//
 
-bool IteratorKey::Contains(const ARTKey &key) const {
-	if (Size() < key.len) {
-		return false;
-	}
-	for (idx_t i = 0; i < key.len; i++) {
-		if (key_bytes[i] != key.data[i]) {
-			return false;
-		}
-	}
-	return true;
-}
-
 bool IteratorKey::GreaterThan(const ARTKey &key, const bool equal, const uint8_t nested_depth) const {
 	D_ASSERT(Size() >= nested_depth);
 	const auto this_len = Size() - nested_depth;

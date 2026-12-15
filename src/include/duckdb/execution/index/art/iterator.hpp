@@ -49,8 +49,6 @@ public:
 		return const_data_ptr_cast(key_bytes.data());
 	}
 
-	//! Returns true, if key_bytes contains all bytes of key.
-	bool Contains(const ARTKey &key) const;
 	//! Returns true, if key_bytes is greater than [or equal to] the key.
 	bool GreaterThan(const ARTKey &key, const bool equal, const uint8_t nested_depth) const;
 

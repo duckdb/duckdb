@@ -26,6 +26,7 @@ public:
 	//! Lookup returns the leaf/gate matching a full key, or the subtree root matching a compound-key prefix,
 	//! or an empty OptionalNodePtr if no matching key exists.
 	static OptionalNodePtr Lookup(const ART &art, const NodePtr &node_ptr, const ARTKey &key, idx_t depth) {
+		D_ASSERT(!key.Empty());
 		NodePtr current_ptr(node_ptr);
 
 		while (current_ptr.HasMetadata()) {

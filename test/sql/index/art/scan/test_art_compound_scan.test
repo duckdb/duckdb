@@ -178,7 +178,17 @@ RESET index_scan_percentage;
 statement ok
 RESET index_scan_max_count;
 
-# Contradictory predicates on a trailing column decline the index scan instead of scanning the prefix or range.
+# Combined equality and IN predicates, and contradictory predicates on a trailing column.
+
+query II
+EXPLAIN ANALYZE SELECT s FROM t WHERE b = 3 AND a IN (1, 5, 7) AND a = 5;
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query I
+SELECT s FROM t WHERE b = 3 AND a IN (1, 5, 7) AND a = 5;
+----
+v53
 
 query II
 EXPLAIN ANALYZE SELECT s FROM t WHERE b = 3 AND a IN (1, 2) AND a IN (3, 4);
@@ -189,8 +199,25 @@ query I
 SELECT s FROM t WHERE b = 3 AND a IN (1, 2) AND a IN (3, 4);
 ----
 
+query II
+EXPLAIN ANALYZE SELECT s FROM t WHERE b = 3 AND a IN (1, 7) AND a = 5;
+----
+analyzed_plan	<!REGEX>:.*Type: Index Scan.*
+
+query I
+SELECT s FROM t WHERE b = 3 AND a IN (1, 7) AND a = 5;
+----
+
 query I
 SELECT s FROM t WHERE b = 3 AND a = 5 AND a > 10;
+----
+
+query I
+SELECT s FROM t WHERE b = 3 AND a = 5 AND a = 6;
+----
+
+query I
+SELECT s FROM t WHERE b = 3 AND a BETWEEN NULL AND 5;
 ----
 
 # A non-unique ART with duplicate keys, whose columns are in a different order than the table columns.
@@ -240,6 +267,20 @@ SELECT
 ----
 0	1428
 
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM u WHERE y <= 0;
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query IIII
+SELECT
+	(SELECT count(*) FROM u WHERE y <= 0),
+	(SELECT count(*) FROM u WHERE y < 1),
+	(SELECT count(*) FROM u WHERE y >= 6),
+	(SELECT count(*) FROM u WHERE y >= 1 AND y < 2);
+----
+1429	1429	1428	1429
+
 # Three ART columns of mixed types, with IN lists of different lengths.
 
 statement ok
@@ -257,6 +298,19 @@ query II
 SELECT count(*), sum(id) FROM w WHERE p IN ('p0', 'p2') AND q IN (1, 2, 3) AND r = 7;
 ----
 6	1302
+
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM w WHERE r = 7 AND p < 'p2';
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query III
+SELECT
+	(SELECT sum(id) FROM w WHERE r = 7 AND p >= 'p1' AND p <= 'p1'),
+	(SELECT sum(id) FROM w WHERE r = 7 AND p < 'p2'),
+	(SELECT sum(id) FROM w WHERE r = 7 AND p > 'p0');
+----
+2245	4480	4500
 
 # Single-column and multi-column index expressions use the ART.
 
