@@ -679,9 +679,7 @@ RequireResult SQLLogicTestRunner::CheckRequire(SQLLogicParser &parser, const vec
 	}
 
 	if (param == "no_latest_storage") {
-#ifdef DUCKDB_LATEST_STORAGE
-		return RequireResult::MISSING;
-#elif defined(DUCKDB_ALTERNATIVE_VERIFY)
+#ifdef DUCKDB_ALTERNATIVE_VERIFY
 		//! ALTERNATIVE_VERIFY also forces latest storage
 		return RequireResult::MISSING;
 #else

@@ -1,4 +1,6 @@
 #include "duckdb/catalog/catalog_set.hpp"
+#include "duckdb/catalog/default/default_generator.hpp"
+#include "duckdb/catalog/similar_catalog_entry.hpp"
 #include "duckdb/transaction/transaction_data.hpp"
 
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
@@ -85,6 +87,9 @@ optional_ptr<CatalogEntry> CatalogEntryMap::GetEntry(const Identifier &name) {
 		return nullptr;
 	}
 	return entry->second.get();
+}
+
+CatalogSet::CatalogSet(Catalog &catalog_p) : CatalogSet(catalog_p, nullptr) {
 }
 
 CatalogSet::CatalogSet(Catalog &catalog_p, unique_ptr<DefaultGenerator> defaults)
@@ -800,9 +805,8 @@ void CatalogSet::ScanWithPrefix(CatalogTransaction transaction, const std::funct
 	CreateDefaultEntries(transaction, lock);
 
 	auto &entries = map.Entries();
-	auto it = entries.lower_bound(prefix);
-	auto end = entries.upper_bound(Identifier(prefix.GetIdentifierName() + char(255)));
-	for (; it != end; it++) {
+	auto &prefix_str = prefix.GetIdentifierName();
+	for (auto it = entries.lower_bound(prefix); it != entries.end() && it->first.StartsWith(prefix_str); ++it) {
 		auto &entry = *it->second;
 		auto &entry_for_transaction = GetEntryForTransaction(transaction, entry);
 		if (!entry_for_transaction.deleted) {
