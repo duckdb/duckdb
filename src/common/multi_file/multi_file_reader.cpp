@@ -510,6 +510,15 @@ void MultiFileOptions::ValidateBoundSchema() const {
 
 bool MultiFileReader::ParseCopyOption(Context &context, const Identifier &key, const vector<Value> &values,
                                       MultiFileOptions &options) {
+	if (key == "maximum_sample_files") {
+		// COPY reads its files with the schema of the target table, so the value is only validated
+		if (values.size() != 1) {
+			throw BinderException("COPY parameter %s expects a single argument", key);
+		}
+		MultiFileOptions sample_options;
+		sample_options.SetMaximumSampleFiles(context, key, values[0]);
+		return true;
+	}
 	if (key != "file_row_number") {
 		return false;
 	}
