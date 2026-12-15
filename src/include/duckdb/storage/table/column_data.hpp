@@ -43,7 +43,6 @@ struct RowGroupWriteInfo;
 struct ScanFilter;
 struct TransactionData;
 struct PersistentColumnData;
-class UpdateSegment;
 struct ColumnUpdates;
 class ValidityColumnData;
 struct ColumnDataFinalizeAppendState;
