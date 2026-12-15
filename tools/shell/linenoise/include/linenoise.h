@@ -54,32 +54,51 @@ enum linenoiseTerminalColorMode {
 	LINENOISE_MIXED_MODE = 3
 };
 
-typedef void(linenoiseCompletionCallback)(const char *, linenoiseCompletions *);
-typedef char *(linenoiseHintsCallback)(const char *, int *color, int *bold);
-typedef void(linenoiseFreeHintsCallback)(void *);
-typedef char *(linenoiseFormatCallback)(const char *);
-void linenoiseSetCompletionCallback(linenoiseCompletionCallback *);
-void linenoiseSetHintsCallback(linenoiseHintsCallback *);
-void linenoiseSetFreeHintsCallback(linenoiseFreeHintsCallback *);
-void linenoiseSetFormatCallback(linenoiseFormatCallback *);
+typedef void(linenoiseCompletionCallback)(const char *, linenoiseCompletions *, void *user_data);
+typedef char *(linenoiseFormatCallback)(const char *, void *user_data);
+
+/* The line editor's state: terminal, history, callbacks and rendering settings. There is one per terminal, and
+ * nothing of the line editor lives outside of it. */
+typedef struct _linenoiseContext {
+	void *internal_ptr;
+} * linenoiseContext;
+
+linenoiseContext linenoiseCreateContext(void *user_data);
+void linenoiseFreeContext(linenoiseContext ctx);
+
+/* Read and write the terminal through these file descriptors (standard input and output by default). */
+void linenoiseSetFileDescriptors(linenoiseContext ctx, int input_fd, int output_fd);
+/* Put the terminal back as it was when the process exits (for the shell that owns the process's terminal). */
+void linenoiseRestoreTerminalAtExit(linenoiseContext ctx);
+void linenoiseDisableRawMode(linenoiseContext ctx);
+void linenoiseSetHighlighting(linenoiseContext ctx, int enabled);
+int linenoiseIsHighlighting(linenoiseContext ctx);
+
+void linenoiseSetCompletionCallback(linenoiseContext ctx, linenoiseCompletionCallback *);
+void linenoiseSetFormatCallback(linenoiseContext ctx, linenoiseFormatCallback *);
 void linenoiseAddCompletion(linenoiseCompletions *, const char *line, const char *completion, size_t nCompletion,
                             size_t completion_start, const char *completion_type, size_t score, char extra_char);
 
-char *linenoise(const char *prompt);
+char *linenoise(linenoiseContext ctx, const char *prompt);
 void linenoiseFree(void *ptr);
-int linenoiseHistoryAdd(const char *line);
-int linenoiseHistorySetMaxLen(int len);
-int linenoiseHistorySave(const char *filename);
-int linenoiseHistoryLoad(const char *filename);
-void linenoiseClearScreen(void);
-void linenoiseSetMultiLine(int ml);
-void linenoiseSetErrorRendering(int enabled);
-void linenoiseSetCompletionRendering(int enabled);
+int linenoiseHistoryAdd(linenoiseContext ctx, const char *line);
+size_t linenoiseHistoryLength(linenoiseContext ctx);
+const char *linenoiseHistoryEntry(linenoiseContext ctx, size_t index);
+int linenoiseHistorySetMaxLen(linenoiseContext ctx, int len);
+int linenoiseHistorySave(linenoiseContext ctx, const char *filename);
+int linenoiseHistoryLoad(linenoiseContext ctx, const char *filename);
+void linenoiseClearScreen(linenoiseContext ctx);
+/* The size of the terminal in columns and rows (0 when it is not known). */
+void linenoiseGetTerminalSize(linenoiseContext ctx, int *columns, int *rows);
+int linenoiseIsTerminal(linenoiseContext ctx);
+void linenoiseSetMultiLine(linenoiseContext ctx, int ml);
+void linenoiseSetErrorRendering(linenoiseContext ctx, int enabled);
+void linenoiseSetCompletionRendering(linenoiseContext ctx, int enabled);
 size_t linenoiseComputeRenderWidth(const char *buf, size_t len);
 int linenoiseGetRenderPosition(const char *buf, size_t len, int max_width, int *n);
-void linenoiseSetPrompt(const char *continuation, const char *continuationSelected, const char *scrollUp,
-                        const char *scrollDown);
-int linenoiseGetTerminalColorMode(int allow_probe);
+void linenoiseSetPrompt(linenoiseContext ctx, const char *continuation, const char *continuationSelected,
+                        const char *scrollUp, const char *scrollDown);
+int linenoiseGetTerminalColorMode(linenoiseContext ctx, int allow_probe);
 
 #ifdef __cplusplus
 }

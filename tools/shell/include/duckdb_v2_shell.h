@@ -22,9 +22,8 @@
 // Errors follow the V2 contract: every function returns a DUCKDB_V2_ERROR and, when `err` is not NULL, fills it with
 // a handle to destroy with duckdb_v2_error_info_destroy on failure.
 //
-// Several embedded shells can run at once. Each runs on the thread that calls duckdb_v2_shell_run, for as long as it
-// runs: the line editor's state (history, completion) and the shell's own are per thread, so everything the shell does
-// happens on that thread. Not on Windows yet.
+// Several embedded shells can run at once: each owns its state (line editor, history, colours, timer) and shares
+// nothing with the others. Not on Windows yet.
 #pragma once
 
 #include "duckdb_v2.h"

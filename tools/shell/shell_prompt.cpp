@@ -20,8 +20,9 @@ void Prompt::AddLiteral(const string &str) {
 	components.back().literal += str;
 }
 
-string Prompt::HandleColor(const PromptComponent &component) {
-	if (!ShellHighlight::IsEnabled()) {
+string Prompt::HandleColor(ShellState &state, const PromptComponent &component) {
+	ShellHighlight highlight(state);
+	if (!highlight.IsEnabled()) {
 		return string();
 	}
 	switch (component.type) {
@@ -32,7 +33,7 @@ string Prompt::HandleColor(const PromptComponent &component) {
 	case PromptComponentType::RESET_COLOR:
 		return ShellHighlight::ResetTerminalCode();
 	case PromptComponentType::SET_HIGHLIGHT_ELEMENT: {
-		auto &element = ShellHighlight::GetHighlightElement(component.highlight_element);
+		auto &element = highlight.GetHighlightElement(component.highlight_element);
 		return ShellHighlight::TerminalCode(element.color, element.intensity);
 	}
 	default:
@@ -396,7 +397,7 @@ string Prompt::GeneratePrompt(ShellState &state) {
 		case PromptComponentType::SET_HIGHLIGHT_ELEMENT:
 		case PromptComponentType::SET_INTENSITY:
 		case PromptComponentType::RESET_COLOR:
-			prompt += HandleColor(component);
+			prompt += HandleColor(state, component);
 			break;
 		case PromptComponentType::SETTING: {
 			auto setting_val = HandleSetting(state, component);
@@ -436,7 +437,7 @@ void Prompt::PrintPrompt(ShellState &state, PrintOutput output) {
 			break;
 		}
 		case PromptComponentType::SET_HIGHLIGHT_ELEMENT: {
-			auto &element = ShellHighlight::GetHighlightElement(component.highlight_element);
+			auto &element = ShellHighlight(state).GetHighlightElement(component.highlight_element);
 			color = element.color;
 			intensity = element.intensity;
 			break;

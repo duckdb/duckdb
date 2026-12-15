@@ -1,6 +1,7 @@
 #include "terminal.hpp"
 #include "history.hpp"
 #include "linenoise.hpp"
+#include "linenoise_context.hpp"
 #if defined(_WIN32) || defined(WIN32)
 #include <io.h>
 #define STDIN_FILENO  0
@@ -25,34 +26,34 @@
 
 namespace duckdb {
 
-static thread_local int mlmode = 1;    /* Multi line mode. Default is multi line. */
-static thread_local int input_fd = 0;  /* The terminal's input: standard input unless the host process gave another */
-static thread_local int output_fd = 1; /* The terminal's output: standard output unless the host process gave another */
+Terminal::Terminal(LinenoiseContext &ctx) : ctx(ctx) {
+}
+
+//! The terminal to restore when the process exits
+static Terminal *atexit_terminal = nullptr;
+
+Terminal::~Terminal() {
+	if (atexit_terminal == this) {
+		atexit_terminal = nullptr;
+	}
+}
 
 void Terminal::SetFileDescriptors(int input, int output) {
 	input_fd = input;
 	output_fd = output;
 }
 
-void Terminal::ResetFileDescriptors() {
-	input_fd = 0;
-	output_fd = 1;
+void Terminal::RestoreAtExit() {
+	restore_at_exit = true;
 }
-#if defined(_WIN32) || defined(WIN32)
-static HANDLE console_in = nullptr;
-static DWORD old_mode;
-#else
-static thread_local struct termios orig_termios; /* In order to restore at exit.*/
-#endif
-static int atexit_registered = 0;    /* Register atexit just 1 time. */
-static thread_local int rawmode = 0; /* For atexit() function to check if restore is needed*/
-static thread_local bool mouse_tracking = false;
+
 static const char *unsupported_term[] = {"dumb", "cons25", "emacs", NULL};
 
 /* At exit we'll try to fix the terminal to the initial conditions. */
 static void linenoiseAtExit(void) {
-	Terminal::DisableRawMode();
-	History::Free();
+	if (atexit_terminal) {
+		atexit_terminal->DisableRawMode();
+	}
 }
 
 #if defined(_WIN32) || defined(WIN32)
@@ -82,7 +83,7 @@ int Terminal::IsUnsupportedTerm() {
 }
 
 #if !defined(_WIN32) && !defined(WIN32)
-int EnableRawModeInternal(int fd) {
+int Terminal::EnableRawModeInternal(int fd) {
 	if (tcgetattr(fd, &orig_termios) == -1) {
 		errno = ENOTTY;
 		return -1;
@@ -116,7 +117,7 @@ int EnableRawModeInternal(int fd) {
 	return 0;
 }
 
-void DisableRawModeInternal(int fd) {
+void Terminal::DisableRawModeInternal(int fd) {
 	/* Don't even check the return value as it's too late. */
 	if (rawmode && tcsetattr(fd, TCSADRAIN, &orig_termios) != -1) {
 		rawmode = 0;
@@ -144,9 +145,9 @@ int Terminal::EnableRawMode() {
 		errno = ENOTTY;
 		return -1;
 	}
-	if (!atexit_registered) {
+	if (restore_at_exit && !atexit_terminal) {
+		atexit_terminal = this;
 		atexit(linenoiseAtExit);
-		atexit_registered = 1;
 	}
 	return EnableRawModeInternal(fd);
 #endif
@@ -250,7 +251,7 @@ int Terminal::EditRaw(char *buf, size_t buflen, const char *prompt) {
 	if (Terminal::EnableRawMode() == -1) {
 		return -1;
 	}
-	Linenoise l(input_fd, output_fd, buf, buflen, prompt);
+	Linenoise l(ctx, input_fd, output_fd, buf, buflen, prompt);
 	count = l.Edit();
 	Terminal::BufferAvailableInput();
 	Terminal::DisableRawMode();
@@ -384,7 +385,7 @@ TerminalSize Terminal::TryMeasureTerminalSize() {
 	return result;
 }
 
-bool ParseTerminalColor(TerminalColor &color, const char *buf, idx_t buflen) {
+static bool ParseTerminalColor(BufferedKeyPresses &key_presses, TerminalColor &color, const char *buf, idx_t buflen) {
 	/* Parse it. */
 	// expected format is: \x1b]11;rgb:1e1e/1e1e/1e1e
 	static const char rgb_format[] = "\x1b]11;rgb:";
@@ -395,7 +396,7 @@ bool ParseTerminalColor(TerminalColor &color, const char *buf, idx_t buflen) {
 			break;
 		}
 		// not part of the rgb code - buffer the keypress
-		BufferedKeyPresses::BufferKeyPress((KEY_ACTION)buf[offset]);
+		key_presses.BufferKeyPress((KEY_ACTION)buf[offset]);
 	}
 	// now parse the actual r/g/b values
 	offset += rgb_length;
@@ -460,7 +461,7 @@ void Terminal::BufferAvailableInput() {
 		if (read(ifd, buf, 1) != 1) {
 			break;
 		}
-		BufferedKeyPresses::BufferKeyPress((KEY_ACTION)buf[0]);
+		ctx.key_presses.BufferKeyPress((KEY_ACTION)buf[0]);
 	}
 }
 
@@ -581,7 +582,7 @@ bool Terminal::TryGetBackgroundColor(TerminalColor &color, bool allow_probe) {
 		}
 		// the OSC 11 response (if any) is everything before the DA1 response
 		idx_t response_size = found_da1 ? da1_start : buf.size();
-		success = ParseTerminalColor(color, buf.c_str(), response_size);
+		success = ParseTerminalColor(ctx.key_presses, color, buf.c_str(), response_size);
 	}
 	DisableRawModeInternal(ifd);
 	if (ifd != input_fd) {

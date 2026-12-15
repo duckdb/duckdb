@@ -45,26 +45,29 @@ unique_ptr<TableRef> ShellScanLastResult(ClientContext &context, ReplacementScan
 	if (table_name != "_") {
 		return nullptr;
 	}
-	auto &state = duckdb_shell::ShellState::Get();
-	state.last_result_referenced = true;
-	if (!state.last_result) {
+	auto state = duckdb_shell::ShellState::Find(context);
+	if (!state) {
+		return nullptr;
+	}
+	state->last_result_referenced = true;
+	if (!state->last_result) {
 		throw BinderException("Failed to query last result \"_\": no result available");
 	}
-	return make_uniq<ColumnDataRef>(state.last_result->Collection(), state.last_result->GetNames());
+	return make_uniq<ColumnDataRef>(state->last_result->Collection(), state->last_result->GetNames());
 }
 
 // Runs after the binder has finished. Releases the previous last_result early if it's
 // safe — i.e. the new query doesn't statically reference `_` (the replacement scan
 // would have fired)
 void ShellPostBind(PlannerExtensionInput &input, BoundStatement &statement) {
-	auto &state = duckdb_shell::ShellState::Get();
-	if (!state.conn || !RefersToSameObject(*state.conn->context, input.context)) {
+	auto state = duckdb_shell::ShellState::Find(input.context);
+	if (!state || !state->conn || !RefersToSameObject(*state->conn->context, input.context)) {
 		return;
 	}
-	if (state.last_result_referenced) {
+	if (state->last_result_referenced) {
 		return;
 	}
-	state.last_result.reset();
+	state->last_result.reset();
 }
 
 //===--------------------------------------------------------------------===//
@@ -99,12 +102,10 @@ static unique_ptr<FunctionData> ShellHistoryBind(ClientContext &context, TableFu
 	names.emplace_back("sql");
 	return_types.emplace_back(LogicalType::VARCHAR);
 	auto result = make_uniq<ShellHistoryBindData>();
-#ifdef HAVE_LINENOISE
-	for (idx_t i = 0; i < History::GetLength(); i++) {
-		// multi-line history entries are stored with \r\n separators - normalize to \n
-		result->entries.push_back(StringUtil::Replace(History::GetEntry(i), "\r\n", "\n"));
+	auto state = duckdb_shell::ShellState::Find(context);
+	if (state) {
+		result->entries = state->GetHistory();
 	}
-#endif
 	return std::move(result);
 }
 

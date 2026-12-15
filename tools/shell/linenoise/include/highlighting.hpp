@@ -10,6 +10,10 @@
 
 #include "duckdb/common/common.hpp"
 
+namespace duckdb_shell {
+struct ShellHighlight;
+}
+
 namespace duckdb {
 struct searchMatch;
 
@@ -48,13 +52,12 @@ class Highlighting {
 public:
 	static void Enable();
 	static void Disable();
-	static bool IsEnabled();
 	static void SetHighlightingColor(HighlightingType type, const char *color);
 
 	static vector<highlightToken> Tokenize(char *buf, size_t len, bool is_dot_command);
 	static void AddExtraHighlighting(size_t len, vector<highlightToken> &tokens, ExtraHighlighting extra_highlighting);
-	static string HighlightText(char *buf, size_t len, size_t start_pos, size_t end_pos,
-	                            const vector<highlightToken> &tokens);
+	static string HighlightText(duckdb_shell::ShellHighlight &highlight, char *buf, size_t len, size_t start_pos,
+	                            size_t end_pos, const vector<highlightToken> &tokens);
 };
 
 } // namespace duckdb

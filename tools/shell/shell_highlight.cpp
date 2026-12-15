@@ -8,7 +8,7 @@
 
 namespace duckdb_shell {
 
-static thread_local HighlightElement highlight_elements[] = {
+static const HighlightElement default_highlight_elements[] = {
     {"error", PrintColor::RED, PrintIntensity::STANDARD},
     {"keyword", PrintColor::GREEN, PrintIntensity::STANDARD},
     {"numeric_constant", PrintColor::YELLOW, PrintIntensity::STANDARD},
@@ -68,26 +68,30 @@ static thread_local HighlightElement highlight_elements[] = {
     {nullptr, PrintColor::STANDARD, PrintIntensity::STANDARD},
 };
 
+const HighlightElement *ShellHighlight::DefaultElements() {
+	return default_highlight_elements;
+}
+
 const HighlightElement &ShellHighlight::GetHighlightElement(HighlightElementType type) {
 	// colors are about to be used - detect the terminal colors if we have not yet
-	ShellState::Get().DetectDarkLightMode();
+	state.DetectDarkLightMode();
 	auto index = static_cast<uint32_t>(type);
 	auto max_index = static_cast<uint32_t>(HighlightElementType::NONE);
 	if (index > max_index) {
 		index = max_index;
 	}
-	return highlight_elements[index];
+	return state.highlight_elements[index];
 }
 
 ShellHighlight::ShellHighlight(ShellState &state) : state(state) {
 }
 
-bool ShellHighlight::IsEnabled() {
-	return ShellState::Get().highlighting_enabled;
+bool ShellHighlight::IsEnabled() const {
+	return state.HighlightingEnabled();
 }
 
 void ShellHighlight::SetHighlighting(bool enabled) {
-	ShellState::Get().highlighting_enabled = enabled;
+	state.SetHighlighting(enabled);
 }
 
 void ShellHighlight::PrintText(const string &text, PrintOutput output, PrintColor color, PrintIntensity intensity) {
@@ -248,18 +252,18 @@ void ShellHighlight::PrintError(string error_msg) {
 }
 
 HighlightElementType ShellHighlight::TryGetHighlightElement(const char *element_type, string &error_msg) {
-	for (idx_t i = 0; highlight_elements[i].name; i++) {
-		if (StringUtil::CIEquals(element_type, highlight_elements[i].name)) {
+	for (idx_t i = 0; default_highlight_elements[i].name; i++) {
+		if (StringUtil::CIEquals(element_type, default_highlight_elements[i].name)) {
 			return static_cast<HighlightElementType>(i);
 		}
 	}
 	// element not found
 	string supported_options;
-	for (idx_t i = 0; highlight_elements[i].name; i++) {
+	for (idx_t i = 0; default_highlight_elements[i].name; i++) {
 		if (!supported_options.empty()) {
 			supported_options += ", ";
 		}
-		supported_options += highlight_elements[i].name;
+		supported_options += default_highlight_elements[i].name;
 	}
 	error_msg =
 	    StringUtil::Format("Unknown element '%s', supported options: %s\n", element_type, supported_options.c_str());
@@ -324,8 +328,8 @@ void ShellHighlight::SetColor(HighlightElementType element_type, PrintColor prin
 		}
 	}
 	idx_t i = static_cast<idx_t>(element_type);
-	highlight_elements[i].color = print_color;
-	highlight_elements[i].intensity = intensity;
+	state.highlight_elements[i].color = print_color;
+	state.highlight_elements[i].intensity = intensity;
 }
 
 bool ShellHighlight::SetColor(const char *element_type, const char *color, const char *intensity) {

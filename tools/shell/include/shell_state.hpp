@@ -9,6 +9,7 @@
 #pragma once
 
 #include <vector>
+#include <optional>
 #include <string>
 #include <cstdint>
 #include <memory>
@@ -19,6 +20,11 @@
 #include "duckdb/main/query_result.hpp"
 #include "duckdb/common/atomic.hpp"
 #include "duckdb.hpp"
+#include "duckdb/common/time_point.hpp"
+#include "duckdb/main/client_context_state.hpp"
+#ifdef HAVE_LINENOISE
+#include "linenoise.h"
+#endif
 
 namespace duckdb_shell {
 using duckdb::make_uniq;
@@ -49,6 +55,7 @@ struct PagerState;
 struct ShellTableInfo;
 struct RenderingQueryResult;
 enum class HighlightElementType : uint32_t;
+struct HighlightElement;
 
 using idx_t = uint64_t;
 
@@ -290,8 +297,8 @@ public:
 	//! Name of our program
 	const char *program_name;
 
-	//! Whether or not syntax highlighting is enabled
-	bool highlighting_enabled = true;
+	//! The colors of the highlight elements, as the user configured them
+	vector<HighlightElement> highlight_elements;
 	//! Whether or not we are running in safe mode
 	bool safe_mode = false;
 	//! Whether or not we are highlighting errors
@@ -347,12 +354,32 @@ public:
 	ShellState();
 	~ShellState();
 
-	//! The shell of this thread: the one set with SetCurrent (an embedded shell runs on a thread of its own), else the
-	//! process's
-	static ShellState &Get();
-	//! Makes `state` the shell of this thread (nullptr: the process's again). Returns the shell it replaces
-	static ShellState *SetCurrent(ShellState *state);
+	//! The shell of the process, for what has no other way to find its shell: a signal handler, and the CLI's main.
+	//! An embedded shell is never this one
 	static ShellState *&GetReference();
+	//! The shell that runs on a connection (set up by SetupConnection), nullptr for any other client context
+	static optional_ptr<ShellState> Find(duckdb::ClientContext &context);
+
+	//! Whether syntax highlighting is enabled
+	bool HighlightingEnabled() const;
+	void SetHighlighting(bool enabled);
+
+	//! Times the commands that are run (.timer)
+	struct Timer {
+		bool enabled = false;
+		//! Number of decimals printed for the real time
+		int digits = 3;
+		std::optional<duckdb::TimePoint> begin;
+		double user_begin = 0;
+		double sys_begin = 0;
+	} timer;
+	void BeginTimer();
+	void EndTimer();
+
+#ifdef HAVE_LINENOISE
+	//! The line editor's state: the terminal it reads from, the history, the callbacks
+	linenoiseContext line_editor = nullptr;
+#endif
 
 	void Initialize();
 	void Destroy();
@@ -465,11 +492,13 @@ public:
 	bool ShouldUsePagerForSize(idx_t line_count, idx_t render_width);
 	//! The terminal height in rows, or 0 when it cannot be determined
 	idx_t GetScreenHeight();
+	//! The width of the terminal in columns
+	idx_t GetTerminalWidth() const;
 	idx_t GetMaxRenderWidth() const;
 	string GetSystemPager();
 	unique_ptr<PagerState> SetupPager();
 	static void StartPagerDisplay();
-	static void FinishPagerDisplay();
+	void FinishPagerDisplay();
 	void ClearTempFile();
 	void NewTempFile(const char *zSuffix);
 	int DoMetaCommand(const string &zLine);
@@ -477,6 +506,8 @@ public:
 	int RunSystemCommand(const string &command);
 	idx_t PrintHelp(const char *zPattern);
 
+	//! The entries of the history, multi-line ones with plain line ends
+	vector<string> GetHistory();
 	void ShellAddHistory(const char *line);
 	int ShellLoadHistory(const char *path);
 	int ShellSaveHistory(const char *path);
@@ -489,7 +520,7 @@ public:
 	bool ProcessFile(const string &file, InputMode input_mode = InputMode::FILE, bool default_duckdb_rc = false);
 	int ProcessInput(InputMode mode);
 	bool GetBailOnError(InputMode mode);
-	static bool SQLIsComplete(const char *zSql);
+	bool SQLIsComplete(const char *zSql);
 	static bool IsSpace(char c);
 	static bool IsDigit(char c);
 	static int64_t StringToInt(const string &arg);
@@ -557,6 +588,13 @@ public:
 	void PrintSQL(const string &sql);
 	string ReadFileContents(FILE *f);
 	string ReadFileContents(const string &filename);
+};
+
+//! Registered on the client context of the shell's connection: how what runs inside DuckDB finds its shell
+struct ShellContextState : public duckdb::ClientContextState {
+	explicit ShellContextState(ShellState &state) : state(state) {
+	}
+	ShellState &state;
 };
 
 struct PagerState {

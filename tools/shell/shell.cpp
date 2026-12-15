@@ -181,11 +181,6 @@ static void setTextMode(FILE *file, int isOutput) {
 #define setTextMode(X, Y)
 #endif
 
-/* True if the timer is enabled */
-static thread_local bool enableTimer = false;
-/* Number of decimals printed for the real time */
-static thread_local int timerDigits = 3;
-
 #if !defined(_WIN32) && !defined(WIN32) && !defined(__minux)
 #include <sys/time.h>
 #include <sys/resource.h>
@@ -199,58 +194,32 @@ struct rusage {
 #define getrusage(A, B) memset(B, 0, sizeof(*B))
 #endif
 
-/* Saved resource information for the beginning of an operation */
-static thread_local struct rusage sBegin;                    /* CPU time at start */
-static thread_local std::optional<duckdb::TimePoint> tBegin; /* Monotonic time at start */
-
-/*
-** Begin timing an operation
-*/
-static void beginTimer(void) {
-	if (enableTimer) {
-		getrusage(RUSAGE_SELF, &sBegin);
-		tBegin = duckdb::TimePoint::Tick();
-	}
+static bool TimerIsSupported() {
+	return true;
 }
 
-/* Return the difference of two time_structs in seconds */
-static double timeDiff(struct timeval *pStart, struct timeval *pEnd) {
-	return (pEnd->tv_usec - pStart->tv_usec) * 0.000001 + (double)(pEnd->tv_sec - pStart->tv_sec);
+/* The CPU time the process has used, in seconds */
+static bool GetCpuTimes(double &user, double &sys) {
+	struct rusage usage;
+	getrusage(RUSAGE_SELF, &usage);
+	user = double(usage.ru_utime.tv_sec) + double(usage.ru_utime.tv_usec) * 0.000001;
+	sys = double(usage.ru_stime.tv_sec) + double(usage.ru_stime.tv_usec) * 0.000001;
+	return true;
 }
-
-/*
-** Print the timing results.
-*/
-static void endTimer(void) {
-	if (enableTimer) {
-		struct rusage sEnd;
-		getrusage(RUSAGE_SELF, &sEnd);
-		printf("Run Time (s): real %.*f user %f sys %f\n", timerDigits, tBegin->ElapsedSeconds(),
-		       timeDiff(&sBegin.ru_utime, &sEnd.ru_utime), timeDiff(&sBegin.ru_stime, &sEnd.ru_stime));
-	}
-}
-
-#define BEGIN_TIMER beginTimer()
-#define END_TIMER   endTimer()
-#define HAS_TIMER   1
 
 #elif (defined(_WIN32) || defined(WIN32))
 
-/* Saved resource information for the beginning of an operation */
 static HANDLE hProcess;
-static FILETIME ftKernelBegin;
-static FILETIME ftUserBegin;
-static std::optional<duckdb::TimePoint> tBegin;
 typedef BOOL(WINAPI *GETPROCTIMES)(HANDLE, LPFILETIME, LPFILETIME, LPFILETIME, LPFILETIME);
 static GETPROCTIMES getProcessTimesAddr = NULL;
 
 /*
-** Check to see if we have timer support.  Return 1 if necessary
+** Check to see if we have timer support.  Return true if necessary
 ** support found (or found previously).
 */
-static int hasTimer(void) {
+static bool TimerIsSupported() {
 	if (getProcessTimesAddr) {
-		return 1;
+		return true;
 	} else {
 #if !SQLITE_OS_WINRT
 		/* GetProcessTimes() isn't supported in WIN95 and some other Windows
@@ -263,55 +232,58 @@ static int hasTimer(void) {
 			if (NULL != hinstLib) {
 				getProcessTimesAddr = (GETPROCTIMES)GetProcAddress(hinstLib, "GetProcessTimes");
 				if (NULL != getProcessTimesAddr) {
-					return 1;
+					return true;
 				}
 				FreeLibrary(hinstLib);
 			}
 		}
 #endif
 	}
-	return 0;
+	return false;
 }
+
+/* The CPU time the process has used, in seconds */
+static bool GetCpuTimes(double &user, double &sys) {
+	if (!getProcessTimesAddr) {
+		return false;
+	}
+	FILETIME ftCreation, ftExit, ftKernel, ftUser;
+	getProcessTimesAddr(hProcess, &ftCreation, &ftExit, &ftKernel, &ftUser);
+	user = double(*((int64_t *)&ftUser)) / 10000000.0;
+	sys = double(*((int64_t *)&ftKernel)) / 10000000.0;
+	return true;
+}
+
+#else
+
+static bool TimerIsSupported() {
+	return false;
+}
+
+static bool GetCpuTimes(double &user, double &sys) {
+	return false;
+}
+#endif
 
 /*
 ** Begin timing an operation
 */
-static void beginTimer(void) {
-	if (enableTimer && getProcessTimesAddr) {
-		FILETIME ftCreation, ftExit;
-		getProcessTimesAddr(hProcess, &ftCreation, &ftExit, &ftKernelBegin, &ftUserBegin);
-		tBegin = duckdb::TimePoint::Tick();
+void ShellState::BeginTimer() {
+	if (timer.enabled && GetCpuTimes(timer.user_begin, timer.sys_begin)) {
+		timer.begin = duckdb::TimePoint::Tick();
 	}
-}
-
-/* Return the difference of two FILETIME structs in seconds */
-static double timeDiff(FILETIME *pStart, FILETIME *pEnd) {
-	int64_t i64Start = *((int64_t *)pStart);
-	int64_t i64End = *((int64_t *)pEnd);
-	return (double)((i64End - i64Start) / 10000000.0);
 }
 
 /*
 ** Print the timing results.
 */
-static void endTimer(void) {
-	if (enableTimer && getProcessTimesAddr) {
-		FILETIME ftCreation, ftExit, ftKernelEnd, ftUserEnd;
-		getProcessTimesAddr(hProcess, &ftCreation, &ftExit, &ftKernelEnd, &ftUserEnd);
-		printf("Run Time (s): real %.*f user %f sys %f\n", timerDigits, tBegin->ElapsedSeconds(),
-		       timeDiff(&ftUserBegin, &ftUserEnd), timeDiff(&ftKernelBegin, &ftKernelEnd));
+void ShellState::EndTimer() {
+	double user_end, sys_end;
+	if (timer.enabled && timer.begin && GetCpuTimes(user_end, sys_end)) {
+		PrintF("Run Time (s): real %.*f user %f sys %f\n", timer.digits, timer.begin->ElapsedSeconds(),
+		       user_end - timer.user_begin, sys_end - timer.sys_begin);
 	}
 }
-
-#define BEGIN_TIMER beginTimer()
-#define END_TIMER   endTimer()
-#define HAS_TIMER   hasTimer()
-
-#else
-#define BEGIN_TIMER
-#define END_TIMER
-#define HAS_TIMER 0
-#endif
 
 /*
 ** Used to prevent warnings about unused parameters
@@ -410,6 +382,15 @@ ShellState::ShellState() : seenInterrupt(0), program_name("duckdb") {
 	strcpy(continuePromptSelected, "  ");
 	strcpy(scrollUpPrompt, "⇡ ");
 	strcpy(scrollDownPrompt, "⇣ ");
+	for (auto element = ShellHighlight::DefaultElements();; element++) {
+		highlight_elements.push_back(*element);
+		if (!element->name) {
+			break;
+		}
+	}
+#ifdef HAVE_LINENOISE
+	line_editor = linenoiseCreateContext(this);
+#endif
 }
 
 ShellState::~ShellState() {
@@ -421,6 +402,9 @@ ShellState::~ShellState() {
 	if (embedded_stream) {
 		fclose(embedded_stream);
 	}
+#ifdef HAVE_LINENOISE
+	linenoiseFreeContext(line_editor);
+#endif
 }
 
 void ShellState::Destroy() {
@@ -445,7 +429,7 @@ PagerState::~PagerState() {
 #endif
 	if (state) {
 		state->ResetOutput();
-		ShellState::FinishPagerDisplay();
+		state->FinishPagerDisplay();
 		state = nullptr;
 	}
 }
@@ -501,9 +485,9 @@ int ShellState::RunInitialCommand(const char *sql, bool bail) {
 		}
 	} else {
 		string zErrMsg;
-		BEGIN_TIMER;
+		BeginTimer();
 		auto res = ExecuteSQL(sql);
-		END_TIMER;
+		EndTimer();
 		if (res == SuccessState::FAILURE && bail) {
 			return 1;
 		}
@@ -638,7 +622,7 @@ char *ShellState::OneInputLine(FILE *in, char *&zPrior, int isContinuation) {
 		// probing the terminal inside the line editor is not possible - detect before editing
 		DetectDarkLightMode();
 		fflush(out);
-		return linenoise(prompt_text);
+		return linenoise(line_editor, prompt_text);
 	}
 #endif
 	// using local_getline to read from stdin - print the prompt
@@ -838,7 +822,7 @@ extern "C" {
 */
 static void InterruptHandler(int NotUsed) {
 	UNUSED_PARAMETER(NotUsed);
-	auto &state = ShellState::Get();
+	auto &state = *ShellState::GetReference();
 	state.seenInterrupt++;
 	if (state.seenInterrupt > 2) {
 		exit(1);
@@ -1007,20 +991,26 @@ ShellState *&ShellState::GetReference() {
 	return reference;
 }
 
-//! The shell that runs on this thread: embedded shells each run on a thread of their own
-static thread_local ShellState *current_shell = nullptr;
-
-ShellState &ShellState::Get() {
-	if (current_shell) {
-		return *current_shell;
+optional_ptr<ShellState> ShellState::Find(duckdb::ClientContext &context) {
+	auto state = context.GetContext().GetRegisteredState().Get<ShellContextState>("shell");
+	if (!state) {
+		return nullptr;
 	}
-	return *GetReference();
+	return &state->state;
 }
 
-ShellState *ShellState::SetCurrent(ShellState *state) {
-	auto previous = current_shell;
-	current_shell = state;
-	return previous;
+bool ShellState::HighlightingEnabled() const {
+#ifdef HAVE_LINENOISE
+	return linenoiseIsHighlighting(line_editor);
+#else
+	return false;
+#endif
+}
+
+void ShellState::SetHighlighting(bool enabled) {
+#ifdef HAVE_LINENOISE
+	linenoiseSetHighlighting(line_editor, enabled);
+#endif
 }
 
 static bool ResultIsDescribeShaped(const duckdb::QueryResult &result) {
@@ -1353,10 +1343,6 @@ SuccessState ShellState::ExecuteQuery(const string &query) {
 	return SuccessState::SUCCESS;
 }
 
-unique_ptr<duckdb::ProgressBarDisplay> CreateProgressBar() {
-	return make_uniq<ShellProgressBarDisplay>();
-}
-
 unique_ptr<duckdb::ProgressBarDisplay> CreateAgentProgressBar() {
 	return make_uniq<AgentProgressBarDisplay>();
 }
@@ -1395,9 +1381,12 @@ void ShellState::OpenDB(ShellOpenFlags flags) {
 }
 
 void ShellState::SetupConnection() {
+	conn->context->GetContext().GetRegisteredState().Insert("shell", duckdb::make_shared_ptr<ShellContextState>(*this));
 	auto &client_config = duckdb::ClientConfig::GetConfig(*conn->context);
 	if (stdout_is_console) {
-		client_config.display_create_func = CreateProgressBar;
+		client_config.display_create_func = [this]() -> unique_ptr<duckdb::ProgressBarDisplay> {
+			return make_uniq<ShellProgressBarDisplay>(*this);
+		};
 	} else if (agent_mode_active) {
 		// no terminal to draw a progress bar on - print periodic progress lines to stderr instead
 		client_config.display_create_func = CreateAgentProgressBar;
@@ -1612,8 +1601,13 @@ bool ShellState::ShouldUsePager(idx_t line_count) {
 }
 
 idx_t ShellState::GetScreenHeight() {
-	auto size = duckdb::Terminal::GetTerminalSize();
-	return size.ws_row > 0 ? idx_t(size.ws_row) : 0;
+#ifdef HAVE_LINENOISE
+	int columns = 0, rows = 0;
+	linenoiseGetTerminalSize(line_editor, &columns, &rows);
+	return rows > 0 ? idx_t(rows) : 0;
+#else
+	return 0;
+#endif
 }
 
 bool ShellState::ShouldUsePagerForSize(idx_t line_count, idx_t render_width) {
@@ -1652,7 +1646,7 @@ void ShellState::StartPagerDisplay() {
 }
 
 void ShellState::FinishPagerDisplay() {
-	ShellState::Get().pager_is_active = false;
+	pager_is_active = false;
 #if !defined(_WIN32) && !defined(WIN32)
 	// enable sigpipe trap again after finishing the display
 	signal(SIGPIPE, SIG_DFL);
@@ -2646,8 +2640,8 @@ LIMIT 5)");
 	// and the banner name in bold white, the header schema path / entry type in white, and signature
 	// parameter names in gray italic with parameter/return types in bold
 	ManualStyle style;
-	if (ShellHighlight::IsEnabled() && stdin_is_interactive && stdout_is_console) {
-		auto &layout = ShellHighlight::GetHighlightElement(HighlightElementType::EXPLAIN_LAYOUT);
+	if (HighlightingEnabled() && stdin_is_interactive && stdout_is_console) {
+		auto &layout = ShellHighlight(*this).GetHighlightElement(HighlightElementType::EXPLAIN_LAYOUT);
 		style.layout_on = ShellHighlight::TerminalCode(layout.color, layout.intensity);
 		if (!style.layout_on.empty()) {
 			style.layout_off = ShellHighlight::ResetTerminalCode();
@@ -2864,12 +2858,12 @@ MetadataResult ShellState::ToggleTimer(ShellState &state, const vector<string> &
 			state.PrintF(PrintOutput::STDERR, ".timer DIGITS must be between 0 and 9\n");
 			return MetadataResult::FAIL;
 		}
-		timerDigits = static_cast<int>(digits);
+		state.timer.digits = static_cast<int>(digits);
 	}
-	enableTimer = enable_timer;
-	if (enableTimer && !HAS_TIMER) {
+	state.timer.enabled = enable_timer;
+	if (state.timer.enabled && !TimerIsSupported()) {
 		state.PrintF(PrintOutput::STDERR, "Error: timer not available on this system.\n");
-		enableTimer = false;
+		state.timer.enabled = false;
 	}
 	return MetadataResult::SUCCESS;
 }
@@ -3034,19 +3028,29 @@ static bool _all_whitespace(const char *z) {
 bool ShellState::SQLIsComplete(const char *zSql) {
 	// completeness follows the grammar of the open connection, so statements a dialect or grammar
 	// extension adds (including bodies with embedded semicolons) frame exactly as they parse
-	auto &state = ShellState::Get();
-	if (state.conn && state.conn->context) {
-		duckdb::Parser parser(*state.conn->context);
+	if (conn && conn->context) {
+		duckdb::Parser parser(*conn->context);
 		return parser.IsQueryComplete(zSql);
 	}
 	auto parser = duckdb::Parser::GetBuiltinParser();
 	return parser.IsQueryComplete(zSql);
 }
 
+vector<string> ShellState::GetHistory() {
+	vector<string> result;
+#ifdef HAVE_LINENOISE
+	for (idx_t i = 0; i < linenoiseHistoryLength(line_editor); i++) {
+		// multi-line history entries are stored with \r\n separators - normalize to \n
+		result.push_back(StringUtil::Replace(linenoiseHistoryEntry(line_editor, i), "\r\n", "\n"));
+	}
+#endif
+	return result;
+}
+
 void ShellState::ShellAddHistory(const char *history) {
 #ifdef HAVE_LINENOISE
 	if (rl_version == ReadLineVersion::LINENOISE) {
-		linenoiseHistoryAdd(history);
+		linenoiseHistoryAdd(line_editor, history);
 	}
 #endif
 }
@@ -3054,7 +3058,7 @@ void ShellState::ShellAddHistory(const char *history) {
 int ShellState::ShellLoadHistory(const char *path) {
 #ifdef HAVE_LINENOISE
 	if (rl_version == ReadLineVersion::LINENOISE) {
-		return linenoiseHistoryLoad(path);
+		return linenoiseHistoryLoad(line_editor, path);
 	}
 #endif
 	return 0;
@@ -3063,7 +3067,7 @@ int ShellState::ShellLoadHistory(const char *path) {
 int ShellState::ShellSaveHistory(const char *path) {
 #ifdef HAVE_LINENOISE
 	if (rl_version == ReadLineVersion::LINENOISE) {
-		return linenoiseHistorySave(path);
+		return linenoiseHistorySave(line_editor, path);
 	}
 #endif
 	return 0;
@@ -3072,7 +3076,7 @@ int ShellState::ShellSaveHistory(const char *path) {
 int ShellState::ShellSetHistoryMaxLength(idx_t max_length) {
 #ifdef HAVE_LINENOISE
 	if (rl_version == ReadLineVersion::LINENOISE) {
-		return linenoiseHistorySetMaxLen(static_cast<int>(max_length));
+		return linenoiseHistorySetMaxLen(line_editor, static_cast<int>(max_length));
 	}
 #endif
 	return 0;
@@ -3086,9 +3090,9 @@ int ShellState::RunOneSqlLine(InputMode mode, char *zSql) {
 	if (mode == InputMode::STANDARD && zSql && *zSql && *zSql != '\3') {
 		ShellAddHistory(zSql);
 	}
-	BEGIN_TIMER;
+	BeginTimer();
 	auto success = ExecuteSQL(zSql);
-	END_TIMER;
+	EndTimer();
 	if (success != SuccessState::SUCCESS) {
 		return 1;
 	} else if (ShellHasFlag(ShellFlags::SHFLG_CountChanges)) {
@@ -3294,13 +3298,14 @@ MetadataResult ShellState::FormatSQL(string &sql) {
 }
 
 void ShellState::HighlightSQL(string &sql) {
-	if (!stdout_is_console || !duckdb::Highlighting::IsEnabled()) {
+	if (!stdout_is_console || !HighlightingEnabled()) {
 		// highlighting is not enabled
 		return;
 	}
+	ShellHighlight highlight(*this);
 	auto tokens = duckdb::Highlighting::Tokenize(const_cast<char *>(sql.c_str()), sql.size(), false);
-	auto highlighted =
-	    duckdb::Highlighting::HighlightText(const_cast<char *>(sql.c_str()), sql.size(), 0, sql.size(), tokens);
+	auto highlighted = duckdb::Highlighting::HighlightText(highlight, const_cast<char *>(sql.c_str()), sql.size(), 0,
+	                                                       sql.size(), tokens);
 	sql = std::move(highlighted);
 }
 
@@ -3371,8 +3376,8 @@ bool ShellState::ProcessDuckDBRC(const char *file) {
 /*
 ** Linenoise completion callback
 */
-static char *linenoise_format(const char *zLine) {
-	auto &state = ShellState::Get();
+static char *linenoise_format(const char *zLine, void *user_data) {
+	auto &state = *static_cast<ShellState *>(user_data);
 	if (state.auto_format == AutoFormatMode::NO_AUTO_FORMAT) {
 		return nullptr;
 	}
@@ -3402,8 +3407,8 @@ static char *linenoise_format(const char *zLine) {
 	}
 }
 
-static void linenoise_completion(const char *zLine, linenoiseCompletions *lc) {
-	auto &state = ShellState::Get();
+static void linenoise_completion(const char *zLine, linenoiseCompletions *lc, void *user_data) {
+	auto &state = *static_cast<ShellState *>(user_data);
 	try {
 		idx_t nLine = ShellState::StringLength(zLine);
 		if (zLine[0] == '.') {
@@ -3484,7 +3489,7 @@ void ShellState::Initialize() {
 	}
 #ifdef HAVE_LINENOISE
 	if (rl_version == ReadLineVersion::LINENOISE) {
-		linenoiseSetPrompt(continuePrompt, continuePromptSelected, scrollUpPrompt, scrollDownPrompt);
+		linenoiseSetPrompt(line_editor, continuePrompt, continuePromptSelected, scrollUpPrompt, scrollDownPrompt);
 	}
 #endif
 #if defined(_WIN32) || defined(WIN32)
@@ -3769,7 +3774,7 @@ void ShellState::PrintQueryEstimate(const duckdb::SQLStatement &statement) {
 void ShellState::DetectDarkLightMode() {
 #ifdef HAVE_LINENOISE
 	ShellHighlight highlight(*this);
-	if (!ShellHighlight::IsEnabled()) {
+	if (!HighlightingEnabled()) {
 		// no colors are printed - no need to detect
 		return;
 	}
@@ -3785,8 +3790,8 @@ void ShellState::DetectDarkLightMode() {
 	}
 	// detect terminal colors
 	// the terminal is not queried while stdin is read by the shell itself (-batch) - only COLORFGBG is used then
-	auto terminal_color =
-	    linenoiseGetTerminalColorMode(rl_version == ReadLineVersion::LINENOISE && (stdin_is_interactive || !readStdin));
+	auto terminal_color = linenoiseGetTerminalColorMode(line_editor, rl_version == ReadLineVersion::LINENOISE &&
+	                                                                     (stdin_is_interactive || !readStdin));
 	if (terminal_color == LINENOISE_DARK_MODE) {
 		highlight_mode = HighlightMode::DARK_MODE;
 		highlight.ToggleMode(HighlightMode::DARK_MODE);
@@ -3874,8 +3879,8 @@ static int RunInteractive(ShellState &data) {
 	}
 #ifdef HAVE_LINENOISE
 	if (data.rl_version == ReadLineVersion::LINENOISE) {
-		linenoiseSetCompletionCallback(linenoise_completion);
-		linenoiseSetFormatCallback(linenoise_format);
+		linenoiseSetCompletionCallback(data.line_editor, linenoise_completion);
+		linenoiseSetFormatCallback(data.line_editor, linenoise_format);
 	}
 #endif
 	ShellHistory history(data, zHistory);
@@ -3928,9 +3933,7 @@ bool ShellState::SetupEmbedded(duckdb::DatabaseInstance &database, optional_ptr<
 
 int ShellState::RunEmbedded() {
 	int rc = 0;
-	// the terminal and the shell's state are per thread: this one is the shell's for as long as it runs
-	auto previous = SetCurrent(this);
-	duckdb::Terminal::SetFileDescriptors(embedded_in_fd, embedded_out_fd);
+	linenoiseSetFileDescriptors(line_editor, embedded_in_fd, embedded_out_fd);
 	try {
 		Initialize();
 		DetectAgentMode();
@@ -3947,10 +3950,7 @@ int ShellState::RunEmbedded() {
 		PrintDatabaseError(ErrorData(ex));
 	}
 	fflush(out);
-	duckdb::Terminal::DisableRawMode();
-	duckdb::Terminal::ResetFileDescriptors();
-	duckdb::History::Free();
-	SetCurrent(previous);
+	linenoiseDisableRawMode(line_editor);
 	return rc;
 }
 
@@ -3958,7 +3958,10 @@ int RunShell(int argc, const char **argv) {
 	int rc = 0;
 	vector<string> extra_commands;
 
-	auto &data = ShellState::Get();
+	auto &data = *ShellState::GetReference();
+#ifdef HAVE_LINENOISE
+	linenoiseRestoreTerminalAtExit(data.line_editor);
+#endif
 	data.out = stdout;
 
 	setBinaryMode(stdin, 0);
@@ -3972,7 +3975,7 @@ int RunShell(int argc, const char **argv) {
 	auto no_color = getenv("NO_COLOR");
 	if (no_color && no_color[0]) {
 		// https://no-color.org - can still be turned on explicitly with .highlight on
-		ShellHighlight::SetHighlighting(false);
+		data.SetHighlighting(false);
 	}
 
 	/* On Windows, we must translate command-line arguments into UTF-8.
