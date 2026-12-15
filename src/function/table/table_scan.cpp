@@ -1109,20 +1109,17 @@ static bool EstimateIndexFilterMatches(const IndexScanTableInput &scan_input,
 	return true;
 }
 
-// Scan one single-column ART per filtered column and intersect the row-ID sets.
+// Scan one single-column index per filtered column and intersect the row-ID sets.
 // The fetched rows still apply every filter, so an unindexed filtered column narrows less and stays correct.
 static bool TryMultiFilterIndexScan(ClientContext &context, DuckTableEntry &duck_table, TableIndexList &indexes,
                                     const IndexScanTableInput &scan_input, unsafe_vector<row_t> &row_ids) {
 	bool found = false;
 	unordered_set<string> scanned_expressions;
-	// A candidate fetch costs several index emits, so an ART is worth probing while
+	// A candidate fetch costs several index emits, so an index is worth probing while
 	// it matches up to twice the candidate set.
 	constexpr idx_t CANDIDATE_PROBE_FACTOR = 2;
-	// The scans share one row limit, so the intersection collects no more row IDs than a single index scan.
-	const auto scan_percentage = Settings::Get<IndexScanPercentageSetting>(context);
-	const auto scan_max_count = Settings::Get<IndexScanMaxCountSetting>(context);
-	const auto rows_from_percentage = LossyNumericCast<idx_t>(double(scan_input.table_rows) * scan_percentage);
-	idx_t row_id_budget = MaxValue(scan_max_count, rows_from_percentage);
+	// Further probes share the row limit of the first scan, so the intersection holds no more row IDs than it.
+	optional_idx row_id_budget;
 
 	// GetStatistics reads transaction-local statistics under the table storage lock. A concurrent first
 	// append holds that lock while it takes the index-list lock this loop holds. Read it before the loop.
@@ -1136,7 +1133,7 @@ static bool TryMultiFilterIndexScan(ClientContext &context, DuckTableEntry &duck
 
 	auto &index_types = DBConfig::GetConfig(context).GetIndexTypes();
 	for (auto entry : indexes.BuiltIndexEntries()) {
-		if (row_id_budget == 0) {
+		if (found && row_id_budget.IsValid() && row_id_budget.GetIndex() == 0) {
 			break;
 		}
 		if (entry->GetBindState() != IndexBindState::BOUND) {
@@ -1150,8 +1147,8 @@ static bool TryMultiFilterIndexScan(ClientContext &context, DuckTableEntry &duck
 			continue;
 		}
 		const idx_t probe_bound = static_cast<idx_t>(row_ids.size()) * CANDIDATE_PROBE_FACTOR;
-		const idx_t upper_bound = found ? probe_bound : row_id_budget;
-		const auto capacity = MinValue<idx_t>(row_id_budget, upper_bound);
+		const auto budget = row_id_budget.IsValid() ? row_id_budget.GetIndex() : probe_bound;
+		const auto capacity = MinValue<idx_t>(budget, probe_bound);
 		string expression;
 		{
 			auto index = entry->GetReadHandle<BoundIndex>();
@@ -1175,23 +1172,34 @@ static bool TryMultiFilterIndexScan(ClientContext &context, DuckTableEntry &duck
 				}
 			}
 		}
+		auto probe_input = scan_input;
+		if (found) {
+			// A completing probe collects at most the candidate bound.
+			probe_input.row_limit = capacity;
+		}
 		unsafe_vector<row_t> scanned_rows;
-		if (!IndexScan::TryScan(scan_input, *index_type, *entry, scanned_rows)) {
+		optional_idx probe_limit;
+		if (!IndexScan::TryScan(probe_input, *index_type, *entry, scanned_rows, &probe_limit)) {
 			continue;
 		}
 		if (!expression.empty()) {
 			scanned_expressions.insert(std::move(expression));
 		}
-		row_id_budget -= MinValue<idx_t>(row_id_budget, static_cast<idx_t>(scanned_rows.size()));
+		const auto scanned_count = static_cast<idx_t>(scanned_rows.size());
 		if (!found) {
 			row_ids = std::move(scanned_rows);
 			found = true;
+			row_id_budget = probe_limit;
 		} else {
 			unsafe_vector<row_t> intersected;
 			intersected.reserve(MinValue<idx_t>(row_ids.size(), scanned_rows.size()));
 			std::set_intersection(row_ids.begin(), row_ids.end(), scanned_rows.begin(), scanned_rows.end(),
 			                      std::back_inserter(intersected));
 			row_ids = std::move(intersected);
+		}
+		if (row_id_budget.IsValid()) {
+			const auto remaining = row_id_budget.GetIndex();
+			row_id_budget = remaining - MinValue<idx_t>(remaining, scanned_count);
 		}
 		// a single candidate cannot narrow further, and the residual filters validate it
 		if (row_ids.size() <= 1) {
@@ -1225,7 +1233,7 @@ unique_ptr<GlobalTableFunctionState> TableScanInitGlobal(ClientContext &context,
 
 	auto &filter_set = *input.filters;
 
-	// Scan one index that matches the filters. For multiple filters, scan the single-column ARTs and
+	// Scan one index that matches the filters. For multiple filters, scan the single-column indexes and
 	// intersect the row IDs. The fetched rows apply all filters.
 	// FIXME: The compound-ART variant, a single ART with a compound key of (a, b), remains open.
 	// FIXME: We use the first index within the thresholds, not the most selective one. Each failed probe can scan up

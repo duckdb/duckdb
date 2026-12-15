@@ -313,6 +313,79 @@ SELECT query.total_rows_scanned FROM '{TEST_DIR}/multi_filter_range.json'
 ----
 1
 
+# A probe that cannot complete within the candidate bound is dropped, even when it fits the index limit.
+
+statement ok
+SET index_scan_percentage = 0;
+
+statement ok
+SET index_scan_max_count = 25;
+
+statement ok
+CREATE TABLE capped AS SELECT i::INTEGER AS a, (CASE WHEN i % 50 = 0 THEN 1000000 ELSE 0 END)::INTEGER AS b FROM range(1000) t(i);
+
+statement ok
+CREATE INDEX capped_a ON capped(a);
+
+statement ok
+CREATE INDEX capped_b ON capped(b);
+
+statement ok
+SET enable_profiling = 'json'
+
+statement ok
+SET tracked_metrics = ['query.total_rows_scanned']
+
+statement ok
+SET profiling_output = '{TEST_DIR}/multi_filter_capped.json'
+
+query I
+SELECT list(a ORDER BY a) FROM capped WHERE a BETWEEN 0 AND 9 AND b > 999900
+----
+[0]
+
+statement ok
+RESET enable_profiling
+
+query I
+SELECT query.total_rows_scanned FROM '{TEST_DIR}/multi_filter_capped.json'
+----
+10
+
+statement ok
+RESET index_scan_max_count;
+
+statement ok
+RESET index_scan_percentage;
+
+# A filter that matches nothing still scans the index when both thresholds are zero.
+
+statement ok
+SET index_scan_percentage = 0;
+
+statement ok
+SET index_scan_max_count = 0;
+
+statement ok
+CREATE TABLE zero_limit AS SELECT (2 * i)::INTEGER AS a, (2 * i)::INTEGER AS b FROM range(1000) t(i);
+
+statement ok
+CREATE INDEX zero_limit_a ON zero_limit(a);
+
+statement ok
+CREATE INDEX zero_limit_b ON zero_limit(b);
+
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM zero_limit WHERE a = 1001 AND b = 1001;
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+statement ok
+RESET index_scan_max_count;
+
+statement ok
+RESET index_scan_percentage;
+
 # A NULL constant is not a bound the estimate can use, and the scan stays on the single-ART path.
 
 statement ok
