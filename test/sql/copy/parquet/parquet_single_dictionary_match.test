@@ -1,0 +1,51 @@
+# name: test/sql/copy/parquet/parquet_single_dictionary_match.test
+# description: Filter one dictionary entry and retain its value across row groups
+# group: [parquet]
+
+require parquet
+
+statement ok
+SET threads=1
+
+statement ok
+CREATE TABLE expected AS
+SELECT i AS id, CASE WHEN i % 11 = 0 THEN NULL WHEN i % 3 = 0 THEN 'reject'
+       WHEN i = 7000 THEN 'one-off-long-string'
+       WHEN i < 4096 THEN 'accepted-long-string-a' WHEN i < 8192 THEN 'accepted-long-string-b'
+       WHEN i % 2 = 0 THEN 'accepted-long-string-c' ELSE 'accepted-long-string-d' END AS k
+FROM range(14341) t(i)
+
+statement ok
+COPY expected TO '{TEST_DIR}/dict_single_match.parquet' (FORMAT PARQUET, ROW_GROUP_SIZE 4096)
+
+# One matching value per dictionary in the first two groups, then two matching values.
+statement ok
+CREATE TABLE retained AS
+SELECT * FROM '{TEST_DIR}/dict_single_match.parquet' WHERE k LIKE 'accepted%' ORDER BY id DESC
+
+query I
+WITH wanted AS (SELECT * FROM expected WHERE k LIKE 'accepted%')
+SELECT count(*) FROM ((TABLE wanted EXCEPT ALL TABLE retained) UNION ALL (TABLE retained EXCEPT ALL TABLE wanted))
+----
+0
+
+# With ordinary scan vectors, only the row groups with a single matching entry produce constants.
+query I
+SELECT current_setting('standard_vector_size') <> 2048 OR current_setting('debug_verify_vector') <> 'NONE'
+    OR current_setting('debug_disable_optimizer')
+    OR bool_and(vector_type(k) = CASE WHEN id < 8192 THEN 'CONSTANT_VECTOR' ELSE 'DICTIONARY_VECTOR' END)
+FROM '{TEST_DIR}/dict_single_match.parquet' WHERE k LIKE 'accepted%'
+----
+true
+
+# The nullable dictionary has a single NULL entry.
+query II
+SELECT count(*), count(k) FROM '{TEST_DIR}/dict_single_match.parquet' WHERE k IS NULL
+----
+1304	0
+
+# Batches in the matching row group can have zero surviving rows.
+query IT
+SELECT id, k FROM '{TEST_DIR}/dict_single_match.parquet' WHERE k = 'one-off-long-string'
+----
+7000	one-off-long-string

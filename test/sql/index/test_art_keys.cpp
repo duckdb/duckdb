@@ -1,7 +1,9 @@
 #include "catch.hpp"
+#include "duckdb/common/algorithm.hpp"
 #include "duckdb/common/radix.hpp"
 #include "duckdb/common/types/string_type.hpp"
 #include "duckdb/execution/index/art/art_key.hpp"
+#include "duckdb/execution/index/art/iterator.hpp"
 
 #include <cstring>
 #include <iostream>
@@ -266,4 +268,34 @@ TEST_CASE("Test correct functioning of art EncodeFloat/EncodeDouble", "[art-enc]
 			current_encoded = next_encoded;
 		}
 	}
+}
+
+TEST_CASE("RowIdVectorOutput reclaims duplicates at capacity", "[art]") {
+	RowIdVectorOutput output(3);
+	REQUIRE(output.TryAdd(2));
+	REQUIRE(output.TryAdd(0));
+	REQUIRE(output.TryAdd(2));
+	REQUIRE(output.TryAdd(1));
+	auto rows = output.Rows();
+	std::sort(rows.begin(), rows.end());
+	REQUIRE(rows.size() == 3);
+	REQUIRE(rows[0] == 0);
+	REQUIRE(rows[1] == 1);
+	REQUIRE(rows[2] == 2);
+}
+
+TEST_CASE("RowIdVectorOutput keeps deduplication for a second scan", "[art]") {
+	RowIdVectorOutput output(3);
+	output.SetMayHaveDuplicates(false);
+	REQUIRE(output.TryAdd(2));
+	REQUIRE(output.TryAdd(0));
+	output.SetMayHaveDuplicates(false);
+	REQUIRE(output.TryAdd(2));
+	REQUIRE(output.TryAdd(1));
+	auto rows = output.Rows();
+	std::sort(rows.begin(), rows.end());
+	REQUIRE(rows.size() == 3);
+	REQUIRE(rows[0] == 0);
+	REQUIRE(rows[1] == 1);
+	REQUIRE(rows[2] == 2);
 }

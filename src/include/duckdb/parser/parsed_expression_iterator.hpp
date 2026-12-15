@@ -42,6 +42,13 @@ public:
 	                              const std::function<void(TableRef &ref)> &ref_callback,
 	                              const std::function<void(QueryNode &node)> &node_callback);
 
+	//! Visit a query node and every query node nested in it: the children of set operations, CTEs, table
+	//! references and subquery expressions
+	static void EnumerateQueryNodes(QueryNode &node, const std::function<void(QueryNode &node)> &callback);
+	//! Visit every query node of the subqueries of an expression
+	static void EnumerateQueryNodes(const ParsedExpression &expression,
+	                                const std::function<void(QueryNode &node)> &callback);
+
 	static void
 	EnumerateQueryNodeModifiers(QueryNode &node,
 	                            const std::function<void(unique_ptr<ParsedExpression> &child)> &expr_callback);
