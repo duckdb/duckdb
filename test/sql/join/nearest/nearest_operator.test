@@ -62,20 +62,24 @@ SELECT q.id, t.y FROM lnums q JOIN rnums t NEAREST 2 BY DISTANCE abs(q.x - t.y) 
 
 # Both sides can be the materialized side of the fallback plan
 query II
-SELECT q.id, t.y FROM lnums q JOIN big t NEAREST 2 BY DISTANCE abs(q.x - t.y) ORDER BY ALL;
+SELECT q.id, t.y FROM lnums q JOIN big t NEAREST 3 BY DISTANCE abs(q.x - t.y) ORDER BY ALL;
 ----
 1	9
 1	10
+1	11
 2	19
 2	20
+2	21
 
 query II
-SELECT q.id, t.y FROM lnums q LEFT JOIN big t NEAREST 2 BY DISTANCE abs(q.x - t.y) ORDER BY ALL;
+SELECT q.id, t.y FROM lnums q LEFT JOIN big t NEAREST 3 BY DISTANCE abs(q.x - t.y) ORDER BY ALL;
 ----
 1	9
 1	10
+1	11
 2	19
 2	20
+2	21
 3	NULL
 
 query II

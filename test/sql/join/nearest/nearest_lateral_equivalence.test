@@ -340,3 +340,63 @@ FROM lp ORDER BY ALL;
 1	a
 2	c
 3	NULL
+
+# volatile inputs inside a correlated subquery
+query II
+SELECT o.i, (SELECT r.y FROM (SELECT random() AS x) q JOIN (VALUES (1)) r(y) NEAREST 1 BY DISTANCE q.x + r.y WHERE o.i > 0)
+FROM (VALUES (1), (2)) o(i) ORDER BY o.i;
+----
+1	1
+2	1
+
+query II
+SELECT o.i, (SELECT r.y FROM (VALUES (1)) q(x) JOIN (SELECT 1 AS y, random() AS z) r NEAREST 1 BY DISTANCE q.x + r.y WHERE o.i > 0)
+FROM (VALUES (1), (2)) o(i) ORDER BY o.i;
+----
+1	1
+2	1
+
+query II
+SELECT o.i, (SELECT t.y FROM (SELECT random() AS x) q, LATERAL (SELECT r.y FROM (VALUES (1)) r(y) ORDER BY q.x + r.y LIMIT 1) t WHERE o.i > 0)
+FROM (VALUES (1), (2)) o(i) ORDER BY o.i;
+----
+1	1
+2	1
+
+# a volatile target of a lateral top-k subquery is evaluated once per left row
+statement ok
+CREATE SEQUENCE target_seq;
+
+query I
+SELECT count(DISTINCT t.v)
+FROM (VALUES (1), (2)) q(x), LATERAL (SELECT r.v FROM (SELECT 0 AS y, nextval('target_seq') AS v) r ORDER BY abs(q.x - r.y) LIMIT 1) t;
+----
+2
+
+# target columns that share a name
+statement ok
+CREATE TABLE da(id INTEGER, v INTEGER);
+
+statement ok
+CREATE TABLE db(id INTEGER, w INTEGER);
+
+statement ok
+INSERT INTO da VALUES (1, 10), (2, 20);
+
+statement ok
+INSERT INTO db VALUES (1, 5), (2, 6);
+
+query IIIII
+SELECT * FROM (VALUES (12)) dq(x) JOIN (da JOIN db ON da.id = db.id) NEAREST 1 BY DISTANCE da.v;
+----
+12	1	10	1	5
+
+query IIIII
+SELECT * FROM (VALUES (12)) dq(x) LEFT JOIN (da JOIN db ON da.id = db.id) NEAREST 1 BY DISTANCE abs(dq.x - da.v) + (SELECT 0);
+----
+12	1	10	1	5
+
+query IIIII
+SELECT * FROM (VALUES (12)) dq(x) JOIN (da JOIN db ON da.id = db.id) NEAREST 1 BY DISTANCE abs(dq.x - da.v);
+----
+12	1	10	1	5

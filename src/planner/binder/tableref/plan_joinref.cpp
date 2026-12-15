@@ -612,6 +612,10 @@ static unique_ptr<LogicalOperator> TryPlanLateralNearestJoin(Binder &binder, Bou
 	if (HasOuterReferences(target_source)) {
 		return nullptr;
 	}
+	// a volatile target is evaluated once per left row, and volatile inputs once per row of an outer query
+	if (target_source.HasVolatileExpressions() || left->HasVolatileExpressions()) {
+		return nullptr;
+	}
 	// the binding of the subquery, which the rest of the query binds against
 	optional_ptr<Binding> subquery_binding;
 	for (auto &binding : binder.bind_context.GetBindingsList()) {

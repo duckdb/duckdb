@@ -6,7 +6,6 @@
 #include "duckdb/execution/operator/join/physical_cross_product.hpp"
 #include "duckdb/execution/operator/join/physical_hash_join.hpp"
 #include "duckdb/execution/operator/join/physical_left_delim_join.hpp"
-#include "duckdb/execution/operator/order/physical_order.hpp"
 #include "duckdb/execution/operator/projection/physical_projection.hpp"
 #include "duckdb/execution/operator/projection/physical_unnest.hpp"
 #include "duckdb/execution/operator/scan/physical_column_data_scan.hpp"
@@ -292,22 +291,10 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalNearestJoin &op) {
 	auto left_side = PlanNearestJoinSide(*this, context, left, left_ranking_columns, ++delim_index);
 	auto right_side = PlanNearestJoinSide(*this, context, right, right_ranking_columns, ++delim_index);
 
-	// scan the right rows in their order, ties in the ranking then prefer the first right row
-	auto &right_scan_types = right_side.scan->GetTypes();
-	vector<BoundOrderByNode> scan_orders;
-	scan_orders.emplace_back(OrderType::ASCENDING, OrderByNullType::NULLS_LAST, CreateRowNumberReference(0));
-	vector<idx_t> scan_projections;
-	for (idx_t i = 0; i < right_scan_types.size(); i++) {
-		scan_projections.push_back(i);
-	}
-	auto &right_scan = Make<PhysicalOrder>(right_scan_types, std::move(scan_orders), std::move(scan_projections),
-	                                       right.estimated_cardinality);
-	right_scan.children.push_back(*right_side.scan);
-
 	// pair the rows, materializing the smaller side
 	const bool build_left = left.estimated_cardinality < right.estimated_cardinality;
-	auto &probe = build_left ? right_scan : *left_side.scan;
-	auto &build = build_left ? *left_side.scan : right_scan;
+	auto &probe = build_left ? *right_side.scan : *left_side.scan;
+	auto &build = build_left ? *left_side.scan : *right_side.scan;
 	auto product_types = probe.GetTypes();
 	const auto build_offset = product_types.size();
 	product_types.insert(product_types.end(), build.GetTypes().begin(), build.GetTypes().end());
