@@ -9,9 +9,11 @@
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/bound_result_modifier.hpp"
+#include "duckdb/planner/collation_binding.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression_binder.hpp"
 #include "duckdb/planner/expression_binder/base_select_binder.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
@@ -42,6 +44,7 @@ struct DistinctAggregateSet {
 	//! Actual deduplication keys, including collations unless the binder already applied them.
 	vector<unique_ptr<Expression>> keys;
 	vector<unique_ptr<Expression>> order_expressions;
+	vector<bool> use_representative;
 };
 
 struct AggregateRewriteSet {
@@ -106,6 +109,35 @@ static vector<unique_ptr<Expression>> GetOrderExpressions(const BoundAggregateEx
 		}
 	}
 	return result;
+}
+
+static void BindDistinctOrderKeys(const BoundAggregateExpression &aggregate, DistinctAggregateSet &set) {
+	if (set.order_expressions.empty()) {
+		return;
+	}
+	vector<reference<Expression>> arguments;
+	bool has_collation = false;
+	for (idx_t i = 0; i < aggregate.GetChildren().size(); i++) {
+		auto &child = *aggregate.GetChildren()[i];
+		arguments.emplace_back(child);
+		has_collation |= !Expression::Equals(child, *set.keys[i]);
+		// The binder may already have wrapped the argument in one or more collation functions.
+		auto input = optional_ptr<Expression>(child);
+		while (input->GetExpressionClass() == ExpressionClass::BOUND_FUNCTION) {
+			auto &call = input->Cast<BoundFunctionExpression>();
+			if (call.Function().GetCatalogName() != Identifier::SystemCatalog() ||
+			    call.Function().GetSchemaName() != CollationFunctions::GetSchema() || call.GetChildren().size() != 1) {
+				break;
+			}
+			input = call.GetChildren()[0].get();
+			arguments.emplace_back(*input);
+			has_collation = true;
+		}
+	}
+	// A pre-cast sort key can still distinguish values lost in the argument cast.
+	for (auto &order : set.order_expressions) {
+		set.use_representative.push_back(has_collation && BaseSelectBinder::IsFunctionallyDependent(order, arguments));
+	}
 }
 
 //! Aggregates sharing a branch must agree on the extra order expressions it supplies.
@@ -228,19 +260,11 @@ static BranchResult CreateDistinctBranch(Optimizer &optimizer, LogicalAggregate 
 		value_columns.push_back(value_binding);
 		distinct_groups.push_back(AggregateRewriteHelper::CopyAndRebind(*key, input_replacements));
 	}
-	// A representative's sort key can depend on any combination of the aggregate arguments.
-	vector<reference<Expression>> argument_refs;
-	if (!distinct_aggregates.empty() && !set.order_expressions.empty()) {
-		argument_refs.reserve(source_aggregate.GetChildren().size());
-		for (auto &child : source_aggregate.GetChildren()) {
-			argument_refs.emplace_back(*child);
-		}
-	}
-	// A pre-cast sort key can still distinguish values lost in the argument cast.
 	vector<ColumnBinding> order_columns;
 	order_columns.reserve(set.order_expressions.size());
-	for (auto &order_expr : set.order_expressions) {
-		if (!argument_refs.empty() && BaseSelectBinder::IsFunctionallyDependent(order_expr, argument_refs)) {
+	for (idx_t i = 0; i < set.order_expressions.size(); i++) {
+		auto &order_expr = set.order_expressions[i];
+		if (set.use_representative[i]) {
 			order_columns.push_back(add_representative(*order_expr));
 		} else {
 			auto index = ColumnBinding::PushExpression(
@@ -803,6 +827,7 @@ bool MultiStageAggregateRewriter::TryRewrite(unique_ptr<LogicalOperator> &op) {
 		if (!found_match) {
 			distinct_sets.emplace_back(aggregate_idx, std::move(keys));
 			distinct_sets.back().order_expressions = std::move(order_expressions);
+			BindDistinctOrderKeys(aggregate, distinct_sets.back());
 		}
 	}
 	if (distinct_sets.empty() && rewrite_sets.empty()) {

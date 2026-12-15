@@ -204,6 +204,27 @@ SELECT list_transform(arg_min(DISTINCT s, n, 10 ORDER BY ascii(s) + n), lambda x
 ----
 [a, z, a]
 
+# The binder already applied the collation to the second argument.
+statement ok
+CREATE TABLE by_val(n INTEGER, val VARCHAR COLLATE NOCASE);
+
+statement ok
+INSERT INTO by_val VALUES (1, 'a'), (1, 'A');
+
+query II
+SELECT arg_min(DISTINCT n, val, 10),
+       arg_min(DISTINCT n, val, 10 ORDER BY ascii(val))
+FROM by_val;
+----
+[1]	[1]
+
+query II
+SELECT arg_max(DISTINCT n, val, 10),
+       arg_max(DISTINCT n, val, 10 ORDER BY ascii(val))
+FROM by_val;
+----
+[1]	[1]
+
 # Signed zeros compare equal even though their string representations differ.
 query I
 SELECT len(arg_min(DISTINCT s COLLATE NOCASE, d, 10 ORDER BY d::VARCHAR))
