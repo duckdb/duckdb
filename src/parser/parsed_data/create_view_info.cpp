@@ -18,9 +18,11 @@ static bool NeedsViewCompanion(Serializer &serializer, const unique_ptr<SelectSt
 	       SelectNode::NeedsQuantifiedListDefinition(*query->node);
 }
 
-static optionally_owned_ptr<const SelectStatement> LegacyViewQuery(const SelectStatement &query) {
+static optionally_owned_ptr<const SelectStatement> LegacyViewQuery(const SelectStatement &query,
+                                                                   const vector<Identifier> &names) {
 	auto copy = unique_ptr_cast<SQLStatement, SelectStatement>(query.Copy());
-	SelectNode::LowerNestedViewNames(*copy->node);
+	// Deferred views can be serialized before binding has supplied output names.
+	SelectNode::LowerViewNames(*copy->node, names.empty());
 	unique_ptr<const SelectStatement> result(std::move(copy));
 	return result;
 }
@@ -29,7 +31,7 @@ optionally_owned_ptr<const SelectStatement> CreateViewInfo::QueryForSerializatio
 	if (!NeedsViewCompanion(serializer, query)) {
 		return query.get();
 	}
-	return LegacyViewQuery(*query);
+	return LegacyViewQuery(*query, names);
 }
 
 InsertionOrderPreservingMap<string> CreateViewInfo::TagsForSerialization(Serializer &serializer) const {
@@ -50,7 +52,7 @@ void CreateViewInfo::RestoreQuantifiedCatalogDefinition(Deserializer &deserializ
 		if (!stored_query || !stored_query->node || !query || !SelectNode::HasListQuantifier(*stored_query->node)) {
 			throw SerializationException("Quantified catalog definition is missing its view query");
 		}
-		auto legacy = LegacyViewQuery(*stored_query);
+		auto legacy = LegacyViewQuery(*stored_query, names);
 		if (LowerCatalogDefinition(*legacy, portable)->Equals(*query)) {
 			query = std::move(stored_query);
 			aliases = std::move(stored_aliases);

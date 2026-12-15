@@ -66,6 +66,20 @@ CREATE VIEW quantifier_db.volatile_join AS
 SELECT greatest(*COLUMNS(*)) = ANY([5])
 FROM (VALUES (5)) l(v) CROSS JOIN range(nextval('quantifier_db.catalog_ticks')) r(i)
 
+# Leave the output names unbound until after the checkpoint.
+statement ok
+CREATE VIEW quantifier_db.deferred_union WITH (DEFER_BINDING) AS
+SELECT greatest(*COLUMNS(*)) = ANY(NULL::INT[]) FROM source AS src
+UNION ALL SELECT true
+
+statement ok
+CREATE VIEW quantifier_db.grouped AS
+SELECT * FROM (
+    SELECT greatest(*COLUMNS(*)) = ANY(NULL::INT[]), greatest(i, j) = ANY(NULL::INT[]) AS repeated
+    FROM source AS src
+    GROUP BY greatest(i, j) = ANY(NULL::INT[])
+) q
+
 statement ok
 CHECKPOINT quantifier_db
 
@@ -74,6 +88,19 @@ DETACH quantifier_db
 
 statement ok
 ATTACH '{TEST_DIR}/quantified_list_catalog.db' AS quantifier_db
+
+query T
+SELECT "(greatest(src.i, src.j) = ANY(SELECT unnest(CAST(NULL AS INTEGER[]))))"
+FROM quantifier_db.deferred_union ORDER BY 1 NULLS LAST
+----
+true
+NULL
+
+query TT
+SELECT "(greatest(src.i, src.j) = ANY(SELECT unnest(CAST(NULL AS INTEGER[]))))", repeated
+FROM quantifier_db.grouped
+----
+NULL	NULL
 
 query T
 SELECT answer FROM quantifier_db.unpacked_dependent

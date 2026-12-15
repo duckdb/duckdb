@@ -286,13 +286,9 @@ void QueryExpressionIterator::Visit(QueryNode &node, bool output_names_used, idx
 	}
 	case QueryNodeType::SELECT_NODE: {
 		auto &sel_node = node.Cast<SelectNode>();
-		if (named_select_callback) {
-			// These clauses can bind the SELECT's own names before an enclosing alias list applies.
-			const bool can_use_local_names = !sel_node.groups.group_expressions.empty() || sel_node.having ||
-			                                 sel_node.qualify || HasNamedModifiers(node);
-			if (output_names_used || can_use_local_names) {
-				(*named_select_callback)(sel_node, can_use_local_names ? 0 : aliased_columns);
-			}
+		// SELECT clauses can reference explicit aliases, but not inferred projection names.
+		if (named_select_callback && output_names_used) {
+			(*named_select_callback)(sel_node, aliased_columns);
 		}
 		for (idx_t i = 0; i < sel_node.select_list.size(); i++) {
 			expr_callback(sel_node.select_list[i]);

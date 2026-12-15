@@ -154,19 +154,47 @@ static bool UsesExpandedExpressionName(const ParsedExpression &expr) {
 	return false;
 }
 
-void SelectNode::LowerNestedViewNames(QueryNode &query) {
-	// Stored aliases cover the view output, including the left side of positional set operations.
+static void LowerGroupedViewNames(SelectNode &select) {
+	// A repeated group key must have the same form everywhere it binds after COLUMNS expansion.
+	for (auto &expr : select.groups.group_expressions) {
+		LowerQuantifiersForName(expr);
+	}
+	for (auto &expr : select.select_list) {
+		LowerQuantifiersForName(expr);
+	}
+	if (select.having) {
+		LowerQuantifiersForName(select.having);
+	}
+	if (select.qualify) {
+		LowerQuantifiersForName(select.qualify);
+	}
+	ParsedExpressionIterator::EnumerateQueryNodeModifiers(
+	    select, [](unique_ptr<ParsedExpression> &expr) { LowerQuantifiersForName(expr); });
+}
+
+void SelectNode::LowerViewNames(QueryNode &query, bool output_names_used) {
 	ParsedExpressionIterator::EnumerateNamedSelects(
 	    query,
 	    [](SelectNode &select, idx_t) {
+		    bool lowered = false;
 		    for (auto &expr : select.select_list) {
 			    if (!expr->HasAlias() && ContainsInScope(*expr, UsesExpandedExpressionName) &&
 			        ContainsListQuantifier(*expr)) {
 				    LowerQuantifiersForName(expr);
+				    lowered = true;
+			    }
+		    }
+		    if (!lowered) {
+			    return;
+		    }
+		    for (auto &group : select.groups.group_expressions) {
+			    if (ContainsListQuantifier(*group)) {
+				    LowerGroupedViewNames(select);
+				    break;
 			    }
 		    }
 	    },
-	    false);
+	    output_names_used);
 }
 
 static bool ReferencesMacroParameter(const ParsedExpression &expr, const identifier_set_t &parameters,

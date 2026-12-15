@@ -170,16 +170,22 @@ TEST_CASE("COLUMNS replacement with a parameter keeps its name in the v2.0 body"
 
 TEST_CASE("View aliases cover positional set operation names in legacy storage", "[serialization]") {
 	const string projection = "SELECT greatest(*COLUMNS(*)) = ANY(NULL::INT[]) FROM t";
-	auto keeps_quantifier = [](const string &body) {
+	auto keeps_quantifier = [](const string &body, bool deferred = false) {
 		auto parser = Parser::GetBuiltinParser();
 		parser.ParseQuery("CREATE VIEW v AS " + body);
 		auto &view = parser.statements[0]->Cast<CreateStatement>().info->Cast<CreateViewInfo>();
-		SelectNode::LowerNestedViewNames(*view.query->node);
+		SelectNode::LowerViewNames(*view.query->node, deferred);
 		return SelectNode::HasListQuantifier(*view.query->node);
 	};
 	CHECK(keeps_quantifier(projection + " UNION ALL SELECT true"));
 	CHECK_FALSE(keeps_quantifier(projection + " UNION ALL BY NAME SELECT true"));
 	CHECK_FALSE(keeps_quantifier("SELECT * FROM (" + projection + " UNION ALL SELECT true) q"));
+	CHECK_FALSE(keeps_quantifier(projection, true));
+	CHECK_FALSE(keeps_quantifier(projection + " UNION ALL SELECT true", true));
+	CHECK(keeps_quantifier(projection + " ORDER BY i"));
+	const string grouped = projection + " GROUP BY greatest(i, j) = ANY(NULL::INT[])";
+	CHECK(keeps_quantifier(grouped));
+	CHECK_FALSE(keeps_quantifier("SELECT * FROM (" + grouped + ") q"));
 }
 
 TEST_CASE("Legacy quantifier recovery follows deferred projection names", "[serialization]") {

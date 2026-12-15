@@ -53,7 +53,7 @@ public:
 	static bool NeedsQuantifiedListDefinition(QueryNode &query);
 	bool NeedsQuantifiedMacroNames(idx_t aliased_columns, const identifier_set_t &parameters) const;
 	static void LowerListQuantifiersForLegacyNames(QueryNode &query);
-	static void LowerNestedViewNames(QueryNode &query);
+	static void LowerViewNames(QueryNode &query, bool output_names_used);
 	static void LowerListQuantifiersForLegacyNames(unique_ptr<ParsedExpression> &expr);
 
 	bool Equals(const QueryNode *other) const override;

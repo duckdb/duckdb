@@ -46,7 +46,7 @@ public:
 	                              const std::function<void(TableRef &ref)> &ref_callback,
 	                              const std::function<void(QueryNode &node)> &node_callback);
 
-	//! Visit SELECT projections whose names can be used by another query or by their own binding clauses.
+	//! Visit SELECT projections whose inferred names can be used by an enclosing query.
 	static void EnumerateNamedSelects(QueryNode &node,
 	                                  const std::function<void(SelectNode &, idx_t aliased_columns)> &callback,
 	                                  bool output_names_used = true);
