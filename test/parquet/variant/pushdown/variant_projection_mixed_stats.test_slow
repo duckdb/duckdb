@@ -1,4 +1,4 @@
-# name: test/parquet/variant/pushdown/variant_projection_mixed_stats.test
+# name: test/parquet/variant/pushdown/variant_projection_mixed_stats.test_slow
 # description: Push multiple VARIANT paths down with missing or mixed scan statistics
 # group: [pushdown]
 

@@ -300,14 +300,15 @@ idx_t VariantColumnData::ScanWithCallback(ColumnScanState &state, Vector &result
 			return res;
 		}
 		//! Fall back to unshredding
-		Vector intermediate(LogicalType::VARIANT(), target_count);
 		idx_t scan_count;
 		optional_ptr<VariantScanBatch> batch;
 		if (vector_index.IsValid() && state.scan_state) {
 			batch = state.scan_state->Cast<VariantExtractState>().batch.get();
 		}
-		if (batch && batch->vector_index == vector_index.GetIndex() && batch->target_count == target_count) {
-			intermediate.Reference(batch->values);
+		const bool cache_hit =
+		    batch && batch->vector_index == vector_index.GetIndex() && batch->target_count == target_count;
+		auto intermediate = cache_hit ? Vector::Ref(batch->values) : Vector(LogicalType::VARIANT(), target_count);
+		if (cache_hit) {
 			scan_count = intermediate.size();
 			Skip(state, scan_count);
 		} else {
