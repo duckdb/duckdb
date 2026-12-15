@@ -3,8 +3,10 @@
 
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/aggregate_function_catalog_entry.hpp"
+#include "duckdb/function/aggregate/distributive_function_utils.hpp"
 #include "duckdb/function/aggregate/distributive_functions.hpp"
 #include "duckdb/function/function_binder.hpp"
+#include "duckdb/main/extension/extension_loader.hpp"
 #include "duckdb/optimizer/aggregate_filter_extractor.hpp"
 #include "duckdb/optimizer/aggregate_rewrite.hpp"
 #include "duckdb/optimizer/multi_stage_aggregate_rewriter.hpp"
@@ -258,4 +260,30 @@ TEST_CASE("Aggregate filter extraction preserves predicate identity", "[optimize
 			REQUIRE(bool(expr->Cast<BoundAggregateExpression>().GetFilter()) == !expect_filter);
 		}
 	});
+}
+
+static void FinalizeFixedList(Vector &, AggregateFinalizeInputData &, Vector &result, idx_t count, idx_t offset) {
+	for (idx_t i = 0; i < count; i++) {
+		result.SetValue(offset + i, Value::LIST(LogicalType::VARCHAR, {Value("a"), Value("B")}));
+	}
+}
+
+TEST_CASE("The list ORDER BY rewrite leaves a replaced list alone", "[optimizer][aggregate_rewrite]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	ExtensionLoader loader(*db.instance, "list_rewrite_test");
+	auto function = FirstFunctionGetter::GetFunction(LogicalType::VARCHAR);
+	function.SetName("list");
+	function.SetDirectRewriteCallback(nullptr);
+	function.SetSingleValueIdentity(false);
+	function.SetStatisticsCallback(nullptr);
+	function.SetReturnType(LogicalType::LIST(LogicalType::VARCHAR));
+	function.SetStateFinalizeCallback(FinalizeFixedList);
+	CreateAggregateFunctionInfo info(std::move(function));
+	info.on_conflict = OnCreateConflict::REPLACE_ON_CONFLICT;
+	loader.RegisterFunction(std::move(info));
+
+	auto result = con.Query("SELECT list(s ORDER BY s COLLATE C) FROM (VALUES ('a'), ('B')) t(s)");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->Collection().GetValue(0, 0).ToString() == "[a, B]");
 }

@@ -21,6 +21,8 @@ public:
 	static constexpr const char *NON_NULL_SELECTOR_DOMAIN_PROPERTY = "duckdb.aggregate.non_null_selector_domain";
 	//! Stores the returned first argument as a sort key, which does not keep the sign of a zero
 	static constexpr const char *ARG_STORED_AS_SORT_KEY_PROPERTY = "duckdb.aggregate.arg_stored_as_sort_key";
+	//! Returns its arguments as a list, so ordering by the argument can become list_sort of the result
+	static constexpr const char *ORDER_BY_AS_LIST_SORT_PROPERTY = "duckdb.aggregate.order_by_as_list_sort";
 
 public:
 	BoundAggregateExpression(BoundAggregateFunction function, vector<unique_ptr<Expression>> children,

@@ -64,6 +64,7 @@ AggregateFunction ListFun::GetFunction() {
 	func.GetSignature().AddParameter("arg", LogicalType::TEMPLATE("T"));
 	AggregateFunction::WireStructStateType<ListAggState>(func);
 	func.SetStatisticsCallback(ListStatsFunction);
+	func.GetProperties().SetProperty(BoundAggregateExpression::ORDER_BY_AS_LIST_SORT_PROPERTY, Value::BOOLEAN(true));
 
 	return func;
 }

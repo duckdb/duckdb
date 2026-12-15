@@ -485,7 +485,8 @@ static unique_ptr<ParsedExpression> ListSortKeyUnbind(FunctionUnbindInput &input
 		children.push_back(std::move(input.children[0]));
 		result = SystemFunction("invoke", std::move(children));
 	}
-	auto result_type = BoundExpressionSQLExporter::Export(BoundConstantExpression(Value(data.return_type)), {});
+	auto result_type =
+	    BoundExpressionSQLExporter::Export(BoundConstantExpression(Value(input.expression.GetReturnType())), {});
 	if (result_type.HasError()) {
 		return nullptr;
 	}
@@ -526,7 +527,8 @@ static unique_ptr<ParsedExpression> ListSortUnbind(FunctionUnbindInput &input) {
 	children.push_back(ConstantExpression::String(data.order_type == OrderType::ASCENDING ? "ASC" : "DESC"));
 	children.push_back(
 	    ConstantExpression::String(data.null_order == OrderByNullType::NULLS_FIRST ? "NULLS FIRST" : "NULLS LAST"));
-	auto result_type = BoundExpressionSQLExporter::Export(BoundConstantExpression(Value(data.return_type)), {});
+	auto result_type =
+	    BoundExpressionSQLExporter::Export(BoundConstantExpression(Value(input.expression.GetReturnType())), {});
 	if (result_type.HasError()) {
 		return nullptr;
 	}

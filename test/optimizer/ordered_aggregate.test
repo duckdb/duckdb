@@ -80,9 +80,14 @@ query I nosort order_by_sum
 EXPLAIN SELECT SUM(i ORDER BY i) FROM integers
 ----
 
-# list with a key of the same collation as its argument becomes list_sort
+# list with a key equal to its argument becomes list_sort, also when only the key states a collation
 statement ok
 SET default_collation = 'nocase';
+
+query II
+EXPLAIN SELECT list(s ORDER BY s COLLATE "binary") FROM (VALUES ('a'), ('B')) t(s);
+----
+physical_plan	<REGEX>:.*list_sort.*
 
 query II
 EXPLAIN SELECT list(s COLLATE C ORDER BY s COLLATE C) FROM (VALUES ('a'), ('B')) t(s);
@@ -98,3 +103,9 @@ query II
 SELECT list(s COLLATE C ORDER BY s COLLATE C), list({'a': s COLLATE C} ORDER BY {'a': s COLLATE C}) FROM (VALUES ('a'), ('B')) t(s);
 ----
 [B, a]	[{'a': B}, {'a': a}]
+
+# the exported list_sort states the result type of the list, not its binary elements
+query II
+EXPLAIN (SQL) SELECT list(s ORDER BY s COLLATE "binary") FROM (VALUES ('a'), ('B')) t(s);
+----
+sql	<REGEX>:(?s).*list_sort\(.*'NULLS LAST'\), CAST\(NULL AS VARCHAR \[\]\)\).*
