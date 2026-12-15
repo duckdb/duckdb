@@ -159,6 +159,24 @@ private:
 		(assert_restrict(std::integral_constant<idx_t, Is> {}), ...);
 #endif
 
+		auto compute = [&](idx_t row) {
+			result_data[row] = adapter.Operation(result_validity, row,
+			                                     std::get<Is>(input_data)[InputIndex<Is, CONSTANT_MASK>(row)]...);
+		};
+		// pin the unroll of the loops NEON cannot vectorize, 8-byte integer lanes, whose placement swings their speed
+		constexpr bool UNROLL = (... || (std::is_integral<ARGS>::value && sizeof(ARGS) == sizeof(int64_t)));
+		auto compute_range = [&](idx_t row, idx_t end) {
+			if constexpr (UNROLL) {
+				DUCKDB_UNROLL_FLAT_LOOP
+				for (; row < end; row++) {
+					compute(row);
+				}
+			} else {
+				for (; row < end; row++) {
+					compute(row);
+				}
+			}
+		};
 		if (result_validity.CanHaveNull()) {
 			idx_t base_idx = 0;
 			auto entry_count = ValidityMask::EntryCount(count);
@@ -166,31 +184,21 @@ private:
 				auto validity_entry = result_validity.GetValidityEntry(entry_idx);
 				auto next = MinValue<idx_t>(base_idx + ValidityMask::BITS_PER_VALUE, count);
 				if (ValidityMask::AllValid(validity_entry)) {
-					DUCKDB_UNROLL_FLAT_LOOP
-					for (; base_idx < next; base_idx++) {
-						result_data[base_idx] =
-						    adapter.Operation(result_validity, base_idx,
-						                      std::get<Is>(input_data)[InputIndex<Is, CONSTANT_MASK>(base_idx)]...);
-					}
+					compute_range(base_idx, next);
+					base_idx = next;
 				} else if (ValidityMask::NoneValid(validity_entry)) {
 					base_idx = next;
 				} else {
 					auto start = base_idx;
 					for (; base_idx < next; base_idx++) {
 						if (ValidityMask::RowIsValid(validity_entry, base_idx - start)) {
-							result_data[base_idx] =
-							    adapter.Operation(result_validity, base_idx,
-							                      std::get<Is>(input_data)[InputIndex<Is, CONSTANT_MASK>(base_idx)]...);
+							compute(base_idx);
 						}
 					}
 				}
 			}
 		} else {
-			DUCKDB_UNROLL_FLAT_LOOP
-			for (idx_t row = 0; row < count; row++) {
-				result_data[row] = adapter.Operation(result_validity, row,
-				                                     std::get<Is>(input_data)[InputIndex<Is, CONSTANT_MASK>(row)]...);
-			}
+			compute_range(0, count);
 		}
 	}
 
