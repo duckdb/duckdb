@@ -141,3 +141,52 @@ WHERE to_json(j)::VARCHAR <> json(j)::VARCHAR
    OR json_array(j, 1)->>'$[0].s' <> 'string_' || i || '_padding'
 ----
 0
+
+# A vector of more than 1 MiB of JSON is transformed in batches, and gives the same results and errors
+statement ok
+CREATE TABLE padded_documents AS
+SELECT i, CASE WHEN i % 7 = 0 THEN NULL ELSE '{"a":' || i || ',"s":"string_' || i || '_padding","l":[' || i || ',2],"pad":"' || repeat('p', 1000) || '"}' END AS j
+FROM range(2048) t(i)
+
+query IIIIII
+SELECT count(*), count(x), sum(x.a), sum(list_sum(x.l)), bool_and(x.s = 'string_' || i || '_padding'), bool_and(length(x.pad) = 1000)
+FROM (SELECT i, json_transform(j, '{"a":"BIGINT","s":"VARCHAR","l":["BIGINT"],"pad":"VARCHAR"}') x FROM padded_documents)
+----
+2048	1755	1796682	1800192	true	true
+
+query III
+SELECT count(x), sum(x.a), bool_and(x.s = 'string_' || i || '_padding')
+FROM (SELECT i, j::JSON::STRUCT(a BIGINT, s VARCHAR, l BIGINT[], pad VARCHAR) x FROM padded_documents)
+----
+1755	1796682	true
+
+statement ok
+INSERT INTO padded_documents VALUES (5000, '{"a":"x"}')
+
+query II
+SELECT count(x), sum(x.a)
+FROM (SELECT TRY_CAST(j::JSON AS STRUCT(a BIGINT, s VARCHAR, l BIGINT[], pad VARCHAR)) x FROM padded_documents)
+----
+1756	1796682
+
+statement error
+SELECT count(json_transform_strict(j, '{"a":"BIGINT","s":"VARCHAR","l":["BIGINT"],"pad":"VARCHAR"}')) FROM padded_documents
+----
+Failed to cast value to numerical: "x"
+
+# and a vector of large documents fits a small memory limit
+statement ok
+SET memory_limit='200MB'
+
+statement ok
+CREATE TABLE large_objects AS SELECT '{"a":' || i || ',"pad":[' || repeat('1,', 10000) || '1]}' AS j FROM range(2048) t(i)
+
+query II
+SELECT count(x), sum(x.a) FROM (SELECT json_transform(j, '{"a":"UBIGINT"}') x FROM large_objects)
+----
+2048	2096128
+
+query II
+SELECT count(x), sum(x.a::BIGINT) FROM (SELECT TRY_CAST(j::JSON AS STRUCT(a VARCHAR)) x FROM large_objects)
+----
+2048	2096128
