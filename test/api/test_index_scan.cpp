@@ -979,3 +979,125 @@ TEST_CASE("Index build of an index without deltas replays the commits made durin
 	result = con.Query("SELECT v FROM tbl WHERE k = 42 OR k = 43");
 	REQUIRE(CHECK_COLUMN(result, 0, {}));
 }
+
+TEST_CASE("Concurrent ART index scans with concurrent writes", "[index_scan]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE tbl (k INTEGER PRIMARY KEY, v BIGINT)"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO tbl SELECT i, i * 2 FROM range(10000) t(i)"));
+
+	REQUIRE(IsIndexScan(con, "SELECT v FROM tbl WHERE k = 42"));
+	REQUIRE(IsIndexScan(con, "SELECT CAST(SUM(v) AS BIGINT) FROM tbl WHERE k >= 100 AND k <= 104"));
+	REQUIRE(IsIndexScan(con, "SELECT CAST(SUM(v) AS BIGINT) FROM tbl WHERE k IN (10, 20, 30)"));
+
+	constexpr idx_t READER_COUNT = 4;
+	constexpr idx_t ITERATIONS = 100;
+	atomic<idx_t> failed {0};
+	atomic<bool> stop_writer {false};
+	atomic<bool> writer_ok {true};
+
+	std::thread writer([&]() {
+		Connection writer_con(db);
+		int64_t next_key = 10000;
+		while (!stop_writer.load(std::memory_order_relaxed)) {
+			auto ins =
+			    writer_con.Query(StringUtil::Format("INSERT INTO tbl VALUES (%lld, %lld)", next_key, next_key * 2));
+			auto del = writer_con.Query(StringUtil::Format("DELETE FROM tbl WHERE k = %lld", next_key));
+			if (ins->HasError() || del->HasError()) {
+				writer_ok = false;
+				break;
+			}
+			next_key++;
+		}
+	});
+
+	vector<std::thread> readers;
+	for (idx_t t = 0; t < READER_COUNT; t++) {
+		readers.emplace_back([&, t]() {
+			Connection reader_con(db);
+			auto check_scalar = [&](const string &sql, int64_t expected) {
+				auto res = reader_con.Query(sql);
+				if (res->HasError()) {
+					failed++;
+					return;
+				}
+				auto chunk = res->Fetch();
+				if (!chunk || chunk->size() != 1 || chunk->GetValue(0, 0) != Value::BIGINT(expected)) {
+					failed++;
+				}
+			};
+			for (idx_t i = 0; i < ITERATIONS; i++) {
+				int64_t k = static_cast<int64_t>((t * 1000 + i * 7) % 9990);
+				check_scalar(StringUtil::Format("SELECT v FROM tbl WHERE k = %lld", k), k * 2);
+				check_scalar(StringUtil::Format("SELECT CAST(SUM(v) AS BIGINT) FROM tbl WHERE k >= %lld AND k <= %lld",
+				                                k, k + 4),
+				             (5 * k + 10) * 2);
+				check_scalar(StringUtil::Format("SELECT CAST(SUM(v) AS BIGINT) FROM tbl WHERE k IN (%lld, %lld, %lld)",
+				                                k, k + 1, k + 2),
+				             (3 * k + 3) * 2);
+			}
+		});
+	}
+
+	for (auto &reader : readers) {
+		reader.join();
+	}
+	stop_writer.store(true, std::memory_order_relaxed);
+	writer.join();
+
+	REQUIRE(failed == 0);
+	REQUIRE(writer_ok);
+}
+
+TEST_CASE("Concurrent ART index scans lazily load checkpointed buffers", "[index_scan]") {
+	auto db_path = TestCreatePath("art_concurrent_load.db");
+	DeleteDatabase(db_path);
+
+	{
+		DuckDB db(db_path);
+		Connection con(db);
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE tbl (k INTEGER PRIMARY KEY, v BIGINT)"));
+		REQUIRE_NO_FAIL(con.Query("INSERT INTO tbl SELECT i, i * 3 FROM range(20000) t(i)"));
+		REQUIRE_NO_FAIL(con.Query("CHECKPOINT"));
+	}
+
+	{
+		DuckDB db(db_path);
+		constexpr idx_t READER_COUNT = 8;
+		atomic<idx_t> ready {0};
+		atomic<idx_t> failed {0};
+
+		vector<std::thread> readers;
+		for (idx_t t = 0; t < READER_COUNT; t++) {
+			readers.emplace_back([&, t]() {
+				Connection reader_con(db);
+				ready.fetch_add(1, std::memory_order_release);
+				while (ready.load(std::memory_order_acquire) < READER_COUNT) {
+					std::this_thread::yield();
+				}
+				for (idx_t i = 0; i < 100; i++) {
+					int64_t k = static_cast<int64_t>((t * 2500 + i * 19) % 19995);
+					auto res = reader_con.Query(StringUtil::Format("SELECT v FROM tbl WHERE k = %lld", k));
+					if (res->HasError()) {
+						failed++;
+						continue;
+					}
+					auto chunk = res->Fetch();
+					if (!chunk || chunk->size() != 1 || chunk->GetValue(0, 0) != Value::BIGINT(k * 3)) {
+						failed++;
+					}
+				}
+			});
+		}
+
+		for (auto &reader : readers) {
+			reader.join();
+		}
+		REQUIRE(failed == 0);
+
+		Connection con(db);
+		REQUIRE(IsIndexScan(con, "SELECT v FROM tbl WHERE k = 42"));
+	}
+
+	DeleteDatabase(db_path);
+}
