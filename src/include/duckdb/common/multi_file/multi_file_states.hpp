@@ -16,6 +16,7 @@
 #include "duckdb/common/multi_file/multi_file_list.hpp"
 #include "duckdb/common/windows_undefs.hpp"
 #include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/execution/scan_filter_executor.hpp"
 #include "duckdb/common/table_column.hpp"
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/parallel/scan_read_ahead.hpp"
@@ -150,6 +151,8 @@ struct MultiFileReaderData {
 	MultiFileConstantMap constant_map;
 	//! The set of expressions that should be evaluated to obtain the final result
 	vector<unique_ptr<Expression>> expressions;
+	//! Predicates that need the values produced by FinalizeChunk for this file.
+	unique_ptr<Expression> filter_after_mapping;
 	//! Extra columns required by FinalizeChunk for this file, appended after any global extra columns
 	//! Is only allowed to be populated when MultiFileReaderGlobalState::supports_local_extra_columns is set
 	vector<LogicalType> extra_columns;
@@ -269,6 +272,16 @@ struct MultiFileScanJob : public ScanReadAheadJob {
 	unique_ptr<LocalTableFunctionState> scan_state;
 };
 
+//! The logical columns a projected scan must convert before evaluating its row predicate.
+struct MultiFileFilterProjection {
+	DUCKDB_API MultiFileFilterProjection(ClientContext &context, const MultiFileReaderData &reader_data,
+	                                     const MultiFileGlobalState &gstate, ExpressionExecutor &mapping_executor);
+
+	DataChunk chunk;
+	unique_ptr<Expression> filter;
+	vector<column_t> output_columns;
+};
+
 struct MultiFileLocalState : public LocalTableFunctionState {
 public:
 	explicit MultiFileLocalState(ClientContext &context) : executor(context) {
@@ -287,6 +300,8 @@ public:
 	idx_t scan_chunk_file_index = DConstants::INVALID_INDEX;
 	//! The executor to transform scan_chunk into the final result with FinalizeChunk
 	ExpressionExecutor executor;
+	unique_ptr<MultiFileFilterProjection> filter_projection;
+	unique_ptr<ScanFilterExecutor> filter_after_mapping;
 	//! Number of rows scanned by this thread (for profiling)
 	idx_t rows_scanned = 0;
 	//! FinalizeScan may have no job, here's a special batch index for it
