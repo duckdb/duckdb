@@ -222,10 +222,10 @@ bool JoinFilterPushdownUtil::JoinTypeIsSupported(JoinType join_type) {
 	case JoinType::OUTER:
 	case JoinType::ANTI:
 	case JoinType::RIGHT_ANTI:
-		// cannot generate join filters for these join types
+		// These join types do not get a build-side costing preference for positive probe filters.
 		// mark/single - cannot change cardinality of probe side
 		// left/outer always need to include every row from probe side
-		// anti - the probe rows without a match are the result
+		// anti - its scan can reject keys only when membership is exact (see CanPushExactAntiFilter)
 		// right_anti - join filters are generated (see CanGenerateJoinFilters), but the build side optimizer, which
 		// asks this function as well, does not take them into account
 		return false;
@@ -1035,6 +1035,43 @@ static void SimplifyJoinFilterCastChain(ClientContext &context, JoinFilterPushdo
 	}
 }
 
+static bool CanPushExactAntiFilter(ClientContext &context, LogicalComparisonJoin &join) {
+	if (join.join_type != JoinType::ANTI || join.conditions.size() != 1 || !join.expressions.empty() ||
+	    join.children[0]->type != LogicalOperatorType::LOGICAL_GET || !join.children[0]->children.empty()) {
+		return false;
+	}
+	auto &get = join.children[0]->Cast<LogicalGet>();
+	if (get.table_filters.HasFilters()) {
+		return false;
+	}
+	const auto &condition = join.conditions[0];
+	if (!condition.IsComparison() || condition.GetComparisonType() != ExpressionType::COMPARE_EQUAL ||
+	    condition.GetLHS().GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
+	    condition.GetRHS().GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
+	    !condition.GetLHS().GetReturnType().IsIntegral() ||
+	    condition.GetLHS().GetReturnType() != condition.GetRHS().GetReturnType()) {
+		return false;
+	}
+	const auto build_rows = join.children[1]->EstimateCardinality(context);
+	const auto probe_rows = get.EstimateCardinality(context);
+	if (build_rows > probe_rows / 2) {
+		return false;
+	}
+	auto &stats = condition.GetLeftStats();
+	if (!stats || !stats->GetDistinctCount()) {
+		return false;
+	}
+	// Every distinct probe key missing from the build leaves at least one surviving row.
+	const auto distinct_keys = MinValue(probe_rows, stats->GetDistinctCount());
+	if (distinct_keys <= build_rows) {
+		return true;
+	}
+	float threshold;
+	idx_t vectors;
+	GetThresholdAndVectorsToCheck(SelectivityOptionalFilterType::MIN_MAX, threshold, vectors);
+	return static_cast<double>(distinct_keys - build_rows) <= threshold * static_cast<double>(probe_rows);
+}
+
 bool JoinFilterPushdownOptimizer::CanGenerateJoinFilters(const LogicalComparisonJoin &join) {
 	// a RIGHT ANTI join emits the build rows without a match: its probe rows only mark build rows as matched.
 	// a probe row whose key is not in the build side cannot mark anything, so it can be filtered out like for
@@ -1238,7 +1275,7 @@ static unique_ptr<ExpressionFilter> CreateCompositeFilter(ClientContext &context
 }
 
 void JoinFilterPushdownOptimizer::GenerateJoinFilters(LogicalComparisonJoin &join) {
-	const auto can_pushdown = CanGenerateJoinFilters(join);
+	const auto can_pushdown = CanGenerateJoinFilters(join) || CanPushExactAntiFilter(optimizer.GetContext(), join);
 	const auto can_collect_probe_bounds =
 	    join.conditions.size() == 1 && join.conditions[0].IsComparison() &&
 	    join.conditions[0].GetComparisonType() == ExpressionType::COMPARE_EQUAL &&

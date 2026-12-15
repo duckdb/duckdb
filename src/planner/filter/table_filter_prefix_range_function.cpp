@@ -716,26 +716,33 @@ bool PrefixRangeFilter::SupportedType(const LogicalType &type) {
 PrefixRangeFunctionData::PrefixRangeFunctionData(optional_ptr<PrefixRangeFilter> filter_p, bool filters_null_values_p,
                                                  const string &key_column_name_p, const LogicalType &key_type_p,
                                                  float selectivity_threshold_p, idx_t n_vectors_to_check_p)
-    : filter(filter_p), filters_null_values(filters_null_values_p), key_column_name(key_column_name_p),
-      key_type(key_type_p), selectivity_threshold(selectivity_threshold_p), n_vectors_to_check(n_vectors_to_check_p) {
+    : PrefixRangeFunctionData(
+          filter_p, filters_null_values_p ? PrefixRangeFilterMode::MATCHES : PrefixRangeFilterMode::MATCHES_OR_NULL,
+          key_column_name_p, key_type_p, selectivity_threshold_p, n_vectors_to_check_p) {
+}
+
+PrefixRangeFunctionData::PrefixRangeFunctionData(optional_ptr<PrefixRangeFilter> filter_p, PrefixRangeFilterMode mode_p,
+                                                 const string &key_column_name_p, const LogicalType &key_type_p,
+                                                 float selectivity_threshold_p, idx_t n_vectors_to_check_p)
+    : filter(filter_p), mode(mode_p), key_column_name(key_column_name_p), key_type(key_type_p),
+      selectivity_threshold(selectivity_threshold_p), n_vectors_to_check(n_vectors_to_check_p) {
 }
 
 unique_ptr<FunctionData> PrefixRangeFunctionData::Copy() const {
-	return make_uniq<PrefixRangeFunctionData>(filter, filters_null_values, key_column_name, key_type,
-	                                          selectivity_threshold, n_vectors_to_check);
+	return make_uniq<PrefixRangeFunctionData>(*this);
 }
 
 bool PrefixRangeFunctionData::Equals(const FunctionData &other_p) const {
 	auto &other = other_p.Cast<PrefixRangeFunctionData>();
-	return filter.get() == other.filter.get() && filters_null_values == other.filters_null_values &&
-	       key_column_name == other.key_column_name && key_type == other.key_type;
+	return filter.get() == other.filter.get() && mode == other.mode && key_column_name == other.key_column_name &&
+	       key_type == other.key_type;
 }
 
 static idx_t SelectPrefixRange(Vector &input, const PrefixRangeFunctionData &func_data, SelectionVector &result_sel,
                                idx_t count) {
 	D_ASSERT(func_data.filter);
 	const auto filter_count = func_data.filter->LookupKeys(input, result_sel, count);
-	if (func_data.filters_null_values || filter_count == count) {
+	if (func_data.mode != PrefixRangeFilterMode::MATCHES_OR_NULL || filter_count == count) {
 		return filter_count;
 	}
 
@@ -762,14 +769,19 @@ static idx_t SelectPrefixRange(Vector &input, const PrefixRangeFunctionData &fun
 	return result_count;
 }
 
+struct PrefixRangeLocalState : public SelectivityTrackingLocalState {
+	using SelectivityTrackingLocalState::SelectivityTrackingLocalState;
+	SelectionVector matches;
+};
+
 static unique_ptr<FunctionLocalState> PrefixRangeInitLocalState(ExpressionState &state,
                                                                 const BoundFunctionExpression &expr,
                                                                 optional_ptr<const FunctionData> bind_data) {
 	auto &data = bind_data->Cast<PrefixRangeFunctionData>();
-	if (!data.filter) {
+	if (!data.filter || (data.n_vectors_to_check == 0 && data.mode != PrefixRangeFilterMode::EXACT_MISSES)) {
 		return nullptr;
 	}
-	return InitSelectivityTrackingLocalState(data.n_vectors_to_check, data.selectivity_threshold);
+	return make_uniq<PrefixRangeLocalState>(data.n_vectors_to_check, data.selectivity_threshold);
 }
 
 static idx_t PrefixRangeSelect(DataChunk &args, ExpressionState &state, optional_ptr<const SelectionVector> sel,
@@ -777,7 +789,8 @@ static idx_t PrefixRangeSelect(DataChunk &args, ExpressionState &state, optional
 	auto &func_expr = state.expr.Cast<BoundFunctionExpression>();
 	auto &func_data = func_expr.BindInfo()->Cast<PrefixRangeFunctionData>();
 	auto local_state_ptr = ExecuteFunctionState::GetFunctionState(state);
-	auto tracking_state = local_state_ptr ? &local_state_ptr->Cast<SelectivityTrackingLocalState>() : nullptr;
+	auto local = local_state_ptr ? &local_state_ptr->Cast<PrefixRangeLocalState>() : nullptr;
+	auto tracking_state = func_data.n_vectors_to_check != 0 ? local : nullptr;
 
 	auto count = args.size();
 	if (!func_data.filter || !func_data.filter->IsInitialized()) {
@@ -788,10 +801,14 @@ static idx_t PrefixRangeSelect(DataChunk &args, ExpressionState &state, optional
 		return SetAllTrueSelection(count, sel, true_sel, false_sel);
 	}
 
-	SelectionVector temp_true;
-	auto &result_true_sel = GetFilterResultSelection(count, sel, true_sel, temp_true);
-	auto approved_count = SelectPrefixRange(args.data[0], func_data, result_true_sel, count);
-	approved_count = TranslateSelection(count, sel, result_true_sel, approved_count, true_sel, false_sel);
+	const bool keep_misses = func_data.mode == PrefixRangeFilterMode::EXACT_MISSES;
+	const auto hit_sel = keep_misses ? false_sel : true_sel;
+	const auto miss_sel = keep_misses ? true_sel : false_sel;
+	SelectionVector scratch;
+	auto &matches = GetFilterResultSelection(count, sel, hit_sel, local ? local->matches : scratch);
+	const auto match_count = SelectPrefixRange(args.data[0], func_data, matches, count);
+	TranslateSelection(count, sel, matches, match_count, hit_sel, miss_sel);
+	const auto approved_count = keep_misses ? count - match_count : match_count;
 	if (tracking_state) {
 		tracking_state->Update(approved_count, count);
 	}
@@ -810,8 +827,10 @@ ScalarFunction PrefixRangeScalarFun::GetFunction(const LogicalType &input_type) 
 	return func;
 }
 
-string PrefixRangeScalarFun::ToString(const string &column_name, const string &key_column_name) {
-	return column_name + " IN PRF(" + key_column_name + ")";
+string PrefixRangeScalarFun::ToString(const string &column_name, const string &key_column_name,
+                                      PrefixRangeFilterMode mode) {
+	const auto op = mode == PrefixRangeFilterMode::EXACT_MISSES ? " NOT IN PRF(" : " IN PRF(";
+	return column_name + op + key_column_name + ")";
 }
 
 FilterPropagateResult PrefixRangeScalarFun::FilterPrune(const FunctionStatisticsPruneInput &input) {
@@ -822,7 +841,7 @@ FilterPropagateResult PrefixRangeScalarFun::FilterPrune(const FunctionStatistics
 	if (!data.filter || !data.filter->IsInitialized()) {
 		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 	}
-	if (!data.filters_null_values) {
+	if (data.mode == PrefixRangeFilterMode::MATCHES_OR_NULL) {
 		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 	}
 	auto column_stats = input.ChildStats(0);
@@ -830,8 +849,9 @@ FilterPropagateResult PrefixRangeScalarFun::FilterPrune(const FunctionStatistics
 		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 	}
 	auto &stats = *column_stats;
+	const bool keep_misses = data.mode == PrefixRangeFilterMode::EXACT_MISSES;
 	if (!stats.CanHaveNoNull()) {
-		return FilterPropagateResult::FILTER_ALWAYS_FALSE;
+		return keep_misses ? FilterPropagateResult::FILTER_ALWAYS_TRUE : FilterPropagateResult::FILTER_ALWAYS_FALSE;
 	}
 	switch (stats.GetStatsType()) {
 	case StatisticsType::NUMERIC_STATS: {
@@ -844,8 +864,14 @@ FilterPropagateResult PrefixRangeScalarFun::FilterPrune(const FunctionStatistics
 			return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 		}
 		const auto result = data.filter->LookupRange(min, max);
-		if (result == FilterPropagateResult::FILTER_ALWAYS_TRUE && stats.CanHaveNull()) {
-			return FilterPropagateResult::NO_PRUNING_POSSIBLE;
+		if (result == FilterPropagateResult::FILTER_ALWAYS_TRUE) {
+			if (stats.CanHaveNull()) {
+				return FilterPropagateResult::NO_PRUNING_POSSIBLE;
+			}
+			return keep_misses ? FilterPropagateResult::FILTER_ALWAYS_FALSE : result;
+		}
+		if (keep_misses && result == FilterPropagateResult::FILTER_ALWAYS_FALSE) {
+			return FilterPropagateResult::FILTER_ALWAYS_TRUE;
 		}
 		return result;
 	}

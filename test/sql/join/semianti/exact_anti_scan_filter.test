@@ -1,0 +1,113 @@
+# name: test/sql/join/semianti/exact_anti_scan_filter.test
+# description: Exact anti join filters preserve NULL probe keys and gaps in the build key range
+# group: [semianti]
+
+statement ok
+SET disabled_optimizers='join_order,build_side_probe_side,compressed_materialization';
+
+statement ok
+CREATE TABLE probe AS
+SELECT i id, CASE i%8 WHEN 0 THEN NULL WHEN 1 THEN 3 WHEN 2 THEN 2 WHEN 3 THEN 2
+       WHEN 4 THEN 2 ELSE 4 END::INTEGER k FROM range(8192) t(i);
+
+statement ok
+CREATE TABLE build(k INTEGER);
+
+statement ok
+INSERT INTO build VALUES (2), (4), (2), (NULL);
+
+statement ok
+PREPARE anti_count AS
+SELECT count(*), count(*) FILTER (WHERE p.k IS NULL) FROM probe p ANTI JOIN build b USING (k);
+
+# Key 3 falls between 2 and 4 but has no match.
+query II
+EXECUTE anti_count;
+----
+2048	1024
+
+query II
+EXPLAIN (ANALYZE, FORMAT JSON) SELECT count(*) FROM probe p ANTI JOIN build b USING (k);
+----
+analyzed_plan	<REGEX>:(?s).*"Dynamic Filters":.*k IS NULL.*k != [24].*k != [24].*
+
+statement ok
+SET disabled_optimizers='join_order,build_side_probe_side,compressed_materialization,statistics_propagation';
+
+query II
+EXPLAIN (ANALYZE, FORMAT JSON) SELECT count(*) FROM probe p ANTI JOIN build b USING (k);
+----
+analyzed_plan	<!REGEX>:(?s).*"Dynamic Filters".*
+
+statement ok
+SET disabled_optimizers='join_order,build_side_probe_side,compressed_materialization';
+
+# The duplicate makes three non-NULL build rows even though there are only two distinct keys.
+statement ok
+SET dynamic_or_filter_threshold=2;
+
+query II
+EXPLAIN (ANALYZE, FORMAT JSON) SELECT count(*) FROM probe p ANTI JOIN build b USING (k);
+----
+analyzed_plan	<!REGEX>:(?s).*"Dynamic Filters".*
+
+statement ok
+RESET dynamic_or_filter_threshold;
+
+statement ok
+INSERT INTO build VALUES (3);
+
+query II
+EXECUTE anti_count;
+----
+1024	1024
+
+query II
+EXPLAIN (ANALYZE, FORMAT JSON) SELECT count(*) FROM probe p ANTI JOIN build b USING (k);
+----
+analyzed_plan	<REGEX>:(?s).*"Dynamic Filters":.*k IS NULL.*k < 2.*k > 4.*
+
+statement ok
+DELETE FROM build WHERE k IN (3,4);
+
+query II
+EXECUTE anti_count;
+----
+5120	1024
+
+query II
+EXPLAIN (ANALYZE, FORMAT JSON) SELECT count(*) FROM probe p ANTI JOIN build b USING (k);
+----
+analyzed_plan	<REGEX>:(?s).*"Dynamic Filters":.*k IS NULL.*k != 2.*
+
+query I
+SELECT count(*) FROM probe p ANTI JOIN build b ON p.k IS NOT DISTINCT FROM b.k;
+----
+4096
+
+query I
+SELECT count(*) FROM probe p ANTI JOIN build b ON p.k=b.k AND p.id%2=0;
+----
+6144
+
+# A matching k alone cannot reject a row when another equality is part of the join.
+query I
+SELECT count(*) FROM probe p ANTI JOIN (SELECT k, 2 AS id FROM build) b ON p.k=b.k AND p.id=b.id;
+----
+8191
+
+statement ok
+DELETE FROM build WHERE k IS NOT NULL;
+
+query II
+EXECUTE anti_count;
+----
+8192	1024
+
+statement ok
+DELETE FROM build;
+
+query II
+EXECUTE anti_count;
+----
+8192	1024
