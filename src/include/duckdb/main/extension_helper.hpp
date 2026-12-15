@@ -329,6 +329,10 @@ private:
 	                                                                 optional_ptr<ClientContext> context = nullptr);
 	static const vector<string> PathComponents();
 	static vector<string> DefaultExtensionFolders(FileSystem &fs);
+	//! The configured extension directories in search order, as written
+	static vector<string> ExtensionDirectoryRoots(DatabaseInstance &db, FileSystem &fs);
+	//! An extension directory ready to search, with separators converted, ~ expanded and version and platform joined
+	static string PrepareExtensionDirectory(FileSystem &fs, const string &root);
 	static bool AllowAutoInstall(const string &extension);
 	static ExtensionInitResult InitialLoad(DatabaseInstance &db, FileSystem &fs, const string &extension,
 	                                       const string &repository_name = string(), bool core_only = false);

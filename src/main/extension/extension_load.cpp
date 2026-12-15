@@ -587,12 +587,13 @@ bool ExtensionHelper::TryInitialLoad(DatabaseInstance &db, FileSystem &fs, const
 			return fs.JoinPath(local_path, extension_name + ".duckdb_extension");
 		};
 
-		auto search_directories = ExtensionHelper::GetExtensionDirectoryPath(db, fs);
+		auto search_directories = ExtensionHelper::ExtensionDirectoryRoots(db, fs);
 
 		// Try each directory in sequence until extension is found
 		const string user_repository = expect_user_repo ? repository_name : string();
 		bool found = false;
-		for (const auto &directory : search_directories) {
+		for (auto &directory : search_directories) {
+			directory = ExtensionHelper::PrepareExtensionDirectory(fs, directory);
 			filename = ComputeLocalExtensionPath(directory, extension_name, user_repository);
 			if (fs.FileExists(filename)) {
 				found = true;
@@ -600,7 +601,8 @@ bool ExtensionHelper::TryInitialLoad(DatabaseInstance &db, FileSystem &fs, const
 			}
 		}
 
-		// If not found in any directory, use the first directory for error reporting
+		// If not found in any directory, use the first directory for error reporting. Every directory was reached, so
+		// all of them are prepared
 		if (!found) {
 			filename = ComputeLocalExtensionPath(search_directories[0], extension_name, user_repository);
 			if (repository_name.empty()) {

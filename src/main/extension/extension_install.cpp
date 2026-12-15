@@ -101,7 +101,7 @@ vector<string> ExtensionHelper::GetExtensionDirectoryPath(ClientContext &context
 	return GetExtensionDirectoryPath(db, fs);
 }
 
-vector<string> ExtensionHelper::GetExtensionDirectoryPath(DatabaseInstance &db, FileSystem &fs) {
+vector<string> ExtensionHelper::ExtensionDirectoryRoots(DatabaseInstance &db, FileSystem &fs) {
 	vector<string> extension_directories;
 	auto &config = db.config;
 
@@ -121,20 +121,24 @@ vector<string> ExtensionHelper::GetExtensionDirectoryPath(DatabaseInstance &db, 
 		}
 	}
 
-	// Process all directories with common path operations
-	auto path_components = PathComponents();
-	for (auto &extension_directory : extension_directories) {
-		// convert random separators to platform-canonic
-		extension_directory = fs.ConvertSeparators(extension_directory);
-		// expand ~ in extension directory
-		extension_directory = fs.ExpandPath(extension_directory);
+	return extension_directories;
+}
 
-		// Add path components (version and platform)
-		for (auto &path_ele : path_components) {
-			extension_directory = fs.JoinPath(extension_directory, path_ele);
-		}
+string ExtensionHelper::PrepareExtensionDirectory(FileSystem &fs, const string &root) {
+	// convert random separators to platform-canonic, and expand ~
+	auto extension_directory = fs.ExpandPath(fs.ConvertSeparators(root));
+	// add the version and platform path components
+	for (auto &path_ele : PathComponents()) {
+		extension_directory = fs.JoinPath(extension_directory, path_ele);
 	}
+	return extension_directory;
+}
 
+vector<string> ExtensionHelper::GetExtensionDirectoryPath(DatabaseInstance &db, FileSystem &fs) {
+	auto extension_directories = ExtensionDirectoryRoots(db, fs);
+	for (auto &extension_directory : extension_directories) {
+		extension_directory = PrepareExtensionDirectory(fs, extension_directory);
+	}
 	return extension_directories;
 }
 

@@ -830,8 +830,11 @@ TEST_CASE("Test relative extension directories", "[api]") {
 	REQUIRE(fs.DirectoryExists(fs.JoinPath(working_directory, "rel_install")));
 	REQUIRE_NO_FAIL(con.Query("SET extension_directory = ''"));
 
-	REQUIRE_NO_FAIL(con.Query("SET extension_directories = ['./rel_missing', './rel_install']"));
+	// a later directory that cannot be parsed is not reached, because the second one has the extension
+	REQUIRE_NO_FAIL(con.Query("SET extension_directories = ['./rel_missing', './rel_install', 'file://server/share']"));
 	REQUIRE_NO_FAIL(con.Query("LOAD explicit_extension_schema"));
+	// duckdb_extensions() prepares every directory, so it only gets the valid ones
+	REQUIRE_NO_FAIL(con.Query("SET extension_directories = ['./rel_missing', './rel_install']"));
 	REQUIRE(CHECK_COLUMN(
 	    *con.Query("SELECT loaded FROM duckdb_extensions() WHERE extension_name = 'explicit_extension_schema'"), 0,
 	    {true}));
