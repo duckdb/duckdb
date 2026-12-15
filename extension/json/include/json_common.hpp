@@ -11,6 +11,7 @@
 #include "duckdb/common/operator/cast_operators.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "yyjson.hpp"
+#include "yyjson_memory.hpp"
 
 using namespace duckdb_yyjson; // NOLINT
 
@@ -401,6 +402,7 @@ inline char *JSONCommon::WriteVal(yyjson_val *val, yyjson_alc *alc, idx_t &len) 
 	// yyjson_val_write_opts must not throw
 	auto ret = yyjson_val_write_opts(val, JSONCommon::WRITE_FLAG, alc, &len_size_t, nullptr);
 	len = len_size_t;
+	JSONAllocator::ShrinkWritten(alc, ret, len);
 	return ret;
 }
 template <>
@@ -409,6 +411,7 @@ inline char *JSONCommon::WriteVal(yyjson_mut_val *val, yyjson_alc *alc, idx_t &l
 	// yyjson_mut_val_write_opts must not throw
 	auto ret = yyjson_mut_val_write_opts(val, JSONCommon::WRITE_FLAG, alc, &len_size_t, nullptr);
 	len = len_size_t;
+	JSONAllocator::ShrinkWritten(alc, ret, len);
 	return ret;
 }
 
