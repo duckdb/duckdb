@@ -52,6 +52,12 @@ static duckdb_value CAPICreateValue(T input) {
 template <class T, LogicalTypeId TYPE_ID>
 static T CAPIGetValue(duckdb_value val) {
 	auto &v = UnwrapValue(val);
+	if (v.IsNull()) {
+		return duckdb::NullValue<T>();
+	}
+	if (v.type().id() == TYPE_ID) {
+		return v.template GetValueUnsafe<T>();
+	}
 	auto cast = v.DefaultTryCastAs(TYPE_ID);
 	if (!cast) {
 		return duckdb::NullValue<T>();
@@ -132,7 +138,11 @@ duckdb_value duckdb_create_bignum(duckdb_bignum input) {
 	    duckdb::Value::BIGNUM(duckdb::Bignum::FromByteArray(input.data, input.size, input.is_negative))));
 }
 duckdb_bignum duckdb_get_bignum(duckdb_value val) {
-	auto v = UnwrapValue(val).DefaultCastAs(duckdb::LogicalType::BIGNUM);
+	auto &unwrapped = UnwrapValue(val);
+	duckdb::Value cast_val;
+	const duckdb::Value &v = unwrapped.type().id() == LogicalTypeId::BIGNUM && !unwrapped.IsNull()
+	                             ? unwrapped
+	                             : (cast_val = unwrapped.DefaultCastAs(duckdb::LogicalType::BIGNUM));
 	auto &str = duckdb::StringValue::Get(v);
 	duckdb::vector<uint8_t> byte_array;
 	bool is_negative;
@@ -302,7 +312,11 @@ duckdb_value duckdb_create_blob(const uint8_t *data, idx_t length) {
 	return WrapValue(new duckdb::Value(duckdb::Value::BLOB((const uint8_t *)data, length)));
 }
 duckdb_blob duckdb_get_blob(duckdb_value val) {
-	auto res = UnwrapValue(val).DefaultCastAs(duckdb::LogicalType::BLOB);
+	auto &unwrapped = UnwrapValue(val);
+	duckdb::Value cast_val;
+	const duckdb::Value &res = unwrapped.type().id() == LogicalTypeId::BLOB && !unwrapped.IsNull()
+	                               ? unwrapped
+	                               : (cast_val = unwrapped.DefaultCastAs(duckdb::LogicalType::BLOB));
 	auto &str = duckdb::StringValue::Get(res);
 
 	auto result = reinterpret_cast<void *>(malloc(sizeof(char) * str.size()));
@@ -316,7 +330,11 @@ duckdb_value duckdb_create_bit(duckdb_bit input) {
 	return WrapValue(new duckdb::Value(duckdb::Value::BIT(input.data, input.size)));
 }
 duckdb_bit duckdb_get_bit(duckdb_value val) {
-	auto v = UnwrapValue(val).DefaultCastAs(duckdb::LogicalType::BIT);
+	auto &unwrapped = UnwrapValue(val);
+	duckdb::Value cast_val;
+	const duckdb::Value &v = unwrapped.type().id() == LogicalTypeId::BIT && !unwrapped.IsNull()
+	                             ? unwrapped
+	                             : (cast_val = unwrapped.DefaultCastAs(duckdb::LogicalType::BIT));
 	auto &str = duckdb::StringValue::Get(v);
 	auto size = str.size();
 	auto data = reinterpret_cast<uint8_t *>(malloc(size));
@@ -343,8 +361,11 @@ duckdb_logical_type duckdb_get_value_type(duckdb_value val) {
 }
 
 char *duckdb_get_varchar(duckdb_value value) {
-	auto val = reinterpret_cast<duckdb::Value *>(value);
-	auto str_val = val->DefaultCastAs(duckdb::LogicalType::VARCHAR);
+	auto &val = UnwrapValue(value);
+	duckdb::Value cast_val;
+	const duckdb::Value &str_val = val.type().id() == LogicalTypeId::VARCHAR && !val.IsNull()
+	                                   ? val
+	                                   : (cast_val = val.DefaultCastAs(duckdb::LogicalType::VARCHAR));
 	auto &str = duckdb::StringValue::Get(str_val);
 
 	auto result = reinterpret_cast<char *>(malloc(sizeof(char) * (str.size() + 1)));
@@ -517,7 +538,7 @@ idx_t duckdb_get_map_size(duckdb_value value) {
 		return 0;
 	}
 
-	auto val = UnwrapValue(value);
+	auto &val = UnwrapValue(value);
 	if (val.type().id() != LogicalTypeId::MAP || val.IsNull()) {
 		return 0;
 	}
@@ -531,7 +552,7 @@ duckdb_value duckdb_get_map_key(duckdb_value value, idx_t index) {
 		return nullptr;
 	}
 
-	auto val = UnwrapValue(value);
+	auto &val = UnwrapValue(value);
 	if (val.type().id() != LogicalTypeId::MAP || val.IsNull()) {
 		return nullptr;
 	}
@@ -551,7 +572,7 @@ duckdb_value duckdb_get_map_value(duckdb_value value, idx_t index) {
 		return nullptr;
 	}
 
-	auto val = UnwrapValue(value);
+	auto &val = UnwrapValue(value);
 	if (val.type().id() != LogicalTypeId::MAP || val.IsNull()) {
 		return nullptr;
 	}
@@ -582,7 +603,7 @@ idx_t duckdb_get_list_size(duckdb_value value) {
 		return 0;
 	}
 
-	auto val = UnwrapValue(value);
+	auto &val = UnwrapValue(value);
 	if (val.type().id() != LogicalTypeId::LIST || val.IsNull()) {
 		return 0;
 	}
@@ -596,7 +617,7 @@ duckdb_value duckdb_get_list_child(duckdb_value value, idx_t index) {
 		return nullptr;
 	}
 
-	auto val = UnwrapValue(value);
+	auto &val = UnwrapValue(value);
 	if (val.type().id() != LogicalTypeId::LIST || val.IsNull()) {
 		return nullptr;
 	}
@@ -631,7 +652,7 @@ uint64_t duckdb_get_enum_value(duckdb_value value) {
 		return 0;
 	}
 
-	auto val = UnwrapValue(value);
+	auto &val = UnwrapValue(value);
 	if (val.type().id() != LogicalTypeId::ENUM || val.IsNull()) {
 		return 0;
 	}
@@ -644,7 +665,7 @@ duckdb_value duckdb_get_struct_child(duckdb_value value, idx_t index) {
 		return nullptr;
 	}
 
-	auto val = UnwrapValue(value);
+	auto &val = UnwrapValue(value);
 	if (!duckdb::StructType::IsStruct(val.type()) || val.IsNull()) {
 		return nullptr;
 	}
@@ -662,7 +683,7 @@ char *duckdb_value_to_string(duckdb_value val) {
 		return nullptr;
 	}
 
-	auto v = UnwrapValue(val);
+	auto &v = UnwrapValue(val);
 	auto str = v.ToSQLString();
 
 	auto result = reinterpret_cast<char *>(malloc(sizeof(char) * (str.size() + 1)));
