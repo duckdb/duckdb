@@ -359,6 +359,10 @@ SELECT * FROM sparse_db.v;
 # deserialization accepts only the label lists the parser produces
 require json
 
+# trampoline nodes serialize from v2.1.0 on, also under the v1.x storage test configs
+statement ok
+SET storage_compatibility_version = 'v2.1.0';
+
 statement ok
 SET VARIABLE sparse_json = json_serialize_sql('WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS ((SELECT 7::UBIGINT, 0) BRANCH 7: (SELECT 0, n + 1 FROM t) BRANCH 9: (SELECT 0, n FROM t)) SELECT * FROM t');
 

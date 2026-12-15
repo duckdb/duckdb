@@ -230,7 +230,7 @@ statement ok
 CREATE VIEW db4.v_tramp_scope AS
 SELECT (SELECT n FROM db4.frontier.t) AS outer_n, (
 	WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
-		(VALUES (1, 7))
+		(SELECT 1, 7)
 		BRANCH 1: (SELECT 0, n + (SELECT max(n) FROM db4.frontier.t) FROM t)
 	) SELECT max(n) FROM t
 ) AS tramp_n;
@@ -243,7 +243,7 @@ SELECT * FROM db4.v_tramp_scope;
 query I
 SELECT sql FROM duckdb_views() WHERE database_name = 'db4' AND view_name = 'v_tramp_scope';
 ----
-CREATE VIEW v_tramp_scope AS SELECT (SELECT n FROM frontier.t) AS outer_n, (WITH RECURSIVE t (b, n) USING TRAMPOLINE (b) AS ((SELECT * FROM (VALUES (1, 7)) AS valueslist) BRANCH 1: (SELECT 0, (n + (SELECT max(n) FROM db4.frontier.t)) FROM t)) SELECT max(n) FROM t) AS tramp_n;
+CREATE VIEW v_tramp_scope AS SELECT (SELECT n FROM frontier.t) AS outer_n, (WITH RECURSIVE t (b, n) USING TRAMPOLINE (b) AS ((SELECT 1, 7) BRANCH 1: (SELECT 0, (n + (SELECT max(n) FROM db4.frontier.t)) FROM t)) SELECT max(n) FROM t) AS tramp_n;
 
 # a nested trampoline's branch still sees the enclosing trampoline's frontier.<name>
 statement ok
