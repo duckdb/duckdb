@@ -44,8 +44,8 @@ static bool IsMacroParameter(const vector<unique_ptr<ParsedExpression>> &paramet
 }
 
 void RemoveQualificationRecursive(unique_ptr<ParsedExpression> &root_expr, const Identifier &macro_name,
-                                 const vector<unique_ptr<ParsedExpression>> &parameters,
-                                 vector<identifier_set_t> &lambda_params) {
+                                  const vector<unique_ptr<ParsedExpression>> &parameters,
+                                  vector<identifier_set_t> &lambda_params) {
 	const auto stored_alias = Identifier(string(DummyBinding::DUMMY_NAME) + macro_name.GetIdentifierName());
 	if (root_expr->GetExpressionClass() == ExpressionClass::COLUMN_REF) {
 		auto &col_ref = root_expr->Cast<ColumnRefExpression>();
