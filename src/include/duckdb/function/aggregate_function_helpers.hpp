@@ -132,7 +132,7 @@ struct AggregateFunctionHelpers {
 #endif
 		for (idx_t i = 0; i < count; i++) {
 			if constexpr (AggregateFunction::OperationHasInitialize<STATE, OP>::value) {
-				OP::Initialize(*reinterpret_cast<STATE *>(states[i]));
+				AggregateFunction::InitializeState<STATE, OP>(*reinterpret_cast<STATE *>(states[i]));
 			} else {
 				// if the operation does not define an Initialize method - initialize the state by zero-initializing it
 				memset(states[i], 0, sizeof(STATE));

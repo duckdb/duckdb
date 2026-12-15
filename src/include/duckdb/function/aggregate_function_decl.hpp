@@ -26,8 +26,6 @@ class BindAggregateFunctionInput;
 struct AggregateFunctionUnbindInput;
 struct AggregateStateInput;
 struct AggregateLayoutInput;
-struct AggregateStateLayout;
-struct AggregateStateValueRead;
 struct AggregateInputData;
 struct AggregateFinalizeInputData;
 struct AggregateFinalizeData;
@@ -421,7 +419,7 @@ public: // Callbacks
 
 	auto GetStateValueRead() const -> optional_ptr<const AggregateStateValueRead> { return callbacks.state_value_read; }
 	//! Whether the finalize is the plain read of GetStateValueRead
-	DUCKDB_API bool HasStateLayoutFinalize() const;
+	auto HasStateLayoutFinalize() const -> bool { return callbacks.state_value_read && callbacks.finalize == callbacks.state_value_read->finalize; }
 
 	auto HasInitLocalStateFinalizeCallback() const -> bool { return callbacks.init_local_state_finalize != nullptr; }
 	auto GetInitLocalStateFinalizeCallback() const -> aggregate_init_local_state_finalize_t { return callbacks.init_local_state_finalize; }
@@ -855,6 +853,12 @@ public:
 	template <class STATE, class OP>
 	static void StateDestroy(Vector &states, AggregateInputData &aggr_input_data, idx_t count) {
 		AggregateFunctionHelpers<STATE>::template StateDestroy<OP>(states, aggr_input_data, count);
+	}
+
+private:
+	template <class STATE, class OP>
+	static void InitializeState(STATE &state) {
+		OP::Initialize(state);
 	}
 };
 

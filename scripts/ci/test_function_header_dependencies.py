@@ -132,9 +132,29 @@ class TestFunctionHeaderDependencies(unittest.TestCase):
         for kind in ['scalar', 'aggregate', 'table', 'window']:
             for suffix in ['decl', 'set']:
                 with self.subTest(kind=kind, suffix=suffix):
-                    result = self.compile(f'#include "duckdb/function/{kind}_function_{suffix}.hpp"\n', '-MM')
+                    result = self.compile(
+                        f'#include "duckdb/function/{kind}_function_{suffix}.hpp"\n', '-MMD', '-MF', '-'
+                    )
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertNotRegex(result.stdout, r'_executor\.hpp|_function_helpers\.hpp')
+
+    def test_private_aggregate_initializer_preserves_friendship(self):
+        for header in ['aggregate_function.hpp', 'aggregate_function_helpers.hpp']:
+            with self.subTest(header=header):
+                result = self.compile(
+                    f'#include "duckdb/function/{header}"\n'
+                    'namespace duckdb {\n'
+                    'struct ExtensionState { int64_t value; };\n'
+                    'class ExtensionOperation {\n'
+                    '    friend class AggregateFunction;\n'
+                    '    static void Initialize(ExtensionState &state) { state.value = 42; }\n'
+                    '};\n'
+                    'static_assert(AggregateFunction::OperationHasInitialize<ExtensionState, ExtensionOperation>::value,\n'
+                    '              "initializer must be detected");\n'
+                    'auto callback = &AggregateFunction::StateInitialize<ExtensionState, ExtensionOperation>;\n'
+                    '}\n'
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_aggregate_state_layout_can_be_specialized(self):
         for header in ['aggregate_function_decl.hpp', 'aggregate_function.hpp']:

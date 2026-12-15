@@ -11,10 +11,6 @@
 
 namespace duckdb {
 
-bool BaseAggregateFunction::HasStateLayoutFinalize() const {
-	return callbacks.state_value_read && callbacks.finalize == callbacks.state_value_read->finalize;
-}
-
 AggregateStateLayout BoundAggregateFunction::GetStateType(optional_ptr<const FunctionData> bind_data) const {
 	D_ASSERT(callbacks.get_state_type);
 	AggregateLayoutInput input(*this, bind_data);
