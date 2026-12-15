@@ -66,3 +66,21 @@ RESET max_temp_directory_size;
 
 statement ok
 RESET memory_limit;
+
+# an escape the sniffer finds decides how the scan reads a compressed file, here with one scanner
+statement ok
+COPY (SELECT CASE WHEN i < 2048 THEN '"a\"b",z' WHEN i = 5631 THEN 'xxx\' || chr(10) || 'continued,z' ELSE 'x,y' END AS line FROM range(5732) t(i)) TO '{TEST_DIR}/rule_comp_inferred.csv.gz' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', COMPRESSION gzip);
+
+query T
+SELECT Escape FROM sniff_csv('{TEST_DIR}/rule_comp_inferred.csv.gz', header=false, sample_size=2048, delim=',', quote='"', comment='', escape_mode='anywhere', buffer_size=8192);
+----
+\
+
+foreach ignore_errors false true
+
+query II
+SELECT count(*), count(*) FILTER (WHERE column0 = 'continued') FROM read_csv('{TEST_DIR}/rule_comp_inferred.csv.gz', header=false, sample_size=2048, delim=',', quote='"', comment='', escape_mode='anywhere', buffer_size=8192, ignore_errors={ignore_errors});
+----
+5732	0
+
+endloop

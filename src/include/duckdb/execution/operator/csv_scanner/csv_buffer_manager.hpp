@@ -111,10 +111,6 @@ public:
 	                    idx_t scan_start_pos);
 	//! The end of a buffer, false while buffer ends are not read, refined through inexact ends before it when asked to
 	virtual bool GetBufferEnd(idx_t buffer_idx, CSVBufferEnd &buffer_end, bool through_inexact = false);
-	//! Whether one scanner reads this manager's file on its own
-	bool PerFileSingleThreaded() const {
-		return per_file_single_threaded;
-	}
 	//! Whether one scanner reads the file in the scan that starts, behind which a manager can release its buffers
 	virtual void SetSingleScanner(bool single_scanner);
 	//! The exact state at a range start inside a buffer, false when the buffer end was not read exactly
