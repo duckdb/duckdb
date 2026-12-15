@@ -57,7 +57,8 @@ bool RowNumberRewriter::CanOptimize(LogicalOperator &op) {
 	// cannot rewrite if there are table filters pushed into the scan
 	// the virtual row_number column counts absolute row positions in storage,
 	// which does not match row_number() over() when rows are filtered out
-	if (get.table_filters.HasFilters()) {
+	// a delim key only needs unique numbers, which the virtual column still gives
+	if (get.table_filters.HasFilters() && !window.is_delim_row_number) {
 		return false;
 	}
 

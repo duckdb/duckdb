@@ -180,9 +180,8 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownWindow(unique_ptr<LogicalOpe
 
 	if (window.is_delim_row_number) {
 		// Split the filters: those that do not read the row numbers go under the window, the rest stay above.
-		// Nothing reads these numbers except the duplicate elimination pairing the two sides of the join, and
-		// both sides are fed from the same place, so they stay in step wherever the filter runs. A volatile
-		// filter stays above regardless, as it does for the partitioned window further down.
+		// Both sides of the join read the numbers this one window gives, so they stay in step wherever the filter
+		// runs. A volatile filter stays above, as it does for the partitioned window further down.
 		vector<unique_ptr<Filter>> leftover_filters;
 		for (idx_t i = 0; i < filters.size(); i++) {
 			auto &f = *filters.at(i);

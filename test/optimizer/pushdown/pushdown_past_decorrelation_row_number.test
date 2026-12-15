@@ -4,6 +4,9 @@
 
 require parquet
 
+statement ok
+SET profiling_renderer_settings = MAP {'operator_casing': 'upper'};
+
 # day 1 holds 1000 ordinary rows and, at the end of the file, rows that make the subquery
 # awkward: a NULL struct, an empty list, a NULL element, a NULL id, and a duplicate pair.
 statement ok
@@ -18,8 +21,8 @@ COPY (
 ) TO '{TEST_DIR}/decorrelation_row_number.parquet' (FORMAT PARQUET, ROW_GROUP_SIZE 8192)
 
 # A STRUCT cannot be a delim key, so decorrelation falls back to a row_number() over the outer
-# side and eliminates duplicates on that instead. Nothing reads those numbers, so a filter that
-# does not read them may run first. It reaches the scan and skips row groups.
+# side and eliminates duplicates on that instead. The numbers only have to be unique, so a filter
+# that does not read them may run first. It reaches the scan and skips row groups.
 query II
 EXPLAIN SELECT count(*) FROM '{TEST_DIR}/decorrelation_row_number.parquet' t
 WHERE t.day = 1 AND EXISTS (SELECT 1 FROM unnest(t.v.calls) u WHERE u.id > 0)
@@ -139,3 +142,83 @@ WHERE t.day = 1 AND EXISTS (SELECT 1 FROM range(3) r2 WHERE r2.range < t.n + ran
 
 statement ok
 RESET disabled_optimizers
+
+# A volatile filter stays above the window while the other one reaches the scan.
+query II
+EXPLAIN SELECT count(*) FROM '{TEST_DIR}/decorrelation_row_number.parquet' t
+WHERE t.day = 1 AND random() + t.n > 2 AND EXISTS (SELECT 1 FROM unnest(t.v.calls) u WHERE u.id > 0)
+----
+physical_plan	<REGEX>:(?s).*random\(\).*WINDOW.*PARQUET_SCAN.*Filters: day = 1.*
+
+# A DuckDB table numbers its own rows, which keeps the scan parallel. The pushed filter must not
+# bring the window back. Deleted rows leave gaps in the storage.
+statement ok
+CREATE TABLE tbl AS FROM '{TEST_DIR}/decorrelation_row_number.parquet'
+
+statement ok
+DELETE FROM tbl WHERE n % 7 = 0
+
+query II
+EXPLAIN SELECT count(*) FROM tbl t
+WHERE t.n % 10 = 1 AND t.day = 1 AND EXISTS (SELECT 1 FROM unnest(t.v.calls) u WHERE u.id > 0)
+----
+physical_plan	<!REGEX>:(?s).*WINDOW.*
+
+query II
+EXPLAIN SELECT count(*) FROM tbl t
+WHERE t.day = 1 AND EXISTS (SELECT 1 FROM unnest(t.v.calls) u WHERE u.id > 0)
+----
+physical_plan	<REGEX>:(?s).*Table: [^\n]*tbl.*Filters: day = 1.*
+
+# A row_number() the query asks for has to stay dense, so it keeps its window over a filtered scan.
+query II
+EXPLAIN SELECT n, row_number() OVER () FROM tbl WHERE day = 1
+----
+physical_plan	<REGEX>:(?s).*WINDOW.*
+
+# Each outer row gets its own result. A count would not notice results paired with the wrong row,
+# so compare the rows.
+
+query II nosort per_row_parquet
+SELECT t.n, l.m
+FROM '{TEST_DIR}/decorrelation_row_number.parquet' t, LATERAL (SELECT max(u.id) AS m FROM unnest(t.v.calls) u) l
+WHERE t.day = 1
+ORDER BY ALL
+
+statement ok
+SET disabled_optimizers = 'filter_pushdown'
+
+query II nosort per_row_parquet
+SELECT t.n, l.m
+FROM '{TEST_DIR}/decorrelation_row_number.parquet' t, LATERAL (SELECT max(u.id) AS m FROM unnest(t.v.calls) u) l
+WHERE t.day = 1
+ORDER BY ALL
+
+statement ok
+RESET disabled_optimizers
+
+query II nosort per_row_table
+SELECT t.n, l.m
+FROM tbl t, LATERAL (SELECT max(u.id) AS m FROM unnest(t.v.calls) u) l
+WHERE t.day = 1
+ORDER BY ALL
+
+statement ok
+SET disabled_optimizers = 'filter_pushdown'
+
+query II nosort per_row_table
+SELECT t.n, l.m
+FROM tbl t, LATERAL (SELECT max(u.id) AS m FROM unnest(t.v.calls) u) l
+WHERE t.day = 1
+ORDER BY ALL
+
+statement ok
+RESET disabled_optimizers
+
+# The ordinary rows hold ids n*3 and n*3+1.
+query I
+SELECT count(*)
+FROM tbl t, LATERAL (SELECT max(u.id) AS m FROM unnest(t.v.calls) u) l
+WHERE t.day = 1 AND t.n < 30000 AND l.m IS DISTINCT FROM t.n * 3 + 1
+----
+0
