@@ -229,3 +229,28 @@ SELECT * FROM json_execute_serialized_sql(regexp_replace(json_serialize_sql('WIT
 ----
 Failed to deserialize query node
 
+# malformed macro parameters and default values are rejected
+statement error
+SELECT json_deserialize_sql(regexp_replace(json_serialize_sql('WITH MACRO f(x := 1) AS x SELECT f()')::VARCHAR,
+    '"parameters":\[\{[^}]*\}\]', '"parameters":[null]'));
+----
+Failed to deserialize macro
+
+statement error
+SELECT json_deserialize_sql(regexp_replace(json_serialize_sql('WITH MACRO f(x) AS x SELECT f(1)')::VARCHAR,
+    '"parameters":\[\{[^}]*\}\]', '"parameters":[null]'));
+----
+Failed to deserialize macro
+
+statement error
+SELECT json_deserialize_sql(regexp_replace(json_serialize_sql('WITH MACRO f(x) AS x SELECT f(1)')::VARCHAR,
+    '"parameters":\[\{"class":"COLUMN_REF","type":"COLUMN_REF"', '"parameters":[{"class":"CONSTANT","type":"VALUE_CONSTANT","literal":{"kind":"INTEGER","text":"1"}'));
+----
+Failed to deserialize macro
+
+statement error
+SELECT json_deserialize_sql(regexp_replace(json_serialize_sql('WITH MACRO f(x := 1) AS x SELECT f()')::VARCHAR,
+    '"value":\{"class":"CONSTANT"[^}]*\}\}', '"value":null'));
+----
+Failed to deserialize macro
+
