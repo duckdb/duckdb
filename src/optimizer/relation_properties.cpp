@@ -2,7 +2,6 @@
 
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
-#include "duckdb/function/table/range.hpp"
 #include "duckdb/planner/operator/logical_cteref.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
 #include "duckdb/parser/constraints/not_null_constraint.hpp"
@@ -228,8 +227,9 @@ vector<column_binding_set_t> RelationProperties::ComputeScanUniqueSets(LogicalGe
 		return result;
 	}
 	auto table = get.GetTable();
-	const bool integer_range = get.bind_data && RangeTableFunction::IsIntegerRange(get.function);
-	if (!integer_range && (!table || !table->IsDuckTable())) {
+	const bool duck_table = table && table->IsDuckTable();
+	auto unique_column = get.function.unique_column;
+	if (!unique_column.IsValid() && !duck_table) {
 		return result;
 	}
 	unordered_map<idx_t, ColumnBinding> column_bindings;
@@ -240,12 +240,13 @@ vector<column_binding_set_t> RelationProperties::ComputeScanUniqueSets(LogicalGe
 		}
 		column_bindings.emplace(column_index.GetPrimaryIndex(), binding);
 	}
-	// A single integer range or generate_series emits each value at most once.
-	if (integer_range) {
-		auto entry = column_bindings.find(0);
+	if (unique_column.IsValid()) {
+		auto entry = column_bindings.find(unique_column.GetIndex());
 		if (entry != column_bindings.end()) {
 			result.push_back({entry->second});
 		}
+	}
+	if (!duck_table) {
 		return result;
 	}
 	// PRIMARY KEY / UNIQUE NOT NULL constraints, if all of their columns are scanned.

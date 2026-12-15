@@ -5,7 +5,6 @@
 
 #include "duckdb/common/assert.hpp"
 #include "duckdb/common/enums/join_type.hpp"
-#include "duckdb/function/table/range.hpp"
 #include "duckdb/main/settings.hpp"
 #include "duckdb/optimizer/column_binding_replacer.hpp"
 #include "duckdb/planner/column_binding_map.hpp"
@@ -411,8 +410,14 @@ static bool IsSequenceColumn(const LogicalOperator &root, ColumnBinding source) 
 		switch (op.type) {
 		case LogicalOperatorType::LOGICAL_GET: {
 			auto &get = op.Cast<LogicalGet>();
-			return get.table_index == source.table_index && source.column_index.GetIndex() == 0 &&
-			       get.children.empty() && get.bind_data && RangeTableFunction::IsIntegerRange(get.function);
+			auto key = get.function.unique_column;
+			if (!key.IsValid() || !get.children.empty() || get.table_index != source.table_index ||
+			    source.column_index.GetIndex() >= get.GetColumnIds().size()) {
+				return false;
+			}
+			auto &column = get.GetColumnIndex(source);
+			return column.HasPrimaryIndex() && !column.HasChildren() && !column.IsVirtualColumn() &&
+			       column.GetPrimaryIndex() == key.GetIndex();
 		}
 		case LogicalOperatorType::LOGICAL_LIMIT:
 		case LogicalOperatorType::LOGICAL_FILTER:
@@ -454,15 +459,24 @@ static AddendEvidence GetAddendEvidence(const RelationManager &manager, ColumnBi
 	return IsSequenceColumn(relation.op, column.binding) ? AddendEvidence::UNIQUE : AddendEvidence::NONE;
 }
 
+static idx_t CountObservedSources(const JoinColumnSources &sources) {
+	idx_t count = sources.direct.domain.IsObserved() ? 1 : 0;
+	for (auto &source : sources.equivalents) {
+		if (source.domain.IsObserved()) {
+			count++;
+		}
+	}
+	return count;
+}
+
 static bool PreferLeftAddendSource(const join_column_sources_t &sources, ColumnBinding left, ColumnBinding right,
                                    AddendEvidence evidence, CardinalityValue domain) {
 	auto lhs = sources.find(left);
-	if (lhs == sources.end()) {
-		return false;
-	}
 	auto rhs = sources.find(right);
-	if (rhs == sources.end()) {
-		return true;
+	const bool stable_order = left.table_index != right.table_index ? left.table_index < right.table_index
+	                                                                : left.column_index < right.column_index;
+	if (lhs == sources.end() || rhs == sources.end()) {
+		return lhs == rhs ? stable_order : lhs != sources.end();
 	}
 	auto &left_source = lhs->second.direct;
 	auto &right_source = rhs->second.direct;
@@ -474,8 +488,16 @@ static bool PreferLeftAddendSource(const join_column_sources_t &sources, ColumnB
 			return left_domain > right_domain;
 		}
 	}
-	// A larger source can support a wider min/max domain in GetSourceDistinctCount.
-	return left_source.source_cardinality >= right_source.source_cardinality;
+	// Only a single observed source can support a wider min/max domain.
+	auto left_count = CountObservedSources(lhs->second);
+	auto right_count = CountObservedSources(rhs->second);
+	if (left_count != right_count) {
+		return left_count < right_count;
+	}
+	if (left_source.source_cardinality != right_source.source_cardinality) {
+		return left_source.source_cardinality > right_source.source_cardinality;
+	}
+	return stable_order;
 }
 
 static void BindAdditiveDomain(const RelationManager &manager, const Expression &expr, ColumnBinding &binding) {
