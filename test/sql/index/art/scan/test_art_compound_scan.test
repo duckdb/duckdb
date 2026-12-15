@@ -2,7 +2,7 @@
 # description: Index scans on compound ARTs with equality, IN, prefix, and trailing range filters.
 # group: [scan]
 
-load __TEST_DIR__/test_art_compound_scan.db
+load {TEST_DIR}/test_art_compound_scan.db
 
 # The generated column shifts the logical indexes of the ART columns away from their physical indexes.
 
@@ -36,6 +36,19 @@ v54
 v71
 v73
 v74
+
+# Multi-column IN with a missing leading prefix exercises prefix pruning.
+
+query II
+EXPLAIN ANALYZE SELECT s FROM t WHERE a IN (5, 7) AND b IN (1, 99);
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query I
+SELECT s FROM t WHERE a IN (5, 7) AND b IN (1, 99) ORDER BY s;
+----
+v51
+v71
 
 # A conjunct without key values does not prevent the index scan, which applies it to the fetched rows.
 
@@ -218,6 +231,24 @@ SELECT s FROM t WHERE b = 3 AND a = 5 AND a = 6;
 
 query I
 SELECT s FROM t WHERE b = 3 AND a BETWEEN NULL AND 5;
+----
+
+query II
+EXPLAIN ANALYZE SELECT s FROM t WHERE b IN (1, 3) AND a >= 10 AND a < 10;
+----
+analyzed_plan	<!REGEX>:.*Type: Index Scan.*
+
+query I
+SELECT s FROM t WHERE b IN (1, 3) AND a >= 10 AND a < 10;
+----
+
+query II
+EXPLAIN ANALYZE SELECT s FROM t WHERE b = 3 AND a > 10 AND a < 5;
+----
+analyzed_plan	<!REGEX>:.*Type: Index Scan.*
+
+query I
+SELECT s FROM t WHERE b = 3 AND a > 10 AND a < 5;
 ----
 
 # A non-unique ART with duplicate keys, whose columns are in a different order than the table columns.
@@ -561,6 +592,51 @@ RESET index_scan_percentage;
 
 statement ok
 RESET index_scan_max_count;
+
+# Prefix scans landing directly on LEAF_INLINED (single full key) and GATE_SET (duplicate full key).
+
+statement ok
+CREATE TABLE p_leaf (a INTEGER NOT NULL, b INTEGER NOT NULL, id INTEGER, PRIMARY KEY (a, b));
+
+statement ok
+INSERT INTO p_leaf VALUES (1, 10, 1), (1000, 20, 2);
+
+query II
+EXPLAIN ANALYZE SELECT id FROM p_leaf WHERE a = 1;
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query IIII
+SELECT
+	(SELECT id FROM p_leaf WHERE a = 1),
+	(SELECT id FROM p_leaf WHERE a > 1),
+	(SELECT id FROM p_leaf WHERE a < 1000),
+	(SELECT count(*) FROM p_leaf WHERE a >= 1 AND a <= 1000);
+----
+1	2	1	2
+
+statement ok
+CREATE TABLE p_gate (a INTEGER NOT NULL, b INTEGER NOT NULL, id INTEGER);
+
+statement ok
+INSERT INTO p_gate VALUES (1, 10, 1), (1, 10, 2), (1000, 20, 3), (1000, 20, 4);
+
+statement ok
+CREATE INDEX p_gate_idx ON p_gate (a, b);
+
+query II
+EXPLAIN ANALYZE SELECT sum(id) FROM p_gate WHERE a = 1;
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query IIII
+SELECT
+	(SELECT sum(id) FROM p_gate WHERE a = 1),
+	(SELECT sum(id) FROM p_gate WHERE a > 1),
+	(SELECT sum(id) FROM p_gate WHERE a < 1000),
+	(SELECT sum(id) FROM p_gate WHERE a >= 1 AND a <= 1000);
+----
+3	7	3	10
 
 # An ART loaded from disk.
 

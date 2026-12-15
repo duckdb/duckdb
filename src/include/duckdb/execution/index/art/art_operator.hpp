@@ -33,6 +33,7 @@ public:
 			if (depth == key.len) {
 				return current_ptr;
 			}
+			// ART column encodings are prefix-free, so a matching key cannot end before key.len.
 			D_ASSERT(!current_ptr.IsAnyLeaf() && current_ptr.GetGateStatus() == GateStatus::GATE_NOT_SET);
 
 			if (current_ptr.GetType() == NType::PREFIX) {

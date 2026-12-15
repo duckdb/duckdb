@@ -42,20 +42,6 @@
 
 namespace duckdb {
 
-struct ARTPrefixScanState {
-	//! Sorted, deduplicated keys per prefix column.
-	vector<vector<ARTKey>> prefix_keys;
-	//! Trailing range bounds, empty if unbounded.
-	ARTKey lower_key;
-	ARTKey upper_key;
-	bool lower_inclusive = false;
-	bool upper_inclusive = false;
-	//! The current prefix, and the bounds concatenated to it.
-	unsafe_vector<data_t> prefix_buf;
-	unsafe_vector<data_t> lower_buf;
-	unsafe_vector<data_t> upper_buf;
-};
-
 //===--------------------------------------------------------------------===//
 // ART
 //===--------------------------------------------------------------------===//
@@ -220,56 +206,29 @@ void ART::AddFilterStrategies(IndexType &index_type) {
 	add(ListContainsFun::Name, 1, ARTStrategy::IN_LIST);
 }
 
-static ExpressionType GetComparisonType(const ARTStrategy strategy) {
-	switch (strategy) {
-	case ARTStrategy::EQUAL:
-		return ExpressionType::COMPARE_EQUAL;
-	case ARTStrategy::NOT_EQUAL:
-		return ExpressionType::COMPARE_NOTEQUAL;
-	case ARTStrategy::LESS:
-		return ExpressionType::COMPARE_LESSTHAN;
-	case ARTStrategy::LESS_EQUAL:
-		return ExpressionType::COMPARE_LESSTHANOREQUALTO;
-	case ARTStrategy::GREATER:
-		return ExpressionType::COMPARE_GREATERTHAN;
-	case ARTStrategy::GREATER_EQUAL:
-		return ExpressionType::COMPARE_GREATERTHANOREQUALTO;
-	default:
-		throw InternalException("ART filter strategy is not a comparison");
-	}
-}
-
-static bool IsLowerBound(const ExpressionType comparison_type) {
-	return comparison_type == ExpressionType::COMPARE_GREATERTHAN ||
-	       comparison_type == ExpressionType::COMPARE_GREATERTHANOREQUALTO;
-}
-
 struct ComparisonCondition {
-	ExpressionType type;
+	ARTStrategy strategy;
 	Value constant;
 };
 
 //! Check if a value qualifies against all extracted comparison conditions.
 static bool ValueQualifies(const Value &value, const vector<ComparisonCondition> &comparisons) {
-	for (auto &comp : comparisons) {
+	for (const auto &comp : comparisons) {
 		bool passes;
-		switch (comp.type) {
-		case ExpressionType::COMPARE_EQUAL:
-			passes = ValueOperations::Equals(value, comp.constant);
-			break;
-		case ExpressionType::COMPARE_NOTEQUAL:
+		switch (comp.strategy) {
+		case ARTStrategy::NOT_EQUAL:
 			passes = ValueOperations::NotEquals(value, comp.constant);
 			break;
-		case ExpressionType::COMPARE_GREATERTHAN:
+		case ARTStrategy::GREATER:
 			passes = ValueOperations::GreaterThan(value, comp.constant);
 			break;
-		case ExpressionType::COMPARE_GREATERTHANOREQUALTO:
+		case ARTStrategy::GREATER_EQUAL:
 			passes = ValueOperations::GreaterThanEquals(value, comp.constant);
 			break;
-		case ExpressionType::COMPARE_LESSTHAN:
+		case ARTStrategy::LESS:
 			passes = ValueOperations::LessThan(value, comp.constant);
 			break;
-		case ExpressionType::COMPARE_LESSTHANOREQUALTO:
+		case ARTStrategy::LESS_EQUAL:
 			passes = ValueOperations::LessThanEquals(value, comp.constant);
 			break;
 		default:
@@ -280,6 +239,15 @@ static bool ValueQualifies(const Value &value, const vector<ComparisonCondition>
 		}
 	}
 	return true;
+}
+
+static bool ListContainsValue(const vector<Value> &elements, const Value &target) {
+	for (const auto &element : elements) {
+		if (!element.IsNull() && ValueOperations::Equals(element, target)) {
+			return true;
+		}
+	}
+	return false;
 }
 
 static bool HasVariantKey(const vector<LogicalType> &logical_types) {
@@ -299,8 +267,7 @@ static ColumnPredicateKind ExtractColumnPredicate(const vector<IndexScanKey> &sc
                                                   vector<Value> &values, ARTScanRange &range) {
 	D_ASSERT(max_values >= 1);
 	Value equal_value;
-	bool has_in_values = false;
-	value_set_t in_values;
+	vector<reference<const vector<Value>>> in_lists;
 	vector<ComparisonCondition> comparisons;
 	for (const auto &scan_key : scan_keys) {
 		if (scan_key.key_index != col_idx || scan_key.arguments.size() != 1) {
@@ -316,25 +283,8 @@ static ColumnPredicateKind ExtractColumnPredicate(const vector<IndexScanKey> &sc
 			continue;
 		}
 		if (strategy == ARTStrategy::IN_LIST) {
-			if (value.type() != LogicalType::LIST(key_type)) {
-				continue;
-			}
-			if (!has_in_values) {
-				for (const auto &element : ListValue::GetChildren(value)) {
-					if (!element.IsNull() && element.type() == key_type) {
-						in_values.insert(element);
-					}
-				}
-				has_in_values = true;
-			} else {
-				value_set_t intersection;
-				for (const auto &element : ListValue::GetChildren(value)) {
-					if (!element.IsNull() && element.type() == key_type &&
-					    in_values.find(element) != in_values.end()) {
-						intersection.insert(element);
-					}
-				}
-				in_values = std::move(intersection);
+			if (value.type() == LogicalType::LIST(key_type)) {
+				in_lists.push_back(ListValue::GetChildren(value));
 			}
 			continue;
 		}
@@ -349,54 +299,116 @@ static ColumnPredicateKind ExtractColumnPredicate(const vector<IndexScanKey> &sc
 			}
 			continue;
 		}
-		const auto comparison_type = GetComparisonType(strategy);
-		comparisons.push_back({comparison_type, value});
+		comparisons.push_back({strategy, value});
 		if (scan_key.optional) {
 			continue;
 		}
-		if (IsLowerBound(comparison_type)) {
-			const auto inclusive = comparison_type == ExpressionType::COMPARE_GREATERTHANOREQUALTO;
+		switch (strategy) {
+		case ARTStrategy::GREATER:
+		case ARTStrategy::GREATER_EQUAL: {
+			const auto inclusive = strategy == ARTStrategy::GREATER_EQUAL;
 			if (range.lower.IsNull() || ValueOperations::GreaterThan(value, range.lower) ||
 			    (!inclusive && range.lower_inclusive && ValueOperations::Equals(value, range.lower))) {
 				range.lower = value;
 				range.lower_inclusive = inclusive;
 			}
-		} else if (comparison_type == ExpressionType::COMPARE_LESSTHAN ||
-		           comparison_type == ExpressionType::COMPARE_LESSTHANOREQUALTO) {
-			const auto inclusive = comparison_type == ExpressionType::COMPARE_LESSTHANOREQUALTO;
+			break;
+		}
+		case ARTStrategy::LESS:
+		case ARTStrategy::LESS_EQUAL: {
+			const auto inclusive = strategy == ARTStrategy::LESS_EQUAL;
 			if (range.upper.IsNull() || ValueOperations::LessThan(value, range.upper) ||
 			    (!inclusive && range.upper_inclusive && ValueOperations::Equals(value, range.upper))) {
 				range.upper = value;
 				range.upper_inclusive = inclusive;
 			}
+			break;
+		}
+		default:
+			break;
 		}
 	}
 	if (!equal_value.IsNull()) {
-		if ((has_in_values && in_values.find(equal_value) == in_values.end()) ||
-		    !ValueQualifies(equal_value, comparisons)) {
+		if (!ValueQualifies(equal_value, comparisons)) {
 			return ColumnPredicateKind::EMPTY;
+		}
+		for (const auto &in_list : in_lists) {
+			if (!ListContainsValue(in_list.get(), equal_value)) {
+				return ColumnPredicateKind::EMPTY;
+			}
 		}
 		values.push_back(std::move(equal_value));
 		return ColumnPredicateKind::VALUES;
 	}
-	if (has_in_values) {
-		for (const auto &value : in_values) {
-			if (ValueQualifies(value, comparisons)) {
-				values.push_back(value);
-				if (values.size() > max_values) {
-					break;
+	if (!in_lists.empty()) {
+		value_set_t in_values;
+		if (in_lists.size() == 1) {
+			for (const auto &element : in_lists[0].get()) {
+				if (element.IsNull() || !ValueQualifies(element, comparisons)) {
+					continue;
+				}
+				if (in_values.insert(element).second) {
+					values.push_back(element);
+					if (values.size() > max_values) {
+						break;
+					}
 				}
 			}
+			if (values.empty()) {
+				return ColumnPredicateKind::EMPTY;
+			}
+			if (values.size() <= max_values) {
+				return ColumnPredicateKind::VALUES;
+			}
+			values.clear();
+		} else {
+			idx_t smallest_idx = 0;
+			for (idx_t i = 1; i < in_lists.size(); i++) {
+				if (in_lists[i].get().size() < in_lists[smallest_idx].get().size()) {
+					smallest_idx = i;
+				}
+			}
+			for (const auto &element : in_lists[smallest_idx].get()) {
+				if (!element.IsNull() && ValueQualifies(element, comparisons)) {
+					in_values.insert(element);
+				}
+			}
+			if (in_values.empty()) {
+				return ColumnPredicateKind::EMPTY;
+			}
+			for (idx_t i = 0; i < in_lists.size(); i++) {
+				if (i == smallest_idx) {
+					continue;
+				}
+				value_set_t intersection;
+				for (const auto &element : in_lists[i].get()) {
+					if (!element.IsNull() && in_values.find(element) != in_values.end()) {
+						intersection.insert(element);
+					}
+				}
+				in_values = std::move(intersection);
+				if (in_values.empty()) {
+					return ColumnPredicateKind::EMPTY;
+				}
+			}
+			if (in_values.size() <= max_values) {
+				values.reserve(in_values.size());
+				for (const auto &value : in_values) {
+					values.push_back(value);
+				}
+				return ColumnPredicateKind::VALUES;
+			}
 		}
-		if (values.empty()) {
-			return ColumnPredicateKind::EMPTY;
-		}
-		if (values.size() <= max_values) {
-			return ColumnPredicateKind::VALUES;
-		}
-		values.clear();
 	}
-	return range.HasBounds() ? ColumnPredicateKind::RANGE : ColumnPredicateKind::NONE;
+	if (!range.HasBounds()) {
+		return ColumnPredicateKind::NONE;
+	}
+	if (!range.lower.IsNull() && !range.upper.IsNull() &&
+	    (ValueOperations::GreaterThan(range.lower, range.upper) ||
+	     (!(range.lower_inclusive && range.upper_inclusive) && ValueOperations::Equals(range.lower, range.upper)))) {
+		return ColumnPredicateKind::EMPTY;
+	}
+	return ColumnPredicateKind::RANGE;
 }
 
 unique_ptr<ARTScanData> ART::TryInitializeScan(const vector<IndexScanKey> &scan_keys, idx_t max_count) const {
@@ -993,6 +1005,20 @@ ARTSearchResult ART::SearchCloseRange(const ARTKey &lower_bound, const ARTKey &u
 	           ? ARTSearchResult::COMPLETED
 	           : ARTSearchResult::CAPACITY_EXCEEDED;
 }
+
+struct ARTPrefixScanState {
+	//! Sorted, deduplicated keys per prefix column.
+	vector<vector<ARTKey>> prefix_keys;
+	//! Trailing range bounds, empty if unbounded.
+	ARTKey lower_key;
+	ARTKey upper_key;
+	bool lower_inclusive = false;
+	bool upper_inclusive = false;
+	//! The current prefix, and the bounds concatenated to it.
+	unsafe_vector<data_t> prefix_buf;
+	unsafe_vector<data_t> lower_buf;
+	unsafe_vector<data_t> upper_buf;
+};
 
 static ARTKey ConcatKeys(const ARTKey &prefix, const ARTKey &suffix, unsafe_vector<data_t> &buf) {
 	D_ASSERT(!prefix.Empty());

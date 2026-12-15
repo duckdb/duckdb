@@ -187,10 +187,6 @@ idx_t ARTKey::GetMismatchPos(const ARTKey &other, const idx_t start) const {
 // OwnedARTKey
 //===--------------------------------------------------------------------===//
 
-OwnedARTKey::OwnedARTKey(Allocator &allocator, const Value &value, StorageVersion storage_version) {
-	Append(allocator, value, storage_version);
-}
-
 data_ptr_t OwnedARTKey::Reserve(Allocator &allocator, idx_t append_len) {
 	const auto old_len = key.len;
 	const auto new_len = old_len + append_len;

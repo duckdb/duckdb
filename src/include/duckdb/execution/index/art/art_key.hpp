@@ -99,7 +99,6 @@ public:
 	static constexpr idx_t INLINE_CAPACITY = 64;
 
 	OwnedARTKey() = default;
-	OwnedARTKey(Allocator &allocator, const Value &value, StorageVersion storage_version);
 	OwnedARTKey(const OwnedARTKey &) = delete;
 	OwnedARTKey &operator=(const OwnedARTKey &) = delete;
 	OwnedARTKey(OwnedARTKey &&) = delete;
