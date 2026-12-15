@@ -100,3 +100,15 @@ query I
 SELECT count(json_remove(j, '$[0]')) FROM large_documents
 ----
 2048
+
+# yyjson writes to a buffer for the worst case, such as six bytes per character of a string: the arena gets the
+# unused part back
+query I
+SELECT count(json_quote(j::VARCHAR)) FROM large_documents
+----
+2048
+
+query I
+SELECT count(json_extract(j, '$')) FROM large_documents
+----
+2048

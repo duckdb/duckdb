@@ -8,6 +8,7 @@ optional<string_t> PrettyPrint(yyjson_val *val, yyjson_alc *alc, Vector &) {
 	size_t len_size_t;
 	auto data = yyjson_val_write_opts(val, JSONCommon::WRITE_PRETTY_FLAG, alc, &len_size_t, nullptr);
 	idx_t len = len_size_t;
+	JSONAllocator::ShrinkWritten(alc, data, len);
 	return string_t(data, len);
 }
 
