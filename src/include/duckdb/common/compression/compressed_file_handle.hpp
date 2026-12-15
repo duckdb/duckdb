@@ -67,6 +67,10 @@ public:
 	//! Restart reading at the start of the file
 	void ResetRead();
 	void AbortCompressedWrite();
+	//! Whether the file is opened for writing
+	bool IsWriting() const {
+		return write;
+	}
 	//! The size of the chunks the compressed data is read in
 	idx_t InputBufferSize() const {
 		return input_capacity;

@@ -136,6 +136,28 @@ COPY (SELECT 42 AS i) TO '{TEMP_DIR}/unknown.csv' (COMPRESSION 'no_such_codec')
 ----
 compression type is not supported
 
+# a temporary file is compressed by the name it gets once it is complete
+statement ok
+COPY (SELECT 42 AS i) TO '{TEMP_DIR}/staged.csv.gz.tmp' (FORMAT CSV)
+
+query I
+SELECT hex(content[1:2]) FROM read_blob('{TEMP_DIR}/staged.csv.gz.tmp')
+----
+1F8B
+
+query I
+SELECT * FROM read_csv('{TEMP_DIR}/staged.csv.gz.tmp')
+----
+42
+
+statement ok
+COPY (SELECT 42 AS i) TO '{TEMP_DIR}/staged.json.zst.tmp' (FORMAT JSON)
+
+query I
+SELECT * FROM read_json('{TEMP_DIR}/staged.json.zst.tmp')
+----
+42
+
 # many writers on many threads share a budget of buffered frames
 statement ok
 SET threads=16

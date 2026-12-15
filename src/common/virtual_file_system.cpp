@@ -169,7 +169,11 @@ string VirtualFileSystem::FindCodec(ClientContext &client_context, const FileCom
 	if (compression.IsAutoDetect()) {
 		codec = FileCompressionFunction::DetectCodec(client_context, path);
 		if (codec.empty()) {
-			auto resolved = CompressionFromExtension(StringUtil::Lower(path));
+			auto lower_path = StringUtil::Lower(path);
+			if (StringUtil::EndsWith(lower_path, ".tmp")) {
+				lower_path = lower_path.substr(0, lower_path.size() - 4);
+			}
+			auto resolved = CompressionFromExtension(lower_path);
 			// a file written under such a name is written as is (e.g. a blob that is already compressed)
 			if (resolved.IsUncompressed() || for_writing) {
 				return string();

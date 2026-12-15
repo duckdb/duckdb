@@ -137,6 +137,10 @@ string FileCompressionFunction::DetectCodec(ClientContext &context, const string
 	if (!StringUtil::StartsWith(lower_path, "\\\\?\\")) {
 		lower_path = lower_path.substr(0, lower_path.find('?'));
 	}
+	// a temporary file is detected by the name it gets once it is complete
+	if (StringUtil::EndsWith(lower_path, ".tmp")) {
+		lower_path = lower_path.substr(0, lower_path.size() - 4);
+	}
 	const auto stream_arguments = FileCompressionFunction::StreamArguments();
 	string result;
 	ScanCodecFunctions(context, [&](const auto &function) {

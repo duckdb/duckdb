@@ -184,14 +184,26 @@ unique_ptr<FileHandle> CompressedStreamFileSystem::WrapFile(Context &context, un
 	// none or the handle is shared between clients
 	shared_ptr<ClientContext> owned_client_context;
 	optional_ptr<ClientContext> client_context;
-	if (!flags.MultiClientAccess()) {
-		client_context = context.TryGetClientContext();
+	string codec;
+	try {
+		if (!flags.MultiClientAccess()) {
+			client_context = context.TryGetClientContext();
+		}
+		if (!client_context) {
+			owned_client_context = make_shared_ptr<ClientContext>(context.GetDatabase().shared_from_this());
+			client_context = owned_client_context.get();
+		}
+		codec = VirtualFileSystem::FindCodec(*client_context, flags.Compression(), file.path, flags.OpenForWriting());
+	} catch (...) {
+		auto error = std::current_exception();
+		if (flags.OpenForWriting()) {
+			try {
+				handle->AbortWrite();
+			} catch (...) { // NOLINT
+			}
+		}
+		std::rethrow_exception(error);
 	}
-	if (!client_context) {
-		owned_client_context = make_shared_ptr<ClientContext>(context.GetDatabase().shared_from_this());
-		client_context = owned_client_context.get();
-	}
-	auto codec = VirtualFileSystem::FindCodec(*client_context, flags.Compression(), file.path, flags.OpenForWriting());
 	if (codec.empty()) {
 		return handle;
 	}
@@ -218,6 +230,10 @@ int64_t CompressedStreamFileSystem::Write(FileHandle &handle, void *buffer, int6
 
 void CompressedStreamFileSystem::Reset(FileHandle &handle) {
 	auto &compressed_handle = handle.Cast<CompressedStreamFileHandle>();
+	if (compressed_handle.IsWriting()) {
+		throw NotImplementedException("Cannot reset \"%s\": a compressed file that is written cannot be reset",
+		                              handle.path);
+	}
 	compressed_handle.child_handle->Reset();
 	compressed_handle.ResetRead();
 }
