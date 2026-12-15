@@ -71,6 +71,12 @@ public:
 		alloc->AddBuffer(vector);
 	}
 
+	//! The allocator that the arena of a yyjson allocator from GetYYAlc allocates from
+	static Allocator &GetAllocator(const yyjson_alc &alc) {
+		auto alloc = (JSONAllocator *)alc.ctx; // NOLINT
+		return alloc->arena_allocator.GetAllocator();
+	}
+
 	//! Gives back the unused end of the buffer that yyjson just wrote size bytes of text to (and a terminating NUL).
 	//! yyjson allocates it for the worst case, such as six bytes per character of a string, and the arena would
 	//! otherwise keep all of it. Does nothing if the allocator is not a JSONAllocator, or the buffer is not the latest
