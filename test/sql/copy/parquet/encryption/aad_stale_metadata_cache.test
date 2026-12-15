@@ -43,12 +43,25 @@ SELECT count(*) FROM read_parquet(['{TEST_DIR}/aad_a.parquet', '{TEST_DIR}/aad_b
 ----
 2048
 
+# Exporting aggregate states prevents the metadata-only plan checked here.
+statement ok
+SET VARIABLE aad_cache_saved_state_export = current_setting('debug_verify_aggregate_state_export');
+
+statement ok
+SET debug_verify_aggregate_state_export=false;
+
 # Once refreshed, valid cached statistics should still answer the aggregate.
 query II
 EXPLAIN SELECT count(*) FROM read_parquet(['{TEST_DIR}/aad_a.parquet', '{TEST_DIR}/aad_b.parquet'],
     encryption_config={footer_key: 'aad_cache_key', aad_prefix: 'duckdb-pyarrow-aad\x00\xFF'::BLOB});
 ----
 physical_plan	<REGEX>:(?s).*Column Data Scan.*
+
+statement ok
+SET debug_verify_aggregate_state_export=getvariable('aad_cache_saved_state_export');
+
+statement ok
+RESET VARIABLE aad_cache_saved_state_export;
 
 # A prefix mismatch must still fail when the cached entry is valid.
 statement error
