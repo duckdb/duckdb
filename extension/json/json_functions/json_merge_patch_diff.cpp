@@ -127,7 +127,7 @@ static void MergePatchDiffFunction(DataChunk &args, ExpressionState &state, Vect
 		}
 
 		auto old_doc = parser.ParseOrThrow(old_inputs[old_idx]);
-		auto doc = JSONCommon::CreateDocument(parser.GetYYAlc());
+		auto doc = parser.GetMutableDocument();
 		auto diff = MergePatchDiff(doc, old_doc->root, new_doc->root);
 		result_data.WriteStringRef(JSONCommon::WriteVal<yyjson_mut_val>(diff, alc));
 	}

@@ -85,7 +85,7 @@ static void MergePatchFunction(DataChunk &args, ExpressionState &state, Vector &
 	auto result_data = FlatVector::Writer<string_t>(result, count);
 	for (idx_t i = 0; i < count; i++) {
 		parser.NextRow();
-		auto doc = JSONCommon::CreateDocument(parser.GetYYAlc());
+		auto doc = parser.GetMutableDocument();
 
 		// Merge the json args one by one into the first json arg
 		yyjson_mut_val *orig = nullptr;

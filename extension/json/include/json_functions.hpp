@@ -96,7 +96,17 @@ public:
 		if (DUCKDB_UNLIKELY(parsed_size > RESET_SIZE)) {
 			allocator.Reset();
 			parsed_size = 0;
+			mutable_document = nullptr;
 		}
+	}
+
+	//! A mutable document for building values within the current row. It is shared by the rows until the documents
+	//! are freed, so values built for earlier rows may still be in it, but must not be used
+	yyjson_mut_doc *GetMutableDocument() {
+		if (!mutable_document) {
+			mutable_document = JSONCommon::CreateDocument(allocator.GetYYAlc());
+		}
+		return mutable_document;
 	}
 
 	//! Parses a document of the current row, or returns nullptr if the input is not valid JSON
@@ -125,6 +135,8 @@ private:
 	JSONAllocator &allocator;
 	//! The text size of the documents parsed since the last reset
 	idx_t parsed_size = 0;
+	//! The document of GetMutableDocument, until the documents are freed
+	yyjson_mut_doc *mutable_document = nullptr;
 };
 
 class JSONFunctions {

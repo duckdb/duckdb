@@ -103,7 +103,7 @@ static void DeepMergeFunction(DataChunk &args, ExpressionState &state, Vector &r
 	auto result_data = FlatVector::Writer<string_t>(result, count);
 	for (idx_t i = 0; i < count; i++) {
 		parser.NextRow();
-		auto doc = JSONCommon::CreateDocument(parser.GetYYAlc());
+		auto doc = parser.GetMutableDocument();
 
 		yyjson_mut_val *orig = nullptr;
 		for (auto &data : arg_data) {
