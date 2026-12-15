@@ -105,6 +105,7 @@ class ExtensionLinkageTest(unittest.TestCase):
         force_debug=False,
         thread_sanitizer=False,
         cmake_args=(),
+        atomic_probes=None,
     ):
         if force_assert is None:
             force_assert = sanitized
@@ -174,6 +175,8 @@ class ExtensionLinkageTest(unittest.TestCase):
 
             atomic_without_libatomic = probe_result("DUCKDB_TESTS_ATOMIC_WITHOUT_LIBATOMIC")
             atomic_with_libatomic = probe_result("DUCKDB_TESTS_ATOMIC_WITH_LIBATOMIC")
+            if atomic_probes is not None:
+                self.assertEqual((atomic_without_libatomic, atomic_with_libatomic), atomic_probes)
 
             if wasm_source_build:
                 for name in ("test_extension", "test_loadable_extension"):
@@ -314,7 +317,27 @@ class ExtensionLinkageTest(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "the libatomic probes only run on Linux")
     def test_unrelated_probe_failure_does_not_link_libatomic(self):
-        self.check_linkage(False, cmake_args=["-DCMAKE_REQUIRED_LINK_OPTIONS=-Wl,--no-such-linker-option"])
+        self.check_linkage(
+            False,
+            cmake_args=["-DCMAKE_REQUIRED_LINK_OPTIONS=-Wl,--no-such-linker-option"],
+            atomic_probes=(False, False),
+        )
+
+    @unittest.skipUnless(
+        sys.platform.startswith("linux") and shutil.which("gcc") and shutil.which("g++"),
+        "requires GCC on Linux",
+    )
+    def test_atomic_libcalls_link_libatomic(self):
+        # -fno-inline-atomics turns every atomic operation into a libatomic call, so only the second probe links
+        self.check_linkage(
+            False,
+            cmake_args=[
+                "-DCMAKE_C_COMPILER=gcc",
+                "-DCMAKE_CXX_COMPILER=g++",
+                "-DCMAKE_REQUIRED_FLAGS=-fno-inline-atomics",
+            ],
+            atomic_probes=(False, True),
+        )
 
 
 if __name__ == "__main__":
