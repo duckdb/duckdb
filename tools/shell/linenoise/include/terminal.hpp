@@ -123,6 +123,9 @@ struct KeyPress {
 
 class Terminal {
 public:
+	//! Reads and writes the terminal through these file descriptors instead of standard input and output
+	static void SetFileDescriptors(int input, int output);
+	static void ResetFileDescriptors();
 	static int IsUnsupportedTerm();
 	static int EnableRawMode();
 	static void DisableRawMode();
