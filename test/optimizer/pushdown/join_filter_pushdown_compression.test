@@ -1,0 +1,51 @@
+# name: test/optimizer/pushdown/join_filter_pushdown_compression.test
+# description: Push a join filter through integral and string compression of a grouping key
+# group: [pushdown]
+
+statement ok
+SET disabled_optimizers='join_order,build_side_probe_side';
+
+statement ok
+CREATE TABLE sales AS
+SELECT CASE WHEN i % 13 <> 0 THEN 2450815 + i % 2048 END AS sold FROM range(32768) t(i);
+
+statement ok
+CREATE TABLE dates AS SELECT 2450815 + i AS d FROM range(0, 2048, 97) t(i);
+
+query II
+EXPLAIN (ANALYZE, FORMAT JSON)
+SELECT sum(n) FROM (SELECT sold, count(*) AS n FROM sales GROUP BY sold) s JOIN dates ON s.sold = dates.d;
+----
+analyzed_plan	<REGEX>:(?s).*__internal_decompress_integral_bigint.*__internal_compress_integral_usmallint.*"Table": "[^"]*[.]sales"[^}]*"Dynamic Filters": [^}]*sold IN .*
+
+query I
+SELECT sum(n) FROM (SELECT sold, count(*) AS n FROM sales GROUP BY sold) s JOIN dates ON s.sold = dates.d;
+----
+324
+
+# The grand total matches the NULL key and must still count every sale.
+query I
+SELECT sum(n) FROM (SELECT sold, count(*) AS n FROM sales GROUP BY GROUPING SETS ((sold), ())) s
+JOIN (SELECT d FROM dates UNION ALL SELECT NULL) keys ON s.sold IS NOT DISTINCT FROM keys.d;
+----
+35613
+
+statement ok
+CREATE TABLE labels AS
+SELECT CASE WHEN i % 13 = 0 THEN NULL WHEN i % 11 = 0 THEN '' ELSE lpad((i % 512)::VARCHAR, 3, '0') END AS label
+FROM range(32768) t(i);
+
+statement ok
+CREATE TABLE selected_labels AS SELECT lpad(i::VARCHAR, 3, '0') AS label FROM range(0, 512, 43) t(i)
+UNION ALL SELECT '';
+
+query II
+EXPLAIN (ANALYZE, FORMAT JSON)
+SELECT sum(n) FROM (SELECT label, count(*) AS n FROM labels GROUP BY label) s JOIN selected_labels USING (label);
+----
+analyzed_plan	<REGEX>:(?s).*__internal_decompress_string.*__internal_compress_string_uinteger.*"Table": "[^"]*[.]labels"[^}]*"Dynamic Filters": [^}]*label IN .*
+
+query I
+SELECT sum(n) FROM (SELECT label, count(*) AS n FROM labels GROUP BY label) s JOIN selected_labels USING (label);
+----
+3393
