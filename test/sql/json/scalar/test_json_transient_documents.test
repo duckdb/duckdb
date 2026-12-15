@@ -190,3 +190,24 @@ query II
 SELECT count(x), sum(x.a::BIGINT) FROM (SELECT TRY_CAST(j::JSON AS STRUCT(a VARCHAR)) x FROM large_objects)
 ----
 2048	2096128
+
+# The JSON reader returns the values parsed so far once they have 1 MiB of text, so it does not hold the parsed
+# documents of a whole vector of large values
+statement ok
+SET memory_limit='1GB'
+
+statement ok
+COPY (SELECT '[' || i || repeat(',1', 10000) || ']' AS j FROM range(2048) t(i)) TO '__TEST_DIR__/large_documents.jsonl' (FORMAT csv, HEADER false, QUOTE '')
+
+statement ok
+SET memory_limit='200MB'
+
+query II
+SELECT count(*), sum((json->>'$[0]')::BIGINT) FROM read_json_objects('__TEST_DIR__/large_documents.jsonl')
+----
+2048	2096128
+
+query II
+SELECT count(*), sum((json->>'$[0]')::BIGINT) FROM read_json('__TEST_DIR__/large_documents.jsonl', records=false, columns={json: 'JSON'})
+----
+2048	2096128
