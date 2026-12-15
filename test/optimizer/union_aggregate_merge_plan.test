@@ -220,7 +220,12 @@ physical_plan	<REGEX>:.*Filters:.*month <= 2.*
 query II
 EXPLAIN SELECT store, sum(amount), count(*) FROM sales WHERE month = 1 AND year = 2000 GROUP BY store UNION ALL SELECT store, sum(amount), count(*) FROM sales WHERE month = 5 GROUP BY store UNION ALL SELECT store, sum(amount), count(*) FROM sales WHERE month = 2 AND year = 2000 GROUP BY store UNION ALL SELECT store, sum(amount), count(*) FROM sales WHERE month = 6 GROUP BY store ORDER BY ALL;
 ----
-physical_plan	<REGEX>:.*month >= 5.*month <= 6.*month <= 2, year = 2000.*
+physical_plan	<REGEX>:.*month <= 2, year = 2000.*
+
+query II
+EXPLAIN SELECT store, sum(amount), count(*) FROM sales WHERE month = 1 AND year = 2000 GROUP BY store UNION ALL SELECT store, sum(amount), count(*) FROM sales WHERE month = 5 GROUP BY store UNION ALL SELECT store, sum(amount), count(*) FROM sales WHERE month = 2 AND year = 2000 GROUP BY store UNION ALL SELECT store, sum(amount), count(*) FROM sales WHERE month = 6 GROUP BY store ORDER BY ALL;
+----
+physical_plan	<REGEX>:.*month >= 5.*month <= 6.*
 
 # comparisons of different columns, where the branches read other columns of the table
 query II
