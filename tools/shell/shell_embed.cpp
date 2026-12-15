@@ -1,100 +1,123 @@
-#include "duckdb_shell.h"
+#include "duckdb_v2_shell.h"
 
 #include "shell_state.hpp"
-#include "duckdb/main/capi/capi_internal.hpp"
+#include "duckdb/main/capi_v2/capi_v2_internal.hpp"
 
 using namespace duckdb_shell;
-
-struct _duckdb_embedded_shell {
-	unique_ptr<ShellState> state;
-	//! The shell that ShellState::Get() returned before this one took its place
-	ShellState *previous = nullptr;
-};
 
 namespace {
 
 //! Whether an embedded shell exists: the shell's extensions and renderers find the shell through ShellState::Get()
 atomic<bool> embedded_shell_exists {false};
 
-duckdb_state Fail(const string &message, char **out_error) {
-	if (out_error) {
-		*out_error = static_cast<char *>(duckdb_malloc(message.size() + 1));
-		if (*out_error) {
-			memcpy(*out_error, message.c_str(), message.size() + 1);
-		}
+class EmbeddedShell {
+public:
+	EmbeddedShell() : state(make_uniq<ShellState>()) {
 	}
-	return DuckDBError;
+
+	~EmbeddedShell() {
+		ShellState::GetReference() = previous;
+		state.reset();
+		embedded_shell_exists = false;
+	}
+
+	//! Takes the place of the process's shell state
+	void Install() {
+		previous = ShellState::GetReference();
+		ShellState::GetReference() = state.get();
+	}
+
+public:
+	unique_ptr<ShellState> state;
+	atomic<bool> running {false};
+
+private:
+	//! The shell that ShellState::Get() returned before this one took its place
+	ShellState *previous = nullptr;
+};
+
+inline EmbeddedShell *Convert(duckdb_v2_shell_handle shell) {
+	return reinterpret_cast<EmbeddedShell *>(shell);
 }
 
-duckdb_state CreateShell(duckdb::DatabaseInstance &database, duckdb::Connection *connection, int input_fd,
-                         int output_fd, duckdb_embedded_shell *out_shell, char **out_error) {
-	if (!out_shell) {
-		return Fail("no output shell given", out_error);
-	}
-	*out_shell = nullptr;
-	if (embedded_shell_exists.exchange(true)) {
-		return Fail("there is an embedded shell already: there can be one per process", out_error);
-	}
-	auto shell = new _duckdb_embedded_shell(); // NOLINT: handed out through the C API
-	try {
-		shell->state = make_uniq<ShellState>();
-		string error;
-		if (!shell->state->SetupEmbedded(database, connection, input_fd, output_fd, error)) {
-			delete shell; // NOLINT
-			embedded_shell_exists = false;
-			return Fail(error, out_error);
+inline duckdb_v2_shell_handle Convert(EmbeddedShell *shell) {
+	return reinterpret_cast<duckdb_v2_shell_handle>(shell);
+}
+
+DUCKDB_V2_ERROR CreateShell(duckdb::DatabaseInstance &database, duckdb::Connection *connection, int input_fd,
+                            int output_fd, duckdb_v2_shell_handle *out_shell, duckdb_v2_error_info_handle *err) {
+	return duckdb::capiv2::WithErrorHandler(err, [&]() {
+		if (embedded_shell_exists.exchange(true)) {
+			throw duckdb::ResourceInUseException("there is an embedded shell already: there can be one per process");
 		}
-	} catch (std::exception &ex) {
-		delete shell; // NOLINT
-		embedded_shell_exists = false;
-		return Fail(ex.what(), out_error);
-	}
-	shell->previous = ShellState::GetReference();
-	ShellState::GetReference() = shell->state.get();
-	*out_shell = shell;
-	return DuckDBSuccess;
+		unique_ptr<EmbeddedShell> shell;
+		try {
+			shell = make_uniq<EmbeddedShell>();
+			string error;
+			if (!shell->state->SetupEmbedded(database, connection, input_fd, output_fd, error)) {
+				throw duckdb::InvalidInputException(error);
+			}
+		} catch (...) {
+			// (the shell resets the flag when it is destroyed)
+			if (!shell) {
+				embedded_shell_exists = false;
+			}
+			throw;
+		}
+		shell->Install();
+		*out_shell = Convert(shell.release());
+	});
 }
 
 } // namespace
 
-duckdb_state duckdb_shell_create(duckdb_database database, int input_fd, int output_fd,
-                                 duckdb_embedded_shell *out_shell, char **out_error) {
-	if (!database) {
-		return Fail("no database given", out_error);
-	}
-	auto wrapper = reinterpret_cast<duckdb::DatabaseWrapper *>(database);
-	return CreateShell(*wrapper->database->instance, nullptr, input_fd, output_fd, out_shell, out_error);
+DUCKDB_V2_ERROR duckdb_v2_shell_create(duckdb_v2_instance_handle instance, int input_fd, int output_fd,
+                                       duckdb_v2_shell_handle *out_shell, duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(instance);
+	DUCKDB_CHECK_ARG(out_shell);
+	*out_shell = nullptr;
+	auto &database = *duckdb::capiv2::Convert(instance)->GetDatabase().instance;
+	return CreateShell(database, nullptr, input_fd, output_fd, out_shell, err);
 }
 
-duckdb_state duckdb_shell_create_on_connection(duckdb_connection connection, int input_fd, int output_fd,
-                                               duckdb_embedded_shell *out_shell, char **out_error) {
-	if (!connection) {
-		return Fail("no connection given", out_error);
-	}
-	auto conn = reinterpret_cast<duckdb::Connection *>(connection);
-	return CreateShell(*conn->context->db, conn, input_fd, output_fd, out_shell, out_error);
+DUCKDB_V2_ERROR duckdb_v2_shell_create_on_connection(duckdb_v2_connection_handle conn, int input_fd, int output_fd,
+                                                     duckdb_v2_shell_handle *out_shell,
+                                                     duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(conn);
+	DUCKDB_CHECK_ARG(out_shell);
+	*out_shell = nullptr;
+	auto &connection = *duckdb::capiv2::Convert(conn);
+	return CreateShell(*connection.context->db, &connection, input_fd, output_fd, out_shell, err);
 }
 
-int duckdb_shell_run(duckdb_embedded_shell shell) {
-	if (!shell) {
-		return 1;
-	}
-	return shell->state->RunEmbedded();
+DUCKDB_V2_ERROR duckdb_v2_shell_run(duckdb_v2_shell_handle shell, int *out_exit_code,
+                                    duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(shell);
+	DUCKDB_CHECK_ARG(out_exit_code);
+	return duckdb::capiv2::WithErrorHandler(err, [&]() {
+		auto &embedded = *Convert(shell);
+		if (embedded.running.exchange(true)) {
+			throw duckdb::ResourceInUseException("the shell is running already");
+		}
+		*out_exit_code = embedded.state->RunEmbedded();
+		embedded.running = false;
+	});
 }
 
-void duckdb_shell_interrupt(duckdb_embedded_shell shell) {
-	if (shell) {
-		shell->state->Interrupt();
-	}
+DUCKDB_V2_ERROR duckdb_v2_shell_interrupt(duckdb_v2_shell_handle shell, duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(shell);
+	return duckdb::capiv2::WithErrorHandler(err, [&]() { Convert(shell)->state->Interrupt(); });
 }
 
-void duckdb_shell_destroy(duckdb_embedded_shell *shell) {
-	if (!shell || !*shell) {
-		return;
-	}
-	auto &state = **shell;
-	ShellState::GetReference() = state.previous;
-	delete *shell; // NOLINT
-	*shell = nullptr;
-	embedded_shell_exists = false;
+DUCKDB_V2_ERROR duckdb_v2_shell_destroy(duckdb_v2_shell_handle *shell) {
+	return duckdb::capiv2::WithErrorHandler(nullptr, [&]() {
+		if (!shell || !*shell) {
+			return;
+		}
+		if (Convert(*shell)->running) {
+			throw duckdb::ResourceInUseException("the shell is running: quit it before destroying it");
+		}
+		delete Convert(*shell); // NOLINT: handed out through the C API
+		*shell = nullptr;
+	});
 }
