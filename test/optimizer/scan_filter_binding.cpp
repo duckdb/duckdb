@@ -812,6 +812,14 @@ TEST_CASE("Optional pruning evidence is not a proof about required rows", "[opti
 	        FilterPropagateResult::FILTER_ALWAYS_FALSE);
 	REQUIRE(ExpressionFilter::CheckRowStatistics(*con.context, *hint->expr, stats) ==
 	        FilterPropagateResult::FILTER_ALWAYS_TRUE);
+	auto comparison = BoundComparisonExpression::Create(
+	    ExpressionType::COMPARE_LESSTHAN, make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0ULL),
+	    make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 1ULL));
+	auto disjunction = make_uniq<BoundConjunctionExpression>(ExpressionType::CONJUNCTION_OR, hint->expr->Copy(),
+	                                                         std::move(comparison));
+	REQUIRE_FALSE(ExpressionFilter::CanPropagateExpressionStatistics(*disjunction));
+	REQUIRE(ExpressionFilter::CheckRowStatistics(*con.context, *disjunction, stats) ==
+	        FilterPropagateResult::FILTER_ALWAYS_TRUE);
 	auto mixed = make_uniq<BoundConjunctionExpression>(ExpressionType::CONJUNCTION_AND, hint->expr->Copy(),
 	                                                   make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)));
 	REQUIRE(ExpressionFilter::CheckExpressionStatistics(*con.context, *mixed, stats) ==
@@ -1166,16 +1174,21 @@ TEST_CASE("Unary scan predicates specialize arithmetic on the original input bou
 	const auto &filter = get.table_filters.GetFilterByColumnIndex(ProjectionIndex(0));
 	const auto &expression = *filter.Cast<ExpressionFilter>().expr;
 	REQUIRE(expression.CanThrow() == !accepted);
-	DataChunk input;
-	input.Initialize(*con.context, {LogicalType::INTEGER});
-	input.data[0].Append(Value::INTEGER(0));
-	input.data[0].Append(Value::INTEGER(1));
-	input.data[0].Append(Value(LogicalType::INTEGER));
-	input.CheckCardinality(3);
+	const vector<Value> values {Value::INTEGER(0), Value::INTEGER(1), Value(LogicalType::INTEGER)};
 	ExpressionExecutor executor(*con.context, expression);
-	SelectionVector selected(STANDARD_VECTOR_SIZE);
-	REQUIRE(executor.SelectExpression(input, selected) == 1);
-	REQUIRE(selected.get_index(0) == 0);
+	for (idx_t offset = 0; offset < values.size(); offset += STANDARD_VECTOR_SIZE) {
+		const auto count = MinValue<idx_t>(STANDARD_VECTOR_SIZE, values.size() - offset);
+		DataChunk input;
+		input.Initialize(*con.context, {LogicalType::INTEGER});
+		for (idx_t row = 0; row < count; row++) {
+			input.data[0].Append(values[offset + row]);
+		}
+		SelectionVector selected(count);
+		REQUIRE(executor.SelectExpression(input, selected) == (offset == 0 ? 1 : 0));
+		if (offset == 0) {
+			REQUIRE(selected.get_index(0) == 0);
+		}
+	}
 	con.Rollback();
 }
 

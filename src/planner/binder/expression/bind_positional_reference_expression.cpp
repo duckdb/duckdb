@@ -5,9 +5,8 @@
 
 namespace duckdb {
 
-BindResult ExpressionBinder::BindPositionalReference(unique_ptr<ParsedExpression> &expr, idx_t depth,
+BindResult ExpressionBinder::BindPositionalReference(const PositionalReferenceExpression &ref, idx_t depth,
                                                      bool root_expression) {
-	auto &ref = expr->Cast<PositionalReferenceExpression>();
 	// Resolve the position against this binder, which owns the positions. The reference can reach this point from an
 	// inner scope through alias expansion, e.g. "SELECT #2 AS x FROM t WHERE (SELECT x)" copies "#2" into the
 	// subquery; it then binds here at depth > 0 and must be resolved as a correlated reference to the outer position.
@@ -15,8 +14,7 @@ BindResult ExpressionBinder::BindPositionalReference(unique_ptr<ParsedExpression
 	if (!column) {
 		return BindResult(make_uniq<BoundConstantExpression>(Value(LogicalType::SQLNULL)));
 	}
-	expr = std::move(column);
-	return BindExpression(expr, depth, root_expression);
+	return BindExpression(*column, depth, root_expression);
 }
 
 } // namespace duckdb

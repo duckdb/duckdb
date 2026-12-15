@@ -29,6 +29,8 @@ struct ExtraBoundInfo {
 	vector<shared_ptr<Binder>> child_binders;
 	vector<BoundStatement> bound_children;
 	vector<unique_ptr<ParsedExpression>> original_expressions;
+	//! The first result column of every original expression: an UNNEST of a struct expands to several columns
+	vector<idx_t> original_expression_columns;
 };
 
 //! Columns anchored before the first or after the last variable-width expansion.

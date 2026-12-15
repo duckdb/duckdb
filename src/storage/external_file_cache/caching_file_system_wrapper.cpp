@@ -1,6 +1,5 @@
 #include "duckdb/storage/external_file_cache/caching_file_system_wrapper.hpp"
 
-#include "duckdb/common/compressed_file_system.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/base_file_system.hpp"
 #include "duckdb/common/numeric_utils.hpp"
@@ -338,15 +337,6 @@ bool CachingFileSystemWrapper::OnDiskFile(FileHandle &handle) {
 	}
 
 	return caching_handle->OnDiskFile();
-}
-
-//===----------------------------------------------------------------------===//
-// Other Operations
-//===----------------------------------------------------------------------===//
-unique_ptr<FileHandle> CachingFileSystemWrapper::OpenCompressedFile(Context &context, unique_ptr<FileHandle> handle,
-                                                                    bool write) {
-	auto &file_system = handle->file_system;
-	return file_system.OpenCompressedFile(context, std::move(handle), write);
 }
 
 } // namespace duckdb

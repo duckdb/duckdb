@@ -84,7 +84,7 @@ BoundStatement Binder::BindDMLTableNames(QueryNode &node) {
 	auto bind_expression = [&](unique_ptr<ParsedExpression> &expression) {
 		if (expression && expression->GetExpressionType() != ExpressionType::VALUE_DEFAULT) {
 			ExpressionBinder binder(*reads, context);
-			binder.Bind(expression);
+			binder.Bind(*expression);
 		}
 	};
 	auto bind_expressions = [&](vector<unique_ptr<ParsedExpression>> &expressions) {

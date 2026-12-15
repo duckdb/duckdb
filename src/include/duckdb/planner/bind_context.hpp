@@ -72,10 +72,10 @@ public:
 	optional_ptr<CTEBinding> GetCTEBinding(const BindingAlias &ctename);
 	//! Binds a column expression to the base table. Returns the bound expression
 	//! or throws an exception if the column could not be bound.
-	BindResult BindColumn(ColumnRefExpression &colref, idx_t depth);
+	BindResult BindColumn(const ColumnRefExpression &colref, idx_t depth);
 	//! A deferred position during name extraction returns no error and unsets both identifiers.
-	string BindColumn(PositionalReferenceExpression &ref, Identifier &table_name, Identifier &column_name);
-	unique_ptr<ColumnRefExpression> PositionToColumn(PositionalReferenceExpression &ref);
+	string BindColumn(const PositionalReferenceExpression &ref, Identifier &table_name, Identifier &column_name);
+	unique_ptr<ColumnRefExpression> PositionToColumn(const PositionalReferenceExpression &ref);
 
 	unique_ptr<ParsedExpression> ExpandGeneratedColumn(TableBinding &table_binding, const Identifier &column_name);
 

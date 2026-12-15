@@ -16,9 +16,8 @@
 namespace duckdb {
 
 template <class GET_BOUND, class GET_PARSED>
-LogicalType ExpressionBinder::ResolveCommonType(const ParsedExpression &expr, idx_t count, GET_BOUND get_bound,
-                                                GET_PARSED get_parsed) {
-	const auto op = expr.GetExpressionType();
+LogicalType ExpressionBinder::ResolveCommonType(const ParsedExpression &expr, ExpressionType op, idx_t count,
+                                                GET_BOUND get_bound, GET_PARSED get_parsed) {
 	const bool comparison = op == ExpressionType::COMPARE_IN || op == ExpressionType::COMPARE_NOT_IN;
 	const auto limit = binder.GetDecimalWidthLimit();
 	auto type = GetExpressionReturnType(*get_bound(0));
@@ -35,14 +34,14 @@ LogicalType ExpressionBinder::ResolveCommonType(const ParsedExpression &expr, id
 			for (idx_t j = 0; j < count; j++) {
 				auto &parsed = get_parsed(j);
 				auto &bound = get_bound(j);
-				if (parsed && bound->GetReturnType().id() != LogicalTypeId::SQLNULL &&
-				    binder.bind_context.HasProvisionalType(*parsed)) {
+				if (bound->GetReturnType().id() != LogicalTypeId::SQLNULL &&
+				    binder.bind_context.HasProvisionalType(parsed)) {
 					bound = make_uniq<BoundConstantExpression>(Value());
 					changed = true;
 				}
 			}
 			if (changed) {
-				return ResolveCommonType(expr, count, get_bound, get_parsed);
+				return ResolveCommonType(expr, op, count, get_bound, get_parsed);
 			}
 		}
 		const auto description =
