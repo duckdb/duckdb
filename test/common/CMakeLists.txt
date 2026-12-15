@@ -9,12 +9,14 @@ add_library_unity(
   test_cast.cpp
   test_checked_integer.cpp
   test_checksum.cpp
+  test_count_zeros.cpp
   test_crc.cpp
   test_dictionary_hash_cache.cpp
   test_vector_hash.cpp
   test_column_data_allocator.cpp
   test_column_data_append.cpp
   test_cow_ptr.cpp
+  test_csv_error_handler.cpp
   test_encode_truncated_utf8.cpp
   test_buffer_ptr.cpp
   test_column_data_compact.cpp
@@ -84,6 +86,7 @@ add_library_unity(
   test_value_to_sql_string.cpp
   test_value_to_expression.cpp
   test_variant_cast.cpp
+  test_variant_normalize.cpp
   test_variant_size.cpp
   test_variant_writer.cpp
   test_validity_mask_slice_in_place.cpp

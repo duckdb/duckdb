@@ -33,6 +33,7 @@ enum class ExplainOutputType : uint8_t;
 enum class ExternalFileCacheRequestSizing : uint8_t;
 enum class FileSyncMode : uint8_t;
 enum class IdentifierCaseMode : uint8_t;
+enum class IdlePinRelease : uint8_t;
 enum class ImplicitLateralSubqueries : uint8_t;
 enum class LambdaSyntax : uint8_t;
 enum class OrderType : uint8_t;
