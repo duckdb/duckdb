@@ -34,6 +34,7 @@ namespace duckdb {
 
 // Forward declaration.
 class ClientContext;
+class Context;
 class DatabaseInstance;
 class BufferManager;
 class BufferPool;
@@ -139,6 +140,15 @@ public:
 	//! dropped, as are blocks below the block allocation size, which would each need their own file.
 	static BufferHandle AllocateCacheBuffer(BufferManager &buffer_manager, const string &path, idx_t nr_bytes);
 
+	//! The file that holds the bytes [location, location + nr_bytes) of the given version of a remote file in
+	//! 'external_file_cache_directory'. Empty if the setting is not set or the file has no version to key the block by.
+	string GetDirectoryBlockPath(const string &path, const CacheValidationInfo &info, idx_t location,
+	                             idx_t nr_bytes) const;
+	//! Read a block from the cache directory. Returns false if it is absent, incomplete or damaged.
+	bool TryReadDirectoryBlock(Context &context, const string &block_path, data_ptr_t buffer, idx_t nr_bytes);
+	//! Publish a block to the cache directory for other readers. Never throws: the directory is only an accelerator.
+	void WriteDirectoryBlock(Context &context, const string &block_path, const_data_ptr_t buffer, idx_t nr_bytes);
+
 	DUCKDB_API static bool IsValid(bool validate, const string &cached_version_tag, timestamp_t cached_last_modified,
 	                               const string &current_version_tag, timestamp_t current_last_modified);
 	//! Variant that can also validate files without validators using the freshness deadline and file size
@@ -156,6 +166,8 @@ private:
 	void EraseCachedFileKey(const string &path);
 	//! Delete the ObjectCache entries for the given cached file paths.
 	void DeleteObjectCacheEntries(const vector<string> &paths);
+	//! Remove the oldest files of the cache directory until it fits its budget
+	void EvictDirectoryBlocks(const string &directory);
 
 	//! The BufferManager used to cache files
 	BufferManager &buffer_manager;
@@ -168,6 +180,10 @@ private:
 	unordered_map<string, idx_t> cached_file_keys DUCKDB_GUARDED_BY(lock);
 	//! Lock for accessing cached_file_keys.
 	mutable annotated_mutex lock;
+	//! Bytes this instance may still write to the cache directory before it checks the directory size again
+	atomic<int64_t> directory_write_allowance;
+	//! Held while checking the size of the cache directory
+	mutex directory_eviction_lock;
 };
 
 } // namespace duckdb

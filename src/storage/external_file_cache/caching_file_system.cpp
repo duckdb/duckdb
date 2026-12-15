@@ -152,9 +152,24 @@ public:
 					const idx_t to_read = MinValue(block->size, file_size - offset);
 					auto buf =
 					    ExternalFileCache::AllocateCacheBuffer(buffer_manager, caching_file_handle.GetPath(), to_read);
-					caching_file_handle.ReadAndRecord(context, buf.GetDataMutable(), to_read, offset);
-					LogCacheEvent(context, caching_file_handle, ExternalFileCacheLogType::MISS_EVENT, to_read, offset);
+					// a block that this or another process stored in the cache directory is read from there
+					auto &cache = ExternalFileCache::Get(buffer_manager.GetDatabase());
+					const auto directory_block = caching_file_handle.GetDirectoryBlockPath(offset, to_read);
+					const bool in_directory =
+					    !directory_block.empty() &&
+					    cache.TryReadDirectoryBlock(context, directory_block, buf.GetDataMutable(), to_read);
+					if (in_directory) {
+						LogCacheEvent(context, caching_file_handle, ExternalFileCacheLogType::HIT_EVENT, to_read,
+						              offset);
+					} else {
+						caching_file_handle.ReadAndRecord(context, buf.GetDataMutable(), to_read, offset);
+						LogCacheEvent(context, caching_file_handle, ExternalFileCacheLogType::MISS_EVENT, to_read,
+						              offset);
+					}
 					const bool share_block = !caching_file_handle.IsCacheReuseProhibited();
+					if (share_block && !in_directory && !directory_block.empty()) {
+						cache.WriteDirectoryBlock(context, directory_block, buf.Ptr(), to_read);
+					}
 
 					lk.lock();
 					if (!share_block) {
@@ -829,6 +844,20 @@ bool CachingFileHandle::IsCached(idx_t location, idx_t nr_bytes) {
 	}
 	auto current_cached_file = EnsureCachedFileCurrent();
 	return ExternalFileCache::IsRangeAvailable(*current_cached_file, location, nr_bytes);
+}
+
+string CachingFileHandle::GetDirectoryBlockPath(idx_t location, idx_t nr_bytes) {
+	CacheValidationInfo info;
+	if (!Validate()) {
+		auto current_cached_file = EnsureCachedFileCurrent();
+		annotated_shared_lock<annotated_shared_mutex> guard(current_cached_file->meta_lock);
+		info = current_cached_file->validation_info;
+	} else {
+		auto file_handle = GetFileHandle();
+		annotated_shared_lock<annotated_shared_mutex> guard(file_handle_mutex);
+		info = validation_info;
+	}
+	return external_file_cache.GetDirectoryBlockPath(path.path, info, location, nr_bytes);
 }
 
 idx_t CachingFileHandle::GetMaxMemory() const {

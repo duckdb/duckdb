@@ -1882,4 +1882,242 @@ TEST_CASE("Request sizing can make every read cover exactly the requested bytes"
 	REQUIRE(recording_fs->TakeReads() == vector<FileRange> {{BLOCK_SIZE + 10, 100}});
 }
 
+//===----------------------------------------------------------------------===//
+// external_file_cache_directory
+//===----------------------------------------------------------------------===//
+
+namespace {
+
+constexpr idx_t DIRECTORY_BLOCK_SIZE = 16384;
+
+//! A database instance that reads remote files through a cache directory, standing in for one process
+struct DirectoryCacheInstance {
+	explicit DirectoryCacheInstance(const string &directory)
+	    : db(nullptr), con(db), bound_fs(fs, db.instance->GetContext()), cfs(bound_fs, *db.instance) {
+		Run(StringUtil::Format("SET external_file_cache_remote_max_block_size=%llu", DIRECTORY_BLOCK_SIZE));
+		if (!directory.empty()) {
+			Run("SET external_file_cache_directory='" + directory + "'");
+		}
+	}
+
+	void Run(const string &query) {
+		REQUIRE(!con.Query(query)->HasError());
+	}
+
+	string Read(const string &path, idx_t size, idx_t offset = 0) {
+		auto handle =
+		    cfs.OpenFile(db.instance->GetContext(), MakeValidatingOpenFileInfo(path), FileFlags::FILE_FLAGS_READ);
+		return ReadFull(*handle, size, offset);
+	}
+
+	DuckDB db;
+	Connection con;
+	CachePolicyFileSystem fs;
+	BoundFileSystem bound_fs;
+	CachingFileSystem cfs;
+};
+
+vector<string> ListDirectoryBlocks(const string &directory) {
+	vector<string> result;
+	auto &fs = TestLocalFileSystem();
+	fs.ListFiles(directory,
+	             [&](const string &name, bool is_directory) { result.push_back(fs.JoinPath(directory, name)); });
+	std::sort(result.begin(), result.end());
+	return result;
+}
+
+idx_t DirectorySize(const string &directory) {
+	idx_t result = 0;
+	for (auto &file : ListDirectoryBlocks(directory)) {
+		result += NumericCast<idx_t>(TestLocalFileSystem().OpenFile(file, FileFlags::FILE_FLAGS_READ)->GetFileSize());
+	}
+	return result;
+}
+
+string EmptyCacheDirectory(const string &name) {
+	auto directory = TestCreatePath(name);
+	TestDeleteDirectory(directory);
+	return directory;
+}
+
+} // namespace
+
+TEST_CASE("Blocks in the cache directory are read by other instances and after a restart", "[external_file_cache]") {
+	const auto directory = EmptyCacheDirectory("efc_directory_shared");
+	const idx_t FILE_SIZE = 3 * DIRECTORY_BLOCK_SIZE + 100;
+	const auto content = MakeTestContent(FILE_SIZE);
+	EFCTestFileGuard test_file("test_efc_directory_shared.bin", content);
+	const auto remote_path = CACHING_TEST_REMOTE_PREFIX + test_file.GetPath();
+	{
+		// the first instance fetches the blocks and stores them in the directory
+		DirectoryCacheInstance first(directory);
+		REQUIRE(first.Read(remote_path, FILE_SIZE) == content);
+		REQUIRE(first.fs.TakeReads().size() == 4);
+		REQUIRE(ListDirectoryBlocks(directory).size() == 4);
+
+		// a second instance that runs at the same time reads them from there
+		DirectoryCacheInstance second(directory);
+		REQUIRE(second.Read(remote_path, FILE_SIZE) == content);
+		REQUIRE(second.fs.TakeReads().empty());
+		// a block that was evicted from memory comes back from the directory as well
+		second.db.instance->GetExternalFileCache().SetEnabled(false);
+		second.db.instance->GetExternalFileCache().SetEnabled(true);
+		REQUIRE(second.Read(remote_path, 100, DIRECTORY_BLOCK_SIZE + 10) ==
+		        content.substr(DIRECTORY_BLOCK_SIZE + 10, 100));
+		REQUIRE(second.fs.TakeReads().empty());
+	}
+	// the blocks outlive the instances that wrote them
+	DirectoryCacheInstance restarted(directory);
+	REQUIRE(restarted.Read(remote_path, FILE_SIZE) == content);
+	REQUIRE(restarted.fs.TakeReads().empty());
+	REQUIRE(ListDirectoryBlocks(directory).size() == 4);
+}
+
+TEST_CASE("A changed file does not read the blocks of its previous version from the cache directory",
+          "[external_file_cache]") {
+	const auto directory = EmptyCacheDirectory("efc_directory_version");
+	const idx_t FILE_SIZE = 2 * DIRECTORY_BLOCK_SIZE;
+	const string content_a(FILE_SIZE, 'A');
+	const string content_b(FILE_SIZE, 'B');
+	EFCTestFileGuard test_file("test_efc_directory_version.bin", content_a);
+	const auto remote_path = CACHING_TEST_REMOTE_PREFIX + test_file.GetPath();
+	{
+		DirectoryCacheInstance first(directory);
+		REQUIRE(first.Read(remote_path, FILE_SIZE) == content_a);
+	}
+	// same path and size, different version
+	WriteTestContent(test_file.GetPath(), content_b);
+	{
+		DirectoryCacheInstance second(directory);
+		second.fs.version_tag = "v2";
+		REQUIRE(second.Read(remote_path, FILE_SIZE) == content_b);
+		REQUIRE(second.fs.TakeReads().size() == 2);
+	}
+	// both versions are stored; each reader finds the blocks of the version it sees
+	REQUIRE(ListDirectoryBlocks(directory).size() == 4);
+	DirectoryCacheInstance third(directory);
+	third.fs.version_tag = "v2";
+	REQUIRE(third.Read(remote_path, FILE_SIZE) == content_b);
+	REQUIRE(third.fs.TakeReads().empty());
+}
+
+TEST_CASE("Damaged and missing blocks of the cache directory are fetched again", "[external_file_cache]") {
+	const auto directory = EmptyCacheDirectory("efc_directory_damaged");
+	const idx_t FILE_SIZE = 4 * DIRECTORY_BLOCK_SIZE;
+	const auto content = MakeTestContent(FILE_SIZE);
+	EFCTestFileGuard test_file("test_efc_directory_damaged.bin", content);
+	const auto remote_path = CACHING_TEST_REMOTE_PREFIX + test_file.GetPath();
+	{
+		DirectoryCacheInstance first(directory);
+		REQUIRE(first.Read(remote_path, FILE_SIZE) == content);
+	}
+	auto blocks = ListDirectoryBlocks(directory);
+	REQUIRE(blocks.size() == 4);
+	auto &local_fs = TestLocalFileSystem();
+	// one block is removed, one is cut short, and one has a flipped byte
+	local_fs.RemoveFile(blocks[0]);
+	{
+		auto handle = local_fs.OpenFile(blocks[1], FileFlags::FILE_FLAGS_WRITE);
+		handle->Truncate(100);
+	}
+	{
+		auto handle = local_fs.OpenFile(blocks[2], FileFlags::FILE_FLAGS_WRITE);
+		char damaged = '!';
+		handle->Write(TestServicesContext(), &damaged, 1, 1000);
+	}
+	{
+		DirectoryCacheInstance second(directory);
+		REQUIRE(second.Read(remote_path, FILE_SIZE) == content);
+		REQUIRE(second.fs.TakeReads().size() == 3);
+	}
+	// the fetched blocks replaced the damaged ones
+	{
+		DirectoryCacheInstance third(directory);
+		REQUIRE(third.Read(remote_path, FILE_SIZE) == content);
+		REQUIRE(third.fs.TakeReads().empty());
+	}
+
+	// blocks, and the directory itself, can disappear while a file is being read
+	DirectoryCacheInstance fourth(directory);
+	auto handle = fourth.cfs.OpenFile(fourth.db.instance->GetContext(), MakeValidatingOpenFileInfo(remote_path),
+	                                  FileFlags::FILE_FLAGS_READ);
+	REQUIRE(ReadFull(*handle, DIRECTORY_BLOCK_SIZE) == content.substr(0, DIRECTORY_BLOCK_SIZE));
+	REQUIRE(fourth.fs.TakeReads().empty());
+	TestDeleteDirectory(directory);
+	REQUIRE(ReadFull(*handle, FILE_SIZE) == content);
+	REQUIRE(fourth.fs.TakeReads().size() == 3);
+}
+
+TEST_CASE("The cache directory stays within the temporary directory size limit", "[external_file_cache]") {
+	const auto directory = EmptyCacheDirectory("efc_directory_budget");
+	const idx_t BLOCK_COUNT = 64;
+	const idx_t FILE_SIZE = BLOCK_COUNT * DIRECTORY_BLOCK_SIZE;
+	const idx_t LIMIT = 16 * DIRECTORY_BLOCK_SIZE;
+	const auto content = MakeTestContent(FILE_SIZE);
+	EFCTestFileGuard test_file("test_efc_directory_budget.bin", content);
+	const auto remote_path = CACHING_TEST_REMOTE_PREFIX + test_file.GetPath();
+
+	DirectoryCacheInstance first(directory);
+	first.Run(StringUtil::Format("SET max_temp_directory_size='%llu B'", LIMIT));
+	first.Run("SET threads=1");
+	for (idx_t block_idx = 0; block_idx < BLOCK_COUNT; block_idx++) {
+		const auto offset = block_idx * DIRECTORY_BLOCK_SIZE;
+		REQUIRE(first.Read(remote_path, DIRECTORY_BLOCK_SIZE, offset) == content.substr(offset, DIRECTORY_BLOCK_SIZE));
+		// a writer may pass the limit by the block it writes
+		REQUIRE(DirectorySize(directory) <= LIMIT + 2 * DIRECTORY_BLOCK_SIZE);
+	}
+	REQUIRE(first.fs.TakeReads().size() == BLOCK_COUNT);
+	REQUIRE(DirectorySize(directory) >= LIMIT / 2);
+
+	// the blocks that were written last are the ones that are left
+	DirectoryCacheInstance second(directory);
+	second.Run(StringUtil::Format("SET max_temp_directory_size='%llu B'", LIMIT));
+	const auto last_offset = (BLOCK_COUNT - 1) * DIRECTORY_BLOCK_SIZE;
+	REQUIRE(second.Read(remote_path, DIRECTORY_BLOCK_SIZE, last_offset) == content.substr(last_offset));
+	REQUIRE(second.fs.TakeReads().empty());
+	REQUIRE(second.Read(remote_path, DIRECTORY_BLOCK_SIZE, 0) == content.substr(0, DIRECTORY_BLOCK_SIZE));
+	REQUIRE(second.fs.TakeReads().size() == 1);
+
+	// nothing is stored when the limit leaves no room
+	TestDeleteDirectory(directory);
+	DirectoryCacheInstance third(directory);
+	third.Run("SET max_temp_directory_size='0 B'");
+	REQUIRE(third.Read(remote_path, FILE_SIZE) == content);
+	REQUIRE(ListDirectoryBlocks(directory).empty());
+}
+
+TEST_CASE("Only versioned remote files are stored in the cache directory", "[external_file_cache]") {
+	const auto directory = EmptyCacheDirectory("efc_directory_unused");
+	const idx_t FILE_SIZE = 2 * DIRECTORY_BLOCK_SIZE;
+	const auto content = MakeTestContent(FILE_SIZE);
+	EFCTestFileGuard test_file("test_efc_directory_unused.bin", content);
+	const auto remote_path = CACHING_TEST_REMOTE_PREFIX + test_file.GetPath();
+
+	// the setting is not set
+	DirectoryCacheInstance unset("");
+	REQUIRE(unset.Read(remote_path, FILE_SIZE) == content);
+	// a local file
+	DirectoryCacheInstance local(directory);
+	local.Run("SET cache_local_files=true");
+	REQUIRE(local.Read(test_file.GetPath(), FILE_SIZE) == content);
+	// a file without a version tag whose last modified time is too recent to tell versions apart
+	DirectoryCacheInstance unversioned(directory);
+	unversioned.fs.version_tag = "";
+	REQUIRE(unversioned.Read(remote_path, FILE_SIZE) == content);
+	// a file whose responses may not be reused
+	DirectoryCacheInstance prohibited(directory);
+	prohibited.fs.cache_valid_until = timestamp_t::ninfinity();
+	REQUIRE(prohibited.Read(remote_path, FILE_SIZE) == content);
+	// temporary files are encrypted with a key that only this instance has
+	DirectoryCacheInstance encrypted(directory);
+	encrypted.Run("SET temp_file_encryption=true");
+	REQUIRE(encrypted.Read(remote_path, FILE_SIZE) == content);
+
+	REQUIRE(ListDirectoryBlocks(directory).empty());
+
+	DirectoryCacheInstance stored(directory);
+	REQUIRE(stored.Read(remote_path, FILE_SIZE) == content);
+	REQUIRE(ListDirectoryBlocks(directory).size() == 2);
+}
+
 } // namespace duckdb
