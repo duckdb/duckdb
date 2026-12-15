@@ -98,7 +98,10 @@ void Leaf::TransformToNested(ART &art, NodePtr &node) {
 		leaf_ref = leaf.next_leaf;
 	}
 
-	root.SetGateStatus(GateStatus::GATE_SET);
+	// v1.1 could write deprecated leaves with a single row ID, which become an inlined leaf without a gate.
+	if (root.GetType() != NType::LEAF_INLINED) {
+		root.SetGateStatus(GateStatus::GATE_SET);
+	}
 	DeprecatedFree(art, node);
 	node = root;
 }
@@ -108,6 +111,11 @@ void Leaf::TransformToDeprecated(ART &art, NodePtr &node) {
 
 	// Early-out, if we never transformed this leaf.
 	if (node.GetGateStatus() == GateStatus::GATE_NOT_SET) {
+		return;
+	}
+	// An inlined leaf with a v1.1 gate: clear the gate.
+	if (!node.IsGate(art)) {
+		node.SetGateStatus(GateStatus::GATE_NOT_SET);
 		return;
 	}
 
