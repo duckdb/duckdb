@@ -161,6 +161,53 @@ ON t.id = s.id AND t.v >= s.v ORDER BY ALL;
 2	22	2	21
 2	22	2	21
 
+# STRUCT and ARRAY correlation keys use the row_number() path, as the ASOF nested loop join
+# cannot evaluate a predicate together with nested equality keys
+statement ok
+CREATE TABLE ts(k STRUCT(a INT), v INT);
+
+statement ok
+INSERT INTO ts VALUES ({'a': 1}, 11), ({'a': 2}, 22);
+
+statement ok
+CREATE TABLE ta(a INT[2], v INT);
+
+statement ok
+INSERT INTO ta VALUES ([1, 2], 11), ([2, 3], 22);
+
+foreach threshold 0 32
+
+statement ok
+SET asof_loop_join_threshold = {threshold};
+
+query IIII
+SELECT ts.k.a, ts.v, s.id, s.v FROM ts
+ASOF LEFT JOIN LATERAL (SELECT * FROM u WHERE u.id = ts.k.a) s
+ON ts.k.a = s.id AND ts.v >= s.v AND ts.v > 15 ORDER BY ALL;
+----
+1	11	NULL	NULL
+2	22	2	21
+
+query IIII
+SELECT ts.k.a, ts.v, s.id, s.v FROM ts
+ASOF JOIN LATERAL (SELECT * FROM u WHERE u.id = ts.k.a) s
+ON ts.k.a = s.id AND ts.v >= s.v AND ts.v > 15 ORDER BY ALL;
+----
+2	22	2	21
+
+query IIII
+SELECT ta.a[1], ta.v, s.id, s.v FROM ta
+ASOF LEFT JOIN LATERAL (SELECT * FROM u WHERE u.id = ta.a[1]) s
+ON ta.a[1] = s.id AND ta.v >= s.v AND ta.v > 15 ORDER BY ALL;
+----
+1	11	NULL	NULL
+2	22	2	21
+
+endloop
+
+statement ok
+RESET asof_loop_join_threshold;
+
 # the Deliminator cannot preserve ASOF matching, so ASOF laterals always use the CTE path
 # delim_join_as_cte is deprecated: opt out of warnings_as_errors
 statement ok
