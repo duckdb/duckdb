@@ -1,0 +1,95 @@
+# name: test/sql/index/art/scan/test_art_concurrent_scan.test
+# description: Test concurrent ART index scans alongside concurrent writes and lazy checkpoint buffer loading.
+# group: [scan]
+
+load {TEST_DIR}/test_art_concurrent_scan.db
+
+statement ok
+CREATE TABLE tbl (k INTEGER PRIMARY KEY, v BIGINT);
+
+statement ok
+INSERT INTO tbl SELECT i, i * 2 FROM range(20000) t(i);
+
+query II
+EXPLAIN ANALYZE SELECT v FROM tbl WHERE k = 42;
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query II
+EXPLAIN ANALYZE SELECT sum(v) FROM tbl WHERE k >= 100 AND k <= 104;
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query II
+EXPLAIN ANALYZE SELECT sum(v) FROM tbl WHERE k >= 19995;
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query II
+EXPLAIN ANALYZE SELECT sum(v) FROM tbl WHERE k IN (10, 20, 30);
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+# Concurrent equality, two-predicate range, single-predicate tail range, and IN-list scans alongside INSERT/DELETE.
+concurrentloop threadid 0 8
+
+loop i 0 50
+
+query I
+SELECT count(*) FROM tbl WHERE k = {threadid} * 2000 + {i} * 7 AND v = 2 * k;
+----
+1
+
+query I
+SELECT count(*) FROM tbl WHERE k >= {threadid} * 2000 + {i} * 7 AND k <= {threadid} * 2000 + {i} * 7 + 4 AND v = 2 * k;
+----
+5
+
+query I
+SELECT count(*) FROM tbl WHERE k >= 19995 AND v = 2 * k;
+----
+5
+
+query I
+SELECT count(*) FROM tbl WHERE k IN ({threadid} * 2000 + {i} * 7, {threadid} * 2000 + {i} * 7 + 10, {threadid} * 2000 + {i} * 7 + 20) AND v = 2 * k;
+----
+3
+
+statement ok
+INSERT INTO tbl VALUES (-100000 - {threadid} * 1000 - {i}, -1);
+
+statement ok
+DELETE FROM tbl WHERE k = -100000 - {threadid} * 1000 - {i};
+
+endloop
+
+endloop
+
+query I
+SELECT count(*) FROM tbl;
+----
+20000
+
+# Checkpoint and reopen to test concurrent lazy loading of on-disk ART FixedSizeBuffers.
+statement ok
+CHECKPOINT;
+
+restart
+
+concurrentloop threadid 0 8
+
+loop i 0 50
+
+query I
+SELECT count(*) FROM tbl WHERE k = {threadid} * 2400 + {i} * 40 AND v = 2 * k;
+----
+1
+
+endloop
+
+endloop
+
+query II
+EXPLAIN ANALYZE SELECT v FROM tbl WHERE k = 42;
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
