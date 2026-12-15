@@ -411,6 +411,14 @@ private:
 	idx_t EndPos() const {
 		return order == VariantIterationOrder::LEXICOGRAPHIC ? ordered_entries.size() : raw_count;
 	}
+	//! Whether the raw position is a typed field of a shredded object
+	bool IsTypedField(idx_t raw_pos) const {
+		return shredded && raw_pos < typed_field_count;
+	}
+	//! The 'children' index of an unshredded entry or of a leftover entry of a shredded object
+	idx_t UntypedChildIndex(idx_t raw_pos) const {
+		return shredded ? overlay_base + (raw_pos - typed_field_count) : base + raw_pos;
+	}
 
 private:
 	//! The owning iterator this object's values live in (always non-null for a real OBJECT node)
@@ -437,23 +445,27 @@ private:
 	friend class Iterator;
 };
 
+inline VariantNode VariantObjectIterator::TypedFieldValue(idx_t field) const {
+	D_ASSERT(IsTypedField(field));
+	//! Struct fields share the index of their parent
+	return VariantNode::ResolveShredded(state.get(), content->children[field], shredded_index, row);
+}
+
 inline string_t VariantObjectIterator::RawKey(idx_t raw_pos) const {
-	if (shredded && raw_pos < typed_field_count) {
+	if (IsTypedField(raw_pos)) {
 		return content->field_names[raw_pos];
 	}
 	auto &unshredded = state.get().unshredded;
-	auto child_idx = shredded ? overlay_base + (raw_pos - typed_field_count) : base + raw_pos;
-	return unshredded.GetKey(row, unshredded.GetKeysIndex(row, child_idx));
+	return unshredded.GetKey(row, unshredded.GetKeysIndex(row, UntypedChildIndex(raw_pos)));
 }
 
 inline VariantNode VariantObjectIterator::RawValue(idx_t raw_pos) const {
-	auto &state_ref = state.get();
-	if (shredded && raw_pos < typed_field_count) {
-		return VariantNode::ResolveShredded(state_ref, content->children[raw_pos], shredded_index, row);
+	if (IsTypedField(raw_pos)) {
+		return TypedFieldValue(raw_pos);
 	}
-	auto &unshredded = state_ref.unshredded;
-	auto child_idx = shredded ? overlay_base + (raw_pos - typed_field_count) : base + raw_pos;
-	return VariantNode::MakeUnshredded(state_ref, row, unshredded.GetValuesIndex(row, child_idx));
+	auto &state_ref = state.get();
+	return VariantNode::MakeUnshredded(state_ref, row,
+	                                   state_ref.unshredded.GetValuesIndex(row, UntypedChildIndex(raw_pos)));
 }
 
 //! Specialization of VectorIterator for VectorVariantType.

@@ -480,31 +480,15 @@ VariantObjectIterator::VariantObjectIterator(const VariantNode &object, VariantI
 }
 
 VariantObjectEntry VariantObjectIterator::RawEntry(idx_t raw_pos) const {
+	//! Branches once: composing RawKey and RawValue costs more instructions
+	if (IsTypedField(raw_pos)) {
+		return VariantObjectEntry {content->field_names[raw_pos], TypedFieldValue(raw_pos)};
+	}
 	auto &state_ref = state.get();
 	auto &unshredded = state_ref.unshredded;
-	if (!shredded) {
-		auto child_idx = base + raw_pos;
-		auto key_idx = unshredded.GetKeysIndex(row, child_idx);
-		auto value_idx = unshredded.GetValuesIndex(row, child_idx);
-		return VariantObjectEntry {unshredded.GetKey(row, key_idx),
-		                           VariantNode::MakeUnshredded(state_ref, row, value_idx)};
-	}
-	if (raw_pos < typed_field_count) {
-		//! A shredded (typed) field - struct fields preserve the (logical) index of the parent
-		return VariantObjectEntry {
-		    content->field_names[raw_pos],
-		    VariantNode::ResolveShredded(state_ref, content->children[raw_pos], shredded_index, row)};
-	}
-	//! A leftover field from the overlay (unshredded) object
-	auto child_idx = overlay_base + (raw_pos - typed_field_count);
-	auto key_idx = unshredded.GetKeysIndex(row, child_idx);
-	auto value_idx = unshredded.GetValuesIndex(row, child_idx);
-	return VariantObjectEntry {unshredded.GetKey(row, key_idx), VariantNode::MakeUnshredded(state_ref, row, value_idx)};
-}
-
-VariantNode VariantObjectIterator::TypedFieldValue(idx_t field) const {
-	D_ASSERT(shredded && field < typed_field_count);
-	return VariantNode::ResolveShredded(state.get(), content->children[field], shredded_index, row);
+	const auto child_idx = UntypedChildIndex(raw_pos);
+	return VariantObjectEntry {unshredded.GetKey(row, unshredded.GetKeysIndex(row, child_idx)),
+	                           VariantNode::MakeUnshredded(state_ref, row, unshredded.GetValuesIndex(row, child_idx))};
 }
 
 void VariantObjectIterator::Iterator::Load() {
