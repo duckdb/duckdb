@@ -19,6 +19,8 @@ enum class VerifyExistenceType : uint8_t { APPEND = 0, APPEND_FK = 1, DELETE_FK 
 enum class ARTConflictType : uint8_t { NO_CONFLICT = 0, CONSTRAINT = 1 };
 enum class ARTSerializationFormat : uint8_t { V1_0_0 = 0, CURRENT = 1 };
 
+enum class ARTSerializationContext : uint8_t { CHECKPOINT, WAL };
+
 //! Result of collecting row IDs; capacity exhaustion cannot be resumed.
 enum class ARTSearchResult : uint8_t { COMPLETED, CAPACITY_EXCEEDED };
 
@@ -225,10 +227,11 @@ private:
 	void InitAllocators(const IndexStorageInfo &info);
 	void TransformToDeprecated();
 	//! Gathers metadata used at serialization, optionally transforms the in-memory ART to a deprecated representation
-	//! based on the target serialization format.
-	IndexStorageInfo PrepareSerialize(ARTSerializationFormat target_format);
+	//! based on the target serialization format and serialization context.
+	IndexStorageInfo PrepareSerialize(ARTSerializationFormat target_format, ARTSerializationContext context);
 	//! Get the serialization format of the ART based on the active storage version.
 	static ARTSerializationFormat GetSerializationFormat(StorageVersion storage_version);
+
 	void Deserialize(const BlockPointer &pointer);
 	void SetPrefixCount(const IndexStorageInfo &info);
 

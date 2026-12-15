@@ -1128,10 +1128,6 @@ string ART::GetConstraintViolationMessage(VerifyExistenceType verify_type, idx_t
 //===--------------------------------------------------------------------===//
 
 void ART::TransformToDeprecated() {
-	if (prefix_count == PrefixHandle::DEPRECATED_COUNT && IsUnique()) {
-		return;
-	}
-
 	auto idx = NodePtr::GetAllocatorIdx(NType::PREFIX);
 	auto &block_manager = (*allocators)[idx]->block_manager;
 	unsafe_unique_ptr<FixedSizeAllocator> deprecated_allocator = nullptr;
@@ -1160,11 +1156,17 @@ void ART::TransformToDeprecated() {
 	}
 }
 
-IndexStorageInfo ART::PrepareSerialize(const ARTSerializationFormat target_format) {
-	if (target_format == ARTSerializationFormat::V1_0_0) {
-		TransformToDeprecated();
-	}
+IndexStorageInfo ART::PrepareSerialize(const ARTSerializationFormat target_format,
+                                       const ARTSerializationContext context) {
+	const bool can_skip_transformation = target_format == ARTSerializationFormat::V1_0_0 &&
+	                                     context == ARTSerializationContext::CHECKPOINT &&
+	                                     prefix_count == PrefixHandle::DEPRECATED_COUNT && IsUnique();
 
+	if (target_format == ARTSerializationFormat::V1_0_0) {
+		if (!can_skip_transformation) {
+			TransformToDeprecated();
+		}
+	}
 	IndexStorageInfo info(name);
 	info.root = root_ptr.Get();
 
@@ -1208,7 +1210,7 @@ ARTSerializationFormat ART::GetSerializationFormat(const StorageVersion storage_
 IndexCheckpointResult ART::Checkpoint(PartialBlockManager &partial_block_manager, const StorageVersion version) {
 	const auto target_format = GetSerializationFormat(version);
 	// This may mutate the live ART into a deprecated representation, but we accept this to prevent double copying.
-	auto storage_info = PrepareSerialize(target_format);
+	auto storage_info = PrepareSerialize(target_format, ARTSerializationContext::CHECKPOINT);
 
 	const auto new_allocators = make_shared_ptr<AllocatorArray>();
 	const auto allocator_count = GetAllocatorCount(target_format);
@@ -1232,7 +1234,7 @@ IndexStorageInfo ART::SerializeToWAL(const StorageVersion target_version) {
 	// If the storage format uses deprecated leaf storage,
 	// then we need to transform all nested leaves before serialization.
 	const auto target_format = GetSerializationFormat(target_version);
-	auto info = PrepareSerialize(target_format);
+	auto info = PrepareSerialize(target_format, ARTSerializationContext::WAL);
 	const auto allocator_count = GetAllocatorCount(target_format);
 
 	// Set the correct allocation sizes and get the map containing all buffers.
