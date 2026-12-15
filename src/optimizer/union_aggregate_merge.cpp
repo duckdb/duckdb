@@ -99,9 +99,10 @@ class UnionAggregateMerge {
 	//! What comparing a row of the merged scan with the constants of n branches costs more than comparing it with the
 	//! constants of one branch, relative to the cost of a row of the scan of a branch (measured at one thread over
 	//! 20 million unclustered rows). The scan checks an IN list of up to four constants for every row
-	//! (ExpressionFilter::IsSmallNativeInFilter): 0.6 per constant. A longer list only prunes row groups and is
-	//! checked by a filter above the scan: 0.25 per constant and 0.25 besides. An OR of the conjunctions of several
-	//! columns is checked for every row: 1.15 per conjunction, as its first comparison decides most of them
+	//! (ExpressionFilter::IsSmallNativeInFilter), which costs 0.6 per constant. A longer list only prunes row groups
+	//! and is checked by a filter above the scan, which costs 0.25 per constant and 0.25 besides. An OR of the
+	//! conjunctions of several columns is checked for every row and costs 1.15 per conjunction, as its first
+	//! comparison decides most of them
 	static constexpr double SMALL_IN_LIST_COST = 0.6;
 	static constexpr double IN_LIST_COST = 0.25;
 	static constexpr double IN_LIST_BASE_COST = 0.25;
@@ -913,7 +914,7 @@ private:
 	//! The shares of the rows of a scan, and the row groups, that the branches together and the merged plan read
 	//! where the scan is joined to the varying scan on column. The hash join builds on the varying side, the smaller
 	//! one, and the scan skips the row groups whose bounds of the column lie outside of the keys of the build side
-	//! (JoinFilterPushdownOptimizer). Which keys the constants of a branch select is not known: they are taken to be
+	//! (JoinFilterPushdownOptimizer). Which keys the constants of a branch select is not known. They are taken to be
 	//! as many consecutive keys as the share of the varying table that the branch selects, the best case for the
 	//! branches, anywhere in the domain of the column, so a row group is read with the probability that its bounds
 	//! and such a range meet. The merged plan builds on the rows of all branches. Where the scan is not clustered by
@@ -946,7 +947,7 @@ private:
 		if (partitions.empty() || partitions.size() > MAX_ZONEMAP_ROW_GROUPS) {
 			return false;
 		}
-		// the bounds of the column in a sample of the row groups, spread evenly over the table, and over all of them
+		// the bounds of the column in a sample of the row groups, spread evenly over the table
 		const auto stride = (partitions.size() + MAX_SAMPLED_ROW_GROUPS - 1) / MAX_SAMPLED_ROW_GROUPS;
 		vector<pair<double, double>> bounds;
 		vector<double> counts;
@@ -1098,7 +1099,8 @@ private:
 			merged_tasks = ScanTasks(get, merged_rows);
 		}
 		// the rows of the other scans, of which a scan joined to the varying scan reads the part that the keys of a
-		// branch select: as every branch estimates the rows of its varying scan for itself, the share of its table
+		// branch select. As every branch estimates the rows of its varying scan for itself, that is the share of its
+		// table
 		RelationStatsExtractor extractor(context);
 		unordered_map<TableIndex, ProjectionIndex> keys;
 		JoinKeys(aggregate, get, keys);
@@ -1120,8 +1122,9 @@ private:
 		const auto threads = double(TaskScheduler::GetScheduler(context).NumberOfThreads());
 		const auto branch_threads = MinValue(threads, MaxValue(other.branch_tasks, branch_count * merged_tasks));
 		const auto merged_threads = MinValue(threads, MaxValue(other.merged_tasks, merged_tasks));
-		// what the merged scan compares a row with more than a branch: the IN list of the constants of one column,
-		// unless they make a range (FilterCombiner::IsDenseRange), or the OR of the conjunctions of several columns
+		// what the merged scan compares a row with more than a branch, which is the IN list of the constants of one
+		// column, unless they make a range (FilterCombiner::IsDenseRange), or the OR of the conjunctions of several
+		// columns
 		double merged_row_cost = 1;
 		if (key_columns.size() > 1) {
 			merged_row_cost += CONJUNCTION_COST * branch_count;
