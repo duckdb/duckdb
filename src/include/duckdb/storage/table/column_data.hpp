@@ -163,6 +163,7 @@ public:
 	//! Initialize a scan of this column's own segments only, without its validity or children
 	void InitializeSegmentScan(ColumnScanState &state);
 	//! Scan the next rows of this column's own segments only, with the updates visible to the transaction
+	//! The result of the previous call must not be used anymore, as its segment may be unpinned
 	idx_t ScanSegmentRange(TransactionData transaction, ColumnScanState &state, Vector &result, idx_t scan_count);
 	//! Initialize a scan starting at the specified offset
 	virtual void InitializeScanWithOffset(ColumnScanState &state, idx_t row_idx);
