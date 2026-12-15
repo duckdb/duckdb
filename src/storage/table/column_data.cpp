@@ -90,18 +90,14 @@ StorageManager &ColumnData::GetStorageManager() const {
 }
 
 bool ColumnData::HasUpdates() const {
-	if (!updates_may_exist.load(std::memory_order_acquire)) {
-		return false;
-	}
-	// Also synchronizes callers with the writer; the guard does not publish a constructed segment.
-	lock_guard<mutex> update_guard(update_lock);
-	return updates.get();
+	return GetUpdates() != nullptr;
 }
 
 optional_ptr<UpdateSegment> ColumnData::GetUpdates() const {
 	if (!updates_may_exist.load(std::memory_order_acquire)) {
 		return nullptr;
 	}
+	// Also synchronizes callers with the writer; the guard does not publish a constructed segment.
 	lock_guard<mutex> update_guard(update_lock);
 	return updates.get();
 }
