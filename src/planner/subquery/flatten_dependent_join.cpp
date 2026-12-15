@@ -1678,13 +1678,17 @@ public:
 
 	//! Returns the output bindings of op that carry restricted data
 	column_binding_set_t Visit(LogicalOperator &op) {
+		// a reference to the CTE carries restricted data if its definition reads restricted data: every child of a
+		// recursive CTE or trampoline, only the first child of a materialized CTE (the second one is its consumer)
+		bool tainted = false;
 		if (op.type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE ||
-		    op.type == LogicalOperatorType::LOGICAL_TRAMPOLINE ||
-		    op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
-			// a reference to the CTE carries restricted data if its definition reads restricted data
-			if (ReadsRestricted(op)) {
-				tainted_ctes.insert(op.Cast<LogicalCTE>().table_index.index);
-			}
+		    op.type == LogicalOperatorType::LOGICAL_TRAMPOLINE) {
+			tainted = ReadsRestricted(op);
+		} else if (op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
+			tainted = ReadsRestricted(*op.children[0]);
+		}
+		if (tainted) {
+			tainted_ctes.insert(op.Cast<LogicalCTE>().table_index.index);
 		}
 		column_binding_set_t child_taint;
 		for (auto &child : op.children) {

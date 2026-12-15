@@ -412,6 +412,73 @@ SELECT o.k, q.n FROM (VALUES (1), (2)) o(k), LATERAL (
 1	1
 2	2
 
+# the same over a branch-local CTE of the plain table: only the CTE definition decides whether its reads are
+# restricted, not the consumer that joins it with the wave
+query II
+EXPLAIN SELECT o.k, q.n FROM (VALUES (1), (2)) o(k), LATERAL (
+	WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT 1, o.k)
+		BRANCH 1: (WITH x AS (SELECT * FROM big) SELECT 0, x.i FROM t JOIN x ON x.i = t.n WHERE CAST(x.s AS INTEGER) < 10)
+	) SELECT n FROM t
+) q;
+----
+physical_plan	<!REGEX>:.*__internal_barrier.*
+
+query II
+SELECT o.k, q.n FROM (VALUES (1), (2)) o(k), LATERAL (
+	WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT 1, o.k)
+		BRANCH 1: (WITH x AS (SELECT * FROM big) SELECT 0, x.i FROM t JOIN x ON x.i = t.n WHERE CAST(x.s AS INTEGER) < 10)
+	) SELECT n FROM t
+) q ORDER BY ALL;
+----
+1	1
+2	2
+
+query II
+EXPLAIN SELECT o.k, q.n FROM (VALUES (1), (2)) o(k), LATERAL (
+	WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT 1, o.k)
+		BRANCH 1: (WITH x AS MATERIALIZED (SELECT * FROM big) SELECT 0, x.i FROM t JOIN x ON x.i = t.n WHERE CAST(x.s AS INTEGER) < 10)
+	) SELECT n FROM t
+) q;
+----
+physical_plan	<!REGEX>:.*__internal_barrier.*
+
+query II
+SELECT o.k, q.n FROM (VALUES (1), (2)) o(k), LATERAL (
+	WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT 1, o.k)
+		BRANCH 1: (WITH x AS MATERIALIZED (SELECT * FROM big) SELECT 0, x.i FROM t JOIN x ON x.i = t.n WHERE CAST(x.s AS INTEGER) < 10)
+	) SELECT n FROM t
+) q ORDER BY ALL;
+----
+1	1
+2	2
+
+# a CTE defined over restricted input is restricted: its fallible join key is held
+query II
+SELECT o.k, q.n FROM (VALUES (1), (2)) o(k), LATERAL (
+	WITH RECURSIVE c(v) AS MATERIALIZED (SELECT o.k),
+	t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT 1, o.k WHERE o.k = 1)
+		BRANCH 1: (WITH x AS MATERIALIZED (SELECT v FROM c) SELECT 0, v FROM x JOIN cast_probe ON CAST(CASE WHEN v = 2 THEN 'bad' ELSE '1' END AS INTEGER) = i WHERE i = 1)
+	) SELECT n FROM t
+) q;
+----
+1	1
+
+query II
+EXPLAIN SELECT o.k, q.n FROM (VALUES (1), (2)) o(k), LATERAL (
+	WITH RECURSIVE c(v) AS MATERIALIZED (SELECT o.k),
+	t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT 1, o.k WHERE o.k = 1)
+		BRANCH 1: (WITH x AS MATERIALIZED (SELECT v FROM c) SELECT 0, v FROM x JOIN cast_probe ON CAST(CASE WHEN v = 2 THEN 'bad' ELSE '1' END AS INTEGER) = i WHERE i = 1)
+	) SELECT n FROM t
+) q;
+----
+physical_plan	<REGEX>:.*__internal_barrier.*
+
 # a volatile predicate advances the sequence once per active domain (1 and 3), as the
 # per-row queries do
 statement ok
