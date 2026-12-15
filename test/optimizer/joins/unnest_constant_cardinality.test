@@ -1,0 +1,113 @@
+# name: test/optimizer/joins/unnest_constant_cardinality.test
+# description: Estimate a table-form UNNEST from its bound constant input
+# group: [joins]
+
+statement ok
+SET explain_output='physical_only'
+
+# Count all list elements, including NULLs and duplicates.
+query II
+EXPLAIN (FORMAT JSON) FROM unnest([1, NULL, 1])
+----
+physical_plan	<REGEX>:.*"Estimated Cardinality":\s*"3".*
+
+# A folded list expression follows the same path (#29934).
+query II
+EXPLAIN (FORMAT JSON) FROM unnest(generate_series(1, 6000))
+----
+physical_plan	<REGEX>:.*"Estimated Cardinality":\s*"6000".*
+
+# The 1,000-row range is the right child and builds the hash table.
+query II
+EXPLAIN (FORMAT JSON)
+SELECT count(*) FROM unnest(range(6000)) u(y) JOIN range(1000) r(x) ON r.x = u.y
+----
+physical_plan	<REGEX>:.*"name":\s*"HASH_JOIN".*"name":\s*"UNNEST".*"name":\s*"RANGE".*
+
+query II
+EXPLAIN (FORMAT JSON) FROM unnest([1, NULL, 1, 2]::INTEGER[4])
+----
+physical_plan	<REGEX>:.*"Estimated Cardinality":\s*"4".*
+
+query II
+EXPLAIN (FORMAT JSON) FROM unnest([]::INTEGER[])
+----
+physical_plan	<REGEX>:.*"Estimated Cardinality":\s*"0".*
+
+query II
+EXPLAIN (FORMAT JSON) FROM unnest(NULL::INTEGER[])
+----
+physical_plan	<REGEX>:.*"Estimated Cardinality":\s*"0".*
+
+# A NULL fixed-size array produces zero rows regardless of its type's width.
+query II
+EXPLAIN (FORMAT JSON) FROM unnest(NULL::INTEGER[4])
+----
+physical_plan	<REGEX>:.*"Estimated Cardinality":\s*"0".*
+
+# A lateral input can have a different length for every row.
+query II rowsort
+SELECT id, x FROM (VALUES (1, [2, 3]), (2, []), (3, NULL)) t(id, xs)
+LEFT JOIN LATERAL unnest(xs) u(x) ON true
+----
+1	2
+1	3
+2	NULL
+3	NULL
+
+# Rebinding the same statement must refresh the scan estimate. A short list
+# can make the LIMIT redundant, but the next execution can need it again.
+statement ok
+PREPARE capped AS SELECT count(*) FROM (SELECT * FROM unnest($1::INTEGER[]) LIMIT 3) t
+
+query I
+EXECUTE capped([])
+----
+0
+
+query II
+EXPLAIN (FORMAT JSON) EXECUTE capped([])
+----
+physical_plan	<REGEX>:.*"Function":\s*"UNNEST",\s*"Estimated Cardinality":\s*"0".*
+
+# With no input rows the optimizer can remove the LIMIT.
+query II
+EXPLAIN (FORMAT JSON) EXECUTE capped([])
+----
+physical_plan	<!REGEX>:.*"name":\s*"(STREAMING_)?LIMIT".*
+
+query I
+EXECUTE capped([1, 2, 3, 4, 5])
+----
+3
+
+query II
+EXPLAIN (FORMAT JSON) EXECUTE capped([1, 2, 3, 4, 5])
+----
+physical_plan	<REGEX>:.*"Function":\s*"UNNEST",\s*"Estimated Cardinality":\s*"5".*
+
+# The rebound plan must keep the LIMIT for five input rows.
+query II
+EXPLAIN (FORMAT JSON) EXECUTE capped([1, 2, 3, 4, 5])
+----
+physical_plan	<REGEX>:.*"name":\s*"(STREAMING_)?LIMIT".*
+
+query I
+EXECUTE capped(NULL)
+----
+0
+
+query I
+EXECUTE capped([NULL])
+----
+1
+
+query I
+EXECUTE capped([9, 8, 7, 6])
+----
+3
+
+query I
+EXECUTE capped([])
+----
+0
