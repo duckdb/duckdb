@@ -326,8 +326,8 @@ FROM numbers;
 ----
 780	780	780	780
 
-# the BIGINT overload of sum has no bind callback, and the INTEGER signature of sum_no_overflow is not the overload an
-# integer constant selects: both answer
+# A HUGEINT constant selects the HUGEINT overload of sum, and under the INTEGER signature an integer constant selects
+# the BIGINT overload of sum_no_overflow. Either is another overload than the signature's, so the constant is cast
 query II
 SELECT finalize(to_aggregate_state(sum(i) EXPORT_STATE, 'sum', ['BIGINT'], [1::HUGEINT::VARIANT])),
        finalize(to_aggregate_state(sum_no_overflow(i::INTEGER) EXPORT_STATE, 'sum_no_overflow', ['INTEGER'], [1::HUGEINT::VARIANT]))
