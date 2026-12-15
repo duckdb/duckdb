@@ -127,7 +127,8 @@ static inline VEC PrefixSum(VEC v) {
 template <uint32_t WIDTH, class T>
 struct ByteWindowUnpack {
 	static constexpr uint32_t window_bits = WIDTH + 8 - std::gcd(WIDTH, uint32_t(8));
-	static constexpr bool wide = DUCKDB_AUTOVEC_X86 && sizeof(T) >= 4 && WIDTH <= 13;
+	// narrow outputs whose window exceeds 16 bits would otherwise gather four lanes at a time
+	static constexpr bool wide = DUCKDB_AUTOVEC_X86 && (sizeof(T) >= 4 ? WIDTH <= 13 : window_bits > 16);
 	static constexpr bool packed_word = wide && WIDTH <= 4 && 8 % WIDTH == 0;
 	using ArmWord = std::conditional_t<sizeof(T) == 1 || window_bits <= 8, uint8_t,
 	                                   std::conditional_t<sizeof(T) <= 2 || window_bits <= 16, uint16_t, uint32_t>>;
