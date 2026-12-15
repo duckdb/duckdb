@@ -13,6 +13,21 @@ CREATE TABLE dv AS
 SELECT (i % 150)::INTEGER AS k, (i % 150 % 7)::BIGINT AS n
 FROM range(6000) t(i);
 
+# the same join and grouping takes the double-eager rewrite for sum
+query II
+EXPLAIN
+SELECT g, sum(n) FROM dl JOIN dv USING (k) GROUP BY g
+----
+physical_plan	.*combine_aggr.*
+
+# but not for product
+query II
+EXPLAIN
+SELECT g, product(n) FROM dl JOIN dv USING (k) GROUP BY g
+----
+physical_plan	<!REGEX>.*combine_aggr.*
+
+# product() result should be 0.0 (not NaN) when partial states contain 0
 query IR
 SELECT g, product(n) FROM dl JOIN dv USING (k) GROUP BY g ORDER BY g;
 ----
