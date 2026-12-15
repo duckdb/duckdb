@@ -134,7 +134,8 @@ CompressedFileWriter::CompressedFileWriter(ClientContext &context, const string 
 	auto threads = TaskScheduler::GetScheduler(context).NumberOfThreads();
 	max_tasks = threads > 1 ? threads : 0;
 	for (idx_t i = 0; i < max_tasks + 1; i++) {
-		state->idle_executors.push_back(make_uniq<BlockCompressionExecutor>(context, *compress, optional<int32_t>()));
+		state->idle_executors.push_back(
+		    make_uniq<BlockCompressionExecutor>(context, *compress, optional<int32_t>(), true));
 	}
 	if (max_tasks > 0) {
 		// not attached to the query: writes run under operator locks that the query's progress also takes

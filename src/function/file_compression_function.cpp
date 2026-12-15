@@ -165,6 +165,7 @@ struct FileCompressionFunctionInfo : public ScalarFunctionInfo {
 	create_file_frame_scanner_t create_frame_scanner = nullptr;
 	file_decompress_sized_t decompress_sized = nullptr;
 	file_compress_t compress = nullptr;
+	file_compress_t compress_frame = nullptr;
 	int32_t default_level = 0;
 };
 
@@ -464,6 +465,7 @@ vector<ScalarFunctionSet> FileCompressionCodecFunctions::CreateFunctions() const
 	info->create_frame_scanner = create_frame_scanner;
 	info->decompress_sized = decompress_sized;
 	info->compress = compress;
+	info->compress_frame = compress_frame;
 	info->default_level = default_level;
 
 	vector<Value> extension_values;
@@ -751,7 +753,7 @@ void BlockDecompressionExecutor::Decompress(const_data_ptr_t in, idx_t in_size, 
 }
 
 BlockCompressionExecutor::BlockCompressionExecutor(ClientContext &context, const ScalarFunction &function,
-                                                   optional<int32_t> level_p) {
+                                                   optional<int32_t> level_p, bool file_frames) {
 	vector<LogicalType> arguments {LogicalType::BLOB};
 	if (level_p) {
 		arguments.push_back(LogicalType::INTEGER);
@@ -761,7 +763,7 @@ BlockCompressionExecutor::BlockCompressionExecutor(ClientContext &context, const
 	expression = BindCodecFunction(context, function, arguments, LogicalType::BLOB);
 	auto info = GetCodecInfo(function, CompressAll);
 	if (info && info->compress) {
-		compress = info->compress;
+		compress = file_frames && info->compress_frame ? info->compress_frame : info->compress;
 		if (!has_level) {
 			level = info->default_level;
 		}

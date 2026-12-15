@@ -151,6 +151,8 @@ struct FileCompressionCodecFunctions {
 	file_decompress_sized_t decompress_sized = nullptr;
 	//! Optional
 	file_compress_t compress = nullptr;
+	//! Optional, compresses the frames files are written in, if they are stored differently from a complete stream
+	file_compress_t compress_frame = nullptr;
 	//! Whether the compress function takes a level
 	bool compress_has_level = true;
 	int32_t default_level = 0;
@@ -213,8 +215,10 @@ private:
 //! Compresses complete streams by running the compress function of a codec
 class BlockCompressionExecutor {
 public:
-	//! With a level, function must be the compress function that takes one
-	BlockCompressionExecutor(ClientContext &context, const ScalarFunction &function, optional<int32_t> level);
+	//! With a level, function must be the compress function that takes one. With file_frames, the executor
+	//! compresses the frames of a file
+	BlockCompressionExecutor(ClientContext &context, const ScalarFunction &function, optional<int32_t> level,
+	                         bool file_frames = false);
 	~BlockCompressionExecutor();
 
 	//! Compress [in, in + in_size), the result is valid until the next call or Release
