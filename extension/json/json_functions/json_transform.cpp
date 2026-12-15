@@ -1284,11 +1284,11 @@ static bool TransformFunctionInternal(const Vector &input, const idx_t count, Ve
 		return success;
 	}
 
-	// Transform each batch to a vector of its own, and copy it to the result before freeing its documents
+	// Transform each batch to a vector of its own, and copy it to the result before freeing its documents. If rows
+	// fail in several batches, the error is that of the first failing batch
 	auto &documents = lstate.document_allocator;
 	bool success = true;
 	string error_message;
-	idx_t object_index = DConstants::INVALID_INDEX;
 	idx_t batch_offset = 0;
 	while (batch_offset < count) {
 		idx_t batch_count = 0;
@@ -1307,9 +1307,6 @@ static bool TransformFunctionInternal(const Vector &input, const idx_t count, Ve
 			if (success) {
 				success = false;
 				error_message = options.error_message;
-				if (options.object_index != DConstants::INVALID_INDEX) {
-					object_index = batch_offset + options.object_index;
-				}
 			}
 			if (!options.delay_error) {
 				break;
@@ -1321,7 +1318,6 @@ static bool TransformFunctionInternal(const Vector &input, const idx_t count, Ve
 	documents.Reset();
 	if (!success) {
 		options.error_message = std::move(error_message);
-		options.object_index = object_index;
 	}
 	return success;
 }
