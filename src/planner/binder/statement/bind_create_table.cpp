@@ -395,6 +395,8 @@ void Binder::BindDefaultValues(const ColumnList &columns, vector<unique_ptr<Expr
 	}
 
 	auto default_binder = CreateBinderWithSearchPath(Identifier(catalog_name), schema_path);
+	// the default values are owned by the catalog, so they do not see the macros of the statement
+	default_binder->HideEnclosingScopedMacros();
 
 	for (auto &column : columns.Physical()) {
 		unique_ptr<Expression> bound_default;

@@ -717,6 +717,39 @@ void StorageManager::CheckQueryEmptyMemberNamesAreSupported(QueryNode &node, boo
 	    });
 }
 
+void StorageManager::CheckExpressionScopedMacrosAreSupported(const ParsedExpression &expression) const {
+	if (GetStorageVersion() >= SCOPED_MACROS_VERSION_ADDED) {
+		return;
+	}
+	// a work list instead of recursion, the expression tree is user data
+	vector<reference<const ParsedExpression>> work;
+	work.emplace_back(expression);
+	while (!work.empty()) {
+		auto &expr = work.back().get();
+		work.pop_back();
+		if (expr.GetExpressionClass() == ExpressionClass::SUBQUERY) {
+			CheckQueryScopedMacrosAreSupported(*expr.Cast<SubqueryExpression>().Subquery()->node);
+		}
+		ParsedExpressionIterator::EnumerateChildren(expr,
+		                                            [&](const ParsedExpression &child) { work.emplace_back(child); });
+	}
+}
+
+void StorageManager::CheckQueryScopedMacrosAreSupported(QueryNode &node) const {
+	if (GetStorageVersion() >= SCOPED_MACROS_VERSION_ADDED) {
+		return;
+	}
+	ParsedExpressionIterator::EnumerateAllQueryNodeChildren(
+	    node, [&](unique_ptr<ParsedExpression> &child) { CheckExpressionScopedMacrosAreSupported(*child); },
+	    [](TableRef &) {},
+	    [&](QueryNode &child) {
+		    if (!child.cte_map.macros.empty()) {
+			    throw InvalidInputException(
+			        GetUnsupportedPriorToVersionReason("Macros in WITH clauses", SCOPED_MACROS_VERSION_ADDED));
+		    }
+	    });
+}
+
 void StorageManager::CheckBoundEmptyMemberNamesAreSupported(const Binder &binder) const {
 	if (GetStorageVersion() >= EMPTY_MEMBER_NAMES_VERSION_ADDED) {
 		return;

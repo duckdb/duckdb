@@ -54,6 +54,7 @@ class TableCatalogEntry;
 class ViewCatalogEntry;
 class TableMacroCatalogEntry;
 class MacroCatalogEntry;
+class MacroFunction;
 class CommonTableExpressionMap;
 class UpdateSetInfo;
 class LogicalProjection;
@@ -236,6 +237,8 @@ struct GlobalBinderState {
 	//! table order, under which the captured OLD image is exposed via SQL aliases. Only populated for capture
 	//! requests presented through a CTE; a consumer that reads the OLD image directly leaves it absent.
 	reference_map_t<QueryNode, vector<Identifier>> trigger_old_capture_cte_names;
+	//! Query nodes owned by the catalog (e.g. trigger bodies) that do not see the macros of the enclosing WITH clauses
+	reference_set_t<QueryNode> scoped_macro_barriers;
 	//! Set during CREATE TRIGGER body validation to detect self-recursive writes
 	optional_ptr<TableCatalogEntry> trigger_creation_table;
 	//! Name of the trigger being created (for error messages)
@@ -387,6 +390,14 @@ public:
 
 	//! Register the macros defined in a WITH clause: they are visible to this binder and the binders created below it
 	void AddScopedMacros(const CommonTableExpressionMap &cte_map);
+	//! Let a binder without a parent see the macros visible to the given binder
+	void InheritScopedMacros(Binder &scope);
+	//! Hide the macros of enclosing WITH clauses from this binder, e.g. when it binds SQL owned by the catalog
+	void HideEnclosingScopedMacros();
+	//! Qualify the functions of an expression owned by the catalog that a WITH clause macro would otherwise shadow
+	void QualifyFunctionsShadowedByScopedMacros(ParsedExpression &expr);
+	//! Validate a macro definition and fold its default values, shared by CREATE MACRO and WITH clause macros
+	void BindMacroDefinition(MacroFunction &function, CatalogType macro_type, identifier_map_t<Value> &default_values);
 
 	void BeginSubqueryBind(Binder &parent, ExpressionBinder &binder);
 	//! The innermost enclosing scope
@@ -527,6 +538,10 @@ private:
 	reference_set_t<CatalogEntry> bound_table_macros;
 	//! Macros defined in the WITH clause this binder binds (WITH MACRO f(x) AS ...)
 	vector<unique_ptr<MacroCatalogEntry>> scoped_macros;
+	//! For a binder without a parent: the binder whose visible scoped macros this binder sees
+	optional_ptr<Binder> scoped_macro_scope;
+	//! Whether the macros of the WITH clauses enclosing this binder are hidden from it
+	bool hide_enclosing_scoped_macros = false;
 	//! Used to retrieve CatalogEntry's
 	CatalogEntryRetriever entry_retriever;
 	//! Whether the next statement bound by this binder uses remote binding

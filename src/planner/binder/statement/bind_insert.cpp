@@ -68,6 +68,7 @@ void Binder::TryReplaceDefaultExpression(unique_ptr<ParsedExpression> &expr, con
 		return;
 	}
 	expr = ExpandDefaultExpression(column);
+	QualifyFunctionsShadowedByScopedMacros(*expr);
 }
 
 void Binder::ExpandDefaultInValuesList(InsertQueryNode &node, TableCatalogEntry &table,
@@ -554,6 +555,7 @@ unique_ptr<MergeIntoStatement> Binder::GenerateMergeInto(InsertQueryNode &node, 
 					// column is not specified - at the default value
 					if (column.HasDefaultValue()) {
 						expr = column.DefaultValue().Copy();
+						QualifyFunctionsShadowedByScopedMacros(*expr);
 					} else {
 						expr = ConstantExpression::FromValue(Value(column.Type()));
 					}

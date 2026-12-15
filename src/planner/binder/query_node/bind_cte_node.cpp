@@ -33,6 +33,9 @@ static bool IsSideEffectingQueryNode(QueryNodeType type) {
 }
 
 BoundStatement Binder::BindNode(QueryNode &node) {
+	if (global_binder_state->scoped_macro_barriers.find(node) != global_binder_state->scoped_macro_barriers.end()) {
+		HideEnclosingScopedMacros();
+	}
 	AddScopedMacros(node.cte_map);
 	reference<Binder> current_binder(*this);
 	auto bound_ctes = vector<BoundCTEData>::WithCapacity(node.cte_map.map.size());

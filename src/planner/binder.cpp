@@ -646,6 +646,7 @@ BoundStatement Binder::BindReturning(vector<unique_ptr<ParsedExpression>> return
 	auto names = vector<Identifier>::WithCapacity(table.GetColumns().LogicalColumnCount());
 
 	auto binder = Binder::CreateBinder(context);
+	binder->InheritScopedMacros(*this);
 
 	auto bound_columns = vector<ColumnIndex>::WithCapacity(table.GetColumns().PhysicalColumnCount());
 	idx_t column_count = 0;
@@ -725,13 +726,36 @@ optional_ptr<CatalogEntry> Binder::FindScopedMacro(const EntryLookupInfo &lookup
 				return macro;
 			}
 		}
-		if (current->binder_type == BinderType::VIEW_BINDER) {
+		if (current->binder_type == BinderType::VIEW_BINDER || current->hide_enclosing_scoped_macros) {
 			// the body of a view cannot see the macros of the query that references it
 			break;
 		}
-		current = current->parent.get();
+		current = current->parent ? current->parent.get() : current->scoped_macro_scope;
 	}
 	return nullptr;
+}
+
+void Binder::InheritScopedMacros(Binder &scope) {
+	D_ASSERT(!parent);
+	scoped_macro_scope = &scope;
+}
+
+void Binder::HideEnclosingScopedMacros() {
+	hide_enclosing_scoped_macros = true;
+}
+
+void Binder::QualifyFunctionsShadowedByScopedMacros(ParsedExpression &expr) {
+	ParsedExpressionIterator::VisitExpressionMutable<FunctionExpression>(expr, [&](FunctionExpression &function) {
+		EntryLookupInfo lookup(CatalogType::SCALAR_FUNCTION_ENTRY, function.GetQualifiedName());
+		if (!FindScopedMacro(lookup)) {
+			return;
+		}
+		auto entry = entry_retriever.GetEntry(lookup, OnEntryNotFound::RETURN_NULL);
+		if (!entry) {
+			return;
+		}
+		function.SetQualifiedName(entry->ParentCatalog().GetName(), entry->ParentSchema().name, entry->name);
+	});
 }
 
 void Binder::AddScopedMacros(const CommonTableExpressionMap &cte_map) {
@@ -748,24 +772,8 @@ void Binder::AddScopedMacros(const CommonTableExpressionMap &cte_map) {
 		vector<vector<LogicalType>> signatures;
 		for (auto &original : cte_macro.functions) {
 			auto function = original->Copy();
-			if (is_table_macro) {
-				ParsedExpressionIterator::EnumerateQueryNodeChildren(
-				    *function->Cast<TableMacroFunction>().query_node, [](unique_ptr<ParsedExpression> &child) {
-					    if (child->HasParameter()) {
-						    throw BinderException("Parameter expressions within macro's are not supported!");
-					    }
-				    });
-			} else if (function->Cast<ScalarMacroFunction>().expression->HasParameter()) {
-				throw BinderException("Parameter expressions within macro's are not supported!");
-			}
-			if (function->return_type.id() == LogicalTypeId::UNBOUND) {
-				BindLogicalType(function->return_type);
-			}
-			for (auto &type : function->types) {
-				if (type.id() == LogicalTypeId::UNBOUND) {
-					BindLogicalType(type);
-				}
-			}
+			identifier_map_t<Value> default_values;
+			BindMacroDefinition(*function, info->type, default_values);
 			auto signature = function->types;
 			for (auto &existing : signatures) {
 				if (existing == signature) {

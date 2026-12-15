@@ -445,6 +445,14 @@ BoundStatement Binder::ExpandTriggers(QueryNode &node, TableCatalogEntry &table,
 	optional_ptr<QueryNode> capture_base;
 	auto outer = BuildTriggerChain(node, table, before_triggers, after_triggers, uuid_suffix, base_cte_name,
 	                               has_returning, injected_virtuals, old_capture_names, capture_base);
+	// the trigger bodies are owned by the catalog, so they do not see the macros of the triggering statement
+	vector<reference<QueryNode>> trigger_bodies;
+	for (auto &cte : outer->cte_map.map) {
+		if (cte.first != base_cte_name) {
+			trigger_bodies.push_back(*cte.second->query_node);
+			global_binder_state->scoped_macro_barriers.insert(*cte.second->query_node);
+		}
+	}
 	// Request OLD capture on the generated base UPDATE in scoped binder state, active only while binding this
 	// chain. BindNode(UpdateQueryNode) reads the request by node identity, so it never touches the parsed AST.
 	// The reserved CTE presentation names are separate, optional state for the statement-trigger CTE consumer.
@@ -453,6 +461,9 @@ BoundStatement Binder::ExpandTriggers(QueryNode &node, TableCatalogEntry &table,
 		global_binder_state->trigger_old_capture_cte_names[*capture_base] = old_capture_names;
 	}
 	auto chain = Bind(*outer);
+	for (auto &body : trigger_bodies) {
+		global_binder_state->scoped_macro_barriers.erase(body);
+	}
 	if (capture_base) {
 		global_binder_state->trigger_old_capture.erase(*capture_base);
 		global_binder_state->trigger_old_capture_cte_names.erase(*capture_base);
@@ -475,6 +486,7 @@ BoundStatement Binder::ExpandTriggers(QueryNode &node, TableCatalogEntry &table,
 	// vs real rowid).  bound_columns is the identity over all logical columns (generated included)
 	// because our RETURNING * child materialises every logical column in order.
 	auto returning_binder_owner = Binder::CreateBinder(context);
+	returning_binder_owner->InheritScopedMacros(*this);
 	auto col_names = vector<Identifier>::WithCapacity(table.GetColumns().LogicalColumnCount());
 	auto col_types = vector<LogicalType>::WithCapacity(table.GetColumns().LogicalColumnCount());
 	auto bound_columns = vector<ColumnIndex>::WithCapacity(table.GetColumns().LogicalColumnCount());
