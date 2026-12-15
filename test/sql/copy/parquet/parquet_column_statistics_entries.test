@@ -591,6 +591,44 @@ SELECT count(*) FROM read_parquet('{TEST_DIR}/column_stats_entries_map.parquet',
 ----
 Invalid Input Error: column_statistics: '"m"."key"."z"' names no part of column "m" of type MAP(VARCHAR, STRUCT(z BIGINT))
 
+# two reads of the file have no statistics without the option, so the filter stays
+query II
+EXPLAIN SELECT count(*) FROM read_parquet(['{TEST_DIR}/column_stats_entries_map.parquet', '{TEST_DIR}/column_stats_entries_map.parquet'])
+WHERE map_extract_value(m, 'k8').z > 9;
+----
+physical_plan	<!REGEX>:(?s).*Empty Result.*
+
+# The field of the value has the bounds of its entry
+query II
+EXPLAIN SELECT count(*) FROM read_parquet(['{TEST_DIR}/column_stats_entries_map.parquet', '{TEST_DIR}/column_stats_entries_map.parquet'],
+    column_statistics := MAP {'"m"."value"."z"': MAP {'min': '0', 'max': '9'}})
+WHERE map_extract_value(m, 'k8').z > 9;
+----
+physical_plan	<REGEX>:(?s).*Empty Result.*
+
+# ... and a filter inside them stays and keeps its rows
+query II
+EXPLAIN SELECT count(*) FROM read_parquet(['{TEST_DIR}/column_stats_entries_map.parquet', '{TEST_DIR}/column_stats_entries_map.parquet'],
+    column_statistics := MAP {'"m"."value"."z"': MAP {'min': '0', 'max': '9'}})
+WHERE map_extract_value(m, 'k8').z > 7;
+----
+physical_plan	<!REGEX>:(?s).*Empty Result.*
+
+query I
+SELECT count(*) FROM read_parquet(['{TEST_DIR}/column_stats_entries_map.parquet', '{TEST_DIR}/column_stats_entries_map.parquet'],
+    column_statistics := MAP {'"m"."value"."z"': MAP {'min': '0', 'max': '9'}})
+WHERE map_extract_value(m, 'k8').z > 7;
+----
+2
+
+# An entry for the key of the MAP leaves the value without bounds
+query II
+EXPLAIN SELECT count(*) FROM read_parquet(['{TEST_DIR}/column_stats_entries_map.parquet', '{TEST_DIR}/column_stats_entries_map.parquet'],
+    column_statistics := MAP {'"m"."key"': MAP {'null_count': '0'}})
+WHERE map_extract_value(m, 'k8').z > 9;
+----
+physical_plan	<!REGEX>:(?s).*Empty Result.*
+
 # The elements of a LIST are a part named "element": each field of a LIST of structs takes the entry of its own
 statement ok
 COPY (SELECT [{'a': i, 'b': i + 100}] AS l, i AS k FROM range(10) r(i))
