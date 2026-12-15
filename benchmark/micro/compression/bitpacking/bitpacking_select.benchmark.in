@@ -1,0 +1,24 @@
+name Bitpacking Select ${COLUMN} ${SELECTION}
+group bitpacking
+storage persistent
+cache bitpacking_select.duckdb
+
+init
+SET threads = 1;
+
+load
+SET force_bitpacking_mode = 'for';
+CREATE TABLE integers(clustered BOOLEAN USING COMPRESSION uncompressed,
+                      spread BOOLEAN USING COMPRESSION uncompressed,
+                      v20 BIGINT USING COMPRESSION bitpacking,
+                      v70 HUGEINT USING COMPRESSION bitpacking);
+INSERT INTO integers
+SELECT pos < 32 OR pos >= 2016, pos % 32 = 0, v * 509, v::HUGEINT * 576460752303423489
+FROM (SELECT i % 2048 AS pos, (i * 109) % 2048 AS v FROM range(16777216) t(i)) rows;
+CHECKPOINT;
+
+run
+SELECT sum(${COLUMN}) FROM integers WHERE ${SELECTION};
+
+result I
+${EXPECTED}

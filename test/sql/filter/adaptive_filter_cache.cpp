@@ -1,5 +1,7 @@
 #include "catch.hpp"
 #include "test_helpers.hpp"
+#include "duckdb/common/vector/constant_vector.hpp"
+#include "duckdb/common/vector/dictionary_vector.hpp"
 #include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
@@ -407,7 +409,8 @@ static unique_ptr<ExpressionFilter> AdaptiveCacheFilter(bool mandatory, bool in_
 TEST_CASE("Pure filter caches expose borrowed masks with root lifetime checks", "[filter][adaptive_cache]") {
 	DuckDB db(nullptr);
 	Connection con(db);
-	Vector dictionary(LogicalType::BIGINT, 4);
+	auto entry = DictionaryVector::CreateReusableDictionary(LogicalType::BIGINT, 4);
+	auto &dictionary = entry->data;
 	{
 		auto writer = FlatVector::Writer<int64_t>(dictionary, 4);
 		writer.WriteValue(1);
@@ -431,34 +434,128 @@ TEST_CASE("Pure filter caches expose borrowed masks with root lifetime checks", 
 	REQUIRE_FALSE((*mask)[2]);
 	REQUIRE_FALSE((*mask)[3]);
 	REQUIRE(mask->data() == cache->GetPureMask()->data());
+	SelectionVector codes(4), selected;
+	codes.set_index(0, 2);
+	codes.set_index(1, 1);
+	codes.set_index(2, 1);
+	codes.set_index(3, 0);
+	Vector result(LogicalType::BIGINT);
+	idx_t count = 4;
+	cache->FilterDictionary(entry, codes, 4, result, selected, count);
+	REQUIRE(count == 2);
+	REQUIRE(selected.get_index(0) == 1);
+	REQUIRE(selected.get_index(1) == 2);
+	REQUIRE(result.GetVectorType() == VectorType::CONSTANT_VECTOR);
+	REQUIRE(result.GetValue(1) == Value::BIGINT(2500));
+
 	auto replacement = state->CreateCache(dictionary, dictionary.size());
 	state.reset();
 	REQUIRE_FALSE(cache->CanAcceptAll());
 	REQUIRE_FALSE(cache->CanSkipAll());
 #ifndef DUCKDB_CRASH_ON_ASSERT
+	REQUIRE_THROWS_WITH(cache->FilterDictionary(entry, codes, 4, result, selected, count),
+	                    Catch::Contains("Filter cache outlived its filter state"));
 	REQUIRE_THROWS_WITH(cache->GetPureMask(), Catch::Contains("Filter cache outlived its filter state"));
 	REQUIRE_THROWS_WITH(replacement->GetPureMask(), Catch::Contains("Filter cache outlived its filter state"));
 #endif
 }
 
+TEST_CASE("A singleton NULL dictionary match retains row indices", "[filter][adaptive_cache]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto entry = DictionaryVector::CreateReusableDictionary(LogicalType::BIGINT, 2);
+	{
+		auto writer = FlatVector::Writer<int64_t>(entry->data, 2);
+		writer.WriteValue(42);
+		writer.WriteNull();
+	}
+	ExpressionFilter filter(ExpressionFilter::CreateNullCheckExpression(
+	    make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 0), ExpressionType::OPERATOR_IS_NULL));
+	auto state = TableFilterState::Initialize(*con.context, filter);
+	auto cache = state->CreateCache(entry->data, entry->data.size());
+	SelectionVector codes(3), selected;
+	codes.set_index(0, 1);
+	codes.set_index(1, 0);
+	codes.set_index(2, 1);
+	Vector result(LogicalType::BIGINT);
+	idx_t count = 3;
+	cache->FilterDictionary(entry, codes, 3, result, selected, count);
+	REQUIRE(count == 2);
+	REQUIRE(selected.get_index(0) == 0);
+	REQUIRE(selected.get_index(1) == 2);
+	REQUIRE(result.GetVectorType() == VectorType::DICTIONARY_VECTOR);
+	REQUIRE(result.GetValue(0).IsNull());
+	REQUIRE(result.GetValue(2).IsNull());
+}
+
+TEST_CASE("Singleton dictionary output preserves physical row positions and string lifetime",
+          "[filter][adaptive_cache]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	const string expected = "a matching string too long to inline";
+	Vector result(LogicalType::VARCHAR);
+	SelectionVector selected(2);
+	{
+		auto dictionary = DictionaryVector::CreateReusableDictionary(LogicalType::VARCHAR, 2);
+		{
+			auto writer = FlatVector::Writer<string_t>(dictionary->data, 2);
+			writer.WriteValue(string_t("other"));
+			writer.WriteValue(string_t(expected));
+		}
+		auto filter = ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_EQUAL, Value(expected));
+		auto state = TableFilterState::Initialize(*con.context, *filter);
+		auto cache = state->CreateCache(dictionary->data, dictionary->data.size());
+
+		// Row 0 also matches the predicate, but an earlier filter excluded it.
+		SelectionVector codes(4);
+		codes.set_index(0, 1);
+		codes.set_index(1, 0);
+		codes.set_index(2, 0);
+		codes.set_index(3, 1);
+		selected.set_index(0, 1);
+		selected.set_index(1, 3);
+		idx_t selected_count = 2;
+		cache->FilterDictionary(dictionary, codes, 4, result, selected, selected_count);
+		REQUIRE(selected_count == 1);
+		REQUIRE(selected.get_index(0) == 3);
+	}
+	REQUIRE(result.size() == 4);
+	REQUIRE(result.GetVectorType() == VectorType::CONSTANT_VECTOR);
+	auto retained = Vector::Ref(result);
+	result.Slice(selected, 1);
+	REQUIRE(result.size() == 1);
+	REQUIRE(result.GetValue(0) == Value(expected));
+	REQUIRE(retained.size() == 4);
+	REQUIRE(retained.GetValue(3) == Value(expected));
+}
+
 TEST_CASE("Adaptive roots never expose a static pure mask", "[filter][adaptive_cache]") {
 	DuckDB db(nullptr);
 	Connection con(db);
-	Vector dictionary(Value::BIGINT(3000), count_t(1));
+	auto entry = DictionaryVector::CreateReusableDictionary(LogicalType::BIGINT, 1);
+	{
+		auto writer = FlatVector::Writer<int64_t>(entry->data, 1);
+		writer.WriteValue(3000);
+	}
 	float threshold;
 	idx_t vectors;
 	GetThresholdAndVectorsToCheck(SelectivityOptionalFilterType::MIN_MAX, threshold, vectors);
 	for (bool mandatory : {false, true}) {
 		auto filter = AdaptiveCacheFilter(mandatory);
 		auto state = TableFilterState::Initialize(*con.context, *filter);
-		auto cache = state->CreateCache(dictionary, dictionary.size());
+		auto cache = state->CreateCache(entry->data, entry->data.size());
 		for (idx_t batch = 0; batch <= vectors; batch++) {
 			if (batch == vectors) {
 				REQUIRE(cache->CanAcceptAll());
 			}
 			REQUIRE_FALSE(cache->GetPureMask().has_value());
 			idx_t count = STANDARD_VECTOR_SIZE;
-			cache->FilterConstant(0, count);
+			Vector result(LogicalType::BIGINT);
+			SelectionVector selected;
+			cache->FilterDictionary(entry, *ConstantVector::ZeroSelectionVector(), STANDARD_VECTOR_SIZE, result,
+			                        selected, count);
+			REQUIRE(count == STANDARD_VECTOR_SIZE);
+			REQUIRE(result.GetVectorType() == VectorType::DICTIONARY_VECTOR);
 		}
 	}
 }
