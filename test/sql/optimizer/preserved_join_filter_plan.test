@@ -1,5 +1,5 @@
 # name: test/sql/optimizer/preserved_join_filter_plan.test
-# description: Push a fallible filter into the preserved input of an eligible count
+# description: Push a fallible filter into the preserved join input
 # group: [optimizer]
 
 statement ok

@@ -134,3 +134,26 @@ FROM lateral_input d JOIN LATERAL unnest(d.items) WITH ORDINALITY t(item, ord) O
 WHERE CAST(t.item AS INTEGER) > 1;
 ----
 3	8
+
+# Without ordinality the lateral join can become a single UNNEST operator.
+query I
+SELECT count(*) FROM lateral_input d JOIN LATERAL unnest(d.items) t(item) ON true
+WHERE CAST(d.s AS INTEGER) > 1;
+----
+3
+
+statement ok
+CREATE TABLE expanded_input(n BIGINT, items INTEGER[]);
+INSERT INTO expanded_input VALUES (2, [1, 2]);
+CREATE SEQUENCE unnest_calls;
+
+query I
+SELECT count(*) FROM expanded_input d, UNNEST(d.items) u(item)
+WHERE nextval('unnest_calls') = d.n;
+----
+1
+
+query I
+SELECT nextval('unnest_calls');
+----
+3

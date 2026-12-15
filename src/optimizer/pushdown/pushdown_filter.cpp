@@ -17,6 +17,29 @@ namespace duckdb {
 
 using Filter = FilterPushdown::Filter;
 
+// TRY only catches execution errors. Checked integer arithmetic can only fail with overflow.
+static bool CanUseTry(const Expression &expr) {
+	if (!expr.CanThrow()) {
+		return true;
+	}
+	if (expr.GetExpressionType() == ExpressionType::OPERATOR_TRY) {
+		return CanUseTry(*expr.Cast<BoundOperatorExpression>().GetChildren()[0]);
+	}
+	if (expr.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION || !expr.GetReturnType().IsIntegral()) {
+		return false;
+	}
+	auto &function = expr.Cast<BoundFunctionExpression>();
+	if (function.Function().GetCatalogName() != SYSTEM_CATALOG ||
+	    function.Function().GetSchemaName() != DEFAULT_SCHEMA) {
+		return false;
+	}
+	auto &name = function.Function().GetName();
+	auto &children = function.GetChildren();
+	return (name == "+" || name == "-" || name == "*") && children.size() == 2 &&
+	       children[0]->GetReturnType() == expr.GetReturnType() &&
+	       children[1]->GetReturnType() == expr.GetReturnType() && CanUseTry(*children[0]) && CanUseTry(*children[1]);
+}
+
 static unique_ptr<Expression> TryOperand(ClientContext &context, const Expression &expr) {
 	if (!expr.CanThrow()) {
 		return expr.Copy();
@@ -31,6 +54,12 @@ static unique_ptr<Expression> TryOperand(ClientContext &context, const Expressio
 			return BoundCastExpression::Create(BoundCastExpression::Child(cast).Copy(), cast.GetReturnType(),
 			                                   BoundCastExpression::GetBoundCast(cast).Copy(), true);
 		}
+	}
+	if (!CanUseTry(expr)) {
+		return nullptr;
+	}
+	if (expr.GetExpressionType() == ExpressionType::OPERATOR_TRY) {
+		return expr.Copy();
 	}
 	return make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_TRY, expr.GetReturnType(), expr.Copy());
 }
@@ -59,16 +88,20 @@ static unique_ptr<Expression> InferComparison(ClientContext &context, const Expr
 				return nullptr;
 			}
 		}
-		// A true equality also holds on the error-tolerant operands.
-		return BoundComparisonExpression::Create(expr.GetExpressionType(), TryOperand(context, left),
-		                                         TryOperand(context, right));
-	}
-	if (cross_product || lhs.size() + rhs.size() != 1) {
+	} else if (cross_product || lhs.size() + rhs.size() != 1) {
 		return nullptr;
 	}
+	auto safe_left = TryOperand(context, left);
+	auto safe_right = TryOperand(context, right);
+	if (!safe_left || !safe_right) {
+		return nullptr;
+	}
+	auto test =
+	    BoundComparisonExpression::Create(expr.GetExpressionType(), std::move(safe_left), std::move(safe_right));
+	if (cross_product) {
+		return test;
+	}
 	// Only discard definite nonmatches. A failed evaluation still reaches the original predicate.
-	auto test = BoundComparisonExpression::Create(expr.GetExpressionType(), TryOperand(context, left),
-	                                              TryOperand(context, right));
 	return make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_COALESCE, LogicalType::BOOLEAN, std::move(test),
 	                                          make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)));
 }

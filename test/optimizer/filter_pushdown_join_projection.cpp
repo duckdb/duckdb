@@ -1,6 +1,7 @@
 #include "catch.hpp"
 
 #include "duckdb.hpp"
+#include "duckdb/main/settings.hpp"
 #include "duckdb/optimizer/filter_pushdown.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/parser/parser.hpp"
@@ -112,4 +113,20 @@ TEST_CASE("Pushdown partitions outer predicates at a fallible filter", "[optimiz
 		sequence->ThrowIfError();
 		REQUIRE(sequence->Fetch()->GetValue(0, 0) == Value::BIGINT(2));
 	}
+}
+
+TEST_CASE("DELIM MARK preserves volatile predicate calls", "[optimizer][filter_pushdown]") {
+	DuckDB db;
+	Connection con(db);
+	Settings::Set<DelimJoinAsCteSetting>(*con.context, SetScope::SESSION, Value::BOOLEAN(false));
+	con.Query("CREATE SEQUENCE calls")->ThrowIfError();
+	con.Query("CREATE TABLE probe(k INTEGER); INSERT INTO probe VALUES (1), (2), (3)")->ThrowIfError();
+	con.Query("CREATE TABLE matches(k INTEGER); INSERT INTO matches VALUES (2)")->ThrowIfError();
+	auto result = con.Query("SELECT count(*) FROM probe WHERE nextval('calls') > 0 AND "
+	                        "EXISTS (SELECT 1 FROM matches WHERE matches.k = probe.k)");
+	result->ThrowIfError();
+	REQUIRE(result->Fetch()->GetValue(0, 0) == Value::BIGINT(1));
+	auto calls = con.Query("SELECT currval('calls')");
+	calls->ThrowIfError();
+	REQUIRE(calls->Fetch()->GetValue(0, 0) == Value::BIGINT(3));
 }

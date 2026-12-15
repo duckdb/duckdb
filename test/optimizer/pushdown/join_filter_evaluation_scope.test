@@ -105,3 +105,30 @@ query I
 SELECT nextval('visits');
 ----
 10
+
+# TRY cannot contain a NotImplementedException from a discarded row.
+statement ok
+CREATE TABLE facts(k INTEGER, part VARCHAR);
+INSERT INTO facts VALUES (1, 'year'), (2, 'hour');
+CREATE TABLE keys(k BIGINT);
+INSERT INTO keys VALUES (0), (2);
+
+query I
+SELECT count(*) FROM facts JOIN keys ON facts.k::BIGINT = keys.k
+WHERE date_diff(part, TIME '00:00:00', TIME '01:00:00') = 1;
+----
+1
+
+# A checked addition does not contain failures from its arguments.
+query I
+SELECT count(*) FROM facts JOIN keys ON facts.k::BIGINT = keys.k
+WHERE date_diff(part, TIME '00:00:00', TIME '01:00:00') + 1 = 2;
+----
+1
+
+# An existing TRY is safe to reuse only if it contains every possible error.
+query I
+SELECT count(*) FROM facts JOIN keys ON facts.k::BIGINT = keys.k
+WHERE 1 = TRY(date_diff(part, TIME '00:00:00', TIME '01:00:00'));
+----
+1

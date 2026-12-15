@@ -123,7 +123,8 @@ unique_ptr<LogicalOperator> FilterPushdown::RewriteJoin(unique_ptr<LogicalOperat
 		return PushdownJoin(std::move(op));
 	}
 	// Keep the marker and volatile conjuncts together so a SEMI conversion cannot change their call count.
-	if (op->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
+	if ((op->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
+	     op->type == LogicalOperatorType::LOGICAL_DELIM_JOIN) &&
 	    op->Cast<LogicalJoin>().join_type == JoinType::MARK &&
 	    std::any_of(filters.begin(), filters.end(),
 	                [](const unique_ptr<Filter> &f) { return f->filter->IsVolatile(); })) {
