@@ -96,11 +96,9 @@ inline bool CpuBenefitsFromAutoVec() {
 	return enabled;
 #endif
 }
-//! The 31-bit uint32_t kernel would need a second byte window.
 template <class T>
 static constexpr bool UseShuffleUnpack(uint32_t width) {
-	return DUCKDB_AUTOVEC && std::is_integral<T>::value && width > 0 && width <= 32 && width < sizeof(T) * 8 &&
-	       !(sizeof(T) == 4 && width == 31);
+	return DUCKDB_AUTOVEC && std::is_integral<T>::value && width > 0 && width <= 32 && width < sizeof(T) * 8;
 }
 #if DUCKDB_AUTOVEC
 typedef uint8_t UInt8x16 __attribute__((vector_size(16)));
