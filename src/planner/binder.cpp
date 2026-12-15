@@ -708,15 +708,17 @@ optional_ptr<CatalogEntry> Binder::GetCatalogEntry(const EntryLookupInfo &lookup
 
 optional_ptr<CatalogEntry> Binder::FindScopedMacro(const EntryLookupInfo &lookup_info) {
 	auto lookup_type = lookup_info.GetCatalogType();
-	if (lookup_type != CatalogType::SCALAR_FUNCTION_ENTRY && lookup_type != CatalogType::TABLE_FUNCTION_ENTRY) {
+	if (lookup_type != CatalogType::SCALAR_FUNCTION_ENTRY && lookup_type != CatalogType::AGGREGATE_FUNCTION_ENTRY &&
+	    lookup_type != CatalogType::TABLE_FUNCTION_ENTRY) {
 		return nullptr;
 	}
 	if (!IsInvalidCatalog(lookup_info.GetCatalog()) || !IsInvalidSchema(lookup_info.GetSchema())) {
 		// scoped macros cannot be qualified
 		return nullptr;
 	}
+	// a scalar macro shadows the scalar and aggregate functions of its name, like a catalog macro
 	auto macro_type =
-	    lookup_type == CatalogType::SCALAR_FUNCTION_ENTRY ? CatalogType::MACRO_ENTRY : CatalogType::TABLE_MACRO_ENTRY;
+	    lookup_type == CatalogType::TABLE_FUNCTION_ENTRY ? CatalogType::TABLE_MACRO_ENTRY : CatalogType::MACRO_ENTRY;
 	optional_ptr<Binder> current = this;
 	while (current) {
 		if (current->catalog_owned_binding_depth > 0) {

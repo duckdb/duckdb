@@ -63,6 +63,49 @@ SELECT * FROM rec;
 ----
 1	2
 
+# a scalar macro shadows the aggregate of its name, which USING KEY then rejects like a catalog macro
+statement error
+WITH RECURSIVE MACRO max(x) AS 999,
+     rec(k, v) USING KEY (k, max(v) AS v) AS (VALUES (1, 2) UNION ALL SELECT k, v FROM rec WHERE false)
+SELECT * FROM rec;
+----
+can't be used in the USING KEY clause
+
+query I
+WITH MACRO max(x) AS 999 SELECT max(i) AS plain FROM range(3) t(i) ORDER BY ALL LIMIT 1;
+----
+999
+
+# a method call in a macro body can call another macro of the WITH clause
+query I
+WITH MACRO plus1(a) AS a + 1, MACRO g(a) AS a.plus1() SELECT g(1) AS r FROM (SELECT 100 AS a);
+----
+2
+
+query I
+WITH MACRO plus1(a) AS a + 1, MACRO g(a) AS a.plus1() SELECT g(1) AS r;
+----
+2
+
+# the default values of the macros of an extracted PIVOT see the macros of the outer scopes
+query I
+WITH MACRO abs(x) AS 42
+SELECT "42" FROM (WITH MACRO local_value(x := abs(-1)) AS x PIVOT (SELECT local_value() AS k) ON k);
+----
+1
+
+query I
+WITH MACRO outer_value() AS 42
+SELECT "42" FROM (WITH MACRO local_value(x := outer_value()) AS x PIVOT (SELECT local_value() AS k) ON k);
+----
+1
+
+query I
+WITH MACRO f() AS 40
+SELECT "41" FROM (WITH MACRO g(x := f() + 1) AS x, MACRO f() AS 0 PIVOT (SELECT g() + f() AS k) ON k);
+----
+1
+
 # PIVOT uses the innermost definition of a macro
 query I
 WITH MACRO f(x) AS 'outer'
@@ -185,3 +228,4 @@ SELECT * FROM json_execute_serialized_sql(regexp_replace(json_serialize_sql('WIT
     '"functions":\[.*\]\}\]\},"select_list"', '"functions":[]}]},"select_list"'));
 ----
 Failed to deserialize query node
+

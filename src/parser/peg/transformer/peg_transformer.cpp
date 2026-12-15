@@ -483,18 +483,12 @@ void PEGTransformer::ExtractCTEsRecursive(CommonTableExpressionMap &cte_map) {
 				cte_map.map[entry.first] = entry.second->Copy();
 			}
 		}
-		for (auto &macro : current_scope.macros) {
-			// an inner scope shadows the macros of the outer scopes
-			bool shadowed = false;
-			for (auto &existing : cte_map.macros) {
-				if (existing.name == macro.name && existing.IsTableMacro() == macro.IsTableMacro()) {
-					shadowed = true;
-					break;
-				}
-			}
-			if (!shadowed) {
-				cte_map.macros.push_back(macro.Copy());
-			}
+	}
+	// the macros are added outermost first, so a default value sees the macros of the outer scopes and the last
+	// definition of a name, the innermost one, is the one that is used
+	for (auto &scope : stored_cte_map) {
+		for (auto &macro : scope.get().macros) {
+			cte_map.macros.push_back(macro.Copy());
 		}
 	}
 }
