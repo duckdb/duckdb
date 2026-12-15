@@ -28,6 +28,8 @@ constexpr const idx_t BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE;
 static constexpr const idx_t BITPACKING_METADATA_GROUP_SIZE = STANDARD_VECTOR_SIZE > 512 ? STANDARD_VECTOR_SIZE : 2048;
 //! Scan tuning limit in values, independent of the on-disk algorithm group size.
 static constexpr idx_t BITPACKING_DELTA_BATCH_SIZE = 128;
+static_assert(BITPACKING_DELTA_BATCH_SIZE % BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE == 0,
+              "delta batches are whole algorithm groups");
 //! A selection of at least this fraction of the vector, spread over it, decodes the vector and gathers from it
 static constexpr idx_t BITPACKING_SELECT_DENSE_FRACTION = 32;
 
