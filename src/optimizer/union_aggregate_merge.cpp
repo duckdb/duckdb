@@ -107,6 +107,12 @@ class UnionAggregateMerge {
 	static constexpr double IN_LIST_COST = 0.25;
 	static constexpr double IN_LIST_BASE_COST = 0.25;
 	static constexpr double CONJUNCTION_COST = 1.15;
+	//! What comparing a row with the string constants of n branches costs, per constant, relative to the cost of a row
+	//! of the scan of a branch over a checkpointed table (measured like the costs above). Strings that fit into a
+	//! string_t (string_t::INLINE_LENGTH) are compared in place and cost 0.6 per constant. Longer strings are
+	//! compared through a pointer and, with a long common prefix, over many bytes, and cost up to 1.5 per constant
+	static constexpr double INLINE_STRING_COST = 0.6;
+	static constexpr double LONG_STRING_COST = 1.5;
 	//! Constants of the select list are joined to the groups if the aggregate is estimated to return at most one
 	//! row for this many rows of its input
 	static constexpr double MIN_GROUP_REDUCTION = 16;
@@ -1039,6 +1045,18 @@ private:
 		}
 	}
 
+	//! What comparing a row of the merged scan with the constants of the branches costs more than comparing it with
+	//! the constants of one branch, where the constants are strings (INLINE_STRING_COST, LONG_STRING_COST)
+	static double StringComparisonCost(const vector<Value> &keys) {
+		double cost_per_constant = INLINE_STRING_COST;
+		for (auto &key : keys) {
+			if (!key.IsNull() && StringValue::Get(key).size() > string_t::INLINE_LENGTH) {
+				cost_per_constant = LONG_STRING_COST;
+			}
+		}
+		return IN_LIST_BASE_COST + cost_per_constant * double(keys.size());
+	}
+
 	//! The rows that an operator of every branch, as target gives it, is estimated to return, for all branches
 	//! together, as every branch estimates them for itself. With many branches a sample of them, spread evenly over
 	//! the branches, is estimated and scaled by their count, as join ordering repeats the estimates for the branches
@@ -1068,9 +1086,10 @@ private:
 	//! the branch does not select (JoinedScanShares). The merged scan, on the other hand, compares every row that
 	//! it reads with the constants of every branch (an IN list or an OR of their conjunctions), where a branch
 	//! compares it with its own constants only, unless the constants of one column are consecutive integers, which
-	//! the scan checks as a range. An IN list of a few constants costs more per constant than a long one, and an OR
-	//! costs about as much per conjunction as the scan of a branch costs per row, so branches that differ in several
-	//! columns only pay where they save other scans. The rows that reach the aggregates are the same in both plans,
+	//! the scan checks as a range. An IN list of a few constants costs more per constant than a long one, string
+	//! constants cost more than numbers, the more the longer they are, and an OR costs about as much per conjunction
+	//! as the scan of a branch costs per row, so branches that differ in several columns only pay where they save
+	//! other scans. The rows that reach the aggregates are the same in both plans,
 	//! but the merged aggregate has more groups and columns to group by, and where the branches have no groups it is
 	//! a hash aggregate instead of a simple one, so a row is taken to cost it twice as much. Where the rows of the
 	//! varying table are clustered by the compared column, and the branches read disjoint parts of it, or where a
@@ -1133,7 +1152,9 @@ private:
 			for (auto &branch : merged) {
 				keys_of_branches.push_back(branch.get().keys[0]);
 			}
-			if (!FilterCombiner::IsDenseRange(keys_of_branches)) {
+			if (keys_of_branches[0].type().InternalType() == PhysicalType::VARCHAR) {
+				merged_row_cost += StringComparisonCost(keys_of_branches);
+			} else if (!FilterCombiner::IsDenseRange(keys_of_branches)) {
 				merged_row_cost += merged.size() + 1 < IN_CLAUSE_REWRITE_THRESHOLD
 				                       ? SMALL_IN_LIST_COST * branch_count
 				                       : IN_LIST_BASE_COST + IN_LIST_COST * branch_count;

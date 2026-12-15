@@ -924,6 +924,33 @@ EXPLAIN SELECT 0 AS g, sum(f.amount), count(*) FROM wd.fact_wide f JOIN wd.dim_w
 ----
 physical_plan	<!REGEX>:.*Union.*
 
+# string constants cost the merged scan more per row than numbers, and long ones, compared through a pointer, more
+# than ones that fit into a string_t, so five branches over long strings are kept where twelve over short strings
+# are merged
+statement ok
+CREATE TABLE cl.paths AS SELECT ('catalog/section/subsection/category-' || (hash(i) % 1000))::VARCHAR AS kv, (i % 100)::BIGINT AS amount FROM range(65536) r(i);
+
+statement ok
+CREATE TABLE cl.codes AS SELECT ('c' || (hash(i) % 1000))::VARCHAR AS kv, (i % 100)::BIGINT AS amount FROM range(65536) r(i);
+
+statement ok
+CHECKPOINT cl;
+
+query II
+EXPLAIN SELECT 0 AS b, count(*), sum(amount) FROM cl.paths WHERE kv = 'catalog/section/subsection/category-5' UNION ALL SELECT 1, count(*), sum(amount) FROM cl.paths WHERE kv = 'catalog/section/subsection/category-17' UNION ALL SELECT 2, count(*), sum(amount) FROM cl.paths WHERE kv = 'catalog/section/subsection/category-99' UNION ALL SELECT 3, count(*), sum(amount) FROM cl.paths WHERE kv = 'catalog/section/subsection/category-123' UNION ALL SELECT 4, count(*), sum(amount) FROM cl.paths WHERE kv = 'catalog/section/subsection/category-456';
+----
+physical_plan	<REGEX>:.*Union.*
+
+query II
+EXPLAIN SELECT 0 AS b, count(*), sum(amount) FROM cl.codes WHERE kv = 'c5' UNION ALL SELECT 1, count(*), sum(amount) FROM cl.codes WHERE kv = 'c17' UNION ALL SELECT 2, count(*), sum(amount) FROM cl.codes WHERE kv = 'c99' UNION ALL SELECT 3, count(*), sum(amount) FROM cl.codes WHERE kv = 'c123' UNION ALL SELECT 4, count(*), sum(amount) FROM cl.codes WHERE kv = 'c456';
+----
+physical_plan	<REGEX>:.*Union.*
+
+query II
+EXPLAIN SELECT 0 AS b, count(*), sum(amount) FROM cl.codes WHERE kv = 'c5' UNION ALL SELECT 1, count(*), sum(amount) FROM cl.codes WHERE kv = 'c17' UNION ALL SELECT 2, count(*), sum(amount) FROM cl.codes WHERE kv = 'c99' UNION ALL SELECT 3, count(*), sum(amount) FROM cl.codes WHERE kv = 'c123' UNION ALL SELECT 4, count(*), sum(amount) FROM cl.codes WHERE kv = 'c456' UNION ALL SELECT 5, count(*), sum(amount) FROM cl.codes WHERE kv = 'c777' UNION ALL SELECT 6, count(*), sum(amount) FROM cl.codes WHERE kv = 'c812' UNION ALL SELECT 7, count(*), sum(amount) FROM cl.codes WHERE kv = 'c901' UNION ALL SELECT 8, count(*), sum(amount) FROM cl.codes WHERE kv = 'c42' UNION ALL SELECT 9, count(*), sum(amount) FROM cl.codes WHERE kv = 'c64' UNION ALL SELECT 10, count(*), sum(amount) FROM cl.codes WHERE kv = 'c128' UNION ALL SELECT 11, count(*), sum(amount) FROM cl.codes WHERE kv = 'c999';
+----
+physical_plan	<!REGEX>:.*Union.*
+
 # the rule can be disabled
 statement ok
 SET disabled_optimizers = 'union_aggregate_merge';
