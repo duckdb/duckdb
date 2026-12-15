@@ -381,6 +381,13 @@ void Binder::BindView(ClientContext &context, const SelectStatement &stmt, const
 	result_names = query_node.names;
 }
 
+//! Called with the type and the name of an entry that a query refers to
+typedef std::function<void(CatalogType type, QualifiedName &name, QueryErrorContext error_context)>
+    entry_name_callback_t;
+
+static void EnumerateTableNames(QueryNode &node, const entry_name_callback_t &callback);
+static void EnumerateFunctionNames(QueryNode &node, const entry_name_callback_t &callback);
+
 static void EnumerateTableName(TableRef &ref, const entry_name_callback_t &callback) {
 	switch (ref.type) {
 	case TableReferenceType::BASE_TABLE: {
@@ -406,7 +413,7 @@ static void EnumerateTableName(TableRef &ref, const entry_name_callback_t &callb
 	}
 }
 
-void Binder::EnumerateTableNames(ParsedExpression &expr, const entry_name_callback_t &callback) {
+static void EnumerateTableNames(ParsedExpression &expr, const entry_name_callback_t &callback) {
 	if (expr.GetExpressionClass() == ExpressionClass::SUBQUERY) {
 		EnumerateTableNames(*expr.Cast<SubqueryExpression>().SubqueryMutable()->node, callback);
 	}
@@ -414,13 +421,14 @@ void Binder::EnumerateTableNames(ParsedExpression &expr, const entry_name_callba
 	                                            [&](ParsedExpression &child) { EnumerateTableNames(child, callback); });
 }
 
-void Binder::EnumerateTableNames(QueryNode &node, const entry_name_callback_t &callback) {
+//! Visits the names of the tables and table functions that a query refers to
+static void EnumerateTableNames(QueryNode &node, const entry_name_callback_t &callback) {
 	ParsedExpressionIterator::EnumerateQueryNodeChildren(
 	    node, [&](unique_ptr<ParsedExpression> &child) { EnumerateTableNames(*child, callback); },
 	    [&](TableRef &ref) { EnumerateTableName(ref, callback); });
 }
 
-void Binder::EnumerateFunctionNames(ParsedExpression &expr, const entry_name_callback_t &callback) {
+static void EnumerateFunctionNames(ParsedExpression &expr, const entry_name_callback_t &callback) {
 	QueryErrorContext error_context(expr.GetQueryLocation());
 	switch (expr.GetExpressionClass()) {
 	case ExpressionClass::SUBQUERY:
@@ -452,7 +460,8 @@ void Binder::EnumerateFunctionNames(ParsedExpression &expr, const entry_name_cal
 	    expr, [&](ParsedExpression &child) { EnumerateFunctionNames(child, callback); });
 }
 
-void Binder::EnumerateFunctionNames(QueryNode &node, const entry_name_callback_t &callback) {
+//! Visits the names of the functions and types that a query refers to, those of its table functions included
+static void EnumerateFunctionNames(QueryNode &node, const entry_name_callback_t &callback) {
 	ParsedExpressionIterator::EnumerateQueryNodeChildren(
 	    node, [&](unique_ptr<ParsedExpression> &child) { EnumerateFunctionNames(*child, callback); });
 }

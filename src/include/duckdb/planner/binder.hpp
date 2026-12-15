@@ -243,10 +243,6 @@ struct GlobalBinderState {
 	bool extracts_empty_member_name = false;
 };
 
-//! Called with the type and the name of an entry that a query refers to
-typedef std::function<void(CatalogType type, QualifiedName &name, QueryErrorContext error_context)>
-    entry_name_callback_t;
-
 //! Bind the parsed query tree to the actual columns present in the catalog.
 /*!
   The binder is responsible for binding tables and columns to actual physical
@@ -820,13 +816,6 @@ private:
 	                                              const vector<Identifier> &schema_path);
 
 	bool DebugAggregateStateExportVerify(BoundSelectNode &statement, unique_ptr<LogicalOperator> &root);
-
-	//! Visits the names of the tables and table functions that a query refers to
-	static void EnumerateTableNames(QueryNode &node, const entry_name_callback_t &callback);
-	static void EnumerateTableNames(ParsedExpression &expr, const entry_name_callback_t &callback);
-	//! Visits the names of the functions and types that a query refers to, those of its table functions included
-	static void EnumerateFunctionNames(QueryNode &node, const entry_name_callback_t &callback);
-	static void EnumerateFunctionNames(ParsedExpression &expr, const entry_name_callback_t &callback);
 
 private:
 	Binder(ClientContext &context, shared_ptr<Binder> parent, BinderType binder_type);
