@@ -504,6 +504,11 @@ void ColumnData::UpdateInternal(TransactionData transaction, DuckTableEntry &tab
 			updates->segment = make_uniq<UpdateSegment>(*this, column_path);
 		}
 		segment = updates->segment.get();
+		if (updates->newest_column && updates->newest_column.get() != this) {
+			// readers of the newest column take the segment's statistics, which this update can widen
+			updates->newest_column->stats_inexact = true;
+			GetStorageManager().MarkInexactStatistics();
+		}
 	}
 	segment->Update(transaction, table_entry, column_path[0], update_vector, row_ids, update_count, base_vector,
 	                row_group_start);
