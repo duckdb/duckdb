@@ -45,6 +45,7 @@ class RowGroupSegmentTree;
 class TableFilter;
 class ExpressionFilter;
 class ExpressionExecutor;
+class ScanFilterExecutor;
 struct AdaptiveFilterState;
 struct TableScanOptions;
 struct ScanSamplingInfo;
@@ -286,8 +287,7 @@ private:
 	//! The scan context used to create or resume the reader-local row evaluator.
 	optional_ptr<Context> row_context;
 	//! Readers own their mutable executor and selection scratch; the prepared bundle outlives both.
-	unique_ptr<ExpressionExecutor> row_executor;
-	SelectionVector row_selection;
+	unique_ptr<ScanFilterExecutor> row_executor;
 	//! References the predicate columns of the most recent vector until reuse or ReleaseInputs().
 	DataChunk predicate_input;
 	//! Adaptive filter info (if any)
