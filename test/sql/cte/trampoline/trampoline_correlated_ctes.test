@@ -250,6 +250,132 @@ SELECT o.k, q.n FROM (VALUES (1), (2)) o(k), LATERAL (
 ----
 1	1
 
+# every conditional join type holds its fallible operand above the restriction
+
+# ASOF join: the filter combiner derives operand = 1 from its equality and p.i = 1
+query II
+SELECT o.k, q.n FROM (VALUES (1), (2)) o(k), LATERAL (
+	WITH RECURSIVE c(v, ts) AS MATERIALIZED (SELECT o.k, 0),
+	t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT 1, o.k WHERE o.k = 1)
+		BRANCH 1: (SELECT 0, v FROM cast_probe p ASOF JOIN c ON p.i = CAST(CASE WHEN v = 2 THEN 'bad' ELSE '1' END AS INTEGER) AND p.i >= c.ts WHERE p.i = 1)
+	) SELECT n FROM t
+) q ORDER BY ALL;
+----
+1	1
+
+query II
+SELECT o.k, q.n FROM (VALUES (1), (2)) o(k), LATERAL (
+	WITH RECURSIVE c(v, ts) AS MATERIALIZED (SELECT o.k, 0),
+	t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT 1, o.k WHERE o.k = 1)
+		BRANCH 1: (SELECT 0, v FROM c ASOF LEFT JOIN cast_probe p ON CAST(CASE WHEN v = 2 THEN 'bad' ELSE '1' END AS INTEGER) = p.i AND c.ts <= p.i WHERE p.i = 1)
+	) SELECT n FROM t
+) q ORDER BY ALL;
+----
+1	1
+
+# outer joins
+query II
+SELECT o.k, q.n FROM (VALUES (1), (2)) o(k), LATERAL (
+	WITH RECURSIVE c(v, ts) AS MATERIALIZED (SELECT o.k, 0),
+	t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT 1, o.k WHERE o.k = 1)
+		BRANCH 1: (SELECT 0, v FROM c LEFT JOIN cast_probe p ON CAST(CASE WHEN v = 2 THEN 'bad' ELSE '1' END AS INTEGER) = p.i WHERE p.i = 1)
+	) SELECT n FROM t
+) q ORDER BY ALL;
+----
+1	1
+
+query II
+SELECT o.k, q.n FROM (VALUES (1), (2)) o(k), LATERAL (
+	WITH RECURSIVE c(v, ts) AS MATERIALIZED (SELECT o.k, 0),
+	t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT 1, o.k WHERE o.k = 1)
+		BRANCH 1: (SELECT 0, v FROM c RIGHT JOIN cast_probe p ON CAST(CASE WHEN v = 2 THEN 'bad' ELSE '1' END AS INTEGER) = p.i WHERE p.i = 1 AND v IS NOT NULL)
+	) SELECT n FROM t
+) q ORDER BY ALL;
+----
+1	1
+
+# semi and anti joins, IN and correlated EXISTS
+query II
+SELECT o.k, q.n FROM (VALUES (1), (2)) o(k), LATERAL (
+	WITH RECURSIVE c(v, ts) AS MATERIALIZED (SELECT o.k, 0),
+	t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT 1, o.k WHERE o.k = 1)
+		BRANCH 1: (SELECT 0, v FROM c SEMI JOIN cast_probe p ON CAST(CASE WHEN v = 2 THEN 'bad' ELSE '1' END AS INTEGER) = p.i AND p.i = 1)
+	) SELECT n FROM t
+) q ORDER BY ALL;
+----
+1	1
+
+query II
+SELECT o.k, q.n FROM (VALUES (1), (2)) o(k), LATERAL (
+	WITH RECURSIVE c(v, ts) AS MATERIALIZED (SELECT o.k, 0),
+	t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT 1, o.k WHERE o.k = 1)
+		BRANCH 1: (SELECT 0, v FROM c ANTI JOIN cast_probe p ON CAST(CASE WHEN v = 2 THEN 'bad' ELSE '1' END AS INTEGER) = p.i AND p.i = 1)
+	) SELECT n FROM t
+) q ORDER BY ALL;
+----
+
+query II
+SELECT o.k, q.n FROM (VALUES (1), (2)) o(k), LATERAL (
+	WITH RECURSIVE c(v, ts) AS MATERIALIZED (SELECT o.k, 0),
+	t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT 1, o.k WHERE o.k = 1)
+		BRANCH 1: (SELECT 0, v FROM c WHERE CAST(CASE WHEN v = 2 THEN 'bad' ELSE '1' END AS INTEGER) IN (SELECT i FROM cast_probe WHERE i = 1))
+	) SELECT n FROM t
+) q ORDER BY ALL;
+----
+1	1
+
+query II
+SELECT o.k, q.n FROM (VALUES (1), (2)) o(k), LATERAL (
+	WITH RECURSIVE c(v, ts) AS MATERIALIZED (SELECT o.k, 0),
+	t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT 1, o.k WHERE o.k = 1)
+		BRANCH 1: (SELECT 0, v FROM c WHERE EXISTS (SELECT 1 FROM cast_probe p WHERE p.i = CAST(CASE WHEN v = 2 THEN 'bad' ELSE '1' END AS INTEGER) AND p.i = 1))
+	) SELECT n FROM t
+) q ORDER BY ALL;
+----
+1	1
+
+# inequality and arbitrary join conditions, and a lateral join
+query II
+SELECT o.k, q.n FROM (VALUES (1), (2)) o(k), LATERAL (
+	WITH RECURSIVE c(v, ts) AS MATERIALIZED (SELECT o.k, 0),
+	t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT 1, o.k WHERE o.k = 1)
+		BRANCH 1: (SELECT 0, v FROM c JOIN cast_probe p ON CAST(CASE WHEN v = 2 THEN 'bad' ELSE '1' END AS INTEGER) <= p.i AND CAST(CASE WHEN v = 2 THEN 'bad' ELSE '1' END AS INTEGER) >= p.i WHERE p.i = 1)
+	) SELECT n FROM t
+) q ORDER BY ALL;
+----
+1	1
+
+query II
+SELECT o.k, q.n FROM (VALUES (1), (2)) o(k), LATERAL (
+	WITH RECURSIVE c(v, ts) AS MATERIALIZED (SELECT o.k, 0),
+	t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT 1, o.k WHERE o.k = 1)
+		BRANCH 1: (SELECT 0, v FROM c JOIN cast_probe p ON CAST(CASE WHEN v = 2 THEN 'bad' ELSE '1' END AS INTEGER) = p.i OR p.i = 99 WHERE p.i = 1)
+	) SELECT n FROM t
+) q ORDER BY ALL;
+----
+1	1
+
+query II
+SELECT o.k, q.n FROM (VALUES (1), (2)) o(k), LATERAL (
+	WITH RECURSIVE c(v, ts) AS MATERIALIZED (SELECT o.k, 0),
+	t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT 1, o.k WHERE o.k = 1)
+		BRANCH 1: (SELECT 0, v FROM c, LATERAL (SELECT i FROM cast_probe p WHERE p.i = CAST(CASE WHEN v = 2 THEN 'bad' ELSE '1' END AS INTEGER) + c.ts) l WHERE l.i = 1)
+	) SELECT n FROM t
+) q ORDER BY ALL;
+----
+1	1
+
 # an observable predicate over a plain table reads no restricted input, so it is not held: it runs on the same
 # table rows whichever outer rows are active, and still filters the scan below the join
 statement ok

@@ -1750,8 +1750,9 @@ private:
 		}
 	}
 
-	//! A comparison join condition wraps its observable operand only: the condition stays a join key, and a filter
-	//! the combiner derives from it (operand = constant) carries the barrier
+	//! Every operator whose expressions filter rows: filters and the conditions of all conditional joins (cross
+	//! products and positional joins have none). A comparison join condition wraps its observable operand only: the
+	//! condition stays a join key, and a filter the combiner derives from it (operand = constant) carries the barrier
 	static void HoldPredicates(LogicalOperator &op, const column_binding_set_t &taint) {
 		switch (op.type) {
 		case LogicalOperatorType::LOGICAL_FILTER:
@@ -1762,8 +1763,12 @@ private:
 		case LogicalOperatorType::LOGICAL_ANY_JOIN:
 			Hold(op.Cast<LogicalAnyJoin>().condition, taint);
 			break;
+		case LogicalOperatorType::LOGICAL_DEPENDENT_JOIN:
+			Hold(op.Cast<LogicalDependentJoin>().condition, taint);
+			break;
 		case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
 		case LogicalOperatorType::LOGICAL_DELIM_JOIN:
+		case LogicalOperatorType::LOGICAL_ASOF_JOIN:
 			for (auto &cond : op.Cast<LogicalComparisonJoin>().conditions) {
 				if (!cond.IsComparison()) {
 					Hold(cond.JoinExpressionReference(), taint);
