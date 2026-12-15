@@ -1,0 +1,159 @@
+# name: test/sql/serialization/lambda_captures.test
+# description: The captures of a lambda round-trip through every plan layout that is still written
+# group: [serialization]
+
+statement ok
+SET debug_verify_serializer=true;
+
+statement ok
+CREATE TABLE t (i INT, j INT, s VARCHAR, l INT[]);
+
+statement ok
+INSERT INTO t VALUES (1, 10, 'a', [1, 2, 3]), (2, 20, 'b', [4, 5]), (3, 30, NULL, []), (4, 40, 'd', NULL);
+
+# v2.0.0 holds the captures as trailing arguments of the function, later versions hold them on the lambda
+foreach version v2.0.0 latest
+
+statement ok
+SET storage_compatibility_version='${version}';
+
+query II
+SELECT i, list_transform(l, lambda x: x + i + j) FROM t ORDER BY i;
+----
+1	[12, 13, 14]
+2	[26, 27]
+3	[]
+4	NULL
+
+query II
+SELECT i, list_filter(l, lambda x, idx: x + idx > i + 2) FROM t ORDER BY i;
+----
+1	[2, 3]
+2	[4, 5]
+3	[]
+4	NULL
+
+# an initial value next to a capture
+query II
+SELECT i, list_reduce(l, lambda acc, x: acc + x + i, j) FROM t ORDER BY i;
+----
+1	19
+2	33
+3	30
+4	NULL
+
+query II
+SELECT i, list_reduce(l, lambda acc, x, idx: acc + x * idx + i) FROM t WHERE len(l) > 0 ORDER BY i;
+----
+1	16
+2	16
+
+# an initial value that is itself a TUPLE
+query II
+SELECT i, list_reduce(l, lambda acc, x: (acc[1] + x + i, acc[2] || coalesce(s, '-')), (0, '')) FROM t ORDER BY i;
+----
+1	(9, aaa)
+2	(13, bb)
+3	(0, '')
+4	NULL
+
+query III
+SELECT i, invoke(lambda x, y: x + y + j, i, i * 2), invoke(lambda x: s || x::VARCHAR, i) FROM t ORDER BY i;
+----
+1	13	a1
+2	26	b2
+3	39	NULL
+4	52	d4
+
+# the same column captured more than once
+query II
+SELECT i, list_transform(l, lambda x: x + i + i * i) FROM t ORDER BY i;
+----
+1	[3, 4, 5]
+2	[10, 11]
+3	[]
+4	NULL
+
+# nested lambdas capture the parameters of the lambdas that enclose them
+query II
+SELECT i, list_transform(l, lambda e: list_transform([e, e + 1], lambda x: x + e + i)) FROM t ORDER BY i;
+----
+1	[[3, 4], [5, 6], [7, 8]]
+2	[[10, 11], [12, 13]]
+3	[]
+4	NULL
+
+# an outer parameter that only the innermost lambda reads
+query II
+SELECT i, list_transform(l, lambda a: list_transform([a], lambda b: list_transform([b + j], lambda c: a + c + i))) FROM t ORDER BY i;
+----
+1	[[[13]], [[15]], [[17]]]
+2	[[[30]], [[32]]]
+3	[]
+4	NULL
+
+query II
+SELECT i, list_filter(l, lambda e: len(list_filter(l, lambda x: x > e)) >= i) FROM t ORDER BY i;
+----
+1	[1, 2]
+2	[]
+3	[]
+4	NULL
+
+query II
+SELECT i, list_transform(l, lambda x: list_reduce([x, i], lambda acc, y: acc + y + x + j, i)) FROM t ORDER BY i;
+----
+1	[25, 28, 31]
+2	[56, 59]
+3	[]
+4	NULL
+
+query II
+SELECT i, [x + i FOR x IN l IF x > j / 10] FROM t ORDER BY i;
+----
+1	[3, 4]
+2	[6, 7]
+3	[]
+4	NULL
+
+# a capture that is constant
+query II
+SELECT i, list_transform(l, lambda x: x + c) FROM (SELECT 5 AS c, i, l FROM t) ORDER BY i;
+----
+1	[6, 7, 8]
+2	[9, 10]
+3	[]
+4	NULL
+
+query I
+SELECT list_transform([1, 2], lambda x: x + i) FROM t WHERE i = 2;
+----
+[3, 4]
+
+query II
+SELECT i, list_transform(NULL, lambda x: x + i) FROM t ORDER BY i;
+----
+1	NULL
+2	NULL
+3	NULL
+4	NULL
+
+query I
+SELECT i FROM t WHERE len(list_filter(l, lambda x: x > i)) > 1 ORDER BY i;
+----
+1
+2
+
+endloop
+
+# a prepared statement parameter is captured like a column
+statement ok
+PREPARE p AS SELECT i, list_transform(l, lambda x: x + ? + i) FROM t ORDER BY i;
+
+query II
+EXECUTE p(100);
+----
+1	[102, 103, 104]
+2	[106, 107]
+3	[]
+4	NULL
