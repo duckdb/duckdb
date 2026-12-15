@@ -275,18 +275,16 @@ EXECUTE read_rewritten
 # files_to_sniff is a deprecated alias of maximum_sample_files
 # ------------------------------------------------------------------------------------------------
 
+statement error
+SET enable_logging=true; SET warnings_as_errors=true; SELECT * FROM read_csv('{TEST_DIR}/sniff_*.csv', files_to_sniff=1)
+----
+<REGEX>:.*files_to_sniff.*deprecated.*maximum_sample_files.*
+
+# without warnings_as_errors the alias still works, so this stays at the end of the file
+statement ok
+SET warnings_as_errors=false
+
 query I
 SELECT column_type FROM (DESCRIBE SELECT * FROM read_csv('{TEST_DIR}/sniff_*.csv', files_to_sniff=1)) WHERE column_name='a'
 ----
 BIGINT
-
-statement ok
-SET enable_logging=true;
-
-statement ok
-SET warnings_as_errors=true;
-
-statement error
-SELECT * FROM read_csv('{TEST_DIR}/sniff_*.csv', files_to_sniff=1)
-----
-<REGEX>:.*files_to_sniff.*deprecated.*maximum_sample_files.*
