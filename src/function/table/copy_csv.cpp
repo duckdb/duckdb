@@ -4,6 +4,8 @@
 #include "duckdb/common/multi_file/multi_file_function.hpp"
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
 #include "duckdb/common/serializer/async_file_writer.hpp"
+#include "duckdb/common/compression/compressed_file_writer.hpp"
+#include "duckdb/common/virtual_file_system.hpp"
 #include "duckdb/common/serializer/memory_stream.hpp"
 #include "duckdb/common/serializer/write_stream.hpp"
 #include "duckdb/common/string_util.hpp"
@@ -243,11 +245,11 @@ public:
 	CSVWriterState writer_local_state;
 };
 
-static unique_ptr<AsyncFileWriter> OpenCSVFileWriter(ClientContext &context, const string &file_path,
-                                                     FileCompressionType compression) {
+static unique_ptr<AsyncFileWriter> OpenCSVFileWriter(ClientContext &context, const string &file_path) {
 	auto &fs = FileSystem::GetFileSystem(context);
-	auto flags = FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW |
-	             FileFlags::FILE_FLAGS_NONFATAL_SYNC | compression;
+	// the file is opened as it is stored, a CompressedFileWriter compresses it
+	auto flags =
+	    FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW | FileFlags::FILE_FLAGS_NONFATAL_SYNC;
 	// checking a remote path costs a request, so a remote output is opened like one that may exist
 	if (!fs.IsRemoteFile(file_path) && !fs.FileExists(file_path) && !fs.IsPipe(file_path)) {
 		flags |= FileFlags::FILE_FLAGS_EXCLUSIVE_CREATE;
@@ -257,9 +259,11 @@ static unique_ptr<AsyncFileWriter> OpenCSVFileWriter(ClientContext &context, con
 
 struct GlobalWriteCSVData : public GlobalFunctionData {
 	GlobalWriteCSVData(const CSVReaderOptions &options, ClientContext &context, const string &file_path,
-	                   FileCompressionType compression_p)
-	    : file_writer(OpenCSVFileWriter(context, file_path, compression_p)), writer(options, *file_writer),
-	      compression(file_writer->GetFileCompressionType()) {
+	                   const FileCompressionType &compression)
+	    : file_writer(OpenCSVFileWriter(context, file_path)),
+	      compressed_writer(OpenCompressedWriter(context, compression, *file_writer, file_path)),
+	      writer(options, *file_writer,
+	             compressed_writer ? static_cast<WriteStream &>(*compressed_writer) : *file_writer) {
 	}
 
 	CSVWriter &GetWriter() {
@@ -267,7 +271,7 @@ struct GlobalWriteCSVData : public GlobalFunctionData {
 	}
 
 	idx_t FileSize() {
-		if (compression == FileCompressionType::UNCOMPRESSED) {
+		if (!compressed_writer) {
 			return writer.BytesWritten();
 		}
 		return writer.FileSize();
@@ -298,6 +302,10 @@ struct GlobalWriteCSVData : public GlobalFunctionData {
 	}
 
 	void Close() {
+		if (compressed_writer) {
+			compressed_writer->Finish();
+		}
+		// synced once the last compressed frame is in the file writer
 		if (fsync) {
 			file_writer->Sync();
 		}
@@ -305,9 +313,21 @@ struct GlobalWriteCSVData : public GlobalFunctionData {
 	}
 
 private:
+	static unique_ptr<CompressedFileWriter> OpenCompressedWriter(ClientContext &context,
+	                                                             const FileCompressionType &compression,
+	                                                             AsyncFileWriter &file_writer,
+	                                                             const string &file_path) {
+		auto codec = VirtualFileSystem::FindCodec(context, compression, file_path, true);
+		if (codec.empty()) {
+			return nullptr;
+		}
+		return make_uniq<CompressedFileWriter>(context, codec, file_writer, file_path);
+	}
+
+private:
 	unique_ptr<AsyncFileWriter> file_writer;
+	unique_ptr<CompressedFileWriter> compressed_writer;
 	CSVWriter writer;
-	FileCompressionType compression;
 	mutex local_state_lock;
 	vector<unique_ptr<CSVWriterState>> local_states;
 };

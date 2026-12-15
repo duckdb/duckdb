@@ -53,7 +53,7 @@ private:
 private:
 	//! Trivially destructible, so the constants above need no static initialization or destruction
 	Kind kind;
-	//! The interned (never freed) name of a CUSTOM compression type, see VirtualFileSystem::ParseCompression
+	//! The interned (never freed) name of a CUSTOM compression type, see FileCompressionFunction::ParseCompression
 	const string *custom;
 };
 

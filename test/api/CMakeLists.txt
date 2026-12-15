@@ -17,6 +17,7 @@ set(TEST_API_OBJECTS
     test_temporary_file_owner.cpp
     test_task_error_out_of_memory.cpp
     test_bind_statement.cpp
+    test_bind_parsed_expression_immutable.cpp
     test_function_binding.cpp
     test_monotone_preimage.cpp
     test_client_context_register_function.cpp
@@ -65,6 +66,7 @@ set(TEST_API_OBJECTS
     test_get_table_names.cpp
     test_prepared_api.cpp
     test_table_info.cpp
+    test_index_scan.cpp
     test_appender_api.cpp
     test_lifecycle_hooks.cpp
     test_extension_schema_api.cpp
