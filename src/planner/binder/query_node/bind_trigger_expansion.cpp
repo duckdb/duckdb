@@ -687,6 +687,8 @@ BoundStatement Binder::ExpandRowTriggers(QueryNode &node, vector<unique_ptr<Pars
 		auto &trigger = triggers[i].get();
 
 		auto child_binder = Binder::CreateBinder(context, this);
+		// the trigger body is owned by the catalog, so it does not see the macros of the triggering statement
+		child_binder->HideEnclosingScopedMacros();
 		auto body_copy = trigger.trigger_action->Copy();
 		auto bound_body = child_binder->Bind(*body_copy);
 

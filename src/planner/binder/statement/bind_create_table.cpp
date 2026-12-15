@@ -95,7 +95,10 @@ vector<unique_ptr<BoundConstraint>> Binder::BindConstraints(ClientContext &conte
 }
 
 vector<unique_ptr<BoundConstraint>> Binder::BindConstraints(const TableCatalogEntry &table) {
-	return BindConstraints(table.GetConstraints(), table.name, table.GetColumns());
+	// the constraints are owned by the catalog, so they do not see the macros of the statement
+	auto constraint_binder = Binder::CreateBinder(context, this);
+	constraint_binder->HideEnclosingScopedMacros();
+	return constraint_binder->BindConstraints(table.GetConstraints(), table.name, table.GetColumns());
 }
 
 vector<unique_ptr<BoundConstraint>> Binder::BindConstraints(const vector<unique_ptr<Constraint>> &constraints,

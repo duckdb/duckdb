@@ -395,8 +395,12 @@ public:
 	void InheritScopedMacros(Binder &scope);
 	//! Hide the macros of enclosing WITH clauses from this binder, e.g. when it binds SQL owned by the catalog
 	void HideEnclosingScopedMacros();
-	//! Qualify the functions of an expression owned by the catalog that a WITH clause macro would otherwise shadow
-	void QualifyFunctionsShadowedByScopedMacros(ParsedExpression &expr);
+	//! Mark the calls of an expression inlined from the catalog, so that they and the macros they expand to do not see
+	//! the macros of WITH clauses
+	static void MarkCatalogOwned(ParsedExpression &expr);
+	//! Hide all WITH clause macros from this binder while it binds a call marked as owned by the catalog
+	void BeginCatalogOwnedBinding();
+	void EndCatalogOwnedBinding();
 	//! Validate a macro definition and fold its default values, shared by CREATE MACRO and WITH clause macros
 	void BindMacroDefinition(MacroFunction &function, CatalogType macro_type, identifier_map_t<Value> &default_values);
 
@@ -543,6 +547,8 @@ private:
 	optional_ptr<Binder> scoped_macro_scope;
 	//! Whether the macros of the WITH clauses enclosing this binder are hidden from it
 	bool hide_enclosing_scoped_macros = false;
+	//! How many calls owned by the catalog this binder is binding; while non-zero no WITH clause macro is visible
+	idx_t catalog_owned_binding_depth = 0;
 	//! Used to retrieve CatalogEntry's
 	CatalogEntryRetriever entry_retriever;
 	//! Whether the next statement bound by this binder uses remote binding

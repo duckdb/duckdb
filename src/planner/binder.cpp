@@ -719,6 +719,10 @@ optional_ptr<CatalogEntry> Binder::FindScopedMacro(const EntryLookupInfo &lookup
 	    lookup_type == CatalogType::SCALAR_FUNCTION_ENTRY ? CatalogType::MACRO_ENTRY : CatalogType::TABLE_MACRO_ENTRY;
 	optional_ptr<Binder> current = this;
 	while (current) {
+		if (current->catalog_owned_binding_depth > 0) {
+			// SQL owned by the catalog sees none of the macros visible where it is inlined
+			break;
+		}
 		// the innermost definition wins
 		for (auto it = current->scoped_macros.rbegin(); it != current->scoped_macros.rend(); ++it) {
 			auto &macro = **it;
@@ -744,18 +748,28 @@ void Binder::HideEnclosingScopedMacros() {
 	hide_enclosing_scoped_macros = true;
 }
 
-void Binder::QualifyFunctionsShadowedByScopedMacros(ParsedExpression &expr) {
-	ParsedExpressionIterator::VisitExpressionMutable<FunctionExpression>(expr, [&](FunctionExpression &function) {
-		EntryLookupInfo lookup(CatalogType::SCALAR_FUNCTION_ENTRY, function.GetQualifiedName());
-		if (!FindScopedMacro(lookup)) {
-			return;
+void Binder::MarkCatalogOwned(ParsedExpression &expr) {
+	// a work list instead of recursion, the expression tree is user data
+	vector<reference<ParsedExpression>> work;
+	work.emplace_back(expr);
+	while (!work.empty()) {
+		auto &current = work.back().get();
+		work.pop_back();
+		if (current.GetExpressionClass() == ExpressionClass::FUNCTION) {
+			current.Cast<FunctionExpression>().SetCatalogOwned();
 		}
-		auto entry = entry_retriever.GetEntry(lookup, OnEntryNotFound::RETURN_NULL);
-		if (!entry) {
-			return;
-		}
-		function.SetQualifiedName(entry->ParentCatalog().GetName(), entry->ParentSchema().name, entry->name);
-	});
+		ParsedExpressionIterator::EnumerateChildren(current,
+		                                            [&](ParsedExpression &child) { work.emplace_back(child); });
+	}
+}
+
+void Binder::BeginCatalogOwnedBinding() {
+	catalog_owned_binding_depth++;
+}
+
+void Binder::EndCatalogOwnedBinding() {
+	D_ASSERT(catalog_owned_binding_depth > 0);
+	catalog_owned_binding_depth--;
 }
 
 void Binder::AddScopedMacros(const CommonTableExpressionMap &cte_map) {
