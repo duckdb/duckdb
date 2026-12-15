@@ -331,6 +331,25 @@ TEST_CASE("The typed NULL of a named nested type binds to the name", "[sql_expor
 		                          entry.second);
 	}
 
+	// The multi-file reader binds the default of a schema column through the same text. The list constructor bound to
+	// the list without its name, and the constant vector of the named column refused that value.
+	if (db.ExtensionIsLoaded("parquet")) {
+		auto file = Value(TestCreatePath("sql_export_named_default.parquet")).ToSQLString();
+		REQUIRE_NO_FAIL(connection.Query("COPY (SELECT 1 AS k) TO " + file + " (FORMAT parquet, FIELD_IDS 'auto')"));
+		for (auto &entry :
+		     vector<vector<string>> {{"int_list", "[1, 2]", "[1, 2]"}, {"ci_list", "['a', 'B']", "[a, B]"}}) {
+			auto read =
+			    connection.Query(StringUtil::Format("SELECT k, x, typeof(x) FROM read_parquet(%s, schema = MAP {"
+			                                        "0: {name: 'k', type: 'INTEGER', default_value: NULL}, "
+			                                        "1: {name: 'x', type: '%s', default_value: %s}})",
+			                                        file, entry[0], entry[1]));
+			REQUIRE_NO_FAIL(*read);
+			REQUIRE(CHECK_COLUMN(read, 0, {1}));
+			REQUIRE(read->Collection().GetValue(1, 0).ToString() == entry[2]);
+			REQUIRE(CHECK_COLUMN(read, 2, {Value(entry[0])}));
+		}
+	}
+
 	// An array holds no more than its maximum size. A longer value of the named list has the list constructor alone,
 	// whose cast to the name the binder elides, and is refused. Binding the text of the longest array is slow
 	// in a build with assertions, so the constructor is read from the text.
