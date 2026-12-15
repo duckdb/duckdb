@@ -3,7 +3,9 @@
 # group: [statistics]
 
 statement ok
-CREATE TABLE l AS SELECT i % 4 AS k FROM range(100) t(i);
+CREATE TABLE l AS
+SELECT i % 4 AS k, CASE WHEN i % 9 = 0 THEN NULL WHEN i % 2 = 0 THEN 7 ELSE 91 END AS gate
+FROM range(100) t(i);
 
 statement ok
 CREATE TABLE r AS SELECT i % 4 AS k, 2 + i % 4 AS shifted, 10 + i % 4 AS apart FROM range(8) t(i);
@@ -38,6 +40,41 @@ query II
 EXPLAIN (FORMAT JSON) SELECT * FROM l FULL JOIN r ON l.k = r.apart;
 ----
 physical_plan	<REGEX>:(?s).*"Join Type": "FULL"[^}]*"Estimated Cardinality": "108".*
+
+# An all-NULL equality key cannot match, even when the other column has no scan statistics.
+statement ok
+CREATE TABLE null_keys AS SELECT NULL::BIGINT AS k FROM range(10);
+
+statement ok
+ANALYZE null_keys;
+
+query II
+EXPLAIN (FORMAT JSON) SELECT * FROM null_keys FULL JOIN (SELECT count(*) AS k FROM range(8)) a USING (k);
+----
+physical_plan	<REGEX>:(?s).*"Join Type": "FULL"[^}]*"Estimated Cardinality": "11".*
+
+query II
+EXPLAIN (FORMAT JSON) SELECT * FROM l FULL JOIN null_keys USING (k);
+----
+physical_plan	<REGEX>:(?s).*"Join Type": "FULL"[^}]*"Estimated Cardinality": "110".*
+
+# Selecting both gate values removes the NULL rows, even when the scan still estimates 100 rows.
+query II
+EXPLAIN (FORMAT JSON) SELECT * FROM (SELECT k FROM l WHERE gate IN (7, 91)) s FULL JOIN r USING (k);
+----
+physical_plan	<REGEX>:(?s).*"Join Type": "FULL"[^}]*"Estimated Cardinality": "100".*
+
+# Mixed NULL and non-NULL keys keep the larger-input estimate.
+statement ok
+INSERT INTO l (k) VALUES (NULL);
+
+statement ok
+ANALYZE l;
+
+query II
+EXPLAIN (FORMAT JSON) SELECT * FROM l FULL JOIN r USING (k);
+----
+physical_plan	<REGEX>:(?s).*"Join Type": "FULL"[^}]*"Estimated Cardinality": "101".*
 
 # The width of each input range is five, but only four keys occur on each side.
 # At least one key is shared. It produces 50 pairs. The other keys contribute 81 unmatched rows.

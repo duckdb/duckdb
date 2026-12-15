@@ -86,14 +86,15 @@ static CardinalityValue EstimateFullJoinCardinality(LogicalComparisonJoin &join,
 	}
 	auto lhs = GetJoinColumn(condition.GetLHS(), left);
 	auto rhs = GetJoinColumn(condition.GetRHS(), right);
+	if ((lhs && lhs->base_stats && !lhs->base_stats->CanHaveNoNull()) ||
+	    (rhs && rhs->base_stats && !rhs->base_stats->CanHaveNoNull())) {
+		return left_rows + right_rows;
+	}
 	if (!lhs || !rhs || !lhs->base_stats || !rhs->base_stats) {
 		return fallback;
 	}
 	auto &lstats = *lhs->base_stats;
 	auto &rstats = *rhs->base_stats;
-	if (!lstats.CanHaveNoNull() || !rstats.CanHaveNoNull()) {
-		return left_rows + right_rows;
-	}
 	if (!lstats.GetType().IsIntegral() || lstats.GetType() != rstats.GetType()) {
 		return fallback;
 	}
