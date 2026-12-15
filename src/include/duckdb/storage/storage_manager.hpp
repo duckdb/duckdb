@@ -185,10 +185,9 @@ public:
 	void CheckBoundEmptyMemberNamesAreSupported(const Binder &binder) const;
 	//! The storage version from which macros defined in WITH clauses can be stored
 	static constexpr StorageVersion SCOPED_MACROS_VERSION_ADDED = StorageVersion::V2_1_0;
-	//! Throws when a stored expression holds a query with a WITH clause macro, which this version cannot store
-	void CheckExpressionScopedMacrosAreSupported(const ParsedExpression &expression) const;
-	//! The same check over a stored query (a view, a table macro or a trigger body)
-	void CheckQueryScopedMacrosAreSupported(QueryNode &node) const;
+	//! Throws when the view, macro or trigger to create stores a query with a WITH clause macro this version cannot
+	//! store
+	void CheckScopedMacrosAreSupported(const CreateInfo &info) const;
 	//! Throws the error for an empty name in a stored expression this version cannot store
 	void ThrowEmptyMemberNamesNotSupported() const;
 	//! The storage version from which a stored query can hold a LIMIT BY, which older engines cannot deserialize

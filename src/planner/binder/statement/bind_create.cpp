@@ -576,6 +576,7 @@ SchemaCatalogEntry &Binder::BindCreateFunctionInfo(CreateInfo &info) {
 	CheckMacroStorageVersion(catalog, base);
 	if (attached.HasStorageManager()) {
 		attached.GetStorageManager().CheckLimitByIsSupported(base);
+		attached.GetStorageManager().CheckScopedMacrosAreSupported(base);
 	}
 	LegacyCase::Normalize(catalog, base);
 	for (auto &function : base.macros) {
@@ -624,15 +625,6 @@ SchemaCatalogEntry &Binder::BindCreateFunctionInfo(CreateInfo &info) {
 			} else {
 				storage_manager.CheckQueryEmptyMemberNamesAreSupported(*function->Cast<TableMacroFunction>().query_node,
 				                                                       true);
-			}
-			if (!storage_manager.InMemory()) {
-				if (info.type == CatalogType::MACRO_ENTRY) {
-					storage_manager.CheckExpressionScopedMacrosAreSupported(
-					    *function->Cast<ScalarMacroFunction>().expression);
-				} else {
-					storage_manager.CheckQueryScopedMacrosAreSupported(
-					    *function->Cast<TableMacroFunction>().query_node);
-				}
 			}
 		}
 
@@ -807,10 +799,8 @@ SchemaCatalogEntry &Binder::BindCreateTriggerInfo(CreateTriggerInfo &create_trig
 		}
 		if (!create_trigger_info.temporary && !attached.IsTemporary() && create_trigger_info.trigger_action) {
 			storage_manager.CheckQueryEmptyMemberNamesAreSupported(*create_trigger_info.trigger_action);
-			if (!storage_manager.InMemory()) {
-				storage_manager.CheckQueryScopedMacrosAreSupported(*create_trigger_info.trigger_action);
-			}
 			storage_manager.CheckLimitByIsSupported(create_trigger_info);
+			storage_manager.CheckScopedMacrosAreSupported(create_trigger_info);
 			stored_in = storage_manager;
 		}
 	}
@@ -1023,10 +1013,8 @@ BoundStatement Binder::Bind(CreateStatement &stmt) {
 			if (!attached.IsTemporary() && attached.HasStorageManager()) {
 				attached.GetStorageManager().CheckQueryDecimalsAreSupported(*base.query->node);
 				attached.GetStorageManager().CheckViewEmptyMemberNamesAreSupported(base, deferred);
-				if (!attached.GetStorageManager().InMemory()) {
-					attached.GetStorageManager().CheckQueryScopedMacrosAreSupported(*base.query->node);
-				}
 				attached.GetStorageManager().CheckLimitByIsSupported(base);
+				attached.GetStorageManager().CheckScopedMacrosAreSupported(base);
 			}
 		}
 		BindCreateViewInfo(schema.ParentCatalog(), base);

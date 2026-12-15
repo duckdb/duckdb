@@ -96,3 +96,48 @@ query I
 SELECT i FROM db2.v_scalar_macro;
 ----
 42
+
+# COPY FROM DATABASE checks the definitions it copies before it creates anything
+statement ok
+ATTACH '{TEST_DIR}/cte_macro_copy_src.db' AS copy_src (STORAGE_VERSION 'v2.1.0');
+
+statement ok
+CREATE TABLE copy_src.t AS SELECT 1 AS i;
+
+statement ok
+CREATE VIEW copy_src.v AS WITH MACRO f(x) AS x + 1 SELECT f(i) AS y FROM copy_src.t;
+
+statement ok
+ATTACH '{TEST_DIR}/cte_macro_copy_dst.db' AS copy_dst (STORAGE_VERSION 'v2.0.0');
+
+statement error
+COPY FROM DATABASE copy_src TO copy_dst;
+----
+Macros in WITH clauses are not supported in storage versions prior to v2.1.0
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'copy_dst';
+----
+0
+
+statement ok
+DROP VIEW copy_src.v;
+
+statement ok
+CREATE MACRO copy_src.m() AS (WITH MACRO f(a) AS a SELECT f(1));
+
+statement error
+COPY FROM DATABASE copy_src TO copy_dst;
+----
+Macros in WITH clauses are not supported in storage versions prior to v2.1.0
+
+statement ok
+DROP MACRO copy_src.m;
+
+statement ok
+COPY FROM DATABASE copy_src TO copy_dst;
+
+query I
+SELECT i FROM copy_dst.t;
+----
+1

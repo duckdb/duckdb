@@ -722,39 +722,6 @@ void StorageManager::CheckQueryEmptyMemberNamesAreSupported(QueryNode &node, boo
 	    });
 }
 
-void StorageManager::CheckExpressionScopedMacrosAreSupported(const ParsedExpression &expression) const {
-	if (GetStorageVersion() >= SCOPED_MACROS_VERSION_ADDED) {
-		return;
-	}
-	// a work list instead of recursion, the expression tree is user data
-	vector<reference<const ParsedExpression>> work;
-	work.emplace_back(expression);
-	while (!work.empty()) {
-		auto &expr = work.back().get();
-		work.pop_back();
-		if (expr.GetExpressionClass() == ExpressionClass::SUBQUERY) {
-			CheckQueryScopedMacrosAreSupported(*expr.Cast<SubqueryExpression>().Subquery()->node);
-		}
-		ParsedExpressionIterator::EnumerateChildren(expr,
-		                                            [&](const ParsedExpression &child) { work.emplace_back(child); });
-	}
-}
-
-void StorageManager::CheckQueryScopedMacrosAreSupported(QueryNode &node) const {
-	if (GetStorageVersion() >= SCOPED_MACROS_VERSION_ADDED) {
-		return;
-	}
-	ParsedExpressionIterator::EnumerateAllQueryNodeChildren(
-	    node, [&](unique_ptr<ParsedExpression> &child) { CheckExpressionScopedMacrosAreSupported(*child); },
-	    [](TableRef &) {},
-	    [&](QueryNode &child) {
-		    if (!child.cte_map.macros.empty()) {
-			    throw InvalidInputException(
-			        GetUnsupportedPriorToVersionReason("Macros in WITH clauses", SCOPED_MACROS_VERSION_ADDED));
-		    }
-	    });
-}
-
 void StorageManager::CheckBoundEmptyMemberNamesAreSupported(const Binder &binder) const {
 	if (GetStorageVersion() >= EMPTY_MEMBER_NAMES_VERSION_ADDED) {
 		return;
@@ -776,47 +743,64 @@ void StorageManager::CheckViewEmptyMemberNamesAreSupported(const CreateViewInfo 
 	}
 }
 
-void StorageManager::CheckLimitByIsSupported(const CreateInfo &info) const {
-	// the entries of the database itself are created while it loads
-	if (info.temporary || !load_complete || GetStorageVersion() >= LIMIT_BY_VERSION_ADDED) {
-		return;
-	}
-	const std::function<void(QueryNode &)> check_node = [&](QueryNode &node) {
-		for (auto &modifier : node.modifiers) {
-			if (modifier->type == ResultModifierType::LIMIT_BY_MODIFIER) {
-				throw InvalidInputException(
-				    GetUnsupportedPriorToVersionReason("LIMIT BY clauses in stored queries", LIMIT_BY_VERSION_ADDED));
-			}
-		}
-	};
+//! Calls the callback for every query node of the query that the view, macro or trigger to create stores
+static void EnumerateStoredQueryNodes(const CreateInfo &info, const std::function<void(QueryNode &)> &callback) {
 	switch (info.type) {
 	case CatalogType::VIEW_ENTRY: {
 		auto &view = info.Cast<CreateViewInfo>();
 		if (view.query) {
-			ParsedExpressionIterator::EnumerateQueryNodes(*view.query->node, check_node);
+			ParsedExpressionIterator::EnumerateQueryNodes(*view.query->node, callback);
 		}
 		break;
 	}
 	case CatalogType::MACRO_ENTRY:
 		for (auto &macro : info.Cast<CreateMacroInfo>().macros) {
-			ParsedExpressionIterator::EnumerateQueryNodes(*macro->Cast<ScalarMacroFunction>().expression, check_node);
+			ParsedExpressionIterator::EnumerateQueryNodes(*macro->Cast<ScalarMacroFunction>().expression, callback);
 		}
 		break;
 	case CatalogType::TABLE_MACRO_ENTRY:
 		for (auto &macro : info.Cast<CreateMacroInfo>().macros) {
-			ParsedExpressionIterator::EnumerateQueryNodes(*macro->Cast<TableMacroFunction>().query_node, check_node);
+			ParsedExpressionIterator::EnumerateQueryNodes(*macro->Cast<TableMacroFunction>().query_node, callback);
 		}
 		break;
 	case CatalogType::TRIGGER_ENTRY: {
 		auto &trigger = info.Cast<CreateTriggerInfo>();
 		if (trigger.trigger_action) {
-			ParsedExpressionIterator::EnumerateQueryNodes(*trigger.trigger_action, check_node);
+			ParsedExpressionIterator::EnumerateQueryNodes(*trigger.trigger_action, callback);
 		}
 		break;
 	}
 	default:
 		break;
 	}
+}
+
+void StorageManager::CheckLimitByIsSupported(const CreateInfo &info) const {
+	// the entries of the database itself are created while it loads
+	if (info.temporary || !load_complete || GetStorageVersion() >= LIMIT_BY_VERSION_ADDED) {
+		return;
+	}
+	EnumerateStoredQueryNodes(info, [&](QueryNode &node) {
+		for (auto &modifier : node.modifiers) {
+			if (modifier->type == ResultModifierType::LIMIT_BY_MODIFIER) {
+				throw InvalidInputException(
+				    GetUnsupportedPriorToVersionReason("LIMIT BY clauses in stored queries", LIMIT_BY_VERSION_ADDED));
+			}
+		}
+	});
+}
+
+void StorageManager::CheckScopedMacrosAreSupported(const CreateInfo &info) const {
+	// the entries of the database itself are created while it loads, and an in-memory database stores nothing
+	if (info.temporary || !load_complete || InMemory() || GetStorageVersion() >= SCOPED_MACROS_VERSION_ADDED) {
+		return;
+	}
+	EnumerateStoredQueryNodes(info, [&](QueryNode &node) {
+		if (!node.cte_map.macros.empty()) {
+			throw InvalidInputException(
+			    GetUnsupportedPriorToVersionReason("Macros in WITH clauses", SCOPED_MACROS_VERSION_ADDED));
+		}
+	});
 }
 
 bool StorageManager::HasWAL() const {
