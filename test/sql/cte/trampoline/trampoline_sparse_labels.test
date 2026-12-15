@@ -88,6 +88,77 @@ WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
 ----
 <REGEX>:Invalid Input Error: Invalid TRAMPOLINE branch selector value 3 \(expected 0 to 2\).*
 
+# a label must fit the selector type, signed or unsigned
+statement error
+WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(SELECT 1::TINYINT, 0)
+	BRANCH 1: (SELECT CASE WHEN n < 1 THEN 1000 ELSE 0 END, n + 1 FROM t)
+	BRANCH 1000: (SELECT 0, n + 100 FROM t)
+) SELECT * FROM t;
+----
+<REGEX>:Binder Error: BRANCH label 1000 of TRAMPOLINE CTE "t" is out of range for the TINYINT selector column "b" \(at most 127\).*
+
+statement error
+WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(SELECT 1::SMALLINT, 0)
+	BRANCH 1: (SELECT 0, n FROM t)
+	BRANCH 32768: (SELECT 0, n FROM t)
+) SELECT * FROM t;
+----
+<REGEX>:Binder Error: BRANCH label 32768 of TRAMPOLINE CTE "t" is out of range for the SMALLINT selector column "b" \(at most 32767\).*
+
+query II
+WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(SELECT 255::UTINYINT, 0)
+	BRANCH 255: (SELECT 0, n + 1 FROM t)
+) SELECT * FROM t;
+----
+0	1
+
+statement error
+WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(SELECT 1::UTINYINT, 0)
+	BRANCH 256: (SELECT 0, n + 1 FROM t)
+	BRANCH 1: (SELECT 0, n FROM t)
+) SELECT * FROM t;
+----
+<REGEX>:Binder Error: BRANCH label 256 of TRAMPOLINE CTE "t" is out of range for the UTINYINT selector column "b" \(at most 255\).*
+
+query II
+WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(SELECT 1::INTEGER, 0)
+	BRANCH 1: (SELECT 2147483647, n + 1 FROM t)
+	BRANCH 2147483647: (SELECT 0, n + 1 FROM t)
+) SELECT * FROM t;
+----
+0	2
+
+statement error
+WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(SELECT 1::UINTEGER, 0)
+	BRANCH 1: (SELECT 0, n FROM t)
+	BRANCH 4294967296: (SELECT 0, n FROM t)
+) SELECT * FROM t;
+----
+<REGEX>:Binder Error: BRANCH label 4294967296 of TRAMPOLINE CTE "t" is out of range for the UINTEGER selector column "b" \(at most 4294967295\).*
+
+# a UBIGINT selector takes labels up to the BIGINT maximum, the parser's bound
+query II
+WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(SELECT 9223372036854775807::UBIGINT, 0)
+	BRANCH 9223372036854775807: (SELECT 0, n + 1 FROM t)
+) SELECT * FROM t;
+----
+0	1
+
+statement error
+WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(SELECT 1::UBIGINT, 0)
+	BRANCH 9223372036854775808: (SELECT 0, n + 1 FROM t)
+) SELECT * FROM t;
+----
+<REGEX>:Parser Error: BRANCH label 9223372036854775808 is out of range.*
+
 # duplicates and label 0 are still rejected
 statement error
 WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (

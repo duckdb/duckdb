@@ -1,3 +1,4 @@
+#include "duckdb/common/types/value.hpp"
 #include "duckdb/main/settings.hpp"
 #include "duckdb/parser/query_node/trampoline_cte_node.hpp"
 #include "duckdb/planner/binder.hpp"
@@ -94,7 +95,8 @@ BoundStatement Binder::BindNode(TrampolineCTENode &statement) {
 		throw BinderException("TRAMPOLINE selector column \"%s\" was not found in CTE \"%s\"",
 		                      statement.selector.GetIdentifierName(), ctename.GetIdentifierName());
 	}
-	switch (result.types[selector_idx].id()) {
+	const auto &selector_type = result.types[selector_idx];
+	switch (selector_type.id()) {
 	case LogicalTypeId::TINYINT:
 	case LogicalTypeId::SMALLINT:
 	case LogicalTypeId::INTEGER:
@@ -102,8 +104,19 @@ BoundStatement Binder::BindNode(TrampolineCTENode &statement) {
 	case LogicalTypeId::UTINYINT:
 	case LogicalTypeId::USMALLINT:
 	case LogicalTypeId::UINTEGER:
-	case LogicalTypeId::UBIGINT:
+	case LogicalTypeId::UBIGINT: {
+		// a label the selector type cannot hold could never be selected
+		const auto largest_label =
+		    TrampolineBranchLabels::Label(statement.branch_labels, statement.branches.size() - 1);
+		const auto selector_max = Value::MaximumValue(selector_type).GetValue<uint64_t>();
+		if (largest_label > selector_max) {
+			throw BinderException("BRANCH label %llu of TRAMPOLINE CTE \"%s\" is out of range for the %s selector "
+			                      "column \"%s\" (at most %llu)",
+			                      largest_label, ctename.GetIdentifierName(), selector_type.ToString(),
+			                      statement.selector.GetIdentifierName(), selector_max);
+		}
 		break;
+	}
 	default:
 		if (GetBindingMode() == BindingMode::EXTRACT_NAMES ||
 		    GetBindingMode() == BindingMode::EXTRACT_QUALIFIED_NAMES) {
