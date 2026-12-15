@@ -937,7 +937,9 @@ DUCKDB_CPP_EXTENSION_ENTRYPOINT(Extension &extension, Context &context) {
 	rf1_signature.AddParameter("sf", type("DOUBLE"), FunctionParameterKind::NAMED_ONLY);
 	named(rf1_signature, "set", "BIGINT", Value::Create(factory, int64_t {1}));
 	rf1.GetDocs().SetDescription(
-	    "Returns the rows the TPC-H refresh function RF1 inserts into \"orders\" or \"lineitem\" for a refresh set");
+	    "Returns the rows the TPC-H refresh function RF1 inserts into \"orders\" or \"lineitem\" for a refresh set. "
+	    "From SF 30000, the o_custkey, l_partkey, l_suppkey and price values of sets 2 and up match dbgen -U n -S n "
+	    "rather than set n of an in-order dbgen -U n run");
 	extension.Register(rf1);
 
 	auto rf2 = TableFunction::Create(factory);
@@ -955,7 +957,8 @@ DUCKDB_CPP_EXTENSION_ENTRYPOINT(Extension &extension, Context &context) {
 	    "deleted. With delete_pattern 'spec' they are a contiguous range, as the reference dbgen -U writes them; from "
 	    "set 1000 on, the keys exist in neither the base data nor the inserts, so those sets delete nothing. With "
 	    "'scattered' they are spread over all base orders: after base orders / orders per set sets (1000 at SF 1 and "
-	    "up) every base order is deleted, and later sets repeat the keys of earlier ones");
+	    "up) every base order but the last base orders % orders per set is deleted, and later sets repeat the keys of "
+	    "earlier ones");
 	extension.Register(rf2);
 
 	auto queries = TableFunction::Create(factory);

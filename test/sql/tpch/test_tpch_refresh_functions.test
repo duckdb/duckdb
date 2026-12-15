@@ -139,6 +139,7 @@ SELECT * FROM tpch_rf1_inserts('lineitem', sf=0.1, set=1000) WHERE l_orderkey = 
 ----
 599411	2744	501	1	29.00	47755.46	0.01	0.00	N	O	1997-06-26	1997-06-29	1997-07-18	TAKE BACK RETURN	TRUCK	. quickly final request
 
+# the smallest key of delete.1000 of the reference dbgen -U at SF 0.1: from set 1000 on, the keys use sequence 1
 query I
 SELECT min(o_orderkey) FROM tpch_rf2_deletes(sf=0.1, set=1000);
 ----

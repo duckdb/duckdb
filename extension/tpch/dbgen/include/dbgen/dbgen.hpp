@@ -55,7 +55,8 @@ enum class DBGenDeletePattern {
 	//! A contiguous range of orders, as the reference dbgen -U. From set 1000 on, the keys exist in neither the base
 	//! data nor the inserts.
 	SPEC,
-	//! Orders spread evenly over the whole base population. Set n + base orders / orders per set repeats set n.
+	//! Orders spread evenly over the whole base population, all but the last base orders % orders per set. Set
+	//! n + base orders / orders per set repeats set n.
 	SCATTERED
 };
 
