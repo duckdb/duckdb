@@ -9,8 +9,9 @@ statement ok
 CREATE TABLE sales AS
 SELECT CASE WHEN i % 13 <> 0 THEN 2450815 + i % 2048 END AS sold FROM range(32768) t(i);
 
+# Generate the build keys without stored statistics so the join uses the original key type.
 statement ok
-CREATE TABLE dates AS SELECT 2450815 + i AS d FROM range(0, 2048, 97) t(i);
+CREATE VIEW dates AS SELECT 2450815 + i AS d FROM range(0, 2048, 97) t(i);
 
 query II
 EXPLAIN (ANALYZE, FORMAT JSON)
@@ -36,7 +37,7 @@ SELECT CASE WHEN i % 13 = 0 THEN NULL WHEN i % 11 = 0 THEN '' ELSE lpad((i % 512
 FROM range(32768) t(i);
 
 statement ok
-CREATE TABLE selected_labels AS SELECT lpad(i::VARCHAR, 3, '0') AS label FROM range(0, 512, 43) t(i)
+CREATE VIEW selected_labels AS SELECT lpad(i::VARCHAR, 3, '0') AS label FROM range(0, 512, 43) t(i)
 UNION ALL SELECT '';
 
 query II
