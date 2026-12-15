@@ -405,12 +405,13 @@ TEST_CASE("The typed NULL of a named nested type binds to the name", "[sql_expor
 	}
 	connection.Rollback();
 
-	// COLLATE does not bind over a VARCHAR registered under a name, and the text of an expression of such a VARCHAR
-	// restates its collation with COLLATE. A TRY_CAST over an operand that holds one stays refused. Other operands
-	// are cast to the name.
+	// COLLATE does not bind over a VARCHAR registered under a name, and the text of a computed expression of such a
+	// VARCHAR restates its collation with COLLATE. A TRY_CAST over an operand that holds one stays refused, by the
+	// types of the operand: also over the column alone or inside a list or a struct, whose text would bind. Other
+	// operands are cast to the name.
 	const string cast = "This cast cannot preserve nested collations through SQL";
-	for (auto expression : {"TRY_CAST(coalesce(t, t) AS UNION(item ci_text))", "TRY_CAST([t] AS ci_text[1])",
-	                        "TRY_CAST({'a': t} AS STRUCT(a UNION(item ci_text)))",
+	for (auto expression : {"TRY_CAST(coalesce(t, t) AS UNION(item ci_text))", "TRY_CAST(t AS UNION(item ci_text))",
+	                        "TRY_CAST([t] AS ci_text[1])", "TRY_CAST({'a': t} AS STRUCT(a UNION(item ci_text)))",
 	                        "TRY_CAST([CAST(coalesce(t, t) AS VARCHAR)] AS VARCHAR('nocase')[1])",
 	                        "TRY_CAST([s, t] AS VARCHAR('nocase')[2])"}) {
 		RequireStatementRefused(connection, StringUtil::Format("SELECT k, %s FROM named ORDER BY k", expression), cast);
@@ -429,9 +430,12 @@ TEST_CASE("The typed NULL of a named nested type binds to the name", "[sql_expor
 	         {"coalesce(TRY_CAST([s] AS ci_text[1]), TRY_CAST([s] AS ci_text[1]))", "[a]"},
 	         {"CASE WHEN k > 0 THEN TRY_CAST([k] AS ci_text[]) END", "[1]"},
 	         {"CASE WHEN k > 0 THEN TRY_CAST({'a': s} AS STRUCT(a ci_text)) END", "{'a': a}"},
+	         {"CASE WHEN k > 0 THEN TRY_CAST(s AS UNION(item ci_text)) END", "NULL"},
 	         {"[TRY_CAST([s] AS ci_text[1]), NULL]", "[[a], NULL]"},
 	         {"CAST([s] AS ci_text[1])", "[a]"},
 	         {"CASE WHEN k > 0 THEN CAST([s] AS ci_text[1]) END", "[a]"},
+	         {"coalesce(CAST([s] AS ci_text[1]), CAST([s] AS ci_text[1]))", "[a]"},
+	         {"CAST(['z'] AS ci_text[1])", "[z]"},
 	         {"CASE WHEN k > 0 THEN CAST(['z'] AS ci_text[1]) END", "[z]"},
 	         {"[CAST('z' AS ci_text)]", "[z]"},
 	         {"{'a': CAST('z' AS ci_text)}", "{'a': z}"},
@@ -447,12 +451,14 @@ TEST_CASE("The typed NULL of a named nested type binds to the name", "[sql_expor
 	                             "array_value(CAST(CAST(NULL AS VARCHAR) AS ci_text))"));
 
 	// The binder expands the DEFAULT of a column through the same text
-	REQUIRE_NO_FAIL(connection.Query("CREATE TEMP TABLE text_defaults(k INTEGER, t ci_text, w ci_text[2])"));
-	REQUIRE_NO_FAIL(connection.Query("INSERT INTO text_defaults VALUES (3, DEFAULT, DEFAULT)"));
-	auto text_defaults = connection.Query("SELECT k, t IS NULL, w IS NULL FROM text_defaults");
+	REQUIRE_NO_FAIL(
+	    connection.Query("CREATE TEMP TABLE text_defaults(k INTEGER, t ci_text, w ci_text[2], u STRUCT(a ci_text))"));
+	REQUIRE_NO_FAIL(connection.Query("INSERT INTO text_defaults VALUES (3, DEFAULT, DEFAULT, DEFAULT)"));
+	auto text_defaults = connection.Query("SELECT k, t IS NULL, w IS NULL, u IS NULL FROM text_defaults");
 	REQUIRE(CHECK_COLUMN(text_defaults, 0, {3}));
 	REQUIRE(CHECK_COLUMN(text_defaults, 1, {Value::BOOLEAN(true)}));
 	REQUIRE(CHECK_COLUMN(text_defaults, 2, {Value::BOOLEAN(true)}));
+	REQUIRE(CHECK_COLUMN(text_defaults, 3, {Value::BOOLEAN(true)}));
 }
 
 static BoundCastInfo CastThatReadsTargetCollation(BindCastInput &input, const LogicalType &source,
