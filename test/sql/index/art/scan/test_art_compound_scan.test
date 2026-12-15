@@ -164,12 +164,6 @@ SELECT s FROM t WHERE b IN (1, 3, 5) AND b IN (3, 5, 7) AND a = 5 ORDER BY b;
 v53
 v55
 
-# Contradictory equality and range predicates on a column do not fall back to scanning the range.
-
-query I
-SELECT s FROM t WHERE b = 3 AND a = 5 AND a > 10;
-----
-
 statement ok
 SET index_scan_max_count = 0;
 
@@ -183,6 +177,21 @@ RESET index_scan_percentage;
 
 statement ok
 RESET index_scan_max_count;
+
+# Contradictory predicates on a trailing column decline the index scan instead of scanning the prefix or range.
+
+query II
+EXPLAIN ANALYZE SELECT s FROM t WHERE b = 3 AND a IN (1, 2) AND a IN (3, 4);
+----
+analyzed_plan	<!REGEX>:.*Type: Index Scan.*
+
+query I
+SELECT s FROM t WHERE b = 3 AND a IN (1, 2) AND a IN (3, 4);
+----
+
+query I
+SELECT s FROM t WHERE b = 3 AND a = 5 AND a > 10;
+----
 
 # A non-unique ART with duplicate keys, whose columns are in a different order than the table columns.
 

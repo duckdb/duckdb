@@ -292,7 +292,7 @@ static bool HasVariantKey(const vector<LogicalType> &logical_types) {
 	return false;
 }
 
-enum class ColumnPredicateKind : uint8_t { NONE, VALUES, RANGE };
+enum class ColumnPredicateKind : uint8_t { NONE, EMPTY, VALUES, RANGE };
 
 static ColumnPredicateKind ExtractColumnPredicate(const vector<IndexScanKey> &scan_keys, const idx_t col_idx,
                                                   const LogicalType &key_type, const idx_t max_values,
@@ -310,7 +310,7 @@ static ColumnPredicateKind ExtractColumnPredicate(const vector<IndexScanKey> &sc
 			if (!scan_key.optional && strategy != ARTStrategy::IN_LIST && strategy != ARTStrategy::EQUAL &&
 			    strategy != ARTStrategy::NOT_EQUAL) {
 				// A NULL bound matches no rows.
-				return ColumnPredicateKind::NONE;
+				return ColumnPredicateKind::EMPTY;
 			}
 			continue;
 		}
@@ -376,7 +376,7 @@ static ColumnPredicateKind ExtractColumnPredicate(const vector<IndexScanKey> &sc
 			}
 		}
 		if (values.empty()) {
-			return ColumnPredicateKind::NONE;
+			return ColumnPredicateKind::EMPTY;
 		}
 		if (values.size() <= max_values) {
 			return ColumnPredicateKind::VALUES;
@@ -398,6 +398,9 @@ unique_ptr<ARTScanData> ART::TryInitializeScan(const vector<IndexScanKey> &scan_
 		ARTScanRange range;
 		const auto kind =
 		    ExtractColumnPredicate(scan_keys, col_idx, logical_types[col_idx], max_count / prefix_count, values, range);
+		if (kind == ColumnPredicateKind::EMPTY) {
+			return nullptr;
+		}
 		if (kind == ColumnPredicateKind::VALUES) {
 			prefix_count *= values.size();
 			prefix_values.push_back(std::move(values));
