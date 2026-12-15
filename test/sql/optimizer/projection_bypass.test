@@ -51,21 +51,21 @@ SELECT count(*), sum(price * (1 - disc))::BIGINT, sum(price - disc)::BIGINT FROM
 ----
 9998	9797039901	9996999700
 
-# one expression state alternating between the id-cached dictionary path (RLE row groups with few runs scan as id'd
+# one expression state alternating between the id-cached dictionary path (RLE row groups with short runs scan as id'd
 # dictionaries) and the dense path (the later row groups scan flat and the filter wraps them in id-less dictionaries)
 statement ok
 CREATE TABLE mixed(i INTEGER, k DECIMAL(15,2) USING COMPRESSION RLE);
 
 statement ok
-INSERT INTO mixed SELECT i, CASE WHEN i < 122880 THEN (i // 4096) % 8 ELSE i % 1000 END FROM range(245760) t(i);
+INSERT INTO mixed SELECT i, CASE WHEN i < 122880 THEN (i // 512) % 8 ELSE i % 1000 END FROM range(245760) t(i);
 
 statement ok
 CHECKPOINT;
 
 query III
-SELECT sum(k + 1), sum(k * 2), sum(k - i) FROM mixed WHERE i >= 0;
+SELECT sum(k + 1), sum(k * 2), sum(k - i) FROM mixed WHERE i % 3 <> 0;
 ----
-61991424.00	123491328.00	-30137120256.00
+41343960.00	82360240.00	-20091479080.00
 
 # statistics narrowed by the filter prove x + y cannot overflow for the selected rows only: the dense path would
 # evaluate the filtered-out rows (x = 2147483647) and overflow, so a statistics-proven kernel runs per row
