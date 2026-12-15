@@ -29,7 +29,7 @@ VARCHAR
 statement error
 SELECT typeof(bar) FROM read_csv(['{DATA_DIR}/csv/17451/1.csv','{DATA_DIR}/csv/17451/1.csv','{DATA_DIR}/csv/17451/1.csv','{DATA_DIR}/csv/17451/1.csv','{DATA_DIR}/csv/17451/1.csv','{DATA_DIR}/csv/17451/1.csv','{DATA_DIR}/csv/17451/1.csv','{DATA_DIR}/csv/17451/1.csv','{DATA_DIR}/csv/17451/1.csv','{DATA_DIR}/csv/17451/1.csv','{DATA_DIR}/csv/17451/1.csv','{DATA_DIR}/csv/17451/2.csv','{DATA_DIR}/csv/17451/extra/3.csv'], files_to_sniff = 0) limit 1
 ----
-Unsupported parameter for files_to_sniff: value must be -1 for all files or higher than one.
+<REGEX>:.*"files_to_sniff" parameter must be positive, or -1 to remove the limit.*
 
 # only the bound type is checked, a scan may open the mismatched last file before the limit is reached
 query I

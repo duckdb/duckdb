@@ -519,13 +519,16 @@ bool TableFunctionMultiFileWrapper::ParseNamedParameter(const Identifier &key, c
 
 bool TableFunctionMultiFileWrapper::ParseOption(ClientContext &context, const Identifier &key, const Value &val,
                                                 MultiFileOptions &file_options, BaseFileReaderOptions &options_p) {
-	if (!ParseNamedParameter(key, val, options_p.Cast<TableFunctionFileReaderOptions>())) {
-		return false;
+	auto &reader_options = options_p.Cast<TableFunctionFileReaderOptions>();
+	auto forwarded = ParseNamedParameter(key, val, reader_options);
+	if (settings.sample_files_parameter.empty() || key != settings.sample_files_parameter) {
+		return forwarded;
 	}
-	if (!settings.sample_files_parameter.empty() && key == settings.sample_files_parameter) {
-		// this parameter of the wrapped function also sets how many files are sampled to determine the schema - a
-		// value we cannot use is left to the function to report, in its own words, when it binds
+	if (forwarded) {
+		// the wrapped function declares the parameter too: a value we cannot use is left to it to report
 		file_options.TrySetMaximumSampleFiles(context.GetContext(), val);
+	} else {
+		file_options.SetMaximumSampleFiles(context.GetContext(), key, val);
 	}
 	return true;
 }
@@ -1019,6 +1022,14 @@ TableFunction TableFunctionMultiFileWrapper::CreateFunction(TableFunction single
 	}
 	if (has_keyword_parameters) {
 		signature.ExtendTypedKwargs([&](TypedKwargs &options) { options = options.Merge(keyword_parameters); });
+	}
+	if (!settings.sample_files_parameter.empty()) {
+		// the multi-file function takes the parameter itself, unless the wrapped function declares it as well
+		auto existing = signature.GetTypedKwargs();
+		if (!existing || !existing->Find(settings.sample_files_parameter)) {
+			signature.ExtendTypedKwargs(
+			    [&](TypedKwargs &options) { options.Add(settings.sample_files_parameter, LogicalType::BIGINT); });
+		}
 	}
 	result.projection_pushdown = single_file_function.projection_pushdown;
 	result.filter_pushdown = single_file_function.filter_pushdown;
