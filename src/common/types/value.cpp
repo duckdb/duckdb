@@ -808,9 +808,9 @@ Value Value::TIMESTAMP(int32_t year, int32_t month, int32_t day, int32_t hour, i
 
 Value Value::STRUCT(const LogicalType &type, vector<Value> struct_values) {
 	Value result;
-	auto child_types = StructType::GetChildTypes(type);
+	auto &child_types = StructType::GetChildTypes(type);
 	for (size_t i = 0; i < struct_values.size(); i++) {
-		struct_values[i] = struct_values[i].DefaultCastAs(child_types[i].second);
+		struct_values[i].DefaultCastInPlace(child_types[i].second);
 	}
 	result.value_info_ = make_shared_ptr<NestedValueInfo>(std::move(struct_values));
 	result.type_ = type;
@@ -967,7 +967,7 @@ Value Value::LIST(const LogicalType &child_type, vector<Value> values) {
 	result.type_ = LogicalType::LIST(child_type);
 	result.is_null = false;
 	for (auto &val : values) {
-		val = val.DefaultCastAs(child_type);
+		val.DefaultCastInPlace(child_type);
 	}
 	result.value_info_ = make_shared_ptr<NestedValueInfo>(std::move(values));
 	return result;
@@ -986,7 +986,7 @@ Value Value::ARRAY(const LogicalType &child_type, vector<Value> values) {
 	Value result;
 	result.type_ = LogicalType::ARRAY(child_type, values.size());
 	for (auto &val : values) {
-		val = val.DefaultCastAs(child_type);
+		val.DefaultCastInPlace(child_type);
 	}
 	result.value_info_ = make_shared_ptr<NestedValueInfo>(std::move(values));
 	result.is_null = false;
@@ -2272,6 +2272,13 @@ Value Value::DefaultCastAs(const LogicalType &target_type, bool strict) const {
 	CastFunctionSet set;
 	auto get_input = GetCastFunctionInput::Default();
 	return CastAs(set, get_input, target_type, strict);
+}
+
+void Value::DefaultCastInPlace(const LogicalType &target_type, bool strict) {
+	if (type_ == target_type) {
+		return;
+	}
+	*this = DefaultCastAs(target_type, strict);
 }
 
 Value Value::WithType(LogicalType new_type) const {
