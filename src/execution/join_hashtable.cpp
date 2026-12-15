@@ -1318,11 +1318,11 @@ static void InsertHashesLoop(unsafe_optional_ptr<atomic<ht_entry_t>> entries, Ve
 void JoinHashTable::InsertHashes(Vector &hashes_v, TupleDataChunkState &chunk_state, InsertState &insert_state,
                                  bool parallel) {
 	// Consume the combined hashes before insertion replaces them with bucket offsets.
-	if (probe_bloom_filter) {
+	auto stored_hash_filter = scan_bloom_filters.tuple.ForStoredHash();
+	if (probe_bloom_filter && probe_bloom_filter.get() != stored_hash_filter.get()) {
 		probe_bloom_filter->InsertHashes(hashes_v);
 	}
 	// Sink-built filters already cover the entire build when finalize starts.
-	auto stored_hash_filter = scan_bloom_filters.tuple.ForStoredHash();
 	if (stored_hash_filter && !stored_hash_filter->IsSealed()) {
 		stored_hash_filter->InsertHashes(hashes_v);
 	}
@@ -1437,8 +1437,11 @@ void JoinHashTable::InitializeProbeFilter(idx_t estimated_probe_count, const Val
 			return;
 		}
 	}
-	probe_bloom_filter = make_uniq<BloomFilter>();
-	probe_bloom_filter->Initialize(context, Count(), JoinFilterPushdownInfo::GetMemoryBudget(context));
+	probe_bloom_filter = GetJoinHashBloomFilter();
+	if (!probe_bloom_filter) {
+		probe_bloom_filter = make_shared_ptr<BloomFilter>();
+		probe_bloom_filter->Initialize(context, Count(), JoinFilterPushdownInfo::GetMemoryBudget(context));
+	}
 	probe_filter_type = ProbeFilterType::BF;
 }
 

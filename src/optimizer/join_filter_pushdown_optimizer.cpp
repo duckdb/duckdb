@@ -7,6 +7,7 @@
 #include "duckdb/function/function_binder.hpp"
 #include "duckdb/function/builtin_function_lookup.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
+#include "duckdb/function/scalar/compressed_materialization_utils.hpp"
 #include "duckdb/function/scalar/struct_utils.hpp"
 #include "duckdb/optimizer/cte_filter_helpers.hpp"
 #include "duckdb/optimizer/filter_combiner.hpp"
@@ -726,6 +727,16 @@ void FilterTargetFinder::FindWindowFilterTargets(LogicalWindow &window, const ve
 	FindTargets(*window.children[0], FilterColumns(partition_columns), targets);
 }
 
+static bool IsMaterializationCast(const Expression &expr) {
+	if (!BoundCastExpression::IsCast(expr)) {
+		return false;
+	}
+	auto &cast = expr.Cast<BoundFunctionExpression>();
+	return CMUtils::GetExpressionType(cast) == CMExpressionType::CAST && RuntimeFilterCastUtil::IsBuiltinCast(cast) &&
+	       IsJoinFilterPushdownIntegralType(BoundCastExpression::Child(cast).GetReturnType()) &&
+	       IsJoinFilterPushdownIntegralType(cast.GetReturnType());
+}
+
 // Column remapping proves where each key comes from. A tuple filter also has to preserve evaluation
 // of intervening expressions and the cardinality check of a SINGLE join.
 static bool CanPushCompositeFilterThrough(const LogicalOperator &op) {
@@ -746,7 +757,13 @@ static bool CanPushCompositeFilterThrough(const LogicalOperator &op) {
 	}
 	bool can_reorder = true;
 	LogicalOperatorVisitor::EnumerateExpressions(op, [&](const unique_ptr<Expression> *expr) {
-		can_reorder &= !(*expr)->CanThrow() && !ExpressionBarrier::Contains(**expr);
+		// Materialization chose the built-in integer cast from the input statistics at this operator.
+		// Its operand can still throw, and the cast cannot be evaluated on arbitrary scan rows.
+		const auto &expression = **expr;
+		const auto can_throw = IsMaterializationCast(expression)
+		                           ? BoundCastExpression::Child(expression.Cast<BoundFunctionExpression>()).CanThrow()
+		                           : expression.CanThrow();
+		can_reorder &= !can_throw && !ExpressionBarrier::Contains(expression);
 	});
 	return can_reorder;
 }
@@ -1174,6 +1191,18 @@ static void MakeRedundantProbeFiltersAdaptive(LogicalComparisonJoin &join) {
 	}
 }
 
+static bool IsMaterializationRoundTrip(ClientContext &context, const JoinFilterPushdownColumn &column) {
+	if (!column.input_expression || !BoundCastExpression::IsCast(*column.input_expression) ||
+	    column.storage_type != column.input_expression->GetReturnType()) {
+		return false;
+	}
+	vector<reference<const BoundFunctionExpression>> casts;
+	return GetIntegralCastChain(context, *column.input_expression, casts) && casts.size() == 2 &&
+	       CMUtils::GetExpressionType(casts[0].get()) == CMExpressionType::CAST &&
+	       CMUtils::GetExpressionType(casts[1].get()) == CMExpressionType::CAST &&
+	       CMUtils::CompressesInput(casts[1].get());
+}
+
 // A full equality key can reuse the join hash. A subset needs its own build-side hash.
 enum class CompositeFilterKeys { FULL_JOIN_KEY, AVAILABLE_KEYS };
 
@@ -1198,7 +1227,12 @@ CreateCompositeFilter(ClientContext &context, const FilterTarget &target, const 
 			continue;
 		}
 		bool preserves_cast_errors = false;
-		auto input = RuntimeFilterCastUtil::CreateRuntimeFilterInputExpression(context, column, preserves_cast_errors);
+		// A materialized group key restored to the original integral type hashes as the raw key.
+		// Cancel the inverse casts here so the scan never evaluates a narrowing cast on extra rows.
+		auto input =
+		    IsMaterializationRoundTrip(context, column)
+		        ? make_uniq<BoundReferenceExpression>(column.storage_type, idx_t(0))
+		        : RuntimeFilterCastUtil::CreateRuntimeFilterInputExpression(context, column, preserves_cast_errors);
 		if (preserves_cast_errors || input->CanThrow() ||
 		    input->GetReturnType() != condition.GetLHS().GetReturnType()) {
 			continue;
@@ -1408,12 +1442,50 @@ void JoinFilterPushdownOptimizer::GenerateJoinFilters(LogicalComparisonJoin &joi
 	join.filter_pushdown = std::move(pushdown_info);
 }
 
-static optional_ptr<LogicalComparisonJoin> GetLeftJoin(LogicalOperator &op) {
+static optional_ptr<LogicalComparisonJoin> GetLeftJoin(LogicalOperator &op,
+                                                       vector<reference<LogicalProjection>> &projections) {
+	if (op.type == LogicalOperatorType::LOGICAL_PROJECTION) {
+		auto &projection = op.Cast<LogicalProjection>();
+		for (auto &expr : projection.expressions) {
+			if (expr->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
+				continue;
+			}
+			auto input = CMUtils::GetWrappedInput(*expr);
+			if (!input || input->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
+			    CMUtils::CompressesInput(*expr) || expr->CanThrow() || expr->IsVolatile() ||
+			    ExpressionBarrier::Contains(*expr)) {
+				return nullptr;
+			}
+		}
+		projections.push_back(projection);
+		return GetLeftJoin(*projection.children[0], projections);
+	}
 	if (op.type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
 		return nullptr;
 	}
 	auto &join = op.Cast<LogicalComparisonJoin>();
 	return join.join_type == JoinType::LEFT && join.conditions.size() >= 2 && !join.filter_pushdown ? &join : nullptr;
+}
+
+static bool FilterRequiresLeftJoinMatch(Optimizer &optimizer, const Expression &expr,
+                                        const unordered_set<TableIndex> &nullable,
+                                        const vector<reference<LogicalProjection>> &projections) {
+	if (projections.empty()) {
+		return FilterPushdown::FilterRemovesNull(optimizer, expr, nullable);
+	}
+	// A projection may expose both preserved and NULL-extended columns under the same table index.
+	auto predicate = expr.Copy();
+	for (auto &entry : projections) {
+		auto &projection = entry.get();
+		predicate = ExpressionIterator::PreorderReplace<BoundColumnRefExpression>(
+		    std::move(predicate), [&](const BoundColumnRefExpression &ref) -> unique_ptr<Expression> {
+			    if (ref.Depth() != 0 || ref.Binding().table_index != projection.table_index) {
+				    return nullptr;
+			    }
+			    return projection.GetExpression(ref.Binding()).Copy();
+		    });
+	}
+	return FilterPushdown::FilterRemovesNull(optimizer, *predicate, nullable);
 }
 
 static void AttachLeftJoinFilter(LogicalComparisonJoin &join, LogicalGet &scan,
@@ -1430,11 +1502,12 @@ static void AttachLeftJoinFilter(LogicalComparisonJoin &join, LogicalGet &scan,
 }
 
 void JoinFilterPushdownOptimizer::GenerateLeftJoinAlternatives(LogicalFilter &filter) {
-	auto upper = GetLeftJoin(*filter.children[0]);
+	vector<reference<LogicalProjection>> projections;
+	auto upper = GetLeftJoin(*filter.children[0], projections);
 	if (!upper) {
 		return;
 	}
-	auto lower = GetLeftJoin(*upper->children[0]);
+	auto lower = GetLeftJoin(*upper->children[0], projections);
 	if (!lower) {
 		return;
 	}
@@ -1447,7 +1520,7 @@ void JoinFilterPushdownOptimizer::GenerateLeftJoinAlternatives(LogicalFilter &fi
 		if (expr->IsVolatile() || expr->CanThrow() || ExpressionBarrier::Contains(*expr)) {
 			return;
 		}
-		requires_match = requires_match || FilterPushdown::FilterRemovesNull(optimizer, *expr, nullable);
+		requires_match = requires_match || FilterRequiresLeftJoinMatch(optimizer, *expr, nullable, projections);
 	}
 	if (!requires_match) {
 		return;
@@ -1474,14 +1547,25 @@ void JoinFilterPushdownOptimizer::GenerateLeftJoinAlternatives(LogicalFilter &fi
 		}
 		auto rhs = CreateCompositeFilter(context, entry->second.get(), *upper, second.conditions,
 		                                 CompositeFilterKeys::AVAILABLE_KEYS);
-		if (!rhs || lhs->predicate->GetColumnIndexes() != rhs->predicate->GetColumnIndexes()) {
+		if (!rhs) {
 			continue;
 		}
 		auto &scan = target.op.Cast<LogicalGet>();
+		const auto &inputs = lhs->predicate->GetColumnIndexes();
+		const auto &rhs_inputs = rhs->predicate->GetColumnIndexes();
+		if (inputs != rhs_inputs) {
+			if (!std::is_permutation(inputs.begin(), inputs.end(), rhs_inputs.begin(), rhs_inputs.end())) {
+				continue;
+			}
+			// Both arms read the same scan slots. Preserve each build's hash order by rebinding its references.
+			auto logical = rhs->predicate->ToExpression(scan, {rhs_inputs.data(), rhs_inputs.size()});
+			auto rebound = ExpressionFilter::ToScanExpression(std::move(logical), scan, {inputs.data(), inputs.size()});
+			rhs->predicate = make_uniq<ExpressionFilter>(std::move(rebound), inputs);
+		}
 		if (!scan.dynamic_filters) {
 			scan.dynamic_filters = make_shared_ptr<DynamicTableFilterSet>();
 		}
-		auto arms = scan.dynamic_filters->AddDisjunction(lhs->predicate->GetColumnIndexes(), 2);
+		auto arms = scan.dynamic_filters->AddDisjunction(inputs, 2);
 		AttachLeftJoinFilter(*lower, scan, std::move(*lhs), std::move(arms[0]));
 		AttachLeftJoinFilter(*upper, scan, std::move(*rhs), std::move(arms[1]));
 		return;

@@ -4,7 +4,7 @@
 
 # Keep the two channel tables on the build side for the scan-filter assertion.
 statement ok
-SET disabled_optimizers='build_side_probe_side,join_order,compressed_materialization';
+SET disabled_optimizers='build_side_probe_side,join_order';
 
 statement ok
 CREATE TABLE sales AS SELECT (i // 65536)::INTEGER date_id, (i % 256)::INTEGER item,
@@ -24,7 +24,7 @@ CREATE VIEW channel_sales AS
 SELECT s.yr, s.n, w.qty w_qty, c.qty c_qty
 FROM (SELECT d.yr, item, customer, count(*) n FROM sales JOIN dates d USING (date_id) GROUP BY ALL) s
 LEFT JOIN web w ON s.item=w.item AND s.customer=w.customer AND s.yr=w.yr
-LEFT JOIN catalog c ON s.item=c.item AND s.customer=c.customer AND s.yr=c.yr;
+LEFT JOIN catalog c ON s.item=c.item AND s.yr=c.yr AND s.customer=c.customer;
 
 statement ok
 CREATE VIEW matched_sales AS SELECT count(*), sum(n) FROM channel_sales
@@ -57,6 +57,26 @@ INSERT INTO web VALUES (0,0,2000,1), (0,NULL,2000,1);
 
 statement ok
 INSERT INTO catalog VALUES (0,0,2000,1), (0,0,2002,1);
+
+query II
+EXECUTE matched;
+----
+514	514
+
+# The next execution needs a newly matching pair that was absent from both original bitmaps.
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO web VALUES (0,2,2000,'x');
+
+query II
+EXECUTE matched;
+----
+515	515
+
+statement ok
+ROLLBACK;
 
 query II
 EXECUTE matched;
@@ -119,3 +139,60 @@ query I
 SELECT count(*) FROM channel_sales WHERE coalesce(length(w_qty),0)>=0 OR coalesce(c_qty,0)>0;
 ----
 196608
+
+# The joins use the same two scan columns in different hash orders. Both build-to-probe ratios exceed 5%.
+statement ok
+CREATE TABLE full_probe AS SELECT i id, (i%4096)::INTEGER item,(i//4096)::BIGINT customer FROM range(65536)t(i);
+
+statement ok
+CREATE TABLE full_web AS SELECT i::INTEGER item, (i%16)::BIGINT customer FROM range(4096)t(i);
+
+statement ok
+CREATE TABLE full_catalog AS SELECT i::INTEGER item, ((i+1)%16)::BIGINT customer FROM range(4096)t(i);
+
+statement ok
+CREATE VIEW full_matches AS SELECT count(*) n, sum(p.id) ids FROM full_probe p
+LEFT JOIN full_web w ON p.item=w.item AND p.customer=w.customer
+LEFT JOIN full_catalog c ON p.customer=c.customer AND p.item=c.item
+WHERE w.item IS NOT NULL OR c.item IS NOT NULL;
+
+# Rows accepted by the other arm can miss this join. Keep both joins' local probe filters.
+statement ok plan
+BEGIN;
+
+statement ok plan
+SET SESSION debug_force_external=false;
+
+statement ok plan
+CALL enable_logging('PhysicalOperator');
+
+query II plan
+SELECT * FROM full_matches;
+----
+8192	268431360
+
+query I plan
+SELECT count(*) = 2 FROM duckdb_logs_parsed('PhysicalOperator')
+WHERE class='JoinHashTable' AND event='Build' AND info['probe_filter']='BLOOM_FILTER';
+----
+true
+
+statement ok plan
+CALL disable_logging();
+
+statement ok plan
+COMMIT;
+
+# The external build must populate both arms during Sink, before any partitions are spilled.
+statement ok plan
+SET SESSION debug_force_external=true;
+
+query II plan
+SELECT * FROM full_matches;
+----
+8192	268431360
+
+query II plan
+EXPLAIN (ANALYZE, FORMAT JSON) SELECT * FROM full_matches;
+----
+analyzed_plan	<REGEX>:(?s).*"Table": "(?:[^"\\]|\\.)*[.]full_probe"[^}]*"Dynamic Filters": [^}]*bloom_filter[(]item, customer[)] OR [^"]*bloom_filter[(]customer, item[)].*

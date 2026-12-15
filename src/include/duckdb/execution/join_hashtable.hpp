@@ -696,8 +696,8 @@ private:
 	bool should_build_prefix_range_filter = false;
 	enum class ProbeFilterType { NONE, BF, PRF };
 	ProbeFilterType probe_filter_type = ProbeFilterType::NONE;
-	//! Uses the stored combined join hash, unlike the per-key filters published to scans.
-	unique_ptr<BloomFilter> probe_bloom_filter;
+	//! Uses the combined join hash and can share a full-key bitmap with the scan.
+	shared_ptr<BloomFilter> probe_bloom_filter;
 
 	//! Copying not allowed
 	JoinHashTable(const JoinHashTable &) = delete;

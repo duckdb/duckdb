@@ -70,38 +70,50 @@ static bool IsEqualityComparison(ExpressionType cmp) {
 	return cmp == ExpressionType::COMPARE_EQUAL || cmp == ExpressionType::COMPARE_NOT_DISTINCT_FROM;
 }
 
+static bool BloomFilterFitsCardinalities(const JoinFilterPushdownInfo &pushdown, const JoinHashTable &ht,
+                                         idx_t build_count, idx_t probe_count, bool tuple_only) {
+	const auto build_size = static_cast<double>(build_count);
+	const auto probe_size = static_cast<double>(probe_count);
+	if (build_size > JoinFilterPushdownConfig::BUILD_TO_PROBE_RATIO_THRESHOLD * probe_size) {
+		return false;
+	}
+	if (!pushdown.build_side_has_filter &&
+	    build_size > JoinFilterPushdownConfig::NON_FILTERING_RATIO_THRESHOLD * probe_size &&
+	    build_count > JoinFilterPushdownConfig::NON_FILTERING_BUILD_SIDE_THRESHOLD) {
+		return false;
+	}
+	// A tuple-only target can reject most rows even when each individual key is common.
+	if (!tuple_only && !ht.HasSingleEqualityKey() &&
+	    build_size > JoinFilterPushdownConfig::MULTI_KEY_RATIO_THRESHOLD * probe_size) {
+		return false;
+	}
+	return true;
+}
+
 //! Whether to accumulate bloom filters during Sink. Only an external join needs that: its finalize only ever
 //! materializes some partitions, so a filter built there would be incomplete, while every row passes through
 //! Sink. An in-memory join builds its filters during finalize instead, where the actual build count and the
 //! competing filter choices are known. The estimate-based checks mirror CanUseBloomFilter, which decides
 //! publication once the actual build count is known.
-static bool ShouldBuildBloomFilterInSink(ClientContext &context, const PhysicalComparisonJoin &op) {
+static bool ShouldBuildBloomFilterInSink(ClientContext &context, const PhysicalComparisonJoin &op,
+                                         const JoinHashTable &ht) {
 	if (!op.filter_pushdown || op.filter_pushdown->probe_info.empty()) {
 		return false;
 	}
-	idx_t equality_count = 0;
-	for (auto &cond : op.conditions) {
-		if (IsEqualityComparison(cond.GetComparisonType())) {
-			equality_count++;
-		}
-	}
-	if (equality_count == 0) {
+	// A disjunction arm has a single tuple-only target. Sink sees the stored join hash for every partition,
+	// but projected key hashes are only built during in-memory finalize.
+	const auto &targets = op.filter_pushdown->probe_info;
+	const bool tuple_only = targets.size() == 1 && targets[0].IsTupleOnly();
+	if (tuple_only && !targets[0].composite_filter->UsesJoinHash()) {
 		return false;
 	}
-	const auto build_estimate = static_cast<double>(op.children[1].get().estimated_cardinality);
-	const auto probe_estimate = static_cast<double>(op.children[0].get().estimated_cardinality);
-	if (build_estimate > JoinFilterPushdownConfig::BUILD_TO_PROBE_RATIO_THRESHOLD * probe_estimate) {
-		return false;
+	const auto build_estimate = op.children[1].get().estimated_cardinality;
+	auto probe_estimate = op.children[0].get().estimated_cardinality;
+	if (tuple_only && op.filter_pushdown->build_side_has_filter) {
+		probe_estimate = MaxValue(probe_estimate, targets[0].estimated_scan_cardinality);
 	}
-	if (equality_count > 1 && build_estimate > JoinFilterPushdownConfig::MULTI_KEY_RATIO_THRESHOLD * probe_estimate) {
-		return false;
-	}
-	if (!op.filter_pushdown->build_side_has_filter &&
-	    build_estimate > JoinFilterPushdownConfig::NON_FILTERING_RATIO_THRESHOLD * probe_estimate &&
-	    build_estimate > JoinFilterPushdownConfig::NON_FILTERING_BUILD_SIDE_THRESHOLD) {
-		return false;
-	}
-	return JoinIsLikelyExternal(context, op);
+	return BloomFilterFitsCardinalities(*op.filter_pushdown, ht, build_estimate, probe_estimate, tuple_only) &&
+	       JoinIsLikelyExternal(context, op);
 }
 
 JoinFilterGlobalState::~JoinFilterGlobalState() {
@@ -139,7 +151,7 @@ void JoinFilterPushdownInfo::InitializeBloomFilters(ClientContext &context, cons
 	if (recycled_filter && recycled_filter->IsPublished()) {
 		recycled_filter.reset();
 	}
-	if (!ShouldBuildBloomFilterInSink(context, op)) {
+	if (!ShouldBuildBloomFilterInSink(context, op, ht)) {
 		ht.ClearBuildBloomFilters();
 		// an in-memory join builds its filter during finalize, which can still reuse the allocation;
 		// an iteration without a filter must not clear a slot that finalize has not consumed yet
@@ -222,25 +234,7 @@ bool JoinFilterPushdownInfo::CanUseBloomFilter(const JoinFilterPushdownFilter &i
 	if (build_side_has_filter) {
 		probe_cardinality = MaxValue(info.estimated_scan_cardinality, probe_cardinality);
 	}
-	const double build_to_probe_ratio = static_cast<double>(build_count) / static_cast<double>(probe_cardinality);
-	if (build_to_probe_ratio > JoinFilterPushdownConfig::BUILD_TO_PROBE_RATIO_THRESHOLD) {
-		return false;
-	}
-
-	// if we have a build side without a filter, only build the bloom filter if the ratio/size is small enough
-	if (!build_side_has_filter && build_to_probe_ratio > JoinFilterPushdownConfig::NON_FILTERING_RATIO_THRESHOLD &&
-	    build_count > JoinFilterPushdownConfig::NON_FILTERING_BUILD_SIDE_THRESHOLD) {
-		return false;
-	}
-
-	// per-key filters only pay off when the build side is much smaller than the probe side
-	// A tuple-only target can reject most rows even when each individual key is common.
-	if (!info.IsTupleOnly() && !ht->HasSingleEqualityKey() &&
-	    build_to_probe_ratio > JoinFilterPushdownConfig::MULTI_KEY_RATIO_THRESHOLD) {
-		return false;
-	}
-
-	return true;
+	return BloomFilterFitsCardinalities(*this, *ht, build_count, probe_cardinality, info.IsTupleOnly());
 }
 
 struct RuntimeFilterInput {

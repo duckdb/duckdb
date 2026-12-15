@@ -1502,22 +1502,20 @@ SinkFinalizeType PhysicalHashJoin::Finalize(Pipeline &pipeline, Event &event, Cl
 	Value max;
 	if (sink.global_filter_state && ht.Count() > 0) {
 		auto filter_min_max = filter_pushdown->FinalizeMinMax(*sink.global_filter_state);
-		const bool tuple_only = !filter_min_max;
 		if (filter_min_max) {
 			min = filter_min_max->data[0].GetValue(0);
 			max = filter_min_max->data[1].GetValue(0);
 			if (!use_perfect_hash) {
 				ht.TryInitializeExactProbeFilter(children[0].get().estimated_cardinality, min, max);
 			}
+		} else {
+			// A tuple-only disjunction can pass rows that match only the other arm.
+			use_local_probe_filter = true;
 		}
 		filter_pushdown->FinalizeFilters(context, *this, std::move(filter_min_max), &ht,
 		                                 use_perfect_hash ? JoinFilterBuildMode::PERFECT_HASH
 		                                                  : JoinFilterBuildMode::IN_MEMORY,
 		                                 sink.global_filter_state.get());
-		if (tuple_only) {
-			// Keep the ordinary probe Bloom if this disjunction arm could not admit its scan bitmap.
-			use_local_probe_filter = !sink.global_filter_state->deferred_composite_filter;
-		}
 	}
 	if (!use_perfect_hash && use_local_probe_filter) {
 		ht.InitializeProbeFilter(children[0].get().estimated_cardinality, min, max);
