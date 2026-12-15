@@ -2166,8 +2166,12 @@ BindingReplacementGraph DelimJoinCTERewriter::MaterializeDelimJoinAsCTE(unique_p
 		}
 	}
 
-	plan->type = plan->Cast<LogicalComparisonJoin>().delim_asof ? LogicalOperatorType::LOGICAL_ASOF_JOIN
-	                                                            : LogicalOperatorType::LOGICAL_COMPARISON_JOIN;
+	auto &comparison_join = plan->Cast<LogicalComparisonJoin>();
+	plan->type = comparison_join.delim_asof ? LogicalOperatorType::LOGICAL_ASOF_JOIN
+	                                        : LogicalOperatorType::LOGICAL_COMPARISON_JOIN;
+	// delim_asof only drives the conversion above: reset it so the resulting ASOF join has the same format as a
+	// non-correlated ASOF join
+	comparison_join.delim_asof = false;
 
 	auto dedup_cte_index = binder.GenerateTableIndex();
 	auto dedup_ref_count = RewriteDelimScanReferences(plan->children[1], dedup_cte_index);

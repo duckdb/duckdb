@@ -52,10 +52,36 @@ ON t.id = s.id AND t.v >= s.v ORDER BY ALL;
 1	11	1	10
 2	22	2	20
 
+# a strict ASOF inequality matches the closest larger value
+query IIII
+SELECT t.id, t.v, s.id, s.v FROM t
+ASOF JOIN LATERAL (SELECT * FROM u WHERE u.id = t.id) s
+ON t.id = s.id AND t.v < s.v ORDER BY ALL;
+----
+1	11	1	12
+
 endloop
 
 statement ok
 RESET asof_loop_join_threshold;
+
+# tables for the ASOF LEFT and NULL key cases
+statement ok
+CREATE TABLE tn(id INT, v INT);
+
+statement ok
+INSERT INTO tn VALUES (NULL, 5), (2, 22);
+
+statement ok
+CREATE TABLE tnull(id INT, v INT);
+
+statement ok
+INSERT INTO tnull VALUES (NULL, 15), (2, 22);
+
+foreach threshold 0 32
+
+statement ok
+SET asof_loop_join_threshold = {threshold};
 
 # ASOF LEFT keeps unmatched left rows
 query IIII
@@ -74,6 +100,37 @@ ON t.id = s.id AND t.v >= s.v ORDER BY ALL;
 1	11	NULL	NULL
 2	22	NULL	NULL
 3	33	NULL	NULL
+
+# a <= ASOF inequality keeps the closest match in the other direction
+query IIII
+SELECT t.id, t.v, s.id, s.v FROM t
+ASOF LEFT JOIN LATERAL (SELECT * FROM u WHERE u.id = t.id) s
+ON t.id = s.id AND t.v <= s.v ORDER BY ALL;
+----
+1	11	1	11
+2	22	NULL	NULL
+3	33	NULL	NULL
+
+# NULL correlation keys do not match
+query IIII
+SELECT * FROM tn ASOF LEFT JOIN LATERAL (SELECT * FROM u WHERE u.id <= tn.id) s
+ON tn.id = s.id AND tn.v >= s.v ORDER BY ALL;
+----
+2	22	2	21
+NULL	5	NULL	NULL
+
+# a NULL key still matches its domain row when the correlation allows it
+query IIII
+SELECT * FROM tnull ASOF LEFT JOIN LATERAL (SELECT * FROM u WHERE tnull.id IS NULL OR u.id = tnull.id) s
+ON tnull.v >= s.v ORDER BY ALL;
+----
+2	22	2	21
+NULL	15	1	12
+
+endloop
+
+statement ok
+RESET asof_loop_join_threshold;
 
 # a correlation on an equality filter keeps the ASOF match
 query IIII
@@ -104,21 +161,11 @@ ON t.id = s.id AND t.v >= s.v ORDER BY ALL;
 2	22	2	21
 2	22	2	21
 
-# NULL correlation keys do not match
-statement ok
-CREATE TABLE tn(id INT, v INT);
-
-statement ok
-INSERT INTO tn VALUES (NULL, 5), (2, 22);
-
-query IIII
-SELECT * FROM tn ASOF LEFT JOIN LATERAL (SELECT * FROM u WHERE u.id <= tn.id) s
-ON tn.id = s.id AND tn.v >= s.v ORDER BY ALL;
-----
-2	22	2	21
-NULL	5	NULL	NULL
-
 # the Deliminator cannot preserve ASOF matching, so ASOF laterals always use the CTE path
+# delim_join_as_cte is deprecated: opt out of warnings_as_errors
+statement ok
+SET warnings_as_errors=false;
+
 statement ok
 SET delim_join_as_cte=false;
 

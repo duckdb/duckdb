@@ -318,7 +318,8 @@ unique_ptr<LogicalOperator> FlattenDependentJoins::DecorrelateIndependent(Binder
 	CorrelatedColumns correlated;
 	FlattenDependentJoins flatten(binder, correlated);
 	flatten.DecorrelateSubtree(plan, true, {});
-	// The Deliminator cannot preserve ASOF matching, so ASOF delim joins always take the CTE path
+	// The Deliminator cannot preserve ASOF matching, so a statement containing an ASOF delim join always takes the CTE
+	// path. The rewriter works on the whole plan, so this also rewrites any regular delim joins in that statement.
 	if (Settings::Get<DelimJoinAsCteSetting>(binder.context) || ContainsAsOfDelimJoin(*plan)) {
 		DelimJoinCTERewriter::Rewrite(binder, plan);
 	}
