@@ -647,7 +647,8 @@ BoundStatement Binder::BindNode(SetOperationNode &statement) {
 	result_binder->bind_context.AddGenericBinding(
 	    result_statement.plan->GetRootIndex(), Identifier("unnamed_subquery"),
 	    BindContext::AliasColumnNames(Identifier("unnamed_subquery"), names, vector<Identifier>()),
-	    result_statement.types);
+	    result_statement.types, result_statement.has_unknown_column_count,
+	    result_statement.unknown_column_name_positions, result_statement.fixed_column_ranges);
 	result_select->from_table = make_uniq<BoundRefWrapper>(std::move(result_statement), std::move(result_binder));
 	auto bound_select = BindNode(*result_select);
 	bound_select.names = std::move(names);
