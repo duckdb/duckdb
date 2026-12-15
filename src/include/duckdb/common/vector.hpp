@@ -65,6 +65,13 @@ public:
 	vector(vector<DATA_TYPE, INTERNAL_SAFE> &&other) : original(std::move(other)) { // NOLINT: allow implicit conversion
 	}
 
+	//! Create an empty vector with reserved capacity.
+	static vector WithCapacity(idx_t capacity) {
+		vector result;
+		result.reserve(capacity);
+		return result;
+	}
+
 	template <bool INTERNAL_SAFE = false>
 	inline typename original::reference get(typename original::size_type __n) { // NOLINT: hiding on purpose
 		if (MemorySafety<INTERNAL_SAFE>::ENABLED) {
@@ -123,7 +130,7 @@ public:
 
 	void erase_at(idx_t idx) { // NOLINT: not using camelcase on purpose here
 		if (MemorySafety<SAFE>::ENABLED && idx > original::size()) {
-			throw InternalException("Can't remove offset %d from vector of size %d", idx, original::size());
+			ThrowVectorEraseOutOfBounds(idx, original::size());
 		}
 		unsafe_erase_at(idx);
 	}

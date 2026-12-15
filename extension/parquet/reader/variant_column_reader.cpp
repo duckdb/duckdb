@@ -107,16 +107,18 @@ ColumnReader &VariantColumnReader::GetChildReader(idx_t child_idx) {
 }
 
 void VariantColumnReader::InitializeRead(idx_t row_group_idx_p, idx_t row_group_num_rows,
-                                         const vector<ColumnChunk> &columns, TProtocol &protocol_p) {
+                                         const duckdb_parquet::ColumnChunkList &columns, TProtocol &protocol_p,
+                                         ParquetPageDecompressor &decompressor_p) {
 	for (auto &child : child_readers) {
 		if (!child) {
 			continue;
 		}
-		child->InitializeRead(row_group_idx_p, row_group_num_rows, columns, protocol_p);
+		child->InitializeRead(row_group_idx_p, row_group_num_rows, columns, protocol_p, decompressor_p);
 	}
 }
 
-unique_ptr<BaseStatistics> VariantColumnReader::Stats(idx_t row_group_idx_p, const vector<ColumnChunk> &columns) {
+unique_ptr<BaseStatistics> VariantColumnReader::Stats(idx_t row_group_idx_p,
+                                                      const duckdb_parquet::ColumnChunkList &columns) {
 	auto result = ColumnReader::Stats(row_group_idx_p, columns);
 	if (result && index.IsPushdownExtract()) {
 		auto storage_index = StorageIndex::FromColumnIndex(index);
@@ -219,6 +221,15 @@ void VariantColumnReader::RegisterPrefetch(ThriftFileTransport &transport, bool 
 			continue;
 		}
 		child->RegisterPrefetch(transport, allow_merge);
+	}
+}
+
+void VariantColumnReader::InitializePageIndex(const ParquetRowGroupPageIndex &page_index) {
+	for (auto &child : child_readers) {
+		if (!child) {
+			continue;
+		}
+		child->InitializePageIndex(page_index);
 	}
 }
 

@@ -3,6 +3,7 @@
 #include "duckdb/function/aggregate/distributive_functions.hpp"
 #include "duckdb/function/function_binder.hpp"
 #include "duckdb/function/builtin_function_lookup.hpp"
+#include "duckdb/optimizer/aggregate_filter_extractor.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
@@ -75,7 +76,7 @@ static unique_ptr<BoundAggregateExpression> BindMinAggregate(ClientContext &cont
 	FunctionBinder function_binder(context);
 	vector<unique_ptr<Expression>> children;
 	children.push_back(std::move(child));
-	return function_binder.BindAggregateFunction(std::move(function), std::move(children));
+	return function_binder.BindAggregateFunction(function, std::move(children));
 }
 
 static unique_ptr<Expression> CreateAggregateSortKey(ClientContext &context, const BoundOrderModifier &order_bys) {
@@ -118,7 +119,7 @@ unique_ptr<AggregateRewritePlan> FrequencyAggregateRewrite::Create(AggregateRewr
 		count_column = frequency_aggregates.size();
 		FunctionBinder function_binder(input.context);
 		auto count_star = GetBuiltinAggregateFunction(input.context, CountStarFun::Name, {});
-		frequency_aggregates.push_back(function_binder.BindAggregateFunction(std::move(count_star), {}));
+		frequency_aggregates.push_back(function_binder.BindAggregateFunction(count_star, {}));
 	}
 
 	optional_idx order_column;
@@ -161,8 +162,8 @@ unique_ptr<AggregateRewritePlan> FrequencyAggregateRewrite::Create(AggregateRewr
 		    LogicalType::BOOLEAN, ColumnBinding(frequency_group_index, ProjectionIndex(filter_column.GetIndex())));
 	}
 	if (ignore_nulls) {
-		auto not_null = make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_IS_NOT_NULL, LogicalType::BOOLEAN);
-		not_null->GetChildrenMutable().push_back(value->Copy());
+		auto not_null = make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_IS_NOT_NULL, LogicalType::BOOLEAN,
+		                                                   value->Copy());
 		if (filter) {
 			filter = make_uniq<BoundConjunctionExpression>(ExpressionType::CONJUNCTION_AND, std::move(filter),
 			                                               std::move(not_null));
@@ -170,6 +171,7 @@ unique_ptr<AggregateRewritePlan> FrequencyAggregateRewrite::Create(AggregateRewr
 			filter = std::move(not_null);
 		}
 	}
+	filter = AggregateFilterExtractor::GuardDeferredFilter(op, input.aggregate, std::move(filter));
 
 	unique_ptr<Expression> order_key;
 	if (order_column.IsValid()) {

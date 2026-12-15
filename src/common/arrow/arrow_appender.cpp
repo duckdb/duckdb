@@ -10,8 +10,77 @@
 #include "duckdb/common/arrow/appender/list.hpp"
 #include "duckdb/function/table/arrow/arrow_duck_schema.hpp"
 #include "duckdb/main/config.hpp"
+#include "duckdb/common/types/decimal_helper.hpp"
 
 namespace duckdb {
+
+//! A 32-byte little-endian two's complement Arrow decimal256 value
+struct ArrowDecimal256 {
+	uint64_t words[4];
+};
+
+//! Converts the BIGNUM blob of a wide decimal into an Arrow decimal256
+struct ArrowWideDecimalConverter {
+	template <class TGT, class SRC>
+	static TGT Operation(SRC input) {
+		TGT result;
+		DecimalHelper<bignum_t>::ToTwosComplement(input, data_ptr_cast(&result), sizeof(TGT), false);
+		return result;
+	}
+
+	static bool SkipNulls() {
+		return true;
+	}
+
+	template <class TGT>
+	static void SetNull(TGT &value) {
+		memset(&value, 0, sizeof(TGT));
+	}
+};
+
+//! Zero-extends a UHUGEINT into an Arrow decimal256
+struct ArrowUhugeintDecimal256Converter {
+	template <class TGT, class SRC>
+	static TGT Operation(SRC input) {
+		TGT result;
+		result.words[0] = input.lower;
+		result.words[1] = input.upper;
+		result.words[2] = 0;
+		result.words[3] = 0;
+		return result;
+	}
+
+	static bool SkipNulls() {
+		return true;
+	}
+
+	template <class TGT>
+	static void SetNull(TGT &value) {
+		memset(&value, 0, sizeof(TGT));
+	}
+};
+
+//! Appends a UHUGEINT as an Arrow decimal128 (format version 1.0), which only holds values below 2^127
+struct ArrowUhugeintDecimal128Converter {
+	template <class TGT, class SRC>
+	static TGT Operation(SRC input) {
+		if ((input.upper >> 63) != 0) {
+			throw InvalidInputException("Cannot convert UHUGEINT value %s to Arrow format version 1.0: it does not fit "
+			                            "in a decimal128, SET arrow_output_version to 1.1 or later",
+			                            input.ToString());
+		}
+		return input;
+	}
+
+	static bool SkipNulls() {
+		return true;
+	}
+
+	template <class TGT>
+	static void SetNull(TGT &value) {
+		value = TGT(0);
+	}
+};
 
 //===--------------------------------------------------------------------===//
 // ArrowAppender
@@ -205,7 +274,17 @@ static void InitializeFunctionPointers(ArrowAppendData &append_data, const Logic
 		InitializeAppenderForType<ArrowScalarData<hugeint_t>>(append_data);
 		break;
 	case LogicalTypeId::UHUGEINT:
-		InitializeAppenderForType<ArrowScalarData<uhugeint_t>>(append_data);
+		if (append_data.options.arrow_lossless_conversion) {
+			InitializeAppenderForType<ArrowScalarData<uhugeint_t>>(append_data);
+		} else if (append_data.options.arrow_output_version >= ArrowFormatVersion::V1_1) {
+			// exported as decimal256 with precision 39, see ArrowConverter
+			InitializeAppenderForType<ArrowScalarData<ArrowDecimal256, uhugeint_t, ArrowUhugeintDecimal256Converter>>(
+			    append_data);
+		} else {
+			// the decimal128 of format version 1.0 would read values of 2^127 and above as negative
+			InitializeAppenderForType<ArrowScalarData<uhugeint_t, uhugeint_t, ArrowUhugeintDecimal128Converter>>(
+			    append_data);
+		}
 		break;
 	case LogicalTypeId::UTINYINT:
 		InitializeAppenderForType<ArrowScalarData<uint8_t>>(append_data);
@@ -250,6 +329,11 @@ static void InitializeFunctionPointers(ArrowAppendData &append_data, const Logic
 			break;
 		case PhysicalType::INT128:
 			InitializeAppenderForType<ArrowScalarData<hugeint_t>>(append_data);
+			break;
+		case PhysicalType::VARCHAR:
+			// wide decimals become Arrow decimal256 (the schema conversion rejects widths above 76 digits)
+			InitializeAppenderForType<ArrowScalarData<ArrowDecimal256, bignum_t, ArrowWideDecimalConverter>>(
+			    append_data);
 			break;
 		default:
 			throw InternalException("Unsupported internal decimal type");

@@ -108,6 +108,8 @@ string QueryNode::ResultModifiersToString() const {
 			if (limit_modifier.offset) {
 				result += " OFFSET " + limit_modifier.offset->ToString();
 			}
+		} else if (modifier.type == ResultModifierType::LIMIT_BY_MODIFIER) {
+			result += modifier.Cast<LimitByModifier>().ToString();
 		}
 	}
 	return result;
@@ -169,25 +171,6 @@ void QueryNode::CopyProperties(QueryNode &other) const {
 	}
 }
 
-void QueryNode::AddDistinct() {
-	// check if we already have a DISTINCT modifier
-	for (idx_t modifier_idx = modifiers.size(); modifier_idx > 0; modifier_idx--) {
-		auto &modifier = *modifiers[modifier_idx - 1];
-		if (modifier.type == ResultModifierType::DISTINCT_MODIFIER) {
-			auto &distinct_modifier = modifier.Cast<DistinctModifier>();
-			if (distinct_modifier.distinct_on_targets.empty()) {
-				// we have a DISTINCT without an ON clause - this distinct does not need to be added
-				return;
-			}
-		} else if (modifier.type == ResultModifierType::LIMIT_MODIFIER) {
-			// we encountered a LIMIT or LIMIT PERCENT - these change the result of DISTINCT, so we do need to push a
-			// DISTINCT relation
-			break;
-		}
-	}
-	modifiers.push_back(make_uniq<DistinctModifier>());
-}
-
 void QueryNode::VerifyDeserialized(const unique_ptr<QueryNode> &node) {
 	if (!node) {
 		throw SerializationException("Failed to deserialize query node: missing query node");
@@ -197,6 +180,9 @@ void QueryNode::VerifyDeserialized(const unique_ptr<QueryNode> &node) {
 			throw SerializationException("Failed to deserialize query node: missing result modifier");
 		}
 		if (modifier->type == ResultModifierType::ORDER_MODIFIER) {
+			if (modifier->Cast<OrderModifier>().orders.empty()) {
+				throw SerializationException("Failed to deserialize query node: ORDER BY without expressions");
+			}
 			for (auto &order : modifier->Cast<OrderModifier>().orders) {
 				if (!order.expression) {
 					throw SerializationException("Failed to deserialize query node: missing ORDER BY expression");
@@ -206,6 +192,19 @@ void QueryNode::VerifyDeserialized(const unique_ptr<QueryNode> &node) {
 			for (auto &target : modifier->Cast<DistinctModifier>().distinct_on_targets) {
 				if (!target) {
 					throw SerializationException("Failed to deserialize query node: missing DISTINCT ON expression");
+				}
+			}
+		} else if (modifier->type == ResultModifierType::LIMIT_BY_MODIFIER) {
+			auto &limit_by = modifier->Cast<LimitByModifier>();
+			if (!limit_by.limit) {
+				throw SerializationException("Failed to deserialize query node: missing LIMIT BY limit");
+			}
+			if (limit_by.targets.empty()) {
+				throw SerializationException("Failed to deserialize query node: LIMIT BY without expressions");
+			}
+			for (auto &target : limit_by.targets) {
+				if (!target) {
+					throw SerializationException("Failed to deserialize query node: missing LIMIT BY expression");
 				}
 			}
 		}

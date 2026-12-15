@@ -36,7 +36,7 @@ void CSVIterator::Print() const {
 idx_t CSVIterator::BytesPerThread(const CSVReaderOptions &reader_options) {
 	const idx_t buffer_size = reader_options.buffer_size_option.GetValue();
 	const idx_t max_row_size = reader_options.maximum_line_size.GetValue();
-	const idx_t bytes_per_thread = buffer_size / CSVBuffer::ROWS_PER_BUFFER * ROWS_PER_THREAD;
+	const idx_t bytes_per_thread = buffer_size / ROWS_PER_BUFFER * ROWS_PER_THREAD;
 	if (bytes_per_thread < max_row_size) {
 		// If we are setting up the buffer size directly, we must make sure each thread will read the full buffer.
 		return max_row_size;
@@ -62,10 +62,19 @@ bool CSVIterator::Next(CSVBufferManager &buffer_manager, const CSVReaderOptions 
 	idx_t buffer_actual_size;
 	bool is_last_buffer;
 	const bool known_ranges = buffer_manager.HasKnownBufferRanges();
+	const bool predictable_ranges = buffer_manager.HasPredictableBufferRanges();
 	if (known_ranges) {
 		// We know exactly the layout of the buffers, can do the whole shebang without IO
 		buffer_actual_size = buffer_manager.KnownBufferSize(boundary.buffer_idx);
 		is_last_buffer = boundary.buffer_idx + 1 == buffer_manager.KnownBufferCount();
+	} else if (predictable_ranges) {
+		// The buffers that were not loaded yet are full, parts past the end of the file are found empty when scanned
+		auto extent = buffer_manager.GetBufferExtent(boundary.buffer_idx);
+		if (!extent.exists) {
+			return false;
+		}
+		buffer_actual_size = extent.size;
+		is_last_buffer = extent.is_last;
 	} else {
 		auto buffer = buffer_manager.GetBuffer(boundary.buffer_idx);
 		buffer_actual_size = buffer->actual_size;
@@ -82,6 +91,10 @@ bool CSVIterator::Next(CSVBufferManager &buffer_manager, const CSVReaderOptions 
 		// Verify this buffer really exists
 		if (known_ranges) {
 			if (boundary.buffer_idx >= buffer_manager.KnownBufferCount()) {
+				return false;
+			}
+		} else if (predictable_ranges) {
+			if (!buffer_manager.GetBufferExtent(boundary.buffer_idx).exists) {
 				return false;
 			}
 		} else {

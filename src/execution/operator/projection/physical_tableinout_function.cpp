@@ -2,6 +2,8 @@
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/execution/operator/projection/physical_tableinout_function.hpp"
 
+#include <cmath>
+
 namespace duckdb {
 
 class TableInOutLocalState : public OperatorState {
@@ -33,8 +35,7 @@ public:
 };
 
 PhysicalTableInOutFunction::PhysicalTableInOutFunction(PhysicalPlan &physical_plan, vector<LogicalType> types,
-                                                       BoundTableFunction function_p,
-                                                       unique_ptr<FunctionData> bind_data_p,
+                                                       BoundTableFunction function_p, cow_ptr<FunctionData> bind_data_p,
                                                        vector<ColumnIndex> column_ids_p, vector<idx_t> projection_ids_p,
                                                        unique_ptr<TableFilterSet> table_filters_p,
                                                        idx_t estimated_cardinality, vector<column_t> project_input_p)
@@ -51,7 +52,7 @@ unique_ptr<OperatorState> PhysicalTableInOutFunction::GetOperatorState(Execution
 		TableFunctionInitInput input(bind_data.get(), column_ids, projection_ids, table_filters.get());
 		result->local_state = function.init_local(context, input, gstate.global_state.get());
 	}
-	if (!projected_input.empty()) {
+	if (!projected_input.empty() || (ordinality_idx.IsValid() && !table_input)) {
 		vector<LogicalType> input_types;
 		auto &child_types = children[0].get().GetTypes();
 		idx_t input_length = child_types.size() - projected_input.size();
@@ -75,6 +76,22 @@ unique_ptr<GlobalOperatorState> PhysicalTableInOutFunction::GetGlobalOperatorSta
 	return std::move(result);
 }
 
+ProgressData PhysicalTableInOutFunction::GetOperatorProgress(ClientContext &context, GlobalOperatorState &gstate_p,
+                                                             const ProgressData upstream_progress) const {
+	if (!function.table_in_out_progress || !upstream_progress.IsValid()) {
+		return upstream_progress;
+	}
+	auto &gstate = gstate_p.Cast<TableInOutGlobalState>();
+	auto percentage = function.table_in_out_progress(context, bind_data.get(), gstate.global_state.get());
+	auto result = upstream_progress;
+	if (!std::isfinite(percentage) || percentage < 0.0 || percentage > 100.0) {
+		result.SetInvalid();
+		return result;
+	}
+	result.done = MinValue(result.done, percentage / 100.0 * result.total);
+	return result;
+}
+
 void PhysicalTableInOutFunction::SetOrdinality(DataChunk &chunk, const optional_idx &ordinality_column_idx,
                                                const idx_t &ordinality_idx, const idx_t &ordinality) {
 	D_ASSERT(ordinality_column_idx.IsValid());
@@ -89,10 +106,11 @@ OperatorResultType PhysicalTableInOutFunction::Execute(ExecutionContext &context
 	auto &gstate = gstate_p.Cast<TableInOutGlobalState>();
 	auto &state = state_p.Cast<TableInOutLocalState>();
 	TableFunctionInput data(bind_data.get(), state.local_state.get(), gstate.global_state.get());
-	if (projected_input.empty()) {
+	if (projected_input.empty() && (!this->ordinality_idx.IsValid() || table_input)) {
 		// straightforward case - no need to project input
 		auto result = function.in_out_function(context, data, input, chunk);
 		if (this->ordinality_idx.IsValid()) {
+			// a TABLE parameter's rows form one invocation: the numbering continues across them
 			const idx_t ordinality = chunk.size();
 			SetOrdinality(chunk, this->ordinality_idx, state.current_ordinality_idx, ordinality);
 			state.current_ordinality_idx += ordinality;
@@ -100,7 +118,8 @@ OperatorResultType PhysicalTableInOutFunction::Execute(ExecutionContext &context
 		chunk.SetChildCardinality(chunk.size());
 		return result;
 	}
-	// when project_input is set we execute the input function row-by-row
+	// with project_input or ordinality over scalar parameters we execute the input function row-by-row
+	// (the ordinality numbering restarts for every input row)
 	if (state.new_row) {
 		if (state.row_index >= input.size()) {
 			// finished processing this chunk

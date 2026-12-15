@@ -6,6 +6,8 @@
 #include "duckdb/main/settings.hpp"
 #include "duckdb/logging/log_manager.hpp"
 #include "duckdb/parser/column_definition.hpp"
+#include "duckdb/storage/partial_block_manager.hpp"
+#include "duckdb/storage/storage_manager.hpp"
 #include "duckdb/storage/table/data_table_info.hpp"
 #include "duckdb/storage/table/scan_state.hpp"
 #include "duckdb/storage/table/update_segment.hpp"
@@ -65,8 +67,8 @@ static void CreateIntermediateVector(vector<reference<ColumnCheckpointState>> &s
 	}
 	chunk.Initialize(Allocator::DefaultAllocator(), types);
 	if (type.id() == LogicalTypeId::VALIDITY) {
-		auto data = FlatVector::GetData<bool>(chunk.data[0]);
-		memset((void *)data, 0, sizeof(bool) * STANDARD_VECTOR_SIZE);
+		auto data = FlatVector::GetDataMutable<bool>(chunk.data[0]);
+		memset(data, 0, sizeof(bool) * STANDARD_VECTOR_SIZE);
 	}
 }
 
@@ -96,7 +98,7 @@ void ColumnDataCheckpointer::ScanSegments(const std::function<void(Vector &)> &c
 	// TODO: scan all the nodes from all segments, no need for CheckpointScan to virtualize this I think..
 	for (auto &segment_node : col_data.data.SegmentNodes()) {
 		auto &segment = segment_node.GetNode();
-		ColumnScanState scan_state(nullptr);
+		ColumnScanState scan_state(nullptr, col_data.GetDatabase().GetContext());
 		scan_state.current = segment_node;
 		segment.InitializeScan(scan_state);
 
@@ -310,7 +312,11 @@ bool ColumnDataCheckpointer::ValidityCoveredByBasedata(vector<CheckpointAnalyzeR
 void ColumnDataCheckpointer::WriteToDisk() { // Analyze the candidate functions to select one of them to use for
 	                                         // compression
 	auto analyze_result = DetectBestCompressionMethod();
-	if (ValidityCoveredByBasedata(analyze_result)) {
+	// Readers prior to v1.4.0 treat any segment without a block as a constant segment,
+	// so the block-less COMPRESSION_EMPTY segments can only be written to v1.4.0+ files.
+	const bool supports_empty_segments =
+	    StorageManager::TargetAtLeastVersion(StorageVersion::V1_4_0, storage_manager.GetStorageVersion());
+	if (supports_empty_segments && ValidityCoveredByBasedata(analyze_result)) {
 		D_ASSERT(analyze_result.size() == 2);
 		auto &validity = analyze_result[1];
 		auto &db = storage_manager.GetDatabase();
@@ -421,6 +427,10 @@ void ColumnDataCheckpointer::Checkpoint() {
 	if (!has_changes) {
 		// Nothing has undergone any changes, no need to checkpoint
 		// just move on to finalizing
+		if (checkpoint_info.GetPartialBlockManager().GetPartialBlockType() == PartialBlockType::APPEND_TO_TABLE) {
+			// an optimistic write: its blocks stay newly used until its commit
+			return;
+		}
 		// mark block ids as checkpointed
 		CheckpointBlockIdMarker marker(storage_manager.GetBlockManager());
 		for (idx_t i = 0; i < checkpoint_states.size(); i++) {

@@ -213,6 +213,40 @@ TEST_CASE("Test attaching the same database path from different databases in rea
 	}
 }
 
+TEST_CASE("Test renaming a read-only database attached from different databases", "[api]") {
+	DBInstanceCache instance_cache;
+	auto test_path = TestCreatePath("instance_cache_rename_readonly.db");
+	{
+		DuckDB db(test_path);
+		Connection con(db);
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE integers AS FROM (VALUES (1), (2), (3)) t(i)"));
+	}
+
+	DBConfig config;
+	auto db1 = instance_cache.GetOrCreateInstance(":memory:", config, false);
+	auto db2 = instance_cache.GetOrCreateInstance(":memory:", config, false);
+	Connection con1(*db1);
+	Connection con2(*db2);
+
+	auto read_only_attach = StringUtil::Format("ATTACH IF NOT EXISTS '%s' AS db_ref (READ_ONLY)", test_path);
+	REQUIRE_NO_FAIL(con1.Query(read_only_attach));
+	REQUIRE_NO_FAIL(con2.Query(read_only_attach));
+
+	// rename only in db1, then reattach under the old alias
+	REQUIRE_NO_FAIL(con1.Query("ALTER DATABASE db_ref SET ALIAS TO db_renamed"));
+	REQUIRE_NO_FAIL(con1.Query(read_only_attach));
+	auto result = con1.Query("SELECT count(*) FROM db_ref.integers");
+	REQUIRE(CHECK_COLUMN(result, 0, {3}));
+	result = con1.Query("SELECT count(*) FROM db_renamed.integers");
+	REQUIRE(CHECK_COLUMN(result, 0, {3}));
+
+	// db2 keeps its alias
+	REQUIRE_NO_FAIL(con2.Query(read_only_attach));
+	result = con2.Query("SELECT count(*) FROM db_ref.integers");
+	REQUIRE(CHECK_COLUMN(result, 0, {3}));
+	REQUIRE_FAIL(con2.Query("SELECT count(*) FROM db_renamed.integers"));
+}
+
 TEST_CASE("Test instance cache canonicalization", "[api][.]") {
 	LocalFileSystem fs;
 
@@ -222,7 +256,7 @@ TEST_CASE("Test instance cache canonicalization", "[api][.]") {
 	// base path
 	equivalent_paths.push_back(test_path);
 	// abs path
-	equivalent_paths.push_back(fs.JoinPath(fs.GetWorkingDirectory(), test_path));
+	equivalent_paths.push_back(fs.JoinPath(FileSystem::GetWorkingDirectory(), test_path));
 	// dot dot
 	auto dot_dot = TestCreatePath(fs.JoinPath("subdir", "..", "instance_cache_canonicalization.db"));
 	equivalent_paths.push_back(dot_dot);
@@ -267,7 +301,7 @@ TEST_CASE("Test database file path manager absolute path", "[api][.]") {
 	Connection con(db);
 
 	auto test_db = TestCreatePath("test_same_db_attach.db");
-	auto test_db_abs = fs.JoinPath(fs.GetWorkingDirectory(), test_db);
+	auto test_db_abs = fs.JoinPath(FileSystem::GetWorkingDirectory(), test_db);
 
 	// we can attach this once
 	REQUIRE_NO_FAIL(con.Query("ATTACH '" + test_db + "' AS db1"));
@@ -299,5 +333,291 @@ TEST_CASE("Test automatic DB instance caching", "[api][.]") {
 		Connection con2(*db2);
 		REQUIRE_NO_FAIL(con.Query("CREATE TABLE t(i INT)"));
 		REQUIRE_NO_FAIL(con2.Query("SELECT * FROM t"));
+	}
+}
+
+static void TestInstanceCacheLastHandle(idx_t reopen_iterations) {
+	DBInstanceCache instance_cache;
+	DBConfig config;
+	auto path = TestCreatePath("instance_cache_in_use.db");
+
+	SECTION("A connection keeps the database open") {
+		idx_t create_count = 0;
+		auto on_create = [&](DuckDB &) {
+			create_count++;
+		};
+		auto db = instance_cache.GetOrCreateInstance(path, config, true, on_create);
+		auto con = make_uniq<Connection>(*db);
+		REQUIRE_NO_FAIL(con->Query("CREATE TABLE t AS SELECT 42 AS i"));
+		weak_ptr<DatabaseInstance> instance = db->instance;
+		db.reset();
+		REQUIRE(instance_cache.GetInstance(path, config)->instance == instance.lock());
+
+		auto reopened = instance_cache.GetOrCreateInstance(path, config, true, on_create);
+		REQUIRE(reopened->instance == instance.lock());
+		REQUIRE(create_count == 1);
+		auto result = Connection(*reopened).Query("SELECT i FROM t");
+		REQUIRE(CHECK_COLUMN(result, 0, {42}));
+		result.reset();
+
+		// a different configuration is still refused, and the same one is still served
+		DBConfig read_only_config;
+		read_only_config.options.access_mode = AccessMode::READ_ONLY;
+		REQUIRE_THROWS(instance_cache.GetOrCreateInstance(path, read_only_config, true));
+		REQUIRE(instance_cache.GetOrCreateInstance(path, config, true)->instance == instance.lock());
+
+		// the instance closes once nothing holds it anymore
+		reopened.reset();
+		REQUIRE_NO_FAIL(con->Query("SELECT i FROM t"));
+		con.reset();
+		REQUIRE(instance.expired());
+	}
+	SECTION("An unfinished result keeps the database open") {
+		auto db = instance_cache.GetOrCreateInstance(path, config, true);
+		auto con = make_uniq<Connection>(*db);
+		auto result = con->Submit("SELECT * FROM range(100000)");
+		REQUIRE_NO_FAIL(*result);
+		weak_ptr<DatabaseInstance> instance = db->instance;
+		con.reset();
+		db.reset();
+		REQUIRE(!instance.expired());
+
+		auto reopened = instance_cache.GetOrCreateInstance(path, config, true);
+		REQUIRE(reopened->instance == instance.lock());
+		auto chunk = result->FetchRaw();
+		REQUIRE(chunk);
+		REQUIRE(chunk->size() > 0);
+		result.reset();
+	}
+	SECTION("A closed database is opened again") {
+		auto db = instance_cache.GetOrCreateInstance(path, config, true);
+		REQUIRE_NO_FAIL(Connection(*db).Query("CREATE TABLE t AS SELECT 42 AS i"));
+		weak_ptr<DatabaseInstance> instance = db->instance;
+		db.reset();
+		REQUIRE(instance.expired());
+		auto reopened = instance_cache.GetOrCreateInstance(path, config, true);
+		auto result = Connection(*reopened).Query("SELECT i FROM t");
+		REQUIRE(CHECK_COLUMN(result, 0, {42}));
+	}
+	SECTION("A reopen races with closing the last connection") {
+		for (idx_t i = 0; i < reopen_iterations; i++) {
+			auto db = instance_cache.GetOrCreateInstance(path, config, true);
+			auto con = make_uniq<Connection>(*db);
+			db.reset();
+			shared_ptr<DuckDB> reopened;
+			std::exception_ptr reopen_error;
+			std::thread reopener([&]() {
+				try {
+					DBConfig reopen_config;
+					reopened = instance_cache.GetOrCreateInstance(path, reopen_config, true);
+				} catch (...) {
+					reopen_error = std::current_exception();
+				}
+			});
+			con.reset();
+			reopener.join();
+			if (reopen_error) {
+				std::rethrow_exception(reopen_error);
+			}
+			REQUIRE_NO_FAIL(Connection(*reopened).Query("SELECT 42"));
+		}
+	}
+	TestDeleteFile(path);
+}
+
+TEST_CASE("Test that a reset option compares as never set in the instance cache", "[api]") {
+	DBInstanceCache instance_cache;
+	auto path = TestCreatePath("instance_cache_reset_option.db");
+	auto &threads_option = *DBConfig::GetOptionByName("threads");
+
+	SECTION("A config that reset an option differs from one that sets it") {
+		DBConfig first;
+		first.SetOptionByName("threads", Value::BIGINT(3));
+		DBConfig second;
+		second.SetOptionByName("threads", Value::BIGINT(3));
+		second.ResetOption(nullptr, threads_option);
+
+		auto db = instance_cache.GetOrCreateInstance(path, first, true);
+		REQUIRE_THROWS_WITH(instance_cache.GetOrCreateInstance(path, second, true),
+		                    Catch::Matchers::Contains("different configuration than existing connections"));
+	}
+	SECTION("A config that reset an option shares the database of one that never set it") {
+		DBConfig first;
+		DBConfig second;
+		second.SetOptionByName("threads", Value::BIGINT(3));
+		second.ResetOption(nullptr, threads_option);
+
+		auto db = instance_cache.GetOrCreateInstance(path, first, true);
+		auto shared_db = instance_cache.GetOrCreateInstance(path, second, true);
+		REQUIRE(shared_db->instance == db->instance);
+	}
+	SECTION("An option set through its alias is reset as well") {
+		DBConfig first;
+		DBConfig second;
+		second.SetOptionByName("worker_threads", Value::BIGINT(3));
+		second.ResetOption(nullptr, threads_option);
+
+		auto db = instance_cache.GetOrCreateInstance(path, first, true);
+		auto shared_db = instance_cache.GetOrCreateInstance(path, second, true);
+		REQUIRE(shared_db->instance == db->instance);
+	}
+	SECTION("Another option that was set stays set") {
+		DBConfig first;
+		DBConfig second;
+		second.SetOptionByName("threads", Value::BIGINT(3));
+		second.SetOptionByName("max_memory", Value("1GB"));
+		second.ResetOption(nullptr, threads_option);
+
+		auto db = instance_cache.GetOrCreateInstance(path, first, true);
+		REQUIRE_THROWS_WITH(instance_cache.GetOrCreateInstance(path, second, true),
+		                    Catch::Matchers::Contains("different configuration than existing connections"));
+	}
+	SECTION("A reset that is refused leaves the option set") {
+		DBConfig first;
+		first.SetOptionByName("enable_external_access", Value(false));
+		DBConfig second;
+		second.SetOptionByName("temp_directory", Value(TestCreatePath("instance_cache_reset_option_tmp")));
+		second.SetOptionByName("enable_external_access", Value(false));
+		REQUIRE_THROWS_WITH(second.ResetOption(nullptr, *DBConfig::GetOptionByName("temp_directory")),
+		                    Catch::Matchers::Contains("has been disabled by configuration"));
+
+		auto db = instance_cache.GetOrCreateInstance(path, first, true);
+		REQUIRE_THROWS_WITH(instance_cache.GetOrCreateInstance(path, second, true),
+		                    Catch::Matchers::Contains("different configuration than existing connections"));
+	}
+	SECTION("An extension option with the name of a built-in option leaves the built-in option set") {
+		DBConfig first;
+		DBConfig second;
+		second.SetOptionByName("threads", Value::BIGINT(3));
+		second.AddExtensionOption("threads", "an option named like a built-in one", LogicalType::BIGINT,
+		                          Value::BIGINT(1));
+		ExtensionOption extension_option;
+		REQUIRE(second.TryGetExtensionOption("threads", extension_option));
+		second.ResetOption(extension_option);
+
+		auto db = instance_cache.GetOrCreateInstance(path, first, true);
+		REQUIRE_THROWS_WITH(instance_cache.GetOrCreateInstance(path, second, true),
+		                    Catch::Matchers::Contains("different configuration than existing connections"));
+	}
+	SECTION("An extension option that was reset compares as never set") {
+		DBConfig first;
+		DBConfig second;
+		second.AddExtensionOption("reset_test_option", "an option to reset", LogicalType::INTEGER, Value::INTEGER(1));
+		second.SetOptionByName("reset_test_option", Value::INTEGER(5));
+		ExtensionOption extension_option;
+		REQUIRE(second.TryGetExtensionOption("reset_test_option", extension_option));
+		second.ResetOption(extension_option);
+
+		auto db = instance_cache.GetOrCreateInstance(path, first, true);
+		auto shared_db = instance_cache.GetOrCreateInstance(path, second, true);
+		REQUIRE(shared_db->instance == db->instance);
+	}
+	TestDeleteFile(path);
+}
+
+TEST_CASE("Test the instance cache hands out a database that is still open after its last handle", "[api]") {
+	TestInstanceCacheLastHandle(2);
+}
+
+TEST_CASE("Stress the instance cache reopening while its last handle closes", "[api][.]") {
+	TestInstanceCacheLastHandle(50);
+}
+
+struct SlowShutdownCatalog : public DuckCatalog {
+	explicit SlowShutdownCatalog(AttachedDatabase &db) : DuckCatalog(db) {
+	}
+	~SlowShutdownCatalog() override {
+		std::this_thread::sleep_for(std::chrono::milliseconds(100));
+	}
+};
+
+struct SlowShutdownStorageExtension : StorageExtension {
+	SlowShutdownStorageExtension() {
+		attach = [](optional_ptr<StorageExtensionInfo>, ClientContext &, AttachedDatabase &db, const string &,
+		            AttachInfo &, AttachOptions &) -> unique_ptr<Catalog> {
+			return make_uniq_base<Catalog, SlowShutdownCatalog>(db);
+		};
+		create_transaction_manager = [](optional_ptr<StorageExtensionInfo>, AttachedDatabase &db,
+		                                Catalog &) -> unique_ptr<TransactionManager> {
+			return make_uniq<DuckTransactionManager>(db);
+		};
+	}
+};
+
+TEST_CASE("Test reopening a database from several threads while it shuts down", "[api][.]") {
+	DBInstanceCache instance_cache;
+	const string path = "slow_shutdown::memory:";
+	constexpr idx_t REOPENER_COUNT = 4;
+	for (idx_t i = 0; i < 20; i++) {
+		DBConfig config;
+		StorageExtension::Register(config, "slow_shutdown", make_shared_ptr<SlowShutdownStorageExtension>());
+		auto db = instance_cache.GetOrCreateInstance(path, config, true);
+		weak_ptr<DatabaseInstance> instance = db->instance;
+
+		// the slow catalog gives the reopeners time to look up the entry during shutdown
+		vector<shared_ptr<DuckDB>> reopened(REOPENER_COUNT);
+		vector<std::exception_ptr> reopen_errors(REOPENER_COUNT);
+		vector<std::thread> reopeners;
+		for (idx_t reopener_idx = 0; reopener_idx < REOPENER_COUNT; reopener_idx++) {
+			reopeners.emplace_back([&, reopener_idx]() {
+				try {
+					while (!instance.expired()) {
+					}
+					DBConfig reopen_config;
+					StorageExtension::Register(reopen_config, "slow_shutdown",
+					                           make_shared_ptr<SlowShutdownStorageExtension>());
+					reopened[reopener_idx] = instance_cache.GetOrCreateInstance(path, reopen_config, true);
+				} catch (...) {
+					reopen_errors[reopener_idx] = std::current_exception();
+				}
+			});
+		}
+		db.reset();
+		for (auto &reopener : reopeners) {
+			reopener.join();
+		}
+		for (auto &reopen_error : reopen_errors) {
+			if (reopen_error) {
+				std::rethrow_exception(reopen_error);
+			}
+		}
+		// they all share the one new instance
+		for (auto &reopened_db : reopened) {
+			REQUIRE(reopened_db->instance == reopened[0]->instance);
+		}
+	}
+}
+
+class ProbeFileSystem : public BaseFileSystem {
+public:
+	explicit ProbeFileSystem(vector<string> &opened_paths) : opened_paths(opened_paths) {
+	}
+
+	string GetName() const override {
+		return "ProbeFileSystem";
+	}
+	bool CanHandleFile(const string &path) override {
+		return StringUtil::StartsWith(path, "probe://");
+	}
+	unique_ptr<FileHandle> OpenFile(Context &context, const string &path, FileOpenFlags flags) override {
+		opened_paths.push_back(path);
+		throw IOException("ProbeFileSystem does not open files");
+	}
+
+private:
+	vector<string> &opened_paths;
+};
+
+TEST_CASE("Test the instance cache keeps the paths of a non-local file system", "[api]") {
+	for (string path : {"probe://bucket/a//b.duckdb", "probe://bucket/x/../y.duckdb"}) {
+		vector<string> opened_paths;
+		DBInstanceCache instance_cache;
+		DBConfig config;
+		config.file_system->RegisterSubSystem(make_uniq<ProbeFileSystem>(opened_paths));
+		REQUIRE_THROWS(instance_cache.GetOrCreateInstance(path, config, true));
+		REQUIRE(!opened_paths.empty());
+		for (auto &opened_path : opened_paths) {
+			REQUIRE(opened_path == path);
+		}
 	}
 }

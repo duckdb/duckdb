@@ -2,6 +2,7 @@
 #include "duckdb/main/capi/capi_function_signature.hpp"
 #include "duckdb/common/type_visitor.hpp"
 #include "duckdb/common/types.hpp"
+#include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/main/capi/capi_internal.hpp"
 #include "duckdb/main/capi/capi_internal_table.hpp"
@@ -160,6 +161,9 @@ unique_ptr<NodeStatistics> CTableFunctionCardinality(ClientContext &context, con
 }
 
 void CTableFunction(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
+	for (auto &vector : output.data) {
+		PrepareCAPIVector(vector);
+	}
 	auto &bind_data = data_p.bind_data->Cast<CTableBindData>();
 	auto &global_data = data_p.global_state->Cast<CTableGlobalInitData>();
 	auto &local_data = data_p.local_state->Cast<CTableLocalInitData>();
@@ -167,6 +171,9 @@ void CTableFunction(ClientContext &context, TableFunctionInput &data_p, DataChun
 	bind_data.info.function(ToCTableFunctionInfo(function_info), reinterpret_cast<duckdb_data_chunk>(&output));
 	if (!function_info.success) {
 		throw InvalidInputException(function_info.error);
+	}
+	for (auto &column : output.data) {
+		FlatVector::DropAllValidMasks(column);
 	}
 }
 
@@ -183,6 +190,8 @@ duckdb_table_function duckdb_create_table_function() {
 	                                          duckdb::CTableFunctionInit, duckdb::CTableFunctionLocalInit);
 	function->function_info = duckdb::make_shared_ptr<duckdb::CTableFunctionInfo>();
 	function->cardinality = duckdb::CTableFunctionCardinality;
+	// a function registered through the legacy C API makes no stability promise
+	function->stability = duckdb::FunctionStability::VOLATILE;
 	return reinterpret_cast<duckdb_table_function>(function);
 }
 

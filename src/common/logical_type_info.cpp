@@ -6,6 +6,7 @@
 #include "duckdb/common/serializer/serializer.hpp"
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
 #include "duckdb/common/string_map_set.hpp"
+#include "duckdb/parser/expression/cast_expression.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/expression/type_expression.hpp"
 
@@ -130,13 +131,34 @@ bool LogicalTypeInfo::EqualsInternal(const LogicalTypeInfo *other_p) const {
 	return true;
 }
 
+//! Hashes are combined in order, so that a type does not hash like the types it is made of
+static hash_t CombineOrdered(hash_t hash, hash_t next) {
+	return duckdb::Hash<uint64_t>(hash ^ next);
+}
+
+hash_t LogicalTypeInfo::ComputeHash() const {
+	auto result = duckdb::Hash<uint8_t>(static_cast<uint8_t>(id));
+	if (!alias.empty()) {
+		result = CombineOrdered(result, duckdb::Hash(alias.c_str(), alias.size()));
+	}
+	if (!HasNoEqualityParameters(type)) {
+		result = CombineOrdered(result, duckdb::Hash<uint8_t>(static_cast<uint8_t>(type)));
+		result = CombineOrdered(result, HashInternal());
+	}
+	return result;
+}
+
+hash_t LogicalTypeInfo::HashInternal() const {
+	return 0;
+}
+
 //===--------------------------------------------------------------------===//
 // Decimal Type Info
 //===--------------------------------------------------------------------===//
 DecimalTypeInfo::DecimalTypeInfo() : LogicalTypeInfo(LogicalTypeInfoType::DECIMAL_TYPE_INFO) {
 }
 
-DecimalTypeInfo::DecimalTypeInfo(uint8_t width_p, uint8_t scale_p)
+DecimalTypeInfo::DecimalTypeInfo(uint32_t width_p, uint32_t scale_p)
     : LogicalTypeInfo(LogicalTypeInfoType::DECIMAL_TYPE_INFO), width(width_p), scale(scale_p) {
 	D_ASSERT(width_p >= scale_p);
 }
@@ -144,6 +166,10 @@ DecimalTypeInfo::DecimalTypeInfo(uint8_t width_p, uint8_t scale_p)
 bool DecimalTypeInfo::EqualsInternal(const LogicalTypeInfo *other_p) const {
 	auto &other = other_p->Cast<DecimalTypeInfo>();
 	return width == other.width && scale == other.scale;
+}
+
+hash_t DecimalTypeInfo::HashInternal() const {
+	return CombineOrdered(duckdb::Hash<uint32_t>(width), duckdb::Hash<uint32_t>(scale));
 }
 
 unique_ptr<LogicalTypeInfo> DecimalTypeInfo::Copy() const {
@@ -184,6 +210,10 @@ bool ListTypeInfo::EqualsInternal(const LogicalTypeInfo *other_p) const {
 	return child_type == other.child_type;
 }
 
+hash_t ListTypeInfo::HashInternal() const {
+	return child_type.Hash();
+}
+
 unique_ptr<LogicalTypeInfo> ListTypeInfo::Copy() const {
 	return make_uniq<ListTypeInfo>(*this);
 }
@@ -201,6 +231,15 @@ StructTypeInfo::StructTypeInfo(child_list_t<LogicalType> child_types_p)
 bool StructTypeInfo::EqualsInternal(const LogicalTypeInfo *other_p) const {
 	auto &other = other_p->Cast<StructTypeInfo>();
 	return child_types == other.child_types;
+}
+
+hash_t StructTypeInfo::HashInternal() const {
+	auto result = duckdb::Hash<uint64_t>(child_types.size());
+	for (auto &child : child_types) {
+		result = CombineOrdered(result, child.first.Hash());
+		result = CombineOrdered(result, child.second.Hash());
+	}
+	return result;
 }
 
 unique_ptr<LogicalTypeInfo> StructTypeInfo::Copy() const {
@@ -226,9 +265,9 @@ void UnboundTypeInfo::Serialize(Serializer &serializer) const {
 	}
 
 	auto &type_expr = expr->Cast<TypeExpression>();
-	serializer.WritePropertyWithDefault<string>(200, "name", type_expr.GetTypeName().GetIdentifierName());
-	serializer.WritePropertyWithDefault<string>(201, "catalog", type_expr.GetCatalog().GetIdentifierName());
-	serializer.WritePropertyWithDefault<string>(202, "schema", type_expr.GetSchema().GetIdentifierName());
+	serializer.WritePropertyWithDefault<Identifier>(200, "name", type_expr.GetTypeName());
+	serializer.WritePropertyWithDefault<Identifier>(201, "catalog", type_expr.GetCatalog());
+	serializer.WritePropertyWithDefault<Identifier>(202, "schema", type_expr.GetSchema());
 
 	// Try to write the user type mods too
 	vector<Value> user_type_mods;
@@ -244,6 +283,28 @@ void UnboundTypeInfo::Serialize(Serializer &serializer) const {
 	}
 
 	serializer.WritePropertyWithDefault<vector<Value>>(203, "user_type_modifiers", user_type_mods);
+}
+
+// v1.x stores type parameters as typed values: the size of FLOAT[3] is a BIGINT, which reads back as
+// CAST(3 AS BIGINT). The width of an integer parameter does not matter, so keep the literal, as the parser produces it.
+static void UnwrapIntegerParameterCasts(ParsedExpression &expr) {
+	if (expr.GetExpressionClass() != ExpressionClass::TYPE) {
+		return;
+	}
+	for (auto &param : expr.Cast<TypeExpression>().GetChildren()) {
+		if (param->GetExpressionClass() == ExpressionClass::CAST) {
+			auto &cast = param->Cast<CastExpression>();
+			auto &child = cast.Child();
+			if (child.GetExpressionClass() == ExpressionClass::CONSTANT &&
+			    child.Cast<ConstantExpression>().GetLiteral().kind == LiteralKind::INTEGER &&
+			    UnboundType::TryDefaultBind(cast.TargetType()).IsIntegral()) {
+				auto alias = param->GetAlias();
+				param = std::move(cast.ChildMutable());
+				param->SetAlias(std::move(alias));
+			}
+		}
+		UnwrapIntegerParameterCasts(*param);
+	}
 }
 
 unique_ptr<LogicalTypeInfo> UnboundTypeInfo::Deserialize(Deserializer &deserializer) {
@@ -269,6 +330,7 @@ unique_ptr<LogicalTypeInfo> UnboundTypeInfo::Deserialize(Deserializer &deseriali
 		result->expr = make_uniq<TypeExpression>(
 		    QualifiedName(Identifier(catalog), Identifier(schema), Identifier(name)), std::move(user_type_mods));
 	}
+	UnwrapIntegerParameterCasts(*result->expr);
 
 	return std::move(result);
 }
@@ -302,6 +364,20 @@ PhysicalType EnumTypeInfo::DictType(idx_t size) {
 	} else {
 		throw InternalException("Enum size must be lower than " + std::to_string(NumericLimits<uint32_t>::Maximum()));
 	}
+}
+
+void EnumTypeInfo::ThrowDuplicateValue(const string_t &value) {
+	throw InvalidInputException("Attempted to create ENUM type with duplicate value %s", value.GetString());
+}
+
+void EnumTypeInfo::ThrowCorruptedIndex(idx_t index, idx_t size) {
+	throw SerializationException("Corrupted enum: string value index %llu exceeds enum size %u", index,
+	                             UnsafeNumericCast<uint32_t>(size));
+}
+
+void EnumTypeInfo::ThrowCorruptedCount(idx_t size, idx_t read_count) {
+	throw SerializationException("Corrupted enum: expected %u values, but found %llu",
+	                             UnsafeNumericCast<uint32_t>(size), read_count);
 }
 
 EnumTypeInfo::EnumTypeInfo(const Vector &values_insert_order_p, idx_t dict_size_p)
@@ -409,6 +485,10 @@ bool EnumTypeInfo::EqualsInternal(const LogicalTypeInfo *other_p) const {
 	return true;
 }
 
+hash_t EnumTypeInfo::HashInternal() const {
+	return duckdb::Hash<uint64_t>(dict_size);
+}
+
 void EnumTypeInfo::Serialize(Serializer &serializer) const {
 	LogicalTypeInfo::Serialize(serializer);
 
@@ -437,6 +517,10 @@ ArrayTypeInfo::ArrayTypeInfo(LogicalType child_type_p, uint32_t size_p)
 bool ArrayTypeInfo::EqualsInternal(const LogicalTypeInfo *other_p) const {
 	auto &other = other_p->Cast<ArrayTypeInfo>();
 	return child_type == other.child_type && size == other.size;
+}
+
+hash_t ArrayTypeInfo::HashInternal() const {
+	return CombineOrdered(child_type.Hash(), duckdb::Hash<uint32_t>(size));
 }
 
 unique_ptr<LogicalTypeInfo> ArrayTypeInfo::Copy() const {

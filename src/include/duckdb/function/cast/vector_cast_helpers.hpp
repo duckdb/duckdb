@@ -34,8 +34,8 @@ struct VectorTryCastOperator {
 		if (DUCKDB_LIKELY(OP::template Operation<INPUT_TYPE, RESULT_TYPE>(input, output))) {
 			return output;
 		}
-		return HandleVectorCastError::Operation<RESULT_TYPE>(CastExceptionText<INPUT_TYPE, RESULT_TYPE>(input), mask,
-		                                                     idx, data);
+		return HandleVectorCastError::OperationLazy<RESULT_TYPE>(
+		    mask, idx, data, [&]() { return CastExceptionText<INPUT_TYPE, RESULT_TYPE>(input); });
 	}
 };
 
@@ -47,8 +47,8 @@ struct VectorTryCastStrictOperator {
 		if (DUCKDB_LIKELY(OP::template Operation<INPUT_TYPE, RESULT_TYPE>(input, output, data.parameters.strict))) {
 			return output;
 		}
-		return HandleVectorCastError::Operation<RESULT_TYPE>(CastExceptionText<INPUT_TYPE, RESULT_TYPE>(input), mask,
-		                                                     idx, data);
+		return HandleVectorCastError::OperationLazy<RESULT_TYPE>(
+		    mask, idx, data, [&]() { return CastExceptionText<INPUT_TYPE, RESULT_TYPE>(input); });
 	}
 };
 
@@ -60,10 +60,9 @@ struct VectorTryCastErrorOperator {
 		if (DUCKDB_LIKELY(OP::template Operation<INPUT_TYPE, RESULT_TYPE>(input, output, data.parameters))) {
 			return output;
 		}
-		bool has_error = data.parameters.error_message && !data.parameters.error_message->empty();
-		return HandleVectorCastError::Operation<RESULT_TYPE>(
-		    has_error ? *data.parameters.error_message : CastExceptionText<INPUT_TYPE, RESULT_TYPE>(input), mask, idx,
-		    data);
+		// the operation may have recorded its own message, in which case the generic one is not built
+		return HandleVectorCastError::OperationLazy<RESULT_TYPE>(
+		    mask, idx, data, [&]() { return CastExceptionText<INPUT_TYPE, RESULT_TYPE>(input); });
 	}
 };
 
@@ -76,19 +75,19 @@ struct VectorTryCastStringOperator {
 		        OP::template Operation<INPUT_TYPE, RESULT_TYPE>(input, output, data.result, data.parameters))) {
 			return output;
 		}
-		return HandleVectorCastError::Operation<RESULT_TYPE>(
-		    CastExceptionText<INPUT_TYPE>(input, data.result.GetType()), mask, idx, data);
+		return HandleVectorCastError::OperationLazy<RESULT_TYPE>(
+		    mask, idx, data, [&]() { return CastExceptionText<INPUT_TYPE>(input, data.result.GetType()); });
 	}
 };
 
 struct VectorDecimalCastData {
-	VectorDecimalCastData(Vector &result, CastParameters &parameters, uint8_t width_p, uint8_t scale_p)
+	VectorDecimalCastData(Vector &result, CastParameters &parameters, uint32_t width_p, uint32_t scale_p)
 	    : vector_cast_data(result, parameters), width(width_p), scale(scale_p) {
 	}
 
 	VectorTryCastData vector_cast_data;
-	uint8_t width;
-	uint8_t scale;
+	uint32_t width;
+	uint32_t scale;
 };
 
 template <class OP>
@@ -96,10 +95,12 @@ struct VectorDecimalCastOperator {
 	template <class INPUT_TYPE, class RESULT_TYPE>
 	static RESULT_TYPE Operation(INPUT_TYPE input, ValidityMask &mask, idx_t idx, VectorDecimalCastData &data) {
 		RESULT_TYPE result_value;
-		if (!OP::template Operation<INPUT_TYPE, RESULT_TYPE>(input, result_value, data.vector_cast_data.parameters,
-		                                                     data.width, data.scale)) {
-			return HandleVectorCastError::Operation<RESULT_TYPE>("Failed to cast decimal value", mask, idx,
-			                                                     data.vector_cast_data);
+		if (!VectorDecimalCast::Operation<OP, INPUT_TYPE, RESULT_TYPE>(
+		        input, result_value, data.vector_cast_data.result, data.vector_cast_data.parameters, data.width,
+		        data.scale)) {
+			// the operation may have recorded its own message, in which case the generic one is not built
+			return HandleVectorCastError::OperationLazy<RESULT_TYPE>(
+			    mask, idx, data.vector_cast_data, []() { return string("Failed to cast decimal value"); });
 		}
 		return result_value;
 	}
@@ -149,7 +150,7 @@ struct VectorCastHelpers {
 
 	template <class SRC, class T, class OP>
 	static bool TemplatedDecimalCast(Vector &source, Vector &result, idx_t count, CastParameters &parameters,
-	                                 uint8_t width, uint8_t scale) {
+	                                 uint32_t width, uint32_t scale) {
 		VectorDecimalCastData input(result, parameters, width, scale);
 		UnaryExecutor::GenericExecute<SRC, T, VectorDecimalCastOperator<OP>>(source, result, count, input,
 		                                                                     parameters.error_message);
@@ -171,8 +172,10 @@ struct VectorCastHelpers {
 		case PhysicalType::INT128:
 			return TemplatedDecimalCast<T, hugeint_t, TryCastToDecimal>(source, result, count, parameters, width,
 			                                                            scale);
+		case PhysicalType::VARCHAR:
+			return TemplatedDecimalCast<T, bignum_t, TryCastToDecimal>(source, result, count, parameters, width, scale);
 		default:
-			throw InternalException("Unimplemented internal type for decimal");
+			InternalException::Throw("Unimplemented internal type for decimal");
 		}
 	}
 

@@ -1,0 +1,81 @@
+# name: test/sql/storage/read_duckdb/read_duckdb_count_star.test
+# description: read_duckdb scans that project no columns, such as count(*)
+# group: [read_duckdb]
+
+statement ok
+ATTACH '{TEST_DIR}/read_duckdb_count_star.db' AS src
+
+statement ok
+CREATE TABLE src.t(i INTEGER)
+
+statement ok
+INSERT INTO src.t VALUES (1), (2)
+
+statement ok
+DETACH src
+
+# count(*) projects no columns
+query I
+SELECT count(*) FROM read_duckdb('{TEST_DIR}/read_duckdb_count_star.db')
+----
+2
+
+# count(*) with a filter that is pushed into the scan
+query I
+SELECT count(*) FROM read_duckdb('{TEST_DIR}/read_duckdb_count_star.db') WHERE i > 1
+----
+1
+
+# count(*) with a filter that is not pushed into the scan
+query I
+SELECT count(*) FROM read_duckdb('{TEST_DIR}/read_duckdb_count_star.db') WHERE i + i > 2
+----
+1
+
+# a normal projection
+query I
+SELECT i FROM read_duckdb('{TEST_DIR}/read_duckdb_count_star.db') ORDER BY i
+----
+1
+2
+
+# a projection-less scan that is not an aggregate
+query I
+SELECT 42 FROM read_duckdb('{TEST_DIR}/read_duckdb_count_star.db')
+----
+42
+42
+
+# a larger table that spans multiple vectors, with deleted rows
+statement ok
+ATTACH '{TEST_DIR}/read_duckdb_count_star_big.db' AS src
+
+statement ok
+CREATE TABLE src.t AS SELECT i::INTEGER AS i FROM range(10000) r(i)
+
+statement ok
+DELETE FROM src.t WHERE i % 3 = 0
+
+statement ok
+DETACH src
+
+# the zero-column scan must count only the visible rows
+query I
+SELECT count(*) FROM read_duckdb('{TEST_DIR}/read_duckdb_count_star_big.db')
+----
+6666
+
+query I
+SELECT count(*) FROM read_duckdb('{TEST_DIR}/read_duckdb_count_star_big.db') WHERE i >= 5000
+----
+3333
+
+query I
+SELECT count(*) FROM read_duckdb(['{TEST_DIR}/read_duckdb_count_star.db', '{TEST_DIR}/read_duckdb_count_star_big.db'], table_name='t')
+----
+6668
+
+query II
+SELECT min(i), max(i) FROM read_duckdb('{TEST_DIR}/read_duckdb_count_star_big.db')
+----
+1	9998

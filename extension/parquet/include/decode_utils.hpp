@@ -19,9 +19,9 @@ class ParquetDecodeUtils {
 	// Bitpacking
 	//===--------------------------------------------------------------------===//
 private:
-	static const uint64_t BITPACK_MASKS[];
-	static const uint64_t BITPACK_MASKS_SIZE;
-	static const uint8_t BITPACK_DLEN;
+	static constexpr uint8_t BITPACK_DLEN = 8;
+	static constexpr uint64_t BITPACK_MASKS_SIZE = sizeof(uint64_t) * BITPACK_DLEN + 1;
+	static const uint64_t BITPACK_MASKS[BITPACK_MASKS_SIZE];
 
 	static void CheckWidth(const uint8_t width) {
 		if (width >= BITPACK_MASKS_SIZE) {
@@ -42,7 +42,8 @@ public:
 			                  width, sizeof(T) * BITPACK_DLEN);
 		}
 		const auto mask = BITPACK_MASKS[width];
-		src.available(count * width / BITPACK_DLEN); // check if buffer has enough space available once
+		// check once that every byte touched from the current bit position is available
+		src.Available((bitpack_pos + count * width + BITPACK_DLEN - 1) / BITPACK_DLEN);
 		if (bitpack_pos == 0 && count >= BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE) {
 			idx_t remainder = count % BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE;
 			idx_t aligned_count = count - remainder;
@@ -51,13 +52,13 @@ public:
 			count = remainder;
 		}
 		for (idx_t i = 0; i < count; i++) {
-			auto val = (src.unsafe_get<uint8_t>() >> bitpack_pos) & mask;
+			auto val = (src.UnsafeGet<uint8_t>() >> bitpack_pos) & mask;
 			bitpack_pos += width;
 			while (bitpack_pos > BITPACK_DLEN) {
-				src.unsafe_inc(1);
-				val |= (static_cast<T>(src.unsafe_get<uint8_t>())
-				        << static_cast<T>(BITPACK_DLEN - (bitpack_pos - width))) &
-				       mask;
+				src.UnsafeInc(1);
+				val |=
+				    (static_cast<T>(src.UnsafeGet<uint8_t>()) << static_cast<T>(BITPACK_DLEN - (bitpack_pos - width))) &
+				    mask;
 				bitpack_pos -= BITPACK_DLEN;
 			}
 			dst[i] = val;
@@ -66,7 +67,8 @@ public:
 
 	static void Skip(ByteBuffer &src, bitpacking_width_t &bitpack_pos, idx_t count, const bitpacking_width_t width) {
 		CheckWidth(width);
-		src.available(count * width / BITPACK_DLEN); // check if buffer has enough space available once
+		// check once that every byte touched from the current bit position is available
+		src.Available((bitpack_pos + count * width + BITPACK_DLEN - 1) / BITPACK_DLEN);
 		if (bitpack_pos == 0 && count >= BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE) {
 			idx_t remainder = count % BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE;
 			idx_t aligned_count = count - remainder;
@@ -78,7 +80,7 @@ public:
 			bitpack_pos = UnsafeNumericCast<bitpacking_width_t>(total_bits);
 		} else {
 			const idx_t bytes_to_advance = (total_bits - 1) / BITPACK_DLEN;
-			src.unsafe_inc(bytes_to_advance);
+			src.UnsafeInc(bytes_to_advance);
 			bitpack_pos = UnsafeNumericCast<bitpacking_width_t>(total_bits - bytes_to_advance * BITPACK_DLEN);
 		}
 	}
@@ -99,28 +101,8 @@ public:
 			                  width, sizeof(T) * BITPACK_DLEN);
 		}
 
-		if (cast_pointer_to_uint64(src.ptr) % sizeof(T) == 0) {
-			// Fast path: aligned
-			BitpackingPrimitives::UnPackBuffer<T>(data_ptr_cast(dst), src.ptr, count, width);
-			src.unsafe_inc(count * width / BITPACK_DLEN);
-			return;
-		}
-
-		for (idx_t i = 0; i < count; i += BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE) {
-			const auto next_read = BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE * width / BITPACK_DLEN;
-
-			// Buffer for alignment
-			T aligned_data[BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE];
-
-			// Copy over to aligned buffer
-			memcpy(aligned_data, src.ptr, next_read);
-
-			// Unpack
-			BitpackingPrimitives::UnPackBlock<T>(data_ptr_cast(dst), data_ptr_cast(aligned_data), width, true);
-
-			src.unsafe_inc(next_read);
-			dst += BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE;
-		}
+		BitpackingPrimitives::UnPackBuffer<T>(data_ptr_cast(dst), src.GetCurrentLoc(), count, width);
+		src.UnsafeInc(count * width / BITPACK_DLEN);
 	}
 
 	template <class T>
@@ -131,7 +113,7 @@ public:
 			                            BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE);
 		}
 		const auto read_size = count * width / BITPACK_DLEN;
-		src.available(read_size); // check if buffer has enough space available once
+		src.Available(read_size); // check if buffer has enough space available once
 		BitUnpackAlignedInternal(src, dst, count, width);
 	}
 
@@ -142,7 +124,7 @@ public:
 			                            BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE);
 		}
 		const auto read_size = count * width / BITPACK_DLEN;
-		src.inc(read_size);
+		src.Inc(read_size);
 	}
 
 	//===--------------------------------------------------------------------===//
@@ -213,9 +195,9 @@ public:
 		while (true) {
 			uint8_t byte;
 			if (CHECKED) {
-				byte = buf.read<uint8_t>();
+				byte = buf.Read<uint8_t>();
 			} else {
-				byte = buf.unsafe_read<uint8_t>();
+				byte = buf.UnsafeRead<uint8_t>();
 			}
 			result |= T(byte & 127) << shift;
 			if ((byte & 128) == 0) {

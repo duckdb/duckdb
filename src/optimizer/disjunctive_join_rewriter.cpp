@@ -246,8 +246,8 @@ unique_ptr<LogicalOperator> DisjunctiveJoinRewriter::BuildSemiJoin(const CTEInfo
 		mark_join->AddChild(std::move(build_scan));
 
 		current = std::move(mark_join);
-		marker_refs.push_back(
-		    CreateColRef(ColumnBinding(mark_tbl, ProjectionIndex(0)), LogicalType::BOOLEAN, "mark_" + to_string(i)));
+		marker_refs.push_back(CreateColRef(ColumnBinding(mark_tbl, ProjectionIndex(0)), LogicalType::BOOLEAN,
+		                                   Identifier("mark_" + to_string(i))));
 	}
 
 	auto filter = make_uniq<LogicalFilter>();
@@ -280,12 +280,11 @@ unique_ptr<LogicalOperator> DisjunctiveJoinRewriter::CreateBranchJoin(const CTEI
 		vector<unique_ptr<Expression>> exclusions;
 		if (previous.GetComparisonType() == ExpressionType::COMPARE_EQUAL) {
 			// Preserve UNKNOWN, with separate NULL checks that statistics can simplify.
-			auto left_null = make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_IS_NULL, LogicalType::BOOLEAN);
-			left_null->GetChildrenMutable().push_back(previous.GetLHS().Copy());
+			auto left_null = make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_IS_NULL, LogicalType::BOOLEAN,
+			                                                    previous.GetLHS().Copy());
 			exclusions.push_back(std::move(left_null));
-			auto right_null =
-			    make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_IS_NULL, LogicalType::BOOLEAN);
-			right_null->GetChildrenMutable().push_back(previous.GetRHS().Copy());
+			auto right_null = make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_IS_NULL, LogicalType::BOOLEAN,
+			                                                     previous.GetRHS().Copy());
 			exclusions.push_back(std::move(right_null));
 		}
 		exclusions.push_back(BoundComparisonExpression::Create(NegateComparisonExpression(previous.GetComparisonType()),
@@ -434,8 +433,8 @@ unique_ptr<LogicalOperator> DisjunctiveJoinRewriter::CreateProjection(unique_ptr
 }
 
 unique_ptr<Expression> DisjunctiveJoinRewriter::CreateColRef(ColumnBinding binding, const LogicalType &type,
-                                                             const string &alias) {
-	return make_uniq<BoundColumnRefExpression>(Identifier(alias), type, binding);
+                                                             Identifier alias) {
+	return make_uniq<BoundColumnRefExpression>(std::move(alias), type, binding);
 }
 
 unique_ptr<Expression> DisjunctiveJoinRewriter::CreateNullExpr(const LogicalType &type) {

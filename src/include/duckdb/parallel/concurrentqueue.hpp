@@ -9,7 +9,11 @@
 #pragma once
 
 #ifndef DUCKDB_NO_THREADS
+#include "duckdb/common/no_destructor.hpp"
+// vendored code with statics we do not control
+DUCKDB_ALLOW_STATIC_LIFETIME_BEGIN
 #include "concurrentqueue.h"
+DUCKDB_ALLOW_STATIC_LIFETIME_END
 #else
 
 #include <cstddef>
@@ -83,6 +87,10 @@ public:
 		item = std::move(q.front());
 		q.pop();
 		return true;
+	}
+	//! The single-threaded queue has no separate producer queues.
+	bool try_dequeue_from_producer(ProducerToken const &, T &) {
+		return false;
 	}
 	//! Get the size of the queue.
 	size_t size_approx() const {

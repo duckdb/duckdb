@@ -9,12 +9,12 @@ require httpfs
 load {TEST_DIR}/test_bitpacking.db
 
 statement ok
-pragma force_compression='bitpacking'
+SET force_compression='bitpacking'
 
 statement ok
 CREATE OR REPLACE TABLE toy_table AS
   SELECT *
-  FROM 'https://github.com/duckdb/duckdb-data/releases/download/v1.0/bp_bug.parquet' ;
+  FROM 'https://blobs.duckdb.org/duckdb-data/bp_bug.parquet' ;
 
 statement ok
 CHECKPOINT;

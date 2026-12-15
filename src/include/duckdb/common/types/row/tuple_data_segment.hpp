@@ -159,6 +159,8 @@ public:
 	idx_t ChunkCount() const;
 	//! The size (in bytes) of this segment
 	idx_t SizeInBytes() const;
+	//! The heap bytes used by the rows of a chunk (fixed-size layouts have no heap)
+	idx_t ChunkHeapSize(idx_t chunk_idx) const;
 	//! Unpins all held pins
 	void Unpin();
 	//! Reset this segment for reuse, clearing chunk metadata while keeping the segment object alive
@@ -177,6 +179,8 @@ public:
 	unsafe_vector<unsafe_arena_ptr<TupleDataChunk>> chunks;
 	//! The chunk parts of this segment
 	unsafe_vector<unsafe_arena_ptr<TupleDataChunkPart>> chunk_parts;
+	//! Reusable metadata for a merged-away trailing part
+	unsafe_arena_ptr<TupleDataChunkPart> spare_chunk_part;
 	//! The tuple count of this segment
 	idx_t count;
 	//! The data size of this segment

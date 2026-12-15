@@ -2,8 +2,6 @@
 # description: Test sql_auto_complete
 # group: [autocomplete]
 
-require autocomplete
-
 # CREATE
 query II
 SELECT suggestion, suggestion_start FROM sql_auto_complete('CR') LIMIT 1;
@@ -92,7 +90,7 @@ abcdefgh.	13
 query II
 SELECT suggestion, suggestion_start FROM sql_auto_complete('CREATE TABLE abcdefgh.') LIMIT 1;
 ----
-.	21
+abcdefgh.	22
 
 # we suggest the original schema
 query II

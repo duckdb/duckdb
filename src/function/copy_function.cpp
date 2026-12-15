@@ -14,18 +14,13 @@ CopyFunction::CopyFunction(const Identifier &name)
 }
 
 CopyBatch::CopyBatch() = default;
-
 CopyBatch::CopyBatch(unique_ptr<ColumnDataCollection> collection_p) : collection(std::move(collection_p)) {
 }
-
 CopyBatch::CopyBatch(unique_ptr<ColumnDataCollection> collection_p, unique_ptr<CopyBatchPlan> plan_p)
     : collection(std::move(collection_p)), plan(std::move(plan_p)) {
 }
-
 CopyBatch::~CopyBatch() = default;
-
 CopyBatch::CopyBatch(CopyBatch &&other) noexcept = default;
-
 CopyBatch &CopyBatch::operator=(CopyBatch &&other) noexcept = default;
 
 CopyOption::CopyOption() : type(LogicalType::ANY), mode(CopyOptionMode::READ_WRITE) {
@@ -34,7 +29,49 @@ CopyOption::CopyOption() : type(LogicalType::ANY), mode(CopyOptionMode::READ_WRI
 CopyOption::CopyOption(LogicalType type_p, CopyOptionMode mode_p) : type(std::move(type_p)), mode(mode_p) {
 }
 
+bool CopyFunctionReturnsColumnTypes(CopyFunctionReturnType return_type) {
+	switch (return_type) {
+	case CopyFunctionReturnType::CHANGED_ROWS_AND_COLUMN_TYPES:
+	case CopyFunctionReturnType::CHANGED_ROWS_AND_FILE_LIST_AND_COLUMN_TYPES:
+	case CopyFunctionReturnType::WRITTEN_FILE_STATISTICS_AND_COLUMN_TYPES:
+		return true;
+	default:
+		return false;
+	}
+}
+
+CopyFunctionReturnType GetCopyFunctionBaseReturnType(CopyFunctionReturnType return_type) {
+	switch (return_type) {
+	case CopyFunctionReturnType::CHANGED_ROWS_AND_COLUMN_TYPES:
+		return CopyFunctionReturnType::CHANGED_ROWS;
+	case CopyFunctionReturnType::CHANGED_ROWS_AND_FILE_LIST_AND_COLUMN_TYPES:
+		return CopyFunctionReturnType::CHANGED_ROWS_AND_FILE_LIST;
+	case CopyFunctionReturnType::WRITTEN_FILE_STATISTICS_AND_COLUMN_TYPES:
+		return CopyFunctionReturnType::WRITTEN_FILE_STATISTICS;
+	default:
+		return return_type;
+	}
+}
+
+CopyFunctionReturnType GetCopyFunctionReturnTypeWithColumnTypes(CopyFunctionReturnType return_type) {
+	switch (return_type) {
+	case CopyFunctionReturnType::CHANGED_ROWS:
+		return CopyFunctionReturnType::CHANGED_ROWS_AND_COLUMN_TYPES;
+	case CopyFunctionReturnType::CHANGED_ROWS_AND_FILE_LIST:
+		return CopyFunctionReturnType::CHANGED_ROWS_AND_FILE_LIST_AND_COLUMN_TYPES;
+	case CopyFunctionReturnType::WRITTEN_FILE_STATISTICS:
+		return CopyFunctionReturnType::WRITTEN_FILE_STATISTICS_AND_COLUMN_TYPES;
+	default:
+		return return_type;
+	}
+}
+
 vector<Identifier> GetCopyFunctionReturnNames(CopyFunctionReturnType return_type) {
+	if (CopyFunctionReturnsColumnTypes(return_type)) {
+		auto names = GetCopyFunctionReturnNames(GetCopyFunctionBaseReturnType(return_type));
+		names.emplace_back("columns");
+		return names;
+	}
 	switch (return_type) {
 	case CopyFunctionReturnType::CHANGED_ROWS:
 		return {"Count"};
@@ -49,6 +86,13 @@ vector<Identifier> GetCopyFunctionReturnNames(CopyFunctionReturnType return_type
 }
 
 vector<LogicalType> GetCopyFunctionReturnLogicalTypes(CopyFunctionReturnType return_type) {
+	if (CopyFunctionReturnsColumnTypes(return_type)) {
+		auto types = GetCopyFunctionReturnLogicalTypes(GetCopyFunctionBaseReturnType(return_type));
+		//! columns: the name and type of every copied column
+		types.push_back(
+		    LogicalType::LIST(LogicalType::STRUCT({{"name", LogicalType::VARCHAR}, {"type", LogicalType::TYPE()}})));
+		return types;
+	}
 	switch (return_type) {
 	case CopyFunctionReturnType::CHANGED_ROWS:
 		return {LogicalType::BIGINT};

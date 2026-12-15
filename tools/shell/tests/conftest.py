@@ -63,13 +63,14 @@ class TestResult:
 
 
 class ShellTest:
-    def __init__(self, shell, arguments=[]):
+    def __init__(self, shell, arguments=None):
         if not shell:
             raise ValueError("Please provide a shell binary")
+        arguments = list(arguments or [])
         self.shell = shell
         self.arguments = [shell, "--batch"] + arguments
         if "-init" not in arguments and "--init" not in arguments:
-            arguments += ["--no-init"]
+            self.arguments.append("--no-init")
         self.statements: List[str] = []
         self.input = None
         self.output = None
@@ -118,7 +119,7 @@ class ShellTest:
     def get_statements(self):
         statements = []
         for statement in self.statements:
-            if statement.startswith("."):
+            if statement.startswith(".") or statement.startswith("!"):
                 statements.append(statement)
             else:
                 statements.append(statement + ";")
@@ -257,11 +258,6 @@ def assert_loaded(shell, extension: str):
     if not is_needle_in_haystack("true", out):
         pytest.skip(reason=f"'{extension}' extension is not loaded!")
     return
-
-
-@pytest.fixture()
-def autocomplete_extension(shell):
-    assert_loaded(shell, "autocomplete")
 
 
 @pytest.fixture()

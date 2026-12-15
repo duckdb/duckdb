@@ -63,7 +63,7 @@ idx_t VectorBuffer::GetDataSize(const LogicalType &type, idx_t count) const {
 	// uncompressed size of individual data entries
 	size += GetTypeIdSize(type.InternalType()) * count;
 	// size of validity mask
-	size += GetValidityMask().GetAllocationSize();
+	size += GetValidityMask().GetDataSize();
 	// size stored in aux buffers
 	if (auxiliary_data) {
 		for (auto &aux_data : auxiliary_data->data) {
@@ -240,6 +240,26 @@ buffer_ptr<VectorBuffer> VectorBuffer::ConstantSliceInternal(const LogicalType &
 buffer_ptr<VectorBuffer> VectorBuffer::SliceWithCache(SelCache &cache, const LogicalType &type,
                                                       const SelectionVector &sel, idx_t count) {
 	return Slice(type, sel, count);
+}
+
+buffer_ptr<VectorBuffer> VectorBuffer::ConstantReference(const Vector &source, idx_t index, count_t count) {
+	if (source.GetVectorType() == VectorType::SHREDDED_VECTOR) {
+		// unshred the source in place once, so that the constants of its rows share the unshredded data
+		source.Flatten();
+	}
+	auto &buffer = source.Buffer();
+	// a constant holds its entry at index zero
+	auto entry_index = buffer.GetVectorType() == VectorType::CONSTANT_VECTOR ? 0 : index;
+	auto result = buffer.ConstantReferenceInternal(source.GetType(), entry_index, count);
+	D_ASSERT(result->GetVectorType() == VectorType::CONSTANT_VECTOR);
+	D_ASSERT(result->Size() == count);
+	return result;
+}
+
+buffer_ptr<VectorBuffer> VectorBuffer::ConstantReferenceInternal(const LogicalType &type, idx_t index,
+                                                                 count_t count) const {
+	Vector result(GetValue(type, index), count);
+	return result.GetBufferRef();
 }
 
 buffer_ptr<VectorBuffer> VectorBuffer::SliceInternal(const LogicalType &type, idx_t offset, idx_t end) {

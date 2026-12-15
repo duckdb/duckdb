@@ -1,4 +1,5 @@
 #include "duckdb/execution/operator/csv_scanner/csv_file_scanner.hpp"
+#include "duckdb/main/query_profiler.hpp"
 
 #include "duckdb/execution/operator/csv_scanner/sniffer/csv_sniffer.hpp"
 #include "duckdb/execution/operator/csv_scanner/skip_scanner.hpp"
@@ -80,6 +81,15 @@ CSVFileScan::CSVFileScan(ClientContext &context, const OpenFileInfo &file_p, con
 	SetStart();
 }
 
+void CSVFileScan::CountBytesScanned(CSVBufferManager &manager) {
+	auto bytes = manager.file_handle->TakeStoredBytesRead();
+	if (bytes == 0) {
+		return;
+	}
+	bytes_scanned_unreported += bytes;
+	QueryProfiler::Get(manager.context).TrackBytesScanned(bytes);
+}
+
 void CSVFileScan::SetStart() {
 	idx_t rows_to_skip = options.GetSkipRows() + state_machine->dialect_options.header.GetValue();
 
@@ -105,6 +115,7 @@ void CSVFileScan::InitializeFileNamesTypes() {
 		// just read the first column
 		file_types.emplace_back(LogicalType::VARCHAR);
 		projected_columns.insert(0);
+		reads_first_column_to_count_rows = true;
 		projection_ids.emplace_back(0, 0);
 		return;
 	}
@@ -155,6 +166,9 @@ void CSVFileScan::InitializeProjection() {
 }
 
 void CSVFileScan::Finish() {
+	if (buffer_manager) {
+		CountBytesScanned(*buffer_manager);
+	}
 	buffer_manager.reset();
 }
 
@@ -169,8 +183,7 @@ double CSVFileScan::GetProgressInFile(ClientContext &context) {
 		return 100.0;
 	}
 	auto &file_handle = *manager->file_handle;
-	if (file_handle.compression_type == FileCompressionType::GZIP ||
-	    file_handle.compression_type == FileCompressionType::ZSTD) {
+	if (file_handle.compression_type.IsCompressed()) {
 		// compressed file: the file is decompressed ahead of parsing - the progress is the fraction of the file that
 		// was decompressed, times the fraction of the decompressed bytes that was parsed
 		auto decompressed_fraction = file_handle.GetProgress() / static_cast<double>(file_size);

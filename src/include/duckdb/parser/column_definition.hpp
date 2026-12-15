@@ -31,6 +31,7 @@ public:
 public:
 	//! default_value
 	const ParsedExpression &DefaultValue() const;
+	ParsedExpression &DefaultValueMutable();
 	bool HasDefaultValue() const;
 	void SetDefaultValue(unique_ptr<ParsedExpression> default_value);
 
@@ -83,6 +84,8 @@ public:
 
 	ParsedExpression &GeneratedExpressionMutable();
 	const ParsedExpression &GeneratedExpression() const;
+	//! Whether the generated expression is set (always the case for valid generated columns)
+	bool HasGeneratedExpression() const;
 	void SetGeneratedExpression(unique_ptr<ParsedExpression> expression);
 	void ChangeGeneratedExpressionType(const LogicalType &type);
 	void GetListOfDependencies(vector<string> &dependencies) const;

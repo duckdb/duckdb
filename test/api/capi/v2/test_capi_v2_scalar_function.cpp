@@ -19,16 +19,11 @@ namespace test_capi_v2 {
 
 namespace {
 
-duckdb_v2_identifier_t Ident(const char *s) {
-	return duckdb_v2_identifier_t {s, std::strlen(s)};
-}
-
 // Create a scalar function on the connection with the given name.
-duckdb_v2_scalar_function_handle MakeScalar(duckdb_v2_connection_handle conn, const char *name) {
+duckdb_v2_scalar_function_handle MakeScalar(duckdb_v2_connection_handle conn, std::string_view name) {
 	duckdb_v2_scalar_function_handle function = nullptr;
 	REQUIRE(duckdb_v2_scalar_function_create(FactoryOf(conn), &function, nullptr) == DUCKDB_V2_ERROR_NONE);
-	auto str = Convert(name);
-	REQUIRE(duckdb_v2_scalar_function_set_name(function, &str, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_scalar_function_set_name(function, name.data(), name.size(), nullptr) == DUCKDB_V2_ERROR_NONE);
 	return function;
 }
 
@@ -40,16 +35,15 @@ duckdb_v2_function_signature_handle SigOf(duckdb_v2_scalar_function_handle funct
 	return sig;
 }
 
-void SigParam(duckdb_v2_function_signature_handle sig, const char *name, duckdb_v2_logical_type_handle type,
+void SigParam(duckdb_v2_function_signature_handle sig, std::string_view name, duckdb_v2_logical_type_handle type,
               duckdb_v2_value_handle default_value = nullptr) {
-	auto name_str = Ident(name);
-	REQUIRE(duckdb_v2_function_signature_add_parameter(sig, &name_str, type, default_value,
+	REQUIRE(duckdb_v2_function_signature_add_parameter(sig, name.data(), name.size(), type, default_value,
 	                                                   DUCKDB_V2_FUNCTION_PARAMETER_KIND_STANDARD,
 	                                                   nullptr) == DUCKDB_V2_ERROR_NONE);
 }
 
 // Run a query producing a single INTEGER cell.
-int32_t QueryI32(duckdb_v2_connection_handle conn, const char *sql) {
+int32_t QueryI32(duckdb_v2_connection_handle conn, std::string_view sql) {
 	duckdb_v2_result_handle result = nullptr;
 	REQUIRE(Query(conn, sql, &result) == DUCKDB_V2_ERROR_NONE);
 	auto chunk = StepChunk(result);
@@ -67,6 +61,50 @@ int32_t QueryI32(duckdb_v2_connection_handle conn, const char *sql) {
 // ---------------------------------------------------------------------------
 // Exec callbacks
 // ---------------------------------------------------------------------------
+
+struct MixedWriteState {
+	duckdb_v2_factory_handle factory = nullptr;
+	idx_t calls = 0;
+	idx_t dictionary_outputs = 0;
+};
+
+void MixedWriteExec(duckdb_v2_scalar_function_exec_info_handle info, duckdb_v2_context_handle,
+                    duckdb_v2_error_info_handle *err) {
+	duckdb_v2_vector_handle input = nullptr;
+	duckdb_v2_vector_handle output = nullptr;
+	idx_t count = 0;
+	void *user_data = nullptr;
+	if (duckdb_v2_scalar_function_exec_get_user_data(info, &user_data, err) != DUCKDB_V2_ERROR_NONE ||
+	    duckdb_v2_scalar_function_exec_get_arg(info, 0, &input, err) != DUCKDB_V2_ERROR_NONE ||
+	    duckdb_v2_scalar_function_exec_get_result(info, &output, err) != DUCKDB_V2_ERROR_NONE ||
+	    duckdb_v2_scalar_function_exec_get_row_count(info, &count, err) != DUCKDB_V2_ERROR_NONE) {
+		return;
+	}
+	auto &state = *static_cast<MixedWriteState *>(user_data);
+	if (state.calls++ % 2 == 0) {
+		if (duckdb_v2_vector_cast(state.factory, input, output, DUCKDB_V2_CAST_MODE_NORMAL, nullptr, nullptr, err) !=
+		    DUCKDB_V2_ERROR_NONE) {
+			return;
+		}
+		DUCKDB_V2_VECTOR_TYPE type;
+		if (duckdb_v2_vector_get_vector_type(output, &type, err) == DUCKDB_V2_ERROR_NONE &&
+		    type == DUCKDB_V2_VECTOR_TYPE_DICTIONARY) {
+			state.dictionary_outputs++;
+		}
+		return;
+	}
+	duckdb_v2_vector_view view {};
+	void *raw = nullptr;
+	if (duckdb_v2_vector_get_view(input, &view, err) != DUCKDB_V2_ERROR_NONE ||
+	    duckdb_v2_vector_get_data_mutable(output, &raw, err) != DUCKDB_V2_ERROR_NONE) {
+		return;
+	}
+	auto source = static_cast<const int64_t *>(view.data);
+	auto target = static_cast<int64_t *>(raw);
+	for (idx_t row = 0; row < count; row++) {
+		target[row] = source[SelAt(view.sel, row)];
+	}
+}
 
 // out[i] = a[i] + b[i]
 void AddExec(duckdb_v2_scalar_function_exec_info_handle info, duckdb_v2_context_handle,
@@ -143,8 +181,8 @@ void VarargSumExec(duckdb_v2_scalar_function_exec_info_handle info, duckdb_v2_co
 	if (duckdb_v2_scalar_function_exec_get_arg(info, arg_count, &past_the_end, nullptr) !=
 	    DUCKDB_V2_ERROR_INPUT_INVALID) {
 		duckdb_v2_error_info_set_code(*err, DUCKDB_V2_ERROR_API);
-		auto text_str = Convert("past-the-end argument vector index was not refused");
-		duckdb_v2_error_info_set_text(*err, &text_str);
+		std::string_view text_str = "past-the-end argument vector index was not refused";
+		duckdb_v2_error_info_set_text(*err, text_str.data(), text_str.size());
 	}
 }
 
@@ -155,8 +193,8 @@ void NoopExec(duckdb_v2_scalar_function_exec_info_handle, duckdb_v2_context_hand
 void FailingExec(duckdb_v2_scalar_function_exec_info_handle, duckdb_v2_context_handle,
                  duckdb_v2_error_info_handle *err) {
 	duckdb_v2_error_info_set_code(*err, DUCKDB_V2_ERROR_IO_GENERAL);
-	auto text_str = Convert("scalar exec failed on purpose");
-	duckdb_v2_error_info_set_text(*err, &text_str);
+	std::string_view text_str = "scalar exec failed on purpose";
+	duckdb_v2_error_info_set_text(*err, text_str.data(), text_str.size());
 }
 
 // ---------------------------------------------------------------------------
@@ -190,8 +228,8 @@ void IntegerResolveTypes(duckdb_v2_function_bind_info_handle,
 	duckdb_v2_factory_handle factory = nullptr;
 	duckdb_v2_context_get_factory(context, &factory, nullptr);
 	duckdb_v2_logical_type_handle integer = nullptr;
-	if (duckdb_v2_factory_create_type_from_id(factory, DUCKDB_V2_LOGICAL_TYPE_ID_INTEGER, nullptr, nullptr, 0, &integer,
-	                                          err) != DUCKDB_V2_ERROR_NONE) {
+	if (duckdb_v2_factory_create_type_from_id(factory, DUCKDB_V2_LOGICAL_TYPE_ID_INTEGER, nullptr, nullptr, nullptr, 0,
+	                                          &integer, err) != DUCKDB_V2_ERROR_NONE) {
 		return;
 	}
 	duckdb_v2_scalar_function_resolve_types_set_return_type(result, integer, err);
@@ -409,6 +447,38 @@ TEST_CASE("V2 scalar: parameter defaults and named-argument calls", "[capi_v2][s
 	REQUIRE(QueryI32(fx.conn, "SELECT defsum(a := 7, b := 8)") == 15);
 }
 
+TEST_CASE("V2 scalar: dictionary results can be followed by mutable writes",
+          "[capi_v2][scalar_function][lazy_vector]") {
+	EnvFixture fx;
+	MixedWriteState state;
+	REQUIRE(duckdb_v2_instance_get_factory(fx.instance, &state.factory, nullptr) == DUCKDB_V2_ERROR_NONE);
+	auto input_type = MakeType(fx.factory, DUCKDB_V2_LOGICAL_TYPE_ID_TIMESTAMP);
+	auto output_type = MakeType(fx.factory, DUCKDB_V2_LOGICAL_TYPE_ID_TIMESTAMP_TZ);
+	auto function = MakeScalar(fx.conn, "mixed_timestamp");
+	auto sig = SigOf(function);
+	SigParam(sig, "ts", input_type);
+	REQUIRE(duckdb_v2_function_signature_set_return_type(sig, output_type, nullptr) == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_opaque user_data = {&state, nullptr, nullptr};
+	REQUIRE(duckdb_v2_scalar_function_set_user_data(function, &user_data, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_scalar_function_set_property(function, DUCKDB_V2_FUNCTION_PROPERTY_STABILITY,
+	                                               DUCKDB_V2_FUNCTION_PROPERTY_STABILITY_VOLATILE,
+	                                               nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_scalar_function_set_exec_callback(function, MixedWriteExec, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_connection_register_scalar_function(fx.conn, function, nullptr) == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_scalar_function_destroy(&function);
+	duckdb_v2_logical_type_destroy(&input_type);
+	duckdb_v2_logical_type_destroy(&output_type);
+
+	REQUIRE(RunSql(fx.conn, "SET threads=1") == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(RunSql(fx.conn,
+	               "CREATE TABLE numbers AS SELECT i, TIMESTAMP '2000-01-01' + i * INTERVAL 1 MICROSECOND AS ts "
+	               "FROM range(100000) t(i)") == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(QueryI32(fx.conn, "SELECT (sum(epoch_us(mixed_timestamp(ts))) = sum(epoch_us(ts)))::INTEGER "
+	                          "FROM numbers WHERE i % 3 <> 0") == 1);
+	REQUIRE(state.calls > 1);
+	REQUIRE(state.dictionary_outputs > 0);
+}
+
 TEST_CASE("V2 scalar: variadic tail", "[capi_v2][scalar_function]") {
 	EnvFixture fx;
 	auto integer = MakeType(fx.factory, DUCKDB_V2_LOGICAL_TYPE_ID_INTEGER);
@@ -416,8 +486,8 @@ TEST_CASE("V2 scalar: variadic tail", "[capi_v2][scalar_function]") {
 	// vsum(INTEGER...) -> INTEGER
 	auto function = MakeScalar(fx.conn, "vsum");
 	auto sig = SigOf(function);
-	auto args_ident = Ident("args");
-	REQUIRE(duckdb_v2_function_signature_add_parameter(sig, &args_ident, integer, nullptr,
+	std::string_view args_ident = "args";
+	REQUIRE(duckdb_v2_function_signature_add_parameter(sig, args_ident.data(), args_ident.size(), integer, nullptr,
 	                                                   DUCKDB_V2_FUNCTION_PARAMETER_KIND_POSITIONAL_VARIADIC,
 	                                                   nullptr) == DUCKDB_V2_ERROR_NONE);
 	REQUIRE(duckdb_v2_function_signature_set_return_type(sig, integer, nullptr) == DUCKDB_V2_ERROR_NONE);
@@ -441,12 +511,12 @@ TEST_CASE("V2 scalar: invalid parameter name preserves variadic tail", "[capi_v2
 	auto sig = SigOf(function);
 
 	// "*args" is added before the standard parameter: the signature orders parameters by kind
-	auto args_str = Ident("args");
-	REQUIRE(duckdb_v2_function_signature_add_parameter(sig, &args_str, integer, nullptr,
+	std::string_view args_str = "args";
+	REQUIRE(duckdb_v2_function_signature_add_parameter(sig, args_str.data(), args_str.size(), integer, nullptr,
 	                                                   DUCKDB_V2_FUNCTION_PARAMETER_KIND_POSITIONAL_VARIADIC,
 	                                                   nullptr) == DUCKDB_V2_ERROR_NONE);
-	auto name_str = Ident("\x80");
-	REQUIRE(duckdb_v2_function_signature_add_parameter(sig, &name_str, integer, nullptr,
+	std::string_view name_str = "\x80";
+	REQUIRE(duckdb_v2_function_signature_add_parameter(sig, name_str.data(), name_str.size(), integer, nullptr,
 	                                                   DUCKDB_V2_FUNCTION_PARAMETER_KIND_STANDARD,
 	                                                   nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
 	SigParam(sig, "first", integer);
@@ -726,9 +796,10 @@ TEST_CASE("V2 scalar: null arguments and destroy null-safety", "[capi_v2][scalar
 	REQUIRE(duckdb_v2_scalar_function_create(fx.factory, nullptr, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
 
 	REQUIRE(duckdb_v2_scalar_function_create(fx.factory, &function, nullptr) == DUCKDB_V2_ERROR_NONE);
-	REQUIRE(duckdb_v2_scalar_function_set_name(function, nullptr, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
-	auto invalid_name = Convert("\x80");
-	REQUIRE(duckdb_v2_scalar_function_set_name(function, &invalid_name, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_scalar_function_set_name(function, nullptr, 1, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	std::string_view invalid_name = "\x80";
+	REQUIRE(duckdb_v2_scalar_function_set_name(function, invalid_name.data(), invalid_name.size(), nullptr) ==
+	        DUCKDB_V2_ERROR_INPUT_INVALID);
 	duckdb_v2_function_signature_handle sig = nullptr;
 	REQUIRE(duckdb_v2_scalar_function_get_signature(nullptr, &sig, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
 	REQUIRE(duckdb_v2_connection_register_scalar_function(fx.conn, nullptr, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
@@ -789,6 +860,24 @@ TEST_CASE("V2 scalar: function properties", "[capi_v2][scalar_function]") {
 	// With default null handling this would be NULL without invoking the callback.
 	REQUIRE(QueryI32(fx.conn, "SELECT COALESCE(always42(NULL::INTEGER), -1)") == 42);
 
+	// The catalog reports CONSISTENT_WITHIN_QUERY, and index keys cannot contain the function.
+	function = MakeScalar(fx.conn, "prop_query");
+	sig = SigOf(function);
+	SigParam(sig, "a", integer);
+	REQUIRE(duckdb_v2_function_signature_set_return_type(sig, integer, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_scalar_function_set_exec_callback(function, Const42Exec, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_scalar_function_set_property(function, DUCKDB_V2_FUNCTION_PROPERTY_STABILITY,
+	                                               DUCKDB_V2_FUNCTION_PROPERTY_STABILITY_CONSISTENT_WITHIN_QUERY,
+	                                               nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_connection_register_scalar_function(fx.conn, function, nullptr) == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_scalar_function_destroy(&function);
+
+	REQUIRE(QueryI32(fx.conn, "SELECT prop_query(1)") == 42);
+	REQUIRE(QueryI32(fx.conn, "SELECT count(*)::INTEGER FROM duckdb_functions() WHERE function_name = 'prop_query' "
+	                          "AND stability = 'CONSISTENT_WITHIN_QUERY'") == 1);
+	REQUIRE(RunSql(fx.conn, "CREATE TABLE prop_keys (a INTEGER)") == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(RunSql(fx.conn, "CREATE INDEX prop_index ON prop_keys ((prop_query(a)))") == DUCKDB_V2_ERROR_QUERY_BINDER);
+
 	// Invalid combinations are rejected.
 	function = MakeScalar(fx.conn, "prop_errors");
 	// A value that does not belong to the key.
@@ -809,6 +898,183 @@ TEST_CASE("V2 scalar: function properties", "[capi_v2][scalar_function]") {
 	                                               nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
 	duckdb_v2_scalar_function_destroy(&function);
 	duckdb_v2_logical_type_destroy(&integer);
+}
+
+namespace {
+
+// Returns its VARCHAR argument unchanged.
+void VarcharIdentityExec(duckdb_v2_scalar_function_exec_info_handle info, duckdb_v2_context_handle,
+                         duckdb_v2_error_info_handle *err) {
+	duckdb_v2_vector_handle input = nullptr;
+	duckdb_v2_vector_handle output = nullptr;
+	if (duckdb_v2_scalar_function_exec_get_arg(info, 0, &input, err) != DUCKDB_V2_ERROR_NONE ||
+	    duckdb_v2_scalar_function_exec_get_result(info, &output, err) != DUCKDB_V2_ERROR_NONE) {
+		return;
+	}
+	duckdb_v2_vector_reference(output, input, err);
+}
+
+duckdb_v2_scalar_function_handle MakeVarcharIdentity(duckdb_v2_connection_handle conn, std::string_view name,
+                                                     duckdb_v2_logical_type_handle varchar) {
+	auto function = MakeScalar(conn, name);
+	auto sig = SigOf(function);
+	SigParam(sig, "s", varchar);
+	REQUIRE(duckdb_v2_function_signature_set_return_type(sig, varchar, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_scalar_function_set_exec_callback(function, VarcharIdentityExec, nullptr) ==
+	        DUCKDB_V2_ERROR_NONE);
+	return function;
+}
+
+// Creates a VARCHAR -> VARCHAR identity function in the collations schema, i.e. the collation of the same name.
+duckdb_v2_scalar_function_handle MakeCollation(duckdb_v2_connection_handle conn, std::string_view name,
+                                               duckdb_v2_logical_type_handle varchar) {
+	auto function = MakeVarcharIdentity(conn, name, varchar);
+	constexpr std::string_view schema = "collations";
+	REQUIRE(duckdb_v2_scalar_function_set_schema(function, schema.data(), schema.size(), nullptr) ==
+	        DUCKDB_V2_ERROR_NONE);
+	return function;
+}
+
+// Reads a BOOLEAN generic property, -1 if it is not set.
+int GetGenericBoolProperty(duckdb_v2_scalar_function_handle function, std::string_view name) {
+	duckdb_v2_value_handle value = nullptr;
+	REQUIRE(duckdb_v2_scalar_function_get_generic_property(function, name.data(), name.size(), &value, nullptr) ==
+	        DUCKDB_V2_ERROR_NONE);
+	if (!value) {
+		return -1;
+	}
+	bool result = false;
+	REQUIRE(duckdb_v2_value_get_bool(value, &result, nullptr) == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_value_destroy(&value);
+	return result ? 1 : 0;
+}
+
+constexpr std::string_view COMBINABLE_PROPERTY_NAME = "duckdb.collation.combinable";
+
+} // namespace
+
+TEST_CASE("V2 scalar: generic function properties", "[capi_v2][scalar_function]") {
+	EnvFixture fx;
+	auto function = MakeScalar(fx.conn, "generic_props");
+
+	// An absent property reads as NULL.
+	REQUIRE(GetGenericBoolProperty(function, COMBINABLE_PROPERTY_NAME) == -1);
+
+	duckdb_v2_value_handle value = nullptr;
+	REQUIRE(duckdb_v2_value_create_bool(fx.factory, true, &value, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_scalar_function_set_generic_property(function, COMBINABLE_PROPERTY_NAME.data(),
+	                                                       COMBINABLE_PROPERTY_NAME.size(), value,
+	                                                       nullptr) == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_value_destroy(&value);
+	REQUIRE(GetGenericBoolProperty(function, COMBINABLE_PROPERTY_NAME) == 1);
+	// Names are matched exactly.
+	REQUIRE(GetGenericBoolProperty(function, "duckdb.collation") == -1);
+
+	// Setting a property again replaces its value.
+	REQUIRE(duckdb_v2_value_create_bool(fx.factory, false, &value, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_scalar_function_set_generic_property(function, COMBINABLE_PROPERTY_NAME.data(),
+	                                                       COMBINABLE_PROPERTY_NAME.size(), value,
+	                                                       nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(GetGenericBoolProperty(function, COMBINABLE_PROPERTY_NAME) == 0);
+
+	// Any value type can be stored.
+	std::string_view other = "my_extension.tag";
+	duckdb_v2_value_handle text = nullptr;
+	REQUIRE(duckdb_v2_value_create_varchar(fx.factory, "hello", 5, &text, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_scalar_function_set_generic_property(function, other.data(), other.size(), text, nullptr) ==
+	        DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_value_destroy(&text);
+	REQUIRE(duckdb_v2_scalar_function_get_generic_property(function, other.data(), other.size(), &text, nullptr) ==
+	        DUCKDB_V2_ERROR_NONE);
+	REQUIRE(text != nullptr);
+	const char *str = nullptr;
+	idx_t str_length = 0;
+	REQUIRE(duckdb_v2_value_get_varchar(text, &str, &str_length, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(std::string(str, str_length) == "hello");
+	duckdb_v2_value_destroy(&text);
+
+	// Invalid arguments.
+	duckdb_v2_value_handle out = nullptr;
+	REQUIRE(duckdb_v2_scalar_function_set_generic_property(function, "", 0, value, nullptr) ==
+	        DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_scalar_function_set_generic_property(function, nullptr, 3, value, nullptr) ==
+	        DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_scalar_function_set_generic_property(function, COMBINABLE_PROPERTY_NAME.data(),
+	                                                       COMBINABLE_PROPERTY_NAME.size(), nullptr,
+	                                                       nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_scalar_function_set_generic_property(nullptr, COMBINABLE_PROPERTY_NAME.data(),
+	                                                       COMBINABLE_PROPERTY_NAME.size(), value,
+	                                                       nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_scalar_function_get_generic_property(function, "", 0, &out, nullptr) ==
+	        DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_scalar_function_get_generic_property(function, COMBINABLE_PROPERTY_NAME.data(),
+	                                                       COMBINABLE_PROPERTY_NAME.size(), nullptr,
+	                                                       nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_scalar_function_get_generic_property(nullptr, COMBINABLE_PROPERTY_NAME.data(),
+	                                                       COMBINABLE_PROPERTY_NAME.size(), &out,
+	                                                       nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	duckdb_v2_value_destroy(&value);
+	duckdb_v2_scalar_function_destroy(&function);
+}
+
+TEST_CASE("V2 scalar: collations are combinable through a generic property", "[capi_v2][scalar_function]") {
+	EnvFixture fx;
+	auto varchar = MakeType(fx.factory, DUCKDB_V2_LOGICAL_TYPE_ID_VARCHAR);
+
+	// capi_combinable is marked as combinable, capi_plain is not.
+	auto function = MakeCollation(fx.conn, "capi_combinable", varchar);
+	duckdb_v2_value_handle value = nullptr;
+	REQUIRE(duckdb_v2_value_create_bool(fx.factory, true, &value, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_scalar_function_set_generic_property(function, COMBINABLE_PROPERTY_NAME.data(),
+	                                                       COMBINABLE_PROPERTY_NAME.size(), value,
+	                                                       nullptr) == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_value_destroy(&value);
+	REQUIRE(duckdb_v2_connection_register_scalar_function(fx.conn, function, nullptr) == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_scalar_function_destroy(&function);
+
+	function = MakeCollation(fx.conn, "capi_plain", varchar);
+	REQUIRE(duckdb_v2_connection_register_scalar_function(fx.conn, function, nullptr) == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_scalar_function_destroy(&function);
+
+	// a property value that is not a BOOLEAN does not make a collation combinable, and does not break it
+	function = MakeCollation(fx.conn, "capi_text", varchar);
+	REQUIRE(duckdb_v2_value_create_varchar(fx.factory, "hello", 5, &value, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_scalar_function_set_generic_property(function, COMBINABLE_PROPERTY_NAME.data(),
+	                                                       COMBINABLE_PROPERTY_NAME.size(), value,
+	                                                       nullptr) == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_value_destroy(&value);
+	REQUIRE(duckdb_v2_connection_register_scalar_function(fx.conn, function, nullptr) == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_scalar_function_destroy(&function);
+	duckdb_v2_logical_type_destroy(&varchar);
+	REQUIRE(QueryI32(fx.conn, "SELECT ('A' COLLATE capi_text = 'A')::INTEGER") == 1);
+	REQUIRE(RunSql(fx.conn, "SELECT 'A' COLLATE nfc.capi_text = 'A'") == DUCKDB_V2_ERROR_QUERY_BINDER);
+
+	// a function in the default schema is not a collation
+	varchar = MakeType(fx.factory, DUCKDB_V2_LOGICAL_TYPE_ID_VARCHAR);
+	function = MakeVarcharIdentity(fx.conn, "capi_main", varchar);
+	REQUIRE(duckdb_v2_connection_register_scalar_function(fx.conn, function, nullptr) == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_scalar_function_destroy(&function);
+	duckdb_v2_logical_type_destroy(&varchar);
+	REQUIRE(QueryI32(fx.conn, "SELECT (capi_main('A') = 'A')::INTEGER") == 1);
+	REQUIRE(RunSql(fx.conn, "SELECT 'A' COLLATE capi_main = 'A'") != DUCKDB_V2_ERROR_NONE);
+
+	// the schema must exist, and cannot be empty
+	varchar = MakeType(fx.factory, DUCKDB_V2_LOGICAL_TYPE_ID_VARCHAR);
+	function = MakeVarcharIdentity(fx.conn, "capi_nowhere", varchar);
+	constexpr std::string_view missing = "no_such_schema";
+	REQUIRE(duckdb_v2_scalar_function_set_schema(function, missing.data(), missing.size(), nullptr) ==
+	        DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_connection_register_scalar_function(fx.conn, function, nullptr) != DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_scalar_function_set_schema(function, "", 0, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	duckdb_v2_scalar_function_destroy(&function);
+	duckdb_v2_logical_type_destroy(&varchar);
+
+	REQUIRE(QueryI32(fx.conn, "SELECT ('A' COLLATE capi_plain = 'A')::INTEGER") == 1);
+	REQUIRE(QueryI32(fx.conn, "SELECT ('A' COLLATE nocase.capi_plain = 'a')::INTEGER") == 1);
+	// nfc is not combinable: it combines with capi_combinable, but not with capi_plain.
+	REQUIRE(QueryI32(fx.conn, "SELECT ('A' COLLATE nfc.capi_combinable = 'A')::INTEGER") == 1);
+	REQUIRE(RunSql(fx.conn, "SELECT 'A' COLLATE nfc.capi_plain = 'A'") == DUCKDB_V2_ERROR_QUERY_BINDER);
+	REQUIRE(RunSql(fx.conn, "SELECT 'A' COLLATE capi_plain.capi_combinable.nfc = 'A'") == DUCKDB_V2_ERROR_QUERY_BINDER);
 }
 
 namespace {
@@ -865,17 +1131,18 @@ void KindBindCb(duckdb_v2_function_bind_info_handle info, duckdb_v2_scalar_funct
 	    duckdb_v2_function_bind_get_arg_count(info, nullptr, nullptr, nullptr, nullptr, nullptr);
 
 	for (idx_t i = 0; i < arg_count; i++) {
-		duckdb_v2_identifier_t name {};
-		if (duckdb_v2_function_bind_get_arg_name(info, i, &name, err) != DUCKDB_V2_ERROR_NONE) {
+		const char *name = nullptr;
+		idx_t name_length = 0;
+		if (duckdb_v2_function_bind_get_arg_name(info, i, &name, &name_length, err) != DUCKDB_V2_ERROR_NONE) {
 			return;
 		}
-		kind_probe.names.push_back(Convert(name));
+		kind_probe.names.push_back(std::string(name, name_length));
 	}
 
 	bool found = false;
-	auto scale_ident = Ident("SCALE");
-	if (duckdb_v2_function_bind_get_arg_index(info, &scale_ident, &kind_probe.scale_index, &found, err) !=
-	    DUCKDB_V2_ERROR_NONE) {
+	std::string_view scale_ident = "SCALE";
+	if (duckdb_v2_function_bind_get_arg_index(info, scale_ident.data(), scale_ident.size(), &kind_probe.scale_index,
+	                                          &found, err) != DUCKDB_V2_ERROR_NONE) {
 		return;
 	}
 	if (!found) {
@@ -883,12 +1150,12 @@ void KindBindCb(duckdb_v2_function_bind_info_handle info, duckdb_v2_scalar_funct
 		return;
 	}
 	idx_t missing_index = 0;
-	auto missing_ident = Ident("missing");
-	auto x_ident = Ident("x");
-	if (duckdb_v2_function_bind_get_arg_index(info, &missing_ident, &missing_index, &kind_probe.missing_found, err) !=
-	        DUCKDB_V2_ERROR_NONE ||
-	    duckdb_v2_function_bind_get_arg_index(info, &x_ident, &kind_probe.x_index, &kind_probe.x_found, err) !=
-	        DUCKDB_V2_ERROR_NONE) {
+	std::string_view missing_ident = "missing";
+	std::string_view x_ident = "x";
+	if (duckdb_v2_function_bind_get_arg_index(info, missing_ident.data(), missing_ident.size(), &missing_index,
+	                                          &kind_probe.missing_found, err) != DUCKDB_V2_ERROR_NONE ||
+	    duckdb_v2_function_bind_get_arg_index(info, x_ident.data(), x_ident.size(), &kind_probe.x_index,
+	                                          &kind_probe.x_found, err) != DUCKDB_V2_ERROR_NONE) {
 		return;
 	}
 
@@ -913,10 +1180,12 @@ void KindBindCb(duckdb_v2_function_bind_info_handle info, duckdb_v2_scalar_funct
 	}
 
 	// An index past the last argument is an input error.
-	duckdb_v2_identifier_t oob_name {};
+	const char *oob_name = nullptr;
+	idx_t oob_name_length = 0;
 	duckdb_v2_logical_type_handle oob_type = nullptr;
 	duckdb_v2_value_handle oob_value = nullptr;
-	kind_probe.oob_name_rc = duckdb_v2_function_bind_get_arg_name(info, arg_count, &oob_name, nullptr);
+	kind_probe.oob_name_rc =
+	    duckdb_v2_function_bind_get_arg_name(info, arg_count, &oob_name, &oob_name_length, nullptr);
 	kind_probe.oob_type_rc = duckdb_v2_function_bind_get_arg_type(info, arg_count, &oob_type, nullptr);
 	kind_probe.oob_value_rc = duckdb_v2_function_bind_get_arg_value(info, arg_count, &oob_value, nullptr);
 
@@ -980,11 +1249,10 @@ void KindExecCb(duckdb_v2_scalar_function_exec_info_handle info, duckdb_v2_conte
 	                              DUCKDB_V2_ERROR_INPUT_INVALID;
 }
 
-void AddKindParam(duckdb_v2_function_signature_handle sig, const char *name, duckdb_v2_logical_type_handle type,
+void AddKindParam(duckdb_v2_function_signature_handle sig, std::string_view name, duckdb_v2_logical_type_handle type,
                   DUCKDB_V2_FUNCTION_PARAMETER_KIND kind, duckdb_v2_value_handle default_value = nullptr) {
-	auto name_ident = Ident(name);
-	REQUIRE(duckdb_v2_function_signature_add_parameter(sig, &name_ident, type, default_value, kind, nullptr) ==
-	        DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_function_signature_add_parameter(sig, name.data(), name.size(), type, default_value, kind,
+	                                                   nullptr) == DUCKDB_V2_ERROR_NONE);
 }
 
 using Counts = std::vector<idx_t>;
@@ -1085,9 +1353,9 @@ TEST_CASE("V2 scalar: parameter kind refusals", "[capi_v2][scalar_function]") {
 
 	SECTION("a kind outside the enum") {
 		auto function = MakeScalar(fx.conn, "bad_kind");
-		auto a_ident = Ident("a");
-		REQUIRE(duckdb_v2_function_signature_add_parameter(SigOf(function), &a_ident, integer, nullptr,
-		                                                   static_cast<DUCKDB_V2_FUNCTION_PARAMETER_KIND>(42),
+		std::string_view a_ident = "a";
+		REQUIRE(duckdb_v2_function_signature_add_parameter(SigOf(function), a_ident.data(), a_ident.size(), integer,
+		                                                   nullptr, static_cast<DUCKDB_V2_FUNCTION_PARAMETER_KIND>(42),
 		                                                   nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
 		duckdb_v2_scalar_function_destroy(&function);
 	}
@@ -1118,7 +1386,8 @@ TEST_CASE("V2 function bind: null arguments", "[capi_v2][scalar_function]") {
 	idx_t count = 0;
 	duckdb_v2_logical_type_handle type = nullptr;
 	duckdb_v2_value_handle value = nullptr;
-	duckdb_v2_identifier_t name {};
+	const char *name = nullptr;
+	idx_t name_length = 0;
 	bool found = false;
 	void *data = nullptr;
 	REQUIRE(duckdb_v2_function_bind_get_user_data(nullptr, &data, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
@@ -1128,9 +1397,10 @@ TEST_CASE("V2 function bind: null arguments", "[capi_v2][scalar_function]") {
 	        DUCKDB_V2_ERROR_INPUT_INVALID);
 	REQUIRE(duckdb_v2_function_bind_get_arg_type(nullptr, 0, &type, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
 	REQUIRE(duckdb_v2_function_bind_get_arg_value(nullptr, 0, &value, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
-	REQUIRE(duckdb_v2_function_bind_get_arg_name(nullptr, 0, &name, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
-	auto a_ident = Ident("a");
-	REQUIRE(duckdb_v2_function_bind_get_arg_index(nullptr, &a_ident, &count, &found, nullptr) ==
+	REQUIRE(duckdb_v2_function_bind_get_arg_name(nullptr, 0, &name, &name_length, nullptr) ==
+	        DUCKDB_V2_ERROR_INPUT_INVALID);
+	std::string_view a_ident = "a";
+	REQUIRE(duckdb_v2_function_bind_get_arg_index(nullptr, a_ident.data(), a_ident.size(), &count, &found, nullptr) ==
 	        DUCKDB_V2_ERROR_INPUT_INVALID);
 }
 
@@ -1151,27 +1421,205 @@ TEST_CASE("V2 function docs: borrowed from the function, and argument validation
 	REQUIRE(duckdb_v2_scalar_function_get_docs(function, &again, nullptr) == DUCKDB_V2_ERROR_NONE);
 	REQUIRE(again == docs);
 
-	auto text = Convert("Adds one.");
-	auto title = Convert("Add one");
-	auto example = Convert("f(1)");
-	REQUIRE(duckdb_v2_function_docs_set_description(docs, &text, nullptr) == DUCKDB_V2_ERROR_NONE);
-	REQUIRE(duckdb_v2_function_docs_add_example(docs, &title, &example, nullptr) == DUCKDB_V2_ERROR_NONE);
+	std::string_view text = "Adds one.";
+	std::string_view title = "Add one";
+	std::string_view example = "f(1)";
+	REQUIRE(duckdb_v2_function_docs_set_description(docs, text.data(), text.size(), nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_function_docs_add_example(docs, title.data(), title.size(), example.data(), example.size(),
+	                                            nullptr) == DUCKDB_V2_ERROR_NONE);
 	// The title is optional.
-	REQUIRE(duckdb_v2_function_docs_add_example(docs, nullptr, &example, nullptr) == DUCKDB_V2_ERROR_NONE);
-	auto category = Convert("numeric");
-	REQUIRE(duckdb_v2_function_docs_add_category(docs, &category, nullptr) == DUCKDB_V2_ERROR_NONE);
-	REQUIRE(duckdb_v2_function_docs_add_category(docs, nullptr, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
-	REQUIRE(duckdb_v2_function_docs_add_category(nullptr, &category, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_function_docs_add_example(docs, nullptr, 0, example.data(), example.size(), nullptr) ==
+	        DUCKDB_V2_ERROR_NONE);
+	std::string_view category = "numeric";
+	REQUIRE(duckdb_v2_function_docs_add_category(docs, category.data(), category.size(), nullptr) ==
+	        DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_function_docs_add_category(docs, nullptr, 1, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_function_docs_add_category(nullptr, category.data(), category.size(), nullptr) ==
+	        DUCKDB_V2_ERROR_INPUT_INVALID);
 
-	auto malformed = duckdb_v2_str {nullptr, 3};
 	REQUIRE(duckdb_v2_scalar_function_get_docs(nullptr, &again, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
 	REQUIRE(duckdb_v2_scalar_function_get_docs(function, nullptr, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
-	REQUIRE(duckdb_v2_function_docs_set_description(nullptr, &text, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
-	REQUIRE(duckdb_v2_function_docs_set_description(docs, nullptr, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
-	REQUIRE(duckdb_v2_function_docs_add_example(docs, &title, nullptr, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
-	REQUIRE(duckdb_v2_function_docs_add_example(docs, &malformed, &example, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
-	REQUIRE(duckdb_v2_function_docs_add_example(nullptr, &title, &example, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_function_docs_set_description(nullptr, text.data(), text.size(), nullptr) ==
+	        DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_function_docs_set_description(docs, nullptr, 1, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_function_docs_add_example(docs, title.data(), title.size(), nullptr, 1, nullptr) ==
+	        DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_function_docs_add_example(docs, nullptr, 3, example.data(), example.size(), nullptr) ==
+	        DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_function_docs_add_example(nullptr, title.data(), title.size(), example.data(), example.size(),
+	                                            nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
 	duckdb_v2_scalar_function_destroy(&function);
+}
+
+namespace {
+
+// pick(selector, value): a constant selector 10 replaces the call with c_add(value, value)
+void PickBind(duckdb_v2_function_bind_info_handle info, duckdb_v2_scalar_function_bind_info_handle result,
+              duckdb_v2_context_handle, duckdb_v2_error_info_handle *err) {
+	duckdb_v2_value_handle selector = nullptr;
+	if (duckdb_v2_function_bind_get_arg_value(info, 0, &selector, nullptr) != DUCKDB_V2_ERROR_NONE) {
+		return;
+	}
+	int32_t value = 0;
+	bool is_null = true;
+	duckdb_v2_value_is_null(selector, &is_null, nullptr);
+	if (!is_null && duckdb_v2_value_get_int(selector, &value, nullptr) == DUCKDB_V2_ERROR_NONE && value == 10) {
+		const idx_t args[] = {1, 1};
+		duckdb_v2_scalar_function_bind_replace_call(result, "c_add", 5, args, 2, err);
+	}
+	duckdb_v2_value_destroy(&selector);
+}
+
+// Declares the call consistent within a query and withdraws the monotonicity of its argument
+DUCKDB_V2_ERROR bind_property_rc = DUCKDB_V2_ERROR_API;
+DUCKDB_V2_ERROR bind_bad_property_rc = DUCKDB_V2_ERROR_NONE;
+DUCKDB_V2_ERROR bind_monotonicity_rc = DUCKDB_V2_ERROR_API;
+void PropertyBind(duckdb_v2_function_bind_info_handle, duckdb_v2_scalar_function_bind_info_handle result,
+                  duckdb_v2_context_handle, duckdb_v2_error_info_handle *) {
+	bind_property_rc = duckdb_v2_scalar_function_bind_set_property(
+	    result, DUCKDB_V2_FUNCTION_PROPERTY_STABILITY, DUCKDB_V2_FUNCTION_PROPERTY_STABILITY_CONSISTENT_WITHIN_QUERY,
+	    nullptr);
+	bind_bad_property_rc = duckdb_v2_scalar_function_bind_set_property(
+	    result, DUCKDB_V2_FUNCTION_PROPERTY_FALLIBILITY, DUCKDB_V2_FUNCTION_PROPERTY_FALLIBILITY_FALLIBLE, nullptr);
+	bind_monotonicity_rc = duckdb_v2_scalar_function_bind_set_argument_monotonicity(
+	    result, 0, DUCKDB_V2_FUNCTION_MONOTONICITY_UNKNOWN, nullptr);
+}
+
+// out[i] = a[i] + a[i]
+void DoubleExec(duckdb_v2_scalar_function_exec_info_handle info, duckdb_v2_context_handle,
+                duckdb_v2_error_info_handle *err) {
+	duckdb_v2_vector_handle in = nullptr;
+	duckdb_v2_vector_handle out = nullptr;
+	idx_t count = 0;
+	if (duckdb_v2_scalar_function_exec_get_arg(info, 0, &in, err) != DUCKDB_V2_ERROR_NONE ||
+	    duckdb_v2_scalar_function_exec_get_result(info, &out, err) != DUCKDB_V2_ERROR_NONE ||
+	    duckdb_v2_scalar_function_exec_get_row_count(info, &count, err) != DUCKDB_V2_ERROR_NONE) {
+		return;
+	}
+	duckdb_v2_vector_view view {};
+	void *raw = nullptr;
+	if (duckdb_v2_vector_get_view(in, &view, err) != DUCKDB_V2_ERROR_NONE ||
+	    duckdb_v2_vector_get_data_mutable(out, &raw, err) != DUCKDB_V2_ERROR_NONE) {
+		return;
+	}
+	for (idx_t i = 0; i < count; i++) {
+		static_cast<int32_t *>(raw)[i] = 2 * static_cast<const int32_t *>(view.data)[SelAt(view.sel, i)];
+	}
+}
+
+// Runs a statement to completion, returning the code it failed with: execution is lazy
+DUCKDB_V2_ERROR RunToCompletion(duckdb_v2_connection_handle conn, std::string_view sql) {
+	duckdb_v2_result_handle result = nullptr;
+	auto rc = Query(conn, sql, &result);
+	auto status = DUCKDB_V2_RESULT_STEP_STATUS_WAITING;
+	while (rc == DUCKDB_V2_ERROR_NONE) {
+		duckdb_v2_data_chunk_handle chunk = nullptr;
+		rc = duckdb_v2_result_step(result, &chunk, &status, nullptr);
+		if (chunk) {
+			duckdb_v2_data_chunk_destroy(&chunk);
+		}
+		if (rc != DUCKDB_V2_ERROR_NONE || status == DUCKDB_V2_RESULT_STEP_STATUS_FINISHED ||
+		    status == DUCKDB_V2_RESULT_STEP_STATUS_CANCELLED) {
+			break;
+		}
+		if (status == DUCKDB_V2_RESULT_STEP_STATUS_WAITING) {
+			rc = duckdb_v2_result_wait(result, nullptr);
+		}
+	}
+	duckdb_v2_result_destroy(&result);
+	return rc;
+}
+
+duckdb_v2_scalar_function_handle MakeIntFunction(EnvFixture &fx, std::string_view name, idx_t parameters,
+                                                 duckdb_v2_scalar_function_exec_callback_fn exec,
+                                                 duckdb_v2_scalar_function_bind_callback_fn bind = nullptr) {
+	auto integer = MakeType(fx.factory, DUCKDB_V2_LOGICAL_TYPE_ID_INTEGER);
+	auto function = MakeScalar(fx.conn, name);
+	auto sig = SigOf(function);
+	const char *names[] = {"a", "b"};
+	for (idx_t i = 0; i < parameters; i++) {
+		SigParam(sig, names[i], integer);
+	}
+	REQUIRE(duckdb_v2_function_signature_set_return_type(sig, integer, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_scalar_function_set_exec_callback(function, exec, nullptr) == DUCKDB_V2_ERROR_NONE);
+	if (bind) {
+		REQUIRE(duckdb_v2_scalar_function_set_bind_callback(function, bind, nullptr) == DUCKDB_V2_ERROR_NONE);
+	}
+	duckdb_v2_logical_type_destroy(&integer);
+	return function;
+}
+
+} // namespace
+
+TEST_CASE("V2 scalar: a bind replaces the call with another function", "[capi_v2][scalar_function]") {
+	EnvFixture fx;
+	auto add = MakeIntFunction(fx, "c_add", 2, AddExec);
+	REQUIRE(duckdb_v2_connection_register_scalar_function(fx.conn, add, nullptr) == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_scalar_function_destroy(&add);
+	auto pick = MakeIntFunction(fx, "c_pick", 2, DoubleExec, PickBind);
+	REQUIRE(duckdb_v2_connection_register_scalar_function(fx.conn, pick, nullptr) == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_scalar_function_destroy(&pick);
+
+	// replaced: c_add(4, 4); kept: the exec callback doubles the selector
+	REQUIRE(QueryI32(fx.conn, "SELECT c_pick(10, 4)") == 8);
+	REQUIRE(QueryI32(fx.conn, "SELECT c_pick(3, 4)") == 6);
+}
+
+TEST_CASE("V2 scalar: argument monotonicity and bind-time properties", "[capi_v2][scalar_function]") {
+	EnvFixture fx;
+	auto function = MakeIntFunction(fx, "c_double", 1, DoubleExec, PropertyBind);
+	REQUIRE(duckdb_v2_scalar_function_set_argument_monotonicity(
+	            function, 0, DUCKDB_V2_FUNCTION_MONOTONICITY_STRICTLY_INCREASING, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_scalar_function_set_argument_monotonicity(function, 0,
+	                                                            static_cast<DUCKDB_V2_FUNCTION_MONOTONICITY>(77),
+	                                                            nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_connection_register_scalar_function(fx.conn, function, nullptr) == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_scalar_function_destroy(&function);
+
+	REQUIRE(QueryI32(fx.conn, "SELECT c_double(21)") == 42);
+	REQUIRE(bind_property_rc == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(bind_bad_property_rc == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(bind_monotonicity_rc == DUCKDB_V2_ERROR_NONE);
+
+	// the call is consistent within a query only, which an index expression refuses
+	REQUIRE(RunToCompletion(fx.conn, "CREATE TABLE t (i INTEGER)") == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(RunToCompletion(fx.conn, "CREATE INDEX idx ON t (c_double(i))") != DUCKDB_V2_ERROR_NONE);
+}
+
+namespace {
+
+DUCKDB_V2_ERROR bind_past_end_monotonicity_rc = DUCKDB_V2_ERROR_NONE;
+void PastEndMonotonicityBind(duckdb_v2_function_bind_info_handle, duckdb_v2_scalar_function_bind_info_handle result,
+                             duckdb_v2_context_handle, duckdb_v2_error_info_handle *) {
+	bind_past_end_monotonicity_rc = duckdb_v2_scalar_function_bind_set_argument_monotonicity(
+	    result, 1, DUCKDB_V2_FUNCTION_MONOTONICITY_UNKNOWN, nullptr);
+}
+
+} // namespace
+
+TEST_CASE("V2 scalar: argument monotonicity of an argument the function lacks", "[capi_v2][scalar_function]") {
+	EnvFixture fx;
+	// the index past the last one is rejected up front
+	auto wrapping = MakeIntFunction(fx, "c_wrapping", 1, DoubleExec);
+	REQUIRE(duckdb_v2_scalar_function_set_argument_monotonicity(wrapping, static_cast<idx_t>(-1),
+	                                                            DUCKDB_V2_FUNCTION_MONOTONICITY_UNKNOWN,
+	                                                            nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_connection_register_scalar_function(fx.conn, wrapping, nullptr) == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_scalar_function_destroy(&wrapping);
+
+	// a function of one parameter has no argument 3
+	auto past_end = MakeIntFunction(fx, "c_past_end", 1, DoubleExec);
+	REQUIRE(duckdb_v2_scalar_function_set_argument_monotonicity(
+	            past_end, 3, DUCKDB_V2_FUNCTION_MONOTONICITY_STRICTLY_INCREASING, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_connection_register_scalar_function(fx.conn, past_end, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	duckdb_v2_scalar_function_destroy(&past_end);
+
+	// nor does a call with one argument
+	auto bind_past_end = MakeIntFunction(fx, "c_bind_past_end", 1, DoubleExec, PastEndMonotonicityBind);
+	REQUIRE(duckdb_v2_connection_register_scalar_function(fx.conn, bind_past_end, nullptr) == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_scalar_function_destroy(&bind_past_end);
+	REQUIRE(QueryI32(fx.conn, "SELECT c_bind_past_end(21)") == 42);
+	REQUIRE(bind_past_end_monotonicity_rc == DUCKDB_V2_ERROR_INPUT_INVALID);
 }
 
 } // namespace test_capi_v2

@@ -8,6 +8,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "duckdb/parser/peg/sql_formatter.hpp"
+#include "duckdb/common/static_string_table.hpp"
 #include "duckdb/parser/peg/keyword_helper/duckdb_keyword_helper.hpp"
 #include "duckdb/parser/peg/tokenizer/highlight_tokenizer.hpp"
 #include "duckdb/parser/peg/compiled_grammar.hpp"
@@ -38,6 +39,7 @@ private:
 
 	// Token helpers
 	static vector<MatcherToken> Tokenize(const string &sql);
+	static bool IsParameterStart(const vector<MatcherToken> &tokens, idx_t token_idx);
 	static bool SkipNonCodeToken(const vector<MatcherToken> &tokens, idx_t &token_idx, idx_t &pos);
 
 	// Token lookahead helpers
@@ -93,10 +95,10 @@ SQLFormatter::SQLFormatter(const FormatterConfig &config) : config(config) {
 
 vector<MatcherToken> SQLFormatter::Tokenize(const string &sql) {
 	auto &keyword_helper = DuckDBKeywordHelper::Instance();
-	vector<MatcherToken> tokens;
-	HighlightTokenizerBehavior behavior(sql, tokens);
+	HighlightTokenizerBehavior behavior(sql);
 	Tokenizer tokenizer(keyword_helper);
 	tokenizer.TokenizeInput(behavior);
+	auto tokens = std::move(behavior.tokens);
 	if (!tokens.empty()) {
 		auto back_type = tokens.back().type;
 		if (back_type == TokenType::END_OF_INPUT || back_type == TokenType::END_OF_INPUT_AUTOCOMPLETE) {
@@ -105,6 +107,13 @@ vector<MatcherToken> SQLFormatter::Tokenize(const string &sql) {
 	}
 
 	return tokens;
+}
+
+bool SQLFormatter::IsParameterStart(const vector<MatcherToken> &tokens, idx_t token_idx) {
+	return tokens[token_idx].type == TokenType::OPERATOR && tokens[token_idx].text == "$" &&
+	       token_idx + 1 < tokens.size() &&
+	       (tokens[token_idx + 1].type == TokenType::IDENTIFIER || tokens[token_idx + 1].type == TokenType::KEYWORD ||
+	        tokens[token_idx + 1].type == TokenType::NUMBER_LITERAL);
 }
 
 bool SQLFormatter::SkipNonCodeToken(const vector<MatcherToken> &tokens, idx_t &token_idx, idx_t &pos) {
@@ -117,6 +126,12 @@ bool SQLFormatter::SkipNonCodeToken(const vector<MatcherToken> &tokens, idx_t &t
 	auto &token = tokens[token_idx];
 	if (token.offset > pos) {
 		return false;
+	}
+	// Keep parameters opaque in the later text-based formatting passes.
+	if (IsParameterStart(tokens, token_idx)) {
+		auto &name = tokens[++token_idx];
+		pos = name.offset + name.length - 1;
+		return true;
 	}
 	bool quoted_identifier =
 	    token.type == TokenType::IDENTIFIER && !token.text.empty() && (token.text[0] == '"' || token.text[0] == '`');
@@ -165,12 +180,13 @@ string SQLFormatter::Format(const string &sql) {
 //! Returns true if kw (already uppercased) is a structural clause keyword that
 //! starts a new line in the formatted output.
 bool SQLFormatter::IsClauseKeyword(const string &kw) {
-	static const std::unordered_set<string> clause_keywords = {
+	static constexpr const char *const CLAUSE_KEYWORDS[] = {
 	    "SELECT",    "FROM",    "WHERE", "HAVING", "LIMIT",    "OFFSET",     "JOIN",  "UNION",
 	    "INTERSECT", "EXCEPT",  "WITH",  "INSERT", "UPDATE",   "DELETE",     "SET",   "RETURNING",
 	    "VALUES",    "CREATE",  "DROP",  "ALTER",  "TRUNCATE", "QUALIFY",    "PIVOT", "UNPIVOT",
 	    "REFRESH",   "INSTALL", "LOAD",  "ATTACH", "DETACH",   "CHECKPOINT", "FORCE", "COPY"};
-	return clause_keywords.count(kw) > 0;
+	const StaticStringSet clause_keywords(CLAUSE_KEYWORDS);
+	return clause_keywords.Contains(kw);
 }
 
 bool SQLFormatter::IsJoinModifier(const string &kw) {
@@ -180,7 +196,7 @@ bool SQLFormatter::IsJoinModifier(const string &kw) {
 //! Complete set of clause keyword *strings* as they appear in the formatted
 //! output (single words AND compound forms).  Used by the post-processing pass.
 bool SQLFormatter::IsClauseKeywordLine(const string &trimmed) {
-	static const std::unordered_set<string> all_clause_strings = {
+	static constexpr const char *const ALL_CLAUSE_STRINGS[] = {
 	    // Single-word clause starters
 	    "SELECT", "FROM", "WHERE", "HAVING", "LIMIT", "OFFSET", "JOIN", "UNION", "INTERSECT", "EXCEPT", "WITH",
 	    "INSERT", "UPDATE", "DELETE", "SET", "RETURNING", "VALUES", "CREATE", "DROP", "ALTER", "TRUNCATE", "QUALIFY",
@@ -197,14 +213,15 @@ bool SQLFormatter::IsClauseKeywordLine(const string &trimmed) {
 	    "CREATE OR REPLACE INDEX", "CREATE OR REPLACE MACRO", "CREATE OR REPLACE FUNCTION", "CREATE OR REPLACE TYPE",
 	    "CREATE OR REPLACE TEMP TABLE", "CREATE OR REPLACE TEMP VIEW", "CREATE OR REPLACE TEMPORARY TABLE",
 	    "CREATE OR REPLACE TEMPORARY VIEW", "ALTER TABLE"};
-	return all_clause_strings.count(StringUtil::Upper(trimmed)) > 0;
+	const StaticStringSet all_clause_strings(ALL_CLAUSE_STRINGS);
+	return all_clause_strings.Contains(StringUtil::Upper(trimmed));
 }
 
 //! Structural keywords that are always uppercased.  Unreserved keywords used
 //! as identifiers (e.g. "name", "value", "type") are excluded so their
 //! original casing is preserved.
 bool SQLFormatter::ShouldUppercase(const string &kw) {
-	static const std::unordered_set<string> uppercase_set = {
+	static constexpr const char *const UPPERCASE_KEYWORDS[] = {
 	    "SELECT",     "DISTINCT",  "FROM",        "WHERE",      "HAVING",       "LIMIT",      "OFFSET",
 	    "GROUP",      "BY",        "ORDER",       "UNION",      "INTERSECT",    "EXCEPT",     "ALL",
 	    "JOIN",       "INNER",     "LEFT",        "RIGHT",      "FULL",         "OUTER",      "CROSS",
@@ -227,7 +244,8 @@ bool SQLFormatter::ShouldUppercase(const string &kw) {
 	    "LOAD",       "INSTALL",   "FORCE",       "POSITIONAL", "ASOF",         "LATERAL",    "TABLESAMPLE",
 	    "REPEATABLE", "USING",     "SYSTEM",      "BERNOULLI",  "RESERVOIR",    "NEAREST",    "APPROX",
 	    "EXACT",      "DISTANCE",  "SIMILARITY"};
-	return uppercase_set.count(kw) > 0;
+	const StaticStringSet uppercase_set(UPPERCASE_KEYWORDS);
+	return uppercase_set.Contains(kw);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -242,6 +260,19 @@ string SQLFormatter::PeekKeyword(const vector<MatcherToken> &tokens, idx_t i, id
 	return "";
 }
 
+//! A multi-word clause keyword; the words after the last one are null. Room for the longest CREATE form.
+struct CompoundClause {
+	const char *words[5];
+
+	constexpr idx_t WordCount() const {
+		idx_t count = 0;
+		while (count < 5 && words[count]) {
+			count++;
+		}
+		return count;
+	}
+};
+
 //! Detect a compound clause keyword starting at tokens[i].
 //! Returns the number of *additional* tokens consumed (caller advances by 1+return).
 //! Returns static_cast<idx_t>(-1) if tokens[i] is NOT a clause keyword.
@@ -251,89 +282,87 @@ idx_t SQLFormatter::DetectCompoundClause(const vector<MatcherToken> &tokens, idx
                                          string &original_text) {
 	// clang-format off
 	//! Fixed multi-word clause keyword patterns.
-	static const vector<vector<const char *>> kFixedCompounds = {
+	static constexpr CompoundClause kFixedCompounds[] = {
 	    // Two-word clauses
-	    {"GROUP",     "BY"      },
-	    {"ORDER",     "BY"      },
-	    {"PARTITION", "BY"      },
-	    {"ALTER",     "TABLE"   },
-	    {"INSERT",    "INTO"    },
-	    {"DELETE",    "FROM"    },
-	    {"ON",        "CONFLICT"},
-	    {"FORCE",     "CHECKPOINT"},
+	    {{"GROUP",     "BY"      }},
+	    {{"ORDER",     "BY"      }},
+	    {{"PARTITION", "BY"      }},
+	    {{"ALTER",     "TABLE"   }},
+	    {{"INSERT",    "INTO"    }},
+	    {{"DELETE",    "FROM"    }},
+	    {{"ON",        "CONFLICT"}},
+	    {{"FORCE",     "CHECKPOINT"}},
 	    // Set operations with qualifier
-	    {"UNION",     "ALL"     }, {"UNION",     "DISTINCT"},
-	    {"INTERSECT", "ALL"     }, {"INTERSECT", "DISTINCT"},
-	    {"EXCEPT",    "ALL"     }, {"EXCEPT",    "DISTINCT"},
+	    {{"UNION",     "ALL"     }}, {{"UNION",     "DISTINCT"}},
+	    {{"INTERSECT", "ALL"     }}, {{"INTERSECT", "DISTINCT"}},
+	    {{"EXCEPT",    "ALL"     }}, {{"EXCEPT",    "DISTINCT"}},
 	    // JOIN variants
-	    {"INNER",   "JOIN"             },
-	    {"CROSS",   "JOIN"             },
-	    {"NATURAL", "JOIN"             },
-	    {"LEFT",    "JOIN"             }, {"LEFT",  "OUTER", "JOIN"},
-	    {"RIGHT",   "JOIN"             }, {"RIGHT", "OUTER", "JOIN"},
-	    {"FULL",    "JOIN"             }, {"FULL",  "OUTER", "JOIN"},
+	    {{"INNER",   "JOIN"             }},
+	    {{"CROSS",   "JOIN"             }},
+	    {{"NATURAL", "JOIN"             }},
+	    {{"LEFT",    "JOIN"             }}, {{"LEFT",  "OUTER", "JOIN"}},
+	    {{"RIGHT",   "JOIN"             }}, {{"RIGHT", "OUTER", "JOIN"}},
+	    {{"FULL",    "JOIN"             }}, {{"FULL",  "OUTER", "JOIN"}},
 	    // WITH RECURSIVE
-	    {"WITH",    "RECURSIVE"        },
+	    {{"WITH",    "RECURSIVE"        }},
 	    // Special CREATE form
-	    {"CREATE",  "UNIQUE", "INDEX"  },
+	    {{"CREATE",  "UNIQUE", "INDEX"  }},
 	};
-	// CREATE [OR REPLACE] [TEMP | TEMPORARY] <object> — generated from prefixes × objects.
-	static const vector<vector<const char *>> kCreatePrefixes = {
-	    {"CREATE"},
-	    {"CREATE", "TEMP"},
-	    {"CREATE", "TEMPORARY"},
-	    {"CREATE", "OR", "REPLACE"},
-	    {"CREATE", "OR", "REPLACE", "TEMP"},
-	    {"CREATE", "OR", "REPLACE", "TEMPORARY"},
+	// CREATE [OR REPLACE] [TEMP | TEMPORARY] <object> - the prefixes combined with each of the objects.
+	static constexpr CompoundClause kCreatePrefixes[] = {
+	    {{"CREATE"}},
+	    {{"CREATE", "TEMP"}},
+	    {{"CREATE", "TEMPORARY"}},
+	    {{"CREATE", "OR", "REPLACE"}},
+	    {{"CREATE", "OR", "REPLACE", "TEMP"}},
+	    {{"CREATE", "OR", "REPLACE", "TEMPORARY"}},
 	};
-	static const vector<const char *> kCreateObjects = {
+	static constexpr const char *const kCreateObjects[] = {
 	    "TABLE", "VIEW", "INDEX", "SCHEMA", "SEQUENCE", "MACRO", "FUNCTION", "TYPE",
 	};
 	// clang-format on
-	static const vector<vector<const char *>> kCompoundKeywords = [&]() {
-		auto result = kFixedCompounds;
-		for (const auto &prefix : kCreatePrefixes) {
-			for (const char *obj : kCreateObjects) {
-				auto entry = prefix;
-				entry.push_back(obj);
-				result.push_back(std::move(entry));
-			}
-		}
-		return result;
-	}();
 
 	const string kw = StringUtil::Upper(tokens[i].text);
 
 	// Find the longest compound keyword pattern whose first word matches kw.
 	idx_t best_extra = static_cast<idx_t>(-1);
-	const vector<const char *> *best_match = nullptr;
+	CompoundClause best_match;
+	bool has_best_match = false;
 
-	for (const auto &entry : kCompoundKeywords) {
-		if (kw != entry[0]) {
-			continue;
+	auto consider = [&](const CompoundClause &entry) {
+		if (kw != entry.words[0]) {
+			return;
 		}
-		bool matched = true;
-		for (idx_t k = 1; k < entry.size(); k++) {
-			if (PeekKeyword(tokens, i, k) != entry[k]) {
-				matched = false;
-				break;
+		const idx_t word_count = entry.WordCount();
+		for (idx_t k = 1; k < word_count; k++) {
+			if (PeekKeyword(tokens, i, k) != entry.words[k]) {
+				return;
 			}
 		}
-		if (matched) {
-			idx_t extra = static_cast<idx_t>(entry.size()) - 1;
-			if (best_match == nullptr || extra > best_extra) {
-				best_extra = extra;
-				best_match = &entry;
-			}
+		idx_t extra = word_count - 1;
+		if (!has_best_match || extra > best_extra) {
+			best_extra = extra;
+			best_match = entry;
+			has_best_match = true;
+		}
+	};
+	for (const auto &entry : kFixedCompounds) {
+		consider(entry);
+	}
+	for (const auto &prefix : kCreatePrefixes) {
+		for (const char *object : kCreateObjects) {
+			CompoundClause entry = prefix;
+			entry.words[prefix.WordCount()] = object;
+			consider(entry);
 		}
 	}
 
-	if (best_match != nullptr) {
+	if (has_best_match) {
 		compound_text = kw;
 		original_text = tokens[i].text;
 		for (idx_t k = 1; k <= best_extra; k++) {
 			compound_text += ' ';
-			compound_text += (*best_match)[k];
+			compound_text += best_match.words[k];
 			original_text += ' ';
 			original_text += tokens[i + k].text;
 		}
@@ -542,7 +571,7 @@ string SQLFormatter::FormatMultiline(const string &sql, const vector<MatcherToke
 			// Insert a space before '(' for most keywords (e.g. AS, IN, EXISTS,
 			// OVER, FILTER, USING ...) but NOT for function-like keywords or type
 			// names where no space is conventional (COALESCE, CAST, DECIMAL, ...).
-			static const std::unordered_set<string> no_space_before_paren = {
+			static constexpr const char *const NO_SPACE_BEFORE_PAREN[] = {
 			    "COALESCE",   "NULLIF",    "CAST",          "TRY_CAST",    "EXTRACT", "OVERLAY",       "POSITION",
 			    "SUBSTRING",  "TRIM",      "GROUPING",      "GROUPING_ID", "TREAT",   "XMLATTRIBUTES", "XMLCONCAT",
 			    "XMLELEMENT", "XMLFOREST", "XMLNAMESPACES", "XMLPARSE",    "XMLPI",   "XMLROOT",       "XMLSERIALIZE",
@@ -551,7 +580,8 @@ string SQLFormatter::FormatMultiline(const string &sql, const vector<MatcherToke
 			    "NATIONAL",   "NCHAR",     "NUMERIC",       "PRECISION",   "REAL",    "SMALLINT",      "STRUCT",
 			    "TIME",       "TIMESTAMP", "VARCHAR",
 			};
-			if (prev_was_keyword && !no_space_before_paren.count(prev_keyword) && !at_line_start) {
+			const StaticStringSet no_space_before_paren(NO_SPACE_BEFORE_PAREN);
+			if (prev_was_keyword && !no_space_before_paren.Contains(prev_keyword) && !at_line_start) {
 				write_space();
 			}
 			after_clause = false;
@@ -700,6 +730,24 @@ string SQLFormatter::FormatMultiline(const string &sql, const vector<MatcherToke
 			result += "::";
 			at_line_start = false;
 			i++;
+			continue;
+		}
+
+		// A parameter is one lexical unit for formatting. In particular, a keyword
+		// used as its name must not become a clause or have its case changed.
+		if (IsParameterStart(tokens, i)) {
+			if (after_clause) {
+				write_newline();
+				write_indent(content_indent());
+				after_clause = false;
+			} else {
+				write_space();
+			}
+			result += "$" + tokens[i + 1].text;
+			at_line_start = false;
+			prev_was_keyword = false;
+			prev_keyword.clear();
+			i += 2;
 			continue;
 		}
 

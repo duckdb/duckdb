@@ -27,11 +27,18 @@ struct SelectBindState {
 	vector<unique_ptr<ParsedExpression>> original_expressions;
 	vector<unique_ptr<ParsedExpression>> unbound_groups;
 	parsed_expression_map_t<ProjectionIndex> group_map;
+	//! Searched forms of repeatable groups containing CASE. Exact group keys take precedence.
+	parsed_expression_map_t<ProjectionIndex> searched_case_groups;
 	identifier_map_t<ProjectionIndex> group_alias_map;
+	//! Whether any group is an expression other than a plain column reference
+	bool has_compound_groups = false;
 	unordered_map<ProjectionIndex, ProjectionIndex> collated_groups;
 	unordered_set<idx_t> used_group_aliases;
 
 public:
+	void RegisterCaseGroup(const ParsedExpression &parsed, const Expression &bound, ProjectionIndex index);
+	static unique_ptr<ParsedExpression> SearchedCaseGroupKey(const ParsedExpression &expr);
+
 	unique_ptr<ParsedExpression> BindAlias(idx_t index);
 
 	void SetExpressionIsVolatile(idx_t index);

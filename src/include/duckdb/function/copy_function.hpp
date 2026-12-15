@@ -121,7 +121,7 @@ struct CopyBatch {
 	CopyBatch &operator=(CopyBatch &&other) noexcept;
 
 	unique_ptr<ColumnDataCollection> collection;
-	//! Null when plan_batch is not defined or did not produce a plan
+	//! Null when plan_batch is not defined or planning is skipped
 	unique_ptr<CopyBatchPlan> plan;
 };
 
@@ -167,7 +167,8 @@ struct CopyOptionsInput {
 
 struct CopyToPropagateStatsInput {
 	ClientContext &context;
-	FunctionData &bind_data;
+	//! The bind data of the copy - use write() to modify it
+	cow_ptr<FunctionData> &bind_data;
 	const vector<optional_ptr<BaseStatistics>> &column_stats;
 };
 
@@ -178,14 +179,16 @@ typedef void (*copy_options_t)(ClientContext &context, CopyOptionsInput &input);
 typedef unique_ptr<FunctionData> (*copy_to_bind_t)(ClientContext &context, CopyFunctionBindInput &input,
                                                    const vector<Identifier> &names,
                                                    const vector<LogicalType> &sql_types);
-typedef unique_ptr<LocalFunctionData> (*copy_to_initialize_local_t)(ExecutionContext &context, FunctionData &bind_data);
-typedef unique_ptr<GlobalFunctionData> (*copy_to_initialize_global_t)(ClientContext &context, FunctionData &bind_data,
+typedef unique_ptr<LocalFunctionData> (*copy_to_initialize_local_t)(ExecutionContext &context,
+                                                                    const FunctionData &bind_data);
+typedef unique_ptr<GlobalFunctionData> (*copy_to_initialize_global_t)(ClientContext &context,
+                                                                      const FunctionData &bind_data,
                                                                       const string &file_path);
-typedef void (*copy_to_sink_t)(ExecutionContext &context, FunctionData &bind_data, GlobalFunctionData &gstate,
+typedef void (*copy_to_sink_t)(ExecutionContext &context, const FunctionData &bind_data, GlobalFunctionData &gstate,
                                LocalFunctionData &lstate, DataChunk &input);
-typedef void (*copy_to_combine_t)(ExecutionContext &context, FunctionData &bind_data, GlobalFunctionData &gstate,
+typedef void (*copy_to_combine_t)(ExecutionContext &context, const FunctionData &bind_data, GlobalFunctionData &gstate,
                                   LocalFunctionData &lstate);
-typedef void (*copy_to_finalize_t)(ClientContext &context, FunctionData &bind_data, GlobalFunctionData &gstate);
+typedef void (*copy_to_finalize_t)(ClientContext &context, const FunctionData &bind_data, GlobalFunctionData &gstate);
 
 typedef void (*copy_to_serialize_t)(Serializer &serializer, const FunctionData &bind_data,
                                     const CopyFunction &function);
@@ -197,25 +200,26 @@ typedef unique_ptr<FunctionData> (*copy_from_bind_t)(ClientContext &context, Cop
                                                      vector<LogicalType> &expected_types);
 typedef CopyFunctionExecutionMode (*copy_to_execution_mode_t)(bool preserve_insertion_order, bool supports_batch_index);
 
-//! Optional ordered planning. COPY calls this in batch order, outside its bookkeeping lock, for a fixed
-//! destination file, and owns the result until that batch is prepared. The result must not point into writer state.
-//! Only called when the global state opts in through NeedsBatchPlanning.
-typedef unique_ptr<CopyBatchPlan> (*copy_plan_batch_t)(ClientContext &context, FunctionData &bind_data,
+//! Optional ordered planning. COPY calls this in batch order, outside its bookkeeping lock, and owns the result
+//! until that batch is prepared. The result must not point into writer state. Only called when the global state
+//! opts in through NeedsBatchPlanning, and only for a fixed single destination.
+typedef unique_ptr<CopyBatchPlan> (*copy_plan_batch_t)(ClientContext &context, const FunctionData &bind_data,
                                                        GlobalFunctionData &gstate, ColumnDataCollection &collection,
                                                        idx_t batch_index);
-//! Prepares one batch for flushing. 'plan' is null when the copy function does not define plan_batch.
-typedef unique_ptr<PreparedBatchData> (*copy_prepare_batch_t)(ClientContext &context, FunctionData &bind_data,
+//! Prepares one batch for flushing. 'plan' is null when the copy function does not define plan_batch or planning
+//! is skipped.
+typedef unique_ptr<PreparedBatchData> (*copy_prepare_batch_t)(ClientContext &context, const FunctionData &bind_data,
                                                               GlobalFunctionData &gstate, CopyBatch batch);
-typedef void (*copy_flush_batch_t)(ClientContext &context, FunctionData &bind_data, GlobalFunctionData &gstate,
+typedef void (*copy_flush_batch_t)(ClientContext &context, const FunctionData &bind_data, GlobalFunctionData &gstate,
                                    PreparedBatchData &batch);
 
 typedef optional_idx (*copy_default_batch_size_t)();
 typedef optional_idx (*copy_default_batch_size_bytes_t)();
 typedef idx_t (*copy_file_size_bytes_t)(GlobalFunctionData &gstate);
 
-typedef optional_idx (*copy_desired_batch_size_t)(ClientContext &context, FunctionData &bind_data);
+typedef optional_idx (*copy_desired_batch_size_t)(ClientContext &context, const FunctionData &bind_data);
 
-typedef void (*copy_to_get_written_statistics_t)(ClientContext &context, FunctionData &bind_data,
+typedef void (*copy_to_get_written_statistics_t)(ClientContext &context, const FunctionData &bind_data,
                                                  GlobalFunctionData &gstate, CopyFunctionFileStatistics &statistics);
 
 typedef vector<unique_ptr<Expression>> (*copy_to_select_t)(CopyToSelectInput &input);
@@ -227,10 +231,20 @@ typedef void (*copy_to_propagate_statistics_t)(CopyToPropagateStatsInput &input)
 enum class CopyFunctionReturnType : uint8_t {
 	CHANGED_ROWS = 0,
 	CHANGED_ROWS_AND_FILE_LIST = 1,
-	WRITTEN_FILE_STATISTICS = 2
+	WRITTEN_FILE_STATISTICS = 2,
+	//! The above, followed by a "columns" column with the name and type of every copied column (RETURN_COLUMN_TYPES)
+	CHANGED_ROWS_AND_COLUMN_TYPES = 3,
+	CHANGED_ROWS_AND_FILE_LIST_AND_COLUMN_TYPES = 4,
+	WRITTEN_FILE_STATISTICS_AND_COLUMN_TYPES = 5
 };
 vector<Identifier> GetCopyFunctionReturnNames(CopyFunctionReturnType return_type);
 vector<LogicalType> GetCopyFunctionReturnLogicalTypes(CopyFunctionReturnType return_type);
+//! Whether the result ends with the "columns" column of RETURN_COLUMN_TYPES
+bool CopyFunctionReturnsColumnTypes(CopyFunctionReturnType return_type);
+//! The return type without the "columns" column of RETURN_COLUMN_TYPES
+CopyFunctionReturnType GetCopyFunctionBaseReturnType(CopyFunctionReturnType return_type);
+//! The return type with the "columns" column of RETURN_COLUMN_TYPES
+CopyFunctionReturnType GetCopyFunctionReturnTypeWithColumnTypes(CopyFunctionReturnType return_type);
 
 struct CopyFunctionFileStatistics {
 	idx_t row_count = 0;

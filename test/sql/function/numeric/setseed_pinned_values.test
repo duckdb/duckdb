@@ -1,0 +1,34 @@
+# name: test/sql/function/numeric/setseed_pinned_values.test
+# description: After setseed, samples and random functions return the same values as in earlier releases
+# group: [numeric]
+
+# the values depend on the vector size, and a reload starts a connection without the seed
+require vector_size 2048
+
+require skip_reload
+
+statement ok
+SET threads=1
+
+statement ok
+SELECT setseed(0.42)
+
+query I
+SELECT list(i ORDER BY i) FROM (SELECT * FROM range(100) t(i) USING SAMPLE 5 ROWS)
+----
+[21, 28, 71, 74, 78]
+
+query I
+SELECT list(i ORDER BY i) FROM (SELECT * FROM range(100) t(i) USING SAMPLE 10 PERCENT (reservoir))
+----
+[20, 21, 25, 26, 28, 30, 41, 58, 65, 81]
+
+query I
+SELECT random()
+----
+0.44176862017860546
+
+query I
+SELECT uuid()
+----
+098fbc2e-a802-4459-ad75-ee51e5a1a256

@@ -48,7 +48,7 @@ public:
 	//! because of case insensitivity, or because the column is referenced through a column alias)
 	const Identifier &GetRegisteredColumnName(const Identifier &column_name);
 	virtual ErrorData ColumnNotFoundError(const Identifier &column_name) const;
-	virtual BindResult Bind(ColumnRefExpression &colref, idx_t depth);
+	virtual BindResult Bind(const ColumnRefExpression &colref, idx_t depth);
 	virtual optional_ptr<StandardEntry> GetStandardEntry();
 	const Identifier &GetAlias() const;
 
@@ -60,8 +60,8 @@ public:
 	idx_t GetColumnCount();
 	void SetColumnType(idx_t col_idx, LogicalType type);
 	//! Marks this binding as the NULL-producing side of an outer join
-	void SetNullExtended();
-	bool IsNullExtended() const;
+	void SetNullExtended(LogicalOperator &input);
+	optional_ptr<LogicalOperator> GetNullExtendedInput() const;
 
 	static BindingAlias GetAlias(const Identifier &explicit_alias, const StandardEntry &entry);
 	static BindingAlias GetAlias(const Identifier &explicit_alias, optional_ptr<StandardEntry> entry);
@@ -70,7 +70,7 @@ public:
 	template <class TARGET>
 	TARGET &Cast() {
 		if (binding_type != TARGET::TYPE) {
-			throw InternalException("Failed to cast binding to type - binding type mismatch");
+			InternalException::Throw("Failed to cast binding to type - binding type mismatch");
 		}
 		return reinterpret_cast<TARGET &>(*this);
 	}
@@ -78,15 +78,15 @@ public:
 	template <class TARGET>
 	const TARGET &Cast() const {
 		if (binding_type != TARGET::TYPE) {
-			throw InternalException("Failed to cast binding to type - binding type mismatch");
+			InternalException::Throw("Failed to cast binding to type - binding type mismatch");
 		}
 		return reinterpret_cast<const TARGET &>(*this);
 	}
 
 protected:
 	void Initialize();
-	//! Set the alias of the column reference to the name under which the column is registered in this binding
-	void SetBoundColumnAlias(ColumnRefExpression &colref);
+	//! The name a column reference that binds to this binding is bound under
+	Identifier GetBoundColumnName(const ColumnRefExpression &colref);
 
 protected:
 	//! The type of Binding
@@ -101,8 +101,8 @@ protected:
 	vector<Identifier> names;
 	//! Name -> index for the names
 	identifier_map_t<column_t> name_map;
-	//! Whether rows of this binding can be NULL-extended by an outer join
-	bool null_extended = false;
+	//! Input of the first join that can NULL-extend this binding
+	optional_ptr<LogicalOperator> null_extended_input;
 };
 
 struct EntryBinding : public Binding {
@@ -138,7 +138,7 @@ public:
 
 public:
 	unique_ptr<ParsedExpression> ExpandGeneratedColumn(const Identifier &column_name);
-	BindResult Bind(ColumnRefExpression &colref, idx_t depth) override;
+	BindResult Bind(const ColumnRefExpression &colref, idx_t depth) override;
 	optional_ptr<StandardEntry> GetStandardEntry() override;
 	ErrorData ColumnNotFoundError(const Identifier &column_name) const override;
 	// These are columns that are present in the name_map, appearing in the order that they're bound
@@ -166,15 +166,16 @@ public:
 
 public:
 	//! Binding macros
-	BindResult Bind(ColumnRefExpression &col_ref, idx_t depth) override;
+	BindResult Bind(const ColumnRefExpression &col_ref, idx_t depth) override;
 	//! Binding lambdas
-	BindResult Bind(LambdaRefExpression &lambda_ref, idx_t depth);
+	BindResult Bind(const LambdaRefExpression &lambda_ref, idx_t depth);
 
 	//! Returns a copy of the col_ref parameter as a parsed expression
-	unique_ptr<ParsedExpression> ParamToArg(ColumnRefExpression &col_ref);
+	unique_ptr<ParsedExpression> ParamToArg(const ColumnRefExpression &col_ref);
 };
 
-enum class CTEType { CAN_BE_REFERENCED, CANNOT_BE_REFERENCED };
+//! CANNOT_BE_REFERENCED_RECURSIVE is the binding of a recursive CTE outside its recursive term
+enum class CTEType { CAN_BE_REFERENCED, CANNOT_BE_REFERENCED, CANNOT_BE_REFERENCED_RECURSIVE };
 struct CTEBinding;
 
 struct CTEBindState {
@@ -205,6 +206,7 @@ public:
 
 public:
 	bool CanBeReferenced() const;
+	bool IsRecursiveSelfReference() const;
 	bool IsReferenced() const;
 	void Reference();
 

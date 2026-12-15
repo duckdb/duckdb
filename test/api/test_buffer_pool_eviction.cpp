@@ -3,6 +3,8 @@
 #include "duckdb/common/string.hpp"
 #include "duckdb/common/vector.hpp"
 #include "duckdb/main/database.hpp"
+#include "duckdb/main/settings.hpp"
+#include "duckdb/main/config.hpp"
 #include "duckdb/storage/object_cache.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/storage/buffer/buffer_pool.hpp"
@@ -63,15 +65,15 @@ TEST_CASE("Test buffer pool eviction: pages before object cache", "[storage][buf
 	const idx_t initial_memory = buffer_pool.GetUsedMemory();
 
 	// Set a memory limit that will force eviction
-	constexpr idx_t page_size = 1024 * 1024; // 1MiB per page
-	constexpr idx_t obj_size = 1024 * 1024;  // 1MiB per object cache entry
+	constexpr idx_t page_size = 1024 * 1024 - Storage::DEFAULT_BLOCK_HEADER_SIZE; // 1 MiB including the header
+	constexpr idx_t obj_size = 1024 * 1024;                                       // 1MiB per object cache entry
 	constexpr idx_t num_pages = 5;
 	constexpr idx_t num_objects = 3;
 	const idx_t actual_page_alloc_size = BufferManager::GetAllocSize(page_size + Storage::DEFAULT_BLOCK_HEADER_SIZE);
 
 	// Set limit to hold all objects and some pages, but not all pages with extra allocation
 	const idx_t memory_limit = (num_pages - 2) * actual_page_alloc_size + num_objects * obj_size;
-	buffer_pool.SetLimit(memory_limit, EXCEPTION_POSTSCRIPT);
+	buffer_pool.SetLimit(db.instance->GetContext(), memory_limit, EXCEPTION_POSTSCRIPT);
 
 	// Add object cache entries first
 	for (idx_t idx = 0; idx < num_objects; ++idx) {
@@ -112,8 +114,8 @@ TEST_CASE("Test buffer pool eviction: pinned pages can evict object cache", "[st
 	const idx_t initial_memory = buffer_pool.GetUsedMemory();
 
 	// Set a memory limit that will force eviction
-	constexpr idx_t page_size = 1024 * 1024; // 1MiB per page
-	constexpr idx_t obj_size = 1024 * 1024;  // 1MiB per object cache entry
+	constexpr idx_t page_size = 1024 * 1024 - Storage::DEFAULT_BLOCK_HEADER_SIZE; // 1 MiB including the header
+	constexpr idx_t obj_size = 1024 * 1024;                                       // 1MiB per object cache entry
 	constexpr idx_t num_objects = 5;
 	constexpr idx_t num_pages = 6;
 	const idx_t actual_page_alloc_size = BufferManager::GetAllocSize(page_size + Storage::DEFAULT_BLOCK_HEADER_SIZE);
@@ -121,7 +123,7 @@ TEST_CASE("Test buffer pool eviction: pinned pages can evict object cache", "[st
 	// Set limit to hold all pages, some objects, and initial overhead
 	const idx_t after_eviction_memory = (num_objects - 2) * obj_size + num_pages * actual_page_alloc_size;
 	const idx_t total_memory_limit = initial_memory + after_eviction_memory;
-	buffer_pool.SetLimit(total_memory_limit, EXCEPTION_POSTSCRIPT);
+	buffer_pool.SetLimit(db.instance->GetContext(), total_memory_limit, EXCEPTION_POSTSCRIPT);
 
 	// Add object cache entries first
 	for (idx_t idx = 0; idx < num_objects; ++idx) {
@@ -166,8 +168,8 @@ TEST_CASE("Test buffer pool eviction: non-evictable objects are kept", "[storage
 	const idx_t initial_memory = buffer_pool.GetUsedMemory();
 
 	// Set a memory limit that will force eviction
-	constexpr idx_t page_size = 1024 * 1024; // 1MiB per page
-	constexpr idx_t obj_size = 1024 * 1024;  // 1MiB per object cache entry
+	constexpr idx_t page_size = 1024 * 1024 - Storage::DEFAULT_BLOCK_HEADER_SIZE; // 1 MiB including the header
+	constexpr idx_t obj_size = 1024 * 1024;                                       // 1MiB per object cache entry
 	constexpr idx_t num_non_evictable_objects = 1;
 	constexpr idx_t num_evictable_objects = 4;
 	constexpr idx_t num_objects = num_non_evictable_objects + num_evictable_objects;
@@ -177,7 +179,7 @@ TEST_CASE("Test buffer pool eviction: non-evictable objects are kept", "[storage
 	// Set limit to hold all pages, some objects, and initial overhead
 	const idx_t after_eviction_memory = (num_evictable_objects - 2) * obj_size + num_pages * actual_page_alloc_size;
 	const idx_t total_memory_limit = initial_memory + after_eviction_memory;
-	buffer_pool.SetLimit(total_memory_limit, EXCEPTION_POSTSCRIPT);
+	buffer_pool.SetLimit(db.instance->GetContext(), total_memory_limit, EXCEPTION_POSTSCRIPT);
 
 	// Add object cache entries first
 	for (idx_t idx = 0; idx < num_non_evictable_objects; ++idx) {
@@ -230,14 +232,14 @@ TEST_CASE("Test buffer pool eviction: failed to allocate space if every page and
 	const idx_t initial_memory = buffer_pool.GetUsedMemory();
 
 	// Set a memory limit that will force eviction
-	constexpr idx_t page_size = 1024 * 1024; // 1MiB per page
+	constexpr idx_t page_size = 1024 * 1024 - Storage::DEFAULT_BLOCK_HEADER_SIZE; // 1 MiB including the header
 	constexpr idx_t num_non_evictable_objects = 5;
 	constexpr idx_t num_pages = 6;
 	const idx_t actual_page_alloc_size = BufferManager::GetAllocSize(page_size + Storage::DEFAULT_BLOCK_HEADER_SIZE);
 
 	// Set limit to hold all pages
 	const idx_t total_memory_limit = initial_memory + num_pages * actual_page_alloc_size;
-	buffer_pool.SetLimit(total_memory_limit, EXCEPTION_POSTSCRIPT);
+	buffer_pool.SetLimit(db.instance->GetContext(), total_memory_limit, EXCEPTION_POSTSCRIPT);
 
 	// Add object cache entries first
 	for (idx_t idx = 0; idx < num_non_evictable_objects; ++idx) {
@@ -288,6 +290,116 @@ idx_t SumApproxSize(const vector<EvictionQueueInformation> &info) {
 
 } // namespace
 
+TEST_CASE("Hash buffers reuse live eviction entries without changing tracked or storage-page recency",
+          "[storage][buffer_pool]") {
+	const auto tag = GENERATE(MemoryTag::HASH_TABLE, MemoryTag::EXTENSION);
+	const auto track_timestamps = GENERATE(false, true);
+	DBConfig config;
+	config.SetOption(BufferManagerTrackEvictionTimestampsSetting::SettingIndex, Value::BOOLEAN(track_timestamps));
+	DuckDB db(nullptr, &config);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &pool = manager.GetBufferPool();
+	auto pin = manager.Allocate(tag, manager.GetBlockSize(), true);
+	auto block = pin.GetBlockHandle();
+	pin.Destroy();
+	const auto sequence = block->GetMemory().GetEvictionSequenceNumber();
+	for (idx_t i = 0; i < 100; i++) {
+		auto repinned = manager.Pin(block);
+	}
+	const auto final_sequence = block->GetMemory().GetEvictionSequenceNumber();
+	REQUIRE(final_sequence == sequence + ((!track_timestamps && tag == MemoryTag::HASH_TABLE) ? 0 : 100));
+	const auto dead_before = SumDeadNodes(pool.GetEvictionQueueInfo());
+	block.reset();
+	REQUIRE(SumDeadNodes(pool.GetEvictionQueueInfo()) == dead_before + 1);
+}
+
+TEST_CASE("Hash buffer eviction entries survive reuse and queue purging", "[storage][buffer_pool]") {
+	DuckDB db;
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &pool = manager.GetBufferPool();
+	const auto initial_memory = pool.GetUsedMemory();
+	const idx_t size = 64 * 1024;
+	auto pin = manager.Allocate(MemoryTag::HASH_TABLE, size, true);
+	auto block = pin.GetBlockHandle();
+	pin.Destroy();
+	const auto sequence = block->GetMemory().GetEvictionSequenceNumber();
+	for (idx_t i = 0; i < 100; i++) {
+		auto repinned = manager.Pin(block);
+	}
+	REQUIRE(block->GetMemory().GetEvictionSequenceNumber() == sequence);
+	pin = manager.Pin(block);
+	// Exceed the 32768-entry purge threshold while keeping this live entry pinned.
+	for (idx_t i = 0; i < 40000; i++) {
+		auto transient = manager.Allocate(MemoryTag::HASH_TABLE, size, true);
+	}
+	const auto info = pool.GetEvictionQueueInfo();
+	REQUIRE(SumApproxSize(info) < 40000);
+	REQUIRE(SumDeadNodes(info) < SumApproxSize(info));
+	pin.Destroy();
+	pool.SetLimit(db.instance->GetContext(), initial_memory, EXCEPTION_POSTSCRIPT);
+	REQUIRE(block->GetMemory().GetState() == BlockState::BLOCK_UNLOADED);
+}
+
+TEST_CASE("Hash buffer unpin restores an entry consumed while pinned", "[storage][buffer_pool]") {
+	DuckDB db;
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &pool = manager.GetBufferPool();
+	const auto initial_memory = pool.GetUsedMemory();
+	const auto size = manager.GetBlockSize();
+	const auto allocation_size = BufferManager::GetAllocSize(size + Storage::DEFAULT_BLOCK_HEADER_SIZE);
+	pool.SetLimit(db.instance->GetContext(), initial_memory + allocation_size, EXCEPTION_POSTSCRIPT);
+	auto pin = manager.Allocate(MemoryTag::HASH_TABLE, size, true);
+	auto block = pin.GetBlockHandle();
+	pin.Destroy();
+	pin = manager.Pin(block);
+	REQUIRE_THROWS_WITH(manager.Allocate(MemoryTag::HASH_TABLE, size, true),
+	                    Catch::Matchers::Contains("could not allocate block"));
+	{
+		auto lock = block->GetMemory().GetLock();
+		REQUIRE_FALSE(block->GetMemory().HasLiveQueueEntry(lock));
+	}
+	pin.Destroy();
+	{
+		auto lock = block->GetMemory().GetLock();
+		REQUIRE(block->GetMemory().HasLiveQueueEntry(lock));
+	}
+	auto replacement = manager.Allocate(MemoryTag::HASH_TABLE, size, true);
+	REQUIRE(block->GetMemory().GetState() == BlockState::BLOCK_UNLOADED);
+}
+
+TEST_CASE("Hash buffer eviction can retry a failed spill without another unpin", "[storage][buffer_pool]") {
+	DuckDB db;
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &pool = manager.GetBufferPool();
+	manager.SetTemporaryDirectory(TestCreatePath("hash_buffer_spill_retry"));
+	manager.SetSwapLimit(0);
+	const auto initial_memory = pool.GetUsedMemory();
+	const auto size = manager.GetBlockSize();
+	auto pin = manager.Allocate(MemoryTag::HASH_TABLE, size, false);
+	auto block = pin.GetBlockHandle();
+	memset(pin.GetDataMutable(), 42, size);
+	pin.Destroy();
+	for (idx_t i = 0; i < 10; i++) {
+		auto repinned = manager.Pin(block);
+	}
+	REQUIRE_THROWS(pool.SetLimit(db.instance->GetContext(), initial_memory, EXCEPTION_POSTSCRIPT));
+	{
+		auto lock = block->GetMemory().GetLock();
+		REQUIRE(block->GetMemory().HasLiveQueueEntry(lock));
+	}
+	manager.SetSwapLimit(32 * 1024 * 1024);
+	pool.SetLimit(db.instance->GetContext(), initial_memory, EXCEPTION_POSTSCRIPT);
+	REQUIRE(block->GetMemory().GetState() == BlockState::BLOCK_UNLOADED);
+	REQUIRE(manager.GetUsedSwap() > 0);
+	pool.SetLimit(db.instance->GetContext(), initial_memory + 2 * size, EXCEPTION_POSTSCRIPT);
+	auto reloaded = manager.Pin(block);
+	idx_t mismatches = 0;
+	for (idx_t i = 0; i < size; i++) {
+		mismatches += reloaded.Ptr()[i] != 42;
+	}
+	REQUIRE(mismatches == 0);
+}
+
 // Regression test for eviction-queue dead-node accounting.
 //
 // Only blocks with a live queue entry (has_queue_entry == true) should increment dead_nodes on
@@ -302,7 +414,7 @@ TEST_CASE("Test eviction queue: dead_nodes is incremented only for blocks with l
 	auto &buffer_pool = DatabaseInstance::GetDatabase(context).GetBufferPool();
 	const idx_t initial_memory = buffer_pool.GetUsedMemory();
 
-	constexpr idx_t buffer_size = 1024 * 1024; // 1 MiB
+	constexpr idx_t buffer_size = 1024 * 1024 - Storage::DEFAULT_BLOCK_HEADER_SIZE; // 1 MiB including the header
 	constexpr idx_t total_buffers = 6;
 	constexpr idx_t held_buffers = 2;
 	const idx_t actual_alloc_size = BufferManager::GetAllocSize(buffer_size + Storage::DEFAULT_BLOCK_HEADER_SIZE);
@@ -310,7 +422,7 @@ TEST_CASE("Test eviction queue: dead_nodes is incremented only for blocks with l
 	// Memory limit only large enough to hold `held_buffers` blocks at once, so subsequent
 	// allocations evict older destroyable blocks (their buffer becomes nullptr).
 	const idx_t memory_limit = initial_memory + held_buffers * actual_alloc_size;
-	buffer_pool.SetLimit(memory_limit, EXCEPTION_POSTSCRIPT);
+	buffer_pool.SetLimit(db.instance->GetContext(), memory_limit, EXCEPTION_POSTSCRIPT);
 
 	vector<shared_ptr<BlockHandle>> handles;
 	handles.reserve(total_buffers);
@@ -366,7 +478,7 @@ TEST_CASE("Test eviction queue: dead_nodes invariants hold under destroyable blo
 	const idx_t actual_alloc_size = BufferManager::GetAllocSize(buffer_size + Storage::DEFAULT_BLOCK_HEADER_SIZE);
 
 	const idx_t memory_limit = initial_memory + resident_buffers * actual_alloc_size;
-	buffer_pool.SetLimit(memory_limit, EXCEPTION_POSTSCRIPT);
+	buffer_pool.SetLimit(db.instance->GetContext(), memory_limit, EXCEPTION_POSTSCRIPT);
 
 	// Keep a small set of pinned buffers that stay resident throughout the test.
 	// Their queue entries (after each unpin/repin cycle below) are alive, latest-version,
@@ -418,7 +530,7 @@ TEST_CASE("Test buffer pool eviction: SetLimit evicts object cache", "[storage][
 
 	// Shrink limit to only accommodate 3 objects plus initial memory overhead
 	const idx_t target_limit = initial_memory + 3 * obj_size;
-	buffer_pool.SetLimit(target_limit, EXCEPTION_POSTSCRIPT);
+	buffer_pool.SetLimit(db.instance->GetContext(), target_limit, EXCEPTION_POSTSCRIPT);
 
 	REQUIRE(cache.GetEntryCount() == 3);
 	REQUIRE(buffer_pool.GetUsedMemory() <= target_limit);
@@ -439,12 +551,12 @@ TEST_CASE("Temporary buffer cleanup after spill and destruction policy changes",
 			CAPTURE(encrypted, size_multiplier);
 			DuckDB db;
 			Connection con(db);
+			auto &bm = BufferManager::GetBufferManager(*db.instance);
+			bm.SetTemporaryDirectory(TestCreatePath("temporary_buffer_cleanup"));
 			if (encrypted) {
 				REQUIRE_NO_FAIL(con.Query("SET force_mbedtls_unsafe=true"));
 			}
 			REQUIRE_NO_FAIL(con.Query(encrypted ? "SET temp_file_encryption=true" : "SET temp_file_encryption=false"));
-			auto &bm = BufferManager::GetBufferManager(*db.instance);
-			bm.SetTemporaryDirectory(TestCreatePath("temporary_buffer_cleanup"));
 			const auto size = bm.GetBlockSize() * size_multiplier;
 
 			// Exercise discarded buffers both before the first spill and after all spills are cleaned up.
@@ -496,6 +608,52 @@ TEST_CASE("Temporary buffer cleanup after spill and destruction policy changes",
 }
 
 #ifndef DUCKDB_NO_THREADS
+TEST_CASE("Eviction consumes purge survivors before recently unpinned buffers", "[storage][buffer_pool]") {
+	DuckDB db;
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &pool = manager.GetBufferPool();
+	const idx_t size = 64 * 1024;
+	auto old_pin = manager.Allocate(MemoryTag::EXTENSION, size, true);
+	auto old_block = old_pin.GetBlockHandle();
+	old_pin.Destroy();
+
+	// Move the old live entry into the purge producer's queue among dead entries.
+	for (idx_t i = 0; i < 40000; i++) {
+		auto transient = manager.Allocate(MemoryTag::EXTENSION, size, true);
+	}
+	REQUIRE(SumApproxSize(pool.GetEvictionQueueInfo()) < 40000);
+
+	constexpr idx_t worker_count = 3;
+	vector<BufferHandle> recent_pins;
+	vector<shared_ptr<BlockHandle>> recent_blocks;
+	for (idx_t i = 0; i < worker_count; i++) {
+		recent_pins.emplace_back(manager.Allocate(MemoryTag::EXTENSION, size, true));
+		recent_blocks.emplace_back(recent_pins.back().GetBlockHandle());
+	}
+	atomic<idx_t> ready {0};
+	vector<thread> workers;
+	for (idx_t i = 0; i < worker_count; i++) {
+		workers.emplace_back([&, i]() {
+			recent_pins[i].Destroy();
+			ready++;
+			// Keep the producers distinct until every worker has enqueued its buffer.
+			while (ready.load() != worker_count) {
+				std::this_thread::yield();
+			}
+		});
+	}
+	for (auto &worker : workers) {
+		worker.join();
+	}
+
+	pool.SetLimit(db.instance->GetContext(), pool.GetUsedMemory() - old_block->GetMemory().GetMemoryUsage(),
+	              EXCEPTION_POSTSCRIPT);
+	REQUIRE(old_block->GetMemory().GetState() == BlockState::BLOCK_UNLOADED);
+	for (const auto &block : recent_blocks) {
+		REQUIRE(block->GetMemory().GetState() == BlockState::BLOCK_LOADED);
+	}
+}
+
 TEST_CASE("Concurrent first spills and temporary buffer cleanup", "[storage][buffer_pool]") {
 	DuckDB db;
 	auto &bm = BufferManager::GetBufferManager(*db.instance);

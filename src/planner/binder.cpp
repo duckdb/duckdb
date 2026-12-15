@@ -76,6 +76,13 @@ Binder::Binder(ClientContext &context, shared_ptr<Binder> parent_p, BinderType b
 }
 
 BoundStatement Binder::Bind(SQLStatement &statement) {
+	if (remote_binding_enabled) {
+		remote_binding_enabled = false;
+		remote_statement = TryRemoteStatement(statement);
+		if (remote_statement) {
+			return Bind(*remote_statement);
+		}
+	}
 	switch (statement.type) {
 	case StatementType::SELECT_STATEMENT:
 		return Bind(statement.Cast<SelectStatement>());
@@ -87,8 +94,6 @@ BoundStatement Binder::Bind(SQLStatement &statement) {
 		return Bind(statement.Cast<DeleteStatement>());
 	case StatementType::UPDATE_STATEMENT:
 		return Bind(statement.Cast<UpdateStatement>());
-	case StatementType::RELATION_STATEMENT:
-		return Bind(statement.Cast<RelationStatement>());
 	case StatementType::CREATE_STATEMENT:
 		return Bind(statement.Cast<CreateStatement>());
 	case StatementType::DROP_STATEMENT:
@@ -146,11 +151,6 @@ BoundStatement Binder::Bind(QueryNode &node) {
 }
 
 BoundStatement Binder::Bind(TableRef &ref) {
-	for (auto &column_alias : ref.column_name_alias) {
-		if (column_alias.empty()) {
-			throw BinderException(ref, "column alias cannot be empty");
-		}
-	}
 	BoundStatement result;
 	switch (ref.type) {
 	case TableReferenceType::BASE_TABLE:
@@ -179,9 +179,6 @@ BoundStatement Binder::Bind(TableRef &ref) {
 		break;
 	case TableReferenceType::SHOW_REF:
 		result = Bind(ref.Cast<ShowRef>());
-		break;
-	case TableReferenceType::DELIM_GET:
-		result = Bind(ref.Cast<DelimGetRef>());
 		break;
 	case TableReferenceType::MATCH_RECOGNIZE:
 		result = Bind(ref.Cast<MatchRecognizeRef>());
@@ -278,12 +275,59 @@ void Binder::SetParameters(BoundParameterMap &parameters) {
 	global_binder_state->parameters = parameters;
 }
 
+void Binder::SetStatementParameters(const identifier_map_t<idx_t> &statement_parameters) {
+	global_binder_state->statement_parameters = statement_parameters;
+}
+
+bool Binder::StatementHasParameter(const Identifier &identifier) const {
+	return global_binder_state->statement_parameters.count(identifier) > 0;
+}
+
 void Binder::SetInsideSubquery() {
 	inside_subquery = true;
 }
 
 bool Binder::IsInsideSubquery() const {
 	return inside_subquery;
+}
+
+void Binder::SetBindingIndexKey(bool binding_index_key_p) {
+	binding_index_key = binding_index_key_p;
+}
+
+bool Binder::IsBindingIndexKey() const {
+	return binding_index_key;
+}
+
+DecimalWidthLimit Binder::GetDecimalWidthLimit() const {
+	if (decimal_width_limit) {
+		return *decimal_width_limit;
+	}
+	return DecimalWidthLimit::FromSetting(context);
+}
+
+optional_ptr<const DecimalWidthLimit> Binder::GetFixedDecimalWidthLimit() const {
+	return decimal_width_limit;
+}
+
+void Binder::SetDecimalWidthLimit(optional_ptr<const DecimalWidthLimit> limit) {
+	decimal_width_limit = limit;
+}
+
+void Binder::SetBindingTrySubquery() {
+	binding_try_subquery = true;
+}
+
+bool Binder::IsBindingTrySubquery() const {
+	return binding_try_subquery;
+}
+
+const TrySubqueryPlanIndexes &Binder::GetTrySubqueryPlanIndexes() const {
+	return try_subquery_plan_indexes;
+}
+
+TrySubqueryPlanIndexes &Binder::GetTrySubqueryPlanIndexesMutable() {
+	return try_subquery_plan_indexes;
 }
 
 void Binder::BeginSubqueryBind(Binder &parent, ExpressionBinder &binder) {
@@ -407,6 +451,18 @@ bool Binder::CanContainNulls() const {
 void Binder::SetAlwaysRequireRebind() {
 	auto &properties = GetStatementProperties();
 	properties.always_require_rebind = true;
+}
+
+void Binder::SetExtractsEmptyMemberName() {
+	global_binder_state->extracts_empty_member_name = true;
+}
+
+bool Binder::ExtractsEmptyMemberName() const {
+	return global_binder_state->extracts_empty_member_name;
+}
+
+void Binder::ResetExtractsEmptyMemberName() {
+	global_binder_state->extracts_empty_member_name = false;
 }
 
 void Binder::AddTableName(string table_name) {
@@ -582,12 +638,12 @@ void Binder::BindDeleteIndexColumns(TableCatalogEntry &table, LogicalGet &get, v
 BoundStatement Binder::BindReturning(vector<unique_ptr<ParsedExpression>> returning_list, TableCatalogEntry &table,
                                      const Identifier &alias, TableIndex update_table_index,
                                      unique_ptr<LogicalOperator> child_operator, virtual_column_map_t virtual_columns) {
-	vector<LogicalType> types;
-	vector<Identifier> names;
+	auto types = vector<LogicalType>::WithCapacity(table.GetColumns().LogicalColumnCount());
+	auto names = vector<Identifier>::WithCapacity(table.GetColumns().LogicalColumnCount());
 
 	auto binder = Binder::CreateBinder(context);
 
-	vector<ColumnIndex> bound_columns;
+	auto bound_columns = vector<ColumnIndex>::WithCapacity(table.GetColumns().PhysicalColumnCount());
 	idx_t column_count = 0;
 	for (auto &col : table.GetColumns().Logical()) {
 		names.emplace_back(col.Name());
@@ -602,16 +658,18 @@ BoundStatement Binder::BindReturning(vector<unique_ptr<ParsedExpression>> return
 	                                  std::move(virtual_columns));
 	ReturningBinder returning_binder(*binder, context);
 
-	vector<unique_ptr<Expression>> projection_expressions;
-	LogicalType result_type;
 	vector<unique_ptr<ParsedExpression>> new_returning_list;
 	BoundStatement result;
 	binder->ExpandStarExpressions(returning_list, new_returning_list);
+	auto projection_expressions = vector<unique_ptr<Expression>>::WithCapacity(new_returning_list.size());
+	result.names.reserve(new_returning_list.size());
+	result.types.reserve(new_returning_list.size());
 	for (auto &returning_expr : new_returning_list) {
 		VerifyNotExcluded(*returning_expr);
-		auto expr = returning_binder.Bind(returning_expr, &result_type);
+		LogicalType result_type;
+		auto expr = returning_binder.Bind(*returning_expr, &result_type);
 		result.names.push_back(expr->GetName());
-		result.types.push_back(result_type);
+		result.types.push_back(std::move(result_type));
 		projection_expressions.push_back(std::move(expr));
 	}
 	if (new_returning_list.empty()) {
@@ -640,13 +698,14 @@ optional_ptr<CatalogEntry> Binder::GetCatalogEntry(const EntryLookupInfo &lookup
 }
 
 //! Create a binder whose catalog search path is anchored to the table's catalog+schema
-shared_ptr<Binder> Binder::CreateBinderWithSearchPath(const Identifier &catalog_name, const Identifier &schema_name) {
+shared_ptr<Binder> Binder::CreateBinderWithSearchPath(const Identifier &catalog_name,
+                                                      const vector<Identifier> &schema_path) {
 	shared_ptr<Binder> new_binder = Binder::CreateBinder(context, this);
 
 	vector<CatalogSearchEntry> search_path;
 
-	search_path.emplace_back(catalog_name, schema_name);
-	if (schema_name != DEFAULT_SCHEMA) {
+	search_path.push_back(CatalogSearchEntry::FromSchemaPath(catalog_name, schema_path));
+	if (schema_path.size() != 1 || schema_path[0] != DEFAULT_SCHEMA) {
 		search_path.emplace_back(catalog_name, DEFAULT_SCHEMA);
 	}
 	new_binder->entry_retriever.SetSearchPath(std::move(search_path));
