@@ -38,7 +38,6 @@ add_library_unity(
   cgroups.cpp
   column_index.cpp
   csv_writer.cpp
-  compressed_file_system.cpp
   constants.cpp
   checksum.cpp
   crc.cpp
@@ -54,7 +53,6 @@ add_library_unity(
   filename_pattern.cpp
   path.cpp
   fsst.cpp
-  gzip_file_system.cpp
   hash_functions.cpp
   identifier.cpp
   memory_safety.cpp

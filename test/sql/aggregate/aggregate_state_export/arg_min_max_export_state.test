@@ -24,6 +24,14 @@ SELECT (arg_max(a, b) EXPORT_STATE)::STRUCT(arg INTEGER, "by" INTEGER) FROM (VAL
 ----
 {'arg': 3, 'by': 20}
 
+# A NULL ordering key leaves the argument intact
+query II
+SELECT (arg_min_nulls_last(a, b) EXPORT_STATE)::STRUCT(arg INTEGER, "by" INTEGER),
+       (arg_max_nulls_last(a, b) EXPORT_STATE)::STRUCT(arg INTEGER, "by" INTEGER)
+FROM (VALUES (999, NULL::INTEGER)) t(a, b);
+----
+{'arg': 999, 'by': NULL}	{'arg': 999, 'by': NULL}
+
 # basic roundtrips
 query II nosort argminmax1
 SELECT arg_min(a, b), arg_max(a, b) FROM (VALUES (1, 10), (2, 5), (3, 20)) t(a, b);
