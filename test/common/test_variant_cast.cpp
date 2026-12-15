@@ -1,5 +1,6 @@
 #include "catch.hpp"
 #include "test_helpers.hpp"
+#include "duckdb/common/vector/constant_vector.hpp"
 #include "duckdb/common/vector/string_vector.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
@@ -7,6 +8,12 @@
 using namespace duckdb;
 
 namespace {
+
+//! Casts every value to NULL
+bool VariantNullCast(Vector &source, Vector &result, idx_t count, CastParameters &) {
+	ConstantVector::SetNull(result, count_t(count));
+	return true;
+}
 
 bool VariantCustomVarcharCast(Vector &source, Vector &result, idx_t count, CastParameters &) {
 	auto writer = FlatVector::Writer<string_t>(result, count);
@@ -207,8 +214,7 @@ TEST_CASE("VARIANT comparison rewrite respects casts registered back to the shre
 	REQUIRE_NO_FAIL(con.Query("CHECKPOINT"));
 	// simplifying the BIGINT comparison casts the constant back to INTEGER
 	CastFunctionSet::Get(*con.context)
-	    .RegisterCastFunction(LogicalType::BIGINT, LogicalType::INTEGER,
-	                          BoundCastInfo(DefaultCasts::TryVectorNullCast));
+	    .RegisterCastFunction(LogicalType::BIGINT, LogicalType::INTEGER, BoundCastInfo(VariantNullCast));
 	auto result = con.Query("SELECT count(*) FROM t WHERE v > 5::BIGINT");
 	REQUIRE_NO_FAIL(*result);
 	REQUIRE(CHECK_COLUMN(result, 0, {94}));

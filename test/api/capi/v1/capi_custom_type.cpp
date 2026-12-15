@@ -347,6 +347,10 @@ TEST_CASE("Test optimizer rewrites with registered casts", "[capi]") {
 	result = tester.Query("SELECT count(*) FROM shredded_variant WHERE v BETWEEN 10 AND 19");
 	REQUIRE_NO_FAIL(*result);
 	REQUIRE(result->Fetch<int64_t>(0, 0) == 10);
+	// compressing the join keys must not use the registered VARIANT -> INTEGER cast either
+	result = tester.Query("SELECT count(*) FROM shredded_variant AS l JOIN shredded_variant AS r ON l.v = r.v");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->Fetch<int64_t>(0, 0) == 100);
 }
 
 TEST_CASE("Test variant comparison rewrite with a cast registered from the shredded type", "[capi]") {
@@ -364,7 +368,7 @@ TEST_CASE("Test variant comparison rewrite with a cast registered from the shred
 	duckdb_destroy_logical_type(&integer_type);
 	duckdb_destroy_logical_type(&bigint_type);
 
-	// the rewrite would cast the constant back to INTEGER through the registered cast
+	// the rewrite would apply the registered INTEGER -> BIGINT cast to the shredded values
 	result = tester.Query("SELECT count(*) FROM shredded_variant WHERE v > '5'::BIGINT");
 	REQUIRE_NO_FAIL(*result);
 	REQUIRE(result->Fetch<int64_t>(0, 0) == 94);
