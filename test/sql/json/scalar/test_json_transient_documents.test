@@ -51,6 +51,36 @@ WHERE to_json(j)::VARCHAR <> json(j)::VARCHAR
 ----
 0
 
+# The cast to JSON[] writes the elements of arrays it frees within a vector
+statement ok
+CREATE TABLE arrays AS
+SELECT i, '[{"k":"value_' || i || '_padding"},' || i || ',"string_' || i || '_padding",[' || i || ']]' || repeat(' ', 60) AS j
+FROM range(10000) t(i)
+
+query II
+SELECT count(*), count(*) FILTER (WHERE x <> ['{"k":"value_' || i || '_padding"}', i::VARCHAR, '"string_' || i || '_padding"', '[' || i || ']']::JSON[])
+FROM (SELECT i, j::JSON[] x FROM arrays)
+----
+10000	0
+
+statement ok
+UPDATE arrays SET j = CASE WHEN i = 3000 THEN '{"a":1}' ELSE '[1,' END || repeat(' ', 60) WHERE i IN (3000, 3001)
+
+query I
+SELECT count(TRY_CAST(j AS JSON[])) FROM arrays
+----
+9998
+
+statement error
+SELECT count(j::JSON[]) FROM arrays WHERE i <> 3001
+----
+Cannot cast to list of JSON
+
+statement error
+SELECT count(j::JSON[]) FROM arrays WHERE i <> 3000
+----
+Malformed JSON at byte 63 of input: unexpected end of data
+
 # A vector of more than 1 MiB of JSON is transformed in batches, and gives the same results
 statement ok
 SET threads=1
