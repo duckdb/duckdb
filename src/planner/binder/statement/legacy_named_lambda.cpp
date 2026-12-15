@@ -48,9 +48,8 @@ optional_ptr<StorageManager> LegacyLambdaStorage(Catalog &catalog, bool temporar
 class StoredLambdaCheck {
 public:
 	StoredLambdaCheck(ClientContext &context, Catalog &catalog, const StorageManager &storage,
-	                  vector<Identifier> schema_path, bool can_forward_lambda)
-	    : context(context), catalog(catalog), storage(storage), schema_path(std::move(schema_path)),
-	      can_forward_lambda(can_forward_lambda) {
+	                  vector<Identifier> schema_path)
+	    : context(context), catalog(catalog), storage(storage), schema_path(std::move(schema_path)) {
 	}
 
 	void VisitExpression(ParsedExpression &expression) {
@@ -81,8 +80,10 @@ public:
 		VisitExpression(*check.expression);
 	}
 
-	void VisitMacro(MacroFunction &macro) {
-		VisitMacroExpressions(macro, *this);
+	void VisitMacro(MacroFunction &definition) {
+		macro = &definition;
+		VisitMacroExpressions(definition, *this);
+		macro = nullptr;
 	}
 
 private:
@@ -98,7 +99,7 @@ private:
 			has_name = has_name || arg.HasName();
 			auto expression_class = arg.GetExpression().GetExpressionClass();
 			could_have_lambda = could_have_lambda || expression_class == ExpressionClass::LAMBDA ||
-			                    (can_forward_lambda && expression_class == ExpressionClass::COLUMN_REF);
+			                    (macro && expression_class == ExpressionClass::COLUMN_REF);
 		}
 		return has_name && could_have_lambda;
 	}
@@ -165,7 +166,7 @@ private:
 
 	void CheckResolvedCall(const ScalarFunctionCatalogEntry &entry, const FunctionExpression &function) const {
 		if (!LegacyNamedLambda::PreservesBinding(entry.functions, function, storage.GetStorageVersion(),
-		                                         can_forward_lambda)) {
+		                                         /*can_forward_lambda=*/macro != nullptr, macro)) {
 			RequireCurrentStorage(function);
 		}
 	}
@@ -181,7 +182,7 @@ private:
 	Catalog &catalog;
 	const StorageManager &storage;
 	vector<Identifier> schema_path;
-	bool can_forward_lambda;
+	optional_ptr<const MacroFunction> macro;
 	shared_ptr<Binder> binder;
 	unique_ptr<ColumnQualifier> qualifier;
 	vector<identifier_set_t> lambda_params;
@@ -254,8 +255,7 @@ void LegacyNamedLambda::Check(ClientContext &context, Catalog &catalog, CreateIn
 	if (!storage) {
 		return;
 	}
-	const bool is_macro = info.type == CatalogType::MACRO_ENTRY || info.type == CatalogType::TABLE_MACRO_ENTRY;
-	StoredLambdaCheck check(context, catalog, *storage, info.GetQualifiedName().SchemaPath(), is_macro);
+	StoredLambdaCheck check(context, catalog, *storage, info.GetQualifiedName().SchemaPath());
 	VisitStoredExpressions(info, check);
 }
 
@@ -263,7 +263,7 @@ void LegacyNamedLambda::Check(ClientContext &context, CatalogEntry &entry, const
 	auto &catalog = entry.ParentCatalog();
 	auto storage = LegacyLambdaStorage(catalog, entry.temporary);
 	if (storage) {
-		StoredLambdaCheck check(context, catalog, *storage, entry.ParentSchema().GetSchemaPath(), false);
+		StoredLambdaCheck check(context, catalog, *storage, entry.ParentSchema().GetSchemaPath());
 		auto expression_copy = expression.Copy();
 		check.VisitExpression(*expression_copy);
 	}

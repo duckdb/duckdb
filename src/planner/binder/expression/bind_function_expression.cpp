@@ -8,6 +8,7 @@
 #include "duckdb/common/assert.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/function/function_binder.hpp"
+#include "duckdb/function/macro_function.hpp"
 #include "duckdb/parser/expression/cast_expression.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
@@ -802,13 +803,26 @@ ForwardedLambdaBinding LegacyNamedLambda::GetForwardedBinding(const ScalarFuncti
 }
 
 bool LegacyNamedLambda::PreservesBinding(const ScalarFunctionSet &functions, const FunctionExpression &function,
-                                         StorageVersion storage_version, bool can_forward_lambda) {
+                                         StorageVersion storage_version, bool can_forward_lambda,
+                                         optional_ptr<const MacroFunction> macro) {
 	const bool positional_only = storage_version >= StorageVersion::V2_0_0;
 	auto &args = function.GetArguments();
 	auto could_be_lambda = [&](idx_t index) {
-		auto expression_class = args[index].GetExpression().GetExpressionClass();
-		return expression_class == ExpressionClass::LAMBDA ||
-		       (can_forward_lambda && expression_class == ExpressionClass::COLUMN_REF);
+		auto &expression = args[index].GetExpression();
+		if (!can_forward_lambda || expression.GetExpressionClass() != ExpressionClass::COLUMN_REF) {
+			return expression.GetExpressionClass() == ExpressionClass::LAMBDA;
+		}
+		// Pre-v2 storage also binds ordinary calls positionally.
+		auto &column = expression.Cast<ColumnRefExpression>();
+		if (positional_only && macro && !column.IsQualified()) {
+			for (idx_t i = 0; i < macro->types.size(); i++) {
+				if (macro->parameters[i]->Cast<ColumnRefExpression>().GetColumnName() == column.GetColumnName()) {
+					// A typed parameter wraps its argument in a cast before overload selection.
+					return macro->types[i].id() == LogicalTypeId::UNKNOWN;
+				}
+			}
+		}
+		return true;
 	};
 	ErrorData error;
 	bool ordinary_shape_match = false;

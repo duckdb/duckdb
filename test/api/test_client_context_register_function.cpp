@@ -276,7 +276,8 @@ TEST_CASE("A matching ordinary overload preserves legacy lambda argument order",
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SELECT list_reduce([1, 2], lambda a, b: a + b)"));
-	ScalarFunction ordinary("list_reduce", {}, LogicalType::INTEGER, ReturnInteger);
+	ScalarFunction ordinary("list_reduce", {}, LogicalType::INTEGER,
+	                        [](DataChunk &args, ExpressionState &, Vector &result) { result.Reference(args.data[0]); });
 	ordinary.GetSignature()
 	    .AddParameter(Identifier("list"), LogicalType::INTEGER)
 	    .AddParameter(Identifier("lambda"), LogicalType::INTEGER)
@@ -303,17 +304,40 @@ TEST_CASE("A matching ordinary overload preserves legacy lambda argument order",
 	auto result = con.Query("SELECT saved.fwd([1, 2], lambda a, b: list_append(a, b), [10, 20])::VARCHAR");
 	REQUIRE_NO_FAIL(*result);
 	CHECK(CHECK_COLUMN(result, 0, {"[1, 2, 10, 20]"}));
-	auto write = con.Query(R"(CREATE MACRO saved.reordered(l, f, init) AS
-	                           list_reduce(initial_value := init, "lambda" := f, list := l))");
-	REQUIRE_FAIL(write);
-	CHECK(StringUtil::Contains(write->GetError(), "Named lambda calls with a different legacy argument mapping"));
+	auto require_mapping_error = [&](const string &sql) {
+		auto write = con.Query(sql);
+		REQUIRE_FAIL(write);
+		CHECK(StringUtil::Contains(write->GetError(), "Named lambda calls with a different legacy argument mapping"));
+	};
+	require_mapping_error(R"(CREATE MACRO saved.reordered(l, f, init) AS
+	                         list_reduce(initial_value := init, "lambda" := f, list := l))");
+	// The positional slot is typed, but the named slot can still forward a lambda.
+	require_mapping_error(R"(CREATE MACRO saved.moved(l, f, init INTEGER) AS
+	                         list_reduce("lambda" := f, initial_value := init, list := l))");
 	REQUIRE_NO_FAIL(con.Query(R"(CREATE MACRO saved.same_order(l, f, init) AS
 	                             list_reduce(list := l, "lambda" := f, initial_value := init))"));
+	// A typed parameter cannot forward a lambda, so the ordinary overload uses its argument names.
+	REQUIRE_NO_FAIL(con.Query(R"(CREATE MACRO saved.typed(l, f INTEGER, init) AS
+	                             list_reduce(initial_value := init, "lambda" := f, list := l))"));
+	auto check_typed = [&]() {
+		auto typed = con.Query("SELECT saved.typed(11, 22, 33)");
+		REQUIRE_NO_FAIL(*typed);
+		CHECK(CHECK_COLUMN(typed, 0, {11}));
+	};
+	check_typed();
 	REQUIRE_NO_FAIL(con.Query("DETACH saved"));
 	REQUIRE_NO_FAIL(con.Query("ATTACH '" + path + "' AS saved (READ_ONLY)"));
+	check_typed();
 	auto same = con.Query("SELECT saved.same_order([1, 2], lambda a, b: list_append(a, b), [10, 20])::VARCHAR");
 	REQUIRE_NO_FAIL(*same);
 	CHECK(CHECK_COLUMN(same, 0, {"[10, 20, 1, 2]"}));
 	REQUIRE_NO_FAIL(con.Query("DETACH saved"));
+	TestDeleteFile(path);
+
+	// Pre-v2 storage also binds ordinary arguments positionally on reopen.
+	REQUIRE_NO_FAIL(con.Query("ATTACH '" + path + "' AS old (STORAGE_VERSION 'v1.5.0')"));
+	require_mapping_error(R"(CREATE MACRO old.typed(l, f INTEGER, init) AS
+	                         list_reduce(initial_value := init, "lambda" := f, list := l))");
+	REQUIRE_NO_FAIL(con.Query("DETACH old"));
 	TestDeleteFile(path);
 }

@@ -39,6 +39,7 @@ struct LegacyNamedLambda {
 
 	//! Whether a parsed call has the same lambda binding when read as a legacy call.
 	static bool PreservesBinding(const ScalarFunctionSet &functions, const FunctionExpression &function,
-	                             StorageVersion storage_version, bool can_forward_lambda);
+	                             StorageVersion storage_version, bool can_forward_lambda,
+	                             optional_ptr<const MacroFunction> macro = nullptr);
 };
 } // namespace duckdb
