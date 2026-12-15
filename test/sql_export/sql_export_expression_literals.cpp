@@ -344,21 +344,42 @@ TEST_CASE("The typed NULL of a named nested type binds to the name", "[sql_expor
 	for (idx_t size : {idx_t(ArrayType::MAX_ARRAY_SIZE), idx_t(ArrayType::MAX_ARRAY_SIZE) + 1}) {
 		CAPTURE(size);
 		const auto value = Value::LIST(element, vector<Value>(size, Value("a").WithType(element))).WithType(named_list);
-		for (bool nested : {false, true}) {
-			CAPTURE(nested);
-			BoundConstantExpression expression(nested ? Value::STRUCT({{"a", value}}) : value);
+		// the value alone and inside each nested type the refusal walks into
+		const vector<std::pair<string, Value>> holders = {
+		    {"plain", value},
+		    {"struct", Value::STRUCT({{"a", value}})},
+		    {"list", Value::LIST(named_list, {value})},
+		    {"array", Value::ARRAY(named_list, {value})},
+		    {"map", Value::MAP(LogicalType::INTEGER, named_list, {Value::INTEGER(1)}, {value})},
+		    {"union", Value::UNION({{"item", named_list}}, 0, value)}};
+		for (auto &holder : holders) {
+			CAPTURE(holder.first);
+			BoundConstantExpression expression(holder.second);
 			auto exported = BoundExpressionSQLExporter::Export(expression, context);
 			if (size > ArrayType::MAX_ARRAY_SIZE) {
 				RequireIssue(exported, LogicalPlanVerificationIssueCode::UNSUPPORTED_EXPORT_FEATURE, path);
 				REQUIRE(exported.GetIssues()[0].construct ==
 				        LogicalPlanVerificationConstructIdentity::ExportFeature("constant_value"));
+				REQUIRE(StringUtil::Contains(exported.GetIssues()[0].message,
+				                             "A constant of a named list type longer than an array"));
 				continue;
 			}
 			REQUIRE(exported.IsSuccess());
 			auto sql = exported.GetValue()->ToString();
 			REQUIRE(StringUtil::Contains(sql, "CAST(\"system\".main.array_value('a' COLLATE nocase, "));
-			REQUIRE(!StringUtil::Contains(sql, "list_value("));
+			REQUIRE(!StringUtil::Contains(sql, "list_value('a' COLLATE nocase, "));
 		}
+		// A named list without a collation needs no constructor to state its type. The longer value is not refused:
+		// it keeps the list constructor and binds to the list without its name.
+		const auto numbers = Value::LIST(LogicalType::INTEGER, vector<Value>(size, Value::INTEGER(1)))
+		                         .WithType(LogicalType::LIST(LogicalType::INTEGER).WithAlias("int_list"));
+		BoundConstantExpression expression(numbers);
+		auto exported = BoundExpressionSQLExporter::Export(expression, context);
+		REQUIRE(exported.IsSuccess());
+		auto sql = exported.GetValue()->ToString();
+		const bool array = size <= ArrayType::MAX_ARRAY_SIZE;
+		REQUIRE(StringUtil::Contains(sql, "CAST(\"system\".main.array_value(1, ") == array);
+		REQUIRE(StringUtil::Contains(sql, "\"system\".main.list_value(1, ") == !array);
 	}
 	connection.Rollback();
 
