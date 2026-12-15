@@ -3,6 +3,9 @@
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
 #include "duckdb/common/types/column/column_data_collection_segment.hpp"
+#include "duckdb/common/radix_partitioning.hpp"
+#include "duckdb/common/types/column/partitioned_column_data.hpp"
+#include "duckdb/main/client_context.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/common/vector/array_vector.hpp"
 #include "duckdb/common/vector/constant_vector.hpp"
@@ -1052,6 +1055,205 @@ TEST_CASE("ColumnDataCollection selection appends with large list children", "[c
 		REQUIRE(ListChildEntry(*out.collections[0], 0).count == length);
 		out.Check();
 	}
+}
+
+// A chunk of `string_columns` VARCHAR columns of distinct non-inlined strings, and an INTEGER column
+static unique_ptr<DataChunk> HeapStringChunk(Connection &con, idx_t string_columns, bool short_rows = false) {
+	string columns;
+	for (idx_t c = 0; c < string_columns; c++) {
+		auto text =
+		    StringUtil::Format("'%llu-' || md5(i::VARCHAR) || repeat('x', i %% 9)", static_cast<unsigned long long>(c));
+		if (short_rows) {
+			// every 5th row is NULL and every 7th is inlined
+			text = "CASE WHEN i % 5 = 0 THEN NULL WHEN i % 7 = 0 THEN 'short' ELSE " + text + " END";
+		}
+		columns += text + StringUtil::Format(" AS s%llu, ", static_cast<unsigned long long>(c));
+	}
+	auto result = con.Query(StringUtil::Format("SELECT %s i::INTEGER AS i FROM range(%llu) t(i)", columns,
+	                                           static_cast<unsigned long long>(STANDARD_VECTOR_SIZE)));
+	REQUIRE(!result->HasError());
+	auto chunk = result->Fetch();
+	REQUIRE(chunk);
+	REQUIRE(chunk->size() == STANDARD_VECTOR_SIZE);
+	return chunk;
+}
+
+// The vector entries of a collection's segments, heap entries included
+static idx_t VectorDataEntries(ColumnDataCollection &collection) {
+	idx_t entries = 0;
+	for (auto &segment : collection.GetSegments()) {
+		entries += segment->vector_data.size();
+	}
+	return entries;
+}
+
+TEST_CASE("ColumnDataCollection grows a string heap entry over appends of a few rows",
+          "[column_data_selection_append]") {
+	if (STANDARD_VECTOR_SIZE < 1024) {
+		return;
+	}
+	DuckDB db(":memory:");
+	Connection con(db);
+	auto &buffer_manager = BufferManager::GetBufferManager(*db.instance);
+	const idx_t collections = 16;
+	SECTION("one string column") {
+		auto chunk = HeapStringChunk(con, 1);
+		auto order = SelectionInputOrder(chunk->size());
+		CheckedCollections out(buffer_manager, chunk->GetTypes(), collections);
+		SplitBatch(out, *chunk, order, chunk->size(), {1, 3, 5, 2});
+		out.Check();
+		// about 50 appends per collection take two vectors and two heap entries, the second one grown
+		for (auto &collection : out.collections) {
+			REQUIRE(VectorDataEntries(*collection) <= 4);
+			// the rows of each heap entry share one swizzle range
+			auto &segment = *collection->GetSegments()[0];
+			REQUIRE(segment.GetVectorData(segment.chunk_data[0].vector_data[0]).swizzle_data.size() <= 2);
+		}
+	}
+	SECTION("two string columns") {
+		// the columns' heap entries alternate in the block, so neither grows in place
+		auto chunk = HeapStringChunk(con, 2);
+		auto order = SelectionInputOrder(chunk->size());
+		CheckedCollections out(buffer_manager, chunk->GetTypes(), collections);
+		SplitBatch(out, *chunk, order, chunk->size(), {1, 3, 5, 2});
+		out.Check();
+	}
+	SECTION("strings in LIST and STRUCT children") {
+		auto result = con.Query(StringUtil::Format(
+		    "SELECT [md5(i::VARCHAR), NULL, repeat('l', i %% 20)] AS l, {'s': md5((i + 1)::VARCHAR), 'n': i} AS st "
+		    "FROM range(%llu) t(i)",
+		    static_cast<unsigned long long>(STANDARD_VECTOR_SIZE)));
+		REQUIRE(!result->HasError());
+		auto chunk = result->Fetch();
+		REQUIRE(chunk->size() == STANDARD_VECTOR_SIZE);
+		auto order = SelectionInputOrder(chunk->size());
+		CheckedCollections out(buffer_manager, chunk->GetTypes(), collections);
+		SplitBatch(out, *chunk, order, chunk->size(), {1, 3, 5, 2});
+		out.Check();
+	}
+	SECTION("after a constant string") {
+		// a constant after flat rows gets its own heap entry, which the appends after it grow
+		DataChunk constant;
+		constant.Initialize(Allocator::DefaultAllocator(), {LogicalType::VARCHAR, LogicalType::INTEGER});
+		constant.data[0].Reference(Value(string(100, 'c')), count_t(10));
+		constant.data[1].Reference(Value::INTEGER(-1), count_t(10));
+		constant.CheckCardinality(10);
+		auto chunk = HeapStringChunk(con, 1);
+		auto order = SelectionInputOrder(chunk->size());
+		CheckedCollections out(buffer_manager, chunk->GetTypes(), collections);
+		SplitBatch(out, *chunk, order, chunk->size() / 4, {1, 3, 5, 2});
+		vector<idx_t> entries_before;
+		for (idx_t c = 0; c < collections; c++) {
+			entries_before.push_back(VectorDataEntries(*out.collections[c]));
+			out.AppendChunk(c, constant);
+		}
+		SplitBatch(out, *chunk, order, chunk->size() / 4, {1, 3, 5, 2});
+		out.Check();
+		// the constant's heap entry is the only new one
+		for (idx_t c = 0; c < collections; c++) {
+			REQUIRE(VectorDataEntries(*out.collections[c]) == entries_before[c] + 1);
+		}
+	}
+}
+
+TEST_CASE("ColumnDataCollection starts a new string heap entry when the grown one reaches the end of its block",
+          "[column_data_selection_append]") {
+	if (STANDARD_VECTOR_SIZE < 1024) {
+		return;
+	}
+	DuckDB db(":memory:");
+	Connection con(db);
+	auto &buffer_manager = BufferManager::GetBufferManager(*db.instance);
+	// a vector of these strings is more heap than one block holds
+	constexpr idx_t STRING_BYTES = 300;
+	constexpr idx_t MD5_BYTES = 32;
+	auto result = con.Query(
+	    StringUtil::Format("SELECT md5(i::VARCHAR) || repeat('y', %llu) AS s, i::INTEGER AS i FROM range(%llu) t(i)",
+	                       static_cast<unsigned long long>(STRING_BYTES - MD5_BYTES),
+	                       static_cast<unsigned long long>(STANDARD_VECTOR_SIZE)));
+	REQUIRE(!result->HasError());
+	auto chunk = result->Fetch();
+	REQUIRE(chunk->size() == STANDARD_VECTOR_SIZE);
+	REQUIRE(STANDARD_VECTOR_SIZE * STRING_BYTES > buffer_manager.GetBlockSize());
+	auto order = SelectionInputOrder(chunk->size());
+	CheckedCollections out(buffer_manager, chunk->GetTypes(), 1);
+	SplitBatch(out, *chunk, order, chunk->size(), {3});
+	out.Check();
+	// the chunk's strings continue in another block once the grown entry has filled the first
+	auto &segments = out.collections[0]->GetSegments();
+	REQUIRE(segments.size() == 1);
+	REQUIRE(segments[0]->chunk_data.size() == 1);
+	REQUIRE(segments[0]->chunk_data[0].block_ids.size() >= 2);
+	// two vectors, the first append's heap entry and one grown heap entry per block, not one per append
+	REQUIRE(VectorDataEntries(*out.collections[0]) <= 3 + segments[0]->chunk_data[0].block_ids.size());
+}
+
+TEST_CASE("ColumnDataCollection reads strings appended a few rows at a time after its blocks were evicted",
+          "[column_data_selection_append]") {
+	if (STANDARD_VECTOR_SIZE < 1024) {
+		return;
+	}
+	DuckDB db(":memory:");
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET memory_limit = '32MB'"));
+	auto &buffer_manager = BufferManager::GetBufferManager(*db.instance);
+	// appends of one row that is NULL or inlined fall between appends that grow a heap entry
+	auto chunk = HeapStringChunk(con, 1, true);
+	auto order = SelectionInputOrder(chunk->size());
+	CheckedCollections out(buffer_manager, chunk->GetTypes(), 4);
+	SplitBatch(out, *chunk, order, chunk->size(), {1, 3, 5, 2});
+	for (auto &state : out.states) {
+		state.current_chunk_state.handles.clear();
+	}
+	// more than the memory limit in other collections, so the blocks above are evicted and reloaded elsewhere
+	constexpr idx_t FILLER_COLLECTIONS = 64;
+	constexpr idx_t FILLER_CHUNKS = 8;
+	vector<unique_ptr<ColumnDataCollection>> filler;
+	for (idx_t collection_idx = 0; collection_idx < FILLER_COLLECTIONS; collection_idx++) {
+		filler.push_back(make_uniq<ColumnDataCollection>(buffer_manager, chunk->GetTypes()));
+		ColumnDataAppendState state;
+		filler.back()->InitializeAppend(state);
+		for (idx_t chunk_idx = 0; chunk_idx < FILLER_CHUNKS; chunk_idx++) {
+			filler.back()->Append(state, *chunk);
+		}
+	}
+	// small appends after the reload, the first ones non-inlined, before a scan repairs the old addresses
+	auto heap_chunk = HeapStringChunk(con, 1);
+	auto heap_order = SelectionInputOrder(heap_chunk->size());
+	for (idx_t c = 0; c < out.collections.size(); c++) {
+		out.collections[c]->InitializeAppend(out.states[c]);
+		out.Append(c, *heap_chunk, heap_order, 3 * c, 3);
+	}
+	SplitBatch(out, *chunk, order, chunk->size() / 2, {1, 3, 5, 2});
+	for (auto &state : out.states) {
+		state.current_chunk_state.handles.clear();
+	}
+	for (auto &collection : filler) {
+		ColumnDataAppendState state;
+		collection->InitializeAppend(state);
+		collection->Append(state, *chunk);
+	}
+	// contiguous rows at two addresses of one heap entry are kept as two swizzle ranges
+	bool relocated = false;
+	for (auto &collection : out.collections) {
+		for (auto &segment : collection->GetSegments()) {
+			for (auto &chunk_meta : segment->chunk_data) {
+				for (auto index = chunk_meta.vector_data[0]; index.IsValid();
+				     index = segment->GetVectorData(index).next_data) {
+					auto &swizzle = segment->GetVectorData(index).swizzle_data;
+					for (idx_t range_idx = 1; range_idx < swizzle.size(); range_idx++) {
+						auto &range = swizzle[range_idx];
+						auto &previous = swizzle[range_idx - 1];
+						relocated |= range.child_index.index == previous.child_index.index &&
+						             range.offset == previous.offset + previous.count &&
+						             range.ptr.load() != previous.ptr.load();
+					}
+				}
+			}
+		}
+	}
+	REQUIRE(relocated);
+	out.Check();
 }
 
 } // namespace duckdb
