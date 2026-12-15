@@ -8,10 +8,18 @@ statement ok
 SET threads=4
 
 statement ok
-SET read_ahead_depth=1
+SET async_threads=4
+
+statement ok
+SET preserve_insertion_order=true
 
 statement ok
 COPY (SELECT range AS i FROM range(120000)) TO '{TEST_DIR}/limit_slot_leak.parquet' (FORMAT parquet, ROW_GROUP_SIZE 2048)
+
+foreach depth 1 -1
+
+statement ok
+SET read_ahead_depth={depth}
 
 loop x 0 5
 
@@ -19,5 +27,13 @@ query I
 SELECT count(*) FROM (SELECT i FROM '{TEST_DIR}/limit_slot_leak.parquet' WHERE i >= 10 LIMIT 5)
 ----
 5
+
+# Sparse matches require several claims before the ordered limit can finish.
+query II
+SELECT count(*), sum(i) FROM (SELECT i FROM '{TEST_DIR}/limit_slot_leak.parquet' WHERE i % 4096 = 10 LIMIT 5)
+----
+5	41010
+
+endloop
 
 endloop

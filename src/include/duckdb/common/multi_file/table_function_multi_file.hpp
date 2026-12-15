@@ -133,6 +133,8 @@ typedef idx_t (*table_function_open_file_memory_t)(ClientContext &context, const
                                                    const OpenFileInfo &file);
 //! Schedules the I/O needed by the batch a local state has claimed, so it can be loaded before it is scanned
 typedef AsyncResult (*table_function_schedule_io_t)(ClientContext &context, TableFunctionInput &input);
+//! Returns the prepared batch's row count when known without further I/O.
+typedef optional_idx (*table_function_batch_row_count_t)(TableFunctionInput &input);
 //! Resolve placement in BlockAllocator's fallback shard domain after scheduled reads complete, before decoding.
 //! Runs on a producer or I/O worker without the multi-file lock, possibly concurrently for different local states.
 //! Inspect retained buffers without performing I/O or mutating shared reader state.
@@ -207,6 +209,7 @@ struct TableFunctionMultiFileSettings {
 	table_function_supports_read_ahead_t supports_read_ahead = nullptr;
 	table_function_open_file_memory_t open_file_memory = nullptr;
 	table_function_schedule_io_t schedule_io = nullptr;
+	table_function_batch_row_count_t batch_row_count = nullptr;
 	table_function_get_scan_affinity_t get_scan_affinity = nullptr;
 	table_function_prepare_read_ahead_t prepare_read_ahead = nullptr;
 	table_function_combine_schema_t combine_schema = nullptr;
@@ -277,6 +280,7 @@ public:
 	                       LocalTableFunctionState &lstate) override;
 	void PrepareScan(ClientContext &context, GlobalTableFunctionState &gstate,
 	                 LocalTableFunctionState &lstate) override;
+	optional_idx GetReadAheadRowCount(const LocalTableFunctionState &lstate) const override;
 	AsyncResult ScheduleIO(ClientContext &context, GlobalTableFunctionState &gstate,
 	                       LocalTableFunctionState &lstate) override;
 	optional_idx GetScanAffinity(LocalTableFunctionState &lstate) override;

@@ -13,33 +13,29 @@
 
 namespace duckdb {
 
-bool UseBatchLimit(PhysicalOperator &child_node, BoundLimitNode &limit_val, BoundLimitNode &offset_val) {
+static optional_ptr<PhysicalTableScan> FindLimitScan(PhysicalOperator &op, bool &has_filter) {
+	reference<PhysicalOperator> current(op);
+	while (current.get().type == PhysicalOperatorType::PROJECTION ||
+	       current.get().type == PhysicalOperatorType::FILTER) {
+		has_filter |= current.get().type == PhysicalOperatorType::FILTER;
+		current = current.get().children[0];
+	}
+	if (current.get().type != PhysicalOperatorType::TABLE_SCAN) {
+		return nullptr;
+	}
+	auto &scan = current.get().Cast<PhysicalTableScan>();
+	has_filter |= scan.table_filters && scan.table_filters->HasFilters();
+	return &scan;
+}
+
+static bool UseBatchLimit(bool unfiltered_scan, BoundLimitNode &limit_val, BoundLimitNode &offset_val) {
 #ifdef DUCKDB_ALTERNATIVE_VERIFY
 	return true;
 #else
 	// we only want to use the batch limit when we are executing a complex query (e.g. involving a filter or join)
 	// if we are doing a limit over a table scan we are otherwise scanning a lot of rows just to throw them away
-	reference<PhysicalOperator> current_ref(child_node);
-	bool finished = false;
-	while (!finished) {
-		auto &current_op = current_ref.get();
-		switch (current_op.type) {
-		case PhysicalOperatorType::TABLE_SCAN: {
-			auto &table_scan = current_op.Cast<PhysicalTableScan>();
-			if (table_scan.table_filters && table_scan.table_filters->HasFilters()) {
-				finished = true;
-				break;
-			}
-			// limit on a table scan without filters - never use batch limit
-			return false;
-		}
-		case PhysicalOperatorType::PROJECTION:
-			current_ref = current_op.children[0];
-			break;
-		default:
-			finished = true;
-			break;
-		}
+	if (unfiltered_scan) {
+		return false;
 	}
 	// we only use batch limit when we are computing a small amount of values
 	// as the batch limit materializes this many rows PER thread
@@ -205,8 +201,12 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalLimit &op) {
 			return limit;
 		}
 
-		// maintaining insertion order is important
-		if (UseBatchIndex(*limit_child) && UseBatchLimit(*limit_child, op.limit_val, op.offset_val)) {
+		bool has_filter = false;
+		auto scan = FindLimitScan(*limit_child, has_filter);
+		if (scan && op.limit_val.Type() != LimitNodeType::UNSET) {
+			scan->has_limit = true;
+		}
+		if (UseBatchIndex(*limit_child) && UseBatchLimit(scan && !has_filter, op.limit_val, op.offset_val)) {
 			// source supports batch index: use parallel batch limit
 			auto &limit = Make<PhysicalLimit>(op.types, std::move(op.limit_val), std::move(op.offset_val),
 			                                  op.estimated_cardinality);
@@ -214,7 +214,11 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalLimit &op) {
 			return limit;
 		}
 
-		// source does not support batch index: use a non-parallel streaming limit
+		// An ordered streaming limit above projections can bound the unfiltered scan's read-ahead.
+		if (scan && !has_filter && total_limit.IsValid() && op.limit_val.GetConstantValue() > 0 &&
+		    !scan->dynamic_filters && !scan->extra_info.sample_options && !scan->function.in_out_function) {
+			scan->read_ahead_row_limit = total_limit;
+		}
 		auto &limit = Make<PhysicalStreamingLimit>(op.types, std::move(op.limit_val), std::move(op.offset_val),
 		                                           op.estimated_cardinality, false);
 		limit.children.push_back(*limit_child);
