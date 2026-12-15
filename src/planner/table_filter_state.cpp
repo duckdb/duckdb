@@ -100,7 +100,7 @@ protected:
 		D_ASSERT(count <= SelectionResult::MAX_SPAN);
 		validity_t bitmap[SelectionResult::WORDS];
 		validity_t other[SelectionResult::WORDS];
-		// matching codes are ORed into an empty bitmap, non-matching ones ANDead out of a full one
+		// matching codes are set in an empty bitmap, non-matching ones are cleared from a full one
 		const idx_t words = ValidityMask::EntryCount(count);
 		memset(bitmap, few_codes_match ? 0 : 0xff, words * sizeof(validity_t));
 		if (!few_codes_match && count % 64) {
