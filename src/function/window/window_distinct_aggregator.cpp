@@ -2,6 +2,7 @@
 #include "duckdb/function/window/window_distinct_aggregator.hpp"
 
 #include "duckdb/common/sorting/sort.hpp"
+#include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/execution/merge_sort_tree.hpp"
 #include "duckdb/function/window/window_aggregate_states.hpp"
 #include "duckdb/planner/bound_result_modifier.hpp"
@@ -34,6 +35,9 @@ bool WindowDistinctAggregator::CanAggregate(const BoundWindowExpression &wexpr) 
 WindowDistinctAggregator::WindowDistinctAggregator(const BoundWindowExpression &wexpr, WindowSharedExpressions &shared,
                                                    ClientContext &context)
     : WindowAggregator(wexpr, shared), context(context) {
+	for (idx_t i = 0; i < arg_types.size(); i++) {
+		distinct_keys.push_back(BindWindowDistinctKey(context, aggr.function, arg_types[i], child_idx[i]));
+	}
 }
 
 class WindowDistinctAggregatorLocalState;
@@ -93,7 +97,7 @@ public:
 	//! Tasks completed successfully
 	mutable atomic<idx_t> tasks_completed;
 
-	//! The aggregate arguments + partition index
+	//! The DISTINCT comparison keys + partition index
 	vector<LogicalType> sort_types;
 
 	//! Sorting operations
@@ -126,12 +130,14 @@ WindowDistinctAggregatorGlobalState::WindowDistinctAggregatorGlobalState(ClientC
       merge_sort_tree(BufferAllocator::Get(client), *this, group_count), levels_flat_native(client, aggr) {
 	//	1:	functionComputePrevIdcs(𝑖𝑛)
 	//	2:		sorted ← []
-	//	We sort the aggregate arguments and use the partition index as a tie-breaker.
+	//	We sort the DISTINCT keys and use the partition index as a tie-breaker.
 	//	TODO: Use a hash table?
-	sort_types = aggregator.arg_types;
+	for (const auto &key : aggregator.distinct_keys) {
+		sort_types.push_back(key->GetReturnType());
+	}
 	sort_types.emplace_back(LogicalType::UBIGINT);
 
-	//	All expressions will be precomputed for sharing, so we just need to reference the arguments
+	// Sort and detect duplicates using the same comparison keys.
 	vector<BoundOrderByNode> orders;
 	for (const auto &type : sort_types) {
 		auto expr = make_uniq<BoundReferenceExpression>(type, orders.size());
@@ -223,6 +229,7 @@ protected:
 	const WindowDistinctAggregatorGlobalState &gdstate;
 	//! The sort input chunk
 	DataChunk sort_chunk;
+	ExpressionExecutor key_executor;
 	//! Reused result state container for the window functions
 	WindowAggregateStates statef;
 	//! A vector of pointers to "state", used for buffering intermediate aggregates
@@ -238,11 +245,15 @@ protected:
 WindowDistinctAggregatorLocalState::WindowDistinctAggregatorLocalState(
     ExecutionContext &context, const WindowDistinctAggregatorGlobalState &gdstate)
     : WindowAggregatorLocalState(context), update_v(LogicalType::POINTER), source_v(LogicalType::POINTER),
-      target_v(LogicalType::POINTER), gdstate(gdstate), statef(context.client, gdstate.aggr),
+      target_v(LogicalType::POINTER), gdstate(gdstate), key_executor(context.client), statef(context.client, gdstate.aggr),
       statep(LogicalType::POINTER), statel(LogicalType::POINTER), flush_count(0) {
 	InitSubFrames(frames, gdstate.aggregator.exclude_mode);
 
 	sort_chunk.Initialize(context.client, gdstate.sort_types);
+	const auto &aggregator = static_cast<const WindowDistinctAggregator &>(gdstate.aggregator);
+	for (const auto &key : aggregator.distinct_keys) {
+		key_executor.AddExpression(*key);
+	}
 
 	gdstate.locals++;
 }
@@ -273,11 +284,10 @@ void WindowDistinctAggregatorLocalState::Sink(ExecutionContext &context, DataChu
 	std::iota(sorted, sorted + count, input_idx);
 	FlatVector::SetSize(sorted_vec, count_t(count));
 
-	// Our arguments are being fully materialised,
-	// but we also need them as sort keys.
-	auto &child_idx = gdstate.aggregator.child_idx;
-	for (column_t c = 0; c < child_idx.size(); ++c) {
-		sort_chunk.data[c].Reference(coll_chunk.data[child_idx[c]]);
+	// Derive comparison keys from the values that will feed the aggregate.
+	key_executor.SetChunk(coll_chunk);
+	for (idx_t c = 0; c < gdstate.aggregator.arg_types.size(); ++c) {
+		key_executor.ExecuteExpression(c, sort_chunk.data[c]);
 	}
 
 	//	Apply FILTER clause, if any

@@ -10,6 +10,7 @@
 #include "duckdb/planner/expression/bound_window_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
+#include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/function/aggregate_state.hpp"
 #include "duckdb/planner/expression_binder/base_select_binder.hpp"
 #include "duckdb/planner/logical_operator_deep_copy.hpp"
@@ -187,6 +188,19 @@ bool WindowSelfJoinOptimizer::CanOptimize(const BoundWindowExpression &w_expr,
 
 	if (!IsOrderableDistinctAggregate(w_expr)) {
 		return false;
+	}
+
+	if (w_expr.Distinct() &&
+	    w_expr.AggregateFunction()->GetCollationHandling() != FunctionCollationHandling::PUSH_DISTINCT_COLLATIONS) {
+		// The DISTINCT aggregate rewrite has already run. The aggregate created by this self-join
+		// would compare the raw arguments, so keep the window when it needs separate comparison keys.
+		for (const auto &arg : w_expr.GetChildren()) {
+			const auto &type = arg->GetReturnType();
+			auto key = make_uniq_base<Expression, BoundReferenceExpression>(type, idx_t(0));
+			if (ExpressionBinder::PushCollation(optimizer.GetContext(), key, type)) {
+				return false;
+			}
+		}
 	}
 
 	return true;

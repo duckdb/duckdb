@@ -2,7 +2,9 @@
 
 #include "duckdb/function/window/window_collection.hpp"
 #include "duckdb/function/window/window_shared_expressions.hpp"
+#include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression/bound_window_expression.hpp"
+#include "duckdb/planner/expression_binder.hpp"
 
 namespace duckdb {
 
@@ -25,6 +27,15 @@ WindowAggregator::WindowAggregator(const BoundWindowExpression &wexpr, WindowSha
 }
 
 WindowAggregator::~WindowAggregator() {
+}
+
+unique_ptr<Expression> BindWindowDistinctKey(ClientContext &client, const BoundAggregateFunction &aggregate,
+                                            const LogicalType &type, idx_t column) {
+	auto key = make_uniq_base<Expression, BoundReferenceExpression>(type, column);
+	if (aggregate.GetCollationHandling() != FunctionCollationHandling::PUSH_DISTINCT_COLLATIONS) {
+		ExpressionBinder::PushCollation(client, key, type);
+	}
+	return key;
 }
 
 WindowAggregatorGlobalState::WindowAggregatorGlobalState(ClientContext &client, const WindowAggregator &aggregator_p,

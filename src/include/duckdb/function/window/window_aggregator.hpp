@@ -17,6 +17,10 @@ class WindowCollection;
 class WindowCursor;
 struct WindowSharedExpressions;
 
+//! Bind a DISTINCT comparison key over an already evaluated aggregate argument.
+unique_ptr<Expression> BindWindowDistinctKey(ClientContext &client, const BoundAggregateFunction &aggregate,
+                                            const LogicalType &type, idx_t column);
+
 class WindowAggregator {
 public:
 	using CollectionPtr = optional_ptr<WindowCollection>;

@@ -34,6 +34,8 @@ public:
 
 	//! Context for sorting
 	ClientContext &context;
+	//! Sort keys over the materialized aggregate arguments
+	vector<unique_ptr<Expression>> distinct_keys;
 };
 
 } // namespace duckdb

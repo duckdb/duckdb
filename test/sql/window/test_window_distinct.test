@@ -7,6 +7,48 @@ SELECT COUNT(DISTINCT 42) OVER ()
 ----
 1
 
+statement ok
+CREATE TABLE collated_window_input (id INTEGER, s VARCHAR COLLATE NOCASE);
+INSERT INTO collated_window_input VALUES (1, 'A'), (2, 'a');
+
+query I
+SELECT len(list(DISTINCT s)) FROM collated_window_input
+----
+1
+
+query I
+SELECT DISTINCT len(list(DISTINCT s) OVER ()) FROM collated_window_input
+----
+1
+
+# Compare collation keys while returning the original argument value.
+foreach windowmode "window" "separate"
+
+statement ok
+SET debug_window_mode={windowmode}
+
+query TII
+SELECT list(DISTINCT s) OVER w, len(list(s) OVER w), count(DISTINCT s) OVER w
+FROM collated_window_input
+WINDOW w AS (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
+ORDER BY id
+----
+[A]	2	1
+[A]	2	1
+
+endloop
+
+statement ok
+RESET debug_window_mode
+
+query T
+SELECT list(DISTINCT s) OVER (ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
+FROM collated_window_input
+ORDER BY id
+----
+[A]
+[A]
+
 statement error
 SELECT COUNT(DISTINCT) OVER () FROM range(3)
 ----

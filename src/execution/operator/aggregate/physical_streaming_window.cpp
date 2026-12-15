@@ -4,6 +4,7 @@
 #include "duckdb/execution/aggregate_hashtable.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/function/aggregate_function.hpp"
+#include "duckdb/function/window/window_aggregator.hpp"
 #include "duckdb/function/window_function.hpp"
 #include "duckdb/parallel/thread_context.hpp"
 #include "duckdb/planner/expression/bound_window_expression.hpp"
@@ -34,7 +35,8 @@ public:
 	public:
 		AggregateState(ClientContext &client, BoundWindowExpression &wexpr, Allocator &allocator)
 		    : wexpr(wexpr), arena_allocator(BufferAllocator::Get((client))), executor(client), filter_executor(client),
-		      statev(LogicalType::POINTER, data_ptr_cast(&state_ptr), 1ULL), addresses(LogicalType::POINTER) {
+		      statev(LogicalType::POINTER, data_ptr_cast(&state_ptr), 1ULL), key_executor(client),
+		      addresses(LogicalType::POINTER) {
 			D_ASSERT(wexpr.GetExpressionType() == ExpressionType::WINDOW_AGGREGATE);
 			auto &aggregate = *wexpr.AggregateFunction();
 			bind_data = wexpr.BindInfo().get();
@@ -56,8 +58,15 @@ public:
 				filter_sel.Initialize();
 			}
 			if (wexpr.Distinct()) {
-				distinct = make_uniq<GroupedAggregateHashTable>(client, allocator, arg_types);
-				distinct_args.Initialize(allocator, arg_types);
+				vector<LogicalType> key_types;
+				for (idx_t i = 0; i < arg_types.size(); i++) {
+					auto key = BindWindowDistinctKey(client, aggregate, arg_types[i], i);
+					key_types.push_back(key->GetReturnType());
+					key_executor.AddExpression(*key);
+					distinct_keys.push_back(std::move(key));
+				}
+				distinct = make_uniq<GroupedAggregateHashTable>(client, allocator, key_types);
+				distinct_args.Initialize(allocator, key_types);
 				distinct_sel.Initialize();
 			}
 		}
@@ -103,7 +112,10 @@ public:
 
 		//! Hash table for accumulating the distinct values
 		unique_ptr<GroupedAggregateHashTable> distinct;
-		//! Filtered arguments for checking distinctness
+		//! Comparison keys over the original arguments
+		vector<unique_ptr<Expression>> distinct_keys;
+		ExpressionExecutor key_executor;
+		//! Filtered keys for checking distinctness
 		DataChunk distinct_args;
 		//! Rows that produced new distinct values
 		SelectionVector distinct_sel;
@@ -262,7 +274,8 @@ void StreamingWindowState::AggregateState::Execute(ExecutionContext &context, Da
 	ValidityMask distinct_mask;
 	if (aggr_state.distinct) {
 		auto &distinct_args = aggr_state.distinct_args;
-		distinct_args.Reference(arg_chunk);
+		distinct_args.Reset();
+		key_executor.Execute(arg_chunk, distinct_args);
 		if (wexpr.Filter()) {
 			distinct_args.Slice(filter_sel, filtered);
 		}

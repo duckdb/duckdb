@@ -1,4 +1,5 @@
 #include "duckdb/function/window/window_naive_aggregator.hpp"
+#include "duckdb/function/scalar/generic_functions.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/planner/expression/bound_hash_expression.hpp"
@@ -22,16 +23,20 @@ WindowNaiveAggregator::WindowNaiveAggregator(const WindowAggregateExecutor &exec
 	for (const auto &order : wexpr.ArgOrders()) {
 		arg_order_idx.emplace_back(shared.RegisterCollection(order.expression, false));
 	}
-	if (!arg_types.empty()) {
+	if (aggr.IsDistinct() && !arg_types.empty()) {
 		vector<unique_ptr<Expression>> arg_equals;
+		vector<unique_ptr<Expression>> hash_keys;
 		for (idx_t arg_idx = 0; arg_idx < arg_types.size(); arg_idx++) {
 			auto &arg_type = arg_types[arg_idx];
-			arg_equals.push_back(
-			    BoundComparisonExpression::CreateOnColumns(client, ExpressionType::COMPARE_NOT_DISTINCT_FROM, arg_type,
-			                                               arg_idx, arg_type, arg_types.size() + arg_idx));
+			auto left_key = BindWindowDistinctKey(client, aggr.function, arg_type, arg_idx);
+			auto right_key = BindWindowDistinctKey(client, aggr.function, arg_type, arg_types.size() + arg_idx);
+			hash_keys.push_back(left_key->Copy());
+			arg_equals.push_back(BoundComparisonExpression::Create(ExpressionType::COMPARE_NOT_DISTINCT_FROM,
+			                                                       std::move(left_key), std::move(right_key)));
 		}
 		args_equal = BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_AND, std::move(arg_equals));
-		args_hash = BoundHashExpression::CreateOnColumns(client, arg_types);
+		args_hash = make_uniq<BoundFunctionExpression>(BoundScalarFunction(HashFun::GetFunction()), std::move(hash_keys),
+		                                              nullptr);
 	}
 }
 
