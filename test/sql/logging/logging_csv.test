@@ -30,14 +30,14 @@ message	VARCHAR	YES	NULL	NULL	NULL
 query III
 SELECT 
 	scope, 
-	path: parse_duckdb_log_message('FileSystem', message)['path'],
+	path: parse_filename(parse_duckdb_log_message('FileSystem', message)['path']),
 	op: parse_duckdb_log_message('FileSystem', message)['op'],
 FROM "{TEMP_DIR}/logging_csv_log.csv"
-WHERE path = '{DATA_DIR}/csv/big_number.csv';
+WHERE replace(parse_duckdb_log_message('FileSystem', message)['path'], '\', '/') = replace('{DATA_DIR}/csv/big_number.csv', '\', '/');
 ----
-CONNECTION	{DATA_DIR}/csv/big_number.csv	OPEN
-CONNECTION	{DATA_DIR}/csv/big_number.csv	READ
-CONNECTION	{DATA_DIR}/csv/big_number.csv	CLOSE
+CONNECTION	big_number.csv	OPEN
+CONNECTION	big_number.csv	READ
+CONNECTION	big_number.csv	CLOSE
 
 statement ok
 CALL disable_logging()
@@ -63,14 +63,14 @@ FROM "{DATA_DIR}/csv/big_number.csv"
 query III
 SELECT 
 	context_id is not null, 
-	path: parse_duckdb_log_message('FileSystem', message)['path'],
+	path: parse_filename(parse_duckdb_log_message('FileSystem', message)['path']),
 	op: parse_duckdb_log_message('FileSystem', message)['op'],
 FROM "{TEMP_DIR}/logging_csv_logs_normalized/duckdb_log_entries.csv"
-WHERE path = '{DATA_DIR}/csv/big_number.csv';
+WHERE replace(parse_duckdb_log_message('FileSystem', message)['path'], '\', '/') = replace('{DATA_DIR}/csv/big_number.csv', '\', '/');
 ----
-1	{DATA_DIR}/csv/big_number.csv	OPEN
-1	{DATA_DIR}/csv/big_number.csv	READ
-1	{DATA_DIR}/csv/big_number.csv	CLOSE
+1	big_number.csv	OPEN
+1	big_number.csv	READ
+1	big_number.csv	CLOSE
 
 # Contexts are now in a separate csv file
 # TODO: is this correct?
