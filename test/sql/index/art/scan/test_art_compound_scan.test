@@ -306,7 +306,9 @@ INSERT INTO v VALUES
 	(chr(0), '1', 10),
 	(chr(0), '2', 11),
 	(chr(1), '1', 12),
-	(chr(0) || 'a', '1', 13);
+	(chr(0) || 'a', '1', 13),
+	(repeat('q', 70) || 'a', repeat('r', 20) || '1', 14),
+	(repeat('q', 70) || 'a', repeat('r', 20) || '2', 15);
 
 statement ok
 CREATE INDEX v_idx ON v (a, b);
@@ -350,6 +352,11 @@ SELECT id FROM v WHERE a > chr(0) AND a <= chr(1) ORDER BY id;
 ----
 12
 13
+
+query I
+SELECT id FROM v WHERE a = repeat('q', 70) || 'a' AND b > repeat('r', 20) || '1' ORDER BY id;
+----
+15
 
 # Rows with a NULL key column are not in the ART. Scans that leave a nullable key column without a key predicate
 # must not use the ART.

@@ -98,6 +98,7 @@ class OwnedARTKey {
 public:
 	static constexpr idx_t INLINE_CAPACITY = 64;
 
+	OwnedARTKey() = default;
 	OwnedARTKey(Allocator &allocator, const Value &value, StorageVersion storage_version);
 	OwnedARTKey(const OwnedARTKey &) = delete;
 	OwnedARTKey &operator=(const OwnedARTKey &) = delete;
@@ -108,6 +109,11 @@ public:
 	const ARTKey &GetKey() const {
 		return key;
 	}
+	void Append(Allocator &allocator, const Value &value, StorageVersion storage_version);
+	void Append(Allocator &allocator, const ARTKey &other);
+
+private:
+	data_ptr_t Reserve(Allocator &allocator, idx_t append_len);
 
 private:
 	data_t inline_data[INLINE_CAPACITY];

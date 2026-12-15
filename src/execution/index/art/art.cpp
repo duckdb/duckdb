@@ -984,9 +984,7 @@ ARTSearchResult ART::SearchCloseRange(const ARTKey &lower_bound, const ARTKey &u
 }
 
 static ARTKey ConcatKeys(const ARTKey &prefix, const ARTKey &suffix, unsafe_vector<data_t> &buf) {
-	if (prefix.Empty()) {
-		return suffix;
-	}
+	D_ASSERT(!prefix.Empty());
 	if (suffix.Empty()) {
 		return prefix;
 	}
@@ -998,20 +996,15 @@ static ARTKey ConcatKeys(const ARTKey &prefix, const ARTKey &suffix, unsafe_vect
 
 ARTSearchResult ART::ScanPrefix(ARTPrefixScanState &scan, RowIdVectorOutput &row_ids) const {
 	ARTKey prefix(scan.prefix_buf.data(), scan.prefix_buf.size());
+	D_ASSERT(!prefix.Empty());
 	if (scan.lower_key.Empty() && scan.upper_key.Empty()) {
 		return SearchEqual(prefix, row_ids);
 	}
-	// A missing bound falls back to the prefix (inclusive), or to no bound if the prefix is empty.
+	// A missing bound falls back to the prefix (inclusive).
 	auto lower = ConcatKeys(prefix, scan.lower_key, scan.lower_buf);
 	auto upper = ConcatKeys(prefix, scan.upper_key, scan.upper_buf);
 	const auto lower_inclusive = scan.lower_key.Empty() || scan.lower_inclusive;
 	const auto upper_inclusive = scan.upper_key.Empty() || scan.upper_inclusive;
-	if (lower.Empty()) {
-		return SearchLess(upper, upper_inclusive, row_ids);
-	}
-	if (upper.Empty()) {
-		return SearchGreater(lower, lower_inclusive, row_ids);
-	}
 	return SearchCloseRange(lower, upper, lower_inclusive, upper_inclusive, row_ids);
 }
 
@@ -1047,28 +1040,46 @@ bool ART::Scan(ARTScanData &scan_data, RowIdVectorOutput &row_ids) const {
 ARTSearchResult ART::ScanInternal(ARTScanData &scan_state, RowIdVectorOutput &row_ids) const {
 	row_ids.SetMayHaveDuplicates(false);
 	const auto &range = scan_state.trailing_range;
-	if (scan_state.prefix_values.size() == 1 && scan_state.prefix_values[0].size() == 1 && !range.HasBounds()) {
-		OwnedARTKey key(Allocator::Get(db), scan_state.prefix_values[0][0], storage_version);
-		IndexLock l(*this);
-		return SearchEqual(key.GetKey(), row_ids);
+	bool is_single_prefix = true;
+	for (const auto &values : scan_state.prefix_values) {
+		if (values.size() != 1) {
+			is_single_prefix = false;
+			break;
+		}
 	}
-	if (scan_state.prefix_values.empty()) {
+	if (is_single_prefix) {
 		auto &allocator = Allocator::Get(db);
-		if (!range.lower.IsNull() && !range.upper.IsNull()) {
-			OwnedARTKey lower_bound(allocator, range.lower, storage_version);
-			OwnedARTKey upper_bound(allocator, range.upper, storage_version);
-			IndexLock l(*this);
-			return SearchCloseRange(lower_bound.GetKey(), upper_bound.GetKey(), range.lower_inclusive,
-			                        range.upper_inclusive, row_ids);
+		OwnedARTKey prefix;
+		for (const auto &values : scan_state.prefix_values) {
+			prefix.Append(allocator, values[0], storage_version);
 		}
+		if (!range.HasBounds()) {
+			D_ASSERT(!prefix.GetKey().Empty());
+			IndexLock l(*this);
+			return SearchEqual(prefix.GetKey(), row_ids);
+		}
+		OwnedARTKey lower_bound;
 		if (!range.lower.IsNull()) {
-			OwnedARTKey lower_bound(allocator, range.lower, storage_version);
-			IndexLock l(*this);
-			return SearchGreater(lower_bound.GetKey(), range.lower_inclusive, row_ids);
+			lower_bound.Append(allocator, prefix.GetKey());
+			lower_bound.Append(allocator, range.lower, storage_version);
 		}
-		OwnedARTKey upper_bound(allocator, range.upper, storage_version);
+		OwnedARTKey upper_bound;
+		if (!range.upper.IsNull()) {
+			upper_bound.Append(allocator, prefix.GetKey());
+			upper_bound.Append(allocator, range.upper, storage_version);
+		}
+		const auto &lower = range.lower.IsNull() ? prefix.GetKey() : lower_bound.GetKey();
+		const auto &upper = range.upper.IsNull() ? prefix.GetKey() : upper_bound.GetKey();
+		const auto lower_inclusive = range.lower.IsNull() || range.lower_inclusive;
+		const auto upper_inclusive = range.upper.IsNull() || range.upper_inclusive;
 		IndexLock l(*this);
-		return SearchLess(upper_bound.GetKey(), range.upper_inclusive, row_ids);
+		if (lower.Empty()) {
+			return SearchLess(upper, upper_inclusive, row_ids);
+		}
+		if (upper.Empty()) {
+			return SearchGreater(lower, lower_inclusive, row_ids);
+		}
+		return SearchCloseRange(lower, upper, lower_inclusive, upper_inclusive, row_ids);
 	}
 
 	ArenaAllocator arena(Allocator::Get(db));
@@ -1080,8 +1091,10 @@ ARTSearchResult ART::ScanInternal(ARTScanData &scan_state, RowIdVectorOutput &ro
 		for (const auto &value : values) {
 			keys.push_back(ARTKey::CreateKey(arena, value, storage_version));
 		}
-		std::sort(keys.begin(), keys.end(), [](const ARTKey &a, const ARTKey &b) { return b > a; });
-		keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
+		if (keys.size() > 1) {
+			std::sort(keys.begin(), keys.end(), [](const ARTKey &a, const ARTKey &b) { return b > a; });
+			keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
+		}
 		scan.prefix_keys.push_back(std::move(keys));
 	}
 	if (!range.lower.IsNull()) {
