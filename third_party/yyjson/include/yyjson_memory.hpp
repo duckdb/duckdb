@@ -74,7 +74,7 @@ public:
 	//! The allocator that the arena of a yyjson allocator from GetYYAlc allocates from
 	static Allocator &GetAllocator(const yyjson_alc &alc) {
 		auto alloc = (JSONAllocator *)alc.ctx; // NOLINT
-		return alloc->arena_allocator.GetAllocator();
+		return alloc->arena_allocator.GetUnderlyingAllocator();
 	}
 
 	//! Gives back the unused end of the buffer that yyjson just wrote size bytes of text to (and a terminating NUL).
