@@ -417,6 +417,9 @@ TEST_CASE("The typed NULL of a named nested type binds to the name", "[sql_expor
 		RequireStatementRefused(connection, StringUtil::Format("SELECT k, %s FROM named ORDER BY k", expression), cast);
 	}
 	RequireStatementRoundTrip(connection, "SELECT k, TRY_CAST([s] AS ci_text[1]) FROM named ORDER BY k", "[a]");
+	// inside a CASE the result is restated over a witness that holds the typed NULL of the name
+	RequireStatementRoundTrip(
+	    connection, "SELECT k, CASE WHEN k > 0 THEN TRY_CAST([s] AS ci_text[1]) END FROM named ORDER BY k", "[a]");
 	RequireStatementRoundTrip(connection, "SELECT k, TRY_CAST([k] AS ci_text[]) FROM named ORDER BY k", "[1]");
 
 	// A constant of the named VARCHAR is the cast to its name, without COLLATE. A CASE or a coalesce restates its
@@ -426,7 +429,6 @@ TEST_CASE("The typed NULL of a named nested type binds to the name", "[sql_expor
 	         {"[t]", "[a]"},
 	         {"{'a': t}", "{'a': a}"},
 	         {"CAST(t AS UNION(item ci_text))", "a"},
-	         {"CASE WHEN k > 0 THEN TRY_CAST([s] AS ci_text[1]) END", "[a]"},
 	         {"coalesce(TRY_CAST([s] AS ci_text[1]), TRY_CAST([s] AS ci_text[1]))", "[a]"},
 	         {"CASE WHEN k > 0 THEN TRY_CAST([k] AS ci_text[]) END", "[1]"},
 	         {"CASE WHEN k > 0 THEN TRY_CAST({'a': s} AS STRUCT(a ci_text)) END", "{'a': a}"},
