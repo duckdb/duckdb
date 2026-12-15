@@ -172,7 +172,7 @@ SELECT * FROM read_csv('data/csv/this_file_does_not_exist.csv')
 <REGEX>:.*No files found.*
 
 # ------------------------------------------------------------------------------------------------
-# the schema is determined by sniffing several files, capped by files_to_sniff
+# the schema is determined by sniffing several files, capped by maximum_sample_files
 # ------------------------------------------------------------------------------------------------
 
 statement ok
@@ -199,20 +199,20 @@ notanumber	z
 
 # sniffing can be limited to the first file, which then types "a" as a number
 query I
-SELECT column_type FROM (DESCRIBE SELECT * FROM read_csv('{TEST_DIR}/sniff_*.csv', files_to_sniff=1)) WHERE column_name='a'
+SELECT column_type FROM (DESCRIBE SELECT * FROM read_csv('{TEST_DIR}/sniff_*.csv', maximum_sample_files=1)) WHERE column_name='a'
 ----
 BIGINT
 
 # -1 sniffs every file
 query I
-SELECT column_type FROM (DESCRIBE SELECT * FROM read_csv('{TEST_DIR}/sniff_*.csv', files_to_sniff=-1)) WHERE column_name='a'
+SELECT column_type FROM (DESCRIBE SELECT * FROM read_csv('{TEST_DIR}/sniff_*.csv', maximum_sample_files=-1)) WHERE column_name='a'
 ----
 VARCHAR
 
 statement error
-SELECT * FROM read_csv('{TEST_DIR}/sniff_*.csv', files_to_sniff=0)
+SELECT * FROM read_csv('{TEST_DIR}/sniff_*.csv', maximum_sample_files=0)
 ----
-<REGEX>:.*files_to_sniff.*
+<REGEX>:.*maximum_sample_files.*
 
 # ------------------------------------------------------------------------------------------------
 # COPY ... FROM through the wrapper
@@ -270,3 +270,23 @@ query II
 EXECUTE read_rewritten
 ----
 2	3
+
+# ------------------------------------------------------------------------------------------------
+# files_to_sniff is a deprecated alias of maximum_sample_files
+# ------------------------------------------------------------------------------------------------
+
+query I
+SELECT column_type FROM (DESCRIBE SELECT * FROM read_csv('{TEST_DIR}/sniff_*.csv', files_to_sniff=1)) WHERE column_name='a'
+----
+BIGINT
+
+statement ok
+SET enable_logging=true;
+
+statement ok
+SET warnings_as_errors=true;
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/sniff_*.csv', files_to_sniff=1)
+----
+<REGEX>:.*files_to_sniff.*deprecated.*maximum_sample_files.*
