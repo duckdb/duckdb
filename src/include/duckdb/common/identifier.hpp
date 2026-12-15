@@ -19,6 +19,20 @@
 
 namespace duckdb {
 
+class Identifier;
+
+// Declared before the class, so that its friend declarations refer to these and keep their DUCKDB_API linkage
+//! Equality (case-insensitive)
+DUCKDB_API bool operator==(const Identifier &a, const Identifier &b);
+DUCKDB_API bool operator==(const Identifier &a, const string &b);
+DUCKDB_API bool operator==(const string &a, const Identifier &b);
+DUCKDB_API bool operator==(const Identifier &a, const char *b);
+DUCKDB_API bool operator==(const char *a, const Identifier &b);
+//! Ordering (case-insensitive)
+DUCKDB_API bool operator<(const Identifier &a, const Identifier &b);
+//! Streaming an identifier writes its raw name (without quotes) - this mirrors writing the underlying string
+DUCKDB_API std::ostream &operator<<(std::ostream &os, const Identifier &id);
+
 //! An Identifier represents a SQL identifier (e.g. a column name, table name, alias, ...).
 //! Unlike a regular string, identifiers compare case-insensitively (using StringUtil::CIEquals).
 //! Internally the identifier is stored as-is (preserving the original casing), but all comparisons,
@@ -61,34 +75,25 @@ public:
 	//! Conversion back to a string is explicit: it discards the case-insensitive semantics, so callers must opt in
 	//! (use GetIdentifierName() for the raw value). Keeping this explicit is what makes the Identifier type safe.
 	explicit operator const string &() const {
-		return value;
+		return GetIdentifierName();
 	}
 
-	//! The raw underlying string (preserving original casing)
+	//! The raw underlying string (preserving original casing). Throws an InternalException if the identifier is unset.
 	const string &GetIdentifierName() const {
-		return value;
-	}
-
-	//! Serialized form of a set, empty identifier: a single NUL byte, which cannot occur in a parsed name (and is valid
-	//! UTF-8, so it survives JSON). An unset identifier is serialized as the empty string.
-	string GetSerializedName() const {
-		return is_set && value.empty() ? string(1, '\0') : value;
-	}
-	static Identifier FromSerializedName(string serialized) {
-		if (serialized.size() == 1 && serialized[0] == '\0') {
-			return Identifier(string());
+		if (!is_set) {
+			ThrowUnsetIdentifier();
 		}
-		return serialized.empty() ? Identifier() : Identifier(std::move(serialized));
-	}
-
-	//! The same identifier, but set (an unset identifier becomes the empty identifier)
-	Identifier AsSet() const {
-		return Identifier(value);
+		return value;
 	}
 
 	//! Whether the identifier is set - an unset identifier is absent, which is different from the empty identifier
 	bool IsSet() const {
 		return is_set;
+	}
+
+	//! The same identifier, but set (an unset identifier becomes the empty identifier)
+	Identifier AsSet() const {
+		return Identifier(value);
 	}
 
 	bool empty() const { // NOLINT: match std::string interface
@@ -116,19 +121,23 @@ public:
 	DUCKDB_API hash_t Hash() const;
 
 private:
+	[[noreturn]] DUCKDB_API static void ThrowUnsetIdentifier();
+
+	friend bool operator==(const Identifier &a, const Identifier &b);
+	friend bool operator==(const Identifier &a, const string &b);
+	friend bool operator==(const string &a, const Identifier &b);
+	friend bool operator==(const Identifier &a, const char *b);
+	friend bool operator==(const char *a, const Identifier &b);
+	friend bool operator<(const Identifier &a, const Identifier &b);
+	friend std::ostream &operator<<(std::ostream &os, const Identifier &id);
+
+private:
 	string value;
 	bool is_set = false;
 };
 
 //! Generate an internal name: the given prefix followed by a random UUID
 Identifier GenerateInternalName(const char *prefix);
-
-//! Equality (case-insensitive)
-DUCKDB_API bool operator==(const Identifier &a, const Identifier &b);
-DUCKDB_API bool operator==(const Identifier &a, const string &b);
-DUCKDB_API bool operator==(const string &a, const Identifier &b);
-DUCKDB_API bool operator==(const Identifier &a, const char *b);
-DUCKDB_API bool operator==(const char *a, const Identifier &b);
 
 inline bool operator!=(const Identifier &a, const Identifier &b) {
 	return !(a == b);
@@ -145,12 +154,6 @@ inline bool operator!=(const Identifier &a, const char *b) {
 inline bool operator!=(const char *a, const Identifier &b) {
 	return !(a == b);
 }
-
-//! Ordering (case-insensitive)
-DUCKDB_API bool operator<(const Identifier &a, const Identifier &b);
-
-//! Streaming an identifier writes its raw name (without quotes) - this mirrors writing the underlying string
-DUCKDB_API std::ostream &operator<<(std::ostream &os, const Identifier &id);
 
 //! String concatenation (std::operator+ is a template and cannot use the implicit conversion, so we provide our own)
 inline string operator+(const Identifier &a, const string &b) {

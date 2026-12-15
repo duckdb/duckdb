@@ -62,12 +62,6 @@ public:
 	DeleteLocalState(ClientContext &context, TableCatalogEntry &table,
 	                 const vector<unique_ptr<BoundConstraint>> &bound_constraints,
 	                 const vector<LogicalType> &return_types, bool return_chunk) {
-		// For RETURNING: use operator's return types (may include virtual columns)
-		// For non-RETURNING with indexes: use table types for index updates
-		auto types = return_chunk ? return_types : table.GetTypes();
-		auto initialize = vector<bool>(types.size(), false);
-		delete_chunk.Initialize(Allocator::Get(context), types, initialize);
-
 		auto &storage = table.GetStorage();
 		delete_state = storage.InitializeDelete(table, context, bound_constraints);
 
@@ -107,7 +101,11 @@ SinkResultType PhysicalDelete::Sink(ExecutionContext &context, DataChunk &chunk,
 	}
 
 	auto types = table.GetTypes();
-	l_state.delete_chunk.Reset();
+	if (l_state.delete_chunk.ColumnCount() == 0) {
+		// For RETURNING: use operator's return types (may include virtual columns)
+		// For non-RETURNING with indexes: use table types for index updates
+		l_state.delete_chunk.InitializeEmpty(return_chunk ? GetTypes() : types);
+	}
 
 	SelectionVector delete_sel(chunk.size());
 	idx_t delete_count = chunk.size();
@@ -216,6 +214,7 @@ SinkResultType PhysicalDelete::Sink(ExecutionContext &context, DataChunk &chunk,
 	if (return_chunk && !fetch_by_row_id && delete_count != chunk.size()) {
 		l_state.delete_chunk.Slice(delete_sel, delete_count);
 	}
+	l_state.delete_chunk.CheckCardinality(delete_count);
 
 	// Append the deleted row IDs to the delete indexes.
 	if (g_state.has_unique_indexes && l_state.delete_chunk.size() != 0) {

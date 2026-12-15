@@ -57,6 +57,7 @@ add_library_unity(
   optimizer.cpp
   join_simplification.cpp
   partial_aggregate_pushdown.cpp
+  partition_filter_statistics.cpp
   partitioned_execution.cpp
   join_elimination.cpp
   join_to_semi_join.cpp
@@ -87,7 +88,6 @@ add_library_unity(
   set_operation_aggregate.cpp
   projection_pullup.cpp
   projection_placement.cpp
-  remote_pushdown_optimizer.cpp
   disjunctive_join_rewriter.cpp)
 set(ALL_OBJECT_FILES
     ${ALL_OBJECT_FILES} $<TARGET_OBJECTS:duckdb_optimizer>

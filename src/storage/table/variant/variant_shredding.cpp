@@ -624,7 +624,6 @@ void DuckDBVariantShredding::WriteVariantValues(UnifiedVariantVectorData &varian
 	DuckDBVariantShreddingState shredding_state(typed_value.GetType(), count);
 	AnalyzeVariantValues(variant, untyped_value_index, sel, value_index_sel, result_sel, shredding_state, count);
 
-	SelectionVector null_values;
 	if (shredding_state.count) {
 		WriteTypedValues(variant, typed_value, shredding_state.shredded_sel, shredding_state.values_index_sel,
 		                 shredding_state.result_sel, shredding_state.count);
