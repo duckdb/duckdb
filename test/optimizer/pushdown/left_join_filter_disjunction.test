@@ -27,16 +27,27 @@ LEFT JOIN web w ON s.item=w.item AND s.customer=w.customer AND s.yr=w.yr
 LEFT JOIN catalog c ON s.item=c.item AND s.customer=c.customer AND s.yr=c.yr;
 
 statement ok
-PREPARE matched AS SELECT count(*), sum(n) FROM channel_sales WHERE coalesce(length(w_qty),0)>0 OR coalesce(c_qty,0)>0;
+CREATE VIEW matched_sales AS SELECT count(*), sum(n) FROM channel_sales
+WHERE coalesce(length(w_qty),0)>0 OR coalesce(c_qty,0)>0;
+
+statement ok
+PREPARE matched AS SELECT * FROM matched_sales;
 
 query II
 EXECUTE matched;
 ----
 512	512
 
+# Check the ordinary plan on its own connection. Verification projections and aggregate state export rewrite this plan.
+statement ok plan
+SET SESSION debug_verification_projection=false;
+
+statement ok plan
+SET SESSION debug_verify_aggregate_state_export=false;
+
 # The scan receives the OR on the two local keys; the year comes from dates.
-query II
-EXPLAIN (ANALYZE, FORMAT JSON) EXECUTE matched;
+query II plan
+EXPLAIN (ANALYZE, FORMAT JSON) SELECT * FROM matched_sales;
 ----
 analyzed_plan	<REGEX>:(?s).*"Table": "(?:[^"\\]|\\.)*[.]sales"[^}]*"Dynamic Filters": [^}]*bloom_filter[(]item, customer[)] OR [^"]*bloom_filter[(]item, customer[)].*
 
