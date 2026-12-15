@@ -527,7 +527,7 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 		transaction.commit_id = 0;
 		if (lock) {
 			skip_wal_write_due_to_checkpoint = false;
-			lock.reset();
+			lock.Reset();
 		}
 
 		// Roll back outside transaction_lock. If acquired, held_commit_lock still serializes storage/index reverts.
