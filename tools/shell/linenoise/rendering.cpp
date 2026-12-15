@@ -11,12 +11,12 @@
 #endif
 
 namespace duckdb {
-static const char *continuationPrompt = "  ";
-static const char *continuationSelectedPrompt = "  ";
-static const char *scrollUpPrompt = "^ ";
-static const char *scrollDownPrompt = "v ";
-static bool enableCompletionRendering = false;
-static bool enableErrorRendering = true;
+static thread_local const char *continuationPrompt = "  ";
+static thread_local const char *continuationSelectedPrompt = "  ";
+static thread_local const char *scrollUpPrompt = "^ ";
+static thread_local const char *scrollDownPrompt = "v ";
+static thread_local bool enableCompletionRendering = false;
+static thread_local bool enableErrorRendering = true;
 
 void Linenoise::EnableCompletionRendering() {
 	enableCompletionRendering = true;

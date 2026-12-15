@@ -25,9 +25,9 @@
 
 namespace duckdb {
 
-static int mlmode = 1;    /* Multi line mode. Default is multi line. */
-static int input_fd = 0;  /* The terminal's input: standard input unless the host process gave another */
-static int output_fd = 1; /* The terminal's output: standard output unless the host process gave another */
+static thread_local int mlmode = 1;    /* Multi line mode. Default is multi line. */
+static thread_local int input_fd = 0;  /* The terminal's input: standard input unless the host process gave another */
+static thread_local int output_fd = 1; /* The terminal's output: standard output unless the host process gave another */
 
 void Terminal::SetFileDescriptors(int input, int output) {
 	input_fd = input;
@@ -42,11 +42,11 @@ void Terminal::ResetFileDescriptors() {
 static HANDLE console_in = nullptr;
 static DWORD old_mode;
 #else
-static struct termios orig_termios; /* In order to restore at exit.*/
+static thread_local struct termios orig_termios; /* In order to restore at exit.*/
 #endif
-static int atexit_registered = 0; /* Register atexit just 1 time. */
-static int rawmode = 0;           /* For atexit() function to check if restore is needed*/
-static bool mouse_tracking = false;
+static int atexit_registered = 0;    /* Register atexit just 1 time. */
+static thread_local int rawmode = 0; /* For atexit() function to check if restore is needed*/
+static thread_local bool mouse_tracking = false;
 static const char *unsupported_term[] = {"dumb", "cons25", "emacs", NULL};
 
 /* At exit we'll try to fix the terminal to the initial conditions. */

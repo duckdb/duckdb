@@ -36,8 +36,8 @@
 
 namespace duckdb {
 
-static linenoiseCompletionCallback *completionCallback = NULL;
-static linenoiseFormatCallback *formatCallback = NULL;
+static thread_local linenoiseCompletionCallback *completionCallback = NULL;
+static thread_local linenoiseFormatCallback *formatCallback = NULL;
 
 int linenoiseHistoryAdd(const char *line);
 
@@ -1214,7 +1214,7 @@ BufferedKeyPresses::BufferedKeyPresses() {
 }
 
 BufferedKeyPresses &BufferedKeyPresses::Get() {
-	static NoDestructor<BufferedKeyPresses> buffered_key_presses;
+	static thread_local NoDestructor<BufferedKeyPresses> buffered_key_presses;
 	return *buffered_key_presses;
 }
 

@@ -22,7 +22,9 @@
 // Errors follow the V2 contract: every function returns a DUCKDB_V2_ERROR and, when `err` is not NULL, fills it with
 // a handle to destroy with duckdb_v2_error_info_destroy on failure.
 //
-// Limits: one embedded shell per process (the shell keeps process-wide state, e.g. its history), not on Windows yet.
+// Several embedded shells can run at once. Each runs on the thread that calls duckdb_v2_shell_run, for as long as it
+// runs: the line editor's state (history, completion) and the shell's own are per thread, so everything the shell does
+// happens on that thread. Not on Windows yet.
 #pragma once
 
 #include "duckdb_v2.h"
@@ -43,8 +45,7 @@ typedef struct _duckdb_v2_shell {
  * Creates a shell that runs on a new connection to `instance`. It sees the instance's catalog, attached databases and
  * GLOBAL settings, but not the temporary objects, SESSION settings or transaction of the host's own connections.
  *
- * `input_fd` and `output_fd` are the terminal; they stay the host's, the shell does not close them. Returns
- * ERROR_RESOURCE_IN_USE when another embedded shell exists: there can be one per process.
+ * `input_fd` and `output_fd` are the terminal; they stay the host's, the shell does not close them.
  *
  * @param instance The instance. It must outlive the shell.
  * @param input_fd The terminal's input.

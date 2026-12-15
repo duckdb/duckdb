@@ -7,33 +7,14 @@ using namespace duckdb_shell;
 
 namespace {
 
-//! Whether an embedded shell exists: the shell's extensions and renderers find the shell through ShellState::Get()
-atomic<bool> embedded_shell_exists {false};
-
 class EmbeddedShell {
 public:
 	EmbeddedShell() : state(make_uniq<ShellState>()) {
 	}
 
-	~EmbeddedShell() {
-		ShellState::GetReference() = previous;
-		state.reset();
-		embedded_shell_exists = false;
-	}
-
-	//! Takes the place of the process's shell state
-	void Install() {
-		previous = ShellState::GetReference();
-		ShellState::GetReference() = state.get();
-	}
-
 public:
 	unique_ptr<ShellState> state;
 	atomic<bool> running {false};
-
-private:
-	//! The shell that ShellState::Get() returned before this one took its place
-	ShellState *previous = nullptr;
 };
 
 inline EmbeddedShell *Convert(duckdb_v2_shell_handle shell) {
@@ -47,24 +28,11 @@ inline duckdb_v2_shell_handle Convert(EmbeddedShell *shell) {
 DUCKDB_V2_ERROR CreateShell(duckdb::DatabaseInstance &database, duckdb::Connection *connection, int input_fd,
                             int output_fd, duckdb_v2_shell_handle *out_shell, duckdb_v2_error_info_handle *err) {
 	return duckdb::capiv2::WithErrorHandler(err, [&]() {
-		if (embedded_shell_exists.exchange(true)) {
-			throw duckdb::ResourceInUseException("there is an embedded shell already: there can be one per process");
+		auto shell = make_uniq<EmbeddedShell>();
+		string error;
+		if (!shell->state->SetupEmbedded(database, connection, input_fd, output_fd, error)) {
+			throw duckdb::InvalidInputException(error);
 		}
-		unique_ptr<EmbeddedShell> shell;
-		try {
-			shell = make_uniq<EmbeddedShell>();
-			string error;
-			if (!shell->state->SetupEmbedded(database, connection, input_fd, output_fd, error)) {
-				throw duckdb::InvalidInputException(error);
-			}
-		} catch (...) {
-			// (the shell resets the flag when it is destroyed)
-			if (!shell) {
-				embedded_shell_exists = false;
-			}
-			throw;
-		}
-		shell->Install();
 		*out_shell = Convert(shell.release());
 	});
 }

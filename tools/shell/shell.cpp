@@ -96,6 +96,7 @@
 #include "linenoise.h"
 #endif
 #include "terminal.hpp"
+#include "history.hpp"
 
 #include "duckdb.hpp"
 #include "shell_renderer.hpp"
@@ -181,9 +182,9 @@ static void setTextMode(FILE *file, int isOutput) {
 #endif
 
 /* True if the timer is enabled */
-static bool enableTimer = false;
+static thread_local bool enableTimer = false;
 /* Number of decimals printed for the real time */
-static int timerDigits = 3;
+static thread_local int timerDigits = 3;
 
 #if !defined(_WIN32) && !defined(WIN32) && !defined(__minux)
 #include <sys/time.h>
@@ -199,8 +200,8 @@ struct rusage {
 #endif
 
 /* Saved resource information for the beginning of an operation */
-static struct rusage sBegin;                    /* CPU time at start */
-static std::optional<duckdb::TimePoint> tBegin; /* Monotonic time at start */
+static thread_local struct rusage sBegin;                    /* CPU time at start */
+static thread_local std::optional<duckdb::TimePoint> tBegin; /* Monotonic time at start */
 
 /*
 ** Begin timing an operation
@@ -1006,8 +1007,20 @@ ShellState *&ShellState::GetReference() {
 	return reference;
 }
 
+//! The shell that runs on this thread: embedded shells each run on a thread of their own
+static thread_local ShellState *current_shell = nullptr;
+
 ShellState &ShellState::Get() {
+	if (current_shell) {
+		return *current_shell;
+	}
 	return *GetReference();
+}
+
+ShellState *ShellState::SetCurrent(ShellState *state) {
+	auto previous = current_shell;
+	current_shell = state;
+	return previous;
 }
 
 static bool ResultIsDescribeShaped(const duckdb::QueryResult &result) {
@@ -3891,11 +3904,12 @@ bool ShellState::SetupEmbedded(duckdb::DatabaseInstance &database, optional_ptr<
 		return false;
 	}
 	embedded = true;
+	embedded_in_fd = in_fd;
+	embedded_out_fd = out_fd;
 	// the terminal's output and errors share one stream, so they stay in order
 	std_out = embedded_stream;
 	std_err = embedded_stream;
 	out = embedded_stream;
-	duckdb::Terminal::SetFileDescriptors(in_fd, out_fd);
 	stdin_is_interactive = true;
 	stdout_is_console = true;
 	stderr_is_console = true;
@@ -3914,6 +3928,9 @@ bool ShellState::SetupEmbedded(duckdb::DatabaseInstance &database, optional_ptr<
 
 int ShellState::RunEmbedded() {
 	int rc = 0;
+	// the terminal and the shell's state are per thread: this one is the shell's for as long as it runs
+	auto previous = SetCurrent(this);
+	duckdb::Terminal::SetFileDescriptors(embedded_in_fd, embedded_out_fd);
 	try {
 		Initialize();
 		DetectAgentMode();
@@ -3932,6 +3949,8 @@ int ShellState::RunEmbedded() {
 	fflush(out);
 	duckdb::Terminal::DisableRawMode();
 	duckdb::Terminal::ResetFileDescriptors();
+	duckdb::History::Free();
+	SetCurrent(previous);
 	return rc;
 }
 

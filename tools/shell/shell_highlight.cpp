@@ -8,7 +8,7 @@
 
 namespace duckdb_shell {
 
-static HighlightElement highlight_elements[] = {
+static thread_local HighlightElement highlight_elements[] = {
     {"error", PrintColor::RED, PrintIntensity::STANDARD},
     {"keyword", PrintColor::GREEN, PrintIntensity::STANDARD},
     {"numeric_constant", PrintColor::YELLOW, PrintIntensity::STANDARD},

@@ -347,7 +347,11 @@ public:
 	ShellState();
 	~ShellState();
 
+	//! The shell of this thread: the one set with SetCurrent (an embedded shell runs on a thread of its own), else the
+	//! process's
 	static ShellState &Get();
+	//! Makes `state` the shell of this thread (nullptr: the process's again). Returns the shell it replaces
+	static ShellState *SetCurrent(ShellState *state);
 	static ShellState *&GetReference();
 
 	void Initialize();
@@ -355,7 +359,7 @@ public:
 	//! Prepares the shell to run inside a host process: its terminal is the given pair of file descriptors (a
 	//! pseudo-terminal), it uses `connection` (which must outlive the shell) or opens its own on `database`, and
 	//! it never touches the process's standard streams, signal handlers or working directory. Returns false (and
-	//! says why) when another embedded shell exists: there can be only one per process.
+	//! says why) when the terminal cannot be used.
 	bool SetupEmbedded(duckdb::DatabaseInstance &database, optional_ptr<duckdb::Connection> connection, int in_fd,
 	                   int out_fd, string &error);
 	//! Runs the interactive shell on the embedded terminal until it is quit. Returns the exit code
@@ -364,6 +368,8 @@ public:
 	void Interrupt();
 	//! Whether this shell runs inside a host process (see SetupEmbedded)
 	bool embedded = false;
+	int embedded_in_fd = -1;
+	int embedded_out_fd = -1;
 	//! The stream the embedded shell writes to (it owns it)
 	FILE *embedded_stream = nullptr;
 	//! Number of commands being executed (so that an interrupt has something to interrupt)

@@ -11,10 +11,10 @@
 
 namespace duckdb {
 #define LINENOISE_DEFAULT_HISTORY_MAX_LEN 1000
-static idx_t history_max_len = LINENOISE_DEFAULT_HISTORY_MAX_LEN;
-static idx_t history_len = 0;
-static char **history = nullptr;
-static char *history_file = nullptr;
+static thread_local idx_t history_max_len = LINENOISE_DEFAULT_HISTORY_MAX_LEN;
+static thread_local idx_t history_len = 0;
+static thread_local char **history = nullptr;
+static thread_local char *history_file = nullptr;
 
 /* Free the history, but does not reset it. Only used when we have to
  * exit() to avoid memory leaks are reported by valgrind & co. */
@@ -24,6 +24,8 @@ void History::Free() {
 			free(history[j]);
 		}
 		free(history);
+		history = nullptr;
+		history_len = 0;
 	}
 }
 

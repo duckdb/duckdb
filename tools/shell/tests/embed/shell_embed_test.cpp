@@ -126,15 +126,6 @@ static void Run(duckdb_v2_connection_handle host, Terminal &terminal, duckdb_v2_
 		return;
 	}
 
-	// a second shell is refused while the first exists
-	duckdb_v2_shell_handle second = nullptr;
-	duckdb_v2_error_info_handle second_error = nullptr;
-	CHECK(duckdb_v2_shell_create(instance, terminal.slave, terminal.slave, &second, &second_error) ==
-	      DUCKDB_V2_ERROR_RESOURCE_IN_USE);
-	CHECK(second == nullptr);
-	CHECK(second_error != nullptr);
-	duckdb_v2_error_info_destroy(&second_error);
-
 	int exit_code = -1;
 	std::thread shell_thread([&] { CHECK(duckdb_v2_shell_run(shell, &exit_code, nullptr) == DUCKDB_V2_ERROR_NONE); });
 
@@ -187,6 +178,57 @@ static void Run(duckdb_v2_connection_handle host, Terminal &terminal, duckdb_v2_
 	CHECK(duckdb_v2_shell_destroy(&shell) == DUCKDB_V2_ERROR_NONE);
 }
 
+//! Two shells at once, each on a terminal of its own: what one sets does not reach the other
+static void Concurrent(duckdb_v2_instance_handle instance) {
+	Terminal first_terminal, second_terminal;
+	duckdb_v2_shell_handle first = nullptr, second = nullptr;
+	CHECK(duckdb_v2_shell_create(instance, first_terminal.slave, first_terminal.slave, &first, nullptr) ==
+	      DUCKDB_V2_ERROR_NONE);
+	CHECK(duckdb_v2_shell_create(instance, second_terminal.slave, second_terminal.slave, &second, nullptr) ==
+	      DUCKDB_V2_ERROR_NONE);
+	if (!first || !second) {
+		return;
+	}
+	int first_code = -1, second_code = -1;
+	std::thread first_thread([&] { duckdb_v2_shell_run(first, &first_code, nullptr); });
+	std::thread second_thread([&] { duckdb_v2_shell_run(second, &second_code, nullptr); });
+	first_terminal.Sync();
+	second_terminal.Sync();
+
+	// the first shell prints CSV, the second keeps its boxes
+	first_terminal.Type(".mode csv\r");
+	first_terminal.Sync();
+	first_terminal.Type("SELECT 1 AS first_a, 2 AS first_b;\r");
+	CHECK(first_terminal.WaitFor("first_a,first_b"));
+	CHECK(first_terminal.WaitFor("1,2"));
+	second_terminal.Type("SELECT 3 AS second_c;\r");
+	CHECK(second_terminal.WaitFor("second_c"));
+	CHECK(second_terminal.WaitFor("\xe2\x94\x82")); // a box drawing character
+	CHECK(second_terminal.seen.find("first_a") == std::string::npos);
+	CHECK(second_terminal.seen.find("second_c,") == std::string::npos);
+
+	// one runs a long statement while the other keeps answering, and interrupting one leaves the other alone
+	first_terminal.Type("SELECT count(*) FROM range(100000000000) a, range(1000) b;\r");
+	std::this_thread::sleep_for(std::chrono::milliseconds(500));
+	second_terminal.Type("SELECT 'st' || 'ill' AS alive;\r");
+	CHECK(second_terminal.WaitFor("still"));
+	CHECK(duckdb_v2_shell_interrupt(second, nullptr) == DUCKDB_V2_ERROR_NONE); // between statements: no effect
+	second_terminal.Type("SELECT 'st' || 'ill2' AS alive;\r");
+	CHECK(second_terminal.WaitFor("still2"));
+	first_terminal.Type("\x03");
+	CHECK(duckdb_v2_shell_interrupt(first, nullptr) == DUCKDB_V2_ERROR_NONE);
+	first_terminal.Type("SELECT 'af' || 'ter' AS word;\r");
+	CHECK(first_terminal.WaitFor("after"));
+
+	first_terminal.Type(".quit\r");
+	second_terminal.Type(".quit\r");
+	first_thread.join();
+	second_thread.join();
+	CHECK(first_code == 0 && second_code == 0);
+	CHECK(duckdb_v2_shell_destroy(&first) == DUCKDB_V2_ERROR_NONE);
+	CHECK(duckdb_v2_shell_destroy(&second) == DUCKDB_V2_ERROR_NONE);
+}
+
 int main() {
 	setenv("TERM", "xterm-256color", 1);
 	// the host's terminal answers no colour queries here: say what the background is
@@ -217,6 +259,8 @@ int main() {
 		close(terminal.master);
 		close(terminal.slave);
 	}
+
+	Concurrent(instance);
 
 	duckdb_v2_connection_destroy(&host);
 	duckdb_v2_instance_destroy(&instance);
