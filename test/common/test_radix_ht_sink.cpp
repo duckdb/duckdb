@@ -1733,6 +1733,8 @@ TEST_CASE("Lookup updates can reuse initialized first and bitstring states", "[r
 		const auto arena_size = ht.GetAggregateAllocator()->AllocationSize();
 		fixture.SetPayload(Value(string(4096, 'b')));
 		ht.UpdateExistingGroups(lookup, found, count, fixture.payload, fixture.filter);
+		REQUIRE(ht.GetAdaptivityState().GetSinkCount() == STANDARD_VECTOR_SIZE + count);
+		REQUIRE(ht.GetAdaptivityState().GetCycleInputCount() == STANDARD_VECTOR_SIZE + count);
 		REQUIRE(ht.GetAggregateAllocator()->AllocationSize() == arena_size);
 		fixture.Combine(0);
 		REQUIRE(fixture.ScanGroupCount(initial) == group_count);
@@ -1796,6 +1798,8 @@ TEST_CASE("Lookup updates can reuse initialized first and bitstring states", "[r
 		REQUIRE(ht.SelectUpdatableGroups(lookup, found, count, fixture.filter) == count);
 		const auto arena_size = ht.GetAggregateAllocator()->AllocationSize();
 		ht.UpdateExistingGroups(lookup, found, count, fixture.payload, fixture.filter);
+		REQUIRE(ht.GetAdaptivityState().GetSinkCount() == STANDARD_VECTOR_SIZE + count);
+		REQUIRE(ht.GetAdaptivityState().GetCycleInputCount() == STANDARD_VECTOR_SIZE + count);
 		REQUIRE(ht.Count() == group_count);
 		REQUIRE(ht.GetAggregateAllocator()->AllocationSize() == arena_size);
 		auto expected = fixture.con.Query("SELECT bitstring_agg(i::INTEGER, 0, 4095) FROM (VALUES (7), (17)) t(i)");

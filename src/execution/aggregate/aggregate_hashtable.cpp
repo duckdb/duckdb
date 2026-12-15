@@ -1342,6 +1342,7 @@ optional_idx GroupedAggregateHashTable::SelectUpdatableGroups(const AggregateHTL
 void GroupedAggregateHashTable::UpdateExistingGroups(AggregateHTLookupState &lookup, const SelectionVector &found,
                                                      idx_t count, DataChunk &payload,
                                                      const unsafe_vector<idx_t> &filter) {
+	adaptivity.AddInput(count);
 	if (count == 0 || filter.empty()) {
 		return;
 	}

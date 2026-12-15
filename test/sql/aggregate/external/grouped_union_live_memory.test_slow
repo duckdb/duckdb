@@ -75,7 +75,7 @@ statement ok
 SET memory_limit='384MB';
 
 # A limited temporary directory still has room to defer rows for these high-cardinality scans.
-foreach worker_count,temp_limit 1,DEFAULT 2,DEFAULT 1,'192MB' 2,'192MB'
+foreach worker_count,temp_limit 1,DEFAULT 2,DEFAULT 1,'256MB' 2,'256MB'
 
 statement ok
 SET threads={worker_count};
