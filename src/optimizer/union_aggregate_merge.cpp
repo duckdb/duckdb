@@ -857,10 +857,6 @@ private:
 		}
 		// the bounds of the column in a sample of the row groups, spread evenly over the table, and over all of them
 		const auto stride = (partitions.size() + MAX_SAMPLED_ROW_GROUPS - 1) / MAX_SAMPLED_ROW_GROUPS;
-		double table_rows = 0;
-		for (auto &partition : partitions) {
-			table_rows += double(partition.count);
-		}
 		vector<pair<double, double>> bounds;
 		vector<double> counts;
 		bool domain_known = false;
