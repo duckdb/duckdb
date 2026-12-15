@@ -295,8 +295,9 @@ static bool HasVariantKey(const vector<LogicalType> &logical_types) {
 enum class ColumnPredicateKind : uint8_t { NONE, VALUES, RANGE };
 
 static ColumnPredicateKind ExtractColumnPredicate(const vector<IndexScanKey> &scan_keys, const idx_t col_idx,
-                                                  const LogicalType &key_type, vector<Value> &values,
-                                                  ARTScanRange &range) {
+                                                  const LogicalType &key_type, const idx_t max_values,
+                                                  vector<Value> &values, ARTScanRange &range) {
+	bool has_in_values = false;
 	value_set_t in_values;
 	vector<ComparisonCondition> comparisons;
 	vector<ComparisonCondition> range_comparisons;
@@ -318,10 +319,22 @@ static ColumnPredicateKind ExtractColumnPredicate(const vector<IndexScanKey> &sc
 			if (value.type() != LogicalType::LIST(key_type)) {
 				continue;
 			}
-			for (const auto &element : ListValue::GetChildren(value)) {
-				if (!element.IsNull() && element.type() == key_type) {
-					in_values.insert(element);
+			if (!has_in_values) {
+				for (const auto &element : ListValue::GetChildren(value)) {
+					if (!element.IsNull() && element.type() == key_type) {
+						in_values.insert(element);
+					}
 				}
+				has_in_values = true;
+			} else {
+				value_set_t intersection;
+				for (const auto &element : ListValue::GetChildren(value)) {
+					if (!element.IsNull() && element.type() == key_type &&
+					    in_values.find(element) != in_values.end()) {
+						intersection.insert(element);
+					}
+				}
+				in_values = std::move(intersection);
 			}
 			continue;
 		}
@@ -329,33 +342,50 @@ static ColumnPredicateKind ExtractColumnPredicate(const vector<IndexScanKey> &sc
 			continue;
 		}
 		const auto comparison_type = GetComparisonType(strategy);
-		if (strategy == ARTStrategy::EQUAL) {
+		if (strategy == ARTStrategy::EQUAL && !has_in_values) {
 			in_values.insert(value);
+			has_in_values = true;
 		}
 		comparisons.push_back({comparison_type, value});
 		if (!scan_key.optional && strategy != ARTStrategy::NOT_EQUAL) {
 			range_comparisons.push_back({comparison_type, value});
 		}
 	}
-	for (const auto &value : in_values) {
-		if (ValueQualifies(value, comparisons)) {
-			values.push_back(value);
+	if (has_in_values) {
+		for (const auto &value : in_values) {
+			if (ValueQualifies(value, comparisons)) {
+				values.push_back(value);
+				if (values.size() > max_values) {
+					break;
+				}
+			}
 		}
+		if (values.empty()) {
+			return ColumnPredicateKind::NONE;
+		}
+		if (values.size() <= max_values) {
+			return ColumnPredicateKind::VALUES;
+		}
+		values.clear();
 	}
-	if (!values.empty()) {
-		return ColumnPredicateKind::VALUES;
-	}
-	// Any bound selects a superset of the matching rows, and the optimizer already merges bounds on a column.
 	for (const auto &comp : range_comparisons) {
 		const auto is_lower = IsLowerBound(comp.type);
 		const auto is_upper =
 		    comp.type == ExpressionType::COMPARE_LESSTHAN || comp.type == ExpressionType::COMPARE_LESSTHANOREQUALTO;
-		if (is_lower && range.lower.IsNull()) {
-			range.lower = comp.constant;
-			range.lower_inclusive = comp.type == ExpressionType::COMPARE_GREATERTHANOREQUALTO;
-		} else if (is_upper && range.upper.IsNull()) {
-			range.upper = comp.constant;
-			range.upper_inclusive = comp.type == ExpressionType::COMPARE_LESSTHANOREQUALTO;
+		if (is_lower) {
+			const auto inclusive = comp.type == ExpressionType::COMPARE_GREATERTHANOREQUALTO;
+			if (range.lower.IsNull() || ValueOperations::GreaterThan(comp.constant, range.lower) ||
+			    (!inclusive && range.lower_inclusive && ValueOperations::Equals(comp.constant, range.lower))) {
+				range.lower = comp.constant;
+				range.lower_inclusive = inclusive;
+			}
+		} else if (is_upper) {
+			const auto inclusive = comp.type == ExpressionType::COMPARE_LESSTHANOREQUALTO;
+			if (range.upper.IsNull() || ValueOperations::LessThan(comp.constant, range.upper) ||
+			    (!inclusive && range.upper_inclusive && ValueOperations::Equals(comp.constant, range.upper))) {
+				range.upper = comp.constant;
+				range.upper_inclusive = inclusive;
+			}
 		}
 	}
 	return range.HasBounds() ? ColumnPredicateKind::RANGE : ColumnPredicateKind::NONE;
@@ -371,8 +401,9 @@ unique_ptr<ARTScanData> ART::TryInitializeScan(const vector<IndexScanKey> &scan_
 	for (idx_t col_idx = 0; col_idx < logical_types.size(); col_idx++) {
 		vector<Value> values;
 		ARTScanRange range;
-		const auto kind = ExtractColumnPredicate(scan_keys, col_idx, logical_types[col_idx], values, range);
-		if (kind == ColumnPredicateKind::VALUES && values.size() <= max_count / prefix_count) {
+		const auto kind =
+		    ExtractColumnPredicate(scan_keys, col_idx, logical_types[col_idx], max_count / prefix_count, values, range);
+		if (kind == ColumnPredicateKind::VALUES) {
 			prefix_count *= values.size();
 			prefix_values.push_back(std::move(values));
 			continue;

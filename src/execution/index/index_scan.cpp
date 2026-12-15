@@ -295,6 +295,9 @@ bool KeyColumnIsNotNull(const IndexScanTableInput &input, const BoundIndex &inde
 		return false;
 	}
 	const auto ordinal = key_expr.Cast<BoundColumnRefExpression>().Binding().column_index.GetIndex();
+	if (ordinal >= index.GetColumnIds().size()) {
+		return false;
+	}
 	const auto logical_idx = input.columns.GetColumn(PhysicalIndex(index.GetColumnIds()[ordinal])).Logical();
 	for (auto &constraint : input.constraints) {
 		if (constraint->type == ConstraintType::NOT_NULL &&
