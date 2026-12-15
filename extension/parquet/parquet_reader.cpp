@@ -2361,6 +2361,10 @@ void ParquetReader::PreparePageIndexInternal(ClientContext &context, ParquetRead
 		if (column_chunk_idx >= group.columns.size()) {
 			continue;
 		}
+		const auto *file_meta_data = GetFileMetadata();
+		if (file_meta_data && !ParquetStatisticsUtils::HasSupportedColumnOrder(*file_meta_data, column_chunk_idx)) {
+			continue;
+		}
 		auto &column_chunk = group.columns[column_chunk_idx];
 		if (!ParquetPageIndexUtils::HasColumnIndex(column_chunk) ||
 		    !ParquetPageIndexUtils::HasOffsetIndex(column_chunk)) {

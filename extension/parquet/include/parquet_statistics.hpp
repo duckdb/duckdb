@@ -58,7 +58,10 @@ struct ParquetStatisticsUtils {
 	static constexpr const char *INTERVAL_BLOOM_FILTER_KEY = "duckdb.interval_bloom_filter";
 	static constexpr const char *INTERVAL_BLOOM_FILTER_VALUE = "normalized-v1";
 
+	static bool HasSupportedColumnOrder(const duckdb_parquet::FileMetaData &file_meta_data, idx_t column_index);
+
 	static unique_ptr<BaseStatistics> TransformColumnStatistics(const ParquetColumnSchema &reader,
+	                                                            const duckdb_parquet::FileMetaData &file_meta_data,
 	                                                            const duckdb_parquet::ColumnChunkList &columns,
 	                                                            const ParquetOptions &parquet_options);
 
