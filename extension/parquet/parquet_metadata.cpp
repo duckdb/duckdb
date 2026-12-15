@@ -9,6 +9,7 @@
 #include "duckdb/common/vector/list_vector.hpp"
 #include "duckdb/common/vector/struct_vector.hpp"
 #include "parquet_metadata.hpp"
+#include "parquet_crypto.hpp"
 #include "parquet_page_index.hpp"
 #include "parquet_statistics.hpp"
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
@@ -83,6 +84,7 @@ struct ParquetMetadataFilePaths {
 
 struct ParquetMetaDataBindData : public TableFunctionData {
 	shared_ptr<MultiFileList> file_list;
+	shared_ptr<ParquetEncryptionConfig> encryption_config;
 
 	//! The file list is a glob snapshot taken at bind time
 	bool SupportStatementCache() const override {
@@ -179,8 +181,10 @@ struct ParquetMetadataLocalState : public LocalTableFunctionState {
 	idx_t total_rows = 0;
 	optional_idx file_idx;
 
-	void Initialize(ClientContext &context, OpenFileInfo &file_info, idx_t next_file_idx) {
+	void Initialize(ClientContext &context, OpenFileInfo &file_info, idx_t next_file_idx,
+	                shared_ptr<ParquetEncryptionConfig> encryption_config) {
 		ParquetOptions parquet_options(context);
+		parquet_options.encryption_config = std::move(encryption_config);
 		reader = make_uniq<ParquetReader>(context, file_info, parquet_options);
 		processor->Initialize(context, *reader);
 		total_rows = processor->TotalRowCount(*reader);
@@ -1365,6 +1369,15 @@ unique_ptr<FunctionData> ParquetMetaDataOperator::Bind(ClientContext &context, T
 		result = std::move(probe_bind_data);
 	}
 
+	for (auto &kv : input.named_parameters) {
+		if (kv.first == "encryption_config") {
+			if (kv.second.IsNull()) {
+				throw BinderException("Cannot use NULL as argument to %s", kv.first);
+			}
+			result->encryption_config = ParquetEncryptionConfig::Create(context, kv.second);
+		}
+	}
+
 	result->file_list = multi_file_reader->CreateFileList(context, input.inputs[0], glob_input);
 	D_ASSERT(!result->file_list->IsEmpty());
 
@@ -1423,6 +1436,7 @@ unique_ptr<LocalTableFunctionState> ParquetMetaDataOperator::InitLocal(Execution
 }
 
 void ParquetMetaDataOperator::Function(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
+	auto &bind_data = data_p.bind_data->Cast<ParquetMetaDataBindData>();
 	auto &global_state = data_p.global_state->Cast<ParquetMetadataGlobalState>();
 	auto &local_state = data_p.local_state->Cast<ParquetMetadataLocalState>();
 
@@ -1450,7 +1464,7 @@ void ParquetMetaDataOperator::Function(ClientContext &context, TableFunctionInpu
 				next_file_idx = global_state.current_file++;
 			}
 
-			local_state.Initialize(context, next_file, next_file_idx);
+			local_state.Initialize(context, next_file, next_file_idx, bind_data.encryption_config);
 		}
 
 		idx_t left_in_vector = STANDARD_VECTOR_SIZE - output_count;
@@ -1487,6 +1501,11 @@ double ParquetMetaDataOperator::Progress(ClientContext &context, const FunctionD
 	return global_data.GetProgress() * 100.0;
 }
 
+static void AddParquetMetadataNamedParameters(TableFunction &table_function) {
+	table_function.GetSignature().WithTypedKwargs(
+	    "options", [](TypedKwargs &options) { options.Add("encryption_config", LogicalTypeId::ANY); });
+}
+
 ParquetMetaDataFunction::ParquetMetaDataFunction()
     : TableFunction("parquet_metadata", FunctionSignature().AddPositionalOnly("path", LogicalType::VARCHAR),
                     ParquetMetaDataOperator::Function,
@@ -1495,6 +1514,7 @@ ParquetMetaDataFunction::ParquetMetaDataFunction()
                     ParquetMetaDataOperator::InitLocal<ParquetMetadataOperatorType::META_DATA>) {
 	table_scan_progress = ParquetMetaDataOperator::Progress;
 	get_partition_data = ParquetMetaDataOperator::GetPartitionData;
+	AddParquetMetadataNamedParameters(*this);
 }
 
 ParquetSchemaFunction::ParquetSchemaFunction()
@@ -1505,6 +1525,7 @@ ParquetSchemaFunction::ParquetSchemaFunction()
                     ParquetMetaDataOperator::InitLocal<ParquetMetadataOperatorType::SCHEMA>) {
 	table_scan_progress = ParquetMetaDataOperator::Progress;
 	get_partition_data = ParquetMetaDataOperator::GetPartitionData;
+	AddParquetMetadataNamedParameters(*this);
 }
 
 ParquetKeyValueMetadataFunction::ParquetKeyValueMetadataFunction()
@@ -1515,6 +1536,7 @@ ParquetKeyValueMetadataFunction::ParquetKeyValueMetadataFunction()
                     ParquetMetaDataOperator::InitLocal<ParquetMetadataOperatorType::KEY_VALUE_META_DATA>) {
 	table_scan_progress = ParquetMetaDataOperator::Progress;
 	get_partition_data = ParquetMetaDataOperator::GetPartitionData;
+	AddParquetMetadataNamedParameters(*this);
 }
 
 ParquetFileMetadataFunction::ParquetFileMetadataFunction()
@@ -1525,6 +1547,7 @@ ParquetFileMetadataFunction::ParquetFileMetadataFunction()
                     ParquetMetaDataOperator::InitLocal<ParquetMetadataOperatorType::FILE_META_DATA>) {
 	table_scan_progress = ParquetMetaDataOperator::Progress;
 	get_partition_data = ParquetMetaDataOperator::GetPartitionData;
+	AddParquetMetadataNamedParameters(*this);
 }
 
 ParquetBloomProbeFunction::ParquetBloomProbeFunction()
@@ -1539,6 +1562,7 @@ ParquetBloomProbeFunction::ParquetBloomProbeFunction()
                     ParquetMetaDataOperator::InitLocal<ParquetMetadataOperatorType::BLOOM_PROBE>) {
 	table_scan_progress = ParquetMetaDataOperator::Progress;
 	get_partition_data = ParquetMetaDataOperator::GetPartitionData;
+	AddParquetMetadataNamedParameters(*this);
 }
 
 ParquetPageIndexFunction::ParquetPageIndexFunction()
@@ -1549,6 +1573,7 @@ ParquetPageIndexFunction::ParquetPageIndexFunction()
                     ParquetMetaDataOperator::InitLocal<ParquetMetadataOperatorType::PAGE_INDEX>) {
 	table_scan_progress = ParquetMetaDataOperator::Progress;
 	get_partition_data = ParquetMetaDataOperator::GetPartitionData;
+	AddParquetMetadataNamedParameters(*this);
 }
 
 ParquetFullMetadataFunction::ParquetFullMetadataFunction()
@@ -1559,5 +1584,6 @@ ParquetFullMetadataFunction::ParquetFullMetadataFunction()
                     ParquetMetaDataOperator::InitLocal<ParquetMetadataOperatorType::FULL_METADATA>) {
 	table_scan_progress = ParquetMetaDataOperator::Progress;
 	get_partition_data = ParquetMetaDataOperator::GetPartitionData;
+	AddParquetMetadataNamedParameters(*this);
 }
 } // namespace duckdb

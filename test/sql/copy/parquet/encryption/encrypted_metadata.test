@@ -1,0 +1,131 @@
+# name: test/sql/copy/parquet/encryption/encrypted_metadata.test
+# description: Test parquet metadata functions with encryption_config
+# group: [encryption]
+
+require parquet
+
+# parquet keys are not persisted across restarts
+require noforcestorage
+
+statement ok
+PRAGMA add_parquet_key('arrow_key_generated_files', '0123456789abcdef')
+
+statement ok
+PRAGMA add_parquet_key('wrong_key', 'fedcba9876543210')
+
+# Without encryption_config, encrypted files fail
+statement error
+SELECT * FROM parquet_file_metadata('{DATA_DIR}/parquet-testing/encryption/parquet_mr_uniform_encryption_bloom_filter.parquet');
+----
+is encrypted, but 'encryption_config' was not set
+
+statement error
+SELECT * FROM parquet_metadata('{DATA_DIR}/parquet-testing/encryption/parquet_mr_uniform_encryption_bloom_filter.parquet');
+----
+is encrypted, but 'encryption_config' was not set
+
+statement error
+SELECT * FROM parquet_schema('{DATA_DIR}/parquet-testing/encryption/parquet_mr_uniform_encryption_bloom_filter.parquet');
+----
+is encrypted, but 'encryption_config' was not set
+
+statement error
+SELECT * FROM parquet_kv_metadata('{DATA_DIR}/parquet-testing/encryption/parquet_mr_uniform_encryption_bloom_filter.parquet');
+----
+is encrypted, but 'encryption_config' was not set
+
+# NULL encryption_config raises a Binder Error
+statement error
+SELECT * FROM parquet_file_metadata('{DATA_DIR}/parquet-testing/encryption/parquet_mr_uniform_encryption_bloom_filter.parquet', encryption_config=NULL);
+----
+Cannot use NULL as argument to "encryption_config"
+
+# Wrong key fails AES tag verification
+statement error
+SELECT * FROM parquet_file_metadata('{DATA_DIR}/parquet-testing/encryption/parquet_mr_uniform_encryption_bloom_filter.parquet', encryption_config={footer_key: 'wrong_key'});
+----
+Computed AES tag differs from read AES tag
+
+# parquet_file_metadata
+query II
+SELECT num_rows, num_row_groups
+FROM parquet_file_metadata('{DATA_DIR}/parquet-testing/encryption/parquet_mr_uniform_encryption_bloom_filter.parquet',
+    encryption_config={footer_key: 'arrow_key_generated_files'});
+----
+2048	3
+
+# parquet_metadata
+query I
+SELECT count(*)
+FROM parquet_metadata('{DATA_DIR}/parquet-testing/encryption/parquet_mr_uniform_encryption_bloom_filter.parquet',
+    encryption_config={footer_key: 'arrow_key_generated_files'});
+----
+6
+
+# parquet_schema
+query II
+SELECT name, type
+FROM parquet_schema('{DATA_DIR}/parquet-testing/encryption/parquet_mr_uniform_encryption_bloom_filter.parquet',
+    encryption_config={footer_key: 'arrow_key_generated_files'})
+WHERE num_children IS NULL
+ORDER BY name;
+----
+id	INT64
+name	BYTE_ARRAY
+
+# parquet_kv_metadata
+query II
+SELECT key::VARCHAR, value::VARCHAR
+FROM parquet_kv_metadata('{DATA_DIR}/parquet-testing/encryption/parquet_mr_uniform_encryption_bloom_filter.parquet',
+    encryption_config={footer_key: 'arrow_key_generated_files'});
+----
+writer.model.name	example
+
+# parquet_bloom_probe
+query II
+SELECT row_group_id, bloom_filter_excludes
+FROM parquet_bloom_probe('{DATA_DIR}/parquet-testing/encryption/parquet_mr_uniform_encryption_bloom_filter.parquet',
+    'id', 15,
+    encryption_config={footer_key: 'arrow_key_generated_files'})
+ORDER BY row_group_id;
+----
+0	true
+1	true
+2	true
+
+query II
+SELECT row_group_id, bloom_filter_excludes
+FROM parquet_bloom_probe('{DATA_DIR}/parquet-testing/encryption/parquet_mr_uniform_encryption_bloom_filter.parquet',
+    'id', 20150,
+    encryption_config={footer_key: 'arrow_key_generated_files'})
+ORDER BY row_group_id;
+----
+0	true
+1	true
+2	false
+
+# parquet_page_index (encrypted page index currently returns 0 rows)
+query I
+SELECT count(*)
+FROM parquet_page_index('{DATA_DIR}/parquet-testing/encryption/parquet_mr_uniform_encryption_bloom_filter.parquet',
+    encryption_config={footer_key: 'arrow_key_generated_files'});
+----
+0
+
+# parquet_full_metadata
+query IIII
+SELECT len(parquet_file_metadata), len(parquet_metadata), len(parquet_schema), len(parquet_kv_metadata)
+FROM parquet_full_metadata('{DATA_DIR}/parquet-testing/encryption/parquet_mr_uniform_encryption_bloom_filter.parquet',
+    encryption_config={footer_key: 'arrow_key_generated_files'});
+----
+1	6	3	1
+
+# List of files overload also supports encryption_config
+query I
+SELECT count(*)
+FROM parquet_file_metadata([
+    '{DATA_DIR}/parquet-testing/encryption/parquet_mr_uniform_encryption_bloom_filter.parquet',
+    '{DATA_DIR}/parquet-testing/encryption/parquet_mr_uniform_encryption_bloom_filter.parquet'
+], encryption_config={footer_key: 'arrow_key_generated_files'});
+----
+2
