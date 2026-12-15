@@ -84,6 +84,7 @@
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 
 namespace duckdb {
@@ -1805,6 +1806,57 @@ static FilterPropagateResult CheckParquetFloatFilter(ClientContext &context, Col
 	return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 }
 
+static optional_ptr<StructColumnReader> TryGetStructReader(ColumnReader &reader) {
+	auto &schema = reader.Schema();
+	if (schema.schema_type != ParquetColumnSchemaType::COLUMN || schema.children.empty() ||
+	    !StructType::IsStruct(reader.Type())) {
+		return nullptr;
+	}
+	return reader.Cast<StructColumnReader>();
+}
+
+static optional_ptr<ColumnReader> TryGetStructFieldReader(ColumnReader &column_reader,
+                                                          const vector<StructExtractPathEntry> &path) {
+	optional_ptr<ColumnReader> reader = column_reader;
+	for (auto &entry : path) {
+		auto struct_reader = TryGetStructReader(*reader);
+		if (!struct_reader || entry.child_idx >= struct_reader->child_readers.size() ||
+		    !struct_reader->child_readers[entry.child_idx]) {
+			return nullptr;
+		}
+		reader = struct_reader->child_readers[entry.child_idx].get();
+	}
+	return reader;
+}
+
+//! Adds the column chunks of the struct fields the expression reads
+static void GatherFilterExpressionChunks(ColumnReader &column_reader, const Expression &expr,
+                                         unordered_set<idx_t> &column_chunks) {
+	vector<StructExtractPathEntry> path;
+	auto &base = PeelStructExtractPath(expr, path);
+	if (base.GetExpressionClass() == ExpressionClass::BOUND_REF) {
+		auto field_reader = TryGetStructFieldReader(column_reader, path);
+		if (field_reader) {
+			field_reader->GatherColumnChunks(column_chunks);
+		} else {
+			column_reader.GatherColumnChunks(column_chunks);
+		}
+		return;
+	}
+	ExpressionIterator::EnumerateChildren(
+	    expr, [&](const Expression &child) { GatherFilterExpressionChunks(column_reader, child, column_chunks); });
+}
+
+static void GatherFilterColumnChunks(ColumnReader &reader, const TableFilter &filter,
+                                     unordered_set<idx_t> &column_chunks) {
+	if (!TryGetStructReader(reader) || filter.filter_type != TableFilterType::EXPRESSION_FILTER) {
+		reader.GatherColumnChunks(column_chunks);
+		return;
+	}
+	auto &expr_filter = filter.Cast<ExpressionFilter>();
+	GatherFilterExpressionChunks(reader, *expr_filter.expr, column_chunks);
+}
+
 static bool TryGetNestedBloomFilterLeaf(ColumnReader &column_reader, const Expression &expr,
                                         optional_ptr<ColumnReader> &leaf_reader) {
 	if (expr.GetExpressionClass() == ExpressionClass::BOUND_REF) {
@@ -3005,8 +3057,8 @@ ParquetPrefetchStrategy ParquetReader::RegisterRowGroupReads(ClientContext &cont
 						if (scan_percentage > ParquetReaderPrefetchConfig::WHOLE_GROUP_PREFETCH_MINIMUM_SCAN) {
 							unordered_set<idx_t> filter_column_chunks;
 							for (auto &scan_filter : state.scan_filters) {
-								state.GetColumnReader(scan_filter.filter_idx.GetIndex())
-								    .GatherColumnChunks(filter_column_chunks);
+								GatherFilterColumnChunks(state.GetColumnReader(scan_filter.filter_idx.GetIndex()),
+								                         scan_filter.filter, filter_column_chunks);
 							}
 							uint64_t filter_compressed_bytes = 0;
 							for (auto column_chunk : filter_column_chunks) {
