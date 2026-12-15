@@ -26,7 +26,7 @@ namespace duckdb {
 //! Only an unqualified star (e.g. COUNT(*)) refers to the rows themselves - a qualified star (e.g. COUNT(tbl.*))
 //! refers to the columns of that relation and is expanded by the binder
 static bool ExpressionIsUnqualifiedStar(const ParsedExpression &expr) {
-	return PEGTransformerFactory::ExpressionIsEmptyStar(expr) && expr.Cast<StarExpression>().RelationName().empty();
+	return PEGTransformerFactory::ExpressionIsEmptyStar(expr) && !expr.Cast<StarExpression>().RelationName().IsSet();
 }
 
 //! Which syntactic form named the function: f(x) or x.f(y).
@@ -314,8 +314,7 @@ unique_ptr<ParsedExpression> PEGTransformerFactory::TransformFunctionExpression(
 
 		transformer.in_window_definition = true;
 		auto expr = std::move(*over_clause);
-		expr->SetQualifiedName(qualified_function.WithName(Identifier()));
-		expr->SetFunctionName(lowercase_name);
+		expr->SetQualifiedName(qualified_function.WithName(Identifier(lowercase_name)));
 
 		for (auto &arg : function_children) {
 			expr->GetArgumentsMutable().push_back(std::move(arg));
@@ -502,6 +501,66 @@ void PEGTransformerFactory::RemoveOrderQualificationRecursive(unique_ptr<ParsedE
 	    });
 }
 
+// whether a sort key or a DISTINCT ON / LIMIT BY target is a position other than the first column
+static bool IsPositionAfterFirstColumn(const ParsedExpression &expr) {
+	switch (expr.GetExpressionClass()) {
+	case ExpressionClass::COLLATE:
+		return IsPositionAfterFirstColumn(expr.Cast<CollateExpression>().Child());
+	case ExpressionClass::POSITIONAL_REFERENCE:
+		return expr.Cast<PositionalReferenceExpression>().Index() != 1;
+	case ExpressionClass::CONSTANT: {
+		int64_t position;
+		return expr.Cast<ConstantExpression>().GetLiteral().TryGetInt64(position) && position != 1;
+	}
+	default:
+		return false;
+	}
+}
+
+// a position in an ARRAY subquery is a column of the subquery, not a sort key that is pushed into its select list
+static void CheckArraySubqueryPositions(const SelectNode &select) {
+	auto &column = *select.select_list[0];
+	bool has_star = false;
+	ParsedExpressionIterator::VisitExpression<StarExpression>(column, [&](const StarExpression &) { has_star = true; });
+	if (has_star) {
+		// the number of columns is only known after binding
+		return;
+	}
+	if (column.GetExpressionClass() == ExpressionClass::FUNCTION) {
+		auto &function_name = column.Cast<FunctionExpression>().FunctionName();
+		if (function_name == "unnest" || function_name == "unlist") {
+			// an UNNEST of a struct expands to several columns
+			return;
+		}
+	}
+	auto check_position = [](const ParsedExpression &expr) {
+		if (IsPositionAfterFirstColumn(expr)) {
+			throw BinderException(expr, "ORDER term out of range - should be between 1 and 1");
+		}
+	};
+	for (auto &modifier : select.modifiers) {
+		switch (modifier->type) {
+		case ResultModifierType::ORDER_MODIFIER:
+			for (auto &order : modifier->Cast<OrderModifier>().orders) {
+				check_position(*order.expression);
+			}
+			break;
+		case ResultModifierType::DISTINCT_MODIFIER:
+			for (auto &target : modifier->Cast<DistinctModifier>().distinct_on_targets) {
+				check_position(*target);
+			}
+			break;
+		case ResultModifierType::LIMIT_BY_MODIFIER:
+			for (auto &target : modifier->Cast<LimitByModifier>().targets) {
+				check_position(*target);
+			}
+			break;
+		default:
+			break;
+		}
+	}
+}
+
 unique_ptr<ParsedExpression>
 PEGTransformerFactory::TransformArrayParensSelect(PEGTransformer &transformer,
                                                   unique_ptr<SelectStatement> select_statement_internal) {
@@ -520,6 +579,7 @@ PEGTransformerFactory::TransformArrayParensSelect(PEGTransformer &transformer,
 			throw BinderException(*subquery_expr, "Subquery returns %zu columns - expected 1",
 			                      sub_select->select_list.size());
 		}
+		CheckArraySubqueryPositions(*sub_select);
 		array_agg_child = make_uniq<PositionalReferenceExpression>(1ULL);
 	} else {
 		// subquery is not a SELECT but a UNION or CTE
@@ -1242,11 +1302,15 @@ PEGTransformerFactory::TransformInExpressionList(PEGTransformer &transformer,
 	auto in_children = std::move(expression);
 	if (in_children.size() == 1 && in_children[0]->GetExpressionClass() == ExpressionClass::SUBQUERY) {
 		auto &subquery_expr = in_children[0]->Cast<SubqueryExpression>();
-		auto result = make_uniq<SubqueryExpression>();
-		result->GetSubqueryTypeMutable() = SubqueryType::ANY;
-		result->GetComparisonTypeMutable() = ExpressionType::COMPARE_EQUAL;
-		result->SubqueryMutable() = std::move(subquery_expr.SubqueryMutable());
-		return std::move(result);
+		// only a bare parenthesized SELECT becomes "x IN (SELECT ...)" - a subquery predicate element
+		// (y IN (SELECT ...), EXISTS (...), y > ANY (...)) stays a regular single-element IN list
+		if (subquery_expr.GetSubqueryType() == SubqueryType::SCALAR && !subquery_expr.GetChild()) {
+			auto result = make_uniq<SubqueryExpression>();
+			result->GetSubqueryTypeMutable() = SubqueryType::ANY;
+			result->GetComparisonTypeMutable() = ExpressionType::COMPARE_EQUAL;
+			result->SubqueryMutable() = std::move(subquery_expr.SubqueryMutable());
+			return std::move(result);
+		}
 	}
 	auto result = make_uniq<OperatorExpression>(ExpressionType::COMPARE_IN, std::move(in_children));
 	return std::move(result);
@@ -2178,7 +2242,8 @@ PEGTransformerFactory::TransformStepSliceBound(PEGTransformer &transformer,
 
 unique_ptr<ColumnRefExpression> PEGTransformerFactory::TransformTableReservedColumnName(
     PEGTransformer &transformer, const Identifier &table_qualification, const Identifier &reserved_column_name) {
-	return make_uniq<ColumnRefExpression>(reserved_column_name, table_qualification);
+	// an empty qualifier is kept: it names an empty-named column rather than a table
+	return make_uniq<ColumnRefExpression>(vector<Identifier> {table_qualification, reserved_column_name});
 }
 
 Identifier PEGTransformerFactory::TransformTableQualification(PEGTransformer &transformer,
@@ -2265,6 +2330,10 @@ qualified_column_set_t PEGTransformerFactory::TransformExcludeNameSingle(PEGTran
 
 QualifiedColumnName PEGTransformerFactory::TransformExcludeDottedName(PEGTransformer &transformer,
                                                                       const vector<string> &dotted_identifier) {
+	// the qualification names a relation, which cannot have an empty name
+	for (idx_t i = 0; i + 1 < dotted_identifier.size(); i++) {
+		VerifyNonEmptyName(Identifier(dotted_identifier[i]), "table");
+	}
 	return StringToQualifiedColumnName(dotted_identifier);
 }
 

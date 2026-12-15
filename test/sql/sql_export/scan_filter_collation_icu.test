@@ -51,11 +51,11 @@ SELECT k FROM german WHERE length(concat(d, 'x')) > 2 ORDER BY k;
 3
 5
 
-# read under another collation, the operands of the call are stated under the one the column declares
+# Both operands of the call retain the explicit C collation.
 query II
 EXPLAIN (SQL) SELECT k FROM german WHERE contains(d COLLATE "C", 'A');
 ----
-sql	<REGEX>:(?s).*contains\(r0\.column1, CAST\('A' COLLATE de AS VARCHAR\)\).*
+sql	<REGEX>:(?s).*contains\(r0\.column1 COLLATE C, CAST\('A' COLLATE C AS VARCHAR\)\).*
 
 query I
 SELECT k FROM german WHERE contains(d COLLATE "C", 'A') ORDER BY k;
@@ -64,11 +64,11 @@ SELECT k FROM german WHERE contains(d COLLATE "C", 'A') ORDER BY k;
 3
 5
 
-# a function that propagates collations pushes nothing either: its arguments are stated under de as well
+# The arguments to a collation-propagating call also retain the override.
 query II
 EXPLAIN (SQL) SELECT k FROM german WHERE length(concat(d COLLATE "C", 'x' COLLATE "C")) > 2;
 ----
-sql	<REGEX>:(?s).*concat\(r0\.column1, CAST\('x' COLLATE de AS VARCHAR\)\).*
+sql	<REGEX>:(?s).*concat\(r0\.column1 COLLATE C, CAST\('x' COLLATE C AS VARCHAR\)\).*
 
 query I
 SELECT k FROM german WHERE length(concat(d COLLATE "C", 'x' COLLATE "C")) > 2 ORDER BY k;
@@ -76,11 +76,11 @@ SELECT k FROM german WHERE length(concat(d COLLATE "C", 'x' COLLATE "C")) > 2 OR
 3
 5
 
-# a comparison pushes the key function of de: its operands are stated as binary where it compares bytes
+# The comparison retains the bytewise semantics of the explicit C collation.
 query II
 EXPLAIN (SQL) SELECT k FROM german WHERE d COLLATE "C" > 'a';
 ----
-sql	<REGEX>:(?s).*column1 COLLATE "binary" > CAST\('a' COLLATE "binary" AS VARCHAR\).*
+sql	<REGEX>:(?s).*column1 COLLATE C > CAST\('a' COLLATE C AS VARCHAR\).*
 
 query I
 SELECT k FROM german WHERE d COLLATE "C" > 'a' ORDER BY k;

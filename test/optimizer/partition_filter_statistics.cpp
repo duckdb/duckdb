@@ -184,7 +184,7 @@ TEST_CASE("Partition filter statistics validate value types independently of col
 
 TEST_CASE("Complete scan filter traversal includes mapped hints", "[optimizer][partition_filter_statistics]") {
 	TableFilterSet filters;
-	filters.PushMultiColumnFilter(
+	filters.PushFilter(
 	    ExpressionFilter::CreateOptionalFilter(InputComparison(ExpressionType::COMPARE_LESSTHAN, 0, 1),
 	                                           vector<ProjectionIndex> {ProjectionIndex(2), ProjectionIndex(0)}));
 	REQUIRE(filters.HasFilters());
@@ -210,13 +210,18 @@ TEST_CASE("Complete scan filter traversal includes mapped hints", "[optimizer][p
 	filters.ClearFilters();
 	REQUIRE_FALSE(filters.HasFilters());
 	REQUIRE(copy->HasFilters());
-#ifndef DUCKDB_CRASH_ON_ASSERT
-	// This prerequisite still admits mapped pruning hints only.
-	REQUIRE_THROWS_MATCHES(filters.PushMultiColumnFilter(make_uniq<ExpressionFilter>(
-	                           InputComparison(ExpressionType::COMPARE_LESSTHAN, 0, 1),
-	                           vector<ProjectionIndex> {ProjectionIndex(0), ProjectionIndex(1)})),
-	                       std::exception, ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("optional")));
-#endif
+	filters.PushFilter(make_uniq<ExpressionFilter>(InputComparison(ExpressionType::COMPARE_LESSTHAN, 0, 1),
+	                                               vector<ProjectionIndex> {ProjectionIndex(0), ProjectionIndex(1)}));
+	REQUIRE(filters.HasFilters());
+	all_entries = 0;
+	filters.VisitFilters([&](const TableFilter &entry, array_ptr<const ProjectionIndex> inputs) {
+		all_entries++;
+		REQUIRE_FALSE(ExpressionFilter::IsOptionalFilter(entry));
+		REQUIRE(inputs.size() == 2);
+		REQUIRE(inputs[0] == ProjectionIndex(0));
+		REQUIRE(inputs[1] == ProjectionIndex(1));
+	});
+	REQUIRE(all_entries == 1);
 }
 
 TEST_CASE("GET statistics do not use optional pruning evidence as row truth",
@@ -281,6 +286,42 @@ TEST_CASE("GET statistics do not use optional pruning evidence as row truth",
 		if (filters.HasFilters()) {
 			const auto &retained = filters.GetFilterByColumnIndex(ProjectionIndex(0)).Cast<ExpressionFilter>();
 			REQUIRE(retained.expr->Equals(*original));
+		}
+	}
+	con.Rollback();
+}
+
+TEST_CASE("Unfiltered GET retains raw column statistics across collation", "[optimizer][partition_filter_statistics]") {
+	DuckDB db;
+	Connection con(db);
+	con.BeginTransaction();
+	for (const auto &type :
+	     vector<LogicalType> {LogicalType::VARCHAR, LogicalType::VARCHAR_COLLATION("nocase"), LogicalType::INTEGER}) {
+		INFO(type.ToString());
+		Parser parser(*con.context);
+		parser.ParseQuery("SELECT 1");
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		TableFunction function("raw_statistics_test", {}, nullptr);
+		function.statistics = [](ClientContext &, auto, column_t) {
+			return BaseStatistics::FromConstant(Value("A")).ToUnique();
+		};
+		auto get = make_uniq<LogicalGet>(TableIndex(42), BoundTableFunction(function), nullptr,
+		                                 vector<LogicalType> {type}, vector<Identifier> {"s"});
+		get->SetColumnIds({ColumnIndex(0)});
+		planner.plan = std::move(get);
+		Optimizer optimizer(*planner.binder, *con.context);
+		StatisticsPropagator propagator(optimizer, planner.plan);
+		propagator.PropagateStatistics(planner.plan);
+		auto statistics = propagator.GetStatisticsMap();
+		auto entry = statistics.find(ColumnBinding(TableIndex(42), ProjectionIndex(0)));
+		if (type == LogicalType::INTEGER) {
+			// Incompatible value types must still be rejected.
+			REQUIRE(entry == statistics.end());
+		} else {
+			REQUIRE(entry != statistics.end());
+			REQUIRE(entry->second->GetType() == LogicalType::VARCHAR);
+			REQUIRE_FALSE(entry->second->CanHaveNull());
 		}
 	}
 	con.Rollback();

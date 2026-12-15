@@ -10,6 +10,25 @@ namespace duckdb {
 
 using Filter = FilterPushdown::Filter;
 
+static bool HasComputedEqualityKey(const LogicalOperator &op) {
+	if (op.type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+		return false;
+	}
+	for (auto &condition : op.Cast<LogicalComparisonJoin>().conditions) {
+		if (!condition.IsComparison() || condition.GetComparisonType() != ExpressionType::COMPARE_EQUAL) {
+			continue;
+		}
+		auto &lhs = condition.GetLHS();
+		auto &rhs = condition.GetRHS();
+		if (!lhs.IsScalar() && !rhs.IsScalar() &&
+		    (lhs.GetExpressionType() != ExpressionType::BOUND_COLUMN_REF ||
+		     rhs.GetExpressionType() != ExpressionType::BOUND_COLUMN_REF)) {
+			return true;
+		}
+	}
+	return false;
+}
+
 unique_ptr<LogicalOperator> FilterPushdown::PushdownInnerJoin(unique_ptr<LogicalOperator> op,
                                                               unordered_set<TableIndex> &left_bindings,
                                                               unordered_set<TableIndex> &right_bindings) {
@@ -18,6 +37,16 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownInnerJoin(unique_ptr<Logical
 	if (op->type == LogicalOperatorType::LOGICAL_DELIM_JOIN) {
 		op = PushFiltersIntoDelimJoin(std::move(op));
 		return FinishPushdown(std::move(op));
+	}
+	// Preserve the evaluation boundary of computed keys before collecting their input predicates.
+	vector<unique_ptr<Expression>> deferred_filters;
+	if (HasComputedEqualityKey(*op)) {
+		for (idx_t i = 0; i < filters.size(); i++) {
+			if (filters[i]->filter->CanThrow()) {
+				deferred_filters.push_back(std::move(filters[i]->filter));
+				filters.erase_at(i--);
+			}
+		}
 	}
 	// inner join: gather all the conditions of the inner join and add to the filter list
 	if (op->type == LogicalOperatorType::LOGICAL_ANY_JOIN) {
@@ -54,6 +83,7 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownInnerJoin(unique_ptr<Logical
 
 	// then push down cross product
 	auto result = PushdownCrossProduct(std::move(cross_product));
+	result = AddLogicalFilter(std::move(result), std::move(deferred_filters));
 
 	// Carry the projection maps over when the join is re-created.
 	switch (result->type) {

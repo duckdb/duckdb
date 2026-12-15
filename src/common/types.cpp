@@ -208,6 +208,7 @@ const LogicalTypeInfo *LogicalType::TryGetBuiltinTypeInfo(LogicalTypeId id) noex
 			if (TryGetBuiltinPhysicalType(builtin_id, info.physical_type)) {
 				info.id = builtin_id;
 				info.immortal = true;
+				info.hash = info.ComputeHash();
 				result.infos[i] = &info;
 			}
 		}
@@ -270,6 +271,7 @@ const LogicalTypeInfo &LogicalType::AdoptNewTypeInfo(LogicalTypeId id, unique_pt
 		throw InternalException("Invalid LogicalType %d", static_cast<uint8_t>(id));
 	}
 	type_info->id = id;
+	type_info->hash = type_info->ComputeHash();
 	type_info->ref_count = 1;
 	return *type_info.release();
 }
@@ -301,7 +303,7 @@ LogicalType LogicalType::CreateImmortal(LogicalTypeId id, unique_ptr<LogicalType
 }
 
 hash_t LogicalType::Hash() const {
-	return duckdb::Hash<uint8_t>((uint8_t)id());
+	return type_info_.get().Hash();
 }
 
 bool LogicalType::HasParameters() const {
@@ -1141,6 +1143,10 @@ static LogicalType CombineNumericTypes(const LogicalType &left, const LogicalTyp
 	// e.g. INTEGER and UINTEGER
 	// in this case we need to upcast to make sure the types fit
 
+	// no integer type holds both UHUGEINT and negative values, so casting to double is required
+	if (left.id() == LogicalTypeId::UHUGEINT || right.id() == LogicalTypeId::UHUGEINT) {
+		return LogicalType::DOUBLE;
+	}
 	if (left.id() == LogicalTypeId::BIGINT || right.id() == LogicalTypeId::UBIGINT) {
 		return LogicalType::HUGEINT;
 	}
@@ -1154,9 +1160,8 @@ static LogicalType CombineNumericTypes(const LogicalType &left, const LogicalTyp
 		return LogicalType::SMALLINT;
 	}
 
-	// No type is larger than (u)hugeint, so casting to double is required
-	// UHUGEINT is on the left because the enum is lower
-	if (left.id() == LogicalTypeId::UHUGEINT || right.id() == LogicalTypeId::HUGEINT) {
+	// No integer type is larger than hugeint, so casting to double is required
+	if (right.id() == LogicalTypeId::HUGEINT) {
 		return LogicalType::DOUBLE;
 	}
 	throw InternalException("Cannot combine these numeric types (%s & %s)", left.ToString(), right.ToString());
@@ -2198,8 +2203,13 @@ bool IntegerLiteral::FitsInType(const LogicalType &type, const LogicalType &targ
 	// we can cast to integral types if the constant value fits within that type
 	auto &info = type.GetTypeInfo();
 	D_ASSERT(info.type == LogicalTypeInfoType::INTEGER_LITERAL_TYPE_INFO);
-	auto &literal_info = info.Cast<IntegerLiteralTypeInfo>();
-	return literal_info.constant_value.DefaultTryCastAs(target).has_value();
+	auto &value = info.Cast<IntegerLiteralTypeInfo>().constant_value;
+	D_ASSERT(!value.IsNull());
+	// GetValue cannot overflow: every integral minimum fits in a hugeint and every maximum in a uhugeint
+	if (value.type().IsSigned() && value.GetValue<hugeint_t>() < hugeint_t(0)) {
+		return Value::MinimumValue(target).GetValue<hugeint_t>() <= value.GetValue<hugeint_t>();
+	}
+	return value.GetValue<uhugeint_t>() <= Value::MaximumValue(target).GetValue<uhugeint_t>();
 }
 
 LogicalType LogicalType::INTEGER_LITERAL(const Value &constant) { // NOLINT
@@ -2334,16 +2344,16 @@ static LogicalType TryDefaultBindTypeExpression(const ParsedExpression &expr) {
 	auto &name = type_expr.GetTypeName();
 	auto &args = type_expr.GetChildren();
 
-	vector<pair<string, Value>> bound_args;
+	vector<TypeArgument> bound_args;
 	for (auto &arg : args) {
 		switch (arg->GetExpressionType()) {
 		case ExpressionType::TYPE: {
 			auto type = TryDefaultBindTypeExpression(*arg);
-			bound_args.emplace_back(arg->GetAlias().GetIdentifierName(), Value::TYPE(type));
+			bound_args.emplace_back(arg->GetAlias(), Value::TYPE(type));
 		} break;
 		case ExpressionType::VALUE_CONSTANT: {
 			auto &const_expr = arg->Cast<ConstantExpression>();
-			bound_args.emplace_back(arg->GetAlias().GetIdentifierName(), const_expr.GetLiteral().ToValue());
+			bound_args.emplace_back(arg->GetAlias(), const_expr.GetLiteral().ToValue());
 		} break;
 		default:
 			throw InvalidInputException("Cannot default bind unbound type with non-type, non-expression parameter");
@@ -2387,6 +2397,9 @@ bool LogicalType::EqualTypeInfo(const LogicalType &rhs) const {
 }
 
 bool LogicalType::EqualsIncludingCollation(const LogicalType &rhs) const {
+	if (RefersToSameObject(type_info_, rhs.type_info_)) {
+		return true;
+	}
 	if (*this != rhs) {
 		return false;
 	}
@@ -2417,6 +2430,11 @@ bool LogicalType::operator==(const LogicalType &rhs) const {
 		return true;
 	}
 	if (id() != rhs.id()) {
+		return false;
+	}
+	// equal types hash the same
+	D_ASSERT(Hash() == rhs.Hash() || !EqualTypeInfo(rhs));
+	if (Hash() != rhs.Hash()) {
 		return false;
 	}
 	return EqualTypeInfo(rhs);

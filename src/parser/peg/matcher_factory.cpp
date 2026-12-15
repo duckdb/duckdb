@@ -307,6 +307,42 @@ Matcher &MatcherFactory::CreateRootMatcher(const string &root_rule) {
 	return GetMatcher(root_rule);
 }
 
+void MatcherFactory::UseExistingMatchers(const case_insensitive_map_t<reference<Matcher>> &existing) {
+	for (auto &entry : existing) {
+		matchers.emplace(string_t(entry.first), entry.second);
+	}
+	// terminal rules the existing grammar has no matcher for
+	for (auto &entry : terminal_rule_overrides) {
+		if (!matchers.count(string_t(entry.first))) {
+			AddRuleOverride(entry.first.c_str(), std::move(entry.second));
+		}
+	}
+}
+
+vector<reference<Matcher>> MatcherFactory::CreateMatchers(const vector<string> &rule_names) {
+	// as in CreateRootMatcher, every named rule is registered before any body is constructed
+	for (auto &entry : grammar.rules) {
+		auto rule_name = string_t(entry.second->name);
+		if (!entry.second->recipe.parameters.empty() || matchers.count(rule_name)) {
+			continue;
+		}
+		auto &matcher = List();
+		matchers.emplace(rule_name, reference<Matcher>(matcher));
+		construction_state.Register(rule_name);
+	}
+	for (auto &rule_name : rule_names) {
+		CreateMatcher(string_t(rule_name));
+	}
+	while (construction_state.HasScheduled()) {
+		CreateMatcher(construction_state.TakeNext());
+	}
+	vector<reference<Matcher>> result;
+	for (auto &rule_name : rule_names) {
+		result.push_back(GetMatcher(rule_name));
+	}
+	return result;
+}
+
 unique_ptr<KeywordMatcher> MatcherFactory::CreateKeyword(const string &keyword, const KeywordInfo &info) const {
 	return make_uniq<CompiledKeywordMatcher>(keyword, info, keyword_helper);
 }

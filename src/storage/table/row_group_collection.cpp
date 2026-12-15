@@ -749,8 +749,11 @@ void RowGroupCollection::InitializeAppend(TransactionData transaction, TableAppe
 	state.row_group_start = state.start_row_group->GetRowStart();
 
 	// initialize thread-local stats so we have less lock contention when updating distinct statistics
-	state.stats = TableStatistics();
-	state.stats.InitializeEmpty(types);
+	state.stats.clear();
+	state.stats.reserve(types.size());
+	for (auto &type : types) {
+		state.stats.emplace_back(BaseStatistics::CreateEmpty(type));
+	}
 }
 
 void RowGroupCollection::InitializeAppend(TableAppendState &state) {
@@ -810,11 +813,8 @@ optional_idx RowGroupCollection::Append(DataChunk &chunk, TableAppendState &stat
 	}
 	state.current_row += row_t(total_append_count);
 
-	auto local_stats_lock = state.stats.GetLock();
-
 	for (idx_t col_idx = 0; col_idx < types.size(); col_idx++) {
-		auto &column_stats = state.stats.GetStats(*local_stats_lock, col_idx);
-		column_stats.UpdateDistinctStatistics(chunk.data[col_idx], chunk.size(), state.hashes);
+		state.stats[col_idx].UpdateDistinctStatistics(chunk.data[col_idx], chunk.size(), state.hashes);
 	}
 
 	return flushed_row_group_idx;
@@ -842,12 +842,10 @@ void RowGroupCollection::FinalizeAppend(TransactionData transaction, TableAppend
 	state.total_append_count = 0;
 	state.start_row_group = nullptr;
 
-	auto local_stats_lock = state.stats.GetLock();
 	auto global_stats_lock = stats.GetLock();
 	for (idx_t col_idx = 0; col_idx < types.size(); col_idx++) {
 		auto &global_stats = stats.GetStats(*global_stats_lock, col_idx);
-		auto &local_stats = state.stats.GetStats(*local_stats_lock, col_idx);
-		global_stats.Merge(local_stats);
+		global_stats.Merge(state.stats[col_idx]);
 	}
 
 	Verify();
@@ -1132,7 +1130,10 @@ void RowGroupCollection::Update(TransactionData transaction, DuckTableEntry &tab
 
 void RowGroupCollection::RemoveFromIndexes(Context &context, TableIndexList &indexes, Vector &row_identifiers,
                                            idx_t count, IndexRemovalType removal_type, optional_idx active_checkpoint,
-                                           VisibilityBound bound) {
+                                           VisibilityBound bound, transaction_t commit_id) {
+	if (count == 0) {
+		return;
+	}
 	// Collect the indexed columns of the indexes we remove from.
 	auto indexed_column_id_set = indexes.GetIndexedColumns(bound);
 	if (indexed_column_id_set.empty()) {
@@ -1140,8 +1141,6 @@ void RowGroupCollection::RemoveFromIndexes(Context &context, TableIndexList &ind
 		return;
 	}
 
-	// Sorted so that the fetched columns align with the ascending physical order used when
-	// referencing them into result_chunk below.
 	vector<StorageIndex> column_ids {indexed_column_id_set.begin(), indexed_column_id_set.end()};
 	sort(column_ids.begin(), column_ids.end());
 
@@ -1152,34 +1151,23 @@ void RowGroupCollection::RemoveFromIndexes(Context &context, TableIndexList &ind
 	}
 
 	DataChunk fetch_chunk;
-	fetch_chunk.Initialize(GetAllocator(), column_types);
+	fetch_chunk.Initialize(GetAllocator(), column_types, count);
 
 	ColumnFetchState state(context);
 	state.fetch_type = FetchType::FORCE_FETCH;
 	TransactionData commit_transaction(MAX_TRANSACTION_ID, VisibilityBound::Before(MAX_COMMIT_ID));
 	Fetch(commit_transaction, fetch_chunk, column_ids, row_identifiers, count, state);
 
-	// Used for index value removal.
-	// Contains all columns but only initializes indexed ones.
+	// Reference only the fetched indexed columns into the table-shaped chunk. Non-indexed columns stay
+	// unreferenced because index expressions only read indexed columns (see ApplyBufferedReplays).
 	DataChunk result_chunk;
-	auto fetched_columns = vector<bool>(types.size(), false);
-	result_chunk.Initialize(GetAllocator(), types, fetched_columns);
-	// Now set all to-be-fetched columns.
-	for (auto &col : indexed_column_id_set) {
-		fetched_columns[col] = true;
+	result_chunk.InitializeEmpty(types);
+	for (idx_t i = 0; i < column_ids.size(); i++) {
+		result_chunk.data[column_ids[i].GetPrimaryIndex()].Reference(fetch_chunk.data[i]);
 	}
+	result_chunk.SetCardinalityUnsafe(fetch_chunk.size());
 
-	// Reference the necessary columns of the fetch_chunk.
-	idx_t fetch_idx = 0;
-	for (idx_t j = 0; j < types.size(); j++) {
-		if (fetched_columns[j]) {
-			result_chunk.data[j].Reference(fetch_chunk.data[fetch_idx++]);
-			continue;
-		}
-		result_chunk.data[j].Reference(Value(types[j]), count_t(fetch_chunk.size()));
-	}
-
-	indexes.RemoveFromIndexes(result_chunk, row_identifiers, removal_type, active_checkpoint, bound);
+	indexes.RemoveFromIndexes(result_chunk, row_identifiers, removal_type, active_checkpoint, bound, commit_id);
 }
 
 void RowGroupCollection::UpdateColumn(TransactionData transaction, DuckTableEntry &table_entry, Vector &row_ids,

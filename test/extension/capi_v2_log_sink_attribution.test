@@ -1,0 +1,44 @@
+# name: test/extension/capi_v2_log_sink_attribution.test
+# description: A log sink registered by a V2 C API extension is attributed to the name the extension was loaded under
+# group: [extension]
+
+require notmingw
+
+# the LOADs below are by path, which a forced database reload does not replay
+require skip_reload
+
+require allow_unsigned_extensions
+
+# Loaded by path: the sink carries the extension name, not the path
+statement ok
+LOAD '{BUILD_DIRECTORY}/test/extension/cpp_api_demo.duckdb_extension';
+
+query III
+SELECT name, internal, extension_name FROM duckdb_log_sink_types() WHERE name = 'cpp_api_demo_sink';
+----
+cpp_api_demo_sink	false	cpp_api_demo
+
+query II
+SELECT t.name, e.loaded
+FROM duckdb_log_sink_types() t JOIN duckdb_extensions() e USING (extension_name)
+WHERE t.name = 'cpp_api_demo_sink';
+----
+cpp_api_demo_sink	true
+
+# A fresh database instance: loaded under an alias, the sink carries the alias, like duckdb_extensions()
+restart
+
+statement ok
+LOAD '{BUILD_DIRECTORY}/test/extension/cpp_api_demo.duckdb_extension' AS demo;
+
+query III
+SELECT name, internal, extension_name FROM duckdb_log_sink_types() WHERE name = 'cpp_api_demo_sink';
+----
+cpp_api_demo_sink	false	demo
+
+query II
+SELECT t.name, e.loaded
+FROM duckdb_log_sink_types() t JOIN duckdb_extensions() e USING (extension_name)
+WHERE t.name = 'cpp_api_demo_sink';
+----
+cpp_api_demo_sink	true

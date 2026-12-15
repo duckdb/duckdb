@@ -1,8 +1,10 @@
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
+#include "duckdb/common/static_string_table.hpp"
 #include "duckdb/function/partition_stats.hpp"
 #include "duckdb/storage/statistics/numeric_stats.hpp"
 #include "duckdb/storage/statistics/struct_stats.hpp"
 #include "duckdb/storage/statistics/list_stats.hpp"
+#include "duckdb/storage/statistics/array_stats.hpp"
 
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/hive_partitioning.hpp"
@@ -525,8 +527,29 @@ bool MultiFileReader::ParseCopyOption(Context &context, const Identifier &key, c
 	return true;
 }
 
+bool MultiFileReader::IsOption(const Identifier &key) {
+	static constexpr const char *const OPTION_NAMES[] = {"filename",
+	                                                     "hive_partitioning",
+	                                                     "union_by_name",
+	                                                     "allow_empty",
+	                                                     "column_statistics",
+	                                                     "maximum_sample_files",
+	                                                     "maximum_files_for_stats",
+	                                                     "hive_types_autocast",
+	                                                     "hive_type_autocast",
+	                                                     "hive_types",
+	                                                     "hive_type",
+	                                                     "bound_schema",
+	                                                     "schema",
+	                                                     "file_row_number"};
+	return StaticStringSet(OPTION_NAMES).Contains(key);
+}
+
 bool MultiFileReader::ParseOption(const Identifier &key, const Value &val, MultiFileOptions &options,
                                   ClientContext &context) {
+	if (!IsOption(key)) {
+		return false;
+	}
 	if (key == "filename") {
 		if (val.IsNull()) {
 			throw InvalidInputException("Cannot use NULL as argument for %s", key);
@@ -614,7 +637,7 @@ bool MultiFileReader::ParseOption(const Identifier &key, const Value &val, Multi
 		}
 		options.file_row_number = BooleanValue::Get(val);
 	} else {
-		return false;
+		throw InternalException("MultiFileReader::ParseOption: option %s is declared in IsOption but not parsed", key);
 	}
 	return true;
 }
@@ -1490,8 +1513,8 @@ void MultiFileOptions::SetColumnStatistics(Context &context, const Identifier &k
 }
 
 // A key of the column_statistics option names a column of the scan - the way RETURN_STATS names what it wrote: every
-// component of the path quoted, "s"."x" for field x of struct column s, "l"."element" for the elements of list column
-// l, "m"."key" / "m"."value" for a map. A key without quotes is a plain top-level column name.
+// component of the path quoted, "s"."x" for field x of struct column s, "l"."element" for the elements of list or
+// array column l, "m"."key" / "m"."value" for a map. A key without quotes is a plain top-level column name.
 static vector<string> ParseColumnStatisticsKey(const string &key) {
 	vector<string> path;
 	if (key.find('"') == string::npos) {
@@ -1606,9 +1629,13 @@ static optional_ptr<BaseStatistics> DescendColumnStatistics(BaseStatistics &stat
 		return nullptr;
 	}
 	case LogicalTypeId::LIST:
-	case LogicalTypeId::ARRAY:
 		if (component == "element") {
 			return DescendColumnStatistics(ListStats::GetChildStats(stats), path, depth + 1);
+		}
+		return nullptr;
+	case LogicalTypeId::ARRAY:
+		if (component == "element") {
+			return DescendColumnStatistics(ArrayStats::GetChildStats(stats), path, depth + 1);
 		}
 		return nullptr;
 	case LogicalTypeId::MAP: {

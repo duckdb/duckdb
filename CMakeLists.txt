@@ -659,10 +659,6 @@ option(DEBUG_STACKTRACE
        FALSE)
 option(DEBUG_MOVE "Debug setting: Ensure std::move is being used" FALSE)
 option(
-  VERIFY_VECTOR
-  "Debug setting: verify vectors (options: dictionary_expression, dictionary_operator, constant_operator, sequence_operator, nested_shuffle, variant_vector)"
-  "none")
-option(
   CLANG_TIDY
   "Enable build for clang-tidy, this disables all source files excluding the core database. This does not produce a working build."
   FALSE)
@@ -869,10 +865,6 @@ endif()
 
 if(HASH_ZERO)
   set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -DDUCKDB_HASH_ZERO")
-endif()
-
-if(LATEST_STORAGE)
-  set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -DDUCKDB_LATEST_STORAGE")
 endif()
 
 if(DEBUG_ALLOCATION)
@@ -1161,7 +1153,6 @@ if(NOT EXTENSION_CONFIG_BUILD)
   include_directories(third_party/ska_sort)
   include_directories(third_party/fast_float)
   include_directories(third_party/re2)
-  include_directories(third_party/miniz)
   include_directories(third_party/utf8proc/include)
   include_directories(third_party/concurrentqueue)
   include_directories(third_party/pcg)
@@ -1397,7 +1388,6 @@ if(PREBUILT_BINARY)
     fsst
     hyperloglog
     mbedtls
-    miniz
     re2
     skiplist
     utf8proc
@@ -1427,7 +1417,6 @@ if(NOT EXTENSION_CONFIG_BUILD)
     add_third_party(fsst)
     add_third_party(hyperloglog)
     add_third_party(mbedtls)
-    add_third_party(miniz)
     add_third_party(re2)
     add_third_party(skiplist)
     add_third_party(utf8proc)

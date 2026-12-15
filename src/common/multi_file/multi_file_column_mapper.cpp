@@ -1,4 +1,5 @@
 #include "duckdb/common/multi_file/multi_file_column_mapper.hpp"
+#include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/function/cast/default_casts.hpp"
 #include "duckdb/function/builtin_function_lookup.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
@@ -133,9 +134,8 @@ struct FieldIdMapper : public ColumnMapper {
 		auto binder = Binder::CreateBinder(context);
 		binder->SetCanContainNulls(true);
 		ConstantBinder constant_binder(*binder, context, "default value");
-		auto expr = default_val->Copy();
 		LogicalType target_type = column.type;
-		auto bound = constant_binder.Bind(expr, &target_type);
+		auto bound = constant_binder.Bind(*default_val, &target_type);
 		if (!bound->IsFoldable()) {
 			return bound;
 		}
@@ -1190,7 +1190,8 @@ static bool TryCastConstant(Context &context, Value &constant, const MultiFileIn
                             const LogicalType &target_type) {
 	// this filter replaces the global one, so both casts must preserve which rows match
 	if (!BoundCastExpression::CastIsInvertible(constant.type(), target_type) ||
-	    !MappedCastIsInvertible(mapping, target_type, constant.type())) {
+	    !MappedCastIsInvertible(mapping, target_type, constant.type()) ||
+	    CastFunctionSet::Get(context).CanOverrideDefaultCast(target_type, constant.type())) {
 		return false;
 	}
 	auto cast = constant.TryCastAs(context, target_type);
@@ -1248,6 +1249,83 @@ static RewrittenMappedExpression RewriteMappedValueExpression(const Expression &
 	}
 }
 
+static bool IsEqualityComparisonType(ExpressionType type) {
+	switch (type) {
+	case ExpressionType::COMPARE_EQUAL:
+	case ExpressionType::COMPARE_NOTEQUAL:
+	case ExpressionType::COMPARE_NOT_DISTINCT_FROM:
+	case ExpressionType::COMPARE_DISTINCT_FROM:
+		return true;
+	default:
+		return false;
+	}
+}
+
+static unique_ptr<Expression> TryRewriteEqualityComparison(Context &context, ExpressionType comparison_type,
+                                                           unique_ptr<Expression> &lhs_expr,
+                                                           const LogicalType &lhs_type, const LogicalType &global_type,
+                                                           const Value &constant) {
+	if (!BoundCastExpression::CastIsInvertibleForEquality(CastFunctionSet::Get(context), lhs_type, global_type)) {
+		return nullptr;
+	}
+	if (constant.IsNull()) {
+		return BoundComparisonExpression::Create(comparison_type, std::move(lhs_expr),
+		                                         make_uniq<BoundConstantExpression>(Value(lhs_type)));
+	}
+	if (constant.type() != global_type) {
+		return nullptr;
+	}
+	auto source_constant = BoundCastExpression::TryInvertConstant(lhs_type, global_type, constant);
+	if (source_constant) {
+		return BoundComparisonExpression::Create(comparison_type, std::move(lhs_expr),
+		                                         make_uniq<BoundConstantExpression>(std::move(*source_constant)));
+	}
+	switch (comparison_type) {
+	case ExpressionType::COMPARE_EQUAL:
+	case ExpressionType::COMPARE_NOT_DISTINCT_FROM:
+		return make_uniq<BoundConstantExpression>(Value::BOOLEAN(false));
+	case ExpressionType::COMPARE_NOTEQUAL:
+		return make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_IS_NOT_NULL, LogicalType::BOOLEAN,
+		                                          std::move(lhs_expr));
+	case ExpressionType::COMPARE_DISTINCT_FROM:
+		return make_uniq<BoundConstantExpression>(Value::BOOLEAN(true));
+	default:
+		return nullptr;
+	}
+}
+
+static unique_ptr<Expression> TryRewriteEqualityIn(Context &context, const BoundOperatorExpression &op,
+                                                   unique_ptr<Expression> &lhs_expr, const LogicalType &lhs_type) {
+	auto &global_type = op.GetChildren()[0]->GetReturnType();
+	if (!BoundCastExpression::CastIsInvertibleForEquality(CastFunctionSet::Get(context), lhs_type, global_type)) {
+		return nullptr;
+	}
+	vector<unique_ptr<Expression>> new_children;
+	new_children.push_back(nullptr);
+	for (idx_t i = 1; i < op.GetChildren().size(); i++) {
+		if (op.GetChildren()[i]->GetExpressionType() != ExpressionType::VALUE_CONSTANT) {
+			return nullptr;
+		}
+		auto &constant = op.GetChildren()[i]->Cast<BoundConstantExpression>().GetValue();
+		if (constant.IsNull()) {
+			new_children.push_back(make_uniq<BoundConstantExpression>(Value(lhs_type)));
+			continue;
+		}
+		if (constant.type() != global_type) {
+			return nullptr;
+		}
+		auto source_constant = BoundCastExpression::TryInvertConstant(lhs_type, global_type, constant);
+		if (source_constant) {
+			new_children.push_back(make_uniq<BoundConstantExpression>(std::move(*source_constant)));
+		}
+	}
+	if (new_children.size() == 1) {
+		return make_uniq<BoundConstantExpression>(Value::BOOLEAN(false));
+	}
+	new_children[0] = std::move(lhs_expr);
+	return make_uniq<BoundOperatorExpression>(op.GetExpressionType(), op.GetReturnType(), std::move(new_children));
+}
+
 static unique_ptr<Expression> RewriteDynamicFilterExpression(Context &context,
                                                              const shared_ptr<DynamicFilterData> &filter_data,
                                                              const MultiFileIndexMapping &mapping,
@@ -1257,6 +1335,13 @@ static unique_ptr<Expression> RewriteDynamicFilterExpression(Context &context,
 	}
 	annotated_shared_lock<annotated_shared_mutex> lock(filter_data->lock);
 	auto new_constant = filter_data->constant;
+	if (IsEqualityComparisonType(filter_data->comparison_type)) {
+		auto lhs_expr = CreateReferenceExpression(target_type);
+		if (auto rewritten = TryRewriteEqualityComparison(context, filter_data->comparison_type, lhs_expr, target_type,
+		                                                  new_constant.type(), new_constant)) {
+			return rewritten;
+		}
+	}
 	if (!TryCastConstant(context, new_constant, mapping, target_type)) {
 		return nullptr;
 	}
@@ -1308,6 +1393,12 @@ static unique_ptr<Expression> TryCastFilterExpression(Context &context, const Ex
 			return nullptr;
 		}
 		auto constant = right.Cast<BoundConstantExpression>().GetValue();
+		if (IsEqualityComparisonType(comparison.GetExpressionType())) {
+			if (auto rewritten = TryRewriteEqualityComparison(context, comparison.GetExpressionType(), lhs.expr,
+			                                                  *lhs.type, left.GetReturnType(), constant)) {
+				return rewritten;
+			}
+		}
 		if (!TryCastConstant(context, constant, *lhs.mapping, *lhs.type)) {
 			return nullptr;
 		}
@@ -1353,6 +1444,9 @@ static unique_ptr<Expression> TryCastFilterExpression(Context &context, const Ex
 			auto lhs = RewriteMappedValueExpression(*op.GetChildren()[0], mapping, target_type);
 			if (!lhs.expr || !lhs.type) {
 				return nullptr;
+			}
+			if (auto rewritten = TryRewriteEqualityIn(context, op, lhs.expr, *lhs.type)) {
+				return rewritten;
 			}
 			auto result =
 			    make_uniq<BoundOperatorExpression>(op.GetExpressionType(), op.GetReturnType(), std::move(lhs.expr));
@@ -1477,6 +1571,40 @@ MultiFileColumnMapper::CreateFilters(map<MultiFileGlobalIndex, reference<TableFi
 	return result;
 }
 
+void MultiFileColumnMapper::MapMultiColumnFilters(const ResultColumnMapping &mapping) {
+	vector<unique_ptr<TableFilter>> mapped_filters;
+	for (auto entry : global_filters->GetMultiColumnFilters()) {
+		auto &filter = entry->Cast<ExpressionFilter>();
+		if (ExpressionFilter::IsPruningOnlyExpression(*filter.expr)) {
+			continue;
+		}
+		vector<ProjectionIndex> columns;
+		for (auto index : filter.GetColumnIndexes()) {
+			auto it = mapping.global_to_local.find(MultiFileGlobalIndex(index));
+			if (it == mapping.global_to_local.end() ||
+			    it->second.filter_conversion != FilterConversionType::COPY_DIRECTLY) {
+				// The comparison needs this file's cast or default. Evaluate it on the mapped values.
+				reader_data.filter_after_mapping =
+				    ScanFilterExpression::Bind(*global_filters, global_column_ids.size()).expression;
+				return;
+			}
+			columns.emplace_back(it->second.mapping.index);
+		}
+		auto expr = filter.expr->Copy();
+		ExpressionFilter::CopyVerificationStats(*filter.expr, *expr);
+		mapped_filters.push_back(make_uniq<ExpressionFilter>(std::move(expr), std::move(columns)));
+	}
+	if (!mapped_filters.empty()) {
+		auto &local_filters = reader_data.reader->filters;
+		if (!local_filters) {
+			local_filters = make_uniq<TableFilterSet>();
+		}
+		for (auto &filter : mapped_filters) {
+			local_filters->PushFilter(std::move(filter));
+		}
+	}
+}
+
 ReaderInitializeType MultiFileColumnMapper::CreateMapping(MultiFileColumnMappingMode mapping_mode) {
 	// copy global columns and inject any different defaults
 	auto result = CreateColumnMapping(mapping_mode);
@@ -1489,6 +1617,9 @@ ReaderInitializeType MultiFileColumnMapper::CreateMapping(MultiFileColumnMapping
 	}
 
 	reader_data.reader->filters = CreateFilters(remaining_filters, result);
+	if (global_filters && global_filters->HasMultiColumnFilters()) {
+		MapMultiColumnFilters(result);
+	}
 
 	// for any remaining casts - push them as expressions
 	return ReaderInitializeType::INITIALIZED;
