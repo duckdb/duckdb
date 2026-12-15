@@ -276,7 +276,7 @@ static SelectionVector SelectionInputOrder(idx_t count, idx_t step = 7) {
 	return order;
 }
 
-// Collections that each check, row by row, that they hold the rows they were given.
+// Collections that check that a scan returns the rows they were given
 struct CheckedCollections {
 	CheckedCollections(BufferManager &buffer_manager, const vector<LogicalType> &types, idx_t count)
 	    : states(count), expected(count) {
@@ -291,53 +291,71 @@ struct CheckedCollections {
 		for (idx_t i = 0; i < count; i++) {
 			part.set_index(i, order.get_index(offset + i));
 		}
-		// (the expected rows first: the append flattens the input)
-		for (idx_t i = 0; i < count; i++) {
-			expected[c].push_back(Row(chunk, order.get_index(offset + i)));
-		}
+		Expect(c, chunk, part, count);
 		collections[c]->Append(states[c], chunk, part, count);
 	}
 	// Appends the whole chunk to collection `c` through Append(state, chunk).
 	void AppendChunk(idx_t c, DataChunk &chunk) {
-		for (idx_t i = 0; i < chunk.size(); i++) {
-			expected[c].push_back(Row(chunk, i));
-		}
+		Expect(c, chunk, *FlatVector::IncrementalSelectionVector(), chunk.size());
 		collections[c]->Append(states[c], chunk);
 	}
-	// Scans each collection once (GetValue by row would seek from the start every time).
+	// Copies the rows `sel` lists, in the collection's columns, as the next rows collection `c` holds.
+	void Expect(idx_t c, DataChunk &chunk, const SelectionVector &sel, idx_t count) {
+		auto rows = make_uniq<DataChunk>();
+		rows->Initialize(Allocator::DefaultAllocator(), collections[c]->Types(), MaxValue<idx_t>(count, 1));
+		for (idx_t col = 0; col < rows->ColumnCount(); col++) {
+			VectorOperations::Copy(chunk.data[col], rows->data[col], sel, count, 0, 0);
+		}
+		rows->SetCardinalityUnsafe(count);
+		expected[c].push_back(std::move(rows));
+	}
+	// Scans each collection once and compares each stretch of its rows with the copies by NotDistinctFrom.
 	void Check() {
 		for (idx_t c = 0; c < collections.size(); c++) {
-			REQUIRE(collections[c]->Count() == expected[c].size());
+			idx_t total = 0;
+			for (auto &rows : expected[c]) {
+				total += rows->size();
+			}
+			REQUIRE(collections[c]->Count() == total);
 			ColumnDataScanState scan_state;
 			DataChunk scanned;
 			collections[c]->InitializeScanChunk(scanned);
 			collections[c]->InitializeScan(scan_state);
 			idx_t row = 0;
+			idx_t part = 0;
+			idx_t part_row = 0;
 			while (collections[c]->Scan(scan_state, scanned)) {
-				for (idx_t i = 0; i < scanned.size(); i++, row++) {
+				for (idx_t i = 0; i < scanned.size();) {
+					while (part_row == expected[c][part]->size()) {
+						part++;
+						part_row = 0;
+					}
+					auto &rows = *expected[c][part];
+					const idx_t count = MinValue(scanned.size() - i, rows.size() - part_row);
 					for (idx_t col = 0; col < scanned.ColumnCount(); col++) {
-						auto got = scanned.GetValue(col, i);
-						if (!Value::NotDistinctFrom(got, expected[c][row][col])) {
-							FAIL("collection " << c << " row " << row << " column " << col << ": " << got.ToString()
-							                   << " != " << expected[c][row][col].ToString());
+						Vector got(scanned.data[col], i, i + count);
+						Vector want(rows.data[col], part_row, part_row + count);
+						SelectionVector differ(count);
+						if (VectorOperations::NotDistinctFrom(got, want, nullptr, count, nullptr, &differ) != count) {
+							auto at = differ.get_index(0);
+							FAIL("collection " << c << " row " << row + at << " column " << col << ": "
+							                   << got.GetValue(at).ToString()
+							                   << " != " << want.GetValue(at).ToString());
 						}
 					}
+					i += count;
+					part_row += count;
+					row += count;
 				}
 			}
-			REQUIRE(row == expected[c].size());
+			REQUIRE(row == total);
 		}
-	}
-	vector<Value> Row(DataChunk &chunk, idx_t row) {
-		vector<Value> values;
-		for (idx_t col = 0; col < collections[0]->ColumnCount(); col++) {
-			values.push_back(chunk.GetValue(col, row));
-		}
-		return values;
 	}
 
 	vector<unique_ptr<ColumnDataCollection>> collections;
 	vector<ColumnDataAppendState> states;
-	vector<vector<vector<Value>>> expected;
+	//! Per collection, the copies of the rows it was given, in order
+	vector<vector<unique_ptr<DataChunk>>> expected;
 };
 
 // Splits positions [0, count) of `order` into stretches of the given lengths, appended to the collections in turn.
@@ -362,9 +380,11 @@ static void SplitBatch(CheckedCollections &out, DataChunk &chunk, const Selectio
 		REQUIRE(take > 0);
 		auto c = s % out.collections.size();
 		// (the expected rows first: the append flattens the input)
+		SelectionVector part(take);
 		for (idx_t i = 0; i < take; i++) {
-			out.expected[c].push_back(out.Row(chunk, order.get_index(offset + i)));
+			part.set_index(i, order.get_index(offset + i));
 		}
+		out.Expect(c, chunk, part, take);
 		targets.push_back(ColumnDataSelectionTarget {*out.collections[c], out.states[c], offset, offset + take});
 		offset += take;
 		if (c + 1 == out.collections.size() || offset == count) {
