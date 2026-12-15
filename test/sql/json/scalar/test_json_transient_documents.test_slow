@@ -92,6 +92,15 @@ SELECT count({'a': j}::JSON) FROM large_documents
 ----
 2048
 
+# The cast to JSON[] frees the arrays it parsed
+statement ok
+CREATE TABLE nested_documents AS SELECT '[[' || i || repeat(',1', 10000) || ']]' AS j FROM range(2048) t(i)
+
+query III
+SELECT count(x), sum(len(x)), bool_and(json_array_length(x[1]) = 10001) FROM (SELECT j::JSON[] AS x FROM nested_documents)
+----
+2048	2048	true
+
 # json_transform and casts from JSON transform a vector of large documents in batches
 statement ok
 CREATE TABLE large_objects AS SELECT '{"a":' || i || ',"pad":[' || repeat('1,', 10000) || '1]}' AS j FROM range(2048) t(i)
