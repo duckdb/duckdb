@@ -14,6 +14,10 @@ unique_ptr<BaseStatistics> StatisticsPropagator::PropagateExpression(BoundRefere
 	if (index >= ref_stats.size() || !ref_stats[index]) {
 		return nullptr;
 	}
+	// statistics of another type describe a different input of the lambda body
+	if (ref_stats[index]->GetType() != ref.GetReturnType()) {
+		return nullptr;
+	}
 	return ref_stats[index]->ToUnique();
 }
 
