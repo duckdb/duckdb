@@ -1143,12 +1143,12 @@ functions:
     description: |
       Registers the table function, making it available for use in SQL queries.
 
-      The function is registered on the connection's database, visible to every connection, in the connection's
-      transaction: inside an explicit transaction, it is invisible to other connections until the transaction commits,
-      and a rollback undoes it. Registration requires a name, a bind callback and either a data source or an operator
-      (see `[[table_function_set_operator]]`), and rejects a signature that declares a return type, since a table
-      function declares the columns it returns from its bind callback. The table function must have been created through
-      a factory of the same database. The caller still owns the handle after registration and must destroy it with
+      The function is registered on the connection's database, visible to every connection, and registration is not
+      transactional: it takes effect at once, also inside an explicit transaction, and a rollback does not undo it.
+      Registration requires a name, a bind callback and either a data source or an operator (see
+      `[[table_function_set_operator]]`), and rejects a signature that declares a return type, since a table function
+      declares the columns it returns from its bind callback. The table function must have been created through a
+      factory of the same database. The caller still owns the handle after registration and must destroy it with
       `[[table_function_destroy]]`, which does not affect the registered function.
     role: method
     belongs_to: connection
@@ -1681,16 +1681,15 @@ functions:
     description: |
       Registers the multi-file function, making it available for use in SQL queries.
 
-      The function is registered on the connection's database, visible to every connection, in the connection's
-      transaction: inside an explicit transaction, it is invisible to other connections until the transaction commits,
-      and a rollback undoes it. It can then be called with the path of a single file, a glob pattern, or a list of
-      either, and accepts the options every multi-file function accepts (e.g. `filename`, `hive_partitioning`,
-      `union_by_name`) next to the named parameters of the single-file function. Registration requires a name and a
-      single-file function, and fails when no table function by that name is registered or it does not take the path of
-      the file to read as its only positional parameter (see `[[multi_file_function_set_single_file_function]]`). The
-      multi-file function must have been created through a factory of the same database. The caller still owns the
-      handle after registration and must destroy it with `[[multi_file_function_destroy]]`, which does not affect the
-      registered function.
+      The function is registered on the connection's database, visible to every connection, and registration is not
+      transactional: it takes effect at once, also inside an explicit transaction, and a rollback does not undo it. It
+      can then be called with the path of a single file, a glob pattern, or a list of either, and accepts the options
+      every multi-file function accepts (e.g. `filename`, `hive_partitioning`, `union_by_name`) next to the named
+      parameters of the single-file function. Registration requires a name and a single-file function, and fails when no
+      table function by that name is registered or it does not take the path of the file to read as its only positional
+      parameter (see `[[multi_file_function_set_single_file_function]]`). The multi-file function must have been created
+      through a factory of the same database. The caller still owns the handle after registration and must destroy it
+      with `[[multi_file_function_destroy]]`, which does not affect the registered function.
     role: method
     belongs_to: connection
     parameters:
