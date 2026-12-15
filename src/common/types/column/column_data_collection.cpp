@@ -574,6 +574,7 @@ bool ColumnDataCopyCompressedStrings(ColumnDataMetaData &meta_data, const Vector
 	if (!meta_data.GetVectorMetaData().child_index.IsValid()) {
 		meta_data.GetVectorMetaData().child_index = meta_data.segment.AddChildIndex(child_index);
 	}
+	meta_data.GetVectorMetaData().heap_tail_size = AlignValue(heap_size);
 	auto &child_segment = segment.GetVectorData(child_index);
 	base_heap_ptr = segment.allocator->GetDataPointer(append_state.current_chunk_state, child_segment.block_id,
 	                                                  child_segment.offset);
@@ -751,16 +752,19 @@ void ColumnDataCopy<string_t>(ColumnDataMetaData &meta_data, const UnifiedVector
 	auto &segment = meta_data.segment;
 	auto &append_state = meta_data.state;
 
-	VectorDataIndex child_index;
+	// the last entry of the vector's heap chain
+	VectorDataIndex child_index = meta_data.GetVectorMetaData().heap_tail;
+#ifdef D_ASSERT_IS_ENABLED
 	if (meta_data.GetVectorMetaData().child_index.IsValid()) {
-		// find the last child index
-		child_index = segment.GetChildIndex(meta_data.GetVectorMetaData().child_index);
-		auto next_child_index = segment.GetVectorData(child_index).next_data;
-		while (next_child_index.IsValid()) {
-			child_index = next_child_index;
-			next_child_index = segment.GetVectorData(child_index).next_data;
+		auto last = segment.GetChildIndex(meta_data.GetVectorMetaData().child_index);
+		while (segment.GetVectorData(last).next_data.IsValid()) {
+			last = segment.GetVectorData(last).next_data;
 		}
+		D_ASSERT(last.index == child_index.index);
+	} else {
+		D_ASSERT(!child_index.IsValid());
 	}
+#endif
 
 	auto current_index = meta_data.vector_data_index;
 	idx_t remaining = copy_count;
@@ -781,15 +785,33 @@ void ColumnDataCopy<string_t>(ColumnDataMetaData &meta_data, const UnifiedVector
 			heap_size = append_info.heap_size;
 			const auto source_entries = UnifiedVectorFormat::GetData<string_t>(source_data);
 
-			// allocate string heap for the next 'append_count' strings
+			// grow the tail heap entry in place if it ends its block, else allocate a new one
 			if (heap_size != 0) {
-				child_index = segment.AllocateStringHeap(heap_size, meta_data.chunk_data, append_state, child_index);
-				if (!meta_data.GetVectorMetaData().child_index.IsValid()) {
-					meta_data.GetVectorMetaData().child_index = meta_data.segment.AddChildIndex(child_index);
+				const auto aligned_size = AlignValue(heap_size);
+				bool extended = false;
+				if (child_index.IsValid()) {
+					const auto &tail = segment.GetVectorData(child_index);
+					const auto tail_size = meta_data.GetVectorMetaData().heap_tail_size;
+					const auto tail_end = NumericCast<uint32_t>(tail.offset + tail_size);
+					if (segment.allocator->TryExtendData(tail.block_id, tail_end, aligned_size)) {
+						extended = true;
+						segment.total_allocated += aligned_size;
+						meta_data.GetVectorMetaData().heap_tail_size = tail_size + aligned_size;
+						base_heap_ptr = segment.allocator->GetDataPointer(append_state.current_chunk_state,
+						                                                  tail.block_id, tail_end);
+					}
 				}
-				const auto &child_segment = segment.GetVectorData(child_index);
-				base_heap_ptr = segment.allocator->GetDataPointer(append_state.current_chunk_state,
-				                                                  child_segment.block_id, child_segment.offset);
+				if (!extended) {
+					child_index =
+					    segment.AllocateStringHeap(heap_size, meta_data.chunk_data, append_state, child_index);
+					if (!meta_data.GetVectorMetaData().child_index.IsValid()) {
+						meta_data.GetVectorMetaData().child_index = meta_data.segment.AddChildIndex(child_index);
+					}
+					meta_data.GetVectorMetaData().heap_tail_size = aligned_size;
+					const auto &child_segment = segment.GetVectorData(child_index);
+					base_heap_ptr = segment.allocator->GetDataPointer(append_state.current_chunk_state,
+					                                                  child_segment.block_id, child_segment.offset);
+				}
 				if (append_info.source_bytes_are_contiguous) {
 					memcpy(base_heap_ptr, append_info.contiguous_source_ptr, heap_size);
 				}
@@ -837,12 +859,20 @@ void ColumnDataCopy<string_t>(ColumnDataMetaData &meta_data, const UnifiedVector
 
 		auto &current_segment = segment.GetVectorData(current_index);
 		if (heap_size != 0) {
-#ifdef D_ASSERT_IS_ENABLED
-			const auto &child_segment = segment.GetVectorData(child_index);
-			D_ASSERT(base_heap_ptr == segment.allocator->GetDataPointer(append_state.current_chunk_state,
-			                                                            child_segment.block_id, child_segment.offset));
-#endif
-			current_segment.swizzle_data.emplace_back(child_index, base_heap_ptr, current_segment.count, append_count);
+			const auto &heap_segment = segment.GetVectorData(child_index);
+			const auto heap_ptr = segment.allocator->GetDataPointer(append_state.current_chunk_state,
+			                                                        heap_segment.block_id, heap_segment.offset);
+			D_ASSERT(base_heap_ptr >= heap_ptr);
+			// extend the last swizzle range if it ends here and covers this heap entry at its current address
+			auto &swizzle = current_segment.swizzle_data;
+			if (!swizzle.empty() && swizzle.back().child_index.index == child_index.index &&
+			    swizzle.back().offset + swizzle.back().count == current_segment.count &&
+			    swizzle.back().ptr.load(std::memory_order_relaxed) == heap_ptr) {
+				swizzle.back().count = UnsafeNumericCast<uint16_t>(swizzle.back().count + append_count);
+			} else {
+				swizzle.emplace_back(child_index, heap_ptr, UnsafeNumericCast<uint16_t>(current_segment.count),
+				                     UnsafeNumericCast<uint16_t>(append_count));
+			}
 		}
 
 		current_segment.count += append_count;
@@ -858,6 +888,7 @@ void ColumnDataCopy<string_t>(ColumnDataMetaData &meta_data, const UnifiedVector
 			current_index = segment.GetVectorData(current_index).next_data;
 		}
 	}
+	meta_data.GetVectorMetaData().heap_tail = child_index;
 }
 
 template <>
