@@ -4,8 +4,8 @@
 
 require json
 
-# These readers keep no statistics, so nothing reads what the option gives. The scan still binds the option to its
-# columns: a valid entry leaves the result as it is, and an entry that is wrong is refused when the scan binds
+# These readers keep no statistics, so nothing reads what the option gives. The scan still binds the option
+# A valid entry leaves the result as it is and an entry that is wrong is refused when the scan binds
 statement ok
 COPY (SELECT i::BIGINT AS a, 'v' || i AS b FROM range(5) r(i)) TO '{TEST_DIR}/column_stats_readers.csv' (FORMAT csv, HEADER);
 
@@ -59,7 +59,7 @@ Invalid Input Error: column_statistics: 'c' names no column of the scan
 
 endloop
 
-# The JSON readers that give the columns of the objects: a column and a field of a struct
+# The JSON readers that give the columns of the objects, with entries for a column and for a field of a struct
 statement ok
 COPY (SELECT i::BIGINT AS a, {'x': i + 10} AS s FROM range(5) r(i)) TO '{TEST_DIR}/column_stats_readers.json' (FORMAT json);
 
