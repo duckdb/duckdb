@@ -1,0 +1,54 @@
+# name: test/sql/copy/parquet/logical_type_without_converted_type.test
+# description: Test reading Parquet columns annotated only with LogicalType (no ConvertedType)
+# group: [parquet]
+
+require parquet
+
+query I
+SELECT typeof(c) FROM 'data/parquet-testing/logical_type/ann_logical_u32.parquet' LIMIT 1;
+----
+UINTEGER
+
+query I
+SELECT c FROM 'data/parquet-testing/logical_type/ann_logical_u32.parquet';
+----
+0
+1
+2147483648
+4294967295
+
+query I
+SELECT typeof(c) FROM 'data/parquet-testing/logical_type/ann_logical_dec.parquet' LIMIT 1;
+----
+DECIMAL(9,3)
+
+query I
+SELECT c FROM 'data/parquet-testing/logical_type/ann_logical_dec.parquet';
+----
+-999999.999
+0.000
+1.234
+
+query I
+SELECT typeof(c) FROM 'data/parquet-testing/logical_type/ann_logical_date.parquet' LIMIT 1;
+----
+DATE
+
+query I
+SELECT c FROM 'data/parquet-testing/logical_type/ann_logical_date.parquet';
+----
+0001-01-01
+1970-01-01
+2024-01-02
+
+query I
+SELECT typeof(c) FROM 'data/parquet-testing/logical_type/ann_logical_str.parquet' LIMIT 1;
+----
+VARCHAR
+
+query T
+SELECT c FROM 'data/parquet-testing/logical_type/ann_logical_str.parquet';
+----
+(empty)
+héllo
+😀
