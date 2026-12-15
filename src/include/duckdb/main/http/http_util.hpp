@@ -254,10 +254,20 @@ enum class HTTPErrorPolicy : uint8_t {
 	RETURN_ERRORS
 };
 
+enum class HTTPResponseAction : uint8_t {
+	//! Continue delivery through the registered callbacks, buffering if no content callback is set.
+	CONTINUE,
+	//! Buffer the current chunk and remaining body in HTTPResponse::body without further content callbacks.
+	BUFFER,
+	//! Stop delivery without retrying this response.
+	STOP
+};
+
 struct BaseRequest {
-	BaseRequest(RequestType type, const string &url, const HTTPHeaders &headers, HTTPParams &params,
-	            std::function<bool(const HTTPResponse &response)> response_handler = nullptr,
-	            std::function<bool(const_data_ptr_t data, idx_t data_length)> content_handler = nullptr);
+	BaseRequest(
+	    RequestType type, const string &url, const HTTPHeaders &headers, HTTPParams &params,
+	    std::function<HTTPResponseAction(const HTTPResponse &response)> response_headers_handler = nullptr,
+	    std::function<HTTPResponseAction(const_data_ptr_t data, idx_t data_length)> response_content_handler = nullptr);
 	// Out-of-line so the symbol is emitted/exported for loadable (WASM side-module) extensions.
 	// Non-virtual on purpose: these types carry no vtable and are only destroyed as their concrete
 	// stack type, so keeping the dtor non-virtual preserves object layout / ABI.
@@ -273,12 +283,11 @@ struct BaseRequest {
 	HTTPErrorPolicy error_policy = HTTPErrorPolicy::THROW_ALL_ERRORS;
 	//! Borrowed operation-local budget; it must outlive all participating requests.
 	optional_ptr<HTTPRetryBudget> retry_budget;
-	//! Optional response callback. The response is borrowed until the callback returns.
-	//! Returning false stops delivery.
-	std::function<bool(const HTTPResponse &response)> response_handler;
+	//! Optional callback invoked with response headers before body delivery.
+	//! The response is borrowed until the callback returns.
+	std::function<HTTPResponseAction(const HTTPResponse &response)> response_headers_handler;
 	//! Optional body callback. The bytes are borrowed until the callback returns.
-	//! Returning false stops delivery.
-	std::function<bool(const_data_ptr_t data, idx_t data_length)> content_handler;
+	std::function<HTTPResponseAction(const_data_ptr_t data, idx_t data_length)> response_content_handler;
 
 	//! Requests will optionally contain their timings
 	bool have_request_timing = false;
@@ -306,7 +315,7 @@ struct BaseRequest {
 
 	//! Deliver final response headers before body bytes. Returns false to stop delivery.
 	DUCKDB_API bool OnResponseHeaders(unique_ptr<HTTPResponse> response) noexcept;
-	//! Deliver content chunks, or buffer them if no content callback is set. Returns false to stop delivery.
+	//! Deliver content chunks according to the response-local routing. Returns false to stop delivery.
 	DUCKDB_API bool OnResponseContent(const_data_ptr_t data, idx_t data_length) noexcept;
 	//! Finish after the transport returns, rethrowing any callback exception.
 	DUCKDB_API unique_ptr<HTTPResponse> FinalizeResponse(HTTPRequestError error = {});
@@ -323,10 +332,12 @@ private:
 	friend class HTTPUtil;
 
 	struct ResponseDelivery {
-		bool OnHeaders(unique_ptr<HTTPResponse> response, const string &url,
-		               const std::function<bool(const HTTPResponse &)> &response_handler) noexcept;
-		bool OnContent(const_data_ptr_t data, idx_t data_length,
-		               const std::function<bool(const_data_ptr_t, idx_t)> &content_handler) noexcept;
+		bool
+		OnHeaders(unique_ptr<HTTPResponse> response, const string &url,
+		          const std::function<HTTPResponseAction(const HTTPResponse &)> &response_headers_handler) noexcept;
+		bool
+		OnContent(const_data_ptr_t data, idx_t data_length,
+		          const std::function<HTTPResponseAction(const_data_ptr_t, idx_t)> &response_content_handler) noexcept;
 		void Reset();
 		unique_ptr<HTTPResponse> Finalize(HTTPRequestError error, const string &url);
 
@@ -335,7 +346,12 @@ private:
 		}
 
 	private:
+		void ApplyAction(HTTPResponseAction action);
+
+	private:
 		unique_ptr<HTTPResponse> delivery_response;
+		//! Once selected, core buffering lasts until the next attempt, without changing callback registration.
+		bool buffer_body = false;
 		bool callback_stopped = false;
 		std::exception_ptr callback_exception;
 	};
@@ -346,10 +362,11 @@ private:
 
 struct GetRequestInfo : public BaseRequest {
 	GetRequestInfo(const string &url, const HTTPHeaders &headers, HTTPParams &params,
-	               std::function<bool(const HTTPResponse &response)> response_handler_p = nullptr,
-	               std::function<bool(const_data_ptr_t data, idx_t data_length)> content_handler_p = nullptr)
-	    : BaseRequest(RequestType::GET_REQUEST, url, headers, params, std::move(response_handler_p),
-	                  std::move(content_handler_p)) {
+	               std::function<HTTPResponseAction(const HTTPResponse &response)> response_headers_handler_p = nullptr,
+	               std::function<HTTPResponseAction(const_data_ptr_t data, idx_t data_length)>
+	                   response_content_handler_p = nullptr)
+	    : BaseRequest(RequestType::GET_REQUEST, url, headers, params, std::move(response_headers_handler_p),
+	                  std::move(response_content_handler_p)) {
 	}
 
 	DUCKDB_API ~GetRequestInfo();

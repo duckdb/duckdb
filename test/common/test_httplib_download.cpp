@@ -116,7 +116,7 @@ TEST_CASE("Built-in HTTP client downloads responses", "[httplib]") {
 	optional_ptr<const HTTPResponse> delivered_response;
 	string content;
 	if (use_callbacks) {
-		request.response_handler = [&](const HTTPResponse &response) {
+		request.response_headers_handler = [&](const HTTPResponse &response) {
 			delivered_response = response;
 			response_calls++;
 			CHECK(response.status == expected_status);
@@ -125,15 +125,16 @@ TEST_CASE("Built-in HTTP client downloads responses", "[httplib]") {
 				CHECK(response.GetHeaderValue("Content-Length") == to_string(response_length));
 			}
 			CHECK(content.empty());
-			return true;
+			CHECK(response.body.empty());
+			return HTTPResponseAction::CONTINUE;
 		};
 	}
 	if (stream_content) {
-		request.content_handler = [&](const_data_ptr_t data, idx_t size) {
+		request.response_content_handler = [&](const_data_ptr_t data, idx_t size) {
 			content_calls++;
 			CHECK(response_calls == (use_callbacks ? 1 : 0));
 			content.append(const_char_ptr_cast(data), size);
-			return true;
+			return HTTPResponseAction::CONTINUE;
 		};
 	}
 	auto client = http_util.InitializeClient(params, request.proto_host_port);
@@ -218,21 +219,21 @@ TEST_CASE("Built-in HTTP delivery stops and exceptions do not retry and requests
 	const auto url = StringUtil::Format("http://127.0.0.1:%d/", port);
 	GetRequestInfo request(url, HTTPHeaders(), params);
 	request.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
-	auto stop = [&]() -> bool {
+	auto stop = [&]() -> HTTPResponseAction {
 		if (throw_in_callback) {
 			throw std::runtime_error("consumer callback failed");
 		}
-		return false;
+		return HTTPResponseAction::STOP;
 	};
 	idx_t header_calls = 0;
 	idx_t body_calls = 0;
-	request.response_handler = [&](const HTTPResponse &response) {
+	request.response_headers_handler = [&](const HTTPResponse &response) {
 		header_calls++;
 		CHECK(response.status == HTTPStatusCode::ServiceUnavailable_503);
 		CHECK(response.url == url);
-		return stop_in_body ? true : stop();
+		return stop_in_body ? HTTPResponseAction::CONTINUE : stop();
 	};
-	request.content_handler = [&](const_data_ptr_t, idx_t) {
+	request.response_content_handler = [&](const_data_ptr_t, idx_t) {
 		body_calls++;
 		CHECK(header_calls == 1);
 		return stop();
@@ -251,8 +252,8 @@ TEST_CASE("Built-in HTTP delivery stops and exceptions do not retry and requests
 	CHECK(header_calls == 1);
 	CHECK(body_calls == (stop_in_body ? 1 : 0));
 
-	request.response_handler = nullptr;
-	request.content_handler = nullptr;
+	request.response_headers_handler = nullptr;
+	request.response_content_handler = nullptr;
 	auto response = http_util.Request(request);
 	CHECK(sends.load() == 2);
 	CHECK(response->Success());

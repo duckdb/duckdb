@@ -483,34 +483,30 @@ static string ReadAuthenticatedHTTPS(DatabaseInstance &db, optional_ptr<ClientCo
 	// starts when the announced length does: the cap is on what is downloaded, not on what is kept afterwards
 	string body;
 	bool too_large = false;
-	auto response_handler = [&](const HTTPResponse &response) {
+	auto response_headers_handler = [&](const HTTPResponse &response) {
 		// called once per response (a redirect or a retry starts another one): begin afresh
 		body.clear();
-		if (too_large) {
-			// a previous attempt already received too much: do not download it again
-			return false;
-		}
 		if (response.HasHeader("Content-Length")) {
 			idx_t content_length;
 			if (TryCast::Operation<string_t, idx_t>(string_t(response.GetHeaderValue("Content-Length")), content_length,
 			                                        false) &&
 			    content_length > MAX_METADATA_FILE_SIZE) {
 				too_large = true;
-				return false;
+				return HTTPResponseAction::STOP;
 			}
 		}
-		return true;
+		return HTTPResponseAction::CONTINUE;
 	};
-	auto content_handler = [&](const_data_ptr_t data, idx_t data_length) {
+	auto response_content_handler = [&](const_data_ptr_t data, idx_t data_length) {
 		if (body.size() + data_length > MAX_METADATA_FILE_SIZE) {
 			too_large = true;
-			return false;
+			return HTTPResponseAction::STOP;
 		}
 		body.append(const_char_ptr_cast(data), data_length);
-		return true;
+		return HTTPResponseAction::CONTINUE;
 	};
 	HTTPHeaders headers(db);
-	GetRequestInfo get_request(url, headers, params, response_handler, content_handler);
+	GetRequestInfo get_request(url, headers, params, response_headers_handler, response_content_handler);
 	get_request.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
 	auto response = session.Request(get_request);
 	if (too_large) {

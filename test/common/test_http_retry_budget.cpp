@@ -744,6 +744,73 @@ TEST_CASE("Provider exceptions stop HTTP retries", "[http]") {
 	CHECK(attempts == 1);
 }
 
+TEST_CASE("HTTP delivery buffering is response-local and preserves callbacks", "[http]") {
+	HTTPFailureTestUtil http_util;
+	HTTPParams params(http_util);
+	params.retries = 1;
+	params.retry_wait_ms = 0;
+	GetRequestInfo request("http://retry.example.com/file", HTTPHeaders(), params);
+	bool buffer_in_headers = false;
+	SECTION("Header BUFFER bypasses the content callback") {
+		buffer_in_headers = true;
+	}
+	SECTION("Content BUFFER retains the current and later chunks only") {
+	}
+	idx_t attempts = 0;
+	idx_t header_calls = 0;
+	idx_t body_calls = 0;
+	bool select_buffer = false;
+	string streamed;
+	optional_ptr<const HTTPResponse> delivered_response;
+	request.response_headers_handler = [&](const HTTPResponse &response) {
+		header_calls++;
+		delivered_response = response;
+		CHECK(response.body.empty());
+		return select_buffer && buffer_in_headers ? HTTPResponseAction::BUFFER : HTTPResponseAction::CONTINUE;
+	};
+	request.response_content_handler = [&](const_data_ptr_t data, idx_t size) {
+		body_calls++;
+		CHECK(header_calls == attempts);
+		if (select_buffer && body_calls == 2) {
+			return HTTPResponseAction::BUFFER;
+		}
+		streamed.append(const_char_ptr_cast(data), size);
+		return HTTPResponseAction::CONTINUE;
+	};
+	http_util.on_request = [&]() {
+		attempts++;
+		select_buffer = attempts == 1 || attempts == 3;
+		body_calls = 0;
+		streamed.clear();
+		const auto status = attempts == 1 ? HTTPStatusCode::InternalServerError_500 : HTTPStatusCode::OK_200;
+		REQUIRE(request.OnResponseHeaders(MakeResponse(status)));
+		REQUIRE(request.OnResponseContent(const_data_ptr_cast("prefix"), 6));
+		REQUIRE(request.OnResponseContent(const_data_ptr_cast("current"), 7));
+		REQUIRE(request.OnResponseContent(const_data_ptr_cast("later"), 5));
+		auto response = request.FinalizeResponse();
+		CHECK(delivered_response.get() == response.get());
+		if (select_buffer) {
+			CHECK(body_calls == (buffer_in_headers ? 0 : 2));
+			CHECK(streamed == (buffer_in_headers ? "" : "prefix"));
+			CHECK(response->body == (buffer_in_headers ? "prefixcurrentlater" : "currentlater"));
+		} else {
+			CHECK(body_calls == 3);
+			CHECK(streamed == "prefixcurrentlater");
+			CHECK(response->body.empty());
+		}
+		return response;
+	};
+	// The retry resumes streaming without replacing either callback.
+	CHECK(http_util.Request(request)->Success());
+	CHECK(attempts == 2);
+	// Reuse first selects buffering again, then resumes streaming on the next request.
+	CHECK(http_util.Request(request)->Success());
+	CHECK(attempts == 3);
+	CHECK(http_util.Request(request)->Success());
+	CHECK(attempts == 4);
+	CHECK(header_calls == 4);
+}
+
 TEST_CASE("HTTP delivery stops retain transport failures and defer callback exceptions", "[http]") {
 	HTTPFailureTestUtil http_util;
 	HTTPParams params(http_util);
@@ -757,16 +824,16 @@ TEST_CASE("HTTP delivery stops retain transport failures and defer callback exce
 	SECTION("Callback exception returns control to the provider before rethrowing") {
 		throw_in_callback = true;
 	}
-	request.response_handler = [&](const HTTPResponse &) {
+	request.response_headers_handler = [&](const HTTPResponse &) {
 		if (throw_in_callback) {
 			throw IOException("consumer callback failed");
 		}
-		return false;
+		return HTTPResponseAction::STOP;
 	};
 	idx_t body_calls = 0;
-	request.content_handler = [&](const_data_ptr_t, idx_t) {
+	request.response_content_handler = [&](const_data_ptr_t, idx_t) {
 		body_calls++;
-		return true;
+		return HTTPResponseAction::CONTINUE;
 	};
 	idx_t attempts = 0;
 	bool provider_completed = false;
@@ -855,8 +922,8 @@ TEST_CASE("Core does not retry service errors behind a final HTTP status", "[htt
 		params.retries = 2;
 		params.retry_wait_ms = 0;
 		GetRequestInfo request(
-		    url, headers, params, [](const HTTPResponse &) { return true; },
-		    [](const_data_ptr_t, idx_t) { return true; });
+		    url, headers, params, [](const HTTPResponse &) { return HTTPResponseAction::CONTINUE; },
+		    [](const_data_ptr_t, idx_t) { return HTTPResponseAction::CONTINUE; });
 		request.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
 		idx_t sends = 0;
 		http_util.on_request = [&]() {

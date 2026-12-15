@@ -254,29 +254,44 @@ unique_ptr<HTTPResponse> HTTPUtil::ExecuteRequest(BaseRequest &request, unique_p
 	return ExecuteRequestWithRetry(send_attempt, request, prepare_retry);
 }
 
-BaseRequest::BaseRequest(RequestType type, const string &url, const HTTPHeaders &headers, HTTPParams &params,
-                         std::function<bool(const HTTPResponse &response)> response_handler,
-                         std::function<bool(const_data_ptr_t data, idx_t data_length)> content_handler)
+BaseRequest::BaseRequest(
+    RequestType type, const string &url, const HTTPHeaders &headers, HTTPParams &params,
+    std::function<HTTPResponseAction(const HTTPResponse &response)> response_headers_handler,
+    std::function<HTTPResponseAction(const_data_ptr_t data, idx_t data_length)> response_content_handler)
     : type(type), url(url), headers(MergeHeaders(headers, params)), params(params),
-      response_handler(std::move(response_handler)), content_handler(std::move(content_handler)) {
+      response_headers_handler(std::move(response_headers_handler)),
+      response_content_handler(std::move(response_content_handler)) {
 	HTTPUtil::DecomposeURL(url, path, proto_host_port);
 }
 
 bool BaseRequest::OnResponseHeaders(unique_ptr<HTTPResponse> response) noexcept {
-	return response_delivery.OnHeaders(std::move(response), url, response_handler);
+	return response_delivery.OnHeaders(std::move(response), url, response_headers_handler);
 }
 
 bool BaseRequest::OnResponseContent(const_data_ptr_t data, idx_t data_length) noexcept {
-	return response_delivery.OnContent(data, data_length, content_handler);
+	return response_delivery.OnContent(data, data_length, response_content_handler);
 }
 
 unique_ptr<HTTPResponse> BaseRequest::FinalizeResponse(HTTPRequestError error) {
 	return response_delivery.Finalize(std::move(error), url);
 }
 
+void BaseRequest::ResponseDelivery::ApplyAction(HTTPResponseAction action) {
+	switch (action) {
+	case HTTPResponseAction::CONTINUE:
+		break;
+	case HTTPResponseAction::BUFFER:
+		buffer_body = true;
+		break;
+	case HTTPResponseAction::STOP:
+		callback_stopped = true;
+		break;
+	}
+}
+
 bool BaseRequest::ResponseDelivery::OnHeaders(
     unique_ptr<HTTPResponse> response, const string &url,
-    const std::function<bool(const HTTPResponse &)> &response_handler) noexcept {
+    const std::function<HTTPResponseAction(const HTTPResponse &)> &response_headers_handler) noexcept {
 	if (callback_stopped || callback_exception) {
 		return false;
 	}
@@ -285,8 +300,8 @@ bool BaseRequest::ResponseDelivery::OnHeaders(
 		D_ASSERT(!delivery_response);
 		delivery_response = std::move(response);
 		delivery_response->url = url;
-		if (response_handler && !response_handler(*delivery_response)) {
-			callback_stopped = true;
+		if (response_headers_handler) {
+			ApplyAction(response_headers_handler(*delivery_response));
 		}
 	} catch (...) {
 		callback_exception = std::current_exception();
@@ -296,18 +311,23 @@ bool BaseRequest::ResponseDelivery::OnHeaders(
 
 bool BaseRequest::ResponseDelivery::OnContent(
     const_data_ptr_t data, idx_t data_length,
-    const std::function<bool(const_data_ptr_t, idx_t)> &content_handler) noexcept {
+    const std::function<HTTPResponseAction(const_data_ptr_t, idx_t)> &response_content_handler) noexcept {
 	if (callback_stopped || callback_exception) {
 		return false;
 	}
 	try {
 		D_ASSERT(delivery_response);
-		if (content_handler) {
-			if (!content_handler(data, data_length)) {
-				callback_stopped = true;
+		if (!buffer_body && response_content_handler) {
+			auto action = response_content_handler(data, data_length);
+			ApplyAction(action);
+			if (callback_stopped) {
+				return false;
 			}
-			// No callback, so buffer the response
-		} else if (data_length > 0) {
+			if (action == HTTPResponseAction::CONTINUE) {
+				return true;
+			}
+		}
+		if (data_length > 0) {
 			delivery_response->body.append(const_char_ptr_cast(data), data_length);
 		}
 	} catch (...) {
@@ -318,6 +338,7 @@ bool BaseRequest::ResponseDelivery::OnContent(
 
 void BaseRequest::ResponseDelivery::Reset() {
 	delivery_response.reset();
+	buffer_body = false;
 	callback_stopped = false;
 	callback_exception = nullptr;
 }
