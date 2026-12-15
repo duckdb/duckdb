@@ -1,7 +1,6 @@
 #include "duckdb/storage/table/update_segment.hpp"
 
 #include "duckdb/common/printer.hpp"
-#include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/storage/table/column_data.hpp"
 #include "duckdb/transaction/duck_transaction.hpp"
 #include "duckdb/transaction/update_info.hpp"
@@ -1569,6 +1568,18 @@ void UpdateSegment::ReallocateRootInfoIfNeeded(UpdateInfo &current_info, idx_t u
 	root->info[vector_index] = new_handle.GetBufferPointer();
 }
 
+static bool HasNullRow(const UnifiedVectorFormat &update, const SelectionVector &sel, idx_t count) {
+	if (update.validity.CannotHaveNull()) {
+		return false;
+	}
+	for (idx_t i = 0; i < count; i++) {
+		if (!update.validity.RowIsValid(update.sel->get_index(sel.get_index(i)))) {
+			return true;
+		}
+	}
+	return false;
+}
+
 static void SetNullRows(UpdateNode &root, idx_t vector_index, UnifiedVectorFormat &update, row_t *ids, idx_t count,
                         const SelectionVector &sel, idx_t vector_offset) {
 	if (update.validity.CannotHaveNull() &&
@@ -1629,18 +1640,21 @@ void UpdateSegment::Update(TransactionData transaction, DuckTableEntry &table_en
 		}
 	}
 	unique_ptr<Vector> zeroed_update;
-	if (type.InternalType() != PhysicalType::BIT && !update_format.validity.CannotHaveNull()) {
+	if (type.InternalType() != PhysicalType::BIT && HasNullRow(update_format, sel, count)) {
 		// store zeros below a NULL, which nothing reads and which are also a valid empty string
-		// the input can point into a block of the database, so the zeros go into a copy
+		// the input can point into a block of the database, so the values go into a copy, without string payloads
 		zeroed_update = make_uniq<Vector>(update_p.GetType(), input_count);
-		VectorOperations::Copy(update_p, *zeroed_update, input_count, 0, 0);
 		FlatVector::SetSize(*zeroed_update, input_count);
-		auto &update_validity = FlatVector::Validity(*zeroed_update);
-		auto update_data = FlatVector::GetDataMutable(*zeroed_update);
+		auto &zeroed_validity = FlatVector::ValidityMutable(*zeroed_update);
+		auto zeroed_data = FlatVector::GetDataMutable(*zeroed_update);
 		for (idx_t i = 0; i < count; i++) {
 			auto idx = sel.get_index(i);
-			if (!update_validity.RowIsValid(idx)) {
-				memset(update_data + idx * type_size, 0, type_size);
+			auto source_idx = update_format.sel->get_index(idx);
+			if (update_format.validity.RowIsValid(source_idx)) {
+				memcpy(zeroed_data + idx * type_size, update_format.data + source_idx * type_size, type_size);
+			} else {
+				memset(zeroed_data + idx * type_size, 0, type_size);
+				zeroed_validity.SetInvalid(idx);
 			}
 		}
 		zeroed_update->ToUnifiedFormat(update_format);
