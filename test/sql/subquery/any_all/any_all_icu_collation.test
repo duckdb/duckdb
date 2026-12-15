@@ -1,0 +1,116 @@
+# name: test/sql/subquery/any_all/any_all_icu_collation.test
+# description: x < ALL / > ANY (subquery) under an ICU collation, whose comparison key is a BLOB that has no cast back to VARCHAR
+# group: [any_all]
+
+require icu
+
+# under en, 'a' < 'é' < 'f' < 'g' < 'Z', while the binary order has 'Z' < 'a' < 'f' < 'g' < 'é'
+statement ok
+CREATE TABLE words AS SELECT * FROM (VALUES ('Z'), ('f')) t(s)
+
+statement ok
+CREATE TABLE words_null AS SELECT s FROM words UNION ALL SELECT NULL
+
+statement ok
+CREATE TABLE collated(s VARCHAR COLLATE en)
+
+statement ok
+INSERT INTO collated VALUES ('Z'), ('f')
+
+statement ok
+CREATE TABLE c AS SELECT * FROM (VALUES ({'s': 'z', 'n': 1::INTEGER}), ({'s': 'f', 'n': 3::INTEGER})) t(v)
+
+statement ok
+CREATE TABLE c_null AS SELECT v FROM c UNION ALL SELECT NULL
+
+statement ok
+CREATE TABLE outer_rows AS SELECT * FROM (VALUES ('a'), ('g'), ('zz')) t(x)
+
+# the comparison operators, row by row
+query IIII
+SELECT 'a' COLLATE en > s, 'g' COLLATE en > s, 'a' COLLATE en < s, 'g' COLLATE en < s FROM words ORDER BY s
+----
+false	false	true	true
+false	true	true	false
+
+# the plain form: the collation stands on the compared value
+query IIIIII
+SELECT 'a' COLLATE en > ANY (SELECT s FROM words), 'a' COLLATE en < ALL (SELECT s FROM words), 'g' COLLATE en > ANY (SELECT s FROM words), 'g' COLLATE en < ALL (SELECT s FROM words), 'g' COLLATE en >= ALL (SELECT s FROM words), 'g' COLLATE en <= ANY (SELECT s FROM words)
+----
+false	true	true	false	false	true
+
+query IIIIII
+SELECT bool_or('a' COLLATE en > s), bool_and('a' COLLATE en < s), bool_or('g' COLLATE en > s), bool_and('g' COLLATE en < s), bool_and('g' COLLATE en >= s), bool_or('g' COLLATE en <= s) FROM words
+----
+false	true	true	false	false	true
+
+# an accent: 'é' is below 'f' under en and above it in the binary order
+query IIII
+SELECT 'é' COLLATE en > ANY (SELECT s FROM words), 'é' COLLATE en < ALL (SELECT s FROM words), 'é' > ANY (SELECT s FROM words), 'é' < ALL (SELECT s FROM words)
+----
+false	true	true	false
+
+# the collation stands on the column
+query IIII
+SELECT 'a' > ANY (SELECT s FROM collated), 'a' < ALL (SELECT s FROM collated), 'g' > ANY (SELECT s FROM collated), 'g' < ALL (SELECT s FROM collated)
+----
+false	true	true	false
+
+query IIII
+SELECT 'a' > ANY (SELECT s COLLATE en FROM words), 'a' < ALL (SELECT s COLLATE en FROM words), 'g' > ANY (SELECT s COLLATE en FROM words), 'g' < ALL (SELECT s COLLATE en FROM words)
+----
+false	true	true	false
+
+# a NULL row decides only where no row does; an empty subquery
+query IIIIII
+SELECT 'a' COLLATE en > ANY (SELECT s FROM words_null), 'a' COLLATE en < ALL (SELECT s FROM words_null), 'g' COLLATE en > ANY (SELECT s FROM words_null), 'g' COLLATE en < ALL (SELECT s FROM words_null), 'a' COLLATE en > ANY (SELECT s FROM words WHERE false), 'a' COLLATE en < ALL (SELECT s FROM words WHERE false)
+----
+NULL	NULL	true	false	false	true
+
+# a STRUCT field under the collation, where the other field differs in type from the column
+query IIII
+SELECT {'s': 'a' COLLATE en, 'n': 1::BIGINT} > v, {'s': 'a' COLLATE en, 'n': 1::BIGINT} < v, {'s': 'g' COLLATE en, 'n': 1::BIGINT} > v, {'s': 'g' COLLATE en, 'n': 1::BIGINT} < v FROM c ORDER BY v.s
+----
+false	true	true	false
+false	true	false	true
+
+query IIIIII
+SELECT {'s': 'a' COLLATE en, 'n': 1::BIGINT} > ANY (SELECT v FROM c), {'s': 'a' COLLATE en, 'n': 1::BIGINT} < ALL (SELECT v FROM c), {'s': 'g' COLLATE en, 'n': 1::BIGINT} > ANY (SELECT v FROM c), {'s': 'g' COLLATE en, 'n': 1::BIGINT} < ALL (SELECT v FROM c), {'s': 'g' COLLATE en, 'n': 1::BIGINT} >= ALL (SELECT v FROM c), {'s': 'g' COLLATE en, 'n': 1::BIGINT} <= ANY (SELECT v FROM c)
+----
+false	true	true	false	false	true
+
+query IIIIII
+SELECT bool_or({'s': 'a' COLLATE en, 'n': 1::BIGINT} > v), bool_and({'s': 'a' COLLATE en, 'n': 1::BIGINT} < v), bool_or({'s': 'g' COLLATE en, 'n': 1::BIGINT} > v), bool_and({'s': 'g' COLLATE en, 'n': 1::BIGINT} < v), bool_and({'s': 'g' COLLATE en, 'n': 1::BIGINT} >= v), bool_or({'s': 'g' COLLATE en, 'n': 1::BIGINT} <= v) FROM c
+----
+false	true	true	false	false	true
+
+# the field that differs decides between equal texts
+query IIII
+SELECT {'s': 'f' COLLATE en, 'n': 2::BIGINT} > ANY (SELECT v FROM c), {'s': 'f' COLLATE en, 'n': 2::BIGINT} < ALL (SELECT v FROM c), {'s': 'f' COLLATE en, 'n': 4::BIGINT} > ANY (SELECT v FROM c), {'s': 'f' COLLATE en, 'n': 4::BIGINT} < ALL (SELECT v FROM c)
+----
+false	true	true	false
+
+# a NULL row, and the column in the compared type
+query IIII
+SELECT {'s': 'a' COLLATE en, 'n': 1::BIGINT} > ANY (SELECT v FROM c_null), {'s': 'a' COLLATE en, 'n': 1::BIGINT} < ALL (SELECT v FROM c_null), {'s': 'g' COLLATE en, 'n': 1::BIGINT} > ANY (SELECT v FROM c_null), {'s': 'g' COLLATE en, 'n': 1::BIGINT} < ALL (SELECT v FROM c_null)
+----
+NULL	NULL	true	false
+
+query IIII
+SELECT {'s': 'a' COLLATE en, 'n': 1::BIGINT} > ANY (SELECT {'s': v.s, 'n': v.n::BIGINT} FROM c), {'s': 'a' COLLATE en, 'n': 1::BIGINT} < ALL (SELECT {'s': v.s, 'n': v.n::BIGINT} FROM c), {'s': 'g' COLLATE en, 'n': 1::BIGINT} > ANY (SELECT {'s': v.s, 'n': v.n::BIGINT} FROM c), {'s': 'g' COLLATE en, 'n': 1::BIGINT} < ALL (SELECT {'s': v.s, 'n': v.n::BIGINT} FROM c)
+----
+false	true	true	false
+
+# in a LIST
+query II
+SELECT ['a' COLLATE en] > ANY (SELECT [s] FROM words), ['é' COLLATE en] < ALL (SELECT [s] FROM words)
+----
+false	true
+
+# the correlated form
+query III
+SELECT x, x COLLATE en > ANY (SELECT s FROM words w WHERE length(w.s) <= length(o.x)), x COLLATE en < ALL (SELECT s FROM words w WHERE length(w.s) <= length(o.x)) FROM outer_rows o ORDER BY x
+----
+a	false	true
+g	true	false
+zz	true	false

@@ -1,0 +1,88 @@
+# name: test/sql/subquery/any_all/any_all_timetz_key.test
+# description: x < ALL / > ANY (subquery) over a TIMETZ, whose comparison key is a UBIGINT that has no cast back to TIMETZ
+# group: [any_all]
+
+# 10:00:00+05 is 05:00:00 UTC, the smallest; 09:00:00+00 the largest
+statement ok
+CREATE TABLE z AS SELECT * FROM (VALUES (TIMETZ '10:00:00+05'), (TIMETZ '09:00:00+00')) t(x)
+
+statement ok
+CREATE TABLE z_null AS SELECT x FROM z UNION ALL SELECT NULL
+
+statement ok
+CREATE TABLE tt AS SELECT * FROM (VALUES ({'n': 1::INTEGER, 't': TIMETZ '10:00:00+05'}), ({'n': 1::INTEGER, 't': TIMETZ '09:00:00+00'})) t(v)
+
+statement ok
+CREATE TABLE tt_null AS SELECT v FROM tt UNION ALL SELECT NULL
+
+# the comparison operators, row by row
+query IIII
+SELECT TIMETZ '07:00:00+00' > x, TIMETZ '07:00:00+00' < x, TIMETZ '11:00:00+00' > x, TIMETZ '04:00:00+00' < x FROM z ORDER BY x
+----
+true	false	true	true
+false	true	true	true
+
+# the plain form
+query IIIIII
+SELECT TIMETZ '07:00:00+00' > ANY (SELECT x FROM z), TIMETZ '07:00:00+00' < ALL (SELECT x FROM z), TIMETZ '11:00:00+00' > ANY (SELECT x FROM z), TIMETZ '11:00:00+00' >= ALL (SELECT x FROM z), TIMETZ '04:00:00+00' < ALL (SELECT x FROM z), TIMETZ '04:00:00+00' > ANY (SELECT x FROM z)
+----
+true	false	true	true	true	false
+
+query IIIIII
+SELECT bool_or(TIMETZ '07:00:00+00' > x), bool_and(TIMETZ '07:00:00+00' < x), bool_or(TIMETZ '11:00:00+00' > x), bool_and(TIMETZ '11:00:00+00' >= x), bool_and(TIMETZ '04:00:00+00' < x), bool_or(TIMETZ '04:00:00+00' > x) FROM z
+----
+true	false	true	true	true	false
+
+# a NULL row decides only where no row does; an empty subquery
+query IIIIII
+SELECT TIMETZ '04:00:00+00' > ANY (SELECT x FROM z_null), TIMETZ '04:00:00+00' < ALL (SELECT x FROM z_null), TIMETZ '07:00:00+00' > ANY (SELECT x FROM z_null), TIMETZ '07:00:00+00' < ALL (SELECT x FROM z_null), TIMETZ '04:00:00+00' > ANY (SELECT x FROM z WHERE false), TIMETZ '04:00:00+00' < ALL (SELECT x FROM z WHERE false)
+----
+NULL	NULL	true	false	false	true
+
+# a STRUCT field, where the other field differs in type from the column
+query IIII
+SELECT {'n': 1::BIGINT, 't': TIMETZ '07:00:00+00'} > v, {'n': 1::BIGINT, 't': TIMETZ '07:00:00+00'} < v, {'n': 1::BIGINT, 't': TIMETZ '11:00:00+00'} > v, {'n': 1::BIGINT, 't': TIMETZ '04:00:00+00'} < v FROM tt ORDER BY v.t
+----
+true	false	true	true
+false	true	true	true
+
+query IIIIII
+SELECT {'n': 1::BIGINT, 't': TIMETZ '07:00:00+00'} > ANY (SELECT v FROM tt), {'n': 1::BIGINT, 't': TIMETZ '07:00:00+00'} < ALL (SELECT v FROM tt), {'n': 1::BIGINT, 't': TIMETZ '11:00:00+00'} > ANY (SELECT v FROM tt), {'n': 1::BIGINT, 't': TIMETZ '11:00:00+00'} >= ALL (SELECT v FROM tt), {'n': 1::BIGINT, 't': TIMETZ '04:00:00+00'} < ALL (SELECT v FROM tt), {'n': 1::BIGINT, 't': TIMETZ '04:00:00+00'} > ANY (SELECT v FROM tt)
+----
+true	false	true	true	true	false
+
+query IIIIII
+SELECT bool_or({'n': 1::BIGINT, 't': TIMETZ '07:00:00+00'} > v), bool_and({'n': 1::BIGINT, 't': TIMETZ '07:00:00+00'} < v), bool_or({'n': 1::BIGINT, 't': TIMETZ '11:00:00+00'} > v), bool_and({'n': 1::BIGINT, 't': TIMETZ '11:00:00+00'} >= v), bool_and({'n': 1::BIGINT, 't': TIMETZ '04:00:00+00'} < v), bool_or({'n': 1::BIGINT, 't': TIMETZ '04:00:00+00'} > v) FROM tt
+----
+true	false	true	true	true	false
+
+# the first field decides
+query IIII
+SELECT {'n': 0::BIGINT, 't': TIMETZ '11:00:00+00'} > ANY (SELECT v FROM tt), {'n': 0::BIGINT, 't': TIMETZ '11:00:00+00'} < ALL (SELECT v FROM tt), {'n': 2::BIGINT, 't': TIMETZ '04:00:00+00'} > ANY (SELECT v FROM tt), {'n': 2::BIGINT, 't': TIMETZ '04:00:00+00'} < ALL (SELECT v FROM tt)
+----
+false	true	true	false
+
+# a NULL row, and the column in the compared type
+query IIII
+SELECT {'n': 1::BIGINT, 't': TIMETZ '04:00:00+00'} > ANY (SELECT v FROM tt_null), {'n': 1::BIGINT, 't': TIMETZ '04:00:00+00'} < ALL (SELECT v FROM tt_null), {'n': 1::BIGINT, 't': TIMETZ '07:00:00+00'} > ANY (SELECT v FROM tt_null), {'n': 1::BIGINT, 't': TIMETZ '07:00:00+00'} < ALL (SELECT v FROM tt_null)
+----
+NULL	NULL	true	false
+
+query IIII
+SELECT {'n': 1::BIGINT, 't': TIMETZ '07:00:00+00'} > ANY (SELECT {'n': v.n::BIGINT, 't': v.t} FROM tt), {'n': 1::BIGINT, 't': TIMETZ '07:00:00+00'} < ALL (SELECT {'n': v.n::BIGINT, 't': v.t} FROM tt), {'n': 1::BIGINT, 't': TIMETZ '04:00:00+00'} < ALL (SELECT {'n': v.n::BIGINT, 't': v.t} FROM tt), {'n': 1::BIGINT, 't': TIMETZ '04:00:00+00'} > ANY (SELECT {'n': v.n::BIGINT, 't': v.t} FROM tt)
+----
+true	false	true	false
+
+# in a LIST
+query II
+SELECT [TIMETZ '07:00:00+00'] > ANY (SELECT [x] FROM z), [TIMETZ '04:00:00+00'] < ALL (SELECT [x] FROM z)
+----
+true	true
+
+# the correlated form
+query III
+SELECT i, TIMETZ '07:00:00+00' > ANY (SELECT x FROM z WHERE o.i > 0), TIMETZ '07:00:00+00' < ALL (SELECT x FROM z WHERE o.i > 1) FROM range(3) o(i) ORDER BY i
+----
+0	false	true
+1	true	true
+2	true	false
