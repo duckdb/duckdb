@@ -1,0 +1,88 @@
+diff --git a/src/avro_common.cpp b/src/avro_common.cpp
+index eeb1c7a..99e93e7 100644
+--- a/src/avro_common.cpp
++++ b/src/avro_common.cpp
+@@ -23,20 +23,20 @@ cxx::LogicalType CreateNullType(cxx::Context &context) {
+ }
+ 
+ AvroFileBuffer AvroFileBuffer::Read(const cxx::Context &context, const std::string &path) {
+-	return Read(context, path, context.GetFileSystem().CreateOpenOptions());
++	return Read(context, path, cxx::FileMetadata::Create());
+ }
+ 
+ AvroFileBuffer AvroFileBuffer::Read(const cxx::Context &context, const std::string &path,
+-                                    cxx::FileOpenOptions options) {
++                                    const cxx::FileMetadata &metadata) {
+ 	auto fs = context.GetFileSystem();
+-	options.SetFlag(cxx::FileFlags::READ).SetFlag(cxx::FileFlags::EXTERNAL_FILE_CACHE);
+-	auto handle = fs.OpenFile(path, options);
++	auto handle = fs.OpenFile(path, {cxx::FileFlags::READ, cxx::FileFlags::EXTERNAL_FILE_CACHE}, metadata.AsView());
+ 
+ 	AvroFileBuffer result;
+ 	result.size = handle.Size();
+ 	result.data = std::unique_ptr<char[]>(new char[result.size ? result.size : 1]);
+-	if (result.size) {
+-		handle.ReadAt(result.data.get(), result.size, 0);
++	//! a read at an offset only comes up short at the end of the file
++	if (result.size && handle.ReadAt(result.data.get(), result.size, 0) != result.size) {
++		throw InvalidInputError("Avro file \"" + path + "\" ended before its reported size");
+ 	}
+ 	return result;
+ }
+diff --git a/src/avro_reader.cpp b/src/avro_reader.cpp
+index 9a20d07..ab7f6ec 100644
+--- a/src/avro_reader.cpp
++++ b/src/avro_reader.cpp
+@@ -870,9 +870,9 @@ void AvroScanBind(cxx::TableFunction::BindInput &input) {
+ 	//! the file is a path, or a file struct that also holds the options to open it with - e.g. its size, as globbing a
+ 	//! remote store reported it
+ 	auto file_arg = input.GetConstantArgument(0);
+-	auto open_options = context.GetFileSystem().CreateOpenOptions();
+-	open_options.SetValues(file_arg);
+-	auto file = std::make_unique<AvroFile>(context, cxx::GetFilePath(file_arg), std::move(open_options));
++	auto file_metadata = cxx::FileMetadata::Create();
++	file_metadata.SetValues(file_arg);
++	auto file = std::make_unique<AvroFile>(context, cxx::GetFilePath(file_arg), file_metadata);
+ 
+ 	for (auto &column : file->columns) {
+ 		input.AddResultColumn(column.name, column.type);
+@@ -929,8 +929,8 @@ void AvroScanExec(cxx::TableFunction::ExecInput &input) {
+ 
+ } // namespace
+ 
+-AvroFile::AvroFile(cxx::Context &context, const std::string &path, cxx::FileOpenOptions open_options)
+-    : buffer(AvroFileBuffer::Read(context, path, std::move(open_options))) {
++AvroFile::AvroFile(cxx::Context &context, const std::string &path, const cxx::FileMetadata &file_metadata)
++    : buffer(AvroFileBuffer::Read(context, path, file_metadata)) {
+ 	avro_file_reader_t file_reader;
+ 	if (avro_file_reader_memory(buffer.data.get(), static_cast<int64_t>(buffer.size), &file_reader)) {
+ 		throw AvroError();
+diff --git a/src/include/avro_common.hpp b/src/include/avro_common.hpp
+index 5c74c55..97ba325 100644
+--- a/src/include/avro_common.hpp
++++ b/src/include/avro_common.hpp
+@@ -75,8 +75,9 @@ struct AvroFileBuffer {
+ 	idx_t size = 0;
+ 
+ 	static AvroFileBuffer Read(const cxx::Context &context, const std::string &path);
+-	//! Reads the file with the given open options, e.g. the ones the multi-file reader knows the file by
+-	static AvroFileBuffer Read(const cxx::Context &context, const std::string &path, cxx::FileOpenOptions options);
++	//! Reads the file along with what is known about it, e.g. what the multi-file reader knows the file by
++	static AvroFileBuffer Read(const cxx::Context &context, const std::string &path,
++	                           const cxx::FileMetadata &metadata);
+ };
+ 
+ } // namespace avro
+diff --git a/src/include/avro_reader.hpp b/src/include/avro_reader.hpp
+index 9058bfd..b0042bc 100644
+--- a/src/include/avro_reader.hpp
++++ b/src/include/avro_reader.hpp
+@@ -32,7 +32,7 @@ struct ValueInterfaceDeleter {
+ //! An Avro object container file, read into memory
+ class AvroFile {
+ public:
+-	AvroFile(cxx::Context &context, const std::string &path, cxx::FileOpenOptions open_options);
++	AvroFile(cxx::Context &context, const std::string &path, const cxx::FileMetadata &file_metadata);
+ 
+ public:
+ 	idx_t NumBlocks() const {

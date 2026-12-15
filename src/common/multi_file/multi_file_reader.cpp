@@ -4,6 +4,7 @@
 #include "duckdb/storage/statistics/numeric_stats.hpp"
 #include "duckdb/storage/statistics/struct_stats.hpp"
 #include "duckdb/storage/statistics/list_stats.hpp"
+#include "duckdb/storage/statistics/array_stats.hpp"
 
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/hive_partitioning.hpp"
@@ -1512,8 +1513,8 @@ void MultiFileOptions::SetColumnStatistics(Context &context, const Identifier &k
 }
 
 // A key of the column_statistics option names a column of the scan - the way RETURN_STATS names what it wrote: every
-// component of the path quoted, "s"."x" for field x of struct column s, "l"."element" for the elements of list column
-// l, "m"."key" / "m"."value" for a map. A key without quotes is a plain top-level column name.
+// component of the path quoted, "s"."x" for field x of struct column s, "l"."element" for the elements of list or
+// array column l, "m"."key" / "m"."value" for a map. A key without quotes is a plain top-level column name.
 static vector<string> ParseColumnStatisticsKey(const string &key) {
 	vector<string> path;
 	if (key.find('"') == string::npos) {
@@ -1628,9 +1629,13 @@ static optional_ptr<BaseStatistics> DescendColumnStatistics(BaseStatistics &stat
 		return nullptr;
 	}
 	case LogicalTypeId::LIST:
-	case LogicalTypeId::ARRAY:
 		if (component == "element") {
 			return DescendColumnStatistics(ListStats::GetChildStats(stats), path, depth + 1);
+		}
+		return nullptr;
+	case LogicalTypeId::ARRAY:
+		if (component == "element") {
+			return DescendColumnStatistics(ArrayStats::GetChildStats(stats), path, depth + 1);
 		}
 		return nullptr;
 	case LogicalTypeId::MAP: {

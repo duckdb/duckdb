@@ -287,6 +287,16 @@ unique_ptr<TableFilter> TableFilterSet::TableFilterIteratorEntry::TakeFilter() {
 bool TableFilterSet::HasFilters() const {
 	return !filters.empty();
 }
+
+bool TableFilterSet::CanReorder() const {
+	for (const auto &filter : filters) {
+		if (!filter->Cast<ExpressionFilter>().CanReorder()) {
+			return false;
+		}
+	}
+	return true;
+}
+
 idx_t TableFilterSet::ColumnFilterCount() const {
 	return column_filter_count;
 }
@@ -795,16 +805,20 @@ void DynamicTableFilterSet::ClearFilters(const PhysicalOperator &op) {
 void DynamicTableFilterSet::PushFilter(const PhysicalOperator &op, ProjectionIndex column_index,
                                        unique_ptr<TableFilter> filter) {
 	lock_guard<mutex> l(lock);
+	GetOrCreateFilters(op).PushFilter(column_index, std::move(filter));
+}
+
+void DynamicTableFilterSet::PushFilter(const PhysicalOperator &op, unique_ptr<TableFilter> filter) {
+	lock_guard<mutex> l(lock);
+	GetOrCreateFilters(op).PushFilter(std::move(filter));
+}
+
+TableFilterSet &DynamicTableFilterSet::GetOrCreateFilters(const PhysicalOperator &op) {
 	auto entry = filters.find(op);
-	optional_ptr<TableFilterSet> filter_ptr;
 	if (entry == filters.end()) {
-		auto filter_set = make_uniq<TableFilterSet>();
-		filter_ptr = filter_set.get();
-		filters[op] = std::move(filter_set);
-	} else {
-		filter_ptr = entry->second.get();
+		entry = filters.emplace(op, make_uniq<TableFilterSet>()).first;
 	}
-	filter_ptr->PushFilter(column_index, std::move(filter));
+	return *entry->second;
 }
 
 bool DynamicTableFilterSet::HasFilters() const {
@@ -852,6 +866,9 @@ DynamicTableFilterSet::GetFinalTableFilters(const PhysicalTableScan &scan,
 		for (auto &filter_entry : entry.second->ColumnFilters()) {
 			PushDynamicFilter(*result, filter_entry.GetIndex(),
 			                  filter_entry.Filter().Cast<ExpressionFilter>().expr->Copy());
+		}
+		for (auto filter : entry.second->GetMultiColumnFilters()) {
+			result->PushFilter(filter->Cast<ExpressionFilter>().Copy());
 		}
 	}
 	for (auto &group : disjunctions) {

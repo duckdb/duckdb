@@ -44,6 +44,10 @@ vector<LogicalType> FileCompressionFunction::StreamArguments() {
 	return {LogicalType::BLOB, LogicalType::BOOLEAN, LogicalType::BOOLEAN, LogicalType::UBIGINT};
 }
 
+vector<LogicalType> FileCompressionFunction::SizedDecompressArguments() {
+	return {LogicalType::BLOB, LogicalType::UBIGINT};
+}
+
 vector<LogicalType> FileCompressionFunction::FramesArguments() {
 	return {LogicalType::BLOB, LogicalType::BOOLEAN};
 }
@@ -100,13 +104,19 @@ void ScanCodecFunctions(ClientContext &context, F &&callback) {
 	});
 }
 
-//! The function of a codec that takes the given arguments
+bool IsCompressFunction(const ScalarFunction &function) {
+	auto compress = function.GetProperties().GetProperty(FileCompressionFunction::COMPRESS_PROPERTY);
+	return compress && compress->type() == LogicalType::BOOLEAN && !compress->IsNull() && BooleanValue::Get(*compress);
+}
+
+//! The (de)compress function of a codec that takes the given arguments
 shared_ptr<const ScalarFunction> FindCodecFunction(ClientContext &context, const string &codec,
-                                                   const vector<LogicalType> &arguments) {
+                                                   const vector<LogicalType> &arguments, bool compress = false) {
 	auto lower_codec = StringUtil::Lower(codec);
 	shared_ptr<const ScalarFunction> result;
 	ScanCodecFunctions(context, [&](const auto &function) {
-		if (!result && TakesArguments(*function, arguments) && GetCodecName(*function) == lower_codec) {
+		if (!result && TakesArguments(*function, arguments) && GetCodecName(*function) == lower_codec &&
+		    IsCompressFunction(*function) == compress) {
 			result = function;
 		}
 	});
@@ -143,6 +153,7 @@ string DetectCodec(ClientContext &context, const string &path) {
 struct FileCompressionFunctionInfo : public ScalarFunctionInfo {
 	create_file_decoder_t create_decoder = nullptr;
 	create_file_frame_scanner_t create_frame_scanner = nullptr;
+	file_decompress_sized_t decompress_sized = nullptr;
 	file_compress_t compress = nullptr;
 	int32_t default_level = 0;
 };
@@ -337,6 +348,55 @@ void ScanFrames(DataChunk &args, ExpressionState &state, Vector &result) {
 	}
 }
 
+//! Decompress a complete stream into exactly out_size bytes through the streaming decoder
+void DecompressSizedWithDecoder(create_file_decoder_t create_decoder, const_data_ptr_t in, idx_t in_size,
+                                data_ptr_t out, idx_t out_size) {
+	auto decoder = create_decoder();
+	const_data_ptr_t in_end = in + in_size;
+	auto written = DecodeAvailable(*decoder, in, in_end, out, out_size);
+	if (written == out_size) {
+		// the stream must not decompress to more
+		data_t extra;
+		written += DecodeAvailable(*decoder, in, in_end, &extra, 1);
+	}
+	if (written != out_size) {
+		throw InvalidInputException("Failed to decompress: the stream does not decompress to %llu bytes", out_size);
+	}
+	if (in != in_end) {
+		throw InvalidInputException("Failed to decompress: the decoder made no progress");
+	}
+	decoder->Finish();
+}
+
+void DecompressSized(DataChunk &args, ExpressionState &state, Vector &result) {
+	auto &info = GetInfo(state);
+	auto inputs = args.data[0].Values<string_t>();
+	auto size_values = args.data[1].Values<uint64_t>();
+	auto writer = FlatVector::Writer<string_t>(result, args.size());
+	for (auto entry : inputs) {
+		auto size_entry = size_values[entry.GetIndex()];
+		if (!entry.IsValid() || !size_entry.IsValid()) {
+			writer.WriteNull();
+			continue;
+		}
+		auto input = entry.GetValue();
+		const idx_t size = size_entry.GetValue();
+		if (size > string_t::MAX_STRING_SIZE) {
+			throw InvalidInputException(
+			    "Failed to decompress: the decompressed size %llu exceeds the maximum BLOB size", size);
+		}
+		auto &output = writer.WriteEmptyString(size);
+		auto in = const_data_ptr_cast(input.GetData());
+		auto out = data_ptr_cast(output.GetDataWriteable());
+		if (info.decompress_sized) {
+			info.decompress_sized(in, input.GetSize(), out, size);
+		} else {
+			DecompressSizedWithDecoder(info.create_decoder, in, input.GetSize(), out, size);
+		}
+		output.Finalize();
+	}
+}
+
 void CompressAll(DataChunk &args, ExpressionState &state, Vector &result) {
 	auto &info = GetInfo(state);
 	auto inputs = args.data[0].Values<string_t>();
@@ -365,6 +425,20 @@ void CompressAll(DataChunk &args, ExpressionState &state, Vector &result) {
 	}
 }
 
+//! The C++ codec of a function that FileCompressionCodecFunctions created with the given callback, nullptr otherwise
+optional_ptr<const FileCompressionFunctionInfo>
+GetCodecInfo(const ScalarFunction &function, void (*callback)(DataChunk &, ExpressionState &, Vector &)) {
+	if (!function.HasExtraFunctionInfo()) {
+		return nullptr;
+	}
+	auto function_callback = function.GetFunctionCallback();
+	auto target = function_callback.target<void (*)(DataChunk &, ExpressionState &, Vector &)>();
+	if (!target || *target != callback) {
+		return nullptr;
+	}
+	return &function.GetExtraFunctionInfo().Cast<FileCompressionFunctionInfo>();
+}
+
 } // namespace
 
 FileDecoder::~FileDecoder() {
@@ -374,10 +448,11 @@ FileFrameScanner::~FileFrameScanner() {
 }
 
 vector<ScalarFunctionSet> FileCompressionCodecFunctions::CreateFunctions() const {
-	D_ASSERT(!name.empty() && create_decoder);
+	D_ASSERT(!name.empty() && (create_decoder || decompress_sized));
 	auto info = make_shared_ptr<FileCompressionFunctionInfo>();
 	info->create_decoder = create_decoder;
 	info->create_frame_scanner = create_frame_scanner;
+	info->decompress_sized = decompress_sized;
 	info->compress = compress;
 	info->default_level = default_level;
 
@@ -404,8 +479,19 @@ vector<ScalarFunctionSet> FileCompressionCodecFunctions::CreateFunctions() const
 	decompress_stream.SetVolatile();
 	decompress_stream.SetRequiresOrderedExecution(true);
 
+	ScalarFunction decompress_sized_function(decompress_name, FileCompressionFunction::SizedDecompressArguments(),
+	                                         LogicalType::BLOB, DecompressSized);
+	decompress_sized_function.GetSignature().GetParameter(0).SetName(Identifier("data"));
+	decompress_sized_function.GetSignature().GetParameter(1).SetName(Identifier("decompressed_size"));
+
+	vector<ScalarFunction> decompress_functions;
+	if (create_decoder) {
+		decompress_functions.push_back(std::move(decompress_all));
+		decompress_functions.push_back(std::move(decompress_stream));
+	}
+	decompress_functions.push_back(std::move(decompress_sized_function));
 	ScalarFunctionSet decompress(decompress_name);
-	for (auto function : {decompress_all, decompress_stream}) {
+	for (auto &function : decompress_functions) {
 		function.SetFallible();
 		function.SetExtraFunctionInfo(info);
 		function.GetProperties().SetProperty(FileCompressionFunction::CODEC_PROPERTY, codec_name);
@@ -433,16 +519,22 @@ vector<ScalarFunctionSet> FileCompressionCodecFunctions::CreateFunctions() const
 	if (compress) {
 		const Identifier compress_name(FileCompressionFunction::CompressName(name));
 		ScalarFunctionSet compress_set(compress_name);
-		ScalarFunction compress_default(compress_name, {LogicalType::BLOB}, LogicalType::BLOB, CompressAll);
-		compress_default.GetSignature().GetParameter(0).SetName(Identifier("data"));
-		ScalarFunction compress_level(compress_name, {LogicalType::BLOB, LogicalType::INTEGER}, LogicalType::BLOB,
-		                              CompressAll);
-		compress_level.GetSignature().GetParameter(0).SetName(Identifier("data"));
-		compress_level.GetSignature().GetParameter(1).SetName(Identifier("level"));
-		for (auto function : {compress_default, compress_level}) {
+		vector<ScalarFunction> compress_functions;
+		compress_functions.emplace_back(compress_name, vector<LogicalType> {LogicalType::BLOB}, LogicalType::BLOB,
+		                                CompressAll);
+		compress_functions.back().GetSignature().GetParameter(0).SetName(Identifier("data"));
+		if (compress_has_level) {
+			compress_functions.emplace_back(compress_name,
+			                                vector<LogicalType> {LogicalType::BLOB, LogicalType::INTEGER},
+			                                LogicalType::BLOB, CompressAll);
+			compress_functions.back().GetSignature().GetParameter(0).SetName(Identifier("data"));
+			compress_functions.back().GetSignature().GetParameter(1).SetName(Identifier("level"));
+		}
+		for (auto &function : compress_functions) {
 			function.SetFallible();
 			function.SetExtraFunctionInfo(info);
 			function.GetProperties().SetProperty(FileCompressionFunction::CODEC_PROPERTY, codec_name);
+			function.GetProperties().SetProperty(FileCompressionFunction::COMPRESS_PROPERTY, Value::BOOLEAN(true));
 			compress_set.AddFunction(std::move(function));
 		}
 		result.push_back(std::move(compress_set));
@@ -473,6 +565,20 @@ shared_ptr<const ScalarFunction> FileCompressionFunction::GetStreamDecompress(Cl
 
 shared_ptr<const ScalarFunction> FileCompressionFunction::GetFrames(ClientContext &context, const string &codec) {
 	return FindCodecFunction(context, codec, FramesArguments());
+}
+
+shared_ptr<const ScalarFunction> FileCompressionFunction::GetSizedDecompress(ClientContext &context,
+                                                                             const string &codec) {
+	return FindCodecFunction(context, codec, SizedDecompressArguments());
+}
+
+shared_ptr<const ScalarFunction> FileCompressionFunction::GetCompress(ClientContext &context, const string &codec,
+                                                                      bool with_level) {
+	vector<LogicalType> arguments {LogicalType::BLOB};
+	if (with_level) {
+		arguments.push_back(LogicalType::INTEGER);
+	}
+	return FindCodecFunction(context, codec, arguments, true);
 }
 
 namespace {
@@ -557,6 +663,107 @@ idx_t FileDecompressionExecutor::Decode(const_data_ptr_t &in, const_data_ptr_t i
 	memcpy(out, decompressed_data.GetData(), decompressed_data.GetSize());
 	in += consumed_size;
 	return decompressed_data.GetSize();
+}
+
+BlockDecompressionExecutor::BlockDecompressionExecutor(ClientContext &context, const ScalarFunction &function) {
+	const auto arguments = FileCompressionFunction::SizedDecompressArguments();
+	expression = BindCodecFunction(context, function, arguments, LogicalType::BLOB);
+	auto info = GetCodecInfo(function, DecompressSized);
+	if (info) {
+		decompress_sized = info->decompress_sized;
+		create_decoder = info->create_decoder;
+		return;
+	}
+	executor = make_uniq<ExpressionExecutor>(context, *expression);
+	input.Initialize(context, arguments, 1);
+	output.Initialize(context, {LogicalType::BLOB}, 1);
+}
+
+BlockDecompressionExecutor::~BlockDecompressionExecutor() {
+}
+
+void BlockDecompressionExecutor::Decompress(const_data_ptr_t in, idx_t in_size, data_ptr_t out, idx_t out_size) {
+	if (decompress_sized) {
+		decompress_sized(in, in_size, out, out_size);
+		return;
+	}
+	if (create_decoder) {
+		DecompressSizedWithDecoder(create_decoder, in, in_size, out, out_size);
+		return;
+	}
+	input.Reset();
+	FlatVector::Writer<string_t>(input.data[0], 1)
+	    .WriteStringRef(string_t(const_char_ptr_cast(in), UnsafeNumericCast<uint32_t>(in_size)));
+	FlatVector::Writer<uint64_t>(input.data[1], 1).WriteValue(out_size);
+	input.CheckCardinality(1);
+	output.Reset();
+	executor->ExecuteExpression(input, output.data[0]);
+	auto values = output.data[0].Values<string_t>();
+	auto entry = values[0];
+	if (!entry.IsValid()) {
+		throw InvalidInputException("The decompress function returned NULL");
+	}
+	auto decompressed = entry.GetValue();
+	if (decompressed.GetSize() != out_size) {
+		throw InvalidInputException("The decompress function returned %llu bytes instead of %llu",
+		                            decompressed.GetSize(), out_size);
+	}
+	memcpy(out, decompressed.GetData(), out_size);
+}
+
+BlockCompressionExecutor::BlockCompressionExecutor(ClientContext &context, const ScalarFunction &function,
+                                                   optional<int32_t> level_p) {
+	vector<LogicalType> arguments {LogicalType::BLOB};
+	if (level_p) {
+		arguments.push_back(LogicalType::INTEGER);
+		has_level = true;
+		level = *level_p;
+	}
+	expression = BindCodecFunction(context, function, arguments, LogicalType::BLOB);
+	auto info = GetCodecInfo(function, CompressAll);
+	if (info && info->compress) {
+		compress = info->compress;
+		if (!has_level) {
+			level = info->default_level;
+		}
+		return;
+	}
+	executor = make_uniq<ExpressionExecutor>(context, *expression);
+	input.Initialize(context, arguments, 1);
+	output.Initialize(context, {LogicalType::BLOB}, 1);
+}
+
+BlockCompressionExecutor::~BlockCompressionExecutor() {
+}
+
+void BlockCompressionExecutor::Release() {
+	string().swap(compressed);
+	if (executor) {
+		output.Reset();
+	}
+}
+
+string_t BlockCompressionExecutor::Compress(const_data_ptr_t in, idx_t in_size) {
+	if (compress) {
+		compressed.clear();
+		compress(in, in_size, level, compressed);
+		return string_t(compressed.data(), NumericCast<uint32_t>(compressed.size()));
+	}
+	input.Reset();
+	FlatVector::Writer<string_t>(input.data[0], 1)
+	    .WriteStringRef(string_t(const_char_ptr_cast(in), UnsafeNumericCast<uint32_t>(in_size)));
+	if (has_level) {
+		FlatVector::Writer<int32_t>(input.data[1], 1).WriteValue(level);
+	}
+	input.CheckCardinality(1);
+	output.Reset();
+	executor->ExecuteExpression(input, output.data[0]);
+	auto values = output.data[0].Values<string_t>();
+	auto entry = values[0];
+	if (!entry.IsValid()) {
+		throw InvalidInputException("The compress function returned NULL");
+	}
+	return entry.GetValue();
 }
 
 FileFrameScanExecutor::FileFrameScanExecutor(ClientContext &context, const ScalarFunction &function) {
