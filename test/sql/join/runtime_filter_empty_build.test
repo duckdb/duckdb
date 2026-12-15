@@ -295,6 +295,26 @@ JOIN (SELECT k FROM rf_int_dim WHERE k % 2 = 1 AND cls = 'W') p
 ----
 0
 
+# IS NOT DISTINCT FROM against an all-NULL build does not publish false when both keys are nullable.
+statement ok
+CREATE TABLE rf_nullable_probe(k INTEGER, payload INTEGER);
+
+statement ok
+INSERT INTO rf_nullable_probe VALUES (NULL, 1), (NULL, 2), (42, 3);
+
+statement ok
+CREATE TABLE rf_nullable_build(k INTEGER, cls VARCHAR);
+
+statement ok
+INSERT INTO rf_nullable_build VALUES (42, 'N'), (NULL, 'W'), (NULL, 'W');
+
+query II
+SELECT count(*), count(p.payload)
+FROM rf_nullable_probe p
+RIGHT JOIN (SELECT k FROM rf_nullable_build WHERE cls = 'W') b ON p.k IS NOT DISTINCT FROM b.k;
+----
+4	4
+
 # RIGHT_ANTI all-NULL build publishes false while preserving unmatched rows.
 query II
 EXPLAIN (ANALYZE, FORMAT JSON)
