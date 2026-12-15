@@ -189,11 +189,10 @@ void GlobalSecretStorage::DropSecretByName(const Identifier &name, OnEntryNotFou
 		return;
 	}
 
-	{
-		lock_guard<mutex> secret_guard(secret_lock);
-		secrets.erase(name);
-	}
+	// the secret is forgotten only once its file is gone, so a failed removal keeps both
 	RemoveSecret(name.GetIdentifierName(), on_entry_not_found);
+	lock_guard<mutex> secret_guard(secret_lock);
+	secrets.erase(name);
 }
 
 SecretMatch GlobalSecretStorage::LookupSecret(const string &path, const string &type,
@@ -520,26 +519,31 @@ void LocalFileSecretStorage::WriteSecret(const BaseSecret &secret, OnCreateConfl
 
 void LocalFileSecretStorage::RemoveSecret(const string &secret, OnEntryNotFound on_entry_not_found) {
 	auto &fs = FileSystem::GetLocal(db);
-	string file = files->Get(Identifier(secret));
+	Identifier secret_name(secret);
+	string file = files->Get(secret_name);
 	if (file.empty()) {
 		file = fs.JoinPath(secret_path, SecretFileName(secret));
-	}
-	files->Remove(Identifier(secret));
-	{
-		lock_guard<mutex> guard(load_lock);
-		persistent_secrets.erase(Identifier(secret));
 	}
 	try {
 		fs.RemoveFile(file);
 	} catch (std::exception &ex) {
 		ErrorData error(ex);
-		if (error.Type() == ExceptionType::IO || error.Type() == ExceptionType::FILE_NOT_FOUND) {
-			throw IOException("Failed to remove secret file '%s', the file may have been removed by another duckdb "
-			                  "instance. (original error: '%s')",
-			                  file, error.RawMessage());
+		if (error.Type() != ExceptionType::IO && error.Type() != ExceptionType::FILE_NOT_FOUND) {
+			throw;
 		}
-		throw;
+		// a file that is gone already, e.g. removed by another duckdb instance, leaves nothing to remove
+		bool file_exists = true;
+		try {
+			file_exists = fs.FileExists(file);
+		} catch (...) { // NOLINT
+		}
+		if (file_exists) {
+			throw IOException("Failed to remove secret file '%s'. (original error: '%s')", file, error.RawMessage());
+		}
 	}
+	files->Remove(secret_name);
+	lock_guard<mutex> guard(load_lock);
+	persistent_secrets.erase(secret_name);
 }
 
 //===--------------------------------------------------------------------===//

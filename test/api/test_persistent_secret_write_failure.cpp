@@ -69,6 +69,9 @@ public:
 	}
 
 	void RemoveFile(Context &context, const string &filename) override {
+		if (fail_secret_remove && IsSecretFile(filename) && LocalFileSystem::FileExists(context, filename)) {
+			throw IOException("Could not remove file \"%s\": Permission denied", filename);
+		}
 		if (IsStoredSecretFile(filename)) {
 			stored_secret_files_removed++;
 		}
@@ -195,6 +198,45 @@ TEST_CASE("A persistent secret whose file cannot be synced is not created", "[ap
 	fs.fail_secret_sync = false;
 	REQUIRE(SecretFiles(secret_dir) == vector<string> {"s1.duckdb_secret"});
 	CheckFreshDatabaseReadsToken(secret_dir, "s1", "xyz");
+}
+
+TEST_CASE("A persistent secret whose file cannot be removed is not dropped", "[api][secrets]") {
+	auto observing_fs = make_uniq<SecretFileSystem>();
+	auto &fs = *observing_fs;
+	auto config = ObservedConfig(std::move(observing_fs));
+	DuckDB db(nullptr, config.get());
+	Connection con(db);
+	auto secret_dir = TestCreatePath("persistent_secret_remove_failure");
+	REQUIRE_NO_FAIL(con.Query("SET secret_directory = '" + secret_dir + "'"));
+	REQUIRE_NO_FAIL(con.Query("CREATE PERSISTENT SECRET s1 (TYPE HTTP, BEARER_TOKEN 'abc')"));
+
+	// the drop fails, so the secret stays, both stored and in its file
+	fs.fail_secret_remove = true;
+	auto result = con.Query("DROP PERSISTENT SECRET s1");
+	REQUIRE(result->HasError());
+	REQUIRE(StringUtil::Contains(result->GetError(), "Permission denied"));
+	result = con.Query("SELECT name, secret_string LIKE '%bearer_token=abc%' FROM duckdb_secrets(redact := false)");
+	REQUIRE(result->RowCount() == 1);
+	REQUIRE(CHECK_COLUMN(result, 0, {"s1"}));
+	REQUIRE(CHECK_COLUMN(result, 1, {true}));
+	fs.fail_secret_remove = false;
+	REQUIRE(SecretFiles(secret_dir) == vector<string> {"s1.duckdb_secret"});
+	CheckFreshDatabaseReadsToken(secret_dir, "s1", "abc");
+
+	// once the file can be removed, a retry drops the secret
+	REQUIRE_NO_FAIL(con.Query("DROP PERSISTENT SECRET s1"));
+	result = con.Query("SELECT count(*) FROM duckdb_secrets()");
+	REQUIRE(CHECK_COLUMN(result, 0, {0}));
+	REQUIRE(SecretFiles(secret_dir).empty());
+
+	// a secret whose file was removed already is dropped
+	REQUIRE_NO_FAIL(con.Query("CREATE PERSISTENT SECRET s2 (TYPE HTTP, BEARER_TOKEN 'abc')"));
+	LocalFileSystem local;
+	local.RemoveFile(TestServicesContext(), local.JoinPath(secret_dir, "s2.duckdb_secret"));
+	REQUIRE_NO_FAIL(con.Query("DROP PERSISTENT SECRET s2"));
+	result = con.Query("SELECT count(*) FROM duckdb_secrets()");
+	REQUIRE(CHECK_COLUMN(result, 0, {0}));
+	REQUIRE_FAIL(con.Query("DROP PERSISTENT SECRET s2"));
 }
 
 TEST_CASE("A replacement renames the new file over the old one and removes no file", "[api][secrets]") {
