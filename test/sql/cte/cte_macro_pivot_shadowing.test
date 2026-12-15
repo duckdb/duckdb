@@ -1,0 +1,17 @@
+# name: test/sql/cte/cte_macro_pivot_shadowing.test
+# description: Test that an extracted PIVOT keeps the innermost definition of a WITH clause macro
+# group: [cte]
+
+# the default value of an inner macro sees the outer macro of the same name
+query I
+WITH MACRO f() AS 40
+SELECT "41" FROM (WITH MACRO g(x := f() + 1) AS x, MACRO f() AS 0 PIVOT (SELECT g() + f() AS k) ON k);
+----
+1
+
+# PIVOT uses the innermost definition of a macro
+query I
+WITH MACRO f(x) AS 'outer'
+SELECT * FROM (WITH MACRO f(x) AS 'inner' SELECT "inner" FROM (PIVOT (SELECT f(1) AS k) ON k));
+----
+1

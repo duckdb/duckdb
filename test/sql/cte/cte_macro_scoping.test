@@ -100,19 +100,6 @@ SELECT "42" FROM (WITH MACRO local_value(x := outer_value()) AS x PIVOT (SELECT 
 ----
 1
 
-query I
-WITH MACRO f() AS 40
-SELECT "41" FROM (WITH MACRO g(x := f() + 1) AS x, MACRO f() AS 0 PIVOT (SELECT g() + f() AS k) ON k);
-----
-1
-
-# PIVOT uses the innermost definition of a macro
-query I
-WITH MACRO f(x) AS 'outer'
-SELECT * FROM (WITH MACRO f(x) AS 'inner' SELECT "inner" FROM (PIVOT (SELECT f(1) AS k) ON k));
-----
-1
-
 # a parenthesized query keeps its own WITH clause, whose definitions shadow the outer ones
 query I
 WITH MACRO f() AS 1 (WITH MACRO f() AS 2 SELECT f() AS inner_wins);
