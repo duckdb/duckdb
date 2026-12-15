@@ -4,6 +4,7 @@
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
+#include "duckdb/optimizer/expression_heuristics.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/parallel/async_result.hpp"
 #include "duckdb/logging/logger.hpp"
@@ -126,6 +127,30 @@ ScanFilterPruningState::ScanFilterPruningState(const ExpressionFilter &filter, c
 	}
 }
 
+static vector<bool> GetRowFilterPredecessors(const TableFilterSet &filters, const PreparedScanFilters &prepared,
+                                             vector<bool> referenced) {
+	// Moving the row predicate can save work only if its inputs are covered and there is another column to filter.
+	if (prepared.row_inputs.empty() || prepared.row_inputs.size() >= filters.ColumnFilterCount()) {
+		return {};
+	}
+	for (auto input : prepared.row_inputs) {
+		if (!filters.HasFilter(input)) {
+			return {};
+		}
+	}
+	if (!filters.CanReorder()) {
+		return {};
+	}
+	// A ready expression can still be expensive to evaluate. Keep cheaper column filters ahead of it.
+	const auto row_cost = ExpressionHeuristics::Cost(*prepared.row_expression);
+	for (auto &column : filters.ColumnFilters()) {
+		if (!referenced[column.GetIndex()] && ExpressionHeuristics::Cost(column.Filter()) < row_cost) {
+			referenced[column.GetIndex()] = true;
+		}
+	}
+	return referenced;
+}
+
 TableScanInput::TableScanInput(vector<StorageIndex> column_ids_p, optional_ptr<TableFilterSet> filters_p)
     : column_ids(std::move(column_ids_p)), filters(filters_p) {
 	if (!filters || !filters->HasMultiColumnFilters()) {
@@ -164,7 +189,7 @@ TableScanInput::TableScanInput(vector<StorageIndex> column_ids_p, optional_ptr<T
 	if (!row_filters.empty()) {
 		result->row_expression =
 		    BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_AND, std::move(row_filters));
-		unsafe_vector<bool> referenced(column_ids.size(), false);
+		vector<bool> referenced(column_ids.size(), false);
 		ExpressionIterator::VisitExpression<BoundReferenceExpression>(
 		    *result->row_expression, [&](const BoundReferenceExpression &ref) { referenced[ref.Index()] = true; });
 		for (auto i : ProjectionIndex::GetIndexes(column_ids.size())) {
@@ -172,6 +197,7 @@ TableScanInput::TableScanInput(vector<StorageIndex> column_ids_p, optional_ptr<T
 				result->row_inputs.push_back(i);
 			}
 		}
+		result->row_filter_predecessors = GetRowFilterPredecessors(*filters, *result, std::move(referenced));
 	}
 	prepared_filters = std::move(result);
 }
@@ -232,6 +258,30 @@ bool ScanFilterInfo::HasMultiColumnRowFilters() const {
 void ScanFilterInfo::ReleaseInputs() {
 	row_executor.reset();
 	predicate_input.Destroy();
+}
+
+idx_t ScanFilterInfo::RowFilterPosition(const vector<idx_t> &column_order) const {
+	const auto &predecessors = prepared_filters->row_filter_predecessors;
+	if (predecessors.empty()) {
+		return column_order.size();
+	}
+	if (always_true_filters) {
+		// A column filter proved true by the zone map leaves its column unread.
+		for (auto input : prepared_filters->row_inputs) {
+			if (!column_has_filter[input]) {
+				return column_order.size();
+			}
+		}
+	}
+	idx_t position = column_order.size();
+	while (position > 0) {
+		const auto &filter = filter_list[column_order[position - 1]];
+		if (predecessors[filter.scan_column_index] && !filter.IsAlwaysTrue()) {
+			break;
+		}
+		position--;
+	}
+	return position;
 }
 
 idx_t ScanFilterInfo::SelectFromColumns(DataChunk &result, idx_t input_count, SelectionVector &rows, idx_t count) {
@@ -689,11 +739,28 @@ idx_t CollectionScanState::RemainingAssignmentRows() const {
 	return current_row < max_row_group_row ? max_row_group_row - current_row : 0;
 }
 
-void CollectionScanState::ProcessPreparedScan(DuckTransaction &transaction, DataChunk &result) {
+ProjectedScanColumns::ProjectedScanColumns(ClientContext &context, const vector<LogicalType> &types,
+                                           const vector<idx_t> &column_ids_p)
+    : column_ids(column_ids_p), returned(types.size(), false) {
+	scratch.Initialize(context, types);
+	for (auto i : column_ids) {
+		returned[i] = true;
+	}
+	// VerifyScannedValues inspects ENUMs, including those inside nested types, on surviving rows in scan order.
+	for (const auto &type : types) {
+		if (type.id() == LogicalTypeId::ENUM || type.IsNested()) {
+			needs_full_validation = true;
+			break;
+		}
+	}
+}
+
+void CollectionScanState::ProcessPreparedScan(DuckTransaction &transaction, DataChunk &result,
+                                              optional_ptr<ProjectedScanColumns> projection) {
 	D_ASSERT(row_group);
 	D_ASSERT(prepared_vector.prepare_state == VectorPrepareState::IO_REGISTERED);
 	ScanOptions options {TransactionData(transaction)};
-	pinned_row_group->ProcessPreparedScan(options, *this, result);
+	pinned_row_group->ProcessPreparedScan(options, *this, result, projection);
 }
 
 bool CollectionScanState::RecheckPreparedRowGroup() {

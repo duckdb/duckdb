@@ -29,6 +29,7 @@ class ConflictManager;
 class IndexEntry;
 class IndexBinder;
 class TableIndexList;
+class UnboundIndex;
 class TableIndexWriter;
 struct IndexStorageInfo;
 
@@ -77,6 +78,8 @@ public:
 
 	const TARGET *operator->() const &;
 	const TARGET *operator->() const && = delete;
+	const TARGET &operator*() const &;
+	const TARGET &operator*() const && = delete;
 
 	optional_ptr<const TARGET> FindDelta(IndexDeltaType type) const &;
 	optional_ptr<const TARGET> FindDelta(IndexDeltaType type) const && = delete;
@@ -119,6 +122,10 @@ private:
 struct IndexBuildDeltas {
 	unique_ptr<BoundIndex> added;
 	unique_ptr<BoundIndex> removed;
+	//! The changes of an index type without deltas, in commit order
+	BufferedIndexReplays replays;
+	//! The table columns of the replay chunks
+	vector<StorageIndex> replay_column_ids;
 	//! The number of appended and removed rows
 	idx_t changed_rows = 0;
 };
@@ -130,6 +137,8 @@ public:
 	IndexEntry(unique_ptr<Index> index, idx_t index_oid, ConstraintCheckMode check_mode);
 	//! Creates the entry of an index that is being built, from an empty copy of the template
 	IndexEntry(const BoundIndex &index_template, transaction_t build_commit, transaction_t build_transaction);
+	//! Creates the entry of an index without deltas that is being built: the placeholder buffers its changes
+	IndexEntry(unique_ptr<UnboundIndex> placeholder, transaction_t build_commit, transaction_t build_transaction);
 	//! Append a chunk to the physical index, buffering it while the index is unbound.
 	void Append(DataChunk &chunk, Vector &row_ids);
 	//! Appends a chunk using delete indexes and deltas where required.
@@ -140,8 +149,9 @@ public:
 	//! Appends deleted rows to the bound physical index if it enforces uniqueness.
 	void AppendToDeleteIndexes(DataChunk &chunk, Vector &row_ids);
 	//! Applies a removal or removal rollback to the physical index and its deltas.
+	//! A removal made by a commit passes its commit id.
 	void RemoveFromIndex(DataChunk &chunk, Vector &row_ids, IndexRemovalType removal_type,
-	                     optional_idx active_checkpoint);
+	                     optional_idx active_checkpoint, transaction_t commit_id = 0);
 	//! Returns whether the physical index enforces a unique constraint.
 	bool IsUnique() const;
 	//! Returns whether the constraint enforced by the physical index is only checked when committing.
@@ -197,7 +207,7 @@ public:
 	//! Takes the deltas of a building entry; later commits create new ones
 	IndexBuildDeltas TakeBuildDeltas();
 	//! Merges taken deltas into the built index, checking its constraint
-	static void MergeBuildDeltas(BoundIndex &index, const IndexBuildDeltas &deltas);
+	static void MergeBuildDeltas(BoundIndex &index, IndexBuildDeltas &deltas, const vector<LogicalType> &table_types);
 	//! Installs the built index, making it visible to readers
 	void FinishBuild(unique_ptr<BoundIndex> index, idx_t index_oid, ConstraintCheckMode check_mode);
 	//! Adds only the transaction-local delete index.
@@ -242,6 +252,11 @@ public:
 	bool AddedBefore(VisibilityBound bound) const {
 		return last_commit < bound;
 	}
+	//! Whether the bound sees every commit that removed rows from the index: if not, an index without deltas can
+	//! miss rows the bound still sees. Requires a handle to the entry.
+	bool RemovalsVisibleTo(VisibilityBound bound) const {
+		return last_removal_commit < bound;
+	}
 
 private:
 	template <class>
@@ -253,6 +268,8 @@ private:
 
 	//! Records an error of a building entry, rethrowing errors that invalidate the database
 	void RecordBuildError(std::exception &ex);
+	//! Buffers a change of a building entry whose index type has no deltas
+	void BufferBuildChange(DataChunk &chunk, Vector &row_ids, BufferedIndexReplay replay_type);
 	//! Replace the physical index, this assumes an exclusive lock on the index is being held.
 	void InstallShadowInternal(unique_ptr<BoundIndex> shadow_index);
 
@@ -277,6 +294,8 @@ private:
 	idx_t build_changed_rows = 0;
 	//! The first error a commit hit while writing the deltas of a building entry: fails the build, not the commit
 	ErrorData build_error;
+	//! The latest commit that removed rows from the index (0 if none)
+	transaction_t last_removal_commit = 0;
 };
 
 template <class TARGET>
@@ -304,6 +323,11 @@ const IndexEntry &IndexReadHandle<TARGET>::GetEntry() const {
 template <class TARGET>
 const TARGET *IndexReadHandle<TARGET>::operator->() const & {
 	return std::addressof(GetEntry().owned_index->template Cast<TARGET>());
+}
+
+template <class TARGET>
+const TARGET &IndexReadHandle<TARGET>::operator*() const & {
+	return GetEntry().owned_index->template Cast<TARGET>();
 }
 
 template <class TARGET>
