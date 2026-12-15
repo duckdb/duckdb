@@ -52,11 +52,29 @@ bool CSVCompressedBufferManager::TryPinDecoded(const idx_t buffer_idx, shared_pt
 bool CSVCompressedBufferManager::TryGetBuffer(const idx_t buffer_idx,
                                               optional_ptr<const InterruptState> interrupt_state,
                                               shared_ptr<CSVBufferHandle> &result) {
+	if (!TryDecodeBuffer(buffer_idx, interrupt_state, result, false)) {
+		return false;
+	}
+	if (!result || buffer_idx == 0) {
+		return true;
+	}
+	// the start search of a scanner at the buffer needs the last byte of the buffer before, decoded here if it was not
+	shared_ptr<CSVBufferHandle> before;
+	return TryDecodeBuffer(buffer_idx - 1, interrupt_state, before, true);
+}
+
+bool CSVCompressedBufferManager::TryDecodeBuffer(const idx_t buffer_idx,
+                                                 optional_ptr<const InterruptState> interrupt_state,
+                                                 shared_ptr<CSVBufferHandle> &result, const bool only_end) {
 	shared_ptr<CSVBuffer> buffer;
 	// every thread that decodes into the buffer pins it: once it is decoded, only the handles of its users pin it
 	shared_ptr<CSVBufferHandle> decode_pin;
 	{
 		lock_guard<mutex> guard(main_mutex);
+		if (only_end && buffer_idx < decoded.size() && decoded[buffer_idx]) {
+			// the last byte of a decoded buffer outlives its release
+			return true;
+		}
 		if (NeededAgain(buffer_idx)) {
 			// a scan only needs a buffer until it releases it: another scan of the file started, e.g. a recursive CTE
 			ResetDecoded();
@@ -74,6 +92,9 @@ bool CSVCompressedBufferManager::TryGetBuffer(const idx_t buffer_idx,
 		// threads that need the buffer at the same time decode into the buffer of the first one
 		auto allocated = make_shared_ptr<CSVBuffer>(context, buffer_size, buffer_idx);
 		lock_guard<mutex> guard(main_mutex);
+		if (only_end && buffer_idx < decoded.size() && decoded[buffer_idx]) {
+			return true;
+		}
 		if (TryPinDecoded(buffer_idx, result)) {
 			return true;
 		}
@@ -88,6 +109,8 @@ bool CSVCompressedBufferManager::TryGetBuffer(const idx_t buffer_idx,
 	lock_guard<mutex> guard(main_mutex);
 	if (buffer_idx >= decoded.size() || !decoded[buffer_idx]) {
 		FinishBuffer(buffer_idx, std::move(buffer), size, last_byte);
+	} else if (only_end) {
+		return true;
 	}
 	if (!TryPinDecoded(buffer_idx, result)) {
 		throw InternalException("CSV buffer %llu of \"%s\" was not decoded", buffer_idx, GetFilePath());

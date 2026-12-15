@@ -38,9 +38,12 @@ public:
 
 private:
 	//! Decode a buffer and pin it, parking the calling task if the decode waits for other threads and it has an
-	//! interrupt state. Returns false if it was parked
+	//! interrupt state. Returns false if it was parked. The buffer before it is decoded as well, for its last byte
 	bool TryGetBuffer(const idx_t buffer_idx, optional_ptr<const InterruptState> interrupt_state,
 	                  shared_ptr<CSVBufferHandle> &result);
+	//! The same for the buffer alone, with only_end without pinning a buffer whose last byte is known
+	bool TryDecodeBuffer(const idx_t buffer_idx, optional_ptr<const InterruptState> interrupt_state,
+	                     shared_ptr<CSVBufferHandle> &result, bool only_end);
 	//! Pin a buffer that was decoded, or find it past the end of the file, with the lock held. Returns false if it
 	//! still has to be decoded
 	bool TryPinDecoded(const idx_t buffer_idx, shared_ptr<CSVBufferHandle> &result);

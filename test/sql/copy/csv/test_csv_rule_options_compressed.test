@@ -84,3 +84,33 @@ SELECT count(*), count(*) FILTER (WHERE column0 = 'continued') FROM read_csv('{T
 5732	0
 
 endloop
+
+# BGZF members are decoded out of order, here 16 MiB in which every 1 MiB block starts with the line feed of a row
+statement ok
+COPY (SELECT CASE WHEN i = 0 THEN repeat('x', 16) ELSE lpad((i - 1)::VARCHAR, 15, '0') END AS v FROM range(1048576) t(i)) TO '{TEST_DIR}/rule_comp_bgzf.csv' (FORMAT csv, HEADER false);
+
+statement ok
+COPY (
+	SELECT from_hex('1f8b08040000000000ff060042430200') || from_hex(printf('%02x%02x', (octet_length(member) + 7) % 256, (octet_length(member) + 7) // 256)) || member[11:]
+	FROM (
+		SELECT m, system.compression.gzip_compress(content[m * 65280 + 1:(m + 1) * 65280]) AS member
+		FROM read_blob('{TEST_DIR}/rule_comp_bgzf.csv'), range(258) t(m)
+	)
+	ORDER BY m
+) TO '{TEST_DIR}/rule_comp_bgzf.csv.gz' (FORMAT BLOB, COMPRESSION none);
+
+statement ok
+SET threads=8;
+
+foreach ignore_errors false true
+
+loop i 0 8
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/rule_comp_bgzf.csv.gz', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, new_line=['\n', '\r\n'], buffer_size=1048576, ignore_errors={ignore_errors});
+----
+1048576
+
+endloop
+
+endloop
