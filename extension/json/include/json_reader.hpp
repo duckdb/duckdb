@@ -156,6 +156,11 @@ struct JSONReaderScanState {
 	idx_t read_size;
 	//! Current scan data
 	idx_t scan_count = 0;
+	//! The text size of the values parsed since the last reset
+	idx_t parsed_size = 0;
+	//! A scan returns the values parsed so far once their text exceeds this, so that the allocator does not hold the
+	//! parsed documents of a whole vector of large values
+	static constexpr idx_t MAXIMUM_PARSED_SIZE = 1048576;
 	JSONString units[STANDARD_VECTOR_SIZE];
 	yyjson_val *values[STANDARD_VECTOR_SIZE];
 	optional_ptr<JSONBufferHandle> current_buffer_handle;
