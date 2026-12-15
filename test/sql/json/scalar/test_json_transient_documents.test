@@ -112,3 +112,32 @@ query I
 SELECT count(json_extract(j, '$')) FROM large_documents
 ----
 2048
+
+# JSON values in created JSON are added as text, instead of a parsed copy for every row of the vector
+query I
+SELECT count(to_json(j)) FROM large_documents
+----
+2048
+
+query I
+SELECT count(json_object('a', j)) FROM large_documents
+----
+2048
+
+query I
+SELECT count({'a': j}::JSON) FROM large_documents
+----
+2048
+
+statement ok
+SET memory_limit='1GB'
+
+# and are written the same as before
+query I
+SELECT count(*) FROM documents
+WHERE to_json(j)::VARCHAR <> json(j)::VARCHAR
+   OR json_object('a', j, 'b', [j])::VARCHAR <> '{"a":' || json(j) || ',"b":[' || json(j) || ']}'
+   OR {'a': j, 'b': NULL::JSON}::JSON::VARCHAR <> '{"a":' || json(j) || ',"b":null}'
+   OR json_array(j, 1)->>'$[0].s' <> 'string_' || i || '_padding'
+----
+0
