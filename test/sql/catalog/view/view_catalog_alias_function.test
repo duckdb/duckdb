@@ -57,12 +57,23 @@ CREATE VIEW db1.v_both AS SELECT db1.both() AS w, t.w AS w2 FROM db1.both() t;
 statement ok
 CREATE VIEW db1.v_builtin AS SELECT db1.unnest([1::db1.INTEGER]) AS w;
 
+# a call on a lambda parameter is not a function of the schema with the name of the parameter
+statement ok
+CREATE SCHEMA db1.s;
+
+statement ok
+CREATE MACRO db1.s.lower() AS 'schema';
+
+statement ok
+CREATE VIEW db1.v_lambda AS SELECT list_transform(['A'], lambda s: s.lower()) AS w;
+
 query II
 SELECT view_name, trim(sql, chr(10)) FROM duckdb_views() WHERE database_name='db1' ORDER BY view_name;
 ----
 v_both	CREATE VIEW v_both AS SELECT main."both"() AS w, t.w AS w2 FROM main."both"() AS t;
 v_builtin	CREATE VIEW v_builtin AS SELECT unnest(list_value(CAST(1 AS INTEGER))) AS w;
 v_function	CREATE VIEW v_function AS SELECT main.f() AS w;
+v_lambda	CREATE VIEW v_lambda AS SELECT list_transform(list_value('A'), (lambda s: s.lower())) AS w;
 v_schema	CREATE VIEW s1.v_schema AS SELECT s1.f() AS w;
 v_subquery	CREATE VIEW v_subquery AS SELECT (SELECT main.f() FROM main.tf() WHERE (main.f() = w)) AS w;
 v_table_function	CREATE VIEW v_table_function AS SELECT w FROM main.tf();
@@ -102,6 +113,16 @@ CREATE TEMP MACRO agg(x) AS sum(x) + 100;
 
 statement ok
 CREATE TEMPORARY TYPE ty AS ENUM ('temp');
+
+# a temporary table function is not the scalar function of the catalog that has its name
+statement ok
+CREATE TEMP MACRO temp_tf() AS TABLE SELECT 'temp' AS w;
+
+statement ok
+CREATE MACRO db1.temp_tf() AS 'main';
+
+statement ok
+CREATE VIEW db1.v_temp_table_function AS SELECT w FROM main.temp_tf();
 
 statement ok
 DETACH db1;
@@ -148,3 +169,13 @@ query I
 SELECT * FROM db2.v_builtin;
 ----
 1
+
+query I
+SELECT * FROM db2.v_lambda;
+----
+[a]
+
+query I
+SELECT * FROM db2.v_temp_table_function;
+----
+temp

@@ -370,7 +370,6 @@ void Binder::BindView(ClientContext &context, const SelectStatement &stmt, const
 	view_binder->entry_retriever.SetSearchPath(std::move(view_search_path));
 
 	auto copy = stmt.Copy();
-	RestoreCatalogName(context, catalog, *copy->Cast<SelectStatement>().node);
 	auto query_node = view_binder->Bind(*copy);
 	if (aliases.size() > query_node.names.size()) {
 		throw BinderException("More VIEW aliases than columns in query result");
@@ -484,40 +483,6 @@ static void QualifyCatalogEntryName(CatalogEntryRetriever &retriever, CatalogTyp
 	if (entry && !entry->internal) {
 		name = entry->ParentSchema().GetQualifiedName(name.Name());
 	}
-}
-
-//! Gives a reference that names only a schema ("main.t") the catalog back when the entry is one of that catalog
-static void RestoreCatalogEntryName(CatalogEntryRetriever &retriever, CatalogType type, QualifiedName &name,
-                                    const Identifier &catalog_name, QueryErrorContext error_context) {
-	if (name.Path().size() != 2) {
-		return;
-	}
-	auto &context = retriever.GetContext();
-	auto &schema = name.Schema();
-	if (schema != catalog_name && DatabaseManager::Get(context).GetDatabase(context, schema)) {
-		// the qualifier also names another database
-		return;
-	}
-	QualifiedName catalog_entry_name(catalog_name, schema, name.Name());
-	EntryLookupInfo lookup(type, catalog_entry_name, error_context);
-	auto entry = retriever.GetEntry(lookup, OnEntryNotFound::RETURN_NULL);
-	if (entry && !entry->internal) {
-		name = std::move(catalog_entry_name);
-	}
-}
-
-void Binder::RestoreCatalogName(ClientContext &context, Catalog &catalog, QueryNode &node) {
-	if (catalog.IsSystemCatalog() || catalog.IsTemporaryCatalog()) {
-		return;
-	}
-	CatalogEntryRetriever retriever(context);
-	auto &catalog_name = catalog.GetName();
-	entry_name_callback_t restore = [&](CatalogType type, QualifiedName &name, QueryErrorContext error_context) {
-		RestoreCatalogEntryName(retriever, type, name, catalog_name, error_context);
-	};
-	EnumerateTableNames(node, restore);
-	// a table function is visited as an expression as well, by now its name has a catalog
-	EnumerateFunctionNames(node, restore);
 }
 
 void Binder::BindCreateViewInfo(Catalog &catalog, CreateViewInfo &base) {

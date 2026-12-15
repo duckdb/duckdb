@@ -821,8 +821,6 @@ private:
 
 	bool DebugAggregateStateExportVerify(BoundSelectNode &statement, unique_ptr<LogicalOperator> &root);
 
-	//! Gives the references of a stored query to entries of its own catalog the name of that catalog back
-	static void RestoreCatalogName(ClientContext &context, Catalog &catalog, QueryNode &node);
 	//! Visits the names of the tables and table functions that a query refers to
 	static void EnumerateTableNames(QueryNode &node, const entry_name_callback_t &callback);
 	static void EnumerateTableNames(ParsedExpression &expr, const entry_name_callback_t &callback);

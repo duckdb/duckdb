@@ -331,7 +331,6 @@ BoundStatement Binder::Bind(BaseTableRef &ref) {
 		// The view may contain CTEs, but maybe only in the cte_map, so we need create CTE nodes for them
 		auto query = view_catalog_entry.GetQuery().Copy();
 		SubqueryRef subquery(unique_ptr_cast<SQLStatement, SelectStatement>(std::move(query)));
-		RestoreCatalogName(context, view_catalog_entry.ParentCatalog(), *subquery.subquery->node);
 
 		subquery.alias = ref.alias;
 		// construct view names by taking the view aliases

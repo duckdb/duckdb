@@ -1,0 +1,59 @@
+# name: test/sql/catalog/view/view_catalog_alias_column_names.test
+# description: Test that the column names of a view do not change with the alias of its database
+# group: [view]
+
+statement ok
+ATTACH '{TEST_DIR}/view_catalog_alias_column_names.db' AS db1 (STORAGE_VERSION 'v1.0.0');
+
+statement ok
+CREATE MACRO db1.f() AS 42;
+
+statement ok
+CREATE TYPE db1.ty AS ENUM ('a');
+
+# a column without an alias has the name of its expression as it is stored
+statement ok
+CREATE VIEW db1.v AS SELECT db1.f(), 'a'::db1.ty;
+
+query I
+SELECT column_name FROM (DESCRIBE db1.v);
+----
+main.f()
+CAST('a' AS main.ty)
+
+# another view and a comment refer to the column by that name
+statement ok
+CREATE VIEW db1.v_dependent AS SELECT "main.f()" AS i FROM db1.v;
+
+statement ok
+COMMENT ON COLUMN db1.v."main.f()" IS 'answer';
+
+statement ok
+DETACH db1;
+
+statement ok
+ATTACH '{TEST_DIR}/view_catalog_alias_column_names.db' AS db2;
+
+query I
+SELECT column_name FROM (DESCRIBE db2.v);
+----
+main.f()
+CAST('a' AS main.ty)
+
+query I
+SELECT i FROM db2.v_dependent;
+----
+42
+
+# the comment is written with the name of its column
+statement ok
+CREATE TABLE db2.t AS SELECT 1 AS i;
+
+statement ok
+CHECKPOINT db2;
+
+query II
+SELECT column_name, comment FROM duckdb_columns() WHERE database_name = 'db2' AND table_name = 'v' ORDER BY column_index;
+----
+main.f()	answer
+CAST('a' AS main.ty)	NULL
