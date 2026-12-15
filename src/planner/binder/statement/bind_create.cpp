@@ -460,6 +460,10 @@ void Binder::EnumerateFunctionNames(QueryNode &node, const entry_name_callback_t
 //! Gives a reference to a catalog that names no schema ("db1.t") the schema it resolves to
 static void QualifyCatalogEntryName(CatalogEntryRetriever &retriever, CatalogType type, QualifiedName &name,
                                     const Identifier &catalog_name, QueryErrorContext error_context) {
+	if (type == CatalogType::TABLE_ENTRY && name.Catalog().empty() && name.Schema() == "recurring") {
+		// the recurring table of a CTE
+		return;
+	}
 	// "db1.t" parses as schema.name
 	bool names_catalog_only = name.Catalog().empty() ? name.Schema() == catalog_name
 	                                                 : name.Catalog() == catalog_name && name.Schema().empty();
