@@ -1,6 +1,7 @@
 #include "duckdb/planner/sql_export/logical_plan_sql_exporter_internal.hpp"
 #include "duckdb/planner/sql_export/bound_expression_sql_exporter_internal.hpp"
 #include "duckdb/function/scalar/compressed_materialization_utils.hpp"
+#include "duckdb/parser/expression/collate_expression.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
@@ -42,6 +43,15 @@ static bool IsLeaf(const ParsedExpression &expression) {
 	return expression.GetExpressionClass() == ExpressionClass::COLUMN_REF ||
 	       (expression.GetExpressionClass() == ExpressionClass::CONSTANT &&
 	        expression.Cast<ConstantExpression>().GetLiteral().IsNull());
+}
+
+//! COLLATE over a leaf states a type and evaluates nothing: an item of this form that no parent reads is dropped
+static bool IsCollatedLeaf(const ParsedExpression &expression) {
+	if (expression.GetExpressionClass() != ExpressionClass::COLLATE) {
+		return false;
+	}
+	auto &child = expression.Cast<CollateExpression>().Child();
+	return IsLeaf(child) || IsCollatedLeaf(child);
 }
 
 static optional_ptr<SelectNode> CompositionScope(QueryNode &query) {
@@ -267,7 +277,8 @@ bool LogicalPlanSQLExportHelpers::ComposeProjection(LogicalProjection &projectio
 		auto binding = child.relation.fields[i].source_binding;
 		auto properties = OutputProperties(*projection.children[0], binding);
 		auto count = uses[binding];
-		if (!IsLeaf(*source->select_list[i])) {
+		auto &item = *source->select_list[i];
+		if (!IsLeaf(item) && (count || !IsCollatedLeaf(item))) {
 			// Aggregate implementations can throw independently of their arguments.
 			if (!count) {
 				return false;
@@ -280,7 +291,7 @@ bool LogicalPlanSQLExportHelpers::ComposeProjection(LogicalProjection &projectio
 			}
 		}
 		retains_aggregate = retains_aggregate || (properties.aggregate && count);
-		old_size += ExpressionSize(*source->select_list[i]);
+		old_size += ExpressionSize(item);
 	}
 	// A global aggregate must still produce one row for empty input.
 	if (HasAggregateStage(*projection.children[0]) && !retains_aggregate) {

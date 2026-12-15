@@ -1247,8 +1247,7 @@ unique_ptr<CatalogEntry> DuckTableEntry::ChangeColumnType(ClientContext &context
 	auto binder = Binder::CreateBinder(context);
 	vector<LogicalIndex> bound_columns;
 	AlterBinder expr_binder(*binder, context, *this, bound_columns, info.target_type);
-	auto expression = info.expression->Copy();
-	auto bound_expression = expr_binder.Bind(expression);
+	auto bound_expression = expr_binder.Bind(*info.expression);
 
 	// Infer the target_type from the USING expression, if not set explicitly.
 	if (info.target_type == LogicalType::UNKNOWN) {
@@ -1399,24 +1398,20 @@ unique_ptr<CatalogEntry> DuckTableEntry::AddForeignKeyConstraint(AlterForeignKey
 
 unique_ptr<CatalogEntry> DuckTableEntry::DropForeignKeyConstraint(AlterForeignKeyInfo &info) {
 	D_ASSERT(info.type == AlterForeignKeyType::AFT_DELETE);
-	auto create_info = make_uniq<CreateTableInfo>(schema, name);
-	create_info->temporary = temporary;
-	create_info->comment = comment;
-	create_info->tags = tags;
-	// preserve stored dependencies without re-binding (WAL replay uses SKIP_BINDING)
-	create_info->dependencies = dependencies;
-
-	create_info->columns = columns.Copy();
-	for (idx_t i = 0; i < constraints.size(); i++) {
-		auto constraint = constraints[i]->Copy();
+	auto create_info = GetInfo();
+	auto &table_constraints = create_info->Cast<CreateTableInfo>().constraints;
+	vector<unique_ptr<Constraint>> remaining_constraints;
+	remaining_constraints.reserve(table_constraints.size());
+	for (auto &constraint : table_constraints) {
 		if (constraint->type == ConstraintType::FOREIGN_KEY) {
-			ForeignKeyConstraint &fk = constraint->Cast<ForeignKeyConstraint>();
+			auto &fk = constraint->Cast<ForeignKeyConstraint>();
 			if (fk.info.type == ForeignKeyType::FK_TYPE_PRIMARY_KEY_TABLE && fk.info.table == info.fk_table) {
 				continue;
 			}
 		}
-		create_info->constraints.push_back(std::move(constraint));
+		remaining_constraints.push_back(std::move(constraint));
 	}
+	table_constraints = std::move(remaining_constraints);
 
 	auto bound_create_info = Binder::BindCreateTableCheckpoint(std::move(create_info), schema);
 	return make_uniq<DuckTableEntry>(catalog, schema, *bound_create_info, storage, triggers);
@@ -1589,6 +1584,10 @@ TableStorageInfo DuckTableEntry::GetStorageInfo(ClientContext &context) {
 
 optional_ptr<CatalogEntry> DuckTableEntry::CreateTrigger(CatalogTransaction transaction, CreateTriggerInfo &info) {
 	LegacyCase::Normalize(catalog, info);
+	if (catalog.GetAttached().HasStorageManager()) {
+		// a catalog API caller does not go through the CREATE binder
+		catalog.GetAttached().GetStorageManager().CheckLimitByIsSupported(info);
+	}
 	auto trigger = make_uniq<TriggerCatalogEntry>(catalog, schema, info);
 	auto entry_name = trigger->name;
 	LogicalDependencyList dependencies = trigger->dependencies;
