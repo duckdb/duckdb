@@ -104,7 +104,8 @@ static bool ShouldBuildBloomFilterInSink(ClientContext &context, const PhysicalC
 	// but projected key hashes are only built during in-memory finalize.
 	const auto &targets = op.filter_pushdown->probe_info;
 	const bool tuple_only = targets.size() == 1 && targets[0].IsTupleOnly();
-	if (tuple_only && !targets[0].composite_filter->UsesJoinHash()) {
+	const auto &composite = targets[0].composite_filter;
+	if (tuple_only && composite && !composite->UsesJoinHash()) {
 		return false;
 	}
 	const auto build_estimate = op.children[1].get().estimated_cardinality;
