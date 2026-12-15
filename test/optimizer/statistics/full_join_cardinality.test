@@ -11,7 +11,10 @@ statement ok
 CREATE TABLE r AS SELECT i % 4 AS k, 2 + i % 4 AS shifted, 10 + i % 4 AS apart FROM range(8) t(i);
 
 statement ok
-ANALYZE;
+ANALYZE l;
+
+statement ok
+ANALYZE r;
 
 # Each left row has two matches.
 query II
