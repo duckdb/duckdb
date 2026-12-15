@@ -1407,6 +1407,9 @@
     "class": "LogicalCreateIndex",
     "base": "LogicalOperator",
     "enum": "LOGICAL_CREATE_INDEX",
+    "includes": [
+      "duckdb/parser/parsed_data/alter_table_info.hpp"
+    ],
     "members": [
       {
         "id": 200,

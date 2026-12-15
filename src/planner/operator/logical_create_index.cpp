@@ -1,10 +1,14 @@
 #include "duckdb/planner/operator/logical_create_index.hpp"
 
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
+#include "duckdb/parser/parsed_data/alter_table_info.hpp"
 #include "duckdb/parser/parsed_data/create_table_info.hpp"
 #include "duckdb/function/function_serialization.hpp"
 
 namespace duckdb {
+
+LogicalCreateIndex::~LogicalCreateIndex() {
+}
 
 LogicalCreateIndex::LogicalCreateIndex(unique_ptr<CreateIndexInfo> info_p, vector<unique_ptr<Expression>> expressions_p,
                                        TableCatalogEntry &table_p, unique_ptr<AlterTableInfo> alter_table_info)

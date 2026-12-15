@@ -21,8 +21,11 @@ class DuckTableEntry;
 class RowGroupCollection;
 class RowVersionManager;
 class DuckTransactionManager;
+class SequenceCatalogEntry;
 class StorageLockKey;
 class StorageCommitState;
+struct SequenceData;
+struct SequenceValue;
 struct UndoBufferProperties;
 struct WrittenRows;
 

@@ -23,7 +23,8 @@ public:
 
 public:
 	LogicalCreateIndex(unique_ptr<CreateIndexInfo> info_p, vector<unique_ptr<Expression>> expressions_p,
-	                   TableCatalogEntry &table_p, unique_ptr<AlterTableInfo> alter_table_info = nullptr);
+	                   TableCatalogEntry &table_p, unique_ptr<AlterTableInfo> alter_table_info);
+	~LogicalCreateIndex() override;
 
 	//! Index creation information.
 	unique_ptr<CreateIndexInfo> info;
