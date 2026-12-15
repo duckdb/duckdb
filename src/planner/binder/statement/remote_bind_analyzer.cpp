@@ -394,6 +394,13 @@ CatalogPushdownResult RemoteBindAnalyzer::RewriteNode(SelectNode &node) {
 	// Merge from_table result with all expressions to determine if the whole node can be pushed
 	CatalogPushdownResult result = std::move(from_result);
 	for (auto &expr : node.select_list) {
+		// Preserve inferred quantified names before folding changes the spelling of their operands.
+		if (!expr->HasAlias()) {
+			auto alias = SelectNode::ProjectionAlias(*expr);
+			if (alias.IsSet()) {
+				expr->SetAlias(std::move(alias));
+			}
+		}
 		result = Merge(std::move(result), Rewrite(expr));
 	}
 	if (node.where_clause) {
@@ -1259,8 +1266,12 @@ ExpressionPushdownResult RemoteBindAnalyzer::RewriteExpression(unique_ptr<Parsed
 	auto result = CatalogPushdownResult::NoCatalogReference();
 	vector<reference<unique_ptr<ParsedExpression>>> foldable_children;
 	bool all_children_foldable = true;
+	// A list quantifier owns a comparison. Only its operands are independently evaluable.
+	const auto child_mode = expr->GetExpressionType() == ExpressionType::LIST_QUANTIFIER
+	                            ? ExpressionFoldingMode::FOLD_CHILDREN_ONLY
+	                            : ExpressionFoldingMode::FOLD_EXPRESSION;
 	ParsedExpressionIterator::EnumerateChildren(*expr, [&](unique_ptr<ParsedExpression> &child) {
-		auto child_state = RewriteExpression(child, ExpressionFoldingMode::FOLD_EXPRESSION);
+		auto child_state = RewriteExpression(child, child_mode);
 		if (child_state.foldability == ExpressionFoldability::FOLDABLE) {
 			// defer - the subtree is folded when it turns out to be a maximal foldable subtree
 			foldable_children.push_back(child);
