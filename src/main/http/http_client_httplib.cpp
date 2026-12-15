@@ -51,22 +51,32 @@ public:
 	}
 	unique_ptr<HTTPResponse> Get(GetRequestInfo &info) override {
 		duckdb_httplib::Headers headers(info.headers.begin(), info.headers.end());
-		if (!info.response_handler && !info.content_handler) {
-			return TransformResult(client->Get(info.path, headers));
-		} else {
-			return TransformResult(client->Get(
-			    info.path, headers,
-			    [&](const duckdb_httplib::Response &response) {
-				    if (!info.response_handler) {
-					    return true;
-				    }
-				    auto http_response = TransformResponse(response);
-				    return info.response_handler(*http_response);
-			    },
-			    [&](const char *data, size_t data_length) {
-				    return info.content_handler(const_data_ptr_cast(data), data_length);
-			    }));
+		bool headers_delivered = false;
+		bool delivery_aborted = false;
+		auto result = client->Get(
+		    info.path, headers,
+		    [&](const duckdb_httplib::Response &response) {
+			    headers_delivered = true;
+			    delivery_aborted = !info.OnResponseHeaders(TransformResponse(response));
+			    return !delivery_aborted;
+		    },
+		    [&](const char *data, size_t data_length) {
+			    delivery_aborted = !info.OnResponseContent(const_data_ptr_cast(data), data_length);
+			    return !delivery_aborted;
+		    });
+		if (result && !headers_delivered) {
+			// httplib skips the response handler for 204, which has no body to deliver.
+			info.OnResponseHeaders(TransformResponse(result.value()));
 		}
+		auto error = result.error();
+		if (delivery_aborted && error == duckdb_httplib::Error::Canceled) {
+			// Only cancellation caused by our delivery stop is not a transport failure.
+			error = duckdb_httplib::Error::Success;
+		}
+		if (error == duckdb_httplib::Error::Success) {
+			return info.FinalizeResponse();
+		}
+		return info.FinalizeResponse({ClassifyRequestError(error), to_string(error)});
 	}
 	unique_ptr<HTTPResponse> Put(PutRequestInfo &info) override {
 		throw NotImplementedException("PUT request not implemented");
@@ -94,7 +104,6 @@ private:
 	unique_ptr<HTTPResponse> TransformResponse(const duckdb_httplib::Response &response) {
 		auto status_code = HTTPUtil::ToStatusCode(response.status);
 		auto result = make_uniq<HTTPResponse>(status_code);
-		result->body = response.body;
 		result->reason = response.reason;
 		for (auto &entry : response.headers) {
 			result->headers.Append(entry.first, entry.second);
@@ -120,17 +129,6 @@ private:
 			return HTTPRequestErrorType::TRANSPORT;
 		default:
 			return HTTPRequestErrorType::UNKNOWN;
-		}
-	}
-
-	unique_ptr<HTTPResponse> TransformResult(const duckdb_httplib::Result &res) {
-		if (res.error() == duckdb_httplib::Error::Success) {
-			auto &response = res.value();
-			return TransformResponse(response);
-		} else {
-			auto result = make_uniq<HTTPResponse>(HTTPStatusCode::INVALID);
-			result->request_error = {ClassifyRequestError(res.error()), to_string(res.error())};
-			return result;
 		}
 	}
 };

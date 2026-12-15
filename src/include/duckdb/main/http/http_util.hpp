@@ -17,6 +17,7 @@
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/common/unordered_map.hpp"
 #include "duckdb/main/http/http_retry_budget.hpp"
+#include <exception>
 #include <functional>
 
 namespace duckdb {
@@ -273,8 +274,10 @@ struct BaseRequest {
 	//! Borrowed operation-local budget; it must outlive all participating requests.
 	optional_ptr<HTTPRetryBudget> retry_budget;
 	//! Optional response callback. The response is borrowed until the callback returns.
+	//! Returning false stops delivery.
 	std::function<bool(const HTTPResponse &response)> response_handler;
 	//! Optional body callback. The bytes are borrowed until the callback returns.
+	//! Returning false stops delivery.
 	std::function<bool(const_data_ptr_t data, idx_t data_length)> content_handler;
 
 	//! Requests will optionally contain their timings
@@ -301,6 +304,13 @@ struct BaseRequest {
 		return reinterpret_cast<const TARGET &>(*this);
 	}
 
+	//! Deliver final response headers before body bytes. Returns false to stop delivery.
+	DUCKDB_API bool OnResponseHeaders(unique_ptr<HTTPResponse> response) noexcept;
+	//! Deliver content chunks, or buffer them if no content callback is set. Returns false to stop delivery.
+	DUCKDB_API bool OnResponseContent(const_data_ptr_t data, idx_t data_length) noexcept;
+	//! Finish after the transport returns, rethrowing any callback exception.
+	DUCKDB_API unique_ptr<HTTPResponse> FinalizeResponse(HTTPRequestError error = {});
+
 	static HTTPHeaders MergeHeaders(const HTTPHeaders &headers, HTTPParams &params) {
 		HTTPHeaders result = headers;
 		for (const auto &header : params.extra_headers) {
@@ -308,6 +318,30 @@ struct BaseRequest {
 		}
 		return result;
 	}
+
+private:
+	friend class HTTPUtil;
+
+	struct ResponseDelivery {
+		bool OnHeaders(unique_ptr<HTTPResponse> response, const string &url,
+		               const std::function<bool(const HTTPResponse &)> &response_handler) noexcept;
+		bool OnContent(const_data_ptr_t data, idx_t data_length,
+		               const std::function<bool(const_data_ptr_t, idx_t)> &content_handler) noexcept;
+		void Reset();
+		unique_ptr<HTTPResponse> Finalize(HTTPRequestError error, const string &url);
+
+		bool CallbackStopped() const {
+			return callback_stopped;
+		}
+
+	private:
+		unique_ptr<HTTPResponse> delivery_response;
+		bool callback_stopped = false;
+		std::exception_ptr callback_exception;
+	};
+
+	//! Per-attempt delivery state, sends on the same request must not overlap.
+	ResponseDelivery response_delivery;
 };
 
 struct GetRequestInfo : public BaseRequest {
@@ -400,6 +434,9 @@ public:
 
 	//! Request methods must return a response or throw, never null.
 	//! Report transport failures through HTTPResponse::request_error.
+	//! Providers using OnResponseHeaders/OnResponseContent must stop when either returns false.
+	//! Complete event delivery with FinalizeResponse after the transport returns.
+	//! Only cancellation caused by that stop may be omitted from the returned request error.
 	virtual unique_ptr<HTTPResponse> Get(GetRequestInfo &info) = 0;
 	virtual unique_ptr<HTTPResponse> Put(PutRequestInfo &info) = 0;
 	virtual unique_ptr<HTTPResponse> Head(HeadRequestInfo &info) = 0;

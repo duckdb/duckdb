@@ -262,6 +262,78 @@ BaseRequest::BaseRequest(RequestType type, const string &url, const HTTPHeaders 
 	HTTPUtil::DecomposeURL(url, path, proto_host_port);
 }
 
+bool BaseRequest::OnResponseHeaders(unique_ptr<HTTPResponse> response) noexcept {
+	return response_delivery.OnHeaders(std::move(response), url, response_handler);
+}
+
+bool BaseRequest::OnResponseContent(const_data_ptr_t data, idx_t data_length) noexcept {
+	return response_delivery.OnContent(data, data_length, content_handler);
+}
+
+unique_ptr<HTTPResponse> BaseRequest::FinalizeResponse(HTTPRequestError error) {
+	return response_delivery.Finalize(std::move(error), url);
+}
+
+bool BaseRequest::ResponseDelivery::OnHeaders(
+    unique_ptr<HTTPResponse> response, const string &url,
+    const std::function<bool(const HTTPResponse &)> &response_handler) noexcept {
+	if (callback_stopped || callback_exception) {
+		return false;
+	}
+	try {
+		D_ASSERT(response);
+		D_ASSERT(!delivery_response);
+		delivery_response = std::move(response);
+		delivery_response->url = url;
+		if (response_handler && !response_handler(*delivery_response)) {
+			callback_stopped = true;
+		}
+	} catch (...) {
+		callback_exception = std::current_exception();
+	}
+	return !callback_stopped && !callback_exception;
+}
+
+bool BaseRequest::ResponseDelivery::OnContent(
+    const_data_ptr_t data, idx_t data_length,
+    const std::function<bool(const_data_ptr_t, idx_t)> &content_handler) noexcept {
+	if (callback_stopped || callback_exception) {
+		return false;
+	}
+	try {
+		D_ASSERT(delivery_response);
+		if (content_handler) {
+			if (!content_handler(data, data_length)) {
+				callback_stopped = true;
+			}
+			// No callback, so buffer the response
+		} else if (data_length > 0) {
+			delivery_response->body.append(const_char_ptr_cast(data), data_length);
+		}
+	} catch (...) {
+		callback_exception = std::current_exception();
+	}
+	return !callback_stopped && !callback_exception;
+}
+
+void BaseRequest::ResponseDelivery::Reset() {
+	delivery_response.reset();
+	callback_stopped = false;
+	callback_exception = nullptr;
+}
+
+unique_ptr<HTTPResponse> BaseRequest::ResponseDelivery::Finalize(HTTPRequestError error, const string &url) {
+	if (callback_exception) {
+		std::rethrow_exception(callback_exception);
+	}
+	if (!delivery_response) {
+		delivery_response = make_uniq<HTTPResponse>(HTTPStatusCode::INVALID);
+		delivery_response->url = url;
+	}
+	delivery_response->request_error = std::move(error);
+	return std::move(delivery_response);
+}
+
 // Out-of-line destructors: force the symbols to be emitted and exported from the main WASM module so
 // loadable side-module extensions (e.g. the aws/httpfs extensions) can link against them at load time.
 BaseRequest::~BaseRequest() = default;
@@ -484,6 +556,7 @@ unique_ptr<HTTPResponse> HTTPUtil::ExecuteRequestWithRetry(const std::function<u
 	    [&]() {
 		    response.reset();
 		    ResetAttemptState(request);
+		    request.response_delivery.Reset();
 		    // Attempts are numbered per operation, so a re-send after a correction counts as the attempt it is, the
 		    // bound grows with such re-sends, which do not consume retries.
 		    const auto attempt = retry_budget->BeginAttempt();
@@ -494,7 +567,8 @@ unique_ptr<HTTPResponse> HTTPUtil::ExecuteRequestWithRetry(const std::function<u
 			    throw IOException("HTTP provider returned no response for HTTP %s to '%s'", method, request.url);
 		    }
 		    response->url = request.url;
-		    return GetRetryDecision(request, *response);
+		    return request.response_delivery.CallbackStopped() ? HTTPRetryDecision::Finish()
+		                                                       : GetRetryDecision(request, *response);
 	    },
 	    retry_cb);
 

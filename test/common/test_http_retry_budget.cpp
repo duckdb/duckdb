@@ -744,6 +744,53 @@ TEST_CASE("Provider exceptions stop HTTP retries", "[http]") {
 	CHECK(attempts == 1);
 }
 
+TEST_CASE("HTTP delivery stops retain transport failures and defer callback exceptions", "[http]") {
+	HTTPFailureTestUtil http_util;
+	HTTPParams params(http_util);
+	params.retries = 1;
+	params.retry_wait_ms = 0;
+	GetRequestInfo request("http://retry.example.com/file", HTTPHeaders(), params);
+	request.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
+	bool throw_in_callback = false;
+	SECTION("Intentional stop preserves an unrelated transport failure") {
+	}
+	SECTION("Callback exception returns control to the provider before rethrowing") {
+		throw_in_callback = true;
+	}
+	request.response_handler = [&](const HTTPResponse &) {
+		if (throw_in_callback) {
+			throw IOException("consumer callback failed");
+		}
+		return false;
+	};
+	idx_t body_calls = 0;
+	request.content_handler = [&](const_data_ptr_t, idx_t) {
+		body_calls++;
+		return true;
+	};
+	idx_t attempts = 0;
+	bool provider_completed = false;
+	http_util.on_request = [&]() {
+		attempts++;
+		CHECK_FALSE(request.OnResponseHeaders(MakeResponse(HTTPStatusCode::ServiceUnavailable_503)));
+		CHECK_FALSE(request.OnResponseContent(const_data_ptr_cast("ignored"), 7));
+		provider_completed = true;
+		return request.FinalizeResponse({HTTPRequestErrorType::TIMEOUT, "independent transport failure"});
+	};
+	if (throw_in_callback) {
+		REQUIRE_THROWS_WITH(http_util.Request(request), Catch::Contains("consumer callback failed"));
+	} else {
+		auto response = http_util.Request(request);
+		CHECK(response->status == HTTPStatusCode::ServiceUnavailable_503);
+		CHECK(response->GetRequestError().GetType() == HTTPRequestErrorType::TIMEOUT);
+		CHECK(response->GetRequestError().GetMessage() == "independent transport failure");
+		CHECK(response->retry_stop_reason == HTTPRetryStopReason::NONE);
+	}
+	CHECK(provider_completed);
+	CHECK(attempts == 1);
+	CHECK(body_calls == 0);
+}
+
 TEST_CASE("HTTP request failures retain retry-quota diagnostics", "[http]") {
 	const string url = "http://retry.example.com/file";
 	HTTPFailureTestUtil http_util;
