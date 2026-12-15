@@ -295,6 +295,27 @@ copy (
 	from range(20_000) t(i)
 ) to '{TEST_DIR}/all_types.parquet' (format parquet, compression uncompressed, row_group_size 100000, content_defined_chunking {min_chunk_size: 65536, max_chunk_size: 131072});
 
+# every value round-trips through the content-cut pages, checked in both directions so dropped or repeated
+# values cannot hide behind the row count
+query I
+select count(*) from (
+	(select * from read_parquet('{TEST_DIR}/all_types.parquet') except all
+	 select (i % 2 = 0), (i % 100)::tinyint, (i % 1000)::smallint, i::integer, (i * 1000)::bigint,
+	        (i % 200)::utinyint, (i % 1000)::usmallint, i::uinteger, (i * 1000)::ubigint, (i * 0.5)::float,
+	        (i * 0.5)::double, date '2020-01-01' + i::integer, epoch_ms(i::bigint * 1000), 'val' || i,
+	        ('blob' || i)::blob
+	 from range(20_000) t(i))
+	union all
+	(select (i % 2 = 0), (i % 100)::tinyint, (i % 1000)::smallint, i::integer, (i * 1000)::bigint,
+	        (i % 200)::utinyint, (i % 1000)::usmallint, i::uinteger, (i * 1000)::ubigint, (i * 0.5)::float,
+	        (i * 0.5)::double, date '2020-01-01' + i::integer, epoch_ms(i::bigint * 1000), 'val' || i,
+	        ('blob' || i)::blob
+	 from range(20_000) t(i) except all
+	 select * from read_parquet('{TEST_DIR}/all_types.parquet'))
+);
+----
+0
+
 query I
 select count(*) from read_parquet('{TEST_DIR}/all_types.parquet');
 ----

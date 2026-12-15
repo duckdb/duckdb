@@ -13,7 +13,6 @@
 #include "duckdb/common/helper.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
 #include "duckdb/main/client_context.hpp"
-#include "writer/primitive_column_writer.hpp"
 
 namespace duckdb {
 
@@ -100,17 +99,6 @@ const ParquetCdcBoundaries::ColumnCuts *ParquetCdcBoundaries::FindColumn(idx_t c
 	return nullptr;
 }
 
-void ParquetCdcCutCursor::Finish(idx_t row_count) {
-	if (cuts && (next_cut != cuts->size() || rows_seen != row_count)) {
-		throw InternalException("Content-defined page cuts were not fully consumed (%llu of %llu cuts, %llu of "
-		                        "%llu rows)",
-		                        next_cut, cuts->size(), rows_seen, row_count);
-	}
-	cuts = nullptr;
-	next_cut = 0;
-	rows_seen = 0;
-}
-
 //! Rolls one column's chunker over one chunk of its values. A nullable column's definition levels are
 //! part of what the chunker sees, exactly as they are in Arrow - which means a null moves the hash,
 //! so null density shifts boundaries - and a non-nullable column has no levels to feed, in Arrow either.
@@ -182,22 +170,9 @@ ParquetCdc::ParquetCdc(const ParquetCdcConfig &config_p, const vector<unique_ptr
 		if (!SupportedType(column_writer.Type())) {
 			continue;
 		}
-		if (column_writer.HasTransform()) {
-			throw NotImplementedException("Content-defined chunking is not supported for transformed column '%s'",
-			                              column_writer.Schema().name);
-		}
 		chunkers.emplace_back(i, static_cast<uint16_t>(column_writer.MaxDefine()), mask, config_p.min_chunk_size,
 		                      config_p.max_chunk_size);
 	}
-}
-
-idx_t ParquetCdc::FindChunkerIndex(idx_t column_index) const {
-	for (idx_t i = 0; i < chunkers.size(); i++) {
-		if (chunkers[i].column_index == column_index) {
-			return i;
-		}
-	}
-	return DConstants::INVALID_INDEX;
 }
 
 unique_ptr<ParquetCdcBoundaries> ParquetCdc::Scan(ColumnDataCollection &buffer, ClientContext &context) {
@@ -205,69 +180,38 @@ unique_ptr<ParquetCdcBoundaries> ParquetCdc::Scan(ColumnDataCollection &buffer, 
 	if (chunkers.empty()) {
 		return result;
 	}
-	// use the same grouping as PrepareRowGroup so scan and prepare see identical chunks
-	static constexpr idx_t COLUMNS_PER_PASS = 8;
-	for (idx_t col_idx = 0; col_idx < buffer.ColumnCount(); col_idx += COLUMNS_PER_PASS) {
-		const auto next = MinValue<idx_t>(buffer.ColumnCount() - col_idx, COLUMNS_PER_PASS);
-		vector<column_t> column_ids;
-		//! per cut column of this pass: its position in the chunk, its chunker, where its cuts land in the result
-		struct PassCutColumn {
-			idx_t data_index;
-			idx_t chunker_index;
-			idx_t result_index;
-		};
-		vector<PassCutColumn> cut_columns;
-		for (idx_t i = 0; i < next; i++) {
-			column_ids.emplace_back(col_idx + i);
-			const auto chunker_index = FindChunkerIndex(col_idx + i);
-			if (chunker_index == DConstants::INVALID_INDEX) {
-				continue;
-			}
-			ParquetCdcBoundaries::ColumnCuts cuts;
-			cuts.column_index = col_idx + i;
-			result->columns.push_back(std::move(cuts));
-			cut_columns.push_back({i, chunker_index, result->columns.size() - 1});
+	// only the columns whose pages are cut by content are projected, in file order. The cuts are
+	// row-group-relative, so their positions do not depend on how the collection is chunked.
+	vector<column_t> cut_column_ids;
+	for (auto &chunker : chunkers) {
+		ParquetCdcBoundaries::ColumnCuts cuts;
+		cuts.column_index = chunker.column_index;
+		result->columns.push_back(std::move(cuts));
+		cut_column_ids.push_back(chunker.column_index);
+	}
+	idx_t row_offset = 0;
+	for (auto &chunk : buffer.Chunks(cut_column_ids)) {
+		context.InterruptCheck();
+		for (idx_t i = 0; i < chunkers.size(); i++) {
+			auto &cuts = result->columns[i].cut_positions;
+			RollCdcValues(chunkers[i].chunker, chunk.data[i], chunk.size(), chunkers[i].max_define, row_offset, cuts);
 		}
-		if (cut_columns.empty()) {
-			continue;
-		}
-		idx_t row_offset = 0;
-		for (auto &chunk : buffer.Chunks(column_ids)) {
-			context.InterruptCheck();
-			for (auto &cut_column : cut_columns) {
-				auto &cuts = result->columns[cut_column.result_index].cut_positions;
-				RollCdcValues(chunkers[cut_column.chunker_index].chunker, chunk.data[cut_column.data_index],
-				              chunk.size(), chunkers[cut_column.chunker_index].max_define, row_offset, cuts);
-			}
-			row_offset += chunk.size();
-		}
+		row_offset += chunk.size();
 	}
 	return result;
 }
 
-void ParquetCdc::AttachColumnCuts(const ColumnWriter &column_writer, ColumnWriterState &state, idx_t column_index,
-                                  const ParquetCdcBoundaries *boundaries) {
+unique_ptr<PageCutCursor> ParquetCdc::CutCursorForColumn(const ParquetCdcBoundaries *boundaries, idx_t column_index) {
 	if (!boundaries) {
 		// the row group was not prepared from cuts at all - it cuts its pages by size alone
-		return;
+		return nullptr;
 	}
 	auto *cuts = boundaries->FindColumn(column_index);
 	if (!cuts) {
 		// not one of the columns whose pages are cut by content
-		return;
+		return nullptr;
 	}
-	// the scan and the prepare read the same eligibility, which only admits top-level columns of types
-	// the chunker can read: those are exactly the ones with a primitive writer and write state
-	D_ASSERT(ParquetCdc::SupportedType(column_writer.Type()));
-	state.Cast<PrimitiveColumnWriterState>().cdc_cuts = ParquetCdcCutCursor(cuts->cut_positions);
-}
-
-void ParquetCdc::FinishColumnCuts(ColumnWriterState &state, idx_t row_count) {
-	// only a top-level primitive column ever carries cuts; a nested writer's state is its own
-	auto *primitive_state = dynamic_cast<PrimitiveColumnWriterState *>(&state);
-	if (primitive_state) {
-		primitive_state->cdc_cuts.Finish(row_count);
-	}
+	return make_uniq<PageCutCursor>(cuts->cut_positions);
 }
 
 } // namespace duckdb

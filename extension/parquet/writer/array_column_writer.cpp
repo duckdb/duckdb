@@ -38,7 +38,7 @@ void ArrayColumnWriter::WriteArrayState(ListColumnWriterState &state, idx_t arra
 }
 
 void ArrayColumnWriter::Prepare(ColumnWriterState &state_p, ColumnWriterState *parent, Vector &vector, idx_t count,
-                                bool vector_can_span_multiple_pages) {
+                                bool vector_can_span_multiple_pages, PageCutCursor *page_cuts) {
 	auto &state = state_p.Cast<ListColumnWriterState>();
 
 	auto array_size = ArrayType::GetSize(vector.GetType());
@@ -77,7 +77,8 @@ void ArrayColumnWriter::Prepare(ColumnWriterState &state_p, ColumnWriterState *p
 	auto &array_child = ArrayVector::GetChildMutable(vector);
 	// The elements of a single array should not span multiple Parquet pages
 	// So, we force the entire vector to fit on a single page by setting "vector_can_span_multiple_pages=false"
-	GetChildWriter().Prepare(*state.child_state, &state_p, array_child, count * array_size, false);
+	// page cuts belong to the top-level column; nested columns are never cut by content
+	GetChildWriter().Prepare(*state.child_state, &state_p, array_child, count * array_size, false, nullptr);
 }
 
 void ArrayColumnWriter::Write(ColumnWriterState &state_p, Vector &vector, idx_t count) {

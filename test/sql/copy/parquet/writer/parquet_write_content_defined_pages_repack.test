@@ -12,10 +12,15 @@ create macro file_digest(file) as (select md5(hex(content)) from read_blob(file)
 # local states hold partial segments of the stream, and the batches handed to the writer are repacked from
 # slices of them - the values a page-cutting scan and a page-preparing writer see arrive in different chunks
 # than a single-segment write would deliver. The VARIANT column is prepared next to the scalar ones throughout;
-# its writer is not cut by content, so the scalar columns' cuts have to survive its presence too.
+# its writer is not cut by content, so the scalar columns' cuts have to survive its presence too. The nulls
+# keep both scalar columns OPTIONAL whatever the planner's statistics say, which pins the page counts below
+# to one repetition type.
 statement ok
 create table big(i bigint, s varchar, v variant);
-insert into big select range, repeat(md5(range::varchar), 4), range::varchar::VARIANT from range(100_000);
+insert into big select case when range % 1000 = 0 then null else range end,
+                       case when range % 1000 = 0 then null else repeat(md5(range::varchar), 4) end,
+                       range::varchar::VARIANT
+                       from range(100_000);
 
 statement ok
 set threads=1;
@@ -44,7 +49,7 @@ select list(pages) from (select row_group_id, sum((s).count) pages
                                from parquet_metadata('{TEST_DIR}/single_segment.parquet') where path_in_schema = 's')
                          where (s).page_type = 'DATA_PAGE' group by row_group_id order by row_group_id);
 ----
-[33, 34, 32, 25]
+[32, 34, 32, 26]
 
 query I
 select list(pages) from (select row_group_id, sum((s).count) pages
@@ -52,7 +57,7 @@ select list(pages) from (select row_group_id, sum((s).count) pages
                                from parquet_metadata('{TEST_DIR}/repacked.parquet') where path_in_schema = 's')
                          where (s).page_type = 'DATA_PAGE' group by row_group_id order by row_group_id);
 ----
-[33, 34, 32, 25]
+[32, 34, 32, 26]
 
 # the bigint column cuts too, more coarsely: eight-byte values hash eight times fewer bytes each
 query I
@@ -61,7 +66,7 @@ select list(pages) from (select row_group_id, sum((s).count) pages
                                from parquet_metadata('{TEST_DIR}/repacked.parquet') where path_in_schema = 'i')
                          where (s).page_type = 'DATA_PAGE' group by row_group_id order by row_group_id);
 ----
-[3, 3, 3, 3]
+[3, 4, 4, 3]
 
 # the VARIANT column is not cut by content, and does not disturb the columns that are: it round-trips
 query I
@@ -73,7 +78,7 @@ select count(*) from (select i, v from read_parquet('{TEST_DIR}/repacked.parquet
 query II
 select count(*), sum(i) from read_parquet('{TEST_DIR}/repacked.parquet');
 ----
-100000	4999950000
+100000	4995000000
 
 # the same rows keep cutting the same way when they are written again through the batched path
 statement ok

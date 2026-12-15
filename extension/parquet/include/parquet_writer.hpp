@@ -176,7 +176,9 @@ struct ParquetWriterOptions {
 	idx_t data_page_size_limit;
 	//! Cut data pages at content-defined boundaries rather than only when they reach the size limit above. This
 	//! changes *where* pages end, not what is in them: a page that contains no changed value comes out of a
-	//! rewrite byte-identical, which is what lets a content-addressed store keep the bytes it already has.
+	//! rewrite byte-identical - as long as the dictionary assignment of its column is unchanged too, since the
+	//! dictionary carries no content-defined cut - which is what lets a content-addressed store keep the bytes
+	//! it already has.
 	ParquetCdcConfig cdc_config;
 	//! Whether to use bloom filters or not
 	bool enable_bloom_filters;
@@ -256,9 +258,6 @@ public:
 	bool ContentDefinedChunking() const {
 		return options.cdc_config.enabled;
 	}
-	const ParquetCdcConfig &CdcConfig() const {
-		return options.cdc_config;
-	}
 	bool EnableBloomFilters() const {
 		return options.enable_bloom_filters;
 	}
@@ -334,7 +333,7 @@ private:
 
 	vector<unique_ptr<ColumnWriter>> column_writers;
 
-	//! The content-defined chunking of this file, created on demand - see ScanRowGroup
+	//! The content-defined chunking of this file, built from the schema when the file is opened
 	unique_ptr<ParquetCdc> cdc;
 
 	unique_ptr<GeoParquetFileMetadata> geoparquet_data;

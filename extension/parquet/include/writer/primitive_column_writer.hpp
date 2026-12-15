@@ -14,7 +14,6 @@
 
 #include "column_writer.hpp"
 #include "duckdb/common/serializer/async_file_writer.hpp"
-#include "writer/parquet_cdc.hpp"
 #include "writer/parquet_write_stats.hpp"
 #include "duckdb/common/serializer/memory_stream.hpp"
 #include "parquet_statistics.hpp"
@@ -70,10 +69,6 @@ public:
 	vector<PageWriteInformation> write_info;
 	unique_ptr<ColumnWriterStatistics> stats_state;
 	idx_t current_page = 0;
-	//! The content-defined cuts this row group is being prepared from, scoped to the preparation: bound
-	//! by ParquetCdc before the column's values are prepared, consumed by Prepare, and checked for full
-	//! consumption when the column is done. Inactive for columns that are not cut by content.
-	ParquetCdcCutCursor cdc_cuts;
 
 	unique_ptr<ParquetBloomFilter> bloom_filter;
 };
@@ -94,7 +89,7 @@ public:
 public:
 	unique_ptr<ColumnWriterState> InitializeWriteState(duckdb_parquet::RowGroup &row_group) override;
 	void Prepare(ColumnWriterState &state, ColumnWriterState *parent, Vector &vector, idx_t count,
-	             bool vector_can_span_multiple_pages) override;
+	             bool vector_can_span_multiple_pages, PageCutCursor *page_cuts) override;
 	void BeginWrite(ColumnWriterState &state) override;
 	void Write(ColumnWriterState &state, Vector &vector, idx_t count) override;
 	void PrepareWrite(ColumnWriterState &state) override;

@@ -40,6 +40,7 @@ struct LifecycleCopyInfo : CopyFunctionInfo {
 	vector<idx_t> planned_rows;
 	vector<idx_t> prepared_rows;
 	bool block_second_plan = false;
+	bool plan_one_entered = false;
 	std::condition_variable plan_cv;
 };
 
@@ -67,13 +68,30 @@ struct LifecycleCopyLocalData : LocalFunctionData {};
 struct LifecycleCopyPreparedData : PreparedBatchData {};
 
 struct LifecyclePlanData : CopyBatchPlan {
-	LifecyclePlanData(idx_t batch_index_p, idx_t rows_p) : batch_index(batch_index_p), rows(rows_p) {
+	LifecyclePlanData(idx_t batch_index_p, idx_t rows_p, idx_t checksum_p)
+	    : batch_index(batch_index_p), rows(rows_p), checksum(checksum_p) {
 	}
 
 	idx_t batch_index;
 	//! How many rows the scan saw, checked against the batch that arrives for preparation
 	idx_t rows;
+	//! A checksum over those rows, so a plan applied to another batch's rows cannot go unnoticed
+	idx_t checksum;
 };
+
+//! Sums the first column, so preparation can verify the plan describes exactly these rows
+static idx_t LifecycleChecksum(ColumnDataCollection &collection) {
+	idx_t sum = 0;
+	for (auto &chunk : collection.Chunks()) {
+		auto values = chunk.data[0].Values<int64_t>();
+		for (auto entry : values) {
+			if (entry.IsValid()) {
+				sum += NumericCast<idx_t>(entry.GetValue());
+			}
+		}
+	}
+	return sum;
+}
 
 // A remote output sink for the lifecycle COPY function, which does not write payloads.
 // No network service or local backing files are needed to exercise partition path construction.
@@ -207,9 +225,12 @@ unique_ptr<CopyBatchPlan> LifecycleCopyPlanBatch(ClientContext &, FunctionData &
 		throw IOException("Injected COPY planning failure");
 	}
 	if (info.block_second_plan && batch_index == 1) {
-		// hold the scan of batch 1 active until batch 0 has completed preparation, been published and
-		// been flushed - publication and flushing have to proceed while a later scan is still running
+		// a two-way handshake: announce that the scan of batch 1 is active, then hold it until batch 0 has
+		// completed preparation, been published and been flushed - publication and flushing have to proceed
+		// while a later scan is running
 		unique_lock<mutex> guard(info.lock);
+		info.plan_one_entered = true;
+		info.plan_cv.notify_all();
 		if (!info.plan_cv.wait_for(guard, std::chrono::seconds(30),
 		                           [&]() { return info.flushed_batches.load() >= 1; })) {
 			throw IOException("batch 0 was not prepared, published and flushed while the batch 1 plan was active");
@@ -218,7 +239,7 @@ unique_ptr<CopyBatchPlan> LifecycleCopyPlanBatch(ClientContext &, FunctionData &
 	lock_guard<mutex> guard(info.lock);
 	info.plan_batches.push_back(batch_index);
 	info.planned_rows.push_back(collection.Count());
-	return make_uniq<LifecyclePlanData>(batch_index, collection.Count());
+	return make_uniq<LifecyclePlanData>(batch_index, collection.Count(), LifecycleChecksum(collection));
 }
 
 unique_ptr<PreparedBatchData> LifecycleCopyPrepareBatch(ClientContext &, FunctionData &bind_data, GlobalFunctionData &,
@@ -228,8 +249,16 @@ unique_ptr<PreparedBatchData> LifecycleCopyPrepareBatch(ClientContext &, Functio
 		auto &info = bind_data.Cast<LifecycleCopyBindData>().GetInfo();
 		// the plan has to describe exactly the rows this batch carries: a plan applied to another batch's
 		// rows would cut someone else's pages
-		if (plan.rows != batch.collection->Count()) {
+		if (plan.rows != batch.collection->Count() || plan.checksum != LifecycleChecksum(*batch.collection)) {
 			throw IOException("planned batch rows do not match the rows prepared");
+		}
+		if (info.block_second_plan && plan.batch_index == 0) {
+			// the second half of the handshake: batch 0 only finishes preparing once the scan of batch 1
+			// has started, so its flush happens under an active scan
+			unique_lock<mutex> guard(info.lock);
+			if (!info.plan_cv.wait_for(guard, std::chrono::seconds(30), [&]() { return info.plan_one_entered; })) {
+				throw IOException("the scan of batch 1 never started while batch 0 was preparing");
+			}
 		}
 		lock_guard<mutex> guard(info.lock);
 		info.prepared_batches.push_back(plan.batch_index);

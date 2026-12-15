@@ -111,7 +111,7 @@ static void OpenPage(ColumnWriterState &state_p, reference<PageInformation> &pag
 }
 
 void PrimitiveColumnWriter::Prepare(ColumnWriterState &state_p, ColumnWriterState *parent, Vector &vector, idx_t count,
-                                    bool vector_can_span_multiple_pages) {
+                                    bool vector_can_span_multiple_pages, PageCutCursor *page_cuts) {
 	auto &state = state_p.Cast<PrimitiveColumnWriterState>();
 	auto &col_chunk = state.row_group.columns[state.col_idx];
 
@@ -127,26 +127,25 @@ void PrimitiveColumnWriter::Prepare(ColumnWriterState &state_p, ColumnWriterStat
 
 	const idx_t page_size_limit = writer.DataPageSizeLimit();
 	const bool check_parent_empty = parent && !parent->is_empty.empty();
-	// Content-defined boundaries are only applied to top-level columns. A column under a list or a struct has its
-	// page membership entangled with the parent's level/`is_empty` bookkeeping, and Arrow cuts those at record
-	// boundaries (repetition level 0) rather than per value, which this loop does not track. The cursor is bound
-	// by ParquetCdc for exactly the columns whose pages this row group cuts by content.
-	const bool cut_by_content = parent == nullptr && state.cdc_cuts.Active();
+	// page cuts apply to top-level columns only: nested columns are cut at record boundaries in Arrow, which
+	// this per-value loop does not track
+	const bool cut_by_content = parent == nullptr && page_cuts != nullptr && page_cuts->Active();
 	idx_t row_offset = 0;
-	if (!cut_by_content && !check_parent_empty && validity.CannotHaveNull() &&
-	    TypeIsConstantSize(vector.GetType().InternalType()) &&
+	if (cut_by_content) {
+		row_offset = page_cuts->RowsSeen();
+	}
+	if ((!cut_by_content || !page_cuts->HasCutInRange(row_offset, vcount)) && !check_parent_empty &&
+	    validity.CannotHaveNull() && TypeIsConstantSize(vector.GetType().InternalType()) &&
 	    page_info_ref.get().estimated_page_size + GetRowSize(vector, vector_index, state) * vcount < page_size_limit) {
-		// Fast path: fixed-size type, all valid, and it fits on the current page. Content-defined boundaries
-		// cannot take it, because the whole point is to look at every value.
+		// fast path: fixed-size, all valid, fits on the current page, and no cut falls in this span
 		auto &page_info = page_info_ref.get();
 		page_info.row_count += vcount;
 		page_info.estimated_page_size += GetRowSize(vector, vector_index, state) * vcount;
-	} else {
-		// The chunker is never rolled here: ParquetCdc rolled it through this row group in file order and the
-		// cut positions below are its answers.
 		if (cut_by_content) {
-			row_offset = state.cdc_cuts.RowsSeen();
+			page_cuts->AdvanceRows(vcount);
 		}
+	} else {
+		// the cut positions below are the boundary planner's answers for this row group
 		for (idx_t i = 0; i < vcount; i++) {
 			if (check_parent_empty && parent->is_empty[parent_index + i]) {
 				auto &empty_page = page_info_ref.get();
@@ -159,12 +158,9 @@ void PrimitiveColumnWriter::Prepare(ColumnWriterState &state_p, ColumnWriterStat
 			// its chunker hands back chunks as [previous boundary, this level), boundary value included in the
 			// chunk after. Matching it is not a detail - a value counted on one side and not the other moves every
 			// following page's first value, which is the whole thing this is trying to keep still.
-			const bool cut_before = cut_by_content && state.cdc_cuts.CutAt(row_offset + i);
-			// a vector that cannot span multiple pages stays on the page it started on, and a page that is still
-			// empty is already at a boundary: the writer erases an empty page only at the end of the row group, so
-			// opening a second one here would leave a hole in the middle of it. This is the one case where a
-			// boundary goes unmatched, and it needs a single value bigger than max_chunk_size to happen - Arrow
-			// emits a zero-level chunk for it, which is not something this writer can represent.
+			const bool cut_before = cut_by_content && page_cuts->CutAt(row_offset + i);
+			// an empty page absorbs the cut instead of opening a second one, which would leave a hole in the
+			// middle of the row group; Arrow emits a zero-level chunk for this case instead
 			if (cut_before && page_info_ref.get().row_count > 0 && (vector_can_span_multiple_pages || i == 0)) {
 				OpenPage(state, page_info_ref);
 			}
@@ -186,7 +182,7 @@ void PrimitiveColumnWriter::Prepare(ColumnWriterState &state_p, ColumnWriterStat
 			vector_index++;
 		}
 		if (cut_by_content) {
-			state.cdc_cuts.AdvanceRows(vcount);
+			page_cuts->AdvanceRows(vcount);
 		}
 	}
 }
