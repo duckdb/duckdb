@@ -142,6 +142,17 @@ static void CheckPrimitive(const VariantAnalyzeData &state, ShredAnalysisState &
 	}
 }
 
+//! BIGINT holds INT64 and UINT64 values alike, so both count towards it
+static void CheckBigint(const VariantAnalyzeData &state, ShredAnalysisState &result) {
+	auto count = state.type_map[static_cast<uint8_t>(VariantLogicalType::INT64)] +
+	             state.type_map[static_cast<uint8_t>(VariantLogicalType::UINT64)];
+	if (count <= result.highest_count) {
+		return;
+	}
+	result.highest_count = count;
+	result.type = LogicalType::BIGINT;
+}
+
 static bool ConstructShreddedType(const VariantAnalyzeData &state, LogicalType &out, idx_t depth) {
 	ShredAnalysisState result;
 
@@ -155,7 +166,7 @@ static bool ConstructShreddedType(const VariantAnalyzeData &state, LogicalType &
 	CheckPrimitive<VariantLogicalType::INT8, LogicalTypeId::TINYINT>(state, result);
 	CheckPrimitive<VariantLogicalType::INT16, LogicalTypeId::SMALLINT>(state, result);
 	CheckPrimitive<VariantLogicalType::INT32, LogicalTypeId::INTEGER>(state, result);
-	CheckPrimitive<VariantLogicalType::INT64, LogicalTypeId::BIGINT>(state, result);
+	CheckBigint(state, result);
 	CheckPrimitive<VariantLogicalType::FLOAT, LogicalTypeId::FLOAT>(state, result);
 	CheckPrimitive<VariantLogicalType::DOUBLE, LogicalTypeId::DOUBLE>(state, result);
 	CheckPrimitive<VariantLogicalType::DECIMAL, LogicalTypeId::DECIMAL>(state, result);
@@ -173,7 +184,6 @@ static bool ConstructShreddedType(const VariantAnalyzeData &state, LogicalType &
 	CheckPrimitive<VariantLogicalType::UINT8, LogicalTypeId::SMALLINT>(state, result);
 	CheckPrimitive<VariantLogicalType::UINT16, LogicalTypeId::INTEGER>(state, result);
 	CheckPrimitive<VariantLogicalType::UINT32, LogicalTypeId::BIGINT>(state, result);
-	CheckPrimitive<VariantLogicalType::UINT64, LogicalTypeId::BIGINT>(state, result);
 	CheckPrimitive<VariantLogicalType::UINT128, LogicalTypeId::BIGINT>(state, result);
 	CheckPrimitive<VariantLogicalType::INT128, LogicalTypeId::BIGINT>(state, result);
 
