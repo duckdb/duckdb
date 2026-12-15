@@ -309,13 +309,15 @@ static void ModifyFunction(JSONModifyType type, DataChunk &args, ExpressionState
 	const auto &info = func_expr.BindInfo()->Cast<JSONModifyFunctionData>();
 	auto &lstate = JSONFunctionLocalState::ResetAndGet(state);
 	auto alc = lstate.json_allocator->GetYYAlc();
+	JSONTransientParser parser(lstate.document_allocator);
 
 	TernaryExecutor::Execute<string_t, string_t, string_t, string_t>(
 	    args.data[0], args.data[1], args.data[2], result, [&](string_t doc_str, string_t path_str, string_t val_str) {
-		    auto doc = JSONCommon::ReadDocument(doc_str, JSONCommon::READ_FLAG, alc);
-		    auto mut_doc = yyjson_doc_mut_copy(doc, alc);
+		    parser.NextRow();
+		    auto doc = parser.ParseOrThrow(doc_str);
+		    auto mut_doc = yyjson_doc_mut_copy(doc, parser.GetYYAlc());
 
-		    auto val_doc = JSONCommon::ReadDocument(val_str, JSONCommon::READ_FLAG, alc);
+		    auto val_doc = parser.ParseOrThrow(val_str);
 		    auto new_val = yyjson_val_mut_copy(mut_doc, val_doc->root);
 
 		    ModifyDocument(mut_doc, info, path_str, new_val, type);
@@ -346,11 +348,13 @@ static void JsonRemoveFunction(DataChunk &args, ExpressionState &state, Vector &
 	const auto &info = func_expr.BindInfo()->Cast<JSONModifyFunctionData>();
 	auto &lstate = JSONFunctionLocalState::ResetAndGet(state);
 	auto alc = lstate.json_allocator->GetYYAlc();
+	JSONTransientParser parser(lstate.document_allocator);
 
 	BinaryExecutor::Execute<string_t, string_t, string_t>(
 	    args.data[0], args.data[1], result, [&](string_t doc_str, string_t path_str) -> optional<string_t> {
-		    auto doc = JSONCommon::ReadDocument(doc_str, JSONCommon::READ_FLAG, alc);
-		    auto mut_doc = yyjson_doc_mut_copy(doc, alc);
+		    parser.NextRow();
+		    auto doc = parser.ParseOrThrow(doc_str);
+		    auto mut_doc = yyjson_doc_mut_copy(doc, parser.GetYYAlc());
 
 		    if (!ModifyDocument(mut_doc, info, path_str, nullptr, JSONModifyType::REMOVE)) {
 			    return nullopt; // Removing the root leaves no document behind

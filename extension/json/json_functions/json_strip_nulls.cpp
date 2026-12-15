@@ -47,11 +47,13 @@ static void StripNulls(yyjson_mut_val *val) {
 static void StripNullsFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	auto &lstate = JSONFunctionLocalState::ResetAndGet(state);
 	auto alc = lstate.json_allocator->GetYYAlc();
+	JSONTransientParser parser(lstate.document_allocator);
 
 	const auto &inputs = args.data[0];
 	UnaryExecutor::Execute<string_t, string_t>(inputs, result, [&](string_t input) {
-		auto doc = JSONCommon::ReadDocument(input, JSONCommon::READ_FLAG, alc);
-		auto mut_doc = yyjson_doc_mut_copy(doc, alc);
+		parser.NextRow();
+		auto doc = parser.ParseOrThrow(input);
+		auto mut_doc = yyjson_doc_mut_copy(doc, parser.GetYYAlc());
 		auto root = yyjson_mut_doc_get_root(mut_doc);
 		StripNulls(root);
 		return JSONCommon::WriteVal<yyjson_mut_val>(root, alc);

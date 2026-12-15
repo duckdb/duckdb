@@ -116,6 +116,11 @@ public:
 		return allocator.GetYYAlc();
 	}
 
+	//! Counts input that a document of the current row is built from without parsing it, such as a geometry
+	void CountInput(idx_t size) {
+		parsed_size += size;
+	}
+
 private:
 	JSONAllocator &allocator;
 	//! The text size of the documents parsed since the last reset
