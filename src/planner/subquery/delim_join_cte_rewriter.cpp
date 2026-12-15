@@ -1202,6 +1202,7 @@ struct GeneratedDomainReplacement {
 	void Apply(Binder &binder, unique_ptr<LogicalOperator> &op, idx_t base_side, GeneratedDomainAction action,
 	           BindingReplacementGraph &replacements) {
 		auto &join = op->Cast<LogicalComparisonJoin>();
+		D_ASSERT(join.join_type != JoinType::SEMI || base_side == 0);
 		const bool need_projection =
 		    op->HasProjectionMap() || (join.join_type != JoinType::SEMI && !expression_outputs.empty());
 		if (!need_projection) {
@@ -1394,20 +1395,7 @@ bool GeneratedDedupRefEliminator::RewriteSubtree(unique_ptr<LogicalOperator> &op
                                                  BindingReplacementGraph &replacements, bool under_aggregate,
                                                  bool under_evidence_side) {
 	if (op->type == LogicalOperatorType::LOGICAL_DELIM_JOIN) {
-		if (!op->children.empty()) {
-			auto old_child_bindings = op->children[0]->GetColumnBindings();
-			BindingReplacementGraph child_replacements;
-			consumer_path.emplace_back(*op, 0);
-			auto rewritten = RewriteSubtree(op->children[0], preserve_selected_domain, child_replacements,
-			                                under_aggregate, under_evidence_side);
-			consumer_path.pop_back();
-			if (rewritten) {
-				ColumnBindingRewrite::ApplyToChild(op, 0, std::move(old_child_bindings), child_replacements);
-				replacements.Merge(child_replacements.ScopedToBoundary(op->children[0]->GetColumnBindings()));
-			}
-			return rewritten;
-		}
-		return false;
+		throw InternalException("Unexpected LOGICAL_DELIM_JOIN in GeneratedDedupRefEliminator");
 	}
 
 	bool rewritten = false;

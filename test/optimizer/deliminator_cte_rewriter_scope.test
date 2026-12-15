@@ -92,7 +92,7 @@ ORDER BY id;
 13	short	short
 14	short	short
 
-# Unprojected join (SELECT *) with both derived expression output and duplicate column-ref aliases.
+# Projection-mapped LATERAL join with both derived expression output and duplicate column-ref aliases.
 query ITTTT
 SELECT *
 FROM resources r
@@ -105,6 +105,21 @@ ORDER BY r.id;
 2	bk1	BK1_tag	bk1	bk1
 3	NULL	NULL	NULL	NULL
 4	z	Z_tag	z	z
+
+# Unprojected join (no projection map) with a derived domain expression (REMOVE path).
+query III
+SELECT r.id, q.derived_val, q.val
+FROM resources r
+CROSS JOIN LATERAL (
+	SELECT sub.derived_val, v.val
+	FROM (SELECT r.id AS k, r.id * 10 + 1 AS derived_val) sub
+	JOIN rhs_vals v ON v.id = sub.k
+) q
+ORDER BY r.id, q.val;
+----
+1	11	100
+2	21	200
+2	21	201
 
 # Right-hand dedup elimination (dedup_ref_count == 0) must propagate replacements above the delim join.
 query III
@@ -129,7 +144,7 @@ ORDER BY p.x;
 1	2	2
 3	4	4
 
-# Nested correlated EXISTS / NOT EXISTS inside LATERAL (nested LOGICAL_DELIM_JOIN and PRESERVE path).
+# Nested correlated EXISTS / NOT EXISTS inside LATERAL (filter-path REMOVE).
 query IT
 SELECT r.id, l.tag
 FROM resources r
@@ -145,7 +160,7 @@ ORDER BY r.id;
 ----
 2	BK1
 
-# Filtered outer input with LEFT JOIN LATERAL + projected NOT EXISTS preserves domain semantics and NULL extension.
+# Filtered outer input with LEFT JOIN LATERAL + projected NOT EXISTS (PRESERVE path without derived outputs).
 query ITT
 SELECT r.id, l.tag, NOT EXISTS (SELECT 1 FROM rhs_vals v WHERE v.id = r.id) AS missing_rhs
 FROM (SELECT * FROM resources WHERE id <= 3) r
@@ -158,3 +173,32 @@ ORDER BY r.id;
 1	AK0_ok	false
 2	BK1_ok	false
 3	NULL	true
+
+# Filtered outer input with correlated aggregate over a derived domain expression (PRESERVE path with derived outputs).
+query II
+SELECT r.id, (
+	SELECT sum(sub.derived_val + v.val)
+	FROM (SELECT r.id AS k, r.id * 10 + 1 AS derived_val) sub
+	JOIN rhs_vals v ON v.id = sub.k
+) AS total
+FROM (SELECT * FROM resources WHERE id <= 3) r
+ORDER BY r.id;
+----
+1	111
+2	443
+3	NULL
+
+# Filtered outer input with NOT EXISTS over a derived domain expression (PRESERVE + SEMI shortcut with derived outputs).
+query I
+SELECT r.id
+FROM (SELECT * FROM resources WHERE id <= 3) r
+WHERE NOT EXISTS (
+	SELECT 1
+	FROM (SELECT r.id AS k, r.id * 100 AS k1) sub
+	JOIN rhs_vals v ON v.id = sub.k
+	WHERE v.val > sub.k1
+)
+ORDER BY r.id;
+----
+1
+3
