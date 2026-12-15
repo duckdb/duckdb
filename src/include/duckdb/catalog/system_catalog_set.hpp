@@ -24,7 +24,8 @@ class DefaultGenerator;
 //! kept alive until the set is destroyed, since readers can still hold references to them.
 class SystemCatalogSet {
 public:
-	explicit SystemCatalogSet(Catalog &catalog, unique_ptr<DefaultGenerator> defaults = nullptr);
+	explicit SystemCatalogSet(Catalog &catalog);
+	SystemCatalogSet(Catalog &catalog, unique_ptr<DefaultGenerator> defaults);
 	~SystemCatalogSet();
 
 public:

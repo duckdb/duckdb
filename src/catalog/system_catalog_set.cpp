@@ -9,6 +9,9 @@
 
 namespace duckdb {
 
+SystemCatalogSet::SystemCatalogSet(Catalog &catalog_p) : SystemCatalogSet(catalog_p, nullptr) {
+}
+
 SystemCatalogSet::SystemCatalogSet(Catalog &catalog_p, unique_ptr<DefaultGenerator> defaults_p)
     : catalog(catalog_p), defaults(std::move(defaults_p)) {
 	D_ASSERT(catalog.IsSystemCatalog());
