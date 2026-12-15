@@ -1,5 +1,6 @@
 #include "catch.hpp"
 #include "test_helpers.hpp"
+#include "duckdb/execution/operator/join/physical_cross_product.hpp"
 #include "duckdb/execution/operator/scan/physical_column_data_scan.hpp"
 #include "duckdb/execution/operator/set/physical_union.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
@@ -242,24 +243,41 @@ TEST_CASE("Pipeline sink thread limits cannot raise source or operator caps", "[
 	}
 }
 
-// An override can return the maximum to mean "always parallel", and summing that across union children used to wrap
-// around to a tiny estimate. We check EstimatedThreadCount directly because CanSaturateThreads is always true in DEBUG.
-TEST_CASE("Union thread estimate saturates instead of wrapping", "[api]") {
+// Overrides can return NumericLimits<idx_t>::Maximum() to mean "always parallel". A union sums its children and
+// saturates there, a plain parent like a cross product takes the bigger child. CanSaturateThreads is always true in
+// DEBUG, so the checks against `threads` only run in release builds.
+TEST_CASE("Union and plain parent thread estimates with overrides", "[api]") {
 	DuckDB db(nullptr);
 	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=4"));
 	const auto max = NumericLimits<idx_t>::Maximum();
 	struct Estimates {
-		idx_t left, right, expected;
+		idx_t left, right, union_expected, cross_expected;
+		bool union_saturates, cross_saturates;
 	};
-	const Estimates cases[] = {{3, 4, 7}, {max, 1, max}, {1, max, max}, {max, max, max}, {max - 1, 1, max}};
+	// {3, 1} is the interesting one: the union's 4 keeps all 4 threads busy and the cross product's 3 doesn't
+	const Estimates cases[] = {{3, 1, 4, 3, true, false},        {3, 4, 7, 4, true, true},
+	                           {max, 1, max, max, true, true},   {1, max, max, max, true, true},
+	                           {max, max, max, max, true, true}, {max - 1, 1, max, max - 1, true, true}};
 	for (const auto &estimates : cases) {
 		CAPTURE(estimates.left, estimates.right);
 		PhysicalPlan plan(Allocator::Get(*con.context));
+		auto &left = plan.Make<FixedEstimateOperator>(estimates.left);
+		auto &right = plan.Make<FixedEstimateOperator>(estimates.right);
+
 		ArenaLinkedList<reference<PhysicalOperator>> children(plan.ArenaRef());
-		children.push_back(plan.Make<FixedEstimateOperator>(estimates.left));
-		children.push_back(plan.Make<FixedEstimateOperator>(estimates.right));
+		children.push_back(left);
+		children.push_back(right);
 		auto &union_op = plan.Make<PhysicalUnion>(vector<LogicalType> {LogicalType::INTEGER}, children, 0, false);
-		REQUIRE(union_op.EstimatedThreadCount() == estimates.expected);
+		auto &cross_op = plan.Make<PhysicalCrossProduct>(
+		    vector<LogicalType> {LogicalType::INTEGER, LogicalType::INTEGER}, left, right, 0);
+
+		REQUIRE(union_op.EstimatedThreadCount() == estimates.union_expected);
+		REQUIRE(cross_op.EstimatedThreadCount() == estimates.cross_expected);
+#ifndef DEBUG
+		REQUIRE(union_op.CanSaturateThreads(*con.context) == estimates.union_saturates);
+		REQUIRE(cross_op.CanSaturateThreads(*con.context) == estimates.cross_saturates);
+#endif
 	}
 }
 
