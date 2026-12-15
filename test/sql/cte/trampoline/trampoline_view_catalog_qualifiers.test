@@ -293,6 +293,93 @@ SELECT n FROM dst.v;
 ----
 42
 
+# only an exactly two-part name binds to a CTE qualifier: ns.frontier.t and ns.recurring.t are deeper
+# qualification, so their catalog is stripped and a copy reads its own tables
+statement ok
+CREATE SCHEMA src.ns;
+
+statement ok
+CREATE SCHEMA src.ns.frontier;
+
+statement ok
+CREATE TABLE src.ns.frontier.t AS SELECT 5 AS n;
+
+statement ok
+CREATE SCHEMA src.ns.recurring;
+
+statement ok
+CREATE TABLE src.ns.recurring.t AS SELECT 5 AS n;
+
+statement ok
+CREATE VIEW src.v_deep_frontier AS
+WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(SELECT 1, 0)
+	BRANCH 1: (SELECT 0, n FROM src.ns.frontier.t)
+)
+SELECT n FROM t;
+
+statement ok
+CREATE VIEW src.v_deep_recurring AS
+WITH RECURSIVE t(n) AS (
+	SELECT 1
+	UNION ALL
+	SELECT n + 1 FROM t WHERE n < (SELECT max(n) FROM src.ns.recurring.t)
+)
+SELECT max(n) FROM t;
+
+# a three-part name in a branch still keeps its catalog: stripped, it would read the frontier
+statement ok
+CREATE SCHEMA src.frontier;
+
+statement ok
+CREATE TABLE src.frontier.t AS SELECT 99 AS n;
+
+statement ok
+CREATE VIEW src.v_branch AS
+WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(SELECT 1, 7)
+	BRANCH 1: (SELECT 0, n + (SELECT max(n) FROM src.frontier.t) FROM t)
+)
+SELECT n FROM t;
+
+query II
+SELECT view_name, sql FROM duckdb_views() WHERE database_name = 'src' AND view_name IN ('v_deep_frontier', 'v_deep_recurring', 'v_branch') ORDER BY view_name;
+----
+v_branch	CREATE VIEW v_branch AS WITH RECURSIVE t (b, n) USING TRAMPOLINE (b) AS ((SELECT 1, 7) BRANCH 1: (SELECT 0, (n + (SELECT max(n) FROM src.frontier.t)) FROM t)) SELECT n FROM t;
+v_deep_frontier	CREATE VIEW v_deep_frontier AS WITH RECURSIVE t (b, n) USING TRAMPOLINE (b) AS ((SELECT 1, 0) BRANCH 1: (SELECT 0, n FROM ns.frontier.t)) SELECT n FROM t;
+v_deep_recurring	CREATE VIEW v_deep_recurring AS WITH RECURSIVE t (n) AS ((SELECT 1) UNION ALL (SELECT (n + 1) FROM t WHERE (n < (SELECT max(n) FROM ns.recurring.t)))) SELECT max(n) FROM t;
+
+statement ok
+ATTACH ':memory:' AS dst_deep;
+
+statement ok
+COPY FROM DATABASE src TO dst_deep;
+
+statement ok
+UPDATE dst_deep.ns.frontier.t SET n = 42;
+
+statement ok
+UPDATE dst_deep.ns.recurring.t SET n = 3;
+
+statement ok
+UPDATE dst_deep.frontier.t SET n = 42;
+
+query I
+SELECT n FROM dst_deep.v_deep_frontier;
+----
+42
+
+query I
+SELECT * FROM dst_deep.v_deep_recurring;
+----
+3
+
+# the kept catalog makes the copy read the source database
+query I
+SELECT n FROM dst_deep.v_branch;
+----
+106
+
 # a persistent view survives DETACH and re-ATTACH
 require skip_reload
 

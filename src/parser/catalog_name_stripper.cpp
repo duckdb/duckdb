@@ -99,18 +99,24 @@ void AddQualifierScopes(QueryNode &node, QualifierScopes &scopes) {
 	}
 }
 
-//! Strips the catalog from table names, except where that would turn a catalog lookup into an in-scope
-//! frontier.<name> or recurring.<name> CTE qualifier, or strip such a qualifier as if it were the catalog
+//! Strips the catalog from table names, except where the binder would then resolve the name to an in-scope
+//! frontier.<name> or recurring.<name> CTE qualifier. Like the binder, only an exactly two-part name is a qualifier
 void StripCatalogFromTableName(QualifiedName &name, const Identifier &catalog_name, const CTEQualifierScope &scope) {
-	if (name.Catalog() == catalog_name && scope.IsQualifier(name.Schema(), name.Name())) {
-		// db.frontier.t reads the table, frontier.t would read the trampoline frontier
-		return;
-	}
-	if (name.Catalog().empty() && name.Schema() == catalog_name && scope.IsQualifier(name.Schema(), name.Name())) {
+	auto is_qualifier = [&](const QualifiedName &candidate) {
+		auto &path = candidate.Path();
+		return path.size() == 2 && scope.IsQualifier(path[0], path[1]);
+	};
+	if (is_qualifier(name)) {
 		// in a catalog named frontier, frontier.t is still the trampoline frontier
 		return;
 	}
-	StripCatalogFromName(name, catalog_name);
+	auto stripped = name;
+	StripCatalogFromName(stripped, catalog_name);
+	if (is_qualifier(stripped)) {
+		// db.frontier.t reads the table, frontier.t would read the trampoline frontier
+		return;
+	}
+	name = std::move(stripped);
 }
 
 struct ScopedCatalogNameStripper {
