@@ -17,7 +17,7 @@ statement ok
 INSERT INTO build VALUES (NULL), (128);
 
 statement ok
-PRAGMA enable_profiling='no_output';
+SET enable_profiling='no_output';
 
 statement ok
 PREPARE anti_count AS SELECT count(*), count(*) FILTER (WHERE p.k IS NULL)
@@ -33,10 +33,17 @@ EXECUTE anti_count;
 ----
 10240	2048
 
+# These plan checks need a direct probe scan. Verification can insert a projection above it.
+statement ok
+SET SESSION debug_verification_projection = false;
+
 query II
 EXPLAIN (ANALYZE, FORMAT JSON) SELECT count(*) FROM probe p ANTI JOIN build b USING (k);
 ----
 analyzed_plan	<REGEX>:(?s).*"Dynamic Filters":.*NOT IN PRF.*
+
+statement ok
+RESET SESSION debug_verification_projection;
 
 # Rebuild the bitmap for the next execution. The keys that used to fall in holes now match.
 statement ok

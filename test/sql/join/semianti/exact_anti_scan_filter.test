@@ -26,6 +26,10 @@ EXECUTE anti_count;
 ----
 2048	1024
 
+# These plan checks need a direct probe scan. Verification can insert a projection above it.
+statement ok
+SET SESSION debug_verification_projection = false;
+
 query II
 EXPLAIN (ANALYZE, FORMAT JSON) SELECT count(*) FROM probe p ANTI JOIN build b USING (k);
 ----
@@ -55,6 +59,9 @@ statement ok
 RESET dynamic_or_filter_threshold;
 
 statement ok
+RESET SESSION debug_verification_projection;
+
+statement ok
 INSERT INTO build VALUES (3);
 
 query II
@@ -62,10 +69,16 @@ EXECUTE anti_count;
 ----
 1024	1024
 
+statement ok
+SET SESSION debug_verification_projection = false;
+
 query II
 EXPLAIN (ANALYZE, FORMAT JSON) SELECT count(*) FROM probe p ANTI JOIN build b USING (k);
 ----
 analyzed_plan	<REGEX>:(?s).*"Dynamic Filters":.*k IS NULL.*k < 2.*k > 4.*
+
+statement ok
+RESET SESSION debug_verification_projection;
 
 statement ok
 DELETE FROM build WHERE k IN (3,4);
@@ -75,10 +88,16 @@ EXECUTE anti_count;
 ----
 5120	1024
 
+statement ok
+SET SESSION debug_verification_projection = false;
+
 query II
 EXPLAIN (ANALYZE, FORMAT JSON) SELECT count(*) FROM probe p ANTI JOIN build b USING (k);
 ----
 analyzed_plan	<REGEX>:(?s).*"Dynamic Filters":.*k IS NULL.*k != 2.*
+
+statement ok
+RESET SESSION debug_verification_projection;
 
 query I
 SELECT count(*) FROM probe p ANTI JOIN build b ON p.k IS NOT DISTINCT FROM b.k;
