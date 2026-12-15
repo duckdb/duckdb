@@ -52,6 +52,7 @@ ResultFormatContext MakeFormatContext(ClientProperties client_properties, Result
 vector<int64_t> DrainBigints(ChunkRetainedCollection &collection) {
 	vector<int64_t> result;
 	while (auto chunk = collection.FetchRaw()) {
+		REQUIRE(chunk->GetCapacity() == chunk->size());
 		for (idx_t i = 0; i < chunk->size(); i++) {
 			result.push_back(chunk->GetValue(0, i).GetValue<int64_t>());
 		}
