@@ -1256,4 +1256,150 @@ TEST_CASE("ColumnDataCollection reads strings appended a few rows at a time afte
 	out.Check();
 }
 
+// A local copy of a radix-partitioned global and the rows each of its partitions should hold, in order
+struct PartitionedRows {
+	static constexpr idx_t RADIX_BITS = 5;
+	static constexpr idx_t HASH_COLUMN = 2;
+	//! RadixPartitionedColumnData::BufferSize() at RADIX_BITS
+	static constexpr idx_t BUFFER_ROWS = STANDARD_VECTOR_SIZE / 4;
+	//! A VARCHAR longer than an inlined one, the row's number, and the hash
+	static vector<LogicalType> Types() {
+		return {LogicalType::VARCHAR, LogicalType::BIGINT, LogicalType::UBIGINT};
+	}
+	static unique_ptr<RadixPartitionedColumnData> CreateGlobal(ClientContext &context) {
+		return make_uniq<RadixPartitionedColumnData>(context, Types(), RADIX_BITS, HASH_COLUMN);
+	}
+	PartitionedRows(ClientContext &context, PartitionedColumnData &global_p)
+	    : types(Types()), expected(RadixPartitioning::NumberOfPartitions(RADIX_BITS)) {
+		local = global_p.CreateShared();
+		local->InitializeAppendState(state);
+	}
+	void AppendChunk(idx_t chunk_index, const std::function<idx_t(idx_t)> &rows) {
+		idx_t total = 0;
+		for (idx_t partition_idx = 0; partition_idx < expected.size(); partition_idx++) {
+			total += rows(partition_idx);
+		}
+		REQUIRE(total <= STANDARD_VECTOR_SIZE);
+		DataChunk chunk;
+		chunk.Initialize(Allocator::DefaultAllocator(), types);
+		{
+			auto texts = FlatVector::Writer<string_t>(chunk.data[0], total);
+			auto ids = FlatVector::Writer<int64_t>(chunk.data[1], total);
+			auto hashes = FlatVector::Writer<hash_t>(chunk.data[HASH_COLUMN], total);
+			for (idx_t partition_idx = 0; partition_idx < expected.size(); partition_idx++) {
+				for (idx_t row_idx = 0; row_idx < rows(partition_idx); row_idx++) {
+					auto text = StringUtil::Format(
+					    "partition %llu, chunk %llu, row %llu", static_cast<unsigned long long>(partition_idx),
+					    static_cast<unsigned long long>(chunk_index), static_cast<unsigned long long>(row_idx));
+					texts.WriteValue(string_t(text));
+					ids.WriteValue(NumericCast<int64_t>(next_id));
+					hashes.WriteValue((hash_t(partition_idx) << RadixPartitioning::Shift(RADIX_BITS)) | row_idx);
+					expected[partition_idx].push_back({text, next_id++});
+				}
+			}
+		}
+		local->Append(state, chunk);
+	}
+	// Checks that `global`'s partitions hold the rows of `locals`, combined in this order
+	static void Check(PartitionedColumnData &global, const vector<PartitionedRows *> &locals) {
+		auto &partitions = global.GetPartitions();
+		REQUIRE(partitions.size() == locals[0]->expected.size());
+		for (idx_t partition_idx = 0; partition_idx < partitions.size(); partition_idx++) {
+			vector<pair<string, idx_t>> expected;
+			for (auto &local : locals) {
+				auto &rows = local->expected[partition_idx];
+				expected.insert(expected.end(), rows.begin(), rows.end());
+			}
+			auto &partition = *partitions[partition_idx];
+			REQUIRE(partition.Count() == expected.size());
+			idx_t row = 0;
+			for (auto &chunk : partition.Chunks()) {
+				for (idx_t chunk_row = 0; chunk_row < chunk.size(); chunk_row++, row++) {
+					REQUIRE(chunk.GetValue(0, chunk_row).GetValue<string>() == expected[row].first);
+					REQUIRE(chunk.GetValue(1, chunk_row).GetValue<int64_t>() ==
+					        NumericCast<int64_t>(expected[row].second));
+				}
+			}
+		}
+	}
+	vector<LogicalType> types;
+	unique_ptr<PartitionedColumnData> local;
+	PartitionedColumnDataAppendState state;
+	vector<vector<pair<string, idx_t>>> expected;
+	idx_t next_id = 0;
+};
+
+TEST_CASE("PartitionedColumnData keeps each partition's rows in order across its buffer and direct appends",
+          "[partitioned_column_data]") {
+	if (STANDARD_VECTOR_SIZE < 1024) {
+		return;
+	}
+	DuckDB db(":memory:");
+	Connection con(db);
+	con.BeginTransaction();
+	auto global = PartitionedRows::CreateGlobal(*con.context);
+	PartitionedRows rows(*con.context, *global);
+	// rows per partition cross SMALL_APPEND_ROWS from chunk to chunk, at most 800 rows per chunk
+	for (idx_t c = 0; c < 12; c++) {
+		rows.AppendChunk(c, [&](idx_t p) { return (p * 7 + c * 13) % 48; });
+		if (c == 5) {
+			// a chunk whose rows are all in partition 3, while its buffer holds rows of earlier chunks
+			rows.AppendChunk(100 + c, [&](idx_t p) { return p == 3 ? STANDARD_VECTOR_SIZE / 2 : 0; });
+		}
+	}
+	// partition 3 gets more rows than its buffer, which holds rows, has room for
+	rows.AppendChunk(200, [&](idx_t p) { return p == 3 ? idx_t(5) : p == 4 ? idx_t(5) : idx_t(0); });
+	rows.AppendChunk(201, [&](idx_t p) {
+		return p == 3 ? PartitionedRows::BUFFER_ROWS : p == 4 ? idx_t(5) : idx_t(0);
+	});
+	rows.local->FlushAppendState(rows.state);
+	global->Combine(*rows.local);
+	PartitionedRows::Check(*global, {&rows});
+	con.Commit();
+}
+
+TEST_CASE("PartitionedColumnData keeps each partition's rows of two append states that share its allocators",
+          "[partitioned_column_data]") {
+	if (STANDARD_VECTOR_SIZE < 1024) {
+		return;
+	}
+	DuckDB db(":memory:");
+	Connection con(db);
+	con.BeginTransaction();
+	auto global = PartitionedRows::CreateGlobal(*con.context);
+	// alternating appends interleave both states' heap entries in the shared allocators' blocks
+	PartitionedRows first(*con.context, *global);
+	PartitionedRows second(*con.context, *global);
+	for (idx_t c = 0; c < 12; c++) {
+		first.AppendChunk(c, [&](idx_t p) { return (p * 7 + c * 13) % 48; });
+		second.AppendChunk(c, [&](idx_t p) { return (p * 5 + c * 11) % 40; });
+	}
+	first.local->FlushAppendState(first.state);
+	second.local->FlushAppendState(second.state);
+	global->Combine(*first.local);
+	global->Combine(*second.local);
+	PartitionedRows::Check(*global, {&first, &second});
+	con.Commit();
+}
+
+// an InternalException aborts under CRASH_ON_ASSERT
+#ifndef DUCKDB_CRASH_ON_ASSERT
+TEST_CASE("PartitionedColumnData refuses to combine rows its append state still buffers", "[partitioned_column_data]") {
+	if (STANDARD_VECTOR_SIZE < 1024) {
+		return;
+	}
+	DuckDB db(":memory:");
+	Connection con(db);
+	con.BeginTransaction();
+	auto global = PartitionedRows::CreateGlobal(*con.context);
+	PartitionedRows rows(*con.context, *global);
+	rows.AppendChunk(0, [&](idx_t p) { return idx_t(1); });
+	REQUIRE_THROWS_WITH(global->Combine(*rows.local), Catch::Contains("rows are still buffered"));
+	rows.local->FlushAppendState(rows.state);
+	global->Combine(*rows.local);
+	PartitionedRows::Check(*global, {&rows});
+	con.Commit();
+}
+#endif
+
 } // namespace duckdb

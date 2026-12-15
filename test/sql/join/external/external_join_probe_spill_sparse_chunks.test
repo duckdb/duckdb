@@ -1,0 +1,33 @@
+# name: test/sql/join/external/external_join_probe_spill_sparse_chunks.test
+# description: External hash join whose probe spill still buffers rows when its partitions are combined
+# group: [external]
+
+statement ok
+SET threads = 2;
+
+statement ok
+SET preserve_insertion_order = false;
+
+statement ok
+CREATE MACRO sparse_join() AS TABLE
+SELECT count(*) AS n, sum(hash(ps)) AS hp, sum(hash(bs)) AS hb
+FROM (SELECT i // 41 AS k, 'probe-' || md5(i::VARCHAR) AS ps FROM range(0, 20500000, 41) t(i)) p
+JOIN (SELECT i AS k, 'build-' || md5(i::VARCHAR) AS bs FROM range(500000) t(i)) b USING (k);
+
+statement ok
+CREATE TABLE expected AS FROM sparse_join();
+
+# every probe row has a match, so a probe row the spill loses changes the result
+query I
+SELECT n FROM expected;
+----
+500000
+
+# The build side does not fit, so the probe rows of its spilled partitions are partitioned and joined later
+statement ok
+SET memory_limit = '30MB';
+
+query I
+SELECT (SELECT (n, hp, hb) FROM expected) = (SELECT (n, hp, hb) FROM sparse_join());
+----
+true

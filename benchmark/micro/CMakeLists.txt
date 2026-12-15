@@ -9,6 +9,7 @@ add_library(
   concurrent_commits.cpp
   in.cpp
   parser.cpp
+  partitioned_column_data.cpp
   storage.cpp
   string_serialize.cpp)
 
