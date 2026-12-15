@@ -98,7 +98,16 @@ static LogicalType ExtractColumnType(ClientContext &client, BindContext &context
 			return LogicalType::SQLNULL;
 		}
 		column_t index;
-		if (!binding->TryGetBindingIndex(column.GetColumnName(), index) || index >= binding->GetColumnCount()) {
+		if (!binding->TryGetBindingIndex(column.GetColumnName(), index)) {
+			if (binding->has_merge_action) {
+				auto action = Binder::MergeActionColumn();
+				if (action.name == column.GetColumnName()) {
+					return action.type;
+				}
+			}
+			continue;
+		}
+		if (index >= binding->GetColumnCount()) {
 			continue;
 		}
 		if (binding->has_unknown_column_count) {

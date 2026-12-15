@@ -159,11 +159,15 @@ TableIndex ApplyCTEColumnAliases(Binder &binder, BoundStatement &query, const ve
 			                               std::make_move_iterator(columns.end()));
 			query.types.insert(query.types.begin() + suffix_offset, padding, LogicalType::SQLNULL);
 			query.names.insert(query.names.begin() + suffix_offset, padding, Identifier());
-			for (auto &position : query.unknown_column_name_positions) {
-				if (position >= suffix_start) {
-					position += padding;
+			auto shift_suffix = [&](vector<idx_t> &positions) {
+				for (auto &position : positions) {
+					if (position >= suffix_start) {
+						position += padding;
+					}
 				}
-			}
+			};
+			shift_suffix(query.unknown_column_name_positions);
+			shift_suffix(ranges.provisional_types);
 		}
 		// An alias fixes the name at this ordinal. Its provisional source type can still move.
 		for (idx_t i = ranges.prefix; i < aliases.size(); i++) {

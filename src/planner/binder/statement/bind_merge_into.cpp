@@ -23,6 +23,10 @@
 
 namespace duckdb {
 
+TableColumn Binder::MergeActionColumn() {
+	return TableColumn("merge_action", LogicalType::VARCHAR);
+}
+
 vector<unique_ptr<ParsedExpression>> GenerateColumnReferences(Binder &binder, const vector<BindingAlias> &aliases,
                                                               const vector<Identifier> &names) {
 	auto result = vector<unique_ptr<ParsedExpression>>::WithCapacity(aliases.size());
@@ -436,7 +440,7 @@ BoundStatement Binder::BindNode(MergeQueryNode &node) {
 
 		// add the merge_action virtual column
 		virtual_column_map_t virtual_columns;
-		virtual_columns.insert(make_pair(VIRTUAL_COLUMN_START, TableColumn("merge_action", LogicalType::VARCHAR)));
+		virtual_columns.insert(make_pair(VIRTUAL_COLUMN_START, MergeActionColumn()));
 		return BindReturning(std::move(node.returning_list), table, table_alias, merge_table_index,
 		                     std::move(index_as_logicaloperator), std::move(virtual_columns));
 	}

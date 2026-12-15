@@ -218,7 +218,11 @@ BoundStatement Binder::BindDMLTableNames(QueryNode &node) {
 		return BindSelectNode(returning, Bind(from));
 	}
 	if (target_table) {
-		return BindSelectNode(returning, BindTableMetadataForNames(*target_table, target_alias));
+		auto target = BindTableMetadataForNames(*target_table, target_alias);
+		if (node.type == QueryNodeType::MERGE_QUERY_NODE) {
+			bind_context.GetBindingsList().back()->has_merge_action = true;
+		}
+		return BindSelectNode(returning, std::move(target));
 	}
 	return BindSelectNode(returning, BindDummyTableForNames(target_alias));
 }

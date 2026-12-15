@@ -45,6 +45,8 @@ struct Binding {
 	vector<idx_t> unknown_column_name_positions;
 	//! This relation is only visible through its alias, such as EXCLUDED during name extraction.
 	bool requires_qualification = false;
+	//! MERGE RETURNING exposes merge_action only to explicit references during discovery.
+	bool has_merge_action = false;
 
 public:
 	bool TryGetBindingIndex(const Identifier &column_name, column_t &column_index);

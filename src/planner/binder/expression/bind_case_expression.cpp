@@ -5,6 +5,7 @@
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression_binder.hpp"
 #include "duckdb/planner/binder.hpp"
+#include "duckdb/planner/expression_binder/resolve_common_type.hpp"
 
 namespace duckdb {
 
@@ -81,18 +82,16 @@ BindResult ExpressionBinder::BindExpression(CaseExpression &expr, idx_t depth) {
 	if (error.HasError()) {
 		return BindResult(std::move(error));
 	}
-	// the children have been successfully resolved
-	// figure out the result type of the CASE expression
-	auto return_type = ExpressionBinder::GetExpressionReturnType(*else_expr);
-	const auto decimal_width_limit = binder.GetDecimalWidthLimit();
-	for (auto &check : checks) {
-		auto then_type = ExpressionBinder::GetExpressionReturnType(*check.second);
-		if (!LogicalType::TryGetMaxLogicalType(context, return_type, then_type, return_type, decimal_width_limit)) {
-			throw BinderException(
-			    expr, "Cannot mix values of type %s and %s in CASE expression - an explicit cast is required",
-			    return_type.ToString(), then_type.ToString());
-		}
-	}
+	auto return_type = ResolveCommonType(
+	    expr, checks.size() + 1, [&](idx_t i) -> auto & { return i == 0 ? else_expr : checks[i - 1].second; },
+	    [&](idx_t i) -> const unique_ptr<ParsedExpression> & {
+		    if (i == 0) {
+			    return expr.ElseMutable();
+		    }
+		    auto index = i - 1;
+		    return index < expr.SimpleChecks().size() ? expr.SimpleChecks()[index].then_expr
+		                                              : expr.CaseChecks()[index - expr.SimpleChecks().size()].then_expr;
+	    });
 
 	// bind all the individual components of the CASE statement
 	auto result = make_uniq<BoundCaseExpression>(return_type);

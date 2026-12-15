@@ -514,17 +514,18 @@ static bool CanReplayUnpackedOnce(Binder &binder, const ParsedExpression &expr, 
 		can_replay = can_replay && CanReplayUnpackedOnce(binder, child, inserting, child_has_unpack);
 	});
 	has_unpack |= child_has_unpack;
-	if (!can_replay || !child_has_unpack || expr.GetExpressionClass() != ExpressionClass::FUNCTION) {
+	const auto cls = expr.GetExpressionClass();
+	if (!can_replay || !child_has_unpack || (cls != ExpressionClass::FUNCTION && cls != ExpressionClass::WINDOW)) {
 		return can_replay;
 	}
-	auto &function = expr.Cast<FunctionExpression>();
-	EntryLookupInfo lookup(CatalogType::SCALAR_FUNCTION_ENTRY, function.GetQualifiedName(),
-	                       QueryErrorContext(function.GetQueryLocation()));
+	auto &name = cls == ExpressionClass::WINDOW ? expr.Cast<WindowExpression>().GetQualifiedName()
+	                                            : expr.Cast<FunctionExpression>().GetQualifiedName();
+	EntryLookupInfo lookup(CatalogType::SCALAR_FUNCTION_ENTRY, name, QueryErrorContext(expr.GetQueryLocation()));
 	auto entry = binder.GetCatalogEntry(lookup, OnEntryNotFound::RETURN_NULL);
 	if (!entry || entry->type != CatalogType::MACRO_ENTRY) {
 		return true;
 	}
-	for (auto &arg : function.GetArguments()) {
+	for (auto &arg : GetFunctionArguments(expr)) {
 		if (StarExpression::IsColumnsUnpacked(arg.GetExpression())) {
 			// Do not change macro arity or assume that two positions use the same parameter.
 			return false;

@@ -2,6 +2,7 @@
 #include "duckdb/parser/expression/operator_expression.hpp"
 #include "duckdb/parser/expression/subquery_expression.hpp"
 #include "duckdb/planner/binder.hpp"
+#include "duckdb/planner/expression_binder/resolve_common_type.hpp"
 #include "duckdb/planner/expression/bound_case_expression.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
@@ -24,58 +25,15 @@ LogicalType ExpressionBinder::ResolveNotType(OperatorExpression &op, vector<uniq
 	return LogicalType(LogicalTypeId::BOOLEAN);
 }
 
-static bool DeferProvisionalTypes(Binder &binder, const OperatorExpression &op,
-                                  vector<unique_ptr<Expression>> &children) {
-	auto mode = binder.GetBindingMode();
-	if (mode != BindingMode::EXTRACT_NAMES && mode != BindingMode::EXTRACT_QUALIFIED_NAMES) {
-		return false;
-	}
-	bool changed = false;
-	for (idx_t i = 0; i < children.size(); i++) {
-		const auto &parsed = op.GetChildren()[i];
-		if (parsed && children[i]->GetReturnType().id() != LogicalTypeId::SQLNULL &&
-		    binder.bind_context.HasProvisionalType(*parsed)) {
-			children[i] = make_uniq<BoundConstantExpression>(Value());
-			changed = true;
-		}
-	}
-	return changed;
-}
-
 LogicalType ExpressionBinder::ResolveCoalesceType(OperatorExpression &op, vector<unique_ptr<Expression>> &children) {
 	if (children.empty()) {
 		throw InternalException("IN requires at least a single child node");
 	}
-	// get the maximum type from the children
-	LogicalType max_type = ExpressionBinder::GetExpressionReturnType(*children[0]);
-	bool is_in_operator = (op.GetExpressionType() == ExpressionType::COMPARE_IN ||
-	                       op.GetExpressionType() == ExpressionType::COMPARE_NOT_IN);
-	const auto decimal_width_limit = binder.GetDecimalWidthLimit();
-	for (idx_t i = 1; i < children.size(); i++) {
-		auto child_return = ExpressionBinder::GetExpressionReturnType(*children[i]);
-		if (is_in_operator) {
-			// If it's IN/NOT_IN operator, adjust DECIMAL and VARCHAR returned type.
-			if (!BoundComparisonExpression::TryBindComparison(context, max_type, child_return, max_type,
-			                                                  op.GetExpressionType(), decimal_width_limit)) {
-				throw BinderException(op,
-				                      "Cannot mix values of type %s and %s in %s clause - an explicit cast is required",
-				                      max_type.ToString(), child_return.ToString(),
-				                      op.GetExpressionType() == ExpressionType::COMPARE_IN ? "IN" : "NOT IN");
-			}
-		} else {
-			// If it's COALESCE operator, don't do extra adjustment.
-			if (!LogicalType::TryGetMaxLogicalType(context, max_type, child_return, max_type, decimal_width_limit)) {
-				// Keep provisional types for overload selection unless an unknown operand could resolve a conflict.
-				if (DeferProvisionalTypes(binder, op, children)) {
-					return ResolveCoalesceType(op, children);
-				}
-				throw BinderException(
-				    op, "Cannot mix values of type %s and %s in COALESCE operator - an explicit cast is required",
-				    max_type.ToString(), child_return.ToString());
-			}
-		}
-	}
-
+	auto max_type = ResolveCommonType(
+	    op, children.size(), [&](idx_t i) -> auto & { return children[i]; },
+	    [&](idx_t i) -> auto & { return op.GetChildren()[i]; });
+	const bool is_in_operator = op.GetExpressionType() == ExpressionType::COMPARE_IN ||
+	                            op.GetExpressionType() == ExpressionType::COMPARE_NOT_IN;
 	// cast all children to the same type
 	for (auto &child : children) {
 		child = BoundCastExpression::AddCastToType(context, std::move(child), max_type);

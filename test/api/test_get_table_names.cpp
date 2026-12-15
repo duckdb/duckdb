@@ -135,6 +135,30 @@ TEST_CASE("GetTableNames uses target metadata for RETURNING", "[api]") {
 	REQUIRE(con.Query("SELECT * FROM wide_target")->RowCount() == 0);
 }
 
+TEST_CASE("GetTableNames binds the MERGE action without adding it to RETURNING *", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE dst(k INTEGER); CREATE TABLE src(k INTEGER); "
+	                          "CREATE TABLE unrelated(v INTEGER); "
+	                          "CREATE MACRO pick_dep(x INTEGER) AS (SELECT max(v) FROM unrelated), (x VARCHAR) AS 20"));
+	const string merge = "MERGE INTO dst USING src ON dst.k = src.k WHEN MATCHED THEN DELETE RETURNING ";
+	const unordered_set<string> tables {"dst", "src"};
+	for (bool qualified : {false, true}) {
+		CHECK(con.GetTableNames(merge + "pick_dep('DELETE'::VARCHAR)", qualified) == tables);
+		CHECK(con.GetTableNames(merge + "pick_dep(merge_action)", qualified) == tables);
+		CHECK(con.GetTableNames(merge + "*", qualified) == tables);
+		CHECK(con.GetTableNames(merge + "pick_dep(*COLUMNS(*))", qualified) ==
+		      unordered_set<string> {"dst", "src", "unrelated"});
+	}
+	auto result = con.Query(merge + "*");
+	REQUIRE(!result->HasError());
+	CHECK(result->ColumnCount() == 1);
+	REQUIRE_NO_FAIL(con.Query(merge + "pick_dep(merge_action)"));
+	REQUIRE_NO_FAIL(con.Query("ALTER TABLE dst ADD COLUMN merge_action INTEGER"));
+	const unordered_set<string> physical {"dst", "src", "unrelated"};
+	CHECK(con.GetTableNames(merge + "pick_dep(merge_action)") == physical);
+}
+
 TEST_CASE("GetTableNames preserves scalar function types in RETURNING", "[api]") {
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -656,6 +680,16 @@ TEST_CASE("GetTableNames preserves type-dependent COALESCE macro overloads", "[a
 	CHECK(con.GetTableNames(
 	          "SELECT abs(choose_arg(coalesce(*COLUMNS(* REPLACE ((SELECT max(v) FROM extra_table) AS c1))))) "
 	          "FROM (SELECT * FROM missing_input UNION ALL SELECT * FROM wide) u") == tables);
+	REQUIRE_NO_FAIL(con.Query("CREATE MACRO choose_window(x INTEGER) AS sum(x) + (SELECT max(a) FROM first_dep), "
+	                          "(x BIGINT) AS sum(x) + (SELECT max(b) FROM second_dep)"));
+	const string window =
+	    "SELECT choose_window(coalesce(*COLUMNS(* REPLACE ((SELECT max(v) FROM extra_table) AS c1)))) "
+	    "OVER () FROM (SELECT * FROM missing_input UNION ALL SELECT * FROM wide) u";
+	for (bool qualified : {false, true}) {
+		CHECK(con.GetTableNames(window, qualified) == tables);
+	}
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE missing_input(c2 INTEGER, c1 INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query(window));
 }
 
 TEST_CASE("GetTableNames preserves unpacked macro argument positions", "[api]") {
@@ -1665,7 +1699,27 @@ TEST_CASE("GetTableNames treats positional UNION types with missing inputs as pr
 	const string collision =
 	    "SELECT * REPLACE (1 AS c2) FROM " + source + ", (SELECT 2 AS c2) v UNION ALL SELECT 1, 2, 3, 4";
 	const unordered_set<string> insert_tables {"sink", "extra_table", "missing_input", "wide"};
+	const string case_query = "SELECT CASE WHEN true THEN c2 ELSE (SELECT max(v)::VARCHAR FROM extra_table) END FROM ";
+	const string suffix = "SELECT coalesce(q.c3, (SELECT max(v)::VARCHAR FROM extra_table)) "
+	                      "FROM (SELECT m.*, u.* FROM missing2 m, " +
+	                      reversed + ") q";
+	const string padded = suffix + "(a, b)";
 	for (bool qualified : {false, true}) {
+		const unordered_set<string> padded_tables {"extra_table", "missing_input",
+		                                           qualified ? "missing2 AS m" : "missing2", "wide"};
+		CHECK(con.GetTableNames(case_query + source, qualified) == tables);
+		CHECK(con.GetTableNames("SELECT CASE 1 WHEN 1 THEN (SELECT max(v)::VARCHAR FROM extra_table) ELSE c2 END "
+		                        "FROM (SELECT c3 AS c2, c1 FROM " +
+		                            reversed + ") q",
+		                        qualified) == tables);
+		CHECK_THROWS_WITH(con.GetTableNames("SELECT CASE WHEN true THEN c2 WHEN false THEN 1::INTEGER "
+		                                    "ELSE (SELECT max(v)::VARCHAR FROM extra_table) END FROM " +
+		                                        source,
+		                                    qualified),
+		                  Catch::Contains("Cannot mix values"));
+		CHECK(con.GetTableNames(suffix, qualified) == padded_tables);
+		CHECK(con.GetTableNames(padded, qualified) == padded_tables);
+		CHECK_THROWS_WITH(con.GetTableNames(case_query + "wide", qualified), Catch::Contains("Cannot mix values"));
 		CHECK(con.GetTableNames(query + source, qualified) == tables);
 		for (auto &projection : projections) {
 			CAPTURE(projection);
@@ -1692,6 +1746,9 @@ TEST_CASE("GetTableNames treats positional UNION types with missing inputs as pr
 		CHECK_THROWS_WITH(con.GetTableNames(query + "wide", qualified), Catch::Contains("Cannot mix values"));
 	}
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE missing_input(c1 VARCHAR, c2 VARCHAR, c3 VARCHAR)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE missing2(x INTEGER, y INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query(case_query + source));
+	REQUIRE_NO_FAIL(con.Query(padded));
 	REQUIRE_NO_FAIL(con.Query(query + source));
 	REQUIRE_NO_FAIL(con.Query(insert + forwarded));
 	for (auto &projection : projections) {

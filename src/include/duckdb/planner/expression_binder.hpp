@@ -338,6 +338,9 @@ protected:
 	unique_ptr<ParsedExpression> GetSQLValueFunction(const Identifier &column_name);
 
 	LogicalType ResolveOperatorType(OperatorExpression &op, vector<unique_ptr<Expression>> &children);
+	template <class GET_BOUND, class GET_PARSED>
+	LogicalType ResolveCommonType(const ParsedExpression &expr, idx_t count, GET_BOUND get_bound,
+	                              GET_PARSED get_parsed);
 	LogicalType ResolveCoalesceType(OperatorExpression &op, vector<unique_ptr<Expression>> &children);
 	LogicalType ResolveNotType(OperatorExpression &op, vector<unique_ptr<Expression>> &children);
 
