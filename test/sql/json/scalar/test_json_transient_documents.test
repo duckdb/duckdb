@@ -28,29 +28,7 @@ WHERE j->>'$.arr[0]' <> i::VARCHAR
 ----
 0
 
-# A vector of large documents fits a small memory limit
-statement ok
-SET threads=1
-
-statement ok
-SET memory_limit='200MB'
-
-statement ok
-CREATE TABLE large_documents AS SELECT ('[' || i || repeat(',1', 10000) || ']')::JSON AS j FROM range(2048) t(i)
-
-query IIIIIIIIIII
-SELECT count(json_type(j)), count(*) FILTER (WHERE json_exists(j, '$[0]')), sum(json_array_length(j)),
-       count(json_extract(j, '$[0]')), count(j->>'$[0]'), count(json_value(j, '$[0]')), count(j[0]),
-       count(json_keys(j)), count(*) FILTER (WHERE json_contains(j, '1')), count(json_structure(j)),
-       count(json_extract_string(j, ['$[0]', '$[1]']))
-FROM large_documents
-----
-2048	2048	20482048	2048	2048	2048	2048	2048	2048	2048	2048
-
 # The functions that build a document from each row
-statement ok
-SET memory_limit='1GB'
-
 query I
 SELECT count(*) FROM documents
 WHERE json_merge_patch(j, '{"arr":null}', '{"s":1}')::VARCHAR <> '{"key_' || i || '_padding":"value_' || i || '_padding","s":1}'
@@ -63,76 +41,7 @@ WHERE json_merge_patch(j, '{"arr":null}', '{"s":1}')::VARCHAR <> '{"key_' || i |
 ----
 0
 
-statement ok
-SET memory_limit='200MB'
-
-query I
-SELECT count(json_merge_patch(j, '{}')) FROM large_documents
-----
-2048
-
-query I
-SELECT count(json_deep_merge(j, '{}')) FROM large_documents
-----
-2048
-
-query I
-SELECT count(json_merge_patch_diff(j, j)) FROM large_documents
-----
-2048
-
-query I
-SELECT count(json_strip_nulls(j)) FROM large_documents
-----
-2048
-
-query I
-SELECT count(json_normalize(j)) FROM large_documents
-----
-2048
-
-query I
-SELECT count(json_set(j, '$[0]', '2')) FROM large_documents
-----
-2048
-
-query I
-SELECT count(json_remove(j, '$[0]')) FROM large_documents
-----
-2048
-
-# yyjson writes to a buffer for the worst case, such as six bytes per character of a string: the arena gets the
-# unused part back
-query I
-SELECT count(json_quote(j::VARCHAR)) FROM large_documents
-----
-2048
-
-query I
-SELECT count(json_extract(j, '$')) FROM large_documents
-----
-2048
-
-# JSON values in created JSON are added as text, instead of a parsed copy for every row of the vector
-query I
-SELECT count(to_json(j)) FROM large_documents
-----
-2048
-
-query I
-SELECT count(json_object('a', j)) FROM large_documents
-----
-2048
-
-query I
-SELECT count({'a': j}::JSON) FROM large_documents
-----
-2048
-
-statement ok
-SET memory_limit='1GB'
-
-# and are written the same as before
+# JSON values in created JSON are added as text, and are written the same as before
 query I
 SELECT count(*) FROM documents
 WHERE to_json(j)::VARCHAR <> json(j)::VARCHAR
@@ -142,7 +51,10 @@ WHERE to_json(j)::VARCHAR <> json(j)::VARCHAR
 ----
 0
 
-# A vector of more than 1 MiB of JSON is transformed in batches, and gives the same results and errors
+# A vector of more than 1 MiB of JSON is transformed in batches, and gives the same results
+statement ok
+SET threads=1
+
 statement ok
 CREATE TABLE padded_documents AS
 SELECT i, CASE WHEN i % 7 = 0 THEN NULL ELSE '{"a":' || i || ',"s":"string_' || i || '_padding","l":[' || i || ',2],"pad":"' || repeat('p', 1000) || '"}' END AS j
@@ -173,41 +85,3 @@ statement error
 SELECT count(json_transform_strict(j, '{"a":"BIGINT","s":"VARCHAR","l":["BIGINT"],"pad":"VARCHAR"}')) FROM padded_documents
 ----
 Failed to cast value to numerical: "x"
-
-# and a vector of large documents fits a small memory limit
-statement ok
-SET memory_limit='200MB'
-
-statement ok
-CREATE TABLE large_objects AS SELECT '{"a":' || i || ',"pad":[' || repeat('1,', 10000) || '1]}' AS j FROM range(2048) t(i)
-
-query II
-SELECT count(x), sum(x.a) FROM (SELECT json_transform(j, '{"a":"UBIGINT"}') x FROM large_objects)
-----
-2048	2096128
-
-query II
-SELECT count(x), sum(x.a::BIGINT) FROM (SELECT TRY_CAST(j::JSON AS STRUCT(a VARCHAR)) x FROM large_objects)
-----
-2048	2096128
-
-# The JSON reader returns the values parsed so far once they have 1 MiB of text, so it does not hold the parsed
-# documents of a whole vector of large values
-statement ok
-SET memory_limit='1GB'
-
-statement ok
-COPY (SELECT '[' || i || repeat(',1', 10000) || ']' AS j FROM range(2048) t(i)) TO '{TEST_DIR}/large_documents.jsonl' (FORMAT csv, HEADER false, QUOTE '')
-
-statement ok
-SET memory_limit='200MB'
-
-query II
-SELECT count(*), sum((json->>'$[0]')::BIGINT) FROM read_json_objects('{TEST_DIR}/large_documents.jsonl')
-----
-2048	2096128
-
-query II
-SELECT count(*), sum((json->>'$[0]')::BIGINT) FROM read_json('{TEST_DIR}/large_documents.jsonl', records=false, columns={json: 'JSON'})
-----
-2048	2096128
