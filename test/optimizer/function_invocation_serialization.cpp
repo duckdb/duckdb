@@ -858,7 +858,7 @@ TEST_CASE("Auto-vectorized functions evaluate densely over dictionary inputs sha
 	}
 	DuckDB db(nullptr);
 	Connection con(db);
-	// a dense result is a dictionary over the filter's selection, below a quarter of the vector the per-row path runs
+	// a dense result is a dictionary over the filter's selection; sparse selections take the per-row path
 	REQUIRE_NO_FAIL(
 	    con.Query("CREATE TABLE dd AS SELECT (i % 1000 + 0.5)::DECIMAL(15,2) AS p, ((i * 3) % 1000)::DECIMAL(15,2) "
 	              "AS q, (i % 90 + 0.5)::DECIMAL(3,1) AS s, ((i % 10) / 10.0)::DECIMAL(2,1) AS d FROM range(20000) "
@@ -875,7 +875,7 @@ TEST_CASE("Auto-vectorized functions evaluate densely over dictionary inputs sha
 	              "AS price FROM range(20000) tbl(i)"));
 	result =
 	    con.Query("SELECT bool_and(vector_type(1 - disc) = 'DICTIONARY_VECTOR' AND vector_type(price * (1 - disc)) = "
-	              "'FLAT_VECTOR') FROM u WHERE price > 100 AND disc < 0.05");
+	              "'FLAT_VECTOR') FROM u WHERE price > 100 AND disc < 0.08");
 	REQUIRE(CHECK_COLUMN(result, 0, {true}));
 	// RLE row groups with short runs scan as id'd dictionaries, the flat ones get the dense path: both are dictionaries
 	auto path = TestCreatePath("dense_path.db");
@@ -885,8 +885,8 @@ TEST_CASE("Auto-vectorized functions evaluate densely over dictionary inputs sha
 	REQUIRE_NO_FAIL(file_con.Query("INSERT INTO mixed SELECT i, CASE WHEN i < 122880 THEN (i // 512) % 8 ELSE i % 1000 "
 	                               "END FROM range(245760) t(i)"));
 	REQUIRE_NO_FAIL(file_con.Query("CHECKPOINT"));
-	result = file_con.Query("SELECT vector_type(k + 1), i >= 122880, count(*) FROM mixed WHERE i % 3 <> 0 GROUP BY ALL "
+	result = file_con.Query("SELECT vector_type(k + 1), i >= 122880, count(*) FROM mixed WHERE i % 8 <> 0 GROUP BY ALL "
 	                        "ORDER BY ALL");
 	REQUIRE(CHECK_COLUMN(result, 0, {"DICTIONARY_VECTOR", "DICTIONARY_VECTOR"}));
-	REQUIRE(CHECK_COLUMN(result, 2, {81920, 81920}));
+	REQUIRE(CHECK_COLUMN(result, 2, {107520, 107520}));
 }

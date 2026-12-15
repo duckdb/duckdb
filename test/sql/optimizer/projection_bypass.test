@@ -4,7 +4,8 @@
 
 # the vector types of the results are asserted by a C++ test, as the dense path depends on the CPU and the vector size
 
-# the scan filters below leave at least a quarter of every vector, which is where the dense evaluation starts
+# the scan filters below leave most of every vector: dense evaluation of 8-byte operands starts at three quarters on
+# NEON and at 3/8 on AVX2
 statement ok
 CREATE TABLE t AS SELECT i::INTEGER AS a, (i * 2)::INTEGER AS b FROM range(20000) tbl(i);
 
@@ -47,9 +48,9 @@ statement ok
 CREATE TABLE u AS SELECT ((i % 10) / 100.0)::DECIMAL(15,4) AS disc, (i * 100)::DECIMAL(15,2) AS price FROM range(20000) tbl(i);
 
 query III
-SELECT count(*), sum(price * (1 - disc))::BIGINT, sum(price - disc)::BIGINT FROM u WHERE price > 100 AND disc < 0.05;
+SELECT count(*), sum(price * (1 - disc))::BIGINT, sum(price - disc)::BIGINT FROM u WHERE price > 100 AND disc < 0.08;
 ----
-9998	9797039901	9996999700
+15998	15437599901	15997599340
 
 # one expression state alternating between the id-cached dictionary path (RLE row groups with short runs scan as id'd
 # dictionaries) and the dense path (the later row groups scan flat and the filter wraps them in id-less dictionaries)
@@ -63,9 +64,9 @@ statement ok
 CHECKPOINT;
 
 query III
-SELECT sum(k + 1), sum(k * 2), sum(k - i) FROM mixed WHERE i % 3 <> 0;
+SELECT sum(k + 1), sum(k * 2), sum(k - i) FROM mixed WHERE i % 8 <> 0;
 ----
-41343960.00	82360240.00	-20091479080.00
+54317760.00	108205440.00	-26370012480.00
 
 # statistics narrowed by the filter prove x + y cannot overflow for the selected rows only: the dense path would
 # evaluate the filtered-out rows (x = 2147483647) and overflow, so a statistics-proven kernel runs per row

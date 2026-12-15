@@ -31,11 +31,13 @@
 #define DUCKDB_AUTOVEC 0
 #endif
 #if DUCKDB_AUTOVEC && defined(__x86_64__)
-#define DUCKDB_AUTOVEC_TARGET __attribute__((target("avx2"))) // widened x86 kernels
-#define DUCKDB_AUTOVEC_X86    1
+#define DUCKDB_AUTOVEC_TARGET     __attribute__((target("avx2"))) // widened x86 kernels
+#define DUCKDB_AUTOVEC_X86        1
+#define DUCKDB_AUTOVEC_SIMD_BYTES 32 // AVX2 registers
 #else
 #define DUCKDB_AUTOVEC_TARGET
-#define DUCKDB_AUTOVEC_X86 0
+#define DUCKDB_AUTOVEC_X86        0
+#define DUCKDB_AUTOVEC_SIMD_BYTES 16 // NEON (and the baseline x86 kernels)
 #endif
 #if defined(_MSC_VER)
 #define DUCKDB_BITPACKING_RESTRICT
@@ -123,6 +125,12 @@ inline bool CpuCanRunAutoVecKernels() {
 #else
 	return true;
 #endif
+}
+//! Whether computing all `span` rows densely beats computing the `selected` rows one by one: a dense pass gains
+//! `simd_bytes / type_width` per row, and must gain 1.5x since a consumer may read the result through the selection
+inline bool DenseAutoVecPaysOff(idx_t selected, idx_t span, idx_t type_width,
+                                idx_t simd_bytes = DUCKDB_AUTOVEC_SIMD_BYTES) {
+	return type_width && 2 * selected * simd_bytes >= 3 * span * type_width; // 0-width (nested) payloads => no autovec
 }
 #if DUCKDB_AUTOVEC
 typedef uint8_t UInt8x16 __attribute__((vector_size(16)));

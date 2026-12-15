@@ -145,16 +145,11 @@ static void RestoreArgumentBufferSizes(vector<buffer_ptr<VectorBuffer>> &buffers
 	buffers.clear();
 }
 
-//! Chunks below this fill cannot amortize the widened-kernel entry overhead
-static bool AutoVecCountPaysOff(idx_t count) {
-	return count >= STANDARD_VECTOR_SIZE / 4;
-}
-
 //! Evaluate the function once per dictionary entry when every non-constant input indexes the same dictionary.
 //! An auto-vectorized kernel computes the whole (small) dictionary for less than the per-row work it replaces.
 bool ExecuteFunctionState::TryExecuteDenseFunction(const BoundFunctionExpression &expr, DataChunk &args,
                                                    ExpressionState &state, Vector &result) {
-	if (!dense_autovec_capable || dictionary_input_indices.empty() || !AutoVecCountPaysOff(args.size())) {
+	if (!dense_autovec_capable || dictionary_input_indices.empty()) {
 		return false;
 	}
 	const auto &first_input = args.data[dictionary_input_indices[0]];
@@ -166,7 +161,8 @@ bool ExecuteFunctionState::TryExecuteDenseFunction(const BoundFunctionExpression
 		return false;
 	}
 	const auto dictionary_size = dictionary_size_opt.GetIndex();
-	if (dictionary_size > STANDARD_VECTOR_SIZE) {
+	if (dictionary_size > STANDARD_VECTOR_SIZE ||
+	    !DenseAutoVecPaysOff(args.size(), dictionary_size, GetTypeIdSize(result.GetType().InternalType()))) {
 		return false;
 	}
 	auto &input_sel = DictionaryVector::SelVector(first_input);
