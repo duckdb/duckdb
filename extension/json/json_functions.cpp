@@ -141,7 +141,7 @@ unique_ptr<FunctionData> JSONReadManyFunctionData::Bind(BindScalarFunctionInput 
 }
 
 JSONFunctionLocalState::JSONFunctionLocalState(Allocator &allocator)
-    : json_allocator(make_shared_ptr<JSONAllocator>(allocator)) {
+    : json_allocator(make_shared_ptr<JSONAllocator>(allocator)), document_allocator(allocator) {
 }
 
 JSONFunctionLocalState::JSONFunctionLocalState(Context &context)
@@ -266,10 +266,11 @@ unique_ptr<TableRef> JSONFunctions::ReadJSONReplacement(ClientContext &context, 
 
 static bool CastVarcharToJSON(Vector &source, Vector &result, idx_t count, CastParameters &parameters) {
 	auto &lstate = parameters.local_state->Cast<JSONFunctionLocalState>();
-	JSONTransientParser parser(*lstate.json_allocator);
+	JSONTransientParser parser(lstate.document_allocator);
 
 	bool success = true;
 	UnaryExecutor::Execute<string_t, string_t>(source, result, count, [&](string_t input) -> optional<string_t> {
+		parser.NextRow();
 		yyjson_read_err error;
 		if (!parser.Parse(input, &error)) {
 			if (success) {

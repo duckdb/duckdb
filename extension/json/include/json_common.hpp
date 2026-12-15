@@ -196,6 +196,16 @@ public:
 		}
 	}
 
+	//! Copies a string out of a document with the allocator, unless it is short enough to be inlined
+	static inline string_t CopyString(const char *data, idx_t len, yyjson_alc *alc) {
+		if (len <= string_t::INLINE_LENGTH) {
+			return string_t(data, UnsafeNumericCast<uint32_t>(len));
+		}
+		auto copy = static_cast<char *>(alc->malloc(alc->ctx, len));
+		memcpy(copy, data, len);
+		return string_t(copy, UnsafeNumericCast<uint32_t>(len));
+	}
+
 	static inline string_t ValTypeToStringT(yyjson_val *val) {
 		return string_t(ValTypeToString(val));
 	}

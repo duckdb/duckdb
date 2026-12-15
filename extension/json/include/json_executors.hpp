@@ -18,6 +18,7 @@
 
 namespace duckdb {
 
+//! Reads a value from a document that is freed after its row: results must be copied or written with the allocator
 template <class T>
 using json_function_t = std::function<optional<T>(yyjson_val *, yyjson_alc *, Vector &)>;
 
@@ -28,10 +29,12 @@ public:
 	static void UnaryExecute(DataChunk &args, ExpressionState &state, Vector &result, const json_function_t<T> fun) {
 		auto &lstate = JSONFunctionLocalState::ResetAndGet(state);
 		auto alc = lstate.json_allocator->GetYYAlc();
+		JSONTransientParser parser(lstate.document_allocator);
 
 		const auto &inputs = args.data[0];
 		UnaryExecutor::Execute<string_t, T>(inputs, result, [&](string_t input) -> optional<T> {
-			auto doc = JSONCommon::ReadDocument(input, JSONCommon::READ_FLAG, alc);
+			parser.NextRow();
+			auto doc = parser.ParseOrThrow(input);
 			return fun(doc->root, alc, result);
 		});
 
@@ -45,6 +48,7 @@ public:
 		const auto &info = func_expr.BindInfo()->Cast<JSONReadFunctionData>();
 		auto &lstate = JSONFunctionLocalState::ResetAndGet(state);
 		auto alc = lstate.json_allocator->GetYYAlc();
+		JSONTransientParser parser(lstate.document_allocator);
 
 		const auto &inputs = args.data[0];
 		if (info.constant) { // Constant path
@@ -52,7 +56,8 @@ public:
 			const idx_t &len = info.len;
 			if (info.path_type == JSONCommon::JSONPathType::REGULAR) {
 				UnaryExecutor::Execute<string_t, T>(inputs, result, [&](string_t input) -> optional<T> {
-					auto doc = JSONCommon::ReadDocument(input, JSONCommon::READ_FLAG, alc);
+					parser.NextRow();
+					auto doc = parser.ParseOrThrow(input);
 					// Use the path elements parsed at bind time when available
 					auto val = info.use_elements ? JSONCommon::GetPathElements(doc->root, info.elements)
 					                             : JSONCommon::GetUnsafe(doc->root, ptr, len);
@@ -68,7 +73,8 @@ public:
 				UnaryExecutor::Execute<string_t, list_entry_t>(inputs, result, [&](string_t input) {
 					vals.clear();
 
-					auto doc = JSONCommon::ReadDocument(input, JSONCommon::READ_FLAG, alc);
+					parser.NextRow();
+					auto doc = parser.ParseOrThrow(input);
 					JSONCommon::GetWildcardPath(doc->root, ptr, len, vals);
 
 					auto current_size = ListVector::GetListSize(result);
@@ -107,7 +113,8 @@ public:
 			}
 			BinaryExecutor::Execute<string_t, string_t, T>(
 			    inputs, *casted_paths, result, args.size(), [&](string_t input, string_t path) -> optional<T> {
-				    auto doc = JSONCommon::ReadDocument(input, JSONCommon::READ_FLAG, alc);
+				    parser.NextRow();
+				    auto doc = parser.ParseOrThrow(input);
 				    auto val = JSONCommon::Get(doc->root, path, args.data[1].GetType().IsIntegral());
 				    if (SET_NULL_IF_NOT_FOUND && !val) {
 					    return nullopt;
@@ -126,6 +133,7 @@ public:
 		const auto &info = func_expr.BindInfo()->Cast<JSONReadManyFunctionData>();
 		auto &lstate = JSONFunctionLocalState::ResetAndGet(state);
 		auto alc = lstate.json_allocator->GetYYAlc();
+		JSONTransientParser parser(lstate.document_allocator);
 		D_ASSERT(info.ptrs.size() == info.lens.size());
 
 		const auto count = args.size();
@@ -154,7 +162,8 @@ public:
 				continue;
 			}
 
-			auto doc = JSONCommon::ReadDocument(inputs[idx], JSONCommon::READ_FLAG, alc);
+			parser.NextRow();
+			auto doc = parser.ParseOrThrow(inputs[idx]);
 			for (idx_t path_i = 0; path_i < num_paths; path_i++) {
 				auto child_idx = offset + path_i;
 				val = info.use_elements[path_i]

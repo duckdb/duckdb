@@ -13,7 +13,8 @@ static inline optional<string_t> ExtractStringFromVal(yyjson_val *val, yyjson_al
 		return {};
 	case YYJSON_TYPE_STR | YYJSON_SUBTYPE_NOESC:
 	case YYJSON_TYPE_STR | YYJSON_SUBTYPE_NONE:
-		return string_t(unsafe_yyjson_get_str(val), unsafe_yyjson_get_len(val));
+		// Copy the string, the document is freed after its row
+		return JSONCommon::CopyString(unsafe_yyjson_get_str(val), unsafe_yyjson_get_len(val), alc);
 	default:
 		return JSONCommon::WriteVal<yyjson_val>(val, alc);
 	}
@@ -26,9 +27,11 @@ static void ExtractFunction(DataChunk &args, ExpressionState &state, Vector &res
 static void SubscriptFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	auto &local_state = JSONFunctionLocalState::ResetAndGet(state);
 	auto alc = local_state.json_allocator->GetYYAlc();
+	JSONTransientParser parser(local_state.document_allocator);
 	BinaryExecutor::Execute<string_t, string_t, string_t>(
 	    args.data[0], args.data[1], result, args.size(), [&](string_t input, string_t key) -> optional<string_t> {
-		    auto root = JSONCommon::ReadDocument(input, JSONCommon::READ_FLAG, alc)->root;
+		    parser.NextRow();
+		    auto root = parser.ParseOrThrow(input)->root;
 		    optional_ptr<yyjson_val> value;
 		    uint32_t index;
 		    if (yyjson_is_obj(root)) {

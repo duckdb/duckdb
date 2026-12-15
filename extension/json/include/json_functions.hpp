@@ -73,12 +73,15 @@ public:
 	static JSONFunctionLocalState &ResetAndGet(ExpressionState &state);
 
 public:
+	//! Holds what outlives a row, such as results: reset once per vector, and kept alive by the result vector
 	shared_ptr<JSONAllocator> json_allocator;
+	//! Holds the documents parsed through a JSONTransientParser, which are used only within their row
+	JSONAllocator document_allocator;
 };
 
-//! Parses documents that are used only until the next one is parsed, such as to validate them.
-//! Frees the earlier documents once their text adds up to RESET_SIZE, so it never holds a vector of large documents
-//! at once
+//! Parses documents that are used only within their row, such as to validate them or to extract a value from them.
+//! Frees the documents of earlier rows once their text adds up to RESET_SIZE, so it never holds a vector of large
+//! documents at once. Results must not point into the documents: copy them, or write them with another allocator
 class JSONTransientParser {
 public:
 	static constexpr idx_t RESET_SIZE = 65536;
@@ -88,14 +91,29 @@ public:
 		allocator.Reset();
 	}
 
-	//! Parses a document that is valid until the next call, or returns nullptr if the input is not valid JSON
+	//! Starts the next row: the documents of earlier rows may no longer be used. Without it, nothing is freed
+	void NextRow() {
+		if (DUCKDB_UNLIKELY(parsed_size > RESET_SIZE)) {
+			allocator.Reset();
+			parsed_size = 0;
+		}
+	}
+
+	//! Parses a document of the current row, or returns nullptr if the input is not valid JSON
 	yyjson_doc *Parse(const string_t &input, yyjson_read_err *error = nullptr) {
 		parsed_size += input.GetSize();
-		if (parsed_size > RESET_SIZE) {
-			allocator.Reset();
-			parsed_size = input.GetSize();
-		}
 		return JSONCommon::ReadDocumentUnsafe(input, JSONCommon::READ_FLAG, allocator.GetYYAlc(), error);
+	}
+
+	//! Parses a document of the current row, or throws if the input is not valid JSON
+	yyjson_doc *ParseOrThrow(const string_t &input) {
+		parsed_size += input.GetSize();
+		return JSONCommon::ReadDocument(input, JSONCommon::READ_FLAG, allocator.GetYYAlc());
+	}
+
+	//! The allocator for documents built within the current row, such as a patched copy of a parsed document
+	yyjson_alc *GetYYAlc() {
+		return allocator.GetYYAlc();
 	}
 
 private:

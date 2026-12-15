@@ -1,0 +1,48 @@
+# name: test/sql/json/scalar/test_json_transient_documents.test
+# description: JSON functions free the documents they parsed within a vector, and their results stay valid
+# group: [scalar]
+
+require json
+
+# About 110 bytes per row, so the documents are freed three times per vector. Strings longer than 12 bytes are not
+# inlined, so they would point into freed documents if they were not copied
+statement ok
+CREATE TABLE documents AS
+SELECT i, ('{"key_' || i || '_padding":"value_' || i || '_padding","arr":[' || i || '],"s":"string_' || i || '_padding"}' || repeat(' ', 30))::JSON AS j
+FROM range(10000) t(i)
+
+query I
+SELECT count(*) FROM documents
+WHERE j->>'$.arr[0]' <> i::VARCHAR
+   OR j->>('$.key_' || i || '_padding') <> 'value_' || i || '_padding'
+   OR json_extract_string(j, ['$.arr[0]', '$.s']) <> [i::VARCHAR, 'string_' || i || '_padding']
+   OR json_extract(j, '$.arr')::VARCHAR <> '[' || i || ']'
+   OR json_value(j, '$.arr[0]')::VARCHAR <> i::VARCHAR
+   OR j['arr']::VARCHAR <> '[' || i || ']'
+   OR json_keys(j) <> ['key_' || i || '_padding', 'arr', 's']
+   OR json_type(j) <> 'OBJECT'
+   OR json_array_length(j, '$.arr') <> 1
+   OR NOT json_exists(j, '$.arr')
+   OR NOT json_contains(j, '{"arr":[' || i || ']}')
+   OR json_structure(j) <> '{"key_' || i || '_padding":"VARCHAR","arr":["UBIGINT"],"s":"VARCHAR"}'
+----
+0
+
+# A vector of large documents fits a small memory limit
+statement ok
+SET threads=1
+
+statement ok
+SET memory_limit='200MB'
+
+statement ok
+CREATE TABLE large_documents AS SELECT ('[' || i || repeat(',1', 10000) || ']')::JSON AS j FROM range(2048) t(i)
+
+query IIIIIIIIIII
+SELECT count(json_type(j)), count(*) FILTER (WHERE json_exists(j, '$[0]')), sum(json_array_length(j)),
+       count(json_extract(j, '$[0]')), count(j->>'$[0]'), count(json_value(j, '$[0]')), count(j[0]),
+       count(json_keys(j)), count(*) FILTER (WHERE json_contains(j, '1')), count(json_structure(j)),
+       count(json_extract_string(j, ['$[0]', '$[1]']))
+FROM large_documents
+----
+2048	2048	20482048	2048	2048	2048	2048	2048	2048	2048	2048

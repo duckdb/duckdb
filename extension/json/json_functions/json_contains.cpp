@@ -110,6 +110,7 @@ static void JSONContainsFunction(DataChunk &args, ExpressionState &state, Vector
 	D_ASSERT(args.data.size() == 2);
 	auto &lstate = JSONFunctionLocalState::ResetAndGet(state);
 	auto alc = lstate.json_allocator->GetYYAlc();
+	JSONTransientParser parser(lstate.document_allocator);
 
 	const auto &haystacks = args.data[0];
 	const auto &needles = args.data[1];
@@ -119,18 +120,21 @@ static void JSONContainsFunction(DataChunk &args, ExpressionState &state, Vector
 			throw InternalException("JSON Contains called with constant NULL needles");
 		}
 		auto &needle_str = *ConstantVector::GetData<string_t>(needles);
+		// The needle is used for every row, so it is not parsed with the parser
 		auto needle_doc = JSONCommon::ReadDocument(needle_str, JSONCommon::READ_FLAG, alc);
 		UnaryExecutor::Execute<string_t, bool>(haystacks, result, [&](string_t haystack_str) {
-			auto haystack_doc = JSONCommon::ReadDocument(haystack_str, JSONCommon::READ_FLAG, alc);
+			parser.NextRow();
+			auto haystack_doc = parser.ParseOrThrow(haystack_str);
 			return JSONContains(haystack_doc->root, needle_doc->root);
 		});
 	} else {
-		BinaryExecutor::Execute<string_t, string_t, bool>(
-		    haystacks, needles, result, [&](string_t haystack_str, string_t needle_str) {
-			    auto needle_doc = JSONCommon::ReadDocument(needle_str, JSONCommon::READ_FLAG, alc);
-			    auto haystack_doc = JSONCommon::ReadDocument(haystack_str, JSONCommon::READ_FLAG, alc);
-			    return JSONContains(haystack_doc->root, needle_doc->root);
-		    });
+		BinaryExecutor::Execute<string_t, string_t, bool>(haystacks, needles, result,
+		                                                  [&](string_t haystack_str, string_t needle_str) {
+			                                                  parser.NextRow();
+			                                                  auto needle_doc = parser.ParseOrThrow(needle_str);
+			                                                  auto haystack_doc = parser.ParseOrThrow(haystack_str);
+			                                                  return JSONContains(haystack_doc->root, needle_doc->root);
+		                                                  });
 	}
 }
 
