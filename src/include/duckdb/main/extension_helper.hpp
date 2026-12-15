@@ -133,6 +133,9 @@ class ExtensionHelper {
 public:
 	static void LoadAllExtensions(DuckDB &db);
 	static ExtensionLoadResult LoadExtension(DuckDB &db, const std::string &extension);
+	//! Loads a copy of the extension linked into this binary, if there is one. A linked copy is not
+	//! external code, so this is allowed regardless of the external-access and autoload settings.
+	static bool TryLoadLinkedExtension(DatabaseInstance &db, const string &extension_name);
 	//! Publishes the extensions linked into this binary, as collected by LinkedExtensionRegistry, onto the config
 	static void RegisterLinkedExtensions(DBConfig &config);
 

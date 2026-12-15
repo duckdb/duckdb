@@ -515,7 +515,8 @@ bool ExtensionHelper::TryInitialLoad(DatabaseInstance &db, FileSystem &fs, const
 		                          "loadable_extensions library");
 	}
 	if (!Settings::Get<EnableExternalAccessSetting>(db)) {
-		throw PermissionException("Loading external extensions is disabled through configuration");
+		throw PermissionException(
+		    "Loading external extensions is disabled through configuration (enable_external_access)");
 	}
 	auto filename = fs.ConvertSeparators(extension);
 
@@ -861,8 +862,7 @@ void ExtensionHelper::LoadExternalExtension(DatabaseInstance &db, FileSystem &fs
 	}
 	if (allow_static_shortcut && !ExtensionHelper::IsFullPath(options.extension_name)) {
 		auto logical_name = ExtensionHelper::GetExtensionName(options.extension_name);
-		DuckDB db_wrapper(db);
-		if (ExtensionHelper::LoadExtension(db_wrapper, logical_name) == ExtensionLoadResult::LOADED_EXTENSION) {
+		if (ExtensionHelper::TryLoadLinkedExtension(db, logical_name)) {
 			return;
 		}
 	}
