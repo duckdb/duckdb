@@ -54,7 +54,12 @@ struct LambdaInvokeData final : public LambdaFunctionData {
 	}
 
 	unique_ptr<Expression> RecoverLambdaChild() const override {
-		return lambda_expr ? lambda_expr->Copy() : nullptr;
+		if (!lambda_expr) {
+			return nullptr;
+		}
+		auto result = lambda_expr->Copy();
+		result->Cast<BoundLambdaExpression>().CapturesMutable().clear();
+		return result;
 	}
 
 	optional_ptr<const Expression> GetLambdaExpression() const override {
@@ -139,7 +144,10 @@ unique_ptr<FunctionData> LambdaInvokeBind(BindScalarFunctionInput &input) {
 	bound_function.SetReturnType(bound_lambda_expr.LambdaExpr()->GetReturnType());
 	PropagateLambdaProperties(bound_function, *bound_lambda_expr.LambdaExpr());
 
-	return make_uniq<LambdaInvokeData>(bound_lambda_expr.Copy());
+	// the captures stay with the lambda in the children, the bind data only holds the body
+	auto lambda_copy = bound_lambda_expr.Copy();
+	lambda_copy->Cast<BoundLambdaExpression>().CapturesMutable().clear();
+	return make_uniq<LambdaInvokeData>(std::move(lambda_copy));
 }
 
 LogicalType LambdaInvokeBindParameters(ClientContext &context, const vector<LogicalType> &function_child_types,
