@@ -84,8 +84,13 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownCrossProduct(unique_ptr<Logi
 		// now check the set of filters
 		for (auto &f : filters) {
 			auto side = JoinSide::GetJoinSide(f->bindings, left_bindings, right_bindings);
-			if (f->filter->IsVolatile()) {
-				// Keep volatile filters on the complete cross-product input.
+			const bool single_side = side == JoinSide::LEFT || side == JoinSide::RIGHT;
+			const bool defer_throwing = preserve_join_filter_evaluation && single_side && f->filter->CanThrow();
+			if (f->filter->IsVolatile() || defer_throwing) {
+				if (defer_throwing) {
+					// Join ordering must not push the predicate back onto an input.
+					f->AddBarrier();
+				}
 				deferred_filters.push_back(std::move(f->filter));
 				continue;
 			}

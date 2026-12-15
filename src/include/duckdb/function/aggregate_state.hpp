@@ -170,7 +170,7 @@ struct AggregateStatisticsInput {
 	cow_ptr<FunctionData> &bind_data;
 	vector<BaseStatistics> &child_stats;
 	optional_ptr<NodeStatistics> node_stats;
-	//! Whether the callback may specialize the bound function or update its error mode.
+	//! SUM defers specialization and error mode changes until full statistics propagation.
 	bool allow_function_rewrite;
 };
 
