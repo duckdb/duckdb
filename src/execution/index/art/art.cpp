@@ -297,6 +297,8 @@ enum class ColumnPredicateKind : uint8_t { NONE, EMPTY, VALUES, RANGE };
 static ColumnPredicateKind ExtractColumnPredicate(const vector<IndexScanKey> &scan_keys, const idx_t col_idx,
                                                   const LogicalType &key_type, const idx_t max_values,
                                                   vector<Value> &values, ARTScanRange &range) {
+	D_ASSERT(max_values >= 1);
+	Value equal_value;
 	bool has_in_values = false;
 	value_set_t in_values;
 	vector<ComparisonCondition> comparisons;
@@ -339,11 +341,15 @@ static ColumnPredicateKind ExtractColumnPredicate(const vector<IndexScanKey> &sc
 		if (value.type() != key_type) {
 			continue;
 		}
-		const auto comparison_type = GetComparisonType(strategy);
-		if (strategy == ARTStrategy::EQUAL && !has_in_values) {
-			in_values.insert(value);
-			has_in_values = true;
+		if (strategy == ARTStrategy::EQUAL) {
+			if (equal_value.IsNull()) {
+				equal_value = value;
+			} else if (!ValueOperations::Equals(equal_value, value)) {
+				return ColumnPredicateKind::EMPTY;
+			}
+			continue;
 		}
+		const auto comparison_type = GetComparisonType(strategy);
 		comparisons.push_back({comparison_type, value});
 		if (scan_key.optional) {
 			continue;
@@ -364,6 +370,14 @@ static ColumnPredicateKind ExtractColumnPredicate(const vector<IndexScanKey> &sc
 				range.upper_inclusive = inclusive;
 			}
 		}
+	}
+	if (!equal_value.IsNull()) {
+		if ((has_in_values && in_values.find(equal_value) == in_values.end()) ||
+		    !ValueQualifies(equal_value, comparisons)) {
+			return ColumnPredicateKind::EMPTY;
+		}
+		values.push_back(std::move(equal_value));
+		return ColumnPredicateKind::VALUES;
 	}
 	if (has_in_values) {
 		for (const auto &value : in_values) {
