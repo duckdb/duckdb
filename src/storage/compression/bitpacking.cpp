@@ -1199,7 +1199,8 @@ static idx_t NarrowWidth(const typename BitpackingScanState<T>::CurrentGroup &gr
 	if (delta) {
 		return sizeof(T) == 8 && bytes <= 4 ? 4 : 0;
 	}
-	return bytes < sizeof(T) ? bytes : 0;
+	// 4- and 8-byte columns pack 32-bit words, which a big-endian host cannot read as narrower words
+	return bytes < sizeof(T) && (!DUCKDB_IS_BIG_ENDIAN || bytes == 4) ? bytes : 0;
 }
 
 //! Decode FOR groups at the byte width that holds their absolute values, straight into the result's buffer, and

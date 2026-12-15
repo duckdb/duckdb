@@ -282,7 +282,7 @@ SELECT sum(w12 + w4f), sum(w4f * 2), sum(w12 * w12), max(w4f - w12) FROM f
 ----
 245911259019200	491819960100000	45394651911600	5002997614
 
-# a bounded result above UINT32 is a plain flat vector, also behind the selection of a filter and when stored
+# a bounded result above UINT32 stays an 8-byte FOR vector, also behind the selection of a filter and when stored
 statement ok
 CREATE TABLE dst AS SELECT b8 + 4294967296 AS w FROM f WHERE seq % 4 <> 0
 
@@ -497,7 +497,15 @@ SELECT count(*), sum(1000 // v) FROM dense_pr4 WHERE v >= 1
 ----
 32601	930039
 
-query II
-SELECT count(*), sum(v + 9223372036854775609) FROM dense_pr4 WHERE v <= 198
+query III
+SELECT count(*), max(v + 9223372036854775609), min(v + 9223372036854775609) FROM dense_pr4 WHERE v <= 198
 ----
-32607	300746492005723671516325
+32607	9223372036854775807	9223372036854775609
+
+statement ok
+CHECKPOINT
+
+query III
+SELECT count(*), max(v + 9223372036854775609), min(v + 9223372036854775609) FROM dense_pr4 WHERE v <= 198
+----
+32607	9223372036854775807	9223372036854775609
