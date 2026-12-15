@@ -255,12 +255,14 @@ enum class HTTPErrorPolicy : uint8_t {
 };
 
 enum class HTTPResponseAction : uint8_t {
-	//! Continue delivery through the registered callbacks, buffering if no content callback is set.
+	//! Continue delivery through the registered callbacks, buffering the full body if no content callback is set.
 	CONTINUE,
-	//! Buffer the current chunk and remaining body in HTTPResponse::body without further content callbacks.
+	//! Buffer the entire current chunk and remaining body in HTTPResponse::body without further content callbacks.
 	BUFFER,
 	//! Stop delivery without retrying this response.
-	STOP
+	STOP,
+	//! Like BUFFER, but discard bytes beyond the first 64 KiB of the buffered portion.
+	BUFFER_BOUNDED
 };
 
 struct BaseRequest {
@@ -351,7 +353,7 @@ private:
 	private:
 		unique_ptr<HTTPResponse> delivery_response;
 		//! Once selected, core buffering lasts until the next attempt, without changing callback registration.
-		bool buffer_body = false;
+		HTTPResponseAction buffer_action = HTTPResponseAction::CONTINUE;
 		bool callback_stopped = false;
 		std::exception_ptr callback_exception;
 	};

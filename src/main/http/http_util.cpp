@@ -15,6 +15,8 @@
 
 namespace duckdb {
 
+static constexpr idx_t MAX_BOUNDED_BODY_SIZE = 64 * 1024;
+
 HTTPParams::~HTTPParams() {
 }
 
@@ -281,7 +283,8 @@ void BaseRequest::ResponseDelivery::ApplyAction(HTTPResponseAction action) {
 	case HTTPResponseAction::CONTINUE:
 		break;
 	case HTTPResponseAction::BUFFER:
-		buffer_body = true;
+	case HTTPResponseAction::BUFFER_BOUNDED:
+		buffer_action = action;
 		break;
 	case HTTPResponseAction::STOP:
 		callback_stopped = true;
@@ -317,7 +320,7 @@ bool BaseRequest::ResponseDelivery::OnContent(
 	}
 	try {
 		D_ASSERT(delivery_response);
-		if (!buffer_body && response_content_handler) {
+		if (buffer_action == HTTPResponseAction::CONTINUE && response_content_handler) {
 			auto action = response_content_handler(data, data_length);
 			ApplyAction(action);
 			if (callback_stopped) {
@@ -327,8 +330,13 @@ bool BaseRequest::ResponseDelivery::OnContent(
 				return true;
 			}
 		}
+		auto &body = delivery_response->body;
+		if (buffer_action == HTTPResponseAction::BUFFER_BOUNDED) {
+			const auto remaining = MAX_BOUNDED_BODY_SIZE > body.size() ? MAX_BOUNDED_BODY_SIZE - body.size() : 0;
+			data_length = MinValue<idx_t>(data_length, remaining);
+		}
 		if (data_length > 0) {
-			delivery_response->body.append(const_char_ptr_cast(data), data_length);
+			body.append(const_char_ptr_cast(data), data_length);
 		}
 	} catch (...) {
 		callback_exception = std::current_exception();
@@ -338,7 +346,7 @@ bool BaseRequest::ResponseDelivery::OnContent(
 
 void BaseRequest::ResponseDelivery::Reset() {
 	delivery_response.reset();
-	buffer_body = false;
+	buffer_action = HTTPResponseAction::CONTINUE;
 	callback_stopped = false;
 	callback_exception = nullptr;
 }
