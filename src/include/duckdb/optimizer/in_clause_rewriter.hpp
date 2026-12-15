@@ -41,8 +41,10 @@ private:
 	bool CanProbeEveryRow(const Expression &probe) const;
 
 private:
-	//! True while visiting a filter with more than one condition
-	bool in_multi_condition_filter = false;
+	//! True while visiting a filter with a rewritable IN condition that cannot throw and is not volatile
+	bool safe_in_condition = false;
+	//! True while visiting the first condition of the current filter
+	bool first_condition = false;
 };
 
 } // namespace duckdb

@@ -222,8 +222,10 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownGet(unique_ptr<LogicalOperat
 			held_back.insert(*filters[i]);
 			continue;
 		}
-		// Throwing IN stays a FILTER. The scan path checks every list value.
-		if (expr.GetExpressionType() == ExpressionType::COMPARE_IN && expr.CanThrow()) {
+		// Keep expressions owned by InClauseRewriter in the logical plan so they can become hash joins.
+		// Also skip throwing IN expressions: scan pushdown loses short-circuit evaluation semantics.
+		if (expr.GetExpressionType() == ExpressionType::COMPARE_IN &&
+		    (expr.CanThrow() || InClauseRewriter::HasRewritableInClause(expr))) {
 			continue;
 		}
 		// An existing scan filter may guard a throwing expression that arrived in this later pass.

@@ -1,4 +1,5 @@
 #include "duckdb/optimizer/in_clause_rewriter.hpp"
+#include "duckdb/common/algorithm.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
@@ -22,8 +23,10 @@ static bool IsGuarded(const Expression &expr) {
 static bool ProbesOnlyColumns(const Expression &expr) {
 	if (expr.GetExpressionType() == ExpressionType::COMPARE_IN ||
 	    expr.GetExpressionType() == ExpressionType::COMPARE_NOT_IN) {
-		return expr.Cast<BoundOperatorExpression>().GetChildren()[0]->GetExpressionClass() ==
-		       ExpressionClass::BOUND_COLUMN_REF;
+		if (expr.Cast<BoundOperatorExpression>().GetChildren()[0]->GetExpressionClass() !=
+		    ExpressionClass::BOUND_COLUMN_REF) {
+			return false;
+		}
 	}
 	bool result = true;
 	ExpressionIterator::EnumerateChildren(expr, [&](const Expression &child) {
@@ -34,7 +37,7 @@ static bool ProbesOnlyColumns(const Expression &expr) {
 	return result;
 }
 
-// Match VisitExpression: skip TRY / HAS_ERROR, and later AND/OR/CASE/COALESCE arms that can throw, are volatile,
+// Match VisitExpression. Skip TRY / HAS_ERROR, and later AND/OR/CASE/COALESCE arms that can throw, are volatile,
 // or probe more than a column.
 static bool RecurseIntoChild(const Expression &parent, const Expression &child, bool first) {
 	auto type = parent.GetExpressionType();
@@ -78,9 +81,16 @@ unique_ptr<LogicalOperator> InClauseRewriter::Rewrite(unique_ptr<LogicalOperator
 	case LogicalOperatorType::LOGICAL_PROJECTION:
 	case LogicalOperatorType::LOGICAL_FILTER: {
 		current_op = op.get();
-		in_multi_condition_filter = op->type == LogicalOperatorType::LOGICAL_FILTER && op->expressions.size() > 1;
+		safe_in_condition =
+		    op->type == LogicalOperatorType::LOGICAL_FILTER &&
+		    std::any_of(op->expressions.begin(), op->expressions.end(), [](const unique_ptr<Expression> &e) {
+			    return !e->CanThrow() && !e->IsVolatile() && HasRewritableInClause(*e);
+		    });
 		root = std::move(op->children[0]);
-		VisitOperatorExpressions(*op);
+		for (idx_t i = 0; i < op->expressions.size(); i++) {
+			first_condition = i == 0;
+			VisitExpression(&op->expressions[i]);
+		}
 		op->children[0] = std::move(root);
 		break;
 	}
@@ -112,8 +122,9 @@ void InClauseRewriter::VisitExpression(unique_ptr<Expression> *expression) {
 }
 
 bool InClauseRewriter::CanProbeEveryRow(const Expression &probe) const {
-	// A join computes the probe for every input row, before the filter's other conditions
-	return !in_multi_condition_filter || (!probe.CanThrow() && !probe.IsVolatile());
+	// A join computes the probe for every input row, before the filter's other conditions.
+	// Conditions that can throw are not reordered, so the first condition already sees every row.
+	return !safe_in_condition || (!probe.IsVolatile() && (first_condition || !probe.CanThrow()));
 }
 
 unique_ptr<Expression> InClauseRewriter::VisitReplace(BoundOperatorExpression &expr, unique_ptr<Expression> *expr_ptr) {

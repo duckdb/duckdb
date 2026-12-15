@@ -31,6 +31,12 @@
       ]
     },
     {
+      "reason": "The generated SQL is planned differently, which changes the order in which filter conditions are evaluated",
+      "paths": [
+        "test/optimizer/not_in_rewriter_order.test"
+      ]
+    },
+    {
       "reason": "A second binding pass adds transaction or file-operation log events",
       "paths": [
         "test/sql/logging/logging.test",
