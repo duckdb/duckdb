@@ -81,6 +81,7 @@ ScalarFunction ReplaceFun::GetFunction() {
 	    .AddParameter("string", LogicalType::VARCHAR)
 	    .AddParameter("source", LogicalType::VARCHAR)
 	    .AddParameter("target", LogicalType::VARCHAR);
+	fun.SetStringOwnership(FunctionStringOwnership::RESULT_HEAP_ONLY);
 	return fun;
 }
 

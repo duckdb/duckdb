@@ -1,0 +1,14 @@
+# name: benchmark/micro/lambdas/list_transform_repeat.benchmark
+# description: list_transform with repeat() on non-inlined strings
+# group: [lambdas]
+
+name list_transform repeat (Long)
+group lambdas
+
+load benchmark/micro/lambdas/lists_long.sql
+
+run
+SELECT sum(len(list_transform(xs, lambda x: repeat('x', length(x))))) FROM lists;
+
+result I
+10000000

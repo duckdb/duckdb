@@ -47,10 +47,12 @@ ScalarFunctionSet MD5Fun::GetFunctions() {
 	ScalarFunction string_fun({}, LogicalType::VARCHAR, MD5Function, nullptr, nullptr,
 	                          crypto_hash_scalar::InitLocalState<CryptoHashFunction::MD5>);
 	string_fun.GetSignature().AddParameter("string", LogicalType::VARCHAR);
+	string_fun.SetStringOwnership(FunctionStringOwnership::RESULT_HEAP_ONLY);
 	set.AddFunction(string_fun);
 	ScalarFunction blob_fun({}, LogicalType::VARCHAR, MD5Function, nullptr, nullptr,
 	                        crypto_hash_scalar::InitLocalState<CryptoHashFunction::MD5>);
 	blob_fun.GetSignature().AddParameter("blob", LogicalType::BLOB);
+	blob_fun.SetStringOwnership(FunctionStringOwnership::RESULT_HEAP_ONLY);
 	set.AddFunction(blob_fun);
 	return set;
 }

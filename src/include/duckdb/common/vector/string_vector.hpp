@@ -47,6 +47,21 @@ public:
 		return *heap;
 	}
 
+	//! Allocate into the destination heap while retaining a reference to its owner.
+	//! Only valid on a freshly reset buffer; resetting this buffer drops its reference without freeing the heap.
+	void ShareHeap(VectorStringBuffer &destination) {
+		D_ASSERT(this != &destination && !heap && !GetAuxiliaryData());
+		auto &shared_heap = destination.GetHeap();
+		AddAuxiliaryData(make_uniq<AuxiliaryDataSetHolder>(destination.GetAuxiliaryData()));
+		heap = shared_heap;
+	}
+
+	//! Confirms the expression didn't attach any other string buffers on top of the one ShareHeap gave it.
+	bool UsesOnlyHeapOf(const VectorStringBuffer &destination) const {
+		return heap && heap.get() == destination.heap.get() && GetAuxiliaryData() &&
+		       GetAuxiliaryData()->data.size() == 1;
+	}
+
 	void ClearAuxiliaryData() override {
 		StandardVectorBuffer::ClearAuxiliaryData();
 		heap = nullptr;

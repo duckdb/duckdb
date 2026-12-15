@@ -1,0 +1,154 @@
+# name: test/sql/function/list/lambdas/transform_string_ownership.test
+# description: Test list_transform direct result-heap allocation and aliasing fallbacks
+# group: [lambdas]
+
+statement ok
+PRAGMA enable_verification
+
+# Basic RESULT_HEAP_ONLY functions on inlined, non-inlined, empty, and NULL values
+query TT
+SELECT
+    list_transform(['abcdefghijklmnop', 'short', '', NULL], lambda x: upper(x)),
+    list_transform(['ABCDEFGHIJKLMNOP', 'SHORT', '', NULL], lambda x: lower(x));
+----
+[ABCDEFGHIJKLMNOP, SHORT, '', NULL]	[abcdefghijklmnop, short, '', NULL]
+
+query TTTT
+SELECT
+    list_transform([]::VARCHAR[], lambda x: upper(x)),
+    list_transform(NULL::VARCHAR[], lambda x: upper(x)),
+    list_transform(['prefix_long_value_1', NULL, 'ab'], lambda x: concat(x, '_suffix')),
+    list_transform(['prefix_long_value_1', NULL, 'ab'], lambda x: x || '_suffix');
+----
+[]	NULL	[prefix_long_value_1_suffix, _suffix, ab_suffix]	[prefix_long_value_1_suffix, NULL, ab_suffix]
+
+query TT
+SELECT
+    list_transform(['http://example.com/a/b/c', NULL, 'no_match_long_string'], lambda x: replace(x, 'http://', 'https://')),
+    list_transform(['abcdefghijklmnop', NULL, 'é🐥'], lambda x: repeat('x', length(x)));
+----
+['https://example.com/a/b/c', NULL, no_match_long_string]	[xxxxxxxxxxxxxxxx, NULL, xx]
+
+query II
+SELECT
+    list_transform(['user-1-long-identifier', NULL], lambda x: md5(x)) = [md5('user-1-long-identifier'), NULL],
+    list_transform(['user-1-long-identifier', NULL], lambda x: sha256(x)) = [sha256('user-1-long-identifier'), NULL];
+----
+true	true
+
+# Multiple chunks (> 2048 rows) across opted-in functions and captured columns
+statement ok
+CREATE TEMP TABLE lists AS
+SELECT
+    i,
+    ['row_' || i::VARCHAR || '_long_element_padding', CASE WHEN i % 5 = 0 THEN NULL ELSE 'second_long_element_' || i::VARCHAR END] AS xs,
+    'cap_' || (i % 7)::VARCHAR || '_long_suffix' AS cap
+FROM range(3000) t(i);
+
+query I
+SELECT count(*) FROM (
+    SELECT
+        unnest(xs) AS s,
+        cap,
+        unnest(list_transform(xs, lambda x: upper(x))) AS u,
+        unnest(list_transform(xs, lambda x: lower(upper(x)))) AS lu,
+        unnest(list_transform(xs, lambda x: replace(x, 'long', 'REPLACED_LONG'))) AS r,
+        unnest(list_transform(xs, lambda x: concat(x, '_', cap))) AS c,
+        unnest(list_transform(xs, lambda x: x || '_' || cap)) AS op,
+        unnest(list_transform(xs, lambda x: repeat('x', length(x)))) AS rep,
+        unnest(list_transform(xs, lambda x: md5(x))) AS m,
+        unnest(list_transform(xs, lambda x: sha256(x))) AS sh
+    FROM lists
+)
+WHERE u IS NOT DISTINCT FROM upper(s)
+  AND lu IS NOT DISTINCT FROM lower(upper(s))
+  AND r IS NOT DISTINCT FROM replace(s, 'long', 'REPLACED_LONG')
+  AND c IS NOT DISTINCT FROM concat(s, '_', cap)
+  AND op IS NOT DISTINCT FROM (s || '_' || cap)
+  AND rep IS NOT DISTINCT FROM repeat('x', length(s))
+  AND m IS NOT DISTINCT FROM md5(s)
+  AND sh IS NOT DISTINCT FROM sha256(s);
+----
+6000
+
+# Single list spanning multiple 2048-element batches
+query IIII
+SELECT
+    len(res),
+    res[1] IS NULL AND res[2048] IS NULL AND res[2049] IS NULL AND res[4096] IS NULL AND res[5000] IS NULL,
+    res[2] = 'ELEM_00000000000000000001_TAIL',
+    res[4999] = 'ELEM_00000000000000004998_TAIL'
+FROM (
+    SELECT list_transform(
+        list(CASE WHEN i IN (0, 2047, 2048, 4095, 4999) THEN NULL ELSE 'elem_' || lpad(i::VARCHAR, 20, '0') || '_tail' END ORDER BY i),
+        lambda x: upper(x)
+    ) AS res
+    FROM range(5000) t(i)
+);
+----
+5000	true	true	true
+
+# Constant lambda output falls back cleanly from flat-vector fast path
+query T
+SELECT list_transform(xs, lambda x: repeat('0123456789abcdef', 2))
+FROM (VALUES (['a', 'b']), (['c', 'd'])) t(xs);
+----
+[0123456789abcdef0123456789abcdef, 0123456789abcdef0123456789abcdef]
+[0123456789abcdef0123456789abcdef, 0123456789abcdef0123456789abcdef]
+
+# Composition: RESULT_HEAP_ONLY wrapping MAY_ALIAS vs MAY_ALIAS wrapping RESULT_HEAP_ONLY
+query I
+SELECT count(*) FROM lists
+WHERE list_transform(xs, lambda x: upper(substring(x, 5, 25))) = list_transform(xs, lambda x: substring(upper(x), 5, 25));
+----
+3000
+
+# MAY_ALIAS expressions (identity, CASE mixing alias + allocation, coalesce) and chained transforms
+query I
+SELECT count(*) FROM lists
+WHERE list_transform(xs, lambda x: x) = xs
+  AND list_transform(list_transform(xs, lambda x: upper(x)), lambda x: lower(x)) = xs
+  AND list_transform(xs, lambda x: CASE WHEN i % 2 = 0 THEN x ELSE upper(x) END) = CASE WHEN i % 2 = 0 THEN xs ELSE list_transform(xs, lambda x: upper(x)) END
+  AND list_transform(xs, lambda x: coalesce(x, 'fallback_long_constant_string'))[2] = coalesce(xs[2], 'fallback_long_constant_string');
+----
+3000
+
+# All DuckDB vector encodings (flat, constant, dictionary, sequence)
+foreach flatten true false
+
+query T nosort vec_upper
+SELECT list_transform(xs, lambda x: upper(x)) FROM test_vector_types(NULL::VARCHAR[], all_flat={flatten}) t(xs);
+----
+
+query T nosort vec_concat
+SELECT list_transform(xs, lambda x: concat(x, '_long_suffix_value')) FROM test_vector_types(NULL::VARCHAR[], all_flat={flatten}) t(xs);
+----
+
+query T nosort vec_repeat
+SELECT list_transform(xs, lambda x: repeat('x', length(x))) FROM test_vector_types(NULL::VARCHAR[], all_flat={flatten}) t(xs);
+----
+
+query T nosort vec_replace
+SELECT list_transform(xs, lambda x: replace(x, 'o', 'OOOOOOOOOOOOOO')) FROM test_vector_types(NULL::VARCHAR[], all_flat={flatten}) t(xs);
+----
+
+query T nosort vec_alias
+SELECT list_transform(xs, lambda x: substring(x, 1, 20)) FROM test_vector_types(NULL::VARCHAR[], all_flat={flatten}) t(xs);
+----
+
+endloop
+
+# List collation pushdown (COLLATE NOCASE uses list_transform with nocase)
+statement ok
+SET default_collation='nocase'
+
+query I
+SELECT count(*)
+FROM (SELECT i, xs FROM lists WHERE i < 2000) a
+JOIN (SELECT i, list_transform(xs, lambda x: upper(x)) AS xs FROM lists WHERE i < 2000) b
+  ON a.xs = b.xs;
+----
+2000
+
+statement ok
+SET default_collation='binary'

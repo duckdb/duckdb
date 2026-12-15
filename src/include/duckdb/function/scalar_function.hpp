@@ -276,6 +276,9 @@ public: // Properties
 	auto GetCollationHandling() const -> FunctionCollationHandling { return properties.collation_handling; }
 	auto SetCollationHandling(FunctionCollationHandling value) -> void { properties.collation_handling = value; }
 
+	auto GetStringOwnership() const -> FunctionStringOwnership { return properties.string_ownership; }
+	auto SetStringOwnership(FunctionStringOwnership value) -> void { properties.string_ownership = value; }
+
 	auto GetCaptureArgumentAliases() const -> bool { return properties.capture_argument_aliases; }
 	auto SetCaptureArgumentAliases(bool value) -> void { properties.capture_argument_aliases = value; }
 

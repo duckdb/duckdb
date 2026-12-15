@@ -6,6 +6,7 @@
 #include "duckdb/common/serializer/serializer.hpp"
 #include "duckdb/common/serializer/deserializer.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
+#include "duckdb/common/vector/string_vector.hpp"
 
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
@@ -18,12 +19,44 @@ namespace duckdb {
 // Helper functions
 //===--------------------------------------------------------------------===//
 
+#ifdef DEBUG
+//! Debug check verifying that a string_t is either inline or points inside heap's arena blocks.
+static bool HeapOwnsString(StringHeap &heap, const string_t &str) {
+	if (str.IsInlined()) {
+		return true;
+	}
+	const auto addr = reinterpret_cast<uintptr_t>(str.GetData());
+	const auto len = str.GetSize();
+	for (auto *chunk = heap.GetAllocator().GetHead(); chunk; chunk = chunk->next.get()) {
+		const auto start = reinterpret_cast<uintptr_t>(chunk->data.get());
+		const auto end = start + chunk->current_position;
+		if (addr >= start && addr <= end && len <= end - addr) {
+			return true;
+		}
+	}
+	return false;
+}
+#endif
+
+//! Returns true when the outermost lambda expression explicitly guarantees that all non-inline
+//! VARCHAR outputs are allocated directly in the result vector's StringHeap.
+static bool CanUseResultHeap(const Expression &lambda_expr) {
+	if (lambda_expr.GetReturnType().id() != LogicalTypeId::VARCHAR) {
+		return false;
+	}
+	if (lambda_expr.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
+		return false;
+	}
+	auto &bound_func = lambda_expr.Cast<BoundFunctionExpression>();
+	return bound_func.Function().GetStringOwnership() == FunctionStringOwnership::RESULT_HEAP_ONLY;
+}
+
 //! LambdaExecuteInfo holds information for executing the lambda expression on an input chunk and
 //! a resulting lambda chunk.
 struct LambdaExecuteInfo {
 	LambdaExecuteInfo(Context &context, const Expression &lambda_expr, const DataChunk &args, const bool has_index,
 	                  const Vector &child_vector)
-	    : has_index(has_index) {
+	    : has_index(has_index), use_result_heap(CanUseResultHeap(lambda_expr)) {
 		expr_executor = make_uniq<ExpressionExecutor>(context, lambda_expr);
 
 		// get the input types for the input chunk
@@ -63,6 +96,8 @@ struct LambdaExecuteInfo {
 	bool has_index;
 	//! Added to child_idx to form the value the lambda sees in its index parameter (1 by default).
 	idx_t index_offset = 1;
+	//! True when the lambda's outermost function guarantees RESULT_HEAP_ONLY string ownership.
+	bool use_result_heap = false;
 };
 
 //! A helper struct with information that is specific to the list_filter function
@@ -94,15 +129,61 @@ struct ListTransformFunctor {
 		result_entries[row_idx].length = entry.length;
 		offset += entry.length;
 	}
+	static void PrepareLambdaOutput(Vector &result, Vector &lambda_vector, LambdaExecuteInfo &info) {
+		D_ASSERT(lambda_vector.GetVectorType() == VectorType::FLAT_VECTOR);
+		D_ASSERT(lambda_vector.Buffer().GetBufferType() == VectorBufferType::STRING_BUFFER);
+		auto &child = ListVector::GetChildMutable(result);
+		if (child.GetVectorType() != VectorType::FLAT_VECTOR ||
+		    child.Buffer().GetBufferType() != VectorBufferType::STRING_BUFFER) {
+			info.use_result_heap = false;
+			return;
+		}
+		StringVector::GetStringBuffer(lambda_vector).ShareHeap(StringVector::GetStringBuffer(child));
+	}
+
 	//! Appends the lambda vector to the result's child vector
 	static void AppendResult(Vector &result, const Vector &lambda_vector, const idx_t elem_cnt, list_entry_t *,
-	                         ListFilterInfo &, LambdaExecuteInfo &) {
-		ListVector::Append(result, lambda_vector, elem_cnt);
+	                         ListFilterInfo &, LambdaExecuteInfo &info) {
+		if (!elem_cnt) {
+			return;
+		}
+		auto &child = ListVector::GetChildMutable(result);
+		if (!info.use_result_heap || lambda_vector.GetVectorType() != VectorType::FLAT_VECTOR ||
+		    lambda_vector.Buffer().GetBufferType() != VectorBufferType::STRING_BUFFER ||
+		    !lambda_vector.Buffer().Cast<VectorStringBuffer>().UsesOnlyHeapOf(StringVector::GetStringBuffer(child))) {
+			// If the lambda returned a non-flat vector (e.g. a constant) or attached another buffer,
+			// stop sharing the result heap for the remaining batches so we don't write unused copies into it.
+			info.use_result_heap = false;
+			ListVector::Append(result, lambda_vector, elem_cnt);
+			return;
+		}
+
+		// Non-inlined strings are already in the result child's StringHeap; copy only descriptors and validity.
+#ifdef DEBUG
+		// Catch functions marked RESULT_HEAP_ONLY that silently return pointers into input or state buffers.
+		auto &child_heap = StringVector::GetStringBuffer(child).GetHeap();
+		auto &lambda_validity = FlatVector::Validity(lambda_vector);
+		auto lambda_data = FlatVector::GetData<string_t>(lambda_vector);
+		for (idx_t i = 0; i < elem_cnt; i++) {
+			if (lambda_validity.RowIsValid(i)) {
+				D_ASSERT(HeapOwnsString(child_heap, lambda_data[i]));
+			}
+		}
+#endif
+		const auto offset = child.size();
+		ListVector::Reserve(result, offset + elem_cnt);
+		FlatVector::ValidityMutable(child).SliceInPlace(FlatVector::Validity(lambda_vector), offset, 0, elem_cnt);
+		memcpy(FlatVector::GetDataMutable<string_t>(child) + offset, FlatVector::GetData<string_t>(lambda_vector),
+		       elem_cnt * sizeof(string_t));
+		FlatVector::SetSize(child, offset + elem_cnt);
 	}
 };
 
 //! ListFilterFunctor contains list_filter specific functionality
 struct ListFilterFunctor {
+	static void PrepareLambdaOutput(Vector &, Vector &, LambdaExecuteInfo &) {
+		// The filter lambda produces a boolean mask.
+	}
 	//! Initializes the entry_lengths vector
 	static void ReserveNewLengths(vector<idx_t> &entry_lengths, const idx_t row_count) {
 		entry_lengths.reserve(row_count);
@@ -192,7 +273,8 @@ LambdaFunctions::GetMutableColumnInfo(vector<LambdaFunctions::ColumnInfo> &data)
 	return inconstant_info;
 }
 
-static void ExecuteExpression(const idx_t elem_cnt, const LambdaFunctions::ColumnInfo &column_info,
+template <class FUNCTION_FUNCTOR>
+static void ExecuteExpression(Vector &result, const idx_t elem_cnt, const LambdaFunctions::ColumnInfo &column_info,
                               const vector<LambdaFunctions::ColumnInfo> &column_infos, const Vector &index_vector,
                               LambdaExecuteInfo &info) {
 	// slice the child vector
@@ -218,6 +300,9 @@ static void ExecuteExpression(const idx_t elem_cnt, const LambdaFunctions::Colum
 	info.input_chunk.SetChildCardinality(elem_cnt);
 
 	// execute the lambda expression
+	if (info.use_result_heap) {
+		FUNCTION_FUNCTOR::PrepareLambdaOutput(result, info.lambda_chunk.data[0], info);
+	}
 	info.expr_executor->Execute(info.input_chunk, info.lambda_chunk);
 }
 
@@ -329,7 +414,8 @@ static void ExecuteLambda(DataChunk &args, ExpressionState &state, Vector &resul
 			if (elem_cnt == STANDARD_VECTOR_SIZE) {
 				state.GetContext().FastInterruptCheck();
 				execute_info.lambda_chunk.Reset();
-				ExecuteExpression(elem_cnt, child_info, info.column_infos, index_vector, execute_info);
+				ExecuteExpression<FUNCTION_FUNCTOR>(result, elem_cnt, child_info, info.column_infos, index_vector,
+				                                    execute_info);
 				auto &lambda_vector = execute_info.lambda_chunk.data[0];
 
 				FUNCTION_FUNCTOR::AppendResult(result, lambda_vector, elem_cnt, result_entries, list_filter_info,
@@ -358,7 +444,8 @@ static void ExecuteLambda(DataChunk &args, ExpressionState &state, Vector &resul
 	if (elem_cnt > 0) {
 		// only execute when there are remaining list elements; calling with elem_cnt = 0 would
 		// resize the (shared) source buffers down to size 0
-		ExecuteExpression(elem_cnt, child_info, info.column_infos, index_vector, execute_info);
+		ExecuteExpression<FUNCTION_FUNCTOR>(result, elem_cnt, child_info, info.column_infos, index_vector,
+		                                    execute_info);
 	}
 	auto &lambda_vector = execute_info.lambda_chunk.data[0];
 
