@@ -103,8 +103,8 @@ public:
 
 public:
 	//! Locks to use the primary collection (throw if the table was altered in the meantime)
-	unique_ptr<StorageLockKey> LockShared();
-	unique_ptr<StorageLockKey> LockAppend();
+	StorageLockKey LockShared();
+	StorageLockKey LockAppend();
 	//! Initialize a scan; the context of the scanning query is used for pushed down casts and zonemap checks
 	void InitializeScan(Context &context, CollectionScanState &state,
 	                    optional_ptr<TableFilterSet> table_filters = nullptr);
@@ -287,16 +287,16 @@ public:
 	//! it deleted. An append holds the append lock of its storage while it takes this lock. A new index and an ALTER
 	//! that adds a constraint take this lock before the append lock of the table, and the ALTER only tries the
 	//! locks of the storage while it holds this lock.
-	unique_ptr<StorageLockKey> LockNewIndexShared(DataTable &table);
+	StorageLockKey LockNewIndexShared(DataTable &table);
 	//! Excludes the statements above while a constraint index is published or the table is replaced by a version
 	//! with a new constraint
-	unique_ptr<StorageLockKey> LockNewIndexExclusive(DataTable &table);
+	StorageLockKey LockNewIndexExclusive(DataTable &table);
 
 	//! The storage of a table and its locks while a constraint index the transaction adds is published and initialized
 	struct NewIndexState {
 		shared_ptr<LocalTableStorage> storage;
-		unique_ptr<StorageLockKey> append_key;
-		unique_ptr<StorageLockKey> index_key;
+		StorageLockKey append_key;
+		StorageLockKey index_key;
 	};
 	//! Locks the storage of the table for a constraint index the transaction adds, before the index is published
 	NewIndexState PrepareIndexesOfNewIndex(ClientContext &context, DataTable &table, const BoundIndex &index);
@@ -317,8 +317,10 @@ public:
 private:
 	//! The locks that are held while the storage of an altered table is replaced
 	struct LocalStorageAlterLocks {
-		unique_ptr<StorageLockKey> append_key;
-		unique_ptr<StorageLockKey> flush_key;
+		//! Declared before the keys so the locks are released before the storage is destroyed
+		shared_ptr<LocalTableStorage> storage;
+		StorageLockKey append_key;
+		StorageLockKey flush_key;
 	};
 
 	DuckTransaction &transaction;

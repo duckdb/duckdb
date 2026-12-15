@@ -1419,7 +1419,7 @@ TEST_CASE("A DELETE that checks a foreign key against a table ALTER TABLE SET NO
 	delete_hold.Release();
 	bool delete_waits = StaysFalse([&]() { return deletes.Done(); }, SCHEDULE_REACH_MS);
 	// the alter replaces c and its storage, then the delete goes on with the old version
-	c_flush_key.reset();
+	c_flush_key.Reset();
 	bool finished = schedule.Finish({deletes, alter});
 	REQUIRE(delete_held);
 	REQUIRE(alter_held);
