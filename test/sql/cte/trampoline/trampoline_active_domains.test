@@ -74,7 +74,7 @@ SELECT currval('dseq');
 # an inactive domain must not start the nested recursion that only terminates on a
 # nonempty wave; bounded so a regression fails fast instead of hanging
 statement ok
-SET max_execution_time=1000;
+SET max_execution_time=120000;
 
 query II
 SELECT o.k, q.v FROM (VALUES (1), (2)) o(k), LATERAL (

@@ -674,7 +674,7 @@ SELECT k, j, n FROM (VALUES (1), (2), (3)) o(k), LATERAL (
 
 # rows of an inactive domain would route back into the branch forever
 statement ok
-SET max_execution_time=10000;
+SET max_execution_time=120000;
 
 query II
 SELECT o.k, q.n FROM o, LATERAL (

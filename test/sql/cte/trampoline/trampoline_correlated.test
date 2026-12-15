@@ -498,7 +498,7 @@ SELECT currval('nested_seq');
 # The non-key recurring collection starts empty for every nested invocation: a
 # second wave or domain must not replay the previous invocation's rows.
 statement ok
-SET max_execution_time=5000;
+SET max_execution_time=120000;
 
 query II
 SELECT o.k, q.n

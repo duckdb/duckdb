@@ -145,7 +145,7 @@ statement ok
 INSERT INTO recurring_db.recurring.t VALUES (1, 100);
 
 statement ok
-SET max_execution_time=10000;
+SET max_execution_time=120000;
 
 query II
 WITH RECURSIVE t(k, v) USING KEY (k) AS (

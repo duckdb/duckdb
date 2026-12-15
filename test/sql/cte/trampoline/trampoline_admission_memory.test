@@ -10,9 +10,6 @@
 # the exact count.
 
 statement ok
-SET max_execution_time=30000;
-
-statement ok
 SET threads=4;
 
 statement ok

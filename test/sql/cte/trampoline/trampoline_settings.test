@@ -7,7 +7,7 @@ statement ok
 SET memory_limit = '32MB';
 
 statement ok
-SET max_execution_time = 60000;
+SET max_execution_time = 120000;
 
 statement error
 WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (

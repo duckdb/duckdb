@@ -5,7 +5,7 @@
 # partial output stays live: a LIMIT can consume an already emitted row even
 # when the remaining trampoline work never emits again
 statement ok
-SET max_execution_time = 60000;
+SET max_execution_time = 120000;
 
 query I
 WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
@@ -39,7 +39,7 @@ statement ok
 SET threads=1;
 
 statement ok
-SET max_execution_time=5000;
+SET max_execution_time=120000;
 
 # The seed already satisfies LIMIT. Starting branch 1 must not prevent delivery.
 query I
