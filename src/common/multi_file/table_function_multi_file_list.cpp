@@ -58,7 +58,7 @@ TableFunctionMultiFileList::TableFunctionMultiFileList(ClientContext &context_p,
 	for (idx_t i = 0; i < inputs.size() && i < signature.GetPositionalParameterCount(); i++) {
 		auto &parameter_type = signature.GetParameter(i).GetType();
 		if (parameter_type.id() != LogicalTypeId::ANY && parameter_type.id() != LogicalTypeId::LIST) {
-			inputs[i].DefaultCastInPlace(parameter_type);
+			inputs[i] = inputs[i].CastAs(context, parameter_type);
 		}
 	}
 	signature.FillNamedDefaults(context, named_parameters);

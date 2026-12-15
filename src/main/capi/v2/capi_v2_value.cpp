@@ -801,10 +801,19 @@ duckdb::LogicalType ResolveChildType(CV2Factory &factory, duckdb_v2_logical_type
 	return ResolveCommonType(factory, types);
 }
 
+void CastChildren(CV2Factory &factory, const duckdb::LogicalType &type, duckdb::vector<duckdb::Value> &values) {
+	for (auto &value : values) {
+		if (value.type() != type) {
+			value = value.CastAs(factory.GetDatabase().GetContext(), type);
+		}
+	}
+}
+
 duckdb::Value BuildList(CV2Factory &factory, duckdb_v2_logical_type_handle child_type,
                         const duckdb_v2_value_handle *children, idx_t child_count) {
 	auto values = CollectChildren(children, child_count);
 	auto type = ResolveChildType(factory, child_type, values, "element type");
+	CastChildren(factory, type, values);
 	return duckdb::Value::LIST(type, std::move(values));
 }
 
@@ -817,6 +826,7 @@ duckdb::Value BuildArray(CV2Factory &factory, duckdb_v2_logical_type_handle chil
 		throw duckdb::InvalidInputException("an ARRAY must have at least one element");
 	}
 	auto type = ResolveChildType(factory, child_type, values, "element type");
+	CastChildren(factory, type, values);
 	return duckdb::Value::ARRAY(type, std::move(values));
 }
 

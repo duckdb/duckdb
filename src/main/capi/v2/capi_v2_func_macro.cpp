@@ -56,7 +56,7 @@ public:
 			if (parameter.HasDefaultValue()) {
 				auto default_value = *parameter.GetDefaultValue();
 				if (parameter_type.id() != LogicalTypeId::UNKNOWN) {
-					default_value.DefaultCastInPlace(parameter_type);
+					default_value = default_value.CastAs(target.GetContext(), parameter_type);
 				}
 				auto default_expr = ConstantExpression::FromValue(default_value);
 				default_expr->SetAlias(parameter_name);

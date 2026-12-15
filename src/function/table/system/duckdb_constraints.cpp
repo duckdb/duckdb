@@ -313,7 +313,7 @@ void DuckDBConstraintsFunction(ClientContext &context, TableFunctionInput &data_
 			vector<Value> column_name_list;
 			vector<Value> referenced_column_name_list;
 			for (auto &col_index : info.column_indexes) {
-				column_index_list.push_back(Value::UBIGINT(col_index.index));
+				column_index_list.push_back(Value::BIGINT(NumericCast<int64_t>(col_index.index)));
 			}
 			for (auto &name : info.column_names) {
 				column_name_list.push_back(Value(name));

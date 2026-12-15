@@ -810,7 +810,10 @@ Value Value::STRUCT(const LogicalType &type, vector<Value> struct_values) {
 	Value result;
 	auto &child_types = StructType::GetChildTypes(type);
 	for (size_t i = 0; i < struct_values.size(); i++) {
-		struct_values[i].DefaultCastInPlace(child_types[i].second);
+		if (child_types[i].second.id() != LogicalTypeId::ANY && struct_values[i].type() != child_types[i].second) {
+			throw InternalException("Value::STRUCT child %llu has type %s, expected %s", i,
+			                        struct_values[i].type().ToString(), child_types[i].second.ToString());
+		}
 	}
 	result.value_info_ = make_shared_ptr<NestedValueInfo>(std::move(struct_values));
 	result.type_ = type;
@@ -916,7 +919,7 @@ Value Value::MapInternal(const LogicalType &key_type, const LogicalType &value_t
 		}
 
 		new_children.push_back(key);
-		new_children.push_back(values[i]);
+		new_children.push_back(values[i].type() == value_type ? values[i] : values[i].DefaultCastAs(value_type));
 		auto struct_type = LogicalType::STRUCT(std::move(struct_types));
 		values[i] = Value::STRUCT(struct_type, std::move(new_children));
 	}
@@ -967,7 +970,10 @@ Value Value::LIST(const LogicalType &child_type, vector<Value> values) {
 	result.type_ = LogicalType::LIST(child_type);
 	result.is_null = false;
 	for (auto &val : values) {
-		val.DefaultCastInPlace(child_type);
+		if (child_type.id() != LogicalTypeId::ANY && val.type() != child_type) {
+			throw InternalException("Value::LIST child has type %s, expected %s", val.type().ToString(),
+			                        child_type.ToString());
+		}
 	}
 	result.value_info_ = make_shared_ptr<NestedValueInfo>(std::move(values));
 	return result;
@@ -986,7 +992,10 @@ Value Value::ARRAY(const LogicalType &child_type, vector<Value> values) {
 	Value result;
 	result.type_ = LogicalType::ARRAY(child_type, values.size());
 	for (auto &val : values) {
-		val.DefaultCastInPlace(child_type);
+		if (child_type.id() != LogicalTypeId::ANY && val.type() != child_type) {
+			throw InternalException("Value::ARRAY child has type %s, expected %s", val.type().ToString(),
+			                        child_type.ToString());
+		}
 	}
 	result.value_info_ = make_shared_ptr<NestedValueInfo>(std::move(values));
 	result.is_null = false;
@@ -1831,7 +1840,11 @@ string Value::ToSQLString() const {
 			return "CAST(" + val.ToSQLString() + " AS VARIANT)";
 		}
 		if (val.type().id() == LogicalTypeId::LIST) {
-			val = Value::LIST(LogicalType::VARIANT(), ListValue::GetChildren(val));
+			auto children = ListValue::GetChildren(val);
+			for (auto &child : children) {
+				child = child.DefaultCastAs(LogicalType::VARIANT());
+			}
+			val = Value::LIST(LogicalType::VARIANT(), std::move(children));
 			return "CAST(" + val.ToSQLString() + " AS VARIANT)";
 		}
 		// Preserve the payload's type as well as its value (e.g. SMALLINT versus INTEGER).
@@ -2272,13 +2285,6 @@ Value Value::DefaultCastAs(const LogicalType &target_type, bool strict) const {
 	CastFunctionSet set;
 	auto get_input = GetCastFunctionInput::Default();
 	return CastAs(set, get_input, target_type, strict);
-}
-
-void Value::DefaultCastInPlace(const LogicalType &target_type, bool strict) {
-	if (type_ == target_type) {
-		return;
-	}
-	*this = DefaultCastAs(target_type, strict);
 }
 
 Value Value::WithType(LogicalType new_type) const {

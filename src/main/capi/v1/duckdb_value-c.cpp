@@ -379,6 +379,12 @@ duckdb_value duckdb_create_struct_value(duckdb_logical_type type, duckdb_value *
 	}
 	duckdb::Value *struct_value = new duckdb::Value;
 	try {
+		for (idx_t i = 0; i < count; i++) {
+			auto &child_type = duckdb::StructType::GetChildType(logical_type, i);
+			if (unwrapped_values[i].type() != child_type) {
+				unwrapped_values[i] = unwrapped_values[i].DefaultCastAs(child_type);
+			}
+		}
 		*struct_value = duckdb::Value::STRUCT(logical_type, std::move(unwrapped_values));
 	} catch (...) {
 		delete struct_value;
@@ -407,6 +413,11 @@ duckdb_value duckdb_create_list_value(duckdb_logical_type type, duckdb_value *va
 	}
 	auto list_value = new duckdb::Value;
 	try {
+		for (auto &child : unwrapped_values) {
+			if (child.type() != logical_type) {
+				child = child.DefaultCastAs(logical_type);
+			}
+		}
 		*list_value = duckdb::Value::LIST(logical_type, std::move(unwrapped_values));
 	} catch (...) {
 		delete list_value;
@@ -438,6 +449,11 @@ duckdb_value duckdb_create_array_value(duckdb_logical_type type, duckdb_value *v
 	}
 	duckdb::Value *array_value = new duckdb::Value;
 	try {
+		for (auto &child : unwrapped_values) {
+			if (child.type() != logical_type) {
+				child = child.DefaultCastAs(logical_type);
+			}
+		}
 		*array_value = duckdb::Value::ARRAY(logical_type, std::move(unwrapped_values));
 	} catch (...) {
 		delete array_value;
