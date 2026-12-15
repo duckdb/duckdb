@@ -81,6 +81,16 @@ static bool IsExtremumRewriteValid(Binder &binder, const BoundSubqueryExpression
 	            .CanOverrideDefaultCast(expr.GetChildTypes()[0], expr.GetChildTargets()[0]);
 }
 
+//! A VARCHAR key of a plain collation (nocase, noaccent) is typed as its argument is, and the rewrite compares it by
+//! value. Its type states the binary collation, so that nothing bound over it, the extremum or the SQL of the plan
+//! bound again under a default collation, collates it once more
+static void StateBinaryCollation(Expression &key) {
+	auto &type = key.GetReturnType();
+	if (type.id() == LogicalTypeId::VARCHAR && !type.HasAlias()) {
+		key.SetReturnType(LogicalType::VARCHAR_COLLATION("binary"));
+	}
+}
+
 static unique_ptr<Expression> PlanExtremumRewrite(Binder &binder, BoundSubqueryExpression &expr,
                                                   unique_ptr<LogicalOperator> &plan) {
 	auto &child_type = expr.GetChildTypes()[0];
@@ -117,11 +127,15 @@ static unique_ptr<Expression> PlanExtremumRewrite(Binder &binder, BoundSubqueryE
 	if (compare_type.id() != LogicalTypeId::BIT && compare_type.id() != LogicalTypeId::VARIANT) {
 		extremum_is_key = ExpressionBinder::PushCollation(binder.context, min_max_child, compare_type);
 	}
+	if (extremum_is_key) {
+		StateBinaryCollation(*min_max_child);
+	}
 	min_max_children.push_back(std::move(min_max_child));
 
 	auto extremum_fun = GetBuiltinAggregateFunction(binder.context, is_min ? MinFun::Name : MaxFun::Name,
 	                                                {min_max_children[0]->GetReturnType()});
-	// a key holds its collation already, so binding the aggregate must not add the default collation to it
+	// a key holds its collation already, so binding the aggregate must not add the default collation to it, nor to
+	// the VARCHAR fields of a nested key
 	function_binder.arguments_collated = extremum_is_key;
 	auto extremum_aggr = function_binder.BindAggregateFunction(extremum_fun, std::move(min_max_children), nullptr,
 	                                                           AggregateType::NON_DISTINCT);
@@ -174,6 +188,9 @@ static unique_ptr<Expression> PlanExtremumRewrite(Binder &binder, BoundSubqueryE
 	// 3. WHEN X > MIN(Y) THEN TRUE, both sides under the collation of the compared type
 	auto x_cast = BoundCastExpression::AddCastToType(binder.context, x_expr.Copy(), compare_type);
 	ExpressionBinder::PushCollation(binder.context, x_cast, compare_type);
+	if (extremum_is_key) {
+		StateBinaryCollation(*x_cast);
+	}
 	unique_ptr<Expression> extremum = std::move(extremum_ref);
 	if (!extremum_is_key) {
 		extremum = BoundCastExpression::AddCastToType(binder.context, std::move(extremum), compare_type);
