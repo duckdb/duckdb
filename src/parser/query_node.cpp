@@ -9,6 +9,8 @@
 #include "duckdb/parser/common_table_expression_info.hpp"
 #include "duckdb/parser/result_modifier.hpp"
 #include "duckdb/function/macro_function.hpp"
+#include "duckdb/function/scalar_macro_function.hpp"
+#include "duckdb/function/table_macro_function.hpp"
 
 namespace duckdb {
 
@@ -237,6 +239,30 @@ void QueryNode::VerifyDeserialized(const unique_ptr<QueryNode> &node) {
 	for (auto &cte : node->cte_map.map) {
 		if (!cte.second || !cte.second->query_node) {
 			throw SerializationException("Failed to deserialize query node: missing CTE query");
+		}
+	}
+	for (auto &macro : node->cte_map.macros) {
+		if (macro.functions.empty()) {
+			throw SerializationException("Failed to deserialize query node: macro without definitions");
+		}
+		for (auto &function : macro.functions) {
+			if (!function) {
+				throw SerializationException("Failed to deserialize query node: missing macro definition");
+			}
+			if (function->type != macro.functions[0]->type) {
+				throw SerializationException("Failed to deserialize query node: mixed table and scalar macro");
+			}
+			if (function->type == MacroType::SCALAR_MACRO) {
+				if (!function->Cast<ScalarMacroFunction>().expression) {
+					throw SerializationException("Failed to deserialize query node: missing macro body");
+				}
+			} else if (function->type == MacroType::TABLE_MACRO) {
+				if (!function->Cast<TableMacroFunction>().query_node) {
+					throw SerializationException("Failed to deserialize query node: missing macro body");
+				}
+			} else {
+				throw SerializationException("Failed to deserialize query node: invalid macro type");
+			}
 		}
 	}
 	switch (node->type) {
