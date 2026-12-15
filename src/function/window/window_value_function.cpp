@@ -1406,11 +1406,12 @@ struct FillSlope {
 
 template <typename T>
 static FillSlope FillSlopeFunc(WindowCursor &cursor, idx_t row_idx, idx_t prev_valid, idx_t next_valid) {
+	// Convert each key before the next seek can release its backing page.
 	const auto row = cursor.GetCell<T>(0, row_idx);
-	const auto prev = cursor.GetCell<T>(0, prev_valid);
-	const auto next = cursor.GetCell<T>(0, next_valid);
 	const auto x = LossyFillCast<double>(row);
+	const auto prev = cursor.GetCell<T>(0, prev_valid);
 	const auto x0 = LossyFillCast<double>(prev);
+	const auto next = cursor.GetCell<T>(0, next_valid);
 	const auto x1 = LossyFillCast<double>(next);
 
 	auto den = (x1 - x0);
