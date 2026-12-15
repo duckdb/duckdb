@@ -34,6 +34,8 @@ struct RadixHTLiveMemory {
 	atomic<idx_t> spillable_bytes {0};
 	//! Once temporary space runs low, all owners resume native aggregation.
 	atomic<bool> stop_deferring {false};
+	//! Buffer allocations across owners, including completed scans.
+	atomic<idx_t> deferred_bytes {0};
 
 	idx_t GetDemand() const {
 		return spillable_bytes.load() + arena_bytes.load();

@@ -28,7 +28,7 @@ SELECT *, 4 FROM file_rows UNION ALL SELECT *, 5 FROM file_rows UNION ALL
 SELECT *, 6 FROM file_rows UNION ALL SELECT *, 7 FROM file_rows;
 
 # The groups fit in memory even when deferred rows would exhaust the temporary directory.
-foreach worker_count,memory_limit,temp_limit 2,1GB,0B 2,768MB,64MB 2,768MB,128MB 1,768MB,512MB 2,768MB,512MB
+foreach worker_count,memory_limit,temp_limit 2,1GB,0B 2,768MB,64MB 2,768MB,128MB 2,512MB,640MB 1,768MB,512MB 2,768MB,512MB
 
 statement ok
 SET threads={worker_count};
@@ -152,18 +152,20 @@ SELECT count(*), sum(length(fs)), sum(bit_count(b)) FROM (
 512	65536	512
 
 # The groups fit in memory, but the deferred input can grow beyond the quota on a longer scan.
+foreach row_count,temp_limit 800000,384MB 1600000,512MB
+
 statement ok
 SET threads=2;
 SET memory_limit='768MB';
-SET max_temp_directory_size='512MB';
+SET max_temp_directory_size='{temp_limit}';
 
 statement ok
-COPY (SELECT i % 50000 AS k, repeat(md5((i % 50000)::VARCHAR), 4) AS s FROM range(1600000) t(i))
-TO '{TEST_DIR}/grouped_union_long_arenas.csv' (HEADER);
+COPY (SELECT i % 50000 AS k, repeat(md5((i % 50000)::VARCHAR), 4) AS s FROM range({row_count}) t(i))
+TO '{TEST_DIR}/grouped_union_long_arenas_{row_count}.csv' (HEADER);
 
 statement ok
 CREATE OR REPLACE VIEW file_rows AS
-SELECT * FROM read_csv('{TEST_DIR}/grouped_union_long_arenas.csv', header=true, auto_detect=false,
+SELECT * FROM read_csv('{TEST_DIR}/grouped_union_long_arenas_{row_count}.csv', header=true, auto_detect=false,
                        columns={'k':'BIGINT','s':'VARCHAR'}, buffer_size=2097152, max_line_size=1024);
 
 query III
@@ -173,3 +175,5 @@ SELECT count(*), sum(length(fs)), sum(bit_count(b)) FROM (
 ) groups;
 ----
 50000	6400000	50000
+
+endloop

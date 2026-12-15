@@ -659,8 +659,16 @@ void RadixHTLocalSinkState::BufferInput(RadixHTGlobalSinkState &gstate, DataChun
 		rows.data[column++].Reference(argument);
 	}
 	rows.SetChildCardinality(groups.size());
+	const auto before = collection.AllocationSize();
 	collection.Append(rows);
+	const auto growth = collection.AllocationSize() - before;
+	if (growth) {
+		gstate.live_memory->deferred_bytes += growth;
+	}
 }
+
+static void SinkNativeChunk(RadixHTGlobalSinkState &gstate, RadixHTLocalSinkState &lstate, DataChunk &group_chunk,
+                            DataChunk &payload_input, const unsafe_vector<idx_t> &filter);
 
 void RadixHTLocalSinkState::ResumeNativeSinkIfNeeded(RadixHTGlobalSinkState &gstate) {
 	if (!raw_hasher) {
@@ -669,19 +677,24 @@ void RadixHTLocalSinkState::ResumeNativeSinkIfNeeded(RadixHTGlobalSinkState &gst
 	if (!gstate.live_memory->stop_deferring) {
 		auto &manager = BufferManager::GetBufferManager(gstate.context);
 		const auto limit = manager.GetMaxSwap();
-		// Leave a quarter of the quota for replay. Resident buffers may never reach disk.
-		if (!limit.IsValid() || manager.GetUsedSwap() < limit.GetIndex() - limit.GetIndex() / 4) {
+		if (!limit.IsValid()) {
+			return;
+		}
+		// When disk is tighter than usable RAM, repartitioning resident buffers can exhaust the quota before eviction.
+		auto demand = manager.GetUsedSwap();
+		if (limit.GetIndex() < RadixHTConfig::UsableMemory(gstate.memory_limit)) {
+			demand = MaxValue(demand, gstate.live_memory->deferred_bytes.load());
+		}
+		if (demand < limit.GetIndex() - limit.GetIndex() / 4) {
 			return;
 		}
 		gstate.live_memory->stop_deferring = true;
 	}
-	if (!ht) {
-		local_sink_capacity = gstate.GetSinkCapacity();
-		ht = gstate.radix_ht.CreateHT(gstate.context, local_sink_capacity, gstate.config.GetRadixBits());
-	}
 	auto &partitions = contribution->raw[0];
 	for (auto &run : partitions.front()) {
-		run.Replay(gstate.context, *ht);
+		run.Scan(gstate.context, group_chunk.ColumnCount(), [&](DataChunk &groups, Vector &, DataChunk &payload) {
+			SinkNativeChunk(gstate, *this, groups, payload, run.filter);
+		});
 		run.data.reset();
 	}
 	partitions.clear();
@@ -792,9 +805,14 @@ void RadixPartitionedHashTable::Sink(ExecutionContext &context, DataChunk &chunk
 			throw OutOfMemoryException("Insufficient reservation for deferred aggregate input");
 		}
 	}
+	SinkNativeChunk(gstate, lstate, group_chunk, payload_input, filter);
+}
+
+static void SinkNativeChunk(RadixHTGlobalSinkState &gstate, RadixHTLocalSinkState &lstate, DataChunk &group_chunk,
+                            DataChunk &payload_input, const unsafe_vector<idx_t> &filter) {
 	if (!lstate.ht) {
 		lstate.local_sink_capacity = gstate.GetSinkCapacity();
-		lstate.ht = CreateHT(context.client, lstate.local_sink_capacity, gstate.config.GetRadixBits());
+		lstate.ht = gstate.radix_ht.CreateHT(gstate.context, lstate.local_sink_capacity, gstate.config.GetRadixBits());
 		if (gstate.number_of_threads > RadixHTConfig::GROW_STRATEGY_THREAD_THRESHOLD) {
 			lstate.ht->EnableHLL(true);
 		}
@@ -809,7 +827,7 @@ void RadixPartitionedHashTable::Sink(ExecutionContext &context, DataChunk &chunk
 	// Row width and aggregate state size can increase without filling the pointer table.
 	const auto total_size = lstate.GetSizeInBytes();
 	lstate.PublishLiveMemory(gstate);
-	UpdateSinkReservation(context.client, gstate, lstate, total_size);
+	UpdateSinkReservation(gstate.context, gstate, lstate, total_size);
 	const auto memory_pressure = MemoryPressure(gstate, lstate, ht, total_size);
 	if (!memory_pressure &&
 	    ht.Count() + STANDARD_VECTOR_SIZE < GroupedAggregateHashTable::ResizeThreshold(lstate.local_sink_capacity)) {
@@ -823,7 +841,7 @@ void RadixPartitionedHashTable::Sink(ExecutionContext &context, DataChunk &chunk
 	}
 	bool abandoned = adaptivity_result == RadixHTAdaptivity::SinkResult::ABANDONED;
 
-	abandoned |= AdaptPartitioning(context.client, gstate, lstate);
+	abandoned |= AdaptPartitioning(gstate.context, gstate, lstate);
 
 	if (gstate.spill_plan && ShouldExportStates(gstate, lstate, ht)) {
 		// Move everything the HT has abandoned out of it, export the states, and free the arena,
@@ -835,7 +853,7 @@ void RadixPartitionedHashTable::Sink(ExecutionContext &context, DataChunk &chunk
 		}
 		lstate.PrepareForSpill(gstate);
 		lstate.DetachData(gstate.config.GetRadixBits());
-		ExportLocalData(context.client, gstate, lstate);
+		ExportLocalData(gstate.context, gstate, lstate);
 		ht.ReleaseAggregateAllocator();
 		abandoned = true;
 	}

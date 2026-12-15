@@ -1643,6 +1643,50 @@ TEST_CASE("Spillable aggregates use the full grant for required input", "[radix_
 	REQUIRE(memory.GetReservation() == grant);
 }
 
+TEST_CASE("Local replay observes aggregate sink boundaries and counts each input once", "[radix_ht_sink]") {
+	for (const bool combine : {false, true}) {
+		CAPTURE(combine);
+		RadixSinkFixture fixture("512MB", true, LogicalType::VARCHAR, 4, "first(i::VARCHAR)");
+		fixture.SetPayload(Value(string(16, 'a')));
+		auto &local = fixture.Local();
+		idx_t offset = 0;
+		auto next_chunk = [&]() {
+			fixture.Keys(offset, NumericLimits<idx_t>::Maximum());
+			offset += STANDARD_VECTOR_SIZE;
+		};
+		next_chunk();
+		fixture.Sink();
+		auto &ht = *local.ht;
+		ht.EnableHLL(false);
+		const auto capacity = ht.Capacity();
+		const auto cycle_chunks = ht.ResizeThreshold() / STANDARD_VECTOR_SIZE;
+		if (combine) {
+			// Keep abandoned rows in the table while replay crosses another lookup boundary.
+			for (idx_t i = 1; i < 3 * cycle_chunks; i++) {
+				next_chunk();
+				fixture.Sink();
+			}
+			REQUIRE(ht.GetMaterializedCount() > ht.Count());
+		}
+		const auto deferred = combine ? cycle_chunks + 1 : 1;
+		for (idx_t i = 0; i < deferred; i++) {
+			next_chunk();
+			local.group_chunk.Reference(fixture.chunk);
+			REQUIRE(local.TryDeferInput(fixture.Global(), fixture.payload, fixture.filter));
+		}
+		REQUIRE_NO_FAIL(fixture.con.Query("SET max_temp_directory_size='0B'"));
+		if (!combine) {
+			next_chunk();
+			fixture.Sink();
+			REQUIRE(ht.GetAdaptivityState().GetCycleInputCount() >= ht.Count());
+		}
+		fixture.Combine(0);
+		REQUIRE(ht.GetAdaptivityState().GetSinkCount() == offset);
+		REQUIRE(ht.Capacity() == capacity);
+		REQUIRE(fixture.ScanGroupCount() == offset);
+	}
+}
+
 TEST_CASE("Deferred groups are replayed before native inserts or combine at the quota boundary", "[radix_ht_sink]") {
 	for (const bool more_input : {false, true}) {
 		CAPTURE(more_input);

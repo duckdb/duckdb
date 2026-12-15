@@ -216,9 +216,8 @@ void RadixHTLocalSourceState::ExecuteTask(RadixHTGlobalSinkState &sink, RadixHTG
 	}
 }
 
-void RadixHTRawInput::Replay(ClientContext &context, GroupedAggregateHashTable &ht,
-                             optional_ptr<atomic<idx_t>> combined_chunks) {
-	const auto hash_column = ht.GetLayout().ColumnCount() - 1;
+void RadixHTRawInput::Scan(ClientContext &context, idx_t hash_column,
+                           const std::function<void(DataChunk &, Vector &, DataChunk &)> &callback) {
 	const auto &types = data->Types();
 	D_ASSERT(hash_column < types.size() && types[hash_column] == LogicalType::HASH);
 	const auto hash_type = types.begin() + NumericCast<vector<LogicalType>::difference_type>(hash_column);
@@ -242,10 +241,7 @@ void RadixHTRawInput::Replay(ClientContext &context, GroupedAggregateHashTable &
 		}
 		groups.SetChildCardinality(chunk.size());
 		payload.SetChildCardinality(chunk.size());
-		ht.AddChunk(groups, chunk.data[hash_column], payload, filter);
-		if (combined_chunks) {
-			(*combined_chunks)++;
-		}
+		callback(groups, chunk.data[hash_column], payload);
 	}
 }
 
@@ -295,7 +291,11 @@ void RadixHTLocalSourceState::Finalize(RadixHTGlobalSinkState &sink, RadixHTGlob
 		partition.exported_data.clear();
 	}
 	for (auto &input : partition.raw_data) {
-		input.Replay(gstate.context, *ht, partition.combined_chunks);
+		input.Scan(gstate.context, ht->GetLayout().ColumnCount() - 1,
+		           [&](DataChunk &groups, Vector &hashes, DataChunk &payload) {
+			           ht->AddChunk(groups, hashes, payload, input.filter);
+			           partition.combined_chunks++;
+		           });
 		input.data.reset();
 	}
 	partition.raw_data.clear();

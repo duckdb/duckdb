@@ -8,17 +8,15 @@
 
 #pragma once
 
-#include "duckdb/common/atomic.hpp"
+#include <functional>
 #include "duckdb/common/types/column/column_data_collection.hpp"
 
 namespace duckdb {
 
-class GroupedAggregateHashTable;
-
 //! Group columns, their hash and evaluated aggregate arguments awaiting replay.
 struct RadixHTRawInput {
-	void Replay(ClientContext &context, GroupedAggregateHashTable &ht,
-	            optional_ptr<atomic<idx_t>> combined_chunks = nullptr);
+	void Scan(ClientContext &context, idx_t hash_column,
+	          const std::function<void(DataChunk &, Vector &, DataChunk &)> &callback);
 
 	unsafe_vector<idx_t> filter;
 	unique_ptr<ColumnDataCollection> data;
