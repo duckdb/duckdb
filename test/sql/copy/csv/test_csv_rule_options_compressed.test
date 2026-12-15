@@ -6,6 +6,10 @@
 statement ok
 COPY (SELECT 'a' AS c1, repeat('x', 60) AS c2 FROM range(4096) t(i)) TO '{TEST_DIR}/rule_comp_sniff.csv.gz' (FORMAT csv, HEADER false, COMPRESSION gzip);
 
+# the same rows as one gzip stream, which is decoded in order
+statement ok
+COPY (SELECT system.compression.gzip_compress(encode(string_agg('a,' || repeat('x', 60) || chr(10), ''))) FROM range(4096) t(i)) TO '{TEST_DIR}/rule_comp_sniff_one.csv.gz' (FORMAT BLOB, COMPRESSION none);
+
 foreach escape_mode anywhere quotes_only
 
 query I
@@ -34,11 +38,40 @@ SELECT count(*) FROM read_csv('{TEST_DIR}/rule_comp_sniff.csv.gz', columns={'c1'
 ----
 3096
 
+# the same reads of the one stream
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/rule_comp_sniff_one.csv.gz', header=false, sample_size=2048, escape='\', escape_mode='{escape_mode}', buffer_size=8192);
+----
+4096
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/rule_comp_sniff_one.csv.gz', header=false, sample_size=2048, delim=',', quote='"', escape='\', comment='', escape_mode='{escape_mode}', buffer_size=8192);
+----
+4096
+
+query TTT
+SELECT Delimiter, Quote, Escape FROM sniff_csv('{TEST_DIR}/rule_comp_sniff_one.csv.gz', header=false, sample_size=2048, escape='\', escape_mode='{escape_mode}', buffer_size=8192);
+----
+,	"	\
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/rule_comp_sniff_one.csv.gz', header=false, skip=1000, escape='\', escape_mode='{escape_mode}', buffer_size=8192);
+----
+3096
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/rule_comp_sniff_one.csv.gz', columns={'c1': 'VARCHAR', 'c2': 'VARCHAR'}, header=false, auto_detect=false, skip=1000, quote='"', escape='\', escape_mode='{escape_mode}', buffer_size=8192);
+----
+3096
+
 endloop
 
 # one scanner releases the blocks behind it, which keeps the read inside a memory limit
 statement ok
 COPY (SELECT i AS a, 'v' || i AS b, 'some text with words ' || (i % 977) AS c FROM range(1500000) t(i)) TO '{TEST_DIR}/rule_comp_mem.csv.gz' (FORMAT csv, HEADER false, COMPRESSION gzip);
+
+statement ok
+COPY (SELECT system.compression.gzip_compress(encode(string_agg(i || ',v' || i || ',some text with words ' || (i % 977) || chr(10), '' ORDER BY i))) FROM range(1500000) t(i)) TO '{TEST_DIR}/rule_comp_mem_one.csv.gz' (FORMAT BLOB, COMPRESSION none);
 
 statement ok
 SET memory_limit='40MB';
@@ -53,11 +86,21 @@ SELECT count(*) + {skip} FROM read_csv('{TEST_DIR}/rule_comp_mem.csv.gz', column
 ----
 1500000
 
+query I
+SELECT count(*) + {skip} FROM read_csv('{TEST_DIR}/rule_comp_mem_one.csv.gz', columns={'a': 'BIGINT', 'b': 'VARCHAR', 'c': 'VARCHAR'}, header=false, auto_detect=false, skip={skip}, quote='"', escape='\', escape_mode='quotes_only', buffer_size=1048576);
+----
+1500000
+
 endloop
 
 # the second file is sniffed against the schema of the first, which leaves its first blocks cached
 query I
 SELECT count(*) FROM read_csv(['{TEST_DIR}/rule_comp_mem.csv.gz', '{TEST_DIR}/rule_comp_mem.csv.gz'], header=false, quote='"', escape='\', escape_mode='quotes_only', buffer_size=16384);
+----
+3000000
+
+query I
+SELECT count(*) FROM read_csv(['{TEST_DIR}/rule_comp_mem_one.csv.gz', '{TEST_DIR}/rule_comp_mem_one.csv.gz'], header=false, quote='"', escape='\', escape_mode='quotes_only', buffer_size=16384);
 ----
 3000000
 
@@ -71,8 +114,16 @@ RESET memory_limit;
 statement ok
 COPY (SELECT CASE WHEN i < 2048 THEN '"a\"b",z' WHEN i = 5631 THEN 'xxx\' || chr(10) || 'continued,z' ELSE 'x,y' END AS line FROM range(5732) t(i)) TO '{TEST_DIR}/rule_comp_inferred.csv.gz' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', COMPRESSION gzip);
 
+statement ok
+COPY (SELECT system.compression.gzip_compress(encode(string_agg(CASE WHEN i < 2048 THEN '"a\"b",z' WHEN i = 5631 THEN 'xxx\' || chr(10) || 'continued,z' ELSE 'x,y' END || chr(10), '' ORDER BY i))) FROM range(5732) t(i)) TO '{TEST_DIR}/rule_comp_inferred_one.csv.gz' (FORMAT BLOB, COMPRESSION none);
+
 query T
 SELECT Escape FROM sniff_csv('{TEST_DIR}/rule_comp_inferred.csv.gz', header=false, sample_size=2048, delim=',', quote='"', comment='', escape_mode='anywhere', buffer_size=8192);
+----
+\
+
+query T
+SELECT Escape FROM sniff_csv('{TEST_DIR}/rule_comp_inferred_one.csv.gz', header=false, sample_size=2048, delim=',', quote='"', comment='', escape_mode='anywhere', buffer_size=8192);
 ----
 \
 
@@ -80,6 +131,11 @@ foreach ignore_errors false true
 
 query II
 SELECT count(*), count(*) FILTER (WHERE column0 = 'continued') FROM read_csv('{TEST_DIR}/rule_comp_inferred.csv.gz', header=false, sample_size=2048, delim=',', quote='"', comment='', escape_mode='anywhere', buffer_size=8192, ignore_errors={ignore_errors});
+----
+5732	0
+
+query II
+SELECT count(*), count(*) FILTER (WHERE column0 = 'continued') FROM read_csv('{TEST_DIR}/rule_comp_inferred_one.csv.gz', header=false, sample_size=2048, delim=',', quote='"', comment='', escape_mode='anywhere', buffer_size=8192, ignore_errors={ignore_errors});
 ----
 5732	0
 
