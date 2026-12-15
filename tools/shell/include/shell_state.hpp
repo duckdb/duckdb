@@ -170,16 +170,29 @@ enum class AutoFormatMode { NO_AUTO_FORMAT, AUTO_FORMAT_COMPLETE_STATEMENTS };
 ** State information about the database connection is contained in an
 ** instance of the following structure.
 */
+//! Deletes the connection only when the shell opened it itself (an embedded shell can borrow the host's connection)
+struct ShellConnectionDeleter {
+	bool owned = true;
+	void operator()(duckdb::Connection *connection) const {
+		if (owned) {
+			delete connection; // NOLINT: the shell owns connections it opened itself
+		}
+	}
+};
+using ShellConnection = std::unique_ptr<duckdb::Connection, ShellConnectionDeleter>;
+
 struct ShellState {
 public:
 	unique_ptr<duckdb::DuckDB> db;            /* The database */
-	unique_ptr<duckdb::Connection> conn;      /* The primary connection to the database */
+	ShellConnection conn;                     /* The primary connection to the database */
 	duckdb::DBConfig config;                  /* Config used for opening the database */
 	uint8_t doXdgOpen = 0;                    /* Invoke start/open/xdg-open in output_reset() */
 	int outCount = 0;                         /* Revert to stdout when reaching zero */
 	int lineno = 0;                           /* Line number of last line read from in */
 	FILE *in = nullptr;                       /* Read commands from this stream */
 	FILE *out = nullptr;                      /* Write results here */
+	FILE *std_out = stdout;                   /* What "stdout" means: the process's, or the host's when embedded */
+	FILE *std_err = stderr;                   /* What "stderr" means: the process's, or the host's when embedded */
 	int nErr = 0;                             /* Number of errors seen */
 	RenderMode mode = RenderMode::LINE;       /* An output mode setting */
 	RenderMode modePrior = RenderMode::LINE;  /* Saved mode */
@@ -339,6 +352,24 @@ public:
 
 	void Initialize();
 	void Destroy();
+	//! Prepares the shell to run inside a host process: its terminal is the given pair of file descriptors (a
+	//! pseudo-terminal), it uses `connection` (which must outlive the shell) or opens its own on `database`, and
+	//! it never touches the process's standard streams, signal handlers or working directory. Returns false (and
+	//! says why) when another embedded shell exists: there can be only one per process.
+	bool SetupEmbedded(duckdb::DatabaseInstance &database, optional_ptr<duckdb::Connection> connection, int in_fd,
+	                   int out_fd, string &error);
+	//! Runs the interactive shell on the embedded terminal until it is quit. Returns the exit code
+	int RunEmbedded();
+	//! Interrupts the statement that runs, if there is one. Callable from any thread
+	void Interrupt();
+	//! Whether this shell runs inside a host process (see SetupEmbedded)
+	bool embedded = false;
+	//! The stream the embedded shell writes to (it owns it)
+	FILE *embedded_stream = nullptr;
+	//! Number of commands being executed (so that an interrupt has something to interrupt)
+	atomic<idx_t> executing {0};
+	//! Sets up the connection once it exists: progress bar, shell grammar, etc.
+	void SetupConnection();
 	void PushOutputMode();
 	void PopOutputMode();
 	void OutputCSV(const char *z, int bSep);

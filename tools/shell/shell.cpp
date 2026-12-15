@@ -353,7 +353,7 @@ void ShellState::Print(PrintOutput output, const char *str, idx_t len) {
 		return;
 	}
 #endif
-	fwrite((const void *)str, len, 1, output == PrintOutput::STDOUT ? out : stderr);
+	fwrite((const void *)str, len, 1, output == PrintOutput::STDOUT ? out : std_err);
 }
 
 void ShellState::Print(PrintOutput output, const char *str) {
@@ -364,7 +364,7 @@ void ShellState::Print(PrintOutput output, const char *str) {
 #if defined(_WIN32) || defined(WIN32)
 	Print(output, str, strlen(str));
 #else
-	fputs(str, output == PrintOutput::STDOUT ? out : stderr);
+	fputs(str, output == PrintOutput::STDOUT ? out : std_err);
 #endif
 }
 
@@ -417,6 +417,9 @@ ShellState::~ShellState() {
 	doXdgOpen = 0;
 	ResetOutput();
 	ClearTempFile();
+	if (embedded_stream) {
+		fclose(embedded_stream);
+	}
 }
 
 void ShellState::Destroy() {
@@ -508,6 +511,10 @@ int ShellState::RunInitialCommand(const char *sql, bool bail) {
 }
 
 int ShellState::RunSystemCommand(const string &command) {
+	if (embedded) {
+		Print(PrintOutput::STDERR, "!/.shell/.system cannot be used in an embedded shell\n");
+		return 1;
+	}
 	if (safe_mode) {
 		Print(PrintOutput::STDERR, "!/.shell/.system cannot be used in -safe mode\n");
 		return 1;
@@ -520,7 +527,7 @@ int ShellState::RunSystemCommand(const string &command) {
 	}
 	// flush pending output so it is not interleaved with the output of the command
 	fflush(out);
-	fflush(stdout);
+	fflush(std_out);
 	int status = system(cmd.c_str());
 #if !defined(_WIN32) && !defined(WIN32)
 	if (WIFEXITED(status)) {
@@ -629,6 +636,7 @@ char *ShellState::OneInputLine(FILE *in, char *&zPrior, int isContinuation) {
 		zPrior = nullptr;
 		// probing the terminal inside the line editor is not possible - detect before editing
 		DetectDarkLightMode();
+		fflush(out);
 		return linenoise(prompt_text);
 	}
 #endif
@@ -838,6 +846,17 @@ static void InterruptHandler(int NotUsed) {
 		state.conn->Interrupt();
 	}
 }
+}
+
+void ShellState::Interrupt() {
+	// an interrupt that arrives between statements must not silence the next one
+	if (!executing) {
+		return;
+	}
+	seenInterrupt++;
+	if (conn) {
+		conn->Interrupt();
+	}
 }
 
 #if (defined(_WIN32) || defined(WIN32)) && !defined(_WIN32_WCE)
@@ -1127,7 +1146,19 @@ static duckdb::SQLStatement &RenderedStatement(duckdb::SQLStatement &statement) 
 	return statement;
 }
 
+//! Marks the shell as running a command for as long as it exists
+struct ExecutingGuard {
+	explicit ExecutingGuard(atomic<idx_t> &executing) : executing(executing) {
+		executing++;
+	}
+	~ExecutingGuard() {
+		executing--;
+	}
+	atomic<idx_t> &executing;
+};
+
 SuccessState ShellState::ExecuteSQL(const string &zSql) {
+	ExecutingGuard guard(executing);
 	auto &con = *conn;
 	try {
 		auto iterator = con.context->IterateStatements(zSql);
@@ -1335,40 +1366,46 @@ void ShellState::OpenDB(ShellOpenFlags flags) {
 		try {
 			db = make_uniq<duckdb::DuckDB>(zDbFilename.c_str(), &config);
 			RegisterShellLogger(*db, sink_ptr);
-			conn = make_uniq<duckdb::Connection>(*db);
+			conn = ShellConnection(new duckdb::Connection(*db));
 		} catch (std::exception &ex) {
 			PrintDatabaseError(duckdb::ErrorData(ex));
 			if (flags == ShellOpenFlags::KEEP_ALIVE_ON_FAILURE) {
 				db = make_uniq<duckdb::DuckDB>(":memory:", &config);
 				RegisterShellLogger(*db, sink_ptr);
-				conn = make_uniq<duckdb::Connection>(*db);
+				conn = ShellConnection(new duckdb::Connection(*db));
 			} else {
 				ShellState::Exit(1);
 			}
 		}
-		auto &client_config = duckdb::ClientConfig::GetConfig(*conn->context);
-		if (stdout_is_console) {
-			client_config.display_create_func = CreateProgressBar;
-		} else if (agent_mode_active) {
-			// no terminal to draw a progress bar on - print periodic progress lines to stderr instead
-			client_config.display_create_func = CreateAgentProgressBar;
-		}
+		SetupConnection();
+	}
+}
+
+void ShellState::SetupConnection() {
+	auto &client_config = duckdb::ClientConfig::GetConfig(*conn->context);
+	if (stdout_is_console) {
+		client_config.display_create_func = CreateProgressBar;
+	} else if (agent_mode_active) {
+		// no terminal to draw a progress bar on - print periodic progress lines to stderr instead
+		client_config.display_create_func = CreateAgentProgressBar;
+	}
+	if (!db->instance->ExtensionIsLoaded("shell")) {
 		db->LoadStaticExtension<duckdb::ShellExtension>();
-		// bare expressions / table names as statements - only in the CLI, so it is opt-in grammar
-		// appended rather than SET, so grammar extensions that activated themselves on this connection stay active
-		ExecuteQuery("CALL add_grammar_extension('shell')");
-		if (stdout_is_console || agent_mode_active) {
-			ExecuteQuery("PRAGMA enable_progress_bar");
-			ExecuteQuery("PRAGMA enable_print_progress_bar");
-		}
-		if (agent_mode_active) {
-			// structured errors: the engine renders them as JSON instead of a LINE/caret block
-			ExecuteQuery("SET errors_as_json = true");
-		}
-		if (safe_mode) {
-			ExecuteQuery("SET enable_external_access=false");
-			ExecuteQuery("SET lock_configuration=true");
-		}
+	}
+	// bare expressions / table names as statements - only in the CLI, so it is opt-in grammar
+	// appended rather than SET, so grammar extensions that activated themselves on this connection stay active
+	ExecuteQuery("CALL add_grammar_extension('shell')");
+	if (stdout_is_console || agent_mode_active) {
+		ExecuteQuery("PRAGMA enable_progress_bar");
+		ExecuteQuery("PRAGMA enable_print_progress_bar");
+	}
+	if (agent_mode_active) {
+		// structured errors: the engine renders them as JSON instead of a LINE/caret block
+		ExecuteQuery("SET errors_as_json = true");
+	}
+	if (safe_mode) {
+		ExecuteQuery("SET enable_external_access=false");
+		ExecuteQuery("SET lock_configuration=true");
 	}
 }
 
@@ -1472,7 +1509,7 @@ void ShellState::SetOrClearFlag(ShellFlags mFlag, const string &zArg) {
 ** Close an output file, assuming it is not stderr or stdout
 */
 void ShellState::CloseOutputFile(FILE *f) {
-	if (f && f != stdout && f != stderr) {
+	if (f && f != std_out && f != std_err) {
 		fclose(f);
 	}
 }
@@ -1485,9 +1522,9 @@ void ShellState::CloseOutputFile(FILE *f) {
 FILE *ShellState::OpenOutputFile(const char *zFile, int bTextMode) {
 	FILE *f = nullptr;
 	if (strcmp(zFile, "stdout") == 0) {
-		f = stdout;
+		f = std_out;
 	} else if (strcmp(zFile, "stderr") == 0) {
-		f = stderr;
+		f = std_err;
 	} else if (strcmp(zFile, "off") == 0) {
 		f = 0;
 	} else {
@@ -1530,7 +1567,7 @@ bool ShellState::ShouldUsePager() {
 		// the pager runs an external command, which is not allowed in -safe mode
 		return false;
 	}
-	if (out != stdout || !stdout_is_console || !outfile.empty() || !stdin_is_interactive) {
+	if (out != std_out || !stdout_is_console || !outfile.empty() || !stdin_is_interactive) {
 		// if we have an outfile specified, or we are in non-interactive/batch mode, don't use the pager
 		return false;
 	}
@@ -1671,7 +1708,7 @@ void ShellState::ResetOutput() {
 #endif /* !defined(SQLITE_NOHAVE_SYSTEM) */
 	}
 	outfile = string();
-	out = stdout;
+	out = std_out;
 	stdout_is_console = true;
 }
 
@@ -2057,6 +2094,10 @@ ExecuteSQLSingleValueResult ShellState::ExecuteSQLSingleValue(const string &sql,
 }
 
 bool ShellState::OpenDatabase(const vector<string> &args) {
+	if (embedded) {
+		PrintF(PrintOutput::STDERR, ".open cannot be used in an embedded shell: it runs on the host's database\n");
+		return false;
+	}
 	if (safe_mode) {
 		PrintF(PrintOutput::STDERR, ".open cannot be used in -safe mode\n");
 		return false;
@@ -2230,13 +2271,13 @@ bool ShellState::SetOutputFile(const vector<string> &args, OutputCommand output_
 	if (zFile[0] == '|') {
 #ifdef SQLITE_OMIT_POPEN
 		PrintF(PrintOutput::STDERR, "Error: pipes are not supported in this OS\n");
-		out = stdout;
+		out = std_out;
 		return false;
 #else
 		out = popen(zFile.c_str() + 1, "w");
 		if (out == nullptr) {
 			PrintF(PrintOutput::STDERR, "Error: cannot open pipe \"%s\"\n", zFile.c_str() + 1);
-			out = stdout;
+			out = std_out;
 			return false;
 		} else {
 			if (bBOM) {
@@ -2251,7 +2292,7 @@ bool ShellState::SetOutputFile(const vector<string> &args, OutputCommand output_
 			if (zFile != "off") {
 				PrintF(PrintOutput::STDERR, "Error: cannot write to \"%s\"\n", zFile.c_str());
 			}
-			out = stdout;
+			out = std_out;
 			return false;
 		} else {
 			if (bBOM) {
@@ -2867,6 +2908,7 @@ static string ParseMetaCommandArgument(const string &zLine, idx_t &pos) {
 }
 
 int ShellState::DoMetaCommand(const string &zLine) {
+	ExecutingGuard guard(executing);
 	int rc = 0;
 	vector<string> args;
 	// skip initial dot
@@ -3091,13 +3133,13 @@ int ShellState::ProcessInput(InputMode mode) {
 				// First Ctrl-D while CONNECT-ed: implicit DISCONNECT instead of exiting. A second
 				// Ctrl-D (now unbound) will exit normally. Shells launched with `-connect` skip this
 				// and exit right away - disconnecting would leave a local shell that was never asked for.
-				printf("\n");
+				fprintf(std_out, "\n");
 				conn->Query("DISCONNECT");
 				nSql = 0;
 				continue;
 			}
 			if (!in && stdin_is_interactive) {
-				printf("\n");
+				fprintf(std_out, "\n");
 			}
 			break;
 		}
@@ -3137,13 +3179,13 @@ int ShellState::ProcessInput(InputMode mode) {
 		lineno++;
 		if (nSql == 0 && _all_whitespace(zLine)) {
 			if (ShellHasFlag(ShellFlags::SHFLG_Echo)) {
-				printf("%s\n", zLine);
+				fprintf(std_out, "%s\n", zLine);
 			}
 			continue;
 		}
 		if ((zLine[0] == '.' || zLine[0] == '#') && nSql == 0) {
 			if (ShellHasFlag(ShellFlags::SHFLG_Echo)) {
-				printf("%s\n", zLine);
+				fprintf(std_out, "%s\n", zLine);
 			}
 			if (zLine[0] == '.') {
 				if (mode == InputMode::STANDARD && *zLine && *zLine != '\3') {
@@ -3161,7 +3203,7 @@ int ShellState::ProcessInput(InputMode mode) {
 		if (zLine[0] == '!' && nSql == 0) {
 			// "!CMD ARGS..." runs CMD in the system shell
 			if (ShellHasFlag(ShellFlags::SHFLG_Echo)) {
-				printf("%s\n", zLine);
+				fprintf(std_out, "%s\n", zLine);
 			}
 			if (mode == InputMode::STANDARD) {
 				ShellAddHistory(zLine);
@@ -3204,7 +3246,7 @@ int ShellState::ProcessInput(InputMode mode) {
 			}
 		} else if (nSql && _all_whitespace(zSql)) {
 			if (ShellHasFlag(ShellFlags::SHFLG_Echo)) {
-				printf("%s\n", zSql);
+				fprintf(std_out, "%s\n", zSql);
 			}
 			nSql = 0;
 		}
@@ -3788,6 +3830,111 @@ static bool IsStdStreamAConsole(int std_fd) {
 #endif
 }
 
+//! Prints the banner, loads the history and runs the interactive line editor until the shell is quit
+static int RunInteractive(ShellState &data) {
+	int rc = 0;
+	string zHome;
+	const char *zHistory;
+	ShellHighlight highlight(data);
+
+	auto startup_version =
+	    StringUtil::Format("DuckDB %s (%s", duckdb::DuckDB::LibraryVersion(), duckdb::DuckDB::ReleaseCodename());
+	if (StringUtil::Contains(duckdb::DuckDB::ReleaseCodename(), "Development")) {
+		startup_version += ", ";
+		startup_version += duckdb::DuckDB::SourceID();
+	}
+	startup_version += ")\n";
+	if (data.startup_text != StartupText::NONE) {
+		highlight.PrintText(startup_version, PrintOutput::STDOUT, HighlightElementType::STARTUP_VERSION);
+	}
+	if (data.startup_text == StartupText::ALL) {
+		highlight.PrintText("Enter \".help\" for usage hints.\n", PrintOutput::STDOUT,
+		                    HighlightElementType::STARTUP_TEXT);
+	}
+	zHistory = getenv("DUCKDB_HISTORY");
+	if (!zHistory) {
+		zHome = duckdb::FileSystem::GetLocal(*data.db->instance).GetHomeDirectory() + "/.duckdb_history";
+		zHistory = zHome.c_str();
+	}
+	if (zHistory) {
+		data.ShellLoadHistory(zHistory);
+	}
+#ifdef HAVE_LINENOISE
+	if (data.rl_version == ReadLineVersion::LINENOISE) {
+		linenoiseSetCompletionCallback(linenoise_completion);
+		linenoiseSetFormatCallback(linenoise_format);
+	}
+#endif
+	ShellHistory history(data, zHistory);
+	data.in = 0;
+	// the line editor needs the colors up front
+	data.DetectDarkLightMode();
+	rc = data.ProcessInput(InputMode::STANDARD);
+	return rc;
+}
+
+bool ShellState::SetupEmbedded(duckdb::DatabaseInstance &database, optional_ptr<duckdb::Connection> connection,
+                               int in_fd, int out_fd, string &error) {
+#if defined(_WIN32) || defined(WIN32)
+	error = "an embedded shell is not supported on Windows yet";
+	return false;
+#else
+	auto stream_fd = dup(out_fd);
+	if (stream_fd < 0) {
+		error = "cannot duplicate the output file descriptor";
+		return false;
+	}
+	embedded_stream = fdopen(stream_fd, "w");
+	if (!embedded_stream) {
+		close(stream_fd);
+		error = "cannot open the output file descriptor";
+		return false;
+	}
+	embedded = true;
+	// the terminal's output and errors share one stream, so they stay in order
+	std_out = embedded_stream;
+	std_err = embedded_stream;
+	out = embedded_stream;
+	duckdb::Terminal::SetFileDescriptors(in_fd, out_fd);
+	stdin_is_interactive = true;
+	stdout_is_console = true;
+	stderr_is_console = true;
+	// no pager (it would write to the process's output), no agent detection (the environment is the host's)
+	pager_mode = PagerMode::PAGER_OFF;
+	agent_mode = OptionType::OFF;
+	db = make_uniq<duckdb::DuckDB>(database);
+	if (connection) {
+		conn = ShellConnection(connection.get(), ShellConnectionDeleter {false});
+	} else {
+		conn = ShellConnection(new duckdb::Connection(*db));
+	}
+	return true;
+#endif
+}
+
+int ShellState::RunEmbedded() {
+	int rc = 0;
+	try {
+		Initialize();
+		DetectAgentMode();
+		SetupConnection();
+		if (run_init && !ProcessDuckDBRC(initFile.empty() ? nullptr : initFile.c_str())) {
+			PrintDatabaseError("Encountered errors while executing init file \"" + duckdb_rc_path + "\".");
+		}
+		// statements that failed during the session are not a reason to report failure when it is quit
+		RunInteractive(*this);
+	} catch (const ShellExitException &ex) {
+		rc = ex.exit_code;
+	} catch (std::exception &ex) {
+		rc = 1;
+		PrintDatabaseError(ErrorData(ex));
+	}
+	fflush(out);
+	duckdb::Terminal::DisableRawMode();
+	duckdb::Terminal::ResetFileDescriptors();
+	return rc;
+}
+
 int RunShell(int argc, const char **argv) {
 	int rc = 0;
 	vector<string> extra_commands;
@@ -3973,43 +4120,7 @@ int RunShell(int argc, const char **argv) {
 		/* Run commands received from standard input
 		 */
 		if (data.stdin_is_interactive) {
-			string zHome;
-			const char *zHistory;
-			ShellHighlight highlight(data);
-
-			auto startup_version = StringUtil::Format("DuckDB %s (%s", duckdb::DuckDB::LibraryVersion(),
-			                                          duckdb::DuckDB::ReleaseCodename());
-			if (StringUtil::Contains(duckdb::DuckDB::ReleaseCodename(), "Development")) {
-				startup_version += ", ";
-				startup_version += duckdb::DuckDB::SourceID();
-			}
-			startup_version += ")\n";
-			if (data.startup_text != StartupText::NONE) {
-				highlight.PrintText(startup_version, PrintOutput::STDOUT, HighlightElementType::STARTUP_VERSION);
-			}
-			if (data.startup_text == StartupText::ALL) {
-				highlight.PrintText("Enter \".help\" for usage hints.\n", PrintOutput::STDOUT,
-				                    HighlightElementType::STARTUP_TEXT);
-			}
-			zHistory = getenv("DUCKDB_HISTORY");
-			if (!zHistory) {
-				zHome = duckdb::FileSystem::GetLocal(*data.db->instance).GetHomeDirectory() + "/.duckdb_history";
-				zHistory = zHome.c_str();
-			}
-			if (zHistory) {
-				data.ShellLoadHistory(zHistory);
-			}
-#ifdef HAVE_LINENOISE
-			if (data.rl_version == ReadLineVersion::LINENOISE) {
-				linenoiseSetCompletionCallback(linenoise_completion);
-				linenoiseSetFormatCallback(linenoise_format);
-			}
-#endif
-			ShellHistory history(data, zHistory);
-			data.in = 0;
-			// the line editor needs the colors up front
-			data.DetectDarkLightMode();
-			rc = data.ProcessInput(InputMode::STANDARD);
+			rc = RunInteractive(data);
 		} else {
 			data.in = stdin;
 			rc = data.ProcessInput(InputMode::STANDARD);
