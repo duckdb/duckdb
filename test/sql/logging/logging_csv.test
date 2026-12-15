@@ -33,7 +33,7 @@ SELECT
 	path: parse_filename(parse_duckdb_log_message('FileSystem', message)['path']),
 	op: parse_duckdb_log_message('FileSystem', message)['op'],
 FROM "{TEMP_DIR}/logging_csv_log.csv"
-WHERE replace(parse_duckdb_log_message('FileSystem', message)['path'], '\', '/') = replace('{DATA_DIR}/csv/big_number.csv', '\', '/');
+WHERE parse_filename(parse_duckdb_log_message('FileSystem', message)['path']) = 'big_number.csv';
 ----
 CONNECTION	big_number.csv	OPEN
 CONNECTION	big_number.csv	READ
@@ -66,7 +66,7 @@ SELECT
 	path: parse_filename(parse_duckdb_log_message('FileSystem', message)['path']),
 	op: parse_duckdb_log_message('FileSystem', message)['op'],
 FROM "{TEMP_DIR}/logging_csv_logs_normalized/duckdb_log_entries.csv"
-WHERE replace(parse_duckdb_log_message('FileSystem', message)['path'], '\', '/') = replace('{DATA_DIR}/csv/big_number.csv', '\', '/');
+WHERE parse_filename(parse_duckdb_log_message('FileSystem', message)['path']) = 'big_number.csv';
 ----
 1	big_number.csv	OPEN
 1	big_number.csv	READ
