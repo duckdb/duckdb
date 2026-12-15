@@ -258,18 +258,29 @@ statement ok
 INSERT INTO e SELECT i // 10, i % 10 FROM range(10000) r(i);
 
 statement ok
-CREATE INDEX e_idx ON e ((a + 1), b);
+CREATE INDEX e_idx ON e ((least(a, 500)), b);
 
 query II
-EXPLAIN ANALYZE SELECT a, b FROM e WHERE a + 1 IN (6, 8) AND b > 8;
+EXPLAIN ANALYZE SELECT a, b FROM e WHERE least(a, 500) IN (6, 8) AND b > 8;
 ----
 analyzed_plan	<REGEX>:.*Type: Index Scan.*
 
 query II
-SELECT a, b FROM e WHERE a + 1 IN (6, 8) AND b > 8 ORDER BY a, b;
+SELECT a, b FROM e WHERE least(a, 500) IN (6, 8) AND b > 8 ORDER BY a, b;
 ----
-5	9
-7	9
+6	9
+8	9
+
+query II
+EXPLAIN ANALYZE SELECT a, b FROM e WHERE least(a, 500) > 10 AND least(a, 500) >= 498 AND least(a, 500) < 500 AND b = 3;
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query II
+SELECT a, b FROM e WHERE least(a, 500) > 10 AND least(a, 500) >= 498 AND least(a, 500) < 500 AND b = 3 ORDER BY a;
+----
+498	3
+499	3
 
 statement ok
 DROP INDEX e_idx;
@@ -460,12 +471,12 @@ SELECT b FROM m WHERE a = 1 AND b IN (1, 2, 4, 8) ORDER BY b;
 # When an IN list exceeds index_scan_max_count, fall back to a range predicate on the same column.
 
 query II
-EXPLAIN ANALYZE SELECT a, b FROM m WHERE a IN (1, 2, 3, 4) AND a BETWEEN 1 AND 4 AND b = 1;
+EXPLAIN ANALYZE SELECT a, b FROM m WHERE a IN (1, 2, 4, 8) AND a BETWEEN 1 AND 8 AND b = 1;
 ----
 analyzed_plan	<REGEX>:.*Type: Index Scan.*
 
 query II
-SELECT a, b FROM m WHERE a IN (1, 2, 3, 4) AND a BETWEEN 1 AND 4 AND b = 1 ORDER BY a;
+SELECT a, b FROM m WHERE a IN (1, 2, 4, 8) AND a BETWEEN 1 AND 8 AND b = 1 ORDER BY a;
 ----
 1	1
 2	1

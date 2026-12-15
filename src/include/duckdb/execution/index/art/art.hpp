@@ -108,7 +108,7 @@ public:
 	unique_ptr<ARTScanData> TryInitializeScan(const vector<IndexScanKey> &scan_keys, idx_t max_count) const;
 	//! Scans the ART and appends matching row IDs to the output collection.
 	//! Returns true on completion, or false if the capacity of the collection is exceeded.
-	bool Scan(ARTScanData &scan_data, RowIdVectorOutput &row_ids) const DUCKDB_EXCLUDES(lock);
+	bool Scan(const ARTScanData &scan_data, RowIdVectorOutput &row_ids) const DUCKDB_EXCLUDES(lock);
 
 	//! Simple merge: scan source ART and delete each (key, rowid) from this ART.
 	// FIXME: replace with structural tree delete merge.
@@ -224,7 +224,7 @@ private:
 	//! Returns how many allocators are used based on the target serialization format.
 	static uint8_t GetAllocatorCount(ARTSerializationFormat format);
 
-	ARTSearchResult ScanInternal(ARTScanData &scan_state, RowIdVectorOutput &row_ids) const;
+	ARTSearchResult ScanInternal(const ARTScanData &scan_state, RowIdVectorOutput &row_ids) const;
 	ARTSearchResult ScanPrefix(ARTPrefixScanState &scan, RowIdVectorOutput &row_ids) const;
 	ARTSearchResult ScanPrefixRecursive(ARTPrefixScanState &scan, idx_t col_idx, RowIdVectorOutput &row_ids) const;
 	ARTSearchResult SearchEqual(const ARTKey &key, RowIdVectorOutput &row_ids) const;

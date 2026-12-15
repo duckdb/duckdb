@@ -300,7 +300,6 @@ static ColumnPredicateKind ExtractColumnPredicate(const vector<IndexScanKey> &sc
 	bool has_in_values = false;
 	value_set_t in_values;
 	vector<ComparisonCondition> comparisons;
-	vector<ComparisonCondition> range_comparisons;
 	for (const auto &scan_key : scan_keys) {
 		if (scan_key.key_index != col_idx || scan_key.arguments.size() != 1) {
 			continue;
@@ -347,8 +346,24 @@ static ColumnPredicateKind ExtractColumnPredicate(const vector<IndexScanKey> &sc
 			has_in_values = true;
 		}
 		comparisons.push_back({comparison_type, value});
-		if (!scan_key.optional && strategy != ARTStrategy::NOT_EQUAL) {
-			range_comparisons.push_back({comparison_type, value});
+		if (scan_key.optional) {
+			continue;
+		}
+		if (IsLowerBound(comparison_type)) {
+			const auto inclusive = comparison_type == ExpressionType::COMPARE_GREATERTHANOREQUALTO;
+			if (range.lower.IsNull() || ValueOperations::GreaterThan(value, range.lower) ||
+			    (!inclusive && range.lower_inclusive && ValueOperations::Equals(value, range.lower))) {
+				range.lower = value;
+				range.lower_inclusive = inclusive;
+			}
+		} else if (comparison_type == ExpressionType::COMPARE_LESSTHAN ||
+		           comparison_type == ExpressionType::COMPARE_LESSTHANOREQUALTO) {
+			const auto inclusive = comparison_type == ExpressionType::COMPARE_LESSTHANOREQUALTO;
+			if (range.upper.IsNull() || ValueOperations::LessThan(value, range.upper) ||
+			    (!inclusive && range.upper_inclusive && ValueOperations::Equals(value, range.upper))) {
+				range.upper = value;
+				range.upper_inclusive = inclusive;
+			}
 		}
 	}
 	if (has_in_values) {
@@ -367,26 +382,6 @@ static ColumnPredicateKind ExtractColumnPredicate(const vector<IndexScanKey> &sc
 			return ColumnPredicateKind::VALUES;
 		}
 		values.clear();
-	}
-	for (const auto &comp : range_comparisons) {
-		const auto is_lower = IsLowerBound(comp.type);
-		const auto is_upper =
-		    comp.type == ExpressionType::COMPARE_LESSTHAN || comp.type == ExpressionType::COMPARE_LESSTHANOREQUALTO;
-		if (is_lower) {
-			const auto inclusive = comp.type == ExpressionType::COMPARE_GREATERTHANOREQUALTO;
-			if (range.lower.IsNull() || ValueOperations::GreaterThan(comp.constant, range.lower) ||
-			    (!inclusive && range.lower_inclusive && ValueOperations::Equals(comp.constant, range.lower))) {
-				range.lower = comp.constant;
-				range.lower_inclusive = inclusive;
-			}
-		} else if (is_upper) {
-			const auto inclusive = comp.type == ExpressionType::COMPARE_LESSTHANOREQUALTO;
-			if (range.upper.IsNull() || ValueOperations::LessThan(comp.constant, range.upper) ||
-			    (!inclusive && range.upper_inclusive && ValueOperations::Equals(comp.constant, range.upper))) {
-				range.upper = comp.constant;
-				range.upper_inclusive = inclusive;
-			}
-		}
 	}
 	return range.HasBounds() ? ColumnPredicateKind::RANGE : ColumnPredicateKind::NONE;
 }
@@ -1033,11 +1028,11 @@ ARTSearchResult ART::ScanPrefixRecursive(ARTPrefixScanState &scan, const idx_t c
 	return ARTSearchResult::COMPLETED;
 }
 
-bool ART::Scan(ARTScanData &scan_data, RowIdVectorOutput &row_ids) const {
+bool ART::Scan(const ARTScanData &scan_data, RowIdVectorOutput &row_ids) const {
 	return ScanInternal(scan_data, row_ids) != ARTSearchResult::CAPACITY_EXCEEDED;
 }
 
-ARTSearchResult ART::ScanInternal(ARTScanData &scan_state, RowIdVectorOutput &row_ids) const {
+ARTSearchResult ART::ScanInternal(const ARTScanData &scan_state, RowIdVectorOutput &row_ids) const {
 	row_ids.SetMayHaveDuplicates(false);
 	const auto &range = scan_state.trailing_range;
 	bool is_single_prefix = true;
