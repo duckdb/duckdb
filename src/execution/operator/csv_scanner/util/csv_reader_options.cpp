@@ -821,12 +821,6 @@ void CSVReaderOptions::ParseOption(ClientContext &context, const Identifier &key
 		}
 	} else if (key == "all_varchar") {
 		all_varchar = GetBooleanValue(key, val);
-	} else if (key == "files_to_sniff") {
-		files_to_sniff = ParseInteger(val, key);
-		if (files_to_sniff < 1 && files_to_sniff != -1) {
-			throw BinderException(
-			    "Unsupported parameter for files_to_sniff: value must be -1 for all files or higher than one.");
-		}
 	} else if (key == "normalize_names") {
 		normalize_names = GetBooleanValue(key, val);
 	} else {
