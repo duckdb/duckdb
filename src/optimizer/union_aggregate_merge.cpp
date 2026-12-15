@@ -1,6 +1,7 @@
 #include "duckdb/optimizer/union_aggregate_merge.hpp"
 
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
+#include "duckdb/common/in_clause.hpp"
 #include "duckdb/common/unordered_map.hpp"
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/common/value_operations/value_operations.hpp"
@@ -91,8 +92,16 @@ class UnionAggregateMerge {
 	//! The cost of a row for the merged aggregate, relative to its cost for the aggregate of a branch and to the
 	//! cost of a row for a scan
 	static constexpr double MERGED_AGGREGATE_COST = 2;
-	//! The cost of comparing a row of the varying scan with a constant, relative to the cost of reading it
-	static constexpr double COMPARISON_COST = 0.25;
+	//! What comparing a row of the merged scan with the constants of n branches costs more than comparing it with the
+	//! constants of one branch, relative to the cost of a row of the scan of a branch (measured at one thread over
+	//! 20 million unclustered rows). The scan checks an IN list of up to four constants for every row
+	//! (ExpressionFilter::IsSmallNativeInFilter): 0.6 per constant. A longer list only prunes row groups and is
+	//! checked by a filter above the scan: 0.25 per constant and 0.25 besides. An OR of the conjunctions of several
+	//! columns is checked for every row: 1.15 per conjunction, as its first comparison decides most of them
+	static constexpr double SMALL_IN_LIST_COST = 0.6;
+	static constexpr double IN_LIST_COST = 0.25;
+	static constexpr double IN_LIST_BASE_COST = 0.25;
+	static constexpr double CONJUNCTION_COST = 1.15;
 	//! Constants of the select list are joined to the groups if the aggregate is estimated to return at most one
 	//! row for this many rows of its input
 	static constexpr double MIN_GROUP_REDUCTION = 16;
@@ -971,11 +980,13 @@ private:
 	//! the branch does not select (JoinedScanShares). The merged scan, on the other hand, compares every row that
 	//! it reads with the constants of every branch (an IN list or an OR of their conjunctions), where a branch
 	//! compares it with its own constants only, unless the constants of one column are consecutive integers, which
-	//! the scan checks as a range. The rows that reach the aggregates are the same in both plans, but the merged
-	//! aggregate has more groups and columns to group by, and where the branches have no groups it is a hash
-	//! aggregate instead of a simple one, so a row is taken to cost it twice as much. Where the rows of the varying
-	//! table are clustered by the compared column, and the branches read disjoint parts of it, or where a join below
-	//! the aggregate returns many more rows than the scans read, there is nothing to gain.
+	//! the scan checks as a range. An IN list of a few constants costs more per constant than a long one, and an OR
+	//! costs about as much per conjunction as the scan of a branch costs per row, so branches that differ in several
+	//! columns only pay where they save other scans. The rows that reach the aggregates are the same in both plans,
+	//! but the merged aggregate has more groups and columns to group by, and where the branches have no groups it is
+	//! a hash aggregate instead of a simple one, so a row is taken to cost it twice as much. Where the rows of the
+	//! varying table are clustered by the compared column, and the branches read disjoint parts of it, or where a
+	//! join below the aggregate returns many more rows than the scans read, there is nothing to gain.
 	//!
 	//! The branches also run next to each other, where the merged plan is one pipeline. That is the same as long as
 	//! one scan has work for all threads, but the branches over a small table that few threads can share use more
@@ -1022,19 +1033,22 @@ private:
 		const auto threads = double(TaskScheduler::GetScheduler(context).NumberOfThreads());
 		const auto branch_threads = MinValue(threads, MaxValue(other.branch_tasks, branch_count * merged_tasks));
 		const auto merged_threads = MinValue(threads, MaxValue(other.merged_tasks, merged_tasks));
-		// the comparisons with constants that the merged scan makes per row more than a branch: one per branch and
-		// compared column, but none where the constants of a single column make a range (FilterCombiner::IsDenseRange)
-		auto extra_comparisons = (branch_count - 1) * double(key_columns.size());
-		if (key_columns.size() == 1) {
-			vector<Value> keys;
+		// what the merged scan compares a row with more than a branch: the IN list of the constants of one column,
+		// unless they make a range (FilterCombiner::IsDenseRange), or the OR of the conjunctions of several columns
+		double merged_row_cost = 1;
+		if (key_columns.size() > 1) {
+			merged_row_cost += CONJUNCTION_COST * branch_count;
+		} else {
+			vector<Value> keys_of_branches;
 			for (auto &branch : merged) {
-				keys.push_back(branch.get().keys[0]);
+				keys_of_branches.push_back(branch.get().keys[0]);
 			}
-			if (FilterCombiner::IsDenseRange(keys)) {
-				extra_comparisons = 0;
+			if (!FilterCombiner::IsDenseRange(keys_of_branches)) {
+				merged_row_cost += merged.size() + 1 < IN_CLAUSE_REWRITE_THRESHOLD
+				                       ? SMALL_IN_LIST_COST * branch_count
+				                       : IN_LIST_BASE_COST + IN_LIST_COST * branch_count;
 			}
 		}
-		const auto merged_row_cost = 1 + COMPARISON_COST * extra_comparisons;
 		//! Whether the merged plan is ahead if this many rows reach the aggregates of all branches together
 		const auto is_ahead = [&](double input_rows) {
 			const auto branch_work = other.branch_rows + branch_rows + input_rows;
