@@ -330,8 +330,10 @@ public:
 
 	//! Get temporary file size
 	idx_t GetTotalUsedSpaceInBytes() const;
-	//! Register temporary file size growth
+	//! Register temporary file size growth, throws if it exceeds the maximum swap space
 	void IncreaseSizeOnDisk(idx_t amount);
+	//! Register temporary file size growth, returns false if it exceeds the maximum swap space
+	bool TryIncreaseSizeOnDisk(idx_t amount);
 	//! Register temporary file size decrease
 	void DecreaseSizeOnDisk(idx_t amount);
 

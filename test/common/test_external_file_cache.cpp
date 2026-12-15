@@ -1882,4 +1882,120 @@ TEST_CASE("Request sizing can make every read cover exactly the requested bytes"
 	REQUIRE(recording_fs->TakeReads() == vector<FileRange> {{BLOCK_SIZE + 10, 100}});
 }
 
+//===----------------------------------------------------------------------===//
+// external_file_cache_spill with a full temporary directory
+//===----------------------------------------------------------------------===//
+
+namespace {
+
+constexpr idx_t SPILL_FILE_SIZE = 4ULL * 1024 * 1024;
+constexpr idx_t SPILL_FILE_COUNT = 8;
+constexpr idx_t SPILL_TEMP_LIMIT = 16ULL * 1024 * 1024;
+
+//! A database that spills the cache blocks of remote files, with less memory and temporary space than the files need
+struct SpillingCacheInstance {
+	explicit SpillingCacheInstance(const string &name, idx_t temp_limit)
+	    : db(nullptr), con(db), bound_fs(fs, db.instance->GetContext()), cfs(bound_fs, *db.instance) {
+		const auto temp_directory = TestCreatePath(name);
+		TestDeleteDirectory(temp_directory);
+		Run("SET temp_directory='" + temp_directory + "'");
+		Run("SET threads=1");
+		Run("SET memory_limit='16MB'");
+		Run(StringUtil::Format("SET max_temp_directory_size='%llu B'", temp_limit));
+		Run("SET external_file_cache_spill=true");
+		for (idx_t file_idx = 0; file_idx < SPILL_FILE_COUNT; file_idx++) {
+			contents.push_back(string(SPILL_FILE_SIZE, static_cast<char>('a' + file_idx)));
+			files.push_back(make_uniq<EFCTestFileGuard>(name + "_" + to_string(file_idx) + ".bin", contents.back()));
+		}
+	}
+
+	void Run(const string &query) {
+		REQUIRE(!con.Query(query)->HasError());
+	}
+
+	string Read(idx_t file_idx) {
+		auto handle = cfs.OpenFile(db.instance->GetContext(),
+		                           MakeTestOpenFileInfo(CACHING_TEST_REMOTE_PREFIX + files[file_idx]->GetPath()),
+		                           FileFlags::FILE_FLAGS_READ);
+		return ReadFull(*handle, SPILL_FILE_SIZE);
+	}
+
+	//! Reads every file, which evicts the blocks of the files read before
+	void ReadAll() {
+		for (idx_t file_idx = 0; file_idx < SPILL_FILE_COUNT; file_idx++) {
+			REQUIRE(Read(file_idx) == contents[file_idx]);
+		}
+	}
+
+	idx_t SpilledBlockCount() {
+		idx_t result = 0;
+		for (auto &info : db.instance->GetExternalFileCache().GetCachedFileInformation()) {
+			result += info.spilled;
+		}
+		return result;
+	}
+
+	idx_t UsedTemporarySpace() {
+		return BufferManager::GetBufferManager(*db.instance).GetUsedSwap();
+	}
+
+	DuckDB db;
+	Connection con;
+	EFCTrackingFileSystem fs;
+	BoundFileSystem bound_fs;
+	CachingFileSystem cfs;
+	vector<string> contents;
+	vector<unique_ptr<EFCTestFileGuard>> files;
+};
+
+} // namespace
+
+TEST_CASE("Spilled cache blocks are dropped when the temporary directory is full", "[external_file_cache]") {
+	SpillingCacheInstance instance("efc_spill_full", SPILL_TEMP_LIMIT);
+	// the files need twice the memory limit, and more temporary space than there is
+	instance.ReadAll();
+	REQUIRE(instance.SpilledBlockCount() > 0);
+	REQUIRE(instance.UsedTemporarySpace() > SPILL_TEMP_LIMIT / 2);
+	REQUIRE(instance.UsedTemporarySpace() <= SPILL_TEMP_LIMIT);
+	instance.fs.TakeReads();
+
+	// the blocks that were spilled first made room for the later ones, and are read from the file again
+	REQUIRE(instance.Read(0) == instance.contents[0]);
+	REQUIRE(instance.fs.TakeReads().size() == 2);
+	// reading everything again keeps working
+	instance.ReadAll();
+	REQUIRE(instance.UsedTemporarySpace() <= SPILL_TEMP_LIMIT);
+}
+
+TEST_CASE("Cache blocks are dropped instead of spilled without room in the temporary directory",
+          "[external_file_cache]") {
+	SpillingCacheInstance instance("efc_spill_no_room", 0);
+	instance.ReadAll();
+	instance.ReadAll();
+	REQUIRE(instance.SpilledBlockCount() == 0);
+	REQUIRE(instance.UsedTemporarySpace() == 0);
+}
+
+TEST_CASE("Spilled cache blocks make room for data that has to be in the temporary directory",
+          "[external_file_cache]") {
+	SpillingCacheInstance instance("efc_spill_yield", SPILL_TEMP_LIMIT);
+	instance.ReadAll();
+	REQUIRE(instance.UsedTemporarySpace() > SPILL_TEMP_LIMIT / 2);
+
+	// a table that does not fit in memory needs most of the temporary directory
+	instance.Run("CREATE TABLE big AS SELECT i, hash(i) AS h FROM range(1500000) t(i)");
+	auto result = instance.con.Query("SELECT count(*), sum(i)::BIGINT FROM big");
+	REQUIRE(CHECK_COLUMN(result, 0, {1500000}));
+	REQUIRE(CHECK_COLUMN(result, 1, {Value::BIGINT(1124999250000)}));
+	REQUIRE(instance.UsedTemporarySpace() <= SPILL_TEMP_LIMIT);
+
+	// the cached files are still readable, from the cache or from the file
+	instance.ReadAll();
+
+	// data that has to be in the temporary directory still fails when it does not fit there by itself
+	auto failed = instance.con.Query("CREATE TABLE bigger AS SELECT i, hash(i) AS h FROM range(15000000) t(i)");
+	REQUIRE(failed->HasError());
+	REQUIRE(StringUtil::Contains(failed->GetError(), "failed to offload data block"));
+}
+
 } // namespace duckdb

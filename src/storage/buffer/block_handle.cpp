@@ -134,6 +134,11 @@ unique_ptr<FileBuffer> BlockMemory::UnloadAndTakeBlock(BlockLock &l, Context &co
 		// This is a temporary block that cannot be destroyed upon evict/unpin.
 		// Thus, we write to it to a temporary file.
 		buffer_manager.WriteTemporaryBuffer(context, GetMemoryTag(), BlockId(), *GetBuffer());
+	} else if (BlockId() >= MAXIMUM_BLOCK && CanDropTemporaryFile()) {
+		// The data can be obtained again, so without room in the temporary directory the buffer is destroyed.
+		if (!buffer_manager.TryWriteTemporaryBuffer(context, *this)) {
+			destroy_buffer_upon = DestroyBufferUpon::EVICTION;
+		}
 	}
 	memory_charge.Resize(0);
 	SetState(BlockState::BLOCK_UNLOADED);

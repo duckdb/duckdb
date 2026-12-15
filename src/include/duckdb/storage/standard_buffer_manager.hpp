@@ -144,6 +144,7 @@ protected:
 
 	//! Write a temporary buffer to disk
 	void WriteTemporaryBuffer(Context &context, MemoryTag tag, block_id_t block_id, FileBuffer &buffer) final;
+	bool TryWriteTemporaryBuffer(Context &context, BlockMemory &memory) final;
 	//! Read a temporary buffer from disk
 	unique_ptr<FileBuffer> ReadTemporaryBuffer(Context &context, MemoryTag tag, BlockHandle &block,
 	                                           unique_ptr<FileBuffer> buffer = nullptr) final;
@@ -153,6 +154,15 @@ protected:
 	void DeleteTemporaryFile(BlockMemory &memory) final;
 
 	void RequireTemporaryDirectory();
+
+	//! Write a temporary buffer to disk. When the temporary directory is full, spilled blocks that can drop their
+	//! temporary file make room. If that is not enough, a required write throws and any other write returns false.
+	bool WriteTemporaryBufferInternal(Context &context, MemoryTag tag, block_id_t block_id, FileBuffer &buffer,
+	                                  bool required);
+	//! Drop the temporary file of the oldest spilled block that can drop it. Returns false if there is none.
+	bool DropTemporaryFile();
+	//! Forget a block that no longer has a temporary file to drop
+	void UnregisterDroppableBlock(BlockMemory &memory);
 
 	void AddToEvictionQueue(shared_ptr<BlockHandle> &handle) final;
 
@@ -206,6 +216,9 @@ protected:
 	BufferAllocator buffer_allocator;
 	//! Block manager for temp data
 	unique_ptr<BlockManager> temp_block_manager;
+	//! Spilled blocks that can drop their temporary file, by block id (oldest first)
+	map<block_id_t, weak_ptr<BlockMemory>> droppable_blocks;
+	mutex droppable_blocks_lock;
 	//! Temporary evicted memory data per tag
 	atomic<CheckedInteger<idx_t, InternalException>> evicted_data_per_tag[MEMORY_TAG_COUNT];
 };

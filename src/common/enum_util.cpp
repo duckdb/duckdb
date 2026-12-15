@@ -2178,12 +2178,13 @@ namespace {
 template <>
 struct EnumStringInfo<DestroyBufferUpon> {
 	static constexpr const char *NAME = "DestroyBufferUpon";
-	static constexpr uint32_t COUNT = 3;
+	static constexpr uint32_t COUNT = 4;
 	static const StringUtil::EnumStringLiteral *Values() {
 	static constexpr StringUtil::EnumStringLiteral values[] {
 		{ static_cast<uint32_t>(DestroyBufferUpon::BLOCK), "BLOCK" },
 		{ static_cast<uint32_t>(DestroyBufferUpon::EVICTION), "EVICTION" },
-		{ static_cast<uint32_t>(DestroyBufferUpon::UNPIN), "UNPIN" }
+		{ static_cast<uint32_t>(DestroyBufferUpon::UNPIN), "UNPIN" },
+		{ static_cast<uint32_t>(DestroyBufferUpon::SPILL_FAILURE), "SPILL_FAILURE" }
 	};
 	return values;
 	}

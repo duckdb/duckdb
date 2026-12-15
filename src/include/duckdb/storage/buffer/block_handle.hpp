@@ -55,6 +55,10 @@ public:
 	BlockLock GetLock() {
 		return BlockLock(lock);
 	}
+	//! Locks the memory block if it is not locked by another thread.
+	BlockLock TryGetLock() {
+		return BlockLock(lock, std::try_to_lock);
+	}
 	//! Verification-only: ensure that the lock matches this memory's lock.
 	void VerifyMutex(BlockLock &l) const {
 		D_ASSERT(l.owns_lock());
@@ -176,7 +180,12 @@ public:
 	//! upon eviction/unpin - including replaced persistent handles whose disk block may be
 	//! rewritten in place and must not be read through them again.
 	bool CanReload() const {
-		return destroy_buffer_upon == DestroyBufferUpon::BLOCK;
+		return destroy_buffer_upon == DestroyBufferUpon::BLOCK || CanDropTemporaryFile();
+	}
+	//! Returns true, if the buffer is written to a temporary file upon eviction, but can be destroyed instead
+	//! when the temporary directory has no room for it.
+	bool CanDropTemporaryFile() const {
+		return destroy_buffer_upon == DestroyBufferUpon::SPILL_FAILURE;
 	}
 	//! Returns the memory usage.
 	idx_t GetMemoryUsage() const {

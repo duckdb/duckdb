@@ -552,18 +552,86 @@ bool StandardBufferManager::EncryptTemporaryFiles() {
 
 void StandardBufferManager::WriteTemporaryBuffer(Context &context, MemoryTag tag, block_id_t block_id,
                                                  FileBuffer &buffer) {
+	WriteTemporaryBufferInternal(context, tag, block_id, buffer, true);
+}
+
+bool StandardBufferManager::TryWriteTemporaryBuffer(Context &context, BlockMemory &memory) {
+	if (!HasTemporaryDirectory() ||
+	    !WriteTemporaryBufferInternal(context, memory.GetMemoryTag(), memory.BlockId(), *memory.GetBuffer(), false)) {
+		return false;
+	}
+	lock_guard<mutex> guard(droppable_blocks_lock);
+	droppable_blocks[memory.BlockId()] = memory.shared_from_this();
+	return true;
+}
+
+void StandardBufferManager::UnregisterDroppableBlock(BlockMemory &memory) {
+	if (!memory.CanDropTemporaryFile()) {
+		return;
+	}
+	lock_guard<mutex> guard(droppable_blocks_lock);
+	droppable_blocks.erase(memory.BlockId());
+}
+
+bool StandardBufferManager::DropTemporaryFile() {
+	block_id_t next_block_id = 0;
+	while (true) {
+		shared_ptr<BlockMemory> memory;
+		{
+			lock_guard<mutex> guard(droppable_blocks_lock);
+			auto entry = droppable_blocks.lower_bound(next_block_id);
+			if (entry == droppable_blocks.end()) {
+				return false;
+			}
+			next_block_id = entry->first + 1;
+			memory = entry->second.lock();
+		}
+		if (!memory) {
+			// the block is being destroyed, which removes its temporary file
+			continue;
+		}
+		// the caller holds the lock of the block it is unloading: never wait for the lock of another block
+		auto lock = memory->TryGetLock();
+		if (!lock.owns_lock() || !memory->IsUnloaded() || !memory->CanDropTemporaryFile()) {
+			continue;
+		}
+		DeleteTemporaryFile(*memory);
+		// the block can no longer be reloaded: its owner has to obtain the data again
+		memory->SetDestroyBufferUpon(DestroyBufferUpon::EVICTION);
+		return true;
+	}
+}
+
+bool StandardBufferManager::WriteTemporaryBufferInternal(Context &context, MemoryTag tag, block_id_t block_id,
+                                                         FileBuffer &buffer, bool required) {
 	// WriteTemporaryBuffer assumes that we never write a buffer below DEFAULT_BLOCK_ALLOC_SIZE.
 	RequireTemporaryDirectory();
+	auto &temp_file = temporary_directory.handle->GetTempFile();
 
 	// Append to a few grouped files.
 	if (buffer.AllocSize() == GetBlockAllocSize()) {
-		idx_t eviction_size = temporary_directory.handle->GetTempFile().WriteTemporaryBuffer(context, block_id, buffer);
+		idx_t eviction_size;
+		while (true) {
+			try {
+				eviction_size = temp_file.WriteTemporaryBuffer(context, block_id, buffer);
+				break;
+			} catch (const OutOfMemoryException &) {
+				// The temporary directory is full: retry after a spilled block gave up its temporary file.
+				if (DropTemporaryFile()) {
+					continue;
+				}
+				if (!required) {
+					return false;
+				}
+				throw;
+			}
+		}
 		evicted_data_per_tag[uint8_t(tag)] += eviction_size;
 		auto profiler = context.TryGetQueryProfiler();
 		if (profiler) {
 			profiler->TrackBytesSpilled(eviction_size);
 		}
-		return;
+		return true;
 	}
 
 	// Get the path to write to.
@@ -575,13 +643,25 @@ void StandardBufferManager::WriteTemporaryBuffer(Context &context, MemoryTag tag
 		header_size += DEFAULT_ENCRYPTED_BUFFER_HEADER_SIZE;
 	}
 
+	// Reserve the space before creating the file.
+	const auto size_on_disk = buffer.AllocSize() + header_size;
+	while (!temp_file.TryIncreaseSizeOnDisk(size_on_disk)) {
+		// The temporary directory is full: retry after a spilled block gave up its temporary file.
+		if (DropTemporaryFile()) {
+			continue;
+		}
+		if (!required) {
+			return false;
+		}
+		temp_file.IncreaseSizeOnDisk(size_on_disk);
+		break;
+	}
+
 	// Create the file and write the size followed by the buffer contents.
 	auto &fs = FileSystem::GetFileSystem(db);
-	auto handle = fs.OpenFile(path, FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE);
-	bool size_on_disk_increased = false;
+	unique_ptr<FileHandle> handle;
 	try {
-		temporary_directory.handle->GetTempFile().IncreaseSizeOnDisk(buffer.AllocSize() + header_size);
-		size_on_disk_increased = true;
+		handle = fs.OpenFile(path, FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE);
 		//! for very large buffers, we store the size of the buffer in plaintext.
 		idx_t block_header_size = buffer.GetHeaderSize();
 		auto user_size = buffer.Size();
@@ -601,11 +681,11 @@ void StandardBufferManager::WriteTemporaryBuffer(Context &context, MemoryTag tag
 		buffer.Write(context, *handle, offset);
 	} catch (...) {
 		// roll back the accounting and remove the partially written file
-		if (size_on_disk_increased) {
-			temporary_directory.handle->GetTempFile().DecreaseSizeOnDisk(buffer.AllocSize() + header_size);
+		temp_file.DecreaseSizeOnDisk(size_on_disk);
+		if (handle) {
+			handle.reset();
+			fs.RemoveFile(path);
 		}
-		handle.reset();
-		fs.RemoveFile(path);
 		throw;
 	}
 	evicted_data_per_tag[uint8_t(tag)] += buffer.AllocSize();
@@ -613,6 +693,7 @@ void StandardBufferManager::WriteTemporaryBuffer(Context &context, MemoryTag tag
 	if (profiler) {
 		profiler->TrackBytesSpilled(buffer.AllocSize() + header_size);
 	}
+	return true;
 }
 
 unique_ptr<FileBuffer> StandardBufferManager::ReadTemporaryBuffer(Context &context, MemoryTag tag, BlockHandle &block,
@@ -622,6 +703,7 @@ unique_ptr<FileBuffer> StandardBufferManager::ReadTemporaryBuffer(Context &conte
 	if (!temporary_directory.handle) {
 		throw InternalException("ReadTemporaryBuffer called but temporary directory has not been instantiated yet");
 	}
+	UnregisterDroppableBlock(block.GetMemory());
 	if (temporary_directory.handle->GetTempFile().HasTemporaryBuffer(id)) {
 		// This is a block that was offloaded to a regular .tmp file, the file contains blocks of a fixed size
 
@@ -693,6 +775,7 @@ unique_ptr<FileBuffer> StandardBufferManager::ReadTemporaryBuffer(Context &conte
 }
 
 void StandardBufferManager::DeleteTemporaryFile(BlockMemory &memory) {
+	UnregisterDroppableBlock(memory);
 	// Without spill storage, there are no temporary buffers to delete.
 	if (!memory.IsUnloaded() || GetUsedSwap() == 0) {
 		return;
