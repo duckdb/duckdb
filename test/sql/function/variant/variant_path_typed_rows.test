@@ -93,14 +93,43 @@ SELECT count(*) FROM (
 	SELECT id, variant_value(v, 'h')::VARCHAR, variant_exists(v, 'h'), variant_type(v, 'h'),
 		variant_extract_string(v, 'h'), variant_value(v, 'obj')::VARCHAR, variant_exists(v, 'obj'),
 		variant_keys(v, 'obj'), variant_array_length(v, 'obj'), variant_value(v, 'extra')::VARCHAR,
-		variant_exists(v, 'extra'), variant_value(v, ['h', 'obj', 'extra'])::VARCHAR
+		variant_exists(v, 'extra'), variant_value(v, ['h', 'obj', 'extra'])::VARCHAR, variant_extract(v, 'h')::VARCHAR,
+		variant_extract(v, 'obj')::VARCHAR
 	FROM t
 	EXCEPT
 	SELECT id, variant_value(v, 'h')::VARCHAR, variant_exists(v, 'h'), variant_type(v, 'h'),
 		variant_extract_string(v, 'h'), variant_value(v, 'obj')::VARCHAR, variant_exists(v, 'obj'),
 		variant_keys(v, 'obj'), variant_array_length(v, 'obj'), variant_value(v, 'extra')::VARCHAR,
-		variant_exists(v, 'extra'), variant_value(v, ['h', 'obj', 'extra'])::VARCHAR
+		variant_exists(v, 'extra'), variant_value(v, ['h', 'obj', 'extra'])::VARCHAR, variant_extract(v, 'h')::VARCHAR,
+		variant_extract(v, 'obj')::VARCHAR
 	FROM u
+)
+----
+0
+
+# a path of two keys is pushed into the scan, which extracts it from the shredded vector of a partially shredded row group
+
+statement ok
+RESET disabled_optimizers;
+
+query II
+SELECT id, v.obj.x FROM t WHERE id < 9 ORDER BY id
+----
+0	NULL
+1	1
+2	NULL
+3	NULL
+4	NULL
+5	NULL
+6	NULL
+7	not an integer
+8	NULL
+
+query I
+SELECT count(*) FROM (
+	SELECT id, v.obj.x::VARCHAR, v.obj.y::VARCHAR, v.obj.z::VARCHAR FROM t
+	EXCEPT
+	SELECT id, v.obj.x::VARCHAR, v.obj.y::VARCHAR, v.obj.z::VARCHAR FROM u
 )
 ----
 0
