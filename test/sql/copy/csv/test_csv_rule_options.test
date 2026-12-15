@@ -513,6 +513,108 @@ SELECT hex(a), hex(b) FROM read_csv('{TEST_DIR}/rule_pending_return_quote.csv', 
 610D22622C63	NULL
 64	NULL
 
+# a byte behind a lone byte of a delimiter of several bytes reads as behind any other byte of its field
+statement ok
+COPY (SELECT encode('ab|"c||d"' || chr(10) || 'a|"b||c"' || chr(10))) TO '{TEST_DIR}/rule_lone_delim_quote.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT encode('ab|"c|||d"' || chr(10) || 'ab||"c|||d"' || chr(10))) TO '{TEST_DIR}/rule_lone_delim_quote3.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT encode('ab:"c::::d"' || chr(10) || 'ab::"c::::d"' || chr(10) || 'ab:::"c::::d"' || chr(10))) TO '{TEST_DIR}/rule_lone_delim_quote4.csv' (FORMAT BLOB);
+
+foreach embedded_quotes toggle doubled_toggle
+
+query TT
+SELECT * FROM read_csv('{TEST_DIR}/rule_lone_delim_quote.csv', columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, header=false, auto_detect=false, delim='||', quote='"', escape='\', embedded_quotes='{embedded_quotes}', new_line='\n', column_count_mismatch='pad');
+----
+ab|"c||d	NULL
+a|b||c	NULL
+
+query TT
+SELECT * FROM read_csv('{TEST_DIR}/rule_lone_delim_quote.csv', columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, header=false, auto_detect=false, delim='||', quote='"', escape='\', escape_mode='quotes_only', embedded_quotes='{embedded_quotes}', unterminated_quote='null_at_line_end', new_line=['\n', '\r', '\r\n'], column_count_mismatch='pad_and_truncate', nullstr=[]);
+----
+ab|"c||d	NULL
+a|b||c	NULL
+
+query TT
+SELECT * FROM read_csv('{TEST_DIR}/rule_lone_delim_quote3.csv', columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, header=false, auto_detect=false, delim='|||', quote='"', escape='\', embedded_quotes='{embedded_quotes}', new_line='\n', column_count_mismatch='pad');
+----
+ab|"c|||d	NULL
+ab||"c|||d	NULL
+
+query TT
+SELECT * FROM read_csv('{TEST_DIR}/rule_lone_delim_quote4.csv', columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, header=false, auto_detect=false, delim='::::', quote='"', escape='\', embedded_quotes='{embedded_quotes}', new_line='\n', column_count_mismatch='pad');
+----
+ab:"c::::d	NULL
+ab::"c::::d	NULL
+ab:::"c::::d	NULL
+
+endloop
+
+# an escape behind the lone byte escapes
+statement ok
+COPY (SELECT encode('a|\x||b' || chr(10))) TO '{TEST_DIR}/rule_lone_delim_escape.csv' (FORMAT BLOB);
+
+foreach escape_mode anywhere quotes_only
+
+query TT
+SELECT * FROM read_csv('{TEST_DIR}/rule_lone_delim_escape.csv', columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, header=false, auto_detect=false, delim='||', quote='"', escape='\', escape_mode='{escape_mode}', new_line='\n');
+----
+a|x	b
+
+endloop
+
+statement ok
+COPY (SELECT encode('a:::\x::::b' || chr(10))) TO '{TEST_DIR}/rule_lone_delim_escape4.csv' (FORMAT BLOB);
+
+query TT
+SELECT * FROM read_csv('{TEST_DIR}/rule_lone_delim_escape4.csv', columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, header=false, auto_detect=false, delim='::::', quote='"', escape='\', escape_mode='anywhere', new_line='\n');
+----
+a:::x	b
+
+# also a line break pair, which stays data
+statement ok
+COPY (SELECT encode('a|\' || chr(13) || chr(10) || 'b' || chr(13) || chr(10))) TO '{TEST_DIR}/rule_lone_delim_escaped_pair.csv' (FORMAT BLOB);
+
+query T
+SELECT hex(v) FROM read_csv('{TEST_DIR}/rule_lone_delim_escaped_pair.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, delim='||', quote='"', escape='\', escape_mode='anywhere', new_line='\r\n');
+----
+617C0D0A62
+
+# a comment character behind the lone byte starts a comment in the middle of its line
+statement ok
+COPY (SELECT encode('a|#x' || chr(10) || 'b||c' || chr(10) || 'd||e' || chr(10))) TO '{TEST_DIR}/rule_lone_delim_comment.csv' (FORMAT BLOB);
+
+query TT
+SELECT * FROM read_csv('{TEST_DIR}/rule_lone_delim_comment.csv', columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, header=false, auto_detect=false, delim='||', quote='"', escape='\', comment='#', new_line='\n', column_count_mismatch='pad');
+----
+a|	NULL
+b	c
+d	e
+
+# so its row counts as a row to skip and for the sniffer
+query TT
+SELECT * FROM read_csv('{TEST_DIR}/rule_lone_delim_comment.csv', columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, header=false, auto_detect=false, delim='||', quote='"', escape='\', comment='#', new_line='\n', skip=1);
+----
+b	c
+d	e
+
+query TT
+SELECT * FROM read_csv('{TEST_DIR}/rule_lone_delim_comment.csv', header=false, delim='||', quote='"', escape='\', comment='#', new_line='\n');
+----
+b	c
+d	e
+
+# a line break outside new_line is invalid behind the lone byte as behind other field content
+statement ok
+COPY (SELECT encode('a|' || chr(13) || 'b||c' || chr(10))) TO '{TEST_DIR}/rule_lone_delim_break.csv' (FORMAT BLOB);
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/rule_lone_delim_break.csv', columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, header=false, auto_detect=false, delim='||', quote='"', escape='\', new_line='\n', column_count_mismatch='pad');
+----
+<REGEX>:.*(invalid state|not accepted as a newline).*
+
 # the line size spans from the previous line feed, also for a file of one row
 statement ok
 COPY (SELECT encode('123456789')) TO '{TEST_DIR}/rule_single_row.csv' (FORMAT BLOB);
