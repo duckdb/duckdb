@@ -53,6 +53,16 @@ SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM read_json('{TEST_DI
 ----
 json	STRUCT(a BIGINT)[]
 
+# A malformed array followed by another top-level value is read as two values, and the error points at the stray
+# comma in the first one. Parsing used to fail on the first array, and auto-detection then assumed one array
+statement ok
+COPY (SELECT '[1,,2] [3]') TO '{TEST_DIR}/malformed_then_array.json' (FORMAT csv, HEADER false, QUOTE '')
+
+statement error
+SELECT * FROM read_json('{TEST_DIR}/malformed_then_array.json')
+----
+at byte 4 in record/value
+
 # Brackets inside strings do not end the array
 statement ok
 COPY (SELECT '  [{"a":"]","b":"[\""}]') TO '{TEST_DIR}/brackets_in_strings.json' (FORMAT csv, HEADER false, QUOTE '')
