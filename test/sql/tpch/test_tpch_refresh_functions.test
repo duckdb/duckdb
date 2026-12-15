@@ -213,6 +213,33 @@ SELECT count(*) FROM lineitem ANTI JOIN orders ON l_orderkey = o_orderkey;
 ----
 0
 
+# from SF 30000, sets 2 and up do not match an in-order dbgen -U run, which RF1 warns about
+statement ok
+SET enable_logging=true;
+
+statement ok
+SET warnings_as_errors=true;
+
+statement error
+SELECT * FROM tpch_rf1_inserts('orders', sf=30000, set=2) LIMIT 1;
+----
+<REGEX>:.*match dbgen -U n -S n rather than an in-order dbgen -U n run.*
+
+statement ok
+SELECT * FROM tpch_rf1_inserts('orders', sf=30000, set=1) LIMIT 1;
+
+statement ok
+SELECT * FROM tpch_rf1_inserts('lineitem', sf=29999, set=2) LIMIT 1;
+
+statement ok
+SELECT * FROM tpch_rf2_deletes(sf=30000, set=2) LIMIT 1;
+
+statement ok
+SET warnings_as_errors=false;
+
+statement ok
+SET enable_logging=false;
+
 # the table name and the delete pattern are case insensitive, and the table name can be passed by name
 query II
 SELECT (SELECT count(*) FROM tpch_rf1_inserts(table_name='ORDERS', sf=0.01)),

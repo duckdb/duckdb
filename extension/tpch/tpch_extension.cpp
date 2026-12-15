@@ -716,10 +716,20 @@ void TPCHRF2Bind(TableFunction::BindInput &input) {
 	input.SetBindData<TPCHRefreshBindData>(std::move(data));
 }
 
+//! From this scale factor dbgen draws o_custkey and l_partkey from 64-bit streams, which it skips as 32-bit ones
+constexpr double TPCH_RF1_64_BIT_SCALE = 30000;
+
 void TPCHRefreshInitGlobal(TableFunction::InitGlobalInput &input) {
 	auto &data = input.GetBindData<TPCHRefreshBindData>();
 	TPCHRefreshGlobalState state;
 	if (!data.deletes) {
+		if (data.sf >= TPCH_RF1_64_BIT_SCALE && data.refresh_set > 1) {
+			input.GetContext().Log(LogLevel::LOG_WARNING,
+			                       "tpch_rf1_inserts: from SF 30000, the o_custkey, l_partkey, l_suppkey and price "
+			                       "values of set " +
+			                           std::to_string(data.refresh_set) +
+			                           " match dbgen -U n -S n rather than an in-order dbgen -U n run");
+		}
 		state.scanner =
 		    std::unique_ptr<tpch::DBGenScanner>(new tpch::DBGenScanner(*data.generator, data.table, data.refresh_set));
 	}
