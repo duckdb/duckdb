@@ -295,6 +295,46 @@ FROM numbers WHERE i < 3;
 ----
 [0, 1, 2]	[0, 1, 2]
 
+# The bind callback of sum_no_overflow selects an overload of sum from its arguments, the constant included. An integer
+# constant of a type sum_no_overflow has no overload for is matched to the BIGINT parameter, as the signature is, so it
+# keeps its type. Where sum has an overload of that type (SMALLINT, HUGEINT, UHUGEINT), the callback binds it and the
+# aggregate has another argument type than the signature: the bind is refused. No state type holds a constant of
+# sum_no_overflow, so only hand-written text has one
+statement error
+SELECT finalize(to_aggregate_state(sum_no_overflow(i) EXPORT_STATE, 'sum_no_overflow', ['BIGINT'], [1::SMALLINT::VARIANT])) FROM numbers;
+----
+Binder Error: Type mismatch for exported aggregate sum_no_overflow: bound=[SMALLINT] requested=[BIGINT]
+
+statement error
+SELECT finalize(to_aggregate_state(sum_no_overflow(i) EXPORT_STATE, 'sum_no_overflow', ['BIGINT'], [1::HUGEINT::VARIANT])) FROM numbers;
+----
+Binder Error: Type mismatch for exported aggregate sum_no_overflow: bound=[HUGEINT] requested=[BIGINT]
+
+statement error
+SELECT finalize(to_aggregate_state(sum_no_overflow(i) EXPORT_STATE, 'sum_no_overflow', ['BIGINT'], [1::UHUGEINT::VARIANT])) FROM numbers;
+----
+Binder Error: Type mismatch for exported aggregate sum_no_overflow: bound=[UHUGEINT] requested=[BIGINT]
+
+# sum has no TINYINT or UBIGINT overload, an INTEGER constant selects the INTEGER overload of sum_no_overflow and is
+# cast, and so is a constant that is no VARIANT
+query IIII
+SELECT finalize(to_aggregate_state(sum_no_overflow(i) EXPORT_STATE, 'sum_no_overflow', ['BIGINT'], [1::TINYINT::VARIANT])),
+       finalize(to_aggregate_state(sum_no_overflow(i) EXPORT_STATE, 'sum_no_overflow', ['BIGINT'], [1::INTEGER::VARIANT])),
+       finalize(to_aggregate_state(sum_no_overflow(i) EXPORT_STATE, 'sum_no_overflow', ['BIGINT'], [1::UBIGINT::VARIANT])),
+       finalize(to_aggregate_state(sum_no_overflow(i) EXPORT_STATE, 'sum_no_overflow', ['BIGINT'], [1::HUGEINT]))
+FROM numbers;
+----
+780	780	780	780
+
+# the BIGINT overload of sum has no bind callback, and the INTEGER signature of sum_no_overflow is not the overload an
+# integer constant selects: both answer
+query II
+SELECT finalize(to_aggregate_state(sum(i) EXPORT_STATE, 'sum', ['BIGINT'], [1::HUGEINT::VARIANT])),
+       finalize(to_aggregate_state(sum_no_overflow(i::INTEGER) EXPORT_STATE, 'sum_no_overflow', ['INTEGER'], [1::HUGEINT::VARIANT]))
+FROM numbers;
+----
+780	780
+
 # A constant of the fraction keeps its type, and the bind callback of the quantile raises for it where the call with
 # that constant raises: a BIGNUM has no value it can read, and the exact rank of a fraction of scale 38 overflows
 statement error
