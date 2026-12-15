@@ -1,0 +1,75 @@
+diff --git a/src/sqlite_db.cpp b/src/sqlite_db.cpp
+--- a/src/sqlite_db.cpp
++++ b/src/sqlite_db.cpp
+@@ -1,3 +1,4 @@
++#include "duckdb/common/exception/binder_exception.hpp"
+ #include "duckdb/parser/constraints/not_null_constraint.hpp"
+ #include "duckdb/parser/constraints/unique_constraint.hpp"
+ #include "duckdb/parser/expression/columnref_expression.hpp"
+diff --git a/src/sqlite_scanner.cpp b/src/sqlite_scanner.cpp
+--- a/src/sqlite_scanner.cpp
++++ b/src/sqlite_scanner.cpp
+@@ -1,3 +1,6 @@
++#include "duckdb/common/exception/binder_exception.hpp"
++#include "duckdb/function/table_function_input.hpp"
++#include "duckdb/execution/execution_context.hpp"
+ #include "duckdb.hpp"
+
+ #include "dbconnector/attached.hpp"
+diff --git a/src/storage/sqlite_catalog.cpp b/src/storage/sqlite_catalog.cpp
+--- a/src/storage/sqlite_catalog.cpp
++++ b/src/storage/sqlite_catalog.cpp
+@@ -1,3 +1,4 @@
++#include "duckdb/common/exception/binder_exception.hpp"
+ #include "storage/sqlite_catalog.hpp"
+ #include "duckdb/main/settings.hpp"
+ #include "duckdb/parser/parsed_data/create_schema_info.hpp"
+diff --git a/src/storage/sqlite_delete.cpp b/src/storage/sqlite_delete.cpp
+--- a/src/storage/sqlite_delete.cpp
++++ b/src/storage/sqlite_delete.cpp
+@@ -1,3 +1,4 @@
++#include "duckdb/common/exception/binder_exception.hpp"
+ #include "storage/sqlite_delete.hpp"
+ #include "storage/sqlite_table_entry.hpp"
+ #include "duckdb/planner/operator/logical_delete.hpp"
+diff --git a/src/storage/sqlite_insert.cpp b/src/storage/sqlite_insert.cpp
+--- a/src/storage/sqlite_insert.cpp
++++ b/src/storage/sqlite_insert.cpp
+@@ -1,3 +1,4 @@
++#include "duckdb/common/exception/binder_exception.hpp"
+ #include "storage/sqlite_insert.hpp"
+ #include "storage/sqlite_catalog.hpp"
+ #include "storage/sqlite_transaction.hpp"
+diff --git a/src/storage/sqlite_query.cpp b/src/storage/sqlite_query.cpp
+--- a/src/storage/sqlite_query.cpp
++++ b/src/storage/sqlite_query.cpp
+@@ -1,3 +1,5 @@
++#include "duckdb/common/exception/binder_exception.hpp"
++#include "duckdb/function/table_function_input.hpp"
+ #include "duckdb.hpp"
+
+ #include "duckdb/parser/parsed_data/create_table_function_info.hpp"
+diff --git a/src/storage/sqlite_schema_entry.cpp b/src/storage/sqlite_schema_entry.cpp
+--- a/src/storage/sqlite_schema_entry.cpp
++++ b/src/storage/sqlite_schema_entry.cpp
+@@ -1,3 +1,4 @@
++#include "duckdb/common/exception/binder_exception.hpp"
+ #include "storage/sqlite_schema_entry.hpp"
+ #include "storage/sqlite_table_entry.hpp"
+ #include "storage/sqlite_transaction.hpp"
+diff --git a/src/storage/sqlite_transaction.cpp b/src/storage/sqlite_transaction.cpp
+--- a/src/storage/sqlite_transaction.cpp
++++ b/src/storage/sqlite_transaction.cpp
+@@ -1,3 +1,4 @@
++#include "duckdb/common/exception/binder_exception.hpp"
+ #include "storage/sqlite_transaction.hpp"
+ #include "storage/sqlite_catalog.hpp"
+ #include "storage/sqlite_index_entry.hpp"
+diff --git a/src/storage/sqlite_update.cpp b/src/storage/sqlite_update.cpp
+--- a/src/storage/sqlite_update.cpp
++++ b/src/storage/sqlite_update.cpp
+@@ -1,3 +1,4 @@
++#include "duckdb/common/exception/binder_exception.hpp"
+ #include "storage/sqlite_update.hpp"
+ #include "storage/sqlite_table_entry.hpp"
+ #include "duckdb/planner/operator/logical_update.hpp"
