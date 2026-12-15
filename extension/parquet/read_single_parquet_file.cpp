@@ -240,7 +240,7 @@ static unique_ptr<GlobalTableFunctionState> ReadSingleParquetFileInitGlobal(Clie
 	reader.column_indexes = std::move(column_indexes);
 	if (input.filters) {
 		// the filters are evaluated by the reader itself, so that row groups can be pruned on them
-		reader.filters = input.filters->Copy();
+		reader.filters = input.filters->CopyForExecution();
 	}
 	if (file_input.filter_global_indices) {
 		reader.filter_global_indices = *file_input.filter_global_indices;
@@ -516,7 +516,10 @@ bool ParquetScanFunction::ProjectionExpressionPushdown(ClientContext &context,
 		return false;
 	}
 	// We run scalar function pushdown after filter pushdown - a filter pushed into the scan needs the column itself
-	if (input.get.table_filters.HasFilter(input.column_index)) {
+	bool used_by_filter = false;
+	input.get.table_filters.VisitColumns(
+	    [&](ProjectionIndex column) { used_by_filter |= column == input.column_index; });
+	if (used_by_filter) {
 		return false;
 	}
 	auto &file = bind_data.union_readers[0]->Cast<TableFunctionUnionData>();

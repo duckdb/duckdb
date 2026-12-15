@@ -275,9 +275,10 @@ ErrorData DuckTransaction::WriteToWAL(ClientContext &context, AttachedDatabase &
 	return error_data;
 }
 
-ErrorData DuckTransaction::Commit(ClientContext &context, AttachedDatabase &db, CommitInfo &commit_info,
+ErrorData DuckTransaction::Commit(AttachedDatabase &db, CommitInfo &commit_info,
                                   unique_ptr<StorageCommitState> commit_state) noexcept {
 	this->commit_id = commit_info.commit_id;
+	D_ASSERT(!storage->ChangesMade());
 	if (!ChangesMade()) {
 		// no need to flush anything if we made no changes
 		return ErrorData();
@@ -294,15 +295,14 @@ ErrorData DuckTransaction::Commit(ClientContext &context, AttachedDatabase &db, 
 
 	ErrorData error_data;
 	try {
-		storage->Commit(context.GetContext(), commit_state.get());
 		undo_buffer.Commit(iterator_state, commit_info);
 		if (!db.IsSystem() && !db.IsTemporary() && Settings::Get<DebugForceCommitFailureSetting>(db.GetDatabase())) {
 			throw InvalidInputException("Forced commit failure (debug_force_commit_failure)");
 		}
 		if (commit_state) {
-			// if we have written to the WAL - flush after the commit has been successful. With no other
-			// transaction there is nothing to share the sync with, so sync now under the transaction lock;
-			// otherwise only write the marker and sync once the locks are released
+			// flush any WAL writes and commit optimistically written blocks. With no other transaction there
+			// is nothing to share the sync with, so sync now under the transaction lock; otherwise only write
+			// the marker and sync once the locks are released
 			bool sync_now = commit_info.active_transactions == ActiveTransactionState::NO_OTHER_TRANSACTIONS;
 			commit_info.wal_sync_offset = commit_state->FlushCommit(commit_info.commit_id, sync_now);
 		}
@@ -322,7 +322,7 @@ ErrorData DuckTransaction::Commit(ClientContext &context, AttachedDatabase &db, 
 			throw IOException("Forced RevertCommit failure (debug_force_commit_revert_failure)");
 		}
 		if (commit_state) {
-			// if we have written to the WAL - truncate the WAL on failure
+			// truncate any WAL writes and reclaim optimistically written blocks on failure
 			commit_state->RevertCommit();
 		}
 	} catch (std::exception &ex) {
@@ -353,10 +353,10 @@ void DuckTransaction::Cleanup(VisibilityBound lowest_visibility_bound) {
 	undo_buffer.Cleanup(lowest_visibility_bound);
 }
 
-unique_ptr<StorageLockKey> DuckTransaction::GetCheckpointLockForStatement() {
+StorageLockKey DuckTransaction::GetCheckpointLockForStatement() {
 	lock_guard<mutex> guard(lock_keys_lock);
 	if (checkpoint_lock) {
-		return nullptr;
+		return StorageLockKey();
 	}
 	return GetTransactionManager().SharedCheckpointLock();
 }
@@ -388,12 +388,12 @@ void DuckTransaction::SetModifications(DatabaseModificationType type) {
 	}
 }
 
-unique_ptr<StorageLockKey> DuckTransaction::TryGetCheckpointLock() {
+StorageLockKey DuckTransaction::TryGetCheckpointLock() {
 	lock_guard<mutex> guard(lock_keys_lock);
 	if (!checkpoint_lock) {
 		return GetTransactionManager().TryGetCheckpointLock();
 	} else {
-		return GetTransactionManager().TryUpgradeCheckpointLock(*checkpoint_lock);
+		return GetTransactionManager().TryUpgradeCheckpointLock(checkpoint_lock);
 	}
 }
 

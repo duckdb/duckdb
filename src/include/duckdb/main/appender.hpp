@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/index_map.hpp"
 #include "duckdb/common/types/data_chunk.hpp"
 #include "duckdb/common/winapi.hpp"
 #include "duckdb/main/table_description.hpp"
@@ -168,8 +169,10 @@ private:
 	weak_ptr<ClientContext> context;
 	//! The table description including the column names.
 	unique_ptr<TableDescription> description;
-	//! All table default values.
-	unordered_map<column_t, Value> default_values;
+	//! All table default values, keyed by logical column index.
+	logical_index_map_t<Value> default_values;
+	//! Logical column IDs of all non-generated columns in table order.
+	vector<LogicalIndex> physical_column_ids;
 
 	//! If not empty, then this holds all logical column IDs of columns provided by the appender.
 	//! Any other columns default to NULL, or their default values.
