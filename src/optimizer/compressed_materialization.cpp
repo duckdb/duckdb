@@ -260,6 +260,14 @@ LogicalType CMHelper::GetSameWidthIntegralType(const LogicalType &type, const bo
 
 bool CMHelper::ValuePreservingCastFits(ClientContext &context, const Value &value, const LogicalType &source_type,
                                        const LogicalType &target_type) {
+	if (value.type().IsIntegral() && source_type.IsIntegral() && target_type.IsIntegral() &&
+	    !source_type.HasAlias() && !target_type.HasAlias()) {
+		auto &cast_functions = CastFunctionSet::Get(context);
+		if (!cast_functions.CanOverrideDefaultCast(source_type, target_type) &&
+		    !cast_functions.CanOverrideDefaultCast(target_type, source_type)) {
+			return value.FitsInIntegralType(target_type);
+		}
+	}
 	optional<Value> roundtrip_value;
 	try {
 		auto cast_value = value.TryCastAs(context, target_type, nullptr, true);

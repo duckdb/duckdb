@@ -982,8 +982,8 @@ static void ProveValuePreservingInput(ClientContext &context, LogicalGet &get, J
 	}
 	// the filter values have the outermost target type and are compared in the storage type
 	auto &filter_type = column.input_expression->GetReturnType();
-	if (!Value::MinimumValue(filter_type).DefaultTryCastAs(column.storage_type, nullptr, true) ||
-	    !Value::MaximumValue(filter_type).DefaultTryCastAs(column.storage_type, nullptr, true)) {
+	if (!Value::MinimumValue(filter_type).FitsInIntegralType(column.storage_type) ||
+	    !Value::MaximumValue(filter_type).FitsInIntegralType(column.storage_type)) {
 		return;
 	}
 	auto &column_index = column.probe_column_index.column_index;
@@ -999,17 +999,13 @@ static void ProveValuePreservingInput(ClientContext &context, LogicalGet &get, J
 	if (!NumericStats::HasMinMax(*stats)) {
 		return;
 	}
-	auto min = NumericStats::Min(*stats);
-	auto max = NumericStats::Max(*stats);
+	const auto min = NumericStats::Min(*stats);
+	const auto max = NumericStats::Max(*stats);
 	for (idx_t i = casts.size(); i > 0; i--) {
 		auto &target_type = casts[i - 1].get().GetReturnType();
-		auto cast_min = min.DefaultTryCastAs(target_type, nullptr, true);
-		auto cast_max = max.DefaultTryCastAs(target_type, nullptr, true);
-		if (!cast_min || !cast_max) {
+		if (!min.FitsInIntegralType(target_type) || !max.FitsInIntegralType(target_type)) {
 			return;
 		}
-		min = std::move(*cast_min);
-		max = std::move(*cast_max);
 	}
 	column.value_preserving_input = true;
 }
