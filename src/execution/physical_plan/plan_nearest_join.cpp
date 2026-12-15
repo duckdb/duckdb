@@ -265,7 +265,7 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalNearestJoin &op) {
 	//		         |
 	//		         ∏ left row number, right row number, ranking
 	//		         |
-	//		         × ── scan of L, scan of R ordered by right row number
+	//		         × ── scan of L, scan of R
 	D_ASSERT(op.children.size() == 2);
 	D_ASSERT(op.join_type == JoinType::INNER || op.join_type == JoinType::LEFT);
 

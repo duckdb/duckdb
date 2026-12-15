@@ -873,29 +873,6 @@ void FlattenDependentJoins::AddCorrelatedFirstAggregates(LogicalAggregate &aggr,
 	}
 }
 
-static bool
-ExpressionCanThrowOnNullInput(ClientContext &context, const Expression &expr,
-                              const std::function<bool(const BoundColumnRefExpression &)> &column_becomes_null) {
-	bool can_throw = false;
-	ExpressionIterator::EnumerateChildren(expr, [&](const Expression &child) {
-		if (can_throw || !child.CanThrow()) {
-			return;
-		}
-		// CanThrow is conservative for foldable children such as implicit constant casts.
-		Value constant_value;
-		if (child.IsConsistent() && child.IsFoldable() &&
-		    ExpressionExecutor::TryEvaluateScalar(context, child, constant_value)) {
-			return;
-		}
-		if (!ExpressionBecomesNull(child, column_becomes_null) ||
-		    ExpressionCanThrowOnNullInput(context, child, column_becomes_null)) {
-			// Independent children are evaluated before the parent can propagate NULL.
-			can_throw = true;
-		}
-	});
-	return can_throw;
-}
-
 FlattenDependentJoins::UnnestingState FlattenDependentJoins::PushDownProjection(unique_ptr<LogicalOperator> &plan,
                                                                                 bool propagate_null_values,
                                                                                 vector<ColumnBinding> state) {
@@ -1671,6 +1648,13 @@ FlattenDependentJoins::PushDownCorrelatedNodeInternal(unique_ptr<LogicalOperator
 	case LogicalOperatorType::LOGICAL_ASOF_JOIN:
 	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN: {
 		return PushDownJoin(plan, false, std::move(state));
+	}
+	case LogicalOperatorType::LOGICAL_NEAREST_JOIN: {
+		// every left row is ranked against the whole target, so only the left side can carry the domain
+		if (RequiresDomain(*plan->children[1])) {
+			throw InternalException("NEAREST_JOIN target that requires the domain");
+		}
+		return PushDownSingleCorrelatedChild(plan, false, std::move(state), true);
 	}
 	case LogicalOperatorType::LOGICAL_LIMIT: {
 		return PushDownLimit(plan, propagate_null_values, std::move(state));

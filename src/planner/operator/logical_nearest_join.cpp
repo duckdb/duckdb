@@ -75,6 +75,23 @@ InsertionOrderPreservingMap<string> LogicalNearestJoin::ParamsToString() const {
 	return result;
 }
 
+static bool ReferencesCTE(const LogicalOperator &op) {
+	if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
+		return true;
+	}
+	for (auto &child : op.children) {
+		if (ReferencesCTE(*child)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+bool LogicalNearestJoin::SupportsTarget(const LogicalOperator &target) {
+	// a CTE can depend on an outer query
+	return !target.HasVolatileExpressions() && !ReferencesCTE(target);
+}
+
 optional_ptr<BoundFunctionExpression> LogicalNearestJoin::TrySplitRanking(idx_t &left_argument, idx_t &right_argument) {
 	auto &ranking = *GetRankingMutable();
 	if (ranking.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {

@@ -44,6 +44,12 @@ EXPLAIN SELECT q.id, t.y FROM lnums q JOIN LATERAL (SELECT * FROM rnums WHERE y 
 ----
 logical_opt	<!REGEX>:.*Nearest Join.*
 
+# The order of the target is not used
+query II
+EXPLAIN SELECT q.id, t.y FROM lnums q JOIN (SELECT * FROM rnums ORDER BY y DESC) t NEAREST 1 BY DISTANCE abs(q.x - t.y);
+----
+logical_opt	<!REGEX>:.*Order By.*
+
 statement ok
 SET explain_output='physical_only';
 

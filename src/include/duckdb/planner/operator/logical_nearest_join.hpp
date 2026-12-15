@@ -57,6 +57,9 @@ public:
 	}
 	ColumnBinding GetRankingBinding() const;
 
+	//! Whether the plan returns the same rows for every left row and for every row of an outer query
+	static bool SupportsTarget(const LogicalOperator &target);
+
 	//! The output cardinality for the given child cardinalities, saturating on overflow
 	idx_t GetCardinality(idx_t left_cardinality, idx_t right_cardinality) const;
 

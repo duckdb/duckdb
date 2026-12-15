@@ -200,10 +200,8 @@ BoundStatement Binder::BindNearestJoin(JoinRef &ref) {
 	result.names = join->left.names;
 	// A LogicalNearestJoin ranks the pairs of two independent inputs, and evaluates the ranking once per pair.
 	// A ranking that does not reference the left side only has to rank the target once.
-	// Volatile inputs are evaluated per row of an outer query, which the operator cannot be flattened for.
 	const bool plan_operator = join->lateral && !correlated_target && !references_parent && !ranking->HasSubquery() &&
-	                           !ranking->IsVolatile() && !join->left.plan->HasVolatileExpressions() &&
-	                           !join->right.plan->HasVolatileExpressions();
+	                           !ranking->IsVolatile() && LogicalNearestJoin::SupportsTarget(*join->right.plan);
 	if (plan_operator) {
 		ExpressionIterator::VisitExpressionMutable<BoundColumnRefExpression>(
 		    ranking, [&](BoundColumnRefExpression &col, unique_ptr<Expression> &expr) {

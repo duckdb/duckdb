@@ -57,6 +57,23 @@ EXPLAIN SELECT t.* FROM lnums l LEFT JOIN
 ----
 logical_opt	<!REGEX>:.*Nearest Join.*
 
+# A ranking that can throw for a left row without a match is recomputed
+statement ok
+CREATE TABLE bad_casts(s VARCHAR);
+
+statement ok
+INSERT INTO bad_casts VALUES ('bad');
+
+query II
+EXPLAIN SELECT l.s::INTEGER + t.y FROM bad_casts l LEFT JOIN rnums t NEAREST 1 BY DISTANCE l.s::INTEGER + t.y;
+----
+logical_opt	<!REGEX>:.*Outputs Ranking.*
+
+statement error
+SELECT l.s::INTEGER + t.y FROM bad_casts l LEFT JOIN empty_rnums t NEAREST 1 BY DISTANCE l.s::INTEGER + t.y;
+----
+<REGEX>:Conversion Error.*Could not convert string 'bad' to INT32.*
+
 statement ok
 SET explain_output='physical_only';
 

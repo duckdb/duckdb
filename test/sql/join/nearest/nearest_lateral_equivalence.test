@@ -400,3 +400,47 @@ query IIIII
 SELECT * FROM (VALUES (12)) dq(x) JOIN (da JOIN db ON da.id = db.id) NEAREST 1 BY DISTANCE abs(dq.x - da.v);
 ----
 12	1	10	1	5
+
+# CTEs that depend on the outer query, on either side of the join
+query II
+SELECT o.i, (WITH c AS (SELECT o.i AS v) SELECT r.y FROM c JOIN (VALUES (1), (2)) r(y) NEAREST 1 BY DISTANCE abs(c.v - r.y))
+FROM (VALUES (1), (2)) o(i) ORDER BY o.i;
+----
+1	1
+2	2
+
+query II
+SELECT o.i, (WITH c AS MATERIALIZED (SELECT o.i AS v) SELECT r.y FROM c JOIN (VALUES (1), (2)) r(y) NEAREST 1 BY DISTANCE abs(c.v - r.y))
+FROM (VALUES (1), (2)) o(i) ORDER BY o.i;
+----
+1	1
+2	2
+
+query II
+SELECT o.i, (WITH c AS MATERIALIZED (SELECT o.i AS y) SELECT c.y FROM (VALUES (1)) q(x) JOIN c NEAREST 1 BY DISTANCE abs(q.x - c.y))
+FROM (VALUES (1), (2)) o(i) ORDER BY o.i;
+----
+1	1
+2	2
+
+query II
+SELECT o.i, (WITH c AS MATERIALIZED (SELECT o.i AS y) SELECT t.y FROM (VALUES (1)) q(x), LATERAL (SELECT c.y FROM c ORDER BY abs(q.x - c.y) LIMIT 1) t)
+FROM (VALUES (1), (2)) o(i) ORDER BY o.i;
+----
+1	1
+2	2
+
+# volatile CTEs inside a correlated subquery
+query II
+SELECT o.i, (WITH c AS MATERIALIZED (SELECT 1 AS y, random() AS z) SELECT c.y FROM (VALUES (1)) q(x) JOIN c NEAREST 1 BY DISTANCE abs(q.x - c.y) WHERE o.i > 0)
+FROM (VALUES (1), (2)) o(i) ORDER BY o.i;
+----
+1	1
+2	1
+
+query II
+SELECT o.i, (WITH c AS MATERIALIZED (SELECT 1 AS x, random() AS z) SELECT r.y FROM c JOIN (VALUES (1)) r(y) NEAREST 1 BY DISTANCE abs(c.x - r.y) WHERE o.i > 0)
+FROM (VALUES (1), (2)) o(i) ORDER BY o.i;
+----
+1	1
+2	1

@@ -5,6 +5,7 @@
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
+#include "duckdb/planner/expression_nullability.hpp"
 #include "duckdb/planner/logical_operator_visitor.hpp"
 #include "duckdb/planner/operator/logical_nearest_join.hpp"
 
@@ -38,7 +39,7 @@ static bool PropagatesNull(const Expression &expr) {
 
 //! The ranking output can replace the ranking above the join if both agree on rows with NULLs for the right side,
 //! as produced by a LEFT join or by outer joins above the join
-static bool CanReuseRanking(LogicalNearestJoin &join) {
+static bool CanReuseRanking(ClientContext &context, LogicalNearestJoin &join) {
 	auto &ranking = join.GetRanking();
 	if (ranking.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
 		// nothing to gain from reusing a column
@@ -53,7 +54,17 @@ static bool CanReuseRanking(LogicalNearestJoin &join) {
 	ExpressionIterator::VisitExpression<BoundColumnRefExpression>(ranking, [&](const BoundColumnRefExpression &colref) {
 		references_right |= right_bindings.count(colref.Binding().table_index) > 0;
 	});
-	return references_right;
+	if (!references_right) {
+		return false;
+	}
+	if (join.join_type == JoinType::LEFT) {
+		// the ranking above the join is also evaluated for left rows without a match
+		auto column_becomes_null = [&](const BoundColumnRefExpression &colref) {
+			return right_bindings.count(colref.Binding().table_index) > 0;
+		};
+		return !ExpressionCanThrowOnNullInput(context, ranking, column_becomes_null);
+	}
+	return true;
 }
 
 void NearestJoinRanking::ReplaceRankings(unique_ptr<Expression> &expr,
@@ -90,7 +101,7 @@ vector<reference<LogicalNearestJoin>> NearestJoinRanking::VisitOperator(LogicalO
 	}
 	if (op.type == LogicalOperatorType::LOGICAL_NEAREST_JOIN) {
 		auto &join = op.Cast<LogicalNearestJoin>();
-		if (CanReuseRanking(join)) {
+		if (CanReuseRanking(optimizer.context, join)) {
 			joins.push_back(join);
 		}
 	}
