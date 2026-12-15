@@ -857,27 +857,26 @@ void LocalStorage::DropTable(DataTable &table) {
 
 void LocalStorage::MoveStorage(ClientContext &context, DataTable &old_dt, DataTable &new_dt) {
 	// check if there are any pending appends for the old version of the table
-	LocalStorageAlterLocks locks;
-	auto storage = BeginAlter(old_dt, locks);
-	if (!storage) {
+	auto locks = BeginAlter(old_dt);
+	if (!locks.storage) {
 		return;
 	}
-	FinishAlter(old_dt, new_dt, make_shared_ptr<LocalTableStorage>(context, new_dt, *storage));
+	FinishAlter(old_dt, new_dt, make_shared_ptr<LocalTableStorage>(context, new_dt, *locks.storage));
 }
 
-shared_ptr<LocalTableStorage> LocalStorage::BeginAlter(DataTable &old_dt, LocalStorageAlterLocks &locks) {
-	auto storage = table_manager.GetStorage(old_dt);
-	if (!storage) {
-		return nullptr;
+LocalStorage::LocalStorageAlterLocks LocalStorage::BeginAlter(DataTable &old_dt) {
+	LocalStorageAlterLocks locks;
+	locks.storage = table_manager.GetStorage(old_dt);
+	if (!locks.storage) {
+		return locks;
 	}
 	// statements of other connections that share the transaction can be using the storage
-	locks.storage = storage;
-	locks.append_key = storage->append_lock.TryGetExclusiveLock();
-	locks.flush_key = storage->flush_lock.TryGetExclusiveLock();
+	locks.append_key = locks.storage->append_lock.TryGetExclusiveLock();
+	locks.flush_key = locks.storage->flush_lock.TryGetExclusiveLock();
 	if (!locks.append_key || !locks.flush_key) {
 		throw TransactionException("Cannot alter a table that is used by another connection of the shared transaction");
 	}
-	return storage;
+	return locks;
 }
 
 void LocalStorage::FinishAlter(DataTable &old_dt, DataTable &new_dt, shared_ptr<LocalTableStorage> new_storage) {
@@ -888,38 +887,36 @@ void LocalStorage::FinishAlter(DataTable &old_dt, DataTable &new_dt, shared_ptr<
 void LocalStorage::AddColumn(ClientContext &context, DataTable &old_dt, DataTable &new_dt, ColumnDefinition &new_column,
                              ExpressionExecutor &default_executor) {
 	// check if there are any pending appends for the old version of the table
-	LocalStorageAlterLocks locks;
-	auto storage = BeginAlter(old_dt, locks);
-	if (!storage) {
+	auto locks = BeginAlter(old_dt);
+	if (!locks.storage) {
 		return;
 	}
 	FinishAlter(old_dt, new_dt,
-	            make_shared_ptr<LocalTableStorage>(context, new_dt, *storage, new_column, default_executor));
+	            make_shared_ptr<LocalTableStorage>(context, new_dt, *locks.storage, new_column, default_executor));
 }
 
 void LocalStorage::DropColumn(ClientContext &context, DataTable &old_dt, DataTable &new_dt,
                               const idx_t drop_column_index) {
 	// check if there are any pending appends for the old version of the table
-	LocalStorageAlterLocks locks;
-	auto storage = BeginAlter(old_dt, locks);
-	if (!storage) {
+	auto locks = BeginAlter(old_dt);
+	if (!locks.storage) {
 		return;
 	}
-	FinishAlter(old_dt, new_dt, make_shared_ptr<LocalTableStorage>(context, new_dt, *storage, drop_column_index));
+	FinishAlter(old_dt, new_dt,
+	            make_shared_ptr<LocalTableStorage>(context, new_dt, *locks.storage, drop_column_index));
 }
 
 void LocalStorage::ChangeType(ClientContext &context, DataTable &old_dt, DataTable &new_dt, idx_t changed_idx,
                               const LogicalType &target_type, const vector<StorageIndex> &bound_columns,
                               ExpressionExecutor &cast_executor) {
 	// check if there are any pending appends for the old version of the table
-	LocalStorageAlterLocks locks;
-	auto storage = BeginAlter(old_dt, locks);
-	if (!storage) {
+	auto locks = BeginAlter(old_dt);
+	if (!locks.storage) {
 		return;
 	}
 	FinishAlter(old_dt, new_dt,
-	            make_shared_ptr<LocalTableStorage>(context, new_dt, *storage, changed_idx, target_type, bound_columns,
-	                                               cast_executor, transaction));
+	            make_shared_ptr<LocalTableStorage>(context, new_dt, *locks.storage, changed_idx, target_type,
+	                                               bound_columns, cast_executor, transaction));
 }
 
 void LocalStorage::FetchChunk(DataTable &table, const Vector &row_ids, idx_t count, const vector<StorageIndex> &col_ids,

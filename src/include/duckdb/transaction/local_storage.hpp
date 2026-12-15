@@ -288,7 +288,7 @@ private:
 
 private:
 	//! Takes the locks of the storage of the table that an ALTER replaces. Throws if other statements use it
-	shared_ptr<LocalTableStorage> BeginAlter(DataTable &old_dt, LocalStorageAlterLocks &locks);
+	LocalStorageAlterLocks BeginAlter(DataTable &old_dt);
 	//! Replaces the storage of the old version of the table by the one of the new version
 	void FinishAlter(DataTable &old_dt, DataTable &new_dt, shared_ptr<LocalTableStorage> new_storage);
 	//! Flushes the local rows into the shared table and indexes; invalidates the database if they cannot be restored
