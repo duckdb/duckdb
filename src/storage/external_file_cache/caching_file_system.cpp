@@ -847,6 +847,9 @@ bool CachingFileHandle::IsCached(idx_t location, idx_t nr_bytes) {
 }
 
 string CachingFileHandle::GetDirectoryBlockPath(idx_t location, idx_t nr_bytes) {
+	if (!IsRemoteFile()) {
+		return string();
+	}
 	CacheValidationInfo info;
 	if (!Validate()) {
 		auto current_cached_file = EnsureCachedFileCurrent();

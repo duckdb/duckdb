@@ -166,7 +166,7 @@ private:
 	void EraseCachedFileKey(const string &path);
 	//! Delete the ObjectCache entries for the given cached file paths.
 	void DeleteObjectCacheEntries(const vector<string> &paths);
-	//! Remove the oldest files of the cache directory until it fits its budget
+	//! Remove the oldest files of the cache directory until it fits its budget; requires directory_eviction_lock
 	void EvictDirectoryBlocks(const string &directory);
 
 	//! The BufferManager used to cache files
