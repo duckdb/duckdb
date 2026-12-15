@@ -843,8 +843,8 @@ EXPLAIN SELECT 0 AS g, sum(f.amount), count(*) FROM cl.shuffled f JOIN cl.dim d 
 ----
 physical_plan	<!REGEX>:.*Union.*
 
-# the keys of the join can be dates or timestamps, whose zonemaps are read as numbers as well, or decimals of at
-# most 38 digits
+# the keys of the join can be dates or timestamps, whose zonemaps are read as numbers as well, cast between integer
+# widths, which the filter of the hash join is pushed through, or decimals of at most 38 digits
 statement ok
 CREATE TABLE cl.dim_date AS SELECT DATE '2000-01-01' + i::INTEGER AS id, (i // 16)::INTEGER AS grp FROM range(64) r(i);
 
@@ -859,6 +859,12 @@ CREATE TABLE cl.dim_ts AS SELECT TIMESTAMP '2000-01-01' + to_hours(i) AS id, (i 
 
 statement ok
 CREATE TABLE cl.fact_ts AS SELECT TIMESTAMP '2000-01-01' + to_hours(i // 1024) AS fk, (i % 100)::BIGINT AS amount FROM range(65536) r(i);
+
+statement ok
+CREATE TABLE cl.dim_big AS SELECT i::BIGINT AS id, (i // 16)::INTEGER AS grp FROM range(64) r(i);
+
+statement ok
+CREATE TABLE cl.fact_big AS SELECT (i // 1024)::BIGINT AS fk, (i % 100)::BIGINT AS amount FROM range(65536) r(i);
 
 statement ok
 CREATE TABLE cl.dim_dec AS SELECT i::DECIMAL(38,0) AS id, (i // 16)::INTEGER AS grp FROM range(64) r(i);
@@ -895,6 +901,16 @@ physical_plan	<!REGEX>:.*Union.*
 
 query II
 EXPLAIN SELECT 0 AS g, sum(f.amount), count(*) FROM cl.fact_ts f JOIN cl.dim_ts d ON f.fk = d.id WHERE d.grp = 0 UNION ALL SELECT 1, sum(f.amount), count(*) FROM cl.fact_ts f JOIN cl.dim_ts d ON f.fk = d.id WHERE d.grp = 1 UNION ALL SELECT 2, sum(f.amount), count(*) FROM cl.fact_ts f JOIN cl.dim_ts d ON f.fk = d.id WHERE d.grp = 2 UNION ALL SELECT 3, sum(f.amount), count(*) FROM cl.fact_ts f JOIN cl.dim_ts d ON f.fk = d.id WHERE d.grp = 3;
+----
+physical_plan	<REGEX>:.*Union.*
+
+query II
+EXPLAIN SELECT 0 AS g, sum(f.amount), count(*) FROM cl.fact f JOIN cl.dim_big d ON f.fk = d.id WHERE d.grp = 0 UNION ALL SELECT 1, sum(f.amount), count(*) FROM cl.fact f JOIN cl.dim_big d ON f.fk = d.id WHERE d.grp = 1 UNION ALL SELECT 2, sum(f.amount), count(*) FROM cl.fact f JOIN cl.dim_big d ON f.fk = d.id WHERE d.grp = 2 UNION ALL SELECT 3, sum(f.amount), count(*) FROM cl.fact f JOIN cl.dim_big d ON f.fk = d.id WHERE d.grp = 3;
+----
+physical_plan	<REGEX>:.*Union.*
+
+query II
+EXPLAIN SELECT 0 AS g, sum(f.amount), count(*) FROM cl.fact_big f JOIN cl.dim d ON f.fk = d.id WHERE d.grp = 0 UNION ALL SELECT 1, sum(f.amount), count(*) FROM cl.fact_big f JOIN cl.dim d ON f.fk = d.id WHERE d.grp = 1 UNION ALL SELECT 2, sum(f.amount), count(*) FROM cl.fact_big f JOIN cl.dim d ON f.fk = d.id WHERE d.grp = 2 UNION ALL SELECT 3, sum(f.amount), count(*) FROM cl.fact_big f JOIN cl.dim d ON f.fk = d.id WHERE d.grp = 3;
 ----
 physical_plan	<REGEX>:.*Union.*
 

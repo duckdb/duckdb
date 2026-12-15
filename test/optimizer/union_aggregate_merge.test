@@ -63,7 +63,7 @@ CREATE TABLE cl.fact AS SELECT (i // 1024)::INTEGER AS fk, (i % 100)::BIGINT AS 
 statement ok
 CREATE TABLE cl.shuffled AS SELECT (hash(i) % 64)::INTEGER AS fk, (i % 100)::BIGINT AS amount FROM range(65536) r(i);
 
-# the same join on dates and on timestamps
+# the same join on dates, on timestamps and between integer widths
 statement ok
 CREATE TABLE cl.dim_date AS SELECT DATE '2000-01-01' + i::INTEGER AS id, (i // 16)::INTEGER AS grp FROM range(64) r(i);
 
@@ -75,6 +75,9 @@ CREATE TABLE cl.dim_ts AS SELECT TIMESTAMP '2000-01-01' + to_hours(i) AS id, (i 
 
 statement ok
 CREATE TABLE cl.fact_ts AS SELECT TIMESTAMP '2000-01-01' + to_hours(i // 1024) AS fk, (i % 100)::BIGINT AS amount FROM range(65536) r(i);
+
+statement ok
+CREATE TABLE cl.dim_big AS SELECT i::BIGINT AS id, (i // 16)::INTEGER AS grp FROM range(64) r(i);
 
 statement ok
 CHECKPOINT cl;
@@ -996,6 +999,14 @@ SELECT 0 AS g, sum(f.amount), count(*) FROM cl.fact_date f JOIN cl.dim_date d ON
 
 query III
 SELECT 0 AS g, sum(f.amount), count(*) FROM cl.fact_ts f JOIN cl.dim_ts d ON f.fk = d.id WHERE d.grp = 0 UNION ALL SELECT 1, sum(f.amount), count(*) FROM cl.fact_ts f JOIN cl.dim_ts d ON f.fk = d.id WHERE d.grp = 1 UNION ALL SELECT 2, sum(f.amount), count(*) FROM cl.fact_ts f JOIN cl.dim_ts d ON f.fk = d.id WHERE d.grp = 2 UNION ALL SELECT 3, sum(f.amount), count(*) FROM cl.fact_ts f JOIN cl.dim_ts d ON f.fk = d.id WHERE d.grp = 3;
+----
+0	810336	16384
+1	810592	16384
+2	810848	16384
+3	811104	16384
+
+query III
+SELECT 0 AS g, sum(f.amount), count(*) FROM cl.fact f JOIN cl.dim_big d ON f.fk = d.id WHERE d.grp = 0 UNION ALL SELECT 1, sum(f.amount), count(*) FROM cl.fact f JOIN cl.dim_big d ON f.fk = d.id WHERE d.grp = 1 UNION ALL SELECT 2, sum(f.amount), count(*) FROM cl.fact f JOIN cl.dim_big d ON f.fk = d.id WHERE d.grp = 2 UNION ALL SELECT 3, sum(f.amount), count(*) FROM cl.fact f JOIN cl.dim_big d ON f.fk = d.id WHERE d.grp = 3;
 ----
 0	810336	16384
 1	810592	16384

@@ -11,6 +11,7 @@
 #include "duckdb/optimizer/column_binding_replacer.hpp"
 #include "duckdb/optimizer/filter_combiner.hpp"
 #include "duckdb/optimizer/filter_pushdown.hpp"
+#include "duckdb/optimizer/join_filter_pushdown_optimizer.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/optimizer/partition_filter_statistics.hpp"
 #include "duckdb/optimizer/plan_signature.hpp"
@@ -19,6 +20,7 @@
 #include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "duckdb/planner/expression/bound_case_expression.hpp"
+#include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
@@ -785,21 +787,39 @@ private:
 		return std::ceil(MaxValue<double>(rows, 1) / task_rows);
 	}
 
+	//! The column that a join compares, where the join reads it from a scan directly or through a cast between
+	//! integer widths, which the filter of the hash join on the other side is pushed through as well
+	//! (JoinFilterPushdownOptimizer)
+	static optional_ptr<const BoundColumnRefExpression> JoinKeyColumn(const Expression &expr) {
+		if (expr.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
+			return &expr.Cast<BoundColumnRefExpression>();
+		}
+		if (BoundCastExpression::IsCast(expr)) {
+			auto &child = BoundCastExpression::Child(expr.Cast<BoundFunctionExpression>());
+			if (JoinFilterPushdownOptimizer::IsIntegralCast(child.GetReturnType(), expr.GetReturnType())) {
+				return JoinKeyColumn(child);
+			}
+		}
+		return nullptr;
+	}
+
 	//! The columns of scans other than the varying one that an inner join below the aggregate compares for equality
-	//! with a column of the varying scan, by the table index of the scan. Only columns that the join reads from the
-	//! scans directly
+	//! with a column of the varying scan, by the table index of the scan
 	static void JoinKeys(const LogicalOperator &op, const LogicalGet &varying,
 	                     unordered_map<TableIndex, ProjectionIndex> &keys) {
 		if (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
 		    op.Cast<LogicalComparisonJoin>().join_type == JoinType::INNER) {
 			for (auto &condition : op.Cast<LogicalComparisonJoin>().conditions) {
-				if (!condition.IsComparison() || condition.GetComparisonType() != ExpressionType::COMPARE_EQUAL ||
-				    condition.GetLHS().GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
-				    condition.GetRHS().GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+				if (!condition.IsComparison() || condition.GetComparisonType() != ExpressionType::COMPARE_EQUAL) {
 					continue;
 				}
-				auto &left = condition.GetLHS().Cast<BoundColumnRefExpression>().Binding();
-				auto &right = condition.GetRHS().Cast<BoundColumnRefExpression>().Binding();
+				auto left_column = JoinKeyColumn(condition.GetLHS());
+				auto right_column = JoinKeyColumn(condition.GetRHS());
+				if (!left_column || !right_column) {
+					continue;
+				}
+				auto &left = left_column->Binding();
+				auto &right = right_column->Binding();
 				if (left.table_index == varying.table_index) {
 					keys.emplace(right.table_index, right.column_index);
 				} else if (right.table_index == varying.table_index) {
