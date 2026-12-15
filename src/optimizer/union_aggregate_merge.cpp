@@ -1,6 +1,7 @@
 #include "duckdb/optimizer/union_aggregate_merge.hpp"
 
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
+#include "duckdb/common/unordered_map.hpp"
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/common/value_operations/value_operations.hpp"
 #include "duckdb/function/partition_stats.hpp"
@@ -31,6 +32,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <type_traits>
 
 namespace duckdb {
@@ -772,31 +774,186 @@ private:
 		return std::ceil(MaxValue<double>(rows, 1) / task_rows);
 	}
 
-	//! The rows of the scans below an operator other than the varying one, and the most tasks that one of them has
-	static void OtherScanRows(LogicalOperator &op, const LogicalGet &varying, ClientContext &context, double &rows,
-	                          double &most_tasks) {
-		if (op.type == LogicalOperatorType::LOGICAL_GET && &op != &varying) {
-			auto scan_rows = double(op.EstimateCardinality(context));
-			rows += scan_rows;
-			most_tasks = MaxValue(most_tasks, ScanTasks(op.Cast<LogicalGet>(), scan_rows));
+	//! The columns of scans other than the varying one that an inner join below the aggregate compares for equality
+	//! with a column of the varying scan, by the table index of the scan. Only columns that the join reads from the
+	//! scans directly
+	static void JoinKeys(const LogicalOperator &op, const LogicalGet &varying,
+	                     unordered_map<TableIndex, ProjectionIndex> &keys) {
+		if (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
+		    op.Cast<LogicalComparisonJoin>().join_type == JoinType::INNER) {
+			for (auto &condition : op.Cast<LogicalComparisonJoin>().conditions) {
+				if (!condition.IsComparison() || condition.GetComparisonType() != ExpressionType::COMPARE_EQUAL ||
+				    condition.GetLHS().GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
+				    condition.GetRHS().GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+					continue;
+				}
+				auto &left = condition.GetLHS().Cast<BoundColumnRefExpression>().Binding();
+				auto &right = condition.GetRHS().Cast<BoundColumnRefExpression>().Binding();
+				if (left.table_index == varying.table_index) {
+					keys.emplace(right.table_index, right.column_index);
+				} else if (right.table_index == varying.table_index) {
+					keys.emplace(left.table_index, left.column_index);
+				}
+			}
 		}
 		for (auto &child : op.children) {
-			OtherScanRows(*child, varying, context, rows, most_tasks);
+			JoinKeys(*child, varying, keys);
 		}
 	}
 
-	//! The rows that the aggregates of all branches together, or their inputs, are estimated to return, as every branch
-	//! estimates them for itself. With many branches a sample of them, spread evenly over the branches, is estimated
-	//! and scaled by their count, as join ordering repeats the estimates for the branches that stay separate. False
-	//! where a branch has no estimate
+	//! The rows that the scans below an operator other than the varying one read, and the most tasks that one of
+	//! them hands out to threads, for the branches together and for the merged plan
+	struct OtherScans {
+		double branch_rows = 0;
+		double merged_rows = 0;
+		double branch_tasks = 0;
+		double merged_tasks = 0;
+	};
+
+	//! The shares of the rows of a scan, and the row groups, that the branches together and the merged plan read
+	//! where the scan is joined to the varying scan on column. The hash join builds on the varying side, the smaller
+	//! one, and the scan skips the row groups whose bounds of the column lie outside of the keys of the build side
+	//! (JoinFilterPushdownOptimizer). Which keys the constants of a branch select is not known: they are taken to be
+	//! as many consecutive keys as the share of the varying table that the branch selects, the best case for the
+	//! branches, anywhere in the domain of the column, so a row group is read with the probability that its bounds
+	//! and such a range meet. The merged plan builds on the rows of all branches. Where the scan is not clustered by
+	//! the column the bounds of its row groups span the domain and every branch reads them all. False where the row
+	//! groups are not known or the varying side is not the smaller one
+	bool JoinedScanShares(LogicalGet &get, ProjectionIndex column, double varying_rows, double branch_share,
+	                      double branch_count, double &branch_rows, double &merged_rows, double &branch_tasks,
+	                      double &merged_tasks) {
+		auto &context = optimizer.context;
+		auto table = get.GetTable();
+		if (!table || !table->IsDuckTable() || !get.function.get_partition_stats || !get.bind_data ||
+		    column.GetIndex() >= get.GetColumnIds().size()) {
+			return false;
+		}
+		auto &column_id = get.GetColumnIds()[column.GetIndex()];
+		StorageIndex storage_index;
+		if (!get.TryGetStorageIndex(column_id, storage_index)) {
+			return false;
+		}
+		const auto type = get.GetColumnType(column_id);
+		if (!type.IsNumeric() || varying_rows > double(get.EstimateCardinality(context))) {
+			return false;
+		}
+		auto &storage = table->Cast<DuckTableEntry>().GetStorage();
+		if (storage.GetRowGroupCountWithoutLoading(context) > MAX_ZONEMAP_ROW_GROUPS) {
+			return false;
+		}
+		GetPartitionStatsInput input(get.function, get.bind_data.get());
+		auto partitions = get.function.get_partition_stats(context, input);
+		if (partitions.empty() || partitions.size() > MAX_ZONEMAP_ROW_GROUPS) {
+			return false;
+		}
+		// the bounds of the column in a sample of the row groups, spread evenly over the table, and over all of them
+		const auto stride = (partitions.size() + MAX_SAMPLED_ROW_GROUPS - 1) / MAX_SAMPLED_ROW_GROUPS;
+		double table_rows = 0;
+		for (auto &partition : partitions) {
+			table_rows += double(partition.count);
+		}
+		vector<pair<double, double>> bounds;
+		vector<double> counts;
+		bool domain_known = false;
+		double domain_min = 0;
+		double domain_max = 0;
+		double sampled_rows = 0;
+		for (idx_t partition_idx = 0; partition_idx < partitions.size(); partition_idx += stride) {
+			auto &partition = partitions[partition_idx];
+			sampled_rows += double(partition.count);
+			counts.push_back(double(partition.count));
+			unique_ptr<BaseStatistics> statistics;
+			if (partition.partition_row_group) {
+				statistics = partition.partition_row_group->GetColumnStatistics(storage_index);
+			}
+			if (!statistics || !statistics->GetType().EqualsIncludingCollation(type) ||
+			    !NumericStats::HasMinMax(*statistics)) {
+				// read by every branch
+				bounds.emplace_back(0, std::numeric_limits<double>::infinity());
+				continue;
+			}
+			const auto min = NumericStats::Min(*statistics).GetValue<double>();
+			const auto max = NumericStats::Max(*statistics).GetValue<double>();
+			domain_min = domain_known ? MinValue(domain_min, min) : min;
+			domain_max = domain_known ? MaxValue(domain_max, max) : max;
+			domain_known = true;
+			bounds.emplace_back(min, max);
+		}
+		if (sampled_rows <= 0) {
+			return false;
+		}
+		// a key is a point of the domain for a fractional column, one of its values for an integral one
+		const auto point = type.IsIntegral() ? 1 : 0;
+		const auto domain = domain_max - domain_min + point;
+		const auto merged_share = MinValue<double>(1, branch_share * branch_count);
+		branch_rows = 0;
+		merged_rows = 0;
+		branch_tasks = 0;
+		merged_tasks = 0;
+		for (idx_t i = 0; i < bounds.size(); i++) {
+			// the probability that the bounds and a range of keys of the share meet
+			double branch_read = 1;
+			double merged_read = 1;
+			if (domain > 0 && bounds[i].second < std::numeric_limits<double>::infinity()) {
+				const auto width = (bounds[i].second - bounds[i].first + point) / domain;
+				branch_read = MinValue<double>(1, width + branch_share);
+				merged_read = MinValue<double>(1, width + merged_share);
+			}
+			branch_rows += branch_read * counts[i];
+			merged_rows += merged_read * counts[i];
+			branch_tasks += branch_read;
+			merged_tasks += merged_read;
+		}
+		// what the sample says, for the whole table, as shares of the rows and in row groups
+		const auto sample_scale = double(partitions.size()) / double(bounds.size());
+		branch_rows *= branch_count / sampled_rows;
+		merged_rows /= sampled_rows;
+		branch_tasks *= branch_count * sample_scale;
+		merged_tasks *= sample_scale;
+		return true;
+	}
+
+	//! The rows of the scans below an operator other than the varying one, and the most tasks that one of them hands
+	//! out, for the branches together and for the merged plan. Every branch reads all of a scan, unless the scan is
+	//! joined to the varying scan and skips row groups (JoinedScanShares). varying_rows is the estimate of the rows
+	//! of the varying scan of one branch, branch_share their share of its table
+	void OtherScanRows(LogicalOperator &op, const LogicalGet &varying,
+	                   const unordered_map<TableIndex, ProjectionIndex> &keys, double varying_rows, double branch_share,
+	                   double branch_count, OtherScans &result) {
+		if (op.type == LogicalOperatorType::LOGICAL_GET && &op != &varying) {
+			auto &get = op.Cast<LogicalGet>();
+			const auto scan_rows = double(get.EstimateCardinality(optimizer.context));
+			double branch_rows = branch_count;
+			double merged_rows = 1;
+			double merged_tasks = ScanTasks(get, scan_rows);
+			double branch_tasks = branch_count * merged_tasks;
+			auto key = keys.find(get.table_index);
+			if (key != keys.end()) {
+				JoinedScanShares(get, key->second, varying_rows, branch_share, branch_count, branch_rows, merged_rows,
+				                 branch_tasks, merged_tasks);
+			}
+			result.branch_rows += branch_rows * scan_rows;
+			result.merged_rows += merged_rows * scan_rows;
+			result.branch_tasks = MaxValue(result.branch_tasks, branch_tasks);
+			result.merged_tasks = MaxValue(result.merged_tasks, merged_tasks);
+		}
+		for (auto &child : op.children) {
+			OtherScanRows(*child, varying, keys, varying_rows, branch_share, branch_count, result);
+		}
+	}
+
+	//! The rows that an operator of every branch, as target gives it, is estimated to return, for all branches
+	//! together, as every branch estimates them for itself. With many branches a sample of them, spread evenly over
+	//! the branches, is estimated and scaled by their count, as join ordering repeats the estimates for the branches
+	//! that stay separate. False where a branch has no estimate
+	template <class TARGET>
 	static bool EstimateBranchRows(RelationStatsExtractor &extractor, const vector<reference<Branch>> &merged,
-	                               bool of_input, double &rows) {
+	                               TARGET target, double &rows) {
 		const auto stride = (merged.size() + MAX_SAMPLED_BRANCHES - 1) / MAX_SAMPLED_BRANCHES;
 		rows = 0;
 		idx_t sampled_count = 0;
 		for (idx_t b = 0; b < merged.size(); b += stride) {
-			auto &aggregate = *merged[b].get().aggregate;
-			auto stats = extractor.Extract(of_input ? *aggregate.children[0] : aggregate);
+			auto stats = extractor.Extract(target(merged[b].get()));
 			if (!stats) {
 				return false;
 			}
@@ -810,7 +967,8 @@ private:
 	//! Whether one aggregate over one pass is expected to be faster than the branches.
 	//!
 	//! What the merged plan saves are scans. Every branch reads the tables below it again, except for the row groups
-	//! of the varying scan that its constants rule out. The merged scan, on the other hand, compares every row that
+	//! of the varying scan that its constants rule out, and those of a table joined to the varying scan whose keys
+	//! the branch does not select (JoinedScanShares). The merged scan, on the other hand, compares every row that
 	//! it reads with the constants of every branch (an IN list or an OR of their conjunctions), where a branch
 	//! compares it with its own constants only, unless the constants of one column are consecutive integers, which
 	//! the scan checks as a range. The rows that reach the aggregates are the same in both plans, but the merged
@@ -833,10 +991,7 @@ private:
 		auto &get = primary.scans[varying_scan].get()->Cast<LogicalGet>();
 		const auto branch_count = double(merged.size());
 
-		// the rows that the scans read
-		double other_rows = 0;
-		double scan_tasks = 0;
-		OtherScanRows(aggregate, get, context, other_rows, scan_tasks);
+		// the rows that the varying scan reads
 		double branch_rows;
 		double merged_rows;
 		double merged_tasks;
@@ -844,10 +999,29 @@ private:
 			branch_rows = merged_rows = double(get.EstimateCardinality(context));
 			merged_tasks = ScanTasks(get, merged_rows);
 		}
-		scan_tasks = MaxValue(scan_tasks, merged_tasks);
+		// the rows of the other scans, of which a scan joined to the varying scan reads the part that the keys of a
+		// branch select: as every branch estimates the rows of its varying scan for itself, the share of its table
+		RelationStatsExtractor extractor(context);
+		unordered_map<TableIndex, ProjectionIndex> keys;
+		JoinKeys(aggregate, get, keys);
+		double varying_rows = 0;
+		double branch_share = 1;
+		if (!keys.empty()) {
+			if (!EstimateBranchRows(
+			        extractor, merged,
+			        [&](Branch &branch) -> LogicalOperator & { return *branch.scans[varying_scan].get(); },
+			        varying_rows)) {
+				return false;
+			}
+			varying_rows /= branch_count;
+			const auto table_rows = double(get.EstimateCardinality(context));
+			branch_share = table_rows > 0 ? MinValue<double>(1, varying_rows / table_rows) : 1;
+		}
+		OtherScans other;
+		OtherScanRows(aggregate, get, keys, varying_rows, branch_share, branch_count, other);
 		const auto threads = double(TaskScheduler::GetScheduler(context).NumberOfThreads());
-		const auto branch_threads = MinValue(threads, branch_count * scan_tasks);
-		const auto merged_threads = MinValue(threads, scan_tasks);
+		const auto branch_threads = MinValue(threads, MaxValue(other.branch_tasks, branch_count * merged_tasks));
+		const auto merged_threads = MinValue(threads, MaxValue(other.merged_tasks, merged_tasks));
 		// the comparisons with constants that the merged scan makes per row more than a branch: one per branch and
 		// compared column, but none where the constants of a single column make a range (FilterCombiner::IsDenseRange)
 		auto extra_comparisons = (branch_count - 1) * double(key_columns.size());
@@ -863,20 +1037,22 @@ private:
 		const auto merged_row_cost = 1 + COMPARISON_COST * extra_comparisons;
 		//! Whether the merged plan is ahead if this many rows reach the aggregates of all branches together
 		const auto is_ahead = [&](double input_rows) {
-			const auto branch_work = branch_count * other_rows + branch_rows + input_rows;
-			const auto merged_work = other_rows + merged_row_cost * merged_rows + MERGED_AGGREGATE_COST * input_rows;
+			const auto branch_work = other.branch_rows + branch_rows + input_rows;
+			const auto merged_work =
+			    other.merged_rows + merged_row_cost * merged_rows + MERGED_AGGREGATE_COST * input_rows;
 			return branch_work / branch_threads >= MIN_GAIN * merged_work / merged_threads;
 		};
-		if (branch_count * other_rows + branch_rows <= other_rows + merged_rows || !is_ahead(0)) {
+		if (other.branch_rows + branch_rows <= other.merged_rows + merged_rows || !is_ahead(0)) {
 			// the merged plan reads no less, or not enough less, and the rows that reach the aggregates only add to it
 			return false;
 		}
 
 		// the rows that reach the aggregates of all branches together, as every branch estimates them for itself, since
 		// an estimate of the first branch alone is zero where its constants are outside of the statistics of the table
-		RelationStatsExtractor extractor(context);
 		double input_rows;
-		if (!EstimateBranchRows(extractor, merged, true, input_rows)) {
+		if (!EstimateBranchRows(
+		        extractor, merged, [](Branch &branch) -> LogicalOperator & { return *branch.aggregate->children[0]; },
+		        input_rows)) {
 			return false;
 		}
 		if (!is_ahead(input_rows)) {
@@ -896,7 +1072,8 @@ private:
 			return true;
 		}
 		double group_rows;
-		if (!EstimateBranchRows(extractor, merged, false, group_rows)) {
+		if (!EstimateBranchRows(
+		        extractor, merged, [](Branch &branch) -> LogicalOperator & { return *branch.aggregate; }, group_rows)) {
 			return false;
 		}
 		return group_rows * MIN_GROUP_REDUCTION <= input_rows;
