@@ -727,14 +727,31 @@ void FilterTargetFinder::FindWindowFilterTargets(LogicalWindow &window, const ve
 	FindTargets(*window.children[0], FilterColumns(partition_columns), targets);
 }
 
-static bool IsMaterializationCast(const Expression &expr) {
-	if (!BoundCastExpression::IsCast(expr)) {
+// Materialization chose the integral representation from the statistics at this operator. Its operand can
+// still throw, and neither narrowing casts nor offset compressors can be evaluated on arbitrary scan rows.
+static bool MaterializationCanThrow(const Expression &expr) {
+	if (!expr.CanThrow()) {
 		return false;
 	}
-	auto &cast = expr.Cast<BoundFunctionExpression>();
-	return CMUtils::GetExpressionType(cast) == CMExpressionType::CAST && RuntimeFilterCastUtil::IsBuiltinCast(cast) &&
-	       IsJoinFilterPushdownIntegralType(BoundCastExpression::Child(cast).GetReturnType()) &&
-	       IsJoinFilterPushdownIntegralType(cast.GetReturnType());
+	if (expr.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
+		return true;
+	}
+	auto &function = expr.Cast<BoundFunctionExpression>();
+	auto &children = function.GetChildren();
+	if (children.empty() || !IsJoinFilterPushdownIntegralType(children[0]->GetReturnType()) ||
+	    !IsJoinFilterPushdownIntegralType(expr.GetReturnType())) {
+		return true;
+	}
+	switch (CMUtils::GetExpressionType(function)) {
+	case CMExpressionType::CAST:
+		return !RuntimeFilterCastUtil::IsBuiltinCast(expr) || children[0]->CanThrow();
+	case CMExpressionType::COMPRESS:
+		// Integral offset compression checks the proven range in assertion builds.
+		return children.size() != 2 || children[1]->GetExpressionClass() != ExpressionClass::BOUND_CONSTANT ||
+		       children[0]->CanThrow();
+	default:
+		return true;
+	}
 }
 
 // Column remapping proves where each key comes from. A tuple filter also has to preserve evaluation
@@ -757,13 +774,7 @@ static bool CanPushCompositeFilterThrough(const LogicalOperator &op) {
 	}
 	bool can_reorder = true;
 	LogicalOperatorVisitor::EnumerateExpressions(op, [&](const unique_ptr<Expression> *expr) {
-		// Materialization chose the built-in integer cast from the input statistics at this operator.
-		// Its operand can still throw, and the cast cannot be evaluated on arbitrary scan rows.
-		const auto &expression = **expr;
-		const auto can_throw = IsMaterializationCast(expression)
-		                           ? BoundCastExpression::Child(expression.Cast<BoundFunctionExpression>()).CanThrow()
-		                           : expression.CanThrow();
-		can_reorder &= !can_throw && !ExpressionBarrier::Contains(expression);
+		can_reorder &= !MaterializationCanThrow(**expr) && !ExpressionBarrier::Contains(**expr);
 	});
 	return can_reorder;
 }
