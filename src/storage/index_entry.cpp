@@ -15,7 +15,8 @@
 namespace duckdb {
 
 IndexEntry::IndexEntry(unique_ptr<Index> index_p, idx_t index_oid_p, const ConstraintCheckMode check_mode_p)
-    : index_oid(index_oid_p), owned_index(std::move(index_p)), check_mode(check_mode_p) {
+    : index_oid(index_oid_p), last_commit(0), owned_index(std::move(index_p)), check_mode(check_mode_p),
+      building(false), build_transaction(0) {
 	if (owned_index->IsBound()) {
 		bind_state = IndexBindState::BOUND;
 	} else {
@@ -23,9 +24,42 @@ IndexEntry::IndexEntry(unique_ptr<Index> index_p, idx_t index_oid_p, const Const
 	}
 }
 
+IndexEntry::IndexEntry(const BoundIndex &index_template, transaction_t build_commit, transaction_t build_transaction_p)
+    : bind_state(IndexBindState::BOUND), index_oid(DConstants::INVALID_INDEX), last_commit(build_commit),
+      owned_index(index_template.CreateEmptyCopy(IndexConstraintType::NONE)), check_mode(ConstraintCheckMode::DEFAULT),
+      building(true), build_transaction(build_transaction_p) {
+	D_ASSERT(owned_index->GetConstraintType() == IndexConstraintType::NONE);
+	D_ASSERT(owned_index->Cast<BoundIndex>().SupportsDeltaIndexes());
+}
+
+IndexEntry::IndexEntry(unique_ptr<UnboundIndex> placeholder, transaction_t build_commit,
+                       transaction_t build_transaction_p)
+    : bind_state(IndexBindState::BOUND), index_oid(DConstants::INVALID_INDEX), last_commit(build_commit),
+      owned_index(std::move(placeholder)), check_mode(ConstraintCheckMode::DEFAULT), building(true),
+      build_transaction(build_transaction_p) {
+	D_ASSERT(owned_index->GetConstraintType() == IndexConstraintType::NONE);
+}
+
+void IndexEntry::BufferBuildChange(DataChunk &chunk, Vector &row_ids, const BufferedIndexReplay replay_type) {
+	// a building index never fails a commit: an error fails the build instead
+	if (build_error.HasError()) {
+		return;
+	}
+	build_changed_rows += chunk.size();
+	try {
+		owned_index->Cast<UnboundIndex>().BufferBuildChunk(chunk, row_ids, replay_type);
+	} catch (std::exception &ex) {
+		RecordBuildError(ex);
+	}
+}
+
 void IndexEntry::Append(DataChunk &chunk, Vector &row_ids) {
 	auto entry_lock = lock.GetExclusiveLock();
 	if (!owned_index->IsBound()) {
+		if (building) {
+			BufferBuildChange(chunk, row_ids, BufferedIndexReplay::INSERT_ENTRY);
+			return;
+		}
 		auto &unbound_index = owned_index->Cast<UnboundIndex>();
 		unbound_index.BufferChunk(chunk, row_ids, BufferedIndexReplay::INSERT_ENTRY);
 		return;
@@ -41,13 +75,17 @@ ErrorData IndexEntry::Append(DataChunk &chunk, Vector &row_ids, const shared_ptr
                              IndexAppendMode append_mode, optional_idx active_checkpoint) {
 	auto entry_lock = lock.GetExclusiveLock();
 	if (!owned_index->IsBound()) {
+		if (building) {
+			BufferBuildChange(chunk, row_ids, BufferedIndexReplay::INSERT_ENTRY);
+			return ErrorData();
+		}
 		auto &unbound_index = owned_index->Cast<UnboundIndex>();
 		unbound_index.BufferChunk(chunk, row_ids, BufferedIndexReplay::INSERT_ENTRY);
 		return ErrorData();
 	}
 	auto &bound_index = owned_index->Cast<BoundIndex>();
 
-	unique_ptr<StorageLockKey> delete_lock;
+	StorageLockKey delete_lock;
 	optional_ptr<const BoundIndex> delete_index;
 	if (bound_index.IsUnique() && delete_entry) {
 		delete_lock = delete_entry->lock.GetSharedLock();
@@ -55,10 +93,29 @@ ErrorData IndexEntry::Append(DataChunk &chunk, Vector &row_ids, const shared_ptr
 		delete_index = delete_entry->owned_index->Cast<BoundIndex>();
 	}
 
+	if (building) {
+		// a building index never fails a commit: an error fails the build instead
+		if (build_error.HasError()) {
+			return ErrorData();
+		}
+		build_changed_rows += chunk.size();
+		try {
+			auto &added_data = deltas.GetOrCreate(bound_index, IndexDeltaType::ADDED_DATA);
+			IndexAppendInfo index_append_info(append_mode, nullptr);
+			auto error = added_data.Append(chunk, row_ids, index_append_info);
+			if (error.HasError()) {
+				build_error = std::move(error);
+			}
+		} catch (std::exception &ex) {
+			RecordBuildError(ex);
+		}
+		return ErrorData();
+	}
+
 	bool lookup_main_index = false;
 	optional_ptr<BoundIndex> append_index;
-	if (bound_index.SupportsDeltaIndexes() && deltas.ShouldUse(active_checkpoint)) {
-		append_index = deltas.GetOrCreate(bound_index, IndexDeltaType::ADDED_DATA_DURING_CHECKPOINT);
+	if (bound_index.SupportsDeltaIndexes() && UseDeltas(active_checkpoint)) {
+		append_index = deltas.GetOrCreate(bound_index, IndexDeltaType::ADDED_DATA);
 		if (bound_index.IsUnique()) {
 			lookup_main_index = true;
 		}
@@ -70,7 +127,7 @@ ErrorData IndexEntry::Append(DataChunk &chunk, Vector &row_ids, const shared_ptr
 			if (delete_index) {
 				lookup_append_info.delete_indexes.push_back(*delete_index);
 			}
-			if (auto delta = deltas.Find(IndexDeltaType::REMOVED_DATA_DURING_CHECKPOINT)) {
+			if (auto delta = deltas.Find(IndexDeltaType::REMOVED_DATA)) {
 				lookup_append_info.delete_indexes.push_back(*delta);
 			}
 			bound_index.VerifyAppend(chunk, lookup_append_info, optional_ptr<ConflictManager>());
@@ -90,9 +147,26 @@ ErrorData IndexEntry::Append(DataChunk &chunk, Vector &row_ids, const shared_ptr
 	return bound_index.Append(chunk, row_ids, index_append_info);
 }
 
+void IndexEntry::RecordBuildError(std::exception &ex) {
+	ErrorData error(ex);
+	if (Exception::InvalidatesDatabase(error.Type())) {
+		// the database is already invalidated: don't hide it
+		throw;
+	}
+	build_error = std::move(error);
+}
+
 void IndexEntry::RevertAppend(DataChunk &chunk, Vector &row_ids) {
 	auto entry_lock = lock.GetExclusiveLock();
-	if (auto delta = deltas.Find(IndexDeltaType::ADDED_DATA_DURING_CHECKPOINT)) {
+	if (building && build_error.HasError()) {
+		return;
+	}
+	if (building && !owned_index->IsBound()) {
+		// the replay removes the rows the reverted append buffered
+		BufferBuildChange(chunk, row_ids, BufferedIndexReplay::DEL_ENTRY);
+		return;
+	}
+	if (auto delta = deltas.Find(IndexDeltaType::ADDED_DATA)) {
 		delta->Delete(chunk, row_ids);
 		return;
 	}
@@ -156,17 +230,24 @@ static void AppendIndexEntries(BoundIndex &index, DataChunk &chunk, Vector &row_
 	}
 }
 
-static bool TryDeleteAll(BoundIndex &index, DataChunk &chunk, Vector &row_ids) {
-	const auto delete_count = index.TryDelete(chunk, row_ids, nullptr, nullptr);
+//! Deletes the rows that are in the delta, and appends the others to the target
+static void DeleteOrAppend(BoundIndex &delta, BoundIndex &target, DataChunk &chunk, Vector &row_ids) {
+	SelectionVector remaining_sel(STANDARD_VECTOR_SIZE);
+	const auto delete_count = delta.TryDelete(chunk, row_ids, nullptr, remaining_sel);
+	if (delete_count == chunk.size()) {
+		return;
+	}
 	if (delete_count == 0) {
-		return false;
+		AppendIndexEntries(target, chunk, row_ids);
+		return;
 	}
-	if (delete_count != chunk.size()) {
-		// This should not happen: RemoveFromIndexes works on a per-row-group basis, and appends during a checkpoint
-		// always use new row groups, so the two groups of data should be separate.
-		throw InternalException("IndexEntry::RemoveFromIndex - partially deleted from the checkpoint delta");
-	}
-	return true;
+	// the delete covers rows from both before and after the delta was created
+	const auto remaining_count = chunk.size() - delete_count;
+	DataChunk remaining_chunk;
+	remaining_chunk.InitializeEmpty(chunk.GetTypes());
+	remaining_chunk.Slice(chunk, remaining_sel, remaining_count);
+	Vector remaining_row_ids(row_ids, remaining_sel, remaining_count);
+	AppendIndexEntries(target, remaining_chunk, remaining_row_ids);
 }
 
 static void ApplyIndexRemoval(BoundIndex &index, IndexDeltas &deltas, DataChunk &chunk, Vector &row_ids,
@@ -213,22 +294,23 @@ static void ApplyIndexRemoval(BoundIndex &index, IndexDeltas &deltas, DataChunk 
 	}
 }
 
-static void ApplyIndexRemovalDuringCheckpoint(BoundIndex &index, IndexDeltas &deltas, DataChunk &chunk, Vector &row_ids,
-                                              const IndexRemovalType removal_type) {
+static void ApplyIndexRemovalToDeltas(BoundIndex &index, IndexDeltas &deltas, DataChunk &chunk, Vector &row_ids,
+                                      const IndexRemovalType removal_type) {
 	D_ASSERT(removal_type != IndexRemovalType::DELETED_ROWS_IN_USE);
 
 	switch (removal_type) {
 	case IndexRemovalType::MAIN_INDEX_ONLY:
 	case IndexRemovalType::MAIN_INDEX: {
-		// Removing from the main index cannot happen directly due to the concurrent checkpoint; add the removal to a
+		// Removing from the main index cannot happen directly during a checkpoint or a build; add the removal to a
 		// delta index.
-		auto &removed_data = deltas.GetOrCreate(index, IndexDeltaType::REMOVED_DATA_DURING_CHECKPOINT);
-		auto added_data = deltas.Find(IndexDeltaType::ADDED_DATA_DURING_CHECKPOINT);
+		auto &removed_data = deltas.GetOrCreate(index, IndexDeltaType::REMOVED_DATA);
+		auto added_data = deltas.Find(IndexDeltaType::ADDED_DATA);
 
-		// If we have also added data during this checkpoint, we might need to remove from there instead.
-		// We FIRST try to remove from "added_data_during_checkpoint"; any rows that are not there are added to
-		// "removed_data_during_checkpoint".
-		if (!added_data || !TryDeleteAll(*added_data, chunk, row_ids)) {
+		// If we have also added data to the deltas, we might need to remove from there instead.
+		// We FIRST try to remove from "added_data"; any rows that are not there are added to "removed_data".
+		if (added_data) {
+			DeleteOrAppend(*added_data, removed_data, chunk, row_ids);
+		} else {
 			AppendIndexEntries(removed_data, chunk, row_ids);
 		}
 		if (removal_type == IndexRemovalType::MAIN_INDEX) {
@@ -240,17 +322,15 @@ static void ApplyIndexRemovalDuringCheckpoint(BoundIndex &index, IndexDeltas &de
 	}
 	case IndexRemovalType::REVERT_MAIN_INDEX_ONLY:
 	case IndexRemovalType::REVERT_MAIN_INDEX: {
-		auto &removed_data = deltas.GetOrCreate(index, IndexDeltaType::REMOVED_DATA_DURING_CHECKPOINT);
+		auto &removed_data = deltas.GetOrCreate(index, IndexDeltaType::REMOVED_DATA);
 		// Revert adding to the main index.
-		// We have added data during this checkpoint as well, so the removal might have EITHER:
-		// (1) added data to "removed_data_during_checkpoint" or
-		// (2) removed data from "added_data_during_checkpoint".
-		// Revert by first trying to remove from "removed_data_during_checkpoint"; any rows that were not removed are
-		// re-added to "added_data_during_checkpoint".
-		if (auto added_data = deltas.Find(IndexDeltaType::ADDED_DATA_DURING_CHECKPOINT)) {
-			if (!TryDeleteAll(removed_data, chunk, row_ids)) {
-				AppendIndexEntries(*added_data, chunk, row_ids);
-			}
+		// We have added data to the deltas as well, so the removal might have EITHER:
+		// (1) added data to "removed_data" or
+		// (2) removed data from "added_data".
+		// Revert by first trying to remove from "removed_data"; any rows that were not removed are re-added to
+		// "added_data".
+		if (auto added_data = deltas.Find(IndexDeltaType::ADDED_DATA)) {
+			DeleteOrAppend(removed_data, *added_data, chunk, row_ids);
 		} else {
 			removed_data.Delete(chunk, row_ids);
 		}
@@ -268,24 +348,57 @@ static void ApplyIndexRemovalDuringCheckpoint(BoundIndex &index, IndexDeltas &de
 }
 
 void IndexEntry::RemoveFromIndex(DataChunk &chunk, Vector &row_ids, const IndexRemovalType removal_type,
-                                 const optional_idx active_checkpoint) {
+                                 const optional_idx active_checkpoint, const transaction_t commit_id) {
 	auto entry_lock = lock.GetExclusiveLock();
+	const auto removes_rows =
+	    removal_type == IndexRemovalType::MAIN_INDEX || removal_type == IndexRemovalType::MAIN_INDEX_ONLY;
+	if (removes_rows && commit_id > last_removal_commit) {
+		last_removal_commit = commit_id;
+	}
 	if (!owned_index->IsBound()) {
+		if (building) {
+			if (removal_type == IndexRemovalType::DELETED_ROWS_IN_USE) {
+				// the cleanup of a removal the entry already buffered
+				return;
+			}
+			// a reverted removal is replayed as an append
+			const auto replay_type = removes_rows ? BufferedIndexReplay::DEL_ENTRY : BufferedIndexReplay::INSERT_ENTRY;
+			BufferBuildChange(chunk, row_ids, replay_type);
+			return;
+		}
 		// Buffer the delete: chunk is in table layout with all indexed columns populated.
 		owned_index->Cast<UnboundIndex>().BufferChunk(chunk, row_ids, BufferedIndexReplay::DEL_ENTRY);
 		return;
 	}
 
 	auto &bound_index = owned_index->Cast<BoundIndex>();
+	if (building) {
+		if (build_error.HasError()) {
+			return;
+		}
+		if (removal_type != IndexRemovalType::DELETED_ROWS_IN_USE) {
+			build_changed_rows += chunk.size();
+		}
+		try {
+			if (removal_type == IndexRemovalType::DELETED_ROWS_IN_USE) {
+				ApplyIndexRemoval(bound_index, deltas, chunk, row_ids, removal_type);
+			} else {
+				ApplyIndexRemovalToDeltas(bound_index, deltas, chunk, row_ids, removal_type);
+			}
+		} catch (std::exception &ex) {
+			RecordBuildError(ex);
+		}
+		return;
+	}
 	// Check which indexes we should append to or remove from. This method might also involve appending to indexes:
 	// delta indexes must be filled with data we are removing, or we may be reverting a previous removal.
 	// Not all indexes require delta indexes, so those skip "deleted_rows_in_use" bookkeeping.
 	if (removal_type == IndexRemovalType::DELETED_ROWS_IN_USE) {
 		// Cleanup always removes directly from "deleted_rows_in_use", even during a checkpoint.
 		ApplyIndexRemoval(bound_index, deltas, chunk, row_ids, removal_type);
-	} else if (bound_index.SupportsDeltaIndexes() && deltas.ShouldUse(active_checkpoint)) {
-		// During a checkpoint, route changes through the checkpoint deltas instead of the main index.
-		ApplyIndexRemovalDuringCheckpoint(bound_index, deltas, chunk, row_ids, removal_type);
+	} else if (bound_index.SupportsDeltaIndexes() && UseDeltas(active_checkpoint)) {
+		// During a checkpoint, route changes through the deltas.
+		ApplyIndexRemovalToDeltas(bound_index, deltas, chunk, row_ids, removal_type);
 	} else {
 		ApplyIndexRemoval(bound_index, deltas, chunk, row_ids, removal_type);
 	}
@@ -342,7 +455,7 @@ string IndexEntry::GetIndexType() const {
 
 bool IndexEntry::HasBufferedReplays() const {
 	auto entry_lock = lock.GetSharedLock();
-	if (!owned_index || owned_index->IsBound()) {
+	if (!owned_index || owned_index->IsBound() || building) {
 		return false;
 	}
 	return owned_index->Cast<UnboundIndex>().HasBufferedReplays();
@@ -375,19 +488,19 @@ void IndexEntry::VerifyAppend(const shared_ptr<IndexEntry> &delete_entry, DataCh
 	auto &bound_index = owned_index->Cast<BoundIndex>();
 
 	IndexAppendInfo index_append_info;
-	unique_ptr<StorageLockKey> delete_lock;
+	StorageLockKey delete_lock;
 	if (delete_entry) {
 		delete_lock = delete_entry->lock.GetSharedLock();
 		D_ASSERT(delete_entry->owned_index->IsBound());
 		index_append_info.delete_indexes.push_back(delete_entry->owned_index->Cast<BoundIndex>());
 	}
 	if (!manager) {
-		if (auto delta = deltas.Find(IndexDeltaType::REMOVED_DATA_DURING_CHECKPOINT)) {
+		if (auto delta = deltas.Find(IndexDeltaType::REMOVED_DATA)) {
 			index_append_info.delete_indexes.push_back(*delta);
 		}
 	}
 	bound_index.VerifyAppend(chunk, index_append_info, manager);
-	if (auto delta = deltas.Find(IndexDeltaType::ADDED_DATA_DURING_CHECKPOINT)) {
+	if (auto delta = deltas.Find(IndexDeltaType::ADDED_DATA)) {
 		// rows committed while a checkpoint runs are only in this delta
 		delta->VerifyAppend(chunk, index_append_info, manager);
 	}
@@ -400,21 +513,21 @@ void IndexEntry::VerifyForeignKey(const shared_ptr<IndexEntry> &delete_entry, Da
 	auto &bound_index = owned_index->Cast<BoundIndex>();
 
 	IndexAppendInfo index_append_info;
-	unique_ptr<StorageLockKey> delete_lock;
+	StorageLockKey delete_lock;
 	if (delete_entry) {
 		delete_lock = delete_entry->lock.GetSharedLock();
 		D_ASSERT(delete_entry->owned_index->IsBound());
 		index_append_info.delete_indexes.push_back(delete_entry->owned_index->Cast<BoundIndex>());
 	}
-	if (auto delta = deltas.Find(IndexDeltaType::REMOVED_DATA_DURING_CHECKPOINT)) {
+	if (auto delta = deltas.Find(IndexDeltaType::REMOVED_DATA)) {
 		index_append_info.delete_indexes.push_back(*delta);
 	}
 
 	bound_index.VerifyConstraint(chunk, index_append_info, conflict_manager);
-	if (auto delta = deltas.Find(IndexDeltaType::ADDED_DATA_DURING_CHECKPOINT)) {
+	if (auto delta = deltas.Find(IndexDeltaType::ADDED_DATA)) {
 		// if we have added any rows during checkpoint - check in that index as well
-		IndexAppendInfo added_during_checkpoint_info;
-		delta->VerifyConstraint(chunk, added_during_checkpoint_info, conflict_manager);
+		IndexAppendInfo added_data_info;
+		delta->VerifyConstraint(chunk, added_data_info, conflict_manager);
 	}
 }
 
@@ -428,9 +541,11 @@ string IndexEntry::GetConstraintViolationMessage(const VerifyExistenceType verif
 void IndexEntry::VerifyUpdate(const vector<PhysicalIndex> &column_ids) const {
 #ifdef DEBUG
 	auto entry_lock = lock.GetSharedLock();
-	D_ASSERT(owned_index->IsBound());
-	const auto &bound_index = owned_index->Cast<BoundIndex>();
-	D_ASSERT(!bound_index.IndexIsUpdated(column_ids));
+	D_ASSERT(owned_index->IsBound() || building);
+	const auto &indexed_columns = owned_index->GetColumnIdSet();
+	for (auto &column : column_ids) {
+		D_ASSERT(indexed_columns.find(column.index) == indexed_columns.end());
+	}
 #endif
 }
 
@@ -565,13 +680,64 @@ void IndexEntry::MergeCheckpointDeltas(const optional_idx checkpoint_id) {
 	deltas.MarkWritten(checkpoint_id);
 }
 
+void IndexEntry::MergeBuildDeltas(BoundIndex &index, IndexBuildDeltas &deltas, const vector<LogicalType> &table_types) {
+	// remove first, so that a key moved to another row is not a duplicate
+	for (const auto type : {IndexDeltaType::REMOVED_DATA, IndexDeltaType::ADDED_DATA}) {
+		auto &delta = type == IndexDeltaType::REMOVED_DATA ? deltas.removed : deltas.added;
+		if (!delta) {
+			continue;
+		}
+		auto error = index.MergeDelta(type, *delta, IndexAppendMode::DEFAULT);
+		if (error.HasError()) {
+			if (error.Type() == ExceptionType::CONSTRAINT) {
+				throw ConstraintException("Data contains duplicates on indexed column(s)");
+			}
+			error.Throw();
+		}
+	}
+	// an index type without deltas replays its changes in commit order instead
+	index.ApplyBufferedReplays(table_types, deltas.replays, deltas.replay_column_ids);
+}
+
+IndexBuildDeltas IndexEntry::TakeBuildDeltas() {
+	auto entry_lock = lock.GetExclusiveLock();
+	D_ASSERT(building);
+	if (build_error.HasError()) {
+		build_error.Throw();
+	}
+	IndexBuildDeltas result;
+	result.added = deltas.Take(IndexDeltaType::ADDED_DATA);
+	result.removed = deltas.Take(IndexDeltaType::REMOVED_DATA);
+	if (!owned_index->IsBound()) {
+		auto &placeholder = owned_index->Cast<UnboundIndex>();
+		result.replays = placeholder.TakeBufferedReplays();
+		result.replay_column_ids = placeholder.GetMappedColumnIds();
+	}
+	result.changed_rows = build_changed_rows;
+	build_changed_rows = 0;
+	return result;
+}
+
+void IndexEntry::FinishBuild(unique_ptr<BoundIndex> index, idx_t index_oid_p, ConstraintCheckMode check_mode_p) {
+	auto entry_lock = lock.GetExclusiveLock();
+	D_ASSERT(building);
+	D_ASSERT(!build_error.HasError());
+	D_ASSERT(!deltas.Find(IndexDeltaType::ADDED_DATA));
+	D_ASSERT(!deltas.Find(IndexDeltaType::REMOVED_DATA));
+	D_ASSERT(owned_index->IsBound() || !owned_index->Cast<UnboundIndex>().HasBufferedReplays());
+	owned_index = std::move(index);
+	index_oid = index_oid_p;
+	check_mode = check_mode_p;
+	building = false;
+}
+
 const unique_ptr<BoundIndex> &IndexDeltas::GetPointer(const IndexDeltaType type) const {
 	switch (type) {
 	case IndexDeltaType::DELETED_ROWS_IN_USE:
 		return deleted_rows_in_use;
-	case IndexDeltaType::ADDED_DATA_DURING_CHECKPOINT:
+	case IndexDeltaType::ADDED_DATA:
 		return checkpoint.added_data;
-	case IndexDeltaType::REMOVED_DATA_DURING_CHECKPOINT:
+	case IndexDeltaType::REMOVED_DATA:
 		return checkpoint.removed_data;
 	}
 	throw InternalException("Unsupported index delta type");
@@ -581,9 +747,9 @@ unique_ptr<BoundIndex> &IndexDeltas::GetPointer(const IndexDeltaType type) {
 	switch (type) {
 	case IndexDeltaType::DELETED_ROWS_IN_USE:
 		return deleted_rows_in_use;
-	case IndexDeltaType::ADDED_DATA_DURING_CHECKPOINT:
+	case IndexDeltaType::ADDED_DATA:
 		return checkpoint.added_data;
-	case IndexDeltaType::REMOVED_DATA_DURING_CHECKPOINT:
+	case IndexDeltaType::REMOVED_DATA:
 		return checkpoint.removed_data;
 	}
 	throw InternalException("Unsupported index delta type");
@@ -623,19 +789,23 @@ bool IndexDeltas::ShouldUse(const optional_idx active_checkpoint) const {
 }
 
 ErrorData IndexDeltas::MergeCheckpointDeltas(BoundIndex &index) {
-	for (const auto type :
-	     {IndexDeltaType::REMOVED_DATA_DURING_CHECKPOINT, IndexDeltaType::ADDED_DATA_DURING_CHECKPOINT}) {
+	for (const auto type : {IndexDeltaType::REMOVED_DATA, IndexDeltaType::ADDED_DATA}) {
 		auto &delta = GetPointer(type);
 		if (!delta) {
 			continue;
 		}
-		auto error = index.MergeCheckpointDelta(type, *delta);
+		// Inserts happen before deletes during commit, so duplicates must be accepted while merging the added rows.
+		auto error = index.MergeDelta(type, *delta, IndexAppendMode::INSERT_DUPLICATES);
 		if (error.HasError()) {
 			return error;
 		}
 		delta.reset();
 	}
 	return ErrorData();
+}
+
+unique_ptr<BoundIndex> IndexDeltas::Take(const IndexDeltaType type) {
+	return std::move(GetPointer(type));
 }
 
 void IndexDeltas::MarkWritten(const optional_idx checkpoint_id) {

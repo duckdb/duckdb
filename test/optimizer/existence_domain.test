@@ -1,0 +1,162 @@
+# name: test/optimizer/existence_domain.test
+# description: Existence-domain recovery preserves witnesses, NULLs and evaluation safety
+# group: [optimizer]
+
+statement ok
+CREATE TABLE probes AS SELECT i id, (i % 4)::DOUBLE f FROM range(256) t(i);
+
+statement ok
+INSERT INTO probes VALUES (256, NULL);
+
+statement ok
+CREATE TABLE witnesses(v INTEGER, k INTEGER);
+
+statement ok
+INSERT INTO witnesses VALUES (1, 1), (1, 1), (2, 2), (NULL, 1);
+
+query III
+SELECT count(*) FILTER (WHERE present), count(*) FILTER (WHERE NOT present), count(*) FILTER (WHERE present IS NULL)
+FROM (SELECT EXISTS(SELECT 1 FROM witnesses w WHERE CAST(p.f AS INTEGER)=w.v) present FROM probes p);
+----
+128	129	0
+
+query I
+SELECT count(*) FROM probes p WHERE EXISTS(SELECT 1 FROM witnesses w WHERE CAST(p.f AS INTEGER)=w.v);
+----
+128
+
+query I
+SELECT count(*) FROM probes p WHERE NOT EXISTS(SELECT 1 FROM witnesses w WHERE CAST(p.f AS INTEGER)=w.v);
+----
+129
+
+query I
+SELECT count(*) FROM probes p WHERE EXISTS(
+    SELECT 1 FROM witnesses w WHERE CAST(p.f AS INTEGER)=w.v AND p.id%4=w.k AND w.k=1
+);
+----
+64
+
+query I
+WITH outer_rows AS MATERIALIZED (SELECT id, f renamed FROM probes)
+SELECT count(*) FROM outer_rows p WHERE EXISTS(
+    SELECT 1 FROM (SELECT v AS renamed, k FROM witnesses WHERE k=2) w WHERE CAST(p.renamed AS INTEGER)=w.renamed
+);
+----
+64
+
+statement ok
+PREPARE existence_query AS
+SELECT count(*) FROM probes p WHERE EXISTS(
+    SELECT 1 FROM witnesses w WHERE CAST(p.f AS INTEGER)=w.v AND w.k=$1
+);
+
+query I
+EXECUTE existence_query(1);
+----
+64
+
+query I
+EXECUTE existence_query(2);
+----
+64
+
+# Quantified comparisons keep their NULL evidence.
+query III
+SELECT count(*) FILTER (WHERE present), count(*) FILTER (WHERE NOT present), count(*) FILTER (WHERE present IS NULL)
+FROM (SELECT p.id IN (SELECT w.k FROM witnesses w WHERE CAST(p.f AS INTEGER)=w.v) present FROM probes p);
+----
+2	255	0
+
+query III
+SELECT count(*) FILTER (WHERE present), count(*) FILTER (WHERE NOT present), count(*) FILTER (WHERE present IS NULL)
+FROM (SELECT p.id NOT IN (SELECT w.v FROM witnesses w WHERE p.f=w.k::DOUBLE) present FROM probes p);
+----
+192	2	63
+
+statement ok
+CREATE TABLE conversions(f DOUBLE);
+
+statement ok
+INSERT INTO conversions VALUES (1), (1.4), (1.6), (NULL), ('Infinity'), ('NaN');
+
+# Failed user TRY_CASTs remain NULL and can match a NULL under null-safe equality.
+query II
+SELECT count(*) FILTER (WHERE present), count(*) FILTER (WHERE NOT present)
+FROM (SELECT EXISTS(SELECT 1 FROM witnesses w WHERE TRY_CAST(p.f AS INTEGER) IS NOT DISTINCT FROM w.v) present
+      FROM conversions p);
+----
+6	0
+
+query II
+SELECT count(*) FILTER (WHERE present), count(*) FILTER (WHERE NOT present)
+FROM (SELECT EXISTS(SELECT 1 FROM witnesses w WHERE TRY_CAST(p.f AS INTEGER)=w.v) present
+      FROM conversions p);
+----
+3	3
+
+# No key is evaluated against an empty witness input.
+query I
+SELECT count(*) FROM conversions p WHERE EXISTS(
+    SELECT 1 FROM witnesses w WHERE w.k=999 AND CAST(p.f AS INTEGER)=w.v
+);
+----
+0
+
+# The additional NULL rows of an outer join need not occur in its non-null source domain.
+query I
+WITH src AS MATERIALIZED (SELECT 1.0::DOUBLE f)
+SELECT EXISTS(SELECT 1 FROM witnesses w WHERE TRY_CAST(p.f AS INTEGER) IS NOT DISTINCT FROM w.v)
+FROM (SELECT s.f FROM (VALUES (1)) t(i) LEFT JOIN src s ON false) p;
+----
+true
+
+query I
+WITH RECURSIVE r(n, f) AS (
+    SELECT 0, 0.0::DOUBLE
+    UNION ALL
+    SELECT n+1, f+1 FROM r WHERE n<3 AND NOT EXISTS(
+        SELECT 1 FROM witnesses w WHERE CAST(r.f AS INTEGER)=w.v
+    )
+)
+SELECT count(*) FROM r;
+----
+2
+
+# A UNION with an active NULL member is not itself NULL, but ordinary equality is unknown.
+statement ok
+CREATE TABLE union_probes AS
+SELECT (i%4)::DOUBLE f, union_value(s := NULL::VARCHAR) u FROM range(256) t(i);
+
+statement ok
+CREATE TABLE union_witnesses AS SELECT 1::INTEGER v, union_value(s := NULL::VARCHAR) u;
+
+query I
+SELECT count(*) FROM union_probes p WHERE EXISTS(
+    SELECT 1 FROM union_witnesses w WHERE CAST(p.f AS INTEGER)=w.v AND p.u=w.u
+);
+----
+0
+
+query I
+SELECT count(*) FROM union_probes p WHERE EXISTS(
+    SELECT 1 FROM union_witnesses w WHERE CAST(p.f AS INTEGER)=w.v AND p.u IS NOT DISTINCT FROM w.u
+);
+----
+64
+
+# Casting NULL to UNION produces a valid tag with a NULL member.
+statement ok
+CREATE TABLE integer_probes AS
+SELECT CASE WHEN i%4=0 THEN NULL::INTEGER ELSE (i%4)::INTEGER END k FROM range(256) t(i);
+
+statement ok
+CREATE TABLE integer_union_witnesses AS SELECT union_value(i := NULL::INTEGER) u;
+
+query I
+SELECT count(*) FILTER (WHERE present)
+FROM (SELECT EXISTS(
+    SELECT 1 FROM integer_union_witnesses w WHERE TRY_CAST(p.k AS UNION(i INTEGER))=w.u
+) present FROM integer_probes p);
+----
+0

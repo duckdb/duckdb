@@ -15,6 +15,7 @@
 #include "duckdb/storage/table/append_state.hpp"
 #include "duckdb/storage/table/data_table_info.hpp"
 #include "duckdb/storage/storage_manager.hpp"
+#include "duckdb/transaction/duck_transaction.hpp"
 #include "duckdb/transaction/local_storage.hpp"
 #include "duckdb/execution/index/index_type.hpp"
 
@@ -57,8 +58,8 @@ public:
 unique_ptr<GlobalSinkState> PhysicalCreateIndex::GetGlobalSinkState(ClientContext &context) const {
 	auto gstate = make_uniq<CreateIndexGlobalSinkState>();
 
-	IndexBuildInitGlobalStateInput global_state_input {bind_data.get(),     context,    table, *info,
-	                                                   unbound_expressions, storage_ids};
+	IndexBuildInitGlobalStateInput global_state_input {
+	    bind_data.get(), context, table, *info, unbound_expressions, storage_ids, index_type.index_info.get()};
 	gstate->gstate = index_type.build_global_init(global_state_input);
 
 	return std::move(gstate);
@@ -74,8 +75,8 @@ public:
 unique_ptr<LocalSinkState> PhysicalCreateIndex::GetLocalSinkState(ExecutionContext &context) const {
 	auto lstate = make_uniq<CreateIndexLocalSinkState>();
 
-	IndexBuildInitLocalStateInput local_state_input {bind_data.get(), context.client,      table,
-	                                                 *info,           unbound_expressions, storage_ids};
+	IndexBuildInitLocalStateInput local_state_input {
+	    bind_data.get(), context.client, table, *info, unbound_expressions, storage_ids, index_type.index_info.get()};
 	lstate->lstate = index_type.build_local_init(local_state_input);
 
 	lstate->key_chunk.InitializeEmpty(indexed_column_types);
@@ -105,7 +106,8 @@ SinkResultType PhysicalCreateIndex::Sink(ExecutionContext &context, DataChunk &c
 	}
 
 	// Sink into the index
-	IndexBuildSinkInput sink_input {bind_data.get(), *gstate.gstate, *lstate.lstate, table, *info};
+	IndexBuildSinkInput sink_input {bind_data.get(), *gstate.gstate, *lstate.lstate,
+	                                table,           *info,          index_type.index_info.get()};
 	index_type.build_sink(sink_input, lstate.key_chunk, lstate.row_chunk);
 
 	return SinkResultType::NEED_MORE_INPUT;
@@ -115,7 +117,8 @@ SinkCombineResultType PhysicalCreateIndex::Combine(ExecutionContext &context, Op
 	auto &gstate = input.global_state.Cast<CreateIndexGlobalSinkState>();
 	auto &lstate = input.local_state.Cast<CreateIndexLocalSinkState>();
 
-	IndexBuildCombineInput combine_input {bind_data.get(), *gstate.gstate, *lstate.lstate, table, *info};
+	IndexBuildCombineInput combine_input {bind_data.get(), *gstate.gstate, *lstate.lstate,
+	                                      table,           *info,          index_type.index_info.get()};
 	index_type.build_combine(combine_input);
 
 	return SinkCombineResultType::FINISHED;
@@ -126,15 +129,13 @@ SinkFinalizeType PhysicalCreateIndex::Finalize(Pipeline &pipeline, Event &event,
 	auto &gstate = input.global_state.Cast<CreateIndexGlobalSinkState>();
 
 	// Finalize the index
-	IndexBuildFinalizeInput finalize_input {*gstate.gstate};
+	IndexBuildFinalizeInput finalize_input {*gstate.gstate, index_type.index_info.get()};
 	auto bound_index = index_type.build_finalize(finalize_input);
 
 	// Vacuum excess memory and verify.
 	bound_index->Vacuum();
 
 	bound_index->Verify();
-
-	D_ASSERT(!bound_index->ToString(true).empty());
 
 	bound_index->VerifyAllocations();
 
@@ -188,10 +189,13 @@ SinkFinalizeType PhysicalCreateIndex::Finalize(Pipeline &pipeline, Event &event,
 	}
 
 	// Add the index to the storage.
-	auto index_entry = storage.GetDataTableInfo()->GetIndexes().AddIndex(std::move(bound_index), index_oid, check_mode);
+	auto &transaction = DuckTransaction::Get(context, storage.db);
+	// an ALTER publishes to the new table, which shares the index list
+	auto &target = alter_table_info ? table.Parent().Cast<DuckTableEntry>().GetStorage() : storage;
+	auto index_entry = target.FinishIndexBuild(context, transaction, std::move(bound_index), index_oid, check_mode);
 	if (local_table_storage) {
 		// Existing transaction-local rows are verified when committing, so we only add a delete index.
-		index_entry->InitializeLocalDeleteIndex(local_table_storage->delete_indexes);
+		index_entry->InitializeLocalDeleteIndex(local_table_storage->GetDeleteIndexes());
 	}
 
 	return SinkFinalizeType::READY;

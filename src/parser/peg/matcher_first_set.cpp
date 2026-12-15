@@ -249,14 +249,23 @@ struct FirstSetComposite {
 	bool updated = false;
 };
 
-void ComputeFirstSets(Matcher &root, const GrammarLiteralTable &table) {
+//! Computes the FIRST sets of the matchers reachable from `roots`. With `keep_computed`, matchers that have a FIRST
+//! set already are final: they are neither visited nor changed.
+static void ComputeFirstSetsInternal(const vector<reference<Matcher>> &roots, const GrammarLiteralTable &table,
+                                     bool keep_computed) {
 	// collect the reachable matchers, children before their parents (except for recursive references)
 	vector<reference<Matcher>> matchers;
 	// position of a matcher in matchers, set when the matcher is added
 	reference_map_t<Matcher, idx_t> positions;
 	vector<FirstSetTraversalEntry> pending;
-	pending.emplace_back(root);
-	positions.emplace(root, 0);
+	for (auto &root : roots) {
+		if (keep_computed && root.get().first_set.computed) {
+			continue;
+		}
+		if (positions.emplace(root, 0).second) {
+			pending.emplace_back(root);
+		}
+	}
 	while (!pending.empty()) {
 		auto &entry = pending.back();
 		auto &matcher = entry.matcher.get();
@@ -269,6 +278,9 @@ void ComputeFirstSets(Matcher &root, const GrammarLiteralTable &table) {
 		entry.expanded = true;
 		// entry is invalidated by the pushes below
 		ForEachChild(matcher, [&](Matcher &child) {
+			if (keep_computed && child.first_set.computed) {
+				return;
+			}
 			if (positions.emplace(child, 0).second) {
 				pending.emplace_back(child);
 			}
@@ -287,7 +299,13 @@ void ComputeFirstSets(Matcher &root, const GrammarLiteralTable &table) {
 			FirstSetComposite composite(matcher);
 			composite.position = positions[matcher];
 			composite.children_begin = child_positions.size();
-			ForEachChild(matcher, [&](Matcher &child) { child_positions.push_back(positions[child]); });
+			ForEachChild(matcher, [&](Matcher &child) {
+				// a child that kept its FIRST set is not among the matchers and never changes
+				auto child_entry = positions.find(child);
+				if (child_entry != positions.end()) {
+					child_positions.push_back(child_entry->second);
+				}
+			});
 			composite.children_end = child_positions.size();
 			composites.push_back(composite);
 		} else if (matcher.IsAtomic()) {
@@ -327,6 +345,16 @@ void ComputeFirstSets(Matcher &root, const GrammarLiteralTable &table) {
 	for (auto &entry : matchers) {
 		entry.get().first_set.Finalize();
 	}
+}
+
+void ComputeFirstSets(Matcher &root, const GrammarLiteralTable &table) {
+	vector<reference<Matcher>> roots;
+	roots.push_back(root);
+	ComputeFirstSetsInternal(roots, table, false);
+}
+
+void ExtendFirstSets(const vector<reference<Matcher>> &roots, const GrammarLiteralTable &table) {
+	ComputeFirstSetsInternal(roots, table, true);
 }
 
 } // namespace duckdb

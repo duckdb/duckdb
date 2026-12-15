@@ -4,6 +4,12 @@
   "skip_compiled": "true",
   "skip_tests": [
     {
+      "reason": "Naive DISTINCT window evaluation repeatedly verifies entire dictionary string vectors, exceeding the CI timeout.",
+      "paths": [
+        "test/sql/window/window_quantile_memory_limit.test"
+      ]
+    },
+    {
       "reason": "quack_serve returns a chunk whose vector size does not match, which this config verifies.",
       "paths": [
         "test/sql/attach/external_resource_lifecycle.test",

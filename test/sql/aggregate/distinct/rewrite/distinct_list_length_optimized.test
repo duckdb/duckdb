@@ -1,0 +1,135 @@
+# name: test/sql/aggregate/distinct/rewrite/distinct_list_length_optimized.test
+# description: Rewrite length-only DISTINCT lists and preserve lists whose elements are observed
+# group: [rewrite]
+
+statement ok
+CREATE TABLE events AS
+SELECT CASE i % 4 WHEN 0 THEN 'a' WHEN 1 THEN 'A' WHEN 2 THEN NULL ELSE 'b' END AS device,
+       i::DOUBLE AS duration, i % 4 < 3 AS keep
+FROM range(20480) t(i);
+
+statement ok
+SET explain_output = 'optimized_only';
+
+# The mixed aggregate from the memory regression should avoid materializing the input.
+query II
+EXPLAIN (FORMAT JSON) SELECT len(list(DISTINCT device)), sum(duration) FROM events;
+----
+logical_opt	<!REGEX>:.*__aggregate_cte_.*
+
+# DISTINCT uses the collation's equivalence classes and LIST includes one NULL.
+query II
+EXPLAIN (FORMAT JSON)
+SELECT len(list(DISTINCT device COLLATE NOCASE) FILTER (WHERE keep)), sum(duration) FROM events;
+----
+logical_opt	<!REGEX>:.*__aggregate_cte_.*
+
+query IR
+SELECT len(list(DISTINCT device COLLATE NOCASE) FILTER (WHERE keep)), sum(duration) FROM events;
+----
+2	209704960.0
+
+statement ok
+SET default_collation = 'nocase';
+
+query IR
+SELECT len(list(DISTINCT device)), sum(duration) FROM events;
+----
+3	209704960.0
+
+statement ok
+RESET default_collation;
+
+# A physical LIST aggregate has a numbered input such as list(#0); projection display names may retain the SQL spelling.
+statement ok
+SET explain_output = 'physical_only';
+
+query II
+EXPLAIN (FORMAT JSON) SELECT len(list(DISTINCT device)), sum(duration) FROM events;
+----
+physical_plan	<REGEX>:.*"count\(DISTINCT #[0-9]+\)".*
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT len(list(DISTINCT device)), sum(duration)
+FROM (VALUES ('a', 1::DOUBLE), ('a', 2::DOUBLE), (NULL, 3::DOUBLE)) events(device, duration)
+HAVING sum(duration) > 0;
+----
+physical_plan	<!REGEX>:.*"list\((DISTINCT )?#[0-9]+.*
+
+statement ok
+CREATE TABLE grouped_keys(g INTEGER, k INTEGER, keep BOOLEAN);
+
+statement ok
+INSERT INTO grouped_keys VALUES
+    (NULL, 7, true), (NULL, NULL, true), (NULL, 7, true),
+    (1, 3, false), (1, NULL, NULL), (2, 8, true), (2, 8, true);
+
+query II
+EXPLAIN (FORMAT JSON) SELECT len(list(DISTINCT k)) FROM grouped_keys;
+----
+physical_plan	<!REGEX>:.*"list\((DISTINCT )?#[0-9]+.*
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT g, len(list(DISTINCT k) FILTER (WHERE keep)) FROM grouped_keys GROUP BY g;
+----
+physical_plan	<!REGEX>:.*"list\((DISTINCT )?#[0-9]+.*
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT len(a), length(b)
+FROM (SELECT items AS a, items AS b
+      FROM (SELECT list(DISTINCT k) AS items FROM grouped_keys HAVING len(items) > 1) agg) aliases;
+----
+physical_plan	<!REGEX>:.*"list\((DISTINCT )?#[0-9]+.*
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT len(a) + len(b), length(a), length(b)
+FROM (SELECT ks AS a, gs AS b
+      FROM (SELECT list(DISTINCT k) AS ks, list(DISTINCT g) AS gs FROM grouped_keys
+            HAVING len(ks) > 1 AND len(gs) > 1) agg) aliases;
+----
+physical_plan	<!REGEX>:.*"list\((DISTINCT )?#[0-9]+.*
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT len(list(DISTINCT n))
+FROM (SELECT len(list(DISTINCT k)) AS n FROM grouped_keys GROUP BY g) agg;
+----
+physical_plan	<!REGEX>:.*"list\((DISTINCT )?#[0-9]+.*
+
+# HAVING can read the list elements; inspect it before changing the aggregate output.
+query II
+EXPLAIN (FORMAT JSON)
+SELECT len(list(DISTINCT k)) FROM grouped_keys HAVING list_contains(list(DISTINCT k), 7);
+----
+physical_plan	<REGEX>:.*"list\((DISTINCT )?#[0-9]+.*
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT len(a), list_sort(b)
+FROM (SELECT items AS a, items AS b FROM (SELECT list(DISTINCT k) AS items FROM grouped_keys) agg) aliases;
+----
+physical_plan	<REGEX>:.*"list\((DISTINCT )?#[0-9]+.*
+
+# The pre-existing distinct count and NULL helper can serve both the list length and their direct consumers.
+query II
+EXPLAIN (FORMAT JSON)
+SELECT len(list(DISTINCT device)), count(DISTINCT device), bool_or(device IS NULL), sum(duration) FROM events;
+----
+physical_plan	<!REGEX>:.*"count\(DISTINCT #[0-9]+\)".*"count\(DISTINCT #[0-9]+\)".*
+
+# Disable generic aggregate deduplication to check reuse of the additional BOOL_OR helper by the rule itself.
+statement ok
+SET disabled_optimizers = 'common_aggregate';
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT len(list(DISTINCT device)), count(DISTINCT device), bool_or(device IS NULL), sum(duration) FROM events;
+----
+physical_plan	<!REGEX>:.*"bool_or\(#[0-9]+\)".*"bool_or\(#[0-9]+\)".*
+
+statement ok
+RESET disabled_optimizers;

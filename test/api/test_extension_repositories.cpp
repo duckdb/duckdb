@@ -205,8 +205,9 @@ TEST_CASE("Test that adding trusted extension repositories must be opted into", 
 static void WriteTextFile(const string &path, const string &contents) {
 	// the database file system refuses to write *.duckdb_extension* files, so write through a raw local file system
 	LocalFileSystem fs;
-	auto handle = fs.OpenFile(path, FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
-	handle->Write(QueryContext(), (void *)contents.data(), contents.size(), 0);
+	auto handle =
+	    fs.OpenFile(TestServicesContext(), path, FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+	handle->Write(TestServicesContext(), (void *)contents.data(), contents.size(), 0);
 	handle->Sync();
 }
 
@@ -635,8 +636,7 @@ TEST_CASE("Test that duckdb_extensions lists extensions installed from user-prov
 // Copy a loadable extension into the flat folder (empty folder_repository) or a per-repository subfolder, with the
 // .info an install from repository_name writes
 static string CopyInstalledExtension(DatabaseInstance &db, const string &source, const string &name,
-                                     const string &folder_repository, const string &repository_name,
-                                     const string &version) {
+                                     const string &folder_repository, const ExtensionInstallInfo &info) {
 	auto &fs = TestLocalFileSystem();
 	string dir = ExtensionHelper::ExtensionDirectory(db, fs);
 	if (!folder_repository.empty()) {
@@ -652,9 +652,16 @@ static string CopyInstalledExtension(DatabaseInstance &db, const string &source,
 	WriteExtensionFile(fs, ext_path, buffer.get(), size);
 
 	MemoryStream stream;
-	BinarySerializer::Serialize(UserRepositoryInstallInfo(repository_name, version), stream);
+	BinarySerializer::Serialize(info, stream);
 	WriteExtensionFile(fs, ext_path + ".info", stream.GetData(), stream.GetPosition());
 	return ext_path;
+}
+
+static string CopyInstalledExtension(DatabaseInstance &db, const string &source, const string &name,
+                                     const string &folder_repository, const string &repository_name,
+                                     const string &version) {
+	return CopyInstalledExtension(db, source, name, folder_repository,
+	                              UserRepositoryInstallInfo(repository_name, version));
 }
 
 // "in_repository_folder|loaded" per row, the flat row first
@@ -735,6 +742,288 @@ TEST_CASE("Test that duckdb_extensions marks the loaded copy", "[api]") {
 	}
 }
 
+TEST_CASE("Test that a loaded extension cannot be loaded again from another repository", "[api]") {
+	// short names: the test name is part of the path, and LoadLibrary rejects paths over MAX_PATH on Windows
+	auto repository_directory = TestCreatePath("lo_repo");
+	auto extension_directory = TestCreatePath("lo_ext");
+	auto &fs = TestLocalFileSystem();
+	auto demo = fs.JoinPath(TestBuildDirectory(), "test/extension/loadable_extension_demo.duckdb_extension");
+	if (!fs.FileExists(demo)) {
+		return;
+	}
+	const string name = "loadable_extension_demo";
+
+	auto make_db = [&]() {
+		DBConfig config;
+		config.SetOptionByName("extension_repository_directory", repository_directory);
+		config.SetOptionByName("extension_directory", extension_directory);
+		config.SetOptionByName("allow_extension_repositories", "allowed");
+		config.SetOptionByName("allow_unsigned_extensions", true);
+		return make_uniq<DuckDB>(nullptr, &config);
+	};
+
+	// the same extension installed from two repositories; the .info version has to match the binary
+	string private_path;
+	string work_path;
+	string version;
+	{
+		auto db = make_db();
+		Connection con(*db);
+		REQUIRE_NO_FAIL(con.Query(StringUtil::Format(
+		    "CREATE EXTENSION REPOSITORY private WITH PREFIX 'http://private.com' USING PUBLIC KEY '%s'",
+		    TEST_PUBLIC_KEY)));
+		REQUIRE_NO_FAIL(con.Query(StringUtil::Format(
+		    "CREATE EXTENSION REPOSITORY work WITH PREFIX 'http://work.com' USING PUBLIC KEY '%s'", OTHER_PUBLIC_KEY)));
+		REQUIRE_NO_FAIL(con.Query(StringUtil::Format("LOAD '%s'", demo)));
+		auto result = con.Query("SELECT extension_version FROM duckdb_extensions() WHERE extension_name = $1", name);
+		REQUIRE_NO_FAIL(*result);
+		version = result->Collection().GetValue(0, 0).ToString();
+		private_path = CopyInstalledExtension(*db->instance, demo, name, "private", "private", version);
+		work_path = CopyInstalledExtension(*db->instance, demo, name, "work", "work", version);
+	}
+
+	auto db = make_db();
+	Connection con(*db);
+	REQUIRE_NO_FAIL(con.Query("LOAD " + name + " FROM private"));
+
+	// the same origin, or no origin at all, is a no-op
+	REQUIRE_NO_FAIL(con.Query("LOAD " + name + " FROM private"));
+	REQUIRE_NO_FAIL(con.Query("LOAD " + name));
+	REQUIRE_NO_FAIL(con.Query(StringUtil::Format("LOAD '%s'", private_path)));
+
+	// another repository fails, and the error names where the loaded copy came from
+	auto other_repository = con.Query("LOAD " + name + " FROM work");
+	REQUIRE(other_repository->HasError());
+	REQUIRE(StringUtil::Contains(other_repository->GetError(),
+	                             "Extension 'loadable_extension_demo' is already loaded from repository 'private' (" +
+	                                 fs.CanonicalizePath(private_path) +
+	                                 "), so it cannot also be loaded from repository 'work'"));
+
+	auto other_file = con.Query(StringUtil::Format("LOAD '%s'", work_path));
+	REQUIRE(other_file->HasError());
+	REQUIRE(StringUtil::Contains(other_file->GetError(), "is already loaded from repository 'private'"));
+
+	auto core = con.Query("LOAD " + name + " FROM core");
+	REQUIRE(core->HasError());
+	REQUIRE(StringUtil::Contains(core->GetError(), "cannot also be loaded from repository 'core'"));
+
+	// loading the installed file by its path first gives the same result as the reverse order
+	{
+		auto path_first = make_db();
+		Connection path_con(*path_first);
+		REQUIRE_NO_FAIL(path_con.Query(StringUtil::Format("LOAD '%s'", private_path)));
+		REQUIRE_NO_FAIL(path_con.Query("LOAD " + name + " FROM private"));
+		auto other = path_con.Query("LOAD " + name + " FROM work");
+		REQUIRE(other->HasError());
+		REQUIRE(StringUtil::Contains(other->GetError(), "is already loaded from file"));
+		REQUIRE(StringUtil::Contains(other->GetError(), "so it cannot also be loaded from repository 'work'"));
+	}
+	// a file that the repository load would not open is another origin
+	{
+		auto path_first = make_db();
+		Connection path_con(*path_first);
+		REQUIRE_NO_FAIL(path_con.Query(StringUtil::Format("LOAD '%s'", work_path)));
+		REQUIRE_NO_FAIL(path_con.Query("LOAD " + name + " FROM work"));
+		auto other = path_con.Query("LOAD " + name + " FROM private");
+		REQUIRE(other->HasError());
+		REQUIRE(StringUtil::Contains(other->GetError(), "so it cannot also be loaded from repository 'private'"));
+	}
+}
+
+TEST_CASE("Test that a linked extension loaded from a file is not loaded again from core", "[api]") {
+	auto &fs = TestLocalFileSystem();
+	auto json_file = fs.JoinPath(TestBuildDirectory(), "extension/json/json.duckdb_extension");
+	if (!fs.FileExists(json_file)) {
+		return;
+	}
+	// linked extensions are not loaded at startup, so json can be loaded from its file first
+	auto make_db = []() {
+		DBConfig config;
+		config.options.load_extensions = false;
+		config.SetOptionByName("allow_unsigned_extensions", true);
+		return make_uniq<DuckDB>(nullptr, &config);
+	};
+	{
+		auto db = make_db();
+		bool linked = false;
+		for (auto &entry : DBConfig::GetConfig(*db->instance).linked_extensions) {
+			linked = linked || entry.name == "json";
+		}
+		if (!linked) {
+			return;
+		}
+	}
+
+	SECTION("a copy loaded from a file") {
+		auto db = make_db();
+		Connection con(*db);
+		REQUIRE_NO_FAIL(con.Query(StringUtil::Format("LOAD '%s'", json_file)));
+		// a bare load names no origin
+		REQUIRE_NO_FAIL(con.Query("LOAD json"));
+		auto result = con.Query("LOAD json FROM core");
+		REQUIRE(result->HasError());
+		REQUIRE(StringUtil::Contains(result->GetError(), "Extension 'json' is already loaded from file"));
+		REQUIRE(StringUtil::Contains(result->GetError(), "so it cannot also be loaded from repository 'core'"));
+	}
+
+	SECTION("the linked copy") {
+		auto db = make_db();
+		Connection con(*db);
+		REQUIRE_NO_FAIL(con.Query("LOAD json FROM core"));
+		REQUIRE_NO_FAIL(con.Query("LOAD json FROM core"));
+		REQUIRE(CHECK_COLUMN(*con.Query("SELECT install_mode FROM duckdb_extensions() WHERE extension_name = 'json'"),
+		                     0, {"STATICALLY_LINKED"}));
+	}
+}
+
+TEST_CASE("Test that a loaded extension matches its repository by name and identity", "[api]") {
+	// short names: the test name is part of the path, and LoadLibrary rejects paths over MAX_PATH on Windows
+	auto repository_directory = TestCreatePath("li_repo");
+	auto &fs = TestLocalFileSystem();
+	auto demo = fs.JoinPath(TestBuildDirectory(), "test/extension/loadable_extension_demo.duckdb_extension");
+	if (!fs.FileExists(demo)) {
+		return;
+	}
+	const string name = "loadable_extension_demo";
+
+	auto make_db = [&](const string &extension_directory) {
+		DBConfig config;
+		config.SetOptionByName("extension_repository_directory", repository_directory);
+		config.SetOptionByName("extension_directory", extension_directory);
+		config.SetOptionByName("allow_extension_repositories", "allowed");
+		config.SetOptionByName("allow_unsigned_extensions", true);
+		return make_uniq<DuckDB>(nullptr, &config);
+	};
+	auto require_error = [](Connection &con, const string &query, const string &message) {
+		auto result = con.Query(query);
+		REQUIRE(result->HasError());
+		REQUIRE(StringUtil::Contains(result->GetError(), message));
+	};
+
+	string version;
+	{
+		auto db = make_db(TestCreatePath("li_ext"));
+		Connection con(*db);
+		REQUIRE_NO_FAIL(con.Query(StringUtil::Format("LOAD '%s'", demo)));
+		auto result = con.Query("SELECT extension_version FROM duckdb_extensions() WHERE extension_name = $1", name);
+		REQUIRE_NO_FAIL(*result);
+		version = result->Collection().GetValue(0, 0).ToString();
+	}
+	auto stage = [&](const string &extension_directory, const string &folder_repository,
+	                 const ExtensionInstallInfo &info) {
+		auto db = make_db(extension_directory);
+		auto dir = ExtensionHelper::ExtensionDirectory(*db->instance, fs);
+		if (!folder_repository.empty()) {
+			dir = fs.JoinPath(fs.JoinPath(dir, "repositories"), folder_repository);
+		}
+		if (!fs.FileExists(fs.JoinPath(dir, name + ".duckdb_extension"))) {
+			CopyInstalledExtension(*db->instance, demo, name, folder_repository, info);
+		}
+		return db;
+	};
+
+	auto stage_flat = [&](const string &extension_directory, ExtensionInstallMode mode, const string &repository_name,
+	                      const string &repository_url) {
+		ExtensionInstallInfo info;
+		info.mode = mode;
+		info.repository_type = ExtensionRepositoryType::CORE;
+		info.repository_name = repository_name;
+		info.repository_url = repository_url;
+		info.version = version;
+		return stage(TestCreatePath(extension_directory), "", info);
+	};
+
+	SECTION("a repository is matched by its normalized name") {
+		auto db = stage(TestCreatePath("li_p"), "private", UserRepositoryInstallInfo("private", version));
+		Connection con(*db);
+		REQUIRE_NO_FAIL(con.Query(StringUtil::Format(
+		    "CREATE EXTENSION REPOSITORY private WITH PREFIX 'http://private.com' USING PUBLIC KEY '%s'",
+		    TEST_PUBLIC_KEY)));
+		REQUIRE_NO_FAIL(con.Query("LOAD " + name + " FROM 'PRIVATE'"));
+		REQUIRE_NO_FAIL(con.Query("LOAD " + name + " FROM private"));
+		REQUIRE_NO_FAIL(con.Query("LOAD " + name + " FROM Private"));
+		REQUIRE_NO_FAIL(con.Query("LOAD " + name + " FROM \"PrIvAtE\""));
+	}
+
+	SECTION("built-in repositories that share the core keys are still different origins") {
+		auto db =
+		    stage_flat("li_c", ExtensionInstallMode::REPOSITORY, "core", ExtensionRepository::CORE_REPOSITORY_URL);
+		Connection con(*db);
+		require_error(con, "LOAD " + name + " FROM core_nightly", "was not installed from repository 'core_nightly'");
+		REQUIRE_NO_FAIL(con.Query("LOAD " + name + " FROM core"));
+		REQUIRE_NO_FAIL(con.Query("LOAD " + name + " FROM core"));
+		REQUIRE_NO_FAIL(con.Query("LOAD " + name));
+		for (auto repository : {"core_nightly", "local_build_debug", "local_build_release"}) {
+			auto result = con.Query("LOAD " + name + " FROM " + repository);
+			REQUIRE(result->HasError());
+			REQUIRE(StringUtil::Contains(result->GetError(), "is already loaded from repository 'core'"));
+			REQUIRE(StringUtil::Contains(result->GetError(),
+			                             StringUtil::Format("cannot also be loaded from repository '%s'", repository)));
+		}
+	}
+
+	SECTION("an install that only recorded the url is matched through the url") {
+		auto db =
+		    stage_flat("li_u", ExtensionInstallMode::REPOSITORY, "", ExtensionRepository::CORE_NIGHTLY_REPOSITORY_URL);
+		Connection con(*db);
+		require_error(con, "LOAD " + name + " FROM core", "was not installed from repository 'core'");
+		REQUIRE_NO_FAIL(con.Query("LOAD " + name));
+		REQUIRE_NO_FAIL(con.Query("LOAD " + name + " FROM core_nightly"));
+		require_error(con, "LOAD " + name + " FROM core", "is already loaded from repository 'core_nightly'");
+	}
+
+	SECTION("an install that recorded the https url of core is an install from core") {
+		auto db = stage_flat("li_h", ExtensionInstallMode::REPOSITORY, "", "https://extensions.duckdb.org");
+		Connection con(*db);
+		REQUIRE_NO_FAIL(con.Query("LOAD " + name + " FROM core"));
+		REQUIRE_NO_FAIL(con.Query("LOAD " + name + " FROM core"));
+	}
+
+	SECTION("a custom path install is not an install from core") {
+		auto db = stage_flat("li_x", ExtensionInstallMode::CUSTOM_PATH, "", "");
+		Connection con(*db);
+		for (auto repository : {"core", "core_nightly"}) {
+			require_error(con, "LOAD " + name + " FROM " + repository,
+			              StringUtil::Format("was not installed from repository '%s'", repository));
+		}
+		REQUIRE_NO_FAIL(con.Query("LOAD " + name));
+		require_error(con, "LOAD " + name + " FROM core", "so it cannot also be loaded from repository 'core'");
+	}
+
+	SECTION("an install without an .info file is not an install from core") {
+		auto db =
+		    stage_flat("li_n", ExtensionInstallMode::REPOSITORY, "core", ExtensionRepository::CORE_REPOSITORY_URL);
+		auto dir = ExtensionHelper::ExtensionDirectory(*db->instance, fs);
+		fs.TryRemoveFile(fs.JoinPath(dir, name + ".duckdb_extension.info"));
+		Connection con(*db);
+		// a first load from core fails, as the missing .info records no repository
+		require_error(con, "LOAD " + name + " FROM core", "was not installed from repository 'core'");
+		REQUIRE_NO_FAIL(con.Query("LOAD " + name));
+		require_error(con, "LOAD " + name + " FROM core", "so it cannot also be loaded from repository 'core'");
+	}
+
+	SECTION("an install by the community url is an install from community") {
+		// an install by url records the repository it resolves to, with the default CORE type
+		{
+			auto db = stage_flat("li_cm", ExtensionInstallMode::REPOSITORY, "community",
+			                     ExtensionRepository::COMMUNITY_REPOSITORY_URL);
+			Connection con(*db);
+			REQUIRE_NO_FAIL(con.Query("LOAD " + name + " FROM community"));
+			REQUIRE_NO_FAIL(con.Query("LOAD " + name + " FROM community"));
+			require_error(con, "LOAD " + name + " FROM core", "is already loaded from repository 'community'");
+		}
+		// an https url resolves to no repository name, so only the url is recorded
+		{
+			auto db =
+			    stage_flat("li_ch", ExtensionInstallMode::REPOSITORY, "", "https://community-extensions.duckdb.org");
+			Connection con(*db);
+			REQUIRE_NO_FAIL(con.Query("LOAD " + name));
+			REQUIRE_NO_FAIL(con.Query("LOAD " + name + " FROM community"));
+			require_error(con, "LOAD " + name + " FROM core", "so it cannot also be loaded from repository 'core'");
+		}
+	}
+}
+
 // Copy a file into the reserved '.duckdb_extension' domain, as an install does
 static void CopyExtensionFile(FileSystem &fs, const string &source, const string &target) {
 	auto handle = fs.OpenFile(source, FileFlags::FILE_FLAGS_READ);
@@ -744,7 +1033,7 @@ static void CopyExtensionFile(FileSystem &fs, const string &source, const string
 	WriteExtensionFile(fs, target, buffer.get(), size);
 }
 
-// One "extension|repository|result|previous version|current version" string per row
+// One "extension|repository|result|previous version|current version|error" string per row
 static vector<string> UpdateRows(Connection &con, const string &statement) {
 	auto result = con.Query(statement);
 	REQUIRE_NO_FAIL(*result);
@@ -791,7 +1080,7 @@ TEST_CASE("Test UPDATE EXTENSIONS with user-provided repositories", "[api]") {
 	    "CREATE EXTENSION REPOSITORY my_repo WITH PREFIX '%s' USING PUBLIC KEY '%s'", prefix, TEST_PUBLIC_KEY)));
 	REQUIRE_NO_FAIL(con.Query("INSTALL loadable_extension_demo FROM my_repo"));
 
-	const string repo_row = "loadable_extension_demo|my_repo|NO_UPDATE_AVAILABLE|default-version|default-version";
+	const string repo_row = "loadable_extension_demo|my_repo|NO_UPDATE_AVAILABLE|default-version|default-version|NULL";
 	REQUIRE(UpdateRows(con, "UPDATE EXTENSIONS") == vector<string> {repo_row});
 
 	// updating a single extension only looks at the flat folder for now
@@ -822,7 +1111,7 @@ TEST_CASE("Test UPDATE EXTENSIONS with user-provided repositories", "[api]") {
 	auto stray = con.Query("UPDATE EXTENSIONS (stray_ext)");
 	REQUIRE(stray->HasError());
 	REQUIRE(StringUtil::Contains(stray->GetError(), "the extension is not installed"));
-	const string stray_row = "stray_ext|not_a_repository|REPOSITORY_NOT_FOUND|default-version|default-version";
+	const string stray_row = "stray_ext|not_a_repository|REPOSITORY_NOT_FOUND|default-version|default-version|NULL";
 	REQUIRE(UpdateRows(con, "UPDATE EXTENSIONS") == vector<string> {repo_row, stray_row});
 
 	// once repositories are forbidden, their extensions are reported rather than failing the update, also when the
@@ -831,7 +1120,7 @@ TEST_CASE("Test UPDATE EXTENSIONS with user-provided repositories", "[api]") {
 	CopyExtensionFile(fs, repo_path + ".info", flat_path + ".info");
 	REQUIRE_NO_FAIL(con.Query("SET allow_extension_repositories='forbidden'"));
 	const string not_trusted_row =
-	    "loadable_extension_demo|my_repo|REPOSITORY_NOT_TRUSTED|default-version|default-version";
+	    "loadable_extension_demo|my_repo|REPOSITORY_NOT_TRUSTED|default-version|default-version|NULL";
 	REQUIRE(UpdateRows(con, "UPDATE EXTENSIONS") == vector<string> {not_trusted_row, not_trusted_row, stray_row});
 	REQUIRE(UpdateRows(con, "UPDATE EXTENSIONS (loadable_extension_demo)") == vector<string> {not_trusted_row});
 }
@@ -881,7 +1170,7 @@ TEST_CASE("Test UPDATE EXTENSIONS keeps the extension directory", "[api]") {
 	auto primary_install = ExtensionHelper::ExtensionDirectory(*db.instance, fs);
 	REQUIRE(primary_install != secondary_install);
 
-	const string repo_row = "loadable_extension_demo|my_repo|NO_UPDATE_AVAILABLE|default-version|default-version";
+	const string repo_row = "loadable_extension_demo|my_repo|NO_UPDATE_AVAILABLE|default-version|default-version|NULL";
 	REQUIRE(UpdateRows(con, "UPDATE EXTENSIONS") == vector<string> {repo_row});
 
 	// the update stays in the secondary directory, nothing is written to the primary one
@@ -894,14 +1183,75 @@ TEST_CASE("Test UPDATE EXTENSIONS keeps the extension directory", "[api]") {
 
 	// a dropped repository can no longer be updated from, which the update reports
 	REQUIRE_NO_FAIL(con.Query("DROP EXTENSION REPOSITORY my_repo"));
-	REQUIRE(UpdateRows(con, "UPDATE EXTENSIONS") ==
-	        vector<string> {"loadable_extension_demo|my_repo|REPOSITORY_NOT_FOUND|default-version|default-version"});
+	REQUIRE(
+	    UpdateRows(con, "UPDATE EXTENSIONS") ==
+	    vector<string> {"loadable_extension_demo|my_repo|REPOSITORY_NOT_FOUND|default-version|default-version|NULL"});
 
 	// a repository file that cannot be read is reported rather than failing the update
 	auto repository_file = fs.JoinPath(repository_directory, "my_repo.duckdb_extension.repo.json");
 	WriteTextFile(repository_file, "not json");
-	REQUIRE(UpdateRows(con, "UPDATE EXTENSIONS") ==
-	        vector<string> {"loadable_extension_demo|my_repo|REPOSITORY_UNREADABLE|default-version|default-version"});
+	REQUIRE(
+	    UpdateRows(con, "UPDATE EXTENSIONS") ==
+	    vector<string> {"loadable_extension_demo|my_repo|REPOSITORY_UNREADABLE|default-version|default-version|NULL"});
+}
+
+TEST_CASE("Test UPDATE EXTENSIONS reports failed updates", "[api]") {
+	auto &fs = TestLocalFileSystem();
+	auto demo_extension = fs.JoinPath(TestBuildDirectory(), "test/extension/loadable_extension_demo.duckdb_extension");
+	if (!fs.FileExists(demo_extension)) {
+		WARN("loadable_extension_demo is not built, skipping");
+		return;
+	}
+	auto extension_directory = TestCreatePath("updf_ext");
+
+	// a local repository serving the demo extension
+	auto prefix = TestCreatePath("updf_prefix");
+	auto served_directory =
+	    fs.JoinPath(fs.JoinPath(prefix, ExtensionHelper::GetVersionDirectoryName()), DuckDB::Platform());
+	fs.CreateDirectoriesRecursive(served_directory);
+	CopyExtensionFile(fs, demo_extension, fs.JoinPath(served_directory, "loadable_extension_demo.duckdb_extension"));
+
+	DBConfig config;
+	config.SetOptionByName("extension_directory", extension_directory);
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	DuckDB db(nullptr, &config);
+	Connection con(db);
+
+	REQUIRE_NO_FAIL(con.Query(StringUtil::Format("INSTALL loadable_extension_demo FROM '%s'", prefix)));
+
+	// a copy of the extension that records a repository that does not exist: its download fails
+	auto missing_prefix = TestCreatePath("updf_missing_prefix");
+	auto flat_directory = ExtensionHelper::ExtensionDirectory(*db.instance, fs);
+	auto broken_path = fs.JoinPath(flat_directory, "broken_ext.duckdb_extension");
+	CopyExtensionFile(fs, demo_extension, broken_path);
+	ExtensionInstallInfo broken_info;
+	broken_info.mode = ExtensionInstallMode::REPOSITORY;
+	broken_info.repository_type = ExtensionRepositoryType::CORE;
+	broken_info.repository_url = missing_prefix;
+	broken_info.version = "default-version";
+	MemoryStream stream;
+	BinarySerializer::Serialize(broken_info, stream);
+	WriteExtensionFile(fs, broken_path + ".info", stream.GetData(), stream.GetPosition());
+
+	// the failure is a row, the other extension is still updated
+	const string demo_row =
+	    "loadable_extension_demo|" + prefix + "|NO_UPDATE_AVAILABLE|default-version|default-version|NULL";
+	const string broken_prefix = "broken_ext|" + missing_prefix + "|UPDATE_FAILED|default-version|default-version|";
+	auto rows = UpdateRows(con, "UPDATE EXTENSIONS");
+	REQUIRE(rows.size() == 2);
+	REQUIRE(StringUtil::StartsWith(rows[0], broken_prefix));
+	REQUIRE(StringUtil::Contains(rows[0], "Failed to install local extension \"broken_ext\""));
+	REQUIRE(rows[1] == demo_row);
+
+	// also when the extension is named: the statement succeeds and reports the failure
+	rows = UpdateRows(con, "UPDATE EXTENSIONS (broken_ext)");
+	REQUIRE(rows.size() == 1);
+	REQUIRE(StringUtil::StartsWith(rows[0], broken_prefix));
+	REQUIRE(UpdateRows(con, "UPDATE EXTENSIONS (loadable_extension_demo)") == vector<string> {demo_row});
+
+	// the failed extension is left as it was
+	auto result = con.Query("SELECT extension_version FROM duckdb_extensions() WHERE extension_name = 'broken_ext'");
+	REQUIRE(CHECK_COLUMN(result, 0, {"default-version"}));
 }
 
 TEST_CASE("Test UPDATE EXTENSIONS under 'hosts_only'", "[api]") {
@@ -952,9 +1302,10 @@ TEST_CASE("Test UPDATE EXTENSIONS under 'hosts_only'", "[api]") {
 
 	// the repository resolved from its host is updated, the one added by prefix is reported rather than failing
 	REQUIRE_NO_FAIL(con.Query("SET allow_extension_repositories='hosts_only'"));
-	const string host_row = "loadable_extension_demo|host.example|NO_UPDATE_AVAILABLE|default-version|default-version";
+	const string host_row =
+	    "loadable_extension_demo|host.example|NO_UPDATE_AVAILABLE|default-version|default-version|NULL";
 	const string prefix_row =
-	    "loadable_extension_demo|prefix_repo|REPOSITORY_NOT_TRUSTED|default-version|default-version";
+	    "loadable_extension_demo|prefix_repo|REPOSITORY_NOT_TRUSTED|default-version|default-version|NULL";
 	REQUIRE(UpdateRows(con, "UPDATE EXTENSIONS") == vector<string> {host_row, prefix_row});
 
 	// a repository that now points elsewhere is updated from where it points now, which the install info records
@@ -963,6 +1314,7 @@ TEST_CASE("Test UPDATE EXTENSIONS under 'hosts_only'", "[api]") {
 	auto info_path = fs.JoinPath(
 	    fs.JoinPath(fs.JoinPath(ExtensionHelper::ExtensionDirectory(*db.instance, fs), "repositories"), "host.example"),
 	    "loadable_extension_demo.duckdb_extension.info");
-	auto info = ExtensionInstallInfo::TryReadInfoFile(fs, info_path, "loadable_extension_demo");
+	auto info =
+	    ExtensionInstallInfo::TryReadInfoFile(db.instance->GetContext(), fs, info_path, "loadable_extension_demo");
 	REQUIRE(info->repository_url == new_prefix);
 }

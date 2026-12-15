@@ -152,13 +152,13 @@ void FixedSizeAllocator::DisownBuffers() {
 }
 
 idx_t FixedSizeAllocator::GetInMemorySize() const {
-	idx_t memory_usage = 0;
-	for (auto &buffer : buffers) {
+	idx_t in_memory_segments = 0;
+	for (const auto &buffer : buffers) {
 		if (buffer.second->InMemory()) {
-			memory_usage += block_manager.GetBlockSize();
+			in_memory_segments += buffer.second->segment_count;
 		}
 	}
-	return memory_usage;
+	return in_memory_segments * segment_size;
 }
 
 idx_t FixedSizeAllocator::GetUpperBoundBufferId() const {
@@ -225,9 +225,7 @@ bool FixedSizeAllocator::InitializeVacuum() {
 
 	// calculate the vacuum threshold adaptively
 	D_ASSERT(excess_buffer_count < temporary_vacuum_buffers.size());
-	idx_t memory_usage = GetInMemorySize();
-	idx_t excess_memory_usage = excess_buffer_count * block_manager.GetBlockSize();
-	auto excess_percentage = double(excess_memory_usage) / double(memory_usage);
+	auto excess_percentage = double(excess_buffer_count) / double(temporary_vacuum_buffers.size());
 	auto threshold = double(VACUUM_THRESHOLD) / 100.0;
 	if (excess_percentage < threshold) {
 		return false;
@@ -350,10 +348,7 @@ vector<IndexBufferInfo> FixedSizeAllocator::InitSerializationToWAL() {
 		}
 
 		buffer->SetAllocationSize(available_segments_per_buffer, segment_size, bitmask_offset);
-
-		// Get a handle to the buffer's memory (offset 0).
-		SegmentHandle handle(*buffer, 0);
-		buffer_infos.emplace_back(handle.GetPtr(), buffer->allocation_size);
+		buffer_infos.emplace_back(buffer, buffer->allocation_size);
 	}
 	return buffer_infos;
 }

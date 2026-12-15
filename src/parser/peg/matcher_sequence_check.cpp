@@ -955,6 +955,10 @@ vector<CheckedSequence> SequenceCheckAnalysis::CreateSequenceChecks() {
 } // namespace
 
 void MatcherAllocator::InitializeSequenceChecks(const GrammarLiteralTable &table) {
+	if (shared_packrat_ids) {
+		// the analysis finds a matcher through its packrat id, which has to be its position in this allocator
+		throw InternalException("Sequence checks cannot be derived for matchers whose packrat ids are shared");
+	}
 	// Clear borrowed links before releasing their owners or making any allocation that can throw.
 	if (!sequence_checks.empty()) {
 		for (auto &matcher : matchers) {

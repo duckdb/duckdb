@@ -1,0 +1,44 @@
+# name: test/sql/parser/test_columns_prepared_not_foldable.test
+# description: COLUMNS with a prepared parameter in an expression that cannot be folded
+# group: [parser]
+
+statement ok
+CREATE TABLE tbl(a INTEGER, b INTEGER, c VARCHAR);
+
+statement ok
+INSERT INTO tbl VALUES (1, 2, 'x'), (3, 4, 'y');
+
+statement error
+SELECT COLUMNS(random()::VARCHAR) FROM tbl;
+----
+<REGEX>:Binder Error.*Unsupported expression in COLUMNS.*
+
+statement ok
+PREPARE v1 AS SELECT COLUMNS(? || random()::VARCHAR) FROM tbl;
+
+# once the parameter has a value this is the same error as without a parameter
+statement error
+EXECUTE v1('a');
+----
+<REGEX>:Binder Error.*Unsupported expression in COLUMNS.*
+
+statement error
+EXECUTE v1('b');
+----
+<REGEX>:Binder Error.*Unsupported expression in COLUMNS.*
+
+# a foldable expression over the parameter still works
+statement ok
+PREPARE v2 AS SELECT COLUMNS(? || '|b') FROM tbl;
+
+query II
+EXECUTE v2('a');
+----
+1	2
+3	4
+
+query IT
+EXECUTE v2('c');
+----
+2	x
+4	y

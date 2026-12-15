@@ -31,6 +31,7 @@ public:
 
 public:
 	unique_ptr<OperatorState> GetOperatorState(ExecutionContext &context) const override;
+	void InitializeOutputChunk(Allocator &allocator, DataChunk &chunk) const override;
 	OperatorResultType Execute(ExecutionContext &context, DataChunk &input, DataChunk &chunk,
 	                           GlobalOperatorState &gstate, OperatorState &state) const override;
 
@@ -41,11 +42,7 @@ public:
 public:
 	bool IsFoldable() const;
 	void EvaluateExpression(ClientContext &context, idx_t expression_idx, optional_ptr<DataChunk> child_chunk,
-	                        DataChunk &result, optional_ptr<DataChunk> temp_chunk_ptr = nullptr) const;
-
-private:
-	void EvaluateExpressionInternal(ClientContext &context, idx_t expression_idx, optional_ptr<DataChunk> child_chunk,
-	                                DataChunk &result, DataChunk &temp_chunk) const;
+	                        DataChunk &result, DataChunk &temp_chunk) const;
 };
 
 } // namespace duckdb

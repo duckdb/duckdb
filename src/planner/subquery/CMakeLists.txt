@@ -1,6 +1,7 @@
 add_library_unity(
   duckdb_planner_subquery
   OBJECT
+  column_binding_layout.cpp
   delim_join_cte_rewriter.cpp
   flatten_dependent_join.cpp
   has_volatile_expressions.cpp

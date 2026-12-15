@@ -23,8 +23,7 @@ namespace duckdb {
 using ValidityBytes = TupleDataLayout::ValidityBytes;
 
 TupleDataCollection::TupleDataCollection(BufferManager &buffer_manager, shared_ptr<TupleDataLayout> layout_ptr_p,
-                                         MemoryTag tag_p, shared_ptr<ArenaAllocator> stl_allocator_p,
-                                         QueryContext context)
+                                         MemoryTag tag_p, shared_ptr<ArenaAllocator> stl_allocator_p, Context &context)
     : scheduler(TaskScheduler::GetScheduler(buffer_manager.GetDatabase())),
       stl_allocator(stl_allocator_p ? std::move(stl_allocator_p)
                                     : make_shared_ptr<ArenaAllocator>(buffer_manager.GetBufferAllocator())),
@@ -337,11 +336,12 @@ static void InitializeVectorFormat(vector<TupleDataVectorFormat> &vector_data, c
 }
 
 void TupleDataCollection::InitializeChunkState(TupleDataChunkState &chunk_state, vector<column_t> column_ids) {
-	TupleDataCollection::InitializeChunkState(chunk_state, layout.GetTypes(), std::move(column_ids));
+	TupleDataCollection::InitializeChunkState(chunk_state, layout.GetTypes(), std::move(column_ids),
+	                                          allocator->GetAllocator());
 }
 
 void TupleDataCollection::InitializeChunkState(TupleDataChunkState &chunk_state, const vector<LogicalType> &types,
-                                               vector<column_t> column_ids) {
+                                               vector<column_t> column_ids, Allocator &chunk_allocator) {
 	if (column_ids.empty()) {
 		GetAllColumnIDsInternal(column_ids, types.size());
 	}
@@ -353,8 +353,7 @@ void TupleDataCollection::InitializeChunkState(TupleDataChunkState &chunk_state,
 		auto &type = types[col];
 		if (TypeVisitor::Contains(type, LogicalTypeId::ARRAY)) {
 			auto cast_type = ArrayType::ConvertToList(type);
-			chunk_state.cached_cast_vector_cache.push_back(
-			    make_uniq<VectorCache>(Allocator::DefaultAllocator(), cast_type));
+			chunk_state.cached_cast_vector_cache.push_back(make_uniq<VectorCache>(chunk_allocator, cast_type));
 			chunk_state.cached_cast_vectors.push_back(make_uniq<Vector>(*chunk_state.cached_cast_vector_cache.back()));
 		} else {
 			chunk_state.cached_cast_vectors.emplace_back();
@@ -650,7 +649,10 @@ void TupleDataCollection::Combine(TupleDataCollection &other) {
 	if (this->layout.GetTypes() != other.GetLayout().GetTypes()) {
 		throw InternalException("Attempting to combine TupleDataCollection with mismatching types");
 	}
-	this->segments.reserve(this->segments.size() + other.segments.size());
+	const auto required_capacity = segments.size() + other.segments.size();
+	if (required_capacity > segments.capacity()) {
+		segments.reserve(MaxValue(required_capacity, 2 * segments.capacity()));
+	}
 	for (auto &other_seg : other.segments) {
 		AddSegment(std::move(other_seg));
 	}
@@ -765,7 +767,7 @@ void TupleDataCollection::InitializeScan(TupleDataScanState &state, vector<colum
 		if (TypeVisitor::Contains(type, LogicalTypeId::ARRAY)) {
 			auto cast_type = ArrayType::ConvertToList(type);
 			chunk_state.cached_cast_vector_cache.push_back(
-			    make_uniq<VectorCache>(Allocator::DefaultAllocator(), cast_type));
+			    make_uniq<VectorCache>(allocator->GetAllocator(), cast_type));
 			chunk_state.cached_cast_vectors.push_back(make_uniq<Vector>(*chunk_state.cached_cast_vector_cache.back()));
 		} else {
 			chunk_state.cached_cast_vectors.emplace_back();
