@@ -1,0 +1,46 @@
+# name: test/sql/json/table/read_json_error_line.test
+# description: Malformed JSON and transform errors report the line or record/value they are in, counted from 1
+# group: [table]
+
+require json
+
+statement ok
+COPY (SELECT j FROM (VALUES (1, '{"a":}'), (2, '{"a":2}')) t(i, j) ORDER BY i) TO '__TEST_DIR__/bad_first_line.ndjson' (FORMAT csv, HEADER false, QUOTE '')
+
+statement error
+SELECT * FROM read_json('__TEST_DIR__/bad_first_line.ndjson', format='newline_delimited', columns={a: 'INTEGER'})
+----
+at byte 6 in line 1: unexpected character
+
+statement ok
+COPY (SELECT j FROM (VALUES (1, '{"a":1}'), (2, '{"a":}'), (3, '{"a":3}')) t(i, j) ORDER BY i) TO '__TEST_DIR__/bad_second_line.ndjson' (FORMAT csv, HEADER false, QUOTE '')
+
+statement error
+SELECT * FROM read_json('__TEST_DIR__/bad_second_line.ndjson', format='newline_delimited', columns={a: 'INTEGER'})
+----
+at byte 6 in line 2: unexpected character
+
+statement ok
+COPY (SELECT '[{"a":1},{"a":},{"a":3}]') TO '__TEST_DIR__/bad_second_value.json' (FORMAT csv, HEADER false, QUOTE '')
+
+statement error
+SELECT * FROM read_json('__TEST_DIR__/bad_second_value.json', format='array', columns={a: 'INTEGER'})
+----
+in record/value 2: unexpected character
+
+# Errors several buffers into the file, both for malformed JSON and for a value that cannot be transformed
+statement ok
+COPY (SELECT CASE WHEN i = 699 THEN '{"a":}' ELSE '{"a":' || i || ',"pad":"' || repeat('p', 100) || '"}' END FROM range(1000) t(i)) TO '__TEST_DIR__/bad_line_700.ndjson' (FORMAT csv, HEADER false, QUOTE '')
+
+statement error
+SELECT * FROM read_json('__TEST_DIR__/bad_line_700.ndjson', format='newline_delimited', columns={a: 'INTEGER', pad: 'VARCHAR'}, maximum_object_size=1024)
+----
+in line 700: unexpected character
+
+statement ok
+COPY (SELECT CASE WHEN i = 699 THEN '{"a":"x"}' ELSE '{"a":' || i || ',"pad":"' || repeat('p', 100) || '"}' END FROM range(1000) t(i)) TO '__TEST_DIR__/bad_value_700.ndjson' (FORMAT csv, HEADER false, QUOTE '')
+
+statement error
+SELECT * FROM read_json('__TEST_DIR__/bad_value_700.ndjson', format='newline_delimited', columns={a: 'INTEGER', pad: 'VARCHAR'}, maximum_object_size=1024)
+----
+in line 700: Failed to cast value
