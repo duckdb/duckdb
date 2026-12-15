@@ -3614,11 +3614,21 @@ TEST_CASE("A grammar extension that is not active is given the failing statement
 	// for the text that parses once it is active
 	InactiveGrammarExtensionError(con, "TESTTERMINATED;", extensions);
 	REQUIRE(extensions == vector<string> {"test_terminated"});
+	InactiveGrammarExtensionError(con, "TESTTERMINATED;; SELECT 1", extensions);
+	REQUIRE(extensions == vector<string> {"test_terminated"});
 	InactiveGrammarExtensionError(con, "TESTTERMINATED", extensions);
+	REQUIRE(extensions.empty());
+	// in front of another statement the terminator ends the statement: the rule does not parse there, with the
+	// extension active or not, so the statement is given without it
+	InactiveGrammarExtensionError(con, "TESTTERMINATED; SELECT 1", extensions);
 	REQUIRE(extensions.empty());
 	REQUIRE_NO_FAIL(con.Query("CALL add_grammar_extension('test_terminated')"));
 	REQUIRE_NO_FAIL(con.Query("TESTTERMINATED;"));
+	REQUIRE_NO_FAIL(con.Query("TESTTERMINATED;; SELECT 1"));
 	REQUIRE_FAIL(con.Query("TESTTERMINATED"));
+	// the extensions that are still not active are not named for what the active one takes
+	InactiveGrammarExtensionError(con, "TESTTERMINATED; SELECT 1", extensions);
+	REQUIRE(extensions.empty());
 }
 
 TEST_CASE("The grammars a syntax error tries are kept up to a limit and evict no grammar that is in use",
@@ -3742,6 +3752,17 @@ TEST_CASE("A syntax error names the ways a grammar extension can be activated in
 		REQUIRE(extension_line(con) == accepts + ". To activate it, " + call);
 		// what the line says to run makes the statement parse
 		REQUIRE_NO_FAIL(con.Query("CALL add_grammar_extension('frobnicate')"));
+		REQUIRE_NO_FAIL(con.Query("FROBNICATE"));
+	}
+	SECTION("The name is written as a string literal") {
+		DuckDB db(nullptr);
+		GrammarExtension::Register(*db.instance, make_shared_ptr<KeywordStatementExtension>(
+		                                             "frob'nicate", "Frobnicate", "'FROBNICATE'", compilations));
+		Connection con(db);
+		auto line = extension_line(con);
+		REQUIRE(extensions == vector<string> {"frob'nicate"});
+		REQUIRE(StringUtil::Contains(line, "run CALL add_grammar_extension('frob''nicate') in this connection"));
+		REQUIRE_NO_FAIL(con.Query("CALL add_grammar_extension('frob''nicate')"));
 		REQUIRE_NO_FAIL(con.Query("FROBNICATE"));
 	}
 	SECTION("A locked configuration") {

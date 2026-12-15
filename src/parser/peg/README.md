@@ -602,10 +602,11 @@ The grammar extension "shell" accepts this statement as it is written, but it is
   named for a statement that it matches and then rejects: with the extension active, the error is the one of the
   extension.
 - The extension tokenizes the statement itself, since it has keywords and operators of its own. Like everything
-  else about a hint it is given the failing statement and nothing of what follows it in the query text: the
-  statement with its semicolon, which a rule of an extension may take. A statement of an extension that contains
-  semicolons is therefore not recognized, and a rule that takes the semicolon is named also where another statement
-  follows, which it does not parse with.
+  else about a hint it is given the failing statement and nothing of what follows it in the query text, so a
+  statement of an extension that contains semicolons is not recognized. It is given the statement with its
+  semicolon, which a rule of an extension may take, unless another statement follows: there the semicolon ends the
+  statement and a rule that takes it does not parse, with the extension active or not. Whether another statement
+  follows is the one thing a syntax error looks at behind the failing statement.
 - The grammars come from the parser cache of the database (`ParserCache::GetCandidateMatcher`), under the names of
   their grammar extensions in order, like the grammars that connections use: activating the extension takes the
   grammar over instead of composing it again. They are kept apart from the grammars that connections use, so a
