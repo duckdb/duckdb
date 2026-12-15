@@ -218,6 +218,11 @@ unique_ptr<LogicalOperator> LogicalOperator::Deserialize(Deserializer &deseriali
 		if (!get.RebindTableFilters(deserializer.Get<ClientContext &>())) {
 			throw SerializationException("Table function %s rejected a serialized multi-column row filter", get.function.GetName());
 		}
+	} else if (type == LogicalOperatorType::LOGICAL_TRAMPOLINE) {
+		auto &trampoline = result->Cast<LogicalTrampoline>();
+		if (trampoline.children.empty() || !TrampolineBranchLabels::IsValid(trampoline.branch_labels, trampoline.children.size() - 1)) {
+			throw SerializationException("Failed to deserialize logical operator: invalid trampoline branch labels");
+		}
 	}
 	return result;
 }

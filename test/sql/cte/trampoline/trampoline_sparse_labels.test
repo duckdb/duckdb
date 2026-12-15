@@ -355,3 +355,54 @@ query I
 SELECT * FROM sparse_db.v;
 ----
 40
+
+# deserialization accepts only the label lists the parser produces
+require json
+
+statement ok
+SET VARIABLE sparse_json = json_serialize_sql('WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS ((SELECT 7::UBIGINT, 0) BRANCH 7: (SELECT 0, n + 1 FROM t) BRANCH 9: (SELECT 0, n FROM t)) SELECT * FROM t');
+
+query I
+SELECT json_deserialize_sql(getvariable('sparse_json'));
+----
+WITH RECURSIVE t (b, n) USING TRAMPOLINE (b) AS ((SELECT CAST(7 AS UBIGINT), 0) BRANCH 7: (SELECT 0, (n + 1) FROM t) BRANCH 9: (SELECT 0, n FROM t)) SELECT * FROM t
+
+statement error
+SELECT json_deserialize_sql(replace(getvariable('sparse_json'), '"branch_labels":[7,9]', '"branch_labels":[7,18446744073709551615]'));
+----
+<REGEX>:Serialization Error: Failed to deserialize query node: invalid trampoline branch labels.*
+
+statement error
+SELECT json_deserialize_sql(replace(getvariable('sparse_json'), '"branch_labels":[7,9]', '"branch_labels":[7,9223372036854775808]'));
+----
+<REGEX>:Serialization Error: Failed to deserialize query node: invalid trampoline branch labels.*
+
+statement error
+SELECT json_deserialize_sql(replace(getvariable('sparse_json'), '"branch_labels":[7,9]', '"branch_labels":[0,9]'));
+----
+<REGEX>:Serialization Error: Failed to deserialize query node: invalid trampoline branch labels.*
+
+statement error
+SELECT json_deserialize_sql(replace(getvariable('sparse_json'), '"branch_labels":[7,9]', '"branch_labels":[9,7]'));
+----
+<REGEX>:Serialization Error: Failed to deserialize query node: invalid trampoline branch labels.*
+
+statement error
+SELECT json_deserialize_sql(replace(getvariable('sparse_json'), '"branch_labels":[7,9]', '"branch_labels":[7,7]'));
+----
+<REGEX>:Serialization Error: Failed to deserialize query node: invalid trampoline branch labels.*
+
+statement error
+SELECT json_deserialize_sql(replace(getvariable('sparse_json'), '"branch_labels":[7,9]', '"branch_labels":[7]'));
+----
+<REGEX>:Serialization Error: Failed to deserialize query node: invalid trampoline branch labels.*
+
+statement error
+SELECT * FROM json_execute_serialized_sql(replace(getvariable('sparse_json'), '"branch_labels":[7,9]', '"branch_labels":[7,18446744073709551615]'));
+----
+<REGEX>:Serialization Error: Failed to deserialize query node: invalid trampoline branch labels.*
+
+query II
+SELECT * FROM json_execute_serialized_sql(replace(getvariable('sparse_json'), '"branch_labels":[7,9]', '"branch_labels":[7,9223372036854775807]'));
+----
+0	1

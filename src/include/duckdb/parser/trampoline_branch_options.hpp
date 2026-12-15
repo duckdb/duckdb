@@ -8,6 +8,7 @@
 #pragma once
 
 #include "duckdb/common/common.hpp"
+#include "duckdb/common/limits.hpp"
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/common/to_string.hpp"
 
@@ -73,6 +74,23 @@ struct TrampolineBranchLabels {
 			return DConstants::INVALID_INDEX;
 		}
 		return NumericCast<idx_t>(entry - labels.begin());
+	}
+	//! Whether a deserialized label list is one the parser produces: empty, or one strictly ascending label per
+	//! branch within 1 to the BIGINT maximum
+	static bool IsValid(const vector<idx_t> &labels, idx_t branch_count) {
+		if (labels.empty()) {
+			return true;
+		}
+		if (labels.size() != branch_count || labels[0] < 1 ||
+		    labels.back() > static_cast<idx_t>(NumericLimits<int64_t>::Maximum())) {
+			return false;
+		}
+		for (idx_t slot = 1; slot < labels.size(); slot++) {
+			if (labels[slot] <= labels[slot - 1]) {
+				return false;
+			}
+		}
+		return true;
 	}
 	//! The labels in ascending order, or an empty list when they are exactly 1..n
 	static vector<idx_t> Normalize(vector<idx_t> labels) {

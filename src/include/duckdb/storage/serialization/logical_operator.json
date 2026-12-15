@@ -28,6 +28,11 @@
       "\tif (!get.RebindTableFilters(deserializer.Get<ClientContext &>())) {",
       "\t\tthrow SerializationException(\"Table function %s rejected a serialized multi-column row filter\", get.function.GetName());",
       "\t}",
+      "} else if (type == LogicalOperatorType::LOGICAL_TRAMPOLINE) {",
+      "\tauto &trampoline = result->Cast<LogicalTrampoline>();",
+      "\tif (trampoline.children.empty() || !TrampolineBranchLabels::IsValid(trampoline.branch_labels, trampoline.children.size() - 1)) {",
+      "\t\tthrow SerializationException(\"Failed to deserialize logical operator: invalid trampoline branch labels\");",
+      "\t}",
       "}"
     ]
   },
