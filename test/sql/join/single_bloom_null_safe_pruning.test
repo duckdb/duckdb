@@ -1,0 +1,50 @@
+# name: test/sql/join/single_bloom_null_safe_pruning.test
+# description: NULL-safe join Bloom filters prune groups whose keys are known to be non-NULL
+# group: [join]
+
+statement ok
+SET threads=1;
+
+statement ok
+ATTACH '{TEST_DIR}/null_safe_bloom.db' AS g (ROW_GROUP_SIZE 2048);
+
+statement ok
+USE g;
+
+statement ok
+SET disabled_optimizers='join_order,build_side_probe_side,compressed_materialization,statistics_propagation';
+
+statement ok
+CREATE TABLE probe AS SELECT CASE WHEN i//2048%4=0 THEN 100000000003 WHEN i//2048%4=1 AND i%2048=0 THEN NULL
+    ELSE 160000000012 END::BIGINT k FROM range(131072)t(i);
+
+statement ok
+CREATE TABLE build AS SELECT (i*100000000003)::BIGINT k FROM range(256)t(i) UNION ALL SELECT NULL;
+
+statement ok
+CHECKPOINT;
+
+statement ok
+SET enable_profiling='json';
+
+statement ok
+SET profiling_output='{TEST_DIR}/join_pruning.json';
+
+statement ok
+SET tracked_metrics=['query.total_row_groups_scanned'];
+
+query II
+SELECT count(*), count(p.k) FROM probe p JOIN build b ON p.k IS NOT DISTINCT FROM b.k;
+----
+32784	32768
+
+statement ok
+PRAGMA disable_profiling;
+
+query I
+SELECT current_setting('debug_disable_optimizer') OR current_setting('debug_verify_serializer')
+    OR current_setting('debug_force_external') OR hash(1)=hash(2)
+    OR regexp_extract(content, '"total_row_groups_scanned": ([0-9]+)', 1)='33'
+FROM read_text('{TEST_DIR}/join_pruning.json');
+----
+true
