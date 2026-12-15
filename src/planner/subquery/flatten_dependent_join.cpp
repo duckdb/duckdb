@@ -3,13 +3,11 @@
 #include "duckdb/planner/subquery/delim_join_cte_rewriter.hpp"
 #include "duckdb/planner/subquery/column_binding_layout.hpp"
 
-#include "duckdb/common/operator/add.hpp"
 #include "duckdb/common/exception/parser_exception.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/function/aggregate/distributive_functions.hpp"
 #include "duckdb/function/aggregate/distributive_function_utils.hpp"
 #include "duckdb/function/function_binder.hpp"
-#include "duckdb/function/window/rows_functions.hpp"
 #include "duckdb/main/settings.hpp"
 #include "duckdb/optimizer/column_binding_replacer.hpp"
 #include "duckdb/planner/binder.hpp"
@@ -432,25 +430,6 @@ FlattenDependentJoins::DecorrelateSubtreeInternal(unique_ptr<LogicalOperator> &p
 	return result;
 }
 
-// General-purpose Row Number Window Builder
-static unique_ptr<LogicalWindow> CreateRowNumberWindow(Binder &binder, unique_ptr<LogicalOperator> child,
-                                                       TableIndex table_index,
-                                                       vector<unique_ptr<Expression>> partitions = {},
-                                                       vector<BoundOrderByNode> orders = {}) {
-	auto window = make_uniq<LogicalWindow>(table_index, optional_idx());
-
-	auto row_number = GetBuiltinWindowFunction(binder.context, RowNumberFun::Name, {})->Bind(binder.context);
-	row_number->PartitionsMutable() = std::move(partitions);
-	row_number->OrderByMutable() = std::move(orders);
-	row_number->WindowStartMutable() = WindowBoundary::UNBOUNDED_PRECEDING;
-	row_number->WindowEndMutable() = WindowBoundary::CURRENT_ROW_ROWS;
-	row_number->SetAlias("limit_rownum");
-
-	window->expressions.push_back(std::move(row_number));
-	window->AddChild(std::move(child));
-	return window;
-}
-
 FlattenDependentJoins::UnnestingState FlattenDependentJoins::PrepareDependentJoinLeft(unique_ptr<LogicalOperator> &plan,
                                                                                       bool propagate_null_values,
                                                                                       vector<ColumnBinding> state) {
@@ -487,7 +466,8 @@ FlattenDependentJoins::UnnestingState FlattenDependentJoins::PrepareDependentJoi
 		// if we are not performing a delim join, we push a row_number() OVER() window operator on the LHS
 		// and perform all duplicate elimination on that row number instead
 		const auto &op_col = op.correlated_columns[op.correlated_columns.GetDelimIndex()];
-		op.children[0] = CreateRowNumberWindow(binder, std::move(op.children[0]), op_col.binding.table_index);
+		op.children[0] =
+		    LogicalWindow::CreateRowNumberWindow(binder, std::move(op.children[0]), op_col.binding.table_index);
 	}
 	return result;
 }
@@ -1374,10 +1354,6 @@ FlattenDependentJoins::UnnestingState FlattenDependentJoins::PushDownLimit(uniqu
 	if (order_by) {
 		ColumnBindingRewrite::ApplyToOperatorBindings(*order_by, result.replacement_graph);
 	}
-	auto child = std::move(plan->children[0]);
-	auto child_column_count = child->GetColumnBindings().size();
-
-	auto window_index = binder.GenerateTableIndex();
 	vector<unique_ptr<Expression>> partitions;
 	auto delim_key_count = perform_delim ? correlated_columns.size() : 1;
 	for (idx_t i = 0; i < delim_key_count; i++) {
@@ -1386,44 +1362,10 @@ FlattenDependentJoins::UnnestingState FlattenDependentJoins::PushDownLimit(uniqu
 		    make_uniq<BoundColumnRefExpression>(col.name, col.type, result.bindings[GetDelimKeyIndex(i)]));
 	}
 
-	auto window = CreateRowNumberWindow(binder, std::move(child), window_index, std::move(partitions),
-	                                    order_by ? std::move(order_by->orders) : vector<BoundOrderByNode>());
-
-	auto filter = make_uniq<LogicalFilter>();
-	auto row_num_ref = make_uniq<BoundColumnRefExpression>("limit_rownum", LogicalType::BIGINT,
-	                                                       ColumnBinding(window_index, ProjectionIndex(0)));
-	unique_ptr<Expression> condition = nullptr;
-
-	if (limit.limit_val.Type() == LimitNodeType::CONSTANT_VALUE) {
-		auto limit_val = limit.limit_val.GetConstantValue();
-		if (limit.offset_val.Type() == LimitNodeType::CONSTANT_VALUE &&
-		    !TryAddOperator::Operation(limit_val, limit.offset_val.GetConstantValue(), limit_val)) {
-			limit_val = NumericLimits<idx_t>::Maximum();
-		}
-		limit_val = MinValue<idx_t>(limit_val, idx_t(NumericLimits<int64_t>::Maximum()));
-		auto upper_bound = make_uniq<BoundConstantExpression>(int64_t(limit_val));
-		condition = BoundComparisonExpression::Create(ExpressionType::COMPARE_LESSTHANOREQUALTO, row_num_ref->Copy(),
-		                                              std::move(upper_bound));
-	}
-
-	if (limit.offset_val.Type() == LimitNodeType::CONSTANT_VALUE) {
-		auto lower_bound = make_uniq<BoundConstantExpression>(int64_t(limit.offset_val.GetConstantValue()));
-		auto lower_comp = BoundComparisonExpression::Create(ExpressionType::COMPARE_GREATERTHAN, row_num_ref->Copy(),
-		                                                    std::move(lower_bound));
-
-		// Stitch together with AND if both bounds exist
-		condition = condition ? make_uniq<BoundConjunctionExpression>(ExpressionType::CONJUNCTION_AND,
-		                                                              std::move(lower_comp), std::move(condition))
-		                      : std::move(lower_comp);
-	}
-
-	filter->expressions.push_back(std::move(condition));
-	filter->children.push_back(std::move(window));
-	for (idx_t i = 0; i < child_column_count; i++) {
-		filter->projection_map.emplace_back(i);
-	}
-
-	plan = std::move(filter);
+	// the LIMIT applies to the rows of every value of the correlated columns
+	plan = LogicalLimit::CreatePartitionedLimit(binder, limit.limit_val, limit.offset_val, std::move(partitions),
+	                                            order_by ? std::move(order_by->orders) : vector<BoundOrderByNode>(),
+	                                            std::move(plan->children[0]));
 	return result;
 }
 

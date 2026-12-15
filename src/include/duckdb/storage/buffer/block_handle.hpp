@@ -232,6 +232,8 @@ public:
 	void Unload(BlockLock &l);
 
 private:
+	friend class BlockHandle;
+
 	//! A reference to the buffer manager.
 	BufferManager &buffer_manager;
 	//! The block id of the block.
@@ -312,6 +314,9 @@ public:
 	}
 
 public:
+	//! Pin resident memory without loading an unloaded block.
+	//! Returns an invalid handle if the block is unloaded or its lock is contended.
+	BufferHandle TryPinResident();
 	BufferHandle LoadFromBuffer(BlockLock &l, data_ptr_t data, unique_ptr<FileBuffer> reusable_buffer,
 	                            BufferPoolReservation reservation);
 	BufferHandle Load(BlockLock &l, Context &context, unique_ptr<FileBuffer> buffer = nullptr);

@@ -855,40 +855,6 @@ bool ChunkVectorInfo::HasDeletes(VisibilityBound visibility_bound, idx_t row_cou
 	}
 }
 
-bool ChunkVectorInfo::HasUncommittedChanges() const {
-	if (HasConstantInsertionId()) {
-		if (!IsCommitted(ConstantInsertId())) {
-			return true;
-		}
-	} else {
-		auto insert_segment = allocator.GetHandle(GetInsertedPointer());
-		auto inserted = insert_segment.GetPtr<transaction_t>();
-		for (idx_t i = 0; i < STANDARD_VECTOR_SIZE; i++) {
-			if (!IsCommitted(inserted[i])) {
-				return true;
-			}
-		}
-	}
-	switch (delete_state) {
-	case DeleteIdState::CONSTANT:
-		return IsDeleteId(ConstantDeleteId()) && !IsCommitted(ConstantDeleteId());
-	case DeleteIdState::MASKED:
-		return IsDeleteId(mask_delete_id) && !IsCommitted(mask_delete_id);
-	case DeleteIdState::ARRAY: {
-		auto delete_segment = allocator.GetHandle(GetDeletedPointer());
-		auto deleted = delete_segment.GetPtr<transaction_t>();
-		for (idx_t i = 0; i < STANDARD_VECTOR_SIZE; i++) {
-			if (IsDeleteId(deleted[i]) && !IsCommitted(deleted[i])) {
-				return true;
-			}
-		}
-		return false;
-	}
-	default:
-		throw InternalException("Unknown DeleteIdState in HasUncommittedChanges");
-	}
-}
-
 bool ChunkVectorInfo::AnyDeleted() const {
 	switch (delete_state) {
 	case DeleteIdState::CONSTANT:

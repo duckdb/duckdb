@@ -66,7 +66,8 @@ void SetArrowFormat(DuckDBArrowSchemaHolder &root_holder, ArrowSchema &child, co
 void SetArrowStructFormat(DuckDBArrowSchemaHolder &root_holder, ArrowSchema &child, const LogicalType &type,
                           ClientProperties &options, ClientContext &context, bool map_is_parent = false) {
 	child.format = "+s";
-	auto child_types = TupleType::NamedChildren(type);
+	auto child_types =
+	    type.id() == LogicalTypeId::TUPLE ? TupleType::NamedChildren(type) : StructType::GetChildTypes(type);
 
 	child.n_children = NumericCast<int64_t>(child_types.size());
 	root_holder.nested_children.emplace_back();

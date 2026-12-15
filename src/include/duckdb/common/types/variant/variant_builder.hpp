@@ -153,6 +153,15 @@ struct VariantBuilder {
 		byte_offsets.push_back(static_cast<uint32_t>(blob.size()));
 	}
 
+	//! Emit a VARCHAR value
+	void EmitString(const string_t &str) {
+		type_ids.push_back(static_cast<uint8_t>(VariantLogicalType::VARCHAR));
+		//! see EmitNull for the narrowing of the offset
+		byte_offsets.push_back(static_cast<uint32_t>(blob.size()));
+		VariantBuilderAppendVarint(blob, NumericCast<uint32_t>(str.GetSize()));
+		VariantBuilderAppendBytes(blob, const_data_ptr_cast(str.GetData()), str.GetSize());
+	}
+
 	//! Emit an OBJECT value with 'n' children (assumed to be in lexicographic key order). 'key_fn(i)'
 	//! returns the (string_t) key of child i; 'emit_fn(i)' must emit exactly one value for child i.
 	template <class KEY_FN, class EMIT_FN>
@@ -533,6 +542,25 @@ struct VariantBuilder {
 	void AssignArrayChild(idx_t block, idx_t i) {
 		child_value_ids[block + i] = LocalValue();
 		child_key_ids[block + i] = VARIANT_INVALID_KEY;
+	}
+
+	//! Emit an OBJECT value whose 'n' key slots are all taken before any child is emitted, the layout of a normalized
+	//! VARIANT. 'key_fn(i)' returns the key of child i; 'emit_fn(i)' must emit exactly one value for child i.
+	template <class KEY_FN, class EMIT_FN>
+	void EmitObjectKeysFirst(idx_t n, KEY_FN &&key_fn, EMIT_FN &&emit_fn) {
+		const auto block = BeginContainer(VariantLogicalType::OBJECT, n);
+		if (!block.IsValid()) {
+			return;
+		}
+		const auto first_key = LocalKey();
+		for (idx_t i = 0; i < n; i++) {
+			key_slots.push_back(GetOrCreateKeyIndex(key_fn(i)));
+		}
+		for (idx_t i = 0; i < n; i++) {
+			child_value_ids[block.GetIndex() + i] = LocalValue();
+			child_key_ids[block.GetIndex() + i] = first_key + NumericCast<uint32_t>(i);
+			emit_fn(i);
+		}
 	}
 };
 

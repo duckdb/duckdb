@@ -16,6 +16,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <exception>
 #include <future>
 #include <stdexcept>
 #include <thread>
@@ -272,7 +273,7 @@ public:
 		}
 		case MockResponseMode::REQUEST_ERROR: {
 			auto response = make_uniq<HTTPResponse>(HTTPStatusCode::INVALID);
-			response->request_error = "mock request error";
+			response->request_error = {HTTPRequestErrorType::UNKNOWN, "mock request error"};
 			return response;
 		}
 		case MockResponseMode::HTTP_ERROR:
@@ -1186,7 +1187,7 @@ TEST_CASE("Core extension downloads use managed HTTP transports", "[http_transpo
 		CHECK(second->state->live == 1);
 	}
 
-	SECTION("retry replaces the client before a successful attempt") {
+	SECTION("returned failures retry and exceptions or null responses are terminal") {
 		auto provider = make_shared_ptr<MockHTTPUtil>(HTTPTransportReusePolicy::SHARED);
 		provider->state->response_body = extension_body;
 		provider->state->retries = 1;
@@ -1202,11 +1203,19 @@ TEST_CASE("Core extension downloads use managed HTTP transports", "[http_transpo
 		CHECK(provider->state->high_water == 1);
 
 		provider->state->response_attempt = 0;
-		provider->state->response_sequence = {MockResponseMode::CLIENT_THROW, MockResponseMode::SUCCESS};
-		REQUIRE(ExtensionHelper::InstallExtension(*connection.context, extension_url, options));
-		CHECK(provider->state->response_attempt == 2);
-		CHECK(provider->state->created == 3);
+		auto failure_mode = GENERATE(MockResponseMode::CLIENT_THROW, MockResponseMode::NULL_RESPONSE);
+		provider->state->response_sequence = {failure_mode, MockResponseMode::SUCCESS};
+		auto client_error = CaptureExceptionMessage(
+		    [&]() { ExtensionHelper::InstallExtension(*connection.context, extension_url, options); });
+		CHECK(StringUtil::Contains(client_error, "\"exception_type\":\"IO\""));
+		CHECK(StringUtil::Contains(client_error, failure_mode == MockResponseMode::CLIENT_THROW
+		                                             ? "mock client request failure"
+		                                             : "HTTP provider returned no response"));
+		CHECK(provider->state->response_attempt == 1);
+		CHECK(provider->state->created == 2);
 		CHECK(provider->state->destroyed == 2);
+		CHECK(provider->state->live == 0);
+		CHECK(HTTPTransportManagerTestHelper::OccupiedSlots(db.instance->config.GetHTTPTransportManager()) == 0);
 		CHECK(provider->state->high_water == 1);
 
 		provider->state->response_attempt = 0;
@@ -1349,60 +1358,74 @@ TEST_CASE("UPDATE EXTENSIONS does not send an etag to a moved repository", "[htt
 	TestDeleteDirectory(repository_directory);
 }
 
-TEST_CASE("HTTP retries classify serialized errors without exception RTTI", "[http_transport_manager]") {
+TEST_CASE("HTTP request exceptions and null responses are terminal", "[http_transport_manager]") {
 	HTTPUtil http;
 	HTTPParams params(http);
 	params.retries = 1;
 	params.retry_wait_ms = 0;
 	params.retry_throttled_wait_ms = 0;
-	GetRequestInfo request("http://mock.test/serialized_error", HTTPHeaders(), params, nullptr, nullptr);
+	GetRequestInfo request("http://mock.test/request_exception", HTTPHeaders(), params, nullptr, nullptr);
+	request.try_request = GENERATE(false, true);
 	string message;
-	bool retry = false;
+	std::exception_ptr error;
+	auto set_error = [&](const auto &exception) {
+		message = exception.what();
+		error = std::make_exception_ptr(exception);
+	};
 
-	SECTION("IO errors are retried") {
-		message = IOException("serialized transport failure").what();
-		retry = true;
+	SECTION("IO errors are terminal") {
+		set_error(IOException("request failure"));
 	}
-	SECTION("retryable HTTP statuses are retried") {
+	SECTION("retryable HTTP statuses in exceptions are terminal") {
 		HTTPResponse response(HTTPStatusCode::ServiceUnavailable_503);
 		response.headers.Append("Retry-After", "0");
 		response.headers.Append("Retry-After", "1");
 		response.headers.Append("retry-after", "2");
-		message = HTTPException(response, "serialized HTTP failure").what();
-		ErrorData error(message);
-		REQUIRE(error.ExtraInfo().at("header_Retry-After") == "0");
-		REQUIRE(error.ExtraInfo().count("header_retry-after") == 0);
-		retry = true;
+		auto http_error = HTTPException(response, "HTTP failure");
+		ErrorData error_data(http_error);
+		REQUIRE(error_data.ExtraInfo().at("header_Retry-After") == "0");
+		REQUIRE(error_data.ExtraInfo().count("header_retry-after") == 0);
+		set_error(http_error);
 	}
 	SECTION("non-retryable HTTP errors retain their response details") {
 		HTTPResponse response(HTTPStatusCode::NotFound_404);
 		response.body = "missing object";
 		response.headers.InsertIfAbsent("test-header", "test-value");
-		message = HTTPException(response, "serialized HTTP failure").what();
+		set_error(HTTPException(response, "HTTP failure"));
 	}
-	SECTION("permission errors are not retried") {
-		message = PermissionException("serialized permission failure").what();
+	SECTION("permission errors are terminal") {
+		set_error(PermissionException("permission failure"));
 	}
-	SECTION("unstructured errors are not retried") {
-		message = "unstructured transport failure";
+	SECTION("unstructured errors are terminal") {
+		set_error(std::runtime_error("unstructured request failure"));
+	}
+	SECTION("serialized IO errors are terminal") {
+		set_error(std::runtime_error(IOException("serialized request failure").what()));
+	}
+	SECTION("serialized HTTP errors are terminal") {
+		HTTPResponse response(HTTPStatusCode::ServiceUnavailable_503);
+		set_error(std::runtime_error(HTTPException(response, "serialized HTTP failure").what()));
+	}
+	SECTION("null responses are terminal") {
+		message = IOException("HTTP provider returned no response for HTTP GET to '%s'", request.url).what();
 	}
 
 	idx_t attempts = 0;
-	auto on_request = [&]() -> unique_ptr<HTTPResponse> {
-		if (++attempts == 1) {
-			throw std::runtime_error(message);
-		}
-		return make_uniq<HTTPResponse>(HTTPStatusCode::OK_200);
-	};
-	if (retry) {
-		auto response = HTTPUtil::RunRequestWithRetry(on_request, request, {});
-		REQUIRE(response);
-		CHECK(response->Success());
-		CHECK(attempts == 2);
-	} else {
-		CHECK_THROWS_WITH(HTTPUtil::RunRequestWithRetry(on_request, request, {}), message);
-		CHECK(attempts == 1);
-	}
+	idx_t retries = 0;
+	auto quota = http.GetRetryQuota(request.proto_host_port);
+	CHECK_THROWS_WITH(HTTPUtil::RunRequestWithRetry(
+	                      [&]() -> unique_ptr<HTTPResponse> {
+		                      attempts++;
+		                      if (error) {
+			                      std::rethrow_exception(error);
+		                      }
+		                      return nullptr;
+	                      },
+	                      request, [&]() { retries++; }),
+	                  message);
+	CHECK(attempts == 1);
+	CHECK(retries == 0);
+	CHECK(quota->Available() == HTTPRetryQuota::INITIAL_CAPACITY);
 }
 
 TEST_CASE("A linked httplib client is the default HTTP provider", "[http_transport_manager]") {

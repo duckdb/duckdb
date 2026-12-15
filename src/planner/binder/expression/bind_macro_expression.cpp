@@ -141,10 +141,7 @@ static bool ApplyWindowToMacroAggregate(unique_ptr<ParsedExpression> &expr, Func
 	// Transfer the macro function attributes
 	auto &window_expr = window->Cast<WindowExpression>();
 	window_expr.SetQualifiedName(agg_fn_expr.GetQualifiedName());
-	window_expr.GetArgumentsMutable().clear();
-	for (auto &arg : agg_fn_expr.GetArgumentsMutable()) {
-		window_expr.GetArgumentsMutable().push_back(std::move(arg));
-	}
+	window_expr.GetArgumentsMutable() = std::move(agg_fn_expr.GetArgumentsMutable());
 	if (!window_expr.Distinct()) {
 		window_expr.DistinctMutable() = agg_fn_expr.Distinct();
 	}
@@ -157,8 +154,8 @@ static bool ApplyWindowToMacroAggregate(unique_ptr<ParsedExpression> &expr, Func
 		//	One FILTER from the MACRO
 		window_expr.FilterMutable() = std::move(agg_fn_expr.FilterMutable());
 	}
-	// Transfer argument ORDER BYs
-	if (agg_fn_expr.OrderBy()) {
+	// An explicit ORDER BY in the macro body takes precedence over the caller's.
+	if (agg_fn_expr.OrderBy() && !agg_fn_expr.OrderBy()->orders.empty()) {
 		window_expr.ArgOrdersMutable() = std::move(agg_fn_expr.OrderByMutable()->orders);
 	}
 
@@ -167,9 +164,10 @@ static bool ApplyWindowToMacroAggregate(unique_ptr<ParsedExpression> &expr, Func
 	return true;
 }
 
-MacroFunction &ExpressionBinder::UnfoldMacroExpression(FunctionExpression &function,
+MacroFunction &ExpressionBinder::UnfoldMacroExpression(const FunctionExpression &function,
                                                        ScalarMacroCatalogEntry &macro_func,
-                                                       unique_ptr<ParsedExpression> &expr, idx_t depth) {
+                                                       optional_ptr<const WindowExpression> window, idx_t depth,
+                                                       unique_ptr<ParsedExpression> &result) {
 	// validate the arguments and separate positional and default arguments
 	vector<unique_ptr<ParsedExpression>> positional_arguments;
 	InsertionOrderPreservingMap<unique_ptr<ParsedExpression>, Identifier, identifier_map_t<idx_t>> named_arguments;
@@ -177,18 +175,20 @@ MacroFunction &ExpressionBinder::UnfoldMacroExpression(FunctionExpression &funct
 	auto bind_result = MacroFunction::BindMacroFunction(binder, macro_func.macros, macro_func.name, function,
 	                                                    positional_arguments, named_arguments, depth, this);
 	if (!bind_result.error.empty()) {
-		throw BinderException(*expr, bind_result.error);
+		if (window) {
+			throw BinderException(*window, bind_result.error);
+		}
+		throw BinderException(function, bind_result.error);
 	}
 	auto &macro_def = macro_func.macros[bind_result.function_idx.GetIndex()]->Cast<ScalarMacroFunction>();
 
 	auto new_macro_binding =
 	    MacroFunction::CreateDummyBinding(macro_def, macro_func.name, positional_arguments, named_arguments);
-	macro_binding = new_macro_binding.get();
 
 	auto macro_body = macro_def.expression->Copy();
 	// Select the aggregate from the original body. Qualification can move its owning slot.
 	vector<reference<FunctionExpression>> aggregate_exprs;
-	if (expr->GetExpressionClass() == ExpressionClass::WINDOW) {
+	if (window) {
 		FindAggregateExprs(*macro_body, aggregate_exprs);
 		if (aggregate_exprs.size() != 1) {
 			throw BinderException("Window function macro bodies must contain exactly one aggregate function");
@@ -196,29 +196,36 @@ MacroFunction &ExpressionBinder::UnfoldMacroExpression(FunctionExpression &funct
 	}
 
 	// Substitute before attaching the window so its clauses retain the caller's scope.
-	auto dummy_binder = Binder::CreateBinder(context);
-	dummy_binder->macro_binding = new_macro_binding.get();
-	ExpressionBinder::QualifyColumnNames(*dummy_binder, macro_body);
-	vector<identifier_set_t> lambda_params;
-	ReplaceMacroParameters(macro_body, lambda_params);
-	if (!aggregate_exprs.empty() && !ApplyWindowToMacroAggregate(macro_body, aggregate_exprs[0], expr)) {
-		throw InternalException("Window macro aggregate missing after parameter substitution");
+	{
+		macro_binding = new_macro_binding.get();
+		auto dummy_binder = Binder::CreateBinder(context);
+		dummy_binder->macro_binding = new_macro_binding.get();
+		ExpressionBinder::QualifyColumnNames(*dummy_binder, macro_body);
+		vector<identifier_set_t> lambda_params;
+		ReplaceMacroParameters(macro_body, lambda_params);
 	}
-	expr = std::move(macro_body);
+	if (!aggregate_exprs.empty()) {
+		auto window_copy = window->Copy();
+		if (!ApplyWindowToMacroAggregate(macro_body, aggregate_exprs[0], window_copy)) {
+			throw InternalException("Window macro aggregate missing after parameter substitution");
+		}
+	}
+	result = std::move(macro_body);
 	return macro_def;
 }
 
-BindResult ExpressionBinder::BindMacro(FunctionExpression &function, ScalarMacroCatalogEntry &macro_func, idx_t depth,
-                                       unique_ptr<ParsedExpression> &expr) {
-	auto stack_checker = StackCheck(*expr, 3);
+BindResult ExpressionBinder::BindMacro(const FunctionExpression &function, ScalarMacroCatalogEntry &macro_func,
+                                       idx_t depth, optional_ptr<const WindowExpression> window) {
+	auto stack_checker = StackCheck(function, 3);
 	// expanding nested macros can take a long time, allow the query to be interrupted
 	context.FastInterruptCheck();
 
 	// unfold the macro expression
-	auto &member = UnfoldMacroExpression(function, macro_func, expr, depth);
+	unique_ptr<ParsedExpression> expr;
+	auto &member = UnfoldMacroExpression(function, macro_func, window, depth, expr);
 
 	// bind the unfolded macro
-	auto result = BindExpression(expr, depth);
+	auto result = BindExpression(*expr, depth);
 	if (result.HasError()) {
 		return result;
 	}

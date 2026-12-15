@@ -1,0 +1,140 @@
+# name: test/sql/copy/csv/test_invalid_utf8_error_line.test
+# description: An invalid-encoding error must report the row it occurred in as the Original Line, not the previous row
+# group: [csv]
+
+# line 3 is '2,\xFF\xFE bad'
+statement ok
+COPY (SELECT from_hex('612c620a312c780a322cfffe206261640a')) TO '{TEST_DIR}/invalid_utf8_line.csv' (FORMAT BLOB)
+
+# sniffing path: the error is detected while auto-detecting types
+statement error
+SELECT * FROM '{TEST_DIR}/invalid_utf8_line.csv'
+----
+CSV Error on Line: 3
+Original Line: 2,?? bad
+
+# parsing path: same report with an explicit schema
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/invalid_utf8_line.csv', columns={'a': 'INTEGER', 'b': 'VARCHAR'}, auto_detect=false, header=1)
+----
+CSV Error on Line: 3
+Original Line: 2,?? bad
+
+# line 2 is '3,\xFFmid,4': the Original Line must contain the full row, including the columns after the invalid value
+statement ok
+COPY (SELECT from_hex('312c6f6b2c320a332cff6d69642c340a352c6f6b2c360a')) TO '{TEST_DIR}/invalid_utf8_mid_line.csv' (FORMAT BLOB)
+
+statement error
+SELECT * FROM '{TEST_DIR}/invalid_utf8_mid_line.csv'
+----
+CSV Error on Line: 2
+Original Line: 3,?mid,4
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/invalid_utf8_mid_line.csv', columns={'a': 'INTEGER', 'b': 'VARCHAR', 'c': 'INTEGER'}, auto_detect=false, header=0)
+----
+CSV Error on Line: 2
+Original Line: 3,?mid,4
+
+# the invalid row is the first line of the file
+statement ok
+COPY (SELECT from_hex('392cff2c380a312c6f6b2c320a')) TO '{TEST_DIR}/invalid_utf8_first_line.csv' (FORMAT BLOB)
+
+statement error
+SELECT * FROM '{TEST_DIR}/invalid_utf8_first_line.csv'
+----
+CSV Error on Line: 1
+Original Line: 9,?,8
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/invalid_utf8_first_line.csv', columns={'a': 'INTEGER', 'b': 'VARCHAR', 'c': 'INTEGER'}, auto_detect=false, header=0)
+----
+CSV Error on Line: 1
+Original Line: 9,?,8
+
+# ignoring errors still skips the invalid row, during sniffing and scanning
+query IT
+SELECT * FROM read_csv('{TEST_DIR}/invalid_utf8_line.csv', ignore_errors=true) ORDER BY ALL
+----
+1	x
+
+# the invalid value is in the last row of the file, which has no trailing newline, crosses the 128-byte buffer
+# boundary and is missing its last column: 18 rows of '1,ok,2' followed by '3,\xFFmid'
+statement ok
+COPY (SELECT encode(repeat('1,ok,2' || chr(10), 18)) || from_hex('332cff6d6964')) TO '{TEST_DIR}/invalid_utf8_eof.csv' (FORMAT BLOB)
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/invalid_utf8_eof.csv', delim=',', header=false, buffer_size=128, null_padding=true)
+----
+CSV Error on Line: 19
+Original Line: 3,?mid
+
+statement error
+FROM sniff_csv('{TEST_DIR}/invalid_utf8_eof.csv', delim=',', header=false, buffer_size=128, null_padding=true)
+----
+CSV Error on Line: 19
+Original Line: 3,?mid
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/invalid_utf8_eof.csv', columns={'a': 'INTEGER', 'b': 'VARCHAR', 'c': 'INTEGER'}, auto_detect=false, header=0, delim=',', buffer_size=128, null_padding=true)
+----
+CSV Error on Line: 19
+Original Line: 3,?mid
+
+# ignoring errors skips only the invalid final row
+query ITI
+SELECT * FROM read_csv('{TEST_DIR}/invalid_utf8_eof.csv', delim=',', header=false, buffer_size=128, null_padding=true, ignore_errors=true) WHERE column0 = 3
+----
+
+query I
+SELECT count(column1) FROM read_csv('{TEST_DIR}/invalid_utf8_eof.csv', delim=',', header=false, buffer_size=128, null_padding=true, ignore_errors=true)
+----
+18
+
+# a count over no columns never reads the invalid value: the row is kept, as it is for a mid-file invalid row
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/invalid_utf8_eof.csv', delim=',', header=false, buffer_size=128, null_padding=true, ignore_errors=true)
+----
+19
+
+# storing rejects keeps the other rows and stores exactly one reject for the final row
+query ITI
+SELECT * FROM read_csv('{TEST_DIR}/invalid_utf8_eof.csv', delim=',', header=false, buffer_size=128, null_padding=true, store_rejects=true) WHERE column0 = 3
+----
+
+query IIIT
+SELECT line, column_idx, error_type, csv_line FROM reject_errors
+----
+19	2	INVALID ENCODING	3,?mid
+
+# the same final row with a valid byte is kept, with the missing column padded with NULL
+statement ok
+COPY (SELECT encode(repeat('1,ok,2' || chr(10), 18)) || from_hex('332c786d6964')) TO '{TEST_DIR}/valid_utf8_eof.csv' (FORMAT BLOB)
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/valid_utf8_eof.csv', delim=',', header=false, buffer_size=128, null_padding=true)
+----
+19
+
+query ITI
+SELECT * FROM read_csv('{TEST_DIR}/valid_utf8_eof.csv', delim=',', header=false, buffer_size=128, null_padding=true) WHERE column0 = 3
+----
+3	xmid	NULL
+
+# a complete final row without a trailing newline over the buffer boundary is neither lost nor double-counted
+statement ok
+COPY (SELECT encode(repeat('1,ok,2' || chr(10), 18)) || encode('3,x,4')) TO '{TEST_DIR}/complete_eof.csv' (FORMAT BLOB)
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/complete_eof.csv', delim=',', header=false, buffer_size=128, null_padding=true)
+----
+19
+
+# ... and neither is a newline-terminated final row
+statement ok
+COPY (SELECT encode(repeat('1,ok,2' || chr(10), 19))) TO '{TEST_DIR}/terminated_eof.csv' (FORMAT BLOB)
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/terminated_eof.csv', delim=',', header=false, buffer_size=128, null_padding=true)
+----
+19

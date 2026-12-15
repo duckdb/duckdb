@@ -134,6 +134,9 @@ unique_ptr<DropStatement> PEGTransformerFactory::TransformDropSchema(PEGTransfor
 	if (qualified_name.size() > 1) {
 		throw NotImplementedException("Can only drop one object at a time");
 	}
+	for (auto &component : qualified_name[0].Path()) {
+		VerifyNonEmptyName(component, "schema");
+	}
 	// store the full dotted path (e.g. [schema] / [parent, schema] / [catalog, parent, schema]); the leading
 	// component is resolved into a catalog + parent-schema chain during binding (see Binder::Bind(DropStatement))
 	info->SetQualifiedName(qualified_name[0]);
@@ -262,6 +265,7 @@ unique_ptr<DropStatement> PEGTransformerFactory::TransformDropSecret(PEGTransfor
 	info->if_not_found = if_exists ? OnEntryNotFound::RETURN_NULL : OnEntryNotFound::THROW_EXCEPTION;
 	info->SetName(secret_name);
 	if (drop_secret_storage) {
+		VerifyNonEmptyName(*drop_secret_storage, "secret storage");
 		if (extra_drop_info->persist_mode == SecretPersistType::TEMPORARY) {
 			throw ParserException("Can not combine TEMPORARY with specifying a storage for drop secret");
 		}
