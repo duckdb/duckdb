@@ -1,11 +1,9 @@
 #include "duckdb/storage/table/scan_state.hpp"
 
 #include "duckdb/execution/adaptive_filter.hpp"
-#include "duckdb/execution/expression_executor.hpp"
-#include "duckdb/planner/expression/bound_reference_expression.hpp"
+#include "duckdb/execution/scan_filter_executor.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/optimizer/expression_heuristics.hpp"
-#include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/parallel/async_result.hpp"
 #include "duckdb/logging/logger.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
@@ -128,7 +126,7 @@ ScanFilterPruningState::ScanFilterPruningState(const ExpressionFilter &filter, c
 }
 
 static vector<bool> GetRowFilterPredecessors(const TableFilterSet &filters, const PreparedScanFilters &prepared,
-                                             vector<bool> referenced) {
+                                             idx_t column_count) {
 	// Moving the row predicate can save work only if its inputs are covered and there is another column to filter.
 	if (prepared.row_inputs.empty() || prepared.row_inputs.size() >= filters.ColumnFilterCount()) {
 		return {};
@@ -142,6 +140,10 @@ static vector<bool> GetRowFilterPredecessors(const TableFilterSet &filters, cons
 		return {};
 	}
 	// A ready expression can still be expensive to evaluate. Keep cheaper column filters ahead of it.
+	vector<bool> referenced(column_count, false);
+	for (auto input : prepared.row_inputs) {
+		referenced[input] = true;
+	}
 	const auto row_cost = ExpressionHeuristics::Cost(*prepared.row_expression);
 	for (auto &column : filters.ColumnFilters()) {
 		if (!referenced[column.GetIndex()] && ExpressionHeuristics::Cost(column.Filter()) < row_cost) {
@@ -158,7 +160,6 @@ TableScanInput::TableScanInput(vector<StorageIndex> column_ids_p, optional_ptr<T
 	}
 	auto result = make_shared_ptr<PreparedScanFilters>();
 	result->pruning_filters.reserve(filters->GetMultiColumnFilters().size());
-	vector<unique_ptr<Expression>> row_filters;
 	// The unary row-filter prefix runs before mapped row predicates. Pruning a later predicate must not
 	// bypass a required predecessor whose evaluation can be observed.
 	bool can_prune = true;
@@ -181,24 +182,11 @@ TableScanInput::TableScanInput(vector<StorageIndex> column_ids_p, optional_ptr<T
 		if (can_prune && (pruning_only || ExpressionFilter::CanPropagateExpressionStatistics(*filter.expr))) {
 			result->pruning_filters.emplace_back(filter, column_ids);
 		}
-		if (pruning_only) {
-			continue;
-		}
-		row_filters.push_back(filter.CopyForScanInput(column_ids.size()));
 	}
-	if (!row_filters.empty()) {
-		result->row_expression =
-		    BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_AND, std::move(row_filters));
-		vector<bool> referenced(column_ids.size(), false);
-		ExpressionIterator::VisitExpression<BoundReferenceExpression>(
-		    *result->row_expression, [&](const BoundReferenceExpression &ref) { referenced[ref.Index()] = true; });
-		for (auto i : ProjectionIndex::GetIndexes(column_ids.size())) {
-			if (referenced[i]) {
-				result->row_inputs.push_back(i);
-			}
-		}
-		result->row_filter_predecessors = GetRowFilterPredecessors(*filters, *result, std::move(referenced));
-	}
+	auto rows = ScanFilterExpression::Bind(*filters, column_ids.size());
+	result->row_expression = std::move(rows.expression);
+	result->row_inputs = std::move(rows.inputs);
+	result->row_filter_predecessors = GetRowFilterPredecessors(*filters, *result, column_ids.size());
 	prepared_filters = std::move(result);
 }
 
@@ -207,7 +195,6 @@ void ScanFilterInfo::Initialize(optional_ptr<ClientContext> context, TableScanIn
 	const auto &column_ids = input.column_ids;
 	ReleaseInputs();
 	row_context = nullptr;
-	row_selection.Initialize(nullptr);
 	prepared_filters = std::move(input.prepared_filters);
 	adaptive_filter.reset();
 	filter_list.clear();
@@ -221,7 +208,6 @@ void ScanFilterInfo::Initialize(optional_ptr<ClientContext> context, TableScanIn
 	D_ASSERT(context);
 	if (prepared_filters && prepared_filters->row_expression) {
 		row_context = context->GetContext();
-		row_selection.Initialize(STANDARD_VECTOR_SIZE);
 	}
 	if (filters->ColumnFilterCount() > 0) {
 		adaptive_filter = make_uniq<AdaptiveFilter>(*filters);
@@ -305,18 +291,9 @@ idx_t ScanFilterInfo::SelectFromColumns(DataChunk &result, idx_t input_count, Se
 idx_t ScanFilterInfo::SelectRows(DataChunk &input, SelectionVector &selection, idx_t count) {
 	D_ASSERT(HasMultiColumnRowFilters());
 	if (!row_executor) {
-		row_executor = make_uniq<ExpressionExecutor>(*row_context, *prepared_filters->row_expression);
+		row_executor = make_uniq<ScanFilterExecutor>(*row_context, *prepared_filters->row_expression);
 	}
-	// Sliced output vectors can retain the previous selection after the scan returns.
-	if (row_selection.sel_data().use_count() > 1) {
-		row_selection.Initialize(STANDARD_VECTOR_SIZE);
-	}
-	const auto input_selection = selection.IsSet() || count < input.size() ? &selection : nullptr;
-	auto selected_count = row_executor->SelectExpression(input, row_selection, input_selection, count);
-	if (selected_count < count) {
-		selection.Initialize(row_selection);
-	}
-	return selected_count;
+	return row_executor->Select(input, selection, count);
 }
 
 void ScanFilterInfo::CheckAllFilters() {
