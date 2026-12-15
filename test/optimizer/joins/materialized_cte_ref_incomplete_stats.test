@@ -55,3 +55,14 @@ WITH c AS MATERIALIZED (SELECT id, payload FROM fact WHERE id < 3000 USING SAMPL
 SELECT count(*), sum(c.id - d.id) FROM c ASOF JOIN dim d ON c.id >= d.id;
 ----
 physical_plan	<REGEX>:.*"name":\s*"ASOF_JOIN.*
+
+# a recursive CTE has no definition to take the cardinality from
+query I
+WITH RECURSIVE r(n) AS (
+  (SELECT id % 1 + 1 AS n FROM range(10) t(id) USING SAMPLE 1 ROWS (reservoir, 42))
+  UNION ALL
+  SELECT n + 1 FROM r WHERE n < 3
+)
+SELECT list(n ORDER BY n) FROM r;
+----
+[1, 2, 3]
