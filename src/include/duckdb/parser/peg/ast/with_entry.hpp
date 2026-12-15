@@ -6,8 +6,9 @@ namespace duckdb {
 
 //! A single entry of a WITH clause: either a CTE or a macro
 struct WithEntry {
-	//! Set when the entry is a CTE
+	//! The name of the CTE or macro
 	Identifier name;
+	//! Set when the entry is a CTE
 	unique_ptr<CommonTableExpressionInfo> cte;
 	//! Set when the entry is a macro
 	unique_ptr<CommonTableExpressionMacro> macro;

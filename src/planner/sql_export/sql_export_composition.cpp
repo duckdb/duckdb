@@ -45,7 +45,7 @@ static bool IsLeaf(const ParsedExpression &expression) {
 }
 
 static optional_ptr<SelectNode> CompositionScope(QueryNode &query) {
-	if (query.type != QueryNodeType::SELECT_NODE || !query.cte_map.map.empty()) {
+	if (query.type != QueryNodeType::SELECT_NODE || !query.cte_map.Empty()) {
 		return nullptr;
 	}
 	auto &select = query.Cast<SelectNode>();

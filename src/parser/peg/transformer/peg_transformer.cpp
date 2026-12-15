@@ -484,7 +484,17 @@ void PEGTransformer::ExtractCTEsRecursive(CommonTableExpressionMap &cte_map) {
 			}
 		}
 		for (auto &macro : current_scope.macros) {
-			cte_map.macros.push_back(macro.Copy());
+			// an inner scope shadows the macros of the outer scopes
+			bool shadowed = false;
+			for (auto &existing : cte_map.macros) {
+				if (existing.name == macro.name && existing.IsTableMacro() == macro.IsTableMacro()) {
+					shadowed = true;
+					break;
+				}
+			}
+			if (!shadowed) {
+				cte_map.macros.push_back(macro.Copy());
+			}
 		}
 	}
 }

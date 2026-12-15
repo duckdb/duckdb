@@ -61,6 +61,18 @@ static void PushSelectStatementInternalRemainder(GeneratedTransformProcess &proc
 	process.PushChild({list_pr.GetChild(1)}, 1);
 }
 
+//! SELECT * FROM (inner)
+static unique_ptr<SelectStatement> WrapInSubquery(unique_ptr<SelectStatement> inner) {
+	auto subquery = make_uniq<SubqueryRef>(std::move(inner));
+	subquery->lateral = SubqueryLateralType::IMPLICIT;
+	auto node = make_uniq<SelectNode>();
+	node->select_list.push_back(make_uniq<StarExpression>());
+	node->from_table = std::move(subquery);
+	auto result = make_uniq<SelectStatement>();
+	result->node = std::move(node);
+	return result;
+}
+
 void PEGTransformerFactory::InitializeSelectStatementInternalTrampoline(PEGTransformer &transformer,
                                                                         GeneratedTransformProcess &process) {
 	auto &list_pr = process.parse_result.Cast<ListParseResult>();
@@ -90,7 +102,7 @@ PEGTransformerFactory::FinalizeSelectStatementInternalTrampoline(PEGTransformer 
 
 	CommonTableExpressionMap cte_map;
 	if (process.child_results[0]) {
-		if (!process.GetResult<CommonTableExpressionMap>(0).map.empty()) {
+		if (!process.GetResult<CommonTableExpressionMap>(0).Empty()) {
 			// the CTEs are visible while transforming the select statement and its result modifiers
 			transformer.stored_cte_map.pop_back();
 		}
@@ -98,6 +110,10 @@ PEGTransformerFactory::FinalizeSelectStatementInternalTrampoline(PEGTransformer 
 	}
 	auto select_statement = process.TakeResult<unique_ptr<SelectStatement>>(1);
 	if (!cte_map.Empty()) {
+		if (!select_statement->node->cte_map.Empty()) {
+			// a parenthesized query with its own WITH clause is a nested scope
+			select_statement = WrapInSubquery(std::move(select_statement));
+		}
 		select_statement->node->cte_map = std::move(cte_map);
 	}
 	if (process.child_results[2]) {
@@ -111,7 +127,7 @@ PEGTransformerFactory::FinalizeSelectStatementInternalTrampoline(PEGTransformer 
 		if (select_node.from_table->type == TableReferenceType::SHOW_REF) {
 			auto &show_ref = select_node.from_table->Cast<ShowRef>();
 			if (!select_statement->node->cte_map.Empty()) {
-				throw ParserException("%s with CTE not allowed - wrap the statement in a subquery instead",
+				throw ParserException("%s with a WITH clause not allowed - wrap the statement in a subquery instead",
 				                      EnumUtil::ToString(show_ref.show_type));
 			}
 			if (!select_statement->node->modifiers.empty()) {
@@ -1074,7 +1090,8 @@ PEGTransformerFactory::FinalizeWithClauseTrampoline(PEGTransformer &transformer,
 	auto with_entry = process.TakeResult<WithEntry>(entry_idx);
 	if (with_entry.macro) {
 		for (auto &existing : result.macros) {
-			if (existing.name == with_entry.macro->name) {
+			if (existing.name == with_entry.macro->name &&
+			    existing.IsTableMacro() == with_entry.macro->IsTableMacro()) {
 				throw ParserException("Duplicate macro name %s", with_entry.macro->name);
 			}
 		}
