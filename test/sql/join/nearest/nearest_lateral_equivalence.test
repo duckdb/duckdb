@@ -444,3 +444,21 @@ FROM (VALUES (1), (2)) o(i) ORDER BY o.i;
 ----
 1	1
 2	1
+
+# a volatile left input inside a correlated subquery is evaluated once per outer row
+statement ok
+CREATE SEQUENCE outer_seq;
+
+query II
+SELECT count(DISTINCT v), count(*)
+FROM (SELECT (SELECT q.x FROM (SELECT nextval('outer_seq') AS x) q JOIN (VALUES (1)) r(y) NEAREST 1 BY DISTANCE q.x + r.y WHERE o.i >= 0) AS v
+      FROM range(50) o(i));
+----
+50	50
+
+query II
+SELECT count(DISTINCT v), count(*)
+FROM (SELECT (SELECT q.x FROM (SELECT nextval('outer_seq') AS x) q, LATERAL (SELECT r.y FROM (VALUES (1)) r(y) ORDER BY q.x + r.y LIMIT 1) t WHERE o.i >= 0) AS v
+      FROM range(50) o(i));
+----
+50	50
