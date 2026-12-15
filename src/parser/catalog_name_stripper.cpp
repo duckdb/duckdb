@@ -1,5 +1,6 @@
 #include "duckdb/parser/catalog_name_stripper.hpp"
 
+#include "duckdb/common/reference_map.hpp"
 #include "duckdb/function/scalar_macro_function.hpp"
 #include "duckdb/function/table_macro_function.hpp"
 #include "duckdb/parser/expression/cast_expression.hpp"
@@ -20,6 +21,8 @@
 #include "duckdb/parser/query_node/delete_query_node.hpp"
 #include "duckdb/parser/query_node/insert_query_node.hpp"
 #include "duckdb/parser/query_node/merge_query_node.hpp"
+#include "duckdb/parser/query_node/recursive_cte_node.hpp"
+#include "duckdb/parser/query_node/trampoline_cte_node.hpp"
 #include "duckdb/parser/query_node/update_query_node.hpp"
 #include "duckdb/parser/statement/alter_statement.hpp"
 #include "duckdb/parser/statement/create_statement.hpp"
@@ -45,8 +48,8 @@ static void StripCatalogFromName(QualifiedName &name, const Identifier &catalog_
 
 namespace {
 
-//! Names of the CTEs whose schema-style qualifiers are in scope: frontier.<name> for a trampoline,
-//! recurring.<name> for a USING KEY CTE
+//! The CTE qualifiers that resolve at one table reference: frontier.<name> inside the seed or a branch of
+//! trampoline <name>, recurring.<name> inside the recursive member of recursive CTE <name>
 struct CTEQualifierScope {
 	vector<Identifier> frontier;
 	vector<Identifier> recurring;
@@ -59,18 +62,42 @@ struct CTEQualifierScope {
 		return (schema == "frontier" && Contains(frontier, name)) ||
 		       (schema == "recurring" && Contains(recurring, name));
 	}
-	void Add(const QueryNode &node) {
-		for (auto &entry : node.cte_map.map) {
-			auto &cte = *entry.second;
-			if (cte.query_node && cte.query_node->type == QueryNodeType::TRAMPOLINE_CTE_NODE) {
-				frontier.push_back(entry.first);
-			}
-			if (!cte.key_targets.empty()) {
-				recurring.push_back(entry.first);
-			}
+};
+
+using QualifierScopes = reference_map_t<const TableRef, CTEQualifierScope>;
+
+void EnumerateTableRefs(QueryNode &node, const std::function<void(TableRef &ref)> &callback);
+
+void EnumerateTableRefs(ParsedExpression &expr, const std::function<void(TableRef &ref)> &callback) {
+	if (expr.GetExpressionClass() == ExpressionClass::SUBQUERY) {
+		EnumerateTableRefs(*expr.Cast<SubqueryExpression>().SubqueryMutable()->node, callback);
+	}
+	ParsedExpressionIterator::EnumerateChildren(expr,
+	                                            [&](ParsedExpression &child) { EnumerateTableRefs(child, callback); });
+}
+
+//! Calls back for every table reference of a query node, including those of its subquery expressions
+void EnumerateTableRefs(QueryNode &node, const std::function<void(TableRef &ref)> &callback) {
+	ParsedExpressionIterator::EnumerateAllQueryNodeChildren(
+	    node, [&](unique_ptr<ParsedExpression> &expr) { EnumerateTableRefs(*expr, callback); }, callback,
+	    [](QueryNode &) {});
+}
+
+//! Mirrors the binder's CTE scopes: recursive CTE <name> binds recurring.<name> while binding its recursive
+//! member, trampoline <name> binds frontier.<name> while binding its seed (as a guard) and its branches. Lookups
+//! walk the enclosing binders, so the qualifier resolves everywhere below, and nowhere else
+void AddQualifierScopes(QueryNode &node, QualifierScopes &scopes) {
+	if (node.type == QueryNodeType::RECURSIVE_CTE_NODE) {
+		auto &cte = node.Cast<RecursiveCTENode>();
+		EnumerateTableRefs(*cte.right, [&](TableRef &ref) { scopes[ref].recurring.push_back(cte.ctename); });
+	} else if (node.type == QueryNodeType::TRAMPOLINE_CTE_NODE) {
+		auto &cte = node.Cast<TrampolineCTENode>();
+		EnumerateTableRefs(*cte.seed, [&](TableRef &ref) { scopes[ref].frontier.push_back(cte.ctename); });
+		for (auto &branch : cte.branches) {
+			EnumerateTableRefs(*branch, [&](TableRef &ref) { scopes[ref].frontier.push_back(cte.ctename); });
 		}
 	}
-};
+}
 
 //! Strips the catalog from table names, except where that would turn a catalog lookup into an in-scope
 //! frontier.<name> or recurring.<name> CTE qualifier, or strip such a qualifier as if it were the catalog
@@ -88,7 +115,7 @@ void StripCatalogFromTableName(QualifiedName &name, const Identifier &catalog_na
 
 struct ScopedCatalogNameStripper {
 	const Identifier &catalog_name;
-	CTEQualifierScope scope;
+	const QualifierScopes &scopes;
 
 	void StripBaseTable(TableRef &ref) const {
 		if (ref.type != TableReferenceType::BASE_TABLE) {
@@ -96,7 +123,12 @@ struct ScopedCatalogNameStripper {
 		}
 		auto &base = ref.Cast<BaseTableRef>();
 		auto name = base.GetQualifiedName();
-		StripCatalogFromTableName(name, catalog_name, scope);
+		auto entry = scopes.find(ref);
+		if (entry == scopes.end()) {
+			StripCatalogFromName(name, catalog_name);
+		} else {
+			StripCatalogFromTableName(name, catalog_name, entry->second);
+		}
 		base.SetQualifiedName(std::move(name));
 	}
 	void Strip(ParsedExpression &expr) const;
@@ -174,14 +206,9 @@ void ScopedCatalogNameStripper::Strip(TableRef &ref) const {
 }
 
 void ScopedCatalogNameStripper::Strip(QueryNode &node) const {
-	// the qualifiers of the CTEs defined in this node (or a node nested in it) are in scope below it
-	ScopedCatalogNameStripper inner {catalog_name, scope};
 	ParsedExpressionIterator::EnumerateAllQueryNodeChildren(
-	    node, [](unique_ptr<ParsedExpression> &) {}, [](TableRef &) {},
-	    [&](QueryNode &child) { inner.scope.Add(child); });
-	ParsedExpressionIterator::EnumerateAllQueryNodeChildren(
-	    node, [&](unique_ptr<ParsedExpression> &expr) { inner.Strip(*expr); },
-	    [&](TableRef &child) { inner.StripBaseTable(child); },
+	    node, [&](unique_ptr<ParsedExpression> &expr) { Strip(*expr); },
+	    [&](TableRef &child) { StripBaseTable(child); },
 	    [&](QueryNode &child) {
 		    if (child.type == QueryNodeType::INSERT_QUERY_NODE) {
 			    // the name of the target table is what ToString() serializes - also for an INSERT nested in a CTE
@@ -191,15 +218,21 @@ void ScopedCatalogNameStripper::Strip(QueryNode &node) const {
 }
 
 void CatalogNameStripper::Strip(ParsedExpression &expr, const Identifier &catalog_name) {
-	ScopedCatalogNameStripper {catalog_name, {}}.Strip(expr);
+	QualifierScopes scopes;
+	ParsedExpressionIterator::EnumerateQueryNodes(expr, [&](QueryNode &node) { AddQualifierScopes(node, scopes); });
+	ScopedCatalogNameStripper {catalog_name, scopes}.Strip(expr);
 }
 
 void CatalogNameStripper::Strip(TableRef &ref, const Identifier &catalog_name) {
-	ScopedCatalogNameStripper {catalog_name, {}}.Strip(ref);
+	QualifierScopes scopes;
+	ParsedExpressionIterator::EnumerateQueryNodes(ref, [&](QueryNode &node) { AddQualifierScopes(node, scopes); });
+	ScopedCatalogNameStripper {catalog_name, scopes}.Strip(ref);
 }
 
 void CatalogNameStripper::Strip(QueryNode &node, const Identifier &catalog_name) {
-	ScopedCatalogNameStripper {catalog_name, {}}.Strip(node);
+	QualifierScopes scopes;
+	ParsedExpressionIterator::EnumerateQueryNodes(node, [&](QueryNode &child) { AddQualifierScopes(child, scopes); });
+	ScopedCatalogNameStripper {catalog_name, scopes}.Strip(node);
 }
 
 void CatalogNameStripper::Strip(CreateInfo &info, const Identifier &catalog_name) {

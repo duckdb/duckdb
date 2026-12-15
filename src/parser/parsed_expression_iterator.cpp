@@ -426,6 +426,14 @@ void ParsedExpressionIterator::EnumerateQueryNodes(QueryNode &node,
 	QueryExpressionIterator {expr_callback, DefaultRefCallback, true, callback}.Visit(node);
 }
 
+void ParsedExpressionIterator::EnumerateQueryNodes(TableRef &ref,
+                                                   const std::function<void(QueryNode &node)> &callback) {
+	std::function<void(unique_ptr<ParsedExpression> &)> expr_callback = [&](unique_ptr<ParsedExpression> &expr) {
+		EnumerateQueryNodes(*expr, callback);
+	};
+	QueryExpressionIterator {expr_callback, DefaultRefCallback, true, callback}.Visit(ref);
+}
+
 void ParsedExpressionIterator::EnumerateQueryNodes(const ParsedExpression &expression,
                                                    const std::function<void(QueryNode &node)> &callback) {
 	// a work list instead of recursion, the expression tree is user data

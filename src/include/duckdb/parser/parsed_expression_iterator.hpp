@@ -48,6 +48,8 @@ public:
 	//! Visit every query node of the subqueries of an expression
 	static void EnumerateQueryNodes(const ParsedExpression &expression,
 	                                const std::function<void(QueryNode &node)> &callback);
+	//! Visit every query node nested in a table reference
+	static void EnumerateQueryNodes(TableRef &ref, const std::function<void(QueryNode &node)> &callback);
 
 	static void
 	EnumerateQueryNodeModifiers(QueryNode &node,

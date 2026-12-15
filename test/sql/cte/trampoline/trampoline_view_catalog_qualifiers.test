@@ -101,6 +101,198 @@ SELECT * FROM db1.vr;
 ----
 1	1
 
+# every recursive CTE binds recurring.<name> in its recursive member, not only USING KEY
+statement ok
+ATTACH ':memory:' AS db4;
+
+statement ok
+CREATE SCHEMA db4.recurring;
+
+statement ok
+CREATE TABLE db4.recurring.t AS SELECT 2 AS n;
+
+query I
+WITH RECURSIVE t(n) AS (
+	SELECT 1
+	UNION
+	SELECT n + 1 FROM t WHERE n < 3 AND n NOT IN (SELECT n FROM db4.recurring.t)
+)
+SELECT n FROM t ORDER BY n;
+----
+1
+2
+
+statement ok
+CREATE VIEW db4.v AS
+WITH RECURSIVE t(n) AS (
+	SELECT 1
+	UNION
+	SELECT n + 1 FROM t WHERE n < 3 AND n NOT IN (SELECT n FROM db4.recurring.t)
+)
+SELECT n FROM t;
+
+query I
+SELECT n FROM db4.v ORDER BY n;
+----
+1
+2
+
+query I
+SELECT sql LIKE '%FROM db4.recurring.t%' FROM duckdb_views() WHERE database_name = 'db4' AND view_name = 'v';
+----
+true
+
+# reading recurring.t would replay the recurring table and never terminate
+statement ok
+SET max_execution_time = 60000;
+
+statement ok
+CREATE VIEW db4.v_join AS
+WITH RECURSIVE t(n) AS (
+	SELECT 1
+	UNION ALL
+	SELECT t.n + 1 FROM t JOIN db4.recurring.t r ON true WHERE t.n < 3
+)
+SELECT n FROM t;
+
+query I
+SELECT n FROM db4.v_join ORDER BY n;
+----
+1
+2
+3
+
+statement ok
+RESET max_execution_time;
+
+# the anchor of a recursive CTE does not bind recurring.<name>, so its catalog qualifier is stripped
+statement ok
+CREATE VIEW db4.v_anchor AS
+WITH RECURSIVE t(n) AS (
+	SELECT n FROM db4.recurring.t
+	UNION
+	SELECT n + 1 FROM t WHERE n < 3
+)
+SELECT n FROM t;
+
+query I
+SELECT n FROM db4.v_anchor ORDER BY n;
+----
+2
+3
+
+query I
+SELECT sql FROM duckdb_views() WHERE database_name = 'db4' AND view_name = 'v_anchor';
+----
+CREATE VIEW v_anchor AS WITH RECURSIVE t (n) AS ((SELECT n FROM recurring.t) UNION (SELECT (n + 1) FROM t WHERE (n < 3))) SELECT n FROM t;
+
+# qualifier names are scoped like the binder: outside the defining CTE, in an enclosing or sibling
+# query, the catalog is stripped
+statement ok
+CREATE VIEW db4.v_sibling AS
+SELECT r.n, sub.k FROM db4.recurring.t AS r, (
+	WITH RECURSIVE t(k) USING KEY (k) AS (SELECT 1 UNION SELECT k + 1 FROM t WHERE k < 2)
+	SELECT max(k) AS k FROM t
+) AS sub;
+
+query II
+SELECT * FROM db4.v_sibling;
+----
+2	2
+
+query I
+SELECT sql FROM duckdb_views() WHERE database_name = 'db4' AND view_name = 'v_sibling';
+----
+CREATE VIEW v_sibling AS SELECT r.n, sub.k FROM recurring.t AS r , (WITH RECURSIVE t (k) USING KEY (k)  AS ((SELECT 1) UNION (SELECT (k + 1) FROM t WHERE (k < 2))) SELECT max(k) AS k FROM t) AS sub;
+
+statement ok
+CREATE VIEW db4.v_sibling_cte AS
+WITH RECURSIVE a AS (SELECT n FROM db4.recurring.t), t(k) AS (SELECT 1 UNION ALL SELECT k + 1 FROM t WHERE k < 2)
+SELECT a.n, max(k) FROM a, t GROUP BY a.n;
+
+query II
+SELECT * FROM db4.v_sibling_cte;
+----
+2	2
+
+query I
+SELECT sql FROM duckdb_views() WHERE database_name = 'db4' AND view_name = 'v_sibling_cte';
+----
+CREATE VIEW v_sibling_cte AS WITH RECURSIVE a AS (SELECT n FROM recurring.t), t (k) AS ((SELECT 1) UNION ALL (SELECT (k + 1) FROM t WHERE (k < 2))) SELECT a.n, max(k) FROM a , t GROUP BY a.n;
+
+statement ok
+CREATE SCHEMA db4.frontier;
+
+statement ok
+CREATE TABLE db4.frontier.t AS SELECT 5 AS n;
+
+statement ok
+CREATE VIEW db4.v_tramp_scope AS
+SELECT (SELECT n FROM db4.frontier.t) AS outer_n, (
+	WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+		(VALUES (1, 7))
+		BRANCH 1: (SELECT 0, n + (SELECT max(n) FROM db4.frontier.t) FROM t)
+	) SELECT max(n) FROM t
+) AS tramp_n;
+
+query II
+SELECT * FROM db4.v_tramp_scope;
+----
+5	12
+
+query I
+SELECT sql FROM duckdb_views() WHERE database_name = 'db4' AND view_name = 'v_tramp_scope';
+----
+CREATE VIEW v_tramp_scope AS SELECT (SELECT n FROM frontier.t) AS outer_n, (WITH RECURSIVE t (b, n) USING TRAMPOLINE (b) AS ((SELECT * FROM (VALUES (1, 7)) AS valueslist) BRANCH 1: (SELECT 0, (n + (SELECT max(n) FROM db4.frontier.t)) FROM t)) SELECT max(n) FROM t) AS tramp_n;
+
+# a nested trampoline's branch still sees the enclosing trampoline's frontier.<name>
+statement ok
+CREATE VIEW db4.v_nested AS
+WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(VALUES (1, 7))
+	BRANCH 1: (
+		WITH RECURSIVE u(c, m) USING TRAMPOLINE (c) AS (
+			(SELECT 1, n FROM t)
+			BRANCH 1: (SELECT 0, m + (SELECT max(n) FROM db4.frontier.t) FROM u)
+		) SELECT 0, m FROM u)
+) SELECT n FROM t;
+
+query I
+SELECT * FROM db4.v_nested;
+----
+12
+
+# COPY FROM DATABASE: a qualifier outside every CTE scope is stripped, so the copy reads its own table
+statement ok
+ATTACH ':memory:' AS src;
+
+statement ok
+CREATE SCHEMA src.recurring;
+
+statement ok
+CREATE TABLE src.recurring.t AS SELECT 99 AS n;
+
+statement ok
+CREATE VIEW src.v AS
+SELECT r.n FROM src.recurring.t AS r, (
+	WITH RECURSIVE t(k) USING KEY (k) AS (SELECT 1 UNION SELECT k + 1 FROM t WHERE k < 2)
+	SELECT max(k) FROM t
+) AS sub;
+
+statement ok
+ATTACH ':memory:' AS dst;
+
+statement ok
+COPY FROM DATABASE src TO dst;
+
+statement ok
+UPDATE dst.recurring.t SET n = 42;
+
+query I
+SELECT n FROM dst.v;
+----
+42
+
 # a persistent view survives DETACH and re-ATTACH
 require skip_reload
 
