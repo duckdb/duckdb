@@ -695,7 +695,11 @@ void CSVStateMachineCache::Insert(const CSVStateMachineOptions &state_machine_op
 	if (enable_unquoted_escape) {
 		// The new state is STANDARD for \r + \n and \r + ordinary character.
 		// Other special characters need to be handled.
-		transition_array[delimiter_first_byte][static_cast<uint8_t>(CSVState::ESCAPED_RETURN)] = CSVState::DELIMITER;
+		split_on_delimiter(CSVState::ESCAPED_RETURN);
+		if (quote_in_field) {
+			// the return is field content, so a quote behind it is a quote in a field
+			transition_array[quote][static_cast<uint8_t>(CSVState::ESCAPED_RETURN)] = CSVState::FIELD_QUOTE;
+		}
 		if (state_machine_options.LineRecords()) {
 			// under line records the escaped return pends like an in-quote one: its line feed ends the record and
 			// anything else reads the return as data

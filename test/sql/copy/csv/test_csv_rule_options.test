@@ -473,6 +473,46 @@ SELECT hex(v) FROM read_csv('{TEST_DIR}/rule_escaped_lone.csv', columns={'v': 'V
 ----
 610D62
 
+# a delimiter of several bytes behind an escaped return splits the field
+statement ok
+COPY (SELECT encode('a\' || chr(13) || '||x' || chr(13) || chr(10))) TO '{TEST_DIR}/rule_escaped_return_delim.csv' (FORMAT BLOB);
+
+query TT
+SELECT hex(a), hex(b) FROM read_csv('{TEST_DIR}/rule_escaped_return_delim.csv', columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, header=false, auto_detect=false, delim='||', quote='"', escape='\', escape_mode='anywhere', new_line='\r\n');
+----
+610D	78
+
+# a quote behind an escaped return is a quote in a field, also when the field starts in quotes
+statement ok
+COPY (SELECT encode('a\' || chr(13) || '"b' || chr(10) || 'c"' || chr(10) || 'd' || chr(10))) TO '{TEST_DIR}/rule_escaped_return_quote.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT encode('"a"\' || chr(13) || '"b' || chr(10) || 'c"' || chr(10) || 'd' || chr(10))) TO '{TEST_DIR}/rule_escaped_return_quote_closed.csv' (FORMAT BLOB);
+
+foreach file rule_escaped_return_quote rule_escaped_return_quote_closed
+
+foreach embedded_quotes toggle doubled_toggle
+
+query T
+SELECT hex(v) FROM read_csv('{TEST_DIR}/{file}.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='\', escape_mode='anywhere', embedded_quotes='{embedded_quotes}', new_line=['\n', '\r\n']);
+----
+610D22620A63
+64
+
+endloop
+
+endloop
+
+# and behind a return that pends for its line feed under the line rule
+statement ok
+COPY (SELECT encode('a\' || chr(13) || '"b,c"' || chr(10) || 'd' || chr(10))) TO '{TEST_DIR}/rule_pending_return_quote.csv' (FORMAT BLOB);
+
+query TT
+SELECT hex(a), hex(b) FROM read_csv('{TEST_DIR}/rule_pending_return_quote.csv', columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='\', escape_mode='quotes_only', embedded_quotes='toggle', unterminated_quote='null_at_line_end', new_line=['\n', '\r\n'], column_count_mismatch='pad');
+----
+610D22622C63	NULL
+64	NULL
+
 # the line size spans from the previous line feed, also for a file of one row
 statement ok
 COPY (SELECT encode('123456789')) TO '{TEST_DIR}/rule_single_row.csv' (FORMAT BLOB);
