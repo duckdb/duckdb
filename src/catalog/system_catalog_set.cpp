@@ -1,5 +1,6 @@
 #include "duckdb/catalog/system_catalog_set.hpp"
 
+#include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/default/default_generator.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/set.hpp"
