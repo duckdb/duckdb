@@ -35,6 +35,9 @@ public:
 	optional_ptr<CatalogEntry> CreateCoordinateSystem(CatalogTransaction transaction,
 	                                                  CreateCoordinateSystemInfo &info) override;
 	optional_ptr<CatalogEntry> CreateType(CatalogTransaction transaction, CreateTypeInfo &info) override;
+	//! Create the function, or add its overloads to the scalar function by its name; an overload that exists already
+	//! makes it a conflict that info.on_conflict resolves
+	optional_ptr<CatalogEntry> CreateOrMergeFunction(CatalogTransaction transaction, CreateFunctionInfo &info);
 	//! Create a nested schema inside this schema
 	optional_ptr<CatalogEntry> CreateSchema(CatalogTransaction transaction, CreateSchemaInfo &info);
 	void Alter(CatalogTransaction transaction, AlterInfo &info) override;

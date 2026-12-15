@@ -31,10 +31,18 @@ public:
 public:
 	//! Add an entry, returns false if an entry with this name already exists
 	bool CreateEntry(CatalogTransaction transaction, unique_ptr<CatalogEntry> entry);
-	//! Replace the entry with the same name (if any) by the given entry
-	void ReplaceEntry(CatalogTransaction transaction, unique_ptr<CatalogEntry> entry);
 	//! Alter an entry, returns false if the entry does not exist
 	bool AlterEntry(CatalogTransaction transaction, const Identifier &name, AlterInfo &alter_info);
+	//! Create the entry that make_entry returns, or alter the existing entry by the name with the alter that
+	//! make_alter_info returns. Returns the created entry, or nullptr if altered.
+	optional_ptr<CatalogEntry> CreateOrAlterEntry(CatalogTransaction transaction, const Identifier &name,
+	                                              const std::function<unique_ptr<CatalogEntry>()> &make_entry,
+	                                              const std::function<unique_ptr<AlterInfo>()> &make_alter_info);
+	//! Store the entry that make_entry returns for the existing entry by the name (or nullptr), as one write.
+	//! Returns the stored entry, or nullptr if make_entry returned nullptr.
+	optional_ptr<CatalogEntry> CreateOrReplaceEntry(
+	    CatalogTransaction transaction, const Identifier &name,
+	    const std::function<unique_ptr<CatalogEntry>(optional_ptr<CatalogEntry> existing)> &make_entry);
 
 	CatalogSet::EntryLookup GetEntryDetailed(CatalogTransaction transaction, const Identifier &name);
 	optional_ptr<CatalogEntry> GetEntry(CatalogTransaction transaction, const Identifier &name);
@@ -58,6 +66,10 @@ private:
 	CatalogEntry &InsertEntry(unique_ptr<CatalogEntry> entry);
 	//! Swap in a new version of an existing entry; the replaced version is retired
 	void SwapEntry(unique_ptr<CatalogEntry> entry);
+	//! Check that an entry can be added to the set
+	static void CheckNewEntry(CatalogEntry &entry);
+	//! The altered version of the entry, or nullptr if the alter changes nothing
+	unique_ptr<CatalogEntry> AlteredEntry(CatalogTransaction transaction, CatalogEntry &entry, AlterInfo &alter_info);
 
 private:
 	Catalog &catalog;

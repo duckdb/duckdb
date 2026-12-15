@@ -42,15 +42,19 @@ void SystemCatalogSet::SwapEntry(unique_ptr<CatalogEntry> entry) {
 	existing->second = std::move(entry);
 }
 
-bool SystemCatalogSet::CreateEntry(CatalogTransaction transaction, unique_ptr<CatalogEntry> entry) {
-	if (entry->name.empty()) {
-		throw CatalogException("Empty %s name not supported", CatalogTypeToString(entry->type));
+void SystemCatalogSet::CheckNewEntry(CatalogEntry &entry) {
+	if (entry.name.empty()) {
+		throw CatalogException("Empty %s name not supported", CatalogTypeToString(entry.type));
 	}
-	if (!entry->internal && !entry->temporary) {
+	if (!entry.internal && !entry.temporary) {
 		throw InternalException("Attempting to create non-internal entry %s in system catalog - the system catalog "
 		                        "can only contain internal entries",
-		                        entry->name);
+		                        entry.name);
 	}
+}
+
+bool SystemCatalogSet::CreateEntry(CatalogTransaction transaction, unique_ptr<CatalogEntry> entry) {
+	CheckNewEntry(*entry);
 	lock_guard<mutex> write_guard(write_lock);
 	unique_lock<mutex> read_guard(read_lock);
 	if (entries.find(entry->name) != entries.end()) {
@@ -63,14 +67,28 @@ bool SystemCatalogSet::CreateEntry(CatalogTransaction transaction, unique_ptr<Ca
 	return true;
 }
 
-void SystemCatalogSet::ReplaceEntry(CatalogTransaction transaction, unique_ptr<CatalogEntry> entry) {
-	lock_guard<mutex> write_guard(write_lock);
-	unique_lock<mutex> read_guard(read_lock);
-	if (entries.find(entry->name) == entries.end()) {
-		InsertEntry(std::move(entry));
-		return;
+unique_ptr<CatalogEntry> SystemCatalogSet::AlteredEntry(CatalogTransaction transaction, CatalogEntry &entry,
+                                                        AlterInfo &alter_info) {
+	if (!alter_info.allow_internal && entry.internal) {
+		throw CatalogException("Cannot alter entry %s because it is an internal system entry", entry.name);
 	}
-	SwapEntry(std::move(entry));
+	unique_ptr<CatalogEntry> value;
+	if (alter_info.type == AlterType::SET_COMMENT) {
+		value = entry.Copy(transaction.GetContext());
+		value->comment = alter_info.Cast<SetCommentInfo>().comment_value;
+	} else {
+		value = entry.AlterEntry(transaction, alter_info);
+		if (!value) {
+			// alter failed, but did not result in an error
+			return nullptr;
+		}
+	}
+	if (value->name != entry.name) {
+		throw CatalogException("Cannot rename %s: entries in the system catalog cannot be renamed", entry.name);
+	}
+	// an altered entry is the same logical object as before
+	value->oid = entry.oid;
+	return value;
 }
 
 bool SystemCatalogSet::AlterEntry(CatalogTransaction transaction, const Identifier &name, AlterInfo &alter_info) {
@@ -79,28 +97,53 @@ bool SystemCatalogSet::AlterEntry(CatalogTransaction transaction, const Identifi
 	if (!entry) {
 		return false;
 	}
-	if (!alter_info.allow_internal && entry->internal) {
-		throw CatalogException("Cannot alter entry %s because it is an internal system entry", entry->name);
+	auto value = AlteredEntry(transaction, *entry, alter_info);
+	if (value) {
+		lock_guard<mutex> read_guard(read_lock);
+		SwapEntry(std::move(value));
 	}
-	unique_ptr<CatalogEntry> value;
-	if (alter_info.type == AlterType::SET_COMMENT) {
-		value = entry->Copy(transaction.GetContext());
-		value->comment = alter_info.Cast<SetCommentInfo>().comment_value;
-	} else {
-		value = entry->AlterEntry(transaction, alter_info);
-		if (!value) {
-			// alter failed, but did not result in an error
-			return true;
-		}
-	}
-	if (value->name != entry->name) {
-		throw CatalogException("Cannot rename %s: entries in the system catalog cannot be renamed", entry->name);
-	}
-	// an altered entry is the same logical object as before
-	value->oid = entry->oid;
-	lock_guard<mutex> read_guard(read_lock);
-	SwapEntry(std::move(value));
 	return true;
+}
+
+optional_ptr<CatalogEntry>
+SystemCatalogSet::CreateOrAlterEntry(CatalogTransaction transaction, const Identifier &name,
+                                     const std::function<unique_ptr<CatalogEntry>()> &make_entry,
+                                     const std::function<unique_ptr<AlterInfo>()> &make_alter_info) {
+	bool altered = false;
+	auto result =
+	    CreateOrReplaceEntry(transaction, name, [&](optional_ptr<CatalogEntry> existing) -> unique_ptr<CatalogEntry> {
+		    if (!existing) {
+			    return make_entry();
+		    }
+		    altered = true;
+		    auto alter_info = make_alter_info();
+		    return AlteredEntry(transaction, *existing, *alter_info);
+	    });
+	return altered ? nullptr : result;
+}
+
+optional_ptr<CatalogEntry> SystemCatalogSet::CreateOrReplaceEntry(
+    CatalogTransaction transaction, const Identifier &name,
+    const std::function<unique_ptr<CatalogEntry>(optional_ptr<CatalogEntry> existing)> &make_entry) {
+	// the write lock is held from the lookup to the store, so no other writer can change the entry in between
+	lock_guard<mutex> write_guard(write_lock);
+	auto existing = GetEntry(transaction, name);
+	auto value = make_entry(existing);
+	if (!value) {
+		return nullptr;
+	}
+	if (!existing) {
+		CheckNewEntry(*value);
+	} else if (value->name != existing->name) {
+		throw InternalException("Attempting to replace entry %s by entry %s", existing->name, value->name);
+	}
+	auto &result = *value;
+	lock_guard<mutex> read_guard(read_lock);
+	if (existing) {
+		SwapEntry(std::move(value));
+		return result;
+	}
+	return InsertEntry(std::move(value));
 }
 
 optional_ptr<CatalogEntry> SystemCatalogSet::CreateDefaultEntry(CatalogTransaction transaction, const Identifier &name,

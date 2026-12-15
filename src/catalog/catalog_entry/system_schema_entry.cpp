@@ -4,6 +4,7 @@
 #include "duckdb/catalog/catalog_entry/coordinate_system_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/copy_function_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/pragma_function_catalog_entry.hpp"
+#include "duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/type_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/view_catalog_entry.hpp"
@@ -16,6 +17,7 @@
 #include "duckdb/parser/parsed_data/create_copy_function_info.hpp"
 #include "duckdb/parser/parsed_data/create_function_info.hpp"
 #include "duckdb/parser/parsed_data/create_pragma_function_info.hpp"
+#include "duckdb/parser/parsed_data/create_scalar_function_info.hpp"
 #include "duckdb/parser/parsed_data/create_schema_info.hpp"
 #include "duckdb/parser/parsed_data/create_table_function_info.hpp"
 #include "duckdb/parser/parsed_data/create_type_info.hpp"
@@ -98,38 +100,26 @@ optional_ptr<CatalogEntry> SystemSchemaEntry::AddEntry(CatalogTransaction transa
                                                        OnCreateConflict on_conflict) {
 	auto entry_name = entry->name;
 	auto entry_type = entry->type;
-	auto result = entry.get();
 	auto &set = GetCatalogSet(entry_type);
-	switch (on_conflict) {
-	case OnCreateConflict::IGNORE_ON_CONFLICT:
-		if (set.GetEntry(transaction, entry_name)) {
-			return nullptr;
-		}
-		break;
-	case OnCreateConflict::REPLACE_ON_CONFLICT: {
-		auto old_entry = set.GetEntry(transaction, entry_name);
-		if (old_entry) {
-			if (old_entry->type != entry_type) {
-				throw CatalogException("Existing object %s is of type %s, trying to replace with type %s", entry_name,
-				                       CatalogTypeToString(old_entry->type), CatalogTypeToString(entry_type));
-			}
-			set.ReplaceEntry(transaction, std::move(entry));
-			return result;
-		}
-		break;
-	}
-	default:
-		break;
-	}
-	if (!set.CreateEntry(transaction, std::move(entry))) {
-		if (on_conflict == OnCreateConflict::ERROR_ON_CONFLICT) {
-			auto existing_entry = set.GetEntry(transaction, entry_name);
-			auto existing_type = existing_entry ? existing_entry->type : entry_type;
-			throw CatalogException::EntryAlreadyExists(existing_type, entry_name);
-		}
-		return nullptr;
-	}
-	return result;
+	return set.CreateOrReplaceEntry(
+	    transaction, entry_name, [&](optional_ptr<CatalogEntry> existing) -> unique_ptr<CatalogEntry> {
+		    if (!existing) {
+			    return std::move(entry);
+		    }
+		    switch (on_conflict) {
+		    case OnCreateConflict::REPLACE_ON_CONFLICT:
+			    if (existing->type != entry_type) {
+				    throw CatalogException("Existing object %s is of type %s, trying to replace with type %s",
+				                           entry_name, CatalogTypeToString(existing->type),
+				                           CatalogTypeToString(entry_type));
+			    }
+			    return std::move(entry);
+		    case OnCreateConflict::ERROR_ON_CONFLICT:
+			    throw CatalogException::EntryAlreadyExists(existing->type, entry_name);
+		    default:
+			    return nullptr;
+		    }
+	    });
 }
 
 optional_ptr<CatalogEntry> SystemSchemaEntry::CreateTable(CatalogTransaction transaction, BoundCreateTableInfo &info) {
@@ -147,15 +137,46 @@ optional_ptr<CatalogEntry> SystemSchemaEntry::CreateSequence(CatalogTransaction 
 
 optional_ptr<CatalogEntry> SystemSchemaEntry::CreateFunction(CatalogTransaction transaction, CreateFunctionInfo &info) {
 	if (info.on_conflict == OnCreateConflict::ALTER_ON_CONFLICT) {
-		auto &set = GetCatalogSet(info.type);
-		if (set.GetEntry(transaction, info.GetFunctionName())) {
-			// the function exists already: add the new overloads to it
-			auto alter_info = info.GetAlterInfo();
-			Alter(transaction, *alter_info);
-			return nullptr;
-		}
+		// an existing function gets the new overloads added to it
+		return GetCatalogSet(info.type).CreateOrAlterEntry(
+		    transaction, info.GetFunctionName(),
+		    [&]() -> unique_ptr<CatalogEntry> { return CreateFunctionEntry(catalog, *this, info); },
+		    [&]() { return info.GetAlterInfo(); });
 	}
 	return AddEntry(transaction, CreateFunctionEntry(catalog, *this, info), info.on_conflict);
+}
+
+optional_ptr<CatalogEntry> SystemSchemaEntry::CreateOrMergeFunction(CatalogTransaction transaction,
+                                                                    CreateFunctionInfo &info) {
+	auto &set = GetCatalogSet(info.type);
+	return set.CreateOrReplaceEntry(
+	    transaction, info.GetFunctionName(), [&](optional_ptr<CatalogEntry> existing) -> unique_ptr<CatalogEntry> {
+		    if (!existing) {
+			    return CreateFunctionEntry(catalog, *this, info);
+		    }
+		    if (existing->type == CatalogType::SCALAR_FUNCTION_ENTRY &&
+		        info.type == CatalogType::SCALAR_FUNCTION_ENTRY) {
+			    auto &new_info = info.Cast<CreateScalarFunctionInfo>();
+			    auto merged = new_info.functions;
+			    if (merged.MergeFunctionSet(existing->Cast<ScalarFunctionCatalogEntry>().functions)) {
+				    new_info.functions = std::move(merged);
+				    return CreateFunctionEntry(catalog, *this, info);
+			    }
+		    }
+		    switch (info.on_conflict) {
+		    case OnCreateConflict::REPLACE_ON_CONFLICT:
+			    if (existing->type != info.type) {
+				    throw CatalogException("Existing object %s is of type %s, trying to replace with type %s",
+				                           info.GetFunctionName(), CatalogTypeToString(existing->type),
+				                           CatalogTypeToString(info.type));
+			    }
+			    return CreateFunctionEntry(catalog, *this, info);
+		    case OnCreateConflict::IGNORE_ON_CONFLICT:
+			    return nullptr;
+		    default:
+			    throw CatalogException::EntryAlreadyExists(existing->type, info.GetFunctionName());
+		    }
+	    });
 }
 
 optional_ptr<CatalogEntry> SystemSchemaEntry::CreateView(CatalogTransaction transaction, CreateViewInfo &info) {
