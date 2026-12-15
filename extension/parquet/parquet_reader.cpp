@@ -2613,7 +2613,7 @@ void ParquetReader::InitializeScan(ClientContext &context, ParquetReaderScanStat
 			vector<unique_ptr<ColumnReader>> child_readers;
 			for (auto &id : expression_column_indexes) {
 				auto &schema = root_schema->children[id.GetPrimaryIndex()];
-				child_readers.push_back(CreateReaderRecursive(context, id, schema));
+				child_readers.push_back(CreateReaderRecursive(context, id, schema, &variants));
 			}
 			auto expr_schema = make_uniq<ParquetColumnSchema>(ParquetColumnSchema::FromParentSchema(
 			    child_readers[0]->Schema(), expression->GetReturnType(), ParquetColumnSchemaType::EXPRESSION));

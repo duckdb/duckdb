@@ -80,6 +80,12 @@ SELECT id, try_cast(data.x AS INTEGER), try_cast(data.info.label AS VARCHAR) FRO
 
 endloop
 
+# Filter on one fallback key and evaluate a sibling expression at the selected row positions.
+query II
+SELECT id, try_cast(data.x AS INTEGER) FROM v_unshredded WHERE data.info.label IS NOT NULL ORDER BY id;
+----
+4	42
+
 # The same scan can use typed fields in one file and shared fallback reads in another.
 query III
 SELECT count(*), sum(try_cast(data.x AS INTEGER)), count(data.info.label::VARCHAR)

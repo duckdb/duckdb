@@ -116,6 +116,8 @@ public:
 	                            const duckdb_parquet::ColumnChunkList &columns, TProtocol &protocol_p,
 	                            ParquetPageDecompressor &decompressor_p);
 	virtual idx_t Read(ColumnReaderInput &input, Vector &result);
+	//! Restore original row positions after evaluating only the selected rows.
+	static void RestoreSelection(Vector &result, const SelectionVector &input, idx_t input_count, idx_t result_count);
 	virtual void Select(ColumnReaderInput &input, Vector &result, const SelectionVector &sel,
 	                    idx_t approved_tuple_count);
 	virtual void Filter(ColumnReaderInput &input, Vector &result, const TableFilter &filter,

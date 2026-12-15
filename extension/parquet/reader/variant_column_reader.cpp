@@ -160,6 +160,23 @@ void VariantColumnReader::PrepareChunk(DataChunk &chunk, idx_t &capacity, const 
 	}
 }
 
+bool VariantColumnReader::HasMatchingBatch(idx_t count) const {
+	return batch && batch->group == group && batch->offset == offset && batch->values.size() == count;
+}
+
+void VariantColumnReader::Select(ColumnReaderInput &input, Vector &result, const SelectionVector &sel,
+                                 idx_t approved_tuple_count) {
+	if (!approved_tuple_count || approved_tuple_count == input.num_values || !HasMatchingBatch(input.num_values)) {
+		ColumnReader::Select(input, result, sel, approved_tuple_count);
+		return;
+	}
+	std::fill_n(input.define_out, input.num_values, MaxDefine());
+	Skip(input.num_values);
+	Vector selected(batch->values, sel, approved_tuple_count);
+	VariantUtils::VariantExtract(selected, extract_path, result, approved_tuple_count);
+	RestoreSelection(result, sel, approved_tuple_count, input.num_values);
+}
+
 idx_t VariantColumnReader::Read(ColumnReaderInput &input, Vector &result) {
 	if (pending_skips > 0) {
 		throw InternalException("VariantColumnReader cannot have pending skips");
@@ -175,7 +192,7 @@ idx_t VariantColumnReader::Read(ColumnReaderInput &input, Vector &result) {
 	std::fill_n(define_out, num_values, MaxDefine());
 
 	// Filters can change reader order or skip a batch for only some projections.
-	if (batch && batch->group == group && batch->offset == offset && batch->values.size() == num_values) {
+	if (HasMatchingBatch(num_values)) {
 		Skip(num_values);
 		VariantUtils::VariantExtract(batch->values, extract_path, result, num_values);
 		return num_values;

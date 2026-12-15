@@ -95,14 +95,34 @@ COPY sparse TO '{TEST_DIR}/variant_sparse.parquet' (ROW_GROUP_SIZE 4096);
 statement ok
 ATTACH '{TEST_DIR}/variant_sparse.db' AS s (ROW_GROUP_SIZE 4096);
 
-statement ok
-SET variant_minimum_shredding_size = 0;
-
+# Keep the two full row groups unshredded. Force shredding only on a small mixed sample.
 statement ok
 CREATE TABLE s.t AS FROM sparse;
 
 statement ok
 CHECKPOINT s;
+
+statement ok
+SET variant_minimum_shredding_size = 0;
+
+statement ok
+CREATE TABLE s.sample AS SELECT data FROM sparse WHERE id BETWEEN 2032 AND 2063;
+
+statement ok
+CHECKPOINT s;
+
+statement ok
+RESET variant_minimum_shredding_size;
+
+query I
+SELECT bool_or(segment_type = 'BIGINT') FROM pragma_storage_info('s.sample');
+----
+true
+
+query III
+SELECT count(*), sum(try_cast(data.x AS BIGINT)), sum(data.z::BIGINT) FROM s.sample WHERE data.y IS NOT NULL;
+----
+16	26723	32888
 
 statement ok
 CREATE TEMP VIEW v_sparse_file AS SELECT * FROM read_parquet('{TEST_DIR}/variant_sparse.parquet');
