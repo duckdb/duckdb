@@ -254,3 +254,29 @@ SELECT json_deserialize_sql(regexp_replace(json_serialize_sql('WITH MACRO f(x :=
 ----
 Failed to deserialize macro
 
+# v2.0 readers skip the macros, so serializing them for v2.0 is rejected like for older versions
+statement ok
+SET storage_compatibility_version = 'v2.0.0';
+
+query I
+SELECT json_serialize_sql('WITH MACRO abs(x) AS 42 SELECT abs(-1) AS r')::VARCHAR LIKE '%Macros in WITH clauses are not supported in storage versions prior to v2.1.0%';
+----
+true
+
+query I
+SELECT json_serialize_sql('SELECT (SELECT 1 FROM (WITH MACRO f() AS 1 SELECT f()))')::VARCHAR LIKE '%Macros in WITH clauses are not supported%';
+----
+true
+
+query I
+SELECT json_serialize_sql('WITH t AS (SELECT 1 AS i) SELECT i FROM t')::VARCHAR LIKE '%"error":false%';
+----
+true
+
+statement ok
+SET storage_compatibility_version = 'v1.4.0';
+
+query I
+SELECT json_serialize_sql('WITH MACRO abs(x) AS 42 SELECT abs(-1) AS r')::VARCHAR LIKE '%Macros in WITH clauses are not supported in storage versions prior to v2.1.0%';
+----
+true
