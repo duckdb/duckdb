@@ -2,11 +2,7 @@
 # description: Auto-vectorized functions evaluate densely over dictionary inputs that share one selection
 # group: [optimizer]
 
-# a dense result is a dictionary over the filter's selection; forced row fetches, vector, chunk and statement verification
-# (exported SQL casts the operands of decimal arithmetic) and the disabled optimizer change the vectors an expression
-# gets, so the representation checks only run on plain vectors
-statement ok
-CREATE MACRO plain() AS NOT current_setting('debug_force_fetch_row') AND NOT current_setting('debug_disable_optimizer') AND current_setting('debug_verify_vector') = 'NONE' AND current_setting('debug_verification_mode') = 'NONE' AND current_setting('debug_verify_statement') = 'NONE'
+# the vector types of the results are asserted by a C++ test, as the dense path depends on the CPU and the vector size
 
 # the scan filters below leave at least a quarter of every vector, which is where the dense evaluation starts
 statement ok
@@ -34,28 +30,26 @@ CREATE TABLE dd AS SELECT (i % 1000 + 0.5)::DECIMAL(15,2) AS p, ((i * 3) % 1000)
 statement ok
 INSERT INTO dd VALUES (NULL, NULL, NULL, NULL);
 
-query IIIIIII
-SELECT NOT plain() OR bool_and(vector_type(p + q) = 'DICTIONARY_VECTOR' AND vector_type(s - s) = 'DICTIONARY_VECTOR' AND vector_type(d * d) = 'DICTIONARY_VECTOR'),
-       count(*), sum(p + q), sum(p - q), sum(s + s), sum(s - s), sum(d * d) FROM dd WHERE p > 100
+query IIIIII
+SELECT count(*), sum(p + q), sum(p - q), sum(s + s), sum(s - s), sum(d * d) FROM dd WHERE p > 100
 ----
-true	18000	19593000.00	207000.00	1620000.0	0.0	5130.00
+18000	19593000.00	207000.00	1620000.0	0.0	5130.00
 
 # below the row threshold the per-row path runs
-query III
-SELECT NOT plain() OR bool_and(vector_type(p + q) = 'FLAT_VECTOR'), count(*), sum(p + q) FROM dd WHERE p < 100
+query II
+SELECT count(*), sum(p + q) FROM dd WHERE p < 100
 ----
-true	2000	397000.00
+2000	397000.00
 
 # 1 - disc runs densely; the product's overflow check is removed by the statistics only, and price - disc casts its
 # operands to one scale first, so both run per row over the dense result
 statement ok
 CREATE TABLE u AS SELECT ((i % 10) / 100.0)::DECIMAL(15,4) AS disc, (i * 100)::DECIMAL(15,2) AS price FROM range(20000) tbl(i);
 
-query IIII
-SELECT NOT plain() OR bool_and(vector_type(1 - disc) = 'DICTIONARY_VECTOR' AND vector_type(price * (1 - disc)) = 'FLAT_VECTOR'),
-       count(*), sum(price * (1 - disc))::BIGINT, sum(price - disc)::BIGINT FROM u WHERE price > 100 AND disc < 0.05;
+query III
+SELECT count(*), sum(price * (1 - disc))::BIGINT, sum(price - disc)::BIGINT FROM u WHERE price > 100 AND disc < 0.05;
 ----
-true	9998	9797039901	9996999700
+9998	9797039901	9996999700
 
 # one expression state alternating between the id-cached dictionary path (RLE row groups with few runs scan as id'd
 # dictionaries) and the dense path (the later row groups scan flat and the filter wraps them in id-less dictionaries)

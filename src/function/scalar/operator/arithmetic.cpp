@@ -534,8 +534,10 @@ void SerializeDecimalArithmetic(Serializer &serializer, const optional_ptr<const
 	serializer.WriteProperty(101, "return_type", function.GetReturnType());
 	serializer.WriteProperty(102, "arguments", function.GetArguments());
 	// which proof removed the check is not recorded: a plan copy keeps the kernel off the dense path unless the types
-	// did
-	serializer.WritePropertyWithDefault<bool>(103, "autovectorized", function.GetAutoVectorized(), false);
+	// did; older readers reject the field
+	if (serializer.ShouldSerialize(StorageVersion::V2_1_0)) {
+		serializer.WritePropertyWithDefault<bool>(103, "autovectorized", function.GetAutoVectorized(), false);
+	}
 }
 
 // TODO this is partially duplicated from the bind
