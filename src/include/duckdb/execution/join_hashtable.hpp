@@ -30,6 +30,7 @@
 #include "duckdb/planner/joinside.hpp"
 
 namespace duckdb {
+class ChunkHasher;
 
 class BufferManager;
 class BufferHandle;
@@ -654,14 +655,22 @@ private:
 
 	//! Bitmaps published to scans. The join hash covers all equality keys.
 	//! Individual column hashes support filters on those columns in multi-key joins.
+	struct TupleBloomFilter {
+		shared_ptr<BloomFilter> bitmap;
+		vector<idx_t> projected_keys;
+
+		optional_ptr<BloomFilter> ForStoredHash() const {
+			return projected_keys.empty() ? bitmap.get() : nullptr;
+		}
+	};
 	struct ScanBloomFilters {
-		shared_ptr<BloomFilter> join_hash;
+		TupleBloomFilter tuple;
 		vector<shared_ptr<BloomFilter>> columns;
 
 		template <class FUNC>
 		void ForEach(FUNC &&func) const {
-			if (join_hash) {
-				func(*join_hash);
+			if (tuple.bitmap) {
+				func(*tuple.bitmap);
 			}
 			for (auto &filter : columns) {
 				if (filter) {
@@ -787,10 +796,11 @@ public:
 	void InitializeBloomFilters(const vector<idx_t> &key_idxs, idx_t build_estimate, idx_t memory_budget,
 	                            bool composite = false);
 	//! Admit a full-sized tuple bitmap without reducing any existing per-key filter.
-	bool TryInitializeCompositeBloomFilter(idx_t build_count, idx_t memory_budget, idx_t reserved_memory,
-	                                       BloomFilter::Initialization initialization);
-	const shared_ptr<BloomFilter> &GetJoinHashBloomFilter() const {
-		return scan_bloom_filters.join_hash;
+	shared_ptr<BloomFilter> TryInitializeCompositeBloomFilter(const vector<idx_t> &projected_keys, idx_t build_count,
+	                                                          idx_t memory_budget, idx_t reserved_memory,
+	                                                          BloomFilter::Initialization initialization);
+	shared_ptr<BloomFilter> GetJoinHashBloomFilter() const {
+		return scan_bloom_filters.tuple.ForStoredHash() ? scan_bloom_filters.tuple.bitmap : nullptr;
 	}
 	idx_t GetScanBloomAllocationSize() const;
 	//! Requests a finalize-built bloom filter for a key column (in-memory joins only)
@@ -876,6 +886,7 @@ private:
 		DataChunk keys;
 		Vector hashes;
 		ExpressionExecutor key_hash_executor;
+		unique_ptr<ChunkHasher> composite_hasher;
 	};
 	//! Gathers one key column of a chunk of materialized rows
 	void GatherKeyColumn(TupleDataChunkState &chunk_state, idx_t count, idx_t key_idx, Vector &result);

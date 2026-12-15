@@ -495,7 +495,9 @@ TEST_CASE("Runtime IN row policy follows each target's filter eligibility", "[dy
 	min_max->data[0].SetValue(0, values[0]);
 	min_max->data[1].SetValue(0, values[1]);
 	JoinFilterGlobalState global_state;
-	pushdown.FinalizeFilters(context, join, std::move(min_max), *ht, allow_bloom, true, global_state);
+	pushdown.FinalizeFilters(context, join, std::move(min_max), *ht,
+	                         allow_bloom ? JoinFilterBuildMode::IN_MEMORY : JoinFilterBuildMode::PERFECT_HASH,
+	                         global_state);
 	const auto expect_prf = eligible_targets && !wide_span && prf_supported;
 	const auto expect_bloom = eligible_targets && !expect_prf && allow_bloom;
 	REQUIRE_FALSE(global_state.deferred_composite_filter);

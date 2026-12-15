@@ -1298,7 +1298,7 @@ static void FinalizeExternalRuntimeFilters(ClientContext &context, const Physica
 	}
 	auto filter_min_max = op.filter_pushdown->FinalizeMinMax(*sink.global_filter_state);
 	// prefix-range filters are built from the materialized hash table, which only ever holds one round
-	op.filter_pushdown->FinalizeFilters(context, op, std::move(filter_min_max), &ht, true, false,
+	op.filter_pushdown->FinalizeFilters(context, op, std::move(filter_min_max), &ht, JoinFilterBuildMode::EXTERNAL,
 	                                    sink.global_filter_state.get());
 }
 
@@ -1497,19 +1497,29 @@ SinkFinalizeType PhysicalHashJoin::Finalize(Pipeline &pipeline, Event &event, Cl
 
 	const auto use_perfect_hash = ht.TryInitializePerfectHashTable();
 
+	bool use_local_probe_filter = !filter_pushdown || filter_pushdown->probe_info.empty();
 	Value min;
 	Value max;
 	if (sink.global_filter_state && ht.Count() > 0) {
 		auto filter_min_max = filter_pushdown->FinalizeMinMax(*sink.global_filter_state);
-		min = filter_min_max->data[0].GetValue(0);
-		max = filter_min_max->data[1].GetValue(0);
-		if (!use_perfect_hash) {
-			ht.TryInitializeExactProbeFilter(children[0].get().estimated_cardinality, min, max);
+		const bool tuple_only = !filter_min_max;
+		if (filter_min_max) {
+			min = filter_min_max->data[0].GetValue(0);
+			max = filter_min_max->data[1].GetValue(0);
+			if (!use_perfect_hash) {
+				ht.TryInitializeExactProbeFilter(children[0].get().estimated_cardinality, min, max);
+			}
 		}
-		filter_pushdown->FinalizeFilters(context, *this, std::move(filter_min_max), &ht, !use_perfect_hash, true,
+		filter_pushdown->FinalizeFilters(context, *this, std::move(filter_min_max), &ht,
+		                                 use_perfect_hash ? JoinFilterBuildMode::PERFECT_HASH
+		                                                  : JoinFilterBuildMode::IN_MEMORY,
 		                                 sink.global_filter_state.get());
+		if (tuple_only) {
+			// Keep the ordinary probe Bloom if this disjunction arm could not admit its scan bitmap.
+			use_local_probe_filter = !sink.global_filter_state->deferred_composite_filter;
+		}
 	}
-	if (!use_perfect_hash && (!filter_pushdown || filter_pushdown->probe_info.empty())) {
+	if (!use_perfect_hash && use_local_probe_filter) {
 		ht.InitializeProbeFilter(children[0].get().estimated_cardinality, min, max);
 	}
 	if (ht.ShouldBuildPrefixRangeFilter()) {

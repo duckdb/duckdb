@@ -62,8 +62,8 @@ TEST_CASE("Composite Bloom admission preserves per-key geometry and accounts for
 		ht->SetBuildBloomFilter(0);
 		ht->SetBuildBloomFilter(1);
 		ht->SetBloomFilterBudget(bytes - 64);
-		REQUIRE(ht->TryInitializeCompositeBloomFilter(1024, 3 * bytes, reserved,
-		                                              BloomFilter::Initialization::DEFERRED) == (reserved == 0));
+		REQUIRE(bool(ht->TryInitializeCompositeBloomFilter({}, 1024, 3 * bytes, reserved,
+		                                                   BloomFilter::Initialization::DEFERRED)) == (reserved == 0));
 	}
 	auto ht = create();
 	ht->InitializeBloomFilters({0, 1}, 1024, 3 * bytes, true);
@@ -217,6 +217,23 @@ TEST_CASE("Composite targets require complete same-row provenance and reader acc
 	check("SELECT count(*) FROM (SELECT b AS x,a AS y FROM tuple_probe) p "
 	      "JOIN tuple_build b ON p.x=b.a AND p.y=b.b",
 	      1, true);
+	// Keep the grouping keys as column references so we exercise traversal through the aggregate.
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='join_order,build_side_probe_side,compressed_materialization'"));
+	// A tuple of grouping keys can reach the scan. An aggregate result only exists after grouping.
+	check("SELECT count(*) FROM (SELECT a,b FROM tuple_probe GROUP BY a,b) p "
+	      "JOIN tuple_build b ON p.a=b.a AND p.b=b.b",
+	      1, true);
+	check("SELECT count(*) FROM (SELECT a,max(b) AS b FROM tuple_probe GROUP BY a) p "
+	      "JOIN tuple_build b ON p.a=b.a AND p.b=b.b",
+	      0, true);
+	// A LEFT join preserves its probe keys together; the nullable build-side key cannot be pushed with them.
+	check("SELECT count(*) FROM (tuple_probe p LEFT JOIN tuple_build q ON p.a=q.a) "
+	      "JOIN tuple_build b ON p.a=b.a AND p.b=b.b",
+	      1, true);
+	check("SELECT count(*) FROM (tuple_probe p LEFT JOIN tuple_build q ON p.a=q.a) "
+	      "JOIN tuple_build b ON p.a=b.a AND q.b=b.b",
+	      0, true);
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='join_order,build_side_probe_side'"));
 	check("SELECT count(*) FROM (SELECT * FROM tuple_probe UNION ALL SELECT * FROM tuple_probe) p "
 	      "JOIN tuple_build b ON p.a=b.a AND p.b=b.b",
 	      0, true);
