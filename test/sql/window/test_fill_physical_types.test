@@ -201,3 +201,26 @@ ORDER BY g;
 4	-2
 5	7
 6	NULL
+
+# A tiny negative DOUBLE slope must scale the full span before reversing a decreasing pair.
+query RII
+SELECT x, fill(a) OVER w, fill(b) OVER w
+FROM (VALUES (0::DOUBLE, 0::BIGINT, 0::BIGINT),
+             (1, 9223372036854775807, -9223372036854775807),
+             (-0.000001, NULL, NULL), (-1e-25, NULL, NULL)) t(x, a, b)
+WINDOW w AS (ORDER BY x)
+QUALIFY a IS NULL
+ORDER BY x;
+----
+-0.000001	-9223372036855	9223372036855
+-1e-25	0	0
+
+# Shift the offset to the smaller anchor before rounding half steps to even.
+query RI
+SELECT x, fill(y) OVER (ORDER BY x)
+FROM (VALUES (0::DOUBLE, 4), (1, 1), (-0.5, NULL), (1.5, NULL)) t(x, y)
+QUALIFY y IS NULL
+ORDER BY x;
+----
+-0.5	5
+1.5	-1

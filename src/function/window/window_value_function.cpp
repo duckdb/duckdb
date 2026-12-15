@@ -1481,19 +1481,19 @@ static bool TryExtrapolateInteger(T lo, T hi, const FillSlope &slope, T &result)
 	uhugeint_t numerator, denominator;
 	bool negative;
 	if (slope.denominator != 0) {
-		const auto n = reverse ? slope.denominator - slope.numerator : slope.numerator;
+		const auto n = slope.numerator;
 		negative = n < 0;
 		numerator = static_cast<uhugeint_t>(negative ? -n : n);
 		denominator = static_cast<uhugeint_t>(slope.denominator);
 	} else {
 		// Without an exact key ratio, scale by the binary value of the computed slope.
-		const auto d = reverse ? 1 - slope.value : slope.value;
+		const auto d = slope.value;
 		if (!std::isfinite(d) || std::abs(d) >= 0x1p64) {
 			return false;
 		}
 		// Even the full 64-bit span rounds to a zero offset below this slope.
 		if (std::abs(d) <= 0x1p-65) {
-			result = MinValue(lo, hi);
+			result = lo;
 			return true;
 		}
 		negative = d < 0;
@@ -1510,6 +1510,11 @@ static bool TryExtrapolateInteger(T lo, T hi, const FillSlope &slope, T &result)
 	// Both factors fit in 64 bits. Round the offset once, with ties to even.
 	uhugeint_t remainder;
 	auto offset = Uhugeint::DivMod(delta * numerator, denominator, remainder);
+	if (reverse) {
+		// Shift to the smaller anchor before rounding, without forming 1 - slope in DOUBLE.
+		offset = negative ? delta + offset : offset - delta;
+		negative = !negative;
+	}
 	const auto complement = denominator - remainder;
 	if (remainder > complement || (remainder == complement && (offset.lower & 1))) {
 		offset += 1;
