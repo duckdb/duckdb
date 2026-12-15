@@ -38,7 +38,7 @@ EXECUTE matched;
 query II
 EXPLAIN (ANALYZE, FORMAT JSON) EXECUTE matched;
 ----
-analyzed_plan	<REGEX>:(?s).*"Table": "[^"]*[.]sales"[^}]*"Dynamic Filters": [^}]*bloom_filter[(]item, customer[)] OR [^"]*bloom_filter[(]item, customer[)].*
+analyzed_plan	<REGEX>:(?s).*"Table": "(?:[^"\\]|\\.)*[.]sales"[^}]*"Dynamic Filters": [^}]*bloom_filter[(]item, customer[)] OR [^"]*bloom_filter[(]item, customer[)].*
 
 # Preserve duplicate matches, matches present in both arms, and a new year for the same item/customer pair.
 statement ok
@@ -77,7 +77,7 @@ EXECUTE matched;
 query II
 EXPLAIN (ANALYZE, FORMAT JSON) EXECUTE matched;
 ----
-analyzed_plan	<REGEX>:(?s).*"Table": "[^"]*[.]sales"[^}]*},\s*"intermediate_rows": 196608,.*
+analyzed_plan	<REGEX>:(?s).*"Table": "(?:[^"\\]|\\.)*[.]sales"[^}]*},\s*"intermediate_rows": 196608,.*
 
 query I
 SELECT count(*) > 0 FROM duckdb_logs_parsed('PhysicalOperator')
