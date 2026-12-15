@@ -353,10 +353,10 @@ void DuckTransaction::Cleanup(VisibilityBound lowest_visibility_bound) {
 	undo_buffer.Cleanup(lowest_visibility_bound);
 }
 
-unique_ptr<StorageLockKey> DuckTransaction::GetCheckpointLockForStatement() {
+StorageLockKey DuckTransaction::GetCheckpointLockForStatement() {
 	lock_guard<mutex> guard(lock_keys_lock);
 	if (checkpoint_lock) {
-		return nullptr;
+		return StorageLockKey();
 	}
 	return GetTransactionManager().SharedCheckpointLock();
 }
@@ -388,12 +388,12 @@ void DuckTransaction::SetModifications(DatabaseModificationType type) {
 	}
 }
 
-unique_ptr<StorageLockKey> DuckTransaction::TryGetCheckpointLock() {
+StorageLockKey DuckTransaction::TryGetCheckpointLock() {
 	lock_guard<mutex> guard(lock_keys_lock);
 	if (!checkpoint_lock) {
 		return GetTransactionManager().TryGetCheckpointLock();
 	} else {
-		return GetTransactionManager().TryUpgradeCheckpointLock(*checkpoint_lock);
+		return GetTransactionManager().TryUpgradeCheckpointLock(checkpoint_lock);
 	}
 }
 
