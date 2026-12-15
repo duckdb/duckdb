@@ -115,7 +115,7 @@ idx_t DictionaryDecoder::GetValidValues(uint8_t *defines, idx_t read_count, idx_
 	return valid_count;
 }
 
-idx_t DictionaryDecoder::Read(uint8_t *defines, idx_t read_count, Vector &result, idx_t result_offset) {
+idx_t DictionaryDecoder::ReadIndices(uint8_t *defines, idx_t read_count, idx_t result_offset) {
 	if (!dictionary) {
 		throw std::runtime_error("Parquet file is likely corrupted, missing dictionary");
 	}
@@ -141,6 +141,11 @@ idx_t DictionaryDecoder::Read(uint8_t *defines, idx_t read_count, Vector &result
 #ifdef DEBUG
 	dictionary_selection_vector.Verify(read_count, dictionary_size + can_have_nulls);
 #endif
+	return valid_count;
+}
+
+idx_t DictionaryDecoder::Read(uint8_t *defines, idx_t read_count, Vector &result, idx_t result_offset) {
+	auto valid_count = ReadIndices(defines, read_count, result_offset);
 	if (result_offset == 0) {
 		result.Dictionary(dictionary, dictionary_selection_vector, read_count);
 		D_ASSERT(result.GetVectorType() == VectorType::DICTIONARY_VECTOR);
@@ -195,12 +200,10 @@ bool DictionaryDecoder::HasFilter(TableFilterState &state) {
 
 void DictionaryDecoder::Filter(uint8_t *defines, const idx_t read_count, Vector &result, SelectionVector &sel,
                                idx_t &approved_tuple_count) {
-	if (!dictionary) {
-		throw std::runtime_error("Parquet file is likely corrupted, missing dictionary");
-	}
+	ReadIndices(defines, read_count, 0);
 	D_ASSERT(filter_cache);
-	Read(defines, read_count, result, 0);
-	filter_cache->Filter(dictionary_selection_vector, sel, approved_tuple_count);
+	filter_cache->FilterDictionary(dictionary, dictionary_selection_vector, read_count, result, sel,
+	                               approved_tuple_count);
 }
 
 } // namespace duckdb

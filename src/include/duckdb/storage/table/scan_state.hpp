@@ -45,6 +45,7 @@ class RowGroupSegmentTree;
 class TableFilter;
 class ExpressionFilter;
 class ExpressionExecutor;
+class ScanFilterExecutor;
 struct AdaptiveFilterState;
 struct TableScanOptions;
 struct ScanSamplingInfo;
@@ -207,6 +208,8 @@ struct PreparedScanFilters {
 	unique_ptr<const Expression> row_expression;
 	//! Referenced scan columns, in projection order.
 	vector<ProjectionIndex> row_inputs;
+	//! Scan columns whose filters must run first. An empty mask keeps the row predicate last.
+	vector<bool> row_filter_predecessors;
 };
 
 //! Final scan filters and their storage projection.
@@ -273,6 +276,7 @@ public:
 private:
 	friend class TableScanState;
 	friend class RowGroup;
+	idx_t RowFilterPosition(const vector<idx_t> &column_order) const;
 	idx_t SelectFromColumns(DataChunk &result, idx_t input_count, SelectionVector &rows, idx_t count);
 	void Initialize(optional_ptr<ClientContext> context, TableScanInput &input);
 	//! Drop retained input vectors and function state before a reader returns to the pool.
@@ -283,8 +287,7 @@ private:
 	//! The scan context used to create or resume the reader-local row evaluator.
 	optional_ptr<Context> row_context;
 	//! Readers own their mutable executor and selection scratch; the prepared bundle outlives both.
-	unique_ptr<ExpressionExecutor> row_executor;
-	SelectionVector row_selection;
+	unique_ptr<ScanFilterExecutor> row_executor;
 	//! References the predicate columns of the most recent vector until reuse or ReleaseInputs().
 	DataChunk predicate_input;
 	//! Adaptive filter info (if any)

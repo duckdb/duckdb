@@ -287,6 +287,16 @@ unique_ptr<TableFilter> TableFilterSet::TableFilterIteratorEntry::TakeFilter() {
 bool TableFilterSet::HasFilters() const {
 	return !filters.empty();
 }
+
+bool TableFilterSet::CanReorder() const {
+	for (const auto &filter : filters) {
+		if (!filter->Cast<ExpressionFilter>().CanReorder()) {
+			return false;
+		}
+	}
+	return true;
+}
+
 idx_t TableFilterSet::ColumnFilterCount() const {
 	return column_filter_count;
 }
