@@ -225,6 +225,18 @@ FROM by_val;
 ----
 [1]	[1]
 
+# Both collation functions can hide the input. NOCASE alone still distinguishes 'á' from 'a'.
+statement ok
+INSERT INTO by_val VALUES (1, 'á'), (2, 'a'), (1, 'z');
+
+query III
+SELECT list_sort(arg_min(DISTINCT n, val COLLATE NOCASE.NOACCENT, 10 ORDER BY ascii(val))),
+       list_sort(arg_max(DISTINCT n, val COLLATE NOCASE.NOACCENT, 10 ORDER BY ascii(val) DESC)),
+       list_sort(arg_min(DISTINCT n, val, 10 ORDER BY ascii(val)))
+FROM by_val;
+----
+[1, 1, 2]	[1, 1, 2]	[1, 1, 1, 2]
+
 # Signed zeros compare equal even though their string representations differ.
 query I
 SELECT len(arg_min(DISTINCT s COLLATE NOCASE, d, 10 ORDER BY d::VARCHAR))
