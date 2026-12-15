@@ -437,6 +437,9 @@ public:
 
 		// Lookup the function (and the correct overload)
 		FunctionBinder binder(context);
+		// The function was bound before: its arguments hold the collation keys of that bind, and a rewrite may have
+		// changed the collation their types state since. A rebind does not derive collations from them again, and
+		// the expression keeps the serialized return type
 		binder.arguments_collated = true;
 		ErrorData error;
 		auto overload = binder.BindFunction(qualified_name.Name(), functions, positional_types, keyword_types, error);
