@@ -148,6 +148,10 @@ CREATE OR REPLACE TABLE {db}.narrow AS SELECT i, 'v' || lpad((i%100)::VARCHAR, 3
 statement ok
 CREATE OR REPLACE TABLE {db}.wide16 AS SELECT i, 'v' || lpad((i%1000)::VARCHAR, 4, '0') AS s FROM range(300000) t(i)
 
+# more codes than a bitmap spans look the matches up
+statement ok
+CREATE OR REPLACE TABLE {db}.big AS SELECT i, 'v' || lpad((i%4097)::VARCHAR, 4, '0') AS s FROM range(300000) t(i)
+
 statement ok
 CREATE OR REPLACE TABLE {db}.nulls AS SELECT i, CASE WHEN i%1000=99 THEN NULL ELSE 'v' || lpad((i%100)::VARCHAR, 3, '0') END AS s FROM range(300000) t(i)
 
@@ -174,6 +178,12 @@ SELECT (SELECT sum(i) FROM {db}.narrow WHERE s='v042' AND t='w3'),
        (SELECT count(DISTINCT s) FROM {db}.narrow WHERE s<>'v042' AND i%3=0)
 ----
 64196576	64196576	3000	99
+
+query III
+SELECT (SELECT sum(i) FROM {db}.big WHERE s IN ('v0001','v2500','v4096')), (SELECT count(*) FROM {db}.big WHERE s IN ('v0001','v2500','v4096')),
+       (SELECT sum(i) FROM {db}.big WHERE s <> 'v0001')
+----
+33081411	220	44988783929
 
 query III
 SELECT s, count(*), sum(i) FROM {db}.narrow WHERE s IN ('v001','v050','v099') GROUP BY s ORDER BY s
