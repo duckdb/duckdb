@@ -102,16 +102,29 @@ FROM (SELECT i, j::JSON::STRUCT(a BIGINT, s VARCHAR, l BIGINT[], pad VARCHAR) x 
 ----
 1755	1796682	true
 
+# Rows that fail in the first and in a later batch of one vector. TRY_CAST and json_transform go on past both; strict
+# functions and casts report the error of the first failing batch
 statement ok
-INSERT INTO padded_documents VALUES (5000, '{"a":"x"}')
+UPDATE padded_documents SET j = '{"a":"' || CASE WHEN i = 10 THEN 'first_bad' ELSE 'second_bad' END || '","pad":"' || repeat('p', 1000) || '"}' WHERE i IN (10, 1500)
 
 query II
-SELECT count(x), sum(x.a)
+SELECT count(x.a), sum(x.a)
 FROM (SELECT TRY_CAST(j::JSON AS STRUCT(a BIGINT, s VARCHAR, l BIGINT[], pad VARCHAR)) x FROM padded_documents)
 ----
-1756	1796682
+1753	1795172
+
+query II
+SELECT count(x.a), sum(x.a)
+FROM (SELECT json_transform(j, '{"a":"BIGINT","s":"VARCHAR","l":["BIGINT"],"pad":"VARCHAR"}') x FROM padded_documents)
+----
+1753	1795172
 
 statement error
 SELECT count(json_transform_strict(j, '{"a":"BIGINT","s":"VARCHAR","l":["BIGINT"],"pad":"VARCHAR"}')) FROM padded_documents
 ----
-Failed to cast value to numerical: "x"
+Failed to cast value to numerical: "first_bad"
+
+statement error
+SELECT count(j::JSON::STRUCT(a BIGINT, s VARCHAR, l BIGINT[], pad VARCHAR)) FROM padded_documents
+----
+Failed to cast value to numerical: "first_bad"
