@@ -1654,6 +1654,11 @@ unique_ptr<BaseStatistics> RowGroup::GetStatistics(idx_t column_idx) const {
 unique_ptr<BaseStatistics> RowGroup::GetStatistics(const StorageIndex &column_idx) const {
 	auto &col_data = GetColumn(column_idx);
 	auto column_stats = col_data.GetStatistics();
+	// an update made through an older column sharing the segment widened only that column's statistics
+	auto update_stats = col_data.GetUpdateStatistics();
+	if (update_stats) {
+		column_stats->Merge(*update_stats, StatsMergeType::EXPAND_BOUNDS);
+	}
 	if (!column_idx.IsPushdownExtract()) {
 		return column_stats;
 	}
@@ -2404,10 +2409,12 @@ bool RowGroup::ColumnStatsReflectVisibleRows(const StorageIndex &column_idx, Tra
 		return false;
 	}
 	auto primary_idx = column_idx.GetPrimaryIndex();
-	if (ColumnIsLoaded(primary_idx) && GetColumn(primary_idx).HasAnyUpdates()) {
-		return false;
+	if (!ColumnIsLoaded(primary_idx)) {
+		return true;
 	}
-	return true;
+	auto &column = GetColumn(primary_idx);
+	// statistics that updates widened may list values no longer in the row group, also once the updates are gone
+	return !column.HasAnyUpdates() && !column.HasInexactStatistics();
 }
 
 //===--------------------------------------------------------------------===//
