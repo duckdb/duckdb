@@ -519,6 +519,123 @@ DROP TABLE use_outer;
 statement ok
 DROP TABLE use_inner;
 
+# A filtering NOT EXISTS needs no separate membership domain for a bare scan.
+statement ok
+CREATE TABLE negated_outer(id INTEGER, k INTEGER);
+
+statement ok
+INSERT INTO negated_outer VALUES (1, 1), (2, 2), (3, 2), (4, 3), (5, NULL), (6, 4), (7, 3);
+
+query II
+EXPLAIN SELECT id FROM negated_outer o
+WHERE id>1 AND NOT EXISTS (SELECT 1 FROM domain_inner i WHERE i.k=o.k);
+----
+logical_opt	<!REGEX>:.*(CTE|DELIM).*
+
+query I
+SELECT id FROM negated_outer o
+WHERE id>1 AND NOT EXISTS (SELECT 1 FROM domain_inner i WHERE i.k=o.k) ORDER BY id;
+----
+4
+5
+6
+7
+
+query II
+EXPLAIN SELECT id FROM negated_outer o
+WHERE id>1 AND NOT EXISTS (SELECT 1 FROM domain_inner i WHERE i.k IS NOT DISTINCT FROM o.k);
+----
+logical_opt	<!REGEX>:.*(CTE|DELIM).*
+
+query I
+SELECT id FROM negated_outer o
+WHERE id>1 AND NOT EXISTS (SELECT 1 FROM domain_inner i WHERE i.k IS NOT DISTINCT FROM o.k) ORDER BY id;
+----
+4
+6
+7
+
+# Projected and disjunctive marker uses retain their original semantics.
+query II
+EXPLAIN SELECT id, NOT EXISTS (SELECT 1 FROM domain_inner i WHERE i.k=o.k)
+FROM negated_outer o WHERE id>1;
+----
+logical_opt	<REGEX>:.*(CTE|DELIM).*
+
+query IT
+SELECT id, NOT EXISTS (SELECT 1 FROM domain_inner i WHERE i.k=o.k)
+FROM negated_outer o WHERE id>1 ORDER BY id;
+----
+2	false
+3	false
+4	true
+5	true
+6	true
+7	true
+
+query II
+EXPLAIN SELECT id FROM negated_outer o
+WHERE id>1 AND (id=2 OR NOT EXISTS (SELECT 1 FROM domain_inner i WHERE i.k=o.k));
+----
+logical_opt	<REGEX>:.*(CTE|DELIM).*
+
+query I
+SELECT id FROM negated_outer o
+WHERE id>1 AND (id=2 OR NOT EXISTS (SELECT 1 FROM domain_inner i WHERE i.k=o.k)) ORDER BY id;
+----
+2
+4
+5
+6
+7
+
+statement ok
+DROP TABLE negated_outer;
+
+# Signed zero and NaN compare equally in the original and simplified plans.
+statement ok
+CREATE TABLE negated_float_outer(id INTEGER, k DOUBLE);
+
+statement ok
+INSERT INTO negated_float_outer VALUES (1, 99), (2, '-0.0'), (3, 'NaN'), (4, NULL), (5, 3);
+
+statement ok
+CREATE TABLE negated_float_inner(k DOUBLE);
+
+statement ok
+INSERT INTO negated_float_inner VALUES ('0.0'), ('NaN'), (NULL);
+
+query II
+EXPLAIN SELECT id FROM negated_float_outer o
+WHERE id>1 AND NOT EXISTS (SELECT 1 FROM negated_float_inner i WHERE i.k=o.k);
+----
+logical_opt	<!REGEX>:.*(CTE|DELIM).*
+
+query I
+SELECT id FROM negated_float_outer o
+WHERE id>1 AND NOT EXISTS (SELECT 1 FROM negated_float_inner i WHERE i.k=o.k) ORDER BY id;
+----
+4
+5
+
+query II
+EXPLAIN SELECT id FROM negated_float_outer o
+WHERE id>1 AND NOT EXISTS (SELECT 1 FROM negated_float_inner i WHERE i.k IS NOT DISTINCT FROM o.k);
+----
+logical_opt	<!REGEX>:.*(CTE|DELIM).*
+
+query I
+SELECT id FROM negated_float_outer o
+WHERE id>1 AND NOT EXISTS (SELECT 1 FROM negated_float_inner i WHERE i.k IS NOT DISTINCT FROM o.k) ORDER BY id;
+----
+5
+
+statement ok
+DROP TABLE negated_float_outer;
+
+statement ok
+DROP TABLE negated_float_inner;
+
 # Named optimizer disablement keeps the original domain plan.
 statement ok
 SET disabled_optimizers='deliminator';

@@ -26,6 +26,28 @@ bool TypeExpression::IsSQLType(LogicalTypeId id) {
 	return admitted_ids.test(static_cast<uint8_t>(id));
 }
 
+bool TypeExpression::HasEmptyMemberName(const LogicalType &type) {
+	return TypeVisitor::Contains(type, [](const LogicalType &child) {
+		if (child.id() == LogicalTypeId::UNION && child.HasParameters()) {
+			for (idx_t member_idx = 0; member_idx < UnionType::GetMemberCount(child); member_idx++) {
+				if (UnionType::GetMemberName(child, member_idx).empty()) {
+					return true;
+				}
+			}
+			return false;
+		}
+		if (child.id() != LogicalTypeId::STRUCT || !child.HasParameters()) {
+			return false;
+		}
+		for (auto &entry : StructType::GetChildTypes(child)) {
+			if (entry.first.empty()) {
+				return true;
+			}
+		}
+		return false;
+	});
+}
+
 bool TypeExpression::CanRepresent(const LogicalType &type) {
 	return type.IsComplete() && !TypeVisitor::Contains(type, [](const LogicalType &child) {
 		       const bool empty_tuple = child.id() == LogicalTypeId::TUPLE && StructType::GetChildCount(child) == 0;
@@ -37,7 +59,7 @@ bool TypeExpression::CanRepresent(const LogicalType &type) {
 TypeExpression::TypeExpression(QualifiedName qualified_name_p, vector<unique_ptr<ParsedExpression>> children_p)
     : ParsedExpression(ExpressionType::TYPE, ExpressionClass::TYPE), qualified_name(std::move(qualified_name_p)),
       children(std::move(children_p)) {
-	D_ASSERT(!qualified_name.Name().empty());
+	D_ASSERT(qualified_name.Name().IsSet());
 }
 
 TypeExpression::TypeExpression(Identifier type_name, vector<unique_ptr<ParsedExpression>> children)
@@ -158,7 +180,7 @@ namespace {
 
 unique_ptr<ParsedExpression> TypeChild(const LogicalType &type, const Identifier &name) {
 	auto child = TypeExpression::FromLogicalType(type);
-	if (!name.empty()) {
+	if (name.IsSet()) {
 		child->SetAlias(name);
 	}
 	return std::move(child);
@@ -355,7 +377,7 @@ unique_ptr<TypeExpression> TypeExpression::FromLogicalType(const LogicalType &ty
 }
 
 void TypeExpression::Verify() const {
-	D_ASSERT(!qualified_name.Name().empty());
+	D_ASSERT(qualified_name.Name().IsSet());
 }
 
 } // namespace duckdb

@@ -59,7 +59,7 @@ void StandardVectorBuffer::SetVectorType(VectorType new_vector_type) {
 
 void StandardVectorBuffer::ResetCapacity(idx_t capacity_p) {
 	capacity = capacity_p;
-	validity.Reset(capacity);
+	validity.ResetForCache(capacity);
 }
 
 idx_t StandardVectorBuffer::GetAllocationSize() const {
@@ -581,6 +581,15 @@ void FlatVector::SetNull(Vector &vector, idx_t idx, bool is_null) {
 			FlatVector::SetNull(child, child_offset + i, is_null);
 		}
 	}
+}
+
+void FlatVector::PrepareForOverwrite(Vector &vector, idx_t capacity) {
+	auto &buffer = vector.GetBufferRef();
+	if (!buffer || buffer->GetBufferType() != VectorBufferType::SHARED_DATA_BUFFER) {
+		return;
+	}
+	// writing the view would copy its entries first, a new buffer discards them instead
+	vector.Initialize(VectorDataInitialization::UNINITIALIZED, capacity);
 }
 
 void FlatVector::CopyValidity(Vector &target, const Vector &source, idx_t count) {

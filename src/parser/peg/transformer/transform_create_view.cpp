@@ -31,7 +31,8 @@ unique_ptr<QueryNode> PEGTransformerFactory::ToRecursiveCTE(unique_ptr<QueryNode
 	recursive_node->union_all = owned_set_node->setop_all;
 
 	for (auto &modifier : owned_set_node->modifiers) {
-		if (modifier->type == ResultModifierType::LIMIT_MODIFIER) {
+		if (modifier->type == ResultModifierType::LIMIT_MODIFIER ||
+		    modifier->type == ResultModifierType::LIMIT_BY_MODIFIER) {
 			throw ParserException("LIMIT or OFFSET in a recursive query is not allowed");
 		}
 		if (modifier->type == ResultModifierType::ORDER_MODIFIER) {

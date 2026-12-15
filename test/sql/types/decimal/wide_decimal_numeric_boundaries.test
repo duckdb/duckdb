@@ -1,0 +1,138 @@
+# name: test/sql/types/decimal/wide_decimal_numeric_boundaries.test
+# description: Wide decimal casts preserve numeric boundaries, rounding, and NULLs
+# group: [decimal]
+
+require no_force_storage
+
+# Use typed columns to exercise vector casts and propagate NULLs.
+foreach type TINYINT SMALLINT INTEGER BIGINT UTINYINT USMALLINT UINTEGER UBIGINT HUGEINT UHUGEINT
+
+statement ok
+CREATE TABLE numeric_input AS
+SELECT v::{type} AS v FROM (VALUES (0), (1), (NULL)) t(v)
+
+query II
+SELECT v::DECIMAL(45,2)::VARCHAR, v::DECIMAL(45,2)::{type}
+FROM numeric_input ORDER BY v NULLS LAST
+----
+0.00	0
+1.00	1
+NULL	NULL
+
+statement ok
+DROP TABLE numeric_input
+
+endloop
+
+query III
+SELECT 65535::USMALLINT::DECIMAL(45,2)::VARCHAR,
+       4294967295::UINTEGER::DECIMAL(45,2)::VARCHAR,
+       18446744073709551615::UBIGINT::DECIMAL(45,2)::VARCHAR
+----
+65535.00	4294967295.00	18446744073709551615.00
+
+# Rounding occurs before the destination integer's bounds are checked.
+foreach type TINYINT SMALLINT
+
+statement ok
+CREATE TEMP TABLE numeric_input AS
+SELECT v::DECIMAL(45,2) AS v FROM (VALUES ('-1.50'), ('0.49'), ('1.50'), (NULL)) t(v)
+
+query I
+SELECT v::{type} FROM numeric_input ORDER BY v NULLS LAST
+----
+-2
+0
+2
+NULL
+
+statement ok
+DROP TABLE numeric_input
+
+endloop
+
+foreach type UTINYINT USMALLINT UINTEGER UBIGINT
+
+statement ok
+CREATE TEMP TABLE numeric_input AS
+SELECT v::DECIMAL(45,2) AS v FROM (VALUES ('-0.50'), ('-0.49'), ('0.49'), ('1.50'), (NULL)) t(v)
+
+query I
+SELECT TRY_CAST(v AS {type}) FROM numeric_input ORDER BY v NULLS LAST
+----
+NULL
+0
+0
+2
+NULL
+
+statement ok
+DROP TABLE numeric_input
+
+endloop
+
+query IIII
+SELECT TRY_CAST('127.49'::DECIMAL(45,2) AS TINYINT),
+       TRY_CAST('127.50'::DECIMAL(45,2) AS TINYINT),
+       TRY_CAST('-128.49'::DECIMAL(45,2) AS TINYINT),
+       TRY_CAST('-128.50'::DECIMAL(45,2) AS TINYINT)
+----
+127	NULL	-128	NULL
+
+query IIII
+SELECT TRY_CAST('255.49'::DECIMAL(45,2) AS UTINYINT),
+       TRY_CAST('255.50'::DECIMAL(45,2) AS UTINYINT),
+       TRY_CAST('65535.49'::DECIMAL(45,2) AS USMALLINT),
+       TRY_CAST('65535.50'::DECIMAL(45,2) AS USMALLINT)
+----
+255	NULL	65535	NULL
+
+query IIII
+SELECT TRY_CAST('32767.49'::DECIMAL(45,2) AS SMALLINT),
+       TRY_CAST('32767.50'::DECIMAL(45,2) AS SMALLINT),
+       TRY_CAST('18446744073709551615.49'::DECIMAL(45,2) AS UBIGINT),
+       TRY_CAST('18446744073709551615.50'::DECIMAL(45,2) AS UBIGINT)
+----
+32767	NULL	18446744073709551615	NULL
+
+# FLOAT inputs include exact binary fractions, non-finite values, and NULLs.
+statement ok
+CREATE TABLE float_input AS
+SELECT v::FLOAT AS v FROM (VALUES ('-1.25'), ('0'), ('1.25'), ('inf'), ('-inf'), ('nan'), (NULL)) t(v)
+
+query I rowsort
+SELECT TRY_CAST(v AS DECIMAL(45,2))::VARCHAR FROM float_input
+----
+-1.25
+0.00
+1.25
+NULL
+NULL
+NULL
+NULL
+
+statement error
+SELECT v::DECIMAL(45,2) FROM float_input
+----
+Could not cast value
+
+# BIGNUM conversions to both small and large fixed-width decimals.
+statement ok
+CREATE TABLE bignum_input AS
+SELECT v::BIGNUM AS v FROM (VALUES ('-999'), ('999'), ('1000'), (NULL)) t(v)
+
+query I
+SELECT TRY_CAST(v AS DECIMAL(4,1))::VARCHAR FROM bignum_input ORDER BY v NULLS LAST
+----
+-999.0
+999.0
+NULL
+NULL
+
+query I
+SELECT TRY_CAST(v AS DECIMAL(38,1))::VARCHAR FROM bignum_input ORDER BY v NULLS LAST
+----
+-999.0
+999.0
+1000.0
+NULL

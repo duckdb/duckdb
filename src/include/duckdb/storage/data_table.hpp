@@ -17,6 +17,8 @@
 
 namespace duckdb {
 
+enum class VerifyExistenceType : uint8_t;
+
 class BoundForeignKeyConstraint;
 class AttachedDatabase;
 class ClientContext;
@@ -46,6 +48,7 @@ class TableDataWriter;
 class TableStatistics;
 class ConflictManager;
 class TableScanState;
+struct CreateIndexInfo;
 struct TableScanAssignment;
 struct CollectionCheckpointResult;
 struct TableDeleteState;
@@ -213,9 +216,9 @@ public:
 	//! Merge a row group collection directly into this table - appending it to the end of the table without copying
 	void MergeStorage(RowGroupCollection &data, optional_ptr<StorageCommitState> commit_state);
 
-	//! Remove the row identifiers from the indexes of the table added before the bound
+	//! Remove the row identifiers from the indexes of the table added before the bound, as part of the commit
 	void RemoveFromIndexes(Context &context, Vector &row_identifiers, idx_t count, IndexRemovalType removal_type,
-	                       optional_idx checkpoint_id, VisibilityBound bound);
+	                       optional_idx checkpoint_id, VisibilityBound bound, transaction_t commit_id);
 
 	void SetAsMainTable() {
 		this->version = DataTableVersion::MAIN_TABLE;
@@ -307,6 +310,10 @@ public:
 	//! It is either empty, or initialized via its index storage information.
 	void AddIndex(const ColumnList &columns, const vector<LogicalIndex> &column_indexes, const IndexConstraintType type,
 	              IndexStorageInfo index_info, idx_t index_oid, ConstraintCheckMode check_mode);
+	//! Creates the index of a UNIQUE, PRIMARY KEY or FOREIGN KEY constraint, empty or from its index storage
+	//! information. Stored keys this engine cannot match stay in an unbound index, which writes fail to bind.
+	unique_ptr<Index> CreateConstraintIndex(const ColumnList &columns, const vector<LogicalIndex> &column_indexes,
+	                                        IndexConstraintType type, IndexStorageInfo index_info);
 	//! AddIndex moves an index to this table's index list, between commits
 	void AddIndex(unique_ptr<Index> index, idx_t index_oid);
 	//! Merges the commits made during an online build into the index, then publishes it between commits
@@ -315,6 +322,8 @@ public:
 	                                        ConstraintCheckMode check_mode);
 	//! Adds a building entry for the index, whose deltas receive later commits
 	shared_ptr<IndexEntry> AddBuildingIndex(DuckTransaction &transaction, const BoundIndex &index_template);
+	//! Adds a building entry for an index without deltas, which buffers later commits for a replay
+	shared_ptr<IndexEntry> AddBuildingIndex(DuckTransaction &transaction, const CreateIndexInfo &create_info);
 
 	//! Returns a list of the partition stats
 	vector<PartitionStatistics> GetPartitionStats(ClientContext &context);

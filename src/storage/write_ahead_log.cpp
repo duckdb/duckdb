@@ -16,6 +16,7 @@
 #include "duckdb/common/encryption_key_manager.hpp"
 #include "duckdb/common/serializer/binary_serializer.hpp"
 #include "duckdb/common/serializer/memory_stream.hpp"
+#include "duckdb/execution/index/fixed_size_buffer.hpp"
 #include "duckdb/parser/parsed_data/alter_table_info.hpp"
 #include "duckdb/storage/single_file_block_manager.hpp"
 #include "duckdb/storage/storage_manager.hpp"
@@ -389,8 +390,10 @@ void SerializeIndex(AttachedDatabase &db, WriteAheadLogSerializer &serializer, T
 	serializer.WriteProperty(102, "index_storage_info", *info);
 	serializer.WriteList(103, "index_storage", info->buffers.size(), [&](Serializer::List &list, idx_t i) {
 		auto &buffers = info->buffers[i];
-		for (auto buffer : buffers) {
-			list.WriteElement(buffer.buffer_ptr, buffer.allocation_size);
+		for (auto &buffer_info : buffers) {
+			// Pin the buffer while writing it.
+			SegmentHandle handle(*buffer_info.buffer, 0);
+			list.WriteElement(handle.GetPtr(), buffer_info.allocation_size);
 		}
 	});
 }

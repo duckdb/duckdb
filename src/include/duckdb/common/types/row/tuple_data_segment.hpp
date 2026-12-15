@@ -179,6 +179,8 @@ public:
 	unsafe_vector<unsafe_arena_ptr<TupleDataChunk>> chunks;
 	//! The chunk parts of this segment
 	unsafe_vector<unsafe_arena_ptr<TupleDataChunkPart>> chunk_parts;
+	//! Reusable metadata for a merged-away trailing part
+	unsafe_arena_ptr<TupleDataChunkPart> spare_chunk_part;
 	//! The tuple count of this segment
 	idx_t count;
 	//! The data size of this segment

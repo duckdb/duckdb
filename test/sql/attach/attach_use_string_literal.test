@@ -136,7 +136,7 @@ Parser Error: syntax error at or near "'x'"
 statement error
 USE ''
 ----
-Parser Error: Unexpected dot - empty CatalogSearchEntry
+Parser Error: Empty schema name not supported
 
 statement error
 USE 'temp'
