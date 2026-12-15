@@ -225,10 +225,11 @@ optional_ptr<CatalogEntry> DuckSchemaEntry::CreateFunction(CatalogTransaction tr
 			return nullptr;
 		}
 	}
-	auto function = CreateFunctionEntry(catalog, *this, info);
 	if (info.type == CatalogType::MACRO_ENTRY || info.type == CatalogType::TABLE_MACRO_ENTRY) {
+		// before the entry is created, which moves the macro definitions out of the info
 		CheckStoredQueryIsSupported(catalog, info);
 	}
+	auto function = CreateFunctionEntry(catalog, *this, info);
 	return AddEntry(transaction, std::move(function), info.on_conflict);
 }
 
