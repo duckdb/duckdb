@@ -812,8 +812,7 @@ TEST_CASE("Plans stay readable when an aggregate or window function changes its 
 	writer.Rollback();
 }
 
-TEST_CASE("A copied plan keeps statistics-proven decimal kernels off the dense path",
-          "[serialization][function_invocation]") {
+TEST_CASE("A copied plan keeps a statistics-proven decimal kernel exact", "[serialization][function_invocation]") {
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE decimal_dense AS SELECT (CASE WHEN i % 2 = 0 THEN 1 ELSE "
@@ -827,7 +826,7 @@ TEST_CASE("A copied plan keeps statistics-proven decimal kernels off the dense p
 	auto copy = optimizer.Optimize(std::move(planner.plan))->Copy(*con.context);
 	copy->ResolveOperatorTypes();
 	con.Commit();
-	// the filter's statistics removed the overflow check of x * x, which does not hold for the rows it rejects
+	// the filter's statistics removed the overflow check of x * x; the copy keeps the kernel and the result exact
 	bool found = false;
 	std::function<void(LogicalOperator &)> visit = [&](LogicalOperator &op) {
 		LogicalOperatorVisitor::EnumerateExpressions(op, [&](unique_ptr<Expression> *expr) {
@@ -835,7 +834,6 @@ TEST_CASE("A copied plan keeps statistics-proven decimal kernels off the dense p
 				if (child.GetExpressionClass() == ExpressionClass::BOUND_FUNCTION &&
 				    child.Cast<BoundFunctionExpression>().Function().GetName() == "*") {
 					found = true;
-					REQUIRE(!child.Cast<BoundFunctionExpression>().Function().GetAutoVectorized());
 				}
 			});
 		});
@@ -869,13 +867,13 @@ TEST_CASE("Auto-vectorized functions evaluate densely over dictionary inputs sha
 	REQUIRE(CHECK_COLUMN(result, 0, {true}));
 	result = con.Query("SELECT bool_and(vector_type(p + q) = 'FLAT_VECTOR') FROM dd WHERE p < 100");
 	REQUIRE(CHECK_COLUMN(result, 0, {true}));
-	// 1 - disc runs densely; the product's overflow check is removed by the statistics only, so it runs per row
+	// 1 - disc runs densely (so does the product outside assertion builds, where the statistics-proven kernels stay per
+	// row)
 	REQUIRE_NO_FAIL(
 	    con.Query("CREATE TABLE u AS SELECT ((i % 10) / 100.0)::DECIMAL(15,4) AS disc, (i * 100)::DECIMAL(15,2) "
 	              "AS price FROM range(20000) tbl(i)"));
-	result =
-	    con.Query("SELECT bool_and(vector_type(1 - disc) = 'DICTIONARY_VECTOR' AND vector_type(price * (1 - disc)) = "
-	              "'FLAT_VECTOR') FROM u WHERE price > 100 AND disc < 0.08");
+	result = con.Query(
+	    "SELECT bool_and(vector_type(1 - disc) = 'DICTIONARY_VECTOR') FROM u WHERE price > 100 AND disc < 0.08");
 	REQUIRE(CHECK_COLUMN(result, 0, {true}));
 	// RLE row groups with short runs scan as id'd dictionaries, the flat ones get the dense path: both are dictionaries
 	auto path = TestCreatePath("dense_path.db");

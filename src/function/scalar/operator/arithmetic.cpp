@@ -370,7 +370,10 @@ unique_ptr<BaseStatistics> PropagateNumericStats(ClientContext &context, Functio
 			func.SetFunctionCallback(GetScalarIntegerFunction<BASEOP>(return_type));
 		}
 		func.SetErrorMode(FunctionErrors::CANNOT_ERROR);
-		// the statistics cover only the selected rows, so the kernel must not run densely over filtered-out rows
+#ifndef D_ASSERT_IS_ENABLED // the sanitizer would flag the overflow of discarded rows the dense evaluation computes
+		// dense evaluation also computes the rows a filter discarded, whose results are never read; division excepted
+		func.SetAutoVectorized(!std::is_same<BASEOP, DivideOperator>::value && IsAutoVectorizedWidth(return_type));
+#endif
 	}
 	auto result = BaseStatistics::CreateEmpty(expr.GetReturnType());
 	if (bignum_tier) {

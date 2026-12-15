@@ -42,8 +42,8 @@ SELECT count(*), sum(p + q) FROM dd WHERE p < 100
 ----
 2000	397000.00
 
-# 1 - disc runs densely; the product's overflow check is removed by the statistics only, and price - disc casts its
-# operands to one scale first, so both run per row over the dense result
+# 1 - disc runs densely, and so does the product (its overflow check removed by the statistics) outside assertion
+# builds; price - disc casts its operands to one scale first, so it runs per row over the dense result
 statement ok
 CREATE TABLE u AS SELECT ((i % 10) / 100.0)::DECIMAL(15,4) AS disc, (i * 100)::DECIMAL(15,2) AS price FROM range(20000) tbl(i);
 
@@ -68,8 +68,8 @@ SELECT sum(k + 1), sum(k * 2), sum(k - i) FROM mixed WHERE i % 8 <> 0;
 ----
 54317760.00	108205440.00	-26370012480.00
 
-# statistics narrowed by the filter prove x + y cannot overflow for the selected rows only: the dense path would
-# evaluate the filtered-out rows (x = 2147483647) and overflow, so a statistics-proven kernel runs per row
+# statistics narrowed by the filter prove x + y cannot overflow for the selected rows; the dense evaluation also
+# computes the filtered-out rows (x = 2147483647), whose results are never read (assertion builds stay per row)
 statement ok
 CREATE TABLE dense_overflow AS SELECT (CASE WHEN i % 2 = 0 THEN 1 ELSE 2147483647 END)::INTEGER AS x, (i % 3)::INTEGER AS y FROM range(8192) r(i);
 
