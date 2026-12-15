@@ -8,6 +8,7 @@
 #include "duckdb/parser/constraints/unique_constraint.hpp"
 #include "duckdb/planner/expression/bound_parameter_expression.hpp"
 #include "duckdb/planner/binder.hpp"
+#include "duckdb/planner/legacy_named_lambda.hpp"
 
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/limits.hpp"
@@ -37,15 +38,14 @@ struct ColumnConstraintInfo {
 	bool unique = false;
 };
 
-static Value DefaultValue(const ColumnDefinition &def) {
+static Value DefaultValue(ClientContext &context, TableCatalogEntry &table, const ColumnDefinition &def) {
 	if (def.Generated()) {
-		return Value(def.GeneratedExpression().ToString());
+		return Value(LegacyNamedLambda::ExpressionToSQL(context, table, def.GeneratedExpression()));
 	}
 	if (!def.HasDefaultValue()) {
 		return Value();
 	}
-	auto &value = def.DefaultValue();
-	return Value(value.ToString());
+	return Value(LegacyNamedLambda::ExpressionToSQL(context, table, def.DefaultValue()));
 }
 
 struct PragmaTableInfoHelper {
@@ -70,7 +70,7 @@ struct PragmaTableInfoHelper {
 	}
 
 	static void GetTableColumns(const ColumnDefinition &column, ColumnConstraintInfo constraint_info,
-	                            DataChunk &output) {
+	                            const Value &default_value, DataChunk &output) {
 		// "cid", INTEGER
 		output.data[0].Append(Value::INTEGER((int32_t)column.Oid()));
 		// "name", VARCHAR
@@ -80,7 +80,7 @@ struct PragmaTableInfoHelper {
 		// "notnull", BOOLEAN
 		output.data[3].Append(Value::BOOLEAN(constraint_info.not_null));
 		// "dflt_value", VARCHAR
-		output.data[4].Append(DefaultValue(column));
+		output.data[4].Append(default_value);
 		// "pk", BOOLEAN
 		output.data[5].Append(Value::BOOLEAN(constraint_info.pk));
 	}
@@ -123,7 +123,7 @@ struct PragmaShowHelper {
 	}
 
 	static void GetTableColumns(const ColumnDefinition &column, ColumnConstraintInfo constraint_info,
-	                            DataChunk &output) {
+	                            const Value &default_value, DataChunk &output) {
 		// "column_name", VARCHAR
 		output.data[0].Append(Value(column.Name()));
 		// "column_type", VARCHAR
@@ -137,7 +137,7 @@ struct PragmaShowHelper {
 		}
 		output.data[3].Append(key);
 		// "default", VARCHAR
-		output.data[4].Append(DefaultValue(column));
+		output.data[4].Append(default_value);
 		// "extra", VARCHAR
 		output.data[5].Append(Value());
 	}
@@ -223,13 +223,14 @@ static ColumnConstraintInfo CheckConstraints(TableCatalogEntry &table, const Col
 	return result;
 }
 
-void PragmaTableInfo::GetColumnInfo(TableCatalogEntry &table, const ColumnDefinition &column, DataChunk &output) {
+void PragmaTableInfo::GetColumnInfo(ClientContext &context, TableCatalogEntry &table, const ColumnDefinition &column,
+                                    DataChunk &output) {
 	auto constraint_info = CheckConstraints(table, column);
-	PragmaShowHelper::GetTableColumns(column, constraint_info, output);
+	PragmaShowHelper::GetTableColumns(column, constraint_info, DefaultValue(context, table, column), output);
 }
 
-static void PragmaTableInfoTable(PragmaTableOperatorData &data, TableCatalogEntry &table, DataChunk &output,
-                                 bool is_table_info) {
+static void PragmaTableInfoTable(ClientContext &context, PragmaTableOperatorData &data, TableCatalogEntry &table,
+                                 DataChunk &output, bool is_table_info) {
 	if (data.offset >= table.GetColumns().LogicalColumnCount()) {
 		// finished returning values
 		return;
@@ -242,11 +243,12 @@ static void PragmaTableInfoTable(PragmaTableOperatorData &data, TableCatalogEntr
 		auto &column = table.GetColumn(LogicalIndex(i));
 		D_ASSERT(column.Oid() < (idx_t)NumericLimits<int32_t>::Maximum());
 		auto constraint_info = CheckConstraints(table, column);
+		auto default_value = DefaultValue(context, table, column);
 
 		if (is_table_info) {
-			PragmaTableInfoHelper::GetTableColumns(column, constraint_info, output);
+			PragmaTableInfoHelper::GetTableColumns(column, constraint_info, default_value, output);
 		} else {
-			PragmaShowHelper::GetTableColumns(column, constraint_info, output);
+			PragmaShowHelper::GetTableColumns(column, constraint_info, default_value, output);
 		}
 	}
 	data.offset = next;
@@ -285,7 +287,8 @@ static void PragmaTableInfoFunction(ClientContext &context, TableFunctionInput &
 	auto &state = data_p.global_state->Cast<PragmaTableOperatorData>();
 	switch (bind_data.entry.type) {
 	case CatalogType::TABLE_ENTRY:
-		PragmaTableInfoTable(state, bind_data.entry.Cast<TableCatalogEntry>(), output, bind_data.is_table_info);
+		PragmaTableInfoTable(context, state, bind_data.entry.Cast<TableCatalogEntry>(), output,
+		                     bind_data.is_table_info);
 		break;
 	case CatalogType::VIEW_ENTRY:
 		PragmaTableInfoView(context, state, bind_data.entry.Cast<ViewCatalogEntry>(), output, bind_data.is_table_info);

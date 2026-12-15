@@ -32,6 +32,20 @@ INSERT INTO legacy.defaults_table(i) VALUES (1) RETURNING r;
 [1]
 
 statement ok
+SET VARIABLE dflt = (SELECT dflt_value FROM pragma_table_info('legacy.defaults_table') WHERE name = 'r');
+
+query T
+SELECT r FROM query('SELECT ' || getvariable('dflt') || ' AS r');
+----
+[1]
+
+query II
+SELECT (SELECT "default" FROM (DESCRIBE legacy.defaults_table) WHERE column_name = 'r') = getvariable('dflt'),
+       (SELECT "default" FROM (DESCRIBE SELECT r FROM legacy.defaults_table)) = getvariable('dflt');
+----
+true	true
+
+statement ok
 INSERT INTO legacy.indexed VALUES (3);
 
 statement ok

@@ -140,28 +140,61 @@ TEST_CASE("Lambda binding follows registered scalar function signatures", "[api]
 		REQUIRE(correlated->RowCount() == 2);
 		REQUIRE(CHECK_COLUMN(correlated, 0, {"[a]", "[a]"}));
 
-		for (const auto &args : {"[4], t.x -> 'a'", "1, x -> 'a'", "1 + 1, x -> 'a'"}) {
-			INFO(args);
-			auto json = con.Query(StringUtil::Format("SELECT (SELECT max(json_or_lambda(%s))) "
-			                                         "FROM (VALUES ('{\"a\":9}'::JSON), ('{\"a\":8}'::JSON)) t(x)",
-			                                         args));
-			REQUIRE_NO_FAIL(*json);
-			REQUIRE(json->RowCount() == 1);
-			REQUIRE(CHECK_COLUMN(json, 0, {1}));
+		for (const auto &syntax : {"DEFAULT", "ENABLE_SINGLE_ARROW"}) {
+			INFO(syntax);
+			REQUIRE_NO_FAIL(con.Query(StringUtil::Format("SET lambda_syntax = '%s'", syntax)));
+			vector<string> cases {"[4], t.x -> 'a'", "1, x -> 'a'", "1 + 1, x -> 'a'", "CAST(1 AS INTEGER), x -> 'a'",
+			                      "abs(1), x -> 'a'"};
+			if (string(syntax) == "DEFAULT") {
+				cases.emplace_back("CASE WHEN true THEN 1 END, x -> 'a'");
+			}
+			for (const auto &args : cases) {
+				INFO(args);
+				auto json = con.Query(StringUtil::Format("SELECT (SELECT max(json_or_lambda(%s))) "
+				                                         "FROM (VALUES ('{\"a\":9}'::JSON), ('{\"a\":8}'::JSON)) t(x)",
+				                                         args));
+				REQUIRE_NO_FAIL(*json);
+				CHECK(json->RowCount() == 1);
+				CHECK(CHECK_COLUMN(json, 0, {1}));
+			}
 		}
 
 		auto path = TestCreatePath("mixed_lambda.db");
 		TestDeleteFile(path);
 		REQUIRE_NO_FAIL(con.Query("ATTACH '" + path + "' AS saved (STORAGE_VERSION 'v1.5.0')"));
-		REQUIRE_NO_FAIL(con.Query("CREATE VIEW saved.v AS SELECT json_or_lambda([4], x -> 'a') AS r "
-		                          "FROM (VALUES ('{\"a\":9}'::JSON)) t(x)"));
+		REQUIRE_NO_FAIL(con.Query("CREATE VIEW saved.v AS SELECT json_or_lambda([i], x -> 'a') AS r "
+		                          "FROM (VALUES (4, '{\"a\":9}'::JSON)) t(i, x)"));
+		REQUIRE_NO_FAIL(
+		    con.Query("CREATE VIEW saved.json_view AS SELECT json_or_lambda(CAST(1 AS INTEGER), x -> 'a') AS r "
+		              "FROM (VALUES ('{\"a\":9}'::JSON)) t(x)"));
+		REQUIRE_NO_FAIL(
+		    con.Query("CREATE TABLE saved.checked (i INTEGER, x JSON CHECK (json_or_lambda(i, x -> 'a') = 1))"));
 		REQUIRE_NO_FAIL(con.Query("DETACH saved"));
 		REQUIRE_NO_FAIL(con.Query("ATTACH '" + path + "' AS saved"));
 		auto reopened = con.Query("SELECT r::VARCHAR FROM saved.v");
 		REQUIRE_NO_FAIL(*reopened);
 		REQUIRE(CHECK_COLUMN(reopened, 0, {"[a]"}));
+		auto rendered = con.Query("SELECT contains(sql, '->')::INT FROM duckdb_views() WHERE database_name = 'saved' "
+		                          "AND view_name = 'json_view'");
+		REQUIRE_NO_FAIL(*rendered);
+		CHECK(CHECK_COLUMN(rendered, 0, {1}));
+		auto export_path = TestCreatePath("mixed_lambda_export");
+		REQUIRE_NO_FAIL(con.Query("USE saved"));
+		REQUIRE_NO_FAIL(con.Query("EXPORT DATABASE '" + export_path + "'"));
+		REQUIRE_NO_FAIL(con.Query("USE memory"));
 		REQUIRE_NO_FAIL(con.Query("DETACH saved"));
 		TestDeleteFile(path);
+		REQUIRE_NO_FAIL(con.Query("RESET lambda_syntax"));
+		REQUIRE_NO_FAIL(con.Query("IMPORT DATABASE '" + export_path + "'"));
+		auto restored = con.Query("SELECT r FROM json_view");
+		REQUIRE_NO_FAIL(*restored);
+		REQUIRE(CHECK_COLUMN(restored, 0, {1}));
+		REQUIRE_NO_FAIL(con.Query("INSERT INTO checked VALUES (1, '{\"a\":9}')"));
+		auto imported_lambda = con.Query("SELECT r::VARCHAR FROM v");
+		REQUIRE_NO_FAIL(*imported_lambda);
+		REQUIRE(CHECK_COLUMN(imported_lambda, 0, {"[a]"}));
+		TestDeleteDirectory(export_path);
+		REQUIRE_NO_FAIL(con.Query("SET lambda_syntax = 'ENABLE_SINGLE_ARROW'"));
 
 		for (const auto &sql : {"SELECT json_or_lambda(1, j -> 'x') FROM (VALUES ('{\"x\":1}'::JSON)) t(j)",
 		                        "SELECT 1 FROM (VALUES ('{\"x\":1}'::JSON)) t(j) WHERE json_or_lambda(1, j -> 'x') = 1",

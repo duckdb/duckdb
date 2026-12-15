@@ -1,4 +1,5 @@
 #include "duckdb/catalog/catalog.hpp"
+#include "duckdb/catalog/default/default_types.hpp"
 #include "duckdb/logging/log_manager.hpp"
 #include "duckdb/catalog/catalog_entry/aggregate_function_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp"
@@ -7,6 +8,7 @@
 #include "duckdb/common/assert.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/function/function_binder.hpp"
+#include "duckdb/parser/expression/cast_expression.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
@@ -508,12 +510,32 @@ optional<LogicalType> ArrowArgumentType(const ParsedExpression &expr, optional_p
 		BoundConstantExpression constant(expr.Cast<ConstantExpression>().GetLiteral().ToValue());
 		return ExpressionBinder::GetExpressionReturnType(constant);
 	}
+	if (expr.GetExpressionClass() == ExpressionClass::CAST) {
+		auto &target = expr.Cast<CastExpression>().TargetType();
+		if (target.GetSchema().empty() && target.GetChildren().empty()) {
+			LogicalType type(DefaultTypeGenerator::GetDefaultType(target.GetTypeName()));
+			if (type.IsComplete()) {
+				return type;
+			}
+		}
+		return nullopt;
+	}
 	if (!qualifier || expr.GetExpressionClass() != ExpressionClass::FUNCTION) {
 		return nullopt;
 	}
 	auto &function = expr.Cast<FunctionExpression>();
-	if (!function.IsOperator() || ExpressionBinder::IsUnnestFunction(function.FunctionName())) {
+	if (ExpressionBinder::IsUnnestFunction(function.FunctionName())) {
 		return nullopt;
+	}
+	auto resolved = qualifier->ResolveFunction(function, ColumnBindType::DO_NOT_EXPAND_GENERATED_COLUMNS,
+	                                           OnAmbiguousQualifier::RETURN_UNRESOLVED);
+	if (!resolved.entry || resolved.receiver || resolved.entry->type != CatalogType::SCALAR_FUNCTION_ENTRY) {
+		return nullopt;
+	}
+	// A list constructor has a known container type even when its elements reference unbound columns.
+	if (resolved.entry->internal && resolved.entry->name == "list_value" &&
+	    resolved.entry->ParentCatalog().IsSystemCatalog()) {
+		return LogicalType::LIST(LogicalType::ANY);
 	}
 	vector<FunctionCallArgument> arguments;
 	for (auto &arg : function.GetArguments()) {
@@ -522,11 +544,6 @@ optional<LogicalType> ArrowArgumentType(const ParsedExpression &expr, optional_p
 			return nullopt;
 		}
 		arguments.emplace_back(*type, arg.GetName());
-	}
-	auto resolved = qualifier->ResolveFunction(function, ColumnBindType::DO_NOT_EXPAND_GENERATED_COLUMNS,
-	                                           OnAmbiguousQualifier::RETURN_UNRESOLVED);
-	if (!resolved.entry || resolved.receiver || resolved.entry->type != CatalogType::SCALAR_FUNCTION_ENTRY) {
-		return nullopt;
 	}
 	auto &overloads = resolved.entry->Cast<ScalarFunctionCatalogEntry>().functions;
 	auto result = FunctionBinder::SelectFunction(nullptr, overloads, FunctionCallArguments(std::move(arguments)));
@@ -543,7 +560,8 @@ optional<LogicalType> ArrowArgumentType(const ParsedExpression &expr, optional_p
 }
 
 bool CanBindArrow(const ScalarFunctionSet &functions, const FunctionExpression &function,
-                  const LambdaCallBinding &binding, optional_ptr<ColumnQualifier> qualifier) {
+                  const LambdaCallBinding &binding, optional_ptr<ColumnQualifier> qualifier,
+                  optional<LambdaSyntax> syntax) {
 	auto &args = function.GetArguments();
 	auto &arrow = args[binding.call_index].GetExpression();
 	if (arrow.GetExpressionClass() != ExpressionClass::LAMBDA ||
@@ -557,7 +575,10 @@ bool CanBindArrow(const ScalarFunctionSet &functions, const FunctionExpression &
 		if (&expr != &arrow) {
 			auto argument_type = ArrowArgumentType(expr, qualifier);
 			if (!argument_type) {
-				return true;
+				// Only scope discovery may assume a lambda, and only if the syntax permits one.
+				return syntax &&
+				       (*syntax == LambdaSyntax::ENABLE_SINGLE_ARROW ||
+				        arrow.Cast<LambdaExpression>().GetLambdaSyntaxType() == LambdaSyntaxType::SINGLE_ARROW_STORAGE);
 			}
 			type = std::move(*argument_type);
 		}
@@ -835,16 +856,17 @@ bool LegacyNamedLambda::PreservesBinding(const ScalarFunctionSet &functions, con
 optional_idx ExpressionBinder::GetLambdaArgumentIndex(const ScalarFunctionSet &functions,
                                                       const FunctionExpression &function) {
 	bool use_argument_names;
-	return GetLambdaArgumentIndex(functions, function, use_argument_names);
+	return GetLambdaArgumentIndex(functions, function, use_argument_names, nullptr, LambdaSyntax::ENABLE_SINGLE_ARROW);
 }
 
 optional_idx ExpressionBinder::GetLambdaArgumentIndex(const ScalarFunctionSet &functions,
                                                       const FunctionExpression &function, bool &use_argument_names,
-                                                      optional_ptr<ColumnQualifier> qualifier) {
+                                                      optional_ptr<ColumnQualifier> qualifier,
+                                                      optional<LambdaSyntax> syntax) {
 	ErrorData error;
 	bool ordinary_shape_match = false;
 	auto binding = ResolveLambdaCall(functions, function, error, ordinary_shape_match);
-	if (!binding || (ordinary_shape_match && !CanBindArrow(functions, function, *binding, qualifier))) {
+	if (!binding || (ordinary_shape_match && !CanBindArrow(functions, function, *binding, qualifier, syntax))) {
 		return optional_idx();
 	}
 	use_argument_names = binding->use_argument_names;

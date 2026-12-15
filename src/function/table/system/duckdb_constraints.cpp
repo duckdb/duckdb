@@ -14,6 +14,7 @@
 #include "duckdb/parser/constraints/unique_constraint.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/constraints/bound_check_constraint.hpp"
+#include "duckdb/planner/legacy_named_lambda.hpp"
 
 namespace duckdb {
 
@@ -300,12 +301,15 @@ void DuckDBConstraintsFunction(ClientContext &context, TableFunctionInput &data_
 			}
 			constraint_index.Append(Value::BIGINT(NumericCast<int64_t>(data.unique_constraint_offset++)));
 			constraint_type_vec.Append(Value(constraint_type));
-			constraint_text.Append(Value(constraint->ToString()));
 
 			Value expression_text;
 			if (constraint->type == ConstraintType::CHECK) {
 				auto &check = constraint->Cast<CheckConstraint>();
-				expression_text = Value(check.expression->ToString());
+				auto sql = LegacyNamedLambda::ExpressionToSQL(context, table, *check.expression);
+				constraint_text.Append(Value("CHECK(" + sql + ")"));
+				expression_text = Value(std::move(sql));
+			} else {
+				constraint_text.Append(Value(constraint->ToString()));
 			}
 			expression.Append(expression_text);
 

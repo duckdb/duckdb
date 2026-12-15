@@ -2,6 +2,7 @@
 
 #include "duckdb/catalog/catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp"
+#include "duckdb/main/settings.hpp"
 #include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
@@ -382,7 +383,9 @@ LambdaArgumentScope ColumnQualifier::GetLambdaArgumentScope(const FunctionExpres
 	if (entry && entry->type == CatalogType::SCALAR_FUNCTION_ENTRY && function.IsLambdaFunction()) {
 		auto &scalar = entry->Cast<ScalarFunctionCatalogEntry>();
 		bool use_argument_names;
-		return {ExpressionBinder::GetLambdaArgumentIndex(scalar.functions, function, use_argument_names, this), false};
+		auto syntax = Settings::Get<LambdaSyntaxSetting>(binder.context);
+		return {ExpressionBinder::GetLambdaArgumentIndex(scalar.functions, function, use_argument_names, this, syntax),
+		        false};
 	}
 	// Preserve the treatment of arrows forwarded through unexpanded macros.
 	return {optional_idx(), !entry || entry->type == CatalogType::MACRO_ENTRY};

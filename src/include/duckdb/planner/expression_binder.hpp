@@ -23,6 +23,7 @@
 #include "duckdb/function/scalar_function.hpp"
 #include "duckdb/planner/column_binding.hpp"
 #include "duckdb/common/enums/collation_type.hpp"
+#include "duckdb/common/enums/lambda_syntax.hpp"
 
 namespace duckdb {
 
@@ -261,10 +262,10 @@ public:
 
 	//! The argument supplying the signature's lambda parameter, in call order.
 	static optional_idx GetLambdaArgumentIndex(const ScalarFunctionSet &functions, const FunctionExpression &function);
-	//! The same position, together with whether the binding uses argument names.
+	//! When rendering SQL (no syntax setting), do not promote an ambiguous arrow without type evidence.
 	static optional_idx GetLambdaArgumentIndex(const ScalarFunctionSet &functions, const FunctionExpression &function,
-	                                           bool &use_argument_names,
-	                                           optional_ptr<ColumnQualifier> qualifier = nullptr);
+	                                           bool &use_argument_names, optional_ptr<ColumnQualifier> qualifier,
+	                                           optional<LambdaSyntax> syntax);
 
 	//! Continues the expression depth of the binder this one binds a nested expression for
 	void ContinueStackDepth(const ExpressionBinder &parent);

@@ -18,6 +18,9 @@ statement ok
 CREATE MACRO v15.m(l) AS list_transform(l, (x, i) -> x + i)
 
 statement ok
+CREATE TABLE v15.checked(i INTEGER CHECK (list_transform(list := [i], "lambda" := i -> 7)[1] = 7))
+
+statement ok
 CREATE TABLE v15.t(j INTEGER)
 
 statement ok
@@ -107,6 +110,13 @@ Deprecated lambda arrow (->) detected
 # the new syntax only binds stored arrows, without a warning
 statement ok
 SET lambda_syntax = 'DISABLE_SINGLE_ARROW'
+
+# Both representations of the stored CHECK must replay with single arrows disabled.
+query II
+SELECT contains(expression, 'lambda i:') AND NOT contains(expression, ':='), constraint_text = 'CHECK(' || expression || ')'
+FROM duckdb_constraints() WHERE database_name = 'v15' AND table_name = 'checked'
+----
+true	true
 
 statement ok
 CALL truncate_duckdb_logs()

@@ -380,7 +380,8 @@ private:
 		auto &call = qualified ? qualified->Cast<FunctionExpression>() : function;
 		auto &functions = resolved.entry->Cast<ScalarFunctionCatalogEntry>().functions;
 		bool use_argument_names = true;
-		auto index = ExpressionBinder::GetLambdaArgumentIndex(functions, call, use_argument_names, qualifier.get());
+		auto index =
+		    ExpressionBinder::GetLambdaArgumentIndex(functions, call, use_argument_names, qualifier.get(), nullopt);
 		optional_idx forwarded_index;
 		if (can_forward) {
 			auto &call_args = call.GetArguments();
