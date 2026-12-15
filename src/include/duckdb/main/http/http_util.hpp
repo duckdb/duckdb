@@ -254,7 +254,9 @@ enum class HTTPErrorPolicy : uint8_t {
 };
 
 struct BaseRequest {
-	BaseRequest(RequestType type, const string &url, const HTTPHeaders &headers, HTTPParams &params);
+	BaseRequest(RequestType type, const string &url, const HTTPHeaders &headers, HTTPParams &params,
+	            std::function<bool(const HTTPResponse &response)> response_handler = nullptr,
+	            std::function<bool(const_data_ptr_t data, idx_t data_length)> content_handler = nullptr);
 	// Out-of-line so the symbol is emitted/exported for loadable (WASM side-module) extensions.
 	// Non-virtual on purpose: these types carry no vtable and are only destroyed as their concrete
 	// stack type, so keeping the dtor non-virtual preserves object layout / ABI.
@@ -270,6 +272,10 @@ struct BaseRequest {
 	HTTPErrorPolicy error_policy = HTTPErrorPolicy::THROW_ALL_ERRORS;
 	//! Borrowed operation-local budget; it must outlive all participating requests.
 	optional_ptr<HTTPRetryBudget> retry_budget;
+	//! Optional response callback. The response is borrowed until the callback returns.
+	std::function<bool(const HTTPResponse &response)> response_handler;
+	//! Optional body callback. The bytes are borrowed until the callback returns.
+	std::function<bool(const_data_ptr_t data, idx_t data_length)> content_handler;
 
 	//! Requests will optionally contain their timings
 	bool have_request_timing = false;
@@ -306,16 +312,13 @@ struct BaseRequest {
 
 struct GetRequestInfo : public BaseRequest {
 	GetRequestInfo(const string &url, const HTTPHeaders &headers, HTTPParams &params,
-	               std::function<bool(const HTTPResponse &response)> response_handler_p,
-	               std::function<bool(const_data_ptr_t data, idx_t data_length)> content_handler_p)
-	    : BaseRequest(RequestType::GET_REQUEST, url, headers, params), content_handler(std::move(content_handler_p)),
-	      response_handler(std::move(response_handler_p)) {
+	               std::function<bool(const HTTPResponse &response)> response_handler_p = nullptr,
+	               std::function<bool(const_data_ptr_t data, idx_t data_length)> content_handler_p = nullptr)
+	    : BaseRequest(RequestType::GET_REQUEST, url, headers, params, std::move(response_handler_p),
+	                  std::move(content_handler_p)) {
 	}
 
 	DUCKDB_API ~GetRequestInfo();
-
-	std::function<bool(const_data_ptr_t data, idx_t data_length)> content_handler;
-	std::function<bool(const HTTPResponse &response)> response_handler;
 };
 
 struct PutRequestInfo : public BaseRequest {

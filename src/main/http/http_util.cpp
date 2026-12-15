@@ -254,8 +254,11 @@ unique_ptr<HTTPResponse> HTTPUtil::ExecuteRequest(BaseRequest &request, unique_p
 	return ExecuteRequestWithRetry(send_attempt, request, prepare_retry);
 }
 
-BaseRequest::BaseRequest(RequestType type, const string &url, const HTTPHeaders &headers, HTTPParams &params)
-    : type(type), url(url), headers(MergeHeaders(headers, params)), params(params) {
+BaseRequest::BaseRequest(RequestType type, const string &url, const HTTPHeaders &headers, HTTPParams &params,
+                         std::function<bool(const HTTPResponse &response)> response_handler,
+                         std::function<bool(const_data_ptr_t data, idx_t data_length)> content_handler)
+    : type(type), url(url), headers(MergeHeaders(headers, params)), params(params),
+      response_handler(std::move(response_handler)), content_handler(std::move(content_handler)) {
 	HTTPUtil::DecomposeURL(url, path, proto_host_port);
 }
 
