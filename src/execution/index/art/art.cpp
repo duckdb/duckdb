@@ -307,9 +307,8 @@ static ColumnPredicateKind ExtractColumnPredicate(const vector<IndexScanKey> &sc
 		const auto strategy = static_cast<ARTStrategy>(scan_key.strategy_id);
 		const auto &value = scan_key.arguments[0];
 		if (value.IsNull()) {
-			if (!scan_key.optional && strategy != ARTStrategy::IN_LIST && strategy != ARTStrategy::EQUAL &&
-			    strategy != ARTStrategy::NOT_EQUAL) {
-				// A NULL bound matches no rows.
+			if (!scan_key.optional) {
+				// A NULL constant matches no rows.
 				return ColumnPredicateKind::EMPTY;
 			}
 			continue;
