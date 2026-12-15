@@ -65,7 +65,7 @@ TEST_DIR/fsync_single.parquet
 statement ok
 CALL truncate_duckdb_logs()
 
-# compressed files are synced through their compression
+# compressed files are synced once their last frame is written
 statement ok
 COPY (SELECT 42 AS i) TO '{TEST_DIR}/fsync_single.csv.gz' (FSYNC)
 
@@ -84,6 +84,13 @@ TEST_DIR
 TEST_DIR/fsync_single.blob.gz
 TEST_DIR/fsync_single.csv.gz
 TEST_DIR/fsync_single.csv.zst
+
+# no frame is written after the sync of its file
+query I
+SELECT count(*) FROM fsync_log AS written JOIN fsync_log AS synced USING (path)
+WHERE written.op = 'WRITE' AND synced.op = 'SYNC' AND written.timestamp > synced.timestamp
+----
+0
 
 query II
 SELECT (SELECT i FROM '{TEST_DIR}/fsync_single.csv.gz'), (SELECT i FROM '{TEST_DIR}/fsync_single.csv.zst')

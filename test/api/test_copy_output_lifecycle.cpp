@@ -1220,16 +1220,21 @@ TEST_CASE("A compressed file takes writes after a sync", "[api][copy]") {
 	flags.SetCompression(compression);
 	auto handle = fs.OpenFile(output, flags);
 
-	// a sync completes the compressed member, so the write after it starts a new one
+	// a sync writes what was written so far as a complete frame, so the write after it starts a new one
 	string first = "1\n";
 	string second = "2\n";
 	string third = "3\n";
 	handle->Write(&first[0], first.size());
 	handle->Sync();
+	auto synced_size = handle->GetFileSize();
+	REQUIRE(synced_size > 0);
 	handle->Write(&second[0], second.size());
 	handle->Sync();
-	// a sync without a write since the last one has no member to complete
+	REQUIRE(handle->GetFileSize() > synced_size);
+	synced_size = handle->GetFileSize();
+	// a sync without a write since the last one has no frame to complete
 	handle->Sync();
+	REQUIRE(handle->GetFileSize() == synced_size);
 	handle->Write(&third[0], third.size());
 	handle->Close();
 
@@ -1284,6 +1289,10 @@ TEST_CASE("COPY with FSYNC reports a failed sync as an IO error", "[api][copy]")
 	SECTION("Blob") {
 		copy_to("failed.blob", "(SELECT 'abc'::BLOB AS b)", "FORMAT blob, FSYNC");
 		failing_suffix = "failed.blob";
+	}
+	SECTION("Compressed blob") {
+		copy_to("failed.blob.gz", "(SELECT 'abc'::BLOB AS b)", "FORMAT blob, FSYNC");
+		failing_suffix = "failed.blob.gz";
 	}
 	SECTION("Partition files") {
 		copy_to("failed_partitions", "(SELECT i % 2 AS p, i FROM tbl)", "FORMAT parquet, PARTITION_BY p, FSYNC");

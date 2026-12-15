@@ -300,7 +300,7 @@ void CompressedFileWriter::WriteCompressedFrames(idx_t max_pending_frames) {
 	}
 }
 
-void CompressedFileWriter::Finish() {
+void CompressedFileWriter::Flush() {
 	if (finished) {
 		return;
 	}
@@ -311,6 +311,10 @@ void CompressedFileWriter::Finish() {
 	if (executor) {
 		executor->WorkOnTasks();
 	}
+}
+
+void CompressedFileWriter::Finish() {
+	Flush();
 	finished = true;
 }
 

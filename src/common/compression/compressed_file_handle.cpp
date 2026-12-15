@@ -168,6 +168,16 @@ void CompressedStreamFileHandle::Close() {
 	child->Close();
 }
 
+void CompressedStreamFileHandle::SyncData() {
+	if (!child_handle) {
+		throw InternalException("CompressedStreamFileHandle::SyncData: the file is not open");
+	}
+	if (writer) {
+		writer->Flush();
+	}
+	child_handle->Sync();
+}
+
 void CompressedStreamFileHandle::AbortCompressedWrite() {
 	writer.reset();
 	auto child = std::move(child_handle);
@@ -252,6 +262,10 @@ bool CompressedStreamFileSystem::CanSeek() {
 
 void CompressedStreamFileSystem::AbortFileWrite(FileHandle &handle) {
 	handle.Cast<CompressedStreamFileHandle>().AbortCompressedWrite();
+}
+
+void CompressedStreamFileSystem::FileSync(FileHandle &handle) {
+	handle.Cast<CompressedStreamFileHandle>().SyncData();
 }
 
 } // namespace duckdb
