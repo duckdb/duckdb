@@ -72,7 +72,7 @@ public:
 	void FetchUpdates(TransactionData transaction, idx_t vector_index, Vector &result);
 	void FetchCommitted(idx_t vector_index, Vector &result);
 	void FetchRange(const SnapshotView &view, idx_t start_row, idx_t count, Vector &result);
-	void Update(TransactionData transaction, DuckTableEntry &table_entry, idx_t column_index, Vector &update,
+	void Update(TransactionData transaction, DuckTableEntry &table_entry, idx_t column_index, const Vector &update,
 	            row_t *ids, idx_t count, const Vector &base_data, idx_t row_group_start);
 	void FetchRows(TransactionData transaction, const idx_t *offsets, const SelectionVector &sel, idx_t count,
 	               Vector &result, idx_t result_offset);

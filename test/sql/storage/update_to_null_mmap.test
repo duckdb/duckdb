@@ -1,0 +1,46 @@
+# name: test/sql/storage/update_to_null_mmap.test
+# description: An update to NULL from a column read through a memory-mapped file leaves that column's blocks unchanged
+# group: [storage]
+
+require 64bit
+
+statement ok
+ATTACH '{TEST_DIR}/update_to_null_mmap.db' AS m (IO_MODE 'MMAP');
+
+statement ok
+SET force_compression='uncompressed';
+
+statement ok
+CREATE TABLE m.t AS SELECT i::INTEGER AS a, (CASE WHEN i % 2 = 0 THEN NULL ELSE i END)::INTEGER AS b FROM range(10000) t(i);
+
+statement ok
+CHECKPOINT m;
+
+statement ok
+DETACH m;
+
+statement ok
+ATTACH '{TEST_DIR}/update_to_null_mmap.db' AS m (IO_MODE 'MMAP');
+
+# the values of b are referenced, not copied, so the update must not write into them
+statement ok
+UPDATE m.t SET a = b;
+
+query IIII
+SELECT count(a), sum(a), count(b), sum(b) FROM m.t
+----
+5000	25000000	5000	25000000
+
+statement ok
+PRAGMA disable_checkpoint_on_shutdown;
+
+statement ok
+DETACH m;
+
+statement ok
+ATTACH '{TEST_DIR}/update_to_null_mmap.db' AS m (IO_MODE 'MMAP');
+
+query IIII
+SELECT count(a), sum(a), count(b), sum(b) FROM m.t
+----
+5000	25000000	5000	25000000

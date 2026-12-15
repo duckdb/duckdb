@@ -1,6 +1,7 @@
 #include "duckdb/storage/table/update_segment.hpp"
 
 #include "duckdb/common/printer.hpp"
+#include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/storage/table/column_data.hpp"
 #include "duckdb/transaction/duck_transaction.hpp"
 #include "duckdb/transaction/update_info.hpp"
@@ -1566,7 +1567,8 @@ static void SetNullRows(UpdateNode &root, idx_t vector_index, UnifiedVectorForma
 }
 
 void UpdateSegment::Update(TransactionData transaction, DuckTableEntry &table_entry, idx_t column_index,
-                           Vector &update_p, row_t *ids, idx_t count, const Vector &base_data, idx_t row_group_start) {
+                           const Vector &update_p, row_t *ids, idx_t count, const Vector &base_data,
+                           idx_t row_group_start) {
 	// obtain an exclusive lock
 	auto write_lock = lock.GetExclusiveLock();
 
@@ -1606,18 +1608,22 @@ void UpdateSegment::Update(TransactionData transaction, DuckTableEntry &table_en
 			return;
 		}
 	}
+	unique_ptr<Vector> zeroed_update;
 	if (type.InternalType() != PhysicalType::BIT && !update_format.validity.CannotHaveNull()) {
 		// store zeros below a NULL, which nothing reads and which are also a valid empty string
-		update_p.Flatten();
-		auto &update_validity = FlatVector::Validity(update_p);
-		auto update_data = FlatVector::GetDataMutable(update_p);
+		// the input can point into a block of the database, so the zeros go into a copy
+		zeroed_update = make_uniq<Vector>(update_p.GetType(), input_count);
+		VectorOperations::Copy(update_p, *zeroed_update, input_count, 0, 0);
+		FlatVector::SetSize(*zeroed_update, input_count);
+		auto &update_validity = FlatVector::Validity(*zeroed_update);
+		auto update_data = FlatVector::GetDataMutable(*zeroed_update);
 		for (idx_t i = 0; i < count; i++) {
 			auto idx = sel.get_index(i);
 			if (!update_validity.RowIsValid(idx)) {
 				memset(update_data + idx * type_size, 0, type_size);
 			}
 		}
-		update_p.ToUnifiedFormat(update_format);
+		zeroed_update->ToUnifiedFormat(update_format);
 	}
 	InitializeUpdateInfo(vector_index);
 
