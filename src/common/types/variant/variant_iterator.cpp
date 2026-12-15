@@ -217,6 +217,7 @@ VariantTypedPath VariantIterator::ResolveTypedPath(const vector<VariantPathCompo
 	if (!is_shredded || path.empty()) {
 		return result;
 	}
+	result.typed_rows.Reset(count);
 	//! A SQL NULL row is resolved from the root
 	CombineShreddedValidity(result.typed_rows, shredded_format, count);
 	reference<const ShreddedVariantIterator> layer(shredded_format);
@@ -231,14 +232,13 @@ VariantTypedPath VariantIterator::ResolveTypedPath(const vector<VariantPathCompo
 			return VariantTypedPath();
 		}
 		const string_t key(component.key.c_str(), NumericCast<uint32_t>(component.key.size()));
-		auto &names = typed_value.field_names;
-		auto field = std::find(names.begin(), names.end(), key);
-		if (field == names.end()) {
+		const auto field = typed_value.FindField(key);
+		if (!field.IsValid()) {
 			return VariantTypedPath();
 		}
 		//! The fields of an object that is not typed in a row are in the unshredded component
 		CombineShreddedValidity(result.typed_rows, typed_value, count);
-		layer = typed_value.children[NumericCast<idx_t>(field - names.begin())];
+		layer = typed_value.children[field.GetIndex()];
 	}
 	result.target = layer.get();
 	return result;

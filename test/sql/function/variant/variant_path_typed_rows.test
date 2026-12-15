@@ -31,6 +31,14 @@ CREATE TABLE t AS SELECT i AS id, CASE i % 9
 	ELSE {'obj': {'y': 'b'}}::VARIANT
 END AS v FROM range(5000) t(i);
 
+# typed layers that are NULL in every row: a root that is never an object, and an 'obj' that is never typed
+
+statement ok
+CREATE TABLE t_scalars AS SELECT i AS id, i::VARIANT AS v FROM range(3000) t(i);
+
+statement ok
+CREATE TABLE t_no_obj AS SELECT i AS id, {'h': i::INTEGER, 'obj': 'not an object'}::VARIANT AS v FROM range(3000) t(i);
+
 statement ok
 CHECKPOINT;
 
@@ -44,6 +52,12 @@ RESET force_variant_shredding;
 
 statement ok
 CREATE TABLE u AS SELECT * FROM t;
+
+statement ok
+CREATE TABLE u_scalars AS SELECT * FROM t_scalars;
+
+statement ok
+CREATE TABLE u_no_obj AS SELECT * FROM t_no_obj;
 
 statement ok
 CHECKPOINT;
@@ -107,6 +121,25 @@ SELECT count(*) FROM (
 ----
 0
 
+foreach suffix _scalars _no_obj
+
+query I
+SELECT count(*) FROM (
+	SELECT id, variant_value(v, 'h')::VARCHAR, variant_exists(v, 'h'), variant_type(v, 'h'),
+		variant_extract(v, 'h')::VARCHAR, variant_value(v, 'obj')::VARCHAR, variant_exists(v, 'obj'),
+		variant_type(v, 'obj'), variant_extract(v, 'obj')::VARCHAR
+	FROM t{suffix}
+	EXCEPT
+	SELECT id, variant_value(v, 'h')::VARCHAR, variant_exists(v, 'h'), variant_type(v, 'h'),
+		variant_extract(v, 'h')::VARCHAR, variant_value(v, 'obj')::VARCHAR, variant_exists(v, 'obj'),
+		variant_type(v, 'obj'), variant_extract(v, 'obj')::VARCHAR
+	FROM u{suffix}
+)
+----
+0
+
+endloop
+
 # a path of two keys is pushed into the scan, which extracts it from the shredded vector of a partially shredded row group
 
 statement ok
@@ -133,3 +166,16 @@ SELECT count(*) FROM (
 )
 ----
 0
+
+foreach suffix _scalars _no_obj
+
+query I
+SELECT count(*) FROM (
+	SELECT id, v.obj.x::VARCHAR FROM t{suffix}
+	EXCEPT
+	SELECT id, v.obj.x::VARCHAR FROM u{suffix}
+)
+----
+0
+
+endloop

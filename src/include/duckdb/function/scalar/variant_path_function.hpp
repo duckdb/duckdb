@@ -64,7 +64,7 @@ struct VariantPathFunction {
 	                         const idx_t count, const WRITE_FUNCTION &write_fn) {
 		const VectorIterator<VectorVariantType> variants(input);
 		//! The typed rows read the value straight from the typed layer, the others resolve the path from the root
-		const auto typed_path = variants.ResolveTypedPath(path);
+		const auto typed_path = variants.ResolveTypedPath(path, count);
 
 		vector<TypedFieldLookup> lookups(path.size());
 

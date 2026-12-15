@@ -13,6 +13,7 @@
 #include "duckdb/common/vector/unified_vector_format.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/common/optional_ptr.hpp"
+#include "duckdb/common/optional_idx.hpp"
 #include "duckdb/common/vector.hpp"
 
 namespace duckdb {
@@ -110,6 +111,15 @@ struct ShreddedVariantIterator {
 public:
 	//! Recursively populates this node (and its children) from a shredded variant Vector
 	void Build(const Vector &vec);
+	//! STRUCT: the index of the field named 'key', if any
+	optional_idx FindField(const string_t &key) const {
+		for (idx_t field_idx = 0; field_idx < field_names.size(); field_idx++) {
+			if (field_names[field_idx] == key) {
+				return field_idx;
+			}
+		}
+		return optional_idx();
+	}
 
 public:
 	//! The unified format of this layer
@@ -510,8 +520,8 @@ public:
 		return state.RowIsValid(row);
 	}
 	//! See VariantIterator::ResolveTypedPath
-	VariantTypedPath ResolveTypedPath(const vector<VariantPathComponent> &path) const {
-		return state.ResolveTypedPath(path, count);
+	VariantTypedPath ResolveTypedPath(const vector<VariantPathComponent> &path, idx_t row_count) const {
+		return state.ResolveTypedPath(path, row_count);
 	}
 	//! See VariantIterator::GetTypedPathValue
 	VariantNode GetTypedPathValue(const VariantTypedPath &path, idx_t row) const {
