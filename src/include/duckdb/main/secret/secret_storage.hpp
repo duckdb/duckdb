@@ -211,7 +211,7 @@ protected:
 	//! Set of persistent secrets that are not loaded yet
 	identifier_set_t persistent_secrets;
 	//! The files of the persistent secrets
-	shared_ptr<PersistentSecretFiles> files;
+	PersistentSecretFiles files;
 	//! Path that is searched for secrets;
 	string secret_path;
 };

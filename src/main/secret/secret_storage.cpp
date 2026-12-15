@@ -294,7 +294,6 @@ static bool TryReadSecretName(Context &context, FileSystem &fs, const string &pa
 LocalFileSecretStorage::LocalFileSecretStorage(SecretManager &manager, DatabaseInstance &db_p, const string &name_p,
                                                const string &secret_path_p)
     : GlobalSecretStorage(db_p, name_p, LOCAL_FILE_STORAGE_OFFSET), manager(manager),
-      files(make_shared_ptr<PersistentSecretFiles>()),
       secret_path(FileSystem::ExpandPathWithHome(secret_path_p, FileSystem::GetDefaultHomeDirectory())) {
 	persistent = true;
 
@@ -314,7 +313,7 @@ LocalFileSecretStorage::LocalFileSecretStorage(SecretManager &manager, DatabaseI
 						TryReadSecretName(db.GetContext(), fs, full_path, secret_name);
 					}
 					persistent_secrets.insert(Identifier(secret_name));
-					files->Set(Identifier(secret_name), full_path);
+					files.Set(Identifier(secret_name), full_path);
 				}
 			});
 		}
@@ -336,7 +335,7 @@ void LocalFileSecretStorage::LoadSecret(const Identifier &entry_name) {
 	auto &fs = FileSystem::GetLocal(db);
 
 	// the file that was found for this secret, as the file name does not always identify the secret
-	string secret_path = files->Get(entry_name);
+	string secret_path = files.Get(entry_name);
 	if (secret_path.empty()) {
 		return;
 	}
@@ -363,7 +362,7 @@ void LocalFileSecretStorage::LoadSecret(const Identifier &entry_name) {
 			entry->persist_type = SecretPersistType::PERSISTENT;
 
 			persistent_secrets.erase(secret_lu);
-			files->Set(entry->secret->GetName(), secret_path);
+			files.Set(entry->secret->GetName(), secret_path);
 			AddLoadedSecret(entry_name, std::move(entry));
 			return;
 		}
@@ -490,11 +489,11 @@ void LocalFileSecretStorage::WriteSecret(const BaseSecret &secret, OnCreateConfl
 
 	auto &secret_name = secret.GetName();
 	// a replaced secret keeps its file, which can predate escaped names, and a new secret gets its escaped name
-	string file_path = files->Get(secret_name);
+	string file_path = files.Get(secret_name);
 	if (file_path.empty()) {
 		file_path = fs.JoinPath(secret_path, SecretFileName(secret_name.GetIdentifierName()));
 		string other_secret;
-		if (files->TryGetOtherSecretAt(file_path, secret_name, other_secret)) {
+		if (files.TryGetOtherSecretAt(file_path, secret_name, other_secret)) {
 			throw IOException(
 			    "Failed to write the file '%s' of the secret \"%s\": the file belongs to the secret \"%s\"", file_path,
 			    secret_name.GetIdentifierName(), other_secret);
@@ -514,13 +513,13 @@ void LocalFileSecretStorage::WriteSecret(const BaseSecret &secret, OnCreateConfl
 		}
 		throw;
 	}
-	files->Set(secret_name, file_path);
+	files.Set(secret_name, file_path);
 }
 
 void LocalFileSecretStorage::RemoveSecret(const string &secret, OnEntryNotFound on_entry_not_found) {
 	auto &fs = FileSystem::GetLocal(db);
 	Identifier secret_name(secret);
-	string file = files->Get(secret_name);
+	string file = files.Get(secret_name);
 	if (file.empty()) {
 		file = fs.JoinPath(secret_path, SecretFileName(secret));
 	}
@@ -541,7 +540,7 @@ void LocalFileSecretStorage::RemoveSecret(const string &secret, OnEntryNotFound 
 			throw IOException("Failed to remove secret file '%s'. (original error: '%s')", file, error.RawMessage());
 		}
 	}
-	files->Remove(secret_name);
+	files.Remove(secret_name);
 	lock_guard<mutex> guard(load_lock);
 	persistent_secrets.erase(secret_name);
 }
