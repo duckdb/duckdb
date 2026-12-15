@@ -1,0 +1,28 @@
+# name: test/sql/storage/add_column_default_concurrent_materialization.test
+# description: ADD COLUMN must not leave a concurrent insert without its default
+# group: [storage]
+
+statement ok
+CREATE TABLE t AS SELECT 1 AS id
+
+# Fix the snapshot before the other connection inserts row 2.
+statement ok
+BEGIN;
+SELECT * FROM t;
+
+statement ok writer
+INSERT INTO t VALUES (2)
+
+statement error
+ALTER TABLE t ADD COLUMN c TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+----
+Transaction conflict: concurrent insert
+
+statement ok
+ROLLBACK;
+ALTER TABLE t ADD COLUMN c TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+
+query I writer
+SELECT count(c) FROM t
+----
+2
