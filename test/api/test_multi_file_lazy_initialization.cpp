@@ -151,8 +151,7 @@ TEST_CASE("Multi-file projection retains mapped filter inputs until selection", 
 	REQUIRE(get.table_filters.HasMultiColumnFilters());
 	REQUIRE(get.projection_ids.size() == 1);
 
-	// a and b must be compared as integers. The guard already ran on the physical strings;
-	// evaluating an unused conversion of 'x' or 'y' would introduce an error.
+	// Compare a and b as integers. The guard already ran on the original strings.
 	auto result = con.Query(query);
 	REQUIRE_NO_FAIL(*result);
 	REQUIRE(result->RowCount() == 2);

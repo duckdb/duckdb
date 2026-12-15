@@ -49,6 +49,36 @@ SELECT octet_length(a) FROM read_parquet('{TEST_DIR}/strings.parquet') WHERE a <
 2
 
 statement ok
+COPY (SELECT x::FLOAT AS f, 0::FLOAT AS f_zero, x AS d, 0::DOUBLE AS d_zero,
+             i % 2 = 0 AS even, i % 3 = 0 AS third
+      FROM (SELECT i, IF(i < 2048, 'NaN'::DOUBLE, '-0.0'::DOUBLE) AS x FROM range(4096) t(i)))
+TO '{TEST_DIR}/float_and_boolean.parquet' (ROW_GROUP_SIZE 2048);
+
+foreach col f d
+
+query I
+SELECT count(*) FROM read_parquet('{TEST_DIR}/float_and_boolean.parquet') WHERE {col} > {col}_zero;
+----
+2048
+
+query I
+SELECT count(*) FROM read_parquet('{TEST_DIR}/float_and_boolean.parquet') WHERE {col} = {col}_zero;
+----
+2048
+
+query I
+SELECT count(*) FROM read_parquet('{TEST_DIR}/float_and_boolean.parquet') WHERE {col} < {col}_zero;
+----
+0
+
+endloop
+
+query I
+SELECT count(*) FROM read_parquet('{TEST_DIR}/float_and_boolean.parquet') WHERE even < third;
+----
+683
+
+statement ok
 COPY (SELECT 9::INTEGER payload, 1::INTEGER a, 2::INTEGER b)
 TO '{TEST_DIR}/first.parquet';
 
@@ -147,15 +177,23 @@ SET threads=1;
 statement ok
 SET read_ahead_depth=1;
 
-# The first group rejects every row. Its payload is never needed for the comparison.
 statement ok
-COPY (SELECT i a, i+IF(i<2048,-1,1) b,
+SET enable_external_file_cache=false;
+
+# The first two groups reject every row. The third needs its payload.
+statement ok
+COPY (SELECT i a, i+IF(i<4096,-1,1) b,
              repeat(md5(i::VARCHAR)||md5((i+1)::VARCHAR)||md5((i+2)::VARCHAR),2)::BLOB payload
-      FROM range(4096) t(i)) TO '{TEST_DIR}/filter_reads.parquet'
+      FROM range(6144) t(i)) TO '{TEST_DIR}/filter_reads.parquet'
       (ROW_GROUP_SIZE 2048, COMPRESSION 'uncompressed', DICTIONARY_SIZE_LIMIT 0);
 
 statement ok
-CALL enable_logging('ParquetPrefetch');
+CREATE TEMP TABLE payload_ranges AS
+SELECT row_group_id, data_page_offset AS start_pos, data_page_offset + total_compressed_size AS end_pos
+FROM parquet_metadata('{TEST_DIR}/filter_reads.parquet') WHERE path_in_schema = 'payload';
+
+statement ok
+CALL enable_logging(['ParquetPrefetch', 'FileSystem'], storage='memory');
 
 query I
 SELECT sum(octet_length(payload)) FROM read_parquet('{TEST_DIR}/filter_reads.parquet') WHERE a < b;
@@ -169,7 +207,19 @@ SELECT row_group_id, fully_filtered, strategy, list_sort(minimal_filters) FROM d
 WHERE file_path LIKE '%filter_reads.parquet' ORDER BY row_group_id;
 ----
 0	true	whole_group	[a, b]
-1	false	prefetch_filters	[a, b]
+1	true	prefetch_filters	[a, b]
+2	false	prefetch_filters	[a, b]
+
+query II
+SELECT row_group_id, count(r.pos) > 0
+FROM payload_ranges p LEFT JOIN duckdb_logs_parsed('FileSystem') r
+  ON r.op = 'READ' AND r.path LIKE '%filter_reads.parquet'
+ AND r.pos < p.end_pos AND r.pos + r.bytes > p.start_pos
+WHERE row_group_id IN (1, 2)
+GROUP BY row_group_id ORDER BY row_group_id;
+----
+1	false
+2	true
 
 # Each group contains 0 and 8. Its min/max overlaps the range, but the unary filter rejects every row.
 statement ok

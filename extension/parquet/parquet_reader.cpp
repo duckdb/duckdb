@@ -3101,7 +3101,7 @@ void ParquetReader::FinishRowGroup(ClientContext &context, ParquetReaderScanStat
 	state.prefetch_metrics.FinalizeRowGroupSelectivity();
 	auto &trans = reinterpret_cast<ThriftFileTransport &>(*state.thrift_file_proto->getTransport());
 	trans.ClearPrefetch();
-	// InitializeScan rebuilds the readers, drop them so a finished scan state does not keep their page buffers
+	// Release the page buffers when the row group finishes.
 	state.column_readers.clear();
 }
 
