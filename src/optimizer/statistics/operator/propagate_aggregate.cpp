@@ -15,6 +15,7 @@
 #include "duckdb/optimizer/relation_properties.hpp"
 #include "duckdb/optimizer/column_binding_replacer.hpp"
 #include "duckdb/planner/binder.hpp"
+#include "duckdb/optimizer/relation_statistics/relation_statistics_helper.hpp"
 #include "duckdb/optimizer/statistics_propagator.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
@@ -252,24 +253,12 @@ bool TryGetGroupKeyDistinctUpperBound(const Expression &group, optional_ptr<Base
 	}
 
 	// 2) finite type domain for narrow types (no statistics required); the conservative +1 covers a NULL group
-	switch (type.id()) {
-	case LogicalTypeId::BOOLEAN:
-		result = 2 + 1;
-		return true;
-	case LogicalTypeId::TINYINT:
-	case LogicalTypeId::UTINYINT:
-		result = 256 + 1;
-		return true;
-	case LogicalTypeId::SMALLINT:
-	case LogicalTypeId::USMALLINT:
-		result = 65536 + 1;
-		return true;
-	case LogicalTypeId::ENUM:
-		result = hugeint_t(NumericCast<int64_t>(EnumType::GetSize(type))) + 1;
-		return true;
-	default:
+	auto type_domain = RelationStatisticsHelper::FiniteTypeDomainSize(type);
+	if (!type_domain.IsValid()) {
 		return false;
 	}
+	result = hugeint_t(NumericCast<int64_t>(type_domain.GetIndex())) + 1;
+	return true;
 }
 
 bool TryGetGroupDomainBound(LogicalAggregate &aggr, optional_ptr<const CTEDefinitionScope> cte_scope, hugeint_t ceiling,

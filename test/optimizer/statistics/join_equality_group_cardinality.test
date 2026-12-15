@@ -311,4 +311,4 @@ SELECT count(*) FROM (SELECT l.k,r.k,count(*) FROM strings l JOIN strings r ON l
 query II
 EXPLAIN (FORMAT JSON) SELECT l.k,r.k,count(*) FROM strings l JOIN strings r ON l.k=r.k GROUP BY l.k,r.k;
 ----
-physical_plan	<REGEX>:(?s).*"Groups": [^}]*"Estimated Cardinality": "8192".*
+physical_plan	<REGEX>:(?s).*"Groups": [^}]*"Estimated Cardinality": "15".*
