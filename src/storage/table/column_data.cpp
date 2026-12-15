@@ -148,6 +148,11 @@ void ColumnData::InitializeScan(ColumnScanState &state) {
 idx_t ColumnData::ScanSegmentRange(TransactionData transaction, ColumnScanState &state, Vector &result,
                                    idx_t scan_count) {
 	const idx_t start_row = state.offset_in_column;
+	if (state.initialized && start_row < count &&
+	    start_row == state.current->GetRowStart() + state.current->GetNode().count) {
+		// the caller is done with the chunk that finished this segment: unpin it before the next one is pinned
+		ColumnData::InitializeScanWithOffset(state, start_row);
+	}
 	const idx_t scanned = ScanVector(state, result, scan_count, ScanVectorType::SCAN_FLAT_VECTOR);
 	if (scanned == 0 || !updates_may_exist.load(std::memory_order_acquire)) {
 		return scanned;

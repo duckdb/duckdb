@@ -42,3 +42,27 @@ query III
 SELECT count(*), count(*) FILTER (WHERE s = 'changed'), count(*) FILTER (WHERE s = repeat('x', 4000) || i) FROM t
 ----
 10000	1	9999
+
+# a chunk ending where a segment ends unpins that segment before the next chunk pins the next one
+statement ok
+CREATE TABLE t2 AS SELECT i, repeat('x', 4000) || i AS s FROM range(130) r(i)
+
+statement ok
+CHECKPOINT
+
+statement ok
+UPDATE t2 SET s = 'changed' WHERE i = 0
+
+statement ok
+SET memory_limit='1216KiB'
+
+statement ok
+CHECKPOINT
+
+statement ok
+RESET memory_limit
+
+query III
+SELECT count(*), count(*) FILTER (WHERE s = 'changed'), count(*) FILTER (WHERE s = repeat('x', 4000) || i) FROM t2
+----
+130	1	129
