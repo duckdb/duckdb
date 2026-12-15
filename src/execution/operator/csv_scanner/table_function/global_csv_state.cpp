@@ -104,14 +104,18 @@ void CSVLocalState::Materialize() {
 	claim_state = ClaimState::MATERIALIZED;
 }
 
+bool CSVGlobalState::FileSingleThreaded(const CSVFileScan &file) const {
+	// a manager can require a single scanner itself, e.g. a compressed one under the rules that need the
+	// exact buffer ends it does not record
+	return single_threaded || file.buffer_manager->PerFileSingleThreaded();
+}
+
 bool CSVGlobalState::Next(shared_ptr<CSVFileScan> &current_file_ptr, CSVLocalState &lstate) {
 	auto &current_file = *current_file_ptr;
 	if (!initialized) {
 		// initialize the boundary for this file
 		current_boundary = current_file.start_iterator;
-		// a manager can require a single scanner itself, e.g. a compressed one under the rules that need the
-		// exact buffer ends it does not record
-		const bool file_single_threaded = single_threaded || current_file.buffer_manager->PerFileSingleThreaded();
+		const bool file_single_threaded = FileSingleThreaded(current_file);
 		current_boundary.SetCurrentBoundaryToPosition(file_single_threaded, current_file.options);
 		if (!file_single_threaded) {
 			// the scanners starting behind a buffer end read their first bytes in its context

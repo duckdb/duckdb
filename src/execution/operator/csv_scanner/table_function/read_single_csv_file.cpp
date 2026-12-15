@@ -368,6 +368,8 @@ static unique_ptr<GlobalTableFunctionState> ReadSingleCSVFileInitGlobal(ClientCo
 		}
 	}
 	file_scan.InitializeFileNamesTypes();
+	// the scan starts with the rows it skips, the sniffer before it returned to the buffers it had read
+	file_scan.buffer_manager->SetSingleScanner(result->state.FileSingleThreaded(file_scan));
 	file_scan.SetStart();
 
 	if (!result->state.SingleThreadedRead()) {

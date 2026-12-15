@@ -115,6 +115,8 @@ public:
 	bool PerFileSingleThreaded() const {
 		return per_file_single_threaded;
 	}
+	//! Whether one scanner reads the file in the scan that starts, behind which a manager can release its buffers
+	virtual void SetSingleScanner(bool single_scanner);
 	//! The exact state at a range start inside a buffer, false when the buffer end was not read exactly
 	bool GetRangeStart(idx_t buffer_idx, idx_t buffer_pos, CSVBufferEnd &range_start, bool through_inexact = false);
 	//! Where the scan starts inside the buffer, INVALID_INDEX when it starts in another buffer

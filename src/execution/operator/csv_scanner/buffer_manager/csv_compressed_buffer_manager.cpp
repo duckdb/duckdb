@@ -32,10 +32,6 @@ bool CSVCompressedBufferManager::TryLoadBuffer(const idx_t buffer_idx, const Int
 bool CSVCompressedBufferManager::TryPinDecoded(const idx_t buffer_idx, shared_ptr<CSVBufferHandle> &result) {
 	if (buffer_idx < cached_buffers.size() && cached_buffers[buffer_idx]) {
 		result = PinCached(buffer_idx);
-		if (per_file_single_threaded && buffer_idx >= 2) {
-			// a single scanner never returns to the buffers behind the one before this one
-			ReleaseBufferInternal(buffer_idx - 2);
-		}
 		return true;
 	}
 	if (buffer_idx < decoded.size() && decoded[buffer_idx]) {
@@ -150,6 +146,10 @@ shared_ptr<CSVBufferHandle> CSVCompressedBufferManager::PinCached(const idx_t bu
 	auto handle = buffer.Pin(*file_handle);
 	// the handle keeps the buffer pinned while it is used: a buffer that is only cached can be spilled
 	buffer.Unpin();
+	if (single_scanner && buffer_idx >= 2) {
+		// a single scanner never returns to the buffers behind the one before this one
+		ReleaseBufferInternal(buffer_idx - 2);
+	}
 	return handle;
 }
 
@@ -254,6 +254,11 @@ bool CSVCompressedBufferManager::GetBufferEnd(idx_t buffer_idx, CSVBufferEnd &bu
 	buffer_end.known = true;
 	buffer_end.read = true;
 	return true;
+}
+
+void CSVCompressedBufferManager::SetSingleScanner(const bool single_scanner_p) {
+	lock_guard<mutex> guard(main_mutex);
+	single_scanner = single_scanner_p;
 }
 
 bool CSVCompressedBufferManager::Done() const {

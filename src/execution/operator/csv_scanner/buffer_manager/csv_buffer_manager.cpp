@@ -54,6 +54,9 @@ bool CSVBufferManager::HasPredictableBufferRanges() const {
 	return false;
 }
 
+void CSVBufferManager::SetSingleScanner(bool single_scanner) {
+}
+
 CSVBufferExtent CSVBufferManager::GetBufferExtent(const idx_t buffer_idx) {
 	throw InternalException("CSVBufferManager::GetBufferExtent: the buffer ranges of \"%s\" are not predictable",
 	                        GetFilePath());

@@ -1,0 +1,68 @@
+# name: test/sql/copy/csv/test_csv_rule_options_compressed.test
+# description: The parsing rule options on compressed files, whose blocks one scanner releases or several decode out of order
+# group: [csv]
+
+# the sniffer returns to the first blocks of a compressed file that one scanner reads
+statement ok
+COPY (SELECT 'a' AS c1, repeat('x', 60) AS c2 FROM range(4096) t(i)) TO '{TEST_DIR}/rule_comp_sniff.csv.gz' (FORMAT csv, HEADER false, COMPRESSION gzip);
+
+foreach escape_mode anywhere quotes_only
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/rule_comp_sniff.csv.gz', header=false, sample_size=2048, escape='\', escape_mode='{escape_mode}', buffer_size=8192);
+----
+4096
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/rule_comp_sniff.csv.gz', header=false, sample_size=2048, delim=',', quote='"', escape='\', comment='', escape_mode='{escape_mode}', buffer_size=8192);
+----
+4096
+
+query TTT
+SELECT Delimiter, Quote, Escape FROM sniff_csv('{TEST_DIR}/rule_comp_sniff.csv.gz', header=false, sample_size=2048, escape='\', escape_mode='{escape_mode}', buffer_size=8192);
+----
+,	"	\
+
+# skipped rows reach past the second block as well, with and without the sniffer
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/rule_comp_sniff.csv.gz', header=false, skip=1000, escape='\', escape_mode='{escape_mode}', buffer_size=8192);
+----
+3096
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/rule_comp_sniff.csv.gz', columns={'c1': 'VARCHAR', 'c2': 'VARCHAR'}, header=false, auto_detect=false, skip=1000, quote='"', escape='\', escape_mode='{escape_mode}', buffer_size=8192);
+----
+3096
+
+endloop
+
+# one scanner releases the blocks behind it, which keeps the read inside a memory limit
+statement ok
+COPY (SELECT i AS a, 'v' || i AS b, 'some text with words ' || (i % 977) AS c FROM range(1500000) t(i)) TO '{TEST_DIR}/rule_comp_mem.csv.gz' (FORMAT csv, HEADER false, COMPRESSION gzip);
+
+statement ok
+SET memory_limit='40MB';
+
+statement ok
+SET max_temp_directory_size='0KB';
+
+foreach skip 0 600000
+
+query I
+SELECT count(*) + {skip} FROM read_csv('{TEST_DIR}/rule_comp_mem.csv.gz', columns={'a': 'BIGINT', 'b': 'VARCHAR', 'c': 'VARCHAR'}, header=false, auto_detect=false, skip={skip}, quote='"', escape='\', escape_mode='quotes_only', buffer_size=1048576);
+----
+1500000
+
+endloop
+
+# the second file is sniffed against the schema of the first, which leaves its first blocks cached
+query I
+SELECT count(*) FROM read_csv(['{TEST_DIR}/rule_comp_mem.csv.gz', '{TEST_DIR}/rule_comp_mem.csv.gz'], header=false, quote='"', escape='\', escape_mode='quotes_only', buffer_size=16384);
+----
+3000000
+
+statement ok
+RESET max_temp_directory_size;
+
+statement ok
+RESET memory_limit;
