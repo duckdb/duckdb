@@ -288,18 +288,19 @@ SET memory_limit='200MB'
 statement ok
 CREATE TABLE large_documents AS SELECT '[' || i || repeat(',1', 10000) || ']' AS j FROM range(2048) t(i)
 
+# and each string it returns is still intact after later documents were freed
 query I
-SELECT count(j::JSON) FROM large_documents
+SELECT count(*) FILTER (WHERE j::JSON::VARCHAR = j) FROM large_documents
 ----
 2048
 
-# and still rejects each invalid document among many small ones
+# With about 110 bytes per row the cast resets three times per vector, and still rejects an invalid document
 statement error
-SELECT count(j::JSON) FROM (SELECT CASE WHEN i = 99999 THEN '[' || i || ',' ELSE '{"a":[' || i || ']}' END AS j FROM range(100000) t(i))
+SELECT count(j::JSON) FROM (SELECT CASE WHEN i = 99999 THEN '[' || i || ',' ELSE '{"a":[' || i || ']}' END || repeat(' ', 100) AS j FROM range(100000) t(i))
 ----
 Malformed JSON
 
 query I
-SELECT count(TRY_CAST(j AS JSON)) FROM (SELECT CASE WHEN i % 3 = 0 THEN '[' || i || ',' ELSE '{"a":[' || i || ']}' END AS j FROM range(100000) t(i))
+SELECT count(TRY_CAST(j AS JSON)) FROM (SELECT CASE WHEN i % 3 = 0 THEN '[' || i || ',' ELSE '{"a":[' || i || ']}' END || repeat(' ', 100) AS j FROM range(100000) t(i))
 ----
 66666

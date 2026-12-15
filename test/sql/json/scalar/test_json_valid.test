@@ -617,10 +617,11 @@ SELECT json_valid('{"x":-00}')
 ----
 0
 
-# json_valid frees the documents it parsed within a vector, so a vector of small documents still validates each row
+# json_valid frees the documents it parsed within a vector: with about 110 bytes per row it resets three times per
+# vector, and still validates each row
 query II
 SELECT count(*) FILTER (WHERE json_valid(j)), count(*) FILTER (WHERE NOT json_valid(j))
-FROM (SELECT CASE WHEN i % 3 = 0 THEN '[' || i || ',' ELSE '{"a":[' || i || ']}' END AS j FROM range(100000) t(i))
+FROM (SELECT CASE WHEN i % 3 = 0 THEN '[' || i || ',' ELSE '{"a":[' || i || ']}' END || repeat(' ', 100) AS j FROM range(100000) t(i))
 ----
 66666	33334
 
