@@ -15,6 +15,7 @@
 namespace duckdb {
 class ClientContext;
 class TaskExecutor;
+struct CompressedFileWriterBudget;
 struct CompressedFileWriterState;
 
 //! Compresses the data written to it with a codec and writes it to a target stream, as frames that are compressed on
@@ -33,14 +34,17 @@ public:
 	//! Compress and write what was not written yet, once all data was written. An empty stream is written as one
 	//! empty frame
 	DUCKDB_API void Finish();
-	//! The number of (uncompressed) bytes written to the writer
-	DUCKDB_API idx_t BytesWritten() const;
 
 private:
 	//! Hand the current frame to the compression
 	void SubmitFrame();
-	//! Write the frames that were compressed, in order, until at most max_pending frames are left to write
-	void WriteCompressedFrames(idx_t max_pending);
+	//! Write the frames that were compressed, in order, until at most max_pending_frames are left to write
+	void WriteCompressedFrames(idx_t max_pending_frames);
+	unsafe_unique_array<data_t> AllocateInput();
+	//! Whether the writers of the client hold more input buffers than the budget allows
+	bool OverBudget() const;
+	//! Free the input buffers of written frames, but the one to fill next
+	void ReleaseFreeInputs();
 
 private:
 	WriteStream &target;
@@ -48,7 +52,12 @@ private:
 	unique_ptr<TaskExecutor> executor;
 	idx_t frame_size;
 	idx_t max_tasks;
-	idx_t bytes_written = 0;
+	//! The number of frames that wait to be written, while the client is within its budget
+	idx_t max_pending;
+	shared_ptr<CompressedFileWriterBudget> budget;
+	idx_t budget_bytes;
+	//! The number of input buffers of the writer, which count against the budget
+	idx_t allocated_inputs = 0;
 	bool wrote_frame = false;
 	bool finished = false;
 };

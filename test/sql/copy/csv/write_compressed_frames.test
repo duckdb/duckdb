@@ -135,3 +135,22 @@ statement error
 COPY (SELECT 42 AS i) TO '{TEMP_DIR}/unknown.csv' (COMPRESSION 'no_such_codec')
 ----
 compression type is not supported
+
+# many writers on many threads share a budget of buffered frames
+statement ok
+SET threads=16
+
+foreach codec gzip zstd
+
+statement ok
+COPY (SELECT i, md5(i::VARCHAR) AS h FROM range(2000000) t(i)) TO '{TEMP_DIR}/per_thread_{codec}' (FORMAT csv, COMPRESSION {codec}, PER_THREAD_OUTPUT true)
+
+query III
+SELECT count(*), sum(i), count(*) FILTER (WHERE h <> md5(i::VARCHAR)) FROM read_csv('{TEMP_DIR}/per_thread_{codec}/*.csv.*')
+----
+2000000	1999999000000	0
+
+endloop
+
+statement ok
+RESET threads
