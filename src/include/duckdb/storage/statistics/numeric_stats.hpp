@@ -74,6 +74,9 @@ struct NumericStats {
 		nstats.min.GetReferenceUnsafe<T>() = val;
 	}
 
+	//! Sets the bounds and validity of empty statistics from constants in one pass
+	DUCKDB_API static void FromConstants(BaseStatistics &stats, const vector<Value> &constants);
+
 	//! Check whether or not a given comparison with a constant could possibly be satisfied by rows given the statistics
 	DUCKDB_API static FilterPropagateResult CheckZonemap(const BaseStatistics &stats, ExpressionType comparison_type,
 	                                                     array_ptr<const Value> constants);
