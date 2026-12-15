@@ -16,4 +16,42 @@ EXPLAIN (FORMAT JSON)
 WITH c AS MATERIALIZED (SELECT id, payload FROM fact USING SAMPLE 99 PERCENT (bernoulli, 42))
 SELECT d.grp, count(*), max(c.payload), (SELECT count(*) FROM c) FROM c LEFT JOIN dim d ON d.id = c.id GROUP BY ALL;
 ----
-logical_opt	<REGEX>:.*"Join Type":\s*"LEFT".*"name":\s*"CTE_SCAN.*"Estimated Cardinality":\s*"99000".*
+logical_opt	<REGEX>:(.*"name":\s*"CTE_SCAN[^"]*",\s*"children":\s*\[\],\s*"extra_info":\s*\{[^}]*"Estimated Cardinality":\s*"99000"){2}.*
+
+query II
+EXPLAIN (FORMAT JSON)
+WITH c AS MATERIALIZED (SELECT id, payload FROM fact USING SAMPLE 99 PERCENT (bernoulli, 42))
+SELECT d.grp, count(*), max(c.payload), (SELECT count(*) FROM c) FROM c LEFT JOIN dim d ON d.id = c.id GROUP BY ALL;
+----
+logical_opt	<REGEX>:.*"Join Type":\s*"LEFT".*
+
+# the CTE is defined in a derived table
+query II
+EXPLAIN (FORMAT JSON)
+SELECT d.grp, count(*), max(s.payload)
+FROM (WITH c AS MATERIALIZED (SELECT id, payload FROM fact USING SAMPLE 99 PERCENT (bernoulli, 42))
+      SELECT id, payload FROM c) s
+LEFT JOIN dim d ON d.id = s.id GROUP BY ALL;
+----
+logical_opt	<REGEX>:.*"Join Type":\s*"LEFT".*
+
+# the CTE reads another CTE with incomplete statistics
+query II
+EXPLAIN (FORMAT JSON)
+WITH c AS MATERIALIZED (
+  WITH inner_c AS MATERIALIZED (SELECT id, payload FROM fact USING SAMPLE 99 PERCENT (bernoulli, 42))
+  SELECT id, payload FROM inner_c
+)
+SELECT d.grp, count(*), max(c.payload) FROM c LEFT JOIN dim d ON d.id = c.id GROUP BY ALL;
+----
+logical_opt	<REGEX>:.*"Join Type":\s*"LEFT".*
+
+statement ok
+SET explain_output='physical_only';
+
+query II
+EXPLAIN (FORMAT JSON)
+WITH c AS MATERIALIZED (SELECT id, payload FROM fact WHERE id < 3000 USING SAMPLE 99 PERCENT (bernoulli, 42))
+SELECT count(*), sum(c.id - d.id) FROM c ASOF JOIN dim d ON c.id >= d.id;
+----
+physical_plan	<REGEX>:.*"name":\s*"ASOF_JOIN.*
