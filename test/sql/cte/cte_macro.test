@@ -150,7 +150,7 @@ SELECT * FROM t(3);
 1	2
 2	4
 
-# table macro and scalar macro with the same name
+# a table macro calling a scalar macro
 query II
 WITH MACRO f(n) AS n + 1,
      MACRO g(n) AS TABLE SELECT f(n) AS x, n AS y
@@ -158,10 +158,18 @@ SELECT * FROM g(1);
 ----
 2	1
 
+# table macro and scalar macro with the same name
+query II
+WITH MACRO f(n) AS n + 1,
+     MACRO f(n) AS TABLE SELECT n AS x
+SELECT x, f(x) FROM f(1);
+----
+1	2
+
 # set operations
 query I
 WITH MACRO f(a) AS a + 1
-SELECT f(1) UNION ALL SELECT f(2) ORDER BY 1;
+SELECT f(1) UNION ALL SELECT f(2) ORDER BY ALL;
 ----
 2
 3
@@ -214,15 +222,21 @@ SELECT my_function(42, 84);
 ----
 126
 
-# macro in a view body is not visible, and a view does not see macros of the referencing query
+# a view does not see the macros of the referencing query
 statement ok
-CREATE VIEW v AS SELECT i, i + 1 AS j FROM range(3) t(i);
+CREATE VIEW isolation_view AS SELECT abs(-1) AS x;
 
 query I
-WITH MACRO j(a) AS a + 1000
-SELECT sum(j) FROM v;
+WITH MACRO abs(a) AS 42
+SELECT x FROM isolation_view;
 ----
-6
+1
+
+query II
+WITH MACRO abs(a) AS 42
+SELECT x, abs(x) FROM isolation_view;
+----
+1	42
 
 statement ok
 CREATE VIEW v_with_macro AS WITH MACRO f(a) AS a + 1 SELECT f(i) AS x FROM range(3) t(i);

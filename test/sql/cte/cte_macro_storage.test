@@ -1,0 +1,98 @@
+# name: test/sql/cte/cte_macro_storage.test
+# description: Storing macros defined in a WITH clause
+# group: [cte]
+
+# this test attaches databases with specific storage versions itself
+require noforcestorage
+
+statement ok
+ATTACH '{TEST_DIR}/cte_macro_storage_old.db' AS old_db (STORAGE_VERSION 'v2.0.0');
+
+# below v2.1.0 the definition is rejected when it is created, not when the transaction commits
+statement ok
+CREATE TABLE old_db.t2(i INTEGER);
+
+statement ok
+INSERT INTO old_db.t2 VALUES (1);
+
+statement error
+CREATE VIEW old_db.v2 AS WITH MACRO f(a) AS a SELECT f(1) AS x;
+----
+Macros in WITH clauses are not supported in storage versions prior to v2.1.0
+
+statement error
+CREATE VIEW old_db.v3 AS SELECT (WITH MACRO f(a) AS a SELECT f(1)) AS x;
+----
+Macros in WITH clauses are not supported in storage versions prior to v2.1.0
+
+statement error
+CREATE MACRO old_db.m() AS (WITH MACRO f(a) AS a SELECT f(1));
+----
+Macros in WITH clauses are not supported in storage versions prior to v2.1.0
+
+statement error
+CREATE MACRO old_db.tm() AS TABLE (SELECT * FROM (WITH MACRO f(a) AS a SELECT f(1) AS x));
+----
+Macros in WITH clauses are not supported in storage versions prior to v2.1.0
+
+query I
+SELECT count(*) FROM old_db.t2;
+----
+1
+
+statement ok
+CREATE TABLE old_db.trigger_source(i INTEGER);
+
+statement error
+CREATE TRIGGER trg AFTER INSERT ON old_db.trigger_source WITH MACRO f() AS 1 INSERT INTO old_db.t2 VALUES (f());
+----
+Macros in WITH clauses are not supported in storage versions prior to v2.1.0
+
+# temporary definitions are not stored
+statement ok
+CREATE TEMP VIEW temp_view AS WITH MACRO f(a) AS a SELECT f(1) AS x;
+
+query I
+SELECT x FROM temp_view;
+----
+1
+
+statement ok
+DETACH old_db;
+
+# a stored view keeps working when its database is attached under another name
+statement ok
+ATTACH '{TEST_DIR}/cte_macro_storage_new.db' AS db1 (STORAGE_VERSION 'v2.1.0');
+
+statement ok
+CREATE TABLE db1.t AS SELECT 42 AS i;
+
+statement ok
+CREATE VIEW db1.v_cte AS WITH c AS (SELECT i FROM db1.t) SELECT i FROM c;
+
+statement ok
+CREATE VIEW db1.v_macro AS WITH MACRO m() AS TABLE (SELECT i FROM db1.t) SELECT i FROM m();
+
+statement ok
+CREATE VIEW db1.v_scalar_macro AS WITH MACRO m() AS (SELECT max(i) FROM db1.t) SELECT m() AS i;
+
+statement ok
+DETACH db1;
+
+statement ok
+ATTACH '{TEST_DIR}/cte_macro_storage_new.db' AS db2;
+
+query I
+SELECT i FROM db2.v_cte;
+----
+42
+
+query I
+SELECT i FROM db2.v_macro;
+----
+42
+
+query I
+SELECT i FROM db2.v_scalar_macro;
+----
+42

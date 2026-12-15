@@ -1,0 +1,123 @@
+# name: test/sql/cte/cte_macro_isolation.test
+# description: SQL owned by the catalog does not see the macros of a WITH clause
+# group: [cte]
+
+# triggers need storage v2.0.0+
+require noforcestorage
+
+# DEFAULT values
+statement ok
+CREATE TABLE d(i INTEGER, s VARCHAR DEFAULT upper('x'));
+
+statement ok
+WITH MACRO upper(a) AS 'hijacked' INSERT INTO d(i) VALUES (1);
+
+statement ok
+WITH MACRO upper(a) AS 'hijacked' INSERT INTO d VALUES (2, DEFAULT);
+
+statement ok
+WITH MACRO upper(a) AS 'hijacked' INSERT INTO d(i) SELECT 3;
+
+statement ok
+WITH MACRO upper(a) AS 'hijacked' INSERT INTO d DEFAULT VALUES;
+
+# the statement itself still sees its macros
+statement ok
+WITH MACRO upper(a) AS 'hijacked' INSERT INTO d VALUES (5, upper('y'));
+
+query IT
+SELECT i, s FROM d ORDER BY ALL;
+----
+1	X
+2	X
+3	X
+5	hijacked
+NULL	X
+
+statement ok
+WITH MACRO upper(a) AS 'hijacked' UPDATE d SET s = DEFAULT WHERE i = 5;
+
+query T
+SELECT s FROM d WHERE i = 5;
+----
+X
+
+# generated columns
+statement ok
+CREATE TABLE g(i INTEGER, j INTEGER GENERATED ALWAYS AS (abs(i)));
+
+statement ok
+INSERT INTO g VALUES (-5);
+
+query I
+WITH MACRO abs(a) AS 42 SELECT j FROM g;
+----
+5
+
+query II
+WITH MACRO abs(a) AS 42 SELECT j, abs(j) FROM g WHERE j = 5;
+----
+5	42
+
+query I
+WITH MACRO abs(a) AS 42 INSERT INTO g VALUES (-7) RETURNING j;
+----
+7
+
+# triggers
+statement ok
+CREATE TABLE t(i INTEGER);
+
+statement ok
+CREATE TABLE log_table(s VARCHAR);
+
+statement ok
+CREATE TRIGGER trg AFTER INSERT ON t INSERT INTO log_table VALUES (upper('x'));
+
+statement ok
+WITH MACRO upper(a) AS 'hijacked' INSERT INTO t VALUES (1);
+
+query T
+SELECT s FROM log_table;
+----
+X
+
+# a trigger body can define its own macros
+statement ok
+CREATE TABLE t2(i INTEGER);
+
+statement ok
+CREATE TRIGGER trg2 AFTER INSERT ON t2 WITH MACRO tag() AS 'own' INSERT INTO log_table VALUES (tag());
+
+statement ok
+WITH MACRO tag() AS 'hijacked' INSERT INTO t2 VALUES (1);
+
+query T
+SELECT s FROM log_table ORDER BY ALL;
+----
+X
+own
+
+# RETURNING of a statement that fires triggers sees the macros of the statement
+query I
+WITH MACRO plus_one(x) AS x + 1 INSERT INTO t VALUES (41) RETURNING plus_one(i);
+----
+42
+
+# a view does not see the macros of the referencing query
+statement ok
+CREATE VIEW isolation_view AS SELECT abs(-1) AS x;
+
+query I
+WITH MACRO abs(a) AS 42 SELECT x FROM isolation_view;
+----
+1
+
+# the body of a catalog macro does see them
+statement ok
+CREATE MACRO catalog_wrapper(x) AS abs(x);
+
+query I
+WITH MACRO abs(a) AS 42 SELECT catalog_wrapper(-1);
+----
+42
