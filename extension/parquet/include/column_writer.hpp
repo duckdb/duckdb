@@ -60,13 +60,9 @@ public:
 	explicit PageCutCursor(const vector<idx_t> &cut_positions_p) : cuts(&cut_positions_p) {
 	}
 
-	bool Active() const {
-		return cuts != nullptr;
-	}
+	bool Active() const;
 
-	idx_t RowsSeen() const {
-		return rows_seen;
-	}
+	idx_t RowsSeen() const;
 
 	//! Whether the value at 'row' opens a new page, consuming the cut when it does. A cut behind the row it is
 	//! asked about means the positions are not the ordered, row-relative ones that were produced - preparation
@@ -88,14 +84,10 @@ public:
 
 	//! Whether one of the cuts falls within 'rows' rows starting at 'begin': preparation can keep its fast
 	//! path for spans without a cut
-	bool HasCutInRange(idx_t begin, idx_t rows) {
-		return next_cut < cuts->size() && (*cuts)[next_cut] < begin + rows;
-	}
+	bool HasCutInRange(idx_t begin, idx_t rows);
 
 	//! 'rows' more values of this column were prepared
-	void AdvanceRows(idx_t rows) {
-		rows_seen += rows;
-	}
+	void AdvanceRows(idx_t rows);
 
 	//! The row group is done: every cut was offered a row and every row was seen. Then the borrowed cuts are
 	//! forgotten - a prepared row group carries no cursor.

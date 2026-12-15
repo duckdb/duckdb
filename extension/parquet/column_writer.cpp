@@ -627,6 +627,22 @@ hash_t Hash(double_na_equal val) {
 	return Hash<double>(val.val);
 }
 
+bool PageCutCursor::Active() const {
+	return cuts != nullptr;
+}
+
+idx_t PageCutCursor::RowsSeen() const {
+	return rows_seen;
+}
+
+bool PageCutCursor::HasCutInRange(idx_t begin, idx_t rows) {
+	return next_cut < cuts->size() && (*cuts)[next_cut] < begin + rows;
+}
+
+void PageCutCursor::AdvanceRows(idx_t rows) {
+	rows_seen += rows;
+}
+
 void PageCutCursor::Finish(idx_t row_count) {
 	if (cuts && (next_cut != cuts->size() || rows_seen != row_count)) {
 		throw InternalException("Page cuts were not fully consumed (%llu of %llu cuts, %llu of %llu rows)", next_cut,
