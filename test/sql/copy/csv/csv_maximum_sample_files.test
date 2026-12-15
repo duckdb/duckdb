@@ -6,10 +6,10 @@
 loop i 10 43
 
 statement ok
-COPY (SELECT CASE WHEN ${i} = 41 THEN 'abc' ELSE '${i}' END AS a) TO '{TEST_DIR}/sample_32_${i}.csv' (HEADER)
+COPY (SELECT CASE WHEN {i} = 41 THEN 'abc' ELSE '{i}' END AS a) TO '{TEST_DIR}/sample_32_{i}.csv' (HEADER)
 
 statement ok
-COPY (SELECT CASE WHEN ${i} = 42 THEN 'abc' ELSE '${i}' END AS a) TO '{TEST_DIR}/sample_33_${i}.csv' (HEADER)
+COPY (SELECT CASE WHEN {i} = 42 THEN 'abc' ELSE '{i}' END AS a) TO '{TEST_DIR}/sample_33_{i}.csv' (HEADER)
 
 endloop
 
