@@ -925,13 +925,16 @@ EXPLAIN SELECT 0 AS g, sum(f.amount), count(*) FROM wd.fact_wide f JOIN wd.dim_w
 physical_plan	<!REGEX>:.*Union.*
 
 # string constants cost the merged scan more per row than numbers, and long ones, compared through a pointer, more
-# than ones that fit into a string_t, so five branches over long strings are kept where twelve over short strings
-# are merged
+# than ones that fit into a string_t, so twelve branches over long strings are kept where twelve over short strings,
+# up to the twelve bytes that fit into a string_t, are merged
 statement ok
 CREATE TABLE cl.paths AS SELECT ('catalog/section/subsection/category-' || (hash(i) % 1000))::VARCHAR AS kv, (i % 100)::BIGINT AS amount FROM range(65536) r(i);
 
 statement ok
 CREATE TABLE cl.codes AS SELECT ('c' || (hash(i) % 1000))::VARCHAR AS kv, (i % 100)::BIGINT AS amount FROM range(65536) r(i);
+
+statement ok
+CREATE TABLE cl.inline_codes AS SELECT ('code-' || lpad((hash(i) % 1000)::VARCHAR, 7, '0'))::VARCHAR AS kv, (i % 100)::BIGINT AS amount FROM range(65536) r(i);
 
 statement ok
 CHECKPOINT cl;
@@ -942,12 +945,22 @@ EXPLAIN SELECT 0 AS b, count(*), sum(amount) FROM cl.paths WHERE kv = 'catalog/s
 physical_plan	<REGEX>:.*Union.*
 
 query II
+EXPLAIN SELECT 0 AS b, count(*), sum(amount) FROM cl.paths WHERE kv = 'catalog/section/subsection/category-5' UNION ALL SELECT 1, count(*), sum(amount) FROM cl.paths WHERE kv = 'catalog/section/subsection/category-17' UNION ALL SELECT 2, count(*), sum(amount) FROM cl.paths WHERE kv = 'catalog/section/subsection/category-99' UNION ALL SELECT 3, count(*), sum(amount) FROM cl.paths WHERE kv = 'catalog/section/subsection/category-123' UNION ALL SELECT 4, count(*), sum(amount) FROM cl.paths WHERE kv = 'catalog/section/subsection/category-456' UNION ALL SELECT 5, count(*), sum(amount) FROM cl.paths WHERE kv = 'catalog/section/subsection/category-777' UNION ALL SELECT 6, count(*), sum(amount) FROM cl.paths WHERE kv = 'catalog/section/subsection/category-812' UNION ALL SELECT 7, count(*), sum(amount) FROM cl.paths WHERE kv = 'catalog/section/subsection/category-901' UNION ALL SELECT 8, count(*), sum(amount) FROM cl.paths WHERE kv = 'catalog/section/subsection/category-42' UNION ALL SELECT 9, count(*), sum(amount) FROM cl.paths WHERE kv = 'catalog/section/subsection/category-64' UNION ALL SELECT 10, count(*), sum(amount) FROM cl.paths WHERE kv = 'catalog/section/subsection/category-128' UNION ALL SELECT 11, count(*), sum(amount) FROM cl.paths WHERE kv = 'catalog/section/subsection/category-999';
+----
+physical_plan	<REGEX>:.*Union.*
+
+query II
 EXPLAIN SELECT 0 AS b, count(*), sum(amount) FROM cl.codes WHERE kv = 'c5' UNION ALL SELECT 1, count(*), sum(amount) FROM cl.codes WHERE kv = 'c17' UNION ALL SELECT 2, count(*), sum(amount) FROM cl.codes WHERE kv = 'c99' UNION ALL SELECT 3, count(*), sum(amount) FROM cl.codes WHERE kv = 'c123' UNION ALL SELECT 4, count(*), sum(amount) FROM cl.codes WHERE kv = 'c456';
 ----
 physical_plan	<REGEX>:.*Union.*
 
 query II
 EXPLAIN SELECT 0 AS b, count(*), sum(amount) FROM cl.codes WHERE kv = 'c5' UNION ALL SELECT 1, count(*), sum(amount) FROM cl.codes WHERE kv = 'c17' UNION ALL SELECT 2, count(*), sum(amount) FROM cl.codes WHERE kv = 'c99' UNION ALL SELECT 3, count(*), sum(amount) FROM cl.codes WHERE kv = 'c123' UNION ALL SELECT 4, count(*), sum(amount) FROM cl.codes WHERE kv = 'c456' UNION ALL SELECT 5, count(*), sum(amount) FROM cl.codes WHERE kv = 'c777' UNION ALL SELECT 6, count(*), sum(amount) FROM cl.codes WHERE kv = 'c812' UNION ALL SELECT 7, count(*), sum(amount) FROM cl.codes WHERE kv = 'c901' UNION ALL SELECT 8, count(*), sum(amount) FROM cl.codes WHERE kv = 'c42' UNION ALL SELECT 9, count(*), sum(amount) FROM cl.codes WHERE kv = 'c64' UNION ALL SELECT 10, count(*), sum(amount) FROM cl.codes WHERE kv = 'c128' UNION ALL SELECT 11, count(*), sum(amount) FROM cl.codes WHERE kv = 'c999';
+----
+physical_plan	<!REGEX>:.*Union.*
+
+query II
+EXPLAIN SELECT 0 AS b, count(*), sum(amount) FROM cl.inline_codes WHERE kv = 'code-0000005' UNION ALL SELECT 1, count(*), sum(amount) FROM cl.inline_codes WHERE kv = 'code-0000017' UNION ALL SELECT 2, count(*), sum(amount) FROM cl.inline_codes WHERE kv = 'code-0000099' UNION ALL SELECT 3, count(*), sum(amount) FROM cl.inline_codes WHERE kv = 'code-0000123' UNION ALL SELECT 4, count(*), sum(amount) FROM cl.inline_codes WHERE kv = 'code-0000456' UNION ALL SELECT 5, count(*), sum(amount) FROM cl.inline_codes WHERE kv = 'code-0000777' UNION ALL SELECT 6, count(*), sum(amount) FROM cl.inline_codes WHERE kv = 'code-0000812' UNION ALL SELECT 7, count(*), sum(amount) FROM cl.inline_codes WHERE kv = 'code-0000901' UNION ALL SELECT 8, count(*), sum(amount) FROM cl.inline_codes WHERE kv = 'code-0000042' UNION ALL SELECT 9, count(*), sum(amount) FROM cl.inline_codes WHERE kv = 'code-0000064' UNION ALL SELECT 10, count(*), sum(amount) FROM cl.inline_codes WHERE kv = 'code-0000128' UNION ALL SELECT 11, count(*), sum(amount) FROM cl.inline_codes WHERE kv = 'code-0000999';
 ----
 physical_plan	<!REGEX>:.*Union.*
 
