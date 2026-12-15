@@ -110,6 +110,9 @@ static unique_ptr<Expression> PlanExtremumRewrite(Binder &binder, BoundSubqueryE
 	// under that collation, so it is pushed here. BIT and VARIANT are the exception: min/max pushes its own
 	// collation for those, and doing it first makes that branch a no-op, after which the aggregate falls
 	// through to its binary-key implementation whose return type is BLOB.
+	// Where the collation is pushed, the extremum is a comparison key (a BLOB for an ICU collation, a UBIGINT for a
+	// TIMETZ) rather than a value of the compared type
+	bool extremum_is_key = false;
 	if (child_type != compare_type && compare_type.IsNested() && compare_type.id() != LogicalTypeId::VARIANT) {
 		// The collation of a nested type is pushed field by field, by an expression that is typed by the compared
 		// type and cannot be applied to a column of another type. Where the compared type takes such a collation,
@@ -117,9 +120,10 @@ static unique_ptr<Expression> PlanExtremumRewrite(Binder &binder, BoundSubqueryE
 		auto cast_child = BoundCastExpression::AddCastToType(binder.context, min_max_child->Copy(), compare_type);
 		if (ExpressionBinder::PushCollation(binder.context, cast_child, compare_type)) {
 			min_max_child = std::move(cast_child);
+			extremum_is_key = true;
 		}
 	} else if (compare_type.id() != LogicalTypeId::BIT && compare_type.id() != LogicalTypeId::VARIANT) {
-		ExpressionBinder::PushCollation(binder.context, min_max_child, compare_type);
+		extremum_is_key = ExpressionBinder::PushCollation(binder.context, min_max_child, compare_type);
 	}
 	min_max_children.push_back(std::move(min_max_child));
 
@@ -172,19 +176,18 @@ static unique_ptr<Expression> PlanExtremumRewrite(Binder &binder, BoundSubqueryE
 	current_else =
 	    make_uniq<BoundCaseExpression>(std::move(count_star_gt_count_child), null_val->Copy(), std::move(current_else));
 
-	// 3. WHEN X > MIN(Y) THEN TRUE
+	// 3. WHEN X > MIN(Y) THEN TRUE, both sides under the collation of the compared type
 	auto x_cast = BoundCastExpression::AddCastToType(binder.context, x_expr.Copy(), compare_type);
-	auto extremum_cast = BoundCastExpression::AddCastToType(binder.context, std::move(extremum_ref), compare_type);
+	ExpressionBinder::PushCollation(binder.context, x_cast, compare_type);
+	unique_ptr<Expression> extremum = std::move(extremum_ref);
+	if (!extremum_is_key) {
+		extremum = BoundCastExpression::AddCastToType(binder.context, std::move(extremum), compare_type);
+		ExpressionBinder::PushCollation(binder.context, extremum, compare_type);
+	}
+	// else the extremum is the key already, which orders as the comparison does and has no cast back to the
+	// compared type, so the key of X is compared with it as it is
 	unique_ptr<Expression> x_op_min =
-	    BoundComparisonExpression::Create(cmp_type, std::move(x_cast), std::move(extremum_cast));
-
-	// Push collations for the comparison
-	ExpressionBinder::PushCollation(binder.context,
-	                                BoundComparisonExpression::LeftMutable(x_op_min->Cast<BoundFunctionExpression>()),
-	                                compare_type);
-	ExpressionBinder::PushCollation(binder.context,
-	                                BoundComparisonExpression::RightMutable(x_op_min->Cast<BoundFunctionExpression>()),
-	                                compare_type);
+	    BoundComparisonExpression::Create(cmp_type, std::move(x_cast), std::move(extremum));
 
 	current_else = make_uniq<BoundCaseExpression>(std::move(x_op_min), true_val->Copy(), std::move(current_else));
 
