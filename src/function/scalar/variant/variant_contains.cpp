@@ -431,11 +431,13 @@ static void VariantContainsFunction(DataChunk &input, ExpressionState &state, Ve
 
 	VariantContainsState search_state;
 	for (idx_t row_idx = 0; row_idx < count; row_idx++) {
-		if (!haystacks.RowIsValid(row_idx) || !needles.RowIsValid(row_idx)) {
+		const auto haystack = haystacks[row_idx];
+		const auto needle = needles[row_idx];
+		if (haystack.IsNull() || needle.IsNull()) {
 			result_writer.WriteNull();
 			continue;
 		}
-		result_writer.WriteValue(HaystackContains(haystacks[row_idx], needles[row_idx], search_state));
+		result_writer.WriteValue(HaystackContains(haystack, needle, search_state));
 	}
 }
 

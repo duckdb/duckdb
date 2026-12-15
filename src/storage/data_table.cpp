@@ -445,6 +445,16 @@ shared_ptr<IndexEntry> DataTable::AddBuildingIndex(DuckTransaction &transaction,
 	                                      transaction.GetTransactionId());
 }
 
+shared_ptr<IndexEntry> DataTable::AddBuildingIndex(DuckTransaction &transaction, const CreateIndexInfo &create_info) {
+	auto &transaction_manager = DuckTransactionManager::Get(db);
+	auto placeholder = make_uniq<UnboundIndex>(create_info.Copy(), IndexStorageInfo(), TableIOManager::Get(*this), db);
+	// no commit is in progress: every later commit sees the entry
+	unique_lock<mutex> table_lock;
+	auto commit_lock = LockMainTableForIndex(table_lock);
+	return info->indexes.AddBuildingIndex(std::move(placeholder), transaction_manager.GetLastCommit(),
+	                                      transaction.GetTransactionId());
+}
+
 //! The maximum changed rows merged while holding the commit lock
 static constexpr idx_t INDEX_BUILD_LOCKED_ROWS = DEFAULT_ROW_GROUP_SIZE;
 //! The maximum merge rounds outside the commit lock
@@ -479,7 +489,7 @@ shared_ptr<IndexEntry> DataTable::FinishIndexBuild(ClientContext &context, DuckT
 		// under the commit lock, a commit and its revert always land in the same deltas
 		auto deltas = entry->TakeBuildDeltas();
 		if (deltas.changed_rows <= INDEX_BUILD_LOCKED_ROWS) {
-			IndexEntry::MergeBuildDeltas(*index, deltas);
+			IndexEntry::MergeBuildDeltas(*index, deltas, row_groups->GetTypes());
 			entry->FinishBuild(std::move(index), index_oid, check_mode);
 			return entry;
 		}
@@ -494,7 +504,7 @@ shared_ptr<IndexEntry> DataTable::FinishIndexBuild(ClientContext &context, DuckT
 		}
 		table_lock.unlock();
 		commit_lock.unlock();
-		IndexEntry::MergeBuildDeltas(*index, deltas);
+		IndexEntry::MergeBuildDeltas(*index, deltas, row_groups->GetTypes());
 		context.FastInterruptCheck();
 		previous_changed_rows = deltas.changed_rows;
 		rounds++;
@@ -644,9 +654,10 @@ void DataTable::Fetch(DuckTransaction &transaction, DataChunk &result, const vec
 	}
 
 	// Mixed: some rows are committed, some are local.
-	// row_groups->Fetch silently skips local row IDs, packing committed rows at 0..committed_count-1.
+	// row_groups->Fetch skips local and invisible rows, packing surviving committed rows at 0..fetched_committed-1.
 	row_groups->Fetch(transaction, result, column_ids, row_identifiers, fetch_count, state);
-	D_ASSERT(result.size() == committed_count);
+	const idx_t fetched_committed = result.size();
+	D_ASSERT(fetched_committed <= committed_count);
 
 	// Fetch local rows into a separate chunk.
 	auto &allocator = Allocator::Get(db);
@@ -656,24 +667,31 @@ void DataTable::Fetch(DuckTransaction &transaction, DataChunk &result, const vec
 	local_row_ids.Flatten();
 	ColumnFetchState local_fetch_state(state.context);
 	local_storage.FetchChunk(*this, local_row_ids, local_count, column_ids, local_chunk, local_fetch_state);
+	const idx_t fetched_local = local_chunk.size();
+	D_ASSERT(fetched_local <= local_count);
 
-	// Append local rows after committed rows in the result.
-	for (idx_t col = 0; col < result.ColumnCount(); col++) {
-		VectorOperations::Copy(local_chunk.data[col], result.data[col], local_count, 0, committed_count);
+	// Append surviving local rows after surviving committed rows in the result.
+	if (fetched_local > 0) {
+		for (idx_t col = 0; col < result.ColumnCount(); col++) {
+			VectorOperations::Copy(local_chunk.data[col], result.data[col], fetched_local, 0, fetched_committed);
+		}
 	}
-	result.SetChildCardinality(committed_count + local_count);
+	const idx_t fetched_total = fetched_committed + fetched_local;
+	result.SetChildCardinality(fetched_total);
 
-	// Build inverse permutation to restore original row order.
-	// Current layout: [committed rows in relative order | local rows in relative order].
-	SelectionVector inv_perm(fetch_count);
-	for (idx_t i = 0; i < committed_count; i++) {
-		inv_perm.set_index(committed_sel.get_index(i), i);
-	}
-	for (idx_t j = 0; j < local_count; j++) {
-		inv_perm.set_index(local_sel.get_index(j), committed_count + j);
-	}
-	for (idx_t col = 0; col < result.ColumnCount(); col++) {
-		result.data[col].Slice(inv_perm, fetch_count);
+	// Restore the input order only when every row was fetched
+	if (fetched_total == fetch_count) {
+		// Current layout: [committed rows in relative order | local rows in relative order].
+		SelectionVector inv_perm(fetch_count);
+		for (idx_t i = 0; i < committed_count; i++) {
+			inv_perm.set_index(committed_sel.get_index(i), i);
+		}
+		for (idx_t j = 0; j < local_count; j++) {
+			inv_perm.set_index(local_sel.get_index(j), committed_count + j);
+		}
+		for (idx_t col = 0; col < result.ColumnCount(); col++) {
+			result.data[col].Slice(inv_perm, fetch_count);
+		}
 	}
 	RowGroup::VerifyScannedValues(result);
 }
@@ -957,8 +975,7 @@ void DataTable::VerifyAppendConstraints(ConstraintState &constraint_state, Clien
 			}
 			D_ASSERT(col.Type().id() != LogicalTypeId::ANY);
 			generated_check_binder.target_type = col.Type();
-			auto to_be_bound_expression = col.GeneratedExpression().Copy();
-			auto bound_expression = generated_check_binder.Bind(to_be_bound_expression);
+			auto bound_expression = generated_check_binder.Bind(col.GeneratedExpression());
 			VerifyGeneratedExpressionSuccess(context, table, chunk, *bound_expression, col.Oid());
 		}
 	}
@@ -1173,9 +1190,8 @@ void DataTable::LocalAppend(DuckTableEntry &table, ClientContext &context, Colum
 			continue;
 		}
 
-		auto default_copy = col.DefaultValue().Copy();
 		default_binder.target_type = col.Type();
-		auto bound_default = default_binder.Bind(default_copy);
+		auto bound_default = default_binder.Bind(col.DefaultValue());
 		expressions.push_back(std::move(bound_default));
 	}
 
@@ -1403,9 +1419,9 @@ void DataTable::RevertAppend(DuckTransaction &transaction, idx_t start_row, idx_
 // Indexes
 //===--------------------------------------------------------------------===//
 void DataTable::RemoveFromIndexes(Context &context, Vector &row_identifiers, idx_t count, IndexRemovalType removal_type,
-                                  optional_idx active_checkpoint, VisibilityBound bound) {
+                                  optional_idx active_checkpoint, VisibilityBound bound, transaction_t commit_id) {
 	row_groups->RemoveFromIndexes(context, info->indexes, row_identifiers, count, removal_type, active_checkpoint,
-	                              bound);
+	                              bound, commit_id);
 }
 
 //===--------------------------------------------------------------------===//

@@ -245,9 +245,9 @@ struct MergeActionLocalState {
 };
 
 struct MatchResult {
-	MatchResult(ClientContext &context, const vector<LogicalType> &types) : sel(STANDARD_VECTOR_SIZE), count(0) {
+	explicit MatchResult(const vector<LogicalType> &types) : sel(STANDARD_VECTOR_SIZE), count(0) {
 		chunk = make_uniq<DataChunk>();
-		chunk->Initialize(context, types);
+		chunk->InitializeEmpty(types);
 	}
 
 	SelectionVector sel;
@@ -281,7 +281,7 @@ public:
 			        : nullptr);
 		}
 		for (idx_t i = 0; i < 3; i++) {
-			match_results.emplace_back(context.client, op.children[0].get().types);
+			match_results.emplace_back(op.children[0].get().types);
 		}
 	}
 
@@ -294,7 +294,7 @@ public:
 
 public:
 	//! Compute the input chunk of the given action - evaluating the action condition and any expressions
-	optional_ptr<DataChunk> ComputeActionInput(ClientContext &context, MergeIntoOperator &action, DataChunk &chunk,
+	optional_ptr<DataChunk> ComputeActionInput(MergeIntoOperator &action, DataChunk &chunk,
 	                                           MergeActionLocalState &action_state) {
 		auto &current_count = sink_state.current_count;
 		auto &current_sel = sink_state.current_sel;
@@ -304,12 +304,16 @@ public:
 		if (current_count == 0) {
 			return nullptr;
 		}
-		if (!sliced_chunk) {
-			sliced_chunk = make_uniq<DataChunk>();
-			sliced_chunk->Initialize(context, chunk.GetTypes());
-		} else {
-			sliced_chunk->Reset();
-		}
+		auto slice_chunk = [&](const SelectionVector &sel, idx_t count) -> DataChunk & {
+			if (!sliced_chunk) {
+				sliced_chunk = make_uniq<DataChunk>();
+				sliced_chunk->InitializeEmpty(chunk.GetTypes());
+			} else {
+				sliced_chunk->Reset();
+			}
+			sliced_chunk->Slice(chunk, sel, count);
+			return *sliced_chunk;
+		};
 		optional_ptr<DataChunk> result;
 		if (action.condition) {
 			// if we have a condition we need to evaluate it
@@ -320,17 +324,20 @@ public:
 				// no matches - move to next action
 				return nullptr;
 			}
-			// slice the chunk for this action with the matching sel
-			sliced_chunk->Slice(chunk, selected_sel, match_count);
-			result = sliced_chunk;
+			if (match_count == chunk.size()) {
+				// all rows matched - skip adding a selection vector
+				result = chunk;
+			} else {
+				// slice the chunk for this action with the matching sel
+				result = slice_chunk(selected_sel, match_count);
+			}
 
 			// for the next chunk - update the matches
 			current_count = current_count - match_count;
 			current_sel.Initialize(remaining_sel);
 		} else if (current_count != chunk.size()) {
 			// if we have previously processed rows - remove them
-			sliced_chunk->Slice(chunk, current_sel, current_count);
-			result = sliced_chunk;
+			result = slice_chunk(current_sel, current_count);
 		} else {
 			result = chunk;
 		}
@@ -387,7 +394,7 @@ public:
 			auto &action_state = local_state.states[i];
 			if (!input_chunk) {
 				// first time processing this action - compute the input chunk
-				input_chunk = local_state.ComputeActionInput(context.client, *action, chunk, action_state);
+				input_chunk = local_state.ComputeActionInput(*action, chunk, action_state);
 				if (!input_chunk) {
 					// no data for this action - move to next action
 					continue;
@@ -460,18 +467,24 @@ void PhysicalMergeInto::ComputeMatches(MergeIntoLocalState &local_state, DataChu
 	if (source_marker.IsValid()) {
 		// source marker - check both row id and source marker
 		auto source_marker_validity = chunk.data[source_marker.GetIndex()].Validity();
-		for (idx_t i = 0; i < chunk.size(); i++) {
-			if (!source_marker_validity.IsValid(i)) {
-				// source marker is NULL - no source match
-				not_matched_by_source.sel.set_index(not_matched_by_source.count++, i);
-			} else if (!row_id_validity.IsValid(i)) {
-				// target marker is NULL - no target match
-				not_matched.sel.set_index(not_matched.count++, i);
-			} else {
-				// match
-				matched.sel.set_index(matched.count++, i);
+		if (source_marker_validity.CannotHaveNull() && row_id_validity.CannotHaveNull()) {
+			matched.count = chunk.size();
+		} else {
+			for (idx_t i = 0; i < chunk.size(); i++) {
+				if (!source_marker_validity.IsValid(i)) {
+					// source marker is NULL - no source match
+					not_matched_by_source.sel.set_index(not_matched_by_source.count++, i);
+				} else if (!row_id_validity.IsValid(i)) {
+					// target marker is NULL - no target match
+					not_matched.sel.set_index(not_matched.count++, i);
+				} else {
+					// match
+					matched.sel.set_index(matched.count++, i);
+				}
 			}
 		}
+	} else if (row_id_validity.CannotHaveNull()) {
+		matched.count = chunk.size();
 	} else {
 		// no source marker - only check row-ids
 		for (idx_t i = 0; i < chunk.size(); i++) {
@@ -491,7 +504,11 @@ void PhysicalMergeInto::ComputeMatches(MergeIntoLocalState &local_state, DataChu
 			continue;
 		}
 		match.chunk->Reset();
-		match.chunk->Slice(chunk, match.sel, match.count);
+		if (match.count == chunk.size()) {
+			match.chunk->Reference(chunk);
+		} else {
+			match.chunk->Slice(chunk, match.sel, match.count);
+		}
 	}
 }
 
