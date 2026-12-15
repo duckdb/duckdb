@@ -182,6 +182,39 @@ TEST_CASE("Partition filter statistics validate value types independently of col
 #endif
 }
 
+TEST_CASE("NULL filter constants preserve min and max bounds", "[optimizer][partition_filter_statistics]") {
+	for (const Value &value : {Value::INTEGER(1), Value::DATE(2020, 1, 1)}) {
+		for (ExpressionType comparison :
+		     {ExpressionType::COMPARE_LESSTHAN, ExpressionType::COMPARE_GREATERTHANOREQUALTO,
+		      ExpressionType::COMPARE_EQUAL}) {
+			BaseStatistics stats = BaseStatistics::FromConstant(value);
+			auto filter = ExpressionFilter::CreateComparisonFilter(comparison, Value(value.type()));
+			StatisticsPropagator::UpdateFilterStatistics(stats, *filter);
+			CHECK(NumericStats::Min(stats) == value);
+			CHECK(NumericStats::Max(stats) == value);
+		}
+	}
+}
+
+TEST_CASE("TIMETZ filters preserve raw min and max bounds", "[optimizer][partition_filter_statistics]") {
+	// SQL comparisons use timetz_byte_comparable. Exercise the raw column filter directly.
+	const Value minimum = Value("05:00:00+00").DefaultCastAs(LogicalType::TIME_TZ);
+	const Value maximum = Value("14:00:00+08").DefaultCastAs(LogicalType::TIME_TZ);
+	BaseStatistics stats = NumericStats::CreateUnknown(LogicalType::TIME_TZ);
+	NumericStats::SetMin(stats, minimum);
+	NumericStats::SetMax(stats, maximum);
+
+	// Both endpoints are inside (04:00, 08:00) UTC, despite their local clock times.
+	auto lower = ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_GREATERTHAN,
+	                                                      Value("07:00:00+03").DefaultCastAs(LogicalType::TIME_TZ));
+	auto upper = ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_LESSTHAN,
+	                                                      Value("08:00:00+00").DefaultCastAs(LogicalType::TIME_TZ));
+	StatisticsPropagator::UpdateFilterStatistics(stats, *lower);
+	StatisticsPropagator::UpdateFilterStatistics(stats, *upper);
+	CHECK(NumericStats::Min(stats) == minimum);
+	CHECK(NumericStats::Max(stats) == maximum);
+}
+
 TEST_CASE("Complete scan filter traversal includes mapped hints", "[optimizer][partition_filter_statistics]") {
 	TableFilterSet filters;
 	filters.PushMultiColumnFilter(

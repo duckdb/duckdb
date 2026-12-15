@@ -517,9 +517,9 @@ void StatisticsPropagator::CreateFilterFromJoinStats(unique_ptr<LogicalOperator>
 	if (mode != StatisticsPropagationMode::FULL) {
 		return;
 	}
-	// Match the numeric types supported by UpdateFilterStatistics.
+	// Match the types supported by UpdateFilterStatistics.
 	auto column = GetFilterColumn(context, *expr);
-	if (!column || !expr->GetReturnType().IsNumeric() || !HasNumericMinMax(stats_before) ||
+	if (!column || !SupportsFilterMinMax(expr->GetReturnType()) || !HasNumericMinMax(stats_before) ||
 	    !HasNumericMinMax(stats_after)) {
 		return;
 	}
