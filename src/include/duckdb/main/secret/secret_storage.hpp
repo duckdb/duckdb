@@ -222,8 +222,7 @@ protected:
 //! That gives automatic, crash-robust cleanup (the secrets die with the ClientContext) and full isolation between
 //! connections. A context-less lookup (e.g. a system/background call) simply returns no match, so it never leaks
 //! across connections and never resolves where there is no connection to attribute the request to.
-//! The container keeps the pre-image of every secret the active transaction touched, so a CREATE or DROP inside an
-//! aborted transaction is undone (unlike in the global storages).
+//! Like the global storages, it is not transactional: a CREATE or DROP is not undone when its transaction rolls back.
 class ConnectionSecretStorage : public SecretStorage {
 public:
 	explicit ConnectionSecretStorage(const string &name_p) : SecretStorage(name_p, CONNECTION_STORAGE_OFFSET) {

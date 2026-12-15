@@ -20,7 +20,6 @@
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/client_context_state.hpp"
 #include "duckdb/main/secret/secret.hpp"
-#include "duckdb/transaction/meta_transaction.hpp"
 
 namespace duckdb {
 
@@ -552,53 +551,11 @@ constexpr const char *CONNECTION_SECRET_STATE_KEY = "connection_secret_storage";
 
 //! Per-connection secret container. Lives on the ClientContext's RegisteredStateManager, so it is destroyed exactly
 //! when the connection (its ClientContext) goes away - giving automatic, crash-robust cleanup with no cooperation.
-//! Rollback needs no versioning: the container is private to a single connection, and a connection runs one
-//! transaction at a time, so there is never a second snapshot to serve.
-//! All that is needed is undo - the pre-image of every secret the active transaction touched, replayed if it aborts.
+//! Like the global storages, the container is not transactional: a rollback does not undo its changes.
 struct ConnectionSecretState : public ClientContextState {
 	mutex lock;
-	//! The secrets of this connection: the last committed state, plus the changes of the active transaction
+	//! The secrets of this connection
 	identifier_map_t<unique_ptr<SecretEntry>> secrets;
-
-	//! Records the pre-image of `name` before the active transaction modifies it, so that a rollback can restore it.
-	//! Only the first change per name is recorded, making the undo replay order-independent.
-	void StageChange(MetaTransaction &transaction, const Identifier &name) {
-		if (undo_transaction_id != transaction.global_transaction_id) {
-			// First change of a new transaction: any leftover pre-images belong to a transaction that already ended
-			undo_log.clear();
-			undo_transaction_id = transaction.global_transaction_id;
-		}
-		if (undo_log.find(name) != undo_log.end()) {
-			return;
-		}
-		auto entry = secrets.find(name);
-		auto pre_image = entry == secrets.end() ? nullptr : make_uniq<SecretEntry>(*entry->second);
-		undo_log.emplace(name, std::move(pre_image));
-	}
-
-	void TransactionCommit(MetaTransaction &transaction, ClientContext &context) override {
-		lock_guard<mutex> guard(lock);
-		undo_log.clear();
-	}
-
-	void TransactionRollback(MetaTransaction &transaction, ClientContext &context) override {
-		lock_guard<mutex> guard(lock);
-		for (auto &entry : undo_log) {
-			if (entry.second) {
-				secrets[entry.first] = std::move(entry.second);
-			} else {
-				// The secret did not exist before the transaction
-				secrets.erase(entry.first);
-			}
-		}
-		undo_log.clear();
-	}
-
-private:
-	//! Pre-images of the secrets modified by the active transaction, a null entry meaning "did not exist"
-	identifier_map_t<unique_ptr<SecretEntry>> undo_log;
-	//! The transaction the pre-images belong to
-	transaction_t undo_transaction_id = 0;
 };
 
 //! Fetch the calling connection's secret container. With create=false returns nullptr when there is no context or no
@@ -647,7 +604,6 @@ unique_ptr<SecretEntry> ConnectionSecretStorage::StoreSecret(unique_ptr<const Ba
 	entry->persist_type = SecretPersistType::TEMPORARY;
 	entry->storage_mode = storage_name;
 	auto result = make_uniq<SecretEntry>(*entry);
-	state->StageChange(MetaTransaction::Get(transaction->GetContext()), name);
 	state->secrets[name] = std::move(entry);
 	return result;
 }
@@ -689,10 +645,7 @@ void ConnectionSecretStorage::DropSecretByName(const Identifier &name, OnEntryNo
 	idx_t erased = 0;
 	if (state) {
 		lock_guard<mutex> guard(state->lock);
-		if (state->secrets.find(name) != state->secrets.end()) {
-			state->StageChange(MetaTransaction::Get(transaction->GetContext()), name);
-			erased = state->secrets.erase(name);
-		}
+		erased = state->secrets.erase(name);
 	}
 	if (erased == 0 && on_entry_not_found == OnEntryNotFound::THROW_EXCEPTION) {
 		throw InvalidInputException("Connection secret with name '%s' not found", name.GetIdentifierName());
