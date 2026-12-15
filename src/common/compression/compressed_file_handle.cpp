@@ -173,7 +173,16 @@ void CompressedStreamFileHandle::SyncData() {
 		throw InternalException("CompressedStreamFileHandle::SyncData: the file is not open");
 	}
 	if (writer) {
-		writer->Flush();
+		try {
+			writer->Flush();
+		} catch (...) {
+			auto error = std::current_exception();
+			try {
+				AbortCompressedWrite();
+			} catch (...) { // NOLINT
+			}
+			std::rethrow_exception(error);
+		}
 	}
 	child_handle->Sync();
 }

@@ -194,6 +194,21 @@ public:
 	atomic<idx_t> failed_syncs {0};
 };
 
+// Fails every write while it is told to, as the local file system does when the device is full.
+class FailingWriteFileSystem : public LocalFileSystem {
+public:
+	using LocalFileSystem::Write;
+	int64_t Write(FileHandle &handle, void *buffer, int64_t nr_bytes) override {
+		if (fail_writes) {
+			throw IOException("write failed!");
+		}
+		return LocalFileSystem::Write(handle, buffer, nr_bytes);
+	}
+
+	//! Set between calls only
+	bool fail_writes = false;
+};
+
 // Claims the local paths whose name starts with "claimed_" and records the directories it is asked to sync.
 class ClaimingFileSystem : public LocalFileSystem {
 public:
@@ -1245,6 +1260,31 @@ TEST_CASE("A compressed file takes writes after a sync", "[api][copy]") {
 	    "SELECT count(*) FROM duckdb_logs_parsed('FileSystem') WHERE op = 'SYNC' AND path = '%s'", output));
 	REQUIRE(CHECK_COLUMN(result, 0, {3}));
 	fs.RemoveFile(output);
+}
+
+TEST_CASE("A compressed file is aborted when a sync cannot write its frames", "[api][copy]") {
+	auto failing_fs = make_uniq<FailingWriteFileSystem>();
+	auto &write_fs = *failing_fs;
+	DBConfig config;
+	config.file_system = make_uniq<VirtualFileSystem>(std::move(failing_fs));
+	DuckDB db(nullptr, &config);
+	Connection connection(db);
+	auto &fs = FileSystem::GetFileSystem(*connection.context);
+	auto output = TestCreatePath("copy_fsync_failed_frame.csv.gz");
+	fs.TryRemoveFile(output);
+	FileOpenFlags flags =
+	    FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW | FileFlags::FILE_FLAGS_EXCLUSIVE_CREATE;
+	flags.SetCompression(FileCompressionType::GZIP);
+	auto handle = fs.OpenFile(output, flags);
+
+	string data = "1\n";
+	handle->Write(&data[0], data.size());
+	write_fs.fail_writes = true;
+	REQUIRE_THROWS_WITH(handle->Sync(), Catch::Contains("write failed!"));
+	write_fs.fail_writes = false;
+	// a file that lost a frame is not closed as a complete one
+	handle->Close();
+	REQUIRE(!fs.FileExists(output));
 }
 
 TEST_CASE("COPY with FSYNC reports a failed sync as an IO error", "[api][copy]") {
