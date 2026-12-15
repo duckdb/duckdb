@@ -1572,9 +1572,11 @@ FunctionBinder::ResolveScalarFunctionTypes(shared_ptr<const ScalarFunction> func
 	for (auto &argument_type : bound_function.GetArguments()) {
 		VerifyTemplateType(argument_type, bound_function.GetName());
 	}
-	const bool is_index_key = arguments_collated || (binder && binder->IsBindingIndexKey());
-	result.pushed_collation =
-	    PushArgumentCollations(context, bound_function, bound_function.GetProperties(), arguments, is_index_key);
+	if (!arguments_collated) {
+		const bool is_index_key = binder && binder->IsBindingIndexKey();
+		result.pushed_collation =
+		    PushArgumentCollations(context, bound_function, bound_function.GetProperties(), arguments, is_index_key);
+	}
 	CastToFunctionArguments(bound_function, arguments);
 	return result;
 }
@@ -1611,7 +1613,9 @@ FunctionBinder::ResolveFunction(shared_ptr<const ScalarFunction> function_p, vec
 		bound_function.GetModifiedDatabasesCallback()(context, input);
 	}
 
-	PropagateReturnCollation(bound_function, bound_function.GetProperties(), arguments, resolved.pushed_collation);
+	if (!arguments_collated) {
+		PropagateReturnCollation(bound_function, bound_function.GetProperties(), arguments, resolved.pushed_collation);
+	}
 	bound_function.SetLogicalReturnType(bound_function.GetReturnType());
 
 	return {std::move(bound_function), std::move(bind_info)};

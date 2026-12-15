@@ -66,7 +66,9 @@ public:
 
 	optional_ptr<Binder> binder;
 	ClientContext &context;
-	//! Set when the arguments were bound before, so their collations are not pushed again
+	//! Set when the arguments were bound before. A scalar function keeps the collations of that bind: its arguments
+	//! hold their collation keys already, so no collation is derived from the argument types again. The bind
+	//! callback of an aggregate applies the collations its argument types state, but not the default collation
 	bool arguments_collated = false;
 
 public:
