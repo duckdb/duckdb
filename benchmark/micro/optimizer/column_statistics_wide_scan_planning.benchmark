@@ -30,8 +30,7 @@ FROM read_parquet('${BENCHMARK_DIR}/column_statistics_wide_scan.parquet',
 JOIN read_parquet('${BENCHMARK_DIR}/column_statistics_wide_scan.parquet',
          column_statistics := getvariable('wide_scan_statistics')) b USING (k);
 
-# k holds 10 distinct values in 100 rows. Only the option says so, and the estimate of the join follows it: the bounds
-# in the file give 100 rows
+# Only the option says that k holds 10 distinct values, and the estimate of the join follows it
 result_query I
 SELECT count(*) FROM __answer WHERE explain_value LIKE '%~1,000 rows%'
 ----

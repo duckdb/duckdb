@@ -1561,8 +1561,8 @@ static vector<string> ParseColumnStatisticsKey(const string &key) {
 	return path;
 }
 
-// Apply the statistics given for one (possibly nested) column to the statistics object of that column. Bounds that do
-// not cast to the type of the column are an error, or, without "must_fit", leave the entry unapplied.
+// Apply the statistics given for one (possibly nested) column to the statistics object of that column.
+// Without "must_fit" an entry whose bounds do not cast to the type of the column is left unapplied.
 static void ApplyColumnStatistics(Context &context, BaseStatistics &result, const Value &given, const string &key,
                                   bool must_fit) {
 	Value min, max;
@@ -1632,8 +1632,7 @@ static void ApplyColumnStatistics(Context &context, BaseStatistics &result, cons
 
 namespace {
 
-//! The statistics of a column, or of a part of one, that a key of the option has reached. A struct keeps the positions
-//! of its fields by name: it is searched once, however many keys name its fields.
+//! The statistics of a column or of a part of one. A struct keeps the positions of its fields by name.
 struct ColumnStatisticsPart {
 	explicit ColumnStatisticsPart(BaseStatistics &stats) : stats(stats) {
 	}
@@ -1726,7 +1725,7 @@ vector<unique_ptr<BaseStatistics>> MultiFileOptions::BindColumnStatistics(Contex
 	}
 	result.resize(names.size());
 	vector<unique_ptr<ColumnStatisticsPart>> parts(names.size());
-	// the columns of each name: the "schema" option can give several columns one name
+	// the "schema" option can give several columns one name
 	identifier_map_t<vector<idx_t>> columns;
 	for (idx_t i = 0; i < names.size(); i++) {
 		columns[names[i]].push_back(i);
@@ -1749,9 +1748,7 @@ vector<unique_ptr<BaseStatistics>> MultiFileOptions::BindColumnStatistics(Contex
 				result[column] = BaseStatistics::CreateUnknown(type).ToUnique();
 				parts[column] = make_uniq<ColumnStatisticsPart>(*result[column]);
 			}
-			// An entry has to fit the first column of its name: a key that names nothing of that column, a count that
-			// is not one and a bound that does not cast to its type are errors of the bind. A further column of the
-			// name takes the entry where it fits
+			// An entry has to fit the first column of its name. Another column of the name takes it where it fits
 			bool must_fit = column == named->second.front();
 			auto target = DescendColumnStatistics(*parts[column], path, 1);
 			if (!target) {

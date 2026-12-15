@@ -21,8 +21,8 @@ SET VARIABLE wide_struct_statistics = (
 	FROM range(1024) t(c)
 );
 
-# s.* reads every field as a column of its own and the optimizer asks for the statistics of each, where a plan of the
-# whole struct asks once per scan. The right side is reduced to k, so that s names one column
+# s.* reads every field as a column of its own, so the optimizer asks for the statistics of each
+# The right side is reduced to k so that s names one column
 run
 EXPLAIN
 SELECT s.*
@@ -31,8 +31,7 @@ FROM read_parquet('${BENCHMARK_DIR}/column_statistics_wide_struct.parquet',
 JOIN (SELECT k FROM read_parquet('${BENCHMARK_DIR}/column_statistics_wide_struct.parquet',
          column_statistics := getvariable('wide_struct_statistics'))) b USING (k);
 
-# k holds 10 distinct values in 100 rows. Only the option says so, and the estimate of the join follows it: the bounds
-# in the file give 100 rows
+# Only the option says that k holds 10 distinct values, and the estimate of the join follows it
 result_query I
 SELECT count(*) FROM __answer WHERE explain_value LIKE '%~1,000 rows%'
 ----

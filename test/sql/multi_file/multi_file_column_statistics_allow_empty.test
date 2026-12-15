@@ -18,7 +18,7 @@ FROM {reader}('{TEST_DIR}/column_stats_missing_*.none', allow_empty := true,
 ----
 0
 
-# an entry for a column of the files that has the name of the placeholder: its bounds are no BOOLEAN
+# an entry for a column of the files that has the name of the placeholder, with bounds that are no BOOLEAN
 query I
 SELECT count(*)
 FROM {reader}('{TEST_DIR}/column_stats_missing_*.none', allow_empty := true,
@@ -48,7 +48,7 @@ FROM {reader}('{TEST_DIR}/column_stats_missing_*.none', allow_empty := true,
 ----
 0
 
-# A key is a column path whatever the scan finds: one that is not is refused, as it is by a scan that has files
+# A key that is no column path is refused whatever the scan finds, as it is by a scan that has files
 statement error
 SELECT count(*)
 FROM {reader}('{TEST_DIR}/column_stats_missing_*.none', allow_empty := true,
@@ -120,7 +120,7 @@ SELECT no_such_column FROM {reader}('{TEST_DIR}/column_stats_missing_*.none', al
 ----
 Invalid Input Error: column_statistics: key '"missing".x' is not a quoted column path
 
-# ... unless its entry has no value: such an entry is skipped, as it is by a scan that has files
+# ... unless its entry has no value. Such an entry is skipped, as it is by a scan that has files
 query I
 SELECT count(*)
 FROM {reader}('{TEST_DIR}/column_stats_missing_*.none', allow_empty := true,
@@ -130,8 +130,7 @@ FROM {reader}('{TEST_DIR}/column_stats_missing_*.none', allow_empty := true,
 
 endloop
 
-# The placeholder column has no statistics, also when an entry has its name: the filter stays. A column of that name
-# in a file has them, below
+# The placeholder column has no statistics, also when an entry has its name, so the filter stays
 query II
 EXPLAIN SELECT empty FROM read_parquet('{TEST_DIR}/column_stats_missing_*.parquet', allow_empty := true,
     column_statistics := MAP {'c0': MAP {'null_count': '0'}, 'empty': MAP {'null_count': '0'}})
@@ -139,8 +138,7 @@ WHERE empty IS NULL;
 ----
 physical_plan	<!REGEX>:(?s).*Empty Result.*
 
-# A column of a file that is named "empty" is a column like any other: its entries apply and are checked, and a key
-# that names no column is refused
+# A column of a file that is named "empty" is a column like any other. Its entries apply and are checked
 statement ok
 COPY (SELECT i AS empty FROM range(11) r(i)) TO '{TEST_DIR}/column_stats_named_empty.parquet' (FORMAT parquet);
 
@@ -209,7 +207,7 @@ SELECT count(*) FROM read_parquet('{TEST_DIR}/column_stats_named_empty.parquet',
 ----
 Invalid Input Error: column_statistics: 'c0' names no column of the scan
 
-# sniff_csv takes the option of the CSV reader and binds no scan: it reads no key
+# sniff_csv takes the option of the CSV reader and binds no scan, so it reads no key
 statement ok
 COPY (SELECT 1 AS a, 2 AS b) TO '{TEST_DIR}/column_stats_sniff.csv' (FORMAT csv);
 

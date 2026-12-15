@@ -87,19 +87,15 @@ struct MultiFileOptions {
 	DUCKDB_API void SetBoundSchema(const Value &value, ClientContext &context);
 	//! Validate owned declarations before binding or restoring even an empty file list.
 	DUCKDB_API void ValidateBoundSchema() const;
-	//! Set "column_statistics" from an option value - see column_statistics for its shape. The scan reads the option
-	//! when it binds (BindColumnStatistics): a value set afterwards does not reach a scan that is already bound
+	//! Set "column_statistics" from an option value - see column_statistics for its shape
+	//! The scan reads the option when it binds, so a value set afterwards does not reach a bound scan
 	DUCKDB_API void SetColumnStatistics(Context &context, const Identifier &key, const Value &val);
-	//! Bind "column_statistics" to the columns of the scan: every key must name a column, or a part of one, and every
-	//! value must parse for it. Returns the statistics the option gives, one per column: the entries that name the
-	//! column or a part of it, applied in the option's order, with the bounds cast to the column's type. nullptr
-	//! where the option says nothing about a column, and no statistics at all when it is not given.
-	//! Of several columns of one name the first is the one an entry is checked against: another takes the entry
-	//! where it fits. An entry whose value is NULL is skipped.
+	//! Bind "column_statistics" to the columns of the scan and return the statistics it gives, one per column
+	//! (nullptr where it says nothing, empty when it is not given). Every key must name a column or a part of one
+	//! and every value must parse. Of several columns of one name only the first has to fit an entry
 	DUCKDB_API vector<unique_ptr<BaseStatistics>>
 	BindColumnStatistics(Context &context, const vector<Identifier> &names, const vector<LogicalType> &types) const;
-	//! Check that every key of "column_statistics" that has a value is a column path - for a scan without the columns
-	//! to bind the option to
+	//! Check that every key of "column_statistics" that has a value is a column path
 	DUCKDB_API void VerifyColumnStatisticsKeys() const;
 	//! Set "maximum_sample_files" from an option value - a positive count, or -1 for all files
 	DUCKDB_API void SetMaximumSampleFiles(Context &context, const Identifier &key, const Value &val);

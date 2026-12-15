@@ -4,7 +4,7 @@
 
 require parquet
 
-# 200 columns with disjoint ranges - column c<k> holds k * 1000 .. k * 1000 + 999 - beside a struct, in two files
+# 200 columns with disjoint ranges beside a struct, in two files. Column c<k> holds k * 1000 .. k * 1000 + 999
 statement ok
 SET VARIABLE wide_columns = (
     SELECT string_agg(format('(i + {0} * 1000)::BIGINT AS c{0}', c), ', ' ORDER BY c) || ', {''x'': i, ''y'': i % 10} AS s'
@@ -27,14 +27,14 @@ SET VARIABLE wide_stats = (
                                  ORDER BY c))
     FROM range(200) t(c));
 
-# Without the option a scan of two files has no statistics: the filter stays
+# Without the option a scan of two files has no statistics, so the filter stays
 query II
 EXPLAIN SELECT c0 FROM read_parquet(['{TEST_DIR}/column_stats_entries_1.parquet', '{TEST_DIR}/column_stats_entries_2.parquet'])
 WHERE c137 > 137999;
 ----
 physical_plan	<!REGEX>:(?s).*Empty Result.*
 
-# With it, a filter outside a column's bounds is pruned: the first column, one in the middle and the last
+# With it a filter outside the bounds of the first, a middle and the last column is pruned
 query II
 EXPLAIN SELECT c0 FROM read_parquet(['{TEST_DIR}/column_stats_entries_1.parquet', '{TEST_DIR}/column_stats_entries_2.parquet'],
     column_statistics := getvariable('wide_stats'))
@@ -56,7 +56,7 @@ WHERE c199 < 199000;
 ----
 physical_plan	<REGEX>:(?s).*Empty Result.*
 
-# ... and a filter inside them is not: the bounds are those of the column itself, not of a neighbour
+# ... and a filter inside them is not, so the bounds are those of the column itself and not of a neighbour
 query II
 EXPLAIN SELECT c0 FROM read_parquet(['{TEST_DIR}/column_stats_entries_1.parquet', '{TEST_DIR}/column_stats_entries_2.parquet'],
     column_statistics := getvariable('wide_stats'))
@@ -116,8 +116,7 @@ SELECT a.c0 FROM scan a JOIN scan b ON a.c3 = b.c3 WHERE b.c99 > 99999;
 ----
 physical_plan	<REGEX>:(?s).*Empty Result.*
 
-# Several keys can name one column - an unquoted name, a quoted one, either in any case. They apply in the option's
-# order: here the last one narrows the first
+# Keys that name one column, quoted or not and in any case, apply in the option's order. The last narrows the first
 query II
 EXPLAIN SELECT c0 FROM read_parquet(['{TEST_DIR}/column_stats_entries_1.parquet', '{TEST_DIR}/column_stats_entries_2.parquet'],
     column_statistics := MAP {'c5': MAP {'min': '5000', 'max': '5999'}, 'c6': MAP {'min': '6000', 'max': '6999'},
@@ -143,8 +142,7 @@ WHERE c6 > 6999;
 ----
 physical_plan	<REGEX>:(?s).*Empty Result.*
 
-# The first entry here is not true of the data and the second replaces its bounds: applied alone, last or to another
-# column, the first one prunes the filter and no row is left
+# The second entry replaces the bounds of the first, which is not true of the data and alone would prune every row
 query I
 SELECT count(*)
 FROM read_parquet(['{TEST_DIR}/column_stats_entries_1.parquet', '{TEST_DIR}/column_stats_entries_2.parquet'],
@@ -154,8 +152,7 @@ WHERE c5 >= 5600;
 ----
 400
 
-# What several keys say about one column adds up: the bounds of one and the null count of the other prune a filter
-# that neither prunes alone
+# The bounds of one key and the null count of another prune a filter that neither prunes alone
 query II
 EXPLAIN SELECT c0 FROM read_parquet(['{TEST_DIR}/column_stats_entries_1.parquet', '{TEST_DIR}/column_stats_entries_2.parquet'],
     column_statistics := MAP {'C5': MAP {'min': '5000', 'max': '5999'}, '"c5"': MAP {'null_count': '0'}})
@@ -235,7 +232,7 @@ WHERE s.y >= 5 AND s.x >= 900 AND c2 >= 2950;
 ----
 25
 
-# The fields of two structs, in another order in each: a field is found in its own struct
+# The fields of two structs, in another order in each. A field is found in its own struct
 statement ok
 COPY (SELECT {'x': i, 'y': i + 100} AS s1, {'y': i + 200, 'x': i + 300} AS s2 FROM range(10) r(i))
 TO '{TEST_DIR}/column_stats_entries_structs.parquet' (FORMAT parquet);
@@ -310,8 +307,8 @@ WHERE c51 > 51999;
 ----
 physical_plan	<REGEX>:(?s).*Empty Result.*
 
-# A copy of the scan has them too, each with its own column. Late materialization reads the columns of the rows a
-# Top N keeps from a copy, and the bounds of c1 fold the comparison over it: those of no other column do
+# Late materialization reads the rows a Top N keeps from a copy of the scan, which has the statistics too
+# Only the bounds of c1 fold the comparison over it
 query II
 EXPLAIN SELECT c0, c1, c1 >= 1000 AND c1 <= 1999 FROM read_parquet(['{TEST_DIR}/column_stats_entries_1.parquet', '{TEST_DIR}/column_stats_entries_2.parquet'],
     column_statistics := getvariable('wide_stats'))
@@ -319,7 +316,7 @@ ORDER BY c0 LIMIT 3;
 ----
 physical_plan	<REGEX>:(?s).*Projections: c0, c1, true.*Join Type: SEMI.*Read Parquet.*Read Parquet.*
 
-# The copy keeps the place of a column without an entry: c51 comes after c50, which has none, and still has its own
+# The copy keeps the place of a column without an entry. c51 comes after c50, which has none, and has its own bounds
 query II
 EXPLAIN SELECT c0, c51, c51 >= 51000 AND c51 <= 51999 FROM read_parquet(['{TEST_DIR}/column_stats_entries_1.parquet', '{TEST_DIR}/column_stats_entries_2.parquet'],
     column_statistics := getvariable('wide_stats_but_one'))
@@ -394,8 +391,8 @@ WHERE b > 105 ORDER BY a;
 8	108
 9	109
 
-# An entry has to fit the first column of its name. Another column of the name takes the entry where it fits: these
-# bounds are none of a VARCHAR column, which has no bounds, and do not cast to BIGINT
+# An entry has to fit the first column of its name. Another column of the name takes the entry where it fits
+# These bounds fit a VARCHAR column, which has none, and do not cast to BIGINT
 query I
 SELECT a FROM read_parquet('{TEST_DIR}/column_stats_entries_twice.parquet',
     schema := MAP {'p': {name: 'x', type: 'VARCHAR', default_value: NULL::VARCHAR},
@@ -415,7 +412,7 @@ WHERE b > 107 ORDER BY b;
 108
 109
 
-# The view is temporary: versions before v2.0.0 do not have the option and cannot bind a view left in the database
+# The view is temporary because versions before v2.0.0 cannot bind a view with the option left in the database
 statement ok
 CREATE TEMPORARY VIEW column_stats_entries_twice_view AS
 SELECT a FROM read_parquet('{TEST_DIR}/column_stats_entries_twice.parquet',
@@ -428,7 +425,7 @@ SELECT count(*) FROM column_stats_entries_twice_view;
 ----
 10
 
-# ... and still takes the entries that fit it: the second one here
+# ... and still takes the entries that fit it, here the second one
 query II
 EXPLAIN SELECT b FROM read_parquet('{TEST_DIR}/column_stats_entries_twice.parquet',
     schema := MAP {'p': {name: 'x', type: 'VARCHAR', default_value: NULL::VARCHAR},
@@ -505,7 +502,7 @@ WHERE b IS NULL;
 ----
 physical_plan	<!REGEX>:(?s).*Empty Result.*
 
-# A bound fits as it does for the first column of the name, by a strict cast: '0.5' is no BIGINT, for either column
+# A bound fits by a strict cast, as for the first column of the name. '0.5' is no BIGINT for either column
 query I
 SELECT b FROM read_parquet('{TEST_DIR}/column_stats_entries_twice.parquet',
     schema := MAP {'p': {name: 'x', type: 'VARCHAR', default_value: NULL::VARCHAR},
@@ -533,7 +530,7 @@ SELECT a FROM read_parquet('{TEST_DIR}/column_stats_entries_twice.parquet',
 ----
 Could not convert string 'a' to INT64
 
-# A column whose counts say that it holds NULL alone has no bounds: what the entry gives for them is not cast
+# A column whose counts say that it holds NULL alone has no bounds, so what the entry gives for them is not cast
 query I
 SELECT count(*) FROM read_parquet('{TEST_DIR}/column_stats_entries_twice.parquet',
     schema := MAP {'p': {name: 'x', type: 'BIGINT', default_value: NULL::VARCHAR}},
@@ -556,7 +553,7 @@ WHERE b > 107 ORDER BY b;
 8	108
 9	109
 
-# ... and that column keeps what the entry before it gave: the bounds that prune this filter
+# ... and that column keeps the bounds that the entry before it gave, which prune this filter
 query II
 EXPLAIN SELECT b FROM read_parquet(['{TEST_DIR}/column_stats_entries_part.parquet', '{TEST_DIR}/column_stats_entries_part.parquet'],
     schema := MAP {'p': {name: 'x', type: 'STRUCT(f BIGINT)', default_value: NULL::VARCHAR},
@@ -574,7 +571,7 @@ SELECT a, b.f FROM read_parquet('{TEST_DIR}/column_stats_entries_part.parquet',
 ----
 Invalid Input Error: column_statistics: '"x"."f"' names no part of column "x" of type BIGINT
 
-# The key and the value of a MAP are parts of their own: a field of the value is found below the value
+# The key and the value of a MAP are parts of their own. A field of the value is found below the value
 statement ok
 COPY (SELECT MAP {'k' || i: {'z': i::BIGINT}} AS m FROM range(10) r(i))
 TO '{TEST_DIR}/column_stats_entries_map.parquet' (FORMAT parquet);
@@ -629,12 +626,12 @@ WHERE map_extract_value(m, 'k8').z > 9;
 ----
 physical_plan	<!REGEX>:(?s).*Empty Result.*
 
-# The elements of a LIST are a part named "element": each field of a LIST of structs takes the entry of its own
+# The elements of a LIST are a part named "element". Each field of a LIST of structs takes its own entry
 statement ok
 COPY (SELECT [{'a': i, 'b': i + 100}] AS l, i AS k FROM range(10) r(i))
 TO '{TEST_DIR}/column_stats_entries_list.parquet' (FORMAT parquet);
 
-# two reads of the file have no statistics without the option: the filter stays
+# two reads of the file have no statistics without the option, so the filter stays
 query II
 EXPLAIN SELECT k FROM read_parquet(['{TEST_DIR}/column_stats_entries_list.parquet', '{TEST_DIR}/column_stats_entries_list.parquet'])
 WHERE l[1].a > 9 OR l[1].b > 109;
@@ -649,7 +646,7 @@ WHERE l[1].a > 9 OR l[1].b > 109;
 ----
 physical_plan	<REGEX>:(?s).*Empty Result.*
 
-# the bounds of a field are those of its own entry: a filter inside them stays
+# the bounds of a field are those of its own entry, so a filter inside them stays
 query II
 EXPLAIN SELECT k FROM read_parquet(['{TEST_DIR}/column_stats_entries_list.parquet', '{TEST_DIR}/column_stats_entries_list.parquet'],
     column_statistics := MAP {'"l"."element"."a"': MAP {'min': '0', 'max': '9'},
