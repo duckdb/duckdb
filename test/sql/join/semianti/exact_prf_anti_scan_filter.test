@@ -40,7 +40,7 @@ SET SESSION debug_verification_projection = false;
 query II
 EXPLAIN (ANALYZE, FORMAT JSON) SELECT count(*) FROM probe p ANTI JOIN build b USING (k);
 ----
-analyzed_plan	<REGEX>:(?s).*"Dynamic Filters":.*NOT IN PRF.*
+analyzed_plan	<REGEX>:(?s).*"Table": "[^\n]*[.]probe"[^}]*"Dynamic Filters": [^}]*NOT IN PRF[^}]*},\s*"intermediate_rows": 10240,.*
 
 statement ok
 RESET SESSION debug_verification_projection;

@@ -33,7 +33,7 @@ SET SESSION debug_verification_projection = false;
 query II
 EXPLAIN (ANALYZE, FORMAT JSON) SELECT count(*) FROM probe p ANTI JOIN build b USING (k);
 ----
-analyzed_plan	<REGEX>:(?s).*"Dynamic Filters":.*k IS NULL.*k != [24].*k != [24].*
+analyzed_plan	<REGEX>:(?s).*"Table": "[^\n]*[.]probe"[^}]*"Dynamic Filters": [^}]*k IS NULL[^}]*k != [24][^}]*k != [24][^}]*},\s*"intermediate_rows": 8192,.*
 
 statement ok
 SET disabled_optimizers='join_order,build_side_probe_side,compressed_materialization,statistics_propagation';
@@ -75,7 +75,7 @@ SET SESSION debug_verification_projection = false;
 query II
 EXPLAIN (ANALYZE, FORMAT JSON) SELECT count(*) FROM probe p ANTI JOIN build b USING (k);
 ----
-analyzed_plan	<REGEX>:(?s).*"Dynamic Filters":.*k IS NULL.*k < 2.*k > 4.*
+analyzed_plan	<REGEX>:(?s).*"Table": "[^\n]*[.]probe"[^}]*"Dynamic Filters": [^}]*k IS NULL[^}]*k < 2[^}]*k > 4[^}]*},\s*"intermediate_rows": 8192,.*
 
 statement ok
 RESET SESSION debug_verification_projection;
@@ -94,7 +94,7 @@ SET SESSION debug_verification_projection = false;
 query II
 EXPLAIN (ANALYZE, FORMAT JSON) SELECT count(*) FROM probe p ANTI JOIN build b USING (k);
 ----
-analyzed_plan	<REGEX>:(?s).*"Dynamic Filters":.*k IS NULL.*k != 2.*
+analyzed_plan	<REGEX>:(?s).*"Table": "[^\n]*[.]probe"[^}]*"Dynamic Filters": [^}]*k IS NULL[^}]*k != 2[^}]*},\s*"intermediate_rows": 8192,.*
 
 statement ok
 RESET SESSION debug_verification_projection;
@@ -130,3 +130,45 @@ query II
 EXECUTE anti_count;
 ----
 8192	1024
+
+# The small complement can skip groups containing only build keys. The gap and the NULL group survive.
+statement ok
+ATTACH '{TEST_DIR}/anti_pruning.db' AS anti_pruning (ROW_GROUP_SIZE 2048);
+
+statement ok
+CREATE TABLE anti_pruning.clustered AS
+SELECT CASE i//2048 WHEN 0 THEN 2 WHEN 1 THEN 3 WHEN 2 THEN 4 ELSE NULL END::INTEGER k FROM range(8192) t(i);
+
+statement ok
+CHECKPOINT anti_pruning;
+
+statement ok
+INSERT INTO build VALUES (2), (4);
+
+query II
+SELECT count(*), count(*) FILTER (WHERE k IS NULL) FROM anti_pruning.clustered ANTI JOIN build USING(k);
+----
+4096	2048
+
+statement ok
+SET SESSION debug_verification_projection = false;
+
+query II
+EXPLAIN (ANALYZE, FORMAT JSON) SELECT count(*) FROM anti_pruning.clustered ANTI JOIN build USING(k);
+----
+analyzed_plan	<REGEX>:(?s).*"Table": "[^\n]*[.]clustered"[^}]*"Dynamic Filters": [^}]*},\s*"intermediate_rows": 4096,[^{}]*"row_groups_scanned": 2,[^{}]*"total_row_groups_to_scan": 4,.*
+
+# Fifty scattered keys cannot be described by a pair or a contiguous range.
+statement ok
+CREATE TABLE scattered AS SELECT (2*i)::INTEGER k FROM range(50) t(i);
+
+query II
+EXPLAIN (ANALYZE, FORMAT JSON) SELECT count(*) FROM anti_pruning.clustered ANTI JOIN scattered USING(k);
+----
+analyzed_plan	<!REGEX>:(?s).*"Dynamic Filters".*
+
+statement ok
+RESET SESSION debug_verification_projection;
+
+statement ok
+DETACH anti_pruning;

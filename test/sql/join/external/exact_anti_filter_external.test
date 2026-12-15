@@ -24,7 +24,7 @@ SELECT k FROM keys WHERE row_id%4=1 UNION ALL
 SELECT k FROM keys WHERE row_id%4=2 UNION ALL
 SELECT k FROM keys WHERE row_id%4=3;
 
-# The same keys can use either a complete small set or an exact bitmap in memory.
+# An in-memory join reuses its exact bitmap even if the build fits the small IN filter threshold.
 statement ok
 SET debug_force_external=false;
 
@@ -38,7 +38,7 @@ SET dynamic_or_filter_threshold=4096;
 query II
 EXPLAIN (ANALYZE, FORMAT JSON) SELECT count(*) FROM probe ANTI JOIN build USING(k);
 ----
-analyzed_plan	<REGEX>:(?s).*"Dynamic Filters":.*k != 0.*
+analyzed_plan	<REGEX>:(?s).*"Dynamic Filters":.*NOT IN PRF.*
 
 statement ok
 SET dynamic_or_filter_threshold=0;

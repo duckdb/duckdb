@@ -520,15 +520,15 @@ static bool CollectInFilterValues(ClientContext &context, TupleDataCollection &c
 	return scanned_count == total_count;
 }
 
-static unique_ptr<ExpressionFilter> CreateSmallAntiFilter(ClientContext &context, JoinHashTable &ht, idx_t key_idx,
-                                                          const Value &min, const Value &max) {
+static unique_ptr<ExpressionFilter> CreateSmallAntiPruningFilter(ClientContext &context, JoinHashTable &ht,
+                                                                 idx_t key_idx, const Value &min, const Value &max) {
 	auto &type = min.type();
 	const bool singleton = Value::NotDistinctFrom(min, max);
 	vector<Value> keys;
 	if (singleton) {
 		keys.push_back(min);
 	} else {
-		// Bound the number of build rows we reread as well as the number of comparisons at the scan.
+		// Bound the number of build rows we reread as well as the number of comparisons per row group.
 		auto limit = Settings::Get<DynamicOrFilterThresholdSetting>(context);
 		if (ht.Count() > limit ||
 		    !CollectInFilterValues(context, ht.GetDataCollection(), key_idx, type, limit, true, keys) || keys.empty()) {
@@ -543,6 +543,10 @@ static unique_ptr<ExpressionFilter> CreateSmallAntiFilter(ClientContext &context
 		comparisons.push_back(CreateComparisonExpressionFilter(ExpressionType::COMPARE_GREATERTHAN, max, type));
 		conjunction = ExpressionType::CONJUNCTION_OR;
 	} else {
+		// A singleton, a range or a pair needs at most two comparisons per row group.
+		if (keys.size() > 2) {
+			return nullptr;
+		}
 		for (auto &key : keys) {
 			comparisons.push_back(CreateComparisonExpressionFilter(ExpressionType::COMPARE_NOTEQUAL, key, type));
 		}
@@ -550,9 +554,8 @@ static unique_ptr<ExpressionFilter> CreateSmallAntiFilter(ClientContext &context
 	// A NULL probe key never matches an ordinary equality join.
 	auto absent = BoundConjunctionExpression::Create(conjunction, std::move(comparisons));
 	absent = RetainRuntimeFilterNulls(std::move(absent), make_uniq<BoundReferenceExpression>(type, idx_t(0)));
-	return ExpressionFilter::CreateSelectivityOptionalFilter(std::move(absent), type,
-	                                                         singleton ? SelectivityOptionalFilterType::MIN_MAX
-	                                                                   : SelectivityOptionalFilterType::IN_FILTER);
+	// The join probes small builds cheaply. Use their complement to skip row groups that cannot contain a miss.
+	return make_uniq<ExpressionFilter>(CreateOptionalFilterExpression(std::move(absent), type));
 }
 
 bool JoinFilterPushdownInfo::PushInFilter(ClientContext &context, const JoinFilterPushdownFilter &info,
@@ -770,11 +773,13 @@ void JoinFilterPushdownInfo::FilterFinalizer::FinalizeAntiCandidate(const JoinFi
 		return;
 	}
 	const auto column_idx = column.probe_column_index.column_index;
-	auto filter = CreateSmallAntiFilter(context, *ht, 0, candidate.min_val, candidate.max_val);
+	if (gstate && allow_prefix_range_filters &&
+	    pushdown.TryRegisterPrefixRangeFilter(candidate.info, *ht, column, column_idx, 0, *gstate)) {
+		return;
+	}
+	auto filter = CreateSmallAntiPruningFilter(context, *ht, 0, candidate.min_val, candidate.max_val);
 	if (filter) {
 		candidate.info.dynamic_filters->PushFilter(op, column_idx, std::move(filter));
-	} else if (gstate && allow_prefix_range_filters) {
-		pushdown.TryRegisterPrefixRangeFilter(candidate.info, *ht, column, column_idx, 0, *gstate);
 	}
 }
 

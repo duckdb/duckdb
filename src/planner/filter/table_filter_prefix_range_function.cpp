@@ -87,6 +87,8 @@ public:
 			shift++;
 		}
 
+		// The join uses this bound to decide whether a bitmap hit proves membership.
+		D_ASSERT((shift == 0) == (span < max_bits));
 		word_count = (UnsafeNumericCast<idx_t>(span >> shift) >> WORD_SHIFT) + 1;
 
 		buf_.Reset();
