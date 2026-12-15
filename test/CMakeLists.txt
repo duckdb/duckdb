@@ -98,6 +98,28 @@ if(${ENABLE_UNITTEST_CPP_TESTS})
     PRIVATE "${PROJECT_SOURCE_DIR}/test/extension/debug_fs/include")
   target_link_libraries(duckdb_tests_loadable_extension duckdb_fsst
                         duckdb_mbedtls)
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # Clang with libstdc++ can leave std::atomic<T>::is_lock_free() to libatomic
+    include(CheckCXXSourceCompiles)
+    include(CMakePushCheckState)
+    set(DUCKDB_TESTS_ATOMIC_PROBE
+        "#include <atomic>
+#include <cstdint>
+std::atomic<uint64_t> value;
+int main() { return value.is_lock_free() ? 0 : 1; }")
+    check_cxx_source_compiles("${DUCKDB_TESTS_ATOMIC_PROBE}"
+                              DUCKDB_TESTS_ATOMIC_WITHOUT_LIBATOMIC)
+    if(NOT DUCKDB_TESTS_ATOMIC_WITHOUT_LIBATOMIC)
+      cmake_push_check_state()
+      list(APPEND CMAKE_REQUIRED_LIBRARIES atomic)
+      check_cxx_source_compiles("${DUCKDB_TESTS_ATOMIC_PROBE}"
+                                DUCKDB_TESTS_ATOMIC_WITH_LIBATOMIC)
+      cmake_pop_check_state()
+      if(DUCKDB_TESTS_ATOMIC_WITH_LIBATOMIC)
+        target_link_libraries(duckdb_tests_loadable_extension atomic)
+      endif()
+    endif()
+  endif()
   if(WIN32)
     link_extension_libraries(duckdb_tests_loadable_extension "")
   endif()

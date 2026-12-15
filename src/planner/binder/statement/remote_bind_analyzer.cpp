@@ -357,6 +357,19 @@ CatalogPushdownResult RemoteBindAnalyzer::RewriteNode(RecursiveCTENode &node) {
 			}
 			break;
 		}
+		case ResultModifierType::LIMIT_BY_MODIFIER: {
+			auto &limit_by_mod = modifier->Cast<LimitByModifier>();
+			result = Merge(std::move(result), Rewrite(limit_by_mod.limit));
+			if (limit_by_mod.offset) {
+				result = Merge(std::move(result), Rewrite(limit_by_mod.offset));
+			}
+			for (auto &expr : limit_by_mod.targets) {
+				// LIMIT BY entries cannot be constant-folded - a bare integer literal is a
+				// positional reference there
+				result = Merge(std::move(result), Rewrite(expr, ExpressionFoldingMode::FOLD_CHILDREN_ONLY));
+			}
+			break;
+		}
 		case ResultModifierType::DISTINCT_MODIFIER: {
 			auto &distinct_mod = modifier->Cast<DistinctModifier>();
 			for (auto &expr : distinct_mod.distinct_on_targets) {
@@ -415,6 +428,19 @@ CatalogPushdownResult RemoteBindAnalyzer::RewriteNode(SelectNode &node) {
 			}
 			if (limit_mod.offset) {
 				result = Merge(std::move(result), Rewrite(limit_mod.offset));
+			}
+			break;
+		}
+		case ResultModifierType::LIMIT_BY_MODIFIER: {
+			auto &limit_by_mod = modifier->Cast<LimitByModifier>();
+			result = Merge(std::move(result), Rewrite(limit_by_mod.limit));
+			if (limit_by_mod.offset) {
+				result = Merge(std::move(result), Rewrite(limit_by_mod.offset));
+			}
+			for (auto &expr : limit_by_mod.targets) {
+				// LIMIT BY entries cannot be constant-folded - a bare integer literal is a
+				// positional reference there
+				result = Merge(std::move(result), Rewrite(expr, ExpressionFoldingMode::FOLD_CHILDREN_ONLY));
 			}
 			break;
 		}
@@ -593,6 +619,20 @@ CatalogPushdownResult RemoteBindAnalyzer::RewriteNode(SetOperationNode &node) {
 				result = Merge(std::move(result), Rewrite(limit_mod.offset));
 				has_expression_modifiers = true;
 			}
+			break;
+		}
+		case ResultModifierType::LIMIT_BY_MODIFIER: {
+			auto &limit_by_mod = modifier->Cast<LimitByModifier>();
+			result = Merge(std::move(result), Rewrite(limit_by_mod.limit));
+			if (limit_by_mod.offset) {
+				result = Merge(std::move(result), Rewrite(limit_by_mod.offset));
+			}
+			for (auto &expr : limit_by_mod.targets) {
+				// LIMIT BY entries cannot be constant-folded - a bare integer literal is a
+				// positional reference there
+				result = Merge(std::move(result), Rewrite(expr, ExpressionFoldingMode::FOLD_CHILDREN_ONLY));
+			}
+			has_expression_modifiers = true;
 			break;
 		}
 		case ResultModifierType::DISTINCT_MODIFIER: {
@@ -1147,14 +1187,12 @@ ExpressionPushdownResult RemoteBindAnalyzer::AnalyzeExpression(const ColumnRefEx
 }
 
 RemoteBindAnalyzer::ConstantFoldResult RemoteBindAnalyzer::TryConstantFold(unique_ptr<ParsedExpression> &expr) {
-	// bind a copy of the expression (binding modifies the expression in-place)
 	unique_ptr<Expression> bound_expr;
 	bool requires_rebind = false;
 	try {
-		auto expr_copy = expr->Copy();
 		auto fold_binder = Binder::CreateBinder(binder.context);
 		ConstantBinder constant_binder(*fold_binder, binder.context, "remote pushdown");
-		bound_expr = constant_binder.Bind(expr_copy);
+		bound_expr = constant_binder.Bind(*expr);
 		// binding can fold arguments that depend on the query or on settings into constants
 		requires_rebind = fold_binder->GetStatementProperties().always_require_rebind;
 	} catch (std::exception &) {
