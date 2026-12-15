@@ -32,6 +32,7 @@
         "test/optimizer/pushdown/filter_cannot_pushdown.test",
         "test/optimizer/eager_aggregate_execution.test",
         "test/optimizer/eager_aggregate_execution_parquet.test",
+        "test/optimizer/eager_aggregate_pending_writes.test",
         "test/optimizer/fixed_key_domain_plan.test",
         "test/optimizer/fixed_key_domain_removal_plan.test",
         "test/optimizer/fixed_key_domain_replacement_plan.test",
