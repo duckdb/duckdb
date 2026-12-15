@@ -324,7 +324,8 @@ unique_ptr<ParsedExpression> ConstantExpression::FromValue(const Value &value) {
 	if (type.id() == LogicalTypeId::VARCHAR && !StringType::GetCollation(type).empty()) {
 		auto result = FromValue(value.WithType(LogicalType::VARCHAR));
 		if (type.HasAlias()) {
-			result = CastTo(type, std::move(result));
+			// the name states the collation, and COLLATE does not bind over a VARCHAR registered under a name
+			return CastTo(type, std::move(result));
 		}
 		return make_uniq<CollateExpression>(StringType::GetCollation(type), std::move(result));
 	}
