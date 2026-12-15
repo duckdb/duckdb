@@ -407,6 +407,7 @@ SELECT count(*) FROM n WHERE b = 3;
 
 # A key predicate that does not fit index_scan_max_count still rejects NULL, so the prefix can use the ART.
 # When an IN list exceeds index_scan_max_count, fall back to a range predicate on the same column.
+# The range must not be implied by the column statistics (a is in [1, 2]), or the optimizer removes it.
 
 statement ok
 CREATE TABLE m (a INTEGER, b INTEGER);
@@ -429,7 +430,7 @@ EXPLAIN ANALYZE SELECT b FROM m WHERE a = 1 AND b IN (1, 2, 4, 8);
 analyzed_plan	<REGEX>:.*Type: Index Scan.*
 
 query II
-EXPLAIN ANALYZE SELECT a, b FROM m WHERE a IN (1, 2, 4, 8) AND a BETWEEN 1 AND 8 AND b = 1;
+EXPLAIN ANALYZE SELECT a, b FROM m WHERE a IN (2, 4, 6, 8) AND a BETWEEN 2 AND 8 AND b = 1;
 ----
 analyzed_plan	<REGEX>:.*Type: Index Scan.*
 
@@ -442,10 +443,10 @@ query TTT
 SELECT
 	(SELECT string_agg(b::VARCHAR, ',' ORDER BY b) FROM m WHERE a = 1 AND b IN (1, 2, 4, 8)),
 	(SELECT string_agg(a::VARCHAR || ':' || b::VARCHAR, ',' ORDER BY a)
-	 FROM m WHERE a IN (1, 2, 4, 8) AND a BETWEEN 1 AND 8 AND b = 1),
+	 FROM m WHERE a IN (2, 4, 6, 8) AND a BETWEEN 2 AND 8 AND b = 1),
 	(SELECT string_agg(coalesce(b::VARCHAR, 'NULL'), ',' ORDER BY b NULLS LAST) FROM m WHERE a = 1);
 ----
-1,2	1:1,2:1	1,2,NULL
+1,2	2:1	1,2,NULL
 
 statement ok
 RESET index_scan_percentage;
