@@ -327,7 +327,7 @@ SinkFinalizeType PhysicalNestedLoopJoin::Finalize(Pipeline &pipeline, Event &eve
 	if (filter_pushdown && !gsink.skip_filter_pushdown) {
 		if (gsink.right_payload_data.Count() > 0) {
 			(void)filter_pushdown->Finalize(context, *gsink.global_filter_state, *this);
-		} else if (EmptyResultIfRHSIsEmpty()) {
+		} else {
 			filter_pushdown->FinalizeEmpty(*this);
 		}
 	}

@@ -859,19 +859,14 @@ void JoinFilterPushdownInfo::FilterFinalizer::FinalizeCompositeFilter() {
 }
 
 void JoinFilterPushdownInfo::FinalizeEmpty(const PhysicalComparisonJoin &op) const {
+	if (!op.EmptyResultIfRHSIsEmpty()) {
+		return;
+	}
 	for (auto &info : probe_info) {
-		for (idx_t i = 0; i < info.columns.size(); i++) {
-			const auto col_idx = info.columns[i].probe_column_index.column_index;
-			bool duplicate = false;
-			for (idx_t prev = 0; prev < i; prev++) {
-				if (info.columns[prev].probe_column_index.column_index == col_idx) {
-					duplicate = true;
-					break;
-				}
-			}
-			if (!duplicate && !RuntimeFilterCastUtil::RuntimeFilterUsesTryCast(info.columns[i])) {
+		for (auto &column : info.columns) {
+			if (!RuntimeFilterCastUtil::RuntimeFilterUsesTryCast(column)) {
 				info.dynamic_filters->PushFilter(
-				    op, col_idx,
+				    op, column.probe_column_index.column_index,
 				    make_uniq<ExpressionFilter>(make_uniq<BoundConstantExpression>(Value::BOOLEAN(false))));
 			}
 		}

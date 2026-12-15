@@ -203,7 +203,7 @@ SinkFinalizeType PhysicalIEJoin::Finalize(Pipeline &pipeline, Event &event, Clie
 	if (filter_pushdown && !gstate.skip_filter_pushdown && gstate.child == 1) {
 		if (table.Count() > 0) {
 			(void)filter_pushdown->Finalize(client, *gstate.global_filter_state, *this);
-		} else if (EmptyResultIfRHSIsEmpty()) {
+		} else {
 			filter_pushdown->FinalizeEmpty(*this);
 		}
 	}

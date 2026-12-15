@@ -1294,9 +1294,6 @@ static void FinalizeExternalRuntimeFilters(ClientContext &context, const Physica
 	}
 	auto &ht = *sink.hash_table;
 	if (ht.GetSinkCollection().Count() == 0) {
-		if (op.EmptyResultIfRHSIsEmpty()) {
-			op.filter_pushdown->FinalizeEmpty(op);
-		}
 		return;
 	}
 	auto filter_min_max = op.filter_pushdown->FinalizeMinMax(*sink.global_filter_state);
@@ -1512,7 +1509,7 @@ SinkFinalizeType PhysicalHashJoin::Finalize(Pipeline &pipeline, Event &event, Cl
 			}
 			filter_pushdown->FinalizeFilters(context, *this, std::move(filter_min_max), &ht, !use_perfect_hash, true,
 			                                 sink.global_filter_state.get());
-		} else if (EmptyResultIfRHSIsEmpty()) {
+		} else {
 			filter_pushdown->FinalizeEmpty(*this);
 		}
 	}
