@@ -4,10 +4,12 @@ namespace duckdb {
 
 static void ValidFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	auto &lstate = ExecuteFunctionState::GetFunctionState(state)->Cast<JSONFunctionLocalState>();
-	JSONTransientParser parser(*lstate.json_allocator);
+	JSONTransientParser parser(lstate.document_allocator);
 	const auto &inputs = args.data[0];
-	UnaryExecutor::Execute<string_t, bool>(inputs, result,
-	                                       [&](string_t input) { return parser.Parse(input) != nullptr; });
+	UnaryExecutor::Execute<string_t, bool>(inputs, result, [&](string_t input) {
+		parser.NextRow();
+		return parser.Parse(input) != nullptr;
+	});
 }
 
 static void GetValidFunctionInternal(ScalarFunctionSet &set, const LogicalType &input_type) {
