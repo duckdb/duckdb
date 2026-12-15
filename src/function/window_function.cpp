@@ -1,3 +1,4 @@
+#include "duckdb/function/window_function_input.hpp"
 #include "duckdb/function/window_function.hpp"
 #include "duckdb/function/function_binder.hpp"
 #include "duckdb/planner/expression/bound_window_expression.hpp"

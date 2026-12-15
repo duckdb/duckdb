@@ -94,7 +94,7 @@ void UncompressedCompressState::FlushSegment(idx_t segment_size) {
 	}
 	append_state.child_appends.clear();
 	append_state.append_state.reset();
-	append_state.lock.reset();
+	append_state.lock.Reset();
 	state.FlushSegmentInternal(std::move(current_segment), segment_size);
 }
 

@@ -80,3 +80,4 @@ benchmark/micro/filter/native_filter_only_column.benchmark
 benchmark/micro/optimizer/union_aggregate_merge.benchmark
 benchmark/micro/optimizer/union_aggregate_merge_clustered.benchmark
 benchmark/micro/optimizer/union_aggregate_merge_join.benchmark
+benchmark/micro/map/set_variable_map_constant.benchmark
