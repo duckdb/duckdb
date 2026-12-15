@@ -33,7 +33,7 @@ SELECT 'a' COLLATE en > s, 'g' COLLATE en > s, 'a' COLLATE en < s, 'g' COLLATE e
 false	false	true	true
 false	true	true	false
 
-# the plain form: the collation stands on the compared value
+# the plain form, with the collation on the compared value
 query IIIIII
 SELECT 'a' COLLATE en > ANY (SELECT s FROM words), 'a' COLLATE en < ALL (SELECT s FROM words), 'g' COLLATE en > ANY (SELECT s FROM words), 'g' COLLATE en < ALL (SELECT s FROM words), 'g' COLLATE en >= ALL (SELECT s FROM words), 'g' COLLATE en <= ANY (SELECT s FROM words)
 ----
@@ -44,7 +44,7 @@ SELECT bool_or('a' COLLATE en > s), bool_and('a' COLLATE en < s), bool_or('g' CO
 ----
 false	true	true	false	false	true
 
-# an accent: 'é' is below 'f' under en and above it in the binary order
+# 'é' is below 'f' under en and above it in the binary order
 query IIII
 SELECT 'é' COLLATE en > ANY (SELECT s FROM words), 'é' COLLATE en < ALL (SELECT s FROM words), 'é' > ANY (SELECT s FROM words), 'é' < ALL (SELECT s FROM words)
 ----
@@ -61,7 +61,7 @@ SELECT 'a' > ANY (SELECT s COLLATE en FROM words), 'a' < ALL (SELECT s COLLATE e
 ----
 false	true	true	false
 
-# a NULL row decides only where no row does; an empty subquery
+# a NULL row decides only where no row does, and an empty subquery has none
 query IIIIII
 SELECT 'a' COLLATE en > ANY (SELECT s FROM words_null), 'a' COLLATE en < ALL (SELECT s FROM words_null), 'g' COLLATE en > ANY (SELECT s FROM words_null), 'g' COLLATE en < ALL (SELECT s FROM words_null), 'a' COLLATE en > ANY (SELECT s FROM words WHERE false), 'a' COLLATE en < ALL (SELECT s FROM words WHERE false)
 ----
@@ -114,3 +114,67 @@ SELECT x, x COLLATE en > ANY (SELECT s FROM words w WHERE length(w.s) <= length(
 a	false	true
 g	true	false
 zz	true	false
+
+# an explicit collation on the compared value under another default collation
+# 'é' is below 'f' under noaccent and above it in the binary order of the nocase keys
+statement ok
+CREATE TABLE accented AS SELECT * FROM (VALUES ('é'), ('f')) t(s)
+
+statement ok
+SET default_collation = 'noaccent'
+
+query IIII
+SELECT 'g' COLLATE nocase > ANY (SELECT s FROM accented), 'g' COLLATE nocase < ALL (SELECT s FROM accented), 'g' COLLATE nocase >= ALL (SELECT s FROM accented), 'g' COLLATE nocase <= ANY (SELECT s FROM accented)
+----
+true	false	false	true
+
+query IIII
+SELECT bool_or('g' COLLATE nocase > s), bool_and('g' COLLATE nocase < s), bool_and('g' COLLATE nocase >= s), bool_or('g' COLLATE nocase <= s) FROM accented
+----
+true	false	false	true
+
+# 'b' is below 'C' under nocase and above it in the binary order of the noaccent keys
+statement ok
+CREATE TABLE cased AS SELECT * FROM (VALUES ('b'), ('C')) t(s)
+
+statement ok
+SET default_collation = 'nocase'
+
+query IIII
+SELECT 'a' COLLATE noaccent > ANY (SELECT s FROM cased), 'a' COLLATE noaccent < ALL (SELECT s FROM cased), 'a' COLLATE noaccent >= ALL (SELECT s FROM cased), 'a' COLLATE noaccent <= ANY (SELECT s FROM cased)
+----
+true	false	false	true
+
+query IIII
+SELECT bool_or('a' COLLATE noaccent > s), bool_and('a' COLLATE noaccent < s), bool_and('a' COLLATE noaccent >= s), bool_or('a' COLLATE noaccent <= s) FROM cased
+----
+true	false	false	true
+
+# a combined collation under an ICU default, where '~' is below 'b' under en and above it in the binary order
+statement ok
+CREATE TABLE punctuated AS SELECT * FROM (VALUES ('a~'), ('ab')) t(s)
+
+statement ok
+SET default_collation = 'en'
+
+query IIII
+SELECT 'ac' COLLATE nocase.noaccent > ANY (SELECT s FROM punctuated), 'ac' COLLATE nocase.noaccent < ALL (SELECT s FROM punctuated), 'ac' COLLATE nocase.noaccent >= ALL (SELECT s FROM punctuated), 'ac' COLLATE nocase.noaccent <= ANY (SELECT s FROM punctuated)
+----
+true	false	false	true
+
+query IIII
+SELECT bool_or('ac' COLLATE nocase.noaccent > s), bool_and('ac' COLLATE nocase.noaccent < s), bool_and('ac' COLLATE nocase.noaccent >= s), bool_or('ac' COLLATE nocase.noaccent <= s) FROM punctuated
+----
+true	false	false	true
+
+# the ICU collation on the compared value under a plain default collation
+statement ok
+SET default_collation = 'nocase'
+
+query IIII
+SELECT 'a' COLLATE en > ANY (SELECT s FROM words), 'a' COLLATE en < ALL (SELECT s FROM words), 'g' COLLATE en > ANY (SELECT s FROM words), 'g' COLLATE en < ALL (SELECT s FROM words)
+----
+false	true	true	false
+
+statement ok
+RESET default_collation

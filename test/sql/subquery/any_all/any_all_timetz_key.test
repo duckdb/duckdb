@@ -2,7 +2,7 @@
 # description: x < ALL / > ANY (subquery) over a TIMETZ, whose comparison key is a UBIGINT that has no cast back to TIMETZ
 # group: [any_all]
 
-# 10:00:00+05 is 05:00:00 UTC, the smallest; 09:00:00+00 the largest
+# 10:00:00+05 is 05:00:00 UTC and the smallest, 09:00:00+00 is the largest
 statement ok
 CREATE TABLE z AS SELECT * FROM (VALUES (TIMETZ '10:00:00+05'), (TIMETZ '09:00:00+00')) t(x)
 
@@ -33,7 +33,7 @@ SELECT bool_or(TIMETZ '07:00:00+00' > x), bool_and(TIMETZ '07:00:00+00' < x), bo
 ----
 true	false	true	true	true	false
 
-# a NULL row decides only where no row does; an empty subquery
+# a NULL row decides only where no row does, and an empty subquery has none
 query IIIIII
 SELECT TIMETZ '04:00:00+00' > ANY (SELECT x FROM z_null), TIMETZ '04:00:00+00' < ALL (SELECT x FROM z_null), TIMETZ '07:00:00+00' > ANY (SELECT x FROM z_null), TIMETZ '07:00:00+00' < ALL (SELECT x FROM z_null), TIMETZ '04:00:00+00' > ANY (SELECT x FROM z WHERE false), TIMETZ '04:00:00+00' < ALL (SELECT x FROM z WHERE false)
 ----

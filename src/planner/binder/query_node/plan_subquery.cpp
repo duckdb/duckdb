@@ -103,7 +103,8 @@ static unique_ptr<Expression> PlanExtremumRewrite(Binder &binder, BoundSubqueryE
 	auto min_max_child = bound_colref->Copy();
 	if (child_type != compare_type && (child_type.id() == LogicalTypeId::ENUM || compare_type.IsNested())) {
 		// a cast of a nested value or an ENUM does not keep the order of the column, so the rows are cast below the
-		// aggregate
+		// aggregate. The cast also types the column as the comparison does, which the collation of a nested type
+		// requires, as it is pushed field by field
 		min_max_child = BoundCastExpression::AddCastToType(binder.context, std::move(min_max_child), compare_type);
 	}
 	// The comparison may carry a collation the subquery column does not, and the extremum has to be taken
@@ -113,24 +114,18 @@ static unique_ptr<Expression> PlanExtremumRewrite(Binder &binder, BoundSubqueryE
 	// Where the collation is pushed, the extremum is a comparison key (a BLOB for an ICU collation, a UBIGINT for a
 	// TIMETZ) rather than a value of the compared type
 	bool extremum_is_key = false;
-	if (child_type != compare_type && compare_type.IsNested() && compare_type.id() != LogicalTypeId::VARIANT) {
-		// The collation of a nested type is pushed field by field, by an expression that is typed by the compared
-		// type and cannot be applied to a column of another type. Where the compared type takes such a collation,
-		// the column is cast first, which also pairs the fields of a struct as the comparison does
-		auto cast_child = BoundCastExpression::AddCastToType(binder.context, min_max_child->Copy(), compare_type);
-		if (ExpressionBinder::PushCollation(binder.context, cast_child, compare_type)) {
-			min_max_child = std::move(cast_child);
-			extremum_is_key = true;
-		}
-	} else if (compare_type.id() != LogicalTypeId::BIT && compare_type.id() != LogicalTypeId::VARIANT) {
+	if (compare_type.id() != LogicalTypeId::BIT && compare_type.id() != LogicalTypeId::VARIANT) {
 		extremum_is_key = ExpressionBinder::PushCollation(binder.context, min_max_child, compare_type);
 	}
 	min_max_children.push_back(std::move(min_max_child));
 
 	auto extremum_fun = GetBuiltinAggregateFunction(binder.context, is_min ? MinFun::Name : MaxFun::Name,
 	                                                {min_max_children[0]->GetReturnType()});
+	// a key holds its collation already, so binding the aggregate must not add the default collation to it
+	function_binder.arguments_collated = extremum_is_key;
 	auto extremum_aggr = function_binder.BindAggregateFunction(extremum_fun, std::move(min_max_children), nullptr,
 	                                                           AggregateType::NON_DISTINCT);
+	function_binder.arguments_collated = false;
 	auto extremum_type = extremum_aggr->GetReturnType();
 	aggregate_list.push_back(std::move(extremum_aggr));
 
