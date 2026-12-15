@@ -627,4 +627,14 @@ hash_t Hash(double_na_equal val) {
 	return Hash<double>(val.val);
 }
 
+void PageCutCursor::Finish(idx_t row_count) {
+	if (cuts && (next_cut != cuts->size() || rows_seen != row_count)) {
+		throw InternalException("Page cuts were not fully consumed (%llu of %llu cuts, %llu of %llu rows)", next_cut,
+		                        cuts->size(), rows_seen, row_count);
+	}
+	cuts = nullptr;
+	next_cut = 0;
+	rows_seen = 0;
+}
+
 } // namespace duckdb

@@ -81,7 +81,7 @@ void StructColumnWriter::FinalizeAnalyze(ColumnWriterState &state_p) {
 }
 
 void StructColumnWriter::Prepare(ColumnWriterState &state_p, ColumnWriterState *parent, Vector &vector, idx_t count,
-                                 bool vector_can_span_multiple_pages) {
+                                 bool vector_can_span_multiple_pages, PageCutCursor *page_cuts) {
 	auto &state = state_p.Cast<StructColumnWriterState>();
 
 	auto &validity = FlatVector::ValidityMutable(vector);
@@ -99,8 +99,9 @@ void StructColumnWriter::Prepare(ColumnWriterState &state_p, ColumnWriterState *
 	state.own_null_count = state.null_count;
 	auto &child_vectors = StructVector::GetEntries(vector);
 	for (idx_t child_idx = 0; child_idx < child_writers.size(); child_idx++) {
+		// page cuts belong to the top-level column; nested columns are never cut by content
 		child_writers[child_idx]->Prepare(*state.child_states[child_idx], &state_p, child_vectors[child_idx], count,
-		                                  vector_can_span_multiple_pages);
+		                                  vector_can_span_multiple_pages, nullptr);
 	}
 }
 

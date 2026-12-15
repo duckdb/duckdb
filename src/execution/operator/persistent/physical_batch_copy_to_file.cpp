@@ -12,6 +12,7 @@
 #include "duckdb/execution/operator/persistent/physical_copy_to_file.hpp"
 #include "duckdb/parallel/base_pipeline_event.hpp"
 #include "duckdb/parallel/executor_task.hpp"
+#include "duckdb/parallel/interrupt.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/storage/storage_info.hpp"
 #include "duckdb/logging/logger.hpp"
@@ -19,7 +20,6 @@
 
 #include <algorithm>
 #include <deque>
-#include <thread>
 
 namespace duckdb {
 
@@ -116,9 +116,13 @@ public:
 	atomic<idx_t> scheduled_batch_index;
 	//! The index of the latest batch index that has been flushed
 	atomic<idx_t> flushed_batch_index;
-	//! Raw batches waiting for their order-dependent planning, and whether a plan task is active
+	//! Raw batches waiting for their order-dependent planning, and whether a plan task is active. Both are
+	//! guarded by 'lock', and the workers waiting for this work to publish block on 'plan_waiters'
 	std::deque<unique_ptr<FixedRawBatchData>> plan_queue;
 	bool plan_in_progress = false;
+	//! Workers blocked because the only work left is the ordered planning of batches, woken when a plan
+	//! publishes its preparation task or when planning ends
+	StateWithBlockableTasks plan_waiters;
 	//! Whether the copy function wants ordered planning for this query - decided once, when the global
 	//! function state is created, so copies that do not need planning never enter the planning stage
 	bool planning_enabled = false;
@@ -169,7 +173,7 @@ public:
 		}
 	}
 
-	//! Batches whose ordered planning has not published its preparation task yet
+	//! Batches whose ordered planning has not published its preparation task yet. Callers must hold 'lock'
 	bool HasDeferredPlanWork() const {
 		return plan_in_progress || !plan_queue.empty();
 	}
@@ -300,18 +304,21 @@ public:
 	}
 
 	TaskExecutionResult ExecuteTask(TaskExecutionMode mode) override {
-		// execute tasks until the queue is empty and no batch is waiting for ordered planning - a plan
-		// task running on another worker only publishes its preparation task after its scan, so workers
-		// wait for that work instead of finishing while nothing is runnable
+		InterruptState interrupt_state(shared_from_this());
 		while (true) {
 			if (op.ExecuteTask(context, gstate)) {
 				op.FlushBatchData(context, gstate);
 				continue;
 			}
+			// no runnable task: batches may still be waiting for the ordered planning that publishes their
+			// preparation - block until a plan task publishes work or planning ends, instead of spinning
+			lock_guard<mutex> guard(gstate.lock);
 			if (!gstate.HasDeferredPlanWork()) {
 				break;
 			}
-			std::this_thread::yield();
+			gstate.plan_waiters.BlockTask(interrupt_state);
+			// the task is rescheduled when a plan task publishes work or planning ends
+			return TaskExecutionResult::TASK_BLOCKED;
 		}
 		event->FinishTask();
 		return TaskExecutionResult::TASK_FINISHED;
@@ -386,7 +393,12 @@ SinkFinalizeType PhysicalBatchCopyToFile::Finalize(Pipeline &pipeline, Event &ev
 	RepartitionBatches(context, input.global_state, min_batch_index, true);
 	// check if we have multiple tasks to execute - batches that still wait for ordered planning are
 	// more work than the single plan task in the manager suggests, so they force the parallel path
-	if (gstate.task_manager.TaskCount() <= 1 && !gstate.HasDeferredPlanWork()) {
+	bool deferred_plan_work;
+	{
+		lock_guard<mutex> guard(gstate.lock);
+		deferred_plan_work = gstate.HasDeferredPlanWork();
+	}
+	if (gstate.task_manager.TaskCount() <= 1 && !deferred_plan_work) {
 		// we don't - just execute the remaining task and finish flushing to disk
 		ExecuteTasks(context, input.global_state);
 		FinalFlush(context, input.global_state);
@@ -445,28 +457,42 @@ public:
 			batch = std::move(gstate.plan_queue.front());
 			gstate.plan_queue.pop_front();
 		}
-		// keeps the planning chain alive: schedules the next batch for planning, or marks the planning
-		// stage finished - also when planning throws, so a failed scan cannot stall the remaining batches.
-		struct PlanChainGuard {
-			FixedBatchCopyGlobalState &gstate;
-			explicit PlanChainGuard(FixedBatchCopyGlobalState &gstate_p) : gstate(gstate_p) {
-			}
-			~PlanChainGuard() {
-				lock_guard<mutex> guard(gstate.lock);
+		// planning runs outside COPY's bookkeeping lock, in the order the batches were scheduled
+		D_ASSERT(gstate.global_state);
+		unique_ptr<CopyBatchPlan> plan;
+		std::exception_ptr plan_error;
+		try {
+			plan = op.function.plan_batch(context, *op.bind_data, *gstate.global_state, *batch->collection,
+			                              batch->batch_index);
+		} catch (std::exception &) {
+			plan_error = std::current_exception();
+		}
+		// publish the plan's result and keep the chain alive; a failed plan ends planning without
+		// allocating or scheduling anything - its batches are dropped, and the error goes back to the
+		// executor after the lock is released. The waiting workers are woken in both cases.
+		vector<InterruptState> waiters;
+		{
+			lock_guard<mutex> guard(gstate.lock);
+			if (!plan_error) {
+				batch->plan = std::move(plan);
+				gstate.task_manager.AddTask(make_uniq<PrepareBatchTask>(batch->batch_index, std::move(batch)));
 				if (gstate.plan_queue.empty()) {
 					gstate.plan_in_progress = false;
 				} else {
 					gstate.task_manager.AddTask(make_uniq<PlanBatchTask>());
 				}
+			} else {
+				gstate.plan_in_progress = false;
+				gstate.plan_queue.clear();
 			}
-		} plan_chain_guard(gstate);
-		// planning runs outside COPY's bookkeeping lock, in the order the batches were scheduled
-		D_ASSERT(gstate.global_state);
-		auto plan = op.function.plan_batch(context, *op.bind_data, *gstate.global_state, *batch->collection,
-		                                   batch->batch_index);
-		lock_guard<mutex> guard(gstate.lock);
-		batch->plan = std::move(plan);
-		gstate.task_manager.AddTask(make_uniq<PrepareBatchTask>(batch->batch_index, std::move(batch)));
+			waiters = gstate.plan_waiters.TakeBlockedTasks();
+		}
+		for (auto &waiter : waiters) {
+			waiter.Callback();
+		}
+		if (plan_error) {
+			std::rethrow_exception(plan_error);
+		}
 	}
 };
 

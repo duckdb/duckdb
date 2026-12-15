@@ -8,6 +8,8 @@
 
 #include "writer/parquet_cdc_config.hpp"
 
+#include "duckdb/main/config.hpp"
+#include "writer/parquet_cdc_gear_tables.hpp"
 #include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/common/serializer/deserializer.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
@@ -20,9 +22,9 @@ namespace duckdb {
 static constexpr idx_t PARQUET_CDC_DEFAULT_MIN_CHUNK_SIZE = 256ULL * 1024ULL;
 //! Default for the maximum page size, matching Arrow's defaults
 static constexpr idx_t PARQUET_CDC_DEFAULT_MAX_CHUNK_SIZE = 1024ULL * 1024ULL;
-//! Default normalisation level, matching Arrow's default. Raising it makes boundaries rarer and
-//! pages more uniform; Arrow recommends leaving it alone on spinning disk, raising it to 1-3 on
-//! systems that read many files concurrently.
+//! Default normalisation level, matching Arrow's default. Raising it takes bits off the boundary mask, which
+//! makes boundaries more frequent and pages more even; Arrow recommends leaving it alone on spinning disk,
+//! raising it to 1-3 on systems that read many files concurrently.
 static constexpr int32_t PARQUET_CDC_DEFAULT_NORM_LEVEL = 0;
 
 //! floor(log2(value)), and 0 for value 0 - which is what Arrow's bit_width(target) - 1 comes out to.
@@ -96,7 +98,7 @@ static idx_t ParseParquetCdcChunkSize(const Value &value, const string &field_na
 		} else {
 			try {
 				size = DBConfig::ParseMemoryLimit(text).GetIndex();
-			} catch (...) {
+			} catch (std::exception &) {
 				throw BinderException("content_defined_chunking: '%s' is not a size for '%s' - use a number of "
 				                      "bytes or a size like '256KiB', where KB is 10^3 and KiB is 2^10",
 				                      text, field_name);
@@ -105,7 +107,7 @@ static idx_t ParseParquetCdcChunkSize(const Value &value, const string &field_na
 	} else {
 		try {
 			size = value.DefaultCastAs(LogicalType::UBIGINT).GetValue<uint64_t>();
-		} catch (...) {
+		} catch (std::exception &) {
 			throw BinderException("content_defined_chunking: '%s' is not a size for '%s' - use a number of bytes "
 			                      "or a size like '256KiB'",
 			                      value.ToString(), field_name);
@@ -189,6 +191,10 @@ ParquetCdcConfig ParquetCdcConfig::Deserialize(Deserializer &deserializer) {
 	                                                    PARQUET_CDC_DEFAULT_MAX_CHUNK_SIZE);
 	deserializer.ReadPropertyWithExplicitDefault<int32_t>(103, "norm_level", result.norm_level,
 	                                                      PARQUET_CDC_DEFAULT_NORM_LEVEL);
+	if (result.enabled) {
+		// the same validation parsing applies: a configuration that cannot cut is not usable
+		CalculateMask(result.min_chunk_size, result.max_chunk_size, result.norm_level);
+	}
 	return result;
 }
 

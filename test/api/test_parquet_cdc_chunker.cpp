@@ -171,8 +171,9 @@ TEST_CASE("Parquet CDC config rejects unusable sizes", "[parquet_cdc]") {
 
 namespace {
 
-//! Stands in for the serialized bind data: the option reaches a prepared COPY statement as one nested
-//! ParquetCdcConfig property, exactly like this
+//! Verifies the config's own serialization contract. The bind-data property that carries it (122) is
+//! exercised end-to-end by the prepared COPY statements of the parquet CDC sql tests, which run under
+//! test/configs/verify_serializer.json in CI
 struct ConfigCarrier {
 	ParquetCdcConfig config;
 

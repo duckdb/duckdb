@@ -760,14 +760,16 @@ void ParquetWriter::PrepareRowGroup(ColumnDataCollection &raw_buffer, PreparedRo
 		vector<column_t> column_ids;
 		vector<reference<ColumnWriter>> col_writers;
 		vector<unique_ptr<ColumnWriterState>> write_states;
+		//! the page cuts of this pass's columns; null for the columns that are not cut by content
+		vector<unique_ptr<PageCutCursor>> page_cuts;
 		for (idx_t i = 0; i < next; i++) {
 			column_ids.emplace_back(col_idx + i);
 			col_writers.emplace_back(*column_writers[column_ids.back()]);
 			auto &col_writer = col_writers.back().get();
 			write_states.emplace_back(col_writer.InitializeWriteState(row_group));
 			// cuts are row-group-relative, so Prepare can apply them independent of its input chunks; the
-			// ones this column does not have are left alone
-			ParquetCdc::AttachColumnCuts(col_writer, *write_states.back(), column_ids.back(), boundaries);
+			// cursor is scoped to this preparation and checked for full consumption below
+			page_cuts.push_back(ParquetCdc::CutCursorForColumn(boundaries, column_ids.back()));
 		}
 
 		for (auto &chunk : buffer.Chunks(column_ids)) {
@@ -791,15 +793,18 @@ void ParquetWriter::PrepareRowGroup(ColumnDataCollection &raw_buffer, PreparedRo
 
 		for (auto &chunk : buffer.Chunks({column_ids})) {
 			for (idx_t i = 0; i < next; i++) {
-				col_writers[i].get().Prepare(*write_states[i], nullptr, chunk.data[i], chunk.size(), true);
+				col_writers[i].get().Prepare(*write_states[i], nullptr, chunk.data[i], chunk.size(), true,
+				                             page_cuts[i].get());
 			}
 		}
 
 		if (boundaries) {
-			// the cuts are the caller's, borrowed for preparation alone: check they were consumed fully, then
-			// drop them - a prepared row group carries no CDC state
+			// preparation of this pass is done: every cut column must have consumed all of its cuts and all
+			// of its rows, after which the cursor is dropped - a prepared row group carries no CDC state
 			for (idx_t i = 0; i < next; i++) {
-				ParquetCdc::FinishColumnCuts(*write_states[i], buffer.Count());
+				if (page_cuts[i]) {
+					page_cuts[i]->Finish(buffer.Count());
+				}
 			}
 		}
 
@@ -916,7 +921,7 @@ void ParquetWriter::Flush(ColumnDataCollection &buffer, unique_ptr<ParquetWriteT
 
 	PreparedRowGroup prepared_row_group;
 	if (ContentDefinedChunking()) {
-		// this is the only thread writing row groups, so the chunkers see values in file order
+		// row groups are written one at a time, so the chunkers see the values in file order
 		auto boundaries = ScanRowGroup(buffer);
 		PrepareRowGroup(buffer, prepared_row_group, transform_data, boundaries.get());
 	} else {
