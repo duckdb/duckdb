@@ -1,0 +1,20 @@
+# name: test/sql/json/table/read_json_auto_detect_array.test_slow
+# description: Auto-detecting the record type of a large top-level array does not parse the read buffer
+# group: [table]
+
+require json
+
+# A 20 MB array of 1.5 million small objects: parsing it to detect records needed a 300 MB memory limit
+statement ok
+COPY (SELECT '[' || string_agg('{"a":' || i || '}', ',' ORDER BY i) || ']' FROM range(1500000) t(i)) TO '{TEST_DIR}/large_array.json' (FORMAT csv, HEADER false, QUOTE '')
+
+statement ok
+SET threads=1
+
+statement ok
+SET memory_limit='150MB'
+
+query II
+SELECT count(*), sum(a) FROM read_json('{TEST_DIR}/large_array.json')
+----
+1500000	1124999250000
