@@ -102,6 +102,8 @@ public:
 	//! The entries of the catalog that name a schema, nested schemas included
 	DUCKDB_API vector<CatalogSearchEntry> GetEntriesForCatalog(const Identifier &catalog) const;
 	DUCKDB_API vector<Identifier> GetCatalogsForSchema(const Identifier &schema) const;
+	//! The catalogs that requested precedence: the catalog of a stored query while that query is bound
+	DUCKDB_API vector<Identifier> GetDefaultSchemaPrecedenceCatalogs() const;
 
 	DUCKDB_API vector<CatalogSearchEntry> GetImplicitSearchCatalogs() const;
 

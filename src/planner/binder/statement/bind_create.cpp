@@ -72,6 +72,20 @@ static unique_ptr<CommonTableExpressionInfo> MakeTriggerValidationCTE(const Tabl
 	return alias_cte;
 }
 
+bool Binder::IsStoredQuerySchema(CatalogEntryRetriever &retriever, const Identifier &qualifier) {
+	for (auto &catalog_name : retriever.GetSearchPath().GetDefaultSchemaPrecedenceCatalogs()) {
+		if (catalog_name != qualifier) {
+			continue;
+		}
+		// the name of the catalog is not stored, so the qualifier is a schema of the catalog if it has that schema
+		auto catalog = Catalog::GetCatalogEntry(retriever, catalog_name);
+		if (catalog && catalog->CheckAmbiguousCatalogOrSchema(retriever.GetContext(), qualifier)) {
+			return true;
+		}
+	}
+	return false;
+}
+
 void Binder::BindSchemaOrCatalog(CatalogEntryRetriever &retriever, Identifier &catalog, Identifier &schema) {
 	auto &context = retriever.GetContext();
 	if (schema.empty()) {
@@ -89,6 +103,9 @@ void Binder::BindSchemaOrCatalog(CatalogEntryRetriever &retriever, Identifier &c
 		return;
 	}
 	// we have a database with this name
+	if (IsStoredQuerySchema(retriever, schema)) {
+		return;
+	}
 	// check if there is a schema
 	auto &search_path = retriever.GetSearchPath();
 	auto catalog_names = search_path.GetCatalogsForSchema(schema);
@@ -423,9 +440,9 @@ static void EnumerateTableNames(ParsedExpression &expr, const entry_name_callbac
 
 //! Visits the names of the tables and table functions that a query refers to
 static void EnumerateTableNames(QueryNode &node, const entry_name_callback_t &callback) {
-	ParsedExpressionIterator::EnumerateQueryNodeChildren(
+	ParsedExpressionIterator::EnumerateAllQueryNodeChildren(
 	    node, [&](unique_ptr<ParsedExpression> &child) { EnumerateTableNames(*child, callback); },
-	    [&](TableRef &ref) { EnumerateTableName(ref, callback); });
+	    [&](TableRef &ref) { EnumerateTableName(ref, callback); }, [](QueryNode &) {});
 }
 
 static void EnumerateFunctionNames(ParsedExpression &expr, const entry_name_callback_t &callback) {
@@ -462,7 +479,7 @@ static void EnumerateFunctionNames(ParsedExpression &expr, const entry_name_call
 
 //! Visits the names of the functions and types that a query refers to, those of its table functions included
 static void EnumerateFunctionNames(QueryNode &node, const entry_name_callback_t &callback) {
-	ParsedExpressionIterator::EnumerateQueryNodeChildren(
+	ParsedExpressionIterator::EnumerateAllQueryNodeChildren(
 	    node, [&](unique_ptr<ParsedExpression> &child) { EnumerateFunctionNames(*child, callback); });
 }
 
