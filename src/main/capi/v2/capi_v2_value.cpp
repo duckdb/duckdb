@@ -994,7 +994,8 @@ static void CastValueV2(CV2Factory &factory, duckdb_v2_value_handle value, duckd
 	// casts included), or the built-in casts only. Cast failures propagate.
 	auto target = Convert(target_type);
 	auto context = factory.TryGetClientContext();
-	auto casted = context ? Convert(value)->CastAs(*context, *target) : Convert(value)->DefaultCastAs(*target);
+	auto casted = context ? Convert(value)->CastAs(*context, *target)
+	                      : Convert(value)->CastAs(factory.GetDatabase().GetContext(), *target);
 	*out_value = Convert(new duckdb::Value(std::move(casted)));
 }
 
