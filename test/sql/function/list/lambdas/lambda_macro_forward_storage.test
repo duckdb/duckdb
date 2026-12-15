@@ -72,6 +72,13 @@ SELECT v15.fwd([1, 2], lambda a, b: list_append(a, b), [10, 20]);
 ----
 [1, 2, 10, 20]
 
+# GROUP BY must not substitute the fresh call's named mapping for the stored positional one.
+query T
+SELECT v15.fwd([1, 2], lambda a, b: list_append(a, b), [10, 20])
+GROUP BY list_reduce(initial_value := [10, 20], "lambda" := lambda a, b: list_append(a, b), list := [1, 2]);
+----
+[1, 2, 10, 20]
+
 statement ok
 USE v15;
 

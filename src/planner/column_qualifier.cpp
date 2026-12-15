@@ -290,13 +290,17 @@ void FunctionResolution::Apply(FunctionExpression &function) {
 
 static void ApplyFunctionResolution(FunctionExpression &function, FunctionResolution &resolved) {
 	resolved.Apply(function);
-	// Preserve the flag only when it can affect binding, including through a forwarded macro argument.
-	if (function.UsesPositionalLambdaArguments() && resolved.entry &&
-	    (resolved.entry->type != CatalogType::SCALAR_FUNCTION_ENTRY ||
-	     LegacyNamedLambda::PreservesBinding(resolved.entry->Cast<ScalarFunctionCatalogEntry>().functions, function,
-	                                         StorageVersion::V2_0_0, /*can_forward_lambda=*/true))) {
-		function.ClearPositionalLambdaArguments();
+	const bool legacy = function.IsLegacyFunctionCall();
+	if (!resolved.entry || (legacy ? !function.IsLambdaFunction() : !function.UsesPositionalLambdaArguments())) {
+		return;
 	}
+	// Pre-v2 calls can fall back to names. A forwarded lambda fixes their mapping only after substitution.
+	const auto version = legacy ? StorageVersion::V1_5_0 : StorageVersion::V2_0_0;
+	const bool positional =
+	    resolved.entry->type == CatalogType::SCALAR_FUNCTION_ENTRY &&
+	    !LegacyNamedLambda::PreservesBinding(resolved.entry->Cast<ScalarFunctionCatalogEntry>().functions, function,
+	                                         version, /*can_forward_lambda=*/!legacy);
+	function.SetPositionalLambdaArguments(positional);
 }
 
 optional_ptr<CatalogEntry> ColumnQualifier::QualifyFunction(const FunctionExpression &function,

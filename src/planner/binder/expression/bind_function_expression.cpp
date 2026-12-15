@@ -263,6 +263,11 @@ BindResult ExpressionBinder::TryBindLambdaOrJson(const FunctionExpression &funct
 	// ambiguous enough to reach here, so this goes away with it rather than being worked around.
 	auto json_bind_result = BindFunction(function, func.Cast<ScalarFunctionCatalogEntry>(), depth);
 	if (!json_bind_result.HasError()) {
+		for (auto &arg : function.GetArguments()) {
+			if (arg.stored_lambda) {
+				*arg.stored_lambda = false;
+			}
+		}
 		return json_bind_result;
 	}
 
@@ -559,9 +564,9 @@ optional<LogicalType> ArrowArgumentType(const ParsedExpression &expr, optional_p
 	return binding.return_type;
 }
 
-bool CanBindArrow(const ScalarFunctionSet &functions, const FunctionExpression &function,
-                  const LambdaCallBinding &binding, optional_ptr<ColumnQualifier> qualifier,
-                  optional<LambdaSyntax> syntax) {
+optional<bool> CanBindArrow(const ScalarFunctionSet &functions, const FunctionExpression &function,
+                            const LambdaCallBinding &binding, optional_ptr<ColumnQualifier> qualifier,
+                            optional<LambdaSyntax> syntax) {
 	auto &args = function.GetArguments();
 	auto &arrow = args[binding.call_index].GetExpression();
 	if (arrow.GetExpressionClass() != ExpressionClass::LAMBDA ||
@@ -576,9 +581,11 @@ bool CanBindArrow(const ScalarFunctionSet &functions, const FunctionExpression &
 			auto argument_type = ArrowArgumentType(expr, qualifier);
 			if (!argument_type) {
 				// Only scope discovery may assume a lambda, and only if the syntax permits one.
-				return syntax &&
-				       (*syntax == LambdaSyntax::ENABLE_SINGLE_ARROW ||
-				        arrow.Cast<LambdaExpression>().GetLambdaSyntaxType() == LambdaSyntaxType::SINGLE_ARROW_STORAGE);
+				if (!syntax) {
+					return nullopt;
+				}
+				return *syntax == LambdaSyntax::ENABLE_SINGLE_ARROW ||
+				       arrow.Cast<LambdaExpression>().GetLambdaSyntaxType() == LambdaSyntaxType::SINGLE_ARROW_STORAGE;
 			}
 			type = std::move(*argument_type);
 		}
@@ -700,11 +707,9 @@ optional<LambdaCallBinding> ResolveLambdaCall(const ScalarFunctionSet &functions
 		if (!overload->GetBindLambdaCallback()) {
 			continue;
 		}
-		if (function.UsesPositionalLambdaArguments()) {
-			return MatchLambdaCall(functions, function, false, error, &ordinary_shape_match);
-		}
 		if (!function.IsLegacyFunctionCall()) {
-			return MatchLambdaCall(functions, function, true, error, &ordinary_shape_match);
+			return MatchLambdaCall(functions, function, !function.UsesPositionalLambdaArguments(), error,
+			                       &ordinary_shape_match);
 		}
 		// Old storage represented argument names as aliases. Legacy calls prefer the positional interpretation.
 		auto positional = MatchLambdaCall(functions, function, false, error, &ordinary_shape_match);
@@ -806,13 +811,14 @@ bool LegacyNamedLambda::PreservesBinding(const ScalarFunctionSet &functions, con
 		       (can_forward_lambda && expression_class == ExpressionClass::COLUMN_REF);
 	};
 	ErrorData error;
-	auto positional = MatchLambdaCall(functions, function, false, error);
+	bool ordinary_shape_match = false;
+	auto positional = MatchLambdaCall(functions, function, false, error, &ordinary_shape_match);
 	const bool positional_lambda = positional && could_be_lambda(positional->call_index);
 	if (!positional_only && !positional_lambda) {
 		return true;
 	}
 	error = ErrorData();
-	auto named = MatchLambdaCall(functions, function, true, error);
+	auto named = MatchLambdaCall(functions, function, true, error, &ordinary_shape_match);
 	if (positional_only && !positional_lambda && !(named && could_be_lambda(named->call_index))) {
 		return true;
 	}
@@ -862,14 +868,24 @@ optional_idx ExpressionBinder::GetLambdaArgumentIndex(const ScalarFunctionSet &f
 optional_idx ExpressionBinder::GetLambdaArgumentIndex(const ScalarFunctionSet &functions,
                                                       const FunctionExpression &function, bool &use_argument_names,
                                                       optional_ptr<ColumnQualifier> qualifier,
-                                                      optional<LambdaSyntax> syntax) {
+                                                      optional<LambdaSyntax> syntax,
+                                                      optional_ptr<optional_idx> unresolved_arrow) {
 	ErrorData error;
 	bool ordinary_shape_match = false;
 	auto binding = ResolveLambdaCall(functions, function, error, ordinary_shape_match);
-	if (!binding || (ordinary_shape_match && !CanBindArrow(functions, function, *binding, qualifier, syntax))) {
+	if (!binding) {
 		return optional_idx();
 	}
 	use_argument_names = binding->use_argument_names;
+	if (ordinary_shape_match) {
+		auto matches = CanBindArrow(functions, function, *binding, qualifier, syntax);
+		if (!matches && unresolved_arrow) {
+			*unresolved_arrow = binding->call_index;
+		}
+		if (!matches.value_or(false)) {
+			return optional_idx();
+		}
+	}
 	return binding->call_index;
 }
 
@@ -936,7 +952,7 @@ BindResult ExpressionBinder::BindLambdaFunction(const FunctionExpression &functi
 	}
 
 	bool preserve_lambda = false;
-	if (lambda_arg.legacy_view_lambda && binding->use_argument_names) {
+	if (lambda_arg.stored_lambda && binding->use_argument_names) {
 		ErrorData positional_error;
 		auto positional = MatchLambdaCall(func.functions, function, false, positional_error);
 		preserve_lambda = positional && positional->call_index != lambda_expr_idx &&
@@ -1066,8 +1082,9 @@ BindResult ExpressionBinder::BindLambdaFunction(const FunctionExpression &functi
 		error.Throw();
 	}
 
-	if (preserve_lambda) {
-		*lambda_arg.legacy_view_lambda = true;
+	if (preserve_lambda ||
+	    (lambda_arg.stored_lambda && lambda_expr.GetLambdaSyntaxType() == LambdaSyntaxType::SINGLE_ARROW_STORAGE)) {
+		*lambda_arg.stored_lambda = true;
 	}
 	if (result->GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
 		return BindResult(std::move(result));

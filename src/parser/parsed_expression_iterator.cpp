@@ -128,7 +128,8 @@ void QueryExpressionIterator::Visit(TableRef &ref) {
 		auto &p_ref = ref.Cast<PivotRef>();
 		Visit(*p_ref.source);
 		for (auto &aggr : p_ref.aggregates) {
-			expr_callback(aggr);
+			// Multiple aggregates contribute their names to the pivoted columns.
+			(p_ref.aggregates.size() > 1 ? select_callback : expr_callback)(aggr);
 		}
 		for (auto &pivot : p_ref.pivots) {
 			for (auto &expr : pivot.pivot_expressions) {

@@ -454,7 +454,7 @@ void Binder::BindCreateViewInfo(Catalog &catalog, CreateViewInfo &base) {
 				}
 				auto &lambda = arg.GetExpression().Cast<LambdaExpression>();
 				if (!stores_keyword_lambda || lambda.GetLambdaSyntaxType() == LambdaSyntaxType::SINGLE_ARROW) {
-					arg.legacy_view_lambda = make_shared_ptr<bool>(false);
+					arg.TrackStoredLambda();
 					lambda_candidates.emplace_back(arg);
 				}
 			}
@@ -469,8 +469,8 @@ void Binder::BindCreateViewInfo(Catalog &catalog, CreateViewInfo &base) {
 
 	for (auto &candidate : lambda_candidates) {
 		auto &arg = candidate.get();
-		auto selected = std::move(arg.legacy_view_lambda);
-		if (!*selected) {
+		auto selected = std::move(arg.stored_lambda);
+		if (!selected->value_or(false)) {
 			continue;
 		}
 		auto &lambda = arg.GetExpressionMutable()->Cast<LambdaExpression>();

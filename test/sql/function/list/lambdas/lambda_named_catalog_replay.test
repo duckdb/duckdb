@@ -119,3 +119,31 @@ query T
 SELECT r FROM trigger_output;
 ----
 [1, 2, 10, 20]
+
+# Written with v2.0.0 storage before named lambda binding:
+# CREATE VIEW pivot_names AS SELECT COLUMNS('initial_value') FROM (PIVOT (SELECT 'a' AS k) ON k IN ('a')
+# USING max(list_reduce(initial_value := [10, 20], "lambda" := lambda a, b: list_append(a, b), list := [1, 2])), count(*));
+unzip data/storage/lambda_pivot_v20.db.gz {TEST_DIR}/lambda_pivot_v20.db
+
+statement ok
+ATTACH '{TEST_DIR}/lambda_pivot_v20.db' AS pivot_source (READ_ONLY);
+
+statement ok
+USE pivot_source;
+
+statement ok
+EXPORT DATABASE '{TEST_DIR}/lambda_pivot_export';
+
+statement ok
+ATTACH ':memory:' AS pivot_target;
+
+statement ok
+USE pivot_target;
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/lambda_pivot_export';
+
+query TT
+SELECT alias(COLUMNS(*)), * FROM pivot_names;
+----
+a_max(list_reduce(initial_value := list_value(10, 20), "lambda" := (lambda a, b: list_append(a, b)), list := list_value(1, 2)))	[1, 2, 10, 20]

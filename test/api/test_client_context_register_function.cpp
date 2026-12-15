@@ -2,6 +2,7 @@
 #include "duckdb.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp"
+#include "duckdb/common/virtual_file_system.hpp"
 #include "duckdb/parser/parsed_data/create_scalar_function_info.hpp"
 #include "duckdb/parser/parsed_data/create_schema_info.hpp"
 #include "test_helpers.hpp"
@@ -164,35 +165,46 @@ TEST_CASE("Lambda binding follows registered scalar function signatures", "[api]
 		REQUIRE_NO_FAIL(con.Query("ATTACH '" + path + "' AS saved (STORAGE_VERSION 'v1.5.0')"));
 		REQUIRE_NO_FAIL(con.Query("CREATE VIEW saved.v AS SELECT json_or_lambda([i], x -> 'a') AS r "
 		                          "FROM (VALUES (4, '{\"a\":9}'::JSON)) t(i, x)"));
+		REQUIRE_NO_FAIL(con.Query("CREATE VIEW saved.list_view AS SELECT json_or_lambda(xs, x -> 'a')::VARCHAR AS r "
+		                          "FROM (VALUES ([4], '{\"a\":9}'::JSON)) t(xs, x)"));
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE saved.checked_list (xs INTEGER[], x JSON, "
+		                          "CHECK (json_or_lambda(xs, x -> 'a')::VARCHAR = '[a]'))"));
 		REQUIRE_NO_FAIL(
 		    con.Query("CREATE VIEW saved.json_view AS SELECT json_or_lambda(CAST(1 AS INTEGER), x -> 'a') AS r "
 		              "FROM (VALUES ('{\"a\":9}'::JSON)) t(x)"));
 		REQUIRE_NO_FAIL(
 		    con.Query("CREATE TABLE saved.checked (i INTEGER, x JSON CHECK (json_or_lambda(i, x -> 'a') = 1))"));
+		REQUIRE_NO_FAIL(con.Query("CREATE MACRO saved.unknown_arrow(xs) AS json_or_lambda(xs, x -> 'a')"));
 		REQUIRE_NO_FAIL(con.Query("DETACH saved"));
 		REQUIRE_NO_FAIL(con.Query("ATTACH '" + path + "' AS saved"));
-		auto reopened = con.Query("SELECT r::VARCHAR FROM saved.v");
+		REQUIRE_NO_FAIL(con.Query("RESET lambda_syntax"));
+		auto reopened = con.Query("SELECT r::VARCHAR FROM saved.v UNION ALL SELECT r FROM saved.list_view");
 		REQUIRE_NO_FAIL(*reopened);
-		REQUIRE(CHECK_COLUMN(reopened, 0, {"[a]"}));
+		REQUIRE(CHECK_COLUMN(reopened, 0, {"[a]", "[a]"}));
 		auto rendered = con.Query("SELECT contains(sql, '->')::INT FROM duckdb_views() WHERE database_name = 'saved' "
 		                          "AND view_name = 'json_view'");
 		REQUIRE_NO_FAIL(*rendered);
 		CHECK(CHECK_COLUMN(rendered, 0, {1}));
 		auto export_path = TestCreatePath("mixed_lambda_export");
 		REQUIRE_NO_FAIL(con.Query("USE saved"));
+		auto rejected = con.Query("EXPORT DATABASE '" + export_path + "'");
+		REQUIRE_FAIL(rejected);
+		CHECK(StringUtil::Contains(rejected->GetError(), "stored arrow binding is unknown"));
+		TestDeleteDirectory(export_path);
+		REQUIRE_NO_FAIL(con.Query("DROP MACRO unknown_arrow"));
 		REQUIRE_NO_FAIL(con.Query("EXPORT DATABASE '" + export_path + "'"));
 		REQUIRE_NO_FAIL(con.Query("USE memory"));
 		REQUIRE_NO_FAIL(con.Query("DETACH saved"));
 		TestDeleteFile(path);
-		REQUIRE_NO_FAIL(con.Query("RESET lambda_syntax"));
 		REQUIRE_NO_FAIL(con.Query("IMPORT DATABASE '" + export_path + "'"));
 		auto restored = con.Query("SELECT r FROM json_view");
 		REQUIRE_NO_FAIL(*restored);
 		REQUIRE(CHECK_COLUMN(restored, 0, {1}));
 		REQUIRE_NO_FAIL(con.Query("INSERT INTO checked VALUES (1, '{\"a\":9}')"));
-		auto imported_lambda = con.Query("SELECT r::VARCHAR FROM v");
+		REQUIRE_NO_FAIL(con.Query("INSERT INTO checked_list VALUES ([4], '{\"a\":9}')"));
+		auto imported_lambda = con.Query("SELECT r::VARCHAR FROM v UNION ALL SELECT r FROM list_view");
 		REQUIRE_NO_FAIL(*imported_lambda);
-		REQUIRE(CHECK_COLUMN(imported_lambda, 0, {"[a]"}));
+		REQUIRE(CHECK_COLUMN(imported_lambda, 0, {"[a]", "[a]"}));
 		TestDeleteDirectory(export_path);
 		REQUIRE_NO_FAIL(con.Query("SET lambda_syntax = 'ENABLE_SINGLE_ARROW'"));
 
@@ -255,4 +267,53 @@ TEST_CASE("Lambda binding follows registered scalar function signatures", "[api]
 	REQUIRE(conflict_result->GetErrorType() == ExceptionType::BINDER);
 	REQUIRE(
 	    StringUtil::Contains(conflict_result->GetError(), "Matching scalar overloads disagree on the lambda binding"));
+}
+
+TEST_CASE("A matching ordinary overload preserves legacy lambda argument order", "[api]") {
+	if (STANDARD_VECTOR_SIZE != 2048) {
+		return;
+	}
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SELECT list_reduce([1, 2], lambda a, b: a + b)"));
+	ScalarFunction ordinary("list_reduce", {}, LogicalType::INTEGER, ReturnInteger);
+	ordinary.GetSignature()
+	    .AddParameter(Identifier("list"), LogicalType::INTEGER)
+	    .AddParameter(Identifier("lambda"), LogicalType::INTEGER)
+	    .AddParameter(Identifier("initial_value"), LogicalType::INTEGER);
+	CreateScalarFunctionInfo info(std::move(ordinary));
+	info.SetQualifiedName(QualifiedName(Identifier("system"), Identifier::DefaultSchema(), Identifier("list_reduce")));
+	con.context->RegisterFunction(info);
+
+	auto path = TestCreatePath("forward_overload.db");
+	TestDeleteFile(path);
+	{
+		VirtualFileSystem fs;
+		FileOpenFlags flags(FileFlags::FILE_FLAGS_READ);
+		flags.SetCompression(FileCompressionType::GZIP);
+		auto input = fs.OpenFile(TestServicesContext(), OpenFileInfo("data/storage/lambda_forward_v20.db.gz"), flags);
+		auto output = fs.OpenFile(TestServicesContext(), OpenFileInfo(path),
+		                          FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE);
+		char buffer[8192];
+		while (auto count = input->Read(buffer, sizeof(buffer))) {
+			REQUIRE(output->Write(buffer, NumericCast<idx_t>(count)) == count);
+		}
+	}
+	REQUIRE_NO_FAIL(con.Query("ATTACH '" + path + "' AS saved"));
+	auto result = con.Query("SELECT saved.fwd([1, 2], lambda a, b: list_append(a, b), [10, 20])::VARCHAR");
+	REQUIRE_NO_FAIL(*result);
+	CHECK(CHECK_COLUMN(result, 0, {"[1, 2, 10, 20]"}));
+	auto write = con.Query(R"(CREATE MACRO saved.reordered(l, f, init) AS
+	                           list_reduce(initial_value := init, "lambda" := f, list := l))");
+	REQUIRE_FAIL(write);
+	CHECK(StringUtil::Contains(write->GetError(), "Named lambda calls with a different legacy argument mapping"));
+	REQUIRE_NO_FAIL(con.Query(R"(CREATE MACRO saved.same_order(l, f, init) AS
+	                             list_reduce(list := l, "lambda" := f, initial_value := init))"));
+	REQUIRE_NO_FAIL(con.Query("DETACH saved"));
+	REQUIRE_NO_FAIL(con.Query("ATTACH '" + path + "' AS saved (READ_ONLY)"));
+	auto same = con.Query("SELECT saved.same_order([1, 2], lambda a, b: list_append(a, b), [10, 20])::VARCHAR");
+	REQUIRE_NO_FAIL(*same);
+	CHECK(CHECK_COLUMN(same, 0, {"[10, 20, 1, 2]"}));
+	REQUIRE_NO_FAIL(con.Query("DETACH saved"));
+	TestDeleteFile(path);
 }

@@ -44,9 +44,14 @@ public:
 		return *expression;
 	}
 
+	shared_ptr<optional<bool>> TrackStoredLambda() {
+		stored_lambda = make_shared_ptr<optional<bool>>();
+		return stored_lambda;
+	}
+
 	FunctionArgument Copy() const {
 		auto copy = FunctionArgument(name, expression ? expression->Copy() : nullptr);
-		copy.legacy_view_lambda = legacy_view_lambda;
+		copy.stored_lambda = stored_lambda;
 		return copy;
 	}
 
@@ -76,8 +81,8 @@ private:
 	friend class Binder;
 	friend class ExpressionBinder;
 
-	//! Share the binding decision with the stored view's argument slot across copies.
-	shared_ptr<bool> legacy_view_lambda;
+	//! Share a stored arrow's binding decision across copies of the argument.
+	shared_ptr<optional<bool>> stored_lambda;
 	Identifier name;
 	unique_ptr<ParsedExpression> expression;
 };
@@ -176,8 +181,8 @@ public:
 	bool UsesPositionalLambdaArguments() const {
 		return positional_lambda_arguments;
 	}
-	void ClearPositionalLambdaArguments() {
-		positional_lambda_arguments = false;
+	void SetPositionalLambdaArguments(bool positional) {
+		positional_lambda_arguments = positional;
 	}
 
 	const vector<FunctionArgument> &GetArguments() const {

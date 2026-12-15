@@ -51,14 +51,20 @@ void ExpressionBinder::ReplaceMacroParameters(ColumnQualifier &qualifier, unique
 	case ExpressionClass::FUNCTION: {
 		// Special-handling for lambdas, which are inside function expressions.
 		auto &function = expr->Cast<FunctionExpression>();
+		auto replace = [&](unique_ptr<ParsedExpression> &child) {
+			ReplaceMacroParameters(qualifier, child, lambda_params);
+		};
 		if (function.IsLambdaFunction()) {
 			auto scope = qualifier.ResolveLambdaArgumentScope(function);
-			qualifier.VisitFunctionChildren(function, scope, lambda_params, [&](unique_ptr<ParsedExpression> &child) {
-				ReplaceMacroParameters(qualifier, child, lambda_params);
-			});
-			return;
+			qualifier.VisitFunctionChildren(function, scope, lambda_params, replace);
+		} else {
+			ParsedExpressionIterator::EnumerateChildren(*expr, replace);
 		}
-		break;
+		// Substitution can reveal which argument supplies a legacy call's lambda.
+		if (function.IsLegacyFunctionCall() && function.IsLambdaFunction()) {
+			qualifier.QualifyFunction(function);
+		}
+		return;
 	}
 	case ExpressionClass::SUBQUERY: {
 		auto &sq = (expr->Cast<SubqueryExpression>()).Subquery();

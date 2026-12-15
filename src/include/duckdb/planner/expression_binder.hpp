@@ -265,7 +265,8 @@ public:
 	//! When rendering SQL (no syntax setting), do not promote an ambiguous arrow without type evidence.
 	static optional_idx GetLambdaArgumentIndex(const ScalarFunctionSet &functions, const FunctionExpression &function,
 	                                           bool &use_argument_names, optional_ptr<ColumnQualifier> qualifier,
-	                                           optional<LambdaSyntax> syntax);
+	                                           optional<LambdaSyntax> syntax,
+	                                           optional_ptr<optional_idx> unresolved_arrow = nullptr);
 
 	//! Continues the expression depth of the binder this one binds a nested expression for
 	void ContinueStackDepth(const ExpressionBinder &parent);
