@@ -82,6 +82,7 @@ static void SortKeys(yyjson_mut_val *v) {
 static void NormalizeFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	auto &lstate = JSONFunctionLocalState::ResetAndGet(state);
 	auto alc = lstate.json_allocator->GetYYAlc();
+	JSONTransientParser parser(lstate.document_allocator);
 
 	const auto count = args.size();
 	UnifiedVectorFormat input_data;
@@ -96,8 +97,9 @@ static void NormalizeFunction(DataChunk &args, ExpressionState &state, Vector &r
 			continue;
 		}
 
-		auto doc = JSONCommon::ReadDocument(inputs[idx], JSONCommon::READ_FLAG, alc);
-		auto mut_doc = yyjson_doc_mut_copy(doc, alc);
+		parser.NextRow();
+		auto doc = parser.ParseOrThrow(inputs[idx]);
+		auto mut_doc = yyjson_doc_mut_copy(doc, parser.GetYYAlc());
 		auto root = yyjson_mut_doc_get_root(mut_doc);
 
 		SortKeys(root);

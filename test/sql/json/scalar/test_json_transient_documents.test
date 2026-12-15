@@ -46,3 +46,57 @@ SELECT count(json_type(j)), count(*) FILTER (WHERE json_exists(j, '$[0]')), sum(
 FROM large_documents
 ----
 2048	2048	20482048	2048	2048	2048	2048	2048	2048	2048	2048
+
+# The functions that build a document from each row
+statement ok
+SET memory_limit='1GB'
+
+query I
+SELECT count(*) FROM documents
+WHERE json_merge_patch(j, '{"arr":null}', '{"s":1}')::VARCHAR <> '{"key_' || i || '_padding":"value_' || i || '_padding","s":1}'
+   OR json_deep_merge(j, '{"arr":{"a":0}}')->>'$.s' <> 'string_' || i || '_padding'
+   OR json_merge_patch_diff(j, json_remove(j, '$.arr'))::VARCHAR <> '{"arr":null}'
+   OR json_strip_nulls(json_set(j, '$.n', 'null'))::VARCHAR <> json(j)::VARCHAR
+   OR json_normalize(j)->>'$.s' <> 'string_' || i || '_padding'
+   OR json_set(j, '$.s', '"other_string_value"')->>'$.s' <> 'other_string_value'
+   OR json_remove(json_remove(j, '$.arr'), '$.s')::VARCHAR <> '{"key_' || i || '_padding":"value_' || i || '_padding"}'
+----
+0
+
+statement ok
+SET memory_limit='200MB'
+
+query I
+SELECT count(json_merge_patch(j, '{}')) FROM large_documents
+----
+2048
+
+query I
+SELECT count(json_deep_merge(j, '{}')) FROM large_documents
+----
+2048
+
+query I
+SELECT count(json_merge_patch_diff(j, j)) FROM large_documents
+----
+2048
+
+query I
+SELECT count(json_strip_nulls(j)) FROM large_documents
+----
+2048
+
+query I
+SELECT count(json_normalize(j)) FROM large_documents
+----
+2048
+
+query I
+SELECT count(json_set(j, '$[0]', '2')) FROM large_documents
+----
+2048
+
+query I
+SELECT count(json_remove(j, '$[0]')) FROM large_documents
+----
+2048
