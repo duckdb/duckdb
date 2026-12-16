@@ -9,6 +9,7 @@
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/function/cast/default_casts.hpp"
+#include "duckdb/function/cast/vector_cast_helpers.hpp"
 #include "duckdb/function/replacement_scan.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
@@ -357,8 +358,30 @@ static bool CastVarcharToJSONList(Vector &source, Vector &result, idx_t count, C
 	    source, result, count, [&](const string_t &input) -> optional<list_entry_t> {
 		    // Figure out if the cast can succeed
 		    yyjson_read_err error;
-		    const auto doc = JSONCommon::ReadDocumentUnsafe(input.GetDataWriteable(), input.GetSize(),
-		                                                    JSONCommon::READ_FLAG, alc, &error);
+
+		    // Retry if the list contains an uppercase SQL NULL token.
+		    // If the retry succeeds, update the doc and keep the SQL NULL positions
+		    auto doc = JSONCommon::ReadDocumentUnsafe(input, JSONCommon::READ_FLAG, alc, &error);
+		    string normalized;
+		    vector<idx_t> sql_nulls;
+		    if (!doc) {
+			    vector<pair<idx_t, idx_t>> ranges;
+			    if (VectorStringToList::SplitStringList(input, ranges)) {
+				    normalized = input.GetString();
+				    for (idx_t i = 0; i < ranges.size(); i++) {
+					    const auto &range = ranges[i];
+					    if (range.second - range.first == 4 && normalized.compare(range.first, 4, "NULL") == 0) {
+						    normalized.replace(range.first, 4, "null");
+						    sql_nulls.push_back(i);
+					    }
+				    }
+				    if (!sql_nulls.empty()) {
+					    doc = JSONCommon::ReadDocumentUnsafe(normalized.data(), normalized.size(),
+					                                         JSONCommon::READ_FLAG, alc);
+				    }
+			    }
+		    }
+
 		    if (!doc || !unsafe_yyjson_is_arr(doc->root)) {
 			    if (success) {
 				    if (!doc) {
@@ -387,12 +410,21 @@ static bool CastVarcharToJSONList(Vector &source, Vector &result, idx_t count, C
 			    ListVector::Reserve(result, new_size);
 		    }
 
-		    // Populate list
-		    const auto result_jsons = FlatVector::GetDataMutable<string_t>(ListVector::GetChildMutable(result));
+		    // Populate list - record the marked element as SQL NULL
+		    auto &child = ListVector::GetChildMutable(result);
+		    auto result_jsons = FlatVector::GetDataMutable<string_t>(child);
+		    idx_t next_sql_null = 0;
 		    size_t arr_idx, max;
 		    yyjson_val *val;
 		    yyjson_arr_foreach(doc->root, arr_idx, max, val) {
-			    result_jsons[current_size + arr_idx] = JSONCommon::WriteVal(val, alc);
+			    const auto child_idx = current_size + arr_idx;
+			    const bool is_sql_null = next_sql_null < sql_nulls.size() && sql_nulls[next_sql_null] == arr_idx;
+			    FlatVector::SetNull(child, child_idx, is_sql_null);
+			    if (is_sql_null) {
+				    next_sql_null++;
+			    } else {
+				    result_jsons[child_idx] = JSONCommon::WriteVal(val, alc);
+			    }
 		    }
 
 		    // Update size
