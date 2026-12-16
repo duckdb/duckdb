@@ -123,6 +123,13 @@ public:
 	bool IsStatementStart(const string &text) const;
 	//! Whether the rules of an expression use the keyword outside of brackets (AND, BETWEEN, IS, CASE, ...)
 	bool IsExpressionKeyword(const string &keyword) const;
+	bool SupportsGrammarExtensions() const {
+		return supports_grammar_extensions;
+	}
+	//! The names of the grammar extensions this grammar was composed with, in the order they were applied
+	const vector<string> &GrammarExtensionNames() const {
+		return grammar_extension_names;
+	}
 
 public:
 	static shared_ptr<CompiledGrammar> Get(ClientContext &context);
@@ -132,6 +139,10 @@ public:
 	static shared_ptr<CompiledGrammar> Create();
 	//! Get the (cached) grammar for the selected extensions without changing the client configuration.
 	static shared_ptr<CompiledGrammar> Create(const ClientContext &context, const vector<string> &active_extensions);
+	//! Get the (cached) grammar for the selected extensions with the grammar extension `name` applied behind them,
+	//! or nullptr if they do not compose (see ParserCache::GetCandidateMatcher).
+	static shared_ptr<CompiledGrammar> CreateCandidate(const ClientContext &context,
+	                                                   const vector<string> &active_extensions, const string &name);
 	//! Get the (cached) grammar for the given extension selection, without changing the client
 	//! configuration (the base grammar when the selection is empty).
 	static shared_ptr<CompiledGrammar> ComposeSessionGrammar(ClientContext &context,
@@ -158,6 +169,9 @@ private:
 	//! The changes this grammar was created with on top of the built-in grammar: a syntax error derives the clauses
 	//! from the rules of the grammar, and recovery rules that call a rule with parameters are built from them
 	vector<GrammarChange> grammar_changes;
+	//! Not for the grammar of a dialect: grammar extensions do not apply to it
+	bool supports_grammar_extensions = false;
+	vector<string> grammar_extension_names;
 	mutable mutex recovery_lock;
 	mutable unique_ptr<RecoveryGrammar> recovery_grammar;
 };
@@ -238,19 +252,45 @@ public:
 
 	//! The maximum number of grammars compiled for grammar extensions that are kept
 	static constexpr idx_t MAX_CACHED_EXTENSION_MATCHERS = 16;
+	//! The maximum number of grammars that are kept of the ones syntax errors tried (see GetCandidateMatcher)
+	static constexpr idx_t MAX_CACHED_CANDIDATE_MATCHERS = 16;
 
 	shared_ptr<CompiledGrammar> GetMatcher();
 	//! The grammar compiled for the given grammar extensions, in order - shared by all connections that use them
 	shared_ptr<CompiledGrammar> GetMatcher(const ClientContext &context, const vector<string> &active_extensions);
 	//! The grammar that forwards statements instead of interpreting them, used while CONNECT-ed
 	shared_ptr<CompiledGrammar> GetPassthroughMatcher(const ClientContext &context);
+	//! The grammar for `active_extensions` with the grammar extension `name` applied behind them, or nullptr if they
+	//! do not compose: what a syntax error matches a statement against to see whether the extension accepts it. It
+	//! is the grammar GetMatcher gives for these names, which takes it over once the extension is activated.
+	//! A syntax error never evicts a grammar that connections use: what it composes is kept apart, at most
+	//! MAX_CACHED_CANDIDATE_MATCHERS grammars, and a grammar that is not kept is released with the result. A
+	//! composition that failed is remembered as well, until a grammar extension is registered.
+	shared_ptr<CompiledGrammar> GetCandidateMatcher(const ClientContext &context,
+	                                                const vector<string> &active_extensions, const string &name);
+	//! The number of grammars that are kept of the ones syntax errors tried
+	idx_t CandidateMatcherCount();
+
+private:
+	//! Compiled grammars with the names of their grammar extensions in order, from least to most recently used
+	using grammar_cache_t = vector<pair<vector<string>, shared_ptr<CompiledGrammar>>>;
+
+	//! Where the grammar of the grammar extensions `extension_names` is in a cache, if it is there
+	static optional_idx FindGrammar(const grammar_cache_t &cache, const vector<string> &extension_names);
+	//! Makes a grammar the most recently used one of a cache
+	static void MoveToBack(grammar_cache_t &cache, idx_t index);
 
 private:
 	std::mutex mutex;
 	shared_ptr<CompiledGrammar> matcher;
+	//! Guards what follows
 	std::mutex extension_mutex;
-	//! The compiled grammars with the names of their grammar extensions in order, from least to most recently used
-	vector<pair<vector<string>, shared_ptr<CompiledGrammar>>> extension_matchers;
+	//! The grammars that connections use
+	grammar_cache_t extension_matchers;
+	//! The grammars that syntax errors tried (nullptr: the grammar extensions do not compose)
+	grammar_cache_t candidate_matchers;
+	//! The version of the registry of grammar extensions the candidates were composed with
+	idx_t candidate_registry_version = 0;
 	std::mutex passthrough_mutex;
 	unique_ptr<PassthroughDialect> passthrough_dialect;
 };

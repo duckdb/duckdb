@@ -12,6 +12,7 @@
 #include "duckdb/planner/bound_result_modifier.hpp"
 
 namespace duckdb {
+class Binder;
 
 //! LogicalLimit represents a LIMIT clause
 class LogicalLimit : public LogicalOperator {
@@ -38,6 +39,14 @@ public:
 
 	//! Warns that an OFFSET skips rows of an input whose row order is not guaranteed
 	static void WarnUnorderedOffset(ClientContext &context);
+
+	//! Applies a constant LIMIT and OFFSET to the rows of every partition instead of to all rows of the child: a
+	//! filter on a row number that follows the given order
+	static unique_ptr<LogicalOperator> CreatePartitionedLimit(Binder &binder, const BoundLimitNode &limit_val,
+	                                                          const BoundLimitNode &offset_val,
+	                                                          vector<unique_ptr<Expression>> partitions,
+	                                                          vector<BoundOrderByNode> orders,
+	                                                          unique_ptr<LogicalOperator> child);
 
 protected:
 	void ResolveTypes() override;
