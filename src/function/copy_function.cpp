@@ -91,13 +91,13 @@ unique_ptr<FunctionData> CopyFromTableFunctionBind(ClientContext &context, CopyF
 	vector<Identifier> return_names;
 	auto bind_data = function.bind(context, bind_input, return_types, return_names);
 	if (return_types.size() != expected_types.size()) {
-		throw BinderException("COPY FROM function \"%s\" returned %llu columns, but the table expects %llu",
-		                      function.name, return_types.size(), expected_types.size());
+		throw BinderException("COPY FROM function %s returned %llu columns, but the table expects %llu", function.name,
+		                      return_types.size(), expected_types.size());
 	}
 	for (idx_t i = 0; i < return_types.size(); i++) {
 		if (return_types[i] != expected_types[i]) {
-			throw BinderException("COPY FROM function \"%s\" returned column \"%s\" of type %s, but the table "
-			                      "expects \"%s\" of type %s",
+			throw BinderException("COPY FROM function %s returned column %s of type %s, but the table "
+			                      "expects %s of type %s",
 			                      function.name, return_names[i], return_types[i].ToString(), expected_names[i],
 			                      expected_types[i].ToString());
 		}
