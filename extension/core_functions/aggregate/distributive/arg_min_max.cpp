@@ -111,6 +111,15 @@ struct ArgMinMaxSortKeyState : ArgMinMaxState<string_t, string_t> {
 	                                                     OptionalStateType<StateSortKey<StateInputType<1>, ORDER>>>>;
 };
 
+//! Collates the "by" argument
+static void PushKeyCollation(BindAggregateFunctionInput &input) {
+	auto &key = input.GetArguments()[1];
+	// a key without a collation is recorded too, so that states know which argument is the key
+	if (!input.PushKeyCollation(key, 1)) {
+		input.RecordKeyCollation(key->GetReturnType(), 1);
+	}
+}
+
 template <class COMPARATOR>
 struct ArgMinMaxBase {
 	template <class A_TYPE, class B_TYPE, class STATE>
@@ -185,8 +194,10 @@ struct ArgMinMaxBase {
 			return;
 		}
 
-		if (!target.is_set || !target.value_is_valid ||
-		    (source.value_is_valid && COMPARATOR::Operation(source.value, target.value))) {
+		// a source that only holds a row with a NULL "by" value (the NULLS LAST variants) fills an empty target, but
+		// never replaces a row the target already holds, and the target takes the validity of the source's "by" value
+		if (!target.is_set ||
+		    (source.value_is_valid && (!target.value_is_valid || COMPARATOR::Operation(source.value, target.value)))) {
 			Assign(target, source.arg, source.value, !source.arg_is_valid, !source.value_is_valid,
 			       aggregate_input_data);
 			target.is_set = true;
@@ -208,10 +219,9 @@ struct ArgMinMaxBase {
 
 	template <ArgMinMaxNullHandling NULL_HANDLING>
 	static unique_ptr<FunctionData> Bind(BindAggregateFunctionInput &input) {
-		auto &context = input.GetClientContext();
 		auto &function = input.GetBoundFunction();
 		auto &arguments = input.GetArguments();
-		ExpressionBinder::PushCollation(context, arguments[1], arguments[1]->GetReturnType(), input.GetCollationType());
+		PushKeyCollation(input);
 		function.GetArguments()[0] = arguments[0]->GetReturnType();
 		function.GetArguments()[1] = arguments[1]->GetReturnType();
 		function.SetReturnType(arguments[0]->GetReturnType());
@@ -349,8 +359,9 @@ struct VectorArgMinMaxBase : ArgMinMaxBase<COMPARATOR> {
 		if (!source.is_set) {
 			return;
 		}
-		if (!target.is_set || !target.value_is_valid ||
-		    (source.value_is_valid && COMPARATOR::Operation(source.value, target.value))) {
+		// as in ArgMinMaxBase::Combine, a NULL "by" value in the source never replaces a row of the target
+		if (!target.is_set ||
+		    (source.value_is_valid && (!target.value_is_valid || COMPARATOR::Operation(source.value, target.value)))) {
 			target.value_is_valid = source.value_is_valid;
 			if (target.value_is_valid) {
 				target.AssignBy(source.value, aggregate_input_data);
@@ -375,10 +386,9 @@ struct VectorArgMinMaxBase : ArgMinMaxBase<COMPARATOR> {
 
 	template <ArgMinMaxNullHandling NULL_HANDLING>
 	static unique_ptr<FunctionData> Bind(BindAggregateFunctionInput &input) {
-		auto &context = input.GetClientContext();
 		auto &function = input.GetBoundFunction();
 		auto &arguments = input.GetArguments();
-		ExpressionBinder::PushCollation(context, arguments[1], arguments[1]->GetReturnType(), input.GetCollationType());
+		PushKeyCollation(input);
 		function.GetArguments()[0] = arguments[0]->GetReturnType();
 		function.GetArguments()[1] = arguments[1]->GetReturnType();
 		function.SetReturnType(arguments[0]->GetReturnType());
@@ -973,7 +983,6 @@ void SpecializeArgMinMaxNullNFunction(PhysicalType val_type, PhysicalType arg_ty
 
 template <ArgMinMaxNullHandling NULL_HANDLING, bool NULLS_LAST, class COMPARATOR>
 unique_ptr<FunctionData> ArgMinMaxNBind(BindAggregateFunctionInput &input) {
-	auto &context = input.GetClientContext();
 	auto &function = input.GetBoundFunction();
 	auto &arguments = input.GetArguments();
 	for (auto &arg : arguments) {
@@ -981,7 +990,7 @@ unique_ptr<FunctionData> ArgMinMaxNBind(BindAggregateFunctionInput &input) {
 			throw ParameterNotResolvedException();
 		}
 	}
-	ExpressionBinder::PushCollation(context, arguments[1], arguments[1]->GetReturnType(), input.GetCollationType());
+	PushKeyCollation(input);
 	function.GetArguments()[0] = arguments[0]->GetReturnType();
 	function.GetArguments()[1] = arguments[1]->GetReturnType();
 

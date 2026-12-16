@@ -2,6 +2,7 @@
 
 #include "duckdb/common/operator/add.hpp"
 #include "duckdb/common/operator/multiply.hpp"
+#include "duckdb/common/types/hugeint.hpp"
 #include "duckdb/optimizer/column_origin.hpp"
 #include "duckdb/optimizer/join_order/join_predicate.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
@@ -64,9 +65,84 @@ static optional<RelationStats> ProjectChildStats(LogicalOperator &op,
 	return result;
 }
 
+static optional_ptr<const RelationColumnStats> GetJoinColumn(const Expression &expression, const RelationStats &stats) {
+	auto binding = JoinOrderUtil::GetEquivalenceBinding(expression);
+	return binding.table_index.IsValid() ? stats.GetColumnStats(binding) : nullptr;
+}
+
+static CardinalityValue EstimateFullJoinCardinality(LogicalComparisonJoin &join, const RelationStats &left,
+                                                    const RelationStats &right) {
+	auto left_rows = left.GetCardinality();
+	auto right_rows = right.GetCardinality();
+	auto fallback = MaxValue(left_rows, right_rows);
+	if (join.conditions.size() != 1 || !join.conditions[0].IsComparison()) {
+		return fallback;
+	}
+	auto &condition = join.conditions[0];
+	if (condition.GetComparisonType() != ExpressionType::COMPARE_EQUAL ||
+	    condition.GetLHS().GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
+	    condition.GetRHS().GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+		return fallback;
+	}
+	auto lhs = GetJoinColumn(condition.GetLHS(), left);
+	auto rhs = GetJoinColumn(condition.GetRHS(), right);
+	if ((lhs && lhs->base_stats && !lhs->base_stats->CanHaveNoNull()) ||
+	    (rhs && rhs->base_stats && !rhs->base_stats->CanHaveNoNull())) {
+		return left_rows + right_rows;
+	}
+	if (!lhs || !rhs || !lhs->base_stats || !rhs->base_stats) {
+		return fallback;
+	}
+	auto &lstats = *lhs->base_stats;
+	auto &rstats = *rhs->base_stats;
+	if (!lstats.GetType().IsIntegral() || lstats.GetType() != rstats.GetType()) {
+		return fallback;
+	}
+	auto left_width = RelationStatisticsHelper::NumericStatsDistinctCount(lstats);
+	auto right_width = RelationStatisticsHelper::NumericStatsDistinctCount(rstats);
+	if (!left_width.IsValid() || !right_width.IsValid()) {
+		return fallback;
+	}
+	// Both widths fit in 64 bits. Widen the endpoints before subtracting.
+	auto lower =
+	    MaxValue(NumericStats::Min(lstats).GetValue<hugeint_t>(), NumericStats::Min(rstats).GetValue<hugeint_t>());
+	auto upper =
+	    MinValue(NumericStats::Max(lstats).GetValue<hugeint_t>(), NumericStats::Max(rstats).GetValue<hugeint_t>());
+	if (lower > upper) {
+		return left_rows + right_rows;
+	}
+	// A filtered input can retain its source bounds even after it loses the keys in the overlap.
+	if (lstats.CanHaveNull() || rstats.CanHaveNull() || !lhs->current_domain.IsObserved() ||
+	    !rhs->current_domain.IsObserved() ||
+	    !ColumnOriginHelper::GetTableColumnOrigin(*join.children[0], condition.GetLHS()) ||
+	    !ColumnOriginHelper::GetTableColumnOrigin(*join.children[1], condition.GetRHS())) {
+		return fallback;
+	}
+	auto left_domain = MinValue(lhs->current_domain.distinct_count, CardinalityValue(left_width.GetIndex()));
+	auto right_domain = MinValue(rhs->current_domain.distinct_count, CardinalityValue(right_width.GetIndex()));
+	if (left_domain.IsZero() || right_domain.IsZero()) {
+		return fallback;
+	}
+	auto left_frequency = left_rows / left_domain;
+	auto right_frequency = right_rows / right_domain;
+	auto overlap_width = CardinalityValue(Hugeint::Cast<double>(upper - lower + 1));
+	// Missing values on either side can remove keys from the intersection.
+	auto least_shared = overlap_width - (CardinalityValue(left_width.GetIndex()) - left_domain) -
+	                    (CardinalityValue(right_width.GetIndex()) - right_domain);
+	auto most_shared = MinValue(overlap_width, MinValue(left_domain, right_domain));
+	// A shared key replaces its unmatched rows on both sides with their matching pairs.
+	// Choose the conservative end of the possible overlap under uniform key frequencies.
+	auto pair_frequency = left_frequency * right_frequency;
+	auto shared = pair_frequency > left_frequency + right_frequency ? least_shared : most_shared;
+	return MaxValue(fallback, shared * pair_frequency + (left_domain - shared) * left_frequency +
+	                              (right_domain - shared) * right_frequency);
+}
+
 static CardinalityValue JoinCardinality(LogicalComparisonJoin &join, const RelationStats &left,
                                         const RelationStats &right) {
 	switch (join.join_type) {
+	case JoinType::OUTER:
+		return EstimateFullJoinCardinality(join, left, right);
 	case JoinType::RIGHT_ANTI:
 	case JoinType::RIGHT_SEMI:
 		return right.GetCardinality();
@@ -78,11 +154,6 @@ static CardinalityValue JoinCardinality(LogicalComparisonJoin &join, const Relat
 	default:
 		return MaxValue(left.GetCardinality(), right.GetCardinality());
 	}
-}
-
-static optional_ptr<const RelationColumnStats> GetJoinColumn(const Expression &expression, const RelationStats &stats) {
-	auto binding = JoinOrderUtil::GetEquivalenceBinding(expression);
-	return binding.table_index.IsValid() ? stats.GetColumnStats(binding) : nullptr;
 }
 
 static vector<SemiAntiJoinDomain> ExtractSemiAntiJoinDomains(LogicalComparisonJoin &join,
