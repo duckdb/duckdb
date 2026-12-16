@@ -1,4 +1,6 @@
 *.test linguist-language=sql
+# Unified diff context prefixes source indentation with a space.
+.github/patches/extensions/**/*.patch whitespace=-space-before-tab
 # byte-exact fixtures: the tests assert byte positions and a buffer layout that CRLF conversion would change
 data/csv/last_value_error_no_newline.csv -text
 data/csv/unterminated_quote_cast_error_eof.csv -text
