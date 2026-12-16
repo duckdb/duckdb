@@ -272,7 +272,7 @@ bool JoinFilterPushdownInfo::TryRegisterPrefixRangeFilter(const JoinFilterPushdo
                                                           const JoinFilterPushdownColumn &column,
                                                           ProjectionIndex filter_col_idx, idx_t key_idx,
                                                           JoinFilterGlobalState &gstate) const {
-	if (!ht.GetScanPrefixRangeFilter(key_idx)) {
+	if (!ht.CanPublishScanPrefixRangeFilter(key_idx)) {
 		return false;
 	}
 
@@ -346,6 +346,7 @@ static unique_ptr<TableFilter> CreateColumnRuntimeFilter(ClientContext &context,
 	vector<unique_ptr<Expression>> children;
 	children.push_back(std::move(input.expression));
 	unique_ptr<Expression> expression;
+	bool pruning_only = false;
 	switch (target.type) {
 	case DeferredRuntimeFilterType::BLOOM_FILTER:
 		expression = make_uniq<BoundFunctionExpression>(
@@ -354,26 +355,28 @@ static unique_ptr<TableFilter> CreateColumnRuntimeFilter(ClientContext &context,
 		                                       vectors, locality));
 		break;
 	case DeferredRuntimeFilterType::PREFIX_RANGE: {
-		auto prf = ht.GetScanPrefixRangeFilter(key_idx);
-		if (!prf || !prf->IsInitialized()) {
+		auto prf = ht.PublishScanPrefixRangeFilter(key_idx);
+		if (!prf) {
 			return nullptr;
 		}
 		auto mode = filters_null_values ? PrefixRangeFilterMode::MATCHES : PrefixRangeFilterMode::MATCHES_OR_NULL;
 		if (ht.join_type == JoinType::ANTI) {
 			mode = PrefixRangeFilterMode::EXACT_MISSES;
+			// The join probes the bitmap for each row. The scan can use it to skip whole groups.
+			pruning_only = ht.HasPerfectMembershipBitmap();
 		}
 		expression = make_uniq<BoundFunctionExpression>(
 		    BoundScalarFunction(PrefixRangeScalarFun::GetFunction(input_type)), std::move(children),
 		    make_uniq<PrefixRangeFunctionData>(prf, mode, key_name, key_type, threshold, vectors));
-		ht.MarkPrefixRangeFilterPublished(key_idx);
 		break;
 	}
 	default:
 		throw InternalException("Unknown deferred runtime filter type");
 	}
-	return make_uniq<ExpressionFilter>(CreateSelectivityOptionalFilterExpression(
-	                                       std::move(expression), target.column.storage_type, threshold, vectors),
-	                                   vector<ProjectionIndex> {target.filter_col_idx});
+	auto wrapped = pruning_only ? CreateOptionalFilterExpression(std::move(expression), target.column.storage_type)
+	                            : CreateSelectivityOptionalFilterExpression(
+	                                  std::move(expression), target.column.storage_type, threshold, vectors);
+	return make_uniq<ExpressionFilter>(std::move(wrapped), vector<ProjectionIndex> {target.filter_col_idx});
 }
 
 static void PublishDeferredRuntimeFilters(ClientContext &context, const PhysicalOperator &op, JoinHashTable &ht,
@@ -773,13 +776,21 @@ void JoinFilterPushdownInfo::FilterFinalizer::FinalizeAntiCandidate(const JoinFi
 		return;
 	}
 	const auto column_idx = column.probe_column_index.column_index;
-	if (gstate && allow_prefix_range_filters &&
+	const bool can_register = gstate && allow_prefix_range_filters;
+	if (can_register && ht->GetPrefixRangeFilter(0) &&
 	    pushdown.TryRegisterPrefixRangeFilter(candidate.info, *ht, column, column_idx, 0, *gstate)) {
 		return;
 	}
 	auto filter = CreateSmallAntiPruningFilter(context, *ht, 0, candidate.min_val, candidate.max_val);
 	if (filter) {
 		candidate.info.dynamic_filters->PushFilter(op, column_idx, std::move(filter));
+	} else if (can_register &&
+	           JoinFilterPushdownUtil::CanBuildProbeFilter(ht->Count(), op.children[0].get().estimated_cardinality)) {
+		// A hole is guaranteed if the interval contains more distinct values than there are build rows.
+		uhugeint_t span;
+		if (!PrefixRangeFilter::TryComputeSpan(candidate.min_val, candidate.max_val, span) || span < ht->Count()) {
+			pushdown.TryRegisterPrefixRangeFilter(candidate.info, *ht, column, column_idx, 0, *gstate);
+		}
 	}
 }
 
@@ -823,7 +834,8 @@ void JoinFilterPushdownInfo::FilterFinalizer::FinalizeCandidate(const JoinFilter
 
 	bool registered_prf = false;
 	if (can_emit_prf) {
-		if (!ht->GetPrefixRangeFilter(key_idx)) {
+		bool use_prf = bool(ht->GetPrefixRangeFilter(key_idx));
+		if (!use_prf) {
 			auto bits = MinValue<idx_t>(JoinFilterPushdownConfig::SMALL_EXACT_PRF_BITS, prefix_range_bit_budget);
 			if (span >= bits) {
 				auto build_count = ht->Count();
@@ -832,12 +844,13 @@ void JoinFilterPushdownInfo::FilterFinalizer::FinalizeCandidate(const JoinFilter
 				}
 				bits = MinValue(BloomFilterBitBudget(build_count), prefix_range_bit_budget);
 			}
-			if (span <= bits) {
+			use_prf = span <= bits;
+			if (use_prf && !ht->CanPublishScanPrefixRangeFilter(key_idx)) {
 				ht->InitializePrefixRangeFilter(key_idx, min_val_before_cast, max_val_before_cast, bits);
 			}
 		}
-		registered_prf =
-		    pushdown.TryRegisterPrefixRangeFilter(info, *ht, pushdown_column, filter_col_idx, key_idx, *gstate);
+		registered_prf = use_prf && pushdown.TryRegisterPrefixRangeFilter(info, *ht, pushdown_column, filter_col_idx,
+		                                                                  key_idx, *gstate);
 	}
 	const auto can_use_bloom = !registered_prf && allow_bloom_filters && can_emit_runtime_filters &&
 	                           (ht->HasPublishableBloomFilter(key_idx) || allow_prefix_range_filters);

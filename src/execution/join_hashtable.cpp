@@ -1356,19 +1356,41 @@ void JoinHashTable::TryInitializeExactProbeFilter(idx_t estimated_probe_count, c
 	probe_filter_type = ProbeFilterType::PRF;
 }
 
-optional_ptr<PrefixRangeFilter> JoinHashTable::GetScanPrefixRangeFilter(idx_t key_idx) {
-	if (join_type == JoinType::ANTI && (key_idx != 0 || membership_lookup != MembershipLookup::EXACT_BITMAP)) {
-		return nullptr;
-	}
-	return GetPrefixRangeFilter(key_idx);
+bool JoinHashTable::HasPerfectMembershipBitmap() const {
+	return GetProbeResultType() == PerfectHashJoinTable::Type::BITMAP;
 }
 
-void JoinHashTable::MarkPrefixRangeFilterPublished(idx_t key_idx) {
-	GetPrefixRangeFilter(key_idx)->MarkPublished();
+bool JoinHashTable::CanPublishScanPrefixRangeFilter(idx_t key_idx) const {
+	if (GetPrefixRangeFilter(key_idx)) {
+		return join_type != JoinType::ANTI || (key_idx == 0 && membership_lookup == MembershipLookup::EXACT_BITMAP);
+	}
+	return key_idx == 0 && HasPerfectMembershipBitmap() &&
+	       PrefixRangeFilter::SupportedType(conditions[0].GetLHS().GetReturnType());
+}
+
+optional_ptr<PrefixRangeFilter> JoinHashTable::PublishScanPrefixRangeFilter(idx_t key_idx) {
+	auto filter = GetPrefixRangeFilter(key_idx);
+	if (!filter) {
+		D_ASSERT(CanPublishScanPrefixRangeFilter(key_idx));
+		// The join can release its table after probing. Keep the words with the published scan filter too.
+		auto view = perfect_hash_table->CreateMembershipFilter(join_type == JoinType::ANTI);
+		if (!view) {
+			return nullptr;
+		}
+		prefix_range_filters.resize(1);
+		prefix_range_filters[0] = std::move(view);
+		filter = prefix_range_filters[0].get();
+		membership_lookup = MembershipLookup::EXACT_BITMAP;
+	}
+	if (!filter || !filter->IsInitialized()) {
+		return nullptr;
+	}
+	filter->MarkPublished();
 	// An anti scan keeps misses. The join can still use the bitmap to skip hash probes for those rows.
 	if (join_type != JoinType::ANTI && key_idx == 0 && probe_filter_type == ProbeFilterType::PRF) {
 		probe_filter_type = ProbeFilterType::NONE;
 	}
+	return filter.get();
 }
 
 void JoinHashTable::InitializePrefixRangeFilter(idx_t key_idx, const Value &min, const Value &max, idx_t max_bits) {

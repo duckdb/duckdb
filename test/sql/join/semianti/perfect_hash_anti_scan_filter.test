@@ -1,0 +1,119 @@
+# name: test/sql/join/semianti/perfect_hash_anti_scan_filter.test
+# description: ANTI and SEMI scans use the perfect hash table's integer membership bitmap
+# group: [semianti]
+
+statement ok
+SET disabled_optimizers='join_order,build_side_probe_side,compressed_materialization';
+
+statement ok
+CREATE TABLE build_keys AS SELECT ((i-1024)*32)::INTEGER k FROM range(2048) t(i);
+
+statement ok
+INSERT INTO build_keys VALUES (NULL), (0);
+
+statement ok
+CREATE TABLE probe_keys AS SELECT CASE WHEN i%16=0 THEN NULL
+    ELSE ((i%2048-1024)*32 + (i%4=1)::INTEGER)::INTEGER END k, i id FROM range(32768) t(i);
+
+statement ok
+PREPARE anti_count AS SELECT count(*), count(*) FILTER (WHERE p.k IS NULL)
+FROM probe_keys p ANTI JOIN build_keys b USING (k);
+
+query II
+EXECUTE anti_count;
+----
+10240	2048
+
+query I
+SELECT count(*) FROM probe_keys p SEMI JOIN build_keys b USING (k);
+----
+22528
+
+query I
+SELECT count(*) FROM probe_keys p SEMI JOIN build_keys b ON p.k IS NOT DISTINCT FROM b.k;
+----
+24576
+
+# Pin the scan shape when checking which filter was published.
+statement ok
+SET SESSION debug_verification_projection=false;
+
+# Some keys are missing, so an ANTI scan cannot prune groups using the whole build range.
+query II
+EXPLAIN (ANALYZE, FORMAT JSON) SELECT sum(p.id) FROM probe_keys p ANTI JOIN build_keys b USING (k);
+----
+analyzed_plan	<!REGEX>:(?s).*NOT IN PRF.*
+
+# Duplicates can make the build row count as large as its domain without filling the holes.
+statement ok
+CREATE TABLE one_hole AS SELECT (CASE WHEN i=512 THEN 513 ELSE i END)::INTEGER k FROM range(1024) t(i);
+
+query II
+EXPLAIN (ANALYZE, FORMAT JSON) SELECT count(*) FROM probe_keys p ANTI JOIN one_hole USING (k);
+----
+analyzed_plan	<!REGEX>:(?s).*NOT IN PRF.*
+
+# A complete integer interval can exclude whole row groups. NULL probe keys still survive.
+statement ok
+CREATE TABLE dense_build AS SELECT i::INTEGER k FROM range(1024) t(i);
+
+query II
+EXPLAIN (ANALYZE, FORMAT JSON) SELECT count(*) FROM probe_keys p ANTI JOIN dense_build USING (k);
+----
+analyzed_plan	<REGEX>:(?s).*"Dynamic Filters": [^}]*NOT IN PRF.*
+
+query II
+SELECT count(*), count(*) FILTER (WHERE p.k IS NULL) FROM probe_keys p ANTI JOIN dense_build USING(k);
+----
+32288	2048
+
+# The signed span crosses zero and is too wide for SMALLINT subtraction.
+# The two matching groups can be skipped. Keys below the range and NULL keys survive.
+statement ok
+ATTACH '{TEST_DIR}/perfect_anti_groups.db' AS ag (ROW_GROUP_SIZE 2048);
+
+statement ok
+CREATE TABLE ag.wide_domain AS SELECT (i-24000)::SMALLINT k FROM range(48000) t(i);
+
+statement ok
+CREATE TABLE ag.grouped AS SELECT CASE i//2048%4 WHEN 0 THEN -24000 WHEN 1 THEN 23999
+    WHEN 2 THEN -30000 ELSE NULL END::SMALLINT k FROM range(196608) t(i);
+
+statement ok
+CHECKPOINT ag;
+
+query II
+SELECT count(*),count(*) FILTER (WHERE k IS NULL) FROM ag.grouped ANTI JOIN ag.wide_domain USING(k);
+----
+98304	49152
+
+query II
+EXPLAIN (ANALYZE, FORMAT JSON) SELECT count(*) FROM ag.grouped ANTI JOIN ag.wide_domain USING(k);
+----
+analyzed_plan	<REGEX>:(?s).*"Table": "[^\n]*[.]grouped"[^}]*"Dynamic Filters": [^}]*NOT IN PRF[^}]*},\s*"intermediate_rows": 98304,[^{}]*"row_groups_scanned": 48,[^{}]*"total_row_groups_to_scan": 96,.*
+
+query II
+EXPLAIN (ANALYZE, FORMAT JSON) SELECT count(*) FROM probe_keys p SEMI JOIN build_keys b USING (k);
+----
+analyzed_plan	<REGEX>:(?s).*"Table": "[^\n]*[.]probe_keys"[^}]*"Dynamic Filters": [^}]*k IN PRF.*
+
+# Repeated copies of a single build key still produce the cheap pruning hint.
+statement ok
+CREATE TABLE repeated AS SELECT 0::INTEGER k FROM range(2048);
+
+query II
+EXPLAIN (ANALYZE, FORMAT JSON) SELECT count(*) FROM probe_keys p ANTI JOIN repeated USING (k);
+----
+analyzed_plan	<REGEX>:(?s).*"Dynamic Filters": [^}]*k != 0.*
+
+statement ok
+RESET SESSION debug_verification_projection;
+
+# The next execution of the same prepared join builds a different set of membership bits.
+statement ok
+UPDATE build_keys SET k=k+1;
+
+query II
+EXECUTE anti_count;
+----
+24576	2048
