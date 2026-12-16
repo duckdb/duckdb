@@ -38,18 +38,17 @@ static bool ConsumersPermitRestriction(const LogicalMaterializedCTE &cte, const 
 	       filtered_ref->table_index == cte.filter_dependency->row_scan;
 }
 
+static void BindToProducer(ColumnBindingReplacer &replacer, LogicalCTERef &reader,
+                           const vector<ColumnBinding> &producer_bindings) {
+	replacer.AddReplacements(reader.GetColumnBindings(), producer_bindings);
+	replacer.BuildIndex();
+}
+
 static unique_ptr<Expression> CopyConsumerFilter(const CTEConsumer &consumer,
                                                  const vector<ColumnBinding> &producer_bindings, bool may_skip) {
 	D_ASSERT(consumer.filter);
-	auto consumer_bindings = consumer.ref.GetColumnBindings();
-	D_ASSERT(consumer_bindings.size() == producer_bindings.size());
 	ColumnBindingReplacer replacer;
-	for (idx_t i = 0; i < consumer_bindings.size(); i++) {
-		replacer.replacement_bindings.emplace_back(consumer_bindings[i], producer_bindings[i]);
-	}
-
-	replacer.BuildIndex();
-
+	BindToProducer(replacer, consumer.ref, producer_bindings);
 	bool all_repeatable = true;
 	for (auto &expr : consumer.filter->expressions) {
 		all_repeatable &= !expr->IsVolatile() && !ExpressionBarrier::Contains(*expr);
@@ -103,12 +102,49 @@ static unique_ptr<Expression> GetConsumerRestriction(CTEFilterInfo &info,
 	return std::move(disjunction);
 }
 
+static bool CanRemoveRepeatedFilter(const Expression &expr) {
+	return !expr.IsVolatile() && !expr.CanThrow() && !expr.HasParameter() && !ExpressionBarrier::Contains(expr) &&
+	       !ExpressionFilter::ContainsInternalTableFilterFunction(expr) && FilterCombiner::CanMatchExpression(expr);
+}
+
+static void RemoveEnforcedConjuncts(const LogicalFilter &restriction, const vector<ColumnBinding> &producer_bindings,
+                                    const vector<reference<unique_ptr<LogicalOperator>>> &reader_filters) {
+	expression_set_t enforced;
+	for (auto &expr : restriction.expressions) {
+		if (CanRemoveRepeatedFilter(*expr)) {
+			enforced.insert(*expr);
+		}
+	}
+	if (enforced.empty()) {
+		return;
+	}
+	for (auto &reader : reader_filters) {
+		auto &op = reader.get();
+		auto &filter = op->Cast<LogicalFilter>();
+		ColumnBindingReplacer replacer;
+		BindToProducer(replacer, filter.children[0]->Cast<LogicalCTERef>(), producer_bindings);
+		for (idx_t i = filter.expressions.size(); i > 0; i--) {
+			if (!CanRemoveRepeatedFilter(*filter.expressions[i - 1])) {
+				continue;
+			}
+			auto copy = filter.expressions[i - 1]->Copy();
+			replacer.VisitExpression(&copy);
+			if (enforced.count(*copy)) {
+				filter.expressions.erase_at(i - 1);
+			}
+		}
+		if (filter.expressions.empty() && !filter.HasProjectionMap()) {
+			op = std::move(filter.children[0]);
+		}
+	}
+}
+
 struct FilterPushdown::CTEFilterState {
 	unordered_map<TableIndex, ProjectionMode> deferred_producers;
 };
 
 //! Ordinary pushdown has settled each consumer region before this walk records its references.
-//! Rewrite deferred producers and producers with a new restriction; collected consumer regions remain untouched.
+//! After installing a producer restriction, discard its exact conjuncts at the readers.
 class FilterPushdown::CTEFilterRewriter {
 	struct Properties {
 		bool side_effects = false;
@@ -127,17 +163,18 @@ class FilterPushdown::CTEFilterRewriter {
 		CTEFilterInfo info;
 		idx_t recursive_depth;
 		reference_set_t<LogicalCTERef> conditional_consumers;
+		vector<reference<unique_ptr<LogicalOperator>>> reader_filters;
 	};
 
 public:
 	explicit CTEFilterRewriter(FilterPushdown &pushdown) : pushdown(pushdown) {
 	}
 
-	void Rewrite(LogicalOperator &op) {
-		Initialize(op);
+	void Rewrite(unique_ptr<LogicalOperator> &op) {
+		Initialize(*op);
 		Visit(op, nullptr);
 #ifdef DEBUG
-		VerifyComplete(op);
+		VerifyComplete(*op);
 #endif
 	}
 
@@ -184,7 +221,8 @@ private:
 		return properties;
 	}
 
-	void Visit(LogicalOperator &op, optional_ptr<LogicalOperator> parent) {
+	void Visit(unique_ptr<LogicalOperator> &node, optional_ptr<unique_ptr<LogicalOperator>> parent) {
+		auto &op = *node;
 		if (op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
 			VisitCTE(op.Cast<LogicalMaterializedCTE>());
 			return;
@@ -194,7 +232,10 @@ private:
 			auto owner = active_ctes.find(ref.cte_index);
 			if (owner != active_ctes.end()) {
 				auto &context = owner->second.get();
-				context.info.consumers.emplace_back(ref, parent);
+				context.info.consumers.emplace_back(ref, parent ? parent->get() : nullptr);
+				if (context.info.consumers.back().filter) {
+					context.reader_filters.push_back(*parent);
+				}
 				if (recursive_depth > context.recursive_depth) {
 					// An empty recursive frontier can skip this reader even though its producer runs.
 					context.conditional_consumers.insert(ref);
@@ -204,7 +245,7 @@ private:
 		for (idx_t i = op.children.size(); i > 0; i--) {
 			const bool recursive_step = op.type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE && i == 2;
 			recursive_depth += recursive_step;
-			Visit(*op.children[i - 1], op);
+			Visit(op.children[i - 1], node);
 			recursive_depth -= recursive_step;
 		}
 	}
@@ -213,7 +254,7 @@ private:
 		CTEContext context(cte, recursive_depth);
 		auto inserted = active_ctes.emplace(cte.table_index, context);
 		D_ASSERT(inserted.second);
-		Visit(*cte.children[1], cte);
+		Visit(cte.children[1], nullptr);
 		auto &producer = producer_properties.at(cte.table_index);
 		unique_ptr<Expression> restriction;
 		if (!producer.side_effects && !producer.volatile_expressions) {
@@ -238,12 +279,14 @@ private:
 			filter->children.push_back(std::move(cte.children[0]));
 			filter->ResolveOperatorTypesFromChildren();
 			cte.children[0] = std::move(filter);
+			RemoveEnforcedConjuncts(cte.children[0]->Cast<LogicalFilter>(), context.info.producer_bindings,
+			                        context.reader_filters);
 		}
 		if (rewrite_producer) {
 			auto producer_pushdown = pushdown.CreateChildPushdown(mode);
 			cte.children[0] = producer_pushdown.Rewrite(std::move(cte.children[0]));
 		}
-		Visit(*cte.children[0], cte);
+		Visit(cte.children[0], nullptr);
 	}
 };
 
@@ -260,7 +303,7 @@ unique_ptr<LogicalOperator> FilterPushdown::RewriteAndRestrictCTEs(Optimizer &op
 	pushdown.cte_state = state;
 	op = pushdown.Rewrite(std::move(op));
 	CTEFilterRewriter rewriter(pushdown);
-	rewriter.Rewrite(*op);
+	rewriter.Rewrite(op);
 	return op;
 }
 
