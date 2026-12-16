@@ -57,6 +57,10 @@ CREATE VIEW db1.v_both AS SELECT db1.both() AS w, t.w AS w2 FROM db1.both() t;
 statement ok
 CREATE VIEW db1.v_builtin AS SELECT db1.unnest([1::db1.INTEGER]) AS w;
 
+# also from a view in a non-default schema
+statement ok
+CREATE VIEW db1.s1.v_builtin_schema AS SELECT 1::db1.INTEGER AS w;
+
 # a call on a lambda parameter is not a function of the schema with the name of the parameter
 statement ok
 CREATE SCHEMA db1.s;
@@ -72,6 +76,7 @@ SELECT view_name, trim(sql, chr(10)) FROM duckdb_views() WHERE database_name='db
 ----
 v_both	CREATE VIEW v_both AS SELECT main."both"() AS w, t.w AS w2 FROM main."both"() AS t;
 v_builtin	CREATE VIEW v_builtin AS SELECT unnest(list_value(CAST(1 AS INTEGER))) AS w;
+v_builtin_schema	CREATE VIEW s1.v_builtin_schema AS SELECT CAST(1 AS INTEGER) AS w;
 v_function	CREATE VIEW v_function AS SELECT main.f() AS w;
 v_lambda	CREATE VIEW v_lambda AS SELECT list_transform(list_value('A'), (lambda s: s.lower())) AS w;
 v_schema	CREATE VIEW s1.v_schema AS SELECT s1.f() AS w;
@@ -167,6 +172,11 @@ scalar	table
 
 query I
 SELECT * FROM db2.v_builtin;
+----
+1
+
+query I
+SELECT * FROM db2.s1.v_builtin_schema;
 ----
 1
 

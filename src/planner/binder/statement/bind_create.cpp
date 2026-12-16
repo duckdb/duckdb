@@ -6,6 +6,7 @@
 #include "duckdb/parser/parsed_data/create_schema_info.hpp"
 #include "duckdb/catalog/catalog_search_path.hpp"
 #include "duckdb/catalog/duck_catalog.hpp"
+#include "duckdb/catalog/default/default_types.hpp"
 #include "duckdb/function/scalar_macro_function.hpp"
 #include "duckdb/function/table/table_scan.hpp"
 #include "duckdb/main/attached_database.hpp"
@@ -490,6 +491,11 @@ static void QualifyCatalogEntryName(CatalogEntryRetriever &retriever, CatalogTyp
 		// the recurring table of a CTE
 		return;
 	}
+	if (type == CatalogType::TYPE_ENTRY &&
+	    DefaultTypeGenerator::GetDefaultType(name.Name()) != LogicalTypeId::INVALID) {
+		// a built-in type is an entry of the default schema only
+		return;
+	}
 	// "db1.t" parses as schema.name
 	bool names_catalog_only = name.Catalog().empty() ? name.Schema() == catalog_name
 	                                                 : name.Catalog() == catalog_name && name.Schema().empty();
@@ -509,7 +515,7 @@ static void QualifyCatalogEntryName(CatalogEntryRetriever &retriever, CatalogTyp
 	// a reference to another catalog that does not resolve is left for the binder to report
 	auto entry = retriever.GetEntry(lookup, names_catalog_only ? OnEntryNotFound::THROW_EXCEPTION
 	                                                           : OnEntryNotFound::RETURN_NULL);
-	// a built-in type is an entry of every schema
+	// a built-in entry is left as written
 	if (entry && !entry->internal) {
 		name = entry->ParentSchema().GetQualifiedName(name.Name());
 	}
