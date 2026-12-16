@@ -13,6 +13,7 @@
 #include "duckdb/common/checked_integer.hpp"
 #include "duckdb/common/map.hpp"
 #include "duckdb/common/mutex.hpp"
+#include "duckdb/common/unordered_map.hpp"
 #include "duckdb/storage/buffer/block_handle.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 
@@ -159,8 +160,9 @@ protected:
 	//! temporary file make room. If that is not enough, a required write throws and any other write returns false.
 	bool WriteTemporaryBufferInternal(Context &context, MemoryTag tag, block_id_t block_id, FileBuffer &buffer,
 	                                  bool required);
-	//! Drop the temporary file of the oldest spilled block that can drop it. Returns false if there is none.
-	bool DropTemporaryFile();
+	//! Drop the temporary file of the spilled block that can drop it and was spilled first. Returns false if no
+	//! such block is left, or a write of this size does not fit in the temporary directory whatever is dropped.
+	bool DropTemporaryFile(idx_t write_size);
 	//! Forget a block that no longer has a temporary file to drop
 	void UnregisterDroppableBlock(BlockMemory &memory);
 
@@ -216,8 +218,11 @@ protected:
 	BufferAllocator buffer_allocator;
 	//! Block manager for temp data
 	unique_ptr<BlockManager> temp_block_manager;
-	//! Spilled blocks that can drop their temporary file, by block id (oldest first)
-	map<block_id_t, weak_ptr<BlockMemory>> droppable_blocks;
+	//! Spilled blocks that can drop their temporary file, in the order in which they were spilled
+	map<idx_t, weak_ptr<BlockMemory>> droppable_blocks;
+	//! The position of a block in droppable_blocks
+	unordered_map<block_id_t, idx_t> droppable_block_sequence;
+	idx_t next_spill_sequence = 0;
 	mutex droppable_blocks_lock;
 	//! Temporary evicted memory data per tag
 	atomic<CheckedInteger<idx_t, InternalException>> evicted_data_per_tag[MEMORY_TAG_COUNT];
