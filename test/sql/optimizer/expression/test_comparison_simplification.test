@@ -34,3 +34,53 @@ ORDER BY 1
 ----
 2016-02-15 10:04:25
 2016-02-16 10:04:25
+
+# Issue #30232: TRY_CAST(DATE AS TIMESTAMP) must not be stripped (out-of-range dates yield NULL)
+statement ok
+CREATE TABLE issue30232 (d DATE);
+
+statement ok
+INSERT INTO issue30232 VALUES ('2020-06-01'), ('300000-01-01'), ('300000-01-01 (BC)');
+
+query II
+SELECT d, TRY_CAST(d AS TIMESTAMP) > TIMESTAMP '2020-01-01 00:00:00' AS r
+FROM issue30232
+ORDER BY d;
+----
+300000-01-01 (BC)	NULL
+2020-06-01	true
+300000-01-01	NULL
+
+query IIII
+SELECT d, TIMESTAMP '2020-01-01' < TRY_CAST(d AS TIMESTAMP), TRY_CAST(d AS TIMESTAMP) = TIMESTAMP '2020-01-01 12:00:00', TRY_CAST(d AS TIMESTAMP) IS NOT DISTINCT FROM NULL
+FROM issue30232
+ORDER BY d;
+----
+300000-01-01 (BC)	NULL	NULL	true
+2020-06-01	true	false	false
+300000-01-01	NULL	NULL	true
+
+statement ok
+CREATE TABLE issue30232_ns AS SELECT TIMESTAMP '3000-01-01' AS ts;
+
+query I
+SELECT TRY_CAST(ts AS TIMESTAMP_NS) IS NOT DISTINCT FROM NULL FROM issue30232_ns;
+----
+true
+
+# A TRY_CAST that cannot fail is still removed
+statement ok
+CREATE TABLE issue30232_int AS SELECT range::INTEGER AS i FROM range(100);
+
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM issue30232_int WHERE TRY_CAST(i AS BIGINT) = 42;
+----
+analyzed_plan	<REGEX>:.*Filters: i = 42.*
+
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM issue30232_int WHERE TRY_CAST(i AS BIGINT) > 41;
+----
+analyzed_plan	<REGEX>:.*Filters: i > 41.*
+
+
+
