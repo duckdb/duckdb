@@ -444,6 +444,16 @@ TEST_CASE("Stable C++API: table function virtual columns", "[cpp_api]") {
 	        std::vector<std::string> {"q is a long line", "y is a long line"});
 	REQUIRE(CollectBigints(conn.Execute("SELECT max(file_row_number) FROM cpp_read_lines(" + files + ")")) ==
 	        std::vector<int64_t> {2});
+	// also when the schemas of several files are combined, which leaves the scan without the bind data of a file
+	for (auto option : {"union_by_name = true", "maximum_sample_files = 2"}) {
+		REQUIRE(CollectStrings(conn.Execute("SELECT line || ':' || file_row_number FROM cpp_read_lines(" + files +
+		                                    ", " + option + ") ORDER BY line")) ==
+		        std::vector<std::string> {"p is a long line:0", "q is a long line:1", "x is a long line:0",
+		                                  "y is a long line:1", "z is a long line:2"});
+		REQUIRE(CollectBigints(conn.Execute("SELECT count(*) FROM cpp_read_lines(" + files + ", " + option +
+		                                    ", file_row_number = true) WHERE file_row_number = 1")) ==
+		        std::vector<int64_t> {2});
+	}
 
 	// Not selected by default
 	auto described = conn.Execute("SELECT * FROM cpp_read_lines('" + first + "')");

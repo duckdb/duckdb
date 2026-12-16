@@ -47,6 +47,9 @@ std::atomic<idx_t> combine_files {0};
 std::atomic<idx_t> combine_by_name_columns {0};
 std::atomic<bool> combine_union_by_name {false};
 
+//! A virtual column every file declares in its bind, produced as 7
+constexpr idx_t KV_VIRTUAL_IDENTIFIER = TableFunction::VIRTUAL_COLUMN_START + 16;
+
 void ResetObserved() {
 	binds_without_expected = 0;
 	binds_with_expected = 0;
@@ -92,6 +95,7 @@ void KvBindCallback(TableFunction::BindInput &input) {
 	for (auto &column : bind.columns) {
 		input.AddResultColumn(column, bigint);
 	}
+	input.AddVirtualColumn(KV_VIRTUAL_IDENTIFIER, "kv_virtual", bigint);
 	input.SetBindData<KvBind>(std::move(bind));
 }
 
@@ -111,6 +115,11 @@ void KvExec(TableFunction::ExecInput &input) {
 	}
 	for (idx_t i = 0; i < input.GetColumnCount(); i++) {
 		auto vec = chunk.GetVector(i);
+		if (input.GetColumnIndex(i) == KV_VIRTUAL_IDENTIFIER) {
+			vec.GetDataMutable<int64_t>()[0] = 7;
+			vec.SetSize(1);
+			continue;
+		}
 		auto &column = bind.columns[input.GetColumnIndex(i)];
 		auto has = std::find(bind.file_columns.begin(), bind.file_columns.end(), column);
 		vec.GetDataMutable<int64_t>()[0] = has != bind.file_columns.end() ? 1 : 0;
@@ -292,6 +301,20 @@ TEST_CASE("Stable C++API: multi-file function over an unregistered single-file f
 	REQUIRE_THROWS(conn.Execute("SELECT * FROM cpp_kv_single('x_y.kv')").Drain());
 	REQUIRE(CollectKvRow(conn.Execute("SELECT count(*) FROM duckdb_functions() WHERE function_name = 'cpp_kv_single'"),
 	                     1) == std::vector<int64_t> {0});
+}
+
+TEST_CASE("Stable C++API: multi-file function keeps the virtual columns of the bind when combining schemas",
+          "[cpp_api][multi_file]") {
+	for (bool combine : {false, true}) {
+		auto db = Instance(":memory:");
+		auto conn = db.Connect();
+		RegisterKv(conn, combine);
+		KvFiles files;
+		for (auto option : {"", ", union_by_name = true", ", maximum_sample_files = 8"}) {
+			REQUIRE(CollectKvRow(conn.Execute("SELECT kv_virtual FROM cpp_kv('" + files.Glob() + "'" + option + ")"),
+			                     1) == std::vector<int64_t> {7, 7, 7});
+		}
+	}
 }
 
 TEST_CASE("Stable C++API: multi-file function refusals", "[cpp_api][multi_file]") {

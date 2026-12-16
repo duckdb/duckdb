@@ -757,19 +757,19 @@ static auto CV2TableGetPartitionInfo(ClientContext &context, TableFunctionPartit
 	return args.out_partition_info;
 }
 
-//! The virtual columns the bind callback declared, and the ones the function declared at registration
+//! The virtual columns the function declared at registration, and the ones its bind callback declared. The former
+//! are also reported without bind data, e.g. for a multi-file scan whose files were bound to combine their schemas
+template <bool FILE_ROW_NUMBER, bool EMPTY>
 static auto CV2TableGetVirtualColumns(ClientContext &, optional_ptr<FunctionData> bind_data_p) -> virtual_column_map_t {
 	virtual_column_map_t result;
-	if (!bind_data_p) {
-		return result;
+	if (bind_data_p) {
+		result = bind_data_p->Cast<CV2TableFunctionData>().virtual_columns;
 	}
-	const auto &bind_data = bind_data_p->Cast<CV2TableFunctionData>();
-	result = bind_data.virtual_columns;
-	if (bind_data.info->scan.file_row_number) {
+	if (FILE_ROW_NUMBER) {
 		result.insert(make_pair(MultiFileReader::COLUMN_IDENTIFIER_FILE_ROW_NUMBER,
 		                        TableColumn("file_row_number", LogicalType::BIGINT)));
 	}
-	if (bind_data.info->scan.empty_column) {
+	if (EMPTY) {
 		result.insert(make_pair(COLUMN_IDENTIFIER_EMPTY, TableColumn("", LogicalType::BOOLEAN)));
 	}
 	return result;
@@ -902,7 +902,15 @@ private:
 			function.filter_pushdown = true;
 		}
 		// Always wired: it serves the virtual columns a bind callback may declare, which are not known at registration
-		function.get_virtual_columns = CV2TableGetVirtualColumns;
+		if (info.scan.file_row_number && info.scan.empty_column) {
+			function.get_virtual_columns = CV2TableGetVirtualColumns<true, true>;
+		} else if (info.scan.file_row_number) {
+			function.get_virtual_columns = CV2TableGetVirtualColumns<true, false>;
+		} else if (info.scan.empty_column) {
+			function.get_virtual_columns = CV2TableGetVirtualColumns<false, true>;
+		} else {
+			function.get_virtual_columns = CV2TableGetVirtualColumns<false, false>;
+		}
 
 		// a function registered through the C API makes no stability promise unless one was declared
 		function.stability = stability;
