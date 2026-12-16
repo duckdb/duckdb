@@ -4,7 +4,7 @@
 
 namespace duckdb {
 
-//! A single entry of a WITH clause: either a CTE or a macro
+//! A single entry of a WITH clause, which is either a CTE or a macro
 struct WithEntry {
 	//! The name of the CTE or macro
 	Identifier name;

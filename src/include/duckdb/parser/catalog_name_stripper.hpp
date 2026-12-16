@@ -30,7 +30,7 @@ public:
 	static void Strip(ParsedExpression &expr, const Identifier &catalog_name);
 	//! Strip the catalog from a single (table) name
 	static void Strip(QualifiedName &name, const Identifier &catalog_name);
-	//! Strip the catalog prefix from the body and default values of a macro
+	//! Strip the catalog prefix from the body, default values and unbound types of a macro
 	static void StripMacroFunction(MacroFunction &macro, const Identifier &catalog_name);
 };
 

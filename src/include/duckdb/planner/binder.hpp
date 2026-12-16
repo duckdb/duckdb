@@ -389,8 +389,10 @@ public:
 	void AddBoundView(ViewCatalogEntry &view);
 	void AddBoundTableMacro(CatalogEntry &table_macro);
 
-	//! Register the macros defined in a WITH clause: they are visible to this binder and the binders created below it
+	//! Register the macros defined in a WITH clause for this binder and the binders created below it
 	void AddScopedMacros(const CommonTableExpressionMap &cte_map);
+	//! Whether any WITH clause macro is visible from this binder
+	bool HasVisibleScopedMacros();
 	//! Let a binder without a parent see the macros visible to the given binder
 	void InheritScopedMacros(Binder &scope);
 	//! Hide the macros of enclosing WITH clauses from this binder, e.g. when it binds SQL owned by the catalog
@@ -543,11 +545,11 @@ private:
 	reference_set_t<CatalogEntry> bound_table_macros;
 	//! Macros defined in the WITH clause this binder binds (WITH MACRO f(x) AS ...)
 	vector<unique_ptr<MacroCatalogEntry>> scoped_macros;
-	//! For a binder without a parent: the binder whose visible scoped macros this binder sees
+	//! The binder whose visible scoped macros a binder without a parent sees
 	optional_ptr<Binder> scoped_macro_scope;
 	//! Whether the macros of the WITH clauses enclosing this binder are hidden from it
 	bool hide_enclosing_scoped_macros = false;
-	//! How many calls owned by the catalog this binder is binding; while non-zero no WITH clause macro is visible
+	//! How many calls owned by the catalog this binder is binding, no WITH clause macro is visible while non-zero
 	idx_t catalog_owned_binding_depth = 0;
 	//! Used to retrieve CatalogEntry's
 	CatalogEntryRetriever entry_retriever;

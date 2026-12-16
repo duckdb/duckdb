@@ -325,3 +325,95 @@ SELECT v FROM audit_rows ORDER BY v;
 ----
 5
 9
+
+# a grouped generated column that calls a catalog macro does not match a group that calls a WITH macro
+statement ok
+CREATE TABLE g3(i INTEGER, j INTEGER GENERATED ALWAYS AS (wrap_abs(i)));
+
+statement ok
+INSERT INTO g3 VALUES (-5);
+
+query I
+WITH MACRO abs(x) AS 42 SELECT j FROM g3 GROUP BY i, abs(i);
+----
+5
+
+# SQL value functions in DEFAULT values
+statement ok
+CREATE TABLE value_defaults(i INTEGER PRIMARY KEY, s VARCHAR DEFAULT current_schema);
+
+statement ok
+WITH MACRO current_schema() AS 'shadowed' INSERT INTO value_defaults VALUES (1, DEFAULT);
+
+statement ok
+WITH MACRO current_schema() AS 'shadowed' INSERT INTO value_defaults (i) VALUES (2) ON CONFLICT DO NOTHING;
+
+statement ok
+WITH MACRO current_schema() AS 'shadowed' INSERT OR REPLACE INTO value_defaults (i) VALUES (3);
+
+statement ok
+WITH MACRO current_schema() AS 'shadowed' INSERT INTO value_defaults (i) VALUES (4);
+
+statement ok
+WITH MACRO current_schema() AS 'shadowed'
+MERGE INTO value_defaults USING (SELECT 5 AS i) src ON value_defaults.i = src.i
+WHEN NOT MATCHED THEN INSERT VALUES (src.i, DEFAULT);
+
+statement ok
+WITH MACRO current_schema() AS 'shadowed'
+MERGE INTO value_defaults USING (SELECT 6 AS i) src ON value_defaults.i = src.i
+WHEN NOT MATCHED THEN INSERT (i) VALUES (src.i);
+
+query II
+SELECT i, s FROM value_defaults ORDER BY i;
+----
+1	main
+2	main
+3	main
+4	main
+5	main
+6	main
+
+# the statement itself still sees its macro
+query I
+WITH MACRO current_schema() AS 'shadowed' SELECT current_schema();
+----
+shadowed
+
+# a trigger does not register the macros of the statement a second time
+statement ok
+CREATE TABLE trigger_target(i INTEGER);
+
+statement ok
+CREATE TABLE trigger_audit(i INTEGER);
+
+statement ok
+CREATE TRIGGER trigger_audit_stmt AFTER INSERT ON trigger_target INSERT INTO trigger_audit VALUES (1);
+
+statement ok
+WITH MACRO f(x := abs(-1)) AS x, MACRO abs(x) AS 42 INSERT INTO trigger_target VALUES (f());
+
+query I
+SELECT i FROM trigger_target;
+----
+1
+
+statement ok
+CREATE TABLE row_trigger_target(i INTEGER);
+
+statement ok
+CREATE TRIGGER trigger_audit_row AFTER INSERT ON row_trigger_target FOR EACH ROW INSERT INTO trigger_audit VALUES (NEW.i);
+
+statement ok
+WITH MACRO f(x := abs(-1)) AS x, MACRO abs(x) AS 42 INSERT INTO row_trigger_target VALUES (f());
+
+query I
+SELECT i FROM row_trigger_target;
+----
+1
+
+query I
+SELECT i FROM trigger_audit ORDER BY i;
+----
+1
+1

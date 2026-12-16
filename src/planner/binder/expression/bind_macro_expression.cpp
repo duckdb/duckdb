@@ -251,6 +251,10 @@ BindResult ExpressionBinder::BindMacro(const FunctionExpression &function, Scala
 	// unfold the macro expression
 	unique_ptr<ParsedExpression> expr;
 	auto &member = UnfoldMacroExpression(function, macro_func, window, depth, expr);
+	if (function.IsCatalogOwned()) {
+		// the body of a macro called from catalog-owned SQL is catalog-owned too
+		Binder::MarkCatalogOwned(*expr);
+	}
 
 	// bind the unfolded macro
 	auto result = BindExpression(*expr, depth);

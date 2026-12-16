@@ -141,3 +141,48 @@ query I
 SELECT i FROM copy_dst.t;
 ----
 1
+
+# copied views drop the catalog from the parameter types of their WITH macros
+statement ok
+ATTACH ':memory:' AS type_src;
+
+statement ok
+ATTACH ':memory:' AS type_dst;
+
+statement ok
+CREATE TYPE type_src.mood AS ENUM ('ok');
+
+statement ok
+CREATE VIEW type_src.v AS WITH MACRO identity_mood(x type_src.mood) AS x SELECT identity_mood('ok'::type_src.mood) AS value;
+
+statement ok
+COPY FROM DATABASE type_src TO type_dst;
+
+statement ok
+DETACH type_src;
+
+query I
+SELECT value FROM type_dst.v;
+----
+ok
+
+# and so do re-attached views
+statement ok
+ATTACH '{TEST_DIR}/cte_macro_type_first.db' AS type_first (STORAGE_VERSION 'v2.1.0');
+
+statement ok
+CREATE TYPE type_first.mood AS ENUM ('ok');
+
+statement ok
+CREATE VIEW type_first.v AS WITH MACRO identity_mood(x type_first.mood) AS x SELECT identity_mood('ok'::type_first.mood) AS value;
+
+statement ok
+DETACH type_first;
+
+statement ok
+ATTACH '{TEST_DIR}/cte_macro_type_first.db' AS type_second;
+
+query I
+SELECT value FROM type_second.v;
+----
+ok

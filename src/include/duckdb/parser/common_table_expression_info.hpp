@@ -20,7 +20,7 @@ class Serializer;
 class Deserializer;
 class MacroFunction;
 
-//! A macro defined in a WITH clause: scoped to the query node (and its children) that carries the WITH clause
+//! A macro defined in a WITH clause, visible to the query node that carries the clause and to its children
 struct CommonTableExpressionMacro {
 	CommonTableExpressionMacro();
 	CommonTableExpressionMacro(Identifier name, vector<unique_ptr<MacroFunction>> functions);
@@ -29,7 +29,7 @@ struct CommonTableExpressionMacro {
 	~CommonTableExpressionMacro();
 
 	Identifier name;
-	//! The overloads of the macro - all of them are either scalar or table macros
+	//! The overloads of the macro, which are either all scalar or all table macros
 	vector<unique_ptr<MacroFunction>> functions;
 
 	bool IsTableMacro() const;

@@ -41,7 +41,20 @@ static void StripCatalogFromName(QualifiedName &name, const Identifier &catalog_
 	}
 }
 
+static void StripUnboundType(LogicalType &type, const Identifier &catalog_name) {
+	if (type.id() != LogicalTypeId::UNBOUND) {
+		return;
+	}
+	auto type_expr = UnboundType::GetTypeExpression(type)->Copy();
+	CatalogNameStripper::Strip(*type_expr, catalog_name);
+	type = LogicalType::UNBOUND(std::move(type_expr));
+}
+
 void CatalogNameStripper::StripMacroFunction(MacroFunction &macro, const Identifier &catalog_name) {
+	for (auto &type : macro.types) {
+		StripUnboundType(type, catalog_name);
+	}
+	StripUnboundType(macro.return_type, catalog_name);
 	for (auto &default_param : macro.default_parameters) {
 		Strip(*default_param.second, catalog_name);
 	}
