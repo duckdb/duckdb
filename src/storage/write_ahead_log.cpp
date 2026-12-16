@@ -673,7 +673,9 @@ void WriteAheadLog::SyncUpTo(idx_t offset) {
 }
 
 void WriteAheadLog::Sync() {
-	Initialize();
+	if (!writer) {
+		return;
+	}
 	writer->Sync();
 	storage_manager.SetWALSize(GetCurrentFileSize());
 }

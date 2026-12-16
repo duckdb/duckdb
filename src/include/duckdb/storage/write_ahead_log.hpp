@@ -63,7 +63,7 @@ public:
 	}
 	//! Gets the total bytes written to the WAL since startup
 	idx_t GetTotalWritten() const;
-	//! Gets the current size of the WAL file in bytes
+	//! Gets the logical WAL size in bytes, including buffered bytes and a pending truncation
 	idx_t GetFileSize() const;
 
 	//! A WAL is initialized, if a writer to a file exists.
@@ -130,7 +130,8 @@ public:
 	idx_t FlushMarker();
 	//! Block until the WAL is durable up to the given offset
 	void SyncUpTo(idx_t offset);
-	//! Flush and sync pending bytes to disk without writing a WAL_FLUSH marker
+	//! Flush and sync pending bytes directly without writing a WAL_FLUSH marker.
+	//! Bypasses SyncUpTo's batching and failure handling; for simulated-crash testing only.
 	void Sync();
 	//! Increment the WAL entry count, which is used for the auto-checkpoint threshold.
 	void IncrementWALEntriesCount();
