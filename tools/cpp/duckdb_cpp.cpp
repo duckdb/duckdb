@@ -2851,9 +2851,9 @@ struct VariantNode::Data {
 
 namespace {
 
-[[noreturn]] void ThrowVariantType(const char *what, LogicalTypeId type_id) {
-	throw InvalidInputException(std::string(what) + " cannot read a VARIANT value of type id " +
-	                            std::to_string(static_cast<uint32_t>(type_id)));
+[[noreturn]] void ThrowVariantType(const char *what, const Value &value) {
+	auto type = value.IsNull() ? std::string("NULL") : value.GetLogicalType().ToText();
+	throw InvalidInputException(std::string(what) + " cannot read a VARIANT value of type " + type);
 }
 
 auto UnwrapVariant(Value value) -> Value {
@@ -2878,7 +2878,7 @@ auto VariantNode::IsNull() const -> bool {
 
 auto VariantNode::GetBool() const -> bool {
 	if (data->type_id != LogicalTypeId::BOOLEAN) {
-		ThrowVariantType("GetBool", data->type_id);
+		ThrowVariantType("GetBool", data->value);
 	}
 	return data->value.Get<bool>();
 }
@@ -2894,7 +2894,7 @@ auto VariantNode::GetInt64() const -> int64_t {
 	case LogicalTypeId::UINTEGER:
 		return data->value.Get<int64_t>();
 	default:
-		ThrowVariantType("GetInt64", data->type_id);
+		ThrowVariantType("GetInt64", data->value);
 	}
 }
 
@@ -2906,20 +2906,20 @@ auto VariantNode::GetUInt64() const -> uint64_t {
 	case LogicalTypeId::UBIGINT:
 		return data->value.Get<uint64_t>();
 	default:
-		ThrowVariantType("GetUInt64", data->type_id);
+		ThrowVariantType("GetUInt64", data->value);
 	}
 }
 
 auto VariantNode::GetDouble() const -> double {
 	if (data->type_id != LogicalTypeId::FLOAT && data->type_id != LogicalTypeId::DOUBLE) {
-		ThrowVariantType("GetDouble", data->type_id);
+		ThrowVariantType("GetDouble", data->value);
 	}
 	return data->value.Get<double>();
 }
 
 auto VariantNode::GetString() const -> std::string_view {
 	if (data->type_id != LogicalTypeId::VARCHAR && data->type_id != LogicalTypeId::BLOB) {
-		ThrowVariantType("GetString", data->type_id);
+		ThrowVariantType("GetString", data->value);
 	}
 	return data->text;
 }
@@ -2952,7 +2952,7 @@ auto VariantNode::GetChild(idx_t index) const -> VariantNode {
 
 auto VariantNode::GetChildKey(idx_t index) const -> const std::string & {
 	if (data->type_id != LogicalTypeId::STRUCT) {
-		ThrowVariantType("GetChildKey", data->type_id);
+		ThrowVariantType("GetChildKey", data->value);
 	}
 	if (index >= data->keys.size()) {
 		throw InvalidInputException("child index " + std::to_string(index) +
@@ -2964,7 +2964,7 @@ auto VariantNode::GetChildKey(idx_t index) const -> const std::string & {
 
 auto VariantNode::FindChild(std::string_view key) const -> std::optional<VariantNode> {
 	if (data->type_id != LogicalTypeId::STRUCT) {
-		ThrowVariantType("FindChild", data->type_id);
+		ThrowVariantType("FindChild", data->value);
 	}
 	auto &keys = data->keys;
 	auto entry = std::lower_bound(keys.begin(), keys.end(), key,
@@ -3184,6 +3184,7 @@ auto VariantWriter::AppendKey(std::string_view key) -> void {
 	if (frame.key) {
 		throw InvalidInputException("AppendKey was called twice without a child value in between");
 	}
+	ValidateUTF8(key);
 	std::string name(key);
 	if (!frame.keys.insert(name).second) {
 		throw InvalidInputException("duplicate key \"" + name + "\" in a VARIANT OBJECT");

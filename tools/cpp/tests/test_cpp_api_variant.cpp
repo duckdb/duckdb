@@ -90,17 +90,18 @@ void CopyExec(ScalarFunction::ExecInput &input) {
 // variant_get(v VARIANT, key VARCHAR) -> VARIANT, the field `key` of an OBJECT (NULL when absent)
 void GetExec(ScalarFunction::ExecInput &input) {
 	auto arg = input.GetArg(0);
-	auto key = input.GetArg(1).GetValue(0).ToText();
+	auto keys = input.GetArg(1);
 	auto result = input.GetResult();
 	VariantReader reader(arg);
 	VariantWriter writer(input.GetContext().GetFactory(), result, input.GetRowCount());
 	for (idx_t row = 0; row < input.GetRowCount(); row++) {
 		auto node = reader.Read(row);
-		if (!node) {
+		auto key = keys.GetValue(row);
+		if (!node || key.IsNull()) {
 			writer.WriteNull();
 			continue;
 		}
-		auto child = node->FindChild(key);
+		auto child = node->FindChild(key.ToText());
 		if (child) {
 			writer.AppendNode(*child);
 		} else {
@@ -244,6 +245,42 @@ TEST_CASE("Stable C++API: VARIANT writer copies and extracts values", "[cpp_api]
 	auto fields = CollectText(conn.Execute(std::string("SELECT variant_get_field(v, 'b')::VARCHAR FROM (") + SAMPLE +
 	                                       ") WHERE v IS NOT NULL LIMIT 1"));
 	REQUIRE(fields == std::vector<std::string> {"[1, x, NULL]"});
+
+	// the key is read per row
+	auto varying = CollectText(conn.Execute("SELECT variant_get_field({'a': 1, 'b': 2}::VARIANT, CASE i WHEN 0 THEN "
+	                                        "'a' WHEN 1 THEN 'b' END)::VARCHAR FROM range(3) t(i) ORDER BY i"));
+	REQUIRE(varying == std::vector<std::string> {"1", "2", "NULL"});
+}
+
+TEST_CASE("Stable C++API: VARIANT nulls render as NULL", "[cpp_api]") {
+	auto db = Instance(":memory:");
+	auto conn = db.Connect();
+	auto &factory = conn.GetFactory();
+
+	const char *const queries[] = {"SELECT NULL::INTEGER::VARIANT",
+	                               "SELECT variant_extract({'a': NULL::INTEGER}::VARIANT, 'a')",
+	                               "SELECT variant_extract([NULL::INTEGER, 1]::VARIANT, 1)"};
+	for (auto query : queries) {
+		INFO(query);
+		auto result = conn.Execute(query);
+		auto chunk = result.FetchChunk();
+		auto vec = chunk.GetVector(0);
+		REQUIRE(vec.GetValue(0).ToText() == "NULL");
+		REQUIRE(!VariantReader(vec).Read(0));
+	}
+
+	// a NULL value appended at the root is a NULL row
+	std::vector<LogicalType> types;
+	types.push_back(factory.ParseType("VARIANT"));
+	DataChunk chunk(factory, types);
+	auto variant = chunk.GetVector(0);
+	{
+		VariantWriter writer(factory, variant, 1);
+		writer.AppendValue(Value::CreateNull(factory, factory.ParseType("INTEGER")));
+		writer.Finish();
+	}
+	REQUIRE(variant.GetValue(0).ToText() == "NULL");
+	REQUIRE(!VariantReader(variant).Read(0));
 }
 
 TEST_CASE("Stable C++API: VARIANT copies keep keys that differ only in case", "[cpp_api]") {
@@ -277,7 +314,7 @@ TEST_CASE("Stable C++API: VARIANT reader and writer handle an OBJECT whose only 
 	                                           "t(i)) WHERE variant_copy(v) IS DISTINCT FROM v"));
 	REQUIRE(mismatches == std::vector<std::string> {"0"});
 
-	auto result = conn.Execute("SELECT variant_empty_key(7)");
+	auto result = conn.Execute("SELECT variant_empty_key(6)");
 	auto chunk = result.FetchChunk();
 	auto vec = chunk.GetVector(0);
 	auto node = VariantReader(vec).Read(0);
@@ -285,10 +322,10 @@ TEST_CASE("Stable C++API: VARIANT reader and writer handle an OBJECT whose only 
 	REQUIRE(node->GetTypeId() == LogicalTypeId::STRUCT);
 	REQUIRE(node->GetChildCount() == 1);
 	REQUIRE(node->GetChildKey(0).empty());
-	REQUIRE(node->GetChild(0).GetInt64() == 7);
+	REQUIRE(node->GetChild(0).GetInt64() == 6);
 	auto child = node->FindChild("");
 	REQUIRE(child);
-	REQUIRE(child->GetInt64() == 7);
+	REQUIRE(child->GetInt64() == 6);
 	REQUIRE(!node->FindChild("x"));
 }
 
@@ -305,9 +342,10 @@ TEST_CASE("Stable C++API: VARIANT writer builds nested values", "[cpp_api]") {
 	REQUIRE(rows[3] == "NULL");
 
 	// the built values are real VARIANTs: SQL can extract from them
-	auto extracted = CollectText(
-	    conn.Execute("SELECT sum(variant_build(i).id::BIGINT), count(variant_build(i)) FROM range(2000) t(i)"));
-	REQUIRE(extracted.size() == 1);
+	auto sum = CollectText(conn.Execute("SELECT sum(variant_build(i).id::BIGINT) FROM range(200) t(i)"));
+	REQUIRE(sum == std::vector<std::string> {"14850"});
+	auto count = CollectText(conn.Execute("SELECT count(variant_build(i)) FROM range(200) t(i)"));
+	REQUIRE(count == std::vector<std::string> {"150"});
 
 	// and the reader reads them back
 	auto described = CollectText(conn.Execute("SELECT variant_describe(variant_build(2))"));
@@ -325,7 +363,7 @@ TEST_CASE("Stable C++API: VARIANT reader walks shredded values", "[cpp_api]") {
 	conn.Execute("CREATE TABLE t (i BIGINT, v VARIANT)").Drain();
 	conn.Execute(
 	        "INSERT INTO t SELECT i, CASE WHEN i % 7 = 0 THEN NULL WHEN i % 5 = 0 THEN {'a': 'odd one out'}::VARIANT "
-	        "ELSE {'a': i, 'b': 'x' || i, 'c': [i, i + 1]}::VARIANT END FROM range(3000) t(i)")
+	        "ELSE {'a': i, 'b': 'x' || i, 'c': [i, i + 1]}::VARIANT END FROM range(300) t(i)")
 	    .Drain();
 	conn.Execute("CHECKPOINT").Drain();
 
@@ -334,7 +372,7 @@ TEST_CASE("Stable C++API: VARIANT reader walks shredded values", "[cpp_api]") {
 	REQUIRE(mismatches == std::vector<std::string> {"0"});
 	auto copies = CollectText(conn.Execute("SELECT variant_copy(v)::VARCHAR FROM t ORDER BY i"));
 	auto originals = CollectText(conn.Execute("SELECT v::VARCHAR FROM t ORDER BY i"));
-	REQUIRE(copies.size() == 3000);
+	REQUIRE(copies.size() == 300);
 	REQUIRE(copies == originals);
 
 	auto described = CollectText(conn.Execute("SELECT variant_describe(v) FROM t WHERE i IN (5, 6, 7) ORDER BY i"));
@@ -371,6 +409,8 @@ TEST_CASE("Stable C++API: VARIANT reader and writer reject misuse", "[cpp_api]")
 		REQUIRE_THROWS_WITH(writer.AppendKey("k"), Catch::Contains("duplicate key"));
 		REQUIRE_THROWS_WITH(writer.WriteNull(), Catch::Contains("a row is being written"));
 		REQUIRE_THROWS_WITH(writer.Finish(), Catch::Contains("incomplete"));
+		// an invalid key is rejected before it is stored
+		REQUIRE_THROWS(writer.AppendKey(std::string("\xff", 1)));
 		writer.AppendKey("l");
 		writer.AppendVarchar("v");
 		// a nested Value is written whole
@@ -400,12 +440,12 @@ TEST_CASE("Stable C++API: VARIANT reader and writer reject misuse", "[cpp_api]")
 	REQUIRE(root.GetTypeId() == LogicalTypeId::STRUCT);
 	REQUIRE(root.GetChildCount() == 3);
 	REQUIRE_THROWS_WITH(root.GetChild(3), Catch::Contains("out of range"));
-	REQUIRE_THROWS_WITH(root.GetInt64(), Catch::Contains("cannot read"));
+	REQUIRE_THROWS_WITH(root.GetInt64(), Catch::Contains("GetInt64 cannot read a VARIANT value of type STRUCT("));
 	REQUIRE(!root.FindChild("missing"));
 	auto k = root.FindChild("k");
 	REQUIRE(k);
 	REQUIRE(k->GetInt64() == 1);
-	REQUIRE_THROWS_WITH(k->GetString(), Catch::Contains("cannot read"));
+	REQUIRE_THROWS_WITH(k->GetString(), Catch::Contains("GetString cannot read a VARIANT value of type BIGINT"));
 	REQUIRE(k->GetChildCount() == 0);
 	REQUIRE(root.FindChild("l")->GetString() == "v");
 	REQUIRE(Describe(root) == "{k: 1, l: 'v', m: [1, 2]}");

@@ -3150,7 +3150,7 @@ private:
 
 /// One logical value read from a VARIANT vector. It owns what it reads, so it outlives the reader and the vector, and
 /// copies share it. Built on `Vector::GetValue` and `Value::VariantToValue`: it works on every vector layout, shredded
-/// included, at the cost of one owned value per row.
+/// included, at the cost of one owned value per row. Unstable API.
 class VariantNode {
 	friend class VariantReader;
 	friend class VariantWriter;
@@ -3162,9 +3162,11 @@ public:
 	auto IsNull() const -> bool;
 	/// @throws InvalidInputException Unless the value is a BOOLEAN.
 	auto GetBool() const -> bool;
-	/// @throws InvalidInputException Unless the value is a signed integer, or an unsigned one up to UINTEGER.
+	/// @throws InvalidInputException Unless the value is a TINYINT to BIGINT, or a UTINYINT to UINTEGER. A HUGEINT or
+	/// UHUGEINT is rejected even when it fits.
 	auto GetInt64() const -> int64_t;
-	/// @throws InvalidInputException Unless the value is an unsigned integer.
+	/// @throws InvalidInputException Unless the value is a UTINYINT to UBIGINT. A UHUGEINT is rejected even when it
+	/// fits.
 	auto GetUInt64() const -> uint64_t;
 	/// @throws InvalidInputException Unless the value is a FLOAT or DOUBLE.
 	auto GetDouble() const -> double;
@@ -3194,7 +3196,9 @@ private:
 	std::shared_ptr<const Data> data;
 };
 
-/// Reads the rows of a VARIANT vector of any layout. The vector must outlive the reader.
+/// Reads the rows of a VARIANT vector of any layout. The reader keeps a reference to the `Vector` it is given, so
+/// that object must outlive it: name the wrapper that `ExecInput::GetArg` or `DataChunk::GetVector` returns rather
+/// than passing it as a temporary. Unstable API.
 class VariantReader {
 public:
 	/// @throws InvalidInputException Unless the vector is a VARIANT vector.
@@ -3215,6 +3219,8 @@ private:
 /// `WriteNull` or one root value: an append, or `BeginObject` / `BeginArray` followed by the children, each OBJECT
 /// child preceded by `AppendKey`. Nested values are assembled as a `Value` and cast to VARIANT when complete. Rows are
 /// written as they complete; a writer destroyed before `Finish` keeps them and sets the rows it did not write to NULL.
+/// Every appended value and every completed OBJECT or ARRAY costs one cast to VARIANT, so writing nested values is far
+/// slower than casting them in SQL. Unstable API.
 class VariantWriter {
 public:
 	/// @throws InvalidInputException Unless the vector is a VARIANT vector and `offset` <= its size.
@@ -3240,7 +3246,8 @@ public:
 	/// Starts an OBJECT of `child_count` fields, each written as `AppendKey` followed by one value.
 	auto BeginObject(idx_t child_count) -> void;
 	/// The key of the next OBJECT field.
-	/// @throws InvalidInputException Outside an OBJECT, twice in a row, or for a key the OBJECT already has.
+	/// @throws InvalidInputException Outside an OBJECT, twice in a row, for a key that is not valid UTF-8, or for a key
+	/// the OBJECT already has.
 	auto AppendKey(std::string_view key) -> void;
 	/// Starts an ARRAY of `element_count` values.
 	auto BeginArray(idx_t element_count) -> void;
