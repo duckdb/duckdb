@@ -234,7 +234,8 @@ static optional_ptr<BoundFunctionExpression> UnwrapRowConstructor(ClientContext 
 	if (function.Function().GetName() != "row") {
 		return nullptr;
 	}
-	// a registered row-type cast replaces the built-in positional cast, which the per-field casts do not reproduce
+	// a cast registered for the row's source -> target pair replaces the built-in positional cast, which the
+	// per-field comparisons do not reproduce
 	if (cast && CastFunctionSet::Get(context).HasRegisteredCast(BoundCastExpression::SourceType(*cast),
 	                                                            cast->GetReturnType())) {
 		return nullptr;

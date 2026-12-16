@@ -287,6 +287,14 @@ static bool CastStructAToB(duckdb_function_info info, idx_t count, duckdb_vector
 	return true;
 }
 
+static bool CastIntTo99(duckdb_function_info info, idx_t count, duckdb_vector input, duckdb_vector output) {
+	auto output_data = static_cast<int64_t *>(duckdb_vector_get_data(output));
+	for (idx_t i = 0; i < count; i++) {
+		output_data[i] = 99;
+	}
+	return true;
+}
+
 static bool CastToNull(duckdb_function_info info, idx_t count, duckdb_vector input, duckdb_vector output) {
 	duckdb_vector_ensure_validity_writable(output);
 	auto validity = duckdb_vector_get_validity(output);
@@ -365,8 +373,7 @@ TEST_CASE("Test optimizer rewrites with registered casts", "[capi]") {
 	REQUIRE_NO_FAIL(*result);
 	REQUIRE(result->Fetch<bool>(0, 0) == true);
 
-	// a registered cast on the row fields keeps the row cast built-in, so the comparison unpacks and still resolves
-	// the field cast through the registered cast
+	// a registered cast on the row fields keeps the row cast built-in, so the comparison stays whole
 	auto integer_type = duckdb_create_logical_type(DUCKDB_TYPE_INTEGER);
 	const char *a_name[] = {"a"};
 	const char *b_name[] = {"b"};
@@ -375,7 +382,6 @@ TEST_CASE("Test optimizer rewrites with registered casts", "[capi]") {
 	RegisterCast(tester.connection, struct_a_type, struct_b_type, CastStructAToB);
 	duckdb_destroy_logical_type(&struct_a_type);
 	duckdb_destroy_logical_type(&struct_b_type);
-	duckdb_destroy_logical_type(&integer_type);
 
 	REQUIRE_NO_FAIL(tester.Query("CREATE TABLE struct_casts AS SELECT row({'a': 1}) AS r, row({'b': 99}) AS u, "
 	                             "{'a': 1} AS s, {'b': 99} AS v"));
@@ -385,4 +391,19 @@ TEST_CASE("Test optimizer rewrites with registered casts", "[capi]") {
 	result = tester.Query("SELECT CAST([s] AS STRUCT(b INTEGER)[]) = [v] FROM struct_casts");
 	REQUIRE_NO_FAIL(*result);
 	REQUIRE(result->Fetch<bool>(0, 0) == true);
+
+	// an unpacked row comparison casts each field through the same cast set, so a registered field cast still applies
+	auto field_bigint_type = duckdb_create_logical_type(DUCKDB_TYPE_BIGINT);
+	RegisterCast(tester.connection, integer_type, field_bigint_type, CastIntTo99);
+	duckdb_destroy_logical_type(&field_bigint_type);
+	duckdb_destroy_logical_type(&integer_type);
+
+	REQUIRE_NO_FAIL(
+	    tester.Query("CREATE TABLE field_casts AS SELECT 1::INTEGER AS s, 99::BIGINT AS v, 5::INTEGER AS k"));
+	result = tester.Query("SELECT row(s, k)::TUPLE(BIGINT, INTEGER) = row(v, 5) FROM field_casts");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->Fetch<bool>(0, 0) == true);
+	result = tester.Query("EXPLAIN SELECT row(s, k)::TUPLE(BIGINT, INTEGER) = row(v, 5) FROM field_casts");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->Fetch<string>(1, 0).find("(k = 5) AND (CAST(s AS BIGINT) = v)") != string::npos);
 }

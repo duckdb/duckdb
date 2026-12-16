@@ -90,7 +90,7 @@ public:
 	//! Whether a registered cast can change this default conversion, including nested casts.
 	//! Data-dependent VARIANT conversions are treated conservatively.
 	DUCKDB_API bool CanOverrideDefaultCast(const LogicalType &source, const LogicalType &target) const;
-	//! Whether a cast is registered for this source -> target pair. Does not bind a cast, so it cannot throw.
+	//! Whether a registered cast would be picked for this source -> target pair. Does not bind any cast.
 	DUCKDB_API bool HasRegisteredCast(const LogicalType &source, const LogicalType &target) const;
 
 	//! Returns registered source types that can match this target, without invoking bind callbacks.
