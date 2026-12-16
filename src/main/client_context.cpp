@@ -1200,6 +1200,11 @@ bool ClientContext::HasQueryDeadline() const {
 }
 
 bool ClientContext::QueryDeadlinePassed() const {
+	// Running out of time after an irreversible operation (e.g. a COMMIT) must not fail the query, just like an
+	// interrupt must not. This includes the deadline of the base client of an internal connection.
+	if (interrupt_state.load(std::memory_order_relaxed) == ClientInterruptState::INTERRUPTS_SUPPRESSED) {
+		return false;
+	}
 	if (query_deadline.IsValid()) {
 		auto now = NumericCast<idx_t>(duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count());
 		if (now >= query_deadline.GetIndex()) {
