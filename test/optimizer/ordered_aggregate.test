@@ -80,6 +80,12 @@ query I nosort order_by_sum
 EXPLAIN SELECT SUM(i ORDER BY i) FROM integers
 ----
 
+# list with a plain key becomes list_sort
+query II
+EXPLAIN SELECT list(s ORDER BY s) FROM (VALUES ('a'), ('B')) t(s);
+----
+physical_plan	<REGEX>:.*list_sort.*
+
 # list with a key of the same collation as its argument becomes list_sort
 statement ok
 SET default_collation = 'nocase';
