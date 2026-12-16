@@ -41,8 +41,6 @@ public:
 	bool capture_old_rows;
 	//! Input-chunk index of each captured OLD physical column, in physical table order (only when capture_old_rows)
 	vector<idx_t> old_row_columns;
-	//! Set to true, if we are updating an index column.
-	bool index_update;
 
 public:
 	InsertionOrderPreservingMap<string> ParamsToString() const override;
