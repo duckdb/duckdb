@@ -58,6 +58,16 @@ DUCKDB_V2_ERROR duckdb_v2_shell_create_on_connection(duckdb_v2_connection_handle
 	return CreateShell(*connection.context->db, &connection, input_fd, output_fd, out_shell, err);
 }
 
+DUCKDB_V2_ERROR duckdb_v2_shell_create_on_v1_connection(duckdb_connection conn, int input_fd, int output_fd,
+                                                        duckdb_v2_shell_handle *out_shell,
+                                                        duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(conn);
+	DUCKDB_CHECK_ARG(out_shell);
+	*out_shell = nullptr;
+	auto &connection = *reinterpret_cast<duckdb::Connection *>(conn);
+	return CreateShell(*connection.context->db, &connection, input_fd, output_fd, out_shell, err);
+}
+
 DUCKDB_V2_ERROR duckdb_v2_shell_run(duckdb_v2_shell_handle shell, int *out_exit_code,
                                     duckdb_v2_error_info_handle *err) {
 	DUCKDB_CHECK_ARG(shell);

@@ -26,6 +26,7 @@
 // nothing with the others. Not on Windows yet.
 #pragma once
 
+#include "duckdb.h"
 #include "duckdb_v2.h"
 
 #ifdef __cplusplus
@@ -74,6 +75,22 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_shell_create(duckdb_v2_instance_handle in
 DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_shell_create_on_connection(duckdb_v2_connection_handle conn, int input_fd,
                                                                   int output_fd, duckdb_v2_shell_handle *out_shell,
                                                                   duckdb_v2_error_info_handle *err);
+
+/*!
+ * Like `duckdb_v2_shell_create_on_connection()`, for a host whose connection is a V1 C API `duckdb_connection` (from
+ * `duckdb_connect()`). The connection and its database must outlive the shell.
+ *
+ * @param conn The V1 connection.
+ * @param input_fd The terminal's input.
+ * @param output_fd The terminal's output.
+ * @param out_shell Receives the shell handle.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_shell_create_on_v1_connection(duckdb_connection conn, int input_fd,
+                                                                     int output_fd, duckdb_v2_shell_handle *out_shell,
+                                                                     duckdb_v2_error_info_handle *err);
 
 /*!
  * Runs the shell until the user quits (.quit, Ctrl-D). Blocks the calling thread. `out_exit_code` is 0, or the code the
