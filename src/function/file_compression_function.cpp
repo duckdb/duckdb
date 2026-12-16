@@ -5,10 +5,14 @@
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/common/exception.hpp"
+#include "duckdb/common/limits.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/main/client_context.hpp"
+#include "duckdb/main/database.hpp"
+#include "duckdb/transaction/transaction_context.hpp"
 #include "duckdb/parser/parsed_data/create_function_info.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
@@ -91,7 +95,10 @@ string GetCodecName(const ScalarFunction &function) {
 //! Calls the callback with every function of the compression schema
 template <class F>
 void ScanCodecFunctions(ClientContext &context, F &&callback) {
-	auto transaction = CatalogTransaction::GetSystemCatalogTransaction(context);
+	// files are also opened outside of a query (e.g. through the C++ API), then the committed functions are used
+	auto transaction = context.transaction.HasActiveTransaction()
+	                       ? CatalogTransaction::GetSystemCatalogTransaction(context)
+	                       : CatalogTransaction::GetSystemTransaction(DatabaseInstance::GetDatabase(context));
 	auto &schema =
 	    Catalog::GetSystemCatalog(context).GetSchema(transaction, Identifier(FileCompressionFunction::SCHEMA));
 	schema.Scan(transaction, CatalogType::SCALAR_FUNCTION_ENTRY, [&](CatalogEntry &entry) {
@@ -123,11 +130,16 @@ shared_ptr<const ScalarFunction> FindCodecFunction(ClientContext &context, const
 	return result;
 }
 
-//! The codec whose streaming decompress function lists a file extension the path ends with
-string DetectCodec(ClientContext &context, const string &path) {
+} // namespace
+
+string FileCompressionFunction::DetectCodec(ClientContext &context, const string &path) {
 	auto lower_path = StringUtil::Lower(path);
 	if (!StringUtil::StartsWith(lower_path, "\\\\?\\")) {
 		lower_path = lower_path.substr(0, lower_path.find('?'));
+	}
+	// a temporary file is detected by the name it gets once it is complete
+	if (StringUtil::EndsWith(lower_path, ".tmp")) {
+		lower_path = lower_path.substr(0, lower_path.size() - 4);
 	}
 	const auto stream_arguments = FileCompressionFunction::StreamArguments();
 	string result;
@@ -149,12 +161,15 @@ string DetectCodec(ClientContext &context, const string &path) {
 	return result;
 }
 
+namespace {
+
 //! The C++ implementation of a codec, shared by its functions
 struct FileCompressionFunctionInfo : public ScalarFunctionInfo {
 	create_file_decoder_t create_decoder = nullptr;
 	create_file_frame_scanner_t create_frame_scanner = nullptr;
 	file_decompress_sized_t decompress_sized = nullptr;
 	file_compress_t compress = nullptr;
+	file_compress_t compress_frame = nullptr;
 	int32_t default_level = 0;
 };
 
@@ -454,6 +469,7 @@ vector<ScalarFunctionSet> FileCompressionCodecFunctions::CreateFunctions() const
 	info->create_frame_scanner = create_frame_scanner;
 	info->decompress_sized = decompress_sized;
 	info->compress = compress;
+	info->compress_frame = compress_frame;
 	info->default_level = default_level;
 
 	vector<Value> extension_values;
@@ -535,6 +551,8 @@ vector<ScalarFunctionSet> FileCompressionCodecFunctions::CreateFunctions() const
 			function.SetExtraFunctionInfo(info);
 			function.GetProperties().SetProperty(FileCompressionFunction::CODEC_PROPERTY, codec_name);
 			function.GetProperties().SetProperty(FileCompressionFunction::COMPRESS_PROPERTY, Value::BOOLEAN(true));
+			function.GetProperties().SetProperty(FileCompressionFunction::FRAME_SIZE_PROPERTY,
+			                                     Value::UBIGINT(NumericCast<uint64_t>(frame_size)));
 			compress_set.AddFunction(std::move(function));
 		}
 		result.push_back(std::move(compress_set));
@@ -544,6 +562,20 @@ vector<ScalarFunctionSet> FileCompressionCodecFunctions::CreateFunctions() const
 
 bool FileCompressionFunction::Exists(ClientContext &context, const string &codec) {
 	return GetStreamDecompress(context, codec) != nullptr;
+}
+
+FileCompressionType FileCompressionFunction::ParseCompression(optional_ptr<ClientContext> context,
+                                                              const string &compression) {
+	if (FileCompressionType::IsBuiltIn(compression)) {
+		return FileCompressionType(compression);
+	}
+	auto lower_compression = StringUtil::Lower(compression);
+	if (!context || !Exists(*context, lower_compression)) {
+		throw NotImplementedException("Attempting to open a compressed file, but the compression type is not "
+		                              "supported (compression type \"%s\")",
+		                              lower_compression);
+	}
+	return FileCompressionType(lower_compression);
 }
 
 string FileCompressionFunction::FindCodec(ClientContext &context, const FileCompressionType &compression,
@@ -579,6 +611,19 @@ shared_ptr<const ScalarFunction> FileCompressionFunction::GetCompress(ClientCont
 		arguments.push_back(LogicalType::INTEGER);
 	}
 	return FindCodecFunction(context, codec, arguments, true);
+}
+
+idx_t FileCompressionFunction::GetFrameSize(const ScalarFunction &compress) {
+	auto frame_size = compress.GetProperties().GetProperty(FRAME_SIZE_PROPERTY);
+	if (!frame_size || frame_size->IsNull()) {
+		return DEFAULT_FRAME_SIZE;
+	}
+	auto result = frame_size->DefaultCastAs(LogicalType::UBIGINT).GetValue<uint64_t>();
+	if (result == 0 || result > NumericLimits<uint32_t>::Maximum()) {
+		throw InvalidInputException("Compression function \"%s\" has an invalid frame size %llu", compress.GetName(),
+		                            result);
+	}
+	return result;
 }
 
 namespace {
@@ -712,7 +757,7 @@ void BlockDecompressionExecutor::Decompress(const_data_ptr_t in, idx_t in_size, 
 }
 
 BlockCompressionExecutor::BlockCompressionExecutor(ClientContext &context, const ScalarFunction &function,
-                                                   optional<int32_t> level_p) {
+                                                   optional<int32_t> level_p, bool file_frames) {
 	vector<LogicalType> arguments {LogicalType::BLOB};
 	if (level_p) {
 		arguments.push_back(LogicalType::INTEGER);
@@ -722,7 +767,7 @@ BlockCompressionExecutor::BlockCompressionExecutor(ClientContext &context, const
 	expression = BindCodecFunction(context, function, arguments, LogicalType::BLOB);
 	auto info = GetCodecInfo(function, CompressAll);
 	if (info && info->compress) {
-		compress = info->compress;
+		compress = file_frames && info->compress_frame ? info->compress_frame : info->compress;
 		if (!has_level) {
 			level = info->default_level;
 		}

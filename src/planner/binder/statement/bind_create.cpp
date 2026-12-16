@@ -492,6 +492,9 @@ SchemaCatalogEntry &Binder::BindCreateFunctionInfo(CreateInfo &info) {
 	vector_of_logical_type_set_t type_overloads;
 	auto &base = info.Cast<CreateMacroInfo>();
 	CheckMacroStorageVersion(catalog, base);
+	if (attached.HasStorageManager()) {
+		attached.GetStorageManager().CheckLimitByIsSupported(base);
+	}
 	LegacyCase::Normalize(catalog, base);
 	for (auto &function : base.macros) {
 		if (!store_types) {
@@ -537,8 +540,7 @@ SchemaCatalogEntry &Binder::BindCreateFunctionInfo(CreateInfo &info) {
 			}
 
 			ConstantBinder binder(*this, context, StringUtil::Format("Default value for parameter %s", param_name));
-			auto default_expr = param_expr->Copy();
-			auto bound_default = binder.Bind(default_expr);
+			auto bound_default = binder.Bind(*param_expr);
 			if (!bound_default->IsFoldable()) {
 				auto msg = StringUtil::Format("Default value '%s' for parameter %s is not a constant expression.",
 				                              param_expr->ToString(), param_name);
@@ -662,7 +664,7 @@ SchemaCatalogEntry &Binder::BindCreateFunctionInfo(CreateInfo &info) {
 			auto expression = function->Cast<ScalarMacroFunction>().expression->Copy();
 			ExpressionBinder::QualifyColumnNames(*this, expression);
 			try {
-				auto bind_result = binder.Bind(expression, 0, false);
+				auto bind_result = binder.Bind(*expression, 0, false);
 				if (bind_result.HasError()) {
 					error = std::move(bind_result.error);
 					error.Throw();
@@ -701,8 +703,7 @@ SchemaCatalogEntry &Binder::BindCreateFunctionInfo(CreateInfo &info) {
 
 LogicalType Binder::BindLogicalType(const ParsedExpression &type_expr) {
 	ConstantBinder binder(*this, context, "Type binding");
-	auto copy = type_expr.Copy();
-	auto expr = binder.Bind(copy);
+	auto expr = binder.Bind(type_expr);
 
 	if (!expr->IsFoldable()) {
 		throw BinderException(type_expr, "Type expression is not constant");
@@ -792,6 +793,7 @@ SchemaCatalogEntry &Binder::BindCreateTriggerInfo(CreateTriggerInfo &create_trig
 		}
 		if (!create_trigger_info.temporary && !attached.IsTemporary() && create_trigger_info.trigger_action) {
 			storage_manager.CheckQueryEmptyMemberNamesAreSupported(*create_trigger_info.trigger_action);
+			storage_manager.CheckLimitByIsSupported(create_trigger_info);
 			stored_in = storage_manager;
 		}
 	}
@@ -1004,6 +1006,7 @@ BoundStatement Binder::Bind(CreateStatement &stmt) {
 			if (!attached.IsTemporary() && attached.HasStorageManager()) {
 				attached.GetStorageManager().CheckQueryDecimalsAreSupported(*base.query->node);
 				attached.GetStorageManager().CheckViewEmptyMemberNamesAreSupported(base, deferred);
+				attached.GetStorageManager().CheckLimitByIsSupported(base);
 			}
 		}
 		BindCreateViewInfo(schema.ParentCatalog(), base);
@@ -1157,7 +1160,7 @@ BoundStatement Binder::Bind(CreateStatement &stmt) {
 		vector<string> scope_strings;
 
 		if (info.provider) {
-			auto bound_provider = default_binder.Bind(info.provider);
+			auto bound_provider = default_binder.Bind(*info.provider);
 			if (bound_provider->HasParameter()) {
 				throw InvalidInputException("Create Secret expressions can not have parameters!");
 			}
@@ -1165,14 +1168,14 @@ BoundStatement Binder::Bind(CreateStatement &stmt) {
 			    StringUtil::Lower(ExpressionExecutor::EvaluateScalar(context, *bound_provider, true).ToString());
 		}
 		if (info.type) {
-			auto bound_type = default_binder.Bind(info.type);
+			auto bound_type = default_binder.Bind(*info.type);
 			if (bound_type->HasParameter()) {
 				throw InvalidInputException("Create Secret expressions can not have parameters!");
 			}
 			type_string = StringUtil::Lower(ExpressionExecutor::EvaluateScalar(context, *bound_type, true).ToString());
 		}
 		if (info.scope) {
-			auto bound_scope = default_binder.Bind(info.scope);
+			auto bound_scope = default_binder.Bind(*info.scope);
 			if (bound_scope->HasParameter()) {
 				throw InvalidInputException("Create Secret expressions can not have parameters!");
 			}
@@ -1203,7 +1206,7 @@ BoundStatement Binder::Bind(CreateStatement &stmt) {
 		// Execute all options expressions
 		case_insensitive_map_t<Value> bound_options;
 		for (auto &option : info.options) {
-			auto bound_value = default_binder.Bind(option.second);
+			auto bound_value = default_binder.Bind(*option.second);
 			if (bound_value->HasParameter()) {
 				throw InvalidInputException("Create Secret expressions can not have parameters!");
 			}

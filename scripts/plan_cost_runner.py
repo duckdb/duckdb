@@ -26,8 +26,12 @@ ENABLE_PROFILING = "PRAGMA enable_profiling=json"
 BANNER_SIZE = 52
 RETRIES = 2
 PROFILE_RUNS = 10
-# Overlapping cost samples whose medians differ by more than this are still compared.
+# Overlapping cost samples whose medians differ by more than this are compared, unless SHIFT_LIMIT applies.
 MEDIAN_TOLERANCE = 0.05
+# Samples with matching ranges count as one distribution while neither binary dominates the other this often.
+SHIFT_LIMIT = 2 / 3
+# Each median must lie in a mode holding at least this share of the other binary's samples.
+MODE_SHARE = 0.3
 
 
 def run_command(command, **kwargs):
@@ -259,9 +263,36 @@ def within_run_variation(old_costs, new_costs):
         if max(old_values) < min(new_values) or max(new_values) < min(old_values):
             return False
         old_median, new_median = statistics.median_low(old_values), statistics.median_low(new_values)
-        if abs(old_median - new_median) > MEDIAN_TOLERANCE * max(old_median, new_median):
+        if abs(old_median - new_median) <= MEDIAN_TOLERANCE * max(old_median, new_median):
+            continue
+        # Multimodal costs can put the two medians in different modes of the same distribution.
+        if not same_range(old_values, new_values):
+            return False
+        if not (median_supported(old_median, new_values) and median_supported(new_median, old_values)):
+            return False
+        if not (1 - SHIFT_LIMIT <= sample_superiority(old_values, new_values) <= SHIFT_LIMIT):
             return False
     return True
+
+
+def same_range(old_values, new_values):
+    # A shift of every sample moves the range ends, while mode flips within one distribution do not.
+    for old, new in ((min(old_values), min(new_values)), (max(old_values), max(new_values))):
+        if abs(old - new) > MEDIAN_TOLERANCE * max(old, new):
+            return False
+    return True
+
+
+def median_supported(median, values):
+    # A moved middle mode leaves the other binary with few samples near this median.
+    close = sum(abs(value - median) <= MEDIAN_TOLERANCE * max(value, median) for value in values)
+    return close >= MODE_SHARE * len(values)
+
+
+def sample_superiority(old_values, new_values):
+    # Probability that a new sample exceeds an old one, counting ties as half.
+    greater = sum((new > old) + 0.5 * (new == old) for new in new_values for old in old_values)
+    return greater / (len(old_values) * len(new_values))
 
 
 def query_plan_costs(old, new, dbname, query, query_name="query", extensions=()):
@@ -285,8 +316,11 @@ def query_plan_costs(old, new, dbname, query, query_name="query", extensions=())
         print(
             f"  {component}: old range=[{min(old_values)}, {max(old_values)}], "
             f"median={statistics.median_low(old_values)}; "
-            f"new range=[{min(new_values)}, {max(new_values)}], median={statistics.median_low(new_values)}"
+            f"new range=[{min(new_values)}, {max(new_values)}], median={statistics.median_low(new_values)}; "
+            f"superiority={sample_superiority(old_values, new_values):.2f}"
         )
+        print(f"    old samples={sorted(old_values)}")
+        print(f"    new samples={sorted(new_values)}")
     return median_cost(old_costs), median_cost(new_costs)
 
 
