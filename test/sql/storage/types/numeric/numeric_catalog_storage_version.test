@@ -47,47 +47,47 @@ NUMERIC columns are not supported in storage versions prior to v2.1.0
 statement error
 CREATE VIEW old.v AS SELECT 1.2345::NUMERIC AS n;
 ----
-NUMERIC columns are not supported in storage versions prior to v2.1.0
+NUMERIC casts are not supported in storage versions prior to v2.1.0
 
 statement error
 CREATE VIEW old.v AS SELECT (SELECT '1.2345'::NUMERIC) AS n;
 ----
-NUMERIC columns are not supported in storage versions prior to v2.1.0
+NUMERIC casts are not supported in storage versions prior to v2.1.0
 
 statement error
 CREATE VIEW old.v AS WITH c AS (SELECT 1::NUMERIC AS n) SELECT n FROM c;
 ----
-NUMERIC columns are not supported in storage versions prior to v2.1.0
+NUMERIC casts are not supported in storage versions prior to v2.1.0
 
 statement error
 CREATE VIEW old.v AS SELECT 1 AS n UNION ALL SELECT ('1.2345'::NUMERIC)::INTEGER;
 ----
-NUMERIC columns are not supported in storage versions prior to v2.1.0
+NUMERIC casts are not supported in storage versions prior to v2.1.0
 
 statement error
 CREATE MACRO old.m() AS '1.2345'::NUMERIC;
 ----
-NUMERIC columns are not supported in storage versions prior to v2.1.0
+NUMERIC casts are not supported in storage versions prior to v2.1.0
 
 statement error
 CREATE MACRO old.m(x) AS (x::NUMERIC * 2)::INTEGER;
 ----
-NUMERIC columns are not supported in storage versions prior to v2.1.0
+NUMERIC casts are not supported in storage versions prior to v2.1.0
 
 statement error
 CREATE MACRO old.m(x) AS TABLE SELECT x::NUMERIC AS n;
 ----
-NUMERIC columns are not supported in storage versions prior to v2.1.0
+NUMERIC casts are not supported in storage versions prior to v2.1.0
 
 statement error
 CREATE TABLE old.t(i INTEGER DEFAULT (10::NUMERIC)::INTEGER);
 ----
-NUMERIC columns are not supported in storage versions prior to v2.1.0
+NUMERIC casts are not supported in storage versions prior to v2.1.0
 
 statement error
 CREATE TABLE old.t(i INTEGER, j INTEGER AS ((i::NUMERIC)::INTEGER));
 ----
-NUMERIC columns are not supported in storage versions prior to v2.1.0
+NUMERIC casts are not supported in storage versions prior to v2.1.0
 
 statement error
 CREATE TABLE old.t(i INTEGER, j NUMERIC AS (i));
@@ -97,7 +97,7 @@ NUMERIC columns are not supported in storage versions prior to v2.1.0
 statement error
 CREATE TABLE old.t(i INTEGER CHECK ((i::NUMERIC)::INTEGER > 0));
 ----
-NUMERIC columns are not supported in storage versions prior to v2.1.0
+NUMERIC casts are not supported in storage versions prior to v2.1.0
 
 # a macro default is stored folded, so a NUMERIC intermediate in it is not stored
 statement ok

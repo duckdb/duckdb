@@ -8,7 +8,8 @@
   ],
   "skip_compiled": "true",
   "skip_error_messages": [
-    "NUMERIC columns are not supported in storage versions prior to v2.1.0"
+    "NUMERIC columns are not supported in storage versions prior to v2.1.0",
+    "NUMERIC casts are not supported in storage versions prior to v2.1.0"
   ],
   "skip_tests": [
     {
