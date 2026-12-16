@@ -589,8 +589,11 @@ private:
 			}
 		}
 		auto selected = bindings.find(argument);
-		if (selected != bindings.end() && selected->second->has_value()) {
-			return **selected->second;
+		if (selected != bindings.end()) {
+			const auto &binding = *selected->second;
+			if (binding.has_value()) {
+				return *binding;
+			}
 		}
 		if (for_export) {
 			throw BinderException(argument.GetExpression(),
