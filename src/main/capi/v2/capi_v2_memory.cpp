@@ -58,8 +58,10 @@ DUCKDB_V2_ERROR duckdb_v2_context_reserve_memory(duckdb_v2_context_handle contex
 	DUCKDB_CHECK_ARG(context);
 	return WithErrorHandler(err, [&]() {
 		auto &buffer_manager = duckdb::BufferManager::GetBufferManager(Convert(context)->factory.GetDatabase());
-		buffer_manager.ReserveMemory(size);
-		*reservation = Convert(new CV2MemoryReservation(buffer_manager, size));
+		// the handle owns the memory from the moment it is reserved
+		auto result = duckdb::make_uniq<CV2MemoryReservation>(buffer_manager, 0);
+		result->Resize(size);
+		*reservation = Convert(result.release());
 	});
 }
 
