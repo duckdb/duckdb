@@ -64,8 +64,6 @@ public:
 	void InitializeLocalIndexes(TableIndexList &delete_indexes, TableIndexList &append_indexes) const;
 	//! Removes the transaction-local indexes of the indexes that are no longer in this list.
 	void RemoveDroppedLocalIndexes(TableIndexList &local_indexes) const;
-	//! Appends a chunk to all index entries.
-	void Append(DataChunk &chunk, Vector &row_ids);
 	//! Appends a table chunk with generated row IDs, using delete and checkpoint indexes where required.
 	ErrorData Append(optional_ptr<TableIndexList> delete_indexes, DataChunk &chunk, row_t row_start,
 	                 IndexAppendMode append_mode, optional_idx active_checkpoint);
