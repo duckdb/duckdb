@@ -4,6 +4,9 @@
 
 require parquet
 
+# the settings and the cache in memory do not survive a restart of the database
+require skip_reload
+
 query I
 SELECT current_setting('external_file_cache_directory');
 ----
