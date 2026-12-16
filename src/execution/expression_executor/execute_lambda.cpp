@@ -26,14 +26,18 @@ void ExpressionExecutor::Execute(const BoundLambdaExpression &expr, ExpressionSt
 		ConstantVector::SetNull(result, false);
 		return;
 	}
-	state->intermediate_chunk.Reset();
-	auto &entries = StructVector::GetEntries(result);
+	auto &capture_chunk = state->intermediate_chunk;
+	capture_chunk.Reset();
 	bool all_constant = true;
 	for (idx_t i = 0; i < captures.size(); i++) {
-		auto &capture = state->intermediate_chunk.data[i];
-		Execute(*captures[i], state->child_states[i].get(), sel, count, capture);
-		all_constant = all_constant && capture.GetVectorType() == VectorType::CONSTANT_VECTOR;
-		entries[i].Reference(capture);
+		Execute(*captures[i], state->child_states[i].get(), sel, count, capture_chunk.data[i]);
+		all_constant = all_constant && capture_chunk.data[i].GetVectorType() == VectorType::CONSTANT_VECTOR;
+	}
+	// a capture that references another vector inherits its size, which can differ from the count
+	capture_chunk.SetChildCardinality(count);
+	auto &entries = StructVector::GetEntries(result);
+	for (idx_t i = 0; i < captures.size(); i++) {
+		entries[i].Reference(capture_chunk.data[i]);
 	}
 	// set only the type and size of the tuple itself, its entries reference the vectors of the captures
 	result.BufferMutable().SetVectorTypeOnly(all_constant ? VectorType::CONSTANT_VECTOR : VectorType::FLAT_VECTOR);
