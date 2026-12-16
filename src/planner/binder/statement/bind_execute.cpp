@@ -45,7 +45,7 @@ PreparedExecution Binder::ResolveExecute(ExecuteStatement &stmt) {
 		bool is_literal = pair.second->GetExpressionType() == ExpressionType::VALUE_CONSTANT;
 
 		ConstantBinder cbinder(*constant_binder, context, "EXECUTE statement");
-		auto bound_expr = cbinder.Bind(pair.second);
+		auto bound_expr = cbinder.Bind(*pair.second);
 		BoundParameterData parameter_data;
 		if (is_literal) {
 			auto &constant = bound_expr->Cast<BoundConstantExpression>();
@@ -98,6 +98,8 @@ BoundStatement Binder::BindExecute(PreparedExecution &execution) {
 	auto &properties = GetStatementProperties();
 	properties = prepared->properties;
 	properties.parameter_count = execution.parameter_count;
+	// a later PREPARE or DEALLOCATE can replace the prepared statement this resolved
+	SetAlwaysRequireRebind();
 
 	prepared->Bind(context, execution.bind_values);
 

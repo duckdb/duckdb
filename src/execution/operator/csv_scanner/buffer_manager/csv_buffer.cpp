@@ -24,6 +24,17 @@ CSVBuffer::CSVBuffer(ClientContext &context, idx_t requested_size_p, idx_t actua
       global_csv_start(global_csv_start_p), random_access(true), buffer_idx(buffer_idx_p) {
 }
 
+CSVBuffer::CSVBuffer(ClientContext &context, idx_t buffer_size, idx_t buffer_idx_p)
+    : context(context), actual_buffer_size(0), requested_size(buffer_size),
+      global_csv_start(buffer_idx_p * buffer_size), buffer_idx(buffer_idx_p) {
+	AllocateBuffer(buffer_size);
+}
+
+void CSVBuffer::SetDecodedSize(idx_t size, bool is_last) {
+	actual_buffer_size = size;
+	last_buffer = is_last;
+}
+
 void CSVBuffer::Load(CSVFileHandle &file_handle) {
 	AllocateBuffer(requested_size);
 	auto buffer = char_ptr_cast(handle.GetDataMutable());

@@ -47,28 +47,34 @@ static unique_ptr<Expression> FoldConstantCast(const BoundFunctionExpression &ca
 	return make_uniq<BoundConstantExpression>(result_value.WithType(target_type));
 }
 
-unique_ptr<Expression> ConstantFoldingRule::Apply(LogicalOperator &op, vector<reference<Expression>> &bindings,
-                                                  bool &changes_made, bool is_root) {
-	auto &root = bindings[0].get();
-	// the root is a scalar expression that we have to fold
-	D_ASSERT(root.IsFoldable() && root.GetExpressionType() != ExpressionType::VALUE_CONSTANT);
+unique_ptr<Expression> ConstantFoldingRule::TryFold(ClientContext &context, Expression &expr) {
+	ConstantFoldingExpressionMatcher matcher;
+	vector<reference<Expression>> bindings;
+	if (!matcher.Match(expr, bindings)) {
+		return nullptr;
+	}
 
-	if (BoundCastExpression::IsCast(root)) {
-		auto &cast_expr = root.Cast<BoundFunctionExpression>();
+	if (BoundCastExpression::IsCast(expr)) {
+		auto &cast_expr = expr.Cast<BoundFunctionExpression>();
 		auto &child = BoundCastExpression::Child(cast_expr);
 		if (child.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT &&
-		    !BoundCastExpression::GetBoundCast(cast_expr).HasInitLocalState()) {
+		    !BoundCastExpression::GetBoundCast(cast_expr).RequiresLocalState()) {
 			return FoldConstantCast(cast_expr, child.Cast<BoundConstantExpression>().GetValue());
 		}
 	}
 	// use an ExpressionExecutor to execute the expression
 	Value result_value;
-	if (!ExpressionExecutor::TryEvaluateScalar(GetContext(), root, result_value)) {
+	if (!ExpressionExecutor::TryEvaluateScalar(context, expr, result_value)) {
 		return nullptr;
 	}
-	D_ASSERT(result_value.type().InternalType() == root.GetReturnType().InternalType());
+	D_ASSERT(result_value.type().InternalType() == expr.GetReturnType().InternalType());
 	// now get the value from the result vector and insert it back into the plan as a constant expression
 	return make_uniq<BoundConstantExpression>(result_value);
+}
+
+unique_ptr<Expression> ConstantFoldingRule::Apply(LogicalOperator &op, vector<reference<Expression>> &bindings,
+                                                  bool &changes_made, bool is_root) {
+	return TryFold(GetContext(), bindings[0].get());
 }
 
 } // namespace duckdb

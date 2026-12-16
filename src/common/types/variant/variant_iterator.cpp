@@ -14,17 +14,6 @@ namespace duckdb {
 static constexpr idx_t TYPED_VALUE_INDEX = 0;
 static constexpr idx_t UNTYPED_VALUE_INDEX = 1;
 
-//! Child indices into the unshredded layout (see UnshreddedVariantLayout)
-static constexpr idx_t KEYS_INDEX = 0;
-static constexpr idx_t CHILDREN_INDEX = 1;
-static constexpr idx_t VALUES_INDEX = 2;
-static constexpr idx_t DATA_INDEX = 3;
-//! Child indices within the children / values structs
-static constexpr idx_t KEY_ID_INDEX = 0;
-static constexpr idx_t VALUE_ID_INDEX = 1;
-static constexpr idx_t TYPE_ID_INDEX = 0;
-static constexpr idx_t BYTE_OFFSET_INDEX = 1;
-
 namespace {
 
 //! Decode the (length-prefixed) string payload of a value at the given byte offset in the blob
@@ -46,6 +35,7 @@ VariantDecimalData DecodeDecimalData(const string_t &blob, uint32_t byte_offset)
 	auto ptr = data + byte_offset;
 	auto width = VarintDecode<uint32_t>(ptr);
 	auto scale = VarintDecode<uint32_t>(ptr);
+	VariantUtils::VerifyDecimalType(width, scale);
 	VariantUtils::Available(blob_size, NumericCast<idx_t>(ptr - data), 0);
 	return VariantDecimalData(width, scale, ptr);
 }
@@ -76,80 +66,11 @@ bool ShreddedIsValid(const ShreddedVariantIterator &node, idx_t index) {
 //! except for BOOLEAN (which is BOOL_TRUE or BOOL_FALSE per value) and the layers that are never read
 //! as a scalar value (LIST/ARRAY/STRUCT), which are handled structurally by the iterator.
 VariantLogicalType ResolveShreddedTypeId(const LogicalType &type, bool &resolved) {
-	resolved = true;
-	switch (type.id()) {
-	case LogicalTypeId::TINYINT:
-		return VariantLogicalType::INT8;
-	case LogicalTypeId::SMALLINT:
-		return VariantLogicalType::INT16;
-	case LogicalTypeId::INTEGER:
-		return VariantLogicalType::INT32;
-	case LogicalTypeId::BIGINT:
-		return VariantLogicalType::INT64;
-	case LogicalTypeId::HUGEINT:
-		return VariantLogicalType::INT128;
-	case LogicalTypeId::UTINYINT:
-		return VariantLogicalType::UINT8;
-	case LogicalTypeId::USMALLINT:
-		return VariantLogicalType::UINT16;
-	case LogicalTypeId::UINTEGER:
-		return VariantLogicalType::UINT32;
-	case LogicalTypeId::UBIGINT:
-		return VariantLogicalType::UINT64;
-	case LogicalTypeId::UHUGEINT:
-		return VariantLogicalType::UINT128;
-	case LogicalTypeId::FLOAT:
-		return VariantLogicalType::FLOAT;
-	case LogicalTypeId::DOUBLE:
-		return VariantLogicalType::DOUBLE;
-	case LogicalTypeId::DECIMAL:
-		return VariantLogicalType::DECIMAL;
-	case LogicalTypeId::VARCHAR:
-		return VariantLogicalType::VARCHAR;
-	case LogicalTypeId::BLOB:
-		return VariantLogicalType::BLOB;
-	case LogicalTypeId::UUID:
-		return VariantLogicalType::UUID;
-	case LogicalTypeId::DATE:
-		return VariantLogicalType::DATE;
-	case LogicalTypeId::TIME:
-		return VariantLogicalType::TIME_MICROS;
-	case LogicalTypeId::TIME_NS:
-		return VariantLogicalType::TIME_NANOS;
-	case LogicalTypeId::TIME_TZ:
-		return VariantLogicalType::TIME_MICROS_TZ;
-	case LogicalTypeId::TIMESTAMP_SEC:
-		return VariantLogicalType::TIMESTAMP_SEC;
-	case LogicalTypeId::TIMESTAMP_MS:
-		return VariantLogicalType::TIMESTAMP_MILIS;
-	case LogicalTypeId::TIMESTAMP:
-		return VariantLogicalType::TIMESTAMP_MICROS;
-	case LogicalTypeId::TIMESTAMP_NS:
-		return VariantLogicalType::TIMESTAMP_NANOS;
-	case LogicalTypeId::TIMESTAMP_TZ:
-		return VariantLogicalType::TIMESTAMP_MICROS_TZ;
-	case LogicalTypeId::TIMESTAMP_TZ_NS:
-		return VariantLogicalType::TIMESTAMP_NANOS_TZ;
-	case LogicalTypeId::INTERVAL:
-		return VariantLogicalType::INTERVAL;
-	case LogicalTypeId::BIGNUM:
-		return VariantLogicalType::BIGNUM;
-	case LogicalTypeId::BIT:
-		return VariantLogicalType::BITSTRING;
-	case LogicalTypeId::GEOMETRY:
-		return VariantLogicalType::GEOMETRY;
-	case LogicalTypeId::GEOGRAPHY:
-		return VariantLogicalType::GEOGRAPHY;
-	case LogicalTypeId::STRUCT:
-		return VariantLogicalType::OBJECT;
-	case LogicalTypeId::LIST:
-		return VariantLogicalType::ARRAY;
-	case LogicalTypeId::BOOLEAN:
-		// BOOLEAN resolves to BOOL_TRUE / BOOL_FALSE per value
-	default:
-		resolved = false;
-		return VariantLogicalType::VARIANT_NULL;
-	}
+	//! BOOLEAN resolves to BOOL_TRUE / BOOL_FALSE per value
+	auto variant_type = VariantLogicalType::VARIANT_NULL;
+	resolved = type.id() != LogicalTypeId::BOOLEAN && type.id() != LogicalTypeId::SQLNULL &&
+	           TryVariantTypeFromLogicalTypeId(type.id(), variant_type);
+	return resolved ? variant_type : VariantLogicalType::VARIANT_NULL;
 }
 
 } // namespace
@@ -198,10 +119,18 @@ void ShreddedVariantIterator::Build(const Vector &vec) {
 		break;
 	case PhysicalType::STRUCT: {
 		auto &entries = StructVector::GetEntries(vec);
+		auto &fields = StructType::GetChildTypes(logical_type);
 		children.resize(entries.size());
+		field_names.resize(entries.size());
+		sorted_fields.resize(entries.size());
 		for (idx_t i = 0; i < entries.size(); i++) {
 			children[i].Build(entries[i]);
+			auto &name = fields[i].first;
+			field_names[i] = string_t(name.c_str(), NumericCast<uint32_t>(name.size()));
+			sorted_fields[i] = i;
 		}
+		std::sort(sorted_fields.begin(), sorted_fields.end(),
+		          [&](idx_t a, idx_t b) { return field_names[a] < field_names[b]; });
 		break;
 	}
 	default:
@@ -234,26 +163,6 @@ uint32_t UnshreddedVariantIterator::GetByteOffset(idx_t row, idx_t value_index) 
 
 const string_t &UnshreddedVariantIterator::GetBlob(idx_t row) const {
 	return data[row].GetChildValue<DATA_INDEX>().GetValueUnsafe();
-}
-
-string_t UnshreddedVariantIterator::GetKey(idx_t row, idx_t key_index) const {
-	return data[row].GetChildValue<KEYS_INDEX>().GetChildValue(key_index).GetValueUnsafe();
-}
-
-uint32_t UnshreddedVariantIterator::GetKeysIndex(idx_t row, idx_t child_index) const {
-	return data[row]
-	    .GetChildValue<CHILDREN_INDEX>()
-	    .GetChildValue(child_index)
-	    .GetChildValue<KEY_ID_INDEX>()
-	    .GetValueUnsafe();
-}
-
-uint32_t UnshreddedVariantIterator::GetValuesIndex(idx_t row, idx_t child_index) const {
-	return data[row]
-	    .GetChildValue<CHILDREN_INDEX>()
-	    .GetChildValue(child_index)
-	    .GetChildValue<VALUE_ID_INDEX>()
-	    .GetValueUnsafe();
 }
 
 //===--------------------------------------------------------------------===//
@@ -300,15 +209,6 @@ VariantNode VariantNode::MakeMissing(const VariantIterator &state) {
 	VariantNode result;
 	result.state = &state;
 	result.kind = Kind::MISSING;
-	return result;
-}
-
-VariantNode VariantNode::MakeUnshredded(const VariantIterator &state, idx_t row, uint32_t value_index) {
-	VariantNode result;
-	result.state = &state;
-	result.kind = Kind::UNSHREDDED;
-	result.row = row;
-	result.value_index = value_index;
 	return result;
 }
 
@@ -395,7 +295,24 @@ static VariantLogicalType ShreddedTypeId(const ShreddedVariantIterator &content,
 	return content.type_id;
 }
 
-VariantLogicalType VariantNode::GetTypeId() const {
+LogicalTypeId VariantNode::GetTypeId() const {
+	return VariantTypeToLogicalTypeId(GetVariantType());
+}
+
+LogicalType VariantNode::GetType() const {
+	auto type_id = GetTypeId();
+	if (type_id == LogicalTypeId::DECIMAL) {
+		auto properties = GetDecimalProperties();
+		return LogicalType::DECIMAL(properties.width, properties.scale);
+	}
+	return VariantDefaultType(type_id);
+}
+
+bool VariantNode::GetBool() const {
+	return GetVariantType() == VariantLogicalType::BOOL_TRUE;
+}
+
+VariantLogicalType VariantNode::GetVariantType() const {
 	switch (kind) {
 	case Kind::NULL_VALUE:
 		return VariantLogicalType::VARIANT_NULL;
@@ -495,6 +412,16 @@ VariantNode VariantArrayIterator::operator[](idx_t i) const {
 	return VariantNode::MakeUnshredded(state_ref, row, state_ref.unshredded.GetValuesIndex(row, base + i));
 }
 
+LogicalTypeId VariantArrayIterator::GetTypeId(idx_t i) const {
+	auto &state_ref = state.get();
+	if (shredded) {
+		const auto element = (*this)[i];
+		return element.IsNull() || element.IsMissing() ? LogicalTypeId::SQLNULL : element.GetTypeId();
+	}
+	auto &unshredded = state_ref.unshredded;
+	return VariantTypeToLogicalTypeId(unshredded.GetTypeId(row, unshredded.GetValuesIndex(row, base + i)));
+}
+
 //===--------------------------------------------------------------------===//
 // VariantObjectIterator
 //===--------------------------------------------------------------------===//
@@ -523,41 +450,45 @@ VariantObjectIterator::VariantObjectIterator(const VariantNode &object, VariantI
 		return;
 	}
 
-	//! Materialize all (non-missing) entries and sort them by key up-front
+	//! Materialize all (non-missing) entries sorted by key up-front
+	const auto key_less = [](const VariantObjectEntry &a, const VariantObjectEntry &b) {
+		return a.key < b.key;
+	};
 	ordered_entries.reserve(raw_count);
-	for (idx_t raw_pos = 0; raw_pos < raw_count; raw_pos++) {
-		auto entry = RawEntry(raw_pos);
-		if (entry.value.IsMissing()) {
-			continue;
+	idx_t untyped_from = 0;
+	if (shredded) {
+		//! The typed fields are sorted once per vector, so only the leftover fields are sorted per object
+		for (const auto field : content->sorted_fields) {
+			auto entry = RawEntry(field);
+			if (!entry.value.IsMissing()) {
+				ordered_entries.push_back(entry);
+			}
 		}
-		ordered_entries.push_back(entry);
+		untyped_from = ordered_entries.size();
 	}
-	std::sort(ordered_entries.begin(), ordered_entries.end(),
-	          [](const VariantObjectEntry &a, const VariantObjectEntry &b) { return a.key < b.key; });
+	for (idx_t raw_pos = shredded ? typed_field_count : 0; raw_pos < raw_count; raw_pos++) {
+		ordered_entries.push_back(RawEntry(raw_pos));
+	}
+	const auto untyped = ordered_entries.begin() + NumericCast<int64_t>(untyped_from);
+	if (untyped == ordered_entries.end()) {
+		return;
+	}
+	std::sort(untyped, ordered_entries.end(), key_less);
+	if (untyped != ordered_entries.begin()) {
+		std::inplace_merge(ordered_entries.begin(), untyped, ordered_entries.end(), key_less);
+	}
 }
 
 VariantObjectEntry VariantObjectIterator::RawEntry(idx_t raw_pos) const {
+	//! Branches once: composing RawKey and RawValue costs more instructions
+	if (IsTypedField(raw_pos)) {
+		return VariantObjectEntry {content->field_names[raw_pos], TypedFieldValue(raw_pos)};
+	}
 	auto &state_ref = state.get();
 	auto &unshredded = state_ref.unshredded;
-	if (!shredded) {
-		auto child_idx = base + raw_pos;
-		auto key_idx = unshredded.GetKeysIndex(row, child_idx);
-		auto value_idx = unshredded.GetValuesIndex(row, child_idx);
-		return VariantObjectEntry {unshredded.GetKey(row, key_idx),
-		                           VariantNode::MakeUnshredded(state_ref, row, value_idx)};
-	}
-	if (raw_pos < typed_field_count) {
-		//! A shredded (typed) field - struct fields preserve the (logical) index of the parent
-		auto &name = StructType::GetChildTypes(content->logical_type)[raw_pos].first;
-		return VariantObjectEntry {
-		    string_t(name.c_str(), NumericCast<uint32_t>(name.size())),
-		    VariantNode::ResolveShredded(state_ref, content->children[raw_pos], shredded_index, row)};
-	}
-	//! A leftover field from the overlay (unshredded) object
-	auto child_idx = overlay_base + (raw_pos - typed_field_count);
-	auto key_idx = unshredded.GetKeysIndex(row, child_idx);
-	auto value_idx = unshredded.GetValuesIndex(row, child_idx);
-	return VariantObjectEntry {unshredded.GetKey(row, key_idx), VariantNode::MakeUnshredded(state_ref, row, value_idx)};
+	const auto child_idx = UntypedChildIndex(raw_pos);
+	return VariantObjectEntry {unshredded.GetKey(row, unshredded.GetKeysIndex(row, child_idx)),
+	                           VariantNode::MakeUnshredded(state_ref, row, unshredded.GetValuesIndex(row, child_idx))};
 }
 
 void VariantObjectIterator::Iterator::Load() {

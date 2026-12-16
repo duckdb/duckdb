@@ -46,7 +46,7 @@ static void ExtractParameter(const ParsedExpression &expr, vector<Identifier> &c
 	column_aliases.push_back(column_ref.ToString());
 }
 
-static void ExtractParameters(LambdaExpression &expr, vector<Identifier> &column_names,
+static void ExtractParameters(const LambdaExpression &expr, vector<Identifier> &column_names,
                               vector<string> &column_aliases) {
 	// extract the lambda parameters, which are a single column
 	// reference, or a list of column references (ROW function)
@@ -56,13 +56,15 @@ static void ExtractParameters(LambdaExpression &expr, vector<Identifier> &column
 		throw BinderException(error_message);
 	}
 
+	column_names.reserve(column_names.size() + column_refs.size());
+	column_aliases.reserve(column_aliases.size() + column_refs.size());
 	for (const auto &column_ref : column_refs) {
 		ExtractParameter(column_ref.get(), column_names, column_aliases);
 	}
 	D_ASSERT(!column_names.empty());
 }
 
-BindResult ExpressionBinder::BindExpression(LambdaExpression &expr, idx_t depth,
+BindResult ExpressionBinder::BindExpression(const LambdaExpression &expr, idx_t depth,
                                             const vector<LogicalType> &function_child_types,
                                             optional_ptr<bind_lambda_function_t> bind_lambda_function,
                                             optional_ptr<BindLambdaContext> bind_lambda_context) {
@@ -72,29 +74,15 @@ BindResult ExpressionBinder::BindExpression(LambdaExpression &expr, idx_t depth,
 
 	if (!bind_lambda_function) {
 		// This is not a lambda expression, but the JSON arrow operator.
-		// Remember the original expression in case of a binding error.
-		if (!expr.CopiedExprMutable()) {
-			expr.CopiedExprMutable() = expr.Right().Copy();
-		}
-		OperatorExpression arrow_expr(ExpressionType::ARROW, std::move(expr.LeftMutable()),
-		                              std::move(expr.RightMutable()));
-		auto bind_result = BindExpression(arrow_expr, depth);
-
-		// The arrow_expr now might contain bound nodes.
-		// Restore the original expression.
-		if (bind_result.HasError()) {
-			D_ASSERT(arrow_expr.GetChildren().size() == 2);
-			expr.LeftMutable() = std::move(arrow_expr.GetChildrenMutable()[0]);
-			expr.RightMutable() = std::move(arrow_expr.GetChildrenMutable()[1]);
-		}
-		return bind_result;
+		vector<const_reference<ParsedExpression>> children {expr.Left(), expr.Right()};
+		return BindOperator(expr, ExpressionType::ARROW, children, depth);
 	}
 
 	// extract and verify lambda parameters to create dummy columns
-	vector<LogicalType> column_types;
 	vector<Identifier> column_names;
 	vector<string> column_aliases;
 	ExtractParameters(expr, column_names, column_aliases);
+	auto column_types = vector<LogicalType>::WithCapacity(column_names.size());
 	for (idx_t i = 0; i < column_names.size(); i++) {
 		column_types.push_back((*bind_lambda_function)(context, function_child_types, i, bind_lambda_context));
 	}
@@ -110,13 +98,9 @@ BindResult ExpressionBinder::BindExpression(LambdaExpression &expr, idx_t depth,
 	if (!lambda_bindings) {
 		lambda_bindings = &local_bindings;
 	}
-	DummyBinding new_lambda_binding(column_types, column_names, table_alias);
-	lambda_bindings->push_back(new_lambda_binding);
+	lambda_bindings->emplace_back(std::move(column_types), column_names, std::move(table_alias));
 
-	if (expr.CopiedExprMutable()) {
-		expr.RightMutable() = std::move(expr.CopiedExprMutable());
-	}
-	auto result = BindExpression(expr.RightMutable(), depth, false);
+	auto result = BindExpression(expr.Right(), depth, false);
 	lambda_bindings->pop_back();
 
 	// successfully bound a subtree of nested lambdas, set this to nullptr in case other parts of the
@@ -172,7 +156,7 @@ void ExpressionBinder::TransformCapturedLambdaColumn(unique_ptr<Expression> &ori
 		auto logical_type = (*bind_lambda_function)(context, function_child_types,
 		                                            bound_lambda_ref.Binding().column_index, bind_lambda_context);
 		auto index = bound_lambda_expr.ParameterCount() - bound_lambda_ref.Binding().column_index - 1;
-		replacement = make_uniq<BoundReferenceExpression>(alias, logical_type, index);
+		replacement = make_uniq<BoundReferenceExpression>(std::move(alias), std::move(logical_type), index);
 		return;
 	}
 

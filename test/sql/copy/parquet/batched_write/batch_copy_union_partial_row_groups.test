@@ -1,0 +1,111 @@
+# name: test/sql/copy/parquet/batched_write/batch_copy_union_partial_row_groups.test
+# description: Order-preserving COPY packs partial batches across UNION branches and input files
+# group: [batched_write]
+
+require parquet
+
+statement ok
+SET threads=4;
+
+loop i 0 3
+
+statement ok
+COPY (SELECT {i} * 256000 + j AS k FROM range(256000) t(j)) TO '{TEST_DIR}/union_partial_{i}.parquet' (FORMAT parquet, ROW_GROUP_SIZE 102400);
+
+endloop
+
+# Partial row groups are filled using rows from the next branch.
+statement ok
+COPY (
+	FROM '{TEST_DIR}/union_partial_0.parquet' UNION ALL
+	FROM '{TEST_DIR}/union_partial_1.parquet' UNION ALL
+	FROM '{TEST_DIR}/union_partial_2.parquet'
+) TO '{TEST_DIR}/union_partial' (FORMAT parquet, PRESERVE_ORDER, FILE_SIZE_BYTES '1GB', ROW_GROUP_SIZE 102400);
+
+query I
+SELECT list(row_group_num_rows ORDER BY row_group_id) FROM parquet_metadata('{TEST_DIR}/union_partial/*.parquet');
+----
+[102400, 102400, 102400, 102400, 102400, 102400, 102400, 51200]
+
+query II
+SELECT count(*), bool_and(k = file_row_number) FROM read_parquet('{TEST_DIR}/union_partial/*.parquet', file_row_number = true);
+----
+768000	true
+
+# without FILE_SIZE_BYTES the rows keep their order too
+statement ok
+COPY (
+	FROM '{TEST_DIR}/union_partial_0.parquet' UNION ALL
+	FROM '{TEST_DIR}/union_partial_1.parquet' UNION ALL
+	FROM '{TEST_DIR}/union_partial_2.parquet'
+) TO '{TEST_DIR}/union_partial_single.parquet' (FORMAT parquet, PRESERVE_ORDER, ROW_GROUP_SIZE 102400);
+
+query I
+SELECT list(row_group_num_rows ORDER BY row_group_id) FROM parquet_metadata('{TEST_DIR}/union_partial_single.parquet');
+----
+[102400, 102400, 102400, 102400, 102400, 102400, 102400, 51200]
+
+query II
+SELECT count(*), bool_and(k = file_row_number) FROM read_parquet('{TEST_DIR}/union_partial_single.parquet', file_row_number = true);
+----
+768000	true
+
+# The same batch sizes in a single scan use the same packing policy.
+statement ok
+COPY (
+	FROM read_parquet(['{TEST_DIR}/union_partial_0.parquet', '{TEST_DIR}/union_partial_1.parquet', '{TEST_DIR}/union_partial_2.parquet'])
+) TO '{TEST_DIR}/scan_partial.parquet' (FORMAT parquet, PRESERVE_ORDER, ROW_GROUP_SIZE 102400);
+
+query I
+SELECT list(row_group_num_rows ORDER BY row_group_id) FROM parquet_metadata('{TEST_DIR}/scan_partial.parquet');
+----
+[102400, 102400, 102400, 102400, 102400, 102400, 102400, 51200]
+
+query II
+SELECT count(*), bool_and(k = file_row_number) FROM read_parquet('{TEST_DIR}/scan_partial.parquet', file_row_number = true);
+----
+768000	true
+
+# A tiny remainder must also wait for the following branch.
+statement ok
+COPY (FROM range(4097) t(k)) TO '{TEST_DIR}/tiny_tail.parquet' (FORMAT parquet, ROW_GROUP_SIZE 4096);
+
+statement ok
+COPY (FROM range(4097, 8193) t(k)) TO '{TEST_DIR}/after_tiny_tail.parquet' (FORMAT parquet, ROW_GROUP_SIZE 4096);
+
+statement ok
+COPY (
+	FROM '{TEST_DIR}/tiny_tail.parquet' UNION ALL
+	FROM '{TEST_DIR}/after_tiny_tail.parquet'
+) TO '{TEST_DIR}/filled_tiny_tail.parquet' (FORMAT parquet, PRESERVE_ORDER, ROW_GROUP_SIZE 4096);
+
+query I
+SELECT list(row_group_num_rows ORDER BY row_group_id) FROM parquet_metadata('{TEST_DIR}/filled_tiny_tail.parquet');
+----
+[4096, 4097]
+
+query II
+SELECT count(*), bool_and(k = file_row_number) FROM read_parquet('{TEST_DIR}/filled_tiny_tail.parquet', file_row_number = true);
+----
+8193	true
+
+# branches smaller than a row group are still merged
+loop i 0 4
+
+statement ok
+COPY (SELECT {i} AS k) TO '{TEST_DIR}/union_small_{i}.parquet' (FORMAT parquet);
+
+endloop
+
+statement ok
+COPY (
+	FROM '{TEST_DIR}/union_small_0.parquet' UNION ALL
+	FROM '{TEST_DIR}/union_small_1.parquet' UNION ALL
+	FROM '{TEST_DIR}/union_small_2.parquet' UNION ALL
+	FROM '{TEST_DIR}/union_small_3.parquet'
+) TO '{TEST_DIR}/union_small' (FORMAT parquet, PRESERVE_ORDER, FILE_SIZE_BYTES '1GB');
+
+query II
+SELECT count(*), list(row_group_num_rows) FROM parquet_metadata('{TEST_DIR}/union_small/*.parquet');
+----
+1	[4]

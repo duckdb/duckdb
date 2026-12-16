@@ -50,5 +50,7 @@ struct WindowRangeBoundary {
 	static unique_ptr<WindowRangeBoundary> Capture(const Expression &expression, const Expression &order,
 	                                               const Expression &offset);
 	optional_ptr<const Expression> Match(const Expression &expression, const Expression &order) const;
+	//! The type the call was bound with for its offset, before the call fitted the operand to its arithmetic
+	const LogicalType &LogicalOffsetType() const;
 };
 } // namespace duckdb

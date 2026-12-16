@@ -2,10 +2,9 @@
 
 #include "collation_data.hpp"
 #include "collation_normalizer.hpp"
-#include "duckdb/common/algorithm.hpp"
-#include "duckdb/common/string_util.hpp"
+#include "icu_common.hpp"
 
-namespace duckdb {
+namespace duckdb_icu {
 namespace collation {
 
 //===--------------------------------------------------------------------===//
@@ -915,7 +914,7 @@ Collator Collator::FromLanguageTag(const string &tag) {
 	// the "u" extension holds attributes, then keywords: a two character key followed by the subtags of its value
 	idx_t pos = locale_end;
 	while (pos < subtags.size()) {
-		auto singleton = subtags[pos++];
+		const auto &singleton = subtags[pos++];
 		if (singleton == "x") {
 			// the rest of the tag is for private use
 			break;
@@ -931,7 +930,7 @@ Collator Collator::FromLanguageTag(const string &tag) {
 			// when a key is repeated, its first value counts
 			vector<string> keys;
 			while (pos < end) {
-				auto key = subtags[pos++];
+				const auto &key = subtags[pos++];
 				string value;
 				while (pos < end && subtags[pos].size() != 2) {
 					value += (value.empty() ? "" : "-") + subtags[pos++];
@@ -991,6 +990,7 @@ bool Collator::HasCollation(const string &collation) {
 
 vector<string> Collator::GetCollations() {
 	vector<string> result;
+	result.reserve(collation_count);
 	for (uint32_t i = 0; i < collation_count; i++) {
 		result.emplace_back(collation_infos[i].name);
 	}
@@ -1359,4 +1359,4 @@ void Collator::GetSortKey(const char *data, idx_t size, CollationBuffer &buffer)
 }
 
 } // namespace collation
-} // namespace duckdb
+} // namespace duckdb_icu

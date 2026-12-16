@@ -1,10 +1,13 @@
 #include "catch.hpp"
 #include "test_helpers.hpp"
 
+#include "duckdb/catalog/catalog.hpp"
+#include "duckdb/common/atomic.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
 #include "duckdb/execution/executor.hpp"
 #include "duckdb/execution/operator/helper/physical_result_collector.hpp"
+#include "duckdb/function/scalar_function.hpp"
 #include "duckdb/main/buffered_data/buffered_data.hpp"
 #include "duckdb/main/client_config.hpp"
 #include "duckdb/main/client_context.hpp"
@@ -12,6 +15,7 @@
 #include "duckdb/main/appender.hpp"
 #include "duckdb/main/prepared_statement_data.hpp"
 #include "duckdb/main/query_result_stream.hpp"
+#include "duckdb/parser/parsed_data/create_scalar_function_info.hpp"
 #include "result_wait_helpers.hpp"
 #include "test_result_format.hpp"
 
@@ -346,13 +350,7 @@ TEST_CASE("An execution error surfaces on every retained-side call", "[api][quer
 	REQUIRE(StringUtil::Contains(handle->GetError(), "boom"));
 	REQUIRE_THROWS_WITH(handle->Collection(), Catch::Contains("unsuccessful query result"));
 	// GetValue throws the query's own error, not an internal one
-	bool threw_query_error = false;
-	try {
-		handle->Collection().GetValue(0, 0);
-	} catch (const std::exception &ex) {
-		threw_query_error = StringUtil::Contains(ErrorData(ex).Message(), "boom");
-	}
-	REQUIRE(threw_query_error);
+	REQUIRE_THROWS_WITH(handle->Collection().GetValue(0, 0), Catch::Contains("boom"));
 	REQUIRE(handle->RowCount() == 0);
 
 	auto next = con.Query("SELECT 42");
@@ -651,6 +649,82 @@ TEST_CASE("A handle destroyed without collecting releases the query", "[api][que
 	REQUIRE(CHECK_COLUMN(next, 0, {42}));
 }
 
+TEST_CASE("Closing an unfinished result stops the tasks that are running", "[api][query_result]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=2"));
+
+	// 10000 chunks of at least 1ms each, all below the aggregate, so no row reaches the result
+	const idx_t total_rows = 10000 * STANDARD_VECTOR_SIZE;
+	auto rows_seen = make_shared_ptr<atomic<idx_t>>(0);
+	ScalarFunction slow("slow_identity", {LogicalType::BIGINT}, LogicalType::BIGINT,
+	                    [rows_seen](DataChunk &args, ExpressionState &, Vector &result) {
+		                    *rows_seen += args.size();
+		                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		                    result.Reference(args.data[0]);
+	                    });
+	CreateScalarFunctionInfo info(std::move(slow));
+	con.context->RunFunctionInTransaction(
+	    [&]() { Catalog::GetSystemCatalog(*con.context).CreateFunction(*con.context, info); });
+
+	REQUIRE_NO_FAIL(con.Query("BEGIN TRANSACTION"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t AS SELECT 42 AS i"));
+	auto handle = Submit(con, "SELECT sum(slow_identity(i)) FROM range(" + to_string(total_rows) + ") t(i)");
+	Deadline deadline;
+	while (*rows_seen == 0) {
+		REQUIRE(!deadline.Passed());
+		std::this_thread::sleep_for(std::chrono::microseconds(100));
+	}
+	SECTION("closed") {
+		handle->Close();
+	}
+	SECTION("destroyed") {
+		handle.reset();
+	}
+	REQUIRE(*rows_seen < total_rows);
+	REQUIRE(!con.context->IsInterrupted());
+
+	// The query only read, so the transaction survives it
+	REQUIRE_NO_FAIL(con.Query("COMMIT"));
+	auto next = con.Query("SELECT i FROM t");
+	REQUIRE(CHECK_COLUMN(next, 0, {42}));
+}
+
+TEST_CASE("Closing a result that is provisioning an external resource tears the resource down", "[api][query_result]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	Connection observer(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=2"));
+	// The callbacks run on an internal connection, so they report their calls through sequences
+	REQUIRE_NO_FAIL(con.Query("CREATE SEQUENCE status_calls"));
+	REQUIRE_NO_FAIL(con.Query("CREATE SEQUENCE destroy_calls"));
+	REQUIRE_NO_FAIL(con.Query("CREATE MACRO create_res(p) AS TABLE SELECT MAP {'id': 'r'} AS handle"));
+	REQUIRE_NO_FAIL(con.Query("CREATE MACRO pending_res(h) AS TABLE SELECT "
+	                          "CASE WHEN nextval('status_calls') > 0 THEN 'pending' END AS state, "
+	                          "MAP {'x': 'y'} AS result"));
+	REQUIRE_NO_FAIL(con.Query("CREATE MACRO destroy_res(h) AS TABLE SELECT nextval('destroy_calls') AS n"));
+	REQUIRE_NO_FAIL(con.Query("CALL register_external_resource_type('pending@local', kind := 'compute', "
+	                          "create_function := 'create_res', status_function := 'pending_res', "
+	                          "destroy_function := 'destroy_res')"));
+
+	auto handle = Submit(con, "SELECT * FROM create_external_resource('pending@local')");
+	Deadline deadline;
+	while (true) {
+		auto calls = observer.Query("SELECT last_value FROM duckdb_sequences() WHERE sequence_name = 'status_calls'");
+		REQUIRE_NO_FAIL(*calls);
+		if (!calls->Collection().GetRows().GetValue(0, 0).IsNull()) {
+			break;
+		}
+		REQUIRE(!deadline.Passed());
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	handle->Close();
+
+	// The teardown took the first value
+	auto next = observer.Query("SELECT nextval('destroy_calls')");
+	REQUIRE(CHECK_COLUMN(next, 0, {2}));
+}
+
 TEST_CASE("An unfinished insert that is closed or destroyed leaves no rows", "[api][query_result]") {
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -700,6 +774,33 @@ TEST_CASE("An insert whose worker failed unobserved leaves no rows when closed",
 	REQUIRE(CHECK_COLUMN(count, 0, {0}));
 }
 #endif
+
+TEST_CASE("A worker error does not leave the connection interrupted", "[api][query_result]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=2"));
+	REQUIRE_NO_FAIL(con.Query("CREATE VIEW v AS SELECT 42 AS i"));
+	REQUIRE_NO_FAIL(con.Query("BEGIN TRANSACTION"));
+
+	auto handle = Submit(con, "SELECT sum(CASE WHEN i = 5000 THEN error('boom') ELSE i END) FROM range(10000) t(i)");
+	auto &executor = Executor::Get(*con.context);
+	Deadline deadline;
+	while (!executor.HasError()) {
+		REQUIRE(!deadline.Passed());
+		std::this_thread::sleep_for(std::chrono::microseconds(100));
+	}
+	SECTION("closed without observing the error") {
+		handle->Close();
+		// Extracting table names is not a statement, so it does not reset the interrupt
+		REQUIRE_NOTHROW(con.GetTableNames("SELECT i FROM v"));
+		REQUIRE_NO_FAIL(con.Query("COMMIT"));
+	}
+	SECTION("observed") {
+		REQUIRE(StepToEnd(*handle) == QueryResultState::EXECUTION_ERROR);
+		REQUIRE(StringUtil::Contains(handle->GetError(), "boom"));
+	}
+	REQUIRE(!con.context->IsInterrupted());
+}
 
 TEST_CASE("An unfinished insert closed inside a transaction invalidates it", "[api][query_result]") {
 	DuckDB db(nullptr);

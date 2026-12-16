@@ -6,6 +6,12 @@
   "skip_compiled": "true",
   "skip_tests": [
     {
+      "reason": "USE on every new connection qualifies the search path, so no unqualified shorthand path exists.",
+      "paths": [
+        "test/sql/tpch/dbgen_search_path_shorthand.test"
+      ]
+    },
+    {
       "reason": "Unknown, to be investigated",
       "paths": [
         "test/fuzzer/sqlsmith/current_schemas_null.test",

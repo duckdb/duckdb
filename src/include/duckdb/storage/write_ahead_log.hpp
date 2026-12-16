@@ -52,9 +52,8 @@ public:
 	virtual ~WriteAheadLog();
 
 public:
-	//! Replay and initialize the WAL, QueryContext is passed for metric collection purposes only!!
-	static unique_ptr<WriteAheadLog> Replay(QueryContext context, StorageManager &storage_manager,
-	                                        const string &wal_path);
+	//! Replay and initialize the WAL, Context &is passed for metric collection purposes only!!
+	static unique_ptr<WriteAheadLog> Replay(Context &context, StorageManager &storage_manager, const string &wal_path);
 
 	AttachedDatabase &GetDatabase();
 	StorageManager &GetStorageManager();
@@ -154,6 +153,14 @@ protected:
 	bool sync_in_flight = false;
 	//! Set when a sync has failed; every further sync of this WAL fails
 	bool sync_failed = false;
+
+private:
+	idx_t GetCurrentFileSize() const;
+
+private:
+	//! Tracked WAL file size baseline, updated on initialization and truncation
+	idx_t base_file_size = 0;
+	idx_t base_written = 0;
 };
 
 } // namespace duckdb

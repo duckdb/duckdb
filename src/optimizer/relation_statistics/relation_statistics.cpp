@@ -1,8 +1,10 @@
 #include "duckdb/optimizer/relation_statistics/relation_statistics.hpp"
 
+#include "duckdb/storage/statistics/base_statistics.hpp"
+
 namespace duckdb {
 
-DistinctCount::DistinctCount(idx_t distinct_count, DistinctCountSource source)
+DistinctCount::DistinctCount(CardinalityValue distinct_count, DistinctCountSource source)
     : distinct_count(distinct_count), source(source) {
 }
 
@@ -25,14 +27,14 @@ optional_idx SemiAntiJoinDomainEvidence::GetDomainBound() const {
 	return domain_bound;
 }
 
-optional_idx SemiAntiJoinDomainEvidence::GetSupportedDomainSize(idx_t current_domain) const {
-	optional_idx result;
+optional<CardinalityValue> SemiAntiJoinDomainEvidence::GetSupportedDomainSize(CardinalityValue current_domain) const {
+	optional<CardinalityValue> result;
 	if (is_unique) {
-		result = optional_idx(current_domain);
+		result = current_domain;
 	}
 	if (domain_bound.IsValid()) {
-		result = optional_idx(result.IsValid() ? MinValue(result.GetIndex(), domain_bound.GetIndex())
-		                                       : domain_bound.GetIndex());
+		auto bound = CardinalityValue(domain_bound.GetIndex());
+		result = result ? MinValue(*result, bound) : bound;
 	}
 	return result;
 }
@@ -48,11 +50,38 @@ RelationColumnStats::RelationColumnStats(ColumnBinding binding, DistinctCount to
       semi_anti_join_domain_evidence(semi_anti_join_domain_evidence), name(std::move(name)) {
 }
 
-optional_idx RelationColumnStats::GetSupportedSemiAntiDomainSize() const {
+optional<CardinalityValue> RelationColumnStats::GetSupportedSemiAntiDomainSize() const {
 	return semi_anti_join_domain_evidence.GetSupportedDomainSize(current_domain.distinct_count);
 }
 
+void RelationColumnStats::MarkNullExtended() {
+	base_stats = nullptr;
+	if (list_stats && !list_stats->CanHaveNull()) {
+		auto nullable_stats = list_stats->ToUnique();
+		nullable_stats->Set(StatsInfo::CAN_HAVE_NULL_VALUES);
+		list_stats = shared_ptr<BaseStatistics>(nullable_stats.release());
+	}
+}
+
 RelationStats::RelationStats() : cardinality(1), row_retention(1), stats_initialized(false) {
+}
+
+bool RelationStats::IsEmpty() const {
+	return max_cardinality.IsValid() && max_cardinality.GetIndex() == 0;
+}
+
+CardinalityValue RelationStats::GetCardinality() const {
+	return max_cardinality.IsValid() ? MinValue(cardinality, CardinalityValue(max_cardinality.GetIndex()))
+	                                 : cardinality;
+}
+
+CardinalityValue RelationStats::GetCardinalityForCost() const {
+	return IsEmpty() ? CardinalityValue(0) : MaxValue(CardinalityValue(1), GetCardinality());
+}
+
+idx_t RelationStats::GetCardinalityForPlan() const {
+	auto result = GetCardinalityForCost().GetIndex();
+	return max_cardinality.IsValid() ? MinValue(result, max_cardinality.GetIndex()) : result;
 }
 
 optional_idx RelationStats::FindColumn(ColumnBinding binding) const {
@@ -85,6 +114,7 @@ bool RelationStats::MatchesBindings(const vector<ColumnBinding> &bindings) const
 }
 
 void RelationStats::CapCurrentDomainsToCardinality() {
+	cardinality = GetCardinality();
 	for (auto &column : columns) {
 		column.current_domain.distinct_count = MinValue(column.current_domain.distinct_count, cardinality);
 	}
@@ -113,6 +143,7 @@ void RelationStats::Verify(const vector<ColumnBinding> &bindings) const {
 	if (!stats_initialized) {
 		return;
 	}
+	D_ASSERT(cardinality == GetCardinality());
 	D_ASSERT(row_retention >= 0 && row_retention <= 1);
 	for (auto &column : columns) {
 		(void)column;

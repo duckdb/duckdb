@@ -41,6 +41,9 @@ static bool BoundCastCanThrow(const BoundCastInfo &bound_cast, const LogicalType
 		// No cast exists between these types - it throws for every non-NULL value, unless this is a try_cast
 		return !try_cast;
 	}
+	if (bound_cast.IsFallible()) {
+		return true;
+	}
 	return BoundCastExpression::CastCanThrow(source_type, target_type, try_cast);
 }
 
@@ -73,18 +76,17 @@ void CastFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 
 	// Constant inputs are handled by the generic function executor (cardinality is reduced to 1). NULL handling is
 	// marked SPECIAL_HANDLING so that constant NULL inputs still reach the cast (required for e.g. UNION targets).
-	BoundCastExpression::ExecuteCast(cast_expr, args.data[0], result, args.size(), lstate);
+	auto cast_state = lstate ? &lstate->Cast<CastLocalState>() : nullptr;
+	BoundCastExpression::ExecuteCast(cast_expr, args.data[0], result, args.size(), cast_state);
 }
 
 static unique_ptr<FunctionLocalState> CastInitLocalState(ExpressionState &state, const BoundFunctionExpression &expr,
                                                          optional_ptr<const FunctionData> bind_data) {
 	auto &cast_data = bind_data->Cast<CastFunctionData>();
-	if (!cast_data.bound_cast.HasInitLocalState()) {
+	if (!cast_data.bound_cast.RequiresLocalState()) {
 		return nullptr;
 	}
-	auto context_ptr = state.root.executor->TryGetClientContext();
-	CastLocalStateParameters parameters(context_ptr, cast_data.bound_cast.GetCastData());
-	return cast_data.bound_cast.InitLocalState(parameters);
+	return CastLocalState::Initialize(cast_data.bound_cast, state.root.executor->TryGetClientContext());
 }
 
 static unique_ptr<FunctionData> BindCastFun(BindScalarFunctionInput &input) {
@@ -235,11 +237,11 @@ unique_ptr<BaseStatistics> BoundCastExpression::PropagateStatistics(BoundFunctio
 }
 
 void BoundCastExpression::ExecuteCast(const BoundFunctionExpression &cast_expr, Vector &source, Vector &result,
-                                      idx_t count, optional_ptr<FunctionLocalState> local_state) {
+                                      idx_t count, optional_ptr<CastLocalState> cast_state) {
 	auto &cast_data = cast_expr.BindInfo()->Cast<CastFunctionData>();
 	string error_message;
 	auto error_ref = cast_data.try_cast ? &error_message : nullptr;
-	CastParameters parameters(cast_data.bound_cast.GetCastData(), false, error_ref, local_state);
+	CastParameters parameters(cast_data.bound_cast, false, error_ref, cast_state);
 	parameters.query_location = cast_expr.GetQueryLocation();
 	parameters.cast_source = &Child(cast_expr);
 	parameters.cast_target = cast_expr;

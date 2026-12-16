@@ -1,0 +1,109 @@
+# name: test/optimizer/statistics/partial_grouping_alias_cardinality.test
+# description: Computed grouping keys do not hide known aliases of other keys
+# group: [statistics]
+
+statement ok
+CREATE TABLE partial_grouping_keys AS
+SELECT (i % 4)::INTEGER k, ((i // 4) % 4)::INTEGER m FROM range(256) t(i);
+
+statement ok
+ANALYZE partial_grouping_keys;
+
+query I
+WITH a AS MATERIALIZED (SELECT k x,k y,m+1 z FROM partial_grouping_keys)
+SELECT count(*) FROM (SELECT x,y,z FROM a GROUP BY x,y,z);
+----
+16
+
+# The redundant alias keeps the estimate of the two independent factors.
+query II
+EXPLAIN (FORMAT JSON)
+WITH a AS MATERIALIZED (SELECT k x,k y,m+1 z FROM partial_grouping_keys)
+SELECT x,y,z,count(*) FROM a GROUP BY x,y,z;
+----
+physical_plan	<REGEX>:(?s).*"Groups": \[[^]]*\][^}]*"Estimated Cardinality": "15".*
+
+# A computed key first in the list must not stop traversal for the aliases.
+query II
+EXPLAIN (FORMAT JSON)
+WITH a AS MATERIALIZED (SELECT k x,k y,m+1 z FROM partial_grouping_keys)
+SELECT z,y,x,count(*) FROM a GROUP BY z,y,x;
+----
+physical_plan	<REGEX>:(?s).*"Groups": \[[^]]*\][^}]*"Estimated Cardinality": "15".*
+
+# Preserve the identities across another materialized projection.
+query II
+EXPLAIN (FORMAT JSON)
+WITH a AS MATERIALIZED (SELECT k x,k y,m+1 z FROM partial_grouping_keys),
+b AS MATERIALIZED (SELECT z,y v,x u FROM a)
+SELECT u,z,v,count(*) FROM b GROUP BY u,z,v;
+----
+physical_plan	<REGEX>:(?s).*"Groups": \[[^]]*\][^}]*"Estimated Cardinality": "15".*
+
+# Keep aliases already proved even when their shared expression is computed.
+query I
+WITH a AS MATERIALIZED (SELECT k+1 n,m FROM partial_grouping_keys),
+b AS MATERIALIZED (SELECT n x,n y,m+1 z FROM a)
+SELECT count(*) FROM (SELECT x,y,z FROM b GROUP BY x,y,z);
+----
+16
+
+query II
+EXPLAIN (FORMAT JSON)
+WITH a AS MATERIALIZED (SELECT k+1 n,m FROM partial_grouping_keys),
+b AS MATERIALIZED (SELECT n x,n y,m+1 z FROM a)
+SELECT x,y,z,count(*) FROM b GROUP BY x,y,z;
+----
+physical_plan	<REGEX>:(?s).*"Groups": \[[^]]*\][^}]*"Estimated Cardinality": "15".*
+
+# Unresolved computed expressions remain separate factors.
+query II
+EXPLAIN (FORMAT JSON)
+WITH a AS MATERIALIZED (SELECT k+1 x,m+1 y FROM partial_grouping_keys)
+SELECT x,y,count(*) FROM a GROUP BY x,y;
+----
+physical_plan	<REGEX>:(?s).*"Groups": \[[^]]*\][^}]*"Estimated Cardinality": "15".*
+
+# Retain the tightest filtered domain when merging the direct aliases.
+query I
+WITH a AS MATERIALIZED (SELECT k x,k y,m+1 z FROM partial_grouping_keys)
+SELECT count(*) FROM (SELECT x,y,z FROM a WHERE y=1 GROUP BY x,y,z);
+----
+4
+
+query II
+EXPLAIN (FORMAT JSON)
+WITH a AS MATERIALIZED (SELECT k x,k y,m+1 z FROM partial_grouping_keys)
+SELECT x,y,z,count(*) FROM a WHERE y=1 GROUP BY x,y,z;
+----
+physical_plan	<REGEX>:(?s).*"Groups": \[[^]]*\][^}]*"Estimated Cardinality": "3".*
+
+# Same-domain columns are not aliases; arbitrary functional dependencies retain the fallback.
+query II
+EXPLAIN (FORMAT JSON)
+WITH a AS MATERIALIZED (SELECT k x,m y,k+1 z FROM partial_grouping_keys)
+SELECT x,y,z,count(*) FROM a GROUP BY x,y,z;
+----
+physical_plan	<REGEX>:(?s).*"Groups": \[[^]]*\][^}]*"Estimated Cardinality": "57".*
+
+# Separate references to one CTE remain separate row streams.
+query II
+EXPLAIN (FORMAT JSON)
+WITH a AS MATERIALIZED (SELECT k x,k y,m+1 z FROM partial_grouping_keys)
+SELECT l.x,r.y,count(*) FROM a l CROSS JOIN a r GROUP BY l.x,r.y;
+----
+physical_plan	<REGEX>:(?s).*"Groups": \[[^]]*\][^}]*"Estimated Cardinality": "15".*
+
+query I
+WITH a AS MATERIALIZED (
+    SELECT k x,k y,m+1 z FROM (VALUES (NULL::INTEGER,0),(NULL,1),(1,0),(1,1)) t(k,m)
+)
+SELECT count(*) FROM (SELECT x,y,z FROM a GROUP BY x,y,z);
+----
+4
+
+query I
+WITH a AS MATERIALIZED (SELECT k x,k y,m+1 z FROM partial_grouping_keys)
+SELECT count(*) FROM (SELECT x,y,z FROM a WHERE FALSE GROUP BY x,y,z);
+----
+0
