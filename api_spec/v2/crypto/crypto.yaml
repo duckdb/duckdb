@@ -313,7 +313,7 @@ callbacks:
 functions:
   crypto_hash_digest_size:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-17"]
+      - ["unstable", "v2.1.0", "2026-11-17"]
     description: |
       Retrieves the size in bytes of the digest, and of the HMAC, of a hash function.
     parameters:
@@ -334,7 +334,7 @@ functions:
 
   crypto_supports_hash:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-17"]
+      - ["unstable", "v2.1.0", "2026-11-17"]
     description: |
       Retrieves whether the instance's crypto provider supports hashing with the function.
     parameters:
@@ -358,7 +358,7 @@ functions:
 
   crypto_supports_hmac:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-17"]
+      - ["unstable", "v2.1.0", "2026-11-17"]
     description: |
       Retrieves whether the instance's crypto provider supports HMAC with the function.
     parameters:
@@ -382,7 +382,7 @@ functions:
 
   crypto_hash:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-17"]
+      - ["unstable", "v2.1.0", "2026-11-17"]
     description: |
       Hashes `data` with the instance's crypto provider.
 
@@ -425,7 +425,7 @@ functions:
 
   crypto_hmac:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-17"]
+      - ["unstable", "v2.1.0", "2026-11-17"]
     description: |
       Computes the HMAC of `data` under `key` with the instance's crypto provider.
 
@@ -477,7 +477,7 @@ functions:
 
   crypto_random_bytes:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-17"]
+      - ["unstable", "v2.1.0", "2026-11-17"]
     description: |
       Fills `data` with cryptographically secure random bytes from the instance's crypto provider, e.g. for IVs.
 
@@ -503,7 +503,7 @@ functions:
 
   crypto_cipher_create:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-17"]
+      - ["unstable", "v2.1.0", "2026-11-17"]
     description: |
       Creates a streaming cipher.
 
@@ -544,7 +544,7 @@ functions:
 
   crypto_cipher_init:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-17"]
+      - ["unstable", "v2.1.0", "2026-11-17"]
     description: |
       Starts the stream with an IV and, for GCM, additional authenticated data.
 
@@ -581,7 +581,7 @@ functions:
 
   crypto_cipher_update:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-17"]
+      - ["unstable", "v2.1.0", "2026-11-17"]
     description: |
       Processes the next chunk of the stream.
 
@@ -623,7 +623,7 @@ functions:
 
   crypto_cipher_finalize:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-17"]
+      - ["unstable", "v2.1.0", "2026-11-17"]
     description: |
       Completes the stream.
 
@@ -652,7 +652,7 @@ functions:
 
   crypto_cipher_destroy:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-17"]
+      - ["unstable", "v2.1.0", "2026-11-17"]
     description: |
       Destroys the cipher, wiping its key. Null-safe; the handle is set to null on return.
     parameters:
@@ -664,7 +664,7 @@ functions:
 
   crypto_provider_create:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-17"]
+      - ["unstable", "v2.1.0", "2026-11-17"]
     description: |
       Creates a new, empty crypto provider through a factory.
 
@@ -690,7 +690,7 @@ functions:
 
   crypto_provider_set_user_data:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-17"]
+      - ["unstable", "v2.1.0", "2026-11-17"]
     description: |
       Sets user data handed to every callback of the provider, destroyed with the registered provider (or with the
       handle if never registered).
@@ -711,7 +711,7 @@ functions:
 
   crypto_provider_set_cipher_create_callback:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-17"]
+      - ["unstable", "v2.1.0", "2026-11-17"]
     description: |
       Sets the callback that creates a cipher stream.
 
@@ -733,7 +733,7 @@ functions:
 
   crypto_provider_set_cipher_init_callback:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-17"]
+      - ["unstable", "v2.1.0", "2026-11-17"]
     description: |
       Sets the callback that starts a cipher stream.
 
@@ -755,7 +755,7 @@ functions:
 
   crypto_provider_set_cipher_update_callback:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-17"]
+      - ["unstable", "v2.1.0", "2026-11-17"]
     description: |
       Sets the callback that processes a chunk of a cipher stream.
     parameters:
@@ -774,7 +774,7 @@ functions:
 
   crypto_provider_set_cipher_finalize_callback:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-17"]
+      - ["unstable", "v2.1.0", "2026-11-17"]
     description: |
       Sets the callback that completes a cipher stream.
     parameters:
@@ -793,7 +793,7 @@ functions:
 
   crypto_provider_set_cipher_destroy_callback:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-17"]
+      - ["unstable", "v2.1.0", "2026-11-17"]
     description: |
       Sets the optional callback that releases a cipher stream.
     parameters:
@@ -812,7 +812,7 @@ functions:
 
   crypto_provider_set_hash_callback:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-17"]
+      - ["unstable", "v2.1.0", "2026-11-17"]
     description: |
       Sets the hash callback and the functions it supports. Optional: DuckDB's built-in implementation serves every
       function the callback does not declare.
@@ -841,7 +841,7 @@ functions:
 
   crypto_provider_set_hmac_callback:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-17"]
+      - ["unstable", "v2.1.0", "2026-11-17"]
     description: |
       Sets the HMAC callback and the functions it supports. Optional: DuckDB's built-in implementation serves every
       function the callback does not declare.
@@ -870,7 +870,7 @@ functions:
 
   crypto_provider_set_random_callback:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-17"]
+      - ["unstable", "v2.1.0", "2026-11-17"]
     description: |
       Sets the random bytes callback. Required before registration: DuckDB generates the IVs and salts of encrypted
       writes with it.
@@ -890,7 +890,7 @@ functions:
 
   instance_register_crypto_provider:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-17"]
+      - ["unstable", "v2.1.0", "2026-11-17"]
     description: |
       Registers the provider as the instance's crypto provider, used by encrypted databases, Parquet encryption and the
       primitives above.
@@ -917,7 +917,7 @@ functions:
 
   extension_register_crypto_provider:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-17"]
+      - ["unstable", "v2.1.0", "2026-11-17"]
     description: |
       Registers the provider on the loading extension's instance. Use this from the extension's load callback. Follows
       the rules of `[[instance_register_crypto_provider]]`.
@@ -939,7 +939,7 @@ functions:
 
   crypto_provider_destroy:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-17"]
+      - ["unstable", "v2.1.0", "2026-11-17"]
     description: |
       Destroys the provider handle. Null-safe; the handle is set to null on return. Does not affect a registered
       provider.

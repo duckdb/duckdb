@@ -49,6 +49,7 @@ class ClientContext;
 class ExpressionBinder;
 struct ExternalResourceOptions;
 class LimitModifier;
+class LimitByModifier;
 class OrderBinder;
 class TableCatalogEntry;
 class ViewCatalogEntry;
@@ -67,7 +68,9 @@ class FunctionSignature;
 class TableFunction;
 class BoundTableFunction;
 class TableStorageInfo;
+class StorageManager;
 class BoundConstraint;
+class ForeignKeyConstraint;
 class AtClause;
 class BoundAtClause;
 
@@ -236,6 +239,8 @@ struct GlobalBinderState {
 	optional_ptr<TableCatalogEntry> trigger_creation_table;
 	//! Name of the trigger being created (for error messages)
 	Identifier trigger_creation_name;
+	//! Whether a STRUCT or UNION member was extracted by an empty name, which engines before v2.1.0 reject
+	bool extracts_empty_member_name = false;
 };
 
 //! Bind the parsed query tree to the actual columns present in the catalog.
@@ -305,6 +310,13 @@ public:
 	                                                       const Identifier &table_name, const ColumnList &columns);
 	unique_ptr<BoundConstraint> BindConstraint(const Constraint &constraint, const Identifier &table,
 	                                           const ColumnList &columns);
+	//! Resolves the keys of a foreign key of a table with `columns` against the table it references, throwing as
+	//! CREATE TABLE does when that table lacks the referenced columns or a PRIMARY KEY or UNIQUE on them
+	static void BindForeignKeyReference(const ColumnList &columns, const ColumnList &pk_columns,
+	                                    const vector<unique_ptr<Constraint>> &pk_constraints, ForeignKeyConstraint &fk);
+	//! Throws unless the CREATE TABLE statements EXPORT DATABASE and COPY FROM DATABASE write for `entries` are
+	//! accepted, for the tables of catalogs whose constraints did not go through CREATE TABLE
+	static void VerifyExportedTables(ClientContext &context, const vector<reference<CatalogEntry>> &entries);
 	unique_ptr<BoundConstraint> BindUniqueConstraint(const Constraint &constraint, const Identifier &table,
 	                                                 const ColumnList &columns);
 	static void VerifyConstraintCheckModeStorageVersion(const Constraint &constraint, Catalog &catalog, bool temporary);
@@ -316,7 +328,7 @@ public:
 	static void BindView(ClientContext &context, const SelectStatement &stmt, const Identifier &catalog_name,
 	                     const vector<Identifier> &schema_path, optional_ptr<LogicalDependencyList> dependencies,
 	                     const vector<Identifier> &aliases, vector<LogicalType> &result_types,
-	                     vector<Identifier> &result_names);
+	                     vector<Identifier> &result_names, optional_ptr<const StorageManager> stored_in = nullptr);
 
 	void SearchSchema(CreateInfo &info);
 	//! Resolve the leading component of a (possibly qualified) name into a catalog: if it names an attached database it
@@ -343,9 +355,17 @@ public:
 	static void CheckMacroStorageVersion(Catalog &catalog, const CreateMacroInfo &info);
 	SchemaCatalogEntry &BindCreateTriggerInfo(CreateTriggerInfo &info);
 
-	unique_ptr<BoundPragmaInfo> BindPragma(PragmaInfo &info, QueryErrorContext error_context);
+	unique_ptr<BoundPragmaInfo> BindPragma(const PragmaInfo &info, QueryErrorContext error_context);
 
 	BoundStatement Bind(TableRef &ref);
+
+	//! Remote binding: a statement that refers to a remote catalog is
+	//! pushed down into it. Called by the planner for the statement the binder is about to bind
+	void EnableRemoteBinding(const SQLStatement &statement);
+	//! The remote catalog a table reference resolves to using the binder's own name resolution, or nullptr
+	optional_ptr<Catalog> ResolveRemoteTable(BaseTableRef &ref);
+	//! Whether a remote resolves an unqualified name in this schema: its top-level default schema
+	static bool IsRemoteDefaultSchema(SchemaCatalogEntry &schema);
 
 	//! Generates an unused index for a table
 	TableIndex GenerateTableIndex();
@@ -435,6 +455,11 @@ public:
 	void SetCanContainNulls(bool can_contain_nulls);
 	bool CanContainNulls() const;
 	void SetAlwaysRequireRebind();
+	//! Records that the query extracts a STRUCT or UNION member by an empty name
+	DUCKDB_API void SetExtractsEmptyMemberName();
+	//! Whether a member was extracted by an empty name since the last reset
+	bool ExtractsEmptyMemberName() const;
+	void ResetExtractsEmptyMemberName();
 	void SetInsideSubquery();
 	bool IsInsideSubquery() const;
 	//! Set while binding the key expressions of an index
@@ -496,6 +521,10 @@ private:
 	reference_set_t<CatalogEntry> bound_table_macros;
 	//! Used to retrieve CatalogEntry's
 	CatalogEntryRetriever entry_retriever;
+	//! Whether the next statement bound by this binder uses remote binding
+	bool remote_binding_enabled = false;
+	//! The statement that replaced a fully remote statement (kept alive while the plan is in use)
+	unique_ptr<SQLStatement> remote_statement;
 	//! Unnamed subquery index
 	idx_t unnamed_subquery_index = 1;
 	//! The number of innermost enclosing scopes that are lateral scopes of the FROM clause being bound
@@ -524,6 +553,9 @@ private:
 	BoundStatement BindWithReplacementScan(ClientContext &context, BaseTableRef &ref);
 
 	BoundStatement Bind(SelectStatement &stmt);
+	//! The statement that executes a fully remote statement remotely, or nullptr if the statement is bound as is.
+	//! Statements that are only partially remote are rewritten in place
+	unique_ptr<SQLStatement> TryRemoteStatement(SQLStatement &statement);
 	BoundStatement Bind(InsertStatement &stmt);
 	BoundStatement Bind(CopyStatement &stmt, CopyToType copy_to_type);
 	BoundStatement Bind(DeleteStatement &stmt);
@@ -554,7 +586,7 @@ private:
 	BoundStatement Bind(DisconnectStatement &stmt);
 	BoundStatement Bind(ExternalResourceStatement &stmt);
 	//! Bind + constant-fold a single EXTERNAL RESOURCE expression (a create param, or the REGISTER handle).
-	Value BindExternalResourceValue(unique_ptr<ParsedExpression> &expr);
+	Value BindExternalResourceValue(const ParsedExpression &expr);
 	//! Bind + constant-fold the create params of an EXTERNAL RESOURCE statement or clause.
 	void BindExternalResourceParams(case_insensitive_map_t<unique_ptr<ParsedExpression>> &parsed_params,
 	                                unordered_map<string, Value> &params);
@@ -627,6 +659,9 @@ private:
 	//! Plans a DISTINCT (ON) as an aggregate that groups on the targets and takes the first value of other columns
 	unique_ptr<LogicalOperator> PlanDistinct(BoundDistinctModifier &distinct, optional_ptr<BoundOrderModifier> order,
 	                                         unique_ptr<LogicalOperator> root);
+	//! Plans a LIMIT BY as a filter on a row number that is partitioned by the targets and ordered by the ORDER BY
+	unique_ptr<LogicalOperator> PlanLimitBy(BoundLimitByModifier &limit_by, const BoundOrderModifier &order,
+	                                        unique_ptr<LogicalOperator> root);
 	unique_ptr<LogicalOperator> CreatePlan(BoundSelectNode &statement);
 	unique_ptr<LogicalOperator> CreatePlan(BoundSetOperationNode &node);
 	unique_ptr<LogicalOperator> CreatePlan(BoundQueryNode &node);
@@ -685,7 +720,12 @@ private:
 	                   const vector<LogicalType> &sql_types, const SelectBindState &bind_state);
 
 	unique_ptr<BoundResultModifier> BindLimit(OrderBinder &order_binder, LimitModifier &limit_mod);
+	unique_ptr<BoundResultModifier> BindLimitBy(OrderBinder &order_binder, LimitByModifier &limit_by_mod);
 	unique_ptr<Expression> BindOrderExpression(OrderBinder &order_binder, unique_ptr<ParsedExpression> expr);
+	//! Binds the targets of a DISTINCT ON or a LIMIT BY, which are bound like the expressions of an ORDER BY
+	vector<unique_ptr<Expression>> BindOrderTargets(OrderBinder &order_binder,
+	                                                vector<unique_ptr<ParsedExpression>> &targets,
+	                                                const string &query_component);
 
 	unique_ptr<LogicalOperator> PlanFilter(unique_ptr<Expression> condition, unique_ptr<LogicalOperator> root);
 

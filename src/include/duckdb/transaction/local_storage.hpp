@@ -100,8 +100,8 @@ public:
 
 public:
 	//! Locks to use the primary collection (throw if the table was altered in the meantime)
-	unique_ptr<StorageLockKey> LockShared();
-	unique_ptr<StorageLockKey> LockAppend();
+	StorageLockKey LockShared();
+	StorageLockKey LockAppend();
 	//! Initialize a scan; the context of the scanning query is used for pushed down casts and zonemap checks
 	void InitializeScan(Context &context, CollectionScanState &state,
 	                    optional_ptr<TableFilterSet> table_filters = nullptr);
@@ -276,8 +276,10 @@ public:
 private:
 	//! The locks that are held while the storage of an altered table is replaced
 	struct LocalStorageAlterLocks {
-		unique_ptr<StorageLockKey> append_key;
-		unique_ptr<StorageLockKey> flush_key;
+		//! Declared before the keys so the locks are released before the storage is destroyed
+		shared_ptr<LocalTableStorage> storage;
+		StorageLockKey append_key;
+		StorageLockKey flush_key;
 	};
 
 	DuckTransaction &transaction;

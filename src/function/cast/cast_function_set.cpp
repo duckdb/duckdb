@@ -75,17 +75,7 @@ BindCastFunction::BindCastFunction(bind_cast_function_t function_p, unique_ptr<B
     : function(function_p), info(std::move(info_p)) {
 }
 
-static vector<CombineTypesRule> CopyDefaultCombineTypesRules() {
-	vector<CombineTypesRule> rules;
-	for (auto &rule : DefaultCombineTypesRules()) {
-		rules.push_back(rule);
-	}
-	return rules;
-}
-
-CastFunctionSet::CastFunctionSet()
-    : default_bind_function(DefaultCasts::GetDefaultCastFunction), combine_rules(CopyDefaultCombineTypesRules()),
-      map_info(nullptr) {
+CastFunctionSet::CastFunctionSet() : default_bind_function(DefaultCasts::GetDefaultCastFunction), map_info(nullptr) {
 }
 
 CastFunctionSet::CastFunctionSet(DBConfig &config_p) : CastFunctionSet() {
@@ -413,7 +403,7 @@ void CastFunctionSet::RegisterCastFunction(const LogicalType &source, const Logi
 }
 
 void CastFunctionSet::RegisterCombineTypesRule(CombineTypesRule rule) {
-	combine_rules.insert(combine_rules.begin(), rule); // newest extension first, ahead of built-ins
+	combine_rules.insert(combine_rules.begin(), rule); // newest extension first
 }
 
 bool CastFunctionSet::TryCombineTypes(array_ptr<const CombineTypesRule> rules, LogicalTypeResolver &resolver,
@@ -431,8 +421,13 @@ bool CastFunctionSet::TryCombineTypes(array_ptr<const CombineTypesRule> rules, L
 
 bool CastFunctionSet::TryCombineTypes(LogicalTypeResolver &resolver, const LogicalType &left, const LogicalType &right,
                                       LogicalType &result, bool &success) {
-	return TryCombineTypes(array_ptr<const CombineTypesRule>(combine_rules.data(), combine_rules.size()), resolver,
-	                       left, right, result, success);
+	if (!combine_rules.empty()) {
+		array_ptr<const CombineTypesRule> registered(combine_rules.data(), combine_rules.size());
+		if (TryCombineTypes(registered, resolver, left, right, result, success)) {
+			return true;
+		}
+	}
+	return TryCombineTypes(DefaultCombineTypesRules(), resolver, left, right, result, success);
 }
 
 } // namespace duckdb
