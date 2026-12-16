@@ -867,7 +867,17 @@ static bool ChildTypeMatches(const Value &child, const LogicalType &expected_typ
 	return expected_type.id() == LogicalTypeId::ANY || child.type() == expected_type;
 }
 
+//! Throws if a map key or value does not have the map's key or value type
+static void CheckMapChildType(const Value &child, const LogicalType &expected_type, const char *what) {
+	if (!ChildTypeMatches(child, expected_type)) {
+		throw InternalException("Value::MAP %s has type %s, expected %s", what, child.type().ToString(),
+		                        expected_type.ToString());
+	}
+}
+
 Value Value::MAP(const LogicalType &child_type, vector<Value> values) { // NOLINT
+	auto &key_type = StructType::GetChildType(child_type, 0);
+	auto &value_type = StructType::GetChildType(child_type, 1);
 	value_set_t unique_keys;
 	for (auto &val : values) {
 		D_ASSERT(val.type().InternalType() == PhysicalType::STRUCT);
@@ -875,31 +885,12 @@ Value Value::MAP(const LogicalType &child_type, vector<Value> values) { // NOLIN
 		D_ASSERT(children.size() == 2);
 		MapKeyCheck(unique_keys, children[0]);
 	}
-
-	auto &key_type = StructType::GetChildType(child_type, 0);
-	auto &value_type = StructType::GetChildType(child_type, 1);
-	// keep the entries when every key and value already has the map's types
-	bool keep_entries = true;
 	for (auto &val : values) {
 		auto &children = StructValue::GetChildren(val);
-		if (!ChildTypeMatches(children[0], key_type) || !ChildTypeMatches(children[1], value_type)) {
-			keep_entries = false;
-			break;
-		}
-	}
-	if (!keep_entries) {
-		// a key or a value of another type - rebuilding the entries rejects it
-		vector<Value> map_keys;
-		vector<Value> map_values;
-		for (auto &val : values) {
-			auto &children = StructValue::GetChildren(val);
-			map_keys.push_back(children[0]);
-			map_values.push_back(children[1]);
-		}
-		return MapInternal(key_type, value_type, std::move(map_keys), std::move(map_values), false);
+		CheckMapChildType(children[0], key_type, "key");
+		CheckMapChildType(children[1], value_type, "value");
 	}
 
-	// nothing is cast, so the keys checked above are the keys of the map
 	Value result;
 	result.type_ = LogicalType::MAP(key_type, value_type);
 	result.is_null = false;
@@ -913,34 +904,23 @@ Value Value::MAP(const LogicalType &child_type, vector<Value> values) { // NOLIN
 }
 
 Value Value::MAP(const LogicalType &key_type, const LogicalType &value_type, vector<Value> keys, vector<Value> values) {
-	return MapInternal(key_type, value_type, std::move(keys), std::move(values), true);
-}
-
-Value Value::MapInternal(const LogicalType &key_type, const LogicalType &value_type, vector<Value> keys,
-                         vector<Value> values, bool check_keys) {
 	D_ASSERT(keys.size() == values.size());
 	Value result;
 
 	result.type_ = LogicalType::MAP(key_type, value_type);
 	result.is_null = false;
+	auto &entry_type = ListType::GetChildType(result.type_);
 	value_set_t unique_keys;
 
 	for (idx_t i = 0; i < keys.size(); i++) {
-		child_list_t<LogicalType> struct_types;
+		MapKeyCheck(unique_keys, keys[i]);
+		CheckMapChildType(keys[i], key_type, "key");
+		CheckMapChildType(values[i], value_type, "value");
 		vector<Value> new_children;
-		struct_types.reserve(2);
 		new_children.reserve(2);
-
-		struct_types.emplace_back(make_pair("key", key_type));
-		struct_types.emplace_back(make_pair("value", value_type));
-
-		if (check_keys) {
-			MapKeyCheck(unique_keys, keys[i]);
-		}
 		new_children.push_back(std::move(keys[i]));
 		new_children.push_back(std::move(values[i]));
-		auto struct_type = LogicalType::STRUCT(std::move(struct_types));
-		values[i] = Value::STRUCT(struct_type, std::move(new_children));
+		values[i] = Value::STRUCT(entry_type, std::move(new_children));
 	}
 
 	result.value_info_ = make_shared_ptr<NestedValueInfo>(std::move(values));

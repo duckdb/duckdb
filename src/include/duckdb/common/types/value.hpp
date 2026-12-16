@@ -180,22 +180,23 @@ public:
 	DUCKDB_API static Value DOUBLE(double value);
 	//! Create a struct value with given list of entries
 	DUCKDB_API static Value STRUCT(child_list_t<Value> values);
+	//! Create a struct value of the given type, every child must have the type of its field
 	DUCKDB_API static Value STRUCT(const LogicalType &type, vector<Value> struct_values);
 	//! Create an unnamed TUPLE value of the given child values
 	DUCKDB_API static Value TUPLE(vector<Value> values);
 	DUCKDB_API static Value AGGREGATE_STATE(const LogicalType &type, vector<Value> underlying_struct_values);
 	//! Create a variant value with given list of internal variant data (keys/children/values/data)
 	DUCKDB_API static Value VARIANT(vector<Value> children);
-	//! Create a list value with the given entries
+	//! Create a list value with the given entries, every entry must have the child type
 	DUCKDB_API static Value LIST(const LogicalType &child_type, vector<Value> values);
 	//! Create a list value with the given entries
-	//! The type of the first value determines the list type. The list cannot be empty.
+	//! The type of the first value determines the list type, every entry must have it. The list cannot be empty.
 	DUCKDB_API static Value LIST(vector<Value> values);
-	// Create an array value with the given entries
+	//! Create an array value with the given entries, every entry must have the child type
 	DUCKDB_API static Value ARRAY(const LogicalType &type, vector<Value> values);
-	//! Create a map value with the given entries
+	//! Create a map value with the given entries, every key and value must have the key and value type
 	DUCKDB_API static Value MAP(const LogicalType &child_type, vector<Value> values);
-	//! Create a map value with the given entries
+	//! Create a map value with the given entries, every key and value must have the key and value type
 	DUCKDB_API static Value MAP(const LogicalType &key_type, const LogicalType &value_type, vector<Value> keys,
 	                            vector<Value> values);
 	//! Create a map value from a set of key-value pairs
@@ -343,9 +344,6 @@ private:
 	void SerializeInternal(Serializer &serializer, bool serialize_type) const;
 	static void SerializeChildren(Serializer &serializer, const vector<Value> &children,
 	                              const LogicalType &parent_type);
-	//! Create a map value from keys and values, check_keys is false if the keys were already checked
-	static Value MapInternal(const LogicalType &key_type, const LogicalType &value_type, vector<Value> keys,
-	                         vector<Value> values, bool check_keys);
 
 private:
 	//! The logical of the value

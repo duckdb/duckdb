@@ -89,3 +89,40 @@ TEST_CASE("Value::MAP over keys and values checks the keys", "[value]") {
 	REQUIRE_THROWS_MATCHES(map_of({Value("1")}), std::exception, WrongType());
 #endif
 }
+
+#ifndef DUCKDB_CRASH_ON_ASSERT
+//! Matches an internal error that contains this message
+static ExceptionMatcher<Catch::Matchers::StdString::ContainsMatcher> InternalError(const char *message) {
+	return ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains(message));
+}
+#endif
+
+TEST_CASE("Value::MAP names the key or value of another type", "[value]") {
+#ifndef DUCKDB_CRASH_ON_ASSERT
+	REQUIRE_THROWS_MATCHES(IntegerKeyMap({MapEntry(Value("1"), Value("a"))}), std::exception,
+	                       InternalError("Value::MAP key has type VARCHAR, expected INTEGER"));
+	REQUIRE_THROWS_MATCHES(Value::MAP(LogicalType::BIGINT, LogicalType::VARCHAR, {Value::INTEGER(1)}, {Value("a")}),
+	                       std::exception, InternalError("Value::MAP key has type INTEGER, expected BIGINT"));
+	REQUIRE_THROWS_MATCHES(
+	    Value::MAP(LogicalType::INTEGER, LogicalType::BIGINT, {Value::INTEGER(1)}, {Value::INTEGER(2)}), std::exception,
+	    InternalError("Value::MAP value has type INTEGER, expected BIGINT"));
+#endif
+}
+
+TEST_CASE("Value::STRUCT, LIST and ARRAY refuse children of another type", "[value]") {
+	auto struct_type = LogicalType::STRUCT({{"a", LogicalType::INTEGER}, {"b", LogicalType::VARCHAR}});
+	REQUIRE(Value::STRUCT(struct_type, {Value::INTEGER(1), Value("x")}).type() == struct_type);
+	REQUIRE(Value::LIST(LogicalType::INTEGER, {Value::INTEGER(1), Value(LogicalType::INTEGER)}).ToString() ==
+	        "[1, NULL]");
+	REQUIRE(Value::ARRAY(LogicalType::INTEGER, {Value::INTEGER(1), Value::INTEGER(2)}).ToString() == "[1, 2]");
+#ifndef DUCKDB_CRASH_ON_ASSERT
+	REQUIRE_THROWS_MATCHES(Value::STRUCT(struct_type, {Value::BIGINT(1), Value("x")}), std::exception,
+	                       InternalError("Value::STRUCT child 0 has type BIGINT, expected INTEGER"));
+	REQUIRE_THROWS_MATCHES(Value::LIST(LogicalType::INTEGER, {Value::INTEGER(1), Value("2")}), std::exception,
+	                       InternalError("Value::LIST child has type VARCHAR, expected INTEGER"));
+	REQUIRE_THROWS_MATCHES(Value::LIST({Value::INTEGER(1), Value::BIGINT(2)}), std::exception,
+	                       InternalError("Value::LIST child has type BIGINT, expected INTEGER"));
+	REQUIRE_THROWS_MATCHES(Value::ARRAY(LogicalType::INTEGER, {Value::INTEGER(1), Value::DOUBLE(2)}), std::exception,
+	                       InternalError("Value::ARRAY child has type DOUBLE, expected INTEGER"));
+#endif
+}
