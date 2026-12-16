@@ -21,6 +21,8 @@
 #include "duckdb/main/client_context_state.hpp"
 #include "duckdb/main/secret/secret.hpp"
 
+#include <cerrno>
+
 namespace duckdb {
 
 TransactionSecretStorage::TransactionSecretStorage(const string &name_p)
@@ -243,6 +245,18 @@ void GlobalSecretStorage::LoadSecret(const Identifier &name) {
 
 void GlobalSecretStorage::LoadAllSecrets() {
 	// By default, all secrets are in memory
+}
+
+//! Whether the error reports a missing file, which the local file system marks with ENOENT, on Windows too
+static bool IsFileNotFoundError(const ErrorData &error) {
+	if (error.Type() == ExceptionType::FILE_NOT_FOUND) {
+		return true;
+	}
+	if (error.Type() != ExceptionType::IO) {
+		return false;
+	}
+	auto entry = error.ExtraInfo().find("errno");
+	return entry != error.ExtraInfo().end() && entry->second == std::to_string(ENOENT);
 }
 
 void PersistentSecretFiles::Set(const Identifier &secret_name, const string &path) {
@@ -527,17 +541,13 @@ void LocalFileSecretStorage::RemoveSecret(const string &secret, OnEntryNotFound 
 		fs.RemoveFile(file);
 	} catch (std::exception &ex) {
 		ErrorData error(ex);
-		if (error.Type() != ExceptionType::IO && error.Type() != ExceptionType::FILE_NOT_FOUND) {
+		// only a file that is gone already, e.g. removed by another duckdb instance, leaves nothing to remove
+		if (!IsFileNotFoundError(error)) {
+			if (error.Type() == ExceptionType::IO) {
+				throw IOException("Failed to remove secret file '%s'. (original error: '%s')", file,
+				                  error.RawMessage());
+			}
 			throw;
-		}
-		// a file that is gone already, e.g. removed by another duckdb instance, leaves nothing to remove
-		bool file_exists = true;
-		try {
-			file_exists = fs.FileExists(file);
-		} catch (...) { // NOLINT
-		}
-		if (file_exists) {
-			throw IOException("Failed to remove secret file '%s'. (original error: '%s')", file, error.RawMessage());
 		}
 	}
 	files.Remove(secret_name);

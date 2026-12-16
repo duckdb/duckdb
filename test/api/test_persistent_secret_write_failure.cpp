@@ -14,6 +14,11 @@
 #include <functional>
 #include <thread>
 
+#ifndef _WIN32
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
 using namespace duckdb;
 
 namespace {
@@ -238,6 +243,69 @@ TEST_CASE("A persistent secret whose file cannot be removed is not dropped", "[a
 	REQUIRE(CHECK_COLUMN(result, 0, {0}));
 	REQUIRE_FAIL(con.Query("DROP PERSISTENT SECRET s2"));
 }
+
+#ifndef _WIN32
+namespace {
+
+//! Restores the permissions of a path when it goes out of scope
+struct PermissionGuard {
+	PermissionGuard(string path_p, mode_t mode_p) : path(std::move(path_p)), mode(mode_p) {
+	}
+	~PermissionGuard() {
+		chmod(path.c_str(), mode);
+	}
+	string path;
+	mode_t mode;
+};
+
+} // namespace
+
+TEST_CASE("A persistent secret whose file cannot be accessed is not dropped", "[api][secrets]") {
+	if (geteuid() == 0) {
+		// permissions do not restrict root
+		return;
+	}
+	auto config = UnredactedConfig();
+	DuckDB db(nullptr, config.get());
+	Connection con(db);
+	auto secret_dir = TestCreatePath("persistent_secret_access_failure");
+	REQUIRE_NO_FAIL(con.Query("SET secret_directory = '" + secret_dir + "'"));
+	REQUIRE_NO_FAIL(con.Query("CREATE PERSISTENT SECRET s (TYPE HTTP, BEARER_TOKEN 'abc')"));
+	LocalFileSystem local;
+	auto secret_file = local.JoinPath(secret_dir, "s.duckdb_secret");
+
+	// the file cannot be removed, so the drop fails and the secret stays
+	{
+		PermissionGuard guard(secret_dir, 0700);
+		REQUIRE(chmod(secret_dir.c_str(), 0) == 0);
+		auto result = con.Query("DROP PERSISTENT SECRET s");
+		REQUIRE(result->HasError());
+		REQUIRE(StringUtil::Contains(result->GetError(), "Permission denied"));
+	}
+	auto result = con.Query("SELECT count(*) FROM duckdb_secrets() WHERE name = 's'");
+	REQUIRE(CHECK_COLUMN(result, 0, {1}));
+	REQUIRE(SecretFiles(secret_dir) == vector<string> {"s.duckdb_secret"});
+	CheckFreshDatabaseReadsToken(secret_dir, "s", "abc");
+
+	// a secret that cannot be loaded is not forgotten either
+	DuckDB db2(nullptr, config.get());
+	Connection con2(db2);
+	REQUIRE_NO_FAIL(con2.Query("SET secret_directory = '" + secret_dir + "'"));
+	REQUIRE_NO_FAIL(con2.Query("CREATE TEMPORARY SECRET t (TYPE HTTP)"));
+	{
+		PermissionGuard guard(secret_file, 0600);
+		REQUIRE(chmod(secret_file.c_str(), 0) == 0);
+		result = con2.Query("DROP PERSISTENT SECRET s");
+		REQUIRE(result->HasError());
+		REQUIRE(StringUtil::Contains(result->GetError(), "Permission denied"));
+	}
+	result = con2.Query("SELECT name FROM duckdb_secrets() ORDER BY name");
+	REQUIRE(CHECK_COLUMN(result, 0, {"s", "t"}));
+
+	REQUIRE_NO_FAIL(con.Query("DROP PERSISTENT SECRET s"));
+	REQUIRE(SecretFiles(secret_dir).empty());
+}
+#endif
 
 TEST_CASE("A replacement renames the new file over the old one and removes no file", "[api][secrets]") {
 	auto observing_fs = make_uniq<SecretFileSystem>();
