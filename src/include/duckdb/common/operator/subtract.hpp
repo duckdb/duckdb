@@ -27,6 +27,11 @@ struct date_t;
 struct SubtractOperator {
 	template <class TA, class TB, class TR>
 	static inline TR Operation(TA left, TB right) {
+		// integers wrap on overflow: the dense evaluation also computes the rows a filter discarded
+		if constexpr (std::is_integral<TR>::value) {
+			using UNSIGNED = typename std::make_unsigned<TR>::type;
+			return static_cast<TR>(static_cast<UNSIGNED>(left) - static_cast<UNSIGNED>(right));
+		}
 		return left - right;
 	}
 	//! BIGNUM-backed values allocate their result in the heap

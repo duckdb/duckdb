@@ -867,14 +867,15 @@ TEST_CASE("Auto-vectorized functions evaluate densely over dictionary inputs sha
 	REQUIRE(CHECK_COLUMN(result, 0, {true}));
 	result = con.Query("SELECT bool_and(vector_type(p + q) = 'FLAT_VECTOR') FROM dd WHERE p < 100");
 	REQUIRE(CHECK_COLUMN(result, 0, {true}));
-	// 1 - disc runs densely (so does the product outside assertion builds, where the statistics-proven kernels stay per
-	// row)
+	// 1 - disc is type-proven, the product statistics-proven: both run densely
 	REQUIRE_NO_FAIL(
 	    con.Query("CREATE TABLE u AS SELECT ((i % 10) / 100.0)::DECIMAL(15,4) AS disc, (i * 100)::DECIMAL(15,2) "
 	              "AS price FROM range(20000) tbl(i)"));
-	result = con.Query(
-	    "SELECT bool_and(vector_type(1 - disc) = 'DICTIONARY_VECTOR') FROM u WHERE price > 100 AND disc < 0.08");
+	result = con.Query("SELECT bool_and(vector_type(1 - disc) = 'DICTIONARY_VECTOR'), "
+	                   "bool_and(vector_type(price * (1 - disc)) = 'DICTIONARY_VECTOR') "
+	                   "FROM u WHERE price > 100 AND disc < 0.08");
 	REQUIRE(CHECK_COLUMN(result, 0, {true}));
+	REQUIRE(CHECK_COLUMN(result, 1, {true}));
 	// RLE row groups with short runs scan as id'd dictionaries, the flat ones get the dense path: both are dictionaries
 	auto path = TestCreatePath("dense_path.db");
 	DuckDB file_db(path);

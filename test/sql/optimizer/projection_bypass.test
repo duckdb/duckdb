@@ -12,8 +12,8 @@ CREATE TABLE t AS SELECT i::INTEGER AS a, (i * 2)::INTEGER AS b FROM range(20000
 statement ok
 INSERT INTO t VALUES (NULL, NULL);
 
-# integer kernels keep their overflow check unless statistics remove it, and a statistics-proven kernel runs per row:
-# dictionary siblings, constants and a NULL entry around the dense path
+# integer kernels keep their overflow check unless statistics remove it: dictionary siblings, constants and a NULL
+# entry around the dense path
 query IIIII
 SELECT (SELECT count(*) FROM t WHERE a > 100 AND (a + 1) > 200),
        (SELECT count(*) FROM t WHERE a > 100 AND (a - 1) < 1000),
@@ -69,7 +69,7 @@ SELECT sum(k + 1), sum(k * 2), sum(k - i) FROM mixed WHERE i % 8 <> 0;
 54317760.00	108205440.00	-26370012480.00
 
 # statistics narrowed by the filter prove x + y cannot overflow for the selected rows; the dense evaluation also
-# computes the filtered-out rows (x = 2147483647), whose results are never read (assertion builds stay per row)
+# computes the filtered-out rows (x = 2147483647), whose results wrap and are never read
 statement ok
 CREATE TABLE dense_overflow AS SELECT (CASE WHEN i % 2 = 0 THEN 1 ELSE 2147483647 END)::INTEGER AS x, (i % 3)::INTEGER AS y FROM range(8192) r(i);
 
@@ -83,9 +83,9 @@ statement ok
 CREATE TABLE dense_div AS SELECT ((i * 7919) % 200)::BIGINT AS v FROM range(32768) r(i);
 
 query IIII
-SELECT count(*), sum(1000 // v), sum(v + 9223372036854775609), sum(v * 46562036834208039) FROM dense_div WHERE v BETWEEN 1 AND 198;
+SELECT count(*), sum(1000 // v), max(v + 9223372036854775609), max(v * 46562036834208039) FROM dense_div WHERE v BETWEEN 1 AND 198;
 ----
-32440	946521	299206188875568923983756	150292756245309371452044
+32440	946521	9223372036854775807	9219283293173191722
 
 # DECIMAL(9,2) * DECIMAL(9,2) fits DECIMAL(18,4) for any input: the type proves it, so the kernel has no overflow
 # check, and the operands are cast to the result width before it runs

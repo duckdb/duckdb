@@ -135,12 +135,13 @@ void StandardColumnData::Select(TransactionData transaction, idx_t vector_index,
 		ColumnData::Select(transaction, vector_index, state, result, sel, sel_count);
 		return;
 	}
-	// these scans decode the whole vector: for a dense selection, slicing that beats gathering from it
+	// these scans decode the whole vector: for a selection dense across it, slicing that beats gathering from it
 	static constexpr idx_t SELECT_DENSITY = 5;
 	const bool scan_decodes_vector = compression->type == CompressionType::COMPRESSION_UNCOMPRESSED ||
 	                                 compression->type == CompressionType::COMPRESSION_BITPACKING ||
 	                                 compression->type == CompressionType::COMPRESSION_CONSTANT;
-	if (scan_decodes_vector && sel_count * SELECT_DENSITY > target_count) {
+	const bool spans_vector = sel_count > 0 && sel.get_index(sel_count - 1) - sel.get_index(0) >= target_count / 2;
+	if (scan_decodes_vector && spans_vector && sel_count * SELECT_DENSITY > target_count) {
 		ColumnData::Select(transaction, vector_index, state, result, sel, sel_count);
 		return;
 	}

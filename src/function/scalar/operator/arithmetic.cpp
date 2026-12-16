@@ -370,10 +370,8 @@ unique_ptr<BaseStatistics> PropagateNumericStats(ClientContext &context, Functio
 			func.SetFunctionCallback(GetScalarIntegerFunction<BASEOP>(return_type));
 		}
 		func.SetErrorMode(FunctionErrors::CANNOT_ERROR);
-#ifndef D_ASSERT_IS_ENABLED // the sanitizer would flag the overflow of discarded rows the dense evaluation computes
-		// dense evaluation also computes the rows a filter discarded, whose results are never read; division excepted
+		// a discarded row may divide by zero, the other operations wrap
 		func.SetAutoVectorized(!std::is_same<BASEOP, DivideOperator>::value && IsAutoVectorizedWidth(return_type));
-#endif
 	}
 	auto result = BaseStatistics::CreateEmpty(expr.GetReturnType());
 	if (bignum_tier) {
@@ -536,10 +534,6 @@ void SerializeDecimalArithmetic(Serializer &serializer, const optional_ptr<const
 	serializer.WriteProperty(100, "check_overflow", bind_data.check_overflow);
 	serializer.WriteProperty(101, "return_type", function.GetReturnType());
 	serializer.WriteProperty(102, "arguments", function.GetArguments());
-	// written for v2.1.0 readers only: whether the kernel may run densely, whichever proof removed its check
-	if (serializer.ShouldSerialize(StorageVersion::V2_1_0)) {
-		serializer.WritePropertyWithDefault<bool>(103, "autovectorized", function.GetAutoVectorized(), false);
-	}
 }
 
 // TODO this is partially duplicated from the bind
@@ -549,13 +543,12 @@ unique_ptr<FunctionData> DeserializeDecimalArithmetic(Deserializer &deserializer
 	auto check_overflow = deserializer.ReadProperty<bool>(100, "check_overflow");
 	auto return_type = deserializer.ReadProperty<LogicalType>(101, "return_type");
 	auto arguments = deserializer.ReadProperty<vector<LogicalType>>(102, "arguments");
-	auto autovectorized = deserializer.ReadPropertyWithDefault<bool>(103, "autovectorized");
 	if (check_overflow) {
 		bound_function.SetFunctionCallback(GetScalarDecimalFunction<OPOVERFLOWCHECK>(return_type.InternalType()));
 	} else {
 		bound_function.SetFunctionCallback(GetScalarDecimalFunction<OP>(return_type.InternalType()));
 		bound_function.SetErrorMode(FunctionErrors::CANNOT_ERROR);
-		bound_function.SetAutoVectorized(autovectorized);
+		bound_function.SetAutoVectorized(IsAutoVectorizedWidth(return_type.InternalType()));
 	}
 	bound_function.SetStatisticsCallback(nullptr); // TODO we likely dont want to do stats prop again
 	bound_function.SetReturnType(return_type);
