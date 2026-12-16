@@ -291,6 +291,8 @@ public:
 	idx_t units_before_field = 0;
 	//! Whether the current field was quoted before DemoteUnenclosedQuotedValue rerouted it
 	bool was_quoted = false;
+	//! The size of the record terminator that ended the file behind the value the embedded quote toggle reads
+	idx_t final_terminator_size = 0;
 	//! Scratch buffer for normalized field text before its conversion into the column's type, reused by every field
 	vector<char> value_scratch;
 
@@ -360,6 +362,10 @@ public:
 	//! Whether the file ended inside a quoted value that reads as a value, the embedded quote toggle has its own pass
 	inline bool FileEndsInOpenValue() const {
 		return allow_unterminated_quotes && quoted && !embedded_quote_fields && FileEndsInsideQuotes();
+	}
+	//! Whether the file ended inside the quotes of a field that the embedded quote toggle reads as a value
+	inline bool FileEndsInOpenToggleValue() const {
+		return allow_unterminated_quotes && embedded_quote_fields && FileEndsInsideQuotes();
 	}
 	//! Adds the quoted value the end of the file left open, which has no closing quote to remove
 	void AddOpenQuotedValue(idx_t buffer_pos);

@@ -30,10 +30,48 @@ static bool LoneCarriageReturn(const char *buffer, const idx_t buffer_size, cons
 	return buffer_pos + 1 < buffer_size && buffer[buffer_pos] == '\r' && buffer[buffer_pos + 1] != '\n';
 }
 
+//! The size of the record terminator that ends a value, zero for a line break that is escaped or ends no record
+static idx_t FinalTerminatorSize(const char *value_ptr, const idx_t size, const CSVStateMachine &state_machine) {
+	const auto &options = state_machine.state_machine_options;
+	const char quote = options.quote.GetValue();
+	const char escape = options.escape.GetValue();
+	if (quote == '\n' || quote == '\r' || escape == '\n' || escape == '\r') {
+		// a line break character that is the quote or the escape has that meaning inside quotes
+		return 0;
+	}
+	const auto after = [&](const char byte, const CSVState state) {
+		return state_machine.transition_array[static_cast<uint8_t>(byte)][static_cast<uint8_t>(state)];
+	};
+	// a byte behind an odd run of escapes is escaped
+	const bool has_escape = escape != '\0' && escape != quote;
+	const auto escaped = [&](const idx_t pos) {
+		idx_t escapes = 0;
+		while (has_escape && escapes < pos && value_ptr[pos - 1 - escapes] == escape) {
+			escapes++;
+		}
+		return escapes % 2 == 1;
+	};
+	const char last = size > 0 ? value_ptr[size - 1] : '\0';
+	const bool pair_ends_record = after('\r', CSVState::STANDARD) == CSVState::CARRIAGE_RETURN;
+	if (last == '\n' && size > 1 && value_ptr[size - 2] == '\r' && pair_ends_record && !escaped(size - 2)) {
+		return 2;
+	}
+	bool ends_record = false;
+	if (last == '\n') {
+		ends_record = after('\n', CSVState::STANDARD) == CSVState::RECORD_SEPARATOR;
+	} else if (last == '\r') {
+		// alone, a carriage return ends a record where new_line lists it
+		ends_record = pair_ends_record ? after('\r', CSVState::CARRIAGE_RETURN) == CSVState::CARRIAGE_RETURN
+		                               : after('\r', CSVState::STANDARD) == CSVState::RECORD_SEPARATOR;
+	}
+	return ends_record && !escaped(size - 1) ? 1 : 0;
+}
+
 //! The size of a quoted value the end of the file left open, a line break as its last byte is not part of it
-static idx_t OpenQuotedValueSize(const char *value_ptr, const idx_t size) {
+static idx_t OpenQuotedValueSize(const char *value_ptr, const idx_t size, const CSVStateMachine &state_machine) {
 	const bool ends_in_line_break = size > 0 && (value_ptr[size - 1] == '\n' || value_ptr[size - 1] == '\r');
-	return ends_in_line_break ? size - 1 : size;
+	// the record terminator that ends the file can be a carriage return and line feed pair
+	return size - MaxValue<idx_t>(ends_in_line_break ? 1 : 0, FinalTerminatorSize(value_ptr, size, state_machine));
 }
 
 StringValueResult::StringValueResult(CSVStates &states, CSVStateMachine &state_machine,
@@ -656,7 +694,7 @@ void StringValueResult::AddUnterminatedQuoteNull() {
 
 void StringValueResult::AddOpenQuotedValue(const idx_t buffer_pos) {
 	const char *value_ptr = buffer_ptr + quoted_position + 1;
-	const idx_t length = OpenQuotedValueSize(value_ptr, buffer_pos - quoted_position - 1);
+	const idx_t length = OpenQuotedValueSize(value_ptr, buffer_pos - quoted_position - 1, state_machine);
 	AddPossiblyEscapedValue(*this, buffer_pos, value_ptr, length, length == 0);
 	quoted = false;
 	last_position.buffer_pos = buffer_pos + 1;
@@ -687,7 +725,11 @@ void StringValueResult::AddPossiblyEscapedValue(StringValueResult &result, const
 				    value_ptr, length, sm_opts.escape.GetValue(), sm_opts.quote.GetValue(),
 				    sm_opts.delimiter.GetValue(), sm_opts.escape_mode.GetValue(), sm_opts.DoubledQuotes(),
 				    result.units_before_field, result.value_scratch);
-				result.AddValueToVector(value.GetData(), value.GetSize(), true,
+				// the record terminator that ended the file was read as the last bytes of the value
+				const idx_t value_size =
+				    value.GetSize() - MinValue<idx_t>(result.final_terminator_size, value.GetSize());
+				result.final_terminator_size = 0;
+				result.AddValueToVector(value.GetData(), value_size, true,
 				                        sm_opts.EscapeAndCharacter(value_ptr, length));
 			} else if (result.IsEscapedNullString(value_ptr, length)) {
 				result.AddValueToVector(value_ptr + 1, 1, false, sm_opts.EscapeAndCharacter(value_ptr, length));
@@ -1942,7 +1984,7 @@ void StringValueScanner::ProcessOverBufferValue() {
 			if (file_ended && result.FileEndsInOpenValue()) {
 				// the value left open has no closing quote to remove
 				length = OpenQuotedValueSize(over_buffer_string.c_str() + result.quoted_position,
-				                             over_buffer_string.size() - result.quoted_position);
+				                             over_buffer_string.size() - result.quoted_position, result.state_machine);
 			} else {
 				length = over_buffer_string.size() - 1 - result.quoted_position;
 				while (length > 0 && result.ignore_empty_values &&
@@ -2006,6 +2048,14 @@ void StringValueScanner::ProcessOverBufferValue() {
 						    sm_options.escape_mode.GetValue(), sm_options.DoubledQuotes(), result.units_before_field,
 						    result.value_scratch);
 						removed_extra_delimiter_bytes = true;
+						if (file_ended && result.FileEndsInOpenToggleValue()) {
+							// the record terminator that ended the file was read as the last bytes of the value
+							const idx_t terminator_size = FinalTerminatorSize(
+							    over_buffer_string.c_str(), over_buffer_string.size(), result.state_machine);
+							value = string_t(value.GetData(),
+							                 UnsafeNumericCast<uint32_t>(
+							                     value.GetSize() - MinValue<idx_t>(terminator_size, value.GetSize())));
+						}
 					} else if (result.IsEscapedNullString(over_buffer_string.c_str(),
 					                                      over_buffer_string.size() - extra_delimiter_bytes)) {
 						value = string_t(over_buffer_string.c_str() + 1,
@@ -2169,6 +2219,13 @@ StringValueScanner::MoveBufferResult StringValueScanner::TryMoveToNextBuffer() {
 			if (result.FileEndsInOpenValue()) {
 				// AddRow then only ends the row
 				result.AddOpenQuotedValue(previous_buffer_handle->actual_size);
+			} else if (result.FileEndsInOpenToggleValue() &&
+			           result.last_position.buffer_pos < previous_buffer_handle->actual_size) {
+				// the toggle reads its whole field, the record terminator that ended the file is not part of the value
+				const idx_t field_start = result.last_position.buffer_pos;
+				result.final_terminator_size =
+				    FinalTerminatorSize(result.buffer_ptr + field_start,
+				                        previous_buffer_handle->actual_size - field_start, result.state_machine);
 			}
 			result.AddRow(result, previous_buffer_handle->actual_size);
 		}
