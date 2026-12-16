@@ -1573,29 +1573,26 @@ idx_t DataTable::Delete(TableDeleteState &state, ClientContext &context, DuckTab
 
 		Vector offset_ids(row_identifiers, current_offset, pos);
 
-		// This is a transaction-local DELETE.
-		if (is_transaction_delete) {
-			if (state.has_delete_constraints) {
-				// Verify any delete constraints.
-				PrepareDeleteVerifyChunk(state, context);
-				ColumnFetchState fetch_state(context);
-				local_storage.FetchChunk(*this, offset_ids, current_count, state.col_ids, state.verify_chunk,
-				                         fetch_state);
-				VerifyDeleteConstraints(storage, state, context, state.verify_chunk);
-			}
-			delete_count += local_storage.Delete(context.GetContext(), *this, table_entry, offset_ids, current_count);
-			continue;
-		}
-
-		// This is a regular DELETE.
 		if (state.has_delete_constraints) {
 			// Verify any delete constraints.
 			PrepareDeleteVerifyChunk(state, context);
 			ColumnFetchState fetch_state(context);
-			Fetch(transaction, state.verify_chunk, state.col_ids, offset_ids, current_count, fetch_state);
+			if (is_transaction_delete) {
+				local_storage.FetchChunk(*this, offset_ids, current_count, state.col_ids, state.verify_chunk,
+				                         fetch_state);
+			} else {
+				Fetch(transaction, state.verify_chunk, state.col_ids, offset_ids, current_count, fetch_state);
+			}
 			VerifyDeleteConstraints(storage, state, context, state.verify_chunk);
 		}
-		delete_count += row_groups->Delete(transaction, table_entry, ids + current_offset, current_count);
+
+		if (is_transaction_delete) {
+			// This is a transaction-local DELETE.
+			delete_count += local_storage.Delete(context.GetContext(), *this, table_entry, offset_ids, current_count);
+		} else {
+			// This is a regular DELETE.
+			delete_count += row_groups->Delete(transaction, table_entry, ids + current_offset, current_count);
+		}
 	}
 	return delete_count;
 }
