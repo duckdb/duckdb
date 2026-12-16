@@ -19,6 +19,8 @@ class ARTKey;
 struct PrefixChain;
 
 //! PrefixHandle owns the pin for a mutable prefix node.
+//! In a chain of ungated prefix nodes, every adjacent pair holds more than PrefixCount() bytes in total,
+//! except possibly the last pair. Callers must not assume a non-full prefix node ends its chain.
 class PrefixHandle {
 public:
 	static constexpr NType PREFIX = NType::PREFIX;
