@@ -2,7 +2,7 @@
 # description: Test hive_partition_component with a result larger than the maximum string size
 # group: [string]
 
-require ram 32gb
+require ram 40GB
 
 # each space is escaped to three bytes, so the component has 2 + 1431655765 * 3 bytes
 statement error
