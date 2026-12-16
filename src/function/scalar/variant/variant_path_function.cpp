@@ -91,13 +91,13 @@ void VariantPathFunction::ResolvePaths(const VariantNode &root, const VariantPat
 		const auto &key_index = *info.key_index;
 		const auto positions = key_index.GetPositions();
 		for (idx_t raw_pos = leftover_from; raw_pos < raw_count; raw_pos++) {
-			const auto entry = children.RawEntry(raw_pos);
-			const auto match = key_index.Find(entry.key);
+			const auto match = key_index.Find(children.RawKey(raw_pos));
 			if (match.length == 0 || selected_data[positions[match.offset]]) {
 				continue;
 			}
+			const auto value = children.RawValue(raw_pos);
 			for (idx_t i = 0; i < match.length; i++) {
-				selected_data[positions[match.offset + i]] = entry.value;
+				selected_data[positions[match.offset + i]] = value;
 			}
 			pending -= match.length;
 			if (pending == 0) {
@@ -107,12 +107,17 @@ void VariantPathFunction::ResolvePaths(const VariantNode &root, const VariantPat
 		return;
 	}
 	for (idx_t raw_pos = leftover_from; raw_pos < raw_count; raw_pos++) {
-		const auto entry = children.RawEntry(raw_pos);
+		const auto child_key = children.RawKey(raw_pos);
+		//! the value is only resolved for a key that a path is still looking for
+		optional<VariantNode> child_value;
 		for (idx_t path_idx = 0; path_idx < path_count; path_idx++) {
 			auto &value = selected_data[path_idx];
 			const auto &key = key_data[path_idx];
-			if (key && !value && *key == entry.key) {
-				value = entry.value;
+			if (key && !value && *key == child_key) {
+				if (!child_value) {
+					child_value = children.RawValue(raw_pos);
+				}
+				value = child_value;
 				pending--;
 			}
 		}

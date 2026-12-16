@@ -161,15 +161,13 @@ unique_ptr<BoundConstraint> BindCheckConstraint(Binder &binder, const Constraint
 	auto bound_constraint = make_uniq<BoundCheckConstraint>();
 	auto &bound_check = bound_constraint->Cast<BoundCheckConstraint>();
 
-	// Bind the CHECK expression.
-	CheckBinder check_binder(binder, binder.context, table, columns, bound_check.bound_columns);
+	// Bind the CHECK expression in a binder of its own. It refers to the columns of the table only, and must not be
+	// qualified with the table bindings of the statement that binds the constraint (e.g. the receiver of "x.abs()").
+	auto constraint_binder = Binder::CreateBinder(binder.context, &binder);
+	CheckBinder check_binder(*constraint_binder, binder.context, table, columns, bound_check.bound_columns);
 	auto &check = constraint.Cast<CheckConstraint>();
 
-	// Create a copy of the unbound expression because binding can invalidate it.
-	auto check_copy = check.expression->Copy();
-
-	// Bind the constraint and reset the original expression.
-	bound_check.expression = check_binder.Bind(check_copy);
+	bound_check.expression = check_binder.Bind(*check.expression);
 	return std::move(bound_constraint);
 }
 
@@ -349,10 +347,10 @@ void Binder::BindGeneratedColumns(BoundCreateTableInfo &info) {
 		}
 		D_ASSERT(col.Generated());
 
-		auto expression = col.GeneratedExpression().Copy();
+		auto &expression = col.GeneratedExpression();
 		// a positional reference would resolve against the table itself, it cannot name a dependency
 		ParsedExpressionIterator::VisitExpression<PositionalReferenceExpression>(
-		    *expression, [&](const PositionalReferenceExpression &) {
+		    expression, [&](const PositionalReferenceExpression &) {
 			    throw BinderException(
 			        "Failed to bind generated column %s because the expression contains a positional reference",
 			        col.Name());
@@ -403,15 +401,13 @@ void Binder::BindDefaultValues(const ColumnList &columns, vector<unique_ptr<Expr
 	for (auto &column : columns.Physical()) {
 		unique_ptr<Expression> bound_default;
 		if (column.HasDefaultValue()) {
-			// we bind a copy of the DEFAULT value because binding is destructive
-			// and we want to keep the original expression around for serialization
-			auto default_copy = column.DefaultValue().Copy();
-			if (default_copy->HasParameter()) {
+			auto &default_value = column.DefaultValue();
+			if (default_value.HasParameter()) {
 				throw BinderException("DEFAULT values cannot contain parameters");
 			}
 			ConstantBinder default_value_binder(*default_binder, context, "DEFAULT value");
 			default_value_binder.target_type = column.Type();
-			bound_default = default_value_binder.Bind(default_copy);
+			bound_default = default_value_binder.Bind(default_value);
 		} else {
 			// no default value specified: push a default value of constant null
 			bound_default = make_uniq<BoundConstantExpression>(Value(column.Type()));
@@ -722,11 +718,6 @@ unique_ptr<BoundCreateTableInfo> Binder::BindCreateTableInfo(unique_ptr<CreateIn
 		SetCatalogLookupCallback([&dependencies, &schema](CatalogEntry &entry) {
 			if (&schema.ParentCatalog() != &entry.ParentCatalog()) {
 				// Don't register dependencies between catalogs
-				return;
-			}
-
-			if (entry.type == CatalogType::TYPE_ENTRY && entry.internal) {
-				// Don't register dependencies on internal types
 				return;
 			}
 

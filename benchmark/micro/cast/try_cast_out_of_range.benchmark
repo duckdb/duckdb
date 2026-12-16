@@ -1,0 +1,15 @@
+# name: benchmark/micro/cast/try_cast_out_of_range.benchmark
+# description: TRY_CAST where almost every row fails
+# group: [cast]
+
+name TRY_CAST BIGINT -> TINYINT (failing rows)
+group cast
+
+load
+CREATE TABLE integers AS SELECT i::BIGINT i FROM range(0, 20000000) tbl(i);
+
+run
+SELECT count(TRY_CAST(i AS TINYINT)) FROM integers
+
+result I
+128

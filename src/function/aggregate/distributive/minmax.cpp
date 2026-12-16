@@ -342,17 +342,41 @@ shared_ptr<const AggregateFunction> GetCollatedMinMaxFunction(ClientContext &con
 }
 
 //! Whether min/max over the type are computed through arg_min/arg_max over the collated value
-static bool MinMaxUsesCollation(ClientContext &context, const LogicalType &input_type, CollationType collation_type) {
+static bool MinMaxUsesCollation(ClientContext &context, const LogicalType &input_type, CollationType collation_type,
+                                bool nested = false) {
 	// The generic non-VARCHAR collation path is not ready yet (see internal #8704). BIT, TIMETZ and VARIANT use
 	// explicit binary-comparable keys so min/max follows the same logical order as comparisons and ORDER BY.
-	const auto varchar_collation =
-	    input_type.id() == LogicalTypeId::VARCHAR &&
-	    (!StringType::GetCollation(input_type).empty() || (collation_type != CollationType::EXPLICIT_COLLATIONS &&
-	                                                       !Settings::Get<DefaultCollationSetting>(context).empty()));
-	const auto nested_collation = StructType::IsStruct(input_type) || input_type.id() == LogicalTypeId::LIST ||
-	                              input_type.id() == LogicalTypeId::ARRAY;
-	return input_type.id() == LogicalTypeId::BIT || input_type.id() == LogicalTypeId::TIME_TZ ||
-	       input_type.id() == LogicalTypeId::VARIANT || varchar_collation || nested_collation;
+	if (input_type.HasAlias()) {
+		return true;
+	}
+	switch (input_type.id()) {
+	case LogicalTypeId::BIT:
+	case LogicalTypeId::TIME_TZ:
+	case LogicalTypeId::VARIANT:
+		return true;
+	case LogicalTypeId::INTERVAL:
+		// nested values are compared by their sort keys, which order an INTERVAL by its stored fields
+		return nested;
+	case LogicalTypeId::VARCHAR:
+		return !StringType::GetCollation(input_type).empty() ||
+		       (collation_type != CollationType::EXPLICIT_COLLATIONS &&
+		        !Settings::Get<DefaultCollationSetting>(context).empty());
+	case LogicalTypeId::TUPLE:
+	case LogicalTypeId::STRUCT: {
+		for (auto &child_type : StructType::GetChildTypes(input_type)) {
+			if (MinMaxUsesCollation(context, child_type.second, collation_type, true)) {
+				return true;
+			}
+		}
+		return false;
+	}
+	case LogicalTypeId::LIST:
+		return MinMaxUsesCollation(context, ListType::GetChildType(input_type), collation_type, true);
+	case LogicalTypeId::ARRAY:
+		return MinMaxUsesCollation(context, ArrayType::GetChildType(input_type), collation_type, true);
+	default:
+		return false;
+	}
 }
 
 template <class OP, class OP_STRING, class OP_VECTOR>
@@ -554,14 +578,35 @@ void SpecializeMinMaxNFunction(PhysicalType arg_type, BoundAggregateFunction &fu
 	case PhysicalType::VARCHAR:
 		SpecializeMinMaxNFunction<MinMaxStringValue, COMPARATOR>(function);
 		break;
+	case PhysicalType::INT8:
+		SpecializeMinMaxNFunction<MinMaxFixedValue<int8_t>, COMPARATOR>(function);
+		break;
+	case PhysicalType::UINT8:
+		SpecializeMinMaxNFunction<MinMaxFixedValue<uint8_t>, COMPARATOR>(function);
+		break;
+	case PhysicalType::INT16:
+		SpecializeMinMaxNFunction<MinMaxFixedValue<int16_t>, COMPARATOR>(function);
+		break;
+	case PhysicalType::UINT16:
+		SpecializeMinMaxNFunction<MinMaxFixedValue<uint16_t>, COMPARATOR>(function);
+		break;
 	case PhysicalType::INT32:
 		SpecializeMinMaxNFunction<MinMaxFixedValue<int32_t>, COMPARATOR>(function);
+		break;
+	case PhysicalType::UINT32:
+		SpecializeMinMaxNFunction<MinMaxFixedValue<uint32_t>, COMPARATOR>(function);
 		break;
 	case PhysicalType::INT64:
 		SpecializeMinMaxNFunction<MinMaxFixedValue<int64_t>, COMPARATOR>(function);
 		break;
+	case PhysicalType::UINT64:
+		SpecializeMinMaxNFunction<MinMaxFixedValue<uint64_t>, COMPARATOR>(function);
+		break;
 	case PhysicalType::INT128:
 		SpecializeMinMaxNFunction<MinMaxFixedValue<hugeint_t>, COMPARATOR>(function);
+		break;
+	case PhysicalType::UINT128:
+		SpecializeMinMaxNFunction<MinMaxFixedValue<uhugeint_t>, COMPARATOR>(function);
 		break;
 	case PhysicalType::FLOAT:
 		SpecializeMinMaxNFunction<MinMaxFixedValue<float>, COMPARATOR>(function);
