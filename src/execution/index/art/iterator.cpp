@@ -52,20 +52,10 @@ void RowIdVectorOutput::Normalize() {
 // IteratorKey
 //===--------------------------------------------------------------------===//
 
-bool IteratorKey::Contains(const ARTKey &key) const {
-	if (Size() < key.len) {
-		return false;
-	}
-	for (idx_t i = 0; i < key.len; i++) {
-		if (key_bytes[i] != key.data[i]) {
-			return false;
-		}
-	}
-	return true;
-}
-
 bool IteratorKey::GreaterThan(const ARTKey &key, const bool equal, const uint8_t nested_depth) const {
-	for (idx_t i = 0; i < MinValue<idx_t>(Size(), key.len); i++) {
+	D_ASSERT(Size() >= nested_depth);
+	const auto this_len = Size() - nested_depth;
+	for (idx_t i = 0; i < MinValue<idx_t>(this_len, key.len); i++) {
 		if (key_bytes[i] > key.data[i]) {
 			return true;
 		} else if (key_bytes[i] < key.data[i]) {
@@ -73,10 +63,9 @@ bool IteratorKey::GreaterThan(const ARTKey &key, const bool equal, const uint8_t
 		}
 	}
 
-	// Returns true, if current_key is greater than (or equal to) key.
-	D_ASSERT(Size() >= nested_depth);
-	auto this_len = Size() - nested_depth;
-	return equal ? this_len > key.len : this_len >= key.len;
+	// Exact match (full key or compound prefix): <= includes matching keys (false), < stops on match (true).
+	D_ASSERT(this_len >= key.len);
+	return !equal;
 }
 
 //===--------------------------------------------------------------------===//
@@ -230,25 +219,20 @@ void Iterator::FindMinimum(NodePtr current_ptr) {
 }
 
 bool Iterator::LowerBound(NodePtr current_ptr, const ARTKey &key, const bool equal) {
+	D_ASSERT(!key.Empty());
 	idx_t depth = 0;
 
 	while (current_ptr.HasMetadata()) {
-		// We found any leaf node, or a gate.
-		if (current_ptr.IsAnyLeaf() || current_ptr.GetGateStatus() == GateStatus::GATE_SET) {
-			D_ASSERT(status == GateStatus::GATE_NOT_SET);
-			D_ASSERT(current_key.Size() == key.len);
-			if (!equal && current_key.Contains(key)) {
+		// Matched the full key or a compound-key prefix.
+		if (depth == key.len) {
+			if (!equal) {
 				return Next();
 			}
-
-			if (current_ptr.GetGateStatus() == GateStatus::GATE_SET) {
-				FindMinimum(current_ptr);
-			} else {
-				last_leaf_ptr = current_ptr;
-			}
+			FindMinimum(current_ptr);
 			return true;
 		}
 
+		D_ASSERT(!current_ptr.IsAnyLeaf());
 		D_ASSERT(current_ptr.GetGateStatus() == GateStatus::GATE_NOT_SET);
 		if (current_ptr.GetType() != NType::PREFIX) {
 			auto next_byte = key[depth];
@@ -291,22 +275,25 @@ bool Iterator::LowerBound(NodePtr current_ptr, const ARTKey &key, const bool equ
 			nodes.emplace(current_ptr, 0);
 		}
 
-		// Compare the copied prefix bytes with the key bytes.
-		for (idx_t i = 0; i < prefix_count; i++) {
-			// We found a prefix byte that is less than its corresponding key byte.
-			// I.e., the subsequent node is lesser than the key. Thus, the next node
-			// is the lower bound.
+		// Compare the copied prefix bytes with the remaining key bytes.
+		const auto compare_count = MinValue<idx_t>(prefix_count, key.len - depth);
+		for (idx_t i = 0; i < compare_count; i++) {
 			if (current_key[prefix_offset + i] < key[depth + i]) {
 				return Next();
 			}
-
-			// We found a prefix byte that is greater than its corresponding key byte.
-			// I.e., the subsequent node is greater than the key. Thus, the minimum is
-			// the lower bound.
 			if (current_key[prefix_offset + i] > key[depth + i]) {
 				FindMinimum(prefix_child_ptr);
 				return true;
 			}
+		}
+
+		// The prefix matches through the end of key (exact key or compound-key prefix).
+		if (depth + prefix_count >= key.len) {
+			if (!equal) {
+				return Next();
+			}
+			FindMinimum(prefix_child_ptr);
+			return true;
 		}
 
 		// The prefix matches the key.

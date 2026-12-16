@@ -1000,8 +1000,9 @@ unique_ptr<GlobalTableFunctionState> TableScanInitGlobal(ClientContext &context,
 	}
 
 	auto &transaction = DuckTransaction::Get(context, storage.GetAttached());
-	const IndexScanTableInput scan_input {context,    duck_table.GetColumns(), input.column_indexes,
-	                                      filter_set, storage.GetTotalRows(),  transaction.view.visibility_bound};
+	const IndexScanTableInput scan_input {
+	    context,    duck_table.GetColumns(), duck_table.GetConstraints(),      input.column_indexes,
+	    filter_set, storage.GetTotalRows(),  transaction.view.visibility_bound};
 	bool index_scan = false;
 	unsafe_vector<row_t> row_ids;
 	for (auto entry : indexes.BuiltIndexEntries()) {

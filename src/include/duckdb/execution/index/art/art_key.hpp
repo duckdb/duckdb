@@ -53,6 +53,8 @@ public:
 		return ARTKey(new_data, len);
 	}
 
+	static ARTKey CreateKey(ArenaAllocator &allocator, const Value &value, StorageVersion storage_version);
+
 public:
 	data_t &operator[](idx_t i) {
 		return data[i];
@@ -96,7 +98,7 @@ class OwnedARTKey {
 public:
 	static constexpr idx_t INLINE_CAPACITY = 64;
 
-	OwnedARTKey(Allocator &allocator, const Value &value, StorageVersion storage_version);
+	OwnedARTKey() = default;
 	OwnedARTKey(const OwnedARTKey &) = delete;
 	OwnedARTKey &operator=(const OwnedARTKey &) = delete;
 	OwnedARTKey(OwnedARTKey &&) = delete;
@@ -106,6 +108,11 @@ public:
 	const ARTKey &GetKey() const {
 		return key;
 	}
+	void Append(Allocator &allocator, const Value &value, StorageVersion storage_version);
+	void Append(Allocator &allocator, const ARTKey &other);
+
+private:
+	data_ptr_t Reserve(Allocator &allocator, idx_t append_len);
 
 private:
 	data_t inline_data[INLINE_CAPACITY];
