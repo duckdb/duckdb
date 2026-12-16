@@ -430,6 +430,18 @@ SELECT store, sum(amount) FROM sales WHERE month = 1 GROUP BY store UNION ALL SE
 4	2200
 4	2950
 
+# ROLLUP branches without aggregates are kept, so the empty month 4 still has a row for the empty grouping set
+query I
+SELECT store FROM sales WHERE month = 3 GROUP BY ROLLUP (store) UNION ALL SELECT store FROM sales WHERE month = 4 GROUP BY ROLLUP (store) ORDER BY ALL;
+----
+0
+1
+2
+3
+4
+NULL
+NULL
+
 # two filter shapes in one UNION ALL: the branches of each shape are merged with each other
 query III
 SELECT store, sum(amount), count(*) FROM sales WHERE month = 1 AND year = 2000 GROUP BY store UNION ALL SELECT store, sum(amount), count(*) FROM sales WHERE month = 5 GROUP BY store UNION ALL SELECT store, sum(amount), count(*) FROM sales WHERE month = 2 AND year = 2000 GROUP BY store UNION ALL SELECT store, sum(amount), count(*) FROM sales WHERE month = 6 GROUP BY store ORDER BY ALL;
