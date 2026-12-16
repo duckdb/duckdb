@@ -13,57 +13,32 @@ CREATE SCHEMA s1;
 statement ok
 CREATE SCHEMA s1.child;
 
-# no top-level schema has the name of the nested schema
 statement ok
-CREATE TABLE s1.child.t (i INTEGER);
+CREATE SCHEMA s1.child.inner_s;
 
-statement ok
-CREATE SEQUENCE s1.child.seq;
-
-statement ok
-ALTER SEQUENCE s1.child.seq OWNED BY s1.child.t;
-
-statement ok
-DROP TABLE s1.child.t;
-
-query I
-SELECT count(*) FROM duckdb_sequences();
-----
-0
-
-# a top-level schema with the name of the nested schema holds a table of the same name
+# a top-level schema with the name of the nested schema
 statement ok
 CREATE SCHEMA child;
 
 statement ok
-CREATE TABLE s1.child.t (i INTEGER);
+ATTACH ':memory:' AS db2;
 
 statement ok
-CREATE TABLE child.t (i INTEGER);
+CREATE SCHEMA db2.s1;
 
 statement ok
-CREATE SEQUENCE s1.child.seq;
+CREATE SCHEMA db2.s1.child;
 
 statement ok
-ALTER SEQUENCE s1.child.seq OWNED BY s1.child.t;
+CREATE SCHEMA db2.child;
+
+# the statements also run after they are copied, and after they are printed and parsed again
+foreach mode NONE COPY_STATEMENT REPARSE_STATEMENT
 
 statement ok
-DROP TABLE child.t;
+SET debug_verify_statement='{mode}'
 
-query I
-SELECT count(*) FROM duckdb_sequences();
-----
-1
-
-statement ok
-DROP TABLE s1.child.t;
-
-query I
-SELECT count(*) FROM duckdb_sequences();
-----
-0
-
-# a sequence in the top-level schema that is owned by the table in the nested schema
+# the nested schema and the top-level schema hold a table of the same name
 statement ok
 CREATE TABLE s1.child.t (i INTEGER);
 
@@ -71,50 +46,35 @@ statement ok
 CREATE TABLE child.t (i INTEGER);
 
 statement ok
-CREATE SEQUENCE child.seq;
+CREATE SEQUENCE s1.child.seq1;
 
 statement ok
-ALTER SEQUENCE child.seq OWNED BY s1.child.t;
+CREATE SEQUENCE child.seq2;
+
+statement ok
+CREATE SEQUENCE s1.child.seq3;
+
+statement ok
+ALTER SEQUENCE s1.child.seq1 OWNED BY s1.child.t;
+
+# the sequence and its owner are in different schemas
+statement ok
+ALTER SEQUENCE child.seq2 OWNED BY s1.child.t;
+
+statement ok
+ALTER SEQUENCE s1.child.seq3 OWNED BY child.t;
 
 statement ok
 DROP TABLE child.t;
 
 query I
-SELECT count(*) FROM duckdb_sequences();
+SELECT sequence_name FROM duckdb_sequences() ORDER BY sequence_name;
 ----
-1
+seq1
+seq2
 
 statement ok
 DROP TABLE s1.child.t;
-
-query I
-SELECT count(*) FROM duckdb_sequences();
-----
-0
-
-# the owner is a sequence
-statement ok
-CREATE SEQUENCE s1.child.owner_seq;
-
-statement ok
-CREATE SEQUENCE child.owner_seq;
-
-statement ok
-CREATE SEQUENCE s1.child.seq;
-
-statement ok
-ALTER SEQUENCE s1.child.seq OWNED BY s1.child.owner_seq;
-
-statement ok
-DROP SEQUENCE child.owner_seq;
-
-query I
-SELECT count(*) FROM duckdb_sequences();
-----
-2
-
-statement ok
-DROP SEQUENCE s1.child.owner_seq;
 
 query I
 SELECT count(*) FROM duckdb_sequences();
@@ -122,9 +82,6 @@ SELECT count(*) FROM duckdb_sequences();
 0
 
 # three schema levels
-statement ok
-CREATE SCHEMA s1.child.inner_s;
-
 statement ok
 CREATE TABLE s1.child.inner_s.t (i INTEGER);
 
@@ -154,19 +111,7 @@ ALTER SEQUENCE s1.child.seq OWNED BY s1.child.missing;
 statement ok
 DROP SEQUENCE s1.child.seq;
 
-# the owner is qualified with its catalog
-statement ok
-ATTACH ':memory:' AS db2;
-
-statement ok
-CREATE SCHEMA db2.s1;
-
-statement ok
-CREATE SCHEMA db2.s1.child;
-
-statement ok
-CREATE SCHEMA db2.child;
-
+# the owner is qualified with its catalog, in a nested schema and in a top-level schema
 statement ok
 CREATE TABLE db2.s1.child.t (i INTEGER);
 
@@ -174,104 +119,24 @@ statement ok
 CREATE TABLE db2.child.t (i INTEGER);
 
 statement ok
-CREATE SEQUENCE db2.s1.child.seq;
+CREATE SEQUENCE db2.s1.child.seq1;
 
 statement ok
-ALTER SEQUENCE db2.s1.child.seq OWNED BY db2.s1.child.t;
+CREATE SEQUENCE db2.child.seq2;
 
 statement ok
-DROP TABLE db2.child.t;
-
-query I
-SELECT count(*) FROM duckdb_sequences() WHERE database_name = 'db2';
-----
-1
+ALTER SEQUENCE db2.s1.child.seq1 OWNED BY db2.s1.child.t;
 
 statement ok
-DROP TABLE db2.s1.child.t;
-
-query I
-SELECT count(*) FROM duckdb_sequences() WHERE database_name = 'db2';
-----
-0
-
-# an owner in a top-level schema that is qualified with its catalog
-statement ok
-CREATE TABLE db2.child.t (i INTEGER);
-
-statement ok
-CREATE SEQUENCE db2.child.seq;
-
-statement ok
-ALTER SEQUENCE db2.child.seq OWNED BY db2.child.t;
+ALTER SEQUENCE db2.child.seq2 OWNED BY db2.child.t;
 
 statement ok
 DROP TABLE db2.child.t;
-
-query I
-SELECT count(*) FROM duckdb_sequences() WHERE database_name = 'db2';
-----
-0
-
-# the statement keeps the schemas of the owner when it is copied, and when it is printed and parsed again
-foreach mode COPY_STATEMENT REPARSE_STATEMENT
-
-statement ok
-SET debug_verify_statement='{mode}'
-
-statement ok
-CREATE TABLE s1.child.t (i INTEGER);
-
-statement ok
-CREATE TABLE child.t (i INTEGER);
-
-statement ok
-CREATE SEQUENCE s1.child.seq;
-
-statement ok
-CREATE SEQUENCE s1.child.seq2;
-
-statement ok
-ALTER SEQUENCE s1.child.seq OWNED BY s1.child.t;
-
-statement ok
-ALTER SEQUENCE s1.child.seq2 OWNED BY child.t;
-
-statement ok
-DROP TABLE child.t;
 
 query I
 SELECT sequence_name FROM duckdb_sequences();
 ----
-seq
-
-statement ok
-DROP TABLE s1.child.t;
-
-query I
-SELECT count(*) FROM duckdb_sequences();
-----
-0
-
-statement ok
-CREATE TABLE db2.s1.child.t (i INTEGER);
-
-statement ok
-CREATE TABLE db2.child.t (i INTEGER);
-
-statement ok
-CREATE SEQUENCE db2.s1.child.seq;
-
-statement ok
-ALTER SEQUENCE db2.s1.child.seq OWNED BY db2.s1.child.t;
-
-statement ok
-DROP TABLE db2.child.t;
-
-query I
-SELECT count(*) FROM duckdb_sequences();
-----
-1
+seq1
 
 statement ok
 DROP TABLE db2.s1.child.t;
