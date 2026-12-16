@@ -308,15 +308,22 @@ ErrorData BindContext::TableNotFoundError(const BindingAlias &alias) const {
 	                 StringUtil::Format("Referenced table \"%s\" not found!%s", main_alias, candidate_str));
 }
 
-vector<reference<Binding>> BindContext::GetBindings(const BindingAlias &alias, ErrorData &out_error) {
-	vector<reference<Binding>> matching_bindings;
+static bool ValidateLookupAlias(const BindingAlias &alias, ErrorData &out_error) {
 	if (alias.IsEmptyName()) {
 		// relations cannot have an empty name
 		out_error = ErrorData(ExceptionType::BINDER, "Referenced table \"\" not found!");
-		return matching_bindings;
+		return false;
 	}
 	if (!alias.IsSet()) {
 		throw InternalException("BindingAlias is not set");
+	}
+	return true;
+}
+
+vector<reference<Binding>> BindContext::GetBindings(const BindingAlias &alias, ErrorData &out_error) {
+	vector<reference<Binding>> matching_bindings;
+	if (!ValidateLookupAlias(alias, out_error)) {
+		return matching_bindings;
 	}
 	for (auto &binding : bindings_list) {
 		if (binding->GetBindingAlias().Matches(alias)) {
@@ -372,13 +379,8 @@ string BindContext::AmbiguityException(const BindingAlias &alias, const vector<r
 
 optional_ptr<Binding> BindContext::GetBinding(const BindingAlias &alias, const Identifier &column_name,
                                               ErrorData &out_error) {
-	if (alias.IsEmptyName()) {
-		// relations cannot have an empty name
-		out_error = ErrorData(ExceptionType::BINDER, "Referenced table \"\" not found!");
+	if (!ValidateLookupAlias(alias, out_error)) {
 		return nullptr;
-	}
-	if (!alias.IsSet()) {
-		throw InternalException("BindingAlias is not set");
 	}
 
 	optional_ptr<Binding> first_table_match;
@@ -415,13 +417,8 @@ optional_ptr<Binding> BindContext::GetBinding(const BindingAlias &alias, const I
 }
 
 optional_ptr<Binding> BindContext::GetBinding(const BindingAlias &alias, ErrorData &out_error) {
-	if (alias.IsEmptyName()) {
-		// relations cannot have an empty name
-		out_error = ErrorData(ExceptionType::BINDER, "Referenced table \"\" not found!");
+	if (!ValidateLookupAlias(alias, out_error)) {
 		return nullptr;
-	}
-	if (!alias.IsSet()) {
-		throw InternalException("BindingAlias is not set");
 	}
 	optional_ptr<Binding> result;
 	for (auto &binding : bindings_list) {
