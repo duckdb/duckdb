@@ -135,6 +135,7 @@ static CardinalityValue EstimateFullJoinCardinality(LogicalComparisonJoin &join,
 	// A shared key replaces its unmatched rows on both sides with their matching pairs.
 	auto pair_frequency = left_frequency * right_frequency;
 	auto shared = MinValue(overlap_width, MinValue(left_domain, right_domain));
+	// Choose the conservative end of the possible overlap under uniform key frequencies.
 	if (pair_frequency > left_frequency + right_frequency &&
 	    !ColumnOriginHelper::SameOrigin(*left_origin, *right_origin)) {
 		// Different columns can have gaps on opposite sides. Two complete scans of one column share every key.
