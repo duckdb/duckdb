@@ -133,10 +133,9 @@ public:
 
 	void Fetch(TransactionData transaction, DataChunk &result, const vector<StorageIndex> &column_ids,
 	           const Vector &row_identifiers, idx_t fetch_count, ColumnFetchState &state);
-	//! Scans all physical rows in [row_start, row_start + count) across row groups without vector alignment.
+	//! Scans every column of the physical rows in [row_start, row_start + count) without vector alignment.
 	//! Ignores insert/delete visibility and reads committed updates using the lowest visibility bound.
-	void ScanRange(Context &context, idx_t row_start, idx_t count, const vector<StorageIndex> &column_ids,
-	               const std::function<void(DataChunk &chunk)> &function);
+	void ScanRange(idx_t row_start, idx_t count, const std::function<void(DataChunk &chunk)> &function);
 
 	//! Returns true, if the row group can fetch the row id for the transaction.
 	bool CanFetch(TransactionData, const row_t row_id);

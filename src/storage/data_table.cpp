@@ -1353,17 +1353,7 @@ void DataTable::FinalizeAppend(DuckTransaction &transaction, TableAppendState &s
 }
 
 void DataTable::ScanTableSegment(idx_t row_start, idx_t count, const std::function<void(DataChunk &chunk)> &function) {
-	if (count == 0) {
-		return;
-	}
-
-	vector<StorageIndex> column_ids;
-	column_ids.reserve(this->column_definitions.size());
-	for (idx_t i = 0; i < this->column_definitions.size(); i++) {
-		column_ids.emplace_back(i);
-	}
-
-	row_groups->ScanRange(db.GetContext(), row_start, count, column_ids, function);
+	row_groups->ScanRange(row_start, count, function);
 }
 
 void DataTable::MergeStorage(RowGroupCollection &data, optional_ptr<StorageCommitState> commit_state) {

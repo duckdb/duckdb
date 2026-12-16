@@ -664,37 +664,29 @@ void RowGroupCollection::Fetch(TransactionData transaction, DataChunk &result, c
 	result.SetChildCardinality(count);
 }
 
-void RowGroupCollection::ScanRange(Context &context, idx_t row_start, idx_t count,
-                                   const vector<StorageIndex> &column_ids,
+void RowGroupCollection::ScanRange(idx_t row_start, idx_t count,
                                    const std::function<void(DataChunk &chunk)> &function) {
 	if (count == 0) {
 		return;
 	}
 
-	auto &transaction_manager = DuckTransactionManager::Get(GetAttached());
+	auto &attached = GetAttached();
+	auto &context = attached.GetContext();
+	auto &transaction_manager = DuckTransactionManager::Get(attached);
 	TransactionData transaction(MAX_TRANSACTION_ID, transaction_manager.LowestVisibilityBound());
 	TableScanOptions scan_options;
 	scan_options.scan_transaction = &transaction;
 
-	vector<LogicalType> scan_types;
-	scan_types.reserve(column_ids.size());
 	vector<ColumnScanState> column_scans;
-	column_scans.reserve(column_ids.size());
-	for (idx_t i = 0; i < column_ids.size(); i++) {
-		if (column_ids[i].IsRowIdColumn() || column_ids[i].IsRowNumberColumn() || column_ids[i].IsPushdownExtract()) {
-			throw InternalException(
-			    "RowGroupCollection::ScanRange does not support virtual or pushdown-extract columns");
-		}
-		D_ASSERT(column_ids[i].GetPrimaryIndex() < types.size());
-		auto &col_type = types[column_ids[i].GetPrimaryIndex()];
-		scan_types.push_back(col_type);
+	column_scans.reserve(types.size());
+	for (idx_t i = 0; i < types.size(); i++) {
 		column_scans.emplace_back(nullptr, context);
-		column_scans.back().Initialize(context, col_type, column_ids[i], &scan_options);
+		column_scans.back().Initialize(context, types[i], StorageIndex(i), &scan_options);
 	}
 
 	const idx_t chunk_capacity = MinValue<idx_t>(count, STANDARD_VECTOR_SIZE);
 	DataChunk chunk;
-	chunk.Initialize(GetAllocator(), scan_types, chunk_capacity);
+	chunk.Initialize(GetAllocator(), types, chunk_capacity);
 
 	auto row_groups = GetRowGroups();
 	idx_t current_row = row_start;
@@ -725,8 +717,8 @@ void RowGroupCollection::ScanRange(Context &context, idx_t row_start, idx_t coun
 		if (rg_offset < rg_count) {
 			const idx_t rg_scan_count = MinValue<idx_t>(rg_count - rg_offset, remaining);
 			const idx_t rg_end = rg_offset + rg_scan_count;
-			for (idx_t i = 0; i < column_ids.size(); i++) {
-				auto &col_data = rg.GetRawColumnData(column_ids[i]);
+			for (idx_t i = 0; i < types.size(); i++) {
+				auto &col_data = rg.GetRawColumnData(i);
 				col_data.InitializeScanWithOffset(column_scans[i], rg_offset);
 			}
 			while (rg_offset < rg_end) {
@@ -735,8 +727,8 @@ void RowGroupCollection::ScanRange(Context &context, idx_t row_start, idx_t coun
 				}
 				needs_reset = true;
 				const idx_t scan_count = MinValue<idx_t>(chunk_capacity, rg_end - rg_offset);
-				for (idx_t i = 0; i < column_ids.size(); i++) {
-					auto &col_data = rg.GetRawColumnData(column_ids[i]);
+				for (idx_t i = 0; i < types.size(); i++) {
+					auto &col_data = rg.GetRawColumnData(i);
 					auto scanned = col_data.ScanCount(column_scans[i], chunk.data[i], scan_count);
 					if (scanned != scan_count) {
 						throw InternalException("RowGroupCollection::ScanRange: scanned %llu rows, expected %llu",
