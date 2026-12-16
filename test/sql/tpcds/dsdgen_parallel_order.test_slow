@@ -1,0 +1,39 @@
+# name: test/sql/tpcds/dsdgen_parallel_order.test_slow
+# description: dsdgen produces the same rows in the same order, whatever the number of threads
+# group: [tpcds]
+
+require tpcds
+
+statement ok
+CREATE SCHEMA sequential;
+
+statement ok
+CREATE SCHEMA parallel;
+
+statement ok
+SET threads=1;
+
+# SF 0.1 splits the larger tables into several work items
+statement ok
+CALL dsdgen(sf=0.1, schema='sequential');
+
+statement ok
+SET threads=8;
+
+statement ok
+CALL dsdgen(sf=0.1, schema='parallel');
+
+foreach tbl call_center catalog_page catalog_returns catalog_sales customer customer_address customer_demographics date_dim household_demographics income_band inventory item promotion reason ship_mode store store_returns store_sales time_dim warehouse web_page web_returns web_sales web_site
+
+query I
+SELECT (SELECT count(*) FROM sequential.{tbl}) = (SELECT count(*) FROM parallel.{tbl})
+----
+true
+
+# rowid follows the insertion order, so this compares the rows position by position
+query I
+SELECT (SELECT sum(hash(t, rowid)) FROM sequential.{tbl} t) = (SELECT sum(hash(t, rowid)) FROM parallel.{tbl} t)
+----
+true
+
+endloop

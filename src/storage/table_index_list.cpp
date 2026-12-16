@@ -1,5 +1,6 @@
 #include "duckdb/storage/table/table_index_list.hpp"
 #include "duckdb/common/assert.hpp"
+#include "duckdb/common/exception/transaction_exception.hpp"
 #include "duckdb/common/shared_ptr_ipp.hpp"
 #include "duckdb/common/typedefs.hpp"
 #include "duckdb/common/unique_ptr.hpp"
@@ -28,14 +29,14 @@
 namespace duckdb {
 
 template <class T>
-TableIndexIterationHelper<T>::TableIndexIterationHelper(const TableIndexList &index_list)
-    : lock(index_list.index_entries_lock), index_entries(index_list.index_entries) {
+TableIndexIterationHelper<T>::TableIndexIterationHelper(const TableIndexList &index_list, bool skip_building_p)
+    : lock(index_list.index_entries_lock), index_entries(index_list.index_entries), skip_building(skip_building_p) {
 }
 
 template <class T>
 TableIndexIterationHelper<T>::TableIndexIterator::TableIndexIterator(
-    optional_ptr<const vector<shared_ptr<IndexEntry>>> index_entries_p)
-    : index_entries(index_entries_p) {
+    optional_ptr<const vector<shared_ptr<IndexEntry>>> index_entries_p, bool skip_building_p)
+    : index_entries(index_entries_p), skip_building(skip_building_p) {
 	if (index_entries) {
 		if (index_entries->empty()) {
 			index_entries = nullptr;
@@ -43,11 +44,11 @@ TableIndexIterationHelper<T>::TableIndexIterator::TableIndexIterator(
 			index = 0;
 		}
 	}
+	SkipBuilding();
 }
 
 template <class T>
-typename TableIndexIterationHelper<T>::TableIndexIterator &
-TableIndexIterationHelper<T>::TableIndexIterator::operator++() {
+void TableIndexIterationHelper<T>::TableIndexIterator::Advance() {
 	if (index_entries) {
 		auto next_index = index.GetIndex() + 1;
 		if (next_index >= index_entries->size()) {
@@ -59,6 +60,20 @@ TableIndexIterationHelper<T>::TableIndexIterator::operator++() {
 			index = next_index;
 		}
 	}
+}
+
+template <class T>
+void TableIndexIterationHelper<T>::TableIndexIterator::SkipBuilding() {
+	while (skip_building && index_entries && index_entries->at(index.GetIndex())->IsBuilding()) {
+		Advance();
+	}
+}
+
+template <class T>
+typename TableIndexIterationHelper<T>::TableIndexIterator &
+TableIndexIterationHelper<T>::TableIndexIterator::operator++() {
+	Advance();
+	SkipBuilding();
 	return *this;
 }
 
@@ -68,7 +83,11 @@ bool TableIndexIterationHelper<T>::TableIndexIterator::operator!=(const TableInd
 }
 
 TableIndexIterationHelper<shared_ptr<IndexEntry>> TableIndexList::IndexEntries() const {
-	return TableIndexIterationHelper<shared_ptr<IndexEntry>>(*this);
+	return TableIndexIterationHelper<shared_ptr<IndexEntry>>(*this, false);
+}
+
+TableIndexIterationHelper<shared_ptr<IndexEntry>> TableIndexList::BuiltIndexEntries() const {
+	return TableIndexIterationHelper<shared_ptr<IndexEntry>>(*this, true);
 }
 
 template <>
@@ -103,6 +122,56 @@ shared_ptr<IndexEntry> TableIndexList::AddIndex(unique_ptr<Index> index, idx_t i
 	return index_entry;
 }
 
+shared_ptr<IndexEntry> TableIndexList::AddBuildingIndex(const BoundIndex &index_template, transaction_t build_commit,
+                                                        transaction_t build_transaction, idx_t build_query) {
+	annotated_lock_guard lock(index_entries_lock);
+	auto index_entry = make_shared_ptr<IndexEntry>(index_template, build_commit, build_transaction, build_query);
+	index_entries.push_back(index_entry);
+	return index_entry;
+}
+
+shared_ptr<IndexEntry> TableIndexList::AddBuildingIndex(unique_ptr<UnboundIndex> placeholder,
+                                                        transaction_t build_commit, transaction_t build_transaction,
+                                                        idx_t build_query) {
+	annotated_lock_guard lock(index_entries_lock);
+	auto index_entry =
+	    make_shared_ptr<IndexEntry>(std::move(placeholder), build_commit, build_transaction, build_query);
+	index_entries.push_back(index_entry);
+	return index_entry;
+}
+
+shared_ptr<IndexEntry> TableIndexList::FindBuildingIndex(transaction_t build_transaction, idx_t build_query) const {
+	annotated_lock_guard lock(index_entries_lock);
+	for (auto &entry : index_entries) {
+		// connections that share a transaction can build indexes on the table at the same time
+		if (entry->IsBuilding() && entry->GetBuildTransaction() == build_transaction &&
+		    entry->GetBuildQuery() == build_query) {
+			return entry;
+		}
+	}
+	return nullptr;
+}
+
+void TableIndexList::RemoveBuildingIndex(const IndexEntry &entry) {
+	// a failed build is never published: commits that still hold it only write deltas nobody reads
+	annotated_lock_guard lock(index_entries_lock);
+	for (idx_t i = 0; i < index_entries.size(); i++) {
+		if (index_entries[i].get() == &entry && entry.IsBuilding()) {
+			index_entries.erase_at(i);
+			return;
+		}
+	}
+}
+
+idx_t TableIndexList::CountBuiltIndexes() const {
+	idx_t count = 0;
+	for (auto entry : BuiltIndexEntries()) {
+		(void)entry;
+		count++;
+	}
+	return count;
+}
+
 void TableIndexList::InitializeLocalIndexes(TableIndexList &delete_indexes, TableIndexList &append_indexes) const {
 	D_ASSERT(this != &delete_indexes);
 	D_ASSERT(this != &append_indexes);
@@ -116,6 +185,30 @@ void TableIndexList::InitializeLocalIndexes(TableIndexList &delete_indexes, Tabl
 	}
 }
 
+void TableIndexList::RemoveDroppedLocalIndexes(TableIndexList &local_indexes) const {
+	D_ASSERT(this != &local_indexes);
+	vector<idx_t> dropped_oids;
+	{
+		annotated_lock_guard local_lock(local_indexes.index_entries_lock);
+		for (const auto &local_entry : local_indexes.index_entries) {
+			dropped_oids.push_back(local_entry->GetIndexOid());
+		}
+	}
+	if (dropped_oids.empty()) {
+		return;
+	}
+	{
+		annotated_lock_guard lock(index_entries_lock);
+		for (const auto &entry : index_entries) {
+			dropped_oids.erase(std::remove(dropped_oids.begin(), dropped_oids.end(), entry->GetIndexOid()),
+			                   dropped_oids.end());
+		}
+	}
+	for (const auto index_oid : dropped_oids) {
+		local_indexes.RemoveIndex(index_oid);
+	}
+}
+
 void TableIndexList::Append(DataChunk &chunk, Vector &row_ids) {
 	annotated_lock_guard lock(index_entries_lock);
 	for (const auto &entry : index_entries) {
@@ -125,7 +218,7 @@ void TableIndexList::Append(DataChunk &chunk, Vector &row_ids) {
 
 ErrorData TableIndexList::Append(optional_ptr<TableIndexList> delete_indexes, DataChunk &chunk, row_t row_start,
                                  IndexAppendMode append_mode, optional_idx active_checkpoint) {
-	Vector row_ids(LogicalType::ROW_TYPE);
+	Vector row_ids(LogicalType::ROW_TYPE, chunk.size());
 	VectorOperations::GenerateSequence(row_ids, chunk.size(), row_start, 1);
 
 	annotated_lock_guard lock(index_entries_lock);
@@ -160,7 +253,7 @@ void TableIndexList::RevertAppend(DataChunk &chunk, Vector &row_ids) {
 }
 
 void TableIndexList::RevertAppend(DataChunk &chunk, row_t row_start) {
-	Vector row_ids(LogicalType::ROW_TYPE);
+	Vector row_ids(LogicalType::ROW_TYPE, chunk.size());
 	VectorOperations::GenerateSequence(row_ids, chunk.size(), row_start, 1);
 	RevertAppend(chunk, row_ids);
 }
@@ -173,10 +266,15 @@ void TableIndexList::AppendToDeleteIndexes(DataChunk &chunk, Vector &row_ids) {
 }
 
 void TableIndexList::RemoveFromIndexes(DataChunk &chunk, Vector &row_ids, const IndexRemovalType removal_type,
-                                       const optional_idx active_checkpoint) {
+                                       const optional_idx active_checkpoint, const VisibilityBound bound,
+                                       const transaction_t commit_id) {
 	annotated_lock_guard lock(index_entries_lock);
 	for (const auto &entry : index_entries) {
-		entry->RemoveFromIndex(chunk, row_ids, removal_type, active_checkpoint);
+		if (!entry->AddedBefore(bound)) {
+			// the index was added after this delete committed, so its build never inserted the deleted rows
+			continue;
+		}
+		entry->RemoveFromIndex(chunk, row_ids, removal_type, active_checkpoint, commit_id);
 	}
 }
 
@@ -267,8 +365,7 @@ void TableIndexList::Vacuum() {
 }
 
 void TableIndexList::Rebuild(const IndexRebuildScan &scan) {
-	annotated_lock_guard lock(index_entries_lock);
-	for (const auto &entry : index_entries) {
+	for (auto entry : BuiltIndexEntries()) {
 		entry->Rebuild(scan);
 	}
 }
@@ -280,15 +377,15 @@ void TableIndexList::VerifyBuffers() const {
 	}
 }
 
-void TableIndexList::VerifyUpdate(const vector<PhysicalIndex> &column_ids) const {
-#ifdef DEBUG
+void TableIndexList::VerifyUpdate(const vector<PhysicalIndex> &column_ids, const Identifier &table_name) const {
 	annotated_lock_guard lock(index_entries_lock);
 	for (const auto &entry : index_entries) {
-		entry->VerifyUpdate(column_ids);
+		if (entry->IndexIsUpdated(column_ids)) {
+			throw TransactionException("Transaction conflict: an index on a column that the UPDATE of table %s "
+			                           "changes was created after the UPDATE was planned",
+			                           table_name);
+		}
 	}
-#else
-	(void)column_ids;
-#endif
 }
 
 vector<IndexInfo> TableIndexList::GetStorageInfo() const {
@@ -361,7 +458,7 @@ void TableIndexList::Bind(ClientContext &context, DataTableInfo &table_info, con
                           bool skip_mismatched_keys) {
 	{
 		// Early-out, if we have no unbound indexes.
-		annotated_lock_guard lock(index_entries_lock);
+		annotated_shared_lock lock(index_entries_lock);
 		if (unbound_count == 0) {
 			return;
 		}
@@ -461,7 +558,7 @@ void TableIndexList::Bind(ClientContext &context, DataTableInfo &table_info, con
 
 shared_ptr<IndexEntry> TableIndexList::FindForeignKeyIndex(const vector<PhysicalIndex> &fk_keys,
                                                            const ForeignKeyType fk_type) {
-	annotated_lock_guard<annotated_mutex> lock(index_entries_lock);
+	annotated_lock_guard lock(index_entries_lock);
 	for (auto &entry : index_entries) {
 		if (entry->IsForeignKeyIndex(fk_keys, fk_type)) {
 			return entry;
@@ -494,10 +591,13 @@ void TableIndexList::VerifyForeignKey(optional_ptr<const TableIndexList> delete_
 	entry->VerifyForeignKey(delete_entry, chunk, conflict_manager);
 }
 
-unordered_set<column_t> TableIndexList::GetIndexedColumns() const {
+unordered_set<column_t> TableIndexList::GetIndexedColumns(const VisibilityBound bound) const {
 	annotated_lock_guard lock(index_entries_lock);
 	unordered_set<column_t> column_ids;
 	for (const auto &entry : index_entries) {
+		if (!entry->AddedBefore(bound)) {
+			continue;
+		}
 		auto index_info = entry->GetStorageInfo();
 		column_ids.insert(index_info.column_set.begin(), index_info.column_set.end());
 	}
@@ -527,12 +627,8 @@ private:
 } // namespace
 
 vector<shared_ptr<const IndexStorageInfo>> TableIndexList::Checkpoint(TableIndexWriter &writer) {
-	annotated_lock_guard lock(index_entries_lock);
-
 	vector<shared_ptr<const IndexStorageInfo>> infos;
-	infos.reserve(index_entries.size());
-
-	for (const auto &entry : index_entries) {
+	for (auto entry : BuiltIndexEntries()) {
 		auto checkpoint = entry->Checkpoint(writer);
 		if (checkpoint.shadow_index) {
 			writer.AddPendingPublication(make_uniq<PendingIndexPublication>(entry, std::move(checkpoint.shadow_index)));
@@ -582,8 +678,7 @@ unique_ptr<IndexStorageInfo> TableIndexList::SerializeToWAL(idx_t index_oid, con
 }
 
 void TableIndexList::MergeCheckpointDeltas(const optional_idx checkpoint_id) const {
-	annotated_lock_guard lock(index_entries_lock);
-	for (const auto &entry : index_entries) {
+	for (auto entry : BuiltIndexEntries()) {
 		entry->MergeCheckpointDeltas(checkpoint_id);
 	}
 }

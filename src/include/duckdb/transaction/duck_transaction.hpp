@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/storage/storage_lock.hpp"
 #include "duckdb/transaction/transaction.hpp"
 #include "duckdb/common/reference_map.hpp"
 #include "duckdb/common/error_data.hpp"
@@ -17,11 +18,11 @@
 
 namespace duckdb {
 class CommitDropState;
+struct DataTableInfo;
 class DuckTableEntry;
 class RowGroupCollection;
 class RowVersionManager;
 class DuckTransactionManager;
-class StorageLockKey;
 class StorageCommitState;
 struct UndoBufferProperties;
 struct WrittenRows;
@@ -32,6 +33,8 @@ struct CommitInfo {
 	optional_ptr<CommitDropState> drop_state;
 	//! WAL offset covering the commit's flush marker (0 if no WAL was written)
 	idx_t wal_sync_offset = 0;
+	//! Whether the commit left deleted rows in deleted_rows_in_use for cleanup
+	bool has_index_deletes = false;
 };
 
 class DuckTransaction : public Transaction {
@@ -67,8 +70,8 @@ public:
 	void PushCatalogEntry(CatalogEntry &entry, data_ptr_t extra_data, idx_t extra_data_size);
 	void PushAttach(AttachedDatabase &db);
 
-	//! Acquire a shared checkpoint lock for a statement, or return null if this transaction already holds one.
-	unique_ptr<StorageLockKey> GetCheckpointLockForStatement();
+	//! Acquire a shared checkpoint lock for a statement, or return an empty key if this transaction already holds one.
+	StorageLockKey GetCheckpointLockForStatement();
 	void SetModifications(DatabaseModificationType type) override;
 
 	bool ShouldWriteToWAL(AttachedDatabase &db);
@@ -81,7 +84,7 @@ public:
 	                     unique_ptr<StorageCommitState> &commit_state) noexcept;
 	//! Commit the current transaction with the given commit identifier. Returns an error message if the transaction
 	//! commit failed, or an empty string if the commit was successful
-	ErrorData Commit(ClientContext &context, AttachedDatabase &db, CommitInfo &commit_info,
+	ErrorData Commit(AttachedDatabase &db, CommitInfo &commit_info,
 	                 unique_ptr<StorageCommitState> commit_state) noexcept;
 	//! Returns whether or not a commit of this transaction should trigger an automatic checkpoint
 	bool AutomaticCheckpoint(AttachedDatabase &db, const UndoBufferProperties &properties);
@@ -93,6 +96,8 @@ public:
 
 	bool ChangesMade();
 	UndoBufferProperties GetUndoProperties();
+	//! Whether the transaction deleted committed rows of the table (or of another version of it, see ALTER)
+	bool DeletedFrom(DataTable &table);
 
 	//! Pushes the undo entry of a delete (DELETE_TUPLE) or of an update's markers (UPDATE_ROWS) in one vector
 	void PushWrite(UndoFlags type, DuckTableEntry &table_entry, RowVersionManager &info, idx_t vector_idx,
@@ -111,10 +116,13 @@ public:
 		return view.transaction_id;
 	}
 
-	unique_ptr<StorageLockKey> TryGetCheckpointLock();
+	StorageLockKey TryGetCheckpointLock();
 
 	void SetIsCheckpointTransaction() {
 		is_checkpoint_transaction = true;
+	}
+	bool IsCheckpointTransaction() const {
+		return is_checkpoint_transaction;
 	}
 
 private:
@@ -123,16 +131,22 @@ private:
 	UndoBuffer undo_buffer;
 	//! The set of uncommitted appends for the transaction
 	unique_ptr<LocalStorage> storage;
+	//! Guards deleted_tables against the concurrent deletes of connections sharing the transaction
+	mutex deleted_tables_lock;
+	//! The tables the transaction deleted committed rows from
+	reference_set_t<DataTableInfo> deleted_tables;
+	//! Guards checkpoint_lock and vacuum_lock (statements of the transaction can run concurrently)
+	mutex lock_keys_lock;
 	//! Lock that prevents checkpoints from starting
-	unique_ptr<StorageLockKey> checkpoint_lock;
+	StorageLockKey checkpoint_lock;
 	//! Lock that prevents vacuums from starting
-	unique_ptr<StorageLockKey> vacuum_lock;
+	StorageLockKey vacuum_lock;
 	//! Lock for accessing sequence_usage
 	mutex sequence_lock;
 	//! Map of all sequences that were used during the transaction and the value they had in this transaction
 	reference_map_t<SequenceCatalogEntry, reference<SequenceValue>> sequence_usage;
 	//! Flag to prevent auto-checkpointing inside a checkpoint transaction.
-	bool is_checkpoint_transaction = false;
+	atomic<bool> is_checkpoint_transaction {false};
 };
 
 } // namespace duckdb

@@ -6,6 +6,9 @@
 #include "duckdb/common/operator/multiply.hpp"
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
 #include "duckdb/common/set.hpp"
+#include "duckdb/common/virtual_file_system.hpp"
+#include "duckdb/function/file_compression_function.hpp"
+#include "duckdb/main/context.hpp"
 #include "duckdb/parser/keyword_helper.hpp"
 
 namespace duckdb {
@@ -111,12 +114,8 @@ void CSVReaderOptions::SetHeader(bool input) {
 	this->dialect_options.header.Set(input);
 }
 
-void CSVReaderOptions::SetCompression(const string &compression_p) {
-	this->compression = FileCompressionType(compression_p);
-}
-
-string CSVReaderOptions::GetEscape() const {
-	return std::string(1, this->dialect_options.state_machine_options.escape.GetValue());
+void CSVReaderOptions::SetCompression(Context &context, const string &compression_p) {
+	this->compression = FileCompressionFunction::ParseCompression(context.TryGetClientContext(), compression_p);
 }
 
 void CSVReaderOptions::SetEscape(const string &input) {
@@ -141,10 +140,6 @@ void CSVReaderOptions::SetSkipRows(int64_t skip_rows) {
 	dialect_options.skip_rows.Set(NumericCast<idx_t>(skip_rows));
 }
 
-string CSVReaderOptions::GetDelimiter() const {
-	return this->dialect_options.state_machine_options.delimiter.GetValue();
-}
-
 void CSVReaderOptions::SetDelimiter(const string &input) {
 	auto delim_str = StringUtil::Replace(input, "\\t", "\t");
 	if (delim_str.size() > 4) {
@@ -155,10 +150,6 @@ void CSVReaderOptions::SetDelimiter(const string &input) {
 		throw BinderException("CSV Reader function option delim and sep are aliases, only one can be supplied");
 	}
 	this->dialect_options.state_machine_options.delimiter.Set(delim_str);
-}
-
-string CSVReaderOptions::GetQuote() const {
-	return std::string(1, this->dialect_options.state_machine_options.quote.GetValue());
 }
 
 void CSVReaderOptions::SetQuote(const string &quote_p) {
@@ -172,10 +163,6 @@ void CSVReaderOptions::SetQuote(const string &quote_p) {
 	this->dialect_options.state_machine_options.quote.Set(quote_str[0]);
 }
 
-string CSVReaderOptions::GetComment() const {
-	return std::string(1, this->dialect_options.state_machine_options.comment.GetValue());
-}
-
 void CSVReaderOptions::SetComment(const string &comment_p) {
 	auto comment_str = comment_p;
 	if (comment_str.size() > 1) {
@@ -185,21 +172,6 @@ void CSVReaderOptions::SetComment(const string &comment_p) {
 		comment_str = string("\0", 1);
 	}
 	this->dialect_options.state_machine_options.comment.Set(comment_str[0]);
-}
-
-string CSVReaderOptions::GetNewline() const {
-	switch (dialect_options.state_machine_options.new_line.GetValue()) {
-	case NewLineIdentifier::CARRY_ON:
-		return "\\r\\n";
-	case NewLineIdentifier::SINGLE_R:
-		return "\\r";
-	case NewLineIdentifier::SINGLE_N:
-		return "\\n";
-	case NewLineIdentifier::NOT_SET:
-		return "";
-	default:
-		throw NotImplementedException("New line type not supported");
-	}
 }
 
 void CSVReaderOptions::SetNewline(const string &input) {
@@ -212,10 +184,6 @@ void CSVReaderOptions::SetNewline(const string &input) {
 	} else {
 		throw InvalidInputException("This is not accepted as a newline: " + input);
 	}
-}
-
-bool CSVReaderOptions::GetRFC4180() const {
-	return this->dialect_options.state_machine_options.strict_mode.GetValue();
 }
 
 void CSVReaderOptions::SetRFC4180(bool input) {
@@ -482,7 +450,7 @@ bool CSVReaderOptions::SetBaseOption(Context &context, const Identifier &loption
 		}
 
 	} else if (loption == "compression") {
-		SetCompression(ParseString(value, loption));
+		SetCompression(context, ParseString(value, loption));
 	} else if (loption == "strict_mode") {
 		SetRFC4180(ParseBoolean(context, value, loption));
 	} else {
@@ -498,6 +466,10 @@ string FormatOptionLine(const string &name, const CSVOption<T> &option) {
 }
 
 bool CSVReaderOptions::WasTypeManuallySet(idx_t i) const {
+	if (columns_set) {
+		// every column was given with its type, whether or not the sniffer ran
+		return true;
+	}
 	if (i >= was_type_manually_set.size()) {
 		return false;
 	}
@@ -550,15 +522,6 @@ string CSVReaderOptions::ToString(const String &current_file_path) const {
 	// Add information regarding sniffer mismatches (if any)
 	error += sniffer_user_mismatch_error;
 	return error;
-}
-
-static Value StringVectorToValue(const vector<Identifier> &vec) {
-	vector<Value> content;
-	content.reserve(vec.size());
-	for (auto &item : vec) {
-		content.push_back(Value(item));
-	}
-	return Value::LIST(LogicalType::VARCHAR, std::move(content));
 }
 
 static uint8_t GetCandidateSpecificity(const LogicalType &candidate_type) {
@@ -661,8 +624,14 @@ string CSVReaderOptions::GetUserDefinedParameters() const {
 
 void CSVReaderOptions::FromNamedParameters(const named_argument_map_t &in, ClientContext &context,
                                            MultiFileOptions &file_options) {
+	MultiFileReader::VerifySampleFilesOptions(in);
 	for (auto &kv : in) {
 		if (MultiFileReader().ParseOption(kv.first, kv.second, file_options, context)) {
+			if (kv.first == "maximum_sample_files" || kv.first == "files_to_sniff") {
+				// kept in the user arguments, so that the generated read_csv call samples the same files
+				user_defined_parameters[Identifier(StringUtil::Lower(kv.first.GetIdentifierName()))] =
+				    kv.second.ToSQLString();
+			}
 			continue;
 		}
 		ParseOption(context, kv.first, kv.second);
@@ -845,67 +814,11 @@ void CSVReaderOptions::ParseOption(ClientContext &context, const Identifier &key
 		}
 	} else if (key == "all_varchar") {
 		all_varchar = GetBooleanValue(key, val);
-	} else if (key == "files_to_sniff") {
-		files_to_sniff = ParseInteger(val, key);
-		if (files_to_sniff < 1 && files_to_sniff != -1) {
-			throw BinderException(
-			    "Unsupported parameter for files_to_sniff: value must be -1 for all files or higher than one.");
-		}
 	} else if (key == "normalize_names") {
 		normalize_names = GetBooleanValue(key, val);
 	} else {
 		SetReadOption(context.GetContext(), key, val, name_list);
 	}
-}
-void CSVReaderOptions::ToNamedParameters(named_parameter_map_t &named_params) const {
-	auto &delimiter = dialect_options.state_machine_options.delimiter;
-	auto &quote = dialect_options.state_machine_options.quote;
-	auto &escape = dialect_options.state_machine_options.escape;
-	auto &comment = dialect_options.state_machine_options.comment;
-	auto &strict_mode = dialect_options.state_machine_options.strict_mode;
-	auto &header = dialect_options.header;
-	if (delimiter.IsSetByUser()) {
-		named_params["delim"] = Value(GetDelimiter());
-	}
-	if (dialect_options.state_machine_options.new_line.IsSetByUser()) {
-		named_params["new_line"] = Value(GetNewline());
-	}
-	if (quote.IsSetByUser()) {
-		named_params["quote"] = Value(GetQuote());
-	}
-	if (escape.IsSetByUser()) {
-		named_params["escape"] = Value(GetEscape());
-	}
-	if (comment.IsSetByUser()) {
-		named_params["comment"] = Value(GetComment());
-	}
-	if (header.IsSetByUser()) {
-		named_params["header"] = Value(GetHeader());
-	}
-	if (strict_mode.IsSetByUser()) {
-		named_params["strict_mode"] = Value(GetRFC4180());
-	}
-	named_params["max_line_size"] = Value::BIGINT(NumericCast<int64_t>(maximum_line_size.GetValue()));
-	if (dialect_options.skip_rows.IsSetByUser()) {
-		named_params["skip"] = Value::BIGINT(NumericCast<int64_t>(GetSkipRows()));
-	}
-	named_params["null_padding"] = Value::BOOLEAN(null_padding);
-	named_params["parallel"] = Value::BOOLEAN(parallel);
-	if (!dialect_options.date_format.at(LogicalType::DATE).GetValue().format_specifier.empty()) {
-		named_params["dateformat"] =
-		    Value(dialect_options.date_format.at(LogicalType::DATE).GetValue().format_specifier);
-	}
-	if (!dialect_options.date_format.at(LogicalType::TIMESTAMP).GetValue().format_specifier.empty()) {
-		named_params["timestampformat"] =
-		    Value(dialect_options.date_format.at(LogicalType::TIMESTAMP).GetValue().format_specifier);
-	}
-
-	named_params["normalize_names"] = Value::BOOLEAN(normalize_names);
-	if (!name_list.empty() && !named_params.count("columns") && !named_params.count("column_names") &&
-	    !named_params.count("names")) {
-		named_params["column_names"] = StringVectorToValue(name_list);
-	}
-	named_params["all_varchar"] = Value::BOOLEAN(all_varchar);
 }
 
 } // namespace duckdb

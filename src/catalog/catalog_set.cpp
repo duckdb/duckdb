@@ -1,4 +1,6 @@
 #include "duckdb/catalog/catalog_set.hpp"
+#include "duckdb/catalog/default/default_generator.hpp"
+#include "duckdb/catalog/similar_catalog_entry.hpp"
 #include "duckdb/transaction/transaction_data.hpp"
 
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
@@ -14,6 +16,7 @@
 #include "duckdb/catalog/catalog_entry/dependency/dependency_entry.hpp"
 #include "duckdb/common/set.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/main/client_context.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/parsed_data/alter_table_info.hpp"
 #include "duckdb/transaction/duck_transaction.hpp"
@@ -24,6 +27,13 @@
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
 
 namespace duckdb {
+
+//! Counts the write with the statement of the client that performs it, if any
+static void CountWrite(CatalogTransaction &transaction) {
+	if (transaction.context) {
+		transaction.context->CountWrite();
+	}
+}
 
 void CatalogEntryMap::AddEntry(unique_ptr<CatalogEntry> entry) {
 	auto name = entry->name;
@@ -87,6 +97,9 @@ optional_ptr<CatalogEntry> CatalogEntryMap::GetEntry(const Identifier &name) {
 	return entry->second.get();
 }
 
+CatalogSet::CatalogSet(Catalog &catalog_p) : CatalogSet(catalog_p, nullptr) {
+}
+
 CatalogSet::CatalogSet(Catalog &catalog_p, unique_ptr<DefaultGenerator> defaults)
     : catalog(catalog_p.Cast<DuckCatalog>()), defaults(std::move(defaults)) {
 	D_ASSERT(catalog_p.IsDuckCatalog());
@@ -133,6 +146,10 @@ static bool IsDependencyEntry(CatalogEntry &entry) {
 }
 
 void CatalogSet::CheckCatalogEntryInvariants(CatalogEntry &value, const Identifier &name) {
+	if (name.empty()) {
+		// only columns can have an empty name
+		throw CatalogException("Empty %s name not supported", CatalogTypeToString(value.type));
+	}
 	if (value.internal && !catalog.IsSystemCatalog() && name != DEFAULT_SCHEMA) {
 		throw InternalException("Attempting to create internal entry %s in non-system catalog - internal entries "
 		                        "can only be created in the system catalog",
@@ -193,6 +210,7 @@ bool CatalogSet::CreateEntryInternal(CatalogTransaction transaction, const Ident
 	if (transaction.transaction) {
 		DuckTransactionManager::Get(GetCatalog().GetAttached())
 		    .PushCatalogEntry(*transaction.transaction, value_ptr->Child());
+		CountWrite(transaction);
 	}
 	return true;
 }
@@ -201,6 +219,10 @@ bool CatalogSet::CreateEntry(CatalogTransaction transaction, const Identifier &n
                              const LogicalDependencyList &dependencies) {
 	CheckCatalogEntryInvariants(*value, name);
 
+	if (GetEntry(transaction, name)) {
+		// a taken name leaves the entry and its dependencies unwritten
+		return false;
+	}
 	// Mark this entry as being created by the current active transaction
 	value->timestamp = transaction.GetTransactionId();
 	value->set = this;
@@ -275,6 +297,10 @@ bool CatalogSet::RenameEntryInternal(CatalogTransaction transaction, CatalogEntr
 	auto &original_name = old.name;
 
 	auto &context = *transaction.context;
+	if (new_name.empty()) {
+		old.UndoAlter(context, alter_info);
+		throw CatalogException("Empty %s name not supported", CatalogTypeToString(old.type));
+	}
 	auto entry_value = map.GetEntry(new_name);
 	if (entry_value) {
 		auto &existing_entry = GetEntryForTransaction(transaction, *entry_value);
@@ -356,7 +382,12 @@ bool CatalogSet::AlterEntry(CatalogTransaction transaction, const Identifier &na
 
 	// fetch the entry again before doing the modification
 	// this will catch any write-write conflicts between transactions
+	auto original_entry = entry.get();
 	entry = GetEntryInternal(transaction, name);
+	if (!entry || entry.get() != original_entry) {
+		// a connection that shares the transaction changed the entry in the meantime
+		throw TransactionException("Catalog write-write conflict on alter with %s", name);
+	}
 
 	// Mark this entry as being created by this transaction
 	value->timestamp = transaction.GetTransactionId();
@@ -375,16 +406,20 @@ bool CatalogSet::AlterEntry(CatalogTransaction transaction, const Identifier &na
 	// push the old entry in the undo buffer for this transaction
 	unique_ptr<CatalogEntry> entry_to_destroy;
 	if (transaction.transaction) {
-		// serialize the AlterInfo into a temporary buffer
+		// serialize the AlterInfo into a temporary buffer: it is read back in memory and written to the WAL with the
+		// database's own options, so it must round-trip everything an alter can carry. This copy no longer rejects
+		// content the database's storage version cannot represent: such feature gates belong in AlterEntry
 		MemoryStream stream(Allocator::Get(transaction.db));
-		BinarySerializer serializer(stream);
+		SerializationOptions options;
+		options.storage_compatibility = StorageCompatibility::Latest();
+		BinarySerializer serializer(stream, options);
 		serializer.Begin();
-		serializer.WriteProperty(100, "column_name", alter_info.GetColumnName());
 		serializer.WriteProperty(101, "alter_info", &alter_info);
 		serializer.End();
 
 		DuckTransactionManager::Get(GetCatalog().GetAttached())
 		    .PushCatalogEntry(*transaction.transaction, new_entry->Child(), stream.GetData(), stream.GetPosition());
+		CountWrite(transaction);
 	} else {
 		// if we don't have a transaction this alter is non-transactional
 		// in that case we are able to just directly destroy the child (if there is any)
@@ -445,6 +480,7 @@ bool CatalogSet::DropEntryInternal(CatalogTransaction transaction, const Identif
 	if (transaction.transaction) {
 		DuckTransactionManager::Get(GetCatalog().GetAttached())
 		    .PushCatalogEntry(*transaction.transaction, value_ptr->Child());
+		CountWrite(transaction);
 	}
 	return true;
 }
@@ -784,9 +820,8 @@ void CatalogSet::ScanWithPrefix(CatalogTransaction transaction, const std::funct
 	CreateDefaultEntries(transaction, lock);
 
 	auto &entries = map.Entries();
-	auto it = entries.lower_bound(prefix);
-	auto end = entries.upper_bound(Identifier(prefix.GetIdentifierName() + char(255)));
-	for (; it != end; it++) {
+	auto &prefix_str = prefix.GetIdentifierName();
+	for (auto it = entries.lower_bound(prefix); it != entries.end() && it->first.StartsWith(prefix_str); ++it) {
 		auto &entry = *it->second;
 		auto &entry_for_transaction = GetEntryForTransaction(transaction, entry);
 		if (!entry_for_transaction.deleted) {
@@ -809,6 +844,22 @@ void CatalogSet::Scan(VisibilityBound bound, const std::function<void(CatalogEnt
 
 void CatalogSet::SetDefaultGenerator(unique_ptr<DefaultGenerator> defaults_p) {
 	lock_guard<mutex> lock(catalog_lock);
+	if (defaults && !defaults->created_all_entries) {
+		// Materialize the current generator's entries before replacing it, so that built-in default entries
+		// (e.g. the default coordinate systems) remain resolvable regardless of extension load order
+		auto transaction = CatalogTransaction::GetSystemTransaction(catalog.GetDatabase());
+		for (auto &default_entry : defaults->GetDefaultEntries()) {
+			if (map.GetEntry(default_entry)) {
+				continue;
+			}
+			auto entry = defaults->CreateDefaultEntry(transaction, default_entry);
+			if (!entry) {
+				// this generator requires a client context to create its entries - we cannot materialize them here
+				continue;
+			}
+			CreateCommittedEntry(std::move(entry));
+		}
+	}
 	defaults = std::move(defaults_p);
 }
 

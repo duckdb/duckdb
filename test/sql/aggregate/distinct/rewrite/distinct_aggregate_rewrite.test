@@ -40,6 +40,14 @@ FROM distinct_rewrite;
 ----
 analyzed_plan	<REGEX>:.*Execution Mode: STREAMING_FANOUT.*Fanout Mode: DIRECT.*Direct Consumers: 2.*Buffered Consumers: 0.*
 
+# An order-independent regular aggregate can also consume the shared input directly.
+query II
+EXPLAIN ANALYZE
+SELECT count(DISTINCT x), sum(y::INTEGER)
+FROM distinct_rewrite;
+----
+analyzed_plan	<REGEX>:.*Execution Mode: STREAMING_FANOUT.*Fanout Mode: DIRECT.*Direct Consumers: 2.*Buffered Consumers: 0.*
+
 # grouped mixed distinct/non-distinct aggregates
 query III
 SELECT g, count(DISTINCT x), sum(y)
@@ -152,6 +160,23 @@ SELECT count(DISTINCT s) FILTER (WHERE keep),
 FROM distinct_rewrite_order;
 ----
 4	d,c,b,a
+
+# empty ungrouped FILTER is zero or NULL
+query III
+SELECT count(DISTINCT x) FILTER (WHERE y > 100),
+       avg(DISTINCT x) FILTER (WHERE y > 100),
+       sum(DISTINCT x) FILTER (WHERE false)
+FROM distinct_rewrite;
+----
+0	NULL	NULL
+
+# ungrouped filters with different predicates stay separate
+query II
+SELECT count(DISTINCT x) FILTER (WHERE x % 2 = 0),
+       sum(DISTINCT x) FILTER (WHERE x % 2 = 1)
+FROM distinct_rewrite;
+----
+4	9
 
 # grouped distinct aggregate filters preserve groups with no matching distinct values
 query II

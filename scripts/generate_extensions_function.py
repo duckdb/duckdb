@@ -4,6 +4,8 @@ import re
 import argparse
 import glob
 import sys
+import subprocess
+import shlex
 from typing import Set, Tuple, cast
 import pathlib
 from typing import NamedTuple
@@ -43,7 +45,7 @@ parser.add_argument(
 args = parser.parse_args()
 
 EXTENSIONS_PATH = os.path.join("build", "extension_configuration", "extensions.csv")
-DUCKDB_PATH = os.path.join(*args.shell.split('/'))
+DUCKDB_PATH = os.path.normpath(args.shell)
 HEADER_PATH = os.path.join("src", "include", "duckdb", "main", "extension_entries.hpp")
 
 EXTENSION_DEPENDENCIES = {
@@ -378,11 +380,26 @@ def get_query(sql_query, load_query) -> list:
     import csv
     import io
 
-    query = f'{DUCKDB_PATH} -unsigned -csv -c "{load_query}{sql_query}" '
-    query_result = os.popen(query).read()
-    f = io.StringIO(query_result)
+    command = [
+        DUCKDB_PATH,
+        '-unsigned',
+        '-no-builtin-extensions',
+        '-no-init',
+        '-csv',
+        '-c',
+        load_query + sql_query,
+    ]
+    query_result = subprocess.run(command, capture_output=True, text=True)
+    if query_result.returncode != 0:
+        raise RuntimeError(
+            f"Extension metadata query failed (exit {query_result.returncode}): {shlex.join(command)}\n"
+            f"stdout:\n{query_result.stdout}\nstderr:\n{query_result.stderr}"
+        )
+    f = io.StringIO(query_result.stdout)
     reader = csv.reader(f)
-    header = next(reader)
+    header = next(reader, None)
+    if header is None:
+        raise RuntimeError(f"Extension metadata query returned no CSV header: {shlex.join(command)}")
     result = []
     for line in reader:
         result_obj = {}
@@ -417,9 +434,10 @@ def get_functions(load="") -> (Set[Function], Dict[Function, List[FunctionOverlo
             parameters,
             return_type
         from duckdb_functions()
-        where function_type <> 'window' and schema_name NOT IN ('collations', 'encodings')
+        where function_type NOT IN ('window', 'copy') and schema_name NOT IN ('collations', 'encodings')
         ORDER BY function_name, function_type;
     """
+    # copy functions (COPY ... (FORMAT x)) are listed in the hand-maintained EXTENSION_COPY_FUNCTIONS instead
     # ['name_1,type_1', ..., 'name_n,type_n']
     results = get_query(GET_FUNCTIONS_QUERY, load)
 
@@ -1019,7 +1037,6 @@ static constexpr ExtensionEntry EXTENSION_LOG_TYPES[] = {
 }; // END_OF_EXTENSION_LOG_TYPES
 
 static constexpr const char *AUTOLOADABLE_EXTENSIONS[] = {
-    "autocomplete",
     "avro",
     "aws",
     "azure",

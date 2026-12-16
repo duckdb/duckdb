@@ -16,6 +16,8 @@
 #include "duckdb/common/memory_mapped_file.hpp"
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/common/set.hpp"
+#include "duckdb/common/map.hpp"
+#include "duckdb/common/atomic.hpp"
 #include "duckdb/common/vector.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/common/encryption_functions.hpp"
@@ -74,10 +76,10 @@ public:
 	~SingleFileBlockManager() override;
 
 	//! Creates a new database.
-	void CreateNewDatabase(QueryContext context);
+	void CreateNewDatabase(Context &context);
 	//! Loads an existing database. We pass the provided block allocation size as a parameter
 	//! to detect inconsistencies with the file header.
-	void LoadExistingDatabase(QueryContext context);
+	void LoadExistingDatabase(Context &context);
 
 	//! Creates a new Block using the specified block_id and returns a pointer
 	unique_ptr<Block> ConvertBlock(block_id_t block_id, FileBuffer &source_buffer) override;
@@ -107,19 +109,21 @@ public:
 	//! Return the meta block id
 	idx_t GetMetaBlock() override;
 	//! Read the content of the block from disk
-	void Read(QueryContext context, Block &block) override;
+	void Read(Context &context, Block &block) override;
 
 	//! Read individual blocks
 	void ReadBlock(Block &block, bool skip_block_header = false) const;
 	void ReadBlock(data_ptr_t internal_buffer, uint64_t block_size, bool skip_block_header = false) const;
 	//! Read the content of a range of blocks into a buffer
-	void ReadBlocks(QueryContext context, FileBuffer &buffer, block_id_t start_block, idx_t block_count) override;
+	void ReadBlocks(Context &context, FileBuffer &buffer, block_id_t start_block, idx_t block_count) override;
 	//! Write the block to disk. Use Write with client context instead.
 	void Write(FileBuffer &buffer, block_id_t block_id) override;
 	//! Write the block to disk.
-	void Write(QueryContext context, FileBuffer &buffer, block_id_t block_id) override;
+	void Write(Context &context, FileBuffer &buffer, block_id_t block_id) override;
 	//! Write the header to disk, this is the final step of the checkpointing process
-	void WriteHeader(QueryContext context, DatabaseHeader header, VisibilityBound bound) override;
+	void WriteHeader(Context &context, DatabaseHeader header, VisibilityBound bound, transaction_t read_stamp,
+	                 transaction_t lowest_active_start) override;
+	void ReuseFreedBlocks(transaction_t lowest_active_start) override;
 	//! Sync changes to the underlying file
 	void FileSync() override;
 	//! Truncate the underlying database file after a checkpoint
@@ -152,10 +156,9 @@ private:
 	//! Rewrites the main header
 	//! Usage should be avoided
 	//! Except for phasing-out the storage version
-	void RewriteMainHeader(QueryContext &context,
-	                       StorageVersion version_number = MainHeader::DEPRECATED_VERSION_NUMBER);
+	void RewriteMainHeader(Context &context, StorageVersion version_number = MainHeader::DEPRECATED_VERSION_NUMBER);
 	//! Loads the free list of the file.
-	void LoadFreeList(QueryContext context);
+	void LoadFreeList(Context &context);
 
 	//! Initializes the database header. We pass the provided block allocation size as a parameter
 	//!	to detect inconsistencies with the file header.
@@ -164,9 +167,8 @@ private:
 	void CheckChecksum(FileBuffer &block, uint64_t location, uint64_t delta, bool skip_block_header = false) const;
 	void CheckChecksum(data_ptr_t start_ptr, uint64_t delta, bool skip_block_header = false) const;
 
-	void ReadAndChecksum(QueryContext context, FileBuffer &handle, uint64_t location,
-	                     bool skip_block_header = false) const;
-	void ChecksumAndWrite(QueryContext context, FileBuffer &handle, uint64_t location,
+	void ReadAndChecksum(Context &context, FileBuffer &handle, uint64_t location, bool skip_block_header = false) const;
+	void ChecksumAndWrite(Context &context, FileBuffer &handle, uint64_t location,
 	                      bool skip_block_header = false) const;
 
 	idx_t GetBlockLocation(block_id_t block_id) const;
@@ -203,6 +205,13 @@ private:
 	bool BlockIsFreeListed(block_id_t block_id);
 
 private:
+	//! What a header freed: blocks, and metadata blocks as a mask per storage block
+	struct FreedByHeader {
+		vector<block_id_t> blocks;
+		unordered_map<block_id_t, idx_t> metadata_blocks;
+	};
+
+private:
 	AttachedDatabase &db;
 	//! The active DatabaseHeader, either 0 (h1) or 1 (h2)
 	uint8_t active_header;
@@ -224,6 +233,12 @@ private:
 	unordered_map<block_id_t, uint32_t> multi_use_blocks;
 	//! The list of blocks that are no longer in-use, but cannot be re-used until the next checkpoint
 	unordered_set<block_id_t> modified_blocks;
+	//! The list of blocks that a header freed, but cannot yet be re-used because an older transaction may read them
+	unordered_set<block_id_t> free_blocks_pending_reuse;
+	//! What the headers freed, by the start time before which a transaction may still read it
+	map<transaction_t, FreedByHeader> pending_reuse_batches;
+	//! The lowest stamp in pending_reuse_batches, MAX_TRANSACTION_ID if it is empty: readable without the lock
+	atomic<transaction_t> lowest_pending_reuse_stamp {MAX_TRANSACTION_ID};
 	//! The current meta block id
 	idx_t meta_block;
 	//! The current maximum block id, this id will be given away first after the free_list runs out

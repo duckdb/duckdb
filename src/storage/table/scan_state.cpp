@@ -1,8 +1,15 @@
 #include "duckdb/storage/table/scan_state.hpp"
 
 #include "duckdb/execution/adaptive_filter.hpp"
+#include "duckdb/execution/scan_filter_executor.hpp"
+#include "duckdb/planner/expression/bound_conjunction_expression.hpp"
+#include "duckdb/optimizer/expression_heuristics.hpp"
 #include "duckdb/parallel/async_result.hpp"
 #include "duckdb/logging/logger.hpp"
+#include "duckdb/planner/expression/bound_function_expression.hpp"
+#include "duckdb/planner/filter/expression_filter.hpp"
+#include "duckdb/planner/expression/expression_barrier.hpp"
+#include "duckdb/planner/filter/table_filter_functions.hpp"
 #include "duckdb/storage/table/column_data.hpp"
 #include "duckdb/storage/table/column_segment.hpp"
 #include "duckdb/storage/table/row_group.hpp"
@@ -26,10 +33,14 @@ TableScanState::~TableScanState() {
 void TableScanState::Initialize(vector<StorageIndex> column_ids_p, optional_ptr<ClientContext> context,
                                 optional_ptr<TableFilterSet> table_filters, optional_ptr<SampleOptions> table_sampling,
                                 idx_t estimated_table_row_count) {
-	this->column_ids = std::move(column_ids_p);
-	if (table_filters) {
-		filters.Initialize(*context, *table_filters, column_ids);
-	}
+	Initialize(TableScanInput(std::move(column_ids_p), table_filters), context, table_sampling,
+	           estimated_table_row_count);
+}
+
+void TableScanState::Initialize(TableScanInput input, optional_ptr<ClientContext> context,
+                                optional_ptr<SampleOptions> table_sampling, idx_t estimated_table_row_count) {
+	filters.Initialize(context, input);
+	column_ids = std::move(input.column_ids);
 	if (table_sampling) {
 		sampling_info.do_system_sample = table_sampling->method == SampleMethod::SYSTEM_SAMPLE;
 		if (table_sampling->is_percentage) {
@@ -63,7 +74,7 @@ void TableScanState::Initialize(vector<StorageIndex> column_ids_p, optional_ptr<
 }
 
 const vector<StorageIndex> &TableScanState::GetColumnIds() {
-	D_ASSERT(!column_ids.empty());
+	// a scan can be initialized without columns - it then only produces the cardinality
 	return column_ids;
 }
 
@@ -88,22 +99,127 @@ ScanFilter::ScanFilter(ClientContext &context, ProjectionIndex index, const vect
 	filter_state = TableFilterState::Initialize(context, filter);
 }
 
-void ScanFilterInfo::Initialize(ClientContext &context, TableFilterSet &filters,
-                                const vector<StorageIndex> &column_ids) {
-	D_ASSERT(filters.HasFilters() || filters.HasMultiColumnFilters());
-	table_filters = &filters;
-	this->column_ids = &column_ids;
-	if (filters.HasFilters()) {
-		adaptive_filter = make_uniq<AdaptiveFilter>(filters);
-		adaptive_filter->SetLogger(context.GetContext().GetLoggerPtr());
+static unique_ptr<Expression> PreparePruningExpression(const Expression &expression) {
+	if (!ExpressionFilter::IsPruningOnlyExpression(expression)) {
+		return expression.Copy();
 	}
-	filter_list.reserve(filters.FilterCount());
-	for (auto &entry : filters) {
-		filter_list.emplace_back(context, entry.GetIndex(), column_ids, entry.Filter());
+	if (expression.GetExpressionClass() == ExpressionClass::BOUND_FUNCTION) {
+		return ExpandOptionalFilterExpression(expression.Cast<BoundFunctionExpression>());
+	}
+	auto &conjunction = expression.Cast<BoundConjunctionExpression>();
+	vector<unique_ptr<Expression>> children;
+	for (const auto &child : conjunction.GetChildren()) {
+		children.push_back(PreparePruningExpression(*child));
+	}
+	return BoundConjunctionExpression::Create(conjunction.GetExpressionType(), std::move(children));
+}
+
+ScanFilterPruningState::ScanFilterPruningState(const ExpressionFilter &filter, const vector<StorageIndex> &scan_columns)
+    : expression(PreparePruningExpression(*filter.expr)) {
+	column_ids.reserve(filter.GetColumnIndexes().size());
+	for (const auto &index : filter.GetColumnIndexes()) {
+		if (index.GetIndex() >= scan_columns.size()) {
+			throw InternalException("Multi-column filter column index out of range");
+		}
+		column_ids.push_back(scan_columns[index.GetIndex()]);
+	}
+}
+
+static vector<bool> GetRowFilterPredecessors(const TableFilterSet &filters, const PreparedScanFilters &prepared,
+                                             idx_t column_count) {
+	// Moving the row predicate can save work only if its inputs are covered and there is another column to filter.
+	if (prepared.row_inputs.empty() || prepared.row_inputs.size() >= filters.ColumnFilterCount()) {
+		return {};
+	}
+	for (auto input : prepared.row_inputs) {
+		if (!filters.HasFilter(input)) {
+			return {};
+		}
+	}
+	if (!filters.CanReorder()) {
+		return {};
+	}
+	// A ready expression can still be expensive to evaluate. Keep cheaper column filters ahead of it.
+	vector<bool> referenced(column_count, false);
+	for (auto input : prepared.row_inputs) {
+		referenced[input] = true;
+	}
+	const auto row_cost = ExpressionHeuristics::Cost(*prepared.row_expression);
+	for (auto &column : filters.ColumnFilters()) {
+		if (!referenced[column.GetIndex()] && ExpressionHeuristics::Cost(column.Filter()) < row_cost) {
+			referenced[column.GetIndex()] = true;
+		}
+	}
+	return referenced;
+}
+
+TableScanInput::TableScanInput(vector<StorageIndex> column_ids_p, optional_ptr<TableFilterSet> filters_p)
+    : column_ids(std::move(column_ids_p)), filters(filters_p) {
+	if (!filters || !filters->HasMultiColumnFilters()) {
+		return;
+	}
+	auto result = make_shared_ptr<PreparedScanFilters>();
+	result->pruning_filters.reserve(filters->GetMultiColumnFilters().size());
+	// The unary row-filter prefix runs before mapped row predicates. Pruning a later predicate must not
+	// bypass a required predecessor whose evaluation can be observed.
+	bool can_prune = true;
+	for (const auto &entry : filters->ColumnFilters()) {
+		const auto &filter = ExpressionFilter::GetExpressionFilter(entry.Filter(), "TableScanInput");
+		if (!ExpressionFilter::IsPruningOnlyExpression(*filter.expr) &&
+		    (filter.expr->CanThrow() || ExpressionBarrier::Contains(*filter.expr))) {
+			can_prune = false;
+			break;
+		}
+	}
+	for (const auto &entry : filters->GetMultiColumnFilters()) {
+		const auto &filter = ExpressionFilter::GetExpressionFilter(*entry, "TableScanInput");
+		const bool pruning_only = ExpressionFilter::IsPruningOnlyExpression(*filter.expr);
+		if (!pruning_only && (filter.expr->CanThrow() || ExpressionBarrier::Contains(*filter.expr))) {
+			// Earlier predicates can guard this one. Pruning here or later could hide its evaluation.
+			can_prune = false;
+		}
+		// Eligibility is deliberately narrower than the shared statistics evaluator's supported expressions.
+		if (can_prune && (pruning_only || ExpressionFilter::CanPropagateExpressionStatistics(*filter.expr))) {
+			result->pruning_filters.emplace_back(filter, column_ids);
+		}
+	}
+	auto rows = ScanFilterExpression::Bind(*filters, column_ids.size());
+	result->row_expression = std::move(rows.expression);
+	result->row_inputs = std::move(rows.inputs);
+	result->row_filter_predecessors = GetRowFilterPredecessors(*filters, *result, column_ids.size());
+	prepared_filters = std::move(result);
+}
+
+void ScanFilterInfo::Initialize(optional_ptr<ClientContext> context, TableScanInput &input) {
+	auto filters = input.filters;
+	const auto &column_ids = input.column_ids;
+	ReleaseInputs();
+	row_context = nullptr;
+	prepared_filters = std::move(input.prepared_filters);
+	adaptive_filter.reset();
+	filter_list.clear();
+	column_has_filter.clear();
+	base_column_has_filter.clear();
+	always_true_filters = 0;
+	if (!filters) {
+		return;
+	}
+	D_ASSERT(filters->HasFilters());
+	D_ASSERT(context);
+	if (prepared_filters && prepared_filters->row_expression) {
+		row_context = context->GetContext();
+	}
+	if (filters->ColumnFilterCount() > 0) {
+		adaptive_filter = make_uniq<AdaptiveFilter>(*filters);
+		adaptive_filter->SetLogger(context->GetContext().GetLoggerPtr());
+	}
+	filter_list.reserve(filters->ColumnFilterCount());
+	for (auto &entry : filters->ColumnFilters()) {
+		filter_list.emplace_back(*context, entry.GetIndex(), column_ids, entry.Filter());
 	}
 	column_has_filter.reserve(column_ids.size());
 	for (auto col_idx : ProjectionIndex::GetIndexes(column_ids.size())) {
-		bool has_filter = table_filters->HasFilter(col_idx);
+		bool has_filter = filters->HasFilter(col_idx);
 		column_has_filter.push_back(has_filter);
 	}
 	base_column_has_filter = column_has_filter;
@@ -117,13 +233,67 @@ bool ScanFilterInfo::ColumnHasFilters(idx_t column_idx) {
 	}
 }
 
-bool ScanFilterInfo::HasFilters() const {
-	if (!table_filters) {
-		// no filters
-		return false;
-	}
-	// if we have filters - check if we need to check any of them
+bool ScanFilterInfo::HasActiveSingleColumnFilters() const {
 	return always_true_filters < filter_list.size();
+}
+
+bool ScanFilterInfo::HasMultiColumnRowFilters() const {
+	return row_context != nullptr;
+}
+
+void ScanFilterInfo::ReleaseInputs() {
+	row_executor.reset();
+	predicate_input.Destroy();
+}
+
+idx_t ScanFilterInfo::RowFilterPosition(const vector<idx_t> &column_order) const {
+	const auto &predecessors = prepared_filters->row_filter_predecessors;
+	if (predecessors.empty()) {
+		return column_order.size();
+	}
+	if (always_true_filters) {
+		// A column filter proved true by the zone map leaves its column unread.
+		for (auto input : prepared_filters->row_inputs) {
+			if (!column_has_filter[input]) {
+				return column_order.size();
+			}
+		}
+	}
+	idx_t position = column_order.size();
+	while (position > 0) {
+		const auto &filter = filter_list[column_order[position - 1]];
+		if (predecessors[filter.scan_column_index] && !filter.IsAlwaysTrue()) {
+			break;
+		}
+		position--;
+	}
+	return position;
+}
+
+idx_t ScanFilterInfo::SelectFromColumns(DataChunk &result, idx_t input_count, SelectionVector &rows, idx_t count) {
+	if (predicate_input.ColumnCount() == 0) {
+		predicate_input.InitializeEmpty(result.GetTypes());
+	}
+	for (auto i : prepared_filters->row_inputs) {
+		auto &input = predicate_input.data[i];
+		auto &column = result.data[i];
+		if (column.size() > input_count) {
+			// A unary filter reads the current column vector, which a concurrent append may have extended.
+			input.Slice(column, 0, input_count);
+		} else {
+			input.Reference(column);
+		}
+	}
+	predicate_input.SetChildCardinality(input_count);
+	return SelectRows(predicate_input, rows, count);
+}
+
+idx_t ScanFilterInfo::SelectRows(DataChunk &input, SelectionVector &selection, idx_t count) {
+	D_ASSERT(HasMultiColumnRowFilters());
+	if (!row_executor) {
+		row_executor = make_uniq<ScanFilterExecutor>(*row_context, *prepared_filters->row_expression);
+	}
+	return row_executor->Select(input, selection, count);
 }
 
 void ScanFilterInfo::CheckAllFilters() {
@@ -387,7 +557,7 @@ void CollectionScanState::InitializeColumnScans() {
 
 bool CollectionScanState::InitializeRowGroupScan(SegmentNode<RowGroup> &node, shared_ptr<RowGroup> payload,
                                                  idx_t vector_offset, idx_t end_row) {
-	if (!payload->CheckZonemap(context.GetClientContext(), GetFilterInfo(), node.GetRowStart())) {
+	if (!payload->CheckZonemap(Context::TryGetClientContext(context), GetFilterInfo(), node.GetRowStart())) {
 		return false;
 	}
 	D_ASSERT(prepared_vector.prepare_state == VectorPrepareState::NONE);
@@ -400,7 +570,7 @@ bool CollectionScanState::InitializeRowGroupScan(SegmentNode<RowGroup> &node, sh
 	if (max_row_group_row == 0) {
 		return false;
 	}
-	D_ASSERT(!column_scans.empty());
+	D_ASSERT(column_scans.size() == GetColumnIds().size());
 	return true;
 }
 
@@ -432,7 +602,7 @@ bool CollectionScanState::SetAssignment(const RowGroupScanAssignment &assignment
 	D_ASSERT(assignment.pinned_row_group);
 	ReleasePins();
 	if (column_scans.empty()) {
-		Initialize(assignment.context, assignment.pinned_row_group->GetCollection().GetTypes());
+		Initialize(*assignment.context, assignment.pinned_row_group->GetCollection().GetTypes());
 	}
 	AssignSharedPointer(row_groups, assignment.row_groups);
 	auto node = assignment.row_group;
@@ -468,7 +638,7 @@ void CollectionScanState::PrepareAssignmentBlocks(PrefetchState &blocks, vector<
 	InitializeColumnScans();
 	pinned_row_group->CollectAssignmentBlocks(*this, blocks);
 	if (prefetch) {
-		tasks = pinned_row_group->GetBlockManager().buffer_manager.CreatePrefetchTasks(context, blocks.blocks);
+		tasks = pinned_row_group->GetBlockManager().buffer_manager.CreatePrefetchTasks(*context, blocks.blocks);
 	}
 }
 
@@ -536,6 +706,7 @@ void CollectionScanState::ReleasePins() {
 }
 
 void TableScanState::ReleasePins() {
+	filters.ReleaseInputs();
 	table_state.ReleasePins();
 	local_state.ReleasePins();
 }
@@ -545,18 +716,36 @@ idx_t CollectionScanState::RemainingAssignmentRows() const {
 	return current_row < max_row_group_row ? max_row_group_row - current_row : 0;
 }
 
-void CollectionScanState::ProcessPreparedScan(DuckTransaction &transaction, DataChunk &result) {
+ProjectedScanColumns::ProjectedScanColumns(ClientContext &context, const vector<LogicalType> &types,
+                                           const vector<idx_t> &column_ids_p)
+    : column_ids(column_ids_p), returned(types.size(), false) {
+	scratch.Initialize(context, types);
+	for (auto i : column_ids) {
+		returned[i] = true;
+	}
+	// VerifyScannedValues inspects ENUMs, including those inside nested types, on surviving rows in scan order.
+	for (const auto &type : types) {
+		if (type.id() == LogicalTypeId::ENUM || type.IsNested()) {
+			needs_full_validation = true;
+			break;
+		}
+	}
+}
+
+void CollectionScanState::ProcessPreparedScan(DuckTransaction &transaction, DataChunk &result,
+                                              optional_ptr<ProjectedScanColumns> projection) {
 	D_ASSERT(row_group);
 	D_ASSERT(prepared_vector.prepare_state == VectorPrepareState::IO_REGISTERED);
 	ScanOptions options {TransactionData(transaction)};
-	pinned_row_group->ProcessPreparedScan(options, *this, result);
+	pinned_row_group->ProcessPreparedScan(options, *this, result, projection);
 }
 
 bool CollectionScanState::RecheckPreparedRowGroup() {
 	if (!row_group || prepared_vector.prepare_state == VectorPrepareState::NONE) {
 		return true;
 	}
-	if (pinned_row_group->CheckZonemap(context.GetClientContext(), GetFilterInfo(), row_group->GetRowStart())) {
+	if (pinned_row_group->CheckZonemap(Context::TryGetClientContext(context), GetFilterInfo(),
+	                                   row_group->GetRowStart())) {
 		return true;
 	}
 	// the prepared vector was counted as scanned when it was prepared, it is never decoded

@@ -905,8 +905,8 @@ void IEJoinLocalSourceState::SplitPayloads(DataChunk &chunk) {
 	//	Extract the payloads from a merged chunk
 	auto &op = gsource.op;
 	const auto left_cols = op.children[0].get().GetTypes().size();
-	lpayload.Reset();
-	rpayload.Reset();
+	//	Do not reset the payloads: the merged chunk still references their buffers,
+	//	and resetting them would clear the validity masks and auxiliary data that the columns read.
 	for (column_t col_idx = 0; col_idx < chunk.ColumnCount(); ++col_idx) {
 		if (col_idx < left_cols) {
 			lpayload.data[col_idx].Reference(chunk.data[col_idx]);
@@ -914,6 +914,8 @@ void IEJoinLocalSourceState::SplitPayloads(DataChunk &chunk) {
 			rpayload.data[col_idx - left_cols].Reference(chunk.data[col_idx]);
 		}
 	}
+	lpayload.SetCardinalityUnsafe(chunk.size());
+	rpayload.SetCardinalityUnsafe(chunk.size());
 }
 
 const SelectionVector *IEJoinLocalSourceState::ApplyArbitraryPredicate(DataChunk &chunk) {
@@ -986,9 +988,19 @@ void IEJoinLocalSourceState::ResolveSimpleJoin(ExecutionContext &context) {
 
 			//	Apply any tail conditions
 			if (conditions.size() > 2) {
-				//	Strip out remaining left side duplicates
 				auto sel = ApplyTailConditions();
-				result_count = FilterSemiJoin(sel);
+				if (op.predicate) {
+					//	Keep every pair that passed the tail conditions:
+					//	a later pair of the same left row can still pass the arbitrary predicate
+					result_count = lpayload.size();
+					for (idx_t i = 0; i < result_count; ++i) {
+						lsel[i] = lsel[sel->get_index(i)];
+					}
+					lsel.resize(result_count);
+				} else {
+					//	Strip out remaining left side duplicates
+					result_count = FilterSemiJoin(sel);
+				}
 
 				//	If we filtered out everything, go back for more
 				if (result_count == 0) {

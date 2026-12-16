@@ -13,7 +13,8 @@ handles:
     description: |
       A borrowed opaque handle to the documentation of a function overload. Taken from the function it documents with
       `[[scalar_function_get_docs]]`, `[[aggregate_function_get_docs]]`, `[[table_function_get_docs]]`,
-      `[[pragma_function_get_docs]]` or `[[macro_function_get_docs]]`, and valid for as long as that function handle is; the caller never destroys it.
+      `[[pragma_function_get_docs]]` or `[[macro_function_get_docs]]`, and valid for as long as that function handle is;
+      the caller never destroys it.
 
 #-----------------------------------------------------------------------------------------------------------------------
 # Functions
@@ -21,7 +22,7 @@ handles:
 functions:
   function_docs_set_description:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-10-09" ]
+      - ["unstable", "v2.0.0", "2026-10-09"]
     description: |
       Sets the description of the function overload.
 
@@ -38,17 +39,19 @@ functions:
         description: The description to set. Borrowed and copied.
       description_length:
         type: idx
-        description: The length of `description` in bytes. `description` need not be null-terminated and may be NULL only when this is 0.
+        description: The length of `description` in bytes. `description` need not be null-terminated and may be NULL
+          only when this is 0.
       err:
         type: error_info
         indirection: 1
         kind: OUT
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   function_docs_add_example:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-10-09" ]
+      - ["unstable", "v2.0.0", "2026-10-09"]
     description: |
       Adds an example of calling the function overload.
 
@@ -65,7 +68,8 @@ functions:
         description: Optional. The title of the example; NULL or empty for none. Borrowed and copied.
       title_length:
         type: idx
-        description: The length of `title` in bytes. `title` need not be null-terminated and may be NULL only when this is 0.
+        description: The length of `title` in bytes. `title` need not be null-terminated and may be NULL only when this
+          is 0.
       example:
         type: char
         indirection: 1
@@ -74,17 +78,19 @@ functions:
         description: The example, e.g. a SQL expression calling the function. Borrowed and copied.
       example_length:
         type: idx
-        description: The length of `example` in bytes. `example` need not be null-terminated and may be NULL only when this is 0.
+        description: The length of `example` in bytes. `example` need not be null-terminated and may be NULL only when
+          this is 0.
       err:
         type: error_info
         indirection: 1
         kind: OUT
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   function_docs_add_category:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-10-09" ]
+      - ["unstable", "v2.0.0", "2026-10-09"]
     description: |
       Adds a category the function overload belongs to, e.g. "string" or "aggregate".
 
@@ -101,10 +107,12 @@ functions:
         description: The category. Borrowed and copied.
       category_length:
         type: idx
-        description: The length of `category` in bytes. `category` need not be null-terminated and may be NULL only when this is 0.
+        description: The length of `category` in bytes. `category` need not be null-terminated and may be NULL only when
+          this is 0.
       err:
         type: error_info
         indirection: 1
         kind: OUT
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
