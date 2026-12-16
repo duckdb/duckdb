@@ -329,7 +329,7 @@ WHERE sym IN (
 ----
 100
 
-# select the column: with row groups that are all NULL or all non-NULL, count(*) is answered from statistics
+# Select sym, since count(*) can be answered from row group statistics without the filter
 query II
 explain
 SELECT sym
