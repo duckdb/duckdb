@@ -1106,9 +1106,13 @@ unique_ptr<FunctionData> BindToAggregateState(INPUT &input) {
 			continue;
 		}
 		auto &argument_type = argument_types[entry.first];
+		// a signature of ANY or VARIANT has nothing to keep, so its constant is not decoded
+		if (argument_type.id() == LogicalTypeId::ANY || argument_type.id() == LogicalTypeId::VARIANT) {
+			continue;
+		}
 		auto recorded = VariantValue::GetValue(entry.second);
-		// a NULL, a value of the type of the signature and a signature of ANY have nothing to keep
-		if (recorded.IsNull() || recorded.type() == argument_type || argument_type.id() == LogicalTypeId::ANY) {
+		// a NULL and a value of the type of the signature have nothing to keep either
+		if (recorded.IsNull() || recorded.type() == argument_type) {
 			continue;
 		}
 		// a call casts its argument to the argument type, so the constant of a call casts to it

@@ -378,8 +378,8 @@ SELECT finalize(to_aggregate_state(st, 'quantile_disc', ['BIGINT', 'DOUBLE'], li
 ----
 15	15
 
-# The value a VARIANT holds does not cast to VARIANT implicitly, so no call binds it to the VARIANT parameter of
-# variant_group_object: a constant for it is cast, which leaves the VARIANT as it is
+# A VARIANT constant under a VARIANT signature has the type of the signature, as the one for the VARIANT parameter of
+# variant_group_object: it is cast, which leaves the VARIANT as it is
 query II
 SELECT finalize(to_aggregate_state(variant_group_object(s, i::VARIANT) EXPORT_STATE, 'variant_group_object', ['VARCHAR', 'VARIANT'], list_value(NULL::VARIANT, {'a': 1, 'b': 2}::VARIANT))),
        finalize(to_aggregate_state(variant_group_object(s, i::VARIANT) EXPORT_STATE, 'variant_group_object', ['VARCHAR', 'VARIANT'], list_value(NULL::VARIANT, 1::VARIANT)))

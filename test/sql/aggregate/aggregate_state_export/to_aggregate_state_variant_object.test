@@ -77,11 +77,54 @@ SELECT to_aggregate_state(NULL, 'approx_top_k', ['ANY', 'BIGINT'], list_value('{
 ----
 Binder Error: Type mismatch for exported aggregate approx_top_k: bound=[VARIANT, BIGINT] requested=[ANY, BIGINT]
 
-# The value a VARIANT holds does not cast to VARIANT implicitly, so no call binds it to the VARIANT parameter of
-# variant_group_object: a constant for it is cast, which leaves the VARIANT as it is, whatever its keys are
+# A VARIANT constant under a VARIANT signature has the type of the signature, as the one for the VARIANT parameter of
+# variant_group_object: it is cast, which leaves the VARIANT as it is, whatever its keys are
 query II
 SELECT finalize(to_aggregate_state(variant_group_object(i::VARCHAR, i::VARIANT) EXPORT_STATE, 'variant_group_object', ['VARCHAR', 'VARIANT'], list_value(NULL::VARIANT, '{"a":1,"A":2}'::JSON::VARIANT))),
        finalize(to_aggregate_state(variant_group_object(i::VARCHAR, i::VARIANT) EXPORT_STATE, 'variant_group_object', ['VARCHAR', 'VARIANT'], list_value(NULL::VARIANT, '{"a":1,"b":2}'::JSON::VARIANT)))
 FROM numbers;
 ----
 {'0': 0, '1': 1, '2': 2}	{'0': 0, '1': 1, '2': 2}
+
+# Such a constant is not decoded. Decoding stops at 128 levels of nesting: a VARIANT nested that deep stays as it is,
+# as one of 127 levels does
+query II
+SELECT to_aggregate_state(NULL, 'variant_group_object', ['VARCHAR', 'VARIANT'], list_value(NULL::VARIANT, (repeat('[', 127) || '1' || repeat(']', 127))::JSON::VARIANT)) IS NULL,
+       to_aggregate_state(NULL, 'variant_group_object', ['VARCHAR', 'VARIANT'], list_value(NULL::VARIANT, (repeat('[', 128) || '1' || repeat(']', 128))::JSON::VARIANT)) IS NULL;
+----
+true	true
+
+query II
+SELECT to_aggregate_state(NULL, 'variant_group_object', ['VARCHAR', 'VARIANT'], list_value(NULL::VARIANT, (repeat('{"a":', 127) || '1' || repeat('}', 127))::JSON::VARIANT)) IS NULL,
+       to_aggregate_state(NULL, 'variant_group_object', ['VARCHAR', 'VARIANT'], list_value(NULL::VARIANT, (repeat('{"a":', 128) || '1' || repeat('}', 128))::JSON::VARIANT)) IS NULL;
+----
+true	true
+
+# the same under a VARIANT signature for a parameter declared ANY
+query II
+SELECT to_aggregate_state(NULL, 'first', ['VARIANT'], list_value((repeat('[', 127) || '1' || repeat(']', 127))::JSON::VARIANT)) IS NULL,
+       to_aggregate_state(NULL, 'first', ['VARIANT'], list_value((repeat('[', 128) || '1' || repeat(']', 128))::JSON::VARIANT)) IS NULL;
+----
+true	true
+
+# a constant under a signature of ANY is not decoded either: the bind raises at 128 levels what it raises at 127
+statement error
+SELECT to_aggregate_state(NULL, 'first', ['ANY'], list_value((repeat('[', 127) || '1' || repeat(']', 127))::JSON::VARIANT));
+----
+Binder Error: Aggregate first requires a concrete type for signature argument 1
+
+statement error
+SELECT to_aggregate_state(NULL, 'first', ['ANY'], list_value((repeat('[', 128) || '1' || repeat(']', 128))::JSON::VARIANT));
+----
+Binder Error: Aggregate first requires a concrete type for signature argument 1
+
+# under any other signature the cast to its argument type decodes the VARIANT and raises at 128 levels
+query I
+SELECT to_aggregate_state(NULL, 'string_agg', ['VARCHAR', 'VARCHAR'], list_value(NULL::VARIANT, (repeat('[', 127) || '1' || repeat(']', 127))::JSON::VARIANT)) IS NULL;
+----
+true
+
+statement error
+SELECT to_aggregate_state(NULL, 'string_agg', ['VARCHAR', 'VARCHAR'], list_value(NULL::VARIANT, (repeat('[', 128) || '1' || repeat(']', 128))::JSON::VARIANT));
+----
+Invalid Input Error: VARIANT exceeds maximum recursion depth of 128
