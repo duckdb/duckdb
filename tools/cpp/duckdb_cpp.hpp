@@ -3172,7 +3172,8 @@ public:
 	/// @throws InvalidInputException Unless the value is a VARCHAR or BLOB.
 	auto GetString() const -> std::string_view;
 	/// The value with the type it was stored with: an OBJECT is a STRUCT and an ARRAY a LIST, whose children may be
-	/// VARIANT values where their stored types differ. A VARIANT null is a NULL value.
+	/// VARIANT values where their stored types differ. An OBJECT whose only key is empty is a MAP, as a STRUCT field
+	/// cannot be unnamed. A VARIANT null is a NULL value.
 	auto GetValue() const -> const Value &;
 	/// The number of fields of an OBJECT, or of elements of an ARRAY; 0 for anything else.
 	auto GetChildCount() const -> idx_t;
@@ -3233,7 +3234,7 @@ public:
 	auto AppendDouble(double value) -> void;
 	/// @throws InvalidInputException When the text is not valid UTF-8.
 	auto AppendVarchar(std::string_view text) -> void;
-	/// A copy of a value read from any VARIANT vector.
+	/// A copy of a value read from any VARIANT vector, written child by child like the calls above.
 	auto AppendNode(const VariantNode &node) -> void;
 	/// Starts an OBJECT of `child_count` fields, each written as `AppendKey` followed by one value.
 	auto BeginObject(idx_t child_count) -> void;

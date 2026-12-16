@@ -2804,6 +2804,7 @@ auto DataChunk::GetVector(idx_t index) const -> Vector {
 struct VariantNode::Data {
 	explicit Data(Value value_p) : value(std::move(value_p)) {
 		type_id = value.IsNull() ? LogicalTypeId::SQLNULL : value.GetLogicalType().GetTypeId();
+		std::vector<std::pair<std::string, idx_t>> fields;
 		if (type_id == LogicalTypeId::VARCHAR) {
 			text = std::string(value.Get<varchar_t>().view());
 		} else if (type_id == LogicalTypeId::BLOB) {
@@ -2811,24 +2812,39 @@ struct VariantNode::Data {
 		} else if (type_id == LogicalTypeId::STRUCT) {
 			auto type = value.GetLogicalType();
 			auto count = type.GetStructChildCount();
-			std::vector<std::pair<std::string, idx_t>> fields;
 			fields.reserve(count);
 			for (idx_t i = 0; i < count; i++) {
 				fields.emplace_back(type.GetStructChildName(i), i);
 			}
-			std::sort(fields.begin(), fields.end());
-			for (auto &field : fields) {
-				keys.push_back(std::move(field.first));
-				order.push_back(field.second);
+		} else if (type_id == LogicalTypeId::MAP) {
+			//! an OBJECT whose only key is empty converts to a MAP, as a STRUCT field cannot be unnamed
+			is_map = true;
+			type_id = LogicalTypeId::STRUCT;
+			auto count = value.GetChildCount() / 2;
+			fields.reserve(count);
+			for (idx_t i = 0; i < count; i++) {
+				fields.emplace_back(value.GetChild(2 * i).ToText(), i);
 			}
 		}
+		std::sort(fields.begin(), fields.end());
+		for (auto &field : fields) {
+			keys.push_back(std::move(field.first));
+			order.push_back(field.second);
+		}
+	}
+
+	//! The OBJECT field at `index` in key order
+	auto GetField(idx_t index) const -> Value {
+		return is_map ? value.GetChild(2 * order[index] + 1) : value.GetChild(order[index]);
 	}
 
 	Value value;
 	LogicalTypeId type_id;
+	//! The OBJECT is stored as a MAP of its entries
+	bool is_map = false;
 	//! VARCHAR / BLOB: the bytes
 	std::string text;
-	//! STRUCT: the field names and field indexes, sorted by name
+	//! OBJECT: the field names and field indexes, sorted by name
 	std::vector<std::string> keys;
 	std::vector<idx_t> order;
 };
@@ -2913,10 +2929,13 @@ auto VariantNode::GetValue() const -> const Value & {
 }
 
 auto VariantNode::GetChildCount() const -> idx_t {
-	if (data->type_id != LogicalTypeId::STRUCT && data->type_id != LogicalTypeId::LIST) {
-		return 0;
+	if (data->type_id == LogicalTypeId::STRUCT) {
+		return data->keys.size();
 	}
-	return data->value.GetChildCount();
+	if (data->type_id == LogicalTypeId::LIST) {
+		return data->value.GetChildCount();
+	}
+	return 0;
 }
 
 auto VariantNode::GetChild(idx_t index) const -> VariantNode {
@@ -2925,8 +2944,10 @@ auto VariantNode::GetChild(idx_t index) const -> VariantNode {
 		throw InvalidInputException("child index " + std::to_string(index) +
 		                            " is out of range for a VARIANT value with " + std::to_string(count) + " children");
 	}
-	auto child_index = data->type_id == LogicalTypeId::STRUCT ? data->order[index] : index;
-	return VariantNode(data->value.GetChild(child_index));
+	if (data->type_id == LogicalTypeId::STRUCT) {
+		return VariantNode(data->GetField(index));
+	}
+	return VariantNode(data->value.GetChild(index));
 }
 
 auto VariantNode::GetChildKey(idx_t index) const -> const std::string & {
@@ -2951,7 +2972,7 @@ auto VariantNode::FindChild(std::string_view key) const -> std::optional<Variant
 	if (entry == keys.end() || *entry != key) {
 		return std::nullopt;
 	}
-	return VariantNode(data->value.GetChild(data->order[static_cast<idx_t>(entry - keys.begin())]));
+	return VariantNode(data->GetField(static_cast<idx_t>(entry - keys.begin())));
 }
 
 VariantReader::VariantReader(const Vector &vector) : vector(vector) {
@@ -3117,7 +3138,31 @@ auto VariantWriter::AppendVarchar(std::string_view text) -> void {
 }
 
 auto VariantWriter::AppendNode(const VariantNode &node) -> void {
-	AppendValue(node.GetValue());
+	//! containers are copied child by child: a cast of the whole value would retype its children
+	switch (node.GetTypeId()) {
+	case LogicalTypeId::SQLNULL:
+		AppendNull();
+		return;
+	case LogicalTypeId::STRUCT: {
+		auto count = node.GetChildCount();
+		BeginObject(count);
+		for (idx_t i = 0; i < count; i++) {
+			AppendKey(node.GetChildKey(i));
+			AppendNode(node.GetChild(i));
+		}
+		return;
+	}
+	case LogicalTypeId::LIST: {
+		auto count = node.GetChildCount();
+		BeginArray(count);
+		for (idx_t i = 0; i < count; i++) {
+			AppendNode(node.GetChild(i));
+		}
+		return;
+	}
+	default:
+		AppendValue(node.GetValue());
+	}
 }
 
 auto VariantWriter::BeginObject(idx_t child_count) -> void {
