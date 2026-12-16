@@ -551,7 +551,9 @@ public:
 	}
 
 	bool Match(Expression &expr, vector<reference<Expression>> &bindings) override {
-		if (!expr.Equals(bindings[binding_idx])) {
+		const auto &binding = bindings[binding_idx].get();
+		// list_sort sorts by the collation of the element type, so the key must have the same collation
+		if (!expr.Equals(binding) || !expr.GetReturnType().EqualsIncludingCollation(binding.GetReturnType())) {
 			return false;
 		}
 		bindings.push_back(expr);
@@ -622,51 +624,12 @@ public:
 		return false;
 	}
 
-	bool ShouldRewrite(const LogicalAggregate &aggr, Expression &expr) override {
-		// an extension aggregate can reuse the name list for another function
-		auto &function = expr.Cast<BoundAggregateExpression>().Function();
-		return function.GetProperties().GetBooleanProperty(BoundAggregateExpression::ORDER_BY_AS_LIST_SORT_PROPERTY);
-	}
-
 	unique_ptr<Expression> Rewrite(unique_ptr<Expression> &expr, vector<reference<Expression>> &bindings,
 	                               vector<unique_ptr<Expression>> &additional_expressions) override;
 
-	//! The key equals the argument, so the list holds the key values and sorting them without a collation gives the
-	//! key order. list_sort sorts by the collation of the element type, so it is bound on binary elements.
-	unique_ptr<Expression> CreateProjectionExpression(const LogicalType &aggr_type, unique_ptr<Expression> aggr_ref,
+	unique_ptr<Expression> CreateProjectionExpression(const LogicalType &, unique_ptr<Expression> aggr_ref,
 	                                                  vector<unique_ptr<Expression>> addnl) override {
-		const auto binary_type = ToBinaryCollation(aggr_type);
-		aggr_ref = Expression::PreserveReturnType(binary_type, std::move(aggr_ref));
-		auto sorted =
-		    optimizer.BindScalarFunction("list_sort", std::move(aggr_ref), std::move(addnl[0]), std::move(addnl[1]));
-		return Expression::PreserveReturnType(aggr_type, std::move(sorted));
-	}
-
-private:
-	//! Descends where PushCollation does, other types keep their collation like they did for the key
-	static LogicalType ToBinaryCollation(const LogicalType &type) {
-		if (type.HasAlias()) {
-			return type;
-		}
-		switch (type.id()) {
-		case LogicalTypeId::VARCHAR:
-			return LogicalType::VARCHAR_COLLATION("binary");
-		case LogicalTypeId::LIST:
-			return LogicalType::LIST(ToBinaryCollation(ListType::GetChildType(type)));
-		case LogicalTypeId::ARRAY:
-			return LogicalType::ARRAY(ToBinaryCollation(ArrayType::GetChildType(type)), ArrayType::GetSize(type));
-		case LogicalTypeId::STRUCT:
-		case LogicalTypeId::TUPLE: {
-			auto children = StructType::GetChildTypes(type);
-			for (auto &child : children) {
-				child.second = ToBinaryCollation(child.second);
-			}
-			return StructType::IsUnnamed(type) ? LogicalType::TUPLE(std::move(children))
-			                                   : LogicalType::STRUCT(std::move(children));
-		}
-		default:
-			return type;
-		}
+		return optimizer.BindScalarFunction("list_sort", std::move(aggr_ref), std::move(addnl[0]), std::move(addnl[1]));
 	}
 };
 

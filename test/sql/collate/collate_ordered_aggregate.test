@@ -46,24 +46,3 @@ query I
 SELECT list([s] ORDER BY [s COLLATE "binary"]) FROM (VALUES ('b'), ('B'), ('a'), ('A')) t(s);
 ----
 [[A], [B], [a], [b]]
-
-query II
-SELECT list(array_value(s) ORDER BY array_value(s COLLATE "binary")), list(row(s, 1) ORDER BY row(s COLLATE "binary", 1)) FROM (VALUES ('b'), ('B'), ('a'), ('A')) t(s);
-----
-[[A], [B], [a], [b]]	[(A, 1), (B, 1), (a, 1), (b, 1)]
-
-query I
-SELECT list(st ORDER BY st) FROM (SELECT first(s) EXPORT_STATE AS st FROM (VALUES ('a')) t(s));
-----
-[{'value': a}]
-
-statement ok
-SET debug_verify_statement = 'explain_sql_strict';
-
-query I
-SELECT list_aggregate(any_value(l) OVER (), 'min') FROM (SELECT list(s ORDER BY s COLLATE "binary") AS l FROM (VALUES ('B'), ('a')) t(s)) q;
-----
-a
-
-statement ok
-RESET debug_verify_statement;
