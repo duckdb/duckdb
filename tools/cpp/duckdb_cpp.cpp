@@ -1,5 +1,7 @@
 // Include the C++ API header (which includes the C API header)
 #include "duckdb_cpp.hpp"
+#include "duckdb/common/file_system.hpp"
+#include "duckdb/common/virtual_file_system.hpp"
 
 #include <algorithm>
 #include <atomic>

@@ -1,4 +1,5 @@
 #include "duckdb/main/extension/extension_loader.hpp"
+#include "duckdb/common/file_system.hpp"
 #include "duckdb.h"
 #include "duckdb/common/operator/cast_operators.hpp"
 #include "duckdb/common/string_util.hpp"
