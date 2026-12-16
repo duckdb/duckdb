@@ -1488,7 +1488,11 @@ void DataTable::VerifyDeleteConstraints(optional_ptr<LocalTableStorage> storage,
 	}
 }
 
-void DataTable::InitializeDeleteVerifyChunk(TableDeleteState &state, ClientContext &context) {
+void DataTable::PrepareDeleteVerifyChunk(TableDeleteState &state, ClientContext &context) {
+	if (state.verify_chunk.ColumnCount() > 0) {
+		state.verify_chunk.Reset();
+		return;
+	}
 	D_ASSERT(state.constraint_state);
 	vector<StorageIndex> col_ids;
 	for (auto &constraint : state.constraint_state->bound_constraints) {
@@ -1549,10 +1553,6 @@ idx_t DataTable::Delete(TableDeleteState &state, ClientContext &context, DuckTab
 	auto &local_storage = LocalStorage::Get(transaction);
 	auto storage = local_storage.GetStorage(*this);
 
-	if (state.has_delete_constraints && state.verify_chunk.ColumnCount() == 0) {
-		InitializeDeleteVerifyChunk(state, context);
-	}
-
 	row_identifiers.Flatten();
 	auto ids = FlatVector::GetDataMutable<row_t>(row_identifiers);
 
@@ -1577,7 +1577,7 @@ idx_t DataTable::Delete(TableDeleteState &state, ClientContext &context, DuckTab
 		if (is_transaction_delete) {
 			if (state.has_delete_constraints) {
 				// Verify any delete constraints.
-				state.verify_chunk.Reset();
+				PrepareDeleteVerifyChunk(state, context);
 				ColumnFetchState fetch_state(context);
 				local_storage.FetchChunk(*this, offset_ids, current_count, state.col_ids, state.verify_chunk,
 				                         fetch_state);
@@ -1590,7 +1590,7 @@ idx_t DataTable::Delete(TableDeleteState &state, ClientContext &context, DuckTab
 		// This is a regular DELETE.
 		if (state.has_delete_constraints) {
 			// Verify any delete constraints.
-			state.verify_chunk.Reset();
+			PrepareDeleteVerifyChunk(state, context);
 			ColumnFetchState fetch_state(context);
 			Fetch(transaction, state.verify_chunk, state.col_ids, offset_ids, current_count, fetch_state);
 			VerifyDeleteConstraints(storage, state, context, state.verify_chunk);

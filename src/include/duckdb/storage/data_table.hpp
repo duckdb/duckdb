@@ -337,8 +337,8 @@ private:
 	void VerifyNewConstraint(ClientContext &context, LocalStorage &local_storage, DataTable &parent,
 	                         const BoundConstraint &constraint);
 
-	//! Initialize the verification chunk and column IDs for delete constraint checking on first use
-	void InitializeDeleteVerifyChunk(TableDeleteState &state, ClientContext &context);
+	//! Prepare the verification chunk and column IDs for delete constraint checking, initializing on first use
+	void PrepareDeleteVerifyChunk(TableDeleteState &state, ClientContext &context);
 	//! Verify constraints with a chunk from the Delete containing the columns in state.col_ids
 	void VerifyDeleteConstraints(optional_ptr<LocalTableStorage> storage, TableDeleteState &state,
 	                             ClientContext &context, DataChunk &chunk);
