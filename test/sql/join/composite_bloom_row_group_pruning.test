@@ -1,0 +1,93 @@
+# name: test/sql/join/composite_bloom_row_group_pruning.test
+# description: Prune native row groups using the build-side tuple Bloom filter
+# group: [join]
+
+statement ok
+SET threads=1;
+
+statement ok
+ATTACH '{TEST_DIR}/composite_bloom_pruning.db' AS g (ROW_GROUP_SIZE 2048);
+
+statement ok
+USE g;
+
+# Both columns contain valid build keys. The four groups contain a matching pair, an absent pair,
+# a nullable key and 65 possible pairs, respectively.
+statement ok
+CREATE TABLE probe AS SELECT i AS id,
+    CASE i//2048 % 4
+        WHEN 2 THEN CASE WHEN i%2=0 THEN NULL ELSE -127 END
+        WHEN 3 THEN 127 - i%65
+        ELSE -127 END::SMALLINT AS a,
+    CASE i//2048 % 4 WHEN 0 THEN 1 ELSE 255 END::UBIGINT AS b
+FROM range(131072) r(i);
+
+statement ok
+CREATE TABLE build AS SELECT (i-128)::SMALLINT AS a, i::UBIGINT AS b FROM range(256) r(i);
+
+statement ok
+CHECKPOINT;
+
+statement ok
+SET disabled_optimizers='join_order,build_side_probe_side,compressed_materialization';
+
+statement ok
+SET dynamic_or_filter_threshold=0;
+
+statement ok
+SET enable_profiling='json';
+
+statement ok
+SET profiling_output='{TEST_DIR}/composite_bloom_groups.json';
+
+statement ok
+SET tracked_metrics=['query.total_row_groups_scanned'];
+
+query II
+SELECT count(*), sum(p.id) FROM probe p JOIN build b ON p.a=b.a AND p.b=b.b;
+----
+33280	2081931008
+
+statement ok
+PRAGMA disable_profiling;
+
+# The optimizer installs this runtime filter. Plans restored by the serializer lack it, and
+# in the hash-collision build every tuple hits the bitmap. Otherwise we read 48 probe groups and one build group.
+query I
+SELECT current_setting('debug_disable_optimizer') OR current_setting('debug_verify_serializer')
+    OR hash(1)=hash(2) OR regexp_extract(content, '"total_row_groups_scanned": ([0-9]+)', 1)='49'
+FROM read_text('{TEST_DIR}/composite_bloom_groups.json');
+----
+true
+
+# Each group has 32 * 64 possible pairs. Both columns can match a build key in every group,
+# but only the low/low and high/high groups contain a pair from the build.
+statement ok
+CREATE TABLE boundary_probe AS SELECT i AS id,
+    ((CASE WHEN i//2048%2=0 THEN 0 ELSE 4064 END)+i%32)::SMALLINT a,
+    ((CASE WHEN i//2048%4<2 THEN 0 ELSE 4032 END)+(i//32)%64)::UBIGINT b
+FROM range(131072) r(i);
+
+statement ok
+CREATE TABLE boundary_build AS SELECT (i%2*4095)::SMALLINT a, (i%2*4095)::UBIGINT b FROM range(256) r(i);
+
+statement ok
+CHECKPOINT;
+
+statement ok
+SET enable_profiling='json';
+
+query II
+SELECT count(*), sum(p.id) FROM boundary_probe p JOIN boundary_build b ON p.a=b.a AND p.b=b.b;
+----
+4096	268433408
+
+statement ok
+PRAGMA disable_profiling;
+
+query I
+SELECT current_setting('debug_disable_optimizer') OR current_setting('debug_verify_serializer')
+    OR hash(1)=hash(2) OR regexp_extract(content, '"total_row_groups_scanned": ([0-9]+)', 1)='33'
+FROM read_text('{TEST_DIR}/composite_bloom_groups.json');
+----
+true

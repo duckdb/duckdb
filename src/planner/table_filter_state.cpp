@@ -130,6 +130,24 @@ void TableFilterCache::Filter(const SelectionVector &values, SelectionVector &se
 	FilterInternal(values, sel, count);
 }
 
+void TableFilterCache::FilterDictionary(const buffer_ptr<DictionaryEntry> &dictionary,
+                                        const SelectionVector &value_indices, idx_t input_row_count, Vector &result,
+                                        SelectionVector &sel, idx_t &selected_count) {
+	D_ASSERT(selected_count <= input_row_count);
+	D_ASSERT(result.GetType() == dictionary->data.GetType());
+	Filter(value_indices, sel, selected_count);
+	if (selected_count == 0) {
+		return;
+	}
+	if (single_matching_value_index.IsValid()) {
+		auto &values = dictionary->data;
+		ConstantVector::Reference(result, count_t(input_row_count), values, single_matching_value_index.GetIndex(),
+		                          values.size());
+	} else {
+		result.Dictionary(dictionary, value_indices, input_row_count);
+	}
+}
+
 void TableFilterCache::FilterConstant(idx_t value_index, idx_t &count) {
 	if (identity && !identity->valid) {
 		throw InternalException("Filter cache outlived its filter state");
@@ -158,6 +176,13 @@ unique_ptr<TableFilterCache> TableFilterState::CreateCache(Vector &values, idx_t
 		auto selected_count = count;
 		ColumnSegment::FilterSelection(selected, values, *this, count, selected_count);
 		result = make_uniq<BooleanFilterCache>(selected, selected_count, count);
+		// Both storage readers supply flat dictionary entries. A NULL match has no value payload to propagate.
+		if (selected_count == 1 && values.GetVectorType() == VectorType::FLAT_VECTOR) {
+			auto index = selected.get_index(0);
+			if (!FlatVector::IsNull(values, index)) {
+				result->single_matching_value_index = index;
+			}
+		}
 	} else {
 		result = state.fast_executor->CreateCache(values, count);
 	}

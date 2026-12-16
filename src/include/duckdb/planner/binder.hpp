@@ -49,6 +49,7 @@ class ClientContext;
 class ExpressionBinder;
 struct ExternalResourceOptions;
 class LimitModifier;
+class LimitByModifier;
 class OrderBinder;
 class TableCatalogEntry;
 class ViewCatalogEntry;
@@ -354,7 +355,7 @@ public:
 	static void CheckMacroStorageVersion(Catalog &catalog, const CreateMacroInfo &info);
 	SchemaCatalogEntry &BindCreateTriggerInfo(CreateTriggerInfo &info);
 
-	unique_ptr<BoundPragmaInfo> BindPragma(PragmaInfo &info, QueryErrorContext error_context);
+	unique_ptr<BoundPragmaInfo> BindPragma(const PragmaInfo &info, QueryErrorContext error_context);
 
 	BoundStatement Bind(TableRef &ref);
 
@@ -585,7 +586,7 @@ private:
 	BoundStatement Bind(DisconnectStatement &stmt);
 	BoundStatement Bind(ExternalResourceStatement &stmt);
 	//! Bind + constant-fold a single EXTERNAL RESOURCE expression (a create param, or the REGISTER handle).
-	Value BindExternalResourceValue(unique_ptr<ParsedExpression> &expr);
+	Value BindExternalResourceValue(const ParsedExpression &expr);
 	//! Bind + constant-fold the create params of an EXTERNAL RESOURCE statement or clause.
 	void BindExternalResourceParams(case_insensitive_map_t<unique_ptr<ParsedExpression>> &parsed_params,
 	                                unordered_map<string, Value> &params);
@@ -658,6 +659,9 @@ private:
 	//! Plans a DISTINCT (ON) as an aggregate that groups on the targets and takes the first value of other columns
 	unique_ptr<LogicalOperator> PlanDistinct(BoundDistinctModifier &distinct, optional_ptr<BoundOrderModifier> order,
 	                                         unique_ptr<LogicalOperator> root);
+	//! Plans a LIMIT BY as a filter on a row number that is partitioned by the targets and ordered by the ORDER BY
+	unique_ptr<LogicalOperator> PlanLimitBy(BoundLimitByModifier &limit_by, const BoundOrderModifier &order,
+	                                        unique_ptr<LogicalOperator> root);
 	unique_ptr<LogicalOperator> CreatePlan(BoundSelectNode &statement);
 	unique_ptr<LogicalOperator> CreatePlan(BoundSetOperationNode &node);
 	unique_ptr<LogicalOperator> CreatePlan(BoundQueryNode &node);
@@ -716,7 +720,12 @@ private:
 	                   const vector<LogicalType> &sql_types, const SelectBindState &bind_state);
 
 	unique_ptr<BoundResultModifier> BindLimit(OrderBinder &order_binder, LimitModifier &limit_mod);
+	unique_ptr<BoundResultModifier> BindLimitBy(OrderBinder &order_binder, LimitByModifier &limit_by_mod);
 	unique_ptr<Expression> BindOrderExpression(OrderBinder &order_binder, unique_ptr<ParsedExpression> expr);
+	//! Binds the targets of a DISTINCT ON or a LIMIT BY, which are bound like the expressions of an ORDER BY
+	vector<unique_ptr<Expression>> BindOrderTargets(OrderBinder &order_binder,
+	                                                vector<unique_ptr<ParsedExpression>> &targets,
+	                                                const string &query_component);
 
 	unique_ptr<LogicalOperator> PlanFilter(unique_ptr<Expression> condition, unique_ptr<LogicalOperator> root);
 

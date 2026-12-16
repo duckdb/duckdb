@@ -59,7 +59,13 @@ jobs:
           fetch_depth: 0
           ref: ${{ env.GIT_REF }}
 
-      - uses: ./.github/actions/ccache-action
+      # Keep the action definition stable across the base checkout for post-job cleanup.
+      - name: Copy ccache action
+        run: |
+          mkdir -p .cache/actions
+          cp -R .github/actions/ccache-action .cache/actions/
+
+      - uses: ./.cache/actions/ccache-action
 
       - name: Build current release
         if: ${{ inputs.build_current_release }}
@@ -120,7 +126,7 @@ jobs:
         env:
           BUILD_BENCHMARK: 1
           BUILD_JEMALLOC: 1
-          CORE_EXTENSIONS: "icu;tpch;tpcds;fts;json;inet;parquet;autocomplete;httpfs"
+          CORE_EXTENSIONS: "icu;tpch;tpcds;fts;json;inet;parquet;httpfs"
           DISABLE_SANITIZER: 1
         with:
           build: python3 scripts/ci/retry.py -- make release

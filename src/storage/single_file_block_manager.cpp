@@ -198,10 +198,19 @@ void MainHeader::Write(WriteStream &ser) {
 
 void MainHeader::CheckMagicBytes(Context &context, FileHandle &handle) {
 	data_t magic_bytes[MAGIC_BYTE_SIZE];
-	if (handle.GetFileSize() < MainHeader::MAGIC_BYTE_SIZE + MainHeader::MAGIC_BYTE_OFFSET) {
+	const auto direct_io = handle.GetFlags().DirectIO();
+	const auto required_size = direct_io ? Storage::SECTOR_SIZE : MAGIC_BYTE_OFFSET + MAGIC_BYTE_SIZE;
+	if (handle.GetFileSize() < required_size) {
 		throw IOException("The file \"%s\" exists, but it is not a valid DuckDB database file!", handle.path);
 	}
-	handle.Read(context, magic_bytes, MainHeader::MAGIC_BYTE_SIZE, MainHeader::MAGIC_BYTE_OFFSET);
+	if (direct_io) {
+		// Direct I/O requires an aligned address, offset and length.
+		alignas(Storage::SECTOR_SIZE) data_t sector[Storage::SECTOR_SIZE];
+		handle.Read(context, sector, Storage::SECTOR_SIZE, 0);
+		memcpy(magic_bytes, sector + MAGIC_BYTE_OFFSET, MAGIC_BYTE_SIZE);
+	} else {
+		handle.Read(context, magic_bytes, MAGIC_BYTE_SIZE, MAGIC_BYTE_OFFSET);
+	}
 	if (memcmp(magic_bytes, MainHeader::MAGIC_BYTES, MainHeader::MAGIC_BYTE_SIZE) != 0) {
 		throw IOException("The file \"%s\" exists, but it is not a valid DuckDB database file!", handle.path);
 	}

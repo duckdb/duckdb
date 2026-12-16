@@ -1138,7 +1138,7 @@ private:
 	enum class KeyPath { UNFILTERED, READER };
 
 	//! The column that a key or a projected expression on the path reads. A join filter passes casts and struct
-	//! fields (PushdownJoinFilterExpression), the reader merge (ReferenceColumn) does not.
+	//! fields (JoinFilterPushdownBinding::Pushdown), the reader merge (ReferenceColumn) does not.
 	static bool KeyColumn(const Expression &expression, KeyPath path, ColumnBinding &binding) {
 		if (path == KeyPath::READER) {
 			auto column_ref = AsColumnRef(expression);
@@ -1148,8 +1148,8 @@ private:
 			binding = column_ref->Binding();
 			return true;
 		}
-		JoinFilterPushdownColumn column;
-		if (!JoinFilterPushdownUtil::PushdownJoinFilterExpression(expression, column)) {
+		JoinFilterPushdownBinding column;
+		if (!column.Pushdown(expression)) {
 			return false;
 		}
 		binding = column.probe_column_index;
@@ -1256,9 +1256,8 @@ private:
 	                               const vector<PushdownFilterTarget> &targets,
 	                               reference_map_t<LogicalRecursiveCTE, vector<bool>> &invariant_columns) {
 		auto &aggregate = aggregate_op.Cast<LogicalAggregate>();
-		vector<JoinFilterPushdownColumn> columns(1);
-		if (group_index >= aggregate.groups.size() ||
-		    !JoinFilterPushdownUtil::PushdownJoinFilterExpression(*aggregate.groups[group_index], columns[0])) {
+		vector<JoinFilterPushdownBinding> columns(1);
+		if (group_index >= aggregate.groups.size() || !columns[0].Pushdown(*aggregate.groups[group_index])) {
 			return false;
 		}
 		vector<PushdownFilterTarget> group_targets;
@@ -1327,8 +1326,8 @@ private:
 			default:
 				continue;
 			}
-			vector<JoinFilterPushdownColumn> columns(1);
-			if (!JoinFilterPushdownUtil::PushdownJoinFilterExpression(condition.GetLHS(), columns[0])) {
+			vector<JoinFilterPushdownBinding> columns(1);
+			if (!columns[0].Pushdown(condition.GetLHS())) {
 				continue;
 			}
 			vector<PushdownFilterTarget> targets;

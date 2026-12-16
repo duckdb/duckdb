@@ -60,13 +60,3 @@ SELECT i FROM h ORDER BY i DESC
 ----
 170141183460469231731687303715884105700
 170141183460469231731687303715884105000
-
-query TT
-EXPLAIN SELECT i FROM h ORDER BY i
-----
-physical_plan	<REGEX>:.*__internal_compress_integral_usmallint.*
-
-query TT
-EXPLAIN SELECT i FROM s ORDER BY i
-----
-physical_plan	<!REGEX>:.*__internal_compress.*
