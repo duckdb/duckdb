@@ -291,7 +291,7 @@ index dc48ca8d8281e0c92cabd3bc3d9a151ade3170b5..eaa861c2f9ed1596e3ad089c78534cef
  		}
  		if (include_body) {
 diff --git a/src/http/httpfs_httplib_client.cpp b/src/http/httpfs_httplib_client.cpp
-index 0ae4e2631192a27a6ce616cd3d3118e7a49baa1c..f01560a5e5661c5e504ed1165199b91a28c8a799 100644
+index bd48fc512a5bb5b9c2e6a84b83c434d6a225da44..eb4f6c1db5b22c4cacaf1a0b738ec646cf5fd155 100644
 --- a/src/http/httpfs_httplib_client.cpp
 +++ b/src/http/httpfs_httplib_client.cpp
 @@ -10,6 +10,9 @@ namespace duckdb {
@@ -324,7 +324,7 @@ index 0ae4e2631192a27a6ce616cd3d3118e7a49baa1c..f01560a5e5661c5e504ed1165199b91a
  		}
  
  		bool HandleContent(const char *data, size_t data_length) {
-@@ -36,34 +32,28 @@ private:
+@@ -36,34 +32,23 @@ private:
  			if (client.state) {
  				client.state->RecordBytesReceived(chunk_size);
  			}
@@ -352,29 +352,25 @@ index 0ae4e2631192a27a6ce616cd3d3118e7a49baa1c..f01560a5e5661c5e504ed1165199b91a
 -			// Error headers can arrive before the body transfer fails.
 -			if (result.error() != duckdb_httplib_openssl::Error::Success) {
 -				return client.TransformResult(result, std::move(deferred_response));
--			}
--			if (deferred_response) {
--				if (request.response_handler) {
--					request.response_handler(*deferred_response);
 +			HTTPRequestError error;
-+			if (result.error() == duckdb_httplib_openssl::Error::Success) {
-+				// httplib skips its response callback for 204, but core needs headers even without a body.
-+				// Keep this fallback until httplib invokes that callback for 204.
-+				if (processing_state == ProcessingState::AWAITING_HEADERS) {
-+					HandleResponse(result.value());
- 				}
--				return std::move(deferred_response);
-+			} else if (!(processing_state == ProcessingState::STOPPED &&
-+			             result.error() == duckdb_httplib_openssl::Error::Canceled)) {
++			if (result.error() != duckdb_httplib_openssl::Error::Success &&
++			    !(processing_state == ProcessingState::STOPPED &&
++			      result.error() == duckdb_httplib_openssl::Error::Canceled)) {
 +				error = {client.ClassifyRequestError(result.error()),
 +				         HTTPFSUtil::DescribeRequestError(to_string(result.error()), os_errno)};
  			}
+-			if (deferred_response) {
+-				if (request.response_handler) {
+-					request.response_handler(*deferred_response);
+-				}
+-				return std::move(deferred_response);
+-			}
 -			return client.TransformResult(result);
 +			return request.FinalizeResponse(std::move(error));
  		}
  
  	private:
-@@ -83,8 +73,7 @@ private:
+@@ -83,8 +68,7 @@ private:
  		const TimePoint request_monotonic_start;
  		idx_t total_bytes = 0;
  		bool first_chunk = true;
@@ -384,7 +380,7 @@ index 0ae4e2631192a27a6ce616cd3d3118e7a49baa1c..f01560a5e5661c5e504ed1165199b91a
  	};
  
  public:
-@@ -168,9 +157,6 @@ public:
+@@ -171,9 +155,6 @@ public:
  			state->RecordRequest(RequestType::GET_REQUEST);
  		}
  		auto headers = TransformHeaders(info.headers);

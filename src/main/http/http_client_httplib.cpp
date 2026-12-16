@@ -69,11 +69,6 @@ public:
 			                                                                           : ProcessingState::STOPPED;
 			    return state != ProcessingState::STOPPED;
 		    });
-		if (result && state == ProcessingState::AWAITING_HEADERS) {
-			// httplib skips the response handler for 204, which has no body to deliver.
-			state = info.OnResponseHeaders(TransformResponse(result.value())) ? ProcessingState::BODY
-			                                                                  : ProcessingState::STOPPED;
-		}
 		auto error = result.error();
 		if (state == ProcessingState::STOPPED && error == duckdb_httplib::Error::Canceled) {
 			// Only cancellation caused by our delivery stop is not a transport failure.
