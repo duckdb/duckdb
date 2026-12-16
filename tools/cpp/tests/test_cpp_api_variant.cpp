@@ -246,6 +246,24 @@ TEST_CASE("Stable C++API: VARIANT writer copies and extracts values", "[cpp_api]
 	REQUIRE(fields == std::vector<std::string> {"[1, x, NULL]"});
 }
 
+TEST_CASE("Stable C++API: VARIANT copies keep keys that differ only in case", "[cpp_api]") {
+	auto db = Instance(":memory:");
+	auto conn = db.Connect();
+	RegisterFunctions(conn);
+
+	// the elements' types are equal case-insensitively, so the engine reads them as one typed LIST
+	const std::string values = "(VALUES (1, [{'a': 1}::VARIANT, {'A': 2}::VARIANT]::VARIANT), "
+	                           "(2, {'x': [{'b': 3}::VARIANT, {'B': 4}::VARIANT]}::VARIANT)) t(i, v)";
+	auto same = CollectText(conn.Execute("SELECT variant_copy(v) = v FROM " + values + " ORDER BY i"));
+	REQUIRE(same == std::vector<std::string> {"true", "true"});
+	auto copied = CollectText(conn.Execute(
+	    "SELECT variant_extract(variant_extract(variant_copy(v), 2), 'A')::VARCHAR FROM " + values + " WHERE i = 1"));
+	REQUIRE(copied == std::vector<std::string> {"2"});
+	auto described =
+	    CollectText(conn.Execute("SELECT variant_describe(variant_copy(v)) FROM " + values + " ORDER BY i"));
+	REQUIRE(described == std::vector<std::string> {"[{a: 1}, {A: 2}]", "{x: [{b: 3}, {B: 4}]}"});
+}
+
 TEST_CASE("Stable C++API: VARIANT reader and writer handle an OBJECT whose only key is empty", "[cpp_api]") {
 	auto db = Instance(":memory:");
 	auto conn = db.Connect();
