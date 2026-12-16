@@ -79,22 +79,6 @@ DUCKDB_V2_ERROR RunFailingCopy(duckdb_v2_connection_handle conn, const std::stri
 	return rc;
 }
 
-// Runs a query producing a single BIGINT cell.
-int64_t CopyQueryI64(duckdb_v2_connection_handle conn, const std::string &sql) {
-	duckdb_v2_result_handle result = nullptr;
-	REQUIRE(Query(conn, sql.c_str(), &result) == DUCKDB_V2_ERROR_NONE);
-	auto chunk = StepChunk(result);
-	REQUIRE(chunk != nullptr);
-	duckdb_v2_vector_handle vec = nullptr;
-	duckdb_v2_data_chunk_get_vector(chunk, 0, &vec, nullptr);
-	duckdb_v2_vector_view view {};
-	duckdb_v2_vector_get_view(vec, &view, nullptr);
-	auto out = static_cast<const int64_t *>(view.data)[SelAt(view.sel, 0)];
-	duckdb_v2_data_chunk_destroy(&chunk);
-	duckdb_v2_result_destroy(&result);
-	return out;
-}
-
 // The physical plan of sql, as JSON.
 std::string ExplainPlan(duckdb_v2_connection_handle conn, const std::string &sql) {
 	duckdb_v2_result_handle result = nullptr;
