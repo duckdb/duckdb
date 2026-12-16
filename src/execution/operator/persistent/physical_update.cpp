@@ -19,7 +19,6 @@
 #include "duckdb/storage/table/scan_state.hpp"
 #include "duckdb/storage/table/update_state.hpp"
 #include "duckdb/transaction/duck_transaction.hpp"
-#include "duckdb/transaction/local_storage.hpp"
 #include "duckdb/storage/table/row_group_collection.hpp"
 
 namespace duckdb {
@@ -90,7 +89,7 @@ public:
 	}
 
 	mutex lock;
-	unordered_map<idx_t, DistinctUpdate> local_updates;
+	LocalDistinctUpdates local_updates;
 	atomic<idx_t> updated_count;
 	unique_ptr<RowIdDeduplicator> updated_rows;
 	ColumnDataCollection return_collection;
@@ -450,10 +449,8 @@ void PhysicalUpdate::FlushStagedUpdates(ExecutionContext &context, GlobalSinkSta
 SinkFinalizeType PhysicalUpdate::Finalize(Pipeline &pipeline, Event &event, ClientContext &context,
                                           OperatorSinkFinalizeInput &input) const {
 	auto &updates = input.global_state.Cast<UpdateGlobalState>().local_updates;
-	if (!updates.empty()) {
-		auto storage = LocalStorage::Get(context, table.db).GetStorage(table);
-		auto key = storage->LockShared();
-		storage->GetCollection().MergeDistinctUpdates(updates);
+	if (!updates.columns.empty()) {
+		updates.collection->MergeDistinctUpdates(updates.columns);
 	}
 	return SinkFinalizeType::READY;
 }

@@ -364,3 +364,34 @@ TEST_CASE("Closing a connection leaves the shared transaction while its results 
 	// the transaction ended: the identifier can no longer be joined
 	REQUIRE_FAIL(joined.Query("JOIN TRANSACTION '" + share_id + "'"));
 }
+
+TEST_CASE("ALTER before a shared transaction's local UPDATE finalizes", "[api][transaction]") {
+	DuckDB db(nullptr);
+	Connection con1(db);
+	Connection con2(db);
+	REQUIRE_NO_FAIL(con1.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con1.Query("CREATE TABLE t(i INTEGER, v INTEGER)"));
+	REQUIRE_NO_FAIL(con1.Query("BEGIN TRANSACTION"));
+	REQUIRE_NO_FAIL(con1.Query("INSERT INTO t SELECT range, 0 FROM range(10)"));
+	REQUIRE_NO_FAIL(con2.Query("JOIN TRANSACTION '" + ShareTransaction(con1) + "'"));
+
+	// With one thread, run the scan and sink but leave finalization pending.
+	auto update = con1.Submit("UPDATE t SET v = i + 1");
+	for (idx_t i = 0; i < 3; i++) {
+		update->ExecuteTask();
+	}
+	SECTION("add column") {
+		REQUIRE_NO_FAIL(con2.Query("ALTER TABLE t ADD COLUMN c INTEGER"));
+	}
+	SECTION("shift the updated column") {
+		REQUIRE_NO_FAIL(con2.Query("ALTER TABLE t DROP COLUMN i"));
+	}
+	SECTION("no alter") {
+	}
+	update->Complete();
+	REQUIRE_NO_FAIL(*update);
+	RequireValue(con1, "SELECT count(DISTINCT v) FROM t", 10);
+	REQUIRE_NO_FAIL(con2.Query("COMMIT"));
+	REQUIRE_NO_FAIL(con1.Query("COMMIT"));
+	RequireValue(con1, "SELECT ((stats(v)).approx_unique > 1)::BIGINT FROM t LIMIT 1", 1);
+}
