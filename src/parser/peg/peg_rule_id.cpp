@@ -788,6 +788,8 @@ static const char *const PEG_RULE_NAMES[] = {
     "PositionExpression",
     "PositionArguments",
     "RowExpression",
+    "OverlapsTail",
+    "OverlapsRow",
     "SubstringExpression",
     "SubstringArguments",
     "SubstringExpressionList",

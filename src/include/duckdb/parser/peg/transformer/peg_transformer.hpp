@@ -2063,6 +2063,8 @@ public:
 	                                                                           GeneratedTransformProcess &process);
 	static arena_ptr<TransformResultValue> FinalizeRowExpressionTrampoline(PEGTransformer &transformer,
 	                                                                       GeneratedTransformProcess &process);
+	static arena_ptr<TransformResultValue> FinalizeOverlapsRowTrampoline(PEGTransformer &transformer,
+	                                                                     GeneratedTransformProcess &process);
 	static arena_ptr<TransformResultValue> FinalizeSubstringExpressionTrampoline(PEGTransformer &transformer,
 	                                                                             GeneratedTransformProcess &process);
 	static arena_ptr<TransformResultValue>
@@ -3537,7 +3539,8 @@ public:
 	static bool TransformRespectNulls(PEGTransformer &transformer);
 	static unique_ptr<ParsedExpression>
 	TransformParenthesisExpression(PEGTransformer &transformer,
-	                               optional<vector<unique_ptr<ParsedExpression>>> expression);
+	                               optional<vector<unique_ptr<ParsedExpression>>> expression,
+	                               optional<vector<unique_ptr<ParsedExpression>>> overlaps_tail);
 	static unique_ptr<ParsedExpression> TransformLiteralExpression(PEGTransformer &transformer,
 	                                                               ParseResult &choice_result);
 	static unique_ptr<ParsedExpression> TransformConstantLiteral(PEGTransformer &transformer, const Value &child);
@@ -3947,7 +3950,11 @@ public:
 	TransformPositionArguments(PEGTransformer &transformer, unique_ptr<ParsedExpression> other_operator_expression,
 	                           unique_ptr<ParsedExpression> expression);
 	static unique_ptr<ParsedExpression>
-	TransformRowExpression(PEGTransformer &transformer, optional<vector<unique_ptr<ParsedExpression>>> expression);
+	TransformRowExpression(PEGTransformer &transformer, optional<vector<unique_ptr<ParsedExpression>>> expression,
+	                       optional<vector<unique_ptr<ParsedExpression>>> overlaps_tail);
+	static vector<unique_ptr<ParsedExpression>>
+	TransformOverlapsRow(PEGTransformer &transformer, const bool &,
+	                     optional<vector<unique_ptr<ParsedExpression>>> expression);
 	static unique_ptr<ParsedExpression>
 	TransformSubstringExpression(PEGTransformer &transformer, vector<unique_ptr<ParsedExpression>> substring_arguments);
 	static vector<unique_ptr<ParsedExpression>>

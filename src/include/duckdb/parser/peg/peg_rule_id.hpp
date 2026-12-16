@@ -788,6 +788,8 @@ enum class PEGRuleId : uint32_t {
 	PositionExpression,
 	PositionArguments,
 	RowExpression,
+	OverlapsTail,
+	OverlapsRow,
 	SubstringExpression,
 	SubstringArguments,
 	SubstringExpressionList,

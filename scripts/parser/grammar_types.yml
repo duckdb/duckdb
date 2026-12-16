@@ -685,6 +685,8 @@ ExpressionList:
     - SubstringFor
     - SubstringArguments
     - SubstringExpressionList
+    - OverlapsTail
+    - OverlapsRow
     - OverlayArguments
     - OverlayParameters
     - OverlayExpressionList
