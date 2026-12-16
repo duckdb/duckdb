@@ -488,7 +488,7 @@ SELECT (SELECT count(*) FROM pn JOIN bn ON pn.k + 1 = bn.k + 1), (SELECT count(p
 ----
 7457	7457	7457
 
-# ---- Dense evaluation over a dictionary covers rows the statistics do not: division stays per row, + - * wrap ----
+# ---- Dense evaluation over a dictionary covers rows the statistics do not: division stays per row, + - * run unchecked ----
 statement ok
 CREATE TABLE dense_pr4 AS SELECT (hash(i) % 200)::BIGINT AS v FROM range(32768) r(i)
 
