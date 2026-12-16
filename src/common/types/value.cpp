@@ -1859,6 +1859,13 @@ string Value::ToSQLString() const {
 			return "CAST(" + val.ToSQLString() + " AS VARIANT)";
 		}
 		if (val.type().id() == LogicalTypeId::LIST) {
+			auto children = ListValue::GetChildren(val);
+			for (auto &child : children) {
+				if (child.type().id() != LogicalTypeId::VARIANT) {
+					child = child.DefaultCastAs(LogicalType::VARIANT());
+				}
+			}
+			val = Value::LIST(LogicalType::VARIANT(), std::move(children));
 			return "CAST(" + val.ToSQLString() + " AS VARIANT)";
 		}
 		// Preserve the payload's type as well as its value (e.g. SMALLINT versus INTEGER).
