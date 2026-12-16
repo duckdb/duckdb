@@ -11,6 +11,7 @@
 
 #include "duckdb/common/operator/add.hpp"
 #include "duckdb/function/aggregate_function.hpp"
+#include <cmath>
 
 namespace duckdb {
 
@@ -31,10 +32,10 @@ struct CovarOperation {
 		const double n = static_cast<double>(++(state.count));
 
 		const double dx = (x - state.meanx);
-		const double meanx = state.meanx + dx / n;
+		const double meanx = std::isfinite(dx) ? (state.meanx + dx / n) : (state.meanx + (x / n - state.meanx / n));
 
 		const double dy = (y - state.meany);
-		const double meany = state.meany + dy / n;
+		const double meany = std::isfinite(dy) ? (state.meany + dy / n) : (state.meany + (y / n - state.meany / n));
 
 		//  Schubert and Gertz SSDBM 2018 (4.3)
 		const double C = state.co_moment + dx * (y - meany);

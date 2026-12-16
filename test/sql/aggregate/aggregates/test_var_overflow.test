@@ -1,0 +1,30 @@
+# name: test/sql/aggregate/aggregates/test_var_overflow.test
+# description: Test variance/stddev/covar do not return -inf/NaN when large opposite-sign values overflow delta
+# group: [aggregates]
+
+statement ok
+PRAGMA enable_verification
+
+query RRRR
+SELECT var_pop(x), var_samp(x), stddev_pop(x), stddev_samp(x)
+FROM (VALUES (1e308::DOUBLE), (-1e308::DOUBLE)) t(x);
+----
+inf	inf	inf	inf
+
+query R
+SELECT var_pop(x)
+FROM (VALUES (9e307::DOUBLE), (-9e307::DOUBLE)) t(x);
+----
+inf
+
+query RRR
+SELECT covar_pop(x, x), covar_samp(x, x), regr_sxx(x, x)
+FROM (VALUES (1e308::DOUBLE), (-1e308::DOUBLE)) t(x);
+----
+inf	inf	inf
+
+query RR
+SELECT var_pop(x), stddev_pop(x)
+FROM (VALUES (1e308::DOUBLE), (1e308::DOUBLE)) t(x);
+----
+0.0	0.0
