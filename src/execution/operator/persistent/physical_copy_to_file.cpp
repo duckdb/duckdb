@@ -1768,7 +1768,8 @@ struct PhysicalCopyToFileColumnStatsMapData {
 };
 
 static PhysicalCopyToFileColumnStatsMapData
-CreateColumnStatistics(const case_insensitive_map_t<case_insensitive_map_t<Value>> &column_statistics) {
+CreateColumnStatistics(Context &context,
+                       const case_insensitive_map_t<case_insensitive_map_t<Value>> &column_statistics) {
 	PhysicalCopyToFileColumnStatsMapData result;
 
 	//! Use a map to make sure the result has a consistent ordering
@@ -1782,7 +1783,7 @@ CreateColumnStatistics(const case_insensitive_map_t<case_insensitive_map_t<Value
 		vector<Value> stats_values;
 		for (auto &stats_entry : per_column_stats) {
 			stats_keys.emplace_back(stats_entry.first);
-			stats_values.emplace_back(std::move(stats_entry.second));
+			stats_values.push_back(stats_entry.second.CastAs(context, LogicalType::VARCHAR));
 		}
 		auto map_value =
 		    Value::MAP(LogicalType::VARCHAR, LogicalType::VARCHAR, std::move(stats_keys), std::move(stats_values));
@@ -4944,7 +4945,7 @@ void PhysicalCopyToFile::ReturnStatistics(Context &context, DataChunk &chunk, Co
 	// footer size bytes BIGINT
 	chunk.data[3].Append(file_stats.footer_size_bytes);
 	// column statistics map(varchar, map(varchar, varchar))
-	auto column_stats = CreateColumnStatistics(file_stats.column_statistics);
+	auto column_stats = CreateColumnStatistics(context, file_stats.column_statistics);
 	auto map_val_type = LogicalType::MAP(LogicalType::VARCHAR, LogicalType::VARCHAR);
 	chunk.data[4].Append(
 	    Value::MAP(LogicalType::VARCHAR, map_val_type, std::move(column_stats.keys), std::move(column_stats.values)));

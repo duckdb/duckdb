@@ -881,7 +881,7 @@ Value Value::MAP(const LogicalType &child_type, vector<Value> values) { // NOLIN
 
 	auto &key_type = StructType::GetChildType(child_type, 0);
 	auto &value_type = StructType::GetChildType(child_type, 1);
-	// The keys are checked, MapInternal checks the cast keys from the first key of another type on.
+	// The keys are already checked
 	return MapInternal(key_type, value_type, std::move(map_keys), std::move(map_values), false);
 }
 
@@ -890,7 +890,7 @@ Value Value::MAP(const LogicalType &key_type, const LogicalType &value_type, vec
 }
 
 Value Value::MapInternal(const LogicalType &key_type, const LogicalType &value_type, vector<Value> keys,
-                         vector<Value> values, bool check_cast_keys) {
+                         vector<Value> values, bool check_keys) {
 	D_ASSERT(keys.size() == values.size());
 	Value result;
 
@@ -907,19 +907,11 @@ Value Value::MapInternal(const LogicalType &key_type, const LogicalType &value_t
 		struct_types.emplace_back(make_pair("key", key_type));
 		struct_types.emplace_back(make_pair("value", value_type));
 
-		if (!check_cast_keys && keys[i].type() != key_type) {
-			// The keys before this one were checked as given and the cast copies them.
-			unique_keys.insert(keys.begin(), keys.begin() + NumericCast<int64_t>(i));
-			check_cast_keys = true;
+		if (check_keys) {
+			MapKeyCheck(unique_keys, keys[i]);
 		}
-		// A key that is not checked has the key type, the cast would only copy it.
-		auto key = check_cast_keys ? keys[i].DefaultCastAs(key_type) : keys[i];
-		if (check_cast_keys) {
-			MapKeyCheck(unique_keys, key);
-		}
-
-		new_children.push_back(key);
-		new_children.push_back(values[i].type() == value_type ? values[i] : values[i].DefaultCastAs(value_type));
+		new_children.push_back(std::move(keys[i]));
+		new_children.push_back(std::move(values[i]));
 		auto struct_type = LogicalType::STRUCT(std::move(struct_types));
 		values[i] = Value::STRUCT(struct_type, std::move(new_children));
 	}
