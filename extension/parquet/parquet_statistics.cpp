@@ -563,7 +563,7 @@ unique_ptr<BaseStatistics> ParquetStatisticsUtils::TransformParquetStatistics(
 	// which is a different order, so pruning on them silently drops rows - the specification requires readers to
 	// ignore all statistics of such a column, whether it declares TYPE_ORDER or no column order at all.
 	// See test/sql/copy/parquet/int96_invalid_stats.test
-	if (schema.parquet_type == Type::INT96) {
+	if (schema.parquet_type == Type::INT96 || !schema.supported_column_order) {
 		auto unknown_stats = BaseStatistics::CreateUnknown(type);
 		return unknown_stats.ToUnique();
 	}
@@ -737,7 +737,6 @@ bool ParquetStatisticsUtils::HasSupportedColumnOrder(const duckdb_parquet::FileM
 
 unique_ptr<BaseStatistics>
 ParquetStatisticsUtils::TransformColumnStatistics(const ParquetColumnSchema &schema,
-                                                  const duckdb_parquet::FileMetaData &file_meta_data,
                                                   const duckdb_parquet::ColumnChunkList &columns,
                                                   const ParquetOptions &parquet_options) {
 	// Not supported types
@@ -751,8 +750,7 @@ ParquetStatisticsUtils::TransformColumnStatistics(const ParquetColumnSchema &sch
 	if (type.id() == LogicalTypeId::LIST || type.id() == LogicalTypeId::MAP) {
 		auto list_stats = ListStats::CreateUnknown(type);
 		auto &child_schema = schema.children[0];
-		auto child_stats =
-		    ParquetStatisticsUtils::TransformColumnStatistics(child_schema, file_meta_data, columns, parquet_options);
+		auto child_stats = ParquetStatisticsUtils::TransformColumnStatistics(child_schema, columns, parquet_options);
 		ListStats::SetChildStats(list_stats, std::move(child_stats));
 		row_group_stats = list_stats.ToUnique();
 		return row_group_stats;
@@ -763,8 +761,8 @@ ParquetStatisticsUtils::TransformColumnStatistics(const ParquetColumnSchema &sch
 		// Recurse into child readers
 		for (idx_t i = 0; i < schema.children.size(); i++) {
 			auto &child_schema = schema.children[i];
-			auto child_stats = ParquetStatisticsUtils::TransformColumnStatistics(child_schema, file_meta_data, columns,
-			                                                                     parquet_options);
+			auto child_stats =
+			    ParquetStatisticsUtils::TransformColumnStatistics(child_schema, columns, parquet_options);
 			StructStats::SetChildStats(struct_stats, i, std::move(child_stats));
 		}
 		row_group_stats = struct_stats.ToUnique();
@@ -794,14 +792,13 @@ ParquetStatisticsUtils::TransformColumnStatistics(const ParquetColumnSchema &sch
 		if (schema.children[0].name != "metadata" || value.name != "value") {
 			return nullptr;
 		}
-		auto value_stats =
-		    ParquetStatisticsUtils::TransformColumnStatistics(value, file_meta_data, columns, parquet_options);
+		auto value_stats = ParquetStatisticsUtils::TransformColumnStatistics(value, columns, parquet_options);
 		//! Best-effort: nodes whose stats can't be converted are left UNKNOWN (not fully shredded) rather
 		//! than discarding the statistics for the entire variant column
 		ConvertUnshreddedStats(untyped_value_index_stats, value_stats.get());
 
 		auto parquet_typed_value_stats =
-		    ParquetStatisticsUtils::TransformColumnStatistics(typed_value, file_meta_data, columns, parquet_options);
+		    ParquetStatisticsUtils::TransformColumnStatistics(typed_value, columns, parquet_options);
 		ConvertShreddedStats(typed_value_stats, parquet_typed_value_stats.get());
 		//! Set validity to UNKNOWN
 		variant_stats.SetHasNoNull();
@@ -824,13 +821,8 @@ ParquetStatisticsUtils::TransformColumnStatistics(const ParquetColumnSchema &sch
 	// every column whose chunk statistics become statistics of the scan gets here, whatever it is nested in
 	schema.ValidateNullCount(column_chunk);
 	auto &parquet_stats = metadata.statistics;
-	if (!HasSupportedColumnOrder(file_meta_data, schema.column_index)) {
-		// Parquet spec: if the reader does not support the column's ColumnOrder, it MUST ignore min/max statistics
-		row_group_stats = BaseStatistics::CreateUnknown(type).ToUnique();
-	} else {
-		row_group_stats = TransformParquetStatistics(type, schema, parquet_stats, parquet_options,
-		                                             parquet_options.can_have_nan, &column_chunk);
-	}
+	row_group_stats = TransformParquetStatistics(type, schema, parquet_stats, parquet_options,
+	                                             parquet_options.can_have_nan, &column_chunk);
 
 	// null count is generic
 	if (row_group_stats) {
