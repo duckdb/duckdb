@@ -188,6 +188,8 @@ BindResult ExpressionBinder::BindExpression(const ComparisonExpression &expr, id
 		return BindResult(std::move(error));
 	}
 
+	binder.bind_context.DeferProvisionalType(expr.Left(), left);
+	binder.bind_context.DeferProvisionalType(expr.Right(), right);
 	ErrorData compare_error;
 	auto result = CreateBoundComparison(expr.GetExpressionType(), std::move(left), std::move(right), compare_error);
 	if (!result) {

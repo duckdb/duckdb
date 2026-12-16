@@ -130,9 +130,12 @@ BindResult ExpressionBinder::BindExpression(const SubqueryExpression &expr, idx_
 			                               expr.GetChild()->GetExpressionClass() != ExpressionClass::CONSTANT;
 			const bool unknown_right_type =
 			    bound_node.types.size() == 1 && bound_node.types[0].id() == LogicalTypeId::SQLNULL;
+			const bool provisional = bound_node.types.size() == 1 && !TypeIsTuple(left_type) &&
+			                         (binder.bind_context.HasProvisionalType(*expr.GetChild()) ||
+			                          bound_node.fixed_column_ranges.GetColumn(bound_node.types, 0).provisional);
 			// A single untyped column could still produce a tuple.
-			if (bound_node.has_unknown_column_count || (unknown_left_type && bound_node.types.size() > 1) ||
-			    (unknown_right_type && TypeIsTuple(left_type))) {
+			if (provisional || bound_node.has_unknown_column_count ||
+			    (unknown_left_type && bound_node.types.size() > 1) || (unknown_right_type && TypeIsTuple(left_type))) {
 				return BindResult(make_uniq<BoundConstantExpression>(Value(LogicalType::BOOLEAN)));
 			}
 		}

@@ -63,8 +63,12 @@ public:
 	//! Like GetMatchingBinding, but instead of throwing an error if multiple tables have the same binding it will
 	//! return a list of all the matching ones
 	vector<reference<Binding>> GetMatchingBindings(const Identifier &column_name);
-	//! Whether a direct reference forwards a provisional type during table-name extraction.
+	//! Resolve the type and certainty of the same binding during table-name extraction.
+	DiscoveryColumn GetDiscoveryColumn(const ColumnRefExpression &column);
+	//! Whether an expression forwards an uncertain input type.
 	bool HasProvisionalType(const ParsedExpression &expr);
+	//! Defer validation of an inferred type, keeping the original for overload selection until then.
+	bool DeferProvisionalType(const ParsedExpression &expr, unique_ptr<Expression> &bound);
 	//! Like GetMatchingBindings, but returns the top 3 most similar bindings (in levenshtein distance) instead of the
 	//! matching ones
 	vector<Identifier> GetSimilarBindings(const Identifier &column_name);

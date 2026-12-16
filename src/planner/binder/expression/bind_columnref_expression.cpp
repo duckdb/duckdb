@@ -76,73 +76,23 @@ unique_ptr<ParsedExpression> ExpressionBinder::QualifyColumnName(const ColumnRef
 	return qualifier.QualifyColumnName(col_ref, error);
 }
 
-static LogicalType ExtractColumnType(ClientContext &client, BindContext &context, const ColumnRefExpression &column) {
-	auto &names = column.ColumnNames();
-	if (names.size() > 2) {
-		return LogicalType::SQLNULL;
-	}
-
-	LogicalType type = LogicalType::SQLNULL;
-	optional_ptr<UsingColumnSet> using_set;
-	bool found = false;
-	for (auto &binding : context.GetBindingsList()) {
-		if (column.IsQualified() ? binding->GetAlias() != names[0] : binding->requires_qualification) {
-			continue;
-		}
-		if (binding->has_unknown_column_count && !column.IsQualified()) {
-			return LogicalType::SQLNULL;
-		}
-		column_t index;
-		if (!binding->TryGetBindingIndex(column.GetColumnName(), index)) {
-			if (binding->has_merge_action) {
-				auto action = Binder::MergeActionColumn();
-				if (action.name == column.GetColumnName()) {
-					return action.type;
-				}
-			}
-			continue;
-		}
-		if (index >= binding->GetColumnCount()) {
-			continue;
-		}
-		if (binding->has_unknown_column_count) {
-			const auto &ranges = binding->fixed_column_ranges;
-			const auto &unknown_names = binding->unknown_column_name_positions;
-			const bool fixed = index < ranges.prefix || index >= binding->GetColumnCount() - ranges.suffix;
-			if (!fixed || std::binary_search(unknown_names.begin(), unknown_names.end(), index)) {
-				return LogicalType::SQLNULL;
-			}
-		}
-		auto &alias = binding->GetBindingAlias();
-		auto key =
-		    column.IsQualified() || !alias.IsSet() ? nullptr : context.GetUsingBinding(column.GetColumnName(), alias);
-		if (key && key->primary_binding.IsSet() && !(key->primary_binding == alias)) {
-			continue;
-		}
-		auto &candidate = binding->GetColumnTypes()[index];
-		if (found) {
-			// A FULL JOIN exposes a single coalesced USING key.
-			LogicalType common;
-			if (!key || key != using_set || !LogicalType::TryGetMaxLogicalType(client, type, candidate, common)) {
-				return LogicalType::SQLNULL;
-			}
-			type = std::move(common);
-		} else {
-			type = candidate;
-			using_set = key;
-			found = true;
-		}
-	}
-	return type;
-}
-
 BindResult ExpressionBinder::BindExpression(const ColumnRefExpression &col_ref_p, idx_t depth, bool root_expression) {
 	if (binder.GetBindingMode() == BindingMode::EXTRACT_NAMES ||
 	    binder.GetBindingMode() == BindingMode::EXTRACT_QUALIFIED_NAMES) {
-		// Read unambiguous local metadata without expanding generated columns or requiring column resolution.
-		auto type = !lambda_bindings || col_ref_p.IsQualified()
-		                ? ExtractColumnType(context, binder.bind_context, col_ref_p)
-		                : LogicalType::SQLNULL;
+		// A row trigger binds its body in a child scope. Local aliases still shadow the row.
+		auto &names = col_ref_p.ColumnNames();
+		if (names.size() == 2 && (names[0] == "new" || names[0] == "old")) {
+			for (idx_t depth_idx = 0; depth_idx < ScopeCount(); depth_idx++) {
+				auto &scope = ScopeAt(depth_idx).GetBinder().bind_context;
+				ErrorData error;
+				if (scope.GetBinding(names[0], error)) {
+					auto type = scope.GetDiscoveryColumn(col_ref_p).type;
+					return BindResult(make_uniq<BoundConstantExpression>(Value(std::move(type))));
+				}
+			}
+		}
+		auto type = !lambda_bindings || col_ref_p.IsQualified() ? binder.bind_context.GetDiscoveryColumn(col_ref_p).type
+		                                                        : LogicalType::SQLNULL;
 		return BindResult(make_uniq<BoundConstantExpression>(Value(std::move(type))));
 	}
 

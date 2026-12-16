@@ -163,7 +163,7 @@ static void GatherAliases(BoundSetOperationNode &root, vector<BoundStatement> &c
 	gatherer.GatherSetOpAliases(root.setop_type, root.names, child_statements, reorder_idx);
 }
 
-void Binder::BuildUnionByNameInfo(BoundSetOperationNode &result) {
+void Binder::BuildUnionByNameInfo(BoundSetOperationNode &result, FixedColumnRanges &ranges) {
 	D_ASSERT(result.setop_type == SetOperationType::UNION_BY_NAME);
 	auto node_name_maps = vector<identifier_map_t<ProjectionIndex>>::WithCapacity(result.bound_children.size());
 	identifier_set_t global_name_set;
@@ -196,19 +196,31 @@ void Binder::BuildUnionByNameInfo(BoundSetOperationNode &result) {
 	bool need_reorder = false;
 
 	// construct the return type of each of the columns
+	auto mode = GetBindingMode();
+	const bool extract_names = mode == BindingMode::EXTRACT_NAMES || mode == BindingMode::EXTRACT_QUALIFIED_NAMES;
 	result.types.reserve(new_size);
 	for (idx_t i = 0; i < new_size; ++i) {
 		auto &col_name = result.names[i];
 		LogicalType result_type(LogicalTypeId::INVALID);
+		bool provisional = false;
 		for (idx_t child_idx = 0; child_idx < result.bound_children.size(); ++child_idx) {
-			auto &child_types = result.bound_children[child_idx].types;
+			auto &child = result.bound_children[child_idx];
+			auto &child_types = child.types;
 			auto &child_name_map = node_name_maps[child_idx];
 			// check if the column exists in this child node
 			auto entry = child_name_map.find(col_name);
 			if (entry == child_name_map.end()) {
 				need_reorder = true;
+				// An unresolved name could contribute to an otherwise absent column.
+				provisional |= child.has_unknown_column_count || !child.unknown_column_name_positions.empty();
 			} else {
 				auto col_idx_in_child = entry->second;
+				if (extract_names) {
+					const auto &unknown = child.unknown_column_name_positions;
+					provisional |= child.fixed_column_ranges.GetColumn(child_types, col_idx_in_child).provisional ||
+					               !IsFixedSetOpColumn(child, col_idx_in_child) ||
+					               std::binary_search(unknown.begin(), unknown.end(), col_idx_in_child.GetIndex());
+				}
 				auto &child_col_type = child_types[col_idx_in_child];
 				// the child exists in this node - compute the type
 				if (result_type.id() == LogicalTypeId::INVALID) {
@@ -227,6 +239,9 @@ void Binder::BuildUnionByNameInfo(BoundSetOperationNode &result) {
 			if (ExpressionBinder::ContainsNullType(result_type)) {
 				result_type = ExpressionBinder::ExchangeNullType(result_type);
 			}
+		}
+		if (extract_names) {
+			ranges.columns.emplace_back(result_type, provisional);
 		}
 		result.types.push_back(std::move(result_type));
 	}
@@ -438,7 +453,7 @@ void Binder::CheckSetOperationColumnCount(const BoundStatement &left, const Boun
 }
 
 //! Pick a shape for positional set operations after every operand has been bound.
-bool Binder::BindPositionalSetOpTypes(BoundSetOperationNode &result, vector<idx_t> &provisional_types) {
+bool Binder::BindPositionalSetOpTypes(BoundSetOperationNode &result, FixedColumnRanges &ranges) {
 	optional_idx known_width_child;
 	idx_t widest_child = 0;
 	for (idx_t i = 0; i < result.bound_children.size(); i++) {
@@ -488,29 +503,33 @@ bool Binder::BindPositionalSetOpTypes(BoundSetOperationNode &result, vector<idx_
 	} else {
 		result.names = first.names;
 	}
+	auto mode = GetBindingMode();
+	const bool extract_names = mode == BindingMode::EXTRACT_NAMES || mode == BindingMode::EXTRACT_QUALIFIED_NAMES;
 	result.types.reserve(result_columns);
 	for (idx_t i = 0; i < result_columns; i++) {
 		LogicalType type = LogicalType::SQLNULL;
+		bool provisional = !known_width_child.IsValid();
 		if (known_width_child.IsValid()) {
 			bool has_type = false;
-			bool provisional = false;
 			for (auto &child : result.bound_children) {
 				auto child_column = PositionalSetOpColumn(child, i, result_columns, true);
 				if (child_column == DConstants::INVALID_INDEX || !IsFixedSetOpColumn(child, child_column)) {
 					provisional = true;
 					continue;
 				}
-				provisional |= child.fixed_column_ranges.HasProvisionalType(child_column);
+				if (extract_names) {
+					provisional |= child.fixed_column_ranges.GetColumn(child.types, child_column).provisional;
+				}
 				const auto &child_type = child.types[child_column];
 				type = has_type ? LogicalType::ForceMaxLogicalType(context, type, child_type) : child_type;
 				has_type = true;
 			}
-			if (provisional) {
-				provisional_types.push_back(i);
-			}
 		}
 		if (!CanContainNulls() && ExpressionBinder::ContainsNullType(type)) {
 			type = ExpressionBinder::ExchangeNullType(type);
+		}
+		if (extract_names) {
+			ranges.columns.emplace_back(type, provisional);
 		}
 		result.types.push_back(std::move(type));
 	}
@@ -564,10 +583,9 @@ BoundStatement Binder::BindNode(SetOperationNode &statement) {
 				}
 			}
 		}
-		BuildUnionByNameInfo(result);
+		BuildUnionByNameInfo(result, result_statement.fixed_column_ranges);
 	} else {
-		has_unknown_column_count =
-		    BindPositionalSetOpTypes(result, result_statement.fixed_column_ranges.provisional_types);
+		has_unknown_column_count = BindPositionalSetOpTypes(result, result_statement.fixed_column_ranges);
 	}
 
 	if (!statement.setop_all) {
@@ -618,7 +636,8 @@ BoundStatement Binder::BindNode(SetOperationNode &statement) {
 		const auto &first = result.bound_children.front();
 		auto &unknown_names = result_statement.unknown_column_name_positions;
 		if (has_unknown_column_count) {
-			result_statement.fixed_column_ranges = first.fixed_column_ranges;
+			result_statement.fixed_column_ranges.prefix = first.fixed_column_ranges.prefix;
+			result_statement.fixed_column_ranges.suffix = first.fixed_column_ranges.suffix;
 		}
 		if (first.has_unknown_column_count) {
 			const auto result_width = result_statement.names.size();

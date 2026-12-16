@@ -857,6 +857,9 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 
 			for (auto &struct_expr : struct_expressions) {
 				new_names.emplace_back(struct_expr->GetName());
+				if (extract_names) {
+					bound_fixed_column_ranges.columns.emplace_back(struct_expr->GetReturnType(), false);
+				}
 				result.types.push_back(struct_expr->GetReturnType());
 				internal_sql_types.push_back(struct_expr->GetReturnType());
 				result.select_list.push_back(std::move(struct_expr));
@@ -893,8 +896,9 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 		result.select_list.push_back(std::move(expr));
 		if (is_original_column) {
 			record_bound_columns(i, 1);
-			if (fixed_column_ranges.HasProvisionalType(i)) {
-				bound_fixed_column_ranges.provisional_types.push_back(new_names.size());
+			if (extract_names) {
+				bound_fixed_column_ranges.columns.emplace_back(
+				    result_type, bind_context.HasProvisionalType(*statement.select_list[i]));
 			}
 			if (std::binary_search(unknown_column_name_positions.begin(), unknown_column_name_positions.end(), i)) {
 				bound_unknown_column_names.push_back(new_names.size());

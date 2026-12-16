@@ -4,14 +4,18 @@
 #include "duckdb/catalog/standard_entry.hpp"
 #include "duckdb/common/pair.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/parser/expression/case_expression.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
+#include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/expression/operator_expression.hpp"
+#include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/expression/positional_reference_expression.hpp"
 #include "duckdb/parser/expression/star_expression.hpp"
 #include "duckdb/parser/tableref/subqueryref.hpp"
 #include "duckdb/parser/tableref/table_function_ref.hpp"
 #include "duckdb/planner/bound_query_node.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/catalog/catalog_entry/view_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/planner/expression_binder/constant_binder.hpp"
@@ -189,31 +193,133 @@ string BindContext::GetActualColumnName(const BindingAlias &binding_alias, const
 	return GetActualColumnName(*binding, column_name);
 }
 
-bool BindContext::HasProvisionalType(const ParsedExpression &expr) {
-	if (expr.GetExpressionClass() != ExpressionClass::COLUMN_REF) {
-		return false;
+DiscoveryColumn BindContext::GetDiscoveryColumn(const ColumnRefExpression &column) {
+	auto &names = column.ColumnNames();
+	if (names.size() > 2) {
+		return {LogicalType::SQLNULL, false};
 	}
-	auto &column = expr.Cast<ColumnRefExpression>();
-	if (column.ColumnNames().size() > 2) {
-		return false;
-	}
+
+	DiscoveryColumn result {LogicalType::SQLNULL, false};
+	optional_ptr<UsingColumnSet> using_set;
 	bool found = false;
-	bool provisional = false;
 	for (auto &binding : bindings_list) {
-		if (column.IsQualified() ? binding->GetAlias() != column.ColumnNames()[0] : binding->requires_qualification) {
+		if (column.IsQualified() ? binding->GetAlias() != names[0] : binding->requires_qualification) {
 			continue;
 		}
 		column_t index;
 		if (!binding->TryGetBindingIndex(column.GetColumnName(), index)) {
+			if (binding->has_unknown_column_count) {
+				return {LogicalType::SQLNULL, true};
+			}
+			if (binding->has_merge_action) {
+				auto action = Binder::MergeActionColumn();
+				if (action.name == column.GetColumnName()) {
+					return {action.type, false};
+				}
+			}
 			continue;
 		}
+		if (index >= binding->GetColumnCount()) {
+			continue;
+		}
+		if (binding->has_unknown_column_count) {
+			const auto &ranges = binding->fixed_column_ranges;
+			const auto &unknown_names = binding->unknown_column_name_positions;
+			const bool fixed = index < ranges.prefix || index >= binding->GetColumnCount() - ranges.suffix;
+			if (!fixed || std::binary_search(unknown_names.begin(), unknown_names.end(), index)) {
+				return {LogicalType::SQLNULL, true};
+			}
+		}
+		auto &alias = binding->GetBindingAlias();
+		auto key = column.IsQualified() || !alias.IsSet() ? nullptr : GetUsingBinding(column.GetColumnName(), alias);
+		if (key && key->primary_binding.IsSet() && !(key->primary_binding == alias)) {
+			continue;
+		}
+		auto candidate = binding->fixed_column_ranges.GetColumn(binding->GetColumnTypes(), index);
 		if (found) {
+			// A FULL JOIN exposes a single coalesced USING key.
+			LogicalType common;
+			if (!key || key != using_set ||
+			    !LogicalType::TryGetMaxLogicalType(binder.context, result.type, candidate.type, common)) {
+				return {LogicalType::SQLNULL, false};
+			}
+			result = {std::move(common), result.provisional || candidate.provisional};
+		} else {
+			result = std::move(candidate);
+			using_set = key;
+			found = true;
+		}
+	}
+	return result;
+}
+
+bool BindContext::HasProvisionalType(const ParsedExpression &expr) {
+	auto mode = binder.GetBindingMode();
+	if (mode != BindingMode::EXTRACT_NAMES && mode != BindingMode::EXTRACT_QUALIFIED_NAMES) {
+		return false;
+	}
+	if (expr.GetExpressionClass() == ExpressionClass::POSITIONAL_REFERENCE) {
+		auto column = PositionToColumn(expr.Cast<PositionalReferenceExpression>());
+		return column && HasProvisionalType(*column);
+	}
+	if (expr.GetExpressionClass() == ExpressionClass::FUNCTION) {
+		auto &function = expr.Cast<FunctionExpression>();
+		auto &name = function.FunctionName();
+		auto &args = function.GetArguments();
+		if ((name != "min" && name != "max") || args.size() != 1 || !HasProvisionalType(args[0].GetExpression())) {
 			return false;
 		}
-		found = true;
-		provisional = binding->fixed_column_ranges.HasProvisionalType(index);
+		// Single-argument MIN and MAX forward their input type. A same-named macro need not.
+		EntryLookupInfo lookup(CatalogType::SCALAR_FUNCTION_ENTRY, function.GetQualifiedName(),
+		                       QueryErrorContext(expr.GetQueryLocation()));
+		auto entry = binder.GetCatalogEntry(lookup, OnEntryNotFound::RETURN_NULL);
+		return entry && entry->internal && entry->type == CatalogType::AGGREGATE_FUNCTION_ENTRY;
 	}
-	return provisional;
+	// Only result expressions constrain the type. A NULL literal adds no constraint.
+	bool provisional = false;
+	auto can_widen = [&](const ParsedExpression &child) {
+		if (child.GetExpressionClass() == ExpressionClass::CONSTANT &&
+		    child.Cast<ConstantExpression>().GetLiteral().IsNull()) {
+			return true;
+		}
+		if (!HasProvisionalType(child)) {
+			return false;
+		}
+		provisional = true;
+		return true;
+	};
+	if (expr.GetExpressionType() == ExpressionType::OPERATOR_COALESCE) {
+		for (auto &child : expr.Cast<OperatorExpression>().GetChildren()) {
+			if (!can_widen(*child)) {
+				return false;
+			}
+		}
+		return provisional;
+	}
+	if (expr.GetExpressionClass() == ExpressionClass::CASE) {
+		auto &case_expr = expr.Cast<CaseExpression>();
+		for (auto &arm : case_expr.SimpleChecks()) {
+			if (!can_widen(*arm.then_expr)) {
+				return false;
+			}
+		}
+		for (auto &arm : case_expr.CaseChecks()) {
+			if (!can_widen(*arm.then_expr)) {
+				return false;
+			}
+		}
+		return can_widen(case_expr.Else()) && provisional;
+	}
+	return expr.GetExpressionClass() == ExpressionClass::COLUMN_REF &&
+	       GetDiscoveryColumn(expr.Cast<ColumnRefExpression>()).provisional;
+}
+
+bool BindContext::DeferProvisionalType(const ParsedExpression &expr, unique_ptr<Expression> &bound) {
+	if (bound->GetReturnType().id() == LogicalTypeId::SQLNULL || !HasProvisionalType(expr)) {
+		return false;
+	}
+	bound = make_uniq<BoundConstantExpression>(Value());
+	return true;
 }
 
 vector<reference<Binding>> BindContext::GetMatchingBindings(const Identifier &column_name) {
@@ -802,6 +908,16 @@ bool BindContext::GenerateAllColumnExpressions(StarExpression &expr,
 			for (auto &entry : expr.ReplaceListMutable()) {
 				if (star_state.replaced_columns.find(entry.first) == star_state.replaced_columns.end()) {
 					expansion_info->unmatched_replacements.push_back(std::move(entry.second));
+				}
+			}
+		}
+		// An unmatched exclusion can remove a placeholder, but never a known column.
+		if (expansion_info && !expansion_info->unknown_column_name_positions.empty()) {
+			for (auto &excluded : expr.ExcludeList()) {
+				if (!star_state.excluded_qualified_columns.count(excluded)) {
+					has_unknown_column_count = true;
+					expansion_info->fixed_column_ranges = {};
+					break;
 				}
 			}
 		}

@@ -28,21 +28,12 @@ LogicalType ExpressionBinder::ResolveCommonType(const ParsedExpression &expr, Ex
 			continue;
 		}
 		// Keep inferred types for overload selection. On conflict retry with only the known inputs.
-		auto mode = binder.GetBindingMode();
-		if (mode == BindingMode::EXTRACT_NAMES || mode == BindingMode::EXTRACT_QUALIFIED_NAMES) {
-			bool changed = false;
-			for (idx_t j = 0; j < count; j++) {
-				auto &parsed = get_parsed(j);
-				auto &bound = get_bound(j);
-				if (bound->GetReturnType().id() != LogicalTypeId::SQLNULL &&
-				    binder.bind_context.HasProvisionalType(parsed)) {
-					bound = make_uniq<BoundConstantExpression>(Value());
-					changed = true;
-				}
-			}
-			if (changed) {
-				return ResolveCommonType(expr, op, count, get_bound, get_parsed);
-			}
+		bool changed = false;
+		for (idx_t j = 0; j < count; j++) {
+			changed |= binder.bind_context.DeferProvisionalType(get_parsed(j), get_bound(j));
+		}
+		if (changed) {
+			return ResolveCommonType(expr, op, count, get_bound, get_parsed);
 		}
 		const auto description =
 		    comparison ? (op == ExpressionType::COMPARE_IN ? "IN clause" : "NOT IN clause")

@@ -501,6 +501,32 @@ unique_ptr<ParsedExpression> BaseSelectBinder::TryRewriteQualifiedCountStar(cons
 	return result;
 }
 
+// A scalar expression without nested macro dispatch uses the same parameters at every position.
+static bool HasFixedMacroArguments(Binder &binder, const ParsedExpression &body) {
+	switch (body.GetExpressionClass()) {
+	case ExpressionClass::COLUMN_REF:
+	case ExpressionClass::CONSTANT:
+		return true;
+	case ExpressionClass::FUNCTION: {
+		auto &function = body.Cast<FunctionExpression>();
+		EntryLookupInfo lookup(CatalogType::SCALAR_FUNCTION_ENTRY, function.GetQualifiedName(),
+		                       QueryErrorContext(body.GetQueryLocation()));
+		auto entry = binder.GetCatalogEntry(lookup, OnEntryNotFound::RETURN_NULL);
+		if (!entry || entry->type != CatalogType::SCALAR_FUNCTION_ENTRY) {
+			return false;
+		}
+		for (auto &arg : function.GetArguments()) {
+			if (!HasFixedMacroArguments(binder, arg.GetExpression())) {
+				return false;
+			}
+		}
+		return true;
+	}
+	default:
+		return false;
+	}
+}
+
 // Only macro calls surrounding an unpack can select arguments by position or dispatch on their types.
 static bool CanReplayUnpackedOnce(Binder &binder, const ParsedExpression &expr, bool inserting, bool &has_unpack) {
 	if (StarExpression::IsColumnsUnpacked(expr)) {
@@ -534,14 +560,12 @@ static bool CanReplayUnpackedOnce(Binder &binder, const ParsedExpression &expr, 
 		// There is only one possible insertion point, and the wrapper keeps its original arity.
 		return true;
 	}
-	// Only simple macros that forward or discard the argument have no nested dispatch to consider.
 	auto &macros = entry->Cast<ScalarMacroCatalogEntry>().macros;
 	if (macros.size() != 1) {
 		return false;
 	}
 	auto &body = macros.front()->Cast<ScalarMacroFunction>().expression;
-	return body->GetExpressionClass() == ExpressionClass::COLUMN_REF ||
-	       body->GetExpressionClass() == ExpressionClass::CONSTANT;
+	return HasFixedMacroArguments(binder, *body);
 }
 
 bool Binder::ExpandStarExpression(unique_ptr<ParsedExpression> expr,
@@ -707,7 +731,13 @@ bool Binder::ExpandStarExpression(unique_ptr<ParsedExpression> expr,
 				}
 				new_list.push_back(std::move(expanded_expr));
 			}
-			if (new_list.empty()) {
+			if (new_list.empty() && has_unknown_column_count) {
+				// A column beyond the alias list may match the regex.
+				new_list.push_back(ConstantExpression::Null());
+				star_list = std::move(new_list);
+				expansion_info.unknown_column_name_positions = {0};
+				expansion_info.fixed_column_ranges = {};
+			} else if (new_list.empty()) {
 				vector<string> candidates;
 				for (auto &expanded_expr : star_list) {
 					auto child_expr = GetResolvedColumnExpression(*expanded_expr);
@@ -724,8 +754,9 @@ bool Binder::ExpandStarExpression(unique_ptr<ParsedExpression> expr,
 				auto err =
 				    StringUtil::Format("No matching columns found that match regex \"%s\"%s", regex_str, candidate_str);
 				throw BinderException(*star, err);
+			} else {
+				set_filtered_columns(std::move(new_list));
 			}
-			set_filtered_columns(std::move(new_list));
 		} else if (val.type().id() == LogicalTypeId::LIST &&
 		           ListType::GetChildType(val.type()).id() == LogicalTypeId::VARCHAR) {
 			// list of varchar columns
@@ -823,11 +854,6 @@ bool Binder::ExpandStarExpressions(vector<unique_ptr<ParsedExpression>> &select_
 		    ExpandStarExpression(std::move(select_element), new_select_list, nullptr, unknown_output_names,
 		                         fixed_column_ranges ? &item_ranges : nullptr);
 		if (fixed_column_ranges) {
-			for (idx_t i = start; i < new_select_list.size(); i++) {
-				if (bind_context.HasProvisionalType(*new_select_list[i])) {
-					fixed_column_ranges->provisional_types.push_back(i);
-				}
-			}
 			if (variable_width) {
 				if (!has_unknown_column_count) {
 					fixed_column_ranges->prefix = start + item_ranges.prefix;

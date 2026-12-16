@@ -655,7 +655,8 @@ TEST_CASE("GetTableNames preserves macro argument use across uncertain replaceme
 	REQUIRE_NO_FAIL(
 	    con.Query("CREATE TABLE extra_table(v INTEGER); CREATE TABLE wide(c1 INTEGER, c2 INTEGER, c3 INTEGER); "
 	              "CREATE MACRO keep_arg(x) AS x; CREATE MACRO drop_arg(x) AS 42; "
-	              "CREATE MACRO keep_last(x, y, z) AS z"));
+	              "CREATE MACRO keep_last(x, y, z) AS z; CREATE MACRO keep_plus(x) AS x + 0; "
+	              "CREATE MACRO drop_plus(x) AS 42 + 0"));
 	const string unpack = "*COLUMNS(* REPLACE ((SELECT max(v) FROM extra_table) AS c1))";
 	const string source = " FROM (SELECT * FROM missing_input UNION ALL SELECT * FROM wide) u";
 	const unordered_set<string> with_replacement {"extra_table", "missing_input", "wide"};
@@ -663,6 +664,8 @@ TEST_CASE("GetTableNames preserves macro argument use across uncertain replaceme
 	for (bool qualified : {false, true}) {
 		CHECK(con.GetTableNames("SELECT keep_arg(coalesce(" + unpack + "))" + source, qualified) == with_replacement);
 		CHECK(con.GetTableNames("SELECT drop_arg(coalesce(" + unpack + "))" + source, qualified) == inputs);
+		CHECK(con.GetTableNames("SELECT keep_plus(coalesce(" + unpack + "))" + source, qualified) == with_replacement);
+		CHECK(con.GetTableNames("SELECT drop_plus(coalesce(" + unpack + "))" + source, qualified) == inputs);
 		CHECK(con.GetTableNames("SELECT keep_last(" + unpack + ")" + source, qualified) == with_replacement);
 	}
 }
@@ -680,13 +683,19 @@ TEST_CASE("GetTableNames preserves type-dependent COALESCE macro overloads", "[a
 	CHECK(con.GetTableNames(
 	          "SELECT abs(choose_arg(coalesce(*COLUMNS(* REPLACE ((SELECT max(v) FROM extra_table) AS c1))))) "
 	          "FROM (SELECT * FROM missing_input UNION ALL SELECT * FROM wide) u") == tables);
-	REQUIRE_NO_FAIL(con.Query("CREATE MACRO choose_window(x INTEGER) AS sum(x) + (SELECT max(a) FROM first_dep), "
+	REQUIRE_NO_FAIL(con.Query("CREATE MACRO wrap_value(x) AS coalesce(x, 0); CREATE MACRO choose_window(x INTEGER) AS "
+	                          "sum(x) + (SELECT max(a) FROM first_dep), "
 	                          "(x BIGINT) AS sum(x) + (SELECT max(b) FROM second_dep)"));
 	const string window =
 	    "SELECT choose_window(coalesce(*COLUMNS(* REPLACE ((SELECT max(v) FROM extra_table) AS c1)))) "
 	    "OVER () FROM (SELECT * FROM missing_input UNION ALL SELECT * FROM wide) u";
 	for (bool qualified : {false, true}) {
 		CHECK(con.GetTableNames(window, qualified) == tables);
+		CHECK(
+		    con.GetTableNames(
+		        "SELECT choose_arg(wrap_value(coalesce(*COLUMNS(* REPLACE ((SELECT max(v) FROM extra_table) AS c1))))) "
+		        "FROM (SELECT * FROM missing_input UNION ALL SELECT * FROM wide) u",
+		        qualified) == tables);
 	}
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE missing_input(c2 INTEGER, c1 INTEGER)"));
 	REQUIRE_NO_FAIL(con.Query(window));
@@ -1756,4 +1765,136 @@ TEST_CASE("GetTableNames treats positional UNION types with missing inputs as pr
 	}
 	REQUIRE_NO_FAIL(con.Query("ALTER TABLE missing_input RENAME COLUMN c2 TO other_name"));
 	REQUIRE_NO_FAIL(con.Query(collision));
+}
+
+TEST_CASE("GetTableNames defers conflicting set operation types only for missing columns", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(
+	    con.Query("CREATE TABLE extra_table(v INTEGER); CREATE TABLE wide(c1 INTEGER, c2 INTEGER, c3 INTEGER)"));
+	const string value = "(SELECT max(v)::VARCHAR FROM extra_table)";
+	const string source = " FROM (SELECT * FROM wide UNION ALL SELECT * FROM missing_input) u";
+	const unordered_set<string> expected {"extra_table", "missing_input", "wide"};
+	const vector<string> queries {
+	    "SELECT coalesce(#1, " + value + ")" + source,
+	    "SELECT c2 < " + value + source,
+	    "SELECT coalesce(c2, " + value +
+	        ") FROM (SELECT c2 FROM (SELECT * FROM missing_input) m(c1, c2) UNION ALL SELECT c2 FROM wide) u",
+	    "SELECT c2 BETWEEN " + value + " AND " + value + source,
+	    "SELECT c2 IN " + value + source,
+	    "SELECT coalesce(max(c2), " + value + ")" + source,
+	    "SELECT coalesce(v, " + value + ") FROM (SELECT #2 AS v" + source + ") p",
+	    "SELECT coalesce(v, " + value + ") FROM (SELECT max(c2) AS v" + source + ") p",
+	    "SELECT coalesce(c2, " + value +
+	        ") FROM (SELECT c2 FROM missing_input UNION ALL BY NAME SELECT c2 FROM wide) u",
+	    "SELECT coalesce(c2, " + value + ") FROM (SELECT c2 FROM missing_input UNION ALL SELECT c2 FROM wide) u",
+	    "SELECT coalesce(u.c2, " + value +
+	        ") FROM (SELECT * FROM wide UNION ALL BY NAME SELECT * FROM missing_input) u",
+	    "SELECT coalesce(c2, " + value +
+	        ") FROM ((SELECT * FROM missing_input UNION ALL SELECT * FROM missing_input) UNION ALL SELECT * FROM wide) "
+	        "u"};
+	for (bool qualified : {false, true}) {
+		CHECK_THROWS_WITH(con.GetTableNames("SELECT coalesce(u.c2, " + value +
+		                                        ") FROM (SELECT 1::INTEGER AS c2, * FROM missing_input "
+		                                        "UNION ALL BY NAME SELECT c2 FROM wide) u",
+		                                    qualified),
+		                  Catch::Contains("Cannot mix values"));
+		CHECK_THROWS(con.GetTableNames("SELECT c2 < " + value + " FROM wide", qualified));
+		CHECK_THROWS(con.GetTableNames("SELECT c2 IN " + value + " FROM wide", qualified));
+		CHECK_THROWS(con.GetTableNames("SELECT c2 BETWEEN 1::INTEGER AND " + value + source, qualified));
+		CHECK_THROWS(con.GetTableNames("SELECT coalesce(count(c2), " + value + ")" + source, qualified));
+	}
+	for (auto &sql : queries) {
+		CAPTURE(sql);
+		for (bool qualified : {false, true}) {
+			CHECK(con.GetTableNames(sql, qualified) == expected);
+		}
+	}
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE missing_input(c1 VARCHAR, c2 VARCHAR, c3 VARCHAR)"));
+	for (auto &sql : queries) {
+		REQUIRE_NO_FAIL(con.Query(sql));
+	}
+}
+
+TEST_CASE("GetTableNames respects missing column names in star filters", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE wide(c1 INTEGER, c2 INTEGER, c3 INTEGER)"));
+	const string scalar =
+	    "SELECT (SELECT * EXCLUDE (c1, c3) FROM (SELECT * FROM missing_input UNION ALL SELECT * FROM wide) u)";
+	const string regex = "SELECT COLUMNS('^c$') FROM missing_input AS m(a, b)";
+	const string derived = "SELECT COLUMNS('^c$') FROM (SELECT * FROM missing_input) m(a, b)";
+	const string cte = "WITH m(a, b) AS (SELECT * FROM missing_input) SELECT COLUMNS('^c$') FROM m";
+	for (bool qualified : {false, true}) {
+		const unordered_set<string> names {"missing_input", "wide"};
+		CHECK(con.GetTableNames(scalar, qualified) == names);
+		CHECK(con.GetTableNames(regex, qualified) ==
+		      unordered_set<string> {qualified ? "missing_input AS m(a, b)" : "missing_input"});
+		CHECK(con.GetTableNames(derived, qualified) == unordered_set<string> {"missing_input"});
+		CHECK(con.GetTableNames(cte, qualified) == unordered_set<string> {"missing_input"});
+		CHECK_THROWS(con.GetTableNames("SELECT COLUMNS('^c$') FROM wide", qualified));
+	}
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE missing_input(c1 INTEGER, c3 INTEGER, c INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query(scalar));
+	REQUIRE_NO_FAIL(con.Query(regex));
+	REQUIRE_NO_FAIL(con.Query(derived));
+	REQUIRE_NO_FAIL(con.Query(cte));
+}
+
+TEST_CASE("GetTableNames selects typed row trigger macro dependencies", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query(
+	    "CREATE TABLE t(v VARCHAR); CREATE TABLE audit(v BIGINT); CREATE TABLE real_dep(v INTEGER); "
+	    "CREATE TABLE wrong_dep(v INTEGER); CREATE MACRO choose_dep(x INTEGER) AS x + (SELECT max(v) FROM wrong_dep), "
+	    "(x VARCHAR) AS length(x) + (SELECT max(v) FROM real_dep); "
+	    "CREATE TRIGGER tr AFTER INSERT ON t FOR EACH ROW INSERT INTO audit SELECT choose_dep(NEW.v); "
+	    "CREATE TRIGGER td AFTER DELETE ON t FOR EACH ROW INSERT INTO audit SELECT choose_dep(OLD.v)"));
+	const unordered_set<string> names {"audit", "t", "real_dep"};
+	const unordered_set<string> shadowed {"wrong_dep"};
+	for (bool qualified : {false, true}) {
+		CHECK(con.GetTableNames("SELECT (SELECT choose_dep(new.v) FROM (VALUES (1)) AS new(v)) "
+		                        "FROM (VALUES ('x')) AS new(v)",
+		                        qualified) == shadowed);
+	}
+	for (auto sql : {"INSERT INTO t VALUES ('x')", "DELETE FROM t"}) {
+		for (bool qualified : {false, true}) {
+			CHECK(con.GetTableNames(sql, qualified) == names);
+		}
+		REQUIRE_NO_FAIL(con.Query(sql));
+	}
+}
+
+TEST_CASE("GetTableNames keeps inferred types through reordered nullable projections", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE w(c BIGINT); CREATE TABLE dep(v INTEGER); CREATE TABLE other(v INTEGER); "
+	                          "CREATE MACRO pick(x INTEGER) AS (SELECT max(v) FROM other), "
+	                          "(x BIGINT) AS (SELECT max(v) FROM dep)"));
+	const string source = " FROM (SELECT c FROM m UNION ALL SELECT c FROM w) u";
+	const string projected = " FROM (SELECT 1::INTEGER, coalesce(c, NULL)" + source + ") q(fixed, inferred)";
+	const string outer = "SELECT coalesce(inferred, (SELECT max(v)::VARCHAR FROM dep))";
+	const string conflicting = outer + projected;
+	const string searched = outer + " FROM (SELECT CASE WHEN true THEN c END" + source + ") q(inferred)";
+	const string simple = outer + " FROM (SELECT CASE 1 WHEN 1 THEN NULL ELSE c END" + source + ") q(inferred)";
+	const string fallback = outer + " FROM (SELECT coalesce(c, 1::BIGINT)" + source + ") q(inferred)";
+	const unordered_set<string> expected {"m", "w", "dep"};
+	for (bool qualified : {false, true}) {
+		CHECK(con.GetTableNames(conflicting, qualified) == expected);
+		CHECK(con.GetTableNames(searched, qualified) == expected);
+		CHECK(con.GetTableNames(simple, qualified) == expected);
+		CHECK_THROWS_WITH(con.GetTableNames(fallback, qualified), Catch::Contains("Cannot mix values"));
+		CHECK(con.GetTableNames("SELECT pick(inferred)" + projected, qualified) == expected);
+		CHECK_THROWS_WITH(
+		    con.GetTableNames("SELECT coalesce(fixed, (SELECT max(v)::VARCHAR FROM dep))" + projected, qualified),
+		    Catch::Contains("Cannot mix values"));
+		CHECK_THROWS_WITH(
+		    con.GetTableNames("SELECT coalesce(inferred::BIGINT, (SELECT max(v)::VARCHAR FROM dep))" + projected,
+		                      qualified),
+		    Catch::Contains("Cannot mix values"));
+	}
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE m(c VARCHAR)"));
+	REQUIRE_NO_FAIL(con.Query(conflicting));
+	REQUIRE_NO_FAIL(con.Query(searched));
+	REQUIRE_NO_FAIL(con.Query(simple));
 }

@@ -674,7 +674,7 @@ private:
 	unique_ptr<LogicalOperator> CreatePlan(BoundSetOperationNode &node);
 	unique_ptr<LogicalOperator> CreatePlan(BoundQueryNode &node);
 
-	void BuildUnionByNameInfo(BoundSetOperationNode &result);
+	void BuildUnionByNameInfo(BoundSetOperationNode &result, FixedColumnRanges &ranges);
 
 	BoundStatement BindJoin(Binder &parent, TableRef &ref);
 	BoundStatement Bind(BaseTableRef &ref);
@@ -748,7 +748,7 @@ private:
 	                                                       const vector<LogicalType> &target_types,
 	                                                       unique_ptr<LogicalOperator> op);
 	static void CheckSetOperationColumnCount(const BoundStatement &left, const BoundStatement &right);
-	bool BindPositionalSetOpTypes(BoundSetOperationNode &result, vector<idx_t> &provisional_types);
+	bool BindPositionalSetOpTypes(BoundSetOperationNode &result, FixedColumnRanges &ranges);
 	unique_ptr<LogicalOperator> PlanSetOperationChild(BoundStatement &child, const vector<LogicalType> &target_types,
 	                                                  bool use_placeholder);
 

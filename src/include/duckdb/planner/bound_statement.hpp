@@ -8,7 +8,7 @@
 
 #pragma once
 
-#include <algorithm>
+#include "duckdb/common/types.hpp"
 
 #include "duckdb/common/string.hpp"
 #include "duckdb/common/unique_ptr.hpp"
@@ -19,7 +19,6 @@
 namespace duckdb {
 
 class LogicalOperator;
-struct LogicalType;
 struct BoundStatement;
 class ParsedExpression;
 class Binder;
@@ -33,16 +32,28 @@ struct ExtraBoundInfo {
 	vector<idx_t> original_expression_columns;
 };
 
+//! Discovery can infer a useful overload type before all input schemas are available.
+struct DiscoveryColumn {
+	DiscoveryColumn(LogicalType type, bool provisional) : type(std::move(type)), provisional(provisional) {
+	}
+
+	LogicalType type;
+	bool provisional;
+};
+
 //! Columns anchored before the first or after the last variable-width expansion.
 struct FixedColumnRanges {
 	idx_t prefix = 0;
 	idx_t suffix = 0;
-	//! Sorted positions whose types can widen when a missing set-operation input becomes known.
-	vector<idx_t> provisional_types;
+	//! Populated only during table-name extraction.
+	vector<DiscoveryColumn> columns;
 
-	bool HasProvisionalType(idx_t index) const {
-		return !provisional_types.empty() &&
-		       std::binary_search(provisional_types.begin(), provisional_types.end(), index);
+	DiscoveryColumn GetColumn(const vector<LogicalType> &types, idx_t index) const {
+		if (columns.empty()) {
+			return {types[index], false};
+		}
+		D_ASSERT(columns.size() == types.size());
+		return columns[index];
 	}
 };
 

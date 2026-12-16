@@ -145,6 +145,11 @@ TableIndex ApplyCTEColumnAliases(Binder &binder, BoundStatement &query, const ve
 
 	auto &ranges = query.fixed_column_ranges;
 	if (query.has_unknown_column_count && aliases.size() > ranges.prefix) {
+		if (ranges.columns.empty()) {
+			for (auto &type : query.types) {
+				ranges.columns.emplace_back(type, false);
+			}
+		}
 		const auto suffix_start = query.names.size() - ranges.suffix;
 		projection_index = binder.GenerateTableIndex();
 		auto projection = LogicalProjection::CreateIdentity(projection_index, std::move(query.plan));
@@ -157,22 +162,23 @@ TableIndex ApplyCTEColumnAliases(Binder &binder, BoundStatement &query, const ve
 			projection->expressions.insert(projection->expressions.begin() + suffix_offset,
 			                               std::make_move_iterator(columns.begin()),
 			                               std::make_move_iterator(columns.end()));
-			query.types.insert(query.types.begin() + suffix_offset, padding, LogicalType::SQLNULL);
 			query.names.insert(query.names.begin() + suffix_offset, padding, Identifier());
-			auto shift_suffix = [&](vector<idx_t> &positions) {
-				for (auto &position : positions) {
-					if (position >= suffix_start) {
-						position += padding;
-					}
+			ranges.columns.insert(ranges.columns.begin() + suffix_offset, padding,
+			                      DiscoveryColumn(LogicalType::SQLNULL, true));
+			for (auto &position : query.unknown_column_name_positions) {
+				if (position >= suffix_start) {
+					position += padding;
 				}
-			};
-			shift_suffix(query.unknown_column_name_positions);
-			shift_suffix(ranges.provisional_types);
+			}
 		}
 		// An alias fixes the name at this ordinal. Its provisional source type can still move.
 		for (idx_t i = ranges.prefix; i < aliases.size(); i++) {
 			projection->expressions[i] = make_uniq<BoundConstantExpression>(Value());
-			query.types[i] = LogicalType::SQLNULL;
+			ranges.columns[i] = {LogicalType::SQLNULL, true};
+		}
+		query.types.clear();
+		for (auto &column : ranges.columns) {
+			query.types.push_back(column.type);
 		}
 		query.plan = std::move(projection);
 		ranges.prefix = aliases.size();
