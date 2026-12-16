@@ -72,6 +72,10 @@ LocalStorage &DuckTransaction::GetLocalStorage() {
 	return *storage;
 }
 
+vector<shared_ptr<LocalTableStorage>> DuckTransaction::TakeRetiredLocalStorage() {
+	return storage->TakeRetiredEntries();
+}
+
 void DuckTransaction::PushCatalogEntry(CatalogEntry &entry, data_ptr_t extra_data, idx_t extra_data_size) {
 	idx_t alloc_size = sizeof(CatalogEntry *);
 	if (extra_data_size > 0) {

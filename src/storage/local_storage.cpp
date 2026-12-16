@@ -803,30 +803,40 @@ void LocalStorage::FlushBulkAppendBlocksAndSync(Context &context, AttachedDataba
 }
 
 void LocalStorage::Commit(Context &context, optional_ptr<StorageCommitState> commit_state) {
-	// commit local storage
-	// iterate over all entries in the table storage map and commit them
-	// after this, the local storage is no longer required and can be cleared
+	// commit local storage and defer freeing single-table storages until commit/transaction locks are released
 	auto table_storage = table_manager.MoveEntries();
+	const bool single_table = table_storage.size() == 1;
+	if (single_table) {
+		retired_entries.reserve(retired_entries.size() + 1);
+	}
 	for (auto &entry : table_storage) {
 		auto storage = entry.second.get();
 		D_ASSERT(RefersToSameObject(entry.first, storage->table_ref));
 		Flush(context, storage->table_ref, *storage, commit_state);
-		entry.second.reset();
+		if (single_table) {
+			retired_entries.push_back(std::move(entry.second));
+		} else {
+			entry.second.reset();
+		}
 	}
 }
 
 void LocalStorage::Rollback() {
-	// rollback local storage
-	// after this, the local storage is no longer required and can be cleared
+	// rollback local storage and defer freeing the table storages until transaction locks are released
 	auto table_storage = table_manager.MoveEntries();
+	retired_entries.reserve(retired_entries.size() + table_storage.size());
 	for (auto &entry : table_storage) {
 		auto storage = entry.second.get();
 		if (!storage) {
 			continue;
 		}
 		storage->Rollback();
-		entry.second.reset();
+		retired_entries.push_back(std::move(entry.second));
 	}
+}
+
+vector<shared_ptr<LocalTableStorage>> LocalStorage::TakeRetiredEntries() {
+	return std::move(retired_entries);
 }
 
 idx_t LocalStorage::AddedRows(DataTable &table) {

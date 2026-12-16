@@ -68,6 +68,7 @@ public:
 	                  ExpressionExecutor &default_executor);
 	~LocalTableStorage();
 
+	//! Not valid in the destructor, which can run after the transaction and commit locks are released
 	reference<DataTable> table_ref;
 	//! The DuckTableEntry visible to this transaction that references table_ref.
 	//! Updated through the append path (InitializeAppend, Append, LocalMerge) and
@@ -272,6 +273,8 @@ public:
 	bool SyncedFlushedBlocks() const {
 		return synced_flushed_blocks;
 	}
+	//! Transfers flushed or rolled-back table storages so they can be destroyed outside transaction/commit locks
+	vector<shared_ptr<LocalTableStorage>> TakeRetiredEntries();
 
 private:
 	//! The locks that are held while the storage of an altered table is replaced
@@ -284,6 +287,7 @@ private:
 
 	DuckTransaction &transaction;
 	LocalTableManager table_manager;
+	vector<shared_ptr<LocalTableStorage>> retired_entries;
 	bool synced_flushed_blocks = false;
 
 private:

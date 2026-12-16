@@ -1,0 +1,177 @@
+# name: test/sql/transactions/test_deferred_local_storage_destruction.test_slow
+# description: Test concurrent commit, rollback, DDL, and checkpoint with deferred LocalTableStorage destruction
+# group: [transactions]
+
+require skip_reload
+
+load {TEST_DIR}/deferred_local_storage_destruction.db
+
+statement ok
+SET debug_verify_blocks = true
+
+statement ok
+CREATE TABLE pk_tbl(id INTEGER PRIMARY KEY, payload VARCHAR)
+
+statement ok
+CREATE TABLE bulk_tbl(id BIGINT, payload VARCHAR)
+
+statement ok
+CREATE TABLE churn_tbl(id INTEGER, payload VARCHAR)
+
+# Persistent DB: concurrent PK conflicts, 130000-row bulk inserts, rollbacks, DROP/CREATE, and CHECKPOINT
+loop round 0 2
+
+concurrentloop i 0 8
+
+# Conflicting primary-key inserts
+statement maybe
+BEGIN TRANSACTION
+----
+
+statement maybe
+INSERT INTO pk_tbl VALUES ({round} * 100 + ({i} % 2), 'pk_' || {i})
+----
+
+statement maybe
+COMMIT
+----
+
+statement maybe
+ROLLBACK
+----
+
+# Explicit rollback of transaction-local storage
+statement ok
+BEGIN TRANSACTION
+
+statement ok
+INSERT INTO bulk_tbl SELECT {i} * 1000 + range, 'rb_' || range FROM range(200)
+
+statement ok
+ROLLBACK
+
+# Large bulk insert (over one row group) on some connections, small inserts + DDL on others
+statement ok
+INSERT INTO bulk_tbl SELECT {round} * 1000000 + {i} * 130000 + range, 'bulk_' || range FROM range(130000) WHERE {i} % 4 = 0
+
+statement maybe
+INSERT INTO churn_tbl SELECT range, 'churn_' || {i} FROM range(100)
+----
+
+statement maybe
+DROP TABLE IF EXISTS churn_tbl
+----
+
+statement maybe
+CREATE TABLE IF NOT EXISTS churn_tbl(id INTEGER, payload VARCHAR)
+----
+
+endloop
+
+statement ok
+CHECKPOINT
+
+endloop
+
+query I
+SELECT id FROM pk_tbl ORDER BY id
+----
+0
+1
+100
+101
+
+query I
+SELECT count(*) FROM bulk_tbl
+----
+520000
+
+restart
+
+statement ok
+SET debug_verify_blocks = true
+
+query I
+SELECT id FROM pk_tbl ORDER BY id
+----
+0
+1
+100
+101
+
+query I
+SELECT count(*) FROM bulk_tbl
+----
+520000
+
+# Multi-table transactions: exercise immediate reset during commit and rollback on forced commit failure
+statement ok
+CREATE TABLE small_multi(id INTEGER, payload VARCHAR)
+
+statement ok
+CREATE TABLE large_multi(id INTEGER, payload VARCHAR)
+
+statement ok
+BEGIN TRANSACTION
+
+statement ok
+INSERT INTO small_multi SELECT range, 'small_' || range FROM range(100)
+
+statement ok
+INSERT INTO large_multi SELECT range, 'large_' || range FROM range(3000)
+
+statement ok
+COMMIT
+
+statement ok
+SET debug_force_commit_failure = true
+
+statement ok
+BEGIN TRANSACTION
+
+statement ok
+INSERT INTO small_multi SELECT 1000 + range, 'fail_s_' || range FROM range(100)
+
+statement ok
+INSERT INTO large_multi SELECT 10000 + range, 'fail_l_' || range FROM range(3000)
+
+statement error
+COMMIT
+----
+Forced commit failure
+
+statement ok
+SET debug_force_commit_failure = false
+
+query II
+SELECT (SELECT count(*) FROM small_multi), (SELECT count(*) FROM large_multi)
+----
+100	3000
+
+# In-memory rollback-heavy variant exercising RollbackTransaction deferred destruction
+load
+
+statement ok
+CREATE TABLE mem_rb(id INTEGER, payload VARCHAR)
+
+concurrentloop i 0 8
+
+loop r 0 25
+
+statement ok
+BEGIN TRANSACTION
+
+statement ok
+INSERT INTO mem_rb SELECT {i} * 10000 + {r} * 100 + range, 'mem_' || range FROM range(100)
+
+statement ok
+ROLLBACK
+
+endloop
+
+endloop
+
+query I
+SELECT count(*) FROM mem_rb
+----
+0
