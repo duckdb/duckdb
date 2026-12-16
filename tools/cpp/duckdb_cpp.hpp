@@ -6440,11 +6440,6 @@ public:
 	class CopyToFinalizeInput;
 	class CopyToStatisticsInput;
 	class CopyToFileSizeInput;
-	class CopyFromBindInput;
-	class CopyFromInitGlobalInput;
-	class CopyFromInitLocalInput;
-	class CopyFromExecInput;
-	class CopyFromProgressInput;
 
 	/// Called once per `COPY ... TO` statement while it is bound. Optional.
 	using CopyToBindCallback = void (*)(CopyToBindInput &input);
@@ -6466,17 +6461,6 @@ public:
 	/// Called while writing a file to learn its current size, which `FILE_SIZE_BYTES` uses to rotate to a new file;
 	/// must call `SetFileSize`. Optional: without it, `FILE_SIZE_BYTES` is rejected. Unstable API.
 	using CopyToFileSizeCallback = void (*)(CopyToFileSizeInput &input);
-
-	/// Called once per `COPY ... FROM` statement while it is bound. Required for the side.
-	using CopyFromBindCallback = void (*)(CopyFromBindInput &input);
-	/// Called once per statement at the start of execution. Optional.
-	using CopyFromInitGlobalCallback = void (*)(CopyFromInitGlobalInput &input);
-	/// Called once per thread reading the file. Optional.
-	using CopyFromInitLocalCallback = void (*)(CopyFromInitLocalInput &input);
-	/// Called to fill the next batch of rows; leaving the chunk empty ends the read. Required for the side.
-	using CopyFromExecCallback = void (*)(CopyFromExecInput &input);
-	/// Called on demand during execution to report progress. Optional.
-	using CopyFromProgressCallback = void (*)(CopyFromProgressInput &input);
 
 	CopyFunction(CopyFunction &&) noexcept = default;
 	CopyFunction &operator=(CopyFunction &&) noexcept = default;
@@ -6514,18 +6498,15 @@ public:
 	auto SetCopyToStatisticsCallback(CopyToStatisticsCallback callback) & -> CopyFunction &;
 	auto SetCopyToFileSizeCallback(CopyToFileSizeCallback callback) & -> CopyFunction &;
 
-	auto SetCopyFromBindCallback(CopyFromBindCallback callback) & -> CopyFunction &;
-	auto SetCopyFromInitGlobalCallback(CopyFromInitGlobalCallback callback) & -> CopyFunction &;
-	auto SetCopyFromInitLocalCallback(CopyFromInitLocalCallback callback) & -> CopyFunction &;
-	auto SetCopyFromExecCallback(CopyFromExecCallback callback) & -> CopyFunction &;
-	auto SetCopyFromProgressCallback(CopyFromProgressCallback callback) & -> CopyFunction &;
+	/// Makes `COPY ... FROM` read through the multi-file function of that name, registered before this function: the
+	/// statement binds it with the target table as the expected schema and the options of the statement as its named
+	/// parameters. Unstable API.
+	auto SetCopyFromMultiFileFunction(const std::string &name) & -> CopyFunction &;
 
 private:
 	explicit CopyFunction(void *impl);
 	//! Moves what the callbacks need into the C handle, right before it is registered.
 	auto PrepareRegistration() -> void;
-
-	auto DataSourceHandle() -> void *;
 
 	auto SetUserDataInternal(void *data, void (*destructor)(void *)) -> void;
 
@@ -6537,14 +6518,7 @@ private:
 	CopyToFinalizeCallback copy_to_finalize_callback = nullptr;
 	CopyToStatisticsCallback copy_to_statistics_callback = nullptr;
 	CopyToFileSizeCallback copy_to_file_size_callback = nullptr;
-	CopyFromBindCallback copy_from_bind_callback = nullptr;
-	CopyFromInitGlobalCallback copy_from_init_global_callback = nullptr;
-	CopyFromInitLocalCallback copy_from_init_local_callback = nullptr;
-	CopyFromExecCallback copy_from_exec_callback = nullptr;
-	CopyFromProgressCallback copy_from_progress_callback = nullptr;
 	detail::UserData user_data;
-	//! The data source the COPY FROM side scans with, which holds the callbacks of the scan
-	std::shared_ptr<void> data_source;
 
 public:
 	/// What the `COPY ... TO` bind callback works with. Borrowed, valid only for the callback duration.
@@ -6944,311 +6918,6 @@ public:
 
 		void *GetBindDataInternal() const;
 		void *GetInitDataInternal() const;
-		void *GetUserDataInternal() const;
-	};
-
-	/// What the `COPY ... FROM` bind callback works with. Borrowed, valid only for the callback duration.
-	class CopyFromBindInput {
-		friend detail::HandleFactory;
-
-	public:
-		/// Constructs bind data of type `T`, owned by the bound statement and readable from every later
-		/// `COPY ... FROM` callback via `GetBindData<T>`. The engine compares bind data when it compares statements:
-		/// by `operator==` when `T` has one, by identity otherwise.
-		template <class T, class... ARGS>
-		void SetBindData(ARGS &&...args) {
-			auto ptr = new T(std::forward<ARGS>(args)...);
-			SetBindDataInternal(ptr, detail::SelectEquals<T>(), detail::TypedDelete<T>);
-		}
-
-		/// The user data set via `CopyFunction::SetUserData`.
-		/// @throws InvalidInputException When none was set.
-		template <class T>
-		auto GetUserData() const -> T & {
-			return *static_cast<T *>(GetUserDataInternal());
-		}
-
-		/// The path the statement reads from, as written. The engine expands no globs and checks nothing; both are
-		/// left to the function.
-		auto GetFilePath() const -> std::string;
-
-		/// How many columns the target table expects: the columns every batch the exec callback produces must carry,
-		/// in this order. Valid indices for `GetColumnName` and `GetColumnType` are [0, GetColumnCount()).
-		auto GetColumnCount() const -> idx_t;
-
-		/// One column's name.
-		/// @param index Column index in [0, GetColumnCount()).
-		/// @throws InvalidInputException When the index is out of range.
-		auto GetColumnName(idx_t index) const -> std::string;
-
-		/// One column's type.
-		/// @param index Column index in [0, GetColumnCount()).
-		/// @throws InvalidInputException When the index is out of range.
-		auto GetColumnType(idx_t index) const -> LogicalType;
-
-		/// How many options the statement passed to the function, ordered by name; every option other than `FORMAT`.
-		/// Valid indices for the option accessors are [0, GetOptionCount()).
-		auto GetOptionCount() const -> idx_t;
-
-		/// One option's name, a SQL identifier matched case-insensitively.
-		/// @param index Option index in [0, GetOptionCount()).
-		/// @throws InvalidInputException When the index is out of range.
-		auto GetOptionName(idx_t index) const -> std::string;
-
-		/// One option's value: the value itself for `DELIM ','`, the BOOLEAN true for a bare option such as `HEADER`,
-		/// and a tuple (an unnamed STRUCT with one field per element, in order) for a parenthesized list.
-		/// @param index Option index in [0, GetOptionCount()).
-		/// @throws InvalidInputException When the index is out of range.
-		auto GetOptionValue(idx_t index) const -> Value;
-
-		/// Hints how many rows the read will produce, for the optimizer. Producing a different number of rows is not
-		/// an error.
-		/// @param cardinality The estimated row count.
-		/// @param is_exact Whether the estimate is exact, which also makes it an upper bound.
-		auto SetCardinality(idx_t cardinality, bool is_exact) -> void;
-
-		/// The binding context. Borrowed, valid only for the callback duration.
-		auto GetContext() -> Context &;
-
-	private:
-		CopyFromBindInput(void *args, void *context)
-		    : args(args), context(detail::HandleFactory::Make<Context>(context)) {
-		}
-
-		void *args;
-		Context context;
-
-		void SetBindDataInternal(void *data, bool (*equals)(void *a, void *b), void (*destructor)(void *));
-		void *GetUserDataInternal() const;
-	};
-
-	/// What the `COPY ... FROM` global init callback works with. Borrowed, valid only for the callback duration.
-	class CopyFromInitGlobalInput {
-		friend detail::HandleFactory;
-
-	public:
-		/// Constructs global state of type `T`, shared by every thread reading the file and readable from the local
-		/// init, exec and progress callbacks. Since every thread sees the same object, the function must synchronize
-		/// its own access to it.
-		template <class T, class... ARGS>
-		void SetGlobalState(ARGS &&...args) {
-			auto ptr = new T(std::forward<ARGS>(args)...);
-			SetGlobalStateInternal(ptr, detail::TypedDelete<T>);
-		}
-
-		/// The bind data set via `CopyFromBindInput::SetBindData`.
-		/// @throws InvalidInputException When none was set.
-		template <class T>
-		auto GetBindData() const -> const T & {
-			return *static_cast<const T *>(GetBindDataInternal());
-		}
-
-		/// The user data set via `CopyFunction::SetUserData`.
-		/// @throws InvalidInputException When none was set.
-		template <class T>
-		auto GetUserData() const -> T & {
-			return *static_cast<T *>(GetUserDataInternal());
-		}
-
-		/// Caps how many threads may read the file in parallel. Defaults to 1, a single-threaded read. The engine
-		/// creates at most this many local states, and may use fewer.
-		/// @param max_threads The maximum thread count. Must be at least 1.
-		auto SetMaxThreads(idx_t max_threads) -> void;
-
-		/// The query context. Borrowed, valid only for the callback duration.
-		auto GetContext() -> Context &;
-
-	private:
-		CopyFromInitGlobalInput(void *args, void *context)
-		    : args(args), context(detail::HandleFactory::Make<Context>(context)) {
-		}
-
-		void *args;
-		Context context;
-
-		void SetGlobalStateInternal(void *data, void (*destructor)(void *));
-		void *GetBindDataInternal() const;
-		void *GetUserDataInternal() const;
-	};
-
-	/// What the `COPY ... FROM` local init callback works with. Borrowed, valid only for the callback duration.
-	class CopyFromInitLocalInput {
-		friend detail::HandleFactory;
-
-	public:
-		/// Constructs local state of type `T`, owned by this reading thread and readable from the exec callback via
-		/// `CopyFromExecInput::GetLocalState<T>`. No other thread observes it, so it needs no synchronization.
-		template <class T, class... ARGS>
-		void SetLocalState(ARGS &&...args) {
-			auto ptr = new T(std::forward<ARGS>(args)...);
-			SetLocalStateInternal(ptr, detail::TypedDelete<T>);
-		}
-
-		/// The bind data set via `CopyFromBindInput::SetBindData`.
-		/// @throws InvalidInputException When none was set.
-		template <class T>
-		auto GetBindData() const -> const T & {
-			return *static_cast<const T *>(GetBindDataInternal());
-		}
-
-		/// The global state set via `CopyFromInitGlobalInput::SetGlobalState`, typically to claim this thread's share
-		/// of the work from it. Shared with every other reading thread; access must be synchronized.
-		/// @throws InvalidInputException When none was set.
-		template <class T>
-		auto GetGlobalState() const -> T & {
-			return *static_cast<T *>(GetGlobalStateInternal());
-		}
-
-		/// The user data set via `CopyFunction::SetUserData`.
-		/// @throws InvalidInputException When none was set.
-		template <class T>
-		auto GetUserData() const -> T & {
-			return *static_cast<T *>(GetUserDataInternal());
-		}
-
-		/// The query context. Borrowed, valid only for the callback duration.
-		auto GetContext() -> Context &;
-
-	private:
-		CopyFromInitLocalInput(void *args, void *context)
-		    : args(args), context(detail::HandleFactory::Make<Context>(context)) {
-		}
-
-		void *args;
-		Context context;
-
-		void SetLocalStateInternal(void *data, void (*destructor)(void *));
-		void *GetBindDataInternal() const;
-		void *GetGlobalStateInternal() const;
-		void *GetUserDataInternal() const;
-	};
-
-	/// What the `COPY ... FROM` exec callback works with. Borrowed, valid only for the callback duration.
-	class CopyFromExecInput {
-		friend detail::HandleFactory;
-
-	public:
-		/// The bind data set via `CopyFromBindInput::SetBindData`.
-		/// @throws InvalidInputException When none was set.
-		template <class T>
-		auto GetBindData() const -> const T & {
-			return *static_cast<const T *>(GetBindDataInternal());
-		}
-
-		/// The global state set via `CopyFromInitGlobalInput::SetGlobalState`. Shared with every other reading thread;
-		/// access must be synchronized.
-		/// @throws InvalidInputException When none was set.
-		template <class T>
-		auto GetGlobalState() const -> T & {
-			return *static_cast<T *>(GetGlobalStateInternal());
-		}
-
-		/// The local state set via `CopyFromInitLocalInput::SetLocalState`, private to this thread.
-		/// @throws InvalidInputException When none was set.
-		template <class T>
-		auto GetLocalState() const -> T & {
-			return *static_cast<T *>(GetLocalStateInternal());
-		}
-
-		/// The user data set via `CopyFunction::SetUserData`.
-		/// @throws InvalidInputException When none was set.
-		template <class T>
-		auto GetUserData() const -> T & {
-			return *static_cast<T *>(GetUserDataInternal());
-		}
-
-		/// The chunk to write the next batch of rows into, with one vector per column reported by
-		/// `CopyFromBindInput::GetColumnCount`. It starts out empty on every invocation: write the rows, then give the
-		/// batch its row count with `Vector::SetSize` on the chunk's first vector, which the engine propagates to the
-		/// others. Leaving it empty ends the read, unless the invocation declares otherwise with `SetResult` or
-		/// `AddTask`.
-		/// @return A borrowed chunk, valid only for the callback duration.
-		auto GetOutputChunk() const -> DataChunk;
-
-		/// Declares what this invocation leaves the scan in, see `ScanResult`. Checked when the callback returns:
-		/// a result that does not fit the batch fails the query. Unstable API.
-		auto SetResult(ScanResult result) -> void {
-			detail::SetScanResult(args, result);
-		}
-
-		/// Adds a task to run before the scan goes on, and makes the result of this invocation `ScanResult::BLOCKED`.
-		/// The engine runs the tasks on its scheduler, or one after the other on the calling thread when the scan runs
-		/// synchronously, then invokes the exec callback again, possibly on another thread. A task runs once, cannot
-		/// reach this input, and must not touch the state of the scan that other threads write unsynchronized. An
-		/// exception it throws fails the query. Unstable API.
-		auto AddTask(std::function<void()> task) -> void {
-			detail::AddScanTask(args, std::move(task));
-		}
-
-		/// Ends this invocation without ending the scan, by blocking it on a task that does nothing: for a callback
-		/// that works long without producing rows, e.g. one generating data into tables, which hands the thread back
-		/// to the engine between steps and so keeps the progress observable. Unstable API.
-		auto Yield() -> void {
-			AddTask([] {});
-		}
-
-		/// The execution context. Borrowed, valid only for the callback duration.
-		auto GetContext() -> Context &;
-
-	private:
-		CopyFromExecInput(void *args, void *context)
-		    : args(args), context(detail::HandleFactory::Make<Context>(context)) {
-		}
-
-		void *args;
-		Context context;
-
-		void *GetBindDataInternal() const;
-		void *GetGlobalStateInternal() const;
-		void *GetLocalStateInternal() const;
-		void *GetUserDataInternal() const;
-	};
-
-	/// What the `COPY ... FROM` progress callback works with. Borrowed, valid only for the callback duration.
-	class CopyFromProgressInput {
-		friend detail::HandleFactory;
-
-	public:
-		/// The bind data set via `CopyFromBindInput::SetBindData`.
-		/// @throws InvalidInputException When none was set.
-		template <class T>
-		auto GetBindData() const -> const T & {
-			return *static_cast<const T *>(GetBindDataInternal());
-		}
-
-		/// The global state set via `CopyFromInitGlobalInput::SetGlobalState`. This callback runs while the read is
-		/// running, so the state must be read in a thread-safe way.
-		/// @throws InvalidInputException When none was set.
-		template <class T>
-		auto GetGlobalState() const -> T & {
-			return *static_cast<T *>(GetGlobalStateInternal());
-		}
-
-		/// The user data set via `CopyFunction::SetUserData`.
-		/// @throws InvalidInputException When none was set.
-		template <class T>
-		auto GetUserData() const -> T & {
-			return *static_cast<T *>(GetUserDataInternal());
-		}
-
-		/// Reports how far the read has advanced, as a fraction between 0.0 and 1.0; values outside that range are
-		/// clamped. A callback that returns without calling this reports no progress.
-		/// @param progress The fraction of the read that is complete.
-		auto SetProgress(double progress) -> void;
-
-		/// The execution context. Borrowed, valid only for the callback duration.
-		auto GetContext() -> Context &;
-
-	private:
-		CopyFromProgressInput(void *args, void *context)
-		    : args(args), context(detail::HandleFactory::Make<Context>(context)) {
-		}
-
-		void *args;
-		Context context;
-
-		void *GetBindDataInternal() const;
-		void *GetGlobalStateInternal() const;
 		void *GetUserDataInternal() const;
 	};
 };

@@ -297,4 +297,44 @@ TEST_CASE("V2 multi-file function: named-only parameters clashing with multi-fil
 	REQUIRE(multi_file_rows_probe.rows == 3);
 }
 
+// ===========================================================================
+// A copy function reads COPY FROM through a multi-file function, with the target table as the expected schema.
+// ===========================================================================
+
+TEST_CASE("V2 multi-file function: COPY FROM through a multi-file function", "[capi_v2][multi_file_function]") {
+	EnvFixture fx;
+	RegisterRowsFile(fx, "mf_copy_file", "rows");
+	std::string message;
+	auto rc = RegisterMultiFile(fx, "read_mf_copy", "mf_copy_file", message);
+	INFO(message);
+	REQUIRE(rc == DUCKDB_V2_ERROR_NONE);
+
+	auto make_copy = [&](std::string_view name, std::string_view reader) {
+		duckdb_v2_copy_function_handle function = nullptr;
+		REQUIRE(TestCreateCopy(fx.factory, &function, nullptr) == DUCKDB_V2_ERROR_NONE);
+		REQUIRE(duckdb_v2_copy_function_set_name(function, name.data(), name.size(), nullptr) == DUCKDB_V2_ERROR_NONE);
+		REQUIRE(duckdb_v2_copy_from_set_multi_file_function(function, reader.data(), reader.size(), nullptr) ==
+		        DUCKDB_V2_ERROR_NONE);
+		auto rc = TestRegisterCopy(fx.conn, function, nullptr);
+		TestDestroyCopy(&function);
+		return rc;
+	};
+	REQUIRE(make_copy("mf_copy", "read_mf_copy") == DUCKDB_V2_ERROR_NONE);
+
+	auto path = duckdb::TestCreatePath("v2_multi_file_copy.txt");
+	{
+		std::ofstream file(path);
+		file << "contents\n";
+	}
+	ExecSQL(fx.conn, "CREATE TABLE target(v BIGINT)");
+	// The statement's options are the named parameters of the multi-file function.
+	ExecSQL(fx.conn, "COPY target FROM '" + path + "' (FORMAT mf_copy, rows 3)");
+	REQUIRE(MultiFileQueryI64(fx.conn, "SELECT sum(v)::BIGINT FROM target") == 9);
+	ExecSQL(fx.conn, "COPY target FROM '" + path + "' (FORMAT mf_copy)");
+	REQUIRE(MultiFileQueryI64(fx.conn, "SELECT sum(v)::BIGINT FROM target") == 13);
+
+	// A multi-file function that does not exist is refused at registration.
+	REQUIRE(make_copy("mf_copy_missing", "no_such_reader") != DUCKDB_V2_ERROR_NONE);
+}
+
 } // namespace test_capi_v2

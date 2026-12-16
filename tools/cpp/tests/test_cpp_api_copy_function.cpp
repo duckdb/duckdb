@@ -126,106 +126,29 @@ void SummaryFinalize(CopyFunction::CopyToFinalizeInput &input) {
 }
 
 // ---------------------------------------------------------------------------
-// cpp_reader (COPY FROM): produces the target table's single BIGINT column as
-// 0, 1, ... ROWS-1, claiming slices of rows from a shared cursor.
+// cpp_nums: a single-file reader producing the BIGINT column i as 0, 1, ... 4, which a multi-file function wraps
+// to read COPY FROM.
 // ---------------------------------------------------------------------------
 
-struct ReaderBind {
-	int64_t rows = 0;
-	std::string path;
-	std::string options;
-};
+std::atomic<idx_t> nums_position {0};
 
-struct ReaderGlobal {
-	std::atomic<int64_t> position {0};
-};
-
-struct ReaderLocal {
-	int64_t produced = 0;
-};
-
-struct {
-	std::string path;
-	std::string options;
-	std::string column_name;
-	LogicalTypeId column_type = LogicalTypeId::INVALID;
-	std::atomic<idx_t> execs {0};
-	std::atomic<idx_t> locals {0};
-
-	void Reset() {
-		path.clear();
-		options.clear();
-		column_name.clear();
-		column_type = LogicalTypeId::INVALID;
-		execs = 0;
-		locals = 0;
-	}
-} reader_seen;
-
-// How many rows a batch produces. The API exposes no output-chunk capacity, so the tests stay within the smallest
-// vector size the build can be configured with.
-constexpr int64_t READER_BATCH_ROWS = 2;
-
-void ReaderBind_(CopyFunction::CopyFromBindInput &input) {
-	ReaderBind bind;
-	bind.path = input.GetFilePath();
-	for (idx_t i = 0; i < input.GetOptionCount(); i++) {
-		const auto name = input.GetOptionName(i);
-		auto value = input.GetOptionValue(i);
-		bind.options += name + "=" + value.ToText() + "\n";
-		if (name == "rows") {
-			bind.rows = value.Get<int32_t>();
-		}
-	}
-	reader_seen.path = bind.path;
-	reader_seen.options = bind.options;
-	reader_seen.column_name = input.GetColumnName(0);
-	reader_seen.column_type = input.GetColumnType(0).GetTypeId();
-	input.SetCardinality(static_cast<idx_t>(bind.rows), true);
-	input.SetBindData<ReaderBind>(std::move(bind));
+void NumsBind(TableFunction::BindInput &input) {
+	input.AddResultColumn("i", input.GetContext().GetFactory().CreateType(LogicalTypeId::BIGINT));
 }
 
-void ReaderInitGlobal(CopyFunction::CopyFromInitGlobalInput &input) {
-	input.SetGlobalState<ReaderGlobal>();
-	input.SetMaxThreads(2);
-}
-
-void ReaderInitLocal(CopyFunction::CopyFromInitLocalInput &input) {
-	reader_seen.locals++;
-	input.SetLocalState<ReaderLocal>();
-}
-
-void ReaderExec(CopyFunction::CopyFromExecInput &input) {
-	reader_seen.execs++;
-	const auto &bind = input.GetBindData<ReaderBind>();
-	auto &global = input.GetGlobalState<ReaderGlobal>();
-	auto &local = input.GetLocalState<ReaderLocal>();
-
+void NumsExec(TableFunction::ExecInput &input) {
+	// The scan may run on several threads, so the rows are claimed from a shared cursor
 	auto chunk = input.GetOutputChunk();
-	auto vec = chunk.GetVector(0);
-	auto *out = vec.GetDataMutable<int64_t>();
-
-	const auto start = global.position.fetch_add(READER_BATCH_ROWS);
-	auto produced = bind.rows - start;
-	if (produced > READER_BATCH_ROWS) {
-		produced = READER_BATCH_ROWS;
+	const idx_t total = 5;
+	const auto count = std::min<idx_t>(chunk.GetCapacity(), 2);
+	const auto start = nums_position.fetch_add(count);
+	const auto produced = start >= total ? 0 : std::min<idx_t>(count, total - start);
+	auto vector = chunk.GetVector(0);
+	vector.SetSize(produced);
+	auto *data = vector.GetDataMutable<int64_t>();
+	for (idx_t row = 0; row < produced; row++) {
+		data[row] = static_cast<int64_t>(start + row);
 	}
-	if (produced < 0) {
-		produced = 0;
-	}
-	for (int64_t i = 0; i < produced; i++) {
-		out[i] = start + i;
-	}
-	local.produced += produced;
-
-	// The first vector's size is the batch's row count; 0 ends the read.
-	vec.SetSize(static_cast<idx_t>(produced));
-}
-
-void ReaderProgress(CopyFunction::CopyFromProgressInput &input) {
-	const auto &bind = input.GetBindData<ReaderBind>();
-	const auto &global = input.GetGlobalState<ReaderGlobal>();
-	input.SetProgress(bind.rows > 0 ? static_cast<double>(global.position) / static_cast<double>(bind.rows) : 1.0);
 }
 
 // Data-flow probes: each callback latches the user data it was handed.
@@ -235,8 +158,6 @@ struct {
 	std::atomic<const std::string *> in_batch {nullptr};
 	std::atomic<const std::string *> in_flush {nullptr};
 	std::atomic<const std::string *> in_finalize {nullptr};
-	std::atomic<const std::string *> in_from_bind {nullptr};
-	std::atomic<const std::string *> in_from_exec {nullptr};
 
 	void Reset() {
 		in_bind = nullptr;
@@ -244,8 +165,6 @@ struct {
 		in_batch = nullptr;
 		in_flush = nullptr;
 		in_finalize = nullptr;
-		in_from_bind = nullptr;
-		in_from_exec = nullptr;
 	}
 } user_data_seen;
 
@@ -264,14 +183,6 @@ void UserDataFlush(CopyFunction::CopyToFlushInput &input) {
 void UserDataFinalize(CopyFunction::CopyToFinalizeInput &input) {
 	user_data_seen.in_finalize = &input.GetUserData<std::string>();
 }
-void UserDataFromBind(CopyFunction::CopyFromBindInput &input) {
-	user_data_seen.in_from_bind = &input.GetUserData<std::string>();
-}
-void UserDataFromExec(CopyFunction::CopyFromExecInput &input) {
-	user_data_seen.in_from_exec = &input.GetUserData<std::string>();
-	// Produce nothing: the read ends at once.
-}
-
 // Reads a slot that was never set: the wrapper refuses instead of handing out null.
 void NoUserDataBind(CopyFunction::CopyToBindInput &input) {
 	input.GetUserData<int>();
@@ -285,10 +196,6 @@ void NoInitDataBatch(CopyFunction::CopyToBatchInput &input) {
 void NoBatchDataFlush(CopyFunction::CopyToFlushInput &input) {
 	input.GetBatchData<int>();
 }
-void NoGlobalStateExec(CopyFunction::CopyFromExecInput &input) {
-	input.GetGlobalState<int>();
-}
-
 void NoopBind(CopyFunction::CopyToBindInput &) {
 }
 void NoopInit(CopyFunction::CopyToInitInput &) {
@@ -297,20 +204,10 @@ void NoopBatch(CopyFunction::CopyToBatchInput &) {
 }
 void NoopFlush(CopyFunction::CopyToFlushInput &) {
 }
-void NoopFromBind(CopyFunction::CopyFromBindInput &) {
-}
-void NoopFromExec(CopyFunction::CopyFromExecInput &) {
-}
-
 void FailingBatch(CopyFunction::CopyToBatchInput &) {
 	throw InvalidInputException("copy batch failed on purpose");
 }
 
-void FailingFromExec(CopyFunction::CopyFromExecInput &) {
-	throw InvalidInputException("copy from exec failed on purpose");
-}
-
-// A batch size callback that sets a target of 0 fails the statement.
 void ZeroBatchSize(CopyFunction::CopyToBatchSizeInput &input) {
 	input.SetTarget(0);
 }
@@ -404,41 +301,39 @@ TEST_CASE("Stable C++API: copy function names its files with its extension", "[c
 // COPY FROM: register on a connection and drive through COPY ... FROM.
 // ---------------------------------------------------------------------------
 
-TEST_CASE("Stable C++API: copy function reads through COPY FROM", "[cpp_api]") {
+TEST_CASE("Stable C++API: copy function reads through a multi-file function", "[cpp_api]") {
 	auto db = Instance(":memory:");
 	auto conn = db.Connect();
+	auto &factory = conn.GetFactory();
 	conn.Execute("CREATE TABLE target(i BIGINT)").Drain();
+	const auto path = duckdb::TestCreatePath("cpp_copy_from_nums.txt");
+	std::ofstream(path) << "contents\n";
 
-	auto function = CopyFunction::Create(conn.GetFactory());
-	function.SetName("cpp_reader")
-	    .SetCopyFromBindCallback(ReaderBind_)
-	    .SetCopyFromInitGlobalCallback(ReaderInitGlobal)
-	    .SetCopyFromInitLocalCallback(ReaderInitLocal)
-	    .SetCopyFromExecCallback(ReaderExec)
-	    .SetCopyFromProgressCallback(ReaderProgress);
+	auto single = TableFunction::Create(factory);
+	single.SetName("cpp_nums");
+	single.GetSignature().AddParameter("file", factory.CreateType(LogicalTypeId::ANY));
+	single.SetBindCallback(NumsBind).SetExecCallback(NumsExec).SetProjectionPushdown(true);
+	conn.Register(single);
+	auto multi = MultiFileFunction::Create(factory);
+	multi.SetName("cpp_read_nums").SetSingleFileFunction("cpp_nums").SetReaderType("Nums");
+	conn.Register(multi);
+
+	auto function = CopyFunction::Create(factory);
+	function.SetName("cpp_nums_copy").SetCopyFromMultiFileFunction("cpp_read_nums");
 	conn.Register(function);
 
-	reader_seen.Reset();
-	REQUIRE(conn.Execute(CopyFromStatement("target", "some/where.cpp", "cpp_reader", ", ROWS 25, PAIR (1, 'two')"))
-	            .Drain() == 25);
-
-	// Bind saw the path as written, the target's column and the options; a parenthesized option is a tuple.
-	REQUIRE(reader_seen.path == "some/where.cpp");
-	REQUIRE(reader_seen.column_name == "i");
-	REQUIRE(reader_seen.column_type == LogicalTypeId::BIGINT);
-	REQUIRE(reader_seen.options == "pair=(1, two)\nrows=25\n");
-	REQUIRE(reader_seen.locals.load() >= 1);
-	REQUIRE(reader_seen.execs.load() >= 1);
-
-	// Every row landed in the table.
+	nums_position = 0;
+	REQUIRE(conn.Execute(CopyFromStatement("target", path, "cpp_nums_copy")).Drain() == 5);
 	auto rows = CollectBigints(conn.Execute("SELECT i FROM target ORDER BY i"));
-	REQUIRE(rows.size() == 25);
-	for (idx_t i = 0; i < rows.size(); i++) {
-		REQUIRE(rows[i] == static_cast<int64_t>(i));
-	}
+	REQUIRE(rows == std::vector<int64_t> {0, 1, 2, 3, 4});
 
 	// A COPY FROM only function cannot be written to.
-	REQUIRE_THROWS(conn.Execute(CopyToStatement("SELECT 1", "nowhere", "cpp_reader")).Drain());
+	REQUIRE_THROWS(conn.Execute(CopyToStatement("SELECT 1", "nowhere", "cpp_nums_copy")).Drain());
+
+	// A multi-file function that does not exist is refused at registration.
+	auto missing = CopyFunction::Create(factory);
+	missing.SetName("cpp_copy_missing").SetCopyFromMultiFileFunction("cpp_no_such_reader");
+	REQUIRE_THROWS_MATCHES(conn.Register(missing), Exception, HasErrorCode(DUCKDB_V2_ERROR_INPUT_INVALID));
 }
 
 // ---------------------------------------------------------------------------
@@ -448,7 +343,6 @@ TEST_CASE("Stable C++API: copy function reads through COPY FROM", "[cpp_api]") {
 TEST_CASE("Stable C++API: copy function data flows through the phases", "[cpp_api]") {
 	auto db = Instance(":memory:");
 	auto conn = db.Connect();
-	conn.Execute("CREATE TABLE target(i BIGINT)").Drain();
 	const auto path = duckdb::TestCreatePath("cpp_copy_user_data.txt");
 
 	auto function = CopyFunction::Create(conn.GetFactory());
@@ -458,14 +352,11 @@ TEST_CASE("Stable C++API: copy function data flows through the phases", "[cpp_ap
 	    .SetCopyToInitCallback(UserDataInit)
 	    .SetCopyToBatchCallback(UserDataBatch)
 	    .SetCopyToFlushCallback(UserDataFlush)
-	    .SetCopyToFinalizeCallback(UserDataFinalize)
-	    .SetCopyFromBindCallback(UserDataFromBind)
-	    .SetCopyFromExecCallback(UserDataFromExec);
+	    .SetCopyToFinalizeCallback(UserDataFinalize);
 	conn.Register(function);
 
 	user_data_seen.Reset();
 	conn.Execute(CopyToStatement("SELECT r FROM range(3) t(r)", path, "cpp_copy_user_data")).Drain();
-	conn.Execute(CopyFromStatement("target", path, "cpp_copy_user_data")).Drain();
 
 	// One object, visible in every phase of both sides.
 	const std::string *seen = user_data_seen.in_bind;
@@ -475,8 +366,6 @@ TEST_CASE("Stable C++API: copy function data flows through the phases", "[cpp_ap
 	REQUIRE(user_data_seen.in_batch.load() == seen);
 	REQUIRE(user_data_seen.in_flush.load() == seen);
 	REQUIRE(user_data_seen.in_finalize.load() == seen);
-	REQUIRE(user_data_seen.in_from_bind.load() == seen);
-	REQUIRE(user_data_seen.in_from_exec.load() == seen);
 
 	// A slot that was never set is a clear error, not a null deref, from whichever phase reads it.
 	auto no_user_data = CopyFunction::Create(conn.GetFactory());
@@ -517,14 +406,6 @@ TEST_CASE("Stable C++API: copy function data flows through the phases", "[cpp_ap
 	REQUIRE_THROWS_MATCHES(
 	    conn.Execute(CopyToStatement("SELECT r FROM range(3) t(r)", path, "cpp_copy_no_batch_data")).Drain(), Exception,
 	    HasErrorCode(DUCKDB_V2_ERROR_INPUT_INVALID));
-
-	auto no_global_state = CopyFunction::Create(conn.GetFactory());
-	no_global_state.SetName("cpp_copy_no_global_state")
-	    .SetCopyFromBindCallback(NoopFromBind)
-	    .SetCopyFromExecCallback(NoGlobalStateExec);
-	conn.Register(no_global_state);
-	REQUIRE_THROWS_MATCHES(conn.Execute(CopyFromStatement("target", path, "cpp_copy_no_global_state")).Drain(),
-	                       Exception, HasErrorCode(DUCKDB_V2_ERROR_INPUT_INVALID));
 }
 
 TEST_CASE("Stable C++API: copy SetUserData is consumed by Register", "[cpp_api]") {
@@ -559,21 +440,12 @@ TEST_CASE("Stable C++API: copy SetUserData is consumed by Register", "[cpp_api]"
 TEST_CASE("Stable C++API: copy function callback errors fail the query", "[cpp_api]") {
 	auto db = Instance(":memory:");
 	auto conn = db.Connect();
-	conn.Execute("CREATE TABLE target(i BIGINT)").Drain();
 	const auto path = duckdb::TestCreatePath("cpp_copy_fails.txt");
 
 	auto function = CopyFunction::Create(conn.GetFactory());
 	function.SetName("cpp_copy_fails").SetCopyToBatchCallback(FailingBatch).SetCopyToFlushCallback(NoopFlush);
 	conn.Register(function);
 	REQUIRE_THROWS_MATCHES(conn.Execute(CopyToStatement("SELECT r FROM range(3) t(r)", path, "cpp_copy_fails")).Drain(),
-	                       InvalidInputException, HasErrorCode(DUCKDB_V2_ERROR_INPUT_INVALID));
-
-	auto reader_fails = CopyFunction::Create(conn.GetFactory());
-	reader_fails.SetName("cpp_reader_fails")
-	    .SetCopyFromBindCallback(NoopFromBind)
-	    .SetCopyFromExecCallback(FailingFromExec);
-	conn.Register(reader_fails);
-	REQUIRE_THROWS_MATCHES(conn.Execute(CopyFromStatement("target", path, "cpp_reader_fails")).Drain(),
 	                       InvalidInputException, HasErrorCode(DUCKDB_V2_ERROR_INPUT_INVALID));
 
 	auto empty_batch_size = CopyFunction::Create(conn.GetFactory());
@@ -626,38 +498,6 @@ TEST_CASE("Stable C++API: copy function registration validation", "[cpp_api]") {
 		function.SetName("cpp_copy_no_flush").SetCopyToBatchCallback(NoopBatch);
 		REQUIRE_THROWS_MATCHES(conn.Register(function), InvalidInputException,
 		                       HasErrorCode(DUCKDB_V2_ERROR_INPUT_INVALID));
-	}
-
-	// The COPY FROM bind callback missing, then the exec callback.
-	{
-		auto function = CopyFunction::Create(conn.GetFactory());
-		function.SetName("cpp_reader_no_bind").SetCopyFromExecCallback(NoopFromExec);
-		REQUIRE_THROWS_MATCHES(conn.Register(function), InvalidInputException,
-		                       HasErrorCode(DUCKDB_V2_ERROR_INPUT_INVALID));
-	}
-	{
-		auto function = CopyFunction::Create(conn.GetFactory());
-		function.SetName("cpp_reader_no_exec").SetCopyFromBindCallback(NoopFromBind);
-		REQUIRE_THROWS_MATCHES(conn.Register(function), InvalidInputException,
-		                       HasErrorCode(DUCKDB_V2_ERROR_INPUT_INVALID));
-	}
-
-	// A retry after a refused registration scans with the callbacks set at the retry, not with those of the refused
-	// one.
-	{
-		conn.Execute("CREATE TABLE retry_target(i BIGINT)").Drain();
-		auto function = CopyFunction::Create(conn.GetFactory());
-		function.SetName("cpp_reader_retry").SetCopyFromExecCallback(ReaderExec);
-		REQUIRE_THROWS_MATCHES(conn.Register(function), InvalidInputException,
-		                       HasErrorCode(DUCKDB_V2_ERROR_INPUT_INVALID));
-		function.SetCopyFromExecCallback(nullptr).SetCopyFromBindCallback(ReaderBind_);
-		REQUIRE_THROWS_MATCHES(conn.Register(function), InvalidInputException,
-		                       HasErrorCode(DUCKDB_V2_ERROR_INPUT_INVALID));
-		function.SetCopyFromInitGlobalCallback(ReaderInitGlobal)
-		    .SetCopyFromInitLocalCallback(ReaderInitLocal)
-		    .SetCopyFromExecCallback(ReaderExec);
-		conn.Register(function);
-		REQUIRE(conn.Execute(CopyFromStatement("retry_target", "x", "cpp_reader_retry", ", ROWS 5")).Drain() == 5);
 	}
 }
 
