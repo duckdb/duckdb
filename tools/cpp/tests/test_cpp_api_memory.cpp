@@ -136,6 +136,13 @@ TEST_CASE("Stable C++API: reserve memory", "[cpp_api]") {
 	REQUIRE(observed.sizes == std::vector<idx_t> {40000000});
 	REQUIRE(ExtensionUsage(conn) == 0);
 
+	// a size the memory accounting cannot hold is refused: here UINT64_MAX and 2^63 + 2^62, as BIGINT
+	for (auto bytes : {"-1", "-4611686018427387904"}) {
+		REQUIRE_THROWS_MATCHES(conn.Execute(std::string("SELECT * FROM cpp_reserve(") + bytes + ")").Drain(), Exception,
+		                       HasErrorCode(DUCKDB_V2_ERROR_RESOURCE_OUT_OF_MEMORY));
+		REQUIRE(ExtensionUsage(conn) == 0);
+	}
+
 	// a zero reservation is fine
 	conn.Execute("SELECT * FROM cpp_reserve(0)").Drain();
 	probe_connection = nullptr;

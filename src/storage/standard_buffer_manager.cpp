@@ -803,6 +803,10 @@ void StandardBufferManager::ReserveMemory(idx_t size) {
 	if (size == 0) {
 		return;
 	}
+	if (size > static_cast<idx_t>(NumericLimits<int64_t>::Maximum())) {
+		throw OutOfMemoryException("failed to reserve memory data of size %llu bytes: more than can be accounted for",
+		                           size);
+	}
 	auto reservation =
 	    EvictBlocksOrThrow(db.GetContext(), MemoryTag::EXTENSION, size, nullptr, "failed to reserve memory data");
 	reservation.size = 0;

@@ -17,6 +17,10 @@ public:
 	}
 
 	void Resize(idx_t new_size) {
+		if (new_size > static_cast<idx_t>(NumericLimits<int64_t>::Maximum())) {
+			throw OutOfMemoryException(
+			    "failed to reserve memory data of size %llu bytes: more than can be accounted for", new_size);
+		}
 		if (new_size > size) {
 			buffer_manager.ReserveMemory(new_size - size);
 		} else {
