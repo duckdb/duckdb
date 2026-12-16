@@ -164,11 +164,8 @@ BindResult BaseSelectBinder::BindWindowExpression(const WindowExpression &window
 	if (!entry ||
 	    (entry->type != CatalogType::AGGREGATE_FUNCTION_ENTRY && entry->type != CatalogType::WINDOW_FUNCTION_ENTRY)) {
 		//	Not an aggregate or window function: Look it up to generate error
-		Catalog::GetEntry<AggregateFunctionCatalogEntry>(context,
-		                                                 QualifiedName(window.GetQualifiedName().Catalog(),
-		                                                               window.GetQualifiedName().Schema(),
-		                                                               window.FunctionName()),
-		                                                 error_context);
+		// the lookup takes the whole name, so it fails for the name the first lookup did not find
+		entry = &Catalog::GetEntry<AggregateFunctionCatalogEntry>(context, window.GetQualifiedName(), error_context);
 	}
 
 	// If we have range expressions, then only one order by clause is allowed.
