@@ -92,3 +92,13 @@ query I
 SELECT cardinality(m) IS NULL FROM all_null_map;
 ----
 true
+
+query II
+SELECT s IS NULL, struct_extract(s, 'f1') IS NULL FROM all_null_struct;
+----
+true	true
+
+query II
+SELECT s IS NULL, struct_extract(s, 'f300') IS NULL FROM all_null_struct;
+----
+true	true
