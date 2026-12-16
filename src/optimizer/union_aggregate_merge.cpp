@@ -33,6 +33,7 @@
 #include "duckdb/planner/operator/list.hpp"
 #include "duckdb/storage/data_table.hpp"
 #include "duckdb/storage/statistics/numeric_stats.hpp"
+#include "duckdb/storage/statistics/string_stats.hpp"
 #include "duckdb/storage/storage_info.hpp"
 
 #include <algorithm>
@@ -925,11 +926,51 @@ private:
 		}
 	}
 
-	//! The bounds of the join column in a sampled row group, as numbers (NumericBounds)
+	//! The bounds of the join column in a sampled row group, as numbers (NumericBounds) or as the ranks of its string
+	//! bounds among those of all sampled row groups (RankStringBounds)
 	struct RowGroupBounds {
 		double minimum;
 		double maximum;
 	};
+
+	//! The bounds of a string column in a sampled row group, as the statistics hold them
+	struct StringBounds {
+		string minimum;
+		string maximum;
+	};
+
+	//! Whether the row groups of a column of this type have string statistics, whose bounds are prefixes of the
+	//! smallest and the largest string and are ordered like the strings
+	static bool HasStringBounds(const LogicalType &type) {
+		return BaseStatistics::GetStatsType(type) == StatisticsType::STRING_STATS;
+	}
+
+	//! Replaces the bounds of the sampled row groups with string statistics by the ranks of their strings among the
+	//! bounds of all of them, so that a range of ranks is a range of keys, as a range of numbers is. A row group
+	//! without bounds keeps its unbounded bounds. domain_min and domain_max are the first and last rank
+	static void RankStringBounds(const vector<StringBounds> &strings, vector<RowGroupBounds> &bounds,
+	                             double &domain_min, double &domain_max) {
+		D_ASSERT(strings.size() == bounds.size());
+		vector<string> ranks;
+		for (idx_t i = 0; i < bounds.size(); i++) {
+			if (bounds[i].maximum < std::numeric_limits<double>::infinity()) {
+				ranks.push_back(strings[i].minimum);
+				ranks.push_back(strings[i].maximum);
+			}
+		}
+		std::sort(ranks.begin(), ranks.end());
+		ranks.erase(std::unique(ranks.begin(), ranks.end()), ranks.end());
+		const auto rank = [&](const string &bound) {
+			return double(std::lower_bound(ranks.begin(), ranks.end(), bound) - ranks.begin());
+		};
+		for (idx_t i = 0; i < bounds.size(); i++) {
+			if (bounds[i].maximum < std::numeric_limits<double>::infinity()) {
+				bounds[i] = RowGroupBounds {rank(strings[i].minimum), rank(strings[i].maximum)};
+			}
+		}
+		domain_min = 0;
+		domain_max = double(ranks.size()) - 1;
+	}
 
 	//! The shares of the rows of a scan, and the row groups, that the branches together and the merged plan read
 	//! where the scan is joined to the varying scan on column. The hash join builds on the varying side, the smaller
@@ -938,8 +979,10 @@ private:
 	//! as many consecutive keys as the share of the varying table that the branch selects, the best case for the
 	//! branches, anywhere in the domain of the column, so a row group is read with the probability that its bounds
 	//! and such a range meet. The merged plan builds on the rows of all branches. Where the scan is not clustered by
-	//! the column the bounds of its row groups span the domain and every branch reads them all. False where the row
-	//! groups are not known, the column has no numeric statistics or the varying side is not the smaller one
+	//! the column the bounds of its row groups span the domain and every branch reads them all. The bounds of a
+	//! string column are ranked among the bounds of all sampled row groups, which spans the domain as well. False
+	//! where the row groups are not known, the column has neither numeric nor string statistics or the varying side
+	//! is not the smaller one
 	bool JoinedScanShares(LogicalGet &get, ProjectionIndex column, double varying_rows, double branch_share,
 	                      double branch_count, double &branch_rows, double &merged_rows, double &branch_tasks,
 	                      double &merged_tasks) {
@@ -955,7 +998,8 @@ private:
 			return false;
 		}
 		const auto type = get.GetColumnType(column_id);
-		if (!HasNumericBounds(type) || varying_rows > double(get.EstimateCardinality(context))) {
+		const bool string_bounds = HasStringBounds(type);
+		if ((!HasNumericBounds(type) && !string_bounds) || varying_rows > double(get.EstimateCardinality(context))) {
 			return false;
 		}
 		auto &storage = table->Cast<DuckTableEntry>().GetStorage();
@@ -970,6 +1014,7 @@ private:
 		// the bounds of the column in a sample of the row groups, spread evenly over the table
 		const auto stride = (partitions.size() + MAX_SAMPLED_ROW_GROUPS - 1) / MAX_SAMPLED_ROW_GROUPS;
 		vector<RowGroupBounds> bounds;
+		vector<StringBounds> strings;
 		vector<double> counts;
 		bool domain_known = false;
 		double domain_min = 0;
@@ -979,28 +1024,41 @@ private:
 			auto &partition = partitions[partition_idx];
 			sampled_rows += double(partition.count);
 			counts.push_back(double(partition.count));
+			// read by every branch, unless the statistics have bounds
+			bounds.push_back(RowGroupBounds {0, std::numeric_limits<double>::infinity()});
+			strings.emplace_back();
 			unique_ptr<BaseStatistics> statistics;
 			if (partition.partition_row_group) {
 				statistics = partition.partition_row_group->GetColumnStatistics(storage_index);
 			}
+			if (!statistics || !statistics->GetType().EqualsIncludingCollation(type)) {
+				continue;
+			}
+			if (string_bounds) {
+				if (StringStats::HasMinMax(*statistics)) {
+					strings.back() = StringBounds {StringStats::Min(*statistics), StringStats::Max(*statistics)};
+					bounds.back() = RowGroupBounds {0, 0};
+				}
+				continue;
+			}
 			double min;
 			double max;
-			if (!statistics || !statistics->GetType().EqualsIncludingCollation(type) ||
-			    !NumericBounds(*statistics, min, max)) {
-				// read by every branch
-				bounds.push_back(RowGroupBounds {0, std::numeric_limits<double>::infinity()});
+			if (!NumericBounds(*statistics, min, max)) {
 				continue;
 			}
 			domain_min = domain_known ? MinValue(domain_min, min) : min;
 			domain_max = domain_known ? MaxValue(domain_max, max) : max;
 			domain_known = true;
-			bounds.push_back(RowGroupBounds {min, max});
+			bounds.back() = RowGroupBounds {min, max};
 		}
 		if (sampled_rows <= 0) {
 			return false;
 		}
-		// a key is a point of the domain for a fractional column, one of its values for an integral one
-		const auto point = TypeIsIntegral(type.InternalType()) ? 1 : 0;
+		if (string_bounds) {
+			RankStringBounds(strings, bounds, domain_min, domain_max);
+		}
+		// a key is a point of the domain for a fractional column, one of its values for an integral one or a rank
+		const auto point = TypeIsIntegral(type.InternalType()) || string_bounds ? 1 : 0;
 		const auto domain = domain_max - domain_min + point;
 		const auto merged_share = MinValue<double>(1, branch_share * branch_count);
 		branch_rows = 0;

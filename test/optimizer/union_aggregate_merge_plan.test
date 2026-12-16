@@ -843,6 +843,30 @@ EXPLAIN SELECT 0 AS g, sum(f.amount), count(*) FROM cl.shuffled f JOIN cl.dim d 
 ----
 physical_plan	<!REGEX>:.*Union.*
 
+# string keys of the join have no numeric zonemaps: the bounds of the sampled row groups are ranked among each
+# other instead, so a table clustered by a string key keeps its branches as well, and one in no order merges them
+statement ok
+CREATE TABLE cl.dim_str AS SELECT lpad(i::VARCHAR, 4, '0') AS id, (i // 16)::INTEGER AS grp FROM range(64) r(i);
+
+statement ok
+CREATE TABLE cl.fact_str AS SELECT lpad((i // 1024)::VARCHAR, 4, '0') AS fk, (i % 100)::BIGINT AS amount FROM range(65536) r(i);
+
+statement ok
+CREATE TABLE cl.shuffled_str AS SELECT lpad((hash(i) % 64)::VARCHAR, 4, '0') AS fk, (i % 100)::BIGINT AS amount FROM range(65536) r(i);
+
+statement ok
+CHECKPOINT cl;
+
+query II
+EXPLAIN SELECT 0 AS g, sum(f.amount), count(*) FROM cl.fact_str f JOIN cl.dim_str d ON f.fk = d.id WHERE d.grp = 0 UNION ALL SELECT 1, sum(f.amount), count(*) FROM cl.fact_str f JOIN cl.dim_str d ON f.fk = d.id WHERE d.grp = 1 UNION ALL SELECT 2, sum(f.amount), count(*) FROM cl.fact_str f JOIN cl.dim_str d ON f.fk = d.id WHERE d.grp = 2 UNION ALL SELECT 3, sum(f.amount), count(*) FROM cl.fact_str f JOIN cl.dim_str d ON f.fk = d.id WHERE d.grp = 3;
+----
+physical_plan	<REGEX>:.*Union.*
+
+query II
+EXPLAIN SELECT 0 AS g, sum(f.amount), count(*) FROM cl.shuffled_str f JOIN cl.dim_str d ON f.fk = d.id WHERE d.grp = 0 UNION ALL SELECT 1, sum(f.amount), count(*) FROM cl.shuffled_str f JOIN cl.dim_str d ON f.fk = d.id WHERE d.grp = 1 UNION ALL SELECT 2, sum(f.amount), count(*) FROM cl.shuffled_str f JOIN cl.dim_str d ON f.fk = d.id WHERE d.grp = 2 UNION ALL SELECT 3, sum(f.amount), count(*) FROM cl.shuffled_str f JOIN cl.dim_str d ON f.fk = d.id WHERE d.grp = 3;
+----
+physical_plan	<!REGEX>:.*Union.*
+
 # the keys of the join can be dates or timestamps, whose zonemaps are read as numbers as well, cast between integer
 # widths, which the filter of the hash join is pushed through, or decimals of at most 38 digits
 statement ok
