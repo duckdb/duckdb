@@ -1586,7 +1586,7 @@ bool UpdateSegment::Update(TransactionData transaction, DuckTableEntry &table_en
 		throw InternalException("UpdateSegment::Update - row id out of range");
 	}
 	const idx_t vector_index = (UnsafeNumericCast<idx_t>(ids[0]) - row_group_start) / STANDARD_VECTOR_SIZE;
-	const bool has_update_node = GetUpdateNode(*write_lock, vector_index).IsSet();
+	const bool has_update_node = GetUpdateNode(write_lock, vector_index).IsSet();
 	if (!base_data && !has_update_node) {
 		return false;
 	}

@@ -4,6 +4,8 @@
 
 require skip_reload
 
+require vector_size 1024
+
 load {TEST_DIR}/update_validity_mixed_empty_segments.db readwrite v1.4.0
 
 statement ok
@@ -35,19 +37,35 @@ Uncompressed	false
 statement ok
 UPDATE t SET s = 'seed' WHERE id = 1
 
+# row 0 is NULL in the Empty Validity segment, row 1000 in the appended one
 statement ok
-UPDATE t SET s = 'changed' WHERE id IN (999, 1000)
+UPDATE t SET s = 'changed' WHERE id IN (0, 999, 1000)
 
 query II
-SELECT id, s FROM t WHERE id >= 999 ORDER BY id
+SELECT id, s FROM t WHERE id IN (0, 999, 1000) ORDER BY id
 ----
+0	changed
+999	changed
+1000	changed
+
+# replay the updates from the WAL
+statement ok
+PRAGMA disable_checkpoint_on_shutdown
+
+restart
+
+query II
+SELECT id, s FROM t WHERE id IN (0, 999, 1000) ORDER BY id
+----
+0	changed
 999	changed
 1000	changed
 
 restart
 
 query II
-SELECT id, s FROM t WHERE id >= 999 ORDER BY id
+SELECT id, s FROM t WHERE id IN (0, 999, 1000) ORDER BY id
 ----
+0	changed
 999	changed
 1000	changed
