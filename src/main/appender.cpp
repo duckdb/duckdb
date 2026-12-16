@@ -537,6 +537,7 @@ Appender::Appender(Connection &con, const Identifier &database_name, const Ident
 			continue;
 		}
 		types.push_back(column.Type());
+		physical_column_ids.push_back(column.Logical());
 		defaults.push_back(column.HasDefaultValue() ? &column.DefaultValue() : nullptr);
 	}
 	auto &context_ref = *con.context;
@@ -545,19 +546,19 @@ Appender::Appender(Connection &con, const Identifier &database_name, const Ident
 		for (idx_t i = 0; i < types.size(); i++) {
 			auto &type = types[i];
 			auto &expr = defaults[i];
+			auto logical_idx = physical_column_ids[i];
 
 			if (!expr) {
 				// The default value is NULL.
-				default_values[i] = Value(type);
+				default_values[logical_idx] = Value(type);
 				continue;
 			}
 
-			auto default_copy = expr->Copy();
-			D_ASSERT(!default_copy->HasParameter());
+			D_ASSERT(!expr->HasParameter());
 
 			ConstantBinder default_binder(*binder, context_ref, "DEFAULT value");
 			default_binder.target_type = type;
-			auto bound_default = default_binder.Bind(default_copy);
+			auto bound_default = default_binder.Bind(*expr);
 
 			if (!bound_default->IsFoldable()) {
 				// Not supported yet.
@@ -568,7 +569,7 @@ Appender::Appender(Connection &con, const Identifier &database_name, const Ident
 			auto eval_success = ExpressionExecutor::TryEvaluateScalar(context_ref, *bound_default, result_value);
 			// Insert the default Value.
 			if (eval_success) {
-				default_values[i] = result_value;
+				default_values[logical_idx] = result_value;
 			}
 		}
 	});
@@ -650,18 +651,15 @@ void duckdb::Appender::AppendDefault(DataChunk &chunk, idx_t col, idx_t row) {
 }
 
 Value Appender::GetDefaultValue(idx_t column) {
-	auto index = column;
-
-	if (!column_ids.empty()) {
-		if (column >= column_ids.size()) {
-			throw InvalidInputException("Column index out of bounds");
-		}
-		index = column_ids[column].index;
+	auto &active_column_ids = column_ids.empty() ? physical_column_ids : column_ids;
+	if (column >= active_column_ids.size()) {
+		throw InvalidInputException("Column index out of bounds");
 	}
 
-	auto it = default_values.find(index);
+	auto logical_idx = active_column_ids[column];
+	auto it = default_values.find(logical_idx);
 	if (it == default_values.end()) {
-		auto &name = description->columns[index].Name();
+		auto &name = description->columns[logical_idx.index].Name();
 		throw NotImplementedException(
 		    "AppendDefault is not supported for column %s: not a foldable default expressions.", name);
 	}
@@ -728,6 +726,7 @@ QueryAppender::QueryAppender(Connection &con, string query_p, vector<LogicalType
 }
 
 QueryAppender::~QueryAppender() {
+	Destructor();
 }
 
 void QueryAppender::FlushInternal(ColumnDataCollection &collection) {

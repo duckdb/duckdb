@@ -492,8 +492,7 @@ void Planner::PlanExecuteWithValues(PreparedExecution &execution) {
 
 void Planner::CreatePlan(unique_ptr<SQLStatement> statement) {
 	D_ASSERT(statement);
-	Optimizer optimizer(*binder, context);
-	optimizer.OptimizeStatement(statement);
+	binder->EnableRemoteBinding(*statement);
 
 	switch (statement->type) {
 	case StatementType::SELECT_STATEMENT:

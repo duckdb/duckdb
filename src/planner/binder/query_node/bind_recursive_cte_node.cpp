@@ -50,6 +50,7 @@ BoundStatement Binder::BindNode(RecursiveCTENode &statement) {
 
 	// Create temporary binder to bind expressions
 	auto aggregate_binder = Binder::CreateBinder(context, nullptr);
+	aggregate_binder->InheritScopedMacros(*this);
 	FunctionBinder function_binder(*aggregate_binder);
 	aggregate_binder->bind_context.AddGenericBinding(setop_index, statement.ctename, result.names, result.types);
 	ExpressionBinder expression_binder(*aggregate_binder, context);
@@ -70,7 +71,7 @@ BoundStatement Binder::BindNode(RecursiveCTENode &statement) {
 				                      "In USING KEY, only direct calls to an aggregate function can have an alias.");
 			}
 
-			auto bound_expr = expression_binder.Bind(expr);
+			auto bound_expr = expression_binder.Bind(*expr);
 			auto &bound_ref = bound_expr->Cast<BoundColumnRefExpression>();
 
 			auto column_index = bound_ref.Binding().column_index;
@@ -126,7 +127,7 @@ BoundStatement Binder::BindNode(RecursiveCTENode &statement) {
 					throw BinderException(child_location,
 					                      "Subqueries are not yet supported for aggregates in USING KEY");
 				}
-				auto bound_child = expression_binder.Bind(child.GetExpressionMutable());
+				auto bound_child = expression_binder.Bind(child.GetExpression());
 				if (bound_child->HasSubquery()) {
 					throw BinderException(child_location,
 					                      "Subqueries are not yet supported for aggregates in USING KEY");

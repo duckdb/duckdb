@@ -5,9 +5,9 @@
 namespace duckdb {
 
 ExportedTableInfo::ExportedTableInfo(TableCatalogEntry &entry, ExportedTableData table_data_p,
-                                     vector<Identifier> &not_null_columns_p)
+                                     vector<Identifier> not_null_columns_p)
     : entry(entry), table_data(std::move(table_data_p)) {
-	table_data.not_null_columns = not_null_columns_p;
+	table_data.not_null_columns = std::move(not_null_columns_p);
 }
 
 ExportedTableInfo::ExportedTableInfo(ClientContext &context, ExportedTableData table_data_p)

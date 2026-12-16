@@ -1,0 +1,76 @@
+# name: test/sql/alter/alter_type/test_alter_type_search_path.test
+# description: ALTER TABLE ... TYPE binds the USING expression and the constraints of the table in the schema of the table
+# group: [alter_type]
+
+statement ok
+CREATE SCHEMA s;
+
+statement ok
+SET schema = 's';
+
+statement ok
+CREATE TYPE mood AS ENUM ('sad', 'happy');
+
+statement ok
+CREATE MACRO twice(x) AS x * 2;
+
+statement ok
+CREATE MACRO is_positive(x) AS x > 0;
+
+statement ok
+CREATE TABLE t (i INTEGER CHECK (is_positive(i)), k INTEGER, m VARCHAR);
+
+statement ok
+INSERT INTO t VALUES (1, 10, 'happy');
+
+# alter the table from a connection whose current schema is not the schema of the table
+statement ok
+SET schema = 'main';
+
+# the USING expression can use the macros and types of the schema of the table
+statement ok
+ALTER TABLE s.t ALTER k TYPE BIGINT USING twice(k);
+
+statement ok
+ALTER TABLE s.t ALTER m TYPE mood USING m::mood;
+
+# without USING the CHECK constraint of the table is still bound again
+statement ok
+ALTER TABLE s.t ALTER k TYPE INTEGER;
+
+query IIT
+SELECT i, k, m FROM s.t;
+----
+1	20	happy
+
+# macros of the same name in the current schema are not used instead
+statement ok
+CREATE MACRO main.twice(x) AS x * 1000;
+
+statement ok
+CREATE MACRO main.is_positive(x) AS true;
+
+statement ok
+ALTER TABLE s.t ALTER k TYPE BIGINT USING twice(k);
+
+query IITT
+SELECT i, k, m, typeof(m) FROM s.t;
+----
+1	40	happy	ENUM('sad', 'happy')
+
+# the table still depends on the macro of its own schema
+statement error
+DROP MACRO s.is_positive;
+----
+table "t" depends on macro function "is_positive"
+
+statement ok
+DROP MACRO main.is_positive;
+
+statement ok
+SET schema = 's';
+
+statement error
+INSERT INTO t VALUES (-1, 0, 'sad');
+----
+CHECK constraint failed

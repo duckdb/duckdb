@@ -40,6 +40,34 @@ DROP TABLE probe;
 
 endloop
 
+# A single missing integer still warrants an IN filter, even if NULL is a distinct join key.
+statement ok
+CREATE TABLE interval_probe(k INTEGER);
+
+statement ok
+INSERT INTO interval_probe VALUES (-2), (-1), (0), (1), (NULL);
+
+statement ok
+CREATE TABLE interval_build AS SELECT [-2, -1, 1, NULL][i%4+1] AS k FROM range(4096) t(i);
+
+query II
+EXPLAIN (ANALYZE, FORMAT JSON) SELECT count(*) FROM interval_probe p JOIN interval_build b ON p.k IS NOT DISTINCT FROM b.k;
+----
+analyzed_plan	<REGEX>:(?s).*"Dynamic Filters": ".*k IN \(-2, -1, 1\).*
+
+statement ok
+INSERT INTO interval_build VALUES (0);
+
+query II
+EXPLAIN (ANALYZE, FORMAT JSON) SELECT count(*) FROM interval_probe p JOIN interval_build b ON p.k IS NOT DISTINCT FROM b.k;
+----
+analyzed_plan	<!REGEX>:(?s).*"Dynamic Filters": ".*k IN \(.*
+
+query I
+SELECT count(*) FROM interval_probe p JOIN interval_build b ON p.k IS NOT DISTINCT FROM b.k;
+----
+4097
+
 # Collect in the probe's type when a lossless join cast widened its key.
 statement ok
 CREATE TABLE cast_probe AS SELECT i::INTEGER k FROM range(100) t(i);

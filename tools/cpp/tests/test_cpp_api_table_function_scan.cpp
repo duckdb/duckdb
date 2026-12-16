@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -175,6 +176,27 @@ void LinesBindFunction(TableFunction::BindInput &input) {
 	std::ifstream file(GetFilePath(input.GetConstantArgument(0)));
 	std::string line;
 	while (std::getline(file, line)) {
+		bind.lines.push_back(line);
+	}
+	input.SetBindData<LinesBind>(std::move(bind));
+}
+
+// Like cpp_lines, but opens the file through the file system with what the multi-file reader knew about it
+void LinesThroughFsBindFunction(TableFunction::BindInput &input) {
+	input.AddResultColumn("line", input.GetContext().GetFactory().ParseType("VARCHAR"));
+	auto file = input.GetConstantArgument(0);
+	auto metadata = FileMetadata::Create();
+	metadata.SetValues(file);
+	auto handle = input.GetContext().GetFileSystem().OpenFile(GetFilePath(file), {FileFlags::READ}, metadata.AsView());
+	std::string contents;
+	char buffer[256];
+	while (auto read = handle.Read(buffer, sizeof(buffer))) {
+		contents.append(buffer, read);
+	}
+	LinesBind bind;
+	std::istringstream stream(contents);
+	std::string line;
+	while (std::getline(stream, line)) {
 		bind.lines.push_back(line);
 	}
 	input.SetBindData<LinesBind>(std::move(bind));
@@ -426,6 +448,40 @@ TEST_CASE("Stable C++API: table function virtual columns", "[cpp_api]") {
 	// Not selected by default
 	auto described = conn.Execute("SELECT * FROM cpp_read_lines('" + first + "')");
 	REQUIRE(described.FetchChunk().GetVectorCount() == 1);
+
+	std::filesystem::remove_all(directory);
+}
+
+TEST_CASE("Stable C++API: a multi-file function opens local files with what the glob knew", "[cpp_api]") {
+	auto db = Instance(":memory:");
+	auto conn = db.Connect();
+	auto &factory = conn.GetFactory();
+
+	const auto directory = std::filesystem::temp_directory_path() / "cpp_api_multi_file_set_values";
+	std::filesystem::create_directories(directory);
+	// Binary, so that Windows writes no CRLF: the file system hands over the bytes as they are.
+	std::ofstream((directory / "a.lines").string(), std::ios::binary) << "x is a long line\ny is a long line\n";
+	std::ofstream((directory / "b.lines").string(), std::ios::binary) << "z is a long line\n";
+
+	auto single = TableFunction::Create(factory);
+	single.SetName("cpp_lines_fs");
+	single.GetSignature().AddParameter("file", factory.CreateType(LogicalTypeId::ANY));
+	single.SetBindCallback(LinesThroughFsBindFunction)
+	    .SetInitGlobalCallback(LinesInitGlobal)
+	    .SetExecCallback(LinesExec);
+	conn.Register(single);
+	auto multi = MultiFileFunction::Create(factory);
+	multi.SetName("cpp_read_lines_fs").SetSingleFileFunction("cpp_lines_fs").SetReaderType("Lines");
+	conn.Register(multi);
+
+	// A glob of the local file system hands each file over with its version tag, which is a BLOB.
+	const auto pattern = (directory / "*.lines").string();
+	REQUIRE(CollectStrings(conn.Execute("SELECT line FROM cpp_read_lines_fs('" + pattern + "') ORDER BY line")) ==
+	        std::vector<std::string> {"x is a long line", "y is a long line", "z is a long line"});
+	// A single path is globbed too.
+	const auto single_file = (directory / "b.lines").string();
+	REQUIRE(CollectStrings(conn.Execute("SELECT line FROM cpp_read_lines_fs('" + single_file + "')")) ==
+	        std::vector<std::string> {"z is a long line"});
 
 	std::filesystem::remove_all(directory);
 }
