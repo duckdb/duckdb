@@ -234,3 +234,15 @@ query II
 SELECT count(*), sum(hash(r)%1000003) FROM (SELECT i%20000 k, list(i ORDER BY i) r FROM range(10000000) t(i) GROUP BY k);
 ----
 20000	9976363254
+
+# recurring string_agg states stay resident instead of abandoning for arena growth
+statement ok
+SET threads=4;
+
+statement ok
+SET memory_limit='200MB';
+
+query II
+SELECT count(*), sum(len(x)) FROM (SELECT i % 30000 g, string_agg(i::VARCHAR, ',') x FROM range(15000000) t(i) GROUP BY g);
+----
+30000	123858890

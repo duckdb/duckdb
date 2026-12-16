@@ -302,9 +302,6 @@ bool RadixHTGlobalSinkState::StatePressureExceeded(const RadixHTLocalSinkState &
 
 idx_t RadixHTGlobalSinkState::SpillableSize(const RadixHTLocalSinkState &lstate) const {
 	const auto total_size = lstate.GetSizeInBytes();
-	if (spill_plan) {
-		return total_size;
-	}
 	return total_size - MinValue(total_size, lstate.ht->GetAggregateAllocator()->AllocationSize());
 }
 
@@ -335,7 +332,7 @@ static bool MemoryPressure(RadixHTGlobalSinkState &gstate, RadixHTLocalSinkState
                            idx_t total_size) {
 	const auto thread_limit = gstate.GetThreadLimit();
 	if (gstate.spill_plan) {
-		return total_size > thread_limit || gstate.StatePressureExceeded(lstate);
+		return gstate.SpillableSize(lstate) > thread_limit || gstate.StatePressureExceeded(lstate);
 	}
 	if (total_size <= thread_limit) {
 		return false;

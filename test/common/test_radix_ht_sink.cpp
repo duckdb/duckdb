@@ -1011,6 +1011,24 @@ TEST_CASE("Arenas stay resident while they fit the limit minus derived transient
 	REQUIRE_FALSE(global.StatePressureExceeded(local));
 }
 
+TEST_CASE("Arena growth alone does not abandon a spill-plan sink", "[radix_ht_sink]") {
+	RadixSinkFixture fixture("256MB", true);
+	auto &local = fixture.Local();
+	auto &global = fixture.Global();
+	// Recurring groups with a large payload grow the arena, not the rows
+	fixture.SetPayload(Value(string(4096, 'p')));
+	for (idx_t i = 0; i < 4; i++) {
+		fixture.Keys(0, STANDARD_VECTOR_SIZE);
+		fixture.Sink();
+	}
+	const auto arena_size = local.ht->GetAggregateAllocator()->AllocationSize();
+	REQUIRE(arena_size > global.GetThreadLimit());
+	REQUIRE(global.SpillableSize(local) < arena_size);
+	REQUIRE(local.size_after_abandon == 0);
+	fixture.Combine(0);
+	REQUIRE(fixture.ScanGroupCount() == STANDARD_VECTOR_SIZE);
+}
+
 TEST_CASE("Radix aggregation keeps states that fit with one more arena block", "[radix_ht_sink]") {
 	RadixSinkFixture fixture("1GB", true);
 	fixture.Keys(0, STANDARD_VECTOR_SIZE);
