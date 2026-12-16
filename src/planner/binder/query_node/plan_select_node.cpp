@@ -229,9 +229,8 @@ unique_ptr<LogicalOperator> Binder::CreatePlan(BoundSelectNode &statement) {
 		}
 
 		if (statement.aggregates.empty() && statement.groups.group_expressions.empty()) {
-			// A HAVING without any aggregates or groups, e.g. SELECT 0 FROM t HAVING 0 IN (...), would leave
-			// the aggregate without any output columns. Add a COUNT(*) so its single row has a column to carry
-			// it, instead of relying on the unused_columns optimizer to add one.
+			// A HAVING or repeated empty grouping sets without any aggregates or groups would leave the aggregate
+			// without any output columns. Add a COUNT(*) so its rows have a column to carry them.
 			FunctionBinder function_binder(context);
 			statement.aggregates.push_back(
 			    function_binder.BindAggregateFunction(GetBuiltinAggregateFunction(context, CountStarFun::Name, {}), {},

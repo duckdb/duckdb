@@ -310,16 +310,31 @@ bool PhysicalOperator::AllSourcesSupportBatchIndex() const {
 	return true;
 }
 
+#ifdef DEBUG
+static void VerifySources(const PhysicalOperator &op) {
+	auto sources = op.GetSources();
+	D_ASSERT(!sources.empty());
+	// This uses children instead of GetChildren(), because the distinct of a delim join is a sink without children,
+	// which GetSources() does not support.
+	for (auto &child : op.children) {
+		VerifySources(child);
+	}
+}
+
+static void VerifyOutputColumns(const PhysicalOperator &op) {
+	// Many operators derive the row count of a chunk from its vectors, so they lose the rows of a chunk without any
+	// columns.
+	D_ASSERT(!op.types.empty());
+	for (auto &child : op.GetChildren()) {
+		VerifyOutputColumns(child);
+	}
+}
+#endif
+
 void PhysicalOperator::Verify() {
 #ifdef DEBUG
-	auto sources = GetSources();
-	D_ASSERT(!sources.empty());
-	// A chunk without any columns always has size() 0, because the count is derived from its vectors, so an operator
-	// that produces such chunks silently drops all its rows.
-	D_ASSERT(!types.empty());
-	for (auto &child : children) {
-		child.get().Verify();
-	}
+	VerifySources(*this);
+	VerifyOutputColumns(*this);
 #endif
 }
 
