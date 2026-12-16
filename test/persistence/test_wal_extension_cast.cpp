@@ -72,3 +72,30 @@ TEST_CASE("A database attached while a linked extension loads is not the main da
 	result = con.Query("SELECT database_name FROM duckdb_tables() WHERE table_name = 'tbl'");
 	REQUIRE(CHECK_COLUMN(result, 0, {"linked_extension_attach"}));
 }
+
+TEST_CASE("Replay a macro from the main database WAL after a linked extension attaches a database", "[persistence]") {
+	auto db_path = TestCreatePath("linked_extension_attach_macro.db");
+	DeleteDatabase(db_path);
+	{
+		DuckDB db(db_path);
+		Connection con(db);
+		REQUIRE_NO_FAIL(con.Query("PRAGMA disable_checkpoint_on_shutdown"));
+		REQUIRE_NO_FAIL(con.Query("SET wal_autocheckpoint='1TB'"));
+		REQUIRE_NO_FAIL(con.Query("CREATE MACRO startup_inc(x) AS x + 1"));
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE tbl (v INTEGER)"));
+		REQUIRE_NO_FAIL(con.Query("INSERT INTO tbl VALUES (1)"));
+		REQUIRE_NO_FAIL(con.Query("ALTER TABLE tbl ALTER COLUMN v TYPE BIGINT USING startup_inc(v)"));
+	}
+	DBConfig config;
+	LinkedExtension probe;
+	probe.name = "auxiliary_attach_probe";
+	probe.load = [](DuckDB &db) {
+		Connection con(db);
+		REQUIRE_NO_FAIL(con.Query("ATTACH ':memory:' AS auxiliary"));
+	};
+	config.linked_extensions.push_back(probe);
+	DuckDB db(db_path, &config);
+	Connection con(db);
+	auto result = con.Query("SELECT v FROM tbl");
+	REQUIRE(CHECK_COLUMN(result, 0, {2}));
+}
