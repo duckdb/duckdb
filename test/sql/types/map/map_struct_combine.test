@@ -2,18 +2,24 @@
 # description: Maps combine with structs in plain SQL expressions
 # group: [map]
 
-# a map that only holds NULLs combines with a struct by turning into a map
+# an all-NULL map is an empty object, so it combines with a struct by becoming the struct
 query I
-SELECT DISTINCT typeof(m) FROM (SELECT MAP {'a': NULL} AS m UNION ALL SELECT {'b': 1}) t;
+SELECT DISTINCT typeof(m) FROM (SELECT MAP {}::MAP(VARCHAR, "NULL") AS m UNION ALL SELECT {'b': 1}) t;
 ----
-MAP(VARCHAR, INTEGER)
+STRUCT(b INTEGER)
 
 query II
-SELECT map_keys(m)[1], map_values(m)[1] FROM (SELECT MAP {'a': NULL} AS m UNION ALL SELECT {'b': 1}) t
-ORDER BY 1;
+SELECT m.b IS NULL, m.b FROM (SELECT MAP {}::MAP(VARCHAR, "NULL") AS m UNION ALL SELECT {'b': 1}) t
+ORDER BY 1 DESC;
 ----
-a	NULL
-b	1
+true	NULL
+false	1
+
+# a map that holds entries cannot become a struct without losing them
+statement error
+SELECT DISTINCT typeof(m) FROM (SELECT MAP {'a': NULL} AS m UNION ALL SELECT {'b': 1}) t;
+----
+<REGEX>:.*only an empty map can be cast to a struct.*
 
 # a map that holds values combines with a struct as well, as long as the field types can be cast to the map value type
 query I
@@ -23,33 +29,33 @@ MAP(VARCHAR, INTEGER)
 
 # COALESCE and CASE use the same combine rules
 query I
-SELECT typeof(COALESCE(MAP {'a': NULL}, {'b': 1}));
+SELECT typeof(COALESCE(MAP {}::MAP(VARCHAR, "NULL"), {'b': 1}));
 ----
-MAP(VARCHAR, INTEGER)
-
-query II
-SELECT map_keys(r)[1], map_values(r)[1] FROM (SELECT COALESCE(MAP {'a': NULL}, {'b': 1}) AS r) t;
-----
-a	NULL
+STRUCT(b INTEGER)
 
 query I
-SELECT typeof(CASE WHEN TRUE THEN MAP {'a': NULL} ELSE {'b': 1} END);
+SELECT COALESCE(MAP {}::MAP(VARCHAR, "NULL"), {'b': 1});
 ----
-MAP(VARCHAR, INTEGER)
+{'b': NULL}
+
+query I
+SELECT typeof(CASE WHEN TRUE THEN MAP {}::MAP(VARCHAR, "NULL") ELSE {'b': 1} END);
+----
+STRUCT(b INTEGER)
 
 # list literals and comparisons use the same combine rules
 query I
-SELECT typeof([MAP {'a': NULL}, {'b': 1}]);
+SELECT typeof([MAP {}::MAP(VARCHAR, "NULL"), {'b': 1}]);
 ----
-MAP(VARCHAR, INTEGER)[]
+STRUCT(b INTEGER)[]
 
 query I
-SELECT [MAP {'a': NULL}, {'b': 1}];
+SELECT [MAP {}::MAP(VARCHAR, "NULL"), {'b': 1}];
 ----
-[{a=NULL}, {b=1}]
+[{'b': NULL}, {'b': 1}]
 
 query I
-SELECT MAP {'a': NULL} = {'b': 1};
+SELECT MAP {}::MAP(VARCHAR, "NULL") = {'b': 1};
 ----
 false
 

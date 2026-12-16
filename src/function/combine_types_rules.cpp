@@ -432,7 +432,7 @@ static bool CanLosslesslyConvert(LogicalTypeResolver &logical_type_resolver, con
 			}
 			return true;
 		}
-		// named STRUCTs are converted by field name: every field of the source has to exist in the target, while
+		// named STRUCTs are converted by field name, so every field of the source has to exist in the target, while
 		// target fields without a source field become NULL
 		identifier_map_t<idx_t> target_fields;
 		for (idx_t i = 0; i < target_children.size(); i++) {
@@ -457,6 +457,22 @@ static bool CanLosslesslyConvert(LogicalTypeResolver &logical_type_resolver, con
 		}
 		return CanLosslesslyConvert(logical_type_resolver, MapType::ValueType(source), MapType::ValueType(target));
 	}
+	if (target.id() == LogicalTypeId::LIST &&
+	    (source.id() == LogicalTypeId::LIST || source.id() == LogicalTypeId::ARRAY)) {
+		// lists and arrays convert element by element, so their element types are compared like the fields
+		auto &source_child =
+		    source.id() == LogicalTypeId::LIST ? ListType::GetChildType(source) : ArrayType::GetChildType(source);
+		return CanLosslesslyConvert(logical_type_resolver, source_child, ListType::GetChildType(target));
+	}
+	if (target.id() == LogicalTypeId::ARRAY &&
+	    (source.id() == LogicalTypeId::LIST || source.id() == LogicalTypeId::ARRAY)) {
+		// a list can have any length, so only an array of the same size converts to the array without an error
+		if (source.id() != LogicalTypeId::ARRAY || ArrayType::GetSize(source) != ArrayType::GetSize(target)) {
+			return false;
+		}
+		return CanLosslesslyConvert(logical_type_resolver, ArrayType::GetChildType(source),
+		                            ArrayType::GetChildType(target));
+	}
 	auto cost = logical_type_resolver.context
 	                ? CastFunctionSet::ImplicitCastCost(*logical_type_resolver.context, source, target)
 	                : CastRules::ImplicitCast(source, target);
@@ -469,9 +485,13 @@ static bool CombineMapAndStruct(LogicalTypeResolver &logical_type_resolver, cons
 	auto &struct_type = left.id() == LogicalTypeId::MAP ? right : left;
 	auto &struct_children = StructType::GetChildTypes(struct_type);
 	auto &map_value_type = MapType::ValueType(map);
+	if (map_value_type.id() == LogicalTypeId::SQLNULL) {
+		// an all-NULL MAP is an empty object, so it becomes the STRUCT with every field set to NULL
+		result = struct_type;
+		return true;
+	}
 	// the fields of the STRUCT become the values of the MAP, so their types are merged into the MAP value type.
-	// an empty MAP has NULL values and takes over the field types, while a MAP that holds values keeps their type
-	// and widens it where the field types require that
+	// a MAP that holds values keeps their type and widens it where the field types require that
 	LogicalType value_type = map_value_type;
 	bool compatible = true;
 	for (auto &field : struct_children) {
@@ -494,13 +514,8 @@ static bool CombineMapAndStruct(LogicalTypeResolver &logical_type_resolver, cons
 		}
 	}
 	if (!compatible) {
-		if (map_value_type.id() != LogicalTypeId::SQLNULL) {
-			// a MAP that holds values cannot absorb the fields, leave the merge to the default resolution
-			return false;
-		}
-		// an all-NULL MAP is an empty object, so it becomes the STRUCT with every field set to NULL
-		result = struct_type;
-		return true;
+		// a MAP that holds values cannot absorb the fields, leave the merge to the default resolution
+		return false;
 	}
 	result = LogicalType::MAP(LogicalType::VARCHAR, value_type);
 	return true;

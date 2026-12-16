@@ -244,7 +244,7 @@ static bool MapOfNullsToStructCast(Vector &source, Vector &result, idx_t count, 
 			all_valid = false;
 		}
 		if (parameters.error_message) {
-			// TRY_CAST: nullify the invalid struct
+			// TRY_CAST nullifies the invalid struct
 			set_invalid(i);
 		}
 	}

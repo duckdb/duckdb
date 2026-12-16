@@ -40,7 +40,7 @@ SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM read_parquet(['{TES
                                                                           union_by_name = true));
 ----
 a	BIGINT[]
-b	MAP(VARCHAR, VARCHAR)
+b	STRUCT(k VARCHAR)
 c	VARCHAR[]
 
 query III
@@ -48,8 +48,8 @@ SELECT a, b, c FROM read_parquet(['{TEST_DIR}/{first}.parquet', '{TEST_DIR}/{sec
                                  union_by_name = true)
 ORDER BY cardinality(a);
 ----
-[]	{}	[]
-[1, 2]	{k=hello}	['1, 2']
+[]	{'k': NULL}	[]
+[1, 2]	{'k': hello}	['1, 2']
 
 endloop
 
@@ -63,7 +63,7 @@ query III
 SELECT a, b, c FROM read_json('{TEST_DIR}/roundtrip.json',
                               columns = {'a': 'JSON', 'b': 'JSON', 'c': 'JSON'})
 ----
-[]	{}	[]
+[]	{"k":null}	[]
 [1,2]	{"k":"hello"}	["1, 2"]
 
 # the empty object is combined with two files that hold structs of a different type
@@ -73,6 +73,12 @@ COPY (SELECT '{"o": {}}') TO '{TEST_DIR}/map.json' (FORMAT CSV, quote '', header
 statement ok
 COPY (SELECT * FROM read_json_auto('{TEST_DIR}/map.json')) TO '{TEST_DIR}/map.parquet' (FORMAT PARQUET)
 
+# an empty object is an empty struct, not a map that compares equal to any struct with the same fields
+query BB
+SELECT {'n': true} IN (o, {'n': 42}), {'n': true} IN ({'n': 42}, o) FROM read_json('{TEST_DIR}/map.json')
+----
+false	false
+
 statement ok
 COPY (SELECT {'n': 1::BIGINT} AS o) TO '{TEST_DIR}/bigint.parquet' (FORMAT PARQUET)
 
@@ -81,17 +87,17 @@ COPY (SELECT {'n': 1.25::DOUBLE} AS o) TO '{TEST_DIR}/double.parquet' (FORMAT PA
 
 foreach first,second,third map,bigint,double double,bigint,map
 
-# the merge keeps combining the empty map with the struct, so the result does not depend on the order of the files
+# the empty map becomes a struct, so the merged field types do not depend on the order of the files
 query I
 SELECT typeof(o) FROM read_parquet(['{TEST_DIR}/{first}.parquet', '{TEST_DIR}/{second}.parquet',
                                     '{TEST_DIR}/{third}.parquet'], union_by_name = true) LIMIT 1;
 ----
-MAP(VARCHAR, DOUBLE)
+STRUCT(n DOUBLE)
 
 # no value is truncated by the type that the empty map was inferred as
 query I
-SELECT map_values(o)[1] FROM read_parquet(['{TEST_DIR}/{first}.parquet', '{TEST_DIR}/{second}.parquet',
-                                           '{TEST_DIR}/{third}.parquet'], union_by_name = true)
+SELECT o.n FROM read_parquet(['{TEST_DIR}/{first}.parquet', '{TEST_DIR}/{second}.parquet',
+                              '{TEST_DIR}/{third}.parquet'], union_by_name = true)
 ORDER BY 1;
 ----
 1.0
@@ -133,6 +139,30 @@ STRUCT(a MAP(VARCHAR, INTEGER), b MAP(VARCHAR, DATE))	false	false
 query II
 SELECT map_values(o.a)[1], map_values(o.b)[1] FROM read_parquet(['{TEST_DIR}/{first}.parquet', '{TEST_DIR}/{second}.parquet'],
                                                                  union_by_name = true)
+WHERE o.a IS NOT NULL;
+----
+1	2020-01-01
+
+endloop
+
+# the value types of maps inside lists differ as well, so the struct keeps its maps
+statement ok
+COPY (SELECT {'a': [MAP {'k': 1}], 'b': [MAP {'k': DATE '2020-01-01'}]} AS o)
+TO '{TEST_DIR}/list_map_fields.parquet' (FORMAT PARQUET)
+
+foreach first,second map,list_map_fields list_map_fields,map
+
+query III
+SELECT typeof(o), o.a IS NULL, o.b IS NULL FROM read_parquet(['{TEST_DIR}/{first}.parquet', '{TEST_DIR}/{second}.parquet'],
+                                                             union_by_name = true)
+ORDER BY 2 DESC, 3 DESC;
+----
+STRUCT(a MAP(VARCHAR, INTEGER)[], b MAP(VARCHAR, DATE)[])	true	true
+STRUCT(a MAP(VARCHAR, INTEGER)[], b MAP(VARCHAR, DATE)[])	false	false
+
+query II
+SELECT map_values(o.a[1])[1], map_values(o.b[1])[1] FROM read_parquet(['{TEST_DIR}/{first}.parquet', '{TEST_DIR}/{second}.parquet'],
+                                                                      union_by_name = true)
 WHERE o.a IS NOT NULL;
 ----
 1	2020-01-01
