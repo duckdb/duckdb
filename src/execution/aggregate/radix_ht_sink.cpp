@@ -128,6 +128,7 @@ void RadixHTLocalSinkState::ResetForReuse(const RadixPartitionedHashTable &radix
 	detached_tuple_bytes = 0;
 	partitioning = RadixHTConfig::LocalState();
 	size_after_abandon = 0;
+	counted_arena_size = 0;
 	adaptivity.Reset();
 	if (contribution) {
 		contribution->Clear();
@@ -164,6 +165,8 @@ void RadixPartitionedHashTable::ResetGlobalSinkState(ClientContext &context, Glo
 	gstate.external = false;
 	gstate.active_threads = 0;
 	gstate.exported_radix_bits = 0;
+	gstate.total_arena_size = 0;
+	gstate.any_exported = false;
 	gstate.partitions.clear();
 	gstate.finalize_done = 0;
 	gstate.scan_pin_properties = TupleDataPinProperties::DESTROY_AFTER_DONE;
@@ -271,8 +274,24 @@ static idx_t ArenaDemand(const RadixHTLocalSinkState &lstate) {
 	return arena_size + MinValue(arena_size, ArenaAllocator::ARENA_ALLOCATOR_MAX_CAPACITY);
 }
 
+// Add the change in this thread's arena size to the sink-wide total
+static void UpdateTotalArenaSize(RadixHTGlobalSinkState &gstate, RadixHTLocalSinkState &lstate) {
+	const auto arena_size = lstate.ht->GetAggregateAllocator()->AllocationSize();
+	gstate.total_arena_size += arena_size - lstate.counted_arena_size;
+	lstate.counted_arena_size = arena_size;
+}
+
+idx_t RadixHTGlobalSinkState::ArenaBudget() const {
+	// Keep headroom for in-flight buffers and the next arena block, but give arenas at least half the limit
+	const auto headroom = MaxValue(memory_limit / RadixHTConfig::ARENA_RESIDENCE_DIVISOR,
+	                               2 * ArenaAllocator::ARENA_ALLOCATOR_MAX_CAPACITY);
+	return MaxValue(memory_limit - MinValue(memory_limit, headroom), memory_limit / 2);
+}
+
 bool RadixHTGlobalSinkState::StatePressureExceeded(const RadixHTLocalSinkState &lstate) const {
-	return ArenaDemand(lstate) > GetThreadLimit();
+	// Export once all arenas plus this thread's next chunk no longer fit the budget
+	const auto total = total_arena_size.load();
+	return total + ArenaDemand(lstate) - lstate.counted_arena_size > ArenaBudget();
 }
 
 idx_t RadixHTGlobalSinkState::SpillableSize(const RadixHTLocalSinkState &lstate) const {
@@ -291,7 +310,7 @@ static bool ShouldExportStates(RadixHTGlobalSinkState &gstate, RadixHTLocalSinkS
 		// every current state is inline, and exporting would only cost
 		return false;
 	}
-	if (gstate.force_external || gstate.StatePressureExceeded(lstate) || lstate.contribution->exported_bytes != 0) {
+	if (gstate.force_external || gstate.StatePressureExceeded(lstate) || gstate.any_exported.load()) {
 		return true;
 	}
 	if (!gstate.external) {
@@ -345,13 +364,15 @@ static void UpdateSinkReservation(ClientContext &context, RadixHTGlobalSinkState
 		return;
 	}
 	auto &temporary_memory_state = *gstate.temporary_memory_state;
-	const auto aggregate_allocator_size = ht.GetAggregateAllocator()->AllocationSize();
 	// Account for tuple metadata and the headroom deducted by GetThreadLimit.
+	// Cover the live arenas, and at least this thread's arena for every thread. Retained arenas are in retained.
+	const auto retained = gstate.retained_arena_size.load();
 	const auto minimum_reservation =
-	    (gstate.minimum_reservation + gstate.number_of_threads * gstate.block_alloc_size) / 8 * 10 +
-	    gstate.retained_arena_size.load();
-	temporary_memory_state.SetMinimumReservation(aggregate_allocator_size * gstate.number_of_threads +
-	                                             minimum_reservation);
+	    (gstate.minimum_reservation + gstate.number_of_threads * gstate.block_alloc_size) / 8 * 10 + retained;
+	const auto thread_arenas = ht.GetAggregateAllocator()->AllocationSize() * gstate.number_of_threads;
+	const auto total_arenas = gstate.total_arena_size.load();
+	const auto sinking_arenas = total_arenas - MinValue(total_arenas, retained);
+	temporary_memory_state.SetMinimumReservation(MaxValue(sinking_arenas, thread_arenas) + minimum_reservation);
 	// Grow from current demand, not the previous request, which might not have been granted.
 	const auto remaining_size =
 	    MaxValue<idx_t>(gstate.retained_arena_size.load() + 2 * gstate.number_of_threads * required_size,
@@ -409,6 +430,7 @@ void RadixPartitionedHashTable::Sink(ExecutionContext &context, DataChunk &chunk
 		lstate.PrepareForSpill(gstate);
 	}
 	ht.AddChunk(group_chunk, payload_input, filter);
+	UpdateTotalArenaSize(gstate, lstate);
 
 	// Row width and aggregate state size can increase without filling the pointer table.
 	const auto total_size = lstate.GetSizeInBytes();
@@ -439,6 +461,8 @@ void RadixPartitionedHashTable::Sink(ExecutionContext &context, DataChunk &chunk
 		lstate.DetachData(gstate.config.GetRadixBits());
 		ExportLocalData(context.client, gstate, lstate);
 		ht.ReleaseAggregateAllocator();
+		gstate.any_exported = true;
+		UpdateTotalArenaSize(gstate, lstate);
 		abandoned = true;
 	}
 	if (abandoned) {
@@ -466,6 +490,8 @@ void RadixPartitionedHashTable::Combine(ExecutionContext &context, GlobalSinkSta
 		gstate.config.SetRadixBitsToExternal();
 		ExportLocalData(context.client, gstate, lstate);
 		ht.ReleaseAggregateAllocator();
+		gstate.any_exported = true;
+		UpdateTotalArenaSize(gstate, lstate);
 	}
 	const annotated_lock_guard<annotated_mutex> guard {gstate.lock};
 	D_ASSERT(!gstate.finalized);

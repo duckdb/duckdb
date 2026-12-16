@@ -941,14 +941,19 @@ TEST_CASE("Arena pressure requests enough reservation to keep aggregate states r
 		REQUIRE(ht.Count() + STANDARD_VECTOR_SIZE < ht.ResizeThreshold());
 		global.temporary_memory_state->SetRemainingSizeAndUpdateReservation(
 		    fixture.con.context->GetContext(), 3 * global.number_of_threads * total_size / 2);
-		const auto old_limit = global.GetThreadLimit();
-		REQUIRE(total_size <= old_limit);
-		REQUIRE(global.StatePressureExceeded(local));
+		// The arenas fit the budget, so a small reservation does not export
+		REQUIRE_FALSE(global.StatePressureExceeded(local));
 
 		fixture.SetPayload(Value(LogicalType::VARCHAR));
 		fixture.Sink();
-		REQUIRE(global.GetThreadLimit() > old_limit);
+		// The arena bytes are part of the minimum reservation
+		REQUIRE(global.total_arena_size >= arena_size);
+		REQUIRE(global.temporary_memory_state->GetReservation() >= arena_size);
 		REQUIRE_FALSE(global.StatePressureExceeded(local));
+		// Export once the arenas no longer fit the budget
+		global.total_arena_size += global.ArenaBudget();
+		REQUIRE(global.StatePressureExceeded(local));
+		global.total_arena_size -= global.ArenaBudget();
 		REQUIRE_FALSE(global.external);
 		REQUIRE_FALSE(local.spilling);
 		REQUIRE((local.contribution->exported_bytes == 0));
@@ -1010,26 +1015,23 @@ TEST_CASE("Radix aggregation keeps states that fit with one more arena block", "
 	REQUIRE(arena_size * 5 > total_size * 4);
 	auto &memory_state = *global.temporary_memory_state;
 	auto &client = fixture.con.context->GetContext();
-	// The next chunk can start one more arena block
+	// The budget decides, not the reservation
 	memory_state.SetRemainingSizeAndUpdateReservation(client, global.number_of_threads * (arena_size + block_size / 2) /
 	                                                              8 * 10);
-	REQUIRE(global.GetThreadLimit() > arena_size);
-	REQUIRE(global.GetThreadLimit() < arena_size + block_size);
-	REQUIRE(global.StatePressureExceeded(local));
-	memory_state.SetRemainingSizeAndUpdateReservation(client, 2 * global.number_of_threads * total_size);
-	const auto thread_limit = global.GetThreadLimit();
-	REQUIRE(2 * arena_size > thread_limit);
 	REQUIRE_FALSE(global.StatePressureExceeded(local));
 
 	fixture.SetPayload(Value(LogicalType::VARCHAR));
 	fixture.Sink();
-	REQUIRE(global.GetThreadLimit() == thread_limit);
 	REQUIRE_FALSE(global.external);
 	REQUIRE((local.contribution->exported_bytes == 0));
-	// Once this thread spills, the arena gets half of the thread limit
+	// The demand includes the next arena block
+	global.total_arena_size += global.ArenaBudget() - local.counted_arena_size;
+	REQUIRE(global.StatePressureExceeded(local));
+	global.total_arena_size -= global.ArenaBudget() - local.counted_arena_size;
+	// Spilling does not export while the arenas fit
 	local.PrepareForSpill(global);
 	REQUIRE_FALSE(global.external);
-	REQUIRE(global.StatePressureExceeded(local));
+	REQUIRE_FALSE(global.StatePressureExceeded(local));
 	fixture.Combine(0);
 	REQUIRE(fixture.ScanGroupCount(payload) == STANDARD_VECTOR_SIZE);
 }

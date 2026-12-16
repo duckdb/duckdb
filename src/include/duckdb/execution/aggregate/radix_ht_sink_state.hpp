@@ -46,7 +46,9 @@ public:
 		return (reservation - MinValue(reservation, retained)) / number_of_threads / 10 * 8;
 	}
 
-	//! Whether the aggregate arena may exceed the thread memory limit before the next check
+	//! Memory all arenas may use together before states are exported
+	idx_t ArenaBudget() const;
+	//! Whether the arenas no longer fit the arena budget
 	bool StatePressureExceeded(const RadixHTLocalSinkState &lstate) const;
 	//! HT size without the arena when there is no spill plan: the arena then stays in memory whatever the sink does
 	idx_t SpillableSize(const RadixHTLocalSinkState &lstate) const;
@@ -79,6 +81,10 @@ public:
 	const bool force_external;
 	//! Non-spillable arenas already published by completed sinks.
 	atomic<idx_t> retained_arena_size {0};
+	//! Arena bytes of all sinking threads
+	atomic<idx_t> total_arena_size {0};
+	//! Set once any thread exports states. After that every thread exports at its next boundary
+	atomic<bool> any_exported {false};
 	//! Config for partitioning
 	RadixHTConfig config;
 
@@ -141,6 +147,8 @@ public:
 	idx_t combined_group_count = 0;
 	//! Spillable size of the HT after it was last abandoned
 	idx_t size_after_abandon = 0;
+	//! This thread's arena bytes counted in total_arena_size
+	idx_t counted_arena_size = 0;
 
 	//! Local partitioning and hash table adaptivity.
 	RadixHTConfig::LocalState partitioning;
