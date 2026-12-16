@@ -43,16 +43,17 @@ FilterPropagateResult StatisticsPropagator::PropagateComparison(const BaseStatis
 	}
 	switch (lstats_type) {
 	case StatisticsType::NUMERIC_STATS: {
-		const bool has_null = lstats.CanHaveNull() || rstats.CanHaveNull();
 		if (lstats.GetType() == rstats.GetType()) {
-			return NumericStats::PropagateComparison(lstats, rstats, comparison, has_null);
+			return NumericStats::PropagateComparison(lstats, rstats, comparison);
 		}
 		if (!NumericStats::HasMinMax(lstats) || !NumericStats::HasMinMax(rstats)) {
 			// no stats available: nothing to prune
 			return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 		}
-		return BaseStatistics::PropagateComparisonBounds(NumericStats::Min(lstats), NumericStats::Max(lstats), NumericStats::Min(rstats),
-		                                NumericStats::Max(rstats), comparison, has_null);
+		const bool has_null = lstats.CanHaveNull() || rstats.CanHaveNull();
+		return BaseStatistics::PropagateComparisonBounds(NumericStats::Min(lstats), NumericStats::Max(lstats),
+		                                                 NumericStats::Min(rstats), NumericStats::Max(rstats),
+		                                                 comparison, has_null);
 	}
 	case StatisticsType::STRING_STATS: {
 		if (lstats.GetType() != rstats.GetType()) {
