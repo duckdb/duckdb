@@ -1821,6 +1821,12 @@ DUCKDB_V2_ERROR duckdb_v2_table_function_bind_add_virtual_column(duckdb_v2_table
 			    "with duckdb_v2_table_function_add_virtual_column",
 			    identifier);
 		}
+		// the multi-file scan's file index and the row number have a meaning of their own to the engine
+		if (identifier <= duckdb::MultiFileReader::COLUMN_IDENTIFIER_FILE_INDEX ||
+		    identifier == duckdb::COLUMN_IDENTIFIER_ROW_NUMBER) {
+			throw duckdb::InvalidInputException("The identifier %llu of a virtual column is reserved by the engine",
+			                                    identifier);
+		}
 		if (!bind_info.in_projection_pushdown) {
 			throw duckdb::InvalidInputException("A virtual column needs projection pushdown: call "
 			                                    "duckdb_v2_table_function_set_projection_pushdown on the function");

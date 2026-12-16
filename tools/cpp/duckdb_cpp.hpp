@@ -5465,9 +5465,10 @@ public:
 		/// and finds it by its identifier: the `GetColumnIndex` of the init and exec inputs, and of the operator
 		/// inputs, returns the identifier for the vectors that stand for the column. Requires projection pushdown
 		/// (`TableFunction::SetProjectionPushdown`). Unstable API.
-		/// @param identifier The identifier of the column, above `VIRTUAL_COLUMN_START` plus the values of
-		/// `VirtualColumn` and unique among the virtual columns of the call. `COLUMN_IDENTIFIER_ROW_ID` has a meaning
-		/// of its own to the engine. The empty column and `file_row_number` are declared with
+		/// @param identifier The identifier of the column, from `VIRTUAL_COLUMN_START + 3` up to
+		/// `COLUMN_IDENTIFIER_ROW_ID - 3`, or `COLUMN_IDENTIFIER_ROW_ID`, and unique among the virtual columns of the
+		/// call. The identifiers in between are reserved by the engine. `COLUMN_IDENTIFIER_ROW_ID` has a meaning of
+		/// its own to the engine. The empty column and `file_row_number` are declared with
 		/// `TableFunction::AddVirtualColumn`.
 		/// @param name The column's name. Must not be empty.
 		/// @param type The column's type. Must be a fully defined concrete type.

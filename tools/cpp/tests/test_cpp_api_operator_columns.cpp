@@ -333,6 +333,9 @@ void BadVirtualBind(TableFunction::BindInput &input) {
 	    {VSQ_IDENTIFIER + 1, "i"}, // name of a result column
 	    {VSQ_IDENTIFIER + 1, ""},  // no name
 	    {5, "w"},                  // not in the virtual range
+	    // reserved for the file index of a multi-file scan and for the row number
+	    {TableFunction::VIRTUAL_COLUMN_START + 2, "w"},
+	    {UINT64_MAX - 2, "w"},
 	};
 	for (auto &entry : refused) {
 		REQUIRE_THROWS_MATCHES(input.AddVirtualColumn(entry.first, entry.second, bigint), Exception,
