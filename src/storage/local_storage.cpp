@@ -902,8 +902,7 @@ void LocalStorage::DropColumn(ClientContext &context, DataTable &old_dt, DataTab
 	if (!locks.storage) {
 		return;
 	}
-	FinishAlter(old_dt, new_dt,
-	            make_shared_ptr<LocalTableStorage>(context, new_dt, *locks.storage, drop_column_index));
+	FinishAlter(old_dt, new_dt, make_shared_ptr<LocalTableStorage>(context, new_dt, *locks.storage, drop_column_index));
 }
 
 void LocalStorage::ChangeType(ClientContext &context, DataTable &old_dt, DataTable &new_dt, idx_t changed_idx,
