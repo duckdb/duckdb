@@ -2,6 +2,7 @@
 #include "duckdb_cpp.hpp"
 #include "duckdb_v2.h"
 #include "test_cpp_api.hpp"
+#include "test_helpers.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -214,7 +215,92 @@ std::vector<int64_t> CollectKvRow(QueryResult result, idx_t columns) {
 	return out;
 }
 
+struct HetBind {
+	bool is_double = false;
+
+	bool operator==(const HetBind &other) const {
+		return is_double == other.is_double;
+	}
+};
+
+// Declares the virtual column v as BIGINT, as DOUBLE for the file d.kv, and not at all for the file n.kv
+void HetBindCallback(TableFunction::BindInput &input) {
+	auto &factory = input.GetContext().GetFactory();
+	auto stem = fs::path(GetFilePath(input.GetConstantArgument(0))).stem().string();
+	input.AddResultColumn("x", factory.ParseType("BIGINT"));
+	HetBind bind;
+	bind.is_double = stem == "d";
+	if (stem != "n") {
+		input.AddVirtualColumn(KV_VIRTUAL_IDENTIFIER, "v", factory.ParseType(bind.is_double ? "DOUBLE" : "BIGINT"));
+	}
+	input.SetBindData<HetBind>(bind);
+}
+
+// One row per file: x is 1, v is 2.5 for a DOUBLE and 2 for a BIGINT
+void HetExec(TableFunction::ExecInput &input) {
+	const auto &bind = input.GetBindData<HetBind>();
+	auto &scan = input.GetGlobalState<KvScan>();
+	auto chunk = input.GetOutputChunk();
+	if (scan.done.exchange(true)) {
+		chunk.GetVector(0).SetSize(0);
+		return;
+	}
+	for (idx_t i = 0; i < input.GetColumnCount(); i++) {
+		auto vec = chunk.GetVector(i);
+		if (input.GetColumnIndex(i) == KV_VIRTUAL_IDENTIFIER && bind.is_double) {
+			vec.GetDataMutable<double>()[0] = 2.5;
+		} else {
+			vec.GetDataMutable<int64_t>()[0] = input.GetColumnIndex(i) == KV_VIRTUAL_IDENTIFIER ? 2 : 1;
+		}
+		vec.SetSize(1);
+	}
+}
+
 } // namespace
+
+TEST_CASE("Stable C++API: multi-file function checks the virtual columns of every file", "[cpp_api][multi_file]") {
+	auto db = Instance(":memory:");
+	auto conn = db.Connect();
+	auto &factory = conn.GetFactory();
+	auto single = TableFunction::Create(factory);
+	single.SetName("cpp_het_single");
+	single.WithSignature([&](FunctionSignature &sig) {
+		sig.AddParameter("file", factory.CreateType(LogicalTypeId::ANY), FunctionParameterKind::POSITIONAL_ONLY);
+	});
+	single.SetBindCallback(HetBindCallback)
+	    .SetInitGlobalCallback(KvInitGlobal)
+	    .SetExecCallback(HetExec)
+	    .SetProjectionPushdown(true);
+	conn.Register(single);
+	auto multi = MultiFileFunction::Create(factory);
+	multi.SetName("cpp_het").SetSingleFileFunction("cpp_het_single").SetFileExtension("kv");
+	conn.Register(multi);
+
+	const auto directory = fs::path(duckdb::TestCreatePath("cpp_api_het"));
+	fs::create_directories(directory);
+	auto file = [&](const char *name) {
+		auto path = (directory / name).string();
+		std::ofstream(path) << "x";
+		return "'" + path + "'";
+	};
+	const auto a = file("a.kv");
+	const auto b = file("b.kv");
+	const auto d = file("d.kv");
+	const auto n = file("n.kv");
+
+	REQUIRE(CollectKvRow(conn.Execute("SELECT v FROM cpp_het([" + a + ", " + b + "])"), 1) ==
+	        std::vector<int64_t> {2, 2});
+	// a file that declares the column with another type, or not at all, is refused by name
+	REQUIRE_THROWS_WITH(conn.Execute("SELECT v FROM cpp_het([" + a + ", " + d + "])").Drain(),
+	                    Catch::Contains("d.kv") && Catch::Contains("DOUBLE"));
+	REQUIRE_THROWS_WITH(conn.Execute("SELECT v FROM cpp_het([" + d + ", " + a + "])").Drain(),
+	                    Catch::Contains("a.kv") && Catch::Contains("BIGINT"));
+	REQUIRE_THROWS_WITH(conn.Execute("SELECT v FROM cpp_het([" + a + ", " + n + "])").Drain(),
+	                    Catch::Contains("n.kv") && Catch::Contains("not available"));
+	// the other columns can still be read
+	REQUIRE(CollectKvRow(conn.Execute("SELECT x FROM cpp_het([" + a + ", " + d + ", " + n + "])"), 1) ==
+	        std::vector<int64_t> {1, 1, 1});
+}
 
 TEST_CASE("Stable C++API: multi-file function binds the other files against the first by default",
           "[cpp_api][multi_file]") {
