@@ -543,9 +543,6 @@ void HTTPUtil::DecomposeURL(const string &input, string &path_out, string &proto
 }
 
 static void ResetAttemptState(BaseRequest &request) {
-	if (request.type == RequestType::POST_REQUEST) {
-		request.Cast<PostRequestInfo>().buffer_out.clear();
-	}
 	request.have_time_to_fst_byte = false;
 	request.time_to_fst_byte_sec = 0;
 	request.bytes_received = 0;

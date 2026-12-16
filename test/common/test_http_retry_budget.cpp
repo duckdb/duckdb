@@ -603,7 +603,7 @@ TEST_CASE("Nested HTTP retry loops retain their own stop reasons", "[http]") {
 	CHECK(response->retry_stop_reason == request_stop);
 }
 
-TEST_CASE("Reused POST requests reset output and preserve input without retrying", "[http]") {
+TEST_CASE("Reused POST requests own response bodies and preserve input without retrying", "[http]") {
 	HTTPFailureTestUtil http_util;
 	HTTPParams params(http_util);
 	params.retries = 1;
@@ -612,13 +612,11 @@ TEST_CASE("Reused POST requests reset output and preserve input without retrying
 	PostRequestInfo request("http://retry.example.com/file", HTTPHeaders(), params, input, sizeof(input));
 	request.error_policy = GENERATE(HTTPErrorPolicy::THROW_ALL_ERRORS, HTTPErrorPolicy::THROW_REQUEST_ERRORS,
 	                                HTTPErrorPolicy::RETURN_ERRORS);
-	request.buffer_out = "stale";
 	request.have_time_to_fst_byte = true;
 	request.time_to_fst_byte_sec = 1;
 	request.bytes_received = 1;
 	idx_t attempts = 0;
 	http_util.on_request = [&]() {
-		CHECK(request.buffer_out.empty());
 		CHECK_FALSE(request.have_time_to_fst_byte);
 		CHECK(request.time_to_fst_byte_sec == 0);
 		CHECK(request.bytes_received == 0);
@@ -626,29 +624,36 @@ TEST_CASE("Reused POST requests reset output and preserve input without retrying
 		CHECK(request.buffer_in_len == sizeof(input));
 		CHECK(request.request_body_length == sizeof(input));
 		attempts++;
-		request.buffer_out += attempts == 1 ? "retry" : "complete";
+		auto response = MakeResponse(attempts == 1 ? HTTPStatusCode::InternalServerError_500 : HTTPStatusCode::OK_200,
+		                             attempts == 1 ? "retry" : "complete");
 		request.have_time_to_fst_byte = true;
 		request.time_to_fst_byte_sec = 0.25;
-		request.bytes_received = request.buffer_out.size();
-		return MakeResponse(attempts == 1 ? HTTPStatusCode::InternalServerError_500 : HTTPStatusCode::OK_200);
+		request.bytes_received = response->body.size();
+		return response;
 	};
+	unique_ptr<HTTPResponse> failed_response;
 	if (request.error_policy == HTTPErrorPolicy::THROW_ALL_ERRORS) {
 		REQUIRE_THROWS_MATCHES(http_util.Request(request), std::exception,
 		                       ExceptionMatches(ExceptionType::HTTP, Catch::Contains("HTTP 500")));
 	} else {
-		auto response = http_util.Request(request);
-		CHECK_FALSE(response->Success());
-		CHECK(response->retry_stop_reason == HTTPRetryStopReason::NONE);
+		failed_response = http_util.Request(request);
+		CHECK_FALSE(failed_response->Success());
+		CHECK(failed_response->body == "retry");
+		CHECK(failed_response->retry_stop_reason == HTTPRetryStopReason::NONE);
 	}
 	CHECK(attempts == 1);
-	CHECK(request.buffer_out == "retry");
+	CHECK(request.bytes_received == 5);
 
 	auto response = http_util.Request(request);
 	CHECK(response->Success());
 	CHECK(response->url == request.url);
 	CHECK(response->retry_stop_reason == HTTPRetryStopReason::NONE);
 	CHECK(attempts == 2);
-	CHECK(request.buffer_out == "complete");
+	CHECK(response->body == "complete");
+	CHECK(request.bytes_received == response->body.size());
+	if (failed_response) {
+		CHECK(failed_response->body == "retry");
+	}
 }
 
 TEST_CASE("Default PUT retries preserve input and reset attempt measurements", "[http]") {
