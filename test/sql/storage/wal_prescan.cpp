@@ -1,4 +1,5 @@
 #include "catch.hpp"
+#include "duckdb/common/file_system.hpp"
 #include "duckdb/common/checksum.hpp"
 #include "duckdb/main/settings/storage.hpp"
 #include "duckdb/main/settings/debug.hpp"

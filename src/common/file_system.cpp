@@ -1,4 +1,5 @@
 #include "duckdb/common/file_system.hpp"
+#include "duckdb/common/virtual_file_system.hpp"
 #include "duckdb/common/multi_file/multi_file_list.hpp"
 #include "duckdb/common/path.hpp"
 #include "duckdb/main/context.hpp"
@@ -8,6 +9,43 @@
 #include "duckdb/storage/external_file_cache/caching_file_system_wrapper.hpp"
 
 namespace duckdb {
+
+std::string FileSystem::GetName() const {
+	auto fixed_fs = GetFixedFileSystem();
+	return "FileSystem - " + (fixed_fs ? fixed_fs->GetName() : GetFileSystem().GetName());
+}
+
+void FileSystem::RegisterSubSystem(unique_ptr<BaseFileSystem> sub_fs) {
+	GetFileSystem().RegisterSubSystem(std::move(sub_fs));
+}
+
+void FileSystem::UnregisterSubSystem(const string &name) {
+	GetFileSystem().UnregisterSubSystem(name);
+}
+
+unique_ptr<BaseFileSystem> FileSystem::ExtractSubSystem(const string &name) {
+	return GetFileSystem().ExtractSubSystem(name);
+}
+
+void FileSystem::SetDisabledFileSystems(const vector<string> &names) {
+	GetFileSystem().SetDisabledFileSystems(names);
+}
+
+vector<string> FileSystem::GetDisabledFileSystems() {
+	return GetFileSystem().GetDisabledFileSystems();
+}
+
+bool FileSystem::SubSystemIsDisabled(const string &name) {
+	return GetFileSystem().SubSystemIsDisabled(name);
+}
+
+bool FileSystem::IsDisabledForPath(const string &path) {
+	return GetFileSystem().IsDisabledForPath(path);
+}
+
+vector<string> FileSystem::ListSubSystems() {
+	return GetFileSystem().ListSubSystems();
+}
 
 unique_ptr<FileHandle> FileSystem::OpenFile(const string &path, const FileOpenFlags &flags) {
 	return OpenFile(OpenFileInfo(path), flags);
