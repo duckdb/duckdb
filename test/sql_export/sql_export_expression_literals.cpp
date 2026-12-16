@@ -405,17 +405,26 @@ TEST_CASE("The typed NULL of a named nested type binds to the name", "[sql_expor
 	}
 	connection.Rollback();
 
-	// COLLATE does not bind over a VARCHAR registered under a name, and the text of a computed expression of such a
-	// VARCHAR restates its collation with COLLATE. A TRY_CAST over an operand that holds one stays refused, by the
-	// types of the operand: also over the column alone or inside a list or a struct, whose text would bind. Other
-	// operands are cast to the name.
-	const string cast = "This cast cannot preserve nested collations through SQL";
-	for (auto expression : {"TRY_CAST(coalesce(t, t) AS UNION(item ci_text))", "TRY_CAST(t AS UNION(item ci_text))",
-	                        "TRY_CAST([t] AS ci_text[1])", "TRY_CAST({'a': t} AS STRUCT(a UNION(item ci_text)))",
-	                        "TRY_CAST([CAST(coalesce(t, t) AS VARCHAR)] AS VARCHAR('nocase')[1])",
-	                        "TRY_CAST([s, t] AS VARCHAR('nocase')[2])"}) {
-		RequireStatementRefused(connection, StringUtil::Format("SELECT k, %s FROM named ORDER BY k", expression), cast);
+	// COLLATE does not bind over a VARCHAR registered under a name, and the text of an expression of such a VARCHAR
+	// states no COLLATE: it binds to the name by itself. A TRY_CAST over an operand that holds one is written like
+	// any other. A one member union tells the operand of the name from one of another VARCHAR, which casts to NULL.
+	for (auto &entry : vector<std::pair<string, string>> {
+	         {"TRY_CAST(coalesce(t, t) AS UNION(item ci_text))", "a"},
+	         {"TRY_CAST(t AS UNION(item ci_text))", "a"},
+	         {"TRY_CAST(CAST(s AS ci_text) AS UNION(item ci_text))", "a"},
+	         {"TRY_CAST(s AS UNION(item ci_text))", "NULL"},
+	         {"TRY_CAST([t] AS ci_text[1])", "[a]"},
+	         {"TRY_CAST({'a': t} AS STRUCT(a UNION(item ci_text)))", "{'a': a}"},
+	         {"TRY_CAST([CAST(coalesce(t, t) AS VARCHAR)] AS VARCHAR('nocase')[1])", "[a]"},
+	         {"TRY_CAST([s, t] AS VARCHAR('nocase')[2])", "[a, a]"},
+	         {"CASE WHEN k > 0 THEN TRY_CAST(coalesce(t, t) AS UNION(item ci_text)) END", "a"}}) {
+		RequireStatementRoundTrip(connection, StringUtil::Format("SELECT k, %s FROM named ORDER BY k", entry.first),
+		                          entry.second);
 	}
+	auto computed =
+	    connection.Query("EXPLAIN (SQL) SELECT k, TRY_CAST(coalesce(t, t) AS UNION(item ci_text)) FROM named");
+	REQUIRE_NO_FAIL(*computed);
+	REQUIRE(!StringUtil::Contains(computed->Collection().GetValue(1, 0).ToString(), "COLLATE"));
 	RequireStatementRoundTrip(connection, "SELECT k, TRY_CAST([s] AS ci_text[1]) FROM named ORDER BY k", "[a]");
 	// inside a CASE the result is restated over a witness that holds the typed NULL of the name
 	RequireStatementRoundTrip(
@@ -424,9 +433,10 @@ TEST_CASE("The typed NULL of a named nested type binds to the name", "[sql_expor
 
 	// No collation function binds over the named VARCHAR, so no statement groups by it. The planner does: it
 	// eliminates the duplicates of the column a subquery is correlated on. GROUP BY over that key does not bind, and
-	// the statement is refused at the key.
+	// the statement is refused at the key, with a TRY_CAST over the name or without one.
 	const string group = "A group key of a named collated type requires a SQL representation";
-	for (auto expression : {"(SELECT t)", "(SELECT [t])"}) {
+	for (auto expression : {"(SELECT t)", "(SELECT [t])", "TRY_CAST((SELECT t) AS UNION(item ci_text))",
+	                        "(SELECT TRY_CAST([t] AS ci_text[1]))"}) {
 		RequireStatementRefused(connection, StringUtil::Format("SELECT k, %s FROM named ORDER BY k", expression),
 		                        group);
 	}
