@@ -1539,6 +1539,48 @@ TEST_CASE("V2: MAP casts keys and values to their resolved or declared types", "
 	duckdb_v2_logical_type_destroy(&bigint_type);
 }
 
+TEST_CASE("V2: casts that need ICU work with both factory kinds", "[capi_v2][value][composite]") {
+	EnvFixture fx;
+	duckdb_v2_factory_handle instance_factory = nullptr;
+	REQUIRE(duckdb_v2_instance_get_factory(fx.instance, &instance_factory, nullptr) == DUCKDB_V2_ERROR_NONE);
+	auto tstz_type = MakeType(fx.factory, DUCKDB_V2_LOGICAL_TYPE_ID_TIMESTAMP_TZ);
+	auto varchar_type = MakeType(fx.factory, DUCKDB_V2_LOGICAL_TYPE_ID_VARCHAR);
+	for (auto factory : {fx.factory, instance_factory}) {
+		auto text = V2Varchar(factory, "2024-01-01 12:00:00+00");
+		duckdb_v2_value_handle ts = nullptr;
+		duckdb_v2_error_info_handle err = nullptr;
+		REQUIRE(duckdb_v2_value_cast(factory, text, tstz_type, &ts, &err) == DUCKDB_V2_ERROR_NONE);
+		REQUIRE(err == nullptr);
+		REQUIRE(V2TypeOf(ts) == "TIMESTAMP WITH TIME ZONE");
+
+		duckdb_v2_value_handle back = nullptr;
+		REQUIRE(duckdb_v2_value_cast(factory, ts, varchar_type, &back, &err) == DUCKDB_V2_ERROR_NONE);
+		REQUIRE(V2TypeOf(back) == "VARCHAR");
+		duckdb_v2_value_destroy(&back);
+
+		duckdb_v2_value_handle list = nullptr;
+		REQUIRE(duckdb_v2_value_create_list(factory, varchar_type, &ts, 1, &list, &err) == DUCKDB_V2_ERROR_NONE);
+		REQUIRE(V2TypeOf(list) == "VARCHAR[]");
+		duckdb_v2_value_destroy(&list);
+
+		duckdb_v2_value_handle array = nullptr;
+		REQUIRE(duckdb_v2_value_create_array(factory, varchar_type, &ts, 1, &array, &err) == DUCKDB_V2_ERROR_NONE);
+		REQUIRE(V2TypeOf(array) == "VARCHAR[1]");
+		duckdb_v2_value_destroy(&array);
+
+		duckdb_v2_value_handle map = nullptr;
+		REQUIRE(duckdb_v2_value_create_map(factory, varchar_type, nullptr, &ts, &text, 1, &map, &err) ==
+		        DUCKDB_V2_ERROR_NONE);
+		REQUIRE(V2TypeOf(map) == "MAP(VARCHAR, VARCHAR)");
+		duckdb_v2_value_destroy(&map);
+
+		duckdb_v2_value_destroy(&ts);
+		duckdb_v2_value_destroy(&text);
+	}
+	duckdb_v2_logical_type_destroy(&tstz_type);
+	duckdb_v2_logical_type_destroy(&varchar_type);
+}
+
 TEST_CASE("V2: composite constructors invalid-arg refusals", "[capi_v2][value][composite]") {
 	EnvFixture fx;
 	duckdb_v2_value_handle out = nullptr;

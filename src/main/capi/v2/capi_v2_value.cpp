@@ -801,10 +801,12 @@ duckdb::LogicalType ResolveChildType(CV2Factory &factory, duckdb_v2_logical_type
 	return ResolveCommonType(factory, types);
 }
 
+// Children of another type are cast as CastValueV2 casts: with the factory's client if it has one.
 void CastChildren(CV2Factory &factory, const duckdb::LogicalType &type, duckdb::vector<duckdb::Value> &values) {
+	auto context = factory.TryGetClientContext();
 	for (auto &value : values) {
 		if (value.type() != type) {
-			value = value.CastAs(factory.GetDatabase().GetContext(), type);
+			value = context ? value.CastAs(*context, type) : value.DefaultCastAs(type);
 		}
 	}
 }
@@ -996,8 +998,7 @@ static void CastValueV2(CV2Factory &factory, duckdb_v2_value_handle value, duckd
 	// casts included), or the built-in casts only. Cast failures propagate.
 	auto target = Convert(target_type);
 	auto context = factory.TryGetClientContext();
-	auto casted = context ? Convert(value)->CastAs(*context, *target)
-	                      : Convert(value)->CastAs(factory.GetDatabase().GetContext(), *target);
+	auto casted = context ? Convert(value)->CastAs(*context, *target) : Convert(value)->DefaultCastAs(*target);
 	*out_value = Convert(new duckdb::Value(std::move(casted)));
 }
 
