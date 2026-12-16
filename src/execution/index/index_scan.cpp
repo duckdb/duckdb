@@ -5,9 +5,11 @@
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/execution/index/bound_index.hpp"
+#include "duckdb/execution/index/index_type_set.hpp"
 #include "duckdb/function/scalar/comparison_functions.hpp"
 #include "duckdb/function/scalar/list_functions.hpp"
 #include "duckdb/function/scalar/struct_utils.hpp"
+#include "duckdb/main/config.hpp"
 #include "duckdb/parser/column_list.hpp"
 #include "duckdb/planner/expression/bound_between_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
@@ -20,8 +22,9 @@
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/filter/table_filter_functions.hpp"
 #include "duckdb/planner/table_filter_set.hpp"
-#include "duckdb/storage/table/index_entry.hpp"
+#include "duckdb/storage/table/data_table_info.hpp"
 #include "duckdb/storage/table/scan_state.hpp"
+#include "duckdb/storage/table/table_index_list.hpp"
 
 namespace duckdb {
 
@@ -548,28 +551,29 @@ void SortAndDeduplicate(unsafe_vector<row_t> &row_ids) {
 	row_ids.erase(std::unique(row_ids.begin(), row_ids.end()), row_ids.end());
 }
 
-enum class IndexScanResult : uint8_t { COMPLETED, DECLINED, ROW_LIMIT_EXCEEDED };
-
-//! Appends the row ids of the scan of one index instance. The row limit is the one scan init sets if it is unset.
-IndexScanResult ScanIndex(const IndexScanTableInput &input, const IndexType &index_type, const BoundIndex &index,
-                          const vector<IndexScanKey> &scan_keys, Vector &scan_row_ids, unsafe_vector<row_t> &row_ids,
-                          optional_idx &row_limit) {
+//! Initializes the scan of one index instance, nullptr if it declines. The row limit is the one scan init sets if it
+//! is unset.
+unique_ptr<IndexScanState> InitializeScan(const IndexScanTableInput &input, const IndexType &index_type,
+                                          const BoundIndex &index, const vector<IndexScanKey> &scan_keys,
+                                          optional_idx &row_limit) {
 	IndexScanInitInput init_input {input.context,    index,         index_type.index_info.get(), scan_keys,
 	                               input.table_rows, optional_idx()};
 	auto state = index_type.scan_init(init_input);
-	if (!state) {
-		return IndexScanResult::DECLINED;
-	}
-	if (!row_limit.IsValid()) {
+	if (state && !row_limit.IsValid()) {
 		row_limit = init_input.row_limit;
 	}
-	const auto max_rows = row_limit.IsValid() ? row_limit.GetIndex() : NumericLimits<idx_t>::Maximum();
+	return state;
+}
 
-	IndexScanInput scan_input {input.context, index, index_type.index_info.get(), *state};
+//! Appends the row ids of the initialized scan of one index instance. False if they exceed the row limit.
+bool ScanIndex(const IndexScanTableInput &input, const IndexType &index_type, const BoundIndex &index,
+               IndexScanState &state, Vector &scan_row_ids, unsafe_vector<row_t> &row_ids, optional_idx row_limit) {
+	const auto max_rows = row_limit.IsValid() ? row_limit.GetIndex() : NumericLimits<idx_t>::Maximum();
+	IndexScanInput scan_input {input.context, index, index_type.index_info.get(), state};
 	while (true) {
 		const auto count = index_type.scan(scan_input, scan_row_ids);
 		if (count == 0) {
-			return IndexScanResult::COMPLETED;
+			return true;
 		}
 		if (count > STANDARD_VECTOR_SIZE || scan_row_ids.GetVectorType() != VectorType::FLAT_VECTOR) {
 			throw InternalException("Index type \"%s\" must scan at most one flat vector of row ids at a time",
@@ -582,38 +586,86 @@ IndexScanResult ScanIndex(const IndexScanTableInput &input, const IndexType &ind
 		}
 		SortAndDeduplicate(row_ids);
 		if (row_ids.size() > max_rows) {
-			return IndexScanResult::ROW_LIMIT_EXCEEDED;
+			return false;
 		}
 	}
 }
 
 } // namespace
 
+IndexScanCandidate::IndexScanCandidate(const IndexType &index_type, IndexReadHandle<BoundIndex> handle)
+    : index_type(index_type), handle(std::move(handle)) {
+}
+
+IndexScanCandidate::~IndexScanCandidate() {
+}
+
 bool IndexScan::HasScanCallbacks(const IndexType &index_type) {
 	return index_type.scan_init && index_type.scan;
 }
 
-bool IndexScan::TryScan(const IndexScanTableInput &input, const IndexType &index_type, IndexEntry &entry,
-                        unsafe_vector<row_t> &row_ids) {
+bool IndexScan::TryCandidates(const IndexScanTableInput &input, DataTableInfo &info,
+                              const std::function<bool(IndexScanCandidate &)> &callback) {
+	// a row fetch can produce row ids, but not other virtual columns such as row_number
+	for (const auto &column : input.scan_columns) {
+		if (column.IsVirtualColumn() && !column.IsRowIdColumn()) {
+			return false;
+		}
+	}
+
+	// a read does not need an index whose stored keys do not match: it is left unbound and the scan does without it
+	auto &indexes = info.GetIndexes();
+	auto &index_types = DBConfig::GetConfig(input.context).GetIndexTypes();
+	if (indexes.HasUnbound()) {
+		for (auto &registered_type : index_types.GetIndexTypes()) {
+			auto index_type = index_types.FindByName(registered_type.name);
+			if (index_type && HasScanCallbacks(*index_type)) {
+				info.BindIndexes(input.context, registered_type.name, true);
+			}
+		}
+	}
+
+	for (auto entry : indexes.BuiltIndexEntries()) {
+		if (entry->GetBindState() != IndexBindState::BOUND) {
+			continue;
+		}
+		if (!entry->AddedBefore(input.visibility_bound)) {
+			continue;
+		}
+		auto index_type = index_types.FindByName(entry->GetIndexType());
+		if (!index_type || !HasScanCallbacks(*index_type)) {
+			continue;
+		}
+		// writers are excluded while the handle is held; other scans are not
+		IndexScanCandidate candidate(*index_type, entry->GetReadHandle<BoundIndex>());
+		auto &index = *candidate.handle;
+		if (!index.SupportsDeltaIndexes() && !entry->RemovalsVisibleTo(input.visibility_bound)) {
+			// a commit this transaction does not see removed rows from the index
+			continue;
+		}
+		candidate.scan_keys = GetScanKeys(input, *index_type, index);
+		if (candidate.scan_keys.empty()) {
+			continue;
+		}
+		candidate.state = InitializeScan(input, *index_type, index, candidate.scan_keys, candidate.row_limit);
+		if (!candidate.state) {
+			continue;
+		}
+		if (callback(candidate)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+bool IndexScan::Scan(const IndexScanTableInput &input, IndexScanCandidate &candidate, unsafe_vector<row_t> &row_ids) {
 	row_ids.clear();
-
-	// writers are excluded while the handle is held; other scans are not
-	auto handle = entry.GetReadHandle<BoundIndex>();
-	auto &index = *handle;
-	if (!index.SupportsDeltaIndexes() && !entry.RemovalsVisibleTo(input.visibility_bound)) {
-		// a commit this transaction does not see removed rows from the index
-		return false;
-	}
-
-	const auto scan_keys = GetScanKeys(input, index_type, index);
-	if (scan_keys.empty()) {
-		return false;
-	}
+	auto &index_type = candidate.index_type;
+	auto &index = *candidate.handle;
 
 	Vector scan_row_ids(LogicalType::ROW_TYPE);
-	optional_idx row_limit;
-	if (ScanIndex(input, index_type, index, scan_keys, scan_row_ids, row_ids, row_limit) !=
-	    IndexScanResult::COMPLETED) {
+	auto row_limit = candidate.row_limit;
+	if (!ScanIndex(input, index_type, index, *candidate.state, scan_row_ids, row_ids, row_limit)) {
 		return false;
 	}
 	if (!row_limit.IsValid()) {
@@ -622,12 +674,12 @@ bool IndexScan::TryScan(const IndexScanTableInput &input, const IndexType &index
 	}
 	// rows removed for transactions that still see them, and rows added during a checkpoint
 	for (const auto delta_type : {IndexDeltaType::DELETED_ROWS_IN_USE, IndexDeltaType::ADDED_DATA}) {
-		auto delta = handle.FindDelta(delta_type);
+		auto delta = candidate.handle.FindDelta(delta_type);
 		if (!delta) {
 			continue;
 		}
-		if (ScanIndex(input, index_type, *delta, scan_keys, scan_row_ids, row_ids, row_limit) !=
-		    IndexScanResult::COMPLETED) {
+		auto delta_state = InitializeScan(input, index_type, *delta, candidate.scan_keys, row_limit);
+		if (!delta_state || !ScanIndex(input, index_type, *delta, *delta_state, scan_row_ids, row_ids, row_limit)) {
 			return false;
 		}
 	}

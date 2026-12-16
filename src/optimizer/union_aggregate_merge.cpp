@@ -7,10 +7,8 @@
 #include "duckdb/common/unordered_map.hpp"
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/common/value_operations/value_operations.hpp"
-#include "duckdb/execution/index/art/art.hpp"
-#include "duckdb/execution/index/bound_index.hpp"
+#include "duckdb/execution/index/index_scan.hpp"
 #include "duckdb/function/partition_stats.hpp"
-#include "duckdb/main/settings.hpp"
 #include "duckdb/optimizer/column_binding_replacer.hpp"
 #include "duckdb/optimizer/filter_combiner.hpp"
 #include "duckdb/optimizer/filter_pushdown.hpp"
@@ -39,8 +37,7 @@
 #include "duckdb/storage/statistics/string_stats.hpp"
 #include "duckdb/storage/storage_info.hpp"
 #include "duckdb/storage/table/data_table_info.hpp"
-#include "duckdb/storage/table/index_entry.hpp"
-#include "duckdb/storage/table/table_index_list.hpp"
+#include "duckdb/transaction/duck_transaction.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -819,52 +816,33 @@ private:
 		return std::ceil(MaxValue<double>(rows, 1) / STANDARD_VECTOR_SIZE);
 	}
 
-	//! The most rows that a scan of the varying table fetches through an ART index on the compared column instead of
-	//! reading its row groups (ARTScanInit: index_scan_max_count, index_scan_percentage). The scan uses the first
-	//! index that holds the keys of its filters and stays within the limit (TableScanInitGlobal). False where no
-	//! scan of the table can use such an index: the branches compare several columns, no ART indexes the compared
-	//! column by itself, or the index is not bound and cannot be
+	//! The most rows that a scan of the varying table fetches through an index instead of reading its row groups.
+	//! The table scan probes the indexes that can answer its filters in a fixed order and uses the first one whose
+	//! rows stay within the limit that its scan sets (IndexScan::TryCandidates), so the limit of the first index
+	//! that the scan of a branch probes is taken for every branch and for the merged scan, which compares the same
+	//! column. False where no scan of the table can use an index for the filters of a branch, and where the
+	//! branches compare several columns, as the merged scan then checks an OR of their conjunctions, which no index
+	//! answers
 	bool IndexScanRowLimit(const LogicalGet &get, const vector<idx_t> &key_columns, double &row_limit) {
 		auto &context = optimizer.context;
 		auto table = get.GetTable();
 		if (key_columns.size() != 1 || !table || !table->IsDuckTable()) {
 			return false;
 		}
-		auto &column_id = get.GetColumnIds()[key_columns[0]];
-		if (column_id.IsVirtualColumn() || column_id.HasChildren()) {
-			return false;
-		}
 		auto &storage = table->Cast<DuckTableEntry>().GetStorage();
-		auto &info = storage.GetDataTableInfo();
-		auto &indexes = info->GetIndexes();
-		if (indexes.Empty()) {
+		auto &transaction = DuckTransaction::Get(context, storage.GetAttached());
+		const IndexScanTableInput input {context,           table->GetColumns(),    get.GetColumnIds(),
+		                                 get.table_filters, storage.GetTotalRows(), transaction.view.visibility_bound};
+		optional_idx limit;
+		const bool indexed =
+		    IndexScan::TryCandidates(input, *storage.GetDataTableInfo(), [&](IndexScanCandidate &candidate) {
+			    limit = candidate.row_limit;
+			    return true;
+		    });
+		if (!indexed) {
 			return false;
 		}
-		// the scan binds the indexes of the table before it looks for one to use, so a filtered scan binds them anyway
-		if (indexes.HasUnbound()) {
-			info->BindIndexes(context, string(ART::TYPE_NAME), true);
-		}
-		const auto physical_column = table->GetColumn(LogicalIndex(column_id.GetPrimaryIndex())).Physical().index;
-		const auto &key_type = get.GetColumnType(column_id);
-		bool found = false;
-		for (auto entry : indexes.BuiltIndexEntries()) {
-			if (found || entry->GetBindState() != IndexBindState::BOUND || entry->GetIndexType() != ART::TYPE_NAME) {
-				continue;
-			}
-			auto handle = entry->GetReadHandle<BoundIndex>();
-			auto &index = *handle;
-			// a scan looks up one column, whose values the ART holds as they are (ART::TryInitializeScan)
-			found = index.GetColumnIds().size() == 1 && index.GetColumnIds()[0] == physical_column &&
-			        index.unbound_expressions.size() == 1 &&
-			        index.unbound_expressions[0]->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF &&
-			        index.logical_types.size() == 1 && index.logical_types[0] == key_type;
-		}
-		if (!found) {
-			return false;
-		}
-		const auto max_count = double(Settings::Get<IndexScanMaxCountSetting>(context));
-		const auto percentage = Settings::Get<IndexScanPercentageSetting>(context);
-		row_limit = MaxValue(max_count, std::floor(double(storage.GetTotalRows()) * percentage));
+		row_limit = limit.IsValid() ? double(limit.GetIndex()) : NumericLimits<double>::Maximum();
 		return true;
 	}
 
@@ -1230,8 +1208,8 @@ private:
 	//! but the merged aggregate has more groups and columns to group by, and where the branches have no groups it is
 	//! a hash aggregate instead of a simple one, so a row is taken to cost it twice as much. Where the rows of the
 	//! varying table are clustered by the compared column, and the branches read disjoint parts of it, or where a
-	//! join below the aggregate returns many more rows than the scans read, there is nothing to gain. Where an ART
-	//! index on the compared column lets a scan fetch the rows that its filters select instead of reading its row
+	//! join below the aggregate returns many more rows than the scans read, there is nothing to gain. Where an index
+	//! on the compared column lets a scan fetch the rows that its filters select instead of reading its row
 	//! groups (IndexScanRowLimit), the scan of a branch costs the rows that it fetches (INDEX_ROW_COST each), and so
 	//! does the merged scan where the rows of all branches stay within the limit of an index scan, which they exceed
 	//! sooner than those of one branch.
