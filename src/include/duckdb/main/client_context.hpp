@@ -282,6 +282,8 @@ public:
 
 	//! Returns the current executor
 	Executor &GetExecutor();
+	//! Counts a write of the statement that is running, which stays in the transaction when the statement fails
+	DUCKDB_API void CountWrite();
 
 	//! Return the current logger
 	Logger &GetLogger() const;
