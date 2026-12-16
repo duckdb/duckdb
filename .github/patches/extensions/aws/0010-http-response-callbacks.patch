@@ -1,0 +1,23 @@
+diff --git a/src/aws_http_client.cpp b/src/aws_http_client.cpp
+index dbdf1f066f9bca1e84ff62d66dadee023d21d238..b1546fa2406dedd84a700729cb2a0e871ceb2714 100644
+--- a/src/aws_http_client.cpp
++++ b/src/aws_http_client.cpp
+@@ -240,17 +240,7 @@ public:
+ 			// initializes the client for us, including the null-transport check.
+ 			switch (request_type) {
+ 			case RequestType::GET_REQUEST: {
+-				GetRequestInfo info(
+-				    url, headers, *params,
+-				    [&](const HTTPResponse &) {
+-					    // Reset per attempt: a retry replays the content handler from the start.
+-					    response_body.clear();
+-					    return true;
+-				    },
+-				    [&](const_data_ptr_t data, idx_t len) {
+-					    response_body.append(const_char_ptr_cast(data), len);
+-					    return true;
+-				    });
++				GetRequestInfo info(url, headers, *params, nullptr, nullptr);
+ 				info.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
+ 				response = http_util.Request(info, client);
+ 				break;

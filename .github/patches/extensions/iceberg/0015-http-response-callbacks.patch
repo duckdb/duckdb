@@ -1,0 +1,24 @@
+diff --git a/test/native_catalog/catalog_transport.cpp b/test/native_catalog/catalog_transport.cpp
+index d4fe986fb4879842b1f2543074f48005d1688a59..92e923bd5041134c31a40132fbfd8995305d78a4 100644
+--- a/test/native_catalog/catalog_transport.cpp
++++ b/test/native_catalog/catalog_transport.cpp
+@@ -22,14 +22,12 @@ public:
+ 	}
+ 	unique_ptr<HTTPResponse> Get(GetRequestInfo &info) override {
+ 		auto result = Request("GET", info, "");
+-		if (info.response_handler && !info.response_handler(*result)) {
+-			throw IOException("Native catalog response callback rejected response");
++		string body = std::move(result->body);
++		result->body.clear();
++		if (info.OnResponseHeaders(std::move(result)) && !body.empty()) {
++			info.OnResponseContent(const_data_ptr_cast(body.data()), body.size());
+ 		}
+-		if (info.content_handler &&
+-		    !info.content_handler(reinterpret_cast<const_data_ptr_t>(result->body.data()), result->body.size())) {
+-			throw IOException("Native catalog content callback rejected response");
+-		}
+-		return result;
++		return info.FinalizeResponse();
+ 	}
+ 	unique_ptr<HTTPResponse> Post(PostRequestInfo &info) override {
+ 		auto result = Request(info.send_post_as_get_request ? "GET" : "POST", info,
