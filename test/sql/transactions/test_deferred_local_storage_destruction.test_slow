@@ -2,6 +2,8 @@
 # description: Test concurrent commit, rollback, DDL, and checkpoint with deferred LocalTableStorage destruction
 # group: [transactions]
 
+require skip_reload
+
 load {TEST_DIR}/deferred_local_storage_destruction.db
 
 statement ok
