@@ -5143,6 +5143,28 @@ auto TableFunction::BindInput::GetInputColumnName(idx_t index) const -> std::str
 	return std::string(name, length);
 }
 
+auto TableFunction::BindInput::GetExpectedColumnCount() const -> idx_t {
+	idx_t count = 0;
+	CheckedAPICall(duckdb_v2_table_function_bind_get_expected_column_count,
+	               static_cast<duckdb_v2_table_function_bind_info_handle>(result), &count);
+	return count;
+}
+
+auto TableFunction::BindInput::GetExpectedColumnName(idx_t index) const -> std::string {
+	const char *name = nullptr;
+	idx_t length = 0;
+	CheckedAPICall(duckdb_v2_table_function_bind_get_expected_column_name,
+	               static_cast<duckdb_v2_table_function_bind_info_handle>(result), index, &name, &length);
+	return std::string(name, length);
+}
+
+auto TableFunction::BindInput::GetExpectedColumnType(idx_t index) const -> LogicalType {
+	duckdb_v2_logical_type_handle type = nullptr;
+	CheckedAPICall(duckdb_v2_table_function_bind_get_expected_column_type,
+	               static_cast<duckdb_v2_table_function_bind_info_handle>(result), index, &type);
+	return detail::HandleFactory::Make<LogicalType>(type);
+}
+
 auto TableFunction::BindInput::SetCardinality(idx_t cardinality, bool is_exact) -> void {
 	CheckedAPICall(duckdb_v2_table_function_bind_set_cardinality,
 	               static_cast<duckdb_v2_table_function_bind_info_handle>(result), cardinality, is_exact);

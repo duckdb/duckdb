@@ -131,8 +131,17 @@ void SummaryFinalize(CopyFunction::CopyToFinalizeInput &input) {
 // ---------------------------------------------------------------------------
 
 std::atomic<idx_t> nums_position {0};
+// What the bind was told to expect: the columns of the target table
+idx_t nums_expected_count = 0;
+std::string nums_expected_name;
+LogicalTypeId nums_expected_type = LogicalTypeId::INVALID;
 
 void NumsBind(TableFunction::BindInput &input) {
+	nums_expected_count = input.GetExpectedColumnCount();
+	if (nums_expected_count > 0) {
+		nums_expected_name = input.GetExpectedColumnName(0);
+		nums_expected_type = input.GetExpectedColumnType(0).GetTypeId();
+	}
 	input.AddResultColumn("i", input.GetContext().GetFactory().CreateType(LogicalTypeId::BIGINT));
 }
 
@@ -338,6 +347,9 @@ TEST_CASE("Stable C++API: copy function reads through a table function", "[cpp_a
 	nums_position = 0;
 	REQUIRE(conn.Execute(CopyFromStatement("plain_target", path, "cpp_nums_plain_copy")).Drain() == 5);
 	REQUIRE(CollectBigints(conn.Execute("SELECT sum(i) FROM plain_target")) == std::vector<int64_t> {10});
+	REQUIRE(nums_expected_count == 1);
+	REQUIRE(nums_expected_name == "i");
+	REQUIRE(nums_expected_type == LogicalTypeId::BIGINT);
 	conn.Execute("CREATE TABLE text_target(i VARCHAR)").Drain();
 	REQUIRE_THROWS(conn.Execute(CopyFromStatement("text_target", path, "cpp_nums_plain_copy")).Drain());
 

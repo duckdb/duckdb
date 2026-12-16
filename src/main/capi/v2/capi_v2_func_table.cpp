@@ -69,6 +69,8 @@ public:
 	//! The columns of the input of the function's operator
 	optional_ptr<const vector<LogicalType>> in_input_types;
 	optional_ptr<const vector<Identifier>> in_input_names;
+	optional_ptr<const vector<LogicalType>> in_expected_types;
+	optional_ptr<const vector<Identifier>> in_expected_names;
 
 	vector<LogicalType> out_column_types;
 	vector<Identifier> out_column_names;
@@ -235,6 +237,8 @@ static auto CV2TableBind(ClientContext &context, TableFunctionBindInput &input, 
 	CV2TableBindInfo args = {};
 	args.in_input_types = &input.input_table_types;
 	args.in_input_names = &input.input_table_names;
+	args.in_expected_types = input.expected_types.get();
+	args.in_expected_names = input.expected_names.get();
 
 	CV2ErrorInfo err = {};
 	auto err_ptr = Convert(&err);
@@ -1222,6 +1226,51 @@ DUCKDB_V2_ERROR duckdb_v2_table_function_bind_get_input_column_name(duckdb_v2_ta
 			    "Index out of bounds in duckdb_v2_table_function_bind_get_input_column_name");
 		}
 		SetStringOut(name, name_length, names[index]);
+	});
+}
+
+DUCKDB_V2_ERROR
+duckdb_v2_table_function_bind_get_expected_column_count(duckdb_v2_table_function_bind_info_handle info, idx_t *count,
+                                                        duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(info);
+	DUCKDB_CHECK_ARG(count);
+	return WithErrorHandler(err, [&]() {
+		auto &types = Convert(info)->in_expected_types;
+		*count = types ? types->size() : 0;
+	});
+}
+
+DUCKDB_V2_ERROR
+duckdb_v2_table_function_bind_get_expected_column_type(duckdb_v2_table_function_bind_info_handle info, idx_t index,
+                                                       duckdb_v2_logical_type_handle *type,
+                                                       duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(info);
+	DUCKDB_CHECK_ARG(type);
+	*type = nullptr;
+	return WithErrorHandler(err, [&]() {
+		auto &types = Convert(info)->in_expected_types;
+		if (!types || index >= types->size()) {
+			throw duckdb::InvalidInputException(
+			    "Index out of bounds in duckdb_v2_table_function_bind_get_expected_column_type");
+		}
+		*type = Convert((*types)[index]);
+	});
+}
+
+DUCKDB_V2_ERROR
+duckdb_v2_table_function_bind_get_expected_column_name(duckdb_v2_table_function_bind_info_handle info, idx_t index,
+                                                       const char **name, idx_t *name_length,
+                                                       duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(info);
+	DUCKDB_CHECK_ARG(name);
+	DUCKDB_CHECK_ARG(name_length);
+	return WithErrorHandler(err, [&]() {
+		auto &names = Convert(info)->in_expected_names;
+		if (!names || index >= names->size()) {
+			throw duckdb::InvalidInputException(
+			    "Index out of bounds in duckdb_v2_table_function_bind_get_expected_column_name");
+		}
+		SetStringOut(name, name_length, (*names)[index]);
 	});
 }
 

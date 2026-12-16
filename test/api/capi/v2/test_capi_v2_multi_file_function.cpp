@@ -23,6 +23,10 @@ struct MultiFileRowsProbe {
 	idx_t named_fixed = 0;
 	bool rows_found = false;
 	int64_t rows = -1;
+	idx_t expected_count = 0;
+	std::string expected_name;
+	DUCKDB_V2_LOGICAL_TYPE_ID expected_type = DUCKDB_V2_LOGICAL_TYPE_ID_INVALID;
+	bool expected_out_of_bounds_fails = false;
 };
 MultiFileRowsProbe multi_file_rows_probe;
 
@@ -50,6 +54,31 @@ void MultiFileRowsBindCb(duckdb_v2_function_bind_info_handle info, duckdb_v2_tab
 	    duckdb_v2_function_bind_get_arg_index(info, rows_ident.data(), rows_ident.size(), &rows_index,
 	                                          &multi_file_rows_probe.rows_found, err) != DUCKDB_V2_ERROR_NONE) {
 		return;
+	}
+	if (duckdb_v2_table_function_bind_get_expected_column_count(result, &multi_file_rows_probe.expected_count, err) !=
+	    DUCKDB_V2_ERROR_NONE) {
+		return;
+	}
+	if (multi_file_rows_probe.expected_count > 0) {
+		const char *expected_name = nullptr;
+		idx_t expected_name_length = 0;
+		duckdb_v2_logical_type_handle expected_type = nullptr;
+		if (duckdb_v2_table_function_bind_get_expected_column_name(result, 0, &expected_name, &expected_name_length,
+		                                                           err) != DUCKDB_V2_ERROR_NONE ||
+		    duckdb_v2_table_function_bind_get_expected_column_type(result, 0, &expected_type, err) !=
+		        DUCKDB_V2_ERROR_NONE) {
+			return;
+		}
+		multi_file_rows_probe.expected_name = std::string(expected_name, expected_name_length);
+		auto type_rc = duckdb_v2_logical_type_get_id(expected_type, &multi_file_rows_probe.expected_type, err);
+		duckdb_v2_logical_type_destroy(&expected_type);
+		if (type_rc != DUCKDB_V2_ERROR_NONE) {
+			return;
+		}
+		duckdb_v2_logical_type_handle none = nullptr;
+		multi_file_rows_probe.expected_out_of_bounds_fails =
+		    duckdb_v2_table_function_bind_get_expected_column_type(result, multi_file_rows_probe.expected_count, &none,
+		                                                           nullptr) != DUCKDB_V2_ERROR_NONE;
 	}
 	int64_t rows = 0;
 	if (multi_file_rows_probe.rows_found) {
@@ -233,6 +262,8 @@ TEST_CASE("V2 multi-file function: named-only parameters reach the wrapped funct
 	REQUIRE(multi_file_rows_probe.rows == 3);
 	REQUIRE(MultiFileQueryI64(fx.conn, "SELECT sum(v)::BIGINT FROM " + call + ", rows => 5)") == 25);
 	REQUIRE(multi_file_rows_probe.rows == 5);
+	// A call that is not a COPY FROM expects no columns.
+	REQUIRE(multi_file_rows_probe.expected_count == 0);
 
 	// Omitted, the parameter carries its default.
 	REQUIRE(MultiFileQueryI64(fx.conn, "SELECT sum(v)::BIGINT FROM " + call + ")") == 4);
@@ -332,12 +363,20 @@ TEST_CASE("V2 multi-file function: COPY FROM through a multi-file function", "[c
 	REQUIRE(MultiFileQueryI64(fx.conn, "SELECT sum(v)::BIGINT FROM target") == 9);
 	ExecSQL(fx.conn, "COPY target FROM '" + path + "' (FORMAT mf_copy)");
 	REQUIRE(MultiFileQueryI64(fx.conn, "SELECT sum(v)::BIGINT FROM target") == 13);
+	// A multi-file function binds the function it wraps with the columns of the table as well.
+	REQUIRE(multi_file_rows_probe.expected_count == 1);
+	REQUIRE(multi_file_rows_probe.expected_name == "v");
 
 	// A plain table function reads as well: it is called with the path, and has to produce the columns of the table.
 	REQUIRE(make_copy("mf_copy_plain", "mf_copy_file") == DUCKDB_V2_ERROR_NONE);
 	ExecSQL(fx.conn, "CREATE TABLE plain_target(v BIGINT)");
 	ExecSQL(fx.conn, "COPY plain_target FROM '" + path + "' (FORMAT mf_copy_plain, rows 4)");
 	REQUIRE(MultiFileQueryI64(fx.conn, "SELECT sum(v)::BIGINT FROM plain_target") == 16);
+	// The bind sees the columns of the table as the ones it is expected to produce.
+	REQUIRE(multi_file_rows_probe.expected_count == 1);
+	REQUIRE(multi_file_rows_probe.expected_name == "v");
+	REQUIRE(multi_file_rows_probe.expected_type == DUCKDB_V2_LOGICAL_TYPE_ID_BIGINT);
+	REQUIRE(multi_file_rows_probe.expected_out_of_bounds_fails);
 	duckdb_v2_result_handle result = nullptr;
 	REQUIRE(Query(fx.conn, "COPY plain_target FROM '" + path + "' (FORMAT mf_copy_plain, no_such_option 1)", &result) !=
 	        DUCKDB_V2_ERROR_NONE);

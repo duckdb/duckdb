@@ -5301,6 +5301,19 @@ public:
 		/// @throws InvalidInputException When the index is out of bounds.
 		auto GetInputColumnName(idx_t index) const -> std::string;
 
+		/// The number of columns the caller expects this call to produce, 0 when it expects none: the columns of the
+		/// target table of a `COPY ... FROM` reading through the function, or the columns of the scan a
+		/// `MultiFileFunction` wrapping the function reads its files with. Unstable API.
+		auto GetExpectedColumnCount() const -> idx_t;
+
+		/// The name of an expected column.
+		/// @throws InvalidInputException When the index is out of bounds.
+		auto GetExpectedColumnName(idx_t index) const -> std::string;
+
+		/// The type of an expected column.
+		/// @throws InvalidInputException When the index is out of bounds.
+		auto GetExpectedColumnType(idx_t index) const -> LogicalType;
+
 		/// Hints how many rows the scan will produce, for the optimizer. Producing a different number of rows is not
 		/// an error.
 		/// @param cardinality The estimated row count.
