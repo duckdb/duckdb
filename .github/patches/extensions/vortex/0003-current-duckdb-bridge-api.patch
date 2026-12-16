@@ -1,0 +1,561 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -76,8 +76,10 @@ if(CMAKE_BUILD_TYPE STREQUAL "Release")
+     set(VORTEX_CARGO_PROFILE PROFILE release-lto)
+ endif()
+
++include(cmake/duckdb_bridge.cmake)
++
+ corrosion_import_crate(
+-    MANIFEST_PATH vortex-extension/Cargo.toml
++    MANIFEST_PATH "${VORTEX_BRIDGE_MANIFEST}"
+     CRATES vortex-extension
+     CRATE_TYPES ${VORTEX_LIB_TYPE}
+     FLAGS --crate-type=${VORTEX_LIB_TYPE}
+@@ -85,13 +87,6 @@ corrosion_import_crate(
+ )
+
+ if(NOT DEFINED VORTEX_VERSION)
+-    file(READ "${CMAKE_CURRENT_SOURCE_DIR}/vortex-extension/Cargo.toml" VORTEX_TOML)
+-    string(REGEX MATCH "vortex-duckdb = {[^\n]*rev = \"([0-9a-f]+)\"" VORTEX_REV
+-           "${VORTEX_TOML}")
+-    if(NOT VORTEX_REV)
+-        message(FATAL_ERROR "no vortex-duckdb in vortex-extension/Cargo.toml")
+-    endif()
+-    set(VORTEX_GIT_REV "${CMAKE_MATCH_1}")
+     execute_process(
+         COMMAND git ls-remote --tags "https://github.com/vortex-data/vortex.git"
+         OUTPUT_VARIABLE VORTEX_REMOTE_TAGS
+diff --git a/cmake/duckdb_bridge.cmake b/cmake/duckdb_bridge.cmake
+new file mode 100644
+--- /dev/null
++++ b/cmake/duckdb_bridge.cmake
+@@ -0,0 +1,50 @@
++file(READ "${CMAKE_CURRENT_SOURCE_DIR}/vortex-extension/Cargo.toml" VORTEX_TOML)
++string(REGEX MATCH "vortex-duckdb = {[^\n]*rev = \"([0-9a-f]+)\"[^\n]*}"
++       VORTEX_DEPENDENCY "${VORTEX_TOML}")
++if(NOT VORTEX_DEPENDENCY)
++    message(FATAL_ERROR "no vortex-duckdb revision in vortex-extension/Cargo.toml")
++endif()
++set(VORTEX_GIT_REV "${CMAKE_MATCH_1}")
++
++set(VORTEX_BRIDGE_PATCH "${CMAKE_CURRENT_LIST_DIR}/../patches/duckdb-bridge-api.patch")
++file(SHA256 "${VORTEX_BRIDGE_PATCH}" VORTEX_BRIDGE_PATCH_HASH)
++string(SUBSTRING "${VORTEX_BRIDGE_PATCH_HASH}" 0 12 VORTEX_BRIDGE_PATCH_ID)
++find_program(VORTEX_PATCH_EXECUTABLE patch REQUIRED)
++
++# Patch an isolated source tree instead of Cargo's shared Git checkout.
++FetchContent_Declare(
++    vortex_duckdb_bridge
++    URL "https://github.com/vortex-data/vortex/archive/${VORTEX_GIT_REV}.tar.gz"
++    URL_HASH SHA256=5beb127e368ea6d4ae4aafe44fbb1f4ea1971b7d596d184e112abedce35e969b
++    SOURCE_DIR "${CMAKE_CURRENT_BINARY_DIR}/vortex-bridge-${VORTEX_BRIDGE_PATCH_ID}"
++    SOURCE_SUBDIR vortex-duckdb
++    PATCH_COMMAND "${VORTEX_PATCH_EXECUTABLE}" -p1 -i "${VORTEX_BRIDGE_PATCH}"
++)
++FetchContent_MakeAvailable(vortex_duckdb_bridge)
++
++set(VORTEX_BRIDGE_DIR "${CMAKE_CURRENT_BINARY_DIR}/vortex-rust")
++set(VORTEX_BRIDGE_MANIFEST "${VORTEX_BRIDGE_DIR}/Cargo.toml")
++string(REPLACE "${VORTEX_DEPENDENCY}"
++       "vortex-duckdb = { path = \"${vortex_duckdb_bridge_SOURCE_DIR}/vortex-duckdb\" }"
++       VORTEX_BRIDGE_TOML "${VORTEX_TOML}")
++string(REPLACE "path = \"src/lib.rs\""
++       "path = \"${CMAKE_CURRENT_SOURCE_DIR}/vortex-extension/src/lib.rs\""
++       VORTEX_BRIDGE_TOML "${VORTEX_BRIDGE_TOML}")
++file(MAKE_DIRECTORY "${VORTEX_BRIDGE_DIR}")
++file(CONFIGURE OUTPUT "${VORTEX_BRIDGE_MANIFEST}" CONTENT "${VORTEX_BRIDGE_TOML}" @ONLY)
++
++set(VORTEX_SOURCE_LOCK "${CMAKE_CURRENT_SOURCE_DIR}/vortex-extension/Cargo.lock")
++set(VORTEX_LOCK_STAMP "${VORTEX_BRIDGE_DIR}/source-lock.sha256")
++file(SHA256 "${VORTEX_SOURCE_LOCK}" VORTEX_SOURCE_LOCK_HASH)
++set(VORTEX_PREVIOUS_LOCK_HASH "")
++if(EXISTS "${VORTEX_LOCK_STAMP}")
++    file(READ "${VORTEX_LOCK_STAMP}" VORTEX_PREVIOUS_LOCK_HASH)
++endif()
++if(NOT EXISTS "${VORTEX_BRIDGE_DIR}/Cargo.lock" OR
++   NOT VORTEX_SOURCE_LOCK_HASH STREQUAL VORTEX_PREVIOUS_LOCK_HASH)
++    configure_file("${VORTEX_SOURCE_LOCK}" "${VORTEX_BRIDGE_DIR}/Cargo.lock" COPYONLY)
++    file(WRITE "${VORTEX_LOCK_STAMP}" "${VORTEX_SOURCE_LOCK_HASH}")
++endif()
++set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
++             "${CMAKE_CURRENT_SOURCE_DIR}/vortex-extension/Cargo.toml"
++             "${VORTEX_SOURCE_LOCK}" "${VORTEX_BRIDGE_PATCH}")
+diff --git a/patches/duckdb-bridge-api.patch b/patches/duckdb-bridge-api.patch
+new file mode 100644
+--- /dev/null
++++ b/patches/duckdb-bridge-api.patch
+@@ -0,0 +1,343 @@
++diff --git a/vortex-duckdb/cpp/copy_function.cpp b/vortex-duckdb/cpp/copy_function.cpp
++--- a/vortex-duckdb/cpp/copy_function.cpp
+++++ b/vortex-duckdb/cpp/copy_function.cpp
++@@ -8,6 +8,7 @@
++ #include "table_function.h"
++ #include "vortex.h"
++ #include "duckdb/catalog/catalog.hpp"
+++#include "duckdb/common/exception/binder_exception.hpp"
++ #include "duckdb/common/types/column/column_data_collection.hpp"
++ #include "duckdb/logging/logger.hpp"
++ #include "duckdb/main/capi/capi_internal.hpp"
++@@ -46,6 +47,6 @@ unique_ptr<FunctionData> copy_to_bind(ClientContext &,
++ }
++
++ unique_ptr<GlobalFunctionData>
++-copy_to_initialize_global(ClientContext &, FunctionData &bind_data, const string &file_path) {
+++copy_to_initialize_global(ClientContext &, const FunctionData &bind_data, const string &file_path) {
++     const VortexCopyBindData &bind = bind_data.Cast<VortexCopyBindData>();
++     const void *const ffi_bind = bind.ffi_bind->DataPtr();
++@@ -62,7 +63,7 @@ copy_to_initialize_global(ClientContext &, FunctionData &bind_data, const string
++ }
++
++ void copy_to_sink(ExecutionContext &,
++-                  FunctionData &bind_data,
+++                  const FunctionData &bind_data,
++                   GlobalFunctionData &gstate,
++                   LocalFunctionData &,
++                   DataChunk &input) {
++@@ -82,12 +83,12 @@ void copy_to_sink(ExecutionContext &,
++
++ // CopyToFileInfo::file_stats is owned by the operator's sink state, which outlives gstate.
++ void copy_to_get_written_statistics(ClientContext &,
++-                                    FunctionData &,
+++                                    const FunctionData &,
++                                     GlobalFunctionData &gstate,
++                                     CopyFunctionFileStatistics &statistics) {
++     gstate.Cast<VortexCopyGlobalState>().written_stats = &statistics;
++ }
++
++-void copy_to_finalize(ClientContext &, FunctionData &bind_data, GlobalFunctionData &gstate) {
+++void copy_to_finalize(ClientContext &, const FunctionData &bind_data, GlobalFunctionData &gstate) {
++     auto &global = gstate.Cast<VortexCopyGlobalState>();
++     void *const ffi_global = global.ffi_global->DataPtr();
++@@ -153,7 +154,7 @@ void copy_to_finalize(ClientContext &, FunctionData &bind_data, GlobalFunctionDa
++ }
++
++ unique_ptr<PreparedBatchData> copy_to_prepare_batch(ClientContext &,
++-                                                    FunctionData &bind_data,
+++                                                    const FunctionData &bind_data,
++                                                     GlobalFunctionData &,
++                                                     unique_ptr<ColumnDataCollection> collection) {
++     const VortexCopyBindData &bind = bind_data.Cast<VortexCopyBindData>();
++@@ -173,7 +174,7 @@ unique_ptr<PreparedBatchData> copy_to_prepare_batch(ClientContext &,
++ }
++
++ void copy_to_flush_batch(ClientContext &,
++-                         FunctionData &,
+++                         const FunctionData &,
++                          GlobalFunctionData &gstate,
++                          PreparedBatchData &batch_data) {
++     const VortexCopyGlobalState &global = gstate.Cast<VortexCopyGlobalState>();
++@@ -202,8 +203,9 @@ extern "C" duckdb_state duckdb_vx_register_copy_function(duckdb_database ffi_db)
++     };
++     fn.copy_to_sink = copy_to_sink;
++     // required by duckdb for PARTITION_BY
++-    fn.copy_to_combine = [](ExecutionContext &, FunctionData &, GlobalFunctionData &, LocalFunctionData &) {
++-    };
+++    fn.copy_to_combine =
+++        [](ExecutionContext &, const FunctionData &, GlobalFunctionData &, LocalFunctionData &) {
+++        };
++     fn.copy_to_finalize = copy_to_finalize;
++     fn.prepare_batch = copy_to_prepare_batch;
++     fn.flush_batch = copy_to_flush_batch;
++diff --git a/vortex-duckdb/cpp/expr.cpp b/vortex-duckdb/cpp/expr.cpp
++--- a/vortex-duckdb/cpp/expr.cpp
+++++ b/vortex-duckdb/cpp/expr.cpp
++@@ -172,7 +172,7 @@ extern "C" void duckdb_vx_expr_get_bound_function(duckdb_vx_expr ffi_expr,
++     out->children_count = expr.GetChildrenMutable().size();
++     out->children = reinterpret_cast<duckdb_vx_expr *>(expr.GetChildrenMutable().data());
++     out->scalar_function = reinterpret_cast<duckdb_vx_sfunc>(&expr.FunctionMutable());
++-    out->bind_info = expr.BindInfoMutable().get();
+++    out->bind_info = expr.BindInfo().get();
++ }
++
++ extern "C" duckdb_vx_expr duckdb_vx_expr_get_bound_cast_child(duckdb_vx_expr ffi_expr) {
++diff --git a/vortex-duckdb/cpp/include/expr.h b/vortex-duckdb/cpp/include/expr.h
++--- a/vortex-duckdb/cpp/include/expr.h
+++++ b/vortex-duckdb/cpp/include/expr.h
++@@ -267,7 +267,7 @@ typedef struct {
++     duckdb_vx_expr *children;
++     size_t children_count;
++     duckdb_vx_sfunc scalar_function;
++-    void *bind_info;
+++    const void *bind_info;
++ } duckdb_vx_expr_bound_function;
++
++ void duckdb_vx_expr_get_bound_function(duckdb_vx_expr expr, duckdb_vx_expr_bound_function *out);
++diff --git a/vortex-duckdb/cpp/include/vector.hpp b/vortex-duckdb/cpp/include/vector.hpp
++--- a/vortex-duckdb/cpp/include/vector.hpp
+++++ b/vortex-duckdb/cpp/include/vector.hpp
++@@ -10,7 +10,7 @@ using namespace duckdb;
++
++ // A DuckDB vector buffer over externally-owned data.
++ class ExternalVectorBuffer final : public StandardVectorBuffer {
++-    shared_ptr<ExternalVectorBuffer> parent;
+++    buffer_ptr<ExternalVectorBuffer> parent;
++     unique_ptr<CData> data;
++
++ public:
++@@ -18,7 +18,7 @@ public:
++         : StandardVectorBuffer(nullptr, count_t(0), 0), data(std::move(data)) {
++     }
++
++-    inline ExternalVectorBuffer(shared_ptr<ExternalVectorBuffer> parent,
+++    inline ExternalVectorBuffer(buffer_ptr<ExternalVectorBuffer> parent,
++                                 data_ptr_t ptr,
++                                 idx_t capacity,
++                                 idx_t type_size)
++diff --git a/vortex-duckdb/cpp/spatial_overrides.cpp b/vortex-duckdb/cpp/spatial_overrides.cpp
++--- a/vortex-duckdb/cpp/spatial_overrides.cpp
+++++ b/vortex-duckdb/cpp/spatial_overrides.cpp
++@@ -73,6 +73,6 @@ static void RegisterSpatialOverride(ClientContext &context, const SpatialOverrid
++     auto &catalog = Catalog::GetCatalog(context, DatabaseManager::GetDefaultDatabase(context));
++     // A file-backed catalog rejects writes unless the database is marked modified; the mark is
++     // harmless here because function entries are never persisted to disk.
++-    MetaTransaction::Get(context).ModifyDatabase(catalog.GetAttached(), DatabaseModificationType());
+++    MetaTransaction::Get(context).ModifyDatabase(context, catalog.GetAttached(), DatabaseModificationType());
++     catalog.CreateFunction(context, info);
++ }
++diff --git a/vortex-duckdb/cpp/table_filter.cpp b/vortex-duckdb/cpp/table_filter.cpp
++--- a/vortex-duckdb/cpp/table_filter.cpp
+++++ b/vortex-duckdb/cpp/table_filter.cpp
++@@ -21,11 +21,12 @@ extern "C" idx_t duckdb_vx_table_filter_set_get(duckdb_vx_table_filter_set ffi_f
++                                                 size_t index,
++                                                 duckdb_vx_table_filter *table_filter_out) {
++     TableFilterSet &filter_set = *reinterpret_cast<TableFilterSet *>(ffi_filter_set);
++-    if (filter_set.FilterCount() <= index) {
+++    if (filter_set.ColumnFilterCount() <= index) {
++         *table_filter_out = nullptr;
++         return 0;
++     }
++-    auto it = filter_set.begin();
+++    auto columns = filter_set.ColumnFilters();
+++    auto it = columns.begin();
++     for (size_t i = 0; i < index; ++i) {
++         ++it;
++     }
++@@ -35,7 +36,7 @@ extern "C" idx_t duckdb_vx_table_filter_set_get(duckdb_vx_table_filter_set ffi_f
++ }
++
++ extern "C" idx_t duckdb_vx_table_filter_set_size(duckdb_vx_table_filter_set ffi_filter_set) {
++-    return reinterpret_cast<TableFilterSet *>(ffi_filter_set)->FilterCount();
+++    return reinterpret_cast<TableFilterSet *>(ffi_filter_set)->ColumnFilterCount();
++ }
++
++ extern "C" duckdb_vx_table_filter_type duckdb_vx_table_filter_get_type(duckdb_vx_table_filter ffi_filter) {
++@@ -96,7 +97,7 @@ struct DynamicFilterDataWrapper {
++ };
++ } // namespace
++
++-void populateDynamicFilter(shared_ptr<DynamicFilterData> &data, duckdb_vx_table_filter_dynamic *out) {
+++void populateDynamicFilter(const shared_ptr<DynamicFilterData> &data, duckdb_vx_table_filter_dynamic *out) {
++     if (!data) {
++         return;
++     }
++diff --git a/vortex-duckdb/cpp/table_function.cpp b/vortex-duckdb/cpp/table_function.cpp
++--- a/vortex-duckdb/cpp/table_function.cpp
+++++ b/vortex-duckdb/cpp/table_function.cpp
++@@ -168,7 +168,7 @@ static vector<PartitionStatistics> get_partition_stats(ClientContext &, GetParti
++ static bool projection_expression_pushdown(ClientContext &,
++                                            const TableFunctionProjectionExpressionInput &input) {
++     duckdb_vx_expr ffi_expr = get_ffi_expr(input.expr);
++-    void *const ffi_bind = get_ffi_bind(input.get.bind_data.get());
+++    void *const ffi_bind = get_ffi_bind(input.get.bind_data.get_mut());
++     duckdb_vx_error error_out = nullptr;
++
++     const idx_t column_id = input.get.GetColumnIds()[input.column_index].GetPrimaryIndex();
++@@ -180,7 +180,7 @@ static bool projection_expression_pushdown(ClientContext &,
++     }
++
++     if (ret) {
++-        MultiFileBindData &bind_data = input.get.bind_data->Cast<MultiFileBindData>();
+++        auto &bind_data = input.get.bind_data.write().Cast<MultiFileBindData>();
++         bind_data.types[column_id] = input.expr.GetReturnType();
++         bind_data.columns[column_id].type = input.expr.GetReturnType();
++     }
++@@ -210,8 +210,9 @@ duckdb_state register_table_function(DatabaseInstance &db, LogicalType parameter
++     fn.pushdown_expression = [](auto &, const auto &, Expression &expression) {
++         return duckdb_table_function_pushdown_expression(reinterpret_cast<duckdb_vx_expr>(&expression));
++     };
++-    fn.pushdown_complex_filter = [](auto &, auto &, FunctionData *bind_data, FilterVec &filters) {
++-        pushdown_complex_filter(*bind_data, filters);
++-    };
+++    fn.pushdown_complex_filter =
+++        [](auto &, auto &, optional_ptr<const FunctionData> bind_data, FilterVec &filters) {
+++            pushdown_complex_filter(*bind_data, filters);
+++        };
++     fn.projection_expression_pushdown = projection_expression_pushdown;
++     fn.to_string = to_string;
++diff --git a/vortex-duckdb/cpp/vector.cpp b/vortex-duckdb/cpp/vector.cpp
++--- a/vortex-duckdb/cpp/vector.cpp
+++++ b/vortex-duckdb/cpp/vector.cpp
++@@ -37,18 +37,6 @@ duckdb_vx_sequence_vector(duckdb_vector c_vector, int64_t start, int64_t step, i
++     vector->Sequence(start, step, capacity);
++ }
++
++-// Same hack for ValidityMask: access protected fields via inheritance.
++-class ExternalValidityMask final : public ValidityMask {
++-public:
++-    inline void SetExternal(idx_t u64_offset, idx_t cap, buffer_ptr<ValidityBuffer> keeper) {
++-        validity_data = std::move(keeper);
++-        // Derive validity_mask from validity_data so the two stay consistent.
++-        validity_mask = reinterpret_cast<validity_t *>(validity_data.get()) + u64_offset;
++-        capacity = cap;
++-    };
++-};
++-static_assert(sizeof(ExternalValidityMask) == sizeof(ValidityMask));
++-
++ extern "C" void duckdb_vx_string_vector_add_vector_data_buffer(duckdb_vector ffi_vector,
++                                                                duckdb_vx_vector_buffer ffi_buffer) {
++     Vector &vector = *reinterpret_cast<Vector *>(ffi_vector);
++@@ -62,7 +50,7 @@ extern "C" void duckdb_vx_vector_set_vector_data_buffer(duckdb_vector ffi_vector
++                                                         idx_t capacity,
++                                                         idx_t type_size) {
++     Vector &vector = *reinterpret_cast<Vector *>(ffi_vector);
++-    auto &root = *reinterpret_cast<shared_ptr<ExternalVectorBuffer> *>(buffer);
+++    auto &root = *reinterpret_cast<buffer_ptr<ExternalVectorBuffer> *>(buffer);
++     auto new_buffer =
++         make_buffer<ExternalVectorBuffer>(root, static_cast<data_ptr_t>(data_ptr), capacity, type_size);
++     // Carry validity set on the vector before this call
++@@ -75,20 +63,18 @@ extern "C" void duckdb_vx_vector_set_vector_data_buffer(duckdb_vector ffi_vector
++ extern "C" void duckdb_vx_vector_set_validity_data(duckdb_vector ffi_vector,
++                                                    idx_t u64_offset,
++                                                    idx_t capacity,
++-                                                   duckdb_vx_vector_buffer ffi_buffer,
+++                                                   duckdb_vx_vector_buffer,
++                                                    void *data_ptr) {
++     Vector &vector = *reinterpret_cast<Vector *>(ffi_vector);
++     VectorBuffer &buffer = vector.BufferMutable();
++-    ExternalValidityMask &validity = static_cast<ExternalValidityMask &>(buffer.GetValidityMask());
++-
++-    // Use the shared_ptr aliasing constructor: the control block ref-counts the
++-    // ExternalVectorBuffer (preventing the Rust buffer from being freed),
++-    // while the stored pointer points to the explicit data_ptr.
++-    auto ext_buf = reinterpret_cast<shared_ptr<ExternalVectorBuffer> *>(ffi_buffer);
++-    auto keeper = shared_ptr<TemplatedValidityData<validity_t>>(
++-        *ext_buf,
++-        reinterpret_cast<TemplatedValidityData<validity_t> *>(data_ptr));
++-    validity.SetExternal(u64_offset, capacity, std::move(keeper));
+++    auto &validity = buffer.GetValidityMask();
+++    validity.Initialize(capacity);
+++    if (capacity) {
+++        // Own the bitmap so DuckDB writes cannot modify Rust's shared validity buffer.
+++        memcpy(validity.GetData(),
+++               static_cast<const validity_t *>(data_ptr) + u64_offset,
+++               (capacity + 7) / 8);
+++    }
++ }
++
++ extern "C" duckdb_value duckdb_vx_vector_get_value(duckdb_vector ffi_vector, idx_t index) {
++@@ -119,15 +105,15 @@ void duckdb_vx_vector_set_all_valid(duckdb_vector ffi_vector) {
++
++ extern "C" duckdb_vx_vector_buffer duckdb_vx_vector_buffer_create(duckdb_vx_data buffer) {
++     auto data = reinterpret_cast<CData *>(buffer);
++-    auto *shared_buffer =
++-        new shared_ptr<ExternalVectorBuffer>(make_shared_ptr<ExternalVectorBuffer>(unique_ptr<CData>(data)));
++-    return reinterpret_cast<duckdb_vx_vector_buffer>(shared_buffer);
+++    auto shared_buffer = make_uniq<buffer_ptr<ExternalVectorBuffer>>(
+++        make_buffer<ExternalVectorBuffer>(unique_ptr<CData>(data)));
+++    return reinterpret_cast<duckdb_vx_vector_buffer>(shared_buffer.release());
++ }
++
++ extern "C" void duckdb_vx_vector_buffer_destroy(duckdb_vx_vector_buffer *buffer) {
++     if (buffer != nullptr && *buffer != nullptr) {
++-        auto shared_buffer = reinterpret_cast<shared_ptr<ExternalVectorBuffer> *>(*buffer);
++-        delete shared_buffer;
+++        unique_ptr<buffer_ptr<ExternalVectorBuffer>> shared_buffer(
+++            reinterpret_cast<buffer_ptr<ExternalVectorBuffer> *>(*buffer));
++         *buffer = nullptr;
++     }
++ }
++diff --git a/vortex-duckdb/src/convert/dtype.rs b/vortex-duckdb/src/convert/dtype.rs
++--- a/vortex-duckdb/src/convert/dtype.rs
+++++ b/vortex-duckdb/src/convert/dtype.rs
++@@ -202,6 +202,7 @@ impl FromLogicalType for DType {
++             | DUCKDB_TYPE::DUCKDB_TYPE_BIT
++             | DUCKDB_TYPE::DUCKDB_TYPE_ANY
++             | DUCKDB_TYPE::DUCKDB_TYPE_BIGNUM
+++            | DUCKDB_TYPE::DUCKDB_TYPE_GEOGRAPHY
++             | DUCKDB_TYPE::DUCKDB_TYPE_STRING_LITERAL
++             | DUCKDB_TYPE::DUCKDB_TYPE_INTEGER_LITERAL) => {
++                 vortex_bail!("{other:?} -> DType conversion is not supported")
++diff --git a/vortex-duckdb/src/convert/vector.rs b/vortex-duckdb/src/convert/vector.rs
++--- a/vortex-duckdb/src/convert/vector.rs
+++++ b/vortex-duckdb/src/convert/vector.rs
++@@ -282,13 +282,14 @@ pub fn flat_vector_to_vortex(vector: &VectorRef, len: usize) -> VortexResult<Arr
++             Ok(ExtensionArray::try_new(wkb_type, wkb_values.into_array())?.into_array())
++         }
++         DUCKDB_TYPE::DUCKDB_TYPE_BOOLEAN => {
++-            let data = vector.as_slice_with_len::<bool>(len);
++-
++-            Ok(BoolArray::new(
++-                BitBuffer::from(data),
++-                vector.validity_ref(data.len()).to_validity(),
++-            )
++-            .into_array())
+++            let data = unsafe { crate::cpp::duckdb_vector_get_data(vector.as_ptr()) }.cast::<u8>();
+++            let validity = vector.validity_ref(len);
+++            let bits = (0..len).map(|i| {
+++                // SAFETY: The flat vector contains len bytes; NULL slots are never read.
+++                validity.is_valid(i) && unsafe { *data.add(i) != 0 }
+++            });
+++
+++            Ok(BoolArray::new(BitBuffer::from_iter(bits), validity.to_validity()).into_array())
++         }
++         DUCKDB_TYPE::DUCKDB_TYPE_TINYINT => Ok(vector_as_slice::<i8>(vector, len)),
++         DUCKDB_TYPE::DUCKDB_TYPE_SMALLINT => Ok(vector_as_slice::<i16>(vector, len)),
++diff --git a/vortex-duckdb/src/duckdb/vector.rs b/vortex-duckdb/src/duckdb/vector.rs
++--- a/vortex-duckdb/src/duckdb/vector.rs
+++++ b/vortex-duckdb/src/duckdb/vector.rs
++@@ -174,9 +174,7 @@ impl VectorRef {
++         }
++     }
++
++-    /// Sets the validity data for the vector from a [`ValidityData`]. The buffer is
++-    /// attached purely as a keep-alive, and the data pointer is used as the validity data
++-    /// at the given `u64_offset`.
+++    /// Copies validity from a [`ValidityData`] at the given `u64_offset` into DuckDB-owned storage.
++     ///
++     /// # Safety
++     ///
++diff --git a/vortex-duckdb/src/exporter/vector.rs b/vortex-duckdb/src/exporter/vector.rs
++--- a/vortex-duckdb/src/exporter/vector.rs
+++++ b/vortex-duckdb/src/exporter/vector.rs
++@@ -64,7 +64,7 @@ impl VectorRef {
++             copy_from_slice(
++                 unsafe { self.ensure_validity_slice(len) },
++                 source,
++-                offset,
+++                values.bit_buffer().offset() + offset,
++                 len,
++             );
++         }
+diff --git a/test/sql/spatial_override.test b/test/sql/spatial_override.test
+new file mode 100644
+--- /dev/null
++++ b/test/sql/spatial_override.test
+@@ -0,0 +1,25 @@
++# name: test/sql/spatial_override.test
++# description: Spatial filters bind and execute over Vortex geometry values
++# group: [vortex]
++
++require spatial
++
++require vortex
++
++statement ok
++CREATE TABLE points AS SELECT i AS id, ST_Point(i, i) AS geom FROM range(100) t(i);
++
++statement ok
++COPY points TO '{TEST_DIR}/spatial_override.vortex' (FORMAT vortex);
++
++query I
++SELECT count(*) FROM read_vortex('{TEST_DIR}/spatial_override.vortex')
++WHERE ST_DWithin(geom, ST_Point(50, 50), 2);
++----
++3
++
++query I
++SELECT count(*) FROM read_vortex('{TEST_DIR}/spatial_override.vortex')
++WHERE ST_Intersects(geom, ST_Point(50, 50));
++----
++1
+diff --git a/test/sql/validity_buffer_lifetime.test b/test/sql/validity_buffer_lifetime.test
+new file mode 100644
+--- /dev/null
++++ b/test/sql/validity_buffer_lifetime.test
+@@ -0,0 +1,94 @@
++# name: test/sql/validity_buffer_lifetime.test
++# description: Nullable Vortex buffers survive slicing, materialization, and repeated scans
++# group: [vortex]
++
++require vortex
++
++statement error
++COPY (SELECT 'POINT(1 2)'::GEOGRAPHY AS g)
++TO '{TEST_DIR}/unsupported_geography.vortex' (FORMAT vortex);
++----
++DUCKDB_TYPE_GEOGRAPHY -> DType conversion is not supported
++
++statement ok
++CREATE TABLE expected AS
++SELECT i AS id,
++       CASE WHEN i % 3 = 0 THEN NULL ELSE i * 7 END AS n,
++       CASE WHEN i % 5 = 0 THEN NULL ELSE repeat('value-' || i::VARCHAR, 3) END AS s,
++       CASE WHEN i % 7 = 0 THEN NULL ELSE i % 2 = 0 END AS b,
++       CASE WHEN i % 11 = 0 THEN NULL ELSE [i, NULL::BIGINT, i + 1] END AS l,
++       CASE WHEN i % 13 = 0 THEN NULL ELSE {'id': i, 's': 'nested-' || i::VARCHAR} END AS r
++FROM range(6005) t(i);
++
++statement ok
++COPY expected TO '{TEST_DIR}/validity_buffers.vortex' (FORMAT vortex);
++
++statement ok
++CREATE TABLE retained AS SELECT * FROM read_vortex('{TEST_DIR}/validity_buffers.vortex');
++
++query I
++SELECT count(*) FROM retained;
++----
++6005
++
++query I
++SELECT count(*) FROM (
++    (SELECT * FROM expected EXCEPT ALL SELECT * FROM retained)
++    UNION ALL
++    (SELECT * FROM retained EXCEPT ALL SELECT * FROM expected)
++) differences;
++----
++0
++
++statement ok
++CREATE TABLE sliced AS
++SELECT * FROM read_vortex('{TEST_DIR}/validity_buffers.vortex')
++WHERE id BETWEEN 1021 AND 4099 ORDER BY id OFFSET 7 LIMIT 2053;
++
++query I
++SELECT count(*) FROM (
++    (SELECT * FROM sliced EXCEPT ALL SELECT * FROM expected WHERE id BETWEEN 1028 AND 3080)
++    UNION ALL
++    (SELECT * FROM expected WHERE id BETWEEN 1028 AND 3080 EXCEPT ALL SELECT * FROM sliced)
++) differences;
++----
++0
++
++query I
++SELECT count(*)
++FROM read_vortex('{TEST_DIR}/validity_buffers.vortex') l
++JOIN read_vortex('{TEST_DIR}/validity_buffers.vortex') r USING (id)
++WHERE l.n IS NULL AND r.s IS NOT NULL;
++----
++1601
++
++query I
++SELECT
++    (SELECT count(*) FROM read_vortex('{TEST_DIR}/validity_buffers.vortex')
++     WHERE n > id AND (s LIKE '%17%' OR b IS NULL)) =
++    (SELECT count(*) FROM expected WHERE n > id AND (s LIKE '%17%' OR b IS NULL));
++----
++true
++
++query I
++WITH copied AS (
++    COPY expected TO '{TEST_DIR}/validity_stats.vortex' (FORMAT vortex, RETURN_STATS)
++)
++SELECT sum(count) FROM copied;
++----
++6005
++
++statement ok
++COPY (SELECT *, id % 3 AS p FROM expected)
++TO '{TEST_DIR}/validity_partitions' (FORMAT vortex, PARTITION_BY p);
++
++query I
++SELECT count(*) FROM (
++    (SELECT * FROM expected EXCEPT ALL
++     SELECT * EXCLUDE (p) FROM read_vortex('{TEST_DIR}/validity_partitions/**/*.vortex'))
++    UNION ALL
++    (SELECT * EXCLUDE (p) FROM read_vortex('{TEST_DIR}/validity_partitions/**/*.vortex')
++     EXCEPT ALL SELECT * FROM expected)
++) differences;
++----
++0
