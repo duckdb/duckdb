@@ -40,6 +40,12 @@ SELECT * FROM parquet_file_metadata('{DATA_DIR}/parquet-testing/encryption/parqu
 ----
 Cannot use NULL as argument to "encryption_config"
 
+# Unregistered key raises a Binder Error
+statement error
+SELECT * FROM parquet_file_metadata('{DATA_DIR}/parquet-testing/encryption/parquet_mr_uniform_encryption_bloom_filter.parquet', encryption_config={footer_key: 'unregistered'});
+----
+No key with name "unregistered" exists
+
 # Wrong key fails AES tag verification
 statement error
 SELECT * FROM parquet_file_metadata('{DATA_DIR}/parquet-testing/encryption/parquet_mr_uniform_encryption_bloom_filter.parquet', encryption_config={footer_key: 'wrong_key'});
@@ -47,12 +53,12 @@ SELECT * FROM parquet_file_metadata('{DATA_DIR}/parquet-testing/encryption/parqu
 Computed AES tag differs from read AES tag
 
 # parquet_file_metadata
-query II
-SELECT num_rows, num_row_groups
+query III
+SELECT num_rows, num_row_groups, encryption_algorithm LIKE '%AES_GCM_V1%'
 FROM parquet_file_metadata('{DATA_DIR}/parquet-testing/encryption/parquet_mr_uniform_encryption_bloom_filter.parquet',
     encryption_config={footer_key: 'arrow_key_generated_files'});
 ----
-2048	3
+2048	3	true
 
 # parquet_metadata
 query I
@@ -61,6 +67,14 @@ FROM parquet_metadata('{DATA_DIR}/parquet-testing/encryption/parquet_mr_uniform_
     encryption_config={footer_key: 'arrow_key_generated_files'});
 ----
 6
+
+query III
+SELECT sum(num_values), min(stats_min_value::BIGINT), max(stats_max_value::BIGINT)
+FROM parquet_metadata('{DATA_DIR}/parquet-testing/encryption/parquet_mr_uniform_encryption_bloom_filter.parquet',
+    encryption_config={footer_key: 'arrow_key_generated_files'})
+WHERE path_in_schema = 'id';
+----
+2048	0	20470
 
 # parquet_schema
 query II
@@ -104,13 +118,21 @@ ORDER BY row_group_id;
 1	true
 2	false
 
-# parquet_page_index (encrypted page index currently returns 0 rows)
+# parquet_page_index (decrypts encrypted column and offset indexes)
 query I
 SELECT count(*)
 FROM parquet_page_index('{DATA_DIR}/parquet-testing/encryption/parquet_mr_uniform_encryption_bloom_filter.parquet',
     encryption_config={footer_key: 'arrow_key_generated_files'});
 ----
-0
+19
+
+query IIII
+SELECT count(*), sum(num_rows), min(min_value::BIGINT), max(max_value::BIGINT)
+FROM parquet_page_index('{DATA_DIR}/parquet-testing/encryption/parquet_mr_uniform_encryption_bloom_filter.parquet',
+    encryption_config={footer_key: 'arrow_key_generated_files'})
+WHERE path_in_schema = 'id';
+----
+8	2048	0	20470
 
 # parquet_full_metadata
 query IIII

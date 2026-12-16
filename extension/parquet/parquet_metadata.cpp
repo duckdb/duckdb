@@ -872,8 +872,13 @@ void ParquetFileMetadataProcessor::ReadRow(vector<reference<Vector>> &output, id
 	// format_version
 	output[4].get().Append(Value::BIGINT(meta_data->version));
 	// encryption_algorithm
-	output[5].get().Append(
-	    ParquetElementString(meta_data->encryption_algorithm, meta_data->__isset.encryption_algorithm));
+	if (meta_data->__isset.encryption_algorithm) {
+		output[5].get().Append(ParquetElementString(meta_data->encryption_algorithm, true));
+	} else if (reader.metadata && reader.metadata->crypto_metadata) {
+		output[5].get().Append(ParquetElementString(reader.metadata->crypto_metadata->encryption_algorithm, true));
+	} else {
+		output[5].get().Append(Value());
+	}
 	// footer_signing_key_metadata
 	output[6].get().Append(ParquetElementStringVal(meta_data->footer_signing_key_metadata,
 	                                               meta_data->__isset.footer_signing_key_metadata));
@@ -1077,15 +1082,27 @@ void ParquetPageIndexProcessor::InitializeInternal(ClientContext &context, Parqu
 	chunks.clear();
 	total_rows = 0;
 	current_chunk = 0;
-	if (reader.parquet_options.encryption_config) {
-		// the page index of an encrypted file is encrypted as well - not supported (yet)
-		return;
+	string aad_file_unique;
+	bool has_aad_file_unique = false;
+	if (reader.metadata && reader.metadata->crypto_metadata &&
+	    reader.metadata->crypto_metadata->encryption_algorithm.__isset.AES_GCM_V1) {
+		aad_file_unique = string(reader.metadata->crypto_metadata->encryption_algorithm.AES_GCM_V1.aad_file_unique);
+		has_aad_file_unique = true;
+	} else if (meta_data->__isset.encryption_algorithm && meta_data->encryption_algorithm.__isset.AES_GCM_V1) {
+		aad_file_unique = string(meta_data->encryption_algorithm.AES_GCM_V1.aad_file_unique);
+		has_aad_file_unique = true;
+	}
+	const bool encrypted = reader.parquet_options.encryption_config != nullptr;
+	if (encrypted && (!reader.encryption_util || !has_aad_file_unique)) {
+		throw NotImplementedException("Encrypted Parquet page index is only supported for AES_GCM_V1 encryption");
 	}
 	auto transport = duckdb_base_std::make_shared<ThriftFileTransport>(context, reader.GetHandle(), false);
 	auto &trans = *transport;
 	duckdb_apache::thrift::protocol::TCompactProtocolT<ThriftFileTransport> protocol(std::move(transport));
 	for (idx_t row_group_idx = 0; row_group_idx < meta_data->row_groups.size(); row_group_idx++) {
 		auto &row_group = meta_data->row_groups[row_group_idx];
+		const auto row_group_ordinal =
+		    row_group.__isset.ordinal ? row_group.ordinal : NumericCast<int16_t>(row_group_idx);
 		// the indexes of a row group are stored next to each other: fetch them in one go
 		idx_t index_begin = NumericLimits<idx_t>::Maximum();
 		idx_t index_end = 0;
@@ -1117,12 +1134,28 @@ void ParquetPageIndexProcessor::InitializeInternal(ClientContext &context, Parqu
 			chunk.first_row = total_rows;
 			chunk.page_count = 0;
 			if (ParquetPageIndexUtils::HasOffsetIndex(column)) {
-				ParquetPageIndexUtils::ReadOffsetIndex(protocol, column, chunk.offset_index);
+				if (encrypted) {
+					trans.SetLocation(NumericCast<idx_t>(column.offset_index_offset));
+					CryptoMetaData crypto_metadata(reader.allocator);
+					crypto_metadata.Initialize(aad_file_unique, row_group_ordinal, NumericCast<int16_t>(column_idx),
+					                           ParquetCrypto::OFFSET_INDEX);
+					reader.ReadEncrypted(chunk.offset_index, protocol, crypto_metadata);
+				} else {
+					ParquetPageIndexUtils::ReadOffsetIndex(protocol, column, chunk.offset_index);
+				}
 				chunk.has_offset_index = true;
 				chunk.page_count = chunk.offset_index.page_locations.size();
 			}
 			if (ParquetPageIndexUtils::HasColumnIndex(column)) {
-				ParquetPageIndexUtils::ReadColumnIndex(protocol, column, chunk.column_index);
+				if (encrypted) {
+					trans.SetLocation(NumericCast<idx_t>(column.column_index_offset));
+					CryptoMetaData crypto_metadata(reader.allocator);
+					crypto_metadata.Initialize(aad_file_unique, row_group_ordinal, NumericCast<int16_t>(column_idx),
+					                           ParquetCrypto::COLUMN_INDEX);
+					reader.ReadEncrypted(chunk.column_index, protocol, crypto_metadata);
+				} else {
+					ParquetPageIndexUtils::ReadColumnIndex(protocol, column, chunk.column_index);
+				}
 				chunk.has_column_index = true;
 				chunk.page_count = MaxValue<idx_t>(chunk.page_count, chunk.column_index.null_pages.size());
 			}
