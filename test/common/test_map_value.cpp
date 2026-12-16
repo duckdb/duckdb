@@ -24,20 +24,24 @@ static Value IntegerKeyMap(duckdb::vector<Value> entries) {
 	return MapOfEntries(LogicalType::INTEGER, LogicalType::VARCHAR, std::move(entries));
 }
 
+#ifndef DUCKDB_CRASH_ON_ASSERT
 //! Value::MAP over entries of an INTEGER to INTEGER map
 static Value IntegerValueMap(duckdb::vector<Value> entries) {
 	return MapOfEntries(LogicalType::INTEGER, LogicalType::INTEGER, std::move(entries));
 }
+#endif
 
 //! Matches an Invalid Input error with exactly this message
 static ExceptionMatcher<Catch::Matchers::StdString::EqualsMatcher> MapError(const char *message) {
 	return ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Equals(message));
 }
 
+#ifndef DUCKDB_CRASH_ON_ASSERT
 //! Matches the internal error of a key or value that does not have the type of the MAP
 static ExceptionMatcher<Catch::Matchers::StdString::ContainsMatcher> WrongType() {
 	return ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("expected"));
 }
+#endif
 
 static const char *const NULL_KEY = "Map keys can not be NULL.";
 static const char *const DUPLICATE_KEY = "Map keys must be unique.";
@@ -81,5 +85,7 @@ TEST_CASE("Value::MAP over keys and values checks the keys", "[value]") {
 	REQUIRE_THROWS_MATCHES(map_of({Value::INTEGER(1), Value::INTEGER(1)}), std::exception, MapError(DUPLICATE_KEY));
 	REQUIRE_THROWS_MATCHES(map_of({Value::INTEGER(1), Value(LogicalType::INTEGER)}), std::exception,
 	                       MapError(NULL_KEY));
+#ifndef DUCKDB_CRASH_ON_ASSERT
 	REQUIRE_THROWS_MATCHES(map_of({Value("1")}), std::exception, WrongType());
+#endif
 }
