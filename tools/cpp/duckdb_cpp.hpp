@@ -86,6 +86,9 @@ class Signature;
 class LogicalType;
 class Value;
 class Vector;
+class VariantNode;
+class VariantReader;
+class VariantWriter;
 class Arena;
 class DataChunk;
 class ColumnDataCollection;
@@ -3139,6 +3142,112 @@ private:
 	/// @internal Throws `InvalidInputException` if [start, start + count) is not writable: a CONSTANT vector has a
 	/// single element, so only index 0 may be written.
 	auto CheckWriteRange(idx_t start, idx_t count) const -> void;
+};
+
+//----------------------------------------------------------------------------------------------------------------------
+// VARIANT vectors
+//----------------------------------------------------------------------------------------------------------------------
+
+/// One logical value read from a VARIANT vector. It owns what it reads, so it outlives the reader and the vector, and
+/// copies share it. Built on `Vector::GetValue` and `Value::VariantToValue`: it works on every vector layout, shredded
+/// included, at the cost of one owned value per row.
+class VariantNode {
+	friend class VariantReader;
+	friend class VariantWriter;
+
+public:
+	/// The value's type: SQLNULL for a VARIANT null, STRUCT for an OBJECT, LIST for an ARRAY, else the stored type.
+	auto GetTypeId() const -> LogicalTypeId;
+	/// True for a VARIANT null.
+	auto IsNull() const -> bool;
+	/// @throws InvalidInputException Unless the value is a BOOLEAN.
+	auto GetBool() const -> bool;
+	/// @throws InvalidInputException Unless the value is a signed integer, or an unsigned one up to UINTEGER.
+	auto GetInt64() const -> int64_t;
+	/// @throws InvalidInputException Unless the value is an unsigned integer.
+	auto GetUInt64() const -> uint64_t;
+	/// @throws InvalidInputException Unless the value is a FLOAT or DOUBLE.
+	auto GetDouble() const -> double;
+	/// The bytes of a VARCHAR or BLOB value, valid as long as the node or a copy of it.
+	/// @throws InvalidInputException Unless the value is a VARCHAR or BLOB.
+	auto GetString() const -> std::string_view;
+	/// The value with the type it was stored with: an OBJECT is a STRUCT and an ARRAY a LIST, whose children may be
+	/// VARIANT values where their stored types differ. A VARIANT null is a NULL value.
+	auto GetValue() const -> const Value &;
+	/// The number of fields of an OBJECT, or of elements of an ARRAY; 0 for anything else.
+	auto GetChildCount() const -> idx_t;
+	/// The child at `index`. The fields of an OBJECT are sorted by key.
+	/// @throws InvalidInputException Unless `index` < `GetChildCount()`.
+	auto GetChild(idx_t index) const -> VariantNode;
+	/// The key of the OBJECT field at `index`.
+	/// @throws InvalidInputException Unless the value is an OBJECT and `index` < `GetChildCount()`.
+	auto GetChildKey(idx_t index) const -> const std::string &;
+	/// The OBJECT field named `key`, if present.
+	/// @throws InvalidInputException Unless the value is an OBJECT.
+	auto FindChild(std::string_view key) const -> std::optional<VariantNode>;
+
+private:
+	struct Data;
+	explicit VariantNode(Value value);
+
+	std::shared_ptr<const Data> data;
+};
+
+/// Reads the rows of a VARIANT vector of any layout. The vector must outlive the reader.
+class VariantReader {
+public:
+	/// @throws InvalidInputException Unless the vector is a VARIANT vector.
+	explicit VariantReader(const Vector &vector);
+
+	/// The number of rows.
+	auto GetSize() const -> idx_t;
+	/// The value of a row, or nothing for a SQL NULL row.
+	/// @param row A row index within the vector's size.
+	auto Read(idx_t row) const -> std::optional<VariantNode>;
+
+private:
+	const Vector &vector;
+};
+
+/// Writes rows [offset, offset + count) of a FLAT VARIANT vector, growing its size to offset + count. Each row is
+/// `WriteNull` or one root value: an append, or `BeginObject` / `BeginArray` followed by the children, each OBJECT
+/// child preceded by `AppendKey`. Nested values are assembled as a `Value` and cast to VARIANT when complete. Rows are
+/// written as they complete; a writer destroyed before `Finish` keeps them and sets the rows it did not write to NULL.
+class VariantWriter {
+public:
+	/// @throws InvalidInputException Unless the vector is a VARIANT vector with room for offset + count rows.
+	VariantWriter(Factory &factory, Vector &vector, idx_t count, idx_t offset = 0);
+	VariantWriter(const VariantWriter &) = delete;
+	VariantWriter &operator=(const VariantWriter &) = delete;
+	~VariantWriter();
+
+	/// A SQL NULL row; only valid between rows.
+	auto WriteNull() -> void;
+	/// A VARIANT null child. A root VARIANT null cannot be told apart from a SQL NULL row, so at the root this writes
+	/// one.
+	auto AppendNull() -> void;
+	/// Any value, nested ones included, cast to VARIANT. A NULL value is a VARIANT null.
+	auto AppendValue(const Value &value) -> void;
+	auto AppendBool(bool value) -> void;
+	auto AppendInt64(int64_t value) -> void;
+	auto AppendDouble(double value) -> void;
+	/// @throws InvalidInputException When the text is not valid UTF-8.
+	auto AppendVarchar(std::string_view text) -> void;
+	/// A copy of a value read from any VARIANT vector.
+	auto AppendNode(const VariantNode &node) -> void;
+	/// Starts an OBJECT of `child_count` fields, each written as `AppendKey` followed by one value.
+	auto BeginObject(idx_t child_count) -> void;
+	/// The key of the next OBJECT field.
+	/// @throws InvalidInputException Outside an OBJECT, twice in a row, or for a key the OBJECT already has.
+	auto AppendKey(std::string_view key) -> void;
+	/// Starts an ARRAY of `element_count` values.
+	auto BeginArray(idx_t element_count) -> void;
+	/// @throws InvalidInputException Unless exactly `count` complete rows were written.
+	auto Finish() -> void;
+
+private:
+	struct State;
+	std::unique_ptr<State> state;
 };
 
 //----------------------------------------------------------------------------------------------------------------------

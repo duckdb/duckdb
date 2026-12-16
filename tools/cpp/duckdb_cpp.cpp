@@ -27,6 +27,7 @@
 DUCKDB_EXTENSION_EXTERN
 
 #include <type_traits>
+#include <unordered_set>
 
 namespace duckdb {
 namespace cxx {
@@ -2793,6 +2794,366 @@ auto DataChunk::GetVector(idx_t index) const -> Vector {
 	duckdb_v2_vector_handle vector = nullptr;
 	CheckedAPICall(duckdb_v2_data_chunk_get_vector, handle(), index, &vector);
 	return detail::HandleFactory::Make<Vector>(vector);
+}
+
+//----------------------------------------------------------------------------------------------------------------------
+// VARIANT vectors
+//----------------------------------------------------------------------------------------------------------------------
+
+struct VariantNode::Data {
+	explicit Data(Value value_p) : value(std::move(value_p)) {
+		type_id = value.IsNull() ? LogicalTypeId::SQLNULL : value.GetLogicalType().GetTypeId();
+		if (type_id == LogicalTypeId::VARCHAR) {
+			text = std::string(value.Get<varchar_t>().view());
+		} else if (type_id == LogicalTypeId::BLOB) {
+			text = std::string(value.Get<blob_t>().view());
+		} else if (type_id == LogicalTypeId::STRUCT) {
+			auto type = value.GetLogicalType();
+			auto count = type.GetStructChildCount();
+			std::vector<std::pair<std::string, idx_t>> fields;
+			fields.reserve(count);
+			for (idx_t i = 0; i < count; i++) {
+				fields.emplace_back(type.GetStructChildName(i), i);
+			}
+			std::sort(fields.begin(), fields.end());
+			for (auto &field : fields) {
+				keys.push_back(std::move(field.first));
+				order.push_back(field.second);
+			}
+		}
+	}
+
+	Value value;
+	LogicalTypeId type_id;
+	//! VARCHAR / BLOB: the bytes
+	std::string text;
+	//! STRUCT: the field names and field indexes, sorted by name
+	std::vector<std::string> keys;
+	std::vector<idx_t> order;
+};
+
+namespace {
+
+[[noreturn]] void ThrowVariantType(const char *what, LogicalTypeId type_id) {
+	throw InvalidInputException(std::string(what) + " cannot read a VARIANT value of type id " +
+	                            std::to_string(static_cast<uint32_t>(type_id)));
+}
+
+auto UnwrapVariant(Value value) -> Value {
+	if (!value.IsNull() && value.GetLogicalType().GetTypeId() == LogicalTypeId::VARIANT) {
+		return value.VariantToValue();
+	}
+	return value;
+}
+
+} // namespace
+
+VariantNode::VariantNode(Value value) : data(std::make_shared<const Data>(UnwrapVariant(std::move(value)))) {
+}
+
+auto VariantNode::GetTypeId() const -> LogicalTypeId {
+	return data->type_id;
+}
+
+auto VariantNode::IsNull() const -> bool {
+	return data->type_id == LogicalTypeId::SQLNULL;
+}
+
+auto VariantNode::GetBool() const -> bool {
+	if (data->type_id != LogicalTypeId::BOOLEAN) {
+		ThrowVariantType("GetBool", data->type_id);
+	}
+	return data->value.Get<bool>();
+}
+
+auto VariantNode::GetInt64() const -> int64_t {
+	switch (data->type_id) {
+	case LogicalTypeId::TINYINT:
+	case LogicalTypeId::SMALLINT:
+	case LogicalTypeId::INTEGER:
+	case LogicalTypeId::BIGINT:
+	case LogicalTypeId::UTINYINT:
+	case LogicalTypeId::USMALLINT:
+	case LogicalTypeId::UINTEGER:
+		return data->value.Get<int64_t>();
+	default:
+		ThrowVariantType("GetInt64", data->type_id);
+	}
+}
+
+auto VariantNode::GetUInt64() const -> uint64_t {
+	switch (data->type_id) {
+	case LogicalTypeId::UTINYINT:
+	case LogicalTypeId::USMALLINT:
+	case LogicalTypeId::UINTEGER:
+	case LogicalTypeId::UBIGINT:
+		return data->value.Get<uint64_t>();
+	default:
+		ThrowVariantType("GetUInt64", data->type_id);
+	}
+}
+
+auto VariantNode::GetDouble() const -> double {
+	if (data->type_id != LogicalTypeId::FLOAT && data->type_id != LogicalTypeId::DOUBLE) {
+		ThrowVariantType("GetDouble", data->type_id);
+	}
+	return data->value.Get<double>();
+}
+
+auto VariantNode::GetString() const -> std::string_view {
+	if (data->type_id != LogicalTypeId::VARCHAR && data->type_id != LogicalTypeId::BLOB) {
+		ThrowVariantType("GetString", data->type_id);
+	}
+	return data->text;
+}
+
+auto VariantNode::GetValue() const -> const Value & {
+	return data->value;
+}
+
+auto VariantNode::GetChildCount() const -> idx_t {
+	if (data->type_id != LogicalTypeId::STRUCT && data->type_id != LogicalTypeId::LIST) {
+		return 0;
+	}
+	return data->value.GetChildCount();
+}
+
+auto VariantNode::GetChild(idx_t index) const -> VariantNode {
+	auto count = GetChildCount();
+	if (index >= count) {
+		throw InvalidInputException("child index " + std::to_string(index) +
+		                            " is out of range for a VARIANT value with " + std::to_string(count) + " children");
+	}
+	auto child_index = data->type_id == LogicalTypeId::STRUCT ? data->order[index] : index;
+	return VariantNode(data->value.GetChild(child_index));
+}
+
+auto VariantNode::GetChildKey(idx_t index) const -> const std::string & {
+	if (data->type_id != LogicalTypeId::STRUCT) {
+		ThrowVariantType("GetChildKey", data->type_id);
+	}
+	if (index >= data->keys.size()) {
+		throw InvalidInputException("child index " + std::to_string(index) +
+		                            " is out of range for a VARIANT value with " + std::to_string(data->keys.size()) +
+		                            " children");
+	}
+	return data->keys[index];
+}
+
+auto VariantNode::FindChild(std::string_view key) const -> std::optional<VariantNode> {
+	if (data->type_id != LogicalTypeId::STRUCT) {
+		ThrowVariantType("FindChild", data->type_id);
+	}
+	auto &keys = data->keys;
+	auto entry = std::lower_bound(keys.begin(), keys.end(), key,
+	                              [](const std::string &a, std::string_view b) { return std::string_view(a) < b; });
+	if (entry == keys.end() || *entry != key) {
+		return std::nullopt;
+	}
+	return VariantNode(data->value.GetChild(data->order[static_cast<idx_t>(entry - keys.begin())]));
+}
+
+VariantReader::VariantReader(const Vector &vector) : vector(vector) {
+	if (vector.GetLogicalType().GetTypeId() != LogicalTypeId::VARIANT) {
+		throw InvalidInputException("VariantReader expects a VARIANT vector");
+	}
+}
+
+auto VariantReader::GetSize() const -> idx_t {
+	return vector.GetSize();
+}
+
+auto VariantReader::Read(idx_t row) const -> std::optional<VariantNode> {
+	auto value = vector.GetValue(row);
+	if (value.IsNull()) {
+		return std::nullopt;
+	}
+	return VariantNode(std::move(value));
+}
+
+struct VariantWriter::State {
+	struct Frame {
+		bool is_object;
+		idx_t count;
+		std::vector<std::pair<std::string, Value>> fields;
+		std::vector<Value> elements;
+		std::optional<std::string> key;
+		std::unordered_set<std::string> keys;
+
+		auto Size() const -> idx_t {
+			return is_object ? fields.size() : elements.size();
+		}
+	};
+
+	State(Factory &factory, Vector &vector, idx_t count, idx_t offset)
+	    : factory(factory), vector(vector), variant_type(factory.ParseType("VARIANT")), offset(offset), count(count) {
+	}
+
+	Factory &factory;
+	Vector &vector;
+	LogicalType variant_type;
+	idx_t offset;
+	idx_t count;
+	idx_t written = 0;
+	bool finished = false;
+	std::vector<Frame> stack;
+
+	auto CheckWritable() const -> void {
+		if (finished) {
+			throw InvalidInputException("the VARIANT writer is already finished");
+		}
+		if (stack.empty() && written >= count) {
+			throw InvalidInputException("the VARIANT writer already wrote all of its " + std::to_string(count) +
+			                            " rows");
+		}
+		if (!stack.empty() && stack.back().is_object && !stack.back().key) {
+			throw InvalidInputException("every child of a VARIANT OBJECT needs a key: call AppendKey first");
+		}
+	}
+
+	auto ToVariant(const Value &value) -> Value {
+		return value.Cast(factory, variant_type);
+	}
+
+	//! Places a complete VARIANT value: as a row, or as the next child of the open container
+	auto Emit(Value value) -> void {
+		while (!stack.empty()) {
+			auto &frame = stack.back();
+			if (frame.is_object) {
+				frame.fields.emplace_back(std::move(*frame.key), std::move(value));
+				frame.key.reset();
+			} else {
+				frame.elements.push_back(std::move(value));
+			}
+			if (frame.Size() < frame.count) {
+				return;
+			}
+			value = Close(frame);
+			stack.pop_back();
+		}
+		vector.SetValue(offset + written, value);
+		written++;
+	}
+
+	auto Close(Frame &frame) -> Value {
+		if (frame.is_object) {
+			return ToVariant(Value::CreateStruct(factory, frame.fields));
+		}
+		return ToVariant(Value::CreateList(factory, frame.elements));
+	}
+
+	auto Begin(bool is_object, idx_t child_count) -> void {
+		CheckWritable();
+		if (child_count == 0) {
+			Emit(is_object ? ToVariant(Value::CreateStruct(factory))
+			               : ToVariant(Value::CreateList(factory, variant_type)));
+			return;
+		}
+		stack.push_back(Frame {is_object, child_count, {}, {}, std::nullopt, {}});
+	}
+};
+
+VariantWriter::VariantWriter(Factory &factory, Vector &vector, idx_t count, idx_t offset)
+    : state(std::make_unique<State>(factory, vector, count, offset)) {
+	if (vector.GetLogicalType().GetTypeId() != LogicalTypeId::VARIANT) {
+		throw InvalidInputException("VariantWriter expects a VARIANT vector");
+	}
+	if (vector.GetSize() < offset + count) {
+		vector.SetSize(offset + count);
+	}
+}
+
+VariantWriter::~VariantWriter() {
+	if (!state || state->finished) {
+		return;
+	}
+	try {
+		auto null_value = Value::CreateNull(state->factory, state->variant_type);
+		for (auto row = state->written; row < state->count; row++) {
+			state->vector.SetValue(state->offset + row, null_value);
+		}
+	} catch (...) { // NOLINT: a destructor must not throw
+	}
+}
+
+auto VariantWriter::WriteNull() -> void {
+	if (!state->stack.empty()) {
+		throw InvalidInputException(
+		    "WriteNull writes a SQL NULL row, but a row is being written: use AppendNull for a VARIANT null child");
+	}
+	state->CheckWritable();
+	state->Emit(Value::CreateNull(state->factory, state->variant_type));
+}
+
+auto VariantWriter::AppendNull() -> void {
+	state->CheckWritable();
+	state->Emit(Value::CreateNull(state->factory, state->variant_type));
+}
+
+auto VariantWriter::AppendValue(const Value &value) -> void {
+	state->CheckWritable();
+	state->Emit(state->ToVariant(value));
+}
+
+auto VariantWriter::AppendBool(bool value) -> void {
+	AppendValue(Value::Create(state->factory, value));
+}
+
+auto VariantWriter::AppendInt64(int64_t value) -> void {
+	AppendValue(Value::Create(state->factory, value));
+}
+
+auto VariantWriter::AppendDouble(double value) -> void {
+	AppendValue(Value::Create(state->factory, value));
+}
+
+auto VariantWriter::AppendVarchar(std::string_view text) -> void {
+	ValidateUTF8(text);
+	AppendValue(Value::Create(state->factory, varchar_t(text)));
+}
+
+auto VariantWriter::AppendNode(const VariantNode &node) -> void {
+	AppendValue(node.GetValue());
+}
+
+auto VariantWriter::BeginObject(idx_t child_count) -> void {
+	state->Begin(true, child_count);
+}
+
+auto VariantWriter::AppendKey(std::string_view key) -> void {
+	if (state->finished) {
+		throw InvalidInputException("the VARIANT writer is already finished");
+	}
+	if (state->stack.empty() || !state->stack.back().is_object) {
+		throw InvalidInputException("AppendKey is only valid inside an OBJECT");
+	}
+	auto &frame = state->stack.back();
+	if (frame.key) {
+		throw InvalidInputException("AppendKey was called twice without a child value in between");
+	}
+	std::string name(key);
+	if (!frame.keys.insert(name).second) {
+		throw InvalidInputException("duplicate key \"" + name + "\" in a VARIANT OBJECT");
+	}
+	frame.key = std::move(name);
+}
+
+auto VariantWriter::BeginArray(idx_t element_count) -> void {
+	state->Begin(false, element_count);
+}
+
+auto VariantWriter::Finish() -> void {
+	if (state->finished) {
+		throw InvalidInputException("the VARIANT writer is already finished");
+	}
+	if (!state->stack.empty()) {
+		throw InvalidInputException("VariantWriter::Finish: the last row is incomplete");
+	}
+	if (state->written != state->count) {
+		throw InvalidInputException("VariantWriter::Finish: " + std::to_string(state->written) + " of " +
+		                            std::to_string(state->count) + " rows were written");
+	}
+	state->finished = true;
 }
 
 //----------------------------------------------------------------------------------------------------------------------
