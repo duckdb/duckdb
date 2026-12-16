@@ -7,6 +7,7 @@
 #include "duckdb/planner/column_binding_map.hpp"
 #include "duckdb/planner/expression/list.hpp"
 #include "duckdb/planner/operator/list.hpp"
+#include "duckdb/storage/statistics/list_stats.hpp"
 
 namespace duckdb {
 
@@ -220,6 +221,8 @@ static optional<RelationStats> ExtractAggregationStatsInternal(LogicalAggregate 
 		DistinctCount distinct_count(result.cardinality, DistinctCountSource::CARDINALITY);
 		auto current_domain = distinct_count;
 		SemiAntiJoinDomainEvidence semi_anti_join_domain_evidence;
+		auto &group = *aggregate.groups[group_idx];
+		optional_ptr<const BaseStatistics> list_stats;
 		// a constant forms one group, but its single value is no domain for the keys a join compares it with, and a key
 		// that merges values has its input's count only as a bound on its groups
 		if (key.has_known_domain && key.input_column && key.keeps_input_values) {
@@ -228,6 +231,11 @@ static optional<RelationStats> ExtractAggregationStatsInternal(LogicalAggregate 
 		}
 		if (preserves_group_evidence) {
 			semi_anti_join_domain_evidence = key.stats.semi_anti_join_domain_evidence;
+			if (group.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF &&
+			    group.GetReturnType().id() == LogicalTypeId::LIST) {
+				auto &child_column = *key.input_column;
+				list_stats = child_column.list_stats ? child_column.list_stats.get() : child_column.base_stats.get();
+			}
 		}
 		if (aggregate.groups.size() == 1 && preserves_group_evidence) {
 			semi_anti_join_domain_evidence.MarkUnique();
@@ -235,6 +243,19 @@ static optional<RelationStats> ExtractAggregationStatsInternal(LogicalAggregate 
 		// a name would render the group as SQL, which can cost more than running the query
 		result.columns.emplace_back(bindings[result.columns.size()], distinct_count, current_domain, Identifier(),
 		                            semi_anti_join_domain_evidence);
+		if (list_stats && list_stats->GetStatsType() == StatisticsType::LIST_STATS) {
+			auto stats = ListStats::CreateUnknown(group.GetReturnType());
+			// Deduplication can change the total list length.
+			ListStats::SetLengthBounds(stats, ListStats::MinListLength(*list_stats),
+			                           ListStats::MaxListLength(*list_stats));
+			if (!list_stats->CanHaveNull()) {
+				stats.Set(StatsInfo::CANNOT_HAVE_NULL_VALUES);
+			}
+			if (!list_stats->CanHaveNoNull()) {
+				stats.Set(StatsInfo::CANNOT_HAVE_VALID_VALUES);
+			}
+			result.columns.back().list_stats = make_shared_ptr<BaseStatistics>(std::move(stats));
+		}
 	}
 	for (auto &expression : aggregate.expressions) {
 		DistinctCount total_domain(result.cardinality, DistinctCountSource::CARDINALITY);
