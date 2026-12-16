@@ -284,6 +284,7 @@ public:
 		interface->InitializeInterface(context, *multi_file_reader, *file_list);
 
 		auto options = interface->InitializeOptions(context, input.info);
+		MultiFileReader::VerifySampleFilesOptions(input.named_parameters);
 		for (auto &kv : input.named_parameters) {
 			if (multi_file_reader->ParseOption(kv.first, kv.second, file_options, context)) {
 				continue;

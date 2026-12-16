@@ -8,7 +8,7 @@
 #include "duckdb/common/array.hpp"
 #include "duckdb/common/atomic.hpp"
 #include "duckdb/common/checksum.hpp"
-#include "duckdb/common/gzip_file_system.hpp"
+#include "duckdb/common/compression/compressed_file_handle.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/thread.hpp"
 #include "duckdb/main/connection.hpp"
@@ -515,16 +515,19 @@ TEST_CASE("Compressed remote files are read in chunks of up to the file size", "
 	DuckDB db(nullptr);
 	Connection con(db);
 	EFCTestFileGuard test_file("test_compressed_read_chunks.csv.gz", "");
-	REQUIRE(!con.Query(StringUtil::Format("COPY (SELECT i, md5(i::VARCHAR) AS h FROM range(20000) t(i)) TO '%s' "
+	REQUIRE(!con.Query(StringUtil::Format("COPY (SELECT i, md5(i::VARCHAR) AS h FROM range(40000) t(i)) TO '%s' "
 	                                      "(FORMAT csv, COMPRESSION gzip)",
 	                                      test_file.GetPath()))
 	             ->HasError());
 
-	GZipFileSystem gzip_fs;
+	CompressedStreamFileSystem compressed_fs;
 	SimpleTrackingFileSystem tracking_fs;
 	auto open_compressed = [&](const string &path) {
 		auto child = tracking_fs.OpenFile(*con.context, path, FileFlags::FILE_FLAGS_READ);
-		return gzip_fs.OpenCompressedFile(*con.context, std::move(child), false);
+		return compressed_fs.OpenCompressedFile(*con.context, *con.context, nullptr, std::move(child), "gzip", false);
+	};
+	auto input_size = [](FileHandle &handle) {
+		return handle.Cast<CompressedStreamFileHandle>().InputBufferSize();
 	};
 	auto read_all = [](FileHandle &handle) {
 		string result;
@@ -538,21 +541,20 @@ TEST_CASE("Compressed remote files are read in chunks of up to the file size", "
 
 	SECTION("local files keep the buffer size of the compression") {
 		auto local = open_compressed(test_file.GetPath());
-		REQUIRE(local->Cast<CompressedFile>().stream_data.in_buf_size == gzip_fs.InBufferSize());
+		REQUIRE(input_size(*local) == CompressedStreamFileHandle::INPUT_BUFFER_SIZE);
 	}
 	SECTION("remote files smaller than a chunk are read whole") {
 		auto local = open_compressed(test_file.GetPath());
 		auto remote = open_compressed(CACHING_TEST_REMOTE_PREFIX + test_file.GetPath());
-		REQUIRE(remote->GetFileSize() > gzip_fs.InBufferSize());
-		REQUIRE(remote->Cast<CompressedFile>().stream_data.in_buf_size == remote->GetFileSize());
+		REQUIRE(remote->GetFileSize() > CompressedStreamFileHandle::INPUT_BUFFER_SIZE);
+		REQUIRE(input_size(*remote) == remote->GetFileSize());
 		REQUIRE(read_all(*remote) == read_all(*local));
 	}
 	SECTION("the buffers count toward the memory limit") {
 		auto &buffer_manager = BufferManager::GetBufferManager(*db.instance);
 		const auto used_before = buffer_manager.GetUsedMemory();
 		auto remote = open_compressed(CACHING_TEST_REMOTE_PREFIX + test_file.GetPath());
-		auto &stream_data = remote->Cast<CompressedFile>().stream_data;
-		REQUIRE(buffer_manager.GetUsedMemory() >= used_before + stream_data.in_buf_size + stream_data.out_buf_size);
+		REQUIRE(buffer_manager.GetUsedMemory() >= used_before + input_size(*remote));
 		remote.reset();
 		REQUIRE(buffer_manager.GetUsedMemory() == used_before);
 	}
