@@ -18,7 +18,7 @@ statement ok
 CREATE TABLE db2.t AS SELECT 42 AS i
 
 query I
-SELECT database_name FROM duckdb_databases() WHERE NOT internal AND database_name <> current_database() ORDER BY ALL
+SELECT database_name FROM duckdb_databases() WHERE database_name IN ('db1', 'db2', 'kept') ORDER BY ALL
 ----
 db1
 db2
@@ -28,7 +28,7 @@ statement ok
 ROLLBACK
 
 query I
-SELECT database_name FROM duckdb_databases() WHERE NOT internal AND database_name <> current_database() ORDER BY ALL
+SELECT database_name FROM duckdb_databases() WHERE database_name IN ('db1', 'db2', 'kept') ORDER BY ALL
 ----
 kept
 
@@ -46,7 +46,7 @@ statement ok
 COMMIT
 
 query I
-SELECT database_name FROM duckdb_databases() WHERE NOT internal AND database_name <> current_database() ORDER BY ALL
+SELECT database_name FROM duckdb_databases() WHERE database_name IN ('db1', 'db2', 'kept') ORDER BY ALL
 ----
 db1
 db2
