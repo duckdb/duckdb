@@ -68,7 +68,7 @@ struct TestVectorFlat {
 		vector<Value> result;
 		switch (type.InternalType()) {
 		case PhysicalType::STRUCT: {
-			vector<child_list_t<Value>> struct_children;
+			vector<vector<Value>> struct_children;
 			auto &child_types = StructType::GetChildTypes(type);
 
 			struct_children.resize(TEST_VECTOR_CARDINALITY);
@@ -76,11 +76,11 @@ struct TestVectorFlat {
 				auto child_values = GenerateValues(info, child_type.second);
 
 				for (idx_t i = 0; i < child_values.size(); i++) {
-					struct_children[i].push_back(make_pair(child_type.first, std::move(child_values[i])));
+					struct_children[i].push_back(std::move(child_values[i]));
 				}
 			}
 			for (auto &struct_child : struct_children) {
-				result.push_back(Value::STRUCT(std::move(struct_child)));
+				result.push_back(Value::STRUCT(type, std::move(struct_child)));
 			}
 			break;
 		}
