@@ -328,7 +328,10 @@ TEST_CASE("Stable C++API: multi-file function refusals", "[cpp_api][multi_file]"
 		sig.AddParameter("file", conn.GetFactory().CreateType(LogicalTypeId::ANY),
 		                 FunctionParameterKind::POSITIONAL_ONLY);
 	});
-	single.SetBindCallback(KvBindCallback).SetInitGlobalCallback(KvInitGlobal).SetExecCallback(KvExec);
+	single.SetBindCallback(KvBindCallback)
+	    .SetInitGlobalCallback(KvInitGlobal)
+	    .SetExecCallback(KvExec)
+	    .SetProjectionPushdown(true);
 	conn.Register(single);
 	ResetObserved();
 	REQUIRE(CollectKvRow(conn.Execute("SELECT * FROM cpp_kv_direct('x_y.kv')"), 2) == std::vector<int64_t> {1, 1});
