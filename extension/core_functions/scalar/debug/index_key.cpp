@@ -169,21 +169,21 @@ idx_t FindConstraintIndexOid(TableCatalogEntry &table_entry, const IndexKeyPath 
 }
 
 struct IndexKeyBindData : public FunctionData {
-	IndexKeyBindData(shared_ptr<IndexEntry> index_entry, vector<LogicalType> key_types)
-	    : index_entry(std::move(index_entry)), key_types(std::move(key_types)) {
+	IndexKeyBindData(vector<LogicalType> key_types, StorageVersion storage_version)
+	    : key_types(std::move(key_types)), storage_version(storage_version) {
 	}
 
 	unique_ptr<FunctionData> Copy() const override {
-		return make_uniq<IndexKeyBindData>(index_entry, key_types);
+		return make_uniq<IndexKeyBindData>(key_types, storage_version);
 	}
 
 	bool Equals(const FunctionData &other_p) const override {
 		auto &other = other_p.Cast<IndexKeyBindData>();
-		return index_entry.get() == other.index_entry.get() && key_types == other.key_types;
+		return key_types == other.key_types && storage_version == other.storage_version;
 	}
 
-	shared_ptr<IndexEntry> index_entry;
 	vector<LogicalType> key_types;
+	StorageVersion storage_version;
 };
 
 // index_key resolves index metadata during binding.
@@ -231,11 +231,12 @@ unique_ptr<FunctionData> IndexKeyBind(INPUT &input) {
 	                     ? FindUserIndexOid(context, table_entry, path.index_name, qualified_table)
 	                     : FindConstraintIndexOid(table_entry, path, qualified_table);
 	const auto index_entry = data_table_info.GetIndexes().FindEntry(index_oid);
-	if (!index_entry) {
+	const auto handle = index_entry ? index_entry->TryGetReadHandle<BoundIndex>() : nullopt;
+	if (!handle) {
 		throw CatalogException("index_key: no index found in storage for index oid %llu on table %s", index_oid,
 		                       qualified_table);
 	}
-	const auto index = index_entry->GetReadHandle<BoundIndex>();
+	const auto &index = *handle;
 
 	const auto &index_type = index->GetIndexType();
 	if (index_type != ART::TYPE_NAME) {
@@ -266,7 +267,7 @@ unique_ptr<FunctionData> IndexKeyBind(INPUT &input) {
 		bound_function.GetArguments().push_back(key_type);
 	}
 
-	return make_uniq<IndexKeyBindData>(index_entry, std::move(key_types));
+	return make_uniq<IndexKeyBindData>(std::move(key_types), index->Cast<ART>().storage_version);
 }
 
 void IndexKeyResolveTypes(ResolveScalarFunctionTypesInput &input) {
@@ -286,10 +287,9 @@ void IndexKeyFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 		key_chunk.data[i].Reference(args.data[INDEX_KEY_FIXED_ARGS + i]);
 	}
 
-	const auto art = bind_data.index_entry->GetReadHandle<ART>();
 	unsafe_vector<ARTKey> keys(count);
 	ArenaAllocator allocator(Allocator::DefaultAllocator());
-	art->GenerateKeys(allocator, key_chunk, keys);
+	ART::GenerateKeysForVersion(bind_data.storage_version, allocator, key_chunk, keys);
 
 	auto result_data = FlatVector::Writer<string_t>(result, count);
 	for (idx_t i = 0; i < count; i++) {

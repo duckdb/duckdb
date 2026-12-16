@@ -1002,8 +1002,8 @@ unique_ptr<GlobalTableFunctionState> TableScanInitGlobal(ClientContext &context,
 	auto &transaction = DuckTransaction::Get(context, storage.GetAttached());
 	const IndexScanTableInput scan_input {context,    duck_table.GetColumns(), input.column_indexes,
 	                                      filter_set, storage.GetTotalRows(),  transaction.view.visibility_bound};
-	bool index_scan = false;
-	unsafe_vector<row_t> row_ids;
+	// Release the index list lock before probing any index.
+	vector<shared_ptr<IndexEntry>> candidates;
 	for (auto entry : indexes.BuiltIndexEntries()) {
 		if (entry->GetBindState() != IndexBindState::BOUND) {
 			continue;
@@ -1011,21 +1011,16 @@ unique_ptr<GlobalTableFunctionState> TableScanInitGlobal(ClientContext &context,
 		if (!entry->AddedBefore(transaction.view.visibility_bound)) {
 			continue;
 		}
-		auto index_type = index_types.FindByName(entry->GetIndexType());
-		if (!index_type || !IndexScan::HasScanCallbacks(*index_type)) {
-			continue;
-		}
-		index_scan = IndexScan::TryScan(scan_input, *index_type, *entry, row_ids);
-		if (index_scan) {
-			// found an index - break
-			break;
-		}
+		candidates.push_back(std::move(entry));
 	}
 
-	if (!index_scan) {
-		return DuckTableScanInitGlobal(context, input, storage, bind_data);
+	unsafe_vector<row_t> row_ids;
+	for (const auto &entry : candidates) {
+		if (IndexScan::TryScan(scan_input, index_types, *entry, row_ids)) {
+			return DuckIndexScanInitGlobal(context, input, bind_data, std::move(row_ids), std::move(vacuum_lock));
+		}
 	}
-	return DuckIndexScanInitGlobal(context, input, bind_data, std::move(row_ids), std::move(vacuum_lock));
+	return DuckTableScanInitGlobal(context, input, storage, bind_data);
 }
 
 static unique_ptr<BaseStatistics> TableScanStatistics(ClientContext &context, TableFunctionGetStatisticsInput &input) {

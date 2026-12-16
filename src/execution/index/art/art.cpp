@@ -660,6 +660,11 @@ static void GenerateConvertedKeys(ArenaAllocator &allocator, DataChunk &input, u
 
 template <>
 void ART::GenerateKeys<>(ArenaAllocator &allocator, DataChunk &input, unsafe_vector<ARTKey> &keys) const {
+	GenerateKeysForVersion(storage_version, allocator, input, keys);
+}
+
+void ART::GenerateKeysForVersion(StorageVersion storage_version, ArenaAllocator &allocator, DataChunk &input,
+                                 unsafe_vector<ARTKey> &keys) {
 	GenerateConvertedKeys<false>(allocator, input, keys, storage_version);
 }
 
