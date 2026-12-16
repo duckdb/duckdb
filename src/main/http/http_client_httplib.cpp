@@ -25,11 +25,15 @@ DUCKDB_ALLOW_STATIC_LIFETIME_END
 namespace duckdb {
 
 class HTTPLibClient : public HTTPClient {
+private:
+	enum class ProcessingState : uint8_t { AWAITING_HEADERS, BODY, STOPPED };
+
 public:
 	HTTPLibClient(HTTPParams &http_params, const string &proto_host_port) : HTTPClient(proto_host_port) {
 		client = make_uniq<duckdb_httplib::Client>(proto_host_port);
 		Initialize(http_params);
 	}
+
 	void Initialize(HTTPParams &http_params) override {
 		auto sec = static_cast<time_t>(http_params.timeout);
 		auto usec = static_cast<time_t>(http_params.timeout_usec);
@@ -49,27 +53,29 @@ public:
 			}
 		}
 	}
+
 	unique_ptr<HTTPResponse> Get(GetRequestInfo &info) override {
 		duckdb_httplib::Headers headers(info.headers.begin(), info.headers.end());
-		bool headers_delivered = false;
-		bool delivery_aborted = false;
+		auto state = ProcessingState::AWAITING_HEADERS;
 		auto result = client->Get(
 		    info.path, headers,
 		    [&](const duckdb_httplib::Response &response) {
-			    headers_delivered = true;
-			    delivery_aborted = !info.OnResponseHeaders(TransformResponse(response));
-			    return !delivery_aborted;
+			    state = info.OnResponseHeaders(TransformResponse(response)) ? ProcessingState::BODY
+			                                                                : ProcessingState::STOPPED;
+			    return state != ProcessingState::STOPPED;
 		    },
 		    [&](const char *data, size_t data_length) {
-			    delivery_aborted = !info.OnResponseContent(const_data_ptr_cast(data), data_length);
-			    return !delivery_aborted;
+			    state = info.OnResponseContent(const_data_ptr_cast(data), data_length) ? ProcessingState::BODY
+			                                                                           : ProcessingState::STOPPED;
+			    return state != ProcessingState::STOPPED;
 		    });
-		if (result && !headers_delivered) {
+		if (result && state == ProcessingState::AWAITING_HEADERS) {
 			// httplib skips the response handler for 204, which has no body to deliver.
-			info.OnResponseHeaders(TransformResponse(result.value()));
+			state = info.OnResponseHeaders(TransformResponse(result.value())) ? ProcessingState::BODY
+			                                                                  : ProcessingState::STOPPED;
 		}
 		auto error = result.error();
-		if (delivery_aborted && error == duckdb_httplib::Error::Canceled) {
+		if (state == ProcessingState::STOPPED && error == duckdb_httplib::Error::Canceled) {
 			// Only cancellation caused by our delivery stop is not a transport failure.
 			error = duckdb_httplib::Error::Success;
 		}
@@ -78,6 +84,7 @@ public:
 		}
 		return info.FinalizeResponse({ClassifyRequestError(error), to_string(error)});
 	}
+
 	unique_ptr<HTTPResponse> Put(PutRequestInfo &info) override {
 		throw NotImplementedException("PUT request not implemented");
 	}
