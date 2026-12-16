@@ -39,8 +39,9 @@ FROM read_parquet('{TEST_DIR}/parquet_ndv_single.parquet', utf8_validation='repl
 NULL
 
 # DuckDB v1.5.0 stored the eight ENUM labels even though only two occur in the file.
-# The second fixture replaces the writer tag and sets the count to 33 for 32 rows.
-foreach file,ndv legacy_enum_stats,8 invalid_distinct_count,33
+# The unversioned fixture changes only created_by to DuckDB, as written through v1.1.0.
+# The invalid fixture replaces the writer tag and sets the count to 33 for 32 rows.
+foreach file,ndv legacy_enum_stats,8 legacy_enum_unversioned,8 invalid_distinct_count,33
 
 query I
 SELECT stats_distinct_count = {ndv} FROM parquet_metadata('{DATA_DIR}/parquet-testing/{file}.parquet');

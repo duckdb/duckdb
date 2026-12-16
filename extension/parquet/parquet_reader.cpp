@@ -695,6 +695,9 @@ ParquetColumnSchema ParquetReader::ParseColumnSchema(const SchemaElement &s_ele,
 static bool HasLegacyEnumCounts(const FileMetaData &metadata) {
 	// Before v2.0.1 DuckDB counted all ENUM labels. The physical schema cannot distinguish ENUM from VARCHAR.
 	std::string_view writer = metadata.created_by;
+	if (writer == "DuckDB") {
+		return true;
+	}
 	constexpr std::string_view prefix = "DuckDB version v";
 	if (!StringUtil::StartsWith(writer, prefix)) {
 		return false;
