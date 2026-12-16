@@ -152,6 +152,9 @@ void BoundAggregateExpression::Serialize(Serializer &serializer) const {
 	serializer.WritePropertyWithDefault(204, "filter", filter, unique_ptr<Expression>());
 	serializer.WritePropertyWithDefault(205, "order_bys", order_bys, unique_ptr<BoundOrderModifier>());
 	serializer.WritePropertyWithDefault(206, "state_export", state_export_mode, AggregateStateExportMode::NONE);
+	if (serializer.ShouldSerialize(StorageVersion::V2_1_0)) {
+		serializer.WritePropertyWithDefault(208, "key_collations", function.GetKeyCollations(), vector<LogicalType>());
+	}
 }
 
 unique_ptr<Expression> BoundAggregateExpression::Deserialize(Deserializer &deserializer) {
@@ -168,6 +171,13 @@ unique_ptr<Expression> BoundAggregateExpression::Deserialize(Deserializer &deser
 	deserializer.ReadPropertyWithExplicitDefault(206, "state_export", result->state_export_mode,
 	                                             AggregateStateExportMode::NONE);
 	deserializer.ReadDeletedProperty<bool>(207, "single_value_identity");
+	auto key_collations =
+	    deserializer.ReadPropertyWithExplicitDefault<vector<LogicalType>>(208, "key_collations", vector<LogicalType>());
+	for (idx_t input_idx = 0; input_idx < key_collations.size(); input_idx++) {
+		if (key_collations[input_idx].id() != LogicalTypeId::INVALID) {
+			result->FunctionMutable().SetKeyCollation(input_idx, std::move(key_collations[input_idx]));
+		}
+	}
 	if (result->state_export_mode == AggregateStateExportMode::STATE_EXPORT) {
 		if (!return_type.IsAggregateState()) {
 			throw SerializationException("Aggregate State export should return an aggregate state type");
