@@ -3020,6 +3020,9 @@ struct VariantWriter::State {
 		while (!stack.empty()) {
 			auto &frame = stack.back();
 			if (frame.is_object) {
+				if (!frame.key) {
+					throw InvalidInputException("every child of a VARIANT OBJECT needs a key: call AppendKey first");
+				}
 				frame.fields.emplace_back(std::move(*frame.key), std::move(value));
 				frame.key.reset();
 			} else {
