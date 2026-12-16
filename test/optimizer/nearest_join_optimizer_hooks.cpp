@@ -97,6 +97,7 @@ TEST_CASE("Optimizer extensions see a normalized LogicalNearestJoin", "[optimize
 	REQUIRE(info->function_name.empty());
 
 	// rankings referencing only one side cannot be split
-	REQUIRE_NO_FAIL(con.Query("SELECT * FROM q JOIN p NEAREST 1 BY DISTANCE array_distance(p.e, p.e)"));
+	REQUIRE_NO_FAIL(con.Query("SELECT * FROM q JOIN p NEAREST 1 BY DISTANCE array_distance(q.e, q.e)"));
+	REQUIRE(info->nearest_joins == 1);
 	REQUIRE(info->function_name.empty());
 }
