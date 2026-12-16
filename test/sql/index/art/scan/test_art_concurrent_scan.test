@@ -10,6 +10,15 @@ CREATE TABLE tbl (k INTEGER PRIMARY KEY, v BIGINT);
 statement ok
 INSERT INTO tbl SELECT i, i * 2 FROM range(20000) t(i);
 
+statement ok
+CREATE TABLE grp (id INTEGER PRIMARY KEY, g INTEGER);
+
+statement ok
+INSERT INTO grp SELECT i, i % 32 FROM range(20000) t(i);
+
+statement ok
+CREATE INDEX grp_g ON grp (g);
+
 query II
 EXPLAIN ANALYZE SELECT v FROM tbl WHERE k = 42;
 ----
@@ -55,6 +64,16 @@ SELECT count(*) FROM tbl WHERE k IN ({threadid} * 2000 + {i} * 7, {threadid} * 2
 ----
 3
 
+query I
+SELECT count(*) FROM grp WHERE g = {threadid} + {i} % 4;
+----
+625
+
+query I
+SELECT count(*) = {threadid} * 200 + {i} + 1 FROM grp WHERE id < {threadid} * 200 + {i} + 1;
+----
+true
+
 statement ok
 INSERT INTO tbl VALUES (-100000 - {threadid} * 1000 - {i}, -1);
 
@@ -84,6 +103,16 @@ query I
 SELECT count(*) FROM tbl WHERE k = {threadid} * 2400 + {i} * 40 AND v = 2 * k;
 ----
 1
+
+query I
+SELECT count(*) FROM grp WHERE g = {threadid} + {i} % 4;
+----
+625
+
+query I
+SELECT count(*) = {threadid} * 200 + {i} + 1 FROM grp WHERE id < {threadid} * 200 + {i} + 1;
+----
+true
 
 endloop
 
