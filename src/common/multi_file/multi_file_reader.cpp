@@ -1724,19 +1724,6 @@ static optional_ptr<BaseStatistics> DescendColumnStatistics(ColumnStatisticsPart
 	}
 }
 
-void MultiFileOptions::VerifyColumnStatisticsKeys() const {
-	if (column_statistics.IsNull()) {
-		return;
-	}
-	for (auto &entry : MapValue::GetChildren(column_statistics)) {
-		auto &key_value = StructValue::GetChildren(entry);
-		if (key_value[0].IsNull() || key_value[1].IsNull()) {
-			continue;
-		}
-		ParseColumnStatisticsKey(StringValue::Get(key_value[0]));
-	}
-}
-
 vector<unique_ptr<BaseStatistics>> MultiFileOptions::BindColumnStatistics(Context &context,
                                                                           const vector<Identifier> &names,
                                                                           const vector<LogicalType> &types) const {
