@@ -244,6 +244,45 @@ TEST_CASE("A persistent secret whose file cannot be removed is not dropped", "[a
 	REQUIRE_FAIL(con.Query("DROP PERSISTENT SECRET s2"));
 }
 
+TEST_CASE("A secret not loaded yet is gone once another instance removed its file", "[api][secrets]") {
+	auto secret_dir = TestCreatePath("persistent_secret_removed_unloaded");
+	{
+		auto config = GetTestConfig();
+		DuckDB db(nullptr, config.get());
+		Connection con(db);
+		REQUIRE_NO_FAIL(con.Query("SET secret_directory = '" + secret_dir + "'"));
+		REQUIRE_NO_FAIL(con.Query("CREATE PERSISTENT SECRET s (TYPE HTTP, BEARER_TOKEN 'abc')"));
+	}
+	auto config = GetTestConfig();
+	DuckDB db(nullptr, config.get());
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET secret_directory = '" + secret_dir + "'"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TEMPORARY SECRET t (TYPE HTTP)"));
+	LocalFileSystem local;
+	local.RemoveFile(TestServicesContext(), local.JoinPath(secret_dir, "s.duckdb_secret"));
+
+	// the secret is forgotten rather than failing every later access, so dropping it finds no secret
+	auto result = con.Query("DROP PERSISTENT SECRET s");
+	REQUIRE(result->HasError());
+	REQUIRE(StringUtil::Contains(result->GetError(), "non-existent"));
+	REQUIRE_NO_FAIL(con.Query("DROP PERSISTENT SECRET IF EXISTS s"));
+	result = con.Query("SELECT name FROM duckdb_secrets()");
+	REQUIRE(CHECK_COLUMN(result, 0, {"t"}));
+	REQUIRE_NO_FAIL(con.Query("CREATE PERSISTENT SECRET s (TYPE HTTP, BEARER_TOKEN 'def')"));
+	REQUIRE(SecretFiles(secret_dir) == vector<string> {"s.duckdb_secret"});
+	REQUIRE_NO_FAIL(con.Query("DROP PERSISTENT SECRET s"));
+
+	// a secret whose file goes before it is loaded is gone from the listing as well
+	REQUIRE_NO_FAIL(con.Query("CREATE PERSISTENT SECRET s2 (TYPE HTTP, BEARER_TOKEN 'abc')"));
+	DuckDB db2(nullptr, config.get());
+	Connection con2(db2);
+	REQUIRE_NO_FAIL(con2.Query("SET secret_directory = '" + secret_dir + "'"));
+	REQUIRE_NO_FAIL(con2.Query("CREATE TEMPORARY SECRET t2 (TYPE HTTP)"));
+	REQUIRE_NO_FAIL(con.Query("DROP PERSISTENT SECRET s2"));
+	result = con2.Query("SELECT name FROM duckdb_secrets()");
+	REQUIRE(CHECK_COLUMN(result, 0, {"t2"}));
+}
+
 #ifndef _WIN32
 namespace {
 

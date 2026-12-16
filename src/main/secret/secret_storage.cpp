@@ -355,8 +355,10 @@ void LocalFileSecretStorage::LoadSecret(const Identifier &entry_name) {
 	}
 
 	// Note each file should contain 1 secret
+	bool opened = false;
 	try {
 		auto file_reader = BufferedFileReader(fs, secret_path.c_str());
+		opened = true;
 
 		if (!LocalFileSystem::IsPrivateFile(secret_path)) {
 			throw IOException(
@@ -382,6 +384,12 @@ void LocalFileSecretStorage::LoadSecret(const Identifier &entry_name) {
 		}
 	} catch (std::exception &ex) {
 		ErrorData error(ex);
+		// a file that another duckdb instance removed leaves no secret
+		if (!opened && IsFileNotFoundError(error)) {
+			persistent_secrets.erase(entry_name);
+			files.Remove(entry_name);
+			return;
+		}
 		switch (error.Type()) {
 		case ExceptionType::SERIALIZATION:
 			throw SerializationException(
@@ -390,10 +398,8 @@ void LocalFileSecretStorage::LoadSecret(const Identifier &entry_name) {
 			    secret_path, error.RawMessage());
 		case ExceptionType::IO:
 		case ExceptionType::FILE_NOT_FOUND:
-			throw IOException(
-			    "Failed to open the persistent secret file: '%s'. Some other process may have removed it, "
-			    "please restart and try again. (error message: '%s')",
-			    secret_path, error.RawMessage());
+			throw IOException("Failed to open the persistent secret file: '%s'. (error message: '%s')", secret_path,
+			                  error.RawMessage());
 		default:
 			throw;
 		}
