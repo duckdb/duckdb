@@ -342,7 +342,8 @@ shared_ptr<const AggregateFunction> GetCollatedMinMaxFunction(ClientContext &con
 }
 
 //! Whether min/max over the type are computed through arg_min/arg_max over the collated value
-static bool MinMaxUsesCollation(ClientContext &context, const LogicalType &input_type, CollationType collation_type) {
+static bool MinMaxUsesCollation(ClientContext &context, const LogicalType &input_type, CollationType collation_type,
+                                bool nested = false) {
 	// The generic non-VARCHAR collation path is not ready yet (see internal #8704). BIT, TIMETZ and VARIANT use
 	// explicit binary-comparable keys so min/max follows the same logical order as comparisons and ORDER BY.
 	if (input_type.HasAlias()) {
@@ -353,6 +354,9 @@ static bool MinMaxUsesCollation(ClientContext &context, const LogicalType &input
 	case LogicalTypeId::TIME_TZ:
 	case LogicalTypeId::VARIANT:
 		return true;
+	case LogicalTypeId::INTERVAL:
+		// nested values are compared by their sort keys, which order an INTERVAL by its stored fields
+		return nested;
 	case LogicalTypeId::VARCHAR:
 		return !StringType::GetCollation(input_type).empty() ||
 		       (collation_type != CollationType::EXPLICIT_COLLATIONS &&
@@ -360,16 +364,16 @@ static bool MinMaxUsesCollation(ClientContext &context, const LogicalType &input
 	case LogicalTypeId::TUPLE:
 	case LogicalTypeId::STRUCT: {
 		for (auto &child_type : StructType::GetChildTypes(input_type)) {
-			if (MinMaxUsesCollation(context, child_type.second, collation_type)) {
+			if (MinMaxUsesCollation(context, child_type.second, collation_type, true)) {
 				return true;
 			}
 		}
 		return false;
 	}
 	case LogicalTypeId::LIST:
-		return MinMaxUsesCollation(context, ListType::GetChildType(input_type), collation_type);
+		return MinMaxUsesCollation(context, ListType::GetChildType(input_type), collation_type, true);
 	case LogicalTypeId::ARRAY:
-		return MinMaxUsesCollation(context, ArrayType::GetChildType(input_type), collation_type);
+		return MinMaxUsesCollation(context, ArrayType::GetChildType(input_type), collation_type, true);
 	default:
 		return false;
 	}
