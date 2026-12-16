@@ -1,4 +1,3 @@
-#include "duckdb/common/types/decimal.hpp"
 #include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/function/scalar_function_input.hpp"
 #include "duckdb/function/aggregate_function_input.hpp"

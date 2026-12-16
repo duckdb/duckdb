@@ -1,4 +1,3 @@
-#include <queue>
 #include "duckdb/main/context.hpp"
 #include "duckdb/common/local_file_system.hpp"
 

@@ -8,7 +8,6 @@
 
 #pragma once
 
-#include "duckdb/function/scalar_function_input.hpp"
 #include "duckdb/common/common.hpp"
 #include "duckdb/common/column_index.hpp"
 #include "duckdb/common/enums/filter_propagate_result.hpp"

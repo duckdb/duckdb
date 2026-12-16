@@ -1,6 +1,6 @@
+#include "shell_renderer.hpp"
 #include "duckdb/common/vector/string_vector.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
-#include "shell_renderer.hpp"
 
 #include "shell_state.hpp"
 #include "duckdb/common/box_renderer.hpp"

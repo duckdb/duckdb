@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/parser/parsed_data/alter_table_info.hpp"
 #include "duckdb/parser/parsed_data/create_index_info.hpp"
 #include "duckdb/planner/logical_operator.hpp"
 #include "duckdb/function/table_function_decl.hpp"
@@ -15,7 +16,6 @@
 namespace duckdb {
 class TableCatalogEntry;
 struct CreateInfo;
-struct AlterTableInfo;
 
 class LogicalCreateIndex : public LogicalOperator {
 public:

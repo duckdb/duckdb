@@ -1,5 +1,5 @@
-#include "duckdb/planner/expression.hpp"
 #include "duckdb/function/type_constructor.hpp"
+#include "duckdb/planner/expression.hpp"
 
 #include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/function/function_binder.hpp"

@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/common/common.hpp"
+#include "duckdb/function/aggregate_state.hpp"
 #include "duckdb/function/create_sort_key.hpp"
 
 namespace duckdb {

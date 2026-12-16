@@ -1,5 +1,5 @@
-#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/optimizer/row_group_pruner.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/execution/operator/join/join_filter_pushdown.hpp"

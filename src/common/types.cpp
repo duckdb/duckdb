@@ -1,4 +1,3 @@
-#include "duckdb/common/no_destructor.hpp"
 #include "duckdb/common/types.hpp"
 
 #include "duckdb/catalog/catalog.hpp"

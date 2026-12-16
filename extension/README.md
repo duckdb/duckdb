@@ -30,6 +30,38 @@ runs in their own repository. The maintainer of the external OOTE repo is respon
 sure that an up-to-date version of the extension is available. Depending on who maintains the extension, these extensions
 may or may not be signed.
 
+# C++ extension header dependencies
+
+`duckdb.hpp` and `duckdb/main/extension/extension_loader.hpp` expose function declarations and
+registration sets. Include the defining headers for callback inputs, execution helpers, numeric
+utilities, and exceptions directly in each file that uses them. These definitions are no longer
+included transitively through the extension loader.
+
+| Used types or operations | Header |
+| --- | --- |
+| `ScalarFunctionSet`, `TableFunctionSet`, other function overload sets | `duckdb/function/<kind>_function_set.hpp` |
+| `BindScalarFunctionInput`, `FunctionStatisticsInput` | `duckdb/function/scalar_function_input.hpp` |
+| `TableFunctionBindInput`, `TableFunctionInput`, `GlobalTableFunctionState` | `duckdb/function/table_function_input.hpp` |
+| `AggregateInputData` | `duckdb/function/aggregate_state.hpp` |
+| Aggregate callback inputs | `duckdb/function/aggregate_function_input.hpp` |
+| `ExpressionState` | `duckdb/execution/expression_executor_state.hpp` |
+| `UnaryExecutor`, `BinaryExecutor` | `duckdb/common/vector_operations/unary_executor.hpp`, `binary_executor.hpp` |
+| `Hugeint` | `duckdb/common/types/hugeint.hpp` |
+| `BinderException` | `duckdb/common/exception/binder_exception.hpp` |
+
+For example, a table-function bind callback that reads `input.inputs` needs:
+
+```cpp
+#include "duckdb.hpp"
+#include "duckdb/function/table_function_input.hpp"
+```
+
+Function templates such as `ScalarFunction::UnaryFunction` and `AggregateFunction::UnaryAggregate`
+need `scalar_function_helpers.hpp` and `aggregate_function_helpers.hpp`, respectively, in
+`duckdb/function/`. The compatibility umbrella headers `scalar_function.hpp`,
+`aggregate_function.hpp`, `table_function.hpp`, and `window_function.hpp` still provide their
+complete function families. Prefer the smaller defining headers to keep extension build costs down.
+
 # Building extensions
 Under the hood, all types of extensions are built the same way, which is using the DuckDB's root `CMakeLists.txt` file as root CMake file
 and passing the extensions that should be build to it. DuckDB has various methods to configure which extensions to build. 
