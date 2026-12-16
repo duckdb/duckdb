@@ -2,6 +2,7 @@
 #include "duckdb_cpp.hpp"
 #include "duckdb_v2.h"
 #include "test_cpp_api.hpp"
+#include "test_helpers.hpp"
 
 #include <algorithm>
 #include <filesystem>
@@ -169,7 +170,7 @@ TEST_CASE("Stable C++API: decompress a file in pieces", "[cpp_api]") {
 	function.SetBindCallback(ProbeBind).SetExecCallback(ProbeExec);
 	conn.Register(function);
 
-	const auto dir = std::filesystem::temp_directory_path() / "duckdb_cpp_api_compression";
+	const auto dir = std::filesystem::path(duckdb::TestCreatePath("cpp_api_compression"));
 	std::filesystem::create_directories(dir);
 	const auto gz = (dir / "data.csv.gz").string();
 	const auto plain = (dir / "data.csv").string();
@@ -196,6 +197,4 @@ TEST_CASE("Stable C++API: decompress a file in pieces", "[cpp_api]") {
 	observed = Observed {};
 	conn.Execute("SELECT * FROM cpp_decompress_probe('" + plain + "')").Drain();
 	REQUIRE_FALSE(observed.decompressor_created);
-
-	std::filesystem::remove_all(dir);
 }
