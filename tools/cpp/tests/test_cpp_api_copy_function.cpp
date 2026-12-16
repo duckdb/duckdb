@@ -485,6 +485,35 @@ TEST_CASE("Stable C++API: copy function reads through the overload that takes a 
 	                    Catch::Contains("cpp_probe_bigint_only") && Catch::Contains("takes just a path"));
 }
 
+TEST_CASE("Stable C++API: copy function reading COPY FROM registers again", "[cpp_api]") {
+	auto db = Instance(":memory:");
+	auto conn = db.Connect();
+	auto &factory = conn.GetFactory();
+	conn.Execute("CREATE TABLE target(i BIGINT)").Drain();
+	const auto path = duckdb::TestCreatePath("cpp_copy_from_reregister.txt");
+	auto reader = MakeProbeReader(factory, "cpp_probe_reregister", LogicalTypeId::VARCHAR);
+	conn.Register(reader);
+
+	auto both = CopyFunction::Create(factory);
+	both.SetName("cpp_rereg_both_a")
+	    .SetCopyToBatchCallback(NoopBatch)
+	    .SetCopyToFlushCallback(NoopFlush)
+	    .SetCopyFromTableFunction("cpp_probe_reregister");
+	conn.Register(both);
+	both.SetName("cpp_rereg_both_b");
+	conn.Register(both);
+
+	auto from_only = CopyFunction::Create(factory);
+	from_only.SetName("cpp_rereg_from_a").SetCopyFromTableFunction("cpp_probe_reregister");
+	conn.Register(from_only);
+	from_only.SetName("cpp_rereg_from_b");
+	conn.Register(from_only);
+
+	for (auto format : {"cpp_rereg_both_a", "cpp_rereg_both_b", "cpp_rereg_from_a", "cpp_rereg_from_b"}) {
+		REQUIRE(conn.Execute(CopyFromStatement("target", path, format)).Drain() == 3);
+	}
+}
+
 // ---------------------------------------------------------------------------
 // Data flow: user data reaches every phase; a slot that was never set is refused.
 // ---------------------------------------------------------------------------

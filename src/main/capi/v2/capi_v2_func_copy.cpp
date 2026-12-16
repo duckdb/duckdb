@@ -554,7 +554,9 @@ public:
 			throw InvalidInputException("The table function %s to read with does not exist.", info.from_table_function);
 		}
 
-		auto function_info = make_shared_ptr<CV2CopyFunctionInfo>(std::move(info));
+		// the registration consumes the user data, the rest of the configuration stays on the handle for reuse
+		auto function_info = make_shared_ptr<CV2CopyFunctionInfo>(info);
+		info.user_data = nullptr;
 
 		CopyFunction function(name);
 		if (has_copy_to) {
