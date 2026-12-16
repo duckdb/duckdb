@@ -32,7 +32,8 @@ unique_ptr<FunctionData> SQLInBindBind(ClientContext &context, TableFunctionBind
 	}
 	auto data = make_uniq<SQLInBindData>();
 	auto &collection = result->Collection();
-	data->value = collection.Count() == 0 ? Value(LogicalType::VARCHAR) : collection.GetRows().GetValue(0, 0).ToString();
+	data->value =
+	    collection.Count() == 0 ? Value(LogicalType::VARCHAR) : collection.GetRows().GetValue(0, 0).ToString();
 	return_types.push_back(LogicalType::VARCHAR);
 	names.emplace_back("value");
 	return std::move(data);

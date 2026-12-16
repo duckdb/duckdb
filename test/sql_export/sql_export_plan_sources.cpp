@@ -1160,7 +1160,8 @@ TEST_CASE("Window ordinality fusion respects replacement boundaries",
 	REQUIRE(result->RowCount() == 2);
 	REQUIRE(result->Collection().GetRows().GetValue(0, 0) == Value::BIGINT(10));
 	REQUIRE(result->Collection().GetRows().GetValue(0, 1) == Value::BIGINT(20));
-	vector<Value> ordinals = {result->Collection().GetRows().GetValue(1, 0), result->Collection().GetRows().GetValue(1, 1)};
+	vector<Value> ordinals = {result->Collection().GetRows().GetValue(1, 0),
+	                          result->Collection().GetRows().GetValue(1, 1)};
 	std::sort(ordinals.begin(), ordinals.end(), [](const Value &a, const Value &b) { return a < b; });
 	REQUIRE(ordinals[0] == Value::BIGINT(1));
 	REQUIRE(ordinals[1] == Value::BIGINT(2));

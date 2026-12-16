@@ -2686,10 +2686,12 @@ TEST_CASE("Test AdbcConnectionGetObjects", "[adbc]") {
 		        'db_schema_tables': []
 		    }
 		])";
-		REQUIRE(res->Collection().GetRows().GetValue(1, 0).ToString() == "[{'db_schema_name': main, 'db_schema_tables': []}]");
+		REQUIRE(res->Collection().GetRows().GetValue(1, 0).ToString() ==
+		        "[{'db_schema_name': main, 'db_schema_tables': []}]");
 		REQUIRE((StringUtil::Replace(res->Collection().GetRows().GetValue(1, 1).ToString(), " ", "") ==
 		         StringUtil::Replace(StringUtil::Replace(StringUtil::Replace(expected, "\n", ""), "\t", ""), " ", "")));
-		REQUIRE(res->Collection().GetRows().GetValue(1, 2).ToString() == "[{'db_schema_name': main, 'db_schema_tables': []}]");
+		REQUIRE(res->Collection().GetRows().GetValue(1, 2).ToString() ==
+		        "[{'db_schema_name': main, 'db_schema_tables': []}]");
 		db.Query("Drop table result;");
 
 		// Test Filters
@@ -2779,12 +2781,12 @@ TEST_CASE("Test AdbcConnectionGetObjects", "[adbc]") {
 		    StringUtil::Replace(StringUtil::Replace(expected_result_2, "\n", ""), "\t", ""), " ", "");
 		string expected_3_clean = StringUtil::Replace(
 		    StringUtil::Replace(StringUtil::Replace(expected_result_3, "\n", ""), "\t", ""), " ", "");
-		REQUIRE((StringUtil::Replace(res->Collection().GetRows().GetValue(1, 0).ToString(), " ", "").find(expected_1_clean) !=
-		         string::npos));
-		REQUIRE((StringUtil::Replace(res->Collection().GetRows().GetValue(1, 1).ToString(), " ", "").find(expected_2_clean) !=
-		         string::npos));
-		REQUIRE((StringUtil::Replace(res->Collection().GetRows().GetValue(1, 2).ToString(), " ", "").find(expected_3_clean) !=
-		         string::npos));
+		REQUIRE((StringUtil::Replace(res->Collection().GetRows().GetValue(1, 0).ToString(), " ", "")
+		             .find(expected_1_clean) != string::npos));
+		REQUIRE((StringUtil::Replace(res->Collection().GetRows().GetValue(1, 1).ToString(), " ", "")
+		             .find(expected_2_clean) != string::npos));
+		REQUIRE((StringUtil::Replace(res->Collection().GetRows().GetValue(1, 2).ToString(), " ", "")
+		             .find(expected_3_clean) != string::npos));
 		db.Query("Drop table result;");
 
 		// Test Filters
@@ -2844,8 +2846,8 @@ TEST_CASE("Test AdbcConnectionGetObjects", "[adbc]") {
 			res = db.Query(select_catalog_db_schemas);
 			REQUIRE((res->ColumnCount() == 1));
 			REQUIRE((res->RowCount() == 1));
-			REQUIRE((StringUtil::Replace(res->Collection().GetRows().GetValue(0, 0).ToString(), " ", "").find(expected_3_clean) !=
-			         string::npos));
+			REQUIRE((StringUtil::Replace(res->Collection().GetRows().GetValue(0, 0).ToString(), " ", "")
+			             .find(expected_3_clean) != string::npos));
 			db.Query("Drop table result;");
 		}
 
@@ -2858,8 +2860,8 @@ TEST_CASE("Test AdbcConnectionGetObjects", "[adbc]") {
 			res = db.Query(select_catalog_db_schemas);
 			REQUIRE((res->ColumnCount() == 1));
 			REQUIRE((res->RowCount() == 1));
-			REQUIRE((StringUtil::Replace(res->Collection().GetRows().GetValue(0, 0).ToString(), " ", "").find(expected_3_clean) !=
-			         string::npos));
+			REQUIRE((StringUtil::Replace(res->Collection().GetRows().GetValue(0, 0).ToString(), " ", "")
+			             .find(expected_3_clean) != string::npos));
 			db.Query("Drop table result;");
 		}
 
@@ -2885,7 +2887,8 @@ TEST_CASE("Test AdbcConnectionGetObjects", "[adbc]") {
             }])";
 			string expected_clean = StringUtil::Replace(
 			    StringUtil::Replace(StringUtil::Replace(expected_result, "\n", ""), "\t", ""), " ", "");
-			REQUIRE((StringUtil::Replace(res->Collection().GetRows().GetValue(0, 0).ToString(), " ", "") == expected_clean));
+			REQUIRE((StringUtil::Replace(res->Collection().GetRows().GetValue(0, 0).ToString(), " ", "") ==
+			         expected_clean));
 			db.Query("Drop table result;");
 		}
 
@@ -2911,7 +2914,8 @@ TEST_CASE("Test AdbcConnectionGetObjects", "[adbc]") {
             }])";
 			string expected_clean = StringUtil::Replace(
 			    StringUtil::Replace(StringUtil::Replace(expected_result, "\n", ""), "\t", ""), " ", "");
-			REQUIRE((StringUtil::Replace(res->Collection().GetRows().GetValue(0, 0).ToString(), " ", "") == expected_clean));
+			REQUIRE((StringUtil::Replace(res->Collection().GetRows().GetValue(0, 0).ToString(), " ", "") ==
+			         expected_clean));
 			db.Query("Drop table result;");
 		}
 	}
@@ -3030,12 +3034,15 @@ TEST_CASE("Test AdbcConnectionGetObjects", "[adbc]") {
 		    StringUtil::Replace(StringUtil::Replace(StringUtil::Replace(expected_2, "\n", ""), "\t", ""), " ", "");
 		expected[2] =
 		    StringUtil::Replace(StringUtil::Replace(StringUtil::Replace(expected_3, "\n", ""), "\t", ""), " ", "");
-		REQUIRE((StringUtil::Replace(res->Collection().GetRows().GetValue(1, 0).ToString(), " ", "").find(expected[0]) !=
-		         string::npos));
-		REQUIRE((StringUtil::Replace(res->Collection().GetRows().GetValue(1, 1).ToString(), " ", "").find(expected[1]) !=
-		         string::npos));
-		REQUIRE((StringUtil::Replace(res->Collection().GetRows().GetValue(1, 2).ToString(), " ", "").find(expected[2]) !=
-		         string::npos));
+		REQUIRE(
+		    (StringUtil::Replace(res->Collection().GetRows().GetValue(1, 0).ToString(), " ", "").find(expected[0]) !=
+		     string::npos));
+		REQUIRE(
+		    (StringUtil::Replace(res->Collection().GetRows().GetValue(1, 1).ToString(), " ", "").find(expected[1]) !=
+		     string::npos));
+		REQUIRE(
+		    (StringUtil::Replace(res->Collection().GetRows().GetValue(1, 2).ToString(), " ", "").find(expected[2]) !=
+		     string::npos));
 		db.Query("Drop table result;");
 
 		// Test Filters
@@ -3082,7 +3089,8 @@ TEST_CASE("Test AdbcConnectionGetObjects", "[adbc]") {
 		res = db.Query(select_catalog_db_schemas);
 		REQUIRE((res->ColumnCount() == 1));
 		REQUIRE((res->RowCount() == 1));
-		REQUIRE((res->Collection().GetRows().GetValue(0, 0).ToString() == "[{'db_schema_name': main, 'db_schema_tables': []}]"));
+		REQUIRE((res->Collection().GetRows().GetValue(0, 0).ToString() ==
+		         "[{'db_schema_name': main, 'db_schema_tables': []}]"));
 		db.Query("Drop table result;");
 
 		// column_name
@@ -3107,8 +3115,9 @@ TEST_CASE("Test AdbcConnectionGetObjects", "[adbc]") {
 			res = db.Query(select_catalog_db_schemas);
 			REQUIRE((res->ColumnCount() == 1));
 			REQUIRE((res->RowCount() == 1));
-			REQUIRE((StringUtil::Replace(res->Collection().GetRows().GetValue(0, 0).ToString(), " ", "").find(expected[2]) !=
-			         string::npos));
+			REQUIRE((
+			    StringUtil::Replace(res->Collection().GetRows().GetValue(0, 0).ToString(), " ", "").find(expected[2]) !=
+			    string::npos));
 			db.Query("Drop table result;");
 		}
 
@@ -3121,8 +3130,9 @@ TEST_CASE("Test AdbcConnectionGetObjects", "[adbc]") {
 			res = db.Query(select_catalog_db_schemas);
 			REQUIRE((res->ColumnCount() == 1));
 			REQUIRE((res->RowCount() == 1));
-			REQUIRE((StringUtil::Replace(res->Collection().GetRows().GetValue(0, 0).ToString(), " ", "").find(expected[2]) !=
-			         string::npos));
+			REQUIRE((
+			    StringUtil::Replace(res->Collection().GetRows().GetValue(0, 0).ToString(), " ", "").find(expected[2]) !=
+			    string::npos));
 			db.Query("Drop table result;");
 		}
 
@@ -3170,8 +3180,8 @@ TEST_CASE("Test AdbcConnectionGetObjects", "[adbc]") {
             })";
 			string expected_clean = StringUtil::Replace(
 			    StringUtil::Replace(StringUtil::Replace(expected_result, "\n", ""), "\t", ""), " ", "");
-			REQUIRE((StringUtil::Replace(res->Collection().GetRows().GetValue(0, 0).ToString(), " ", "").find(expected_clean) !=
-			         string::npos));
+			REQUIRE((StringUtil::Replace(res->Collection().GetRows().GetValue(0, 0).ToString(), " ", "")
+			             .find(expected_clean) != string::npos));
 			db.Query("Drop table result;");
 		}
 
@@ -3219,8 +3229,8 @@ TEST_CASE("Test AdbcConnectionGetObjects", "[adbc]") {
             })";
 			string expected_clean = StringUtil::Replace(
 			    StringUtil::Replace(StringUtil::Replace(expected_result, "\n", ""), "\t", ""), " ", "");
-			REQUIRE((StringUtil::Replace(res->Collection().GetRows().GetValue(0, 0).ToString(), " ", "").find(expected_clean) !=
-			         string::npos));
+			REQUIRE((StringUtil::Replace(res->Collection().GetRows().GetValue(0, 0).ToString(), " ", "")
+			             .find(expected_clean) != string::npos));
 			db.Query("Drop table result;");
 		}
 	}
@@ -3495,12 +3505,12 @@ TEST_CASE("Test AdbcConnectionGetObjects", "[adbc]") {
 		    StringUtil::Replace(StringUtil::Replace(StringUtil::Replace(expected_2, "\n", ""), "\t", ""), " ", "");
 		string expected_3_clean =
 		    StringUtil::Replace(StringUtil::Replace(StringUtil::Replace(expected_3, "\n", ""), "\t", ""), " ", "");
-		REQUIRE((StringUtil::Replace(res->Collection().GetRows().GetValue(1, 0).ToString(), " ", "").find(expected_1_clean) !=
-		         string::npos));
-		REQUIRE((StringUtil::Replace(res->Collection().GetRows().GetValue(1, 1).ToString(), " ", "").find(expected_2_clean) !=
-		         string::npos));
-		REQUIRE((StringUtil::Replace(res->Collection().GetRows().GetValue(1, 2).ToString(), " ", "").find(expected_3_clean) !=
-		         string::npos));
+		REQUIRE((StringUtil::Replace(res->Collection().GetRows().GetValue(1, 0).ToString(), " ", "")
+		             .find(expected_1_clean) != string::npos));
+		REQUIRE((StringUtil::Replace(res->Collection().GetRows().GetValue(1, 1).ToString(), " ", "")
+		             .find(expected_2_clean) != string::npos));
+		REQUIRE((StringUtil::Replace(res->Collection().GetRows().GetValue(1, 2).ToString(), " ", "")
+		             .find(expected_3_clean) != string::npos));
 		db.Query("Drop table result;");
 
 		// Test Filters
@@ -3589,8 +3599,9 @@ TEST_CASE("Test AdbcConnectionGetObjects", "[adbc]") {
 			res = db.Query(select_catalog_db_schemas);
 			REQUIRE((res->ColumnCount() == 1));
 			REQUIRE((res->RowCount() == 1));
-			REQUIRE((StringUtil::Replace(res->Collection().GetRows().GetValue(0, 0).ToString(), " ", "").find(expected[2]) !=
-			         string::npos));
+			REQUIRE((
+			    StringUtil::Replace(res->Collection().GetRows().GetValue(0, 0).ToString(), " ", "").find(expected[2]) !=
+			    string::npos));
 			db.Query("Drop table result;");
 		}
 
@@ -3603,8 +3614,9 @@ TEST_CASE("Test AdbcConnectionGetObjects", "[adbc]") {
 			res = db.Query(select_catalog_db_schemas);
 			REQUIRE((res->ColumnCount() == 1));
 			REQUIRE((res->RowCount() == 1));
-			REQUIRE((StringUtil::Replace(res->Collection().GetRows().GetValue(0, 0).ToString(), " ", "").find(expected[2]) !=
-			         string::npos));
+			REQUIRE((
+			    StringUtil::Replace(res->Collection().GetRows().GetValue(0, 0).ToString(), " ", "").find(expected[2]) !=
+			    string::npos));
 			db.Query("Drop table result;");
 		}
 
@@ -3680,7 +3692,8 @@ TEST_CASE("Test AdbcConnectionGetObjects", "[adbc]") {
             }])";
 			string expected_clean = StringUtil::Replace(
 			    StringUtil::Replace(StringUtil::Replace(expected_result, "\n", ""), "\t", ""), " ", "");
-			REQUIRE((StringUtil::Replace(res->Collection().GetRows().GetValue(0, 0).ToString(), " ", "") == expected_clean));
+			REQUIRE((StringUtil::Replace(res->Collection().GetRows().GetValue(0, 0).ToString(), " ", "") ==
+			         expected_clean));
 			db.Query("Drop table result;");
 		}
 
@@ -3749,7 +3762,8 @@ TEST_CASE("Test AdbcConnectionGetObjects", "[adbc]") {
             }])";
 			string expected_clean = StringUtil::Replace(
 			    StringUtil::Replace(StringUtil::Replace(expected_result, "\n", ""), "\t", ""), " ", "");
-			REQUIRE((StringUtil::Replace(res->Collection().GetRows().GetValue(0, 0).ToString(), " ", "") == expected_clean));
+			REQUIRE((StringUtil::Replace(res->Collection().GetRows().GetValue(0, 0).ToString(), " ", "") ==
+			         expected_clean));
 			db.Query("Drop table result;");
 		}
 	}
