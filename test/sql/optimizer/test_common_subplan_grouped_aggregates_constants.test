@@ -2,11 +2,6 @@
 # description: Grouped aggregates over the same input with labels that are equal but not the same INTERVAL
 # group: [optimizer]
 
-# --verify-vector sequence_operator turns consecutive rows that are not distinct into one constant vector, so the
-# two labels below come out as the first of them, on main and without common subplans too; there is no narrower
-# switch than the one for all vector verification
-require no_vector_verification
-
 statement ok
 CREATE TABLE grouped_input AS
 SELECT CASE WHEN i % 7 = 0 THEN NULL ELSE (i % 5)::INTEGER END AS k,

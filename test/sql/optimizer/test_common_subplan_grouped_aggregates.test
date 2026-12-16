@@ -670,6 +670,27 @@ ORDER BY ALL;
 {'u': NULL, 'n': 1}	1	1
 {'u': x, 'n': 0}	2	2
 
+# Two readers joined on the group while a third reader keeps the shared aggregate materialized.
+query IIR
+SELECT x.k, x.total, y.largest
+FROM (SELECT k, sum(a) total FROM grouped_input GROUP BY k) x
+JOIN (SELECT k, max(b) largest FROM grouped_input GROUP BY k) y ON x.k = y.k
+UNION ALL
+SELECT k, count(*), min(b) FROM grouped_input GROUP BY k
+ORDER BY ALL;
+----
+0	6	50.00
+0	105	300.00
+1	7	10.00
+1	127	360.00
+2	7	20.00
+2	149	370.00
+3	7	30.00
+3	136	380.00
+4	7	40.00
+4	158	390.00
+NULL	6	0.00
+
 endloop
 
 statement ok

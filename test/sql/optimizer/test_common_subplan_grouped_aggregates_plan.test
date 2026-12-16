@@ -122,6 +122,28 @@ SELECT k, sum(a) FROM grouped_plan GROUP BY k UNION ALL SELECT k, max(b) FROM gr
 ----
 logical_opt	<!REGEX>:.*"AGGREGATE".*"AGGREGATE".*
 
+# Two readers joined on the group while a third reader keeps the shared aggregate materialized: the join goes,
+# and the two remaining readers scan the one CTE.
+query II
+EXPLAIN (FORMAT JSON)
+SELECT x.k, x.total, y.largest
+FROM (SELECT k, sum(a) total FROM grouped_plan GROUP BY k) x
+JOIN (SELECT k, max(b) largest FROM grouped_plan GROUP BY k) y ON x.k = y.k
+UNION ALL
+SELECT k, count(*), min(b) FROM grouped_plan GROUP BY k;
+----
+logical_opt	<REGEX>:.*"CTE".*"AGGREGATE".*UNION.*CTE_SCAN.*CTE_SCAN.*__common_subplan_.*
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT x.k, x.total, y.largest
+FROM (SELECT k, sum(a) total FROM grouped_plan GROUP BY k) x
+JOIN (SELECT k, max(b) largest FROM grouped_plan GROUP BY k) y ON x.k = y.k
+UNION ALL
+SELECT k, count(*), min(b) FROM grouped_plan GROUP BY k;
+----
+logical_opt	<!REGEX>:.*("AGGREGATE".*"AGGREGATE"|JOIN|CTE_SCAN.*CTE_SCAN.*CTE_SCAN).*
+
 # Different groups, different inputs, volatile aggregates and aggregates that may throw are computed on their own.
 query II
 EXPLAIN (FORMAT JSON)
