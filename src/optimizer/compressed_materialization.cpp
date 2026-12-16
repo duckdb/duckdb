@@ -719,12 +719,12 @@ unique_ptr<CompressExpression> CompressedMaterialization::GetIntegralCompress(un
 
 	const auto value_preserving_cast_type = CMHelper::GetIntegralCastType(context, type, cast_type, stats);
 	if (value_preserving_cast_type.IsValid()) {
-		if (skip_integral_cast && GetTypeIdSize(type.InternalType()) <= 8 && stats.CanHaveNoNull() &&
-		    NumericStats::HasMinMax(stats)) {
-			return nullptr;
-		}
 		auto result = CMHelper::CreateIntegralCastCompress(context, input, value_preserving_cast_type, stats);
 		if (result) {
+			if (skip_integral_cast && GetTypeIdSize(type.InternalType()) <= 8 && stats.CanHaveNoNull() &&
+			    NumericStats::HasMinMax(stats)) {
+				return nullptr;
+			}
 			return result;
 		}
 	}

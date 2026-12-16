@@ -103,6 +103,17 @@ static optional_ptr<const BoundFunctionExpression> FindCast(const LogicalOperato
 	return nullptr;
 }
 
+struct IdentityCast {
+	template <class SRC, class DST>
+	static DST Operation(SRC input) {
+		return static_cast<DST>(input);
+	}
+};
+
+static bool BigintToTinyintIdentityCast(Vector &source, Vector &result, idx_t count, CastParameters &parameters) {
+	return VectorCastHelpers::TemplatedCastLoop<int64_t, int8_t, IdentityCast>(source, result, count, parameters);
+}
+
 struct OffsetCast {
 	template <class SRC, class DST>
 	static DST Operation(SRC input) {
@@ -528,6 +539,19 @@ TEST_CASE("Compressed materialization skips small integer aggregate casts", "[op
 	    CountPlanCasts(*OptimizeQuery(connection, "SELECT k, b, c, count(*) FROM t_2049 GROUP BY ROLLUP(k, b, c)"));
 	REQUIRE(large_rollup.specialized + large_rollup.checked > 0);
 	connection.Rollback();
+
+	// A value-preserving BIGINT -> TINYINT cast without a statistics callback falls back to function compression
+	DuckDB custom_db;
+	Connection custom_connection(custom_db);
+	auto &custom_casts = DBConfig::GetConfig(*custom_connection.context).GetCastFunctions();
+	custom_casts.RegisterCastFunction(LogicalType::BIGINT, LogicalType::TINYINT,
+	                                  BoundCastInfo(BigintToTinyintIdentityCast));
+	REQUIRE_NO_FAIL(
+	    custom_connection.Query("CREATE TABLE t_2048 AS SELECT (hash(i) % 26)::BIGINT AS k FROM range(2048) r(i)"));
+	custom_connection.BeginTransaction();
+	auto fallback_plan = OptimizeQuery(custom_connection, "SELECT k, count(*) FROM t_2048 GROUP BY k");
+	REQUIRE(PlanContainsFunction(*fallback_plan, "__internal_compress_integral_utinyint"));
+	custom_connection.Rollback();
 }
 #endif
 
