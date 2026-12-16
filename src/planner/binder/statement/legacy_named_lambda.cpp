@@ -3,6 +3,7 @@
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
+#include "duckdb/common/reference_map.hpp"
 #include "duckdb/function/scalar_macro_function.hpp"
 #include "duckdb/function/table_macro_function.hpp"
 #include "duckdb/main/attached_database.hpp"
@@ -17,6 +18,9 @@
 #include "duckdb/parser/parsed_data/create_trigger_info.hpp"
 #include "duckdb/parser/parsed_data/create_view_info.hpp"
 #include "duckdb/parser/parsed_expression_iterator.hpp"
+#include "duckdb/parser/expression_map.hpp"
+#include "duckdb/parser/query_node/select_node.hpp"
+#include "duckdb/planner/expression_binder/index_binder.hpp"
 #include "duckdb/planner/column_qualifier.hpp"
 #include "duckdb/planner/expression_binder.hpp"
 #include "duckdb/planner/constraints/bound_check_constraint.hpp"
@@ -43,6 +47,26 @@ optional_ptr<StorageManager> LegacyLambdaStorage(Catalog &catalog, bool temporar
 		return nullptr;
 	}
 	return storage;
+}
+
+bool IsUntypedParameter(const MacroFunction &macro, const vector<identifier_set_t> &lambda_params,
+                        const Identifier &name) {
+	if (LambdaExpression::IsLambdaParameter(lambda_params, name)) {
+		return false;
+	}
+	for (idx_t i = 0; i < macro.parameters.size(); i++) {
+		if (macro.parameters[i]->Cast<ColumnRefExpression>().GetColumnName() == name) {
+			// A typed parameter binds a cast around the supplied argument.
+			return macro.types[i].id() == LogicalTypeId::UNKNOWN;
+		}
+	}
+	return false;
+}
+
+bool MayForwardReceiver(const FunctionExpression &function, const MacroFunction &macro,
+                        const vector<identifier_set_t> &lambda_params) {
+	auto &name = function.GetQualifiedName();
+	return name.Catalog().empty() && !name.Schema().empty() && IsUntypedParameter(macro, lambda_params, name.Schema());
 }
 
 class StoredLambdaCheck {
@@ -76,6 +100,10 @@ public:
 		    /*include_table_function_calls=*/false);
 	}
 
+	void VisitDefault(ColumnDefinition &column) {
+		VisitExpression(column.DefaultValueMutable());
+	}
+
 	void VisitCheck(CheckConstraint &check) {
 		VisitExpression(*check.expression);
 	}
@@ -101,7 +129,7 @@ private:
 			could_have_lambda = could_have_lambda || expression_class == ExpressionClass::LAMBDA ||
 			                    (macro && expression_class == ExpressionClass::COLUMN_REF);
 		}
-		return has_name && could_have_lambda;
+		return has_name && (could_have_lambda || (macro && MayForwardReceiver(function, *macro, lambda_params)));
 	}
 
 	bool VisitFunction(FunctionExpression &function) {
@@ -221,7 +249,7 @@ void VisitStoredExpressions(CreateInfo &info, VISITOR &visitor) {
 		for (auto &column : table.columns.Logical()) {
 			auto &mutable_column = table.columns.GetColumnMutable(column.Logical());
 			if (column.HasDefaultValue()) {
-				visitor.VisitExpression(mutable_column.DefaultValueMutable());
+				visitor.VisitDefault(mutable_column);
 			}
 			if (column.Generated() && column.HasGeneratedExpression()) {
 				visitor.VisitExpression(mutable_column.GeneratedExpressionMutable());
@@ -274,8 +302,8 @@ namespace {
 class StoredLambdaSQLRewrite {
 public:
 	StoredLambdaSQLRewrite(ClientContext &context, Catalog &catalog, vector<Identifier> schema_path,
-	                       optional_ptr<CreateInfo> export_info = nullptr)
-	    : context(context), catalog(catalog), schema_path(std::move(schema_path)), export_info(export_info) {
+	                       optional_ptr<CreateInfo> info = nullptr, bool for_export = false)
+	    : context(context), catalog(catalog), schema_path(std::move(schema_path)), info(info), for_export(for_export) {
 	}
 
 	void VisitExpression(ParsedExpression &expr) {
@@ -297,6 +325,12 @@ public:
 		    query, [&](unique_ptr<ParsedExpression> &child) { VisitExpression(*child); },
 		    /*include_table_function_calls=*/false,
 		    [&](unique_ptr<ParsedExpression> &child) { VisitSelectItem(*child); });
+	}
+
+	void VisitDefault(ColumnDefinition &column) {
+		current_default = column;
+		VisitExpression(column.DefaultValueMutable());
+		current_default = nullptr;
 	}
 
 	void VisitCheck(CheckConstraint &check) {
@@ -322,17 +356,7 @@ private:
 			return false;
 		}
 		auto &column = expression.Cast<ColumnRefExpression>();
-		const auto &name = column.GetColumnName();
-		if (column.IsQualified() || LambdaExpression::IsLambdaParameter(lambda_params, name)) {
-			return false;
-		}
-		for (idx_t i = 0; i < macro->parameters.size(); i++) {
-			if (macro->parameters[i]->Cast<ColumnRefExpression>().GetColumnName() == name) {
-				// A typed parameter binds a cast around the supplied argument.
-				return macro->types[i].id() == LogicalTypeId::UNKNOWN;
-			}
-		}
-		return false;
+		return !column.IsQualified() && IsUntypedParameter(*macro, lambda_params, column.GetColumnName());
 	}
 
 	bool MayForwardLambda(const FunctionExpression &function) const {
@@ -342,8 +366,9 @@ private:
 		auto &arguments = function.GetArguments();
 		return std::any_of(arguments.begin(), arguments.end(),
 		                   [](const FunctionArgument &arg) { return arg.HasName(); }) &&
-		       std::any_of(arguments.begin(), arguments.end(),
-		                   [&](const FunctionArgument &arg) { return IsForwardedParameter(arg); });
+		       (MayForwardReceiver(function, *macro, lambda_params) ||
+		        std::any_of(arguments.begin(), arguments.end(),
+		                    [&](const FunctionArgument &arg) { return IsForwardedParameter(arg); }));
 	}
 
 	void VisitSelectItem(ParsedExpression &expr) {
@@ -379,28 +404,200 @@ private:
 		                                 [&](unique_ptr<ParsedExpression> &child) { VisitExpression(*child); });
 	}
 
-	bool BindStoredArrow(FunctionArgument &argument) {
-		if (!export_info || argument.GetExpression().Cast<LambdaExpression>().GetLambdaSyntaxType() !=
-		                        LambdaSyntaxType::SINGLE_ARROW_STORAGE) {
-			return false;
+	using ArrowBinding = shared_ptr<optional<bool>>;
+	struct CallBindings {
+		explicit CallBindings(const SelectNode &select) : select(select) {
 		}
-		// Only the containing definition can supply column types for a mixed overload.
-		auto selected = argument.TrackStoredLambda();
-		if (export_info->type == CatalogType::VIEW_ENTRY) {
-			auto &view = export_info->Cast<CreateViewInfo>();
+
+		vector<ArrowBinding> &Slots(FunctionExpression &call) {
+			// A reference to the sole FROM alias can be written with or without the qualifier.
+			if (!select.from_table || select.from_table->alias.empty() ||
+			    select.from_table->type == TableReferenceType::JOIN) {
+				return slots[call];
+			}
+			auto copy = call.Copy();
+			for (auto &arg : copy->Cast<FunctionExpression>().GetArgumentsMutable()) {
+				if (arg.GetExpression().GetExpressionClass() != ExpressionClass::COLUMN_REF) {
+					continue;
+				}
+				auto &names = arg.GetExpressionMutable()->Cast<ColumnRefExpression>().ColumnNamesMutable();
+				if (names.size() == 2 && names[0] == select.from_table->alias) {
+					names.erase(names.begin());
+				}
+			}
+			keys.push_back(std::move(copy));
+			return slots[*keys.back()];
+		}
+
+		const SelectNode &select;
+		vector<unique_ptr<ParsedExpression>> keys;
+		parsed_expression_map_t<vector<ArrowBinding>> slots;
+	};
+
+	using ArrowVisitor = std::function<void(FunctionExpression &, idx_t)>;
+
+	static void VisitArrows(ParsedExpression &expr, const ArrowVisitor &visit, bool descend = true) {
+		if (expr.GetExpressionClass() == ExpressionClass::FUNCTION) {
+			auto &function = expr.Cast<FunctionExpression>();
+			auto &args = function.GetArguments();
+			for (idx_t i = 0; i < args.size(); i++) {
+				auto &child = args[i].GetExpression();
+				if (child.GetExpressionClass() == ExpressionClass::LAMBDA &&
+				    child.Cast<LambdaExpression>().GetLambdaSyntaxType() == LambdaSyntaxType::SINGLE_ARROW_STORAGE) {
+					visit(function, i);
+				}
+			}
+		} else if (descend && expr.GetExpressionClass() == ExpressionClass::SUBQUERY) {
+			VisitArrows(*expr.Cast<SubqueryExpression>().Subquery()->node, visit);
+		}
+		ParsedExpressionIterator::EnumerateChildren(
+		    expr, [&](ParsedExpression &child) { VisitArrows(child, visit, descend); });
+	}
+
+	static void VisitArrows(QueryNode &query, const ArrowVisitor &visit) {
+		ParsedExpressionIterator::EnumerateAllQueryNodeChildren(
+		    query, [&](unique_ptr<ParsedExpression> &child) { VisitArrows(*child, visit); });
+	}
+
+	void PreserveUnusedCTEs(QueryNode &node) {
+		for (auto &cte : node.cte_map.map) {
+			vector<ArrowBinding> pending;
+			bool bound = false;
+			if (!cte.second->query_node) {
+				continue;
+			}
+			VisitArrows(*cte.second->query_node, [&](FunctionExpression &call, idx_t index) {
+				auto &selected = bindings.at(call.GetArgumentsMutable()[index]);
+				if (selected->has_value()) {
+					bound = true;
+				} else {
+					pending.push_back(selected);
+				}
+			});
+			if (!bound) {
+				// An unreferenced CTE is never bound. Preserve its arrows verbatim.
+				for (auto &selected : pending) {
+					*selected = false;
+				}
+			}
+		}
+	}
+
+	void ShareBindings(QueryNode &node) {
+		if (node.type != QueryNodeType::SELECT_NODE) {
+			return;
+		}
+		// A group can supply the projection, which in turn can supply ORDER BY.
+		// Equal calls in different SELECTs can have different column types.
+		auto &select = node.Cast<SelectNode>();
+		CallBindings calls(select);
+		auto share = [&](ParsedExpression &expr) {
+			VisitArrows(
+			    expr,
+			    [&](FunctionExpression &call, idx_t index) {
+				    auto &slots = calls.Slots(call);
+				    slots.resize(call.GetArguments().size());
+				    auto &selected = bindings.at(call.GetArgumentsMutable()[index]);
+				    if (selected->has_value()) {
+					    slots[index] = selected;
+				    } else if (slots[index]) {
+					    selected = slots[index];
+				    }
+			    },
+			    /*descend=*/false);
+		};
+		for (auto &expr : select.groups.group_expressions) {
+			share(*expr);
+		}
+		for (auto &expr : select.select_list) {
+			share(*expr);
+		}
+		if (select.having) {
+			share(*select.having);
+		}
+		if (select.qualify) {
+			share(*select.qualify);
+		}
+		ParsedExpressionIterator::EnumerateQueryNodeModifiers(
+		    node, [&](unique_ptr<ParsedExpression> &expr) { share(*expr); });
+	}
+
+	void BindArrows() {
+		auto track = [&](FunctionExpression &call, idx_t index) {
+			auto &arg = call.GetArgumentsMutable()[index];
+			bindings[arg] = arg.TrackStoredLambda();
+		};
+		if (info->type == CatalogType::VIEW_ENTRY) {
+			auto &view = info->Cast<CreateViewInfo>();
+			VisitArrows(*view.query->node, track);
 			vector<LogicalType> types;
 			vector<Identifier> names;
 			Binder::BindView(context, *view.query, catalog.GetName(), schema_path, nullptr, view.aliases, types, names);
+			if (std::all_of(bindings.begin(), bindings.end(),
+			                [](const auto &entry) { return entry.second->has_value(); })) {
+				return;
+			}
+			ParsedExpressionIterator::EnumerateQueryNodes(*view.query->node, [&](QueryNode &node) {
+				ShareBindings(node);
+				PreserveUnusedCTEs(node);
+			});
 		} else if (current_check) {
-			auto &table = export_info->Cast<CreateTableInfo>();
+			auto &table = info->Cast<CreateTableInfo>();
+			VisitArrows(*current_check->expression, track);
 			binder->BindConstraint(*current_check, table.GetTableName(), table.columns);
+		} else if (current_default) {
+			VisitArrows(current_default->DefaultValueMutable(), track);
+			vector<unique_ptr<Expression>> defaults;
+			binder->BindDefaultValue(*current_default, defaults, catalog.GetName().GetIdentifierName(), schema_path);
+		} else if (info->type == CatalogType::INDEX_ENTRY) {
+			auto &index = info->Cast<CreateIndexInfo>();
+			auto &table = Catalog::GetEntry<TableCatalogEntry>(context, index.GetQualifiedName().WithName(index.table));
+			auto &columns = table.GetColumns();
+			vector<ColumnIndex> ids;
+			auto key_binder = Binder::CreateBinder(context);
+			key_binder->SetSearchPath(catalog, schema_path);
+			key_binder->bind_context.AddBaseTable(TableIndex(0), index.table,
+			                                      StringsToIdentifiers(columns.GetColumnNames()),
+			                                      columns.GetColumnTypes(), ids, table);
+			IndexBinder index_binder(*key_binder, context);
+			for (auto &expr : index.parsed_expressions) {
+				VisitArrows(*expr, track);
+			}
+			for (auto &expr : index.parsed_expressions) {
+				index_binder.Bind(*expr);
+			}
 		}
-		if (!selected->has_value()) {
+	}
+
+	bool BindStoredArrow(FunctionArgument &argument) {
+		if (!info || argument.GetExpression().Cast<LambdaExpression>().GetLambdaSyntaxType() !=
+		                 LambdaSyntaxType::SINGLE_ARROW_STORAGE) {
+			return false;
+		}
+		if (!bindings.count(argument)) {
+			try {
+				BindArrows();
+			} catch (const std::exception &ex) {
+				if (for_export || Exception::InvalidatesTransaction(ErrorData(ex).Type())) {
+					throw;
+				}
+				// Discard partial binding results for invalidated views.
+				for (auto &entry : bindings) {
+					entry.second->reset();
+				}
+				return false;
+			}
+		}
+		auto selected = bindings.find(argument);
+		if (selected != bindings.end() && selected->second->has_value()) {
+			return **selected->second;
+		}
+		if (for_export) {
 			throw BinderException(argument.GetExpression(),
 			                      "Cannot export \"%s\" because the stored arrow binding is unknown",
-			                      export_info->GetQualifiedName().Name().GetIdentifierName());
+			                      info->GetQualifiedName().Name().GetIdentifierName());
 		}
-		return **selected;
+		return false;
 	}
 
 	LambdaArgumentScope RewriteScalarCall(FunctionExpression &function, FunctionResolution &resolved,
@@ -426,17 +623,17 @@ private:
 		if (can_forward) {
 			auto &call_args = call.GetArguments();
 			vector<bool> forwarded_arguments(call_args.size(), false);
-			for (idx_t i = receiver_count; i < call_args.size(); i++) {
+			for (idx_t i = 0; i < call_args.size(); i++) {
 				forwarded_arguments[i] = IsForwardedParameter(call_args[i]);
 			}
 			const auto forwarded = LegacyNamedLambda::GetForwardedBinding(functions, call, forwarded_arguments);
 			if (forwarded.ambiguous) {
-				if (export_info) {
+				if (for_export) {
 					throw BinderException(
 					    function,
 					    "Cannot export legacy macro \"%s\" because a forwarded argument can change function binding. "
 					    "Recreate the macro using positional arguments.",
-					    export_info->GetQualifiedName().Name().GetIdentifierName());
+					    info->GetQualifiedName().Name().GetIdentifierName());
 				}
 				return {optional_idx(), true};
 			}
@@ -446,18 +643,23 @@ private:
 				use_argument_names = false;
 			}
 		}
-		if (!index.IsValid() || index.GetIndex() < receiver_count) {
+		if (!index.IsValid()) {
 			return {optional_idx(), false};
 		}
-		auto source_index = index.GetIndex() - receiver_count;
+		optional_idx source_index;
 		auto &args = function.GetArgumentsMutable();
-		auto &expression = *args[source_index].GetExpressionMutable();
-		const bool literal_lambda = expression.GetExpressionClass() == ExpressionClass::LAMBDA;
+		if (index.GetIndex() >= receiver_count) {
+			source_index = index.GetIndex() - receiver_count;
+		}
+		const bool literal_lambda =
+		    source_index.IsValid() &&
+		    args[source_index.GetIndex()].GetExpression().GetExpressionClass() == ExpressionClass::LAMBDA;
 		const bool remove_names =
 		    !use_argument_names && (literal_lambda || forwarded_index.IsValid()) &&
 		    std::any_of(args.begin(), args.end(), [](const FunctionArgument &arg) { return arg.HasName(); });
 		bool promote_syntax = false;
 		if (literal_lambda) {
+			auto &expression = *args[source_index.GetIndex()].GetExpressionMutable();
 			auto &syntax = expression.Cast<LambdaExpression>().GetLambdaSyntaxTypeMutable();
 			promote_syntax = syntax == LambdaSyntaxType::SINGLE_ARROW_STORAGE ||
 			                 (remove_names && syntax != LambdaSyntaxType::LAMBDA_KEYWORD);
@@ -480,7 +682,10 @@ private:
 	ClientContext &context;
 	Catalog &catalog;
 	vector<Identifier> schema_path;
-	optional_ptr<CreateInfo> export_info;
+	optional_ptr<CreateInfo> info;
+	bool for_export;
+	reference_map_t<FunctionArgument, ArrowBinding> bindings;
+	optional_ptr<ColumnDefinition> current_default;
 	optional_ptr<CheckConstraint> current_check;
 	optional_ptr<const MacroFunction> macro;
 	shared_ptr<Binder> binder;
@@ -506,8 +711,8 @@ void LegacyNamedLambda::RewriteForSQL(ClientContext &context, CatalogEntry &entr
 	if (entry.internal) {
 		return;
 	}
-	StoredLambdaSQLRewrite rewrite(context, entry.ParentCatalog(), info.GetQualifiedName().SchemaPath(),
-	                               for_export ? &info : nullptr);
+	StoredLambdaSQLRewrite rewrite(context, entry.ParentCatalog(), info.GetQualifiedName().SchemaPath(), &info,
+	                               for_export);
 	VisitStoredExpressions(info, rewrite);
 	if (info.type == CatalogType::VIEW_ENTRY && rewrite.Rewritten()) {
 		auto &view = info.Cast<CreateViewInfo>();

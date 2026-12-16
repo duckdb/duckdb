@@ -93,6 +93,35 @@ TEST_CASE("Lambda binding follows registered scalar function signatures", "[api]
 		info.SetQualifiedName(target);
 		REQUIRE_NOTHROW(con.context->RegisterFunction(info));
 	};
+
+	auto pair = copy_function(Identifier("invoke"));
+	vector<FunctionParameter> parameters;
+	parameters.emplace_back(Identifier("lambda"), LogicalType::LAMBDA);
+	parameters.emplace_back(Identifier("first"), LogicalType::ANY);
+	parameters.emplace_back(Identifier("second"), LogicalType::ANY);
+	pair.GetSignature() = FunctionSignature(std::move(parameters), LogicalType::ANY);
+	register_function(std::move(pair),
+	                  QualifiedName(Identifier("system"), Identifier::DefaultSchema(), Identifier("invoke_pair")));
+	auto receiver_path = TestCreatePath("lambda_receiver.db");
+	TestDeleteFile(receiver_path);
+	REQUIRE_NO_FAIL(con.Query("ATTACH '" + receiver_path + "' AS d (STORAGE_VERSION 'v2.0.0')"));
+	auto receiver =
+	    con.Query("CREATE MACRO d.pair_call(callback, x) AS callback.invoke_pair(second := x + 1, first := 1)");
+	REQUIRE_FAIL(receiver);
+	CHECK(StringUtil::Contains(receiver->GetError(), "different legacy argument mapping"));
+	auto typed = con.Query("CREATE MACRO d.typed(callback INTEGER) AS callback.invoke_pair(second := 2, first := 1)");
+	REQUIRE_FAIL(typed);
+	CHECK(StringUtil::Contains(typed->GetError(), "No function matches"));
+	REQUIRE_NO_FAIL(
+	    con.Query("CREATE MACRO d.ordered(callback, x) AS callback.invoke_pair(first := 1, second := x + 1)"));
+	REQUIRE_NO_FAIL(con.Query("DETACH d"));
+	REQUIRE_NO_FAIL(con.Query("ATTACH '" + receiver_path + "' AS d"));
+	auto ordered = con.Query("SELECT d.ordered(lambda l, r: 10 * l + r, 1)");
+	REQUIRE_NO_FAIL(*ordered);
+	CHECK(CHECK_COLUMN(ordered, 0, {12}));
+	REQUIRE_NO_FAIL(con.Query("DETACH d"));
+	TestDeleteFile(receiver_path);
+
 	auto invoke = copy_function(Identifier("invoke"));
 	invoke.GetSignature().GetParameter(1).SetDefaultValue(Value::INTEGER(4));
 	register_function(std::move(invoke),
@@ -174,6 +203,25 @@ TEST_CASE("Lambda binding follows registered scalar function signatures", "[api]
 		              "FROM (VALUES ('{\"a\":9}'::JSON)) t(x)"));
 		REQUIRE_NO_FAIL(
 		    con.Query("CREATE TABLE saved.checked (i INTEGER, x JSON CHECK (json_or_lambda(i, x -> 'a') = 1))"));
+		REQUIRE_NO_FAIL(con.Query("CREATE VIEW saved.grouped AS SELECT json_or_lambda(i, x -> 'a') AS r "
+		                          "FROM (VALUES (1, '{\"a\":9}'::JSON)) t(i, x) GROUP BY json_or_lambda(i, x -> 'a') "
+		                          "HAVING json_or_lambda(i, x -> 'a') = 1 ORDER BY json_or_lambda(i, x -> 'a')"));
+		REQUIRE_NO_FAIL(
+		    con.Query("CREATE VIEW saved.group_list AS SELECT json_or_lambda(i, x -> 'a')::VARCHAR AS r "
+		              "FROM (VALUES ([4], '{\"a\":9}'::JSON)) t(i, x) GROUP BY json_or_lambda(t.i, x -> 'a') "
+		              "HAVING json_or_lambda(i, x -> 'a')::VARCHAR = '[a]' ORDER BY json_or_lambda(i, x -> 'a')"));
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE saved.src(xs INTEGER[], x JSON)"));
+		REQUIRE_NO_FAIL(
+		    con.Query("CREATE VIEW saved.invalidated AS SELECT json_or_lambda(xs, x -> 'a') AS r FROM saved.src"));
+		REQUIRE_NO_FAIL(
+		    con.Query("CREATE VIEW saved.scoped AS SELECT json_or_lambda(i, x -> 'a')::VARCHAR AS r "
+		              "FROM (VALUES (1, '{\"a\":9}'::JSON)) t(i, x) UNION ALL "
+		              "SELECT json_or_lambda(i, x -> 'a')::VARCHAR FROM (VALUES ([4], '{\"a\":9}'::JSON)) t(i, x)"));
+		REQUIRE_NO_FAIL(con.Query("CREATE VIEW saved.unused AS WITH u AS (SELECT json_or_lambda(i, x -> 'a') "
+		                          "FROM (VALUES (1, '{\"a\":9}'::JSON)) t(i, x)) SELECT 42 AS r"));
+		REQUIRE_NO_FAIL(
+		    con.Query("CREATE TABLE saved.defaults (r VARCHAR DEFAULT json_or_lambda(range(3), x -> 'a')::VARCHAR)"));
+		REQUIRE_NO_FAIL(con.Query("CREATE INDEX mixed_idx ON saved.checked ((json_or_lambda(i, x -> 'a')))"));
 		REQUIRE_NO_FAIL(con.Query("CREATE MACRO saved.unknown_arrow(xs) AS json_or_lambda(xs, x -> 'a')"));
 		REQUIRE_NO_FAIL(con.Query("DETACH saved"));
 		REQUIRE_NO_FAIL(con.Query("ATTACH '" + path + "' AS saved"));
@@ -185,6 +233,21 @@ TEST_CASE("Lambda binding follows registered scalar function signatures", "[api]
 		                          "AND view_name = 'json_view'");
 		REQUIRE_NO_FAIL(*rendered);
 		CHECK(CHECK_COLUMN(rendered, 0, {1}));
+		REQUIRE_NO_FAIL(con.Query("DROP TABLE saved.src"));
+		auto invalidated = con.Query("SELECT contains(sql, '->')::INT FROM duckdb_views() WHERE database_name = "
+		                             "'saved' AND view_name = 'invalidated'");
+		REQUIRE_NO_FAIL(*invalidated);
+		CHECK(CHECK_COLUMN(invalidated, 0, {1}));
+		REQUIRE_NO_FAIL(con.Query("DROP VIEW saved.invalidated"));
+		auto ddl =
+		    con.Query("SELECT sql FROM duckdb_views() WHERE database_name = 'saved' AND view_name = 'list_view'");
+		REQUIRE_NO_FAIL(*ddl);
+		REQUIRE(ddl->RowCount() == 1);
+		REQUIRE_NO_FAIL(con.Query(ddl->Fetch()->GetValue(0, 0).ToString()));
+		auto recreated = con.Query("SELECT r FROM list_view");
+		REQUIRE_NO_FAIL(*recreated);
+		CHECK(CHECK_COLUMN(recreated, 0, {"[a]"}));
+		REQUIRE_NO_FAIL(con.Query("DROP VIEW list_view"));
 		auto export_path = TestCreatePath("mixed_lambda_export");
 		REQUIRE_NO_FAIL(con.Query("USE saved"));
 		auto rejected = con.Query("EXPORT DATABASE '" + export_path + "'");
@@ -197,6 +260,19 @@ TEST_CASE("Lambda binding follows registered scalar function signatures", "[api]
 		REQUIRE_NO_FAIL(con.Query("DETACH saved"));
 		TestDeleteFile(path);
 		REQUIRE_NO_FAIL(con.Query("IMPORT DATABASE '" + export_path + "'"));
+		auto group_list = con.Query("SELECT r FROM group_list");
+		REQUIRE_NO_FAIL(*group_list);
+		CHECK(CHECK_COLUMN(group_list, 0, {"[a]"}));
+		auto grouped = con.Query("SELECT r FROM grouped UNION ALL SELECT r FROM unused ORDER BY r");
+		REQUIRE_NO_FAIL(*grouped);
+		CHECK(CHECK_COLUMN(grouped, 0, {1, 42}));
+		auto scoped = con.Query("SELECT r FROM scoped ORDER BY r");
+		REQUIRE_NO_FAIL(*scoped);
+		CHECK(CHECK_COLUMN(scoped, 0, {"1", "[a]"}));
+		REQUIRE_NO_FAIL(con.Query("INSERT INTO defaults DEFAULT VALUES"));
+		auto defaults = con.Query("SELECT r FROM defaults");
+		REQUIRE_NO_FAIL(*defaults);
+		CHECK(CHECK_COLUMN(defaults, 0, {"[a, a, a]"}));
 		auto restored = con.Query("SELECT r FROM json_view");
 		REQUIRE_NO_FAIL(*restored);
 		REQUIRE(CHECK_COLUMN(restored, 0, {1}));
