@@ -342,6 +342,32 @@ LogicalPlanSQLExportResult LogicalSetOperation::ToSQL(LogicalPlanSQLExportContex
 	return LogicalPlanSQLExportResult::Success({std::move(query), std::move(fields.GetValue())});
 }
 
+//! The VARCHAR fields of the type that are registered under a name with a collation
+static idx_t CountNamedCollations(const LogicalType &type) {
+	idx_t count = 0;
+	TypeVisitor::Contains(type, [&](const LogicalType &child) {
+		if (child.id() == LogicalTypeId::VARCHAR && child.HasAlias() && !StringType::GetCollation(child).empty()) {
+			count++;
+		}
+		return false;
+	});
+	return count;
+}
+
+//! The binder pushes the collation of a group key as a function over each VARCHAR field it collates, and no collation
+//! function binds over a VARCHAR registered under a name. No statement groups by such a key, so it is made by the
+//! planner, as the duplicate elimination of a correlated subquery is, and has no text that binds. A named VARCHAR
+//! inside a map or inside a nested type that has a name itself is not collated and keeps its text.
+static optional<LogicalPlanVerificationIssue> GroupKeyIssue(const LogicalType &type,
+                                                            const LogicalPlanVerificationPath &path) {
+	// RemoveCollations replaces exactly the fields that PushCollation collates
+	if (CountNamedCollations(type) == CountNamedCollations(CollationBinding::RemoveCollations(type))) {
+		return optional<LogicalPlanVerificationIssue>();
+	}
+	return LogicalPlanSQLExportHelpers::PlanUnsupportedFeature(
+	    path, "named_collation_group", "A group key of a named collated type requires a SQL representation");
+}
+
 //! Whether the aggregate is a DISTINCT ON without ORDER BY: groups plus the first value of every other column
 static bool IsInputOrderedDistinct(const LogicalAggregate &aggregate) {
 	if (!aggregate.preserve_input_order || aggregate.grouping_sets.size() > 1 ||
@@ -383,6 +409,11 @@ static LogicalPlanSQLExportResult ExportInputOrderedDistinct(LogicalAggregate &a
 	auto modifier = make_uniq<DistinctModifier>();
 	for (idx_t i = 0; i < expressions.size(); i++) {
 		ApplySemanticType(fields.GetValue()[i], expressions[i].get(), expression_context);
+		if (i < aggregate.groups.size()) {
+			if (auto issue = GroupKeyIssue(fields.GetValue()[i].type, path)) {
+				return LogicalPlanSQLExportResult::Failure({std::move(*issue)});
+			}
+		}
 		auto expression = context.ExportExpression(aggregate, expressions, i, expression_context, path);
 		if (expression.HasError()) {
 			return LogicalPlanSQLExportResult::Failure(expression);
@@ -429,6 +460,9 @@ LogicalPlanSQLExportResult LogicalAggregate::ToSQL(LogicalPlanSQLExportContext &
 	auto expressions = LogicalPlanSQLExportHelpers::CollectExpressions(aggregate);
 	for (idx_t group_index = 0; group_index < aggregate.groups.size(); group_index++) {
 		ApplySemanticType(fields.GetValue()[group_index], *aggregate.groups[group_index], expression_context);
+		if (auto issue = GroupKeyIssue(fields.GetValue()[group_index].type, path)) {
+			return LogicalPlanSQLExportResult::Failure({std::move(*issue)});
+		}
 	}
 	auto input_field_count = child.GetValue().relation.fields.size();
 	const bool stage_groups = !LogicalPlanSQLExportHelpers::HasSimpleGroups(aggregate);

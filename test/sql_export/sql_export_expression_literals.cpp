@@ -422,6 +422,21 @@ TEST_CASE("The typed NULL of a named nested type binds to the name", "[sql_expor
 	    connection, "SELECT k, CASE WHEN k > 0 THEN TRY_CAST([s] AS ci_text[1]) END FROM named ORDER BY k", "[a]");
 	RequireStatementRoundTrip(connection, "SELECT k, TRY_CAST([k] AS ci_text[]) FROM named ORDER BY k", "[1]");
 
+	// No collation function binds over the named VARCHAR, so no statement groups by it. The planner does: it
+	// eliminates the duplicates of the column a subquery is correlated on. GROUP BY over that key does not bind, and
+	// the statement is refused at the key.
+	const string group = "A group key of a named collated type requires a SQL representation";
+	for (auto expression : {"(SELECT t)", "(SELECT [t])"}) {
+		RequireStatementRefused(connection, StringUtil::Format("SELECT k, %s FROM named ORDER BY k", expression),
+		                        group);
+	}
+	// The key of another type keeps its text, and so does a key that holds the name where the binder collates
+	// nothing: inside a map.
+	RequireStatementRoundTrip(connection, "SELECT k, (SELECT [s]) FROM named ORDER BY k", "[a]");
+	REQUIRE_NO_FAIL(connection.Query("CREATE TEMP TABLE keyed(k INTEGER, m MAP(INTEGER, ci_text))"));
+	REQUIRE_NO_FAIL(connection.Query("INSERT INTO keyed SELECT k, MAP {k: t} FROM named"));
+	RequireStatementRoundTrip(connection, "SELECT k, (SELECT m) FROM keyed ORDER BY k", "{1=a}");
+
 	// A constant of the named VARCHAR is the cast to its name, without COLLATE. A CASE or a coalesce restates its
 	// result over a witness that holds the typed NULL of the name, a list or a struct holds the constant itself.
 	// A nested expression over the column of the name is restated over the same witness.
