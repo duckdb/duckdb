@@ -532,7 +532,7 @@ static void FetchCommittedTuples(UpdateInfo &root, UpdateInfo &info, WRITE &&wri
 }
 
 static void FetchCommittedValidity(UpdateInfo &root, UpdateInfo &info, Vector &result) {
-	// Zero-initialize the boolean payload; validity carries the actual bits.
+	// Zero-initialize the boolean payload, validity carries the actual bits.
 	auto writer = FlatVector::Writer<bool>(result, info.N);
 	FetchCommittedTuples<bool>(root, info, [&](bool valid) {
 		if (valid) {

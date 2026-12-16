@@ -38,6 +38,12 @@ statement ok
 INSERT INTO t_full SELECT i, i, 'full_init_' || i::VARCHAR FROM range(2048) r(i);
 
 statement ok
+CREATE TABLE t_null_full (id INTEGER, v INTEGER);
+
+statement ok
+INSERT INTO t_null_full SELECT i, i FROM range(2048) r(i);
+
+statement ok
 CREATE TABLE t_multi (id INTEGER, v INTEGER);
 
 statement ok
@@ -120,6 +126,13 @@ UPDATE t_full SET v = v + 100, s = 'full_patched_long_string_' || id::VARCHAR WH
 statement ok
 UPDATE t_full SET v = NULL, s = NULL WHERE id = 500;
 
+# Full-vector validity update (root.N == 2048 on validity node), followed by sparse restore
+statement ok
+UPDATE t_null_full SET v = NULL;
+
+statement ok
+UPDATE t_null_full SET v = 42 WHERE id IN (5, 2047);
+
 # Step 4: Multi-vector update (vector_index > 0, chunk capacity growth + reuse) and concurrent uncommitted update
 statement ok
 UPDATE t_multi SET v = v + 10000 WHERE id IN (10, 2050, 4100);
@@ -184,6 +197,17 @@ SELECT count(v), sum(v) FROM t_full;
 ----
 2047	2097975
 
+query III
+SELECT count(v), sum(v), count(*) FROM t_null_full;
+----
+2	84	2048
+
+query II
+SELECT id, v FROM t_null_full WHERE v IS NOT NULL ORDER BY id;
+----
+5	42
+2047	42
+
 query II
 SELECT id, v FROM t_multi WHERE id IN (10, 15, 20, 30, 2050, 2100, 2120, 4100, 4105) ORDER BY id;
 ----
@@ -244,6 +268,17 @@ query II
 SELECT count(v), sum(v) FROM t_full;
 ----
 2047	2097975
+
+query III
+SELECT count(v), sum(v), count(*) FROM t_null_full;
+----
+2	84	2048
+
+query II
+SELECT id, v FROM t_null_full WHERE v IS NOT NULL ORDER BY id;
+----
+5	42
+2047	42
 
 query II
 SELECT id, v FROM t_multi WHERE id IN (10, 15, 20, 30, 2050, 2100, 2120, 4100, 4105) ORDER BY id;
