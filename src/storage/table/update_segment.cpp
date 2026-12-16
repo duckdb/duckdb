@@ -1581,15 +1581,14 @@ bool UpdateSegment::Update(TransactionData transaction, DuckTableEntry &table_en
 	// obtain an exclusive lock
 	auto write_lock = lock.GetExclusiveLock();
 
-	if (!base_data) {
-		D_ASSERT(count > 0);
-		if (ids[0] < UnsafeNumericCast<row_t>(row_group_start)) {
-			throw InternalException("UpdateSegment::Update - row id out of range");
-		}
-		idx_t vector_index = (UnsafeNumericCast<idx_t>(ids[0]) - row_group_start) / STANDARD_VECTOR_SIZE;
-		if (!GetUpdateNode(*write_lock, vector_index).IsSet()) {
-			return false;
-		}
+	D_ASSERT(count > 0);
+	if (ids[0] < UnsafeNumericCast<row_t>(row_group_start)) {
+		throw InternalException("UpdateSegment::Update - row id out of range");
+	}
+	const idx_t vector_index = (UnsafeNumericCast<idx_t>(ids[0]) - row_group_start) / STANDARD_VECTOR_SIZE;
+	const bool has_update_node = GetUpdateNode(*write_lock, vector_index).IsSet();
+	if (!base_data && !has_update_node) {
+		return false;
 	}
 
 	UnifiedVectorFormat update_format;
@@ -1613,13 +1612,13 @@ bool UpdateSegment::Update(TransactionData transaction, DuckTableEntry &table_en
 	count = SortSelectionVector(sel, count, ids);
 	D_ASSERT(count > 0);
 
-	// get the vector index based on the first id
-	// we assert that all updates must be part of the same vector
-	auto first_id = ids[sel.get_index(0)];
-	idx_t vector_index = (UnsafeNumericCast<idx_t>(first_id) - row_group_start) / STANDARD_VECTOR_SIZE;
-	idx_t vector_offset = row_group_start + vector_index * STANDARD_VECTOR_SIZE;
+	// all updates in a batch belong to the same vector
+	D_ASSERT(ids[sel.get_index(0)] >= UnsafeNumericCast<row_t>(row_group_start));
+	D_ASSERT((UnsafeNumericCast<idx_t>(ids[sel.get_index(0)]) - row_group_start) / STANDARD_VECTOR_SIZE ==
+	         vector_index);
+	const idx_t vector_offset = row_group_start + vector_index * STANDARD_VECTOR_SIZE;
 
-	if (!GetUpdateNode(*write_lock, vector_index).IsSet()) {
+	if (!has_update_node) {
 		// get a list of effective updates - i.e. updates that actually change rows
 		// if updates have the same value as the base row we can skip them
 		// we only do that if we have no updates for this vector
@@ -1633,8 +1632,6 @@ bool UpdateSegment::Update(TransactionData transaction, DuckTableEntry &table_en
 		}
 	}
 	InitializeUpdateInfo(vector_index);
-
-	D_ASSERT(idx_t(first_id) >= row_group_start);
 
 	if (!root->info[vector_index].IsSet()) {
 		// there are no updates for this vector yet: create the root update info
