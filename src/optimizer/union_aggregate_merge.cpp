@@ -7,7 +7,10 @@
 #include "duckdb/common/unordered_map.hpp"
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/common/value_operations/value_operations.hpp"
+#include "duckdb/execution/index/art/art.hpp"
+#include "duckdb/execution/index/bound_index.hpp"
 #include "duckdb/function/partition_stats.hpp"
+#include "duckdb/main/settings.hpp"
 #include "duckdb/optimizer/column_binding_replacer.hpp"
 #include "duckdb/optimizer/filter_combiner.hpp"
 #include "duckdb/optimizer/filter_pushdown.hpp"
@@ -35,6 +38,9 @@
 #include "duckdb/storage/statistics/numeric_stats.hpp"
 #include "duckdb/storage/statistics/string_stats.hpp"
 #include "duckdb/storage/storage_info.hpp"
+#include "duckdb/storage/table/data_table_info.hpp"
+#include "duckdb/storage/table/index_entry.hpp"
+#include "duckdb/storage/table/table_index_list.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -114,6 +120,11 @@ class UnionAggregateMerge {
 	//! compared through a pointer and, with a long common prefix, over many bytes, and cost up to 1.5 per constant
 	static constexpr double INLINE_STRING_COST = 0.6;
 	static constexpr double LONG_STRING_COST = 1.5;
+	//! The cost of a row that a scan fetches through an ART index on the compared column, relative to the cost of a
+	//! row of a sequential scan of a checkpointed table (measured at one thread over 10 million rows: a few thousand
+	//! rows spread over the row groups cost 200 to 250 ns each to fetch, against 0.9 ns per row of a sequential scan;
+	//! a hundred thousand rows and more cost half as much each, but exceed the limit of an index scan)
+	static constexpr double INDEX_ROW_COST = 250;
 	//! Constants of the select list are joined to the groups if the aggregate is estimated to return at most one
 	//! row for this many rows of its input
 	static constexpr double MIN_GROUP_REDUCTION = 16;
@@ -803,6 +814,60 @@ private:
 		return std::ceil(MaxValue<double>(rows, 1) / task_rows);
 	}
 
+	//! The tasks that a scan of this many rows through an index hands out to threads, one per vector of row ids
+	static double IndexScanTasks(double rows) {
+		return std::ceil(MaxValue<double>(rows, 1) / STANDARD_VECTOR_SIZE);
+	}
+
+	//! The most rows that a scan of the varying table fetches through an ART index on the compared column instead of
+	//! reading its row groups (ARTScanInit: index_scan_max_count, index_scan_percentage). The scan uses the first
+	//! index that holds the keys of its filters and stays within the limit (TableScanInitGlobal). False where no
+	//! scan of the table can use such an index: the branches compare several columns, no ART indexes the compared
+	//! column by itself, or the index is not bound and cannot be
+	bool IndexScanRowLimit(const LogicalGet &get, const vector<idx_t> &key_columns, double &row_limit) {
+		auto &context = optimizer.context;
+		auto table = get.GetTable();
+		if (key_columns.size() != 1 || !table || !table->IsDuckTable()) {
+			return false;
+		}
+		auto &column_id = get.GetColumnIds()[key_columns[0]];
+		if (column_id.IsVirtualColumn() || column_id.HasChildren()) {
+			return false;
+		}
+		auto &storage = table->Cast<DuckTableEntry>().GetStorage();
+		auto &info = storage.GetDataTableInfo();
+		auto &indexes = info->GetIndexes();
+		if (indexes.Empty()) {
+			return false;
+		}
+		// the scan binds the indexes of the table before it looks for one to use, so a filtered scan binds them anyway
+		if (indexes.HasUnbound()) {
+			info->BindIndexes(context, string(ART::TYPE_NAME), true);
+		}
+		const auto physical_column = table->GetColumn(LogicalIndex(column_id.GetPrimaryIndex())).Physical().index;
+		const auto &key_type = get.GetColumnType(column_id);
+		bool found = false;
+		for (auto entry : indexes.BuiltIndexEntries()) {
+			if (found || entry->GetBindState() != IndexBindState::BOUND || entry->GetIndexType() != ART::TYPE_NAME) {
+				continue;
+			}
+			auto handle = entry->GetReadHandle<BoundIndex>();
+			auto &index = *handle;
+			// a scan looks up one column, whose values the ART holds as they are (ART::TryInitializeScan)
+			found = index.GetColumnIds().size() == 1 && index.GetColumnIds()[0] == physical_column &&
+			        index.unbound_expressions.size() == 1 &&
+			        index.unbound_expressions[0]->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF &&
+			        index.logical_types.size() == 1 && index.logical_types[0] == key_type;
+		}
+		if (!found) {
+			return false;
+		}
+		const auto max_count = double(Settings::Get<IndexScanMaxCountSetting>(context));
+		const auto percentage = Settings::Get<IndexScanPercentageSetting>(context);
+		row_limit = MaxValue(max_count, std::floor(double(storage.GetTotalRows()) * percentage));
+		return true;
+	}
+
 	//! The column that a join compares, where the join reads it from a scan directly or through a cast between
 	//! integer widths, which the filter of the hash join on the other side is pushed through as well
 	//! (JoinFilterPushdownOptimizer)
@@ -1165,7 +1230,11 @@ private:
 	//! but the merged aggregate has more groups and columns to group by, and where the branches have no groups it is
 	//! a hash aggregate instead of a simple one, so a row is taken to cost it twice as much. Where the rows of the
 	//! varying table are clustered by the compared column, and the branches read disjoint parts of it, or where a
-	//! join below the aggregate returns many more rows than the scans read, there is nothing to gain.
+	//! join below the aggregate returns many more rows than the scans read, there is nothing to gain. Where an ART
+	//! index on the compared column lets a scan fetch the rows that its filters select instead of reading its row
+	//! groups (IndexScanRowLimit), the scan of a branch costs the rows that it fetches (INDEX_ROW_COST each), and so
+	//! does the merged scan where the rows of all branches stay within the limit of an index scan, which they exceed
+	//! sooner than those of one branch.
 	//!
 	//! The branches also run next to each other, where the merged plan is one pipeline. That is the same as long as
 	//! one scan has work for all threads, but the branches over a small table that few threads can share use more
@@ -1189,29 +1258,51 @@ private:
 			branch_rows = merged_rows = double(get.EstimateCardinality(context));
 			merged_tasks = ScanTasks(get, merged_rows);
 		}
-		// the rows of the other scans, of which a scan joined to the varying scan reads the part that the keys of a
-		// branch select. As every branch estimates the rows of its varying scan for itself, that is the share of its
-		// table
+		double branch_tasks = branch_count * merged_tasks;
+		// the rows of the varying table that the filters of the branches select, for all branches together, as every
+		// branch estimates them for itself. A scan fetches them through an index on the compared column, and a scan
+		// joined to the varying scan reads the part of its table whose keys they hold
 		RelationStatsExtractor extractor(context);
 		unordered_map<TableIndex, ProjectionIndex> keys;
 		JoinKeys(aggregate, get, keys);
+		double index_limit = 0;
+		const bool indexed = IndexScanRowLimit(get, key_columns, index_limit);
+		double selected_rows = 0;
+		bool selected_known = false;
+		if (indexed || !keys.empty()) {
+			selected_known = EstimateBranchRows(
+			    extractor, merged,
+			    [&](Branch &branch) -> LogicalOperator & { return *branch.scans[varying_scan].get(); }, selected_rows);
+			if (!selected_known && !keys.empty()) {
+				return false;
+			}
+		}
+		// the scan of a branch fetches the rows of its constants through the index where they stay within the limit
+		// of an index scan, in tasks of a vector of row ids each. The merged scan fetches the rows of all branches
+		// where those stay within the limit, and reads its row groups otherwise
+		if (indexed && selected_known) {
+			if (selected_rows / branch_count <= index_limit) {
+				branch_rows = INDEX_ROW_COST * selected_rows;
+				branch_tasks = branch_count * IndexScanTasks(selected_rows / branch_count);
+			}
+			if (selected_rows <= index_limit) {
+				merged_rows = INDEX_ROW_COST * selected_rows;
+				merged_tasks = IndexScanTasks(selected_rows);
+			}
+		}
+		// the rows of the other scans, of which a scan joined to the varying scan reads the part that the keys of a
+		// branch select, which is the share of its table that the rows of the branch make up
 		double varying_rows = 0;
 		double branch_share = 1;
 		if (!keys.empty()) {
-			if (!EstimateBranchRows(
-			        extractor, merged,
-			        [&](Branch &branch) -> LogicalOperator & { return *branch.scans[varying_scan].get(); },
-			        varying_rows)) {
-				return false;
-			}
-			varying_rows /= branch_count;
+			varying_rows = selected_rows / branch_count;
 			const auto table_rows = double(get.EstimateCardinality(context));
 			branch_share = table_rows > 0 ? MinValue<double>(1, varying_rows / table_rows) : 1;
 		}
 		OtherScans other;
 		OtherScanRows(aggregate, get, keys, varying_rows, branch_share, branch_count, other);
 		const auto threads = double(TaskScheduler::GetScheduler(context).NumberOfThreads());
-		const auto branch_threads = MinValue(threads, MaxValue(other.branch_tasks, branch_count * merged_tasks));
+		const auto branch_threads = MinValue(threads, MaxValue(other.branch_tasks, branch_tasks));
 		const auto merged_threads = MinValue(threads, MaxValue(other.merged_tasks, merged_tasks));
 		// what the merged scan compares a row with more than a branch, which is the IN list of the constants of one
 		// column, unless they make a range (FilterCombiner::IsDenseRange), or the OR of the conjunctions of several

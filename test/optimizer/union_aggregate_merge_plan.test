@@ -988,6 +988,64 @@ EXPLAIN SELECT 0 AS b, count(*), sum(amount) FROM cl.inline_codes WHERE kv = 'co
 ----
 physical_plan	<!REGEX>:.*Union.*
 
+# an ART index on the compared column lets the scan of a branch fetch its rows instead of reading the table, as long
+# as they stay within the limit of an index scan (index_scan_max_count, index_scan_percentage). The rows of all
+# branches together exceed the limit sooner, so that one pass would read the whole table where every branch fetches
+# a thousand rows: the branches are kept. Where the rows of all branches fit the limit, one pass fetches the same
+# rows as the branches and saves nothing. Where no branch fits the limit, or without the index, every branch reads
+# the table and the branches are merged
+statement ok
+CREATE TABLE keyed AS SELECT (hash(i) % 1200)::INTEGER AS k, i::BIGINT AS v FROM range(1200000) r(i);
+
+statement ok
+CREATE TABLE unkeyed AS SELECT * FROM keyed;
+
+statement ok
+CREATE INDEX keyed_k ON keyed(k);
+
+statement ok
+SET index_scan_max_count = 2000;
+
+statement ok
+SET index_scan_percentage = 0;
+
+query II
+EXPLAIN SELECT 'a' AS n, count(*), sum(v) FROM keyed WHERE k = 1 UNION ALL SELECT 'b', count(*), sum(v) FROM keyed WHERE k = 2 UNION ALL SELECT 'c', count(*), sum(v) FROM keyed WHERE k = 3;
+----
+physical_plan	<REGEX>:.*Union.*
+
+query II
+EXPLAIN ANALYZE SELECT 'a' AS n, count(*), sum(v) FROM keyed WHERE k = 1 UNION ALL SELECT 'b', count(*), sum(v) FROM keyed WHERE k = 2 UNION ALL SELECT 'c', count(*), sum(v) FROM keyed WHERE k = 3;
+----
+analyzed_plan	<REGEX>:.*Index Scan.*
+
+query II
+EXPLAIN SELECT 'a' AS n, count(*), sum(v) FROM unkeyed WHERE k = 1 UNION ALL SELECT 'b', count(*), sum(v) FROM unkeyed WHERE k = 2 UNION ALL SELECT 'c', count(*), sum(v) FROM unkeyed WHERE k = 3;
+----
+physical_plan	<!REGEX>:.*Union.*
+
+statement ok
+SET index_scan_max_count = 4000;
+
+query II
+EXPLAIN SELECT 'a' AS n, count(*), sum(v) FROM keyed WHERE k = 1 UNION ALL SELECT 'b', count(*), sum(v) FROM keyed WHERE k = 2 UNION ALL SELECT 'c', count(*), sum(v) FROM keyed WHERE k = 3;
+----
+physical_plan	<REGEX>:.*Union.*
+
+statement ok
+SET index_scan_max_count = 500;
+
+query II
+EXPLAIN SELECT 'a' AS n, count(*), sum(v) FROM keyed WHERE k = 1 UNION ALL SELECT 'b', count(*), sum(v) FROM keyed WHERE k = 2 UNION ALL SELECT 'c', count(*), sum(v) FROM keyed WHERE k = 3;
+----
+physical_plan	<!REGEX>:.*Union.*
+
+statement ok
+RESET index_scan_max_count;
+
+statement ok
+RESET index_scan_percentage;
+
 # the rule can be disabled
 statement ok
 SET disabled_optimizers = 'union_aggregate_merge';
