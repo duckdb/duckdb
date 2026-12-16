@@ -536,7 +536,7 @@ public:
 		const bool has_copy_from = info.HasCopyFrom();
 		optional<TableFunction> from_function;
 		if (has_copy_from && from_overloads) {
-			from_function = SelectReadFunction(*from_overloads);
+			from_function = SelectReadFunction(*from_overloads, info.from_table_function);
 		}
 		if (!has_copy_to && !has_copy_from) {
 			throw InvalidInputException(
@@ -592,8 +592,9 @@ public:
 	}
 
 private:
-	//! The overload that reads a file: a multi-file function's, or the one that takes the path as its only argument
-	static TableFunction SelectReadFunction(const TableFunctionSet &overloads) {
+	//! The overload that reads a file: a multi-file function's, or the one that takes the path, of type VARCHAR or
+	//! ANY, as its only required argument
+	static TableFunction SelectReadFunction(const TableFunctionSet &overloads, const Identifier &name) {
 		for (auto &function : overloads.functions) {
 			if (TableFunctionMultiFileWrapper::IsMultiFileFunction(*function)) {
 				return *function;
@@ -601,12 +602,18 @@ private:
 		}
 		for (auto &function : overloads.functions) {
 			auto &signature = function->GetSignature();
-			if (signature.GetPositionalParameterCount() >= 1 && signature.GetParameter(0).AcceptsPosition() &&
-			    signature.GetRequiredParameterCount() == 1 && !function->in_out_function && function->bind) {
+			if (signature.GetPositionalParameterCount() < 1 || !signature.GetParameter(0).AcceptsPosition() ||
+			    signature.GetRequiredParameterCount() != 1 || function->in_out_function || !function->bind) {
+				continue;
+			}
+			auto &type = signature.GetParameter(0).GetType();
+			if (type == LogicalType::VARCHAR || type.id() == LogicalTypeId::ANY) {
 				return *function;
 			}
 		}
-		throw InvalidInputException("The table function to read with has no overload that takes just a path.");
+		throw InvalidInputException("The table function %s to read with has no overload that takes just a path, of "
+		                            "type VARCHAR or ANY.",
+		                            name);
 	}
 
 public:

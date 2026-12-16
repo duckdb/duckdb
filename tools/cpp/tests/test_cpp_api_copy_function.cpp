@@ -462,6 +462,29 @@ TEST_CASE("Stable C++API: copy function binds its reader as a SQL call does", "[
 	REQUIRE(probe_args["foo"] == "INTEGER 1");
 }
 
+TEST_CASE("Stable C++API: copy function reads through the overload that takes a path", "[cpp_api]") {
+	auto db = Instance(":memory:");
+	auto conn = db.Connect();
+	auto &factory = conn.GetFactory();
+	conn.Execute("CREATE TABLE target(i BIGINT)").Drain();
+	const auto path = duckdb::TestCreatePath("cpp_copy_from_overload.txt");
+
+	// A BIGINT overload registered before the VARCHAR one is passed over.
+	auto bigint_overload = MakeProbeReader(factory, "cpp_probe_overload", LogicalTypeId::BIGINT);
+	conn.Register(bigint_overload);
+	auto varchar_overload = MakeProbeReader(factory, "cpp_probe_overload", LogicalTypeId::VARCHAR);
+	conn.Register(varchar_overload);
+	RegisterProbeCopy(conn, "cpp_probe_overload_copy", "cpp_probe_overload");
+	REQUIRE(conn.Execute(CopyFromStatement("target", path, "cpp_probe_overload_copy")).Drain() == 3);
+	REQUIRE(probe_args["path"] == "VARCHAR " + path);
+
+	// A reader that takes no path it can be given is refused at registration.
+	auto bigint_only = MakeProbeReader(factory, "cpp_probe_bigint_only", LogicalTypeId::BIGINT);
+	conn.Register(bigint_only);
+	REQUIRE_THROWS_WITH(RegisterProbeCopy(conn, "cpp_probe_bigint_copy", "cpp_probe_bigint_only"),
+	                    Catch::Contains("cpp_probe_bigint_only") && Catch::Contains("takes just a path"));
+}
+
 // ---------------------------------------------------------------------------
 // Data flow: user data reaches every phase; a slot that was never set is refused.
 // ---------------------------------------------------------------------------
