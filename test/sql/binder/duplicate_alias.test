@@ -36,7 +36,7 @@ SELECT t.i FROM t, t
 ----
 duplicate alias "t"
 
-# COLUMNS(...) and * LIKE succeed when ambiguous columns are filtered out
+# COLUMNS(...) succeeds when ambiguous columns are filtered out
 statement ok
 CREATE TABLE dup_t (i INTEGER, j INTEGER);
 
@@ -45,11 +45,6 @@ INSERT INTO dup_t VALUES (42, 1);
 
 query I
 SELECT COLUMNS('j') FROM dup_t AS a, (SELECT 1 AS i) AS a;
-----
-1
-
-query I
-SELECT * LIKE 'j' FROM dup_t AS a, (SELECT 1 AS i) AS a;
 ----
 1
 

@@ -87,9 +87,7 @@ unique_ptr<ParsedExpression> ColumnQualifier::CreateStructExtract(unique_ptr<Par
 	return std::move(extract_fun);
 }
 
-// Build a candidate table-qualification interpretation for "[qualifiers...].table":
-// - has_catalog == true:  names[0] is the catalog, names[1..table_index-1] is the schema path
-// - has_catalog == false: no catalog, names[0..table_index-1] is the schema path
+// qualify names[table_index] with the non-empty names before it, names[0] being the catalog if has_catalog is set
 static BindingAlias MakeTableQualification(const vector<Identifier> &names, idx_t table_index, bool has_catalog) {
 	D_ASSERT(!has_catalog || table_index >= 1);
 	D_ASSERT(!names[table_index].empty());
