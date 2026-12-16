@@ -393,59 +393,7 @@ static FilterPropagateResult PropagateComparisonTemplated(const BaseStatistics &
 	if (!LessThanEquals::Operation(lmin, lmax) || !LessThanEquals::Operation(rmin, rmax)) {
 		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 	}
-	const auto always_true =
-	    has_null ? FilterPropagateResult::FILTER_TRUE_OR_NULL : FilterPropagateResult::FILTER_ALWAYS_TRUE;
-	const auto always_false =
-	    has_null ? FilterPropagateResult::FILTER_FALSE_OR_NULL : FilterPropagateResult::FILTER_ALWAYS_FALSE;
-	switch (comparison) {
-	case ExpressionType::COMPARE_EQUAL:
-		if (GreaterThan::Operation(lmin, rmax) || GreaterThan::Operation(rmin, lmax)) {
-			return always_false;
-		}
-		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
-	case ExpressionType::COMPARE_NOTEQUAL:
-		if (Equals::Operation(lmin, lmax) && Equals::Operation(rmin, rmax) && Equals::Operation(lmin, rmin)) {
-			return always_false;
-		}
-		if (GreaterThan::Operation(lmin, rmax) || GreaterThan::Operation(rmin, lmax)) {
-			return always_true;
-		}
-		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
-	case ExpressionType::COMPARE_GREATERTHAN:
-		if (GreaterThan::Operation(lmin, rmax)) {
-			return always_true;
-		}
-		if (GreaterThanEquals::Operation(rmin, lmax)) {
-			return always_false;
-		}
-		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
-	case ExpressionType::COMPARE_GREATERTHANOREQUALTO:
-		if (GreaterThanEquals::Operation(lmin, rmax)) {
-			return always_true;
-		}
-		if (GreaterThan::Operation(rmin, lmax)) {
-			return always_false;
-		}
-		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
-	case ExpressionType::COMPARE_LESSTHAN:
-		if (LessThan::Operation(lmax, rmin)) {
-			return always_true;
-		}
-		if (GreaterThanEquals::Operation(lmin, rmax)) {
-			return always_false;
-		}
-		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
-	case ExpressionType::COMPARE_LESSTHANOREQUALTO:
-		if (LessThanEquals::Operation(lmax, rmin)) {
-			return always_true;
-		}
-		if (GreaterThan::Operation(lmin, rmax)) {
-			return always_false;
-		}
-		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
-	default:
-		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
-	}
+	return BaseStatistics::PropagateComparisonBounds(lmin, lmax, rmin, rmax, comparison, has_null);
 }
 
 FilterPropagateResult NumericStats::PropagateComparison(const BaseStatistics &lstats, const BaseStatistics &rstats,

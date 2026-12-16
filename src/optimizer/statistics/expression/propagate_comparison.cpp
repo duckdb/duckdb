@@ -25,72 +25,6 @@ static Value GetStringStatsMax(const BaseStatistics &stats) {
 	return Value();
 }
 
-static bool RangesDoNotOverlap(const Value &lmin, const Value &lmax, const Value &rmin, const Value &rmax) {
-	return (!lmin.IsNull() && !rmax.IsNull() && lmin > rmax) || (!rmin.IsNull() && !lmax.IsNull() && rmin > lmax);
-}
-
-static bool RangesAreEqualConstants(const Value &lmin, const Value &lmax, const Value &rmin, const Value &rmax) {
-	return !lmin.IsNull() && !lmax.IsNull() && !rmin.IsNull() && !rmax.IsNull() && lmin == lmax && rmin == rmax &&
-	       lmin == rmin;
-}
-
-static FilterPropagateResult PropagateValueComparison(const Value &lmin, const Value &lmax, const Value &rmin,
-                                                      const Value &rmax, ExpressionType comparison, bool has_null) {
-	const auto always_true =
-	    has_null ? FilterPropagateResult::FILTER_TRUE_OR_NULL : FilterPropagateResult::FILTER_ALWAYS_TRUE;
-	const auto always_false =
-	    has_null ? FilterPropagateResult::FILTER_FALSE_OR_NULL : FilterPropagateResult::FILTER_ALWAYS_FALSE;
-	switch (comparison) {
-	case ExpressionType::COMPARE_EQUAL:
-		if (RangesDoNotOverlap(lmin, lmax, rmin, rmax)) {
-			return always_false;
-		}
-		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
-	case ExpressionType::COMPARE_NOTEQUAL:
-		if (RangesAreEqualConstants(lmin, lmax, rmin, rmax)) {
-			return always_false;
-		}
-		if (RangesDoNotOverlap(lmin, lmax, rmin, rmax)) {
-			return always_true;
-		}
-		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
-	case ExpressionType::COMPARE_GREATERTHAN:
-		if (!lmin.IsNull() && !rmax.IsNull() && lmin > rmax) {
-			return always_true;
-		}
-		if (!rmin.IsNull() && !lmax.IsNull() && rmin >= lmax) {
-			return always_false;
-		}
-		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
-	case ExpressionType::COMPARE_GREATERTHANOREQUALTO:
-		if (!lmin.IsNull() && !rmax.IsNull() && lmin >= rmax) {
-			return always_true;
-		}
-		if (!rmin.IsNull() && !lmax.IsNull() && rmin > lmax) {
-			return always_false;
-		}
-		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
-	case ExpressionType::COMPARE_LESSTHAN:
-		if (!lmax.IsNull() && !rmin.IsNull() && lmax < rmin) {
-			return always_true;
-		}
-		if (!lmin.IsNull() && !rmax.IsNull() && lmin >= rmax) {
-			return always_false;
-		}
-		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
-	case ExpressionType::COMPARE_LESSTHANOREQUALTO:
-		if (!lmax.IsNull() && !rmin.IsNull() && lmax <= rmin) {
-			return always_true;
-		}
-		if (!lmin.IsNull() && !rmax.IsNull() && lmin > rmax) {
-			return always_false;
-		}
-		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
-	default:
-		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
-	}
-}
-
 bool StatisticsPropagator::HasNoValidValue(optional_ptr<const BaseStatistics> stats) {
 	// statistics that hold neither NULL nor non-NULL values describe an empty input, which is left alone
 	return stats && stats->CanHaveNull() && !stats->CanHaveNoNull();
@@ -117,7 +51,7 @@ FilterPropagateResult StatisticsPropagator::PropagateComparison(const BaseStatis
 			// no stats available: nothing to prune
 			return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 		}
-		return PropagateValueComparison(NumericStats::Min(lstats), NumericStats::Max(lstats), NumericStats::Min(rstats),
+		return BaseStatistics::PropagateComparisonBounds(NumericStats::Min(lstats), NumericStats::Max(lstats), NumericStats::Min(rstats),
 		                                NumericStats::Max(rstats), comparison, has_null);
 	}
 	case StatisticsType::STRING_STATS: {
@@ -141,7 +75,7 @@ FilterPropagateResult StatisticsPropagator::PropagateComparison(const BaseStatis
 			rmax = GetStringStatsMax(rstats);
 		}
 		bool has_null = lstats.CanHaveNull() || rstats.CanHaveNull();
-		return PropagateValueComparison(lmin, lmax, rmin, rmax, comparison, has_null);
+		return BaseStatistics::PropagateComparisonBounds(lmin, lmax, rmin, rmax, comparison, has_null);
 	}
 	case StatisticsType::BIGNUM_STATS: {
 		if (lstats.GetType() != rstats.GetType() || !BignumStats::HasMinMax(lstats) ||
@@ -149,7 +83,7 @@ FilterPropagateResult StatisticsPropagator::PropagateComparison(const BaseStatis
 			return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 		}
 		bool has_null = lstats.CanHaveNull() || rstats.CanHaveNull();
-		return PropagateValueComparison(BignumStats::Min(lstats), BignumStats::Max(lstats), BignumStats::Min(rstats),
+		return BaseStatistics::PropagateComparisonBounds(BignumStats::Min(lstats), BignumStats::Max(lstats), BignumStats::Min(rstats),
 		                                BignumStats::Max(rstats), comparison, has_null);
 	}
 	default:
