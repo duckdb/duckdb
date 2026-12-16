@@ -15,6 +15,7 @@
 #include "duckdb/common/shared_ptr.hpp"
 #include "duckdb/common/enums/file_compression_type.hpp"
 #include "json_enums.hpp"
+#include "duckdb/common/types/timestamp.hpp"
 #include "duckdb/common/types/type_map.hpp"
 #include "duckdb/function/scalar/strftime_format.hpp"
 
@@ -58,12 +59,19 @@ struct DateFormatMap {
 	friend class MutableDateFormatMap;
 
 public:
-	explicit DateFormatMap(type_id_map_t<vector<StrpTimeFormat>> candidate_formats_p)
-	    : candidate_formats(std::move(candidate_formats_p)) {
+	static constexpr idx_t ISO_FORMAT_INDEX = DConstants::INVALID_INDEX - 1;
+
+	explicit DateFormatMap(type_id_map_t<vector<StrpTimeFormat>> candidate_formats_p,
+	                       bool allow_iso_timestamp_p = false)
+	    : candidate_formats(std::move(candidate_formats_p)), allow_iso_timestamp(allow_iso_timestamp_p) {
 	}
 
 	bool HasFormats(LogicalTypeId type) const {
 		return HasFormats(candidate_formats, type);
+	}
+
+	bool AllowIsoTimestamp() const {
+		return allow_iso_timestamp;
 	}
 
 	const StrpTimeFormat &GetFormat(LogicalTypeId type) const {
@@ -101,8 +109,66 @@ public:
 		return candidate_formats.find(type) != candidate_formats.end();
 	}
 
+	static bool IsSpecialTimestampValue(const string_t &value) {
+		return StringUtil::CIEquals(value.GetString(), "infinity") ||
+		       StringUtil::CIEquals(value.GetString(), "-infinity") ||
+		       StringUtil::CIEquals(value.GetString(), "+infinity") ||
+		       StringUtil::CIEquals(value.GetString(), "epoch");
+	}
+
+	static bool IsIsoTimestampString(const string_t &value, bool &is_special) {
+		is_special = false;
+		const auto str = value.GetData();
+		const auto len = value.GetSize();
+		if (len == 0) {
+			return false;
+		}
+		if (IsSpecialTimestampValue(value)) {
+			is_special = true;
+			return true;
+		}
+		// Require YYYY-MM-DD followed by 'T' or ' ' so bare dates stay DATE and
+		// regional DD-MM-YYYY / YY-MM-DD strings stay on their StrpTimeFormat templates.
+		if (len < 12) {
+			return false;
+		}
+		for (idx_t i = 0; i < 4; i++) {
+			if (!StringUtil::CharacterIsDigit(str[i])) {
+				return false;
+			}
+		}
+		if (str[4] != '-' || !StringUtil::CharacterIsDigit(str[5]) || !StringUtil::CharacterIsDigit(str[6]) ||
+		    str[7] != '-' || !StringUtil::CharacterIsDigit(str[8]) || !StringUtil::CharacterIsDigit(str[9])) {
+			return false;
+		}
+		return str[10] == 'T' || str[10] == ' ';
+	}
+
+	static bool TryParseIsoTimestamp(const string_t &value, timestamp_t &result, string &error_message) {
+		bool is_special = false;
+		if (!IsIsoTimestampString(value, is_special)) {
+			error_message = Timestamp::FormatError(value);
+			return false;
+		}
+		int32_t nanos = 0;
+		// TryConvertTimestampTZ reuses `has_offset` as Date::TryConvertDate's `special` flag, so
+		// `strict = true` must be skipped for specials while still rejecting trailing Z/±HH:MM offsets.
+		const auto res =
+		    Timestamp::TryConvertTimestamp(value.GetData(), value.GetSize(), result, false, &nanos, !is_special);
+		if (res == TimestampCastResult::SUCCESS) {
+			return true;
+		}
+		if (res == TimestampCastResult::ERROR_RANGE) {
+			error_message = Timestamp::RangeError(value);
+		} else {
+			error_message = Timestamp::FormatError(value);
+		}
+		return false;
+	}
+
 private:
 	type_id_map_t<vector<StrpTimeFormat>> candidate_formats;
+	bool allow_iso_timestamp = false;
 	shared_ptr<const DateFormatNode> detected_formats;
 };
 
@@ -119,6 +185,11 @@ public:
 	idx_t NumberOfFormats(LogicalTypeId type) {
 		lock_guard<mutex> lock(format_lock);
 		return date_format_map.candidate_formats.at(type).size();
+	}
+
+	bool AllowIsoTimestamp() {
+		lock_guard<mutex> lock(format_lock);
+		return date_format_map.AllowIsoTimestamp();
 	}
 
 	bool GetFormatAtIndex(LogicalTypeId type, idx_t index, StrpTimeFormat &format) {

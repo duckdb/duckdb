@@ -441,9 +441,35 @@ static bool TryOneFormat(const StrpTimeFormat &fmt, LogicalTypeId type_id, const
 	return true;
 }
 
+static bool TransformIsoTimestamp(const Vector &string_vector, const idx_t count, Vector &result,
+                                  JSONTransformOptions &options, const bool has_earlier_error) {
+	const auto source_strings = FlatVector::GetData<string_t>(string_vector);
+	const auto &source_validity = FlatVector::Validity(string_vector);
+
+	auto target_vals = FlatVector::GetDataMutable<timestamp_t>(result);
+	auto &target_validity = FlatVector::ValidityMutable(result);
+
+	bool success = true;
+	string error_message;
+	for (idx_t i = 0; i < count; i++) {
+		if (!source_validity.RowIsValid(i)) {
+			target_validity.SetInvalid(i);
+		} else if (!DateFormatMap::TryParseIsoTimestamp(source_strings[i], target_vals[i], error_message)) {
+			target_validity.SetInvalid(i);
+			if (success && !has_earlier_error && options.strict_cast) {
+				options.error_message = std::move(error_message);
+				options.object_index = i;
+				success = false;
+			}
+			error_message.clear();
+		}
+	}
+	return success;
+}
+
 template <class OP, class T>
 static bool TransformStringWithFormat(const Vector &string_vector, const StrpTimeFormat &format, const idx_t count,
-                                      Vector &result, JSONTransformOptions &options) {
+                                      Vector &result, JSONTransformOptions &options, const bool has_earlier_error) {
 	const auto source_strings = FlatVector::GetData<string_t>(string_vector);
 	const auto &source_validity = FlatVector::Validity(string_vector);
 
@@ -451,15 +477,18 @@ static bool TransformStringWithFormat(const Vector &string_vector, const StrpTim
 	auto &target_validity = FlatVector::ValidityMutable(result);
 
 	bool success = true;
+	string error_message;
 	for (idx_t i = 0; i < count; i++) {
 		if (!source_validity.RowIsValid(i)) {
 			target_validity.SetInvalid(i);
-		} else if (!OP::template Operation<T>(format, source_strings[i], target_vals[i], options.error_message)) {
+		} else if (!OP::template Operation<T>(format, source_strings[i], target_vals[i], error_message)) {
 			target_validity.SetInvalid(i);
-			if (success && options.strict_cast) {
+			if (success && !has_earlier_error && options.strict_cast) {
+				options.error_message = std::move(error_message);
 				options.object_index = i;
 				success = false;
 			}
+			error_message.clear();
 		}
 	}
 	return success;
@@ -478,11 +507,13 @@ struct ScopedFormatNode {
 };
 
 static bool TransformWithResolvedFormat(const Vector &string_vector, const StrpTimeFormat &format, const idx_t count,
-                                        Vector &result, JSONTransformOptions &options) {
+                                        Vector &result, JSONTransformOptions &options, const bool has_earlier_error) {
 	if (result.GetType().id() == LogicalTypeId::DATE) {
-		return TransformStringWithFormat<TryParseDate, date_t>(string_vector, format, count, result, options);
+		return TransformStringWithFormat<TryParseDate, date_t>(string_vector, format, count, result, options,
+		                                                       has_earlier_error);
 	}
-	return TransformStringWithFormat<TryParseTimeStamp, timestamp_t>(string_vector, format, count, result, options);
+	return TransformStringWithFormat<TryParseTimeStamp, timestamp_t>(string_vector, format, count, result, options,
+	                                                                 has_earlier_error);
 }
 
 static bool TransformFromStringWithFormat(yyjson_val *vals[], Vector &result, const idx_t count,
@@ -492,29 +523,67 @@ static bool TransformFromStringWithFormat(yyjson_val *vals[], Vector &result, co
 	if (!JSONTransform::GetStringVector(vals, count, result.GetType(), string_vector, options)) {
 		success = false;
 	}
+	const bool has_earlier_error = !success;
 
 	const auto result_type_id = result.GetType().id();
 	D_ASSERT(result_type_id == LogicalTypeId::DATE || result_type_id == LogicalTypeId::TIMESTAMP);
-	const auto &formats = options.date_format_map->GetFormats(result_type_id);
+	static const vector<StrpTimeFormat> EMPTY_FORMATS;
+	const auto &formats = options.date_format_map->HasFormats(result_type_id)
+	                          ? options.date_format_map->GetFormats(result_type_id)
+	                          : EMPTY_FORMATS;
+	const bool allow_iso_timestamp =
+	    result_type_id == LogicalTypeId::TIMESTAMP && options.date_format_map->AllowIsoTimestamp();
 	const auto source_strings = FlatVector::GetData<string_t>(string_vector);
 	const auto &source_validity = FlatVector::Validity(string_vector);
 	auto &target_validity = FlatVector::ValidityMutable(result);
 
 	optional_idx resolved_idx;
-	if (formats.size() == 1) {
+	if (formats.size() == 1 && !allow_iso_timestamp) {
 		resolved_idx = 0;
 	} else if (options.format_node) {
 		resolved_idx = result_type_id == LogicalTypeId::DATE ? options.format_node->date_format_idx
 		                                                     : options.format_node->timestamp_format_idx;
 	}
-	if (resolved_idx.IsValid() && resolved_idx.GetIndex() < formats.size()) {
-		if (!TransformWithResolvedFormat(string_vector, formats[resolved_idx.GetIndex()], count, result, options)) {
-			success = false;
+	if (resolved_idx.IsValid()) {
+		if (resolved_idx.GetIndex() == DateFormatMap::ISO_FORMAT_INDEX && allow_iso_timestamp) {
+			if (!TransformIsoTimestamp(string_vector, count, result, options, has_earlier_error)) {
+				success = false;
+			}
+			return success;
 		}
-		return success;
+		if (resolved_idx.GetIndex() < formats.size()) {
+			if (!TransformWithResolvedFormat(string_vector, formats[resolved_idx.GetIndex()], count, result, options,
+			                                 has_earlier_error)) {
+				success = false;
+			}
+			return success;
+		}
 	}
 
-	// Find one format that fits every valid value in this vector before falling back per-row
+	// Fallback when no per-column format was resolved (e.g. explicit columns with auto_detect, or UNION members)
+	if (allow_iso_timestamp) {
+		bool matched_all = true;
+		string error_message;
+		auto target_vals = FlatVector::GetDataMutable<timestamp_t>(result);
+		for (idx_t i = 0; i < count; i++) {
+			if (!source_validity.RowIsValid(i)) {
+				continue;
+			}
+			if (!DateFormatMap::TryParseIsoTimestamp(source_strings[i], target_vals[i], error_message)) {
+				matched_all = false;
+				break;
+			}
+		}
+		if (matched_all) {
+			for (idx_t i = 0; i < count; i++) {
+				if (!source_validity.RowIsValid(i)) {
+					target_validity.SetInvalid(i);
+				}
+			}
+			return success;
+		}
+	}
+
 	for (idx_t j = formats.size(); j > 0; j--) {
 		bool matched_all = true;
 		string error_message;
@@ -544,12 +613,17 @@ static bool TransformFromStringWithFormat(yyjson_val *vals[], Vector &result, co
 		}
 		bool parsed = false;
 		string error_message;
+		if (allow_iso_timestamp) {
+			auto target_vals = FlatVector::GetDataMutable<timestamp_t>(result);
+			parsed = DateFormatMap::TryParseIsoTimestamp(source_strings[i], target_vals[i], error_message);
+		}
 		for (idx_t j = formats.size(); j > 0 && !parsed; j--) {
 			parsed = TryOneFormat(formats[j - 1], result_type_id, source_strings[i], result, i, error_message);
 		}
 		if (!parsed) {
 			target_validity.SetInvalid(i);
 			if (success && options.strict_cast) {
+				options.error_message = std::move(error_message);
 				options.object_index = i;
 				success = false;
 			}
@@ -1200,7 +1274,8 @@ bool JSONTransform::Transform(yyjson_val *vals[], yyjson_alc *alc, Vector &resul
                               JSONTransformOptions &options, optional_ptr<const ColumnIndex> column_index) {
 	auto result_type = result.GetType();
 	if ((result_type == LogicalTypeId::TIMESTAMP || result_type == LogicalTypeId::DATE) && options.date_format_map &&
-	    options.date_format_map->HasFormats(result_type.id())) {
+	    (options.date_format_map->HasFormats(result_type.id()) ||
+	     (result_type == LogicalTypeId::TIMESTAMP && options.date_format_map->AllowIsoTimestamp()))) {
 		// Auto-detected date/timestamp format during sampling
 		return TransformFromStringWithFormat(vals, result, count, options);
 	}

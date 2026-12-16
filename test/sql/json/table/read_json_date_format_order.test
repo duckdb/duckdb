@@ -159,3 +159,151 @@ query I
 select typeof(m) from read_json('{TEMP_DIR}/date_map_mixed.json', map_inference_threshold=2);
 ----
 MAP(VARCHAR, VARCHAR)
+
+# Nested struct, list, and map consistency across a 2048-row vector boundary
+statement ok
+copy (
+	select case when i <= 2048 then {'d': '01-02-2026'} else {'d': '11-30-2026'} end as s,
+	       case when i <= 2048 then ['01-02-2026'] else ['11-30-2026'] end as arr
+	from generate_series(1, 2049) t(i)
+) to '{TEMP_DIR}/date_nested_boundary.json' (format json);
+
+query III
+select s.d, arr[1], count(*) from read_json('{TEMP_DIR}/date_nested_boundary.json') group by all order by all;
+----
+2026-01-02	2026-01-02	2048
+2026-11-30	2026-11-30	1
+
+statement ok
+copy (
+	select case when i <= 2048 then '{"m":{"1":"01-02-2026","2":"03-04-2026"}}' else '{"m":{"1":"11-30-2026","2":"11-29-2026"}}' end
+	from generate_series(1, 2049) t(i)
+) to '{TEMP_DIR}/date_map_boundary.json' (format csv, quote '', header 0);
+
+query II
+select typeof(m), m['1'] from read_json('{TEMP_DIR}/date_map_boundary.json', map_inference_threshold=2) group by all order by all;
+----
+MAP(VARCHAR, DATE)	2026-01-02
+MAP(VARCHAR, DATE)	2026-11-30
+
+# Mixed ISO 8601 timestamp spellings remain TIMESTAMP across files and beyond the sample
+statement ok
+copy (select '2023-01-01 10:00:00' as ts) to '{TEMP_DIR}/iso_space.json' (format json);
+
+statement ok
+copy (select '2023-01-02T10:00:00' as ts) to '{TEMP_DIR}/iso_t.json' (format json);
+
+query II
+select typeof(ts), ts from read_json(['{TEMP_DIR}/iso_space.json', '{TEMP_DIR}/iso_t.json']) order by ts;
+----
+TIMESTAMP	2023-01-01 10:00:00
+TIMESTAMP	2023-01-02 10:00:00
+
+statement ok
+copy (
+	select case when i <= 20480 then '2023-01-01 10:00:00' else '2023-01-02T10:00:00' end as ts
+	from range(1, 20482) t(i)
+) to '{TEMP_DIR}/iso_later.json' (format json);
+
+query II
+select typeof(ts), count(ts) from read_json('{TEMP_DIR}/iso_later.json') group by all;
+----
+TIMESTAMP	20481
+
+# Dates in vector 1 followed by timestamps in vector 2 fall back to VARCHAR instead of failing scan
+statement ok
+copy (
+	select case when i <= 2048 then '2023-01-01' else '2023-01-02 10:00:00' end as v
+	from range(1, 2050) t(i)
+) to '{TEMP_DIR}/date_then_ts_boundary.json' (format json);
+
+query II
+select typeof(v), count(v) from read_json('{TEMP_DIR}/date_then_ts_boundary.json') group by all;
+----
+VARCHAR	2049
+
+# Unsampled format mismatch beyond the 20480-row sample errors cleanly or yields NULL with ignore_errors
+statement ok
+copy (
+	select case when i = 1 then '01-02-2026'
+	            when i <= 20480 then '11-30-2026'
+	            else '30-11-2026' end as d
+	from range(1, 20482) t(i)
+) to '{TEMP_DIR}/date_unsampled_mismatch.json' (format json);
+
+statement error
+select count(d) from read_json('{TEMP_DIR}/date_unsampled_mismatch.json');
+----
+Could not parse string "30-11-2026"
+
+query II
+select d is null, count(*) from read_json('{TEMP_DIR}/date_unsampled_mismatch.json', ignore_errors=true) group by all order by all;
+----
+false	20480
+true	1
+
+# Duplicate keys keep the first occurrence during both sampling and scanning (case-sensitive and case-insensitive)
+statement ok
+copy (select '{"d":"30-11-2026","d":"11-30-2026"}') to '{TEMP_DIR}/date_dup.json' (format csv, quote '', header 0);
+
+statement error
+select d from read_json('{TEMP_DIR}/date_dup.json');
+----
+duplicate key
+
+query I
+select d from read_json('{TEMP_DIR}/date_dup.json', ignore_errors=true);
+----
+2026-11-30
+
+statement ok
+copy (select '{"D":"30-11-2026","d":"11-30-2026"}') to '{TEMP_DIR}/date_dup_ci.json' (format csv, quote '', header 0);
+
+query I
+select d from read_json('{TEMP_DIR}/date_dup_ci.json', case_insensitive_keys=true, ignore_errors=true);
+----
+2026-11-30
+
+# Multiple bad dates in one vector report the first failing line and value
+statement ok
+copy (select * from (values ('bad-first'), ('bad-second')) t(d)) to '{TEMP_DIR}/date_bad_multi.json' (format json);
+
+statement error
+select d from read_json('{TEMP_DIR}/date_bad_multi.json', columns={d: 'DATE'}, dateformat='%Y-%m-%d');
+----
+bad-first
+
+# union_by_name, records=false, and GeoJSON properties resolve consistent date formats
+statement ok
+copy (select '01-02-2026' as d, 1 as a) to '{TEMP_DIR}/ubn_1.json' (format json);
+
+statement ok
+copy (select '11-30-2026' as d, 2 as b) to '{TEMP_DIR}/ubn_2.json' (format json);
+
+query III
+select d, a, b from read_json(['{TEMP_DIR}/ubn_1.json', '{TEMP_DIR}/ubn_2.json'], union_by_name=true) order by d;
+----
+2026-01-02	1	NULL
+2026-11-30	NULL	2
+
+statement ok
+copy (select '{"d":"01-02-2026"}' union all select '{"d":"11-30-2026"}') to '{TEMP_DIR}/records_false.json' (format csv, quote '', header 0);
+
+query I
+select json.d from read_json('{TEMP_DIR}/records_false.json', records=false);
+----
+2026-01-02
+2026-11-30
+
+statement ok
+copy (
+	select '{"type":"Feature","geometry":{"type":"Point","coordinates":[0,0]},"properties":{"d":"01-02-2026"}}'
+	union all
+	select '{"type":"Feature","geometry":{"type":"Point","coordinates":[1,1]},"properties":{"d":"11-30-2026"}}'
+) to '{TEMP_DIR}/geojson_dates.geojson' (format csv, quote '', header 0);
+
+query I
+select d from read_json('{TEMP_DIR}/geojson_dates.geojson');
+----
+2026-01-02
+2026-11-30

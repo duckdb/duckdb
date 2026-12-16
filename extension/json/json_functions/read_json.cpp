@@ -290,11 +290,13 @@ unique_ptr<JSONStructureNode> JSONScan::DetectStructure(ClientContext &context, 
 void JSONScan::StructureToColumns(ClientContext &context, JSONReaderOptions &options, const JSONStructureNode &node,
                                   vector<JSONFeatureColumn> &feature_columns, vector<LogicalType> &return_types,
                                   vector<Identifier> &names, optional_ptr<DateFormatMap> date_format_map) {
-	// Convert structure to logical type
+	// Convert structure to logical type (and record resolved per-field date/timestamp formats in one pass)
+	unique_ptr<DateFormatNode> detected_formats;
 	auto type = JSONStructure::StructureToType(context, node, options.max_depth, options.field_appearance_threshold,
-	                                           options.map_inference_threshold);
+	                                           options.map_inference_threshold, 0, LogicalType::JSON(),
+	                                           date_format_map ? &detected_formats : nullptr);
 	if (date_format_map) {
-		date_format_map->SetDetectedFormats(JSONStructure::ExtractDateFormats(node, type));
+		date_format_map->SetDetectedFormats(std::move(detected_formats));
 	}
 
 	// Auto-detect record type

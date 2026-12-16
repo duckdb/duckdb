@@ -56,7 +56,7 @@ private:
 	                                MutableDateFormatMap &date_format_map, bool user_specified_timestamp_format);
 	void EliminateCandidateTypes(idx_t vec_count, Vector &string_vector, MutableDateFormatMap &date_format_map,
 	                             bool user_specified_timestamp_format);
-	bool EliminateCandidateFormats(idx_t vec_count, Vector &string_vector, const Vector &result_vector,
+	bool EliminateCandidateFormats(idx_t vec_count, Vector &string_vector, LogicalTypeId type,
 	                               MutableDateFormatMap &date_format_map);
 
 public:
@@ -113,8 +113,8 @@ public:
 	static void MergeNodes(JSONStructureNode &merged, const JSONStructureNode &node);
 	static LogicalType StructureToType(ClientContext &context, const JSONStructureNode &node, idx_t max_depth,
 	                                   double field_appearance_threshold, idx_t map_inference_threshold,
-	                                   idx_t depth = 0, const LogicalType &null_type = LogicalType::JSON());
-	static shared_ptr<const DateFormatNode> ExtractDateFormats(const JSONStructureNode &node, const LogicalType &type);
+	                                   idx_t depth = 0, const LogicalType &null_type = LogicalType::JSON(),
+	                                   unique_ptr<DateFormatNode> *detected_formats = nullptr);
 };
 
 } // namespace duckdb
