@@ -1,0 +1,78 @@
+# name: test/sql/attach/attach_refused_rollback.test
+# description: An ATTACH that is refused because the transaction already used the name leaves no database behind
+# group: [attach]
+
+statement ok
+ATTACH '{TEST_DIR}/attach_refused_rollback_a.db' AS db1;
+
+statement ok
+CREATE TABLE db1.t AS SELECT 1 AS i;
+
+statement ok
+BEGIN;
+
+query I
+SELECT count(*) FROM db1.t;
+----
+1
+
+statement ok
+ALTER DATABASE db1 SET ALIAS TO db2;
+
+# the transaction has used the name db1 for another database
+statement error
+ATTACH '{TEST_DIR}/attach_refused_rollback_b.db' AS db1;
+----
+was already used by a different database in this transaction
+
+statement ok
+ROLLBACK;
+
+# the refused database is not attached
+query I
+SELECT database_name FROM duckdb_databases() WHERE database_name IN ('db1', 'db2') ORDER BY 1;
+----
+db2
+
+# and its file can be attached
+statement ok
+ATTACH '{TEST_DIR}/attach_refused_rollback_b.db' AS fresh;
+
+statement ok
+CREATE TABLE fresh.t AS SELECT 2 AS i;
+
+statement ok
+DETACH fresh;
+
+# the same when the name was released by another connection
+statement ok con1
+BEGIN;
+
+query I con1
+SELECT count(*) FROM db2.t;
+----
+1
+
+statement ok con2
+DETACH db2;
+
+statement error con1
+ATTACH '{TEST_DIR}/attach_refused_rollback_b.db' AS db2;
+----
+was already used by a different database in this transaction
+
+statement ok con1
+ROLLBACK;
+
+query I con1
+SELECT count(*) FROM duckdb_databases() WHERE database_name = 'db2';
+----
+0
+
+statement ok con2
+ATTACH '{TEST_DIR}/attach_refused_rollback_b.db' AS fresh;
+
+query I con2
+SELECT i FROM fresh.t;
+----
+2

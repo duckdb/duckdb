@@ -1,4 +1,3 @@
-#include "duckdb/common/compressed_file_system.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/multi_file/multi_file_list.hpp"
 #include "duckdb/common/path.hpp"
@@ -9,10 +8,6 @@
 #include "duckdb/storage/external_file_cache/caching_file_system_wrapper.hpp"
 
 namespace duckdb {
-
-void FileSystem::RegisterCompressionFilesystem(unique_ptr<CompressedFileSystem> fs) {
-	GetFileSystem().RegisterCompressionFilesystem(std::move(fs));
-}
 
 unique_ptr<FileHandle> FileSystem::OpenFile(const string &path, const FileOpenFlags &flags) {
 	return OpenFile(OpenFileInfo(path), flags);

@@ -1311,3 +1311,23 @@ TEST_CASE("Test a parser error while iterating statements in autocommit mode", "
 	auto result = con.Query("SELECT COUNT(*) FROM audit");
 	REQUIRE(CHECK_COLUMN(result, 0, {1}));
 }
+
+TEST_CASE("Test Fetch on empty and single-row retained results", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+
+	auto empty = con.Query("SELECT 1 AS a, 'x' AS b WHERE 1 = 0");
+	REQUIRE_NO_FAIL(*empty);
+	REQUIRE(empty->Fetch() == nullptr);
+	REQUIRE(empty->Fetch() == nullptr);
+
+	auto single = con.Query("SELECT 42 AS a, 'hello_world_12345' AS b");
+	REQUIRE_NO_FAIL(*single);
+	auto chunk = single->Fetch();
+	REQUIRE(chunk != nullptr);
+	REQUIRE(chunk->size() == 1);
+	REQUIRE(chunk->GetValue(0, 0) == Value::INTEGER(42));
+	REQUIRE(chunk->GetValue(1, 0) == Value("hello_world_12345"));
+	REQUIRE(single->Fetch() == nullptr);
+	REQUIRE(single->Fetch() == nullptr);
+}
