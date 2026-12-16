@@ -113,6 +113,13 @@ handles:
       it in a query plan, e.g. for `EXPLAIN`. The "to string" callback receives this handle and can use it to report the
       key-value pairs the plan shows for the scan.
 
+  table_function_combine_schema_info:
+    description: |
+      A borrowed opaque handle to the arguments supplied to a table function when a multi-file function asks it to
+      combine the schemas of several files it was bound for. The "combine schema" callback receives this handle and can
+      use it to read the bind data of each file and the columns they combine to by name, and to declare the combined
+      columns and the bind data every file of the scan is bound with.
+
   multi_file_function:
     description: |
       An owned opaque handle to a multi-file table function being built. A multi-file function wraps an already
@@ -189,6 +196,20 @@ callbacks:
         description: Borrowed error info handle to use to report errors that occur during the callback.
     return_type: void
 
+  table_function_combine_schema_callback:
+    parameters:
+      info:
+        type: table_function_combine_schema_info
+        description: Borrowed opaque handle providing access to the information available to the callback.
+      context:
+        type: context
+        description: Borrowed handle to the context of the query the files are bound for.
+      err:
+        type: error_info
+        indirection: 1
+        description: Borrowed error info handle to use to report errors that occur during the callback.
+    return_type: void
+
   table_function_stats_callback:
     parameters:
       info:
@@ -213,6 +234,20 @@ callbacks:
         indirection: 1
         description: Borrowed error info handle to use to report errors that occur during the callback.
     return_type: void
+
+#-----------------------------------------------------------------------------------------------------------------------
+# Constants
+#-----------------------------------------------------------------------------------------------------------------------
+constants:
+  VIRTUAL_COLUMN_START:
+    value: "0x8000000000000000ULL"
+    description: |
+      The first identifier of a virtual column, 2^63. The identifiers a function gives its virtual columns with
+      `[[table_function_bind_add_virtual_column]]` are at least this, and so is every column index the scan's column
+      index functions report for a virtual column.
+  COLUMN_IDENTIFIER_ROW_ID:
+    value: "0xFFFFFFFFFFFFFFFFULL"
+    description: The identifier of a row id column, a virtual column with a meaning of its own to the engine.
 
 #-----------------------------------------------------------------------------------------------------------------------
 # Functions
@@ -428,7 +463,10 @@ functions:
       callback's output chunk holds one vector per requested column rather than one per column declared in bind, and the
       global init, local init and exec callbacks can look up which declared column each vector stands for via e.g.
       `[[data_source_exec_get_column_index]]`. Without it the output chunk always holds every declared column, and the
-      engine drops the unused ones itself.
+      engine drops the unused ones itself. The same holds for the output chunk of the operator of a table in-out
+      function (see `[[table_function_set_operator]]` and `[[operator_execute_get_column_index]]`). Virtual columns (see
+      `[[table_function_bind_add_virtual_column]]`) need projection pushdown, since it is what lets the query ask for
+      them.
     parameters:
       function:
         type: table_function
@@ -599,6 +637,172 @@ functions:
           `[[error_info_destroy]]`.
     return_type: ERROR
 
+  table_function_bind_add_virtual_column:
+    lifecycle:
+      - ["unstable", "v2.0.0", "2026-11-09"]
+    description: |
+      Declares a virtual column of this call of the function, identified by the given identifier.
+
+      A virtual column is not one of the columns the function returns (see `[[table_function_bind_add_result_column]]`):
+      it is not part of `SELECT *`, and the query asks for it by name. The function only produces it when it is asked
+      for, as a vector of the output chunk like any other column the function produces (the output chunk of the exec
+      callback of its data source, or of the execute and finalize callbacks of its operator). That requires projection
+      pushdown (see `[[table_function_set_projection_pushdown]]`), which is what lets the engine ask for it; declaring a
+      virtual column fails otherwise. The function recognizes the column by its identifier: the column count and column
+      index functions of the data source (e.g. `[[data_source_exec_get_column_index]]`) and of the operator (e.g.
+      `[[operator_execute_get_column_index]]`) return it for the vectors that stand for the column.
+
+      The identifier must be above `DUCKDB_V2_VIRTUAL_COLUMN_START` plus the values of `[[TABLE_VIRTUAL_COLUMN]]`, and
+      unique among the virtual columns of the call. `DUCKDB_V2_COLUMN_IDENTIFIER_ROW_ID` has a meaning of its own to the
+      engine: it is the identifier of the row id of a row, conventionally declared with the name `rowid`. Any other
+      identifier is the function's to give a meaning to, e.g. `DUCKDB_V2_VIRTUAL_COLUMN_START + 16`. The empty column
+      and `file_row_number` are declared with `[[table_function_add_virtual_column]]` instead. The name must not be
+      empty, and the type must be a fully defined concrete type. The name and type are borrowed and copied.
+    parameters:
+      info:
+        type: table_function_bind_info
+        description: The bind info handle.
+      identifier:
+        type: idx
+        description: The identifier of the virtual column, at least `DUCKDB_V2_VIRTUAL_COLUMN_START`.
+      name:
+        type: char
+        indirection: 1
+        const: true
+        kind: IN
+        description: The name of the column. Borrowed and copied.
+      name_length:
+        type: idx
+        description: The length of `name` in bytes. `name` must be valid UTF-8, need not be null-terminated, and may be
+          NULL only when this is 0.
+      type:
+        type: logical_type
+        description: The type of the column. Borrowed and copied.
+      err:
+        type: error_info
+        indirection: 1
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
+    return_type: ERROR
+
+  table_function_bind_get_expected_column_count:
+    lifecycle:
+      - ["unstable", "v2.0.0", "2026-11-10"]
+    description: |
+      Returns the number of columns of the schema the scan expects this call to produce, or 0 when the schema is not
+      known upfront.
+
+      A multi-file function registered with `[[connection_register_multi_file_function]]` or
+      `[[extension_register_multi_file_function]]` binds the single-file function it wraps once for every file it reads.
+      Once the schema of the scan was determined (e.g. by sampling several files, see
+      `[[table_function_set_combine_schema_callback]]`) it tells the bind of the remaining files the schema, so that
+      they can read their file using it instead of determining a schema of their own. A call that is not part of a
+      multi-file scan, or whose scan does not know its schema yet, has no expected schema. Valid indices for
+      `[[table_function_bind_get_expected_column_type]]` and `[[table_function_bind_get_expected_column_name]]` are \[0,
+      count).
+    parameters:
+      info:
+        type: table_function_bind_info
+        description: The bind info handle.
+      count:
+        type: idx
+        indirection: 1
+        kind: OUT
+        description: Receives the number of expected columns, 0 when there is no expected schema.
+      err:
+        type: error_info
+        indirection: 1
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
+    return_type: ERROR
+
+  table_function_bind_get_expected_column_type:
+    lifecycle:
+      - ["unstable", "v2.0.0", "2026-11-10"]
+    description: |
+      Retrieves the type of the expected column at the given index.
+
+      Fails if the index is out of bounds. The returned type is owned by the caller and must be destroyed via
+      `[[logical_type_destroy]]`.
+    parameters:
+      info:
+        type: table_function_bind_info
+        description: The bind info handle.
+      index:
+        type: idx
+        description: The index of the expected column to get the type of.
+      type:
+        type: logical_type
+        indirection: 1
+        kind: OUT
+        description: Receives the column type. Owned by the caller; destroy via `[[logical_type_destroy]]`.
+      err:
+        type: error_info
+        indirection: 1
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
+    return_type: ERROR
+
+  table_function_bind_get_expected_column_name:
+    lifecycle:
+      - ["unstable", "v2.0.0", "2026-11-10"]
+    description: |
+      Retrieves the name of the expected column at the given index.
+
+      Fails if the index is out of bounds. The name is borrowed and valid only for the duration of the callback.
+    parameters:
+      info:
+        type: table_function_bind_info
+        description: The bind info handle.
+      index:
+        type: idx
+        description: The index of the expected column to get the name of.
+      name:
+        type: char
+        indirection: 2
+        const: true
+        kind: OUT_BORROW
+        description: Receives a borrowed pointer to the column name. Valid only for the duration of the callback.
+      name_length:
+        type: idx
+        indirection: 1
+        kind: OUT
+        description: Receives the length of `*name` in bytes. `*name` is not guaranteed to be null-terminated.
+      err:
+        type: error_info
+        indirection: 1
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
+    return_type: ERROR
+
+  table_function_bind_get_expected_bind_data:
+    lifecycle:
+      - ["unstable", "v2.0.0", "2026-11-10"]
+    description: |
+      Retrieves the bind data that determined the expected schema, when it came from this same function: either the bind
+      data a combine schema callback returned (see `[[table_function_combine_schema_set_bind_data]]`), or the bind data
+      of the first file of the scan. The bind can then read its file exactly the way the schema was determined, rather
+      than deriving that from the names and types of the expected columns alone.
+
+      Null when there is no expected schema, or when the schema did not come from a bind of this function (e.g. it is
+      the schema of the table a `COPY` loads into). The data is borrowed: it is shared with the other binds of the scan
+      and stays valid for the duration of the callback. A bind that needs it for longer must copy it.
+    parameters:
+      info:
+        type: table_function_bind_info
+        description: The bind info handle.
+      data:
+        type: void
+        indirection: 2
+        kind: OUT
+        description: Receives the bind data pointer, or null if there is none.
+      err:
+        type: error_info
+        indirection: 1
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
+    return_type: ERROR
+
   table_function_bind_set_cardinality:
     lifecycle:
       - ["unstable", "v2.0.0", "2026-09-01"]
@@ -643,6 +847,23 @@ functions:
       order:
         type: ORDER_PRESERVATION
         description: The order guarantee of the produced rows.
+      err:
+        type: error_info
+        indirection: 1
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
+    return_type: ERROR
+
+  table_function_bind_set_require_rebind:
+    lifecycle:
+      - ["unstable", "v2.0.0", "2026-12-09"]
+    description: |
+      Declares that the result of this bind must not be reused: a prepared statement binds the call again at every
+      execution. Call it when the bind reads state that can change between executions, e.g. the schema of a file.
+    parameters:
+      info:
+        type: table_function_bind_info
+        description: The bind info handle.
       err:
         type: error_info
         indirection: 1
@@ -1488,13 +1709,16 @@ functions:
 
       Registration rejects a function with an operator that also has a data source, or a callback that is part of
       scanning: init global, init local, metrics, filter pushdown, partition data, partitioning and claim batch
-      callbacks, projection pushdown and virtual columns. The operator itself carries the init and finalize callbacks. A
-      progress callback is allowed: it receives the operator's global state. For `TABLE_OPERATOR_INPUT_TABLE`, the
-      signature must not declare positional parameters, since the table is the only positional argument; registration
-      adds it. It may declare named parameters, which are constant arguments of the call as usual. Such a function
-      cannot be overloaded, and its operator cannot have a finalize callback when it is called with a table that is
-      correlated with an outer query. For `TABLE_OPERATOR_INPUT_ARGUMENTS`, the operator cannot have a finalize
-      callback.
+      callbacks, and the `file_row_number` virtual column. The operator itself carries the init and finalize callbacks.
+      A progress callback is allowed: it receives the operator's global state. Projection pushdown (see
+      `[[table_function_set_projection_pushdown]]`), the empty column (see `[[table_function_add_virtual_column]]`) and
+      the virtual columns a bind callback declares (see `[[table_function_bind_add_virtual_column]]`) apply to the
+      operator's output chunk as they do to a data source's: the operator looks up which column each of its vectors
+      stands for with e.g. `[[operator_execute_get_column_index]]`. For `TABLE_OPERATOR_INPUT_TABLE`, the signature must
+      not declare positional parameters, since the table is the only positional argument; registration adds it. It may
+      declare named parameters, which are constant arguments of the call as usual. Such a function cannot be overloaded,
+      and its operator cannot have a finalize callback when it is called with a table that is correlated with an outer
+      query. For `TABLE_OPERATOR_INPUT_ARGUMENTS`, the operator cannot have a finalize callback.
     parameters:
       function:
         type: table_function
@@ -1505,6 +1729,274 @@ functions:
       input:
         type: TABLE_OPERATOR_INPUT
         description: Where the operator's input comes from.
+      err:
+        type: error_info
+        indirection: 1
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
+    return_type: ERROR
+
+  #---------------------------------------------------------------------------------------------------------------------
+  # Combine Schema Callback Functions
+  #---------------------------------------------------------------------------------------------------------------------
+  table_function_set_combine_schema_callback:
+    lifecycle:
+      - ["unstable", "v2.0.0", "2026-11-10"]
+    description: |
+      Sets the optional "combine schema" callback of the table function.
+
+      A multi-file function registered with `[[connection_register_multi_file_function]]` or
+      `[[extension_register_multi_file_function]]` binds the function it wraps for each of the first files of a scan
+      (the `maximum_sample_files` option of the call sets how many) and combines the columns they bound to by name,
+      taking the highest type of every column. It invokes the callback with the bind data of those files when it needs
+      more than that - e.g. to determine the schema of the scan as if all sampled files had been one - and the callback
+      can declare the combined columns and the bind data every file of the scan is bound with from then on. Without a
+      callback the columns of the files are combined by name only, and every file is bound on its own.
+    parameters:
+      function:
+        type: table_function
+        description: The function to set the callback of.
+      callback:
+        type: table_function_combine_schema_callback
+        description: The "combine schema" callback to set.
+      err:
+        type: error_info
+        indirection: 1
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
+    return_type: ERROR
+
+  table_function_combine_schema_get_user_data:
+    lifecycle:
+      - ["unstable", "v2.0.0", "2026-11-10"]
+    description: Retrieves the user data set via `[[table_function_set_user_data]]`.
+    parameters:
+      info:
+        type: table_function_combine_schema_info
+        description: The combine schema info handle.
+      data:
+        type: void
+        indirection: 2
+        kind: OUT
+        description: Receives the user data pointer, or null if none was set.
+      err:
+        type: error_info
+        indirection: 1
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
+    return_type: ERROR
+
+  table_function_combine_schema_get_file_count:
+    lifecycle:
+      - ["unstable", "v2.0.0", "2026-11-10"]
+    description: |
+      Returns the number of files whose schemas are combined.
+
+      Valid indices for `[[table_function_combine_schema_get_bind_data]]` are \[0, count). The files are in the order of
+      the scan.
+    parameters:
+      info:
+        type: table_function_combine_schema_info
+        description: The combine schema info handle.
+      count:
+        type: idx
+        indirection: 1
+        kind: OUT
+        description: Receives the number of files.
+      err:
+        type: error_info
+        indirection: 1
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
+    return_type: ERROR
+
+  table_function_combine_schema_get_bind_data:
+    lifecycle:
+      - ["unstable", "v2.0.0", "2026-11-10"]
+    description: |
+      Retrieves the bind data the function's bind callback set when it bound the file at the given index.
+
+      Fails if the index is out of bounds. The data is borrowed and valid only for the duration of the callback.
+    parameters:
+      info:
+        type: table_function_combine_schema_info
+        description: The combine schema info handle.
+      index:
+        type: idx
+        description: The index of the file.
+      data:
+        type: void
+        indirection: 2
+        kind: OUT
+        description: Receives the bind data pointer, or null if the bind callback set none.
+      err:
+        type: error_info
+        indirection: 1
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
+    return_type: ERROR
+
+  table_function_combine_schema_get_union_by_name:
+    lifecycle:
+      - ["unstable", "v2.0.0", "2026-11-10"]
+    description: |
+      Reports whether the schemas are combined because the scan unifies the columns of its files by name
+      (`union_by_name`): the files are then expected to have different columns. Otherwise the files are expected to have
+      the same columns, and their schemas are combined to determine the schema of the scan more accurately.
+    parameters:
+      info:
+        type: table_function_combine_schema_info
+        description: The combine schema info handle.
+      union_by_name:
+        type: bool
+        indirection: 1
+        kind: OUT
+        description: Receives whether the columns are unified by name.
+      err:
+        type: error_info
+        indirection: 1
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
+    return_type: ERROR
+
+  table_function_combine_schema_get_combined_column_count:
+    lifecycle:
+      - ["unstable", "v2.0.0", "2026-11-10"]
+    description: |
+      Returns the number of columns the schemas of the files combine to by name, which the callback keeps unless it
+      declares columns of its own with `[[table_function_combine_schema_add_result_column]]`.
+
+      Valid indices for `[[table_function_combine_schema_get_combined_column_type]]` and
+      `[[table_function_combine_schema_get_combined_column_name]]` are \[0, count).
+    parameters:
+      info:
+        type: table_function_combine_schema_info
+        description: The combine schema info handle.
+      count:
+        type: idx
+        indirection: 1
+        kind: OUT
+        description: Receives the number of combined columns.
+      err:
+        type: error_info
+        indirection: 1
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
+    return_type: ERROR
+
+  table_function_combine_schema_get_combined_column_type:
+    lifecycle:
+      - ["unstable", "v2.0.0", "2026-11-10"]
+    description: |
+      Retrieves the type of the combined column at the given index.
+
+      Fails if the index is out of bounds. The returned type is owned by the caller and must be destroyed via
+      `[[logical_type_destroy]]`.
+    parameters:
+      info:
+        type: table_function_combine_schema_info
+        description: The combine schema info handle.
+      index:
+        type: idx
+        description: The index of the combined column to get the type of.
+      type:
+        type: logical_type
+        indirection: 1
+        kind: OUT
+        description: Receives the column type. Owned by the caller; destroy via `[[logical_type_destroy]]`.
+      err:
+        type: error_info
+        indirection: 1
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
+    return_type: ERROR
+
+  table_function_combine_schema_get_combined_column_name:
+    lifecycle:
+      - ["unstable", "v2.0.0", "2026-11-10"]
+    description: |
+      Retrieves the name of the combined column at the given index.
+
+      Fails if the index is out of bounds. The name is borrowed and valid only for the duration of the callback.
+    parameters:
+      info:
+        type: table_function_combine_schema_info
+        description: The combine schema info handle.
+      index:
+        type: idx
+        description: The index of the combined column to get the name of.
+      name:
+        type: char
+        indirection: 2
+        const: true
+        kind: OUT_BORROW
+        description: Receives a borrowed pointer to the column name. Valid only for the duration of the callback.
+      name_length:
+        type: idx
+        indirection: 1
+        kind: OUT
+        description: Receives the length of `*name` in bytes. `*name` is not guaranteed to be null-terminated.
+      err:
+        type: error_info
+        indirection: 1
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
+    return_type: ERROR
+
+  table_function_combine_schema_add_result_column:
+    lifecycle:
+      - ["unstable", "v2.0.0", "2026-11-10"]
+    description: |
+      Declares one of the columns the files combine to, replacing the columns combined by name.
+
+      Call this once per column, in order. The first call discards the columns combined by name: a callback that
+      declares none keeps them. The type must be a fully defined concrete type; ANY is rejected. The name and type are
+      borrowed and copied.
+    parameters:
+      info:
+        type: table_function_combine_schema_info
+        description: The combine schema info handle.
+      name:
+        type: char
+        indirection: 1
+        const: true
+        kind: IN
+        description: The name of the column. Borrowed and copied.
+      name_length:
+        type: idx
+        description: The length of `name` in bytes. `name` must be valid UTF-8, need not be null-terminated, and may be
+          NULL only when this is 0.
+      type:
+        type: logical_type
+        description: The type of the column. Borrowed and copied.
+      err:
+        type: error_info
+        indirection: 1
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
+    return_type: ERROR
+
+  table_function_combine_schema_set_bind_data:
+    lifecycle:
+      - ["unstable", "v2.0.0", "2026-11-10"]
+    description: |
+      Sets the bind data describing the combined schema.
+
+      The multi-file function binds every file of the scan with it: the bind callback finds the combined columns as its
+      expected schema (see `[[table_function_bind_get_expected_column_count]]`) and this data as the expected bind data
+      (see `[[table_function_bind_get_expected_bind_data]]`), and reads its file accordingly instead of determining a
+      schema of its own. The files that were bound to combine their schemas are bound again. Without bind data, every
+      file is bound on its own and its columns are reconciled with the combined schema by name. The opaque handle
+      bundles the pointer with an optional destructor and an optional equality callback, as for
+      `[[function_bind_set_bind_data]]`.
+    parameters:
+      info:
+        type: table_function_combine_schema_info
+        description: The combine schema info handle.
+      data:
+        type: opaque
+        indirection: 1
+        description: Opaque handle bundling the bind data pointer plus optional destructor and equality callbacks.
       err:
         type: error_info
         indirection: 1
@@ -1609,6 +2101,30 @@ functions:
         type: idx
         description: The length of `name` in bytes. `name` need not be null-terminated and may be NULL only when this is
           0.
+      err:
+        type: error_info
+        indirection: 1
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
+    return_type: ERROR
+
+  multi_file_function_set_single_file_table_function:
+    lifecycle:
+      - ["unstable", "v2.0.0", "2026-11-27"]
+    description: |
+      Sets the table function that reads a single file, which the multi-file function wraps, without registering it.
+
+      Like `[[multi_file_function_set_single_file_function]]`, but the function is handed over directly instead of being
+      looked up by name at registration, so it does not have to be registered on its own: it is then not callable from
+      SQL, and does not show up in `duckdb_functions()`. The function's configuration is copied, so the caller still
+      owns `table_function` and must destroy it. Replaces a single-file function set by name, and the other way around.
+    parameters:
+      function:
+        type: multi_file_function
+        description: The function to set the single-file function of.
+      table_function:
+        type: table_function
+        description: The table function that reads a single file. Borrowed; its configuration is copied.
       err:
         type: error_info
         indirection: 1

@@ -257,6 +257,8 @@ class CV2OperatorInitGlobalInfo {
 public:
 	void *in_user_data = nullptr;
 	void *in_bind_data = nullptr;
+	//! The column behind each vector the operator produces: a declared column or a virtual column identifier
+	optional_ptr<const vector<column_t>> in_scan_columns;
 
 	duckdb_v2_opaque out_global_state = {};
 	optional_idx out_max_threads;
@@ -273,6 +275,8 @@ class CV2OperatorInitLocalInfo {
 public:
 	void *in_user_data = nullptr;
 	void *in_bind_data = nullptr;
+	//! The column behind each vector the operator produces: a declared column or a virtual column identifier
+	optional_ptr<const vector<column_t>> in_scan_columns;
 	void *in_global_state = nullptr;
 
 	duckdb_v2_opaque out_local_state = {};
@@ -289,6 +293,8 @@ class CV2OperatorExecuteInfo {
 public:
 	void *in_user_data = nullptr;
 	void *in_bind_data = nullptr;
+	//! The column behind each vector the operator produces: a declared column or a virtual column identifier
+	optional_ptr<const vector<column_t>> in_scan_columns;
 	void *in_global_state = nullptr;
 	void *in_local_state = nullptr;
 	optional_ptr<DataChunk> input;
@@ -308,6 +314,8 @@ class CV2OperatorFinalizeInfo {
 public:
 	void *in_user_data = nullptr;
 	void *in_bind_data = nullptr;
+	//! The column behind each vector the operator produces: a declared column or a virtual column identifier
+	optional_ptr<const vector<column_t>> in_scan_columns;
 	void *in_global_state = nullptr;
 	void *in_local_state = nullptr;
 	optional_ptr<DataChunk> output;

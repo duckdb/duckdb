@@ -165,12 +165,12 @@ struct HandleTraits<AggregateFunction> {
 	using handle = duckdb_v2_aggregate_function_handle;
 };
 template <>
-struct HandleTraits<TableFunction> {
-	using handle = duckdb_v2_table_function_handle;
-};
-template <>
 struct HandleTraits<Operator> {
 	using handle = duckdb_v2_operator_handle;
+};
+template <>
+struct HandleTraits<TableFunction> {
+	using handle = duckdb_v2_table_function_handle;
 };
 template <>
 struct HandleTraits<CopyFunction> {
@@ -251,6 +251,22 @@ struct HandleTraits<FileListingView> {
 template <>
 struct HandleTraits<FileListing> {
 	using handle = duckdb_v2_file_listing_handle;
+};
+template <>
+struct HandleTraits<MemoryReservation> {
+	using handle = duckdb_v2_memory_reservation_handle;
+};
+template <>
+struct HandleTraits<FileDecompressor> {
+	using handle = duckdb_v2_file_decompressor_handle;
+};
+template <>
+struct HandleTraits<FileCompressor> {
+	using handle = duckdb_v2_file_compressor_handle;
+};
+template <>
+struct HandleTraits<FileFrameScanner> {
+	using handle = duckdb_v2_file_frame_scanner_handle;
 };
 template <>
 struct HandleTraits<Stats> {
@@ -1591,6 +1607,132 @@ auto Context::GetFileSystem() const -> FileSystem {
 	return detail::HandleFactory::Make<FileSystem>(fs);
 }
 
+auto Context::ReserveMemory(idx_t size) const -> MemoryReservation {
+	duckdb_v2_memory_reservation_handle _h = nullptr;
+	CheckedAPICall(duckdb_v2_context_reserve_memory, handle(), size, &_h);
+	return detail::HandleFactory::Make<MemoryReservation>(_h);
+}
+
+auto Context::CreateFileDecompressor(std::string_view compression, std::string_view path) const
+    -> std::optional<FileDecompressor> {
+	duckdb_v2_file_decompressor_handle _h = nullptr;
+	CheckedAPICall(duckdb_v2_file_decompressor_create, handle(), compression.data(), compression.size(), path.data(),
+	               path.size(), &_h);
+	if (!_h) {
+		return std::nullopt;
+	}
+	return detail::HandleFactory::Make<FileDecompressor>(_h);
+}
+
+auto Context::CreateFileFrameScanner(std::string_view compression, std::string_view path) const
+    -> std::optional<FileFrameScanner> {
+	duckdb_v2_file_frame_scanner_handle _h = nullptr;
+	CheckedAPICall(duckdb_v2_file_frame_scanner_create, handle(), compression.data(), compression.size(), path.data(),
+	               path.size(), &_h);
+	if (!_h) {
+		return std::nullopt;
+	}
+	return detail::HandleFactory::Make<FileFrameScanner>(_h);
+}
+
+auto Context::CreateFileCompressor(std::string_view compression, std::string_view path) const
+    -> std::optional<FileCompressor> {
+	duckdb_v2_file_compressor_handle _h = nullptr;
+	CheckedAPICall(duckdb_v2_file_compressor_create, handle(), compression.data(), compression.size(), path.data(),
+	               path.size(), &_h);
+	if (!_h) {
+		return std::nullopt;
+	}
+	return detail::HandleFactory::Make<FileCompressor>(_h);
+}
+
+FileCompressor::FileCompressor(void *impl) : detail::Handle<FileCompressor>(impl) {
+}
+
+FileCompressor::~FileCompressor() {
+	auto _h = handle();
+	duckdb_v2_file_compressor_destroy(&_h);
+}
+
+auto FileCompressor::Compress(const uint8_t *data, idx_t size) -> std::pair<const uint8_t *, idx_t> {
+	CheckedAPICall(duckdb_v2_file_compressor_compress, handle(), data, size);
+	const uint8_t *output = nullptr;
+	idx_t output_size = 0;
+	CheckedAPICall(duckdb_v2_file_compressor_get_output, handle(), &output, &output_size);
+	return {output, output_size};
+}
+
+FileDecompressor::FileDecompressor(void *impl) : detail::Handle<FileDecompressor>(impl) {
+}
+
+FileDecompressor::~FileDecompressor() {
+	auto _h = handle();
+	duckdb_v2_file_decompressor_destroy(&_h);
+}
+
+auto FileDecompressor::StartStream() -> void {
+	CheckedAPICall(duckdb_v2_file_decompressor_start_stream, handle());
+}
+
+auto FileDecompressor::Decode(const uint8_t *in, idx_t in_size, uint8_t *out, idx_t out_capacity, bool is_last)
+    -> DecodeResult {
+	DecodeResult result;
+	CheckedAPICall(duckdb_v2_file_decompressor_decode, handle(), in, in_size, out, out_capacity, is_last,
+	               &result.consumed, &result.written);
+	return result;
+}
+
+auto FileDecompressor::IsFinished() const -> bool {
+	bool finished = false;
+	CheckedAPICall(duckdb_v2_file_decompressor_is_finished, handle(), &finished);
+	return finished;
+}
+
+FileFrameScanner::FileFrameScanner(void *impl) : detail::Handle<FileFrameScanner>(impl) {
+}
+
+FileFrameScanner::~FileFrameScanner() {
+	auto _h = handle();
+	duckdb_v2_file_frame_scanner_destroy(&_h);
+}
+
+auto FileFrameScanner::Scan(const uint8_t *data, idx_t size, std::vector<CompressionFrame> &frames) -> bool {
+	bool recognized = false;
+	CheckedAPICall(duckdb_v2_file_frame_scanner_scan, handle(), data, size, &recognized);
+	idx_t count = 0;
+	CheckedAPICall(duckdb_v2_file_frame_scanner_get_frame_count, handle(), &count);
+	for (idx_t i = 0; i < count; i++) {
+		idx_t end = 0, decompressed = 0;
+		bool has_size = false;
+		CheckedAPICall(duckdb_v2_file_frame_scanner_get_frame, handle(), i, &end, &has_size, &decompressed);
+		CompressionFrame frame;
+		frame.compressed_end = end;
+		if (has_size) {
+			frame.decompressed_size = decompressed;
+		}
+		frames.push_back(frame);
+	}
+	return recognized;
+}
+
+MemoryReservation::MemoryReservation(void *impl) : detail::Handle<MemoryReservation>(impl) {
+}
+
+MemoryReservation::~MemoryReservation() {
+	auto _h = handle();
+	duckdb_v2_memory_reservation_destroy(&_h);
+}
+
+auto MemoryReservation::GetSize() const -> idx_t {
+	idx_t size = 0;
+	CheckedAPICall(duckdb_v2_memory_reservation_get_size, handle(), &size);
+	return size;
+}
+
+auto MemoryReservation::Resize(idx_t size) -> void {
+	CheckedAPICall(duckdb_v2_memory_reservation_resize, handle(), size);
+}
+
 auto Connection::GetFileSystem() const -> FileSystem {
 	duckdb_v2_file_system_handle fs = nullptr;
 	CheckedAPICall(duckdb_v2_connection_get_file_system, handle(), &fs);
@@ -1715,6 +1857,7 @@ DUCKDB_CPP_ASSERT_TYPE_ID(UHUGEINT);
 DUCKDB_CPP_ASSERT_TYPE_ID(HUGEINT);
 DUCKDB_CPP_ASSERT_TYPE_ID(UUID);
 DUCKDB_CPP_ASSERT_TYPE_ID(GEOMETRY);
+DUCKDB_CPP_ASSERT_TYPE_ID(GEOGRAPHY);
 DUCKDB_CPP_ASSERT_TYPE_ID(STRUCT);
 DUCKDB_CPP_ASSERT_TYPE_ID(LIST);
 DUCKDB_CPP_ASSERT_TYPE_ID(MAP);
@@ -3782,6 +3925,11 @@ auto ScalarFunction::ResolveTypesInput::SetReturnType(const LogicalType &type) -
 	               static_cast<duckdb_v2_scalar_function_resolve_types_info_handle>(result), type.handle());
 }
 
+auto ScalarFunction::ResolveTypesInput::SetArgType(idx_t index, const LogicalType &type) -> void {
+	CheckedAPICall(duckdb_v2_scalar_function_resolve_types_set_arg_type,
+	               static_cast<duckdb_v2_scalar_function_resolve_types_info_handle>(result), index, type.handle());
+}
+
 void ScalarFunction::BindInput::SetBindDataInternal(void *data, bool (*equals)(void *a, void *b),
                                                     void (*destructor)(void *)) {
 	duckdb_v2_opaque opaque {data, destructor, equals};
@@ -4569,6 +4717,7 @@ struct TableFunctionInfo {
 	TableFunction::PartitioningCallback partitioning_callback = nullptr;
 	TableFunction::ClaimBatchCallback claim_batch_callback = nullptr;
 	TableFunction::GetBindInfoCallback get_bind_info_callback = nullptr;
+	TableFunction::CombineSchemaCallback combine_schema_callback = nullptr;
 	TableFunction::StatsCallback stats_callback = nullptr;
 	TableFunction::MetricsCallback metrics_callback = nullptr;
 	TableFunction::ToStringCallback to_string_callback = nullptr;
@@ -4582,14 +4731,16 @@ struct TableFunctionInfo {
 	                  TableFunction::PartitioningCallback partitioning_callback,
 	                  TableFunction::ClaimBatchCallback claim_batch_callback,
 	                  TableFunction::GetBindInfoCallback get_bind_info_callback,
+	                  TableFunction::CombineSchemaCallback combine_schema_callback,
 	                  TableFunction::StatsCallback stats_callback, TableFunction::MetricsCallback metrics_callback,
 	                  TableFunction::ToStringCallback to_string_callback, detail::UserData user_data)
 	    : bind_callback(bind_callback), init_global_callback(init_global_callback),
 	      init_local_callback(init_local_callback), exec_callback(exec_callback), progress_callback(progress_callback),
 	      filter_pushdown_callback(filter_pushdown_callback), partition_data_callback(partition_data_callback),
 	      partitioning_callback(partitioning_callback), claim_batch_callback(claim_batch_callback),
-	      get_bind_info_callback(get_bind_info_callback), stats_callback(stats_callback),
-	      metrics_callback(metrics_callback), to_string_callback(to_string_callback), user_data(std::move(user_data)) {
+	      get_bind_info_callback(get_bind_info_callback), combine_schema_callback(combine_schema_callback),
+	      stats_callback(stats_callback), metrics_callback(metrics_callback), to_string_callback(to_string_callback),
+	      user_data(std::move(user_data)) {
 	}
 
 	bool operator==(const TableFunctionInfo &other) const {
@@ -4600,7 +4751,8 @@ struct TableFunctionInfo {
 		       partition_data_callback == other.partition_data_callback &&
 		       partitioning_callback == other.partitioning_callback &&
 		       claim_batch_callback == other.claim_batch_callback &&
-		       get_bind_info_callback == other.get_bind_info_callback && stats_callback == other.stats_callback &&
+		       get_bind_info_callback == other.get_bind_info_callback &&
+		       combine_schema_callback == other.combine_schema_callback && stats_callback == other.stats_callback &&
 		       metrics_callback == other.metrics_callback && to_string_callback == other.to_string_callback &&
 		       user_data.get() == other.user_data.get();
 	}
@@ -4968,6 +5120,31 @@ auto TableFunction::SetGetBindInfoCallback(GetBindInfoCallback callback) & -> Ta
 	return *this;
 }
 
+auto TableFunction::SetCombineSchemaCallback(CombineSchemaCallback callback) & -> TableFunction & {
+	if (!callback) {
+		CheckedAPICall(duckdb_v2_table_function_set_combine_schema_callback, handle(), nullptr);
+		combine_schema_callback = nullptr;
+		return *this;
+	}
+
+	static auto trampoline = [](duckdb_v2_table_function_combine_schema_info_handle info,
+	                            duckdb_v2_context_handle context, duckdb_v2_error_info_handle *err) {
+		WithExceptionGuard(err, [&]() {
+			void *user_data = nullptr;
+			CheckedAPICall(duckdb_v2_table_function_combine_schema_get_user_data, info, &user_data);
+			const auto &function = *static_cast<TableFunctionInfo *>(user_data);
+
+			auto input = detail::HandleFactory::Make<CombineSchemaInput>(static_cast<void *>(info),
+			                                                             static_cast<void *>(context));
+			function.combine_schema_callback(input);
+		});
+	};
+
+	CheckedAPICall(duckdb_v2_table_function_set_combine_schema_callback, handle(), trampoline);
+	combine_schema_callback = callback;
+	return *this;
+}
+
 auto TableFunction::SetStatsCallback(StatsCallback callback) & -> TableFunction & {
 	if (!callback) {
 		CheckedAPICall(duckdb_v2_table_function_set_stats_callback, handle(), nullptr);
@@ -5096,7 +5273,8 @@ auto TableFunction::PrepareRegistration() -> void {
 	auto info = std::unique_ptr<TableFunctionInfo>(new TableFunctionInfo(
 	    bind_callback, init_global_callback, init_local_callback, exec_callback, progress_callback,
 	    filter_pushdown_callback, partition_data_callback, partitioning_callback, claim_batch_callback,
-	    get_bind_info_callback, stats_callback, metrics_callback, to_string_callback, std::move(user_data)));
+	    get_bind_info_callback, combine_schema_callback, stats_callback, metrics_callback, to_string_callback,
+	    std::move(user_data)));
 	duckdb_v2_opaque opaque {info.get(), detail::TypedDelete<TableFunctionInfo>,
 	                         detail::TypedEquals<TableFunctionInfo>};
 	CheckedAPICall(duckdb_v2_table_function_set_user_data, handle(), &opaque);
@@ -5107,6 +5285,22 @@ auto TableFunction::PrepareRegistration() -> void {
 		CheckedAPICall(duckdb_v2_table_function_set_data_source, handle(),
 		               static_cast<duckdb_v2_data_source_handle>(DataSourceHandle()));
 	}
+}
+
+constexpr idx_t TableFunction::VIRTUAL_COLUMN_START;
+constexpr idx_t TableFunction::COLUMN_IDENTIFIER_ROW_ID;
+
+static_assert(TableFunction::VIRTUAL_COLUMN_START == DUCKDB_V2_VIRTUAL_COLUMN_START,
+              "TableFunction::VIRTUAL_COLUMN_START mismatch");
+static_assert(TableFunction::COLUMN_IDENTIFIER_ROW_ID == DUCKDB_V2_COLUMN_IDENTIFIER_ROW_ID,
+              "TableFunction::COLUMN_IDENTIFIER_ROW_ID mismatch");
+
+auto TableFunction::BindInput::AddVirtualColumn(idx_t identifier, const std::string &name, const LogicalType &type)
+    -> void {
+	auto name_str = std::string_view(name.data(), name.size());
+	CheckedAPICall(duckdb_v2_table_function_bind_add_virtual_column,
+	               static_cast<duckdb_v2_table_function_bind_info_handle>(result), identifier, name_str.data(),
+	               name_str.size(), type.handle());
 }
 
 auto TableFunction::BindInput::AddResultColumn(const std::string &name, const LogicalType &type) -> void {
@@ -5146,6 +5340,11 @@ auto TableFunction::BindInput::GetInputColumnName(idx_t index) const -> std::str
 auto TableFunction::BindInput::SetCardinality(idx_t cardinality, bool is_exact) -> void {
 	CheckedAPICall(duckdb_v2_table_function_bind_set_cardinality,
 	               static_cast<duckdb_v2_table_function_bind_info_handle>(result), cardinality, is_exact);
+}
+
+auto TableFunction::BindInput::RequireRebind() -> void {
+	CheckedAPICall(duckdb_v2_table_function_bind_set_require_rebind,
+	               static_cast<duckdb_v2_table_function_bind_info_handle>(result));
 }
 
 static_assert(static_cast<uint8_t>(OrderPreservation::NO_ORDER) == DUCKDB_V2_ORDER_PRESERVATION_NO_ORDER,
@@ -5658,6 +5857,104 @@ auto TableFunction::GetBindInfoInput::SetOption(const std::string &key, const Va
 	               value.handle());
 }
 
+auto TableFunction::BindInput::GetExpectedColumnCount() const -> idx_t {
+	idx_t count = 0;
+	CheckedAPICall(duckdb_v2_table_function_bind_get_expected_column_count,
+	               static_cast<duckdb_v2_table_function_bind_info_handle>(result), &count);
+	return count;
+}
+
+auto TableFunction::BindInput::GetExpectedColumnName(idx_t index) const -> std::string {
+	const char *name = nullptr;
+	idx_t name_length = 0;
+	CheckedAPICall(duckdb_v2_table_function_bind_get_expected_column_name,
+	               static_cast<duckdb_v2_table_function_bind_info_handle>(result), index, &name, &name_length);
+	return std::string(FromStr(name, name_length));
+}
+
+auto TableFunction::BindInput::GetExpectedColumnType(idx_t index) const -> LogicalType {
+	duckdb_v2_logical_type_handle type = nullptr;
+	CheckedAPICall(duckdb_v2_table_function_bind_get_expected_column_type,
+	               static_cast<duckdb_v2_table_function_bind_info_handle>(result), index, &type);
+	return detail::HandleFactory::Make<LogicalType>(type);
+}
+
+void *TableFunction::BindInput::GetExpectedBindDataInternal() const {
+	void *bind_data = nullptr;
+	CheckedAPICall(duckdb_v2_table_function_bind_get_expected_bind_data,
+	               static_cast<duckdb_v2_table_function_bind_info_handle>(result), &bind_data);
+	return bind_data;
+}
+
+void *TableFunction::CombineSchemaInput::GetBindDataInternal(idx_t index) const {
+	void *bind_data = nullptr;
+	CheckedAPICall(duckdb_v2_table_function_combine_schema_get_bind_data,
+	               static_cast<duckdb_v2_table_function_combine_schema_info_handle>(args), index, &bind_data);
+	return RequireTableBindData(bind_data);
+}
+
+void *TableFunction::CombineSchemaInput::GetUserDataInternal() const {
+	void *user_data = nullptr;
+	CheckedAPICall(duckdb_v2_table_function_combine_schema_get_user_data,
+	               static_cast<duckdb_v2_table_function_combine_schema_info_handle>(args), &user_data);
+	const auto &function = *static_cast<const TableFunctionInfo *>(user_data);
+	return RequireTableUserData(function.user_data);
+}
+
+void TableFunction::CombineSchemaInput::SetBindDataInternal(void *data, bool (*equals)(void *a, void *b),
+                                                            void (*destructor)(void *)) {
+	duckdb_v2_opaque opaque {data, destructor, equals};
+	CheckedAPICall(duckdb_v2_table_function_combine_schema_set_bind_data,
+	               static_cast<duckdb_v2_table_function_combine_schema_info_handle>(args), &opaque);
+}
+
+auto TableFunction::CombineSchemaInput::GetFileCount() const -> idx_t {
+	idx_t count = 0;
+	CheckedAPICall(duckdb_v2_table_function_combine_schema_get_file_count,
+	               static_cast<duckdb_v2_table_function_combine_schema_info_handle>(args), &count);
+	return count;
+}
+
+auto TableFunction::CombineSchemaInput::GetUnionByName() const -> bool {
+	bool union_by_name = false;
+	CheckedAPICall(duckdb_v2_table_function_combine_schema_get_union_by_name,
+	               static_cast<duckdb_v2_table_function_combine_schema_info_handle>(args), &union_by_name);
+	return union_by_name;
+}
+
+auto TableFunction::CombineSchemaInput::GetCombinedColumnCount() const -> idx_t {
+	idx_t count = 0;
+	CheckedAPICall(duckdb_v2_table_function_combine_schema_get_combined_column_count,
+	               static_cast<duckdb_v2_table_function_combine_schema_info_handle>(args), &count);
+	return count;
+}
+
+auto TableFunction::CombineSchemaInput::GetCombinedColumnName(idx_t index) const -> std::string {
+	const char *name = nullptr;
+	idx_t name_length = 0;
+	CheckedAPICall(duckdb_v2_table_function_combine_schema_get_combined_column_name,
+	               static_cast<duckdb_v2_table_function_combine_schema_info_handle>(args), index, &name, &name_length);
+	return std::string(FromStr(name, name_length));
+}
+
+auto TableFunction::CombineSchemaInput::GetCombinedColumnType(idx_t index) const -> LogicalType {
+	duckdb_v2_logical_type_handle type = nullptr;
+	CheckedAPICall(duckdb_v2_table_function_combine_schema_get_combined_column_type,
+	               static_cast<duckdb_v2_table_function_combine_schema_info_handle>(args), index, &type);
+	return detail::HandleFactory::Make<LogicalType>(type);
+}
+
+auto TableFunction::CombineSchemaInput::AddResultColumn(const std::string &name, const LogicalType &type) -> void {
+	auto view = ToStr(name);
+	CheckedAPICall(duckdb_v2_table_function_combine_schema_add_result_column,
+	               static_cast<duckdb_v2_table_function_combine_schema_info_handle>(args), view.data(), view.size(),
+	               type.handle());
+}
+
+auto TableFunction::CombineSchemaInput::GetContext() -> Context & {
+	return context;
+}
+
 auto TableFunction::ClaimBatchInput::GetContext() -> Context & {
 	return context;
 }
@@ -5911,6 +6208,20 @@ auto Operator::InitGlobalInput::SetMaxThreads(idx_t max_threads) -> void {
 	               static_cast<duckdb_v2_operator_init_global_info_handle>(args), max_threads);
 }
 
+auto Operator::InitGlobalInput::GetColumnCount() const -> idx_t {
+	idx_t count = 0;
+	CheckedAPICall(duckdb_v2_operator_init_global_get_column_count,
+	               static_cast<duckdb_v2_operator_init_global_info_handle>(args), &count);
+	return count;
+}
+
+auto Operator::InitGlobalInput::GetColumnIndex(idx_t index) const -> idx_t {
+	idx_t column_index = 0;
+	CheckedAPICall(duckdb_v2_operator_init_global_get_column_index,
+	               static_cast<duckdb_v2_operator_init_global_info_handle>(args), index, &column_index);
+	return column_index;
+}
+
 auto Operator::InitGlobalInput::GetContext() -> Context & {
 	return context;
 }
@@ -5940,6 +6251,20 @@ void *Operator::InitLocalInput::GetUserDataInternal() const {
 	CheckedAPICall(duckdb_v2_operator_init_local_get_user_data,
 	               static_cast<duckdb_v2_operator_init_local_info_handle>(args), &user_data);
 	return RequireOperatorUserData(user_data);
+}
+
+auto Operator::InitLocalInput::GetColumnCount() const -> idx_t {
+	idx_t count = 0;
+	CheckedAPICall(duckdb_v2_operator_init_local_get_column_count,
+	               static_cast<duckdb_v2_operator_init_local_info_handle>(args), &count);
+	return count;
+}
+
+auto Operator::InitLocalInput::GetColumnIndex(idx_t index) const -> idx_t {
+	idx_t column_index = 0;
+	CheckedAPICall(duckdb_v2_operator_init_local_get_column_index,
+	               static_cast<duckdb_v2_operator_init_local_info_handle>(args), index, &column_index);
+	return column_index;
 }
 
 auto Operator::InitLocalInput::GetContext() -> Context & {
@@ -5988,6 +6313,20 @@ auto Operator::ExecInput::GetOutputChunk() const -> DataChunk {
 	return detail::HandleFactory::Make<DataChunk>(chunk, false);
 }
 
+auto Operator::ExecInput::GetColumnCount() const -> idx_t {
+	idx_t count = 0;
+	CheckedAPICall(duckdb_v2_operator_execute_get_column_count,
+	               static_cast<duckdb_v2_operator_execute_info_handle>(args), &count);
+	return count;
+}
+
+auto Operator::ExecInput::GetColumnIndex(idx_t index) const -> idx_t {
+	idx_t column_index = 0;
+	CheckedAPICall(duckdb_v2_operator_execute_get_column_index,
+	               static_cast<duckdb_v2_operator_execute_info_handle>(args), index, &column_index);
+	return column_index;
+}
+
 auto Operator::ExecInput::SetResult(Result result) -> void {
 	CheckedAPICall(duckdb_v2_operator_execute_set_result, static_cast<duckdb_v2_operator_execute_info_handle>(args),
 	               static_cast<DUCKDB_V2_OPERATOR_RESULT>(result));
@@ -6032,6 +6371,20 @@ auto Operator::FinalizeInput::GetOutputChunk() const -> DataChunk {
 	return detail::HandleFactory::Make<DataChunk>(chunk, false);
 }
 
+auto Operator::FinalizeInput::GetColumnCount() const -> idx_t {
+	idx_t count = 0;
+	CheckedAPICall(duckdb_v2_operator_finalize_get_column_count,
+	               static_cast<duckdb_v2_operator_finalize_info_handle>(args), &count);
+	return count;
+}
+
+auto Operator::FinalizeInput::GetColumnIndex(idx_t index) const -> idx_t {
+	idx_t column_index = 0;
+	CheckedAPICall(duckdb_v2_operator_finalize_get_column_index,
+	               static_cast<duckdb_v2_operator_finalize_info_handle>(args), index, &column_index);
+	return column_index;
+}
+
 auto Operator::FinalizeInput::SetHaveMoreOutput(bool have_more_output) -> void {
 	CheckedAPICall(duckdb_v2_operator_finalize_set_have_more_output,
 	               static_cast<duckdb_v2_operator_finalize_info_handle>(args), have_more_output);
@@ -6068,6 +6421,12 @@ auto MultiFileFunction::SetName(const std::string &name) & -> MultiFileFunction 
 auto MultiFileFunction::SetSingleFileFunction(const std::string &name) & -> MultiFileFunction & {
 	auto view = ToStr(name);
 	CheckedAPICall(duckdb_v2_multi_file_function_set_single_file_function, handle(), view.data(), view.size());
+	return *this;
+}
+
+auto MultiFileFunction::SetSingleFileFunction(TableFunction &function) & -> MultiFileFunction & {
+	function.PrepareRegistration();
+	CheckedAPICall(duckdb_v2_multi_file_function_set_single_file_table_function, handle(), function.handle());
 	return *this;
 }
 
@@ -6236,6 +6595,7 @@ struct CopyFunctionInfo {
 	CopyFunction::CopyFromInitLocalCallback copy_from_init_local_callback = nullptr;
 	CopyFunction::CopyFromExecCallback copy_from_exec_callback = nullptr;
 	CopyFunction::CopyFromProgressCallback copy_from_progress_callback = nullptr;
+	CopyFunction::CopyFromPartitionDataCallback copy_from_partition_data_callback = nullptr;
 	detail::UserData user_data;
 
 	CopyFunctionInfo(CopyFunction::CopyToBindCallback copy_to_bind_callback,
@@ -6274,6 +6634,7 @@ struct CopyFunctionInfo {
 		       copy_from_init_local_callback == other.copy_from_init_local_callback &&
 		       copy_from_exec_callback == other.copy_from_exec_callback &&
 		       copy_from_progress_callback == other.copy_from_progress_callback &&
+		       copy_from_partition_data_callback == other.copy_from_partition_data_callback &&
 		       user_data.get() == other.user_data.get();
 	}
 };
@@ -6714,6 +7075,7 @@ auto CopyFunction::PrepareRegistration() -> void {
 	    copy_from_init_global_callback, copy_from_init_local_callback, copy_from_exec_callback,
 	    copy_from_progress_callback, std::move(user_data)));
 	info->copy_to_file_size_callback = copy_to_file_size_callback;
+	info->copy_from_partition_data_callback = copy_from_partition_data_callback;
 	duckdb_v2_opaque opaque {info.get(), detail::TypedDelete<CopyFunctionInfo>, detail::TypedEquals<CopyFunctionInfo>};
 	CheckedAPICall(duckdb_v2_copy_function_set_user_data, handle(), &opaque);
 	// The function owns the table now.
@@ -6721,7 +7083,7 @@ auto CopyFunction::PrepareRegistration() -> void {
 	// The scan callbacks of the COPY FROM side live in the data source, which only that side takes. It is attached
 	// anew on every registration, so the function scans with the callbacks set now.
 	if (copy_from_bind_callback || copy_from_init_global_callback || copy_from_init_local_callback ||
-	    copy_from_exec_callback || copy_from_progress_callback) {
+	    copy_from_exec_callback || copy_from_progress_callback || copy_from_partition_data_callback) {
 		CheckedAPICall(duckdb_v2_copy_from_set_data_source, handle(),
 		               static_cast<duckdb_v2_data_source_handle>(DataSourceHandle()));
 	}
@@ -7235,6 +7597,71 @@ auto CopyFunction::CopyFromProgressInput::GetContext() -> Context & {
 	return context;
 }
 
+auto CopyFunction::SetCopyFromPartitionDataCallback(CopyFromPartitionDataCallback callback) & -> CopyFunction & {
+	if (!callback) {
+		CheckedAPICall(duckdb_v2_data_source_set_partition_data_callback,
+		               static_cast<duckdb_v2_data_source_handle>(DataSourceHandle()), nullptr);
+		copy_from_partition_data_callback = nullptr;
+		return *this;
+	}
+
+	static auto trampoline = [](duckdb_v2_data_source_partition_data_info_handle info, duckdb_v2_context_handle context,
+	                            duckdb_v2_error_info_handle *err) {
+		WithExceptionGuard(err, [&]() {
+			void *user_data = nullptr;
+			CheckedAPICall(duckdb_v2_data_source_partition_data_get_user_data, info, &user_data);
+			const auto &function = *static_cast<CopyFunctionInfo *>(user_data);
+
+			auto input = detail::HandleFactory::Make<CopyFromPartitionDataInput>(static_cast<void *>(info),
+			                                                                     static_cast<void *>(context));
+			function.copy_from_partition_data_callback(input);
+		});
+	};
+
+	CheckedAPICall(duckdb_v2_data_source_set_partition_data_callback,
+	               static_cast<duckdb_v2_data_source_handle>(DataSourceHandle()), trampoline);
+	copy_from_partition_data_callback = callback;
+	return *this;
+}
+
+void *CopyFunction::CopyFromPartitionDataInput::GetBindDataInternal() const {
+	void *data = nullptr;
+	CheckedAPICall(duckdb_v2_data_source_partition_data_get_bind_data,
+	               static_cast<duckdb_v2_data_source_partition_data_info_handle>(args), &data);
+	return RequireCopyBindData(data);
+}
+
+void *CopyFunction::CopyFromPartitionDataInput::GetGlobalStateInternal() const {
+	void *data = nullptr;
+	CheckedAPICall(duckdb_v2_data_source_partition_data_get_global_state,
+	               static_cast<duckdb_v2_data_source_partition_data_info_handle>(args), &data);
+	return RequireCopyGlobalState(data);
+}
+
+void *CopyFunction::CopyFromPartitionDataInput::GetLocalStateInternal() const {
+	void *data = nullptr;
+	CheckedAPICall(duckdb_v2_data_source_partition_data_get_local_state,
+	               static_cast<duckdb_v2_data_source_partition_data_info_handle>(args), &data);
+	return RequireCopyLocalState(data);
+}
+
+void *CopyFunction::CopyFromPartitionDataInput::GetUserDataInternal() const {
+	void *user_data = nullptr;
+	CheckedAPICall(duckdb_v2_data_source_partition_data_get_user_data,
+	               static_cast<duckdb_v2_data_source_partition_data_info_handle>(args), &user_data);
+	const auto &function = *static_cast<const CopyFunctionInfo *>(user_data);
+	return RequireCopyUserData(function.user_data);
+}
+
+auto CopyFunction::CopyFromPartitionDataInput::SetBatchIndex(idx_t batch_index) -> void {
+	CheckedAPICall(duckdb_v2_data_source_partition_data_set_batch_index,
+	               static_cast<duckdb_v2_data_source_partition_data_info_handle>(args), batch_index);
+}
+
+auto CopyFunction::CopyFromPartitionDataInput::GetContext() -> Context & {
+	return context;
+}
+
 //----------------------------------------------------------------------------------------------------------------------
 // Cast Function
 //----------------------------------------------------------------------------------------------------------------------
@@ -7476,6 +7903,11 @@ auto MacroFunction::SetName(const std::string &name) & -> MacroFunction & {
 auto MacroFunction::SetBody(std::string_view body) & -> MacroFunction & {
 	auto view = ToStr(body);
 	CheckedAPICall(duckdb_v2_macro_function_set_body, handle(), view.data(), view.size());
+	return *this;
+}
+
+auto MacroFunction::AddOverload() & -> MacroFunction & {
+	CheckedAPICall(duckdb_v2_macro_function_add_overload, handle());
 	return *this;
 }
 

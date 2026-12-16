@@ -1,0 +1,448 @@
+module: compression
+#
+# Decompression of the files a reader reads through its own blocks.
+#
+# The file system reads and writes the bytes of a file as stored. A reader or writer of compressed files runs the codec
+# of the file on them itself: a decompressor decompresses one stream, fed in pieces and in order, and a frame scanner
+# finds the parts of a stream that can be decompressed without the data before them, so that a reader decompresses in
+# parallel. A compressor writes a compressed file in pieces. All of them use the codecs
+# the engine uses, including those extensions add.
+handles:
+  file_decompressor:
+    description: |
+      An owned opaque handle that decompresses one stream at a time, created with `[[file_decompressor_create]]`. It
+      keeps the state of the decoder, so one handle is used by one thread, and a thread that decompresses several
+      independent parts creates a handle of its own. Must be destroyed before the context it was created in.
+
+  file_frame_scanner:
+    description: |
+      An owned opaque handle that finds the frames of a compressed stream, created with `[[file_frame_scanner_create]]`.
+      A frame is a part of the stream that is decompressed without the data before it, such as a member of a gzip file
+      written in blocks or a Zstandard frame. Must be destroyed before the context it was created in.
+
+  file_compressor:
+    description: |
+      An owned opaque handle that compresses data, created with `[[file_compressor_create]]`. One handle is used by one
+      thread. Must be destroyed before the context it was created in.
+
+functions:
+  file_decompressor_create:
+    lifecycle:
+      - ["unstable", "v2.0.0", "2026-12-09"]
+    description: |
+      Creates a decompressor for the compression of a file.
+
+      `compression` is a name as SQL options such as `COMPRESSION` take it: `auto` determines the codec from the
+      extension of `path`, and `gzip`, `zstd` or the name of a codec an extension provides names it. If the file is not
+      compressed (`none`, or `auto` with an extension no codec claims) the call succeeds and `decompressor` is NULL.
+    parameters:
+      context:
+        type: context
+        description: The context whose codecs to use.
+      compression:
+        type: char
+        indirection: 1
+        const: true
+        kind: IN
+        description: The name of the compression. Borrowed and copied.
+      compression_length:
+        type: idx
+        description: The length of `compression` in bytes.
+      path:
+        type: char
+        indirection: 1
+        const: true
+        kind: IN
+        description: The path of the file, to detect the codec by and to name it in errors. Borrowed and copied.
+      path_length:
+        type: idx
+        description: The length of `path` in bytes.
+      decompressor:
+        type: file_decompressor
+        indirection: 1
+        kind: OUT
+        description: On success, receives the decompressor, or NULL if the file is not compressed. Owned by the caller;
+          destroy via `[[file_decompressor_destroy]]`.
+      err:
+        type: error_info
+        indirection: 1
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
+    return_type: ERROR
+
+  file_decompressor_start_stream:
+    lifecycle:
+      - ["unstable", "v2.0.0", "2026-12-09"]
+    description: |
+      Starts a new stream: the next `[[file_decompressor_decode]]` call decompresses from its beginning, forgetting what
+      the decompressor had before.
+    role: method
+    belongs_to: file_decompressor
+    parameters:
+      decompressor:
+        type: file_decompressor
+        description: The decompressor.
+      err:
+        type: error_info
+        indirection: 1
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
+    return_type: ERROR
+
+  file_decompressor_decode:
+    lifecycle:
+      - ["unstable", "v2.0.0", "2026-12-09"]
+    description: |
+      Decompresses the next piece of the stream.
+
+      Reads a prefix of `[in, in + in_size)` and writes at most `out_capacity` decompressed bytes, so a call that fills
+      the output has consumed only part of the input: call again with the rest. A call may consume less than it was
+      given and write nothing while the decoder waits for more input. With `is_last` the input ends the stream: the
+      decompressor then verifies that the stream is complete, and fails if it is not (a truncated file).
+      `[[file_decompressor_is_finished]]` reports whether it was.
+    role: method
+    belongs_to: file_decompressor
+    parameters:
+      decompressor:
+        type: file_decompressor
+        description: The decompressor.
+      in:
+        type: u8
+        indirection: 1
+        const: true
+        description: The compressed bytes. Borrowed for the call.
+      in_size:
+        type: idx
+        description: The number of bytes in `in`.
+      out:
+        type: u8
+        indirection: 1
+        description: The buffer receiving the decompressed bytes.
+      out_capacity:
+        type: idx
+        description: The number of bytes `out` can hold.
+      is_last:
+        type: bool
+        description: Whether the input ends the stream.
+      consumed:
+        type: idx
+        indirection: 1
+        kind: OUT
+        description: Receives how many bytes of `in` were used.
+      written:
+        type: idx
+        indirection: 1
+        kind: OUT
+        description: Receives how many bytes were written to `out`.
+      err:
+        type: error_info
+        indirection: 1
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`. The error names the file, and says what is wrong with the data.
+    return_type: ERROR
+
+  file_decompressor_is_finished:
+    lifecycle:
+      - ["unstable", "v2.0.0", "2026-12-09"]
+    description: |
+      Returns whether the stream is finished: its last piece was decoded, was complete, and all output was written.
+    role: getter
+    belongs_to: file_decompressor
+    parameters:
+      decompressor:
+        type: file_decompressor
+        description: The decompressor.
+      finished:
+        type: bool
+        indirection: 1
+        kind: OUT
+        description: Receives whether the stream is finished.
+      err:
+        type: error_info
+        indirection: 1
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
+    return_type: ERROR
+
+  file_decompressor_destroy:
+    lifecycle:
+      - ["unstable", "v2.0.0", "2026-12-09"]
+    description: |
+      Destroys the decompressor.
+
+      Null-safe: passing a null pointer or null handle is a no-op. The handle is set to null on return to prevent
+      double-destruction.
+    parameters:
+      decompressor:
+        type: file_decompressor
+        description: The decompressor to destroy.
+        indirection: 1
+    return_type: ERROR
+
+  file_frame_scanner_create:
+    lifecycle:
+      - ["unstable", "v2.0.0", "2026-12-09"]
+    description: |
+      Creates a frame scanner for the compression of a file.
+
+      `compression` and `path` select the codec as for `[[file_decompressor_create]]`. If the file is not compressed, or
+      its codec cannot find frames without decompressing, the call succeeds and `scanner` is NULL: the file is then
+      decompressed as one stream.
+    parameters:
+      context:
+        type: context
+        description: The context whose codecs to use.
+      compression:
+        type: char
+        indirection: 1
+        const: true
+        kind: IN
+        description: The name of the compression. Borrowed and copied.
+      compression_length:
+        type: idx
+        description: The length of `compression` in bytes.
+      path:
+        type: char
+        indirection: 1
+        const: true
+        kind: IN
+        description: The path of the file. Borrowed and copied.
+      path_length:
+        type: idx
+        description: The length of `path` in bytes.
+      scanner:
+        type: file_frame_scanner
+        indirection: 1
+        kind: OUT
+        description: On success, receives the scanner, or NULL. Owned by the caller; destroy via
+          `[[file_frame_scanner_destroy]]`.
+      err:
+        type: error_info
+        indirection: 1
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
+    return_type: ERROR
+
+  file_frame_scanner_scan:
+    lifecycle:
+      - ["unstable", "v2.0.0", "2026-12-09"]
+    description: |
+      Scans the next piece of the compressed stream, in order, for frames.
+
+      The first call starts the stream. The frames that end in the piece replace those of the previous call; read them
+      with `[[file_frame_scanner_get_frame_count]]` and `[[file_frame_scanner_get_frame]]`. A frame that ends in a later
+      piece is reported by the call that reaches its end.
+    role: method
+    belongs_to: file_frame_scanner
+    parameters:
+      scanner:
+        type: file_frame_scanner
+        description: The scanner.
+      data:
+        type: u8
+        indirection: 1
+        const: true
+        description: The next compressed bytes. Borrowed for the call.
+      size:
+        type: idx
+        description: The number of bytes in `data`.
+      recognized:
+        type: bool
+        indirection: 1
+        kind: OUT
+        description: Receives false once the stream is not made of frames the codec knows. The file must then be
+          decompressed as one stream.
+      err:
+        type: error_info
+        indirection: 1
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
+    return_type: ERROR
+
+  file_frame_scanner_get_frame_count:
+    lifecycle:
+      - ["unstable", "v2.0.0", "2026-12-09"]
+    description: Returns the number of frames the last `[[file_frame_scanner_scan]]` call found.
+    role: getter
+    belongs_to: file_frame_scanner
+    parameters:
+      scanner:
+        type: file_frame_scanner
+        description: The scanner.
+      count:
+        type: idx
+        indirection: 1
+        kind: OUT
+        description: Receives the number of frames.
+      err:
+        type: error_info
+        indirection: 1
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
+    return_type: ERROR
+
+  file_frame_scanner_get_frame:
+    lifecycle:
+      - ["unstable", "v2.0.0", "2026-12-09"]
+    description: Returns a frame the last `[[file_frame_scanner_scan]]` call found.
+    role: getter
+    belongs_to: file_frame_scanner
+    parameters:
+      scanner:
+        type: file_frame_scanner
+        description: The scanner.
+      index:
+        type: idx
+        description: The index of the frame, below the frame count.
+      compressed_end:
+        type: idx
+        indirection: 1
+        kind: OUT
+        description: Receives the offset in the stream at which the frame ends.
+      has_decompressed_size:
+        type: bool
+        indirection: 1
+        kind: OUT
+        description: Receives whether the format stores the decompressed size of the frame.
+      decompressed_size:
+        type: idx
+        indirection: 1
+        kind: OUT
+        description: Receives the decompressed size of the frame, 0 if it is not stored.
+      err:
+        type: error_info
+        indirection: 1
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
+    return_type: ERROR
+
+  file_frame_scanner_destroy:
+    lifecycle:
+      - ["unstable", "v2.0.0", "2026-12-09"]
+    description: |
+      Destroys the scanner.
+
+      Null-safe: passing a null pointer or null handle is a no-op. The handle is set to null on return to prevent
+      double-destruction.
+    parameters:
+      scanner:
+        type: file_frame_scanner
+        description: The scanner to destroy.
+        indirection: 1
+    return_type: ERROR
+
+  file_compressor_create:
+    lifecycle:
+      - ["unstable", "v2.0.0", "2026-12-09"]
+    description: |
+      Creates a compressor for the compression of a file to write.
+
+      `compression` and `path` select the codec as for `[[file_decompressor_create]]`. If the file is not to be
+      compressed the call succeeds and `compressor` is NULL. A codec that cannot compress fails.
+    parameters:
+      context:
+        type: context
+        description: The context whose codecs to use.
+      compression:
+        type: char
+        indirection: 1
+        const: true
+        kind: IN
+        description: The name of the compression. Borrowed and copied.
+      compression_length:
+        type: idx
+        description: The length of `compression` in bytes.
+      path:
+        type: char
+        indirection: 1
+        const: true
+        kind: IN
+        description: The path of the file. Borrowed and copied.
+      path_length:
+        type: idx
+        description: The length of `path` in bytes.
+      compressor:
+        type: file_compressor
+        indirection: 1
+        kind: OUT
+        description: On success, receives the compressor, or NULL. Owned by the caller; destroy via
+          `[[file_compressor_destroy]]`.
+      err:
+        type: error_info
+        indirection: 1
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
+    return_type: ERROR
+
+  file_compressor_compress:
+    lifecycle:
+      - ["unstable", "v2.0.0", "2026-12-09"]
+    description: |
+      Compresses `data` as a stream of its own.
+
+      The compressed streams of a codec can be concatenated: a file written as any number of them is one compressed
+      file. Compressing larger pieces compresses better. The result is read with `[[file_compressor_get_output]]`.
+    role: method
+    belongs_to: file_compressor
+    parameters:
+      compressor:
+        type: file_compressor
+        description: The compressor.
+      data:
+        type: u8
+        indirection: 1
+        const: true
+        description: The bytes to compress. Borrowed for the call.
+      size:
+        type: idx
+        description: The number of bytes in `data`.
+      err:
+        type: error_info
+        indirection: 1
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
+    return_type: ERROR
+
+  file_compressor_get_output:
+    lifecycle:
+      - ["unstable", "v2.0.0", "2026-12-09"]
+    description: Returns the result of the last `[[file_compressor_compress]]` call.
+    role: getter
+    belongs_to: file_compressor
+    parameters:
+      compressor:
+        type: file_compressor
+        description: The compressor.
+      data:
+        type: u8
+        indirection: 2
+        const: true
+        kind: OUT
+        description: Receives the compressed bytes. Borrowed, valid until the next compress call or until the compressor
+          is destroyed.
+      size:
+        type: idx
+        indirection: 1
+        kind: OUT
+        description: Receives the number of compressed bytes.
+      err:
+        type: error_info
+        indirection: 1
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
+    return_type: ERROR
+
+  file_compressor_destroy:
+    lifecycle:
+      - ["unstable", "v2.0.0", "2026-12-09"]
+    description: |
+      Destroys the compressor.
+
+      Null-safe: passing a null pointer or null handle is a no-op. The handle is set to null on return to prevent
+      double-destruction.
+    parameters:
+      compressor:
+        type: file_compressor
+        description: The compressor to destroy.
+        indirection: 1
+    return_type: ERROR
