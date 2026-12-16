@@ -5,22 +5,22 @@
 require json
 
 statement ok
-COPY (SELECT 'x' AS a, 'y' AS "2") TO '__TEST_DIR__/mixed_force_quote.csv' (FORMAT csv, FORCE_QUOTE ('a', 2));
+COPY (SELECT 'x' AS a, 'y' AS "2") TO '{TEST_DIR}/mixed_force_quote.csv' (FORMAT csv, FORCE_QUOTE ('a', 2));
 
 query I
-SELECT * FROM read_csv('__TEST_DIR__/mixed_force_quote.csv', columns={'line': 'VARCHAR'}, header=false, quote='', delim='|');
+SELECT * FROM read_csv('{TEST_DIR}/mixed_force_quote.csv', columns={'line': 'VARCHAR'}, header=false, quote='', delim='|');
 ----
 "a","2"
 "x","y"
 
 statement ok
-COPY (SELECT * FROM (VALUES ('NA', 'b'), ('0', 'c'), ('1', 'd')) t(a, b)) TO '__TEST_DIR__/mixed_nullstr.csv' (FORMAT csv);
+COPY (SELECT * FROM (VALUES ('NA', 'b'), ('0', 'c'), ('1', 'd')) t(a, b)) TO '{TEST_DIR}/mixed_nullstr.csv' (FORMAT csv);
 
 statement ok
 CREATE TABLE nullstr_tbl (a VARCHAR, b VARCHAR);
 
 statement ok
-COPY nullstr_tbl FROM '__TEST_DIR__/mixed_nullstr.csv' (FORMAT csv, NULLSTR ('NA', 0));
+COPY nullstr_tbl FROM '{TEST_DIR}/mixed_nullstr.csv' (FORMAT csv, NULLSTR ('NA', 0));
 
 query II
 SELECT * FROM nullstr_tbl;
@@ -30,27 +30,27 @@ NULL	c
 1	d
 
 statement ok
-COPY (SELECT 1 AS a, 'p' AS "2", 10 AS v) TO '__TEST_DIR__/mixed_partition_csv' (FORMAT csv, PARTITION_BY ('a', 2));
+COPY (SELECT 1 AS a, 'p' AS "2", 10 AS v) TO '{TEST_DIR}/mixed_partition_csv' (FORMAT csv, PARTITION_BY ('a', 2));
 
 query III
-SELECT a, "2", v FROM read_csv('__TEST_DIR__/mixed_partition_csv/**/*.csv', hive_partitioning=true);
+SELECT a, "2", v FROM read_csv('{TEST_DIR}/mixed_partition_csv/**/*.csv', hive_partitioning=true);
 ----
 1	p	10
 
 statement ok
-COPY (SELECT 1 AS a, 'p' AS "2", 10 AS v) TO '__TEST_DIR__/mixed_partition_json' (FORMAT json, PARTITION_BY ('a', 2));
+COPY (SELECT 1 AS a, 'p' AS "2", 10 AS v) TO '{TEST_DIR}/mixed_partition_json' (FORMAT json, PARTITION_BY ('a', 2));
 
 query III
-SELECT a, "2", v FROM read_json('__TEST_DIR__/mixed_partition_json/**/*.json', hive_partitioning=true);
+SELECT a, "2", v FROM read_json('{TEST_DIR}/mixed_partition_json/**/*.json', hive_partitioning=true);
 ----
 1	p	10
 
 # a list that starts with a number and continues with a string
 statement ok
-COPY (SELECT 'x' AS a, 'y' AS "2") TO '__TEST_DIR__/mixed_force_quote2.csv' (FORMAT csv, FORCE_QUOTE (2, 'a'));
+COPY (SELECT 'x' AS a, 'y' AS "2") TO '{TEST_DIR}/mixed_force_quote2.csv' (FORMAT csv, FORCE_QUOTE (2, 'a'));
 
 query I
-SELECT * FROM read_csv('__TEST_DIR__/mixed_force_quote2.csv', columns={'line': 'VARCHAR'}, header=false, quote='', delim='|');
+SELECT * FROM read_csv('{TEST_DIR}/mixed_force_quote2.csv', columns={'line': 'VARCHAR'}, header=false, quote='', delim='|');
 ----
 "a","2"
 "x","y"
