@@ -84,8 +84,9 @@ FilterPropagateResult StatisticsPropagator::PropagateComparison(const BaseStatis
 			return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 		}
 		bool has_null = lstats.CanHaveNull() || rstats.CanHaveNull();
-		return BaseStatistics::PropagateComparisonBounds(BignumStats::Min(lstats), BignumStats::Max(lstats), BignumStats::Min(rstats),
-		                                BignumStats::Max(rstats), comparison, has_null);
+		return BaseStatistics::PropagateComparisonBounds(BignumStats::Min(lstats), BignumStats::Max(lstats),
+		                                                 BignumStats::Min(rstats), BignumStats::Max(rstats), comparison,
+		                                                 has_null);
 	}
 	default:
 		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
