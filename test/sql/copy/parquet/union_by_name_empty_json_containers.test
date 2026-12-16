@@ -74,7 +74,7 @@ statement ok
 COPY (SELECT * FROM read_json_auto('{TEST_DIR}/map.json')) TO '{TEST_DIR}/map.parquet' (FORMAT PARQUET)
 
 # an empty object is an empty struct, not a map that compares equal to any struct with the same fields
-query BB
+query II
 SELECT {'n': true} IN (o, {'n': 42}), {'n': true} IN ({'n': 42}, o) FROM read_json('{TEST_DIR}/map.json')
 ----
 false	false
