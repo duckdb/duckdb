@@ -182,6 +182,8 @@ BindResult BaseSelectBinder::BindWindowExpression(const WindowExpression &window
 	// bind inside the children of the window function
 	// we set the inside_window flag to true to prevent binding nested window functions
 	inside_window = true;
+	// like an aggregate, a window function can not read the parameters of the lambdas around it
+	InaccessibleLambdaBindings inaccessible_lambdas(*this, true);
 	// window arguments are evaluated by the window operator, where a transported error flag has no
 	// consumer; nested subqueries in them bind as plain subqueries
 	const auto save_transport_try_errors = transport_try_errors;
