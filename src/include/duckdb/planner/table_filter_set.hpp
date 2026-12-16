@@ -88,6 +88,8 @@ public:
 	FilterResult Finalize();
 	//! Includes optional filters.
 	bool HasFilters() const;
+	//! Whether every predicate allows the scan filters to run in a different order.
+	bool CanReorder() const;
 	//! Number of single-column filters.
 	idx_t ColumnFilterCount() const;
 	bool HasMultiColumnFilters() const;
