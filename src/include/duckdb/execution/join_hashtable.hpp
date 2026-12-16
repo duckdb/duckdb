@@ -780,8 +780,8 @@ public:
 		return PointerTableCapacity(count) * sizeof(data_ptr_t);
 	}
 
-	//! Choose and configure a local probe filter before finalization. The caller excludes scan pushdown,
-	//! external joins and perfect-hash joins; the hash table owns filter construction and probe state.
+	//! Choose a local probe filter before finalizing an in-memory join. A disjunctive scan filter can pass rows
+	//! that miss this join, so the local Bloom can also use the scan arm's bitmap when it covers the full join key.
 	void InitializeProbeFilter(idx_t estimated_probe_count, const Value &min, const Value &max);
 
 	//! A single equality key has the same hash as the complete join key.

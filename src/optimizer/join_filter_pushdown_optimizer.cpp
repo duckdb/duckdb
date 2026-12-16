@@ -727,8 +727,8 @@ void FilterTargetFinder::FindWindowFilterTargets(LogicalWindow &window, const ve
 	FindTargets(*window.children[0], FilterColumns(partition_columns), targets);
 }
 
-// Materialization chose the integral representation from the statistics at this operator. Its operand can
-// still throw, and neither narrowing casts nor offset compressors can be evaluated on arbitrary scan rows.
+// Materialization chose a representation that fits the values at this operator. Filtering removes rows
+// without widening their range or maximum string length. The compressor stays at its original position.
 static bool MaterializationCanThrow(const Expression &expr) {
 	if (!expr.CanThrow()) {
 		return false;
@@ -738,17 +738,19 @@ static bool MaterializationCanThrow(const Expression &expr) {
 	}
 	auto &function = expr.Cast<BoundFunctionExpression>();
 	auto &children = function.GetChildren();
-	if (children.empty() || !IsJoinFilterPushdownIntegralType(children[0]->GetReturnType()) ||
-	    !IsJoinFilterPushdownIntegralType(expr.GetReturnType())) {
+	if (children.empty() || children[0]->CanThrow() || !expr.GetReturnType().IsIntegral()) {
 		return true;
 	}
+	const auto &input_type = children[0]->GetReturnType();
 	switch (CMUtils::GetExpressionType(function)) {
 	case CMExpressionType::CAST:
-		return !RuntimeFilterCastUtil::IsBuiltinCast(expr) || children[0]->CanThrow();
+		return !input_type.IsIntegral() || !RuntimeFilterCastUtil::IsBuiltinCast(expr);
 	case CMExpressionType::COMPRESS:
-		// Integral offset compression checks the proven range in assertion builds.
-		return children.size() != 2 || children[1]->GetExpressionClass() != ExpressionClass::BOUND_CONSTANT ||
-		       children[0]->CanThrow();
+		if (input_type.id() == LogicalTypeId::VARCHAR) {
+			return children.size() != 1;
+		}
+		return !input_type.IsIntegral() || children.size() != 2 ||
+		       children[1]->GetExpressionClass() != ExpressionClass::BOUND_CONSTANT;
 	default:
 		return true;
 	}
