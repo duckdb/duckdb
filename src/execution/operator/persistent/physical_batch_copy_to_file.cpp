@@ -434,14 +434,23 @@ void PhysicalBatchCopyToFile::RepartitionBatches(ClientContext &context, GlobalS
 		const auto batch_index = gstate.scheduled_batch_index++;
 		if (gstate.planning_enabled) {
 			// ordered planning runs one batch at a time, in batch order, outside COPY's locks; batches queue
-			// here and the chain publishes each batch's preparation after its scan
-			annotated_lock_guard<annotated_mutex> guard(gstate.lock);
-			batch->batch_index = batch_index;
-			gstate.plan_queue.push_back(std::move(batch));
-			if (!gstate.plan_in_flight) {
-				gstate.plan_in_flight = true;
-				auto planned = std::move(gstate.plan_queue.front());
-				gstate.plan_queue.pop_front();
+			// here and the chain publishes each batch's preparation after its scan. Scheduling happens after
+			// the lock is released: ScheduleTask takes the executor mutex, and acquiring it under the state
+			// lock inverts the lock order with the executor running this operator's state initialization
+			bool schedule_plan_task = false;
+			unique_ptr<FixedRawBatchData> planned;
+			{
+				annotated_lock_guard<annotated_mutex> guard(gstate.lock);
+				batch->batch_index = batch_index;
+				gstate.plan_queue.push_back(std::move(batch));
+				if (!gstate.plan_in_flight) {
+					gstate.plan_in_flight = true;
+					planned = std::move(gstate.plan_queue.front());
+					gstate.plan_queue.pop_front();
+					schedule_plan_task = true;
+				}
+			}
+			if (schedule_plan_task) {
 				executor.ScheduleTask(make_uniq<PlanBatchTask>(executor, *this, context, gstate, std::move(planned)));
 			}
 		} else {
