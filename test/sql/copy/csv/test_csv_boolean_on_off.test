@@ -1,0 +1,68 @@
+# name: test/sql/copy/csv/test_csv_boolean_on_off.test
+# description: Test reading on/off values from CSV files
+# group: [csv]
+
+statement ok
+PRAGMA enable_verification
+
+statement ok
+COPY (SELECT * FROM (VALUES ('on'), ('off')) t(flag)) TO '{TEST_DIR}/on_off.csv' (HEADER);
+
+# CSV sniffing uses strict casts, so on/off do not make a column BOOLEAN
+query I
+SELECT DISTINCT typeof(flag) FROM read_csv('{TEST_DIR}/on_off.csv');
+----
+VARCHAR
+
+# an explicitly BOOLEAN column accepts them
+query I
+SELECT flag FROM read_csv('{TEST_DIR}/on_off.csv', types = {'flag': 'BOOLEAN'}) ORDER BY flag;
+----
+false
+true
+
+# A headerless file with user-set BOOLEAN types must not take a first row
+# of values the scan accepts as the header
+statement ok
+COPY (SELECT * FROM (VALUES ('a', 'on'), ('b', 'off'), ('c', 'on')) v(name, flag)) TO '{TEST_DIR}/flags.csv' (HEADER false);
+
+statement ok
+CREATE TABLE t (name VARCHAR, flag BOOLEAN);
+
+statement ok
+COPY t FROM '{TEST_DIR}/flags.csv';
+
+query II
+SELECT * FROM t ORDER BY name;
+----
+a	true
+b	false
+c	true
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/flags.csv', columns = {'name': 'VARCHAR', 'flag': 'BOOLEAN'}) ORDER BY name;
+----
+a	true
+b	false
+c	true
+
+# the same holds for the other values that only the non-strict cast accepts
+statement ok
+COPY (SELECT * FROM (VALUES ('a', 'y'), ('b', 'n'), ('c', '1')) v(name, flag)) TO '{TEST_DIR}/flags_yn.csv' (HEADER false);
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/flags_yn.csv', columns = {'name': 'VARCHAR', 'flag': 'BOOLEAN'}) ORDER BY name;
+----
+a	true
+b	false
+c	true
+
+# a real header is still detected
+statement ok
+COPY (SELECT * FROM (VALUES ('a', 'on'), ('b', 'off')) v(name, flag)) TO '{TEST_DIR}/flags_header.csv' (HEADER);
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/flags_header.csv', columns = {'name': 'VARCHAR', 'flag': 'BOOLEAN'}) ORDER BY ALL;
+----
+a	true
+b	false

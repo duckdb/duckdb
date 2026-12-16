@@ -150,7 +150,7 @@ PEGTransformerFactory::TransformStandardAssignment(PEGTransformer &transformer,
 	                                       set_variable_or_setting.scope);
 }
 
-// VariableList <- List(Expression)
+// VariableList <- List(VariableValue)
 vector<unique_ptr<ParsedExpression>>
 PEGTransformerFactory::TransformVariableList(PEGTransformer &transformer,
                                              vector<unique_ptr<ParsedExpression>> expression) {
