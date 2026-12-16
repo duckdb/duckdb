@@ -5,7 +5,7 @@
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/catalog/catalog_search_path.hpp"
 #include "duckdb/main/database.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings_base.hpp"
 
 namespace duckdb {
 

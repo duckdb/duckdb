@@ -11,7 +11,12 @@
 #include "duckdb/main/http/http_util.hpp"
 #include "duckdb/common/file_lookup_info.hpp"
 #include "duckdb/main/http/http_retry_budget.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/http_proxy.hpp"
+#include "duckdb/main/settings/http_proxy_password.hpp"
+#include "duckdb/main/settings/http_proxy_username.hpp"
+#include "duckdb/main/settings/http_retry_quota_throttled.hpp"
+#include "duckdb/main/settings/http_retry_throttled_wait_ms.hpp"
+#include "duckdb/main/settings/redact_http_logs.hpp"
 
 namespace duckdb {
 

@@ -1,4 +1,4 @@
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/perfect_ht_threshold.hpp"
 #include "duckdb/function/partition_stats.hpp"
 
 #include "duckdb/execution/operator/aggregate/physical_hash_aggregate.hpp"

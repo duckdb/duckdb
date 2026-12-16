@@ -1,6 +1,7 @@
 #include "duckdb/storage/optimistic_data_writer.hpp"
 
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/enable_optimistic_write.hpp"
+#include "duckdb/main/settings/write_buffer_row_group_count.hpp"
 #include "duckdb/storage/partial_block_manager.hpp"
 #include "duckdb/storage/data_table.hpp"
 #include "duckdb/storage/storage_manager.hpp"

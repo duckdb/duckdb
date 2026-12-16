@@ -11,7 +11,11 @@
 #include "duckdb/main/extension_helper.hpp"
 #include "duckdb/main/http/http_transport_manager.hpp"
 #include "duckdb/main/http/http_util.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/allow_extension_repositories.hpp"
+#include "duckdb/main/settings/autoload_known_extensions.hpp"
+#include "duckdb/main/settings/enable_external_access.hpp"
+#include "duckdb/main/settings/extension_repository_directory.hpp"
+#include "duckdb/main/settings/lock_configuration.hpp"
 #include "mbedtls_wrapper.hpp"
 #include "yyjson.hpp"
 

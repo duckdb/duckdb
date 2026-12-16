@@ -11,7 +11,9 @@
 #include "duckdb/planner/expression_binder.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/storage/storage_manager.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/checkpoint_on_shutdown.hpp"
+#include "duckdb/main/settings/debug_force_checkpoint.hpp"
+#include "duckdb/main/settings/enable_profiling.hpp"
 #include "duckdb/common/encryption_functions.hpp"
 #include "duckdb/logging/log_manager.hpp"
 

@@ -4,7 +4,10 @@
 
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/local_file_system.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/checkpoint_on_shutdown.hpp"
+#include "duckdb/main/settings/debug_abort_on_wal_failure.hpp"
+#include "duckdb/main/settings/threads.hpp"
+#include "duckdb/main/settings/trim_free_blocks.hpp"
 #include "duckdb/common/path.hpp"
 #include "duckdb/common/value_operations/value_operations.hpp"
 #include "compare_result.hpp"

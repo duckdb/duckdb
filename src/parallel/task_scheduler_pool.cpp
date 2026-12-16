@@ -2,7 +2,8 @@
 
 #include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/main/database.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/external_threads.hpp"
+#include "duckdb/main/settings/pin_threads.hpp"
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/common/thread.hpp"
 #include "duckdb/storage/block_allocator.hpp"

@@ -12,7 +12,11 @@
 #include "duckdb/main/extension_helper.hpp"
 #include "duckdb/main/extension_manager.hpp"
 #include "duckdb/main/extension_repository_manager.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/allow_extensions_metadata_mismatch.hpp"
+#include "duckdb/main/settings/allow_unsigned_extensions.hpp"
+#include "duckdb/main/settings/autoinstall_known_extensions.hpp"
+#include "duckdb/main/settings/enable_external_access.hpp"
+#include "duckdb/main/settings/extension_directory.hpp"
 #include "duckdb/parallel/task_executor.hpp"
 #include "mbedtls_wrapper.hpp"
 

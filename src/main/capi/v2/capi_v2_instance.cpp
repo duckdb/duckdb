@@ -6,7 +6,7 @@
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/main/database_path_and_type.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/enable_external_access.hpp"
 #include "duckdb/parser/parsed_data/attach_info.hpp"
 
 namespace duckdb {

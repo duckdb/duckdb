@@ -1,6 +1,7 @@
 #include "catch.hpp"
 #include "duckdb/common/checksum.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/checkpoint_on_shutdown.hpp"
+#include "duckdb/main/settings/debug_abort_on_wal_failure.hpp"
 #include "duckdb/common/enums/wal_type.hpp"
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/common/helper.hpp"

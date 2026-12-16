@@ -17,7 +17,7 @@
 #include "duckdb/function/scalar/nested_functions.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings_base.hpp"
 
 namespace duckdb {
 
