@@ -288,6 +288,8 @@ public:
 	void MergeIntoStatistics(TableStatistics &other);
 	unique_ptr<BaseStatistics> GetStatistics(idx_t column_idx) const;
 	unique_ptr<BaseStatistics> GetStatistics(const StorageIndex &column_idx) const;
+	//! Also returns whether the statistics include those of the update segment, which may list values no row holds
+	unique_ptr<BaseStatistics> GetStatistics(const StorageIndex &column_idx, bool &includes_updates) const;
 
 	void GetColumnSegmentInfo(Context &context, idx_t row_group_index, vector<ColumnSegmentInfo> &result,
 	                          const ColumnSegmentInfoScanOptions &options = ColumnSegmentInfoScanOptions {});

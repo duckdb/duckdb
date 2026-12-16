@@ -1689,10 +1689,16 @@ unique_ptr<BaseStatistics> RowGroup::GetStatistics(idx_t column_idx) const {
 }
 
 unique_ptr<BaseStatistics> RowGroup::GetStatistics(const StorageIndex &column_idx) const {
+	bool includes_updates;
+	return GetStatistics(column_idx, includes_updates);
+}
+
+unique_ptr<BaseStatistics> RowGroup::GetStatistics(const StorageIndex &column_idx, bool &includes_updates) const {
 	auto &col_data = GetColumn(column_idx);
 	auto column_stats = col_data.GetStatistics();
 	// an update made through an older column sharing the segment widened only that column's statistics
 	auto update_stats = col_data.GetUpdateStatistics();
+	includes_updates = update_stats != nullptr;
 	if (update_stats) {
 		column_stats->Merge(*update_stats, StatsMergeType::EXPAND_BOUNDS);
 	}
@@ -2387,9 +2393,14 @@ struct DuckDBPartitionRowGroup : public PartitionRowGroup {
 
 	shared_ptr<RowGroup> row_group;
 	const bool is_exact;
+	//! Whether statistics read through this object include an update segment's, which a clear does not undo
+	bool read_update_statistics = false;
 
 	unique_ptr<BaseStatistics> GetColumnStatistics(const StorageIndex &storage_index) override {
-		return row_group->GetStatistics(storage_index);
+		bool includes_updates;
+		auto result = row_group->GetStatistics(storage_index, includes_updates);
+		read_update_statistics = read_update_statistics || includes_updates;
+		return result;
 	}
 
 	bool MinMaxIsExact(const StorageIndex &) override {
@@ -2398,7 +2409,8 @@ struct DuckDBPartitionRowGroup : public PartitionRowGroup {
 
 	bool HasPendingWrites() override {
 		// statistics that updates widened may list values no longer in the row group
-		return row_group->HasChanges(VisibilityBound::AllCommitted()) || row_group->HasInexactStatistics();
+		return read_update_statistics || row_group->HasChanges(VisibilityBound::AllCommitted()) ||
+		       row_group->HasInexactStatistics();
 	}
 };
 
