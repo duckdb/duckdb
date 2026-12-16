@@ -61,6 +61,10 @@ void ClientContext::BeginQueryInternal(ClientContextLock &lock, PreprocessedStat
 	BeginStatementInternal(lock, query);
 
 	query_progress.Initialize();
+	// A COMMIT suppresses interrupts only until the next query, which starts here. Otherwise a later statement in the
+	// same API call would ignore its deadline. A pending interrupt is kept, so it still cancels this query.
+	auto suppressed = ClientInterruptState::INTERRUPTS_SUPPRESSED;
+	interrupt_state.compare_exchange_strong(suppressed, ClientInterruptState::NOT_INTERRUPTED);
 	// Set query deadline if max_execution_time is configured
 	auto max_execution_time = Settings::Get<MaxExecutionTimeSetting>(*this);
 	if (max_execution_time > 0) {

@@ -1359,10 +1359,17 @@ void JoinHashTable::TryInitializeExactProbeFilter(idx_t estimated_probe_count, c
 	probe_filter_type = ProbeFilterType::PRF;
 }
 
+optional_ptr<PrefixRangeFilter> JoinHashTable::GetScanPrefixRangeFilter(idx_t key_idx) {
+	if (join_type == JoinType::ANTI && (key_idx != 0 || membership_lookup != MembershipLookup::EXACT_BITMAP)) {
+		return nullptr;
+	}
+	return GetPrefixRangeFilter(key_idx);
+}
+
 void JoinHashTable::MarkPrefixRangeFilterPublished(idx_t key_idx) {
 	GetPrefixRangeFilter(key_idx)->MarkPublished();
-	// The scan now applies this optional filter. The join still verifies every row it receives.
-	if (key_idx == 0 && probe_filter_type == ProbeFilterType::PRF) {
+	// An anti scan keeps misses. The join can still use the bitmap to skip hash probes for those rows.
+	if (join_type != JoinType::ANTI && key_idx == 0 && probe_filter_type == ProbeFilterType::PRF) {
 		probe_filter_type = ProbeFilterType::NONE;
 	}
 }
@@ -1380,7 +1387,7 @@ void JoinHashTable::InitializePrefixRangeFilter(idx_t key_idx, const Value &min,
 		// Numeric ranges that fit the bit budget retain one bit per key. String prefixes remain lossy.
 		const auto exact = TypeIsIntegral(key_type.InternalType()) &&
 		                   PrefixRangeFilter::TryComputeSpan(min, max, span) && span < max_bits;
-		membership_lookup = exact ? MembershipLookup::CANDIDATE : MembershipLookup::DISABLED;
+		membership_lookup = exact ? MembershipLookup::EXACT_BITMAP : MembershipLookup::DISABLED;
 	}
 }
 
@@ -1863,10 +1870,9 @@ bool JoinHashTable::TryProbePerfectHashTable(ScanStructure &scan_structure, Data
 }
 
 bool JoinHashTable::TryEnableExactMembershipLookup() {
-	if (membership_lookup != MembershipLookup::CANDIDATE) {
+	if (membership_lookup != MembershipLookup::EXACT_BITMAP) {
 		return false;
 	}
-	membership_lookup = MembershipLookup::DISABLED;
 	if (perfect_hash_table || join_type != JoinType::INNER || conditions.size() != 1 ||
 	    conditions[0].GetComparisonType() != ExpressionType::COMPARE_EQUAL || residual_predicate ||
 	    chains_longer_than_one.load(std::memory_order_relaxed)) {

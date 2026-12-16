@@ -9,7 +9,7 @@ namespace duckdb {
 CheckBinder::CheckBinder(Binder &binder, ClientContext &context, Identifier table_p, const ColumnList &columns,
                          physical_index_set_t &bound_columns)
     : ExpressionBinder(binder, context), table(std::move(table_p)), columns(columns), bound_columns(bound_columns) {
-	target_type = LogicalType::INTEGER;
+	target_type = LogicalType::BOOLEAN;
 }
 
 BindResult CheckBinder::BindExpression(const ParsedExpression &expr, idx_t depth, bool root_expression) {

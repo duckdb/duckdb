@@ -1289,7 +1289,8 @@ void HashJoinGlobalSinkState::InitializeProbeSpill() {
 //! scheduled. Every input is accumulated during Sink, so it does not matter which partitions are materialized.
 static void FinalizeExternalRuntimeFilters(ClientContext &context, const PhysicalHashJoin &op,
                                            HashJoinGlobalSinkState &sink) {
-	if (!sink.global_filter_state) {
+	// External finalize materializes only some partitions. The anti scan uses the complete in-memory build.
+	if (!sink.global_filter_state || op.join_type == JoinType::ANTI) {
 		return;
 	}
 	auto &ht = *sink.hash_table;
@@ -1497,28 +1498,31 @@ SinkFinalizeType PhysicalHashJoin::Finalize(Pipeline &pipeline, Event &event, Cl
 
 	const auto use_perfect_hash = ht.TryInitializePerfectHashTable();
 
-	bool use_local_probe_filter = !filter_pushdown || filter_pushdown->probe_info.empty();
-	Value min;
-	Value max;
+	const auto estimated_probe_count = children[0].get().estimated_cardinality;
+	const bool use_probe_filter =
+	    !use_perfect_hash && (join_type == JoinType::ANTI || !filter_pushdown || filter_pushdown->probe_info.empty());
 	if (sink.global_filter_state && ht.Count() > 0) {
 		auto filter_min_max = filter_pushdown->FinalizeMinMax(*sink.global_filter_state);
-		if (filter_min_max) {
-			min = filter_min_max->data[0].GetValue(0);
-			max = filter_min_max->data[1].GetValue(0);
-			if (!use_perfect_hash) {
-				ht.TryInitializeExactProbeFilter(children[0].get().estimated_cardinality, min, max);
+		if (filter_min_max && !use_perfect_hash) {
+			const auto min = filter_min_max->data[0].GetValue(0);
+			const auto max = filter_min_max->data[1].GetValue(0);
+			ht.TryInitializeExactProbeFilter(estimated_probe_count, min, max);
+			if (use_probe_filter) {
+				// An anti scan can reuse the bitmap chosen for the join probe.
+				ht.InitializeProbeFilter(estimated_probe_count, min, max);
 			}
-		} else {
-			// A tuple-only disjunction can pass rows that match only the other arm.
-			use_local_probe_filter = true;
 		}
+		const auto tuple_only = !filter_min_max;
 		filter_pushdown->FinalizeFilters(context, *this, std::move(filter_min_max), &ht,
 		                                 use_perfect_hash ? JoinFilterBuildMode::PERFECT_HASH
 		                                                  : JoinFilterBuildMode::IN_MEMORY,
 		                                 sink.global_filter_state.get());
-	}
-	if (!use_perfect_hash && use_local_probe_filter) {
-		ht.InitializeProbeFilter(children[0].get().estimated_cardinality, min, max);
+		if (tuple_only && !use_perfect_hash) {
+			// Rows admitted by the other arm can still miss this join. Reuse the scan's tuple bitmap when possible.
+			ht.InitializeProbeFilter(estimated_probe_count, Value(), Value());
+		}
+	} else if (use_probe_filter) {
+		ht.InitializeProbeFilter(estimated_probe_count, Value(), Value());
 	}
 	if (ht.ShouldBuildPrefixRangeFilter()) {
 		// Finalize merges the build lanes into one retained bitmap per filtered key.

@@ -690,8 +690,8 @@ private:
 
 	//! Prefix-range filters, indexed by key column
 	vector<unique_ptr<PrefixRangeFilter>> prefix_range_filters;
-	//! An exact first-key filter is only usable for membership after finalize proves the join eligible.
-	enum class MembershipLookup { DISABLED, CANDIDATE, ENABLED };
+	//! An exact first-key bitmap can filter scans. Only eligible joins can use it in place of the hash table.
+	enum class MembershipLookup { DISABLED, EXACT_BITMAP, ENABLED };
 	MembershipLookup membership_lookup = MembershipLookup::DISABLED;
 	bool should_build_prefix_range_filter = false;
 	enum class ProbeFilterType { NONE, BF, PRF };
@@ -823,6 +823,8 @@ public:
 
 	//! Choose a bounded, exact integer bitmap for this join. A scan may subsequently adopt the filter.
 	void TryInitializeExactProbeFilter(idx_t estimated_probe_count, const Value &min, const Value &max);
+	//! An anti scan may reject a bitmap hit only if each value in the range has its own bit.
+	optional_ptr<PrefixRangeFilter> GetScanPrefixRangeFilter(idx_t key_idx);
 	void MarkPrefixRangeFilterPublished(idx_t key_idx);
 	void InitializePrefixRangeFilter(idx_t key_idx, const Value &min, const Value &max, idx_t max_bits);
 

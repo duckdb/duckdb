@@ -285,14 +285,25 @@ private:
 	bool published = false;
 };
 
+enum class PrefixRangeFilterMode {
+	MATCHES,
+	MATCHES_OR_NULL,
+	//! An anti scan keeps misses, including NULL. Each value in the range must have its own bit.
+	EXACT_MISSES
+};
+
 //! FunctionData for prefix range internal function
 struct PrefixRangeFunctionData : public FunctionData {
 	PrefixRangeFunctionData(optional_ptr<PrefixRangeFilter> filter_p, bool filters_null_values_p,
 	                        const string &key_column_name_p, const LogicalType &key_type_p,
 	                        float selectivity_threshold_p, idx_t n_vectors_to_check_p);
 
+	PrefixRangeFunctionData(optional_ptr<PrefixRangeFilter> filter_p, PrefixRangeFilterMode mode_p,
+	                        const string &key_column_name_p, const LogicalType &key_type_p,
+	                        float selectivity_threshold_p, idx_t n_vectors_to_check_p);
+
 	optional_ptr<PrefixRangeFilter> filter;
-	bool filters_null_values;
+	PrefixRangeFilterMode mode;
 	string key_column_name;
 	LogicalType key_type;
 	float selectivity_threshold;
@@ -380,7 +391,7 @@ struct PrefixRangeScalarFun : public TableFilterPrefixRangeFun {
 	static constexpr const char *NAME = TableFilterPrefixRangeFun::Name;
 	static ScalarFunction GetFunction(const LogicalType &input_type);
 	static FilterPropagateResult FilterPrune(const FunctionStatisticsPruneInput &input);
-	static string ToString(const string &column_name, const string &key_column_name);
+	static string ToString(const string &column_name, const string &key_column_name, PrefixRangeFilterMode mode);
 };
 
 //! Factory for dynamic filter internal function
