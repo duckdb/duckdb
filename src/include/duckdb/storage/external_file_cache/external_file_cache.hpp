@@ -152,7 +152,7 @@ public:
 	//! Read a block from the cache directory. Returns false if it is absent, incomplete or damaged.
 	bool TryReadDirectoryBlock(Context &context, const string &block_path, data_ptr_t buffer, idx_t nr_bytes);
 	//! Publish a block to the cache directory for other readers. Never throws: the directory is only an accelerator.
-	void WriteDirectoryBlock(Context &context, const string &block_path, const_data_ptr_t buffer, idx_t nr_bytes);
+	void WriteDirectoryBlock(Context &context, const string &block_path, data_ptr_t buffer, idx_t nr_bytes);
 
 	DUCKDB_API static bool IsValid(bool validate, const string &cached_version_tag, timestamp_t cached_last_modified,
 	                               const string &current_version_tag, timestamp_t current_last_modified);

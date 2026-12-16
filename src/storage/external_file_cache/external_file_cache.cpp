@@ -547,9 +547,9 @@ string ExternalFileCache::GetDirectoryBlockPath(const string &path, const CacheV
 		key += '\0';
 		key += part;
 	}
-	const auto hash = duckdb_mbedtls::MbedTlsWrapper::ComputeSha256Hash(key);
+	auto hash = duckdb_mbedtls::MbedTlsWrapper::ComputeSha256Hash(key);
 	string name(duckdb_mbedtls::MbedTlsWrapper::SHA256_HASH_LENGTH_TEXT, '\0');
-	duckdb_mbedtls::MbedTlsWrapper::ToBase16(const_cast<char *>(hash.data()), &name[0], hash.size());
+	duckdb_mbedtls::MbedTlsWrapper::ToBase16(&hash[0], &name[0], hash.size());
 	return FileSystem::GetFileSystem(db).JoinPath(directory, name + DIRECTORY_BLOCK_EXTENSION);
 }
 
@@ -584,7 +584,7 @@ bool ExternalFileCache::TryReadDirectoryBlock(Context &context, const string &bl
 	return false;
 }
 
-void ExternalFileCache::WriteDirectoryBlock(Context &context, const string &block_path, const_data_ptr_t buffer,
+void ExternalFileCache::WriteDirectoryBlock(Context &context, const string &block_path, data_ptr_t buffer,
                                             idx_t nr_bytes) {
 	auto &db = buffer_manager.GetDatabase();
 	auto &fs = FileSystem::GetFileSystem(db);
@@ -619,7 +619,7 @@ void ExternalFileCache::WriteDirectoryBlock(Context &context, const string &bloc
 			auto handle = fs.OpenFile(temp_path, FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE |
 			                                         FileFlags::FILE_FLAGS_PRIVATE);
 			handle->Write(context, &header, sizeof(header), 0);
-			handle->Write(context, const_cast<data_ptr_t>(buffer), nr_bytes, sizeof(header));
+			handle->Write(context, buffer, nr_bytes, sizeof(header));
 			handle.reset();
 			fs.MoveFile(temp_path, block_path);
 			return;
