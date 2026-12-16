@@ -1041,6 +1041,25 @@ EXPLAIN SELECT 'a' AS n, count(*), sum(v) FROM keyed WHERE k = 1 UNION ALL SELEC
 physical_plan	<!REGEX>:.*Union.*
 
 statement ok
+SET index_scan_max_count = 0;
+
+statement ok
+SET index_scan_percentage = 0.002;
+
+query II
+EXPLAIN SELECT 'a' AS n, count(*), sum(v) FROM keyed WHERE k = 1 UNION ALL SELECT 'b', count(*), sum(v) FROM keyed WHERE k = 2 UNION ALL SELECT 'c', count(*), sum(v) FROM keyed WHERE k = 3;
+----
+physical_plan	<REGEX>:.*Union.*
+
+statement ok
+SET index_scan_percentage = 0.0004;
+
+query II
+EXPLAIN SELECT 'a' AS n, count(*), sum(v) FROM keyed WHERE k = 1 UNION ALL SELECT 'b', count(*), sum(v) FROM keyed WHERE k = 2 UNION ALL SELECT 'c', count(*), sum(v) FROM keyed WHERE k = 3;
+----
+physical_plan	<!REGEX>:.*Union.*
+
+statement ok
 RESET index_scan_max_count;
 
 statement ok
