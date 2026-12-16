@@ -755,15 +755,15 @@ void DBConfig::SetDefaultTempDirectory() {
 	}
 }
 
-void DBConfig::CheckLock(const Identifier &name) {
+bool DBConfig::TryCheckLock(const Identifier &name) {
 	if (!Settings::Get<LockConfigurationSetting>(*this)) {
 		// not locked
-		return;
+		return true;
 	}
 	identifier_set_t allowed_settings {"schema", "search_path"};
 	if (allowed_settings.find(name) != allowed_settings.end()) {
 		// we are always allowed to change these settings
-		return;
+		return true;
 	}
 	auto allowed_configs = GetAllowedConfigs();
 	if (!allowed_configs.empty()) {
@@ -771,11 +771,17 @@ void DBConfig::CheckLock(const Identifier &name) {
 		auto canonical_name = option ? Identifier(option->name) : name;
 		if (allowed_configs.find(canonical_name) != allowed_configs.end()) {
 			// settings that are allowed through allowed_configs
-			return;
+			return true;
 		}
 	}
 	// not allowed!
-	throw InvalidInputException("Cannot change configuration option %s - the configuration has been locked", name);
+	return false;
+}
+
+void DBConfig::CheckLock(const Identifier &name) {
+	if (!TryCheckLock(name)) {
+		throw InvalidInputException("Cannot change configuration option %s - the configuration has been locked", name);
+	}
 }
 
 idx_t DBConfig::GetSystemMaxThreads() {
