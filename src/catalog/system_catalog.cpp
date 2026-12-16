@@ -7,7 +7,7 @@
 #include "duckdb/parser/parsed_data/create_schema_info.hpp"
 #include "duckdb/parser/parsed_data/drop_info.hpp"
 #include "duckdb/storage/database_size.hpp"
-#include "duckdb/transaction/duck_transaction_manager.hpp"
+#include "duckdb/transaction/system_transaction_manager.hpp"
 #include "duckdb/transaction/transaction.hpp"
 
 namespace duckdb {
@@ -46,7 +46,7 @@ CatalogTransaction SystemCatalog::GetCatalogTransaction(ClientContext &context) 
 
 optional_idx SystemCatalog::GetCatalogVersion(ClientContext &context) {
 	auto &transaction = Transaction::Get(context, *this);
-	return DuckTransactionManager::Get(db).GetCatalogVersion(transaction);
+	return SystemTransactionManager::Get(db).GetCatalogVersion(transaction);
 }
 
 optional_ptr<CatalogEntry> SystemCatalog::CreateSchema(CatalogTransaction transaction, CreateSchemaInfo &info) {

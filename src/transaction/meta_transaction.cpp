@@ -269,7 +269,7 @@ optional_ptr<AttachedDatabase> MetaTransaction::GetReferencedDatabase(const Iden
 shared_ptr<AttachedDatabase> MetaTransaction::GetReferencedDatabaseOwning(const Identifier &name) {
 	lock_guard<mutex> guard(referenced_database_lock);
 	for (auto &entry : referenced_databases) {
-		if (entry.first.get().name == name) {
+		if (entry.first.get().GetName() == name) {
 			return entry.second;
 		}
 	}

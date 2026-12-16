@@ -12,10 +12,9 @@
 #include "duckdb/parser/parsed_data/alter_database_info.hpp"
 #include "duckdb/storage/storage_extension.hpp"
 #include "duckdb/storage/storage_manager.hpp"
-#include "duckdb/transaction/duck_transaction.hpp"
-#include "duckdb/transaction/duck_transaction_manager.hpp"
 #include "duckdb/common/enums/on_entry_not_found.hpp"
 #include "duckdb/transaction/meta_transaction.hpp"
+#include "duckdb/transaction/system_transaction_manager.hpp"
 
 namespace duckdb {
 
@@ -263,9 +262,8 @@ optional_ptr<AttachedDatabase> DatabaseManager::FinalizeAttach(ClientContext &co
 		++remote_catalog_count;
 	}
 	auto &db_ref = meta_transaction.UseDatabase(attached_db);
-	auto &transaction = DuckTransaction::Get(context, *system);
-	auto &transaction_manager = DuckTransactionManager::Get(*system);
-	transaction_manager.PushAttach(transaction, db_ref);
+	auto &transaction = Transaction::Get(context, *system);
+	SystemTransactionManager::Get(*system).PushAttach(transaction, db_ref);
 	return db_ref;
 }
 
@@ -297,24 +295,6 @@ void DatabaseManager::DetachDatabase(ClientContext &context, const Identifier &n
 	// and a teardown failure surfaces with instructions to retry it manually.
 	if (deleter) {
 		deleter->Delete();
-	}
-}
-
-void DatabaseManager::AddPendingTeardown(unique_ptr<ResourceDeleter> deleter) {
-	lock_guard<mutex> guard(pending_teardowns_lock);
-	pending_teardowns.push_back(std::move(deleter));
-}
-
-void DatabaseManager::DrainPendingTeardowns() {
-	vector<unique_ptr<ResourceDeleter>> to_run;
-	{
-		lock_guard<mutex> guard(pending_teardowns_lock);
-		to_run = std::move(pending_teardowns);
-		pending_teardowns.clear();
-	}
-	// Best-effort: the statement that owned these resources is gone, so a failure can only be logged.
-	for (auto &deleter : to_run) {
-		deleter->TryDelete();
 	}
 }
 

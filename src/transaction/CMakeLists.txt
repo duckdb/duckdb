@@ -3,6 +3,7 @@ add_library_unity(
   OBJECT
   duck_transaction_manager.cpp
   duck_transaction.cpp
+  system_transaction_manager.cpp
   meta_transaction.cpp
   undo_buffer_allocator.cpp
   undo_buffer.cpp

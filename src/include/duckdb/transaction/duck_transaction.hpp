@@ -67,7 +67,6 @@ public:
 	LocalStorage &GetLocalStorage();
 
 	void PushCatalogEntry(CatalogEntry &entry, data_ptr_t extra_data, idx_t extra_data_size);
-	void PushAttach(AttachedDatabase &db);
 
 	//! Acquire a shared checkpoint lock for a statement, or return null if this transaction already holds one.
 	unique_ptr<StorageLockKey> GetCheckpointLockForStatement();
