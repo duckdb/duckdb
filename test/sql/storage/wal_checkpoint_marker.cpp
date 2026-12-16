@@ -321,6 +321,113 @@ TEST_CASE("Recover a missing or torn WAL flush following a checkpoint marker", "
 	}
 }
 
+TEST_CASE("Read-only replay of checkpoint WAL after failed checkpoint", "[storage][wal]") {
+	auto &fs = TestLocalFileSystem();
+	auto database_path = TestCreatePath("ro_ckpt");
+	auto wal_path = database_path + ".wal";
+	auto checkpoint_wal_path = database_path + ".wal.checkpoint";
+
+	for (bool has_main_commits : {false, true}) {
+		for (idx_t flush_mode = 0; flush_mode <= 2; flush_mode++) {
+			auto config = GetTestConfig();
+			config->options.checkpoint_wal_size = idx_t(-1);
+			config->SetOption(CheckpointOnShutdownSetting::SettingIndex, Value::BOOLEAN(false));
+			if (flush_mode < 2) {
+				config->SetOption(DebugAbortOnWalFailureSetting::SettingIndex, Value::BOOLEAN(false));
+			}
+
+			DeleteDatabase(database_path);
+			RemoveCheckpointRecoveryFiles(fs, database_path);
+
+			{
+				DuckDB db(database_path, config.get());
+				Connection con(db);
+				REQUIRE_NO_FAIL(con.Query("CREATE TABLE integers(i INTEGER)"));
+				REQUIRE_NO_FAIL(con.Query("CHECKPOINT"));
+				REQUIRE_NO_FAIL(con.Query("INSERT INTO integers VALUES (84)"));
+			}
+			fs.MoveFile(wal_path, checkpoint_wal_path);
+
+			idx_t marker_end;
+			{
+				DuckDB db(database_path, config.get());
+				Connection con(db);
+				if (has_main_commits) {
+					REQUIRE_NO_FAIL(con.Query("INSERT INTO integers VALUES (42)"));
+				}
+				marker_end = WriteCheckpointMarkers(db, con, 1);
+			}
+
+			// 0 = missing flush, 1 = torn flush, 2 = complete flush
+			if (flush_mode < 2) {
+				auto wal_handle = fs.OpenFile(wal_path, FileFlags::FILE_FLAGS_WRITE);
+				REQUIRE(marker_end + flush_mode < wal_handle->GetFileSize());
+				fs.Truncate(*wal_handle, marker_end + flush_mode);
+				wal_handle->Sync();
+			}
+
+			auto main_wal_contents = ReadFile(fs, wal_path);
+			auto checkpoint_wal_contents = ReadFile(fs, checkpoint_wal_path);
+
+			{
+				config->options.access_mode = AccessMode::READ_ONLY;
+				DuckDB db(database_path, config.get());
+				Connection con(db);
+				auto result = con.Query("SELECT i FROM integers ORDER BY i");
+				REQUIRE_FALSE(result->HasError());
+				auto expected = has_main_commits ? duckdb::vector<Value> {42, 84} : duckdb::vector<Value> {84};
+				REQUIRE(CHECK_COLUMN(result, 0, expected));
+			}
+
+			REQUIRE(ReadFile(fs, wal_path) == main_wal_contents);
+			REQUIRE(ReadFile(fs, checkpoint_wal_path) == checkpoint_wal_contents);
+			REQUIRE_FALSE(fs.FileExists(database_path + ".wal.recovery"));
+		}
+	}
+
+	DeleteDatabase(database_path);
+	RemoveCheckpointRecoveryFiles(fs, database_path);
+}
+
+TEST_CASE("Read-only checkpoint WAL index delete after failed checkpoint", "[storage][wal]") {
+	auto config = GetTestConfig();
+	config->options.checkpoint_wal_size = idx_t(-1);
+	config->SetOption(CheckpointOnShutdownSetting::SettingIndex, Value::BOOLEAN(false));
+
+	auto database_path = TestCreatePath("ro_ckpt_idx");
+	auto wal_path = database_path + ".wal";
+	auto checkpoint_wal_path = database_path + ".wal.checkpoint";
+	auto &fs = TestLocalFileSystem();
+	DeleteDatabase(database_path);
+	RemoveCheckpointRecoveryFiles(fs, database_path);
+
+	{
+		DuckDB db(database_path, config.get());
+		Connection con(db);
+		CreateIndexedTable(con);
+		for (auto &statement : DELETES_AROUND_ALTER) {
+			REQUIRE_NO_FAIL(con.Query(statement));
+		}
+	}
+	fs.MoveFile(wal_path, checkpoint_wal_path);
+
+	{
+		DuckDB db(database_path, config.get());
+		Connection con(db);
+		WriteCheckpointMarkers(db, con, 1);
+	}
+
+	{
+		config->options.access_mode = AccessMode::READ_ONLY;
+		DuckDB db(database_path, config.get());
+		Connection con(db);
+		CheckIndexedTable(con, true);
+	}
+
+	DeleteDatabase(database_path);
+	RemoveCheckpointRecoveryFiles(fs, database_path);
+}
+
 TEST_CASE("Treat an incomplete checkpoint marker as a torn WAL entry", "[storage][wal]") {
 	auto config = GetTestConfig();
 	config->options.checkpoint_wal_size = idx_t(-1);
