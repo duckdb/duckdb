@@ -199,7 +199,8 @@ static LogicalPlanSQLExportResult ExportUpdateNode(LogicalUpdate &op, LogicalPla
 	}
 	auto &child_fields = child.GetValue().relation.fields;
 	auto row_id_count = row_id.GetValue().count;
-	if (op.expressions.size() != op.columns.size() || child_fields.size() < op.columns.size() + row_id_count) {
+	if (op.expressions.size() != op.referenced_columns.size() ||
+	    child_fields.size() < op.referenced_columns.size() + row_id_count) {
 		return LogicalPlanSQLExportResult::Failure(
 		    {UnsupportedDML(path, "dml_row_id", "The updated row-id column was not found in the exported source")});
 	}
@@ -212,12 +213,12 @@ static LogicalPlanSQLExportResult ExportUpdateNode(LogicalUpdate &op, LogicalPla
 		set_expressions.push_back(*expression);
 	}
 	auto set_info = make_uniq<UpdateSetInfo>();
-	for (idx_t i = 0; i < op.columns.size(); i++) {
+	for (idx_t i = 0; i < op.referenced_columns.size(); i++) {
 		auto exported = context.ExportExpression(op, set_expressions, i, expression_context, path);
 		if (exported.HasError()) {
 			return LogicalPlanSQLExportResult::Failure(exported);
 		}
-		set_info->columns.push_back(op.table.GetColumns().GetColumn(op.columns[i]).Name());
+		set_info->columns.push_back(op.table.GetColumns().GetColumn(op.referenced_columns[i]).Name());
 		set_info->expressions.push_back(std::move(exported.GetValue()));
 	}
 	set_info->condition = make_uniq<ComparisonExpression>(
@@ -301,17 +302,18 @@ static LogicalPlanSQLExportResult ExportMergeNode(LogicalMergeInto &op, LogicalP
 			}
 			switch (bound_action->action_type) {
 			case MergeActionType::MERGE_UPDATE: {
-				if (bound_action->columns.size() != bound_action->expressions.size()) {
+				if (bound_action->referenced_columns.size() != bound_action->expressions.size()) {
 					return LogicalPlanSQLExportResult::Failure({UnsupportedDML(
 					    path, "merge_update", "The MERGE update action does not pair its columns and expressions")});
 				}
 				auto set_info = make_uniq<UpdateSetInfo>();
-				for (idx_t i = 0; i < bound_action->columns.size(); i++) {
+				for (idx_t i = 0; i < bound_action->referenced_columns.size(); i++) {
 					auto value = export_input();
 					if (value.HasError()) {
 						return LogicalPlanSQLExportResult::Failure(value);
 					}
-					set_info->columns.push_back(op.table.GetColumns().GetColumn(bound_action->columns[i]).Name());
+					set_info->columns.push_back(
+					    op.table.GetColumns().GetColumn(bound_action->referenced_columns[i]).Name());
 					set_info->expressions.push_back(std::move(value.GetValue()));
 				}
 				if (set_info->columns.empty()) {

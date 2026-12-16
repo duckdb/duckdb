@@ -235,7 +235,8 @@ TEST_CASE("Exported row-id position with physical coordinates around the logical
 		auto projection = PlanProjection(proj_index, std::move(dummy), MultiRowIdSourceRow(layout));
 		auto update = make_uniq<LogicalUpdate>(table);
 		update->table_index = TableIndex(101);
-		update->columns.push_back(PhysicalIndex(1));
+		update->referenced_columns.push_back(PhysicalIndex(1));
+		update->columns_to_update.push_back(PhysicalIndex(1));
 		update->expressions.push_back(
 		    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, ColumnBinding(proj_index, ProjectionIndex(0))));
 		update->AddChild(std::move(projection));
@@ -275,7 +276,8 @@ TEST_CASE("Exported row-id position with physical coordinates around the logical
 		merge->row_id_start = 1;
 		auto action = make_uniq<BoundMergeIntoAction>();
 		action->action_type = MergeActionType::MERGE_UPDATE;
-		action->columns.push_back(PhysicalIndex(1));
+		action->referenced_columns.push_back(PhysicalIndex(1));
+		action->columns_to_update.push_back(PhysicalIndex(1));
 		action->expressions.push_back(
 		    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, ColumnBinding(proj_index, ProjectionIndex(0))));
 		vector<unique_ptr<BoundMergeIntoAction>> actions;
