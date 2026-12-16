@@ -177,6 +177,15 @@ idx_t RetainedBuffers(CSVBufferManager &buffer_manager, idx_t buffer_count) {
 	return retained;
 }
 
+//! Writes the result of a query as a CSV file in one gzip member, as gzip does. COPY writes members that are compressed
+//! on their own, which are not decoded in order
+void WriteGzipMember(Connection &con, const string &query, const string &path, const string &options = string()) {
+	const auto plain_path = path + ".plain.csv";
+	REQUIRE_NO_FAIL(con.Query("COPY (" + query + ") TO '" + plain_path + "' (FORMAT csv" + options + ")"));
+	REQUIRE_NO_FAIL(con.Query("COPY (SELECT system.compression.gzip_compress(content) FROM read_blob('" + plain_path +
+	                          "')) TO '" + path + "' (FORMAT BLOB, COMPRESSION none)"));
+}
+
 } // namespace
 
 TEST_CASE("A gzip CSV file keeps a bounded number of buffers while an early scan is held", "[api][csv]") {
@@ -193,10 +202,9 @@ TEST_CASE("A gzip CSV file keeps a bounded number of buffers while an early scan
 		const auto first_path = TestCreatePath("scan_window_a.csv.gz");
 		const auto second_path = TestCreatePath("scan_window_b.csv.gz");
 		const auto rows = to_string(ROWS);
-		REQUIRE_NO_FAIL(con.Query("COPY (SELECT printf('%016d', range) FROM range(" + rows + ")) TO '" + first_path +
-		                          "' (FORMAT csv, HEADER false, COMPRESSION gzip)"));
-		REQUIRE_NO_FAIL(con.Query("COPY (SELECT printf('%016d', range + " + to_string(SECOND_FILE) + ") FROM range(" +
-		                          rows + ")) TO '" + second_path + "' (FORMAT csv, HEADER false, COMPRESSION gzip)"));
+		WriteGzipMember(con, "SELECT printf('%016d', range) FROM range(" + rows + ")", first_path, ", HEADER false");
+		WriteGzipMember(con, "SELECT printf('%016d', range + " + to_string(SECOND_FILE) + ") FROM range(" + rows + ")",
+		                second_path, ", HEADER false");
 		auto &fs = FileSystem::GetFileSystem(*con.context);
 		const idx_t compressed_size =
 		    NumericCast<idx_t>(fs.OpenFile(first_path, FileFlags::FILE_FLAGS_READ)->GetFileSize() +
@@ -284,8 +292,7 @@ TEST_CASE("A sequential CSV file hands out parts within a window of the buffers 
 	// a part is a buffer with buffers of this size: parts start in two buffers
 	REQUIRE_NO_FAIL(con.Query("SET threads=2"));
 	auto path = TestCreatePath("scan_window.csv.gz");
-	REQUIRE_NO_FAIL(con.Query("COPY (SELECT range AS i, repeat('x', 100) AS s FROM range(60000)) TO '" + path +
-	                          "' (COMPRESSION gzip)"));
+	WriteGzipMember(con, "SELECT range AS i, repeat('x', 100) AS s FROM range(60000)", path);
 	con.BeginTransaction();
 	{
 		CSVReaderOptions options;

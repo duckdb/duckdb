@@ -530,6 +530,15 @@ void SetFixedBudget(Connection &con, ControlledFiles &scan_files) {
 	}
 }
 
+//! Writes the result of a query as a CSV file in one gzip member, as gzip does. COPY writes members that are compressed
+//! on their own, which are not decoded in order
+void WriteGzipMember(Connection &con, const string &query, const string &path, const string &options = string()) {
+	const auto plain_path = path + ".plain.csv";
+	REQUIRE_NO_FAIL(con.Query("COPY (" + query + ") TO '" + plain_path + "' (FORMAT csv" + options + ")"));
+	REQUIRE_NO_FAIL(con.Query("COPY (SELECT system.compression.gzip_compress(content) FROM read_blob('" + plain_path +
+	                          "')) TO '" + path + "' (FORMAT BLOB, COMPRESSION none)"));
+}
+
 } // namespace
 
 TEST_CASE("Input admission keeps the first file and the budget", "[api][multi_file]") {
@@ -1260,8 +1269,7 @@ TEST_CASE("A sequential CSV file tells its listener about every read of the curr
 	DuckDB db(nullptr);
 	Connection con(db);
 	auto path = TestCreatePath("pending_input_listener.csv.gz");
-	REQUIRE_NO_FAIL(con.Query("COPY (SELECT range AS i, repeat('x', 100) AS s FROM range(40000)) TO '" + path +
-	                          "' (COMPRESSION gzip)"));
+	WriteGzipMember(con, "SELECT range AS i, repeat('x', 100) AS s FROM range(40000)", path);
 
 	struct CountingListener : public InputListener {
 		void InputAdvanced() override {
@@ -1366,8 +1374,7 @@ TEST_CASE("A scan of a compressed CSV file decodes the buffers before the one it
 	DuckDB db(nullptr);
 	Connection con(db);
 	auto path = TestCreatePath("pending_input_decode_before.csv.gz");
-	REQUIRE_NO_FAIL(con.Query("COPY (SELECT range AS i, repeat('x', 100) AS s FROM range(60000)) TO '" + path +
-	                          "' (COMPRESSION gzip)"));
+	WriteGzipMember(con, "SELECT range AS i, repeat('x', 100) AS s FROM range(60000)", path);
 	con.BeginTransaction();
 	{
 		CSVReaderOptions options;
@@ -1416,8 +1423,7 @@ TEST_CASE("The buffers a scan of a compressed CSV file decodes for the scans beh
 	DuckDB db(nullptr);
 	Connection con(db);
 	auto path = TestCreatePath("pending_input_decode_spill.csv.gz");
-	REQUIRE_NO_FAIL(con.Query("COPY (SELECT range AS i, repeat('x', 100) AS s FROM range(240000)) TO '" + path +
-	                          "' (COMPRESSION gzip)"));
+	WriteGzipMember(con, "SELECT range AS i, repeat('x', 100) AS s FROM range(240000)", path);
 	REQUIRE_NO_FAIL(con.Query("SET temp_directory='" + TestCreatePath("pending_input_decode_spill_tmp") + "'"));
 	REQUIRE_NO_FAIL(con.Query("SET memory_limit='10MB'"));
 	con.BeginTransaction();
@@ -1450,8 +1456,7 @@ TEST_CASE("A compressed CSV file that is decoded in order tells its listener and
 	// a part is a buffer with buffers of this size: parts start in two buffers
 	REQUIRE_NO_FAIL(con.Query("SET threads=2"));
 	auto path = TestCreatePath("pending_input_block_reader.csv.gz");
-	REQUIRE_NO_FAIL(con.Query("COPY (SELECT range AS i, repeat('x', 100) AS s FROM range(60000)) TO '" + path +
-	                          "' (COMPRESSION gzip)"));
+	WriteGzipMember(con, "SELECT range AS i, repeat('x', 100) AS s FROM range(60000)", path);
 
 	struct CountingListener : public InputListener {
 		void InputAdvanced() override {

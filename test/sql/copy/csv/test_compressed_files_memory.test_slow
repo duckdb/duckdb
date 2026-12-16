@@ -4,39 +4,75 @@
 
 # 24 MB of CSV per file, more than the memory limit below
 statement ok
-COPY (SELECT i, md5(i::VARCHAR) AS h FROM range(0, 600000) t(i)) TO '{TEST_DIR}/mem_0.csv.gz' (COMPRESSION gzip)
+COPY (SELECT i, md5(i::VARCHAR) AS h FROM range(0, 600000) t(i)) TO '{TEST_DIR}/mem_0.plain.csv'
 
 statement ok
-COPY (SELECT i, md5(i::VARCHAR) AS h FROM range(600000, 1200000) t(i)) TO '{TEST_DIR}/mem_1.csv.gz' (COMPRESSION gzip)
+COPY (SELECT system.compression.gzip_compress(content) FROM read_blob('{TEST_DIR}/mem_0.plain.csv'))
+TO '{TEST_DIR}/mem_0.csv.gz' (FORMAT BLOB, COMPRESSION none)
 
 statement ok
-COPY (SELECT i, md5(i::VARCHAR) AS h FROM range(1200000, 1800000) t(i)) TO '{TEST_DIR}/mem_2.csv.gz' (COMPRESSION gzip)
+COPY (SELECT i, md5(i::VARCHAR) AS h FROM range(600000, 1200000) t(i)) TO '{TEST_DIR}/mem_1.plain.csv'
+
+statement ok
+COPY (SELECT system.compression.gzip_compress(content) FROM read_blob('{TEST_DIR}/mem_1.plain.csv'))
+TO '{TEST_DIR}/mem_1.csv.gz' (FORMAT BLOB, COMPRESSION none)
+
+statement ok
+COPY (SELECT i, md5(i::VARCHAR) AS h FROM range(1200000, 1800000) t(i)) TO '{TEST_DIR}/mem_2.plain.csv'
+
+statement ok
+COPY (SELECT system.compression.gzip_compress(content) FROM read_blob('{TEST_DIR}/mem_2.plain.csv'))
+TO '{TEST_DIR}/mem_2.csv.gz' (FORMAT BLOB, COMPRESSION none)
 
 # 64 MB of values with escaped quotes per file: these are copied when their escapes are removed
 statement ok
-COPY (SELECT repeat('a"', 16) AS s FROM range(2000000)) TO '{TEST_DIR}/escaped_0.csv.gz'
-(COMPRESSION gzip, HEADER false)
+COPY (SELECT repeat('a"', 16) AS s FROM range(2000000)) TO '{TEST_DIR}/escaped_0.plain.csv'
+(HEADER false)
+
+statement ok
+COPY (SELECT system.compression.gzip_compress(content) FROM read_blob('{TEST_DIR}/escaped_0.plain.csv'))
+TO '{TEST_DIR}/escaped_0.csv.gz' (FORMAT BLOB, COMPRESSION none)
 
 # the same values in rows that are rejected, with one valid row at the end
 statement ok
 COPY (SELECT repeat('a"', 16) AS s, 'bad' AS i FROM range(2000000) UNION ALL SELECT 'ok', '7')
-TO '{TEST_DIR}/escaped_bad_0.csv.gz' (COMPRESSION gzip, HEADER false)
+TO '{TEST_DIR}/escaped_bad_0.plain.csv' (HEADER false)
+
+statement ok
+COPY (SELECT system.compression.gzip_compress(content) FROM read_blob('{TEST_DIR}/escaped_bad_0.plain.csv'))
+TO '{TEST_DIR}/escaped_bad_0.csv.gz' (FORMAT BLOB, COMPRESSION none)
 
 # rows of 40 KB: a chunk of 2048 rows spans 80 buffers
 statement ok
-COPY (SELECT i, repeat('x', 40000) AS h FROM range(0, 600) t(i)) TO '{TEST_DIR}/wide_0.csv.gz' (COMPRESSION gzip)
+COPY (SELECT i, repeat('x', 40000) AS h FROM range(0, 600) t(i)) TO '{TEST_DIR}/wide_0.plain.csv'
 
 statement ok
-COPY (SELECT i, repeat('x', 40000) AS h FROM range(600, 1200) t(i)) TO '{TEST_DIR}/wide_1.csv.gz' (COMPRESSION gzip)
+COPY (SELECT system.compression.gzip_compress(content) FROM read_blob('{TEST_DIR}/wide_0.plain.csv'))
+TO '{TEST_DIR}/wide_0.csv.gz' (FORMAT BLOB, COMPRESSION none)
+
+statement ok
+COPY (SELECT i, repeat('x', 40000) AS h FROM range(600, 1200) t(i)) TO '{TEST_DIR}/wide_1.plain.csv'
+
+statement ok
+COPY (SELECT system.compression.gzip_compress(content) FROM read_blob('{TEST_DIR}/wide_1.plain.csv'))
+TO '{TEST_DIR}/wide_1.csv.gz' (FORMAT BLOB, COMPRESSION none)
 
 # 20 rows with 30 MB of comments between them: many buffers without any row
 statement ok
 COPY (SELECT CASE WHEN i < 10 OR i >= 1499990 THEN i::VARCHAR || ',x' ELSE '# comment line ' || i END AS line
-      FROM range(1500000) t(i)) TO '{TEST_DIR}/comments_0.csv.gz' (COMPRESSION gzip, HEADER false, QUOTE '', DELIMITER E'\t')
+      FROM range(1500000) t(i)) TO '{TEST_DIR}/comments_0.plain.csv' (HEADER false, QUOTE '', DELIMITER E'\t')
+
+statement ok
+COPY (SELECT system.compression.gzip_compress(content) FROM read_blob('{TEST_DIR}/comments_0.plain.csv'))
+TO '{TEST_DIR}/comments_0.csv.gz' (FORMAT BLOB, COMPRESSION none)
 
 statement ok
 COPY (SELECT CASE WHEN i < 10 OR i >= 1499990 THEN i::VARCHAR || ',x' ELSE '# comment line ' || i END AS line
-      FROM range(1500000) t(i)) TO '{TEST_DIR}/comments_1.csv.gz' (COMPRESSION gzip, HEADER false, QUOTE '', DELIMITER E'\t')
+      FROM range(1500000) t(i)) TO '{TEST_DIR}/comments_1.plain.csv' (HEADER false, QUOTE '', DELIMITER E'\t')
+
+statement ok
+COPY (SELECT system.compression.gzip_compress(content) FROM read_blob('{TEST_DIR}/comments_1.plain.csv'))
+TO '{TEST_DIR}/comments_1.csv.gz' (FORMAT BLOB, COMPRESSION none)
 
 # the buffers of a compressed file cannot be read from the file again: without a temporary directory they are
 # either released or they stay in memory

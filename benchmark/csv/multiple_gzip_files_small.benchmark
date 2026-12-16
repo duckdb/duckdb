@@ -1,19 +1,28 @@
 # name: benchmark/csv/multiple_gzip_files_small.benchmark
-# description: Unordered scan over 16 small gzip CSV files of several buffers each with 8 threads
+# description: Unordered scan with 8 threads that reads a small gzip CSV file of several buffers 16 times. The file is one gzip member, as gzip writes it
 # group: [csv]
 
 name CSV Read Benchmark over multiple small gzip files
 group csv
 
 load
-COPY (SELECT i, md5(i::VARCHAR) AS h, i % 977 AS k, i // 150000 AS p FROM range(2400000) t(i))
-TO '${BENCHMARK_DIR}/multiple_gzip_files_small' (FORMAT csv, HEADER, COMPRESSION gzip, PARTITION_BY (p), OVERWRITE_OR_IGNORE);
+COPY (SELECT i, md5(i::VARCHAR) AS h, i % 977 AS k FROM range(150000) t(i)) TO '${BENCHMARK_DIR}/multiple_gzip_files_small.csv' (FORMAT csv, HEADER);
+COPY (SELECT system.compression.gzip_compress(content) FROM read_blob('${BENCHMARK_DIR}/multiple_gzip_files_small.csv')) TO '${BENCHMARK_DIR}/multiple_gzip_files_small.csv.gz' (FORMAT BLOB, COMPRESSION none);
 
 init
 SET threads=8;
 
 run
-SELECT count(*), sum(i) FROM read_csv('${BENCHMARK_DIR}/multiple_gzip_files_small/*/*.csv.gz', buffer_size=1000000)
+SELECT count(*), sum(i)
+FROM read_csv(['${BENCHMARK_DIR}/multiple_gzip_files_small.csv.gz', '${BENCHMARK_DIR}/multiple_gzip_files_small.csv.gz',
+          '${BENCHMARK_DIR}/multiple_gzip_files_small.csv.gz', '${BENCHMARK_DIR}/multiple_gzip_files_small.csv.gz',
+          '${BENCHMARK_DIR}/multiple_gzip_files_small.csv.gz', '${BENCHMARK_DIR}/multiple_gzip_files_small.csv.gz',
+          '${BENCHMARK_DIR}/multiple_gzip_files_small.csv.gz', '${BENCHMARK_DIR}/multiple_gzip_files_small.csv.gz',
+          '${BENCHMARK_DIR}/multiple_gzip_files_small.csv.gz', '${BENCHMARK_DIR}/multiple_gzip_files_small.csv.gz',
+          '${BENCHMARK_DIR}/multiple_gzip_files_small.csv.gz', '${BENCHMARK_DIR}/multiple_gzip_files_small.csv.gz',
+          '${BENCHMARK_DIR}/multiple_gzip_files_small.csv.gz', '${BENCHMARK_DIR}/multiple_gzip_files_small.csv.gz',
+          '${BENCHMARK_DIR}/multiple_gzip_files_small.csv.gz', '${BENCHMARK_DIR}/multiple_gzip_files_small.csv.gz'],
+              buffer_size=1000000)
 
 result II
-2400000	2879998800000
+2400000	179998800000

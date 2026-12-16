@@ -6,8 +6,12 @@
 # and releases the buffers on the way to its first row. The global state of the earlier execution is destroyed after
 # the next one has skipped these rows, and leaves the buffers of that scan alone
 statement ok
-COPY (SELECT i, repeat('x', 128) AS s FROM range(1000000) t(i)) TO '{TEST_DIR}/mem_skip.csv.gz'
-(COMPRESSION gzip, HEADER false)
+COPY (SELECT i, repeat('x', 128) AS s FROM range(1000000) t(i)) TO '{TEST_DIR}/mem_skip.plain.csv'
+(HEADER false)
+
+statement ok
+COPY (SELECT system.compression.gzip_compress(content) FROM read_blob('{TEST_DIR}/mem_skip.plain.csv'))
+TO '{TEST_DIR}/mem_skip.csv.gz' (FORMAT BLOB, COMPRESSION none)
 
 statement ok
 SET threads=1

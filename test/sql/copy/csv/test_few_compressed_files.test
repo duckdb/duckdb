@@ -7,13 +7,25 @@ statement ok
 SET threads=2
 
 statement ok
-COPY (SELECT i, md5(i::VARCHAR) AS h FROM range(0, 100000) t(i)) TO '{TEST_DIR}/few_0.csv.gz' (COMPRESSION gzip)
+COPY (SELECT i, md5(i::VARCHAR) AS h FROM range(0, 100000) t(i)) TO '{TEST_DIR}/few_0.plain.csv'
 
 statement ok
-COPY (SELECT i, md5(i::VARCHAR) AS h FROM range(100000, 200000) t(i)) TO '{TEST_DIR}/few_1.csv.gz' (COMPRESSION gzip)
+COPY (SELECT system.compression.gzip_compress(content) FROM read_blob('{TEST_DIR}/few_0.plain.csv'))
+TO '{TEST_DIR}/few_0.csv.gz' (FORMAT BLOB, COMPRESSION none)
 
 statement ok
-COPY (SELECT i, md5(i::VARCHAR) AS h FROM range(200000, 300000) t(i)) TO '{TEST_DIR}/few_2.csv.gz' (COMPRESSION gzip)
+COPY (SELECT i, md5(i::VARCHAR) AS h FROM range(100000, 200000) t(i)) TO '{TEST_DIR}/few_1.plain.csv'
+
+statement ok
+COPY (SELECT system.compression.gzip_compress(content) FROM read_blob('{TEST_DIR}/few_1.plain.csv'))
+TO '{TEST_DIR}/few_1.csv.gz' (FORMAT BLOB, COMPRESSION none)
+
+statement ok
+COPY (SELECT i, md5(i::VARCHAR) AS h FROM range(200000, 300000) t(i)) TO '{TEST_DIR}/few_2.plain.csv'
+
+statement ok
+COPY (SELECT system.compression.gzip_compress(content) FROM read_blob('{TEST_DIR}/few_2.plain.csv'))
+TO '{TEST_DIR}/few_2.csv.gz' (FORMAT BLOB, COMPRESSION none)
 
 statement ok
 COPY (SELECT i, md5(i::VARCHAR) AS h FROM range(100000, 200000) t(i)) TO '{TEST_DIR}/few_1.csv'
@@ -90,7 +102,11 @@ SELECT count(*), sum(i) FROM read_csv('{TEST_DIR}/few_2.csv.gz', buffer_size=100
 # an error in the second file is reported with its line
 statement ok
 COPY (SELECT CASE WHEN i = 150000 THEN 'oops' ELSE i::VARCHAR END AS i, md5(i::VARCHAR) AS h
-      FROM range(100000, 200000) t(i)) TO '{TEST_DIR}/few_broken.csv.gz' (COMPRESSION gzip)
+      FROM range(100000, 200000) t(i)) TO '{TEST_DIR}/few_broken.plain.csv'
+
+statement ok
+COPY (SELECT system.compression.gzip_compress(content) FROM read_blob('{TEST_DIR}/few_broken.plain.csv'))
+TO '{TEST_DIR}/few_broken.csv.gz' (FORMAT BLOB, COMPRESSION none)
 
 statement error
 SELECT count(*), sum(i)
@@ -150,7 +166,11 @@ few_broken.csv.gz	50002	i	CAST	oops,4abbedd62b6f1a99d4153bcb3f691b96
 
 # files with different columns
 statement ok
-COPY (SELECT i, i + 1 AS extra FROM range(1000) t(i)) TO '{TEST_DIR}/few_union.csv.gz' (COMPRESSION gzip)
+COPY (SELECT i, i + 1 AS extra FROM range(1000) t(i)) TO '{TEST_DIR}/few_union.plain.csv'
+
+statement ok
+COPY (SELECT system.compression.gzip_compress(content) FROM read_blob('{TEST_DIR}/few_union.plain.csv'))
+TO '{TEST_DIR}/few_union.csv.gz' (FORMAT BLOB, COMPRESSION none)
 
 query III
 SELECT count(*), count(h), sum(extra)
@@ -172,13 +192,25 @@ FROM read_csv(['{DATA_DIR}/csv/encodings/all_utf16.csv', '{DATA_DIR}/csv/encodin
 # twice as many files as threads every file is split. A quoted new line with null_padding is only supported when a
 # file is read by one thread, which tells us how the files of a scan are read
 statement ok
-COPY (SELECT i, 'a' || chr(10) || 'b' AS s FROM range(0, 1000) t(i)) TO '{TEST_DIR}/quoted_0.csv.gz' (COMPRESSION gzip)
+COPY (SELECT i, 'a' || chr(10) || 'b' AS s FROM range(0, 1000) t(i)) TO '{TEST_DIR}/quoted_0.plain.csv'
 
 statement ok
-COPY (SELECT i, 'a' || chr(10) || 'b' AS s FROM range(1000, 2000) t(i)) TO '{TEST_DIR}/quoted_1.csv.gz' (COMPRESSION gzip)
+COPY (SELECT system.compression.gzip_compress(content) FROM read_blob('{TEST_DIR}/quoted_0.plain.csv'))
+TO '{TEST_DIR}/quoted_0.csv.gz' (FORMAT BLOB, COMPRESSION none)
 
 statement ok
-COPY (SELECT i, 'a' || chr(10) || 'b' AS s FROM range(2000, 3000) t(i)) TO '{TEST_DIR}/quoted_2.csv.gz' (COMPRESSION gzip)
+COPY (SELECT i, 'a' || chr(10) || 'b' AS s FROM range(1000, 2000) t(i)) TO '{TEST_DIR}/quoted_1.plain.csv'
+
+statement ok
+COPY (SELECT system.compression.gzip_compress(content) FROM read_blob('{TEST_DIR}/quoted_1.plain.csv'))
+TO '{TEST_DIR}/quoted_1.csv.gz' (FORMAT BLOB, COMPRESSION none)
+
+statement ok
+COPY (SELECT i, 'a' || chr(10) || 'b' AS s FROM range(2000, 3000) t(i)) TO '{TEST_DIR}/quoted_2.plain.csv'
+
+statement ok
+COPY (SELECT system.compression.gzip_compress(content) FROM read_blob('{TEST_DIR}/quoted_2.plain.csv'))
+TO '{TEST_DIR}/quoted_2.csv.gz' (FORMAT BLOB, COMPRESSION none)
 
 statement error
 SELECT count(*), sum(i), count(DISTINCT s)
@@ -213,14 +245,26 @@ FROM read_csv(['{TEST_DIR}/quoted_0.csv.gz', '{TEST_DIR}/quoted_1.csv.gz', '{TES
 # whose next part is not decompressed yet does not hold up the files behind it. One file is much larger than the
 # others, and every file has several buffers
 statement ok
-COPY (SELECT i, md5(i::VARCHAR) AS h FROM range(300000, 900000) t(i)) TO '{TEST_DIR}/few_big.csv.gz' (COMPRESSION gzip)
+COPY (SELECT i, md5(i::VARCHAR) AS h FROM range(300000, 900000) t(i)) TO '{TEST_DIR}/few_big.plain.csv'
+
+statement ok
+COPY (SELECT system.compression.gzip_compress(content) FROM read_blob('{TEST_DIR}/few_big.plain.csv'))
+TO '{TEST_DIR}/few_big.csv.gz' (FORMAT BLOB, COMPRESSION none)
 
 # a file whose size on disk says little about what it holds: 20 MB of CSV in a few KB
 statement ok
-COPY (SELECT i, repeat('x', 200) AS h FROM range(900000, 1000000) t(i)) TO '{TEST_DIR}/few_flat.csv.gz' (COMPRESSION gzip)
+COPY (SELECT i, repeat('x', 200) AS h FROM range(900000, 1000000) t(i)) TO '{TEST_DIR}/few_flat.plain.csv'
 
 statement ok
-COPY (SELECT i, md5(i::VARCHAR) AS h FROM range(10) t(i)) TO '{TEST_DIR}/few_tiny.csv.gz' (COMPRESSION gzip)
+COPY (SELECT system.compression.gzip_compress(content) FROM read_blob('{TEST_DIR}/few_flat.plain.csv'))
+TO '{TEST_DIR}/few_flat.csv.gz' (FORMAT BLOB, COMPRESSION none)
+
+statement ok
+COPY (SELECT i, md5(i::VARCHAR) AS h FROM range(10) t(i)) TO '{TEST_DIR}/few_tiny.plain.csv'
+
+statement ok
+COPY (SELECT system.compression.gzip_compress(content) FROM read_blob('{TEST_DIR}/few_tiny.plain.csv'))
+TO '{TEST_DIR}/few_tiny.csv.gz' (FORMAT BLOB, COMPRESSION none)
 
 # Files of many gzip members that state their sizes (BGZF), 30000 and 50000 members of "1\n2\n". Their buffers are
 # decoded on their own by the scans that need them, so their parts do not wait for input. A file of one member is
@@ -232,7 +276,11 @@ statement ok
 COPY (SELECT from_hex(repeat('1f8b08040000000000ff0600424302002200010400fbff310a320a6178e16904000000', 50000))) TO '{TEST_DIR}/few_members_1.csv.gz' (FORMAT BLOB, COMPRESSION none)
 
 statement ok
-COPY (SELECT 3 FROM range(40000)) TO '{TEST_DIR}/few_one_member.csv.gz' (HEADER false, COMPRESSION gzip)
+COPY (SELECT 3 FROM range(40000)) TO '{TEST_DIR}/few_one_member.plain.csv' (HEADER false)
+
+statement ok
+COPY (SELECT system.compression.gzip_compress(content) FROM read_blob('{TEST_DIR}/few_one_member.plain.csv'))
+TO '{TEST_DIR}/few_one_member.csv.gz' (FORMAT BLOB, COMPRESSION none)
 
 foreach threads 2 8
 

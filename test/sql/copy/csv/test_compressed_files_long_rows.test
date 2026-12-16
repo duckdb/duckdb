@@ -19,7 +19,11 @@ UNION ALL SELECT repeat('b', 60000), repeat('B', 100000), repeat('1', 20000)
 UNION ALL SELECT 'z' || i, 'u', 'v' FROM range(10) t(i)
 
 statement ok
-COPY (FROM long_rows ORDER BY a) TO '{TEST_DIR}/long_rows.csv.gz' (COMPRESSION gzip, HEADER false)
+COPY (FROM long_rows ORDER BY a) TO '{TEST_DIR}/long_rows.plain.csv' (HEADER false)
+
+statement ok
+COPY (SELECT system.compression.gzip_compress(content) FROM read_blob('{TEST_DIR}/long_rows.plain.csv'))
+TO '{TEST_DIR}/long_rows.csv.gz' (FORMAT BLOB, COMPRESSION none)
 
 query IIII
 SELECT count(*), sum(length(a)), sum(length(b)), sum(length(c))
@@ -61,8 +65,12 @@ SELECT count(*) FROM (
 
 # a row with too many columns that spans many buffers is dropped, and reported with its line
 statement ok
-COPY (SELECT repeat('x,', 32) || 'x' UNION ALL SELECT 'ok') TO '{TEST_DIR}/wide_row.csv.gz'
-(COMPRESSION gzip, HEADER false, QUOTE '', DELIMITER '|')
+COPY (SELECT repeat('x,', 32) || 'x' UNION ALL SELECT 'ok') TO '{TEST_DIR}/wide_row.plain.csv'
+(HEADER false, QUOTE '', DELIMITER '|')
+
+statement ok
+COPY (SELECT system.compression.gzip_compress(content) FROM read_blob('{TEST_DIR}/wide_row.plain.csv'))
+TO '{TEST_DIR}/wide_row.csv.gz' (FORMAT BLOB, COMPRESSION none)
 
 query I
 SELECT * FROM read_single_csv_file('{TEST_DIR}/wide_row.csv.gz', auto_detect=false, header=false,
@@ -88,8 +96,12 @@ SELECT line, error_type, count(*) FILTER (csv_line LIKE 'x,x,%'), count(*) FROM 
 # Every row of the first chunk is rejected, and that chunk ends with a buffer: the rows after it are still read.
 # Each row fills one buffer
 statement ok
-COPY (SELECT 'bad' AS x FROM range(3) UNION ALL SELECT '7') TO '{TEST_DIR}/rejected_rows.csv.gz'
-(COMPRESSION gzip, HEADER false)
+COPY (SELECT 'bad' AS x FROM range(3) UNION ALL SELECT '7') TO '{TEST_DIR}/rejected_rows.plain.csv'
+(HEADER false)
+
+statement ok
+COPY (SELECT system.compression.gzip_compress(content) FROM read_blob('{TEST_DIR}/rejected_rows.plain.csv'))
+TO '{TEST_DIR}/rejected_rows.csv.gz' (FORMAT BLOB, COMPRESSION none)
 
 query I
 SELECT * FROM read_single_csv_file('{TEST_DIR}/rejected_rows.csv.gz', auto_detect=false, header=false,
@@ -122,7 +134,11 @@ SELECT * FROM read_csv(['{TEST_DIR}/rejected_rows.csv.gz', '{TEST_DIR}/rejected_
 # thread end with the buffers, which does not change where a line starts
 statement ok
 COPY (SELECT lpad(i::VARCHAR, 9, '0') AS a, lpad(i::VARCHAR, 10, '0') AS b FROM range(6000) t(i))
-TO '{TEST_DIR}/line_size.csv.gz' (COMPRESSION gzip, HEADER false)
+TO '{TEST_DIR}/line_size.plain.csv' (HEADER false)
+
+statement ok
+COPY (SELECT system.compression.gzip_compress(content) FROM read_blob('{TEST_DIR}/line_size.plain.csv'))
+TO '{TEST_DIR}/line_size.csv.gz' (FORMAT BLOB, COMPRESSION none)
 
 foreach buffer_size 1000 32000000
 
@@ -147,7 +163,11 @@ endloop
 # 2048 rows fill a chunk, the row after them is one byte too long
 statement ok
 COPY (SELECT CASE WHEN i < 2048 THEN '1' ELSE '123' END AS x FROM range(2049) t(i) ORDER BY i)
-TO '{TEST_DIR}/line_size_chunk.csv.gz' (COMPRESSION gzip, HEADER false)
+TO '{TEST_DIR}/line_size_chunk.plain.csv' (HEADER false)
+
+statement ok
+COPY (SELECT system.compression.gzip_compress(content) FROM read_blob('{TEST_DIR}/line_size_chunk.plain.csv'))
+TO '{TEST_DIR}/line_size_chunk.csv.gz' (FORMAT BLOB, COMPRESSION none)
 
 foreach buffer_size 4 32000000
 
@@ -166,7 +186,11 @@ endloop
 statement ok
 COPY (SELECT CASE WHEN i IN (5, 2048, 4096) THEN 'oops' ELSE i::VARCHAR END AS a, i AS b
       FROM range(6000) t(i) ORDER BY i)
-TO '{TEST_DIR}/crlf_rejects.csv.gz' (COMPRESSION gzip, HEADER false, NEW_LINE '\r\n')
+TO '{TEST_DIR}/crlf_rejects.plain.csv' (HEADER false, NEW_LINE '\r\n')
+
+statement ok
+COPY (SELECT system.compression.gzip_compress(content) FROM read_blob('{TEST_DIR}/crlf_rejects.plain.csv'))
+TO '{TEST_DIR}/crlf_rejects.csv.gz' (FORMAT BLOB, COMPRESSION none)
 
 foreach buffer_size 1000 32000000
 
@@ -229,7 +253,11 @@ statement ok
 COPY (SELECT CASE WHEN i IN (0, 2047) THEN 'bad,x' WHEN i IN (10, 2048) THEN '#comment'
                   ELSE '00000000-0000-0000-0000-000000000000,x' END AS line
       FROM range(2050) t(i) ORDER BY i)
-TO '{TEST_DIR}/uuid_comments.csv.gz' (COMPRESSION gzip, HEADER false, DELIMITER '|', QUOTE '')
+TO '{TEST_DIR}/uuid_comments.plain.csv' (HEADER false, DELIMITER '|', QUOTE '')
+
+statement ok
+COPY (SELECT system.compression.gzip_compress(content) FROM read_blob('{TEST_DIR}/uuid_comments.plain.csv'))
+TO '{TEST_DIR}/uuid_comments.csv.gz' (FORMAT BLOB, COMPRESSION none)
 
 foreach parallel true false
 
@@ -265,7 +293,11 @@ statement ok
 COPY (SELECT CASE WHEN i IN (1, 4) THEN '' WHEN i = 2 THEN '#comment'
                   ELSE '00000000-0000-0000-0000-000000000000' END AS line
       FROM range(6) t(i) ORDER BY i)
-TO '{TEST_DIR}/uuid_empty_lines.csv.gz' (COMPRESSION gzip, HEADER false, DELIMITER '|', QUOTE '')
+TO '{TEST_DIR}/uuid_empty_lines.plain.csv' (HEADER false, DELIMITER '|', QUOTE '')
+
+statement ok
+COPY (SELECT system.compression.gzip_compress(content) FROM read_blob('{TEST_DIR}/uuid_empty_lines.plain.csv'))
+TO '{TEST_DIR}/uuid_empty_lines.csv.gz' (FORMAT BLOB, COMPRESSION none)
 
 foreach parallel true false
 
@@ -304,7 +336,11 @@ endloop
 statement ok
 COPY (SELECT CASE WHEN i = 25 THEN '' WHEN i = 29 THEN '1,b,2,x' ELSE '1111,bb,1' END AS line
       FROM range(90) t(i) ORDER BY i)
-TO '{TEST_DIR}/empty_line_buffer_start.csv.gz' (COMPRESSION gzip, HEADER false, DELIMITER '|', QUOTE '')
+TO '{TEST_DIR}/empty_line_buffer_start.plain.csv' (HEADER false, DELIMITER '|', QUOTE '')
+
+statement ok
+COPY (SELECT system.compression.gzip_compress(content) FROM read_blob('{TEST_DIR}/empty_line_buffer_start.plain.csv'))
+TO '{TEST_DIR}/empty_line_buffer_start.csv.gz' (FORMAT BLOB, COMPRESSION none)
 
 foreach buffer_size 250 251 32000000
 
@@ -334,7 +370,11 @@ endloop
 statement ok
 COPY (SELECT CASE WHEN i = 25 THEN '' WHEN i = 29 THEN 'x' ELSE '123456789' END AS line
       FROM range(90) t(i) ORDER BY i)
-TO '{TEST_DIR}/empty_line_buffer_start_one.csv.gz' (COMPRESSION gzip, HEADER false, DELIMITER '|', QUOTE '')
+TO '{TEST_DIR}/empty_line_buffer_start_one.plain.csv' (HEADER false, DELIMITER '|', QUOTE '')
+
+statement ok
+COPY (SELECT system.compression.gzip_compress(content) FROM read_blob('{TEST_DIR}/empty_line_buffer_start_one.plain.csv'))
+TO '{TEST_DIR}/empty_line_buffer_start_one.csv.gz' (FORMAT BLOB, COMPRESSION none)
 
 foreach buffer_size 250 251 32000000
 
@@ -365,7 +405,11 @@ endloop
 statement ok
 COPY (SELECT CASE WHEN i = 9 THEN '"1""2"' WHEN i = 10 THEN '396' WHEN i = 11 THEN '5' ELSE '111' END AS line
       FROM range(12) t(i) ORDER BY i)
-TO '{TEST_DIR}/escaped_integer.csv.gz' (COMPRESSION gzip, HEADER false, DELIMITER '|', QUOTE '')
+TO '{TEST_DIR}/escaped_integer.plain.csv' (HEADER false, DELIMITER '|', QUOTE '')
+
+statement ok
+COPY (SELECT system.compression.gzip_compress(content) FROM read_blob('{TEST_DIR}/escaped_integer.plain.csv'))
+TO '{TEST_DIR}/escaped_integer.csv.gz' (FORMAT BLOB, COMPRESSION none)
 
 foreach buffer_size 40 4000
 
@@ -428,7 +472,11 @@ RESET debug_verification_mode
 statement ok
 COPY (SELECT repeat('aa,b' || chr(13) || chr(10), 5) || chr(13) || chr(10) || chr(13) || chr(10) || 'x,y' ||
              chr(13) || chr(10) || 'z,w' AS line)
-TO '{TEST_DIR}/crlf_empty_line.csv.gz' (COMPRESSION gzip, HEADER false, QUOTE '', DELIMITER '|', NEW_LINE '\r\n')
+TO '{TEST_DIR}/crlf_empty_line.plain.csv' (HEADER false, QUOTE '', DELIMITER '|', NEW_LINE '\r\n')
+
+statement ok
+COPY (SELECT system.compression.gzip_compress(content) FROM read_blob('{TEST_DIR}/crlf_empty_line.plain.csv'))
+TO '{TEST_DIR}/crlf_empty_line.csv.gz' (FORMAT BLOB, COMPRESSION none)
 
 foreach buffer_size 32 4000
 
@@ -450,7 +498,11 @@ endloop
 statement ok
 COPY (SELECT CASE WHEN i = 2048 THEN '3,4,5' WHEN i = 2050 THEN '6,7,8' ELSE '1,2' END AS line
       FROM range(2051) t(i) ORDER BY i)
-TO '{TEST_DIR}/crlf_split_break.csv.gz' (COMPRESSION gzip, HEADER false, QUOTE '', DELIMITER '|', NEW_LINE '\r\n')
+TO '{TEST_DIR}/crlf_split_break.plain.csv' (HEADER false, QUOTE '', DELIMITER '|', NEW_LINE '\r\n')
+
+statement ok
+COPY (SELECT system.compression.gzip_compress(content) FROM read_blob('{TEST_DIR}/crlf_split_break.plain.csv'))
+TO '{TEST_DIR}/crlf_split_break.csv.gz' (FORMAT BLOB, COMPRESSION none)
 
 foreach buffer_size 5120 10239 10240 10241 10242
 
@@ -482,8 +534,12 @@ endloop
 # well, without a byte of its line break: the file is an empty line, a value and an empty line
 statement ok
 COPY (SELECT chr(13) || chr(10) || '00000000-0000-0000-0000-000000000000' || chr(13) || chr(10) AS line)
-TO '{TEST_DIR}/uuid_empty_lines_crlf.csv.gz' (COMPRESSION gzip, HEADER false, QUOTE '', DELIMITER '|',
+TO '{TEST_DIR}/uuid_empty_lines_crlf.plain.csv' (HEADER false, QUOTE '', DELIMITER '|',
                                               NEW_LINE '\r\n')
+
+statement ok
+COPY (SELECT system.compression.gzip_compress(content) FROM read_blob('{TEST_DIR}/uuid_empty_lines_crlf.plain.csv'))
+TO '{TEST_DIR}/uuid_empty_lines_crlf.csv.gz' (FORMAT BLOB, COMPRESSION none)
 
 query I
 SELECT count(u)

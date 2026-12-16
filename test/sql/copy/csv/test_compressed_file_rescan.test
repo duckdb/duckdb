@@ -8,7 +8,11 @@ SET threads=8
 
 # 4 MB of CSV
 statement ok
-COPY (SELECT i, md5(i::VARCHAR) AS h FROM range(100000) t(i)) TO '{TEST_DIR}/rescan.csv.gz' (COMPRESSION gzip)
+COPY (SELECT i, md5(i::VARCHAR) AS h FROM range(100000) t(i)) TO '{TEST_DIR}/rescan.plain.csv'
+
+statement ok
+COPY (SELECT system.compression.gzip_compress(content) FROM read_blob('{TEST_DIR}/rescan.plain.csv'))
+TO '{TEST_DIR}/rescan.csv.gz' (FORMAT BLOB, COMPRESSION none)
 
 # read_single_csv_file keeps the file open in its bind data, so a prepared statement scans the same buffers again.
 # The scan stops early, anywhere in the file, or reads it to its end
