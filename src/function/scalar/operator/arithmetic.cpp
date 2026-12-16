@@ -536,8 +536,7 @@ void SerializeDecimalArithmetic(Serializer &serializer, const optional_ptr<const
 	serializer.WriteProperty(100, "check_overflow", bind_data.check_overflow);
 	serializer.WriteProperty(101, "return_type", function.GetReturnType());
 	serializer.WriteProperty(102, "arguments", function.GetArguments());
-	// which proof removed the check is not recorded: a plan copy keeps the kernel off the dense path unless the types
-	// did; older readers reject the field
+	// written for v2.1.0 readers only: whether the kernel may run densely, whichever proof removed its check
 	if (serializer.ShouldSerialize(StorageVersion::V2_1_0)) {
 		serializer.WritePropertyWithDefault<bool>(103, "autovectorized", function.GetAutoVectorized(), false);
 	}
