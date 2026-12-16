@@ -229,7 +229,7 @@ statement ok
 DETACH qkr2;
 
 # Provisioning inside an explicit transaction: ROLLBACK undoes the attach and tears the resource down
-# (the deleter cannot run under the transaction lock, so it is queued and drained after rollback).
+# (the system transaction detaches it, then runs the deleter once the rollback is done).
 statement ok
 BEGIN;
 

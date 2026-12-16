@@ -819,7 +819,7 @@ static void VerifyGeneratedExpressionSuccess(ClientContext &context, TableCatalo
 static void VerifyCheckConstraint(ClientContext &context, TableCatalogEntry &table, Expression &expr, DataChunk &chunk,
                                   CheckConstraint &check) {
 	ExpressionExecutor executor(context, expr);
-	Vector result(LogicalType::INTEGER);
+	Vector result(LogicalType::BOOLEAN);
 	try {
 		executor.ExecuteExpression(chunk, result);
 	} catch (std::exception &ex) {
@@ -831,8 +831,8 @@ static void VerifyCheckConstraint(ClientContext &context, TableCatalogEntry &tab
 		throw ConstraintException("CHECK constraint failed on table %s with expression %s (Unknown Error)", table.name,
 		                          check.ToString());
 	} // LCOV_EXCL_STOP
-	for (auto entry : result.Values<int32_t>()) {
-		if (entry.IsValid() && entry.GetValue() == 0) {
+	for (auto entry : result.Values<bool>()) {
+		if (entry.IsValid() && !entry.GetValue()) {
 			throw ConstraintException("CHECK constraint failed on table %s with expression %s", table.name,
 			                          check.ToString());
 		}

@@ -7,6 +7,7 @@
 #include "duckdb/storage/statistics/stats_writer.hpp"
 
 #include <algorithm>
+#include <type_traits>
 
 namespace duckdb {
 
@@ -497,15 +498,76 @@ void UpdateSegment::ReleaseStringHeapIfUnused(const StorageLockKey &, UpdateInfo
 //===--------------------------------------------------------------------===//
 // Fetch Committed
 //===--------------------------------------------------------------------===//
-static void FetchCommittedValidity(UpdateInfo &info, Vector &result) {
-	auto &result_mask = FlatVector::ValidityMutable(result);
-	MergeValidityInfo(info, result_mask);
+template <class T, class WRITE>
+static void FetchCommittedTuples(UpdateInfo &root, UpdateInfo &info, WRITE &&write) {
+	auto count = info.N;
+	D_ASSERT(count > 0 && count <= root.N);
+	auto root_data = root.GetData<T>();
+	auto root_tuples = root.GetTuples();
+	auto tuples = info.GetTuples();
+	if (count == root.N) {
+		for (idx_t i = 0; i < count; i++) {
+			D_ASSERT(tuples[i] == root_tuples[i]);
+			write(root_data[i]);
+		}
+		return;
+	}
+	if (root.N == STANDARD_VECTOR_SIZE) {
+		for (idx_t i = 0; i < count; i++) {
+			D_ASSERT(tuples[i] < STANDARD_VECTOR_SIZE);
+			write(root_data[tuples[i]]);
+		}
+		return;
+	}
+	idx_t root_idx = 0;
+	for (idx_t i = 0; i < count; i++) {
+		auto tuple_idx = tuples[i];
+		while (root_idx < root.N && root_tuples[root_idx] < tuple_idx) {
+			root_idx++;
+		}
+		D_ASSERT(root_idx < root.N && root_tuples[root_idx] == tuple_idx);
+		write(root_data[root_idx]);
+		root_idx++;
+	}
+}
+
+static void FetchCommittedValidity(UpdateInfo &root, UpdateInfo &info, Vector &result) {
+	// Zero-initialize the boolean payload, validity carries the actual bits.
+	auto writer = FlatVector::Writer<bool>(result, info.N);
+	FetchCommittedTuples<bool>(root, info, [&](bool valid) {
+		if (valid) {
+			writer.WriteValue(false);
+		} else {
+			writer.WriteNull(false);
+		}
+	});
 }
 
 template <class T>
-static void TemplatedFetchCommitted(UpdateInfo &info, Vector &result) {
-	auto result_data = FlatVector::GetDataMutable<T>(result);
-	MergeUpdateInfo<T>(info, result_data);
+static void TemplatedFetchCommitted(UpdateInfo &root, UpdateInfo &info, Vector &result) {
+	auto count = info.N;
+	if (count == root.N) {
+#ifdef DEBUG
+		auto root_tuples = root.GetTuples();
+		auto tuples = info.GetTuples();
+		for (idx_t i = 0; i < count; i++) {
+			D_ASSERT(tuples[i] == root_tuples[i]);
+		}
+#endif
+		result.CheckCapacity(count);
+		auto result_data = FlatVector::GetDataMutable<T>(result);
+		memcpy(result_data, root.GetData<T>(), sizeof(T) * count);
+		FlatVector::SetSize(result, count);
+		return;
+	}
+	auto writer = FlatVector::Writer<T>(result, count);
+	FetchCommittedTuples<T>(root, info, [&](const T &value) {
+		if constexpr (std::is_same_v<T, string_t>) {
+			writer.WriteStringRef(value);
+		} else {
+			writer.WriteValue(value);
+		}
+	});
 }
 
 static UpdateSegment::fetch_committed_function_t GetFetchCommittedFunction(PhysicalType type) {
@@ -546,17 +608,18 @@ static UpdateSegment::fetch_committed_function_t GetFetchCommittedFunction(Physi
 	}
 }
 
-void UpdateSegment::FetchCommitted(idx_t vector_index, Vector &result) {
+void UpdateSegment::FetchCommitted(UpdateInfo &info, Vector &result) {
+	D_ASSERT(info.segment == this);
+	D_ASSERT(info.N > 0);
 	auto lock_handle = lock.GetSharedLock();
-	auto node = GetUpdateNode(lock_handle, vector_index);
+	auto node = GetUpdateNode(lock_handle, info.vector_index);
 	if (!node.IsSet()) {
-		return;
+		throw InternalException("UpdateSegment::FetchCommitted called for vector with no updates");
 	}
-	// FIXME: normalify if this is not the case... need to pass in count?
 	D_ASSERT(result.GetVectorType() == VectorType::FLAT_VECTOR);
 	auto pin = node.Pin();
-	fetch_committed_function(UpdateInfo::Get(pin), result);
-	AddStringHeapReference(lock_handle, vector_index, result);
+	fetch_committed_function(UpdateInfo::Get(pin), info, result);
+	AddStringHeapReference(lock_handle, info.vector_index, result);
 }
 
 //===--------------------------------------------------------------------===//

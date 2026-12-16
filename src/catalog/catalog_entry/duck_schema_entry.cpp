@@ -48,6 +48,7 @@ static void CheckStoredQueryIsSupported(Catalog &catalog, const CreateInfo &info
 	auto &attached = catalog.GetAttached();
 	if (attached.HasStorageManager()) {
 		attached.GetStorageManager().CheckLimitByIsSupported(info);
+		attached.GetStorageManager().CheckScopedMacrosAreSupported(info);
 	}
 }
 
