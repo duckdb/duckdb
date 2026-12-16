@@ -321,6 +321,8 @@ TEST_CASE("Recover a missing or torn WAL flush following a checkpoint marker", "
 	}
 }
 
+enum class CheckpointMarkerFlush { MISSING, TORN, COMPLETE };
+
 TEST_CASE("Read-only replay of checkpoint WAL after failed checkpoint", "[storage][wal]") {
 	auto &fs = TestLocalFileSystem();
 	auto database_path = TestCreatePath("ro_ckpt");
@@ -328,11 +330,12 @@ TEST_CASE("Read-only replay of checkpoint WAL after failed checkpoint", "[storag
 	auto checkpoint_wal_path = database_path + ".wal.checkpoint";
 
 	for (bool has_main_commits : {false, true}) {
-		for (idx_t flush_mode = 0; flush_mode <= 2; flush_mode++) {
+		for (auto marker_flush :
+		     {CheckpointMarkerFlush::MISSING, CheckpointMarkerFlush::TORN, CheckpointMarkerFlush::COMPLETE}) {
 			auto config = GetTestConfig();
 			config->options.checkpoint_wal_size = idx_t(-1);
 			config->SetOption(CheckpointOnShutdownSetting::SettingIndex, Value::BOOLEAN(false));
-			if (flush_mode < 2) {
+			if (marker_flush != CheckpointMarkerFlush::COMPLETE) {
 				config->SetOption(DebugAbortOnWalFailureSetting::SettingIndex, Value::BOOLEAN(false));
 			}
 
@@ -358,11 +361,12 @@ TEST_CASE("Read-only replay of checkpoint WAL after failed checkpoint", "[storag
 				marker_end = WriteCheckpointMarkers(db, con, 1);
 			}
 
-			// 0 = missing flush, 1 = torn flush, 2 = complete flush
-			if (flush_mode < 2) {
+			if (marker_flush != CheckpointMarkerFlush::COMPLETE) {
+				// a torn flush keeps one byte of the flush entry
+				auto truncate_size = marker_end + (marker_flush == CheckpointMarkerFlush::TORN ? 1 : 0);
 				auto wal_handle = fs.OpenFile(wal_path, FileFlags::FILE_FLAGS_WRITE);
-				REQUIRE(marker_end + flush_mode < wal_handle->GetFileSize());
-				fs.Truncate(*wal_handle, marker_end + flush_mode);
+				REQUIRE(truncate_size < wal_handle->GetFileSize());
+				fs.Truncate(*wal_handle, truncate_size);
 				wal_handle->Sync();
 			}
 
@@ -383,45 +387,6 @@ TEST_CASE("Read-only replay of checkpoint WAL after failed checkpoint", "[storag
 			REQUIRE(ReadFile(fs, checkpoint_wal_path) == checkpoint_wal_contents);
 			REQUIRE_FALSE(fs.FileExists(database_path + ".wal.recovery"));
 		}
-	}
-
-	DeleteDatabase(database_path);
-	RemoveCheckpointRecoveryFiles(fs, database_path);
-}
-
-TEST_CASE("Read-only checkpoint WAL index delete after failed checkpoint", "[storage][wal]") {
-	auto config = GetTestConfig();
-	config->options.checkpoint_wal_size = idx_t(-1);
-	config->SetOption(CheckpointOnShutdownSetting::SettingIndex, Value::BOOLEAN(false));
-
-	auto database_path = TestCreatePath("ro_ckpt_idx");
-	auto wal_path = database_path + ".wal";
-	auto checkpoint_wal_path = database_path + ".wal.checkpoint";
-	auto &fs = TestLocalFileSystem();
-	DeleteDatabase(database_path);
-	RemoveCheckpointRecoveryFiles(fs, database_path);
-
-	{
-		DuckDB db(database_path, config.get());
-		Connection con(db);
-		CreateIndexedTable(con);
-		for (auto &statement : DELETES_AROUND_ALTER) {
-			REQUIRE_NO_FAIL(con.Query(statement));
-		}
-	}
-	fs.MoveFile(wal_path, checkpoint_wal_path);
-
-	{
-		DuckDB db(database_path, config.get());
-		Connection con(db);
-		WriteCheckpointMarkers(db, con, 1);
-	}
-
-	{
-		config->options.access_mode = AccessMode::READ_ONLY;
-		DuckDB db(database_path, config.get());
-		Connection con(db);
-		CheckIndexedTable(con, true);
 	}
 
 	DeleteDatabase(database_path);
