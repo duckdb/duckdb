@@ -166,7 +166,6 @@ void RadixPartitionedHashTable::ResetGlobalSinkState(ClientContext &context, Glo
 	gstate.active_threads = 0;
 	gstate.exported_radix_bits = 0;
 	gstate.total_arena_size = 0;
-	gstate.any_exported = false;
 	gstate.partitions.clear();
 	gstate.finalize_done = 0;
 	gstate.scan_pin_properties = TupleDataPinProperties::DESTROY_AFTER_DONE;
@@ -310,13 +309,8 @@ static bool ShouldExportStates(RadixHTGlobalSinkState &gstate, RadixHTLocalSinkS
 		// every current state is inline, and exporting would only cost
 		return false;
 	}
-	if (gstate.force_external || gstate.StatePressureExceeded(lstate) || gstate.any_exported.load()) {
-		return true;
-	}
-	if (!gstate.external) {
-		return false;
-	}
-	return arena_size >= gstate.GetThreadLimit() / RadixHTConfig::AGGREGATE_STATE_SPILL_DIVISOR;
+	// Only the shared budget triggers an export. A per-thread rule would re-export recurring states at every boundary.
+	return gstate.force_external || gstate.StatePressureExceeded(lstate);
 }
 
 static idx_t SpillableLimit(RadixHTGlobalSinkState &gstate, GroupedAggregateHashTable &ht) {
@@ -461,7 +455,6 @@ void RadixPartitionedHashTable::Sink(ExecutionContext &context, DataChunk &chunk
 		lstate.DetachData(gstate.config.GetRadixBits());
 		ExportLocalData(context.client, gstate, lstate);
 		ht.ReleaseAggregateAllocator();
-		gstate.any_exported = true;
 		UpdateTotalArenaSize(gstate, lstate);
 		abandoned = true;
 	}
@@ -490,7 +483,6 @@ void RadixPartitionedHashTable::Combine(ExecutionContext &context, GlobalSinkSta
 		gstate.config.SetRadixBitsToExternal();
 		ExportLocalData(context.client, gstate, lstate);
 		ht.ReleaseAggregateAllocator();
-		gstate.any_exported = true;
 		UpdateTotalArenaSize(gstate, lstate);
 	}
 	const annotated_lock_guard<annotated_mutex> guard {gstate.lock};

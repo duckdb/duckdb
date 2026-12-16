@@ -83,8 +83,6 @@ public:
 	atomic<idx_t> retained_arena_size {0};
 	//! Arena bytes of all sinking threads
 	atomic<idx_t> total_arena_size {0};
-	//! Set once any thread exports states. After that every thread exports at its next boundary
-	atomic<bool> any_exported {false};
 	//! Config for partitioning
 	RadixHTConfig config;
 
