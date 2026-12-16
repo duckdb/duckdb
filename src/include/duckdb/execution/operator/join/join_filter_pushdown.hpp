@@ -127,7 +127,6 @@ struct PushdownFilterTarget {
 };
 
 struct JoinFilterPushdownUtil {
-	static bool PushdownJoinFilterExpression(const Expression &expr, JoinFilterPushdownColumn &filter);
 	static bool JoinTypeIsSupported(JoinType join_type);
 	//! Shared size guard for collecting probe-filter min/max and constructing the filter at finalization.
 	static bool CanBuildProbeFilter(idx_t build_count, idx_t probe_count) {

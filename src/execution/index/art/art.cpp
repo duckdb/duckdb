@@ -1020,6 +1020,7 @@ bool ART::Scan(ARTScanData &scan_data, RowIdVectorOutput &row_ids) const {
 }
 
 ARTSearchResult ART::ScanInternal(ARTScanData &scan_state, RowIdVectorOutput &row_ids) const {
+	row_ids.SetMayHaveDuplicates(scan_state.scan_type == ARTScanType::BATCH_EQUALITY);
 	switch (scan_state.scan_type) {
 	case ARTScanType::EQUALITY: {
 		D_ASSERT(!scan_state.batch_equality_keys);

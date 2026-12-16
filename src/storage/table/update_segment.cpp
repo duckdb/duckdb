@@ -366,7 +366,7 @@ UndoBufferPointer UpdateSegment::GetUpdateNode(StorageLockKey &, idx_t vector_id
 
 void UpdateSegment::FetchUpdates(TransactionData transaction, idx_t vector_index, Vector &result) {
 	auto lock_handle = lock.GetSharedLock();
-	auto node = GetUpdateNode(*lock_handle, vector_index);
+	auto node = GetUpdateNode(lock_handle, vector_index);
 	if (!node.IsSet()) {
 		return;
 	}
@@ -374,7 +374,7 @@ void UpdateSegment::FetchUpdates(TransactionData transaction, idx_t vector_index
 	D_ASSERT(result.GetVectorType() == VectorType::FLAT_VECTOR);
 	auto pin = node.Pin();
 	fetch_update_function(transaction.view, UpdateInfo::Get(pin), result);
-	AddStringHeapReference(*lock_handle, vector_index, result);
+	AddStringHeapReference(lock_handle, vector_index, result);
 }
 
 UpdateNode::UpdateNode(BufferManager &manager) : allocator(manager, false) {
@@ -478,6 +478,22 @@ void UpdateSegment::CompactStringHeapIfNeeded(UpdateInfo &root_info, idx_t vecto
 	string_heap = std::move(new_heap);
 }
 
+void UpdateSegment::ReleaseStringHeapIfUnused(const StorageLockKey &, UpdateInfo &root_info, idx_t vector_index) {
+	D_ASSERT(!root_info.HasPrev());
+	if (root_info.HasNext() || vector_index >= root->string_heaps.size() || !root->string_heaps[vector_index]) {
+		return;
+	}
+	D_ASSERT(column_data.type.InternalType() == PhysicalType::VARCHAR);
+	auto data = root_info.GetData<string_t>();
+	// NULL updates are tracked in the validity column, so overwritten long strings remain here until replaced
+	for (idx_t i = 0; i < root_info.N; i++) {
+		if (!data[i].IsInlined()) {
+			return;
+		}
+	}
+	root->string_heaps[vector_index].reset();
+}
+
 //===--------------------------------------------------------------------===//
 // Fetch Committed
 //===--------------------------------------------------------------------===//
@@ -532,7 +548,7 @@ static UpdateSegment::fetch_committed_function_t GetFetchCommittedFunction(Physi
 
 void UpdateSegment::FetchCommitted(idx_t vector_index, Vector &result) {
 	auto lock_handle = lock.GetSharedLock();
-	auto node = GetUpdateNode(*lock_handle, vector_index);
+	auto node = GetUpdateNode(lock_handle, vector_index);
 	if (!node.IsSet()) {
 		return;
 	}
@@ -540,7 +556,7 @@ void UpdateSegment::FetchCommitted(idx_t vector_index, Vector &result) {
 	D_ASSERT(result.GetVectorType() == VectorType::FLAT_VECTOR);
 	auto pin = node.Pin();
 	fetch_committed_function(UpdateInfo::Get(pin), result);
-	AddStringHeapReference(*lock_handle, vector_index, result);
+	AddStringHeapReference(lock_handle, vector_index, result);
 }
 
 //===--------------------------------------------------------------------===//
@@ -644,7 +660,7 @@ void UpdateSegment::FetchCommittedRange(idx_t start_row, idx_t count, Vector &re
 
 	auto lock_handle = lock.GetSharedLock();
 	for (idx_t vector_idx = start_vector; vector_idx <= end_vector; vector_idx++) {
-		auto entry = GetUpdateNode(*lock_handle, vector_idx);
+		auto entry = GetUpdateNode(lock_handle, vector_idx);
 		if (!entry.IsSet()) {
 			continue;
 		}
@@ -656,7 +672,7 @@ void UpdateSegment::FetchCommittedRange(idx_t start_row, idx_t count, Vector &re
 		D_ASSERT(end_in_vector > 0 && end_in_vector <= STANDARD_VECTOR_SIZE);
 		idx_t result_offset = ((vector_idx * STANDARD_VECTOR_SIZE) + start_in_vector) - start_row;
 		fetch_committed_range(UpdateInfo::Get(pin), start_in_vector, end_in_vector, result_offset, result);
-		AddStringHeapReference(*lock_handle, vector_idx, result);
+		AddStringHeapReference(lock_handle, vector_idx, result);
 	}
 }
 
@@ -796,12 +812,12 @@ void UpdateSegment::FetchRows(TransactionData transaction, const idx_t *offsets,
 			vector_count++;
 		}
 
-		auto entry = GetUpdateNode(*lock_handle, vector_index);
+		auto entry = GetUpdateNode(lock_handle, vector_index);
 		if (entry.IsSet()) {
 			auto pin = entry.Pin();
 			fetch_rows_function(transaction.view, UpdateInfo::Get(pin), offsets, sel, idx, vector_count, vector_offset,
 			                    result, result_offset);
-			AddStringHeapReference(*lock_handle, vector_index, result);
+			AddStringHeapReference(lock_handle, vector_index, result);
 		}
 		idx += vector_count;
 	}
@@ -884,7 +900,7 @@ void UpdateSegment::RollbackUpdate(UpdateInfo &info) {
 		return;
 	}
 	// move the data from the UpdateInfo back into the root
-	auto entry = GetUpdateNode(*lock_handle, info.vector_index);
+	auto entry = GetUpdateNode(lock_handle, info.vector_index);
 	if (!entry.IsSet()) {
 		return;
 	}
@@ -892,7 +908,7 @@ void UpdateSegment::RollbackUpdate(UpdateInfo &info) {
 	rollback_update_function(UpdateInfo::Get(pin), info);
 
 	// clean up the update chain
-	CleanupUpdateInternal(*lock_handle, info);
+	CleanupUpdateInternal(lock_handle, info);
 }
 
 //===--------------------------------------------------------------------===//
@@ -909,7 +925,11 @@ void UpdateSegment::CleanupUpdateInternal(const StorageLockKey &lock, UpdateInfo
 		next_pin = info.next.Pin();
 	}
 	if (prev_pin.IsSet()) {
-		UpdateInfo::Get(prev_pin).next = info.next;
+		auto &prev_info = UpdateInfo::Get(prev_pin);
+		prev_info.next = info.next;
+		if (!prev_info.HasPrev() && !prev_info.HasNext()) {
+			ReleaseStringHeapIfUnused(lock, prev_info, info.vector_index);
+		}
 	}
 	if (next_pin.IsSet()) {
 		UpdateInfo::Get(next_pin).prev = info.prev;
@@ -919,7 +939,7 @@ void UpdateSegment::CleanupUpdateInternal(const StorageLockKey &lock, UpdateInfo
 void UpdateSegment::CleanupUpdate(UpdateInfo &info) {
 	// obtain an exclusive lock
 	auto lock_handle = lock.GetExclusiveLock();
-	CleanupUpdateInternal(*lock_handle, info);
+	CleanupUpdateInternal(lock_handle, info);
 }
 
 //===--------------------------------------------------------------------===//
@@ -1757,12 +1777,12 @@ bool UpdateSegment::HasUpdates() const {
 
 bool UpdateSegment::HasUpdates(idx_t vector_index) const {
 	auto read_lock = lock.GetSharedLock();
-	return GetUpdateNode(*read_lock, vector_index).IsSet();
+	return GetUpdateNode(read_lock, vector_index).IsSet();
 }
 
 bool UpdateSegment::HasUncommittedUpdates(idx_t vector_index) {
 	auto read_lock = lock.GetSharedLock();
-	auto entry = GetUpdateNode(*read_lock, vector_index);
+	auto entry = GetUpdateNode(read_lock, vector_index);
 	if (!entry.IsSet()) {
 		return false;
 	}
@@ -1782,7 +1802,7 @@ bool UpdateSegment::HasUpdates(idx_t start_row_index, idx_t end_row_index) {
 	idx_t base_vector_index = start_row_index / STANDARD_VECTOR_SIZE;
 	idx_t end_vector_index = end_row_index / STANDARD_VECTOR_SIZE;
 	for (idx_t i = base_vector_index; i <= end_vector_index; i++) {
-		auto entry = GetUpdateNode(*read_lock, i);
+		auto entry = GetUpdateNode(read_lock, i);
 		if (entry.IsSet()) {
 			return true;
 		}

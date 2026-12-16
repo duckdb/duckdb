@@ -184,7 +184,6 @@ public:
 	void RegisterSubSystem(unique_ptr<BaseFileSystem> sub_fs) {
 		GetFileSystem().RegisterSubSystem(std::move(sub_fs));
 	}
-	void RegisterCompressionFilesystem(unique_ptr<CompressedFileSystem> fs);
 	void UnregisterSubSystem(const string &name) {
 		GetFileSystem().UnregisterSubSystem(name);
 	}
