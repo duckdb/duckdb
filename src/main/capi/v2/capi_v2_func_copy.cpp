@@ -1036,10 +1036,13 @@ DUCKDB_V2_ERROR duckdb_v2_connection_register_copy_function(duckdb_v2_connection
 		auto &context = *Convert(conn)->context;
 		context.RunFunctionInTransaction([&]() {
 			auto &catalog = duckdb::Catalog::GetSystemCatalog(context);
-			auto from_entry = catalog.GetEntry(
-			    context, duckdb::CatalogType::TABLE_FUNCTION_ENTRY, duckdb::Identifier::DefaultSchema(),
-			    Convert(function)->info.from_table_function, duckdb::OnEntryNotFound::RETURN_NULL);
-			auto from_overloads = CopyReaderOverloads(from_entry);
+			duckdb::unique_ptr<duckdb::TableFunctionSet> from_overloads;
+			if (Convert(function)->info.HasCopyFrom()) {
+				auto from_entry = catalog.GetEntry(
+				    context, duckdb::CatalogType::TABLE_FUNCTION_ENTRY, duckdb::Identifier::DefaultSchema(),
+				    Convert(function)->info.from_table_function, duckdb::OnEntryNotFound::RETURN_NULL);
+				from_overloads = CopyReaderOverloads(from_entry);
+			}
 			auto info = duckdb::CreateCopyFunctionInfo(Convert(function)->Build(*context.db, from_overloads.get()));
 			info.on_conflict = duckdb::OnCreateConflict::ALTER_ON_CONFLICT;
 			catalog.CreateCopyFunction(context, info);
@@ -1054,8 +1057,11 @@ DUCKDB_V2_ERROR duckdb_v2_extension_register_copy_function(duckdb_v2_extension_h
 	DUCKDB_CHECK_ARG(function);
 	return WithErrorHandler(err, [&]() {
 		auto &loader = GetExtensionLoader(extension);
-		auto from_overloads =
-		    CopyReaderOverloads(loader.TryGetTableFunction(Convert(function)->info.from_table_function));
+		duckdb::unique_ptr<duckdb::TableFunctionSet> from_overloads;
+		if (Convert(function)->info.HasCopyFrom()) {
+			from_overloads =
+			    CopyReaderOverloads(loader.TryGetTableFunction(Convert(function)->info.from_table_function));
+		}
 		loader.RegisterFunction(Convert(function)->Build(loader.GetDatabaseInstance(), from_overloads.get()));
 	});
 }
