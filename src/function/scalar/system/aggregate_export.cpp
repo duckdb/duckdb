@@ -1110,7 +1110,13 @@ unique_ptr<FunctionData> BindToAggregateState(INPUT &input) {
 		if (argument_type.id() == LogicalTypeId::ANY || argument_type.id() == LogicalTypeId::VARIANT) {
 			continue;
 		}
-		auto recorded = VariantValue::GetValue(entry.second);
+		Value recorded;
+		try {
+			recorded = VariantValue::GetValue(entry.second);
+		} catch (const InvalidInputException &) {
+			// nested deeper than a VARIANT is decoded: the constant is cast, with the result or the error of that cast
+			continue;
+		}
 		// a NULL and a value of the type of the signature have nothing to keep either
 		if (recorded.IsNull() || recorded.type() == argument_type) {
 			continue;

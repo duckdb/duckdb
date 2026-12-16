@@ -118,7 +118,15 @@ SELECT to_aggregate_state(NULL, 'first', ['ANY'], list_value((repeat('[', 128) |
 ----
 Binder Error: Aggregate first requires a concrete type for signature argument 1
 
-# under any other signature the cast to its argument type decodes the VARIANT and raises at 128 levels
+# Under any other signature a VARIANT that is nested too deep to be decoded is cast as well. The cast to a LIST type
+# of as many levels answers
+query II
+SELECT to_aggregate_state(NULL, 'min', ['INTEGER' || repeat('[]', 127)], list_value((repeat('[', 127) || '1' || repeat(']', 127))::JSON::VARIANT)) IS NULL,
+       to_aggregate_state(NULL, 'min', ['INTEGER' || repeat('[]', 128)], list_value((repeat('[', 128) || '1' || repeat(']', 128))::JSON::VARIANT)) IS NULL;
+----
+true	true
+
+# the cast to another argument type decodes the VARIANT and raises at 128 levels
 query I
 SELECT to_aggregate_state(NULL, 'string_agg', ['VARCHAR', 'VARCHAR'], list_value(NULL::VARIANT, (repeat('[', 127) || '1' || repeat(']', 127))::JSON::VARIANT)) IS NULL;
 ----
