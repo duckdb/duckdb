@@ -177,26 +177,61 @@ optional_ptr<ClientContext> DuckTransactionManager::GetPreopenedCheckpointContex
 	return preopened_checkpoint_context;
 }
 
+namespace {
+struct InstanceCheckpointStallTracker {
+	mutex lock;
+	unordered_map<DatabaseInstance *, idx_t> active_stalls;
+
+	void Increment(DatabaseInstance &instance) {
+		lock_guard<mutex> guard(lock);
+		active_stalls[&instance]++;
+	}
+
+	void Decrement(DatabaseInstance &instance) noexcept {
+		lock_guard<mutex> guard(lock);
+		auto entry = active_stalls.find(&instance);
+		D_ASSERT(entry != active_stalls.end() && entry->second > 0);
+		if (entry != active_stalls.end()) {
+			if (--entry->second == 0) {
+				active_stalls.erase(entry);
+			}
+		}
+	}
+
+	bool HasActiveStall(DatabaseInstance &instance) {
+		lock_guard<mutex> guard(lock);
+		return active_stalls.find(&instance) != active_stalls.end();
+	}
+};
+
+InstanceCheckpointStallTracker &GetCheckpointStallTracker() {
+	static InstanceCheckpointStallTracker tracker;
+	return tracker;
+}
+} // namespace
+
 bool DuckTransactionManager::HasAwaitingCheckpointCommit() {
 	lock_guard<mutex> lock(transaction_lock);
 	return awaiting_checkpoint_commit;
 }
 
 bool DuckTransactionManager::AnyDatabaseAwaitingCheckpointCommit() {
-	if (HasAwaitingCheckpointCommit()) {
-		return true;
-	}
-	for (auto &attached_db : DatabaseManager::Get(db.GetDatabase()).GetDatabases()) {
-		auto &tm = attached_db->GetTransactionManager();
-		if (tm.IsDuckTransactionManager() && tm.Cast<DuckTransactionManager>().HasAwaitingCheckpointCommit()) {
-			return true;
-		}
-	}
-	return false;
+	return GetCheckpointStallTracker().HasActiveStall(db.GetDatabase());
 }
 
 void DuckTransactionManager::BeginAwaitingCheckpoint() {
-	awaiting_checkpoint_commit = true;
+	if (!awaiting_checkpoint_commit) {
+		GetCheckpointStallTracker().Increment(db.GetDatabase());
+		awaiting_checkpoint_commit = true;
+	}
+}
+
+void DuckTransactionManager::ClearAwaitingCheckpointLocked() noexcept {
+	if (awaiting_checkpoint_commit) {
+		awaiting_checkpoint_commit = false;
+		GetCheckpointStallTracker().Decrement(db.GetDatabase());
+	}
+	preopened_checkpoint_context = nullptr;
 }
 
 void DuckTransactionManager::FinishAwaitingCheckpoint(bool checkpoint_succeeded, const string &failure_reason) {
@@ -208,16 +243,14 @@ void DuckTransactionManager::FinishAwaitingCheckpoint(bool checkpoint_succeeded,
 	} catch (...) {
 		{
 			lock_guard<mutex> lock(transaction_lock);
-			awaiting_checkpoint_commit = false;
-			preopened_checkpoint_context = nullptr;
+			ClearAwaitingCheckpointLocked();
 		}
 		durability_cv.notify_all();
 		throw;
 	}
 	{
 		lock_guard<mutex> lock(transaction_lock);
-		awaiting_checkpoint_commit = false;
-		preopened_checkpoint_context = nullptr;
+		ClearAwaitingCheckpointLocked();
 	}
 	durability_cv.notify_all();
 }
@@ -642,8 +675,7 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 			}
 			active = false;
 			if (t_lock.owns_lock()) {
-				tm.awaiting_checkpoint_commit = false;
-				tm.preopened_checkpoint_context = nullptr;
+				tm.ClearAwaitingCheckpointLocked();
 				t_lock.unlock();
 				if (!ok) {
 					tm.db.Invalidate("checkpointing after a WAL-skipping commit failed",

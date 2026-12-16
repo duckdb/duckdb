@@ -149,6 +149,7 @@ private:
 	DurableSnapshot GetDurableSnapshot();
 
 	void BeginAwaitingCheckpoint();
+	void ClearAwaitingCheckpointLocked() noexcept;
 	void FinishAwaitingCheckpoint(bool checkpoint_succeeded, const string &failure_reason);
 	bool HasAwaitingCheckpointCommit();
 	bool AnyDatabaseAwaitingCheckpointCommit();
