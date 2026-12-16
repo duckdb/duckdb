@@ -1,0 +1,99 @@
+# name: test/sql/catalog/dependencies/test_commit_dependency_dropped_schema.test
+# description: A dependency cannot be committed when the schema of its subject was dropped by another transaction
+# group: [dependencies]
+
+statement ok
+CREATE SCHEMA sc;
+
+statement ok
+CREATE SEQUENCE sc.seq;
+
+# the sequence is dropped with its schema while the table that uses it is uncommitted
+
+statement ok con1
+BEGIN;
+
+statement ok con1
+CREATE TABLE tbl (a INTEGER DEFAULT nextval('sc.seq'));
+
+statement ok con2
+DROP SCHEMA sc CASCADE;
+
+statement ok con2
+CREATE SCHEMA sc;
+
+statement error con1
+COMMIT;
+----
+<REGEX>:.*Could not commit creation of dependency, subject "?seq"? has been deleted.*
+
+statement error
+INSERT INTO tbl DEFAULT VALUES;
+----
+<REGEX>:.*Catalog Error.*Table with name tbl does not exist.*
+
+# the same when the schema is not created again
+
+statement ok
+CREATE SEQUENCE sc.seq;
+
+statement ok con1
+BEGIN;
+
+statement ok con1
+CREATE TABLE tbl (a INTEGER DEFAULT nextval('sc.seq'));
+
+statement ok con2
+DROP SCHEMA sc CASCADE;
+
+statement error con1
+COMMIT;
+----
+<REGEX>:.*Could not commit creation of dependency, subject .* has been deleted.*
+
+# a sequence that is created again under the same name is a different sequence
+
+statement ok
+CREATE SCHEMA sc;
+
+statement ok
+CREATE SEQUENCE sc.seq;
+
+statement ok con1
+BEGIN;
+
+statement ok con1
+CREATE TABLE tbl (a INTEGER DEFAULT nextval('sc.seq'));
+
+statement ok con2
+DROP SCHEMA sc CASCADE;
+
+statement ok con2
+CREATE SCHEMA sc;
+
+statement ok con2
+CREATE SEQUENCE sc.seq;
+
+statement error con1
+COMMIT;
+----
+<REGEX>:.*Could not commit creation of dependency, subject "?seq"? was dropped and re-created by another transaction.*
+
+# without a concurrent drop the commit succeeds
+
+statement ok con1
+BEGIN;
+
+statement ok con1
+CREATE TABLE tbl (a INTEGER DEFAULT nextval('sc.seq'));
+
+statement ok con1
+COMMIT;
+
+statement ok
+INSERT INTO tbl DEFAULT VALUES;
+
+query I
+SELECT a FROM tbl;
+----
+1

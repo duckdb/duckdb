@@ -1,0 +1,82 @@
+# name: test/sql/constraints/check/check_method_call_update_delete.test
+# description: UPDATE, DELETE, MERGE and upserts on a table whose CHECK constraint holds a dot call (x.abs())
+# group: [check]
+
+statement ok
+CREATE TABLE tbl (k INTEGER PRIMARY KEY, x DOUBLE, z INTEGER, CHECK (x.abs() > 0));
+
+statement ok
+INSERT INTO tbl VALUES (1, 0.4, 1);
+
+statement error
+INSERT INTO tbl VALUES (2, 0, 1);
+----
+<REGEX>:.*Constraint Error.*CHECK constraint failed on table.*
+
+# an update of a column the constraint does not read
+statement ok
+UPDATE tbl SET z = 2;
+
+# updates of the column the constraint reads
+statement ok
+UPDATE tbl SET x = -0.5;
+
+statement error
+UPDATE tbl SET x = 0;
+----
+<REGEX>:.*Constraint Error.*CHECK constraint failed on table.*
+
+statement ok
+INSERT INTO tbl VALUES (1, 0.7, 3) ON CONFLICT (k) DO UPDATE SET z = 4;
+
+statement error
+INSERT INTO tbl VALUES (1, 0.7, 3) ON CONFLICT (k) DO UPDATE SET x = 0;
+----
+<REGEX>:.*Constraint Error.*CHECK constraint failed on table.*
+
+statement ok
+MERGE INTO tbl USING (SELECT 1 AS k) s ON tbl.k = s.k WHEN MATCHED THEN UPDATE SET z = 5;
+
+statement ok
+DELETE FROM tbl WHERE z = 99;
+
+query IRI
+SELECT k, x, z FROM tbl ORDER BY k;
+----
+1	-0.5	5
+
+statement ok
+DELETE FROM tbl WHERE z = 5;
+
+query I
+SELECT count(*) FROM tbl;
+----
+0
+
+# the same in an attached database, with the table name as qualifier
+statement ok
+ATTACH ':memory:' AS db1;
+
+statement ok
+CREATE TABLE db1.tbl (x DOUBLE, z INTEGER, CHECK (tbl.x.abs() > 0));
+
+statement ok
+INSERT INTO db1.tbl VALUES (0.4, 1);
+
+query I
+UPDATE db1.tbl SET z = 2 RETURNING z;
+----
+2
+
+statement error
+UPDATE db1.tbl SET x = 0;
+----
+<REGEX>:.*Constraint Error.*CHECK constraint failed on table.*
+
+statement ok
+DELETE FROM db1.tbl WHERE z = 99;
+
+query RI
+SELECT x, z FROM db1.tbl;
+----
+0.4	2

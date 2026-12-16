@@ -81,6 +81,25 @@ SELECT count(*) FROM (
 ----
 0
 
+# Keep the matching values after their dictionary scan ends, including out-of-line strings.
+statement ok
+CREATE TEMP TABLE retained_{cardinality} AS
+SELECT i, v FROM values_{cardinality} WHERE substring(v, 5, 4)='0001' ORDER BY i DESC
+
+query I
+WITH expected AS (
+    SELECT i, 'key=0001' || repeat('/special requests packages regular accounts', CASE WHEN {cardinality} = 16 THEN 0 ELSE 4 END) AS v
+    FROM range(16387) t(i)
+    WHERE (i < 4096 OR i % 17 <> 0) AND hash(i) % {cardinality} = 1
+)
+SELECT count(*) FROM (
+    (TABLE retained_{cardinality} EXCEPT ALL TABLE expected)
+    UNION ALL
+    (TABLE expected EXCEPT ALL TABLE retained_{cardinality})
+) differences
+----
+0
+
 # New executions must evaluate the current predicate rather than retain a previous scan's answers.
 statement ok
 PREPARE dictionary_selection AS

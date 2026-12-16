@@ -3,9 +3,13 @@
 #include "duckdb.h"
 #include "duckdb/catalog/duck_catalog.hpp"
 #include "duckdb/common/arrow/arrow.hpp"
+#include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/config.hpp"
+#include "duckdb/parser/grammar_change.hpp"
+#include "duckdb/parser/grammar_extension.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/parsed_data/attach_info.hpp"
+#include "duckdb/parser/peg/compiled_grammar.hpp"
 #include "duckdb/parser/query_node/select_node.hpp"
 #include "duckdb/parser/statement/select_statement.hpp"
 #include "duckdb/parser/tableref/emptytableref.hpp"
@@ -59,6 +63,32 @@ struct RoutingStorageExtension : StorageExtension {
 		                                Catalog &) -> unique_ptr<TransactionManager> {
 			return make_uniq<DuckTransactionManager>(db);
 		};
+	}
+};
+
+//! A database whose statements are parsed with the built-in grammar while CONNECT-ed to it
+struct BuiltinGrammarRoutingStorageExtension : RoutingStorageExtension {
+	BuiltinGrammarRoutingStorageExtension() {
+		attach = [](optional_ptr<StorageExtensionInfo>, ClientContext &, AttachedDatabase &db, const string &,
+		            AttachInfo &info, AttachOptions &) -> unique_ptr<Catalog> {
+			info.path = IN_MEMORY_PATH;
+			db.SetConnectedGrammar(CompiledGrammar::DefaultGrammar());
+			return make_uniq_base<Catalog, RoutingCatalog>(db);
+		};
+	}
+};
+
+//! Adds the statement FROBNICATE, which is only ever matched here
+class FrobnicateGrammarExtension final : public GrammarExtension {
+public:
+	FrobnicateGrammarExtension() : GrammarExtension("frobnicate", "FrobnicateGrammarExtension") {
+	}
+
+	vector<GrammarChange> GetChanges() const override {
+		vector<GrammarChange> changes;
+		changes.push_back(GrammarChange::AddRule("FrobnicateStatement <- 'FROBNICATE'"));
+		changes.push_back(GrammarChange::PrependChoice("Statement", "FrobnicateStatement"));
+		return changes;
 	}
 };
 
@@ -249,4 +279,31 @@ TEST_CASE("Prepare statements while CONNECT-ed", "[api][connect]") {
 	REQUIRE(StringUtil::Contains(result->GetError(), "has been detached"));
 	REQUIRE(routed_queries.size() == 9);
 	REQUIRE_NO_FAIL(con.Query("DISCONNECT"));
+}
+
+TEST_CASE("A syntax error names no grammar extension while CONNECT-ed", "[api][connect][grammar_extension]") {
+	DBConfig config;
+	StorageExtension::Register(config, "connect_grammar_test",
+	                           make_shared_ptr<BuiltinGrammarRoutingStorageExtension>());
+	DuckDB db(nullptr, &config);
+	GrammarExtension::Register(*db.instance, make_shared_ptr<FrobnicateGrammarExtension>());
+	Connection con(db);
+	const string extension_line = "The grammar extension \"frobnicate\" accepts this statement as it is written";
+
+	auto result = con.Query("FROBNICATE");
+	REQUIRE(result->HasError());
+	REQUIRE(StringUtil::Contains(result->GetError(), extension_line));
+
+	// the statements go to the connected database, CALL add_grammar_extension as well: the line could not be followed
+	REQUIRE_NO_FAIL(con.Query("ATTACH 'routed' AS remote (TYPE connect_grammar_test)"));
+	REQUIRE_NO_FAIL(con.Query("CONNECT remote"));
+	result = con.Query("FROBNICATE");
+	REQUIRE(result->HasError());
+	REQUIRE(result->GetErrorObject().Type() == ExceptionType::PARSER);
+	REQUIRE(!StringUtil::Contains(result->GetError(), "grammar extension"));
+
+	REQUIRE_NO_FAIL(con.Query("DISCONNECT"));
+	result = con.Query("FROBNICATE");
+	REQUIRE(result->HasError());
+	REQUIRE(StringUtil::Contains(result->GetError(), extension_line));
 }

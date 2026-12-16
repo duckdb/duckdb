@@ -14,17 +14,6 @@ namespace duckdb {
 static constexpr idx_t TYPED_VALUE_INDEX = 0;
 static constexpr idx_t UNTYPED_VALUE_INDEX = 1;
 
-//! Child indices into the unshredded layout (see UnshreddedVariantLayout)
-static constexpr idx_t KEYS_INDEX = 0;
-static constexpr idx_t CHILDREN_INDEX = 1;
-static constexpr idx_t VALUES_INDEX = 2;
-static constexpr idx_t DATA_INDEX = 3;
-//! Child indices within the children / values structs
-static constexpr idx_t KEY_ID_INDEX = 0;
-static constexpr idx_t VALUE_ID_INDEX = 1;
-static constexpr idx_t TYPE_ID_INDEX = 0;
-static constexpr idx_t BYTE_OFFSET_INDEX = 1;
-
 namespace {
 
 //! Decode the (length-prefixed) string payload of a value at the given byte offset in the blob
@@ -71,6 +60,30 @@ VariantNestedData DecodeNestedData(const string_t &blob, uint32_t byte_offset) {
 //! Whether the value at logical position 'index' of a shredded layer is valid (non-NULL)
 bool ShreddedIsValid(const ShreddedVariantIterator &node, idx_t index) {
 	return node.unified.validity.RowIsValid(node.unified.sel->get_index(index));
+}
+
+//! Clears the rows of 'rows' (sized 'count') in which a shredded layer is NULL
+void CombineShreddedValidity(ValidityMask &rows, const ShreddedVariantIterator &layer, idx_t count) {
+	auto &format = layer.unified;
+	if (format.validity.CannotHaveNull()) {
+		return;
+	}
+	if (!rows.IsMaskSet()) {
+		rows.Initialize(count);
+	}
+	if (!format.sel->IsSet()) {
+		auto rows_data = rows.GetData();
+		auto layer_data = format.validity.GetData();
+		for (idx_t entry_idx = 0; entry_idx < ValidityMask::EntryCount(count); entry_idx++) {
+			rows_data[entry_idx] &= layer_data[entry_idx];
+		}
+		return;
+	}
+	for (idx_t row = 0; row < count; row++) {
+		if (!format.validity.RowIsValid(format.sel->get_index(row))) {
+			rows.SetInvalid(row);
+		}
+	}
 }
 
 //! Resolve the type_id of a shredded layer up-front - it is the same for every value of the layer,
@@ -176,26 +189,6 @@ const string_t &UnshreddedVariantIterator::GetBlob(idx_t row) const {
 	return data[row].GetChildValue<DATA_INDEX>().GetValueUnsafe();
 }
 
-string_t UnshreddedVariantIterator::GetKey(idx_t row, idx_t key_index) const {
-	return data[row].GetChildValue<KEYS_INDEX>().GetChildValue(key_index).GetValueUnsafe();
-}
-
-uint32_t UnshreddedVariantIterator::GetKeysIndex(idx_t row, idx_t child_index) const {
-	return data[row]
-	    .GetChildValue<CHILDREN_INDEX>()
-	    .GetChildValue(child_index)
-	    .GetChildValue<KEY_ID_INDEX>()
-	    .GetValueUnsafe();
-}
-
-uint32_t UnshreddedVariantIterator::GetValuesIndex(idx_t row, idx_t child_index) const {
-	return data[row]
-	    .GetChildValue<CHILDREN_INDEX>()
-	    .GetChildValue(child_index)
-	    .GetChildValue<VALUE_ID_INDEX>()
-	    .GetValueUnsafe();
-}
-
 //===--------------------------------------------------------------------===//
 // Root / row validity
 //===--------------------------------------------------------------------===//
@@ -219,6 +212,44 @@ VariantNode VariantIterator::Root(idx_t row) const {
 	return VariantNode::MakeUnshredded(*this, row, 0);
 }
 
+VariantTypedPath VariantIterator::ResolveTypedPath(const vector<VariantPathComponent> &path, idx_t count) const {
+	VariantTypedPath result;
+	if (!is_shredded || path.empty()) {
+		return result;
+	}
+	result.typed_rows.Reset(count);
+	//! A SQL NULL row is resolved from the root
+	CombineShreddedValidity(result.typed_rows, shredded_format, count);
+	reference<const ShreddedVariantIterator> layer(shredded_format);
+	for (auto &component : path) {
+		auto &object = layer.get();
+		if (component.lookup_mode != VariantChildLookupMode::BY_KEY ||
+		    object.logical_type.id() != LogicalTypeId::STRUCT || object.children.empty()) {
+			return VariantTypedPath();
+		}
+		auto &typed_value = object.children[TYPED_VALUE_INDEX];
+		if (typed_value.logical_type.id() != LogicalTypeId::STRUCT) {
+			return VariantTypedPath();
+		}
+		const string_t key(component.key.c_str(), NumericCast<uint32_t>(component.key.size()));
+		const auto field = typed_value.FindField(key);
+		if (!field.IsValid()) {
+			return VariantTypedPath();
+		}
+		//! The fields of an object that is not typed in a row are in the unshredded component
+		CombineShreddedValidity(result.typed_rows, typed_value, count);
+		layer = typed_value.children[field.GetIndex()];
+	}
+	result.target = layer.get();
+	return result;
+}
+
+VariantNode VariantIterator::GetTypedPathValue(const VariantTypedPath &path, idx_t row) const {
+	D_ASSERT(path.IsTypedRow(row));
+	//! Struct fields share the index of their parent, which is the row for the fields of the root
+	return VariantNode::ResolveShredded(*this, *path.target, row, row);
+}
+
 bool VariantIterator::RowIsValid(idx_t row) const {
 	//! A VARIANT is never NULL at the root via a VARIANT_NULL value (that is reserved for nested values) -
 	//! a root that resolves to NULL is a genuine SQL NULL. This matches the semantics of unshredding,
@@ -240,15 +271,6 @@ VariantNode VariantNode::MakeMissing(const VariantIterator &state) {
 	VariantNode result;
 	result.state = &state;
 	result.kind = Kind::MISSING;
-	return result;
-}
-
-VariantNode VariantNode::MakeUnshredded(const VariantIterator &state, idx_t row, uint32_t value_index) {
-	VariantNode result;
-	result.state = &state;
-	result.kind = Kind::UNSHREDDED;
-	result.row = row;
-	result.value_index = value_index;
 	return result;
 }
 
@@ -520,40 +542,15 @@ VariantObjectIterator::VariantObjectIterator(const VariantNode &object, VariantI
 }
 
 VariantObjectEntry VariantObjectIterator::RawEntry(idx_t raw_pos) const {
+	//! Branches once: composing RawKey and RawValue costs more instructions
+	if (IsTypedField(raw_pos)) {
+		return VariantObjectEntry {content->field_names[raw_pos], TypedFieldValue(raw_pos)};
+	}
 	auto &state_ref = state.get();
 	auto &unshredded = state_ref.unshredded;
-	if (!shredded) {
-		auto child_idx = base + raw_pos;
-		auto key_idx = unshredded.GetKeysIndex(row, child_idx);
-		auto value_idx = unshredded.GetValuesIndex(row, child_idx);
-		return VariantObjectEntry {unshredded.GetKey(row, key_idx),
-		                           VariantNode::MakeUnshredded(state_ref, row, value_idx)};
-	}
-	if (raw_pos < typed_field_count) {
-		//! A shredded (typed) field - struct fields preserve the (logical) index of the parent
-		return VariantObjectEntry {
-		    content->field_names[raw_pos],
-		    VariantNode::ResolveShredded(state_ref, content->children[raw_pos], shredded_index, row)};
-	}
-	//! A leftover field from the overlay (unshredded) object
-	auto child_idx = overlay_base + (raw_pos - typed_field_count);
-	auto key_idx = unshredded.GetKeysIndex(row, child_idx);
-	auto value_idx = unshredded.GetValuesIndex(row, child_idx);
-	return VariantObjectEntry {unshredded.GetKey(row, key_idx), VariantNode::MakeUnshredded(state_ref, row, value_idx)};
-}
-
-string_t VariantObjectIterator::RawKey(idx_t raw_pos) const {
-	if (shredded && raw_pos < typed_field_count) {
-		return content->field_names[raw_pos];
-	}
-	auto &unshredded = state.get().unshredded;
-	auto child_idx = shredded ? overlay_base + (raw_pos - typed_field_count) : base + raw_pos;
-	return unshredded.GetKey(row, unshredded.GetKeysIndex(row, child_idx));
-}
-
-VariantNode VariantObjectIterator::TypedFieldValue(idx_t field) const {
-	D_ASSERT(shredded && field < typed_field_count);
-	return VariantNode::ResolveShredded(state.get(), content->children[field], shredded_index, row);
+	const auto child_idx = UntypedChildIndex(raw_pos);
+	return VariantObjectEntry {unshredded.GetKey(row, unshredded.GetKeysIndex(row, child_idx)),
+	                           VariantNode::MakeUnshredded(state_ref, row, unshredded.GetValuesIndex(row, child_idx))};
 }
 
 void VariantObjectIterator::Iterator::Load() {
