@@ -5,10 +5,9 @@ Temporary <- Persistent / TempPersistent / TemporaryPersistent
 Persistent <- 'PERSISTENT'
 TempPersistent <- 'TEMP'
 TemporaryPersistent <- 'TEMPORARY'
-CreatePersistence <- LocalTemporary / Temporary / CreateUnlogged
+CreatePersistence <- LocalTemporary / Temporary
 LocalTemporary <- 'LOCAL' TempOrTemporary
 TempOrTemporary <- TempPersistent / TemporaryPersistent
-CreateUnlogged <- 'UNLOGGED'
 
 CreateTableStmt <- 'TABLE' IfNotExists? QualifiedName CreateTableDefinition CommitAction?
 CreateTableDefinition <- CreateTableAs / CreateColumnList

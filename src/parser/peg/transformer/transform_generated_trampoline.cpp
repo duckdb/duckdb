@@ -7905,8 +7905,6 @@ static const TransformFrameOps GENERATED_FRAME_OPS[] = {
      &PEGTransformerFactory::FinalizePassthroughTrampoline, &FRAME_PLAN_LocalTemporary},
     {"TempOrTemporary", &PEGTransformerFactory::InitializePlannedChoiceTrampoline,
      &PEGTransformerFactory::FinalizePassthroughTrampoline, &FRAME_PLAN_ChoiceThrow},
-    {"CreateUnlogged", &PEGTransformerFactory::InitializePlannedTrampoline,
-     &PEGTransformerFactory::FinalizeCreateUnloggedTrampoline, &FRAME_PLAN_Leaf},
     {"CreateTableStmt", &PEGTransformerFactory::InitializePlannedTrampoline,
      &PEGTransformerFactory::FinalizeCreateTableStmtTrampoline, &FRAME_PLAN_CreateTableStmt},
     {"CreateTableDefinition", &PEGTransformerFactory::InitializePlannedChoiceTrampoline,
@@ -12147,13 +12145,6 @@ arena_ptr<TransformResultValue>
 PEGTransformerFactory::FinalizeTemporaryPersistentTrampoline(PEGTransformer &transformer,
                                                              GeneratedTransformProcess &process) {
 	auto result = TransformTemporaryPersistent(transformer);
-	return transformer.MakeResult<SecretPersistType>(result);
-}
-
-arena_ptr<TransformResultValue>
-PEGTransformerFactory::FinalizeCreateUnloggedTrampoline(PEGTransformer &transformer,
-                                                        GeneratedTransformProcess &process) {
-	auto result = TransformCreateUnlogged(transformer);
 	return transformer.MakeResult<SecretPersistType>(result);
 }
 

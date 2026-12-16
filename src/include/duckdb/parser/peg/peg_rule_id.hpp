@@ -312,7 +312,6 @@ enum class PEGRuleId : uint32_t {
 	CreatePersistence,
 	LocalTemporary,
 	TempOrTemporary,
-	CreateUnlogged,
 	CreateTableStmt,
 	CreateTableDefinition,
 	CreateTableAs,

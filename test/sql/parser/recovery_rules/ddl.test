@@ -2,6 +2,30 @@
 # description: Syntax errors that match the recovery rules of grammar/recovery/ddl.gram
 # group: [recovery_rules]
 
+# CreateUnlogged
+
+statement error
+CREATE UNLOGGED TABLE x (a INT)
+----
+<REGEX>:(?s).*syntax error at or near "UNLOGGED"\nUNLOGGED is not supported: CREATE TABLE stores a table in the database, and CREATE TEMPORARY TABLE keeps it for as long as the connection\n\nLINE \d+:.*
+
+statement error
+CREATE OR REPLACE UNLOGGED TABLE main.x AS SELECT 1
+----
+UNLOGGED is not supported: CREATE TABLE stores a table in the database, and CREATE TEMPORARY TABLE keeps it for as long as the connection
+
+statement error
+CREATE UNLOGGED SEQUENCE s
+----
+UNLOGGED is not supported: CREATE TABLE stores a table in the database, and CREATE TEMPORARY TABLE keeps it for as long as the connection
+
+# behind TEMP the stray word is named
+
+statement error
+CREATE TEMP UNLOGGED TABLE x (a INT)
+----
+<REGEX>:(?s).*syntax error at or near "UNLOGGED"\nUnexpected "UNLOGGED".*
+
 # CreateTableAsColumns
 
 statement error

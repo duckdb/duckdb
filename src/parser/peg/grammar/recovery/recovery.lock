@@ -44,6 +44,7 @@ CopyTableInto: BaseTableName=a6eaa179a5
 CopyWithoutDirection: BaseTableName=a6eaa179a5 StringLiteral=14130fce25
 CreateCompositeType: Identifier=de5e09028c Type=4021beb03d
 CreateTableAsColumns: Identifier=de5e09028c IfNotExists=1a95b221ba QualifiedName=1fe01d1dab Type=4021beb03d
+CreateUnlogged: OrReplace=80b8e89aa0
 CreateViewWithoutAs: IfNotExists=1a95b221ba QualifiedName=1fe01d1dab
 CrossJoinWithCondition: InnerTableRef=d50044263d
 CteBeforeOtherStatement: WithClause=ea837620dc
@@ -207,7 +208,7 @@ Materialized (1): CteWithoutParentheses
 NearestBareTableRef (1): NearestJoinWithoutBy
 NumberLiteral (15): InWithoutParentheses InsertValuesWithoutKeyword InsertWithoutTable IsWithValue LimitOffsetComma ListLiteralWithArray ListLiteralWithBraces NamedBindParameter NearestJoinWithoutBy SelectTop SelectTopParentheses SelectTopPercent SelectTopWithTies ValuesStatementWithoutParentheses ValuesWithoutParentheses
 OffsetClause (1): LimitInsideSetOperation
-OrReplace (1): AttachOptionWithoutParentheses
+OrReplace (2): AttachOptionWithoutParentheses CreateUnlogged
 OrderByClause (6): FrameCurrentWithoutRow FrameUnboundedWithoutDirection FrameUnboundedWithoutDirectionAtEnd FrameWithoutUnit OrderedCallWithoutKeyword WindowWithoutOver
 OrderByExpression (1): SortDescending
 OrderByExpressions (1): OrderByInsideSetOperation

@@ -312,7 +312,6 @@ static const char *const PEG_RULE_NAMES[] = {
     "CreatePersistence",
     "LocalTemporary",
     "TempOrTemporary",
-    "CreateUnlogged",
     "CreateTableStmt",
     "CreateTableDefinition",
     "CreateTableAs",
