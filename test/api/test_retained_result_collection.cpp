@@ -311,4 +311,14 @@ TEST_CASE("ChunkRetainedCollection materializes rows for every memory type and o
 	REQUIRE(taken->Count() == expected.size());
 }
 
+TEST_CASE("ChunkRetainedCollection::FetchRaw skips empty initialized chunks", "[api]") {
+	auto data =
+	    make_uniq<ColumnDataCollection>(Allocator::DefaultAllocator(), vector<LogicalType> {LogicalType::BIGINT});
+	ColumnDataAppendState append;
+	data->InitializeAppend(append);
+	ChunkRetainedCollection retained(std::move(data));
+	REQUIRE(retained.Count() == 0);
+	REQUIRE(retained.FetchRaw() == nullptr);
+}
+
 #endif

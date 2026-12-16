@@ -106,6 +106,9 @@ unique_ptr<DataChunk> ChunkRetainedCollection::FetchRaw() {
 		scan_initialized = true;
 	}
 	auto result = collection->Scan(scan_state);
+	while (result && result->size() == 0) {
+		result = collection->Scan(scan_state);
+	}
 	if (!result) {
 		scan_exhausted = true;
 	}
