@@ -2068,30 +2068,37 @@ void StringValueScanner::FinalizeChunkProcess() {
 	}
 }
 
-void StringValueScanner::FinishBoundaryScan(const bool moved) {
-	if (cur_buffer_handle) {
-		if (moved && result.cur_col_id > 0) {
-			ProcessExtraRow();
-		} else if (!moved) {
+void StringValueScanner::FinishBoundaryScan(const bool moved_p) {
+	const auto row_pending = [&]() {
+		if (result.cur_col_id > 0) {
+			return true;
+		}
+		return !states.IsNotSet() && !states.IsCurrentNewRow() && !states.IsInvalid() && !states.IsComment();
+	};
+	bool moved = moved_p;
+	bool oversized_row = false;
+	// a pending row that crosses more than one buffer boundary exceeds max_line_size
+	while (cur_buffer_handle) {
+		if (!moved || row_pending()) {
 			ProcessExtraRow();
 		}
 		if (cur_buffer_handle->is_last_buffer && iterator.pos.buffer_pos >= cur_buffer_handle->actual_size) {
 			// the last buffer has no next buffer to wait for
 			TryMoveToNextBuffer();
 		}
-	}
-
-	// Complete a pending row that spans more buffers than the over-buffer protocol supports (two)
-	while (cur_buffer_handle && !cur_buffer_handle->is_last_buffer && result.cur_col_id > 0 &&
-	       !result.current_errors.HasError() && iterator.pos.buffer_pos >= cur_buffer_handle->actual_size) {
+		if (!cur_buffer_handle || cur_buffer_handle->is_last_buffer || result.current_errors.HasError() ||
+		    !row_pending() || iterator.pos.buffer_pos < cur_buffer_handle->actual_size) {
+			break;
+		}
 		if (result.current_line_position.end.buffer_idx != iterator.pos.buffer_idx) {
-			// The row started in an earlier buffer, so it spans a full buffer: over max_line_size
-			LinePosition current_pos = {iterator.pos.buffer_idx, iterator.pos.buffer_pos, result.buffer_size};
+			// the row started in an earlier buffer, so it spans a full buffer
+			const idx_t buffer_pos = MinValue<idx_t>(iterator.pos.buffer_pos, cur_buffer_handle->actual_size);
+			LinePosition current_pos = {iterator.pos.buffer_idx, buffer_pos, result.buffer_size};
 			idx_t line_size = current_pos - result.current_line_position.end;
-			// Move the line forward like AddRowInternal does, so the error reports this row, not the previous one
 			result.current_line_position.begin = result.current_line_position.end;
 			result.current_line_position.end = current_pos;
 			result.current_errors.Insert(MAXIMUM_LINE_SIZE, 1, result.chunk_col_id, result.last_position, line_size);
+			oversized_row = true;
 			break;
 		}
 		const auto move_result = TryMoveToNextBuffer();
@@ -2102,18 +2109,11 @@ void StringValueScanner::FinishBoundaryScan(const bool moved) {
 		if (move_result == MoveBufferResult::NOT_MOVED) {
 			break;
 		}
-		// ProcessOverBufferValue() consumed a single value: keep scanning the row if it continues in this buffer
-		if (result.cur_col_id > 0) {
-			ProcessExtraRow();
-		}
-		if (cur_buffer_handle->is_last_buffer && iterator.pos.buffer_pos >= cur_buffer_handle->actual_size) {
-			// The pending row runs to the end of the file: add it
-			TryMoveToNextBuffer();
-			break;
-		}
+		moved = true;
 	}
-	const bool found_error =
-	    result.current_errors.HasErrorType(UNTERMINATED_QUOTES) || result.current_errors.HasErrorType(INVALID_STATE);
+	const bool found_error = result.current_errors.HasErrorType(UNTERMINATED_QUOTES) ||
+	                         result.current_errors.HasErrorType(INVALID_STATE) ||
+	                         result.current_errors.HasErrorType(MAXIMUM_LINE_SIZE);
 	if (states.IsQuotedCurrent() && !found_error) {
 		if (!state_machine->dialect_options.state_machine_options.strict_mode.GetValue()) {
 			used_unstrictness = true;
@@ -2129,6 +2129,9 @@ void StringValueScanner::FinishBoundaryScan(const bool moved) {
 	if (result.current_errors.HandleErrors(result)) {
 		result.InvalidateUnwrittenColumns(chunk_col_id_before);
 		result.number_of_rows++;
+	}
+	if (oversized_row) {
+		lines_read++;
 	}
 	if (!iterator.done) {
 		if (iterator.pos.buffer_pos >= iterator.GetEndPos() || iterator.pos.buffer_idx > iterator.GetBufferIdx() ||
