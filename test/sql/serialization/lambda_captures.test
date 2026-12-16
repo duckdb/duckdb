@@ -15,7 +15,7 @@ INSERT INTO t VALUES (1, 10, 'a', [1, 2, 3]), (2, 20, 'b', [4, 5]), (3, 30, NULL
 foreach version v2.0.0 latest
 
 statement ok
-SET storage_compatibility_version='${version}';
+SET storage_compatibility_version='{version}';
 
 query II
 SELECT i, list_transform(l, lambda x: x + i + j) FROM t ORDER BY i;
