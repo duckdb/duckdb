@@ -50,3 +50,23 @@ query I
 SELECT sum(n) FROM (SELECT label, count(*) AS n FROM labels GROUP BY label) s JOIN selected_labels USING (label);
 ----
 3393
+
+statement ok
+SET threads=1;
+
+# One CTE consumer filters a compressed grouping key. The other needs a disjoint set of dates.
+statement ok
+CREATE VIEW cte_date_counts AS
+WITH p AS MATERIALIZED (SELECT sold FROM sales)
+SELECT (SELECT count(*) FROM (SELECT sold FROM p GROUP BY sold) s SEMI JOIN dates ON s.sold = dates.d) AS grouped,
+       (SELECT count(*) FROM p SEMI JOIN dates ON p.sold = dates.d + 1) AS ungrouped;
+
+query II
+SELECT * FROM cte_date_counts;
+----
+22	324
+
+query II
+EXPLAIN (ANALYZE, FORMAT JSON) SELECT * FROM cte_date_counts;
+----
+analyzed_plan	<REGEX>:(?s).*"Table": "[^"]*[.]sales"[^}]*"Dynamic Filters": "[^"]* OR [^"]*".*__internal_decompress_integral_bigint.*__internal_compress_integral_usmallint.*
