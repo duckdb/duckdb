@@ -319,8 +319,8 @@ SELECT * FROM d.implicit_v
 query II
 SELECT view_name, sql FROM duckdb_views() WHERE database_name = 'd' ORDER BY view_name
 ----
-implicit_v	CREATE VIEW implicit_v AS SELECT * FROM t , LATERAL (SELECT (t.x + 1) AS y);
-v	CREATE VIEW v AS SELECT * FROM t , LATERAL (SELECT (t.x + 1) AS y);
+implicit_v	CREATE VIEW implicit_v AS SELECT * FROM main.t , LATERAL (SELECT (t.x + 1) AS y);
+v	CREATE VIEW v AS SELECT * FROM main.t , LATERAL (SELECT (t.x + 1) AS y);
 
 statement ok
 DETACH d

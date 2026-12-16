@@ -762,6 +762,8 @@ private:
 	//! If only a schema name is provided (e.g. "a.b") then figure out if "a" is a schema or a catalog name
 	void BindSchemaOrCatalog(Identifier &catalog_name, Identifier &schema_name);
 	static void BindSchemaOrCatalog(CatalogEntryRetriever &retriever, Identifier &catalog, Identifier &schema);
+	//! Whether a lone qualifier is a schema of the catalog of the stored query that is bound, and not that catalog
+	static bool IsStoredQuerySchema(CatalogEntryRetriever &retriever, const Identifier &qualifier);
 	//! Resolve the (optional) schema/catalog of a qualified name in-place, overwriting it with the resolved name
 	void BindSchemaOrCatalog(QualifiedName &qualified_name);
 	static void BindSchemaOrCatalog(CatalogEntryRetriever &retriever, QualifiedName &qualified_name);

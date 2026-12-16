@@ -1,0 +1,105 @@
+# name: test/sql/catalog/view/view_catalog_alias_other_catalog.test
+# description: Test views that reference another database when their own catalog has a schema of that name
+# group: [view]
+
+statement ok
+ATTACH ':memory:' AS db1;
+
+statement ok
+ATTACH ':memory:' AS other;
+
+statement ok
+CREATE TABLE other.main.t AS SELECT 'other' AS w;
+
+statement ok
+CREATE MACRO other.main.f() AS 'other';
+
+statement ok
+CREATE MACRO other.main.tf() AS TABLE SELECT 'other' AS w;
+
+statement ok
+CREATE TYPE other.main.ty AS ENUM ('other');
+
+statement ok
+CREATE VIEW db1.v_table AS SELECT w FROM other.t;
+
+statement ok
+CREATE VIEW db1.v_table_function AS SELECT w FROM other.tf();
+
+statement ok
+CREATE VIEW db1.v_type AS SELECT 'other'::other.ty AS w;
+
+statement ok
+CREATE VIEW db1.v_function AS SELECT other.f() AS w;
+
+# a view that is not bound when it is created keeps its references as written
+statement ok
+CREATE VIEW db1.v_deferred WITH (DEFER_BINDING) AS SELECT w FROM other.t;
+
+# a table, table function or type is stored with its schema, a function call as written
+query II
+SELECT view_name, trim(sql, chr(10)) FROM duckdb_views() WHERE database_name='db1' ORDER BY view_name;
+----
+v_deferred	CREATE VIEW v_deferred AS SELECT w FROM other.t;
+v_function	CREATE VIEW v_function AS SELECT other.f() AS w;
+v_table	CREATE VIEW v_table AS SELECT w FROM other.main.t;
+v_table_function	CREATE VIEW v_table_function AS SELECT w FROM other.main.tf();
+v_type	CREATE VIEW v_type AS SELECT CAST('other' AS other.main.ty) AS w;
+
+# the catalog of the views gets a schema of that name with the same entries
+statement ok
+CREATE SCHEMA db1.other;
+
+statement ok
+CREATE TABLE db1.other.t AS SELECT 'schema' AS w;
+
+statement ok
+CREATE MACRO db1.other.f() AS 'schema';
+
+statement ok
+CREATE MACRO db1.other.tf() AS TABLE SELECT 'schema' AS w;
+
+statement ok
+CREATE TYPE db1.other.ty AS ENUM ('schema');
+
+# the views still read the other database
+query I
+SELECT * FROM db1.v_table;
+----
+other
+
+query I
+SELECT * FROM db1.v_table_function;
+----
+other
+
+query I
+SELECT * FROM db1.v_type;
+----
+other
+
+query I
+SELECT * FROM db1.v_function;
+----
+other
+
+# a table that is stored as written is ambiguous, it is not read as the table of the schema
+statement error
+SELECT * FROM db1.v_deferred;
+----
+Ambiguous reference to catalog or schema
+
+# so is a table in a view that is created now
+statement error
+CREATE VIEW db1.v_table_new AS SELECT w FROM other.t;
+----
+Ambiguous reference to catalog or schema
+
+# a function in such a view is the function of the other database
+statement ok
+CREATE VIEW db1.v_function_new AS SELECT other.f() AS w;
+
+query I
+SELECT * FROM db1.v_function_new;
+----
+other

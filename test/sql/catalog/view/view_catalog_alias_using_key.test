@@ -1,0 +1,36 @@
+# name: test/sql/catalog/view/view_catalog_alias_using_key.test
+# description: Test views with a recursive CTE that has a key
+# group: [view]
+
+statement ok
+ATTACH ':memory:' AS db1;
+
+# the recurring table of the CTE is not a table of a database with that name
+statement ok
+ATTACH ':memory:' AS recurring;
+
+statement ok
+CREATE TABLE recurring.r AS SELECT 1 AS k, 100 AS v;
+
+statement ok
+CREATE VIEW db1.v_recurring AS WITH RECURSIVE r(k, v) USING KEY (k) AS (SELECT 1, 0 UNION SELECT n.k, n.v + 1 FROM r n JOIN recurring.r acc USING (k) WHERE n.v < 2 AND acc.v < 2) SELECT * FROM r;
+
+query II
+SELECT * FROM db1.v_recurring;
+----
+1	2
+
+# a function in the payload of the key is looked up like the rest of the view
+statement ok
+CREATE MACRO db1.f(x) AS x;
+
+statement ok
+CREATE VIEW db1.v_payload AS WITH RECURSIVE r(k, v) USING KEY (k, max(db1.f(v)) AS v) AS (SELECT 1, 10 UNION SELECT 1, 20) SELECT v FROM r;
+
+statement ok
+CREATE TEMP MACRO f(x) AS x + 100;
+
+query I
+SELECT * FROM db1.v_payload;
+----
+20

@@ -1,0 +1,40 @@
+# name: test/sql/catalog/view/recursive_view_qualified_name.test
+# description: Test CREATE RECURSIVE VIEW with a schema- or catalog-qualified view name
+# group: [view]
+
+statement ok
+ATTACH ':memory:' AS db1;
+
+statement ok
+CREATE SCHEMA db1.s1;
+
+statement ok
+CREATE RECURSIVE VIEW db1.nums(n) AS SELECT 1 UNION ALL SELECT n + 1 FROM nums WHERE n < 3;
+
+statement ok
+CREATE RECURSIVE VIEW db1.s1.nums(n) AS SELECT 1 UNION ALL SELECT n + 1 FROM nums WHERE n < 4;
+
+query I
+SELECT count(*) FROM db1.nums;
+----
+3
+
+query I
+SELECT count(*) FROM db1.s1.nums;
+----
+4
+
+# replacing the view does not make it read the view that is replaced
+statement ok
+CREATE OR REPLACE RECURSIVE VIEW db1.nums(n) AS SELECT 1 UNION ALL SELECT n + 1 FROM nums WHERE n < 6;
+
+query I
+SELECT count(*) FROM db1.nums;
+----
+6
+
+# the view refers to its CTE by the bare name
+query I
+SELECT trim(sql, chr(10)) FROM duckdb_views() WHERE database_name = 'db1' AND schema_name = 's1';
+----
+CREATE VIEW s1.nums (n) AS WITH RECURSIVE nums (n) AS ((SELECT 1) UNION ALL (SELECT (n + 1) FROM nums WHERE (n < 4))) SELECT n FROM nums;

@@ -1,0 +1,120 @@
+# name: test/sql/catalog/view/view_catalog_alias_macro.test
+# description: Test that the names in a macro body are read like those of the view that calls the macro
+# group: [view]
+
+statement ok
+ATTACH ':memory:' AS db1;
+
+statement ok
+CREATE SCHEMA db1.db1;
+
+statement ok
+CREATE TABLE db1.main.t AS SELECT 'main' AS w;
+
+statement ok
+CREATE TABLE db1.db1.t AS SELECT 'schema' AS w;
+
+statement ok
+CREATE MACRO db1.main.f() AS 'main';
+
+statement ok
+CREATE MACRO db1.db1.f() AS 'schema';
+
+# macro bodies that name the catalog, which has a schema of the same name
+statement ok
+CREATE MACRO db1.main.own_function() AS TABLE SELECT db1.f() AS w;
+
+statement ok
+CREATE MACRO db1.main.own_table() AS TABLE SELECT w FROM db1.t;
+
+statement ok
+CREATE MACRO db1.main.own_subquery() AS (SELECT w FROM db1.t);
+
+query I
+SELECT * FROM db1.main.own_function();
+----
+main
+
+query I
+SELECT * FROM db1.main.own_table();
+----
+main
+
+query I
+SELECT db1.main.own_subquery();
+----
+main
+
+# inside a view of that catalog the name is the schema, like in the query of the view
+statement ok
+CREATE VIEW db1.v_own_function AS SELECT * FROM db1.main.own_function();
+
+query I
+SELECT * FROM db1.v_own_function;
+----
+schema
+
+statement ok
+CREATE VIEW db1.v_own_table AS SELECT * FROM db1.main.own_table();
+
+query I
+SELECT * FROM db1.v_own_table;
+----
+schema
+
+statement ok
+CREATE VIEW db1.v_own_subquery AS SELECT db1.main.own_subquery() AS w;
+
+query I
+SELECT * FROM db1.v_own_subquery;
+----
+schema
+
+# a bare name in a body is looked up in the catalog of the view that calls the macro
+statement ok
+CREATE TABLE bare AS SELECT 'default' AS w;
+
+statement ok
+CREATE TABLE db1.bare AS SELECT 'db1' AS w;
+
+statement ok
+CREATE MACRO db1.main.bare_table() AS TABLE SELECT w FROM bare;
+
+statement ok
+CREATE VIEW db1.v_bare_table AS SELECT * FROM db1.main.bare_table();
+
+query I
+SELECT * FROM db1.main.bare_table();
+----
+default
+
+query I
+SELECT * FROM db1.v_bare_table;
+----
+db1
+
+# so is a name with a schema, which a temporary table does not take over
+statement ok
+CREATE TABLE main.shadowed AS SELECT 'default' AS w;
+
+statement ok
+CREATE TABLE db1.main.shadowed AS SELECT 'db1' AS w;
+
+statement ok
+CREATE MACRO db1.main.schema_table() AS TABLE SELECT w FROM main.shadowed;
+
+statement ok
+CREATE VIEW db1.v_schema_table AS SELECT * FROM db1.main.schema_table();
+
+query I
+SELECT * FROM db1.v_schema_table;
+----
+db1
+
+statement ok
+CREATE TEMP TABLE shadowed AS SELECT 'temp' AS w;
+
+query I
+SELECT * FROM db1.v_schema_table;
+----
+db1

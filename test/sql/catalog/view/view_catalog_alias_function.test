@@ -1,0 +1,181 @@
+# name: test/sql/catalog/view/view_catalog_alias_function.test
+# description: Test views that reference functions, table functions and types of their own catalog
+# group: [view]
+
+statement ok
+ATTACH '{TEST_DIR}/view_catalog_alias_function.db' AS db1;
+
+statement ok
+CREATE SCHEMA db1.s1;
+
+statement ok
+CREATE MACRO db1.f() AS 'main';
+
+statement ok
+CREATE MACRO db1.s1.f() AS 's1';
+
+statement ok
+CREATE MACRO db1.tf() AS TABLE SELECT 'main' AS w;
+
+statement ok
+CREATE MACRO db1.agg(x) AS sum(x);
+
+statement ok
+CREATE TYPE db1.ty AS ENUM ('main');
+
+# a reference without a schema keeps the schema it resolves to
+statement ok
+CREATE VIEW db1.v_function AS SELECT db1.f() AS w;
+
+statement ok
+CREATE VIEW db1.v_table_function AS SELECT w FROM db1.tf();
+
+statement ok
+CREATE VIEW db1.v_window AS SELECT db1.agg(i) OVER () AS w FROM (SELECT 1 AS i);
+
+statement ok
+CREATE VIEW db1.v_type AS SELECT 'main'::db1.ty AS w;
+
+statement ok
+CREATE VIEW db1.v_subquery AS SELECT (SELECT db1.f() FROM db1.tf() WHERE db1.f() = w) AS w;
+
+# in a non-default schema it resolves to the schema of the view
+statement ok
+CREATE VIEW db1.s1.v_schema AS SELECT db1.f() AS w;
+
+# a scalar function and a table function of the same name
+statement ok
+CREATE MACRO db1.both() AS 'scalar';
+
+statement ok
+CREATE MACRO db1.both() AS TABLE SELECT 'table' AS w;
+
+statement ok
+CREATE VIEW db1.v_both AS SELECT db1.both() AS w, t.w AS w2 FROM db1.both() t;
+
+# a built-in type is found through the catalog, unnest is not an entry of a catalog
+statement ok
+CREATE VIEW db1.v_builtin AS SELECT db1.unnest([1::db1.INTEGER]) AS w;
+
+# a call on a lambda parameter is not a function of the schema with the name of the parameter
+statement ok
+CREATE SCHEMA db1.s;
+
+statement ok
+CREATE MACRO db1.s.lower() AS 'schema';
+
+statement ok
+CREATE VIEW db1.v_lambda AS SELECT list_transform(['A'], lambda s: s.lower()) AS w;
+
+query II
+SELECT view_name, trim(sql, chr(10)) FROM duckdb_views() WHERE database_name='db1' ORDER BY view_name;
+----
+v_both	CREATE VIEW v_both AS SELECT main."both"() AS w, t.w AS w2 FROM main."both"() AS t;
+v_builtin	CREATE VIEW v_builtin AS SELECT unnest(list_value(CAST(1 AS INTEGER))) AS w;
+v_function	CREATE VIEW v_function AS SELECT main.f() AS w;
+v_lambda	CREATE VIEW v_lambda AS SELECT list_transform(list_value('A'), (lambda s: s.lower())) AS w;
+v_schema	CREATE VIEW s1.v_schema AS SELECT s1.f() AS w;
+v_subquery	CREATE VIEW v_subquery AS SELECT (SELECT main.f() FROM main.tf() WHERE (main.f() = w)) AS w;
+v_table_function	CREATE VIEW v_table_function AS SELECT w FROM main.tf();
+v_type	CREATE VIEW v_type AS SELECT CAST('main' AS main.ty) AS w;
+v_window	CREATE VIEW v_window AS SELECT main.agg(i) OVER () AS w FROM (SELECT 1 AS i);
+
+# a function that is not in the catalog of the view does not resolve to one of another catalog
+statement ok
+CREATE MACRO only_other() AS 'other';
+
+statement error
+CREATE VIEW db1.v_fail AS SELECT db1.only_other();
+----
+Scalar Function with name only_other does not exist
+
+# nor to a built-in function
+statement error
+CREATE VIEW db1.v_fail AS SELECT db1.upper('a');
+----
+Scalar Function with name upper does not exist
+
+# nor, in a non-default schema, to one of the default schema
+statement error
+CREATE VIEW db1.s1.v_fail AS SELECT * FROM db1.tf();
+----
+Table Function with name tf does not exist
+
+# temporary entries of the same names do not take over
+statement ok
+CREATE TEMP MACRO f() AS 'temp';
+
+statement ok
+CREATE TEMP MACRO tf() AS TABLE SELECT 'temp' AS w;
+
+statement ok
+CREATE TEMP MACRO agg(x) AS sum(x) + 100;
+
+statement ok
+CREATE TEMPORARY TYPE ty AS ENUM ('temp');
+
+# a temporary table function is not the scalar function of the catalog that has its name
+statement ok
+CREATE TEMP MACRO temp_tf() AS TABLE SELECT 'temp' AS w;
+
+statement ok
+CREATE MACRO db1.temp_tf() AS 'main';
+
+statement ok
+CREATE VIEW db1.v_temp_table_function AS SELECT w FROM main.temp_tf();
+
+statement ok
+DETACH db1;
+
+statement ok
+ATTACH '{TEST_DIR}/view_catalog_alias_function.db' AS db2;
+
+query I
+SELECT * FROM db2.v_function;
+----
+main
+
+query I
+SELECT * FROM db2.v_table_function;
+----
+main
+
+query I
+SELECT * FROM db2.v_window;
+----
+1
+
+query I
+SELECT * FROM db2.v_type;
+----
+main
+
+query I
+SELECT * FROM db2.v_subquery;
+----
+main
+
+query I
+SELECT * FROM db2.s1.v_schema;
+----
+s1
+
+query II
+SELECT * FROM db2.v_both;
+----
+scalar	table
+
+query I
+SELECT * FROM db2.v_builtin;
+----
+1
+
+query I
+SELECT * FROM db2.v_lambda;
+----
+[a]
+
+query I
+SELECT * FROM db2.v_temp_table_function;
+----
+temp

@@ -22,7 +22,9 @@
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
+#include "duckdb/parser/expression/cast_expression.hpp"
 #include "duckdb/parser/expression/subquery_expression.hpp"
+#include "duckdb/parser/expression/window_expression.hpp"
 #include "duckdb/parser/parsed_data/create_index_info.hpp"
 #include "duckdb/parser/parsed_data/create_macro_info.hpp"
 #include "duckdb/parser/parsed_data/create_trigger_info.hpp"
@@ -70,6 +72,20 @@ static unique_ptr<CommonTableExpressionInfo> MakeTriggerValidationCTE(const Tabl
 	return alias_cte;
 }
 
+bool Binder::IsStoredQuerySchema(CatalogEntryRetriever &retriever, const Identifier &qualifier) {
+	for (auto &catalog_name : retriever.GetSearchPath().GetDefaultSchemaPrecedenceCatalogs()) {
+		if (catalog_name != qualifier) {
+			continue;
+		}
+		// the name of the catalog is not stored, so the qualifier is a schema of the catalog if it has that schema
+		auto catalog = Catalog::GetCatalogEntry(retriever, catalog_name);
+		if (catalog && catalog->CheckAmbiguousCatalogOrSchema(retriever.GetContext(), qualifier)) {
+			return true;
+		}
+	}
+	return false;
+}
+
 void Binder::BindSchemaOrCatalog(CatalogEntryRetriever &retriever, Identifier &catalog, Identifier &schema) {
 	auto &context = retriever.GetContext();
 	if (schema.empty()) {
@@ -87,6 +103,9 @@ void Binder::BindSchemaOrCatalog(CatalogEntryRetriever &retriever, Identifier &c
 		return;
 	}
 	// we have a database with this name
+	if (IsStoredQuerySchema(retriever, schema)) {
+		return;
+	}
 	// check if there is a schema
 	auto &search_path = retriever.GetSearchPath();
 	auto catalog_names = search_path.GetCatalogsForSchema(schema);
@@ -379,12 +398,140 @@ void Binder::BindView(ClientContext &context, const SelectStatement &stmt, const
 	result_names = query_node.names;
 }
 
+//! Called with the type and the name of an entry that a query refers to
+typedef std::function<void(CatalogType type, QualifiedName &name, QueryErrorContext error_context)>
+    entry_name_callback_t;
+
+static void EnumerateTableNames(QueryNode &node, const entry_name_callback_t &callback);
+static void EnumerateFunctionNames(QueryNode &node, const entry_name_callback_t &callback);
+
+static void EnumerateTableName(TableRef &ref, const entry_name_callback_t &callback) {
+	switch (ref.type) {
+	case TableReferenceType::BASE_TABLE: {
+		auto &table_ref = ref.Cast<BaseTableRef>();
+		if (table_ref.at_clause) {
+			break;
+		}
+		auto name = table_ref.GetQualifiedName();
+		callback(CatalogType::TABLE_ENTRY, name, QueryErrorContext(table_ref.query_location));
+		table_ref.SetQualifiedName(std::move(name));
+		break;
+	}
+	case TableReferenceType::TABLE_FUNCTION: {
+		auto &function = ref.Cast<TableFunctionRef>().function;
+		if (function && function->GetExpressionClass() == ExpressionClass::FUNCTION) {
+			callback(CatalogType::TABLE_FUNCTION_ENTRY, function->Cast<FunctionExpression>().GetQualifiedNameMutable(),
+			         QueryErrorContext(function->GetQueryLocation()));
+		}
+		break;
+	}
+	default:
+		break;
+	}
+}
+
+static void EnumerateTableNames(ParsedExpression &expr, const entry_name_callback_t &callback) {
+	if (expr.GetExpressionClass() == ExpressionClass::SUBQUERY) {
+		EnumerateTableNames(*expr.Cast<SubqueryExpression>().SubqueryMutable()->node, callback);
+	}
+	ParsedExpressionIterator::EnumerateChildren(expr,
+	                                            [&](ParsedExpression &child) { EnumerateTableNames(child, callback); });
+}
+
+//! Visits the names of the tables and table functions that a query refers to
+static void EnumerateTableNames(QueryNode &node, const entry_name_callback_t &callback) {
+	ParsedExpressionIterator::EnumerateAllQueryNodeChildren(
+	    node, [&](unique_ptr<ParsedExpression> &child) { EnumerateTableNames(*child, callback); },
+	    [&](TableRef &ref) { EnumerateTableName(ref, callback); }, [](QueryNode &) {});
+}
+
+static void EnumerateFunctionNames(ParsedExpression &expr, const entry_name_callback_t &callback) {
+	QueryErrorContext error_context(expr.GetQueryLocation());
+	switch (expr.GetExpressionClass()) {
+	case ExpressionClass::SUBQUERY:
+		EnumerateFunctionNames(*expr.Cast<SubqueryExpression>().SubqueryMutable()->node, callback);
+		break;
+	case ExpressionClass::FUNCTION: {
+		auto &function = expr.Cast<FunctionExpression>();
+		// unnest is not an entry of a catalog
+		if (!ExpressionBinder::IsUnnestFunction(function.FunctionName())) {
+			callback(CatalogType::SCALAR_FUNCTION_ENTRY, function.GetQualifiedNameMutable(), error_context);
+		}
+		break;
+	}
+	case ExpressionClass::WINDOW:
+		callback(CatalogType::AGGREGATE_FUNCTION_ENTRY, expr.Cast<WindowExpression>().GetQualifiedNameMutable(),
+		         error_context);
+		break;
+	case ExpressionClass::CAST:
+		// the target type is not a child of the cast
+		EnumerateFunctionNames(expr.Cast<CastExpression>().TargetTypeMutable(), callback);
+		break;
+	case ExpressionClass::TYPE:
+		callback(CatalogType::TYPE_ENTRY, expr.Cast<TypeExpression>().GetQualifiedNameMutable(), error_context);
+		break;
+	default:
+		break;
+	}
+	ParsedExpressionIterator::EnumerateChildren(
+	    expr, [&](ParsedExpression &child) { EnumerateFunctionNames(child, callback); });
+}
+
+//! Visits the names of the functions and types that a query refers to, those of its table functions included
+static void EnumerateFunctionNames(QueryNode &node, const entry_name_callback_t &callback) {
+	ParsedExpressionIterator::EnumerateAllQueryNodeChildren(
+	    node, [&](unique_ptr<ParsedExpression> &child) { EnumerateFunctionNames(*child, callback); });
+}
+
+//! Gives a reference to a catalog that names no schema ("db1.t") the schema it resolves to
+static void QualifyCatalogEntryName(CatalogEntryRetriever &retriever, CatalogType type, QualifiedName &name,
+                                    const Identifier &catalog_name, QueryErrorContext error_context) {
+	if (type == CatalogType::TABLE_ENTRY && name.Catalog().empty() && name.Schema() == "recurring") {
+		// the recurring table of a CTE
+		return;
+	}
+	// "db1.t" parses as schema.name
+	bool names_catalog_only = name.Catalog().empty() ? name.Schema() == catalog_name
+	                                                 : name.Catalog() == catalog_name && name.Schema().empty();
+	Identifier catalog;
+	if (names_catalog_only) {
+		catalog = catalog_name;
+	} else if (name.Path().size() == 2 && type != CatalogType::SCALAR_FUNCTION_ENTRY &&
+	           type != CatalogType::AGGREGATE_FUNCTION_ENTRY) {
+		// "x.f()" can also be a call on a column, a function call keeps the name of another catalog as written
+		// the catalog stays empty if the qualifier is a schema
+		catalog = Binder::BindTableName(retriever, name).Catalog();
+	}
+	if (catalog.empty()) {
+		return;
+	}
+	EntryLookupInfo lookup(type, QualifiedName(catalog, Identifier(), name.Name()), error_context);
+	// a reference to another catalog that does not resolve is left for the binder to report
+	auto entry = retriever.GetEntry(lookup, names_catalog_only ? OnEntryNotFound::THROW_EXCEPTION
+	                                                           : OnEntryNotFound::RETURN_NULL);
+	// a built-in type is an entry of every schema
+	if (entry && !entry->internal) {
+		name = entry->ParentSchema().GetQualifiedName(name.Name());
+	}
+}
+
 void Binder::BindCreateViewInfo(Catalog &catalog, CreateViewInfo &base) {
 	LegacyCase::Normalize(catalog, base);
 	// references to the view's own catalog are resolved through the view's search path anyway - drop the qualifier so
-	// the view keeps working when the database is attached under a different alias
+	// the view keeps working when the database is attached under a different alias, which the temp catalog never is
 	auto &view_catalog = base.GetQualifiedName().Catalog();
-	if (base.query && !view_catalog.empty()) {
+	if (base.query && !view_catalog.empty() && !catalog.IsTemporaryCatalog()) {
+		if (base.binding_mode != CreateViewBindingMode::SKIP_BINDING) {
+			CatalogEntryRetriever retriever(context);
+			retriever.SetSearchPath(GetSearchPath(catalog, base.GetQualifiedName().SchemaPath(), true));
+			entry_name_callback_t qualify = [&](CatalogType type, QualifiedName &name,
+			                                    QueryErrorContext error_context) {
+				QualifyCatalogEntryName(retriever, type, name, view_catalog, error_context);
+			};
+			EnumerateTableNames(*base.query->node, qualify);
+			// a table function is visited as an expression as well, by now its name has a schema
+			EnumerateFunctionNames(*base.query->node, qualify);
+		}
 		CatalogNameStripper::Strip(*base.query, view_catalog);
 	}
 	if (base.binding_mode == CreateViewBindingMode::SKIP_BINDING) {

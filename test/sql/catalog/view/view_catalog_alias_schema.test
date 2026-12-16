@@ -1,0 +1,97 @@
+# name: test/sql/catalog/view/view_catalog_alias_schema.test
+# description: Test views that reference their own catalog when it has a schema of the same name
+# group: [view]
+
+statement ok
+ATTACH '{TEST_DIR}/view_catalog_alias_schema.db' AS db1;
+
+statement ok
+CREATE SCHEMA db1.db1;
+
+statement ok
+CREATE TABLE db1.main.t AS SELECT 42 AS i;
+
+statement ok
+CREATE TABLE db1.db1.t AS SELECT 84 AS i;
+
+# the full name of a table in the schema
+statement ok
+CREATE VIEW db1.v_full AS SELECT * FROM db1.db1.t;
+
+# a reference without a schema that resolves to the schema
+statement ok
+CREATE VIEW db1.db1.v_base AS SELECT * FROM db1.t;
+
+# a function and a table function in the schema
+statement ok
+CREATE MACRO db1.main.f() AS 42;
+
+statement ok
+CREATE MACRO db1.db1.f() AS 84;
+
+statement ok
+CREATE MACRO db1.main.tf() AS TABLE SELECT 42 AS i;
+
+statement ok
+CREATE MACRO db1.db1.tf() AS TABLE SELECT 84 AS i;
+
+statement ok
+CREATE VIEW db1.v_function AS SELECT db1.db1.f() AS i, tf.i AS j FROM db1.db1.tf() tf;
+
+# all are stored with the schema as the only qualifier
+query II
+SELECT view_name, trim(sql, chr(10)) FROM duckdb_views() WHERE database_name='db1' ORDER BY view_name;
+----
+v_base	CREATE VIEW db1.v_base AS SELECT * FROM db1.t;
+v_full	CREATE VIEW v_full AS SELECT * FROM db1.t;
+v_function	CREATE VIEW v_function AS SELECT db1.f() AS i, tf.i AS j FROM db1.tf() AS tf;
+
+query II
+SELECT * FROM db1.v_function;
+----
+84	84
+
+query I
+SELECT * FROM db1.v_full;
+----
+84
+
+query I
+SELECT * FROM db1.db1.v_base;
+----
+84
+
+# outside of a view the name is ambiguous
+statement ok
+SET search_path = 'db1';
+
+statement error
+SELECT * FROM db1.t;
+----
+Ambiguous reference to catalog or schema
+
+statement ok
+RESET search_path;
+
+statement ok
+DETACH db1;
+
+statement ok
+ATTACH '{TEST_DIR}/view_catalog_alias_schema.db' AS db2;
+
+query I
+SELECT * FROM db2.v_full;
+----
+84
+
+# the name is ambiguous again once another database takes over the old alias
+statement ok
+ATTACH ':memory:' AS db1;
+
+statement ok
+CREATE TABLE db1.t AS SELECT 7 AS i;
+
+statement error
+SELECT * FROM db2.v_full;
+----
+Ambiguous reference to catalog or schema

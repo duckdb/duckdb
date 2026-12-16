@@ -42,21 +42,43 @@ CREATE VIEW db1.v_cte AS WITH c AS (SELECT * FROM db1.t) SELECT * FROM c;
 statement ok
 CREATE VIEW db1.s1.v_schema AS SELECT * FROM db1.s1.t;
 
+# a CTE of the same name does not take over a reference without a schema
+statement ok
+CREATE VIEW db1.v_cte_name AS WITH t AS (SELECT 99 AS i) SELECT * FROM db1.t;
+
+# in a non-default schema such a reference resolves to the schema of the view
+statement ok
+CREATE VIEW db1.s1.v_schema_base AS SELECT * FROM db1.t;
+
+# and not to a table of another catalog
+statement ok
+CREATE TABLE only_main(i INTEGER);
+
+statement ok
+CREATE TABLE db1.only_main(i INTEGER);
+
+statement error
+CREATE VIEW db1.s1.v_only_main AS SELECT * FROM db1.only_main;
+----
+Table with name only_main does not exist
+
 # a deferred-binding view is normalized as well
 statement ok
 CREATE VIEW db1.v_deferred WITH (DEFER_BINDING) AS SELECT * FROM db1.t;
 
-# the catalog qualifier is dropped from the stored SQL
+# the stored SQL names the schema of a reference instead of the catalog
 query II
 SELECT view_name, trim(sql, chr(10)) FROM duckdb_views() WHERE database_name='db1' ORDER BY view_name;
 ----
-v_base	CREATE VIEW v_base AS SELECT * FROM t;
-v_colref	CREATE VIEW v_colref AS SELECT t.i FROM t;
-v_cte	CREATE VIEW v_cte AS WITH c AS (SELECT * FROM t) SELECT * FROM c;
+v_base	CREATE VIEW v_base AS SELECT * FROM main.t;
+v_colref	CREATE VIEW v_colref AS SELECT t.i FROM main.t;
+v_cte	CREATE VIEW v_cte AS WITH c AS (SELECT * FROM main.t) SELECT * FROM c;
+v_cte_name	CREATE VIEW v_cte_name AS WITH t AS (SELECT 99 AS i) SELECT * FROM main.t;
 v_deferred	CREATE VIEW v_deferred AS SELECT * FROM t;
 v_full	CREATE VIEW v_full AS SELECT * FROM main.t;
 v_schema	CREATE VIEW s1.v_schema AS SELECT * FROM s1.t;
-v_subquery	CREATE VIEW v_subquery AS SELECT (SELECT max(i) FROM t) AS i;
+v_schema_base	CREATE VIEW s1.v_schema_base AS SELECT * FROM s1.t;
+v_subquery	CREATE VIEW v_subquery AS SELECT (SELECT max(i) FROM main.t) AS i;
 
 statement ok
 DETACH db1;
@@ -95,6 +117,16 @@ SELECT * FROM db2.s1.v_schema;
 84
 
 query I
+SELECT * FROM db2.v_cte_name;
+----
+42
+
+query I
+SELECT * FROM db2.s1.v_schema_base;
+----
+84
+
+query I
 SELECT * FROM db2.v_deferred;
 ----
 42
@@ -115,10 +147,78 @@ CREATE VIEW db2.v_other AS SELECT * FROM db2.t UNION ALL SELECT * FROM other.t;
 query I
 SELECT trim(sql, chr(10)) FROM duckdb_views() WHERE view_name='v_other';
 ----
-CREATE VIEW v_other AS (SELECT * FROM t) UNION ALL (SELECT * FROM other.t);
+CREATE VIEW v_other AS (SELECT * FROM main.t) UNION ALL (SELECT * FROM other.main.t);
 
 query I
 SELECT * FROM db2.v_other ORDER BY 1;
 ----
 7
 42
+
+# a temporary table of the same name does not take over a reference to the catalog of the view
+statement ok
+CREATE TABLE db2.shadowed AS SELECT 1 AS i;
+
+statement ok
+CREATE VIEW db2.v_shadowed AS SELECT * FROM db2.shadowed;
+
+statement ok
+CREATE TEMP TABLE shadowed AS SELECT 2 AS i;
+
+query I
+SELECT * FROM db2.v_shadowed;
+----
+1
+
+# a name with a schema still finds a temporary table that the catalog of the view lacks
+statement ok
+CREATE TEMP TABLE only_temp AS SELECT 3 AS i;
+
+statement ok
+CREATE VIEW db2.v_only_temp AS SELECT * FROM main.only_temp;
+
+query I
+SELECT * FROM db2.v_only_temp;
+----
+3
+
+# an unqualified reference is looked up in the temporary catalog first, as before
+statement ok
+CREATE TABLE db2.unqualified AS SELECT 1 AS i;
+
+statement ok
+CREATE VIEW db2.v_unqualified AS SELECT * FROM unqualified;
+
+statement ok
+CREATE TEMP TABLE unqualified AS SELECT 2 AS i;
+
+query I
+SELECT * FROM db2.v_unqualified;
+----
+2
+
+# in a nested schema a reference without a schema is stored with the path of that schema
+statement ok
+ATTACH ':memory:' AS nested;
+
+statement ok
+CREATE SCHEMA nested.s1;
+
+statement ok
+CREATE SCHEMA nested.s1.s2;
+
+statement ok
+CREATE TABLE nested.s1.s2.shadowed AS SELECT 3 AS i;
+
+statement ok
+CREATE VIEW nested.s1.s2.v_nested AS SELECT * FROM nested.shadowed;
+
+query I
+SELECT trim(sql, chr(10)) FROM duckdb_views() WHERE view_name='v_nested';
+----
+CREATE VIEW s1.s2.v_nested AS SELECT * FROM s1.s2.shadowed;
+
+query I
+SELECT * FROM nested.s1.s2.v_nested;
+----
+3
