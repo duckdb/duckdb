@@ -431,8 +431,12 @@ jobs:
            make --version
            where ninja
            ninja --version
-           where ccache
-           ccache --version
+           # ccache is optional: without it the build runs uncached
+           if where ccache; then
+             ccache --version
+           else
+             echo "ccache not found, building without it"
+           fi
            where g++
            g++ --version
            echo %PATH%
