@@ -14,50 +14,10 @@
 
 namespace duckdb {
 
-//! Cast a non-NULL constant into a new constant, or return nullptr if the cast cannot be folded safely
-static unique_ptr<Expression> TryFoldConstantCast(ClientContext &context, const Expression &expr,
-                                                  const LogicalType &target_type, const BoundCastInfo &bound_cast) {
-	if (expr.GetExpressionClass() != ExpressionClass::BOUND_CONSTANT ||
-	    bound_cast.GetStability() != FunctionStability::CONSISTENT || target_type.id() == LogicalTypeId::UNION) {
-		return nullptr;
-	}
-	auto &value = expr.Cast<BoundConstantExpression>().GetValue();
-	if (value.IsNull()) {
-		return nullptr;
-	}
-	try {
-		Vector input(value, count_t(1));
-		Vector result(target_type, 1);
-		unique_ptr<CastLocalState> cast_state;
-		if (bound_cast.RequiresLocalState()) {
-			cast_state = CastLocalState::Initialize(bound_cast, &context);
-		}
-		string error;
-		CastParameters parameters(bound_cast, false, &error, cast_state.get());
-		parameters.query_location = expr.GetQueryLocation();
-		if (!bound_cast.Cast(input, result, 1, parameters) || !error.empty()) {
-			return nullptr;
-		}
-		return make_uniq<BoundConstantExpression>(result.GetValue(0), expr.GetAlias(), expr.GetQueryLocation());
-	} catch (InternalException &) {
-		throw;
-	} catch (...) {
-		// leave the cast in place so that the error is raised when (and if) the expression is evaluated
-		return nullptr;
-	}
-}
-
 static unique_ptr<Expression> AddCastExpressionInternal(unique_ptr<Expression> expr, const LogicalType &target_type,
-                                                        BoundCastInfo bound_cast, bool try_cast,
-                                                        optional_ptr<ClientContext> fold_context = nullptr) {
+                                                        BoundCastInfo bound_cast, bool try_cast) {
 	if (ExpressionBinder::GetExpressionReturnType(*expr) == target_type) {
 		return expr;
-	}
-	if (fold_context) {
-		auto folded = TryFoldConstantCast(*fold_context, *expr, target_type, bound_cast);
-		if (folded) {
-			return folded;
-		}
 	}
 	auto &expr_type = expr->GetReturnType();
 	// the cast is a no-op for lists of the same child type, unless one of them has extension info
@@ -74,7 +34,7 @@ static unique_ptr<Expression> AddCastExpressionInternal(unique_ptr<Expression> e
 
 static unique_ptr<Expression> AddCastToTypeInternal(unique_ptr<Expression> expr, const LogicalType &target_type,
                                                     CastFunctionSet &cast_functions, GetCastFunctionInput &get_input,
-                                                    bool try_cast, optional_ptr<ClientContext> fold_context = nullptr) {
+                                                    bool try_cast) {
 	D_ASSERT(expr);
 	if (expr->GetExpressionClass() == ExpressionClass::BOUND_PARAMETER) {
 		auto &parameter = expr->Cast<BoundParameterExpression>();
@@ -121,15 +81,42 @@ static unique_ptr<Expression> AddCastToTypeInternal(unique_ptr<Expression> expr,
 	}
 
 	auto cast_function = cast_functions.GetCastFunction(expr->GetReturnType(), target_type, get_input);
-	return AddCastExpressionInternal(std::move(expr), target_type, std::move(cast_function), try_cast, fold_context);
+	return AddCastExpressionInternal(std::move(expr), target_type, std::move(cast_function), try_cast);
 }
 
 unique_ptr<Expression> BoundCastExpression::AddCastToTypeFolded(ClientContext &context, unique_ptr<Expression> expr,
                                                                 const LogicalType &target_type) {
-	auto &cast_functions = CastFunctionSet::Get(context.GetContext().GetDatabase());
+	if (expr->GetExpressionClass() != ExpressionClass::BOUND_CONSTANT || !target_type.IsValid() ||
+	    target_type.id() == LogicalTypeId::UNION || expr->Cast<BoundConstantExpression>().GetValue().IsNull() ||
+	    ExpressionBinder::GetExpressionReturnType(*expr) == target_type) {
+		return AddCastToType(context, std::move(expr), target_type);
+	}
 	GetCastFunctionInput get_input(context.GetContext());
 	get_input.query_location = expr->GetQueryLocation();
-	return AddCastToTypeInternal(std::move(expr), target_type, cast_functions, get_input, false, &context);
+	auto bound_cast = CastFunctionSet::Get(context.GetContext().GetDatabase())
+	                      .GetCastFunction(expr->GetReturnType(), target_type, get_input);
+	if (bound_cast.GetStability() == FunctionStability::CONSISTENT) {
+		try {
+			Vector input(expr->Cast<BoundConstantExpression>().GetValue(), count_t(1));
+			Vector result(target_type, 1);
+			unique_ptr<CastLocalState> cast_state;
+			if (bound_cast.RequiresLocalState()) {
+				cast_state = CastLocalState::Initialize(bound_cast, &context);
+			}
+			string error;
+			CastParameters parameters(bound_cast, false, &error, cast_state.get());
+			parameters.query_location = expr->GetQueryLocation();
+			if (bound_cast.Cast(input, result, 1, parameters) && error.empty()) {
+				return make_uniq<BoundConstantExpression>(result.GetValue(0), expr->GetAlias(),
+				                                          expr->GetQueryLocation());
+			}
+		} catch (InternalException &) {
+			throw;
+		} catch (...) {
+			// keep the cast so that the error is raised when (and if) the expression is evaluated
+		}
+	}
+	return AddCastExpressionInternal(std::move(expr), target_type, std::move(bound_cast), false);
 }
 
 unique_ptr<Expression> BoundCastExpression::AddCastToType(Context &context, unique_ptr<Expression> expr,
