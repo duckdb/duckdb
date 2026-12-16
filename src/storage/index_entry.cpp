@@ -53,24 +53,6 @@ void IndexEntry::BufferBuildChange(DataChunk &chunk, Vector &row_ids, const Buff
 	}
 }
 
-void IndexEntry::Append(DataChunk &chunk, Vector &row_ids) {
-	auto entry_lock = lock.GetExclusiveLock();
-	if (!owned_index->IsBound()) {
-		if (building) {
-			BufferBuildChange(chunk, row_ids, BufferedIndexReplay::INSERT_ENTRY);
-			return;
-		}
-		auto &unbound_index = owned_index->Cast<UnboundIndex>();
-		unbound_index.BufferChunk(chunk, row_ids, BufferedIndexReplay::INSERT_ENTRY);
-		return;
-	}
-	auto &bound_index = owned_index->Cast<BoundIndex>();
-	auto error = bound_index.Append(chunk, row_ids);
-	if (error.HasError()) {
-		error.Throw();
-	}
-}
-
 ErrorData IndexEntry::Append(DataChunk &chunk, Vector &row_ids, const shared_ptr<IndexEntry> &delete_entry,
                              IndexAppendMode append_mode, optional_idx active_checkpoint) {
 	auto entry_lock = lock.GetExclusiveLock();

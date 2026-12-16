@@ -139,8 +139,6 @@ public:
 	IndexEntry(const BoundIndex &index_template, transaction_t build_commit, transaction_t build_transaction);
 	//! Creates the entry of an index without deltas that is being built: the placeholder buffers its changes
 	IndexEntry(unique_ptr<UnboundIndex> placeholder, transaction_t build_commit, transaction_t build_transaction);
-	//! Append a chunk to the physical index, buffering it while the index is unbound.
-	void Append(DataChunk &chunk, Vector &row_ids);
 	//! Appends a chunk using delete indexes and deltas where required.
 	ErrorData Append(DataChunk &chunk, Vector &row_ids, const shared_ptr<IndexEntry> &delete_entry,
 	                 IndexAppendMode append_mode, optional_idx active_checkpoint);
