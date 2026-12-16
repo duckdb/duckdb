@@ -7,6 +7,7 @@
 #include "duckdb/common/vector/shredded_vector.hpp"
 #include "duckdb/common/vector/string_vector.hpp"
 #include "duckdb/common/vector/struct_vector.hpp"
+#include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "yyjson_memory.hpp"
 #include "duckdb/function/cast/default_casts.hpp"
 #include "duckdb/common/types/variant.hpp"
@@ -1283,7 +1284,28 @@ static bool CastVariant(FromVariantConversionData &conversion_data, Vector &resu
 	}
 }
 
-static bool TryFromShreddedCast(Vector &variant_vec, Vector &result) {
+//! Casts a fully shredded primitive typed column with a regular vector cast, if that casts like the VARIANT does
+static bool TryCastShreddedPrimitive(Vector &variant_vec, Vector &shredded_vec, Vector &result, idx_t count,
+                                     optional_ptr<ClientContext> client) {
+	auto &target = result.GetType();
+	if (shredded_vec.GetType().IsNested() || !ShreddedVector::IsFullyShredded(variant_vec) || target.HasAlias() ||
+	    target.id() == LogicalTypeId::VARCHAR ||
+	    !VariantUtils::ShreddedCastMatchesVariantCast(shredded_vec.GetType(), target)) {
+		return false;
+	}
+	//! A failed cast falls back to the VARIANT cast, which reports the error
+	Vector cast_result(target, count);
+	string error;
+	const bool success = client ? VectorOperations::TryCast(*client, shredded_vec, cast_result, count, &error)
+	                            : VectorOperations::DefaultTryCast(shredded_vec, cast_result, count, &error);
+	if (!success) {
+		return false;
+	}
+	result.Reference(cast_result);
+	return true;
+}
+
+static bool TryFromShreddedCast(Vector &variant_vec, Vector &result, idx_t count, optional_ptr<ClientContext> client) {
 	if (variant_vec.GetVectorType() != VectorType::SHREDDED_VECTOR) {
 		// input vector is not shredded
 		return false;
@@ -1310,7 +1332,7 @@ static bool TryFromShreddedCast(Vector &variant_vec, Vector &result) {
 			return true;
 		}
 	}
-	return false;
+	return TryCastShreddedPrimitive(variant_vec, shredded_vec, result, count, client);
 }
 
 //! Whether the root is a SQL NULL or a VARIANT null
@@ -1419,12 +1441,12 @@ static bool TryCopyVariantElements(Vector &variant_vec, Vector &result, idx_t co
 }
 
 static bool CastFromVARIANT(Vector &variant_vec, Vector &result, idx_t count, CastParameters &parameters) {
-	if (TryFromShreddedCast(variant_vec, result)) {
-		return true;
-	}
 	optional_ptr<ClientContext> client;
 	if (parameters.cast_data) {
 		client = parameters.cast_data->Cast<ToVariantCastData>().client;
+	}
+	if (TryFromShreddedCast(variant_vec, result, count, client)) {
+		return true;
 	}
 	if (TryCopyVariantElements(variant_vec, result, count, client)) {
 		return true;

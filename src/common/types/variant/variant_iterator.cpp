@@ -57,11 +57,6 @@ VariantNestedData DecodeNestedData(const string_t &blob, uint32_t byte_offset) {
 	return result;
 }
 
-//! Whether the value at logical position 'index' of a shredded layer is valid (non-NULL)
-bool ShreddedIsValid(const ShreddedVariantIterator &node, idx_t index) {
-	return node.unified.validity.RowIsValid(node.unified.sel->get_index(index));
-}
-
 //! Clears the rows of 'rows' (sized 'count') in which a shredded layer is NULL
 void CombineShreddedValidity(ValidityMask &rows, const ShreddedVariantIterator &layer, idx_t count) {
 	auto &format = layer.unified;
@@ -132,6 +127,8 @@ void ShreddedVariantIterator::Build(const Vector &vec, bool is_wrapper) {
 	logical_type = vec.GetType();
 	type_size = GetTypeIdSize(unified.physical_type);
 	type_id = ResolveShreddedTypeId(logical_type, has_fixed_type_id);
+	kind = ShreddedLayerKind::VALUE;
+	can_have_null = unified.validity.CanHaveNull();
 
 	children.clear();
 	sorted_fields.clear();
@@ -156,8 +153,16 @@ void ShreddedVariantIterator::Build(const Vector &vec, bool is_wrapper) {
 		if (is_wrapper) {
 			//! typed_value and untyped_value_index are read for every value of the wrapper
 			auto &entries = StructVector::GetEntries(vec);
+			D_ASSERT(!entries.empty());
 			for (idx_t i = 0; i < entries.size(); i++) {
 				children[i].Build(entries[i], false);
+			}
+			if (children.size() == 1) {
+				kind = ShreddedLayerKind::TYPED;
+			} else if (children[TYPED_VALUE_INDEX].logical_type.id() == LogicalTypeId::STRUCT) {
+				kind = ShreddedLayerKind::OBJECT_WITH_UNTYPED;
+			} else {
+				kind = ShreddedLayerKind::TYPED_WITH_UNTYPED;
 			}
 		} else {
 			fields_built = children.empty();
@@ -229,7 +234,7 @@ VariantNode VariantIterator::Root(idx_t row) const {
 		//! has the whole shredded struct set to NULL). This must be checked separately because
 		//! ResolveShredded only inspects the typed_value / untyped_value_index of a wrapper, never the
 		//! wrapper's own struct validity.
-		if (!ShreddedIsValid(shredded_format, row)) {
+		if (!shredded_format.IsValid(row)) {
 			return VariantNode::MakeNull(*this);
 		}
 		auto root = VariantNode::ResolveShredded(*this, shredded_format, row, row);
@@ -251,6 +256,7 @@ VariantTypedPath VariantIterator::ResolveTypedPath(const vector<VariantPathCompo
 	result.typed_rows.Reset(count);
 	//! A SQL NULL row is resolved from the root
 	CombineShreddedValidity(result.typed_rows, shredded_format, count);
+	bool aligned = true;
 	reference<const ShreddedVariantIterator> layer(shredded_format);
 	for (auto &component : path) {
 		auto &object = layer.get();
@@ -269,9 +275,12 @@ VariantTypedPath VariantIterator::ResolveTypedPath(const vector<VariantPathCompo
 		}
 		//! The fields of an object that is not typed in a row are in the unshredded component
 		CombineShreddedValidity(result.typed_rows, typed_value, count);
+		aligned = aligned && !object.unified.sel->IsSet() && !typed_value.unified.sel->IsSet();
 		layer = typed_value.GetField(field.GetIndex());
 	}
-	result.target = layer.get();
+	auto &target = layer.get();
+	result.target = target;
+	result.aligned = aligned && (target.kind == ShreddedLayerKind::VALUE || !target.unified.sel->IsSet());
 	return result;
 }
 
@@ -279,6 +288,61 @@ VariantNode VariantIterator::GetTypedPathValue(const VariantTypedPath &path, idx
 	D_ASSERT(path.IsTypedRow(row));
 	//! Struct fields share the index of their parent, which is the row for the fields of the root
 	return VariantNode::ResolveShredded(*this, *path.target, row, row);
+}
+
+bool VariantIterator::IsTypedPathMissing(const VariantTypedPath &path, idx_t row) const {
+	D_ASSERT(path.IsTypedRow(row));
+	//! Mirrors ResolveShredded: only a NULL typed_value with an untyped_value_index of 0 is missing
+	auto &target = *path.target;
+	if (target.kind == ShreddedLayerKind::VALUE || target.kind == ShreddedLayerKind::TYPED ||
+	    target.GetChild(TYPED_VALUE_INDEX).IsValid(row)) {
+		return false;
+	}
+	auto &untyped = target.GetChild(UNTYPED_VALUE_INDEX).unified;
+	const auto untyped_idx = untyped.sel->get_index(row);
+	return untyped.validity.RowIsValid(untyped_idx) && untyped.GetData<uint32_t>()[untyped_idx] == 0;
+}
+
+optional_ptr<const Vector> VariantIterator::GetTypedPathColumn(const VariantTypedPath &path, idx_t count) const {
+	if (!path.target || !path.aligned) {
+		return nullptr;
+	}
+	auto &target = *path.target;
+	auto &typed_value = target.kind == ShreddedLayerKind::VALUE ? target : target.GetChild(TYPED_VALUE_INDEX);
+	if (typed_value.logical_type.IsNested() ||
+	    (!typed_value.has_fixed_type_id && typed_value.logical_type.id() != LogicalTypeId::BOOLEAN)) {
+		return nullptr;
+	}
+	if (!typed_value.can_have_null && !path.typed_rows.IsMaskSet()) {
+		return typed_value.GetVector();
+	}
+	const bool has_untyped = target.kind == ShreddedLayerKind::TYPED_WITH_UNTYPED;
+	for (idx_t row = 0; row < count; row++) {
+		const bool typed_row = path.typed_rows.RowIsValid(row);
+		if (typed_value.IsValid(row)) {
+			if (!typed_row) {
+				//! The typed column is not NULL in a SQL NULL row
+				return nullptr;
+			}
+			continue;
+		}
+		if (!typed_row) {
+			if (shredded_format.IsValid(row)) {
+				//! An object on the path is not typed in this row
+				return nullptr;
+			}
+			continue;
+		}
+		if (has_untyped) {
+			//! A value that is not missing or a VARIANT null is in the unshredded component
+			auto &untyped = target.GetChild(UNTYPED_VALUE_INDEX).unified;
+			const auto untyped_idx = untyped.sel->get_index(row);
+			if (untyped.validity.RowIsValid(untyped_idx) && untyped.GetData<uint32_t>()[untyped_idx] != 0) {
+				return nullptr;
+			}
+		}
+	}
+	return typed_value.GetVector();
 }
 
 bool VariantIterator::RowIsValid(idx_t row) const {
@@ -322,9 +386,9 @@ VariantNode VariantNode::MakeShredded(const VariantIterator &state, const Shredd
 //===--------------------------------------------------------------------===//
 VariantNode VariantNode::ResolveShredded(const VariantIterator &state, const ShreddedVariantIterator &node, idx_t index,
                                          idx_t row) {
-	if (node.logical_type.id() != LogicalTypeId::STRUCT) {
+	if (node.kind == ShreddedLayerKind::VALUE) {
 		//! A flattened (fully-consistent) primitive - a NULL here represents a VARIANT_NULL value
-		if (!ShreddedIsValid(node, index)) {
+		if (!node.IsValid(index)) {
 			return MakeNull(state);
 		}
 		return MakeShredded(state, node, index, row, 0);
@@ -332,13 +396,12 @@ VariantNode VariantNode::ResolveShredded(const VariantIterator &state, const Shr
 
 	//! A "STRUCT(typed_value, [untyped_value_index])" wrapper
 	auto &typed_value = node.GetChild(TYPED_VALUE_INDEX);
-	const bool has_overlay = node.ChildCount() > 1;
 
-	if (ShreddedIsValid(typed_value, index)) {
+	if (typed_value.IsValid(index)) {
 		//! The value is (at least partially) shredded. The untyped_value_index (overlay) is only relevant
 		//! for OBJECTs (to merge leftover fields) - for primitives and ARRAYs we avoid reading it entirely,
 		//! which is the hot path for fully-shredded values.
-		if (!has_overlay || typed_value.logical_type.id() != LogicalTypeId::STRUCT) {
+		if (node.kind != ShreddedLayerKind::OBJECT_WITH_UNTYPED) {
 			return MakeShredded(state, typed_value, index, row, 0);
 		}
 		//! OBJECT: read the overlay - either NULL (fully shredded) or a 1-based index to the leftover object
@@ -352,7 +415,7 @@ VariantNode VariantNode::ResolveShredded(const VariantIterator &state, const Shr
 	}
 
 	//! The typed value is absent - the value (if any) lives entirely in the unshredded component
-	if (!has_overlay) {
+	if (node.kind == ShreddedLayerKind::TYPED) {
 		//! No unshredded value -> VARIANT_NULL
 		return MakeNull(state);
 	}
