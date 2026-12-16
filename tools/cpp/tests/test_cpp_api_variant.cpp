@@ -434,6 +434,10 @@ TEST_CASE("Stable C++API: VARIANT writer appends at an offset", "[cpp_api]") {
 	types.push_back(factory.ParseType("VARIANT"));
 	DataChunk chunk(factory, types);
 	auto variant = chunk.GetVector(0);
+	// rows before the offset must already exist: a gap would hold rows nobody wrote
+	REQUIRE(variant.GetSize() == 0);
+	REQUIRE_THROWS_WITH(VariantWriter(factory, variant, 1, 2), Catch::Contains("beyond the end of a vector of 0 rows"));
+	REQUIRE(variant.GetSize() == 0);
 	{
 		VariantWriter writer(factory, variant, 2);
 		writer.AppendInt64(1);
@@ -458,6 +462,8 @@ TEST_CASE("Stable C++API: VARIANT writer appends at an offset", "[cpp_api]") {
 	REQUIRE(Describe(*reader.Read(2)) == "[3.500000, null]");
 	REQUIRE(Describe(*reader.Read(3)) == "{deep: [[]]}");
 	REQUIRE(variant.GetValue(2).ToText() == "[3.5, NULL]");
+	REQUIRE_THROWS_WITH(VariantWriter(factory, variant, 1, 5), Catch::Contains("offset 5 is beyond the end"));
+	REQUIRE(variant.GetSize() == 4);
 
 	// a writer dropped before Finish keeps the rows it completed and NULLs the rest
 	{

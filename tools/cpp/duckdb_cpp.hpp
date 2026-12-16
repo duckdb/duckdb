@@ -3210,13 +3210,14 @@ private:
 	const Vector &vector;
 };
 
-/// Writes rows [offset, offset + count) of a FLAT VARIANT vector, growing its size to offset + count. Each row is
+/// Writes rows [offset, offset + count) of a FLAT VARIANT vector, growing its size to offset + count if it is smaller.
+/// `offset` must not exceed the vector's size, so that no row is left unwritten before it. Each row is
 /// `WriteNull` or one root value: an append, or `BeginObject` / `BeginArray` followed by the children, each OBJECT
 /// child preceded by `AppendKey`. Nested values are assembled as a `Value` and cast to VARIANT when complete. Rows are
 /// written as they complete; a writer destroyed before `Finish` keeps them and sets the rows it did not write to NULL.
 class VariantWriter {
 public:
-	/// @throws InvalidInputException Unless the vector is a VARIANT vector with room for offset + count rows.
+	/// @throws InvalidInputException Unless the vector is a VARIANT vector and `offset` <= its size.
 	VariantWriter(Factory &factory, Vector &vector, idx_t count, idx_t offset = 0);
 	VariantWriter(const VariantWriter &) = delete;
 	VariantWriter &operator=(const VariantWriter &) = delete;

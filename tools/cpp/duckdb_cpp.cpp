@@ -3083,6 +3083,10 @@ VariantWriter::VariantWriter(Factory &factory, Vector &vector, idx_t count, idx_
 	if (vector.GetLogicalType().GetTypeId() != LogicalTypeId::VARIANT) {
 		throw InvalidInputException("VariantWriter expects a VARIANT vector");
 	}
+	if (offset > vector.GetSize()) {
+		throw InvalidInputException("VariantWriter: offset " + std::to_string(offset) +
+		                            " is beyond the end of a vector of " + std::to_string(vector.GetSize()) + " rows");
+	}
 	if (vector.GetSize() < offset + count) {
 		vector.SetSize(offset + count);
 	}
