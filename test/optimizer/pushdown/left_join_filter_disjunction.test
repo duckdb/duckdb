@@ -52,6 +52,34 @@ EXPLAIN (ANALYZE, FORMAT JSON) SELECT * FROM matched_sales;
 ----
 analyzed_plan	<REGEX>:(?s).*"Table": "(?:[^"\\]|\\.)*[.]sales"[^}]*"Dynamic Filters": [^}]*bloom_filter[(]item, customer[)] OR [^"]*bloom_filter[(]item, customer[)].*
 
+# Compression of the actual join keys (an offset BIGINT and a short string) must preserve the scan binding.
+statement ok
+CREATE TABLE keyed_sales AS SELECT (1000000000000 + i % 32)::BIGINT a, 'k' || ((i // 32) % 32)::VARCHAR s
+FROM range(12288) t(i);
+
+statement ok
+CREATE TABLE keyed_web AS SELECT (1000000000000 + i)::BIGINT a, 'k' || i::VARCHAR s, 1 v FROM range(32) t(i);
+
+statement ok
+CREATE TABLE keyed_catalog AS SELECT (1000000000000 + i)::BIGINT a, 'k' || ((i + 1) % 32)::VARCHAR s, 1 v FROM range(32) t(i);
+
+statement ok
+CREATE VIEW keyed_matches AS SELECT count(*), sum(n)
+FROM (SELECT a, s, count(*) n FROM keyed_sales GROUP BY a, s) p
+LEFT JOIN keyed_web w ON p.a=w.a AND p.s=w.s
+LEFT JOIN keyed_catalog c ON p.a=c.a AND p.s=c.s
+WHERE w.v IS NOT NULL OR c.v IS NOT NULL;
+
+query II
+SELECT * FROM keyed_matches;
+----
+64	768
+
+query II plan
+EXPLAIN (ANALYZE, FORMAT JSON) SELECT * FROM keyed_matches;
+----
+analyzed_plan	<REGEX>:(?s).*"Table": "(?:[^"\\]|\\.)*[.]keyed_sales"[^}]*"Dynamic Filters": [^}]*bloom_filter[(]a, s[)] OR [^"]*bloom_filter[(]a, s[)].*
+
 # Preserve duplicate matches, matches present in both arms, and a new year for the same item/customer pair.
 statement ok
 INSERT INTO web VALUES (0,0,2000,1), (0,NULL,2000,1);
