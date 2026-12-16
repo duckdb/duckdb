@@ -14,7 +14,7 @@ when the first fails. Sampling and thresholds come from the existing regression
 runner.
 
 Select workloads with baseline medians around 50–300 ms on the CI runner,
-preferably 100–200 ms. The current selection contains 17 benchmarks, based on CI
+preferably 100–200 ms. The current selection contains 18 benchmarks, based on CI
 run 46877846703. Revalidate timing and variance when changing runner hardware.
 The range guides selection; it never filters a PR's measurements.
 
