@@ -1,6 +1,5 @@
 # name: test/sql/copy/parquet/writer/parquet_write_content_defined_pages_repack.test
-# description: Content-defined cuts survive repacking - a scalar column next to a VARIANT column keeps its
-#              page boundaries when its rows arrive in many partial segments that are re-batched on the way in
+# description: Content-defined cuts survive repacking beside a VARIANT column, from partial input segments
 # group: [writer]
 
 require parquet

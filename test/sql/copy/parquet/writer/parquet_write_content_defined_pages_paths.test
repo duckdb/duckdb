@@ -1,6 +1,5 @@
 # name: test/sql/copy/parquet/writer/parquet_write_content_defined_pages_paths.test
-# description: The paths a content-defined copy can take - batched, partitioned (deferred), several row groups
-#              per file - and that an interrupted copy does not strand the batches waiting behind it
+# description: The paths a content-defined copy can take - batched, partitioned, rotating, cross-row-group state
 # group: [writer]
 
 require parquet
