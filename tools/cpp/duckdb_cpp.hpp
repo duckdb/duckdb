@@ -137,7 +137,6 @@ class FileFrameScanner;
 class MultiFileFunction;
 class ScalarFunction;
 class AggregateFunction;
-class Operator;
 class TableFunction;
 class Operator;
 class CopyFunction;
