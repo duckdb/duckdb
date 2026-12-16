@@ -39,7 +39,8 @@ public:
 	bool HasUpdates(idx_t start_row_idx, idx_t end_row_idx);
 
 	void FetchUpdates(TransactionData transaction, idx_t vector_index, Vector &result);
-	void FetchCommitted(idx_t vector_index, Vector &result);
+	//! Fetch the latest values for the tuples of an UpdateInfo, written densely into result
+	void FetchCommitted(UpdateInfo &info, Vector &result);
 	void FetchCommittedRange(idx_t start_row, idx_t count, Vector &result);
 	void Update(TransactionData transaction, DuckTableEntry &table_entry, idx_t column_index, Vector &update,
 	            row_t *ids, idx_t count, const Vector &base_data, idx_t row_group_start);
@@ -74,7 +75,7 @@ public:
 	                                     const SelectionVector &sel, idx_t vector_offset, UpdateInfo &target);
 	typedef void (*rollback_update_function_t)(UpdateInfo &root, UpdateInfo &rollback_info);
 	typedef void (*fetch_update_function_t)(const SnapshotView &view, UpdateInfo &info, Vector &result);
-	typedef void (*fetch_committed_function_t)(UpdateInfo &info, Vector &result);
+	typedef void (*fetch_committed_function_t)(UpdateInfo &root, UpdateInfo &info, Vector &result);
 	typedef void (*fetch_committed_range_function_t)(UpdateInfo &info, idx_t start, idx_t end, idx_t result_offset,
 	                                                 Vector &result);
 	typedef void (*fetch_rows_function_t)(const SnapshotView &view, UpdateInfo &info, const idx_t *offsets,
