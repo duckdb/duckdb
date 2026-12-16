@@ -18840,9 +18840,9 @@ inline bool ClientImpl::process_request(Stream &strm, Request &req,
     }
   }
 
-  // Body
-  if ((res.status != StatusCode::NoContent_204) && req.method != "HEAD" &&
-      req.method != "CONNECT") {
+  auto process_body = res.status != StatusCode::NoContent_204 &&
+                      req.method != "HEAD" && req.method != "CONNECT";
+  if (process_body) {
     // Reject ambiguous framing (RFC 9112 §6.3). Unlike a request, a response
     // whose final transfer coding is not chunked is not ambiguous: its body
     // runs until the server closes the connection, so it is not rejected.
@@ -18857,20 +18857,23 @@ inline bool ClientImpl::process_request(Stream &strm, Request &req,
         socket_should_be_closed_when_request_is_done_ = true;
       }
     }
+  }
 
-    // A redirect or a challenge the client answers itself is not the response
-    // the caller asked for.
-    std::map<std::string, std::string> auth;
-    auto answered_by_client = (follow_location_ && detail::is_redirect(res)) ||
-                              answers_auth_challenge(req, res, auth);
+  // A redirect or a challenge the client answers itself is not the response
+  // the caller asked for.
+  std::map<std::string, std::string> auth;
+  auto answered_by_client = (follow_location_ && detail::is_redirect(res)) ||
+                            answers_auth_challenge(req, res, auth);
 
-    if (req.response_handler && !answered_by_client) {
-      if (!req.response_handler(res)) {
-        error = Error::Canceled;
-        return false;
-      }
+  if (req.response_handler && !answered_by_client) {
+    if (!req.response_handler(res)) {
+      error = Error::Canceled;
+      return false;
     }
+  }
 
+  // Body
+  if (process_body) {
     auto out =
         req.content_receiver
             ? static_cast<ContentReceiverWithProgress>(
