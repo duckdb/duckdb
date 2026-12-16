@@ -1214,8 +1214,8 @@ public:
 	/// Registers the function. The function object remains valid and may be
 	/// adjusted and registered again; user data set via `SetUserData` is consumed by the first registration.
 	/// @throws InvalidInputException When the name is missing, neither side is configured, a configured
-	/// `COPY ... TO` side lacks its batch or flush callback, or a configured `COPY ... FROM` side lacks its bind or
-	/// exec callback.
+	/// `COPY ... TO` side lacks its batch or flush callback, or the table function a configured `COPY ... FROM` side
+	/// reads through does not exist or has no overload taking just a path.
 	auto Register(CopyFunction &copy_function) -> void;
 	/// Registers the cast. A type pair keeps the first cast registered for it. The function object remains valid and
 	/// may be adjusted and registered again.
@@ -1713,8 +1713,8 @@ public:
 	/// Registers the function. The function object remains valid and may be
 	/// adjusted and registered again; user data set via `SetUserData` is consumed by the first registration.
 	/// @throws InvalidInputException When the name is missing, neither side is configured, a configured
-	/// `COPY ... TO` side lacks its batch or flush callback, or a configured `COPY ... FROM` side lacks its bind or
-	/// exec callback.
+	/// `COPY ... TO` side lacks its batch or flush callback, or the table function a configured `COPY ... FROM` side
+	/// reads through does not exist or has no overload taking just a path.
 	auto Register(CopyFunction &copy_function) -> void;
 	/// Registers the cast. A type pair keeps the first cast registered for it. The function object remains valid and
 	/// may be adjusted and registered again.

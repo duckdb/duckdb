@@ -536,7 +536,7 @@ TEST_CASE("Stable C++API: copy function data flows through the phases", "[cpp_ap
 	user_data_seen.Reset();
 	conn.Execute(CopyToStatement("SELECT r FROM range(3) t(r)", path, "cpp_copy_user_data")).Drain();
 
-	// One object, visible in every phase of both sides.
+	// One object, visible in every phase of COPY TO.
 	const std::string *seen = user_data_seen.in_bind;
 	REQUIRE(seen != nullptr);
 	REQUIRE(*seen == "copy user data");
