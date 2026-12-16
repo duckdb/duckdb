@@ -218,15 +218,16 @@ void DictionaryVector::ApplyValidity(Vector &vector, const ValidityMask &mask) {
 	}
 
 	const auto &child = Child(vector);
-	idx_t null_index = child.size();
-	if (child.GetVectorType() == VectorType::FLAT_VECTOR && child.size() &&
-	    !FlatVector::Validity(child).RowIsValid(child.size() - 1)) {
+	const auto child_count = child.size();
+	idx_t null_index = child_count;
+	if (child.GetVectorType() == VectorType::FLAT_VECTOR && child_count &&
+	    !FlatVector::Validity(child).RowIsValid(child_count - 1)) {
 		null_index--;
 	} else {
 		UnifiedVectorFormat format;
 		child.ToUnifiedFormat(format);
 		if (!format.validity.CannotHaveNull()) {
-			for (idx_t i = 0; i < child.size(); i++) {
+			for (idx_t i = 0; i < child_count; i++) {
 				if (!format.validity.RowIsValid(format.sel->get_index(i))) {
 					null_index = i;
 					break;

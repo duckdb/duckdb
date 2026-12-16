@@ -1,0 +1,46 @@
+# name: test/sql/aggregate/aggregates/test_minmax_nested_interval.test
+# description: min/max over nested INTERVAL values order them by their logical value, like the comparison operators
+# group: [aggregates]
+
+statement ok
+CREATE TABLE t(id INTEGER, l INTERVAL[], s STRUCT(i INTERVAL), a INTERVAL[1]);
+
+statement ok
+INSERT INTO t VALUES
+	(1, [INTERVAL '1 month'], {'i': INTERVAL '1 month'}, [INTERVAL '1 month']),
+	(2, [INTERVAL '45 days'], {'i': INTERVAL '45 days'}, [INTERVAL '45 days']),
+	(3, [INTERVAL '29 days'], {'i': INTERVAL '29 days'}, [INTERVAL '29 days']),
+	(4, NULL, NULL, NULL);
+
+# 29 days < 1 month (30 days) < 45 days, although the stored months field of 1 month is the largest
+query IIIIII
+SELECT min(l), max(l), min(s), max(s), min(a), max(a) FROM t
+----
+[29 days]	[45 days]	{'i': 29 days}	{'i': 45 days}	[29 days]	[45 days]
+
+query II
+SELECT min(l) = (SELECT l FROM t ORDER BY l LIMIT 1), max(l) = (SELECT l FROM t ORDER BY l DESC LIMIT 1) FROM t
+----
+true	true
+
+query II
+SELECT min(x), max(x) FROM unnest([[INTERVAL '1 month'], [INTERVAL '45 days']]) u(x)
+----
+[1 month]	[45 days]
+
+query II
+SELECT min(x), max(x) FROM unnest([{'i': INTERVAL '1 month', 'n': 1}, {'i': INTERVAL '45 days', 'n': 2}]) u(x)
+----
+{'i': 1 month, 'n': 1}	{'i': 45 days, 'n': 2}
+
+# min(x, n) / max(x, n) follow the same order
+query II
+SELECT min(l, 2), max(l, 2) FROM t
+----
+[[29 days], [1 month]]	[[45 days], [1 month]]
+
+# a scalar INTERVAL already compares logically
+query II
+SELECT min(x), max(x) FROM unnest([INTERVAL '1 month', INTERVAL '45 days', INTERVAL '29 days']) u(x)
+----
+29 days	45 days

@@ -102,6 +102,7 @@ private:
 	// Scalar functions
 	static ScalarFunctionSet GetExtractFunction();
 	static ScalarFunctionSet GetExtractStringFunction();
+	static ScalarFunctionSet GetSubscriptFunction();
 
 	static ScalarFunctionSet GetArrayFunction();
 	static ScalarFunctionSet GetObjectFunction();

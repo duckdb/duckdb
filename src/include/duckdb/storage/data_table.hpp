@@ -17,6 +17,8 @@
 
 namespace duckdb {
 
+enum class VerifyExistenceType : uint8_t;
+
 class BoundForeignKeyConstraint;
 class AttachedDatabase;
 class ClientContext;
@@ -46,6 +48,7 @@ class TableDataWriter;
 class TableStatistics;
 class ConflictManager;
 class TableScanState;
+struct CreateIndexInfo;
 struct TableScanAssignment;
 struct CollectionCheckpointResult;
 struct TableDeleteState;
@@ -119,7 +122,8 @@ public:
 	//! Returns true if all pushed down filters were executed during data fetching
 	void Scan(DuckTransaction &transaction, DataChunk &result, TableScanState &state);
 
-	//! Fetch data from the specific row identifiers from the base table
+	//! Fetch data from the specific row identifiers from the base table.
+	//! A short fetch only returns visible rows in no particular order. Include the row id column to map rows back.
 	void Fetch(DuckTransaction &transaction, DataChunk &result, const vector<StorageIndex> &column_ids,
 	           const Vector &row_ids, idx_t fetch_count, ColumnFetchState &state);
 	void FetchCommitted(DataChunk &result, const vector<StorageIndex> &column_ids, const Vector &row_identifiers,
@@ -138,10 +142,6 @@ public:
 	                 bool unsafe);
 	//! Finalizes a transaction-local append
 	void FinalizeLocalAppend(LocalAppendState &state);
-	//! Append a chunk to the transaction-local storage of this table and update the delete indexes.
-	void LocalAppend(DuckTableEntry &table, ClientContext &context, DataChunk &chunk,
-	                 const vector<unique_ptr<BoundConstraint>> &bound_constraints, Vector &row_ids,
-	                 DataChunk &delete_chunk);
 	//! Appends to the transaction-local storage of this table
 	void LocalAppend(DuckTableEntry &table, ClientContext &context, DataChunk &chunk,
 	                 const vector<unique_ptr<BoundConstraint>> &bound_constraints, bool unsafe = false);
@@ -166,9 +166,11 @@ public:
 
 	unique_ptr<TableDeleteState> InitializeDelete(TableCatalogEntry &table, ClientContext &context,
 	                                              const vector<unique_ptr<BoundConstraint>> &bound_constraints);
-	//! Delete the entries with the specified row identifier from the table
+	//! Delete the entries with the specified row identifier from the table. The keys of the deleted committed rows
+	//! enter the transaction-local delete indexes together with the delete, taken from the delete chunk where it
+	//! carries their columns and fetched by row id otherwise
 	idx_t Delete(TableDeleteState &state, ClientContext &context, DuckTableEntry &table_entry, Vector &row_ids,
-	             idx_t count);
+	             idx_t count, optional_ptr<DataChunk> delete_chunk = nullptr);
 
 	unique_ptr<TableUpdateState> InitializeUpdate(TableCatalogEntry &table, ClientContext &context,
 	                                              const vector<unique_ptr<BoundConstraint>> &bound_constraints);
@@ -213,9 +215,9 @@ public:
 	//! Merge a row group collection directly into this table - appending it to the end of the table without copying
 	void MergeStorage(RowGroupCollection &data, optional_ptr<StorageCommitState> commit_state);
 
-	//! Remove the row identifiers from the indexes of the table added before the bound
-	void RemoveFromIndexes(const QueryContext &context, Vector &row_identifiers, idx_t count,
-	                       IndexRemovalType removal_type, optional_idx checkpoint_id, VisibilityBound bound);
+	//! Remove the row identifiers from the indexes of the table added before the bound, as part of the commit
+	void RemoveFromIndexes(Context &context, Vector &row_identifiers, idx_t count, IndexRemovalType removal_type,
+	                       optional_idx checkpoint_id, VisibilityBound bound, transaction_t commit_id);
 
 	void SetAsMainTable() {
 		this->version = DataTableVersion::MAIN_TABLE;
@@ -232,6 +234,8 @@ public:
 		return IsMainTable();
 	}
 	string TableModification() const;
+	//! Throws a transaction conflict for the operation if this version of the table was altered or dropped
+	void VerifyMainTable(const string &operation) const;
 
 	//! Get statistics of a physical column within the table
 	unique_ptr<BaseStatistics> GetStatistics(ClientContext &context, const StorageIndex &column_id);
@@ -261,20 +265,26 @@ public:
 	idx_t GetRowGroupCountWithLocalStorage(ClientContext &context);
 
 	vector<ColumnSegmentInfo>
-	GetColumnSegmentInfo(const QueryContext &context,
+	GetColumnSegmentInfo(Context &context,
 	                     const ColumnSegmentInfoScanOptions &options = ColumnSegmentInfoScanOptions {});
 	void InitializeColumnSegmentInfoScan(ColumnSegmentInfoScanState &state);
-	bool ScanColumnSegmentInfo(const QueryContext &context, ColumnSegmentInfoScanState &state,
-	                           vector<ColumnSegmentInfo> &result);
+	bool ScanColumnSegmentInfo(Context &context, ColumnSegmentInfoScanState &state, vector<ColumnSegmentInfo> &result);
 
 	//! Scans the next chunk for the CREATE INDEX operator, as of the build commit when building in place
 	bool CreateIndexScan(TableScanState &state, DataChunk &result, optional_ptr<const IndexEntry> build);
+	//! Calls back with the committed rows that the transaction deleted (the given columns) and their row ids
+	void ScanTransactionDeletes(DuckTransaction &transaction, const vector<StorageIndex> &column_ids,
+	                            const std::function<void(DataChunk &chunk, Vector &row_ids)> &callback);
 	//! Initialize constraint verification state
 	unique_ptr<ConstraintState> InitializeConstraintState(TableCatalogEntry &table,
 	                                                      const vector<unique_ptr<BoundConstraint>> &bound_constraints);
-	//! Verify constraints with a chunk from the Append containing all columns of the table
+	//! Verify constraints with a chunk from the Append containing all columns of the table, the unique constraints
+	//! against the transaction-local delete indexes
 	void VerifyAppendConstraints(ConstraintState &constraint_state, ClientContext &context, DataChunk &chunk,
-	                             optional_ptr<LocalTableStorage> local_storage, optional_ptr<ConflictManager> manager);
+	                             optional_ptr<ConflictManager> manager);
+	//! Verify the NOT NULL and CHECK constraints of a chunk from the Update containing only the specified column_ids
+	void VerifyUpdateConstraints(ConstraintState &state, ClientContext &context, DataChunk &chunk,
+	                             const vector<PhysicalIndex> &column_ids);
 	//! Verify the foreign keys of the rows appended to the transaction-local storage in the given local row ranges
 	void VerifyAppendedForeignKeys(ClientContext &context, const vector<pair<idx_t, idx_t>> &ranges,
 	                               const vector<unique_ptr<BoundConstraint>> &bound_constraints);
@@ -308,6 +318,10 @@ public:
 	//! It is either empty, or initialized via its index storage information.
 	void AddIndex(const ColumnList &columns, const vector<LogicalIndex> &column_indexes, const IndexConstraintType type,
 	              IndexStorageInfo index_info, idx_t index_oid, ConstraintCheckMode check_mode);
+	//! Creates the index of a UNIQUE, PRIMARY KEY or FOREIGN KEY constraint, empty or from its index storage
+	//! information. Stored keys this engine cannot match stay in an unbound index, which writes fail to bind.
+	unique_ptr<Index> CreateConstraintIndex(const ColumnList &columns, const vector<LogicalIndex> &column_indexes,
+	                                        IndexConstraintType type, IndexStorageInfo index_info);
 	//! AddIndex moves an index to this table's index list, between commits
 	void AddIndex(unique_ptr<Index> index, idx_t index_oid);
 	//! Merges the commits made during an online build into the index, then publishes it between commits
@@ -315,7 +329,11 @@ public:
 	                                        unique_ptr<BoundIndex> index, idx_t index_oid,
 	                                        ConstraintCheckMode check_mode);
 	//! Adds a building entry for the index, whose deltas receive later commits
-	shared_ptr<IndexEntry> AddBuildingIndex(DuckTransaction &transaction, const BoundIndex &index_template);
+	shared_ptr<IndexEntry> AddBuildingIndex(ClientContext &context, DuckTransaction &transaction,
+	                                        const BoundIndex &index_template);
+	//! Adds a building entry for an index without deltas, which buffers later commits for a replay
+	shared_ptr<IndexEntry> AddBuildingIndex(ClientContext &context, DuckTransaction &transaction,
+	                                        const CreateIndexInfo &create_info);
 
 	//! Returns a list of the partition stats
 	vector<PartitionStatistics> GetPartitionStats(ClientContext &context);
@@ -328,9 +346,9 @@ private:
 	void VerifyNewConstraint(ClientContext &context, LocalStorage &local_storage, DataTable &parent,
 	                         const BoundConstraint &constraint);
 
-	//! Verify constraints with a chunk from the Update containing only the specified column_ids
-	void VerifyUpdateConstraints(ConstraintState &state, ClientContext &context, DataChunk &chunk,
-	                             const vector<PhysicalIndex> &column_ids);
+	//! Appends the keys of committed rows a statement deletes to the transaction-local delete indexes
+	void AppendToDeleteIndexes(TableDeleteState &state, ClientContext &context, LocalStorage &local_storage,
+	                           Vector &row_ids, idx_t offset, idx_t count, optional_ptr<DataChunk> delete_chunk);
 	//! Verify constraints with a chunk from the Delete containing all columns of the table
 	void VerifyDeleteConstraints(optional_ptr<LocalTableStorage> storage, TableDeleteState &state,
 	                             ClientContext &context, DataChunk &chunk);

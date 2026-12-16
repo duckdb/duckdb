@@ -26,6 +26,7 @@
 #include "duckdb/main/valid_checker.hpp"
 #include "duckdb/common/exception/transaction_exception.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
+#include "duckdb/storage/block_allocator.hpp"
 #include "duckdb/transaction/meta_transaction.hpp"
 #include "duckdb/transaction/transaction_context.hpp"
 
@@ -43,17 +44,27 @@ void ClientContext::BeginQueryInternal(ClientContextLock &lock, PreprocessedStat
 		throw ErrorManager::InvalidatedDatabase(*this, ValidChecker::InvalidatedMessage(db_inst));
 	}
 	auto query = statements.statements[0]->query;
-	active_query = make_uniq<ActiveQueryContext>(std::move(statements));
+	active_query = make_uniq<ActiveQueryContext>(std::move(statements), BlockAllocator::Get(db_inst));
 	active_query->format = parameters.format;
 	if (retention == Retention::RETAINED_AT_SUBMISSION) {
 		active_query->retention = ResultLifetime::RETAINED;
 	}
 	if (transaction.IsAutoCommit() && !transaction.HasActiveTransaction()) {
-		transaction.BeginTransaction();
+		try {
+			transaction.BeginTransaction();
+		} catch (...) {
+			// no state saw the query begin, so none is to see it end
+			active_query.reset();
+			throw;
+		}
 	}
 	BeginStatementInternal(lock, query);
 
 	query_progress.Initialize();
+	// A COMMIT suppresses interrupts only until the next query, which starts here. Otherwise a later statement in the
+	// same API call would ignore its deadline. A pending interrupt is kept, so it still cancels this query.
+	auto suppressed = ClientInterruptState::INTERRUPTS_SUPPRESSED;
+	interrupt_state.compare_exchange_strong(suppressed, ClientInterruptState::NOT_INTERRUPTED);
 	// Set query deadline if max_execution_time is configured
 	auto max_execution_time = Settings::Get<MaxExecutionTimeSetting>(*this);
 	if (max_execution_time > 0) {
@@ -68,9 +79,21 @@ void ClientContext::BeginQueryInternal(ClientContextLock &lock, PreprocessedStat
 	} else {
 		query_deadline.SetInvalid();
 	}
-	// Notify any registered state of query begin
+	// Notify any registered state of query begin - all of them, also when one of them fails, so that all see it end
+	ErrorData begin_error;
 	for (auto &state : context->GetRegisteredState().States()) {
-		state->QueryBegin(*this);
+		try {
+			state->QueryBegin(*this);
+		} catch (std::exception &ex) {
+			if (!begin_error.HasError()) {
+				begin_error = ErrorData(ex);
+			}
+		}
+	}
+	if (begin_error.HasError()) {
+		// a state rejected the query: end it right away, which rolls back the transaction it started
+		EndQueryInternal(lock, false, false, &begin_error);
+		begin_error.Throw();
 	}
 	RefreshLoggerInternal();
 }
@@ -271,6 +294,8 @@ unique_ptr<QueryResult> ClientContext::SubmitPreparedStatementInternal(
 	BindPreparedStatementParameters(*this, statement_data, parameters);
 	// The plan must outlive the executor, also when Initialize throws
 	active_query->prepared = std::move(statement_data_p);
+	// the writes of the statement are counted from here on
+	active_query->writes = 0;
 
 	// Create the query executor.
 	active_query->executor = make_uniq<Executor>(*this);

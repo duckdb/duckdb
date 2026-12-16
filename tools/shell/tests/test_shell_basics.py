@@ -272,6 +272,51 @@ def test_shell_command_exit_code(shell):
     result.check_stderr("System command returns 3")
 
 
+def test_bang_shell_command(shell):
+    # the rest of the line is passed to the system shell verbatim
+    test = (
+        ShellTest(shell)
+        .statement("!echo quack")
+        .statement("! echo quack | sort")
+    )
+    result = test.run()
+    result.check_stdout("quack")
+    result.check_not_exist("|")
+
+
+@pytest.mark.skipif(os.name == 'nt', reason="uses POSIX shell syntax")
+def test_bang_shell_command_quoting(shell):
+    test = (
+        ShellTest(shell)
+        .statement("! echo 'quack quack' | tr a-z A-Z")
+        .statement('! DUCK=mallard; echo "$DUCK"')
+    )
+    result = test.run()
+    result.check_stdout("QUACK QUACK")
+    result.check_stdout("mallard")
+
+
+def test_bang_shell_command_argument(shell):
+    test = ShellTest(shell).add_argument("-c", "!echo quack")
+    result = test.run()
+    result.check_stdout("quack")
+
+
+def test_bang_inside_statement_is_sql(shell):
+    # a continuation line starting with '!' belongs to the SQL statement
+    test = (
+        ShellTest(shell)
+        .statement("SELECT 42 WHERE 1\n!= 2")
+    )
+    result = test.run()
+    result.check_stdout("42")
+
+
+def test_bang_without_command(shell):
+    test = ShellTest(shell).statement("!")
+    result = test.run()
+    result.check_stderr("Usage: '!CMD ARGS...'")
+
 def test_cd(shell, tmp_path):
     pwd_dir = os.getcwd()
 
@@ -1636,3 +1681,66 @@ def test_describe_dynamic_pivot_renders_the_description(shell):
     result.check_not_exist("column_type")
 
 # fmt: on
+
+
+@pytest.mark.parametrize("number", ["18446744073709551620", "0x10000000000000000", "9223372036854775807K"])
+def test_dot_command_number_out_of_range(shell, number):
+    test = (
+        ShellTest(shell)
+        .statement(".maxrows 5")
+        .statement(f".maxrows {number}")
+        .statement(".mode duckbox")
+        .statement("SELECT * FROM range(10)")
+    )
+    result = test.run()
+    result.check_stderr(f'The number "{number}" is out of range')
+    # the failed command keeps the previous limit
+    assert "(5 shown)" in result.stdout
+
+
+def test_dot_command_number_out_of_range_changes_nothing(shell):
+    test = (
+        ShellTest(shell)
+        .statement(".maxrows 5")
+        .statement(".maxrows 10 18446744073709551620")
+        .statement(".width 7")
+        .statement(".width 3 18446744073709551620")
+        .statement(".timer on 3")
+        .statement(".timer off 18446744073709551620")
+        .statement(".show")
+        .statement(".mode duckbox")
+        .statement("SELECT * FROM range(10)")
+    )
+    result = test.run()
+    result.check_stderr('The number "18446744073709551620" is out of range')
+    assert "(5 shown)" in result.stdout
+    assert "width: 7" in result.stdout
+    assert re.search(r"Run Time \(s\): real \d+\.\d{3} ", result.stdout)
+
+
+@pytest.mark.parametrize(
+    "number,in_range",
+    [
+        ("9223372036854775807", True),
+        ("9223372036854775808", False),
+        ("0x7fffffffffffffff", True),
+        ("0x8000000000000000", False),
+        ("-9223372036854775809", False),
+        ("8589934591GiB", True),
+        ("8589934592GiB", False),
+    ],
+)
+def test_dot_command_number_limits(shell, number, in_range):
+    test = ShellTest(shell).statement(f".timer on {number}")
+    result = test.run()
+    if in_range:
+        result.check_stderr(".timer DIGITS must be between 0 and 9")
+    else:
+        result.check_stderr(f'The number "{number}" is out of range')
+
+
+@pytest.mark.parametrize("number", ["-9223372036854775808", "-0x8000000000000000", "-8589934592GiB"])
+def test_dot_command_number_at_the_minimum(shell, number):
+    test = ShellTest(shell).statement(f".timer on {number}")
+    result = test.run()
+    result.check_stderr(".timer DIGITS must be between 0 and 9")

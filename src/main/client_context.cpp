@@ -14,7 +14,6 @@
 #include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/main/appender.hpp"
 #include "duckdb/main/attached_database.hpp"
-#include "duckdb/main/client_context_file_opener.hpp"
 #include "duckdb/main/active_query_context.hpp"
 #include "duckdb/main/client_context_state.hpp"
 #include "duckdb/main/client_data.hpp"
@@ -480,7 +479,17 @@ bool ClientContext::ErrorInvalidatesQueryTransaction(ExceptionType type) {
 	if (active_query && active_query->ExpandsIntoSeveral() && active_query->Wrote()) {
 		return true;
 	}
+	// The same holds for a statement that wrote before it failed, e.g. the rows a parallel insert or a DML CTE added
+	if (active_query && active_query->writes > 0) {
+		return true;
+	}
 	return ErrorInvalidatesTransaction(type);
+}
+
+void ClientContext::CountWrite() {
+	if (active_query) {
+		active_query->writes++;
+	}
 }
 
 bool ClientContext::ErrorInvalidatesTransaction(ExceptionType type) {
@@ -922,8 +931,8 @@ void ClientContext::LogQueryInternal(ClientContextLock &, const string &query) {
 #ifdef DUCKDB_FORCE_QUERY_LOG
 		try {
 			string log_path(DUCKDB_FORCE_QUERY_LOG);
-			client_data->log_query_writer = make_uniq<BufferedFileWriter>(FileSystem::GetFileSystem(*this), log_path,
-			                                                              BufferedFileWriter::DEFAULT_OPEN_FLAGS);
+			client_data->log_query_writer = make_uniq<BufferedFileWriter>(
+			    FileSystem::GetFileSystem(*this), GetContext(), log_path, BufferedFileWriter::DEFAULT_OPEN_FLAGS);
 		} catch (...) {
 			return;
 		}
@@ -1223,6 +1232,11 @@ bool ClientContext::HasQueryDeadline() const {
 }
 
 bool ClientContext::QueryDeadlinePassed() const {
+	// Running out of time after an irreversible operation (e.g. a COMMIT) must not fail the query, just like an
+	// interrupt must not. This includes the deadline of the base client of an internal connection.
+	if (interrupt_state.load(std::memory_order_relaxed) == ClientInterruptState::INTERRUPTS_SUPPRESSED) {
+		return false;
+	}
 	if (query_deadline.IsValid()) {
 		auto now = NumericCast<idx_t>(duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count());
 		if (now >= query_deadline.GetIndex()) {
@@ -1252,9 +1266,10 @@ void ClientContext::DisableProfiling() {
 
 void ClientContext::RegisterFunction(CreateFunctionInfo &info) {
 	RunFunctionInTransaction([&]() {
+		// look the function up where it is created: in the system catalog, under its whole schema path
+		auto schema_path = info.GetQualifiedName().SchemaPath();
 		auto existing_function = Catalog::GetEntry<ScalarFunctionCatalogEntry>(
-		    *this,
-		    QualifiedName(Identifier::InvalidCatalog(), info.GetQualifiedName().Schema(), info.GetFunctionName()),
+		    *this, QualifiedName::FromCatalogSchema(Identifier::SystemCatalog(), schema_path, info.GetFunctionName()),
 		    OnEntryNotFound::RETURN_NULL);
 		if (existing_function) {
 			auto &new_info = info.Cast<CreateScalarFunctionInfo>();
@@ -1436,7 +1451,7 @@ void ClientContext::Append(TableDescription &description, ColumnDataCollection &
 	vector<Identifier> expected_names;
 	auto query = Appender::ConstructQuery(description, table_name, expected_names);
 	auto table_ref = BaseAppender::GetColumnDataTableRef(collection, table_name, expected_names);
-	auto stmt = BaseAppender::ParseStatement(*this, std::move(table_ref), query, table_name.GetIdentifierName());
+	auto stmt = BaseAppender::ParseStatement(*this, std::move(table_ref), query, table_name);
 	Append(std::move(stmt));
 }
 

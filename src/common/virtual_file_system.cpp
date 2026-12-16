@@ -1,10 +1,8 @@
 #include "duckdb/main/context.hpp"
 #include "duckdb/common/virtual_file_system.hpp"
 
-#include "duckdb/common/compressed_file_system.hpp"
-#include "duckdb/common/file_opener.hpp"
+#include "duckdb/common/compression/compressed_file_handle.hpp"
 #include "duckdb/common/memory_mapped_file.hpp"
-#include "duckdb/common/gzip_file_system.hpp"
 #include "duckdb/common/local_file_system.hpp"
 #include "duckdb/common/pipe_file_system.hpp"
 #include "duckdb/common/string_util.hpp"
@@ -13,15 +11,23 @@
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/extension_helper.hpp"
+#include "duckdb/function/file_compression_function.hpp"
 
 #include <algorithm>
 
 namespace duckdb {
 
 struct FileSystemHandle {
-	explicit FileSystemHandle(unique_ptr<BaseFileSystem> fs) : file_system(std::move(fs)) {
+	explicit FileSystemHandle(unique_ptr<BaseFileSystem> fs, string extension_name_p = string())
+	    : name(fs->GetName()), extension_name(std::move(extension_name_p)), file_system(std::move(fs)) {
 	}
 
+	//! The file system's name; immutable, so listings never read the movable file_system
+	const string name;
+	//! Extension that registered the file system while loading, else empty; immutable like name
+	const string extension_name;
+	//! The file system itself; ExtractSubSystem moves it out of a published handle, so only path
+	//! resolution may dereference it - metadata lives in the fields above
 	unique_ptr<BaseFileSystem> file_system;
 };
 
@@ -36,34 +42,24 @@ struct FileSystemRegistry {
 	vector<shared_ptr<FileSystemHandle>> sub_systems;
 	const shared_ptr<FileSystemHandle> default_fs;
 	unordered_set<string> disabled_file_systems;
-	//! Registered compression filesystems (both built-in and provided by extensions), keyed by compression type
-	map<string, shared_ptr<FileSystemHandle>> compressed_fs;
 
 public:
-	shared_ptr<FileSystemRegistry> RegisterSubSystem(unique_ptr<BaseFileSystem> fs) const;
-	shared_ptr<FileSystemRegistry> RegisterCompressionFilesystem(unique_ptr<CompressedFileSystem> fs) const;
+	shared_ptr<FileSystemRegistry> RegisterSubSystem(unique_ptr<BaseFileSystem> fs, string extension_name) const;
 	shared_ptr<FileSystemRegistry> SetDisabledFileSystems(const vector<string> &names) const;
 	shared_ptr<FileSystemRegistry> ExtractSubSystem(const string &name, unique_ptr<BaseFileSystem> &result) const;
 };
 
-shared_ptr<FileSystemRegistry> FileSystemRegistry::RegisterSubSystem(unique_ptr<BaseFileSystem> fs) const {
+shared_ptr<FileSystemRegistry> FileSystemRegistry::RegisterSubSystem(unique_ptr<BaseFileSystem> fs,
+                                                                     string extension_name) const {
 	auto new_registry = make_shared_ptr<FileSystemRegistry>(*this);
 	const auto &name = fs->GetName();
 	for (auto &sub_system : new_registry->sub_systems) {
-		if (sub_system->file_system->GetName() == name) {
+		if (sub_system->name == name) {
 			throw InvalidInputException("Filesystem with name %s has already been registered, cannot re-register!",
 			                            name);
 		}
 	}
-	new_registry->sub_systems.push_back(make_shared_ptr<FileSystemHandle>(std::move(fs)));
-	return new_registry;
-}
-
-shared_ptr<FileSystemRegistry>
-FileSystemRegistry::RegisterCompressionFilesystem(unique_ptr<CompressedFileSystem> fs) const {
-	auto new_registry = make_shared_ptr<FileSystemRegistry>(*this);
-	auto compression_type = fs->GetCompressionType().ToString();
-	new_registry->compressed_fs[compression_type] = make_shared_ptr<FileSystemHandle>(std::move(fs));
+	new_registry->sub_systems.push_back(make_shared_ptr<FileSystemHandle>(std::move(fs), std::move(extension_name)));
 	return new_registry;
 }
 
@@ -98,9 +94,8 @@ shared_ptr<FileSystemRegistry> FileSystemRegistry::ExtractSubSystem(const string
 	}
 
 	for (auto iter = new_registry->sub_systems.begin(); iter != new_registry->sub_systems.end(); ++iter) {
-		auto &cur_filesystem = (*iter)->file_system;
-		if (cur_filesystem->GetName() == name) {
-			result = std::move(cur_filesystem);
+		if ((*iter)->name == name) {
+			result = std::move((*iter)->file_system);
 			new_registry->sub_systems.erase(iter);
 			return new_registry;
 		}
@@ -115,7 +110,10 @@ VirtualFileSystem::VirtualFileSystem() : VirtualFileSystem(make_uniq<LocalFileSy
 
 VirtualFileSystem::VirtualFileSystem(unique_ptr<BaseFileSystem> &&inner)
     : file_system_registry(make_shared_ptr<FileSystemRegistry>(std::move(inner))) {
-	VirtualFileSystem::RegisterCompressionFilesystem(make_uniq<GZipFileSystem>());
+}
+
+void VirtualFileSystem::SetCompressedFileSystem(unique_ptr<CompressedStreamFileSystem> fs) {
+	compressed_file_system = std::move(fs);
 }
 
 VirtualFileSystem::~VirtualFileSystem() {
@@ -142,7 +140,7 @@ static string CompressionSuffixPath(const string &lower_path) {
 	return lower_path.substr(path_start, path_end == string::npos ? string::npos : path_end - path_start);
 }
 
-//! The compression a file extension indicates, whether or not a filesystem for it is registered
+//! The compression a file extension indicates, whether or not there are functions for it
 static FileCompressionType CompressionFromExtension(const string &lower_path) {
 	static const pair<const char *, const char *> compression_extensions[] = {
 	    {".zst", "zstd"},  {".bz2", "bzip2"}, {".xz", "xz"},  {".lz4", "lz4"},
@@ -156,95 +154,82 @@ static FileCompressionType CompressionFromExtension(const string &lower_path) {
 	return FileCompressionType::UNCOMPRESSED;
 }
 
-optional_ptr<BaseFileSystem> VirtualFileSystem::FindCompressionFileSystem(FileSystemRegistry &registry,
-                                                                          const FileCompressionType &compression,
-                                                                          const string &filepath, bool for_writing) {
-	auto resolved = compression;
-	// For auto-detection, check whether any registered compression filesystem can handle this file.
-	if (resolved.IsAutoDetect()) {
-		auto lower_path = StringUtil::Lower(filepath);
-		if (StringUtil::EndsWith(lower_path, ".tmp")) {
-			// strip .tmp
-			lower_path = lower_path.substr(0, lower_path.length() - 4);
-		}
-		for (auto &entry : registry.compressed_fs) {
-			if (entry.second->file_system->CanHandleFile(lower_path)) {
-				return entry.second->file_system.get();
-			}
-		}
-		resolved = CompressionFromExtension(lower_path);
-		// a file written under such a name is written as is (e.g. a blob that is already compressed), except zstd,
-		// which has always required its filesystem
-		if (for_writing && resolved != FileCompressionType::ZSTD) {
-			return nullptr;
-		}
-		if (resolved.IsUncompressed()) {
-			// no applicable compression filesystem was found - consider the file uncompressed
-			return nullptr;
-		}
-		// the file looks compressed but its compression is not registered - fall through to raise an error below
-	}
-	if (resolved.IsUncompressed()) {
-		return nullptr;
-	}
-
-	// An explicit compression type was requested - look it up in the registry.
-	auto iter = registry.compressed_fs.find(resolved.ToString());
-	if (iter != registry.compressed_fs.end()) {
-		return iter->second->file_system.get();
-	}
-	// zstd support is provided by the parquet extension - hint at loading it
-	string hint;
-	if (resolved == FileCompressionType::ZSTD) {
-		hint = "\nConsider explicitly \"INSTALL parquet; LOAD parquet;\" to support this compression scheme";
-	}
-	if (compression.IsAutoDetect()) {
-		hint +=
-		    StringUtil::Format("\nThe compression was detected from the name of \"%s\"; set compression = 'none' to "
-		                       "treat it as uncompressed",
-		                       filepath);
-	}
-	throw NotImplementedException(
+static NotImplementedException UnsupportedCompression(const string &compression, const string &hint) {
+	return NotImplementedException(
 	    "Attempting to open a compressed file, but the compression type is not supported (compression type \"%s\")%s",
-	    resolved.ToString(), hint);
+	    compression, hint);
 }
 
-unique_ptr<FileHandle> VirtualFileSystem::OpenFile(const OpenFileInfo &file, FileOpenFlags flags,
-                                                   optional_ptr<FileOpener> opener) {
+string VirtualFileSystem::FindCodec(ClientContext &client_context, const FileCompressionType &compression,
+                                    const string &path, bool for_writing) {
+	if (compression.IsUncompressed()) {
+		return string();
+	}
+	string codec;
+	if (compression.IsAutoDetect()) {
+		codec = FileCompressionFunction::DetectCodec(client_context, path);
+		if (codec.empty()) {
+			auto lower_path = StringUtil::Lower(path);
+			if (StringUtil::EndsWith(lower_path, ".tmp")) {
+				lower_path = lower_path.substr(0, lower_path.size() - 4);
+			}
+			auto resolved = CompressionFromExtension(lower_path);
+			// a file written under such a name is written as is (e.g. a blob that is already compressed)
+			if (resolved.IsUncompressed() || for_writing) {
+				return string();
+			}
+			codec = resolved.ToString();
+		}
+	} else {
+		codec = compression.ToString();
+	}
+	if (!FileCompressionFunction::Exists(client_context, codec)) {
+		string hint;
+		if (compression.IsAutoDetect()) {
+			hint = StringUtil::Format(
+			    "\nThe compression was detected from the name of \"%s\"; set compression = 'none' to "
+			    "treat it as uncompressed",
+			    path);
+		}
+		throw UnsupportedCompression(codec, hint);
+	}
+	return codec;
+}
+
+unique_ptr<FileHandle> VirtualFileSystem::OpenFile(Context &context, const OpenFileInfo &file, FileOpenFlags flags) {
 	const FileCompressionType compression = flags.Compression();
 	// open the base file handle in UNCOMPRESSED mode
 	flags.SetCompression(FileCompressionType::UNCOMPRESSED);
 
 	auto registry = file_system_registry.atomic_load();
-	auto &internal_filesystem = FindFileSystem(registry, file.path, opener);
-	auto file_handle = internal_filesystem.OpenFile(file, flags, opener);
+	auto &internal_filesystem = FindFileSystem(registry, file.path, context.GetDatabase());
+	auto file_handle = internal_filesystem.OpenFile(context, file, flags);
 	if (!file_handle) {
 		return nullptr;
 	}
 	flags.SetCompression(compression);
-	return WrapOpenedFile(std::move(file_handle), file, flags, opener);
+	return WrapOpenedFile(context, std::move(file_handle), file, flags);
 }
 
-unique_ptr<FileHandle> VirtualFileSystem::WrapOpenedFile(unique_ptr<FileHandle> file_handle, const OpenFileInfo &file,
-                                                         const FileOpenFlags &flags, optional_ptr<FileOpener> opener) {
+unique_ptr<FileHandle> VirtualFileSystem::WrapOpenedFile(Context &context, unique_ptr<FileHandle> file_handle,
+                                                         const OpenFileInfo &file, const FileOpenFlags &flags) {
 	const auto &compression = flags.Compression();
-	auto registry = file_system_registry.atomic_load();
 	try {
 		// Evaluate and apply compression option then.
-		QueryContext context;
-		auto opener_context = FileOpener::TryGetContext(opener);
-		if (opener_context && !flags.MultiClientAccess()) {
-			context = QueryContext(*opener_context);
-		}
+		// a handle shared between clients must not hold on to the context of the client that opened it
+		auto &handle_context = flags.MultiClientAccess() ? context.GetDatabase().GetContext() : context;
 		if (file_handle->GetType() == FileType::FILE_TYPE_FIFO) {
-			file_handle = PipeFileSystem::OpenPipe(context, std::move(file_handle));
-		} else {
-			auto compression_filesystem =
-			    FindCompressionFileSystem(*registry, compression, file.path, flags.OpenForWriting());
-			if (compression_filesystem) {
-				file_handle =
-				    compression_filesystem->OpenCompressedFile(context, std::move(file_handle), flags.OpenForWriting());
+			file_handle = PipeFileSystem::OpenPipe(handle_context, std::move(file_handle));
+		} else if (!compression.IsUncompressed()) {
+			// a file system that is not the one of a database uses the compressed file system of the database
+			auto compressed_fs = compressed_file_system.get();
+			if (!compressed_fs) {
+				compressed_fs = VirtualFileSystem::Get(context.GetDatabase()).compressed_file_system.get();
 			}
+			if (!compressed_fs) {
+				throw InternalException("The file system of the database has no compressed file system");
+			}
+			file_handle = compressed_fs->WrapFile(context, std::move(file_handle), file, flags);
 		}
 	} catch (...) {
 		auto error = std::current_exception();
@@ -259,15 +244,9 @@ unique_ptr<FileHandle> VirtualFileSystem::WrapOpenedFile(unique_ptr<FileHandle> 
 	return file_handle;
 }
 
-void VirtualFileSystem::RegisterSubSystem(unique_ptr<BaseFileSystem> fs) {
+void VirtualFileSystem::RegisterSubSystem(unique_ptr<BaseFileSystem> fs, string extension_name) {
 	lock_guard<mutex> guard(registry_lock);
-	auto new_registry = file_system_registry->RegisterSubSystem(std::move(fs));
-	file_system_registry.atomic_store(new_registry);
-}
-
-void VirtualFileSystem::RegisterCompressionFilesystem(unique_ptr<CompressedFileSystem> fs) {
-	const lock_guard<mutex> guard(registry_lock);
-	auto new_registry = file_system_registry->RegisterCompressionFilesystem(std::move(fs));
+	auto new_registry = file_system_registry->RegisterSubSystem(std::move(fs), std::move(extension_name));
 	file_system_registry.atomic_store(new_registry);
 }
 
@@ -310,9 +289,19 @@ vector<string> VirtualFileSystem::ListSubSystems() {
 	auto &sub_systems = registry->sub_systems;
 	vector<string> names;
 	for (auto &sub_system : sub_systems) {
-		names.push_back(sub_system->file_system->GetName());
+		names.push_back(sub_system->name);
 	}
 	return names;
+}
+
+vector<RegisteredFileSystem> VirtualFileSystem::ListRegisteredSubSystems() {
+	auto registry = file_system_registry.atomic_load();
+	vector<RegisteredFileSystem> result;
+	result.push_back(RegisteredFileSystem {registry->default_fs->name, string(), true});
+	for (auto &sub_system : registry->sub_systems) {
+		result.push_back(RegisteredFileSystem {sub_system->name, sub_system->extension_name, false});
+	}
+	return result;
 }
 
 std::string VirtualFileSystem::GetName() const {
@@ -338,18 +327,22 @@ bool VirtualFileSystem::IsDisabledForPath(const string &path) {
 	return disabled_file_systems.find(fs->GetName()) != disabled_file_systems.end();
 }
 
-BaseFileSystem &VirtualFileSystem::FindFileSystem(const string &path, optional_ptr<FileOpener> opener) {
+BaseFileSystem &VirtualFileSystem::FindFileSystem(const string &path) {
 	auto registry = file_system_registry.atomic_load();
-	return FindFileSystem(registry, path, opener);
+	return FindFileSystem(registry, path, nullptr);
+}
+
+BaseFileSystem &VirtualFileSystem::FindFileSystem(Context &context, const string &path) {
+	auto registry = file_system_registry.atomic_load();
+	return FindFileSystem(registry, path, context.GetDatabase());
 }
 
 BaseFileSystem &VirtualFileSystem::FindFileSystem(shared_ptr<FileSystemRegistry> &registry, const string &path,
-                                                  optional_ptr<FileOpener> opener) {
-	auto db_instance = FileOpener::TryGetDatabase(opener);
+                                                  optional_ptr<DatabaseInstance> autoload_db) {
 	auto fs = FindFileSystemInternal(*registry, path);
 
-	if (!fs && db_instance) {
-		ExtensionHelper::AutoLoadExtensionForPath(*db_instance, path);
+	if (!fs && autoload_db) {
+		ExtensionHelper::AutoLoadExtensionForPath(*autoload_db, path);
 		// refresh the registry after loading extensions
 		registry = file_system_registry.atomic_load();
 

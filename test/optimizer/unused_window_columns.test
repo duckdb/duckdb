@@ -233,23 +233,33 @@ SELECT 1 FROM (SELECT sum(missing_column) OVER () FROM window_input) t;
 ----
 Referenced column "missing_column" not found
 
-# Volatile ordering is rejected before the unused window could be pruned.
+# Unused windows with volatile ordering must still evaluate their keys.
 statement ok
 CREATE SEQUENCE window_order_sequence;
 
-statement error
+query I
 SELECT count(*) FROM (SELECT row_number() OVER (ORDER BY nextval('window_order_sequence')) AS unused_w FROM range(3) t(i)) t;
 ----
-ORDER BY window expressions cannot be volatile
+3
 
-# Volatile partitioning is rejected as well.
+query I
+SELECT currval('window_order_sequence');
+----
+3
+
+# Volatile partitioning is evaluated as well.
 statement ok
 CREATE SEQUENCE window_partition_sequence;
 
-statement error
+query I
 SELECT count(*) FROM (SELECT row_number() OVER (PARTITION BY nextval('window_partition_sequence')) AS unused_w FROM range(3) t(i)) t;
 ----
-PARTITION BY window expressions cannot be volatile
+3
+
+query I
+SELECT currval('window_partition_sequence');
+----
+3
 
 # Volatility in filter must keep the unused window and its inputs alive.
 statement ok

@@ -603,6 +603,65 @@ TEST_CASE("Test prepared statements that require rebind", "[api]") {
 	REQUIRE_NO_FAIL(prepared->Execute());
 }
 
+TEST_CASE("EXECUTE sees inserts after an API-prepared PREPARE", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t AS SELECT 0 AS i"));
+	REQUIRE_NO_FAIL(TestExecutePrepared(con, "PREPARE p AS SELECT count(*) FROM t WHERE i = 1"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO t VALUES (1)"));
+	auto result = con.Query("EXECUTE p");
+	REQUIRE(CHECK_COLUMN(result, 0, {1}));
+}
+
+TEST_CASE("API-prepared EXECUTE follows a re-PREPARE of its statement", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+
+	REQUIRE_NO_FAIL(con.Query("PREPARE p AS SELECT 1"));
+	auto prepared = con.Prepare("EXECUTE p");
+	auto result = prepared->Execute();
+	REQUIRE(CHECK_COLUMN(result, 0, {1}));
+	REQUIRE_NO_FAIL(con.Query("PREPARE p AS SELECT 2"));
+	result = prepared->Execute();
+	REQUIRE(CHECK_COLUMN(result, 0, {2}));
+	result = prepared->Execute();
+	REQUIRE(CHECK_COLUMN(result, 0, {2}));
+	REQUIRE_NO_FAIL(con.Query("PREPARE p AS SELECT 'three'"));
+	result = prepared->Execute();
+	REQUIRE(CHECK_COLUMN(result, 0, {"three"}));
+	REQUIRE_NO_FAIL(con.Query("DEALLOCATE p"));
+	REQUIRE_FAIL(prepared->Execute());
+}
+
+TEST_CASE("API-prepared PREPARE fails after its table is dropped", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t(i INTEGER)"));
+	auto prepared = con.Prepare("PREPARE p AS SELECT i FROM t");
+	REQUIRE(!prepared->HasError());
+	REQUIRE_NO_FAIL(prepared->Execute());
+	REQUIRE_NO_FAIL(con.Query("DROP TABLE t"));
+	auto result = prepared->Execute();
+	REQUIRE(result->HasError());
+	REQUIRE(result->GetError().find("does not exist") != string::npos);
+}
+
+TEST_CASE("API-prepared COPY FROM DATABASE copies tables created after the prepare", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+
+	REQUIRE_NO_FAIL(con.Query("ATTACH ':memory:' AS src"));
+	REQUIRE_NO_FAIL(con.Query("ATTACH ':memory:' AS dst"));
+	auto prepared = con.Prepare("COPY FROM DATABASE src TO dst (SCHEMA)");
+	REQUIRE(!prepared->HasError());
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE src.t(i INTEGER)"));
+	REQUIRE_NO_FAIL(prepared->Execute());
+	auto result = con.Query("SELECT table_name FROM duckdb_tables() WHERE database_name = 'dst'");
+	REQUIRE(CHECK_COLUMN(result, 0, {"t"}));
+}
+
 TEST_CASE("Prepared PRAGMA show_tables follows schema changes", "[api]") {
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -705,4 +764,43 @@ TEST_CASE("Planner extension hooks run for EXECUTE", "[api]") {
 	REQUIRE(CHECK_COLUMN(result, 0, {42}));
 	REQUIRE(execute_pre_binds == 1);
 	REQUIRE(post_binds == 2);
+}
+
+TEST_CASE("Test PhysicalExpressionScan chunk sizing with VALUES", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+
+	SECTION("Re-executed prepared 1-row VALUES with long list") {
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE fl (id INTEGER, l BIGINT[])"));
+		auto prepared = con.Prepare("INSERT INTO fl VALUES ($1, range($2))");
+		REQUIRE(!prepared->HasError());
+		REQUIRE_NO_FAIL(prepared->Execute(1, int64_t(5000)));
+		REQUIRE_NO_FAIL(prepared->Execute(2, int64_t(5001)));
+
+		auto result = con.Query("SELECT id, len(l), l[len(l)] FROM fl ORDER BY id");
+		REQUIRE(CHECK_COLUMN(result, 0, {1, 2}));
+		REQUIRE(CHECK_COLUMN(result, 1, {5000, 5001}));
+		REQUIRE(CHECK_COLUMN(result, 2, {4999, 5000}));
+	}
+}
+
+TEST_CASE("Test PhysicalExpressionScan non-foldable VALUES at 2048 and 2049 rows", "[api][.]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+
+	for (idx_t row_count : {idx_t(2048), idx_t(2049)}) {
+		string sql = "SELECT COUNT(*), SUM(v) FROM (VALUES ";
+		for (idx_t i = 0; i < row_count; i++) {
+			if (i > 0) {
+				sql += ", ";
+			}
+			sql += "(" + std::to_string(i) + " + CAST(random() * 0 AS BIGINT))";
+		}
+		sql += ") AS t(v)";
+
+		auto result = con.Query(sql);
+		int64_t expected_sum = static_cast<int64_t>(row_count * (row_count - 1) / 2);
+		REQUIRE(CHECK_COLUMN(result, 0, {Value::BIGINT(static_cast<int64_t>(row_count))}));
+		REQUIRE(CHECK_COLUMN(result, 1, {Value::HUGEINT(expected_sum)}));
+	}
 }

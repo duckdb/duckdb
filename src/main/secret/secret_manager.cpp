@@ -4,7 +4,7 @@
 #include "duckdb/catalog/catalog_entry.hpp"
 #include "duckdb/common/common.hpp"
 #include "duckdb/common/file_system.hpp"
-#include "duckdb/main/database_file_opener.hpp"
+#include "duckdb/main/database_file_system.hpp"
 #include "duckdb/common/local_file_system.hpp"
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/common/serializer/binary_deserializer.hpp"
@@ -838,7 +838,7 @@ unique_ptr<CatalogEntry> DefaultSecretGenerator::CreateDefaultEntryInternal(cons
 	try {
 		auto file_reader = BufferedFileReader(fs, secret_path.c_str());
 
-		if (!LocalFileSystem::IsPrivateFile(secret_path, nullptr)) {
+		if (!LocalFileSystem::IsPrivateFile(secret_path)) {
 			throw IOException(
 			    "The secret file '%s' has incorrect permissions! Please set correct permissions or remove file",
 			    secret_path);
@@ -871,6 +871,7 @@ unique_ptr<CatalogEntry> DefaultSecretGenerator::CreateDefaultEntryInternal(cons
 			    "corrupt, please remove the file, restart and try again. (error message: '%s')",
 			    secret_path, error.RawMessage());
 		case ExceptionType::IO:
+		case ExceptionType::FILE_NOT_FOUND:
 			throw IOException(
 			    "Failed to open the persistent secret file: '%s'. Some other process may have removed it, "
 			    "please restart and try again. (error message: '%s')",

@@ -1155,24 +1155,25 @@ static bool TryCastTimestampBase(const SRC &input, DST &result, bool strict = tr
 	}
 }
 
-template <typename SRC, typename DST>
-static DST CastTimestampOperation(const SRC &input, const string &error_message) {
+template <typename SRC, typename DST, typename MSG>
+static DST CastTimestampOperation(const SRC &input, const MSG &make_error_msg) {
 	DST result;
 	if (!TryCast::Operation(input, result)) {
-		throw ConversionException(error_message);
+		throw ConversionException(make_error_msg());
 	}
 	return result;
 }
 
 template <typename SRC, typename DST>
 static DST CastTimestampPrecisionOperation(const SRC &input) {
-	return CastTimestampOperation<SRC, DST>(input, "Could not convert Timestamp to higher precision.");
+	return CastTimestampOperation<SRC, DST>(input, [] { return "Could not convert Timestamp to higher precision."; });
 }
 
 template <typename SRC, typename DST>
 static DST CastTimestampTargetOperation(const SRC &input) {
-	return CastTimestampOperation<SRC, DST>(
-	    input, StringUtil::Format("Could not convert Timestamp to %s.", TypeIdToString(GetTypeId<DST>())));
+	return CastTimestampOperation<SRC, DST>(input, [] {
+		return StringUtil::Format("Could not convert Timestamp to %s.", TypeIdToString(GetTypeId<DST>()));
+	});
 }
 
 template <typename SRC>
@@ -1943,10 +1944,14 @@ bool TryCastErrorMessage::Operation(string_t input, date_t &result, CastParamete
 	case DateCastResult::SUCCESS:
 		break;
 	case DateCastResult::ERROR_INCORRECT_FORMAT:
-		HandleCastError::AssignError(Date::FormatError(input), parameters);
+		if (parameters.NeedsErrorMessage()) {
+			HandleCastError::AssignError(Date::FormatError(input), parameters);
+		}
 		return false;
 	case DateCastResult::ERROR_RANGE:
-		HandleCastError::AssignError(Date::RangeError(input), parameters);
+		if (parameters.NeedsErrorMessage()) {
+			HandleCastError::AssignError(Date::RangeError(input), parameters);
+		}
 		return false;
 	}
 	return true;
@@ -2628,8 +2633,10 @@ bool StandardNumericToDecimalCast(SRC input, DST &result, CastParameters &parame
 	// check for overflow
 	DST max_width = UnsafeNumericCast<DST>(NumericHelper::POWERS_OF_TEN[width - scale]);
 	if (OP::template Operation<SRC, DST>(input, max_width)) {
-		string error = StringUtil::Format("Could not cast value %d to DECIMAL(%d,%d)", input, width, scale);
-		HandleCastError::AssignError(error, parameters);
+		if (parameters.NeedsErrorMessage()) {
+			string error = StringUtil::Format("Could not cast value %d to DECIMAL(%d,%d)", input, width, scale);
+			HandleCastError::AssignError(error, parameters);
+		}
 		return false;
 	}
 	result = UnsafeNumericCast<DST>(DST(input) * NumericHelper::POWERS_OF_TEN[scale]);

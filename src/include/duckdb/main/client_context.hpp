@@ -31,7 +31,7 @@
 #include "duckdb/main/table_description.hpp"
 #include "duckdb/planner/expression/bound_parameter_data.hpp"
 #include "duckdb/transaction/transaction_context.hpp"
-#include "duckdb/common/query_context.hpp"
+#include "duckdb/main/context.hpp"
 #include "duckdb/main/query_parameters.hpp"
 
 namespace duckdb {
@@ -43,7 +43,6 @@ class Catalog;
 class CatalogSearchPath;
 class ColumnDataCollection;
 class DatabaseInstance;
-class FileOpener;
 class Context;
 class LogicalOperator;
 class PreparedStatement;
@@ -162,7 +161,8 @@ public:
 	DUCKDB_API void Interrupt();
 	DUCKDB_API bool IsInterrupted() const;
 	DUCKDB_API void ClearInterrupt();
-	//! Suppress all further interrupts for the current query (called after irreversible operations like COMMIT)
+	//! Suppress all further interrupts for the current query, including its max_execution_time deadline (called after
+	//! irreversible operations like COMMIT)
 	DUCKDB_API void SuppressInterrupts();
 	DUCKDB_API void CancelTransaction();
 
@@ -283,6 +283,8 @@ public:
 
 	//! Returns the current executor
 	Executor &GetExecutor();
+	//! Counts a write of the statement that is running, which stays in the transaction when the statement fails
+	DUCKDB_API void CountWrite();
 
 	//! Return the current logger
 	Logger &GetLogger() const;
@@ -293,6 +295,10 @@ public:
 	//! The Context (client configuration, logging, metrics, file system) owned by this client context
 	Context &GetContext() const {
 		return *context;
+	}
+	//! A ClientContext can be passed where the Context of the client is expected
+	operator Context &() const { // NOLINT: allow implicit conversion
+		return GetContext();
 	}
 
 	//! Returns the current query string (if any)

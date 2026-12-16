@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/common/types.hpp"
+#include "duckdb/common/array_ptr.hpp"
 
 namespace duckdb {
 class ClientContext;
@@ -40,7 +41,7 @@ struct CombineTypesRule {
 	combine_types_rule_function_t function;
 };
 
-//! The built-in combine rules, used to seed CastFunctionSet and as the fallback when no context is available
-const vector<CombineTypesRule> &DefaultCombineTypesRules();
+//! The built-in combine rules, consulted after any registered rules and when no context is available
+array_ptr<const CombineTypesRule> DefaultCombineTypesRules();
 
 } // namespace duckdb
