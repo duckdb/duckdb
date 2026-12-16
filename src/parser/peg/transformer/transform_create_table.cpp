@@ -26,6 +26,17 @@ PEGTransformerFactory::TransformCreateStatement(PEGTransformer &transformer, con
                                                 const optional<SecretPersistType> &temporary,
                                                 unique_ptr<CreateStatement> create_statement_variation) {
 	auto result = std::move(create_statement_variation);
+	if (temporary && *temporary == SecretPersistType::DEFAULT) {
+		// UNLOGGED is accepted and ignored for the entries that support it in Postgres syntax
+		switch (result->info->type) {
+		case CatalogType::TABLE_ENTRY:
+		case CatalogType::VIEW_ENTRY:
+		case CatalogType::SEQUENCE_ENTRY:
+			break;
+		default:
+			throw ParserException("UNLOGGED is only supported for tables, views and sequences");
+		}
+	}
 	auto &conflict_policy = result->info->on_conflict;
 	if (or_replace) {
 		if (conflict_policy == OnCreateConflict::IGNORE_ON_CONFLICT) {
@@ -54,6 +65,12 @@ PEGTransformerFactory::TransformCreateStatement(PEGTransformer &transformer, con
 		}
 	}
 	return std::move(result);
+}
+
+// CreateUnlogged <- 'UNLOGGED'
+SecretPersistType PEGTransformerFactory::TransformCreateUnlogged(PEGTransformer &transformer) {
+	// there is no unlogged storage: the entry keeps the default persistence
+	return SecretPersistType::DEFAULT;
 }
 
 SecretPersistType PEGTransformerFactory::TransformPersistent(PEGTransformer &transformer) {

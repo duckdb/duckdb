@@ -1287,6 +1287,8 @@ public:
 	                                                                        GeneratedTransformProcess &process);
 	static arena_ptr<TransformResultValue> FinalizeTemporaryPersistentTrampoline(PEGTransformer &transformer,
 	                                                                             GeneratedTransformProcess &process);
+	static arena_ptr<TransformResultValue> FinalizeCreateUnloggedTrampoline(PEGTransformer &transformer,
+	                                                                        GeneratedTransformProcess &process);
 	static arena_ptr<TransformResultValue> FinalizeCreateTableStmtTrampoline(PEGTransformer &transformer,
 	                                                                         GeneratedTransformProcess &process);
 	static arena_ptr<TransformResultValue> FinalizeCreateTableAsTrampoline(PEGTransformer &transformer,
@@ -3177,6 +3179,7 @@ public:
 	static SecretPersistType TransformPersistent(PEGTransformer &transformer);
 	static SecretPersistType TransformTempPersistent(PEGTransformer &transformer);
 	static SecretPersistType TransformTemporaryPersistent(PEGTransformer &transformer);
+	static SecretPersistType TransformCreateUnlogged(PEGTransformer &transformer);
 	static unique_ptr<CreateStatement> TransformCreateTableStmt(PEGTransformer &transformer,
 	                                                            const optional<bool> &if_not_exists,
 	                                                            const QualifiedName &qualified_name,

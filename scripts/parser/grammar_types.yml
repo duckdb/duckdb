@@ -1514,6 +1514,10 @@ SecretPersistType:
     - Persistent
     - TempPersistent
     - TemporaryPersistent
+    - CreatePersistence
+    - LocalTemporary
+    - TempOrTemporary
+    - CreateUnlogged
 
 InsertColumnOrder:
   type: "InsertColumnOrder"

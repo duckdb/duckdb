@@ -1,0 +1,103 @@
+# name: test/sql/create/create_local_temp_unlogged.test
+# description: CREATE LOCAL TEMP[ORARY] creates a temporary entry, CREATE UNLOGGED is accepted and ignored
+# group: [create]
+
+statement ok
+CREATE LOCAL TEMP TABLE t1(i INTEGER);
+
+statement ok
+CREATE OR REPLACE LOCAL TEMPORARY TABLE t2(i INTEGER);
+
+statement ok
+CREATE LOCAL TEMP TABLE IF NOT EXISTS t3 AS SELECT 42 AS i;
+
+statement ok
+CREATE UNLOGGED TABLE t4(i INTEGER);
+
+statement ok
+CREATE UNLOGGED TABLE t5 AS SELECT 42 AS i;
+
+query II
+SELECT table_name, temporary FROM duckdb_tables() ORDER BY ALL;
+----
+t1	true
+t2	true
+t3	true
+t4	false
+t5	false
+
+statement ok
+CREATE LOCAL TEMP VIEW v1 AS SELECT 42 AS i;
+
+statement ok
+CREATE UNLOGGED VIEW v2 AS SELECT 42 AS i;
+
+query II
+SELECT view_name, temporary FROM duckdb_views() WHERE NOT internal ORDER BY ALL;
+----
+v1	true
+v2	false
+
+statement ok
+CREATE LOCAL TEMPORARY SEQUENCE s1;
+
+statement ok
+CREATE UNLOGGED SEQUENCE s2;
+
+query II
+SELECT sequence_name, temporary FROM duckdb_sequences() ORDER BY ALL;
+----
+s1	true
+s2	false
+
+# LOCAL has to be followed by TEMP or TEMPORARY
+statement error
+CREATE LOCAL TABLE t6(i INTEGER);
+----
+<REGEX>:Parser Error:.*syntax error at or near "TABLE".*
+
+statement error
+CREATE LOCAL PERSISTENT TABLE t6(i INTEGER);
+----
+<REGEX>:Parser Error:.*syntax error at or near "PERSISTENT".*
+
+statement error
+CREATE GLOBAL TEMP TABLE t6(i INTEGER);
+----
+<REGEX>:Parser Error:.*syntax error at or near "GLOBAL".*
+
+# UNLOGGED cannot be combined with TEMPORARY
+statement error
+CREATE TEMP UNLOGGED TABLE t6(i INTEGER);
+----
+<REGEX>:Parser Error:.*syntax error at or near "UNLOGGED".*
+
+statement error
+CREATE UNLOGGED TEMP TABLE t6(i INTEGER);
+----
+<REGEX>:Parser Error:.*syntax error at or near "TEMP".*
+
+# UNLOGGED is only accepted for tables, views and sequences
+statement error
+CREATE UNLOGGED MACRO m(a) AS a;
+----
+<REGEX>:Parser Error:.*UNLOGGED is only supported for tables, views and sequences.*
+
+statement error
+CREATE UNLOGGED SCHEMA s;
+----
+<REGEX>:Parser Error:.*UNLOGGED is only supported for tables, views and sequences.*
+
+statement error
+CREATE UNLOGGED INDEX idx ON t4(i);
+----
+<REGEX>:Parser Error:.*UNLOGGED is only supported for tables, views and sequences.*
+
+statement error
+CREATE LOCAL TEMP INDEX idx ON t4(i);
+----
+<REGEX>:Parser Error:.*Temporary indexes are not supported.*
+
+# both remain usable as identifiers
+statement ok
+CREATE TABLE local(unlogged INTEGER);

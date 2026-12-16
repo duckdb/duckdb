@@ -1,10 +1,14 @@
-CreateStatement <- 'CREATE' OrReplace? Temporary? CreateStatementVariation
+CreateStatement <- 'CREATE' OrReplace? CreatePersistence? CreateStatementVariation
 CreateStatementVariation <- CreateTableStmt / CreateMacroStmt / CreateSequenceStmt / CreateTypeStmt / CreateSchemaStmt / CreateViewStmt / CreateIndexStmt / CreateSecretStmt / CreateTriggerStmt
 OrReplace <- 'OR' 'REPLACE'
 Temporary <- Persistent / TempPersistent / TemporaryPersistent
 Persistent <- 'PERSISTENT'
 TempPersistent <- 'TEMP'
 TemporaryPersistent <- 'TEMPORARY'
+CreatePersistence <- LocalTemporary / Temporary / CreateUnlogged
+LocalTemporary <- 'LOCAL' TempOrTemporary
+TempOrTemporary <- TempPersistent / TemporaryPersistent
+CreateUnlogged <- 'UNLOGGED'
 
 CreateTableStmt <- 'TABLE' IfNotExists? QualifiedName CreateTableDefinition CommitAction?
 CreateTableDefinition <- CreateTableAs / CreateColumnList

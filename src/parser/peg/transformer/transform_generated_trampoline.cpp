@@ -1518,7 +1518,7 @@ static const TransformChildPlan FRAME_CHILDREN_CreateStatement[] = {{PEGRuleId::
                                                                      false,
                                                                      {0, TRANSFORM_PATH_END, 0},
                                                                      {0, TRANSFORM_PATH_END, 0}},
-                                                                    {PEGRuleId::Temporary,
+                                                                    {PEGRuleId::CreatePersistence,
                                                                      TransformChildKind::OPTIONAL,
                                                                      2,
                                                                      1,
@@ -1533,6 +1533,14 @@ static const TransformChildPlan FRAME_CHILDREN_CreateStatement[] = {{PEGRuleId::
                                                                      {0, TRANSFORM_PATH_END, 0},
                                                                      {0, TRANSFORM_PATH_END, 0}}};
 static const TransformFramePlan FRAME_PLAN_CreateStatement = {FRAME_CHILDREN_CreateStatement, 3, 3, false, 0, {}};
+static const TransformChildPlan FRAME_CHILDREN_LocalTemporary[] = {{PEGRuleId::TempOrTemporary,
+                                                                    TransformChildKind::REQUIRED,
+                                                                    1,
+                                                                    0,
+                                                                    false,
+                                                                    {0, TRANSFORM_PATH_END, 0},
+                                                                    {0, TRANSFORM_PATH_END, 0}}};
+static const TransformFramePlan FRAME_PLAN_LocalTemporary = {FRAME_CHILDREN_LocalTemporary, 1, 1, false, 0, {}};
 static const TransformChildPlan FRAME_CHILDREN_CreateTableStmt[] = {{PEGRuleId::CommitAction,
                                                                      TransformChildKind::OPTIONAL,
                                                                      4,
@@ -7898,6 +7906,14 @@ static const TransformFrameOps GENERATED_FRAME_OPS[] = {
      &PEGTransformerFactory::FinalizeTempPersistentTrampoline, &FRAME_PLAN_Leaf},
     {"TemporaryPersistent", &PEGTransformerFactory::InitializePlannedTrampoline,
      &PEGTransformerFactory::FinalizeTemporaryPersistentTrampoline, &FRAME_PLAN_Leaf},
+    {"CreatePersistence", &PEGTransformerFactory::InitializePlannedChoiceTrampoline,
+     &PEGTransformerFactory::FinalizePassthroughTrampoline, &FRAME_PLAN_ChoiceThrow},
+    {"LocalTemporary", &PEGTransformerFactory::InitializePlannedTrampoline,
+     &PEGTransformerFactory::FinalizePassthroughTrampoline, &FRAME_PLAN_LocalTemporary},
+    {"TempOrTemporary", &PEGTransformerFactory::InitializePlannedChoiceTrampoline,
+     &PEGTransformerFactory::FinalizePassthroughTrampoline, &FRAME_PLAN_ChoiceThrow},
+    {"CreateUnlogged", &PEGTransformerFactory::InitializePlannedTrampoline,
+     &PEGTransformerFactory::FinalizeCreateUnloggedTrampoline, &FRAME_PLAN_Leaf},
     {"CreateTableStmt", &PEGTransformerFactory::InitializePlannedTrampoline,
      &PEGTransformerFactory::FinalizeCreateTableStmtTrampoline, &FRAME_PLAN_CreateTableStmt},
     {"CreateTableDefinition", &PEGTransformerFactory::InitializePlannedChoiceTrampoline,
@@ -12096,12 +12112,13 @@ PEGTransformerFactory::FinalizeCreateStatementTrampoline(PEGTransformer &transfo
 	if (process.child_results[0]) {
 		or_replace = process.TakeResult<bool>(0);
 	}
-	optional<SecretPersistType> temporary {};
+	optional<SecretPersistType> create_persistence {};
 	if (process.child_results[1]) {
-		temporary = process.TakeResult<SecretPersistType>(1);
+		create_persistence = process.TakeResult<SecretPersistType>(1);
 	}
 	auto create_statement_variation = process.TakeResult<unique_ptr<CreateStatement>>(2);
-	auto result = TransformCreateStatement(transformer, or_replace, temporary, std::move(create_statement_variation));
+	auto result =
+	    TransformCreateStatement(transformer, or_replace, create_persistence, std::move(create_statement_variation));
 	return transformer.MakeResult<unique_ptr<SQLStatement>>(std::move(result));
 }
 
@@ -12128,6 +12145,13 @@ arena_ptr<TransformResultValue>
 PEGTransformerFactory::FinalizeTemporaryPersistentTrampoline(PEGTransformer &transformer,
                                                              GeneratedTransformProcess &process) {
 	auto result = TransformTemporaryPersistent(transformer);
+	return transformer.MakeResult<SecretPersistType>(result);
+}
+
+arena_ptr<TransformResultValue>
+PEGTransformerFactory::FinalizeCreateUnloggedTrampoline(PEGTransformer &transformer,
+                                                        GeneratedTransformProcess &process) {
+	auto result = TransformCreateUnlogged(transformer);
 	return transformer.MakeResult<SecretPersistType>(result);
 }
 
