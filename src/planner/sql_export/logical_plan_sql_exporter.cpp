@@ -92,19 +92,6 @@ static optional<Value> ConstantSQLInput(const Expression &expression, LogicalOpe
 	}
 }
 
-static LogicalPlanSQLExportResult EnsureSQLProjection(LogicalPlanSQLExportResult result) {
-	if (result.HasError() || !result.GetValue().fields.empty() ||
-	    result.GetValue().query->type != QueryNodeType::SELECT_NODE) {
-		return result;
-	}
-	auto &select = result.GetValue().query->Cast<SelectNode>();
-	if (select.select_list.empty()) {
-		// SQL needs a SELECT expression even when the logical relation only carries row counts.
-		select.select_list.push_back(make_uniq<ConstantExpression>(Literal::Null()));
-	}
-	return result;
-}
-
 LogicalPlanSQLExportResult LogicalPlanSQLExportHelpers::ApplyOutputNames(LogicalPlanSQLExportResult result,
                                                                          const vector<Identifier> &output_names) {
 	if (result.HasError()) {
@@ -117,9 +104,6 @@ LogicalPlanSQLExportResult LogicalPlanSQLExportHelpers::ApplyOutputNames(Logical
 	if (output_names.size() != result.GetValue().fields.size()) {
 		return LogicalPlanSQLExportResult::Failure({LogicalPlanSQLExportHelpers::PlanUnsupportedFeature(
 		    LogicalPlanVerificationPath(), "output_names", "Output name count does not match the exported plan")});
-	}
-	if (output_names.empty()) {
-		return result;
 	}
 	if (result.GetValue().query->type == QueryNodeType::SELECT_NODE) {
 		auto &select = result.GetValue().query->Cast<SelectNode>();
@@ -176,12 +160,12 @@ LogicalPlanSQLExportResult LogicalPlanSQLExportContext::Export(LogicalOperator &
 	if (auto source = FindSource(op)) {
 		auto read = CreateNamedSource(source->name, source->relation.fields);
 		source_reads.insert(*read->from_table);
-		return EnsureSQLProjection(LogicalPlanSQLExportResult::Success({std::move(read), source->relation.fields}));
+		return LogicalPlanSQLExportResult::Success({std::move(read), source->relation.fields});
 	}
 	ancestors.push_back(op);
 	auto result = op.ToSQL(*this, path);
 	ancestors.pop_back();
-	return EnsureSQLProjection(std::move(result));
+	return result;
 }
 
 void LogicalPlanSQLExportContext::PushNamedRelation(TableIndex index, const Identifier &name, bool is_recurring) {

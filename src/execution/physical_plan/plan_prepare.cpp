@@ -13,6 +13,8 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalPrepare &op) {
 	    !op.children.empty()) {
 		PhysicalPlanGenerator inner_planner(context);
 		op.prepared->physical_plan = inner_planner.PlanInternal(*op.children[0]);
+		// EXECUTE reuses this plan without going through Plan(), which is where plans are normally verified
+		op.prepared->physical_plan->Root().Verify();
 		op.prepared->types = op.prepared->physical_plan->Root().types;
 	}
 	return Make<PhysicalPrepare>(op.name, std::move(op.prepared), op.estimated_cardinality);
