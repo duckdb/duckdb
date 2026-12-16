@@ -69,11 +69,17 @@ INSERT INTO always_false VALUES (1);
 ----
 <REGEX>:Constraint Error:.*CHECK constraint failed.*
 
-# types without a BOOLEAN cast are rejected at bind time
-statement error
+# types without a BOOLEAN cast only fail on non-NULL values
+statement ok
 CREATE TABLE dates(d DATE, CHECK(d));
+
+statement ok
+INSERT INTO dates VALUES (NULL);
+
+statement error
+INSERT INTO dates VALUES (DATE '2020-01-01');
 ----
-<REGEX>:.*Error:.*DATE.*BOOLEAN.*
+<REGEX>:Constraint Error:.*CHECK constraint failed.*Unimplemented type for cast \(DATE -> BOOLEAN\).*
 
 query I
 SELECT count(*) FROM doubles
