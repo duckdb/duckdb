@@ -48,79 +48,84 @@ FROM {reader}('{TEST_DIR}/column_stats_missing_*.none', allow_empty := true,
 ----
 0
 
-# A key that is no column path is refused whatever the scan finds, as it is by a scan that has files
-statement error
+# A key that is no column path is not read either
+query I
 SELECT count(*)
 FROM {reader}('{TEST_DIR}/column_stats_missing_*.none', allow_empty := true,
     column_statistics := MAP {'"missing".x': MAP {'count': '1'}});
 ----
-Invalid Input Error: column_statistics: key '"missing".x' is not a quoted column path
+0
 
-statement error
+query I
 SELECT count(*)
 FROM {reader}('{TEST_DIR}/column_stats_missing_*.none', allow_empty := true,
     column_statistics := MAP {'c0': MAP {'count': '1'}, '"missing': MAP {'count': '1'}});
 ----
-Invalid Input Error: column_statistics: key '"missing' has an unterminated quote
+0
 
-# ... by the bind of the scan, so also where nothing asks for the statistics of the scan
-statement error
-CREATE VIEW column_stats_missing_view AS SELECT * FROM {reader}('{TEST_DIR}/column_stats_missing_*.none', allow_empty := true,
+# ... where nothing asks for the statistics of the scan
+# The view is temporary because versions before v2.0.0 cannot bind a view with the option left in the database
+statement ok
+CREATE OR REPLACE TEMPORARY VIEW column_stats_missing_view AS SELECT * FROM {reader}('{TEST_DIR}/column_stats_missing_*.none', allow_empty := true,
     column_statistics := MAP {'"missing".x': MAP {'count': '1'}});
-----
-Invalid Input Error: column_statistics: key '"missing".x' is not a quoted column path
 
-statement error
+query I
+SELECT count(*) FROM column_stats_missing_view;
+----
+0
+
+query IIIIII
 DESCRIBE SELECT * FROM {reader}('{TEST_DIR}/column_stats_missing_*.none', allow_empty := true,
     column_statistics := MAP {'"missing".x': MAP {'count': '1'}});
 ----
-Invalid Input Error: column_statistics: key '"missing".x' is not a quoted column path
+empty	BOOLEAN	YES	NULL	NULL	NULL
 
-statement error
+statement ok
 PREPARE column_stats_missing_prepared AS SELECT * FROM {reader}('{TEST_DIR}/column_stats_missing_*.none', allow_empty := true,
     column_statistics := MAP {'"missing".x': MAP {'count': '1'}});
-----
-Invalid Input Error: column_statistics: key '"missing".x' is not a quoted column path
 
-statement error
+query I
+EXECUTE column_stats_missing_prepared;
+----
+
+query I
 SELECT * FROM {reader}('{TEST_DIR}/column_stats_missing_*.none', allow_empty := true,
     column_statistics := MAP {'"missing".x': MAP {'count': '1'}}) LIMIT 0;
 ----
-Invalid Input Error: column_statistics: key '"missing".x' is not a quoted column path
 
-statement error
+query I
 SELECT * FROM {reader}('{TEST_DIR}/column_stats_missing_*.none', allow_empty := true,
     column_statistics := MAP {'"missing".x': MAP {'count': '1'}}) WHERE false;
 ----
-Invalid Input Error: column_statistics: key '"missing".x' is not a quoted column path
 
 statement ok
 PRAGMA disable_optimizer
 
-statement error
+query I
 SELECT count(*) FROM {reader}('{TEST_DIR}/column_stats_missing_*.none', allow_empty := true,
     column_statistics := MAP {'"missing".x': MAP {'count': '1'}});
 ----
-Invalid Input Error: column_statistics: key '"missing".x' is not a quoted column path
+0
 
 statement ok
 PRAGMA enable_optimizer
 
-# ... and before an entry for "empty" with a bad value that stands in front of it, and before an error of the binder
-statement error
+# ... and where the optimizer asks for them, also behind an entry for "empty" with a bad value
+query I
 SELECT count(*)
 FROM {reader}('{TEST_DIR}/column_stats_missing_*.none', allow_empty := true,
     column_statistics := MAP {'empty': MAP {'count': 'not-a-count'}, '"missing".x': MAP {'count': '1'}});
 ----
-Invalid Input Error: column_statistics: key '"missing".x' is not a quoted column path
+0
 
+# An error of the binder is reported as without the option
 statement error
 SELECT no_such_column FROM {reader}('{TEST_DIR}/column_stats_missing_*.none', allow_empty := true,
     column_statistics := MAP {'"missing".x': MAP {'count': '1'}});
 ----
-Invalid Input Error: column_statistics: key '"missing".x' is not a quoted column path
+Binder Error: Referenced column "no_such_column" not found
 
-# ... unless its entry has no value. Such an entry is skipped, as it is by a scan that has files
+# An entry that has no value is skipped, as it is by a scan that has files
 query I
 SELECT count(*)
 FROM {reader}('{TEST_DIR}/column_stats_missing_*.none', allow_empty := true,

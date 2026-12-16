@@ -153,8 +153,7 @@ public:
 			result->types.emplace_back(LogicalType::BOOLEAN);
 			result->names.emplace_back("empty");
 			result->columns = MultiFileColumnDefinition::ColumnsFromNamesAndTypes(result->names, result->types);
-			// "column_statistics" describes the columns of the files and there are none, so only its keys are checked
-			result->file_options.VerifyColumnStatisticsKeys();
+			// "column_statistics" describes the columns of the files and there are none, so it is not bound
 			return_types = result->types;
 			names = result->names;
 			return std::move(result);

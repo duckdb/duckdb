@@ -95,8 +95,6 @@ struct MultiFileOptions {
 	//! and every value must parse. Of several columns of one name only the first has to fit an entry
 	DUCKDB_API vector<unique_ptr<BaseStatistics>>
 	BindColumnStatistics(Context &context, const vector<Identifier> &names, const vector<LogicalType> &types) const;
-	//! Check that every key of "column_statistics" that has a value is a column path
-	DUCKDB_API void VerifyColumnStatisticsKeys() const;
 	//! Set "maximum_sample_files" from an option value - a positive count, or -1 for all files
 	DUCKDB_API void SetMaximumSampleFiles(Context &context, const Identifier &key, const Value &val);
 	//! Set "maximum_sample_files" from an option value, returning false if it is not a valid count
