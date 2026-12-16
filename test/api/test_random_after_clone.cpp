@@ -31,7 +31,7 @@ static vector<string> QueryValues(Connection &con, const string &setup) {
 		} else if (result->Collection().Count() != 1) {
 			values.push_back("error: no row");
 		} else {
-			values.push_back(result->Collection().GetValue(0, 0).ToString());
+			values.push_back(result->Collection().GetRows().GetValue(0, 0).ToString());
 		}
 	}
 	return values;

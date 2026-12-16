@@ -108,9 +108,9 @@ TEST_CASE("Mixed appends materialize constant entries without losing values", "[
 
 	REQUIRE(collection.Count() == 300);
 	for (idx_t i = 0; i < 100; i++) {
-		REQUIRE(collection.GetValue(0, i) == Value::BIGINT(7));
-		REQUIRE(collection.GetValue(0, 100 + i) == Value::BIGINT(UnsafeNumericCast<int64_t>(i)));
-		REQUIRE(collection.GetValue(0, 200 + i) == Value::BIGINT(-1));
+		REQUIRE(collection.GetRows().GetValue(0, i) == Value::BIGINT(7));
+		REQUIRE(collection.GetRows().GetValue(0, 100 + i) == Value::BIGINT(UnsafeNumericCast<int64_t>(i)));
+		REQUIRE(collection.GetRows().GetValue(0, 200 + i) == Value::BIGINT(-1));
 	}
 }
 
@@ -371,9 +371,9 @@ TEST_CASE("Repeated string bytes stay shared when compact recognition does not a
 	collection.Append(append_state, flat_input);
 	AppendConstantChunk(collection, append_state, Value(payload), STANDARD_VECTOR_SIZE - 1);
 	REQUIRE(collection.Count() == STANDARD_VECTOR_SIZE);
-	REQUIRE(collection.GetValue(0, 0) == Value("short"));
-	REQUIRE(collection.GetValue(0, 1) == Value(payload));
-	REQUIRE(collection.GetValue(0, STANDARD_VECTOR_SIZE - 1) == Value(payload));
+	REQUIRE(collection.GetRows().GetValue(0, 0) == Value("short"));
+	REQUIRE(collection.GetRows().GetValue(0, 1) == Value(payload));
+	REQUIRE(collection.GetRows().GetValue(0, STANDARD_VECTOR_SIZE - 1) == Value(payload));
 	REQUIRE(collection.SizeInBytes() < 2 * payload_size);
 }
 
@@ -704,10 +704,10 @@ TEST_CASE("Compact entries extend and materialize across appends", "[column_data
 		collection.InitializeAppend(append_state);
 		AppendConstantChunk(collection, append_state, Value(payload), 100);
 		AppendConstantChunk(collection, append_state, Value(other_payload), 100);
-		REQUIRE(collection.GetValue(0, 0) == Value(payload));
-		REQUIRE(collection.GetValue(0, 99) == Value(payload));
-		REQUIRE(collection.GetValue(0, 100) == Value(other_payload));
-		REQUIRE(collection.GetValue(0, 199) == Value(other_payload));
+		REQUIRE(collection.GetRows().GetValue(0, 0) == Value(payload));
+		REQUIRE(collection.GetRows().GetValue(0, 99) == Value(payload));
+		REQUIRE(collection.GetRows().GetValue(0, 100) == Value(other_payload));
+		REQUIRE(collection.GetRows().GetValue(0, 199) == Value(other_payload));
 	}
 	// NULL and non-NULL constants do not extend each other
 	{
@@ -716,10 +716,10 @@ TEST_CASE("Compact entries extend and materialize across appends", "[column_data
 		collection.InitializeAppend(append_state);
 		AppendConstantChunk(collection, append_state, Value(LogicalType::BIGINT), 100);
 		AppendConstantChunk(collection, append_state, Value::BIGINT(5), 100);
-		REQUIRE(collection.GetValue(0, 0).IsNull());
-		REQUIRE(collection.GetValue(0, 99).IsNull());
-		REQUIRE(collection.GetValue(0, 100) == Value::BIGINT(5));
-		REQUIRE(collection.GetValue(0, 199) == Value::BIGINT(5));
+		REQUIRE(collection.GetRows().GetValue(0, 0).IsNull());
+		REQUIRE(collection.GetRows().GetValue(0, 99).IsNull());
+		REQUIRE(collection.GetRows().GetValue(0, 100) == Value::BIGINT(5));
+		REQUIRE(collection.GetRows().GetValue(0, 199) == Value::BIGINT(5));
 	}
 	// partial appends from the same dictionary extend one dictionary entry
 	{
@@ -784,8 +784,8 @@ TEST_CASE("Compact entries move with Combine, Swap, and reuse", "[column_data_co
 	const auto combined_size = first.SizeInBytes() + second.SizeInBytes();
 	first.Combine(second);
 	REQUIRE(first.Count() == 2 * STANDARD_VECTOR_SIZE);
-	REQUIRE(first.GetValue(0, 0) == Value(payload));
-	REQUIRE(first.GetValue(0, STANDARD_VECTOR_SIZE + 1) == Value("combined_dictionary_payload_1"));
+	REQUIRE(first.GetRows().GetValue(0, 0) == Value(payload));
+	REQUIRE(first.GetRows().GetValue(0, STANDARD_VECTOR_SIZE + 1) == Value("combined_dictionary_payload_1"));
 	// the size counters and per-segment dictionaries move with the segments
 	REQUIRE(first.SizeInBytes() == combined_size);
 	idx_t moved_constant_bytes = 0;
@@ -800,7 +800,7 @@ TEST_CASE("Compact entries move with Combine, Swap, and reuse", "[column_data_co
 	ColumnDataCollection swapped(buffer_manager, {LogicalType::VARCHAR});
 	swapped.Swap(first);
 	REQUIRE(swapped.Count() == 2 * STANDARD_VECTOR_SIZE);
-	REQUIRE(swapped.GetValue(0, 0) == Value(payload));
+	REQUIRE(swapped.GetRows().GetValue(0, 0) == Value(payload));
 
 	// reuse after a reset starts from clean per-segment dictionary state
 	swapped.ResetForReuse();
@@ -815,8 +815,8 @@ TEST_CASE("Compact entries move with Combine, Swap, and reuse", "[column_data_co
 	REQUIRE(swapped.GetSegments()[0]->dictionaries.size() == 1);
 	AppendConstantChunk(swapped, reuse_append, Value(payload), 100);
 	REQUIRE(swapped.Count() == 200);
-	REQUIRE(swapped.GetValue(0, 1) == Value("reused_dictionary_payload_1"));
-	REQUIRE(swapped.GetValue(0, 199) == Value(payload));
+	REQUIRE(swapped.GetRows().GetValue(0, 1) == Value("reused_dictionary_payload_1"));
+	REQUIRE(swapped.GetRows().GetValue(0, 199) == Value(payload));
 }
 
 TEST_CASE("Compact representations with in-memory and hybrid allocators", "[column_data_compact]") {
@@ -907,10 +907,10 @@ TEST_CASE("Collection sizes never shrink while appending", "[column_data_compact
 	check_monotonic();
 
 	REQUIRE(collection.Count() == STANDARD_VECTOR_SIZE + 2);
-	REQUIRE(collection.GetValue(0, STANDARD_VECTOR_SIZE - 1) ==
+	REQUIRE(collection.GetRows().GetValue(0, STANDARD_VECTOR_SIZE - 1) ==
 	        Value::BIGINT(UnsafeNumericCast<int64_t>(STANDARD_VECTOR_SIZE - 1)));
-	REQUIRE(collection.GetValue(0, STANDARD_VECTOR_SIZE) == Value::BIGINT(7));
-	REQUIRE(collection.GetValue(0, STANDARD_VECTOR_SIZE + 1) == Value::BIGINT(8));
+	REQUIRE(collection.GetRows().GetValue(0, STANDARD_VECTOR_SIZE) == Value::BIGINT(7));
+	REQUIRE(collection.GetRows().GetValue(0, STANDARD_VECTOR_SIZE + 1) == Value::BIGINT(8));
 }
 
 static VectorType FirstScannedVectorType(ColumnDataCollection &collection, DataChunk &chunk) {
@@ -955,8 +955,8 @@ TEST_CASE("Sparse appends over fresh dictionaries stay flat", "[column_data_comp
 		flat_equivalent.Append(flat_append, flat_rows);
 	}
 	REQUIRE(collection.Count() == 1500);
-	REQUIRE(collection.GetValue(0, 0) == Value(prefix + "0"));
-	REQUIRE(collection.GetValue(0, 4) == Value(prefix + "1"));
+	REQUIRE(collection.GetRows().GetValue(0, 0) == Value(prefix + "0"));
+	REQUIRE(collection.GetRows().GetValue(0, 4) == Value(prefix + "1"));
 
 	DataChunk chunk;
 	REQUIRE(FirstScannedVectorType(collection, chunk) == VectorType::FLAT_VECTOR);
@@ -970,7 +970,7 @@ TEST_CASE("Sparse appends over fresh dictionaries stay flat", "[column_data_comp
 	AppendDictionaryChunk(single, single_append, MakeStringDictionary(STANDARD_VECTOR_SIZE, prefix, false),
 	                      STANDARD_VECTOR_SIZE, 1);
 	REQUIRE(single.Count() == 1);
-	REQUIRE(single.GetValue(0, 0) == Value(prefix + "0"));
+	REQUIRE(single.GetRows().GetValue(0, 0) == Value(prefix + "0"));
 	DataChunk single_chunk;
 	REQUIRE(FirstScannedVectorType(single, single_chunk) == VectorType::FLAT_VECTOR);
 
@@ -1229,7 +1229,7 @@ TEST_CASE("Only collections that opt in share large list children", "[column_dat
 			REQUIRE(child_entry.representation == ColumnDataRepresentation::LARGE_FLAT);
 			REQUIRE(child_entry.count == length);
 			REQUIRE(ColumnDataCollectionSegment::IsSharedListChild(child_entry) == (opt_in && !with_null));
-			REQUIRE(collection.GetValue(0, 0) == input.GetValue(0, 0));
+			REQUIRE(collection.GetRows().GetValue(0, 0) == input.GetValue(0, 0));
 		}
 	}
 }
@@ -1287,17 +1287,17 @@ TEST_CASE("Selected rows appended to a sharing collection are copied", "[column_
 	// the head stays shared, later appends land behind it in order
 	REQUIRE(ColumnDataCollectionSegment::IsSharedListChild(FirstListChildEntry(collection)));
 	REQUIRE(collection.Count() == 4);
-	REQUIRE(collection.GetValue(0, 0) == head.GetValue(0, 0));
+	REQUIRE(collection.GetRows().GetValue(0, 0) == head.GetValue(0, 0));
 	for (idx_t i = 0; i < 3; i++) {
-		REQUIRE(collection.GetValue(0, i + 1) == input.GetValue(0, sel.get_index(i)));
+		REQUIRE(collection.GetRows().GetValue(0, i + 1) == input.GetValue(0, sel.get_index(i)));
 	}
 	// a further consecutive append behind the selected rows is still correct
 	DataChunk tail;
 	tail.Initialize(Allocator::DefaultAllocator(), types);
 	FillLargeListChunk(tail, 1, 3000, 7);
 	collection.Append(append_state, tail);
-	REQUIRE(collection.GetValue(0, 4) == tail.GetValue(0, 0));
-	REQUIRE(collection.GetValue(0, 2) == input.GetValue(0, 0));
+	REQUIRE(collection.GetRows().GetValue(0, 4) == tail.GetValue(0, 0));
+	REQUIRE(collection.GetRows().GetValue(0, 2) == input.GetValue(0, 0));
 }
 
 TEST_CASE("Shared list children live in evictable blocks", "[column_data_compact]") {
@@ -1686,7 +1686,7 @@ TEST_CASE("Shared list storage accounting drops a removed longest reference", "[
 	REQUIRE(a.Count() == 1);
 	REQUIRE(a.GetSegments().size() == 1);
 	REQUIRE(shared_bytes(a) == 3000 * sizeof(int64_t));
-	REQUIRE(ListValue::GetChildren(a.GetValue(0, 0)).size() == 3000);
+	REQUIRE(ListValue::GetChildren(a.GetRows().GetValue(0, 0)).size() == 3000);
 }
 
 // Operators never write into a vector a zero-copy scan handed out, so writes through the inherited vector buffer

@@ -142,8 +142,8 @@ TEST_CASE("Query returns a completed retained handle", "[api][query_result]") {
 	auto result = con.Query("SELECT i FROM range(2000) t(i)");
 	REQUIRE_NO_FAIL(*result);
 	REQUIRE(result->RowCount() == 2000);
-	REQUIRE(result->Collection().GetValue(0, 0).GetValue<int64_t>() == 0);
-	REQUIRE(result->Collection().GetValue(0, 1999).GetValue<int64_t>() == 1999);
+	REQUIRE(result->Collection().GetRows().GetValue(0, 0).GetValue<int64_t>() == 0);
+	REQUIRE(result->Collection().GetRows().GetValue(0, 1999).GetValue<int64_t>() == 1999);
 	REQUIRE(result->Collection().Count() == 2000);
 	REQUIRE(!result->ToString().empty());
 	// The cursor walks the collection the handle already holds
@@ -229,8 +229,8 @@ TEST_CASE("Collecting a fresh submission takes the retained path", "[api][query_
 	DrainWatchdog watchdog(con);
 	auto &collection = handle->Collection();
 	REQUIRE(collection.Count() == 500000);
-	REQUIRE(handle->Collection().GetValue(0, 0).GetValue<int64_t>() == 0);
-	REQUIRE(handle->Collection().GetValue(0, 499999).GetValue<int64_t>() == 499999);
+	REQUIRE(handle->Collection().GetRows().GetValue(0, 0).GetValue<int64_t>() == 0);
+	REQUIRE(handle->Collection().GetRows().GetValue(0, 499999).GetValue<int64_t>() == 499999);
 	// Producers appended into the collection: nothing was ever staged in the streaming buffer
 	REQUIRE(handle->GetBufferedData().Lifetime() == ResultLifetime::RETAINED);
 	REQUIRE(handle->GetBufferedData().PeakBufferedBytes() == 0);
@@ -350,7 +350,7 @@ TEST_CASE("An execution error surfaces on every retained-side call", "[api][quer
 	REQUIRE(StringUtil::Contains(handle->GetError(), "boom"));
 	REQUIRE_THROWS_WITH(handle->Collection(), Catch::Contains("unsuccessful query result"));
 	// GetValue throws the query's own error, not an internal one
-	REQUIRE_THROWS_WITH(handle->Collection().GetValue(0, 0), Catch::Contains("boom"));
+	REQUIRE_THROWS_WITH(handle->Collection().GetRows().GetValue(0, 0), Catch::Contains("boom"));
 	REQUIRE(handle->RowCount() == 0);
 
 	auto next = con.Query("SELECT 42");

@@ -155,7 +155,7 @@ TEST_CASE("Multi-file projection retains mapped filter inputs until selection", 
 	auto result = con.Query(query);
 	REQUIRE_NO_FAIL(*result);
 	REQUIRE(result->RowCount() == 2);
-	CHECK(result->Collection().GetValue(0, 0) == Value::INTEGER(4));
-	CHECK(result->Collection().GetValue(0, 1) == Value::INTEGER(19));
+	CHECK(result->Collection().GetRows().GetValue(0, 0) == Value::INTEGER(4));
+	CHECK(result->Collection().GetRows().GetValue(0, 1) == Value::INTEGER(19));
 	con.Rollback();
 }

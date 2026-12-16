@@ -370,12 +370,12 @@ TEST_CASE("Table row number SQL export retains stream effects",
 				REQUIRE_NO_FAIL(*sequence);
 				if (route == 0) {
 					expected_rows = std::move(rows);
-					expected_sequence = sequence->Collection().GetValue(0, 0);
+					expected_sequence = sequence->Collection().GetRows().GetValue(0, 0);
 					expected_error = has_error;
 				} else {
 					REQUIRE(rows == expected_rows);
 					REQUIRE(has_error == expected_error);
-					REQUIRE(Value::NotDistinctFrom(sequence->Collection().GetValue(0, 0), expected_sequence));
+					REQUIRE(Value::NotDistinctFrom(sequence->Collection().GetRows().GetValue(0, 0), expected_sequence));
 				}
 			}
 		}
@@ -410,8 +410,8 @@ TEST_CASE("Table row number SQL export guards filtered numbering",
 		auto native = connection.Query(make_uniq<LogicalPlanStatement>(std::move(plan)));
 		REQUIRE_NO_FAIL(*native);
 		REQUIRE(native->RowCount() == 49);
-		REQUIRE(native->Collection().GetValue(0, 0) == Value::BIGINT(51));
-		REQUIRE(native->Collection().GetValue(1, 0) == Value::BIGINT(1));
+		REQUIRE(native->Collection().GetRows().GetValue(0, 0) == Value::BIGINT(51));
+		REQUIRE(native->Collection().GetRows().GetValue(1, 0) == Value::BIGINT(1));
 		REQUIRE_NO_FAIL(connection.Query("SET debug_disable_optimizer=false"));
 	}
 	auto plan = OptimizeLogicalPlanExportQuery(connection, "SELECT i,row_number() OVER () FROM filtered_numbers");
@@ -458,9 +458,9 @@ TEST_CASE("Table SQL export distinguishes pruning hints from row filters",
 			auto native = connection.Query(make_uniq<LogicalPlanStatement>(std::move(plan)));
 			REQUIRE_NO_FAIL(*native);
 			REQUIRE(native->RowCount() == 100);
-			REQUIRE(native->Collection().GetValue(0, 0) == Value::BIGINT(0));
+			REQUIRE(native->Collection().GetRows().GetValue(0, 0) == Value::BIGINT(0));
 			if (numbered) {
-				REQUIRE(native->Collection().GetValue(2, 0) == Value::BIGINT(1));
+				REQUIRE(native->Collection().GetRows().GetValue(2, 0) == Value::BIGINT(1));
 			}
 			REQUIRE_NO_FAIL(connection.Query("SET debug_disable_optimizer=false"));
 			if (!numbered) {
@@ -584,8 +584,8 @@ TEST_CASE("Table SQL export preserves raw mapped comparisons over collated colum
 		auto native = connection.Query(make_uniq<LogicalPlanStatement>(std::move(plan)));
 		REQUIRE_NO_FAIL(*native);
 		REQUIRE(native->RowCount() == 2);
-		REQUIRE(native->Collection().GetValue(2, 0) == Value::INTEGER(1));
-		REQUIRE(native->Collection().GetValue(2, 1) == Value::INTEGER(5));
+		REQUIRE(native->Collection().GetRows().GetValue(2, 0) == Value::INTEGER(1));
+		REQUIRE(native->Collection().GetRows().GetValue(2, 1) == Value::INTEGER(5));
 		REQUIRE_NO_FAIL(connection.Query("SET debug_disable_optimizer=false"));
 		auto generated = connection.Query(exported.GetValue().query->ToString());
 		REQUIRE_NO_FAIL(*generated);
@@ -769,7 +769,7 @@ TEST_CASE("Resolved subtree export preserves its original plan", "[sql_export][l
 			auto result = connection.Query(exported.GetValue().query->ToString());
 			REQUIRE_NO_FAIL(*result);
 			REQUIRE(result->RowCount() == 1);
-			REQUIRE(result->Collection().GetValue(0, 0) == Value::BIGINT(43));
+			REQUIRE(result->Collection().GetRows().GetValue(0, 0) == Value::BIGINT(43));
 		}
 	}
 	SECTION("unreplaced sources remain opaque") {
@@ -871,8 +871,8 @@ static void RequireReplacementResult(Connection &connection, LogicalOperator &pl
 	REQUIRE(actual->RowCount() == expected->RowCount());
 	for (idx_t row = 0; row < expected->RowCount(); row++) {
 		for (idx_t column = 0; column < expected->GetTypes().size(); column++) {
-			REQUIRE(Value::NotDistinctFrom(actual->Collection().GetValue(column, row),
-			                               expected->Collection().GetValue(column, row)));
+			REQUIRE(Value::NotDistinctFrom(actual->Collection().GetRows().GetValue(column, row),
+			                               expected->Collection().GetRows().GetValue(column, row)));
 		}
 	}
 }
@@ -918,7 +918,7 @@ TEST_CASE("Source replacement materialization is selected per boundary",
 	                         "VALUES (1::BIGINT,1::BIGINT,42::BIGINT),(2,2,42),(3,3,42)");
 	auto calls = connection.Query("SELECT currval('source_calls')");
 	REQUIRE_NO_FAIL(*calls);
-	REQUIRE(calls->Collection().GetValue(0, 0) == Value::BIGINT(3));
+	REQUIRE(calls->Collection().GetRows().GetValue(0, 0) == Value::BIGINT(3));
 	connection.Rollback();
 }
 
@@ -1158,9 +1158,9 @@ TEST_CASE("Window ordinality fusion respects replacement boundaries",
 	auto result = connection.Query("SELECT * FROM (" + sql + ") t ORDER BY 1");
 	REQUIRE_NO_FAIL(*result);
 	REQUIRE(result->RowCount() == 2);
-	REQUIRE(result->Collection().GetValue(0, 0) == Value::BIGINT(10));
-	REQUIRE(result->Collection().GetValue(0, 1) == Value::BIGINT(20));
-	vector<Value> ordinals = {result->Collection().GetValue(1, 0), result->Collection().GetValue(1, 1)};
+	REQUIRE(result->Collection().GetRows().GetValue(0, 0) == Value::BIGINT(10));
+	REQUIRE(result->Collection().GetRows().GetValue(0, 1) == Value::BIGINT(20));
+	vector<Value> ordinals = {result->Collection().GetRows().GetValue(1, 0), result->Collection().GetRows().GetValue(1, 1)};
 	std::sort(ordinals.begin(), ordinals.end(), [](const Value &a, const Value &b) { return a < b; });
 	REQUIRE(ordinals[0] == Value::BIGINT(1));
 	REQUIRE(ordinals[1] == Value::BIGINT(2));
@@ -1303,12 +1303,12 @@ TEST_CASE("Scan filter SQL export does not bind a default collation that the ses
 		// Both operands retain the bound collation: the text does not depend on the default.
 		auto text = connection.Query("EXPLAIN (SQL) SELECT k FROM strings WHERE s COLLATE \"C\" = 'A'");
 		REQUIRE_NO_FAIL(*text);
-		REQUIRE_THAT(text->Collection().GetValue(1, 0).ToString(),
+		REQUIRE_THAT(text->Collection().GetRows().GetValue(1, 0).ToString(),
 		             Catch::Contains("(r0.column1 COLLATE C = CAST('A' COLLATE C AS VARCHAR))"));
 		// The byte range retains C on the column, so its plain constant is combined under C rather than the default.
 		text = connection.Query("EXPLAIN (SQL) SELECT k FROM strings WHERE s COLLATE \"C\" LIKE 'a%'");
 		REQUIRE_NO_FAIL(*text);
-		REQUIRE_THAT(text->Collection().GetValue(1, 0).ToString(),
+		REQUIRE_THAT(text->Collection().GetRows().GetValue(1, 0).ToString(),
 		             Catch::Contains("(r0.column1 COLLATE C >= CAST('a' AS VARCHAR))"));
 
 		REQUIRE_NO_FAIL(connection.Query("SET debug_verify_statement='explain_sql_strict'"));

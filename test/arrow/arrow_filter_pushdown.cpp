@@ -42,7 +42,7 @@ static string GetExplainForFilter(Connection &con, ArrowTestFactory &factory, co
 	const auto explain_result = con.Query(make_uniq<ExplainStatement>(std::move(select)));
 	REQUIRE(!explain_result->HasError());
 	auto &mat = *explain_result;
-	return mat.Collection().GetValue(1, 0).ToString();
+	return mat.Collection().GetRows().GetValue(1, 0).ToString();
 }
 
 // Helper: check for a standalone FILTER operator node in the explain output

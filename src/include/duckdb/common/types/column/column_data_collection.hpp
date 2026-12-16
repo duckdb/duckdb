@@ -175,9 +175,6 @@ public:
 	//! about performance
 	DUCKDB_API ColumnDataRowCollection GetRows() const;
 
-	//! Materializes every row on each call, so read many values through GetRows instead
-	DUCKDB_API Value GetValue(idx_t column, idx_t index) const;
-
 	//! Truncates the collection in place. NOP if it is already smaller.
 	void Truncate(idx_t new_count);
 

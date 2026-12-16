@@ -26,7 +26,7 @@ string PhysicalPlanText(Connection &con, const string &query) {
 	}
 	string plan;
 	for (idx_t row = 0; row < explain_result->RowCount(); row++) {
-		plan += explain_result->Collection().GetValue(1, row).ToString();
+		plan += explain_result->Collection().GetRows().GetValue(1, row).ToString();
 	}
 	return plan;
 }
@@ -113,8 +113,8 @@ TEST_CASE("Completing a batched undecided query retains every row in order", "[a
 	handle->Complete();
 	REQUIRE(!handle->HasError());
 	REQUIRE(handle->RowCount() == 500000);
-	REQUIRE(handle->Collection().GetValue(0, 0).GetValue<int64_t>() == 0);
-	REQUIRE(handle->Collection().GetValue(0, 499999).GetValue<int64_t>() == 499999);
+	REQUIRE(handle->Collection().GetRows().GetValue(0, 0).GetValue<int64_t>() == 0);
+	REQUIRE(handle->Collection().GetRows().GetValue(0, 499999).GetValue<int64_t>() == 499999);
 }
 
 TEST_CASE("Completing an erroring query surfaces the execution error", "[api][stream_buffer]") {
@@ -535,8 +535,8 @@ TEST_CASE("Completing a fresh submission stages nothing in the buffer", "[api][s
 		handle->Complete();
 		REQUIRE(!handle->HasError());
 		REQUIRE(handle->RowCount() == 500000);
-		REQUIRE(handle->Collection().GetValue(0, 0).GetValue<int64_t>() == 0);
-		REQUIRE(handle->Collection().GetValue(0, 499999).GetValue<int64_t>() == 499999);
+		REQUIRE(handle->Collection().GetRows().GetValue(0, 0).GetValue<int64_t>() == 0);
+		REQUIRE(handle->Collection().GetRows().GetValue(0, 499999).GetValue<int64_t>() == 499999);
 		// Producers appended into the collection directly: the streaming buffer never held a byte
 		REQUIRE(handle->GetBufferedData().Lifetime() == ResultLifetime::RETAINED);
 		REQUIRE(handle->GetBufferedData().PeakBufferedBytes() == 0);

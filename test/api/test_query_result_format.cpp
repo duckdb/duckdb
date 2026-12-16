@@ -834,7 +834,7 @@ TEST_CASE("Retained batch-ordered TestFormat with a cap below a row group", "[ap
 	// DEFAULT_ROW_GROUP_SIZE, so a row-count-based ceiling division would not match
 	auto groups_result = con.Query("SELECT count(DISTINCT row_group_id) FROM pragma_storage_info('t')");
 	REQUIRE_NO_FAIL(*groups_result);
-	const idx_t groups = groups_result->Collection().GetValue(0, 0).GetValue<idx_t>();
+	const idx_t groups = groups_result->Collection().GetRows().GetValue(0, 0).GetValue<idx_t>();
 	REQUIRE(groups > 1);
 
 	// A cap well below one row group, so several payloads seal before the batch boundary flushes

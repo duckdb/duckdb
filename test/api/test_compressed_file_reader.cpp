@@ -352,11 +352,11 @@ TEST_CASE("CompressedFileReader: a block of a single zstd frame is decoded witho
 	auto plain_result = con.Query("SELECT string_agg(i::VARCHAR || ',' || md5(i::VARCHAR), chr(10) ORDER BY i) "
 	                              "FROM range(500000) t(i)");
 	REQUIRE_NO_FAIL(*plain_result);
-	const auto plain = plain_result->Collection().GetValue(0, 0).GetValue<string>();
+	const auto plain = plain_result->Collection().GetRows().GetValue(0, 0).GetValue<string>();
 	auto compressed_result = con.Query("SELECT system.compression.zstd_compress($1::BLOB)",
 	                                   Value::BLOB(const_data_ptr_cast(plain.data()), plain.size()));
 	REQUIRE_NO_FAIL(*compressed_result);
-	const auto compressed = StringValue::Get(compressed_result->Collection().GetValue(0, 0));
+	const auto compressed = StringValue::Get(compressed_result->Collection().GetRows().GetValue(0, 0));
 	REQUIRE(compressed.size() > 8 * BLOCK_SIZE);
 	con.BeginTransaction();
 	FailingReadFileSystem fs(compressed, NumericLimits<idx_t>::Maximum());

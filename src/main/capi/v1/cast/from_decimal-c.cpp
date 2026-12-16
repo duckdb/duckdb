@@ -33,7 +33,7 @@ bool CastDecimalCInternal(duckdb_result *source, duckdb_string &result, idx_t co
 		break;
 	case duckdb::PhysicalType::VARCHAR: {
 		// the materialized duckdb_decimal only holds 128-bit values, so format the original value instead
-		auto value = query_result->Collection().GetValue(col, row);
+		auto value = query_result->Collection().GetRows().GetValue(col, row);
 		if (value.IsNull()) {
 			return false;
 		}

@@ -120,10 +120,10 @@ TEST_CASE("Metadata aggregates preserve active mapped adaptive filters", "[optim
 			REQUIRE_NO_FAIL(*result);
 			if (aggregate) {
 				REQUIRE(result->RowCount() == 1);
-				REQUIRE(result->Collection().GetValue(0, 0) == Value::BIGINT(50));
+				REQUIRE(result->Collection().GetRows().GetValue(0, 0) == Value::BIGINT(50));
 			} else {
 				REQUIRE(result->RowCount() == 50);
-				REQUIRE(result->Collection().GetValue(0, 0) == Value::BIGINT(50));
+				REQUIRE(result->Collection().GetRows().GetValue(0, 0) == Value::BIGINT(50));
 			}
 		}
 	}

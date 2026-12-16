@@ -123,6 +123,6 @@ TEST_CASE("Parser::IsQueryComplete follows grammar extensions", "[api]") {
 	// the block parses and executes as one statement, now invoking the transformer
 	auto result = con.Query("BEGIN_TEST_BLOCK SELECT 1; SELECT 2; END_TEST_BLOCK;");
 	REQUIRE_NO_FAIL(*result);
-	REQUIRE(result->Collection().GetValue(0, 0) == Value("block"));
+	REQUIRE(result->Collection().GetRows().GetValue(0, 0) == Value("block"));
 	REQUIRE(completeness_block_transform_count > 0);
 }

@@ -333,7 +333,7 @@ struct CredentialsFixture {
 		for (idx_t run = 0; run < runs; run++) {
 			auto result = c.Query(Scan(format, glob));
 			REQUIRE_NO_FAIL(*result);
-			REQUIRE(result->Collection().GetValue(0, 0).ToString() == SAME_FILES_SUM);
+			REQUIRE(result->Collection().GetRows().GetValue(0, 0).ToString() == SAME_FILES_SUM);
 		}
 		fs->listing_secrets.clear();
 		return {fs->CountKey("open", name), fs->CountKey("read", name)};
@@ -529,8 +529,8 @@ TEST_CASE("Two scans of the same files in one query each read them with the secr
 		                          CredentialsFixture::Scan(format, glob_b) + ")");
 		f.fs->listing_secrets.clear();
 		REQUIRE_NO_FAIL(*result);
-		REQUIRE(result->Collection().GetValue(0, 0).ToString() == SAME_FILES_SUM);
-		REQUIRE(result->Collection().GetValue(1, 0).ToString() == SAME_FILES_SUM);
+		REQUIRE(result->Collection().GetRows().GetValue(0, 0).ToString() == SAME_FILES_SUM);
+		REQUIRE(result->Collection().GetRows().GetValue(1, 0).ToString() == SAME_FILES_SUM);
 		// each scan opens and reads every file itself, as often as alone, and nothing reads by path
 		f.RequireUses(a, alone_a.first, alone_a.second);
 		f.RequireUses(b, alone_b.first, alone_b.second);
@@ -573,7 +573,7 @@ TEST_CASE("Two connections reading the same files at once each read them with th
 		for (auto results : {&results_a, &results_b}) {
 			for (auto &result : *results) {
 				REQUIRE_NO_FAIL(*result);
-				REQUIRE(result->Collection().GetValue(0, 0).ToString() == SAME_FILES_SUM);
+				REQUIRE(result->Collection().GetRows().GetValue(0, 0).ToString() == SAME_FILES_SUM);
 			}
 		}
 		// a read that took the other scan's secret, or lost its own and read by path, would change the counts
@@ -626,7 +626,7 @@ TEST_CASE("A scan of files that name a secret and a read by path of the same fil
 			auto result = f.con.Query(statement);
 			REQUIRE_NO_FAIL(*result);
 			for (idx_t column = 0; column < result->ColumnCount(); column++) {
-				REQUIRE(result->Collection().GetValue(column, 0).ToString() == SAME_FILES_SUM);
+				REQUIRE(result->Collection().GetRows().GetValue(column, 0).ToString() == SAME_FILES_SUM);
 			}
 		}
 		f.fs->listing_secrets.clear();

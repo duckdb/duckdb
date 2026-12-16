@@ -517,7 +517,7 @@ TEST_CASE("CTE filters inside an unvisited table-function input", "[tablefunctio
 	REQUIRE(CHECK_COLUMN(result, 0, {42}));
 	auto plan = con.Query("EXPLAIN " + sql);
 	REQUIRE_NO_FAIL(*plan);
-	REQUIRE(plan->Collection().GetValue(1, 0).ToString().find("Filters: i = 42") != string::npos);
+	REQUIRE(plan->Collection().GetRows().GetValue(1, 0).ToString().find("Filters: i = 42") != string::npos);
 }
 
 TEST_CASE("WITH ORDINALITY reports unfiltered positions for table in-out functions", "[tablefunction]") {

@@ -177,7 +177,7 @@ void RequireScalar(Connection &con, const string &sql, int64_t expected) {
 	INFO(sql);
 	auto result = con.Query(sql);
 	REQUIRE_NO_FAIL(*result);
-	REQUIRE(result->Collection().GetValue(0, 0).GetValue<int64_t>() == expected);
+	REQUIRE(result->Collection().GetRows().GetValue(0, 0).GetValue<int64_t>() == expected);
 }
 
 void VerifyCheckpointRows(Connection &con) {

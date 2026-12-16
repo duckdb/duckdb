@@ -8,7 +8,7 @@ using namespace duckdb;
 static string ShareTransaction(Connection &con) {
 	auto result = con.Query("SELECT share_transaction()");
 	REQUIRE_NO_FAIL(*result);
-	return result->Collection().GetValue(0, 0).ToString();
+	return result->Collection().GetRows().GetValue(0, 0).ToString();
 }
 
 static void RequireValue(Connection &con, const string &query, int64_t expected) {
@@ -227,7 +227,7 @@ TEST_CASE("Test sharing a transaction between connections", "[api][transaction]"
 				failures++;
 				break;
 			}
-			auto count = result->Collection().GetValue(0, 0).GetValue<int64_t>();
+			auto count = result->Collection().GetRows().GetValue(0, 0).GetValue<int64_t>();
 			monotonic = monotonic && count >= previous && count <= 100 * 20000;
 			previous = count;
 		}

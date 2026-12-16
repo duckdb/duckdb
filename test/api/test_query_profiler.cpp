@@ -222,7 +222,7 @@ TEST_CASE("Test the running total of bytes scanned", "[api][parquet]") {
 	    con.Query("COPY (SELECT range AS i FROM range(6144)) TO '" + path + "' (FORMAT parquet, ROW_GROUP_SIZE 2048)"));
 	auto chunks = con.Query("SELECT sum(total_compressed_size)::UBIGINT FROM parquet_metadata('" + path + "')");
 	REQUIRE_NO_FAIL(*chunks);
-	auto chunk_bytes = chunks->Collection().GetValue(0, 0).GetValue<uint64_t>();
+	auto chunk_bytes = chunks->Collection().GetRows().GetValue(0, 0).GetValue<uint64_t>();
 	REQUIRE(chunk_bytes > 0);
 
 	// tracked with profiling disabled
@@ -246,7 +246,7 @@ TEST_CASE("Test the running total of bytes scanned after a failed query", "[api]
 	    con.Query("COPY (SELECT range AS i FROM range(6144)) TO '" + path + "' (FORMAT parquet, ROW_GROUP_SIZE 2048)"));
 	auto chunks = con.Query("SELECT sum(total_compressed_size)::UBIGINT FROM parquet_metadata('" + path + "')");
 	REQUIRE_NO_FAIL(*chunks);
-	auto chunk_bytes = chunks->Collection().GetValue(0, 0).GetValue<uint64_t>();
+	auto chunk_bytes = chunks->Collection().GetRows().GetValue(0, 0).GetValue<uint64_t>();
 
 	// fails in the second of three row groups, after scanning the first
 	REQUIRE_FAIL(
@@ -276,7 +276,7 @@ TEST_CASE("Test bytes scanned by a LIMIT with read-ahead", "[api][parquet]") {
 	auto first =
 	    con.Query("SELECT total_compressed_size::UBIGINT FROM parquet_metadata('" + path + "') WHERE row_group_id = 0");
 	REQUIRE_NO_FAIL(*first);
-	auto first_row_group = first->Collection().GetValue(0, 0).GetValue<uint64_t>();
+	auto first_row_group = first->Collection().GetRows().GetValue(0, 0).GetValue<uint64_t>();
 
 	// the row groups read ahead are never scanned, so only the first counts
 	REQUIRE_NO_FAIL(con.Query("SELECT * FROM read_parquet('" + path + "') LIMIT 10"));

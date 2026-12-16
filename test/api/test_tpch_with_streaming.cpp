@@ -34,7 +34,7 @@ TEST_CASE("Test TPC-H SF0.01 using streaming api", "[tpch][.]") {
 			}
 		}
 
-		COMPARE_CSV_COLLECTION(collection, answers->Collection().GetValue(0, tpch_num - 1).ToString(), true);
+		COMPARE_CSV_COLLECTION(collection, answers->Collection().GetRows().GetValue(0, tpch_num - 1).ToString(), true);
 	}
 }
 

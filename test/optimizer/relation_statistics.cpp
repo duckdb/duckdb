@@ -2317,7 +2317,7 @@ static Value DeepVariantValue(Connection &connection, idx_t depth) {
 	auto result = connection.Query("SELECT (repeat('[', i) || repeat(']', i))::JSON::VARIANT FROM range(" +
 	                               to_string(depth) + ", " + to_string(depth + 1) + ") t(i)");
 	REQUIRE_NO_FAIL(*result);
-	return result->Collection().GetValue(0, 0);
+	return result->Collection().GetRows().GetValue(0, 0);
 }
 
 TEST_CASE("Projection and aggregate statistics do not render a nested VARIANT constant",

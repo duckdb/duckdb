@@ -32,7 +32,7 @@ unique_ptr<FunctionData> SQLInBindBind(ClientContext &context, TableFunctionBind
 	}
 	auto data = make_uniq<SQLInBindData>();
 	auto &collection = result->Collection();
-	data->value = collection.Count() == 0 ? Value(LogicalType::VARCHAR) : collection.GetValue(0, 0).ToString();
+	data->value = collection.Count() == 0 ? Value(LogicalType::VARCHAR) : collection.GetRows().GetValue(0, 0).ToString();
 	return_types.push_back(LogicalType::VARCHAR);
 	names.emplace_back("value");
 	return std::move(data);
@@ -227,7 +227,7 @@ TEST_CASE("Test a connection that inherits the transaction of another connection
 	}
 	SECTION("a transaction that was shared and joined") {
 		REQUIRE_NO_FAIL(con.Query("BEGIN TRANSACTION"));
-		auto share_id = con.Query("SELECT share_transaction()")->Collection().GetValue(0, 0).ToString();
+		auto share_id = con.Query("SELECT share_transaction()")->Collection().GetRows().GetValue(0, 0).ToString();
 		REQUIRE_NO_FAIL(other.Query("JOIN TRANSACTION '" + share_id + "'"));
 		auto child = Connection::CreateInTransaction(*other.context);
 		REQUIRE_NO_FAIL(child.Query("INSERT INTO tbl VALUES (2)"));

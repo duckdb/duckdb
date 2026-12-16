@@ -113,7 +113,7 @@ bool FunctionExists(Connection &con, const FunctionKind &kind, const string &nam
 	if (kind.type == CatalogType::MACRO_ENTRY || kind.type == CatalogType::TABLE_MACRO_ENTRY) {
 		auto result = con.Query("SELECT count(*) FROM duckdb_functions() WHERE function_name = '" + name + "'");
 		REQUIRE_NO_FAIL(*result);
-		return result->Collection().GetValue(0, 0).GetValue<int64_t>() > 0;
+		return result->Collection().GetRows().GetValue(0, 0).GetValue<int64_t>() > 0;
 	}
 	bool exists = false;
 	auto &context = *con.context;

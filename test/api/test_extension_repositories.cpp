@@ -105,7 +105,7 @@ TEST_CASE("Test that the core and community signing keys are separate", "[api]")
 static idx_t UserRepositoryCount(Connection &con) {
 	auto result = con.Query("SELECT count(*) FROM duckdb_extension_repositories() WHERE type='USER_PROVIDED'");
 	REQUIRE_NO_FAIL(*result);
-	return result->Collection().GetValue(0, 0).GetValue<idx_t>();
+	return result->Collection().GetRows().GetValue(0, 0).GetValue<idx_t>();
 }
 
 TEST_CASE("Test that forbidding repositories distrusts their keys", "[api]") {
@@ -710,7 +710,7 @@ TEST_CASE("Test that duckdb_extensions marks the loaded copy", "[api]") {
 		REQUIRE_NO_FAIL(con.Query(StringUtil::Format("LOAD '%s'", demo)));
 		auto result = con.Query("SELECT extension_version FROM duckdb_extensions() WHERE extension_name = $1", name);
 		REQUIRE_NO_FAIL(*result);
-		version = result->Collection().GetValue(0, 0).ToString();
+		version = result->Collection().GetRows().GetValue(0, 0).ToString();
 
 		// the same extension installed from my_repo, and a copy of it in the flat folder
 		repository_path = CopyInstalledExtension(*db->instance, demo, name, "my_repo", "my_repo", version);
@@ -777,7 +777,7 @@ TEST_CASE("Test that a loaded extension cannot be loaded again from another repo
 		REQUIRE_NO_FAIL(con.Query(StringUtil::Format("LOAD '%s'", demo)));
 		auto result = con.Query("SELECT extension_version FROM duckdb_extensions() WHERE extension_name = $1", name);
 		REQUIRE_NO_FAIL(*result);
-		version = result->Collection().GetValue(0, 0).ToString();
+		version = result->Collection().GetRows().GetValue(0, 0).ToString();
 		private_path = CopyInstalledExtension(*db->instance, demo, name, "private", "private", version);
 		work_path = CopyInstalledExtension(*db->instance, demo, name, "work", "work", version);
 	}
@@ -907,7 +907,7 @@ TEST_CASE("Test that a loaded extension matches its repository by name and ident
 		REQUIRE_NO_FAIL(con.Query(StringUtil::Format("LOAD '%s'", demo)));
 		auto result = con.Query("SELECT extension_version FROM duckdb_extensions() WHERE extension_name = $1", name);
 		REQUIRE_NO_FAIL(*result);
-		version = result->Collection().GetValue(0, 0).ToString();
+		version = result->Collection().GetRows().GetValue(0, 0).ToString();
 	}
 	auto stage = [&](const string &extension_directory, const string &folder_repository,
 	                 const ExtensionInstallInfo &info) {

@@ -829,8 +829,8 @@ TEST_CASE("Extracted unary conjunctions retain declined expressions", "[optimize
 	auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(planner.plan)));
 	REQUIRE_NO_FAIL(*result);
 	REQUIRE(result->RowCount() == 1);
-	REQUIRE(result->Collection().GetValue(0, 0) == Value::BIGINT(1));
-	REQUIRE(result->Collection().GetValue(1, 0) == Value::BIGINT(1));
+	REQUIRE(result->Collection().GetRows().GetValue(0, 0) == Value::BIGINT(1));
+	REQUIRE(result->Collection().GetRows().GetValue(1, 0) == Value::BIGINT(1));
 	con.Rollback();
 }
 
@@ -884,8 +884,8 @@ TEST_CASE("Extracted unary STRUCT predicates require reader readmission", "[opti
 	auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(planner.plan)));
 	REQUIRE_NO_FAIL(*result);
 	REQUIRE(result->RowCount() == 1);
-	REQUIRE(result->Collection().GetValue(0, 0) == Value::BIGINT(0));
-	REQUIRE(result->Collection().GetValue(1, 0) == Value::BIGINT(1));
+	REQUIRE(result->Collection().GetRows().GetValue(0, 0) == Value::BIGINT(0));
+	REQUIRE(result->Collection().GetRows().GetValue(1, 0) == Value::BIGINT(1));
 	con.Rollback();
 }
 
@@ -988,7 +988,7 @@ TEST_CASE("Stored hint layouts survive unrelated projection changes", "[optimize
 	auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(planner.plan)));
 	REQUIRE_NO_FAIL(*result);
 	REQUIRE(result->RowCount() == 2);
-	REQUIRE(result->Collection().GetValue(0, 0) == Value::BIGINT(0));
+	REQUIRE(result->Collection().GetRows().GetValue(0, 0) == Value::BIGINT(0));
 	con.Rollback();
 }
 
@@ -1042,7 +1042,7 @@ TEST_CASE("Stored required scan layouts survive unrelated projection changes", "
 	auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(planner.plan)));
 	REQUIRE_NO_FAIL(*result);
 	REQUIRE(result->RowCount() == 1);
-	REQUIRE(result->Collection().GetValue(0, 0) == Value::BIGINT(1));
+	REQUIRE(result->Collection().GetRows().GetValue(0, 0) == Value::BIGINT(1));
 	con.Rollback();
 }
 
@@ -1087,9 +1087,9 @@ TEST_CASE("Duplicate logical scan inputs keep separate extracted positions", "[o
 	auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(planner.plan)));
 	REQUIRE_NO_FAIL(*result);
 	REQUIRE(result->RowCount() == 1);
-	REQUIRE(result->Collection().GetValue(0, 0) == Value::INTEGER(42));
-	REQUIRE(result->Collection().GetValue(1, 0) == Value::INTEGER(42));
-	REQUIRE(result->Collection().GetValue(2, 0) == Value("7"));
+	REQUIRE(result->Collection().GetRows().GetValue(0, 0) == Value::INTEGER(42));
+	REQUIRE(result->Collection().GetRows().GetValue(1, 0) == Value::INTEGER(42));
+	REQUIRE(result->Collection().GetRows().GetValue(2, 0) == Value("7"));
 	con.Rollback();
 }
 

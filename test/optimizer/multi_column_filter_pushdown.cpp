@@ -970,8 +970,8 @@ TEST_CASE("Native scans retain unused virtual mapped inputs when an index is ava
 	auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(plan)));
 	REQUIRE_NO_FAIL(*result);
 	REQUIRE(result->RowCount() == 1);
-	REQUIRE(result->Collection().GetValue(0, 0) == Value::BIGINT(42));
-	REQUIRE(result->Collection().GetValue(1, 0) == Value::BIGINT(43));
+	REQUIRE(result->Collection().GetRows().GetValue(0, 0) == Value::BIGINT(42));
+	REQUIRE(result->Collection().GetRows().GetValue(1, 0) == Value::BIGINT(43));
 	con.Rollback();
 }
 
@@ -1885,7 +1885,7 @@ TEST_CASE("Fresh reader arity reduction preserves protected scan predecessors", 
 	} else {
 		REQUIRE_NO_FAIL(*result);
 		REQUIRE(result->RowCount() == 1);
-		REQUIRE(result->Collection().GetValue(0, 0) == Value::INTEGER(1));
+		REQUIRE(result->Collection().GetRows().GetValue(0, 0) == Value::INTEGER(1));
 	}
 	con.Rollback();
 }
@@ -1937,8 +1937,8 @@ TEST_CASE("Supplied and restored mapped IN programs remain enforceable", "[optim
 	REQUIRE_NO_FAIL(*result);
 	REQUIRE(result->ColumnCount() == 2);
 	REQUIRE(result->RowCount() == 2);
-	REQUIRE(result->Collection().GetValue(0, 0) == Value::INTEGER(0));
-	REQUIRE(result->Collection().GetValue(0, 1) == Value::INTEGER(3));
+	REQUIRE(result->Collection().GetRows().GetValue(0, 0) == Value::INTEGER(0));
+	REQUIRE(result->Collection().GetRows().GetValue(0, 1) == Value::INTEGER(3));
 	con.Rollback();
 }
 
@@ -2174,7 +2174,7 @@ TEST_CASE("Statistics simplification readmits adaptive predicates before changin
 	auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(root)));
 	REQUIRE_NO_FAIL(*result);
 	REQUIRE(result->RowCount() == 1);
-	REQUIRE(result->Collection().GetValue(1, 0) == Value::INTEGER(50));
+	REQUIRE(result->Collection().GetRows().GetValue(1, 0) == Value::INTEGER(50));
 	con.Rollback();
 }
 

@@ -554,7 +554,7 @@ TEST_CASE("Nested C API inputs and fetched chunks prepare empty children", "[laz
 	auto checked =
 	    connection.Query("SELECT sum(check_lazy_input(list_filter([i], lambda x: false))) FROM range(40) t(i)");
 	REQUIRE_NO_FAIL(*checked);
-	REQUIRE(checked->Collection().GetValue(0, 0).GetValue<int64_t>() == 40);
+	REQUIRE(checked->Collection().GetRows().GetValue(0, 0).GetValue<int64_t>() == 40);
 
 	const auto query = "SELECT list_filter([i], lambda x: false) FROM range(40) t(i)";
 	for (const string mode : {"indexed", "fetch", "streaming"}) {

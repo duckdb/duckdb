@@ -83,7 +83,7 @@ TEST_CASE("Data-modifying fragment roots accept replaced source subtrees",
 		auto result = connection.Query("SELECT b FROM frag_target WHERE a = 7");
 		REQUIRE_NO_FAIL(*result);
 		REQUIRE(result->RowCount() == 1);
-		REQUIRE(result->Collection().GetValue(0, 0) == Value("x7"));
+		REQUIRE(result->Collection().GetRows().GetValue(0, 0) == Value("x7"));
 	}
 	SECTION("update root") {
 		auto sql = ExportStatementFragment(connection,
@@ -95,7 +95,7 @@ TEST_CASE("Data-modifying fragment roots accept replaced source subtrees",
 		auto result = connection.Query("SELECT a FROM frag_target WHERE b = 'u'");
 		REQUIRE_NO_FAIL(*result);
 		REQUIRE(result->RowCount() == 1);
-		REQUIRE(result->Collection().GetValue(0, 0) == Value::BIGINT(1));
+		REQUIRE(result->Collection().GetRows().GetValue(0, 0) == Value::BIGINT(1));
 	}
 	SECTION("delete root") {
 		auto sql = ExportStatementFragment(
@@ -105,8 +105,8 @@ TEST_CASE("Data-modifying fragment roots accept replaced source subtrees",
 		auto result = connection.Query("SELECT a FROM frag_target ORDER BY a");
 		REQUIRE_NO_FAIL(*result);
 		REQUIRE(result->RowCount() == 2);
-		REQUIRE(result->Collection().GetValue(0, 0) == Value::BIGINT(1));
-		REQUIRE(result->Collection().GetValue(0, 1) == Value::BIGINT(3));
+		REQUIRE(result->Collection().GetRows().GetValue(0, 0) == Value::BIGINT(1));
+		REQUIRE(result->Collection().GetRows().GetValue(0, 1) == Value::BIGINT(3));
 	}
 	SECTION("merge root") {
 		auto sql = ExportStatementFragment(connection,
@@ -123,8 +123,8 @@ TEST_CASE("Data-modifying fragment roots accept replaced source subtrees",
 		auto result = connection.Query("SELECT b FROM frag_target WHERE a IN (2, 9) ORDER BY a");
 		REQUIRE_NO_FAIL(*result);
 		REQUIRE(result->RowCount() == 2);
-		REQUIRE(result->Collection().GetValue(0, 0) == Value("m2"));
-		REQUIRE(result->Collection().GetValue(0, 1) == Value("m9"));
+		REQUIRE(result->Collection().GetRows().GetValue(0, 0) == Value("m2"));
+		REQUIRE(result->Collection().GetRows().GetValue(0, 1) == Value("m9"));
 	}
 	SECTION("merge consuming a materialized CTE") {
 		auto sql = ExportStatementFragment(connection,
@@ -138,7 +138,7 @@ TEST_CASE("Data-modifying fragment roots accept replaced source subtrees",
 		REQUIRE_NO_FAIL(connection.Query(sql));
 		auto result = connection.Query("SELECT b FROM frag_target WHERE a = 3");
 		REQUIRE_NO_FAIL(*result);
-		REQUIRE(result->Collection().GetValue(0, 0) == Value("c"));
+		REQUIRE(result->Collection().GetRows().GetValue(0, 0) == Value("c"));
 	}
 	SECTION("returning aliases positionally") {
 		auto sql = ExportStatementFragment(connection,
@@ -151,7 +151,7 @@ TEST_CASE("Data-modifying fragment roots accept replaced source subtrees",
 		REQUIRE(result->ColumnName(0) == "c0");
 		REQUIRE(result->ColumnName(1) == "c1");
 		REQUIRE(result->RowCount() == 2);
-		REQUIRE(result->Collection().GetValue(0, 0) == Value("r"));
+		REQUIRE(result->Collection().GetRows().GetValue(0, 0) == Value("r"));
 	}
 	SECTION("returning honors explicit output names") {
 		LogicalPlanSQLExportOptions options;
@@ -183,7 +183,7 @@ TEST_CASE("Write statement fragment roots carry definitions in their source quer
 		auto result = connection.Query("SELECT x FROM frag_made");
 		REQUIRE_NO_FAIL(*result);
 		REQUIRE(result->RowCount() == 1);
-		REQUIRE(result->Collection().GetValue(0, 0) == Value::BIGINT(7));
+		REQUIRE(result->Collection().GetRows().GetValue(0, 0) == Value::BIGINT(7));
 	}
 	SECTION("create table as with a consumer CTE") {
 		auto sql = ExportStatementFragment(
@@ -198,7 +198,7 @@ TEST_CASE("Write statement fragment roots carry definitions in their source quer
 		auto result = connection.Query("SELECT x FROM frag_made2");
 		REQUIRE_NO_FAIL(*result);
 		REQUIRE(result->RowCount() == 1);
-		REQUIRE(result->Collection().GetValue(0, 0) == Value::BIGINT(8));
+		REQUIRE(result->Collection().GetRows().GetValue(0, 0) == Value::BIGINT(8));
 	}
 	SECTION("copy to") {
 		auto path = TestCreatePath("fragment_copy_out.csv");
@@ -211,7 +211,7 @@ TEST_CASE("Write statement fragment roots carry definitions in their source quer
 		auto result = connection.Query("SELECT * FROM read_csv('" + path + "', header=false, columns={'i':'BIGINT'})");
 		REQUIRE_NO_FAIL(*result);
 		REQUIRE(result->RowCount() == 1);
-		REQUIRE(result->Collection().GetValue(0, 0) == Value::BIGINT(7));
+		REQUIRE(result->Collection().GetRows().GetValue(0, 0) == Value::BIGINT(7));
 	}
 	connection.Rollback();
 }
@@ -251,10 +251,10 @@ TEST_CASE("Statement fragment roots keep the replacement invariants",
 		auto result = connection.Query(exported.GetValue().query->ToString());
 		REQUIRE_NO_FAIL(*result);
 		REQUIRE(result->RowCount() == 1);
-		REQUIRE(result->Collection().GetValue(0, 0) == Value::BIGINT(99));
+		REQUIRE(result->Collection().GetRows().GetValue(0, 0) == Value::BIGINT(99));
 		// the original write must not run
 		auto count = connection.Query("SELECT count(*) FROM frag_guard");
-		REQUIRE(count->Collection().GetValue(0, 0) == Value::BIGINT(1));
+		REQUIRE(count->Collection().GetRows().GetValue(0, 0) == Value::BIGINT(1));
 	}
 	SECTION("a replaced statement below a RETURNING root reads the replacement") {
 		REQUIRE_NO_FAIL(connection.Query("INSERT INTO frag_guard VALUES (2, 'kept')"));
@@ -269,9 +269,9 @@ TEST_CASE("Statement fragment roots keep the replacement invariants",
 		auto result = connection.Query(exported.GetValue().query->ToString());
 		REQUIRE_NO_FAIL(*result);
 		REQUIRE(result->RowCount() == 1);
-		REQUIRE(result->Collection().GetValue(0, 0) == Value::BIGINT(99));
+		REQUIRE(result->Collection().GetRows().GetValue(0, 0) == Value::BIGINT(99));
 		auto count = connection.Query("SELECT count(*) FROM frag_guard");
-		REQUIRE(count->Collection().GetValue(0, 0) == Value::BIGINT(1));
+		REQUIRE(count->Collection().GetRows().GetValue(0, 0) == Value::BIGINT(1));
 	}
 	SECTION("select roots behave as before") {
 		auto plan = OptimizeStatementPlan(connection, "SELECT i + 1 FROM range(3) t(i)");
@@ -284,7 +284,7 @@ TEST_CASE("Statement fragment roots keep the replacement invariants",
 		auto result = connection.Query(exported.GetValue().query->ToString());
 		REQUIRE_NO_FAIL(*result);
 		REQUIRE(result->RowCount() == 1);
-		REQUIRE(result->Collection().GetValue(0, 0) == Value::BIGINT(42));
+		REQUIRE(result->Collection().GetRows().GetValue(0, 0) == Value::BIGINT(42));
 	}
 	connection.Rollback();
 }

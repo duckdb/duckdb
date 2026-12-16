@@ -53,7 +53,7 @@ TEST_CASE("Common subplan consumers retain column pruning", "[optimizer][common_
 	)";
 	auto result = con.Query(query);
 	REQUIRE_NO_FAIL(*result);
-	REQUIRE(result->Collection().GetValue(0, 0) == Value::HUGEINT(110));
+	REQUIRE(result->Collection().GetRows().GetValue(0, 0) == Value::HUGEINT(110));
 	con.BeginTransaction();
 	Parser parser(*con.context);
 	parser.ParseQuery(query);

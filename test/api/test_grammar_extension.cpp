@@ -1280,7 +1280,7 @@ RunResult RunQuery(Connection &con, const string &sql) {
 	for (idx_t row = 0; row < query_result->RowCount(); row++) {
 		string text;
 		for (idx_t column = 0; column < query_result->ColumnCount(); column++) {
-			text += query_result->Collection().GetValue(column, row).ToString() + "|";
+			text += query_result->Collection().GetRows().GetValue(column, row).ToString() + "|";
 		}
 		result.rows.push_back(std::move(text));
 	}
@@ -2714,7 +2714,7 @@ TEST_CASE("Literal caches respect active grammar extensions", "[api][grammar_ext
 static void CheckGrammarExtensionTestSyntax(Connection &con) {
 	auto result = con.Query("ANSWER");
 	REQUIRE_NO_FAIL(*result);
-	REQUIRE(result->Collection().GetValue(0, 0) == Value::INTEGER(42));
+	REQUIRE(result->Collection().GetRows().GetValue(0, 0) == Value::INTEGER(42));
 }
 
 TEST_CASE("Grammar extensions apply in registration order", "[api][grammar_extension]") {
@@ -2743,7 +2743,7 @@ TEST_CASE("add_grammar_extension appends to the active grammar extensions", "[ap
 	// the active extensions are reported by the setting and by duckdb_grammar_extensions
 	auto result = con.Query("SELECT current_setting('active_grammar_extensions')");
 	REQUIRE_NO_FAIL(*result);
-	REQUIRE(result->Collection().GetValue(0, 0).ToString() == "[extension_test_value, extension_test_atom]");
+	REQUIRE(result->Collection().GetRows().GetValue(0, 0).ToString() == "[extension_test_value, extension_test_atom]");
 	result = con.Query("SELECT name FROM duckdb_grammar_extensions() WHERE active ORDER BY name");
 	REQUIRE_NO_FAIL(*result);
 	REQUIRE(result->RowCount() == 2);
@@ -2760,7 +2760,7 @@ TEST_CASE("add_grammar_extension appends to the active grammar extensions", "[ap
 	REQUIRE(CompiledGrammar::Get(*con.context) == base);
 	result = con.Query("SELECT count(*) FROM duckdb_grammar_extensions() WHERE active");
 	REQUIRE_NO_FAIL(*result);
-	REQUIRE(result->Collection().GetValue(0, 0) == Value::BIGINT(0));
+	REQUIRE(result->Collection().GetRows().GetValue(0, 0) == Value::BIGINT(0));
 }
 
 TEST_CASE("duckdb_grammar_changes lists the changes of the active grammar extensions", "[api][grammar_extension]") {
@@ -2771,7 +2771,7 @@ TEST_CASE("duckdb_grammar_changes lists the changes of the active grammar extens
 	// no active grammar extension, no changes
 	auto result = con.Query("SELECT count(*) FROM duckdb_grammar_changes()");
 	REQUIRE_NO_FAIL(*result);
-	REQUIRE(result->Collection().GetValue(0, 0) == Value::BIGINT(0));
+	REQUIRE(result->Collection().GetRows().GetValue(0, 0) == Value::BIGINT(0));
 
 	// the changes come in the order they are applied: by extension as activated, then by position
 	ActivateGrammarExtensionTestSyntax(con);
@@ -2800,21 +2800,21 @@ TEST_CASE("duckdb_grammar_changes lists the changes of the active grammar extens
 	};
 	for (idx_t row = 0; row < 5; row++) {
 		auto &change = expected[row];
-		REQUIRE(result->Collection().GetValue(0, row) == Value(change.extension));
-		REQUIRE(result->Collection().GetValue(1, row) == Value::BIGINT(change.position));
-		REQUIRE(result->Collection().GetValue(2, row) == Value(change.type));
-		REQUIRE(result->Collection().GetValue(3, row) == Value(change.rule_name));
-		REQUIRE(result->Collection().GetValue(4, row) == Value(change.definition));
-		REQUIRE(result->Collection().GetValue(5, row) == Value::BOOLEAN(false));
-		REQUIRE(result->Collection().GetValue(6, row) == Value::BOOLEAN(false));
-		REQUIRE(result->Collection().GetValue(7, row) == Value::BOOLEAN(change.has_code));
+		REQUIRE(result->Collection().GetRows().GetValue(0, row) == Value(change.extension));
+		REQUIRE(result->Collection().GetRows().GetValue(1, row) == Value::BIGINT(change.position));
+		REQUIRE(result->Collection().GetRows().GetValue(2, row) == Value(change.type));
+		REQUIRE(result->Collection().GetRows().GetValue(3, row) == Value(change.rule_name));
+		REQUIRE(result->Collection().GetRows().GetValue(4, row) == Value(change.definition));
+		REQUIRE(result->Collection().GetRows().GetValue(5, row) == Value::BOOLEAN(false));
+		REQUIRE(result->Collection().GetRows().GetValue(6, row) == Value::BOOLEAN(false));
+		REQUIRE(result->Collection().GetRows().GetValue(7, row) == Value::BOOLEAN(change.has_code));
 	}
 
 	// an extension that is registered but not active lists nothing
 	REQUIRE_NO_FAIL(*con.Query("CALL remove_grammar_extension('extension_test_atom')"));
 	result = con.Query("SELECT count(*) FROM duckdb_grammar_changes() WHERE extension = 'extension_test_atom'");
 	REQUIRE_NO_FAIL(*result);
-	REQUIRE(result->Collection().GetValue(0, 0) == Value::BIGINT(0));
+	REQUIRE(result->Collection().GetRows().GetValue(0, 0) == Value::BIGINT(0));
 }
 
 class ConstantSevenTransformProcess final : public TransformProcess {
@@ -2923,17 +2923,17 @@ TEST_CASE("Overriding a transform opts its rule out of collapsing", "[api][gramm
 	REQUIRE_NO_FAIL(*con.Query("SET active_grammar_extensions = ['seven']"));
 	auto result = con.Query("SELECT 1");
 	REQUIRE_NO_FAIL(*result);
-	REQUIRE(result->Collection().GetValue(0, 0) == Value::INTEGER(7));
+	REQUIRE(result->Collection().GetRows().GetValue(0, 0) == Value::INTEGER(7));
 
 	// the extension promised the collapse is safe, so an operand without a tail skips its transform
 	Connection collapsible_con(db);
 	REQUIRE_NO_FAIL(*collapsible_con.Query("SET active_grammar_extensions = ['collapsible_seven']"));
 	result = collapsible_con.Query("SELECT 1");
 	REQUIRE_NO_FAIL(*result);
-	REQUIRE(result->Collection().GetValue(0, 0) == Value::INTEGER(1));
+	REQUIRE(result->Collection().GetRows().GetValue(0, 0) == Value::INTEGER(1));
 	result = collapsible_con.Query("SELECT 1 + 1");
 	REQUIRE_NO_FAIL(*result);
-	REQUIRE(result->Collection().GetValue(0, 0) == Value::INTEGER(7));
+	REQUIRE(result->Collection().GetRows().GetValue(0, 0) == Value::INTEGER(7));
 }
 
 TEST_CASE("Connections share the grammar compiled for the same active grammar extensions", "[api][grammar_extension]") {
@@ -2956,10 +2956,10 @@ TEST_CASE("Connections share the grammar compiled for the same active grammar ex
 	REQUIRE(CompiledGrammar::Get(*reversed_con.context) != grammar);
 	auto result = con.Query("SELECT 1");
 	REQUIRE_NO_FAIL(*result);
-	REQUIRE(result->Collection().GetValue(0, 0) == Value::INTEGER(1));
+	REQUIRE(result->Collection().GetRows().GetValue(0, 0) == Value::INTEGER(1));
 	result = reversed_con.Query("SELECT 1");
 	REQUIRE_NO_FAIL(*result);
-	REQUIRE(result->Collection().GetValue(0, 0) == Value::INTEGER(7));
+	REQUIRE(result->Collection().GetRows().GetValue(0, 0) == Value::INTEGER(7));
 
 	Connection subset_con(db);
 	REQUIRE_NO_FAIL(*subset_con.Query("SET active_grammar_extensions = ['seven']"));
@@ -2989,7 +2989,7 @@ private:
 static void RequireSeven(Connection &con) {
 	auto result = con.Query("SELECT 1");
 	REQUIRE_NO_FAIL(*result);
-	REQUIRE(result->Collection().GetValue(0, 0) == Value::INTEGER(7));
+	REQUIRE(result->Collection().GetRows().GetValue(0, 0) == Value::INTEGER(7));
 }
 
 TEST_CASE("Grammars for active grammar extensions are compiled once and outlive the connections that set them",
@@ -3009,7 +3009,7 @@ TEST_CASE("Grammars for active grammar extensions are compiled once and outlive 
 			auto set_result = con.Query("SET active_grammar_extensions = ['counted']");
 			auto result = con.Query("SELECT 1");
 			succeeded[i] = !set_result->HasError() && !result->HasError() &&
-			               result->Collection().GetValue(0, 0) == Value::INTEGER(7);
+			               result->Collection().GetRows().GetValue(0, 0) == Value::INTEGER(7);
 			grammars[i] = CompiledGrammar::Get(*con.context);
 		});
 	}
@@ -3081,13 +3081,13 @@ TEST_CASE("The database default applies to sessions without an explicit selectio
 	Connection empty_con(db);
 	auto result = empty_con.Query("SELECT 1");
 	REQUIRE_NO_FAIL(*result);
-	REQUIRE(result->Collection().GetValue(0, 0) == Value::INTEGER(1));
+	REQUIRE(result->Collection().GetRows().GetValue(0, 0) == Value::INTEGER(1));
 	auto base_grammar = CompiledGrammar::Get(*con.context);
 	// registration alone activates nothing
 	GrammarExtension::Register(*db.instance, make_shared_ptr<SevenGrammarExtension>("seven"));
 	result = con.Query("SELECT 1");
 	REQUIRE_NO_FAIL(*result);
-	REQUIRE(result->Collection().GetValue(0, 0) == Value::INTEGER(1));
+	REQUIRE(result->Collection().GetRows().GetValue(0, 0) == Value::INTEGER(1));
 
 	// one iterator across the global SET: the second statement must parse with the new default,
 	// the snapshot identity (not only the registry version) invalidates the session cache
@@ -3111,7 +3111,7 @@ TEST_CASE("The database default applies to sessions without an explicit selectio
 	SetActiveGrammarExtensions(con, {});
 	result = con.Query("SELECT 1");
 	REQUIRE_NO_FAIL(*result);
-	REQUIRE(result->Collection().GetValue(0, 0) == Value::INTEGER(1));
+	REQUIRE(result->Collection().GetRows().GetValue(0, 0) == Value::INTEGER(1));
 	RequireSeven(later);
 	REQUIRE_NO_FAIL(*con.Query("RESET active_grammar_extensions"));
 	RequireSeven(con);
@@ -3120,7 +3120,7 @@ TEST_CASE("The database default applies to sessions without an explicit selectio
 	DefaultGrammarExtensionsSetting::ResetGlobal(db.instance.get(), db.instance->config);
 	result = con.Query("SELECT 1");
 	REQUIRE_NO_FAIL(*result);
-	REQUIRE(result->Collection().GetValue(0, 0) == Value::INTEGER(1));
+	REQUIRE(result->Collection().GetRows().GetValue(0, 0) == Value::INTEGER(1));
 }
 
 class ConstantEightTransformProcess final : public TransformProcess {
@@ -3159,7 +3159,7 @@ public:
 static void RequireEight(Connection &con) {
 	auto result = con.Query("SELECT 1");
 	REQUIRE_NO_FAIL(*result);
-	REQUIRE(result->Collection().GetValue(0, 0) == Value::INTEGER(8));
+	REQUIRE(result->Collection().GetRows().GetValue(0, 0) == Value::INTEGER(8));
 }
 
 TEST_CASE("The session selection replaces the database default", "[api][grammar_extension]") {
@@ -3243,14 +3243,14 @@ TEST_CASE("The session selection does not compose with the database default", "[
 	SetDefaultGrammarExtensions(db, {});
 	auto result = con.Query("SELECT 1");
 	REQUIRE_NO_FAIL(*result);
-	REQUIRE(result->Collection().GetValue(0, 0) == Value::INTEGER(1));
+	REQUIRE(result->Collection().GetRows().GetValue(0, 0) == Value::INTEGER(1));
 	SetDefaultGrammarExtensions(db, {Value("seven_b")});
 	RequireSeven(con);
 	DefaultGrammarExtensionsSetting::SetGlobal(db.instance.get(), db.instance->config,
 	                                           Value(LogicalType::LIST(LogicalType::VARCHAR)));
 	result = con.Query("SELECT 1");
 	REQUIRE_NO_FAIL(*result);
-	REQUIRE(result->Collection().GetValue(0, 0) == Value::INTEGER(1));
+	REQUIRE(result->Collection().GetRows().GetValue(0, 0) == Value::INTEGER(1));
 }
 
 TEST_CASE("Add and remove grammar extensions act on the effective selection", "[api][grammar_extension]") {
@@ -3283,13 +3283,13 @@ TEST_CASE("Add and remove grammar extensions act on the effective selection", "[
 	auto noop_active =
 	    noop_con.Query("SELECT active FROM duckdb_grammar_extensions() WHERE name = 'providing_grammar'");
 	REQUIRE_NO_FAIL(*noop_active);
-	REQUIRE(noop_active->Collection().GetValue(0, 0) == Value::BOOLEAN(false));
+	REQUIRE(noop_active->Collection().GetRows().GetValue(0, 0) == Value::BOOLEAN(false));
 	// restoring the default re-applies to the no-op session, so the no-op installed no opt-out
 	SetDefaultGrammarExtensions(db, {Value("providing_grammar")});
 	auto noop_follows =
 	    noop_con.Query("SELECT active FROM duckdb_grammar_extensions() WHERE name = 'providing_grammar'");
 	REQUIRE_NO_FAIL(*noop_follows);
-	REQUIRE(noop_follows->Collection().GetValue(0, 0) == Value::BOOLEAN(true));
+	REQUIRE(noop_follows->Collection().GetRows().GetValue(0, 0) == Value::BOOLEAN(true));
 	SetDefaultGrammarExtensions(db, {});
 
 	// removing a default-provided grammar opts the session out without touching the default
@@ -3297,16 +3297,16 @@ TEST_CASE("Add and remove grammar extensions act on the effective selection", "[
 	Connection removing(db);
 	auto before = removing.Query("SELECT active FROM duckdb_grammar_extensions() WHERE name = 'providing_grammar'");
 	REQUIRE_NO_FAIL(*before);
-	REQUIRE(before->Collection().GetValue(0, 0) == Value::BOOLEAN(true));
+	REQUIRE(before->Collection().GetRows().GetValue(0, 0) == Value::BOOLEAN(true));
 	REQUIRE_NO_FAIL(*removing.Query("CALL remove_grammar_extension('providing_grammar')"));
 	auto after = removing.Query("SELECT active FROM duckdb_grammar_extensions() WHERE name = 'providing_grammar'");
 	REQUIRE_NO_FAIL(*after);
-	REQUIRE(after->Collection().GetValue(0, 0) == Value::BOOLEAN(false));
+	REQUIRE(after->Collection().GetRows().GetValue(0, 0) == Value::BOOLEAN(false));
 	Connection still_default(db);
 	auto fresh_active =
 	    still_default.Query("SELECT active FROM duckdb_grammar_extensions() WHERE name = 'providing_grammar'");
 	REQUIRE_NO_FAIL(*fresh_active);
-	REQUIRE(fresh_active->Collection().GetValue(0, 0) == Value::BOOLEAN(true));
+	REQUIRE(fresh_active->Collection().GetRows().GetValue(0, 0) == Value::BOOLEAN(true));
 
 	// a no-op remove of an inactive name leaves the selection untouched: the session still
 	// follows the default rather than holding an installed empty opt-out
@@ -3315,7 +3315,7 @@ TEST_CASE("Add and remove grammar extensions act on the effective selection", "[
 	auto still_follows =
 	    still_default.Query("SELECT active FROM duckdb_grammar_extensions() WHERE name = 'providing_grammar'");
 	REQUIRE_NO_FAIL(*still_follows);
-	REQUIRE(still_follows->Collection().GetValue(0, 0) == Value::BOOLEAN(true));
+	REQUIRE(still_follows->Collection().GetRows().GetValue(0, 0) == Value::BOOLEAN(true));
 }
 
 TEST_CASE("The database default rejects values it cannot validate", "[api][grammar_extension]") {
@@ -3507,7 +3507,7 @@ TEST_CASE("A syntax error names the grammar extensions that are not active and a
 	REQUIRE(CompiledGrammar::Get(*con.context)->GrammarExtensionNames() == vector<string> {"defenestrate"});
 	auto result = con.Query("DEFENESTRATE |||");
 	REQUIRE_NO_FAIL(*result);
-	REQUIRE(result->Collection().GetValue(0, 0) == Value::INTEGER(7));
+	REQUIRE(result->Collection().GetRows().GetValue(0, 0) == Value::INTEGER(7));
 	REQUIRE(keyword_statement_transforms == 1);
 
 	// an extension is tried on top of the ones that are active
@@ -5194,7 +5194,7 @@ TEST_CASE("Invalid Grammar extensions fail grammar compilation", "[api][grammar_
 	auto result = con.Query("SET active_grammar_extensions = ['invalid_grammar_extension']");
 	REQUIRE_FAIL(result);
 	CheckGrammarExtensionTestSyntax(con);
-	auto setting = con.Query("SELECT current_setting('active_grammar_extensions')")->Collection().GetValue(0, 0);
+	auto setting = con.Query("SELECT current_setting('active_grammar_extensions')")->Collection().GetRows().GetValue(0, 0);
 	REQUIRE(ListValue::GetChildren(setting).size() == 2);
 }
 
@@ -6065,7 +6065,7 @@ TEST_CASE("Grammar extension transforms can read the query text", "[api][grammar
 	const string body = "SELECT 42 /* kept */\n-- also kept\n";
 	auto result = con.Query("/* leading */ SOURCE_TEXT (" + body + ")");
 	REQUIRE_NO_FAIL(*result);
-	REQUIRE(result->Collection().GetValue(0, 0) == Value(body));
+	REQUIRE(result->Collection().GetRows().GetValue(0, 0) == Value(body));
 }
 
 TEST_CASE("The parser's tokens keep the literal info the tokenizer cached", "[api][grammar_extension]") {

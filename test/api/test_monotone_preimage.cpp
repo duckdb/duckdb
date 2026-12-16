@@ -38,12 +38,12 @@ TEST_CASE("Rounding preimages do not apply to same-named user functions", "[api]
 				auto result = con.Query("SELECT d FROM t WHERE " + string(prefix) + name + "(d) = 1.5");
 				REQUIRE_NO_FAIL(*result);
 				REQUIRE(result->RowCount() == 1);
-				REQUIRE(result->Collection().GetValue(0, 0).GetValue<double>() == 1.5);
+				REQUIRE(result->Collection().GetRows().GetValue(0, 0).GetValue<double>() == 1.5);
 
 				result = con.Query("SELECT d FROM t WHERE " + string(prefix) + name + "(d) >= 2");
 				REQUIRE_NO_FAIL(*result);
 				REQUIRE(result->RowCount() == 1);
-				REQUIRE(result->Collection().GetValue(0, 0).GetValue<double>() == 2);
+				REQUIRE(result->Collection().GetRows().GetValue(0, 0).GetValue<double>() == 2);
 			}
 			auto result = con.Query("SELECT d FROM t WHERE system.main." + string(name) + "(d) = 1.5");
 			REQUIRE_NO_FAIL(*result);
@@ -60,7 +60,7 @@ TEST_CASE("Rounding preimages do not apply to same-named user functions", "[api]
 			auto result = con.Query("SELECT d FROM t WHERE system.main." + string(name) + "(d) = 1.5");
 			REQUIRE_NO_FAIL(*result);
 			REQUIRE(result->RowCount() == 1);
-			REQUIRE(result->Collection().GetValue(0, 0).GetValue<double>() == 1.5);
+			REQUIRE(result->Collection().GetRows().GetValue(0, 0).GetValue<double>() == 1.5);
 		}
 	}
 }

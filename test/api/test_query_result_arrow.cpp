@@ -248,7 +248,7 @@ TEST_CASE("Arrow extension types round-trip through the format", "[api][query_re
 		auto scanned = ScanBack(con, stream, std::move(arrays));
 		REQUIRE(!scanned->HasError());
 		REQUIRE(scanned->Collection().Count() == ROWS);
-		REQUIRE(scanned->Collection().GetValue(0, 0).ToString() == "4ac7a9e9-607c-4c8a-84f3-843f0191e3fd");
+		REQUIRE(scanned->Collection().GetRows().GetValue(0, 0).ToString() == "4ac7a9e9-607c-4c8a-84f3-843f0191e3fd");
 	}
 	SECTION("JSON") {
 		if (!db.ExtensionIsLoaded("json")) {
@@ -262,7 +262,7 @@ TEST_CASE("Arrow extension types round-trip through the format", "[api][query_re
 		auto scanned = ScanBack(con, stream, std::move(arrays));
 		REQUIRE(!scanned->HasError());
 		REQUIRE(scanned->Collection().Count() == ROWS);
-		REQUIRE(scanned->Collection().GetValue(0, 0).ToString() == "{\"a\":1}");
+		REQUIRE(scanned->Collection().GetRows().GetValue(0, 0).ToString() == "{\"a\":1}");
 	}
 }
 

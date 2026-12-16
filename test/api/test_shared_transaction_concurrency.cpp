@@ -70,7 +70,7 @@ void Exec(Connection &con, const string &query, ErrorLog &log) {
 int64_t Scalar(Connection &con, const string &query) {
 	auto result = con.Query(query);
 	REQUIRE_NO_FAIL(*result);
-	return result->Collection().GetValue(0, 0).GetValue<int64_t>();
+	return result->Collection().GetRows().GetValue(0, 0).GetValue<int64_t>();
 }
 
 //! A database with `count` connections that all participate in one shared transaction
@@ -87,7 +87,7 @@ struct SharedTransaction {
 		REQUIRE_NO_FAIL(cons[0]->Query("BEGIN TRANSACTION"));
 		auto result = cons[0]->Query("SELECT share_transaction()");
 		REQUIRE_NO_FAIL(*result);
-		share_id = result->Collection().GetValue(0, 0).ToString();
+		share_id = result->Collection().GetRows().GetValue(0, 0).ToString();
 		for (idx_t i = 1; i < cons.size(); i++) {
 			REQUIRE_NO_FAIL(cons[i]->Query("JOIN TRANSACTION '" + share_id + "'"));
 		}
@@ -721,7 +721,7 @@ TEST_CASE("Joining and leaving a shared transaction while it is in use", "[api][
 			REQUIRE_NO_FAIL(owner.Query("BEGIN TRANSACTION"));
 			auto result = owner.Query("SELECT share_transaction()");
 			REQUIRE_NO_FAIL(*result);
-			auto share_id = result->Collection().GetValue(0, 0).ToString();
+			auto share_id = result->Collection().GetRows().GetValue(0, 0).ToString();
 			vector<unique_ptr<Connection>> joined;
 			for (idx_t i = 0; i < 3; i++) {
 				joined.push_back(make_uniq<Connection>(db));
@@ -831,7 +831,7 @@ TEST_CASE("Joining and leaving a shared transaction while it is in use", "[api][
 		        Scalar(shared[1], "SELECT current_connection_id()"));
 		REQUIRE(Scalar(shared[0], "SELECT current_query_id()") != Scalar(shared[1], "SELECT current_query_id()"));
 		// sharing again returns the same identifier, also from a joined connection
-		REQUIRE(shared[1].Query("SELECT share_transaction()")->Collection().GetValue(0, 0).ToString() ==
+		REQUIRE(shared[1].Query("SELECT share_transaction()")->Collection().GetRows().GetValue(0, 0).ToString() ==
 		        shared.share_id);
 		shared.Commit();
 	}

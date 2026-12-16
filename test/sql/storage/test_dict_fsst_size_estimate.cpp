@@ -69,8 +69,8 @@ idx_t WrittenSize(Connection &con, const string &database, const string &query) 
 	auto result = con.Query("SELECT used_blocks, block_size FROM pragma_database_size() WHERE database_name = '" +
 	                        database + "'");
 	REQUIRE_NO_FAIL(*result);
-	auto used_blocks = result->Collection().GetValue(0, 0).GetValue<int64_t>();
-	auto block_size = result->Collection().GetValue(1, 0).GetValue<int64_t>();
+	auto used_blocks = result->Collection().GetRows().GetValue(0, 0).GetValue<int64_t>();
+	auto block_size = result->Collection().GetRows().GetValue(1, 0).GetValue<int64_t>();
 	// one block holds the catalog
 	return UnsafeNumericCast<idx_t>((used_blocks - 1) * block_size);
 }

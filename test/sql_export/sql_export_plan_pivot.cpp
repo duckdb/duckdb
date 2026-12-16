@@ -66,7 +66,7 @@ static void RequirePivotStreamingEffects(Connection &connection) {
 		REQUIRE_FALSE(stream.HasError());
 		auto effect = connection.Query("SELECT currval('" + sequence + "')");
 		REQUIRE_NO_FAIL(*effect);
-		REQUIRE(effect->Collection().GetValue(0, 0) == Value::BIGINT(5000));
+		REQUIRE(effect->Collection().GetRows().GetValue(0, 0) == Value::BIGINT(5000));
 	}
 }
 

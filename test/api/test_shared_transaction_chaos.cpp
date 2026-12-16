@@ -149,7 +149,7 @@ void RunChaosRound(idx_t round, const string &path, idx_t connection_count, idx_
 		REQUIRE_NO_FAIL(cons[0]->Query("CREATE TEMPORARY TABLE tmp(i INTEGER)"));
 		auto id_result = cons[0]->Query("SELECT share_transaction()");
 		REQUIRE_NO_FAIL(*id_result);
-		auto share_id = id_result->Collection().GetValue(0, 0).ToString();
+		auto share_id = id_result->Collection().GetRows().GetValue(0, 0).ToString();
 		for (idx_t i = 1; i < connection_count; i++) {
 			REQUIRE_NO_FAIL(cons[i]->Query("JOIN TRANSACTION '" + share_id + "'"));
 		}
@@ -253,11 +253,11 @@ void RunChaosRound(idx_t round, const string &path, idx_t connection_count, idx_
 		// the primary key index is consistent with the table
 		auto count = setup.Query("SELECT count(*) FROM pk");
 		if (!count->HasError()) {
-			auto expected = count->Collection().GetValue(0, 0).GetValue<int64_t>();
+			auto expected = count->Collection().GetRows().GetValue(0, 0).GetValue<int64_t>();
 			REQUIRE_NO_FAIL(setup.Query("INSERT INTO pk VALUES (-1, 'probe')"));
 			auto probe = setup.Query("SELECT count(*) FROM pk");
 			REQUIRE_NO_FAIL(*probe);
-			REQUIRE(probe->Collection().GetValue(0, 0).GetValue<int64_t>() == expected + 1);
+			REQUIRE(probe->Collection().GetRows().GetValue(0, 0).GetValue<int64_t>() == expected + 1);
 		}
 		auto check = setup.Query("CHECKPOINT");
 		if (check->HasError()) {

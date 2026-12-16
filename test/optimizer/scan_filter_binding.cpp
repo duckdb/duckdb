@@ -401,8 +401,8 @@ TEST_CASE("Native scans fully admit unary and mapped expressions", "[optimizer][
 	auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(plan)));
 	REQUIRE_NO_FAIL(*result);
 	REQUIRE(result->RowCount() == 2);
-	REQUIRE(result->Collection().GetValue(0, 0) == Value::INTEGER(unary ? 2 : 0));
-	REQUIRE(result->Collection().GetValue(0, 1) == Value::INTEGER(3));
+	REQUIRE(result->Collection().GetRows().GetValue(0, 0) == Value::INTEGER(unary ? 2 : 0));
+	REQUIRE(result->Collection().GetRows().GetValue(0, 1) == Value::INTEGER(3));
 	con.Rollback();
 }
 
@@ -969,7 +969,7 @@ TEST_CASE("VARIANT SQL filters retain their bound comparison semantics after res
 	REQUIRE_NO_FAIL(*result);
 	REQUIRE(result->ColumnCount() == 1);
 	REQUIRE(result->RowCount() == 1);
-	REQUIRE(result->Collection().GetValue(0, 0) == Value::INTEGER(42));
+	REQUIRE(result->Collection().GetRows().GetValue(0, 0) == Value::INTEGER(42));
 	con.Rollback();
 }
 

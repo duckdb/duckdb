@@ -80,7 +80,7 @@ TEST_CASE("Test prepared EXPLAIN ANALYZE", "[api]") {
 	for (idx_t i = 0; i < 2; i++) {
 		auto result = prepared->Execute();
 		REQUIRE_NO_FAIL(*result);
-		auto plan = result->Collection().GetValue(1, 0).ToString();
+		auto plan = result->Collection().GetRows().GetValue(1, 0).ToString();
 		REQUIRE(!StringUtil::Contains(plan, "Query profiling is disabled"));
 		REQUIRE(StringUtil::Contains(plan, "Total Time"));
 	}
@@ -216,7 +216,7 @@ TEST_CASE("Test that prepared statements live in the client context", "[api]") {
 
 	auto prepared_statement_count = [&con]() {
 		auto result = con.Query("SELECT count(*) FROM duckdb_prepared_statements()");
-		return result->Collection().GetValue(0, 0).GetValue<int64_t>();
+		return result->Collection().GetRows().GetValue(0, 0).GetValue<int64_t>();
 	};
 	REQUIRE(prepared_statement_count() == 0);
 

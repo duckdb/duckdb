@@ -246,8 +246,8 @@ TEST_CASE("Exported row-id position with physical coordinates around the logical
 		connection.Rollback();
 		REQUIRE_NO_FAIL(*connection.Query(exported.GetValue().query->ToString()));
 		auto result = connection.Query("SELECT v FROM rowid_layout ORDER BY i");
-		REQUIRE(result->Collection().GetValue(0, 0) == Value::INTEGER(0));
-		REQUIRE(result->Collection().GetValue(0, 1) == Value::INTEGER(99));
+		REQUIRE(result->Collection().GetRows().GetValue(0, 0) == Value::INTEGER(0));
+		REQUIRE(result->Collection().GetRows().GetValue(0, 1) == Value::INTEGER(99));
 	};
 
 	SECTION("UPDATE keys the leading logical row id, not the trailing position") {
@@ -289,8 +289,8 @@ TEST_CASE("Exported row-id position with physical coordinates around the logical
 		connection.Rollback();
 		REQUIRE_NO_FAIL(*connection.Query(exported.GetValue().query->ToString()));
 		auto result = connection.Query("SELECT v FROM rowid_layout ORDER BY i");
-		REQUIRE(result->Collection().GetValue(0, 0) == Value::INTEGER(0));
-		REQUIRE(result->Collection().GetValue(0, 1) == Value::INTEGER(99));
+		REQUIRE(result->Collection().GetRows().GetValue(0, 0) == Value::INTEGER(0));
+		REQUIRE(result->Collection().GetRows().GetValue(0, 1) == Value::INTEGER(99));
 	}
 
 	SECTION("DELETE finds the logical row id among the aliased references") {
@@ -301,6 +301,6 @@ TEST_CASE("Exported row-id position with physical coordinates around the logical
 		REQUIRE_NO_FAIL(*connection.Query(exported.GetValue().query->ToString()));
 		auto result = connection.Query("SELECT i FROM rowid_layout");
 		REQUIRE(result->RowCount() == 1);
-		REQUIRE(result->Collection().GetValue(0, 0) == Value::INTEGER(10));
+		REQUIRE(result->Collection().GetRows().GetValue(0, 0) == Value::INTEGER(10));
 	}
 }
