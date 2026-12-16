@@ -448,6 +448,8 @@ class SerializerSQLLogicContext(SQLLogicContext):
             "no_vector_verification",
             "notmusl",
             "ram",
+            # built into the core library, older test specs still require it
+            "autocomplete",
         ]
 
         param = statement.header.parameters[0].lower()
@@ -512,7 +514,6 @@ class SQLLogicTestSerializer(SQLLogicRunner):
             "icu",
             "tpcds",
             "sqlite_scanner",
-            "autocomplete",
             "inet",
         ]
         self.original_sqlite_test = self.test.is_sqlite_test()

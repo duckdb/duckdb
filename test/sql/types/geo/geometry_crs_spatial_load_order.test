@@ -1,0 +1,26 @@
+# name: test/sql/types/geo/geometry_crs_spatial_load_order.test
+# description: Named default CRS codes must resolve after LOAD spatial replaced the default coordinate-system generator, before anything touched the default table (duckdb-wasm#2199)
+# group: [geo]
+
+require spatial
+
+statement ok
+LOAD spatial;
+
+# the first use of a named CRS happens after the spatial load - this must not depend on
+# the default coordinate-system table having been touched first
+query I
+SELECT 'POINT(0 0)'::GEOMETRY::GEOMETRY('OGC:CRS84');
+----
+POINT (0 0)
+
+query I
+SELECT 'POINT(0 0)'::GEOMETRY::GEOMETRY('OGC:CRS83');
+----
+POINT (0 0)
+
+# numeric authority codes resolve through the spatial extension
+query I
+SELECT 'POINT(0 0)'::GEOMETRY::GEOMETRY('EPSG:4326');
+----
+POINT (0 0)

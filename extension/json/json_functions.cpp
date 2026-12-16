@@ -35,10 +35,10 @@ JSONPathType JSONReadFunctionData::CheckPath(Context &context, const Value &path
 			path = string(ptr, len);
 		} else if (path_val.type().IsIntegral()) {
 			path = "$[" + string(ptr, len) + "]";
-		} else if (memchr(ptr, '"', len)) {
-			path = "/" + string(ptr, len);
 		} else {
-			path = "$.\"" + string(ptr, len) + "\"";
+			auto key = StringUtil::Replace(string(ptr, len), "\\", "\\\\");
+			key = StringUtil::Replace(key, "\"", "\\\"");
+			path = "$.\"" + key + "\"";
 		}
 		len = path.length();
 		if (*path.c_str() == '$') {
@@ -170,10 +170,11 @@ vector<ScalarFunctionSet> JSONFunctions::GetScalarFunctions() {
 	// Extract functions
 	AddAliases({"json_extract", "json_extract_path"}, GetExtractFunction(), functions);
 	AddAliases({"json_extract_string", "json_extract_path_text", "->>"}, GetExtractStringFunction(), functions);
+	functions.push_back(GetSubscriptFunction());
 
 	// Create functions
 	functions.push_back(GetArrayFunction());
-	functions.push_back(GetObjectFunction());
+	AddAliases({"json_object", "json_build_object"}, GetObjectFunction(), functions);
 	AddAliases({"to_json", "json_quote"}, GetToJSONFunction(), functions);
 	functions.push_back(ScalarFunctionSet(GetJSONCopyToJSONFunction()));
 	functions.push_back(ScalarFunctionSet(GetJSONCopyToGeoJSONFunction()));

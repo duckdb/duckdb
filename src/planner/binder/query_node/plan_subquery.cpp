@@ -81,6 +81,16 @@ static bool IsExtremumRewriteValid(Binder &binder, const BoundSubqueryExpression
 	            .CanOverrideDefaultCast(expr.GetChildTypes()[0], expr.GetChildTargets()[0]);
 }
 
+//! A VARCHAR key of a plain collation (nocase, noaccent) is typed as its argument is, and the rewrite compares it by
+//! value. Its type states the binary collation, so that nothing bound over it, the extremum or the SQL of the plan
+//! bound again under a default collation, collates it once more
+static void StateBinaryCollation(Expression &key) {
+	auto &type = key.GetReturnType();
+	if (type.id() == LogicalTypeId::VARCHAR && !type.HasAlias()) {
+		key.SetReturnType(LogicalType::VARCHAR_COLLATION("binary"));
+	}
+}
+
 static unique_ptr<Expression> PlanExtremumRewrite(Binder &binder, BoundSubqueryExpression &expr,
                                                   unique_ptr<LogicalOperator> &plan) {
 	auto &child_type = expr.GetChildTypes()[0];
@@ -101,19 +111,35 @@ static unique_ptr<Expression> PlanExtremumRewrite(Binder &binder, BoundSubqueryE
 	auto &compare_type = expr.GetChildTargets()[0];
 	vector<unique_ptr<Expression>> min_max_children;
 	auto min_max_child = bound_colref->Copy();
+	if (child_type != compare_type && (child_type.id() == LogicalTypeId::ENUM || compare_type.IsNested())) {
+		// a cast of a nested value or an ENUM does not keep the order of the column, so the rows are cast below the
+		// aggregate. The cast also types the column as the comparison does, which the collation of a nested type
+		// requires, as it is pushed field by field
+		min_max_child = BoundCastExpression::AddCastToType(binder.context, std::move(min_max_child), compare_type);
+	}
 	// The comparison may carry a collation the subquery column does not, and the extremum has to be taken
 	// under that collation, so it is pushed here. BIT and VARIANT are the exception: min/max pushes its own
 	// collation for those, and doing it first makes that branch a no-op, after which the aggregate falls
 	// through to its binary-key implementation whose return type is BLOB.
+	// Where the collation is pushed, the extremum is a comparison key (a BLOB for an ICU collation, a UBIGINT for a
+	// TIMETZ) rather than a value of the compared type
+	bool extremum_is_key = false;
 	if (compare_type.id() != LogicalTypeId::BIT && compare_type.id() != LogicalTypeId::VARIANT) {
-		ExpressionBinder::PushCollation(binder.context, min_max_child, compare_type);
+		extremum_is_key = ExpressionBinder::PushCollation(binder.context, min_max_child, compare_type);
+	}
+	if (extremum_is_key) {
+		StateBinaryCollation(*min_max_child);
 	}
 	min_max_children.push_back(std::move(min_max_child));
 
 	auto extremum_fun = GetBuiltinAggregateFunction(binder.context, is_min ? MinFun::Name : MaxFun::Name,
 	                                                {min_max_children[0]->GetReturnType()});
+	// a key holds its collation already, so binding the aggregate must not add the default collation to it, nor to
+	// the VARCHAR fields of a nested key
+	function_binder.arguments_collated = extremum_is_key;
 	auto extremum_aggr = function_binder.BindAggregateFunction(extremum_fun, std::move(min_max_children), nullptr,
 	                                                           AggregateType::NON_DISTINCT);
+	function_binder.arguments_collated = false;
 	auto extremum_type = extremum_aggr->GetReturnType();
 	aggregate_list.push_back(std::move(extremum_aggr));
 
@@ -142,7 +168,7 @@ static unique_ptr<Expression> PlanExtremumRewrite(Binder &binder, BoundSubqueryE
 	    make_uniq<BoundColumnRefExpression>(LogicalType::BIGINT, ColumnBinding(aggr_index, ProjectionIndex(2)));
 	// reference the aggregate by the type it actually produces, not by the subquery column type
 	auto extremum_ref =
-	    make_uniq<BoundColumnRefExpression>(extremum_type, ColumnBinding(aggr_index, ProjectionIndex(0)));
+	    make_uniq<BoundColumnRefExpression>(std::move(extremum_type), ColumnBinding(aggr_index, ProjectionIndex(0)));
 
 	auto &x_expr = *expr.GetChildrenMutable()[0];
 
@@ -159,19 +185,21 @@ static unique_ptr<Expression> PlanExtremumRewrite(Binder &binder, BoundSubqueryE
 	current_else =
 	    make_uniq<BoundCaseExpression>(std::move(count_star_gt_count_child), null_val->Copy(), std::move(current_else));
 
-	// 3. WHEN X > MIN(Y) THEN TRUE
+	// 3. WHEN X > MIN(Y) THEN TRUE, both sides under the collation of the compared type
 	auto x_cast = BoundCastExpression::AddCastToType(binder.context, x_expr.Copy(), compare_type);
-	auto extremum_cast = BoundCastExpression::AddCastToType(binder.context, std::move(extremum_ref), compare_type);
+	ExpressionBinder::PushCollation(binder.context, x_cast, compare_type);
+	if (extremum_is_key) {
+		StateBinaryCollation(*x_cast);
+	}
+	unique_ptr<Expression> extremum = std::move(extremum_ref);
+	if (!extremum_is_key) {
+		extremum = BoundCastExpression::AddCastToType(binder.context, std::move(extremum), compare_type);
+		ExpressionBinder::PushCollation(binder.context, extremum, compare_type);
+	}
+	// else the extremum is the key already, which orders as the comparison does and has no cast back to the
+	// compared type, so the key of X is compared with it as it is
 	unique_ptr<Expression> x_op_min =
-	    BoundComparisonExpression::Create(cmp_type, std::move(x_cast), std::move(extremum_cast));
-
-	// Push collations for the comparison
-	ExpressionBinder::PushCollation(binder.context,
-	                                BoundComparisonExpression::LeftMutable(x_op_min->Cast<BoundFunctionExpression>()),
-	                                compare_type);
-	ExpressionBinder::PushCollation(binder.context,
-	                                BoundComparisonExpression::RightMutable(x_op_min->Cast<BoundFunctionExpression>()),
-	                                compare_type);
+	    BoundComparisonExpression::Create(cmp_type, std::move(x_cast), std::move(extremum));
 
 	current_else = make_uniq<BoundCaseExpression>(std::move(x_op_min), true_val->Copy(), std::move(current_else));
 
@@ -395,7 +423,6 @@ static unique_ptr<Expression> PlanUncorrelatedSubquery(Binder &binder, BoundSubq
 			}
 
 			// Create a struct expression from the subquery columns using the "row" function
-			FunctionBinder function_binder(binder);
 			auto struct_expr = BindBuiltinScalarFunction(binder.context, RowFun::Name, std::move(struct_children));
 
 			JoinCondition cond(std::move(expr.GetChildrenMutable()[0]), std::move(struct_expr), expr.ComparisonType());
@@ -693,6 +720,17 @@ static bool JoinSideContributesOutput(JoinType join_type, idx_t side) {
 	return join_type != JoinType::SEMI && join_type != JoinType::ANTI && join_type != JoinType::MARK;
 }
 
+static void CollectDummyScanBindings(LogicalOperator &op, column_binding_set_t &bindings) {
+	if (op.type == LogicalOperatorType::LOGICAL_DUMMY_SCAN) {
+		for (auto &binding : op.GetColumnBindings()) {
+			bindings.insert(binding);
+		}
+	}
+	for (auto &child : op.children) {
+		CollectDummyScanBindings(*child, bindings);
+	}
+}
+
 BindingReplacementGraph RecursiveDependentJoinPlanner::NormalizeJoinConditionOperands(unique_ptr<LogicalOperator> &op) {
 	BindingReplacementGraph result;
 	if (op->type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
@@ -727,8 +765,15 @@ BindingReplacementGraph RecursiveDependentJoinPlanner::NormalizeJoinConditionOpe
 		auto projection_index = binder.GenerateTableIndex();
 		vector<unique_ptr<Expression>> expressions;
 		expressions.reserve(child_bindings.size() + operands.size());
+		// flattening replaces a dummy scan by the delim scan, so its column is forwarded as the NULL it emits
+		column_binding_set_t dummy_bindings;
+		CollectDummyScanBindings(*child, dummy_bindings);
 		for (idx_t i = 0; i < child_bindings.size(); i++) {
-			expressions.push_back(make_uniq<BoundColumnRefExpression>(child_types[i], child_bindings[i]));
+			if (dummy_bindings.find(child_bindings[i]) != dummy_bindings.end()) {
+				expressions.push_back(make_uniq<BoundConstantExpression>(Value(child_types[i])));
+			} else {
+				expressions.push_back(make_uniq<BoundColumnRefExpression>(child_types[i], child_bindings[i]));
+			}
 		}
 		for (auto &operand_ptr : operands) {
 			// hoist each outer reference into the projection and keep the operand in place
@@ -937,7 +982,7 @@ static BindingReplacementGraph PlanLateralUnnest(Binder &binder, unique_ptr<Logi
 		return replacements;
 	}
 
-	vector<unique_ptr<LogicalOperator>> operators;
+	auto operators = vector<unique_ptr<LogicalOperator>>::WithCapacity(operator_count);
 	auto right = std::move(join.children[1]);
 	for (idx_t i = 0; i < operator_count; i++) {
 		auto child = std::move(right->children[0]);

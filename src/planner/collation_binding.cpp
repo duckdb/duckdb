@@ -74,7 +74,7 @@ static vector<CollationFunctionName> GetVarcharCollationFunctions(ClientContext 
 	// replace default collation with system collation
 	auto str_collation = StringType::GetCollation(sql_type);
 	string collation;
-	if (str_collation.empty()) {
+	if (str_collation.empty() && type != CollationType::EXPLICIT_COLLATIONS) {
 		collation = Settings::Get<DefaultCollationSetting>(context);
 	} else {
 		collation = str_collation;
@@ -222,7 +222,8 @@ static bool PushStructCollation(ClientContext &context, unique_ptr<Expression> &
 		                                                std::move(arguments));
 		// Wrap the extracted field in its collation functions, recursing into nested fields.
 		requires_collation |= binding.PushCollation(context, field, child_types[i].second, type);
-		field->SetAlias(Identifier(child_types[i].first));
+		// a STRUCT member is passed by name to struct_pack, also when that name is empty
+		field->SetAlias(is_tuple ? Identifier() : child_types[i].first.AsSet());
 		fields.push_back(std::move(field));
 	}
 

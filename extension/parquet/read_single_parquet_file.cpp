@@ -27,6 +27,16 @@ struct ReadSingleParquetFileData : public TableFunctionData {
 	//! The expressions the reader evaluates on columns instead of reading them (e.g. their length for strlen)
 	unordered_map<idx_t, ParquetReaderProjectionExpression> projection_expressions;
 
+	//! The schema is read from the file during binding
+	bool SupportStatementCache() const override {
+		return false;
+	}
+
+	//! The file and the read options identify the scan within a query
+	bool IsIdentifiedByCall() const override {
+		return true;
+	}
+
 	//! Read the given column as the result of an expression on it - the column then has the type of that result
 	void AddProjectionExpression(idx_t column_idx, const ParquetReaderProjectionExpression &expression) {
 		projection_expressions[column_idx] = expression;
@@ -230,7 +240,7 @@ static unique_ptr<GlobalTableFunctionState> ReadSingleParquetFileInitGlobal(Clie
 	reader.column_indexes = std::move(column_indexes);
 	if (input.filters) {
 		// the filters are evaluated by the reader itself, so that row groups can be pruned on them
-		reader.filters = input.filters->Copy();
+		reader.filters = input.filters->CopyForExecution();
 	}
 	if (file_input.filter_global_indices) {
 		reader.filter_global_indices = *file_input.filter_global_indices;
@@ -303,12 +313,6 @@ static void ReadSingleParquetFilePrepareBatch(ClientContext &context, TableFunct
 	lstate.has_row_group = true;
 }
 
-//! Pre-open the handle the scan reads the file through, so that claiming a row group does not have to open the file
-static void ReadSingleParquetFilePrepareReadAhead(ClientContext &context, TableFunctionInput &input) {
-	auto &gstate = input.global_state->Cast<ReadSingleParquetFileGlobalState>();
-	gstate.reader->PrepareReadAhead(context, gstate.state);
-}
-
 //! The parquet reader can always be read ahead - the row group a thread claimed is loaded before it is scanned
 static bool ReadSingleParquetFileSupportsReadAhead(optional_ptr<const FunctionData> bind_data) {
 	return true;
@@ -322,6 +326,12 @@ static AsyncResult ReadSingleParquetFileScheduleIO(ClientContext &context, Table
 		return SourceResultType::HAVE_MORE_OUTPUT;
 	}
 	return gstate.reader->ScheduleIO(context, gstate.state, lstate.state);
+}
+
+static optional_idx ReadSingleParquetFileGetScanAffinity(TableFunctionInput &input) {
+	auto &gstate = input.global_state->Cast<ReadSingleParquetFileGlobalState>();
+	auto &lstate = input.local_state->Cast<ReadSingleParquetFileLocalState>();
+	return gstate.reader->GetScanAffinity(lstate.state);
 }
 
 //! Release the row group this thread was reading
@@ -506,7 +516,10 @@ bool ParquetScanFunction::ProjectionExpressionPushdown(ClientContext &context,
 		return false;
 	}
 	// We run scalar function pushdown after filter pushdown - a filter pushed into the scan needs the column itself
-	if (input.get.table_filters.HasFilter(input.column_index)) {
+	bool used_by_filter = false;
+	input.get.table_filters.VisitColumns(
+	    [&](ProjectionIndex column) { used_by_filter |= column == input.column_index; });
+	if (used_by_filter) {
 		return false;
 	}
 	auto &file = bind_data.union_readers[0]->Cast<TableFunctionUnionData>();
@@ -578,7 +591,8 @@ TableFunction ParquetScanFunction::GetSingleFileFunction() {
 	read_parquet.late_materialization = true;
 	read_parquet.get_row_id_columns = ReadSingleParquetFileRowIdColumns;
 	read_parquet.filter_pushdown = true;
-	read_parquet.filter_prune = true;
+	// the scan emits every column it reads: the columns that are only used in filters are not pruned here
+	read_parquet.filter_prune = false;
 	ParquetScanFunction::AddNamedParameters(read_parquet);
 	return read_parquet;
 }
@@ -592,11 +606,12 @@ TableFunctionMultiFileSettings ParquetScanFunction::GetMultiFileSettings() {
 	settings.finish_batch = ReadSingleParquetFileFinishBatch;
 	settings.supports_read_ahead = ReadSingleParquetFileSupportsReadAhead;
 	settings.schedule_io = ReadSingleParquetFileScheduleIO;
-	settings.prepare_read_ahead = ReadSingleParquetFilePrepareReadAhead;
+	settings.get_scan_affinity = ReadSingleParquetFileGetScanAffinity;
 	settings.get_file_columns = ReadSingleParquetFileColumns;
 	// the order the filters are best applied in is learned while reading, and carries over to the next file
 	settings.reuses_local_state = true;
 	settings.reports_bytes_scanned = true;
+	settings.supports_deletion_filter = true;
 	return settings;
 }
 

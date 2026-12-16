@@ -2,6 +2,7 @@
 #include "duckdb_cpp.hpp"
 #include "duckdb_v2.h"
 #include "test_cpp_api.hpp"
+#include "test_helpers.hpp"
 
 #include <atomic>
 #include <optional>
@@ -681,6 +682,194 @@ TEST_CASE("Stable C++API: ScalarExecutor reference arguments", "[cpp_api]") {
 
 	REQUIRE(CollectInts(conn.Execute("SELECT exec_ref_add(r::INTEGER, 100) FROM range(3) t(r)")) ==
 	        std::vector<int32_t> {100, 101, 102});
+}
+
+namespace {
+
+// Collect a single VARCHAR column, keeping NULLs as nullopt.
+std::vector<std::optional<std::string>> CollectNullableStrings(QueryResult result) {
+	std::vector<std::optional<std::string>> out;
+	while (auto chunk = result.FetchChunk()) {
+		VectorReader<std::optional<std::string_view>> values(chunk.GetVector(0));
+		for (idx_t i = 0; i < chunk.GetRowCount(); i++) {
+			auto value = values.Get(i);
+			out.push_back(value ? std::optional<std::string>(std::string(*value)) : std::nullopt);
+		}
+	}
+	return out;
+}
+
+// The layouts of the argument vectors exec_strlen was called with.
+std::atomic<bool> seen_layout[4];
+
+void ResetSeenLayouts() {
+	for (auto &seen : seen_layout) {
+		seen = false;
+	}
+}
+
+void StrlenExec(ScalarFunction::ExecInput &input) {
+	seen_layout[static_cast<uint8_t>(input.GetArg(0).GetVectorType())] = true;
+	ScalarExecutor::Execute<int64_t, std::string_view>(
+	    input, [](std::string_view s) { return static_cast<int64_t>(s.size()); });
+}
+
+// repeat(s, n) built in one reused buffer, NULL for a negative count.
+void RepeatExec(ScalarFunction::ExecInput &input) {
+	std::string buffer;
+	ScalarExecutor::Execute<std::optional<std::string_view>, std::string_view, int32_t>(
+	    input, [&](std::string_view s, int32_t n) -> std::optional<std::string_view> {
+		    if (n < 0) {
+			    return std::nullopt;
+		    }
+		    buffer.clear();
+		    for (int32_t i = 0; i < n; i++) {
+			    buffer += s;
+		    }
+		    return std::string_view(buffer);
+	    });
+}
+
+// A new std::string per row.
+void BracketExec(ScalarFunction::ExecInput &input) {
+	ScalarExecutor::Execute<std::string, std::string_view>(
+	    input, [](std::string_view s) { return "[" + std::string(s) + "]"; });
+}
+
+// [0, n) as a list, an empty list for 0 and NULL for a negative count.
+void CountUpExec(ScalarFunction::ExecInput &input) {
+	const auto count = input.GetRowCount();
+	VectorReader<int32_t> counts(input.GetArg(0));
+	auto result = input.GetResult();
+	ListVectorWriter<int32_t> writer(result, count);
+	for (idx_t row = 0; row < count; row++) {
+		if (!counts.IsValid(row) || counts.Get(row) < 0) {
+			writer.SetNull(row);
+			continue;
+		}
+		writer.StartList(row);
+		for (int32_t i = 0; i < counts.Get(row); i++) {
+			writer.Append(i);
+		}
+	}
+	writer.Finish();
+}
+
+} // namespace
+
+TEST_CASE("Stable C++API: ScalarExecutor string_view arguments in every layout", "[cpp_api]") {
+	auto db = Instance(":memory:");
+	auto conn = db.Connect();
+	auto &factory = conn.GetFactory();
+
+	auto strlen_fun = ScalarFunction::Create(conn.GetFactory());
+	strlen_fun.SetName("exec_strlen").SetExecCallback(StrlenExec);
+	strlen_fun.GetSignature()
+	    .AddParameter("s", factory.ParseType("VARCHAR"))
+	    .SetReturnType(factory.ParseType("BIGINT"));
+	conn.Register(strlen_fun);
+
+	// Inlined and heap strings, and a NULL.
+	auto rows = CollectNullableInts(conn.Execute(
+	    "SELECT exec_strlen(s)::INTEGER FROM (VALUES ('abc'), (NULL), ('a string longer than inlined')) t(s)"));
+	auto expected = std::vector<std::pair<bool, int32_t>> {{true, 3}, {false, 0}, {true, 28}};
+	REQUIRE(rows == expected);
+
+	// Constant, flat and dictionary vectors, with NULLs.
+	ResetSeenLayouts();
+	REQUIRE(CollectInts(conn.Execute("SELECT bool_and(exec_strlen(v) IS NOT DISTINCT FROM strlen(v))::INTEGER "
+	                                 "FROM test_vector_types(NULL::VARCHAR) t(v)")) == std::vector<int32_t> {1});
+	REQUIRE(seen_layout[static_cast<uint8_t>(VectorType::FLAT)]);
+	REQUIRE(seen_layout[static_cast<uint8_t>(VectorType::CONSTANT)]);
+	REQUIRE(seen_layout[static_cast<uint8_t>(VectorType::DICTIONARY)]);
+}
+
+TEST_CASE("Stable C++API: ScalarExecutor string_view arguments of FSST vectors", "[cpp_api]") {
+	auto db = Instance(":memory:");
+	auto conn = db.Connect();
+	auto &factory = conn.GetFactory();
+
+	auto strlen_fun = ScalarFunction::Create(conn.GetFactory());
+	strlen_fun.SetName("exec_strlen").SetExecCallback(StrlenExec);
+	strlen_fun.GetSignature()
+	    .AddParameter("s", factory.ParseType("VARCHAR"))
+	    .SetReturnType(factory.ParseType("BIGINT"));
+	conn.Register(strlen_fun);
+
+	// Plain FSST segments exist in the v1.0.0 storage format; a column without NULLs is scanned a vector at a time.
+	const auto path = duckdb::TestCreatePath("cpp_executor_fsst.db");
+	conn.Execute("ATTACH '" + path + "' AS fs (STORAGE_VERSION 'v1.0.0')").Drain();
+	conn.Execute("SET force_compression = 'fsst'").Drain();
+	conn.Execute("SET enable_fsst_vectors = true").Drain();
+	conn.Execute("CREATE TABLE fs.f AS SELECT 'a compressible text ' || (i % 97) AS s FROM range(100000) t(i)").Drain();
+	conn.Execute("CHECKPOINT fs").Drain();
+
+	ResetSeenLayouts();
+	REQUIRE(CollectInts(conn.Execute("SELECT (sum(exec_strlen(s)) = sum(strlen(s)) AND count(exec_strlen(s)) = "
+	                                 "count(s))::INTEGER FROM fs.f")) == std::vector<int32_t> {1});
+	// The scan hands over FSST vectors, which the reader flattens before viewing.
+	REQUIRE(seen_layout[static_cast<uint8_t>(VectorType::OTHER)]);
+}
+
+TEST_CASE("Stable C++API: ScalarExecutor string results", "[cpp_api]") {
+	auto db = Instance(":memory:");
+	auto conn = db.Connect();
+	auto &factory = conn.GetFactory();
+	const auto varchar = factory.ParseType("VARCHAR");
+
+	auto repeat = ScalarFunction::Create(conn.GetFactory());
+	repeat.SetName("exec_repeat").SetExecCallback(RepeatExec);
+	repeat.GetSignature()
+	    .AddParameter("s", varchar)
+	    .AddParameter("n", factory.ParseType("INTEGER"))
+	    .SetReturnType(varchar);
+	conn.Register(repeat);
+
+	// Inlined and heap results, a NULL argument, a nullopt result, and an empty string.
+	auto rows = CollectNullableStrings(conn.Execute(
+	    "SELECT exec_repeat(s, n) FROM (VALUES ('ab', 2), (NULL, 1), ('x', -1), ('long text ', 3), ('y', 0)) t(s, n)"));
+	auto expected = std::vector<std::optional<std::string>> {"abab", std::nullopt, std::nullopt,
+	                                                         "long text long text long text ", ""};
+	REQUIRE(rows == expected);
+
+	// No NULLs in a whole vector: the result needs no mask.
+	REQUIRE(CollectInts(conn.Execute("SELECT sum(strlen(exec_repeat('abcdef', (r % 5)::INTEGER)))::INTEGER FROM "
+	                                 "range(5000) t(r)")) == std::vector<int32_t> {60000});
+
+	auto bracket = ScalarFunction::Create(conn.GetFactory());
+	bracket.SetName("exec_bracket").SetExecCallback(BracketExec);
+	bracket.GetSignature().AddParameter("s", varchar).SetReturnType(varchar);
+	conn.Register(bracket);
+
+	rows = CollectNullableStrings(
+	    conn.Execute("SELECT exec_bracket(s) FROM (VALUES ('a'), (NULL), ('a string longer than inlined')) t(s)"));
+	expected = std::vector<std::optional<std::string>> {"[a]", std::nullopt, "[a string longer than inlined]"};
+	REQUIRE(rows == expected);
+}
+
+TEST_CASE("Stable C++API: ListVectorWriter writes LIST results", "[cpp_api]") {
+	auto db = Instance(":memory:");
+	auto conn = db.Connect();
+	auto &factory = conn.GetFactory();
+
+	auto count_up = ScalarFunction::Create(conn.GetFactory());
+	count_up.SetName("exec_count_up").SetExecCallback(CountUpExec);
+	count_up.GetSignature()
+	    .AddParameter("n", factory.ParseType("INTEGER"))
+	    .SetReturnType(factory.ParseType("INTEGER[]"));
+	conn.Register(count_up);
+
+	// A list, an empty list, a NULL result and a NULL argument.
+	auto rows = CollectNullableStrings(
+	    conn.Execute("SELECT exec_count_up(n)::VARCHAR FROM (VALUES (3), (0), (-1), (NULL), (1)) t(n)"));
+	auto expected = std::vector<std::optional<std::string>> {"[0, 1, 2]", "[]", std::nullopt, std::nullopt, "[0]"};
+	REQUIRE(rows == expected);
+
+	// The child vector grows past its first capacity.
+	REQUIRE(CollectInts(conn.Execute("SELECT sum(list_sum(exec_count_up(r::INTEGER)))::INTEGER FROM range(300) "
+	                                 "t(r)")) == std::vector<int32_t> {4455100});
+	REQUIRE(CollectInts(conn.Execute("SELECT count(*)::INTEGER FROM (SELECT exec_count_up(r::INTEGER) AS l FROM "
+	                                 "range(300) t(r)) WHERE len(l) = 0")) == std::vector<int32_t> {1});
 }
 
 // ---------------------------------------------------------------------------

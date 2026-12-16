@@ -1,8 +1,11 @@
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
+#include "duckdb/common/static_string_table.hpp"
+#include "duckdb/logging/logger.hpp"
 #include "duckdb/function/partition_stats.hpp"
 #include "duckdb/storage/statistics/numeric_stats.hpp"
 #include "duckdb/storage/statistics/struct_stats.hpp"
 #include "duckdb/storage/statistics/list_stats.hpp"
+#include "duckdb/storage/statistics/array_stats.hpp"
 
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/hive_partitioning.hpp"
@@ -10,6 +13,7 @@
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/function/function_set.hpp"
 #include "duckdb/function/table_function.hpp"
+#include "duckdb/common/multi_file/table_function_multi_file_list.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/common/multi_file/multi_file_column_mapper.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
@@ -215,9 +219,27 @@ vector<OpenFileInfo> MultiFileReader::ParseFileList(const Value &input) {
 	return files;
 }
 
+//! A file list that expands the globs with the glob table function
+static unique_ptr<MultiFileList> CreateGlobFileList(ClientContext &context, Value globs,
+                                                    const FileGlobInput &glob_input) {
+	vector<Value> inputs {std::move(globs)};
+	named_argument_map_t named_parameters;
+	named_parameters["full_file_info"] = Value::BOOLEAN(true);
+	named_parameters["allow_empty"] = Value::BOOLEAN(glob_input.AllowsEmpty());
+	if (glob_input.behavior == FileGlobOptions::FALLBACK_GLOB) {
+		named_parameters["fallback_extension"] = Value(glob_input.extension);
+	}
+	return make_uniq<TableFunctionMultiFileList>(context, Identifier("glob"), std::move(inputs),
+	                                             std::move(named_parameters));
+}
+
 shared_ptr<MultiFileList> MultiFileReader::CreateFileList(ClientContext &context, const vector<string> &paths,
                                                           const FileGlobInput &glob_input) {
-	auto res = make_uniq<GlobMultiFileList>(context, paths, glob_input);
+	vector<Value> globs;
+	for (auto &path : paths) {
+		globs.emplace_back(path);
+	}
+	auto res = CreateGlobFileList(context, Value::LIST(LogicalType::VARCHAR, std::move(globs)), glob_input);
 	if (res->GetExpandResult() == FileExpandResult::NO_FILES && !glob_input.AllowsEmpty()) {
 		throw IOException("%s needs at least one file to read", function_name);
 	}
@@ -242,7 +264,12 @@ shared_ptr<MultiFileList> MultiFileReader::CreateFileList(ClientContext &context
 		}
 		return CreateFileList(context, paths, glob_input);
 	}
-	auto res = make_uniq<GlobMultiFileList>(context, std::move(files), glob_input);
+	// glob lists the files with open options as-is - a VARIANT lets every file have its own options
+	vector<Value> entries;
+	for (auto &file : files) {
+		entries.push_back(file.ToValue().CastAs(context, LogicalType::VARIANT()));
+	}
+	auto res = CreateGlobFileList(context, Value::LIST(LogicalType::VARIANT(), std::move(entries)), glob_input);
 	if (res->GetExpandResult() == FileExpandResult::NO_FILES && !glob_input.AllowsEmpty()) {
 		throw IOException("%s needs at least one file to read", function_name);
 	}
@@ -483,6 +510,15 @@ void MultiFileOptions::ValidateBoundSchema() const {
 
 bool MultiFileReader::ParseCopyOption(Context &context, const Identifier &key, const vector<Value> &values,
                                       MultiFileOptions &options) {
+	if (key == "maximum_sample_files") {
+		// COPY reads its files with the schema of the target table, so the value is only validated
+		if (values.size() != 1) {
+			throw BinderException("COPY parameter %s expects a single argument", key);
+		}
+		MultiFileOptions sample_options;
+		sample_options.SetMaximumSampleFiles(context, key, values[0]);
+		return true;
+	}
 	if (key != "file_row_number") {
 		return false;
 	}
@@ -501,8 +537,36 @@ bool MultiFileReader::ParseCopyOption(Context &context, const Identifier &key, c
 	return true;
 }
 
+bool MultiFileReader::IsOption(const Identifier &key) {
+	static constexpr const char *const OPTION_NAMES[] = {"filename",
+	                                                     "hive_partitioning",
+	                                                     "union_by_name",
+	                                                     "allow_empty",
+	                                                     "column_statistics",
+	                                                     "maximum_sample_files",
+	                                                     "files_to_sniff",
+	                                                     "maximum_files_for_stats",
+	                                                     "hive_types_autocast",
+	                                                     "hive_type_autocast",
+	                                                     "hive_types",
+	                                                     "hive_type",
+	                                                     "bound_schema",
+	                                                     "schema",
+	                                                     "file_row_number"};
+	return StaticStringSet(OPTION_NAMES).Contains(key);
+}
+
+void MultiFileReader::VerifySampleFilesOptions(const named_argument_map_t &named_parameters) {
+	if (named_parameters.contains("maximum_sample_files") && named_parameters.contains("files_to_sniff")) {
+		throw BinderException("Cannot set both 'maximum_sample_files' and its deprecated alias 'files_to_sniff'");
+	}
+}
+
 bool MultiFileReader::ParseOption(const Identifier &key, const Value &val, MultiFileOptions &options,
                                   ClientContext &context) {
+	if (!IsOption(key)) {
+		return false;
+	}
 	if (key == "filename") {
 		if (val.IsNull()) {
 			throw InvalidInputException("Cannot use NULL as argument for %s", key);
@@ -537,7 +601,11 @@ bool MultiFileReader::ParseOption(const Identifier &key, const Value &val, Multi
 		options.allow_empty = BooleanValue::Get(val);
 	} else if (key == "column_statistics") {
 		options.SetColumnStatistics(context.GetContext(), key, val);
-	} else if (key == "maximum_sample_files") {
+	} else if (key == "maximum_sample_files" || key == "files_to_sniff") {
+		if (key == "files_to_sniff") {
+			DUCKDB_LOG_WARNING(context.GetContext(),
+			                   "The 'files_to_sniff' option is deprecated, use 'maximum_sample_files' instead.");
+		}
 		options.SetMaximumSampleFiles(context.GetContext(), key, val);
 	} else if (key == "maximum_files_for_stats") {
 		if (val.IsNull()) {
@@ -590,7 +658,7 @@ bool MultiFileReader::ParseOption(const Identifier &key, const Value &val, Multi
 		}
 		options.file_row_number = BooleanValue::Get(val);
 	} else {
-		return false;
+		throw InternalException("MultiFileReader::ParseOption: option %s is declared in IsOption but not parsed", key);
 	}
 	return true;
 }
@@ -1221,7 +1289,7 @@ bool MultiFileReader::CanSkipFileFromFilters(ClientContext &context, const OpenF
 	bool hive_partitions_parsed = false;
 	Value constant;
 
-	for (auto &it : *filters) {
+	for (auto &it : filters->ColumnFilters()) {
 		auto projection_idx = it.GetIndex().GetIndex();
 		D_ASSERT(projection_idx < global_column_ids.size());
 		auto column_id = global_column_ids[projection_idx].GetPrimaryIndex();
@@ -1466,8 +1534,8 @@ void MultiFileOptions::SetColumnStatistics(Context &context, const Identifier &k
 }
 
 // A key of the column_statistics option names a column of the scan - the way RETURN_STATS names what it wrote: every
-// component of the path quoted, "s"."x" for field x of struct column s, "l"."element" for the elements of list column
-// l, "m"."key" / "m"."value" for a map. A key without quotes is a plain top-level column name.
+// component of the path quoted, "s"."x" for field x of struct column s, "l"."element" for the elements of list or
+// array column l, "m"."key" / "m"."value" for a map. A key without quotes is a plain top-level column name.
 static vector<string> ParseColumnStatisticsKey(const string &key) {
 	vector<string> path;
 	if (key.find('"') == string::npos) {
@@ -1582,9 +1650,13 @@ static optional_ptr<BaseStatistics> DescendColumnStatistics(BaseStatistics &stat
 		return nullptr;
 	}
 	case LogicalTypeId::LIST:
-	case LogicalTypeId::ARRAY:
 		if (component == "element") {
 			return DescendColumnStatistics(ListStats::GetChildStats(stats), path, depth + 1);
+		}
+		return nullptr;
+	case LogicalTypeId::ARRAY:
+		if (component == "element") {
+			return DescendColumnStatistics(ArrayStats::GetChildStats(stats), path, depth + 1);
 		}
 		return nullptr;
 	case LogicalTypeId::MAP: {

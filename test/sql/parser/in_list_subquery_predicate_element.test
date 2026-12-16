@@ -1,0 +1,132 @@
+# name: test/sql/parser/in_list_subquery_predicate_element.test
+# description: IN list whose sole element is itself a subquery predicate (issue #29981)
+# group: [parser]
+
+# the inner predicate must be preserved, not rewritten into x = ANY (SELECT ...)
+query I
+SELECT false IN (1 IN (SELECT 2)) AS in_subquery_element
+----
+true
+
+query I
+SELECT false IN (EXISTS (SELECT 1 WHERE false)) AS exists_element
+----
+true
+
+query I
+SELECT false = (1 IN (SELECT 2)) AS eq_form
+----
+true
+
+query I
+SELECT false IN (1 IN (SELECT 2), NULL) AS two_elements
+----
+true
+
+query I
+SELECT false IN (1 = ANY (SELECT 2))
+----
+true
+
+query I
+SELECT false IN (1 > ANY (SELECT 2))
+----
+true
+
+query I
+SELECT false IN (1 = SOME (SELECT 2))
+----
+true
+
+query I
+SELECT false IN (1 = ANY ([2]))
+----
+true
+
+query I
+SELECT false NOT IN (1 IN (SELECT 2))
+----
+false
+
+query I
+SELECT false NOT IN (EXISTS (SELECT 1 WHERE false))
+----
+false
+
+# forms that already worked must keep working
+query I
+SELECT true IN (NOT EXISTS (SELECT 1 WHERE false))
+----
+true
+
+query I
+SELECT true IN (1 NOT IN (SELECT 2))
+----
+true
+
+query I
+SELECT false IN (1 = ALL (SELECT 2))
+----
+true
+
+# the bare parenthesized SELECT still becomes a subquery predicate
+query I
+SELECT 2 IN (SELECT 2)
+----
+true
+
+query I
+SELECT 1 IN (SELECT 2)
+----
+false
+
+query I
+SELECT 1 IN (SELECT * FROM range(5))
+----
+true
+
+query I
+SELECT 1 NOT IN (SELECT 2)
+----
+true
+
+# the parsed expression must keep the inner predicate
+statement ok
+CREATE MACRO m_in() AS false IN (1 IN (SELECT 2))
+
+query I
+SELECT macro_definition FROM duckdb_functions() WHERE function_name = 'm_in'
+----
+(false IN ((1 = ANY(SELECT 2))))
+
+# table reproducer from the issue
+statement ok
+CREATE TABLE t (id INTEGER, a BOOLEAN, b INTEGER)
+
+statement ok
+INSERT INTO t VALUES
+    (1, true, 10), (2, false, 20), (3, true, 30), (4, true, 10),
+    (5, false, 30), (6, true, 40), (7, false, 10)
+
+query I
+SELECT id FROM t
+WHERE a IN (b IN (SELECT b FROM t AS t2 WHERE t2.a))
+ORDER BY id
+----
+1
+2
+3
+4
+6
+
+query II
+SELECT id, a IN (EXISTS (SELECT 1 FROM t AS t2 WHERE t2.b = t.b AND t2.a)) AS r
+FROM t ORDER BY id
+----
+1	true
+2	true
+3	true
+4	true
+5	false
+6	true
+7	false

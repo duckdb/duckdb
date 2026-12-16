@@ -2,6 +2,7 @@
 #include "duckdb/function/cast/cast_function_set.hpp"
 #include "catch.hpp"
 #include "duckdb/planner/filter/table_filter_functions.hpp"
+#include "duckdb/planner/filter/expression_filter.hpp"
 #include "test_helpers.hpp"
 #include "duckdb/planner/sql_export_helpers.hpp"
 #include "duckdb/execution/expression_executor.hpp"
@@ -318,6 +319,23 @@ TEST_CASE("Bound expression SQL export drops plan-local table filter hints",
 	REQUIRE(exported.IsSuccess());
 	REQUIRE(exported.GetValue()->GetExpressionClass() == ExpressionClass::CONSTANT);
 	REQUIRE(exported.GetValue()->Equals(*ConstantExpression::Boolean(true)));
+	auto mapped = ExpressionFilter::CreateOptionalFilter(
+	    BoundComparisonExpression::Create(ExpressionType::COMPARE_LESSTHAN,
+	                                      make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0ULL),
+	                                      make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 1ULL)),
+	    vector<ProjectionIndex> {ProjectionIndex(0), ProjectionIndex(1)});
+	auto mapped_export = BoundExpressionSQLExporter::Export(*mapped->expr, plan_context);
+	REQUIRE(mapped_export.IsSuccess());
+	REQUIRE(mapped_export.GetValue()->Equals(*ConstantExpression::Boolean(true)));
+	auto adaptive = CreateSelectivityOptionalFilterExpression(
+	    BoundComparisonExpression::Create(ExpressionType::COMPARE_LESSTHAN,
+	                                      make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0ULL),
+	                                      make_uniq<BoundConstantExpression>(Value::INTEGER(10))),
+	    LogicalType::INTEGER, 0.9f, 6);
+	REQUIRE(BoundExpressionSQLExporter::Export(*adaptive, standalone).HasError());
+	auto adaptive_export = BoundExpressionSQLExporter::Export(*adaptive, plan_context);
+	REQUIRE(adaptive_export.IsSuccess());
+	REQUIRE(adaptive_export.GetValue()->Equals(*ConstantExpression::Boolean(true)));
 }
 
 TEST_CASE("Bound expression SQL export rejects repeated volatile exclusive BETWEEN input",
