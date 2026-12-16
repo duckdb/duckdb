@@ -86,7 +86,7 @@ diff --git a/patches/duckdb-bridge-api.patch b/patches/duckdb-bridge-api.patch
 new file mode 100644
 --- /dev/null
 +++ b/patches/duckdb-bridge-api.patch
-@@ -0,0 +1,343 @@
+@@ -0,0 +1,364 @@
 +diff --git a/vortex-duckdb/cpp/copy_function.cpp b/vortex-duckdb/cpp/copy_function.cpp
 +--- a/vortex-duckdb/cpp/copy_function.cpp
 ++++ b/vortex-duckdb/cpp/copy_function.cpp
@@ -184,6 +184,18 @@ new file mode 100644
 + } duckdb_vx_expr_bound_function;
 +
 + void duckdb_vx_expr_get_bound_function(duckdb_vx_expr expr, duckdb_vx_expr_bound_function *out);
++diff --git a/vortex-duckdb/cpp/include/table_function.hpp b/vortex-duckdb/cpp/include/table_function.hpp
++--- a/vortex-duckdb/cpp/include/table_function.hpp
+++++ b/vortex-duckdb/cpp/include/table_function.hpp
++@@ -20,7 +20,7 @@ bool is_vortex_scan(const BoundTableFunction &function);
++ constexpr inline idx_t COUNT_STAR_PROJ_IDX = std::numeric_limits<idx_t>::max();
++
++ struct TableFunctionUngroupedAggregateInput {
++-    const LogicalGet &get;
+++    LogicalGet &get;
++     // Column scan index -> aggregate expression
++     const vector<std::pair<idx_t, const Expression &>> &projections;
++ };
 +diff --git a/vortex-duckdb/cpp/include/vector.hpp b/vortex-duckdb/cpp/include/vector.hpp
 +--- a/vortex-duckdb/cpp/include/vector.hpp
 ++++ b/vortex-duckdb/cpp/include/vector.hpp
@@ -255,6 +267,15 @@ new file mode 100644
 +diff --git a/vortex-duckdb/cpp/table_function.cpp b/vortex-duckdb/cpp/table_function.cpp
 +--- a/vortex-duckdb/cpp/table_function.cpp
 ++++ b/vortex-duckdb/cpp/table_function.cpp
++@@ -55,7 +55,7 @@ duckdb_vx_expr duckdb_vx_aggregate_at(duckdb_vx_agg_input ffi_input, idx_t i, id
++ }
++
++ bool aggregate_pushdown(ClientContext &, const TableFunctionUngroupedAggregateInput &input) {
++-    void *const ffi_bind = get_ffi_bind(input.get.bind_data.get());
+++    void *const ffi_bind = get_ffi_bind(input.get.bind_data.get_mut());
++     duckdb_vx_error error_out = nullptr;
++     const auto ffi_input =
++         reinterpret_cast<duckdb_vx_agg_input>(const_cast<TableFunctionUngroupedAggregateInput *>(&input));
 +@@ -168,7 +168,7 @@ static vector<PartitionStatistics> get_partition_stats(ClientContext &, GetParti
 + static bool projection_expression_pushdown(ClientContext &,
 +                                            const TableFunctionProjectionExpressionInput &input) {
@@ -281,8 +302,8 @@ new file mode 100644
 +-        pushdown_complex_filter(*bind_data, filters);
 +-    };
 ++    fn.pushdown_complex_filter =
-++        [](auto &, auto &, optional_ptr<const FunctionData> bind_data, FilterVec &filters) {
-++            pushdown_complex_filter(*bind_data, filters);
+++        [](auto &, LogicalGet &get, optional_ptr<const FunctionData>, FilterVec &filters) {
+++            pushdown_complex_filter(get.bind_data.write(), filters);
 ++        };
 +     fn.projection_expression_pushdown = projection_expression_pushdown;
 +     fn.to_string = to_string;
@@ -464,7 +485,7 @@ diff --git a/test/sql/validity_buffer_lifetime.test b/test/sql/validity_buffer_l
 new file mode 100644
 --- /dev/null
 +++ b/test/sql/validity_buffer_lifetime.test
-@@ -0,0 +1,94 @@
+@@ -0,0 +1,114 @@
 +# name: test/sql/validity_buffer_lifetime.test
 +# description: Nullable Vortex buffers survive slicing, materialization, and repeated scans
 +# group: [vortex]
@@ -544,6 +565,26 @@ new file mode 100644
 +SELECT sum(count) FROM copied;
 +----
 +6005
++
++statement ok
++PREPARE repeated_count AS
++SELECT count(*) FROM read_vortex('{TEST_DIR}/validity_buffers.vortex')
++WHERE id BETWEEN $1 AND $2 AND n > id;
++
++query I
++EXECUTE repeated_count(1, 1000);
++----
++667
++
++query I
++EXECUTE repeated_count(1001, 3003);
++----
++1335
++
++query I
++EXECUTE repeated_count(1, 1000);
++----
++667
 +
 +statement ok
 +COPY (SELECT *, id % 3 AS p FROM expected)
