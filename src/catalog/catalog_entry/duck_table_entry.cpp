@@ -1605,6 +1605,7 @@ optional_ptr<CatalogEntry> DuckTableEntry::CreateTrigger(CatalogTransaction tran
 	if (catalog.GetAttached().HasStorageManager()) {
 		// a catalog API caller does not go through the CREATE binder
 		catalog.GetAttached().GetStorageManager().CheckLimitByIsSupported(info);
+		catalog.GetAttached().GetStorageManager().CheckScopedMacrosAreSupported(info);
 	}
 	auto trigger = make_uniq<TriggerCatalogEntry>(catalog, schema, info);
 	auto entry_name = trigger->name;

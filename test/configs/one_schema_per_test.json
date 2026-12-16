@@ -129,6 +129,14 @@
       ]
     },
     {
+      "reason": "Stores definitions that need a newer storage version than this config's v1.4.0 (WITH clause macros, RETURNS types, triggers)",
+      "paths": [
+        "test/sql/catalog/function/macro_returns_type.test",
+        "test/sql/cte/cte_macro.test",
+        "test/sql/cte/cte_macro_isolation.test"
+      ]
+    },
+    {
       "reason": "Creates VARIANT columns, which this config's v1.4.0 storage version does not support",
       "paths": [
         "test/optimizer/filter_pushdown/existing_scan_filters.test",

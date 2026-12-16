@@ -239,10 +239,10 @@ bool JoinFilterPushdownUtil::JoinTypeIsSupported(JoinType join_type) {
 	case JoinType::OUTER:
 	case JoinType::ANTI:
 	case JoinType::RIGHT_ANTI:
-		// cannot generate join filters for these join types
+		// These join types do not get a build-side costing preference for positive probe filters.
 		// mark/single - cannot change cardinality of probe side
 		// left/outer always need to include every row from probe side
-		// anti - the probe rows without a match are the result
+		// anti - its scan can reject keys only when membership is exact (see CanPushExactAntiFilter)
 		// right_anti - join filters are generated (see CanGenerateJoinFilters), but the build side optimizer, which
 		// asks this function as well, does not take them into account
 		return false;
@@ -989,8 +989,8 @@ static void ProveValuePreservingInput(ClientContext &context, LogicalGet &get, J
 	}
 	// the filter values have the outermost target type and are compared in the storage type
 	auto &filter_type = column.input_expression->GetReturnType();
-	if (!Value::MinimumValue(filter_type).DefaultTryCastAs(column.storage_type, nullptr, true) ||
-	    !Value::MaximumValue(filter_type).DefaultTryCastAs(column.storage_type, nullptr, true)) {
+	if (!Value::MinimumValue(filter_type).FitsInIntegralType(column.storage_type) ||
+	    !Value::MaximumValue(filter_type).FitsInIntegralType(column.storage_type)) {
 		return;
 	}
 	auto &column_index = column.probe_column_index.column_index;
@@ -1006,17 +1006,13 @@ static void ProveValuePreservingInput(ClientContext &context, LogicalGet &get, J
 	if (!NumericStats::HasMinMax(*stats)) {
 		return;
 	}
-	auto min = NumericStats::Min(*stats);
-	auto max = NumericStats::Max(*stats);
+	const auto min = NumericStats::Min(*stats);
+	const auto max = NumericStats::Max(*stats);
 	for (idx_t i = casts.size(); i > 0; i--) {
 		auto &target_type = casts[i - 1].get().GetReturnType();
-		auto cast_min = min.DefaultTryCastAs(target_type, nullptr, true);
-		auto cast_max = max.DefaultTryCastAs(target_type, nullptr, true);
-		if (!cast_min || !cast_max) {
+		if (!min.FitsInIntegralType(target_type) || !max.FitsInIntegralType(target_type)) {
 			return;
 		}
-		min = std::move(*cast_min);
-		max = std::move(*cast_max);
 	}
 	column.value_preserving_input = true;
 }
@@ -1040,6 +1036,43 @@ static void SimplifyJoinFilterCastChain(ClientContext &context, JoinFilterPushdo
 		column.input_expression =
 		    BoundCastExpression::AddCastToType(context, std::move(column.input_expression), target_type, true);
 	}
+}
+
+static bool CanPushExactAntiFilter(ClientContext &context, LogicalComparisonJoin &join) {
+	if (join.join_type != JoinType::ANTI || join.conditions.size() != 1 || !join.expressions.empty() ||
+	    join.children[0]->type != LogicalOperatorType::LOGICAL_GET || !join.children[0]->children.empty()) {
+		return false;
+	}
+	auto &get = join.children[0]->Cast<LogicalGet>();
+	if (get.table_filters.HasFilters()) {
+		return false;
+	}
+	const auto &condition = join.conditions[0];
+	if (!condition.IsComparison() || condition.GetComparisonType() != ExpressionType::COMPARE_EQUAL ||
+	    condition.GetLHS().GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
+	    condition.GetRHS().GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
+	    !condition.GetLHS().GetReturnType().IsIntegral() ||
+	    condition.GetLHS().GetReturnType() != condition.GetRHS().GetReturnType()) {
+		return false;
+	}
+	const auto build_rows = join.children[1]->EstimateCardinality(context);
+	const auto probe_rows = get.EstimateCardinality(context);
+	if (build_rows > probe_rows / 2) {
+		return false;
+	}
+	auto &stats = condition.GetLeftStats();
+	if (!stats || !stats->GetDistinctCount()) {
+		return false;
+	}
+	// Every distinct probe key missing from the build leaves at least one surviving row.
+	const auto distinct_keys = MinValue(probe_rows, stats->GetDistinctCount());
+	if (distinct_keys <= build_rows) {
+		return true;
+	}
+	float threshold;
+	idx_t vectors;
+	GetThresholdAndVectorsToCheck(SelectivityOptionalFilterType::MIN_MAX, threshold, vectors);
+	return static_cast<double>(distinct_keys - build_rows) <= threshold * static_cast<double>(probe_rows);
 }
 
 bool JoinFilterPushdownOptimizer::CanGenerateJoinFilters(const LogicalComparisonJoin &join) {
@@ -1245,7 +1278,7 @@ static unique_ptr<ExpressionFilter> CreateCompositeFilter(ClientContext &context
 }
 
 void JoinFilterPushdownOptimizer::GenerateJoinFilters(LogicalComparisonJoin &join) {
-	const auto can_pushdown = CanGenerateJoinFilters(join);
+	const auto can_pushdown = CanGenerateJoinFilters(join) || CanPushExactAntiFilter(optimizer.GetContext(), join);
 	const auto can_collect_probe_bounds =
 	    join.conditions.size() == 1 && join.conditions[0].IsComparison() &&
 	    join.conditions[0].GetComparisonType() == ExpressionType::COMPARE_EQUAL &&

@@ -220,3 +220,15 @@ SELECT 42;
 
 statement ok
 SET max_execution_time=0;
+
+# a COMMIT doesn't disable the deadline of the statements after it in the same query string
+statement ok
+SET max_execution_time=500;
+
+statement error
+BEGIN; COMMIT; SELECT sleep_ms(3000);
+----
+Query exceeded maximum execution time
+
+statement ok
+SET max_execution_time=0;
