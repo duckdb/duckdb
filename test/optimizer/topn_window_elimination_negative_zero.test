@@ -137,3 +137,337 @@ SELECT d::VARCHAR FROM (SELECT d, row_number() OVER (PARTITION BY g ORDER BY d) 
 ----
 -1.0
 -0.0
+
+# Issue #28559: Join column replacement in late materialization must not substitute non-identical
+# join keys (such as FLOAT/DOUBLE or nested types containing them), and must keep the window plan
+# instead of falling back to struct-packed aggregation (which loses -0.0).
+
+statement ok
+CREATE TABLE a_28559(g INT, g2 VARCHAR, k BIGINT, c DOUBLE);
+
+statement ok
+CREATE TABLE b_28559(c DOUBLE, w INT);
+
+statement ok
+INSERT INTO a_28559 VALUES (NULL, 'x', 2, -0.0::DOUBLE);
+
+statement ok
+INSERT INTO b_28559 VALUES (0.0::DOUBLE, 0);
+
+query TI
+SELECT bc::VARCHAR, ak FROM (
+    SELECT b_28559.c AS bc, a_28559.k AS ak,
+           row_number() OVER (PARTITION BY a_28559.g, a_28559.g2 ORDER BY a_28559.k) AS rn
+    FROM b_28559 JOIN a_28559 ON b_28559.c = a_28559.c
+) WHERE rn = 1;
+----
+0.0	2
+
+query TI
+SELECT ac::VARCHAR, bw FROM (
+    SELECT a_28559.c AS ac, b_28559.w AS bw,
+           row_number() OVER (PARTITION BY b_28559.w ORDER BY a_28559.k) AS rn
+    FROM b_28559 JOIN a_28559 ON b_28559.c = a_28559.c
+) WHERE rn = 1;
+----
+-0.0	0
+
+# Keep the window plan when refusing non-identical join key substitution prevents late materialization
+query II
+EXPLAIN SELECT bc, ak FROM (
+    SELECT b_28559.c AS bc, a_28559.k AS ak,
+           row_number() OVER (PARTITION BY a_28559.g, a_28559.g2 ORDER BY a_28559.k) AS rn
+    FROM b_28559 JOIN a_28559 ON b_28559.c = a_28559.c
+) WHERE rn = 1;
+----
+logical_opt	<REGEX>:.*WINDOW.*
+
+# Projecting -0.0 joined with both 0.0 and -0.0 must preserve -0.0
+statement ok
+CREATE TABLE a_neg_28559(g INT, g2 VARCHAR, k BIGINT, c DOUBLE);
+
+statement ok
+CREATE TABLE b_neg_28559(c DOUBLE, w INT);
+
+statement ok
+INSERT INTO a_neg_28559 VALUES (NULL, 'x', 2, 0.0::DOUBLE), (NULL, 'y', 3, -0.0::DOUBLE);
+
+statement ok
+INSERT INTO b_neg_28559 VALUES (-0.0::DOUBLE, 0);
+
+query TI
+SELECT bc::VARCHAR, ak FROM (
+    SELECT b_neg_28559.c AS bc, a_neg_28559.k AS ak,
+           row_number() OVER (PARTITION BY a_neg_28559.g, a_neg_28559.g2 ORDER BY a_neg_28559.k) AS rn
+    FROM b_neg_28559 JOIN a_neg_28559 ON b_neg_28559.c = a_neg_28559.c
+) WHERE rn = 1 ORDER BY ak;
+----
+-0.0	2
+-0.0	3
+
+# FLOAT join key (both 0.0 and -0.0 projected)
+statement ok
+CREATE TABLE af_28559(g INT, g2 VARCHAR, k BIGINT, c FLOAT);
+
+statement ok
+CREATE TABLE bf_28559(c FLOAT, w INT);
+
+statement ok
+INSERT INTO af_28559 VALUES (NULL, 'x', 2, -0.0::FLOAT), (NULL, 'y', 3, 0.0::FLOAT);
+
+statement ok
+INSERT INTO bf_28559 VALUES (0.0::FLOAT, 0), (-0.0::FLOAT, 1);
+
+query TI
+SELECT bc::VARCHAR, ak FROM (
+    SELECT bf_28559.c AS bc, af_28559.k AS ak,
+           row_number() OVER (PARTITION BY af_28559.g, af_28559.g2 ORDER BY af_28559.k) AS rn
+    FROM bf_28559 JOIN af_28559 ON bf_28559.c = af_28559.c
+    WHERE bf_28559.w = 0 AND af_28559.k = 2
+) WHERE rn = 1;
+----
+0.0	2
+
+query TI
+SELECT bc::VARCHAR, ak FROM (
+    SELECT bf_28559.c AS bc, af_28559.k AS ak,
+           row_number() OVER (PARTITION BY af_28559.g, af_28559.g2 ORDER BY af_28559.k) AS rn
+    FROM bf_28559 JOIN af_28559 ON bf_28559.c = af_28559.c
+    WHERE bf_28559.w = 1
+) WHERE rn = 1 ORDER BY ak;
+----
+-0.0	2
+-0.0	3
+
+# Nested FLOAT[] join key (both 0.0 and -0.0 projected)
+statement ok
+CREATE TABLE al_28559(g INT, g2 VARCHAR, k BIGINT, c FLOAT[]);
+
+statement ok
+CREATE TABLE bl_28559(c FLOAT[], w INT);
+
+statement ok
+INSERT INTO al_28559 VALUES (NULL, 'x', 2, [-0.0::FLOAT]), (NULL, 'y', 3, [0.0::FLOAT]);
+
+statement ok
+INSERT INTO bl_28559 VALUES ([0.0::FLOAT], 0), ([-0.0::FLOAT], 1);
+
+query TI
+SELECT bc::VARCHAR, ak FROM (
+    SELECT bl_28559.c AS bc, al_28559.k AS ak,
+           row_number() OVER (PARTITION BY al_28559.g, al_28559.g2 ORDER BY al_28559.k) AS rn
+    FROM bl_28559 JOIN al_28559 ON bl_28559.c = al_28559.c
+    WHERE bl_28559.w = 0 AND al_28559.k = 2
+) WHERE rn = 1;
+----
+[0.0]	2
+
+query TI
+SELECT bc::VARCHAR, ak FROM (
+    SELECT bl_28559.c AS bc, al_28559.k AS ak,
+           row_number() OVER (PARTITION BY al_28559.g, al_28559.g2 ORDER BY al_28559.k) AS rn
+    FROM bl_28559 JOIN al_28559 ON bl_28559.c = al_28559.c
+    WHERE bl_28559.w = 1
+) WHERE rn = 1 ORDER BY ak;
+----
+[-0.0]	2
+[-0.0]	3
+
+# Nested ARRAY DOUBLE[1] join key
+statement ok
+CREATE TABLE aarr_28559(g INT, g2 VARCHAR, k BIGINT, c DOUBLE[1]);
+
+statement ok
+CREATE TABLE barr_28559(c DOUBLE[1], w INT);
+
+statement ok
+INSERT INTO aarr_28559 VALUES (NULL, 'x', 2, [0.0::DOUBLE]), (NULL, 'y', 3, [-0.0::DOUBLE]);
+
+statement ok
+INSERT INTO barr_28559 VALUES ([-0.0::DOUBLE], 0);
+
+query TI
+SELECT bc::VARCHAR, ak FROM (
+    SELECT barr_28559.c AS bc, aarr_28559.k AS ak,
+           row_number() OVER (PARTITION BY aarr_28559.g, aarr_28559.g2 ORDER BY aarr_28559.k) AS rn
+    FROM barr_28559 JOIN aarr_28559 ON barr_28559.c = aarr_28559.c
+) WHERE rn = 1 ORDER BY ak;
+----
+[-0.0]	2
+[-0.0]	3
+
+# Nested STRUCT(x DOUBLE) join key
+statement ok
+CREATE TABLE as_28559(g INT, g2 VARCHAR, k BIGINT, c STRUCT(x DOUBLE));
+
+statement ok
+CREATE TABLE bs_28559(c STRUCT(x DOUBLE), w INT);
+
+statement ok
+INSERT INTO as_28559 VALUES (NULL, 'x', 2, {'x': 0.0::DOUBLE}), (NULL, 'y', 3, {'x': -0.0::DOUBLE});
+
+statement ok
+INSERT INTO bs_28559 VALUES ({'x': -0.0::DOUBLE}, 0);
+
+query TI
+SELECT bc::VARCHAR, ak FROM (
+    SELECT bs_28559.c AS bc, as_28559.k AS ak,
+           row_number() OVER (PARTITION BY as_28559.g, as_28559.g2 ORDER BY as_28559.k) AS rn
+    FROM bs_28559 JOIN as_28559 ON bs_28559.c = as_28559.c
+) WHERE rn = 1 ORDER BY ak;
+----
+{'x': -0.0}	2
+{'x': -0.0}	3
+
+# Join key as PARTITION BY column
+query TI
+SELECT bc::VARCHAR, ak FROM (
+    SELECT b_neg_28559.c AS bc, a_neg_28559.k AS ak, a_neg_28559.g2 AS ag2,
+           row_number() OVER (PARTITION BY b_neg_28559.c, a_neg_28559.g2 ORDER BY a_neg_28559.k) AS rn
+    FROM b_neg_28559 JOIN a_neg_28559 ON b_neg_28559.c = a_neg_28559.c
+) WHERE rn = 1 ORDER BY ak;
+----
+-0.0	2
+-0.0	3
+
+# One-side-only projection over a DOUBLE join still uses late materialization
+query II
+EXPLAIN SELECT ac, ak FROM (
+    SELECT a_28559.c AS ac, a_28559.k AS ak,
+           row_number() OVER (PARTITION BY a_28559.g, a_28559.g2 ORDER BY a_28559.k) AS rn
+    FROM b_28559 JOIN a_28559 ON b_28559.c = a_28559.c
+) WHERE rn = 1;
+----
+logical_opt	<REGEX>:.*COMPARISON_JOIN.*rowid = rowid.*
+
+query TI
+SELECT ac::VARCHAR, ak FROM (
+    SELECT a_28559.c AS ac, a_28559.k AS ak,
+           row_number() OVER (PARTITION BY a_28559.g, a_28559.g2 ORDER BY a_28559.k) AS rn
+    FROM b_28559 JOIN a_28559 ON b_28559.c = a_28559.c
+) WHERE rn = 1;
+----
+-0.0	2
+
+# Safe join keys (VARCHAR, UUID) still substitute the join key and use late materialization
+statement ok
+CREATE TABLE a_str_28559(g INT, g2 VARCHAR, k BIGINT, c VARCHAR);
+
+statement ok
+CREATE TABLE b_str_28559(c VARCHAR, w INT);
+
+statement ok
+INSERT INTO a_str_28559 VALUES (NULL, 'x', 2, 'a_long_uncompressed_string_value');
+
+statement ok
+INSERT INTO b_str_28559 VALUES ('a_long_uncompressed_string_value', 0);
+
+query II
+EXPLAIN SELECT bc, ak FROM (
+    SELECT b_str_28559.c AS bc, a_str_28559.k AS ak,
+           row_number() OVER (PARTITION BY a_str_28559.g, a_str_28559.g2 ORDER BY a_str_28559.k) AS rn
+    FROM b_str_28559 JOIN a_str_28559 ON b_str_28559.c = a_str_28559.c
+) WHERE rn = 1;
+----
+logical_opt	<REGEX>:.*COMPARISON_JOIN.*rowid = rowid.*
+
+query TI
+SELECT bc, ak FROM (
+    SELECT b_str_28559.c AS bc, a_str_28559.k AS ak,
+           row_number() OVER (PARTITION BY a_str_28559.g, a_str_28559.g2 ORDER BY a_str_28559.k) AS rn
+    FROM b_str_28559 JOIN a_str_28559 ON b_str_28559.c = a_str_28559.c
+) WHERE rn = 1;
+----
+a_long_uncompressed_string_value	2
+
+statement ok
+CREATE TABLE a_uuid_28559(g INT, g2 VARCHAR, k BIGINT, c UUID);
+
+statement ok
+CREATE TABLE b_uuid_28559(c UUID, w INT);
+
+statement ok
+INSERT INTO a_uuid_28559 VALUES (NULL, 'x', 2, '00000000-0000-0000-0000-000000000001'::UUID);
+
+statement ok
+INSERT INTO b_uuid_28559 VALUES ('00000000-0000-0000-0000-000000000001'::UUID, 0);
+
+query II
+EXPLAIN SELECT bc, ak FROM (
+    SELECT b_uuid_28559.c AS bc, a_uuid_28559.k AS ak,
+           row_number() OVER (PARTITION BY a_uuid_28559.g, a_uuid_28559.g2 ORDER BY a_uuid_28559.k) AS rn
+    FROM b_uuid_28559 JOIN a_uuid_28559 ON b_uuid_28559.c = a_uuid_28559.c
+) WHERE rn = 1;
+----
+logical_opt	<REGEX>:.*COMPARISON_JOIN.*rowid = rowid.*
+
+query TI
+SELECT bc::VARCHAR, ak FROM (
+    SELECT b_uuid_28559.c AS bc, a_uuid_28559.k AS ak,
+           row_number() OVER (PARTITION BY a_uuid_28559.g, a_uuid_28559.g2 ORDER BY a_uuid_28559.k) AS rn
+    FROM b_uuid_28559 JOIN a_uuid_28559 ON b_uuid_28559.c = a_uuid_28559.c
+) WHERE rn = 1;
+----
+00000000-0000-0000-0000-000000000001	2
+
+# Refused FLOAT/DOUBLE key that redirects traversal to a side that cannot late-materialize keeps the window
+statement ok
+CREATE TABLE l_redir_28559(c DOUBLE, k INTEGER);
+
+statement ok
+CREATE TABLE r_redir_28559(z DOUBLE, k INTEGER);
+
+statement ok
+INSERT INTO l_redir_28559 VALUES (-0.0::DOUBLE, 1);
+
+statement ok
+INSERT INTO r_redir_28559 VALUES (0.0::DOUBLE, 1);
+
+query II
+EXPLAIN SELECT c, k FROM (
+    SELECT d.c, l_redir_28559.k, row_number() OVER (ORDER BY l_redir_28559.k) AS rn
+    FROM l_redir_28559 JOIN (SELECT -z AS c, k FROM r_redir_28559) AS d
+      ON l_redir_28559.c = d.c AND l_redir_28559.k = d.k
+) WHERE rn = 1;
+----
+logical_opt	<REGEX>:.*WINDOW.*
+
+query TI
+SELECT c::VARCHAR, k FROM (
+    SELECT d.c, l_redir_28559.k, row_number() OVER (ORDER BY l_redir_28559.k) AS rn
+    FROM l_redir_28559 JOIN (SELECT -z AS c, k FROM r_redir_28559) AS d
+      ON l_redir_28559.c = d.c AND l_redir_28559.k = d.k
+) WHERE rn = 1;
+----
+-0.0	1
+
+# Non-float non-identical join keys (e.g. MAP(INT, INTERVAL)) still allow struct-packed fallback
+statement ok
+CREATE TABLE a_map_28559(g INT, k BIGINT, c MAP(INT, INTERVAL));
+
+statement ok
+CREATE TABLE b_map_28559(c MAP(INT, INTERVAL));
+
+statement ok
+INSERT INTO a_map_28559 VALUES (1, 2, MAP([1], [INTERVAL '1 month']));
+
+statement ok
+INSERT INTO b_map_28559 VALUES (MAP([1], [INTERVAL '30 days']));
+
+query II
+EXPLAIN SELECT bc, ak FROM (
+    SELECT b_map_28559.c AS bc, a_map_28559.k AS ak,
+           row_number() OVER (PARTITION BY a_map_28559.g ORDER BY a_map_28559.k) AS rn
+    FROM b_map_28559 JOIN a_map_28559 ON b_map_28559.c = a_map_28559.c
+) WHERE rn = 1;
+----
+logical_opt	<!REGEX>:.*WINDOW.*
+
+query TI
+SELECT bc::VARCHAR, ak FROM (
+    SELECT b_map_28559.c AS bc, a_map_28559.k AS ak,
+           row_number() OVER (PARTITION BY a_map_28559.g ORDER BY a_map_28559.k) AS rn
+    FROM b_map_28559 JOIN a_map_28559 ON b_map_28559.c = a_map_28559.c
+) WHERE rn = 1;
+----
+{1=30 days}	2
