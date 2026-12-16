@@ -214,6 +214,19 @@ DUCKDB_CPP_EXTENSION_ENTRYPOINT(Extension &extension, Context &context) {
 	RegisterRefusedMacro(extension, context, "cpp_demo_no_body", false, [&](MacroFunction &) {});
 	RegisterRefusedMacro(extension, context, "cpp_demo_scale", false,
 	                     [&](MacroFunction &macro) { macro.SetBody("1"); });
+	RegisterRefusedMacro(extension, context, "cpp_demo_duplicate_overload", false, [&](MacroFunction &macro) {
+		macro.SetBody("x").GetSignature().AddParameter("x", factory.ParseType("DATE"));
+		macro.AddOverload().SetBody("y").GetSignature().AddParameter("y", factory.ParseType("DATE"));
+	});
+
+	// An overload per parameter type: a call runs the one its argument matches best.
+	auto kind = MacroFunction::CreateScalar(factory);
+	kind.SetName("cpp_demo_kind")
+	    .SetBody("'other'")
+	    .GetSignature()
+	    .AddParameter("x", factory.CreateType(LogicalTypeId::ANY));
+	kind.AddOverload().SetBody("'date'").GetSignature().AddParameter("x", factory.ParseType("DATE"));
+	extension.Register(kind);
 
 	RegisterCelsius(extension, factory);
 

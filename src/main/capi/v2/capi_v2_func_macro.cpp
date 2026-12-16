@@ -27,6 +27,16 @@ public:
 			AddMacro(overload.first, overload.second, *info);
 		}
 		AddMacro(signature, body, *info);
+		// a call could not choose between two overloads with the same parameter types
+		for (idx_t i = 0; i < info->macros.size(); i++) {
+			for (idx_t j = 0; j < i; j++) {
+				if (info->macros[i]->types == info->macros[j]->types) {
+					throw InvalidInputException(
+					    "The macro function \"%s\" has several overloads with the same parameter types.",
+					    name.GetIdentifierName());
+				}
+			}
+		}
 		info->SetQualifiedName(QualifiedName(Identifier::InvalidCatalog(), Identifier::DefaultSchema(), name));
 		info->internal = true;
 		return info;
