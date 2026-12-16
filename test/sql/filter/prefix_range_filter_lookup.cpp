@@ -202,7 +202,8 @@ TEST_CASE("Prefix range filter prune handles all-NULL and missing statistics", "
 	REQUIRE(prune(*null_rejecting, nullptr) == FilterPropagateResult::NO_PRUNING_POSSIBLE);
 
 	auto null_keeping = make_expr(filter.get(), false);
-	REQUIRE(prune(*null_keeping, &all_null) == FilterPropagateResult::NO_PRUNING_POSSIBLE);
+	REQUIRE(prune(*null_keeping, &all_null) == FilterPropagateResult::FILTER_ALWAYS_TRUE);
+	REQUIRE(prune(*null_keeping, &unknown) == FilterPropagateResult::NO_PRUNING_POSSIBLE);
 
 	auto uninitialized = PrefixRangeFilter::CreatePrefixRangeFilter(LogicalType::BIGINT);
 	auto no_build = make_expr(uninitialized.get(), true);

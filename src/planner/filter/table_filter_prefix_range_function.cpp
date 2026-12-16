@@ -822,17 +822,17 @@ FilterPropagateResult PrefixRangeScalarFun::FilterPrune(const FunctionStatistics
 	if (!data.filter || !data.filter->IsInitialized()) {
 		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 	}
-	if (!data.filters_null_values) {
-		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
-	}
 	auto column_stats = input.ChildStats(0);
-	if (!column_stats) {
+	if (!column_stats || column_stats->GetType() != data.key_type) {
 		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 	}
 	auto &stats = *column_stats;
+	const auto null_result = data.filters_null_values ? FilterPropagateResult::FILTER_ALWAYS_FALSE
+	                                                  : FilterPropagateResult::FILTER_ALWAYS_TRUE;
 	if (!stats.CanHaveNoNull()) {
-		return FilterPropagateResult::FILTER_ALWAYS_FALSE;
+		return null_result;
 	}
+	FilterPropagateResult range_result;
 	switch (stats.GetStatsType()) {
 	case StatisticsType::NUMERIC_STATS: {
 		if (!NumericStats::HasMinMax(stats)) {
@@ -843,11 +843,8 @@ FilterPropagateResult PrefixRangeScalarFun::FilterPrune(const FunctionStatistics
 		if (min > max) {
 			return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 		}
-		const auto result = data.filter->LookupRange(min, max);
-		if (result == FilterPropagateResult::FILTER_ALWAYS_TRUE && stats.CanHaveNull()) {
-			return FilterPropagateResult::NO_PRUNING_POSSIBLE;
-		}
-		return result;
+		range_result = data.filter->LookupRange(min, max);
+		break;
 	}
 	case StatisticsType::STRING_STATS: {
 		if (!StringStats::HasMinMax(stats)) {
@@ -855,12 +852,17 @@ FilterPropagateResult PrefixRangeScalarFun::FilterPrune(const FunctionStatistics
 		}
 		// String stats may contain raw parquet bytes that are not valid UTF-8. Reconstruct them as BLOBs so the
 		// prefix-range comparable logic can inspect the raw bytes without value-construction validation.
-		return data.filter->LookupRange(Value::BLOB_RAW(StringStats::Min(stats)),
-		                                Value::BLOB_RAW(StringStats::Max(stats)));
+		range_result = data.filter->LookupRange(Value::BLOB_RAW(StringStats::Min(stats)),
+		                                        Value::BLOB_RAW(StringStats::Max(stats)));
+		break;
 	}
 	default:
 		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 	}
+	if (stats.CanHaveNull() && range_result != null_result) {
+		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
+	}
+	return range_result;
 }
 
 ScalarFunction TableFilterPrefixRangeFun::GetFunction() {
