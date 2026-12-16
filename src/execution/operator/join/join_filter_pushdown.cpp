@@ -557,12 +557,16 @@ static void PublishAntiPruningFilter(ClientContext &context, const PhysicalOpera
 	Value lower, upper;
 	auto filter = ht.TryGetDenseKeyRange(lower, upper) ? CreateDenseAntiPruningFilter(lower, upper, type)
 	                                                   : CreateSmallAntiPruningFilter(context, ht, type);
-	if (filter) {
-		for (idx_t i = 0; i < targets.size(); i++) {
-			auto &target = targets[i];
-			target.dynamic_filters->PushFilter(op, target.column_index,
-			                                   i + 1 == targets.size() ? std::move(filter) : filter->Copy());
+	if (!filter) {
+		return;
+	}
+	for (idx_t i = 0; i < targets.size(); i++) {
+		auto &target = targets[i];
+		if (i + 1 == targets.size()) {
+			target.dynamic_filters->PushFilter(op, target.column_index, std::move(filter));
+			return;
 		}
+		target.dynamic_filters->PushFilter(op, target.column_index, filter->Copy());
 	}
 }
 
