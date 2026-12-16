@@ -111,7 +111,18 @@ TEST_CASE("Test a storage extension database that replaces the temporary objects
 	REQUIRE_NO_FAIL(con.Query("BEGIN"));
 	REQUIRE_NO_FAIL(con.Query("INSERT INTO tmp SELECT i + 4 FROM other.target"));
 	fail_next_commit_of = TEMP_CATALOG;
+	auto plain = con.Query("COMMIT");
+	REQUIRE(plain->HasError());
+	REQUIRE(!StringUtil::Contains(plain->GetError(), "already committed"));
+	RequireColumn(con, "SELECT i FROM tmp ORDER BY i", {42, 43});
+
+	// the system catalog commits after the temp database, so a failing temp database also undoes an ATTACH
+	REQUIRE_NO_FAIL(con.Query("BEGIN"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO tmp VALUES (50)"));
+	REQUIRE_NO_FAIL(con.Query("ATTACH ':memory:' AS x"));
+	fail_next_commit_of = TEMP_CATALOG;
 	REQUIRE_FAIL(con.Query("COMMIT"));
+	RequireColumn(con, "SELECT database_name FROM duckdb_databases() WHERE database_name = 'x'", {});
 	RequireColumn(con, "SELECT i FROM tmp ORDER BY i", {42, 43});
 
 	// a failing temp database after the other database committed writes says so, and stays usable
