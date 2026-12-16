@@ -130,6 +130,16 @@ DialectCandidates::DialectCandidates(const CSVStateMachineOptions &options) {
 		// Nothing is set
 		quote_escape_candidates = default_quote_escape;
 	}
+	if (options.embedded_quotes.GetValue() != CSVEmbeddedQuotes::NONE) {
+		// an embedded quote rule needs a quote other than the escape
+		vector<QuoteEscapeCombination> accepted_candidates;
+		for (auto &candidate : quote_escape_candidates) {
+			if (candidate.quote != candidate.escape) {
+				accepted_candidates.push_back(candidate);
+			}
+		}
+		quote_escape_candidates = std::move(accepted_candidates);
+	}
 }
 
 void CSVSniffer::GenerateStateMachineSearchSpace(vector<unique_ptr<ColumnCountScanner>> &column_count_scanners,

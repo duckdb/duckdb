@@ -858,6 +858,61 @@ SELECT * FROM read_csv('{TEST_DIR}/rule_embedded.csv', embedded_quotes='twice');
 ----
 EMBEDDED_QUOTES must be none, doubled, toggle or doubled_toggle
 
+# the sniffer tries no quote and escape pair that an embedded quote rule refuses
+statement ok
+COPY (SELECT encode('1,@a@@b@' || chr(10) || '2,c@@d' || chr(10))) TO '{TEST_DIR}/rule_sniff_pair.csv' (FORMAT BLOB);
+
+foreach embedded_quotes doubled doubled_toggle
+
+query IT
+SELECT * FROM read_csv('{TEST_DIR}/rule_sniff_pair.csv', quote='@', embedded_quotes='{embedded_quotes}');
+----
+1	a@b
+2	c@d
+
+endloop
+
+query IT
+SELECT * FROM read_csv('{TEST_DIR}/rule_sniff_pair.csv', quote='@', embedded_quotes='toggle');
+----
+1	a@@b
+2	c@@d
+
+foreach embedded_quotes doubled toggle doubled_toggle
+
+query TT
+SELECT Quote, Escape FROM sniff_csv('{TEST_DIR}/rule_sniff_pair.csv', quote='@', embedded_quotes='{embedded_quotes}');
+----
+@	(empty)
+
+endloop
+
+# so the prompt of the sniffer reads the same rows
+statement ok
+SET VARIABLE rule_sniff_prompt = (SELECT Prompt FROM sniff_csv('{TEST_DIR}/rule_sniff_pair.csv', quote='@', embedded_quotes='doubled'));
+
+query IT
+SELECT * FROM query(getvariable('rule_sniff_prompt'));
+----
+1	a@b
+2	c@d
+
+# also when the escape is given and the quote is not
+query TT
+SELECT Quote, Escape FROM sniff_csv('{TEST_DIR}/rule_sniff_pair.csv', escape='@', embedded_quotes='doubled');
+----
+"	@
+
+# a file without a quoted value reads with a quote the rule works on
+statement ok
+COPY (SELECT encode('1,a""b' || chr(10) || '2,cd' || chr(10))) TO '{TEST_DIR}/rule_sniff_no_quote.csv' (FORMAT BLOB);
+
+query IT
+SELECT * FROM read_csv('{TEST_DIR}/rule_sniff_no_quote.csv', escape='', embedded_quotes='doubled');
+----
+1	a"b
+2	cd
+
 # the toggle reads escapes inside its quotes under every escape rule
 statement ok
 COPY (SELECT 'xx,a"\"b",z' AS line) TO '{TEST_DIR}/rule_toggle_quoted_escape.csv' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
