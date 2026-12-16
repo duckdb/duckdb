@@ -400,9 +400,10 @@ TEST_CASE("Test the error of a registered cast between plain types", "[capi]") {
 
 	RequireRefusedConversion(tester.Query("SELECT CAST(value AS BIGINT) FROM input"));
 	RequireRefusedConversion(tester.Query("SELECT CAST(value AS VARCHAR) FROM input"));
-	// as the cast of the elements of a list, and as the implicit cast of an insert
+	// as the cast of the elements of a list, and as the implicit cast of an insert and of a function argument
 	RequireRefusedConversion(tester.Query("SELECT CAST([value] AS BIGINT[]) FROM input"));
 	RequireRefusedConversion(tester.Query("INSERT INTO target SELECT value FROM input"));
+	RequireRefusedConversion(tester.Query("SELECT make_timestamp(value) FROM input"));
 
 	// the database stays usable, and the values that the casts accept are converted
 	result =
@@ -446,12 +447,12 @@ TEST_CASE("Test the error of a registered cast between plain types", "[capi]") {
 	REQUIRE(!result->Fetch<bool>(0, 2));
 	REQUIRE(!result->Fetch<bool>(1, 2));
 
-	// the casts can throw, so a filter with one of them stays above the join of a subquery
-	result = tester.Query("EXPLAIN (FORMAT JSON) SELECT * FROM (SELECT a.value FROM input a JOIN input b ON a.value = "
-	                      "b.value) t WHERE CAST(value AS VARCHAR) LIKE '%3%'");
+	// the casts can throw, so a filter with one of them stays above the join that removes the refused value
+	REQUIRE_NO_FAIL(tester.Query("CREATE TABLE keep(value INTEGER)"));
+	REQUIRE_NO_FAIL(tester.Query("INSERT INTO keep VALUES (3)"));
+	result = tester.Query("SELECT * FROM (SELECT a.value FROM input a JOIN keep b ON a.value = b.value) t "
+	                      "WHERE CAST(value AS VARCHAR) LIKE '%3%'");
 	REQUIRE_NO_FAIL(*result);
-	const auto plan = result->Fetch<string>(1, 0);
-	const auto join_position = plan.find("_JOIN\"");
-	REQUIRE(join_position != string::npos);
-	REQUIRE(plan.find("\"FILTER\"") < join_position);
+	REQUIRE(result->row_count() == 1);
+	REQUIRE(result->Fetch<int32_t>(0, 0) == 3);
 }
