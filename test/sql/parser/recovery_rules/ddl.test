@@ -123,6 +123,13 @@ CREATE TABLE main.x (a INT, b VARCHAR NOTNULL, c INT)
 ----
 NOTNULL is not a column constraint: it is written as two words, write NOT NULL
 
+# a statement that the transformer rejects is not suggested, and the syntax error stays the error
+
+statement error
+CREATE TABLE x (a INT, a INT NOTNULL)
+----
+<REGEX>:Parser Error: syntax error at or near "NOTNULL"\nNOTNULL is not a column constraint: it is written as two words\n.*
+
 # NOTNULL after an expression is a test
 
 statement error
