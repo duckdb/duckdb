@@ -1,5 +1,8 @@
 #include "catch.hpp"
+#include "duckdb/catalog/catalog.hpp"
+#include "duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp"
 #include "duckdb/common/multi_file/table_function_multi_file.hpp"
+#include "duckdb/main/extension/extension_loader.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "test_helpers.hpp"
 
@@ -113,5 +116,46 @@ TEST_CASE("CSV initialization only expands the file count it needs", "[api][mult
 	auto count = files.GetFileCount();
 	REQUIRE(count.count == 3);
 	REQUIRE(count.type == FileExpansionType::NOT_ALL_FILES_KNOWN);
+	con.Rollback();
+}
+
+TEST_CASE("Multi-file projection retains mapped filter inputs until selection", "[api][multi_file][parquet]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	const auto first = TestCreatePath("mapped_projection_first.parquet");
+	const auto second = TestCreatePath("mapped_projection_second.parquet");
+	REQUIRE_NO_FAIL(con.Query("COPY (SELECT 4 payload, 2 a, 3 b, 5 guard) TO '" + first + "'"));
+	REQUIRE_NO_FAIL(con.Query("COPY (SELECT * FROM (VALUES ('x','10','19','2'), ('y','5','93','12')) "
+	                          "t(guard,b,payload,a)) TO '" +
+	                          second + "'"));
+
+	// Enable filter-column pruning on a test copy of the wrapper. Its output contains only payload.
+	con.BeginTransaction();
+	auto &entry =
+	    Catalog::GetEntry<TableFunctionCatalogEntry>(*con.context, QualifiedName("system", "main", "read_parquet"));
+	auto projected = *entry.functions.GetFunctionByArguments(*con.context, {LogicalType::LIST(LogicalType::VARCHAR)});
+	projected.SetQualifiedName(QualifiedName("projected_mapped_parquet"));
+	projected.filter_prune = true;
+	ExtensionLoader loader(*db.instance, "multi_file_projection");
+	loader.RegisterFunction(std::move(projected));
+
+	const auto query = "SELECT payload FROM projected_mapped_parquet(['" + first + "','" + second +
+	                   "']) WHERE guard IS NOT NULL AND a < b ORDER BY payload";
+	auto plan = TestExtractPlan(con, query);
+	auto op = plan.get();
+	while (op->type != LogicalOperatorType::LOGICAL_GET) {
+		REQUIRE(op->children.size() == 1);
+		op = op->children[0].get();
+	}
+	auto &get = op->Cast<LogicalGet>();
+	REQUIRE(get.table_filters.HasMultiColumnFilters());
+	REQUIRE(get.projection_ids.size() == 1);
+
+	// Compare a and b as integers. The guard already ran on the original strings.
+	auto result = con.Query(query);
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->RowCount() == 2);
+	CHECK(result->Collection().GetValue(0, 0) == Value::INTEGER(4));
+	CHECK(result->Collection().GetValue(0, 1) == Value::INTEGER(19));
 	con.Rollback();
 }
