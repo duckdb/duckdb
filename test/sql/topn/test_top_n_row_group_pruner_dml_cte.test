@@ -1,0 +1,128 @@
+# name: test/sql/topn/test_top_n_row_group_pruner_dml_cte.test
+# description: ORDER BY + OFFSET must not prune row groups from plan-time statistics when a DML CTE writes the scanned table
+# group: [topn]
+
+require noforcestorage
+
+statement ok
+ATTACH '{TEST_DIR}/top_n_pruner_dml_cte.db' AS db (ROW_GROUP_SIZE 2048);
+
+# two row groups: [0, 2047] and [2048, 4095]
+# DELETE: ten rows of the first row group are gone, so the first row group no longer covers the offset
+statement ok
+CREATE OR REPLACE TABLE db.t AS SELECT range AS c FROM range(4096);
+
+query I
+WITH d AS (DELETE FROM db.t WHERE c < 10 RETURNING c)
+SELECT c FROM db.t ORDER BY c LIMIT 3 OFFSET 2048;
+----
+2058
+2059
+2060
+
+# the same statement gives the same rows without the row group pruner
+statement ok
+CREATE OR REPLACE TABLE db.t AS SELECT range AS c FROM range(4096);
+
+statement ok
+SET disabled_optimizers = 'row_group_pruner'
+
+query I
+WITH d AS (DELETE FROM db.t WHERE c < 10 RETURNING c)
+SELECT c FROM db.t ORDER BY c LIMIT 3 OFFSET 2048;
+----
+2058
+2059
+2060
+
+statement ok
+SET disabled_optimizers = ''
+
+# descending order
+statement ok
+CREATE OR REPLACE TABLE db.t AS SELECT range AS c FROM range(4096);
+
+query I
+WITH d AS (DELETE FROM db.t WHERE c >= 4086 RETURNING c)
+SELECT c FROM db.t ORDER BY c DESC LIMIT 3 OFFSET 2048;
+----
+2037
+2036
+2035
+
+# UPDATE: a row of the second row group becomes the new minimum
+statement ok
+CREATE OR REPLACE TABLE db.t AS SELECT range AS c FROM range(4096);
+
+query I
+WITH u AS (UPDATE db.t SET c = -1 WHERE c = 4095 RETURNING c)
+SELECT c FROM db.t ORDER BY c LIMIT 3 OFFSET 2048;
+----
+2047
+2048
+2049
+
+# INSERT: a new minimum is appended
+statement ok
+CREATE OR REPLACE TABLE db.t AS SELECT range AS c FROM range(4096);
+
+query I
+WITH i AS (INSERT INTO db.t VALUES (-1) RETURNING c)
+SELECT c FROM db.t ORDER BY c LIMIT 3 OFFSET 2048;
+----
+2047
+2048
+2049
+
+# INSERT: a new maximum is appended, OFFSET without LIMIT
+statement ok
+CREATE OR REPLACE TABLE db.t AS SELECT range AS c FROM range(4096);
+
+query III
+WITH i AS (INSERT INTO db.t VALUES (9999) RETURNING c)
+SELECT count(*), min(c), max(c) FROM (SELECT c FROM db.t ORDER BY c OFFSET 2048);
+----
+2049	2048	9999
+
+# the data-modifying CTE is referenced by the main query
+statement ok
+CREATE OR REPLACE TABLE db.t AS SELECT range AS c FROM range(4096);
+
+query II
+WITH d AS (DELETE FROM db.t WHERE c < 10 RETURNING c)
+SELECT c, (SELECT count(*) FROM d) FROM db.t ORDER BY c LIMIT 3 OFFSET 2048;
+----
+2058	10
+2059	10
+2060	10
+
+# control: the same query without a data-modifying CTE
+statement ok
+CREATE OR REPLACE TABLE db.t AS SELECT range AS c FROM range(4096);
+
+query I
+SELECT c FROM db.t ORDER BY c LIMIT 3 OFFSET 2048;
+----
+2048
+2049
+2050
+
+# LIMIT without OFFSET over a table written by a data-modifying CTE
+statement ok
+CREATE OR REPLACE TABLE db.t AS SELECT range AS c FROM range(4096);
+
+query I
+WITH d AS (DELETE FROM db.t WHERE c < 10 RETURNING c)
+SELECT c FROM db.t ORDER BY c LIMIT 3;
+----
+10
+11
+12
+
+query I
+WITH u AS (UPDATE db.t SET c = -1 WHERE c = 4095 RETURNING c)
+SELECT c FROM db.t ORDER BY c LIMIT 3;
+----
+-1
+10
+11

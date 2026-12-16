@@ -808,7 +808,7 @@ Value Value::TIMESTAMP(int32_t year, int32_t month, int32_t day, int32_t hour, i
 
 Value Value::STRUCT(const LogicalType &type, vector<Value> struct_values) {
 	Value result;
-	auto child_types = StructType::GetChildTypes(type);
+	auto &child_types = StructType::GetChildTypes(type);
 	for (size_t i = 0; i < struct_values.size(); i++) {
 		struct_values[i] = struct_values[i].DefaultCastAs(child_types[i].second);
 	}
@@ -859,27 +859,54 @@ void MapKeyCheck(value_set_t &unique_keys, const Value &key) {
 	unique_keys.insert(key);
 }
 
-Value Value::MAP(const LogicalType &child_type, vector<Value> values) { // NOLINT
-	vector<Value> map_keys;
-	vector<Value> map_values;
-	value_set_t unique_keys;
+//! Whether a child value has the type its parent expects - ANY accepts values of any type (e.g. in secrets)
+static bool ChildTypeMatches(const Value &child, const LogicalType &expected_type) {
+	return expected_type.id() == LogicalTypeId::ANY || child.type() == expected_type;
+}
 
+Value Value::MAP(const LogicalType &child_type, vector<Value> values) { // NOLINT
+	value_set_t unique_keys;
 	for (auto &val : values) {
 		D_ASSERT(val.type().InternalType() == PhysicalType::STRUCT);
 		auto &children = StructValue::GetChildren(val);
 		D_ASSERT(children.size() == 2);
-
-		auto &key = children[0];
-		MapKeyCheck(unique_keys, key);
-
-		map_keys.push_back(key);
-		map_values.push_back(children[1]);
+		MapKeyCheck(unique_keys, children[0]);
 	}
 
 	auto &key_type = StructType::GetChildType(child_type, 0);
 	auto &value_type = StructType::GetChildType(child_type, 1);
-	// The keys are checked, MapInternal checks the cast keys from the first key of another type on.
-	return MapInternal(key_type, value_type, std::move(map_keys), std::move(map_values), false);
+	// keep the entries when every key and value already has the map's types
+	bool keep_entries = true;
+	for (auto &val : values) {
+		auto &children = StructValue::GetChildren(val);
+		if (!ChildTypeMatches(children[0], key_type) || !ChildTypeMatches(children[1], value_type)) {
+			keep_entries = false;
+			break;
+		}
+	}
+	if (!keep_entries) {
+		// a key or a value of another type - cast them and check the keys from the first key of another type on
+		vector<Value> map_keys;
+		vector<Value> map_values;
+		for (auto &val : values) {
+			auto &children = StructValue::GetChildren(val);
+			map_keys.push_back(children[0]);
+			map_values.push_back(children[1]);
+		}
+		return MapInternal(key_type, value_type, std::move(map_keys), std::move(map_values), false);
+	}
+
+	// nothing is cast, so the keys checked above are the keys of the map
+	Value result;
+	result.type_ = LogicalType::MAP(key_type, value_type);
+	result.is_null = false;
+	auto &entry_type = ListType::GetChildType(result.type_);
+	for (auto &val : values) {
+		// the type a rebuilt entry has, with fields "key" and "value" and no alias
+		val.type_ = entry_type;
+	}
+	result.value_info_ = make_shared_ptr<NestedValueInfo>(std::move(values));
+	return result;
 }
 
 Value Value::MAP(const LogicalType &key_type, const LogicalType &value_type, vector<Value> keys, vector<Value> values) {
@@ -2240,6 +2267,10 @@ optional<Value> Value::TryCastAs(Context &context, const LogicalType &target_typ
 }
 
 optional<Value> Value::DefaultTryCastAs(const LogicalType &target_type, string *error_message, bool strict) const {
+	if (type_ == target_type) {
+		// nothing to cast - return the copy TryCastAs returns without building a CastFunctionSet
+		return Copy();
+	}
 	CastFunctionSet set;
 	auto get_input = GetCastFunctionInput::Default();
 	return TryCastAs(set, get_input, target_type, error_message, strict);
@@ -2269,6 +2300,10 @@ Value Value::CastAs(Context &context, const LogicalType &target_type, bool stric
 }
 
 Value Value::DefaultCastAs(const LogicalType &target_type, bool strict) const {
+	if (ChildTypeMatches(*this, target_type)) {
+		// nothing to cast - return the copy CastAs returns without building a CastFunctionSet
+		return Copy();
+	}
 	CastFunctionSet set;
 	auto get_input = GetCastFunctionInput::Default();
 	return CastAs(set, get_input, target_type, strict);
@@ -2427,11 +2462,6 @@ void Value::Serialize(Serializer &serializer) const {
 }
 
 //! Whether the value (excluding its children) is within the domain of its type
-//! Whether a child value has the type its parent expects - ANY accepts values of any type (e.g. in secrets)
-static bool ChildTypeMatches(const Value &child, const LogicalType &expected_type) {
-	return expected_type.id() == LogicalTypeId::ANY || child.type() == expected_type;
-}
-
 static bool ValueIsValidShallow(const Value &value) {
 	if (value.IsNull()) {
 		return true;

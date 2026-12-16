@@ -720,7 +720,7 @@ void RemoveUnusedColumns::VisitOperator(unique_ptr<LogicalOperator> &op_ref) {
 		// for inner joins with equality predicates in the form of (X=Y)
 		// we can replace any references to the RHS (Y) to references to the LHS (X)
 		// this reduces the amount of columns we need to extract from the join hash table
-		// (except in the case of floating point numbers which have +0 and -0, equal but different).
+		// (except for types whose equal values can differ, e.g. +0 and -0, also inside a nested type).
 		for (idx_t condition_idx = 0; condition_idx < comp_join.conditions.size(); condition_idx++) {
 			auto &cond = comp_join.conditions[condition_idx];
 			if (!cond.IsComparison() || cond.GetComparisonType() != ExpressionType::COMPARE_EQUAL) {
@@ -732,10 +732,10 @@ void RemoveUnusedColumns::VisitOperator(unique_ptr<LogicalOperator> &op_ref) {
 			if (cond.GetRHS().GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
 				continue;
 			}
-			if (cond.GetLHS().Cast<BoundColumnRefExpression>().GetReturnType().IsFloating()) {
+			if (!cond.GetLHS().Cast<BoundColumnRefExpression>().GetReturnType().EqualValuesAreIdentical()) {
 				continue;
 			}
-			if (cond.GetRHS().Cast<BoundColumnRefExpression>().GetReturnType().IsFloating()) {
+			if (!cond.GetRHS().Cast<BoundColumnRefExpression>().GetReturnType().EqualValuesAreIdentical()) {
 				continue;
 			}
 			// comparison join between two bound column refs
