@@ -23,15 +23,22 @@ idx_t RadixPartitionedHashTable::MaxThreads(GlobalSinkState &sink_p) const {
 	const auto max_threads =
 	    MinValue<idx_t>(MinValue<idx_t>(TaskScheduler::GetScheduler(sink.context).NumberOfThreads(), threads_for_size),
 	                    sink.partitions.size());
-	sink.temporary_memory_state->SetRemainingSizeAndUpdateReservation(
-	    sink.context.GetContext(), sink.retained_arena_size.load() + max_threads * sink.max_partition_size);
-
-	// we cannot spill aggregate state memory
-	const auto usable_memory = sink.temporary_memory_state->GetReservation() > sink.retained_arena_size.load()
-	                               ? sink.temporary_memory_state->GetReservation() - sink.retained_arena_size.load()
-	                               : 0;
-	// This many partitions will fit given our reservation (at least 1))
-	const auto partitions_fit = MaxValue<idx_t>(usable_memory / sink.max_partition_size, 1);
+	// Lower the thread count until the partitions fit the granted reservation
+	const auto retained = sink.retained_arena_size.load();
+	idx_t partitions_fit = 1;
+	for (idx_t threads = max_threads;; threads--) {
+		sink.temporary_memory_state->SetRemainingSizeAndUpdateReservation(sink.context.GetContext(),
+		                                                                  retained + threads * sink.max_partition_size);
+		// we cannot spill aggregate state memory
+		const auto usable_memory = sink.temporary_memory_state->GetReservation() > retained
+		                               ? sink.temporary_memory_state->GetReservation() - retained
+		                               : 0;
+		// This many partitions will fit given our reservation (at least 1))
+		partitions_fit = MaxValue<idx_t>(usable_memory / sink.max_partition_size, 1);
+		if (partitions_fit >= threads || threads <= 1) {
+			break;
+		}
+	}
 
 	// Minimum of the two
 	return MinValue<idx_t>(partitions_fit, max_threads);
@@ -222,9 +229,10 @@ void RadixHTLocalSourceState::Finalize(RadixHTGlobalSinkState &sink, RadixHTGlob
 	auto &partition = *sink.partitions[task_idx];
 
 	// When a partition holds exported states, it gets a fresh HT so that its arena can be
-	// released as soon as the partition has been scanned
+	// released as soon as the partition has been scanned. The same goes for resident sink arenas.
 	const auto imports_states = !partition.exported_data.empty();
-	if (!ht || imports_states) {
+	const auto own_arena = imports_states || (sink.spill_plan && sink.retained_arena_size.load() != 0);
+	if (!ht || own_arena) {
 		idx_t count = partition.Count();
 		for (auto &exported : partition.exported_data) {
 			count += exported->Count();
@@ -239,6 +247,8 @@ void RadixHTLocalSourceState::Finalize(RadixHTGlobalSinkState &sink, RadixHTGlob
 		                            idx_t(GroupedAggregateHashTable::LOAD_FACTOR * sizeof(ht_entry_t));
 		const auto capacity_limit =
 		    MaxValue(NextPowerOfTwo(thread_limit / size_per_entry), GroupedAggregateHashTable::InitialCapacity());
+		// Release the previous HT first, so both are not live at the same time
+		ht.reset();
 		ht = sink.radix_ht.CreateHT(gstate.context, MinValue(capacity, capacity_limit), 0);
 	}
 	const auto allocator_size = ht->GetAggregateAllocator()->AllocationSize();
@@ -267,8 +277,8 @@ void RadixHTLocalSourceState::Finalize(RadixHTGlobalSinkState &sink, RadixHTGlob
 	}
 	partition.finalized = true;
 	const annotated_lock_guard<annotated_mutex> guard {sink.lock};
-	if (imports_states) {
-		// Keep this partition's import arena out of subsequent native-only partitions.
+	if (own_arena) {
+		// Keep this partition's arena out of subsequent partitions.
 		ht.reset();
 	} else {
 		sink.retained_arena_size += ht->GetAggregateAllocator()->AllocationSize() - allocator_size;
