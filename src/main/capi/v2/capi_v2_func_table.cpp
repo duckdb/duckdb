@@ -354,6 +354,23 @@ static auto CV2TableBind(ClientContext &context, TableFunctionBindInput &input, 
 		                            input.table_function.GetName());
 	}
 
+	// Checked once the callback is done, so that the order the columns were declared in does not matter
+	for (auto &entry : args.out_virtual_columns) {
+		auto &virtual_name = entry.second.name;
+		for (auto &column_name : args.out_column_names) {
+			if (column_name == virtual_name) {
+				throw InvalidInputException("The virtual column \"%s\" of table function %s has the name of a result "
+				                            "column",
+				                            virtual_name.GetIdentifierName(), input.table_function.GetName());
+			}
+		}
+		if (info.scan.file_row_number && virtual_name == Identifier("file_row_number")) {
+			throw InvalidInputException("The virtual column \"%s\" of table function %s has the name of its "
+			                            "file_row_number column",
+			                            virtual_name.GetIdentifierName(), input.table_function.GetName());
+		}
+	}
+
 	// The binder hands each call site its own copy of the function, so this does not leak into other calls.
 	input.table_function.order_preservation_type = args.out_order_preservation;
 
