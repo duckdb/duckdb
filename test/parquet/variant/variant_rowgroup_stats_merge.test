@@ -1,6 +1,5 @@
 # name: test/parquet/variant/variant_rowgroup_stats_merge.test
-# description: Issue #30476: a row group with real overlay values must stay not fully shredded after its
-#              statistics merge with a row group whose overlay holds only VARIANT_NULL
+# description: Issue #30476: real overlay values stay not fully shredded after a merge with VARIANT_NULL stats
 # group: [variant]
 
 require parquet
@@ -23,37 +22,37 @@ SELECT count(v.a), count(*) FILTER (WHERE v.a::VARCHAR = '42') FROM src;
 7782	410
 
 statement ok
-COPY src TO '__TEST_DIR__/rg_stats_merge.parquet' (SHREDDING {'v': 'STRUCT(a VARCHAR)'}, ROW_GROUP_SIZE 2048);
+COPY src TO '{TEST_DIR}/rg_stats_merge.parquet' (SHREDDING {'v': 'STRUCT(a VARCHAR)'}, ROW_GROUP_SIZE 2048);
 
 query II
-SELECT count(v.a), count(*) FILTER (WHERE v.a::VARCHAR = '42') FROM read_parquet('__TEST_DIR__/rg_stats_merge.parquet');
+SELECT count(v.a), count(*) FILTER (WHERE v.a::VARCHAR = '42') FROM read_parquet('{TEST_DIR}/rg_stats_merge.parquet');
 ----
 7782	410
 
 query I
-SELECT count(*) FROM read_parquet('__TEST_DIR__/rg_stats_merge.parquet') WHERE v.a::VARCHAR = '42';
+SELECT count(*) FROM read_parquet('{TEST_DIR}/rg_stats_merge.parquet') WHERE v.a::VARCHAR = '42';
 ----
 410
 
 query I
-SELECT DISTINCT variant_typeof(v.a) FROM read_parquet('__TEST_DIR__/rg_stats_merge.parquet') WHERE id % 10 = 0 AND id < 4096;
+SELECT DISTINCT variant_typeof(v.a) FROM read_parquet('{TEST_DIR}/rg_stats_merge.parquet') WHERE id % 10 = 0 AND id < 4096;
 ----
 INT64
 
 # The VARIANT_NULL row groups first: the merge order must not matter
 statement ok
-COPY (SELECT * FROM src ORDER BY id DESC) TO '__TEST_DIR__/rg_stats_merge_rev.parquet' (SHREDDING {'v': 'STRUCT(a VARCHAR)'}, ROW_GROUP_SIZE 2048);
+COPY (SELECT * FROM src ORDER BY id DESC) TO '{TEST_DIR}/rg_stats_merge_rev.parquet' (SHREDDING {'v': 'STRUCT(a VARCHAR)'}, ROW_GROUP_SIZE 2048);
 
 query II
-SELECT count(v.a), count(*) FILTER (WHERE v.a::VARCHAR = '42') FROM read_parquet('__TEST_DIR__/rg_stats_merge_rev.parquet');
+SELECT count(v.a), count(*) FILTER (WHERE v.a::VARCHAR = '42') FROM read_parquet('{TEST_DIR}/rg_stats_merge_rev.parquet');
 ----
 7782	410
 
 # Overlay only VARIANT_NULL in every row group: the field is still fully shredded and reads correctly
 statement ok
-COPY (SELECT * FROM src WHERE id >= 4096) TO '__TEST_DIR__/rg_stats_merge_null.parquet' (SHREDDING {'v': 'STRUCT(a VARCHAR)'}, ROW_GROUP_SIZE 2048);
+COPY (SELECT * FROM src WHERE id >= 4096) TO '{TEST_DIR}/rg_stats_merge_null.parquet' (SHREDDING {'v': 'STRUCT(a VARCHAR)'}, ROW_GROUP_SIZE 2048);
 
 query II
-SELECT count(v.a), count(*) FILTER (WHERE v.a IS NULL) FROM read_parquet('__TEST_DIR__/rg_stats_merge_null.parquet');
+SELECT count(v.a), count(*) FILTER (WHERE v.a IS NULL) FROM read_parquet('{TEST_DIR}/rg_stats_merge_null.parquet');
 ----
 3686	410
