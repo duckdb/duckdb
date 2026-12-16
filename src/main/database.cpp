@@ -50,9 +50,20 @@
 #include "duckdb/transaction/transaction_manager.hpp"
 #include "mbedtls_wrapper.hpp"
 
+#include "duckdb/main/settings/allocator_bulk_deallocation_flush_threshold.hpp"
+#include "duckdb/main/settings/async_threads.hpp"
+#include "duckdb/main/settings/autoload_known_extensions.hpp"
+#include "duckdb/main/settings/buffer_manager_track_eviction_timestamps.hpp"
+#include "duckdb/main/settings/debug_force_mbedtls_unsafe.hpp"
+#include "duckdb/main/settings/default_block_size.hpp"
+#include "duckdb/main/settings/duckdb_api.hpp"
+#include "duckdb/main/settings/enable_external_access.hpp"
+#include "duckdb/main/settings/enable_external_file_cache.hpp"
+#include "duckdb/main/settings/external_threads.hpp"
+#include "duckdb/main/settings/threads.hpp"
+
 #ifndef DUCKDB_NO_THREADS
 #include "duckdb/common/thread.hpp"
-#include "duckdb/main/settings.hpp"
 #endif
 
 namespace duckdb {

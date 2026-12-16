@@ -1,6 +1,6 @@
 #include "catch.hpp"
 #include "duckdb/catalog/catalog.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/checkpoint_on_shutdown.hpp"
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/storage/block_manager.hpp"

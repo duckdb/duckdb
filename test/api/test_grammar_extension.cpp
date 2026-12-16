@@ -10,7 +10,8 @@
 
 #include "duckdb/common/limits.hpp"
 #include "duckdb/main/parse_iterator.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/active_grammar_extensions.hpp"
+#include "duckdb/main/settings/default_grammar_extensions.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/grammar_extension.hpp"

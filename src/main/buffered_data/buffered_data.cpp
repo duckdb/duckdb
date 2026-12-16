@@ -5,7 +5,7 @@
 #include "duckdb/main/query_result.hpp"
 #include "duckdb/main/client_config.hpp"
 #include "duckdb/main/client_context.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/max_streaming_buffer_size.hpp"
 #include "duckdb/main/config.hpp"
 
 namespace duckdb {

@@ -11,7 +11,9 @@
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/main/error_manager.hpp"
 #include "duckdb/main/external_resources_manager.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/checkpoint_on_detach.hpp"
+#include "duckdb/main/settings/checkpoint_on_shutdown.hpp"
+#include "duckdb/main/settings/vacuum_rebuild_indexes.hpp"
 #include "duckdb/parser/parsed_data/attach_info.hpp"
 #include "duckdb/parser/peg/compiled_grammar.hpp"
 #include "duckdb/parser/qualified_name.hpp"
@@ -23,7 +25,9 @@
 #include "duckdb/storage/block_allocator.hpp"
 #include "duckdb/storage/block_manager.hpp"
 #include "duckdb/storage/metadata/metadata_manager.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/checkpoint_on_detach.hpp"
+#include "duckdb/main/settings/checkpoint_on_shutdown.hpp"
+#include "duckdb/main/settings/vacuum_rebuild_indexes.hpp"
 
 namespace duckdb {
 

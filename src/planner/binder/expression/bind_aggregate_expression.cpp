@@ -16,7 +16,7 @@
 #include "duckdb/planner/expression_binder/base_select_binder.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/query_node/bound_select_node.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/order_by_non_integer_literal.hpp"
 
 namespace duckdb {
 

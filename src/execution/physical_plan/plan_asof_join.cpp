@@ -19,7 +19,8 @@
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression/bound_window_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/asof_loop_join_threshold.hpp"
+#include "duckdb/main/settings/debug_asof_iejoin.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 
 namespace duckdb {

@@ -1,7 +1,8 @@
 #include "catch.hpp"
 #include "test_helpers.hpp"
 #include "duckdb/main/query_profiler.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/profiling_output.hpp"
+#include "duckdb/main/settings/tracked_metrics.hpp"
 #include "duckdb/planner/logical_operator.hpp"
 #include "duckdb/main/statement_iterator.hpp"
 

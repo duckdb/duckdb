@@ -27,7 +27,8 @@
         "default_value": "false",
         "on_callbacks": [
             "set"
-        ]
+        ],
+        "index": 0
     },
     {
         "name": "allocator_bulk_deallocation_flush_threshold",
@@ -40,7 +41,8 @@
         ],
         "on_callbacks": [
             "set"
-        ]
+        ],
+        "index": 1
     },
     {
         "name": "allocator_flush_threshold",
@@ -50,7 +52,8 @@
         "default_value": "134217728B",
         "on_callbacks": [
             "set"
-        ]
+        ],
+        "index": 2
     },
     {
         "name": "allow_community_extensions",
@@ -60,7 +63,8 @@
         "default_value": "true",
         "on_callbacks": [
             "set"
-        ]
+        ],
+        "index": 3
     },
     {
         "name": "allow_extension_repositories",
@@ -70,21 +74,24 @@
         "default_value": "hosts",
         "on_callbacks": [
             "set"
-        ]
+        ],
+        "index": 4
     },
     {
         "name": "allow_extensions_metadata_mismatch",
         "description": "Allow to load extensions with no compatible metadata.",
         "type": "BOOLEAN",
         "scope": "global",
-        "default_value": "false"
+        "default_value": "false",
+        "index": 5
     },
     {
         "name": "allow_parser_override_extension",
         "description": "Allow extensions to override the current parser.",
         "type": "ENUM<AllowParserOverride>",
         "default_scope": "global",
-        "default_value": "DEFAULT"
+        "default_value": "DEFAULT",
+        "index": 6
     },
     {
         "name": "allow_persistent_secrets",
@@ -101,7 +108,8 @@
         "default_value": "false",
         "on_callbacks": [
             "set"
-        ]
+        ],
+        "index": 7
     },
     {
         "name": "allow_unsigned_extensions",
@@ -111,7 +119,8 @@
         "default_value": "false",
         "on_callbacks": [
             "set"
-        ]
+        ],
+        "index": 8
     },
     {
         "name": "allowed_configs",
@@ -139,21 +148,24 @@
         "description": "The minimum number of tables in a join to determine the optimal join order approximately instead of exactly.",
         "type": "UBIGINT",
         "default_scope": "local",
-        "default_value": "12"
+        "default_value": "12",
+        "index": 9
     },
     {
         "name": "arrow_large_buffer_size",
         "description": "Whether Arrow buffers for strings, blobs, UUIDs and bits should be exported using large buffers.",
         "type": "BOOLEAN",
         "default_scope": "global",
-        "default_value": "false"
+        "default_value": "false",
+        "index": 10
     },
     {
         "name": "arrow_lossless_conversion",
         "description": "Whenever a DuckDB type does not have a clear native or canonical extension match in Arrow, export the types with a duckdb.type_name extension name.",
         "type": "BOOLEAN",
         "default_scope": "global",
-        "default_value": "false"
+        "default_value": "false",
+        "index": 11
     },
     {
         "name": "arrow_output_list_view",
@@ -161,21 +173,24 @@
         "type": "BOOLEAN",
         "internal_setting": "arrow_use_list_view",
         "default_scope": "global",
-        "default_value": "false"
+        "default_value": "false",
+        "index": 12
     },
     {
         "name": "arrow_output_version",
         "description": "The Arrow format version (1.0 to 1.5) that the export to the Arrow format targets. It determines which Arrow types can be produced: 1.1 adds decimal256 (DECIMAL wider than 38 digits and UHUGEINT), 1.4 adds the view types (BLOB as BinaryView, and Utf8View / ListView when enabled), 1.5 adds 32-bit and 64-bit decimals.",
         "type": "ENUM<ArrowFormatVersion>",
         "default_scope": "global",
-        "default_value": "1.1"
+        "default_value": "1.1",
+        "index": 13
     },
     {
         "name": "asof_loop_join_threshold",
         "description": "The maximum number of rows we need on the left side of an ASOF join to use a nested loop join.",
         "type": "UBIGINT",
         "default_scope": "local",
-        "default_value": "64"
+        "default_value": "64",
+        "index": 14
     },
     {
         "name": "async_threads",
@@ -188,14 +203,16 @@
         "on_callbacks": [
             "set"
         ],
-        "default_function": true
+        "default_function": true,
+        "index": 15
     },
     {
         "name": "auto_checkpoint_skip_wal_threshold",
         "description": "The estimated WAL write size at which point we will skip writing to the WAL and only checkpoint. Skipping writing to the WAL means concurrent commits are blocked while the checkpoint is happening.",
         "type": "UBIGINT",
         "default_scope": "global",
-        "default_value": "100000"
+        "default_value": "100000",
+        "index": 16
     },
     {
         "name": "autoinstall_extension_repository",
@@ -203,21 +220,24 @@
         "type": "VARCHAR",
         "internal_setting": "autoinstall_extension_repo",
         "scope": "global",
-        "default_value": ""
+        "default_value": "",
+        "index": 17
     },
     {
         "name": "autoinstall_known_extensions",
         "description": "Whether known extensions are allowed to be automatically installed when a query depends on them.",
         "type": "BOOLEAN",
         "scope": "global",
-        "default_value": "true"
+        "default_value": "true",
+        "index": 18
     },
     {
         "name": "autoload_known_extensions",
         "description": "Whether known extensions are allowed to be automatically loaded when a query depends on them.",
         "type": "BOOLEAN",
         "scope": "global",
-        "default_value": "true"
+        "default_value": "true",
+        "index": 19
     },
     {
         "name": "buffer_manager_track_eviction_timestamps",
@@ -227,35 +247,40 @@
         "default_value": "false",
         "on_callbacks": [
             "set"
-        ]
+        ],
+        "index": 20
     },
     {
         "name": "cache_local_files",
         "description": "Whether the external file cache also caches local files. Remote files are always cached.",
         "type": "BOOLEAN",
         "scope": "global",
-        "default_value": "false"
+        "default_value": "false",
+        "index": 21
     },
     {
         "name": "catalog_error_max_schemas",
         "description": "The maximum number of schemas in the catalog that the system will scan to generate the \"did you mean...\" error message.",
         "type": "UBIGINT",
         "default_scope": "global",
-        "default_value": "100"
+        "default_value": "100",
+        "index": 22
     },
     {
         "name": "checkpoint_on_detach",
         "description": "Override checkpoint behavior when detaching a database. ENABLED requests a checkpoint, but the checkpoint does not occur if another connection still references the database. DISABLED never checkpoints, DEFAULT defers to the global checkpoint_on_shutdown setting.",
         "type": "ENUM<CheckpointOnDetach>",
         "default_scope": "local",
-        "default_value": "DEFAULT"
+        "default_value": "DEFAULT",
+        "index": 23
     },
     {
         "name": "checkpoint_on_shutdown",
         "description": "Whether to run a checkpoint on successful shutdown and delete the WAL, to leave only a single database file behind.",
         "type": "BOOLEAN",
         "scope": "global",
-        "default_value": "true"
+        "default_value": "true",
+        "index": 24
     },
     {
         "name": "checkpoint_threshold",
@@ -271,7 +296,8 @@
         ],
         "on_callbacks": [
             "set"
-        ]
+        ],
+        "index": 25
     },
     {
         "name": "current_dialect",
@@ -293,7 +319,8 @@
         "default_value": "STANDARD_POLICY",
         "on_callbacks": [
             "set"
-        ]
+        ],
+        "index": 26
     },
     {
         "name": "custom_extension_repository",
@@ -301,7 +328,8 @@
         "type": "VARCHAR",
         "internal_setting": "custom_extension_repo",
         "scope": "global",
-        "default_value": ""
+        "default_value": "",
+        "index": 27
     },
     {
         "name": "custom_user_agent",
@@ -314,7 +342,8 @@
         ],
         "on_callbacks": [
             "set"
-        ]
+        ],
+        "index": 28
     },
     {
         "name": "debug_abort_on_wal_failure",
@@ -322,7 +351,8 @@
         "type": "BOOLEAN",
         "scope": "global",
         "default_value": "false",
-        "is_debug": true
+        "is_debug": true,
+        "index": 29
     },
     {
         "name": "debug_asof_iejoin",
@@ -330,7 +360,8 @@
         "type": "BOOLEAN",
         "default_scope": "local",
         "default_value": "false",
-        "is_debug": true
+        "is_debug": true,
+        "index": 30
     },
     {
         "name": "debug_checkpoint_abort",
@@ -338,14 +369,16 @@
         "type": "ENUM<CheckpointAbort>",
         "default_scope": "global",
         "default_value": "NONE",
-        "is_debug": true
+        "is_debug": true,
+        "index": 31
     },
     {
         "name": "debug_checkpoint_scan_sleep_ms",
         "description": "DEBUG SETTING: time to sleep after a checkpoint has written a table's row groups, before it installs them",
         "type": "UBIGINT",
         "default_scope": "global",
-        "default_value": "0"
+        "default_value": "0",
+        "index": 32
     },
     {
         "name": "debug_checkpoint_sleep_ms",
@@ -353,7 +386,8 @@
         "type": "UBIGINT",
         "default_scope": "global",
         "default_value": "0",
-        "is_debug": true
+        "is_debug": true,
+        "index": 33
     },
     {
         "name": "debug_delta_only_variant_encoding_enabled",
@@ -370,7 +404,8 @@
         ],
         "on_callbacks": [
             "set"
-        ]
+        ],
+        "index": 34
     },
     {
         "name": "debug_disable_optimizer",
@@ -378,7 +413,8 @@
         "type": "BOOLEAN",
         "default_scope": "local",
         "default_value": "false",
-        "is_debug": true
+        "is_debug": true,
+        "index": 35
     },
     {
         "name": "debug_enable_caching_operators",
@@ -390,7 +426,8 @@
         "aliases": [
             "enable_caching_operators"
         ],
-        "struct": "EnableCachingOperatorsSetting"
+        "struct": "EnableCachingOperatorsSetting",
+        "index": 36
     },
     {
         "name": "debug_eviction_queue_sleep_micro_seconds",
@@ -398,7 +435,8 @@
         "type": "UBIGINT",
         "scope": "global",
         "default_value": "0",
-        "is_debug": true
+        "is_debug": true,
+        "index": 37
     },
     {
         "name": "debug_file_descriptor_limit",
@@ -406,7 +444,8 @@
         "type": "UBIGINT",
         "default_scope": "local",
         "default_value": "0",
-        "is_debug": true
+        "is_debug": true,
+        "index": 38
     },
     {
         "name": "debug_force_bitpacking_mode",
@@ -418,7 +457,8 @@
         "aliases": [
             "force_bitpacking_mode"
         ],
-        "struct": "ForceBitpackingModeSetting"
+        "struct": "ForceBitpackingModeSetting",
+        "index": 39
     },
     {
         "name": "debug_force_bloom_filter_replication",
@@ -426,7 +466,8 @@
         "type": "BOOLEAN",
         "default_scope": "local",
         "default_value": "false",
-        "is_debug": true
+        "is_debug": true,
+        "index": 40
     },
     {
         "name": "debug_force_checkpoint",
@@ -434,7 +475,8 @@
         "type": "BOOLEAN",
         "scope": "global",
         "default_value": "false",
-        "is_debug": true
+        "is_debug": true,
+        "index": 41
     },
     {
         "name": "debug_force_commit_failure",
@@ -442,7 +484,8 @@
         "type": "BOOLEAN",
         "default_scope": "global",
         "default_value": "false",
-        "is_debug": true
+        "is_debug": true,
+        "index": 42
     },
     {
         "name": "debug_force_commit_revert_failure",
@@ -450,7 +493,8 @@
         "type": "BOOLEAN",
         "default_scope": "global",
         "default_value": "false",
-        "is_debug": true
+        "is_debug": true,
+        "index": 43
     },
     {
         "name": "debug_force_external",
@@ -458,7 +502,8 @@
         "type": "BOOLEAN",
         "default_scope": "local",
         "default_value": "false",
-        "is_debug": true
+        "is_debug": true,
+        "index": 44
     },
     {
         "name": "debug_force_fetch_row",
@@ -466,7 +511,8 @@
         "type": "BOOLEAN",
         "default_scope": "local",
         "default_value": "false",
-        "is_debug": true
+        "is_debug": true,
+        "index": 45
     },
     {
         "name": "debug_force_flush_append_failure",
@@ -474,7 +520,8 @@
         "type": "BOOLEAN",
         "default_scope": "global",
         "default_value": "false",
-        "is_debug": true
+        "is_debug": true,
+        "index": 46
     },
     {
         "name": "debug_force_mbedtls_unsafe",
@@ -492,7 +539,8 @@
         ],
         "on_callbacks": [
             "set"
-        ]
+        ],
+        "index": 47
     },
     {
         "name": "debug_force_no_cross_product",
@@ -500,7 +548,8 @@
         "type": "BOOLEAN",
         "default_scope": "local",
         "default_value": "false",
-        "is_debug": true
+        "is_debug": true,
+        "index": 48
     },
     {
         "name": "debug_force_update_to_del_and_insert",
@@ -512,7 +561,8 @@
         "aliases": [
             "force_update_to_del_and_insert"
         ],
-        "struct": "ForceUpdateToDelAndInsertSetting"
+        "struct": "ForceUpdateToDelAndInsertSetting",
+        "index": 49
     },
     {
         "name": "debug_force_variant_shredding",
@@ -530,7 +580,8 @@
         ],
         "on_callbacks": [
             "set"
-        ]
+        ],
+        "index": 50
     },
     {
         "name": "debug_force_wal_fsync_failure",
@@ -538,7 +589,8 @@
         "type": "BOOLEAN",
         "default_scope": "global",
         "default_value": "false",
-        "is_debug": true
+        "is_debug": true,
+        "index": 51
     },
     {
         "name": "debug_initialize",
@@ -546,7 +598,8 @@
         "type": "ENUM<DebugInitialize>",
         "scope": "global",
         "default_value": "NO_INITIALIZE",
-        "is_debug": true
+        "is_debug": true,
+        "index": 52
     },
     {
         "name": "debug_local_file_system_delay_ms",
@@ -554,7 +607,8 @@
         "type": "UBIGINT",
         "scope": "global",
         "default_value": "0",
-        "is_debug": true
+        "is_debug": true,
+        "index": 53
     },
     {
         "name": "debug_order_verification",
@@ -562,7 +616,8 @@
         "type": "ENUM<DebugOrderVerification>",
         "default_scope": "global",
         "default_value": "NONE",
-        "is_debug": true
+        "is_debug": true,
+        "index": 54
     },
     {
         "name": "debug_physical_table_scan_execution_strategy",
@@ -570,7 +625,8 @@
         "type": "ENUM<PhysicalTableScanExecutionStrategy>",
         "default_scope": "global",
         "default_value": "DEFAULT",
-        "is_debug": true
+        "is_debug": true,
+        "index": 55
     },
     {
         "name": "debug_skip_checkpoint_on_commit",
@@ -578,7 +634,8 @@
         "type": "BOOLEAN",
         "default_scope": "global",
         "default_value": "false",
-        "is_debug": true
+        "is_debug": true,
+        "index": 56
     },
     {
         "name": "debug_variant_key_encoding_version",
@@ -586,7 +643,8 @@
         "type": "UBIGINT",
         "scope": "global",
         "default_value": "0",
-        "is_debug": true
+        "is_debug": true,
+        "index": 57
     },
     {
         "name": "debug_verification_mode",
@@ -600,7 +658,8 @@
         ],
         "on_callbacks": [
             "set"
-        ]
+        ],
+        "index": 58
     },
     {
         "name": "debug_verification_projection",
@@ -608,7 +667,8 @@
         "type": "BOOLEAN",
         "default_scope": "global",
         "default_value": "false",
-        "is_debug": true
+        "is_debug": true,
+        "index": 59
     },
     {
         "name": "debug_verify_aggregate_state_export",
@@ -616,7 +676,8 @@
         "type": "BOOLEAN",
         "default_scope": "global",
         "default_value": "false",
-        "is_debug": true
+        "is_debug": true,
+        "index": 60
     },
     {
         "name": "debug_verify_blocks",
@@ -624,7 +685,8 @@
         "type": "BOOLEAN",
         "default_scope": "global",
         "default_value": "false",
-        "is_debug": true
+        "is_debug": true,
+        "index": 61
     },
     {
         "name": "debug_verify_column_bindings",
@@ -632,7 +694,8 @@
         "type": "BOOLEAN",
         "default_scope": "global",
         "default_value": "false",
-        "is_debug": true
+        "is_debug": true,
+        "index": 62
     },
     {
         "name": "debug_verify_progress",
@@ -640,7 +703,8 @@
         "type": "ENUM<DebugProgressVerification>",
         "default_scope": "local",
         "default_value": "NONE",
-        "is_debug": true
+        "is_debug": true,
+        "index": 63
     },
     {
         "name": "debug_verify_progress_ignore",
@@ -648,7 +712,8 @@
         "type": "VARCHAR",
         "default_scope": "local",
         "default_value": "",
-        "is_debug": true
+        "is_debug": true,
+        "index": 64
     },
     {
         "name": "debug_verify_serializer",
@@ -656,7 +721,8 @@
         "type": "BOOLEAN",
         "default_scope": "global",
         "default_value": "false",
-        "is_debug": true
+        "is_debug": true,
+        "index": 65
     },
     {
         "name": "debug_verify_statement",
@@ -664,7 +730,8 @@
         "type": "ENUM<DebugStatementVerification>",
         "default_scope": "global",
         "default_value": "NONE",
-        "is_debug": true
+        "is_debug": true,
+        "index": 66
     },
     {
         "name": "debug_verify_stats",
@@ -672,7 +739,8 @@
         "type": "BOOLEAN",
         "default_scope": "global",
         "default_value": "false",
-        "is_debug": true
+        "is_debug": true,
+        "index": 67
     },
     {
         "name": "debug_verify_vector",
@@ -680,7 +748,8 @@
         "type": "ENUM<DebugVectorVerification>",
         "default_scope": "global",
         "default_value": "NONE",
-        "is_debug": true
+        "is_debug": true,
+        "index": 68
     },
     {
         "name": "debug_wal_fsync_sleep_ms",
@@ -688,7 +757,8 @@
         "type": "UBIGINT",
         "default_scope": "global",
         "default_value": "0",
-        "is_debug": true
+        "is_debug": true,
+        "index": 69
     },
     {
         "name": "debug_window_mode",
@@ -696,7 +766,8 @@
         "type": "ENUM<WindowAggregationMode>",
         "default_scope": "global",
         "default_value": "WINDOW",
-        "is_debug": true
+        "is_debug": true,
+        "index": 70
     },
     {
         "name": "default_block_size",
@@ -706,7 +777,8 @@
         "default_value": "262144",
         "on_callbacks": [
             "set"
-        ]
+        ],
+        "index": 71
     },
     {
         "name": "default_collation",
@@ -716,7 +788,8 @@
         "default_value": "",
         "on_callbacks": [
             "set"
-        ]
+        ],
+        "index": 72
     },
     {
         "name": "default_grammar_extensions",
@@ -736,7 +809,8 @@
         ],
         "aliases": [
             "null_order"
-        ]
+        ],
+        "index": 73
     },
     {
         "name": "default_order",
@@ -746,7 +820,8 @@
         "default_scope": "global",
         "custom_implementation": [
             "set"
-        ]
+        ],
+        "index": 74
     },
     {
         "name": "default_secret_storage",
@@ -760,7 +835,8 @@
         "description": "When to invalidate transactions when errors occur. SYNTACTIC_ERRORS_DO_NOT_INVALIDATE means that parser and binder exceptions do not invalidate. ALL_ERRORS_INVALIDATE_TRANSACTION means all errors invalidate a transaction.",
         "type": "ENUM<TransactionInvalidationPolicy>",
         "default_scope": "global",
-        "default_value": "ALL_ERRORS_INVALIDATE_TRANSACTION"
+        "default_value": "ALL_ERRORS_INVALIDATE_TRANSACTION",
+        "index": 75
     },
     {
         "name": "delim_join_as_cte",
@@ -768,14 +844,16 @@
         "type": "BOOLEAN",
         "default_scope": "local",
         "default_value": "true",
-        "is_deprecated": true
+        "is_deprecated": true,
+        "index": 76
     },
     {
         "name": "dialect_compatibility_mode",
         "description": "Enable SQL dialect compatibility for a certain engine, e.g. `SET dialect_compatibility_mode='spark'`.",
         "type": "ENUM<DialectCompatibilityMode>",
         "default_scope": "local",
-        "default_value": "NONE"
+        "default_value": "NONE",
+        "index": 77
     },
     {
         "name": "disable_database_invalidation",
@@ -785,14 +863,16 @@
         "default_value": "false",
         "on_callbacks": [
             "set"
-        ]
+        ],
+        "index": 78
     },
     {
         "name": "disable_timestamptz_casts",
         "description": "Disable casting from timestamp to timestamptz.",
         "type": "BOOLEAN",
         "default_scope": "local",
-        "default_value": "false"
+        "default_value": "false",
+        "index": 79
     },
     {
         "name": "disabled_compression_methods",
@@ -805,7 +885,8 @@
         ],
         "on_callbacks": [
             "set"
-        ]
+        ],
+        "index": 80
     },
     {
         "name": "disabled_filesystems",
@@ -833,7 +914,8 @@
         ],
         "on_callbacks": [
             "set"
-        ]
+        ],
+        "index": 81
     },
     {
         "name": "duckdb_api",
@@ -844,14 +926,16 @@
         "on_callbacks": [
             "set"
         ],
-        "struct": "DuckDBAPISetting"
+        "struct": "DuckDBAPISetting",
+        "index": 82
     },
     {
         "name": "dynamic_or_filter_threshold",
         "description": "The maximum amount of OR filters that are generated dynamically from a hash join.",
         "type": "UBIGINT",
         "default_scope": "local",
-        "default_value": "50"
+        "default_value": "50",
+        "index": 83
     },
     {
         "name": "enable_block_allocator",
@@ -868,7 +952,8 @@
         "default_value": "true",
         "on_callbacks": [
             "set"
-        ]
+        ],
+        "index": 84
     },
     {
         "name": "enable_external_file_cache",
@@ -878,7 +963,8 @@
         "default_value": "true",
         "on_callbacks": [
             "set"
-        ]
+        ],
+        "index": 85
     },
     {
         "name": "enable_fsst_vectors",
@@ -886,7 +972,8 @@
         "type": "BOOLEAN",
         "scope": "global",
         "default_value": "false",
-        "struct": "EnableFSSTVectorsSetting"
+        "struct": "EnableFSSTVectorsSetting",
+        "index": 86
     },
     {
         "name": "enable_http_metadata_cache",
@@ -894,7 +981,8 @@
         "type": "BOOLEAN",
         "default_scope": "global",
         "default_value": "false",
-        "struct": "EnableHTTPMetadataCacheSetting"
+        "struct": "EnableHTTPMetadataCacheSetting",
+        "index": 87
     },
     {
         "name": "enable_logging",
@@ -909,7 +997,8 @@
         "description": "Enables created MACROs to create dependencies on the referenced objects, such as tables.",
         "type": "BOOLEAN",
         "default_scope": "global",
-        "default_value": "false"
+        "default_value": "false",
+        "index": 88
     },
     {
         "name": "enable_object_cache",
@@ -917,21 +1006,24 @@
         "type": "BOOLEAN",
         "default_scope": "global",
         "default_value": "false",
-        "is_deprecated": true
+        "is_deprecated": true,
+        "index": 89
     },
     {
         "name": "enable_optimistic_write",
         "description": "Whether or not to optimistically write large appends to disk before committing. Disable this to keep bulk appends in memory, e.g. for in-memory benchmarks.",
         "type": "BOOLEAN",
         "default_scope": "global",
-        "default_value": "true"
+        "default_value": "true",
+        "index": 90
     },
     {
         "name": "enable_optimizer",
         "description": "Whether the query optimizer is enabled.",
         "type": "BOOLEAN",
         "default_scope": "global",
-        "default_value": "true"
+        "default_value": "true",
+        "index": 91
     },
     {
         "name": "enable_profiling",
@@ -948,7 +1040,8 @@
         "default_value": "false",
         "on_callbacks": [
             "set"
-        ]
+        ],
+        "index": 92
     },
     {
         "name": "enable_progress_bar_print",
@@ -958,14 +1051,16 @@
         "default_value": "true",
         "on_callbacks": [
             "set"
-        ]
+        ],
+        "index": 93
     },
     {
         "name": "enable_view_dependencies",
         "description": "Enable created VIEWs to create dependencies on the referenced objects, such as tables.",
         "type": "BOOLEAN",
         "default_scope": "global",
-        "default_value": "false"
+        "default_value": "false",
+        "index": 94
     },
     {
         "name": "enabled_log_types",
@@ -981,7 +1076,8 @@
         "type": "BOOLEAN",
         "default_scope": "local",
         "default_value": "true",
-        "is_deprecated": true
+        "is_deprecated": true,
+        "index": 95
     },
     {
         "name": "errors_as_json",
@@ -989,7 +1085,8 @@
         "type": "BOOLEAN",
         "default_scope": "local",
         "default_value": "false",
-        "struct": "ErrorsAsJSONSetting"
+        "struct": "ErrorsAsJSONSetting",
+        "index": 96
     },
     {
         "name": "experimental_metadata_reuse",
@@ -997,14 +1094,16 @@
         "type": "BOOLEAN",
         "scope": "global",
         "default_value": "true",
-        "is_deprecated": true
+        "is_deprecated": true,
+        "index": 97
     },
     {
         "name": "explain_output",
         "description": "Configure the output of EXPLAIN statements (ALL, OPTIMIZED_ONLY, PHYSICAL_ONLY).",
         "type": "ENUM<ExplainOutputType>",
         "default_scope": "local",
-        "default_value": "PHYSICAL_ONLY"
+        "default_value": "PHYSICAL_ONLY",
+        "index": 98
     },
     {
         "name": "extension_directories",
@@ -1017,7 +1116,8 @@
         ],
         "on_callbacks": [
             "set"
-        ]
+        ],
+        "index": 99
     },
     {
         "name": "extension_directory",
@@ -1025,7 +1125,8 @@
         "type": "VARCHAR",
         "scope": "global",
         "default_value": "",
-        "is_deprecated": true
+        "is_deprecated": true,
+        "index": 100
     },
     {
         "name": "extension_repository_directory",
@@ -1035,7 +1136,8 @@
         "default_value": "",
         "on_callbacks": [
             "set"
-        ]
+        ],
+        "index": 101
     },
     {
         "name": "external_file_cache_local_max_block_size",
@@ -1048,7 +1150,8 @@
         ],
         "on_callbacks": [
             "set"
-        ]
+        ],
+        "index": 102
     },
     {
         "name": "external_file_cache_remote_max_block_size",
@@ -1061,7 +1164,8 @@
         ],
         "on_callbacks": [
             "set"
-        ]
+        ],
+        "index": 103
     },
     {
         "name": "external_file_cache_remote_min_block_size",
@@ -1074,21 +1178,24 @@
         ],
         "on_callbacks": [
             "set"
-        ]
+        ],
+        "index": 104
     },
     {
         "name": "external_file_cache_request_sizing",
         "description": "How external file reads are sized: AUTO lets each reader choose, GRID aligns cached reads to cache block boundaries, and EXACT uses reader-sized ranges. When the external file cache is disabled, EXACT also skips splitting reads at the cache block size.",
         "type": "ENUM<ExternalFileCacheRequestSizing>",
         "scope": "global",
-        "default_value": "AUTO"
+        "default_value": "AUTO",
+        "index": 105
     },
     {
         "name": "external_file_cache_spill",
         "description": "Whether evicted external file cache blocks of remote files spill to the temporary directory instead of being dropped, so that they are re-read from there rather than re-fetched from the source.",
         "type": "BOOLEAN",
         "scope": "global",
-        "default_value": "false"
+        "default_value": "false",
+        "index": 106
     },
     {
         "name": "external_threads",
@@ -1098,14 +1205,16 @@
         "default_value": "1",
         "on_callbacks": [
             "set"
-        ]
+        ],
+        "index": 107
     },
     {
         "name": "file_search_path",
         "description": "A comma separated list of directories to search for input files.",
         "type": "VARCHAR",
         "default_scope": "local",
-        "default_value": ""
+        "default_value": "",
+        "index": 108
     },
     {
         "name": "force_column_metadata_reuse",
@@ -1113,7 +1222,8 @@
         "type": "BOOLEAN",
         "scope": "global",
         "default_value": "false",
-        "is_deprecated": true
+        "is_deprecated": true,
+        "index": 109
     },
     {
         "name": "force_compression",
@@ -1123,14 +1233,16 @@
         "default_value": "auto",
         "custom_implementation": [
             "set"
-        ]
+        ],
+        "index": 110
     },
     {
         "name": "fsync_mode",
         "description": "How to synchronize database file changes to stable storage (STANDARD, NONE or FULL). NONE may cause database corruption after an operating system or hardware crash. FULL uses fullfsync on macOS.",
         "type": "ENUM<FileSyncMode>",
         "scope": "global",
-        "default_value": "STANDARD"
+        "default_value": "STANDARD",
+        "index": 111
     },
     {
         "name": "geometry_minimum_shredding_size",
@@ -1138,7 +1250,8 @@
         "type": "BIGINT",
         "scope": "global",
         "default_value": "30000",
-        "struct": "GeometryMinimumShreddingSize"
+        "struct": "GeometryMinimumShreddingSize",
+        "index": 112
     },
     {
         "name": "home_directory",
@@ -1148,7 +1261,8 @@
         "default_value": "",
         "on_callbacks": [
             "set"
-        ]
+        ],
+        "index": 113
     },
     {
         "name": "http_client_pool_capacity",
@@ -1170,7 +1284,8 @@
         "on_callbacks": [
             "set"
         ],
-        "default_function": true
+        "default_function": true,
+        "index": 114
     },
     {
         "name": "http_proxy_password",
@@ -1178,7 +1293,8 @@
         "type": "VARCHAR",
         "scope": "global",
         "default_value": "",
-        "struct": "HTTPProxyPasswordSetting"
+        "struct": "HTTPProxyPasswordSetting",
+        "index": 115
     },
     {
         "name": "http_proxy_username",
@@ -1186,7 +1302,8 @@
         "type": "VARCHAR",
         "scope": "global",
         "default_value": "",
-        "struct": "HTTPProxyUsernameSetting"
+        "struct": "HTTPProxyUsernameSetting",
+        "index": 116
     },
     {
         "name": "http_retry_quota_throttled",
@@ -1194,7 +1311,8 @@
         "type": "BOOLEAN",
         "default_scope": "local",
         "default_value": "true",
-        "struct": "HTTPRetryQuotaThrottledSetting"
+        "struct": "HTTPRetryQuotaThrottledSetting",
+        "index": 117
     },
     {
         "name": "http_retry_throttled_wait_ms",
@@ -1202,42 +1320,48 @@
         "type": "UBIGINT",
         "default_scope": "local",
         "default_value": "0",
-        "struct": "HTTPRetryThrottledWaitMsSetting"
+        "struct": "HTTPRetryThrottledWaitMsSetting",
+        "index": 118
     },
     {
         "name": "ieee_floating_point_ops",
         "description": "Use IEEE 754 behavior for supported floating point operations, returning NAN/INF instead of errors/NULL.",
         "type": "BOOLEAN",
         "default_scope": "local",
-        "default_value": "true"
+        "default_value": "true",
+        "index": 119
     },
     {
         "name": "ignore_unknown_crs",
         "description": "Ignore unknown Coordinate Reference Systems (CRS) when creating geometry types or importing geospatial data.",
         "type": "BOOLEAN",
         "default_scope": "local",
-        "default_value": "false"
+        "default_value": "false",
+        "index": 120
     },
     {
         "name": "immediate_transaction_mode",
         "description": "Whether transactions should be started lazily when needed, or immediately when BEGIN TRANSACTION is called.",
         "type": "BOOLEAN",
         "default_scope": "global",
-        "default_value": "false"
+        "default_value": "false",
+        "index": 121
     },
     {
         "name": "implicit_lateral_subqueries",
         "description": "How to handle a FROM-clause subquery that references an earlier FROM item without the LATERAL keyword. 'allow' binds it as a lateral join, 'warn' does the same but logs a deprecation warning, and 'error' throws. 'default' currently behaves as 'warn'.",
         "type": "ENUM<ImplicitLateralSubqueries>",
         "default_scope": "local",
-        "default_value": "DEFAULT"
+        "default_value": "DEFAULT",
+        "index": 122
     },
     {
         "name": "index_scan_max_count",
         "description": "The maximum index scan count sets a threshold for scans of ART indexes. If fewer than MAX(index_scan_max_count, index_scan_percentage * total_row_count) rows match, we perform an ART index scan instead of a table scan. Other index types may set their own limits.",
         "type": "UBIGINT",
         "default_scope": "global",
-        "default_value": 2048
+        "default_value": 2048,
+        "index": 123
     },
     {
         "name": "index_scan_percentage",
@@ -1247,7 +1371,8 @@
         "default_value": "0.001",
         "on_callbacks": [
             "set"
-        ]
+        ],
+        "index": 124
     },
     {
         "name": "initial_column_segment_size",
@@ -1257,14 +1382,16 @@
         "default_value": "2048",
         "on_callbacks": [
             "set"
-        ]
+        ],
+        "index": 125
     },
     {
         "name": "integer_division",
         "description": "Whether or not the / operator defaults to integer division, or to floating point division.",
         "type": "BOOLEAN",
         "default_scope": "local",
-        "default_value": "false"
+        "default_value": "false",
+        "index": 126
     },
     {
         "name": "lambda_syntax",
@@ -1272,14 +1399,16 @@
         "type": "ENUM<LambdaSyntax>",
         "default_scope": "local",
         "default_value": "DEFAULT",
-        "is_deprecated": true
+        "is_deprecated": true,
+        "index": 127
     },
     {
         "name": "late_materialization_max_rows",
         "description": "The maximum amount of rows in the LIMIT/SAMPLE operator for which we trigger late materialization.",
         "type": "UBIGINT",
         "default_scope": "local",
-        "default_value": "50"
+        "default_value": "50",
+        "index": 128
     },
     {
         "name": "legacy_disable_null_type",
@@ -1287,7 +1416,8 @@
         "type": "BOOLEAN",
         "default_scope": "local",
         "default_value": "false",
-        "is_deprecated": true
+        "is_deprecated": true,
+        "index": 129
     },
     {
         "name": "legacy_metrics_format",
@@ -1295,14 +1425,16 @@
         "type": "BOOLEAN",
         "default_scope": "local",
         "default_value": "false",
-        "is_deprecated": true
+        "is_deprecated": true,
+        "index": 130
     },
     {
         "name": "lock_configuration",
         "description": "Whether configurations can be altered.",
         "type": "BOOLEAN",
         "scope": "global",
-        "default_value": "false"
+        "default_value": "false",
+        "index": 131
     },
     {
         "name": "log_query_path",
@@ -1312,7 +1444,8 @@
         "default_value": "",
         "on_callbacks": [
             "set"
-        ]
+        ],
+        "index": 132
     },
     {
         "name": "logging_level",
@@ -1352,28 +1485,32 @@
         "description": "The maximum number of pattern states MATCH_RECOGNIZE explores for a single match, before it refuses the pattern (0 = no limit). A match is never refused below what matching the pattern without backtracking would take.",
         "type": "UBIGINT",
         "default_scope": "local",
-        "default_value": "1000000"
+        "default_value": "1000000",
+        "index": 133
     },
     {
         "name": "max_decimal_width",
         "description": "The maximum width (number of digits) of a DECIMAL type, at least 38. Decimals wider than 38 digits are computed on BIGNUM blobs whose cost grows with the width, so the bound limits the time and memory a single value can take: a type declaration, a cast or a literal wider than the bound raises an error, and above 38 so does an arithmetic result that would need a wider DECIMAL. At 38, the setting preserves the types of the versions before wide decimals: arithmetic results stay within 38 digits, as they did there. Index keys are bound independently of the setting.",
         "type": "UBIGINT",
         "default_scope": "local",
-        "default_value": "1000000"
+        "default_value": "1000000",
+        "index": 134
     },
     {
         "name": "max_execution_time",
         "description": "The maximum execution time per query in milliseconds (0 = no limit).",
         "type": "BIGINT",
         "default_scope": "local",
-        "default_value": "0"
+        "default_value": "0",
+        "index": 135
     },
     {
         "name": "max_expression_depth",
         "description": "The maximum expression depth limit in the parser. WARNING: increasing this setting and using very deep expressions might lead to stack overflow errors.",
         "type": "UBIGINT",
         "default_scope": "local",
-        "default_value": "1000"
+        "default_value": "1000",
+        "index": 136
     },
     {
         "name": "max_memory",
@@ -1389,7 +1526,8 @@
         "on_callbacks": [
             "set"
         ],
-        "default_function": true
+        "default_function": true,
+        "index": 137
     },
     {
         "name": "max_streaming_buffer_size",
@@ -1405,7 +1543,8 @@
         ],
         "on_callbacks": [
             "set"
-        ]
+        ],
+        "index": 138
     },
     {
         "name": "max_temp_directory_size",
@@ -1419,21 +1558,24 @@
         "description": "The maximum number of vacuum tasks to schedule during a checkpoint.",
         "type": "UBIGINT",
         "scope": "global",
-        "default_value": "100"
+        "default_value": "100",
+        "index": 139
     },
     {
         "name": "merge_join_threshold",
         "description": "The maximum number of rows on either table to choose a merge join.",
         "type": "UBIGINT",
         "default_scope": "local",
-        "default_value": "1000"
+        "default_value": "1000",
+        "index": 140
     },
     {
         "name": "nested_loop_join_threshold",
         "description": "The maximum number of rows on either table to choose a nested loop join.",
         "type": "UBIGINT",
         "default_scope": "local",
-        "default_value": "5"
+        "default_value": "5",
+        "index": 141
     },
     {
         "name": "old_implicit_casting",
@@ -1441,7 +1583,8 @@
         "type": "BOOLEAN",
         "default_scope": "global",
         "default_value": "false",
-        "is_deprecated": true
+        "is_deprecated": true,
+        "index": 142
     },
     {
         "name": "operator_memory_limit",
@@ -1455,7 +1598,8 @@
         "description": "Allow ordering by non-integer literals. Ordering by such literals has no effect. Enabling this relaxes the check to a silent no-op instead of a binder error.",
         "type": "BOOLEAN",
         "default_scope": "local",
-        "default_value": "false"
+        "default_value": "false",
+        "index": 143
     },
     {
         "name": "ordered_aggregate_threshold",
@@ -1465,28 +1609,32 @@
         "default_value": "262144",
         "on_callbacks": [
             "set"
-        ]
+        ],
+        "index": 144
     },
     {
         "name": "partitioned_write_flush_threshold",
         "description": "The number of rows threshold after which a thread state is flushed when writing using PARTITION_BY.",
         "type": "UBIGINT",
         "default_scope": "local",
-        "default_value": "524288"
+        "default_value": "524288",
+        "index": 145
     },
     {
         "name": "partitioned_write_max_open_files",
         "description": "The maximum amount of files the system can keep open before flushing to disk when writing using PARTITION_BY.",
         "type": "UBIGINT",
         "default_scope": "local",
-        "default_value": "100"
+        "default_value": "100",
+        "index": 146
     },
     {
         "name": "password",
         "description": "The password to use. Kept for legacy compatibility.",
         "type": "VARCHAR",
         "default_scope": "global",
-        "default_value": ""
+        "default_value": "",
+        "index": 147
     },
     {
         "name": "perfect_ht_threshold",
@@ -1496,35 +1644,40 @@
         "default_value": "12",
         "on_callbacks": [
             "set"
-        ]
+        ],
+        "index": 148
     },
     {
         "name": "pin_threads",
         "description": "Whether to pin threads to cores. Linux only, and the default is AUTO. AUTO means the setting is on when there are more than 64 cores.",
         "type": "ENUM<ThreadPinMode>",
         "scope": "global",
-        "default_value": "auto"
+        "default_value": "auto",
+        "index": 149
     },
     {
         "name": "pivot_filter_threshold",
         "description": "The threshold determining when a dedicated pivot operator switches from using filtered aggregates to LIST.",
         "type": "UBIGINT",
         "default_scope": "local",
-        "default_value": "20"
+        "default_value": "20",
+        "index": 150
     },
     {
         "name": "pivot_limit",
         "description": "The maximum number of pivot columns in a pivot statement.",
         "type": "UBIGINT",
         "default_scope": "local",
-        "default_value": "100000"
+        "default_value": "100000",
+        "index": 151
     },
     {
         "name": "prefer_range_joins",
         "description": "Force the use of range joins with mixed predicates.",
         "type": "BOOLEAN",
         "default_scope": "local",
-        "default_value": "false"
+        "default_value": "false",
+        "index": 152
     },
     {
         "name": "preserve_identifier_case",
@@ -1534,14 +1687,16 @@
         "default_value": "preserve_case",
         "custom_implementation": [
             "set"
-        ]
+        ],
+        "index": 153
     },
     {
         "name": "preserve_insertion_order",
         "description": "Whether or not to preserve insertion order. If set to false, then the system is allowed to re-order any results that do not contain ORDER BY clauses.",
         "type": "BOOLEAN",
         "default_scope": "global",
-        "default_value": "true"
+        "default_value": "true",
+        "index": 154
     },
     {
         "name": "produce_arrow_string_view",
@@ -1549,7 +1704,8 @@
         "type": "BOOLEAN",
         "default_scope": "global",
         "default_value": "false",
-        "is_deprecated": true
+        "is_deprecated": true,
+        "index": 155
     },
     {
         "name": "profiling_coverage",
@@ -1562,7 +1718,8 @@
         ],
         "on_callbacks": [
             "set"
-        ]
+        ],
+        "index": 156
     },
     {
         "name": "profiling_mode",
@@ -1586,7 +1743,8 @@
         ],
         "on_callbacks": [
             "set"
-        ]
+        ],
+        "index": 157
     },
     {
         "name": "profiling_renderer_settings",
@@ -1596,7 +1754,8 @@
         "default_value": "{}",
         "on_callbacks": [
             "set"
-        ]
+        ],
+        "index": 158
     },
     {
         "name": "progress_bar_time",
@@ -1606,7 +1765,8 @@
         "default_value": "2000",
         "on_callbacks": [
             "set"
-        ]
+        ],
+        "index": 159
     },
     {
         "name": "read_ahead_depth",
@@ -1616,14 +1776,16 @@
         "default_value": "-1",
         "on_callbacks": [
             "set"
-        ]
+        ],
+        "index": 160
     },
     {
         "name": "redact_http_logs",
         "description": "Redact HTTP header values in logs unless their names are explicitly allowed.",
         "type": "BOOLEAN",
         "scope": "global",
-        "default_value": "true"
+        "default_value": "true",
+        "index": 161
     },
     {
         "name": "regex_match_operator_semantics",
@@ -1634,21 +1796,24 @@
         "custom_implementation": [
             "set"
         ],
-        "is_deprecated": true
+        "is_deprecated": true,
+        "index": 162
     },
     {
         "name": "scalar_aggregate_merge_threshold",
         "description": "The number of rows a table needs for sibling scalar aggregates over it to be computed in one pass. 0 computes them in one pass only over table functions such as read_parquet.",
         "type": "UBIGINT",
         "default_scope": "local",
-        "default_value": "0"
+        "default_value": "0",
+        "index": 163
     },
     {
         "name": "scalar_subquery_error_on_multiple_rows",
         "description": "Deprecated setting. Throw an error when a scalar subquery returns more than one row. This will become the default behavior. When disabled, an arbitrary row is returned instead.",
         "type": "BOOLEAN",
         "default_scope": "local",
-        "default_value": "true"
+        "default_value": "true",
+        "index": 164
     },
     {
         "name": "scheduler_process_partial",
@@ -1658,7 +1823,8 @@
         "default_value": "false",
         "conditional_defaults": {
             "#ifdef DUCKDB_ALTERNATIVE_VERIFY": "true"
-        }
+        },
+        "index": 165
     },
     {
         "name": "schema",
@@ -1686,7 +1852,8 @@
         "description": "Configures how SHOW resolves a bare identifier. 'auto' describes a table if one exists, else it describes a setting (deprecated). 'table' always describes a table, and 'setting' always describes a setting.",
         "type": "ENUM<ShowBehaviorType>",
         "default_scope": "global",
-        "default_value": "AUTO"
+        "default_value": "AUTO",
+        "index": 166
     },
     {
         "name": "standard_vector_size",
@@ -1704,7 +1871,8 @@
         "description": "Configures the scenario in which to use storage block prefetching.",
         "type": "ENUM<StorageBlockPrefetch>",
         "scope": "global",
-        "default_value": "REMOTE_ONLY"
+        "default_value": "REMOTE_ONLY",
+        "index": 167
     },
     {
         "name": "storage_compatibility_version",
@@ -1717,7 +1885,8 @@
         ],
         "on_callbacks": [
             "set"
-        ]
+        ],
+        "index": 168
     },
     {
         "name": "table_function_identifier_conversion",
@@ -1728,7 +1897,8 @@
         "custom_implementation": [
             "set"
         ],
-        "is_deprecated": true
+        "is_deprecated": true,
+        "index": 169
     },
     {
         "name": "temp_directory",
@@ -1745,7 +1915,8 @@
         "default_value": "false",
         "on_callbacks": [
             "set"
-        ]
+        ],
+        "index": 170
     },
     {
         "name": "threads",
@@ -1761,7 +1932,8 @@
         "on_callbacks": [
             "set"
         ],
-        "default_function": true
+        "default_function": true,
+        "index": 171
     },
     {
         "name": "tracked_metrics",
@@ -1771,14 +1943,16 @@
         "default_value": "['*']",
         "on_callbacks": [
             "set"
-        ]
+        ],
+        "index": 172
     },
     {
         "name": "trim_free_blocks",
         "description": "Whether to invoke filesystem trim on free blocks after checkpoint. This reclaims space for sparse files, on platforms that support it.",
         "type": "BOOLEAN",
         "scope": "global",
-        "default_value": "false"
+        "default_value": "false",
+        "index": 173
     },
     {
         "name": "username",
@@ -1788,7 +1962,8 @@
         "default_value": "",
         "aliases": [
             "user"
-        ]
+        ],
+        "index": 174
     },
     {
         "name": "vacuum_rebuild_indexes",
@@ -1799,28 +1974,32 @@
         "is_deprecated": true,
         "on_callbacks": [
             "set"
-        ]
+        ],
+        "index": 175
     },
     {
         "name": "validate_external_file_cache",
         "description": "The cache validation mode. VALIDATE_ALL is the default, it validates all cache entries., VALIDATE_REMOTE only validates remote cache entries. NO_VALIDATION disables cache validation.",
         "type": "ENUM<CacheValidationMode>",
         "default_scope": "global",
-        "default_value": "VALIDATE_ALL"
+        "default_value": "VALIDATE_ALL",
+        "index": 176
     },
     {
         "name": "variant_minimum_shredding_size",
         "description": "Minimum size of a row group to have VARIANT shredding enabled. Set to -1 to disable shredding entirely. Defaults to 1/4th of the row group size.",
         "type": "BIGINT",
         "scope": "global",
-        "default_value": "30000"
+        "default_value": "30000",
+        "index": 177
     },
     {
         "name": "wal_autocheckpoint_entries",
         "description": "Trigger automatic checkpoint when WAL entry count reaches or exceeds N (0 = disabled).",
         "type": "UBIGINT",
         "default_scope": "global",
-        "default_value": "0"
+        "default_value": "0",
+        "index": 178
     },
     {
         "name": "warnings_as_errors",
@@ -1830,14 +2009,16 @@
         "default_value": "false",
         "on_callbacks": [
             "set"
-        ]
+        ],
+        "index": 179
     },
     {
         "name": "write_buffer_row_group_count",
         "description": "The amount of row groups to buffer in bulk ingestion prior to flushing them together. Reducing this setting can reduce memory consumption.",
         "type": "UBIGINT",
         "default_scope": "global",
-        "default_value": "5"
+        "default_value": "5",
+        "index": 180
     },
     {
         "name": "write_buffer_row_group_memory_limit",
@@ -1851,6 +2032,7 @@
         "description": "The (average) minimum length at which to enable ZSTD compression, defaults to 4096.",
         "type": "UBIGINT",
         "scope": "global",
-        "default_value": "4096"
+        "default_value": "4096",
+        "index": 181
     }
 ]

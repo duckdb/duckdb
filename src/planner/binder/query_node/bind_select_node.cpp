@@ -37,7 +37,8 @@
 #include "duckdb/planner/query_node/bound_select_node.hpp"
 #include "duckdb/planner/operator/logical_sample.hpp"
 #include "duckdb/common/enums/dialect_compatibility_mode.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/debug_order_verification.hpp"
+#include "duckdb/main/settings/dialect_compatibility_mode.hpp"
 
 namespace duckdb {
 

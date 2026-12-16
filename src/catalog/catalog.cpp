@@ -47,7 +47,8 @@
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/storage/database_size.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/autoload_known_extensions.hpp"
+#include "duckdb/main/settings/catalog_error_max_schemas.hpp"
 #include <algorithm>
 
 namespace duckdb {

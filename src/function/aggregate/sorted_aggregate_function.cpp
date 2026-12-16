@@ -17,8 +17,9 @@
 #include "duckdb/parser/expression_map.hpp"
 #include "duckdb/parallel/thread_context.hpp"
 #include "duckdb/main/client_context.hpp"
-#include "duckdb/main/settings.hpp"
 #include "duckdb/planner/collation_binding.hpp"
+#include "duckdb/main/settings/enable_optimizer.hpp"
+#include "duckdb/main/settings/ordered_aggregate_threshold.hpp"
 
 namespace duckdb {
 

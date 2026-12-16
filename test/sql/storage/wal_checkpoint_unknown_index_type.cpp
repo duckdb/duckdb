@@ -3,7 +3,7 @@
 #include "duckdb/execution/index/art/art.hpp"
 #include "duckdb/execution/index/index_type_set.hpp"
 #include "duckdb/main/config.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/checkpoint_on_shutdown.hpp"
 #include "test_helpers.hpp"
 
 using namespace duckdb;
