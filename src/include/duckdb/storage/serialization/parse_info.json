@@ -436,6 +436,11 @@
         "id": 302,
         "name": "owner_name",
         "type": "Identifier"
+      },
+      {
+        "id": 303,
+        "name": "owner_parent_schemas",
+        "type": "vector<Identifier>"
       }
     ]
   },

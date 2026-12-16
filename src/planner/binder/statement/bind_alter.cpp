@@ -137,6 +137,16 @@ BoundStatement Binder::Bind(AlterStatement &stmt) {
 		return result;
 	}
 
+	if (stmt.info->type == AlterType::CHANGE_OWNERSHIP) {
+		auto &info = stmt.info->Cast<ChangeOwnershipInfo>();
+		if (!info.owner_parent_schemas.empty()) {
+			// the owner can be qualified with its catalog, which is not one of its schemas
+			auto owner = ResolveCatalog(context, QualifiedName(info.OwnerSchemaPath(), info.owner_name), false);
+			auto &path = owner.Path();
+			info.owner_parent_schemas.assign(path.begin() + 1, path.end() - 2);
+		}
+	}
+
 	// resolve the (possibly nested) catalog/schema qualification of the altered entry
 	stmt.info->SetQualifiedName(BindTableName(stmt.info->GetQualifiedName()));
 

@@ -406,6 +406,7 @@ void ChangeOwnershipInfo::Serialize(Serializer &serializer) const {
 	serializer.WriteProperty<CatalogType>(300, "entry_catalog_type", entry_catalog_type);
 	serializer.WritePropertyWithDefault<Identifier>(301, "owner_schema", owner_schema);
 	serializer.WritePropertyWithDefault<Identifier>(302, "owner_name", owner_name);
+	serializer.WritePropertyWithDefault<vector<Identifier>>(303, "owner_parent_schemas", owner_parent_schemas);
 }
 
 unique_ptr<AlterInfo> ChangeOwnershipInfo::Deserialize(Deserializer &deserializer) {
@@ -413,6 +414,7 @@ unique_ptr<AlterInfo> ChangeOwnershipInfo::Deserialize(Deserializer &deserialize
 	deserializer.ReadProperty<CatalogType>(300, "entry_catalog_type", result->entry_catalog_type);
 	deserializer.ReadPropertyWithDefault<Identifier>(301, "owner_schema", result->owner_schema);
 	deserializer.ReadPropertyWithDefault<Identifier>(302, "owner_name", result->owner_name);
+	deserializer.ReadPropertyWithDefault<vector<Identifier>>(303, "owner_parent_schemas", result->owner_parent_schemas);
 	return std::move(result);
 }
 
