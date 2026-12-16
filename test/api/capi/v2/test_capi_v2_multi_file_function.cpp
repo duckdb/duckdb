@@ -377,15 +377,12 @@ TEST_CASE("V2 multi-file function: COPY FROM through a multi-file function", "[c
 	REQUIRE(multi_file_rows_probe.expected_name == "v");
 	REQUIRE(multi_file_rows_probe.expected_type == DUCKDB_V2_LOGICAL_TYPE_ID_BIGINT);
 	REQUIRE(multi_file_rows_probe.expected_out_of_bounds_fails);
-	duckdb_v2_result_handle result = nullptr;
-	REQUIRE(Query(fx.conn, "COPY plain_target FROM '" + path + "' (FORMAT mf_copy_plain, no_such_option 1)", &result) !=
-	        DUCKDB_V2_ERROR_NONE);
-	duckdb_v2_result_destroy(&result);
+	REQUIRE(RunSql(fx.conn, "COPY plain_target FROM '" + path + "' (FORMAT mf_copy_plain, no_such_option 1)") ==
+	        DUCKDB_V2_ERROR_QUERY_BINDER);
 	// The columns it produces have to be those of the table.
 	ExecSQL(fx.conn, "CREATE TABLE text_target(v VARCHAR)");
-	REQUIRE(Query(fx.conn, "COPY text_target FROM '" + path + "' (FORMAT mf_copy_plain)", &result) !=
-	        DUCKDB_V2_ERROR_NONE);
-	duckdb_v2_result_destroy(&result);
+	REQUIRE(RunSql(fx.conn, "COPY text_target FROM '" + path + "' (FORMAT mf_copy_plain)") ==
+	        DUCKDB_V2_ERROR_QUERY_BINDER);
 
 	// A table function that does not exist is refused at registration.
 	REQUIRE(make_copy("mf_copy_missing", "no_such_reader") != DUCKDB_V2_ERROR_NONE);

@@ -6,6 +6,7 @@
 
 #include <atomic>
 #include <fstream>
+#include <map>
 #include <sstream>
 #include <string>
 
@@ -240,6 +241,56 @@ void ConstantFileSize(CopyFunction::CopyToFileSizeInput &input) {
 	input.SetFileSize(1000);
 }
 
+// ---------------------------------------------------------------------------
+// Probe readers: plain table functions producing the BIGINT column i as 0, 1, 2. The bind records each argument it
+// receives as "<type> <value>", by name.
+// ---------------------------------------------------------------------------
+
+std::map<std::string, std::string> probe_args;
+
+struct ProbeState {
+	bool done = false;
+};
+
+void ProbeBind(TableFunction::BindInput &input) {
+	probe_args.clear();
+	for (idx_t i = 0; i < input.GetArgCount(); i++) {
+		auto value = input.GetConstantArgument(i);
+		probe_args[input.GetArgName(i)] = input.GetArgType(i).ToText() + " " + value.ToText();
+	}
+	input.AddResultColumn("i", input.GetContext().GetFactory().CreateType(LogicalTypeId::BIGINT));
+}
+
+void ProbeInitGlobal(TableFunction::InitGlobalInput &input) {
+	input.SetGlobalState<ProbeState>();
+}
+
+void ProbeExec(TableFunction::ExecInput &input) {
+	auto &state = input.GetGlobalState<ProbeState>();
+	auto vector = input.GetOutputChunk().GetVector(0);
+	const idx_t count = state.done ? 0 : 3;
+	vector.SetSize(count);
+	auto *data = vector.GetDataMutable<int64_t>();
+	for (idx_t row = 0; row < count; row++) {
+		data[row] = static_cast<int64_t>(row);
+	}
+	state.done = true;
+}
+
+TableFunction MakeProbeReader(Factory &factory, const std::string &name, LogicalTypeId path_type) {
+	auto function = TableFunction::Create(factory);
+	function.SetName(name);
+	function.GetSignature().AddParameter("path", factory.CreateType(path_type));
+	function.SetBindCallback(ProbeBind).SetInitGlobalCallback(ProbeInitGlobal).SetExecCallback(ProbeExec);
+	return function;
+}
+
+void RegisterProbeCopy(Connection &conn, const std::string &name, const std::string &reader) {
+	auto function = CopyFunction::Create(conn.GetFactory());
+	function.SetName(name).SetCopyFromTableFunction(reader);
+	conn.Register(function);
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -351,12 +402,64 @@ TEST_CASE("Stable C++API: copy function reads through a table function", "[cpp_a
 	REQUIRE(nums_expected_name == "i");
 	REQUIRE(nums_expected_type == LogicalTypeId::BIGINT);
 	conn.Execute("CREATE TABLE text_target(i VARCHAR)").Drain();
-	REQUIRE_THROWS(conn.Execute(CopyFromStatement("text_target", path, "cpp_nums_plain_copy")).Drain());
+	REQUIRE_THROWS_MATCHES(conn.Execute(CopyFromStatement("text_target", path, "cpp_nums_plain_copy")).Drain(),
+	                       Exception, HasErrorCode(DUCKDB_V2_ERROR_QUERY_BINDER));
 
 	// A table function that does not exist is refused at registration.
 	auto missing = CopyFunction::Create(factory);
 	missing.SetName("cpp_copy_missing").SetCopyFromTableFunction("cpp_no_such_reader");
 	REQUIRE_THROWS_MATCHES(conn.Register(missing), Exception, HasErrorCode(DUCKDB_V2_ERROR_INPUT_INVALID));
+}
+
+TEST_CASE("Stable C++API: copy function binds its reader as a SQL call does", "[cpp_api]") {
+	auto db = Instance(":memory:");
+	auto conn = db.Connect();
+	auto &factory = conn.GetFactory();
+	conn.Execute("CREATE TABLE target(i BIGINT)").Drain();
+	const auto path = duckdb::TestCreatePath("cpp_copy_from_probe.txt");
+	const auto copy = [&](const std::string &format, const std::string &options = "") {
+		return conn.Execute(CopyFromStatement("target", path, format, options)).Drain();
+	};
+
+	// An optional positional parameter receives its default, or the option of its name.
+	auto optional_reader = MakeProbeReader(factory, "cpp_probe_optional", LogicalTypeId::VARCHAR);
+	optional_reader.GetSignature().AddParameter("n", factory.CreateType(LogicalTypeId::BIGINT),
+	                                            Value::Create(factory, int64_t(7)));
+	conn.Register(optional_reader);
+	RegisterProbeCopy(conn, "cpp_probe_optional_copy", "cpp_probe_optional");
+	REQUIRE(copy("cpp_probe_optional_copy") == 3);
+	REQUIRE(probe_args["path"] == "VARCHAR " + path);
+	REQUIRE(probe_args["n"] == "BIGINT 7");
+	REQUIRE(copy("cpp_probe_optional_copy", ", n 9") == 3);
+	REQUIRE(probe_args["n"] == "BIGINT 9");
+	REQUIRE_THROWS_MATCHES(copy("cpp_probe_optional_copy", ", no_such_option 1"), Exception,
+	                       HasErrorCode(DUCKDB_V2_ERROR_QUERY_BINDER));
+
+	// A list option is cast to the type of its parameter, however it is spelled, and a bare option means true.
+	auto keyword_reader = MakeProbeReader(factory, "cpp_probe_keyword", LogicalTypeId::VARCHAR);
+	keyword_reader.GetSignature()
+	    .AddParameter("items", factory.ParseType("BIGINT[]"), Value::CreateNull(factory, factory.ParseType("BIGINT[]")),
+	                  FunctionParameterKind::NAMED_ONLY)
+	    .AddParameter("flag", factory.CreateType(LogicalTypeId::ANY), Value::Create(factory, false),
+	                  FunctionParameterKind::NAMED_ONLY);
+	conn.Register(keyword_reader);
+	RegisterProbeCopy(conn, "cpp_probe_keyword_copy", "cpp_probe_keyword");
+	REQUIRE(copy("cpp_probe_keyword_copy", ", items (1, 2)") == 3);
+	REQUIRE(probe_args["items"] == "BIGINT[] [1, 2]");
+	REQUIRE(copy("cpp_probe_keyword_copy", ", items [1, 2]") == 3);
+	REQUIRE(probe_args["items"] == "BIGINT[] [1, 2]");
+	REQUIRE(copy("cpp_probe_keyword_copy", ", flag") == 3);
+	REQUIRE(probe_args["flag"] == "BOOLEAN true");
+	REQUIRE_THROWS_MATCHES(copy("cpp_probe_keyword_copy", ", items ('x', 'y')"), Exception,
+	                       HasErrorCode(DUCKDB_V2_ERROR_QUERY_BINDER));
+
+	// **kwargs receives the options no other parameter takes.
+	auto kwargs_reader = MakeProbeReader(factory, "cpp_probe_kwargs", LogicalTypeId::VARCHAR);
+	kwargs_reader.GetSignature().AddKwargs("options", factory.CreateType(LogicalTypeId::ANY));
+	conn.Register(kwargs_reader);
+	RegisterProbeCopy(conn, "cpp_probe_kwargs_copy", "cpp_probe_kwargs");
+	REQUIRE(copy("cpp_probe_kwargs_copy", ", foo 1") == 3);
+	REQUIRE(probe_args["foo"] == "INTEGER 1");
 }
 
 // ---------------------------------------------------------------------------

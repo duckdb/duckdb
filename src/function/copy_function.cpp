@@ -3,6 +3,8 @@
 #include "duckdb/common/bind_helpers.hpp"
 #include "duckdb/common/open_file_info.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
+#include "duckdb/function/function_binder.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/parser/tableref/table_function_ref.hpp"
 
 namespace duckdb {
@@ -62,34 +64,44 @@ unique_ptr<FunctionData> CopyFromTableFunctionBind(ClientContext &context, CopyF
 	if (!function.bind) {
 		throw InternalException("Table function %s cannot be used for COPY FROM - it has no bind", function.name);
 	}
-	auto &signature = function.GetSignature();
-	vector<Value> inputs;
-	inputs.emplace_back(signature.GetParameter(0).GetType().id() == LogicalTypeId::ANY
-	                        ? OpenFileInfo(input.info.file_path).ToValue()
-	                        : Value(input.info.file_path));
-	named_argument_map_t named_parameters;
+	// bind the call SQL would make: the path as the first argument, each option as a named argument
+	auto path = function.GetSignature().GetParameter(0).GetType().id() == LogicalTypeId::ANY
+	                ? OpenFileInfo(input.info.file_path).ToValue()
+	                : Value(input.info.file_path);
+	vector<unique_ptr<Expression>> positional_arguments;
+	positional_arguments.push_back(make_uniq<BoundConstantExpression>(std::move(path)));
+	vector<pair<Identifier, unique_ptr<Expression>>> named_arguments;
 	for (auto &entry : input.info.options) {
-		auto declared = GetCopyNamedParameter(signature, entry.first);
-		if (!declared) {
-			throw NotImplementedException("Unsupported option for COPY FROM: %s", entry.first);
-		}
-		named_parameters[declared->first] =
-		    CopyOptionToParameterValue(context, entry.first, entry.second, declared->second);
+		auto &values = entry.second;
+		// a bare option means true, a parenthesized list of several values is a list of them
+		Value value = values.empty()       ? Value::BOOLEAN(true)
+		              : values.size() == 1 ? values[0]
+		                                   : ConvertVectorToValue(values);
+		named_arguments.emplace_back(entry.first, make_uniq<BoundConstantExpression>(std::move(value)));
 	}
-	signature.FillNamedDefaults(context, named_parameters);
+	TableFunctionSet functions(function.name);
+	functions.AddFunction(function);
+	ErrorData error;
+	FunctionBinder function_binder(context);
+	auto resolved = function_binder.BindTableFunction(functions, positional_arguments, named_arguments, error);
+	if (!resolved) {
+		error.Throw();
+	}
+	auto &bound_function = resolved->function;
+	auto &inputs = resolved->parameters;
+	auto &named_parameters = resolved->named_parameters;
+	bound_function.SetCallArguments(inputs, named_parameters);
 
 	vector<LogicalType> input_table_types;
 	vector<Identifier> input_table_names;
 	TableFunctionRef empty_ref;
-	BoundTableFunction bound_function(function);
-	bound_function.SetCallArguments(inputs, named_parameters);
 	TableFunctionBindInput bind_input(inputs, named_parameters, input_table_types, input_table_names,
-	                                  function.function_info.get(), nullptr, bound_function, empty_ref);
+	                                  bound_function.function_info.get(), nullptr, bound_function, empty_ref);
 	bind_input.expected_names = &expected_names;
 	bind_input.expected_types = &expected_types;
 	vector<LogicalType> return_types;
 	vector<Identifier> return_names;
-	auto bind_data = function.bind(context, bind_input, return_types, return_names);
+	auto bind_data = bound_function.bind(context, bind_input, return_types, return_names);
 	if (return_types.size() != expected_types.size()) {
 		throw BinderException("COPY FROM function %s returned %llu columns, but the table expects %llu", function.name,
 		                      return_types.size(), expected_types.size());
