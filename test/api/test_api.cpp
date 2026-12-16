@@ -1145,6 +1145,11 @@ TEST_CASE("Test ClientInterruptState suppresses interrupts after irreversible op
 		REQUIRE_NOTHROW(internal.context->InterruptCheck());
 		context.ClearInterrupt();
 		REQUIRE_THROWS(context.InterruptCheck());
+		// an internal connection that committed ignores its base client's deadline, as it ignores its interrupt
+		internal.context->SuppressInterrupts();
+		REQUIRE_NOTHROW(internal.context->InterruptCheck());
+		internal.context->ClearInterrupt();
+		REQUIRE_THROWS(internal.context->InterruptCheck());
 		context.query_deadline.SetInvalid();
 	}
 }
