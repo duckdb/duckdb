@@ -365,11 +365,11 @@ static string UnsupportedCastTargetReason(AttachedDatabase &db, StorageVersion s
 	// below v2.0.0 a CAST stores its target as a LogicalType, which those engines read as a fixed-size decimal; from
 	// v2.0.0 on it stores a type expression, which the reading engine binds itself
 	if (storage_version < StorageVersion::V2_0_0 && StorageManager::ContainsWideDecimal(type)) {
-		return WideDecimalUnsupportedReason(db, storage_version, "columns");
+		return WideDecimalUnsupportedReason(db, storage_version, "casts");
 	}
 	// the engines before NUMERIC bind the type name as DECIMAL(18,3), so the stored expression computes other values
 	if (storage_version < NumericType::VERSION_ADDED && StorageManager::ContainsNumeric(type)) {
-		return NumericUnsupportedReason(db, storage_version, "columns");
+		return NumericUnsupportedReason(db, storage_version, "casts");
 	}
 	return string();
 }
@@ -920,7 +920,10 @@ void StorageManager::WALFinishCheckpoint(unique_lock<mutex> &) {
 		// in this case we can just remove the main WAL and re-instantiate it to empty
 		fs.TryRemoveFile(wal_path);
 		ResetWALEntriesCount();
-		wal = make_uniq<WriteAheadLog>(*this, wal_path);
+		// commits that do not write to the WAL (NO_WAL_WRITES) add their estimated size instead, so keep the size of
+		// the commits that happened while the checkpoint was running, as they are not part of this checkpoint
+		auto concurrent_commit_size = GetWALSize();
+		wal = make_uniq<WriteAheadLog>(*this, wal_path, concurrent_commit_size);
 		return;
 	}
 
@@ -1296,24 +1299,25 @@ idx_t SingleFileStorageCommitState::FlushCommit(transaction_t commit_id, bool sy
 		return 0;
 	}
 
-	// Move the blocks in this COMMIT into the WAL and mark them as "in use".
-	auto abort_mode = Settings::Get<DebugCheckpointAbortSetting>(storage.GetDatabase());
-	if (wal.Initialized() && abort_mode == CheckpointAbort::DEBUG_ABORT_BEFORE_WAL_FLUSH) {
-		auto &writer = wal.Initialize();
-		writer.Sync();
-		storage.SetWALSize(writer.GetFileSize());
-		storage.GetAttached().Invalidate("of a simulated crash", "Simulated crash before WAL_FLUSH write");
-		// Prevent `RevertCommit` from truncating the WAL so the torn records are kept for crash recovery
-		state = WALCommitState::FLUSHED;
-		throw FatalException("Simulated crash before WAL_FLUSH write");
-	}
-
 	idx_t wal_sync_offset = 0;
-	if (sync_now) {
-		wal.Flush();
-	} else {
-		// only the marker is written here: the sync happens once the locks are released
-		wal_sync_offset = wal.FlushMarker();
+	if (wal.GetTotalWritten() > initial_written) {
+		auto abort_mode = Settings::Get<DebugCheckpointAbortSetting>(storage.GetDatabase());
+		if (abort_mode == CheckpointAbort::DEBUG_ABORT_BEFORE_WAL_FLUSH) {
+			auto &writer = wal.Initialize();
+			writer.Sync();
+			storage.SetWALSize(writer.GetFileSize());
+			storage.GetAttached().Invalidate("of a simulated crash", "Simulated crash before WAL_FLUSH write");
+			// Prevent `RevertCommit` from truncating the WAL so the torn records are kept for crash recovery
+			state = WALCommitState::FLUSHED;
+			throw FatalException("Simulated crash before WAL_FLUSH write");
+		}
+
+		if (sync_now) {
+			wal.Flush();
+		} else {
+			// only the marker is written here: the sync happens once the locks are released
+			wal_sync_offset = wal.FlushMarker();
+		}
 	}
 	state = WALCommitState::FLUSHED;
 	// checkpoints whose bound is past the commit include the blocks of its optimistically written row groups
@@ -1500,7 +1504,7 @@ void SingleFileStorageManager::CreateCheckpoint(Context &context, CheckpointOpti
 	}
 	// A checkpoint is no work of the query that triggered it, so its task executors stay off that query's driver
 	Executor::TaskScope no_query_task(nullptr);
-	unique_ptr<StorageLockKey> vacuum_lock;
+	StorageLockKey vacuum_lock;
 	if (options.type != CheckpointType::CONCURRENT_CHECKPOINT) {
 		auto &transaction_manager = GetAttached().GetTransactionManager().Cast<DuckTransactionManager>();
 		vacuum_lock = transaction_manager.TryGetVacuumLock();
