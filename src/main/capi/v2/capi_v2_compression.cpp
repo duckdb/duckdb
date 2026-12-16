@@ -75,13 +75,39 @@ public:
 class CV2FileCompressor {
 public:
 	CV2FileCompressor(ClientContext &context, shared_ptr<const ScalarFunction> function_p)
-	    : function(std::move(function_p)), executor(context, *function, optional<int32_t>(), true) {
+	    : function(std::move(function_p)), executor(context, *function, optional<int32_t>(), true),
+	      frame_size(FileCompressionFunction::GetFrameSize(*function)) {
+	}
+
+	//! Compresses the data as frames of the codec's frame size
+	void Compress(const_data_ptr_t data, idx_t size) {
+		output_data = nullptr;
+		output_size = 0;
+		if (size <= frame_size) {
+			// a single frame: the result of the executor is the output
+			single = executor.Compress(data, size);
+			output_data = single.GetData();
+			output_size = single.GetSize();
+			return;
+		}
+		frames.clear();
+		for (idx_t offset = 0; offset < size; offset += frame_size) {
+			auto frame = executor.Compress(data + offset, MinValue<idx_t>(frame_size, size - offset));
+			frames.append(frame.GetData(), frame.GetSize());
+		}
+		executor.Release();
+		output_data = frames.data();
+		output_size = frames.size();
 	}
 
 	shared_ptr<const ScalarFunction> function;
 	BlockCompressionExecutor executor;
-	//! The result of the last call, owned by the executor
-	string_t output;
+	idx_t frame_size;
+	//! The output of the last call: the result of the executor for a single frame, else the frames joined
+	string_t single;
+	string frames;
+	const char *output_data = nullptr;
+	idx_t output_size = 0;
 };
 
 //! The codec of a file, empty if the file is not compressed. Fails for a compression nothing provides, as opening
@@ -304,12 +330,8 @@ DUCKDB_V2_ERROR duckdb_v2_file_compressor_compress(duckdb_v2_file_compressor_han
 	if (!data && size) {
 		return duckdb::capiv2::NullArgumentError(err, __func__, "data");
 	}
-	return WithErrorHandler(err, [&]() {
-		CheckInputSize(size);
-		auto &state = *Convert(compressor);
-		state.output = duckdb::string_t();
-		state.output = state.executor.Compress(reinterpret_cast<duckdb::const_data_ptr_t>(data), size);
-	});
+	return WithErrorHandler(
+	    err, [&]() { Convert(compressor)->Compress(reinterpret_cast<duckdb::const_data_ptr_t>(data), size); });
 }
 
 DUCKDB_V2_ERROR duckdb_v2_file_compressor_get_output(duckdb_v2_file_compressor_handle compressor, const uint8_t **data,
@@ -320,8 +342,8 @@ DUCKDB_V2_ERROR duckdb_v2_file_compressor_get_output(duckdb_v2_file_compressor_h
 	*size = 0;
 	DUCKDB_CHECK_ARG(compressor);
 	auto &state = *Convert(compressor);
-	*data = reinterpret_cast<const uint8_t *>(state.output.GetData());
-	*size = state.output.GetSize();
+	*data = reinterpret_cast<const uint8_t *>(state.output_data);
+	*size = state.output_size;
 	return DUCKDB_V2_ERROR_NONE;
 }
 

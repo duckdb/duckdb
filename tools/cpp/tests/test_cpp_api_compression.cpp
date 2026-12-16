@@ -32,6 +32,8 @@ struct Observed {
 	bool frames_recognized = false;
 	bool frame_ends_valid = false;
 	bool compressed_frames_recognized = false;
+	bool large_piece_frames_recognized = false;
+	bool large_piece_round_trip = false;
 	bool decode_before_start_refused = false;
 	bool restarted_after_failure = false;
 	bool unsupported_refused = false;
@@ -122,6 +124,18 @@ void ProbeBind(TableFunction::BindInput &input) {
 			    scanner->Scan(reinterpret_cast<const uint8_t *>(joined.data()), joined.size(), frames) &&
 			    FrameEndsValid(frames, joined.size());
 		}
+		// a large piece is compressed as several frames too
+		auto output = compressor->Compress(reinterpret_cast<const uint8_t *>(observed.decompressed.data()),
+		                                   observed.decompressed.size());
+		const std::string large(reinterpret_cast<const char *>(output.first), output.second);
+		auto large_scanner = context.CreateFileFrameScanner("auto", path);
+		if (large_scanner) {
+			std::vector<CompressionFrame> frames;
+			observed.large_piece_frames_recognized =
+			    large_scanner->Scan(reinterpret_cast<const uint8_t *>(large.data()), large.size(), frames) &&
+			    frames.size() > 1 && FrameEndsValid(frames, large.size());
+		}
+		observed.large_piece_round_trip = DecodeAll(*decompressor, large, 4096) == observed.decompressed;
 	}
 
 	// a truncated stream is refused once the input ends
@@ -192,6 +206,8 @@ TEST_CASE("Stable C++API: decompress a file in pieces", "[cpp_api]") {
 	REQUIRE(observed.frames_recognized);
 	REQUIRE(observed.frame_ends_valid);
 	REQUIRE(observed.compressed_frames_recognized);
+	REQUIRE(observed.large_piece_frames_recognized);
+	REQUIRE(observed.large_piece_round_trip);
 
 	// an uncompressed file has no decompressor
 	observed = Observed {};

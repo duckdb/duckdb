@@ -927,7 +927,7 @@ public:
 	~FileCompressor() override;
 
 	/// Compresses the data as a stream of its own and returns the compressed bytes, which stay valid until the next
-	/// call. Compressing larger pieces compresses better.
+	/// call. The data is compressed as frames of the codec's frame size, which a reader can decompress in parallel.
 	auto Compress(const uint8_t *data, idx_t size) -> std::pair<const uint8_t *, idx_t>;
 
 private:
