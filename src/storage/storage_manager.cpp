@@ -1490,14 +1490,18 @@ void SingleFileStorageManager::CreateCheckpoint(Context &context, CheckpointOpti
 	auto should_checkpoint = wal_size > 0 || Settings::Get<DebugForceCheckpointSetting>(config) ||
 	                         options.action == CheckpointAction::ALWAYS_CHECKPOINT;
 	// Shared by the index binds before the checkpoint and by the checkpoint transaction.
+	auto &duck_tm = GetAttached().GetTransactionManager().Cast<DuckTransactionManager>();
 	unique_ptr<Connection> checkpoint_connection;
-	optional_ptr<ClientContext> checkpoint_context;
-	if (should_checkpoint && context.IsClient()) {
+	optional_ptr<ClientContext> checkpoint_context = duck_tm.GetPreopenedCheckpointContext();
+	if (should_checkpoint && context.IsClient() && !checkpoint_context) {
 		checkpoint_connection = make_uniq<Connection>(Connection::CreateInternal(db.GetDatabase()));
 		checkpoint_context = checkpoint_connection->context.get();
 	}
 	// Bind before the checkpoint starts: a failure after that invalidates the database.
-	if (should_checkpoint && !BindIndexesForCheckpoint(checkpoint_context, client_context != nullptr)) {
+	if (should_checkpoint &&
+	    !duck_tm.BindIndexesWithCheckpointExemption(
+	        [&]() { return BindIndexesForCheckpoint(checkpoint_context, client_context != nullptr); },
+	        checkpoint_context)) {
 		should_checkpoint = false;
 	}
 

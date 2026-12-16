@@ -78,6 +78,13 @@ public:
 	bool IsDuckTransactionManager() override {
 		return true;
 	}
+	//! Begins the read-only checkpoint transaction on checkpoint_context, exempting it from awaiting_checkpoint_commit
+	DuckTransaction &BeginCheckpointTransaction(ClientContext &checkpoint_context);
+	//! Returns the pre-opened internal connection context for a WAL-skipping commit's checkpoint, if any
+	optional_ptr<ClientContext> GetPreopenedCheckpointContext();
+	//! Exempts checkpoint_context's read-only index bind transaction from awaiting_checkpoint_commit
+	bool BindIndexesWithCheckpointExemption(const std::function<bool()> &bind_fn,
+	                                        optional_ptr<ClientContext> checkpoint_context);
 
 	//! Obtains a shared lock to the checkpoint lock
 	StorageLockKey SharedCheckpointLock();
@@ -141,6 +148,11 @@ private:
 	//! The most recent snapshot that contains only durable commits; unbounded when none is pending
 	DurableSnapshot GetDurableSnapshot();
 
+	void BeginAwaitingCheckpoint();
+	void FinishAwaitingCheckpoint(bool checkpoint_succeeded, const string &failure_reason);
+	bool HasAwaitingCheckpointCommit();
+	bool AnyDatabaseAwaitingCheckpointCommit();
+
 private:
 	//! The current start timestamp used by transactions
 	transaction_t current_start_timestamp;
@@ -179,7 +191,13 @@ private:
 	//! active_transactions until its commit is durable, so new snapshots are bounded below commits
 	//! that are not yet durable
 	VisibilityBound durable_bound;
-	//! Signalled (under transaction_lock) when no active transaction awaits its WAL sync
+	//! Context currently starting the checkpoint's own read-only transaction (exempt from awaiting_checkpoint_commit)
+	optional_ptr<Context> starting_checkpoint_context;
+	//! Internal checkpoint connection opened before publishing a WAL-skipping commit and closed after the stall ends
+	optional_ptr<ClientContext> preopened_checkpoint_context;
+	//! True while a published WAL-skipping commit's automatic checkpoint has not yet completed; stalls new transactions
+	bool awaiting_checkpoint_commit = false;
+	//! Signalled (under transaction_lock) when no active transaction awaits its WAL sync or WAL-skipping checkpoint
 	std::condition_variable durability_cv;
 
 	atomic<idx_t> last_uncommitted_catalog_version = {TRANSACTION_ID_START};

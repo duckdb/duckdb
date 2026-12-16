@@ -16,6 +16,7 @@
 #include "duckdb/transaction/duck_transaction.hpp"
 #include "duckdb/transaction/transaction_data.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/main/connection.hpp"
 #include "duckdb/main/connection_manager.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/database_manager.hpp"
@@ -70,7 +71,7 @@ DuckTransactionManager::DuckTransactionManager(AttachedDatabase &db) : Transacti
 }
 
 DuckTransactionManager::~DuckTransactionManager() {
-	D_ASSERT(!HasUnsyncedCommits());
+	D_ASSERT(!HasUnsyncedCommits() && !awaiting_checkpoint_commit);
 }
 
 DuckTransactionManager &DuckTransactionManager::Get(AttachedDatabase &db) {
@@ -87,7 +88,20 @@ Transaction &DuckTransactionManager::StartTransaction(Context &context, MetaTran
 	if (!meta_transaction.IsReadOnly()) {
 		start_lock.lock();
 	}
-	lock_guard<mutex> lock(transaction_lock);
+	unique_lock<mutex> lock(transaction_lock);
+	bool is_starting_checkpoint = starting_checkpoint_context && &context == starting_checkpoint_context.get();
+	while (!is_starting_checkpoint && awaiting_checkpoint_commit) {
+		context.InterruptCheck();
+		durability_cv.wait_for(lock, std::chrono::milliseconds(50),
+		                       [&]() { return !awaiting_checkpoint_commit || context.IsInterrupted(); });
+	}
+	if (!is_starting_checkpoint) {
+		context.InterruptCheck();
+	}
+	auto invalidation_error = db.InvalidationError("start transaction");
+	if (invalidation_error.HasError()) {
+		invalidation_error.Throw();
+	}
 	if (current_start_timestamp >= TRANSACTION_ID_START) { // LCOV_EXCL_START
 		throw InternalException("Cannot start more transactions, ran out of "
 		                        "transaction identifiers!");
@@ -118,6 +132,94 @@ Transaction &DuckTransactionManager::StartTransaction(Context &context, MetaTran
 void DuckTransactionManager::SetActiveCheckpoint(idx_t checkpoint_id) {
 	// called under the commit lock: a commit's flush and its commit or revert are entirely before or after this
 	active_checkpoint = checkpoint_id;
+}
+
+DuckTransaction &DuckTransactionManager::BeginCheckpointTransaction(ClientContext &checkpoint_context) {
+	struct CheckpointContextScope {
+		DuckTransactionManager &tm;
+		CheckpointContextScope(DuckTransactionManager &tm_p, Context &ctx) : tm(tm_p) {
+			lock_guard<mutex> lock(tm.transaction_lock);
+			tm.starting_checkpoint_context = &ctx;
+		}
+		~CheckpointContextScope() {
+			lock_guard<mutex> lock(tm.transaction_lock);
+			tm.starting_checkpoint_context = nullptr;
+		}
+	} scope(*this, checkpoint_context.GetContext());
+	checkpoint_context.transaction.BeginTransaction();
+	checkpoint_context.transaction.SetReadOnly();
+	auto &transaction = DuckTransaction::Get(checkpoint_context, db);
+	transaction.SetIsCheckpointTransaction();
+	return transaction;
+}
+
+bool DuckTransactionManager::BindIndexesWithCheckpointExemption(const std::function<bool()> &bind_fn,
+                                                                optional_ptr<ClientContext> checkpoint_context) {
+	if (!checkpoint_context) {
+		return bind_fn();
+	}
+	struct CheckpointContextScope {
+		DuckTransactionManager &tm;
+		CheckpointContextScope(DuckTransactionManager &tm_p, Context &ctx) : tm(tm_p) {
+			lock_guard<mutex> lock(tm.transaction_lock);
+			tm.starting_checkpoint_context = &ctx;
+		}
+		~CheckpointContextScope() {
+			lock_guard<mutex> lock(tm.transaction_lock);
+			tm.starting_checkpoint_context = nullptr;
+		}
+	} scope(*this, checkpoint_context->GetContext());
+	return bind_fn();
+}
+
+optional_ptr<ClientContext> DuckTransactionManager::GetPreopenedCheckpointContext() {
+	lock_guard<mutex> lock(transaction_lock);
+	return preopened_checkpoint_context;
+}
+
+bool DuckTransactionManager::HasAwaitingCheckpointCommit() {
+	lock_guard<mutex> lock(transaction_lock);
+	return awaiting_checkpoint_commit;
+}
+
+bool DuckTransactionManager::AnyDatabaseAwaitingCheckpointCommit() {
+	if (HasAwaitingCheckpointCommit()) {
+		return true;
+	}
+	for (auto &attached_db : DatabaseManager::Get(db.GetDatabase()).GetDatabases()) {
+		auto &tm = attached_db->GetTransactionManager();
+		if (tm.IsDuckTransactionManager() && tm.Cast<DuckTransactionManager>().HasAwaitingCheckpointCommit()) {
+			return true;
+		}
+	}
+	return false;
+}
+
+void DuckTransactionManager::BeginAwaitingCheckpoint() {
+	awaiting_checkpoint_commit = true;
+}
+
+void DuckTransactionManager::FinishAwaitingCheckpoint(bool checkpoint_succeeded, const string &failure_reason) {
+	try {
+		if (!checkpoint_succeeded) {
+			db.Invalidate("checkpointing after a WAL-skipping commit failed",
+			              failure_reason.empty() ? "checkpoint did not complete" : failure_reason);
+		}
+	} catch (...) {
+		{
+			lock_guard<mutex> lock(transaction_lock);
+			awaiting_checkpoint_commit = false;
+			preopened_checkpoint_context = nullptr;
+		}
+		durability_cv.notify_all();
+		throw;
+	}
+	{
+		lock_guard<mutex> lock(transaction_lock);
+		awaiting_checkpoint_commit = false;
+		preopened_checkpoint_context = nullptr;
+	}
+	durability_cv.notify_all();
 }
 
 void DuckTransactionManager::ResetActiveCheckpoint(bool checkpoint_succeeded) {
@@ -423,6 +525,7 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 	auto &transaction = transaction_p.Cast<DuckTransaction>();
 	// flush the transaction-local blocks of bulk appends before taking any commit locks (see PreFlushOptimisticBlocks)
 	ErrorData error = transaction.PreFlushOptimisticBlocks(context, db);
+	unique_ptr<Connection> preopened_checkpoint_connection;
 	unique_lock<mutex> t_lock(transaction_lock);
 	if (!db.IsSystem() && !db.IsTemporary()) {
 		if (transaction.ChangesMade()) {
@@ -479,6 +582,17 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 			}
 		}
 
+		// Open the checkpoint's internal connection before re-locking transaction_lock and publishing a WAL-skipping
+		// commit: OnConnectionOpened callbacks can query this database without self-blocking on the checkpoint stall.
+		if (!error.HasError() && skip_wal_write_due_to_checkpoint && should_write_to_wal &&
+		    context.GetContext().IsClient()) {
+			try {
+				preopened_checkpoint_connection = make_uniq<Connection>(Connection::CreateInternal(db.GetDatabase()));
+			} catch (std::exception &ex) {
+				error = ErrorData(ex);
+			}
+		}
+
 		// after we finish writing we grab the transaction lock again
 		t_lock.lock();
 	}
@@ -492,6 +606,7 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 			D_ASSERT(held_commit_lock.owns_lock());
 			// unlock the transaction lock while we are writing to the WAL
 			t_lock.unlock();
+			preopened_checkpoint_connection.reset();
 			error = transaction.WriteToWAL(context, db, commit_state);
 			wal_written = true;
 			t_lock.lock();
@@ -508,6 +623,47 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 	// obtain a commit id for the transaction
 	CommitInfo info;
 	info.commit_id = GetCommitTimestamp();
+	bool awaiting_checkpoint = false;
+	struct CheckpointDurabilityGuard {
+		DuckTransactionManager &tm;
+		unique_lock<mutex> &t_lock;
+		bool active = false;
+		CheckpointDurabilityGuard(DuckTransactionManager &tm_p, unique_lock<mutex> &t_lock_p)
+		    : tm(tm_p), t_lock(t_lock_p) {
+		}
+		void Arm(optional_ptr<ClientContext> preopened_ctx) {
+			tm.preopened_checkpoint_context = preopened_ctx;
+			tm.BeginAwaitingCheckpoint();
+			active = true;
+		}
+		void Finish(bool ok, const string &reason) {
+			if (!active) {
+				return;
+			}
+			active = false;
+			if (t_lock.owns_lock()) {
+				tm.awaiting_checkpoint_commit = false;
+				tm.preopened_checkpoint_context = nullptr;
+				t_lock.unlock();
+				if (!ok) {
+					tm.db.Invalidate("checkpointing after a WAL-skipping commit failed",
+					                 reason.empty() ? "checkpoint did not complete" : reason);
+				}
+				tm.durability_cv.notify_all();
+				return;
+			}
+			tm.FinishAwaitingCheckpoint(ok, reason);
+		}
+		~CheckpointDurabilityGuard() noexcept {
+			if (!active) {
+				return;
+			}
+			try {
+				Finish(false, "unwound before checkpoint completed");
+			} catch (...) {
+			}
+		}
+	} checkpoint_durability_guard(*this, t_lock);
 
 	// commit the UndoBuffer of the transaction
 	if (!error.HasError()) {
@@ -552,6 +708,11 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 				transaction.wal_sync_offset = info.wal_sync_offset;
 				transaction.catalog_version_before_commit = last_committed_version;
 			}
+		} else if (skip_wal_write_due_to_checkpoint && should_write_to_wal) {
+			// published without a WAL write - stall new transactions until the checkpoint completes
+			checkpoint_durability_guard.Arm(
+			    preopened_checkpoint_connection ? preopened_checkpoint_connection->context.get() : nullptr);
+			awaiting_checkpoint = true;
 		}
 
 		// check if catalog changes were made
@@ -636,8 +797,11 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 	}
 
 	// A failed commit rolls back inline, queueing teardowns as RollbackTransaction does. Drain here too,
-	// so the call that fills the queue is the one that empties it.
-	DatabaseManager::Get(db.GetDatabase()).DrainPendingTeardowns();
+	// so the call that fills the queue is the one that empties it. Defer while a WAL-skipping checkpoint
+	// stalls StartTransaction so teardown SQL on the checkpoint thread cannot wait for itself.
+	if (!AnyDatabaseAwaitingCheckpointCommit()) {
+		DatabaseManager::Get(db.GetDatabase()).DrainPendingTeardowns();
+	}
 
 	// now perform a checkpoint if (1) we are able to checkpoint, and (2) the WAL has reached sufficient size to
 	// checkpoint
@@ -652,14 +816,21 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 		options.type = checkpoint_decision.type;
 		options.commit_lock = held_commit_lock.owns_lock() ? &held_commit_lock : nullptr;
 		auto &storage_manager = db.GetStorageManager();
+		bool checkpoint_succeeded = false;
 		try {
 			storage_manager.CreateCheckpoint(context, options);
+			checkpoint_succeeded = true;
 		} catch (std::exception &ex) {
 			if (wal_written) {
 				context.transaction.SetAutocheckpointError(BuildAutocheckpointError(db, ex));
 			} else {
 				error.Merge(ErrorData(ex));
 			}
+		}
+		checkpoint_durability_guard.Finish(checkpoint_succeeded, error.HasError() ? error.RawMessage() : string());
+		preopened_checkpoint_connection.reset();
+		if (awaiting_checkpoint && !AnyDatabaseAwaitingCheckpointCommit()) {
+			DatabaseManager::Get(db.GetDatabase()).DrainPendingTeardowns();
 		}
 	}
 
@@ -684,8 +855,11 @@ void DuckTransactionManager::RollbackTransaction(ClientContext &, Transaction &t
 	CleanupTransactions();
 
 	// Run external-resource teardowns the rollback queued (see RollbackState): they execute SQL, so
-	// they can only run here, after rollback finishes and the transaction is removed.
-	DatabaseManager::Get(db.GetDatabase()).DrainPendingTeardowns();
+	// they can only run here, after rollback finishes and the transaction is removed, and not while a
+	// WAL-skipping checkpoint stalls StartTransaction (the committing thread drains once the stall ends).
+	if (!AnyDatabaseAwaitingCheckpointCommit()) {
+		DatabaseManager::Get(db.GetDatabase()).DrainPendingTeardowns();
+	}
 
 	if (error.HasError()) {
 		throw FatalException("Failed to rollback transaction. Cannot continue operation.\nError: %s", error.Message());
