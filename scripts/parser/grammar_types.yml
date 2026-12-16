@@ -853,7 +853,9 @@ QualifiedName:
     - SchemaNameAsUseTarget
     - CatalogNameAsUseTarget
     - CatalogReservedSchemaIdentifier
-    - SchemaReservedIdentifierOrStringLiteral
+    - SchemaReservedIdentifier
+    - QualifiedOwnerName
+    - UnqualifiedOwnerName
 
 OrderByNode:
   type: "OrderByNode"
@@ -1846,7 +1848,6 @@ IdentifierType:
     - TypeFuncName
     - IdentifierColId
     - CopyFileNameSuffix
-    - ReservedIdentifierOrStringLiteral
     - AttachAlias
     - TargetAlias
     - CollationName

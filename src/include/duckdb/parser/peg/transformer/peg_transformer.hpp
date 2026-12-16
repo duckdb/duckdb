@@ -1271,6 +1271,8 @@ public:
 	                                                                      GeneratedTransformProcess &process);
 	static arena_ptr<TransformResultValue> FinalizeSeqOwnedByTrampoline(PEGTransformer &transformer,
 	                                                                    GeneratedTransformProcess &process);
+	static arena_ptr<TransformResultValue> FinalizeUnqualifiedOwnerNameTrampoline(PEGTransformer &transformer,
+	                                                                              GeneratedTransformProcess &process);
 	static arena_ptr<TransformResultValue> FinalizeSeqMinOrMaxTrampoline(PEGTransformer &transformer,
 	                                                                     GeneratedTransformProcess &process);
 	static arena_ptr<TransformResultValue> FinalizeMinValueTrampoline(PEGTransformer &transformer,
@@ -1312,15 +1314,11 @@ public:
 	static arena_ptr<TransformResultValue> FinalizeIfNotExistsTrampoline(PEGTransformer &transformer,
 	                                                                     GeneratedTransformProcess &process);
 	static arena_ptr<TransformResultValue>
-	FinalizeSchemaReservedIdentifierOrStringLiteralTrampoline(PEGTransformer &transformer,
-	                                                          GeneratedTransformProcess &process);
+	FinalizeSchemaReservedIdentifierTrampoline(PEGTransformer &transformer, GeneratedTransformProcess &process);
 	static arena_ptr<TransformResultValue>
 	FinalizeCatalogReservedSchemaIdentifierTrampoline(PEGTransformer &transformer, GeneratedTransformProcess &process);
 	static arena_ptr<TransformResultValue>
 	FinalizeIdentifierOrStringLiteralTrampoline(PEGTransformer &transformer, GeneratedTransformProcess &process);
-	static arena_ptr<TransformResultValue>
-	FinalizeReservedIdentifierOrStringLiteralTrampoline(PEGTransformer &transformer,
-	                                                    GeneratedTransformProcess &process);
 	static arena_ptr<TransformResultValue> FinalizeCatalogQualificationTrampoline(PEGTransformer &transformer,
 	                                                                              GeneratedTransformProcess &process);
 	static arena_ptr<TransformResultValue> FinalizeSchemaQualificationTrampoline(PEGTransformer &transformer,
@@ -3168,7 +3166,8 @@ public:
 	static pair<string, unique_ptr<SequenceOption>>
 	TransformSeqStartWith(PEGTransformer &transformer, const bool &has_result, unique_ptr<ParsedExpression> expression);
 	static pair<string, unique_ptr<SequenceOption>> TransformSeqOwnedBy(PEGTransformer &transformer,
-	                                                                    const QualifiedName &qualified_name);
+	                                                                    const QualifiedName &qualified_owner_name);
+	static QualifiedName TransformUnqualifiedOwnerName(PEGTransformer &transformer, const Identifier &identifier);
 	static string TransformMinValue(PEGTransformer &transformer);
 	static string TransformMaxValue(PEGTransformer &transformer);
 	static unique_ptr<SQLStatement> TransformCreateStatement(PEGTransformer &transformer,
@@ -3209,14 +3208,13 @@ public:
 	                          optional<PartitionSortedOptions> partition_sorted_options,
 	                          optional<case_insensitive_map_t<unique_ptr<ParsedExpression>>> with_list);
 	static bool TransformIfNotExists(PEGTransformer &transformer);
-	static QualifiedName
-	TransformSchemaReservedIdentifierOrStringLiteral(PEGTransformer &transformer,
-	                                                 const Identifier &schema_qualification,
-	                                                 const Identifier &reserved_identifier_or_string_literal);
+	static QualifiedName TransformSchemaReservedIdentifier(PEGTransformer &transformer,
+	                                                       const Identifier &schema_qualification,
+	                                                       const Identifier &reserved_identifier);
 	static QualifiedName
 	TransformCatalogReservedSchemaIdentifier(PEGTransformer &transformer, const Identifier &catalog_qualification,
 	                                         const vector<Identifier> &reserved_schema_qualification,
-	                                         const Identifier &reserved_identifier_or_string_literal);
+	                                         const Identifier &reserved_identifier);
 	static QualifiedName TransformIdentifierOrStringLiteral(PEGTransformer &transformer, const string &child);
 	static Identifier TransformCatalogQualification(PEGTransformer &transformer, const Identifier &catalog_name);
 	static Identifier TransformSchemaQualification(PEGTransformer &transformer, const Identifier &schema_name);

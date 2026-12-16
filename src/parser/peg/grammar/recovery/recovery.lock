@@ -34,7 +34,7 @@ CaseWhenWithoutThen: Expression=3628388a21
 CaseWithoutWhen: Expression=3628388a21
 CastTypeInParentheses: Expression=3628388a21 Type=4021beb03d
 CastWithComma: Expression=3628388a21 Type=4021beb03d
-ColumnPrimaryKeyWithColumnList: ColumnDefinition=d57e257954 Identifier=de5e09028c IfNotExists=1a95b221ba QualifiedName=57e83b7691 Type=4021beb03d
+ColumnPrimaryKeyWithColumnList: ColumnDefinition=d57e257954 Identifier=de5e09028c IfNotExists=1a95b221ba QualifiedName=1fe01d1dab Type=4021beb03d
 CommaJoinWithOn: List=575cabf866 TableRef=8fa029bc6e
 ConstraintWithoutName: -
 CopyOptionWithEquals: Identifier=de5e09028c StringLiteral=14130fce25
@@ -43,8 +43,8 @@ CopyQueryWithoutParentheses: -
 CopyTableInto: BaseTableName=a6eaa179a5
 CopyWithoutDirection: BaseTableName=a6eaa179a5 StringLiteral=14130fce25
 CreateCompositeType: Identifier=de5e09028c Type=4021beb03d
-CreateTableAsColumns: Identifier=de5e09028c IfNotExists=1a95b221ba QualifiedName=57e83b7691 Type=4021beb03d
-CreateViewWithoutAs: IfNotExists=1a95b221ba QualifiedName=57e83b7691
+CreateTableAsColumns: Identifier=de5e09028c IfNotExists=1a95b221ba QualifiedName=1fe01d1dab Type=4021beb03d
+CreateViewWithoutAs: IfNotExists=1a95b221ba QualifiedName=1fe01d1dab
 CrossJoinWithCondition: InnerTableRef=d50044263d
 CteBeforeOtherStatement: WithClause=ea837620dc
 CteRecursiveAfterName: ColIdOrString=680c93c451
@@ -54,7 +54,7 @@ CteWithEquals: ColIdOrString=680c93c451
 CteWithoutAs: ColIdOrString=680c93c451
 CteWithoutParentheses: ColIdOrString=680c93c451 ColumnAliases=822680f2bc Materialized=308a62dcf9
 CteWithoutStatement: WithClause=ea837620dc
-DefaultWithEquals: ColumnDefinition=d57e257954 Identifier=de5e09028c IfNotExists=1a95b221ba QualifiedName=57e83b7691 Type=4021beb03d
+DefaultWithEquals: ColumnDefinition=d57e257954 Identifier=de5e09028c IfNotExists=1a95b221ba QualifiedName=1fe01d1dab Type=4021beb03d
 DeleteColumnList: Identifier=de5e09028c
 DeleteLimit: DeleteUsingClause=5f21d0fabb TargetOptAlias=2ee3122e3f WhereClause=8ca0753fd9
 DeleteStar: -
@@ -81,8 +81,8 @@ FrameUnboundedWithoutDirectionAtEnd: BaseWindowName=a1a9e39323 FrameBound=5e7a3f
 FrameWithoutUnit: OrderByClause=131e6f54a5 OtherOperatorExpression=943cf9f1ff WindowPartition=7c149602a0
 GroupByAllWithExpressions: Identifier=de5e09028c
 GroupByWithAlias: GroupByExpressions=949716a336 ReservedIdentifier=9e28f86f4d
-IfExistsAfterName: QualifiedName=57e83b7691
-IfNotExistsAfterName: QualifiedName=57e83b7691
+IfExistsAfterName: QualifiedName=1fe01d1dab
+IfNotExistsAfterName: QualifiedName=1fe01d1dab
 InWithoutParentheses: LogicalNotExpression=d5fbfa5f9c NumberLiteral=634a601f8d OtherOperatorExpression=943cf9f1ff StringLiteral=14130fce25
 InsertColumnListAfterValues: Identifier=de5e09028c List=575cabf866 Parens=2181f672fa ValuesExpressions=b0d9de6147
 InsertInOrTo: -
@@ -113,7 +113,7 @@ NamedBindParameter: Identifier=de5e09028c NumberLiteral=634a601f8d StringLiteral
 NearestJoinWithoutBy: ApproxOrExact=9a76182305 InnerTableRef=d50044263d JoinClause=7a5c9fa5cf JoinType=b63a21ce7d NearestBareTableRef=3aabb527e1 NumberLiteral=634a601f8d
 NotBeforeComparison: -
 NotBeforeIs: -
-NotNullAsOneWord: ColumnDefinition=d57e257954 Identifier=de5e09028c IfNotExists=1a95b221ba QualifiedName=57e83b7691 Type=4021beb03d
+NotNullAsOneWord: ColumnDefinition=d57e257954 Identifier=de5e09028c IfNotExists=1a95b221ba QualifiedName=1fe01d1dab Type=4021beb03d
 OrderByInsideSetOperation: LimitOffset=97be0abd8b OrderByExpressions=01dc54c0e5
 OrderedCallWithoutKeyword: ExportClause=024f357bc6 FilterClause=46103ad620 FunctionExpressionArguments=1c7e268a13 FunctionIdentifier=667552ba00 OrderByClause=131e6f54a5
 OuterAndInnerJoin: -
@@ -141,10 +141,10 @@ StructFieldWithEquals: ColIdOrString=680c93c451
 SubqueryWithoutParentheses: -
 SubstringFromTo: Expression=3628388a21
 TransactionAbbreviation: -
-TypeAfterNotNull: ColumnDefinition=d57e257954 Identifier=de5e09028c IfNotExists=1a95b221ba QualifiedName=57e83b7691 Type=4021beb03d
+TypeAfterNotNull: ColumnDefinition=d57e257954 Identifier=de5e09028c IfNotExists=1a95b221ba QualifiedName=1fe01d1dab Type=4021beb03d
 UniqueKey: -
 UnpivotWithoutInto: Identifier=de5e09028c
-UnsignedModifier: ColumnDefinition=d57e257954 Expression=3628388a21 Identifier=de5e09028c IfNotExists=1a95b221ba QualifiedName=57e83b7691 Type=4021beb03d
+UnsignedModifier: ColumnDefinition=d57e257954 Expression=3628388a21 Identifier=de5e09028c IfNotExists=1a95b221ba QualifiedName=1fe01d1dab Type=4021beb03d
 UpdateFromBeforeSet: BaseTableName=a6eaa179a5 UpdateAlias=6690fb7035
 UpdateOrderByOrLimit: FromClause=a79400eaf1 UpdateSetClauseList=9a8dfd0df9 UpdateTarget=db120afe59 WhereClause=8ca0753fd9
 UpdateRepeatedSet: Identifier=de5e09028c UpdateSetClauseList=9a8dfd0df9 UpdateTarget=db120afe59
