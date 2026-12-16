@@ -103,7 +103,7 @@ bool RowNumberRewriter::CanUseRowId(LogicalOperator &op) {
 	}
 	// the rowid of other scans may repeat, e.g. read_duckdb numbers the rows of each file from zero
 	auto table = child.get().Cast<LogicalGet>().GetTable();
-	return table && table->IsDuckTable();
+	return table && table->TryGetDuckTableEntry();
 }
 
 unique_ptr<LogicalOperator> RowNumberRewriter::RewriteToRowId(unique_ptr<LogicalOperator> op,
