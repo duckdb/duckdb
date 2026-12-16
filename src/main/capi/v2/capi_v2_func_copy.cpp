@@ -25,8 +25,8 @@ public:
 	duckdb_v2_copy_to_statistics_callback_fn to_statistics_cb = nullptr;
 	duckdb_v2_copy_to_file_size_callback_fn to_file_size_cb = nullptr;
 	// COPY ... FROM
-	//! The multi-file function the COPY FROM side reads through
-	Identifier from_multi_file_function;
+	//! The table function the COPY FROM side reads through
+	Identifier from_table_function;
 
 	shared_ptr<CV2UserData> user_data = nullptr;
 
@@ -35,7 +35,7 @@ public:
 		       to_statistics_cb || to_file_size_cb;
 	}
 	bool HasCopyFrom() const {
-		return !from_multi_file_function.empty();
+		return !from_table_function.empty();
 	}
 };
 
@@ -536,7 +536,7 @@ public:
 		const bool has_copy_from = info.HasCopyFrom();
 		optional<TableFunction> from_function;
 		if (has_copy_from && from_overloads) {
-			from_function = SelectMultiFileFunction(*from_overloads);
+			from_function = SelectReadFunction(*from_overloads);
 		}
 		if (!has_copy_to && !has_copy_from) {
 			throw InvalidInputException(
@@ -551,8 +551,7 @@ public:
 			}
 		}
 		if (has_copy_from && !from_function) {
-			throw InvalidInputException("The multi-file function %s to read with does not exist.",
-			                            info.from_multi_file_function);
+			throw InvalidInputException("The table function %s to read with does not exist.", info.from_table_function);
 		}
 
 		auto function_info = make_shared_ptr<CV2CopyFunctionInfo>(std::move(info));
@@ -581,7 +580,10 @@ public:
 			}
 		}
 		if (has_copy_from) {
-			function.copy_from_bind = TableFunctionMultiFileWrapper::MultiFileBindCopy;
+			function.copy_from_bind = from_function->function_info && dynamic_cast<TableFunctionMultiFileInfo *>(
+			                                                              from_function->function_info.get())
+			                              ? TableFunctionMultiFileWrapper::MultiFileBindCopy
+			                              : CopyFromTableFunctionBind;
 			function.copy_from_function = std::move(*from_function);
 		}
 		function.function_info = std::move(function_info);
@@ -591,14 +593,21 @@ public:
 	}
 
 private:
-	//! The overload of the multi-file function that reads a file through the wrapped single-file function
-	static TableFunction SelectMultiFileFunction(const TableFunctionSet &overloads) {
+	//! The overload that reads a file: a multi-file function's, or the one that takes the path as its only argument
+	static TableFunction SelectReadFunction(const TableFunctionSet &overloads) {
 		for (auto &function : overloads.functions) {
 			if (function->function_info && dynamic_cast<TableFunctionMultiFileInfo *>(function->function_info.get())) {
 				return *function;
 			}
 		}
-		throw InvalidInputException("The table function to read with is not a multi-file function.");
+		for (auto &function : overloads.functions) {
+			auto &signature = function->GetSignature();
+			if (signature.GetPositionalParameterCount() >= 1 && signature.GetParameter(0).AcceptsPosition() &&
+			    signature.GetRequiredParameterCount() == 1 && !function->in_out_function && function->bind) {
+				return *function;
+			}
+		}
+		throw InvalidInputException("The table function to read with has no overload that takes just a path.");
 	}
 
 public:
@@ -1007,13 +1016,12 @@ DUCKDB_V2_ERROR duckdb_v2_copy_to_finalize_get_init_data(duckdb_v2_copy_to_final
 // COPY FROM
 //----------------------------------------------------------------------------------------------------------------------
 
-DUCKDB_V2_ERROR duckdb_v2_copy_from_set_multi_file_function(duckdb_v2_copy_function_handle function, const char *name,
-                                                            idx_t name_length, duckdb_v2_error_info_handle *err) {
+DUCKDB_V2_ERROR duckdb_v2_copy_from_set_table_function(duckdb_v2_copy_function_handle function, const char *name,
+                                                       idx_t name_length, duckdb_v2_error_info_handle *err) {
 	DUCKDB_CHECK_ARG(function);
 	DUCKDB_CHECK_STR_ARG(name, name_length);
-	return WithErrorHandler(err, [&]() {
-		Convert(function)->info.from_multi_file_function = duckdb::Identifier(Convert(name, name_length));
-	});
+	return WithErrorHandler(
+	    err, [&]() { Convert(function)->info.from_table_function = duckdb::Identifier(Convert(name, name_length)); });
 }
 
 //----------------------------------------------------------------------------------------------------------------------
@@ -1031,7 +1039,7 @@ DUCKDB_V2_ERROR duckdb_v2_connection_register_copy_function(duckdb_v2_connection
 			auto &catalog = duckdb::Catalog::GetSystemCatalog(context);
 			auto from_entry = catalog.GetEntry(
 			    context, duckdb::CatalogType::TABLE_FUNCTION_ENTRY, duckdb::Identifier::DefaultSchema(),
-			    Convert(function)->info.from_multi_file_function, duckdb::OnEntryNotFound::RETURN_NULL);
+			    Convert(function)->info.from_table_function, duckdb::OnEntryNotFound::RETURN_NULL);
 			auto from_overloads = CopyReaderOverloads(from_entry);
 			auto info = duckdb::CreateCopyFunctionInfo(Convert(function)->Build(*context.db, from_overloads.get()));
 			info.on_conflict = duckdb::OnCreateConflict::ALTER_ON_CONFLICT;
@@ -1048,7 +1056,7 @@ DUCKDB_V2_ERROR duckdb_v2_extension_register_copy_function(duckdb_v2_extension_h
 	return WithErrorHandler(err, [&]() {
 		auto &loader = GetExtensionLoader(extension);
 		auto from_overloads =
-		    CopyReaderOverloads(loader.TryGetTableFunction(Convert(function)->info.from_multi_file_function));
+		    CopyReaderOverloads(loader.TryGetTableFunction(Convert(function)->info.from_table_function));
 		loader.RegisterFunction(Convert(function)->Build(loader.GetDatabaseInstance(), from_overloads.get()));
 	});
 }

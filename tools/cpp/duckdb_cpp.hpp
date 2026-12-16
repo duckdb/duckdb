@@ -6498,10 +6498,10 @@ public:
 	auto SetCopyToStatisticsCallback(CopyToStatisticsCallback callback) & -> CopyFunction &;
 	auto SetCopyToFileSizeCallback(CopyToFileSizeCallback callback) & -> CopyFunction &;
 
-	/// Makes `COPY ... FROM` read through the multi-file function of that name, registered before this function: the
-	/// statement binds it with the target table as the expected schema and the options of the statement as its named
-	/// parameters. Unstable API.
-	auto SetCopyFromMultiFileFunction(const std::string &name) & -> CopyFunction &;
+	/// Makes `COPY ... FROM` read through the table function of that name, registered before this function: the
+	/// statement calls it with the path as its argument and the options as its named parameters, and it has to produce
+	/// the columns of the target table, which its bind is told as the expected columns. Unstable API.
+	auto SetCopyFromTableFunction(const std::string &name) & -> CopyFunction &;
 
 private:
 	explicit CopyFunction(void *impl);

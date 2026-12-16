@@ -105,6 +105,22 @@ struct CopyFromFunctionBindInput {
 	TableFunction &tf;
 };
 
+//! Binds the table function of a COPY FROM as a call: the path is its first argument, and the options of the statement
+//! are its named parameters. The columns of the target table are passed to the bind as its expected columns, and the
+//! function has to bind exactly those.
+DUCKDB_API unique_ptr<FunctionData> CopyFromTableFunctionBind(ClientContext &context, CopyFromFunctionBindInput &input,
+                                                              vector<Identifier> &expected_names,
+                                                              vector<LogicalType> &expected_types);
+
+//! The named parameter of a signature that a COPY option refers to: its name and type, if it declares one
+optional<pair<Identifier, LogicalType>> GetCopyNamedParameter(const FunctionSignature &signature,
+                                                              const Identifier &option);
+
+//! The value a named parameter of the given type receives for a COPY option. COPY passes the elements of a list-valued
+//! option as separate values, and a bare option (e.g. "auto_detect") means "true"
+DUCKDB_API Value CopyOptionToParameterValue(ClientContext &context, const Identifier &option,
+                                            const vector<Value> &values, const LogicalType &type);
+
 struct CopyToSelectInput {
 	ClientContext &context;
 	identifier_map_t<vector<Value>> &options;

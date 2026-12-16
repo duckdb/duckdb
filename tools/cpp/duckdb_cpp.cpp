@@ -6525,9 +6525,9 @@ auto CopyFunction::SetCopyToStatisticsCallback(CopyToStatisticsCallback callback
 	return *this;
 }
 
-auto CopyFunction::SetCopyFromMultiFileFunction(const std::string &name) & -> CopyFunction & {
+auto CopyFunction::SetCopyFromTableFunction(const std::string &name) & -> CopyFunction & {
 	auto view = ToStr(name);
-	CheckedAPICall(duckdb_v2_copy_from_set_multi_file_function, handle(), view.data(), view.size());
+	CheckedAPICall(duckdb_v2_copy_from_set_table_function, handle(), view.data(), view.size());
 	return *this;
 }
 

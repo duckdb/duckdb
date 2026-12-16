@@ -301,7 +301,7 @@ TEST_CASE("Stable C++API: copy function names its files with its extension", "[c
 // COPY FROM: register on a connection and drive through COPY ... FROM.
 // ---------------------------------------------------------------------------
 
-TEST_CASE("Stable C++API: copy function reads through a multi-file function", "[cpp_api]") {
+TEST_CASE("Stable C++API: copy function reads through a table function", "[cpp_api]") {
 	auto db = Instance(":memory:");
 	auto conn = db.Connect();
 	auto &factory = conn.GetFactory();
@@ -319,7 +319,7 @@ TEST_CASE("Stable C++API: copy function reads through a multi-file function", "[
 	conn.Register(multi);
 
 	auto function = CopyFunction::Create(factory);
-	function.SetName("cpp_nums_copy").SetCopyFromMultiFileFunction("cpp_read_nums");
+	function.SetName("cpp_nums_copy").SetCopyFromTableFunction("cpp_read_nums");
 	conn.Register(function);
 
 	nums_position = 0;
@@ -330,9 +330,20 @@ TEST_CASE("Stable C++API: copy function reads through a multi-file function", "[
 	// A COPY FROM only function cannot be written to.
 	REQUIRE_THROWS(conn.Execute(CopyToStatement("SELECT 1", "nowhere", "cpp_nums_copy")).Drain());
 
-	// A multi-file function that does not exist is refused at registration.
+	// A plain table function reads as well, and has to produce the columns of the table.
+	auto plain = CopyFunction::Create(factory);
+	plain.SetName("cpp_nums_plain_copy").SetCopyFromTableFunction("cpp_nums");
+	conn.Register(plain);
+	conn.Execute("CREATE TABLE plain_target(i BIGINT)").Drain();
+	nums_position = 0;
+	REQUIRE(conn.Execute(CopyFromStatement("plain_target", path, "cpp_nums_plain_copy")).Drain() == 5);
+	REQUIRE(CollectBigints(conn.Execute("SELECT sum(i) FROM plain_target")) == std::vector<int64_t> {10});
+	conn.Execute("CREATE TABLE text_target(i VARCHAR)").Drain();
+	REQUIRE_THROWS(conn.Execute(CopyFromStatement("text_target", path, "cpp_nums_plain_copy")).Drain());
+
+	// A table function that does not exist is refused at registration.
 	auto missing = CopyFunction::Create(factory);
-	missing.SetName("cpp_copy_missing").SetCopyFromMultiFileFunction("cpp_no_such_reader");
+	missing.SetName("cpp_copy_missing").SetCopyFromTableFunction("cpp_no_such_reader");
 	REQUIRE_THROWS_MATCHES(conn.Register(missing), Exception, HasErrorCode(DUCKDB_V2_ERROR_INPUT_INVALID));
 }
 

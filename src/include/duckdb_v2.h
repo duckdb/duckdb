@@ -11760,7 +11760,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_column_description_destroy(duckdb_v2_colu
  * An owned opaque handle to a custom copy function being built: an output format for `COPY ... TO`, an input format for
  * `COPY ... FROM`, or both. Created with `duckdb_v2_copy_function_create()`, configured with the setter functions (e.g.
  * `duckdb_v2_copy_function_set_name()`, `duckdb_v2_copy_to_set_batch_callback()`,
- * `duckdb_v2_copy_from_set_multi_file_function()`, etc.), made available with
+ * `duckdb_v2_copy_from_set_table_function()`, etc.), made available with
  * `duckdb_v2_connection_register_copy_function()` or `duckdb_v2_extension_register_copy_function()`, and destroyed with
  * `duckdb_v2_copy_function_destroy()`.
  */
@@ -11871,7 +11871,7 @@ typedef void (*duckdb_v2_copy_to_file_size_callback_fn)(duckdb_v2_copy_to_statis
  * A copy function implements a file format for `COPY`: once registered, SQL reaches it with `COPY ... TO 'path' (FORMAT
  * name)` and `COPY table FROM 'path' (FORMAT name)`. The function starts out empty: configure it with the setter
  * functions (e.g. `duckdb_v2_copy_function_set_name()`, the `copy_to_set_*` callbacks for writing,
- * `duckdb_v2_copy_from_set_multi_file_function()` for reading, or both), then make it available with
+ * `duckdb_v2_copy_from_set_table_function()` for reading, or both), then make it available with
  * `duckdb_v2_connection_register_copy_function()` or `duckdb_v2_extension_register_copy_function()`. The caller owns
  * the returned handle and must destroy it with `duckdb_v2_copy_function_destroy()`, also after registration.
  *
@@ -12647,29 +12647,30 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_copy_to_finalize_get_init_data(duckdb_v2_
 
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
 /*!
- * Makes the `COPY ... FROM` side of the copy function read through the given multi-file function.
+ * Makes the `COPY ... FROM` side of the copy function read through the given table function.
  *
- * The statement binds the multi-file function like a call of it with the path of the file and the statement's options
- * as its named parameters (a bare option means `true`, and an option takes a single value), except that the columns are
- * fixed by the target table: the function reads the file with those columns as the expected schema of its binds, so
- * `COPY target(b) FROM ...` reads one column, or every column of the target table when the statement has none. The
- * function takes everything else from the multi-file function: globbing, hive partitioning and the options it accepts.
- * The multi-file function is looked up when the copy function is registered, and must have been registered before it,
- * on the database the copy function is registered on.
+ * The statement calls the table function with the path of the file as its argument and the options of the statement as
+ * its named parameters (a bare option means `true`, and an option takes a single value). The columns come from the
+ * target table instead of the file: they are passed to the bind of the function as the columns it is expected to
+ * produce, which it can ignore if it produces them anyway, but has to produce exactly: `COPY target(b) FROM ...`
+ * expects one column, or every column of the target table when the statement has none. A multi-file function reads
+ * every file of a glob with those columns, without determining a schema from them. The table function is looked up when
+ * the copy function is registered, and must have been registered before it, on the database the copy function is
+ * registered on.
  *
  * history:
  * - unstable: v2.1.0
  *
  * @param function The copy function to set the `COPY ... FROM` side of.
- * @param name The name of the multi-file function. Borrowed and copied.
+ * @param name The name of the table function. Borrowed and copied.
  * @param name_length The length of `name` in bytes. `name` need not be null-terminated.
  * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
  * `duckdb_v2_error_info_destroy()`.
  * @return DUCKDB_V2_ERROR
  */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_copy_from_set_multi_file_function(duckdb_v2_copy_function_handle function,
-                                                                         const char *name, idx_t name_length,
-                                                                         duckdb_v2_error_info_handle *err);
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_copy_from_set_table_function(duckdb_v2_copy_function_handle function,
+                                                                    const char *name, idx_t name_length,
+                                                                    duckdb_v2_error_info_handle *err);
 #endif
 
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
@@ -12679,10 +12680,10 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_copy_from_set_multi_file_function(duckdb_
  * The function is registered on the connection's database, visible to every connection, in the connection's
  * transaction: inside an explicit transaction, it is invisible to other connections until the transaction commits, and
  * a rollback undoes it. Registration requires a name and at least one configured side: a `COPY ... TO` side needs its
- * batch and flush callbacks, a `COPY ... FROM` side needs the multi-file function it reads through, set via
- * `duckdb_v2_copy_from_set_multi_file_function()`. A statement in a direction the function does not implement fails
- * with an error. The copy function must have been created through a factory of the same database. The caller still owns
- * the handle after registration and must destroy it with `duckdb_v2_copy_function_destroy()`, which does not affect the
+ * batch and flush callbacks, a `COPY ... FROM` side needs the table function it reads through, set via
+ * `duckdb_v2_copy_from_set_table_function()`. A statement in a direction the function does not implement fails with an
+ * error. The copy function must have been created through a factory of the same database. The caller still owns the
+ * handle after registration and must destroy it with `duckdb_v2_copy_function_destroy()`, which does not affect the
  * registered function.
  *
  * history:
@@ -12705,10 +12706,10 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_connection_register_copy_function(duckdb_
  *
  * The function is registered on the loading extension's database and attributed to the extension. Use this from the
  * extension's load callback. Registration requires a name and at least one configured side: a `COPY ... TO` side needs
- * its batch and flush callbacks, a `COPY ... FROM` side needs the multi-file function it reads through, set via
- * `duckdb_v2_copy_from_set_multi_file_function()`. A statement in a direction the function does not implement fails
- * with an error. The copy function must have been created through a factory of the same database. The caller still owns
- * the handle after registration and must destroy it with `duckdb_v2_copy_function_destroy()`, which does not affect the
+ * its batch and flush callbacks, a `COPY ... FROM` side needs the table function it reads through, set via
+ * `duckdb_v2_copy_from_set_table_function()`. A statement in a direction the function does not implement fails with an
+ * error. The copy function must have been created through a factory of the same database. The caller still owns the
+ * handle after registration and must destroy it with `duckdb_v2_copy_function_destroy()`, which does not affect the
  * registered function.
  *
  * history:

@@ -1,6 +1,9 @@
 #include "duckdb/function/copy_function.hpp"
 
+#include "duckdb/common/bind_helpers.hpp"
+#include "duckdb/common/open_file_info.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
+#include "duckdb/parser/tableref/table_function_ref.hpp"
 
 namespace duckdb {
 
@@ -10,6 +13,96 @@ CopyFunction::CopyFunction(const Identifier &name)
       copy_to_sink(nullptr), copy_to_combine(nullptr), copy_to_finalize(nullptr), execution_mode(nullptr),
       initialize_operator(nullptr), prepare_batch(nullptr), flush_batch(nullptr), file_size_bytes(nullptr),
       desired_batch_size(nullptr), serialize(nullptr), deserialize(nullptr), copy_from_bind(nullptr) {
+}
+
+optional<pair<Identifier, LogicalType>> GetCopyNamedParameter(const FunctionSignature &signature,
+                                                              const Identifier &option) {
+	auto index = signature.GetParameterIndexByName(option);
+	if (index.IsValid()) {
+		auto &param = signature.GetParameter(index.GetIndex());
+		if (param.GetKind() != FunctionParameterKind::KEYWORD_ONLY) {
+			return {};
+		}
+		return make_pair(param.GetName(), param.GetType());
+	}
+	auto option_schema = signature.GetTypedKwargs();
+	auto declared = option_schema ? option_schema->Find(option) : nullptr;
+	if (!declared) {
+		return {};
+	}
+	return make_pair(declared->name, declared->type);
+}
+
+Value CopyOptionToParameterValue(ClientContext &context, const Identifier &option, const vector<Value> &values,
+                                 const LogicalType &type) {
+	if (type.id() == LogicalTypeId::LIST || (type.id() == LogicalTypeId::ANY && values.size() != 1)) {
+		// an option that takes any value is given the list as-is, so that it can report what it expected itself
+		return ConvertVectorToValue(values);
+	}
+	if (values.size() > 1) {
+		throw BinderException("COPY parameter %s expects a single argument", option);
+	}
+	if (values.empty()) {
+		// a bare option is a shorthand for setting a flag - only boolean parameters can be given like that
+		if (type.id() != LogicalTypeId::BOOLEAN) {
+			throw BinderException("COPY parameter %s expects a single argument", option);
+		}
+		return Value::BOOLEAN(true);
+	}
+	if (type.id() == LogicalTypeId::ANY || values[0].type() == type) {
+		return values[0];
+	}
+	return values[0].CastAs(context, type);
+}
+
+unique_ptr<FunctionData> CopyFromTableFunctionBind(ClientContext &context, CopyFromFunctionBindInput &input,
+                                                   vector<Identifier> &expected_names,
+                                                   vector<LogicalType> &expected_types) {
+	auto &function = input.tf;
+	if (!function.bind) {
+		throw InternalException("Table function %s cannot be used for COPY FROM - it has no bind", function.name);
+	}
+	auto &signature = function.GetSignature();
+	vector<Value> inputs;
+	inputs.emplace_back(signature.GetParameter(0).GetType().id() == LogicalTypeId::ANY
+	                        ? OpenFileInfo(input.info.file_path).ToValue()
+	                        : Value(input.info.file_path));
+	named_argument_map_t named_parameters;
+	for (auto &entry : input.info.options) {
+		auto declared = GetCopyNamedParameter(signature, entry.first);
+		if (!declared) {
+			throw NotImplementedException("Unsupported option for COPY FROM: %s", entry.first);
+		}
+		named_parameters[declared->first] =
+		    CopyOptionToParameterValue(context, entry.first, entry.second, declared->second);
+	}
+	signature.FillNamedDefaults(context, named_parameters);
+
+	vector<LogicalType> input_table_types;
+	vector<Identifier> input_table_names;
+	TableFunctionRef empty_ref;
+	BoundTableFunction bound_function(function);
+	bound_function.SetCallArguments(inputs, named_parameters);
+	TableFunctionBindInput bind_input(inputs, named_parameters, input_table_types, input_table_names,
+	                                  function.function_info.get(), nullptr, bound_function, empty_ref);
+	bind_input.expected_names = &expected_names;
+	bind_input.expected_types = &expected_types;
+	vector<LogicalType> return_types;
+	vector<Identifier> return_names;
+	auto bind_data = function.bind(context, bind_input, return_types, return_names);
+	if (return_types.size() != expected_types.size()) {
+		throw BinderException("COPY FROM function \"%s\" returned %llu columns, but the table expects %llu",
+		                      function.name, return_types.size(), expected_types.size());
+	}
+	for (idx_t i = 0; i < return_types.size(); i++) {
+		if (return_types[i] != expected_types[i]) {
+			throw BinderException("COPY FROM function \"%s\" returned column \"%s\" of type %s, but the table "
+			                      "expects \"%s\" of type %s",
+			                      function.name, return_names[i], return_types[i].ToString(), expected_names[i],
+			                      expected_types[i].ToString());
+		}
+	}
+	return bind_data;
 }
 
 CopyOption::CopyOption() : type(LogicalType::ANY), mode(CopyOptionMode::READ_WRITE) {

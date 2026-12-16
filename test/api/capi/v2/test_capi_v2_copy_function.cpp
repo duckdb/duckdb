@@ -841,10 +841,10 @@ TEST_CASE("V2 copy: registration refusals", "[capi_v2][copy_function]") {
 		TestDestroyCopy(&function);
 	}
 
-	// A COPY FROM side reading through a multi-file function that does not exist.
+	// A COPY FROM side reading through a table function that does not exist.
 	{
 		auto function = MakeCopy(fx.conn, "copy_from_missing");
-		REQUIRE(duckdb_v2_copy_from_set_multi_file_function(function, "no_such_reader", 14, nullptr) ==
+		REQUIRE(duckdb_v2_copy_from_set_table_function(function, "no_such_reader", 14, nullptr) ==
 		        DUCKDB_V2_ERROR_NONE);
 		REQUIRE(TestRegisterCopy(fx.conn, function, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
 		TestDestroyCopy(&function);
@@ -863,10 +863,8 @@ TEST_CASE("V2 copy: null arguments and destroy null-safety", "[capi_v2][copy_fun
 	REQUIRE(duckdb_v2_copy_function_set_name(function, nullptr, 1, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
 	REQUIRE(duckdb_v2_copy_function_set_user_data(function, nullptr, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
 	REQUIRE(duckdb_v2_copy_to_set_batch_callback(nullptr, ToNoopBatch, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
-	REQUIRE(duckdb_v2_copy_from_set_multi_file_function(nullptr, "reader", 6, nullptr) ==
-	        DUCKDB_V2_ERROR_INPUT_INVALID);
-	REQUIRE(duckdb_v2_copy_from_set_multi_file_function(function, nullptr, 1, nullptr) ==
-	        DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_copy_from_set_table_function(nullptr, "reader", 6, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_copy_from_set_table_function(function, nullptr, 1, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
 	REQUIRE(TestRegisterCopy(fx.conn, nullptr, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
 
 	idx_t count = 0;
