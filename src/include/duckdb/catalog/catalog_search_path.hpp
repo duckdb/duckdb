@@ -91,9 +91,9 @@ public:
 		return set_paths;
 	}
 	DUCKDB_API const CatalogSearchEntry &GetDefault() const;
-	//! Changes whenever the resolved paths change, unique across all search paths
-	idx_t GetVersion() const {
-		return version;
+	//! All paths in search order, including the ones that are always searched
+	const vector<CatalogSearchEntry> &GetPaths() const {
+		return paths;
 	}
 	//! FIXME: this method is deprecated
 	DUCKDB_API Identifier GetDefaultSchema(const Identifier &catalog) const;
@@ -118,7 +118,6 @@ public:
 private:
 	//! Set paths without checking if they exist
 	void SetPathsInternal(vector<CatalogSearchEntry> new_paths);
-	static idx_t NextVersion();
 	string GetSetName(CatalogSetPathType set_type);
 
 private:
@@ -126,8 +125,6 @@ private:
 	vector<CatalogSearchEntry> paths;
 	//! Only the paths that were explicitly set (minus the always included paths)
 	vector<CatalogSearchEntry> set_paths;
-	//! Lets prepared statements detect that unqualified names may resolve differently
-	idx_t version = 0;
 };
 
 } // namespace duckdb
