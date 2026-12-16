@@ -864,6 +864,8 @@ duckdb::Value BuildMap(CV2Factory &factory, duckdb_v2_logical_type_handle key_ty
 	auto value_values = CollectChildren(values, entry_count);
 	auto resolved_key = ResolveChildType(factory, key_type, key_values, "key type");
 	auto resolved_value = ResolveChildType(factory, value_type, value_values, "value type");
+	CastChildren(factory, resolved_key, key_values);
+	CastChildren(factory, resolved_value, value_values);
 	return duckdb::Value::MAP(resolved_key, resolved_value, std::move(key_values), std::move(value_values));
 }
 

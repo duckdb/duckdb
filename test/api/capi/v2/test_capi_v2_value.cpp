@@ -1507,6 +1507,38 @@ TEST_CASE("V2: MAP takes parallel keys and values", "[capi_v2][value][composite]
 	duckdb_v2_value_destroy(&one_value[0]);
 }
 
+TEST_CASE("V2: MAP casts keys and values to their resolved or declared types", "[capi_v2][value][composite]") {
+	EnvFixture fx;
+	// keys of different types resolve to their common type
+	auto mixed = V2Map(fx.factory, {V2I32(fx.factory, 1), MakeInt64Value(fx.factory, 2)},
+	                   {V2Varchar(fx.factory, "x"), V2Varchar(fx.factory, "y")});
+	REQUIRE(V2TypeOf(mixed) == "MAP(BIGINT, VARCHAR)");
+	REQUIRE(Render(mixed) == "{1=x, 2=y}");
+	duckdb_v2_value_destroy(&mixed);
+
+	// declared types take keys and values of another type
+	auto bigint_type = MakeType(fx.factory, DUCKDB_V2_LOGICAL_TYPE_ID_BIGINT);
+	duckdb_v2_value_handle keys[2] = {V2I32(fx.factory, 1), V2I32(fx.factory, 2)};
+	duckdb_v2_value_handle values[2] = {V2I32(fx.factory, 3), V2I32(fx.factory, 4)};
+	duckdb_v2_value_handle map = nullptr;
+	REQUIRE(duckdb_v2_value_create_map(fx.factory, bigint_type, bigint_type, keys, values, 2, &map, nullptr) ==
+	        DUCKDB_V2_ERROR_NONE);
+	REQUIRE(V2TypeOf(map) == "MAP(BIGINT, BIGINT)");
+	REQUIRE(Render(map) == "{1=3, 2=4}");
+	duckdb_v2_value_destroy(&map);
+
+	// duplicates are found among the cast keys
+	duckdb_v2_value_handle dup_keys[2] = {V2I32(fx.factory, 1), MakeInt64Value(fx.factory, 1)};
+	REQUIRE(duckdb_v2_value_create_map(fx.factory, nullptr, nullptr, dup_keys, values, 2, &map, nullptr) !=
+	        DUCKDB_V2_ERROR_NONE);
+	for (idx_t i = 0; i < 2; i++) {
+		duckdb_v2_value_destroy(&keys[i]);
+		duckdb_v2_value_destroy(&values[i]);
+		duckdb_v2_value_destroy(&dup_keys[i]);
+	}
+	duckdb_v2_logical_type_destroy(&bigint_type);
+}
+
 TEST_CASE("V2: composite constructors invalid-arg refusals", "[capi_v2][value][composite]") {
 	EnvFixture fx;
 	duckdb_v2_value_handle out = nullptr;

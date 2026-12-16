@@ -926,6 +926,39 @@ TEST_CASE("Map value construction (happy path)", "[capi]") {
 	duckdb_destroy_logical_type(&key_type);
 }
 
+TEST_CASE("Map value construction casts keys and values", "[capi]") {
+	auto key_type = duckdb_create_logical_type(DUCKDB_TYPE_BIGINT);
+	auto value_type = duckdb_create_logical_type(DUCKDB_TYPE_DOUBLE);
+	auto map_type = duckdb_create_map_type(key_type, value_type);
+
+	duckdb_value key_vals[] {duckdb_create_int32(1), duckdb_create_int64(2)};
+	duckdb_value value_vals[] {duckdb_create_int32(3), duckdb_create_double(4.5)};
+	auto map_value = duckdb_create_map_value(map_type, key_vals, value_vals, 2);
+	REQUIRE(map_value);
+	REQUIRE(duckdb_get_map_size(map_value) == 2);
+	auto map_text = duckdb_get_varchar(map_value);
+	REQUIRE(duckdb::string(map_text) == "{1=3.0, 2=4.5}");
+	duckdb_free(map_text);
+	auto key_val = duckdb_get_map_key(map_value, 0);
+	auto key_val_type = duckdb_get_value_type(key_val);
+	REQUIRE(duckdb_get_type_id(key_val_type) == DUCKDB_TYPE_BIGINT);
+	duckdb_destroy_value(&key_val);
+	duckdb_destroy_value(&map_value);
+
+	// keys that are equal once cast are duplicates
+	duckdb_value dup_keys[] {duckdb_create_int32(1), duckdb_create_int64(1)};
+	REQUIRE(duckdb_create_map_value(map_type, dup_keys, value_vals, 2) == nullptr);
+
+	for (idx_t i = 0; i < 2; i++) {
+		duckdb_destroy_value(&key_vals[i]);
+		duckdb_destroy_value(&value_vals[i]);
+		duckdb_destroy_value(&dup_keys[i]);
+	}
+	duckdb_destroy_logical_type(&map_type);
+	duckdb_destroy_logical_type(&value_type);
+	duckdb_destroy_logical_type(&key_type);
+}
+
 TEST_CASE("Map value construction (null map type)", "[capi]") {
 	duckdb::vector<duckdb_value> key_vals;
 	duckdb::vector<duckdb_value> value_vals;
