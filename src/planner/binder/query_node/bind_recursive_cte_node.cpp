@@ -23,6 +23,10 @@ BoundStatement Binder::BindNode(RecursiveCTENode &statement) {
 	// the left side is visited first and is added to the BindContext of the right side
 	D_ASSERT(statement.left);
 	D_ASSERT(statement.right);
+	if (statement.ctename.empty()) {
+		// the node carries the name next to the CTE map, a deserialized statement can hold it empty
+		throw BinderException("Empty CTE name not supported");
+	}
 
 	auto is_using_key = !statement.key_targets.empty();
 
