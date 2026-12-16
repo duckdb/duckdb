@@ -10,12 +10,13 @@
 
 #include "duckdb/common/constants.hpp"
 #include "duckdb/common/enums/join_type.hpp"
+#include "duckdb/common/optional.hpp"
 #include "duckdb/common/projection_index.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/optimizer/runtime_filter_cast.hpp"
 #include "duckdb/planner/column_binding.hpp"
 #include "duckdb/planner/expression.hpp"
-#include "duckdb/planner/table_filter.hpp"
+#include "duckdb/planner/filter/expression_filter.hpp"
 
 namespace duckdb {
 class DataChunk;
@@ -24,6 +25,9 @@ class LogicalGet;
 class JoinHashTable;
 class PhysicalOperator;
 class PhysicalComparisonJoin;
+class BloomFilter;
+class Event;
+class Pipeline;
 struct GlobalUngroupedAggregateState;
 struct LocalUngroupedAggregateState;
 
@@ -35,6 +39,24 @@ enum class JoinFilterPushdownMode : uint8_t {
 };
 
 struct JoinFilterPushdownColumn {
+	JoinFilterPushdownColumn() = default;
+	JoinFilterPushdownColumn(const JoinFilterPushdownColumn &other) = delete;
+	JoinFilterPushdownColumn &operator=(const JoinFilterPushdownColumn &other) = delete;
+	JoinFilterPushdownColumn(JoinFilterPushdownColumn &&other) = default;
+	JoinFilterPushdownColumn &operator=(JoinFilterPushdownColumn &&other) = default;
+
+	//! Clone the owned expression only when changing a column or retaining it in a target.
+	JoinFilterPushdownColumn Copy() const {
+		JoinFilterPushdownColumn result;
+		result.join_filter_idx = join_filter_idx;
+		result.probe_column_index = probe_column_index;
+		result.storage_type = storage_type;
+		result.mode = mode;
+		result.input_expression = input_expression ? input_expression->Copy() : nullptr;
+		result.value_preserving_input = value_preserving_input;
+		return result;
+	}
+
 	//! Index into JoinFilterPushdownInfo::join_condition for this pushed column
 	idx_t join_filter_idx = DConstants::INVALID_INDEX;
 	//! The probe column index to which this filter should be applied
@@ -43,18 +65,28 @@ struct JoinFilterPushdownColumn {
 	LogicalType storage_type;
 	//! Whether runtime filters can reconstruct the pushed expression, or whether only storage-domain filters are safe
 	JoinFilterPushdownMode mode = JoinFilterPushdownMode::RECONSTRUCT_EXPRESSION;
-	//! Casts from the raw scan value to the pushed probe expression, in evaluation order.
-	vector<RuntimeFilterCastStep> runtime_filter_casts;
+	//! Filter input over BoundReferenceExpression(0) in the existing scan projection's type.
+	unique_ptr<Expression> input_expression;
+	//! Whether the statistics of the scanned column prove that every cast in input_expression succeeds and returns
+	//! its input value on the rows the scan returns
+	bool value_preserving_input = false;
 };
 
 enum class DeferredRuntimeFilterType : uint8_t { BLOOM_FILTER, PREFIX_RANGE };
 
-struct DeferredRuntimeFilterPushdown {
-	DeferredRuntimeFilterType type = DeferredRuntimeFilterType::BLOOM_FILTER;
-	const PhysicalOperator *op = nullptr;
+enum class InFilterMode { PRUNING_ONLY, ADAPTIVE_ROW_FILTERING };
+
+struct DeferredColumnFilter {
 	shared_ptr<DynamicTableFilterSet> dynamic_filters;
+	DeferredRuntimeFilterType type;
 	JoinFilterPushdownColumn column;
 	ProjectionIndex filter_col_idx;
+	idx_t key_idx;
+};
+
+struct DeferredCompositeBloomFilter {
+	shared_ptr<DynamicTableFilterSet> dynamic_filters;
+	unique_ptr<ExpressionFilter> filter;
 };
 
 struct JoinFilterGlobalState {
@@ -62,7 +94,9 @@ struct JoinFilterGlobalState {
 
 	//! Global Min/Max aggregates for filter pushdown
 	unique_ptr<GlobalUngroupedAggregateState> global_aggregate_state;
-	vector<DeferredRuntimeFilterPushdown> deferred_runtime_filters;
+	vector<DeferredColumnFilter> deferred_column_filters;
+	//! Only the scan that supplies the complete probe key can use the join-hash bitmap.
+	optional<DeferredCompositeBloomFilter> deferred_composite_filter;
 };
 
 struct JoinFilterLocalState {
@@ -77,6 +111,8 @@ struct JoinFilterPushdownFilter {
 	shared_ptr<DynamicTableFilterSet> dynamic_filters;
 	//! The columns for which we should generate filters
 	vector<JoinFilterPushdownColumn> columns;
+	//! Set when every equality key can be evaluated on the same scan, in join-hash order.
+	unique_ptr<ExpressionFilter> composite_filter;
 	//! Target scan estimate for filter costing when intervening operators reduce the probe cardinality.
 	idx_t estimated_scan_cardinality = 0;
 };
@@ -93,6 +129,12 @@ struct PushdownFilterTarget {
 struct JoinFilterPushdownUtil {
 	static bool PushdownJoinFilterExpression(const Expression &expr, JoinFilterPushdownColumn &filter);
 	static bool JoinTypeIsSupported(JoinType join_type);
+	//! Shared size guard for collecting probe-filter min/max and constructing the filter at finalization.
+	static bool CanBuildProbeFilter(idx_t build_count, idx_t probe_count) {
+		// Tiny pointer tables are cheap to probe; larger filters need enough probes to amortize construction.
+		static constexpr idx_t MIN_BUILD_COUNT = 1024;
+		return build_count >= MIN_BUILD_COUNT && build_count <= probe_count / 2;
+	}
 };
 
 struct JoinFilterPushdownInfo {
@@ -106,6 +148,15 @@ struct JoinFilterPushdownInfo {
 	bool build_side_has_filter;
 
 public:
+	//! Bound replicated prefix-range build state independently of the radix partitions.
+	static constexpr idx_t MAX_PREFIX_RANGE_BUILD_MEMORY = 16ULL * 1024ULL * 1024ULL;
+	static idx_t GetMemoryBudget(ClientContext &context);
+	static void InitializeBloomFilters(ClientContext &context, const PhysicalComparisonJoin &op, JoinHashTable &ht,
+	                                   shared_ptr<BloomFilter> recycled_filter = nullptr);
+	//! Complete optional read preparation before publishing filters and finalizing the hash table.
+	static void FinalizeRuntimeFilters(Pipeline &pipeline, Event &event, const PhysicalOperator &op, JoinHashTable &ht,
+	                                   optional_ptr<JoinFilterGlobalState> gstate, idx_t num_threads);
+
 	unique_ptr<JoinFilterGlobalState> GetGlobalState(ClientContext &context, const PhysicalOperator &op) const;
 	unique_ptr<JoinFilterLocalState> GetLocalState(JoinFilterGlobalState &gstate) const;
 
@@ -121,25 +172,25 @@ public:
 	                                      optional_ptr<JoinFilterGlobalState> gstate = nullptr) const;
 
 private:
+	struct FilterFinalizer;
+
 	bool PushInFilter(ClientContext &context, const JoinFilterPushdownFilter &info,
 	                  const JoinFilterPushdownColumn &column, JoinHashTable &ht, const PhysicalOperator &op,
-	                  idx_t filter_idx, ProjectionIndex filter_col_idx) const;
+	                  idx_t filter_idx, ProjectionIndex filter_col_idx, InFilterMode mode,
+	                  optional_ptr<const uhugeint_t> build_key_span) const;
 
-	void DeferRuntimeFilter(DeferredRuntimeFilterType type, const PhysicalOperator &op,
-	                        const JoinFilterPushdownFilter &info, const JoinFilterPushdownColumn &column,
-	                        ProjectionIndex filter_col_idx, JoinFilterGlobalState &gstate) const;
-	bool TryRegisterPrefixRangeFilter(const JoinFilterPushdownFilter &info, ClientContext &context, JoinHashTable &ht,
-	                                  const PhysicalOperator &op, const JoinFilterPushdownColumn &column,
-	                                  ProjectionIndex filter_col_idx, const Value &min_val, const Value &max_val,
-	                                  idx_t max_bits, JoinFilterGlobalState &gstate) const;
+	void DeferRuntimeFilter(DeferredRuntimeFilterType type, const JoinFilterPushdownFilter &info,
+	                        const JoinFilterPushdownColumn &column, ProjectionIndex filter_col_idx, idx_t key_idx,
+	                        JoinFilterGlobalState &gstate) const;
+	bool TryRegisterPrefixRangeFilter(const JoinFilterPushdownFilter &info, JoinHashTable &ht,
+	                                  const JoinFilterPushdownColumn &column, ProjectionIndex filter_col_idx,
+	                                  idx_t key_idx, const Value &min_val, const Value &max_val, idx_t max_bits,
+	                                  JoinFilterGlobalState &gstate) const;
 
 	bool CanUseInFilter(const ClientContext &context, optional_ptr<JoinHashTable> ht, const ExpressionType &cmp) const;
 	bool CanUseBloomFilter(const JoinFilterPushdownFilter &info, const ClientContext &context,
 	                       const PhysicalComparisonJoin &op, const ExpressionType &cmp,
 	                       optional_ptr<JoinHashTable> ht = nullptr) const;
-	bool CanUsePrefixRangeFilter(const JoinFilterPushdownFilter &info, const ClientContext &context,
-	                             const PhysicalComparisonJoin &op, optional_ptr<JoinHashTable> ht,
-	                             const ExpressionType &cmp) const;
 };
 
 } // namespace duckdb

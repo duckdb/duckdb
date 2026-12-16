@@ -2,6 +2,7 @@
 #include "duckdb/planner/operator/logical_aggregate.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 
+#include "duckdb/planner/expression/bound_case_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
@@ -149,17 +150,17 @@ void CommonSubExpressionOptimizer::PerformCSEReplacement(unique_ptr<Expression> 
 			    bound_column_ref.GetAlias(), bound_column_ref.GetReturnType(), bound_column_ref.Binding());
 			auto new_column_index = ColumnBinding::PushExpression(state.expressions, std::move(new_col_ref));
 			state.column_map[bound_column_ref.Binding()] = new_column_index;
-			bound_column_ref.BindingMutable() = ColumnBinding(state.projection_index, new_column_index);
+			expr_ptr = bound_column_ref.WithBinding(ColumnBinding(state.projection_index, new_column_index));
 		} else {
-			// else: just update the column binding!
-			bound_column_ref.BindingMutable() = ColumnBinding(state.projection_index, column_entry->second);
+			// else: just point the column reference at the existing column
+			expr_ptr = bound_column_ref.WithBinding(ColumnBinding(state.projection_index, column_entry->second));
 		}
 		return;
 	}
 	// check if this child is eligible for CSE elimination
 	if (!state.inside_try && !kept_filter_root && state.expression_count.find(expr) != state.expression_count.end()) {
 		auto &node = state.expression_count[expr];
-		if (node.count > 1) {
+		if (node.count > 1 && !BoundCaseOperandExpression::HasFreeReference(expr)) {
 			// this expression occurs more than once! push it into the projection
 			// check if it has already been pushed into the projection
 			auto alias = expr.GetAlias();

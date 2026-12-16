@@ -26,7 +26,7 @@ public:
 	HashedSort(ClientContext &context, const vector<unique_ptr<Expression>> &partition_bys,
 	           const vector<BoundOrderByNode> &order_bys, const Types &payload_types,
 	           const vector<unique_ptr<BaseStatistics>> &partitions_stats, idx_t estimated_cardinality,
-	           bool require_payload = false);
+	           bool require_payload = false, optional_idx partition_limit = optional_idx());
 
 public:
 	//===--------------------------------------------------------------------===//
@@ -80,6 +80,8 @@ public:
 	vector<column_t> partition_key_ids;
 	//! The PARTITION BY key types
 	vector<LogicalType> partition_key_types;
+	//! Whether two partition keys differ, over [keys..., other keys...]
+	unique_ptr<Expression> partition_key_mismatch;
 	//! The number of PARTITION BY keys
 	idx_t partition_key_count = 0;
 	//! Whether single-key hash groups can skip sorting

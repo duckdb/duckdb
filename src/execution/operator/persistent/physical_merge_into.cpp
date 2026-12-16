@@ -3,7 +3,6 @@
 #include "duckdb/parallel/pipeline_broadcast_exchange.hpp"
 #include "duckdb/execution/operator/projection/physical_projection.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
-#include "duckdb/execution/row_id_deduplicator.hpp"
 #include "duckdb/parallel/meta_pipeline.hpp"
 #include "duckdb/parallel/pipeline.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
@@ -11,7 +10,6 @@
 #include "duckdb/parser/query_node/merge_query_node.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
-#include "duckdb/common/types/vector.hpp"
 
 namespace duckdb {
 
@@ -247,9 +245,9 @@ struct MergeActionLocalState {
 };
 
 struct MatchResult {
-	MatchResult(ClientContext &context, const vector<LogicalType> &types) : sel(STANDARD_VECTOR_SIZE), count(0) {
+	explicit MatchResult(const vector<LogicalType> &types) : sel(STANDARD_VECTOR_SIZE), count(0) {
 		chunk = make_uniq<DataChunk>();
-		chunk->Initialize(context, types);
+		chunk->InitializeEmpty(types);
 	}
 
 	SelectionVector sel;
@@ -283,7 +281,7 @@ public:
 			        : nullptr);
 		}
 		for (idx_t i = 0; i < 3; i++) {
-			match_results.emplace_back(context.client, op.children[0].get().types);
+			match_results.emplace_back(op.children[0].get().types);
 		}
 	}
 
@@ -296,7 +294,7 @@ public:
 
 public:
 	//! Compute the input chunk of the given action - evaluating the action condition and any expressions
-	optional_ptr<DataChunk> ComputeActionInput(ClientContext &context, MergeIntoOperator &action, DataChunk &chunk,
+	optional_ptr<DataChunk> ComputeActionInput(MergeIntoOperator &action, DataChunk &chunk,
 	                                           MergeActionLocalState &action_state) {
 		auto &current_count = sink_state.current_count;
 		auto &current_sel = sink_state.current_sel;
@@ -306,12 +304,16 @@ public:
 		if (current_count == 0) {
 			return nullptr;
 		}
-		if (!sliced_chunk) {
-			sliced_chunk = make_uniq<DataChunk>();
-			sliced_chunk->Initialize(context, chunk.GetTypes());
-		} else {
-			sliced_chunk->Reset();
-		}
+		auto slice_chunk = [&](const SelectionVector &sel, idx_t count) -> DataChunk & {
+			if (!sliced_chunk) {
+				sliced_chunk = make_uniq<DataChunk>();
+				sliced_chunk->InitializeEmpty(chunk.GetTypes());
+			} else {
+				sliced_chunk->Reset();
+			}
+			sliced_chunk->Slice(chunk, sel, count);
+			return *sliced_chunk;
+		};
 		optional_ptr<DataChunk> result;
 		if (action.condition) {
 			// if we have a condition we need to evaluate it
@@ -322,17 +324,20 @@ public:
 				// no matches - move to next action
 				return nullptr;
 			}
-			// slice the chunk for this action with the matching sel
-			sliced_chunk->Slice(chunk, selected_sel, match_count);
-			result = sliced_chunk;
+			if (match_count == chunk.size()) {
+				// all rows matched - skip adding a selection vector
+				result = chunk;
+			} else {
+				// slice the chunk for this action with the matching sel
+				result = slice_chunk(selected_sel, match_count);
+			}
 
 			// for the next chunk - update the matches
 			current_count = current_count - match_count;
 			current_sel.Initialize(remaining_sel);
 		} else if (current_count != chunk.size()) {
 			// if we have previously processed rows - remove them
-			sliced_chunk->Slice(chunk, current_sel, current_count);
-			result = sliced_chunk;
+			result = slice_chunk(current_sel, current_count);
 		} else {
 			result = chunk;
 		}
@@ -352,8 +357,7 @@ public:
 
 class MergeIntoGlobalState : public GlobalSinkState {
 public:
-	MergeIntoGlobalState(ClientContext &context, const PhysicalMergeInto &op)
-	    : op(op), matched_rows(context, GetRowIdTypes(op)) {
+	MergeIntoGlobalState(ClientContext &context, const PhysicalMergeInto &op) : op(op) {
 		merged_count = 0;
 		for (auto &action : op.actions) {
 			shared_ptr<PipelineBroadcastExchange> exchange;
@@ -376,34 +380,10 @@ public:
 		}
 	}
 
-	static vector<LogicalType> GetRowIdTypes(const PhysicalMergeInto &op) {
-		auto &input_types = op.children[0].get().types;
-		if (op.row_id_index >= input_types.size()) {
-			throw InternalException("MERGE row ID index is out of range");
-		}
-		auto row_id_offset = NumericCast<vector<LogicalType>::difference_type>(op.row_id_index);
-		return vector<LogicalType>(input_types.begin() + row_id_offset, input_types.end());
-	}
-
 	const PhysicalMergeInto &op;
 	//! The exchange of every action - NULL for actions that have no operator to push data into
 	vector<shared_ptr<PipelineBroadcastExchange>> exchanges;
 	atomic<idx_t> merged_count;
-	//! Target row-ids already matched by a WHEN MATCHED modifying action, to detect a second action on a row.
-	mutex match_lock;
-	RowIdDeduplicator matched_rows;
-
-	//! Record the matched target rows; throw if any row was already matched (cardinality violation). A distinct
-	//! count below the input count means a row ID repeated.
-	void CheckMatchedRows(DataChunk &matched, idx_t row_id_index) {
-		lock_guard<mutex> glock(match_lock);
-		auto distinct = matched_rows.Register(matched, row_id_index);
-		if (distinct != matched.size()) {
-			throw InvalidInputException(
-			    "MERGE INTO command cannot affect the same target row more than once. A target row matched more "
-			    "than one source row; ensure the source rows are deduplicated or the ON condition is unique.");
-		}
-	}
 
 	SinkResultType Sink(ExecutionContext &context, DataChunk &chunk, MergeIntoLocalState &local_state,
 	                    OperatorSinkInput &input, MergeActionRange range, idx_t &index_in_match) {
@@ -414,19 +394,10 @@ public:
 			auto &action_state = local_state.states[i];
 			if (!input_chunk) {
 				// first time processing this action - compute the input chunk
-				input_chunk = local_state.ComputeActionInput(context.client, *action, chunk, action_state);
+				input_chunk = local_state.ComputeActionInput(*action, chunk, action_state);
 				if (!input_chunk) {
 					// no data for this action - move to next action
 					continue;
-				}
-				// A WHEN MATCHED update/delete must not affect the same target row twice (cardinality violation).
-				// Checked here, on the freshly condition-selected rows (which still carry the row-id column), so
-				// rows filtered out by the action condition are not counted - matching PostgreSQL. Runs once per
-				// input chunk: on a BLOCKED resume input_chunk is still set and we skip re-checking.
-				if (range.condition == MergeActionCondition::WHEN_MATCHED &&
-				    (action->action_type == MergeActionType::MERGE_UPDATE ||
-				     action->action_type == MergeActionType::MERGE_DELETE)) {
-					CheckMatchedRows(*input_chunk, op.row_id_index);
 				}
 			}
 			// process the action
@@ -496,18 +467,24 @@ void PhysicalMergeInto::ComputeMatches(MergeIntoLocalState &local_state, DataChu
 	if (source_marker.IsValid()) {
 		// source marker - check both row id and source marker
 		auto source_marker_validity = chunk.data[source_marker.GetIndex()].Validity();
-		for (idx_t i = 0; i < chunk.size(); i++) {
-			if (!source_marker_validity.IsValid(i)) {
-				// source marker is NULL - no source match
-				not_matched_by_source.sel.set_index(not_matched_by_source.count++, i);
-			} else if (!row_id_validity.IsValid(i)) {
-				// target marker is NULL - no target match
-				not_matched.sel.set_index(not_matched.count++, i);
-			} else {
-				// match
-				matched.sel.set_index(matched.count++, i);
+		if (source_marker_validity.CannotHaveNull() && row_id_validity.CannotHaveNull()) {
+			matched.count = chunk.size();
+		} else {
+			for (idx_t i = 0; i < chunk.size(); i++) {
+				if (!source_marker_validity.IsValid(i)) {
+					// source marker is NULL - no source match
+					not_matched_by_source.sel.set_index(not_matched_by_source.count++, i);
+				} else if (!row_id_validity.IsValid(i)) {
+					// target marker is NULL - no target match
+					not_matched.sel.set_index(not_matched.count++, i);
+				} else {
+					// match
+					matched.sel.set_index(matched.count++, i);
+				}
 			}
 		}
+	} else if (row_id_validity.CannotHaveNull()) {
+		matched.count = chunk.size();
 	} else {
 		// no source marker - only check row-ids
 		for (idx_t i = 0; i < chunk.size(); i++) {
@@ -527,7 +504,11 @@ void PhysicalMergeInto::ComputeMatches(MergeIntoLocalState &local_state, DataChu
 			continue;
 		}
 		match.chunk->Reset();
-		match.chunk->Slice(chunk, match.sel, match.count);
+		if (match.count == chunk.size()) {
+			match.chunk->Reference(chunk);
+		} else {
+			match.chunk->Slice(chunk, match.sel, match.count);
+		}
 	}
 }
 

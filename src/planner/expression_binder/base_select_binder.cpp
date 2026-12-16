@@ -18,29 +18,50 @@ BaseSelectBinder::BaseSelectBinder(Binder &binder, ClientContext &context, Bound
     : ExpressionBinder(binder, context), node(node) {
 }
 
-BindResult BaseSelectBinder::BindExpression(unique_ptr<ParsedExpression> &expr_ptr, idx_t depth, bool root_expression) {
-	auto &expr = *expr_ptr;
+static bool IsRepeatableGroup(const BoundSelectNode &node, ProjectionIndex index) {
+	auto &groups = node.groups.group_expressions;
+	return index.IsValid() && index.GetIndex() < groups.size() && !groups[index]->HasSubquery() &&
+	       !groups[index]->IsVolatile();
+}
+
+unique_ptr<Expression> BaseSelectBinder::TryBindCasePredicate(const ParsedExpression &predicate, idx_t depth) {
+	auto index = TryBindGroup(predicate);
+	if (!IsRepeatableGroup(node, index)) {
+		return nullptr;
+	}
+	return BindGroup(predicate, depth, index).expression;
+}
+
+unique_ptr<Expression> BaseSelectBinder::BindGroupReference(const ParsedExpression &expr, ProjectionIndex group_index,
+                                                            optional_ptr<LogicalType> result_type) {
+	root_group = group_index;
+	auto result = Bind(expr, result_type, true);
+	root_group = ProjectionIndex();
+	return result;
+}
+
+BindResult BaseSelectBinder::BindExpression(const ParsedExpression &expr, idx_t depth, bool root_expression) {
 	// check if the expression binds to one of the groups
-	auto group_index = TryBindGroup(expr);
+	auto group_index = root_expression && root_group.IsValid() ? root_group : TryBindGroup(expr);
 	if (group_index.IsValid()) {
 		return BindGroup(expr, depth, group_index);
 	}
 	switch (expr.GetExpressionClass()) {
 	case ExpressionClass::COLUMN_REF:
 		if (inside_aggregate) {
-			return ExpressionBinder::BindExpression(expr_ptr, depth, root_expression);
+			return ExpressionBinder::BindExpression(expr, depth, root_expression);
 		}
-		return BindColumnRef(expr_ptr, depth, root_expression);
+		return BindColumnRef(expr, depth, root_expression);
 	case ExpressionClass::DEFAULT:
 		return BindResult(BinderException::Unsupported(expr, "SELECT clause cannot contain DEFAULT clause"));
 	case ExpressionClass::WINDOW:
 		return BindWindowExpression(expr.Cast<WindowExpression>(), depth);
 	default:
-		return ExpressionBinder::BindExpression(expr_ptr, depth, root_expression);
+		return ExpressionBinder::BindExpression(expr, depth, root_expression);
 	}
 }
 
-bool BaseSelectBinder::ClaimsAlias(ColumnRefExpression &colref) {
+bool BaseSelectBinder::ClaimsAlias(const ColumnRefExpression &colref) {
 	if (!ExpressionBinder::IsPotentialAlias(colref)) {
 		return false;
 	}
@@ -52,7 +73,7 @@ bool BaseSelectBinder::HasCompoundGroups() {
 	return node.bind_state.has_compound_groups;
 }
 
-ProjectionIndex BaseSelectBinder::FindGroup(ParsedExpression &expr) {
+ProjectionIndex BaseSelectBinder::FindGroup(const ParsedExpression &expr) {
 	if (node.bind_state.group_map.empty() && node.bind_state.group_alias_map.empty()) {
 		return ProjectionIndex();
 	}
@@ -62,11 +83,11 @@ ProjectionIndex BaseSelectBinder::FindGroup(ParsedExpression &expr) {
 	return TryBindGroup(*qualified);
 }
 
-bool BaseSelectBinder::MatchesGroup(ParsedExpression &expr) {
+bool BaseSelectBinder::MatchesGroup(const ParsedExpression &expr) {
 	return FindGroup(expr).IsValid();
 }
 
-bool BaseSelectBinder::MatchesGroupWithoutSubquery(ParsedExpression &expr) {
+bool BaseSelectBinder::MatchesGroupWithoutSubquery(const ParsedExpression &expr) {
 	auto group_index = FindGroup(expr);
 	auto &groups = node.groups.group_expressions;
 	if (!group_index.IsValid() || group_index.GetIndex() >= groups.size()) {
@@ -75,7 +96,7 @@ bool BaseSelectBinder::MatchesGroupWithoutSubquery(ParsedExpression &expr) {
 	return !groups[group_index]->HasSubquery();
 }
 
-ProjectionIndex BaseSelectBinder::TryBindGroup(ParsedExpression &expr) {
+ProjectionIndex BaseSelectBinder::TryBindGroup(const ParsedExpression &expr) {
 	if (inside_aggregate) {
 		return ProjectionIndex();
 	}
@@ -104,29 +125,47 @@ ProjectionIndex BaseSelectBinder::TryBindGroup(ParsedExpression &expr) {
 		D_ASSERT(!expr.Equals(map_entry.first.get()));
 	}
 #endif
+	auto &case_groups = node.bind_state.searched_case_groups;
+	if (!case_groups.empty()) {
+		auto key = SelectBindState::SearchedCaseGroupKey(expr);
+		if (key) {
+			auto exact = group_map.find(*key);
+			if (exact != group_map.end() && IsRepeatableGroup(node, exact->second)) {
+				return exact->second;
+			}
+			auto alternate = case_groups.find(*key);
+			if (alternate != case_groups.end()) {
+				return alternate->second;
+			}
+		}
+	}
 	return ProjectionIndex();
 }
 
-BindResult BaseSelectBinder::BindColumnRef(unique_ptr<ParsedExpression> &expr_ptr, idx_t depth, bool root_expression) {
-	return ExpressionBinder::BindExpression(expr_ptr, depth);
+BindResult BaseSelectBinder::BindColumnRef(const ParsedExpression &expr, idx_t depth, bool root_expression) {
+	return ExpressionBinder::BindExpression(expr, depth);
 }
 
-BindResult BaseSelectBinder::BindGroupingFunction(OperatorExpression &op, idx_t depth) {
+BindResult BaseSelectBinder::BindGroupingFunction(const OperatorExpression &op, idx_t depth) {
 	if (node.groups.group_expressions.empty()) {
 		return BindResult(BinderException(op, "GROUPING statement cannot be used without groups"));
 	}
-	vector<ProjectionIndex> group_indexes;
+	auto group_count = op.GetChildren().empty() ? node.groups.group_expressions.size() : op.GetChildren().size();
+	auto group_indexes = vector<ProjectionIndex>::WithCapacity(group_count);
 	if (op.GetChildren().empty()) {
 		// No arguments provided - use all group columns
 		for (idx_t i = 0; i < node.groups.group_expressions.size(); i++) {
 			group_indexes.push_back(ProjectionIndex(i));
 		}
 	} else {
-		for (auto &child : op.GetChildrenMutable()) {
-			ExpressionBinder::QualifyColumnNames(binder, child);
-			auto idx = TryBindGroup(*child);
+		for (auto &child : op.GetChildren()) {
+			// the groups are keyed by the qualified form, so qualify against this scope before matching
+			auto qualified = child->Copy();
+			ExpressionBinder::QualifyColumnNames(binder, qualified);
+			auto idx = TryBindGroup(*qualified);
 			if (!idx.IsValid()) {
-				return BindResult(BinderException(op, "GROUPING child %s must be a grouping column", child->GetName()));
+				return BindResult(
+				    BinderException(op, "GROUPING child %s must be a grouping column", qualified->GetName()));
 			}
 			group_indexes.push_back(idx);
 		}
@@ -140,7 +179,7 @@ BindResult BaseSelectBinder::BindGroupingFunction(OperatorExpression &op, idx_t 
 	                                                      ColumnBinding(node.groupings_index, col_idx), depth));
 }
 
-BindResult BaseSelectBinder::BindGroup(ParsedExpression &expr, idx_t depth, ProjectionIndex group_index) {
+BindResult BaseSelectBinder::BindGroup(const ParsedExpression &expr, idx_t depth, ProjectionIndex group_index) {
 	auto &collated_groups = node.bind_state.collated_groups;
 	auto it = collated_groups.find(group_index);
 	if (it != collated_groups.end()) {
@@ -162,9 +201,8 @@ BindResult BaseSelectBinder::BindGroup(ParsedExpression &expr, idx_t depth, Proj
 		auto collated_group_expression = make_uniq<BoundColumnRefExpression>(
 		    Identifier(expr.GetName()), group->GetReturnType(), ColumnBinding(node.group_index, group_index), depth);
 
-		auto sql_null = make_uniq<BoundConstantExpression>(Value(return_type));
-		auto when_expr = make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_IS_NULL, LogicalType::BOOLEAN);
-		when_expr->GetChildrenMutable().push_back(std::move(collated_group_expression));
+		auto when_expr = make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_IS_NULL, LogicalType::BOOLEAN,
+		                                                    std::move(collated_group_expression));
 		auto then_expr = make_uniq<BoundConstantExpression>(Value(return_type));
 		auto else_expr = std::move(uncollated_first_expression);
 		auto case_expr =

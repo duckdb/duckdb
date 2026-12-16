@@ -56,6 +56,8 @@ struct ParquetReadGlobalState : public GlobalTableFunctionState {
 	}
 	//! Index of row group within file currently up for scanning
 	idx_t row_group_index;
+	//! Shared by workers that claim a row group of the current file.
+	shared_ptr<const ParquetFilterPlan> filter_plan;
 	//! (Optional) pointer to physical operator performing the scan
 	optional_ptr<const PhysicalOperator> op;
 	//! Row groups read but not yet reported to the profiler
@@ -93,8 +95,8 @@ struct ParquetMultiFileInfo : MultiFileReaderInterface {
 	                                                           MultiFileGlobalState &global_state) override;
 	unique_ptr<LocalTableFunctionState> InitializeLocalState(ClientContext &, GlobalTableFunctionState &) override;
 
-	bool SupportsReadAhead(const MultiFileBindData &bind_data) const override {
-		return true;
+	MultiFileReadAhead GetReadAheadType(const MultiFileBindData &bind_data) const override {
+		return MultiFileReadAhead::AFFINITY;
 	}
 	shared_ptr<BaseFileReader> CreateReader(ClientContext &context, GlobalTableFunctionState &gstate,
 	                                        BaseUnionData &union_data, const MultiFileBindData &bind_data_p) override;

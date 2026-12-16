@@ -17,18 +17,31 @@ ConjunctionSimplificationRule::ConjunctionSimplificationRule(ExpressionRewriter 
 
 unique_ptr<Expression> ConjunctionSimplificationRule::RemoveExpression(BoundConjunctionExpression &conj,
                                                                        const Expression &expr) {
-	for (idx_t i = 0; i < conj.GetChildrenMutable().size(); i++) {
-		if (conj.GetChildrenMutable()[i].get() == &expr) {
+	for (idx_t i = 0; i < conj.GetChildren().size(); i++) {
+		if (conj.GetChildren()[i].get() == &expr) {
 			// erase the expression
 			conj.GetChildrenMutable().erase_at(i);
 			break;
 		}
 	}
-	if (conj.GetChildrenMutable().size() == 1) {
+	if (conj.GetChildren().size() == 1) {
 		// one expression remaining: simply return that expression and erase the conjunction
 		return std::move(conj.GetChildrenMutable()[0]);
 	}
 	return nullptr;
+}
+
+//! Whether a volatile child stands in front of the constant, whose evaluation replacing the conjunction would drop
+static bool HasVolatileChildBefore(const BoundConjunctionExpression &conj, const Expression &constant_expr) {
+	for (auto &child : conj.GetChildren()) {
+		if (child.get() == &constant_expr) {
+			break;
+		}
+		if (child->IsVolatile()) {
+			return true;
+		}
+	}
+	return false;
 }
 
 unique_ptr<Expression> ConjunctionSimplificationRule::Apply(LogicalOperator &op,
@@ -56,6 +69,9 @@ unique_ptr<Expression> ConjunctionSimplificationRule::Apply(LogicalOperator &op,
 	}
 	if (conjunction.GetExpressionType() == ExpressionType::CONJUNCTION_AND) {
 		if (!BooleanValue::Get(constant_value)) {
+			if (HasVolatileChildBefore(conjunction, constant_expr)) {
+				return nullptr;
+			}
 			// FALSE in AND, result of expression is false
 			return make_uniq<BoundConstantExpression>(Value::BOOLEAN(false));
 		} else {
@@ -68,6 +84,9 @@ unique_ptr<Expression> ConjunctionSimplificationRule::Apply(LogicalOperator &op,
 			// FALSE in OR, remove the expression from the set
 			return RemoveExpression(conjunction, constant_expr);
 		} else {
+			if (HasVolatileChildBefore(conjunction, constant_expr)) {
+				return nullptr;
+			}
 			// TRUE in OR, result of expression is true
 			return make_uniq<BoundConstantExpression>(Value::BOOLEAN(true));
 		}

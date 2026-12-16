@@ -31,6 +31,7 @@ class String;
 class CastFunctionSet;
 struct GetCastFunctionInput;
 struct ExtraValueInfo;
+struct bignum_t;
 
 //! The Value object holds a single arbitrary value of any type that can be
 //! stored in the database.
@@ -171,6 +172,8 @@ public:
 	DUCKDB_API static Value DECIMAL(int32_t value, uint32_t width, uint32_t scale);
 	DUCKDB_API static Value DECIMAL(int64_t value, uint32_t width, uint32_t scale);
 	DUCKDB_API static Value DECIMAL(hugeint_t value, uint32_t width, uint32_t scale);
+	//! Create a decimal Value from the BIGNUM blob of its unscaled value, the storage of widths above 38
+	DUCKDB_API static Value DECIMAL(bignum_t value, uint32_t width, uint32_t scale);
 	//! Create a float Value from a specified value
 	DUCKDB_API static Value FLOAT(float value);
 	//! Create a double Value from a specified value
@@ -221,6 +224,8 @@ public:
 
 	DUCKDB_API static Value GEOMETRY(const_data_ptr_t data, idx_t len);
 	DUCKDB_API static Value GEOMETRY(const_data_ptr_t data, idx_t len, const CoordinateReferenceSystem &crs);
+	DUCKDB_API static Value GEOGRAPHY(const_data_ptr_t data, idx_t len);
+	DUCKDB_API static Value GEOGRAPHY(const_data_ptr_t data, idx_t len, const CoordinateReferenceSystem &crs);
 
 	DUCKDB_API static Value TYPE(const LogicalType &type);
 	DUCKDB_API static Value TYPE(const string_t &serialized_type);
@@ -338,6 +343,9 @@ private:
 	void SerializeInternal(Serializer &serializer, bool serialize_type) const;
 	static void SerializeChildren(Serializer &serializer, const vector<Value> &children,
 	                              const LogicalType &parent_type);
+	//! Create a map value from keys and values, check_cast_keys is false if the keys were already checked as given
+	static Value MapInternal(const LogicalType &key_type, const LogicalType &value_type, vector<Value> keys,
+	                         vector<Value> values, bool check_cast_keys);
 
 private:
 	//! The logical of the value
@@ -504,6 +512,8 @@ struct UnionValue {
 
 struct TypeValue {
 	DUCKDB_API static LogicalType GetType(const Value &value);
+	//! The type in the binary format that a vector and the statistics hold it in
+	DUCKDB_API static string GetSerialized(const Value &value);
 };
 
 struct VariantValue {

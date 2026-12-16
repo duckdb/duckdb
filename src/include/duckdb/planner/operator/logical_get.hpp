@@ -20,6 +20,7 @@
 namespace duckdb {
 class TableCatalogEntry;
 class DynamicTableFilterSet;
+class NodeStatistics;
 struct LogicalPlanSQLExportField;
 
 //! LogicalGet represents a scan operation from a data source
@@ -31,7 +32,7 @@ public:
 	static constexpr const LogicalOperatorType TYPE = LogicalOperatorType::LOGICAL_GET;
 
 public:
-	LogicalGet(TableIndex table_index, BoundTableFunction function, unique_ptr<FunctionData> bind_data,
+	LogicalGet(TableIndex table_index, BoundTableFunction function, cow_ptr<FunctionData> bind_data,
 	           vector<LogicalType> returned_types, vector<Identifier> returned_names,
 	           virtual_column_map_t virtual_columns = virtual_column_map_t());
 
@@ -40,7 +41,7 @@ public:
 	//! The function that is called, together with the argument types this call was bound with
 	BoundTableFunction function;
 	//! The bind data of the function
-	unique_ptr<FunctionData> bind_data;
+	cow_ptr<FunctionData> bind_data;
 	//! Process-local input that cannot be reconstructed from SQL parameters
 	shared_ptr<TableFunctionInfo> bind_info;
 	//! The types of ALL columns that can be returned by the table function
@@ -53,6 +54,8 @@ public:
 	vector<ProjectionIndex> projection_ids;
 	//! Filters pushed down for table scan
 	TableFilterSet table_filters;
+	//! Estimated rows after single-column filters, used to decide whether and when to apply runtime filters.
+	optional_idx estimated_rows_before_mapped_filters;
 	//! The set of input parameters for the table function
 	vector<Value> parameters;
 	//! The set of named input parameters for the table function
@@ -92,6 +95,17 @@ public:
 
 	const LogicalType &GetColumnType(const ColumnIndex &column_index) const;
 	const Identifier &GetColumnName(const ColumnIndex &column_index) const;
+	//! Name exposed to scan callbacks, including the path of a pushed-down field.
+	Identifier GetColumnAlias(const ColumnIndex &column_index) const;
+	//! Whether this scan mode permits TableFilter pushdown.
+	bool SupportsFilterPushdown() const;
+	//! The sole logical projection referenced by an expression, or an invalid index for zero/multiple inputs.
+	ProjectionIndex GetExpressionColumn(const Expression &expression) const;
+	//! Bind the provider's accepted expression and its final inputs together. Rejection leaves the input unchanged.
+	//! Rewrites and restored plans may call admission again; acceptance must remain valid for equivalent inputs.
+	unique_ptr<ExpressionFilter> BindPushdownExpression(ClientContext &context, const Expression &expression) const;
+	//! Whether changing the relative order of required scan predicates preserves their evaluation obligations.
+	bool CanReorderFilters() const;
 
 public:
 	void SetColumnIds(vector<ColumnIndex> &&column_ids);
@@ -102,8 +116,11 @@ public:
 	vector<ColumnIndex> &GetMutableColumnIds();
 	vector<ColumnBinding> GetColumnBindings() override;
 	idx_t EstimateCardinality(ClientContext &context) override;
+	idx_t EstimateRuntimeFilterInput() const;
 	//! Estimate cardinality from the source without using this operator's cached estimate.
 	idx_t EstimateSourceCardinality(ClientContext &context);
+	//! Capture the source point and bound with one callback, before consuming bind data.
+	NodeStatistics EstimateSourceStatistics(ClientContext &context);
 	bool TryGetStorageIndex(const ColumnIndex &column_index, StorageIndex &out_index) const;
 	void SetScanOrder(unique_ptr<RowGroupOrderOptions> options);
 	void SetPartitionsToScan(vector<idx_t> partition_indices);
@@ -122,6 +139,8 @@ public:
 
 	void Serialize(Serializer &serializer) const override;
 	static unique_ptr<LogicalOperator> Deserialize(Deserializer &deserializer);
+	//! Validate restored filters and bind row predicates with the receiving reader.
+	bool RebindTableFilters(ClientContext &context);
 
 	const ColumnIndex &GetColumnIndex(ColumnBinding binding) const;
 	const ColumnIndex &GetColumnIndex(ProjectionIndex proj_index) const;

@@ -2,13 +2,19 @@
 #include "core_functions/aggregate/holistic_functions.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/aggregate_function_catalog_entry.hpp"
+#include "duckdb/common/arena_containers/arena_sql_value_map.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/operator/comparison_operators.hpp"
 #include "duckdb/common/owning_string_map.hpp"
 #include "duckdb/common/smaller_binary.hpp"
+#include "duckdb/common/type_visitor.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
 #include "duckdb/common/types/sql_value_map.hpp"
+#include "duckdb/common/vector/array_vector.hpp"
+#include "duckdb/common/vector/list_vector.hpp"
+#include "duckdb/common/vector/struct_vector.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
+#include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/common/uhugeint.hpp"
 #include "duckdb/function/aggregate/sort_key_helpers.hpp"
 #include "duckdb/function/create_sort_key.hpp"
@@ -105,13 +111,14 @@ struct ModeAttr {
 
 template <class T>
 struct ModeStandard {
-	using MAP_TYPE = sql_value_map_t<T, ModeAttr>;
+	using MAP_TYPE = arena_sql_value_map_t<T, ModeAttr>;
 
-	static MAP_TYPE *CreateEmpty(ArenaAllocator &) {
-		return new MAP_TYPE();
+	static MAP_TYPE *CreateEmpty(ArenaAllocator &allocator) {
+		return allocator.Make<MAP_TYPE>(typename MAP_TYPE::allocator_type(allocator));
 	}
-	static MAP_TYPE *CreateEmpty(Allocator &) {
-		return new MAP_TYPE();
+
+	static ModeAttr &GetOrCreate(MAP_TYPE &map, const T &key, ArenaAllocator &) {
+		return map[key];
 	}
 
 	template <class INPUT_TYPE, class RESULT_TYPE>
@@ -123,9 +130,9 @@ struct ModeStandard {
 		return Equals::Operation(left, right);
 	}
 
-	static T *Update(T *mode, idx_t &, const T &key, AggregateInputData &) {
+	static T *Update(T *mode, idx_t &, const T &key, AggregateInputData &aggr_input_data) {
 		if (!mode) {
-			mode = new T(key);
+			mode = aggr_input_data.allocator.Make<T>(key);
 		}
 		*mode = key;
 
@@ -134,13 +141,14 @@ struct ModeStandard {
 };
 
 struct ModeString {
-	using MAP_TYPE = OwningStringMap<ModeAttr>;
+	using MAP_TYPE = ArenaOwningStringMap<ModeAttr>;
 
 	static MAP_TYPE *CreateEmpty(ArenaAllocator &allocator) {
-		return new MAP_TYPE(allocator);
+		return allocator.Make<MAP_TYPE>(allocator);
 	}
-	static MAP_TYPE *CreateEmpty(Allocator &allocator) {
-		return new MAP_TYPE(allocator);
+
+	static ModeAttr &GetOrCreate(MAP_TYPE &map, const string_t &key, ArenaAllocator &allocator) {
+		return map.GetOrCreate(key, allocator);
 	}
 
 	template <class INPUT_TYPE, class RESULT_TYPE>
@@ -156,7 +164,7 @@ struct ModeString {
 	                        AggregateInputData &aggr_input_data) {
 		if (key.IsInlined()) {
 			if (!mode) {
-				mode = new string_t(nullptr, 0);
+				mode = aggr_input_data.allocator.Make<string_t>();
 			}
 			*mode = key;
 			alloc_size = 0;
@@ -174,7 +182,7 @@ struct ModeString {
 			alloc_size = NextPowerOfTwo(len);
 			ptr = char_ptr_cast(aggr_input_data.allocator.Allocate(alloc_size));
 			if (!mode) {
-				mode = new string_t(nullptr, 0);
+				mode = aggr_input_data.allocator.Make<string_t>();
 			}
 		}
 		memcpy(ptr, key.GetData(), len);
@@ -202,25 +210,17 @@ struct ModeState {
 	//! The collection being read
 	const ColumnDataCollection *inputs;
 	//! The state used for reading the collection on this thread
-	ColumnDataScanState *scan = nullptr;
+	unique_ptr<ColumnDataScanState> scan;
+	//! The arena of the frequency map in the window path, reset when the frames are recomputed
+	unique_ptr<ArenaAllocator> window_arena;
 	//! The data chunk paged into into
 	DataChunk page;
 	//! Cell access into the page, rebuilt per page load - scans can return constant and dictionary vectors
 	unique_ptr<VectorIterator<KEY_TYPE>> values;
 
-	~ModeState() {
-		if (frequency_map) {
-			delete frequency_map;
-		}
-		delete mode;
-		if (scan) {
-			delete scan;
-		}
-	}
-
 	void InitializePage(const WindowPartitionInput &partition) {
 		if (!scan) {
-			scan = new ColumnDataScanState();
+			scan = make_uniq<ColumnDataScanState>();
 		}
 		if (page.ColumnCount() == 0) {
 			D_ASSERT(partition.inputs);
@@ -261,7 +261,12 @@ struct ModeState {
 
 	void Reset() {
 		if (frequency_map) {
-			frequency_map->clear();
+			// rebuild the map instead of clearing it, the arena would retain the erased nodes
+			D_ASSERT(window_arena);
+			const auto previous_size = frequency_map->size();
+			window_arena->Reset();
+			frequency_map = TYPE_OP::CreateEmpty(*window_arena);
+			frequency_map->reserve(previous_size);
 		}
 		nonzero = 0;
 		count = 0;
@@ -270,7 +275,7 @@ struct ModeState {
 
 	void ModeAdd(idx_t row, AggregateInputData &aggr_input_data) {
 		const auto &key = GetCell(row);
-		auto &attr = (*frequency_map)[key];
+		auto &attr = TYPE_OP::GetOrCreate(*frequency_map, key, *window_arena);
 		auto new_count = (attr.count += 1);
 		nonzero += size_t(new_count == 1);
 		if (new_count > count) {
@@ -285,7 +290,7 @@ struct ModeState {
 
 	void ModeRm(idx_t frame) {
 		const auto &key = GetCell(frame);
-		auto &attr = (*frequency_map)[key];
+		auto &attr = TYPE_OP::GetOrCreate(*frequency_map, key, *window_arena);
 		auto old_count = attr.count;
 		nonzero -= size_t(old_count == 1);
 
@@ -376,7 +381,7 @@ struct BaseModeFunction {
 		if (!state.frequency_map) {
 			state.frequency_map = TYPE_OP::CreateEmpty(input_data.allocator);
 		}
-		auto &i = (*state.frequency_map)[key];
+		auto &i = TYPE_OP::GetOrCreate(*state.frequency_map, key, input_data.allocator);
 		++i.count;
 		i.first_row = MinValue<idx_t>(i.first_row, state.count);
 		++state.count;
@@ -392,11 +397,17 @@ struct BaseModeFunction {
 		if (!source.frequency_map) {
 			return;
 		}
+		auto &allocator = aggr_input_data.allocator;
 		if (!target.frequency_map) {
-			target.frequency_map = TYPE_OP::CreateEmpty(aggr_input_data.allocator);
+			target.frequency_map = TYPE_OP::CreateEmpty(allocator);
+			target.frequency_map->reserve(source.frequency_map->size());
+		} else if (&target.frequency_map->get_allocator().GetAllocator() != &allocator) {
+			// Copied states can share a sink arena across partitions being combined in parallel.
+			target.frequency_map = allocator.Make<typename TYPE_OP::MAP_TYPE>(*target.frequency_map, allocator);
+			target.frequency_map->reserve(target.frequency_map->size() + source.frequency_map->size());
 		}
 		for (auto &val : *source.frequency_map) {
-			auto &i = (*target.frequency_map)[val.first];
+			auto &i = TYPE_OP::GetOrCreate(*target.frequency_map, val.first, aggr_input_data.allocator);
 			i.count += val.second.count;
 			i.first_row = MinValue(i.first_row, val.second.first_row);
 		}
@@ -420,7 +431,7 @@ struct TypedModeFunction : BaseModeFunction<TYPE_OP> {
 		if (!state.frequency_map) {
 			state.frequency_map = TYPE_OP::CreateEmpty(aggr_input.input.allocator);
 		}
-		auto &i = (*state.frequency_map)[key];
+		auto &i = TYPE_OP::GetOrCreate(*state.frequency_map, key, aggr_input.input.allocator);
 		i.count += count;
 		i.first_row = MinValue<idx_t>(i.first_row, state.count);
 		state.count += count;
@@ -497,8 +508,11 @@ struct ModeFunction : TypedModeFunction<TYPE_OP> {
 		using Updater = UpdateWindowState<STATE, INPUT_TYPE>;
 		Updater updater(state, included, aggr_input_data);
 
+		if (!state.window_arena) {
+			state.window_arena = make_uniq<ArenaAllocator>(aggr_input_data.allocator.GetUnderlyingAllocator());
+		}
 		if (!state.frequency_map) {
-			state.frequency_map = TYPE_OP::CreateEmpty(Allocator::DefaultAllocator());
+			state.frequency_map = TYPE_OP::CreateEmpty(*state.window_arena);
 		}
 		const size_t tau_inverse = 4; // tau==0.25
 		for (idx_t rid = 0; rid < count; ++rid) {
@@ -667,9 +681,9 @@ static FrequencyAggregateFinalizeResult FinalizeEntropyRewrite(FrequencyAggregat
 	auto log_total = BindScalar(context, "log2", total_ref->Copy());
 	auto normalized = BindScalar(context, "/", std::move(weighted_ref), std::move(total_ref));
 	auto entropy = BindScalar(context, "-", std::move(log_total), std::move(normalized));
-	auto coalesce = make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_COALESCE, LogicalType::DOUBLE);
-	coalesce->GetChildrenMutable().push_back(std::move(entropy));
-	coalesce->GetChildrenMutable().push_back(make_uniq<BoundConstantExpression>(Value::DOUBLE(0)));
+	auto coalesce =
+	    make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_COALESCE, LogicalType::DOUBLE, std::move(entropy),
+	                                       make_uniq<BoundConstantExpression>(Value::DOUBLE(0)));
 	result.result = std::move(coalesce);
 	return result;
 }
@@ -719,12 +733,67 @@ AggregateFunction GetTypedEntropyFunction(const LogicalType &type) {
 	return func;
 }
 
+//! Normalizes the intervals in a vector the aggregate owns, so that equal intervals have one sort key
+static void NormalizeIntervals(Vector &vec, idx_t count) {
+	auto &type = vec.GetType();
+	switch (type.id()) {
+	case LogicalTypeId::INTERVAL: {
+		vec.Flatten();
+		auto data = FlatVector::GetDataMutable<interval_t>(vec);
+		auto &validity = FlatVector::Validity(vec);
+		for (idx_t i = 0; i < count; i++) {
+			if (validity.RowIsValid(i)) {
+				data[i] = data[i].Normalize();
+			}
+		}
+		break;
+	}
+	case LogicalTypeId::LIST:
+	case LogicalTypeId::MAP:
+		NormalizeIntervals(ListVector::GetChildMutable(vec), ListVector::GetListSize(vec));
+		break;
+	case LogicalTypeId::ARRAY:
+		NormalizeIntervals(ArrayVector::GetChildMutable(vec), count * ArrayType::GetSize(type));
+		break;
+	case LogicalTypeId::STRUCT:
+	case LogicalTypeId::TUPLE:
+	case LogicalTypeId::UNION: {
+		vec.Flatten();
+		auto &validity = FlatVector::Validity(vec);
+		for (auto &child : StructVector::GetEntries(vec)) {
+			// the children of a NULL row hold no value
+			child.Flatten();
+			FlatVector::ValidityMutable(child).Combine(validity, count);
+			NormalizeIntervals(child, count);
+		}
+		break;
+	}
+	default:
+		break;
+	}
+}
+
+//! Buckets nested values with their intervals normalized, so that equal intervals share a bucket as in comparisons
+template <class STATE, class OP>
+static void NormalizedIntervalUpdate(Vector inputs[], AggregateInputData &input_data, idx_t input_count,
+                                     Vector &state_vector, idx_t count) {
+	D_ASSERT(input_count == 1);
+	Vector normalized(inputs[0].GetType(), count);
+	VectorOperations::Copy(inputs[0], normalized, count, 0, 0);
+	FlatVector::SetSize(normalized, count);
+	NormalizeIntervals(normalized, count);
+	AggregateSortKeyHelpers::UnaryUpdate<STATE, OP>(&normalized, input_data, 1, state_vector, count);
+}
+
 AggregateFunction GetFallbackEntropyFunction(const LogicalType &type) {
 	using STATE = ModeState<string_t, ModeString>;
 	using OP = EntropyFallbackFunction<ModeString>;
+	auto update = TypeVisitor::Contains(type, LogicalTypeId::INTERVAL)
+	                  ? NormalizedIntervalUpdate<STATE, OP>
+	                  : AggregateSortKeyHelpers::UnaryUpdate<STATE, OP>;
 	AggregateFunction func({type}, LogicalType::DOUBLE, AggregateFunction::StateSize<STATE>,
-	                       AggregateFunction::StateInitialize<STATE, OP, AggregateDestructorType::LEGACY>,
-	                       AggregateSortKeyHelpers::UnaryUpdate<STATE, OP>, AggregateFunction::StateCombine<STATE, OP>,
+	                       AggregateFunction::StateInitialize<STATE, OP, AggregateDestructorType::LEGACY>, update,
+	                       AggregateFunction::StateCombine<STATE, OP>,
 	                       AggregateFunction::StateFinalize<STATE, double, OP>,
 	                       FunctionNullHandling::DEFAULT_NULL_HANDLING, AggregateFunction::NoClusterUpdate());
 	func.SetStateDestructorCallback(AggregateFunction::StateDestroy<STATE, OP>);
@@ -755,6 +824,9 @@ AggregateFunction GetEntropyFunction(const LogicalType &type) {
 	case PhysicalType::VARCHAR:
 		return GetTypedEntropyFunction<string_t, ModeString>(type);
 #endif
+	case PhysicalType::INTERVAL:
+		// equal intervals must share one bucket, while sort keys hold the months, days and micros as stored
+		return GetTypedEntropyFunction<interval_t>(type);
 	default:
 		return GetFallbackEntropyFunction(type);
 	}

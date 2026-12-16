@@ -48,10 +48,14 @@ string FormatMacroFunction(const MacroFunction &function, const Identifier &name
 
 MacroBindResult MacroFunction::BindMacroFunction(
     Binder &binder, const vector<unique_ptr<MacroFunction>> &functions, const Identifier &name,
-    FunctionExpression &function_expr, vector<unique_ptr<ParsedExpression>> &positional_arguments,
+    const FunctionExpression &function_expr, vector<unique_ptr<ParsedExpression>> &positional_arguments,
     InsertionOrderPreservingMap<unique_ptr<ParsedExpression>, Identifier, identifier_map_t<idx_t>> &named_arguments,
-    idx_t depth) {
+    idx_t depth, optional_ptr<const ExpressionBinder> calling_binder) {
 	ExpressionBinder expr_binder(binder, binder.context);
+	if (calling_binder) {
+		// binding an argument can expand the macro again: continue the expression depth of the call
+		expr_binder.ContinueStackDepth(*calling_binder);
+	}
 	expr_binder.lambda_bindings = binder.lambda_bindings;
 
 	// Figure out whether we even need to bind arguments
@@ -74,12 +78,12 @@ MacroBindResult MacroFunction::BindMacroFunction(
 	// the speculative binds below may register correlated columns referenced by the arguments: restore the binder's
 	// correlated columns afterwards, binding the expanded macro body re-registers those that are actually used
 	auto saved_correlated_columns = binder.correlated_columns;
-	for (auto &arg : function_expr.GetArgumentsMutable()) {
-		auto arg_copy = arg.GetExpression().Copy();
+	for (auto &arg : function_expr.GetArguments()) {
+		auto &arg_expr = arg.GetExpression();
 		LogicalType arg_type = LogicalType::UNKNOWN;
 		if (requires_bind) {
 			// bind at the same scope depth as the macro call: "depth" counts subquery scopes, not expression nesting
-			const auto arg_bind_result = expr_binder.BindExpression(arg_copy, depth);
+			const auto arg_bind_result = expr_binder.BindExpression(arg_expr, depth);
 			arg_type = arg_bind_result.HasError() ? LogicalType::UNKNOWN : arg_bind_result.expression->GetReturnType();
 		}
 		if (arg.HasName()) {
@@ -89,13 +93,13 @@ MacroBindResult MacroFunction::BindMacroFunction(
 				    StringUtil::Format("Macro %s() has named argument repeated %s", name, arg.GetName()));
 			}
 			named_arg_types.insert(arg.GetName(), std::move(arg_type));
-			named_arguments[arg.GetName()] = std::move(arg.GetExpressionMutable());
+			named_arguments[arg.GetName()] = arg_expr.Copy();
 		} else if (!named_arguments.empty()) {
 			return MacroBindResult(
 			    StringUtil::Format("Macro %s() has positional argument following named argument", name));
 		} else {
 			// Positional argument
-			positional_arguments.push_back(std::move(arg.GetExpressionMutable()));
+			positional_arguments.push_back(arg_expr.Copy());
 			positional_arg_types.push_back(std::move(arg_type));
 		}
 	}
@@ -347,6 +351,26 @@ void MacroFunction::FinalizeDeserialization() {
 	if (parameters.size() != types.size()) {
 		types.resize(parameters.size(), LogicalType::UNKNOWN);
 	}
+}
+
+bool MacroFunction::MatchesSignature(const vector<LogicalType> &signature) const {
+	if (parameters.size() != signature.size()) {
+		return false;
+	}
+	for (idx_t i = 0; i < signature.size(); i++) {
+		const auto member_type_id = i < types.size() ? types[i].id() : LogicalTypeId::UNKNOWN;
+		if (signature[i].id() == LogicalTypeId::ANY) {
+			// ANY names an untyped slot exactly, it does not match a typed slot
+			if (member_type_id != LogicalTypeId::UNKNOWN) {
+				return false;
+			}
+			continue;
+		}
+		if (member_type_id == LogicalTypeId::UNKNOWN || types[i] != signature[i]) {
+			return false;
+		}
+	}
+	return true;
 }
 
 string MacroFunction::ToSQL() const {

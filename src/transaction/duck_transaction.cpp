@@ -3,6 +3,7 @@
 #include "duckdb/transaction/commit_state.hpp"
 #include "duckdb/transaction/duck_transaction_manager.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/main/context.hpp"
 #include "duckdb/main/settings.hpp"
 #include "duckdb/main/valid_checker.hpp"
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
@@ -18,6 +19,7 @@
 #include "duckdb/transaction/update_info.hpp"
 #include "duckdb/transaction/local_storage.hpp"
 #include "duckdb/main/config.hpp"
+#include "duckdb/main/database.hpp"
 #include "duckdb/storage/table/column_data.hpp"
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/main/query_profiler.hpp"
@@ -35,11 +37,11 @@ TransactionData::TransactionData(transaction_t transaction_id_p, VisibilityBound
     : transaction(nullptr), view(transaction_id_p, visibility_bound_p) {
 }
 
-DuckTransaction::DuckTransaction(DuckTransactionManager &manager, ClientContext &context_p, transaction_t start_time,
+DuckTransaction::DuckTransaction(DuckTransactionManager &manager, Context &context, transaction_t start_time,
                                  SnapshotView view_p, idx_t catalog_version_p)
-    : Transaction(manager, context_p), start_time(start_time), view(view_p), commit_id(0),
-      catalog_version(catalog_version_p), awaiting_cleanup(false), undo_buffer(*this, context_p),
-      storage(make_uniq<LocalStorage>(context_p.GetContext(), *this)) {
+    : Transaction(manager, context), start_time(start_time), view(view_p), commit_id(0),
+      catalog_version(catalog_version_p), awaiting_cleanup(false), undo_buffer(*this, context.GetDatabase()),
+      storage(make_uniq<LocalStorage>(*this)) {
 	D_ASSERT(IsCommitted(start_time) && !IsCommitted(view.transaction_id));
 }
 
@@ -115,6 +117,15 @@ void DuckTransaction::PushWrite(UndoFlags type, DuckTableEntry &table_entry, Row
 		std::copy_n(written.rows, written.count, delete_info->GetRows());
 	}
 	std::copy_n(written.previous_ids, written.previous_id_count, delete_info->GetPreviousIds());
+	if (type == UndoFlags::DELETE_TUPLE) {
+		lock_guard<mutex> guard(deleted_tables_lock);
+		deleted_tables.insert(*table_entry.GetStorage().GetDataTableInfo());
+	}
+}
+
+bool DuckTransaction::DeletedFrom(DataTable &table) {
+	lock_guard<mutex> guard(deleted_tables_lock);
+	return deleted_tables.find(*table.GetDataTableInfo()) != deleted_tables.end();
 }
 
 void DuckTransaction::PushAppend(DuckTableEntry &table_entry, idx_t start_row, idx_t row_count) {
@@ -191,24 +202,26 @@ bool DuckTransaction::ShouldWriteToWAL(AttachedDatabase &db) {
 	if (db.IsSystem()) {
 		return false;
 	}
-	if (db.GetRecoveryMode() == RecoveryMode::NO_WAL_WRITES) {
+	auto &storage_manager = db.GetStorageManager();
+	if (db.GetRecoveryMode() == RecoveryMode::NO_WAL_WRITES && !storage_manager.HasBufferedIndexReplays()) {
 		// WAL writes are explicitly disabled
+		// we must still write the WAL if an unbound index has buffered replays, as the checkpoint of a DETACH or
+		// shutdown may be skipped, and the WAL is then the only place that holds this commit
 		return false;
 	}
-	auto &storage_manager = db.GetStorageManager();
 	if (!storage_manager.HasWAL()) {
 		return false;
 	}
 	return true;
 }
 
-ErrorData DuckTransaction::PreFlushOptimisticBlocks(AttachedDatabase &db) noexcept {
+ErrorData DuckTransaction::PreFlushOptimisticBlocks(ClientContext &context, AttachedDatabase &db) noexcept {
 	ErrorData error;
 	if (!ShouldWriteToWAL(db)) {
 		return error;
 	}
 	try {
-		storage->FlushBulkAppendBlocksAndSync(db);
+		storage->FlushBulkAppendBlocksAndSync(context.GetContext(), db);
 	} catch (std::exception &ex) {
 		// fail the commit: the flush machinery cannot safely be re-run after an error, and a failed
 		// fsync must not be retried (the retry can succeed without the data being durable)
@@ -236,7 +249,7 @@ ErrorData DuckTransaction::AppendLocalStorage(ClientContext &context, AttachedDa
 		}
 		auto &profiler = QueryProfiler::Get(context.GetContext());
 		auto commit_timer = profiler.StartTimer<MetricStorageCommitLocalStorageLatency>();
-		storage->Commit(commit_state.get());
+		storage->Commit(context.GetContext(), commit_state.get());
 		commit_timer.EndTimer();
 	} catch (std::exception &ex) {
 		// Call RevertCommit() outside this try-catch as it itself may throw
@@ -276,6 +289,7 @@ ErrorData DuckTransaction::WriteToWAL(ClientContext &context, AttachedDatabase &
 ErrorData DuckTransaction::Commit(AttachedDatabase &db, CommitInfo &commit_info,
                                   unique_ptr<StorageCommitState> commit_state) noexcept {
 	this->commit_id = commit_info.commit_id;
+	D_ASSERT(!storage->ChangesMade());
 	if (!ChangesMade()) {
 		// no need to flush anything if we made no changes
 		return ErrorData();
@@ -292,19 +306,18 @@ ErrorData DuckTransaction::Commit(AttachedDatabase &db, CommitInfo &commit_info,
 
 	ErrorData error_data;
 	try {
-		storage->Commit(commit_state.get());
 		undo_buffer.Commit(iterator_state, commit_info);
 		if (!db.IsSystem() && !db.IsTemporary() && Settings::Get<DebugForceCommitFailureSetting>(db.GetDatabase())) {
 			throw InvalidInputException("Forced commit failure (debug_force_commit_failure)");
 		}
 		if (commit_state) {
-			// if we have written to the WAL - flush after the commit has been successful. With no other
-			// transaction there is nothing to share the sync with, so sync now under the transaction lock;
-			// otherwise only write the marker and sync once the locks are released
+			// flush any WAL writes and commit optimistically written blocks. With no other transaction there
+			// is nothing to share the sync with, so sync now under the transaction lock; otherwise only write
+			// the marker and sync once the locks are released
 			bool sync_now = commit_info.active_transactions == ActiveTransactionState::NO_OTHER_TRANSACTIONS;
-			commit_info.wal_sync_offset = commit_state->FlushCommit(sync_now);
+			commit_info.wal_sync_offset = commit_state->FlushCommit(commit_info.commit_id, sync_now);
 		}
-		drop_state.FinalizeCommit();
+		drop_state.FinalizeCommit(manager.Cast<DuckTransactionManager>());
 		return ErrorData();
 	} catch (std::exception &ex) {
 		// Record the error and run RevertCommit() outside this try-catch: RevertCommit() iterates the
@@ -320,22 +333,19 @@ ErrorData DuckTransaction::Commit(AttachedDatabase &db, CommitInfo &commit_info,
 			throw IOException("Forced RevertCommit failure (debug_force_commit_revert_failure)");
 		}
 		if (commit_state) {
-			// if we have written to the WAL - truncate the WAL on failure
+			// truncate any WAL writes and reclaim optimistically written blocks on failure
 			commit_state->RevertCommit();
 		}
 	} catch (std::exception &ex) {
 		// If we fail to revert the commit, the database is left in an undefined state - invalidate it.
 		// Record both the original commit error and the revert error so the root cause stays visible.
-		ValidChecker::Invalidate(db.GetDatabase(),
-		                         "Failed to revert transaction commit, database is in an undefined state. "
-		                         "Original commit error: " +
-		                             error_data.RawMessage() + ". RevertCommit error: " + ErrorData(ex).RawMessage());
+		db.Invalidate("reverting a failed commit failed, leaving it in an undefined state",
+		              "commit error: " + error_data.RawMessage() +
+		                  ". RevertCommit error: " + ErrorData(ex).RawMessage());
 	} catch (...) {
 		// last line of defense: this is a noexcept function, nothing may escape
-		ValidChecker::Invalidate(db.GetDatabase(),
-		                         "Failed to revert transaction commit (unknown error), database is in an "
-		                         "undefined state. Original commit error: " +
-		                             error_data.RawMessage());
+		db.Invalidate("reverting a failed commit failed, leaving it in an undefined state",
+		              "commit error: " + error_data.RawMessage() + ". RevertCommit error: unknown error");
 	}
 	return error_data;
 }
@@ -354,14 +364,16 @@ void DuckTransaction::Cleanup(VisibilityBound lowest_visibility_bound) {
 	undo_buffer.Cleanup(lowest_visibility_bound);
 }
 
-unique_ptr<StorageLockKey> DuckTransaction::GetCheckpointLockForStatement() {
+StorageLockKey DuckTransaction::GetCheckpointLockForStatement() {
+	lock_guard<mutex> guard(lock_keys_lock);
 	if (checkpoint_lock) {
-		return nullptr;
+		return StorageLockKey();
 	}
 	return GetTransactionManager().SharedCheckpointLock();
 }
 
 void DuckTransaction::SetModifications(DatabaseModificationType type) {
+	lock_guard<mutex> guard(lock_keys_lock);
 	if (!checkpoint_lock) {
 		bool require_write_lock = false;
 		require_write_lock = require_write_lock || type.UpdateData();
@@ -387,11 +399,12 @@ void DuckTransaction::SetModifications(DatabaseModificationType type) {
 	}
 }
 
-unique_ptr<StorageLockKey> DuckTransaction::TryGetCheckpointLock() {
+StorageLockKey DuckTransaction::TryGetCheckpointLock() {
+	lock_guard<mutex> guard(lock_keys_lock);
 	if (!checkpoint_lock) {
 		return GetTransactionManager().TryGetCheckpointLock();
 	} else {
-		return GetTransactionManager().TryUpgradeCheckpointLock(*checkpoint_lock);
+		return GetTransactionManager().TryUpgradeCheckpointLock(checkpoint_lock);
 	}
 }
 

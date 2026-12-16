@@ -188,9 +188,9 @@ struct VarcharToBignumOperator {
 		if (DUCKDB_LIKELY(Bignum::TryVarcharToBignum(input, output, data.vector_cast_data.result, data.scratch))) {
 			return output;
 		}
-		return HandleVectorCastError::Operation<RESULT_TYPE>(
-		    CastExceptionText<INPUT_TYPE>(input, data.vector_cast_data.result.GetType()), mask, idx,
-		    data.vector_cast_data);
+		return HandleVectorCastError::OperationLazy<RESULT_TYPE>(mask, idx, data.vector_cast_data, [&]() {
+			return CastExceptionText<INPUT_TYPE>(input, data.vector_cast_data.result.GetType());
+		});
 	}
 };
 
@@ -371,6 +371,9 @@ BoundCastInfo DefaultCasts::BignumCastSwitch(BindCastInput &input, const Logical
 		return BoundCastInfo(&Bignum::BignumToVarcharCast);
 	case LogicalTypeId::DOUBLE:
 		return BoundCastInfo(&VectorCastHelpers::TryCastErrorLoop<bignum_t, double, BignumToDoubleErrorCast>);
+	case LogicalTypeId::DECIMAL:
+		// a BIGNUM is a decimal with scale 0
+		return WideDecimalCast(BoundCastInfo(&VectorCastHelpers::ToDecimalCast<bignum_t>), source, target);
 	default:
 		return TryVectorNullCast;
 	}

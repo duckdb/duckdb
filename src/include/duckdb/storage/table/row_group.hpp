@@ -46,6 +46,7 @@ struct PersistentRowGroupData;
 struct RowGroupPointer;
 struct TransactionData;
 class CollectionScanState;
+class ProjectedScanColumns;
 class TableFilter;
 class TableFilterSet;
 struct ColumnFetchState;
@@ -63,15 +64,17 @@ enum class ColumnDataType;
 class ClientContext;
 
 struct RowGroupWriteInfo {
-	RowGroupWriteInfo(PartialBlockManager &manager, const vector<CompressionType> &compression_types,
+	RowGroupWriteInfo(Context &context, PartialBlockManager &manager, const vector<CompressionType> &compression_types,
 	                  CheckpointOptions options = CheckpointOptions());
-	RowGroupWriteInfo(PartialBlockManager &manager, const vector<CompressionType> &compression_types,
+	RowGroupWriteInfo(Context &context, PartialBlockManager &manager, const vector<CompressionType> &compression_types,
 	                  vector<unique_ptr<PartialBlockManager>> &column_partial_block_managers_p);
 
 private:
 	PartialBlockManager &manager;
 
 public:
+	//! The context to attribute the write IO to
+	Context &context;
 	const vector<CompressionType> &compression_types;
 	CheckpointOptions options;
 
@@ -112,11 +115,19 @@ public:
 	const vector<MetaBlockPointer> &GetDeletesPointers() const {
 		return deletes_pointers;
 	}
+	//! Whether an append was reverted, which can leave column statistics broader than the rows
+	bool HasRevertedAppends() const {
+		return has_reverted_appends;
+	}
+	void MarkRevertedAppend() {
+		has_reverted_appends = true;
+	}
 
 private:
 	mutex lock;
 	vector<MetaBlockPointer> deletes_pointers;
 	atomic<bool> deletes_is_loaded;
+	atomic<bool> has_reverted_appends;
 	shared_ptr<RowVersionManager> owned_version_info;
 	atomic<optional_ptr<RowVersionManager>> version_info;
 };
@@ -198,6 +209,8 @@ public:
 	//! skipped.
 	bool CheckZonemapSegments(CollectionScanState &state);
 	void Scan(ScanOptions options, CollectionScanState &state, DataChunk &result);
+	//! Verifies that scanned ENUM values are positions in the dictionary of their type
+	static void VerifyScannedValues(const DataChunk &chunk);
 	void Scan(CollectionScanState &state, DataChunk &result, TableScanType type);
 	//! Synchronously prefetches the blocks required to scan the next row_count rows
 	void PrefetchScanIO(CollectionScanState &state, idx_t row_count) const;
@@ -205,12 +218,15 @@ public:
 	vector<unique_ptr<AsyncTask>> CollectScanIOTasks(CollectionScanState &state, idx_t row_count) const;
 	//! Collects the async I/O tasks of the remaining assignment, leaving out the vectors the zonemaps reject
 	vector<unique_ptr<AsyncTask>> CollectAssignmentIOTasks(CollectionScanState &state) const;
+	//! Collects the on-disk blocks needed by the remaining assignment without scheduling reads.
+	void CollectAssignmentBlocks(CollectionScanState &state, PrefetchState &blocks) const;
 	//! Prepares the next eligible vector in the assigned range, idempotent, returns false when none remain
 	bool PrepareScan(ScanOptions options, CollectionScanState &state);
 	//! Processes the vector prepared by PrepareScan, clearing the prepared state when the vector is finished
-	void ProcessPreparedScan(ScanOptions options, CollectionScanState &state, DataChunk &result);
+	void ProcessPreparedScan(ScanOptions options, CollectionScanState &state, DataChunk &result,
+	                         optional_ptr<ProjectedScanColumns> projection = nullptr);
 
-	idx_t GetSelVector(ScanOptions options, idx_t vector_idx, SelectionVector &sel_vector, idx_t max_count);
+	idx_t GetSelVector(ScanOptions options, CollectionScanState &state, idx_t max_count);
 
 	//! Bulk visibility check. For each offset in [0, count), writes the input index into `visible_sel` if that row is
 	//! visible to the transaction. Returns the number of visible rows.
@@ -272,9 +288,13 @@ public:
 	unique_ptr<BaseStatistics> GetStatistics(idx_t column_idx) const;
 	unique_ptr<BaseStatistics> GetStatistics(const StorageIndex &column_idx) const;
 
-	void GetColumnSegmentInfo(const QueryContext &context, idx_t row_group_index, vector<ColumnSegmentInfo> &result,
+	void GetColumnSegmentInfo(Context &context, idx_t row_group_index, vector<ColumnSegmentInfo> &result,
 	                          const ColumnSegmentInfoScanOptions &options = ColumnSegmentInfoScanOptions {});
 	static PartitionStatistics GetPartitionStats(SegmentNode<RowGroup> &row_group, TransactionData transaction);
+	//! Whether the statistics of the given column describe exactly the rows visible to the transaction.
+	//! Deleted, updated, reverted, or invisible rows leave the statistics as a superset of the visible values, so a
+	//! statistics bound is then not necessarily attained by any row visible to the transaction.
+	bool ColumnStatsReflectVisibleRows(const StorageIndex &column_idx, TransactionData transaction);
 
 	idx_t GetAllocationSize() const {
 		return allocation_size;
@@ -309,10 +329,10 @@ public:
 	ColumnData &GetRawColumnData(storage_t c) const;
 
 private:
-	//! Registers prefetch candidates for the rows in [start_row, end_row), returns false when prefetching is not
-	//! supported
-	bool RegisterScanIO(CollectionScanState &state, idx_t start_row, idx_t end_row,
-	                    PrefetchState &prefetch_state) const;
+	struct FilteredScan;
+	//! Collects prefetch candidates for the rows in [start_row, end_row)
+	void CollectScanBlocks(CollectionScanState &state, idx_t start_row, idx_t end_row,
+	                       PrefetchState &prefetch_state) const;
 	//! Shared scan-state setup for InitializeScan and InitializeScanWithOffset
 	bool InitializeScanInternal(CollectionScanState &state, SegmentNode<RowGroup> &node, idx_t vector_offset);
 	//! Advances the scan past the current vector, clearing the prepared state
@@ -340,6 +360,8 @@ private:
 
 private:
 	mutable mutex row_group_lock;
+	//! Held while an update writes its columns, so concurrent updates of a row never mix their columns
+	mutex update_lock;
 	vector<MetaBlockPointer> column_pointers;
 	//! Whether or not each column is loaded (mutable because `const` can lazy load)
 	mutable unique_ptr<atomic<bool>[]> is_loaded;

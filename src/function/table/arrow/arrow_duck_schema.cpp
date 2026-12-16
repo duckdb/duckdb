@@ -114,7 +114,8 @@ unique_ptr<ArrowType> ArrowType::GetTypeFromFormat(string &format) {
 			// We have a bit-width defined
 			bitwidth = std::stoull(parameters[2]);
 		}
-		if (width > 38 || bitwidth > 128) {
+		// decimal256 holds up to 76 digits, above 38 digits it becomes a wide (BIGNUM-backed) DuckDB decimal
+		if (width > 76 || bitwidth > 256 || (width > 38 && bitwidth < 256) || scale > width) {
 			throw NotImplementedException("Unsupported Internal Arrow Type for Decimal %s", format);
 		}
 		switch (bitwidth) {
@@ -262,10 +263,6 @@ unique_ptr<ArrowType> ArrowType::GetTypeFromFormat(ClientContext &context, Arrow
 			throw NotImplementedException("Unsupported Internal Arrow Type: \"%c\" Union", format[2]);
 		}
 		D_ASSERT(format[3] == ':');
-
-		std::string prefix = "+us:";
-		// TODO: what are these type ids actually for?
-		auto type_ids = StringUtil::Split(format.substr(prefix.size()), ',');
 
 		child_list_t<LogicalType> members;
 		vector<shared_ptr<ArrowType>> children;

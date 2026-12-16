@@ -10,13 +10,15 @@
 #include "duckdb/common/types/variant_visitor.hpp"
 #include "duckdb/function/variant/variant_normalize.hpp"
 #include "duckdb/function/scalar/variant_functions.hpp"
+#include "duckdb/common/types/variant_iterator.hpp"
+#include "duckdb/common/types/variant/variant_builder.hpp"
 
 namespace duckdb {
 
 VariantNormalizerState::VariantNormalizerState(idx_t result_row, VariantVectorData &source,
-                                               OrderedOwningStringMap<uint32_t> &dictionary,
+                                               OrderedOwningStringMap<uint32_t> &dictionary, ArenaAllocator &keys_arena,
                                                SelectionVector &keys_selvec)
-    : source(source), dictionary(dictionary), keys_selvec(keys_selvec),
+    : source(source), dictionary(dictionary), keys_arena(keys_arena), keys_selvec(keys_selvec),
       keys_index_validity(source.keys_index_validity) {
 	auto keys_list_entry = source.keys_data[result_row];
 	auto values_list_entry = source.values_data[result_row];
@@ -38,7 +40,7 @@ data_ptr_t VariantNormalizerState::GetDestination() {
 uint32_t VariantNormalizerState::GetOrCreateIndex(const string_t &key) {
 	auto unsorted_idx = dictionary.size();
 	//! This will later be remapped to the sorted idx (see FinalizeVariantKeys in 'to_variant.cpp')
-	return dictionary.emplace(std::make_pair(key, unsorted_idx)).first->second;
+	return dictionary.emplace(std::make_pair(key, unsorted_idx), keys_arena).first->second;
 }
 
 void VariantNormalizer::VisitNull(VariantNormalizerState &state) {
@@ -112,6 +114,9 @@ void VariantNormalizer::VisitBignum(const string_t &bignum, VariantNormalizerSta
 void VariantNormalizer::VisitGeometry(const string_t &geom, VariantNormalizerState &state) {
 	return VisitString(geom, state);
 }
+void VariantNormalizer::VisitGeography(const string_t &geog, VariantNormalizerState &state) {
+	return VisitString(geog, state);
+}
 void VariantNormalizer::VisitBitstring(const string_t &bits, VariantNormalizerState &state) {
 	return VisitString(bits, state);
 }
@@ -180,11 +185,11 @@ void VariantNormalizer::VisitObject(const UnifiedVariantVectorData &variant, idx
 	}
 }
 
-void VariantNormalizer::VisitDefault(VariantLogicalType type_id, const_data_ptr_t, VariantNormalizerState &state) {
-	throw InternalException("VariantLogicalType(%s) not handled", EnumUtil::ToString(type_id));
+void VariantNormalizer::VisitDefault(const LogicalType &type, const_data_ptr_t, VariantNormalizerState &state) {
+	throw InternalException("VariantLogicalType(%s) not handled", type.ToString());
 }
 
-void VariantNormalizer::Normalize(const Vector &variant_vec, Vector &result) {
+static void NormalizeUnshredded(const Vector &variant_vec, Vector &result) {
 	D_ASSERT(variant_vec.GetType() == LogicalType::VARIANT());
 	const idx_t count = variant_vec.size();
 
@@ -212,7 +217,8 @@ void VariantNormalizer::Normalize(const Vector &variant_vec, Vector &result) {
 
 	//! Initialize the dictionary
 	auto &keys_entry = ListVector::GetChildMutable(keys);
-	OrderedOwningStringMap<uint32_t> dictionary(StringVector::GetStringAllocator(keys_entry));
+	OrderedOwningStringMap<uint32_t> dictionary;
+	auto &keys_arena = StringVector::GetStringAllocator(keys_entry);
 
 	VariantVectorData variant_data(result);
 	SelectionVector keys_selvec;
@@ -237,7 +243,7 @@ void VariantNormalizer::Normalize(const Vector &variant_vec, Vector &result) {
 		values_list_entry.offset = ListVector::GetListSize(values);
 
 		//! Visit the source to populate the result
-		VariantNormalizerState visitor_state(i, variant_data, dictionary, keys_selvec);
+		VariantNormalizerState visitor_state(i, variant_data, dictionary, keys_arena, keys_selvec);
 		VariantVisitor<VariantNormalizer>::Visit(variant, i, 0, 0, visitor_state);
 
 		blob_data.SetSizeAndFinalize(visitor_state.blob_size, original_data.GetSize());
@@ -252,6 +258,74 @@ void VariantNormalizer::Normalize(const Vector &variant_vec, Vector &result) {
 
 	VariantUtils::FinalizeVariantKeys(result, dictionary, keys_selvec, ListVector::GetListSize(keys));
 	keys_entry.Slice(keys_selvec, ListVector::GetListSize(keys));
+}
+
+namespace {
+
+//! Emits a value in the normalized layout: the values in pre-order, the children of an OBJECT sorted by key, and the
+//! key slots of an OBJECT taken before its children are emitted
+void EmitNormalized(const VariantNode &node, idx_t depth, VariantBuilder &builder) {
+	if (depth >= VariantVisitor<VariantNormalizer>::MAX_RECURSION_DEPTH) {
+		throw InvalidInputException("VARIANT exceeds maximum recursion depth of %d",
+		                            VariantVisitor<VariantNormalizer>::MAX_RECURSION_DEPTH);
+	}
+	if (node.IsNull() || node.IsMissing()) {
+		builder.EmitNull();
+		return;
+	}
+	const auto type_id = VariantNodeStorageAccess::GetStorageType(node);
+	if (type_id == VariantLogicalType::OBJECT) {
+		const auto children = node.GetObjectChildren(VariantIterationOrder::LEXICOGRAPHIC);
+		auto &entries = children.GetOrderedEntries();
+		builder.EmitObjectKeysFirst(
+		    entries.size(), [&](idx_t i) { return entries[i].key; },
+		    [&](idx_t i) { EmitNormalized(entries[i].value, depth + 1, builder); });
+		return;
+	}
+	if (type_id == VariantLogicalType::ARRAY) {
+		const auto elements = node.GetArrayChildren();
+		const auto block = builder.BeginContainer(VariantLogicalType::ARRAY, elements.size());
+		if (!block.IsValid()) {
+			return;
+		}
+		for (idx_t i = 0; i < elements.size(); i++) {
+			builder.AssignArrayChild(block.GetIndex(), i);
+			EmitNormalized(elements[i], depth + 1, builder);
+		}
+		return;
+	}
+	builder.EmitPrimitiveNode(node, type_id);
+}
+
+struct NormalizeSource {
+	explicit NormalizeSource(const Vector &input) : variants(input) {
+	}
+
+	//! Returns whether the row is a SQL NULL
+	bool Emit(idx_t row, VariantBuilder &builder) {
+		const auto root = variants[row];
+		if (root.IsNull()) {
+			builder.EmitNull();
+			return true;
+		}
+		EmitNormalized(root, 0, builder);
+		return false;
+	}
+
+	VectorIterator<VectorVariantType> variants;
+};
+
+} // namespace
+
+void VariantNormalizer::Normalize(const Vector &variant_vec, Vector &result) {
+	D_ASSERT(variant_vec.GetType() == LogicalType::VARIANT());
+	//! The iterator reads a shredded vector without unshredding it, but is slower on unshredded data
+	if (variant_vec.GetVectorType() != VectorType::SHREDDED_VECTOR) {
+		NormalizeUnshredded(variant_vec, result);
+		return;
+	}
+	NormalizeSource source(variant_vec);
+	BuildVariant(source, variant_vec.size(), result);
 }
 
 static void VariantNormalizeFunction(DataChunk &input, ExpressionState &state, Vector &result) {

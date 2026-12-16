@@ -9,12 +9,12 @@
 
 namespace duckdb {
 
-BindResult ExpressionBinder::BindExpression(BetweenExpression &expr, idx_t depth) {
+BindResult ExpressionBinder::BindExpression(const BetweenExpression &expr, idx_t depth) {
 	// first try to bind the children of the case expression
 	ErrorData error;
-	auto input = BindChild(expr.InputMutable(), depth, error);
-	auto lower = BindChild(expr.LowerBoundMutable(), depth, error);
-	auto upper = BindChild(expr.UpperBoundMutable(), depth, error);
+	auto input = BindChild(expr.Input(), depth, error);
+	auto lower = BindChild(expr.LowerBound(), depth, error);
+	auto upper = BindChild(expr.UpperBound(), depth, error);
 	if (error.HasError()) {
 		return BindResult(std::move(error));
 	}
@@ -26,14 +26,15 @@ BindResult ExpressionBinder::BindExpression(BetweenExpression &expr, idx_t depth
 	// cast the input types to the same type
 	// now obtain the result type of the input types
 	LogicalType input_type;
+	const auto decimal_width_limit = binder.GetDecimalWidthLimit();
 	if (!BoundComparisonExpression::TryBindComparison(context, input_sql_type, lower_sql_type, input_type,
-	                                                  expr.GetExpressionType())) {
+	                                                  expr.GetExpressionType(), decimal_width_limit)) {
 		throw BinderException(expr,
 		                      "Cannot mix values of type %s and %s in BETWEEN clause - an explicit cast is required",
 		                      input_sql_type.ToString(), lower_sql_type.ToString());
 	}
 	if (!BoundComparisonExpression::TryBindComparison(context, input_type, upper_sql_type, input_type,
-	                                                  expr.GetExpressionType())) {
+	                                                  expr.GetExpressionType(), decimal_width_limit)) {
 		throw BinderException(expr,
 		                      "Cannot mix values of type %s and %s in BETWEEN clause - an explicit cast is required",
 		                      input_type.ToString(), upper_sql_type.ToString());
@@ -61,7 +62,7 @@ BindResult ExpressionBinder::BindExpression(BetweenExpression &expr, idx_t depth
 		// expression has side effects: we cannot duplicate it
 		// create a bound_between directly
 		return BindResult(
-		    BoundBetweenExpression::Create(std::move(input), std::move(lower), std::move(upper), true, true));
+		    BoundBetweenExpression::Create(context, std::move(input), std::move(lower), std::move(upper), true, true));
 	}
 }
 

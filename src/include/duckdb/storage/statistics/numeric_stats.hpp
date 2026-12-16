@@ -74,6 +74,9 @@ struct NumericStats {
 		nstats.min.GetReferenceUnsafe<T>() = val;
 	}
 
+	//! Sets the bounds and validity of empty statistics from constants in one pass
+	DUCKDB_API static void FromConstants(BaseStatistics &stats, const vector<Value> &constants);
+
 	//! Check whether or not a given comparison with a constant could possibly be satisfied by rows given the statistics
 	DUCKDB_API static FilterPropagateResult CheckZonemap(const BaseStatistics &stats, ExpressionType comparison_type,
 	                                                     array_ptr<const Value> constants);
@@ -91,7 +94,7 @@ struct NumericStats {
 	DUCKDB_API static void SetFromStruct(BaseStatistics &stats, StatsStructFields &fields);
 
 	template <class T>
-	static inline void UpdateValue(T new_value, T &min, T &max) {
+	static inline void UpdateValue(const T &new_value, T &min, T &max) {
 		min = Min::Operation(new_value, min);
 		max = Max::Operation(new_value, max);
 		if constexpr (std::is_floating_point_v<T>) {

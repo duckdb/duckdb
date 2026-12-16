@@ -285,7 +285,7 @@ struct LikeMatcher : public FunctionData {
 	      has_start_percentage(has_start_percentage), has_end_percentage(has_end_percentage) {
 	}
 
-	bool Match(string_t &str) {
+	bool Match(string_t &str) const {
 		auto str_data = const_uchar_ptr_cast(str.GetData());
 		auto str_len = str.GetSize();
 		idx_t segment_idx = 0;
@@ -629,9 +629,9 @@ template <class ASCII_OP>
 unique_ptr<BaseStatistics> ILikePropagateStats(ClientContext &context, FunctionStatisticsInput &input) {
 	auto &child_stats = input.child_stats;
 	auto &expr = input.expr;
-	D_ASSERT(child_stats.size() >= 1);
-	// can only propagate stats if the children have stats
-	if (!StringStats::CanContainUnicode(child_stats[0])) {
+	D_ASSERT(child_stats.size() >= 2);
+	// the ASCII operator lowercases byte-wise, so neither the string nor the pattern may contain unicode
+	if (!StringStats::CanContainUnicode(child_stats[0]) && !StringStats::CanContainUnicode(child_stats[1])) {
 		expr.FunctionMutable().SetFunctionCallback(ScalarFunction::BinaryFunction<string_t, string_t, bool, ASCII_OP>);
 	}
 	return nullptr;

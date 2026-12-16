@@ -26,8 +26,8 @@
 namespace duckdb {
 
 static unique_ptr<Expression> WrapInTry(unique_ptr<Expression> child) {
-	auto result = make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_TRY, child->GetReturnType());
-	result->GetChildrenMutable().push_back(std::move(child));
+	auto result =
+	    make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_TRY, child->GetReturnType(), std::move(child));
 	return std::move(result);
 }
 
@@ -55,8 +55,13 @@ static void CollectTryErrorRethrowFlags(const Expression &expr, bool select_cont
 	}
 	switch (expr.GetExpressionClass()) {
 	case ExpressionClass::BOUND_CASE:
+		if (expr.Cast<BoundCaseExpression>().Operand()) {
+			CollectTryErrorRethrowFlags(*expr.Cast<BoundCaseExpression>().Operand(), false, flags);
+		}
 		// only the first WHEN condition is evaluated unconditionally, and it is evaluated as a selection
-		CollectTryErrorRethrowFlags(*expr.Cast<BoundCaseExpression>().CaseChecks()[0].when_expr, true, flags);
+		if (!expr.Cast<BoundCaseExpression>().CaseChecks().empty()) {
+			CollectTryErrorRethrowFlags(*expr.Cast<BoundCaseExpression>().CaseChecks()[0].when_expr, true, flags);
+		}
 		return;
 	case ExpressionClass::BOUND_CONJUNCTION:
 		if (select_context) {
@@ -150,8 +155,8 @@ bool ExpressionBinder::GateTryAggregates(const ParsedExpression &location, Logic
 	for (auto position : aggregate_positions) {
 		auto &aggr_expr = aggregate.expressions[position]->Cast<BoundAggregateExpression>();
 		for (auto &child : aggr_expr.GetChildrenMutable()) {
-			auto probe = make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_HAS_ERROR, LogicalType::BOOLEAN);
-			probe->GetChildrenMutable().push_back(child->Copy());
+			auto probe = make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_HAS_ERROR, LogicalType::BOOLEAN,
+			                                                child->Copy());
 			gate = OrErrorFlags(std::move(gate), std::move(probe));
 			child = WrapInTry(std::move(child));
 		}
@@ -195,6 +200,9 @@ optional<LogicalType> ExpressionBinder::LowerTrySubquery(const ParsedExpression 
 		switch (current_op.type) {
 		case LogicalOperatorType::LOGICAL_ORDER_BY:
 		case LogicalOperatorType::LOGICAL_TOP_N:
+		case LogicalOperatorType::LOGICAL_FILTER:
+		case LogicalOperatorType::LOGICAL_WINDOW:
+			// a filter over a window above the select list is a LIMIT BY
 			if (expose_error_flag) {
 				// these modifiers reference or deduplicate the select list column; a struct transport
 				// would leave their references scalar or change DISTINCT semantics (an error-masked
@@ -352,8 +360,8 @@ optional<LogicalType> ExpressionBinder::LowerTrySubquery(const ParsedExpression 
 			return optional<LogicalType>();
 		}
 		if (expose_error_flag) {
-			auto probe = make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_HAS_ERROR, LogicalType::BOOLEAN);
-			probe->GetChildrenMutable().push_back(expr->Copy());
+			auto probe = make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_HAS_ERROR, LogicalType::BOOLEAN,
+			                                                expr->Copy());
 			error_flag = std::move(probe);
 		}
 		expr = WrapInTry(std::move(expr));
@@ -367,7 +375,7 @@ optional<LogicalType> ExpressionBinder::LowerTrySubquery(const ParsedExpression 
 	// pack the masked value and the error flag into a single struct column for the use site
 	expr->SetAlias("value");
 	error_flag->SetAlias("error");
-	vector<pair<Identifier, unique_ptr<Expression>>> pack_children;
+	auto pack_children = vector<pair<Identifier, unique_ptr<Expression>>>::WithCapacity(2);
 	pack_children.emplace_back(Identifier(), std::move(expr));
 	pack_children.emplace_back(Identifier(), std::move(error_flag));
 	auto &system_catalog = Catalog::GetSystemCatalog(context);
@@ -393,26 +401,30 @@ void ExpressionBinder::CheckTrySubqueryNode(const SubqueryExpression &subquery_e
 
 //! A select item that is itself a scalar subquery takes the direct TRY lowering recursively: unlike the
 //! exposed-flag transport, the direct form also covers result modifiers inside the nested subquery
-static void PushTryIntoBareSubqueryItem(SubqueryExpression &subquery_expr) {
-	auto &node = *subquery_expr.SubqueryMutable()->node;
+//! Returns the rewritten subquery, or nullptr when the select item is not a scalar subquery
+static unique_ptr<ParsedExpression> PushTryIntoBareSubqueryItem(const SubqueryExpression &subquery_expr) {
+	auto &node = *subquery_expr.Subquery()->node;
 	D_ASSERT(node.type == QueryNodeType::SELECT_NODE);
-	auto &select_node = node.Cast<SelectNode>();
-	if (select_node.select_list.size() != 1) {
-		return;
+	auto &original_select = node.Cast<SelectNode>();
+	if (original_select.select_list.size() != 1) {
+		return nullptr;
 	}
-	auto &select_item = select_node.select_list[0];
-	if (select_item->GetExpressionClass() != ExpressionClass::SUBQUERY ||
-	    select_item->Cast<SubqueryExpression>().GetSubqueryType() != SubqueryType::SCALAR) {
-		return;
+	auto &original_item = original_select.select_list[0];
+	if (original_item->GetExpressionClass() != ExpressionClass::SUBQUERY ||
+	    original_item->Cast<SubqueryExpression>().GetSubqueryType() != SubqueryType::SCALAR) {
+		return nullptr;
 	}
+	auto result = subquery_expr.Copy();
+	auto &select_item = result->Cast<SubqueryExpression>().SubqueryMutable()->node->Cast<SelectNode>().select_list[0];
 	auto alias = select_item->GetAlias();
 	auto try_item = make_uniq<OperatorExpression>(ExpressionType::OPERATOR_TRY);
 	try_item->SetQueryLocation(select_item->GetQueryLocation());
 	try_item->GetChildrenMutable().push_back(std::move(select_item));
-	if (!alias.empty()) {
-		try_item->SetAlias(alias);
+	if (alias.IsSet()) {
+		try_item->SetAlias(std::move(alias));
 	}
 	select_item = std::move(try_item);
+	return result;
 }
 
 //! TRY over a scalar subquery binds the subquery as an ordinary subquery and lowers the TRY onto the bound
@@ -429,12 +441,13 @@ static void PushTryIntoBareSubqueryItem(SubqueryExpression &subquery_expr) {
 //! maskable position is rejected. A volatile value computed by a nested subquery is evaluated once in its
 //! flattened subplan and referenced as a column, so the TRY input and its HAS_ERROR probe observe one
 //! consistent value.
-BindResult ExpressionBinder::BindTrySubquery(OperatorExpression &op, idx_t depth) {
-	D_ASSERT(op.GetChildrenMutable().size() == 1);
-	auto &subquery_expr = op.GetChildrenMutable()[0]->Cast<SubqueryExpression>();
-	D_ASSERT(subquery_expr.GetSubqueryType() == SubqueryType::SCALAR);
-	CheckTrySubqueryNode(subquery_expr, op);
-	PushTryIntoBareSubqueryItem(subquery_expr);
+BindResult ExpressionBinder::BindTrySubquery(const OperatorExpression &op, idx_t depth) {
+	D_ASSERT(op.GetChildren().size() == 1);
+	auto &original_subquery = op.GetChildren()[0]->Cast<SubqueryExpression>();
+	D_ASSERT(original_subquery.GetSubqueryType() == SubqueryType::SCALAR);
+	CheckTrySubqueryNode(original_subquery, op);
+	auto rewritten = PushTryIntoBareSubqueryItem(original_subquery);
+	auto &subquery_expr = rewritten ? rewritten->Cast<SubqueryExpression>() : original_subquery;
 
 	// bind as an ordinary scalar subquery, so inner scopes, overload resolution and aggregate
 	// ownership resolve exactly as without TRY
@@ -447,12 +460,12 @@ BindResult ExpressionBinder::BindTrySubquery(OperatorExpression &op, idx_t depth
 		return result;
 	}
 	auto &bound_subquery = result.expression->Cast<BoundSubqueryExpression>();
-	if (bound_subquery.SubqueryMutable().plan) {
+	if (bound_subquery.Subquery().plan) {
 		auto &indexes = bound_subquery.GetBinder()->GetTrySubqueryPlanIndexes();
 		if (!indexes.recorded) {
 			throw InternalException("TRY subquery: no plan indexes were recorded for the top select node");
 		}
-		LowerTrySubquery(op, indexes, *bound_subquery.SubqueryMutable().plan, false, false);
+		LowerTrySubquery(op, indexes, *bound_subquery.Subquery().plan, false, false);
 	}
 	return result;
 }

@@ -9,9 +9,11 @@ namespace duckdb {
 ExtensionInfo::ExtensionInfo() : is_loaded(false) {
 }
 
-void ExtensionActiveLoad::FinishLoad(ExtensionInstallInfo &install_info) {
-	info.is_loaded = true;
+void ExtensionActiveLoad::FinishLoad(ExtensionInstallInfo &install_info, const string &file_path) {
 	info.install_info = make_uniq<ExtensionInstallInfo>(install_info);
+	info.file_path = file_path;
+	// publish only after the fields above are written: readers check is_loaded without the load lock
+	info.is_loaded = true;
 	string final_extension_name = extension_name.GetIdentifierName();
 
 	if (!alias.empty()) {

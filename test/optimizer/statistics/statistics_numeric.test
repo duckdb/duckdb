@@ -6,7 +6,7 @@ statement ok
 SET profiling_renderer_settings = MAP {'operator_casing': 'upper'};
 
 statement ok
-PRAGMA explain_output = OPTIMIZED_ONLY;
+SET explain_output = 'OPTIMIZED_ONLY';
 
 statement ok
 CREATE TABLE integers(i INTEGER);
@@ -250,6 +250,15 @@ logical_opt	<REGEX>:.*EMPTY_RESULT.*
 # radians is strictly increasing: radians(x) for x in [1, 100] > 2 is impossible (radians(100) ~= 1.75)
 query II
 EXPLAIN SELECT count(*) FROM positives WHERE radians(x) > 2;
+----
+logical_opt	<REGEX>:.*EMPTY_RESULT.*
+
+statement ok
+INSERT INTO positives VALUES (NULL);
+
+# An impossible comparison also rejects NULL inputs.
+query II
+EXPLAIN SELECT count(*) FROM positives WHERE ln(x) < -1;
 ----
 logical_opt	<REGEX>:.*EMPTY_RESULT.*
 

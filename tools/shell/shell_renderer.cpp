@@ -3,7 +3,7 @@
 #include "shell_state.hpp"
 #include "duckdb/common/box_renderer.hpp"
 #include "shell_highlight.hpp"
-#include "duckdb/logging/log_storage.hpp"
+#include "duckdb/logging/log_sink.hpp"
 #include "duckdb/common/types/timestamp.hpp"
 #include "duckdb/common/types/hash.hpp"
 #include <stdexcept>
@@ -271,6 +271,9 @@ SuccessState ShellState::RenderPreparedResult(ShellRenderer &renderer, Rendering
 }
 
 SuccessState ShellRenderer::RenderQueryResult(PrintStream &out, ShellState &state, RenderingQueryResult &result) {
+	if (result.FailedBeforeFirstRow()) {
+		return SuccessState::FAILURE;
+	}
 	RenderHeader(out, result.metadata);
 	for (auto &row_data : result) {
 		if (state.seenInterrupt) {
@@ -387,6 +390,13 @@ void RenderingQueryResult::Drain(ShellState &state) {
 			exhausted_result = true;
 		}
 	}
+}
+
+bool RenderingQueryResult::FailedBeforeFirstRow() {
+	if (loaded_row_count == 0) {
+		TryConvertChunk();
+	}
+	return loaded_row_count == 0 && HasError();
 }
 
 bool RenderingQueryResult::TryConvertChunk() {
@@ -618,6 +628,9 @@ public:
 	SuccessState RenderQueryResult(PrintStream &out, ShellState &state, RenderingQueryResult &result) override {
 		if (!compact) {
 			return ColumnRenderer::RenderQueryResult(out, state, result);
+		}
+		if (result.FailedBeforeFirstRow()) {
+			return SuccessState::FAILURE;
 		}
 		RenderHeader(out, result.metadata);
 		// the rows are buffered up to the cap (at most max_rows / max_bytes, which is small) so that a result that
@@ -2100,7 +2113,7 @@ unique_ptr<ShellRenderer> ShellState::GetRenderer(RenderMode mode) {
 }
 
 //===--------------------------------------------------------------------===//
-// Shell Logging Storage
+// Shell Logging Sink
 //===--------------------------------------------------------------------===//
 
 namespace {
@@ -2184,12 +2197,12 @@ string SanitizeLogMessage(const string &message) {
 
 } // namespace
 
-ShellLogStorage::ShellLogStorage(ShellState &state) : shell_highlight(state), start_time(duckdb::TimePoint::Tick()) {
+ShellLogSink::ShellLogSink(ShellState &state) : shell_highlight(state), start_time(duckdb::TimePoint::Tick()) {
 	// Elapsed time on compact log lines is measured from here (CLI launch / db open)
 }
 
-void ShellLogStorage::WriteLogEntry(duckdb::timestamp_t, duckdb::LogLevel level, const string &log_type,
-                                    const string &log_message, const duckdb::RegisteredLoggingContext &context) {
+void ShellLogSink::WriteLogEntry(duckdb::timestamp_t, duckdb::LogLevel level, const string &log_type,
+                                 const string &log_message, const duckdb::RegisteredLoggingContext &context) {
 	duckdb::lock_guard<duckdb::mutex> l(lock);
 
 	// Warnings/errors keep the original loud, multi-line representation; lower-severity logs

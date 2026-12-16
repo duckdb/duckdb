@@ -4,6 +4,7 @@
 #include "duckdb/common/vector/map_vector.hpp"
 #include "duckdb/common/vector/union_vector.hpp"
 #include "duckdb/common/vector/struct_vector.hpp"
+#include "duckdb/common/type_visitor.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/function/cast/default_casts.hpp"
@@ -18,6 +19,7 @@
 #include "duckdb/common/serializer/serializer.hpp"
 #include "json_common.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/main/context.hpp"
 #include "json_functions.hpp"
 #include "json_geojson.hpp"
 
@@ -80,9 +82,9 @@ enum class JSONGeometryFormat : uint8_t { WKT, GEOJSON };
 
 struct JSONCopyFormatOptions {
 	JSONGeometryFormat geometry_format = JSONGeometryFormat::WKT;
-	mutable optional_ptr<StrfTimeFormat> date_format;
-	mutable optional_ptr<StrfTimeFormat> timestamp_format;
-	mutable optional_ptr<ClientContext> context;
+	mutable optional_ptr<const StrfTimeFormat> date_format;
+	mutable optional_ptr<const StrfTimeFormat> timestamp_format;
+	mutable optional_ptr<Context> context;
 	optional_ptr<const Expression> timestamptz_format_expression;
 	optional_ptr<const Expression> timestamptz_ns_format_expression;
 };
@@ -108,7 +110,7 @@ void JSONFunctions::ValidateGeometryFormat(ClientContext &, SetScope, Value &par
 
 //! GEOMETRY is written as WKT unless the json_geometry_format setting says otherwise. COPY ... TO ...
 //! (FORMAT GEOJSON) writes GeoJSON regardless, by overriding this afterwards.
-static JSONGeometryFormat ClientGeometryFormat(ClientContext &context) {
+static JSONGeometryFormat ClientGeometryFormat(Context &context) {
 	Value value;
 	if (!context.TryGetCurrentSetting("json_geometry_format", value)) {
 		return JSONGeometryFormat::WKT;
@@ -116,7 +118,7 @@ static JSONGeometryFormat ClientGeometryFormat(ClientContext &context) {
 	return ParseGeometryFormat(value);
 }
 
-static JSONCopyFormatOptions ClientFormatOptions(ClientContext &context) {
+static JSONCopyFormatOptions ClientFormatOptions(Context &context) {
 	JSONCopyFormatOptions result;
 	result.context = context;
 	result.geometry_format = ClientGeometryFormat(context);
@@ -154,11 +156,12 @@ public:
 		       const_struct_names.Equals(other.const_struct_names);
 	}
 
-	JSONCopyFormatOptions GetFormatOptions(ClientContext &context) {
+	JSONCopyFormatOptions GetFormatOptions(Context &context) const {
 		JSONCopyFormatOptions result;
 		result.geometry_format = ClientGeometryFormat(context);
-		result.date_format = has_date_format ? optional_ptr<StrfTimeFormat>(&date_format) : nullptr;
-		result.timestamp_format = has_timestamp_format ? optional_ptr<StrfTimeFormat>(&timestamp_format) : nullptr;
+		result.date_format = has_date_format ? optional_ptr<const StrfTimeFormat>(&date_format) : nullptr;
+		result.timestamp_format =
+		    has_timestamp_format ? optional_ptr<const StrfTimeFormat>(&timestamp_format) : nullptr;
 		result.context = context;
 		result.timestamptz_format_expression = timestamptz_format_expression
 		                                           ? optional_ptr<const Expression>(timestamptz_format_expression.get())
@@ -255,6 +258,7 @@ static LogicalType GetJSONType(StructNames &const_struct_names, const LogicalTyp
 	case LogicalTypeId::DECIMAL:
 	// GEOMETRY is emitted as either WKT or GeoJSON, so it must reach CreateValues untouched
 	case LogicalTypeId::GEOMETRY:
+	case LogicalTypeId::GEOGRAPHY:
 		return type;
 	case LogicalTypeId::VARIANT:
 		return LogicalType::JSON();
@@ -299,6 +303,22 @@ static LogicalType GetJSONType(StructNames &const_struct_names, const LogicalTyp
 	}
 }
 
+//! Whether the JSON text of a value of this type depends on settings: a TIMESTAMPTZ is written in the session time
+//! zone, and GEOMETRY in the format of the json_geometry_format setting
+static bool JSONTextDependsOnSettings(const LogicalType &type) {
+	return TypeVisitor::Contains(type, [](const LogicalType &child_type) {
+		switch (child_type.id()) {
+		case LogicalTypeId::TIMESTAMP_TZ:
+		case LogicalTypeId::TIMESTAMP_TZ_NS:
+		case LogicalTypeId::GEOMETRY:
+		case LogicalTypeId::GEOGRAPHY:
+			return true;
+		default:
+			return false;
+		}
+	});
+}
+
 //! Resolves the argument types and the struct names - this is called from both resolve_types and bind, which only
 //! works because the JSON type of a JSON type is the same type
 static unique_ptr<FunctionData> JSONCreateBindParams(BoundScalarFunction &bound_function,
@@ -320,6 +340,10 @@ static unique_ptr<FunctionData> JSONCreateBindParams(BoundScalarFunction &bound_
 		} else {
 			// Value, cast to types that we can put in JSON
 			bound_arguments.push_back(GetJSONType(const_struct_names, type));
+			if (JSONTextDependsOnSettings(type)) {
+				// the settings are read when the function runs, like a cast of such a value to VARCHAR
+				bound_function.SetStability(FunctionStability::CONSISTENT_WITHIN_QUERY);
+			}
 		}
 	}
 	return make_uniq<JSONCreateFunctionData>(std::move(const_struct_names));
@@ -614,6 +638,33 @@ static void CreateRawValues(yyjson_mut_doc *doc, yyjson_mut_val *vals[], const V
 	}
 }
 
+// DECIMAL(w, s) with w == s has no digits before the decimal point, so its VARCHAR form has no leading zero
+// (e.g., ".5" or "-.5"). That is not a valid JSON number, so we add the zero before inserting it as a raw value.
+static void CreateRawDecimalValues(yyjson_mut_doc *doc, yyjson_mut_val *vals[], const Vector &value_v, idx_t count) {
+	const auto values = value_v.Values<string_t>();
+	string buffer;
+	for (idx_t i = 0; i < count; i++) {
+		const auto entry = values[i];
+		if (!entry.IsValid()) {
+			vals[i] = yyjson_mut_null(doc);
+			continue;
+		}
+		const auto &str = entry.GetValue();
+		const auto data = str.GetData();
+		const auto size = str.GetSize();
+		const idx_t point_pos = (size > 0 && data[0] == '-') ? 1 : 0;
+		if (point_pos < size && data[point_pos] == '.') {
+			buffer.assign(data, point_pos);
+			buffer += '0';
+			buffer.append(data + point_pos, size - point_pos);
+			vals[i] = yyjson_mut_rawncpy(doc, buffer.c_str(), buffer.size());
+		} else {
+			vals[i] = yyjson_mut_rawncpy(doc, data, size);
+		}
+		D_ASSERT(vals[i] != nullptr);
+	}
+}
+
 static void CreateValuesStruct(const StructNames &names, yyjson_mut_doc *doc, yyjson_mut_val *vals[], Vector &value_v,
                                idx_t count, const JSONCopyFormatOptions &options) {
 	// Structs become values, therefore we initialize vals to JSON values
@@ -643,7 +694,7 @@ static void CreateValuesStruct(const StructNames &names, yyjson_mut_doc *doc, yy
 }
 
 static void CreateValuesTuple(const StructNames &names, yyjson_mut_doc *doc, yyjson_mut_val *vals[], Vector &value_v,
-                              idx_t count) {
+                              idx_t count, const JSONCopyFormatOptions &options) {
 	// a TUPLE becomes a JSON array (matching how Python serializes tuples)
 	for (idx_t i = 0; i < count; i++) {
 		vals[i] = yyjson_mut_arr(doc);
@@ -651,7 +702,7 @@ static void CreateValuesTuple(const StructNames &names, yyjson_mut_doc *doc, yyj
 	auto nested_vals = JSONCommon::AllocateArray<yyjson_mut_val *>(doc, count);
 	auto &entries = StructVector::GetEntries(value_v);
 	for (idx_t entry_i = 0; entry_i < entries.size(); entry_i++) {
-		CreateValues(names, doc, nested_vals, entries[entry_i], count);
+		CreateValues(names, doc, nested_vals, entries[entry_i], count, options);
 		for (idx_t i = 0; i < count; i++) {
 			yyjson_mut_arr_append(vals[i], nested_vals[i]);
 		}
@@ -992,7 +1043,7 @@ static void CreateValues(const StructNames &names, yyjson_mut_doc *doc, yyjson_m
 		CreateValuesStruct(names, doc, vals, value_v, count, options);
 		break;
 	case LogicalTypeId::TUPLE:
-		CreateValuesTuple(names, doc, vals, value_v, count);
+		CreateValuesTuple(names, doc, vals, value_v, count, options);
 		break;
 	case LogicalTypeId::MAP:
 		CreateValuesMap(names, doc, vals, value_v, count, options);
@@ -1033,7 +1084,8 @@ static void CreateValues(const StructNames &names, yyjson_mut_doc *doc, yyjson_m
 		CreateValuesFromDefaultCast(doc, vals, value_v, count);
 		break;
 	}
-	case LogicalTypeId::GEOMETRY: {
+	case LogicalTypeId::GEOMETRY:
+	case LogicalTypeId::GEOGRAPHY: {
 		if (options.geometry_format == JSONGeometryFormat::GEOJSON) {
 			CreateValuesGeometry(doc, vals, value_v, count);
 		} else {
@@ -1057,7 +1109,11 @@ static void CreateValues(const StructNames &names, yyjson_mut_doc *doc, yyjson_m
 		if (DecimalType::GetWidth(type) > 15) {
 			Vector string_vector(LogicalTypeId::VARCHAR, count);
 			VectorOperations::DefaultCast(value_v, string_vector, count);
-			CreateRawValues(doc, vals, string_vector, count);
+			if (DecimalType::GetWidth(type) == DecimalType::GetScale(type)) {
+				CreateRawDecimalValues(doc, vals, string_vector, count);
+			} else {
+				CreateRawValues(doc, vals, string_vector, count);
+			}
 		} else {
 			Vector double_vector(LogicalType::DOUBLE, count);
 			VectorOperations::DefaultCast(value_v, double_vector, count);
@@ -1427,7 +1483,7 @@ static unique_ptr<FunctionData> JSONCopyToGeoJSONBind(INPUT &input) {
 	                                                std::move(property_indices), write_bbox);
 }
 
-static void JSONCopyToJSONSerialize(Serializer &serializer, optional_ptr<FunctionData> bind_data,
+static void JSONCopyToJSONSerialize(Serializer &serializer, optional_ptr<const FunctionData> bind_data,
                                     const BoundScalarFunction &) {
 	if (!bind_data) {
 		throw InternalException("%s is missing bind data during serialization", JSON_COPY_TO_JSON_INTERNAL_NAME);
@@ -1571,17 +1627,18 @@ ScalarFunctionSet JSONFunctions::GetRowToJSONFunction() {
 
 struct NestedToJSONCastData : public BoundCastData {
 public:
-	explicit NestedToJSONCastData(optional_ptr<ClientContext> client) : client(client) {
+	explicit NestedToJSONCastData(optional_ptr<Context> context_p) : context(context_p) {
 	}
 
 	unique_ptr<BoundCastData> Copy() const override {
-		auto result = make_uniq<NestedToJSONCastData>(client);
+		auto result = make_uniq<NestedToJSONCastData>(context);
 		result->const_struct_names = const_struct_names.Copy();
 		return std::move(result);
 	}
 
 public:
-	optional_ptr<ClientContext> client;
+	//! The services of the session the cast was bound in - only set for a cast that depends on its settings
+	optional_ptr<Context> context;
 	StructNames const_struct_names;
 };
 
@@ -1593,16 +1650,27 @@ static bool AnyToJSONCast(Vector &source, Vector &result, idx_t count, CastParam
 	const auto &names = cast_data.const_struct_names;
 
 	JSONCopyFormatOptions options;
-	options.context = cast_data.client;
-	if (cast_data.client) {
-		options.geometry_format = ClientGeometryFormat(*cast_data.client);
+	if (cast_data.context) {
+		options.context = cast_data.context;
+		options.geometry_format = ClientGeometryFormat(*cast_data.context);
 	}
 	ToJSONFunctionInternal(names, source, count, result, alc, options);
 	return true;
 }
 
 static BoundCastInfo AnyToJSONCastBind(BindCastInput &input, const LogicalType &source, const LogicalType &target) {
-	auto cast_data = make_uniq<NestedToJSONCastData>(input.context);
+	if (TypeVisitor::Contains(source, LogicalTypeId::TYPE)) {
+		// there is no cast from TYPE to JSON, so a TYPE nested in another type cannot be cast either
+		throw ConversionException(input.query_location,
+		                          TryCast::UnimplementedCastMessage(LogicalType::TYPE(), LogicalType::JSON()));
+	}
+	// a cast that does not depend on settings can outlive the session it was bound in, e.g. as part of an index key
+	optional_ptr<Context> context;
+	if (JSONTextDependsOnSettings(source)) {
+		input.stability = FunctionStability::CONSISTENT_WITHIN_QUERY;
+		context = input.GetContext();
+	}
+	auto cast_data = make_uniq<NestedToJSONCastData>(context);
 	GetJSONType(cast_data->const_struct_names, source);
 	return BoundCastInfo(AnyToJSONCast, std::move(cast_data), JSONFunctionLocalState::InitCastLocalState);
 }
@@ -1630,6 +1698,8 @@ void JSONFunctions::RegisterJSONCreateCastFunctions(ExtensionLoader &loader) {
 		case LogicalTypeId::ARRAY:
 			source_type = LogicalType::ARRAY(LogicalType::ANY, optional_idx());
 			break;
+		case LogicalTypeId::VARIANT:
+			continue;
 		case LogicalTypeId::VARCHAR:
 			// We skip this one here as it's handled in json_functions.cpp
 			continue;

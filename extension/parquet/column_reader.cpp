@@ -9,23 +9,19 @@
 #include <stdexcept>
 #include <utility>
 
+#include "parquet_compression.hpp"
 #include "parquet_statistics.hpp"
 
 #include "reader/boolean_column_reader.hpp"
-#include "brotli/decode.h"
 #include "reader/callback_column_reader.hpp"
 #include "reader/interval_column_reader.hpp"
-#include "lz4.hpp"
-#include "miniz_wrapper.hpp"
 #include "reader/null_column_reader.hpp"
 #include "parquet_reader.hpp"
 #include "parquet_timestamp.hpp"
 #include "parquet_float16.hpp"
-#include "snappy.h"
 #include "reader/string_column_reader.hpp"
 #include "reader/templated_column_reader.hpp"
 #include "reader/uuid_column_reader.hpp"
-#include "zstd.h"
 #include "duckdb/common/helper.hpp"
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/storage/table/column_segment.hpp"
@@ -129,15 +125,19 @@ const uint64_t ParquetDecodeUtils::BITPACK_MASKS[] = {0,
                                                       9223372036854775807,
                                                       18446744073709551615ULL};
 
-const uint64_t ParquetDecodeUtils::BITPACK_MASKS_SIZE = sizeof(ParquetDecodeUtils::BITPACK_MASKS) / sizeof(uint64_t);
-
-const uint8_t ParquetDecodeUtils::BITPACK_DLEN = 8;
-
 ColumnReader::ColumnReader(const ParquetReader &reader, const ParquetColumnSchema &schema_p)
     : column_schema(schema_p), reader(reader), page_rows_available(0), dictionary_decoder(*this),
       delta_binary_packed_decoder(*this), rle_decoder(*this), delta_length_byte_array_decoder(*this),
       delta_byte_array_decoder(*this), byte_stream_split_decoder(*this), aad_crypto_metadata(reader.allocator),
       page_header_arena(reader.allocator) {
+	// the definition and repetition levels of a page are read into bytes
+	const idx_t max_level = NumericLimits<uint8_t>::Maximum();
+	if (column_schema.max_define > max_level || column_schema.max_repeat > max_level) {
+		throw NotImplementedException(
+		    "Failed to read file \"%s\": column \"%s\" is nested too deeply, it has definition level %llu and "
+		    "repetition level %llu and levels above %llu are not supported",
+		    reader.GetFileName(), column_schema.name, column_schema.max_define, column_schema.max_repeat, max_level);
+	}
 }
 
 ColumnReader::~ColumnReader() {
@@ -145,6 +145,10 @@ ColumnReader::~ColumnReader() {
 
 Allocator &ColumnReader::GetAllocator() {
 	return reader.allocator;
+}
+
+BufferManager &ColumnReader::GetBufferManager() {
+	return reader.buffer_manager;
 }
 
 const ParquetReader &ColumnReader::Reader() {
@@ -157,15 +161,15 @@ static constexpr idx_t PAGE_INDEX_WHOLE_CHUNK_AFTER_CACHED_BLOCKS = 4;
 static constexpr idx_t PAGE_INDEX_WHOLE_CHUNK_MAX_MEMORY_SHARE = 4;
 
 //! Whether a chunk the cache already holds several small pieces of should be fetched whole instead of the given
-//! (offset, size) page ranges: only when a range misses the cache, and only when the chunk fits the memory budget
+//! page ranges: only when a range misses the cache, and only when the chunk fits the memory budget
 static bool ShouldReadChunkWhole(CachingFileHandle &handle, idx_t chunk_start, idx_t chunk_size,
-                                 const vector<pair<idx_t, idx_t>> &ranges) {
+                                 const vector<FileRange> &ranges) {
 	if (handle.CountCachedBlocks(chunk_start, chunk_size) < PAGE_INDEX_WHOLE_CHUNK_AFTER_CACHED_BLOCKS) {
 		return false;
 	}
 	bool all_cached = true;
 	for (auto &range : ranges) {
-		if (!handle.IsCached(range.first, range.second)) {
+		if (!handle.IsCached(range.offset, range.length)) {
 			all_cached = false;
 			break;
 		}
@@ -201,7 +205,7 @@ void ColumnReader::RegisterPrefetch(ThriftFileTransport &transport, bool allow_m
 	const auto chunk_start = FileOffset();
 	const auto chunk_size = NumericCast<idx_t>(chunk->meta_data.total_compressed_size);
 	const auto first_data_page = NumericCast<idx_t>(locations[0].offset);
-	vector<pair<idx_t, idx_t>> ranges;
+	vector<FileRange> ranges;
 	if (chunk_start < first_data_page) {
 		ranges.emplace_back(chunk_start, first_data_page - chunk_start);
 	}
@@ -230,7 +234,7 @@ void ColumnReader::RegisterPrefetch(ThriftFileTransport &transport, bool allow_m
 	}
 	prefetch_offset = first_page_offset;
 	for (auto &range : ranges) {
-		transport.RegisterPrefetch(range.first, range.second, allow_merge);
+		transport.RegisterPrefetch(range.offset, range.length, allow_merge);
 	}
 }
 
@@ -281,6 +285,9 @@ bool ColumnReader::TrySkipPagesWithOffsetIndex(idx_t skipped_so_far, idx_t &to_s
 		// no page index, or still inside a page
 		return false;
 	}
+	// this path does not maintain page_ordinal, which is safe only while
+	// the page index is never used for encrypted files
+	D_ASSERT(!reader.parquet_options.encryption_config);
 	auto &trans = reinterpret_cast<ThriftFileTransport &>(*protocol->getTransport());
 	auto &locations = offset_index->page_locations;
 	while (trans.GetLocation() < NumericCast<idx_t>(locations[0].offset)) {
@@ -406,14 +413,38 @@ void ColumnReader::PlainSelect(shared_ptr<ResizeableBuffer> &plain_data, uint8_t
 	throw NotImplementedException("PlainSelect not implemented");
 }
 
+void ColumnReader::InitializeCryptoMetadata(const duckdb_parquet::EncryptionAlgorithm &encryption_algorithm,
+                                            idx_t row_group_ordinal_p) {
+	std::string unique_file_identifier;
+	if (encryption_algorithm.__isset.AES_GCM_V1) {
+		unique_file_identifier = encryption_algorithm.AES_GCM_V1.aad_file_unique;
+	} else if (encryption_algorithm.__isset.AES_GCM_CTR_V1) {
+		throw InvalidInputException("File is encrypted with AES_GCM_CTR_V1, but this is not supported by DuckDB");
+	} else {
+		throw InvalidInputException("File is encrypted but no encryption algorithm is set");
+	}
+
+	aad_crypto_metadata.Initialize(unique_file_identifier, NumericCast<int16_t>(row_group_ordinal_p),
+	                               NumericCast<int16_t>(ColumnIndex()));
+}
+
 void ColumnReader::InitializeRead(idx_t row_group_idx_p, idx_t row_group_num_rows,
-                                  const duckdb_parquet::ColumnChunkList &columns, TProtocol &protocol_p) {
+                                  const duckdb_parquet::ColumnChunkList &columns, TProtocol &protocol_p,
+                                  ParquetPageDecompressor &decompressor_p) {
 	D_ASSERT(ColumnIndex() < columns.size());
 	chunk = &columns[ColumnIndex()];
+	page_ordinal = 0;
 	protocol = &protocol_p;
+	decompressor = &decompressor_p;
 	D_ASSERT(chunk);
 	if (chunk->__isset.crypto_metadata && !reader.metadata->crypto_metadata) {
 		throw InvalidInputException("File is encrypted but no file crypto metadata is set");
+	}
+	auto &crypto_metadata = reader.metadata->crypto_metadata;
+	if (crypto_metadata && crypto_metadata->encryption_algorithm.__isset.AES_GCM_V1) {
+		// track the column and row group ordinal of this leaf reader for the AAD of encrypted files
+		auto &row_group = reader.GetFileMetadata()->row_groups[row_group_idx_p];
+		InitializeCryptoMetadata(crypto_metadata->encryption_algorithm, row_group.ordinal);
 	}
 	if (!chunk->__isset.meta_data) {
 		throw InvalidInputException("Failed to read file \"%s\": column chunk is missing its metadata",
@@ -439,6 +470,7 @@ void ColumnReader::InitializeRead(idx_t row_group_idx_p, idx_t row_group_num_row
 		chunk_read_offset = NumericCast<idx_t>(chunk->meta_data.dictionary_page_offset);
 	}
 	ValidateColumnMetadata(row_group_num_rows, *chunk);
+	Schema().ValidateNullCount(*chunk, Reader().GetFileName().c_str());
 	group_rows_available = NumericCast<idx_t>(chunk->meta_data.num_values);
 }
 
@@ -487,7 +519,7 @@ bool ColumnReader::PageIsFilteredOut(PageHeader &page_hdr, optional_ptr<const Ta
 		// the page has been filtered out!
 		// skip forward
 		auto &trans = reinterpret_cast<ThriftFileTransport &>(*protocol->getTransport());
-		trans.Skip(page_hdr.compressed_page_size);
+		trans.Skip(GetOnDiskPageSize(page_hdr));
 		page_rows_available = is_v1 ? v1_header.num_values : v2_header.num_values;
 	}
 
@@ -495,14 +527,14 @@ bool ColumnReader::PageIsFilteredOut(PageHeader &page_hdr, optional_ptr<const Ta
 }
 
 void ColumnReader::ReadEncrypted(duckdb_apache::thrift::TBase &object) {
-	aad_crypto_metadata.module = ParquetCrypto::GetModuleHeader(*chunk, aad_crypto_metadata.page_ordinal);
+	aad_crypto_metadata.module = ParquetCrypto::GetModuleHeader(*chunk, page_ordinal);
 	aad_crypto_metadata.page_ordinal =
-	    ParquetCrypto::GetFinalPageOrdinal(*chunk, aad_crypto_metadata.module, aad_crypto_metadata.page_ordinal);
+	    ParquetCrypto::GetFinalPageOrdinal(*chunk, aad_crypto_metadata.module, page_ordinal);
 	reader.ReadEncrypted(object, *protocol, aad_crypto_metadata);
 }
 
 void ColumnReader::ReadDataEncrypted(const data_ptr_t buffer, const uint32_t buffer_size, PageType::type page_type) {
-	aad_crypto_metadata.module = ParquetCrypto::GetModule(*chunk, page_type, aad_crypto_metadata.page_ordinal);
+	aad_crypto_metadata.module = ParquetCrypto::GetModule(*chunk, page_type);
 	aad_crypto_metadata.page_ordinal =
 	    ParquetCrypto::GetFinalPageOrdinal(*chunk, aad_crypto_metadata.module, aad_crypto_metadata.page_ordinal);
 	reader.ReadDataEncrypted(*protocol, buffer, buffer_size, aad_crypto_metadata);
@@ -565,7 +597,7 @@ void ColumnReader::PrepareRead(optional_ptr<const TableFilter> filter, optional_
 		idx_t page_num_values =
 		    NumericCast<idx_t>(is_v1 ? page_hdr.data_page_header.num_values : page_hdr.data_page_header_v2.num_values);
 		if (rows_to_skip >= page_num_values) {
-			trans.Skip(page_hdr.compressed_page_size);
+			trans.Skip(GetOnDiskPageSize(page_hdr));
 			page_is_filtered_out = true;
 			page_rows_available = page_num_values;
 			return;
@@ -621,7 +653,7 @@ void ColumnReader::PreparePageV2(PageHeader &page_hdr) {
 			    page_hdr.uncompressed_page_size, page_body_size);
 			// LCOV_EXCL_STOP
 		}
-		ReadData(block->ptr, page_body_size, page_hdr.type);
+		ReadData(block->GetCurrentLoc(), page_body_size, page_hdr.type);
 		return;
 	}
 
@@ -659,9 +691,9 @@ void ColumnReader::PreparePageV2(PageHeader &page_hdr) {
 
 	// only the values are compressed, and an encrypted page body is a single module, so the body is read at once
 	ResizeableBuffer page_buffer;
-	page_buffer.resize(GetAllocator(), page_body_size + 1);
-	ReadData(page_buffer.ptr, page_body_size, page_hdr.type);
-	memcpy(block->ptr, page_buffer.ptr, uncompressed_bytes);
+	page_buffer.Resize(GetAllocator(), page_body_size + 1);
+	ReadData(page_buffer.GetCurrentLoc(), page_body_size, page_hdr.type);
+	memcpy(block->GetCurrentLoc(), page_buffer.GetCurrentLoc(), uncompressed_bytes);
 
 	auto compressed_bytes = page_body_size - uncompressed_bytes;
 
@@ -675,8 +707,9 @@ void ColumnReader::PreparePageV2(PageHeader &page_hdr) {
 	}
 
 	if (compressed_bytes > 0) {
-		DecompressInternal(chunk->meta_data.codec, page_buffer.ptr + uncompressed_bytes, compressed_bytes,
-		                   block->ptr + uncompressed_bytes, page_hdr.uncompressed_page_size - uncompressed_bytes);
+		decompressor->Decompress(chunk->meta_data.codec, page_buffer.GetCurrentLoc() + uncompressed_bytes,
+		                         compressed_bytes, block->GetCurrentLoc() + uncompressed_bytes,
+		                         page_hdr.uncompressed_page_size - uncompressed_bytes, Reader().GetFileName());
 	}
 }
 
@@ -702,16 +735,24 @@ uint32_t ColumnReader::GetPageBodySize(const PageHeader &page_hdr) const {
 	return page_body_size;
 }
 
+uint32_t ColumnReader::GetOnDiskPageSize(const PageHeader &page_hdr) const {
+	if (!reader.parquet_options.encryption_config) {
+		return NumericCast<uint32_t>(page_hdr.compressed_page_size);
+	}
+	// an encrypted page body is stored as a single crypto module: length + nonce + ciphertext + tag
+	const uint32_t framing = ParquetCrypto::LENGTH_BYTES + ParquetCrypto::NONCE_BYTES + ParquetCrypto::TAG_BYTES;
+	return GetPageBodySize(page_hdr) + framing;
+}
+
 void ColumnReader::AllocateBlock(idx_t payload_size) {
 	const auto allocation_size = payload_size + 1;
 	if (!block) {
-		block = make_shared_ptr<ResizeableBuffer>(GetAllocator(), allocation_size);
-	} else {
-		block->resize(GetAllocator(), allocation_size);
+		block = make_shared_ptr<ResizeableBuffer>();
 	}
+	block->Resize(GetAllocator(), GetBufferManager(), allocation_size);
 	// Keep a zeroed guard byte for decoder lookahead, but exclude it from the payload.
-	block->ptr[payload_size] = 0;
-	block->len = payload_size;
+	*block->GetPtrAt(payload_size) = 0;
+	block->Truncate(payload_size);
 }
 
 void ColumnReader::PreparePage(PageHeader &page_hdr) {
@@ -727,151 +768,16 @@ void ColumnReader::PreparePage(PageHeader &page_hdr) {
 			    page_hdr.uncompressed_page_size, compressed_page_size);
 			// LCOV_EXCL_STOP
 		}
-		ReadData(block->ptr, compressed_page_size, page_hdr.type);
+		ReadData(block->GetCurrentLoc(), compressed_page_size, page_hdr.type);
 		return;
 	}
 
 	ResizeableBuffer compressed_buffer;
-	compressed_buffer.resize(GetAllocator(), compressed_page_size + 1);
-	ReadData(compressed_buffer.ptr, compressed_page_size, page_hdr.type);
+	compressed_buffer.Resize(GetAllocator(), compressed_page_size + 1);
+	ReadData(compressed_buffer.GetCurrentLoc(), compressed_page_size, page_hdr.type);
 
-	DecompressInternal(chunk->meta_data.codec, compressed_buffer.ptr, compressed_page_size, block->ptr,
-	                   page_hdr.uncompressed_page_size);
-}
-
-static bool TryDecompressLZ4Hadoop(const_data_ptr_t src, idx_t src_size, data_ptr_t dst, idx_t dst_size) {
-	// Hadoop framing stores a big-endian uncompressed block size, followed by one or more
-	// chunks, each prefixed by its big-endian compressed size.
-	while (src_size > 0) {
-		if (src_size < sizeof(uint32_t)) {
-			return false;
-		}
-		auto block_size = BSwapIfLE(Load<uint32_t>(src));
-		src += sizeof(uint32_t);
-		src_size -= sizeof(uint32_t);
-		if (block_size > dst_size) {
-			return false;
-		}
-		if (block_size == 0) {
-			// Hadoop uses a zero-sized block to terminate an empty stream.
-			return src_size == 0 && dst_size == 0;
-		}
-		idx_t remaining = block_size;
-		while (remaining > 0) {
-			if (src_size < sizeof(uint32_t)) {
-				return false;
-			}
-			auto compressed_size = BSwapIfLE(Load<uint32_t>(src));
-			src += sizeof(uint32_t);
-			src_size -= sizeof(uint32_t);
-			if (compressed_size == 0 || compressed_size > src_size) {
-				return false;
-			}
-			auto decompressed_size =
-			    duckdb_lz4::LZ4_decompress_safe(const_char_ptr_cast(src), char_ptr_cast(dst),
-			                                    NumericCast<int>(compressed_size), NumericCast<int>(remaining));
-			if (decompressed_size <= 0) {
-				return false;
-			}
-			src += compressed_size;
-			src_size -= compressed_size;
-			dst += decompressed_size;
-			dst_size -= decompressed_size;
-			remaining -= decompressed_size;
-		}
-	}
-	return dst_size == 0;
-}
-
-void ColumnReader::DecompressInternal(CompressionCodec::type codec, const_data_ptr_t src, idx_t src_size,
-                                      data_ptr_t dst, idx_t dst_size) {
-	switch (codec) {
-	case CompressionCodec::UNCOMPRESSED:
-		throw InternalException("Parquet data unexpectedly uncompressed");
-	case CompressionCodec::GZIP: {
-		MiniZStream s;
-		auto remaining_size = s.Decompress(const_char_ptr_cast(src), src_size, char_ptr_cast(dst), dst_size);
-		if (remaining_size != 0) {
-			throw DataCorruptionException(
-			    "Failed to read file \"%s\": GZIP uncompressed data size mismatch (expected %d, actual: %d)",
-			    Reader().GetFileName(), dst_size, dst_size - remaining_size);
-		}
-		break;
-	}
-	case CompressionCodec::LZ4:
-		if (TryDecompressLZ4Hadoop(src, src_size, dst, dst_size)) {
-			break;
-		}
-		// Early parquet-cpp writers used raw LZ4 under the legacy codec identifier.
-		DUCKDB_EXPLICIT_FALLTHROUGH;
-	case CompressionCodec::LZ4_RAW: {
-		auto res =
-		    duckdb_lz4::LZ4_decompress_safe(const_char_ptr_cast(src), char_ptr_cast(dst),
-		                                    UnsafeNumericCast<int32_t>(src_size), UnsafeNumericCast<int32_t>(dst_size));
-		if (res != NumericCast<int>(dst_size)) {
-			throw InvalidInputException("Failed to read file \"%s\": LZ4 decompression failure",
-			                            Reader().GetFileName());
-		}
-		break;
-	}
-	case CompressionCodec::SNAPPY: {
-		{
-			size_t uncompressed_size = 0;
-			auto res = duckdb_snappy::GetUncompressedLength(const_char_ptr_cast(src), src_size, &uncompressed_size);
-			if (!res) {
-				throw InvalidInputException("Failed to read file \"%s\": Snappy decompression failure",
-				                            Reader().GetFileName());
-			}
-			if (uncompressed_size != dst_size) {
-				throw InvalidInputException(
-				    "Failed to read file \"%s\": Snappy decompression failure: Uncompressed data size mismatch",
-				    Reader().GetFileName());
-			}
-		}
-		auto res = duckdb_snappy::RawUncompress(const_char_ptr_cast(src), src_size, char_ptr_cast(dst));
-		if (!res) {
-			throw InvalidInputException("Failed to read file \"%s\": Snappy decompression failure",
-			                            Reader().GetFileName());
-		}
-		break;
-	}
-	case CompressionCodec::ZSTD: {
-		auto res = duckdb_zstd::ZSTD_decompress(dst, dst_size, src, src_size);
-		if (duckdb_zstd::ZSTD_isError(res) || res != dst_size) {
-			throw InvalidInputException("Failed to read file \"%s\": ZSTD Decompression failure",
-			                            Reader().GetFileName());
-		}
-		break;
-	}
-	case CompressionCodec::BROTLI: {
-		auto state = duckdb_brotli::BrotliDecoderCreateInstance(nullptr, nullptr, nullptr);
-		size_t total_out = 0;
-		auto src_size_size_t = NumericCast<size_t>(src_size);
-		auto dst_size_size_t = NumericCast<size_t>(dst_size);
-
-		auto res = duckdb_brotli::BrotliDecoderDecompressStream(state, &src_size_size_t, &src, &dst_size_size_t, &dst,
-		                                                        &total_out);
-		duckdb_brotli::BrotliDecoderDestroyInstance(state);
-		if (res != duckdb_brotli::BROTLI_DECODER_RESULT_SUCCESS) {
-			throw InvalidInputException("Failed to read file \"%s\": Brotli Decompression failure",
-			                            Reader().GetFileName());
-		}
-		if (total_out != dst_size) {
-			throw DataCorruptionException(
-			    "Failed to read file \"%s\": Brotli uncompressed data size mismatch (expected %d, actual: %d)",
-			    Reader().GetFileName(), dst_size, total_out);
-		}
-		break;
-	}
-
-	default: { // LCOV_EXCL_START
-		duckdb::stringstream codec_name;
-		codec_name << codec;
-		throw InvalidInputException("Failed to read file \"%s\": Unsupported compression codec \"%s\". Supported "
-		                            "options are uncompressed, brotli, gzip, lz4, lz4_raw, snappy or zstd",
-		                            Reader().GetFileName(), codec_name.str());
-	} // LCOV_EXCL_STOP
-	}
+	decompressor->Decompress(chunk->meta_data.codec, compressed_buffer.GetCurrentLoc(), compressed_page_size,
+	                         block->GetCurrentLoc(), page_hdr.uncompressed_page_size, Reader().GetFileName());
 }
 
 void ColumnReader::PrepareDataPage(PageHeader &page_hdr) {
@@ -893,23 +799,25 @@ void ColumnReader::PrepareDataPage(PageHeader &page_hdr) {
 	auto page_encoding = is_v1 ? v1_header.encoding : v2_header.encoding;
 
 	if (HasRepeats()) {
-		uint32_t rep_length = is_v1 ? block->read<uint32_t>() : v2_header.repetition_levels_byte_length;
-		block->available(rep_length);
-		repeated_decoder =
-		    make_uniq<RleBpDecoder>(block->ptr, rep_length, RleBpDecoder::ComputeBitWidthFromMaxValue(MaxRepeat()));
-		block->inc(rep_length);
+		uint32_t rep_length = is_v1 ? block->Read<uint32_t>() : v2_header.repetition_levels_byte_length;
+		block->Available(rep_length);
+		repeated_decoder_offset = block->GetOffset();
+		repeated_decoder = make_uniq<RleBpDecoder>(block->GetCurrentLoc(), rep_length,
+		                                           RleBpDecoder::ComputeBitWidthFromMaxValue(MaxRepeat()));
+		block->Inc(rep_length);
 	} else if (is_v2 && v2_header.repetition_levels_byte_length > 0) {
-		block->inc(v2_header.repetition_levels_byte_length);
+		block->Inc(v2_header.repetition_levels_byte_length);
 	}
 
 	if (HasDefines()) {
-		uint32_t def_length = is_v1 ? block->read<uint32_t>() : v2_header.definition_levels_byte_length;
-		block->available(def_length);
-		defined_decoder =
-		    make_uniq<RleBpDecoder>(block->ptr, def_length, RleBpDecoder::ComputeBitWidthFromMaxValue(MaxDefine()));
-		block->inc(def_length);
+		uint32_t def_length = is_v1 ? block->Read<uint32_t>() : v2_header.definition_levels_byte_length;
+		block->Available(def_length);
+		defined_decoder_offset = block->GetOffset();
+		defined_decoder = make_uniq<RleBpDecoder>(block->GetCurrentLoc(), def_length,
+		                                          RleBpDecoder::ComputeBitWidthFromMaxValue(MaxDefine()));
+		block->Inc(def_length);
 	} else if (is_v2 && v2_header.definition_levels_byte_length > 0) {
-		block->inc(v2_header.definition_levels_byte_length);
+		block->Inc(v2_header.definition_levels_byte_length);
 	}
 
 	switch (page_encoding) {
@@ -967,9 +875,7 @@ void ColumnReader::BeginRead(data_ptr_t define_out, data_ptr_t repeat_out) {
 
 idx_t ColumnReader::ReadPageHeaders(idx_t max_read, optional_ptr<const TableFilter> filter,
                                     optional_ptr<TableFilterState> filter_state, idx_t rows_to_skip) {
-	int8_t page_ordinal = 0;
 	while (page_rows_available == 0) {
-		aad_crypto_metadata.page_ordinal = page_ordinal;
 		PrepareRead(filter, filter_state, rows_to_skip);
 		page_ordinal++;
 	}
@@ -1002,6 +908,35 @@ bool ColumnReader::PrepareRead(idx_t read_now, data_ptr_t define_out, data_ptr_t
 	return true; // No defines, so everything is valid
 }
 
+void ColumnReader::PinBlock() {
+	if (block) {
+		block->Pin(GetBufferManager());
+		RebaseDecoders();
+	}
+}
+
+void ColumnReader::RebaseDecoders() {
+	// Block's offset has moved on so we need to use the decoders own stored offset to calculate current location.
+	RebaseDecoder(repeated_decoder, *block, repeated_decoder_offset);
+	RebaseDecoder(defined_decoder, *block, defined_decoder_offset);
+	switch (encoding) {
+	case ColumnEncoding::DICTIONARY:
+		dictionary_decoder.Rebase();
+		break;
+	case ColumnEncoding::DELTA_BINARY_PACKED:
+		delta_binary_packed_decoder.Rebase();
+		break;
+	case ColumnEncoding::RLE:
+		rle_decoder.Rebase();
+		break;
+	case ColumnEncoding::BYTE_STREAM_SPLIT:
+		byte_stream_split_decoder.Rebase();
+		break;
+	default:
+		break;
+	}
+}
+
 void ColumnReader::ReadData(idx_t read_now, data_ptr_t define_out, data_ptr_t repeat_out, Vector &result,
                             idx_t result_offset) {
 	// flatten the result vector if required
@@ -1018,6 +953,9 @@ void ColumnReader::ReadData(idx_t read_now, data_ptr_t define_out, data_ptr_t re
 		page_rows_available -= read_now;
 		return;
 	}
+
+	BlockPinGuard pin_guard(*this);
+
 	// read the defines/repeats
 	const auto all_valid = PrepareRead(read_now, define_out, repeat_out, result_offset);
 	if (!IsRoot() && AllValuesAreNull()) {
@@ -1134,10 +1072,17 @@ void ColumnReader::DirectSelect(ColumnReaderInput &input, Vector &result, const 
 	auto read_now = ReadPageHeaders(to_read);
 
 	// we can only push the filter into the decoder if we are reading the ENTIRE vector in one go
-	if (read_now == to_read && encoding == ColumnEncoding::PLAIN) {
+	const bool select_delta_lengths = encoding == ColumnEncoding::DELTA_LENGTH_BYTE_ARRAY &&
+	                                  DeltaLengthByteArrayDecoder::PrefersSelect(approved_tuple_count, read_now);
+	if (!page_is_filtered_out && read_now == to_read && (encoding == ColumnEncoding::PLAIN || select_delta_lengths)) {
+		BlockPinGuard pin_guard(*this);
 		const auto all_valid = PrepareRead(read_now, define_out, repeat_out, 0);
 		const auto define_ptr = all_valid ? nullptr : static_cast<uint8_t *>(define_out);
-		PlainSelect(block, define_ptr, read_now, result, sel, approved_tuple_count);
+		if (select_delta_lengths) {
+			delta_length_byte_array_decoder.Select(block, define_ptr, read_now, result, sel, approved_tuple_count);
+		} else {
+			PlainSelect(block, define_ptr, read_now, result, sel, approved_tuple_count);
+		}
 
 		page_rows_available -= read_now;
 		FinishRead(to_read);
@@ -1166,13 +1111,15 @@ void ColumnReader::DirectFilter(ColumnReaderInput &input, Vector &result, const 
 	auto &repeat_out = input.repeat_out;
 
 	auto to_read = num_values;
+	dictionary_decoder.ResetFilter(filter_state);
 
 	// prepare the first read if we haven't yet
 	BeginRead(define_out, repeat_out);
 	auto read_now = ReadPageHeaders(to_read, &filter, &filter_state);
 
 	// we can only push the filter into the decoder if we are reading the ENTIRE vector in one go
-	if (encoding == ColumnEncoding::DICTIONARY && read_now == to_read && dictionary_decoder.HasFilter()) {
+	if (encoding == ColumnEncoding::DICTIONARY && read_now == to_read && dictionary_decoder.HasFilter(filter_state)) {
+		BlockPinGuard pin_guard(*this);
 		if (page_is_filtered_out) {
 			// the page has been filtered out entirely - skip
 			approved_tuple_count = 0;
@@ -1214,6 +1161,9 @@ void ColumnReader::ApplyPendingSkips(data_ptr_t define_out, data_ptr_t repeat_ou
 	data_t skip_repeats[STANDARD_VECTOR_SIZE];
 	data_ptr_t skip_define_out = HasDefines() ? skip_defines : define_out;
 	data_ptr_t skip_repeat_out = HasRepeats() ? skip_repeats : repeat_out;
+
+	BlockPinGuard pin_guard(*this);
+
 	// start reading but do not apply skips (we are skipping now)
 	BeginRead(nullptr, nullptr);
 
@@ -1275,6 +1225,9 @@ static unique_ptr<ColumnReader> CreateDecimalReader(const ParquetReader &reader,
 		return make_uniq<TemplatedColumnReader<int64_t, TemplatedParquetValueConversion<T>>>(reader, schema);
 	case PhysicalType::INT128:
 		return make_uniq<TemplatedColumnReader<hugeint_t, TemplatedParquetValueConversion<T>>>(reader, schema);
+	case PhysicalType::VARCHAR:
+		// a wide decimal (a BIGNUM blob) backed by an integer column
+		return ParquetDecimalUtils::CreateReader(reader, schema);
 	default:
 		throw NotImplementedException("Unimplemented internal type for CreateDecimalReader");
 	}
@@ -1320,9 +1273,6 @@ unique_ptr<ColumnReader> ColumnReader::CreateReader(const ParquetReader &reader,
 		}
 		return make_uniq<TemplatedColumnReader<float, TemplatedParquetValueConversion<float>>>(reader, schema);
 	case LogicalTypeId::DOUBLE:
-		if (schema.type_info == ParquetExtraTypeInfo::DECIMAL_BYTE_ARRAY) {
-			return ParquetDecimalUtils::CreateReader(reader, schema);
-		}
 		return make_uniq<TemplatedColumnReader<double, TemplatedParquetValueConversion<double>>>(reader, schema);
 	case LogicalTypeId::TIMESTAMP:
 	case LogicalTypeId::TIMESTAMP_TZ:

@@ -84,7 +84,7 @@ TEST_CASE("Test a custom log storage in the CAPI with extra data", "[capi]") {
 	REQUIRE(state == DuckDBError);
 
 	REQUIRE_NO_FAIL(tester.Query("SET enable_logging = true;"));
-	REQUIRE_NO_FAIL(tester.Query("SET logging_storage = 'MyCustomStorage';"));
+	REQUIRE_NO_FAIL(tester.Query("SET logging_sink = 'MyCustomStorage';"));
 	REQUIRE_NO_FAIL(tester.Query("SELECT write_log('HELLO, BRO');"));
 
 	REQUIRE(my_log_store.Contains("INFO, QueryLog, SELECT write_log('HELLO, BRO');"));
@@ -105,7 +105,7 @@ TEST_CASE("Test logging silent exceptions using a custom log storage in the CAPI
 	duckdb_register_log_storage(tester.database, log_storage);
 
 	REQUIRE_NO_FAIL(tester.Query("CALL enable_logging(level = 'error');"));
-	REQUIRE_NO_FAIL(tester.Query("SET logging_storage = 'MyCustomStorage';"));
+	REQUIRE_NO_FAIL(tester.Query("SET logging_sink = 'MyCustomStorage';"));
 
 	auto path = TestCreatePath("log_storage_test.db");
 	REQUIRE_NO_FAIL(tester.Query("ATTACH '" + path + "'"));
@@ -162,7 +162,7 @@ TEST_CASE("Test a concurrent custom log storage in the CAPI", "[capi]") {
 
 	REQUIRE_NO_FAIL(tester.Query("PRAGMA disable_profiling;"));
 	REQUIRE_NO_FAIL(tester.Query("SET enable_logging = true;"));
-	REQUIRE_NO_FAIL(tester.Query("SET logging_storage = 'MyCustomStorage';"));
+	REQUIRE_NO_FAIL(tester.Query("SET logging_sink = 'MyCustomStorage';"));
 
 	duckdb::vector<std::thread> workers;
 	for (idx_t worker_id = 0; worker_id < 10; worker_id++) {
@@ -181,4 +181,39 @@ TEST_CASE("Test a concurrent custom log storage in the CAPI", "[capi]") {
 	}
 
 	duckdb_destroy_log_storage(&log_storage);
+}
+
+static idx_t rejected_storage_delete_count = 0;
+
+TEST_CASE("Test a rejected log storage keeps sole ownership of its extra data in the CAPI", "[capi]") {
+	CAPITester tester;
+	REQUIRE(tester.OpenDatabase(nullptr));
+
+	// a fresh handle whose name collides with a built-in sink: the registration is rejected
+	auto log_storage = duckdb_create_log_storage();
+	duckdb_log_storage_set_write_log_entry(log_storage, WriteLogEntry);
+	duckdb_log_storage_set_name(log_storage, "stdout");
+	rejected_storage_delete_count = 0;
+	auto my_extra_data = new MyCopyFunctionExtraData();
+	duckdb_log_storage_set_extra_data(log_storage, my_extra_data, [](void *extra_data) {
+		rejected_storage_delete_count++;
+		delete static_cast<MyCopyFunctionExtraData *>(extra_data);
+	});
+	REQUIRE(duckdb_register_log_storage(tester.database, log_storage) == DuckDBError);
+
+	// the handle still owns the extra data: the rejected registration must not have freed it
+	REQUIRE(rejected_storage_delete_count == 0);
+
+	// a rejected handle can be fixed up and registered after all
+	duckdb_log_storage_set_name(log_storage, "MyRejectedStorage");
+	REQUIRE(duckdb_register_log_storage(tester.database, log_storage) == DuckDBSuccess);
+	REQUIRE(rejected_storage_delete_count == 0);
+
+	// the registered sink owns the extra data now; destroying the handle must not free it either
+	duckdb_destroy_log_storage(&log_storage);
+	REQUIRE(rejected_storage_delete_count == 0);
+
+	// closing the database tears down the registered sink, which frees the extra data exactly once
+	tester.Cleanup();
+	REQUIRE(rejected_storage_delete_count == 1);
 }

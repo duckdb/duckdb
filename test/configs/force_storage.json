@@ -56,7 +56,8 @@
         "test/sql/delete/piecemeal_delete_checkpoint_compress.test_slow",
         "test/sql/pragma/profiling/test_custom_profiling_memory_and_temp_dir.test_slow",
         "test/sql/index/art/vacuum/test_art_vacuum_strings.test_slow",
-        "test/sql/index/art/vacuum/test_art_vacuum_integers.test_slow"
+        "test/sql/index/art/vacuum/test_art_vacuum_integers.test_slow",
+        "test/sql/index/variant_index_size.test"
       ]
     },
     {
@@ -73,7 +74,15 @@
         "test/sql/types/geo/geometry_vertex_extract.test",
         "test/sql/types/geo/geometry_shred_more.test",
         "test/sql/types/geo/geometry_from_wkb_stats.test",
-        "test/sql/sample/can_sample_from_ingested_files.test"
+        "test/sql/types/geo/geography.test",
+        "test/sql/types/geo/geography_blob_cast.test",
+        "test/sql/types/geo/geography_coverage.test",
+        "test/sql/types/geo/geography_parquet.test",
+        "test/sql/types/geo/geography_stats.test",
+        "test/sql/sample/can_sample_from_ingested_files.test",
+        "test/sql/binder/empty_column_alias.test",
+        "test/sql/export/export_empty_names.test",
+        "test/sql/parser/empty_quoted_identifier.test"
       ]
     },
     {
@@ -141,6 +150,7 @@
         "test/fuzzer/duckfuzz/to_weeks_overflow.test",
         "test/fuzzer/duckfuzz/tuple_data_empty_heap.test",
         "test/fuzzer/duckfuzz/union_dict_tag.test",
+        "test/fuzzer/duckfuzz/vector_type.test",
         "test/fuzzer/duckfuzz/visit_operator_expressions_in_column_lifetime_analyzer.test",
         "test/fuzzer/duckfuzz/window_negate_stats.test",
         "test/fuzzer/duckfuzz/window_null_range.test",
@@ -165,6 +175,7 @@
         "test/sql/aggregate/aggregates/mode_test_all_types.test_slow",
         "test/sql/aggregate/aggregates/quantile_test_all_types.test_slow",
         "test/sql/copy/csv/duck_fuzz/test_internal_4048.test",
+        "test/sql/copy/parquet/writer/parquet_test_all_types.test",
         "test/sql/function/generic/least_greatest_types.test",
         "test/sql/function/list/aggregates/minmax_all_types.test_slow",
         "test/sql/function/list/list_distinct.test",

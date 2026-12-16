@@ -1,6 +1,7 @@
 #include "catch.hpp"
+#include "test_exception_matcher.hpp"
 #include "duckdb/common/error_data.hpp"
-#include "duckdb/common/file_system.hpp"
+#include "duckdb/common/base_file_system.hpp"
 #include "duckdb/common/optional_idx.hpp"
 #include "duckdb/main/extension_helper.hpp"
 #include "test_helpers.hpp"
@@ -19,6 +20,7 @@
 #include <sys/resource.h>
 #include <thread>
 #include <unistd.h>
+#include "duckdb/main/settings.hpp"
 #endif
 
 using namespace duckdb;
@@ -77,8 +79,8 @@ unique_ptr<DuckDB> OpenDatabaseWithSigningKey(DBConfig &config, const string &re
 //! Opens a database without worker threads, which hashes the chunks on the checking thread, as a starting database
 //! does for the extensions it loads
 unique_ptr<DuckDB> OpenDatabaseWithoutWorkers(DBConfig &config, const string &repository_directory) {
-	config.options.maximum_threads = 1;
-	config.options.async_threads = 0;
+	Settings::Set<ThreadsSetting>(config, SetScope::GLOBAL, Value::BIGINT(1));
+	Settings::Set<AsyncThreadsSetting>(config, SetScope::GLOBAL, Value::BIGINT(0));
 	return OpenDatabaseWithSigningKey(config, repository_directory);
 }
 
@@ -89,7 +91,7 @@ bool SignatureVerifies(DuckDB &db, const vector<char> &buffer) {
 }
 
 //! Serves the signed buffer as the file of an extension, and fails every read of one chunk when one is given
-class SignedFileSystem : public FileSystem {
+class SignedFileSystem : public BaseFileSystem {
 public:
 	SignedFileSystem(const vector<char> &buffer_p, optional_idx unreadable_chunk_p)
 	    : buffer(buffer_p), unreadable_chunk(unreadable_chunk_p) {
@@ -116,7 +118,7 @@ private:
 
 class SignedFileHandle : public FileHandle {
 public:
-	explicit SignedFileHandle(FileSystem &file_system)
+	explicit SignedFileHandle(BaseFileSystem &file_system)
 	    : FileHandle(file_system, "signed.duckdb_extension", FileFlags::FILE_FLAGS_READ) {
 	}
 
@@ -136,16 +138,8 @@ bool FileSignatureVerifies(DuckDB &db, SignedFileSystem &file_system) {
 
 //! The check of a file with an unreadable chunk fails with the read error of that chunk
 void RequireReadError(DuckDB &db, SignedFileSystem &file_system) {
-	bool failed = false;
-	try {
-		FileSignatureVerifies(db, file_system);
-	} catch (std::exception &ex) {
-		ErrorData error(ex);
-		REQUIRE(error.Type() == ExceptionType::IO);
-		REQUIRE(StringUtil::Contains(error.RawMessage(), "could not be read"));
-		failed = true;
-	}
-	REQUIRE(failed);
+	REQUIRE_THROWS_MATCHES(FileSignatureVerifies(db, file_system), std::exception,
+	                       ExceptionMatches(ExceptionType::IO, Catch::Contains("could not be read")));
 }
 
 #ifdef SIGNATURE_CHECK_TEST_HAS_DEFAULT_PTHREAD_ATTRIBUTES

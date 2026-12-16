@@ -4,7 +4,11 @@
 #include "duckdb/transaction/commit_state.hpp"
 
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
+#include "duckdb/execution/index/bound_index.hpp"
 #include "duckdb/main/attached_database.hpp"
+#include "duckdb/main/client_context.hpp"
+#include "duckdb/main/context.hpp"
+#include "duckdb/main/settings.hpp"
 #include "duckdb/main/valid_checker.hpp"
 #include "duckdb/planner/table_filter.hpp"
 #include "duckdb/storage/data_table.hpp"
@@ -21,73 +25,83 @@
 namespace duckdb {
 
 LocalTableStorage::LocalTableStorage(Context &context, DataTable &table)
-    : context(context), table_ref(table), allocator(Allocator::Get(table.db)), deleted_rows(0),
-      optimistic_writer(context, table) {
+    : table_ref(table), allocator(Allocator::Get(table.db)), deleted_rows(0), optimistic_writer(table),
+      indexes(make_shared_ptr<LocalStorageIndexes>()) {
 	auto types = table.GetTypes();
 	auto data_table_info = table.GetDataTableInfo();
-	row_groups = optimistic_writer.CreateCollection(table, types, OptimisticWritePartialManagers::GLOBAL);
+	row_groups = optimistic_writer.CreateCollection(context, table, types, OptimisticWritePartialManagers::GLOBAL);
 	auto &collection = *row_groups->collection;
 	collection.InitializeEmpty();
 
 	// Create the transaction-local delete and append indexes.
-	data_table_info->GetIndexes().InitializeLocalIndexes(delete_indexes, append_indexes);
+	data_table_info->GetIndexes().InitializeLocalIndexes(GetDeleteIndexes(), GetAppendIndexes());
+}
+
+//! The storage of the old version of the table stays as it is: it shares the indexes and the persistent column
+//! data with the new version, and is not used for commit or rollback anymore
+static void PrepareParentForAlter(ClientContext &context, LocalTableStorage &parent) {
+	if (parent.HasOptimisticCollections()) {
+		throw TransactionException("Cannot alter a table that is being written to by another statement");
+	}
+	// finish the partially written blocks: the new version does not take over the writer
+	parent.GetOptimisticWriter().FinalFlush(context.GetContext());
+}
+
+static unique_ptr<OptimisticWriteCollection> CreateAlteredCollection(shared_ptr<RowGroupCollection> collection) {
+	auto result = make_uniq<OptimisticWriteCollection>();
+	result->collection = std::move(collection);
+	return result;
 }
 
 LocalTableStorage::LocalTableStorage(ClientContext &context, DataTable &new_data_table, LocalTableStorage &parent,
                                      const idx_t alter_column_index, const LogicalType &target_type,
-                                     const vector<StorageIndex> &bound_columns, Expression &cast_expr,
+                                     const vector<StorageIndex> &bound_columns, ExpressionExecutor &cast_executor,
                                      TransactionData transaction)
-    : context(parent.context), table_ref(new_data_table), allocator(Allocator::Get(new_data_table.db)),
-      deleted_rows(parent.deleted_rows.load()), optimistic_collections(std::move(parent.optimistic_collections)),
-      optimistic_writer(new_data_table, parent.optimistic_writer) {
+    : table_ref(new_data_table), allocator(Allocator::Get(new_data_table.db)), deleted_rows(parent.deleted_rows.load()),
+      optimistic_writer(new_data_table), indexes(parent.indexes) {
+	PrepareParentForAlter(context, parent);
 	// Alter the column type.
 	auto &parent_collection = *parent.row_groups->collection;
-	auto new_collection =
-	    parent_collection.AlterType(context, alter_column_index, target_type, bound_columns, cast_expr, transaction);
+	auto new_collection = parent_collection.AlterType(context, alter_column_index, target_type, bound_columns,
+	                                                  cast_executor, transaction);
 	parent_collection.CommitDropColumn(alter_column_index);
-	row_groups = std::move(parent.row_groups);
-	row_groups->collection = std::move(new_collection);
-	row_groups->ResetCollectionAccounting();
-
-	append_indexes.Move(parent.append_indexes);
-	delete_indexes.Move(parent.delete_indexes);
+	row_groups = CreateAlteredCollection(std::move(new_collection));
 }
 
-LocalTableStorage::LocalTableStorage(DataTable &new_data_table, LocalTableStorage &parent,
+LocalTableStorage::LocalTableStorage(ClientContext &context, DataTable &new_data_table, LocalTableStorage &parent,
                                      const idx_t drop_column_index)
-    : context(parent.context), table_ref(new_data_table), allocator(Allocator::Get(new_data_table.db)),
-      deleted_rows(parent.deleted_rows.load()), optimistic_collections(std::move(parent.optimistic_collections)),
-      optimistic_writer(new_data_table, parent.optimistic_writer) {
+    : table_ref(new_data_table), allocator(Allocator::Get(new_data_table.db)), deleted_rows(parent.deleted_rows.load()),
+      optimistic_writer(new_data_table), indexes(parent.indexes) {
+	PrepareParentForAlter(context, parent);
 	// Remove the column from the previous table storage.
 	auto &parent_collection = *parent.row_groups->collection;
 	auto new_collection = parent_collection.RemoveColumn(drop_column_index);
 	parent_collection.CommitDropColumn(drop_column_index);
-	row_groups = std::move(parent.row_groups);
-	row_groups->collection = std::move(new_collection);
-	row_groups->ResetCollectionAccounting();
-
-	append_indexes.Move(parent.append_indexes);
-	delete_indexes.Move(parent.delete_indexes);
+	row_groups = CreateAlteredCollection(std::move(new_collection));
 }
 
 LocalTableStorage::LocalTableStorage(ClientContext &context, DataTable &new_dt, LocalTableStorage &parent,
                                      ColumnDefinition &new_column, ExpressionExecutor &default_executor)
-    : context(parent.context), table_ref(new_dt), allocator(Allocator::Get(new_dt.db)),
-      deleted_rows(parent.deleted_rows.load()), optimistic_collections(std::move(parent.optimistic_collections)),
-      optimistic_writer(new_dt, parent.optimistic_writer) {
+    : table_ref(new_dt), allocator(Allocator::Get(new_dt.db)), deleted_rows(parent.deleted_rows.load()),
+      optimistic_writer(new_dt), indexes(parent.indexes) {
+	PrepareParentForAlter(context, parent);
 	auto &parent_collection = *parent.row_groups->collection;
 	auto new_collection = parent_collection.AddColumn(context, new_column, default_executor);
-	row_groups = std::move(parent.row_groups);
-	row_groups->collection = std::move(new_collection);
-	row_groups->ResetCollectionAccounting();
-	append_indexes.Move(parent.append_indexes);
-	delete_indexes.Move(parent.delete_indexes);
+	row_groups = CreateAlteredCollection(std::move(new_collection));
+}
+
+LocalTableStorage::LocalTableStorage(ClientContext &context, DataTable &new_dt, LocalTableStorage &parent)
+    : table_ref(new_dt), allocator(Allocator::Get(new_dt.db)), deleted_rows(parent.deleted_rows.load()),
+      optimistic_writer(new_dt), indexes(parent.indexes) {
+	// a new constraint does not change the data: the row groups are shared with the old version
+	PrepareParentForAlter(context, parent);
+	row_groups = CreateAlteredCollection(parent.row_groups->collection);
 }
 
 LocalTableStorage::~LocalTableStorage() {
 }
 
-void LocalTableStorage::InitializeScan(const QueryContext &scan_context, CollectionScanState &state,
+void LocalTableStorage::InitializeScan(Context &scan_context, CollectionScanState &state,
                                        optional_ptr<TableFilterSet> table_filters) {
 	auto &collection = *row_groups->collection;
 	if (collection.GetTotalRows() == 0) {
@@ -122,25 +136,30 @@ idx_t LocalTableStorage::EstimatedSize() const {
 	}
 
 	// return the size of the appended rows and the index size
-	return data_size + append_indexes.GetInMemorySize();
+	return data_size + GetAppendIndexes().GetInMemorySize();
 }
 
-void LocalTableStorage::WriteNewRowGroup(idx_t flushed_row_group_idx) {
+void LocalTableStorage::WriteNewRowGroup(Context &context, idx_t flushed_row_group_idx) {
+	// a flush replaces row groups: skip it while they are in use, the row groups are written at the latest on commit
+	auto flush_key = flush_lock.TryGetExclusiveLock();
+	if (!flush_key) {
+		return;
+	}
 	if (deleted_rows != 0) {
 		// we have deletes - we cannot merge row groups
 		return;
 	}
-	optimistic_writer.WriteNewRowGroup(*row_groups, flushed_row_group_idx);
+	optimistic_writer.WriteNewRowGroup(context, *row_groups, flushed_row_group_idx);
 }
 
-void LocalTableStorage::FlushBlocks() {
+void LocalTableStorage::FlushBlocks(Context &context) {
 	auto &collection = *row_groups->collection;
 	const idx_t row_group_size = collection.GetRowGroupSize();
 	if (collection.GetTotalRows() >= row_group_size) {
 		// write any unflushed row groups
-		optimistic_writer.WriteUnflushedRowGroups(*row_groups);
+		optimistic_writer.WriteUnflushedRowGroups(context, *row_groups);
 	}
-	optimistic_writer.FinalFlush();
+	optimistic_writer.FinalFlush(context);
 }
 
 bool LocalTableStorage::WritesToDisk() const {
@@ -188,7 +207,7 @@ ErrorData LocalTableStorage::AppendToIndexes(DuckTransaction &transaction, RowGr
 			table_chunk.data[col_id].Reference(index_chunk.data[i]);
 		}
 
-		error = index_list.Append(delete_indexes, table_chunk, start_row, index_append_mode, checkpoint_id);
+		error = index_list.Append(GetDeleteIndexes(), table_chunk, start_row, index_append_mode, checkpoint_id);
 		if (error.HasError()) {
 			break;
 		}
@@ -197,37 +216,52 @@ ErrorData LocalTableStorage::AppendToIndexes(DuckTransaction &transaction, RowGr
 	return error;
 }
 
-void LocalTableStorage::AppendToTable(DuckTransaction &transaction, TableAppendState &append_state) {
+ErrorData LocalTableStorage::AppendToTable(DuckTransaction &transaction, TableAppendState &append_state) {
 	auto &table = table_ref.get();
-	table.InitializeAppend(transaction, append_state);
-	auto &collection = *row_groups->collection;
-	for (auto &table_chunk : collection.Chunks(transaction)) {
-		// Append to the base table.
-		table.Append(table_chunk, append_state);
+	const auto index_end = append_state.current_row;
+	try {
+		table.InitializeAppend(transaction, append_state);
+		auto &collection = *row_groups->collection;
+		for (auto &table_chunk : collection.Chunks(transaction)) {
+			// Append to the base table.
+			table.Append(table_chunk, append_state);
+		}
+		table.FinalizeAppend(transaction, append_state);
+	} catch (std::exception &ex) {
+		// remove the rows and index entries that the failed append added
+		table.RevertFailedAppend(append_state);
+		// free the memory of the reverted rows before this storage is scanned again
+		append_state.row_group_append_state.states.reset();
+		append_state.row_groups.reset();
+		auto revert_error = RevertAppendToIndexes(transaction, append_state.row_start, index_end);
+		if (revert_error.HasError()) {
+			revert_error.Throw();
+		}
+		return ErrorData(ex);
 	}
-	table.FinalizeAppend(transaction, append_state);
+	return ErrorData();
 }
 
-void LocalTableStorage::AppendToIndexes(DuckTransaction &transaction, TableAppendState &append_state) {
+ErrorData LocalTableStorage::AppendToIndexes(DuckTransaction &transaction, TableAppendState &append_state) {
 	// In this function, we might scan all table columns,
 	// as we might also append to the table itself (append_to_table).
 	auto &table = table_ref.get();
 	if (!table.HasIndexes()) {
 		// no indexes to append to
-		return;
+		return ErrorData();
 	}
 	auto data_table_info = table.GetDataTableInfo();
 	auto &index_list = data_table_info->GetIndexes();
 	auto &collection = *row_groups->collection;
 	auto error = AppendToIndexes(transaction, collection, index_list, table.GetTypes(), append_state.current_row);
 	if (error.HasError()) {
-		// Revert all appended row IDs.
+		// the failing chunk's keys were already removed; revert the chunks appended before it
 		auto revert_error = RevertAppendToIndexes(transaction, append_state.row_start, append_state.current_row);
 		if (revert_error.HasError()) {
 			revert_error.Throw();
 		}
-		error.Throw();
 	}
+	return error;
 }
 
 ErrorData LocalTableStorage::RevertAppendToIndexes(DuckTransaction &transaction, row_t row_start, row_t row_end) {
@@ -271,13 +305,45 @@ PhysicalIndex LocalTableStorage::CreateOptimisticCollection(unique_ptr<Optimisti
 
 OptimisticWriteCollection &LocalTableStorage::GetOptimisticCollection(const PhysicalIndex collection_index) {
 	lock_guard<mutex> l(collections_lock);
-	auto &collection = optimistic_collections[collection_index.index];
-	return *collection;
+	if (collection_index.index >= optimistic_collections.size() || !optimistic_collections[collection_index.index]) {
+		// the table was altered by a connection that shares the transaction while the statement was running
+		throw TransactionException("The table was modified concurrently by a connection sharing the transaction");
+	}
+	return *optimistic_collections[collection_index.index];
 }
 
 void LocalTableStorage::ResetOptimisticCollection(const PhysicalIndex collection_index) {
 	lock_guard<mutex> l(collections_lock);
+	if (collection_index.index >= optimistic_collections.size()) {
+		throw TransactionException("The table was modified concurrently by a connection sharing the transaction");
+	}
 	optimistic_collections[collection_index.index].reset();
+}
+
+StorageLockKey LocalTableStorage::LockShared() {
+	auto key = flush_lock.GetSharedLock();
+	if (replaced_by_alter) {
+		throw TransactionException("The table was altered concurrently by a connection sharing the transaction");
+	}
+	return key;
+}
+
+StorageLockKey LocalTableStorage::LockAppend() {
+	auto key = append_lock.GetExclusiveLock();
+	if (replaced_by_alter) {
+		throw TransactionException("The table was altered concurrently by a connection sharing the transaction");
+	}
+	return key;
+}
+
+bool LocalTableStorage::HasOptimisticCollections() {
+	lock_guard<mutex> l(collections_lock);
+	for (auto &collection : optimistic_collections) {
+		if (collection) {
+			return true;
+		}
+	}
+	return false;
 }
 
 OptimisticDataWriter &LocalTableStorage::GetOptimisticWriter() {
@@ -302,23 +368,49 @@ void LocalTableStorage::Rollback() {
 //===--------------------------------------------------------------------===//
 // LocalTableManager
 //===--------------------------------------------------------------------===//
-optional_ptr<LocalTableStorage> LocalTableManager::GetStorage(const DataTable &table) const {
-	lock_guard<mutex> l(table_storage_lock);
-	auto entry = table_storage.find(table);
-	return entry == table_storage.end() ? nullptr : entry->second.get();
+//! The statement bound the table before an ALTER of a connection sharing the transaction replaced it
+static void ThrowAlteredTableConflict() {
+	throw TransactionException("The table was altered concurrently by a connection sharing the transaction");
 }
 
-LocalTableStorage &LocalTableManager::GetOrCreateStorage(Context &context, DataTable &table) {
+shared_ptr<LocalTableStorage> LocalTableManager::GetStorage(const DataTable &table) const {
+	lock_guard<mutex> l(table_storage_lock);
+	auto entry = table_storage.find(table);
+	if (entry != table_storage.end()) {
+		return entry->second;
+	}
+	if (altered_tables.find(table) != altered_tables.end()) {
+		ThrowAlteredTableConflict();
+	}
+	return nullptr;
+}
+
+shared_ptr<LocalTableStorage> LocalTableManager::GetOrCreateStorage(Context &context, DataTable &table) {
 	lock_guard<mutex> l(table_storage_lock);
 	auto entry = table_storage.find(table);
 	if (entry == table_storage.end()) {
+		if (altered_tables.find(table) != altered_tables.end()) {
+			ThrowAlteredTableConflict();
+		}
 		auto new_storage = make_shared_ptr<LocalTableStorage>(context, table);
-		auto storage = new_storage.get();
-		table_storage.insert(make_pair(reference<const DataTable>(table), std::move(new_storage)));
-		return *storage;
-	} else {
-		return *entry->second.get();
+		table_storage.insert(make_pair(reference<const DataTable>(table), new_storage));
+		return new_storage;
 	}
+	return entry->second;
+}
+
+shared_ptr<LocalTableStorage> LocalTableManager::GetStorageForAlter(const DataTable &old_table) {
+	lock_guard<mutex> l(table_storage_lock);
+	auto entry = table_storage.find(old_table);
+	if (entry != table_storage.end()) {
+		return entry->second;
+	}
+	if (altered_tables.find(old_table) != altered_tables.end()) {
+		ThrowAlteredTableConflict();
+	}
+	// no connection sharing the transaction creates a storage of the old version that the ALTER would then drop
+	altered_tables.insert(old_table);
+	return nullptr;
 }
 
 bool LocalTableManager::IsEmpty() const {
@@ -335,6 +427,24 @@ shared_ptr<LocalTableStorage> LocalTableManager::MoveEntry(DataTable &table) {
 	auto storage_entry = std::move(entry->second);
 	table_storage.erase(entry);
 	return storage_entry;
+}
+
+void LocalTableManager::ReplaceEntry(DataTable &old_table, DataTable &new_table, shared_ptr<LocalTableStorage> entry) {
+	lock_guard<mutex> l(table_storage_lock);
+	auto old_entry = table_storage.find(old_table);
+	// the ALTER locked the storage, or GetStorageForAlter rejected the old version before one could be created
+	D_ASSERT((old_entry != table_storage.end()) == (entry != nullptr));
+	D_ASSERT(entry || altered_tables.find(old_table) != altered_tables.end());
+	// lookups of the old version fail from now on
+	altered_tables.insert(old_table);
+	if (old_entry != table_storage.end()) {
+		old_entry->second->replaced_by_alter = true;
+		table_storage.erase(old_entry);
+	}
+	if (entry) {
+		D_ASSERT(table_storage.find(new_table) == table_storage.end());
+		table_storage[new_table] = std::move(entry);
+	}
 }
 
 reference_map_t<const DataTable, shared_ptr<LocalTableStorage>> LocalTableManager::MoveEntries() {
@@ -367,11 +477,19 @@ void LocalTableManager::InsertEntry(DataTable &table, shared_ptr<LocalTableStora
 	table_storage[table] = std::move(entry);
 }
 
+StorageLock &LocalTableManager::GetNewIndexLock(const DataTableInfo &info) {
+	lock_guard<mutex> l(table_storage_lock);
+	auto &lock = new_index_locks[info];
+	if (!lock) {
+		lock = make_uniq<StorageLock>();
+	}
+	return *lock;
+}
+
 //===--------------------------------------------------------------------===//
 // LocalStorage
 //===--------------------------------------------------------------------===//
-LocalStorage::LocalStorage(Context &context, DuckTransaction &transaction)
-    : context(context), transaction(transaction) {
+LocalStorage::LocalStorage(DuckTransaction &transaction) : transaction(transaction) {
 }
 
 LocalStorage::CommitState::CommitState() {
@@ -392,12 +510,19 @@ LocalStorage &LocalStorage::Get(ClientContext &context, Catalog &catalog) {
 	return LocalStorage::Get(context, catalog.GetAttached());
 }
 
-void LocalStorage::InitializeScan(const QueryContext &context, DataTable &table, CollectionScanState &state,
+void LocalStorage::InitializeScan(Context &context, DataTable &table, CollectionScanState &state,
                                   optional_ptr<TableFilterSet> table_filters) {
 	auto storage = table_manager.GetStorage(table);
-	if (storage == nullptr || storage->GetCollection().GetTotalRows() == 0) {
+	if (storage == nullptr) {
 		return;
 	}
+	state.local_row_groups_lock.Reset();
+	state.local_storage = storage;
+	auto row_groups_lock = storage->LockShared();
+	if (storage->GetCollection().GetTotalRows() == 0) {
+		return;
+	}
+	state.local_row_groups_lock = std::move(row_groups_lock);
 	storage->InitializeScan(context, state, table_filters);
 }
 
@@ -412,6 +537,7 @@ void LocalStorage::InitializeParallelScan(DataTable &table, ParallelCollectionSc
 		state.vector_index = 0;
 		state.current_row_group = nullptr;
 	} else {
+		auto flush_key = storage->LockShared();
 		storage->GetCollection().InitializeParallelScan(state);
 	}
 }
@@ -431,18 +557,37 @@ optional_idx LocalStorage::NextParallelScan(ClientContext &context, DataTable &t
 	if (!storage) {
 		return optional_idx();
 	}
+	if (!scan_state.local_row_groups_lock) {
+		scan_state.local_storage = storage;
+		scan_state.local_row_groups_lock = storage->LockShared();
+	}
 	return storage->GetCollection().NextParallelScan(context, state, scan_state, initialize_columns);
 }
 
-void LocalStorage::InitializeAppend(LocalAppendState &state, DataTable &table, DuckTableEntry &table_entry) {
-	state.storage = &table_manager.GetOrCreateStorage(context, table);
+void LocalStorage::InitializeAppend(Context &context, LocalAppendState &state, DataTable &table,
+                                    DuckTableEntry &table_entry) {
+	state.context = &context;
+	state.append_lock.Reset();
+	state.storage = table_manager.GetOrCreateStorage(context, table);
+	state.append_lock = state.storage->LockAppend();
 	state.storage->table_entry = &table_entry;
+	state.storage->RemoveDroppedIndexes();
 	state.storage->GetCollection().InitializeAppend(TransactionData(transaction), state.append_state);
 }
 
-void LocalStorage::InitializeStorage(LocalAppendState &state, DataTable &table, DuckTableEntry &table_entry) {
-	state.storage = &table_manager.GetOrCreateStorage(context, table);
+void LocalStorage::InitializeStorage(Context &context, LocalAppendState &state, DataTable &table,
+                                     DuckTableEntry &table_entry) {
+	state.context = &context;
+	state.storage = table_manager.GetOrCreateStorage(context, table);
 	state.storage->table_entry = &table_entry;
+}
+
+void LocalTableStorage::RemoveDroppedIndexes() {
+	// The transaction-local indexes are created with the storage. An index that has left the table since, such as an
+	// index whose creation was rolled back by another transaction, is no longer enforced.
+	auto &table_indexes = table_ref.get().GetDataTableInfo()->GetIndexes();
+	table_indexes.RemoveDroppedLocalIndexes(GetAppendIndexes());
+	table_indexes.RemoveDroppedLocalIndexes(GetDeleteIndexes());
 }
 
 void LocalTableStorage::AppendToDeleteIndexes(Vector &row_ids, DataChunk &delete_chunk) {
@@ -466,26 +611,40 @@ void LocalTableStorage::AppendToDeleteIndexes(Vector &row_ids, DataChunk &delete
 	if (committed_count == 0) {
 		return;
 	}
+	if (committed_count == delete_chunk.size()) {
+		GetDeleteIndexes().AppendToDeleteIndexes(delete_chunk, row_ids);
+		return;
+	}
 
 	DataChunk committed_chunk;
-	committed_chunk.Initialize(Allocator::DefaultAllocator(), delete_chunk.GetTypes());
+	committed_chunk.InitializeEmpty(delete_chunk.GetTypes());
 	committed_chunk.Slice(delete_chunk, committed_sel, committed_count);
 
 	Vector committed_row_ids(row_ids, committed_sel, committed_count);
 	committed_row_ids.Flatten();
 
-	delete_indexes.AppendToDeleteIndexes(committed_chunk, committed_row_ids);
+	GetDeleteIndexes().AppendToDeleteIndexes(committed_chunk, committed_row_ids);
+}
+
+//! Counts the write with the statement of the client that performs it, if any
+static void CountWrite(optional_ptr<Context> context) {
+	auto client = Context::TryGetClientContext(context);
+	if (client) {
+		client->CountWrite();
+	}
 }
 
 void LocalStorage::Append(LocalAppendState &state, DuckTableEntry &table_entry, DataChunk &table_chunk) {
 	auto storage = state.storage;
 	storage->table_entry = &table_entry;
+	CountWrite(state.context);
 	auto offset = NumericCast<idx_t>(MAX_ROW_ID) + storage->GetCollection().GetNextRowId();
 	idx_t base_id = offset + state.append_state.total_append_count;
 
-	if (!storage->append_indexes.Empty()) {
-		auto error = storage->append_indexes.Append(storage->delete_indexes, table_chunk, NumericCast<row_t>(base_id),
-		                                            storage->index_append_mode, optional_idx());
+	if (!storage->GetAppendIndexes().Empty()) {
+		auto error =
+		    storage->GetAppendIndexes().Append(storage->GetDeleteIndexes(), table_chunk, NumericCast<row_t>(base_id),
+		                                       storage->index_append_mode, optional_idx());
 		if (error.HasError()) {
 			error.Throw();
 		}
@@ -496,21 +655,27 @@ void LocalStorage::Append(LocalAppendState &state, DuckTableEntry &table_entry, 
 
 	// Check if we should pre-emptively flush blocks to disk.
 	if (flushed_row_group_idx.IsValid()) {
-		storage->WriteNewRowGroup(flushed_row_group_idx.GetIndex());
+		storage->WriteNewRowGroup(*state.context, flushed_row_group_idx.GetIndex());
 	}
 }
 
 void LocalStorage::FinalizeAppend(LocalAppendState &state) {
 	state.storage->GetCollection().FinalizeAppend(state.append_state.transaction, state.append_state);
+	state.append_lock.Reset();
 }
 
-void LocalStorage::LocalMerge(DataTable &table, DuckTableEntry &table_entry, OptimisticWriteCollection &collection) {
-	auto &storage = table_manager.GetOrCreateStorage(context, table);
+void LocalStorage::LocalMerge(Context &context, DataTable &table, DuckTableEntry &table_entry,
+                              OptimisticWriteCollection &collection) {
+	auto storage_ptr = table_manager.GetOrCreateStorage(context, table);
+	auto &storage = *storage_ptr;
+	auto append_lock = storage.LockAppend();
 	storage.table_entry = &table_entry;
-	if (!storage.append_indexes.Empty()) {
+	CountWrite(context);
+	storage.RemoveDroppedIndexes();
+	if (!storage.GetAppendIndexes().Empty()) {
 		// append data to indexes if required
 		row_t base_id = MAX_ROW_ID + NumericCast<row_t>(storage.GetCollection().GetNextRowId());
-		auto error = storage.AppendToIndexes(transaction, *collection.collection, storage.append_indexes,
+		auto error = storage.AppendToIndexes(transaction, *collection.collection, storage.GetAppendIndexes(),
 		                                     table.GetTypes(), base_id);
 		if (error.HasError()) {
 			error.Throw();
@@ -520,25 +685,31 @@ void LocalStorage::LocalMerge(DataTable &table, DuckTableEntry &table_entry, Opt
 	target.MergeStorage(collection);
 }
 
-PhysicalIndex LocalStorage::CreateOptimisticCollection(DataTable &table,
+PhysicalIndex LocalStorage::CreateOptimisticCollection(Context &context, DataTable &table,
                                                        unique_ptr<OptimisticWriteCollection> collection) {
-	auto &storage = table_manager.GetOrCreateStorage(context, table);
+	auto storage_ptr = table_manager.GetOrCreateStorage(context, table);
+	auto &storage = *storage_ptr;
+	// the collection receives rows of a statement that is writing the table
+	CountWrite(context);
 	return storage.CreateOptimisticCollection(std::move(collection));
 }
 
-OptimisticWriteCollection &LocalStorage::GetOptimisticCollection(DataTable &table,
+OptimisticWriteCollection &LocalStorage::GetOptimisticCollection(Context &context, DataTable &table,
                                                                  const PhysicalIndex collection_index) {
-	auto &storage = table_manager.GetOrCreateStorage(context, table);
+	auto storage_ptr = table_manager.GetOrCreateStorage(context, table);
+	auto &storage = *storage_ptr;
 	return storage.GetOptimisticCollection(collection_index);
 }
 
-void LocalStorage::ResetOptimisticCollection(DataTable &table, const PhysicalIndex collection_index) {
-	auto &storage = table_manager.GetOrCreateStorage(context, table);
+void LocalStorage::ResetOptimisticCollection(Context &context, DataTable &table, const PhysicalIndex collection_index) {
+	auto storage_ptr = table_manager.GetOrCreateStorage(context, table);
+	auto &storage = *storage_ptr;
 	storage.ResetOptimisticCollection(collection_index);
 }
 
-OptimisticDataWriter &LocalStorage::GetOptimisticWriter(DataTable &table) {
-	auto &storage = table_manager.GetOrCreateStorage(context, table);
+OptimisticDataWriter &LocalStorage::GetOptimisticWriter(Context &context, DataTable &table) {
+	auto storage_ptr = table_manager.GetOrCreateStorage(context, table);
+	auto &storage = *storage_ptr;
 	return storage.GetOptimisticWriter();
 }
 
@@ -554,12 +725,21 @@ idx_t LocalStorage::EstimatedSize() {
 	return table_manager.EstimatedSize();
 }
 
-idx_t LocalStorage::Delete(DataTable &table, DuckTableEntry &table_entry, Vector &row_ids, idx_t count) {
+idx_t LocalStorage::Delete(Context &context, DataTable &table, DuckTableEntry &table_entry, Vector &row_ids,
+                           idx_t count) {
+	// A delete waits until a new index of another connection holds every appended row. Deletes do not exclude each
+	// other. An ALTER of another connection that adds a constraint replaces the table under the exclusive lock, so
+	// the version is final. Other ALTERs replace the table and its storage without the lock, which fails the lookup
+	// of the storage.
+	auto index_key = LockNewIndexShared(table);
+	table.VerifyMainTable("delete from");
 	auto storage = table_manager.GetStorage(table);
+	// the deleted rows were scanned from the storage of this version of the table
 	D_ASSERT(storage);
-
+	auto flush_key = storage->LockShared();
+	CountWrite(context);
 	auto ids = FlatVector::GetDataMutable<row_t>(row_ids);
-	if (storage->append_indexes.Empty()) {
+	if (storage->GetAppendIndexes().Empty()) {
 		idx_t delete_count = storage->GetCollection().Delete(TransactionData::Unversioned(), table_entry, ids, count);
 		storage->deleted_rows += delete_count;
 		return delete_count;
@@ -572,7 +752,7 @@ idx_t LocalStorage::Delete(DataTable &table, DuckTableEntry &table_entry, Vector
 	storage->deleted_rows += delete_count;
 	if (!deleted_ids.has_skipped_rows) {
 		// all rows were deleted
-		storage->GetCollection().RemoveFromIndexes(context, storage->append_indexes, row_ids, count,
+		storage->GetCollection().RemoveFromIndexes(context, storage->GetAppendIndexes(), row_ids, count,
 		                                           IndexRemovalType::MAIN_INDEX_ONLY);
 		return delete_count;
 	}
@@ -585,23 +765,26 @@ idx_t LocalStorage::Delete(DataTable &table, DuckTableEntry &table_entry, Vector
 				writer.WriteValue(row_id);
 			}
 		}
-		storage->GetCollection().RemoveFromIndexes(context, storage->append_indexes, deleted_row_id_vector,
+		storage->GetCollection().RemoveFromIndexes(context, storage->GetAppendIndexes(), deleted_row_id_vector,
 		                                           deleted_row_ids.size(), IndexRemovalType::MAIN_INDEX_ONLY);
 	}
 	return delete_count;
 }
 
-void LocalStorage::Update(DataTable &table, DuckTableEntry &table_entry, Vector &row_ids,
+void LocalStorage::Update(Context &context, DataTable &table, DuckTableEntry &table_entry, Vector &row_ids,
                           const vector<PhysicalIndex> &column_ids, DataChunk &updates) {
 	D_ASSERT(updates.size() >= 1);
+	// an ALTER of another connection that replaced the table and its storage after the version check fails the lookup
 	auto storage = table_manager.GetStorage(table);
 	D_ASSERT(storage);
-
+	auto flush_key = storage->LockShared();
+	CountWrite(context);
 	auto ids = FlatVector::GetDataMutable<row_t>(row_ids);
 	storage->GetCollection().Update(TransactionData::Unversioned(), table_entry, ids, column_ids, updates);
 }
 
-void LocalStorage::Flush(DataTable &table, LocalTableStorage &storage, optional_ptr<StorageCommitState> commit_state) {
+void LocalStorage::Flush(Context &context, DataTable &table, LocalTableStorage &storage,
+                         optional_ptr<StorageCommitState> commit_state) {
 	if (storage.is_dropped) {
 		storage.Rollback();
 		return;
@@ -617,53 +800,57 @@ void LocalStorage::Flush(DataTable &table, LocalTableStorage &storage, optional_
 
 	TableAppendState append_state;
 	table.AppendLock(transaction, append_state);
-	if (storage.IsBulkAppend() ||
-	    (append_state.row_start == 0 && storage.deleted_rows == 0 && !storage.WritesToDisk())) {
-		// bulk append (at least one full row group, no deletes): move over the storage directly.
-		// Appends to an empty table are also merged directly if the table cannot be written to
-		// disk (temporary / in-memory / read-only, e.g. WAL replay of a read-only attach) -
-		// there are no optimistically written blocks to manage, and merging avoids re-appending
-		// row by row.
-		// first flush any outstanding blocks
-		storage.FlushBlocks();
-		// Append to the indexes.
-		storage.AppendToIndexes(transaction, append_state);
-		// finally move over the row groups
-		table.MergeStorage(storage.GetCollection(), commit_state);
-	} else {
-		// check if we have written data
-		// if we have, we cannot merge to disk after all
-		// so we need to revert the data we have already written
-		// this happens when rows were deleted after a bulk append, or when the optimistic writer
-		// flushed a partial row group that does not qualify as a bulk append
-		storage.Rollback();
-		// append to the indexes
-		storage.AppendToIndexes(transaction, append_state);
-		const auto index_end = append_state.current_row;
-		// after that is successful - append to the table
-		try {
-			storage.AppendToTable(transaction, append_state);
-		} catch (...) {
-			// remove the rows and index entries that the failed append added
-			try {
-				table.RevertFailedAppend(append_state);
-				// free the memory of the reverted rows before this storage is scanned again
-				append_state.row_group_append_state.states.reset();
-				append_state.row_groups.reset();
-				auto error = storage.RevertAppendToIndexes(transaction, append_state.row_start, index_end);
-				if (error.HasError()) {
-					error.Throw();
-				}
-			} catch (std::exception &ex) {
-				ValidChecker::Invalidate(table.db.GetDatabase(),
-				                         "Failed to revert a failed append: " + ErrorData(ex).RawMessage());
+	// until PushAppend, a returned error means the shared state was restored; anything thrown invalidates
+	ErrorData error;
+	try {
+		if (storage.IsBulkAppend() ||
+		    (append_state.row_start == 0 && storage.deleted_rows == 0 && !storage.WritesToDisk())) {
+			// bulk append (at least one full row group, no deletes): move over the storage directly.
+			// Appends to an empty table are also merged directly if the table cannot be written to
+			// disk (temporary / in-memory / read-only, e.g. WAL replay of a read-only attach) -
+			// there are no optimistically written blocks to manage, and merging avoids re-appending
+			// row by row.
+			// first flush any outstanding blocks
+			storage.FlushBlocks(context);
+			// Append to the indexes.
+			error = storage.AppendToIndexes(transaction, append_state);
+			if (!error.HasError()) {
+				// finally move over the row groups
+				table.MergeStorage(storage.GetCollection(), commit_state);
 			}
-			throw;
+		} else {
+			// check if we have written data
+			// if we have, we cannot merge to disk after all
+			// so we need to revert the data we have already written
+			// this happens when rows were deleted after a bulk append, or when the optimistic writer
+			// flushed a partial row group that does not qualify as a bulk append
+			storage.Rollback();
+			// append to the indexes
+			error = storage.AppendToIndexes(transaction, append_state);
+			if (!error.HasError()) {
+				// after that is successful - append to the table
+				error = storage.AppendToTable(transaction, append_state);
+			}
 		}
+		if (!error.HasError()) {
+			if (!table.db.IsSystem() && !table.db.IsTemporary() &&
+			    Settings::Get<DebugForceFlushAppendFailureSetting>(table.db.GetDatabase())) {
+				throw IOException("Forced flush append failure (debug_force_flush_append_failure)");
+			}
+			// table_entry is set through the append path (InitializeAppend/Append/LocalMerge/Alter)
+			auto table_entry = storage.table_entry.load();
+			D_ASSERT(table_entry);
+			transaction.PushAppend(*table_entry, NumericCast<idx_t>(append_state.row_start), append_count);
+		}
+	} catch (std::exception &ex) {
+		// the shared table or indexes may be partially modified: no checkpoint may persist them
+		table.db.Invalidate("flushing table \"" + table.GetTableName() + "\" during commit failed",
+		                    ErrorData(ex).RawMessage());
+		throw;
 	}
-	// table_entry is set through the append path (InitializeAppend/Append/LocalMerge/Alter)
-	D_ASSERT(storage.table_entry);
-	transaction.PushAppend(*storage.table_entry, NumericCast<idx_t>(append_state.row_start), append_count);
+	if (error.HasError()) {
+		error.Throw();
+	}
 
 #ifdef DEBUG
 	// Verify that our index memory is stable.
@@ -671,12 +858,12 @@ void LocalStorage::Flush(DataTable &table, LocalTableStorage &storage, optional_
 #endif
 }
 
-void LocalStorage::FlushBulkAppendBlocksAndSync(AttachedDatabase &db) {
+void LocalStorage::FlushBulkAppendBlocksAndSync(Context &context, AttachedDatabase &db) {
 	bool requires_sync = false;
 	for (auto &storage : table_manager.GetEntries()) {
 		if (storage->IsBulkAppend()) {
 			// Flush() is guaranteed to take the bulk path - the blocks will be used as written
-			storage->FlushBlocks();
+			storage->FlushBlocks(context);
 			requires_sync |= storage->HasFlushedRowGroups();
 		}
 	}
@@ -689,7 +876,7 @@ void LocalStorage::FlushBulkAppendBlocksAndSync(AttachedDatabase &db) {
 	}
 }
 
-void LocalStorage::Commit(optional_ptr<StorageCommitState> commit_state) {
+void LocalStorage::Commit(Context &context, optional_ptr<StorageCommitState> commit_state) {
 	// commit local storage
 	// iterate over all entries in the table storage map and commit them
 	// after this, the local storage is no longer required and can be cleared
@@ -697,7 +884,7 @@ void LocalStorage::Commit(optional_ptr<StorageCommitState> commit_state) {
 	for (auto &entry : table_storage) {
 		auto storage = entry.second.get();
 		D_ASSERT(RefersToSameObject(entry.first, storage->table_ref));
-		Flush(storage->table_ref, *storage, commit_state);
+		Flush(context, storage->table_ref, *storage, commit_state);
 		entry.second.reset();
 	}
 }
@@ -721,6 +908,7 @@ idx_t LocalStorage::AddedRows(DataTable &table) {
 	if (!storage) {
 		return 0;
 	}
+	auto flush_key = storage->LockShared();
 	return storage->GetCollection().GetTotalRows() - storage->deleted_rows;
 }
 
@@ -729,6 +917,7 @@ vector<PartitionStatistics> LocalStorage::GetPartitionStats(DataTable &table, Tr
 	if (!storage) {
 		return vector<PartitionStatistics>();
 	}
+	auto flush_key = storage->LockShared();
 	return storage->GetCollection().GetPartitionStats(transaction);
 }
 
@@ -740,49 +929,70 @@ void LocalStorage::DropTable(DataTable &table) {
 	storage->is_dropped = true;
 }
 
-void LocalStorage::MoveStorage(DataTable &old_dt, DataTable &new_dt) {
-	// check if there are any pending appends for the old version of the table
-	auto new_storage = table_manager.MoveEntry(old_dt);
-	if (!new_storage) {
-		return;
+void LocalStorage::MoveStorage(ClientContext &context, DataTable &old_dt, DataTable &new_dt) {
+	LocalStorageAlterLocks locks;
+	auto storage = BeginAlter(old_dt, locks);
+	shared_ptr<LocalTableStorage> new_storage;
+	if (storage) {
+		new_storage = make_shared_ptr<LocalTableStorage>(context, new_dt, *storage);
 	}
-	// take over the storage from the old entry
-	new_storage->table_ref = new_dt;
-	table_manager.InsertEntry(new_dt, std::move(new_storage));
+	FinishAlter(old_dt, new_dt, std::move(new_storage));
+}
+
+shared_ptr<LocalTableStorage> LocalStorage::BeginAlter(DataTable &old_dt, LocalStorageAlterLocks &locks) {
+	auto storage = table_manager.GetStorageForAlter(old_dt);
+	if (!storage) {
+		// the table has no transaction-local rows and its old version is rejected from now on
+		return nullptr;
+	}
+	// statements of other connections that share the transaction can be using the storage
+	locks.storage = storage;
+	locks.append_key = storage->append_lock.TryGetExclusiveLock();
+	locks.flush_key = storage->flush_lock.TryGetExclusiveLock();
+	if (!locks.append_key || !locks.flush_key) {
+		throw TransactionException("Cannot alter a table that is used by another connection of the shared transaction");
+	}
+	return storage;
+}
+
+void LocalStorage::FinishAlter(DataTable &old_dt, DataTable &new_dt, shared_ptr<LocalTableStorage> new_storage) {
+	// statements that wait for the locks of the old storage see that it was replaced, lookups of the old table fail
+	table_manager.ReplaceEntry(old_dt, new_dt, std::move(new_storage));
 }
 
 void LocalStorage::AddColumn(ClientContext &context, DataTable &old_dt, DataTable &new_dt, ColumnDefinition &new_column,
                              ExpressionExecutor &default_executor) {
-	// check if there are any pending appends for the old version of the table
-	auto storage = table_manager.MoveEntry(old_dt);
-	if (!storage) {
-		return;
+	LocalStorageAlterLocks locks;
+	auto storage = BeginAlter(old_dt, locks);
+	shared_ptr<LocalTableStorage> new_storage;
+	if (storage) {
+		new_storage = make_shared_ptr<LocalTableStorage>(context, new_dt, *storage, new_column, default_executor);
 	}
-	auto new_storage = make_shared_ptr<LocalTableStorage>(context, new_dt, *storage, new_column, default_executor);
-	table_manager.InsertEntry(new_dt, std::move(new_storage));
+	FinishAlter(old_dt, new_dt, std::move(new_storage));
 }
 
-void LocalStorage::DropColumn(DataTable &old_dt, DataTable &new_dt, const idx_t drop_column_index) {
-	// check if there are any pending appends for the old version of the table
-	auto storage = table_manager.MoveEntry(old_dt);
-	if (!storage) {
-		return;
+void LocalStorage::DropColumn(ClientContext &context, DataTable &old_dt, DataTable &new_dt,
+                              const idx_t drop_column_index) {
+	LocalStorageAlterLocks locks;
+	auto storage = BeginAlter(old_dt, locks);
+	shared_ptr<LocalTableStorage> new_storage;
+	if (storage) {
+		new_storage = make_shared_ptr<LocalTableStorage>(context, new_dt, *storage, drop_column_index);
 	}
-	auto new_storage = make_shared_ptr<LocalTableStorage>(new_dt, *storage, drop_column_index);
-	table_manager.InsertEntry(new_dt, std::move(new_storage));
+	FinishAlter(old_dt, new_dt, std::move(new_storage));
 }
 
 void LocalStorage::ChangeType(ClientContext &context, DataTable &old_dt, DataTable &new_dt, idx_t changed_idx,
                               const LogicalType &target_type, const vector<StorageIndex> &bound_columns,
-                              Expression &cast_expr) {
-	// check if there are any pending appends for the old version of the table
-	auto storage = table_manager.MoveEntry(old_dt);
-	if (!storage) {
-		return;
+                              ExpressionExecutor &cast_executor) {
+	LocalStorageAlterLocks locks;
+	auto storage = BeginAlter(old_dt, locks);
+	shared_ptr<LocalTableStorage> new_storage;
+	if (storage) {
+		new_storage = make_shared_ptr<LocalTableStorage>(context, new_dt, *storage, changed_idx, target_type,
+		                                                 bound_columns, cast_executor, transaction);
 	}
-	auto new_storage = make_shared_ptr<LocalTableStorage>(context, new_dt, *storage, changed_idx, target_type,
-	                                                      bound_columns, cast_expr, transaction);
-	table_manager.InsertEntry(new_dt, std::move(new_storage));
+	FinishAlter(old_dt, new_dt, std::move(new_storage));
 }
 
 void LocalStorage::FetchChunk(DataTable &table, const Vector &row_ids, idx_t count, const vector<StorageIndex> &col_ids,
@@ -791,6 +1001,7 @@ void LocalStorage::FetchChunk(DataTable &table, const Vector &row_ids, idx_t cou
 	if (!storage) {
 		throw InternalException("LocalStorage::FetchChunk - local storage not found");
 	}
+	auto flush_key = storage->LockShared();
 	storage->GetCollection().Fetch(transaction, chunk, col_ids, row_ids, count, fetch_state);
 }
 
@@ -799,24 +1010,127 @@ bool LocalStorage::CanFetch(DataTable &table, const row_t row_id) {
 	if (!storage) {
 		throw InternalException("LocalStorage::CanFetch - local storage not found");
 	}
+	auto flush_key = storage->LockShared();
 	return storage->GetCollection().CanFetch(transaction, row_id);
 }
 
-TableIndexList &LocalStorage::GetIndexes(DataTable &table) {
-	auto &storage = table_manager.GetOrCreateStorage(context, table);
-	return storage.append_indexes;
+TableIndexList &LocalStorage::GetIndexes(Context &context, DataTable &table) {
+	auto storage_ptr = table_manager.GetOrCreateStorage(context, table);
+	auto &storage = *storage_ptr;
+	return storage.GetAppendIndexes();
 }
 
-optional_ptr<LocalTableStorage> LocalStorage::GetStorage(const DataTable &table) {
+shared_ptr<LocalTableStorage> LocalStorage::GetStorage(const DataTable &table) {
 	return table_manager.GetStorage(table);
 }
 
-void LocalStorage::VerifyNewConstraint(DataTable &parent, const BoundConstraint &constraint) {
+shared_ptr<LocalTableStorage> LocalStorage::GetOrCreateStorage(Context &context, DataTable &table) {
+	return table_manager.GetOrCreateStorage(context, table);
+}
+
+void LocalStorage::VerifyNewConstraint(Context &context, DataTable &parent, const BoundConstraint &constraint) {
 	auto storage = table_manager.GetStorage(parent);
 	if (!storage) {
 		return;
 	}
+	auto flush_key = storage->LockShared();
 	storage->GetCollection().VerifyNewConstraint(context, transaction, parent, constraint);
+}
+
+StorageLockKey LocalStorage::LockNewIndexShared(DataTable &table) {
+	return table_manager.GetNewIndexLock(*table.GetDataTableInfo()).GetSharedLock();
+}
+
+StorageLockKey LocalStorage::LockNewIndexExclusive(DataTable &table) {
+	return table_manager.GetNewIndexLock(*table.GetDataTableInfo()).GetExclusiveLock();
+}
+
+void LocalStorage::VerifyUniqueIndexes(Context &context, DataTable &table, DataChunk &chunk,
+                                       optional_ptr<ConflictManager> manager) {
+	auto index_key = LockNewIndexShared(table);
+	auto storage = table_manager.GetOrCreateStorage(context, table);
+	storage->GetAppendIndexes().VerifyUniqueIndexes(&storage->GetDeleteIndexes(), chunk, manager);
+}
+
+LocalStorage::NewIndexState LocalStorage::PrepareIndexesOfNewIndex(ClientContext &context, DataTable &table,
+                                                                   const BoundIndex &index) {
+	NewIndexState state;
+	if (!index.IsUnique()) {
+		// only constraint indexes have transaction-local indexes
+		return state;
+	}
+	// The storage exists before the index is published, so no other connection creates one later. Appends wait until
+	// the new indexes hold every appended row. Constraint checks and deletes wait until they hold every key.
+	state.storage = table_manager.GetOrCreateStorage(context.GetContext(), table);
+	state.append_key = state.storage->LockAppend();
+	state.index_key = LockNewIndexExclusive(table);
+	return state;
+}
+
+void LocalStorage::InitializeIndexesOfNewIndex(ClientContext &context, DataTable &table, IndexEntry &index_entry,
+                                               NewIndexState &state) {
+	if (!state.storage) {
+		return;
+	}
+	auto &storage = *state.storage;
+	const auto index_oid = index_entry.GetIndexOid();
+	D_ASSERT(!storage.GetDeleteIndexes().FindEntry(index_oid));
+	index_entry.InitializeLocalIndexes(storage.GetDeleteIndexes(), storage.GetAppendIndexes());
+	auto delete_entry = storage.GetDeleteIndexes().FindEntry(index_oid);
+	if (!delete_entry) {
+		// the index does not keep transaction-local indexes
+		return;
+	}
+	vector<column_t> column_ids;
+	{
+		auto index = index_entry.GetReadHandle<BoundIndex>();
+		column_ids = index->GetColumnIds();
+	}
+	vector<StorageIndex> storage_ids;
+	for (auto column_id : column_ids) {
+		storage_ids.emplace_back(column_id);
+	}
+	// the bound expressions of the index refer to all table columns, so a table chunk references the scanned columns
+	const auto table_types = table.GetTypes();
+	DataChunk table_chunk;
+	table_chunk.InitializeEmpty(table_types);
+	auto reference_columns = [&](DataChunk &chunk) {
+		for (idx_t i = 0; i < column_ids.size(); i++) {
+			table_chunk.data[column_ids[i]].Reference(chunk.data[i]);
+		}
+	};
+	// the keys of the committed rows that the transaction deleted
+	if (transaction.DeletedFrom(table)) {
+		table.ScanTransactionDeletes(transaction, storage_ids, [&](DataChunk &chunk, Vector &row_ids) {
+			reference_columns(chunk);
+			delete_entry->AppendToDeleteIndexes(table_chunk, row_ids);
+		});
+	}
+
+	// the rows the transaction appended so far, unless the constraint is deferred and has no append index
+	auto append_entry = storage.GetAppendIndexes().FindEntry(index_oid);
+	auto &collection = storage.GetCollection();
+	if (!append_entry || collection.GetTotalRows() == 0) {
+		return;
+	}
+	auto flush_key = storage.LockShared();
+	auto scan_ids = storage_ids;
+	scan_ids.emplace_back(COLUMN_IDENTIFIER_ROW_ID);
+	vector<LogicalType> scan_types;
+	for (auto column_id : column_ids) {
+		scan_types.push_back(table_types[column_id]);
+	}
+	scan_types.push_back(LogicalType::ROW_TYPE);
+	TableScanState scan_state;
+	scan_state.Initialize(scan_ids);
+	collection.InitializeScan(context.GetContext(), scan_state.table_state, scan_ids, nullptr);
+	DataChunk scan_chunk;
+	scan_chunk.Initialize(Allocator::Get(table.db), scan_types);
+	while (scan_state.table_state.Scan(transaction, scan_chunk)) {
+		reference_columns(scan_chunk);
+		append_entry->Append(table_chunk, scan_chunk.data.back());
+		scan_chunk.Reset();
+	}
 }
 
 } // namespace duckdb

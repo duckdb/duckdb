@@ -24,7 +24,7 @@ unique_ptr<Expression> RewriteOrderedFirst(AggregateRewriteInput &input) {
 
 	FunctionBinder binder(input.context);
 	vector<unique_ptr<Expression>> sort_children;
-	for (auto &order : aggregate->GetOrderBysMutable()->orders) {
+	for (auto &order : aggregate->GetOrderBys()->orders) {
 		sort_children.emplace_back(std::move(order.expression));
 		sort_children.emplace_back(make_uniq<BoundConstantExpression>(Value(order.GetOrderModifier())));
 	}
@@ -203,15 +203,6 @@ struct FirstFunction : public FirstFunctionBase {
 	static void Combine(const STATE &source, STATE &target, AggregateInputData &) {
 		if (!target.is_set) {
 			target = source;
-		}
-	}
-
-	template <class T, class STATE>
-	static void Finalize(STATE &state, T &target, AggregateFinalizeData &finalize_data) {
-		if (!state.is_set || !state.value_is_valid) {
-			finalize_data.ReturnNull();
-		} else {
-			target = state.value;
 		}
 	}
 };
@@ -396,10 +387,10 @@ AggregateFunction GetFirstAggregateTemplated(const LogicalType &type) {
 	    AggregateFunction({type}, type, AggregateFunction::StateSize<FirstState<T>>,
 	                      AggregateFunction::StateInitialize<FirstState<T>, FirstFunction<LAST, SKIP_NULLS>>,
 	                      AggregateFunction::UnaryScatterUpdate<FirstState<T>, T, FirstFunction<LAST, SKIP_NULLS>>,
-	                      AggregateFunction::StateCombine<FirstState<T>, FirstFunction<LAST, SKIP_NULLS>>,
-	                      AggregateFunction::StateFinalize<FirstState<T>, T, FirstFunction<LAST, SKIP_NULLS>>,
+	                      AggregateFunction::StateCombine<FirstState<T>, FirstFunction<LAST, SKIP_NULLS>>, nullptr,
 	                      FunctionNullHandling::DEFAULT_NULL_HANDLING, FirstFunctionClusterUpdate<T, LAST, SKIP_NULLS>);
 	AggregateFunction::WireStructStateType<FirstState<T>>(result);
+	AggregateFunction::UseStateLayoutFinalize<FirstState<T>>(result);
 	return result;
 }
 
@@ -416,6 +407,9 @@ AggregateFunction GetDecimalFirstFunction(const LogicalType &type) {
 		return GetFirstFunction<LAST, SKIP_NULLS>(LogicalType::INTEGER);
 	case PhysicalType::INT64:
 		return GetFirstFunction<LAST, SKIP_NULLS>(LogicalType::BIGINT);
+	case PhysicalType::VARCHAR:
+		// wide decimals are BIGNUM blobs
+		return GetFirstFunction<LAST, SKIP_NULLS>(LogicalType::VARCHAR);
 	default:
 		return GetFirstFunction<LAST, SKIP_NULLS>(LogicalType::HUGEINT);
 	}
@@ -530,6 +524,14 @@ void AddFirstOperator(AggregateFunctionSet &set) {
 }
 
 } // namespace
+
+bool IsFirstLastOrAnyValue(const BoundAggregateFunction &function) {
+	// All specializations and aliases bind one of these private callbacks. An
+	// implementation replacement installs its own callbacks even if it keeps the name.
+	auto rewrite = function.GetDirectRewriteCallback();
+	return rewrite == RewriteOrderedFirst<false, false> || rewrite == RewriteOrderedFirst<true, false> ||
+	       rewrite == RewriteOrderedFirst<false, true>;
+}
 
 AggregateFunction FirstFunctionGetter::GetFunction(const LogicalType &type) {
 	auto fun = GetFirstFunction<false, false>(type);

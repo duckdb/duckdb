@@ -1,4 +1,6 @@
 #include "json_scan.hpp"
+#include "duckdb/common/static_string_table.hpp"
+#include "duckdb/function/file_compression_function.hpp"
 #include "duckdb/main/client_context.hpp"
 
 #include "duckdb/common/enum_util.hpp"
@@ -35,22 +37,27 @@ void JSONScanData::InitializeFormats(bool auto_detect_p) {
 	}
 
 	if (auto_detect_p) {
-		static const type_id_map_t<vector<const char *>> FORMAT_TEMPLATES = {
-		    {LogicalTypeId::DATE, {"%m-%d-%Y", "%m-%d-%y", "%d-%m-%Y", "%d-%m-%y", "%Y-%m-%d", "%y-%m-%d"}},
-		    {LogicalTypeId::TIMESTAMP,
-		     {"%Y-%m-%d %H:%M:%S.%f", "%m-%d-%Y %I:%M:%S %p", "%m-%d-%y %I:%M:%S %p", "%d-%m-%Y %H:%M:%S",
-		      "%d-%m-%y %H:%M:%S", "%Y-%m-%d %H:%M:%S", "%y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M:%SZ",
-		      "%Y-%m-%dT%H:%M:%S.%fZ", "%Y-%m-%dT%H:%M:%S%z", "%Y-%m-%dT%H:%M:%S.%f%z"}},
+		static constexpr const char *const DATE_FORMATS[] = {"%m-%d-%Y", "%m-%d-%y", "%d-%m-%Y",
+		                                                     "%d-%m-%y", "%Y-%m-%d", "%y-%m-%d"};
+		static constexpr const char *const TIMESTAMP_FORMATS[] = {
+		    "%Y-%m-%d %H:%M:%S.%f", "%m-%d-%Y %I:%M:%S %p",  "%m-%d-%y %I:%M:%S %p", "%d-%m-%Y %H:%M:%S",
+		    "%d-%m-%y %H:%M:%S",    "%Y-%m-%d %H:%M:%S",     "%y-%m-%d %H:%M:%S",    "%Y-%m-%dT%H:%M:%S",
+		    "%Y-%m-%dT%H:%M:%SZ",   "%Y-%m-%dT%H:%M:%S.%fZ", "%Y-%m-%dT%H:%M:%S%z",  "%Y-%m-%dT%H:%M:%S.%f%z"};
+		struct FormatTemplate {
+			LogicalTypeId type;
+			StaticStringSet formats;
 		};
+		static constexpr FormatTemplate FORMAT_TEMPLATES[] = {
+		    {LogicalTypeId::DATE, StaticStringSet(DATE_FORMATS)},
+		    {LogicalTypeId::TIMESTAMP, StaticStringSet(TIMESTAMP_FORMATS)}};
 
 		// Populate possible date/timestamp formats, assume this is consistent across columns
 		for (auto &kv : FORMAT_TEMPLATES) {
-			const auto &logical_type = kv.first;
+			const auto &logical_type = kv.type;
 			if (DateFormatMap::HasFormats(candidate_formats, logical_type)) {
 				continue; // Already populated
 			}
-			const auto &format_strings = kv.second;
-			for (auto &format_string : format_strings) {
+			for (auto format_string : kv.formats) {
 				DateFormatMap::AddFormat(candidate_formats, logical_type, format_string);
 			}
 		}
@@ -111,7 +118,7 @@ void JSONScanLocalState::AddTransformError(idx_t object_index, const string &err
 	scan_state.current_reader->AddTransformError(scan_state, object_index, error_message);
 }
 
-void JSONScan::Serialize(Serializer &serializer, const optional_ptr<FunctionData> bind_data_p,
+void JSONScan::Serialize(Serializer &serializer, const optional_ptr<const FunctionData> bind_data_p,
                          const BoundTableFunction &) {
 	throw NotImplementedException("JSONScan Serialize not implemented");
 }
@@ -149,7 +156,6 @@ void JSONScan::AddReadJSONParameters(TableFunction &table_function) {
 		    .Add("timestamp_format", LogicalType::VARCHAR)
 		    .Add("records", LogicalType::ANY)
 		    .Add("array", LogicalType::BOOLEAN)
-		    .Add("maximum_sample_files", LogicalType::BIGINT)
 		    .Add("case_insensitive_keys", LogicalType::BOOLEAN);
 	});
 }
@@ -178,26 +184,27 @@ bool JSONScan::ParseOption(ClientContext &context, const Identifier &key, const 
 	}
 	if (key == "format") {
 		auto arg = StringUtil::Lower(StringValue::Get(value));
-		static const auto FORMAT_OPTIONS =
-		    case_insensitive_map_t<JSONFormat> {{"auto", JSONFormat::AUTO_DETECT},
-		                                        {"unstructured", JSONFormat::UNSTRUCTURED},
-		                                        {"newline_delimited", JSONFormat::NEWLINE_DELIMITED},
-		                                        {"nd", JSONFormat::NEWLINE_DELIMITED},
-		                                        {"array", JSONFormat::ARRAY}};
-		auto lookup = FORMAT_OPTIONS.find(arg);
-		if (lookup == FORMAT_OPTIONS.end()) {
+		static constexpr StaticStringMap<JSONFormat>::Entry FORMAT_OPTIONS_ENTRIES[] = {
+		    {"auto", JSONFormat::AUTO_DETECT},
+		    {"unstructured", JSONFormat::UNSTRUCTURED},
+		    {"newline_delimited", JSONFormat::NEWLINE_DELIMITED},
+		    {"nd", JSONFormat::NEWLINE_DELIMITED},
+		    {"array", JSONFormat::ARRAY}};
+		const StaticStringMap<JSONFormat> FORMAT_OPTIONS(FORMAT_OPTIONS_ENTRIES);
+		auto lookup = FORMAT_OPTIONS.FindCaseInsensitive(arg);
+		if (!lookup) {
 			vector<string> valid_options;
-			for (auto &pair : FORMAT_OPTIONS) {
-				valid_options.push_back(StringUtil::Format("'%s'", pair.first));
+			for (auto &option : FORMAT_OPTIONS) {
+				valid_options.push_back(StringUtil::Format("'%s'", option.key));
 			}
 			throw BinderException("format must be one of [%s], not '%s'", StringUtil::Join(valid_options, ", "), arg);
 		}
-		options.format = lookup->second;
+		options.format = *lookup;
 		options.format_specified = true;
 		return true;
 	}
 	if (key == "compression") {
-		options.compression = FileCompressionType(StringValue::Get(value));
+		options.compression = FileCompressionFunction::ParseCompression(context, StringValue::Get(value));
 		return true;
 	}
 	if (key == "array") {
@@ -334,20 +341,6 @@ bool JSONScan::ParseOption(ClientContext &context, const Identifier &key, const 
 			options.record_type = JSONRecordType::VALUES;
 		} else {
 			throw BinderException("read_json requires \"records\" to be one of ['auto', 'true', 'false'].");
-		}
-		return true;
-	}
-	if (key == "maximum_sample_files") {
-		auto arg = BigIntValue::Get(value);
-		if (arg == -1) {
-			options.maximum_sample_files = NumericLimits<idx_t>::Maximum();
-		} else if (arg > 0) {
-			options.maximum_sample_files = arg;
-		} else {
-			// LCOV_EXCL_START
-			throw BinderException("read_json \"maximum_sample_files\" parameter must be positive, or -1 to remove "
-			                      "the limit on the number of files used to sample \"sample_size\" rows.");
-			// LCOV_EXCL_STOP
 		}
 		return true;
 	}

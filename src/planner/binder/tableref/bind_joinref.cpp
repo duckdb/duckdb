@@ -24,7 +24,7 @@ static unique_ptr<Expression> BindColumn(Binder &binder, ClientContext &context,
                                          const Identifier &column_name) {
 	auto expr = make_uniq_base<ParsedExpression, ColumnRefExpression>(column_name, alias);
 	ExpressionBinder expr_binder(binder, context);
-	return expr_binder.Bind(expr);
+	return expr_binder.Bind(*expr);
 }
 
 //! Build the bound comparison of a USING/NATURAL column. Each side is bound against its own binder,
@@ -179,7 +179,9 @@ BoundStatement Binder::BindNearestJoin(JoinRef &ref) {
 	auto lateral_join = make_uniq<JoinRef>(JoinRefType::REGULAR);
 	lateral_join->type = ref.type;
 	lateral_join->left = std::move(ref.left);
-	lateral_join->right = make_uniq<SubqueryRef>(std::move(select_statement), std::move(target_alias));
+	auto target = make_uniq<SubqueryRef>(std::move(select_statement), std::move(target_alias));
+	target->lateral = SubqueryLateralType::FROM_CLAUSE_WRAPPER;
+	lateral_join->right = std::move(target);
 	lateral_join->condition = ConstantExpression::Boolean(true);
 	lateral_join->query_location = ref.query_location;
 	return Bind(*lateral_join);
@@ -194,6 +196,9 @@ BoundStatement Binder::Bind(JoinRef &ref) {
 	result->right_binder = Binder::CreateBinder(context, this);
 	auto &left_binder = *result->left_binder;
 	auto &right_binder = *result->right_binder;
+	// the right side can see the left side, and every FROM item the left side of an enclosing join can see
+	left_binder.from_clause_lateral_scopes = from_clause_lateral_scopes;
+	right_binder.from_clause_lateral_scopes = from_clause_lateral_scopes + 1;
 
 	result->type = ref.type;
 	result->left = left_binder.BindJoin(*this, *ref.left);
@@ -209,13 +214,13 @@ BoundStatement Binder::Bind(JoinRef &ref) {
 				// We gotta use the expression binder of the right side
 				ExpressionBinder expr_binder(right_binder, context);
 				for (auto &col : ref.duplicate_eliminated_columns) {
-					result->duplicate_eliminated_columns.emplace_back(expr_binder.Bind(col));
+					result->duplicate_eliminated_columns.emplace_back(expr_binder.Bind(*col));
 				}
 			} else {
 				// We use the left side
 				ExpressionBinder expr_binder(left_binder, context);
 				for (auto &col : ref.duplicate_eliminated_columns) {
-					result->duplicate_eliminated_columns.emplace_back(expr_binder.Bind(col));
+					result->duplicate_eliminated_columns.emplace_back(expr_binder.Bind(*col));
 				}
 			}
 		}
@@ -318,8 +323,9 @@ BoundStatement Binder::Bind(JoinRef &ref) {
 	extra_using_columns = RemoveDuplicateUsingColumns(extra_using_columns);
 
 	if (!extra_using_columns.empty()) {
-		vector<optional_ptr<UsingColumnSet>> left_using_bindings;
-		vector<optional_ptr<UsingColumnSet>> right_using_bindings;
+		auto left_using_bindings = vector<optional_ptr<UsingColumnSet>>::WithCapacity(extra_using_columns.size());
+		auto right_using_bindings = vector<optional_ptr<UsingColumnSet>>::WithCapacity(extra_using_columns.size());
+		extra_conditions.reserve(extra_conditions.size() + extra_using_columns.size());
 		for (idx_t i = 0; i < extra_using_columns.size(); i++) {
 			auto &using_column = extra_using_columns[i];
 			// we check if there is ALREADY a using column of the same name in the left and right set
@@ -369,12 +375,12 @@ BoundStatement Binder::Bind(JoinRef &ref) {
 	const bool full_outer = result->type == JoinType::OUTER || ref.ref_type == JoinRefType::POSITIONAL;
 	if (result->type == JoinType::LEFT || full_outer) {
 		for (auto &binding : right_binder.bind_context.GetBindingsList()) {
-			binding->SetNullExtended();
+			binding->SetNullExtended(*result->right.plan);
 		}
 	}
 	if (result->type == JoinType::RIGHT || full_outer) {
 		for (auto &binding : left_binder.bind_context.GetBindingsList()) {
-			binding->SetNullExtended();
+			binding->SetNullExtended(*result->left.plan);
 		}
 	}
 	auto right_bindings = right_binder.bind_context.GetBindingAliases();
@@ -383,14 +389,13 @@ BoundStatement Binder::Bind(JoinRef &ref) {
 	bind_context.AddContext(std::move(right_binder.bind_context));
 	if (ref.condition) {
 		WhereBinder condition_binder(*this, context);
-		result->condition = condition_binder.Bind(ref.condition);
+		result->condition = condition_binder.Bind(*ref.condition);
 	}
 	// AND the USING/NATURAL conditions onto the condition written in the query, in that order
 	for (auto &condition : extra_conditions) {
 		if (result->condition) {
-			auto conjunction = make_uniq<BoundConjunctionExpression>(ExpressionType::CONJUNCTION_AND);
-			conjunction->GetChildrenMutable().push_back(std::move(result->condition));
-			conjunction->GetChildrenMutable().push_back(std::move(condition));
+			auto conjunction = make_uniq<BoundConjunctionExpression>(
+			    ExpressionType::CONJUNCTION_AND, std::move(result->condition), std::move(condition));
 			result->condition = std::move(conjunction);
 		} else {
 			result->condition = std::move(condition);

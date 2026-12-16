@@ -74,11 +74,15 @@ StatisticsType BaseStatistics::GetStatsType(const LogicalType &type) {
 	if (type.id() == LogicalTypeId::SQLNULL) {
 		return StatisticsType::BASE_STATS;
 	}
-	if (type.id() == LogicalTypeId::GEOMETRY) {
+	if (type.id() == LogicalTypeId::GEOMETRY || type.id() == LogicalTypeId::GEOGRAPHY) {
 		return StatisticsType::GEOMETRY_STATS;
 	}
 	if (type.id() == LogicalTypeId::VARIANT) {
 		return StatisticsType::VARIANT_STATS;
+	}
+	if (type.id() == LogicalTypeId::DECIMAL && type.InternalType() == PhysicalType::VARCHAR) {
+		// decimals wider than 38 digits are BIGNUM blobs with min/max bounds of a bounded size
+		return StatisticsType::BIGNUM_STATS;
 	}
 	switch (type.InternalType()) {
 	case PhysicalType::BOOL:
@@ -177,6 +181,9 @@ void BaseStatistics::Merge(const BaseStatistics &other, StatsMergeType merge_typ
 	case StatisticsType::VARIANT_STATS:
 		VariantStats::Merge(*this, other);
 		break;
+	case StatisticsType::BIGNUM_STATS:
+		BignumStats::Merge(*this, other);
+		break;
 	default:
 		break;
 	}
@@ -230,6 +237,8 @@ BaseStatistics BaseStatistics::CreateUnknownType(LogicalType type) {
 		return GeometryStats::CreateUnknown(std::move(type));
 	case StatisticsType::VARIANT_STATS:
 		return VariantStats::CreateUnknown(std::move(type));
+	case StatisticsType::BIGNUM_STATS:
+		return BignumStats::CreateUnknown(std::move(type));
 	default:
 		return BaseStatistics(std::move(type));
 	}
@@ -251,6 +260,8 @@ BaseStatistics BaseStatistics::CreateEmptyType(LogicalType type) {
 		return GeometryStats::CreateEmpty(std::move(type));
 	case StatisticsType::VARIANT_STATS:
 		return VariantStats::CreateEmpty(std::move(type));
+	case StatisticsType::BIGNUM_STATS:
+		return BignumStats::CreateEmpty(std::move(type));
 	default:
 		return BaseStatistics(std::move(type));
 	}
@@ -297,6 +308,9 @@ void BaseStatistics::Copy(const BaseStatistics &other) {
 		break;
 	case StatisticsType::STRING_STATS:
 		StringStats::Copy(*this, other);
+		break;
+	case StatisticsType::BIGNUM_STATS:
+		BignumStats::Copy(*this, other);
 		break;
 	default:
 		break;
@@ -423,6 +437,9 @@ void BaseStatistics::Serialize(Serializer &serializer) const {
 		case StatisticsType::VARIANT_STATS:
 			VariantStats::Serialize(*this, serializer);
 			break;
+		case StatisticsType::BIGNUM_STATS:
+			BignumStats::Serialize(*this, serializer);
+			break;
 		default:
 			break;
 		}
@@ -467,6 +484,9 @@ BaseStatistics BaseStatistics::Deserialize(Deserializer &deserializer) {
 		case StatisticsType::VARIANT_STATS:
 			VariantStats::Deserialize(obj, stats);
 			break;
+		case StatisticsType::BIGNUM_STATS:
+			BignumStats::Deserialize(obj, stats);
+			break;
 		default:
 			break;
 		}
@@ -498,6 +518,9 @@ Value BaseStatistics::ToStruct(bool exact) const {
 		break;
 	case StatisticsType::VARIANT_STATS:
 		children = VariantStats::ToStruct(*this, exact);
+		break;
+	case StatisticsType::BIGNUM_STATS:
+		children = BignumStats::ToStruct(*this);
 		break;
 	default:
 		break;
@@ -579,6 +602,9 @@ void BaseStatistics::Verify(const Vector &vector, const SelectionVector &sel, id
 	case StatisticsType::VARIANT_STATS:
 		VariantStats::Verify(*this, vector, sel, count);
 		break;
+	case StatisticsType::BIGNUM_STATS:
+		BignumStats::Verify(*this, vector, sel, count);
+		break;
 	default:
 		break;
 	}
@@ -608,6 +634,17 @@ void BaseStatistics::Verify(const Vector &vector, idx_t count) const {
 	Verify(vector, *sel, count, false);
 }
 
+//! Sets the (empty) child statistics of a constant list or array from its elements
+static void SetElementStats(BaseStatistics &child_stats, const vector<Value> &elements) {
+	// numeric bounds are accumulated without building statistics for each element
+	if (child_stats.GetStatsType() == StatisticsType::NUMERIC_STATS) {
+		return NumericStats::FromConstants(child_stats, elements);
+	}
+	for (auto &element : elements) {
+		child_stats.Merge(BaseStatistics::FromConstant(element));
+	}
+}
+
 BaseStatistics BaseStatistics::FromConstantType(const Value &input) {
 	switch (GetStatsType(input.type())) {
 	case StatisticsType::NUMERIC_STATS: {
@@ -618,7 +655,10 @@ BaseStatistics BaseStatistics::FromConstantType(const Value &input) {
 	}
 	case StatisticsType::STRING_STATS: {
 		auto result = StringStats::CreateEmpty(input.type());
-		if (!input.IsNull()) {
+		if (!input.IsNull() && input.type().id() == LogicalTypeId::TYPE) {
+			auto serialized_type = TypeValue::GetSerialized(input);
+			StringStats::FromConstant(result, string_t(serialized_type));
+		} else if (!input.IsNull()) {
 			auto &string_value = StringValue::Get(input);
 			StringStats::FromConstant(result, string_t(string_value));
 		}
@@ -630,9 +670,7 @@ BaseStatistics BaseStatistics::FromConstantType(const Value &input) {
 		if (!input.IsNull()) {
 			auto &list_children = ListValue::GetChildren(input);
 			ListStats::SetLengthBounds(result, list_children.size(), list_children.size());
-			for (auto &child_element : list_children) {
-				child_stats.Merge(FromConstant(child_element));
-			}
+			SetElementStats(child_stats, list_children);
 		}
 		return result;
 	}
@@ -655,10 +693,7 @@ BaseStatistics BaseStatistics::FromConstantType(const Value &input) {
 		auto result = ArrayStats::CreateEmpty(input.type());
 		auto &child_stats = ArrayStats::GetChildStats(result);
 		if (!input.IsNull()) {
-			auto &list_children = ArrayValue::GetChildren(input);
-			for (auto &child_element : list_children) {
-				child_stats.Merge(FromConstant(child_element));
-			}
+			SetElementStats(child_stats, ArrayValue::GetChildren(input));
 		}
 		return result;
 	}
@@ -670,6 +705,12 @@ BaseStatistics BaseStatistics::FromConstantType(const Value &input) {
 		}
 		return result;
 	}
+	case StatisticsType::BIGNUM_STATS: {
+		auto result = BignumStats::CreateEmpty(input.type());
+		BignumStats::SetMin(result, input);
+		BignumStats::SetMax(result, input);
+		return result;
+	}
 	case StatisticsType::VARIANT_STATS: {
 		auto result = VariantStats::CreateEmpty(input.type());
 		auto unshredded_type = VariantShredding::GetUnshreddedType();
@@ -678,6 +719,7 @@ BaseStatistics BaseStatistics::FromConstantType(const Value &input) {
 		} else {
 			VariantStats::SetUnshreddedStats(
 			    result, FromConstant(Value::STRUCT(unshredded_type, StructValue::GetChildren(input))));
+			VariantStats::MarkAsNotShredded(result);
 		}
 		return result;
 	}
