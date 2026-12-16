@@ -236,6 +236,8 @@ enum class ExtensionLoadResult : uint8_t;
 
 enum class ExtensionRepositoryAccess : uint8_t;
 
+enum class ExtensionRepositoryHostCaller : uint8_t;
+
 enum class ExtensionRepositoryType : uint8_t;
 
 enum class ExtensionUpdateResultTag : uint8_t;
@@ -978,6 +980,9 @@ const char* EnumUtil::ToChars<ExtensionLoadResult>(ExtensionLoadResult value);
 
 template<>
 const char* EnumUtil::ToChars<ExtensionRepositoryAccess>(ExtensionRepositoryAccess value);
+
+template<>
+const char* EnumUtil::ToChars<ExtensionRepositoryHostCaller>(ExtensionRepositoryHostCaller value);
 
 template<>
 const char* EnumUtil::ToChars<ExtensionRepositoryType>(ExtensionRepositoryType value);
@@ -1939,6 +1944,9 @@ ExtensionLoadResult EnumUtil::FromString<ExtensionLoadResult>(const char *value)
 
 template<>
 ExtensionRepositoryAccess EnumUtil::FromString<ExtensionRepositoryAccess>(const char *value);
+
+template<>
+ExtensionRepositoryHostCaller EnumUtil::FromString<ExtensionRepositoryHostCaller>(const char *value);
 
 template<>
 ExtensionRepositoryType EnumUtil::FromString<ExtensionRepositoryType>(const char *value);

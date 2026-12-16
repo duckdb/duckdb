@@ -316,7 +316,7 @@ public:
 			return;
 		}
 		auto previous = ref_count.fetch_add(1, std::memory_order_relaxed);
-		D_ASSERT(previous < std::numeric_limits<uint32_t>::max());
+		D_ASSERT(previous < (std::numeric_limits<uint32_t>::max)());
 		(void)previous;
 	}
 	inline void Release() const {
@@ -496,6 +496,8 @@ struct LogicalType {
 	DUCKDB_API bool IsValid() const;
 	DUCKDB_API bool IsComplete() const;
 	DUCKDB_API bool IsTemplated() const;
+	//! True, if a vector can hold the type: it has a physical type and child types, as do its children
+	DUCKDB_API bool HasPhysicalType() const;
 
 	//! True, if this type supports in-place updates.
 	bool SupportsRegularUpdate() const;

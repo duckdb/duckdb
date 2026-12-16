@@ -12,6 +12,7 @@
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/parsed_data/create_pragma_function_info.hpp"
 #include "duckdb/parser/tableref/table_function_ref.hpp"
+#include "json_common.hpp"
 
 namespace duckdb {
 
@@ -169,7 +170,7 @@ vector<ScalarFunctionSet> JSONFunctions::GetScalarFunctions() {
 
 	// Create functions
 	functions.push_back(GetArrayFunction());
-	functions.push_back(GetObjectFunction());
+	AddAliases({"json_object", "json_build_object"}, GetObjectFunction(), functions);
 	AddAliases({"to_json", "json_quote"}, GetToJSONFunction(), functions);
 	functions.push_back(ScalarFunctionSet(GetJSONCopyToJSONFunction()));
 	functions.push_back(ScalarFunctionSet(GetJSONCopyToGeoJSONFunction()));
@@ -361,7 +362,9 @@ static bool CastVarcharToJSONList(Vector &source, Vector &result, idx_t count, C
 					        JSONCommon::FormatParseError(input.GetDataWriteable(), input.GetSize(), error), parameters);
 				    } else if (!unsafe_yyjson_is_arr(doc->root)) {
 					    auto truncated_input =
-					        input.GetSize() > 50 ? string(input.GetData(), 47) + "..." : input.GetString();
+					        input.GetSize() > 50
+					            ? StringUtil::TruncateUTF8TOByteLength(input.GetData(), input.GetSize(), 47)
+					            : input.GetString();
 					    HandleCastError::AssignError(
 					        StringUtil::Format("Cannot cast to list of JSON. Input \"%s\"", truncated_input),
 					        parameters);

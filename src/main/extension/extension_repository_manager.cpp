@@ -15,6 +15,7 @@
 #include "mbedtls_wrapper.hpp"
 #include "yyjson.hpp"
 
+#include <algorithm>
 #include <cstring>
 
 using namespace duckdb_yyjson; // NOLINT
@@ -551,22 +552,45 @@ static yyjson_val *ReadVersionedObject(RepositoryJSONDocument &document, const s
 	return root;
 }
 
-ExtensionRepositoryResolution ExtensionRepositoryManager::ResolveRepositoryFromHost(DatabaseInstance &db,
-                                                                                    optional_ptr<ClientContext> context,
-                                                                                    const string &name_p) {
-	// called by CreateRepository once the access check and the conflict check have passed
+//! How a failed resolution opens, naming what cannot be done: the statement creates a repository, the
+//! extension_repository_url function only looks one up
+static string ResolutionFailure(ExtensionRepositoryHostCaller caller, const string &name) {
+	if (caller == ExtensionRepositoryHostCaller::CREATE_STATEMENT) {
+		return StringUtil::Format("Cannot create extension repository '%s'", name);
+	}
+	return StringUtil::Format("Cannot resolve the extension repository of host '%s'", name);
+}
+
+//! What else the user can do, for the caller that has an alternative: the statement can name the location itself
+static string ResolutionHint(ExtensionRepositoryHostCaller caller, const char *hint) {
+	if (caller == ExtensionRepositoryHostCaller::CREATE_STATEMENT) {
+		return hint;
+	}
+	return string();
+}
+
+ExtensionRepositoryResolution
+ExtensionRepositoryManager::ResolveRepositoryFromHost(DatabaseInstance &db, optional_ptr<ClientContext> context,
+                                                      const string &name_p, ExtensionRepositoryHostCaller caller) {
+	// called by CreateRepository once the access check and the conflict check have passed, and by
+	// extension_repository_url, which reads the same public file without creating or trusting anything
 	auto name = NormalizeRepositoryName(name_p);
 	// only a name that is a host on the public internet is reached: a single word would resolve through search
 	// domains to a host the user did not name, an IP literal or localhost is nobody's statement
 	if (!IsHostName(name)) {
-		throw InvalidInputException("Cannot create extension repository '%s': '%s' is not a host name. A host has two "
-		                            "or more labels separated by "
-		                            "dots, each label words of letters and digits joined by single dashes (or a "
-		                            "punycode label, 'xn--...'), the "
-		                            "last label letters only, and is not localhost\nUse `WITH PREFIX '<url>'` to name "
-		                            "the repository's location "
-		                            "directly",
-		                            name_p, name);
+		throw InvalidInputException(
+		    "%s: '%s' is not a host name. A host has two or more labels separated by "
+		    "dots, each label words of letters and digits joined by single dashes (or a "
+		    "punycode label, 'xn--...'), the last label letters only, and is not localhost%s",
+		    ResolutionFailure(caller, name_p), name,
+		    ResolutionHint(caller, "\nUse `WITH PREFIX '<url>'` to name the repository's location directly"));
+	}
+	// reading the host is an external access: refused up front, as LOAD refuses, rather than as a read error from
+	// the file system once the request is attempted
+	if (!Settings::Get<EnableExternalAccessSetting>(db)) {
+		throw PermissionException("%s: reading the host's metadata file is an external access, which is disabled "
+		                          "through configuration (enable_external_access)",
+		                          ResolutionFailure(caller, name));
 	}
 	ExtensionRepositoryResolution resolution;
 	resolution.host = name;
@@ -586,11 +610,11 @@ ExtensionRepositoryResolution ExtensionRepositoryManager::ResolveRepositoryFromH
 		// the inner message already names the file and the reason ("Failed to read the host's metadata file '<url>':
 		// HTTP 404 Not Found"); say what it means for the statement, and what else can be done
 		ErrorData error(ex);
-		throw IOException(
-		    "Cannot create extension repository '%s': %s\nA repository is resolved from its host through "
-		    "https://<host>/.well-known/duckdb-extension-repo.json; use `WITH PREFIX '<url>'` to name the "
-		    "repository's location directly",
-		    name, error.RawMessage());
+		throw IOException("%s: %s\nA repository is resolved from its host through "
+		                  "https://<host>/.well-known/duckdb-extension-repo.json%s",
+		                  ResolutionFailure(caller, name), error.RawMessage(),
+		                  ResolutionHint(caller, "; use `WITH PREFIX '<url>'` to name the repository's "
+		                                         "location directly"));
 	}
 	RepositoryJSONDocument document(yyjson_read(contents.c_str(), contents.size(), 0));
 	auto root = ReadVersionedObject(document, metadata_path);
@@ -604,10 +628,10 @@ ExtensionRepositoryResolution ExtensionRepositoryManager::ResolveRepositoryFromH
 	StringUtil::RTrim(resolution.url, "/");
 	// the keys are fetched from the prefix next: over anything but https they could be anyone's
 	if (!StringUtil::StartsWith(resolution.url, "https://")) {
-		throw InvalidInputException("Cannot create extension repository '%s': the host names the repository at '%s', "
+		throw InvalidInputException("%s: the host names the repository at '%s', "
 		                            "but a repository resolved from its host must be served over https, so that its "
 		                            "signing keys are fetched from where the host says they are",
-		                            name, resolution.url);
+		                            ResolutionFailure(caller, name), resolution.url);
 	}
 	return resolution;
 }
@@ -717,6 +741,47 @@ ExtensionRepository ExtensionRepositoryManager::ReadRepository(FileSystem &fs, c
 	return result;
 }
 
+//! How a stored repository differs from what a plain CREATE asks for, or empty when the request describes the stored
+//! repository: a repeated CREATE then passes without fetching anything. Without a prefix the request only names a host,
+//! so it describes the stored repository when that was resolved from the host; with a prefix, the prefix must match
+//! and so must the keys when the request gives any (keys that were not given were fetched from the prefix, and are not
+//! fetched again to compare). Nothing here reaches the network: what the host or the prefix serve today is checked
+//! only by OR REPLACE
+static string DescribeDifference(const ExtensionRepository &stored, const ExtensionRepository &requested,
+                                 bool from_host) {
+	if (from_host) {
+		if (!stored.host.empty()) {
+			return string();
+		}
+		return StringUtil::Format("added with prefix '%s' rather than resolved from its host", stored.path);
+	}
+	if (!stored.host.empty()) {
+		return StringUtil::Format("resolved from its host (prefix '%s') rather than added with a prefix", stored.path);
+	}
+	auto requested_path = requested.path;
+	StringUtil::RTrim(requested_path, "/");
+	auto stored_path = stored.path;
+	StringUtil::RTrim(stored_path, "/");
+	if (requested_path != stored_path) {
+		return StringUtil::Format("with prefix '%s'", stored.path);
+	}
+	if (requested.public_keys.empty()) {
+		return string();
+	}
+	auto requested_keys = ExtensionRepositoryManager::NormalizePublicKeys(requested.public_keys);
+	std::sort(requested_keys.begin(), requested_keys.end());
+	auto stored_keys = stored.public_keys;
+	std::sort(stored_keys.begin(), stored_keys.end());
+	if (requested_keys != stored_keys) {
+		vector<string> fingerprints;
+		for (auto &key : stored.public_keys) {
+			fingerprints.push_back(ExtensionRepositoryManager::GetPublicKeyFingerprint(key));
+		}
+		return StringUtil::Format("with other public keys (%s)", StringUtil::Join(fingerprints, ", "));
+	}
+	return string();
+}
+
 ExtensionRepository ExtensionRepositoryManager::CreateRepository(DatabaseInstance &db, FileSystem &fs,
                                                                  optional_ptr<ClientContext> context,
                                                                  const ExtensionRepository &requested,
@@ -724,6 +789,9 @@ ExtensionRepository ExtensionRepositoryManager::CreateRepository(DatabaseInstanc
 	// no prefix: the name is the host, and the host names the prefix. The host is derived here, never taken from the
 	// caller, so a stored host always means the repository was resolved from it
 	bool from_host = requested.path.empty();
+	// a locked configuration freezes the trust store, whatever the statement; the opt-in is checked once it is known
+	// that the statement would add something (see below)
+	CheckNotLocked(db);
 
 	auto name = NormalizeRepositoryName(requested.name);
 	if (!ExtensionRepository::TryGetRepositoryUrl(name).empty()) {
@@ -740,15 +808,24 @@ ExtensionRepository ExtensionRepositoryManager::CreateRepository(DatabaseInstanc
 		    name);
 	}
 
-	// the conflict is decided before anything is fetched: IF NOT EXISTS returns the stored definition, a plain CREATE
-	// reports the duplicate, and only OR REPLACE goes on to resolve - keeping the old definition if that fails
+	// the conflict is decided before anything is fetched, and before the opt-in: IF NOT EXISTS returns the stored
+	// definition, a plain CREATE returns it too when it asks for the same repository and reports the difference
+	// otherwise, and only OR REPLACE goes on to resolve - keeping the old definition if that fails. Returning what is
+	// stored adds no trust, so it needs no opt-in, and a difference is a difference whatever the access level
 	auto directory = GetRepositoryDirectory(db, fs);
 	auto file_path = fs.JoinPath(directory, name + FILE_EXTENSION);
 	if (fs.FileExists(file_path)) {
 		switch (on_conflict) {
-		case OnCreateConflict::ERROR_ON_CONFLICT:
-			throw CatalogException(
-			    "Extension repository with name \"%s\" already exists!\nUse CREATE OR REPLACE to overwrite it", name);
+		case OnCreateConflict::ERROR_ON_CONFLICT: {
+			auto stored = ReadRepository(fs, file_path);
+			auto difference = DescribeDifference(stored, requested, from_host);
+			if (difference.empty()) {
+				return stored;
+			}
+			throw CatalogException("Extension repository with name \"%s\" already exists, %s\nUse CREATE OR REPLACE to "
+			                       "overwrite it",
+			                       name, difference);
+		}
 		case OnCreateConflict::IGNORE_ON_CONFLICT:
 			return ReadRepository(fs, file_path);
 		default:

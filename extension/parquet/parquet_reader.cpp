@@ -1086,6 +1086,36 @@ static bool IsVariantType(const SchemaElement &root, const vector<ParquetColumnS
 //! The maximum nesting depth of a Parquet schema - deeper schemas would overflow the stack while being read
 static constexpr idx_t MAX_PARQUET_SCHEMA_DEPTH = 500;
 
+//! The VARIANT reader reads the 'metadata' and 'value' columns as binary
+static bool IsVariantBinaryColumn(const ParquetColumnSchema &schema) {
+	// a logical type annotation (e.g. GEOMETRY) would make the column reader produce another type
+	const auto is_binary = schema.type.id() == LogicalTypeId::BLOB || schema.type.id() == LogicalTypeId::VARCHAR;
+	return schema.children.empty() && schema.parquet_type == duckdb_parquet::Type::BYTE_ARRAY && is_binary &&
+	       schema.schema_type == ParquetColumnSchemaType::COLUMN;
+}
+
+//! The first 'value' column below a shredded 'typed_value' that is not binary, if any
+static optional_ptr<const ParquetColumnSchema> FindNonBinaryShreddedValue(const ParquetColumnSchema &typed_value) {
+	if (typed_value.type.id() != LogicalTypeId::STRUCT && typed_value.type.id() != LogicalTypeId::LIST) {
+		return nullptr;
+	}
+	// the fields of an object and the element of an array are groups of 'value' and 'typed_value'
+	for (auto &group : typed_value.children) {
+		for (auto &child : group.children) {
+			if (child.name == "value" && !IsVariantBinaryColumn(child)) {
+				return &child;
+			}
+			if (child.name == "typed_value") {
+				auto shredded_value = FindNonBinaryShreddedValue(child);
+				if (shredded_value) {
+					return shredded_value;
+				}
+			}
+		}
+	}
+	return nullptr;
+}
+
 ParquetColumnSchema ParquetReader::ParseSchemaRecursive(idx_t depth, idx_t max_define, idx_t max_repeat,
                                                         idx_t &next_schema_idx, idx_t &next_file_idx,
                                                         ClientContext &context) {
@@ -1197,16 +1227,23 @@ ParquetColumnSchema ParquetReader::ParseSchemaRecursive(idx_t depth, idx_t max_d
 			is_variant = true;
 		}
 		if (is_variant) {
-			// the VARIANT reader reads the 'metadata' and 'value' columns as binary
+			if (child_schemas.size() < 2) {
+				throw DataCorruptionException("Failed to read Parquet file \"%s\": VARIANT column \"%s\" must have a "
+				                              "'metadata' and a 'value' column",
+				                              file.path, string(s_ele.name));
+			}
 			for (auto &child_schema : child_schemas) {
 				if (child_schema.name != "metadata" && child_schema.name != "value") {
+					// the 'value' columns of the groups below 'typed_value' are read as binary as well
+					if (FindNonBinaryShreddedValue(child_schema)) {
+						throw DataCorruptionException(
+						    "Failed to read Parquet file \"%s\": the 'value' column of a shredded field of VARIANT "
+						    "column \"%s\" must be a binary BYTE_ARRAY column",
+						    file.path, string(s_ele.name));
+					}
 					continue;
 				}
-				// a logical type annotation (e.g. GEOMETRY) would make the column reader produce another type
-				const auto is_binary =
-				    child_schema.type.id() == LogicalTypeId::BLOB || child_schema.type.id() == LogicalTypeId::VARCHAR;
-				if (!child_schema.children.empty() || child_schema.parquet_type != duckdb_parquet::Type::BYTE_ARRAY ||
-				    !is_binary || child_schema.schema_type != ParquetColumnSchemaType::COLUMN) {
+				if (!IsVariantBinaryColumn(child_schema)) {
 					throw DataCorruptionException(
 					    "Failed to read Parquet file \"%s\": the '%s' column of VARIANT column \"%s\" "
 					    "must be a binary BYTE_ARRAY column",
@@ -1913,12 +1950,6 @@ void ParquetReader::PrepareRowGroupBuffer(ClientContext &context, ParquetReaderS
 	auto col_idx = MultiFileLocalIndex(i);
 	auto &column_reader = state.GetColumnReader(col_idx);
 
-	// keep track of column and row group ordinal if data is encrypted
-	if (metadata->crypto_metadata && metadata->crypto_metadata->encryption_algorithm.__isset.AES_GCM_CTR_V1) {
-		column_reader.InitializeCryptoMetadata(metadata->crypto_metadata->encryption_algorithm,
-		                                       GetGroup(state).ordinal);
-	}
-
 	if (group.num_rows < 0) {
 		throw InvalidInputException("Failed to read file \"%s\": metadata is corrupt. Row group has invalid "
 		                            "number of rows (%lld)",
@@ -1967,7 +1998,8 @@ void ParquetReader::PrepareRowGroupBuffer(ClientContext &context, ParquetReaderS
 				    bloom_reader->ColumnIndex() < group.columns.size() && hash_strategy &&
 				    ParquetStatisticsUtils::BloomFilterExcludes(
 				        *bloom_filter, group.columns[bloom_reader->ColumnIndex()].meta_data, *state.thrift_file_proto,
-				        allocator, bloom_reader->Schema(), *hash_strategy)) {
+				        allocator, bloom_reader->Schema(), *hash_strategy, *this, group.ordinal,
+				        bloom_reader->ColumnIndex())) {
 					prune_result = FilterPropagateResult::FILTER_ALWAYS_FALSE;
 				}
 			}
@@ -2812,10 +2844,6 @@ void ParquetReader::DecodeRemainingColumns(ParquetReaderScanState &state, DataCh
 		}
 		auto &result_vector = result.data[i];
 		auto &child_reader = state.GetColumnReader(col_idx);
-		if (metadata->crypto_metadata && metadata->crypto_metadata->encryption_algorithm.__isset.AES_GCM_V1) {
-			child_reader.InitializeCryptoMetadata(metadata->crypto_metadata->encryption_algorithm,
-			                                      GetGroup(state).ordinal);
-		}
 		ColumnReaderInput reader_input(result.size(), define_ptr, repeat_ptr);
 		child_reader.Select(reader_input, result_vector, state.sel, filter_count);
 	}
@@ -2903,10 +2931,6 @@ AsyncResult ParquetReader::Process(ClientContext &context, ParquetReaderScanStat
 			auto file_col_idx = column_ids[col_idx];
 			auto &result_vector = result.data[i];
 			auto &child_reader = state.GetColumnReader(col_idx);
-			if (metadata->crypto_metadata && metadata->crypto_metadata->encryption_algorithm.__isset.AES_GCM_V1) {
-				child_reader.InitializeCryptoMetadata(metadata->crypto_metadata->encryption_algorithm,
-				                                      GetGroup(state).ordinal);
-			}
 			ColumnReaderInput reader_input(scan_count, define_ptr, repeat_ptr);
 			auto rows_read = child_reader.Read(reader_input, result_vector);
 			if (rows_read != scan_count) {
