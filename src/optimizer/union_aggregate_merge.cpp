@@ -144,6 +144,13 @@ class UnionAggregateMerge {
 		vector<unique_ptr<Expression>> others;
 	};
 
+	//! A constant among the groups of the aggregate of a branch, or in its select list
+	struct BranchConstant {
+		//! The position among the groups, or in the select list
+		idx_t position;
+		Value constant;
+	};
+
 	//! A UNION ALL child of the form PROJECTION, optional FILTER, AGGREGATE
 	struct Branch {
 		explicit Branch(idx_t child_index_p) : child_index(child_index_p) {
@@ -163,7 +170,7 @@ class UnionAggregateMerge {
 		vector<ScanFilters> filters;
 		//! The constants among the groups of the aggregate and then those of the select list, by position (the same
 		//! positions in all branches of a signature)
-		vector<pair<idx_t, Value>> constants;
+		vector<BranchConstant> constants;
 		//! How many of the constants are groups
 		idx_t group_constant_count = 0;
 		//! The constants that the filters of the varying scan compare its columns with
@@ -413,7 +420,8 @@ private:
 				if (expressions[i]->GetExpressionClass() != ExpressionClass::BOUND_CONSTANT) {
 					continue;
 				}
-				branch.constants.emplace_back(i, expressions[i]->Cast<BoundConstantExpression>().GetValue());
+				branch.constants.push_back(
+				    BranchConstant {i, expressions[i]->Cast<BoundConstantExpression>().GetValue()});
 				auto placeholder = make_uniq<BoundConstantExpression>(Value(expressions[i]->GetReturnType()));
 				constants.push_back(std::move(expressions[i]));
 				expressions[i] = std::move(placeholder);
@@ -423,7 +431,7 @@ private:
 		branch.group_constant_count = constants.size();
 		auto aggregate_signature = PlanSignature::Create(*state, aggregate, {*signature});
 		for (idx_t i = 0; i < constants.size(); i++) {
-			aggregate.groups[branch.constants[i].first] = std::move(constants[i]);
+			aggregate.groups[branch.constants[i].position] = std::move(constants[i]);
 		}
 		constants.clear();
 		signature = aggregate_signature;
@@ -436,7 +444,7 @@ private:
 		hide_constants(child->expressions);
 		auto child_signature = PlanSignature::Create(*state, *child, {*signature});
 		for (idx_t i = 0; i < constants.size(); i++) {
-			child->expressions[branch.constants[branch.group_constant_count + i].first] = std::move(constants[i]);
+			child->expressions[branch.constants[branch.group_constant_count + i].position] = std::move(constants[i]);
 		}
 		return child_signature;
 	}
@@ -621,7 +629,7 @@ private:
 		vector<idx_t> result;
 		for (idx_t c = 0; c < primary.constants.size(); c++) {
 			for (auto &branch : merged) {
-				if (!IdenticalValues(branch.get().constants[c].second, primary.constants[c].second)) {
+				if (!IdenticalValues(branch.get().constants[c].constant, primary.constants[c].constant)) {
 					result.push_back(c);
 					break;
 				}
@@ -917,6 +925,12 @@ private:
 		}
 	}
 
+	//! The bounds of the join column in a sampled row group, as numbers (NumericBounds)
+	struct RowGroupBounds {
+		double minimum;
+		double maximum;
+	};
+
 	//! The shares of the rows of a scan, and the row groups, that the branches together and the merged plan read
 	//! where the scan is joined to the varying scan on column. The hash join builds on the varying side, the smaller
 	//! one, and the scan skips the row groups whose bounds of the column lie outside of the keys of the build side
@@ -955,7 +969,7 @@ private:
 		}
 		// the bounds of the column in a sample of the row groups, spread evenly over the table
 		const auto stride = (partitions.size() + MAX_SAMPLED_ROW_GROUPS - 1) / MAX_SAMPLED_ROW_GROUPS;
-		vector<pair<double, double>> bounds;
+		vector<RowGroupBounds> bounds;
 		vector<double> counts;
 		bool domain_known = false;
 		double domain_min = 0;
@@ -974,13 +988,13 @@ private:
 			if (!statistics || !statistics->GetType().EqualsIncludingCollation(type) ||
 			    !NumericBounds(*statistics, min, max)) {
 				// read by every branch
-				bounds.emplace_back(0, std::numeric_limits<double>::infinity());
+				bounds.push_back(RowGroupBounds {0, std::numeric_limits<double>::infinity()});
 				continue;
 			}
 			domain_min = domain_known ? MinValue(domain_min, min) : min;
 			domain_max = domain_known ? MaxValue(domain_max, max) : max;
 			domain_known = true;
-			bounds.emplace_back(min, max);
+			bounds.push_back(RowGroupBounds {min, max});
 		}
 		if (sampled_rows <= 0) {
 			return false;
@@ -997,8 +1011,8 @@ private:
 			// the probability that the bounds and a range of keys of the share meet
 			double branch_read = 1;
 			double merged_read = 1;
-			if (domain > 0 && bounds[i].second < std::numeric_limits<double>::infinity()) {
-				const auto width = (bounds[i].second - bounds[i].first + point) / domain;
+			if (domain > 0 && bounds[i].maximum < std::numeric_limits<double>::infinity()) {
+				const auto width = (bounds[i].maximum - bounds[i].minimum + point) / domain;
 				branch_read = MinValue<double>(1, width + branch_share);
 				merged_read = MinValue<double>(1, width + merged_share);
 			}
@@ -1353,7 +1367,7 @@ private:
 		// the list of the branches with their keys, constants and position
 		vector<LogicalType> list_types = key_types;
 		for (auto c : constants) {
-			list_types.push_back(primary.constants[c].second.type());
+			list_types.push_back(primary.constants[c].constant.type());
 		}
 		if (restore_order) {
 			list_types.push_back(LogicalType::BIGINT);
@@ -1366,7 +1380,7 @@ private:
 				row.push_back(make_uniq<BoundConstantExpression>(key));
 			}
 			for (auto c : constants) {
-				row.push_back(make_uniq<BoundConstantExpression>(branch.constants[c].second));
+				row.push_back(make_uniq<BoundConstantExpression>(branch.constants[c].constant));
 			}
 			if (restore_order) {
 				row.push_back(make_uniq<BoundConstantExpression>(Value::BIGINT(NumericCast<int64_t>(b))));
@@ -1405,10 +1419,10 @@ private:
 			if (constants[c] < primary.group_constant_count) {
 				// what reads a constant group above the aggregate reads the list instead
 				group_replacer.replacement_bindings.emplace_back(
-				    ColumnBinding(aggregate.group_index, ProjectionIndex(constant.first)), list_binding);
+				    ColumnBinding(aggregate.group_index, ProjectionIndex(constant.position)), list_binding);
 				continue;
 			}
-			auto &expr = projection.expressions[constant.first];
+			auto &expr = projection.expressions[constant.position];
 			auto alias = expr->GetAlias();
 			expr = make_uniq<BoundColumnRefExpression>(list_types[key_types.size() + c], list_binding);
 			expr->SetAlias(alias);
