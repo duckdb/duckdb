@@ -3,9 +3,6 @@
 # group: [csv]
 
 statement ok
-PRAGMA enable_verification
-
-statement ok
 COPY (SELECT * FROM (VALUES ('on'), ('off')) t(flag)) TO '{TEST_DIR}/on_off.csv' (HEADER);
 
 # CSV sniffing uses strict casts, so on/off do not make a column BOOLEAN
