@@ -1212,7 +1212,7 @@ struct InterruptHookState : public ClientContextState {
 		return handle;
 	}
 	bool handle;
-	idx_t calls = 0;
+	atomic<idx_t> calls {0};
 };
 
 TEST_CASE("Test a registered state can handle an interrupt instead of failing the query", "[api]") {
@@ -1255,6 +1255,20 @@ TEST_CASE("Test a registered state can handle an interrupt instead of failing th
 		REQUIRE_THROWS(context.InterruptCheck());
 		REQUIRE(hook->calls > 0);
 		context.ClearInterrupt();
+		registered_state.Remove("interrupt_hook");
+	}
+
+	SECTION("A task error stops the other tasks also when a state handles interrupts") {
+		auto hook = registered_state.GetOrCreate<InterruptHookState>("interrupt_hook", true);
+		REQUIRE_NO_FAIL(con.Query("SET threads = 2"));
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE r AS SELECT range AS i FROM range(245760)"));
+		auto start = std::chrono::steady_clock::now();
+		auto result = con.Query("SELECT count(CASE WHEN i = 0 THEN sleep_ms(10000) WHEN i = 122880 THEN error('boom') "
+		                        "END) FROM r");
+		REQUIRE(result->HasError());
+		REQUIRE(StringUtil::Contains(result->GetError(), "boom"));
+		REQUIRE(std::chrono::steady_clock::now() - start < std::chrono::seconds(5));
+		REQUIRE(hook->calls == 0);
 		registered_state.Remove("interrupt_hook");
 	}
 }

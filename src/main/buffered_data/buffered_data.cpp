@@ -105,9 +105,11 @@ QueryResultState BufferedData::Participate(ClientContextLock &context_lock, Quer
 		return Cancelled(result);
 	}
 	DecideDraining();
-	// Checked with units poppable too, so a cancel ends the drain early. A worker error also raises
-	// the flag, so only a flag without an executor error is a cancel; both loads are seq_cst
-	bool interrupted = cc->interrupt_state.load() == ClientInterruptState::INTERRUPTED;
+	// Checked with units poppable too, so a cancel ends the drain early. A worker error also cancels
+	// the execution, so only a flag without an executor error is a cancel; both loads are seq_cst
+	auto interrupt_state = cc->interrupt_state.load();
+	bool interrupted = interrupt_state == ClientInterruptState::INTERRUPTED ||
+	                   interrupt_state == ClientInterruptState::EXECUTION_CANCELLED;
 	if (interrupted && !Executor::Get(*cc).HasError()) {
 		cc->HandlePossibleInterrupt();
 		interrupted = false;
@@ -140,8 +142,10 @@ QueryResultState BufferedData::Poll(ClientContextLock &context_lock, QueryResult
 		return Cancelled(result);
 	}
 	// Checked before the buffer, so a cancel is seen even with units poppable. A worker error also
-	// raises the flag; only a flag without an executor error is a real cancel
-	bool interrupted = cc->interrupt_state.load() == ClientInterruptState::INTERRUPTED;
+	// cancels the execution; only a flag without an executor error is a real cancel
+	auto interrupt_state = cc->interrupt_state.load();
+	bool interrupted = interrupt_state == ClientInterruptState::INTERRUPTED ||
+	                   interrupt_state == ClientInterruptState::EXECUTION_CANCELLED;
 	if (interrupted && !Executor::Get(*cc).HasError()) {
 		cc->HandlePossibleInterrupt();
 		interrupted = false;

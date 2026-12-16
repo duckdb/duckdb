@@ -96,8 +96,11 @@ QueryResultState ResultStreamBase::DriveWithoutBufferInternal(ClientContextLock 
 	}
 	auto &context = *handle->context;
 	// Checked as the buffer's own Poll checks it, so a cancel is seen before a finished execution can be ended. A
-	// worker error also raises the flag; both loads are seq_cst
-	if (context.interrupt_state.load() == ClientInterruptState::INTERRUPTED && !Executor::Get(context).HasError()) {
+	// worker error also cancels the execution; both loads are seq_cst
+	auto interrupt_state = context.interrupt_state.load();
+	bool interrupted = interrupt_state == ClientInterruptState::INTERRUPTED ||
+	                   interrupt_state == ClientInterruptState::EXECUTION_CANCELLED;
+	if (interrupted && !Executor::Get(context).HasError()) {
 		context.HandlePossibleInterrupt();
 	}
 	return execute_task ? context.ExecuteTaskInternal(lock, *handle) : context.PollInternal(lock, *handle);

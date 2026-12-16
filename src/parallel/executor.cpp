@@ -338,11 +338,14 @@ void Executor::CancelTasks() {
 		to_be_rescheduled_tasks.clear();
 	}
 	to_destroy.clear();
-	// Running tasks only stop at an interrupt check, so the client stays interrupted until they are drained
-	bool interrupted = false;
+	// Running tasks only stop at an interrupt check, so the client stays cancelled until they are drained. This also
+	// overrides a COMMIT's suppression of interrupts, so the drain never waits for tasks to run to completion; the
+	// previous state is restored afterwards.
+	auto previous_state = ClientInterruptState::NOT_INTERRUPTED;
+	bool cancelled = false;
 	if (!ExecutionIsFinished()) {
-		auto expected = ClientInterruptState::NOT_INTERRUPTED;
-		interrupted = context.interrupt_state.compare_exchange_strong(expected, ClientInterruptState::INTERRUPTED);
+		previous_state = context.interrupt_state.exchange(ClientInterruptState::EXECUTION_CANCELLED);
+		cancelled = true;
 	}
 	// Drain all tasks first — they hold references to pipelines/events/states,
 	// so those must stay alive until all tasks have completed
@@ -371,11 +374,14 @@ void Executor::CancelTasks() {
 		WorkOnTasks();
 	}
 #endif
-	// A failing task also interrupted the client to stop the others
-	if (interrupted || HasError()) {
+	// A failing task also cancelled the execution to stop the others
+	if (cancelled || HasError()) {
+		if (previous_state == ClientInterruptState::EXECUTION_CANCELLED) {
+			previous_state = ClientInterruptState::NOT_INTERRUPTED;
+		}
 		// A commit that completed in the meantime suppresses interrupts, which must stay in place
-		auto expected = ClientInterruptState::INTERRUPTED;
-		context.interrupt_state.compare_exchange_strong(expected, ClientInterruptState::NOT_INTERRUPTED);
+		auto expected = ClientInterruptState::EXECUTION_CANCELLED;
+		context.interrupt_state.compare_exchange_strong(expected, previous_state);
 	}
 	// Now safe to destroy pipelines, events and states — no tasks reference them
 	lock_guard<mutex> elock(executor_lock);
@@ -746,7 +752,7 @@ void Executor::TryInterruptPipelines() {
 
 void Executor::InterruptPipelines() {
 	// interrupt execution of any other pipelines that belong to this executor
-	context.interrupt_state = ClientInterruptState::INTERRUPTED;
+	context.interrupt_state = ClientInterruptState::EXECUTION_CANCELLED;
 	for (auto &pipeline : pipelines) {
 		pipeline->FinishSourceAndPreventBlocking(context);
 		pipeline->PreventSinkBlocking();

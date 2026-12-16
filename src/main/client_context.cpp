@@ -1161,10 +1161,14 @@ bool ClientContext::IsInterrupted() const {
 		return false;
 	}
 	// an internal connection is also interrupted when its base client is
-	return state == ClientInterruptState::INTERRUPTED || (base_context && base_context->IsInterrupted());
+	return state == ClientInterruptState::INTERRUPTED || state == ClientInterruptState::EXECUTION_CANCELLED ||
+	       (base_context && base_context->IsInterrupted());
 }
 
 void ClientContext::HandlePossibleInterrupt() const {
+	if (interrupt_state.load(std::memory_order_relaxed) == ClientInterruptState::EXECUTION_CANCELLED) {
+		throw InterruptException();
+	}
 	if (IsInterrupted() && !RegisteredStateHandlesInterrupt()) {
 		throw InterruptException();
 	}
@@ -1178,8 +1182,14 @@ bool ClientContext::RegisteredStateHandlesInterrupt() const {
 	}
 	for (auto &state : context->GetRegisteredState().States()) {
 		if (state->OnInterrupt(*this)) {
-			interrupt_state = ClientInterruptState::INTERRUPTS_SUPPRESSED;
-			return true;
+			// Unless the executor cancelled its tasks meanwhile, which must not be suppressed
+			auto current = interrupt_state.load();
+			while (current != ClientInterruptState::EXECUTION_CANCELLED) {
+				if (interrupt_state.compare_exchange_weak(current, ClientInterruptState::INTERRUPTS_SUPPRESSED)) {
+					return true;
+				}
+			}
+			return false;
 		}
 	}
 	return false;

@@ -84,8 +84,9 @@ struct StatementSignature {
 	bool metadata_deferred = false;
 };
 
-//! Interrupt state for the client context
-enum class ClientInterruptState : uint8_t { NOT_INTERRUPTED, INTERRUPTED, INTERRUPTS_SUPPRESSED };
+//! Interrupt state for the client context. EXECUTION_CANCELLED is the executor stopping its own tasks, after a task
+//! error or for a closed result: unlike INTERRUPTED, a registered state cannot handle it.
+enum class ClientInterruptState : uint8_t { NOT_INTERRUPTED, INTERRUPTED, INTERRUPTS_SUPPRESSED, EXECUTION_CANCELLED };
 
 //! The ClientContext holds information relevant to the current client session
 //! during execution
