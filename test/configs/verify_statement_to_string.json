@@ -47,12 +47,6 @@
       "paths": [
         "test/sql/error/error_location_prefix_operator.test"
       ]
-    },
-    {
-      "reason": "FIXME: the WITH clause of an extracted PIVOT lists shadowed macros of the same name, which does not reparse",
-      "paths": [
-        "test/sql/cte/cte_macro_pivot_shadowing.test"
-      ]
     }
   ]
 }

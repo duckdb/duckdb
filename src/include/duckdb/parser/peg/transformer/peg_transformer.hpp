@@ -620,7 +620,8 @@ public:
 	unique_ptr<SQLStatement> CreatePivotStatement(unique_ptr<SQLStatement> statement);
 	unique_ptr<SQLStatement> GenerateCreateEnumStmt(unique_ptr<CreatePivotEntry> entry);
 	void PivotEntryCheck(const string &type);
-	void ExtractCTEsRecursive(CommonTableExpressionMap &cte_map);
+	//! Copy the WITH clauses enclosing the current position, outermost first
+	vector<CommonTableExpressionMap> ExtractCTEScopes();
 	bool IsWindowFrameDefault(WindowBoundary start, WindowBoundary end);
 	unique_ptr<WindowExpression> GetWindowClause(const Identifier &window_name);
 	void SetQueryLocation(ParsedExpression &expr, QueryLocation query_location);
