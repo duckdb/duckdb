@@ -117,10 +117,10 @@ class UnionAggregateMerge {
 	//! compared through a pointer and, with a long common prefix, over many bytes, and cost up to 1.5 per constant
 	static constexpr double INLINE_STRING_COST = 0.6;
 	static constexpr double LONG_STRING_COST = 1.5;
-	//! The cost of a row that a scan fetches through an ART index on the compared column, relative to the cost of a
-	//! row of a sequential scan of a checkpointed table (measured at one thread over 10 million rows: a few thousand
-	//! rows spread over the row groups cost 200 to 250 ns each to fetch, against 0.9 ns per row of a sequential scan;
-	//! a hundred thousand rows and more cost half as much each, but exceed the limit of an index scan)
+	//! The cost of a row that a scan fetches through an index on the compared column, relative to the cost of a row
+	//! of a sequential scan of a checkpointed table. Measured with an ART at one thread over 10 million rows, a few
+	//! thousand rows spread over the row groups cost 200 to 250 ns each to fetch, against 0.9 ns per row of a
+	//! sequential scan. A hundred thousand rows and more cost half as much each, but exceed the limit of an index scan
 	static constexpr double INDEX_ROW_COST = 250;
 	//! Constants of the select list are joined to the groups if the aggregate is estimated to return at most one
 	//! row for this many rows of its input
