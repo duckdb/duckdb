@@ -311,8 +311,7 @@ static ColumnMapResult MapColumnList(ClientContext &context, const MultiFileColu
 	ColumnMapResult child_map;
 	if (is_selected) {
 		child_map = MapColumnToLocal(context, global_child, global_child_index.get(), local_column.children,
-		                             *nested_mapper, validate_null_columns,
-		                             nested_mapper->FindListChild(global_child));
+		                             *nested_mapper, validate_null_columns, nested_mapper->FindListChild(global_child));
 	} else {
 		// column is not relevant for the query - push a NULL value
 		child_map.default_value = make_uniq<BoundConstantExpression>(Value(global_child.type));
