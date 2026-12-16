@@ -5,6 +5,7 @@
 #include <atomic>
 #include <cctype>
 #include <cstring>
+#include <deque>
 #include <memory>
 
 // The V2 extension header. By default, (client library, or extension statically linked into DuckDB) this library binds
@@ -2996,7 +2997,7 @@ struct VariantWriter::State {
 	idx_t count;
 	idx_t written = 0;
 	bool finished = false;
-	std::vector<Frame> stack;
+	std::deque<Frame> stack;
 
 	auto CheckWritable() const -> void {
 		if (finished) {
