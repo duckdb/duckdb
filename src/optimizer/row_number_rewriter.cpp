@@ -1,5 +1,6 @@
 #include "duckdb/optimizer/row_number_rewriter.hpp"
 
+#include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
@@ -100,10 +101,9 @@ bool RowNumberRewriter::CanUseRowId(LogicalOperator &op) {
 	if (child.get().type != LogicalOperatorType::LOGICAL_GET) {
 		return false;
 	}
-	auto &get = child.get().Cast<LogicalGet>();
-	// only DuckDB tables are known to have a unique rowid, and only they have a row_number column
-	return get.GetTable() && get.virtual_columns.find(COLUMN_IDENTIFIER_ROW_NUMBER) != get.virtual_columns.end() &&
-	       get.virtual_columns.find(COLUMN_IDENTIFIER_ROW_ID) != get.virtual_columns.end();
+	// the rowid of other scans may repeat, e.g. read_duckdb numbers the rows of each file from zero
+	auto table = child.get().Cast<LogicalGet>().GetTable();
+	return table && table->IsDuckTable();
 }
 
 unique_ptr<LogicalOperator> RowNumberRewriter::RewriteToRowId(unique_ptr<LogicalOperator> op,

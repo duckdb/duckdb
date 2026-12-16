@@ -387,6 +387,67 @@ WHERE t.n IN (SELECT s.n FROM tbl s WHERE s.day = 1 AND EXISTS (SELECT 1 FROM un
 ----
 physical_plan	<!REGEX>:(?s).*WINDOW.*
 
+# A right semi join returns the rows of its right side, so the rowid comes up through that side.
+query II
+EXPLAIN SELECT t.n, (SELECT max(u.id) FROM unnest(t.v.calls) u) AS m
+FROM tbl t WHERE t.day = 1 AND t.n IN (SELECT range FROM range(100000))
+----
+physical_plan	<REGEX>:(?s).*RIGHT_SEMI.*
+
+query II
+EXPLAIN SELECT t.n, (SELECT max(u.id) FROM unnest(t.v.calls) u) AS m
+FROM tbl t WHERE t.day = 1 AND t.n IN (SELECT range FROM range(100000))
+----
+physical_plan	<!REGEX>:(?s).*WINDOW.*
+
+query II nosort per_row_right_semi
+SELECT t.n, (SELECT max(u.id) FROM unnest(t.v.calls) u) AS m
+FROM tbl t WHERE t.day = 1 AND t.n IN (SELECT range FROM range(100000))
+ORDER BY ALL
+
+statement ok
+SET disabled_optimizers = 'filter_pushdown,window_rewriter'
+
+query II nosort per_row_right_semi
+SELECT t.n, (SELECT max(u.id) FROM unnest(t.v.calls) u) AS m
+FROM tbl t WHERE t.day = 1 AND t.n IN (SELECT range FROM range(100000))
+ORDER BY ALL
+
+statement ok
+RESET disabled_optimizers
+
+# Two copies of one row are two outer rows, and a volatile subquery runs once for each.
+statement ok
+CREATE TABLE twice AS SELECT * FROM (VALUES (1, [1]), (1, [1]), (2, [2]), (2, [2])) v(k, lst)
+
+statement ok
+CREATE SEQUENCE seq_twice
+
+query II
+EXPLAIN SELECT count(*), count(DISTINCT q.id)
+FROM twice t, LATERAL (SELECT nextval('seq_twice') AS id WHERE t.k > 0) q WHERE t.k = 1
+----
+physical_plan	<!REGEX>:(?s).*WINDOW.*
+
+query II
+SELECT count(*), count(DISTINCT q.id)
+FROM twice t, LATERAL (SELECT nextval('seq_twice') AS id WHERE t.k > 0) q WHERE t.k = 1
+----
+2	2
+
+# A join that repeats each row gives two outer rows the same rowid, so the window has to stay.
+query II
+EXPLAIN SELECT count(*), count(DISTINCT q.id)
+FROM twice t CROSS JOIN range(2) r, LATERAL (SELECT nextval('seq_twice') AS id WHERE t.k > 0) q WHERE t.k = 1
+----
+physical_plan	<REGEX>:(?s).*WINDOW.*
+
+query II
+SELECT count(*), count(DISTINCT q.id)
+FROM twice t CROSS JOIN range(2) r, LATERAL (SELECT nextval('seq_twice') AS id WHERE t.k > 0) q WHERE t.k = 1
+----
+4	4
+
 # Rows spread over many scan tasks, and rows that are not committed yet.
 statement ok
 PRAGMA verify_parallelism
