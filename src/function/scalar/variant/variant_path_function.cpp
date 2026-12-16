@@ -24,15 +24,7 @@ optional<VariantNode> VariantPathFunction::ResolveIndex(const VariantNode &node,
 
 void VariantPathFunction::TypedFieldLookup::Update(const ShreddedVariantIterator &typed_fields_p, const string_t &key) {
 	typed_fields = typed_fields_p;
-	field.SetInvalid();
-	const auto &names = StructType::GetChildTypes(typed_fields_p.logical_type);
-	for (idx_t field_idx = 0; field_idx < names.size(); field_idx++) {
-		const auto &name = names[field_idx].first;
-		if (string_t(name.c_str(), NumericCast<uint32_t>(name.size())) == key) {
-			field = field_idx;
-			return;
-		}
-	}
+	field = typed_fields_p.FindField(key);
 }
 
 void VariantPathFunction::ResolvePaths(const VariantNode &root, const VariantPathBindData &info,
