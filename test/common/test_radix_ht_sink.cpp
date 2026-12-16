@@ -1036,6 +1036,30 @@ TEST_CASE("Radix aggregation keeps states that fit with one more arena block", "
 	REQUIRE(fixture.ScanGroupCount(payload) == STANDARD_VECTOR_SIZE);
 }
 
+TEST_CASE("A first export routes its batch to the sink-wide target width", "[radix_ht_sink]") {
+	RadixSinkFixture fixture("250MB", true, LogicalType::VARCHAR, 1);
+	auto &global = fixture.Global();
+	auto &local = fixture.Local();
+	// Sink until the first export
+	fixture.SetPayload(Value(string(2048, 'p')));
+	idx_t offset = 0;
+	for (idx_t round = 0; round < 10000 && local.contribution->exported_bytes == 0; round++) {
+		fixture.Keys(offset, NumericLimits<idx_t>::Maximum());
+		fixture.Sink();
+		offset += STANDARD_VECTOR_SIZE;
+	}
+	REQUIRE(local.contribution->exported_bytes > 0);
+	// All exported states are at the target width
+	const auto bits = global.exported_radix_bits.load();
+	REQUIRE(bits > 0);
+	for (idx_t b = 0; b < bits; b++) {
+		REQUIRE(local.contribution->exported[b].empty());
+	}
+	REQUIRE_FALSE(local.contribution->exported[bits].empty());
+	fixture.Combine(0);
+	REQUIRE(fixture.ScanGroupCount() == offset);
+}
+
 TEST_CASE("A reduced reservation does not prevent external aggregation", "[radix_ht_sink]") {
 	RadixSinkFixture fixture("128MB");
 	auto &global = fixture.Global();

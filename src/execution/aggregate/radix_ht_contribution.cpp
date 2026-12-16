@@ -36,6 +36,18 @@ idx_t RadixHTContribution::NativeCount() const {
 	return count;
 }
 
+idx_t RadixHTContribution::NativeSizeInBytes() const {
+	idx_t size = 0;
+	for (auto &partitions : native) {
+		for (auto &partition : partitions) {
+			for (auto &input : partition) {
+				size += input->Rows().SizeInBytes();
+			}
+		}
+	}
+	return size;
+}
+
 idx_t RadixHTContribution::MaximumRadixBits() const {
 	idx_t result = 0;
 	for (idx_t bits = 0; bits < native.size(); bits++) {
@@ -64,35 +76,48 @@ void RadixHTContribution::Clear() {
 	}
 }
 
-void RadixHTContribution::Export(ClientContext &context, const AggregateStateSpillPlan &plan, idx_t batch_size) {
+void RadixHTContribution::Export(ClientContext &context, const AggregateStateSpillPlan &plan, idx_t batch_size,
+                                 idx_t target_bits) {
 	unique_ptr<AggregateStateExporter> exporter;
 	for (idx_t bits = 0; bits < native.size(); bits++) {
 		auto &inputs = native[bits];
 		if (inputs.empty()) {
 			continue;
 		}
-		auto &bucket = exported[bits];
+		// Inputs wider than the target keep their width
+		const auto bucket_bits = MaxValue(bits, target_bits);
+		auto &bucket = exported[bucket_bits];
 		if (bucket.empty()) {
-			bucket.resize(inputs.size());
+			bucket.resize(RadixPartitioning::NumberOfPartitions(bucket_bits));
 		}
+		const auto fanout = RadixPartitioning::NumberOfPartitions(bucket_bits - bits);
 		for (idx_t i = 0; i < inputs.size(); i++) {
 			if (inputs[i].empty()) {
 				continue;
 			}
-			if (bucket[i].empty()) {
-				bucket[i].push_back(
-				    make_uniq<ColumnDataCollection>(BufferManager::GetBufferManager(context), plan.exported_types));
+			for (idx_t child = 0; child < fanout; child++) {
+				auto &slot = bucket[i * fanout + child];
+				if (slot.empty()) {
+					slot.push_back(
+					    make_uniq<ColumnDataCollection>(BufferManager::GetBufferManager(context), plan.exported_types));
+				}
 			}
-			auto &target = *bucket[i].front();
-			const auto previous_size = target.SizeInBytes();
+			idx_t previous_size = 0;
+			for (idx_t child = 0; child < fanout; child++) {
+				previous_size += bucket[i * fanout + child].front()->SizeInBytes();
+			}
 			for (auto &input : inputs[i]) {
 				if (!exporter) {
 					exporter = make_uniq<AggregateStateExporter>(context, plan, input->Rows(), batch_size);
 				}
-				exporter->Export(input->Rows(), target);
+				exporter->Export(input->Rows(), bucket, i * fanout, bucket_bits);
 				input.reset();
 			}
-			exported_bytes += target.SizeInBytes() - previous_size;
+			idx_t new_size = 0;
+			for (idx_t child = 0; child < fanout; child++) {
+				new_size += bucket[i * fanout + child].front()->SizeInBytes();
+			}
+			exported_bytes += new_size - previous_size;
 		}
 		inputs.clear();
 	}

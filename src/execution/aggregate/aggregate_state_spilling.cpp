@@ -4,7 +4,9 @@
 #include "duckdb/function/scalar/generic_common.hpp"
 
 #include "duckdb/storage/arena_allocator.hpp"
+#include "duckdb/common/radix_partitioning.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
+#include "duckdb/common/vector_operations/unary_executor.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/execution/operator/aggregate/aggregate_object.hpp"
 #include "duckdb/main/client_context.hpp"
@@ -90,9 +92,62 @@ AggregateStateExporter::AggregateStateExporter(ClientContext &context_p, const A
 	source.InitializeScan(scan_state, TupleDataPinProperties::DESTROY_AFTER_DONE);
 	source.InitializeScanChunk(scan_state, group_chunk);
 	exported_chunk.Initialize(BufferAllocator::Get(context), plan.exported_types);
+	partition_chunk.Initialize(BufferAllocator::Get(context), plan.exported_types);
 }
 
 void AggregateStateExporter::Export(TupleDataCollection &source, ColumnDataCollection &exported) {
+	ExportInternal(source, [&](DataChunk &chunk) { AppendChunk(exported, chunk); });
+}
+
+template <bool FIXED>
+void AggregateStateExporter::AppendPartitions(DataChunk &chunk,
+                                              vector<vector<unique_ptr<ColumnDataCollection>>> &bucket) {
+	using GETTER = TemplatedMapGetter<list_entry_t, FIXED>;
+	auto &partition_entries = partition_state.GetMap<FIXED>();
+	for (auto it = partition_entries.begin(); it != partition_entries.end(); ++it) {
+		const auto &entry = GETTER::GetValue(it);
+		// One partition at a time, so only one block is pinned
+		SelectionVector sel(partition_state.partition_sel.data() + entry.offset, entry.length);
+		partition_chunk.Reset();
+		partition_chunk.Slice(chunk, sel, entry.length);
+		AppendChunk(*bucket[GETTER::GetKey(it)].front(), partition_chunk);
+	}
+}
+
+void AggregateStateExporter::AppendChunk(ColumnDataCollection &exported, DataChunk &chunk) {
+	exported.InitializeAppend(append_state);
+	exported.Append(append_state, chunk);
+	append_state.current_chunk_state.handles.clear();
+}
+
+void AggregateStateExporter::Export(TupleDataCollection &source,
+                                    vector<vector<unique_ptr<ColumnDataCollection>>> &bucket, idx_t child_base,
+                                    idx_t target_bits) {
+	const auto hash_col_idx = source.GetLayout().ColumnCount() - 1;
+	const auto max_partition_idx = bucket.size() - 1;
+	const auto use_fixed_size_map = max_partition_idx < PartitionSelectionState::MAP_THRESHOLD;
+	partition_state.Initialize(max_partition_idx);
+	ExportInternal(source, [&](DataChunk &chunk) {
+		UnaryExecutor::Execute<hash_t, hash_t>(
+		    chunk.data[hash_col_idx], partition_state.partition_indices, chunk.size(), [&](hash_t hash) {
+			    const auto partition_index = RadixPartitioning::ApplyMask(hash, target_bits);
+			    D_ASSERT(partition_index >= child_base);
+			    return partition_index;
+		    });
+		partition_state.Build(*FlatVector::IncrementalSelectionVector(), chunk.size(), max_partition_idx);
+		const auto single_partition = partition_state.GetPartitionIndexIfSinglePartition(use_fixed_size_map);
+		if (single_partition.IsValid()) {
+			AppendChunk(*bucket[single_partition.GetIndex()].front(), chunk);
+		} else if (use_fixed_size_map) {
+			AppendPartitions<true>(chunk, bucket);
+		} else {
+			AppendPartitions<false>(chunk, bucket);
+		}
+	});
+}
+
+void AggregateStateExporter::ExportInternal(TupleDataCollection &source,
+                                            const std::function<void(DataChunk &)> &append) {
 	if (source.Count() == 0) {
 		return;
 	}
@@ -134,9 +189,7 @@ void AggregateStateExporter::Export(TupleDataCollection &source, ColumnDataColle
 			}
 			exported_chunk.SetChildCardinality(count);
 
-			exported.InitializeAppend(append_state);
-			exported.Append(append_state, exported_chunk);
-			append_state.current_chunk_state.handles.clear();
+			append(exported_chunk);
 		}
 	}
 	scan_state.Restart(TupleDataPinProperties::DESTROY_AFTER_DONE);

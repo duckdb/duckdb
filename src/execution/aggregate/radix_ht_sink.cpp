@@ -245,18 +245,18 @@ static void ExportLocalData(ClientContext &context, RadixHTGlobalSinkState &gsta
 	const auto count = MaxValue<idx_t>(data.NativeCount(), 1);
 	const auto arena_size = lstate.ht->GetAggregateAllocator()->AllocationSize();
 	const auto bytes_per_row = MaxValue<idx_t>(arena_size / count + (arena_size % count != 0), 1);
-	const auto budget = gstate.GetThreadLimit() / RadixHTConfig::AGGREGATE_STATE_SPILL_DIVISOR;
-	const auto batch_size = MaxValue<idx_t>(MinValue<idx_t>(STANDARD_VECTOR_SIZE, budget / bytes_per_row), 1);
-	data.Export(context, *gstate.spill_plan, batch_size);
-	// Completion refines the exported partitions to the final width.
+	const auto partition_budget = gstate.GetThreadLimit() / RadixHTConfig::AGGREGATE_STATE_SPILL_DIVISOR;
+	const auto batch_size = MaxValue<idx_t>(MinValue<idx_t>(STANDARD_VECTOR_SIZE, partition_budget / bytes_per_row), 1);
+	// Pick the exported width from the bytes this export adds, so the batch is not repartitioned later
+	const auto estimated = data.exported_bytes + arena_size + data.NativeSizeInBytes();
 	auto bits = gstate.exported_radix_bits.load();
 	auto target = bits;
-	while (target < RadixHTConfig::MAXIMUM_FINAL_SINK_RADIX_BITS &&
-	       (data.exported_bytes >> target) > gstate.GetThreadLimit() / RadixHTConfig::AGGREGATE_STATE_SPILL_DIVISOR) {
+	while (target < RadixHTConfig::MAXIMUM_FINAL_SINK_RADIX_BITS && (estimated >> target) > partition_budget) {
 		target = MinValue(target + RadixHTConfig::REPARTITION_RADIX_BITS, RadixHTConfig::MAXIMUM_FINAL_SINK_RADIX_BITS);
 	}
 	while (bits < target && !gstate.exported_radix_bits.compare_exchange_weak(bits, target)) {
 	}
+	data.Export(context, *gstate.spill_plan, batch_size, gstate.exported_radix_bits.load());
 }
 
 // The arena at the next check. Until this thread spills, the next chunk can start one more arena block. Once it spills,

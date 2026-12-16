@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/common/types/column/column_data_collection.hpp"
+#include "duckdb/common/partition_selection.hpp"
 #include "duckdb/common/types/row/tuple_data_collection.hpp"
 #include "duckdb/function/aggregate_state_serialization.hpp"
 #include "duckdb/storage/arena_allocator.hpp"
@@ -36,8 +37,17 @@ public:
 public:
 	//! Append one native partition to its spillable column collection.
 	void Export(TupleDataCollection &source, ColumnDataCollection &exported);
+	//! Append one native partition, partitioned by hash to target_bits.
+	void Export(TupleDataCollection &source, vector<vector<unique_ptr<ColumnDataCollection>>> &bucket, idx_t child_base,
+	            idx_t target_bits);
 
 private:
+	//! Serialize the source in batches and pass each chunk to append.
+	void ExportInternal(TupleDataCollection &source, const std::function<void(DataChunk &)> &append);
+	//! Append each partition's rows of the chunk to its collection.
+	template <bool FIXED>
+	void AppendPartitions(DataChunk &chunk, vector<vector<unique_ptr<ColumnDataCollection>>> &bucket);
+	void AppendChunk(ColumnDataCollection &exported, DataChunk &chunk);
 	//! Borrowed query context and immutable spill metadata.
 	ClientContext &context;
 	const AggregateStateSpillPlan &plan;
@@ -48,11 +58,13 @@ private:
 	ArenaAllocator allocator;
 	DataChunk group_chunk;
 	DataChunk exported_chunk;
+	DataChunk partition_chunk;
 	Vector state_addresses;
 
 	//! Reusable scan and append state.
 	TupleDataScanState scan_state;
 	ColumnDataAppendState append_state;
+	PartitionSelectionState partition_state;
 };
 
 //! Converts native aggregate states to and from a spillable columnar representation.
