@@ -34,18 +34,18 @@ SELECT g, count(*) AS c FROM t GROUP BY lower(x) HAVING g = 'b';
 b	1
 
 statement ok
-CREATE TABLE n(i INTEGER, j INTEGER GENERATED ALWAYS AS (i + 1));
+CREATE TABLE n(i INTEGER, j INTEGER GENERATED ALWAYS AS (i + i));
 
 statement ok
 INSERT INTO n VALUES (1), (2), (1);
 
 query II
-SELECT j, count(*) FROM n GROUP BY i + 1 ORDER BY j;
+SELECT j, count(*) FROM n GROUP BY i + i ORDER BY j;
 ----
 2	2
-3	1
+4	1
 
 query I
-SELECT i + 1 FROM n GROUP BY i + 1 HAVING j > 2;
+SELECT i + i FROM n GROUP BY i + i HAVING j > 2;
 ----
-3
+4
