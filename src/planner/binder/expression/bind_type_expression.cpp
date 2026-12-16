@@ -64,8 +64,7 @@ LogicalType Binder::BindTypeExpressionInternal(const TypeExpression &type_expr, 
 			ConstantBinder param_binder(*this, context, StringUtil::Format("Type parameter for type %s", type_name));
 			param_binder.ContinueStackDepth(stack_depth);
 
-			auto expr = param->Copy();
-			auto bound_expr = param_binder.Bind(expr);
+			auto bound_expr = param_binder.Bind(*param);
 
 			if (!bound_expr->IsFoldable()) {
 				throw BinderException(type_expr, "Type parameter expression for type %s is not a constant", type_name);
@@ -89,7 +88,7 @@ LogicalType Binder::BindTypeExpressionInternal(const TypeExpression &type_expr, 
 	                                    GetFixedDecimalWidthLimit());
 }
 
-BindResult ExpressionBinder::BindExpression(TypeExpression &type_expr, idx_t depth) {
+BindResult ExpressionBinder::BindExpression(const TypeExpression &type_expr, idx_t depth) {
 	auto result_type = binder.BindTypeExpression(type_expr, stack_depth);
 	auto result_expr =
 	    make_uniq<BoundConstantExpression>(Value::TYPE(result_type), Identifier(), type_expr.GetQueryLocation());
