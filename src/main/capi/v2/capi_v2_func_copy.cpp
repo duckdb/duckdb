@@ -580,8 +580,7 @@ public:
 			}
 		}
 		if (has_copy_from) {
-			function.copy_from_bind = from_function->function_info && dynamic_cast<TableFunctionMultiFileInfo *>(
-			                                                              from_function->function_info.get())
+			function.copy_from_bind = TableFunctionMultiFileWrapper::IsMultiFileFunction(*from_function)
 			                              ? TableFunctionMultiFileWrapper::MultiFileBindCopy
 			                              : CopyFromTableFunctionBind;
 			function.copy_from_function = std::move(*from_function);
@@ -596,7 +595,7 @@ private:
 	//! The overload that reads a file: a multi-file function's, or the one that takes the path as its only argument
 	static TableFunction SelectReadFunction(const TableFunctionSet &overloads) {
 		for (auto &function : overloads.functions) {
-			if (function->function_info && dynamic_cast<TableFunctionMultiFileInfo *>(function->function_info.get())) {
+			if (TableFunctionMultiFileWrapper::IsMultiFileFunction(*function)) {
 				return *function;
 			}
 		}

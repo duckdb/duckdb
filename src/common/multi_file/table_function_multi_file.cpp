@@ -859,6 +859,11 @@ static unique_ptr<FunctionData> TableFunctionMultiFileBind(ClientContext &contex
 	                                                        info.settings);
 }
 
+bool TableFunctionMultiFileWrapper::IsMultiFileFunction(const TableFunction &function) {
+	// the info is only set by CreateFunction, together with this bind
+	return function.bind == TableFunctionMultiFileBind && function.function_info;
+}
+
 unique_ptr<FunctionData> TableFunctionMultiFileWrapper::MultiFileBindCopy(ClientContext &context,
                                                                           CopyFromFunctionBindInput &input,
                                                                           vector<Identifier> &expected_names,
