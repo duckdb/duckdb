@@ -339,9 +339,9 @@ private:
 
 	//! Prepare the verification chunk and column IDs for delete constraint checking, initializing on first use
 	void PrepareDeleteVerifyChunk(TableDeleteState &state, ClientContext &context);
-	//! Verify constraints with a chunk from the Delete containing the columns in state.col_ids
+	//! Verify constraints with state.verify_chunk containing the columns in state.col_ids
 	void VerifyDeleteConstraints(optional_ptr<LocalTableStorage> storage, TableDeleteState &state,
-	                             ClientContext &context, DataChunk &chunk);
+	                             ClientContext &context);
 
 	void InitializeScanWithOffset(DuckTransaction &transaction, TableScanState &state,
 	                              const vector<StorageIndex> &column_ids, idx_t start_row, idx_t end_row);

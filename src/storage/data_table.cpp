@@ -1465,7 +1465,8 @@ static bool TableHasDeleteConstraints(TableCatalogEntry &table) {
 }
 
 void DataTable::VerifyDeleteConstraints(optional_ptr<LocalTableStorage> storage, TableDeleteState &state,
-                                        ClientContext &context, DataChunk &chunk) {
+                                        ClientContext &context) {
+	auto &chunk = state.verify_chunk;
 	if (chunk.size() == 0) {
 		return;
 	}
@@ -1583,7 +1584,7 @@ idx_t DataTable::Delete(TableDeleteState &state, ClientContext &context, DuckTab
 			} else {
 				Fetch(transaction, state.verify_chunk, state.col_ids, offset_ids, current_count, fetch_state);
 			}
-			VerifyDeleteConstraints(storage, state, context, state.verify_chunk);
+			VerifyDeleteConstraints(storage, state, context);
 		}
 
 		if (is_transaction_delete) {
