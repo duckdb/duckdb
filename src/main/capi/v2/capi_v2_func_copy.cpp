@@ -509,14 +509,6 @@ static auto CV2CopyToCombine(ExecutionContext &context, const FunctionData &bind
                              LocalFunctionData &lstate) -> void {
 }
 
-//! A copy of the overloads of a table function, nullptr if there is none
-static auto CopyReaderOverloads(optional_ptr<CatalogEntry> entry) -> unique_ptr<TableFunctionSet> {
-	if (!entry) {
-		return nullptr;
-	}
-	return make_uniq<TableFunctionSet>(entry->Cast<TableFunctionCatalogEntry>().functions);
-}
-
 //----------------------------------------------------------------------------------------------------------------------
 // Function handle
 //----------------------------------------------------------------------------------------------------------------------
@@ -1050,7 +1042,7 @@ DUCKDB_V2_ERROR duckdb_v2_connection_register_copy_function(duckdb_v2_connection
 				auto from_entry = catalog.GetEntry(
 				    context, duckdb::CatalogType::TABLE_FUNCTION_ENTRY, duckdb::Identifier::DefaultSchema(),
 				    Convert(function)->info.from_table_function, duckdb::OnEntryNotFound::RETURN_NULL);
-				from_overloads = CopyReaderOverloads(from_entry);
+				from_overloads = CopyTableFunctions(from_entry);
 			}
 			auto info = duckdb::CreateCopyFunctionInfo(Convert(function)->Build(*context.db, from_overloads.get()));
 			info.on_conflict = duckdb::OnCreateConflict::ALTER_ON_CONFLICT;
@@ -1069,7 +1061,7 @@ DUCKDB_V2_ERROR duckdb_v2_extension_register_copy_function(duckdb_v2_extension_h
 		duckdb::unique_ptr<duckdb::TableFunctionSet> from_overloads;
 		if (Convert(function)->info.HasCopyFrom()) {
 			from_overloads =
-			    CopyReaderOverloads(loader.TryGetTableFunction(Convert(function)->info.from_table_function));
+			    CopyTableFunctions(loader.TryGetTableFunction(Convert(function)->info.from_table_function));
 		}
 		loader.RegisterFunction(Convert(function)->Build(loader.GetDatabaseInstance(), from_overloads.get()));
 	});

@@ -341,6 +341,10 @@ inline void CheckRegistrationTarget(const DatabaseInstance &created_for, const D
 	}
 }
 
+//! The overloads of a table function catalog entry, copied so they outlive the transaction that read them; nullptr if
+//! there is no entry
+auto CopyTableFunctions(optional_ptr<CatalogEntry> entry) -> unique_ptr<TableFunctionSet>;
+
 //! A file system handle: the file system plus the query its reads and writes are attributed to, if any.
 class CV2FileSystem {
 public:

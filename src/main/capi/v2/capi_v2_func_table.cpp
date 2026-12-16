@@ -908,8 +908,7 @@ auto CV2BindTableScan(TableFunction &function, TableCatalogEntry &table, CV2Tabl
 //----------------------------------------------------------------------------------------------------------------------
 // Multi-file functions
 //----------------------------------------------------------------------------------------------------------------------
-//! The overloads of a table function catalog entry, copied so they outlive the transaction that read them.
-static auto CopyTableFunctions(optional_ptr<CatalogEntry> entry) -> unique_ptr<TableFunctionSet> {
+auto CopyTableFunctions(optional_ptr<CatalogEntry> entry) -> unique_ptr<TableFunctionSet> {
 	if (!entry) {
 		return nullptr;
 	}
