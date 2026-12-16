@@ -641,7 +641,9 @@ struct StructMappingInfo {
 unique_ptr<ParsedExpression> PackExpression(unique_ptr<ParsedExpression> expr, Identifier name) {
 	vector<FunctionArgument> children;
 	children.emplace_back(std::move(name), std::move(expr));
-	return make_uniq<FunctionExpression>("struct_pack", std::move(children));
+	return make_uniq<FunctionExpression>(
+	    QualifiedName(Identifier::SystemCatalog(), Identifier::DefaultSchema(), Identifier("struct_pack")),
+	    std::move(children));
 }
 
 static child_list_t<LogicalType> GetChildList(const LogicalType &type) {

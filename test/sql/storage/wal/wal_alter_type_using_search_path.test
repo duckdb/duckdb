@@ -86,9 +86,12 @@ INSERT INTO s.t_cross VALUES (5);
 statement ok
 ALTER TABLE s.t_cross ALTER i TYPE BIGINT USING s2.bump(i);
 
-# Table-schema remap_struct macro must not shadow built-in system.main.remap_struct during struct-field ALTER
+# Table-schema remap_struct / struct_pack macros must not shadow built-ins during struct-field ALTER
 statement ok
 CREATE MACRO s.remap_struct(a, b, c, d) AS {'b': 999};
+
+statement ok
+CREATE MACRO s.struct_pack(c) AS system.main.struct_pack(c := 999);
 
 statement ok
 CREATE TABLE s.t_struct(v STRUCT(a INTEGER));
@@ -99,10 +102,13 @@ INSERT INTO s.t_struct VALUES ({'a': 1});
 statement ok
 ALTER TABLE s.t_struct RENAME v.a TO b;
 
+statement ok
+ALTER TABLE s.t_struct ADD COLUMN v.c INTEGER DEFAULT 2;
+
 query I
 SELECT v FROM s.t_struct;
 ----
-{'b': 1}
+{'b': 1, 'c': 2}
 
 restart
 
@@ -129,7 +135,7 @@ SELECT i FROM s.t_cross;
 query I
 SELECT v FROM s.t_struct;
 ----
-{'b': 1}
+{'b': 1, 'c': 2}
 
 # Reopening via ATTACH under another catalog name also replays the qualified cross-schema USING expression
 statement ok
