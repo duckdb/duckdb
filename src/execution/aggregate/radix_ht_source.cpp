@@ -25,6 +25,8 @@ idx_t RadixPartitionedHashTable::MaxThreads(GlobalSinkState &sink_p) const {
 	                    sink.partitions.size());
 	// Lower the thread count until the partitions fit the granted reservation
 	const auto retained = sink.retained_arena_size.load();
+	// The share of the retained arenas each finalize copies, counted once the grant falls short
+	idx_t finalize_staging = 0;
 	idx_t partitions_fit = 1;
 	for (idx_t threads = max_threads;; threads--) {
 		sink.temporary_memory_state->SetRemainingSizeAndUpdateReservation(sink.context.GetContext(),
@@ -34,9 +36,12 @@ idx_t RadixPartitionedHashTable::MaxThreads(GlobalSinkState &sink_p) const {
 		                               ? sink.temporary_memory_state->GetReservation() - retained
 		                               : 0;
 		// This many partitions will fit given our reservation (at least 1))
-		partitions_fit = MaxValue<idx_t>(usable_memory / sink.max_partition_size, 1);
+		partitions_fit = MaxValue<idx_t>(usable_memory / (sink.max_partition_size + finalize_staging), 1);
 		if (partitions_fit >= threads || threads <= 1) {
 			break;
+		}
+		if (sink.spill_plan && retained != 0) {
+			finalize_staging = retained / sink.partitions.size();
 		}
 	}
 
