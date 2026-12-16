@@ -1,14 +1,15 @@
 #include "duckdb/common/set.hpp"
+#include "duckdb/common/types/column/column_data_collection.hpp"
 #include "duckdb/execution/operator/aggregate/physical_hash_aggregate.hpp"
 #include "duckdb/execution/operator/aggregate/physical_streaming_window.hpp"
 #include "duckdb/execution/operator/aggregate/physical_window.hpp"
 #include "duckdb/execution/operator/filter/physical_filter.hpp"
 #include "duckdb/execution/operator/join/physical_cross_product.hpp"
 #include "duckdb/execution/operator/join/physical_hash_join.hpp"
-#include "duckdb/execution/operator/join/physical_left_delim_join.hpp"
 #include "duckdb/execution/operator/projection/physical_projection.hpp"
 #include "duckdb/execution/operator/projection/physical_unnest.hpp"
 #include "duckdb/execution/operator/scan/physical_column_data_scan.hpp"
+#include "duckdb/execution/operator/set/physical_cte.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/function/aggregate/minmax_n_helpers.hpp"
 #include "duckdb/function/builtin_function_lookup.hpp"
@@ -48,21 +49,19 @@ static unique_ptr<Expression> CreateRowNumberReference(idx_t index) {
 	return make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, index);
 }
 
-//! One side of a nearest join. Its rows are numbered, the pairs only hold the row number and the ranking columns.
+//! One side of a nearest join. Its rows are numbered and kept once, the pairs and the join of the matches scan them.
 struct NearestJoinSide {
 	//! The side with the row number as its last column
 	optional_ptr<PhysicalOperator> input;
-	//! Produces the scanned rows: [row number, ranking columns]
-	optional_ptr<PhysicalOperator> distinct;
-	optional_ptr<PhysicalOperator> scan;
-	idx_t delim_index;
+	shared_ptr<ColumnDataCollection> rows;
+	vector<const_reference<PhysicalOperator>> scans;
 	//! The columns of the side that the ranking references
 	vector<idx_t> ranking_columns;
 
 	idx_t RowNumberIndex() const {
 		return input->GetTypes().size() - 1;
 	}
-	//! The index of a ranking column in the scan
+	//! The index of a ranking column in the scan of the ranking columns
 	idx_t ScanIndex(idx_t column) const {
 		for (idx_t i = 0; i < ranking_columns.size(); i++) {
 			if (ranking_columns[i] == column) {
@@ -74,10 +73,8 @@ struct NearestJoinSide {
 };
 
 static NearestJoinSide PlanNearestJoinSide(PhysicalPlanGenerator &planner, ClientContext &context,
-                                           PhysicalOperator &child, const set<idx_t> &ranking_columns,
-                                           idx_t delim_index) {
+                                           PhysicalOperator &child, const set<idx_t> &ranking_columns) {
 	NearestJoinSide side;
-	side.delim_index = delim_index;
 	side.ranking_columns.insert(side.ranking_columns.end(), ranking_columns.begin(), ranking_columns.end());
 
 	// number the rows
@@ -89,44 +86,61 @@ static NearestJoinSide PlanNearestJoinSide(PhysicalPlanGenerator &planner, Clien
 	    planner.Make<PhysicalStreamingWindow>(input_types, std::move(window_select), child.estimated_cardinality);
 	window.children.push_back(child);
 	side.input = window;
-
-	// the row numbers are unique: the aggregate only makes the rows available to the scan
-	vector<LogicalType> scan_types;
-	vector<unique_ptr<Expression>> groups;
-	scan_types.push_back(LogicalType::BIGINT);
-	groups.push_back(CreateRowNumberReference(side.RowNumberIndex()));
-	for (auto column : side.ranking_columns) {
-		scan_types.push_back(input_types[column]);
-		groups.push_back(make_uniq<BoundReferenceExpression>(input_types[column], column));
-	}
-	vector<unique_ptr<Expression>> aggregates;
-	side.distinct = planner.Make<PhysicalHashAggregate>(context, scan_types, std::move(aggregates), std::move(groups),
-	                                                    child.estimated_cardinality);
-	auto &scan = planner.Make<PhysicalColumnDataScan>(scan_types, PhysicalOperatorType::DELIM_SCAN,
-	                                                  child.estimated_cardinality, nullptr);
-	scan.Cast<PhysicalColumnDataScan>().delim_index = optional_idx(delim_index);
-	side.scan = scan;
+	side.rows = make_shared_ptr<ColumnDataCollection>(context, input_types);
 	return side;
+}
+
+//! Scans the rows of a side: [side, row number]
+static PhysicalOperator &ScanNearestJoinSide(PhysicalPlanGenerator &planner, NearestJoinSide &side) {
+	auto &scan = planner.Make<PhysicalColumnDataScan>(side.input->GetTypes(), PhysicalOperatorType::CTE_SCAN,
+	                                                  side.input->estimated_cardinality, TableIndex());
+	scan.Cast<PhysicalColumnDataScan>().collection = side.rows.get();
+	side.scans.push_back(scan);
+	return scan;
+}
+
+//! Scans the columns of a side that the pairs need: [row number, ranking columns]
+static PhysicalOperator &ScanNearestJoinRankingColumns(PhysicalPlanGenerator &planner, NearestJoinSide &side) {
+	auto &scan = ScanNearestJoinSide(planner, side);
+	auto &input_types = scan.GetTypes();
+	vector<LogicalType> types;
+	vector<unique_ptr<Expression>> select_list;
+	types.push_back(LogicalType::BIGINT);
+	select_list.push_back(CreateRowNumberReference(side.RowNumberIndex()));
+	for (auto column : side.ranking_columns) {
+		types.push_back(input_types[column]);
+		select_list.push_back(make_uniq<BoundReferenceExpression>(input_types[column], column));
+	}
+	auto &result =
+	    planner.Make<PhysicalProjection>(std::move(types), std::move(select_list), scan.estimated_cardinality);
+	result.children.push_back(scan);
+	return result;
 }
 
 //! Joins the rows of a side to their matches: [side, row number, matches]
 static PhysicalOperator &JoinNearestJoinSide(PhysicalPlanGenerator &planner, NearestJoinSide &side,
                                              PhysicalOperator &matches, idx_t row_number_index, JoinType join_type,
                                              idx_t cardinality) {
+	auto &scan = ScanNearestJoinSide(planner, side);
 	LogicalComparisonJoin join_op(join_type);
-	join_op.types = side.input->GetTypes();
+	join_op.types = scan.GetTypes();
 	auto &match_types = matches.GetTypes();
 	join_op.types.insert(join_op.types.end(), match_types.begin(), match_types.end());
 	vector<JoinCondition> conditions;
 	conditions.emplace_back(CreateRowNumberReference(side.RowNumberIndex()), CreateRowNumberReference(row_number_index),
 	                        ExpressionType::COMPARE_EQUAL);
-	auto &join =
-	    planner.Make<PhysicalHashJoin>(join_op, *side.input, matches, std::move(conditions), join_type, cardinality);
-	// the delim join keeps the rows of the side for the join, and passes them to the scan
-	vector<const_reference<PhysicalOperator>> delim_scans;
-	delim_scans.push_back(*side.scan);
-	return planner.Make<PhysicalLeftDelimJoin>(planner, join_op.types, join, *side.distinct, delim_scans, cardinality,
-	                                           optional_idx(side.delim_index));
+	return planner.Make<PhysicalHashJoin>(join_op, scan, matches, std::move(conditions), join_type, cardinality);
+}
+
+//! Keeps the rows of a side while the plan that scans them runs
+static PhysicalOperator &MaterializeNearestJoinSide(PhysicalPlanGenerator &planner, NearestJoinSide &side,
+                                                    PhysicalOperator &plan, const char *name) {
+	auto &result = planner.Make<PhysicalCTE>(Identifier(name), TableIndex(), plan.GetTypes(), *side.input, plan,
+	                                         plan.estimated_cardinality);
+	auto &cte = result.Cast<PhysicalCTE>();
+	cte.working_table = side.rows;
+	cte.cte_scans = side.scans;
+	return result;
 }
 
 //! The ranked pairs of a nearest join: [left row number, right row number, ranking]
@@ -253,19 +267,22 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalNearestJoin &op) {
 	// Brute-force fallback: rank all pairs and keep the top-k right rows of every left row.
 	// The pairs only hold row numbers and the columns of the ranking, the matches are joined back to both sides.
 	//
+	//		 CTE R = W(row number) ── R
+	//		 CTE L = W(row number) ── L
+	//		 |
 	//		 ∏ left, right, ranking
 	//		 |
 	//		 ⨝ left row number (INNER or LEFT)
-	//		 ├── W(row number) ── L
+	//		 ├── scan of L
 	//		 └── ⨝ right row number
-	//		     ├── W(row number) ── R
+	//		     ├── scan of R
 	//		     └── top-k per left row number: aggregate, or sort if k is too large for the aggregate
 	//		         |
 	//		         σ ranking IS NOT NULL
 	//		         |
 	//		         ∏ left row number, right row number, ranking
 	//		         |
-	//		         × ── scan of L, scan of R
+	//		         × ── ranking columns of L, ranking columns of R
 	D_ASSERT(op.children.size() == 2);
 	D_ASSERT(op.join_type == JoinType::INNER || op.join_type == JoinType::LEFT);
 
@@ -288,13 +305,15 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalNearestJoin &op) {
 			    right_ranking_columns.insert(ref.Index() - left_count);
 		    }
 	    });
-	auto left_side = PlanNearestJoinSide(*this, context, left, left_ranking_columns, ++delim_index);
-	auto right_side = PlanNearestJoinSide(*this, context, right, right_ranking_columns, ++delim_index);
+	auto left_side = PlanNearestJoinSide(*this, context, left, left_ranking_columns);
+	auto right_side = PlanNearestJoinSide(*this, context, right, right_ranking_columns);
 
-	// pair the rows, materializing the smaller side
+	// pair the rows, the cross product keeps the smaller side
 	const bool build_left = left.estimated_cardinality < right.estimated_cardinality;
-	auto &probe = build_left ? *right_side.scan : *left_side.scan;
-	auto &build = build_left ? *left_side.scan : *right_side.scan;
+	auto &left_pairs = ScanNearestJoinRankingColumns(*this, left_side);
+	auto &right_pairs = ScanNearestJoinRankingColumns(*this, right_side);
+	auto &probe = build_left ? right_pairs : left_pairs;
+	auto &build = build_left ? left_pairs : right_pairs;
 	auto product_types = probe.GetTypes();
 	const auto build_offset = product_types.size();
 	product_types.insert(product_types.end(), build.GetTypes().begin(), build.GetTypes().end());
@@ -371,7 +390,8 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalNearestJoin &op) {
 	}
 	auto &result = Make<PhysicalProjection>(std::move(result_types), std::move(result_list), cardinality);
 	result.children.push_back(joined);
-	return result;
+	auto &left_rows = MaterializeNearestJoinSide(*this, left_side, result, "nearest_join_left");
+	return MaterializeNearestJoinSide(*this, right_side, left_rows, "nearest_join_right");
 }
 
 } // namespace duckdb

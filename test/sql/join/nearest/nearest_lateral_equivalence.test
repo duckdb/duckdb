@@ -462,3 +462,21 @@ FROM (SELECT (SELECT q.x FROM (SELECT nextval('outer_seq') AS x) q, LATERAL (SEL
       FROM range(50) o(i));
 ----
 50	50
+
+# a nearest join in the recursive part of a CTE
+statement ok
+CREATE TABLE pts AS SELECT i AS id, (i * 7) % 23 AS y FROM range(1, 24) t(i);
+
+query II
+WITH RECURSIVE walk(step, cur) AS (
+	SELECT 0, 5
+	UNION ALL
+	SELECT w.step + 1, t.id FROM walk w JOIN pts t NEAREST 1 BY DISTANCE abs(t.y - (w.cur + w.step)) WHERE w.step < 4
+)
+SELECT * FROM walk ORDER BY step;
+----
+0	5
+1	4
+2	4
+3	14
+4	9

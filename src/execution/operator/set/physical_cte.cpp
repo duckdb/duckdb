@@ -557,7 +557,9 @@ vector<const_reference<PhysicalOperator>> PhysicalCTE::GetSources() const {
 InsertionOrderPreservingMap<string> PhysicalCTE::ParamsToString() const {
 	InsertionOrderPreservingMap<string> result;
 	result["CTE Name"] = ctename.GetIdentifierName();
-	result["Table Index"] = StringUtil::Format("%llu", table_index.index);
+	if (table_index.IsValid()) {
+		result["Table Index"] = StringUtil::Format("%llu", table_index.index);
+	}
 	if (exchange && pipeline_selection_state == CTEPipelineSelectionState::UNRESOLVED) {
 		result["Execution Mode"] = "PIPELINE_DEPENDENT";
 		if (exchange->RunToCompletion()) {
