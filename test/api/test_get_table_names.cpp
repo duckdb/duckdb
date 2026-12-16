@@ -1898,3 +1898,43 @@ TEST_CASE("GetTableNames keeps inferred types through reordered nullable project
 	REQUIRE_NO_FAIL(con.Query(searched));
 	REQUIRE_NO_FAIL(con.Query(simple));
 }
+
+TEST_CASE("GetTableNames preserves scalar arity after excluding placeholder names", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE wide(c INTEGER, k INTEGER, j INTEGER)"));
+	const string source = " FROM (SELECT * FROM m UNION ALL SELECT * FROM wide) u";
+	const string one = "SELECT (SELECT * EXCLUDE (c, j)" + source + ")";
+	const string unknown = "SELECT (SELECT * EXCLUDE (c, j) FROM m)";
+	const string multiple = "SELECT (SELECT * EXCLUDE (c, j)" + source + ", (SELECT 1 AS j) v)";
+	const string anchored =
+	    "SELECT (SELECT * EXCLUDE (z, b) FROM (SELECT 1 AS a, *, 2 AS b FROM absent UNION ALL SELECT * FROM wide) u)";
+	const vector<string> invalid {
+	    "SELECT (SELECT * EXCLUDE (c)" + source + ")", "SELECT (SELECT u.* EXCLUDE (c)" + source + ")",
+	    "SELECT (SELECT * EXCLUDE (z) FROM (SELECT 1 AS a, 2 AS b, * FROM absent UNION ALL SELECT * FROM wide) u)",
+	    "SELECT (SELECT 42, * EXCLUDE (c, j)" + source + ")"};
+	const string error = "Subquery returns 2 columns - expected 1";
+	for (bool qualified : {false, true}) {
+		const unordered_set<string> names {"m", "wide"};
+		CHECK(con.GetTableNames(one, qualified) == names);
+		CHECK(con.GetTableNames(multiple, qualified) == names);
+		const unordered_set<string> anchored_names {"absent", "wide"};
+		CHECK(con.GetTableNames(anchored, qualified) == anchored_names);
+		CHECK(con.GetTableNames(unknown, qualified) == unordered_set<string> {"m"});
+		for (auto &sql : invalid) {
+			CAPTURE(sql);
+			CHECK_THROWS_WITH(con.GetTableNames(sql, qualified), Catch::Contains(error));
+		}
+	}
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE m(c INTEGER, k INTEGER, j INTEGER); CREATE TABLE absent(z INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query(one));
+	REQUIRE_NO_FAIL(con.Query(multiple));
+	REQUIRE_NO_FAIL(con.Query(anchored));
+	REQUIRE_NO_FAIL(con.Query(unknown));
+	for (auto &sql : invalid) {
+		CAPTURE(sql);
+		auto result = con.Query(sql);
+		REQUIRE(result->HasError());
+		CHECK_THAT(result->GetError(), Catch::Contains(error));
+	}
+}

@@ -911,13 +911,32 @@ bool BindContext::GenerateAllColumnExpressions(StarExpression &expr,
 				}
 			}
 		}
-		// An unmatched exclusion can remove a placeholder, but never a known column.
+		// Each unmatched exclusion removes one unnamed column from a single fixed-width relation.
 		if (expansion_info && !expansion_info->unknown_column_name_positions.empty()) {
+			auto &positions = expansion_info->unknown_column_name_positions;
+			idx_t unmatched = 0;
 			for (auto &excluded : expr.ExcludeList()) {
 				if (!star_state.excluded_qualified_columns.count(excluded)) {
+					unmatched++;
+				}
+			}
+			if (unmatched) {
+				const bool single_source = expr.RelationName().IsSet() || bindings_list.size() == 1;
+				const bool plain_star = !expr.IsColumns() && expr.ReplaceList().empty() && expr.RenameList().empty();
+				const bool contiguous = positions.back() - positions.front() + 1 == positions.size();
+				if (!has_unknown_column_count && single_source && plain_star && contiguous &&
+				    unmatched <= positions.size()) {
+					// The surviving names and types are ambiguous. Keep the known prefix and suffix intact.
+					auto end = new_select_list.begin() + NumericCast<ptrdiff_t>(positions.back() + 1);
+					new_select_list.erase(end - NumericCast<ptrdiff_t>(unmatched), end);
+					positions.resize(positions.size() - unmatched);
+					expansion_info->uncertain_replacement_positions.resize(positions.size());
+					for (auto position : positions) {
+						new_select_list[position] = ConstantExpression::Null();
+					}
+				} else {
 					has_unknown_column_count = true;
 					expansion_info->fixed_column_ranges = {};
-					break;
 				}
 			}
 		}
