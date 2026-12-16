@@ -18,21 +18,19 @@ statement ok
 CREATE TABLE db2.t AS SELECT 42 AS i
 
 query I
-SELECT database_name FROM duckdb_databases() WHERE NOT internal ORDER BY ALL
+SELECT database_name FROM duckdb_databases() WHERE NOT internal AND database_name <> current_database() ORDER BY ALL
 ----
 db1
 db2
 kept
-memory
 
 statement ok
 ROLLBACK
 
 query I
-SELECT database_name FROM duckdb_databases() WHERE NOT internal ORDER BY ALL
+SELECT database_name FROM duckdb_databases() WHERE NOT internal AND database_name <> current_database() ORDER BY ALL
 ----
 kept
-memory
 
 # the names can be attached again
 statement ok
@@ -48,12 +46,11 @@ statement ok
 COMMIT
 
 query I
-SELECT database_name FROM duckdb_databases() WHERE NOT internal ORDER BY ALL
+SELECT database_name FROM duckdb_databases() WHERE NOT internal AND database_name <> current_database() ORDER BY ALL
 ----
 db1
 db2
 kept
-memory
 
 # databases cannot have comments
 query I
