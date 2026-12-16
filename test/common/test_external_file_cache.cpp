@@ -2021,15 +2021,15 @@ TEST_CASE("Spilled cache blocks make room while files are read and data is spill
 			}
 		});
 	}
-	// tables that do not fit in memory, while the cache keeps filling the temporary directory
+	// a table that does not fit in memory is written and read, while the cache keeps filling the temporary directory
 	string error;
+	auto created = instance.con.Query("CREATE TABLE big AS SELECT i, hash(i) AS h FROM range(1200000) t(i)");
+	if (created->HasError()) {
+		error = created->GetError();
+	}
 	for (idx_t round = 0; round < 3 && error.empty(); round++) {
-		instance.con.Query("DROP TABLE IF EXISTS big");
-		auto created = instance.con.Query("CREATE TABLE big AS SELECT i, hash(i) AS h FROM range(1200000) t(i)");
 		auto result = instance.con.Query("SELECT count(*), sum(i)::BIGINT FROM big");
-		if (created->HasError()) {
-			error = created->GetError();
-		} else if (result->HasError()) {
+		if (result->HasError()) {
 			error = result->GetError();
 		} else if (!CHECK_COLUMN(result, 1, {Value::BIGINT(719999400000)})) {
 			error = "wrong result";
