@@ -517,14 +517,11 @@ static bool IsRebindableCaseCast(optional_ptr<ClientContext> context, const Expr
 }
 
 static bool IsNoCaseKey(const Expression &expr) {
-	if (expr.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
+	if (!SQLExportHelpers::IsCollationKey(expr)) {
 		return false;
 	}
 	auto &call = expr.Cast<BoundFunctionExpression>();
-	auto &fun = call.Function();
-	return fun.GetCatalogName() == Identifier::SystemCatalog() &&
-	       fun.GetSchemaName() == CollationFunctions::GetSchema() && fun.GetName() == "nocase" &&
-	       call.GetChildren().size() == 1;
+	return call.Function().GetName() == "nocase" && call.GetChildren().size() == 1;
 }
 
 // Recover the argument of COLLATE nocase. After constant folding only the key survives:

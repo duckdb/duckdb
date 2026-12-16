@@ -32,6 +32,7 @@
         "test/optimizer/pushdown/filter_cannot_pushdown.test",
         "test/optimizer/eager_aggregate_execution.test",
         "test/optimizer/eager_aggregate_execution_parquet.test",
+        "test/optimizer/eager_aggregate_pending_writes.test",
         "test/optimizer/fixed_key_domain_plan.test",
         "test/optimizer/fixed_key_domain_removal_plan.test",
         "test/optimizer/fixed_key_domain_replacement_plan.test",
@@ -122,6 +123,7 @@
         "test/sql/aggregate/aggregates/histogram_exact.test",
         "test/sql/aggregate/aggregates/histogram_table_function.test",
         "test/optimizer/group_by_top_key_throwing_histogram.test",
+        "test/optimizer/group_by_top_key_histogram_cancellation.test",
         "test/sql/catalog/function/default_table_macro_shadowing.test",
         "test/sql/aggregate/aggregates/mode_rewrite.test",
         "test/sql/aggregate/aggregates/mode_rewrite_memory.test",
@@ -186,12 +188,6 @@
         "test/sql/pivot/test_pivot_duplicate_aggregates.test",
         "test/sql/sql_export/pivot_list_results.test",
         "test/sql/sql_export/pivot_sql_export.test"
-      ]
-    },
-    {
-      "reason": "FIXME: correlated COUNT(*) subqueries return NULL instead of 0 - empty groups produce NULL aggregate states",
-      "paths": [
-        "test/sql/subquery/scalar/test_count_star_subquery.test"
       ]
     },
     {
