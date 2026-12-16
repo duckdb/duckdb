@@ -1,0 +1,51 @@
+# name: test/sql/storage/wal/wal_add_column_default_user_type.test
+# description: Replay ADD COLUMN with a constant DEFAULT that is cast to a user type
+# group: [wal]
+
+load {TEST_DIR}/wal_add_column_default_user_type.db
+
+statement ok
+PRAGMA disable_checkpoint_on_shutdown
+
+statement ok
+SET wal_autocheckpoint='1TB';
+
+statement ok
+CREATE TYPE mood AS ENUM ('sad', 'ok', 'happy');
+
+statement ok
+CREATE TABLE t(a INTEGER);
+
+statement ok
+INSERT INTO t VALUES (1);
+
+statement ok
+CHECKPOINT;
+
+statement ok
+ALTER TABLE t ADD COLUMN c VARCHAR DEFAULT 'ok'::mood;
+
+statement ok
+ALTER TABLE t ADD COLUMN IF NOT EXISTS d mood DEFAULT 'happy'::mood;
+
+query IIT
+SELECT * FROM t;
+----
+1	ok	happy
+
+# the ALTERs are replayed from the WAL
+restart
+
+query IIT
+SELECT * FROM t;
+----
+1	ok	happy
+
+statement ok
+INSERT INTO t(a) VALUES (2);
+
+query IIT
+SELECT * FROM t ORDER BY a;
+----
+1	ok	happy
+2	ok	happy
