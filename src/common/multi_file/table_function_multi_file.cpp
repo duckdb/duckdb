@@ -519,15 +519,7 @@ bool TableFunctionMultiFileWrapper::ParseNamedParameter(const Identifier &key, c
 
 bool TableFunctionMultiFileWrapper::ParseOption(ClientContext &context, const Identifier &key, const Value &val,
                                                 MultiFileOptions &file_options, BaseFileReaderOptions &options_p) {
-	if (!ParseNamedParameter(key, val, options_p.Cast<TableFunctionFileReaderOptions>())) {
-		return false;
-	}
-	if (!settings.sample_files_parameter.empty() && key == settings.sample_files_parameter) {
-		// this parameter of the wrapped function also sets how many files are sampled to determine the schema - a
-		// value we cannot use is left to the function to report, in its own words, when it binds
-		file_options.TrySetMaximumSampleFiles(context.GetContext(), val);
-	}
-	return true;
+	return ParseNamedParameter(key, val, options_p.Cast<TableFunctionFileReaderOptions>());
 }
 
 bool TableFunctionMultiFileWrapper::ParseCopyOption(ClientContext &context, const Identifier &key,
@@ -931,14 +923,14 @@ static void TableFunctionMultiFileGetMetrics(TableFunctionGetMetricsInput &input
 			if (!reader_data || reader_data->file_state != MultiFileFileState::OPEN || !reader_data->reader) {
 				continue;
 			}
-			reader_data->reader->Cast<TableFunctionFileReader>().CollectMetrics(input.context, scan_state);
+			reader_data->reader->CollectMetrics(input.context, scan_state);
 		}
 	}
 	if (input.local_state) {
 		// a batch this thread stopped short, e.g. at a LIMIT, can have counted more for a file that is already finished
 		auto &local = input.local_state->Cast<MultiFileLocalState>();
 		if (local.job && local.job->reader) {
-			local.job->reader->Cast<TableFunctionFileReader>().CollectMetrics(input.context, scan_state);
+			local.job->reader->CollectMetrics(input.context, scan_state);
 		}
 	}
 	lock_guard<mutex> metrics_guard(scan_state.metrics_lock);
@@ -1020,6 +1012,8 @@ TableFunction TableFunctionMultiFileWrapper::CreateFunction(TableFunction single
 	if (has_keyword_parameters) {
 		signature.ExtendTypedKwargs([&](TypedKwargs &options) { options = options.Merge(keyword_parameters); });
 	}
+	// the number of files sampled to determine the schema is an option of the multi-file function
+	signature.ExtendTypedKwargs([](TypedKwargs &options) { options.Add("maximum_sample_files", LogicalType::BIGINT); });
 	result.projection_pushdown = single_file_function.projection_pushdown;
 	result.filter_pushdown = single_file_function.filter_pushdown;
 	result.filter_prune = single_file_function.filter_prune;

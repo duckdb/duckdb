@@ -330,18 +330,23 @@ void ARTMerger::MergePrefixes(NodePtr &left_ptr, NodeEntry &entry) {
 		return;
 	}
 
-	// max_count indexes the byte after the exhausted prefix in a child node.
+	// Ensure that left_ptr is the exhausted prefix.
 	if (r_count == max_count) {
-		// We exhausted the right prefix.
-		// Ensure that we continue merging into left.
 		swap(left_ptr, entry.right_ptr);
-		auto r_child_ptr_handle = NodePtrHandle::PrefixChild(art, NodeHandle(art, left_ptr));
-		MergeNodeAndPrefix(r_child_ptr_handle.Get(), entry.right_ptr, entry.status, entry.depth + max_count, max_count);
+	}
+
+	auto l_child_ptr_handle = NodePtrHandle::PrefixChild(art, NodeHandle(art, left_ptr));
+	if (l_child_ptr_handle.Get().GetType() == NType::PREFIX) {
+		// The exhausted prefix continues with another prefix node: strip the matched bytes from right_ptr
+		// and continue merging the two prefix chains.
+		D_ASSERT(l_child_ptr_handle.Get().GetGateStatus() == GateStatus::GATE_NOT_SET);
+		D_ASSERT(max_count > 0);
+		PrefixHandle::Reduce(art, entry.right_ptr, UnsafeNumericCast<idx_t>(max_count - 1));
+		Emplace(l_child_ptr_handle.Get(), left_ptr, 0, entry.right_ptr, entry.status, entry.depth + max_count);
 		return;
 	}
 
-	// We exhausted the left prefix.
-	auto l_child_ptr_handle = NodePtrHandle::PrefixChild(art, NodeHandle(art, left_ptr));
+	// max_count indexes the byte after the exhausted prefix in a child node.
 	MergeNodeAndPrefix(l_child_ptr_handle.Get(), entry.right_ptr, entry.status, entry.depth + max_count, max_count);
 }
 
