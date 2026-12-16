@@ -1,7 +1,6 @@
 #include "duckdb/execution/operator/csv_scanner/csv_file_handle.hpp"
 #include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/common/numeric_utils.hpp"
-#include "duckdb/common/compressed_file_system.hpp"
 #include "duckdb/common/compression/compressed_file_reader.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/common/string_util.hpp"

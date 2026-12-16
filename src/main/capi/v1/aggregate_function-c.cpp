@@ -269,11 +269,17 @@ duckdb::CAggregateExecuteInfo &GetCAggregateExecuteInfo(duckdb_function_info inf
 }
 
 void *duckdb_aggregate_function_get_extra_info(duckdb_function_info info_p) {
+	if (!info_p) {
+		return nullptr;
+	}
 	auto &exec_info = GetCAggregateExecuteInfo(info_p);
 	return exec_info.info.extra_info;
 }
 
 void duckdb_aggregate_function_set_error(duckdb_function_info info_p, const char *error) {
+	if (!info_p || !error) {
+		return;
+	}
 	auto &exec_info = GetCAggregateExecuteInfo(info_p);
 	exec_info.error = error;
 	exec_info.success = false;

@@ -125,7 +125,7 @@ static const DefaultView internal_views[] = {
      "proargtypes,  NULL proallargtypes, NULL proargmodes, parameters proargnames, NULL proargdefaults, NULL "
      "protrftypes, NULL prosrc, NULL probin, macro_definition prosqlbody, NULL proconfig, NULL proacl, function_type = "
      "'aggregate' proisagg,  FROM duckdb_functions() f LEFT JOIN duckdb_schemas() s USING (database_name, "
-     "schema_name)"},
+     "schema_name) WHERE f.function_type <> 'copy'"},
     {"pg_catalog", "pg_sequence",
      "SELECT sequence_oid seqrelid, 0 seqtypid, start_value seqstart, increment_by seqincrement, max_value seqmax, "
      "min_value seqmin, 0 seqcache, cycle seqcycle FROM duckdb_sequences()"},
