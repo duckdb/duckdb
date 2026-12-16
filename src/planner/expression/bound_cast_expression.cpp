@@ -15,8 +15,8 @@
 namespace duckdb {
 
 //! Cast a non-NULL constant into a new constant, or return nullptr if the cast cannot be folded safely
-static unique_ptr<Expression> TryFoldConstantCast(const Expression &expr, const LogicalType &target_type,
-                                                  const BoundCastInfo &bound_cast) {
+static unique_ptr<Expression> TryFoldConstantCast(ClientContext &context, const Expression &expr,
+                                                  const LogicalType &target_type, const BoundCastInfo &bound_cast) {
 	if (expr.GetExpressionClass() != ExpressionClass::BOUND_CONSTANT ||
 	    bound_cast.GetStability() != FunctionStability::CONSISTENT || target_type.id() == LogicalTypeId::UNION) {
 		return nullptr;
@@ -28,8 +28,12 @@ static unique_ptr<Expression> TryFoldConstantCast(const Expression &expr, const 
 	try {
 		Vector input(value, count_t(1));
 		Vector result(target_type, 1);
+		unique_ptr<CastLocalState> cast_state;
+		if (bound_cast.RequiresLocalState()) {
+			cast_state = CastLocalState::Initialize(bound_cast, &context);
+		}
 		string error;
-		CastParameters parameters(bound_cast, false, &error, nullptr);
+		CastParameters parameters(bound_cast, false, &error, cast_state.get());
 		parameters.query_location = expr.GetQueryLocation();
 		if (!bound_cast.Cast(input, result, 1, parameters) || !error.empty()) {
 			return nullptr;
@@ -45,12 +49,12 @@ static unique_ptr<Expression> TryFoldConstantCast(const Expression &expr, const 
 
 static unique_ptr<Expression> AddCastExpressionInternal(unique_ptr<Expression> expr, const LogicalType &target_type,
                                                         BoundCastInfo bound_cast, bool try_cast,
-                                                        bool fold_constant = false) {
+                                                        optional_ptr<ClientContext> fold_context = nullptr) {
 	if (ExpressionBinder::GetExpressionReturnType(*expr) == target_type) {
 		return expr;
 	}
-	if (fold_constant) {
-		auto folded = TryFoldConstantCast(*expr, target_type, bound_cast);
+	if (fold_context) {
+		auto folded = TryFoldConstantCast(*fold_context, *expr, target_type, bound_cast);
 		if (folded) {
 			return folded;
 		}
@@ -70,7 +74,7 @@ static unique_ptr<Expression> AddCastExpressionInternal(unique_ptr<Expression> e
 
 static unique_ptr<Expression> AddCastToTypeInternal(unique_ptr<Expression> expr, const LogicalType &target_type,
                                                     CastFunctionSet &cast_functions, GetCastFunctionInput &get_input,
-                                                    bool try_cast, bool fold_constant = false) {
+                                                    bool try_cast, optional_ptr<ClientContext> fold_context = nullptr) {
 	D_ASSERT(expr);
 	if (expr->GetExpressionClass() == ExpressionClass::BOUND_PARAMETER) {
 		auto &parameter = expr->Cast<BoundParameterExpression>();
@@ -117,7 +121,7 @@ static unique_ptr<Expression> AddCastToTypeInternal(unique_ptr<Expression> expr,
 	}
 
 	auto cast_function = cast_functions.GetCastFunction(expr->GetReturnType(), target_type, get_input);
-	return AddCastExpressionInternal(std::move(expr), target_type, std::move(cast_function), try_cast, fold_constant);
+	return AddCastExpressionInternal(std::move(expr), target_type, std::move(cast_function), try_cast, fold_context);
 }
 
 unique_ptr<Expression> BoundCastExpression::AddCastToTypeFolded(ClientContext &context, unique_ptr<Expression> expr,
@@ -125,7 +129,7 @@ unique_ptr<Expression> BoundCastExpression::AddCastToTypeFolded(ClientContext &c
 	auto &cast_functions = CastFunctionSet::Get(context.GetContext().GetDatabase());
 	GetCastFunctionInput get_input(context.GetContext());
 	get_input.query_location = expr->GetQueryLocation();
-	return AddCastToTypeInternal(std::move(expr), target_type, cast_functions, get_input, false, true);
+	return AddCastToTypeInternal(std::move(expr), target_type, cast_functions, get_input, false, &context);
 }
 
 unique_ptr<Expression> BoundCastExpression::AddCastToType(Context &context, unique_ptr<Expression> expr,
