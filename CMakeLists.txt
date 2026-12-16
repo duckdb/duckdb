@@ -1315,6 +1315,9 @@ if(PREBUILT_BINARY)
                                              "${PREBUILT_BINARY_PATH}")
   target_link_libraries(duckdb_static INTERFACE ${DUCKDB_SYSTEM_LIBS})
   link_threads(duckdb_static INTERFACE)
+  duckdb_add_windows_static_export_archive(
+    duckdb_static duckdb_static_no_exports
+    "${PROJECT_SOURCE_DIR}/scripts/strip_coff_exports.py")
 
   if(BUILD_SHELL AND NOT SUN)
     get_filename_component(_DUCKDB_PREBUILT_LIBRARY_DIRECTORY
