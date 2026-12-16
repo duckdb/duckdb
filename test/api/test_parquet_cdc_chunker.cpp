@@ -1,5 +1,6 @@
 #include "catch.hpp"
 #include "duckdb.hpp"
+#include "test_exception_matcher.hpp"
 #include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/common/serializer/binary_deserializer.hpp"
 #include "duckdb/common/serializer/binary_serializer.hpp"
@@ -161,12 +162,16 @@ TEST_CASE("Parquet CDC chunker maximum is a hard cut", "[parquet_cdc]") {
 }
 
 TEST_CASE("Parquet CDC config rejects unusable sizes", "[parquet_cdc]") {
-	REQUIRE_THROWS_AS(ParquetCdcConfig::CalculateMask(1024, 1024, 0), BinderException);
-	REQUIRE_THROWS_AS(ParquetCdcConfig::CalculateMask(2048, 1024, 0), BinderException);
+	REQUIRE_THROWS_MATCHES(ParquetCdcConfig::CalculateMask(1024, 1024, 0), std::exception,
+	                       ExceptionMatches(ExceptionType::BINDER, Catch::Contains("must be greater than")));
+	REQUIRE_THROWS_MATCHES(ParquetCdcConfig::CalculateMask(2048, 1024, 0), std::exception,
+	                       ExceptionMatches(ExceptionType::BINDER, Catch::Contains("must be greater than")));
 	// (min + max) / 2 - min below one gear-table run of bytes leaves no usable bits
-	REQUIRE_THROWS_AS(ParquetCdcConfig::CalculateMask(8, 16, 0), BinderException);
+	REQUIRE_THROWS_MATCHES(ParquetCdcConfig::CalculateMask(8, 16, 0), std::exception,
+	                       ExceptionMatches(ExceptionType::BINDER, Catch::Contains("between 1 and 63")));
 	// raising norm_level below one bit is the same failure
-	REQUIRE_THROWS_AS(ParquetCdcConfig::CalculateMask(65536, 262144, 14), BinderException);
+	REQUIRE_THROWS_MATCHES(ParquetCdcConfig::CalculateMask(65536, 262144, 14), std::exception,
+	                       ExceptionMatches(ExceptionType::BINDER, Catch::Contains("between 1 and 63")));
 }
 
 namespace {
@@ -205,7 +210,8 @@ TEST_CASE("Parquet CDC config parses COPY option values", "[parquet_cdc]") {
 	REQUIRE(!off.enabled);
 	REQUIRE(off == ParquetCdcConfig());
 
-	REQUIRE_THROWS_AS(ParquetCdcConfig::Parse(Value(), page_limit), BinderException);
+	REQUIRE_THROWS_MATCHES(ParquetCdcConfig::Parse(Value(), page_limit), std::exception,
+	                       ExceptionMatches(ExceptionType::BINDER, Catch::Contains("cannot be NULL")));
 
 	// the struct form arrives from SQL, where the option is folded into a STRUCT value
 	DuckDB db;
@@ -226,13 +232,16 @@ TEST_CASE("Parquet CDC config parses COPY option values", "[parquet_cdc]") {
 	REQUIRE(norm.max_chunk_size == ParquetCdcConfig().max_chunk_size);
 	REQUIRE(norm.norm_level == 3);
 
-	REQUIRE_THROWS_AS(ParquetCdcConfig::Parse(parse("{'min_chunk_size': 1024, 'max_chunk_size': 1024}"), page_limit),
-	                  BinderException);
-	REQUIRE_THROWS_AS(
+	REQUIRE_THROWS_MATCHES(
+	    ParquetCdcConfig::Parse(parse("{'min_chunk_size': 1024, 'max_chunk_size': 1024}"), page_limit), std::exception,
+	    ExceptionMatches(ExceptionType::BINDER, Catch::Contains("must be greater")));
+	REQUIRE_THROWS_MATCHES(
 	    ParquetCdcConfig::Parse(parse("{'min_chunk_size': '64KB', 'max_chunk_size': '63KB'}"), page_limit),
-	    BinderException);
-	REQUIRE_THROWS_AS(ParquetCdcConfig::Parse(parse("{'nope': 1}"), page_limit), BinderException);
-	REQUIRE_THROWS_AS(ParquetCdcConfig::Parse(parse("{'min_chunk_size': 100000000000}"), page_limit), BinderException);
+	    std::exception, ExceptionMatches(ExceptionType::BINDER, Catch::Contains("must be greater")));
+	REQUIRE_THROWS_MATCHES(ParquetCdcConfig::Parse(parse("{'nope': 1}"), page_limit), std::exception,
+	                       ExceptionMatches(ExceptionType::BINDER, Catch::Contains("unknown field")));
+	REQUIRE_THROWS_MATCHES(ParquetCdcConfig::Parse(parse("{'min_chunk_size': 100000000000}"), page_limit),
+	                       std::exception, ExceptionMatches(ExceptionType::BINDER, Catch::Contains("cannot exceed")));
 	// a scalar that is neither boolean nor a struct
 	REQUIRE_THROWS(ParquetCdcConfig::Parse(Value("banana"), page_limit));
 }

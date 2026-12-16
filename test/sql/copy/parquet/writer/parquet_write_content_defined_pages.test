@@ -253,7 +253,7 @@ where s.page_type = 'DATA_PAGE';
 ----
 true
 
-# the option survives being serialized, i.e. a prepared COPY writes what was prepared
+# a prepared COPY retains its bound plan: the prepared statement writes exactly what it was prepared with
 statement ok
 prepare cdc_copy as copy (select range i, repeat(md5(range::varchar), 4) s from range(50_000)) to '{TEST_DIR}/prepared.parquet' (format parquet, compression uncompressed, content_defined_chunking {min_chunk_size: '64KB', max_chunk_size: '128KB'});
 

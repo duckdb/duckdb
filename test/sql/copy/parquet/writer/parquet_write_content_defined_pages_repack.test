@@ -26,13 +26,13 @@ statement ok
 set threads=1;
 
 statement ok
-copy (select i, s, i::varchar::VARIANT v from big order by i) to '{TEST_DIR}/single_segment.parquet' (format parquet, compression uncompressed, row_group_size 25_000, content_defined_chunking {min_chunk_size: 65536, max_chunk_size: 131072});
+copy (select i, s, i::varchar::VARIANT v from big order by i) to '{TEST_DIR}/single_segment.parquet' (format parquet, compression uncompressed, row_group_size 24_576, content_defined_chunking {min_chunk_size: 65536, max_chunk_size: 131072});
 
 statement ok
 set threads=4;
 
 statement ok
-copy (select i, s, i::varchar::VARIANT v from big order by i) to '{TEST_DIR}/repacked.parquet' (format parquet, compression uncompressed, row_group_size 25_000, content_defined_chunking {min_chunk_size: 65536, max_chunk_size: 131072});
+copy (select i, s, i::varchar::VARIANT v from big order by i) to '{TEST_DIR}/repacked.parquet' (format parquet, compression uncompressed, row_group_size 24_576, content_defined_chunking {min_chunk_size: 65536, max_chunk_size: 131072});
 
 # repacking moves no value: every page, and therefore every content-defined boundary, is where it was
 query I
@@ -41,15 +41,14 @@ select file_digest('{TEST_DIR}/single_segment.parquet') = file_digest('{TEST_DIR
 true
 
 # and the boundaries are content ones: pinning the number of data pages of the string column of every row
-# group. The chunker state carries across row groups, so the counts are not the same from one group to the
-# next even though the groups hold the same number of rows.
+# group. The chunker state carries across row groups, so the counts differ from one group to the next.
 query I
 select list(pages) from (select row_group_id, sum((s).count) pages
                          from (select row_group_id, unnest(encoding_stats) s
                                from parquet_metadata('{TEST_DIR}/single_segment.parquet') where path_in_schema = 's')
                          where (s).page_type = 'DATA_PAGE' group by row_group_id order by row_group_id);
 ----
-[32, 34, 32, 26]
+[29, 31, 31, 31, 3]
 
 query I
 select list(pages) from (select row_group_id, sum((s).count) pages
@@ -57,7 +56,7 @@ select list(pages) from (select row_group_id, sum((s).count) pages
                                from parquet_metadata('{TEST_DIR}/repacked.parquet') where path_in_schema = 's')
                          where (s).page_type = 'DATA_PAGE' group by row_group_id order by row_group_id);
 ----
-[32, 34, 32, 26]
+[29, 31, 31, 31, 3]
 
 # the bigint column cuts too, more coarsely: eight-byte values hash eight times fewer bytes each
 query I
@@ -66,7 +65,7 @@ select list(pages) from (select row_group_id, sum((s).count) pages
                                from parquet_metadata('{TEST_DIR}/repacked.parquet') where path_in_schema = 'i')
                          where (s).page_type = 'DATA_PAGE' group by row_group_id order by row_group_id);
 ----
-[3, 4, 4, 3]
+[3, 4, 3, 4, 1]
 
 # the VARIANT column is not cut by content, and does not disturb the columns that are: it round-trips
 query I
@@ -82,12 +81,43 @@ select count(*), sum(i) from read_parquet('{TEST_DIR}/repacked.parquet');
 
 # the same rows keep cutting the same way when they are written again through the batched path
 statement ok
-copy (select i, s, i::varchar::VARIANT v from read_parquet('{TEST_DIR}/repacked.parquet') order by i) to '{TEST_DIR}/again.parquet' (format parquet, compression uncompressed, row_group_size 25_000, content_defined_chunking {min_chunk_size: 65536, max_chunk_size: 131072});
+copy (select i, s, i::varchar::VARIANT v from read_parquet('{TEST_DIR}/repacked.parquet') order by i) to '{TEST_DIR}/again.parquet' (format parquet, compression uncompressed, row_group_size 24_576, content_defined_chunking {min_chunk_size: 65536, max_chunk_size: 131072});
 
 query I
 select file_digest('{TEST_DIR}/single_segment.parquet') = file_digest('{TEST_DIR}/again.parquet');
 ----
 true
+
+# An unordered copy writes from partial segments for real: with insertion order off, the sink states hold
+# partial chunks and the row groups are prepared on the flushing thread. Rewriting the same rows in order has
+# to give back the same bytes - the chunkers carry state across the partial chunks either way.
+statement ok
+create table unordered_source as select range i, md5(range::varchar) s from range(4 * 122880);
+
+statement ok
+set threads = 4;
+set preserve_insertion_order = false;
+
+statement ok
+copy (select i, s, i::varchar::VARIANT v from unordered_source where i % 7 <> 0) to '{TEST_DIR}/unordered.parquet' (format parquet, compression uncompressed, row_group_size 10_000_000, row_group_size_bytes '4GB', content_defined_chunking {min_chunk_size: 16384, max_chunk_size: 65536});
+
+statement ok
+set threads = 1;
+set preserve_insertion_order = true;
+
+statement ok
+copy (select i, s, i::varchar::VARIANT v from read_parquet('{TEST_DIR}/unordered.parquet')) to '{TEST_DIR}/rewritten.parquet' (format parquet, compression uncompressed, row_group_size 10_000_000, row_group_size_bytes '4GB', content_defined_chunking {min_chunk_size: 16384, max_chunk_size: 65536});
+
+query I
+select file_digest('{TEST_DIR}/unordered.parquet') = file_digest('{TEST_DIR}/rewritten.parquet');
+----
+true
+
+# and every row came through
+query I
+select count(*) from read_parquet('{TEST_DIR}/unordered.parquet');
+----
+421302
 
 statement ok
 reset threads;

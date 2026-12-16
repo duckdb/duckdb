@@ -335,9 +335,8 @@ public:
 		auto memory_usage = batch_data->memory_usage;
 		const CopyFunctionBatchAnalyzer batch_analyzer(*batch_data->collection, op.batch_size, op.batch_size_bytes);
 		CopyBatch batch(std::move(batch_data->collection), std::move(batch_data->plan));
-		auto prepared_batch =
-		    op.function.prepare_batch(context, *op.bind_data, *gstate.prepare_state.load(std::memory_order_acquire),
-		                              std::move(batch));
+		auto prepared_batch = op.function.prepare_batch(
+		    context, *op.bind_data, *gstate.prepare_state.load(std::memory_order_acquire), std::move(batch));
 		gstate.AddBatchData(batch_index, std::move(prepared_batch), memory_usage, batch_analyzer);
 		op.FlushBatchData(context, gstate);
 	}
@@ -367,9 +366,9 @@ public:
 
 	void ExecuteTask() override {
 		D_ASSERT(batch_data->plan == nullptr);
-		auto plan = op.function.plan_batch(context, *op.bind_data,
-		                                   *gstate.prepare_state.load(std::memory_order_acquire),
-		                                   *batch_data->collection, batch_data->batch_index);
+		auto plan =
+		    op.function.plan_batch(context, *op.bind_data, *gstate.prepare_state.load(std::memory_order_acquire),
+		                           *batch_data->collection, batch_data->batch_index);
 		unique_ptr<PrepareBatchTask> prepare;
 		unique_ptr<FixedRawBatchData> next;
 		{
@@ -446,8 +445,8 @@ void PhysicalBatchCopyToFile::RepartitionBatches(ClientContext &context, GlobalS
 				executor.ScheduleTask(make_uniq<PlanBatchTask>(executor, *this, context, gstate, std::move(planned)));
 			}
 		} else {
-			executor.ScheduleTask(make_uniq<PrepareBatchTask>(executor, *this, context, gstate, batch_index,
-			                                                  std::move(batch)));
+			executor.ScheduleTask(
+			    make_uniq<PrepareBatchTask>(executor, *this, context, gstate, batch_index, std::move(batch)));
 		}
 		if (++pending_tasks >= max_tasks) {
 			executor.WorkOnTasks();

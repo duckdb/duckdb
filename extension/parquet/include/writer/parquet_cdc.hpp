@@ -79,8 +79,6 @@ private:
 		ParquetContentDefinedChunker chunker;
 	};
 
-	idx_t FindChunkerIndex(idx_t column_index) const;
-
 	vector<ColumnChunker> chunkers;
 };
 

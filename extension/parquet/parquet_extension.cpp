@@ -904,8 +904,8 @@ static unique_ptr<FunctionData> ParquetCopyDeserialize(Deserializer &deserialize
 	    deserializer.ReadPropertyWithExplicitDefault(123, "enable_bloom_filters", default_value.enable_bloom_filters);
 	data->bloom_filter_fallback_size_threshold = deserializer.ReadPropertyWithExplicitDefault(
 	    124, "bloom_filter_fallback_size_threshold", default_value.bloom_filter_fallback_size_threshold);
-	data->cdc_config = deserializer.ReadPropertyWithExplicitDefault<ParquetCdcConfig>(
-	    125, "content_defined_chunking", default_value.cdc_config);
+	data->cdc_config = deserializer.ReadPropertyWithExplicitDefault<ParquetCdcConfig>(125, "content_defined_chunking",
+	                                                                                  default_value.cdc_config);
 
 	return std::move(data);
 }

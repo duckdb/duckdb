@@ -92,17 +92,21 @@ static idx_t ParseParquetCdcChunkSize(const Value &value, const string &field_na
 			// memory parser wants a unit and rejects those, so they are handled here rather than by it
 			try {
 				size = std::stoull(text);
-			} catch (...) {
+			} catch (const std::invalid_argument &) {
+				throw BinderException("content_defined_chunking: '%s' is out of range for '%s'", text, field_name);
+			} catch (const std::out_of_range &) {
 				throw BinderException("content_defined_chunking: '%s' is out of range for '%s'", text, field_name);
 			}
 		} else {
-			try {
-				size = DBConfig::ParseMemoryLimit(text).GetIndex();
-			} catch (std::exception &) {
+			// an unset result means "no limit" - '-1', 'none', 'null' - which is not a page size here. The
+			// check happens before GetIndex, whose assertion would abort a CRASH_ON_ASSERT build otherwise
+			auto limit = DBConfig::ParseMemoryLimit(text);
+			if (!limit.IsValid()) {
 				throw BinderException("content_defined_chunking: '%s' is not a size for '%s' - use a number of "
 				                      "bytes or a size like '256KiB', where KB is 10^3 and KiB is 2^10",
 				                      text, field_name);
 			}
+			size = limit.GetIndex();
 		}
 	} else {
 		try {

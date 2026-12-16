@@ -316,8 +316,8 @@ unique_ptr<CopyBatchPlan> LifecycleCopyPlanBatch(ClientContext &, const Function
 	return make_uniq<LifecyclePlanData>(batch_index, collection.Count(), LifecycleChecksum(collection));
 }
 
-unique_ptr<PreparedBatchData> LifecycleCopyPrepareBatch(ClientContext &, const FunctionData &bind_data, GlobalFunctionData &,
-                                                        CopyBatch batch) {
+unique_ptr<PreparedBatchData> LifecycleCopyPrepareBatch(ClientContext &, const FunctionData &bind_data,
+                                                        GlobalFunctionData &, CopyBatch batch) {
 	if (batch.plan) {
 		auto &plan = batch.plan->Cast<LifecyclePlanData>();
 		auto &info = bind_data.Cast<LifecycleCopyBindData>().GetInfo();
@@ -352,15 +352,7 @@ void LifecycleCopyFlushBatch(ClientContext &, const FunctionData &, GlobalFuncti
 		lock_guard<mutex> guard(info.lock);
 		info.plan_cv.notify_all();
 	}
-=======
-unique_ptr<PreparedBatchData> LifecycleCopyPrepareBatch(ClientContext &, const FunctionData &, GlobalFunctionData &,
-                                                        unique_ptr<ColumnDataCollection>) {
-	return make_uniq<LifecycleCopyPreparedData>();
 }
-
-void LifecycleCopyFlushBatch(ClientContext &, const FunctionData &, GlobalFunctionData &global_data,
-                             PreparedBatchData &) {
-	global_data.Cast<LifecycleCopyGlobalData>().flushed_batches++;
 
 idx_t LifecycleCopyFileSize(GlobalFunctionData &global_data) {
 	return global_data.Cast<LifecycleCopyGlobalData>().flushed_batches;
