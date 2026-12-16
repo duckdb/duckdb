@@ -8,6 +8,8 @@ using namespace std;
 TEST_CASE("SQLString, SQLIdentifier and SQLQuotedIdentifier accept an Identifier", "[api]") {
 	REQUIRE(SQLString::ToString(Identifier("it's")) == "'it''s'");
 	REQUIRE(string("x = ") + SQLString(Identifier("it's")) == "x = 'it''s'");
+	REQUIRE(SQLString::ToString("it's") == "'it''s'");
+	REQUIRE(string("x = ") + SQLString("it's") == "x = 'it''s'");
 	REQUIRE(SQLIdentifier::ToString(Identifier("table")) == "\"table\"");
 	REQUIRE(SQLQuotedIdentifier::ToString(Identifier("ident")) == "\"ident\"");
 
