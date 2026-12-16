@@ -1481,8 +1481,8 @@ idx_t RowGroup::Fetch(TransactionData transaction, const idx_t *offsets, idx_t f
 }
 
 void RowGroup::FetchRows(TransactionData transaction, ColumnFetchState &state, const vector<StorageIndex> &column_ids,
-                         const idx_t *offsets, const SelectionVector &visible_sel, idx_t visible_count,
-                         DataChunk &result, idx_t result_offset) {
+                         idx_t row_group_start, const idx_t *offsets, const SelectionVector &visible_sel,
+                         idx_t visible_count, DataChunk &result, idx_t result_offset) {
 	if (visible_count == 0) {
 		return;
 	}
@@ -1491,9 +1491,15 @@ void RowGroup::FetchRows(TransactionData transaction, ColumnFetchState &state, c
 		auto &column = column_ids[col_idx];
 		auto &result_vector = result.data[col_idx];
 		D_ASSERT(result_vector.GetVectorType() == VectorType::FLAT_VECTOR);
+		if (column.IsRowIdColumn()) {
+			RowIdColumnData::FetchRowIds(row_group_start, offsets, visible_sel, visible_count, result_vector,
+			                             result_offset);
+			continue;
+		}
 		auto &col_data = GetColumn(column);
-		col_data.FetchRows(transaction, state, column, offsets, visible_sel, visible_count, result_vector,
+		col_data.FetchRows(transaction, state.scan_state, column, offsets, visible_sel, visible_count, result_vector,
 		                   result_offset);
+		state.scan_state.ReleasePins();
 	}
 }
 

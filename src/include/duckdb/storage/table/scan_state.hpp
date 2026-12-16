@@ -153,6 +153,8 @@ public:
 	void Next(idx_t count);
 	//! Move ONLY this state forward by "count" rows (i.e. not the child states)
 	void NextInternal(idx_t count);
+	//! Ensure child_states has at least count entries
+	void EnsureChildStates(idx_t count);
 	//! Returns the current row position in the segment
 	idx_t GetPositionInSegment() const;
 	//! Releases the segment scan states (and the blocks they pin), including those of the child states
@@ -167,16 +169,15 @@ enum class FetchType {
 };
 
 struct ColumnFetchState {
-	explicit ColumnFetchState(Context &context_p) : context(context_p) {
+public:
+	explicit ColumnFetchState(Context &context_p) : context(context_p), scan_state(nullptr, context_p) {
 	}
 
 	FetchType fetch_type = FetchType::TRANSACTIONAL_FETCH;
 	//! The context for this fetch
 	reference<Context> context;
-	//! Any child states of the fetch
-	vector<unique_ptr<ColumnFetchState>> child_states;
-	//! The current row group we are fetching from
-	optional_ptr<SegmentNode<RowGroup>> row_group;
+	//! Reusable scan state across column fetches (pins are released after each column)
+	ColumnScanState scan_state;
 };
 
 struct ScanFilter {

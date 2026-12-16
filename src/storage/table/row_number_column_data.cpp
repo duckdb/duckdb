@@ -70,7 +70,7 @@ void RowNumberColumnData::Select(TransactionData transaction, idx_t vector_index
 	state.offset_in_column += count;
 }
 
-void RowNumberColumnData::FetchRows(TransactionData transaction, ColumnFetchState &state,
+void RowNumberColumnData::FetchRows(TransactionData transaction, ColumnScanState &state,
                                     const StorageIndex &storage_index, const idx_t *offsets, const SelectionVector &sel,
                                     idx_t fetch_count, Vector &result, idx_t result_offset) {
 	throw InternalException("FetchRows is not supported for row number columns");

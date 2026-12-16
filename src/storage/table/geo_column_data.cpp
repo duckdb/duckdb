@@ -134,7 +134,7 @@ void GeoColumnData::RevertAppend(row_t new_count) {
 // Fetch
 //----------------------------------------------------------------------------------------------------------------------
 
-void GeoColumnData::FetchRows(TransactionData transaction, ColumnFetchState &state, const StorageIndex &storage_index,
+void GeoColumnData::FetchRows(TransactionData transaction, ColumnScanState &state, const StorageIndex &storage_index,
                               const idx_t *offsets, const SelectionVector &sel, idx_t fetch_count, Vector &result,
                               idx_t result_offset) {
 	// Not a shredded column, so just emit the binary format immediately

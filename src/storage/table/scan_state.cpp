@@ -365,8 +365,18 @@ void ColumnScanState::Next(idx_t count) {
 	}
 }
 
+void ColumnScanState::EnsureChildStates(idx_t count) {
+	if (child_states.size() < count) {
+		child_states.reserve(count);
+		while (child_states.size() < count) {
+			child_states.emplace_back(parent, context);
+		}
+	}
+}
+
 void ColumnScanState::ReleasePins() {
 	current = nullptr;
+	segment_tree = nullptr;
 	initialized = false;
 	scan_state.reset();
 	previous_states.clear();
