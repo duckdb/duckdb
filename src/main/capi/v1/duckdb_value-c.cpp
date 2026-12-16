@@ -491,6 +491,14 @@ duckdb_value duckdb_create_map_value(duckdb_logical_type map_type, duckdb_value 
 	}
 	duckdb::Value *map_value = new duckdb::Value;
 	try {
+		for (idx_t i = 0; i < entry_count; i++) {
+			if (unwrapped_keys[i].type() != key_logical_type) {
+				unwrapped_keys[i] = unwrapped_keys[i].DefaultCastAs(key_logical_type);
+			}
+			if (unwrapped_values[i].type() != value_logical_type) {
+				unwrapped_values[i] = unwrapped_values[i].DefaultCastAs(value_logical_type);
+			}
+		}
 		*map_value = duckdb::Value::MAP(key_logical_type, value_logical_type, std::move(unwrapped_keys),
 		                                std::move(unwrapped_values));
 	} catch (...) {

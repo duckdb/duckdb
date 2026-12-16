@@ -62,8 +62,10 @@ TEST_CASE("Value::MAP over entries checks keys of the key type", "[value]") {
 }
 
 TEST_CASE("Value::MAP refuses keys and values of another type", "[value]") {
+#ifndef DUCKDB_CRASH_ON_ASSERT
 	REQUIRE_THROWS_MATCHES(IntegerKeyMap({MapEntry(Value("1"), Value("a"))}), std::exception, WrongType());
 	REQUIRE_THROWS_MATCHES(IntegerValueMap({MapEntry(Value::INTEGER(1), Value("2"))}), std::exception, WrongType());
+#endif
 	// a NULL or duplicate key is reported before the type of a key
 	REQUIRE_THROWS_MATCHES(IntegerKeyMap({MapEntry(Value::INTEGER(1), Value("a")),
 	                                      MapEntry(Value::INTEGER(1), Value("b")), MapEntry(Value("3"), Value("c"))}),
