@@ -176,6 +176,11 @@ static void Run(duckdb_v2_connection_handle host, Terminal &terminal, duckdb_v2_
 	CHECK(duckdb_v2_shell_destroy(&shell) == DUCKDB_V2_ERROR_NONE);
 	CHECK(shell == nullptr);
 	CHECK(duckdb_v2_shell_destroy(&shell) == DUCKDB_V2_ERROR_NONE);
+
+	// the host's connection keeps working: nothing of the destroyed shell is left on it
+	for (int i = 0; i < 20; i++) {
+		CHECK(HostQuery(host, "SELECT 1"));
+	}
 }
 
 //! Two shells at once, each on a terminal of its own: what one sets does not reach the other

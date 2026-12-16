@@ -394,6 +394,7 @@ ShellState::ShellState() : seenInterrupt(0), program_name("duckdb") {
 }
 
 ShellState::~ShellState() {
+	DetachConnection();
 	Destroy();
 	// Do not launch an external viewer while shutting down.
 	doXdgOpen = 0;
@@ -1383,6 +1384,8 @@ void ShellState::OpenDB(ShellOpenFlags flags) {
 void ShellState::SetupConnection() {
 	conn->context->GetContext().GetRegisteredState().Insert("shell", duckdb::make_shared_ptr<ShellContextState>(*this));
 	auto &client_config = duckdb::ClientConfig::GetConfig(*conn->context);
+	previous_display_create_func = client_config.display_create_func;
+	connection_hooked = true;
 	if (stdout_is_console) {
 		client_config.display_create_func = [this]() -> unique_ptr<duckdb::ProgressBarDisplay> {
 			return make_uniq<ShellProgressBarDisplay>(*this);
@@ -1409,6 +1412,15 @@ void ShellState::SetupConnection() {
 		ExecuteQuery("SET enable_external_access=false");
 		ExecuteQuery("SET lock_configuration=true");
 	}
+}
+
+void ShellState::DetachConnection() {
+	if (!connection_hooked || !conn || !conn->context) {
+		return;
+	}
+	connection_hooked = false;
+	conn->context->GetContext().GetRegisteredState().Remove("shell");
+	duckdb::ClientConfig::GetConfig(*conn->context).display_create_func = previous_display_create_func;
 }
 
 /*
@@ -3951,6 +3963,7 @@ int ShellState::RunEmbedded() {
 	}
 	fflush(out);
 	linenoiseDisableRawMode(line_editor);
+	DetachConnection();
 	return rc;
 }
 

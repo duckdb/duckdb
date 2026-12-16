@@ -379,6 +379,9 @@ public:
 #ifdef HAVE_LINENOISE
 	//! The line editor's state: the terminal it reads from, the history, the callbacks
 	linenoiseContext line_editor = nullptr;
+	//! What the connection's progress bar was before SetupConnection
+	duckdb::progress_bar_display_create_func_t previous_display_create_func = nullptr;
+	bool connection_hooked = false;
 #endif
 
 	void Initialize();
@@ -403,6 +406,8 @@ public:
 	atomic<idx_t> executing {0};
 	//! Sets up the connection once it exists: progress bar, shell grammar, etc.
 	void SetupConnection();
+	//! Takes the shell's hooks off the connection, which a host may keep using
+	void DetachConnection();
 	void PushOutputMode();
 	void PopOutputMode();
 	void OutputCSV(const char *z, int bSep);
