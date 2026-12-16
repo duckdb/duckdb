@@ -259,6 +259,10 @@ CatalogPushdownResult RemoteBindAnalyzer::Rewrite(QueryNode &node) {
 		throw InternalException(
 		    "RemoteBindAnalyzer already has CTEs defined - this means no child was created correctly");
 	}
+	if (!node.cte_map.macros.empty()) {
+		// the macros of a WITH clause shadow catalog functions, so nothing below it is folded or pushed down
+		return CatalogPushdownResult::Unknown();
+	}
 	for (auto &cte_pair : node.cte_map.map) {
 		const Identifier &cte_name = cte_pair.first;
 		auto &cte_info = *cte_pair.second;
