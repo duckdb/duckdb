@@ -103,17 +103,6 @@ static optional_ptr<const BoundFunctionExpression> FindCast(const LogicalOperato
 	return nullptr;
 }
 
-struct IdentityCast {
-	template <class SRC, class DST>
-	static DST Operation(SRC input) {
-		return static_cast<DST>(input);
-	}
-};
-
-static bool BigintToTinyintIdentityCast(Vector &source, Vector &result, idx_t count, CastParameters &parameters) {
-	return VectorCastHelpers::TemplatedCastLoop<int64_t, int8_t, IdentityCast>(source, result, count, parameters);
-}
-
 struct OffsetCast {
 	template <class SRC, class DST>
 	static DST Operation(SRC input) {
@@ -423,6 +412,17 @@ TEST_CASE("Compressed materialization uses cast-owned proofs", "[optimizer][cast
 }
 
 #ifndef DEBUG
+struct IdentityCast {
+	template <class SRC, class DST>
+	static DST Operation(SRC input) {
+		return static_cast<DST>(input);
+	}
+};
+
+static bool BigintToTinyintIdentityCast(Vector &source, Vector &result, idx_t count, CastParameters &parameters) {
+	return VectorCastHelpers::TemplatedCastLoop<int64_t, int8_t, IdentityCast>(source, result, count, parameters);
+}
+
 static string ExplainPhysicalPlan(Connection &connection, const string &sql) {
 	auto result = connection.Query("EXPLAIN " + sql);
 	REQUIRE_NO_FAIL(*result);
@@ -522,7 +522,7 @@ TEST_CASE("Compressed materialization skips small integer aggregate casts", "[op
 
 	// Unknown input max cardinality keeps compression
 	auto unknown_max = CountPlanCasts(
-	    *OptimizeQuery(connection, "SELECT a, count(*) FROM (SELECT a FROM t_1000, unnest([1, 2]) u(x)) GROUP BY a"));
+	    *OptimizeQuery(connection, "SELECT a, count(*) FROM (SELECT a FROM t_1000, range(a) u(x)) GROUP BY a"));
 	REQUIRE(unknown_max.specialized + unknown_max.checked > 0);
 
 	// keep ROLLUP as a single aggregate with multiple grouping sets instead of a cascade of single-set aggregates
