@@ -179,3 +179,26 @@ query IIII
 SELECT a, b, c, d FROM v_multi;
 ----
 1	2	5	20
+
+# Table with a generated column and CHECK over PK: preserve write-time validation on UPDATE
+statement ok
+CREATE TABLE gp (
+    id INTEGER PRIMARY KEY,
+    ceiling INTEGER,
+    payload VARCHAR,
+    parsed INTEGER GENERATED ALWAYS AS (CAST(payload AS INTEGER)) VIRTUAL,
+    CHECK (id <= ceiling)
+);
+
+statement ok
+INSERT INTO gp (id, ceiling, payload) VALUES (1, 2, '7');
+
+statement error
+UPDATE gp SET payload = 'bad';
+----
+Constraint Error: Incorrect value for generated column
+
+query I
+SELECT parsed FROM gp;
+----
+7
