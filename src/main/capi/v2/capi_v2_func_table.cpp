@@ -1844,18 +1844,16 @@ DUCKDB_V2_ERROR duckdb_v2_table_function_bind_add_virtual_column(duckdb_v2_table
 			throw duckdb::InvalidInputException("A virtual column with identifier %llu was already declared",
 			                                    identifier);
 		}
-		if (!column_name.empty()) {
-			for (auto &entry : bind_info.out_virtual_columns) {
-				if (entry.second.name == column_name) {
-					throw duckdb::InvalidInputException("A virtual column named \"%s\" was already declared",
-					                                    column_name.GetIdentifierName());
-				}
+		for (auto &entry : bind_info.out_virtual_columns) {
+			if (entry.second.name == column_name) {
+				throw duckdb::InvalidInputException("A virtual column named \"%s\" was already declared",
+				                                    column_name.GetIdentifierName());
 			}
-			for (auto &declared : bind_info.out_column_names) {
-				if (declared == column_name) {
-					throw duckdb::InvalidInputException("The virtual column \"%s\" has the name of a result column",
-					                                    column_name.GetIdentifierName());
-				}
+		}
+		for (auto &declared : bind_info.out_column_names) {
+			if (declared == column_name) {
+				throw duckdb::InvalidInputException("The virtual column \"%s\" has the name of a result column",
+				                                    column_name.GetIdentifierName());
 			}
 		}
 		bind_info.out_virtual_columns.emplace(identifier, duckdb::TableColumn(std::move(column_name), column_type));
