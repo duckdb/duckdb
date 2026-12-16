@@ -2,6 +2,7 @@
 #include "duckdb/common/vector/map_vector.hpp"
 #include "duckdb/common/vector/variant_vector.hpp"
 #include "duckdb/common/types/value.hpp"
+#include "duckdb/common/types/hash.hpp"
 
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/limits.hpp"
@@ -1802,6 +1803,43 @@ const_data_ptr_t Value::GetPointerToData() const {
 hash_t Value::Hash() const {
 	if (IsNull()) {
 		return 0;
+	}
+	// fast path for non-nested types: identical to the hash computed by VectorOperations::Hash
+	switch (type_.InternalType()) {
+	case PhysicalType::BOOL:
+	case PhysicalType::INT8:
+		return duckdb::Hash<int8_t>(value_.tinyint);
+	case PhysicalType::INT16:
+		return duckdb::Hash<int16_t>(value_.smallint);
+	case PhysicalType::INT32:
+		return duckdb::Hash<int32_t>(value_.integer);
+	case PhysicalType::INT64:
+		return duckdb::Hash<int64_t>(value_.bigint);
+	case PhysicalType::UINT8:
+		return duckdb::Hash<uint8_t>(value_.utinyint);
+	case PhysicalType::UINT16:
+		return duckdb::Hash<uint16_t>(value_.usmallint);
+	case PhysicalType::UINT32:
+		return duckdb::Hash<uint32_t>(value_.uinteger);
+	case PhysicalType::UINT64:
+		return duckdb::Hash<uint64_t>(value_.ubigint);
+	case PhysicalType::INT128:
+		return duckdb::Hash<hugeint_t>(value_.hugeint);
+	case PhysicalType::UINT128:
+		return duckdb::Hash<uhugeint_t>(value_.uhugeint);
+	case PhysicalType::FLOAT:
+		return duckdb::Hash<float>(value_.float_);
+	case PhysicalType::DOUBLE:
+		return duckdb::Hash<double>(value_.double_);
+	case PhysicalType::INTERVAL:
+		return duckdb::Hash<interval_t>(value_.interval);
+	case PhysicalType::VARCHAR:
+		if (type_.id() != LogicalTypeId::TYPE) {
+			return duckdb::Hash<string_t>(string_t(StringValue::Get(*this)));
+		}
+		break;
+	default:
+		break;
 	}
 	Vector input(*this, count_t(1));
 	Vector result(LogicalType::HASH, 1);
