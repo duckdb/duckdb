@@ -57,14 +57,13 @@ static bool CanReuseRanking(ClientContext &context, LogicalNearestJoin &join) {
 	if (!references_right) {
 		return false;
 	}
-	if (join.join_type == JoinType::LEFT) {
-		// the ranking above the join is also evaluated for left rows without a match
-		auto column_becomes_null = [&](const BoundColumnRefExpression &colref) {
-			return right_bindings.count(colref.Binding().table_index) > 0;
-		};
-		return !ExpressionCanThrowOnNullInput(context, ranking, column_becomes_null);
-	}
-	return true;
+	// the ranking above the join is also evaluated for rows without a match: the left rows of a LEFT join,
+	// and the rows of an outer join above the join
+	const bool left_join = join.join_type == JoinType::LEFT;
+	auto column_becomes_null = [&](const BoundColumnRefExpression &colref) {
+		return !left_join || right_bindings.count(colref.Binding().table_index) > 0;
+	};
+	return !ExpressionCanThrowOnNullInput(context, ranking, column_becomes_null);
 }
 
 void NearestJoinRanking::ReplaceRankings(unique_ptr<Expression> &expr,

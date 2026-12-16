@@ -171,3 +171,25 @@ SELECT l.id, t.y, t.d FROM lnums l, LATERAL (SELECT *, abs(l.x - r.y) AS d FROM 
 1	19	9
 2	19	1
 2	25	5
+
+# A ranking that can throw for a row without a match of an outer join above the join is recomputed
+statement ok
+CREATE TABLE outer_l(x BIGINT);
+
+statement ok
+INSERT INTO outer_l VALUES (1);
+
+statement ok
+CREATE TABLE outer_r(y BIGINT);
+
+statement error
+SELECT abs('-9223372036854775808'::BIGINT) + l.x + t.y
+FROM (outer_l l JOIN outer_r t NEAREST 1 BY DISTANCE abs('-9223372036854775808'::BIGINT) + l.x + t.y)
+RIGHT JOIN (VALUES (1)) o(z) ON true;
+----
+<REGEX>:Out of Range Error.*Overflow on abs.*
+
+query I
+SELECT abs(l.x - t.y) FROM (outer_l l JOIN outer_r t NEAREST 1 BY DISTANCE abs(l.x - t.y)) RIGHT JOIN (VALUES (1)) o(z) ON true;
+----
+NULL
