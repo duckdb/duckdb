@@ -28,11 +28,26 @@ struct Observed {
 	bool truncated_refused = false;
 	bool compressed_round_trip = false;
 	bool uncompressed_has_compressor = true;
-	bool frames_recognized = true;
+	bool frames_recognized = false;
+	bool frame_ends_valid = false;
+	bool compressed_frames_recognized = false;
 	bool decode_before_start_refused = false;
 	bool restarted_after_failure = false;
+	bool unsupported_refused = false;
 };
 Observed observed;
+
+//! Whether the frames end in order, the last one at the end of the stream
+bool FrameEndsValid(const std::vector<CompressionFrame> &frames, idx_t size) {
+	idx_t previous = 0;
+	for (auto &frame : frames) {
+		if (frame.compressed_end <= previous || frame.compressed_end > size) {
+			return false;
+		}
+		previous = frame.compressed_end;
+	}
+	return !frames.empty() && previous == size;
+}
 
 std::string ReadFile(const std::string &path) {
 	std::ifstream in(path, std::ios::binary);
@@ -65,6 +80,12 @@ void ProbeBind(TableFunction::BindInput &input) {
 	auto &context = input.GetContext();
 
 	observed.uncompressed_has_decompressor = context.CreateFileDecompressor("auto", "plain.csv").has_value();
+	// a compression no codec provides is refused, as opening the file is
+	try {
+		context.CreateFileDecompressor("auto", "plain.csv.bz2");
+	} catch (Exception &) {
+		observed.unsupported_refused = true;
+	}
 	auto decompressor = context.CreateFileDecompressor("auto", path);
 	observed.decompressor_created = decompressor.has_value();
 	if (!decompressor) {
@@ -84,6 +105,7 @@ void ProbeBind(TableFunction::BindInput &input) {
 	// two compressed streams concatenate into one that decompresses to both
 	observed.uncompressed_has_compressor = context.CreateFileCompressor("auto", "plain.csv").has_value();
 	auto compressor = context.CreateFileCompressor("auto", path);
+	auto scanner = context.CreateFileFrameScanner("auto", path);
 	if (compressor) {
 		const std::string piece = observed.decompressed.substr(0, 1000);
 		std::string joined;
@@ -92,6 +114,13 @@ void ProbeBind(TableFunction::BindInput &input) {
 			joined.append(reinterpret_cast<const char *>(output.first), output.second);
 		}
 		observed.compressed_round_trip = DecodeAll(*decompressor, joined, 100) == piece + piece;
+		// the compressor writes frames, as the file system does
+		if (scanner) {
+			std::vector<CompressionFrame> frames;
+			observed.compressed_frames_recognized =
+			    scanner->Scan(reinterpret_cast<const uint8_t *>(joined.data()), joined.size(), frames) &&
+			    FrameEndsValid(frames, joined.size());
+		}
 	}
 
 	// a truncated stream is refused once the input ends
@@ -115,15 +144,13 @@ void ProbeBind(TableFunction::BindInput &input) {
 	}
 	observed.restarted_after_failure = DecodeAll(*decompressor, compressed, 777) == observed.decompressed;
 
-	// a plain gzip file is one member, not a stream of frames: the scanner may exist, and refuses it
-	auto scanner = context.CreateFileFrameScanner("auto", path);
-	if (scanner) {
+	// COPY writes the file as frames, which the scanner finds. A scanner scans one stream
+	auto file_scanner = context.CreateFileFrameScanner("auto", path);
+	if (file_scanner) {
 		std::vector<CompressionFrame> frames;
 		observed.frames_recognized =
-		    scanner->Scan(reinterpret_cast<const uint8_t *>(compressed.data()), compressed.size(), frames);
-		for (auto &frame : frames) {
-			REQUIRE(frame.compressed_end <= compressed.size());
-		}
+		    file_scanner->Scan(reinterpret_cast<const uint8_t *>(compressed.data()), compressed.size(), frames);
+		observed.frame_ends_valid = FrameEndsValid(frames, compressed.size());
 	}
 }
 
@@ -152,6 +179,7 @@ TEST_CASE("Stable C++API: decompress a file in pieces", "[cpp_api]") {
 	observed = Observed {};
 	conn.Execute("SELECT * FROM cpp_decompress_probe('" + gz + "')").Drain();
 	REQUIRE_FALSE(observed.uncompressed_has_decompressor);
+	REQUIRE(observed.unsupported_refused);
 	REQUIRE(observed.decompressor_created);
 	REQUIRE(observed.finished);
 	REQUIRE(observed.decompressed == ReadFile(plain));
@@ -160,6 +188,9 @@ TEST_CASE("Stable C++API: decompress a file in pieces", "[cpp_api]") {
 	REQUIRE_FALSE(observed.uncompressed_has_compressor);
 	REQUIRE(observed.decode_before_start_refused);
 	REQUIRE(observed.restarted_after_failure);
+	REQUIRE(observed.frames_recognized);
+	REQUIRE(observed.frame_ends_valid);
+	REQUIRE(observed.compressed_frames_recognized);
 
 	// an uncompressed file has no decompressor
 	observed = Observed {};

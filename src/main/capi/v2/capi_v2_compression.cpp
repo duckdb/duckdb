@@ -70,36 +70,26 @@ public:
 	vector<FileCompressionFrame> frames;
 };
 
-//! A compressor of one codec, holding the result of its last call.
+//! A compressor of one codec, holding the result of its last call. Writes the frames of a file, as the file system
+//! does, so that a reader can decompress them in parallel
 class CV2FileCompressor {
 public:
 	CV2FileCompressor(ClientContext &context, shared_ptr<const ScalarFunction> function_p)
-	    : function(std::move(function_p)), executor(context, *function, optional<int32_t>()) {
+	    : function(std::move(function_p)), executor(context, *function, optional<int32_t>(), true) {
 	}
 
 	shared_ptr<const ScalarFunction> function;
 	BlockCompressionExecutor executor;
-	string output;
+	//! The result of the last call, owned by the executor
+	string_t output;
 };
 
 //! The codec of a file, empty if the file is not compressed. Fails for a compression nothing provides, as opening
 //! the file would
-static duckdb::string FindCodecOrThrow(duckdb::ClientContext &client, const duckdb::string &compression,
-                                       const duckdb::string &path) {
-	duckdb::FileCompressionType type(compression);
-	auto codec = duckdb::FileCompressionFunction::FindCodec(client, type, path);
-	if (!codec.empty() || type.IsUncompressed() || type.IsAutoDetect()) {
-		return codec;
-	}
-	// throws for a name that nothing provides
-	auto name = duckdb::FileCompressionFunction::ParseCompression(client, compression).ToString();
-	duckdb::string hint;
-	if (name == "zstd") {
-		hint = "\nConsider explicitly \"INSTALL parquet; LOAD parquet;\" to support this compression scheme";
-	}
-	throw duckdb::NotImplementedException(
-	    "Attempting to open a compressed file, but the compression type is not supported (compression type \"%s\")%s",
-	    name, hint);
+static duckdb::string FindCodecOrThrow(duckdb::ClientContext &client, const char *compression, idx_t compression_length,
+                                       const duckdb::string &path, bool for_writing) {
+	duckdb::FileCompressionType type(duckdb::string(compression, compression_length));
+	return duckdb::VirtualFileSystem::FindCodec(client, type, path, for_writing);
 }
 
 //! A codec takes its input in pieces of at most 4 GiB
@@ -149,7 +139,7 @@ DUCKDB_V2_ERROR duckdb_v2_file_decompressor_create(duckdb_v2_context_handle cont
 	return WithErrorHandler(err, [&]() {
 		Convert(context)->WithContext([&](duckdb::ClientContext &client) {
 			duckdb::string path_str(path, path_length);
-			auto codec = FindCodecOrThrow(client, duckdb::string(compression, compression_length), path_str);
+			auto codec = FindCodecOrThrow(client, compression, compression_length, path_str, false);
 			if (codec.empty()) {
 				return;
 			}
@@ -216,8 +206,8 @@ DUCKDB_V2_ERROR duckdb_v2_file_frame_scanner_create(duckdb_v2_context_handle con
 	DUCKDB_CHECK_STR_ARG(path, path_length);
 	return WithErrorHandler(err, [&]() {
 		Convert(context)->WithContext([&](duckdb::ClientContext &client) {
-			duckdb::FileCompressionType type(duckdb::string(compression, compression_length));
-			auto codec = duckdb::FileCompressionFunction::FindCodec(client, type, duckdb::string(path, path_length));
+			auto codec =
+			    FindCodecOrThrow(client, compression, compression_length, duckdb::string(path, path_length), false);
 			if (codec.empty()) {
 				return;
 			}
@@ -294,8 +284,8 @@ DUCKDB_V2_ERROR duckdb_v2_file_compressor_create(duckdb_v2_context_handle contex
 	DUCKDB_CHECK_STR_ARG(path, path_length);
 	return WithErrorHandler(err, [&]() {
 		Convert(context)->WithContext([&](duckdb::ClientContext &client) {
-			auto codec = FindCodecOrThrow(client, duckdb::string(compression, compression_length),
-			                              duckdb::string(path, path_length));
+			auto codec =
+			    FindCodecOrThrow(client, compression, compression_length, duckdb::string(path, path_length), true);
 			if (codec.empty()) {
 				return;
 			}
@@ -317,9 +307,8 @@ DUCKDB_V2_ERROR duckdb_v2_file_compressor_compress(duckdb_v2_file_compressor_han
 	return WithErrorHandler(err, [&]() {
 		CheckInputSize(size);
 		auto &state = *Convert(compressor);
-		auto compressed = state.executor.Compress(reinterpret_cast<duckdb::const_data_ptr_t>(data), size);
-		state.output.assign(compressed.GetData(), compressed.GetSize());
-		state.executor.Release();
+		state.output = duckdb::string_t();
+		state.output = state.executor.Compress(reinterpret_cast<duckdb::const_data_ptr_t>(data), size);
 	});
 }
 
@@ -331,8 +320,8 @@ DUCKDB_V2_ERROR duckdb_v2_file_compressor_get_output(duckdb_v2_file_compressor_h
 	*size = 0;
 	DUCKDB_CHECK_ARG(compressor);
 	auto &state = *Convert(compressor);
-	*data = reinterpret_cast<const uint8_t *>(state.output.data());
-	*size = state.output.size();
+	*data = reinterpret_cast<const uint8_t *>(state.output.GetData());
+	*size = state.output.GetSize();
 	return DUCKDB_V2_ERROR_NONE;
 }
 
