@@ -9,12 +9,53 @@ namespace capiv2 {
 //! A decompressor of one codec, with the shared function it runs.
 class CV2FileDecompressor {
 public:
-	CV2FileDecompressor(ClientContext &context, shared_ptr<const ScalarFunction> function_p, string path)
-	    : function(std::move(function_p)), executor(context, *function, std::move(path)) {
+	CV2FileDecompressor(ClientContext &context_p, shared_ptr<const ScalarFunction> function_p, string path_p)
+	    : context(context_p), function(std::move(function_p)), path(std::move(path_p)),
+	      executor(make_uniq<FileDecompressionExecutor>(context, *function, path)) {
 	}
 
+	void StartStream() {
+		if (failed) {
+			// a failed decode can leave the state of the codec behind: start over with a new one
+			executor = make_uniq<FileDecompressionExecutor>(context, *function, path);
+			failed = false;
+		}
+		executor->StartStream();
+		started = true;
+	}
+
+	idx_t Decode(const_data_ptr_t &in, const_data_ptr_t in_end, data_ptr_t out, idx_t capacity, bool is_last) {
+		if (!started || failed) {
+			throw InvalidInputException("Call duckdb_v2_file_decompressor_start_stream before decoding a stream%s",
+			                            failed ? ": decoding the last one failed" : "");
+		}
+		if (executor->Finished()) {
+			throw InvalidInputException("The stream is finished: call duckdb_v2_file_decompressor_start_stream to "
+			                            "decode the next one");
+		}
+		// a call decodes a prefix of its input, which a codec takes in pieces of at most 4 GiB
+		const auto max_input = static_cast<idx_t>(NumericLimits<uint32_t>::Maximum());
+		const auto bounded_end = NumericCast<idx_t>(in_end - in) > max_input ? in + max_input : in_end;
+		const bool bounded_last = is_last && bounded_end == in_end;
+		try {
+			return executor->Decode(in, bounded_end, out, capacity, bounded_last);
+		} catch (...) {
+			failed = true;
+			throw;
+		}
+	}
+
+	bool Finished() const {
+		return executor->Finished();
+	}
+
+private:
+	ClientContext &context;
 	shared_ptr<const ScalarFunction> function;
-	FileDecompressionExecutor executor;
+	string path;
+	unique_ptr<FileDecompressionExecutor> executor;
+	bool started = false;
+	bool failed = false;
 };
 
 //! A frame scanner of one codec, holding the frames of its last scan.
@@ -59,6 +100,13 @@ static duckdb::string FindCodecOrThrow(duckdb::ClientContext &client, const duck
 	throw duckdb::NotImplementedException(
 	    "Attempting to open a compressed file, but the compression type is not supported (compression type \"%s\")%s",
 	    name, hint);
+}
+
+//! A codec takes its input in pieces of at most 4 GiB
+static void CheckInputSize(idx_t size) {
+	if (size > static_cast<idx_t>(duckdb::NumericLimits<uint32_t>::Maximum())) {
+		throw duckdb::InvalidInputException("The input of %llu bytes is larger than the 4 GiB a call can take", size);
+	}
 }
 
 static auto Convert(duckdb_v2_file_compressor_handle handle) -> CV2FileCompressor * {
@@ -117,7 +165,7 @@ DUCKDB_V2_ERROR duckdb_v2_file_decompressor_create(duckdb_v2_context_handle cont
 DUCKDB_V2_ERROR duckdb_v2_file_decompressor_start_stream(duckdb_v2_file_decompressor_handle decompressor,
                                                          duckdb_v2_error_info_handle *err) {
 	DUCKDB_CHECK_ARG(decompressor);
-	return WithErrorHandler(err, [&]() { Convert(decompressor)->executor.StartStream(); });
+	return WithErrorHandler(err, [&]() { Convert(decompressor)->StartStream(); });
 }
 
 DUCKDB_V2_ERROR duckdb_v2_file_decompressor_decode(duckdb_v2_file_decompressor_handle decompressor, const uint8_t *in,
@@ -135,7 +183,7 @@ DUCKDB_V2_ERROR duckdb_v2_file_decompressor_decode(duckdb_v2_file_decompressor_h
 		auto cursor = reinterpret_cast<duckdb::const_data_ptr_t>(in);
 		auto end = cursor + in_size;
 		*written = Convert(decompressor)
-		               ->executor.Decode(cursor, end, reinterpret_cast<duckdb::data_ptr_t>(out), out_capacity, is_last);
+		               ->Decode(cursor, end, reinterpret_cast<duckdb::data_ptr_t>(out), out_capacity, is_last);
 		*consumed = duckdb::NumericCast<idx_t>(cursor - reinterpret_cast<duckdb::const_data_ptr_t>(in));
 	});
 }
@@ -145,7 +193,7 @@ DUCKDB_V2_ERROR duckdb_v2_file_decompressor_is_finished(duckdb_v2_file_decompres
 	DUCKDB_CHECK_ARG(finished);
 	*finished = false;
 	DUCKDB_CHECK_ARG(decompressor);
-	*finished = Convert(decompressor)->executor.Finished();
+	*finished = Convert(decompressor)->Finished();
 	return DUCKDB_V2_ERROR_NONE;
 }
 
@@ -191,6 +239,7 @@ DUCKDB_V2_ERROR duckdb_v2_file_frame_scanner_scan(duckdb_v2_file_frame_scanner_h
 		return duckdb::capiv2::NullArgumentError(err, __func__, "data");
 	}
 	return WithErrorHandler(err, [&]() {
+		CheckInputSize(size);
 		auto &state = *Convert(scanner);
 		state.frames.clear();
 		*recognized = state.executor.Scan(reinterpret_cast<duckdb::const_data_ptr_t>(data), size, state.frames);
@@ -213,15 +262,17 @@ DUCKDB_V2_ERROR duckdb_v2_file_frame_scanner_get_frame(duckdb_v2_file_frame_scan
 	DUCKDB_CHECK_ARG(compressed_end);
 	DUCKDB_CHECK_ARG(has_decompressed_size);
 	DUCKDB_CHECK_ARG(decompressed_size);
-	auto &frames = Convert(scanner)->frames;
-	if (index >= frames.size()) {
-		return DUCKDB_V2_ERROR_INPUT_INVALID;
-	}
-	auto &frame = frames[index];
-	*compressed_end = frame.compressed_end;
-	*has_decompressed_size = frame.decompressed_size.IsValid();
-	*decompressed_size = frame.decompressed_size.IsValid() ? frame.decompressed_size.GetIndex() : 0;
-	return DUCKDB_V2_ERROR_NONE;
+	return WithErrorHandler(err, [&]() {
+		auto &frames = Convert(scanner)->frames;
+		if (index >= frames.size()) {
+			throw duckdb::InvalidInputException("Frame index %llu is out of range, the last scan found %llu frames",
+			                                    index, frames.size());
+		}
+		auto &frame = frames[index];
+		*compressed_end = frame.compressed_end;
+		*has_decompressed_size = frame.decompressed_size.IsValid();
+		*decompressed_size = frame.decompressed_size.IsValid() ? frame.decompressed_size.GetIndex() : 0;
+	});
 }
 
 DUCKDB_V2_ERROR duckdb_v2_file_frame_scanner_destroy(duckdb_v2_file_frame_scanner_handle *scanner) {
@@ -264,6 +315,7 @@ DUCKDB_V2_ERROR duckdb_v2_file_compressor_compress(duckdb_v2_file_compressor_han
 		return duckdb::capiv2::NullArgumentError(err, __func__, "data");
 	}
 	return WithErrorHandler(err, [&]() {
+		CheckInputSize(size);
 		auto &state = *Convert(compressor);
 		auto compressed = state.executor.Compress(reinterpret_cast<duckdb::const_data_ptr_t>(data), size);
 		state.output.assign(compressed.GetData(), compressed.GetSize());

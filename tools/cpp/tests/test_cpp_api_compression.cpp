@@ -29,6 +29,8 @@ struct Observed {
 	bool compressed_round_trip = false;
 	bool uncompressed_has_compressor = true;
 	bool frames_recognized = true;
+	bool decode_before_start_refused = false;
+	bool restarted_after_failure = false;
 };
 Observed observed;
 
@@ -69,6 +71,13 @@ void ProbeBind(TableFunction::BindInput &input) {
 		return;
 	}
 	const auto compressed = ReadFile(path);
+	std::vector<uint8_t> first_out(16);
+	try {
+		decompressor->Decode(reinterpret_cast<const uint8_t *>(compressed.data()), compressed.size(), first_out.data(),
+		                     first_out.size(), false);
+	} catch (Exception &) {
+		observed.decode_before_start_refused = true;
+	}
 	observed.decompressed = DecodeAll(*decompressor, compressed, 777);
 	observed.finished = decompressor->IsFinished();
 
@@ -95,6 +104,16 @@ void ProbeBind(TableFunction::BindInput &input) {
 	} catch (Exception &) {
 		observed.truncated_refused = true;
 	}
+
+	// a failed decode leaves the decompressor usable for the next stream
+	const std::string garbage(10, '\0');
+	decompressor->StartStream();
+	try {
+		decompressor->Decode(reinterpret_cast<const uint8_t *>(garbage.data()), garbage.size(), out.data(), out.size(),
+		                     false);
+	} catch (Exception &) {
+	}
+	observed.restarted_after_failure = DecodeAll(*decompressor, compressed, 777) == observed.decompressed;
 
 	// a plain gzip file is one member, not a stream of frames: the scanner may exist, and refuses it
 	auto scanner = context.CreateFileFrameScanner("auto", path);
@@ -139,6 +158,8 @@ TEST_CASE("Stable C++API: decompress a file in pieces", "[cpp_api]") {
 	REQUIRE(observed.truncated_refused);
 	REQUIRE(observed.compressed_round_trip);
 	REQUIRE_FALSE(observed.uncompressed_has_compressor);
+	REQUIRE(observed.decode_before_start_refused);
+	REQUIRE(observed.restarted_after_failure);
 
 	// an uncompressed file has no decompressor
 	observed = Observed {};
