@@ -23,7 +23,7 @@ namespace {
 struct HashOp {
 	template <class T>
 	static hash_t Operation(T input, bool is_null) {
-		return is_null ? NULL_HASH : duckdb::Hash<T>(input);
+		return is_null ? VectorOperations::NULL_HASH : duckdb::Hash<T>(input);
 	}
 };
 
@@ -169,7 +169,7 @@ void ListLoopHash(const Vector &input, Vector &hashes, const SelectionVector *rs
 			cursor.set_index(ridx, entry.offset);
 			referenced += entry.length;
 		} else if (FIRST_HASH) {
-			hdata[ridx] = NULL_HASH;
+			hdata[ridx] = VectorOperations::NULL_HASH;
 		}
 		// Empty or NULL non-first elements have no effect.
 	}
@@ -283,7 +283,7 @@ void ArrayLoopHash(const Vector &input, Vector &hashes, const SelectionVector *r
 					hdata[i] = CombineHashScalar(hdata[i], chdata[offset]);
 				}
 			} else if (FIRST_HASH) {
-				hdata[i] = NULL_HASH;
+				hdata[i] = VectorOperations::NULL_HASH;
 			}
 		}
 	} else {
@@ -315,7 +315,7 @@ void ArrayLoopHash(const Vector &input, Vector &hashes, const SelectionVector *r
 					ahdata[j] = 0;
 				}
 			} else if (FIRST_HASH) {
-				hdata[ridx] = NULL_HASH;
+				hdata[ridx] = VectorOperations::NULL_HASH;
 			}
 		}
 	}

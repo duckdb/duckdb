@@ -19,9 +19,6 @@ namespace duckdb {
 struct string_t;
 struct interval_t; // NOLINT
 
-//! Hash of a NULL vector element, including a NULL field of a composite join key.
-constexpr hash_t NULL_HASH = 0xbf58476d1ce4e5b9;
-
 //! Combine two hashes by XORing them
 inline hash_t CombineHash(hash_t left, hash_t right) {
 	return left ^ right;

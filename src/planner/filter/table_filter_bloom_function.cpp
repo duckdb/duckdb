@@ -555,7 +555,7 @@ struct BloomKeyCursor : BloomKeyRange {
 
 	template <class VISITOR>
 	bool AnyHash(VISITOR matches) const {
-		if (has_null && matches(NULL_HASH)) {
+		if (has_null && matches(VectorOperations::NULL_HASH)) {
 			return true;
 		}
 		if (!width) {
@@ -581,7 +581,7 @@ struct BloomKeyCursor : BloomKeyRange {
 
 	void UpdateHash() {
 		if (offset == width) {
-			hash = NULL_HASH;
+			hash = VectorOperations::NULL_HASH;
 			return;
 		}
 		// Visit the lower bound, the upper bound, then the interior in ascending order.
