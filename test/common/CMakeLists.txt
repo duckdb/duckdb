@@ -5,16 +5,19 @@ add_library_unity(
   test_arena_allocator.cpp
   test_async_file_writer.cpp
   test_managed_async_task_queue.cpp
+  test_bitpacking.cpp
   test_bloom_filter.cpp
   test_cast.cpp
   test_checked_integer.cpp
   test_checksum.cpp
+  test_count_zeros.cpp
   test_crc.cpp
   test_dictionary_hash_cache.cpp
   test_vector_hash.cpp
   test_column_data_allocator.cpp
   test_column_data_append.cpp
   test_cow_ptr.cpp
+  test_csv_error_handler.cpp
   test_encode_truncated_utf8.cpp
   test_buffer_ptr.cpp
   test_column_data_compact.cpp
@@ -24,7 +27,6 @@ add_library_unity(
   test_file_system.cpp
   test_fsst.cpp
   test_deflate.cpp
-  test_gzip_file_system.cpp
   test_geometry_extent.cpp
   test_hashed_sort.cpp
   test_caching_file_system_wrapper.cpp
@@ -41,6 +43,8 @@ add_library_unity(
   test_list_stats.cpp
   test_literal.cpp
   test_lru_cache.cpp
+  test_map_value.cpp
+  test_map_value_entries.cpp
   test_minmax_n_heap.cpp
   test_numeric_utils.cpp
   test_optional_idx.cpp
@@ -83,6 +87,7 @@ add_library_unity(
   test_value_to_sql_string.cpp
   test_value_to_expression.cpp
   test_variant_cast.cpp
+  test_variant_normalize.cpp
   test_variant_size.cpp
   test_variant_writer.cpp
   test_validity_mask_slice_in_place.cpp
@@ -90,7 +95,7 @@ add_library_unity(
   test_vector_to_string.cpp
   test_wide_decimal_cast.cpp
   test_lazy_vector.cpp
-  test_musl_stack_size.cpp)
+  test_thread_stack_size.cpp)
 
 # Keep platform semaphore headers separate from DuckDB using-directives.
 target_sources(test_common PRIVATE test_concurrentqueue.cpp)

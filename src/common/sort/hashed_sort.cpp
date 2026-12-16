@@ -40,6 +40,9 @@ public:
 	//! Single-key groups skip the sort: their rows are appended here directly (guarded by scan_lock)
 	unique_ptr<ColumnDataCollection> direct_column_data;
 	ColumnDataAppendState direct_append_state;
+
+	void BuildDirectColumnData(ClientContext &client, const vector<LogicalType> &payload_types,
+	                           TupleDataCollection &partition, const idx_t limit);
 };
 
 HashedSortGroup::HashedSortGroup(Sort &sort, idx_t group_idx)
@@ -519,31 +522,41 @@ SinkCombineResultType HashedSort::Combine(ExecutionContext &context, OperatorSin
 	return SinkCombineResultType::FINISHED;
 }
 
-static void BuildDirectColumnData(ClientContext &client, const vector<LogicalType> &payload_types,
-                                  TupleDataCollection &partition, HashedSortGroup &hash_group) {
+void HashedSortGroup::BuildDirectColumnData(ClientContext &client, const vector<LogicalType> &payload_types,
+                                            TupleDataCollection &partition, const idx_t limit) {
+	if (count.load() >= limit) {
+		return;
+	}
+
 	DataChunk chunk;
-	partition.InitializeScanChunk(hash_group.parallel_scan.scan_state, chunk);
+	partition.InitializeScanChunk(parallel_scan.scan_state, chunk);
 	TupleDataLocalScanState local_scan;
 	partition.InitializeScan(local_scan);
 
 	// Downstream source tasks address hash groups by chunk index, so all scanning threads append into one
 	// collection: Append packs the rows densely, and copying under the lock is cheaper than a second copy
-	idx_t combined = 0;
-	while (partition.Scan(hash_group.parallel_scan, local_scan, chunk)) {
-		lock_guard<mutex> direct_guard(hash_group.scan_lock);
-		if (!hash_group.direct_column_data) {
-			hash_group.direct_column_data = make_uniq<ColumnDataCollection>(
-			    client, payload_types, ColumnDataAllocatorType::BUFFER_MANAGER_ALLOCATOR);
-			hash_group.direct_column_data->InitializeAppend(hash_group.direct_append_state);
+	bool last_append = false;
+	while (!last_append && partition.Scan(parallel_scan, local_scan, chunk)) {
+		lock_guard<mutex> direct_guard(scan_lock);
+		if (!direct_column_data) {
+			direct_column_data = make_uniq<ColumnDataCollection>(client, payload_types,
+			                                                     ColumnDataAllocatorType::BUFFER_MANAGER_ALLOCATOR);
+			direct_column_data->InitializeAppend(direct_append_state);
 		}
-		hash_group.direct_column_data->Append(hash_group.direct_append_state, chunk);
-		combined += chunk.size();
+		if (count >= limit) {
+			break;
+		}
+		if (count + chunk.size() > limit) {
+			chunk.Slice(0, limit - count);
+		}
+		direct_column_data->Append(direct_append_state, chunk);
+		count += chunk.size();
+		last_append = (count == limit);
 	}
-	const auto hash_group_count = hash_group.count += combined;
-	if (hash_group_count == partition.Count()) {
-		// the last scanning task releases the blocks the append state keeps pinned
-		lock_guard<mutex> direct_guard(hash_group.scan_lock);
-		hash_group.direct_append_state = ColumnDataAppendState();
+	if (last_append) {
+		// the task that reaches the limit releases the blocks the append state keeps pinned
+		lock_guard<mutex> direct_guard(scan_lock);
+		direct_append_state = ColumnDataAppendState();
 	}
 }
 
@@ -564,7 +577,11 @@ void HashedSort::SortColumnData(ExecutionContext &context, hash_t hash_bin, Oper
 	auto &hash_group = *gstate.hash_groups[hash_bin];
 
 	if (gstate.CanBypassSort(hash_bin)) {
-		BuildDirectColumnData(context.client, payload_types, partition, hash_group);
+		auto limit = partition.Count();
+		if (partition_limit.IsValid()) {
+			limit = MinValue(limit, partition_limit.GetIndex());
+		}
+		hash_group.BuildDirectColumnData(context.client, payload_types, partition, limit);
 		return;
 	}
 
@@ -625,6 +642,10 @@ HashedSortGlobalSourceState::HashedSortGlobalSourceState(ClientContext &client, 
 		auto &hash_group = gsink.hash_groups[hash_bin];
 		if (hash_group) {
 			chunk_row.count = partitions[hash_bin]->Count();
+			const auto &partition_limit = gsink.hashed_sort.partition_limit;
+			if (partition_limit.IsValid() && gsink.CanBypassSort(hash_bin)) {
+				chunk_row.count = MinValue(chunk_row.count, partition_limit.GetIndex());
+			}
 			chunk_row.chunks = (chunk_row.count + STANDARD_VECTOR_SIZE - 1) / STANDARD_VECTOR_SIZE;
 		}
 
@@ -660,8 +681,8 @@ void HashedSort::GenerateOrderings(Orders &partitions, Orders &orders,
 HashedSort::HashedSort(ClientContext &client, const vector<unique_ptr<Expression>> &partition_bys,
                        const vector<BoundOrderByNode> &order_bys, const Types &input_types,
                        const vector<unique_ptr<BaseStatistics>> &partition_stats, idx_t estimated_cardinality,
-                       bool require_payload)
-    : SortStrategy(input_types), estimated_cardinality(estimated_cardinality) {
+                       bool require_payload, optional_idx partition_limit)
+    : SortStrategy(input_types, partition_limit), estimated_cardinality(estimated_cardinality) {
 	GenerateOrderings(partitions, orders, partition_bys, order_bys, partition_stats);
 	partition_key_count = partitions.size();
 	can_bypass_single_key_sort = partition_key_count > 0 && order_bys.empty();

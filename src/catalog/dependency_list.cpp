@@ -73,6 +73,10 @@ void LogicalDependencyList::AddDependency(CatalogEntry &entry) {
 }
 
 void LogicalDependencyList::AddDependency(CatalogEntry &entry, DependencyDependentFlags flags) {
+	if (entry.type == CatalogType::TYPE_ENTRY && entry.internal) {
+		// built-in types are no dependencies
+		return;
+	}
 	LogicalDependency dependency(entry);
 	dependency.flags = std::move(flags);
 	AddDependency(dependency);

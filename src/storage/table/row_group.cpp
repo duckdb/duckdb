@@ -1104,6 +1104,14 @@ void RowGroup::VerifyScannedValues(const DataChunk &chunk) {
 	}
 }
 
+//! Sets the update scan type of a column scan state and of the scan states of its child columns
+static void SetUpdateScanType(ColumnScanState &state, UpdateScanType update_type) {
+	state.update_scan_type = update_type;
+	for (auto &child_state : state.child_states) {
+		SetUpdateScanType(child_state, update_type);
+	}
+}
+
 // Row positions for one vector. Column filters operate on physical rows. A multi-column predicate can
 // also operate on compact inputs when a decoder gathers only the rows that passed the column filters.
 struct RowGroup::FilteredScan {
@@ -1131,23 +1139,37 @@ struct RowGroup::FilteredScan {
 
 	idx_t Scan(bool filter_before_fetch) {
 		auto filter_state = filters.BeginFilter();
-		if (filters.HasActiveSingleColumnFilters()) {
-			ApplyColumnFilters();
-		}
-		if (count && filter_before_fetch) {
-			ApplyRowFilter();
-		}
+		ApplyFilters(filter_before_fetch);
 		FetchRemainingColumns();
 		filters.EndFilter(filter_state);
 		return count;
 	}
 
 private:
-	void ApplyColumnFilters() {
+	void ApplyFilters(bool filter_before_fetch) {
+		if (!filters.HasActiveSingleColumnFilters()) {
+			if (filter_before_fetch) {
+				ApplyRowFilter();
+			}
+			return;
+		}
+		const auto &order = filters.GetAdaptiveFilter()->GetPermutation();
+		const auto position = filter_before_fetch ? filters.RowFilterPosition(order) : order.size();
+		ApplyColumnFilters(order, 0, position);
+		if (count && filter_before_fetch) {
+			ApplyRowFilter();
+		}
+		if (position < order.size()) {
+			// Later column filters refine physical row positions. All inputs to an early row filter must use them.
+			D_ASSERT(!gathered_count.IsValid());
+			ApplyColumnFilters(order, position, order.size());
+		}
+	}
+
+	void ApplyColumnFilters(const vector<idx_t> &order, idx_t begin, idx_t end) {
 		auto &filter_list = filters.GetFilterList();
-		const auto &permutation = filters.GetAdaptiveFilter()->GetPermutation();
-		for (idx_t i = 0; i < filter_list.size(); i++) {
-			auto filter_idx = permutation[i];
+		for (idx_t i = begin; i < end; i++) {
+			auto filter_idx = order[i];
 			auto &filter = filter_list[filter_idx];
 			if (filter.IsAlwaysTrue()) {
 				continue;
@@ -1230,7 +1252,7 @@ private:
 	void ReadColumn(idx_t i) {
 		auto &column = group.GetColumn(state.GetColumnIds()[i]);
 		auto &scan = state.column_scans[i];
-		scan.update_scan_type = options.update_type;
+		SetUpdateScanType(scan, options.update_type);
 		if (read_inputs && count == max_count) {
 			column.Scan(options.transaction, state.vector_index, scan, result.data[i], max_count);
 		} else {
@@ -1282,7 +1304,7 @@ void RowGroup::ProcessPreparedScan(ScanOptions options, CollectionScanState &sta
 		for (idx_t i = 0; i < column_ids.size(); i++) {
 			const auto &column = column_ids[i];
 			auto &col_data = GetColumn(column);
-			state.column_scans[i].update_scan_type = options.update_type;
+			SetUpdateScanType(state.column_scans[i], options.update_type);
 			// pass max_count explicitly, concurrent inserts can grow the column past the count captured at scan init
 			col_data.Scan(transaction, state.vector_index, state.column_scans[i], columns.data[i], max_count);
 			if (has_sample_selection) {
@@ -2347,11 +2369,13 @@ PartitionStatistics RowGroup::GetPartitionStats(SegmentNode<RowGroup> &row_group
 		return result;
 	}
 
+	// An append creates the version info before it raises the count, so read the count first
+	const idx_t row_count = row_group_ref.count;
 	auto vinfo = row_group_ref.GetVersionInfoIfLoaded();
 	if (vinfo) {
 		result.count = row_group_ref.GetVisibleRowCount(transaction);
 	} else {
-		result.count = row_group_ref.count;
+		result.count = row_count;
 	}
 	result.count_type = CountType::COUNT_EXACT;
 	const bool is_exact = result.count == row_group_ref.count && (!vinfo || !vinfo->HasDeletes()) &&
