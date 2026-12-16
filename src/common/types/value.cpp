@@ -1804,12 +1804,7 @@ string Value::ToString() const {
 	if (IsNull()) {
 		return "NULL";
 	}
-	//! a VARIANT holding a VARIANT null casts to a NULL string
-	auto str = DefaultCastAs(LogicalType::VARCHAR);
-	if (str.IsNull()) {
-		return "NULL";
-	}
-	return StringValue::Get(str);
+	return StringValue::Get(DefaultCastAs(LogicalType::VARCHAR));
 }
 
 string Value::ToSQLString() const {
