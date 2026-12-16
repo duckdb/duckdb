@@ -306,7 +306,11 @@ struct Encoding {
      * Added in 2.8 for FLOAT and DOUBLE.
      * Support for INT32, INT64 and FIXED_LEN_BYTE_ARRAY added in 2.11.
      */
-    BYTE_STREAM_SPLIT = 9
+    BYTE_STREAM_SPLIT = 9,
+    /**
+     * Adaptive Lossless floating-Point encoding for FLOAT and DOUBLE.
+     */
+    ALP = 10
   };
 };
 
