@@ -8,8 +8,6 @@
 
 #pragma once
 
-#include "duckdb/common/assert.hpp"
-#include "duckdb/common/likely.hpp"
 #include "duckdb/storage/block_packable.hpp"
 #include "duckdb/storage/buffer/block_handle.hpp"
 #include "duckdb/storage/buffer/buffer_handle.hpp"
@@ -71,20 +69,8 @@ private:
 
 	//! Returns true, if the buffer is in-memory
 	bool InMemory() const {
-		return in_memory_data.load(std::memory_order_acquire) != nullptr;
+		return buffer_handle.IsValid();
 	}
-
-	//! Returns a pointer to the in-memory buffer, loading it from disk on first access.
-	inline data_ptr_t GetData() {
-		auto data = in_memory_data.load(std::memory_order_acquire);
-		if (DUCKDB_UNLIKELY(!data)) {
-			return LoadData();
-		}
-		return data;
-	}
-
-	//! Slow path for GetData(): loads the buffer from disk under lock.
-	data_ptr_t LoadData();
 
 	//! Returns true, if the block is on-disk
 	bool OnDisk() const {
@@ -117,8 +103,6 @@ private:
 
 	//! The number of active segments.
 	atomic<idx_t> readers;
-	//! Cached pointer to the pinned in-memory buffer; set once on load and valid until destruction.
-	atomic<data_ptr_t> in_memory_data;
 
 	//! The number of allocated segments
 	idx_t segment_count;
@@ -129,6 +113,8 @@ private:
 	bool dirty;
 	//! True: can be vacuumed after the vacuum operation.
 	bool vacuum;
+	//! True: has been loaded from disk.
+	bool loaded;
 
 	//! Partial block id and offset
 	BlockPointer block_pointer;
@@ -143,21 +129,18 @@ private:
 class SegmentHandle {
 public:
 	SegmentHandle() = delete;
-	SegmentHandle(FixedSizeBuffer &buffer_p, const idx_t offset)
-	    : buffer_ptr(buffer_p), ptr(buffer_p.GetData() + offset) {
-#ifdef D_ASSERT_IS_ENABLED
-		buffer_ptr->readers.fetch_add(1, std::memory_order_relaxed);
-#endif
-	}
+	SegmentHandle(FixedSizeBuffer &buffer_p, const idx_t offset);
 
 	~SegmentHandle() {
-#ifdef D_ASSERT_IS_ENABLED
-		if (buffer_ptr) {
-			buffer_ptr->readers.fetch_sub(1, std::memory_order_relaxed);
+		if (!buffer_ptr) {
+			return;
 		}
-#endif
+		buffer_ptr->readers--;
 		buffer_ptr = nullptr;
 		ptr = nullptr;
+
+		// FIXME: Enable unpinning buffers with zero readers while preventing oscillation.
+		// FIXME: loaded must be set to true.
 	}
 
 	SegmentHandle(const SegmentHandle &) = delete;
@@ -169,12 +152,10 @@ public:
 	}
 	SegmentHandle &operator=(SegmentHandle &&other) noexcept {
 		if (this != &other) {
-#ifdef D_ASSERT_IS_ENABLED
 			// Decrement reader count for existing handle if it exists
 			if (buffer_ptr) {
-				buffer_ptr->readers.fetch_sub(1, std::memory_order_relaxed);
+				buffer_ptr->readers--;
 			}
-#endif
 			buffer_ptr = other.buffer_ptr;
 			ptr = other.ptr;
 			other.buffer_ptr = nullptr;
