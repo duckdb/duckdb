@@ -129,6 +129,7 @@ void RadixHTLocalSinkState::ResetForReuse(const RadixPartitionedHashTable &radix
 	partitioning = RadixHTConfig::LocalState();
 	size_after_abandon = 0;
 	counted_arena_size = 0;
+	counted_arena_step = 0;
 	adaptivity.Reset();
 	if (contribution) {
 		contribution->Clear();
@@ -166,6 +167,7 @@ void RadixPartitionedHashTable::ResetGlobalSinkState(ClientContext &context, Glo
 	gstate.active_threads = 0;
 	gstate.exported_radix_bits = 0;
 	gstate.total_arena_size = 0;
+	gstate.total_arena_step = 0;
 	gstate.partitions.clear();
 	gstate.finalize_done = 0;
 	gstate.scan_pin_properties = TupleDataPinProperties::DESTROY_AFTER_DONE;
@@ -276,15 +278,20 @@ static idx_t ArenaDemand(const RadixHTLocalSinkState &lstate) {
 // Add the change in this thread's arena size to the sink-wide total
 static void UpdateTotalArenaSize(RadixHTGlobalSinkState &gstate, RadixHTLocalSinkState &lstate) {
 	const auto arena_size = lstate.ht->GetAggregateAllocator()->AllocationSize();
+	const auto arena_step = MinValue<idx_t>(MaxValue<idx_t>(arena_size, gstate.block_alloc_size),
+	                                        ArenaAllocator::ARENA_ALLOCATOR_MAX_CAPACITY);
 	gstate.total_arena_size += arena_size - lstate.counted_arena_size;
+	gstate.total_arena_step += arena_step - lstate.counted_arena_step;
 	lstate.counted_arena_size = arena_size;
+	lstate.counted_arena_step = arena_step;
 }
 
 idx_t RadixHTGlobalSinkState::ArenaBudget() const {
-	// Keep headroom for in-flight buffers and the next arena block, but give arenas at least half the limit
-	const auto headroom = MaxValue(memory_limit / RadixHTConfig::ARENA_RESIDENCE_DIVISOR,
-	                               2 * ArenaAllocator::ARENA_ALLOCATOR_MAX_CAPACITY);
-	return MaxValue(memory_limit - MinValue(memory_limit, headroom), memory_limit / 2);
+	// Keep headroom for each thread's in-flight block, next arena block and export batch
+	const auto inflight = number_of_threads * block_alloc_size;
+	const auto staging = number_of_threads * (GetThreadLimit() / RadixHTConfig::AGGREGATE_STATE_SPILL_DIVISOR);
+	const auto headroom = inflight + total_arena_step.load() + staging;
+	return memory_limit - MinValue(memory_limit, headroom);
 }
 
 bool RadixHTGlobalSinkState::StatePressureExceeded(const RadixHTLocalSinkState &lstate) const {

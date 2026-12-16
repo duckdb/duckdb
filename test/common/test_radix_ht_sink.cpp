@@ -967,7 +967,7 @@ TEST_CASE("Arena pressure requests enough reservation to keep aggregate states r
 TEST_CASE("Arena pressure still exports when the reservation cannot grow enough", "[radix_ht_sink]") {
 	for (const bool force_external : {false, true}) {
 		CAPTURE(force_external);
-		RadixSinkFixture fixture("64MB", true);
+		RadixSinkFixture fixture("32MB", true);
 		if (force_external) {
 			REQUIRE_NO_FAIL(fixture.con.Query("SET debug_force_external=true"));
 			fixture.global.reset();
@@ -995,6 +995,20 @@ TEST_CASE("Arena pressure still exports when the reservation cannot grow enough"
 		fixture.Combine(0);
 		REQUIRE(fixture.ScanGroupCount(payload) == STANDARD_VECTOR_SIZE);
 	}
+}
+
+TEST_CASE("Arenas stay resident while they fit the limit minus derived transients", "[radix_ht_sink]") {
+	// The arena fits the limit minus the transients, so it stays resident
+	RadixSinkFixture fixture("64MB", true);
+	fixture.Keys(0, STANDARD_VECTOR_SIZE);
+	fixture.Sink();
+	auto &local = fixture.Local();
+	auto &global = fixture.Global();
+	auto &ht = *local.ht;
+	fixture.SetPayload(Value(string(8 * 1024 * 1024 / STANDARD_VECTOR_SIZE, 'p')));
+	ht.AddChunk(fixture.chunk, fixture.payload, fixture.filter);
+	REQUIRE(ht.GetAggregateAllocator()->AllocationSize() > global.memory_limit / 8);
+	REQUIRE_FALSE(global.StatePressureExceeded(local));
 }
 
 TEST_CASE("Radix aggregation keeps states that fit with one more arena block", "[radix_ht_sink]") {

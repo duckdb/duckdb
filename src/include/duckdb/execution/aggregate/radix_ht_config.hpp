@@ -76,8 +76,6 @@ public:
 
 	//! Thread-limit divisor for state export and exported partition sizing
 	static constexpr idx_t AGGREGATE_STATE_SPILL_DIVISOR = 8;
-	//! Share of the memory limit the arena budget keeps as headroom
-	static constexpr idx_t ARENA_RESIDENCE_DIVISOR = 32;
 	//! Arena share of the thread limit once the thread spills
 	static constexpr idx_t AGGREGATE_STATE_PRESSURE_DIVISOR = 2;
 	//! Estimated memory amplification when importing exported states
