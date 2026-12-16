@@ -42,8 +42,9 @@ public:
 	//! Fetch the latest values for the tuples of an UpdateInfo, written densely into result
 	void FetchCommitted(UpdateInfo &info, Vector &result);
 	void FetchCommittedRange(idx_t start_row, idx_t count, Vector &result);
-	void Update(TransactionData transaction, DuckTableEntry &table_entry, idx_t column_index, Vector &update,
-	            row_t *ids, idx_t count, const Vector &base_data, idx_t row_group_start);
+	//! Returns false without modifying state if base_data is null and the target vector has no update node yet.
+	bool Update(TransactionData transaction, DuckTableEntry &table_entry, idx_t column_index, Vector &update,
+	            row_t *ids, idx_t count, optional_ptr<const Vector> base_data, idx_t row_group_start);
 	void FetchRows(TransactionData transaction, const idx_t *offsets, const SelectionVector &sel, idx_t count,
 	               Vector &result, idx_t result_offset);
 
