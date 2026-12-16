@@ -1,0 +1,70 @@
+diff --git a/third_party/httplib/httplib.hpp b/third_party/httplib/httplib.hpp
+index b035270a4894..d751113be028 100644
+--- a/third_party/httplib/httplib.hpp
++++ b/third_party/httplib/httplib.hpp
+@@ -325,6 +325,12 @@
+ #define CPPHTTPLIB_WEBSOCKET_TCP_NODELAY true
+ #endif
+ 
++#ifdef __MVS__
++#define REGEX_SCOPE static
++#else
++#define REGEX_SCOPE thread_local
++#endif
++
+ /*
+  * Headers
+  */
+@@ -391,6 +397,7 @@
+ #endif
+ #ifdef __MVS__
+ #include <strings.h>
++#include <sys/time.h>
+ #ifndef NI_MAXHOST
+ #define NI_MAXHOST 1025
+ #endif
+@@ -22877,7 +22884,7 @@
+ // Thread-local error code accessor for Mbed TLS (since it doesn't have an error
+ // queue)
+ inline int &mbedtls_last_error() {
+-  static REGEX_SCOPE int err = 0;
++  REGEX_SCOPE int err = 0;
+   return err;
+ }
+ 
+@@ -23027,7 +23034,7 @@
+ // This is needed because the SNI callback doesn't have a way to pass
+ // session-specific data before the session is fully set up
+ inline std::string &mbedpending_sni() {
+-  static REGEX_SCOPE std::string sni;
++  REGEX_SCOPE std::string sni;
+   return sni;
+ }
+ 
+@@ -23075,7 +23082,7 @@
+   verify_ctx.error_code = static_cast<long>(*flags);
+ 
+   // Convert Mbed TLS flags to error string
+-  static REGEX_SCOPE char error_buf[256];
++  REGEX_SCOPE char error_buf[256];
+   if (*flags != 0) {
+     mbedtls_x509_crt_verify_info(error_buf, sizeof(error_buf), "", *flags);
+     verify_ctx.error_string = error_buf;
+@@ -24255,7 +24262,7 @@
+ 
+ // Thread-local error code accessor for wolfSSL
+ inline uint64_t &wolfssl_last_error() {
+-  static REGEX_SCOPE uint64_t err = 0;
++  REGEX_SCOPE uint64_t err = 0;
+   return err;
+ }
+ 
+@@ -24298,7 +24305,7 @@
+ 
+ // Thread-local storage for SNI captured during handshake
+ inline std::string &wolfssl_pending_sni() {
+-  static REGEX_SCOPE std::string sni;
++  REGEX_SCOPE std::string sni;
+   return sni;
+ }
+ 
