@@ -273,6 +273,7 @@ public:
 	//! Scans the next chunk for the CREATE INDEX operator, as of the build commit when building in place
 	bool CreateIndexScan(TableScanState &state, DataChunk &result, optional_ptr<const IndexEntry> build);
 	//! Check that the ADD COLUMN backfill can see all appends to the old table.
+	//! Call on the new table after ADD COLUMN marks the old table ALTERED to prevent further appends.
 	void VerifyDefaultMaterialization(ClientContext &context) const;
 	//! Initialize constraint verification state
 	unique_ptr<ConstraintState> InitializeConstraintState(TableCatalogEntry &table,

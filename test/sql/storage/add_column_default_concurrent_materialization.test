@@ -2,22 +2,30 @@
 # description: ADD COLUMN must not leave a concurrent insert without its default
 # group: [storage]
 
+# Avoid a checkpoint so the delete and insert share the second vector.
 statement ok
-CREATE TABLE t AS SELECT 1 AS id
+SET wal_autocheckpoint = '1GB'
 
-# Fix the snapshot before the other connection inserts row 2.
+statement ok
+CREATE TABLE t AS SELECT range AS id FROM range(2049)
+
+statement ok
+DELETE FROM t WHERE id = 2048
+
+# Fix the snapshot before the concurrent insert.
 statement ok
 BEGIN;
-SELECT * FROM t;
+SELECT count(*) FROM t;
 
 statement ok writer
-INSERT INTO t VALUES (2)
+INSERT INTO t VALUES (2049)
 
 statement error
 ALTER TABLE t ADD COLUMN c TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 ----
 Transaction conflict: concurrent insert
 
+# The earlier delete must not cause a conflict on retry.
 statement ok
 ROLLBACK;
 ALTER TABLE t ADD COLUMN c TIMESTAMP DEFAULT CURRENT_TIMESTAMP
@@ -25,4 +33,4 @@ ALTER TABLE t ADD COLUMN c TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 query I writer
 SELECT count(c) FROM t
 ----
-2
+2049
