@@ -1825,10 +1825,10 @@ struct ExternalFileCacheDirectorySetting {
 	static constexpr const char *Name = "external_file_cache_directory";
 	static constexpr const char *Description =
 	    "Directory in which external file cache blocks of remote files are also stored as files, so that other DuckDB "
-	    "processes on the same machine and later runs read them from there instead of fetching them again. Any file in "
-	    "it may be removed at any time. Reads of remote files are rounded out to blocks of up to 1 MiB while it is "
-	    "set. "
-	    "Replaces external_file_cache_spill when set.";
+	    "processes on the same machine and later runs read them from there instead of fetching them again. The "
+	    "directory should be writable only by the user that runs DuckDB. Block files in it may be removed at any time, "
+	    "and DuckDB only counts and removes block files. Reads of remote files are rounded out to blocks of up to 1 "
+	    "MiB while it is set. Replaces external_file_cache_spill when set.";
 	static constexpr const char *InputType = "VARCHAR";
 	static constexpr bool IsDebug = false;
 	static constexpr bool IsDeprecated = false;

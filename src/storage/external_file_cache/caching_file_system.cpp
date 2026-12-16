@@ -844,8 +844,10 @@ bool CachingFileHandle::ReadThroughDirectory(Context &context, data_ptr_t buffer
 	if (!IsRemoteFile()) {
 		return false;
 	}
+	// the version that this handle reads: without validation, the one that is cached in memory
+	const bool validating = Validate();
 	CacheValidationInfo info;
-	if (!Validate()) {
+	if (!validating) {
 		auto current_cached_file = EnsureCachedFileCurrent();
 		annotated_shared_lock<annotated_shared_mutex> guard(current_cached_file->meta_lock);
 		info = current_cached_file->validation_info;
@@ -886,6 +888,15 @@ bool CachingFileHandle::ReadThroughDirectory(Context &context, data_ptr_t buffer
 	ReadAndRecord(context, buffer + file_offset, file_bytes, location + file_offset);
 	if (IsCacheReuseProhibited()) {
 		return true;
+	}
+	if (!validating) {
+		// A block is only stored under the version that the file had when this handle opened it for the read.
+		// Without validation that can be another version than the one cached in memory: the file changed.
+		annotated_shared_lock<annotated_shared_mutex> guard(file_handle_mutex);
+		if (!file_handle || validation_info.version_tag != info.version_tag ||
+		    validation_info.last_modified != info.last_modified || validation_info.file_size != info.file_size) {
+			return true;
+		}
 	}
 	for (idx_t block_idx = first_missing; block_idx < end_missing; block_idx++) {
 		const auto block_path =

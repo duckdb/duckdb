@@ -140,6 +140,9 @@ public:
 	//! dropped, as are blocks below the block allocation size, which would each need their own file.
 	static BufferHandle AllocateCacheBuffer(BufferManager &buffer_manager, const string &path, idx_t nr_bytes);
 
+	//! Whether blocks of this file can be stored in 'external_file_cache_directory', as far as that depends on the
+	//! settings: reads are rounded out to directory blocks, and blocks are not spilled, only if this holds
+	static bool UsesCacheDirectory(DatabaseInstance &db, const string &path);
 	//! The size of the blocks in which a remote file is stored in 'external_file_cache_directory'. Reads of the
 	//! file are rounded out to these blocks, so that any read finds the bytes an earlier read stored.
 	idx_t GetDirectoryBlockSize(const string &path) const;
@@ -183,8 +186,11 @@ private:
 	//! Lock for accessing cached_file_keys.
 	mutable annotated_mutex lock;
 	//! Bytes this instance may still write to the cache directory before it checks the directory size again
-	atomic<int64_t> directory_write_allowance;
-	//! Held while checking the size of the cache directory
+	int64_t directory_write_allowance;
+	//! The directory and the temporary directory size limit that the allowance was computed for
+	string directory_checked;
+	idx_t directory_checked_limit = 0;
+	//! Protects the allowance, and is held while checking the size of the cache directory
 	mutex directory_eviction_lock;
 };
 
