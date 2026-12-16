@@ -27,6 +27,8 @@ Exception::Exception(const unordered_map<string, string> &extra_info, ExceptionT
     : std::runtime_error(ToJSON(extra_info, exception_type, message)) {
 }
 
+Exception::~Exception() = default;
+
 string Exception::ToJSON(ExceptionType type, const string &message) {
 	unordered_map<string, string> extra_info;
 	return ToJSON(extra_info, type, message);
@@ -160,7 +162,8 @@ static constexpr ExceptionEntry EXCEPTION_MAP[] = {{ExceptionType::INVALID, "Inv
                                                    {ExceptionType::SEQUENCE, "Sequence"},
                                                    {ExceptionType::INVALID_CONFIGURATION, "Invalid Configuration"},
                                                    {ExceptionType::DATA_CORRUPTION, "Data Corruption"},
-                                                   {ExceptionType::RESOURCE_IN_USE, "Resource In Use"}};
+                                                   {ExceptionType::RESOURCE_IN_USE, "Resource In Use"},
+                                                   {ExceptionType::FILE_NOT_FOUND, "File Not Found"}};
 
 string Exception::ExceptionTypeToString(ExceptionType type) {
 	for (auto &e : EXCEPTION_MAP) {
@@ -322,6 +325,9 @@ IOException::IOException(const unordered_map<string, string> &extra_info, const 
     : Exception(extra_info, ExceptionType::IO, msg) {
 }
 
+FileNotFoundException::FileNotFoundException(const string &msg) : IOException(ExceptionType::FILE_NOT_FOUND, msg) {
+}
+
 DataCorruptionException::DataCorruptionException(const string &msg) : Exception(ExceptionType::DATA_CORRUPTION, msg) {
 }
 
@@ -418,6 +424,8 @@ InvalidConfigurationException::InvalidConfigurationException(const unordered_map
 OutOfMemoryException::OutOfMemoryException(const string &msg)
     : Exception(ExceptionType::OUT_OF_MEMORY, ExtendOutOfMemoryError(msg)) {
 }
+
+OutOfMemoryException::~OutOfMemoryException() = default;
 
 string OutOfMemoryException::ExtendOutOfMemoryError(const string &msg) {
 	string link = "https://duckdb.org/docs/current/guides/performance/how_to_tune_workloads";

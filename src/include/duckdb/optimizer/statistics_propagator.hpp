@@ -23,6 +23,7 @@
 
 namespace duckdb {
 
+class CTEDefinitionScope;
 class ExpressionFilter;
 
 class Optimizer;
@@ -239,6 +240,8 @@ private:
 	};
 	//! The map of CTE index -> statistics of its definition
 	unordered_map<TableIndex, CTEStatistics> cte_stats_map;
+	//! Definitions visible to property inference while propagating a materialized CTE's consumer.
+	optional_ptr<const CTEDefinitionScope> cte_scope;
 	//! Whether any expression, filter or join condition was removed, leaving columns that may now be unused
 	bool removed_expressions = false;
 	//! Node stats for the current node

@@ -5,6 +5,7 @@ add_library_unity(
   test_buffer_manager.cpp
   test_checksum.cpp
   test_storage.cpp
+  test_storage_lock.cpp
   test_database_size.cpp
   test_dict_fsst_size_estimate.cpp
   test_revert_append_segments.cpp
