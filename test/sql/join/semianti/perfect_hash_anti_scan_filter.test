@@ -42,7 +42,7 @@ SET SESSION debug_verification_projection=false;
 query II
 EXPLAIN (ANALYZE, FORMAT JSON) SELECT sum(p.id) FROM probe_keys p ANTI JOIN build_keys b USING (k);
 ----
-analyzed_plan	<!REGEX>:(?s).*NOT IN PRF.*
+analyzed_plan	<!REGEX>:(?s).*"Dynamic Filters".*
 
 # Duplicates can make the build row count as large as its domain without filling the holes.
 statement ok
@@ -51,7 +51,7 @@ CREATE TABLE one_hole AS SELECT (CASE WHEN i=512 THEN 513 ELSE i END)::INTEGER k
 query II
 EXPLAIN (ANALYZE, FORMAT JSON) SELECT count(*) FROM probe_keys p ANTI JOIN one_hole USING (k);
 ----
-analyzed_plan	<!REGEX>:(?s).*NOT IN PRF.*
+analyzed_plan	<!REGEX>:(?s).*"Dynamic Filters".*
 
 # A complete integer interval can exclude whole row groups. NULL probe keys still survive.
 statement ok
@@ -60,7 +60,7 @@ CREATE TABLE dense_build AS SELECT i::INTEGER k FROM range(1024) t(i);
 query II
 EXPLAIN (ANALYZE, FORMAT JSON) SELECT count(*) FROM probe_keys p ANTI JOIN dense_build USING (k);
 ----
-analyzed_plan	<REGEX>:(?s).*"Dynamic Filters": [^}]*NOT IN PRF.*
+analyzed_plan	<REGEX>:(?s).*"Dynamic Filters": [^}]*k IS NULL[^}]*k < 0[^}]*k > 1023.*
 
 query II
 SELECT count(*), count(*) FILTER (WHERE p.k IS NULL) FROM probe_keys p ANTI JOIN dense_build USING(k);
@@ -76,26 +76,57 @@ statement ok
 CREATE TABLE ag.wide_domain AS SELECT (i-24000)::SMALLINT k FROM range(48000) t(i);
 
 statement ok
-CREATE TABLE ag.grouped AS SELECT CASE i//2048%4 WHEN 0 THEN -24000 WHEN 1 THEN 23999
+CREATE TABLE ag.grouped AS SELECT CASE i//2048%4 WHEN 0 THEN -23999 WHEN 1 THEN 23999
     WHEN 2 THEN -30000 ELSE NULL END::SMALLINT k FROM range(196608) t(i);
 
 statement ok
 CHECKPOINT ag;
 
+statement ok
+PREPARE grouped_anti AS SELECT count(*),count(*) FILTER (WHERE k IS NULL)
+FROM ag.grouped ANTI JOIN ag.wide_domain USING(k);
+
 query II
-SELECT count(*),count(*) FILTER (WHERE k IS NULL) FROM ag.grouped ANTI JOIN ag.wide_domain USING(k);
+EXECUTE grouped_anti;
 ----
 98304	49152
 
 query II
 EXPLAIN (ANALYZE, FORMAT JSON) SELECT count(*) FROM ag.grouped ANTI JOIN ag.wide_domain USING(k);
 ----
-analyzed_plan	<REGEX>:(?s).*"Table": "[^\n]*[.]grouped"[^}]*"Dynamic Filters": [^}]*NOT IN PRF[^}]*},\s*"intermediate_rows": 98304,[^{}]*"row_groups_scanned": 48,[^{}]*"total_row_groups_to_scan": 96,.*
+analyzed_plan	<REGEX>:(?s).*"Table": "[^\n]*[.]grouped"[^}]*"Dynamic Filters": [^}]*k IS NULL[^}]*k < -24000[^}]*k > 23999[^}]*},\s*"intermediate_rows": 98304,[^{}]*"row_groups_scanned": 48,[^{}]*"total_row_groups_to_scan": 96,.*
+
+# A duplicate keeps the build count and both bounds unchanged. The newly missing
+# key fills whole probe groups that the first execution could skip.
+statement ok
+UPDATE ag.wide_domain SET k=-23998 WHERE k=-23999;
+
+query II
+EXECUTE grouped_anti;
+----
+147456	49152
 
 query II
 EXPLAIN (ANALYZE, FORMAT JSON) SELECT count(*) FROM probe_keys p SEMI JOIN build_keys b USING (k);
 ----
 analyzed_plan	<REGEX>:(?s).*"Table": "[^\n]*[.]probe_keys"[^}]*"Dynamic Filters": [^}]*k IN PRF.*
+
+# These bounds are outside BIGINT. An interval hint only needs the original integer values.
+statement ok
+CREATE TABLE huge_build AS SELECT (i + (1::HUGEINT << 70)) k FROM range(1024) t(i);
+
+statement ok
+CREATE TABLE huge_probe AS SELECT (i % 2048 + (1::HUGEINT << 70)) k FROM range(32768) t(i);
+
+query I
+SELECT count(*) FROM huge_probe ANTI JOIN huge_build USING(k);
+----
+16384
+
+query II
+EXPLAIN (ANALYZE, FORMAT JSON) SELECT count(*) FROM huge_probe ANTI JOIN huge_build USING(k);
+----
+analyzed_plan	<REGEX>:(?s).*"Table": "[^\n]*[.]huge_probe"[^}]*"Dynamic Filters": [^}]*k < 1180591620717411303424[^}]*k > 1180591620717411304447.*
 
 # Repeated copies of a single build key still produce the cheap pruning hint.
 statement ok

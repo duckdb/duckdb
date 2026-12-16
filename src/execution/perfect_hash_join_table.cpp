@@ -3,6 +3,7 @@
 #include "duckdb/execution/perfect_hash_join_table.hpp"
 
 #include "duckdb/common/array.hpp"
+#include "duckdb/common/bit_utils.hpp"
 #include "duckdb/common/types/row/tuple_data_layout.hpp"
 #include "duckdb/execution/ht_entry.hpp"
 #include "duckdb/planner/filter/table_filter_functions.hpp"
@@ -186,15 +187,19 @@ public:
 		count = match_count;
 	}
 
-	unique_ptr<PrefixRangeFilter> CreateMembershipFilter(bool require_dense) const override {
+	unique_ptr<PrefixRangeFilter> CreateMembershipFilter() const override {
 		D_ASSERT(IsBitmap() && has_bounds && domain_size > 0);
-		auto lower = Value::CreateValue(min);
-		auto view = PrefixRangeFilter::FromMembershipBitmap(lower, domain_size, entries);
-		if (require_dense &&
-		    view->LookupRange(lower, Value::CreateValue(max)) != FilterPropagateResult::FILTER_ALWAYS_TRUE) {
-			return nullptr;
+		return PrefixRangeFilter::FromMembershipBitmap(Value::CreateValue(min), domain_size, entries);
+	}
+
+	bool TryGetDenseKeyRange(idx_t build_count, Value &lower, Value &upper) const override {
+		// The extra slot for NULL is outside the integer domain.
+		if (!IsBitmap() || !domain_size || domain_size > build_count || !AllBitsSet(GetEntries().data(), domain_size)) {
+			return false;
 		}
-		return view;
+		lower = Value::CreateValue(min);
+		upper = Value::CreateValue(max);
+		return true;
 	}
 
 	idx_t ProbeMembership(const Vector &keys, unsafe_unique_array<bool> &found_match) const override {

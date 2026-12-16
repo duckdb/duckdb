@@ -44,8 +44,10 @@ public:
 	virtual bool Insert(const Vector &rows, const TupleDataLayout &layout, idx_t pointer_offset, bool parallel) = 0;
 	virtual void GetRowPointers(const Vector &keys, optional_ptr<const SelectionVector> sel, idx_t &count,
 	                            Vector &pointers, SelectionVector &matches) const = 0;
-	//! Read the membership words after insertion. A dense view requires every integer in the domain to be present.
-	virtual unique_ptr<PrefixRangeFilter> CreateMembershipFilter(bool require_dense) const = 0;
+	//! Read the membership words after insertion.
+	virtual unique_ptr<PrefixRangeFilter> CreateMembershipFilter() const = 0;
+	//! Return the bounds only if every non-NULL key in the interval occurred in the build.
+	virtual bool TryGetDenseKeyRange(idx_t build_count, Value &lower, Value &upper) const = 0;
 	virtual idx_t ProbeMembership(const Vector &keys, unsafe_unique_array<bool> &found_match) const = 0;
 	virtual idx_t ProbeDictionary(const Vector &keys, SelectionVector &probe_sel, SelectionVector &build_sel) const = 0;
 	//! Select retained rows by their equality group's match state.

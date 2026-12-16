@@ -399,14 +399,7 @@ private:
 	}
 
 	bool IsFullyPopulated() const {
-		for (idx_t i = 0; i + 1 < word_count; i++) {
-			if (bitmap[i] != ~uint64_t(0)) {
-				return false;
-			}
-		}
-		// Perfect hash joins can store a NULL bit just after the last numeric key.
-		const auto mask = LastWordMask();
-		return (bitmap[word_count - 1] & mask) == mask;
+		return AllBitsSet(bitmap, UnsafeNumericCast<idx_t>(span >> shift) + 1);
 	}
 
 	// Staging only pays off once bitmap loads are expensive enough.
