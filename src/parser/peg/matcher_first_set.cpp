@@ -1,4 +1,5 @@
 #include "duckdb/parser/peg/matcher.hpp"
+#include "duckdb/parser/peg/matcher/composite_matcher.hpp"
 #include "duckdb/parser/peg/matcher/list.hpp"
 #include "duckdb/common/reference_map.hpp"
 
@@ -118,41 +119,6 @@ bool MatcherFirstSet::Merge(const MatcherFirstSet &other) {
 	changed |= one.MergeTokens(other.one);
 	changed |= second.MergeTokens(other.second);
 	return changed;
-}
-
-//! Calls fun(child) for every child of a built-in composite matcher
-template <class FUN>
-static void ForEachChild(Matcher &matcher, FUN &&fun) {
-	switch (matcher.Type()) {
-	case MatcherType::LIST:
-		for (auto &child : matcher.Cast<ListMatcher>().matchers) {
-			fun(child.get());
-		}
-		break;
-	case MatcherType::CHOICE:
-		for (auto &child : matcher.Cast<ChoiceMatcher>().matchers) {
-			fun(child.get());
-		}
-		break;
-	case MatcherType::OPTIONAL:
-		fun(matcher.Cast<OptionalMatcher>().GetChildMatcher());
-		break;
-	case MatcherType::REPEAT:
-		fun(matcher.Cast<RepeatMatcher>().GetChildMatcher());
-		break;
-	default:
-		break;
-	}
-}
-
-//! Derived matchers can override StartMatch, so only matchers marked as structural follow the semantics of their type
-static bool IsComposite(const Matcher &matcher) {
-	if (!matcher.IsStructural()) {
-		return false;
-	}
-	auto type = matcher.Type();
-	return type == MatcherType::LIST || type == MatcherType::CHOICE || type == MatcherType::OPTIONAL ||
-	       type == MatcherType::REPEAT;
 }
 
 //! Recomputes the lookahead sets of a composite matcher from its children, returns whether anything changed.
@@ -277,7 +243,7 @@ static void ComputeFirstSetsInternal(const vector<reference<Matcher>> &roots, co
 		}
 		entry.expanded = true;
 		// entry is invalidated by the pushes below
-		ForEachChild(matcher, [&](Matcher &child) {
+		ForEachChildMatcher(matcher, [&](Matcher &child) {
 			if (keep_computed && child.first_set.computed) {
 				return;
 			}
@@ -295,11 +261,11 @@ static void ComputeFirstSetsInternal(const vector<reference<Matcher>> &roots, co
 		auto &first = matcher.first_set;
 		first = MatcherFirstSet();
 		first.table = &table;
-		if (IsComposite(matcher)) {
+		if (IsCompositeMatcher(matcher)) {
 			FirstSetComposite composite(matcher);
 			composite.position = positions[matcher];
 			composite.children_begin = child_positions.size();
-			ForEachChild(matcher, [&](Matcher &child) {
+			ForEachChildMatcher(matcher, [&](Matcher &child) {
 				// a child that kept its FIRST set is not among the matchers and never changes
 				auto child_entry = positions.find(child);
 				if (child_entry != positions.end()) {

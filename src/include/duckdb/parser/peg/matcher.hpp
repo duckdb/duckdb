@@ -331,8 +331,9 @@ public:
 	}
 
 public:
-	//! Whether the sequence can match at the current token. A rejection does not advance the error position:
-	//! it records how far the sequence could have come in MatchContext::tail_rejected_until instead.
+	//! Whether the sequence can match at the current token. A rejection by the later tokens or by the tail does not
+	//! advance the error position: it records how far the sequence could have come in
+	//! MatchContext::tail_rejected_until instead. A rejection by the leading choice advances it past the current token.
 	DUCKDB_API bool MightMatch(MatchState &state) const;
 
 	//! Leading elements that each consume exactly one token fix the tokens the sequence needs at positions 2, 3, ...
@@ -571,7 +572,12 @@ public:
 	virtual void InitializeFirstSet(MatcherFirstSet &first_set, const GrammarLiteralTable &table) const {
 		first_set.SetAny();
 	}
-	//! Whether the matcher can consume a bracket; only asked of matchers whose FIRST set does not list their tokens
+	//! Whether every token the matcher consumes is in its FIRST or SECOND set; only asked of matchers that can consume
+	//! more than one token, as the sets describe the first two
+	virtual bool FirstSetsListAllTokens() const {
+		return false;
+	}
+	//! Whether the matcher can consume a bracket; only asked of matchers whose tokens are not all known
 	virtual bool ConsumesBrackets() const {
 		return true;
 	}

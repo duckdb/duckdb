@@ -1,6 +1,6 @@
 #include "duckdb/parser/peg/matcher.hpp"
+#include "duckdb/parser/peg/matcher/composite_matcher.hpp"
 #include "duckdb/parser/peg/matcher/list.hpp"
-#include "duckdb/common/reference_map.hpp"
 #include "duckdb/common/bit_utils.hpp"
 
 namespace duckdb {
@@ -38,9 +38,10 @@ BracketKind TokenBracket(const MatcherToken &token) {
 	return BracketKind::NONE;
 }
 
-//! String literals also carry the WORD class for name positions; alphabets mark string consumption with STRING
+//! String literals also carry the WORD class for name positions; alphabets mark string consumption with STRING.
+//! Read from the class: a matcher that consumed the token changed its type, also when it was backtracked over
 uint8_t TailTokenClass(const MatcherToken &token) {
-	return token.type == TokenType::STRING_LITERAL ? MatcherTokenClass::STRING : token.token_class;
+	return (token.token_class & MatcherTokenClass::STRING) ? MatcherTokenClass::STRING : token.token_class;
 }
 
 //! A skipped sequence could have come as far as the token that stopped the scan
@@ -175,41 +176,6 @@ bool MatcherSequenceCheck::MightMatchTail(MatchState &state) const {
 //===--------------------------------------------------------------------===//
 namespace {
 
-//! Calls fun(child) for every child of a built-in composite matcher
-template <class FUN>
-void ForEachChildMatcher(Matcher &matcher, FUN &&fun) {
-	switch (matcher.Type()) {
-	case MatcherType::LIST:
-		for (auto &child : matcher.Cast<ListMatcher>().matchers) {
-			fun(child.get());
-		}
-		break;
-	case MatcherType::CHOICE:
-		for (auto &child : matcher.Cast<ChoiceMatcher>().matchers) {
-			fun(child.get());
-		}
-		break;
-	case MatcherType::OPTIONAL:
-		fun(matcher.Cast<OptionalMatcher>().GetChildMatcher());
-		break;
-	case MatcherType::REPEAT:
-		fun(matcher.Cast<RepeatMatcher>().GetChildMatcher());
-		break;
-	default:
-		break;
-	}
-}
-
-//! Derived matchers can override StartMatch, so only matchers marked as structural follow the semantics of their type
-bool IsCompositeMatcher(const Matcher &matcher) {
-	if (!matcher.IsStructural()) {
-		return false;
-	}
-	auto type = matcher.Type();
-	return type == MatcherType::LIST || type == MatcherType::CHOICE || type == MatcherType::OPTIONAL ||
-	       type == MatcherType::REPEAT;
-}
-
 //! Tokens a matcher consumes outside of balanced bracket pairs; unsafe when they cannot be determined. The literals
 //! are a bitset in the analysis' pool, at the slot of the set
 struct ConsumedTokens {
@@ -233,6 +199,23 @@ struct ConsumedTokens {
 		return true;
 	}
 };
+
+//! Every class the tokenizer can give a token with the text of a literal
+uint8_t LiteralTokenClass(const string &text, const LiteralInfo &info) {
+	if (info.IsKeyword()) {
+		return MatcherTokenClass::WORD;
+	}
+	// a text can start like tokens of several types: '1' starts like a word and is a number
+	uint8_t token_class = ComputeMatcherTokenClass(TokenType::OPERATOR, text);
+	token_class |= ComputeMatcherTokenClass(TokenType::NUMBER_LITERAL, text);
+	if (!text.empty() && text[0] == '\'') {
+		token_class |= ComputeMatcherTokenClass(TokenType::STRING_LITERAL, text);
+	}
+	if (!text.empty() && Tokenizer::CharacterIsKeyword(text[0])) {
+		token_class |= MatcherTokenClass::WORD | MatcherTokenClass::IDENTIFIER;
+	}
+	return token_class;
+}
 
 template <class FUN>
 void ForEachLiteralId(const MatcherTokenSet &set, FUN &&fun) {
@@ -420,14 +403,7 @@ SequenceCheckAnalysis::SequenceCheckAnalysis(const vector<unique_ptr<Matcher>> &
 	}
 	class_literals.resize(TOKEN_CLASS_BITS);
 	table.ForEachLiteralText([&](const string &text, const LiteralInfo &info) {
-		uint8_t token_class;
-		if (info.IsKeyword()) {
-			token_class = MatcherTokenClass::WORD;
-		} else if (!text.empty() && Tokenizer::CharacterIsKeyword(text[0])) {
-			token_class = MatcherTokenClass::WORD | MatcherTokenClass::IDENTIFIER;
-		} else {
-			token_class = ComputeMatcherTokenClass(TokenType::OPERATOR, text);
-		}
+		auto token_class = LiteralTokenClass(text, info);
 		for (idx_t bit = 0; bit < TOKEN_CLASS_BITS; bit++) {
 			if (token_class & (1U << bit)) {
 				SetBit(class_literals[bit], info.LiteralId());
@@ -504,10 +480,15 @@ void SequenceCheckAnalysis::InitializeLeaf(SequenceCheckNode &node) {
 		node.consumed.MarkUnbalanced();
 		return;
 	}
+	auto &atomic = static_cast<const AtomicMatcher &>(matcher);
 	auto &first = matcher.first_set;
-	const bool tokens_known = !first.any && !first.one.any && !first.second.any;
+	bool tokens_known = !first.any && !first.one.any && !first.second.any;
+	if (tokens_known && !first.second.IsEmpty()) {
+		// the sets describe two tokens: a longer match has to state that it stays within them
+		tokens_known = atomic.FirstSetsListAllTokens();
+	}
 	if (!tokens_known) {
-		if (static_cast<const AtomicMatcher &>(matcher).ConsumesBrackets()) {
+		if (atomic.ConsumesBrackets()) {
 			node.consumed.MarkUnbalanced();
 		} else {
 			// the tokens are unknown, but a sequence that brackets this matcher stays balanced
@@ -515,7 +496,7 @@ void SequenceCheckAnalysis::InitializeLeaf(SequenceCheckNode &node) {
 		}
 		return;
 	}
-	// built-in atomic matchers consume tokens of their FIRST and SECOND sets only
+	// the matcher consumes tokens of its FIRST and SECOND sets only
 	AddTokens(node.consumed, first);
 	AddTokens(node.consumed, first.second);
 	node.bracket = SingleBracket(first, node.bracket_pair);
@@ -631,12 +612,24 @@ bool SequenceCheckAnalysis::ExtendPrefix(const NodeChildren &children, idx_t end
 		if (close >= end) {
 			return false;
 		}
-		// the interior is skipped at runtime, so only its brackets matter: they have to be balanced
+		// the interior is skipped at runtime, so only its brackets matter: they have to be balanced under the one
+		// depth the scan keeps for brackets of every kind
+		idx_t interior_depth = 0;
+		bool interior_balanced = true;
 		for (idx_t interior = covered + 1; interior < close; interior++) {
 			auto &interior_node = nodes[children[interior]];
-			if (interior_node.bracket == BracketKind::NONE && !interior_node.consumed.balanced) {
-				changed |= prefix.MarkUnbalanced();
+			if (interior_node.bracket == BracketKind::NONE) {
+				interior_balanced = interior_balanced && interior_node.consumed.balanced;
+			} else if (interior_node.bracket == BracketKind::OPEN) {
+				interior_depth++;
+			} else if (interior_depth == 0) {
+				interior_balanced = false;
+			} else {
+				interior_depth--;
 			}
+		}
+		if (!interior_balanced || interior_depth != 0) {
+			changed |= prefix.MarkUnbalanced();
 		}
 		if (!prefix.brackets) {
 			prefix.brackets = true;

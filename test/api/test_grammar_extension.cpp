@@ -4653,10 +4653,12 @@ static bool TailCheckMightMatch(const CompiledGrammar &grammar, const MatcherAll
 	context.sequence_checks = matcher_allocator.GetSequenceChecks();
 	MatchState state(iterator, context);
 	auto might_match = matcher.first_set.MightMatch(state);
+	rejected_until = context.tail_rejected_until;
 	if (!might_match) {
+		// without the checks: one of a sequence below the matcher must not confirm the rejection
+		context.sequence_checks = nullptr;
 		REQUIRE_FALSE(matcher.MatchParseResult(state).IsSuccess());
 	}
-	rejected_until = context.tail_rejected_until;
 	return might_match;
 }
 
@@ -6346,4 +6348,149 @@ TEST_CASE("Top-level transform arenas honor the database memory limit", "[api][g
 	REQUIRE_THROWS_MATCHES(
 	    parser.ParseQuery("ARENA_MEMORY"), std::exception,
 	    ExceptionMatches(ExceptionType::OUT_OF_MEMORY, Catch::Contains("While parsing SQL: failed to allocate data")));
+}
+
+//===--------------------------------------------------------------------===//
+// Sequence checks of grammar extensions
+//===--------------------------------------------------------------------===//
+namespace {
+
+class SequenceCheckTestTransformProcess final : public TransformProcess {
+public:
+	explicit SequenceCheckTestTransformProcess(PEGTransformer &transformer_p) : transformer(transformer_p) {
+	}
+
+	TransformStep Resume(arena_ptr<TransformResultValue> child_result) override {
+		auto statement = make_uniq<SelectStatement>();
+		auto select_node = make_uniq<SelectNode>();
+		select_node->select_list.push_back(ConstantExpression::Integer(42));
+		select_node->from_table = make_uniq<EmptyTableRef>();
+		statement->node = std::move(select_node);
+		return TransformStep::Complete(transformer.MakeResult<unique_ptr<SelectStatement>>(std::move(statement)));
+	}
+
+private:
+	PEGTransformer &transformer;
+};
+
+arena_ptr<TransformProcess> StartSequenceCheckTestTransform(PEGTransformer &transformer, ParseResult &) {
+	return transformer.MakeProcess<SequenceCheckTestTransformProcess>(transformer);
+}
+
+//! Consumes an identifier, '.' and a number, and describes its first two tokens accurately
+class IdentifierDotNumberMatcher final : public AtomicMatcher {
+public:
+	IdentifierDotNumberMatcher() : AtomicMatcher(MatcherType::VARIABLE) {
+	}
+
+	MatcherResult MatchAtomic(MatchState &state) const override {
+		auto first = state.token_iterator.Current();
+		auto second = state.token_iterator.Peek(1);
+		auto third = state.token_iterator.Peek(2);
+		if (!first || !second || !third || !(first->token_class & MatcherTokenClass::IDENTIFIER) ||
+		    second->text != "." || !(third->token_class & MatcherTokenClass::NUMBER)) {
+			return MatcherResult::Failure();
+		}
+		auto start_offset = optional_idx(first->offset);
+		auto length = optional_idx(third->offset + third->length - first->offset);
+		state.token_iterator.Advance(3);
+		return state.AllocateParseResult<IdentifierParseResult>(string("triple"), start_offset, length);
+	}
+	SuggestionType AddSuggestionInternal(MatchState &state) const override {
+		return SuggestionType::MANDATORY;
+	}
+	string ToString() const override {
+		return "IDENTIFIER_DOT_NUMBER";
+	}
+	void InitializeFirstSet(MatcherFirstSet &first_set, const GrammarLiteralTable &table) const override {
+		first_set.class_mask = MatcherTokenClass::IDENTIFIER;
+		first_set.one = MatcherTokenSet();
+		first_set.second = MatcherTokenSet();
+		first_set.second.AddLiteral(table.Lookup(".").LiteralId());
+	}
+};
+
+//! Adds rules and makes the last one the first alternative of SelectAtom; the statement it matches is SELECT 42
+class SequenceCheckTestExtension final : public GrammarExtension {
+public:
+	SequenceCheckTestExtension(vector<string> rules_p, bool override_triple_p)
+	    : GrammarExtension("sequence_check_test", "Sequence check test"), rules(std::move(rules_p)),
+	      override_triple(override_triple_p) {
+	}
+
+	vector<GrammarChange> GetChanges() const override {
+		vector<GrammarChange> changes;
+		for (auto &rule : rules) {
+			changes.push_back(GrammarChange::AddRule(rule, StartSequenceCheckTestTransform));
+		}
+		if (override_triple) {
+			changes.push_back(GrammarChange::AddTerminalRuleOverride(
+			    "ProbeTriple", [](const PEGKeywordHelper &) { return make_uniq<IdentifierDotNumberMatcher>(); }));
+		}
+		auto &atom = rules.back();
+		changes.push_back(GrammarChange::PrependChoice("SelectAtom", atom.substr(0, atom.find(' '))));
+		return changes;
+	}
+
+private:
+	vector<string> rules;
+	bool override_triple;
+};
+
+//! The value the statement returns with the rules active, or its error
+string QueryWithSequenceCheckTestRules(vector<string> rules, const string &sql, bool override_triple = false) {
+	DuckDB db(nullptr);
+	GrammarExtension::Register(*db.instance,
+	                           make_shared_ptr<SequenceCheckTestExtension>(std::move(rules), override_triple));
+	Connection con(db);
+	auto set_result = con.Query("SET active_grammar_extensions = ['sequence_check_test']");
+	if (set_result->HasError()) {
+		return set_result->GetError();
+	}
+	auto result = con.Query(sql);
+	if (result->HasError()) {
+		return result->GetError();
+	}
+	return result->Collection().GetValue(0, 0).ToString();
+}
+
+} // namespace
+
+TEST_CASE("Sequence checks accept the statements of grammar extensions", "[api][grammar_extension]") {
+	SECTION("A string that a failed alternative matched as a name is still a string") {
+		REQUIRE(
+		    QueryWithSequenceCheckTestRules({"ProbeStrGood <- 'PROBESTR' ReservedIdentifier StringLiteral 'PROBEEND'",
+		                                     "ProbeStrAttempt <- 'PROBESTR' TableName TableName EndOfInput",
+		                                     "ProbeStrAtom <- ProbeStrAttempt / ProbeStrGood"},
+		                                    "PROBESTR foo 'x' PROBEEND") == "42");
+	}
+	SECTION("A matcher of an extension can consume tokens its FIRST and SECOND sets do not list") {
+		REQUIRE(QueryWithSequenceCheckTestRules(
+		            {"ProbeTriple <- 'PROBETRIPLE'", "ProbeAtAtom <- 'PROBEAT' ProbeTriple StringLiteral"},
+		            "PROBEAT a . 42 'x'", true) == "42");
+	}
+	SECTION("A literal that is a number is not consumed as a number of the prefix") {
+		REQUIRE(QueryWithSequenceCheckTestRules(
+		            {"ProbeNumPrefix <- 'PROBENUM' NumberLiteral", "ProbeNumAtom <- ProbeNumPrefix '1'"},
+		            "PROBENUM 2 1") == "42");
+	}
+	SECTION("A bracket of another kind inside a bracket pair") {
+		REQUIRE(QueryWithSequenceCheckTestRules(
+		            {"ProbeBrPrefix <- 'PROBEBR' '(' ']' ')'", "ProbeBrAtom <- ProbeBrPrefix StringLiteral"},
+		            "PROBEBR ( ] ) 'x'") == "42");
+	}
+	SECTION("Brackets of two kinds that nest are skipped as one pair") {
+		const vector<string> rules {"ProbeNestPrefix <- 'PROBENEST' '(' '[' Identifier ']' ')'",
+		                            "ProbeNestAtom <- ProbeNestPrefix StringLiteral"};
+		REQUIRE(QueryWithSequenceCheckTestRules(rules, "PROBENEST ( [ foo ] ) 'x'") == "42");
+		REQUIRE_THAT(QueryWithSequenceCheckTestRules(rules, "PROBENEST ( [ foo ] ) 1"),
+		             Catch::Contains("syntax error at or near \"1\""));
+	}
+	SECTION("The error of a statement is where it is without the checks") {
+		// the tail check skips the sequence at the number, the sequence itself fails at the second name
+		REQUIRE_THAT(
+		    QueryWithSequenceCheckTestRules({"ProbeStrAtom <- 'PROBESTR' ReservedIdentifier StringLiteral 'PROBEEND'"},
+		                                    "PROBESTR foo bar 1 'x' PROBEEND"),
+		    Catch::Contains("syntax error at or near \"bar\""));
+	}
 }
