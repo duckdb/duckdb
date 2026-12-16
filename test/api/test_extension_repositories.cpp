@@ -742,8 +742,8 @@ TEST_CASE("Test that duckdb_extensions marks the loaded copy", "[api]") {
 	}
 }
 
-TEST_CASE("Test that a loaded extension cannot be loaded again from another repository", "[api]") {
-	// short names: the test name is part of the path, and LoadLibrary rejects paths over MAX_PATH on Windows
+TEST_CASE("Loaded extension is not reloaded from another repo", "[api]") {
+	// short test and directory names: both are part of the path, which LoadLibrary limits to MAX_PATH on Windows
 	auto repository_directory = TestCreatePath("lo_repo");
 	auto extension_directory = TestCreatePath("lo_ext");
 	auto &fs = TestLocalFileSystem();
@@ -876,8 +876,8 @@ TEST_CASE("Test that a linked extension loaded from a file is not loaded again f
 	}
 }
 
-TEST_CASE("Test that a loaded extension matches its repository by name and identity", "[api]") {
-	// short names: the test name is part of the path, and LoadLibrary rejects paths over MAX_PATH on Windows
+TEST_CASE("Loaded extension matches repo by name and identity", "[api]") {
+	// short test and directory names: both are part of the path, which LoadLibrary limits to MAX_PATH on Windows
 	auto repository_directory = TestCreatePath("li_repo");
 	auto &fs = TestLocalFileSystem();
 	auto demo = fs.JoinPath(TestBuildDirectory(), "test/extension/loadable_extension_demo.duckdb_extension");
