@@ -1240,24 +1240,25 @@ idx_t SingleFileStorageCommitState::FlushCommit(transaction_t commit_id, bool sy
 		return 0;
 	}
 
-	// Move the blocks in this COMMIT into the WAL and mark them as "in use".
-	auto abort_mode = Settings::Get<DebugCheckpointAbortSetting>(storage.GetDatabase());
-	if (wal.Initialized() && abort_mode == CheckpointAbort::DEBUG_ABORT_BEFORE_WAL_FLUSH) {
-		auto &writer = wal.Initialize();
-		writer.Sync();
-		storage.SetWALSize(writer.GetFileSize());
-		storage.GetAttached().Invalidate("of a simulated crash", "Simulated crash before WAL_FLUSH write");
-		// Prevent `RevertCommit` from truncating the WAL so the torn records are kept for crash recovery
-		state = WALCommitState::FLUSHED;
-		throw FatalException("Simulated crash before WAL_FLUSH write");
-	}
-
 	idx_t wal_sync_offset = 0;
-	if (sync_now) {
-		wal.Flush();
-	} else {
-		// only the marker is written here: the sync happens once the locks are released
-		wal_sync_offset = wal.FlushMarker();
+	if (wal.GetTotalWritten() > initial_written) {
+		auto abort_mode = Settings::Get<DebugCheckpointAbortSetting>(storage.GetDatabase());
+		if (abort_mode == CheckpointAbort::DEBUG_ABORT_BEFORE_WAL_FLUSH) {
+			auto &writer = wal.Initialize();
+			writer.Sync();
+			storage.SetWALSize(writer.GetFileSize());
+			storage.GetAttached().Invalidate("of a simulated crash", "Simulated crash before WAL_FLUSH write");
+			// Prevent `RevertCommit` from truncating the WAL so the torn records are kept for crash recovery
+			state = WALCommitState::FLUSHED;
+			throw FatalException("Simulated crash before WAL_FLUSH write");
+		}
+
+		if (sync_now) {
+			wal.Flush();
+		} else {
+			// only the marker is written here: the sync happens once the locks are released
+			wal_sync_offset = wal.FlushMarker();
+		}
 	}
 	state = WALCommitState::FLUSHED;
 	// checkpoints whose bound is past the commit include the blocks of its optimistically written row groups
@@ -1444,7 +1445,7 @@ void SingleFileStorageManager::CreateCheckpoint(Context &context, CheckpointOpti
 	}
 	// A checkpoint is no work of the query that triggered it, so its task executors stay off that query's driver
 	Executor::TaskScope no_query_task(nullptr);
-	unique_ptr<StorageLockKey> vacuum_lock;
+	StorageLockKey vacuum_lock;
 	if (options.type != CheckpointType::CONCURRENT_CHECKPOINT) {
 		auto &transaction_manager = GetAttached().GetTransactionManager().Cast<DuckTransactionManager>();
 		vacuum_lock = transaction_manager.TryGetVacuumLock();

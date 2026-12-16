@@ -187,7 +187,7 @@ private:
 		//! leftover and unshredded fields are never missing
 		for (const auto raw_count = children.GetRawCount(); raw_pos < raw_count; raw_pos++) {
 			if (children.RawKey(raw_pos) == key) {
-				return children.RawEntry(raw_pos).value;
+				return children.RawValue(raw_pos);
 			}
 		}
 		return {};

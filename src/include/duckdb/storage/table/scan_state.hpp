@@ -45,6 +45,7 @@ class RowGroupSegmentTree;
 class TableFilter;
 class ExpressionFilter;
 class ExpressionExecutor;
+class ScanFilterExecutor;
 struct AdaptiveFilterState;
 struct TableScanOptions;
 struct ScanSamplingInfo;
@@ -286,8 +287,7 @@ private:
 	//! The scan context used to create or resume the reader-local row evaluator.
 	optional_ptr<Context> row_context;
 	//! Readers own their mutable executor and selection scratch; the prepared bundle outlives both.
-	unique_ptr<ExpressionExecutor> row_executor;
-	SelectionVector row_selection;
+	unique_ptr<ScanFilterExecutor> row_executor;
 	//! References the predicate columns of the most recent vector until reuse or ReleaseInputs().
 	DataChunk predicate_input;
 	//! Adaptive filter info (if any)
@@ -419,7 +419,7 @@ public:
 	//! Keeps the transaction-local storage that is scanned alive (it can be replaced by an ALTER meanwhile)
 	shared_ptr<LocalTableStorage> local_storage;
 	//! Keeps the transaction-local row groups from being replaced while they are scanned
-	unique_ptr<StorageLockKey> local_row_groups_lock;
+	StorageLockKey local_row_groups_lock;
 
 public:
 	void Initialize(Context &context_p, const vector<LogicalType> &types);
@@ -597,7 +597,7 @@ struct PrefetchState {
 class CreateIndexScanState : public TableScanState {
 public:
 	shared_ptr<RowGroupSegmentTree> row_groups;
-	vector<unique_ptr<StorageLockKey>> locks;
+	vector<StorageLockKey> locks;
 	unique_lock<mutex> append_lock;
 	SegmentLock segment_lock;
 };

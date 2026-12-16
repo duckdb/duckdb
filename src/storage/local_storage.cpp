@@ -317,7 +317,7 @@ void LocalTableStorage::ResetOptimisticCollection(const PhysicalIndex collection
 	optimistic_collections[collection_index.index].reset();
 }
 
-unique_ptr<StorageLockKey> LocalTableStorage::LockShared() {
+StorageLockKey LocalTableStorage::LockShared() {
 	auto key = flush_lock.GetSharedLock();
 	if (replaced_by_alter) {
 		throw TransactionException("The table was altered concurrently by a connection sharing the transaction");
@@ -325,7 +325,7 @@ unique_ptr<StorageLockKey> LocalTableStorage::LockShared() {
 	return key;
 }
 
-unique_ptr<StorageLockKey> LocalTableStorage::LockAppend() {
+StorageLockKey LocalTableStorage::LockAppend() {
 	auto key = append_lock.GetExclusiveLock();
 	if (replaced_by_alter) {
 		throw TransactionException("The table was altered concurrently by a connection sharing the transaction");
@@ -472,6 +472,7 @@ void LocalStorage::InitializeScan(Context &context, DataTable &table, Collection
 	if (storage == nullptr) {
 		return;
 	}
+	state.local_row_groups_lock.Reset();
 	state.local_storage = storage;
 	auto row_groups_lock = storage->LockShared();
 	if (storage->GetCollection().GetTotalRows() == 0) {
@@ -522,6 +523,7 @@ optional_idx LocalStorage::NextParallelScan(ClientContext &context, DataTable &t
 void LocalStorage::InitializeAppend(Context &context, LocalAppendState &state, DataTable &table,
                                     DuckTableEntry &table_entry) {
 	state.context = &context;
+	state.append_lock.Reset();
 	state.storage = table_manager.GetOrCreateStorage(context, table);
 	state.append_lock = state.storage->LockAppend();
 	state.storage->table_entry = &table_entry;
@@ -597,7 +599,7 @@ void LocalStorage::Append(LocalAppendState &state, DuckTableEntry &table_entry, 
 
 void LocalStorage::FinalizeAppend(LocalAppendState &state) {
 	state.storage->GetCollection().FinalizeAppend(state.append_state.transaction, state.append_state);
-	state.append_lock.reset();
+	state.append_lock.Reset();
 }
 
 void LocalStorage::LocalMerge(Context &context, DataTable &table, DuckTableEntry &table_entry,
@@ -869,6 +871,7 @@ shared_ptr<LocalTableStorage> LocalStorage::BeginAlter(DataTable &old_dt, LocalS
 		return nullptr;
 	}
 	// statements of other connections that share the transaction can be using the storage
+	locks.storage = storage;
 	locks.append_key = storage->append_lock.TryGetExclusiveLock();
 	locks.flush_key = storage->flush_lock.TryGetExclusiveLock();
 	if (!locks.append_key || !locks.flush_key) {

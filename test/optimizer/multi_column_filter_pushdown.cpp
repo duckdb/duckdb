@@ -38,6 +38,7 @@
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/storage/statistics/numeric_stats.hpp"
 #include "duckdb/storage/table/scan_state.hpp"
+#include "duckdb/execution/scan_filter_executor.hpp"
 
 using namespace duckdb;
 
@@ -2259,3 +2260,56 @@ TEST_CASE("Staged filter replacement validates the entire batch before moving ow
 	}
 }
 #endif
+
+TEST_CASE("Scan row filters reuse selections while an earlier batch is retained", "[optimizer][filter_pushdown]") {
+	const auto row_count = MinValue<idx_t>(8, STANDARD_VECTOR_SIZE);
+	const auto match_count = row_count / 2;
+	if (match_count == 0) {
+		return; // This test needs one retained row and one rejected row.
+	}
+	DuckDB db(nullptr);
+	Connection con(db);
+	BoundReferenceExpression predicate(LogicalType::BOOLEAN, 0ULL);
+	ScanFilterExecutor filter(con.context->GetContext(), predicate);
+	DataChunk input;
+	input.Initialize(*con.context, {LogicalType::BOOLEAN});
+	for (idx_t row = 0; row < row_count; row++) {
+		input.data[0].Append(Value::BOOLEAN(row % 2 == 1));
+	}
+	input.SetChildCardinality(row_count);
+
+	SelectionVector retained;
+	const sel_t *buffers[2] = {};
+	for (idx_t batch = 0; batch < 256; batch++) {
+		SelectionVector rows;
+		REQUIRE(filter.Select(input, rows, input.size()) == match_count);
+		if (batch < 2) {
+			buffers[batch] = rows.data();
+		}
+		REQUIRE(rows.data() == buffers[batch % 2]);
+		if (batch) {
+			REQUIRE(rows.data() != retained.data());
+			REQUIRE(retained.get_index(match_count - 1) == 2 * match_count - 1);
+		}
+		retained.Initialize(rows);
+	}
+	// Keep both buffers live, then filter a reordered input. Neither earlier output may change.
+	SelectionVector second;
+	REQUIRE(filter.Select(input, second, input.size()) == match_count);
+	const auto reordered_count = MinValue<idx_t>(3, row_count);
+	SelectionVector reordered(reordered_count);
+	for (idx_t i = 0; i < reordered_count; i++) {
+		reordered.set_index(i, UnsafeNumericCast<sel_t>(row_count - 1 - i));
+	}
+	const auto reordered_matches = (reordered_count + 1) / 2;
+	REQUIRE(filter.Select(input, reordered, reordered_count) == reordered_matches);
+	REQUIRE(reordered.data() != retained.data());
+	REQUIRE(reordered.data() != second.data());
+	for (idx_t i = 0; i < reordered_matches; i++) {
+		REQUIRE(reordered.get_index(i) == row_count - 1 - 2 * i);
+	}
+	for (idx_t i = 0; i < match_count; i++) {
+		REQUIRE(retained.get_index(i) == 2 * i + 1);
+		REQUIRE(second.get_index(i) == 2 * i + 1);
+	}
+}
