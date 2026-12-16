@@ -7,6 +7,7 @@
 #include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/execution/chunk_hasher.hpp"
 #include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/filter/table_filter_functions.hpp"
@@ -293,4 +294,45 @@ TEST_CASE("Bloom filter selection preserves NULL policy and mapped rows", "[filt
 			}
 		}
 	}
+}
+
+TEST_CASE("Tuple Bloom disjunction orders matches from an unsorted input selection", "[filter][bloom_filter]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	const vector<LogicalType> types {LogicalType::INTEGER, LogicalType::INTEGER};
+	DataChunk input;
+	input.Initialize(*con.context, types, 3);
+	for (idx_t row = 0; row < 3; row++) {
+		input.data[0].SetValue(row, Value::INTEGER(NumericCast<int32_t>(row)));
+		input.data[1].SetValue(row, Value::INTEGER(42));
+	}
+	input.SetChildCardinality(3);
+	Vector hashes(LogicalType::HASH, 3);
+	ChunkHasher::HashColumns(input, hashes);
+	auto make_arm = [&](idx_t row) {
+		auto filter = make_shared_ptr<BloomFilter>();
+		filter->Initialize(*con.context, 1);
+		SelectionVector build_sel(1);
+		build_sel.set_index(0, row);
+		filter->InsertHashes(hashes, build_sel, 1);
+		filter->Seal(*con.context);
+		REQUIRE_FALSE(filter->LookupOne(hashes.GetValue(1).GetValue<hash_t>()));
+		vector<unique_ptr<Expression>> keys;
+		for (idx_t i = 0; i < types.size(); i++) {
+			keys.push_back(make_uniq<BoundReferenceExpression>(types[i], i));
+		}
+		return make_uniq<BoundFunctionExpression>(
+		    BoundScalarFunction(BloomFilterScalarFun::GetFunction(types)), std::move(keys),
+		    make_uniq<BloomFilterFunctionData>(filter, false, "tuple", LogicalType::HASH, 0.0f, 0ULL));
+	};
+	BoundConjunctionExpression expr(ExpressionType::CONJUNCTION_OR, make_arm(2), make_arm(0));
+	ExpressionExecutor executor(*con.context, expr);
+	SelectionVector selection(3), matches(3), misses(3);
+	selection.set_index(0, 2);
+	selection.set_index(1, 0);
+	selection.set_index(2, 1);
+	REQUIRE(executor.SelectExpression(input, &matches, &misses, &selection, 3) == 2);
+	CHECK(matches.get_index(0) == 0);
+	CHECK(matches.get_index(1) == 2);
+	CHECK(misses.get_index(0) == 1);
 }

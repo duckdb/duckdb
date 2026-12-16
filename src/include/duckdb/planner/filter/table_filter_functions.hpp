@@ -25,6 +25,8 @@ class BaseStatistics;
 class Expression;
 class PrefixRangeFilter;
 struct DynamicFilterData;
+struct ExecuteFunctionState;
+class BoundConjunctionExpression;
 
 struct SelectivityOptionalFilterState final : public TableFilterState {
 	enum class FilterStatus { ACTIVE, PAUSED_DUE_TO_HIGH_SELECTIVITY };
@@ -105,7 +107,12 @@ public:
 		idx_t LookupHashes(const Vector &hashes, const SelectionVector &sel, SelectionVector &result,
 		                   idx_t count) const;
 
+		//! Select rows matching either bitmap and count matches of the first arm for its adaptive policy.
+		idx_t LookupDisjunction(const ReadView &other, const Vector &hashes, SelectionVector &matches, idx_t count,
+		                        idx_t &first_hits) const;
+
 	private:
+		bool ShouldPrefetch(idx_t count) const;
 		const uint64_t *buffer;
 		uint64_t bitmask;
 	};
@@ -357,6 +364,14 @@ struct BloomFilterScalarFun : public TableFilterBloomFilterFun {
 	static ScalarFunction GetFunction(const LogicalType &input_type);
 	static FilterPropagateResult FilterPrune(const FunctionStatisticsPruneInput &input);
 	static string ToString(const string &column_name, const string &key_column_name);
+
+private:
+	friend class ExpressionExecutor;
+	//! Eligible OR arms probe the same ordered tuple of column references.
+	static bool CanShareProbeHashes(const BoundConjunctionExpression &expr);
+	static optional_idx TrySelectDisjunction(const DataChunk &keys, ExecuteFunctionState &first,
+	                                         ExecuteFunctionState &second, optional_ptr<const SelectionVector> sel,
+	                                         SelectionVector &true_sel, optional_ptr<SelectionVector> false_sel);
 };
 
 //! Factory for prefix range internal function
