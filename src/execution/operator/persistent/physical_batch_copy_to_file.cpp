@@ -124,7 +124,7 @@ public:
 	//! Batches waiting for their order-dependent planning, and whether a plan task is in flight. Planning runs
 	//! one batch at a time, so the file's chunkers see the values in file order
 	std::deque<unique_ptr<FixedRawBatchData>> plan_queue DUCKDB_GUARDED_BY(lock);
-	bool plan_in_flight = false DUCKDB_GUARDED_BY(lock);
+	bool plan_in_flight DUCKDB_GUARDED_BY(lock) = false;
 	//! Whether or not any thread is flushing
 	atomic<bool> any_flushing;
 	//! Minimum memory per thread
