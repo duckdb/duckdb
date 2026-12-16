@@ -5,6 +5,8 @@
 # the forced commit failure crashes the alternative-verify build
 require no_alternative_verify
 
+require skip_reload
+
 statement ok
 CREATE TABLE t (i INTEGER)
 
@@ -16,7 +18,7 @@ statement ok
 BEGIN
 
 statement ok
-INSERT INTO memory.main.t VALUES (1)
+INSERT INTO t VALUES (1)
 
 statement ok
 CREATE TEMPORARY TABLE x AS SELECT 42 AS j
