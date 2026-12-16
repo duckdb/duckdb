@@ -104,7 +104,7 @@ SELECT count(*) FROM bulk_tbl
 ----
 520000
 
-# Multi-table transactions: exercise both deferred retention (<= 2048 rows) and immediate reset (> 2048 rows)
+# Multi-table transactions: exercise immediate reset during commit and rollback on forced commit failure
 statement ok
 CREATE TABLE small_multi(id INTEGER, payload VARCHAR)
 
