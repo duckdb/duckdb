@@ -21,7 +21,30 @@ Value ConvertVectorToValue(vector<Value> set) {
 	if (set.empty()) {
 		return Value::LIST(LogicalType::BOOLEAN, std::move(set));
 	}
-	return Value::LIST(std::move(set));
+	// options can mix types, e.g. ('NA', 0): use their common type, or VARCHAR if there is none
+	auto list_type = set[0].type();
+	for (idx_t i = 1; i < set.size(); i++) {
+		auto &type = set[i].type();
+		if (type == list_type || type.id() == LogicalTypeId::SQLNULL) {
+			continue;
+		}
+		if (list_type.id() == LogicalTypeId::SQLNULL) {
+			list_type = type;
+			continue;
+		}
+		LogicalType max_type;
+		if (!LogicalType::DefaultTryGetMaxLogicalTypeUnchecked(list_type, type, max_type)) {
+			list_type = LogicalType::VARCHAR;
+			break;
+		}
+		list_type = std::move(max_type);
+	}
+	for (auto &val : set) {
+		if (val.type() != list_type) {
+			val = val.DefaultCastAs(list_type);
+		}
+	}
+	return Value::LIST(list_type, std::move(set));
 }
 
 idx_t ParseBytesArg(Context &context, const Identifier &name, const Value &arg) {
