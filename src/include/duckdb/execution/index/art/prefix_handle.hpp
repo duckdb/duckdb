@@ -19,6 +19,8 @@ class ARTKey;
 struct PrefixChain;
 
 //! PrefixHandle owns the pin for a mutable prefix node.
+//! In a chain of ungated prefix nodes, every adjacent pair holds more than PrefixCount() bytes in total,
+//! except possibly the last pair. Callers must not assume a non-full prefix node ends its chain.
 class PrefixHandle {
 public:
 	static constexpr NType PREFIX = NType::PREFIX;
@@ -45,13 +47,14 @@ public:
 
 	//! Splits the prefix at pos. branching_node4_ptr must identify an already allocated, ungated node.
 	//! If pos > 0, prefix_ptr keeps the bytes before pos and points to branching_node4_ptr; its gate is unchanged.
-	//! If pos == 0, the prefix is freed and prefix_ptr is set to branching_node4_ptr, which inherits the prefix's gate
-	//! status. Returns the child containing the remaining bytes and subtree after the split byte. The caller must save
-	//! the split byte before calling and attach the returned child to branching_node4_ptr under that byte. Gate status
-	//! is handled internally; the caller does not need to set it after splitting.
+	//! If pos == 0, prefix_ptr is set to branching_node4_ptr, which inherits the prefix's gate status, and the prefix
+	//! is reduced in place (or freed if no bytes remain). Returns the child containing the remaining bytes and subtree
+	//! after the split byte. The caller must save the split byte before calling and attach the returned child to
+	//! branching_node4_ptr under that byte. Gate status is handled internally; the caller does not need to set it after
+	//! splitting.
 	static NodePtr Split(ART &art, NodePtr &prefix_ptr, NodePtr &branching_node4_ptr, const uint8_t pos);
 
-	//! Removes the bytes up to and including pos from the prefix, and merges any subsequent prefix nodes into it.
+	//! Removes the bytes up to and including pos from the prefix, compacting the boundary with subsequent prefix nodes.
 	//! If no bytes remain, frees the prefix and sets node_ptr to its child. The prefix is no longer a gate.
 	static void Reduce(ART &art, NodePtr &node_ptr, const idx_t pos);
 
