@@ -18,6 +18,7 @@
 
 namespace duckdb {
 class CommitDropState;
+struct DataTableInfo;
 class DuckTableEntry;
 class RowGroupCollection;
 class RowVersionManager;
@@ -83,7 +84,7 @@ public:
 	                     unique_ptr<StorageCommitState> &commit_state) noexcept;
 	//! Commit the current transaction with the given commit identifier. Returns an error message if the transaction
 	//! commit failed, or an empty string if the commit was successful
-	ErrorData Commit(ClientContext &context, AttachedDatabase &db, CommitInfo &commit_info,
+	ErrorData Commit(AttachedDatabase &db, CommitInfo &commit_info,
 	                 unique_ptr<StorageCommitState> commit_state) noexcept;
 	//! Returns whether or not a commit of this transaction should trigger an automatic checkpoint
 	bool AutomaticCheckpoint(AttachedDatabase &db, const UndoBufferProperties &properties);
@@ -95,6 +96,8 @@ public:
 
 	bool ChangesMade();
 	UndoBufferProperties GetUndoProperties();
+	//! Whether the transaction deleted committed rows of the table (or of another version of it, see ALTER)
+	bool DeletedFrom(DataTable &table);
 
 	//! Pushes the undo entry of a delete (DELETE_TUPLE) or of an update's markers (UPDATE_ROWS) in one vector
 	void PushWrite(UndoFlags type, DuckTableEntry &table_entry, RowVersionManager &info, idx_t vector_idx,
@@ -128,6 +131,10 @@ private:
 	UndoBuffer undo_buffer;
 	//! The set of uncommitted appends for the transaction
 	unique_ptr<LocalStorage> storage;
+	//! Guards deleted_tables against the concurrent deletes of connections sharing the transaction
+	mutex deleted_tables_lock;
+	//! The tables the transaction deleted committed rows from
+	reference_set_t<DataTableInfo> deleted_tables;
 	//! Guards checkpoint_lock and vacuum_lock (statements of the transaction can run concurrently)
 	mutex lock_keys_lock;
 	//! Lock that prevents checkpoints from starting

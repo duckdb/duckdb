@@ -1,0 +1,455 @@
+# name: test/sql/storage/wal/wal_index_created_with_deletes.test
+# description: An index created by a transaction that also deletes rows is replayed without the deleted rows
+# group: [wal]
+
+load {TEST_DIR}/wal_index_created_with_deletes.db
+
+statement ok
+PRAGMA disable_checkpoint_on_shutdown
+
+statement ok
+SET wal_autocheckpoint='1TB';
+
+# the key is added before the delete
+statement ok
+CREATE TABLE pk_then_delete(i INTEGER);
+
+statement ok
+INSERT INTO pk_then_delete VALUES (1), (2), (3);
+
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+ALTER TABLE pk_then_delete ADD PRIMARY KEY (i);
+
+statement ok
+DELETE FROM pk_then_delete WHERE i = 1;
+
+statement ok
+COMMIT;
+
+# the key is added after the delete
+statement ok
+CREATE TABLE delete_then_pk(i INTEGER);
+
+statement ok
+INSERT INTO delete_then_pk VALUES (1), (2), (3);
+
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+DELETE FROM delete_then_pk WHERE i = 1;
+
+statement ok
+ALTER TABLE delete_then_pk ADD PRIMARY KEY (i);
+
+statement ok
+COMMIT;
+
+# the deleted key is inserted again before the commit
+statement ok
+CREATE TABLE delete_pk_reinsert(i INTEGER, j INTEGER);
+
+statement ok
+INSERT INTO delete_pk_reinsert VALUES (1, 10), (2, 20);
+
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+DELETE FROM delete_pk_reinsert WHERE i = 1;
+
+statement ok
+ALTER TABLE delete_pk_reinsert ADD UNIQUE (i);
+
+statement ok
+INSERT INTO delete_pk_reinsert VALUES (1, 11);
+
+statement ok
+COMMIT;
+
+# the same with a deferred constraint
+statement ok
+CREATE TABLE delete_deferred_reinsert(i INTEGER);
+
+statement ok
+INSERT INTO delete_deferred_reinsert VALUES (1), (2);
+
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+DELETE FROM delete_deferred_reinsert WHERE i = 1;
+
+statement ok
+ALTER TABLE delete_deferred_reinsert ADD UNIQUE (i) DEFERRED;
+
+statement ok
+INSERT INTO delete_deferred_reinsert VALUES (1);
+
+statement ok
+COMMIT;
+
+# CREATE UNIQUE INDEX before and after the delete
+statement ok
+CREATE TABLE unique_index_then_delete(i INTEGER);
+
+statement ok
+INSERT INTO unique_index_then_delete VALUES (1), (2);
+
+statement ok
+CREATE TABLE delete_then_unique_index(i INTEGER);
+
+statement ok
+INSERT INTO delete_then_unique_index VALUES (1), (2);
+
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+CREATE UNIQUE INDEX uitd ON unique_index_then_delete(i);
+
+statement ok
+DELETE FROM unique_index_then_delete WHERE i = 1;
+
+statement ok
+DELETE FROM delete_then_unique_index WHERE i = 1;
+
+statement ok
+CREATE UNIQUE INDEX dtui ON delete_then_unique_index(i);
+
+statement ok
+COMMIT;
+
+# a non-unique index, and rows with a NULL key, which the index does not hold
+statement ok
+CREATE TABLE plain_index(i INTEGER, j INTEGER);
+
+statement ok
+INSERT INTO plain_index VALUES (1, 1), (2, 2), (NULL, 3), (NULL, 4), (3, 5);
+
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+DELETE FROM plain_index WHERE j = 3;
+
+statement ok
+CREATE INDEX pi ON plain_index(i);
+
+statement ok
+DELETE FROM plain_index WHERE j IN (1, 4);
+
+statement ok
+COMMIT;
+
+# a key deleted before ADD PRIMARY KEY is no foreign key target
+statement ok
+CREATE TABLE parent(i INTEGER);
+
+statement ok
+INSERT INTO parent VALUES (1), (2);
+
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+DELETE FROM parent WHERE i = 1;
+
+statement ok
+ALTER TABLE parent ADD PRIMARY KEY (i);
+
+statement ok
+CREATE TABLE child(i INTEGER REFERENCES parent(i));
+
+statement ok
+INSERT INTO child VALUES (2);
+
+statement ok
+COMMIT;
+
+# many rows, deletes in the transaction and in earlier ones, and a delete on another table
+statement ok
+CREATE TABLE big(i INTEGER, j INTEGER);
+
+statement ok
+INSERT INTO big SELECT range, range FROM range(10000);
+
+statement ok
+CREATE TABLE other(i INTEGER);
+
+statement ok
+INSERT INTO other VALUES (1), (2);
+
+statement ok
+DELETE FROM big WHERE i % 1000 = 0;
+
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+DELETE FROM other WHERE i = 1;
+
+statement ok
+DELETE FROM big WHERE i % 1000 = 1;
+
+statement ok
+ALTER TABLE big ADD PRIMARY KEY (i);
+
+statement ok
+DELETE FROM big WHERE i % 1000 = 2;
+
+statement ok
+COMMIT;
+
+# a delete on another table only, and indexes on a table without deletes
+statement ok
+CREATE TABLE target(i INTEGER);
+
+statement ok
+INSERT INTO target VALUES (1), (2), (3);
+
+statement ok
+CREATE TABLE target_pk(i INTEGER);
+
+statement ok
+INSERT INTO target_pk VALUES (1), (2), (3);
+
+statement ok
+CREATE TABLE unrelated(i INTEGER);
+
+statement ok
+INSERT INTO unrelated VALUES (1);
+
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+DELETE FROM unrelated;
+
+statement ok
+CREATE INDEX target_i ON target(i);
+
+statement ok
+ALTER TABLE target_pk ADD PRIMARY KEY (i);
+
+statement ok
+COMMIT;
+
+# one deleted row in a table of several vectors
+statement ok
+CREATE TABLE wide AS SELECT range::INTEGER AS i FROM range(3000);
+
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+DELETE FROM wide WHERE i = 5;
+
+statement ok
+ALTER TABLE wide ADD PRIMARY KEY (i);
+
+statement ok
+COMMIT;
+
+statement ok
+CREATE TABLE wide_index AS SELECT range::INTEGER AS i FROM range(3000);
+
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+DELETE FROM wide_index WHERE i = 2500;
+
+statement ok
+CREATE UNIQUE INDEX wide_index_i ON wide_index(i);
+
+statement ok
+INSERT INTO wide_index VALUES (2500);
+
+statement ok
+COMMIT;
+
+restart
+
+query III
+SELECT count(*), (SELECT count(*) FROM target_pk), (SELECT count(*) FROM unrelated) FROM target;
+----
+3	3	0
+
+query I
+SELECT i FROM target WHERE i = 2;
+----
+2
+
+statement error
+INSERT INTO target_pk VALUES (1);
+----
+<REGEX>:.*Constraint Error.*Duplicate key.*
+
+statement ok
+INSERT INTO target_pk VALUES (4);
+
+query II
+SELECT count(*), count(DISTINCT i) FROM wide;
+----
+2999	2999
+
+statement ok
+INSERT INTO wide VALUES (5);
+
+statement error
+INSERT INTO wide VALUES (2500);
+----
+<REGEX>:.*Constraint Error.*Duplicate key.*
+
+query II
+SELECT count(*), count(DISTINCT i) FROM wide_index;
+----
+3000	3000
+
+statement error
+INSERT INTO wide_index VALUES (2500);
+----
+<REGEX>:.*Constraint Error.*Duplicate key.*
+
+statement ok
+INSERT INTO pk_then_delete VALUES (1);
+
+statement error
+INSERT INTO pk_then_delete VALUES (2);
+----
+<REGEX>:.*Constraint Error.*Duplicate key.*
+
+query I
+SELECT i FROM pk_then_delete ORDER BY i;
+----
+1
+2
+3
+
+statement ok
+INSERT INTO delete_then_pk VALUES (1);
+
+statement error
+INSERT INTO delete_then_pk VALUES (2);
+----
+<REGEX>:.*Constraint Error.*Duplicate key.*
+
+query I
+SELECT i FROM delete_then_pk ORDER BY i;
+----
+1
+2
+3
+
+statement error
+INSERT INTO delete_pk_reinsert VALUES (1, 12);
+----
+<REGEX>:.*Constraint Error.*Duplicate key.*
+
+query II
+SELECT i, j FROM delete_pk_reinsert ORDER BY i;
+----
+1	11
+2	20
+
+query II
+SELECT i, j FROM delete_pk_reinsert WHERE i = 1;
+----
+1	11
+
+# the deferred constraint reports the duplicate when committing
+statement error
+INSERT INTO delete_deferred_reinsert VALUES (1);
+----
+<REGEX>:.*duplicate key.*
+
+statement ok
+INSERT INTO delete_deferred_reinsert VALUES (3);
+
+query I
+SELECT i FROM delete_deferred_reinsert ORDER BY i;
+----
+1
+2
+3
+
+statement ok
+INSERT INTO unique_index_then_delete VALUES (1);
+
+statement error
+INSERT INTO unique_index_then_delete VALUES (2);
+----
+<REGEX>:.*Constraint Error.*Duplicate key.*
+
+statement ok
+INSERT INTO delete_then_unique_index VALUES (1);
+
+statement error
+INSERT INTO delete_then_unique_index VALUES (2);
+----
+<REGEX>:.*Constraint Error.*Duplicate key.*
+
+query II
+SELECT i, j FROM plain_index WHERE i = 1;
+----
+
+query II
+SELECT i, j FROM plain_index WHERE i = 2;
+----
+2	2
+
+query II
+SELECT i, j FROM plain_index ORDER BY j;
+----
+2	2
+3	5
+
+statement ok
+INSERT INTO plain_index VALUES (1, 6);
+
+query II
+SELECT i, j FROM plain_index WHERE i = 1;
+----
+1	6
+
+statement error
+INSERT INTO child VALUES (1);
+----
+<REGEX>:.*Constraint Error.*Violates foreign key constraint.*
+
+statement ok
+INSERT INTO parent VALUES (1);
+
+statement ok
+INSERT INTO child VALUES (1);
+
+statement error
+DELETE FROM parent WHERE i = 2;
+----
+<REGEX>:.*Constraint Error.*Violates foreign key constraint.*
+
+statement ok
+INSERT INTO big SELECT range, range FROM range(10000) WHERE range % 1000 IN (0, 1, 2);
+
+statement error
+INSERT INTO big VALUES (3, 3);
+----
+<REGEX>:.*Constraint Error.*Duplicate key.*
+
+query II
+SELECT count(*), count(DISTINCT i) FROM big;
+----
+10000	10000
+
+statement ok
+INSERT INTO other VALUES (1);
+
+query I
+SELECT i FROM other ORDER BY i;
+----
+1
+2

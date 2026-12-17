@@ -537,7 +537,7 @@ Appender::Appender(Connection &con, const Identifier &database_name, const Ident
 			continue;
 		}
 		types.push_back(column.Type());
-		physical_column_ids.push_back(column.Logical());
+		physical_to_logical.push_back(column.Logical());
 		defaults.push_back(column.HasDefaultValue() ? &column.DefaultValue() : nullptr);
 	}
 	auto &context_ref = *con.context;
@@ -546,7 +546,7 @@ Appender::Appender(Connection &con, const Identifier &database_name, const Ident
 		for (idx_t i = 0; i < types.size(); i++) {
 			auto &type = types[i];
 			auto &expr = defaults[i];
-			auto logical_idx = physical_column_ids[i];
+			auto logical_idx = physical_to_logical[i];
 
 			if (!expr) {
 				// The default value is NULL.
@@ -651,7 +651,7 @@ void duckdb::Appender::AppendDefault(DataChunk &chunk, idx_t col, idx_t row) {
 }
 
 Value Appender::GetDefaultValue(idx_t column) {
-	auto &active_column_ids = column_ids.empty() ? physical_column_ids : column_ids;
+	auto &active_column_ids = column_ids.empty() ? physical_to_logical : column_ids;
 	if (column >= active_column_ids.size()) {
 		throw InvalidInputException("Column index out of bounds");
 	}

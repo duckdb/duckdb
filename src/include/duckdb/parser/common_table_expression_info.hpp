@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/common/vector.hpp"
+#include "duckdb/common/identifier.hpp"
 #include "duckdb/common/enums/cte_materialize.hpp"
 
 namespace duckdb {
@@ -17,6 +18,27 @@ class QueryNode;
 class SelectStatement;
 class Serializer;
 class Deserializer;
+class MacroFunction;
+
+//! A macro defined in a WITH clause, visible to the query node that carries the clause and to its children
+struct CommonTableExpressionMacro {
+	CommonTableExpressionMacro();
+	CommonTableExpressionMacro(Identifier name, vector<unique_ptr<MacroFunction>> functions);
+	CommonTableExpressionMacro(CommonTableExpressionMacro &&other) noexcept;
+	CommonTableExpressionMacro &operator=(CommonTableExpressionMacro &&other) noexcept;
+	~CommonTableExpressionMacro();
+
+	Identifier name;
+	//! The overloads of the macro, which are either all scalar or all table macros
+	vector<unique_ptr<MacroFunction>> functions;
+
+	bool IsTableMacro() const;
+	CommonTableExpressionMacro Copy() const;
+	string ToString() const;
+
+	void Serialize(Serializer &serializer) const;
+	static CommonTableExpressionMacro Deserialize(Deserializer &deserializer);
+};
 
 struct CommonTableExpressionInfo {
 	CommonTableExpressionInfo() = default;

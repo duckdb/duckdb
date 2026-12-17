@@ -93,9 +93,9 @@ public:
 		// No-op: we don't need keys for row ID output.
 	}
 
-	//! Set whether incoming row IDs may contain duplicates; stays enabled once rows have been collected.
-	void SetMayHaveDuplicates(bool may_have_duplicates_p) {
-		may_have_duplicates = may_have_duplicates_p || !row_ids.empty();
+	//! Begin a scan; deduplication stays enabled unless the scan guarantees unique row IDs on an empty collector.
+	void BeginScan(bool guarantees_unique_row_ids) {
+		may_have_duplicates = !guarantees_unique_row_ids || !row_ids.empty();
 	}
 
 	//! The Row IDs collected so far, unordered and possibly repeated.

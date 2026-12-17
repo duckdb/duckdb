@@ -319,7 +319,7 @@ EXPLAIN UPDATE trg_of SET v = 1
 ----
 physical_plan	<REGEX>:.*Update Mode: In Place.*
 
-# a CHECK over two or more columns adds all of them to every UPDATE, even one that writes none of them
+# a CHECK over two or more columns adds all of them to an UPDATE that writes one of them
 statement ok
 CREATE TABLE chk (a INTEGER, b INTEGER, c INTEGER, CHECK (a <= b));
 
@@ -332,17 +332,79 @@ statement ok
 CREATE INDEX chk_b ON chk(b);
 
 query II
-EXPLAIN UPDATE chk SET c = 1
+EXPLAIN UPDATE chk SET a = 1
 ----
 physical_plan	<REGEX>:.*Update Mode: Delete \+ Insert.*
+
+# but nothing to an UPDATE that writes none of them
+query II
+EXPLAIN UPDATE chk SET c = 1
+----
+physical_plan	<REGEX>:.*Update Mode: In Place.*
 
 statement ok
 CREATE TABLE chk_list (a INTEGER, c INTEGER, l INTEGER[], CHECK (a <= len(l)));
 
 query II
-EXPLAIN UPDATE chk_list SET c = 1
+EXPLAIN UPDATE chk_list SET a = 1
 ----
 physical_plan	<REGEX>:.*Update Mode: Delete \+ Insert.*
+
+query II
+EXPLAIN UPDATE chk_list SET c = 1
+----
+physical_plan	<REGEX>:.*Update Mode: In Place.*
+
+statement ok
+CREATE TABLE chk_pk (id INTEGER PRIMARY KEY, balance INTEGER, credit INTEGER, note VARCHAR,
+    CHECK (id > 0 AND balance + credit >= 0));
+
+query II
+EXPLAIN UPDATE chk_pk SET note = 'x' WHERE id = 1
+----
+physical_plan	<REGEX>:.*Update Mode: In Place.*
+
+query II
+EXPLAIN MERGE INTO chk_pk USING (VALUES (1, 'x')) v(id, note) ON chk_pk.id = v.id WHEN MATCHED THEN UPDATE SET note = v.note
+----
+physical_plan	<REGEX>:.*Update Mode: In Place.*
+
+query II
+EXPLAIN INSERT INTO chk_pk VALUES (1, 0, 0, 'x') ON CONFLICT (id) DO UPDATE SET note = excluded.note
+----
+physical_plan	<REGEX>:.*Update Mode: In Place.*
+
+statement ok
+CREATE TABLE chk_parent (id INTEGER PRIMARY KEY, a INTEGER, b INTEGER, note VARCHAR, CHECK (id > 0 AND a <= b));
+
+statement ok
+CREATE TABLE chk_child (pid INTEGER REFERENCES chk_parent(id));
+
+statement ok
+INSERT INTO chk_parent VALUES (1, 1, 2, 'x');
+
+statement ok
+INSERT INTO chk_child VALUES (1);
+
+statement ok
+UPDATE chk_parent SET note = 'y';
+
+# the columns added for one CHECK can make the UPDATE write the columns of another one
+statement ok
+CREATE TABLE chk_chain (a INTEGER, b INTEGER, c INTEGER, d INTEGER, CHECK (a <= b), CHECK (b <= c));
+
+statement ok
+CREATE INDEX chk_chain_a ON chk_chain(a);
+
+query II
+EXPLAIN UPDATE chk_chain SET c = 1
+----
+physical_plan	<REGEX>:.*Update Mode: Delete \+ Insert.*
+
+query II
+EXPLAIN UPDATE chk_chain SET d = 1
+----
+physical_plan	<REGEX>:.*Update Mode: In Place.*
 
 # a one-column CHECK adds nothing
 statement ok
