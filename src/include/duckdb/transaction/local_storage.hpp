@@ -178,6 +178,8 @@ public:
 	idx_t EstimatedSize() const;
 	bool IsEmpty() const;
 	void InsertEntry(DataTable &table, shared_ptr<LocalTableStorage> entry);
+	//! Marks the table as dropped in this transaction, so its storage, now or created later, is discarded at commit
+	void MarkDropped(const DataTable &table);
 	//! The lock a new constraint index is published under and a constraint-adding ALTER replaces the table under
 	StorageLock &GetNewIndexLock(const DataTableInfo &info);
 
@@ -187,6 +189,8 @@ private:
 	//! The old versions of the tables an ALTER of the transaction replaces, recorded with the storage or as soon as
 	//! the ALTER finds none
 	reference_set_t<const DataTable> altered_tables;
+	//! The tables dropped in this transaction
+	reference_set_t<const DataTable> dropped_tables;
 	//! Kept for the transaction, independent of the storage of the table, which an index can precede. Keyed by the
 	//! table info, which every version of a table shares, so the lock survives an ALTER that replaces the table.
 	reference_map_t<const DataTableInfo, unique_ptr<StorageLock>> new_index_locks;
