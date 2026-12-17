@@ -7,6 +7,7 @@
 #ifdef HAVE_LINENOISE
 #include "linenoise.h"
 #include "shortcuts.hpp"
+#include "history.hpp"
 #endif
 
 namespace duckdb_shell {
@@ -304,13 +305,11 @@ MetadataResult PrintHistory(ShellState &state, const vector<string> &args) {
 	if (args.size() > 2) {
 		return MetadataResult::PRINT_USAGE;
 	}
-	// query the history through the shell_history() table function
-	auto result = state.conn->Query("SELECT id, sql FROM shell_history()");
-	if (result->HasError()) {
-		state.PrintF(PrintOutput::STDERR, "%s: %s\n", state.program_name, result->GetError().c_str());
-		return MetadataResult::FAIL;
-	}
-	idx_t row_count = result->RowCount();
+	// the history is kept by the line editor - read it directly
+	idx_t row_count = 0;
+#ifdef HAVE_LINENOISE
+	row_count = duckdb::History::GetLength();
+#endif
 	idx_t start = 0;
 	if (args.size() == 2) {
 		// .history N - only show the last N entries
@@ -319,10 +318,13 @@ MetadataResult PrintHistory(ShellState &state, const vector<string> &args) {
 			start = row_count - limit;
 		}
 	}
-	auto rows = result->Collection().GetRows();
 	for (idx_t row = start; row < row_count; row++) {
-		auto id = rows.GetValue(0, row).GetValue<int64_t>();
-		auto sql = rows.GetValue(1, row).GetValue<string>();
+		auto id = static_cast<int64_t>(row + 1);
+		string sql;
+#ifdef HAVE_LINENOISE
+		// multi-line history entries are stored with \r\n separators - normalize to \n
+		sql = StringUtil::Replace(duckdb::History::GetEntry(row), "\r\n", "\n");
+#endif
 		state.HighlightSQL(sql);
 		// prefix each entry with its index - align any continuation lines (from multi-line
 		// statements) underneath the SQL by padding them with spaces to the prefix width
@@ -977,7 +979,7 @@ static const MetadataCommand metadata_commands[] = {
      ""},
     {"highlight_results", 2, ToggleHighlightResult, "on|off", "Turn highlighting of results on or off", 0, ""},
     {"history", 0, PrintHistory, "?N?", "Show the command history with syntax highlighting", 0,
-     "If N is given, only the last N entries are shown.\nUse the shell_history() table function to query the history."},
+     "If N is given, only the last N entries are shown."},
     {"import", 0, ImportData, "FILE TABLE", "Import data from FILE into TABLE", 0,
      "Options:\n\t--csv\tImport data from CSV (read_csv)\n\t--json\tImport data from JSON "
      "(read_json)\n\t--parquet\tImport data from Parquet (read_parquet)\n\t--[parameter] [value]\tProvides a parameter "
