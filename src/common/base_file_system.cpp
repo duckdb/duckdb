@@ -4,7 +4,6 @@
 
 #include "duckdb/common/checksum.hpp"
 #include "duckdb/common/time_point.hpp"
-#include "duckdb/common/compressed_file_system.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/main/context.hpp"
 #include "duckdb/common/helper.hpp"
@@ -465,7 +464,7 @@ bool BaseFileSystem::ListFilesExtended(Context &context, const string &directory
 
 unique_ptr<FileHandle> BaseFileSystem::OpenFile(Context &context, const string &path, FileOpenFlags flags) {
 	if (SupportsOpenFileExtended()) {
-		return OpenFileExtended(context, OpenFileInfo(path), std::move(flags));
+		return OpenFileExtended(context, OpenFileInfo(path), flags);
 	}
 	throw NotImplementedException("%s: OpenFile is not implemented!", GetName());
 }
@@ -757,11 +756,11 @@ FileWriteMode BaseFileSystem::GetWriteMode(FileHandle &handle) {
 	return FileWriteMode::SEQUENTIAL;
 }
 
-unique_ptr<FileHandle> BaseFileSystem::OpenCompressedFile(Context &context, unique_ptr<FileHandle> handle, bool write) {
-	throw NotImplementedException("%s: OpenCompressedFile is not implemented!", GetName());
+bool BaseFileSystem::IsLocalFileSystem() const {
+	return false;
 }
 
-bool BaseFileSystem::IsLocalFileSystem() const {
+bool BaseFileSystem::IsCAPIFileSystem() const {
 	return false;
 }
 
@@ -775,7 +774,7 @@ bool BaseFileSystem::TryGetNetworkThroughput(FileHandle &handle, NetworkThroughp
 }
 
 FileHandle::FileHandle(BaseFileSystem &file_system, string path_p, FileOpenFlags flags_p)
-    : file_system(file_system), path(std::move(path_p)), flags(std::move(flags_p)) {
+    : file_system(file_system), path(std::move(path_p)), flags(flags_p) {
 }
 
 FileHandle::~FileHandle() {
@@ -947,13 +946,16 @@ void FileHandle::TryAddLogger(Context &context) {
 		return;
 	}
 
-	if (context.IsClient() && context.GetLogger().ShouldLog(FileSystemLogType::NAME, FileSystemLogType::LEVEL)) {
-		logger = context.GetLoggerPtr();
+	auto client_logger = context.IsClient() ? context.GetLoggerPtr() : nullptr;
+	if (client_logger && client_logger->ShouldLog(FileSystemLogType::NAME, FileSystemLogType::LEVEL)) {
+		logger = std::move(client_logger);
 		return;
 	}
 
 	auto &database = context.GetDatabase();
-	if (Logger::Get(database).ShouldLog(FileSystemLogType::NAME, FileSystemLogType::LEVEL)) {
+	// Keep a logger on long-lived local handles so they can log after configuration changes.
+	const auto retain_database_logger = flags.MultiClientAccess() && file_system.IsLocalFileSystem();
+	if (retain_database_logger || Logger::Get(database).ShouldLog(FileSystemLogType::NAME, FileSystemLogType::LEVEL)) {
 		logger = database.GetLogManager().GlobalLoggerReference();
 	}
 }

@@ -14,7 +14,9 @@
 #include "duckdb/parser/expression/conjunction_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/common/type_visitor.hpp"
+#include "duckdb/planner/collation_binding.hpp"
 #include "duckdb/planner/expression.hpp"
+#include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/logical_plan_verification_result.hpp"
 
 namespace duckdb {
@@ -85,9 +87,39 @@ struct SQLExportHelpers {
 		return expression;
 	}
 
+	//! Whether the expression is the key function of a collation, which the binder pushes into a key it compares
+	static bool IsCollationKey(const Expression &expression) {
+		if (expression.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
+			return false;
+		}
+		auto &function = expression.Cast<BoundFunctionExpression>().Function();
+		return function.GetCatalogName() == Identifier::SystemCatalog() &&
+		       function.GetSchemaName() == CollationFunctions::GetSchema();
+	}
+
+	//! Whether a group, DISTINCT ON or partition key is the key function of a collation under the type of that
+	//! collation. The function propagates the collation of its argument, and binding a key of such a type pushes the
+	//! function over it once more.
+	static bool IsPushedCollationKey(const Expression &key) {
+		return IsCollationKey(key) && !StringType::GetCollation(key.GetReturnType()).empty();
+	}
+
+	//! The plan compares a key by value: a pushed collation key is stated under the binary collation, as an order
+	//! key is
+	static unique_ptr<ParsedExpression> KeyExpression(const Expression &key, unique_ptr<ParsedExpression> expression) {
+		if (IsPushedCollationKey(key)) {
+			return make_uniq<CollateExpression>("C", std::move(expression));
+		}
+		return expression;
+	}
+
+	//! Empty names are valid: they are written quoted
 	static bool IsValidIdentifier(const Identifier &identifier) {
+		if (!identifier.IsSet()) {
+			return false;
+		}
 		auto &name = identifier.GetIdentifierName();
-		return !name.empty() && name.find('\0') == string::npos && Value::StringIsValid(name);
+		return name.find('\0') == string::npos && Value::StringIsValid(name);
 	}
 
 	static bool IsSQLExportType(LogicalTypeId id) {

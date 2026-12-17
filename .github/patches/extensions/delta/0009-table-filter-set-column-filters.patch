@@ -1,0 +1,22 @@
+diff --git a/src/functions/delta_scan/delta_multi_file_list.cpp b/src/functions/delta_scan/delta_multi_file_list.cpp
+index 6ee2cc4..bb2e2ff 100644
+--- a/src/functions/delta_scan/delta_multi_file_list.cpp
++++ b/src/functions/delta_scan/delta_multi_file_list.cpp
+@@ -1053,7 +1053,7 @@ unique_ptr<DeltaMultiFileList> DeltaMultiFileList::PushdownInternal(ClientContex
+ 	}
+ 
+ 	// Add new filters
+-	for (auto &entry : new_filters) {
++	for (auto &entry : new_filters.ColumnFilters()) {
+ 		auto &column_index = column_indexes[entry.GetIndex()];
+ 		// A filter on an extracted field names only the top-level column, and would replace the field-path form
+ 		// of the same filter that an earlier pass already pushed
+@@ -1246,7 +1246,7 @@ DeltaMultiFileList::DynamicFilterPushdown(MultiFileDynamicPushdownInfo &dynamic_
+ 	}
+ 
+ 	TableFilterSet filters_copy;
+-	for (auto &entry : filters) {
++	for (auto &entry : filters.ColumnFilters()) {
+ 		auto proj_id = entry.GetIndex();
+ 		auto &filter =
+ 		    ExpressionFilter::GetExpressionFilter(entry.Filter(), "DeltaMultiFileList::DynamicFilterPushdown");

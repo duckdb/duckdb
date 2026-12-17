@@ -476,7 +476,17 @@ bool ClientContext::ErrorInvalidatesQueryTransaction(ExceptionType type) {
 	if (active_query && active_query->ExpandsIntoSeveral() && active_query->Wrote()) {
 		return true;
 	}
+	// The same holds for a statement that wrote before it failed, e.g. the rows a parallel insert or a DML CTE added
+	if (active_query && active_query->writes > 0) {
+		return true;
+	}
 	return ErrorInvalidatesTransaction(type);
+}
+
+void ClientContext::CountWrite() {
+	if (active_query) {
+		active_query->writes++;
+	}
 }
 
 bool ClientContext::ErrorInvalidatesTransaction(ExceptionType type) {
@@ -1256,9 +1266,10 @@ void ClientContext::DisableProfiling() {
 
 void ClientContext::RegisterFunction(CreateFunctionInfo &info) {
 	RunFunctionInTransaction([&]() {
+		// look the function up where it is created: in the system catalog, under its whole schema path
+		auto schema_path = info.GetQualifiedName().SchemaPath();
 		auto existing_function = Catalog::GetEntry<ScalarFunctionCatalogEntry>(
-		    *this,
-		    QualifiedName(Identifier::InvalidCatalog(), info.GetQualifiedName().Schema(), info.GetFunctionName()),
+		    *this, QualifiedName::FromCatalogSchema(Identifier::SystemCatalog(), schema_path, info.GetFunctionName()),
 		    OnEntryNotFound::RETURN_NULL);
 		if (existing_function) {
 			auto &new_info = info.Cast<CreateScalarFunctionInfo>();
@@ -1449,7 +1460,7 @@ void ClientContext::Append(TableDescription &description, ColumnDataCollection &
 	vector<Identifier> expected_names;
 	auto query = Appender::ConstructQuery(description, table_name, expected_names);
 	auto table_ref = BaseAppender::GetColumnDataTableRef(collection, table_name, expected_names);
-	auto stmt = BaseAppender::ParseStatement(*this, std::move(table_ref), query, table_name.GetIdentifierName());
+	auto stmt = BaseAppender::ParseStatement(*this, std::move(table_ref), query, table_name);
 	Append(std::move(stmt));
 }
 

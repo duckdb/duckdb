@@ -58,7 +58,7 @@ bool PushdownInternal(ClientContext &context, const MultiFileOptions &options, c
 
 	// construct the set of expressions from the table filters
 	vector<unique_ptr<Expression>> filter_expressions;
-	for (auto &entry : filters) {
+	for (auto &entry : filters.ColumnFilters()) {
 		auto filter_idx = entry.GetIndex();
 		auto &column_idx = column_indexes[filter_idx];
 		auto primary_index = column_idx.GetPrimaryIndex();

@@ -66,11 +66,13 @@ void SimpleTrackingFileSystem::Read(FileHandle &handle, void *buffer, int64_t nr
 	LocalFileSystem::Read(handle, buffer, nr_bytes, location);
 }
 
-vector<pair<idx_t, idx_t>> SimpleTrackingFileSystem::TakeReads() {
+vector<FileRange> SimpleTrackingFileSystem::TakeReads() {
 	annotated_lock_guard<annotated_mutex> guard(reads_lock);
 	auto result = std::move(reads);
 	reads.clear();
-	std::sort(result.begin(), result.end());
+	std::sort(result.begin(), result.end(), [](const FileRange &a, const FileRange &b) {
+		return a.offset < b.offset || (a.offset == b.offset && a.length < b.length);
+	});
 	return result;
 }
 

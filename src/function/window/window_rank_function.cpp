@@ -131,7 +131,8 @@ struct WindowPeerExecutor : public WindowExecutor {
 	                                             const ValidityMask &order_mask);
 
 	//! Streaming APIs
-	static bool CanStream(ClientContext &client, const BoundWindowExpression &wexpr, idx_t max_delta) {
+	static bool CanStream(ClientContext &client, const BoundWindowExpression &wexpr, int64_t &delta) {
+		delta = 0;
 		return true;
 	}
 	static void StreamData(ExecutionContext &context, DataChunk &input, DataChunk &delayed, idx_t delayed_capacity,
@@ -161,6 +162,11 @@ struct WindowRankExecutor : public WindowPeerExecutor {
 	static void GetBounds(WindowBoundsSet &required, const BoundWindowExpression &wexpr);
 
 	static unique_ptr<LocalSinkState> GetLocal(ExecutionContext &context, const GlobalSinkState &gstate);
+
+	static bool CanLimit(ClientContext &client, const BoundWindowExpression &wexpr, bool ucc, int64_t &delta) {
+		delta = 0;
+		return true;
+	}
 
 	static void GetData(ExecutionContext &context, DataChunk &eval_chunk, DataChunk &bounds, Vector &result,
 	                    idx_t row_idx, OperatorSinkInput &sink);
@@ -198,6 +204,7 @@ WindowFunction RankFun::GetFunction() {
 	                   WindowRankExecutor::GetData);
 	fun.SetIsRanking(true);
 	fun.SetCanStreamCallback(WindowRankExecutor::CanStream);
+	fun.SetCanLimitCallback(WindowRankExecutor::CanLimit);
 	fun.SetStreamingStateCallback(WindowRankExecutor::GetStreamingState);
 	fun.SetStreamingDataCallback(WindowRankExecutor::StreamData);
 	return fun;
@@ -226,7 +233,7 @@ void WindowRankExecutor::GetData(ExecutionContext &context, DataChunk &eval_chun
 			auto peer_begin = FlatVector::GetData<const idx_t>(bounds.data[PEER_BEGIN]);
 			for (idx_t i = 0; i < count; ++i, ++row_idx) {
 				//	Clamp peer to the frame
-				const auto frame_peer_begin = MaxValue(frame_begin[i], peer_begin[i]);
+				const auto frame_peer_begin = MaxValue(frame_begin[i], MinValue(peer_begin[i], frame_end[i]));
 				rdata.WriteValue(UnsafeNumericCast<int64_t>((frame_peer_begin - frame_begin[i]) + 1));
 			}
 		}
@@ -253,6 +260,11 @@ struct WindowDenseRankExecutor : public WindowPeerExecutor {
 	static void GetBounds(WindowBoundsSet &required, const BoundWindowExpression &wexpr);
 
 	static unique_ptr<LocalSinkState> GetLocal(ExecutionContext &context, const GlobalSinkState &gstate);
+
+	static bool CanLimit(ClientContext &client, const BoundWindowExpression &wexpr, bool ucc, int64_t &delta) {
+		delta = 0;
+		return true;
+	}
 
 	static void GetData(ExecutionContext &context, DataChunk &eval_chunk, DataChunk &bounds, Vector &result,
 	                    idx_t row_idx, OperatorSinkInput &sink);
@@ -283,6 +295,7 @@ WindowFunction DenseRankFun::GetFunction() {
 	fun.SetCanOrderBy(false);
 	fun.SetIsRanking(true);
 	fun.SetCanStreamCallback(WindowDenseRankExecutor::CanStream);
+	fun.SetCanLimitCallback(WindowDenseRankExecutor::CanLimit);
 	fun.SetStreamingStateCallback(WindowDenseRankExecutor::GetStreamingState);
 	fun.SetStreamingDataCallback(WindowDenseRankExecutor::StreamData);
 	return fun;
@@ -444,7 +457,7 @@ void WindowPercentRankExecutor::GetData(ExecutionContext &context, DataChunk &ev
 			for (idx_t i = 0; i < count; ++i, ++row_idx) {
 				const auto begin = frame_begin[i];
 				const auto end = MaxValue(frame_end[i], begin);
-				const auto frame_peer_begin = MaxValue(begin, peer_begin[i]);
+				const auto frame_peer_begin = MaxValue(begin, MinValue(peer_begin[i], end));
 				lpeer.rank = (frame_peer_begin - begin) + 1;
 				rdata.WriteValue(PercentRank(begin, end, lpeer.rank));
 			}

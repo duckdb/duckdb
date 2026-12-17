@@ -106,10 +106,6 @@ struct CSVReaderOptions {
 	//! Result size of sniffing phases
 	static constexpr idx_t sniff_size = 2048;
 
-	//! In case this is a glob or list of multiple files, how many shall be used to sniff.
-	//! -1 means all
-	int64_t files_to_sniff = 10;
-
 	//! Number of sample chunks used in auto-detection
 	idx_t sample_size_chunks = 20480 / sniff_size;
 	//! Consider all columns to be of type varchar
@@ -152,7 +148,7 @@ struct CSVReaderOptions {
 	//! If this reader is a multifile reader
 	bool multi_file_reader = false;
 
-	void SetCompression(const string &compression);
+	void SetCompression(Context &context, const string &compression);
 
 	bool GetHeader() const;
 	void SetHeader(bool has_header);

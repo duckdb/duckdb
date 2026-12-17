@@ -24,6 +24,9 @@ unique_ptr<ResultModifier> ResultModifier::Deserialize(Deserializer &deserialize
 	case ResultModifierType::LEGACY_LIMIT_PERCENT_MODIFIER:
 		result = LegacyLimitPercentModifier::Deserialize(deserializer);
 		break;
+	case ResultModifierType::LIMIT_BY_MODIFIER:
+		result = LimitByModifier::Deserialize(deserializer);
+		break;
 	case ResultModifierType::LIMIT_MODIFIER:
 		result = LimitModifier::Deserialize(deserializer);
 		break;
@@ -68,6 +71,21 @@ unique_ptr<ResultModifier> LegacyLimitPercentModifier::Deserialize(Deserializer 
 	auto offset = deserializer.ReadPropertyWithDefault<unique_ptr<ParsedExpression>>(201, "offset");
 	auto result = LegacyLimitPercentModifier::DeserializeLegacyLimitPercentModifier(std::move(limit), std::move(offset));
 	return result;
+}
+
+void LimitByModifier::Serialize(Serializer &serializer) const {
+	ResultModifier::Serialize(serializer);
+	serializer.WritePropertyWithDefault<unique_ptr<ParsedExpression>>(200, "limit", limit);
+	serializer.WritePropertyWithDefault<unique_ptr<ParsedExpression>>(201, "offset", offset);
+	serializer.WritePropertyWithDefault<vector<unique_ptr<ParsedExpression>>>(202, "targets", targets);
+}
+
+unique_ptr<ResultModifier> LimitByModifier::Deserialize(Deserializer &deserializer) {
+	auto result = duckdb::unique_ptr<LimitByModifier>(new LimitByModifier());
+	deserializer.ReadPropertyWithDefault<unique_ptr<ParsedExpression>>(200, "limit", result->limit);
+	deserializer.ReadPropertyWithDefault<unique_ptr<ParsedExpression>>(201, "offset", result->offset);
+	deserializer.ReadPropertyWithDefault<vector<unique_ptr<ParsedExpression>>>(202, "targets", result->targets);
+	return std::move(result);
 }
 
 void LimitModifier::Serialize(Serializer &serializer) const {

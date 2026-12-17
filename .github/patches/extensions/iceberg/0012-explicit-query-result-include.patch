@@ -1,0 +1,7 @@
+diff --git a/src/function/scan_planning/iceberg_scan_task_codec.cpp b/src/function/scan_planning/iceberg_scan_task_codec.cpp
+--- a/src/function/scan_planning/iceberg_scan_task_codec.cpp
++++ b/src/function/scan_planning/iceberg_scan_task_codec.cpp
+@@ -1,2 +1,3 @@
+ #include "function/scan_planning/iceberg_scan_task_codec.hpp"
++#include "duckdb/main/query_result.hpp"
+ #include "core/metadata/partition/iceberg_partition_constants.hpp"

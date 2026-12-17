@@ -69,7 +69,6 @@ public:
 	bool OnDiskFile(FileHandle &handle) override;
 	bool Trim(FileHandle &handle, idx_t offset_bytes, idx_t length_bytes) override;
 	bool TryGetNetworkThroughput(FileHandle &handle, NetworkThroughputEstimate &result) override;
-	unique_ptr<FileHandle> OpenCompressedFile(Context &context, unique_ptr<FileHandle> handle, bool write) override;
 	bool DirectoryExists(Context &context, const string &directory) override;
 	void CreateDirectory(Context &context, const string &directory) override;
 	bool CreateDirectoryExtended(Context &context, const string &directory,

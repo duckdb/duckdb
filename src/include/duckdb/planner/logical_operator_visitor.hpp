@@ -41,6 +41,11 @@ public:
 	                               const vector<ColumnBinding> &child_bindings_after);
 
 protected:
+	//! Visit an expression tree iteratively, skipping replacement expressions.
+	void VisitExpressionIteratively(unique_ptr<Expression> *expression);
+	//! Apply the replacement callback for one expression, without visiting its children.
+	bool VisitExpressionReplacement(unique_ptr<Expression> *expression);
+
 	//! Automatically calls the Visit method for LogicalOperator children of the current operator. Can be overloaded to
 	//! change this behavior.
 	void VisitOperatorChildren(LogicalOperator &op);

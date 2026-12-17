@@ -1,4 +1,5 @@
 #include "duckdb/execution/operator/join/physical_hash_join.hpp"
+#include "duckdb/parallel/parallel_destroy_task.hpp"
 #include "duckdb/function/builtin_function_lookup.hpp"
 #include "duckdb/logging/log_manager.hpp"
 
@@ -375,7 +376,7 @@ public:
 	void InitializePerExecutionState(ClientContext &context, shared_ptr<BloomFilter> recycled_filter = nullptr) {
 		external = Settings::Get<DebugForceExternalSetting>(context);
 		global_filter_state.reset();
-		if (op.filter_pushdown && !op.filter_pushdown->probe_info.empty()) {
+		if (op.filter_pushdown) {
 			global_filter_state = op.filter_pushdown->GetGlobalState(context, op);
 		}
 		JoinFilterPushdownInfo::InitializeBloomFilters(context, op, *hash_table, std::move(recycled_filter));
@@ -438,6 +439,15 @@ public:
 	bool finalized;
 	//! The number of active local states
 	atomic<idx_t> active_local_states;
+
+	void UpdateInMemoryBuildSize(idx_t size) {
+		total_size = size;
+		temporary_memory_state->SetMinimumReservation(size);
+		temporary_memory_state->SetRemainingSizeAndUpdateReservation(context.GetContext(), size);
+		DUCKDB_LOG(
+		    context, PhysicalOperatorLogType, op, "PhysicalHashJoin", "BuildReservation",
+		    {{"build_size", to_string(size)}, {"reservation", to_string(temporary_memory_state->GetReservation())}});
+	}
 
 	//! The memory available to the hash table: the reservation minus what partitioning the probe side requires
 	idx_t GetMaxExternalHTSize() const {
@@ -502,7 +512,7 @@ public:
 
 		hash_table = op.InitializeHashTable(context, gstate.hash_table->GetRadixBits());
 		// All threads share these filters; insertion uses atomic updates.
-		hash_table->SetBloomFilters(gstate.hash_table->GetBloomFilters());
+		hash_table->ShareBuildBloomFilters(*gstate.hash_table);
 		// sink_collection exists only after the layout is published on the first build chunk, so
 		// InitializeAppendState runs lazily inside Sink.
 		keep_hash_table = gstate.keep_local_hash_tables;
@@ -550,7 +560,7 @@ public:
 		}
 		append_state_initialised = false;
 		// The global state resets before any local one, so these filters belong to the new iteration.
-		hash_table->SetBloomFilters(gstate.hash_table->GetBloomFilters());
+		hash_table->ShareBuildBloomFilters(*gstate.hash_table);
 		keep_hash_table = gstate.keep_local_hash_tables;
 		gstate.active_local_states++;
 		if (gstate.global_filter_state) {
@@ -594,6 +604,10 @@ static bool CanUseDictSurvivingJoin(const PhysicalHashJoin &op, bool build_side_
 	// the build subtree is fine: its second phase only ever delivers NULL-only probe columns, which the reserved
 	// NULL index of the owned dictionary encodes.
 	if (build_side_multi_source) {
+		return false;
+	}
+	// A RIGHT delim join sinks the build side itself and leaves a dummy scan here, so its producers are unknown.
+	if (op.children[1].get().type == PhysicalOperatorType::DUMMY_SCAN) {
 		return false;
 	}
 	if (op.rhs_output_columns.col_types.empty()) {
@@ -920,11 +934,17 @@ static void ExecuteHashJoinTableInitTask(HashJoinGlobalSinkState &sink, idx_t en
 }
 
 struct PrefixRangeBuildLane {
-	explicit PrefixRangeBuildLane(JoinHashTable::PrefixRangeBuildStates states_p) : states(std::move(states_p)) {
+	JoinHashTable::PrefixRangeBuildStates &GetStates(JoinHashTable &ht) {
+		// Allow build workers to initialize different lanes concurrently.
+		CallOnce(initialize_once, [&] { states = ht.InitializePrefixRangeBuildState(); });
+		return states;
 	}
 
 	JoinHashTable::PrefixRangeBuildStates states;
 	idx_t task_count = 0;
+
+private:
+	OnceFlag initialize_once;
 };
 
 struct JoinBuildRange {
@@ -937,7 +957,7 @@ static void ExecuteHashJoinFinalizeTask(HashJoinGlobalSinkState &sink, const Joi
 	optional_ptr<JoinHashTable::PrefixRangeBuildStates> prefix_range_states;
 	bool prefix_range_parallel = false;
 	if (prefix_range_lane) {
-		prefix_range_states = prefix_range_lane->states;
+		prefix_range_states = prefix_range_lane->GetStates(*sink.hash_table);
 		prefix_range_parallel = prefix_range_lane->task_count > 1;
 	}
 	sink.hash_table->Finalize(chunk_range.begin, chunk_range.end, parallel, prefix_range_states, prefix_range_parallel);
@@ -1179,9 +1199,17 @@ public:
 private:
 	void FinishTasks(Event &event) {
 		for (auto &lane : prefix_range_lanes) {
-			sink.hash_table->MergePrefixRangeBuildState(lane->states);
+			if (!lane->states.empty()) {
+				sink.hash_table->MergePrefixRangeBuildState(lane->states);
+			}
 		}
 		sink.hash_table->GetDataCollection().VerifyEverythingPinned();
+		auto &ht = *sink.hash_table;
+		if (!sink.external && ht.TryEnableExactMembershipLookup()) {
+			const auto bucket_size = ht.PointerTableSize(ht.Count());
+			D_ASSERT(bucket_size <= sink.total_size);
+			sink.UpdateInMemoryBuildSize(sink.total_size - bucket_size);
+		}
 
 		// Both finalize paths finish writing the chains before reaching here,
 		// so dictionary emission is safe on either path
@@ -1217,7 +1245,11 @@ private:
 		const auto lane_count = MinValue<idx_t>(task_count, lanes_within_budget);
 		prefix_range_lanes.reserve(lane_count);
 		for (idx_t lane_idx = 0; lane_idx < lane_count; lane_idx++) {
-			prefix_range_lanes.push_back(make_uniq<PrefixRangeBuildLane>(ht.InitializePrefixRangeBuildState()));
+			prefix_range_lanes.push_back(make_uniq<PrefixRangeBuildLane>());
+		}
+		if (lane_count == 1) {
+			// With one lane there is no initialization to parallelize.
+			prefix_range_lanes[0]->GetStates(ht);
 		}
 	}
 
@@ -1227,7 +1259,7 @@ private:
 
 void HashJoinGlobalSinkState::ScheduleFinalize(Pipeline &pipeline, Event &event) {
 	if (hash_table->Count() == 0) {
-		hash_table->finalized = true;
+		hash_table->MarkFinalized();
 		return;
 	}
 	hash_table->AllocatePointerTable(!external && !FinalizeSingleThreaded(*this));
@@ -1257,7 +1289,8 @@ void HashJoinGlobalSinkState::InitializeProbeSpill() {
 //! scheduled. Every input is accumulated during Sink, so it does not matter which partitions are materialized.
 static void FinalizeExternalRuntimeFilters(ClientContext &context, const PhysicalHashJoin &op,
                                            HashJoinGlobalSinkState &sink) {
-	if (!sink.global_filter_state) {
+	// External finalize materializes only some partitions. The anti scan uses the complete in-memory build.
+	if (!sink.global_filter_state || op.join_type == JoinType::ANTI) {
 		return;
 	}
 	auto &ht = *sink.hash_table;
@@ -1266,7 +1299,7 @@ static void FinalizeExternalRuntimeFilters(ClientContext &context, const Physica
 	}
 	auto filter_min_max = op.filter_pushdown->FinalizeMinMax(*sink.global_filter_state);
 	// prefix-range filters are built from the materialized hash table, which only ever holds one round
-	op.filter_pushdown->FinalizeFilters(context, op, std::move(filter_min_max), &ht, true, false,
+	op.filter_pushdown->FinalizeFilters(context, op, std::move(filter_min_max), &ht, JoinFilterBuildMode::EXTERNAL,
 	                                    sink.global_filter_state.get());
 }
 
@@ -1452,15 +1485,48 @@ SinkFinalizeType PhysicalHashJoin::Finalize(Pipeline &pipeline, Event &event, Cl
 		ht.Merge(local_ht.get());
 	}
 	sink.local_hash_tables.clear();
+	if (sink.owned_local_hash_tables.size() >= 64) {
+		auto &scheduler = TaskScheduler::GetScheduler(context);
+		const auto task_count = MinValue<idx_t>(4, scheduler.NumberOfThreads());
+		if (task_count > 1) {
+			ParallelDestroyTask<decltype(sink.owned_local_hash_tables)>::Schedule(
+			    scheduler, sink.owned_local_hash_tables.begin(), sink.owned_local_hash_tables.end(), task_count);
+		}
+	}
 	sink.owned_local_hash_tables.clear();
 	ht.Unpartition();
 
 	const auto use_perfect_hash = ht.TryInitializePerfectHashTable();
 
+	const auto estimated_probe_count = children[0].get().estimated_cardinality;
+	const bool use_probe_filter =
+	    !use_perfect_hash && (join_type == JoinType::ANTI || !filter_pushdown || filter_pushdown->probe_info.empty());
 	if (sink.global_filter_state && ht.Count() > 0) {
 		auto filter_min_max = filter_pushdown->FinalizeMinMax(*sink.global_filter_state);
-		filter_pushdown->FinalizeFilters(context, *this, std::move(filter_min_max), &ht, !use_perfect_hash, true,
+		if (filter_min_max && !use_perfect_hash) {
+			const auto min = filter_min_max->data[0].GetValue(0);
+			const auto max = filter_min_max->data[1].GetValue(0);
+			ht.TryInitializeExactProbeFilter(estimated_probe_count, min, max);
+			if (use_probe_filter) {
+				// An anti scan can reuse the bitmap chosen for the join probe.
+				ht.InitializeProbeFilter(estimated_probe_count, min, max);
+			}
+		}
+		const auto tuple_only = !filter_min_max;
+		filter_pushdown->FinalizeFilters(context, *this, std::move(filter_min_max), &ht,
+		                                 use_perfect_hash ? JoinFilterBuildMode::PERFECT_HASH
+		                                                  : JoinFilterBuildMode::IN_MEMORY,
 		                                 sink.global_filter_state.get());
+		if (tuple_only && !use_perfect_hash) {
+			// Rows admitted by the other arm can still miss this join. Reuse the scan's tuple bitmap when possible.
+			ht.InitializeProbeFilter(estimated_probe_count, Value(), Value());
+		}
+	} else if (use_probe_filter) {
+		ht.InitializeProbeFilter(estimated_probe_count, Value(), Value());
+	}
+	if (ht.ShouldBuildPrefixRangeFilter()) {
+		// Finalize merges the build lanes into one retained bitmap per filtered key.
+		sink.UpdateInMemoryBuildSize(sink.total_size + ht.GetPrefixRangeBuildStateSize());
 	}
 	sink.ScheduleFinalize(pipeline, event);
 	sink.finalized = true;
@@ -1538,7 +1604,7 @@ public:
 		if (spill_chunk.ColumnCount() != 0) {
 			spill_chunk.Reset();
 		}
-		probe_state.dict_state.reset();
+		probe_state.Reset();
 		if (CanUseCompressedProbe(op.sink_state->Cast<HashJoinGlobalSinkState>(), op.conditions)) {
 			probe_state.dict_state = make_uniq<JoinHashTable::ProbeDictionaryState>();
 		}
@@ -1616,6 +1682,12 @@ OperatorResultType PhysicalHashJoin::ExecuteInternal(ExecutionContext &context, 
 
 	if (sink.external && !state.initialized) {
 		// some initialization for external hash join
+		if (state.spill_chunk.ColumnCount() == 0) {
+			// a reused state (recursive CTE) can have been created while the join was in-memory.
+			// Every Finalize decides again whether the join is external
+			state.spill_chunk.Initialize(BufferAllocator::Get(context.client), sink.probe_types,
+			                             vector<bool>(sink.probe_types.size(), false));
+		}
 		if (!sink.probe_spill) {
 			sink.InitializeProbeSpill();
 		}
@@ -1683,7 +1755,12 @@ public:
 		} else {
 			return 0;
 		}
-		return count / ((idx_t)STANDARD_VECTOR_SIZE * parallel_scan_chunk_count);
+		// An in-memory source only scans the build rows for output after probing.
+		idx_t chunks_per_thread = gstate.external ? 120 : 32;
+		if (ClientConfig::GetConfig(gstate.context).verify_parallelism) {
+			chunks_per_thread = 1;
+		}
+		return count / (STANDARD_VECTOR_SIZE * chunks_per_thread);
 	}
 
 	bool SupportsReuse() const override {
@@ -1710,7 +1787,6 @@ public:
 
 	//! To determine the number of threads
 	idx_t probe_count;
-	idx_t parallel_scan_chunk_count;
 
 	//! For full/outer synchronization
 	idx_t full_outer_chunk_idx = DConstants::INVALID_INDEX;
@@ -1733,7 +1809,6 @@ private:
 		probe_chunk_done = 0;
 		external_progress.Reset();
 		probe_count = op.children[0].get().estimated_cardinality;
-		parallel_scan_chunk_count = ClientConfig::GetConfig(context).verify_parallelism ? 1 : 120;
 		full_outer_chunk_idx = DConstants::INVALID_INDEX;
 		full_outer_chunk_count = 0;
 		full_outer_chunk_done = 0;
@@ -1863,7 +1938,7 @@ bool HashJoinGlobalSourceState::TryPrepareNextStage(HashJoinGlobalSinkState &sin
 	case HashJoinSourceStage::BUILD:
 		if (build_chunk_done == build_chunk_count) {
 			sink.hash_table->GetDataCollection().VerifyEverythingPinned();
-			sink.hash_table->finalized = true;
+			sink.hash_table->MarkFinalized();
 			PrepareProbe(sink);
 			return true;
 		}

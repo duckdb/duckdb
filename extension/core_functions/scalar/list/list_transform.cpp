@@ -59,6 +59,11 @@ static unique_ptr<BaseStatistics> ListTransformStats(ClientContext &context, Fun
 	if (!input.bind_data || input.child_stats.size() != 2) {
 		return nullptr;
 	}
+	auto &lambda_child = *input.expr.GetChildren()[LambdaFunctions::LIST_LAMBDA_INDEX];
+	if (lambda_child.GetExpressionClass() != ExpressionClass::BOUND_LAMBDA ||
+	    !lambda_child.Cast<BoundLambdaExpression>().Captures().empty()) {
+		return nullptr;
+	}
 	auto &bind_data = input.bind_data->Cast<ListLambdaBindData>();
 	auto &list_stats = input.child_stats[0];
 	if (!bind_data.lambda_expr || bind_data.has_index || list_stats.GetStatsType() != StatisticsType::LIST_STATS) {

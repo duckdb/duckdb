@@ -49,6 +49,12 @@ WindowExpression::WindowExpression(const string &catalog_name, const string &sch
       ignore_nulls(false), distinct(false) {
 }
 
+WindowExpression::WindowExpression(const QualifiedName &name)
+    : ParsedExpression(WindowToExpressionType(name.Name().GetIdentifierName()), ExpressionClass::WINDOW),
+      qualified_name {name.Catalog(), name.Schema(), Identifier(StringUtil::Lower(name.Name().GetIdentifierName()))},
+      ignore_nulls(false), distinct(false) {
+}
+
 struct WindowFunctionDefinition {
 	const char *name;
 	ExpressionType expression_type;
@@ -152,7 +158,6 @@ unique_ptr<ParsedExpression> WindowExpression::Deserialize(Deserializer &deseria
 	auto function_name = deserializer.ReadPropertyWithDefault<Identifier>(200, "function_name");
 	auto schema = deserializer.ReadPropertyWithDefault<Identifier>(201, "schema");
 	auto catalog = deserializer.ReadPropertyWithDefault<Identifier>(202, "catalog");
-	result->SetQualifiedName(std::move(catalog), std::move(schema), std::move(function_name));
 
 	// Legacy children deserialization
 	vector<unique_ptr<ParsedExpression>> children;
@@ -160,8 +165,8 @@ unique_ptr<ParsedExpression> WindowExpression::Deserialize(Deserializer &deseria
 	if (!children.empty()) {
 		result->arguments.reserve(children.size());
 		for (auto &child : children) {
-			auto alias = child->GetAlias();
-			result->arguments.emplace_back(std::move(alias), std::move(child));
+			auto name = child->GetAlias();
+			result->arguments.emplace_back(std::move(name), std::move(child));
 		}
 		// Mark this function expression as a legacy function call, so that the binder can handle it accordingly.
 		result->is_legacy_function_call = true;
@@ -200,6 +205,11 @@ unique_ptr<ParsedExpression> WindowExpression::Deserialize(Deserializer &deseria
 	    deserializer.ReadPropertyWithExplicitDefault<QualifiedName>(219, "qualified_name", QualifiedName());
 	if (!qualified_name.Path().empty()) {
 		result->SetQualifiedName(std::move(qualified_name));
+	} else if (function_name.IsSet()) {
+		// the legacy name, written below v2.0.0 or for names without a nested schema path
+		result->SetQualifiedName(std::move(catalog), std::move(schema), std::move(function_name));
+	} else {
+		throw SerializationException("Failed to deserialize WINDOW expression: missing function name");
 	}
 
 	bool is_legacy_function_call = false;
