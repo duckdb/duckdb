@@ -313,6 +313,11 @@ class TestFunctionHeaderDependencies(unittest.TestCase):
         result = self.compile(f'#include "{source.as_posix()}"\n', '-DDEBUG')
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_copy_table_function_binding_compiles_alone(self):
+        source = self.root / 'src/function/copy_function.cpp'
+        result = self.compile(f'#include "{source.as_posix()}"\n')
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_reference_headers_exclude_callback_inputs(self):
         headers = [
             'duckdb/parallel/scan_read_ahead.hpp',
