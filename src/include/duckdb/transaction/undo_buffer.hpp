@@ -15,9 +15,11 @@
 
 namespace duckdb {
 class BufferManager;
+class CatalogEntry;
 class ClientContext;
 class DatabaseInstance;
 class CommitDropState;
+class DuckIndexEntry;
 class DuckTransaction;
 class StorageCommitState;
 class WriteAheadLog;
@@ -49,7 +51,9 @@ public:
 	explicit UndoBuffer(DuckTransaction &transaction, DatabaseInstance &db);
 
 	//! Write a specified entry to the undo buffer
-	UndoBufferReference CreateEntry(UndoFlags type, idx_t len);
+	UndoBufferReference CreateEntry(UndoFlags type, idx_t len, idx_t extra_estimated_size = 0);
+	//! Write a catalog entry to the undo buffer and record its properties
+	UndoBufferReference CreateCatalogEntry(const CatalogEntry &entry, idx_t len);
 
 	bool ChangesMade();
 	UndoBufferProperties GetProperties();
@@ -73,8 +77,13 @@ private:
 	ActiveTransactionState active_transaction_state = ActiveTransactionState::UNSET;
 	//! Number of entries already cleaned up, so that a cleanup that threw part-way can be resumed
 	idx_t cleaned_up_entries = 0;
+	//! Properties maintained incrementally under allocator.lock as entries are created
+	UndoBufferProperties properties;
+	//! Index entries whose initial_index_size may be set after CreateCatalogEntry (guarded by allocator.lock)
+	vector<const_reference<DuckIndexEntry>> index_entries;
 
 private:
+	UndoBufferReference CreateEntryLocked(UndoFlags type, idx_t len, BufferHandle &previous_head_pin);
 	template <class T>
 	void IterateEntries(UndoBuffer::IteratorState &state, T &&callback);
 	template <class T>
