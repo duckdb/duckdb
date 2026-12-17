@@ -241,17 +241,27 @@ struct IntegerSumOperation
 
 //! Counts TRUE values with count semantics: a plain counter state, like count, so that an empty or
 //! all-NULL group holds (and exports) a non-NULL zero state that finalizes to 0 rather than NULL
-struct CountIfOperation {
+struct CountIfOperation : public ClusteredStateCopy {
+	template <class INPUT_TYPE, class STATE>
+	static void UpdateClusteredLocal(STATE &local, const INPUT_TYPE &input) {
+		local += input;
+	}
+
+	template <class INPUT_TYPE, class STATE>
+	static void UpdateClusteredLocal(STATE &local, const INPUT_TYPE &input, idx_t count) {
+		if (input) {
+			local += UnsafeNumericCast<STATE>(count);
+		}
+	}
+
 	template <class INPUT_TYPE, class STATE, class OP>
 	static void Operation(STATE &state, const INPUT_TYPE &input, AggregateUnaryInput &) {
-		state += input;
+		UpdateClusteredLocal<INPUT_TYPE, STATE>(state, input);
 	}
 
 	template <class INPUT_TYPE, class STATE, class OP>
 	static void ConstantOperation(STATE &state, const INPUT_TYPE &input, AggregateUnaryInput &, idx_t count) {
-		if (input) {
-			state += UnsafeNumericCast<STATE>(count);
-		}
+		UpdateClusteredLocal<INPUT_TYPE, STATE>(state, input, count);
 	}
 
 	template <class STATE, class OP>
@@ -261,11 +271,7 @@ struct CountIfOperation {
 
 	template <class STATE, class OP>
 	static void RepeatedCombine(const STATE &source, STATE &target, AggregateInputData &, idx_t count) {
-		STATE repeated_count;
-		if (!TryMultiplyOperator::Operation(source, UnsafeNumericCast<STATE>(count), repeated_count) ||
-		    !TryAddOperator::Operation(target, repeated_count, target)) {
-			throw OutOfRangeException("Overflow in repeated aggregate state combine");
-		}
+		RepeatedStateValue::Add(target, RepeatedStateValue::Multiply(source, count));
 	}
 
 	template <class T, class STATE>

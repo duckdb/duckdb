@@ -121,3 +121,48 @@ query I
 SELECT finalize(combine_aggr(s)) FROM (SELECT count_if(b) EXPORT_STATE s FROM bools GROUP BY g)
 ----
 2
+
+# combining a state with a multiplicity multiplies the count
+query I
+WITH states AS (SELECT count_if(true) EXPORT_STATE AS state FROM range(2))
+SELECT finalize(combine_aggr(state, 3)) FROM states
+----
+6
+
+# a multiplicity that overflows the counter throws
+statement error
+WITH states AS (SELECT count_if(true) EXPORT_STATE AS state FROM range(2))
+SELECT finalize(combine_aggr(state, 4611686018427387904)) FROM states
+----
+Overflow in repeated aggregate state combine
+
+# the propagated lower bound is 0 even when every non-NULL value is TRUE
+statement ok
+CREATE TABLE all_true(g INTEGER, b BOOLEAN);
+
+statement ok
+INSERT INTO all_true VALUES (1, true), (2, NULL);
+
+query I
+SELECT g FROM all_true GROUP BY g HAVING count_if(b) = 0
+----
+2
+
+# the list aggregate of an empty list counts 0
+query I
+SELECT list_aggr([]::BOOLEAN[], 'count_if')
+----
+0
+
+# PIVOT cells without matching rows count 0
+statement ok
+CREATE TABLE pivot_t(k INTEGER, cat VARCHAR, b BOOLEAN);
+
+statement ok
+INSERT INTO pivot_t VALUES (1, 'x', true), (1, 'x', false), (2, 'y', true);
+
+query III
+PIVOT pivot_t ON cat USING count_if(b) GROUP BY k ORDER BY k
+----
+1	1	0
+2	0	1
