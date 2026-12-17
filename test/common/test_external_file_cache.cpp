@@ -84,6 +84,13 @@ public:
 		read_started.wait(guard, [&]() DUCKDB_REQUIRES(lock) { return read_count >= count; });
 	}
 
+	//! Returns false if that many reads did not start within a minute, so that a test fails instead of waiting forever
+	bool TryWaitForReadCount(idx_t count) {
+		annotated_unique_lock<annotated_mutex> guard(lock);
+		return read_started.wait_for(guard, std::chrono::seconds(60),
+		                             [&]() DUCKDB_REQUIRES(lock) { return read_count >= count; });
+	}
+
 	void ReleaseReads() {
 		annotated_lock_guard<annotated_mutex> guard(lock);
 		block_reads = false;
@@ -2519,9 +2526,10 @@ TEST_CASE("A reader of a new version does not get the blocks an older reader too
 	// the first query reads both blocks while the cached file is of version v2: it reads the file, not the directory
 	instance.fs.BlockReads();
 	std::thread reader([&]() { ReadFull(*older, 2 * SIZE); });
-	instance.fs.WaitForReadCount(1);
+	const bool read_started = instance.fs.TryWaitForReadCount(1);
 	instance.fs.ReleaseReads();
 	reader.join();
+	REQUIRE(read_started);
 	REQUIRE(ReadFull(*newer, 2 * SIZE) == string(2 * SIZE, 'B'));
 	// a later reader of version v2 does not find blocks of version v1 either
 	DirectoryCacheInstance later(directory);
@@ -2545,12 +2553,14 @@ TEST_CASE("A block size changed during a fetch does not store bytes under anothe
 			                                  FileFlags::FILE_FLAGS_READ);
 			fetched = ReadFull(*handle, SIZE, SIZE);
 		});
-		writer.fs.WaitForReadCount(1);
+		const bool read_started = writer.fs.TryWaitForReadCount(1);
 		// another connection doubles the block size while block 1 is fetched
 		Connection other(writer.db);
-		REQUIRE(!other.Query("SET external_file_cache_remote_max_block_size=32768")->HasError());
+		const bool size_set = !other.Query("SET external_file_cache_remote_max_block_size=32768")->HasError();
 		writer.fs.ReleaseReads();
 		reader.join();
+		REQUIRE(read_started);
+		REQUIRE(size_set);
 		REQUIRE(fetched == string(SIZE, 'B'));
 	}
 	// with 32 KiB blocks, block 1 is the last 16 KiB of the file
@@ -2577,12 +2587,14 @@ TEST_CASE("Settings that change during a fetch do not store blocks elsewhere", "
 		                                  FileFlags::FILE_FLAGS_READ);
 		fetched = ReadFull(*handle, SIZE);
 	});
-	writer.fs.WaitForReadCount(1);
+	const bool read_started = writer.fs.TryWaitForReadCount(1);
 	// the directory is unset while the block is fetched: the block still goes where the read started
 	Connection other(writer.db);
-	REQUIRE(!other.Query("RESET external_file_cache_directory")->HasError());
+	const bool directory_reset = !other.Query("RESET external_file_cache_directory")->HasError();
 	writer.fs.ReleaseReads();
 	reader.join();
+	REQUIRE(read_started);
+	REQUIRE(directory_reset);
 	REQUIRE(fetched == content.substr(0, SIZE));
 	REQUIRE(ListDirectoryBlocks(directory).size() == 1);
 }
@@ -2690,12 +2702,13 @@ TEST_CASE("Encryption of temporary files enabled during a fetch does not store b
 		                                  FileFlags::FILE_FLAGS_READ);
 		fetched = ReadFull(*handle, SIZE);
 	});
-	writer.fs.WaitForReadCount(1);
+	const bool read_started = writer.fs.TryWaitForReadCount(1);
 	// the block that is being fetched still goes to the directory, as decided when its read started
 	Connection other(writer.db);
 	const bool encryption_set = !other.Query("SET temp_file_encryption=true")->HasError();
 	writer.fs.ReleaseReads();
 	reader.join();
+	REQUIRE(read_started);
 	REQUIRE(encryption_set);
 	REQUIRE(fetched == content.substr(0, SIZE));
 	REQUIRE(ListDirectoryBlocks(directory).size() == 1);
