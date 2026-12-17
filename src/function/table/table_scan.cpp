@@ -1086,8 +1086,9 @@ void TableScanDependency(LogicalDependencyList &entries, const FunctionData *bin
 	entries.AddDependency(bind_data.table);
 }
 
-unique_ptr<NodeStatistics> TableScanCardinality(ClientContext &context, const FunctionData *bind_data_p) {
-	auto &bind_data = bind_data_p->Cast<TableScanBindData>();
+unique_ptr<NodeStatistics> TableScanCardinality(TableFunctionCardinalityInput &input) {
+	auto &context = input.context;
+	auto &bind_data = input.bind_data->Cast<TableScanBindData>();
 	auto &duck_table = bind_data.table.Cast<DuckTableEntry>();
 	auto &local_storage = LocalStorage::Get(context, duck_table.catalog);
 	auto &storage = duck_table.GetStorage();

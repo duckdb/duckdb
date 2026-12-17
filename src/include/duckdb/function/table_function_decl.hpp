@@ -35,6 +35,7 @@ struct TableFunctionGetStatisticsInput;
 struct GetPartitionStatsInput;
 struct TableFunctionGetBindInfoInput;
 struct TableFunctionGetMetricsInput;
+struct TableFunctionCardinalityInput;
 enum class TablePartitionInfo : uint8_t;
 struct PartitionStatistics;
 struct TableFunctionFileBindInput;
@@ -120,8 +121,7 @@ typedef bool (*table_function_supports_pushdown_extract_t)(const FunctionData &b
 typedef double (*table_function_progress_t)(ClientContext &context, const FunctionData *bind_data,
                                             const GlobalTableFunctionState *global_state);
 typedef void (*table_function_dependency_t)(LogicalDependencyList &dependencies, const FunctionData *bind_data);
-typedef unique_ptr<NodeStatistics> (*table_function_cardinality_t)(ClientContext &context,
-                                                                   const FunctionData *bind_data);
+typedef unique_ptr<NodeStatistics> (*table_function_cardinality_t)(TableFunctionCardinalityInput &input);
 typedef void (*table_function_get_metrics_t)(TableFunctionGetMetricsInput &input);
 typedef void (*table_function_pushdown_complex_filter_t)(ClientContext &context, LogicalGet &get,
                                                          optional_ptr<const FunctionData> bind_data,
@@ -237,10 +237,6 @@ public:
 	//! (Optional) cardinality function
 	//! Returns the expected cardinality of this scan
 	table_function_cardinality_t cardinality;
-	//! (Optional) post-filter cardinality function.
-	//! If a function defines pushdown_complex_filter, returns the expected cardinality of the scan after pushing
-	//! filters in pushdown_complex_filter
-	table_function_cardinality_t cardinality_postfilter;
 	//! (Optional) returns profiling metrics for this table scan operator
 	table_function_get_metrics_t get_metrics;
 	//! (Optional) pushdown a set of arbitrary filter expressions, rather than only simple comparisons with a constant

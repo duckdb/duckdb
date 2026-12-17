@@ -121,8 +121,6 @@ public:
 	idx_t EstimateSourceCardinality(ClientContext &context);
 	//! Capture the source point and bound with one callback, before consuming bind data.
 	NodeStatistics EstimateSourceStatistics(ClientContext &context);
-	//! Estimate post-filter cardinality from the source without using this operator's cached estimate.
-	idx_t EstimateSourceCardinalityPostFilter(ClientContext &context);
 	bool TryGetStorageIndex(const ColumnIndex &column_index, StorageIndex &out_index) const;
 	void SetScanOrder(unique_ptr<RowGroupOrderOptions> options);
 	void SetPartitionsToScan(vector<idx_t> partition_indices);

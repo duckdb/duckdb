@@ -301,8 +301,8 @@ static double ReadSingleJSONFileProgress(ClientContext &context, const FunctionD
 	return global_state->Cast<ReadSingleJSONFileGlobalState>().reader->GetProgress();
 }
 
-static unique_ptr<NodeStatistics> ReadSingleJSONFileCardinality(ClientContext &context, const FunctionData *bind_data) {
-	auto &json_data = bind_data->Cast<ReadSingleJSONFileData>();
+static unique_ptr<NodeStatistics> ReadSingleJSONFileCardinality(TableFunctionCardinalityInput &input) {
+	auto &json_data = input.bind_data->Cast<ReadSingleJSONFileData>();
 	idx_t per_file_cardinality = 42;
 	if (json_data.estimated_cardinality_per_file.IsValid()) {
 		per_file_cardinality = json_data.estimated_cardinality_per_file.GetIndex();
