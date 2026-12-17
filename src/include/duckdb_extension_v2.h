@@ -1200,7 +1200,7 @@ typedef struct {
 	(duckdb_v2_vfs_handle file_system, duckdb_v2_vfs_stat_callback_fn callback, duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR(*duckdb_v2_vfs_set_user_data)
 	(duckdb_v2_vfs_handle file_system, duckdb_v2_opaque *data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR (*duckdb_v2_validate_utf8)(const char *text, idx_t text_length, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_utf8_validate)(const char *text, idx_t text_length, duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR(*duckdb_v2_connection_register_multi_file_function)
 	(duckdb_v2_connection_handle conn, duckdb_v2_multi_file_function_handle function, duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR(*duckdb_v2_copy_to_set_statistics_callback)
@@ -3864,7 +3864,7 @@ typedef struct {
 #define duckdb_v2_vfs_set_user_data duckdb_ext_api.duckdb_v2_vfs_set_user_data
 #endif
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
-#define duckdb_v2_validate_utf8 duckdb_ext_api.duckdb_v2_validate_utf8
+#define duckdb_v2_utf8_validate duckdb_ext_api.duckdb_v2_utf8_validate
 #endif
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
 #define duckdb_v2_connection_register_multi_file_function                                                              \

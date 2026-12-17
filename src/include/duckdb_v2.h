@@ -9638,6 +9638,108 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_token_iterator_destroy(duckdb_v2_token_it
 /* --- Struct definitions for tokenizer --- */
 
 /* ============================================================================
+ * MODULE: utf8
+ * ============================================================================ */
+
+/* --- Enums for utf8 --- */
+
+/* --- Struct forward declarations for utf8 --- */
+
+/* --- Types for utf8 --- */
+
+/* --- Constants for utf8 --- */
+
+/* --- Function pointer typedefs for utf8 --- */
+
+/* --- Functions for utf8 --- */
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Validates all `text_length` bytes of `text` as UTF-8, including bytes after embedded NUL characters.
+ *
+ * Returns ERROR_INPUT_INVALID if any of:
+ *
+ * - text is NULL and text_length is nonzero.
+ * - The input contains malformed UTF-8.
+ *
+ * A NULL text with a zero length is valid.
+ *
+ * history:
+ * - unstable: v2.0.0
+ *
+ * @param text The bytes to validate.
+ * @param text_length The length of `text` in bytes. `text` need not be null-terminated and may be NULL only when this
+ * is 0.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via error_info_destroy.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_utf8_validate(const char *text, idx_t text_length,
+                                                     duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Reports how many terminal columns a UTF-8 text takes when it is displayed.
+ *
+ * The width is counted per grapheme cluster, as the width of the cluster's first codepoint: a combining mark adds
+ * nothing and a wide character counts two. This is the measure DuckDB's own box renderer aligns columns with, so a
+ * client that lays out text itself agrees with it.
+ *
+ * The text is checked to be valid UTF-8 first, unless the caller states that this is already known. A renderer measures
+ * every value it shows, and the check then costs about as much as the measuring: a caller that measures text it
+ * validated before, with `duckdb_v2_utf8_validate()`, or that reads it from a VARCHAR value, which is always valid,
+ * passes is_valid_utf8 as true and skips it. What the function reports for text that is passed as valid and is not is
+ * unspecified.
+ *
+ * Returns ERROR_INPUT_INVALID if text is NULL and text_length is nonzero, or if is_valid_utf8 is false and the input is
+ * not valid UTF-8.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param text The bytes to measure.
+ * @param text_length The length of `text` in bytes. `text` need not be null-terminated and may be NULL only when this
+ * is 0.
+ * @param is_valid_utf8 Whether the caller already knows the text to be valid UTF-8. False makes the function check it.
+ * @param out_width Receives the width in terminal columns.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via error_info_destroy.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_utf8_render_width(const char *text, idx_t text_length, bool is_valid_utf8,
+                                                         idx_t *out_width, duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Finds the end of the grapheme cluster that starts at a byte position of a UTF-8 text, and its display width.
+ *
+ * A grapheme cluster is what a reader sees as one character; it can span several codepoints. A client that truncates or
+ * wraps text to a width walks it cluster by cluster with this function, cutting only at the positions it reports.
+ *
+ * The text must be valid UTF-8, as `duckdb_v2_utf8_validate()` checks and as every VARCHAR value is, and `position`
+ * must be the start of a cluster: 0, or a position this function reported. The function does not validate the text.
+ *
+ * Returns ERROR_INPUT_INVALID if text is NULL, or if position is not below text_length.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param text The text.
+ * @param text_length The length of `text` in bytes. `text` need not be null-terminated.
+ * @param position The byte position the cluster starts at.
+ * @param out_next_position Receives the byte position after the cluster, which is `text_length` for the last one.
+ * @param out_width Receives the width of the cluster in terminal columns, as `duckdb_v2_utf8_render_width()` counts it.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via error_info_destroy.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_utf8_next_grapheme_cluster(const char *text, idx_t text_length, idx_t position,
+                                                                  idx_t *out_next_position, idx_t *out_width,
+                                                                  duckdb_v2_error_info_handle *err);
+#endif
+
+/* --- Struct definitions for utf8 --- */
+
+/* ============================================================================
  * MODULE: vector
  * ============================================================================ */
 
@@ -10236,90 +10338,6 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_bignum_decode(const uint8_t *in_data, idx
 DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_bignum_encode(const uint8_t *in_data, idx_t in_length, bool is_negative,
                                                      uint8_t *out_data, idx_t out_capacity, idx_t *out_length,
                                                      duckdb_v2_error_info_handle *err);
-#endif
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
- * Validates all `text_length` bytes of `text` as UTF-8, including bytes after embedded NUL characters.
- *
- * Returns ERROR_INPUT_INVALID if any of:
- *
- * - text is NULL and text_length is nonzero.
- * - The input contains malformed UTF-8.
- *
- * A NULL text with a zero length is valid.
- *
- * history:
- * - unstable: v2.0.0
- *
- * @param text The bytes to validate.
- * @param text_length The length of `text` in bytes. `text` need not be null-terminated and may be NULL only when this
- * is 0.
- * @param err Optional. On failure, receives an opaque info handle the caller must destroy via error_info_destroy.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_validate_utf8(const char *text, idx_t text_length,
-                                                     duckdb_v2_error_info_handle *err);
-#endif
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
- * Reports how many terminal columns a UTF-8 text takes when it is displayed.
- *
- * The width is counted per grapheme cluster, as the width of the cluster's first codepoint: a combining mark adds
- * nothing and a wide character counts two. This is the measure DuckDB's own box renderer aligns columns with, so a
- * client that lays out text itself agrees with it.
- *
- * The text is checked to be valid UTF-8 first, unless the caller states that this is already known. A renderer measures
- * every value it shows, and the check then costs about as much as the measuring: a caller that measures text it
- * validated before, with `duckdb_v2_validate_utf8()`, or that reads it from a VARCHAR value, which is always valid,
- * passes is_valid_utf8 as true and skips it. What the function reports for text that is passed as valid and is not is
- * unspecified.
- *
- * Returns ERROR_INPUT_INVALID if text is NULL and text_length is nonzero, or if is_valid_utf8 is false and the input is
- * not valid UTF-8.
- *
- * history:
- * - unstable: v2.1.0
- *
- * @param text The bytes to measure.
- * @param text_length The length of `text` in bytes. `text` need not be null-terminated and may be NULL only when this
- * is 0.
- * @param is_valid_utf8 Whether the caller already knows the text to be valid UTF-8. False makes the function check it.
- * @param out_width Receives the width in terminal columns.
- * @param err Optional. On failure, receives an opaque info handle the caller must destroy via error_info_destroy.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_utf8_render_width(const char *text, idx_t text_length, bool is_valid_utf8,
-                                                         idx_t *out_width, duckdb_v2_error_info_handle *err);
-#endif
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
- * Finds the end of the grapheme cluster that starts at a byte position of a UTF-8 text, and its display width.
- *
- * A grapheme cluster is what a reader sees as one character; it can span several codepoints. A client that truncates or
- * wraps text to a width walks it cluster by cluster with this function, cutting only at the positions it reports.
- *
- * The text must be valid UTF-8, as `duckdb_v2_validate_utf8()` checks and as every VARCHAR value is, and `position`
- * must be the start of a cluster: 0, or a position this function reported. The function does not validate the text.
- *
- * Returns ERROR_INPUT_INVALID if text is NULL, or if position is not below text_length.
- *
- * history:
- * - unstable: v2.1.0
- *
- * @param text The text.
- * @param text_length The length of `text` in bytes. `text` need not be null-terminated.
- * @param position The byte position the cluster starts at.
- * @param out_next_position Receives the byte position after the cluster, which is `text_length` for the last one.
- * @param out_width Receives the width of the cluster in terminal columns, as `duckdb_v2_utf8_render_width()` counts it.
- * @param err Optional. On failure, receives an opaque info handle the caller must destroy via error_info_destroy.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_utf8_next_grapheme_cluster(const char *text, idx_t text_length, idx_t position,
-                                                                  idx_t *out_next_position, idx_t *out_width,
-                                                                  duckdb_v2_error_info_handle *err);
 #endif
 
 /* --- Struct definitions for vector --- */

@@ -36,7 +36,7 @@ std::string_view string_view_array::operator[](idx_t i) const {
 
 using namespace duckdb::capiv2;
 
-DUCKDB_V2_ERROR duckdb_v2_validate_utf8(const char *text, idx_t text_length, duckdb_v2_error_info_handle *err) {
+DUCKDB_V2_ERROR duckdb_v2_utf8_validate(const char *text, idx_t text_length, duckdb_v2_error_info_handle *err) {
 	return WithErrorHandler(err, [&]() {
 		auto bytes = Convert(text, text_length);
 		if (!duckdb::Utf8Proc::IsValid(bytes.data(), bytes.size())) {

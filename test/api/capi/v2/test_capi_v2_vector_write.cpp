@@ -94,20 +94,20 @@ TEST_CASE("V2: UTF-8 text is walked one grapheme cluster at a time", "[capi_v2][
 TEST_CASE("V2: UTF-8 validation reports input errors", "[capi_v2][vector_write]") {
 	duckdb_v2_error_info_handle error = nullptr;
 	std::string_view text_str = {nullptr, 0};
-	REQUIRE(duckdb_v2_validate_utf8(text_str.data(), text_str.size(), &error) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_utf8_validate(text_str.data(), text_str.size(), &error) == DUCKDB_V2_ERROR_NONE);
 	REQUIRE(error == nullptr);
 	std::string_view text_str2 = "🦆";
-	REQUIRE(duckdb_v2_validate_utf8(text_str2.data(), text_str2.size(), &error) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_utf8_validate(text_str2.data(), text_str2.size(), &error) == DUCKDB_V2_ERROR_NONE);
 	const std::string embedded_nul("a\0b", 3);
 	auto embedded_nul_str = std::string_view(embedded_nul);
-	REQUIRE(duckdb_v2_validate_utf8(embedded_nul_str.data(), embedded_nul_str.size(), &error) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_utf8_validate(embedded_nul_str.data(), embedded_nul_str.size(), &error) == DUCKDB_V2_ERROR_NONE);
 	std::string_view text_str3 = "\xFF";
-	REQUIRE(duckdb_v2_validate_utf8(text_str3.data(), text_str3.size(), &error) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_utf8_validate(text_str3.data(), text_str3.size(), &error) == DUCKDB_V2_ERROR_INPUT_INVALID);
 	REQUIRE(error != nullptr);
 	duckdb_v2_error_info_destroy(&error);
-	REQUIRE(duckdb_v2_validate_utf8(nullptr, 1, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
-	REQUIRE(duckdb_v2_validate_utf8(nullptr, 1, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
-	REQUIRE(duckdb_v2_validate_utf8(nullptr, 0, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_utf8_validate(nullptr, 1, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_utf8_validate(nullptr, 1, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_utf8_validate(nullptr, 0, nullptr) == DUCKDB_V2_ERROR_NONE);
 }
 
 // These tests almost always assume a vector is 2048 rows to write into, so only run them if that is the case

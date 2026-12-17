@@ -2725,7 +2725,7 @@ auto Vector::SetString(idx_t index, varchar_t value) -> void {
 
 void ValidateUTF8(std::string_view text) {
 	auto text_str = ToStr(text);
-	CheckedAPICall(duckdb_v2_validate_utf8, text_str.data(), text_str.size());
+	CheckedAPICall(duckdb_v2_utf8_validate, text_str.data(), text_str.size());
 }
 
 auto UTF8RenderWidth(std::string_view text, bool is_valid_utf8) -> idx_t {
