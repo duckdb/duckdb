@@ -8,6 +8,7 @@
 #include "duckdb/parser/common_table_expression_info.hpp"
 #include "duckdb/parser/statement/select_statement.hpp"
 #include "duckdb/parser/query_node.hpp"
+#include "duckdb/function/macro_function.hpp"
 #include "duckdb/parser/result_modifier.hpp"
 #include "duckdb/planner/tableref/bound_at_clause.hpp"
 #include "duckdb/planner/bound_result_modifier.hpp"
@@ -326,13 +327,27 @@ unique_ptr<CommonTableExpressionInfo> CommonTableExpressionInfo::Deserialize(Des
 	return result;
 }
 
+void CommonTableExpressionMacro::Serialize(Serializer &serializer) const {
+	serializer.WritePropertyWithDefault<Identifier>(100, "name", name);
+	serializer.WritePropertyWithDefault<vector<unique_ptr<MacroFunction>>>(101, "functions", functions);
+}
+
+CommonTableExpressionMacro CommonTableExpressionMacro::Deserialize(Deserializer &deserializer) {
+	CommonTableExpressionMacro result;
+	deserializer.ReadPropertyWithDefault<Identifier>(100, "name", result.name);
+	deserializer.ReadPropertyWithDefault<vector<unique_ptr<MacroFunction>>>(101, "functions", result.functions);
+	return result;
+}
+
 void CommonTableExpressionMap::Serialize(Serializer &serializer) const {
 	serializer.WritePropertyWithDefault<InsertionOrderPreservingMap<unique_ptr<CommonTableExpressionInfo>, Identifier, identifier_map_t<idx_t>>>(100, "map", map);
+	serializer.WritePropertyWithDefault<vector<CommonTableExpressionMacro>>(101, "macros", GetMacrosForSerialization(serializer));
 }
 
 CommonTableExpressionMap CommonTableExpressionMap::Deserialize(Deserializer &deserializer) {
 	CommonTableExpressionMap result;
 	deserializer.ReadPropertyWithDefault<InsertionOrderPreservingMap<unique_ptr<CommonTableExpressionInfo>, Identifier, identifier_map_t<idx_t>>>(100, "map", result.map);
+	deserializer.ReadPropertyWithDefault<vector<CommonTableExpressionMacro>>(101, "macros", result.macros);
 	return result;
 }
 
