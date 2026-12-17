@@ -411,6 +411,150 @@ TEST_CASE("Compressed materialization uses cast-owned proofs", "[optimizer][cast
 	REQUIRE(CHECK_COLUMN(result, 0, {8128}));
 }
 
+#ifndef DEBUG
+struct IdentityCast {
+	template <class SRC, class DST>
+	static DST Operation(SRC input) {
+		return static_cast<DST>(input);
+	}
+};
+
+static bool BigintToTinyintIdentityCast(Vector &source, Vector &result, idx_t count, CastParameters &parameters) {
+	return VectorCastHelpers::TemplatedCastLoop<int64_t, int8_t, IdentityCast>(source, result, count, parameters);
+}
+
+static string ExplainPhysicalPlan(Connection &connection, const string &sql) {
+	auto result = connection.Query("EXPLAIN " + sql);
+	REQUIRE_NO_FAIL(*result);
+	for (idx_t row = 0; row < result->RowCount(); row++) {
+		if (result->Collection().GetValue(0, row).ToString() == "physical_plan") {
+			return result->Collection().GetValue(1, row).ToString();
+		}
+	}
+	FAIL("Missing physical_plan row in EXPLAIN output");
+	return "";
+}
+
+static bool PlanContainsFunction(const LogicalOperator &op, const string &name) {
+	bool found = false;
+	LogicalOperatorVisitor::EnumerateExpressions(op, [&](const unique_ptr<Expression> *expr) {
+		ExpressionIterator::VisitExpression<BoundFunctionExpression>(**expr,
+		                                                             [&](const BoundFunctionExpression &function) {
+			                                                             if (function.Function().GetName() == name) {
+				                                                             found = true;
+			                                                             }
+		                                                             });
+	});
+	if (found) {
+		return true;
+	}
+	for (auto &child : op.children) {
+		if (PlanContainsFunction(*child, name)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+TEST_CASE("Compressed materialization skips small integer aggregate casts", "[optimizer][compressed_materialization]") {
+	DuckDB db;
+	Connection connection(db);
+	REQUIRE_NO_FAIL(connection.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(connection.Query("SET profiling_renderer_settings = MAP {'operator_casing': 'upper'}"));
+	REQUIRE_NO_FAIL(connection.Query(
+	    "CREATE TABLE t_2048 AS SELECT chr(65 + (hash(i) % 26)::INTEGER) AS s, (hash(i) % 26)::BIGINT AS k, "
+	    "(hash(i) % 26)::HUGEINT AS h, (2000 + (hash(i) % 26))::INTEGER AS off, (i % 5)::BIGINT AS b, "
+	    "(i % 3)::BIGINT AS c FROM range(2048) r(i)"));
+	REQUIRE_NO_FAIL(connection.Query(
+	    "CREATE TABLE t_2049 AS SELECT chr(65 + (hash(i) % 26)::INTEGER) AS s, (hash(i) % 26)::BIGINT AS k, "
+	    "(i % 5)::BIGINT AS b, (i % 3)::BIGINT AS c FROM range(2049) r(i)"));
+	REQUIRE_NO_FAIL(connection.Query("CREATE TABLE t_1000 AS SELECT (i % 10)::BIGINT AS a, (i % 5)::BIGINT AS b, "
+	                                 "(i % 3)::BIGINT AS c FROM range(1000) r(i)"));
+
+	// Perfect hashing is preserved for small VARCHAR, HUGEINT, BIGINT, and mixed group keys at the 2048 cutoff
+	REQUIRE(
+	    ExplainPhysicalPlan(connection, "SELECT k, count(*) FROM t_2048 GROUP BY k").find("PERFECT_HASH_GROUP_BY") !=
+	    string::npos);
+	REQUIRE(
+	    ExplainPhysicalPlan(connection, "SELECT s, count(*) FROM t_2048 GROUP BY s").find("PERFECT_HASH_GROUP_BY") !=
+	    string::npos);
+	REQUIRE(
+	    ExplainPhysicalPlan(connection, "SELECT h, count(*) FROM t_2048 GROUP BY h").find("PERFECT_HASH_GROUP_BY") !=
+	    string::npos);
+	REQUIRE(ExplainPhysicalPlan(connection, "SELECT k, s, count(*) FROM t_2048 GROUP BY k, s")
+	            .find("PERFECT_HASH_GROUP_BY") != string::npos);
+
+	connection.BeginTransaction();
+	// ORDER BY still compresses small inputs
+	auto small_order = CountPlanCasts(*OptimizeQuery(connection, "SELECT k FROM t_2048 ORDER BY k"));
+	REQUIRE(small_order.specialized + small_order.checked > 0);
+
+	// 8-64-bit integer GROUP BY / DISTINCT skips CAST at 2048 rows, compresses at 2049 rows
+	auto small_group = CountPlanCasts(*OptimizeQuery(connection, "SELECT k, count(*) FROM t_2048 GROUP BY k"));
+	REQUIRE(small_group.specialized + small_group.checked == 0);
+
+	auto small_distinct = CountPlanCasts(*OptimizeQuery(connection, "SELECT DISTINCT k FROM t_2048"));
+	REQUIRE(small_distinct.specialized + small_distinct.checked == 0);
+
+	auto small_computed =
+	    CountPlanCasts(*OptimizeQuery(connection, "SELECT k * 2, count(*) FROM t_2048 GROUP BY k * 2"));
+	REQUIRE(small_computed.specialized + small_computed.checked == 0);
+
+	// Removing a parent operator (e.g., redundant LIMIT) does not re-compress an already-propagated aggregate
+	auto small_limit =
+	    CountPlanCasts(*OptimizeQuery(connection, "SELECT k, count(*) FROM t_2048 GROUP BY k LIMIT 5000"));
+	REQUIRE(small_limit.specialized + small_limit.checked == 0);
+
+	// Offset-encoded integer keys (no value-preserving narrowing cast) keep function-based compression at 2048 rows
+	auto offset_plan = OptimizeQuery(connection, "SELECT off, count(*) FROM t_2048 GROUP BY off");
+	REQUIRE(PlanContainsFunction(*offset_plan, "__internal_compress_integral_utinyint"));
+
+	auto large_group = CountPlanCasts(*OptimizeQuery(connection, "SELECT k, count(*) FROM t_2049 GROUP BY k"));
+	REQUIRE(large_group.specialized + large_group.checked > 0);
+
+	// HUGEINT (128-bit) still compresses at 2048 rows so it remains eligible for perfect hashing
+	auto huge_group = CountPlanCasts(*OptimizeQuery(connection, "SELECT h, count(*) FROM t_2048 GROUP BY h"));
+	REQUIRE(huge_group.specialized + huge_group.checked > 0);
+
+	// Mixed key: BIGINT skips CAST while VARCHAR is still compressed via function
+	auto mixed_group = CountPlanCasts(*OptimizeQuery(connection, "SELECT k, s, count(*) FROM t_2048 GROUP BY k, s"));
+	REQUIRE(mixed_group.specialized + mixed_group.checked == 0);
+
+	// Unknown input max cardinality keeps compression
+	auto unknown_max = CountPlanCasts(
+	    *OptimizeQuery(connection, "SELECT a, count(*) FROM (SELECT a FROM t_1000, range(a) u(x)) GROUP BY a"));
+	REQUIRE(unknown_max.specialized + unknown_max.checked > 0);
+
+	// keep ROLLUP as a single aggregate with multiple grouping sets instead of a cascade of single-set aggregates
+	REQUIRE_NO_FAIL(connection.Query("SET disabled_optimizers='grouping_sets'"));
+
+	// 1000 input rows with 4 ROLLUP grouping sets has output max cardinality 3001, but input max cardinality 1000 <=
+	// 2048
+	auto small_rollup =
+	    CountPlanCasts(*OptimizeQuery(connection, "SELECT a, b, c, count(*) FROM t_1000 GROUP BY ROLLUP(a, b, c)"));
+	REQUIRE(small_rollup.specialized + small_rollup.checked == 0);
+
+	// 2049 input rows exceeds the 2048 threshold -> compressed
+	auto large_rollup =
+	    CountPlanCasts(*OptimizeQuery(connection, "SELECT k, b, c, count(*) FROM t_2049 GROUP BY ROLLUP(k, b, c)"));
+	REQUIRE(large_rollup.specialized + large_rollup.checked > 0);
+	connection.Rollback();
+
+	// A value-preserving BIGINT -> TINYINT cast without a statistics callback falls back to function compression
+	DuckDB custom_db;
+	Connection custom_connection(custom_db);
+	auto &custom_casts = DBConfig::GetConfig(*custom_connection.context).GetCastFunctions();
+	custom_casts.RegisterCastFunction(LogicalType::BIGINT, LogicalType::TINYINT,
+	                                  BoundCastInfo(BigintToTinyintIdentityCast));
+	REQUIRE_NO_FAIL(
+	    custom_connection.Query("CREATE TABLE t_2048 AS SELECT (hash(i) % 26)::BIGINT AS k FROM range(2048) r(i)"));
+	custom_connection.BeginTransaction();
+	auto fallback_plan = OptimizeQuery(custom_connection, "SELECT k, count(*) FROM t_2048 GROUP BY k");
+	REQUIRE(PlanContainsFunction(*fallback_plan, "__internal_compress_integral_utinyint"));
+	custom_connection.Rollback();
+}
+#endif
+
 TEST_CASE("Custom casts without statistics callbacks are not specialized", "[optimizer][cast]") {
 	DuckDB db;
 	Connection connection(db);

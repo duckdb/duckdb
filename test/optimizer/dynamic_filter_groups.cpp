@@ -539,6 +539,10 @@ TEST_CASE("Runtime IN row policy follows each target's filter eligibility", "[dy
 	ht->GetSinkCollection().FlushAppendState(append_state);
 	ht->Unpartition();
 	REQUIRE(ht->Count() == build_count);
+	const bool perfect_bitmap = !allow_bloom && !multiple_keys && !strings && !wide_span;
+	if (perfect_bitmap) {
+		REQUIRE(ht->TryInitializePerfectHashTable());
+	}
 
 	JoinFilterPushdownInfo pushdown;
 	pushdown.join_condition = {0};
@@ -575,7 +579,18 @@ TEST_CASE("Runtime IN row policy follows each target's filter eligibility", "[dy
 		REQUIRE(filter.type ==
 		        (expect_prf ? DeferredRuntimeFilterType::PREFIX_RANGE : DeferredRuntimeFilterType::BLOOM_FILTER));
 	}
-	if (expect_prf) {
+	if (expect_prf && perfect_bitmap) {
+		// The scan requested a PRF, but the join has no separate filter to populate.
+		REQUIRE_FALSE(ht->GetPrefixRangeFilter(0));
+		REQUIRE_FALSE(ht->ShouldBuildPrefixRangeFilter());
+		ht->AllocatePointerTable();
+		ht->InitializePointerTable(0, ht->capacity);
+		ht->Finalize(0, ht->GetDataCollection().ChunkCount(), false);
+		auto filter = ht->PublishScanPrefixRangeFilter(0);
+		REQUIRE(filter);
+		SelectionVector matches(build_count);
+		REQUIRE(filter->LookupKeys(keys.data[0], matches, build_count) == build_count);
+	} else if (expect_prf) {
 		REQUIRE(ht->GetPrefixRangeFilter(0));
 		REQUIRE_FALSE(ht->GetPrefixRangeFilter(0)->IsInitialized());
 	} else {

@@ -2,6 +2,7 @@
 #include "test_helpers.hpp"
 
 #include "duckdb/common/limits.hpp"
+#include "duckdb/common/shared_ptr.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
@@ -11,6 +12,23 @@
 #include "duckdb/storage/statistics/numeric_stats.hpp"
 
 using namespace duckdb;
+
+TEST_CASE("Perfect hash scan filters retain the numeric membership words", "[filter][prefix_range]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto words = make_shared_ptr<HugeAllocation>(BufferAllocator::Get(*con.context).AllocateHuge(2 * sizeof(uint64_t)));
+	auto data = reinterpret_cast<uint64_t *>(words->get());
+	data[0] = ~uint64_t(0);
+	// 65 numeric keys followed by the separate NULL slot.
+	data[1] = 3;
+	weak_ptr<HugeAllocation> owner = words;
+	auto filter = PrefixRangeFilter::FromMembershipBitmap(Value::INTEGER(-64), 65, std::move(words));
+	REQUIRE_FALSE(owner.expired());
+	REQUIRE(filter->LookupRange(Value::INTEGER(-64), Value::INTEGER(0)) == FilterPropagateResult::FILTER_ALWAYS_TRUE);
+	REQUIRE(filter->LookupRange(Value::INTEGER(1), Value::INTEGER(1)) == FilterPropagateResult::FILTER_ALWAYS_FALSE);
+	filter.reset();
+	REQUIRE(owner.expired());
+}
 
 TEST_CASE("Prefix range membership collisions follow the configured representation", "[filter][prefix_range]") {
 	DuckDB db(nullptr);
