@@ -18405,7 +18405,9 @@ typedef enum DUCKDB_V2_VFS_PROPERTY {
 	 * Whether a path of the file system can be a pipe. It defaults to true, and the engine then asks the "stat"
 	 * callback whenever it needs to know, which readers do on every open of a file, some of them several times. Set it
 	 * to false for a file system without pipes, such as an object store, where every "stat" is a request: the engine
-	 * then answers that no path is a pipe without calling the "stat" callback.
+	 * then answers that no path is a pipe without calling the "stat" callback. Setting false is a promise for every
+	 * path the file system claims: its callbacks must then not report `FILE_TYPE_PIPE`, so an overlay sets it to false
+	 * only if no file system it wraps has pipes.
 	 */
 	DUCKDB_V2_VFS_PROPERTY_HAS_PIPES = 1,
 	DUCKDB_V2_VFS_PROPERTY_MAX_ENUM = 0x7FFFFFFF,
