@@ -762,11 +762,12 @@ TEST_CASE("Detached aggregate states survive later producer export", "[radix_ht_
 	auto &global = fixture.Global();
 	global.config.SetRadixBitsToExternal();
 	// Fill the budget so the next payload exports
-	global.total_arena_size += global.ArenaBudget();
+	const auto bump = global.ArenaBudget();
+	global.total_arena_size += bump;
 	fixture.SetPayload(second);
 	fixture.Sink();
 	REQUIRE(fixture.Local().contribution->exported_bytes > 0);
-	global.total_arena_size -= global.ArenaBudget();
+	global.total_arena_size -= bump;
 	auto result = fixture.radix->CreateHT(*fixture.con.context, 2 * STANDARD_VECTOR_SIZE, 0);
 	for (auto &input : detached) {
 		result->Combine(*input.data);
@@ -1307,14 +1308,15 @@ TEST_CASE("State export retires aggregate telemetry even after another worker co
 		fixture.Combine(1);
 		REQUIRE(PublishedNativeCount(fixture.Global()) > 0);
 		fixture.SetPayload(Value(string(2048, 'p')));
-		fixture.Global().total_arena_size += fixture.Global().ArenaBudget();
+		const auto bump = fixture.Global().ArenaBudget();
+		fixture.Global().total_arena_size += bump;
 		for (idx_t offset = 0; offset < 65536 && (local.contribution->exported_bytes == 0);
 		     offset += STANDARD_VECTOR_SIZE) {
 			fixture.Keys(offset, 65536);
 			fixture.Sink();
 		}
 		REQUIRE_FALSE((local.contribution->exported_bytes == 0));
-		fixture.Global().total_arena_size -= fixture.Global().ArenaBudget();
+		fixture.Global().total_arena_size -= bump;
 		REQUIRE(fixture.Global().external);
 		REQUIRE_FALSE(local.ht->GetAdaptivityState().HLLEnabled());
 		REQUIRE(local.spilling);

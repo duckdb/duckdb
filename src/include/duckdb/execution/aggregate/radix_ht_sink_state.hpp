@@ -50,7 +50,7 @@ public:
 	idx_t ArenaBudget() const;
 	//! Whether the arenas no longer fit the arena budget
 	bool StatePressureExceeded(const RadixHTLocalSinkState &lstate) const;
-	//! HT size without the arena when there is no spill plan: the arena then stays in memory whatever the sink does
+	//! HT size without the arena, which only an export can spill
 	idx_t SpillableSize(const RadixHTLocalSinkState &lstate) const;
 
 public:
