@@ -98,6 +98,6 @@ struct PreparedStatementReplacement {
 
 public:
 	//! Whether an EXECUTE binds with its values instead when preparing its statement again fails with this error
-	static bool CanFallBack(ExceptionType type);
+	static bool CanFallBack(const PreparedExecution &execution, ExceptionType type);
 };
 } // namespace duckdb

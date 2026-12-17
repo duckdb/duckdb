@@ -933,10 +933,17 @@ TEST_CASE("An EXECUTE after a search path change binds the statement once", "[ap
 	auto &stored = ClientData::Get(*con.context).prepared_statements[Identifier("q_value")];
 	auto &slot = *stored->value_map[Identifier("1")];
 	REQUIRE(slot.GetValue().IsNull());
-}
 
-static void NeedsConstantExec(DataChunk &args, ExpressionState &state, Vector &result) {
-	result.Reference(args.data[0]);
+	// after filter pushdown invalidated its parameter the statement keeps no plan and no value either
+	REQUIRE_NO_FAIL(con.Query("CREATE MACRO s1.duckdb_tables() AS TABLE SELECT 'x' AS table_name"));
+	REQUIRE_NO_FAIL(con.Query("SET schema = 's1'"));
+	REQUIRE_NO_FAIL(
+	    con.Query("PREPARE q_pushed AS SELECT count(*) FROM duckdb_tables() WHERE table_name = $1::VARCHAR"));
+	REQUIRE_NO_FAIL(con.Query("SET schema = 'main'"));
+	REQUIRE_NO_FAIL(con.Query("EXECUTE q_pushed('x')"));
+	auto &pushed = ClientData::Get(*con.context).prepared_statements[Identifier("q_pushed")];
+	REQUIRE(!pushed->physical_plan);
+	REQUIRE(pushed->value_map[Identifier("1")]->GetValue().IsNull());
 }
 
 static atomic<idx_t> needs_constant_binds {0};
@@ -979,12 +986,12 @@ static void InspectPrepare(OptimizerExtensionInput &input, unique_ptr<LogicalOpe
 TEST_CASE("An EXECUTE after a search path change keeps the statement it cannot prepare again", "[api]") {
 	DuckDB db(nullptr);
 	Connection con(db);
-	ScalarFunction needs_constant("needs_constant", {LogicalType::VARCHAR}, LogicalType::VARCHAR, NeedsConstantExec,
-	                              NeedsConstantBind);
+	ScalarFunction needs_constant("needs_constant", {LogicalType::VARCHAR}, LogicalType::VARCHAR,
+	                              ScalarFunction::NopFunction, NeedsConstantBind);
 	ScalarFunction needs_constant_fatal("needs_constant_fatal", {LogicalType::VARCHAR}, LogicalType::VARCHAR,
-	                                    NeedsConstantExec, NeedsConstantFatalBind);
+	                                    ScalarFunction::NopFunction, NeedsConstantFatalBind);
 	ScalarFunction needs_constant_internal("needs_constant_internal", {LogicalType::VARCHAR}, LogicalType::VARCHAR,
-	                                       NeedsConstantExec, NeedsConstantInternalBind);
+	                                       ScalarFunction::NopFunction, NeedsConstantInternalBind);
 	for (auto &function : {needs_constant, needs_constant_fatal, needs_constant_internal}) {
 		CreateScalarFunctionInfo info(function);
 		con.context->RunFunctionInTransaction(

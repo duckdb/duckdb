@@ -338,19 +338,26 @@ static bool IsExplainAnalyze(ClientContext &context, SQLStatement *statement) {
 static void PlanReplacement(ClientContext &context, PreparedStatementReplacement &replacement) {
 	auto planner = std::move(replacement.planner);
 	try {
+		// optimized with the values of this execution, so a parameter that optimization invalidates still runs it
+		replacement.prepared->Bind(context, replacement.execution->bind_values);
 		planner->Optimize();
 		auto physical_timer = QueryProfiler::Get(context).StartTimer<MetricPhysicalPlannerTotalTime>();
 		// planning the prepare leaves the plan of the statement in the prepared statement
 		PhysicalPlanGenerator(context).Plan(std::move(planner->plan));
 	} catch (std::exception &ex) {
 		ErrorData error(ex);
-		if (!PreparedStatementReplacement::CanFallBack(error.Type())) {
+		if (!PreparedStatementReplacement::CanFallBack(*replacement.execution, error.Type())) {
 			throw;
 		}
 		// later executions under this path bind with their values
 		replacement.plan_source = ReplacementPlan::NONE;
 		auto &search_path = ClientData::Get(context).catalog_search_path->GetPaths();
 		replacement.prepared = replacement.prepared->CopyWithoutPlan(search_path, replacement.prepared->kept_binding);
+	}
+	if (replacement.plan_source == ReplacementPlan::KEEP &&
+	    !replacement.prepared->ParametersFit(context, replacement.execution->bind_values)) {
+		// optimization invalidated a parameter, so the plan serves this execution only
+		replacement.plan_source = ReplacementPlan::THIS_EXECUTION;
 	}
 }
 
@@ -393,8 +400,7 @@ ClientContext::PlannedStatement ClientContext::CreatePreparedStatementInternal(C
 		PlanReplacement(*this, *replacement);
 		auto &prepared = *replacement->prepared;
 		auto &execution = *replacement->execution;
-		if (prepared.physical_plan && prepared.ParametersFit(*this, execution.bind_values)) {
-			prepared.Bind(*this, execution.bind_values);
+		if (prepared.physical_plan) {
 			logical_planner.names = prepared.names;
 			logical_planner.types = prepared.types;
 			logical_planner.reused_statement = replacement->prepared;

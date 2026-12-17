@@ -384,7 +384,11 @@ shared_ptr<PreparedStatementData> Planner::PrepareSQLStatement(unique_ptr<SQLSta
 PreparedStatementReplacement::~PreparedStatementReplacement() {
 }
 
-bool PreparedStatementReplacement::CanFallBack(ExceptionType type) {
+bool PreparedStatementReplacement::CanFallBack(const PreparedExecution &execution, ExceptionType type) {
+	if (execution.bind_values.empty()) {
+		// without arguments the statement prepared again is the statement this execution binds
+		return false;
+	}
 	// errors that invalidate the database, internal errors and interrupts end the EXECUTE
 	return !Exception::InvalidatesDatabase(type) && type != ExceptionType::INTERNAL && type != ExceptionType::INTERRUPT;
 }
@@ -433,8 +437,7 @@ unique_ptr<PreparedStatementReplacement> Planner::PrepareAgain(const Identifier 
 		}
 	} catch (std::exception &ex) {
 		ErrorData error(ex);
-		// without arguments this bind is the bind of the execution
-		if (execution.bind_values.empty() || !PreparedStatementReplacement::CanFallBack(error.Type())) {
+		if (!PreparedStatementReplacement::CanFallBack(execution, error.Type())) {
 			throw;
 		}
 		binds_with_values = true;

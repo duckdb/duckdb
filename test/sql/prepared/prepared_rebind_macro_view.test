@@ -292,6 +292,11 @@ EXECUTE q_pa('year');
 ----
 1011.5
 
+query T
+EXECUTE q_pa('year');
+----
+1011
+
 statement ok
 SET schema = 'd1_pc';
 

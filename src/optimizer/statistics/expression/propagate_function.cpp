@@ -6,6 +6,7 @@
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
+#include "duckdb/planner/expression/bound_parameter_expression.hpp"
 #include "duckdb/storage/statistics/numeric_stats.hpp"
 #include "duckdb/storage/statistics/string_stats.hpp"
 
@@ -257,9 +258,9 @@ unique_ptr<BaseStatistics> StatisticsPropagator::PropagateExpression(BoundFuncti
 	for (auto &child : func.GetChildrenMutable()) {
 		auto stat = PropagateExpression(child);
 		has_all_null_argument = has_all_null_argument || HasNoValidValue(stat.get());
-		// an invalidated parameter has no statistics until it is rebound at execution
+		// a function over a parameter that optimization invalidated gets no statistics
 		if (child->GetExpressionType() == ExpressionType::VALUE_PARAMETER &&
-		    child->GetReturnType().id() == LogicalTypeId::SQLNULL) {
+		    child->Cast<BoundParameterExpression>().ParameterData()->return_type.id() == LogicalTypeId::INVALID) {
 			has_invalidated_parameter = true;
 		}
 		// neither does an input whose type depends on an unresolved parameter
