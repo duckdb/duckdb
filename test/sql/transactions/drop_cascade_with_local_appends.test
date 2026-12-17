@@ -128,8 +128,12 @@ BEGIN
 statement ok
 CREATE TABLE s4.t AS SELECT (i * 2654435761) % 4294967291 AS i FROM range(700000) t(i)
 
+statement ok
+SET VARIABLE s4_peak_blocks = (SELECT total_blocks - free_blocks FROM pragma_database_size())
+
+# the appends wrote more blocks than the checkpoint metadata can account for
 query I
-SELECT total_blocks - free_blocks > getvariable('s4_used_blocks') FROM pragma_database_size()
+SELECT getvariable('s4_peak_blocks') > getvariable('s4_used_blocks') + 1
 ----
 true
 
@@ -142,9 +146,9 @@ COMMIT
 statement ok
 CHECKPOINT
 
-# the blocks the appends wrote are freed
+# the blocks the appends wrote are freed, up to a block of checkpoint metadata
 query I
-SELECT total_blocks - free_blocks <= getvariable('s4_used_blocks') FROM pragma_database_size()
+SELECT total_blocks - free_blocks <= getvariable('s4_used_blocks') + 1 FROM pragma_database_size()
 ----
 true
 
