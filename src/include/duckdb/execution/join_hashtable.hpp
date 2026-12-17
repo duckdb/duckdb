@@ -390,6 +390,7 @@ public:
 	//! Select exact membership after all in-memory finalize tasks and filter merges have completed.
 	//! Returns true if exact membership took over and released the buckets.
 	bool TryEnableExactMembershipLookup();
+	void MarkFinalized();
 	//! Probe the HT with the given input chunk, resulting in the given result
 	void Probe(ScanStructure &scan_structure, DataChunk &keys, TupleDataChunkState &key_state, ProbeState &probe_state,
 	           optional_ptr<Vector> precomputed_hashes = nullptr);
@@ -611,6 +612,7 @@ private:
 		return reinterpret_cast<atomic<ht_entry_t> *>(hash_map.get());
 	}
 
+	bool CanShareMembershipBitmap(idx_t key_idx) const;
 	void InitializeMatchFlags(const Vector &rows) const;
 	atomic<bool> &GetMatchFlag(data_ptr_t row) const;
 	idx_t SelectBuildMatches(array_ptr<const data_ptr_t> rows, idx_t &offset, array_ptr<data_ptr_t> result,
@@ -813,12 +815,18 @@ public:
 
 	//! Choose a bounded, exact integer bitmap for this join. A scan may subsequently adopt the filter.
 	void TryInitializeExactProbeFilter(idx_t estimated_probe_count, const Value &min, const Value &max);
-	//! An anti scan may reject a bitmap hit only if each value in the range has its own bit.
-	optional_ptr<PrefixRangeFilter> GetScanPrefixRangeFilter(idx_t key_idx);
-	void MarkPrefixRangeFilterPublished(idx_t key_idx);
+	//! Read a complete integer interval from the finalized build.
+	bool TryGetDenseKeyRange(Value &lower, Value &upper) const;
+	bool HasExactKeyFilter() const {
+		return membership_lookup != MembershipLookup::DISABLED;
+	}
+	//! Use an existing bitmap when available, or build a scan filter within the bit budget.
+	bool PrepareScanPrefixRangeFilter(idx_t key_idx, const Value &min, const Value &max, const uhugeint_t &span,
+	                                  idx_t max_bits);
+	optional_ptr<PrefixRangeFilter> PublishScanPrefixRangeFilter(idx_t key_idx);
 	void InitializePrefixRangeFilter(idx_t key_idx, const Value &min, const Value &max, idx_t max_bits);
 
-	optional_ptr<PrefixRangeFilter> GetPrefixRangeFilter(idx_t key_idx) {
+	optional_ptr<PrefixRangeFilter> GetPrefixRangeFilter(idx_t key_idx) const {
 		if (key_idx >= prefix_range_filters.size()) {
 			return nullptr;
 		}

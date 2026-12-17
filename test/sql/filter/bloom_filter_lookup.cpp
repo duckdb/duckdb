@@ -100,6 +100,43 @@ TEST_CASE("Tuple Bloom pruning requires complete bounds and hashes keys in build
 	bitmap->InsertHashes(hashes);
 	bitmap->Seal(*con.context);
 	REQUIRE(prune() == FilterPropagateResult::NO_PRUNING_POSSIBLE);
+	// NULL contributes one possible hash, even for a key with no numeric bounds.
+	first.Copy(BaseStatistics::FromConstant(Value(types[0])));
+	second.Copy(BaseStatistics::FromConstant(Value::UBIGINT(last)));
+	third.Copy(BaseStatistics::FromConstant(Value::INTEGER(43)));
+	fourth.Copy(BaseStatistics::FromConstant(Value(types[3])));
+	tuple.data[0].SetValue(0, Value(types[0]));
+	tuple.data[3].SetValue(0, Value(types[3]));
+	ChunkHasher::HashColumns(tuple, hashes);
+	bitmap->Initialize(*con.context, 1);
+	bitmap->Seal(*con.context);
+	REQUIRE(prune() == FilterPropagateResult::FILTER_ALWAYS_FALSE);
+	bitmap->Initialize(*con.context, 1);
+	bitmap->InsertHashes(hashes);
+	bitmap->Seal(*con.context);
+	REQUIRE(prune() == FilterPropagateResult::NO_PRUNING_POSSIBLE);
+	// Preserve the numeric bounds so the mixed key must probe its NULL hash.
+	first.Copy(BaseStatistics::FromConstant(Value::TINYINT(-1)));
+	first.SetHasNull();
+	bitmap->Initialize(*con.context, 1);
+	bitmap->Seal(*con.context);
+	REQUIRE(prune() == FilterPropagateResult::FILTER_ALWAYS_FALSE);
+	bitmap->Initialize(*con.context, 1);
+	bitmap->InsertHashes(hashes);
+	bitmap->Seal(*con.context);
+	REQUIRE(prune() == FilterPropagateResult::NO_PRUNING_POSSIBLE);
+
+	// With a wider second key, the first cursor must advance from -1 to NULL.
+	second.Merge(BaseStatistics::FromConstant(Value::UBIGINT(last - 2)));
+	REQUIRE(prune() == FilterPropagateResult::NO_PRUNING_POSSIBLE);
+
+	bitmap->Initialize(*con.context, 1);
+	bitmap->Seal(*con.context);
+	second.Merge(BaseStatistics::FromConstant(Value::UBIGINT(last - 63)));
+	first.Merge(BaseStatistics::FromConstant(Value::TINYINT(-31)));
+	REQUIRE(prune() == FilterPropagateResult::FILTER_ALWAYS_FALSE); // (31 values + NULL) * 64
+	first.Merge(BaseStatistics::FromConstant(Value::TINYINT(-32)));
+	REQUIRE(prune() == FilterPropagateResult::NO_PRUNING_POSSIBLE); // (32 values + NULL) * 64
 }
 
 TEST_CASE("Bloom sector indexing preserves concurrent inserts, folding and mapped probes", "[filter][bloom_filter]") {
@@ -258,6 +295,19 @@ TEST_CASE("Bloom filter selection preserves NULL policy and mapped rows", "[filt
 			BoundFunctionExpression expr(
 			    BoundScalarFunction(BloomFilterScalarFun::GetFunction(LogicalType::BIGINT)), std::move(children),
 			    make_uniq<BloomFilterFunctionData>(filter, filters_null_values, "k", LogicalType::BIGINT, 0.0f, 0ULL));
+			auto prune = [&](const BaseStatistics &stats) {
+				vector<optional_ptr<const BaseStatistics>> bounds {&stats};
+				FunctionStatisticsPruneInput input(expr, expr.BindInfo().get(), bounds);
+				return BloomFilterScalarFun::FilterPrune(input);
+			};
+			auto null_stats = BaseStatistics::FromConstant(Value(LogicalType::BIGINT));
+			REQUIRE(prune(null_stats) == (filters_null_values ? FilterPropagateResult::FILTER_ALWAYS_FALSE
+			                                                  : FilterPropagateResult::FILTER_ALWAYS_TRUE));
+			auto matched_stats = BaseStatistics::FromConstant(Value::BIGINT(11));
+			matched_stats.SetHasNull();
+			REQUIRE(prune(matched_stats) == (filters_null_values ? FilterPropagateResult::NO_PRUNING_POSSIBLE
+			                                                     : FilterPropagateResult::FILTER_ALWAYS_TRUE));
+
 			ExpressionExecutor executor(context, expr);
 
 			for (bool dictionary : {false, true}) {
