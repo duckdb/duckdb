@@ -150,6 +150,9 @@ endloop
 
 # A prepared statement builds its physical plan when it is prepared, which is verified too
 statement ok
+SET disabled_optimizers='unused_columns,statistics_propagation,build_side_probe_side';
+
+statement ok
 PREPARE having_in AS SELECT 0 FROM range(3) HAVING 0 IN (SELECT 0 FROM range(3));
 
 query I
