@@ -150,7 +150,7 @@ static void RestoreArgumentBufferSizes(vector<buffer_ptr<VectorBuffer>> &buffers
 bool ExecuteFunctionState::TryExecuteDenseFunction(DataChunk &args, ExpressionState &state, Vector &result,
                                                    dense_kernel_t kernel) {
 	const auto column_count = args.ColumnCount();
-	if (!CpuBenefitsFromAutoVec() || column_count == 0 || column_count > 2) {
+	if (!DUCKDB_AUTOVEC || column_count == 0 || column_count > 2) {
 		return false;
 	}
 	idx_t lane_width = GetTypeIdSize(result.GetType().InternalType());

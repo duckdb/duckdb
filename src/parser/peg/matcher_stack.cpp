@@ -1,4 +1,5 @@
 #include "duckdb/parser/peg/matcher_stack.hpp"
+#include "duckdb/common/bit_utils.hpp"
 #include "duckdb/common/no_destructor.hpp"
 #include "duckdb/parser/peg/matcher/list_matcher.hpp"
 #include "duckdb/parser/peg/matcher/choice_matcher.hpp"
@@ -121,6 +122,13 @@ public:
 
 public:
 	void InitializeListChain(bool allow_empty_prefix) {
+		// most lists start no chain
+		if (matcher.get().HasChainLink()) {
+			DescendListChain(allow_empty_prefix);
+		}
+	}
+
+	void DescendListChain(bool allow_empty_prefix) {
 		auto current = list_state.token_iterator.Current();
 		if (state.BuildParseResult() && (!current || current->type != TokenType::END_OF_INPUT_AUTOCOMPLETE)) {
 			while (true) {
@@ -204,14 +212,27 @@ public:
 		choice_index = single_choice ? selected.GetIndex() : 0;
 	}
 
+	//! Only a choice whose rule is sure to collapse into the alternative's result may skip building the choice result,
+	//! because the rule's transform needs it otherwise
+	bool CollapsesIntoAlternative(const MatcherResult &alternative_result) const {
+		auto &current_matcher = matcher.get();
+		return current_matcher.IsCollapsible() && current_matcher.matchers.size() == 1 &&
+		       alternative_result.HasParseResult() && CanCollapseInto(*alternative_result.GetParseResult());
+	}
+
 	static bool IsEmptyOptional(ParseResult &result) {
 		return result.type == ParseResultType::OPTIONAL && !result.Cast<OptionalParseResult>().HasResult();
 	}
 
+	//! Whether a collapsible rule can collapse into a child's result: only when the result is transformed by a rule of
+	//! its own and carries a value
+	static bool CanCollapseInto(ParseResult &result) {
+		return result.GetRule() && !IsEmptyOptional(result);
+	}
+
 	//! Return the first child directly when either a whole prepared group or this list has no remaining value.
 	bool TryCollapseEmptyTail(ParseResult &first_result) {
-		if (!matcher.get().IsCollapsible() || !state.BuildParseResult() || !first_result.GetRule() ||
-		    IsEmptyOptional(first_result)) {
+		if (!matcher.get().IsCollapsible() || !state.BuildParseResult() || !CanCollapseInto(first_result)) {
 			return false;
 		}
 		auto current = list_state.token_iterator.Current();
@@ -229,16 +250,37 @@ public:
 			return child_index + 1 == matcher.get().matchers.size();
 		}
 		auto chain = matcher.get().GetPreparedChain();
-		if (chain && pending && pending->matcher.GetPreparedChain() == chain &&
-		    (chain->tail_first_set.literals.empty() || !chain->tail_first_set.MightMatch(list_state))) {
-			D_ASSERT(matcher.get().GetPreparedChainIndex() > pending->matcher.GetPreparedChainIndex());
-			matcher = pending->matcher;
-			pending = pending->parent;
-			list_state.added_suggestions.reset();
-			return true;
+		if (chain && pending && pending->matcher.GetPreparedChain() == chain) {
+			auto root_index = pending->matcher.GetPreparedChainIndex();
+			auto member_index = matcher.get().GetPreparedChainIndex();
+			D_ASSERT(member_index > root_index);
+			// the first member from the root on that collapses along with this list
+			auto collapse_index = member_index;
+			if (chain->has_tail_dispatch) {
+				uint64_t tail_members = 0;
+				if (current) {
+					auto literal_id =
+					    list_state.token_iterator.CurrentLiteralInfo(*chain->tail_first_set.table).LiteralId();
+					tail_members = chain->TailMembers(current->token_class, literal_id);
+				}
+				// the members from the root up to this list whose tail might match here
+				tail_members &= (~uint64_t(0) << root_index) & (~uint64_t(0) >> (63 - member_index));
+				collapse_index = tail_members ? 64 - CountZeros<uint64_t>::Leading(tail_members) : root_index;
+			} else if (chain->tail_first_set.IsEmpty() || !chain->tail_first_set.MightMatch(list_state)) {
+				collapse_index = root_index;
+			}
+			if (collapse_index < member_index) {
+				// the members between that one and this list collapse along with it
+				matcher = chain->lists[collapse_index];
+				if (collapse_index == root_index) {
+					pending = pending->parent;
+				}
+				list_state.added_suggestions.reset();
+				return true;
+			}
 		}
-		if (matcher.get().matchers.size() <= 1) {
-			return false;
+		if (matcher.get().matchers.size() == 1) {
+			return true;
 		}
 		for (idx_t i = 1; i < matcher.get().matchers.size(); i++) {
 			auto &child = matcher.get().matchers[i].get();
@@ -259,7 +301,11 @@ public:
 			list_state.added_suggestions.reset();
 			list_state.rule = first_choice->GetRule();
 			if (child_result->IsSuccess()) {
-				child_result = MakeChoiceResult(list_state, *child_result, choice_index, start_offset);
+				// a collapsible rule that is only this choice hands out the alternative's result, which StepMember
+				// then collapses into, so no choice result is built for it
+				if (!CollapsesIntoAlternative(*child_result)) {
+					child_result = MakeChoiceResult(list_state, *child_result, choice_index, start_offset);
+				}
 				first_choice = nullptr;
 				return ListStep::CHILDREN;
 			}
@@ -324,6 +370,7 @@ public:
 	//! Steps the children of the current member once: dispatches a child or completes the member
 	ListStep StepMember(optional<MatcherResult> &child_result, optional<MatchInput> &next, MatcherResult &completed) {
 		// a collapsed group tail moves the frame to the group's root first
+		auto &member_matcher = matcher.get();
 		auto collapsed_tail = child_result && child_result->IsSuccess() && child_result->HasParseResult() &&
 		                      result_count == 0 && TryCollapseEmptyTail(*child_result->GetParseResult());
 		if (collapsed_tail) {
@@ -333,7 +380,7 @@ public:
 				state.token_iterator.SetPosition(list_state.token_iterator);
 			}
 			DiscardSuggestions();
-			child_result->GetParseResult()->collapsed = true;
+			MarkCollapsed(*child_result->GetParseResult(), member_matcher);
 			completed = *child_result;
 			return ListStep::MEMBER_MATCHED;
 		}
@@ -411,7 +458,7 @@ public:
 		if (current_matcher.IsCollapsible()) {
 			auto collapsible = FindCollapsibleResult();
 			if (collapsible) {
-				collapsible->collapsed = true;
+				MarkCollapsed(*collapsible, current_matcher);
 				return MatcherResult::Success(collapsible);
 			}
 		}
@@ -425,6 +472,14 @@ public:
 		}
 		return result_state.AllocateParseResult<ListParseResult>(
 		    unsafe_array_ptr<reference<ParseResult>>(results.get(), result_count), named_matcher, start_offset);
+	}
+
+	static void MarkCollapsed(ParseResult &result, const ListMatcher &collapsed_rule) {
+		result.collapsed = true;
+		auto rule = collapsed_rule.GetRule();
+		if (rule && rule->expression_depth == ExpressionDepthKind::NESTING) {
+			result.collapsed_expression_depth = true;
+		}
 	}
 
 	//! The child that can stand in for this rule's own result, or nullptr when the rule has to build one
@@ -445,9 +500,7 @@ public:
 			collapsible = child_result;
 		}
 
-		// only results that carry a rule of their own are collapsible into this one, since the result is
-		// transformed by that rule
-		if (collapsible && !collapsible->GetRule()) {
+		if (collapsible && !CanCollapseInto(*collapsible)) {
 			return nullptr;
 		}
 

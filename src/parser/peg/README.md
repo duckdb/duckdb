@@ -221,7 +221,8 @@ add at runtime receive IDs past `PEGRuleId::BUILTIN_COUNT` in the compiled gramm
 - `matcher_rule_overrides` lists the special tokens handled by dedicated matchers (see above).
 - `packrat_memoized_rules`, `collapsible_rules`, `expression_depth_nesting_rules` and `expression_depth_chain_rules`
   configure the matcher and transformer: which rules are memoized, which transforms return their operand unchanged
-  when the rest of the rule matched nothing, and which rules count towards `max_expression_depth`.
+  when the rest of the rule matched nothing, and which rules count towards `max_expression_depth`. A choice whose
+  generated transform hands back the transformed alternative unchanged is collapsible without being listed.
 
 `scripts/parser/transformer_trampoline.yml` drives the per-rule process generation. Rules not listed there get a
 generated process. Listed rules are either `excluded`, `forward` (delegate to a single child), or `manual` /

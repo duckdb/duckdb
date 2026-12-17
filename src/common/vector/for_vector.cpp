@@ -135,20 +135,18 @@ void ForVector::WidenInPlace(data_ptr_t data, PhysicalType stored, PhysicalType 
 	DispatchWiden(stored, target, [&](auto s, auto t) {
 		using SRC = decltype(s);
 		using DST = decltype(t);
-		RunAutoVecKernel([&](auto) DUCKDB_AUTOVEC_INLINE {
-			auto src = reinterpret_cast<const SRC *>(data);
-			auto dst = reinterpret_cast<DST *>(data);
-			// each block is staged before it is written: the wide rows overwrite narrow rows at or past the block
-			for (idx_t i = count; i > 0;) {
-				const idx_t n = MinValue<idx_t>(i, 64);
-				i -= n;
-				SRC block[64];
-				memcpy(block, src + i, n * sizeof(SRC));
-				for (idx_t j = 0; j < n; j++) {
-					dst[i + j] = static_cast<DST>(block[j]);
-				}
+		auto src = reinterpret_cast<const SRC *>(data);
+		auto dst = reinterpret_cast<DST *>(data);
+		// each block is staged before it is written: the wide rows overwrite narrow rows at or past the block
+		for (idx_t i = count; i > 0;) {
+			const idx_t n = MinValue<idx_t>(i, 64);
+			i -= n;
+			SRC block[64];
+			memcpy(block, src + i, n * sizeof(SRC));
+			for (idx_t j = 0; j < n; j++) {
+				dst[i + j] = static_cast<DST>(block[j]);
 			}
-		});
+		}
 	});
 }
 

@@ -40,19 +40,14 @@ static inline bool BitmapCompare(T a, T b) {
 //! Compare every row against the constant, 64 rows per word; the bits past count stay zero
 template <class T, class OP>
 static inline void CompareToBitmap(const T *data, T constant, idx_t count, validity_t *bitmap) {
-	RunAutoVecKernel([&](auto wide) DUCKDB_AUTOVEC_INLINE {
-		for (idx_t i = 0; i < count; i += 64) {
-			uint8_t bytes[64];
-			const idx_t n = count - i < 64 ? count - i : 64;
-			for (idx_t j = 0; j < n; j++) {
-				bytes[j] = uint8_t(BitmapCompare<OP>(data[i + j], constant));
-			}
-			if (n < 64) {
-				std::memset(bytes + n, 0, 64 - n);
-			}
-			bitmap[i / 64] = BoolsToBits(bytes, wide);
+	for (idx_t i = 0; i < count; i += 64) {
+		bool matches[64];
+		const idx_t n = count - i < 64 ? count - i : 64;
+		for (idx_t j = 0; j < n; j++) {
+			matches[j] = BitmapCompare<OP>(data[i + j], constant);
 		}
-	});
+		bitmap[i / 64] = AutoVec::PackBooleanWord(matches, n);
+	}
 }
 
 } // namespace duckdb
