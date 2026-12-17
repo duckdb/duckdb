@@ -536,36 +536,7 @@ struct ValidityArray {
 		SetValidUnsafe(row_idx);
 	}
 
-	inline void Pack(ValidityMask &mask, const idx_t count) const {
-		if (CannotHaveNull()) {
-			mask.Reset(count);
-			return;
-		}
-		mask.Initialize(count);
-
-		const auto entire_entries = count / ValidityMask::BITS_PER_VALUE;
-		const auto ragged = count % ValidityMask::BITS_PER_VALUE;
-		auto bits = mask.GetData();
-		idx_t row_idx = 0;
-		for (idx_t i = 0; i < entire_entries; ++i) {
-			validity_t entry = 0;
-			for (idx_t j = 0; j < ValidityMask::BITS_PER_VALUE; ++j) {
-				if (RowIsValidUnsafe(row_idx++)) {
-					entry |= validity_t(1) << j;
-				}
-			}
-			*bits++ = entry;
-		}
-		if (ragged) {
-			validity_t entry = 0;
-			for (idx_t j = 0; j < ragged; ++j) {
-				if (RowIsValidUnsafe(row_idx++)) {
-					entry |= validity_t(1) << j;
-				}
-			}
-			*bits++ = entry;
-		}
-	}
+	DUCKDB_API void Pack(ValidityMask &mask, idx_t count) const;
 
 private:
 	bool *validity_mask = nullptr;

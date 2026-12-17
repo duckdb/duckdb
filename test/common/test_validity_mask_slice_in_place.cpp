@@ -89,3 +89,32 @@ TEST_CASE("SliceInPlace up to the end of the source and target buffers", "[valid
 		}
 	}
 }
+
+TEST_CASE("ValidityArray packs boolean lanes in order and clears tail padding", "[validity]") {
+	for (idx_t count : {0, 1, 31, 32, 33, 63, 64, 65, 96, 129}) {
+		auto storage = make_unsafe_uniq_array<bool>(count + 1);
+		auto values = storage.get() + 1;
+		for (idx_t i = 0; i < count; ++i) {
+			values[i] = i % 3 == 0;
+		}
+		ValidityArray array;
+		array.Initialize(values, count);
+		ValidityMask packed;
+		array.Pack(packed, count);
+		REQUIRE(packed.Capacity() == count);
+		for (idx_t i = 0; i < count; ++i) {
+			REQUIRE(packed.RowIsValid(i) == values[i]);
+		}
+		const auto tail = count % ValidityMask::BITS_PER_VALUE;
+		if (tail) {
+			REQUIRE((packed.GetValidityEntry(count / ValidityMask::BITS_PER_VALUE) >> tail) == 0);
+		}
+	}
+
+	ValidityArray all_valid;
+	ValidityMask packed(64);
+	packed.SetInvalid(0);
+	all_valid.Pack(packed, 19);
+	REQUIRE(packed.Capacity() == 19);
+	REQUIRE(packed.CannotHaveNull());
+}

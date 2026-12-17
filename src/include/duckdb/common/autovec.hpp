@@ -71,6 +71,24 @@ struct AutoVec {
 		return masks;
 	}
 
+	//! Pack up to 64 booleans in input order, leaving unused high bits clear.
+	static uint64_t PackBooleanWord(const bool *matches, idx_t count) {
+		uint64_t result = 0;
+		idx_t i = 0;
+#if DUCKDB_AUTOVEC
+		for (; i + 32 <= count; i += 32) {
+			const auto masks = PackBooleanMasks(matches + i);
+			uint32_t bits;
+			std::memcpy(&bits, masks.data(), sizeof(bits));
+			result |= uint64_t(BSwapIfBE(bits)) << i;
+		}
+#endif
+		for (; i < count; ++i) {
+			result |= uint64_t(matches[i]) << i;
+		}
+		return result;
+	}
+
 	//! Visit one mask per eight booleans in complete 32-row blocks. Return the number of rows consumed.
 	template <class T, class OP>
 	static idx_t ForEachPackedBooleanMask(T matches, idx_t count, OP &&op) {

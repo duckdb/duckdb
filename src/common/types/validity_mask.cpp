@@ -1,4 +1,5 @@
 #include "duckdb/common/types/validity_mask.hpp"
+#include "duckdb/common/autovec.hpp"
 #include "duckdb/common/bit_utils.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/limits.hpp"
@@ -223,6 +224,25 @@ void ValidityMask::SliceInPlace(const ValidityMask &other, idx_t target_offset, 
 		auto &target_entry = target_validity[target_idx / BITS_PER_VALUE];
 		target_entry = (target_entry & ~(row_mask << shift)) | ((entry & row_mask) << shift);
 		copied += rows;
+	}
+}
+
+void ValidityArray::Pack(ValidityMask &mask, idx_t count) const {
+	if (CannotHaveNull()) {
+		mask.Reset(count);
+		return;
+	}
+	mask.Initialize(count);
+
+	constexpr auto word_size = ValidityMask::BITS_PER_VALUE;
+	const auto words = count / word_size;
+	auto out = mask.GetData();
+	for (idx_t i = 0; i < words; ++i) {
+		out[i] = AutoVec::PackBooleanWord(validity_mask + i * word_size, word_size);
+	}
+	const auto remaining = count % word_size;
+	if (remaining) {
+		out[words] = AutoVec::PackBooleanWord(validity_mask + words * word_size, remaining);
 	}
 }
 
