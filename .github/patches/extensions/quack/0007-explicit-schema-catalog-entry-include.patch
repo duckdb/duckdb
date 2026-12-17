@@ -1,0 +1,12 @@
+diff --git a/src/include/storage/quack_schema.hpp b/src/include/storage/quack_schema.hpp
+index da6943b63f9..68d21387135 100644
+--- a/src/include/storage/quack_schema.hpp
++++ b/src/include/storage/quack_schema.hpp
+@@ -9,6 +9,7 @@
+ #pragma once
+ 
+ #include "duckdb/catalog/catalog.hpp"
++#include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
+ #include "duckdb/parser/parsed_data/create_schema_info.hpp"
+ #include "duckdb/catalog/default/default_table_functions.hpp"
+ #include "storage/quack_catalog_set.hpp"
