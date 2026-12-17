@@ -86,3 +86,18 @@ SELECT q.id, t.y FROM lnums q LEFT JOIN LATERAL (SELECT * FROM rnums WHERE y > q
 1	100
 2	100
 3	NULL
+
+# A volatile ranking is evaluated once per pair
+statement ok
+CREATE SEQUENCE rank_seq;
+
+query I
+SELECT count(*) FROM lnums q JOIN LATERAL (SELECT y FROM rnums r WHERE r.y > q.x) t
+  NEAREST 2 BY DISTANCE nextval('rank_seq') + q.x;
+----
+4
+
+query I
+SELECT currval('rank_seq');
+----
+6

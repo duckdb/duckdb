@@ -99,6 +99,21 @@ SELECT a.g, s.x FROM a JOIN t s NEAREST 1 BY DISTANCE abs((SELECT max(t.x) FROM 
 1	100
 2	50
 
+# a volatile ranking is evaluated once per pair
+statement ok
+CREATE SEQUENCE rank_seq;
+
+query I
+SELECT count(*)
+FROM a JOIN LATERAL (SELECT * FROM t WHERE t.g = a.g) s NEAREST 1 BY DISTANCE nextval('rank_seq') + a.x;
+----
+2
+
+query I
+SELECT currval('rank_seq');
+----
+4
+
 # the names of the target do not depend on how the join is planned
 statement ok
 CREATE TABLE b(i INT);

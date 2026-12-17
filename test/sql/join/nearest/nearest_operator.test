@@ -110,7 +110,7 @@ SELECT q.id, t.y FROM lnums q LEFT JOIN rnums t NEAREST 1 BY DISTANCE abs(q.x - 
 ----
 3	NULL
 
-# Correlated targets, correlated rankings and subqueries in the ranking fall back to a lateral join
+# Correlated targets, correlated rankings and subqueries in the ranking are ranked per left row
 query II
 SELECT q.id, t.y FROM lnums q JOIN LATERAL (SELECT * FROM rnums WHERE y > q.x) t NEAREST 1 BY DISTANCE abs(q.x - t.y) ORDER BY ALL;
 ----
@@ -207,3 +207,48 @@ query II
 SELECT a.y, b.y FROM rnums a JOIN rnums b NEAREST 1 BY DISTANCE y WHERE a.y = 25;
 ----
 25	11
+
+# A ranking that does not reference the left side ranks the target once, with a Top N
+query II
+EXPLAIN SELECT q.id, t.y FROM lnums q JOIN big t NEAREST 2 BY SIMILARITY t.y;
+----
+physical_plan	<REGEX>:.*Top N.*
+
+query II
+SELECT q.id, t.y FROM lnums q JOIN big t NEAREST 2 BY SIMILARITY t.y ORDER BY ALL;
+----
+1	998
+1	999
+2	998
+2	999
+3	998
+3	999
+
+query II
+SELECT q.id, t.y FROM lnums q LEFT JOIN (SELECT * FROM big WHERE false) t NEAREST 2 BY SIMILARITY t.y ORDER BY ALL;
+----
+1	NULL
+2	NULL
+3	NULL
+
+query II
+SELECT q.id, t.tag FROM lnums q JOIN rnums t NEAREST 5 BY DISTANCE t.y WHERE q.id = 1 ORDER BY ALL;
+----
+1	a
+1	b
+1	c
+1	d
+
+query II
+SELECT q.id, t.s FROM lnums q JOIN (VALUES ('b'), ('A'), ('C')) t(s) NEAREST 1 BY SIMILARITY t.s COLLATE NOCASE
+  ORDER BY ALL;
+----
+1	C
+2	C
+3	C
+
+# More neighbours than a Top N keeps
+query III
+SELECT count(*), min(t.y), max(t.y) FROM lnums q JOIN range(100000) t(y) NEAREST 6000 BY SIMILARITY t.y;
+----
+18000	94000	99999

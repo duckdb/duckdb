@@ -215,7 +215,7 @@ BoundStatement Binder::BindNearestJoin(JoinRef &ref) {
 	}
 
 	// Otherwise the target is ranked for every left row, by a lateral join with the nearest rows of a single row
-	//   <left> JOIN LATERAL (<one row> NEAREST <target>) ON TRUE
+	//   <left> JOIN LATERAL (SELECT * FROM (SELECT 1) JOIN <target> NEAREST <k> BY <ranking>) ON TRUE
 	PlanSubqueries(ranking, join->right.plan);
 	auto nearest_join = make_uniq<LogicalNearestJoin>(JoinType::INNER, std::move(ranking), ref.nearest_count,
 	                                                  ref.nearest_order_type, ref.nearest_approx);

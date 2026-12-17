@@ -237,15 +237,6 @@ static LogicalPlanSQLExportResult ExportJoin(LogicalOperator &op, LogicalPlanSQL
 				lateral_filter = std::move(key);
 			}
 			if (export_as_lateral) {
-				if (!nearest.include_null_rankings) {
-					unique_ptr<ParsedExpression> not_null =
-					    make_uniq<OperatorExpression>(ExpressionType::OPERATOR_IS_NOT_NULL, ranking.GetValue()->Copy());
-					if (lateral_filter) {
-						not_null = make_uniq<ConjunctionExpression>(ExpressionType::CONJUNCTION_AND,
-						                                            std::move(lateral_filter), std::move(not_null));
-					}
-					lateral_filter = std::move(not_null);
-				}
 				lateral_ranking = std::move(ranking.GetValue());
 				join->condition = ConstantExpression::FromValue(Value::BOOLEAN(true));
 			} else {
@@ -297,11 +288,40 @@ static LogicalPlanSQLExportResult ExportJoin(LogicalOperator &op, LogicalPlanSQL
 		auto &nearest = *lateral_nearest;
 		D_ASSERT(join->right->alias == target_alias);
 		auto top_k = make_uniq<SelectNode>();
-		top_k->select_list.push_back(make_uniq<StarExpression>());
-		if (nearest.OutputsRanking()) {
-			auto ranking_column = lateral_ranking->Copy();
-			ranking_column->SetAlias(RANKING_COLUMN);
-			top_k->select_list.push_back(std::move(ranking_column));
+		auto star = make_uniq<StarExpression>();
+		if (nearest.GetRanking().IsVolatile()) {
+			// a volatile ranking is evaluated once per row, the target is
+			// (SELECT *, <ranking> AS ranking FROM <target> AS rN [WHERE <keys>]) AS rN
+			auto ranked = make_uniq<SelectNode>();
+			ranked->select_list.push_back(make_uniq<StarExpression>());
+			lateral_ranking->SetAlias(RANKING_COLUMN);
+			ranked->select_list.push_back(std::move(lateral_ranking));
+			ranked->where_clause = std::move(lateral_filter);
+			ranked->from_table = std::move(join->right);
+			auto ranked_statement = make_uniq<SelectStatement>();
+			ranked_statement->node = std::move(ranked);
+			join->right = make_uniq<SubqueryRef>(std::move(ranked_statement), target_alias);
+			lateral_ranking = make_uniq<ColumnRefExpression>(RANKING_COLUMN);
+			if (!nearest.OutputsRanking()) {
+				star->ExcludeListMutable().insert(QualifiedColumnName(RANKING_COLUMN));
+			}
+			top_k->select_list.push_back(std::move(star));
+		} else {
+			top_k->select_list.push_back(std::move(star));
+			if (nearest.OutputsRanking()) {
+				auto ranking_column = lateral_ranking->Copy();
+				ranking_column->SetAlias(RANKING_COLUMN);
+				top_k->select_list.push_back(std::move(ranking_column));
+			}
+		}
+		if (!nearest.include_null_rankings) {
+			unique_ptr<ParsedExpression> not_null =
+			    make_uniq<OperatorExpression>(ExpressionType::OPERATOR_IS_NOT_NULL, lateral_ranking->Copy());
+			if (lateral_filter) {
+				not_null = make_uniq<ConjunctionExpression>(ExpressionType::CONJUNCTION_AND, std::move(lateral_filter),
+				                                            std::move(not_null));
+			}
+			lateral_filter = std::move(not_null);
 		}
 		top_k->where_clause = std::move(lateral_filter);
 		top_k->from_table = std::move(join->right);
