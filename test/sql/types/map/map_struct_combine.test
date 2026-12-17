@@ -43,6 +43,38 @@ SELECT typeof(CASE WHEN TRUE THEN MAP {}::MAP(VARCHAR, "NULL") ELSE {'b': 1} END
 ----
 STRUCT(b INTEGER)
 
+# a struct with differently typed fields still combines with a map that holds values
+query I
+SELECT typeof(COALESCE({'n': true}, {'n': 1::BIGINT}, MAP {'k': 0::BIGINT}));
+----
+MAP(VARCHAR, BIGINT)
+
+query I
+SELECT typeof(COALESCE(MAP {'k': 0::BIGINT}, {'n': true}, {'n': 1::BIGINT}));
+----
+MAP(VARCHAR, BIGINT)
+
+# struct fields widen the map value type in both orders
+query I
+SELECT typeof(COALESCE(MAP {'k': 1}, {'a': 1.5::DOUBLE}));
+----
+MAP(VARCHAR, DOUBLE)
+
+query I
+SELECT typeof(COALESCE({'a': 1.5::DOUBLE}, MAP {'k': 1}));
+----
+MAP(VARCHAR, DOUBLE)
+
+query I
+SELECT typeof(CASE WHEN TRUE THEN MAP {'k': 1} ELSE {'a': 1.5::DOUBLE} END);
+----
+MAP(VARCHAR, DOUBLE)
+
+query I
+SELECT typeof([MAP {'k': 1}, {'a': 1.5::DOUBLE}]);
+----
+MAP(VARCHAR, DOUBLE)[]
+
 # list literals and comparisons use the same combine rules
 query I
 SELECT typeof([MAP {}::MAP(VARCHAR, "NULL"), {'b': 1}]);

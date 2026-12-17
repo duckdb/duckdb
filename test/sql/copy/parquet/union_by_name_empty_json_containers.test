@@ -106,7 +106,67 @@ NULL
 
 endloop
 
-# a struct whose field types cannot all become the map value type absorbs the empty map, with every field NULL
+# a map that holds values combines its value type with the struct field types, so the result does not depend on order
+statement ok
+COPY (SELECT MAP {'k': 1} AS o) TO '{TEST_DIR}/entry.parquet' (FORMAT PARQUET)
+
+statement ok
+COPY (SELECT {'a': 1.5::DOUBLE} AS o) TO '{TEST_DIR}/double_struct.parquet' (FORMAT PARQUET)
+
+statement ok
+COPY (SELECT {'b': '3'} AS o) TO '{TEST_DIR}/varchar_struct.parquet' (FORMAT PARQUET)
+
+foreach first,second,third entry,double_struct,varchar_struct entry,varchar_struct,double_struct double_struct,entry,varchar_struct double_struct,varchar_struct,entry varchar_struct,entry,double_struct varchar_struct,double_struct,entry
+
+query IIIII
+SELECT typeof(o), count(*), max(map_extract_value(o, 'a')), max(map_extract_value(o, 'k')),
+       max(map_extract_value(o, 'b'))
+FROM read_parquet(['{TEST_DIR}/{first}.parquet', '{TEST_DIR}/{second}.parquet', '{TEST_DIR}/{third}.parquet'],
+                  union_by_name = true)
+GROUP BY typeof(o);
+----
+MAP(VARCHAR, VARCHAR)	3	1.5	1	3
+
+endloop
+
+# empty objects inside map values are merged like the map itself, so both orders agree
+statement ok
+COPY (SELECT '{"o": {"k' || i || '": {}}}' FROM range(20) t(i))
+TO '{TEST_DIR}/nested_empty_maps.json' (FORMAT CSV, quote '', header 0)
+
+statement ok
+COPY (SELECT * FROM read_json_auto('{TEST_DIR}/nested_empty_maps.json'))
+TO '{TEST_DIR}/nested_empty_maps.parquet' (FORMAT PARQUET)
+
+statement ok
+COPY (SELECT {'a': {'k': 1}} AS o) TO '{TEST_DIR}/nested_struct.parquet' (FORMAT PARQUET)
+
+foreach first,second nested_struct,nested_empty_maps nested_empty_maps,nested_struct
+
+query II
+SELECT typeof(o), count(*) FROM read_parquet(['{TEST_DIR}/{first}.parquet', '{TEST_DIR}/{second}.parquet'],
+                                             union_by_name = true)
+GROUP BY typeof(o);
+----
+MAP(VARCHAR, STRUCT(k INTEGER))	21
+
+query I
+SELECT struct_extract(map_extract_value(o, 'k0'), 'k') IS NULL
+FROM read_parquet(['{TEST_DIR}/{first}.parquet', '{TEST_DIR}/{second}.parquet'], union_by_name = true)
+WHERE map_contains(o, 'k0');
+----
+true
+
+query I
+SELECT struct_extract(map_extract_value(o, 'a'), 'k')
+FROM read_parquet(['{TEST_DIR}/{first}.parquet', '{TEST_DIR}/{second}.parquet'], union_by_name = true)
+WHERE map_contains(o, 'a');
+----
+1
+
+endloop
+
+# an all-NULL map is an empty object, so it becomes the struct with every field NULL
 statement ok
 COPY (SELECT {'x': 1::BIGINT, 'y': [1::BIGINT, 2::BIGINT]} AS o) TO '{TEST_DIR}/incompatible.parquet' (FORMAT PARQUET)
 
@@ -122,7 +182,7 @@ STRUCT(x BIGINT, y BIGINT[])	false
 
 endloop
 
-# map fields whose value types differ from the map value type are not compatible either, so the struct keeps its maps
+# the empty map becomes the struct and keeps both of its map fields
 statement ok
 COPY (SELECT {'a': MAP {'k': 1}, 'b': MAP {'k': DATE '2020-01-01'}} AS o) TO '{TEST_DIR}/map_fields.parquet' (FORMAT PARQUET)
 
@@ -145,7 +205,7 @@ WHERE o.a IS NOT NULL;
 
 endloop
 
-# the value types of maps inside lists differ as well, so the struct keeps its maps
+# the empty map becomes the struct and keeps both of its map fields inside lists
 statement ok
 COPY (SELECT {'a': [MAP {'k': 1}], 'b': [MAP {'k': DATE '2020-01-01'}]} AS o)
 TO '{TEST_DIR}/list_map_fields.parquet' (FORMAT PARQUET)
@@ -169,6 +229,37 @@ WHERE o.a IS NOT NULL;
 
 endloop
 
+# a nested struct field that is an empty object becomes the struct in both orders as well
+statement ok
+COPY (SELECT '{"s": {"o": {}, "z": 1}}')
+TO '{TEST_DIR}/remap_empty.json' (FORMAT CSV, quote '', header 0)
+
+statement ok
+COPY (SELECT * FROM read_json_auto('{TEST_DIR}/remap_empty.json'))
+TO '{TEST_DIR}/remap_empty.parquet' (FORMAT PARQUET)
+
+statement ok
+COPY (SELECT {'o': {'k': 7}, 'z': 2} AS s) TO '{TEST_DIR}/remap_struct.parquet' (FORMAT PARQUET)
+
+foreach first,second remap_empty,remap_struct remap_struct,remap_empty
+
+query II
+SELECT typeof(s), count(*) FROM read_parquet(['{TEST_DIR}/{first}.parquet', '{TEST_DIR}/{second}.parquet'],
+                                             union_by_name = true)
+GROUP BY typeof(s);
+----
+STRUCT(o STRUCT(k INTEGER), z BIGINT)	2
+
+query I
+SELECT s
+FROM read_parquet(['{TEST_DIR}/{first}.parquet', '{TEST_DIR}/{second}.parquet'], union_by_name = true)
+ORDER BY s.z;
+----
+{'o': {'k': NULL}, 'z': 1}
+{'o': {'k': 7}, 'z': 2}
+
+endloop
+
 # containers that were empty throughout the sample are typed NULL, so content that only shows up after the sample is
 # an error instead of silently turning into NULL
 statement ok
@@ -186,3 +277,28 @@ SELECT o, count(*) FROM read_json_auto('{TEST_DIR}/late.json', ignore_errors = t
 ----
 {}	30000
 {k=NULL}	10
+
+# a NULL struct field present throughout the sample rejects content after the sample, whole or projected
+statement ok
+COPY (SELECT CASE WHEN i < 30000 THEN '{"s": {"x": null, "y": 1}}' ELSE '{"s": {"x": 5, "y": 2}}' END FROM range(30010) t(i) ORDER BY i)
+TO '{TEST_DIR}/late_field.json' (FORMAT CSV, quote '', header 0)
+
+statement error
+SELECT s FROM read_json('{TEST_DIR}/late_field.json');
+----
+<REGEX>:.*Cannot cast JSON value of type uint to type NULL.*
+
+statement error
+SELECT s.x FROM read_json('{TEST_DIR}/late_field.json');
+----
+<REGEX>:.*Cannot cast JSON value of type uint to type NULL.*
+
+# forced struct mode types an empty object column as NULL as well, so content after the sample is an error
+statement ok
+COPY (SELECT CASE WHEN i < 30000 THEN '{"o": {}}' ELSE '{"o": {"k": 1}}' END FROM range(30010) t(i) ORDER BY i)
+TO '{TEST_DIR}/late_empty.json' (FORMAT CSV, quote '', header 0)
+
+statement error
+SELECT o FROM read_json('{TEST_DIR}/late_empty.json', map_inference_threshold = -1);
+----
+<REGEX>:.*Cannot cast JSON value of type object to type NULL.*
