@@ -740,17 +740,10 @@ void CSVReaderOptions::Verify(MultiFileOptions &file_options) {
 	{
 		// the rules a user set directly need the characters they act on
 		const auto &state_machine_options = dialect_options.state_machine_options;
-		const auto quote = state_machine_options.quote.GetValue();
-		const auto escape = state_machine_options.escape.GetValue();
-		// 'anywhere' with the escape equal to the quote stays legal and works inside quotes only, the unstrict
-		// reading of doubled-quote files, while 'quotes_only' has no reading without an escape of its own
-		if (state_machine_options.EscapeQuotesOnly() && (escape == '\0' || escape == quote)) {
-			throw BinderException(
-			    "ESCAPE_MODE 'quotes_only' requires an ESCAPE character other than the QUOTE character");
-		}
-		if (state_machine_options.embedded_quotes.GetValue() != CSVEmbeddedQuotes::NONE &&
-		    (quote == '\0' || quote == escape)) {
-			throw BinderException("EMBEDDED_QUOTES requires a QUOTE character other than the ESCAPE character");
+		const auto error = state_machine_options.QuoteEscapeError(state_machine_options.quote.GetValue(),
+		                                                          state_machine_options.escape.GetValue());
+		if (!error.empty()) {
+			throw BinderException(error);
 		}
 	}
 	// null_padding spells the padding half of column_count_mismatch, the two always agree

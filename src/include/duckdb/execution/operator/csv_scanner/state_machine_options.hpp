@@ -80,6 +80,18 @@ struct CSVStateMachineOptions {
 	bool UnterminatedAsValue() const {
 		return unterminated_quote.GetValue() == CSVUnterminatedQuote::VALUE;
 	}
+	//! The error of a quote and escape pair that the rules refuse, empty for a pair they accept
+	string QuoteEscapeError(const char quote_p, const char escape_p) const {
+		// 'anywhere' with the escape equal to the quote stays legal and works inside quotes only, the unstrict
+		// reading of doubled-quote files, while 'quotes_only' has no reading without an escape of its own
+		if (EscapeQuotesOnly() && (escape_p == '\0' || escape_p == quote_p)) {
+			return "ESCAPE_MODE 'quotes_only' requires an ESCAPE character other than the QUOTE character";
+		}
+		if (embedded_quotes.GetValue() != CSVEmbeddedQuotes::NONE && (quote_p == '\0' || quote_p == escape_p)) {
+			return "EMBEDDED_QUOTES requires a QUOTE character other than the ESCAPE character";
+		}
+		return string();
+	}
 
 	bool operator==(const CSVStateMachineOptions &other) const {
 		return delimiter == other.delimiter && quote == other.quote && escape == other.escape &&
