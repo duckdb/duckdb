@@ -454,7 +454,7 @@ unique_ptr<HTTPResponse> HTTPTransportManager::PerformRequest(Session &session, 
 	auto lease = Acquire(session, request.params, request.proto_host_port);
 	unique_ptr<HTTPResponse> response;
 	try {
-		response = state.http_util->Request(request, lease.Client());
+		response = state.http_util->ExecuteRequest(request, lease.Client());
 	} catch (...) {
 		lease.InvalidateClient();
 		throw;
@@ -462,6 +462,7 @@ unique_ptr<HTTPResponse> HTTPTransportManager::PerformRequest(Session &session, 
 	if (response->HasRequestError()) {
 		lease.InvalidateClient();
 	}
+	HTTPUtil::ApplyErrorPolicy(request, *response);
 	return response;
 }
 

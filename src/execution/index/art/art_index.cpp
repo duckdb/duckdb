@@ -6,9 +6,13 @@
 #include "duckdb/execution/index/index_type.hpp"
 #include "duckdb/execution/index/art/art_key.hpp"
 #include "duckdb/execution/index/art/art_operator.hpp"
+#include "duckdb/execution/index/art/iterator.hpp"
+#include "duckdb/common/vector/flat_vector.hpp"
+#include "duckdb/storage/table/scan_state.hpp"
 #include "duckdb/execution/index/bound_index.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/database_manager.hpp"
+#include "duckdb/main/settings.hpp"
 #include "duckdb/storage/data_table.hpp"
 #include "duckdb/storage/storage_manager.hpp"
 #include "duckdb/storage/table/append_state.hpp"
@@ -168,6 +172,53 @@ unique_ptr<BoundIndex> ARTBuildFinalize(IndexBuildFinalizeInput &input) {
 	return std::move(gstate.global_index);
 }
 
+//----------------------------------------------------------------------------------------------------------------------
+// Scan
+//----------------------------------------------------------------------------------------------------------------------
+struct ARTScanState : public IndexScanState {
+	ARTScanState(unique_ptr<ARTScanData> scan_data_p, idx_t capacity)
+	    : scan_data(std::move(scan_data_p)), row_ids(capacity) {
+	}
+
+	unique_ptr<ARTScanData> scan_data;
+	RowIdVectorOutput row_ids;
+	bool scanned = false;
+	//! The position of the next row id to return
+	idx_t offset = 0;
+};
+
+unique_ptr<IndexScanState> ARTScanInit(IndexScanInitInput &input) {
+	auto scan_data = input.index.Cast<ART>().TryInitializeScan(input.scan_keys);
+	if (!scan_data) {
+		return nullptr;
+	}
+	const auto scan_percentage = Settings::Get<IndexScanPercentageSetting>(input.context);
+	const auto scan_max_count = Settings::Get<IndexScanMaxCountSetting>(input.context);
+	const auto rows_from_percentage = LossyNumericCast<idx_t>(double(input.table_rows) * scan_percentage);
+	const auto row_limit = MaxValue(scan_max_count, rows_from_percentage);
+	input.row_limit = row_limit;
+	// one row past the limit shows that the limit is exceeded
+	const auto capacity = row_limit == NumericLimits<idx_t>::Maximum() ? row_limit : row_limit + 1;
+	return make_uniq<ARTScanState>(std::move(scan_data), capacity);
+}
+
+idx_t ARTScan(IndexScanInput &input, Vector &row_ids) {
+	auto &state = input.state.Cast<ARTScanState>();
+	if (!state.scanned) {
+		// a scan that exceeds its capacity has collected more than the row limit
+		input.index.Cast<ART>().Scan(*state.scan_data, state.row_ids);
+		state.scanned = true;
+	}
+	auto &rows = state.row_ids.Rows();
+	const auto count = MinValue<idx_t>(rows.size() - state.offset, STANDARD_VECTOR_SIZE);
+	auto writer = FlatVector::Writer<row_t>(row_ids, count);
+	for (idx_t i = 0; i < count; i++) {
+		writer.WriteValue(rows[state.offset + i]);
+	}
+	state.offset += count;
+	return count;
+}
+
 } // namespace
 
 //----------------------------------------------------------------------------------------------------------------------
@@ -184,6 +235,9 @@ IndexType ART::GetARTIndexType() {
 	art_index_type.build_sink = ARTBuildSink;
 	art_index_type.build_combine = ARTBuildCombine;
 	art_index_type.build_finalize = ARTBuildFinalize;
+	ART::AddFilterStrategies(art_index_type);
+	art_index_type.scan_init = ARTScanInit;
+	art_index_type.scan = ARTScan;
 	return art_index_type;
 }
 

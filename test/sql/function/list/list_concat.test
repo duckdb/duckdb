@@ -2,6 +2,18 @@
 # description: Test list_concat function
 # group: [list]
 
+# Untyped NULL columns produce SQLNULL, unlike NULL lists.
+query TT
+SELECT list_concat(n, n), list_concat(n, n) IS NULL FROM (VALUES (NULL), (NULL)) s(n);
+----
+NULL	true
+NULL	true
+
+query I
+SELECT count(list_concat(n, n)) FROM (VALUES (NULL), (NULL)) s(n);
+----
+0
+
 # basic functionality
 query T
 SELECT list_concat([1, 2], [3, 4])
