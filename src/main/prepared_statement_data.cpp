@@ -188,12 +188,6 @@ shared_ptr<const KeptBinding> PreparedStatementData::LastKeptBinding() const {
 	if (!physical_plan) {
 		return kept_binding;
 	}
-	for (auto &entry : value_map) {
-		if (entry.second->return_type.id() == LogicalTypeId::INVALID) {
-			// optimization invalidated a parameter, so every execution binds with its values
-			return kept_binding;
-		}
-	}
 	return make_shared_ptr<KeptBinding>(KeptBinding {search_path, properties});
 }
 

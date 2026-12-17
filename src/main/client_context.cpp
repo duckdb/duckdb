@@ -363,7 +363,7 @@ static void PlanReplacement(ClientContext &context, PreparedStatementReplacement
 
 shared_ptr<PreparedStatementData> ClientContext::AcceptPlannedStatement(PlannedStatement &planned) {
 	if (planned.replacement) {
-		// later executions of the prepared statement reuse the plan of its replacement
+		// later executions of the prepared statement use its replacement
 		ClientData::Get(*this).prepared_statements[planned.replacement->name] =
 		    std::move(planned.replacement->prepared);
 	}

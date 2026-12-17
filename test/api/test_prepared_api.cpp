@@ -14,7 +14,6 @@
 #include "duckdb/planner/operator/logical_limit.hpp"
 #include "duckdb/planner/operator/logical_prepare.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
-#include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/query_node/select_node.hpp"
@@ -844,7 +843,7 @@ TEST_CASE("Prepared statements rebind only when the search path changes", "[api]
 		int32_t view_value;
 	};
 	duckdb::vector<SchemaView> schema_views {{"s2", 2}, {"s1", 1}};
-	for (auto &schema_view : schema_views) {
+	for (const auto &schema_view : schema_views) {
 		REQUIRE_NO_FAIL(con.Query("SET schema = '" + schema_view.schema + "'"));
 		result = prepared->Execute(10);
 		REQUIRE(CHECK_COLUMN(result, 0, {schema_view.view_value + 10}));
@@ -1102,14 +1101,8 @@ static void AddColumn(PlannerExtensionInput &input, BoundStatement &statement) {
 	if (input.binder.GetStatementProperties().return_type != StatementReturnType::QUERY_RESULT) {
 		return;
 	}
-	auto column_bindings = statement.plan->GetColumnBindings();
-	duckdb::vector<unique_ptr<Expression>> expressions;
-	for (idx_t i = 0; i < column_bindings.size(); i++) {
-		expressions.push_back(make_uniq<BoundColumnRefExpression>(statement.types[i], column_bindings[i]));
-	}
-	expressions.push_back(make_uniq<BoundConstantExpression>(Value("added")));
-	auto projection = make_uniq<LogicalProjection>(input.binder.GenerateTableIndex(), std::move(expressions));
-	projection->children.push_back(std::move(statement.plan));
+	auto projection = LogicalProjection::CreateIdentity(input.binder.GenerateTableIndex(), std::move(statement.plan));
+	projection->expressions.push_back(make_uniq<BoundConstantExpression>(Value("added")));
 	projection->ResolveOperatorTypes();
 	statement.plan = std::move(projection);
 	statement.names.push_back("added");

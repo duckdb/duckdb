@@ -72,7 +72,7 @@ public:
 	//! Whether the statement runs its plan for these values under its own search path, without a rebind for a catalog
 	//! change, where a detached catalog counts as changed
 	bool RunsPlan(ClientContext &context, const identifier_map_t<BoundParameterData> &values) const;
-	//! The binding that kept its plan last, which is this statement's own if it keeps a plan whose parameters are valid
+	//! The binding that kept its plan last, which is this statement's own if it keeps a plan
 	shared_ptr<const KeptBinding> LastKeptBinding() const;
 	//! Whether the binding that kept its plan last has the current search path and nothing it read changed since
 	bool KeptPlanUnchanged(ClientContext &context) const;

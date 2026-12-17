@@ -411,7 +411,7 @@ unique_ptr<PreparedStatementReplacement> Planner::PrepareAgain(const Identifier 
 	try {
 		// the parameters keep the types they were bound with, which the arguments fit
 		Planner statement_planner(context);
-		for (auto &entry : old.value_map) {
+		for (const auto &entry : old.value_map) {
 			statement_planner.parameter_types.emplace(entry.first, old.GetType(entry.first));
 		}
 		auto prepared = statement_planner.PrepareSQLStatement(old.unbound_statement->Copy());

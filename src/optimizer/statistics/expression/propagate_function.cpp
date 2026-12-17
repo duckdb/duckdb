@@ -6,7 +6,6 @@
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
-#include "duckdb/planner/expression/bound_parameter_expression.hpp"
 #include "duckdb/storage/statistics/numeric_stats.hpp"
 #include "duckdb/storage/statistics/string_stats.hpp"
 
@@ -253,19 +252,14 @@ unique_ptr<BaseStatistics> StatisticsPropagator::PropagateExpression(BoundFuncti
 	}
 	vector<BaseStatistics> stats;
 	stats.reserve(func.GetChildren().size());
-	bool has_invalidated_parameter = false;
+	bool has_unresolved_input = false;
 	bool has_all_null_argument = false;
 	for (auto &child : func.GetChildrenMutable()) {
 		auto stat = PropagateExpression(child);
 		has_all_null_argument = has_all_null_argument || HasNoValidValue(stat.get());
-		// a function over a parameter that optimization invalidated gets no statistics
-		if (child->GetExpressionType() == ExpressionType::VALUE_PARAMETER &&
-		    child->Cast<BoundParameterExpression>().ParameterData()->return_type.id() == LogicalTypeId::INVALID) {
-			has_invalidated_parameter = true;
-		}
-		// neither does an input whose type depends on an unresolved parameter
+		// an input whose type depends on an unresolved parameter has no statistics
 		if (!child->GetReturnType().IsComplete()) {
-			has_invalidated_parameter = true;
+			has_unresolved_input = true;
 		}
 		if (!stat) {
 			stats.push_back(BaseStatistics::CreateUnknown(child->GetReturnType()));
@@ -273,7 +267,7 @@ unique_ptr<BaseStatistics> StatisticsPropagator::PropagateExpression(BoundFuncti
 			stats.push_back(stat->Copy());
 		}
 	}
-	if (has_invalidated_parameter) {
+	if (has_unresolved_input) {
 		return nullptr;
 	}
 	if (has_all_null_argument && func.GetReturnType().id() == LogicalTypeId::BOOLEAN &&

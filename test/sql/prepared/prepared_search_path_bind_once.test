@@ -413,7 +413,7 @@ EXECUTE q_scan(1);
 statement ok
 COMMIT;
 
-# a binding with a scan that takes pushed-down filters is not prepared again, so the next EXECUTE binds once too
+# a binding with a scan that takes pushed-down filters is not prepared again, so the EXECUTE binds once
 statement ok
 CREATE SCHEMA d1_system;
 
