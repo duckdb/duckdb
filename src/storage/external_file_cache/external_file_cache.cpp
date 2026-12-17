@@ -108,9 +108,12 @@ string DirectoryVersion(const CacheValidationInfo &info) {
 	return to_string(info.last_modified.value);
 }
 
+//! Part of the key of every block name, so that another layout of the block files gets other names
+constexpr const char *DIRECTORY_BLOCK_FORMAT = "duckdb_cache_block_v1";
+
 uint64_t DirectoryBlockNameHash(FileSystem &fs, const string &block_path) {
 	const auto name = fs.ExtractName(block_path);
-	return Hash(name.c_str(), name.size());
+	return Checksum(const_data_ptr_cast(name.c_str()), name.size());
 }
 
 } // namespace
@@ -546,9 +549,9 @@ string ExternalFileCache::GetDirectoryBlockPath(const CacheDirectoryTarget &targ
 		return string();
 	}
 	// the name of a block is derived from the version of the file, so a changed file never finds the old blocks
-	string key = path;
-	for (auto &part :
-	     {DirectoryVersion(info), to_string(info.file_size), to_string(target.block_size), to_string(block_index)}) {
+	string key = DIRECTORY_BLOCK_FORMAT;
+	for (auto &part : {path, DirectoryVersion(info), to_string(info.file_size), to_string(target.block_size),
+	                   to_string(block_index)}) {
 		key += '\0';
 		key += part;
 	}

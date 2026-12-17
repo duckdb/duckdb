@@ -107,9 +107,11 @@ BufferHandle TryPinResidentBlock(CacheBlock &block) DUCKDB_REQUIRES(block.mtx) {
 class FetchBlockTask : public BaseExecutorTask {
 public:
 	FetchBlockTask(CachingFileHandle &caching_file_handle_p, TaskExecutor &executor, Context &context_p,
-	               BufferManager &buffer_manager_p, shared_ptr<CacheBlock> block_p, BufferHandle &result_pin_p)
+	               BufferManager &buffer_manager_p, shared_ptr<CacheBlock> block_p, BufferHandle &result_pin_p,
+	               const CacheValidationInfo &cached_version_p)
 	    : BaseExecutorTask(executor), caching_file_handle(caching_file_handle_p), context(context_p),
-	      buffer_manager(buffer_manager_p), block(std::move(block_p)), result_pin(result_pin_p) {
+	      buffer_manager(buffer_manager_p), block(std::move(block_p)), result_pin(result_pin_p),
+	      cached_version(cached_version_p) {
 	}
 
 	void ExecuteTask() override {
@@ -151,7 +153,7 @@ public:
 					}
 					const idx_t to_read = MinValue(block->size, file_size - offset);
 					// what this or another process stored in the cache directory is read from there
-					const auto directory = caching_file_handle.GetDirectoryTarget(to_read, offset);
+					const auto directory = caching_file_handle.GetDirectoryTarget(cached_version, to_read, offset);
 					auto buf = ExternalFileCache::AllocateCacheBuffer(buffer_manager, caching_file_handle.GetPath(),
 					                                                  to_read, directory.target.IsValid());
 					bool from_file = true;
@@ -215,6 +217,8 @@ private:
 	BufferManager &buffer_manager;
 	shared_ptr<CacheBlock> block;
 	BufferHandle &result_pin;
+	//! The version that the cached file had when the block was acquired for this read
+	const CacheValidationInfo &cached_version;
 };
 
 //===----------------------------------------------------------------------===//
@@ -529,6 +533,8 @@ optional<FileBufferHandleGroup> CachingFileHandle::ReadInternal(const idx_t nr_b
 
 	shared_ptr<CachedFile> current_cached_file;
 	vector<shared_ptr<CacheBlock>> blocks;
+	//! The version of the cached file that the blocks were acquired for
+	CacheValidationInfo cached_version;
 	if (mode == ReadMode::RESIDENT_ONLY) {
 		if (!external_file_cache.IsEnabled() || !external_file_cache.ShouldCacheFile(path.path)) {
 			return nullopt;
@@ -566,12 +572,35 @@ optional<FileBufferHandleGroup> CachingFileHandle::ReadInternal(const idx_t nr_b
 		}
 		LogCacheEvent(context, *this, ExternalFileCacheLogType::READ_EVENT, MinValue(nr_bytes, file_size - location),
 		              location);
-		CacheValidationInfo cached;
+		// The blocks of a cached file are of one version: whenever the version changes, they are dropped under the
+		// exclusive metadata lock. Blocks are taken and created under that lock too, after the version was
+		// compared with the one this handle reads, so a handle that validates only ever shares blocks, and with
+		// them the cache directory, with handles that read the same version.
+		CacheValidationInfo handle_version;
+		{
+			const annotated_shared_lock<annotated_shared_mutex> handle_guard(file_handle_mutex);
+			handle_version = validation_info;
+		}
+		bool acquired = false;
 		{
 			annotated_shared_lock<annotated_shared_mutex> meta_guard(current_cached_file->meta_lock);
-			cached = current_cached_file->validation_info;
+			auto &cached = current_cached_file->validation_info;
+			if (GetCacheReconciliation(Validate(), cached, handle_version) != CacheReconciliation::DROP_BLOCKS) {
+				cached_version = cached;
+				blocks = acquire_blocks(*current_cached_file, cached_version, file_size);
+				acquired = true;
+			}
 		}
-		blocks = acquire_blocks(*current_cached_file, cached, file_size);
+		if (!acquired) {
+			const annotated_lock_guard<annotated_shared_mutex> meta_guard(current_cached_file->meta_lock);
+			auto &cached = current_cached_file->validation_info;
+			if (GetCacheReconciliation(Validate(), cached, handle_version) == CacheReconciliation::DROP_BLOCKS) {
+				cached = handle_version;
+				external_file_cache.DropBlocks(*current_cached_file);
+			}
+			cached_version = cached;
+			blocks = acquire_blocks(*current_cached_file, cached_version, file_size);
+		}
 	}
 	const idx_t num_blocks = blocks.size();
 	if (mode == ReadMode::RESIDENT_ONLY && num_blocks == 0) {
@@ -620,8 +649,9 @@ optional<FileBufferHandleGroup> CachingFileHandle::ReadInternal(const idx_t nr_b
 		auto &scheduler = TaskScheduler::GetScheduler(db);
 		TaskExecutor executor(scheduler, TaskSchedulerType::ASYNC);
 		for (idx_t idx = first_pending; idx < num_blocks; idx++) {
-			executor.ScheduleTask(make_uniq<FetchBlockTask>(
-			    *this, executor, context, external_file_cache.GetBufferManager(), blocks[idx], pins[idx].handle));
+			executor.ScheduleTask(make_uniq<FetchBlockTask>(*this, executor, context,
+			                                                external_file_cache.GetBufferManager(), blocks[idx],
+			                                                pins[idx].handle, cached_version));
 		}
 		executor.WorkOnTasks();
 	}
@@ -862,26 +892,22 @@ bool CachingFileHandle::ReadsCachedVersion(const CacheValidationInfo &cached) {
 	return file_handle && SameVersion(validation_info, cached);
 }
 
-CachingFileHandle::DirectoryRead CachingFileHandle::GetDirectoryTarget(idx_t nr_bytes, idx_t location) {
+CachingFileHandle::DirectoryRead CachingFileHandle::GetDirectoryTarget(const CacheValidationInfo &cached_version,
+                                                                       idx_t nr_bytes, idx_t location) {
 	DirectoryRead result;
 	if (!IsRemoteFile()) {
 		return result;
 	}
-	// The blocks of a cached file in memory are of one version: the one in its validation info. Bytes from the
-	// directory are of that version, so they may only be used by a handle that reads that version. A handle that
-	// validates has opened the file and reads the version it saw; one that does not reads the cached version.
-	const bool validating = Validate();
-	if (validating) {
+	// Bytes from the directory are of the version in the names of its blocks: the version the cached file had when
+	// this block was acquired. A handle that validates has opened the file and reads the version it saw, which is
+	// that version, or it does not use the directory. One that does not validate reads the cached version.
+	if (Validate()) {
 		GetFileHandle();
+		if (!ReadsCachedVersion(cached_version)) {
+			return result;
+		}
 	}
-	auto current_cached_file = EnsureCachedFileCurrent();
-	{
-		annotated_shared_lock<annotated_shared_mutex> guard(current_cached_file->meta_lock);
-		result.info = current_cached_file->validation_info;
-	}
-	if (validating && !ReadsCachedVersion(result.info)) {
-		return result;
-	}
+	result.info = cached_version;
 	auto target = external_file_cache.GetDirectoryTarget(path.path, result.info);
 	// cache blocks that were created while the directory was not used need not consist of directory blocks
 	if (!target.IsValid() || location % target.block_size != 0 ||

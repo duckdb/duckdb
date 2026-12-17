@@ -1548,7 +1548,9 @@ TEST_CASE("Resident reads defer validator and deadline reconciliation to the ord
 		REQUIRE(cached->validation_info.version_tag == "v1");
 		REQUIRE(cached->validation_info.cache_valid_until == optional<timestamp_t>(initial_deadline));
 	}
-	REQUIRE(CountCachedBlocks(cache) == (change_version ? 0 : 1));
+	// With another version, the cached block is dropped before the read instead of after it, so the read does
+	// not return a block of the other version and the block it fetched stays cached.
+	REQUIRE(CountCachedBlocks(cache) == 1);
 	REQUIRE(fs.stats_count == 2);
 }
 
@@ -2643,6 +2645,309 @@ TEST_CASE("A block copied to the name of another block of the cache directory is
 	DirectoryCacheInstance reader(directory);
 	REQUIRE(reader.Read(remote_path, 2 * SIZE) == content);
 	REQUIRE(reader.fs.TakeReads().size() == 2);
+}
+
+TEST_CASE("A reader of a new version does not get the blocks an older reader read after it from the cache directory",
+          "[external_file_cache]") {
+	const auto directory = EmptyCacheDirectory("efc_directory_older_reader_after");
+	const idx_t SIZE = DIRECTORY_BLOCK_SIZE;
+	EFCTestFileGuard test_file("test_efc_directory_older_reader_after.bin", string(2 * SIZE, 'A'));
+	const auto remote_path = CACHING_TEST_REMOTE_PREFIX + test_file.GetPath();
+	{
+		// another process stored both blocks of version v1
+		DirectoryCacheInstance writer(directory);
+		REQUIRE(writer.Read(remote_path, 2 * SIZE) == string(2 * SIZE, 'A'));
+	}
+	DirectoryCacheInstance instance(directory);
+	auto open = [&]() {
+		return instance.cfs.OpenFile(instance.db.instance->GetContext(), MakeValidatingOpenFileInfo(remote_path),
+		                             FileFlags::FILE_FLAGS_READ);
+	};
+	// a query opens version v1, the file is replaced, and a second query opens version v2
+	auto older = open();
+	WriteTestContent(test_file.GetPath(), string(2 * SIZE, 'B'));
+	instance.fs.version_tag = "v2";
+	auto newer = open();
+	// the first query reads block 0, then block 1
+	ReadFull(*older, SIZE);
+	ReadFull(*older, SIZE, SIZE);
+	REQUIRE(ReadFull(*newer, SIZE, SIZE) == string(SIZE, 'B'));
+	REQUIRE(ReadFull(*newer, SIZE) == string(SIZE, 'B'));
+}
+
+TEST_CASE("Encryption of temporary files enabled during a fetch does not store blocks elsewhere",
+          "[external_file_cache]") {
+	const auto directory = EmptyCacheDirectory("efc_directory_encryption_change");
+	const idx_t SIZE = DIRECTORY_BLOCK_SIZE;
+	const auto content = MakeTestContent(2 * SIZE);
+	EFCTestFileGuard test_file("test_efc_directory_encryption_change.bin", content);
+	const auto remote_path = CACHING_TEST_REMOTE_PREFIX + test_file.GetPath();
+	BlockingDirectoryInstance writer(directory);
+	writer.fs.BlockReads();
+	string fetched;
+	std::thread reader([&]() {
+		auto handle = writer.cfs.OpenFile(writer.db.instance->GetContext(), MakeValidatingOpenFileInfo(remote_path),
+		                                  FileFlags::FILE_FLAGS_READ);
+		fetched = ReadFull(*handle, SIZE);
+	});
+	writer.fs.WaitForReadCount(1);
+	// the block that is being fetched still goes to the directory, as decided when its read started
+	Connection other(writer.db);
+	const bool encryption_set = !other.Query("SET temp_file_encryption=true")->HasError();
+	writer.fs.ReleaseReads();
+	reader.join();
+	REQUIRE(encryption_set);
+	REQUIRE(fetched == content.substr(0, SIZE));
+	REQUIRE(ListDirectoryBlocks(directory).size() == 1);
+	// the next read does not use the directory
+	auto handle = writer.cfs.OpenFile(writer.db.instance->GetContext(), MakeValidatingOpenFileInfo(remote_path),
+	                                  FileFlags::FILE_FLAGS_READ);
+	REQUIRE(ReadFull(*handle, SIZE, SIZE) == content.substr(SIZE, SIZE));
+	REQUIRE(ListDirectoryBlocks(directory).size() == 1);
+}
+
+namespace {
+
+//! A source that keeps serving the version of the file that a handle opened, like an object store does for a
+//! request with a version condition. Every open sees the version that is current at that time.
+class VersionedFileSystem : public CachePolicyFileSystem {
+public:
+	static char ContentByte(idx_t version, idx_t block) {
+		return static_cast<char>(33 + (version * 7 + block * 3) % 90);
+	}
+
+	static string Content(idx_t version, idx_t block) {
+		return string(DIRECTORY_BLOCK_SIZE, ContentByte(version, block));
+	}
+
+	unique_ptr<FileHandle> OpenFile(Context &context, const string &path, FileOpenFlags flags) override {
+		auto handle = CachePolicyFileSystem::OpenFile(context, path, flags);
+		if (handle) {
+			const lock_guard<mutex> guard(lock);
+			versions[handle.get()] = current_version;
+		}
+		return handle;
+	}
+
+	FileMetadata Stats(FileHandle &handle) override {
+		auto metadata = CachePolicyFileSystem::Stats(handle);
+		metadata.version_tag = "version-" + to_string(GetVersion(handle));
+		return metadata;
+	}
+
+	void Read(FileHandle &handle, void *buffer, int64_t nr_bytes, idx_t location) override {
+		const auto version = GetVersion(handle);
+		if (failing_version == version) {
+			throw IOException("the source does not respond");
+		}
+		auto target = char_ptr_cast(buffer);
+		for (idx_t i = 0; i < NumericCast<idx_t>(nr_bytes); i++) {
+			target[i] = ContentByte(version, (location + i) / DIRECTORY_BLOCK_SIZE);
+		}
+	}
+
+	idx_t GetVersion(FileHandle &handle) {
+		const lock_guard<mutex> guard(lock);
+		return versions.at(&handle);
+	}
+
+	atomic<idx_t> current_version {0};
+	atomic<idx_t> failing_version {DConstants::INVALID_INDEX};
+
+private:
+	mutex lock;
+	unordered_map<FileHandle *, idx_t> versions;
+};
+
+//! Runs handles of different versions of one file through every interleaving of their operations
+struct VersionInterleavings {
+	explicit VersionInterleavings(const string &name, bool use_directory)
+	    : db(nullptr), con(db), bound_fs(fs, db.instance->GetContext()), cfs(bound_fs, *db.instance),
+	      test_file("test_efc_" + name + ".bin", string(2 * DIRECTORY_BLOCK_SIZE, '.')),
+	      remote_path(CACHING_TEST_REMOTE_PREFIX + test_file.GetPath()) {
+		REQUIRE(
+		    !con.Query(StringUtil::Format("SET external_file_cache_remote_max_block_size=%llu", DIRECTORY_BLOCK_SIZE))
+		         ->HasError());
+		if (use_directory) {
+			directory = EmptyCacheDirectory("efc_" + name);
+			REQUIRE(!con.Query("SET external_file_cache_directory='" + directory + "'")->HasError());
+		}
+	}
+
+	//! One program per handle: 'O' opens it, '0' and '1' read that block, 'F' reads block 1 while the source
+	//! fails for the version of the handle, 'C' closes it. 'versions' has the version each handle opens, and
+	//! 'validating' whether it validates the cache.
+	void Run(const vector<string> &programs, const vector<idx_t> &versions, const vector<bool> &validating) {
+		vector<idx_t> positions(programs.size(), 0);
+		string sequence;
+		Interleave(programs, versions, validating, positions, sequence);
+	}
+
+	void Interleave(const vector<string> &programs, const vector<idx_t> &versions, const vector<bool> &validating,
+	                vector<idx_t> &positions, string &sequence) {
+		bool complete = true;
+		for (idx_t handle_idx = 0; handle_idx < programs.size(); handle_idx++) {
+			if (positions[handle_idx] == programs[handle_idx].size()) {
+				continue;
+			}
+			complete = false;
+			sequence += static_cast<char>('a' + handle_idx);
+			sequence += programs[handle_idx][positions[handle_idx]++];
+			Interleave(programs, versions, validating, positions, sequence);
+			positions[handle_idx]--;
+			sequence.resize(sequence.size() - 2);
+		}
+		if (complete) {
+			Execute(sequence, versions, validating);
+		}
+	}
+
+	void Execute(const string &sequence, const vector<idx_t> &versions, const vector<bool> &validating) {
+		// every sequence has versions of its own; what earlier sequences cached and stored is still there
+		const idx_t first_version = next_version;
+		next_version += versions.size();
+		vector<unique_ptr<CachingFileHandle>> handles(versions.size());
+		sequences++;
+		for (idx_t i = 0; i < sequence.size(); i += 2) {
+			const auto handle_idx = NumericCast<idx_t>(sequence[i] - 'a');
+			const auto version = first_version + versions[handle_idx];
+			const auto op = sequence[i + 1];
+			bool correct = true;
+			try {
+				if (op == 'O') {
+					fs.current_version = version;
+					handles[handle_idx] = cfs.OpenFile(db.instance->GetContext(),
+					                                   validating[handle_idx] ? MakeValidatingOpenFileInfo(remote_path)
+					                                                          : MakeTestOpenFileInfo(remote_path),
+					                                   FileFlags::FILE_FLAGS_READ);
+				} else if (op == 'C') {
+					handles[handle_idx].reset();
+				} else {
+					const idx_t block = op == '0' ? 0 : 1;
+					fs.failing_version = op == 'F' ? version : DConstants::INVALID_INDEX;
+					const auto bytes =
+					    ReadFull(*handles[handle_idx], DIRECTORY_BLOCK_SIZE, block * DIRECTORY_BLOCK_SIZE);
+					if (strict && validating[handle_idx]) {
+						// exactly the version that the handle opened
+						correct = bytes == VersionedFileSystem::Content(version, block);
+					} else {
+						// one version, whichever is cached
+						correct = bytes == string(DIRECTORY_BLOCK_SIZE, bytes[0]);
+					}
+				}
+			} catch (std::exception &) {
+				// only a read from a failing source may fail
+				correct = op == 'F';
+			}
+			fs.failing_version = DConstants::INVALID_INDEX;
+			if (!correct && first_failure.empty()) {
+				first_failure = sequence + " at " + to_string(i / 2);
+			}
+		}
+		if (!verify_directory) {
+			return;
+		}
+		// another instance, which has nothing of these versions in memory, reads each version through the directory
+		handles.clear();
+		if (!directory_reader) {
+			directory_reader = make_uniq<DirectoryReader>(directory);
+		}
+		for (idx_t version = first_version; version < next_version; version++) {
+			directory_reader->fs.current_version = version;
+			auto handle =
+			    directory_reader->cfs.OpenFile(directory_reader->db.instance->GetContext(),
+			                                   MakeValidatingOpenFileInfo(remote_path), FileFlags::FILE_FLAGS_READ);
+			for (idx_t block = 0; block < 2; block++) {
+				if (ReadFull(*handle, DIRECTORY_BLOCK_SIZE, block * DIRECTORY_BLOCK_SIZE) !=
+				        VersionedFileSystem::Content(version, block) &&
+				    first_failure.empty()) {
+					first_failure = sequence + " in the directory";
+				}
+			}
+		}
+	}
+
+	struct DirectoryReader {
+		explicit DirectoryReader(const string &directory)
+		    : db(nullptr), con(db), bound_fs(fs, db.instance->GetContext()), cfs(bound_fs, *db.instance) {
+			REQUIRE(!con.Query(StringUtil::Format("SET external_file_cache_remote_max_block_size=%llu",
+			                                      DIRECTORY_BLOCK_SIZE))
+			             ->HasError());
+			REQUIRE(!con.Query("SET external_file_cache_directory='" + directory + "'")->HasError());
+		}
+
+		DuckDB db;
+		Connection con;
+		VersionedFileSystem fs;
+		BoundFileSystem bound_fs;
+		CachingFileSystem cfs;
+	};
+
+	DuckDB db;
+	Connection con;
+	VersionedFileSystem fs;
+	BoundFileSystem bound_fs;
+	CachingFileSystem cfs;
+	EFCTestFileGuard test_file;
+	string remote_path;
+	string directory;
+	unique_ptr<DirectoryReader> directory_reader;
+	//! Whether a handle that validates has to read exactly the version it opened
+	bool strict = true;
+	//! Whether to check after every sequence that the directory has each version under its own name
+	bool verify_directory = false;
+	idx_t next_version = 0;
+	idx_t sequences = 0;
+	//! The first sequence in which a handle read other bytes than those of its version, and the failing step
+	string first_failure;
+};
+
+} // namespace
+
+TEST_CASE("Two readers of different versions read their own version in every order of opens and reads and closes",
+          "[external_file_cache]") {
+	for (auto use_directory : {true, false}) {
+		VersionInterleavings interleavings(use_directory ? "versions_two" : "versions_two_memory", use_directory);
+		interleavings.Run({"O01C", "O01C"}, {0, 1}, {true, true});
+		// the blocks are read in the other order, and twice
+		interleavings.Run({"O10C", "O011"}, {0, 1}, {true, true});
+		REQUIRE(interleavings.first_failure == string());
+		REQUIRE(interleavings.sequences == 140);
+	}
+}
+
+TEST_CASE("Three readers of different versions read their own version in every order of opens and reads",
+          "[external_file_cache]") {
+	for (auto use_directory : {true, false}) {
+		VersionInterleavings interleavings(use_directory ? "versions_three" : "versions_three_memory", use_directory);
+		interleavings.Run({"O01", "O01", "O1"}, {0, 1, 2}, {true, true, true});
+		// the file changes back: the third reader opens the version of the first
+		interleavings.Run({"O01", "O1", "O01"}, {0, 1, 0}, {true, true, true});
+		REQUIRE(interleavings.first_failure == string());
+		REQUIRE(interleavings.sequences == 1120);
+	}
+}
+
+TEST_CASE("Readers of different versions read their own version around failed reads", "[external_file_cache]") {
+	for (auto use_directory : {true, false}) {
+		VersionInterleavings interleavings(use_directory ? "versions_failed" : "versions_failed_memory", use_directory);
+		interleavings.Run({"O0F1C", "O01"}, {0, 1}, {true, true});
+		interleavings.Run({"OF01", "O0F1"}, {0, 1}, {true, true});
+		REQUIRE(interleavings.first_failure == string());
+		REQUIRE(interleavings.sequences == 126);
+	}
+}
+
+TEST_CASE("A reader that does not validate reads whole blocks of one version next to readers of other versions",
+          "[external_file_cache]") {
+	// A reader that does not validate shares the blocks it fetched whatever version they are of, so next to it
+	// no reader is sure of the version it gets. The cache directory still only holds blocks under their version.
+	VersionInterleavings interleavings("versions_mixed", true);
+	interleavings.strict = false;
+	interleavings.verify_directory = true;
+	interleavings.Run({"O01", "O1", "O01"}, {0, 1, 2}, {true, true, false});
+	REQUIRE(interleavings.first_failure == string());
+	REQUIRE(interleavings.sequences == 560);
 }
 
 #ifndef _WIN32

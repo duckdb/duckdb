@@ -108,8 +108,10 @@ public:
 		CacheValidationInfo info;
 	};
 	//! Whether, and how, this handle reads a range through 'external_file_cache_directory': only if the range is
-	//! made of directory blocks, the file can be stored there, and the handle reads the version that is cached
-	DUCKDB_API DirectoryRead GetDirectoryTarget(idx_t nr_bytes, idx_t location);
+	//! made of directory blocks, the file can be stored there, and the handle reads 'cached_version', the version
+	//! that the cached file had when the cache block of the range was acquired
+	DUCKDB_API DirectoryRead GetDirectoryTarget(const CacheValidationInfo &cached_version, idx_t nr_bytes,
+	                                            idx_t location);
 	//! Read through 'external_file_cache_directory': from the blocks stored there, and the rest in one read of
 	//! the file, which is then stored there. Sets from_file if the file was read.
 	DUCKDB_API void ReadThroughDirectory(Context &context, const DirectoryRead &directory, data_ptr_t buffer,
