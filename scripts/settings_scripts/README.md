@@ -23,6 +23,9 @@ New settings must select a section from `SETTING_SECTIONS` in `config.py`.
 `duckdb/main/settings_base.hpp` contains the shared access helpers. The
 `duckdb/main/settings.hpp` umbrella remains available for compatibility, but code
 including it depends on every setting declaration.
+Consumers, including out-of-tree extensions, should include their setting's
+section header or the compatibility umbrella directly rather than relying on
+transitive includes through engine service headers.
 Enum return types must have their underlying type recorded in
 `SETTING_ENUM_TYPES` in `config.py` for the generated forward declaration.
 
@@ -30,6 +33,12 @@ Enum return types must have their underlying type recorded in
 arrays and their lookup methods. The generator maintains its array entries.
 The registry, generated callbacks and enum conversion implementation compile
 individually, so changing them does not rebuild unrelated unity siblings.
+
+Generated C++ files are formatted in a temporary directory and written only
+when their final contents change, preserving timestamps during regeneration.
+The section-header directory is reserved for generated outputs. Cleanup only
+removes obsolete headers carrying the generator notice; handwritten files are
+left untouched.
 
 Run `python3 scripts/ci/test_generate_settings.py` to check index stability and
 header generation. These tests also run through `make test_ci`.

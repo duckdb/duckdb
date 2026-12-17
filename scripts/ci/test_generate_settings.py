@@ -1,14 +1,17 @@
 import copy
+import os
 import tempfile
 import sys
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from settings_scripts.parse_and_sort_settings_in_json import assign_setting_indexes
 from settings_scripts.update_settings_header_file import generate_header_contents, write_generated_headers
+from settings_scripts import config
 
 
 def make_setting(name, index, section="http"):
@@ -52,7 +55,7 @@ class TestSettingGeneration(unittest.TestCase):
         for index in [-1, True, '1']:
             with self.subTest(index=index), self.assertRaises(ValueError):
                 assign_setting_indexes([{'name': 'bad', 'default_value': 'false', 'index': index}])
-        with self.assertRaisesRegex(ValueError, 'Duplicate'):
+        with self.assertRaisesRegex(ValueError, 'Duplicate setting index 0 for first and last'):
             assign_setting_indexes([{'name': name, 'default_value': 'false', 'index': 0} for name in ['first', 'last']])
         with self.assertRaisesRegex(ValueError, 'Non-generic'):
             assign_setting_indexes([{'name': 'custom', 'index': 0}])
@@ -101,10 +104,50 @@ class TestSettingGeneration(unittest.TestCase):
             umbrella = root / 'settings.hpp'
             tag_dir = root / 'settings'
             write_generated_headers(umbrella, tag_dir, [make_setting('old', 0, 'http')])
+            handwritten = tag_dir / 'handwritten.hpp'
+            handwritten.write_text('// A handwritten helper\n#pragma once\n')
             write_generated_headers(umbrella, tag_dir, [make_setting('new', 1, 'storage')])
             self.assertFalse((tag_dir / 'http.hpp').exists())
             self.assertTrue((tag_dir / 'storage.hpp').exists())
             self.assertNotIn('http.hpp', umbrella.read_text())
+            self.assertEqual(handwritten.read_text(), '// A handwritten helper\n#pragma once\n')
+
+    def test_unchanged_headers_keep_timestamps(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            umbrella = root / 'settings.hpp'
+            tag_dir = root / 'settings'
+            settings = [make_setting('http', 0), make_setting('storage', 1, 'storage')]
+            write_generated_headers(umbrella, tag_dir, settings)
+            paths = list(root.rglob('*.hpp'))
+            for path in paths:
+                os.utime(path, ns=(1000000000, 1000000000))
+            write_generated_headers(umbrella, tag_dir, settings)
+            self.assertTrue(all(path.stat().st_mtime_ns == 1000000000 for path in paths))
+            write_generated_headers(umbrella, tag_dir, settings + [make_setting('new_http', 2)])
+            self.assertEqual((tag_dir / 'storage.hpp').stat().st_mtime_ns, 1000000000)
+            self.assertEqual(umbrella.stat().st_mtime_ns, 1000000000)
+            self.assertNotEqual((tag_dir / 'http.hpp').stat().st_mtime_ns, 1000000000)
+
+    def test_format_before_comparing_with_existing_output(self):
+        def format_staged_files(*args, **kwargs):
+            staged = Path(kwargs['cwd']) / 'src/test.hpp'
+            self.assertEqual(staged.read_text(), 'unformatted\n')
+            staged.write_text('formatted\n')
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / '.clang-format').write_text('BasedOnStyle: LLVM\n')
+            header = root / 'src/test.hpp'
+            header.parent.mkdir()
+            header.write_text('formatted\n')
+            os.utime(header, ns=(1000000000, 1000000000))
+            with patch.object(config, 'DUCKDB_DIR', root), patch.object(config, 'GeneratedFiles', {}):
+                config.write_content_to_file('unformatted\n', header)
+                with patch.object(config.subprocess, 'run', side_effect=format_staged_files):
+                    config.make_format()
+            self.assertEqual(header.read_text(), 'formatted\n')
+            self.assertEqual(header.stat().st_mtime_ns, 1000000000)
 
 
 if __name__ == '__main__':
