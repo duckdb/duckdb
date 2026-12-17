@@ -6,8 +6,7 @@ enums:
     values:
       CONTEXT_SCOPE_INSTANCE:
         value: 0
-        description: "The database instance: its global settings and committed secrets, without a catalog or a
-          transaction."
+        description: "The database instance: its global settings and committed secrets, without a catalog or a transaction."
       CONTEXT_SCOPE_CONNECTION:
         value: 1
         description: "A connection: its settings, catalog and transaction."
