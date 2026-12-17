@@ -1234,6 +1234,75 @@ TEST_CASE("V2: an expanded statement abandoned at any step applies all or nothin
 	REQUIRE(all_or_nothing);
 }
 
+TEST_CASE("V2: result_is_read_only tells a reader whether it may stop early", "[capi_v2][query_result]") {
+	EnvFixture fx;
+	auto read_only = [&](const char *sql) {
+		duckdb_v2_result_handle r = nullptr;
+		REQUIRE(Query(fx.conn, sql, &r) == DUCKDB_V2_ERROR_NONE);
+		// the opposite of what is expected of most statements below, so that an unset value is noticed
+		bool result = true;
+		REQUIRE(duckdb_v2_result_is_read_only(r, &result, nullptr) == DUCKDB_V2_ERROR_NONE);
+		DrainRowCount(r);
+		// prepare-time metadata: the same after the statement ended
+		bool after = !result;
+		REQUIRE(duckdb_v2_result_is_read_only(r, &after, nullptr) == DUCKDB_V2_ERROR_NONE);
+		REQUIRE(after == result);
+		duckdb_v2_result_destroy(&r);
+		return result;
+	};
+	REQUIRE(read_only("SELECT 42"));
+	REQUIRE(!read_only("CREATE TABLE t(i BIGINT)"));
+	REQUIRE(read_only("SELECT i FROM t"));
+	REQUIRE(!read_only("INSERT INTO t VALUES (1)"));
+	REQUIRE(!read_only("INSERT INTO t VALUES (2) RETURNING i"));
+	REQUIRE(!read_only("DELETE FROM t"));
+
+	const char *writing_select = "WITH ins AS (INSERT INTO t SELECT range FROM range(100000) RETURNING i) "
+	                             "SELECT * FROM ins";
+	// A SELECT that writes returns rows and is a SELECT statement: only this getter tells it from one that reads
+	duckdb_v2_result_handle stopped = nullptr;
+	REQUIRE(Query(fx.conn, writing_select, &stopped) == DUCKDB_V2_ERROR_NONE);
+	DUCKDB_V2_RESULT_TYPE result_type = DUCKDB_V2_RESULT_TYPE_NOTHING;
+	REQUIRE(duckdb_v2_result_get_result_type(stopped, &result_type, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(result_type == DUCKDB_V2_RESULT_TYPE_QUERY_RESULT);
+	DUCKDB_V2_STATEMENT_TYPE statement_type = DUCKDB_V2_STATEMENT_TYPE_INVALID;
+	REQUIRE(duckdb_v2_result_get_statement_type(stopped, &statement_type, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(statement_type == DUCKDB_V2_STATEMENT_TYPE_SELECT);
+	bool writes_nothing = true;
+	REQUIRE(duckdb_v2_result_is_read_only(stopped, &writes_nothing, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(!writes_nothing);
+	// stopping after the first chunk undoes the insert ...
+	auto first = StepChunk(stopped);
+	REQUIRE(first != nullptr);
+	duckdb_v2_data_chunk_destroy(&first);
+	duckdb_v2_result_destroy(&stopped);
+	duckdb_v2_result_handle count = nullptr;
+	REQUIRE(Query(fx.conn, "SELECT i FROM t", &count) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(DrainRowCount(count) == 0);
+	duckdb_v2_result_destroy(&count);
+
+	// ... and running the statement to its end before stopping keeps it
+	duckdb_v2_result_handle drained = nullptr;
+	REQUIRE(Query(fx.conn, writing_select, &drained) == DUCKDB_V2_ERROR_NONE);
+	first = StepChunk(drained);
+	REQUIRE(first != nullptr);
+	duckdb_v2_data_chunk_destroy(&first);
+	idx_t rows_changed = 0;
+	REQUIRE(duckdb_v2_result_drain(drained, &rows_changed, nullptr) == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_result_destroy(&drained);
+	REQUIRE(Query(fx.conn, "SELECT i FROM t", &count) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(DrainRowCount(count) == 100000);
+	duckdb_v2_result_destroy(&count);
+
+	// arguments
+	duckdb_v2_result_handle r = nullptr;
+	REQUIRE(Query(fx.conn, "SELECT 42", &r) == DUCKDB_V2_ERROR_NONE);
+	bool value = false;
+	REQUIRE(duckdb_v2_result_is_read_only(nullptr, &value, nullptr) != DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_result_is_read_only(r, nullptr, nullptr) != DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_result_destroy(&r);
+}
+
 TEST_CASE("V2: a statement that completed before its rows are read does not hold the connection",
           "[capi_v2][query_result]") {
 	EnvFixture fx;

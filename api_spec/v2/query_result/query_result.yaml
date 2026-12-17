@@ -427,6 +427,38 @@ functions:
         description: Optional. On failure, receives an opaque info handle the caller must destroy via
           error_info_destroy.
     return_type: ERROR
+  result_is_read_only:
+    lifecycle:
+      - ["unstable", "v2.1.0", "2026-12-17"]
+    description: |
+      Reports whether the statement of a result writes to no database.
+
+      For a reader that may stop before the end of a result. A row-producing statement can write, e.g. a SELECT over a
+      CTE that inserts, and its rows are streamed while it runs: destroying its result early aborts the statement and
+      rolls its writes back (see result_destroy). Such a reader runs a statement that is not read-only to its end first,
+      by reading every chunk or with result_drain, and only then stops.
+
+      Prepare-time metadata, with the availability of result_get_result_type: for a statement that expands into a group
+      it fails with ERROR_INPUT_METADATA_DEFERRED until stepping has bound the row-producing statement, or the group
+      ended without one.
+    role: getter
+    belongs_to: result
+    parameters:
+      result:
+        type: result
+        description: The result.
+      out_read_only:
+        type: bool
+        indirection: 1
+        kind: OUT
+        description: Receives true when the statement modifies no database, false otherwise.
+      err:
+        type: error_info
+        indirection: 1
+        kind: OUT
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          error_info_destroy.
+    return_type: ERROR
   result_get_statement_type:
     lifecycle:
       - ["unstable", "v2.0.0", "2026-08-04"]

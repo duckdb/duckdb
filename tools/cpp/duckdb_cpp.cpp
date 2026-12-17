@@ -3414,6 +3414,12 @@ auto QueryResult::GetStatementType() const -> StatementType {
 	return static_cast<StatementType>(type);
 }
 
+auto QueryResult::IsReadOnly() const -> bool {
+	bool read_only = false;
+	CheckedAPICall(duckdb_v2_result_is_read_only, handle(), &read_only);
+	return read_only;
+}
+
 // StepStatus mirrors DUCKDB_V2_RESULT_STEP_STATUS numerically; trip here if
 // either side is renumbered.
 static_assert(static_cast<uint8_t>(StepStatus::WAITING) == DUCKDB_V2_RESULT_STEP_STATUS_WAITING,
