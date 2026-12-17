@@ -40,6 +40,12 @@
 
 namespace duckdb {
 struct AutoVec {
+	//! Types that benefit from staging range comparisons as booleans on the supported targets.
+	template <class T>
+	static constexpr bool SupportsBatchRangeChecks() {
+		return DUCKDB_AUTOVEC && std::is_integral<T>::value && (sizeof(T) == 2 || sizeof(T) == 4);
+	}
+
 	static uint8_t PackBooleanByte(const bool *matches) {
 		// Pack values without depending on bool's object representation.
 		uint8_t bytes[8];

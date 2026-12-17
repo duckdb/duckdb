@@ -381,6 +381,55 @@ TEST_CASE("Prefix range staged lookup handles string prefixes", "[filter][prefix
 	                            1ULL << 25);
 }
 
+TEST_CASE("Dense prefix range batches preserve bounds and selection positions", "[filter][prefix_range]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+
+	for (const auto &type : {LogicalType::SMALLINT, LogicalType::UINTEGER}) {
+		const int64_t min = type == LogicalType::SMALLINT ? int64_t(-32) : NumericLimits<uint32_t>::Maximum() - 64;
+		const int64_t max = min + 63;
+		auto value = [&](int64_t key) {
+			return Value::BIGINT(key).DefaultCastAs(type);
+		};
+
+		Vector build(type, 64);
+		for (idx_t i = 0; i < 64; i++) {
+			build.SetValue(i, value(min + NumericCast<int64_t>(i)));
+		}
+		FlatVector::SetSize(build, count_t(64));
+		auto filter = PrefixRangeFilter::CreatePrefixRangeFilter(type);
+		filter->Initialize(*con.context, build.size(), value(min), value(max), 64);
+		auto state = filter->InitializeBuildState(*con.context);
+		filter->InsertKeys(build, *state);
+		filter->MergeBuildState(std::move(state));
+		REQUIRE(filter->LookupRange(value(min), value(max)) == FilterPropagateResult::FILTER_ALWAYS_TRUE);
+
+		const array<int64_t, 5> pattern {min - 1, min, max, max + 1, min + 1};
+		Vector probe(type, 137);
+		for (idx_t i = 0; i < 137; i++) {
+			probe.SetValue(i, value(pattern[i % pattern.size()]));
+		}
+		FlatVector::SetSize(probe, count_t(137));
+		for (idx_t count : {63, 64, 65, 131}) {
+			CAPTURE(type, count);
+			const auto sentinel = NumericLimits<sel_t>::Maximum();
+			vector<sel_t> positions(count + 1, sentinel);
+			SelectionVector result(positions.data(), count);
+			const auto found = filter->LookupKeys(probe, result, count);
+			idx_t expected_count = 0;
+			for (idx_t i = 0; i < count; i++) {
+				const auto key = pattern[i % pattern.size()];
+				if (key >= min && key <= max) {
+					REQUIRE(expected_count < found);
+					REQUIRE(result.get_index(expected_count++) == i);
+				}
+			}
+			REQUIRE(found == expected_count);
+			REQUIRE(positions[count] == sentinel);
+		}
+	}
+}
+
 TEST_CASE("Dense numeric prefix filters prune only contained non-NULL ranges", "[filter][prefix_range]") {
 	DuckDB db(nullptr);
 	Connection con(db);
