@@ -14,11 +14,51 @@
 
 namespace duckdb {
 
+namespace {
+
+enum DuckDBTablesColumn : idx_t {
+	DATABASE_NAME = 0,
+	DATABASE_OID = 1,
+	SCHEMA_NAME = 2,
+	SCHEMA_OID = 3,
+	TABLE_NAME = 4,
+	TABLE_OID = 5,
+	COMMENT = 6,
+	TAGS = 7,
+	INTERNAL = 8,
+	TEMPORARY = 9,
+	HAS_PRIMARY_KEY = 10,
+	ESTIMATED_SIZE = 11,
+	COLUMN_COUNT = 12,
+	INDEX_COUNT = 13,
+	CHECK_CONSTRAINT_COUNT = 14,
+	SQL = 15,
+};
+
+bool IsNamesOnlyColumn(idx_t column_id) {
+	switch (column_id) {
+	case DuckDBTablesColumn::DATABASE_NAME:
+	case DuckDBTablesColumn::DATABASE_OID:
+	case DuckDBTablesColumn::SCHEMA_NAME:
+	case DuckDBTablesColumn::SCHEMA_OID:
+	case DuckDBTablesColumn::TABLE_NAME:
+	case DuckDBTablesColumn::INTERNAL:
+		return true;
+	default:
+		return false;
+	}
+}
+
+} // namespace
+
 struct DuckDBTablesData : public GlobalTableFunctionState {
-	DuckDBTablesData() : offset(0) {
+	DuckDBTablesData() : names_only(false), offset(0) {
 	}
 
 	vector<reference<CatalogEntry>> entries;
+	vector<SystemCatalogEntryName> entry_names;
+	vector<ColumnIndex> column_ids;
+	bool names_only;
 	idx_t offset;
 	SystemCatalogScannerStats stats;
 };
@@ -79,11 +119,36 @@ static unique_ptr<FunctionData> DuckDBTablesBind(ClientContext &context, TableFu
 	return SystemCatalogScanner::CreateBindData(names, return_types, columns);
 }
 
+static bool CanUseNamesOnly(TableFunctionInitInput &input) {
+	if (!input.bind_data) {
+		return false;
+	}
+	if (SystemCatalogScanner::GetEntryFilters(input).GetOid()) {
+		return false;
+	}
+	for (auto &col : input.column_indexes) {
+		if (!col.HasPrimaryIndex() || col.IsVirtualColumn()) {
+			return false;
+		}
+		if (!IsNamesOnlyColumn(col.GetPrimaryIndex())) {
+			return false;
+		}
+	}
+	return true;
+}
+
 unique_ptr<GlobalTableFunctionState> DuckDBTablesInit(ClientContext &context, TableFunctionInitInput &input) {
 	auto result = make_uniq<DuckDBTablesData>();
+	result->column_ids = input.column_indexes;
+	result->names_only = CanUseNamesOnly(input);
 
-	// collect the tables that survive the pushed-down filters
-	result->entries = SystemCatalogScanner::GetEntries(context, input, CatalogType::TABLE_ENTRY, result->stats);
+	if (result->names_only) {
+		result->entry_names =
+		    SystemCatalogScanner::GetEntryNames(context, input, CatalogType::TABLE_ENTRY, result->stats);
+	} else {
+		// collect the tables that survive the pushed-down filters
+		result->entries = SystemCatalogScanner::GetEntries(context, input, CatalogType::TABLE_ENTRY, result->stats);
+	}
 	return std::move(result);
 }
 
@@ -99,47 +164,72 @@ static idx_t CheckConstraintCount(TableCatalogEntry &table) {
 
 void DuckDBTablesFunction(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
 	auto &data = data_p.global_state->Cast<DuckDBTablesData>();
+	if (data.names_only) {
+		if (data.offset >= data.entry_names.size()) {
+			return;
+		}
+		idx_t count = 0;
+		while (data.offset < data.entry_names.size() && count < STANDARD_VECTOR_SIZE) {
+			auto &item = data.entry_names[data.offset++];
+			if (item.type != CatalogType::TABLE_ENTRY) {
+				continue;
+			}
+			auto &schema = item.schema.get();
+			for (idx_t c = 0; c < data.column_ids.size(); c++) {
+				auto column_id = data.column_ids[c].GetPrimaryIndex();
+				auto &col_vector = output.data[c];
+				switch (column_id) {
+				case DuckDBTablesColumn::DATABASE_NAME:
+					// database_name, VARCHAR
+					col_vector.Append(Value(schema.catalog.GetName()));
+					break;
+				case DuckDBTablesColumn::DATABASE_OID:
+					// database_oid, BIGINT
+					col_vector.Append(Value::BIGINT(NumericCast<int64_t>(schema.catalog.GetOid())));
+					break;
+				case DuckDBTablesColumn::SCHEMA_NAME:
+					// schema_name, VARCHAR
+					col_vector.Append(Value(schema.name));
+					break;
+				case DuckDBTablesColumn::SCHEMA_OID:
+					// schema_oid, BIGINT
+					col_vector.Append(Value::BIGINT(NumericCast<int64_t>(schema.oid)));
+					break;
+				case DuckDBTablesColumn::TABLE_NAME:
+					// table_name, VARCHAR
+					col_vector.Append(Value(item.name));
+					break;
+				case DuckDBTablesColumn::INTERNAL:
+					// internal, BOOLEAN
+					col_vector.Append(Value::BOOLEAN(item.internal));
+					break;
+				default:
+					throw InternalException("Unsupported column index for names-only duckdb_tables");
+				}
+			}
+			count++;
+		}
+		return;
+	}
+
 	if (data.offset >= data.entries.size()) {
 		// finished returning values
 		return;
 	}
+	bool needs_storage_info = false;
+	for (auto &col : data.column_ids) {
+		if (col.HasPrimaryIndex() && !col.IsVirtualColumn()) {
+			auto column_id = col.GetPrimaryIndex();
+			if (column_id == DuckDBTablesColumn::ESTIMATED_SIZE || column_id == DuckDBTablesColumn::INDEX_COUNT) {
+				needs_storage_info = true;
+				break;
+			}
+		}
+	}
+
 	// start returning values
 	// either fill up the chunk or return all the remaining columns
 	idx_t count = 0;
-
-	// database_name, VARCHAR
-	auto &database_name = output.data[0];
-	// database_oid, BIGINT
-	auto &database_oid = output.data[1];
-	// schema_name, VARCHAR
-	auto &schema_name = output.data[2];
-	// schema_oid, BIGINT
-	auto &schema_oid = output.data[3];
-	// table_name, VARCHAR
-	auto &table_name = output.data[4];
-	// table_oid, BIGINT
-	auto &table_oid = output.data[5];
-	// comment, VARCHAR
-	auto &comment = output.data[6];
-	// tags, MAP(VARCHAR, VARCHAR)
-	auto &tags = output.data[7];
-	// internal, BOOLEAN
-	auto &internal = output.data[8];
-	// temporary, BOOLEAN
-	auto &temporary = output.data[9];
-	// has_primary_key, BOOLEAN
-	auto &has_primary_key = output.data[10];
-	// estimated_size, BIGINT
-	auto &estimated_size = output.data[11];
-	// column_count, BIGINT
-	auto &column_count = output.data[12];
-	// index_count, BIGINT
-	auto &index_count = output.data[13];
-	// check_constraint_count, BIGINT
-	auto &check_constraint_count = output.data[14];
-	// sql, VARCHAR
-	auto &sql = output.data[15];
-
 	while (data.offset < data.entries.size() && count < STANDARD_VECTOR_SIZE) {
 		auto &entry = data.entries[data.offset++].get();
 
@@ -147,30 +237,90 @@ void DuckDBTablesFunction(ClientContext &context, TableFunctionInput &data_p, Da
 			continue;
 		}
 		auto &table = entry.Cast<TableCatalogEntry>();
-		auto storage_info = table.GetStorageInfo(context);
+		TableStorageInfo storage_info;
+		if (needs_storage_info) {
+			storage_info = table.GetStorageInfo(context);
+		}
 
-		database_name.Append(Value(table.catalog.GetName()));
-		database_oid.Append(Value::BIGINT(NumericCast<int64_t>(table.catalog.GetOid())));
-		schema_name.Append(Value(table.schema.name));
-		schema_oid.Append(Value::BIGINT(NumericCast<int64_t>(table.schema.oid)));
-		table_name.Append(Value(table.name));
-		table_oid.Append(Value::BIGINT(NumericCast<int64_t>(table.oid)));
-		comment.Append(Value(table.comment));
-		tags.Append(Value::MAP(table.tags));
-		internal.Append(Value::BOOLEAN(table.internal));
-		temporary.Append(Value::BOOLEAN(table.temporary));
-		has_primary_key.Append(Value::BOOLEAN(table.HasPrimaryKey()));
-
-		Value card_val = !storage_info.cardinality.IsValid()
-		                     ? Value()
-		                     : Value::BIGINT(NumericCast<int64_t>(storage_info.cardinality.GetIndex()));
-		estimated_size.Append(card_val);
-		column_count.Append(Value::BIGINT(NumericCast<int64_t>(table.GetColumns().LogicalColumnCount())));
-		index_count.Append(Value::BIGINT(NumericCast<int64_t>(storage_info.index_info.size())));
-		check_constraint_count.Append(Value::BIGINT(NumericCast<int64_t>(CheckConstraintCount(table))));
-		auto table_info = table.GetInfo();
-		table_info->StripCatalogQualification();
-		sql.Append(Value(table_info->ToString()));
+		for (idx_t c = 0; c < data.column_ids.size(); c++) {
+			auto column_id = data.column_ids[c].GetPrimaryIndex();
+			auto &col_vector = output.data[c];
+			switch (column_id) {
+			case DuckDBTablesColumn::DATABASE_NAME:
+				// database_name, VARCHAR
+				col_vector.Append(Value(table.catalog.GetName()));
+				break;
+			case DuckDBTablesColumn::DATABASE_OID:
+				// database_oid, BIGINT
+				col_vector.Append(Value::BIGINT(NumericCast<int64_t>(table.catalog.GetOid())));
+				break;
+			case DuckDBTablesColumn::SCHEMA_NAME:
+				// schema_name, VARCHAR
+				col_vector.Append(Value(table.schema.name));
+				break;
+			case DuckDBTablesColumn::SCHEMA_OID:
+				// schema_oid, BIGINT
+				col_vector.Append(Value::BIGINT(NumericCast<int64_t>(table.schema.oid)));
+				break;
+			case DuckDBTablesColumn::TABLE_NAME:
+				// table_name, VARCHAR
+				col_vector.Append(Value(table.name));
+				break;
+			case DuckDBTablesColumn::TABLE_OID:
+				// table_oid, BIGINT
+				col_vector.Append(Value::BIGINT(NumericCast<int64_t>(table.oid)));
+				break;
+			case DuckDBTablesColumn::COMMENT:
+				// comment, VARCHAR
+				col_vector.Append(Value(table.comment));
+				break;
+			case DuckDBTablesColumn::TAGS:
+				// tags, MAP(VARCHAR, VARCHAR)
+				col_vector.Append(Value::MAP(table.tags));
+				break;
+			case DuckDBTablesColumn::INTERNAL:
+				// internal, BOOLEAN
+				col_vector.Append(Value::BOOLEAN(table.internal));
+				break;
+			case DuckDBTablesColumn::TEMPORARY:
+				// temporary, BOOLEAN
+				col_vector.Append(Value::BOOLEAN(table.temporary));
+				break;
+			case DuckDBTablesColumn::HAS_PRIMARY_KEY:
+				// has_primary_key, BOOLEAN
+				col_vector.Append(Value::BOOLEAN(table.HasPrimaryKey()));
+				break;
+			case DuckDBTablesColumn::ESTIMATED_SIZE: {
+				// estimated_size, BIGINT
+				Value card_val = !storage_info.cardinality.IsValid()
+				                     ? Value()
+				                     : Value::BIGINT(NumericCast<int64_t>(storage_info.cardinality.GetIndex()));
+				col_vector.Append(card_val);
+				break;
+			}
+			case DuckDBTablesColumn::COLUMN_COUNT:
+				// column_count, BIGINT
+				col_vector.Append(Value::BIGINT(NumericCast<int64_t>(table.GetColumns().LogicalColumnCount())));
+				break;
+			case DuckDBTablesColumn::INDEX_COUNT:
+				// index_count, BIGINT
+				col_vector.Append(Value::BIGINT(NumericCast<int64_t>(storage_info.index_info.size())));
+				break;
+			case DuckDBTablesColumn::CHECK_CONSTRAINT_COUNT:
+				// check_constraint_count, BIGINT
+				col_vector.Append(Value::BIGINT(NumericCast<int64_t>(CheckConstraintCount(table))));
+				break;
+			case DuckDBTablesColumn::SQL: {
+				// sql, VARCHAR
+				auto table_info = table.GetInfo();
+				table_info->StripCatalogQualification();
+				col_vector.Append(Value(table_info->ToString()));
+				break;
+			}
+			default:
+				throw InternalException("Unsupported column index for duckdb_tables");
+			}
+		}
 		count++;
 	}
 }
@@ -181,6 +331,7 @@ static void DuckDBTablesGetMetrics(TableFunctionGetMetricsInput &input) {
 
 void DuckDBTablesFun::RegisterFunction(BuiltinFunctions &set) {
 	auto function = TableFunction("duckdb_tables", {}, DuckDBTablesFunction, DuckDBTablesBind, DuckDBTablesInit);
+	function.projection_pushdown = true;
 	SystemCatalogScanner::RegisterPushdown(function);
 	function.get_metrics = DuckDBTablesGetMetrics;
 	set.AddFunction(std::move(function));
