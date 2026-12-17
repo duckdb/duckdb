@@ -1,5 +1,5 @@
 # name: test/sql/storage/wal/wal_fsync_failure.test
-# description: A failed WAL fsync fails the commit, and the WAL is not synced again
+# description: A failed WAL fsync fails the commit and invalidates the database
 # group: [wal]
 
 load {TEST_DIR}/wal_fsync_failure.db
@@ -24,21 +24,26 @@ INSERT INTO t VALUES (2)
 ----
 injected WAL fsync failure
 
-# the commit was alone and synced under the transaction lock, so it was rolled back
-query I
+# the commit was published before syncing, so the database is invalidated
+statement error
 SELECT count(*) FROM t
 ----
-1
+syncing the WAL after a commit failed
 
-# the WAL is not synced again until it is reopened
 statement error
 INSERT INTO t VALUES (3)
 ----
-a previous sync of this WAL has failed
+syncing the WAL after a commit failed
 
 restart
 
+# the acknowledged prefix is intact; the failed commit's bytes remained in the WAL and may be replayed
 query I
-SELECT count(*) FROM t
+SELECT count(*) FILTER (WHERE i = 1) FROM t
 ----
 1
+
+query I
+SELECT count(*) >= 1 FROM t
+----
+true

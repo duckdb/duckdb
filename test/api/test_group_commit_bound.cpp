@@ -72,10 +72,6 @@ struct GatedDatabase {
 	}
 
 	void StartWriter(const string &query) {
-		// keep another transaction open, or the writer syncs under the transaction lock
-		holder = make_uniq<Connection>(*db);
-		REQUIRE_NO_FAIL(holder->Query("BEGIN"));
-		REQUIRE_NO_FAIL(holder->Query("SELECT count(*) FROM t"));
 		gate->Arm();
 		writer = std::thread([this, query]() {
 			Connection con(*db);
@@ -88,16 +84,11 @@ struct GatedDatabase {
 		if (writer.joinable()) {
 			writer.join();
 		}
-		if (holder) {
-			holder->Query("ROLLBACK");
-			holder.reset();
-		}
 		return !writer_failed;
 	}
 
 	unique_ptr<DuckDB> db;
 	GatedFsyncFileSystem *gate;
-	unique_ptr<Connection> holder;
 	std::thread writer;
 	bool writer_failed = false;
 };
@@ -188,4 +179,32 @@ TEST_CASE("txid_current stays unique while commits are pending durability", "[ap
 	REQUIRE_NO_FAIL(second.Query("COMMIT"));
 
 	REQUIRE(gated.FinishWriter());
+}
+
+TEST_CASE("A bounded transaction sees rows deleted from an index by a lone pending commit", "[api][group_commit]") {
+	GatedDatabase gated("group_commit_bound_index_delete.db");
+	auto &db = *gated.db;
+
+	Connection setup(db);
+	REQUIRE_NO_FAIL(setup.Query("SET checkpoint_threshold='1TB'"));
+	REQUIRE_NO_FAIL(setup.Query("PRAGMA disable_checkpoint_on_shutdown"));
+	REQUIRE_NO_FAIL(setup.Query("CREATE TABLE t(k INTEGER PRIMARY KEY, v INTEGER)"));
+	REQUIRE_NO_FAIL(setup.Query("INSERT INTO t VALUES (1, 10), (2, 20)"));
+
+	gated.StartWriter("DELETE FROM t WHERE k = 1");
+
+	// a transaction starting during the lone commit's WAL sync must still find k = 1 through the index
+	Connection reader(db);
+	REQUIRE_NO_FAIL(reader.Query("BEGIN"));
+	REQUIRE(ScalarValue(reader, "SELECT v FROM t WHERE k = 1") == 10);
+
+	REQUIRE(gated.FinishWriter());
+
+	// deleted_rows_in_use stays populated until the bounded reader ends
+	REQUIRE(ScalarValue(reader, "SELECT v FROM t WHERE k = 1") == 10);
+	REQUIRE_NO_FAIL(reader.Query("COMMIT"));
+
+	REQUIRE(ScalarValue(setup, "SELECT count(*) FROM t WHERE k = 1") == 0);
+	REQUIRE_NO_FAIL(setup.Query("INSERT INTO t VALUES (1, 30)"));
+	REQUIRE(ScalarValue(setup, "SELECT v FROM t WHERE k = 1") == 30);
 }

@@ -88,7 +88,8 @@ SELECT COUNT(*) FROM b.tbl;
 ----
 2
 
-# detaching the database clears the invalidation; the failed commit was rolled back
+# detaching the database clears the invalidation; the WAL keeps the un-synced commit's bytes,
+# which replay on reattach
 statement ok
 DETACH a;
 
@@ -99,6 +100,7 @@ query I
 SELECT i FROM a.tbl ORDER BY i;
 ----
 1
+2
 
 statement ok
 INSERT INTO a.tbl VALUES (5);
@@ -145,6 +147,7 @@ query I
 SELECT i FROM a.tbl ORDER BY i;
 ----
 1
+2
 5
 
 # --- a fatal error during the commit of an attached database invalidates only that database ---
@@ -184,6 +187,7 @@ query I
 SELECT i FROM a.tbl ORDER BY i;
 ----
 1
+2
 5
 
 # --- the same failure on the default database still invalidates the whole instance ---
