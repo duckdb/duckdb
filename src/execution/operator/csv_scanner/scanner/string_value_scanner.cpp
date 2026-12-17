@@ -2095,9 +2095,9 @@ void StringValueScanner::FinishBoundaryScan(const bool moved_p) {
 			// the last buffer has no next buffer to wait for
 			TryMoveToNextBuffer();
 		}
-		const bool split_crlf = states.IsCarriageReturn() &&
-		                        state_machine->dialect_options.state_machine_options.new_line ==
-		                            NewLineIdentifier::CARRY_ON;
+		const bool split_crlf =
+		    states.IsCarriageReturn() &&
+		    state_machine->dialect_options.state_machine_options.new_line == NewLineIdentifier::CARRY_ON;
 		if (!cur_buffer_handle || cur_buffer_handle->is_last_buffer || (!row_pending() && !split_crlf) ||
 		    iterator.pos.buffer_pos < cur_buffer_handle->actual_size) {
 			break;
@@ -2111,7 +2111,7 @@ void StringValueScanner::FinishBoundaryScan(const bool moved_p) {
 				result.current_line_position.begin = result.current_line_position.end;
 				result.current_line_position.end = current_pos;
 				result.current_errors.Insert(MAXIMUM_LINE_SIZE, 1, result.chunk_col_id, result.last_position,
-				                              line_size);
+				                             line_size);
 				oversized_row = true;
 				stopped_for_oversized_row = true;
 			}
