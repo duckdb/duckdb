@@ -454,6 +454,10 @@ static bool OperatorNeedsRelation(LogicalOperatorType op_type) {
 static bool OperatorIsNonReorderable(const LogicalOperator &op) {
 	switch (op.type) {
 	case LogicalOperatorType::LOGICAL_FILTER:
+		// Keep filters with a projection map as boundaries so OptimizeChild remaps them when child bindings reorder.
+		if (op.HasProjectionMap()) {
+			return true;
+		}
 		// Preserve the input rows on which volatile predicates are evaluated.
 		for (auto &expression : op.expressions) {
 			if (expression->IsVolatile()) {
@@ -461,6 +465,8 @@ static bool OperatorIsNonReorderable(const LogicalOperator &op) {
 			}
 		}
 		return false;
+	case LogicalOperatorType::LOGICAL_ORDER_BY:
+		return op.HasProjectionMap();
 	case LogicalOperatorType::LOGICAL_UNION:
 	case LogicalOperatorType::LOGICAL_EXCEPT:
 	case LogicalOperatorType::LOGICAL_INTERSECT:
