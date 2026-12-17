@@ -60,18 +60,19 @@ void MinMaxNExportStateShared(Vector &state_vector, AggregateFinalizeInputData &
 	FlatVector::SetSize(result, offset + count);
 }
 
+static Vector &MinMaxNFlattenInput(Vector &input_vec) {
+	input_vec.Flatten();
+	return input_vec;
+}
+
 MinMaxNImportInput::MinMaxNImportInput(AggregateImportInputData &input)
-    : count(input.input_vec.size()), input_vec(input.input_vec, 0, count) {
+    : count(input.input_vec.size()), input_vec(input.input_vec, 0, count), rows(MinMaxNFlattenInput(input_vec)) {
 	if (input.bind_data) {
 		auto &bind_data = input.bind_data->Cast<ArgMinMaxFunctionData>();
 		nulls_last = bind_data.nulls_last;
 		reject_nulls = bind_data.null_handling == ArgMinMaxNullHandling::IGNORE_ANY_NULL;
 	}
-	input_vec.Flatten();
-	input_validity = FlatVector::Validity(input_vec);
 	auto &fields = StructVector::GetEntries(input_vec);
-	fields[0].ToUnifiedFormat(n_format);
-	fields[1].ToUnifiedFormat(list_format);
 	entries = ListVector::GetChild(fields[1]);
 	entry_count = ListVector::GetListSize(fields[1]);
 }
