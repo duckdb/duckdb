@@ -504,6 +504,58 @@ void LogicalGet::Serialize(Serializer &serializer) const {
 	serializer.WritePropertyWithDefault(219, "at_clause", at_clause);
 }
 
+//! A scan bound again from its call arguments has the full file list. File predicates the first binding consumed
+//! are no longer in the plan, so they are pushed into the new binding again.
+static void ReapplyFileFilters(ClientContext &context, LogicalGet &get) {
+	auto &extra_info = get.extra_info;
+	if (!extra_info.file_filter_expressions) {
+		if (!extra_info.file_filters.empty()) {
+			throw SerializationException("Table function %s consumed file filters that the plan does not hold",
+			                             get.function.GetName());
+		}
+		return;
+	}
+	if (extra_info.file_filter_expressions->empty()) {
+		return;
+	}
+	if (!get.function.pushdown_complex_filter) {
+		throw SerializationException("Table function %s cannot take back its consumed file filters",
+		                             get.function.GetName());
+	}
+	auto filters = std::move(*extra_info.file_filter_expressions);
+	// the pushdown records what it consumes
+	extra_info.file_filter_expressions.reset();
+	extra_info.file_filters.clear();
+	extra_info.total_files = optional_idx();
+	extra_info.filtered_files = optional_idx();
+
+	// the predicates name source columns, which the scan may no longer project
+	auto projected_ids = get.GetColumnIds();
+	vector<ColumnIndex> source_ids;
+	for (idx_t i = 0; i < get.returned_types.size(); i++) {
+		source_ids.emplace_back(i);
+	}
+	get.SetColumnIds(std::move(source_ids));
+	for (auto &filter : filters) {
+		filter = ExpressionIterator::PreorderReplace<BoundColumnRefExpression>(
+		    std::move(filter), [&](const BoundColumnRefExpression &column) -> unique_ptr<Expression> {
+			    auto binding = column.Binding();
+			    if (binding.table_index != TableIndex(ExtraOperatorInfo::FILE_FILTER_TABLE_INDEX) ||
+			        binding.column_index.GetIndex() >= get.returned_types.size()) {
+				    throw SerializationException("Table function %s has a file filter on an unknown column",
+				                                 get.function.GetName());
+			    }
+			    return column.WithBinding(ColumnBinding(get.table_index, binding.column_index));
+		    });
+	}
+	get.function.pushdown_complex_filter(context, get, get.bind_data.get(), filters);
+	get.SetColumnIds(std::move(projected_ids));
+	if (!filters.empty()) {
+		throw SerializationException("Table function %s no longer consumes the file filter %s", get.function.GetName(),
+		                             filters[0]->ToString());
+	}
+}
+
 unique_ptr<LogicalOperator> LogicalGet::Deserialize(Deserializer &deserializer) {
 	vector<column_t> legacy_column_ids;
 
@@ -602,6 +654,9 @@ unique_ptr<LogicalOperator> LogicalGet::Deserialize(Deserializer &deserializer) 
 	}
 	result->virtual_columns = std::move(virtual_columns);
 	result->bind_data = std::move(bind_data);
+	if (!has_serialize) {
+		ReapplyFileFilters(context, *result);
+	}
 	ConvertLegacyTableFilters(*result);
 	if (row_group_order_options) {
 		result->SetScanOrder(std::move(row_group_order_options));
