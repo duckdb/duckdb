@@ -270,6 +270,7 @@ INSERT INTO generated_key(i) VALUES (0),(0),(0)
 statement ok
 CREATE TEMP TABLE before_query AS SELECT currval('generated_calls') AS initial
 
+# Both CASE spellings read the same generated value for each input row.
 query I
 SELECT CASE v WHEN miss_one() THEN one_key() WHEN miss_two() THEN two_key() END
 FROM generated_key GROUP BY CASE WHEN v=miss_one() THEN one_key() WHEN v=miss_two() THEN two_key() END
@@ -279,7 +280,7 @@ NULL
 query I
 SELECT currval('generated_calls') - initial FROM before_query
 ----
-7
+3
 
 statement ok
 CREATE MACRO scalar_key() AS (SELECT 0)

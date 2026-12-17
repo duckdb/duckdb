@@ -192,51 +192,24 @@ TableBinding::TableBinding(const Identifier &alias, vector<LogicalType> types_p,
 	}
 }
 
-static void ReplaceAliases(ParsedExpression &root_expr, const ColumnList &list,
-                           const unordered_map<idx_t, Identifier> &alias_map) {
-	ParsedExpressionIterator::VisitExpressionMutable<ColumnRefExpression>(root_expr, [&](ColumnRefExpression &colref) {
-		D_ASSERT(!colref.IsQualified());
-		auto &col_names = colref.ColumnNamesMutable();
-		D_ASSERT(col_names.size() == 1);
-		auto idx_entry = list.GetColumnIndex(col_names[0]);
-		auto &alias = alias_map.at(idx_entry.index);
-		col_names = vector<Identifier> {alias};
-	});
-}
-
-static void BakeTableName(ParsedExpression &root_expr, const BindingAlias &binding_alias) {
-	ParsedExpressionIterator::VisitExpressionMutable<ColumnRefExpression>(root_expr, [&](ColumnRefExpression &colref) {
-		D_ASSERT(!colref.IsQualified());
-		auto &col_names = colref.ColumnNamesMutable();
-		col_names.insert(col_names.begin(), binding_alias.GetAlias());
-		if (!binding_alias.GetSchema().empty()) {
-			col_names.insert(col_names.begin(), binding_alias.GetSchema());
-		}
-		if (!binding_alias.GetCatalog().empty()) {
-			col_names.insert(col_names.begin(), binding_alias.GetCatalog());
-		}
-	});
-}
-
-unique_ptr<ParsedExpression> TableBinding::ExpandGeneratedColumn(const Identifier &column_name) {
-	auto catalog_entry = GetStandardEntry();
-	D_ASSERT(catalog_entry); // Should only be called on a TableBinding
-
-	D_ASSERT(catalog_entry->type == CatalogType::TABLE_ENTRY);
-	auto &table_entry = catalog_entry->Cast<TableCatalogEntry>();
-
-	// Get the index of the generated column
-	auto column_index = GetBindingIndex(column_name);
-	D_ASSERT(table_entry.GetColumn(LogicalIndex(column_index)).Generated());
-	// Get a copy of the generated column
-	auto expression = table_entry.GetColumn(LogicalIndex(column_index)).GeneratedExpression().Copy();
-	unordered_map<idx_t, Identifier> alias_map;
-	for (auto &entry : name_map) {
-		alias_map[entry.second] = entry.first;
+optional_ptr<const ColumnDefinition> TableBinding::GetGeneratedColumn(column_t index) const {
+	if (!entry || IsVirtualColumn(index)) {
+		return nullptr;
 	}
-	ReplaceAliases(*expression, table_entry.GetColumns(), alias_map);
-	BakeTableName(*expression, alias);
-	return (expression);
+	auto &column = entry->Cast<TableCatalogEntry>().GetColumn(LogicalIndex(index));
+	return column.Generated() ? &column : nullptr;
+}
+
+unique_ptr<ParsedExpression> TableBinding::ExpandGeneratedColumn(const ColumnDefinition &column) const {
+	auto &columns = entry->Cast<TableCatalogEntry>().GetColumns();
+	auto expression = column.GeneratedExpression().Copy();
+	ParsedExpressionIterator::VisitExpressionMutable<ColumnRefExpression>(*expression, [&](ColumnRefExpression &ref) {
+		D_ASSERT(!ref.IsQualified());
+		auto &input = columns.GetColumn(ref.GetColumnName());
+		ColumnRefExpression qualified(names[input.Oid()], alias);
+		ref.ColumnNamesMutable() = std::move(qualified.ColumnNamesMutable());
+	});
+	return expression;
 }
 
 const vector<ColumnIndex> &TableBinding::GetBoundColumnIds() const {
@@ -279,39 +252,21 @@ ColumnBinding TableBinding::GetColumnBinding(column_t column_index) {
 	return binding;
 }
 
+unique_ptr<Expression> TableBinding::BindColumn(column_t column_index, const Identifier &name, idx_t depth) {
+	D_ASSERT(provides_generated_columns || !GetGeneratedColumn(column_index));
+	auto ventry = virtual_columns.find(column_index);
+	auto &type = ventry == virtual_columns.end() ? types[column_index] : ventry->second.type;
+	return make_uniq<BoundColumnRefExpression>(name, type, GetColumnBinding(column_index), depth);
+}
+
 BindResult TableBinding::Bind(const ColumnRefExpression &colref, idx_t depth) {
 	auto &column_name = colref.GetColumnName();
 	column_t column_index;
-	bool success = false;
-	success = TryGetBindingIndex(column_name, column_index);
-	if (!success) {
+	if (!TryGetBindingIndex(column_name, column_index)) {
 		return BindResult(ColumnNotFoundError(column_name));
 	}
-	auto entry = GetStandardEntry();
-	if (entry && !IsVirtualColumn(column_index)) {
-		D_ASSERT(entry->type == CatalogType::TABLE_ENTRY);
-		// Either there is no table, or the columns category has to be standard
-		auto &table_entry = entry->Cast<TableCatalogEntry>();
-		auto &column_entry = table_entry.GetColumn(LogicalIndex(column_index));
-		(void)table_entry;
-		(void)column_entry;
-		D_ASSERT(column_entry.Category() == TableColumnType::STANDARD);
-	}
-	// fetch the type of the column
-	LogicalType col_type;
-	Identifier name;
-	auto ventry = virtual_columns.find(column_index);
-	if (ventry != virtual_columns.end()) {
-		// virtual column - fetch type from there
-		col_type = ventry->second.type;
-		name = colref.GetName();
-	} else {
-		// normal column: fetch type from base column
-		col_type = types[column_index];
-		name = GetBoundColumnName(colref);
-	}
-	ColumnBinding binding = GetColumnBinding(column_index);
-	return BindResult(make_uniq<BoundColumnRefExpression>(std::move(name), col_type, binding, depth));
+	auto name = IsVirtualColumn(column_index) ? colref.GetName() : GetBoundColumnName(colref);
+	return BindResult(BindColumn(column_index, name, depth));
 }
 
 optional_ptr<StandardEntry> TableBinding::GetStandardEntry() {

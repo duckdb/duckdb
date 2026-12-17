@@ -1,6 +1,11 @@
 #include "duckdb/planner/expression_binder/base_select_binder.hpp"
 
+#include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/planner/column_binding_map.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
+#include "duckdb/planner/expression_nullability.hpp"
+#include "duckdb/planner/generated_column_plan.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression/operator_expression.hpp"
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
@@ -51,6 +56,9 @@ BindResult BaseSelectBinder::BindExpression(const ParsedExpression &expr, idx_t 
 		if (inside_aggregate) {
 			return ExpressionBinder::BindExpression(expr, depth, root_expression);
 		}
+		if (auto generated = TryBindGeneratedGroup(expr.Cast<ColumnRefExpression>(), depth)) {
+			return BindResult(std::move(generated));
+		}
 		return BindColumnRef(expr, depth, root_expression);
 	case ExpressionClass::DEFAULT:
 		return BindResult(BinderException::Unsupported(expr, "SELECT clause cannot contain DEFAULT clause"));
@@ -59,6 +67,89 @@ BindResult BaseSelectBinder::BindExpression(const ParsedExpression &expr, idx_t 
 	default:
 		return ExpressionBinder::BindExpression(expr, depth, root_expression);
 	}
+}
+
+unique_ptr<Expression> BaseSelectBinder::TryBindGroupKey(const Expression &part, const ColumnRefExpression &colref,
+                                                         idx_t depth) {
+	auto &groups = node.groups.group_expressions;
+	for (idx_t i = 0; i < groups.size(); i++) {
+		auto index = ProjectionIndex(i);
+		// A collated group returns a representative value distinct from its internal comparison key.
+		if (!node.bind_state.collated_groups.count(index) &&
+		    part.GetReturnType().EqualsIncludingCollation(groups[i]->GetReturnType()) && part.Equals(*groups[i])) {
+			return BindGroup(colref, depth, index).expression;
+		}
+	}
+	return nullptr;
+}
+
+unique_ptr<Expression> BaseSelectBinder::TryBindGeneratedGroup(const ColumnRefExpression &colref, idx_t depth) {
+	if (node.groups.group_expressions.empty() || !colref.IsQualified()) {
+		return nullptr;
+	}
+	ErrorData error;
+	auto binding = binder.bind_context.GetBinding(colref, error);
+	if (!binding || binding->GetBindingType() != BindingType::TABLE) {
+		return nullptr;
+	}
+	auto &source = binding->Cast<TableBinding>();
+	if (!source.provides_generated_columns) {
+		return nullptr;
+	}
+	auto id = source.GetBindingIndex(colref.GetColumnName());
+	if (!source.GetGeneratedColumn(id)) {
+		return nullptr;
+	}
+	auto &table = source.GetStandardEntry()->Cast<TableCatalogEntry>();
+	GeneratedColumnPlan plan(context, table, {id}, binder);
+	auto bindings = plan.GetSourceBindings(source);
+	bool nullable = source.GetNullExtendedInput() != nullptr;
+	column_binding_map_t<column_t> determined;
+	for (auto column : plan.order) {
+		auto expr = plan.TakeDefinition(column, [&](column_t input) { return bindings[input]; });
+		if (expr->IsVolatile() || expr->HasSubquery() ||
+		    (nullable && !ExpressionBecomesNull(*expr, [](const BoundColumnRefExpression &) { return true; }))) {
+			continue;
+		}
+		// A subtotal can omit keys, so only a complete match is valid across grouping sets.
+		if (node.groups.grouping_sets.size() > 1) {
+			if (column == id) {
+				return TryBindGroupKey(*expr, colref, depth);
+			}
+			continue;
+		}
+		// Consume complete keys before their children. Unmatched inputs must be determined by earlier definitions.
+		bool covered = true;
+		expr = ExpressionIterator::PreorderReplace(std::move(expr), [&](const Expression &part) {
+			auto replacement = TryBindGroupKey(part, colref, depth);
+			if (!replacement && part.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
+				covered &= determined.count(part.Cast<BoundColumnRefExpression>().Binding()) != 0;
+			}
+			return replacement;
+		});
+		if (!covered) {
+			continue;
+		}
+		if (column != id) {
+			determined.emplace(bindings[column], column);
+			continue;
+		}
+		if (nullable && expr->CanThrow()) {
+			// A missing row must never evaluate a fallible expression.
+			return BindDependentColumn(source, id, depth);
+		}
+		// Carry intermediate values and compute the final expression once per group.
+		if (!determined.empty()) {
+			expr = ExpressionIterator::PreorderReplace<BoundColumnRefExpression>(
+			    std::move(expr), [&](const BoundColumnRefExpression &ref) -> unique_ptr<Expression> {
+				    auto entry = determined.find(ref.Binding());
+				    return entry == determined.end() ? nullptr : BindDependentColumn(source, entry->second, depth);
+			    });
+		}
+		expr->SetAlias(colref.GetName());
+		return expr;
+	}
+	return nullptr;
 }
 
 bool BaseSelectBinder::ClaimsAlias(const ColumnRefExpression &colref) {

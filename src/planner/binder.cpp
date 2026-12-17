@@ -151,7 +151,11 @@ BoundStatement Binder::Bind(SQLStatement &statement) {
 }
 
 BoundStatement Binder::Bind(QueryNode &node) {
-	return BindNode(node);
+	auto result = BindNode(node);
+	if (result.plan && global_binder_state->has_generated_columns) {
+		FinalizeTableBindings(result.plan);
+	}
+	return result;
 }
 
 BoundStatement Binder::Bind(TableRef &ref) {

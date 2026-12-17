@@ -33,6 +33,7 @@ public:
 	DUCKDB_API ColumnDefinition &GetColumnMutable(PhysicalIndex index);
 	DUCKDB_API ColumnDefinition &GetColumnMutable(const Identifier &name);
 	DUCKDB_API vector<string> GetColumnNames() const;
+	vector<Identifier> GetColumnIdentifiers() const;
 	DUCKDB_API vector<LogicalType> GetColumnTypes() const;
 
 	DUCKDB_API bool ColumnExists(const Identifier &name) const;

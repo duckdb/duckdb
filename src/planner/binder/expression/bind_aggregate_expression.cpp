@@ -2,6 +2,8 @@
 #include "duckdb/common/operator/cast_operators.hpp"
 #include "duckdb/common/pair.hpp"
 #include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/function/aggregate/distributive_functions.hpp"
+#include "duckdb/function/builtin_function_lookup.hpp"
 #include "duckdb/function/function_binder.hpp"
 #include "duckdb/function/scalar/generic_common.hpp"
 #include "duckdb/main/config.hpp"
@@ -354,25 +356,28 @@ BindResult BaseSelectBinder::BindAggregate(const FunctionExpression &aggr, Aggre
 		aggregate = ExportAggregateFunction::Bind(std::move(aggregate));
 	}
 
-	// check for all the aggregates if this aggregate already exists
-	ProjectionIndex aggr_index;
-	auto entry = node.aggregate_map.find(*aggregate);
-	if (entry == node.aggregate_map.end()) {
-		// new aggregate: insert into aggregate list
-		auto &aggr_ref = *aggregate;
-		aggr_index = ColumnBinding::PushExpression(node.aggregates, std::move(aggregate));
-		node.aggregate_map[aggr_ref] = aggr_index;
-	} else {
-		// duplicate aggregate: simplify refer to this aggregate
-		aggr_index = entry->second;
-	}
-	auto &bound_aggr = *node.aggregates[aggr_index];
+	return BindResult(BindAggregateReference(std::move(aggregate), aggr.GetAlias(), depth));
+}
 
-	// now create a column reference referring to the aggregate
-	auto colref = make_uniq<BoundColumnRefExpression>(
-	    !aggr.HasAlias() ? Identifier(bound_aggr.ToString()) : aggr.GetAlias(), bound_aggr.GetReturnType(),
-	    ColumnBinding(node.aggregate_index, aggr_index), depth);
-	// move the aggregate expression into the set of bound aggregates
-	return BindResult(std::move(colref));
+unique_ptr<Expression> BaseSelectBinder::BindDependentColumn(TableBinding &source, column_t input, idx_t depth) {
+	auto &name = source.GetColumnNames()[input];
+	auto first = GetBuiltinAggregateFunction(context, FirstFun::Name, {source.GetColumnTypes()[input]});
+	vector<unique_ptr<Expression>> children;
+	children.push_back(source.BindColumn(input, name, 0));
+	FunctionBinder functions(binder);
+	return BindAggregateReference(functions.BindAggregateFunction(first, std::move(children)), name, depth);
+}
+
+unique_ptr<Expression> BaseSelectBinder::BindAggregateReference(unique_ptr<Expression> aggregate,
+                                                                const Identifier &alias, idx_t depth) {
+	auto entry = node.aggregate_map.emplace(*aggregate, ProjectionIndex(node.aggregates.size()));
+	if (entry.second) {
+		node.aggregates.push_back(std::move(aggregate));
+	}
+	auto index = entry.first->second;
+	auto &bound = *node.aggregates[index];
+	return make_uniq<BoundColumnRefExpression>(alias.IsSet() ? alias : Identifier(bound.ToString()),
+	                                           bound.GetReturnType(), ColumnBinding(node.aggregate_index, index),
+	                                           depth);
 }
 } // namespace duckdb

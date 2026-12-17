@@ -1,0 +1,106 @@
+# name: test/sql/generated_columns/virtual/shared_values_scan.test
+# description: Generated scan outputs work with filters, indexes, parallel batches and nested types
+# group: [virtual]
+
+statement ok
+CREATE SEQUENCE scan_values;
+
+statement ok
+CREATE TABLE r(i INT PRIMARY KEY, v AS(nextval('scan_values')), twice AS(v+v), label AS('row:' || i), packed AS(struct_pack(i:=i, v:=v)), plus AS(i+1));
+
+statement ok
+INSERT INTO r SELECT * FROM range(10000);
+
+foreach threads 1 4
+
+statement ok
+SET threads={threads};
+
+query I
+SELECT count(*) FROM r WHERE twice=2*v AND packed.v=v AND label='row:' || i;
+----
+10000
+
+query I
+SELECT count(*) FROM r WHERE plus>100 AND plus<200;
+----
+99
+
+query I
+SELECT count(*) FROM r WHERE plus>20000;
+----
+0
+
+# The index path uses the same evaluator as sequential/local storage scans.
+query III
+SELECT twice=2*v, packed.v=v, label FROM r WHERE i=73;
+----
+true	true	row:73
+
+query I
+SELECT count(*) FROM r WHERE plus>i AND i<50;
+----
+50
+
+query III
+SELECT min(n), max(n), count(*) FROM (SELECT i, count(DISTINCT v) n FROM r CROSS JOIN range(3) GROUP BY i);
+----
+1	1	10000
+
+endloop
+
+# Ordinary stored-struct field pushdown can coexist with generated dependencies.
+statement ok
+CREATE TABLE nested(s STRUCT(a INTEGER, b VARCHAR), g AS(struct_extract(s,'a')+1));
+
+statement ok
+INSERT INTO nested VALUES ({'a':41, 'b':'x'});
+
+query III
+SELECT s.a, s.b, g FROM nested;
+----
+41	x	42
+
+query I
+SELECT g FROM nested WHERE s.a=41;
+----
+42
+
+statement ok
+PREPARE p AS SELECT twice=2*v, label FROM r WHERE i=$1;
+
+query II
+EXECUTE p(12);
+----
+true	row:12
+
+query II
+EXECUTE p(13);
+----
+true	row:13
+
+# A query can be bound for a view, a statement or a table-producing wrapper.
+statement ok
+CREATE VIEW aliased AS SELECT n, next_i FROM r AS src(n, draw, doubled, tag, pair, next_i);
+
+statement ok
+CREATE TABLE snapshot AS SELECT n, next_i FROM aliased WHERE n<2;
+
+query II
+SELECT * FROM snapshot ORDER BY n;
+----
+0	1
+1	2
+
+statement ok
+SET VARIABLE largest_generated=(SELECT max(plus) FROM r);
+
+query I
+SELECT getvariable('largest_generated');
+----
+10000
+
+query TTT
+SELECT column_name, min, max FROM (SUMMARIZE SELECT plus FROM r);
+----
+plus	1	10000
