@@ -128,6 +128,23 @@ EXPLAIN (ANALYZE, FORMAT JSON) SELECT count(*) FROM huge_probe ANTI JOIN huge_bu
 ----
 analyzed_plan	<REGEX>:(?s).*"Table": "[^\n]*[.]huge_probe"[^}]*"Dynamic Filters": [^}]*k < 1180591620717411303424[^}]*k > 1180591620717411304447.*
 
+# Crossing the sign bit must preserve the unsigned bounds in the scan filter.
+statement ok
+CREATE OR REPLACE TABLE huge_build AS SELECT i::UHUGEINT + (1::UHUGEINT << 127) k FROM range(1024) t(i);
+
+statement ok
+CREATE OR REPLACE TABLE huge_probe AS SELECT (i % 2048)::UHUGEINT + (1::UHUGEINT << 127) k FROM range(32768) t(i);
+
+query I
+SELECT count(*) FROM huge_probe ANTI JOIN huge_build USING(k);
+----
+16384
+
+query II
+EXPLAIN (ANALYZE, FORMAT JSON) SELECT count(*) FROM huge_probe ANTI JOIN huge_build USING(k);
+----
+analyzed_plan	<REGEX>:(?s).*"Table": "[^\n]*[.]huge_probe"[^}]*"Dynamic Filters": [^}]*k < 170141183460469231731687303715884105728[^}]*k > 170141183460469231731687303715884106751.*
+
 # Repeated copies of a single build key still produce the cheap pruning hint.
 statement ok
 CREATE TABLE repeated AS SELECT 0::INTEGER k FROM range(2048);

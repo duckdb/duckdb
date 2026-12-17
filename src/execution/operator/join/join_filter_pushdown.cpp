@@ -785,8 +785,7 @@ void JoinFilterPushdownInfo::FilterFinalizer::FinalizeAntiCandidate(const JoinFi
 		return;
 	}
 	const auto column_idx = column.probe_column_index.column_index;
-	const bool can_register = gstate && allow_prefix_range_filters;
-	if (can_register && ht->HasExactKeyFilter()) {
+	if (ht->HasExactKeyFilter()) {
 		pushdown.DeferRuntimeFilter(DeferredRuntimeFilterType::PREFIX_RANGE, candidate.info, column, column_idx, 0,
 		                            *gstate);
 		return;
@@ -797,17 +796,10 @@ void JoinFilterPushdownInfo::FilterFinalizer::FinalizeAntiCandidate(const JoinFi
 		                                           CreateAntiPruningFilter(std::move(absent), key_type));
 		return;
 	}
-	if (can_register) {
-		const bool small_build = ht->Count() <= Settings::Get<DynamicOrFilterThresholdSetting>(context);
-		if (small_build ||
-		    JoinFilterPushdownUtil::CanBuildProbeFilter(ht->Count(), op.children[0].get().estimated_cardinality)) {
-			gstate->anti_pruning_targets.push_back({candidate.info.dynamic_filters, column_idx});
-		}
-		return;
-	}
-	auto filter = CreateSmallAntiPruningFilter(context, *ht, key_type);
-	if (filter) {
-		candidate.info.dynamic_filters->PushFilter(op, column_idx, std::move(filter));
+	const bool small_build = ht->Count() <= Settings::Get<DynamicOrFilterThresholdSetting>(context);
+	if (small_build ||
+	    JoinFilterPushdownUtil::CanBuildProbeFilter(ht->Count(), op.children[0].get().estimated_cardinality)) {
+		gstate->anti_pruning_targets.push_back({candidate.info.dynamic_filters, column_idx});
 	}
 }
 
@@ -939,7 +931,7 @@ unique_ptr<DataChunk> JoinFilterPushdownInfo::FinalizeFilters(ClientContext &con
 	    *this, context, op, *final_min_max, ht, gstate, allow_bloom_filters, allow_prefix_range_filters};
 	if (op.join_type == JoinType::ANTI) {
 		// A build key proves a match only when this equality is the whole join condition.
-		if (ht && !op.predicate && op.conditions.size() == 1 &&
+		if (ht && gstate && allow_prefix_range_filters && !op.predicate && op.conditions.size() == 1 &&
 		    op.conditions[0].GetComparisonType() == ExpressionType::COMPARE_EQUAL) {
 			for (auto &candidate : finalizer.PrepareCandidates()) {
 				finalizer.FinalizeAntiCandidate(candidate);

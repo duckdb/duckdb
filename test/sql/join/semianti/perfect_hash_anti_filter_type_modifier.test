@@ -1,0 +1,44 @@
+# name: test/sql/join/semianti/perfect_hash_anti_filter_type_modifier.test
+# description: Dense ANTI join bounds preserve the probe column's type modifier
+# group: [semianti]
+
+# Reloading the database loses the type registered by the demo extension.
+require skip_reload
+
+require allow_unsigned_extensions
+
+require notmingw
+
+statement ok
+LOAD '{BUILD_DIRECTORY}/test/extension/loadable_extension_demo.duckdb_extension';
+
+statement ok
+SET disabled_optimizers='join_order,build_side_probe_side,compressed_materialization';
+
+statement ok
+SET SESSION debug_verification_projection=false;
+
+statement ok
+CREATE TABLE b(k BOUNDED(5000));
+
+statement ok
+INSERT INTO b SELECT i::INTEGER FROM range(1024) t(i);
+
+statement ok
+CREATE TABLE p(k BOUNDED(5000));
+
+statement ok
+INSERT INTO p SELECT (i%2048)::INTEGER FROM range(32768) t(i);
+
+statement ok
+INSERT INTO p VALUES (NULL);
+
+query III
+SELECT count(*), count(*) FILTER (WHERE k IS NULL), max(bounded_max(k)) FROM p ANTI JOIN b USING (k);
+----
+16385	1	5000
+
+query II
+EXPLAIN (ANALYZE, FORMAT JSON) SELECT count(*) FROM p ANTI JOIN b USING (k);
+----
+analyzed_plan	<REGEX>:(?s).*"Table": "[^\n]*[.]p"[^}]*"Dynamic Filters": [^}]*k IS NULL[^}]*k < 0[^}]*k > 1023.*
