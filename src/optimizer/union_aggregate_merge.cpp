@@ -2,6 +2,7 @@
 
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
 #include "duckdb/common/in_clause.hpp"
+#include "duckdb/common/optional.hpp"
 #include "duckdb/common/types/hugeint.hpp"
 #include "duckdb/common/types/uhugeint.hpp"
 #include "duckdb/common/unordered_map.hpp"
@@ -17,6 +18,7 @@
 #include "duckdb/optimizer/partition_filter_statistics.hpp"
 #include "duckdb/optimizer/plan_signature.hpp"
 #include "duckdb/optimizer/relation_statistics/relation_statistics_extractor.hpp"
+#include "duckdb/optimizer/relation_statistics/relation_statistics_helper.hpp"
 #include "duckdb/optimizer/remove_redundant_order.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
@@ -816,13 +818,14 @@ private:
 		return std::ceil(MaxValue<double>(rows, 1) / STANDARD_VECTOR_SIZE);
 	}
 
-	//! The most rows that a scan of the varying table fetches through an index instead of reading its row groups.
-	//! The table scan probes the indexes that can answer its filters in a fixed order and uses the first one whose
-	//! rows stay within the limit that its scan sets (IndexScan::TryCandidates), so the limit of the first index
-	//! that the scan of a branch probes is taken for every branch and for the merged scan, which compares the same
-	//! column. False where no scan of the table can use an index for the filters of a branch, and where the
-	//! branches compare several columns, as the merged scan then checks an OR of their conjunctions, which no index
-	//! answers
+	//! The most rows that a scan of the varying table fetches through an index on the compared column instead of
+	//! reading its row groups. The table scan probes the indexes that can answer its filters in a fixed order and
+	//! uses the first one whose rows stay within the limit that its scan sets (IndexScan::TryCandidates). An index
+	//! fetches the rows of its own keys, so one on another column, which answers a filter that the branches share,
+	//! fetches the same rows for every branch and is passed over, and the limit of the first index whose keys are
+	//! the compared column is taken for every branch and for the merged scan, which compares the same column. False
+	//! without such an index, and where the branches compare several columns, as the merged scan then checks an OR
+	//! of their conjunctions, which no index answers
 	bool IndexScanRowLimit(const LogicalGet &get, const vector<idx_t> &key_columns, double &row_limit) {
 		auto &context = optimizer.context;
 		auto table = get.GetTable();
@@ -831,11 +834,31 @@ private:
 		}
 		auto &storage = table->Cast<DuckTableEntry>().GetStorage();
 		auto &transaction = DuckTransaction::Get(context, storage.GetAttached());
-		const IndexScanTableInput input {context,           table->GetColumns(),    get.GetColumnIds(),
-		                                 get.table_filters, storage.GetTotalRows(), transaction.view.visibility_bound};
+		auto &columns = table->GetColumns();
+		const IndexScanTableInput input {context,
+		                                 columns,
+		                                 get.GetColumnIds(),
+		                                 get.table_filters,
+		                                 storage.GetTotalRows(),
+		                                 transaction.view.visibility_bound};
+		const auto key_column = get.GetColumnIds()[key_columns[0]].ToLogical();
 		optional_idx limit;
 		const bool indexed =
 		    IndexScan::TryCandidates(input, *storage.GetDataTableInfo(), [&](IndexScanCandidate &candidate) {
+			    auto &index = *candidate.handle;
+			    auto &column_ids = index.GetColumnIds();
+			    for (auto &scan_key : candidate.scan_keys) {
+				    // the keys of the index that the filters of the scan use, which must be the compared column
+				    auto &key = *index.unbound_expressions[scan_key.key_index];
+				    if (key.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+					    return false;
+				    }
+				    const auto ordinal = key.Cast<BoundColumnRefExpression>().Binding().column_index.GetIndex();
+				    if (ordinal >= column_ids.size() ||
+				        columns.GetColumn(PhysicalIndex(column_ids[ordinal])).Logical() != key_column) {
+					    return false;
+				    }
+			    }
 			    limit = candidate.row_limit;
 			    return true;
 		    });
@@ -1172,26 +1195,68 @@ private:
 		return IN_LIST_BASE_COST + cost_per_constant * double(keys.size());
 	}
 
-	//! The rows that an operator of every branch, as target gives it, is estimated to return, for all branches
-	//! together, as every branch estimates them for itself. With many branches a sample of them, spread evenly over
-	//! the branches, is estimated and scaled by their count, as join ordering repeats the estimates for the branches
-	//! that stay separate. False where a branch has no estimate
-	template <class TARGET>
-	static bool EstimateBranchRows(RelationStatsExtractor &extractor, const vector<reference<Branch>> &merged,
-	                               TARGET target, double &rows) {
+	//! The rows that every branch is estimated to have, as estimate gives them, for all branches together, as every
+	//! branch estimates them for itself. With many branches a sample of them, spread evenly over the branches, is
+	//! estimated and scaled by their count, as join ordering repeats the estimates for the branches that stay
+	//! separate. False where a branch has no estimate
+	template <class ESTIMATE>
+	static bool EstimateBranchRows(const vector<reference<Branch>> &merged, ESTIMATE estimate, double &rows) {
 		const auto stride = (merged.size() + MAX_SAMPLED_BRANCHES - 1) / MAX_SAMPLED_BRANCHES;
 		rows = 0;
 		idx_t sampled_count = 0;
 		for (idx_t b = 0; b < merged.size(); b += stride) {
-			auto stats = extractor.Extract(target(merged[b].get()));
-			if (!stats) {
+			const auto branch_rows = estimate(merged[b].get());
+			if (!branch_rows) {
 				return false;
 			}
-			rows += stats->cardinality.GetDouble();
+			rows += *branch_rows;
 			sampled_count++;
 		}
 		rows *= double(merged.size()) / double(sampled_count);
 		return true;
+	}
+
+	//! The rows that an operator of every branch, as target gives it, is estimated to return, for all branches
+	//! together
+	template <class TARGET>
+	static bool EstimateBranchRows(RelationStatsExtractor &extractor, const vector<reference<Branch>> &merged,
+	                               TARGET target, double &rows) {
+		return EstimateBranchRows(
+		    merged,
+		    [&](Branch &branch) {
+			    optional<double> result;
+			    auto stats = extractor.Extract(target(branch));
+			    if (stats) {
+				    result = stats->cardinality.GetDouble();
+			    }
+			    return result;
+		    },
+		    rows);
+	}
+
+	//! The rows of the varying table that the filters of the branches on the compared column select, for all
+	//! branches together, which an index on the column fetches for the scan of a branch. The scan is estimated
+	//! with the filters on the column alone, as its estimate with all of its filters is that of the most selective
+	//! filter, which may be one that the branches share
+	bool EstimateKeyRows(const vector<reference<Branch>> &merged, idx_t varying_scan, idx_t key_column, double &rows) {
+		auto &context = optimizer.context;
+		return EstimateBranchRows(
+		    merged,
+		    [&](Branch &branch) {
+			    auto &get = branch.scans[varying_scan].get()->Cast<LogicalGet>();
+			    auto key_filters = get.table_filters.Copy();
+			    key_filters->RetainFilters([&](const ExpressionFilter &, array_ptr<const ProjectionIndex> columns) {
+				    return columns.size() == 1 && columns[0].GetIndex() == key_column;
+			    });
+			    // the scan is estimated with the filters on the compared column in place of its own for the moment
+			    const auto estimated_rows = get.estimated_rows_before_mapped_filters;
+			    std::swap(get.table_filters, *key_filters);
+			    const auto stats = RelationStatisticsHelper::ExtractGetStats(get, context);
+			    std::swap(get.table_filters, *key_filters);
+			    get.estimated_rows_before_mapped_filters = estimated_rows;
+			    return optional<double>(stats.cardinality.GetDouble());
+		    },
+		    rows);
 	}
 
 	//! Whether one aggregate over one pass is expected to be faster than the branches.
@@ -1209,10 +1274,10 @@ private:
 	//! a hash aggregate instead of a simple one, so a row is taken to cost it twice as much. Where the rows of the
 	//! varying table are clustered by the compared column, and the branches read disjoint parts of it, or where a
 	//! join below the aggregate returns many more rows than the scans read, there is nothing to gain. Where an index
-	//! on the compared column lets a scan fetch the rows that its filters select instead of reading its row
-	//! groups (IndexScanRowLimit), the scan of a branch costs the rows that it fetches (INDEX_ROW_COST each), and so
-	//! does the merged scan where the rows of all branches stay within the limit of an index scan, which they exceed
-	//! sooner than those of one branch.
+	//! on the compared column lets a scan fetch the rows of its constant instead of reading its row groups
+	//! (IndexScanRowLimit), the scan of a branch costs the rows that it fetches (INDEX_ROW_COST each), and so does
+	//! the merged scan where the rows of all constants stay within the limit of an index scan, which they exceed
+	//! sooner than those of one constant.
 	//!
 	//! The branches also run next to each other, where the merged plan is one pipeline. That is the same as long as
 	//! one scan has work for all threads, but the branches over a small table that few threads can share use more
@@ -1238,34 +1303,33 @@ private:
 		}
 		double branch_tasks = branch_count * merged_tasks;
 		// the rows of the varying table that the filters of the branches select, for all branches together, as every
-		// branch estimates them for itself. A scan fetches them through an index on the compared column, and a scan
-		// joined to the varying scan reads the part of its table whose keys they hold
+		// branch estimates them for itself. A scan joined to the varying scan reads the part of its table whose keys
+		// they hold
 		RelationStatsExtractor extractor(context);
 		unordered_map<TableIndex, ProjectionIndex> keys;
 		JoinKeys(aggregate, get, keys);
-		double index_limit = 0;
-		const bool indexed = IndexScanRowLimit(get, key_columns, index_limit);
 		double selected_rows = 0;
-		bool selected_known = false;
-		if (indexed || !keys.empty()) {
-			selected_known = EstimateBranchRows(
-			    extractor, merged,
-			    [&](Branch &branch) -> LogicalOperator & { return *branch.scans[varying_scan].get(); }, selected_rows);
-			if (!selected_known && !keys.empty()) {
-				return false;
-			}
+		if (!keys.empty() && !EstimateBranchRows(
+		                         extractor, merged,
+		                         [&](Branch &branch) -> LogicalOperator & { return *branch.scans[varying_scan].get(); },
+		                         selected_rows)) {
+			return false;
 		}
-		// the scan of a branch fetches the rows of its constants through the index where they stay within the limit
-		// of an index scan, in tasks of a vector of row ids each. The merged scan fetches the rows of all branches
-		// where those stay within the limit, and reads its row groups otherwise
-		if (indexed && selected_known) {
-			if (selected_rows / branch_count <= index_limit) {
-				branch_rows = INDEX_ROW_COST * selected_rows;
-				branch_tasks = branch_count * IndexScanTasks(selected_rows / branch_count);
+		// the scan of a branch fetches the rows of its constant through an index on the compared column where they
+		// stay within the limit of an index scan, in tasks of a vector of row ids each, whatever the filters that
+		// the branches share select. The merged scan fetches the rows of all constants where those stay within the
+		// limit, and reads its row groups otherwise
+		double index_limit = 0;
+		double key_rows = 0;
+		if (IndexScanRowLimit(get, key_columns, index_limit) &&
+		    EstimateKeyRows(merged, varying_scan, key_columns[0], key_rows)) {
+			if (key_rows / branch_count <= index_limit) {
+				branch_rows = INDEX_ROW_COST * key_rows;
+				branch_tasks = branch_count * IndexScanTasks(key_rows / branch_count);
 			}
-			if (selected_rows <= index_limit) {
-				merged_rows = INDEX_ROW_COST * selected_rows;
-				merged_tasks = IndexScanTasks(selected_rows);
+			if (key_rows <= index_limit) {
+				merged_rows = INDEX_ROW_COST * key_rows;
+				merged_tasks = IndexScanTasks(key_rows);
 			}
 		}
 		// the rows of the other scans, of which a scan joined to the varying scan reads the part that the keys of a

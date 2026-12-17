@@ -1059,6 +1059,40 @@ EXPLAIN SELECT 'a' AS n, count(*), sum(v) FROM keyed WHERE k = 1 UNION ALL SELEC
 ----
 physical_plan	<!REGEX>:.*Union.*
 
+# an index on a column that the branches filter alike fetches the rows of its own key, which the constants of the
+# branches do not narrow, so the scan of a branch reads the table where those exceed the limit, and the branches are
+# merged. An index on the compared column counts next to it, as the scan falls back to it, and the branches are kept
+# where the rows of one constant fit the limit but those of all constants together do not
+statement ok
+CREATE TABLE shared_keyed AS SELECT (hash(i) % 1200)::INTEGER AS k, (i % 2)::INTEGER AS s, i::BIGINT AS v FROM range(1200000) r(i);
+
+statement ok
+CREATE INDEX shared_keyed_s ON shared_keyed(s);
+
+statement ok
+SET index_scan_max_count = 2000;
+
+statement ok
+SET index_scan_percentage = 0;
+
+query II
+EXPLAIN SELECT 'a' AS n, count(*), sum(v) FROM shared_keyed WHERE k = 1 AND s = 0 UNION ALL SELECT 'b', count(*), sum(v) FROM shared_keyed WHERE k = 2 AND s = 0 UNION ALL SELECT 'c', count(*), sum(v) FROM shared_keyed WHERE k = 3 AND s = 0;
+----
+physical_plan	<!REGEX>:.*Union.*
+
+statement ok
+CREATE INDEX shared_keyed_k ON shared_keyed(k);
+
+query II
+EXPLAIN SELECT 'a' AS n, count(*), sum(v) FROM shared_keyed WHERE k = 1 AND s = 0 UNION ALL SELECT 'b', count(*), sum(v) FROM shared_keyed WHERE k = 2 AND s = 0 UNION ALL SELECT 'c', count(*), sum(v) FROM shared_keyed WHERE k = 3 AND s = 0;
+----
+physical_plan	<REGEX>:.*Union.*
+
+query II
+EXPLAIN ANALYZE SELECT 'a' AS n, count(*), sum(v) FROM shared_keyed WHERE k = 1 AND s = 0 UNION ALL SELECT 'b', count(*), sum(v) FROM shared_keyed WHERE k = 2 AND s = 0 UNION ALL SELECT 'c', count(*), sum(v) FROM shared_keyed WHERE k = 3 AND s = 0;
+----
+analyzed_plan	<REGEX>:.*Index Scan.*
+
 statement ok
 RESET index_scan_max_count;
 
