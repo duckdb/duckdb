@@ -1,0 +1,29 @@
+--- a/src/storage/ducklake_schema_entry.cpp
++++ b/src/storage/ducklake_schema_entry.cpp
+@@ -19,7 +19,7 @@
+ #include "duckdb/catalog/catalog_entry/macro_catalog_entry.hpp"
+ #include "storage/ducklake_macro_entry.hpp"
+ #include "common/ducklake_util.hpp"
+-#include "duckdb/optimizer/remote_pushdown_optimizer.hpp"
++#include "duckdb/parser/catalog_name_stripper.hpp"
+ #include "duckdb/parser/tableref/pivotref.hpp"
+ #include "duckdb/parser/parsed_expression_iterator.hpp"
+ #include "duckdb/parser/expression/subquery_expression.hpp"
+@@ -234,7 +234,7 @@
+ static void StripCatalogFromPivots(QueryNode &node, const Identifier &catalog_name);
+ 
+ static void StripCatalogFromPivots(ParsedExpression &expr, const Identifier &catalog_name) {
+-	RemotePushdownOptimizer::StripCatalogName(expr, catalog_name);
++	CatalogNameStripper::Strip(expr, catalog_name);
+ 	if (expr.GetExpressionClass() == ExpressionClass::SUBQUERY) {
+ 		StripCatalogFromPivots(*expr.Cast<SubqueryExpression>().SubqueryMutable()->node, catalog_name);
+ 	}
+@@ -247,7 +247,7 @@
+ 		StripCatalogFromPivots(*expr, catalog_name);
+ 	};
+ 	auto strip_ref = [&](TableRef &ref) {
+-		RemotePushdownOptimizer::StripCatalogName(ref, catalog_name);
++		CatalogNameStripper::Strip(ref, catalog_name);
+ 		if (ref.type != TableReferenceType::PIVOT) {
+ 			return;
+ 		}

@@ -465,9 +465,8 @@ void QueryProfiler::PrintProfilerOutput(optional_ptr<TreeRenderer> renderer, con
 
 void QueryProfiler::RenderProfilingNodeTree(TreeRenderer &renderer, BaseTreeRenderer &ss) const {
 	lock_guard<std::mutex> guard(lock);
-	// checking the tree to ensure the query is really empty
-	// the query string is empty when a logical plan is deserialized
-	if (query_metrics.query_sql.empty() || !root) {
+	// the query string is empty when a logical plan is deserialized, so only return early when there is no tree
+	if (!root) {
 		return;
 	}
 	renderer.Render(*root, ss);

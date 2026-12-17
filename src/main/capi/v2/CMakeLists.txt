@@ -32,6 +32,7 @@ add_library_unity(
   capi_v2_func_signature.cpp
   capi_v2_func_table.cpp
   capi_v2_identifier.cpp
+  capi_v2_index_type.cpp
   capi_v2_instance.cpp
   capi_v2_log_sink.cpp
   capi_v2_logging.cpp
@@ -52,6 +53,7 @@ add_library_unity(
   capi_v2_tokenizer.cpp
   capi_v2_utf8.cpp
   capi_v2_value.cpp
+  capi_v2_virtual_file_system.cpp
   capi_v2_vcatalog.cpp
   capi_v2_vector.cpp)
 

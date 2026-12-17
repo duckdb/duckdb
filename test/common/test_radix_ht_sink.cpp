@@ -450,7 +450,7 @@ static void TrackAggregate(BoundAggregateExpression &aggregate, shared_ptr<Aggre
 
 TEST_CASE("Grouped aggregate cleanup visits only initialized states after an error", "[radix_ht_sink]") {
 	struct InitCounts : AggregateFunctionInfo {
-		unordered_set<data_ptr_t> live;
+		unordered_set<idx_t> live;
 		idx_t initialized = 0;
 		idx_t unexpected_destructions = 0;
 		idx_t fail_after = DConstants::INVALID_INDEX;
@@ -463,6 +463,8 @@ TEST_CASE("Grouped aggregate cleanup visits only initialized states after an err
 			    "128MB", true, LogicalType::VARCHAR, 1, "count(*)", [&](BoundAggregateExpression &aggr) {
 				    auto &function = aggr.FunctionMutable();
 				    function.SetExtraFunctionInfo(counts);
+				    function.SetStateSizeCallback(
+				        [](AggregateStateInput &) -> idx_t { return sizeof(int64_t) + sizeof(idx_t); });
 				    function.SetStateInitCallback([](AggregateStateInput &input, data_ptr_t *states, idx_t count) {
 					    auto &lifetime = input.function.GetExtraFunctionInfo().Cast<InitCounts>();
 					    for (idx_t i = 0; i < count; i++) {
@@ -470,14 +472,15 @@ TEST_CASE("Grouped aggregate cleanup visits only initialized states after an err
 							    throw InvalidInputException("aggregate initialization failed");
 						    }
 						    Store<int64_t>(0, states[i]);
-						    lifetime.live.insert(states[i]);
+						    Store<idx_t>(lifetime.initialized, states[i] + sizeof(int64_t));
+						    lifetime.live.insert(lifetime.initialized);
 						    lifetime.initialized++;
 					    }
 				    });
 				    function.SetStateDestructorCallback([](Vector &addresses, AggregateInputData &input, idx_t) {
 					    auto &lifetime = input.function.GetExtraFunctionInfo().Cast<InitCounts>();
 					    for (const auto entry : addresses.Values<data_ptr_t>()) {
-						    if (!lifetime.live.erase(entry.GetValue())) {
+						    if (!lifetime.live.erase(Load<idx_t>(entry.GetValue() + sizeof(int64_t)))) {
 							    lifetime.unexpected_destructions++;
 						    }
 					    }
@@ -1365,10 +1368,13 @@ public:
 		auto &result = *state;
 		config.options.enable_block_allocator = false;
 		config.allocator = make_uniq<Allocator>(
-		    [](PrivateAllocatorData *data, idx_t size) {
+		    [](PrivateAllocatorData *data, idx_t size) -> data_ptr_t {
 			    auto &failure = data->Cast<AggregateAllocationFailure>();
 			    if (size >= failure.minimum_size && failure.matches++ >= failure.allowed) {
-				    throw OutOfMemoryException("injected aggregate allocation failure");
+				    if (--failure.remaining == 0) {
+					    failure.Disable();
+				    }
+				    return nullptr;
 			    }
 			    return Allocator::DefaultAllocator().AllocateData(size);
 		    },
@@ -1387,6 +1393,8 @@ public:
 		BlockAllocator::Get(DatabaseInstance::GetDatabase(context)).FlushAll();
 		allowed = successful_allocations;
 		matches = 0;
+		// Fail the allocation and its reclaim retry, then allow cleanup to allocate.
+		remaining = 2;
 		minimum_size = size;
 	}
 	void Disable() {
@@ -1399,6 +1407,7 @@ public:
 
 private:
 	atomic<idx_t> minimum_size {NumericLimits<idx_t>::Maximum()};
+	atomic<idx_t> remaining {0};
 	idx_t allowed = 0;
 };
 
@@ -1421,6 +1430,8 @@ TEST_CASE("Spilling tolerates memory pressure while shrinking retained pointer a
 		REQUIRE(retained_size >= 1048576 * sizeof(ht_entry_t));
 		fixture.Global().config.SetRadixBitsToExternal();
 		if (fail_shrink) {
+			// Forced eviction allocates while unpinning, so unpin before arming the failure.
+			local.ht->Abandon();
 			failure.FailAfter(*fixture.con.context, fixture.Global().config.sink_capacity * sizeof(ht_entry_t), 0);
 		}
 		local.PrepareForSpill(fixture.Global());
@@ -1521,7 +1532,7 @@ TEST_CASE("Failed aggregate repartition leaves partially copied states owned by 
 		failure.FailAfter(*fixture.con.context, fixture.Global().block_alloc_size, 1);
 		REQUIRE_THROWS_MATCHES(
 		    source.Repartition(*fixture.con.context, 0, 0, 1), std::exception,
-		    ExceptionMatches(ExceptionType::OUT_OF_MEMORY, Catch::Contains("injected aggregate allocation failure")));
+		    ExceptionMatches(ExceptionType::OUT_OF_MEMORY, Catch::Contains("Failed to allocate block")));
 		failure.Disable();
 		REQUIRE(source.Rows().Count() == group_count);
 		REQUIRE(counts->destructor_visits.load() == 0);
@@ -2002,6 +2013,10 @@ TEST_CASE("Abandoned aggregate blocks can be evicted before the next sink call",
 }
 
 TEST_CASE("Aggregate partition growth uses shared work without counting it twice", "[radix_ht_sink]") {
+	// Growing 64 hash tables without going external needs a memory limit above 2GB, out of reach for 32-bit
+	if (sizeof(void *) != 8) {
+		return;
+	}
 	const idx_t workers = 64;
 	RadixSinkFixture fixture("8GB", false, LogicalType::BIGINT, workers);
 	auto &global = fixture.Global();

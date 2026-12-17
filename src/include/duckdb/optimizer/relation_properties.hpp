@@ -34,6 +34,10 @@ struct JoinCondition;
 //! A representative can itself be merged later: {1, 2}, {0, 1} is valid. Consumers that combine
 //! numerical evidence must replay this order, rather than sort the merges or flatten representatives.
 struct ColumnAlias {
+	//! Merge aliases shared by both streams into the first column of each class, in requested column order.
+	static vector<ColumnAlias> CommonInColumnOrder(idx_t column_count, const vector<ColumnAlias> &left,
+	                                               const vector<ColumnAlias> &right);
+
 	idx_t representative;
 	idx_t alias;
 };
@@ -79,9 +83,11 @@ public:
 	//! The sets of columns the output of the operator is distinct on (cached)
 	const vector<column_binding_set_t> &GetUniqueSets(LogicalOperator &op);
 	//! Proven alias merges in dependency order (see ColumnAlias).
-	//! Includes direct, value-identical columns equated by INNER joins.
+	//! Includes direct, value-identical columns equated by INNER joins and aliases shared by all UNION ALL arms.
 	//! Work is batched and independent of key inference; separate CTE references remain separate row streams.
 	vector<ColumnAlias> GetColumnAliases(LogicalOperator &op, const vector<idx_t> &columns);
+	//! Indices refer to the requested expressions. Only direct column references can participate in a merge.
+	vector<ColumnAlias> GetDirectColumnAliases(LogicalOperator &op, const vector<unique_ptr<Expression>> &expressions);
 	//! Discard a changed node before refreshing it; callers must also discard all affected cached ancestors.
 	void Invalidate(LogicalOperator &op);
 	//! Each comparison operand belongs to its corresponding input, as in a normalized comparison join.

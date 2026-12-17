@@ -1,0 +1,83 @@
+# name: test/sql/export/export_search_path_databases.test
+# description: EXPORT DATABASE without a database name exports the default database only
+# group: [export]
+
+statement ok
+ATTACH ':memory:' AS db1;
+
+statement ok
+ATTACH ':memory:' AS db2;
+
+statement ok
+CREATE TABLE db1.tbl (i INTEGER);
+
+statement ok
+INSERT INTO db1.tbl VALUES (1);
+
+statement ok
+CREATE TABLE db2.tbl (i INTEGER);
+
+statement ok
+INSERT INTO db2.tbl VALUES (2);
+
+statement ok
+CREATE TABLE db2.other (i INTEGER);
+
+statement ok
+INSERT INTO db2.other VALUES (3);
+
+# a table that cannot be exported, in a database that is not exported
+statement ok
+CREATE TABLE db2.self_ref (i INTEGER PRIMARY KEY, j INTEGER REFERENCES db2.self_ref(i));
+
+statement ok
+SET search_path = 'db1.main,db2.main';
+
+statement ok
+EXPORT DATABASE '{TEST_DIR}/export_search_path_databases' (FORMAT CSV);
+
+# the load script only has the table of the default database
+query I
+SELECT count(*) FROM read_text('{TEST_DIR}/export_search_path_databases/load.sql') WHERE content LIKE '%other%' OR content LIKE '%self_ref%' OR content LIKE '%tbl_1%';
+----
+0
+
+statement ok
+ATTACH ':memory:' AS db3;
+
+statement ok
+USE db3;
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/export_search_path_databases';
+
+query I
+SELECT i FROM db3.tbl ORDER BY i;
+----
+1
+
+query I
+SELECT table_name FROM duckdb_tables() WHERE database_name = 'db3' ORDER BY table_name;
+----
+tbl
+
+# the named form is unchanged
+statement ok
+SET search_path = 'db1.main,db2.main';
+
+statement ok
+EXPORT DATABASE db1 TO '{TEST_DIR}/export_search_path_databases_named' (FORMAT CSV);
+
+statement ok
+ATTACH ':memory:' AS db4;
+
+statement ok
+USE db4;
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/export_search_path_databases_named';
+
+query I
+SELECT i FROM db4.tbl ORDER BY i;
+----
+1
