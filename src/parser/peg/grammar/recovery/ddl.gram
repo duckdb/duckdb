@@ -2,7 +2,7 @@
 
 # fires: CREATE UNLOGGED TABLE x (a INT)
 # valid: CREATE TABLE x (a INT) -- instead: there are no unlogged tables
-CreateUnlogged <- 'CREATE' OrReplace? @ 'UNLOGGED' => "UNLOGGED is not supported: CREATE TABLE stores a table in the database, and CREATE TEMPORARY TABLE keeps it for as long as the connection"
+CreateUnlogged <- 'CREATE' OrReplace? @ 'UNLOGGED' kind:('TABLE' / 'VIEW' / 'SEQUENCE') => "UNLOGGED is not supported: CREATE {kind} stores it in the database, and CREATE TEMPORARY {kind} keeps it for as long as the connection lasts"
 
 # fires: CREATE TABLE x AS (a INT, b INT)
 # valid: CREATE TABLE x (a INT, b INT)
