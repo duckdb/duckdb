@@ -385,26 +385,28 @@ TEST_CASE("Dense prefix range batches preserve bounds and selection positions", 
 	DuckDB db(nullptr);
 	Connection con(db);
 
-	for (const auto &type : {LogicalType::SMALLINT, LogicalType::UINTEGER}) {
-		const int64_t min = type == LogicalType::SMALLINT ? int64_t(-32) : NumericLimits<uint32_t>::Maximum() - 64;
-		const int64_t max = min + 63;
-		auto value = [&](int64_t key) {
-			return Value::BIGINT(key).DefaultCastAs(type);
+	auto check = [&](auto min) {
+		using T = decltype(min);
+		const T max = static_cast<T>(min + 63);
+		auto value = [](T key) {
+			return Value::CreateValue<T>(key);
 		};
+		const auto min_value = value(min);
+		const auto &type = min_value.type();
 
 		Vector build(type, 64);
 		for (idx_t i = 0; i < 64; i++) {
-			build.SetValue(i, value(min + NumericCast<int64_t>(i)));
+			build.SetValue(i, value(static_cast<T>(min + NumericCast<T>(i))));
 		}
 		FlatVector::SetSize(build, count_t(64));
 		auto filter = PrefixRangeFilter::CreatePrefixRangeFilter(type);
-		filter->Initialize(*con.context, build.size(), value(min), value(max), 64);
+		filter->Initialize(*con.context, build.size(), min_value, value(max), 64);
 		auto state = filter->InitializeBuildState(*con.context);
 		filter->InsertKeys(build, *state);
 		filter->MergeBuildState(std::move(state));
-		REQUIRE(filter->LookupRange(value(min), value(max)) == FilterPropagateResult::FILTER_ALWAYS_TRUE);
+		REQUIRE(filter->LookupRange(min_value, value(max)) == FilterPropagateResult::FILTER_ALWAYS_TRUE);
 
-		const array<int64_t, 5> pattern {min - 1, min, max, max + 1, min + 1};
+		const array<T, 5> pattern {T(min - 1), min, max, T(max + 1), T(min + 1)};
 		Vector probe(type, 137);
 		for (idx_t i = 0; i < 137; i++) {
 			probe.SetValue(i, value(pattern[i % pattern.size()]));
@@ -427,7 +429,11 @@ TEST_CASE("Dense prefix range batches preserve bounds and selection positions", 
 			REQUIRE(found == expected_count);
 			REQUIRE(positions[count] == sentinel);
 		}
-	}
+	};
+	check(int16_t(-32));
+	check(NumericLimits<uint32_t>::Maximum() - 64);
+	check(int64_t(-32));
+	check(NumericLimits<uint64_t>::Maximum() - 64);
 }
 
 TEST_CASE("Dense numeric prefix filters prune only contained non-NULL ranges", "[filter][prefix_range]") {
