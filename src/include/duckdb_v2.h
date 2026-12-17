@@ -1195,6 +1195,87 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_column_data_collection_scan(
     bool *did_produce_chunk, duckdb_v2_error_info_handle *err);
 #endif
 
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Returns the number of columns of the collection: the number of types it was created with.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param collection The collection to inspect.
+ * @param out_column_count Receives the number of columns.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via error_info_destroy.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_column_data_collection_column_count(
+    duckdb_v2_column_data_collection_handle collection, idx_t *out_column_count, duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Borrows the type of one column of the collection.
+ *
+ * A reader that is handed a collection, and did not create it, builds the chunks it scans or fetches into from these
+ * types. An out-of-range index is rejected with ERROR_INPUT_INVALID.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param collection The collection to inspect.
+ * @param index The column index, in [0, column_count).
+ * @param out_type Receives a borrowed type. Valid until the collection is destroyed; do not destroy it.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via error_info_destroy.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_column_data_collection_get_column_type(
+    duckdb_v2_column_data_collection_handle collection, idx_t index, duckdb_v2_logical_type_handle *out_type,
+    duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Returns the number of chunks the collection stores its rows in.
+ *
+ * The chunks are numbered from 0 in row order, and `duckdb_v2_column_data_collection_fetch_chunk()` reads one by its
+ * number. How the rows are divided over chunks is up to the collection: appended chunks may be merged or split.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param collection The collection to inspect.
+ * @param out_chunk_count Receives the number of chunks.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via error_info_destroy.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_column_data_collection_chunk_count(
+    duckdb_v2_column_data_collection_handle collection, idx_t *out_chunk_count, duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Reads one chunk of the collection by its number.
+ *
+ * Where a scan reads every row in order, this reads any chunk directly: a reader that shows the first and the last rows
+ * of a large collection fetches chunk 0 and chunk `chunk_count - 1` without reading what lies between.
+ *
+ * The rows are copied into the output chunk, which owns them: they stay valid after the collection changes or is
+ * destroyed. The output chunk's column count and types must equal the collection's exactly; a mismatch is rejected with
+ * INVALID_INPUT, as is a chunk number that is not below `duckdb_v2_column_data_collection_chunk_count()`.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param collection The collection to read from.
+ * @param chunk_index The number of the chunk, from 0.
+ * @param out_chunk The output chunk to write to. Its previous contents are discarded.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via error_info_destroy.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR
+duckdb_v2_column_data_collection_fetch_chunk(duckdb_v2_column_data_collection_handle collection, idx_t chunk_index,
+                                             duckdb_v2_data_chunk_handle out_chunk, duckdb_v2_error_info_handle *err);
+#endif
+
 /* --- Struct definitions for column_data_collection --- */
 
 /* ============================================================================

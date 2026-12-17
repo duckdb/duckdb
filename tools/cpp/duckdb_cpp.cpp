@@ -3336,6 +3336,31 @@ auto ColumnDataCollection::Scan(SharedScanState &shared, WorkerScanState &worker
 	return did_produce;
 }
 
+auto ColumnDataCollection::GetColumnCount() const -> idx_t {
+	idx_t count = 0;
+	CheckedAPICall(duckdb_v2_column_data_collection_column_count, handle(), &count);
+	return count;
+}
+
+auto ColumnDataCollection::GetColumnType(idx_t index) const -> LogicalType {
+	duckdb_v2_logical_type_handle borrowed = nullptr;
+	CheckedAPICall(duckdb_v2_column_data_collection_get_column_type, handle(), index, &borrowed);
+	// the collection owns the type; copy it into an owned handle the wrapper manages.
+	duckdb_v2_logical_type_handle owned = nullptr;
+	CheckedAPICall(duckdb_v2_logical_type_copy, borrowed, &owned);
+	return detail::HandleFactory::Make<LogicalType>(owned);
+}
+
+auto ColumnDataCollection::GetChunkCount() const -> idx_t {
+	idx_t count = 0;
+	CheckedAPICall(duckdb_v2_column_data_collection_chunk_count, handle(), &count);
+	return count;
+}
+
+auto ColumnDataCollection::FetchChunk(idx_t chunk_index, DataChunk &chunk) const -> void {
+	CheckedAPICall(duckdb_v2_column_data_collection_fetch_chunk, handle(), chunk_index, chunk.handle());
+}
+
 //----------------------------------------------------------------------------------------------------------------------
 // Query Result
 //----------------------------------------------------------------------------------------------------------------------
