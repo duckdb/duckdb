@@ -342,10 +342,10 @@ void Executor::CancelTasks() {
 	// overrides a COMMIT's suppression of interrupts, so the drain never waits for tasks to run to completion; the
 	// previous state is restored afterwards.
 	auto previous_state = ClientInterruptState::NOT_INTERRUPTED;
-	bool cancelled = false;
+	bool set_execution_cancelled = false;
 	if (!ExecutionIsFinished()) {
 		previous_state = context.interrupt_state.exchange(ClientInterruptState::EXECUTION_CANCELLED);
-		cancelled = true;
+		set_execution_cancelled = true;
 	}
 	// Drain all tasks first — they hold references to pipelines/events/states,
 	// so those must stay alive until all tasks have completed
@@ -375,7 +375,7 @@ void Executor::CancelTasks() {
 	}
 #endif
 	// A failing task also cancelled the execution to stop the others
-	if (cancelled || HasError()) {
+	if (set_execution_cancelled || HasError()) {
 		if (previous_state == ClientInterruptState::EXECUTION_CANCELLED) {
 			previous_state = ClientInterruptState::NOT_INTERRUPTED;
 		}
