@@ -15140,9 +15140,10 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_macro_function_get_docs(duckdb_v2_macro_f
  *
  * The macro function is registered on the loading extension's database and attributed to the extension. Use this from
  * the extension's load callback. Registration requires a name and a body that parses, and a signature that follows the
- * rules of `duckdb_v2_macro_function_get_signature()`. It fails when a function of the same name already exists: a
- * macro function has a single overload. The macro function must have been created through a factory of the same
- * database. The caller still owns the handle after registration and must destroy it with
+ * rules of `duckdb_v2_macro_function_get_signature()`. When a macro function of the same kind and name already exists,
+ * the overloads are added to it, and registration fails when one has the parameter types of an existing overload or
+ * when a function of the same name that is not such a macro function exists. The macro function must have been created
+ * through a factory of the same database. The caller still owns the handle after registration and must destroy it with
  * `duckdb_v2_macro_function_destroy()`, which does not affect the registered macro function.
  *
  * history:
@@ -22343,6 +22344,9 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_extension_register_multi_file_function(
  * than that - e.g. to determine the schema of the scan as if all sampled files had been one - and the callback can
  * declare the combined columns and the bind data every file of the scan is bound with from then on. Without a callback
  * the columns of the files are combined by name only, and every file is bound on its own.
+ *
+ * Registration fails when a callback is set and the single-file function is not a C API table function with a data
+ * source.
  *
  * history:
  * - unstable: v2.1.0

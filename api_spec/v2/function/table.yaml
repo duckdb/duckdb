@@ -1952,6 +1952,9 @@ functions:
       more than that - e.g. to determine the schema of the scan as if all sampled files had been one - and the callback
       can declare the combined columns and the bind data every file of the scan is bound with from then on. Without a
       callback the columns of the files are combined by name only, and every file is bound on its own.
+
+      Registration fails when a callback is set and the single-file function is not a C API table function with a data
+      source.
     parameters:
       function:
         type: multi_file_function

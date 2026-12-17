@@ -4,8 +4,8 @@
 #include <vector>
 
 // ---------------------------------------------------------------------------
-// V2 memory reservations (context_reserve_memory) and the table function metrics callback. A context only exists
-// inside a callback, so both are driven through small table functions. Callbacks avoid Catch assertions: they latch
+// V2 memory reservations (context_reserve_memory). A context only exists inside a callback, so reservations are
+// driven through small table functions. Callbacks avoid Catch assertions: they latch
 // what they observe into file-scope statics, which the test asserts after the query.
 // ---------------------------------------------------------------------------
 

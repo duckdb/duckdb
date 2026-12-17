@@ -1057,7 +1057,13 @@ public:
 				settings.claim_batch = CV2DataSourceClaimBatch;
 			}
 		}
-		if (combine_schema_cb && single_file.function == CV2DataSourceExec && single_file.function_info) {
+		if (combine_schema_cb) {
+			if (single_file.function != CV2DataSourceExec || !single_file.function_info) {
+				throw InvalidInputException("The combine schema callback of multi-file function %s requires a "
+				                            "single-file function created with the C API that has a data source, "
+				                            "but %s is not one.",
+				                            name, single_file.name);
+			}
 			settings.combine_schema = CV2TableCombineSchema;
 			settings.combine_schema_info = make_shared_ptr<CV2CombineSchemaCallbackInfo>(combine_schema_cb, user_data);
 		}
@@ -1080,7 +1086,7 @@ private:
 		throw InvalidInputException(
 		    "Table function %s cannot read single files: it must take the file to read as its only positional "
 		    "parameter, of type ANY (or VARCHAR).",
-		    single_file_function);
+		    overloads->name);
 	}
 
 public:

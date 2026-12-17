@@ -36,8 +36,13 @@ std::atomic<int> combine_calls {0};
 std::atomic<idx_t> combine_files {0};
 std::atomic<idx_t> combine_by_name_columns {0};
 std::atomic<int> oob_rc_count {0};
+std::atomic<bool> combine_union_by_name {false};
+std::atomic<bool> combine_saw_user_data {false};
+int kv_user_data_tag = 0;
 
 void ResetObserved() {
+	combine_union_by_name = false;
+	combine_saw_user_data = false;
 	binds_with_expected = 0;
 	binds_with_expected_data = 0;
 	combine_calls = 0;
@@ -189,6 +194,15 @@ void KvCombineCb(duckdb_v2_multi_file_function_combine_schema_info_handle info, 
 	combine_calls++;
 	combine_files = file_count;
 	combine_by_name_columns = by_name_columns;
+	bool union_by_name = false;
+	if (duckdb_v2_multi_file_function_combine_schema_get_union_by_name(info, &union_by_name, nullptr) ==
+	    DUCKDB_V2_ERROR_NONE) {
+		combine_union_by_name = union_by_name;
+	}
+	void *user_data = nullptr;
+	if (duckdb_v2_multi_file_function_combine_schema_get_user_data(info, &user_data, nullptr) == DUCKDB_V2_ERROR_NONE) {
+		combine_saw_user_data = user_data == &kv_user_data_tag;
+	}
 
 	// an index past the last file or combined column is refused
 	void *oob_data = nullptr;
@@ -317,6 +331,8 @@ void RegisterKv(EnvFixture &fx, bool combine) {
 	if (combine) {
 		REQUIRE(duckdb_v2_multi_file_function_set_combine_schema_callback(multi, KvCombineCb, nullptr) ==
 		        DUCKDB_V2_ERROR_NONE);
+		duckdb_v2_opaque user_data = {&kv_user_data_tag, nullptr, nullptr};
+		REQUIRE(duckdb_v2_multi_file_function_set_user_data(multi, &user_data, nullptr) == DUCKDB_V2_ERROR_NONE);
 	}
 	REQUIRE(duckdb_v2_multi_file_function_set_single_file_function(multi, single_name.data(), single_name.size(),
 	                                                               nullptr) == DUCKDB_V2_ERROR_NONE);
@@ -359,6 +375,15 @@ TEST_CASE("V2 multi-file: the combine schema callback declares the schema of the
 	REQUIRE(binds_with_expected_data == binds_with_expected);
 	// the out of bounds accessors were refused in the combine callback and the binds
 	REQUIRE(oob_rc_count >= 3);
+	REQUIRE_FALSE(combine_union_by_name);
+	REQUIRE(combine_saw_user_data);
+
+	// unifying the columns by name invokes the callback as well, and says so
+	ResetObserved();
+	REQUIRE(MultiFileQueryI64(fx.conn, "SELECT count(*) FROM c_kv('" + files.Glob() + "', union_by_name = true)") == 3);
+	REQUIRE(combine_calls >= 1);
+	REQUIRE(combine_union_by_name);
+	REQUIRE(combine_saw_user_data);
 }
 
 TEST_CASE("V2 multi-file: combine schema argument validation", "[capi_v2][multi_file_function]") {

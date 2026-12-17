@@ -231,6 +231,11 @@ DUCKDB_CPP_EXTENSION_ENTRYPOINT(Extension &extension, Context &context) {
 	RegisterRefusedMacro(extension, context, "cpp_demo_kind", false, [&](MacroFunction &macro) {
 		macro.SetBody("'again'").GetSignature().AddParameter("y", factory.ParseType("DATE"));
 	});
+	// ... nor overloads of a built-in function that is not a macro
+	RegisterRefusedMacro(extension, context, "abs", false, [&](MacroFunction &macro) { macro.SetBody("42"); });
+	RegisterRefusedMacro(extension, context, "sum", false, [&](MacroFunction &macro) { macro.SetBody("42"); });
+	RegisterRefusedMacro(extension, context, "range", true,
+	                     [&](MacroFunction &macro) { macro.SetBody("SELECT 42 AS i"); });
 
 	RegisterCelsius(extension, factory);
 

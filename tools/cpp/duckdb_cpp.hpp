@@ -1861,7 +1861,9 @@ public:
 	auto Register(PragmaFunction &pragma_function) -> void;
 	/// Registers the macro function. The function object remains valid.
 	/// @throws InvalidInputException When the name or the body is missing, the body does not parse, the signature has
-	/// a parameter that is not a standard one or declares a return type, or a function of the same name exists.
+	/// a parameter that is not a standard one or declares a return type, a function of the same name that is not a
+	/// macro of the same kind exists, or an overload has the parameter types of an overload registered already. The
+	/// overloads of a macro of the same kind and name registered already are kept.
 	auto Register(MacroFunction &macro_function) -> void;
 	/// Registers the option on the database, visible to every connection. Not transactional: it takes effect at once,
 	/// also inside an explicit transaction, and a rollback does not undo it. The option object remains valid; user
@@ -5350,7 +5352,6 @@ public:
 	/// identifiers, and exposes the options as the metadata of the reader of the file. May be called more than once
 	/// for the same bind data: only report what the bind already determined. Optional; unstable API.
 	using GetBindInfoCallback = void (*)(GetBindInfoInput &input);
-	/// Called when a `MultiFileFunction` wrapping the function has bound several files to sample the schema of a scan:
 	/// Called while the query is optimized, once per declared column the query reads, to narrow that column's
 	/// statistics. Optional; without it the engine knows nothing about the columns. Unstable API.
 	using StatsCallback = void (*)(StatsInput &input);
@@ -6659,7 +6660,8 @@ public:
 	/// directory then reads the files with that extension inside it.
 	auto SetFileExtension(const std::string &extension) & -> MultiFileFunction &;
 
-	/// Lets the function combine the schemas of the files it samples: see `CombineSchemaCallback`. Unstable API.
+	/// Lets the function combine the schemas of the files it samples: see `CombineSchemaCallback`. Registration fails
+	/// unless the single-file function is a `TableFunction` with a data source. Unstable API.
 	auto SetCombineSchemaCallback(CombineSchemaCallback callback) & -> MultiFileFunction &;
 
 	/// What the combine schema callback works with. Borrowed, valid only for the callback duration. Unstable API.

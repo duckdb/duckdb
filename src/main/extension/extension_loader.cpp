@@ -279,7 +279,7 @@ void ExtensionLoader::RegisterFunction(CreateMacroInfo &info) {
 	auto data = CatalogTransaction::GetSystemTransaction(db);
 	auto &schema = system_catalog.GetSchema(data, info.GetQualifiedName().Schema());
 	auto existing = schema.GetEntry(data, info.type, info.GetQualifiedName().Name());
-	if (existing) {
+	if (existing && existing->type == info.type) {
 		// a macro of this name is registered already: the macros of this one become its overloads
 		auto &existing_macro = existing->Cast<MacroCatalogEntry>();
 		auto merged_info = existing_macro.GetInfo();
