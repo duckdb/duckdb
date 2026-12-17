@@ -37,9 +37,10 @@ public:
 	bool update_is_del_and_insert;
 	//! If the returning statement is present, or transition tables are captured, return the whole chunk
 	bool return_chunk;
+	vector<column_t> returning_generated_columns;
 	//! If set, also emit the pre-update (OLD) row image after the NEW image
 	bool capture_old_rows;
-	//! Input-chunk index of each captured OLD physical column, in physical table order (only when capture_old_rows)
+	//! Input-chunk index of each captured OLD column, in table order (only when capture_old_rows)
 	vector<idx_t> old_row_columns;
 
 public:

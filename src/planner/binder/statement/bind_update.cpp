@@ -106,54 +106,26 @@ unique_ptr<LogicalOperator> Binder::BindUpdateSet(LogicalOperator &op, unique_pt
 void Binder::BindRowIdColumns(TableCatalogEntry &table, LogicalGet &get, vector<unique_ptr<Expression>> &expressions) {
 	auto row_id_columns = table.GetRowIdColumns();
 	auto virtual_columns = table.GetVirtualColumns();
-	auto &column_ids = get.GetColumnIds();
 	for (auto &row_id_column : row_id_columns) {
 		auto row_id_entry = virtual_columns.find(row_id_column);
 		if (row_id_entry == virtual_columns.end()) {
 			throw InternalException(
 			    "BindRowIdColumns could not find the row id column in the virtual columns list of the table");
 		}
-		// check if this column has already been projected
-		idx_t column_idx;
-		for (column_idx = 0; column_idx < column_ids.size(); ++column_idx) {
-			if (column_ids[column_idx].GetPrimaryIndex() == row_id_column) {
-				// it has! avoid projecting it again
-				break;
-			}
-		}
-		auto row_id_expr =
-		    make_uniq<BoundColumnRefExpression>(row_id_entry->second.name, row_id_entry->second.type,
-		                                        ColumnBinding(get.table_index, ProjectionIndex(column_idx)));
-		expressions.push_back(std::move(row_id_expr));
-		if (column_idx == column_ids.size()) {
-			get.AddColumnId(row_id_column);
-		}
+		auto slot = get.GetOrAddColumnId(row_id_column);
+		expressions.push_back(make_uniq<BoundColumnRefExpression>(row_id_entry->second.name, row_id_entry->second.type,
+		                                                          ColumnBinding(get.table_index, slot)));
 	}
 }
 
 void Binder::BindOldRowCapture(TableCatalogEntry &table, LogicalGet &get, LogicalProjection &proj,
                                LogicalUpdate &update) {
-	// Append a reference to each physical column's scanned pre-update value, in table order, recording the
-	// input-chunk index of each so the operator can locate the OLD image without assuming a contiguous layout.
-	// rowid is appended afterwards, so it stays the last input column. A column that is SET to a constant is not
-	// otherwise scanned, so we add it to the scan here.
-	auto &column_ids = get.GetColumnIds();
-	for (auto &column : table.GetColumns().Physical()) {
-		auto logical_index = column.Logical().index;
-		optional_idx get_pos;
-		for (idx_t i = 0; i < column_ids.size(); i++) {
-			if (column_ids[i].GetPrimaryIndex() == logical_index) {
-				get_pos = i;
-				break;
-			}
-		}
-		if (!get_pos.IsValid()) {
-			get_pos = column_ids.size();
-			get.AddColumnId(logical_index);
-		}
+	// Capture the same logical values used by WHERE and SET.
+	for (auto &column : table.GetColumns().Logical()) {
+		auto get_pos = get.GetOrAddColumnId(column.Logical().index);
 		update.old_row_columns.push_back(proj.expressions.size());
-		proj.expressions.push_back(make_uniq<BoundColumnRefExpression>(
-		    column.Type(), ColumnBinding(get.table_index, ProjectionIndex(get_pos.GetIndex()))));
+		proj.expressions.push_back(
+		    make_uniq<BoundColumnRefExpression>(column.Type(), ColumnBinding(get.table_index, get_pos)));
 	}
 }
 
@@ -197,15 +169,10 @@ BoundStatement Binder::BindNode(UpdateQueryNode &node) {
 	GetStatementProperties().RegisterDBModify(table.catalog, context, DatabaseModificationType::UPDATE_DATA);
 	auto update = make_uniq<LogicalUpdate>(table);
 
-	// Trigger expansion flags its generated base UPDATE for OLD capture via scoped binder state (keyed by node
-	// identity), so the parsed AST carries no trigger-internal state.
-	bool capture_old_rows = global_binder_state->trigger_old_capture.count(node) > 0;
-
-	// set return_chunk boolean early because it needs uses update_is_del_and_insert logic
-	if (!node.returning_list.empty() || capture_old_rows) {
-		update->return_chunk = true;
-	}
-	update->capture_old_rows = capture_old_rows;
+	// The trigger CTE needs the complete OLD image alongside RETURNING *.
+	auto &captures = global_binder_state->trigger_old_capture;
+	update->capture_old_rows = captures.count(node) != 0;
+	update->return_chunk = !node.returning_list.empty() || update->capture_old_rows;
 	// bind the default values
 	auto &catalog_name = table.ParentCatalog().GetName();
 	BindDefaultValues(table.GetColumns(), update->bound_defaults, catalog_name.GetIdentifierName(),
@@ -248,30 +215,23 @@ BoundStatement Binder::BindNode(UpdateQueryNode &node) {
 	auto update_table_index = GenerateTableIndex();
 	update->table_index = update_table_index;
 	if (!node.returning_list.empty()) {
-		bool capture_old = update->capture_old_rows;
-		unique_ptr<LogicalOperator> update_as_logicaloperator = std::move(update);
-
 		auto returning_result = BindReturning(std::move(node.returning_list), table, node.table->alias,
-		                                      update_table_index, std::move(update_as_logicaloperator));
-		if (capture_old) {
-			// Expose the captured OLD physical columns as extra output columns of the base CTE, under the reserved
-			// names computed once by trigger expansion (threaded via binder state), so the trigger's OLD transition
-			// alias can rename them. Public RETURNING (bound above) references only the NEW image, so its semantics
-			// are unchanged.
-			auto &old_capture_names = global_binder_state->trigger_old_capture_cte_names.at(node);
-			auto &proj = returning_result.plan->Cast<LogicalProjection>();
-			auto new_column_count = table.GetTypes().size();
-			idx_t physical_index = 0;
-			for (auto &column : table.GetColumns().Physical()) {
-				auto &name = old_capture_names[physical_index];
-				proj.expressions.push_back(make_uniq<BoundColumnRefExpression>(
-				    name, column.Type(),
-				    ColumnBinding(update_table_index, ProjectionIndex(new_column_count + physical_index))));
+		                                      update_table_index, update->returning.generated);
+		if (update->capture_old_rows) {
+			auto &names = captures.at(node);
+			auto &projection = returning_result.plan->Cast<LogicalProjection>();
+			auto offset = table.GetColumns().LogicalColumnCount();
+			D_ASSERT(names.size() == offset && returning_result.types.size() == offset);
+			for (auto &column : table.GetColumns().Logical()) {
+				auto &name = names[column.Oid()];
+				auto slot = ProjectionIndex(offset + column.Oid());
+				projection.expressions.push_back(
+				    make_uniq<BoundColumnRefExpression>(name, column.Type(), ColumnBinding(update_table_index, slot)));
 				returning_result.names.push_back(name);
 				returning_result.types.push_back(column.Type());
-				physical_index++;
 			}
 		}
+		returning_result.plan->AddChild(std::move(update));
 		return returning_result;
 	}
 

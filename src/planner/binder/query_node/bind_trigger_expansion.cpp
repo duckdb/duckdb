@@ -10,7 +10,6 @@
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/expression/star_expression.hpp"
-#include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/parser/qualified_name.hpp"
 #include "duckdb/parser/query_node/delete_query_node.hpp"
 #include "duckdb/parser/query_node/insert_query_node.hpp"
@@ -23,9 +22,7 @@
 #include "duckdb/common/column_index.hpp"
 #include "duckdb/common/identifier.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
-#include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/expression_binder.hpp"
-#include "duckdb/planner/expression_binder/returning_binder.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/planner/operator/logical_cteref.hpp"
 #include "duckdb/planner/operator/logical_delete.hpp"
@@ -38,9 +35,6 @@
 #include <unordered_set>
 
 namespace duckdb {
-
-// Defined in binder.cpp — rejects 'excluded'-qualified columns in RETURNING, matching the no-trigger path.
-void VerifyNotExcluded(const ParsedExpression &root_expr);
 
 unique_ptr<BoundStatement> Binder::TryExpandTriggers(QueryNode &node, TableCatalogEntry &table,
                                                      TriggerEventType event_type) {
@@ -125,7 +119,7 @@ static unique_ptr<CommonTableExpressionInfo> MakeTransitionTableAliasCTE(const I
 	return alias_cte;
 }
 
-// Reserved names under which the base UPDATE CTE exposes the captured OLD physical columns, one per physical
+// Reserved names under which the base UPDATE CTE exposes the captured OLD logical columns, one per logical
 // column in table order. Computed once per expansion and threaded to every consumer (the base UPDATE binding,
 // the OLD transition alias, and the NEW-alias exclude set), so no layer re-derives the contract independently.
 // The prefix is extended until it is not a case-insensitive prefix of any real column name, so the reserved
@@ -145,81 +139,29 @@ static vector<Identifier> OldCaptureColumnNames(const TableCatalogEntry &table) 
 			}
 		}
 	}
-	auto names = vector<Identifier>::WithCapacity(table.GetColumns().PhysicalColumnCount());
-	idx_t physical_index = 0;
-	for (auto &column : table.GetColumns().Physical()) {
-		(void)column;
-		names.push_back(Identifier(prefix + to_string(physical_index)));
-		physical_index++;
+	auto names = vector<Identifier>::WithCapacity(table.GetColumns().LogicalColumnCount());
+	for (auto &column : table.GetColumns().Logical()) {
+		names.emplace_back(prefix + to_string(column.Oid()));
 	}
 	return names;
 }
 
-// Recursively replace references to generated columns with a copy of their generated expression, so the result
-// references only physical columns. This makes the recomputation independent of generated-column declaration
-// order (a generated column may reference another generated column declared later).
-static void InlineGeneratedColumnRefs(unique_ptr<ParsedExpression> &expr, const TableCatalogEntry &table) {
-	if (expr->GetExpressionType() == ExpressionType::COLUMN_REF) {
-		auto &colref = expr->Cast<ColumnRefExpression>();
-		if (!colref.IsQualified() && table.GetColumns().ColumnExists(colref.GetColumnName())) {
-			auto &column = table.GetColumns().GetColumn(colref.GetColumnName());
-			if (column.Generated()) {
-				expr = column.GeneratedExpression().Copy();
-				InlineGeneratedColumnRefs(expr, table);
-				return;
-			}
-		}
-	}
-	ParsedExpressionIterator::EnumerateChildren(
-	    *expr, [&](unique_ptr<ParsedExpression> &child) { InlineGeneratedColumnRefs(child, table); });
-}
-
-// OLD transition alias for UPDATE: the base CTE exposes the pre-update physical columns under internal names.
-// Rename them back to the real column names and (re)compute generated columns over those OLD values. The result
-// exposes exactly the logical table columns, in table order — no rowid, physical-only, or capture columns.
+// The base UPDATE has already captured all logical columns, including generated values.
 static unique_ptr<CommonTableExpressionInfo> MakeUpdateOldAliasCTE(const TableCatalogEntry &table,
                                                                    const Identifier &base_cte_name,
                                                                    const vector<Identifier> &old_capture_names) {
-	// Inner select: rename each captured OLD physical column (exposed under its reserved name) to its real name.
-	auto inner = make_uniq<SelectNode>();
-	idx_t physical_index = 0;
-	for (auto &column : table.GetColumns().Physical()) {
-		auto colref = make_uniq<ColumnRefExpression>(old_capture_names[physical_index]);
-		colref->SetAlias(column.Name());
-		inner->select_list.push_back(std::move(colref));
-		physical_index++;
+	auto select = make_uniq<SelectNode>();
+	for (auto &column : table.GetColumns().Logical()) {
+		auto ref = make_uniq<ColumnRefExpression>(old_capture_names[column.Oid()]);
+		ref->SetAlias(column.Name());
+		select->select_list.push_back(std::move(ref));
 	}
-	auto inner_from = make_uniq<BaseTableRef>();
-	inner_from->SetTable(base_cte_name);
-	inner->from_table = std::move(inner_from);
-
+	auto from = make_uniq<BaseTableRef>();
+	from->SetTable(base_cte_name);
+	select->from_table = std::move(from);
 	auto alias_cte = make_uniq<CommonTableExpressionInfo>();
 	alias_cte->materialized = CTEMaterialize::CTE_MATERIALIZE_DEFAULT;
-
-	if (!table.HasGeneratedColumns()) {
-		// The renamed physical columns already are the full logical row, in table order.
-		alias_cte->query_node = std::move(inner);
-		return alias_cte;
-	}
-
-	// Wrap the renamed OLD image so generated columns can be recomputed over it, producing every logical column.
-	auto inner_stmt = make_uniq<SelectStatement>();
-	inner_stmt->node = std::move(inner);
-	auto subquery = make_uniq<SubqueryRef>(std::move(inner_stmt));
-
-	auto outer = make_uniq<SelectNode>();
-	for (auto &column : table.GetColumns().Logical()) {
-		if (column.Generated()) {
-			auto expr = column.GeneratedExpression().Copy();
-			InlineGeneratedColumnRefs(expr, table);
-			expr->SetAlias(column.Name());
-			outer->select_list.push_back(std::move(expr));
-		} else {
-			outer->select_list.push_back(make_uniq<ColumnRefExpression>(column.Name()));
-		}
-	}
-	outer->from_table = std::move(subquery);
-	alias_cte->query_node = std::move(outer);
+	alias_cte->query_node = std::move(select);
 	return alias_cte;
 }
 
@@ -280,50 +222,6 @@ static Identifier GetReturningAlias(const QueryNode &node) {
 	}
 }
 
-// Virtual columns exposed to RETURNING — only DELETE, mirroring the no-trigger path.
-static virtual_column_map_t ReturningVirtualColumns(const QueryNode &node, const TableCatalogEntry &table) {
-	if (node.type == QueryNodeType::DELETE_QUERY_NODE) {
-		return table.GetVirtualColumns();
-	}
-	return virtual_column_map_t();
-}
-
-// Virtual columns the RETURNING list references, so the base CTE can materialise them (RETURNING *
-// does not include rowid).  Matched on the trailing identifier — the only table in scope is the
-// target.  Returns (id, name) pairs, deduplicated.
-static vector<pair<column_t, Identifier>> ReferencedVirtualColumns(vector<unique_ptr<ParsedExpression>> &returning_list,
-                                                                   const virtual_column_map_t &virtual_cols,
-                                                                   const TableCatalogEntry &table) {
-	vector<pair<column_t, Identifier>> result;
-	if (virtual_cols.empty()) {
-		return result;
-	}
-	// A virtual column shadowed by a real column of the same name is not virtual here: RETURNING *
-	// already materialises the real column, and injecting would duplicate the name.
-	identifier_set_t real_names;
-	for (auto &col : table.GetColumns().Logical()) {
-		real_names.insert(col.Name());
-	}
-	unordered_set<column_t> seen;
-	for (auto &expr : returning_list) {
-		ParsedExpressionIterator::VisitExpression<ColumnRefExpression>(*expr, [&](const ColumnRefExpression &cr) {
-			auto &cn = cr.ColumnNames();
-			if (cn.empty()) {
-				return;
-			}
-			for (auto &vc : virtual_cols) {
-				if (real_names.find(vc.second.name) != real_names.end()) {
-					continue;
-				}
-				if (cn.back() == vc.second.name && seen.insert(vc.first).second) {
-					result.emplace_back(vc.first, vc.second.name);
-				}
-			}
-		});
-	}
-	return result;
-}
-
 static void AddAfterTriggerCTEs(SelectNode &outer, const vector<const_reference<TriggerCatalogEntry>> &after_triggers,
                                 const Identifier &base_cte_name, const string &uuid_suffix,
                                 const identifier_set_t &injected_names, const TableCatalogEntry &table,
@@ -359,13 +257,12 @@ static void AddAfterTriggerCTEs(SelectNode &outer, const vector<const_reference<
 }
 
 // Build the trigger CTE chain as a SelectNode: BEFORE bodies → base DML → AFTER bodies.
-// For RETURNING the outer projection is a plain SELECT *, rebound through ReturningBinder later.
+// The outer SELECT * supplies the input to the user's RETURNING projection.
 static unique_ptr<SelectNode> BuildTriggerChain(const QueryNode &node, const TableCatalogEntry &table,
                                                 const vector<const_reference<TriggerCatalogEntry>> &before_triggers,
                                                 const vector<const_reference<TriggerCatalogEntry>> &after_triggers,
                                                 const string &uuid_suffix, const Identifier &base_cte_name,
-                                                bool has_returning,
-                                                const vector<pair<column_t, Identifier>> &injected_virtuals,
+                                                bool has_returning, const vector<Identifier> &injected_virtuals,
                                                 const vector<Identifier> &old_capture_names,
                                                 optional_ptr<QueryNode> &out_capture_base) {
 	auto outer = make_uniq<SelectNode>();
@@ -399,8 +296,8 @@ static unique_ptr<SelectNode> BuildTriggerChain(const QueryNode &node, const Tab
 	base_returning.push_back(make_uniq<StarExpression>());
 	identifier_set_t injected_names;
 	for (auto &vc : injected_virtuals) {
-		base_returning.push_back(make_uniq<ColumnRefExpression>(vc.second));
-		injected_names.insert(vc.second);
+		base_returning.push_back(make_uniq<ColumnRefExpression>(vc));
+		injected_names.insert(vc);
 	}
 	auto base_cte = make_uniq<CommonTableExpressionInfo>();
 	base_cte->query_node = std::move(base_node);
@@ -428,9 +325,25 @@ BoundStatement Binder::ExpandTriggers(QueryNode &node, TableCatalogEntry &table,
 	auto user_returning_list = std::move(GetDMLReturningList(node));
 	bool has_returning = !user_returning_list.empty();
 
-	auto virtual_columns = ReturningVirtualColumns(node, table);
-	auto injected_virtuals = has_returning ? ReferencedVirtualColumns(user_returning_list, virtual_columns, table)
-	                                       : vector<pair<column_t, Identifier>>();
+	// Bind against the transition row first. Only resolved virtual references need extra CTE columns.
+	BoundStatement returning;
+	TableIndex returning_index;
+	vector<Identifier> injected_virtuals;
+	if (has_returning) {
+		returning_index = GenerateTableIndex();
+		vector<ColumnIndex> columns;
+		for (auto &column : table.GetColumns().Logical()) {
+			columns.emplace_back(column.Oid());
+		}
+		auto virtual_columns =
+		    node.type == QueryNodeType::DELETE_QUERY_NODE ? table.GetVirtualColumns() : virtual_column_map_t();
+		returning = BindReturningProjection(std::move(user_returning_list), table, GetReturningAlias(node),
+		                                    returning_index, virtual_columns, columns, true);
+		for (idx_t i = table.GetColumns().LogicalColumnCount(); i < columns.size(); i++) {
+			D_ASSERT(columns[i].IsVirtualColumn());
+			injected_virtuals.push_back(virtual_columns.at(columns[i].GetPrimaryIndex()).name);
+		}
+	}
 
 	auto uuid_suffix = UUID::ToString(UUID::GenerateRandomUUID());
 	Identifier base_cte_name(TRIGGER_BASE_CTE_PREFIX + uuid_suffix);
@@ -455,12 +368,8 @@ BoundStatement Binder::ExpandTriggers(QueryNode &node, TableCatalogEntry &table,
 			global_binder_state->scoped_macro_barriers.insert(*cte.second->query_node);
 		}
 	}
-	// Request OLD capture on the generated base UPDATE in scoped binder state, active only while binding this
-	// chain. BindNode(UpdateQueryNode) reads the request by node identity, so it never touches the parsed AST.
-	// The reserved CTE presentation names are separate, optional state for the statement-trigger CTE consumer.
 	if (capture_base) {
-		global_binder_state->trigger_old_capture.insert(*capture_base);
-		global_binder_state->trigger_old_capture_cte_names[*capture_base] = old_capture_names;
+		global_binder_state->trigger_old_capture.emplace(*capture_base, std::move(old_capture_names));
 	}
 	auto chain = Bind(*outer);
 	for (auto &body : trigger_bodies) {
@@ -468,89 +377,18 @@ BoundStatement Binder::ExpandTriggers(QueryNode &node, TableCatalogEntry &table,
 	}
 	if (capture_base) {
 		global_binder_state->trigger_old_capture.erase(*capture_base);
-		global_binder_state->trigger_old_capture_cte_names.erase(*capture_base);
 	}
 
+	// The outer statement determines the result kind after binding the trigger bodies.
+	GetStatementProperties().return_type =
+	    has_returning ? StatementReturnType::QUERY_RESULT : StatementReturnType::CHANGED_ROWS;
 	if (!has_returning) {
-		auto &properties = GetStatementProperties();
-		properties.return_type = StatementReturnType::CHANGED_ROWS;
 		return chain;
 	}
 
-	// SELECT * over the base CTE yields a projection with contiguous bindings (index, 0..n-1), so we
-	// bind the RETURNING list against that index directly as an identity base-table binding.
-	auto child_bindings = chain.plan->GetColumnBindings();
-	D_ASSERT(!child_bindings.empty() && child_bindings.size() == chain.types.size());
-	auto base_index = child_bindings[0].table_index;
-
-	// Bind RETURNING with ReturningBinder over a base-table binding of the real table — same rules as
-	// the no-trigger path (rejects aggregates/subqueries/windows, resolves qualified columns, virtual
-	// vs real rowid).  bound_columns is the identity over all logical columns (generated included)
-	// because our RETURNING * child materialises every logical column in order.
-	auto returning_binder_owner = Binder::CreateBinder(context);
-	returning_binder_owner->InheritScopedMacros(*this);
-	auto col_names = vector<Identifier>::WithCapacity(table.GetColumns().LogicalColumnCount());
-	auto col_types = vector<LogicalType>::WithCapacity(table.GetColumns().LogicalColumnCount());
-	auto bound_columns = vector<ColumnIndex>::WithCapacity(table.GetColumns().LogicalColumnCount());
-	idx_t logical_count = 0;
-	for (auto &col : table.GetColumns().Logical()) {
-		col_names.push_back(col.Name());
-		col_types.push_back(col.Type());
-		bound_columns.emplace_back(logical_count);
-		logical_count++;
-	}
-	returning_binder_owner->bind_context.AddBaseTable(base_index, GetReturningAlias(node), col_names, col_types,
-	                                                  bound_columns, table, std::move(virtual_columns));
-	ReturningBinder returning_binder(*returning_binder_owner, context);
-
-	vector<unique_ptr<ParsedExpression>> expanded_returning;
-	returning_binder_owner->ExpandStarExpressions(user_returning_list, expanded_returning);
-	if (expanded_returning.empty()) {
-		throw BinderException("RETURNING list is empty!");
-	}
-	BoundStatement result;
-	result.names.reserve(expanded_returning.size());
-	result.types.reserve(expanded_returning.size());
-	auto proj_exprs = vector<unique_ptr<Expression>>::WithCapacity(expanded_returning.size());
-	for (auto &returning_expr : expanded_returning) {
-		VerifyNotExcluded(*returning_expr);
-		LogicalType result_type;
-		auto bound_expr = returning_binder.Bind(*returning_expr, &result_type);
-		result.names.push_back(bound_expr->GetName());
-		result.types.push_back(std::move(result_type));
-		proj_exprs.push_back(std::move(bound_expr));
-	}
-
-	// Virtual columns bind to a sentinel id, but the chain materialised them as trailing columns at
-	// logical_count + k.  Remap those bindings to their real positions.
-	if (!injected_virtuals.empty()) {
-		unordered_map<column_t, idx_t> remap;
-		for (idx_t k = 0; k < injected_virtuals.size(); k++) {
-			remap[injected_virtuals[k].first] = logical_count + k;
-		}
-		for (auto &expr : proj_exprs) {
-			expr = ExpressionIterator::PreorderReplace<BoundColumnRefExpression>(
-			    std::move(expr), [&](const BoundColumnRefExpression &colref) -> unique_ptr<Expression> {
-				    auto &binding = colref.Binding();
-				    if (binding.table_index != base_index) {
-					    return nullptr;
-				    }
-				    auto it = remap.find(binding.column_index.GetIndexUnsafe());
-				    if (it == remap.end()) {
-					    return nullptr;
-				    }
-				    return colref.WithBinding(ColumnBinding(binding.table_index, ProjectionIndex(it->second)));
-			    });
-		}
-	}
-
-	auto returning_projection = make_uniq<LogicalProjection>(GenerateTableIndex(), std::move(proj_exprs));
-	returning_projection->AddChild(std::move(chain.plan));
-	result.plan = std::move(returning_projection);
-
-	auto &properties = GetStatementProperties();
-	properties.return_type = StatementReturnType::QUERY_RESULT;
-	return result;
+	RebindReturning(returning, returning_index, chain.plan->GetColumnBindings());
+	returning.plan->AddChild(std::move(chain.plan));
+	return returning;
 }
 
 static bool BoundBodyTargetsTable(const LogicalOperator &op, const TableCatalogEntry &table) {

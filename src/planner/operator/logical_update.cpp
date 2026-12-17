@@ -26,22 +26,21 @@ idx_t LogicalUpdate::EstimateCardinality(ClientContext &context) {
 
 vector<ColumnBinding> LogicalUpdate::GetColumnBindings() {
 	if (return_chunk) {
-		auto column_count = table.GetTypes().size();
-		if (capture_old_rows) {
-			// NEW image followed by OLD image, both in table order.
-			column_count *= 2;
-		}
-		return GenerateColumnBindings(table_index, column_count);
+		auto count = returning.ColumnCount(table);
+		return GenerateColumnBindings(table_index, count + old_row_columns.size());
 	}
 	return {ColumnBinding(table_index, ProjectionIndex(0))};
 }
 
 void LogicalUpdate::ResolveTypes() {
 	if (return_chunk) {
-		types = table.GetTypes();
+		types = returning.GetTypes(table);
 		if (capture_old_rows) {
-			// Append the OLD image types (identical to the NEW image).
-			auto old_types = table.GetTypes();
+			// Older plans capture only the stored columns.
+			auto old_types = old_row_columns.size() == table.GetColumns().PhysicalColumnCount()
+			                     ? table.GetTypes()
+			                     : table.GetColumns().GetColumnTypes();
+			D_ASSERT(old_types.size() == old_row_columns.size());
 			types.insert(types.end(), old_types.begin(), old_types.end());
 		}
 	} else {

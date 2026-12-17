@@ -10,6 +10,7 @@
 
 #include "duckdb/planner/logical_operator.hpp"
 #include "duckdb/planner/bound_constraint.hpp"
+#include "duckdb/planner/returning_columns.hpp"
 
 namespace duckdb {
 struct CreateInfo;
@@ -25,6 +26,8 @@ public:
 	TableCatalogEntry &table;
 	TableIndex table_index;
 	bool return_chunk;
+	ReturningColumns returning;
+	//! Input slots for the stored prefix and any extra RETURNING values.
 	vector<idx_t> return_columns;
 	vector<unique_ptr<BoundConstraint>> bound_constraints;
 

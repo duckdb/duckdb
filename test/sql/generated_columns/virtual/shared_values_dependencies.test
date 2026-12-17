@@ -1,0 +1,114 @@
+# name: test/sql/generated_columns/virtual/shared_values_dependencies.test
+# description: Branching generated dependencies are bound as a graph, after macro argument substitution
+# group: [virtual]
+
+statement ok
+CREATE MACRO generated_add(x,y) AS x+y;
+
+statement ok
+CREATE MACRO keep_first(x,unused) AS x;
+
+statement ok
+CREATE TABLE branching(i BIGINT,
+    g0 AS(generated_add(i, i)),
+    g1 AS(generated_add(g0, g0)),
+    g2 AS(generated_add(g1, g1)),
+    g3 AS(generated_add(g2, g2)),
+    g4 AS(generated_add(g3, g3)),
+    g5 AS(generated_add(g4, g4)),
+    g6 AS(generated_add(g5, g5)),
+    g7 AS(generated_add(g6, g6)),
+    g8 AS(generated_add(g7, g7)),
+    g9 AS(generated_add(g8, g8)),
+    g10 AS(generated_add(g9, g9)),
+    g11 AS(generated_add(g10, g10)),
+    g12 AS(generated_add(g11, g11)),
+    g13 AS(generated_add(g12, g12)),
+    g14 AS(generated_add(g13, g13)),
+    g15 AS(generated_add(g14, g14)),
+    g16 AS(generated_add(g15, g15)),
+    g17 AS(generated_add(g16, g16)),
+    g18 AS(generated_add(g17, g17)),
+    g19 AS(generated_add(g18, g18)),
+    g20 AS(generated_add(g19, g19)),
+    g21 AS(generated_add(g20, g20)),
+    g22 AS(generated_add(g21, g21)),
+    g23 AS(generated_add(g22, g22)),
+    g24 AS(generated_add(g23, g23)),
+    g25 AS(generated_add(g24, g24)),
+    g26 AS(generated_add(g25, g25)),
+    g27 AS(generated_add(g26, g26)),
+    g28 AS(generated_add(g27, g27)),
+    g29 AS(generated_add(g28, g28)),
+    g30 AS(generated_add(g29, g29)),
+    g31 AS(generated_add(g30, g30)),
+    g32 AS(generated_add(g31, g31)),
+    g33 AS(generated_add(g32, g32)),
+    g34 AS(generated_add(g33, g33)),
+    g35 AS(generated_add(g34, g34)),
+    g36 AS(generated_add(g35, g35)),
+    g37 AS(generated_add(g36, g36)),
+    g38 AS(generated_add(g37, g37)),
+    g39 AS(generated_add(g38, g38)),
+    kept AS(keep_first(i,g39)));
+
+statement ok
+INSERT INTO branching VALUES (1);
+
+query II
+SELECT g39, kept FROM branching;
+----
+1099511627776	1
+
+# The normal depth limit applies to projection layers. Only demanded dependencies add layers.
+statement ok
+SET max_expression_depth=20;
+
+statement error
+SELECT g39 FROM branching;
+----
+Maximum tree depth
+
+query II
+SELECT kept, count(*) FROM (VALUES(1),(2)) l(i) LEFT JOIN branching r USING(i) GROUP BY kept ORDER BY kept;
+----
+1	1
+NULL	1
+
+# Bound graphs still enforce the depth limit within each individual definition.
+statement ok
+SET max_expression_depth=1000;
+
+statement ok
+CREATE TABLE deep(i INT, g AS(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(i))))))))))))))))))))))))))))))))))))))))));
+
+statement ok
+SET max_expression_depth=20;
+
+statement error
+SELECT g FROM deep;
+----
+Max expression depth limit
+
+statement ok
+SET max_expression_depth=1000;
+
+# Caller macro/lambda parameters must not capture column names in the definition.
+statement ok
+CREATE TABLE scoped(i INT, g AS(i+1));
+
+statement ok
+INSERT INTO scoped VALUES (1);
+
+statement ok
+CREATE MACRO read_generated(i) AS (SELECT g FROM scoped);
+
+query I
+SELECT read_generated(100);
+----
+2
+
+query I
+SELECT list_transform([100], lambda i: g) FROM scoped;
+----
+[2]

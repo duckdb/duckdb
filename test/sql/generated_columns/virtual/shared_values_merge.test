@@ -1,0 +1,146 @@
+# name: test/sql/generated_columns/virtual/shared_values_merge.test
+# description: MERGE and ON CONFLICT return generated values from the affected row version
+# group: [virtual]
+
+statement ok
+CREATE SEQUENCE writes;
+
+statement ok
+CREATE TABLE target(i INTEGER PRIMARY KEY, a AS (nextval('writes')), v BIGINT, b AS (a+a));
+
+query IIII
+INSERT INTO target VALUES (1, 0) ON CONFLICT DO NOTHING RETURNING i, a, a, b;
+----
+1	1	1	2
+
+# Neither rejected action needs the old generated value or produces a new row.
+query I
+INSERT INTO target VALUES (1, 8) ON CONFLICT DO NOTHING RETURNING a;
+----
+
+query I
+INSERT INTO target VALUES (1, 9) ON CONFLICT (i) DO UPDATE SET v=excluded.v WHERE target.v<0 RETURNING b;
+----
+
+query I
+SELECT currval('writes');
+----
+1
+
+query IIIII
+INSERT INTO target VALUES (1, 2) ON CONFLICT (i) DO UPDATE SET v=excluded.v RETURNING i, v, a, a, b;
+----
+1	2	2	2	4
+
+# The assignment reads the old value, and RETURNING shares a fresh new value.
+query IIIII
+INSERT INTO target VALUES (1, 9) ON CONFLICT (i) DO UPDATE SET v=target.a WHERE target.a>0 RETURNING i, v, a, a, b;
+----
+1	3	4	4	8
+
+# Binding merge_action before or between generated columns must preserve their types and order.
+query TTIIII
+MERGE INTO target USING (VALUES (1)) src(k) ON src.k=target.i
+WHEN MATCHED THEN UPDATE SET v=target.a
+RETURNING lower(merge_action), merge_action, i, v, a, b;
+----
+update	UPDATE	1	5	6	12
+
+query ITIII
+MERGE INTO target USING (VALUES (1)) src(k) ON src.k=target.i
+WHEN MATCHED AND a>0 THEN DELETE
+RETURNING a, merge_action, i, b, a;
+----
+7	DELETE	1	14	7
+
+query I
+SELECT currval('writes');
+----
+7
+
+query IIIIT
+MERGE INTO target USING (VALUES (1)) src(k) ON src.k=target.i
+WHEN NOT MATCHED THEN INSERT(i,v) VALUES(k,9)
+RETURNING *, merge_action;
+----
+1	8	9	16	INSERT
+
+# The DELETE and UPDATE actions require the old target values. Only INSERT and UPDATE produce new values.
+statement ok
+INSERT INTO target VALUES (2, 20), (3, 30);
+
+query TIIII rowsort
+MERGE INTO target USING (VALUES (1),(2),(4)) src(k) ON src.k=target.i
+WHEN MATCHED AND i=1 THEN UPDATE SET v=target.a
+WHEN MATCHED THEN DELETE
+WHEN NOT MATCHED BY TARGET THEN INSERT(i,v) VALUES(k,40)
+WHEN NOT MATCHED BY SOURCE THEN DO NOTHING
+RETURNING merge_action, i, a=a, b=a+a, CASE WHEN i=1 THEN v<>a ELSE true END;
+----
+DELETE	2	true	true	true
+INSERT	4	true	true	true
+UPDATE	1	true	true	true
+
+query II
+SELECT i, v FROM target WHERE i<>1 ORDER BY i;
+----
+3	30
+4	40
+
+statement ok
+CREATE SEQUENCE list_writes;
+
+statement ok
+CREATE TABLE lists(i INT PRIMARY KEY, a AS (nextval('list_writes')), vals BIGINT[], b AS (a+a));
+
+statement ok
+INSERT INTO lists VALUES (1,[42]);
+
+query IIII
+MERGE INTO lists USING (VALUES (1)) src(k) ON src.k=lists.i
+WHEN MATCHED THEN UPDATE SET vals=[a]
+RETURNING vals[1], a, a, b;
+----
+2	3	3	6
+
+query I
+SELECT currval('list_writes');
+----
+3
+
+# A rejected candidate does not need validation. An actual insert validates even unrequested columns.
+statement ok
+CREATE TABLE checked_rows(i INT PRIMARY KEY, v INT, checked AS (
+    CASE WHEN v=0 THEN error('invalid real row') ELSE v END));
+
+statement ok
+INSERT INTO checked_rows VALUES (1, 3);
+
+query I
+INSERT INTO checked_rows VALUES (1, 0) ON CONFLICT DO NOTHING RETURNING checked;
+----
+
+statement error
+INSERT INTO checked_rows VALUES (2, 0) ON CONFLICT DO NOTHING RETURNING i;
+----
+invalid real row
+
+# Requesting only the action does not force unused definitions on in-place update or delete.
+statement ok
+CREATE TABLE plain(i INT, v INT, checked AS (
+    CASE WHEN v=0 THEN error('unused definition') ELSE v END));
+
+statement ok
+INSERT INTO plain VALUES (1, 3);
+
+query T
+MERGE INTO plain t USING (VALUES (1)) l(i) ON l.i=t.i
+WHEN MATCHED THEN UPDATE SET v=0 RETURNING merge_action;
+----
+UPDATE
+
+query T
+MERGE INTO plain t USING (VALUES (1)) l(i) ON l.i=t.i
+WHEN MATCHED THEN DELETE RETURNING merge_action;
+----
+DELETE

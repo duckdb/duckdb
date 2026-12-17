@@ -1,0 +1,74 @@
+# name: test/sql/trigger/generated_row_images.test
+# description: Statement transition tables and RETURNING share generated values for each row version
+# group: [trigger]
+
+require noforcestorage
+
+statement ok
+CREATE SEQUENCE s;
+
+statement ok
+CREATE TABLE r(i BIGINT, a AS (nextval('s')), j INT[], b AS (a+a));
+
+statement ok
+CREATE TABLE audit(old_a BIGINT, old_b BIGINT, new_a BIGINT, new_b BIGINT);
+
+statement ok
+CREATE TRIGGER ti AFTER INSERT ON r REFERENCING NEW TABLE AS n
+FOR EACH STATEMENT INSERT INTO audit SELECT NULL, NULL, n.a, n.b FROM n;
+
+statement ok
+CREATE TRIGGER tu AFTER UPDATE ON r REFERENCING OLD TABLE AS o NEW TABLE AS n
+FOR EACH STATEMENT INSERT INTO audit SELECT o.a, o.b, n.a, n.b FROM o CROSS JOIN n;
+
+statement ok
+CREATE TRIGGER td AFTER DELETE ON r REFERENCING OLD TABLE AS o
+FOR EACH STATEMENT INSERT INTO audit SELECT o.a, o.b, NULL, NULL FROM o;
+
+query IIIIT
+INSERT INTO r VALUES (1, [9]) RETURNING i, a, a, b, j;
+----
+1	1	1	2	[9]
+
+query IIIIT
+UPDATE r SET i=a WHERE a>0 RETURNING i, a, a, b, j;
+----
+2	3	3	6	[9]
+
+# Updating a list uses delete and insert. Later batches contain only duplicate matches.
+query IIIIT
+UPDATE r SET j=[a] FROM range(6000) x WHERE a>0 RETURNING i, a, a, b, j;
+----
+2	5	5	10	[4]
+
+query IIIIT
+DELETE FROM r WHERE a>0 RETURNING i, a, a, b, j;
+----
+2	6	6	12	[4]
+
+query IIII
+SELECT * FROM audit ORDER BY coalesce(old_a, new_a);
+----
+NULL	NULL	1	2
+2	4	3	6
+4	8	5	10
+6	12	NULL	NULL
+
+query I
+SELECT currval('s');
+----
+6
+
+# Only the bound rowid is a virtual column. The lambda parameter belongs to its own scope.
+statement ok
+INSERT INTO r VALUES (10, [2]);
+
+query ITII
+DELETE FROM r RETURNING rowid IS NOT NULL, list_transform([a], lambda row_number: row_number+i), a, b;
+----
+true	[18]	8	16
+
+query II
+SELECT old_a, old_b FROM audit WHERE old_a=8;
+----
+8	16

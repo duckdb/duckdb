@@ -110,6 +110,7 @@ public:
 public:
 	void SetColumnIds(vector<ColumnIndex> &&column_ids);
 	ProjectionIndex AddColumnId(column_t column_id);
+	ProjectionIndex GetOrAddColumnId(column_t column_id);
 	void ClearColumnIds();
 	ProjectionIndex TryGetProjectionIndex(idx_t col_idx) const;
 	const vector<ColumnIndex> &GetColumnIds() const;

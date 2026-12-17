@@ -11,6 +11,12 @@ CREATE TABLE r(i INT, v AS(nextval('generated_values')), twice AS(v+v), flag AS(
 statement ok
 INSERT INTO r VALUES (1);
 
+# Insert validation shares the dependency too.
+query I
+SELECT currval('generated_values');
+----
+1
+
 query III
 SELECT v=v, twice=2*v, v=currval('generated_values') FROM r;
 ----

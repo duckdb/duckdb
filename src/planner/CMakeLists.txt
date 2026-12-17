@@ -29,6 +29,7 @@ add_library_unity(
   binder.cpp
   bind_context.cpp
   planner.cpp
+  returning_columns.cpp
   statement_preprocessor.cpp
   logical_operator_deep_copy.cpp
   logical_operator_visitor.cpp

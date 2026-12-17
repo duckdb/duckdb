@@ -73,6 +73,7 @@ unique_ptr<MergeIntoOperator> PlanMergeIntoAction(ClientContext &context, Logica
 		                                          /*capture_old_rows=*/false, /*old_row_columns=*/vector<idx_t>());
 		auto &cast_update = result->op->Cast<PhysicalUpdate>();
 		cast_update.update_is_del_and_insert = action.update_is_del_and_insert;
+		cast_update.returning_generated_columns = op.returning.generated;
 		result->op->children.push_back(action_input);
 		break;
 	}
@@ -118,6 +119,7 @@ unique_ptr<MergeIntoOperator> PlanMergeIntoAction(ClientContext &context, Logica
 		    std::move(set_expressions), std::move(set_columns), std::move(set_types), cardinality, op.return_chunk,
 		    !op.return_chunk, OnConflictAction::THROW, nullptr, nullptr, std::move(on_conflict_filter),
 		    std::move(columns_to_fetch), false);
+		result->op->Cast<PhysicalInsert>().returning_generated_columns = op.returning.generated;
 		result->op->children.push_back(action_input);
 		break;
 	}

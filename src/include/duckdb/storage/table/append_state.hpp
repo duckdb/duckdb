@@ -22,6 +22,7 @@ namespace duckdb {
 class ColumnSegment;
 class Context;
 class DataTable;
+class GeneratedColumnExecutor;
 class LocalTableStorage;
 class RowGroup;
 class UpdateSegment;
@@ -119,12 +120,13 @@ struct TableAppendState {
 };
 
 struct ConstraintState {
-	explicit ConstraintState(TableCatalogEntry &table_p, const vector<unique_ptr<BoundConstraint>> &bound_constraints)
-	    : table(table_p), bound_constraints(bound_constraints) {
-	}
+	ConstraintState(TableCatalogEntry &table, const vector<unique_ptr<BoundConstraint>> &bound_constraints);
+	~ConstraintState();
 
 	TableCatalogEntry &table;
 	const vector<unique_ptr<BoundConstraint>> &bound_constraints;
+	//! Holds the generated values from the most recent append validation.
+	unique_ptr<GeneratedColumnExecutor> generated_executor;
 };
 
 struct LocalAppendState {
