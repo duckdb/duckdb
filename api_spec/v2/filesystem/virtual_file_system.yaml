@@ -33,6 +33,23 @@ enums:
           the right choice for anything remote or synthesized. The engine then prefers larger sequential reads and
           caches what it reads when the file can be validated.
 
+  VFS_PROPERTY:
+    description: |
+      A property of a virtual file system as a whole, set with `[[vfs_set_property]]` before it is registered. Only
+      properties that cannot be inferred from the callbacks the file system sets are set this way.
+    values:
+      VFS_PROPERTY_INVALID:
+        value: 0
+        description: The zero value, which is not a valid property, so that an uninitialized variable does not
+          accidentally name one. Setting it is an error.
+      VFS_PROPERTY_HAS_PIPES:
+        value: 1
+        description: |
+          Whether a path of the file system can be a pipe. It defaults to true, and the engine then asks the "stat"
+          callback whenever it needs to know, which readers do on every open of a file, some of them several times. Set
+          it to false for a file system without pipes, such as an object store, where every "stat" is a request: the
+          engine then answers that no path is a pipe without calling the "stat" callback.
+
 #-----------------------------------------------------------------------------------------------------------------------
 # Handles
 #-----------------------------------------------------------------------------------------------------------------------
@@ -967,6 +984,31 @@ functions:
         type: opaque
         indirection: 1
         description: Opaque handle bundling the user data pointer plus an optional destructor.
+      err:
+        type: error_info
+        indirection: 1
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
+    return_type: ERROR
+
+  vfs_set_property:
+    lifecycle:
+      - ["unstable", "v2.1.0", "2026-12-17"]
+    description: |
+      Sets a property of the virtual file system.
+
+      See `[[VFS_PROPERTY]]` for the properties and their defaults. `VFS_PROPERTY_INVALID` is rejected, as is any value
+      that is not a `[[VFS_PROPERTY]]`.
+    parameters:
+      file_system:
+        type: vfs
+        description: The file system to set the property of.
+      property:
+        type: VFS_PROPERTY
+        description: The property to set.
+      value:
+        type: bool
+        description: The value of the property.
       err:
         type: error_info
         indirection: 1

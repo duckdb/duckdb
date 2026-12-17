@@ -18390,6 +18390,27 @@ typedef enum DUCKDB_V2_FILE_PROPERTY {
 	DUCKDB_V2_FILE_PROPERTY_MAX_ENUM = 0x7FFFFFFF,
 } DUCKDB_V2_FILE_PROPERTY;
 
+/*!
+ * A property of a virtual file system as a whole, set with `duckdb_v2_vfs_set_property()` before it is registered. Only
+ * properties that cannot be inferred from the callbacks the file system sets are set this way.
+ */
+typedef enum DUCKDB_V2_VFS_PROPERTY {
+	/*!
+	 * The zero value, which is not a valid property, so that an uninitialized variable does not accidentally name one.
+	 * Setting it is an error.
+	 */
+	DUCKDB_V2_VFS_PROPERTY_INVALID = 0,
+
+	/*!
+	 * Whether a path of the file system can be a pipe. It defaults to true, and the engine then asks the "stat"
+	 * callback whenever it needs to know, which readers do on every open of a file, some of them several times. Set it
+	 * to false for a file system without pipes, such as an object store, where every "stat" is a request: the engine
+	 * then answers that no path is a pipe without calling the "stat" callback.
+	 */
+	DUCKDB_V2_VFS_PROPERTY_HAS_PIPES = 1,
+	DUCKDB_V2_VFS_PROPERTY_MAX_ENUM = 0x7FFFFFFF,
+} DUCKDB_V2_VFS_PROPERTY;
+
 /* --- Struct forward declarations for virtual file system --- */
 
 /* --- Types for virtual file system --- */
@@ -18926,6 +18947,28 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vfs_add_prefix(duckdb_v2_vfs_handle file_
  */
 DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vfs_set_user_data(duckdb_v2_vfs_handle file_system, duckdb_v2_opaque *data,
                                                          duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Sets a property of the virtual file system.
+ *
+ * See `DUCKDB_V2_VFS_PROPERTY` for the properties and their defaults. `VFS_PROPERTY_INVALID` is rejected, as is any
+ * value that is not a `DUCKDB_V2_VFS_PROPERTY`.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param file_system The file system to set the property of.
+ * @param property The property to set.
+ * @param value The value of the property.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vfs_set_property(duckdb_v2_vfs_handle file_system,
+                                                        DUCKDB_V2_VFS_PROPERTY property, bool value,
+                                                        duckdb_v2_error_info_handle *err);
 #endif
 
 #if DUCKDB_V2_API_ALLOW_UNSTABLE

@@ -42,6 +42,8 @@ struct CV2VirtualFileSystemConfig {
 	vector<string> prefixes;
 	CV2VirtualFileSystemCallbacks callbacks;
 	shared_ptr<CV2UserData> user_data;
+	//! Whether a path can be a pipe, see `VFS_PROPERTY_HAS_PIPES`.
+	bool has_pipes = true;
 
 	bool IsWritable() const {
 		return callbacks.write_at != nullptr;
@@ -557,8 +559,8 @@ public:
 	}
 
 	bool IsPipe(Context &context, const string &filename) override {
-		// Asked on every open; a file system that cannot metadata paths has no pipes to report.
-		if (!config.callbacks.stat_path) {
+		// Asked on every open, so a file system that declares it has no pipes, or cannot stat paths, is not asked.
+		if (!config.has_pipes || !config.callbacks.stat_path) {
 			return false;
 		}
 		return HasType(StatPath(context, filename), FileType::FILE_TYPE_FIFO);
@@ -1087,6 +1089,22 @@ DUCKDB_V2_ERROR duckdb_v2_vfs_set_user_data(duckdb_v2_vfs_handle file_system, du
 	return WithErrorHandler(err, [&]() {
 		Convert(file_system)->config.user_data =
 		    duckdb::make_shared_ptr<CV2UserData>(data->ptr, data->destroy, data->equals);
+	});
+}
+
+DUCKDB_V2_ERROR duckdb_v2_vfs_set_property(duckdb_v2_vfs_handle file_system, DUCKDB_V2_VFS_PROPERTY property,
+                                           bool value, duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(file_system);
+	return WithErrorHandler(err, [&]() {
+		auto &config = Convert(file_system)->config;
+		switch (property) {
+		case DUCKDB_V2_VFS_PROPERTY_HAS_PIPES:
+			config.has_pipes = value;
+			break;
+		default:
+			throw duckdb::InvalidInputException("'%d' is not a virtual file system property.",
+			                                    static_cast<int>(property));
+		}
 	});
 }
 

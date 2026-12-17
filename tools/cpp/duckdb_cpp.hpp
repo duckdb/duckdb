@@ -8001,6 +8001,11 @@ public:
 		return *this;
 	}
 
+	/// Whether a path can be a pipe; true by default, and then the engine asks the stat callback on every open. A
+	/// file system without pipes, such as an object store where every stat is a request, sets false: no path is then
+	/// a pipe, and the engine does not ask.
+	auto SetHasPipes(bool has_pipes) & -> VirtualFileSystem &;
+
 	auto SetClaimCallback(ClaimCallback callback) & -> VirtualFileSystem &;
 	auto SetStatCallback(StatCallback callback) & -> VirtualFileSystem &;
 	auto SetListCallback(ListCallback callback) & -> VirtualFileSystem &;
@@ -8048,6 +8053,7 @@ private:
 	FileTruncateCallback file_truncate = nullptr;
 	FileCloseCallback file_close = nullptr;
 	FileAbortCallback file_abort = nullptr;
+	bool has_pipes = true;
 	detail::UserData user_data;
 
 public:

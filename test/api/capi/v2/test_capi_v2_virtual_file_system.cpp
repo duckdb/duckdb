@@ -44,6 +44,7 @@ struct MemFs {
 	std::atomic<int> read_at_calls {0};
 	std::atomic<int> write_at_calls {0};
 	std::atomic<int> sync_calls {0};
+	std::atomic<int> stat_path_calls {0};
 	std::atomic<int> user_data_destroyed {0};
 
 	// Whether a read or write ever started anywhere but where the previous one on that file ended.
@@ -348,6 +349,7 @@ void MemStatPath(duckdb_v2_vfs_info_handle info, duckdb_v2_vfs_stat_info_handle,
                  idx_t path_view_length, duckdb_v2_file_metadata_handle *metadata, bool *exists,
                  duckdb_v2_error_info_handle *err) {
 	auto &fs = VfsOf(info, err);
+	fs.stat_path_calls++;
 	auto path = std::string(path_view, path_view_length);
 	std::lock_guard<std::mutex> guard(fs.lock);
 	auto file = fs.files.find(path);
@@ -544,6 +546,7 @@ struct MemFsOptions {
 	bool close_callback = true;
 	bool abort_callback = false;
 	bool route_by_callback = false; // a claim callback instead of a prefix
+	bool has_pipes = true;          // VFS_PROPERTY_HAS_PIPES
 };
 
 // Builds and registers the in-memory file system with the given callbacks.
@@ -560,6 +563,11 @@ void RegisterMemFs(duckdb_v2_connection_handle conn, MemFs &fs, const MemFsOptio
 	} else {
 		auto scheme_str = std::string_view(SCHEME);
 		REQUIRE(duckdb_v2_vfs_add_prefix(vfs, scheme_str.data(), scheme_str.size(), nullptr) == DUCKDB_V2_ERROR_NONE);
+	}
+
+	if (!options.has_pipes) {
+		REQUIRE(duckdb_v2_vfs_set_property(vfs, DUCKDB_V2_VFS_PROPERTY_HAS_PIPES, false, nullptr) ==
+		        DUCKDB_V2_ERROR_NONE);
 	}
 
 	REQUIRE(duckdb_v2_vfs_set_file_open_callback(vfs, MemOpen, nullptr) == DUCKDB_V2_ERROR_NONE);
@@ -936,6 +944,42 @@ TEST_CASE("V2 virtual file system: without a glob callback a path stat decides w
 	text = VfsQueryError(fx.conn, "SELECT * FROM read_csv('mem://missing.csv')");
 	REQUIRE(text.find("mem://missing.csv") != std::string::npos);
 	REQUIRE(mem.last_open_path == "mem://p.csv");
+}
+
+TEST_CASE("V2 virtual file system: a file system without pipes is not asked whether a path is one", "[capi_v2][vfs]") {
+	MemFs mem;
+	EnvFixture fx;
+	mem.files["mem://data/a.csv"] = CSV_A;
+	MemFsOptions options;
+	options.has_pipes = false;
+	RegisterMemFs(fx.conn, mem, options);
+
+	auto rows = VfsQueryStrings(fx.conn, "SELECT s FROM read_csv('mem://data/a.csv') ORDER BY i");
+	REQUIRE(rows == std::vector<std::string> {"one", "two"});
+	// The glob callback found the file, and no reader asks whether it is a pipe.
+	REQUIRE(mem.stat_path_calls == 0);
+}
+
+TEST_CASE("V2 virtual file system: a file system with pipes is asked whether a path is one", "[capi_v2][vfs]") {
+	MemFs mem;
+	EnvFixture fx;
+	mem.files["mem://data/a.csv"] = CSV_A;
+	RegisterMemFs(fx.conn, mem);
+
+	auto rows = VfsQueryStrings(fx.conn, "SELECT s FROM read_csv('mem://data/a.csv') ORDER BY i");
+	REQUIRE(rows == std::vector<std::string> {"one", "two"});
+	// read_csv asks before it opens the file and again once it is open.
+	REQUIRE(mem.stat_path_calls > 0);
+}
+
+TEST_CASE("V2 virtual file system: an unknown property is rejected", "[capi_v2][vfs]") {
+	EnvFixture fx;
+	duckdb_v2_vfs_handle vfs = nullptr;
+	REQUIRE(duckdb_v2_vfs_create_with_connection(fx.conn, &vfs, nullptr) == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_error_info_handle err = nullptr;
+	REQUIRE(duckdb_v2_vfs_set_property(vfs, DUCKDB_V2_VFS_PROPERTY_INVALID, true, &err) != DUCKDB_V2_ERROR_NONE);
+	REQUIRE(ErrorTextOf(&err).find("not a virtual file system property") != std::string::npos);
+	REQUIRE(duckdb_v2_vfs_destroy(&vfs) == DUCKDB_V2_ERROR_NONE);
 }
 
 // ---------------------------------------------------------------------------
