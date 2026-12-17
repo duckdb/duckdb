@@ -194,8 +194,6 @@ struct TableFunctionMultiFileSettings {
 	string reader_type;
 	//! How many files are sampled by default to determine the schema
 	idx_t maximum_sample_files = 1;
-	//! The named parameter of the wrapped function that sets how many files are sampled (if it has one)
-	Identifier sample_files_parameter;
 	//! Whether the schemas of the sampled files are combined into a union of their columns - files are then allowed
 	//! to be missing columns of the combined schema
 	bool sampled_schema_is_union = true;
@@ -303,7 +301,7 @@ public:
 	//! The number of threads the wrapped function can use to scan this file
 	optional_idx MaxThreads(ClientContext &context, GlobalTableFunctionState &gstate);
 	//! Collect what the wrapped function counted for this file since it was last asked into the state of the scan
-	void CollectMetrics(ClientContext &context, GlobalTableFunctionState &gstate);
+	void CollectMetrics(ClientContext &context, GlobalTableFunctionState &gstate) override;
 
 public:
 	//! The wrapped single-file table function

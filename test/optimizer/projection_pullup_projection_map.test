@@ -60,3 +60,103 @@ ORDER BY ALL;
 ----
 1	1	false	1
 2	2	true	1
+
+# LATERAL subquery with IN filter keeps right_projection_map active during nested pullup
+statement ok
+CREATE TABLE t_lat(a INT);
+
+statement ok
+INSERT INTO t_lat VALUES (1), (2);
+
+foreach do '' 'unused_columns' 'unused_columns,column_lifetime' 'projection_pullup'
+
+statement ok
+SET disabled_optimizers = {do};
+
+query I
+SELECT z.c
+FROM t_lat x, LATERAL (SELECT x.a AS c FROM t_lat y WHERE y.a IN (SELECT a FROM t_lat)) z
+ORDER BY z.c;
+----
+1
+1
+2
+2
+
+endloop
+
+statement ok
+RESET disabled_optimizers;
+
+statement ok
+CREATE TABLE t_lat2(a INT, b VARCHAR);
+
+statement ok
+INSERT INTO t_lat2 VALUES (1, 'x'), (2, 'y'), (3, NULL);
+
+statement ok
+CREATE TABLE t_filter(k INT);
+
+statement ok
+INSERT INTO t_filter VALUES (1), (3), (NULL);
+
+query IT
+SELECT z.c, z.d
+FROM t_lat2 x, LATERAL (
+  SELECT x.a AS c, x.b AS d
+  FROM t_lat2 y
+  WHERE y.a IN (SELECT k FROM t_filter)
+) z
+ORDER BY z.c, z.d NULLS LAST;
+----
+1	x
+1	x
+2	y
+2	y
+3	NULL
+3	NULL
+
+query TI
+SELECT z.c, z.d
+FROM t_lat2 x, LATERAL (
+  SELECT COALESCE(x.b, 'none') AS c, y.a AS d
+  FROM t_lat2 y
+  WHERE y.a IN (SELECT k FROM t_filter)
+) z
+ORDER BY z.c, z.d;
+----
+none	1
+none	3
+x	1
+x	3
+y	1
+y	3
+
+query II
+SELECT x.a, z.c
+FROM t_lat2 x
+LEFT JOIN LATERAL (
+  SELECT x.a AS c
+  FROM t_lat2 y
+  WHERE y.a IN (SELECT k FROM t_filter) AND y.a = x.a
+) z ON true
+ORDER BY x.a, z.c NULLS LAST;
+----
+1	1
+2	NULL
+3	3
+
+query I
+SELECT z.c
+FROM t_lat2 x, LATERAL (
+  SELECT x.a AS c
+  FROM t_lat2 y
+  WHERE y.a IN (SELECT k FROM t_filter)
+) z
+WHERE z.c IN (1, 3)
+ORDER BY z.c;
+----
+1
+1
+3
+3

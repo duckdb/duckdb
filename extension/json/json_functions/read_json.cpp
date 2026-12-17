@@ -89,7 +89,7 @@ public:
 		reader.Initialize(global_allocator, buffer_capacity);
 		reader.InitializeScan(scan_state, JSONFileReadType::SCAN_ENTIRE_FILE);
 
-		auto file_size = reader.GetFileHandle().GetHandle().GetFileSize();
+		auto file_size = reader.GetFileHandle().StoredFileSize();
 		while (remaining != 0) {
 			allocator.Reset();
 			auto buffer_offset_before = scan_state.buffer_offset;
@@ -245,7 +245,7 @@ unique_ptr<JSONStructureNode> JSONScan::DetectStructure(ClientContext &context, 
 	MutableDateFormatMap date_format_map(*json_data.date_format_map);
 	auto &options = json_data.options;
 	auto node = make_uniq<JSONStructureNode>(options.case_insensitive_keys);
-	auto file_count = MinValue<idx_t>(options.maximum_sample_files, files.size());
+	idx_t file_count = files.size();
 	sampled_readers.resize(files.empty() ? 0 : files.size());
 
 	AutoDetectState auto_detect_state(context, json_data, files, sampled_readers, date_format_map);

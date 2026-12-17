@@ -18,24 +18,46 @@
 #include "duckdb/parallel/thread_context.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/settings.hpp"
+#include "duckdb/planner/collation_binding.hpp"
 
 namespace duckdb {
 
 namespace {
 
+//! The type of an input with its collations, as recorded for the inputs that are keys
+const LogicalType &GetInputCollatedType(const BoundAggregateFunction &function, idx_t input_idx,
+                                        const Expression &input) {
+	auto key_collation = function.GetKeyCollation(input_idx);
+	return key_collation ? *key_collation : input.GetReturnType();
+}
+
+//! Whether two inputs have the same collations, so that a buffered column can hold both
+bool SameCollatedType(const BoundAggregateFunction &function, idx_t left_idx, const Expression &left, idx_t right_idx,
+                      const Expression &right) {
+	auto &left_type = GetInputCollatedType(function, left_idx, left);
+	auto &right_type = GetInputCollatedType(function, right_idx, right);
+	return CollationBinding::NormalizeCollations(left_type).EqualsIncludingCollation(
+	    CollationBinding::NormalizeCollations(right_type));
+}
+
 //! Maps each ORDER BY key to a buffered column, reusing an argument column when the key matches one. Returns the
-//! buffered column types and fills `orders` with the (column, modifiers) per key.
+//! buffered column types and fills `orders` with the (column, modifiers) per key. An exported layout records the
+//! collations of its columns, so there the key and the argument must also have the same collations.
 vector<LogicalType> MapSortedColumns(const vector<unique_ptr<Expression>> &children,
                                      const vector<BoundOrderByNode> &order_bys,
+                                     optional_ptr<const BoundAggregateFunction> exported_function,
                                      vector<SortedAggregateStateOrder> &orders) {
 	vector<LogicalType> column_types;
 	for (const auto &child : children) {
 		column_types.emplace_back(child->GetReturnType());
 	}
-	for (const auto &order : order_bys) {
+	for (idx_t order_idx = 0; order_idx < order_bys.size(); order_idx++) {
+		auto &order = order_bys[order_idx];
 		idx_t column = DConstants::INVALID_INDEX;
 		for (idx_t arg = 0; arg < children.size(); ++arg) {
-			if (children[arg]->Equals(*order.expression)) {
+			if (children[arg]->Equals(*order.expression) &&
+			    (!exported_function || SameCollatedType(*exported_function, arg, *children[arg],
+			                                            children.size() + order_idx, *order.expression))) {
 				column = arg;
 				break;
 			}
@@ -77,7 +99,7 @@ struct SortedAggregateBindData : public FunctionData {
 			}
 			order_spec = fixed_layout->second;
 		} else {
-			buffered_types = MapSortedColumns(children, order_bys, order_spec);
+			buffered_types = MapSortedColumns(children, order_bys, nullptr, order_spec);
 		}
 		const idx_t argument_count = children.size();
 		// the arguments are the leading buffered columns (referencing their input slot); appended sort keys follow
@@ -610,7 +632,8 @@ void FunctionBinder::GetSortedAggregateStateLayout(const BoundAggregateExpressio
                                                    vector<SortedAggregateStateOrder> &orders, idx_t &argument_count) {
 	D_ASSERT(expr.GetOrderBys());
 	argument_count = expr.GetChildren().size();
-	buffer_struct = BufferStructType(MapSortedColumns(expr.GetChildren(), expr.GetOrderBys()->orders, orders));
+	buffer_struct =
+	    BufferStructType(MapSortedColumns(expr.GetChildren(), expr.GetOrderBys()->orders, &expr.Function(), orders));
 }
 
 pair<AggregateFunction, unique_ptr<FunctionData>>

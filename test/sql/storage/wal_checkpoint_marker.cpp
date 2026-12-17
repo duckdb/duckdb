@@ -1,4 +1,5 @@
 #include "catch.hpp"
+#include "test_exception_matcher.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/enums/wal_type.hpp"
 #include "duckdb/main/settings.hpp"
@@ -60,7 +61,7 @@ static idx_t WriteCheckpointMarkers(DuckDB &db, Connection &con, idx_t count) {
 	for (idx_t marker_idx = 0; marker_idx < count; marker_idx++) {
 		// These deliberately do not match the current database root, which models an unsuccessful checkpoint.
 		wal->WriteCheckpoint(MetaBlockPointer(1000000 + marker_idx, 0));
-		marker_end = wal->Initialize().GetFileSize();
+		marker_end = wal->GetFileSize();
 		wal->Flush();
 	}
 	return marker_end;
@@ -264,15 +265,9 @@ TEST_CASE("Reject a checkpoint marker that is not at the end of the WAL", "[stor
 	}
 	auto wal_contents = ReadFile(fs, wal_path);
 
-	bool threw = false;
-	try {
-		DuckDB db(database_path, config.get());
-	} catch (std::exception &ex) {
-		threw = true;
-		REQUIRE(ErrorData(ex).Type() == ExceptionType::DATA_CORRUPTION);
-		REQUIRE(StringUtil::Contains(ex.what(), "WAL checkpoint marker must be at the end of the WAL"));
-	}
-	REQUIRE(threw);
+	REQUIRE_THROWS_MATCHES(DuckDB(database_path, config.get()), std::exception,
+	                       ExceptionMatches(ExceptionType::DATA_CORRUPTION,
+	                                        Catch::Contains("WAL checkpoint marker must be at the end of the WAL")));
 
 	REQUIRE(ReadFile(fs, wal_path) == wal_contents);
 	REQUIRE_FALSE(fs.FileExists(database_path + ".wal.recovery"));
@@ -324,6 +319,78 @@ TEST_CASE("Recover a missing or torn WAL flush following a checkpoint marker", "
 		DeleteDatabase(database_path);
 		RemoveCheckpointRecoveryFiles(fs, database_path);
 	}
+}
+
+enum class CheckpointMarkerFlush { MISSING, TORN, COMPLETE };
+
+TEST_CASE("Read-only replay of checkpoint WAL after failed checkpoint", "[storage][wal]") {
+	auto &fs = TestLocalFileSystem();
+	auto database_path = TestCreatePath("ro_ckpt");
+	auto wal_path = database_path + ".wal";
+	auto checkpoint_wal_path = database_path + ".wal.checkpoint";
+
+	for (bool has_main_commits : {false, true}) {
+		for (auto marker_flush :
+		     {CheckpointMarkerFlush::MISSING, CheckpointMarkerFlush::TORN, CheckpointMarkerFlush::COMPLETE}) {
+			auto config = GetTestConfig();
+			config->options.checkpoint_wal_size = idx_t(-1);
+			config->SetOption(CheckpointOnShutdownSetting::SettingIndex, Value::BOOLEAN(false));
+			if (marker_flush != CheckpointMarkerFlush::COMPLETE) {
+				config->SetOption(DebugAbortOnWalFailureSetting::SettingIndex, Value::BOOLEAN(false));
+			}
+
+			DeleteDatabase(database_path);
+			RemoveCheckpointRecoveryFiles(fs, database_path);
+
+			{
+				DuckDB db(database_path, config.get());
+				Connection con(db);
+				REQUIRE_NO_FAIL(con.Query("CREATE TABLE integers(i INTEGER)"));
+				REQUIRE_NO_FAIL(con.Query("CHECKPOINT"));
+				REQUIRE_NO_FAIL(con.Query("INSERT INTO integers VALUES (84)"));
+			}
+			fs.MoveFile(wal_path, checkpoint_wal_path);
+
+			idx_t marker_end;
+			{
+				DuckDB db(database_path, config.get());
+				Connection con(db);
+				if (has_main_commits) {
+					REQUIRE_NO_FAIL(con.Query("INSERT INTO integers VALUES (42)"));
+				}
+				marker_end = WriteCheckpointMarkers(db, con, 1);
+			}
+
+			if (marker_flush != CheckpointMarkerFlush::COMPLETE) {
+				// a torn flush keeps one byte of the flush entry
+				auto truncate_size = marker_end + (marker_flush == CheckpointMarkerFlush::TORN ? 1 : 0);
+				auto wal_handle = fs.OpenFile(wal_path, FileFlags::FILE_FLAGS_WRITE);
+				REQUIRE(truncate_size < wal_handle->GetFileSize());
+				fs.Truncate(*wal_handle, truncate_size);
+				wal_handle->Sync();
+			}
+
+			auto main_wal_contents = ReadFile(fs, wal_path);
+			auto checkpoint_wal_contents = ReadFile(fs, checkpoint_wal_path);
+
+			{
+				config->options.access_mode = AccessMode::READ_ONLY;
+				DuckDB db(database_path, config.get());
+				Connection con(db);
+				auto result = con.Query("SELECT i FROM integers ORDER BY i");
+				REQUIRE_FALSE(result->HasError());
+				auto expected = has_main_commits ? duckdb::vector<Value> {42, 84} : duckdb::vector<Value> {84};
+				REQUIRE(CHECK_COLUMN(result, 0, expected));
+			}
+
+			REQUIRE(ReadFile(fs, wal_path) == main_wal_contents);
+			REQUIRE(ReadFile(fs, checkpoint_wal_path) == checkpoint_wal_contents);
+			REQUIRE_FALSE(fs.FileExists(database_path + ".wal.recovery"));
+		}
+	}
+
+	DeleteDatabase(database_path);
+	RemoveCheckpointRecoveryFiles(fs, database_path);
 }
 
 TEST_CASE("Treat an incomplete checkpoint marker as a torn WAL entry", "[storage][wal]") {
@@ -392,14 +459,7 @@ TEST_CASE("Reject a mismatched WAL generation before truncating its checkpoint m
 	}
 	WriteFile(fs, TestServicesContext(), wal_path, old_wal_contents);
 
-	bool threw = false;
-	try {
-		DuckDB db(database_path, config.get());
-	} catch (std::exception &ex) {
-		threw = true;
-		REQUIRE(StringUtil::Contains(ex.what(), "older version"));
-	}
-	REQUIRE(threw);
+	REQUIRE_THROWS_WITH(DuckDB(database_path, config.get()), Catch::Contains("older version"));
 
 	REQUIRE(ReadFile(fs, wal_path) == old_wal_contents);
 	REQUIRE_FALSE(fs.FileExists(database_path + ".wal.recovery"));
@@ -437,15 +497,9 @@ TEST_CASE("Reject multiple checkpoint markers before changing WAL files", "[stor
 		checkpoint_handle->Sync();
 	}
 
-	bool threw = false;
-	try {
-		DuckDB db(database_path, config.get());
-	} catch (std::exception &ex) {
-		threw = true;
-		REQUIRE(ErrorData(ex).Type() == ExceptionType::DATA_CORRUPTION);
-		REQUIRE(StringUtil::Contains(ex.what(), "WAL cannot contain more than one checkpoint marker"));
-	}
-	REQUIRE(threw);
+	REQUIRE_THROWS_MATCHES(DuckDB(database_path, config.get()), std::exception,
+	                       ExceptionMatches(ExceptionType::DATA_CORRUPTION,
+	                                        Catch::Contains("WAL cannot contain more than one checkpoint marker")));
 
 	REQUIRE(ReadFile(fs, wal_path) == main_wal_contents);
 	REQUIRE(fs.FileExists(checkpoint_wal_path));
