@@ -97,6 +97,16 @@ static ExceptionMatcher<Catch::Matchers::StdString::ContainsMatcher> InternalErr
 }
 #endif
 
+TEST_CASE("Value::MAP accepts key and value types borrowed from the keys and values", "[value]") {
+	vector<Value> keys {Value::DECIMAL(int16_t(10), 4, 1), Value::DECIMAL(int16_t(20), 4, 1)};
+	vector<Value> values {Value::DECIMAL(int16_t(30), 4, 2), Value::DECIMAL(int16_t(40), 4, 2)};
+	auto &key_type = keys[0].type();
+	auto &value_type = values[0].type();
+	auto map = Value::MAP(key_type, value_type, std::move(keys), std::move(values));
+	REQUIRE(map.type().ToString() == "MAP(DECIMAL(4,1), DECIMAL(4,2))");
+	REQUIRE(map.ToString() == "{1.0=0.30, 2.0=0.40}");
+}
+
 TEST_CASE("Value::MAP names the key or value of another type", "[value]") {
 #ifndef DUCKDB_CRASH_ON_ASSERT
 	REQUIRE_THROWS_MATCHES(IntegerKeyMap({MapEntry(Value("1"), Value("a"))}), std::exception,

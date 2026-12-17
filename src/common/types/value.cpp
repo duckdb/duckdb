@@ -923,12 +923,15 @@ Value Value::MAP(const LogicalType &key_type, const LogicalType &value_type, vec
 	result.type_ = LogicalType::MAP(key_type, value_type);
 	result.is_null = false;
 	auto &entry_type = ListType::GetChildType(result.type_);
+	// key_type and value_type may refer into the keys or values the loop moves from
+	auto &map_key_type = MapType::KeyType(result.type_);
+	auto &map_value_type = MapType::ValueType(result.type_);
 	value_set_t unique_keys;
 
 	for (idx_t i = 0; i < keys.size(); i++) {
 		MapKeyCheck(unique_keys, keys[i]);
-		CheckMapChildType(keys[i], key_type, "key");
-		CheckMapChildType(values[i], value_type, "value");
+		CheckMapChildType(keys[i], map_key_type, "key");
+		CheckMapChildType(values[i], map_value_type, "value");
 		vector<Value> new_children;
 		new_children.reserve(2);
 		new_children.push_back(std::move(keys[i]));
