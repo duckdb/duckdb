@@ -138,6 +138,8 @@ public:
 
 	//! Whether or not the column has any updates
 	bool HasUpdates() const;
+	//! Conservative per-vector update check (exact up to 64 vectors; higher indices share bits mod 64)
+	bool MayHaveUpdates(idx_t vector_index) const;
 	bool HasChanges(idx_t start_row, idx_t end_row) const;
 	//! Whether or not the column has changes at this level
 	bool HasChanges() const;
@@ -147,7 +149,8 @@ public:
 	//! Whether or not the column has ANY updates, including in child columns
 	virtual bool HasAnyUpdates() const;
 	//! Whether or not we can scan an entire vector
-	virtual ScanVectorType GetVectorScanType(ColumnScanState &state, idx_t scan_count, Vector &result);
+	virtual ScanVectorType GetVectorScanType(ColumnScanState &state, idx_t vector_index, idx_t scan_count,
+	                                         Vector &result);
 
 	//! Initialize prefetch state with the I/O data required to scan the rows in [start_row, end_row)
 	virtual void InitializePrefetch(PrefetchState &prefetch_state, ColumnScanState &scan_state, idx_t start_row,
@@ -291,12 +294,17 @@ protected:
 	ColumnSegmentTree data;
 
 private:
+	static uint64_t VectorUpdateBit(idx_t vector_index) {
+		return uint64_t(1) << (vector_index & 63);
+	}
+
 	//! The lock for the updates
 	mutable mutex update_lock;
 	//! Created only by UpdateInternal; never reset during this column's lifetime.
 	unique_ptr<UpdateSegment> updates;
-	//! False permits skipping update_lock. Set before construction, even if construction throws; never cleared.
-	atomic<bool> updates_may_exist {false};
+	//! Per-vector update bitmask indexed mod 64 (exact for default 60-vector row groups).
+	//! A zero bit permits skipping update_lock. Published under update_lock after the vector's update node is created.
+	atomic<uint64_t> updated_vectors {0};
 
 protected:
 	//! The lock for the stats
