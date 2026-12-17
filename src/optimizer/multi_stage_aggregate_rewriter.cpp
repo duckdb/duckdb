@@ -2,6 +2,7 @@
 
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/function/aggregate/distributive_function_utils.hpp"
+#include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/function/function_binder.hpp"
 #include "duckdb/optimizer/aggregate_filter_extractor.hpp"
 #include "duckdb/optimizer/aggregate_rewrite_helper.hpp"
@@ -11,6 +12,7 @@
 #include "duckdb/planner/bound_result_modifier.hpp"
 #include "duckdb/planner/collation_binding.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
+#include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
@@ -111,7 +113,38 @@ static vector<unique_ptr<Expression>> GetOrderExpressions(const BoundAggregateEx
 	return result;
 }
 
-static void BindDistinctOrderKeys(const BoundAggregateExpression &aggregate, DistinctAggregateSet &set) {
+static optional_ptr<Expression> GetCollationInput(ClientContext &context, const BoundFunctionExpression &call) {
+	if (call.Function().GetCatalogName() != Identifier::SystemCatalog()) {
+		return nullptr;
+	}
+	auto &children = call.GetChildren();
+	if (children.size() == 1 && call.Function().GetSchemaName() == CollationFunctions::GetSchema()) {
+		return *children[0];
+	}
+	// Nested collations pass a lambda before or after the input.
+	optional_ptr<Expression> input;
+	for (auto &child : children) {
+		if (child->GetExpressionClass() == ExpressionClass::BOUND_LAMBDA) {
+			continue;
+		}
+		if (input) {
+			return nullptr;
+		}
+		input = child.get();
+	}
+	if (!input) {
+		return nullptr;
+	}
+	// Match the entire comparison expression so arbitrary transformations stay opaque.
+	auto key = input->Copy();
+	if (!ExpressionBinder::PushCollation(context, key, key->GetReturnType()) || !call.Equals(*key)) {
+		return nullptr;
+	}
+	return input;
+}
+
+static void BindDistinctOrderKeys(ClientContext &context, const BoundAggregateExpression &aggregate,
+                                  DistinctAggregateSet &set) {
 	if (set.order_expressions.empty()) {
 		return;
 	}
@@ -125,13 +158,20 @@ static void BindDistinctOrderKeys(const BoundAggregateExpression &aggregate, Dis
 		auto input = optional_ptr<Expression>(child);
 		while (input->GetExpressionClass() == ExpressionClass::BOUND_FUNCTION) {
 			auto &call = input->Cast<BoundFunctionExpression>();
-			if (call.Function().GetCatalogName() != Identifier::SystemCatalog() ||
-			    call.Function().GetSchemaName() != CollationFunctions::GetSchema() || call.GetChildren().size() != 1) {
-				break;
+			if (BoundCastExpression::IsCast(call)) {
+				if (!BoundCastExpression::CastIsInvertibleForEquality(
+				        CastFunctionSet::Get(context), BoundCastExpression::SourceType(call), call.GetReturnType())) {
+					break;
+				}
+				input = call.GetChildren()[0].get();
+			} else {
+				input = GetCollationInput(context, call);
+				if (!input) {
+					break;
+				}
+				has_collation = true;
 			}
-			input = call.GetChildren()[0].get();
 			arguments.emplace_back(*input);
-			has_collation = true;
 		}
 	}
 	// A pre-cast sort key can still distinguish values lost in the argument cast.
@@ -827,7 +867,7 @@ bool MultiStageAggregateRewriter::TryRewrite(unique_ptr<LogicalOperator> &op) {
 		if (!found_match) {
 			distinct_sets.emplace_back(aggregate_idx, std::move(keys));
 			distinct_sets.back().order_expressions = std::move(order_expressions);
-			BindDistinctOrderKeys(aggregate, distinct_sets.back());
+			BindDistinctOrderKeys(optimizer.GetContext(), aggregate, distinct_sets.back());
 		}
 	}
 	if (distinct_sets.empty() && rewrite_sets.empty()) {

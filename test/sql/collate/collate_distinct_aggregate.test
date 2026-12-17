@@ -237,12 +237,39 @@ FROM by_val;
 ----
 [1, 1, 2]	[1, 1, 2]	[1, 1, 1, 2]
 
-# Signed zeros compare equal even though their string representations differ.
-query I
-SELECT len(arg_min(DISTINCT s COLLATE NOCASE, d, 10 ORDER BY d::VARCHAR))
+# Equal comparison keys can have different representations in the ORDER BY expression.
+query II
+SELECT arg_min(DISTINCT 1, i, 10), arg_min(DISTINCT 1, i, 10 ORDER BY date_part('month', i))
+FROM (VALUES (INTERVAL '1 month'), (INTERVAL '30 days')) t(i);
+----
+[1]	[1]
+
+query II
+SELECT arg_max(DISTINCT 1, v, 10), arg_max(DISTINCT 1, v, 10 ORDER BY variant_typeof(v))
+FROM (VALUES (1::INTEGER::VARIANT), (1::BIGINT::VARIANT), (1::DOUBLE::VARIANT)) t(v);
+----
+[1, 1]	[1, 1]
+
+query II
+SELECT min_by(DISTINCT 1, l, 10 ORDER BY ascii(l[1])), max_by(DISTINCT 1, r, 10 ORDER BY ascii(r.s))
+FROM (SELECT [s COLLATE NOCASE] AS l, {'s': s COLLATE NOCASE} AS r FROM (VALUES ('a'), ('A')) t(s));
+----
+[1]	[1]
+
+# The aggregate widens k to BIGINT but the sort expression uses the original INTEGER.
+query II
+SELECT arg_min(DISTINCT 1, val, k), arg_min(DISTINCT 1, val, k ORDER BY ascii(val) + k)
+FROM (SELECT s COLLATE NOCASE AS val, k FROM (VALUES ('a', 10), ('A', 10)) t(s, k));
+----
+[1]	[1]
+
+# A collated argument selects a representative. Without one the sort key still distinguishes signed zeros.
+query II
+SELECT len(arg_min(DISTINCT s COLLATE NOCASE, d, 10 ORDER BY d::VARCHAR)),
+       len(arg_min(DISTINCT 1, d, 10 ORDER BY d::VARCHAR))
 FROM (VALUES ('a', '0.0'::DOUBLE), ('A', '-0.0'::DOUBLE)) t(s, d);
 ----
-1
+1	2
 
 # INTERVAL comparison normalizes a month to 30 days while date_part distinguishes them.
 query I
