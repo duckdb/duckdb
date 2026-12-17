@@ -1232,43 +1232,100 @@ bool JSONTransform::Transform(yyjson_val *vals[], yyjson_alc *alc, Vector &resul
 	}
 }
 
-static bool TransformFunctionInternal(const Vector &input, const idx_t count, Vector &result, yyjson_alc *alc,
-                                      JSONTransformOptions &options) {
-	UnifiedVectorFormat input_data;
-	input.ToUnifiedFormat(input_data);
+//! Transforms the rows [offset, offset + count) of the input to the rows [0, count) of the result
+static bool TransformRows(const UnifiedVectorFormat &input_data, const idx_t offset, const idx_t count, Vector &result,
+                          yyjson_alc *alc, JSONTransformOptions &options) {
 	auto inputs = UnifiedVectorFormat::GetData<string_t>(input_data);
 
 	// Read documents
-	auto docs = JSONCommon::AllocateArray<yyjson_doc *>(alc, count);
 	auto vals = JSONCommon::AllocateArray<yyjson_val *>(alc, count);
 	auto &result_validity = FlatVector::ValidityMutable(result);
-	options.numbers_as_raw = JSONCommon::NumbersAsRaw(result.GetType());
 	const auto read_flags = JSONCommon::GetReadFlag(JSONCommon::READ_FLAG, options.numbers_as_raw);
 	for (idx_t i = 0; i < count; i++) {
-		auto idx = input_data.sel->get_index(i);
+		auto idx = input_data.sel->get_index(offset + i);
 		if (!input_data.validity.RowIsValid(idx)) {
-			docs[i] = nullptr;
 			vals[i] = nullptr;
 			result_validity.SetInvalid(i);
 		} else {
-			docs[i] = JSONCommon::ReadDocument(inputs[idx], read_flags, alc);
-			vals[i] = docs[i]->root;
+			vals[i] = JSONCommon::ReadDocument(inputs[idx], read_flags, alc)->root;
 		}
 	}
 	return JSONTransform::Transform(vals, alc, result, count, options, nullptr);
 }
 
-template <bool strict>
-static void TransformFunction(DataChunk &args, ExpressionState &state, Vector &result) {
-	auto &lstate = JSONFunctionLocalState::ResetAndGet(state);
-	auto alc = lstate.json_allocator->GetYYAlc();
+//! Above this much JSON text, a vector is transformed in batches of about this much text, so that it does not hold
+//! the parsed documents of every row at once
+static constexpr idx_t TRANSFORM_BATCH_SIZE = 1048576;
 
-	JSONTransformOptions options(strict, strict, strict, false);
-	if (!TransformFunctionInternal(args.data[0], args.size(), result, alc, options)) {
-		throw InvalidInputException(options.error_message);
+static bool TransformFunctionInternal(const Vector &input, const idx_t count, Vector &result,
+                                      JSONFunctionLocalState &lstate, JSONTransformOptions &options) {
+	UnifiedVectorFormat input_data;
+	input.ToUnifiedFormat(input_data);
+	auto inputs = UnifiedVectorFormat::GetData<string_t>(input_data);
+	options.numbers_as_raw = JSONCommon::NumbersAsRaw(result.GetType());
+
+	idx_t input_size = 0;
+	for (idx_t i = 0; i < count && input_size <= TRANSFORM_BATCH_SIZE; i++) {
+		auto idx = input_data.sel->get_index(i);
+		if (input_data.validity.RowIsValid(idx)) {
+			input_size += inputs[idx].GetSize();
+		}
+	}
+	if (input_size <= TRANSFORM_BATCH_SIZE) {
+		// Strings of the result point into the documents, so the result vector holds them
+		lstate.json_allocator->Reset();
+		auto alc = lstate.json_allocator->GetYYAlc();
+		auto success = TransformRows(input_data, 0, count, result, alc, options);
+		JSONAllocator::AddBuffer(result, alc);
+		return success;
 	}
 
-	JSONAllocator::AddBuffer(result, alc);
+	// Transform each batch to a vector of its own, and copy it to the result before freeing its documents. If rows
+	// fail in several batches, the error is that of the first failing batch
+	auto &documents = lstate.document_allocator;
+	bool success = true;
+	string error_message;
+	idx_t batch_offset = 0;
+	while (batch_offset < count) {
+		idx_t batch_count = 0;
+		idx_t batch_size = 0;
+		while (batch_offset + batch_count < count && (batch_count == 0 || batch_size <= TRANSFORM_BATCH_SIZE)) {
+			auto idx = input_data.sel->get_index(batch_offset + batch_count);
+			if (input_data.validity.RowIsValid(idx)) {
+				batch_size += inputs[idx].GetSize();
+			}
+			batch_count++;
+		}
+
+		documents.Reset();
+		Vector batch_result(result.GetType(), batch_count);
+		if (!TransformRows(input_data, batch_offset, batch_count, batch_result, documents.GetYYAlc(), options)) {
+			if (success) {
+				success = false;
+				error_message = options.error_message;
+			}
+			if (!options.delay_error) {
+				break;
+			}
+		}
+		VectorOperations::Copy(batch_result, result, batch_count, 0, batch_offset);
+		batch_offset += batch_count;
+	}
+	documents.Reset();
+	if (!success) {
+		options.error_message = std::move(error_message);
+	}
+	return success;
+}
+
+template <bool strict>
+static void TransformFunction(DataChunk &args, ExpressionState &state, Vector &result) {
+	auto &lstate = ExecuteFunctionState::GetFunctionState(state)->Cast<JSONFunctionLocalState>();
+
+	JSONTransformOptions options(strict, strict, strict, false);
+	if (!TransformFunctionInternal(args.data[0], args.size(), result, lstate, options)) {
+		throw InvalidInputException(options.error_message);
+	}
 }
 
 static void GetTransformFunctionInternal(ScalarFunctionSet &set, const LogicalType &input_type) {
@@ -1303,15 +1360,11 @@ ScalarFunctionSet JSONFunctions::GetTransformStrictFunction() {
 
 static bool JSONToAnyCast(Vector &source, Vector &result, idx_t count, CastParameters &parameters) {
 	auto &lstate = parameters.local_state->Cast<JSONFunctionLocalState>();
-	lstate.json_allocator->Reset();
-	auto alc = lstate.json_allocator->GetYYAlc();
 
 	JSONTransformOptions options(true, true, true, true);
 	options.delay_error = true;
 
-	auto success = TransformFunctionInternal(source, count, result, alc, options);
-	// strings of the result point into the JSON allocator, which must outlive the cast's local state
-	JSONAllocator::AddBuffer(result, alc);
+	auto success = TransformFunctionInternal(source, count, result, lstate, options);
 	if (!success) {
 		HandleCastError::AssignError(options.error_message, parameters);
 	}

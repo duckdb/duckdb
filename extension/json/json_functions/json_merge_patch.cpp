@@ -70,58 +70,42 @@ static inline yyjson_mut_val *MergePatch(yyjson_mut_doc *doc, yyjson_mut_val *or
 	return root_builder;
 }
 
-static inline void ReadObjects(yyjson_mut_doc *doc, const Vector &input, yyjson_mut_val *objs[]) {
-	auto entries = input.Values<string_t>();
-
-	// Read the documents
-	for (idx_t i = 0; i < input.size(); i++) {
-		auto entry = entries[i];
-		if (!entry.IsValid()) {
-			objs[i] = nullptr;
-		} else {
-			objs[i] = yyjson_val_mut_copy(
-			    doc, JSONCommon::ReadDocument(entry.GetValue(), JSONCommon::READ_FLAG, &doc->alc)->root);
-		}
-	}
-}
-
 //! Follows MySQL behaviour
 static void MergePatchFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	auto &lstate = JSONFunctionLocalState::ResetAndGet(state);
 	auto alc = lstate.json_allocator->GetYYAlc();
-
-	auto doc = JSONCommon::CreateDocument(alc);
+	JSONTransientParser parser(lstate.document_allocator);
 	const auto count = args.size();
 
-	// Read the first json arg
-	auto origs = JSONCommon::AllocateArray<yyjson_mut_val *>(alc, count);
-	ReadObjects(doc, args.data[0], origs);
-
-	// Read the next json args one by one and merge them into the first json arg
-	auto patches = JSONCommon::AllocateArray<yyjson_mut_val *>(alc, count);
-	for (idx_t arg_idx = 1; arg_idx < args.data.size(); arg_idx++) {
-		ReadObjects(doc, args.data[arg_idx], patches);
-		for (idx_t i = 0; i < count; i++) {
-			if (patches[i] == nullptr) {
-				// Next json arg is NULL, obj becomes NULL
-				origs[i] = nullptr;
-			} else if (origs[i] == nullptr) {
-				// Current obj is NULL, obj becomes next json arg
-				origs[i] = patches[i];
-			} else {
-				// Neither is NULL, merge them
-				origs[i] = MergePatch(doc, origs[i], patches[i]);
-			}
-		}
+	vector<UnifiedVectorFormat> arg_data(args.ColumnCount());
+	for (idx_t arg_idx = 0; arg_idx < args.ColumnCount(); arg_idx++) {
+		args.data[arg_idx].ToUnifiedFormat(arg_data[arg_idx]);
 	}
 
-	// Write to result vector
 	auto result_data = FlatVector::Writer<string_t>(result, count);
 	for (idx_t i = 0; i < count; i++) {
-		if (origs[i] == nullptr) {
+		parser.NextRow();
+		auto doc = parser.GetMutableDocument();
+
+		// Merge the json args one by one into the first json arg
+		yyjson_mut_val *orig = nullptr;
+		for (auto &data : arg_data) {
+			auto idx = data.sel->get_index(i);
+			if (!data.validity.RowIsValid(idx)) {
+				// Next json arg is NULL, obj becomes NULL
+				orig = nullptr;
+				continue;
+			}
+			auto input = UnifiedVectorFormat::GetData<string_t>(data)[idx];
+			auto patch = yyjson_val_mut_copy(doc, parser.ParseOrThrow(input)->root);
+			// If the current obj is NULL, obj becomes the next json arg, else merge them
+			orig = orig ? MergePatch(doc, orig, patch) : patch;
+		}
+
+		if (orig == nullptr) {
 			result_data.WriteNull();
 		} else {
-			result_data.WriteStringRef(JSONCommon::WriteVal<yyjson_mut_val>(origs[i], alc));
+			result_data.WriteStringRef(JSONCommon::WriteVal<yyjson_mut_val>(orig, alc));
 		}
 	}
 	JSONAllocator::AddBuffer(result, alc);

@@ -560,16 +560,26 @@ struct CreateJSONValue<uhugeint_t, string_t> {
 	}
 };
 
-template <class T>
-static inline yyjson_mut_val *CreateJSONValueFromJSON(yyjson_mut_doc *doc, const T &value) {
-	return nullptr; // This function should only be called with string_t as template
-}
+//! Adds JSON values as raw text, written the same as they would be as part of the document. Copying their parsed
+//! values into the document instead would keep the values of every row alive, and would take more memory
+static void CreateValuesFromJSON(yyjson_mut_doc *doc, yyjson_mut_val *vals[], const Vector &value_v, idx_t count) {
+	UnifiedVectorFormat value_data;
+	value_v.ToUnifiedFormat(value_data);
+	auto values = UnifiedVectorFormat::GetData<string_t>(value_data);
 
-template <>
-inline yyjson_mut_val *CreateJSONValueFromJSON(yyjson_mut_doc *doc, const string_t &value) {
-	auto value_doc = JSONCommon::ReadDocument(value, JSONCommon::READ_FLAG, &doc->alc);
-	auto result = yyjson_val_mut_copy(doc, value_doc->root);
-	return result;
+	JSONAllocator document_allocator(JSONAllocator::GetAllocator(doc->alc));
+	JSONTransientParser parser(document_allocator);
+	for (idx_t i = 0; i < count; i++) {
+		idx_t val_idx = value_data.sel->get_index(i);
+		if (!value_data.validity.RowIsValid(val_idx)) {
+			vals[i] = yyjson_mut_null(doc);
+			continue;
+		}
+		parser.NextRow();
+		idx_t len;
+		auto data = JSONCommon::WriteVal<yyjson_val>(parser.ParseOrThrow(values[val_idx])->root, &doc->alc, len);
+		vals[i] = yyjson_mut_rawn(doc, data, len);
+	}
 }
 
 // Forward declaration so we can recurse for nested types
@@ -604,17 +614,19 @@ static void CreateValuesNull(yyjson_mut_doc *doc, yyjson_mut_val *vals[], idx_t 
 
 template <class INPUT_TYPE, class TARGET_TYPE>
 static void TemplatedCreateValues(yyjson_mut_doc *doc, yyjson_mut_val *vals[], const Vector &value_v, idx_t count) {
+	if (value_v.GetType().IsJSONType()) {
+		CreateValuesFromJSON(doc, vals, value_v, count);
+		return;
+	}
+
 	UnifiedVectorFormat value_data;
 	value_v.ToUnifiedFormat(value_data);
 	auto values = UnifiedVectorFormat::GetData<INPUT_TYPE>(value_data);
 
-	const auto type_is_json = value_v.GetType().IsJSONType();
 	for (idx_t i = 0; i < count; i++) {
 		idx_t val_idx = value_data.sel->get_index(i);
 		if (!value_data.validity.RowIsValid(val_idx)) {
 			vals[i] = yyjson_mut_null(doc);
-		} else if (type_is_json) {
-			vals[i] = CreateJSONValueFromJSON(doc, values[val_idx]);
 		} else {
 			vals[i] = CreateJSONValue<INPUT_TYPE, TARGET_TYPE>::Operation(doc, values[val_idx]);
 		}

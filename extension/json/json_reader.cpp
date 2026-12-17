@@ -609,6 +609,7 @@ JSONReaderScanState::JSONReaderScanState(ClientContext &context, Allocator &glob
 void JSONReaderScanState::ResetForNextParse() {
 	allocator.Reset();
 	scan_count = 0;
+	parsed_size = 0;
 }
 
 void JSONReaderScanState::ClearBufferHandle() {
@@ -629,6 +630,7 @@ void JSONReaderScanState::ResetForNextBuffer() {
 	buffer_index = optional_idx();
 	buffer_size = 0;
 	scan_count = 0;
+	parsed_size = 0;
 	is_last = false;
 	file_read_type = JSONFileReadType::SCAN_PARTIAL;
 }
@@ -1217,6 +1219,14 @@ bool JSONReader::ParseNextChunk(JSONReaderScanState &scan_state) {
 			}
 		}
 		SkipWhitespace(buffer_ptr, buffer_offset, buffer_size);
+
+		scan_state.parsed_size += json_size;
+		if (scan_state.parsed_size > JSONReaderScanState::MAXIMUM_PARSED_SIZE) {
+			// Return the values parsed so far, so that their documents are freed before parsing more.
+			// Count the value we just parsed, since breaking here skips the loop's increment.
+			scan_count++;
+			break;
+		}
 	}
 	return true;
 }

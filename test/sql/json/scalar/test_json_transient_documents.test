@@ -1,0 +1,130 @@
+# name: test/sql/json/scalar/test_json_transient_documents.test
+# description: JSON functions free the documents they parsed within a vector, and their results stay valid
+# group: [scalar]
+
+require json
+
+# About 110 bytes per row, so the documents are freed three times per vector. Strings longer than 12 bytes are not
+# inlined, so they would point into freed documents if they were not copied
+statement ok
+CREATE TABLE documents AS
+SELECT i, ('{"key_' || i || '_padding":"value_' || i || '_padding","arr":[' || i || '],"s":"string_' || i || '_padding"}' || repeat(' ', 30))::JSON AS j
+FROM range(10000) t(i)
+
+query I
+SELECT count(*) FROM documents
+WHERE j->>'$.arr[0]' <> i::VARCHAR
+   OR j->>('$.key_' || i || '_padding') <> 'value_' || i || '_padding'
+   OR json_extract_string(j, ['$.arr[0]', '$.s']) <> [i::VARCHAR, 'string_' || i || '_padding']
+   OR json_extract(j, '$.arr')::VARCHAR <> '[' || i || ']'
+   OR json_value(j, '$.arr[0]')::VARCHAR <> i::VARCHAR
+   OR j['arr']::VARCHAR <> '[' || i || ']'
+   OR json_keys(j) <> ['key_' || i || '_padding', 'arr', 's']
+   OR json_type(j) <> 'OBJECT'
+   OR json_array_length(j, '$.arr') <> 1
+   OR NOT json_exists(j, '$.arr')
+   OR NOT json_contains(j, '{"arr":[' || i || ']}')
+   OR json_structure(j) <> '{"key_' || i || '_padding":"VARCHAR","arr":["UBIGINT"],"s":"VARCHAR"}'
+----
+0
+
+# The functions that build a document from each row
+query I
+SELECT count(*) FROM documents
+WHERE json_merge_patch(j, '{"arr":null}', '{"s":1}')::VARCHAR <> '{"key_' || i || '_padding":"value_' || i || '_padding","s":1}'
+   OR json_deep_merge(j, '{"arr":{"a":0}}')->>'$.s' <> 'string_' || i || '_padding'
+   OR json_merge_patch_diff(j, json_remove(j, '$.arr'))::VARCHAR <> '{"arr":null}'
+   OR json_strip_nulls(json_set(j, '$.n', 'null'))::VARCHAR <> json(j)::VARCHAR
+   OR json_normalize(j)->>'$.s' <> 'string_' || i || '_padding'
+   OR json_set(j, '$.s', '"other_string_value"')->>'$.s' <> 'other_string_value'
+   OR json_remove(json_remove(j, '$.arr'), '$.s')::VARCHAR <> '{"key_' || i || '_padding":"value_' || i || '_padding"}'
+----
+0
+
+# JSON values in created JSON are added as text, and are written the same as before
+query I
+SELECT count(*) FROM documents
+WHERE to_json(j)::VARCHAR <> json(j)::VARCHAR
+   OR json_object('a', j, 'b', [j])::VARCHAR <> '{"a":' || json(j) || ',"b":[' || json(j) || ']}'
+   OR {'a': j, 'b': NULL::JSON}::JSON::VARCHAR <> '{"a":' || json(j) || ',"b":null}'
+   OR json_array(j, 1)->>'$[0].s' <> 'string_' || i || '_padding'
+----
+0
+
+# The cast to JSON[] writes the elements of arrays it frees within a vector
+statement ok
+CREATE TABLE arrays AS
+SELECT i, '[{"k":"value_' || i || '_padding"},' || i || ',"string_' || i || '_padding",[' || i || ']]' || repeat(' ', 60) AS j
+FROM range(10000) t(i)
+
+query II
+SELECT count(*), count(*) FILTER (WHERE x <> ['{"k":"value_' || i || '_padding"}', i::VARCHAR, '"string_' || i || '_padding"', '[' || i || ']']::JSON[])
+FROM (SELECT i, j::JSON[] x FROM arrays)
+----
+10000	0
+
+statement ok
+UPDATE arrays SET j = CASE WHEN i = 3000 THEN '{"a":1}' ELSE '[1,' END || repeat(' ', 60) WHERE i IN (3000, 3001)
+
+query I
+SELECT count(TRY_CAST(j AS JSON[])) FROM arrays
+----
+9998
+
+statement error
+SELECT count(j::JSON[]) FROM arrays WHERE i <> 3001
+----
+Cannot cast to list of JSON
+
+statement error
+SELECT count(j::JSON[]) FROM arrays WHERE i <> 3000
+----
+Malformed JSON at byte 63 of input: unexpected end of data
+
+# A vector of more than 1 MiB of JSON is transformed in batches, and gives the same results
+statement ok
+SET threads=1
+
+statement ok
+CREATE TABLE padded_documents AS
+SELECT i, CASE WHEN i % 7 = 0 THEN NULL ELSE '{"a":' || i || ',"s":"string_' || i || '_padding","l":[' || i || ',2],"pad":"' || repeat('p', 1000) || '"}' END AS j
+FROM range(2048) t(i)
+
+query IIIIII
+SELECT count(*), count(x), sum(x.a), sum(list_sum(x.l)), bool_and(x.s = 'string_' || i || '_padding'), bool_and(length(x.pad) = 1000)
+FROM (SELECT i, json_transform(j, '{"a":"BIGINT","s":"VARCHAR","l":["BIGINT"],"pad":"VARCHAR"}') x FROM padded_documents)
+----
+2048	1755	1796682	1800192	true	true
+
+query III
+SELECT count(x), sum(x.a), bool_and(x.s = 'string_' || i || '_padding')
+FROM (SELECT i, j::JSON::STRUCT(a BIGINT, s VARCHAR, l BIGINT[], pad VARCHAR) x FROM padded_documents)
+----
+1755	1796682	true
+
+# Rows that fail in the first and in a later batch of one vector. TRY_CAST and json_transform go on past both; strict
+# functions and casts report the error of the first failing batch
+statement ok
+UPDATE padded_documents SET j = '{"a":"' || CASE WHEN i = 10 THEN 'first_bad' ELSE 'second_bad' END || '","pad":"' || repeat('p', 1000) || '"}' WHERE i IN (10, 1500)
+
+query II
+SELECT count(x.a), sum(x.a)
+FROM (SELECT TRY_CAST(j::JSON AS STRUCT(a BIGINT, s VARCHAR, l BIGINT[], pad VARCHAR)) x FROM padded_documents)
+----
+1753	1795172
+
+query II
+SELECT count(x.a), sum(x.a)
+FROM (SELECT json_transform(j, '{"a":"BIGINT","s":"VARCHAR","l":["BIGINT"],"pad":"VARCHAR"}') x FROM padded_documents)
+----
+1753	1795172
+
+statement error
+SELECT count(json_transform_strict(j, '{"a":"BIGINT","s":"VARCHAR","l":["BIGINT"],"pad":"VARCHAR"}')) FROM padded_documents
+----
+Failed to cast value to numerical: "first_bad"
+
+statement error
+SELECT count(j::JSON::STRUCT(a BIGINT, s VARCHAR, l BIGINT[], pad VARCHAR)) FROM padded_documents
+----
+Failed to cast value to numerical: "first_bad"

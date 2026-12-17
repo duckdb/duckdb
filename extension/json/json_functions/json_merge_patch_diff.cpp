@@ -98,8 +98,7 @@ static yyjson_mut_val *MergePatchDiff(yyjson_mut_doc *doc, yyjson_val *old_val, 
 static void MergePatchDiffFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	auto &lstate = JSONFunctionLocalState::ResetAndGet(state);
 	auto alc = lstate.json_allocator->GetYYAlc();
-
-	auto doc = JSONCommon::CreateDocument(alc);
+	JSONTransientParser parser(lstate.document_allocator);
 	const auto count = args.size();
 
 	UnifiedVectorFormat old_data, new_data;
@@ -119,14 +118,16 @@ static void MergePatchDiffFunction(DataChunk &args, ExpressionState &state, Vect
 			continue;
 		}
 
-		auto new_doc = JSONCommon::ReadDocument(new_inputs[new_idx], JSONCommon::READ_FLAG, alc);
+		parser.NextRow();
+		auto new_doc = parser.ParseOrThrow(new_inputs[new_idx]);
 
 		if (!old_data.validity.RowIsValid(old_idx)) {
 			result_data.WriteStringRef(JSONCommon::WriteVal<yyjson_val>(new_doc->root, alc));
 			continue;
 		}
 
-		auto old_doc = JSONCommon::ReadDocument(old_inputs[old_idx], JSONCommon::READ_FLAG, alc);
+		auto old_doc = parser.ParseOrThrow(old_inputs[old_idx]);
+		auto doc = parser.GetMutableDocument();
 		auto diff = MergePatchDiff(doc, old_doc->root, new_doc->root);
 		result_data.WriteStringRef(JSONCommon::WriteVal<yyjson_mut_val>(diff, alc));
 	}

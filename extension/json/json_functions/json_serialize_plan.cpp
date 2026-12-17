@@ -106,8 +106,10 @@ static bool OperatorSupportsSerialization(LogicalOperator &op, string &operator_
 }
 
 static void JsonSerializePlanFunction(DataChunk &args, ExpressionState &state, Vector &result) {
-	auto &local_state = JSONFunctionLocalState::ResetAndGet(state);
-	auto alc = local_state.json_allocator->GetYYAlc();
+	auto &local_state = ExecuteFunctionState::GetFunctionState(state)->Cast<JSONFunctionLocalState>();
+	// The result is copied to the heap, so the document is used only within its row
+	JSONTransientParser documents(local_state.document_allocator);
+	auto alc = documents.GetYYAlc();
 	const auto &inputs = args.data[0];
 
 	auto &func_expr = state.expr.Cast<BoundFunctionExpression>();
@@ -120,6 +122,8 @@ static void JsonSerializePlanFunction(DataChunk &args, ExpressionState &state, V
 
 	auto &heap = StringVector::GetStringHeap(result);
 	UnaryExecutor::Execute<string_t, string_t>(inputs, result, [&](string_t input) {
+		documents.NextRow();
+		documents.CountInput(input.GetSize());
 		auto doc = JSONCommon::CreateDocument(alc);
 		auto result_obj = yyjson_mut_obj(doc);
 		yyjson_mut_doc_set_root(doc, result_obj);

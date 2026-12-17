@@ -89,53 +89,38 @@ static yyjson_mut_val *DeepMerge(yyjson_mut_doc *doc, yyjson_mut_val *orig_root,
 	return root_builder;
 }
 
-static inline void DeepMergeReadObjects(yyjson_mut_doc *doc, const Vector &input, yyjson_mut_val *objs[]) {
-	const idx_t count = input.size();
-	UnifiedVectorFormat input_data;
-	input.ToUnifiedFormat(input_data);
-	auto inputs = UnifiedVectorFormat::GetData<string_t>(input_data);
-
-	for (idx_t i = 0; i < count; i++) {
-		auto idx = input_data.sel->get_index(i);
-		if (!input_data.validity.RowIsValid(idx)) {
-			objs[i] = nullptr;
-		} else {
-			objs[i] =
-			    yyjson_val_mut_copy(doc, JSONCommon::ReadDocument(inputs[idx], JSONCommon::READ_FLAG, &doc->alc)->root);
-		}
-	}
-}
-
 static void DeepMergeFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	auto &lstate = JSONFunctionLocalState::ResetAndGet(state);
 	auto alc = lstate.json_allocator->GetYYAlc();
-
-	auto doc = JSONCommon::CreateDocument(alc);
+	JSONTransientParser parser(lstate.document_allocator);
 	const auto count = args.size();
 
-	auto origs = JSONCommon::AllocateArray<yyjson_mut_val *>(alc, count);
-	DeepMergeReadObjects(doc, args.data[0], origs);
-
-	auto patches = JSONCommon::AllocateArray<yyjson_mut_val *>(alc, count);
-	for (idx_t arg_idx = 1; arg_idx < args.data.size(); arg_idx++) {
-		DeepMergeReadObjects(doc, args.data[arg_idx], patches);
-		for (idx_t i = 0; i < count; i++) {
-			if (patches[i] == nullptr) {
-				origs[i] = nullptr;
-			} else if (origs[i] == nullptr) {
-				origs[i] = patches[i];
-			} else {
-				origs[i] = DeepMerge(doc, origs[i], patches[i]);
-			}
-		}
+	vector<UnifiedVectorFormat> arg_data(args.ColumnCount());
+	for (idx_t arg_idx = 0; arg_idx < args.ColumnCount(); arg_idx++) {
+		args.data[arg_idx].ToUnifiedFormat(arg_data[arg_idx]);
 	}
 
 	auto result_data = FlatVector::Writer<string_t>(result, count);
 	for (idx_t i = 0; i < count; i++) {
-		if (origs[i] == nullptr) {
+		parser.NextRow();
+		auto doc = parser.GetMutableDocument();
+
+		yyjson_mut_val *orig = nullptr;
+		for (auto &data : arg_data) {
+			auto idx = data.sel->get_index(i);
+			if (!data.validity.RowIsValid(idx)) {
+				orig = nullptr;
+				continue;
+			}
+			auto input = UnifiedVectorFormat::GetData<string_t>(data)[idx];
+			auto patch = yyjson_val_mut_copy(doc, parser.ParseOrThrow(input)->root);
+			orig = orig ? DeepMerge(doc, orig, patch) : patch;
+		}
+
+		if (orig == nullptr) {
 			result_data.WriteNull();
 		} else {
-			result_data.WriteStringRef(JSONCommon::WriteVal<yyjson_mut_val>(origs[i], alc));
+			result_data.WriteStringRef(JSONCommon::WriteVal<yyjson_mut_val>(orig, alc));
 		}
 	}
 

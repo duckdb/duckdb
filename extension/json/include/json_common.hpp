@@ -11,6 +11,7 @@
 #include "duckdb/common/operator/cast_operators.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "yyjson.hpp"
+#include "yyjson_memory.hpp"
 
 using namespace duckdb_yyjson; // NOLINT
 
@@ -194,6 +195,16 @@ public:
 		default:
 			throw InternalException("Unexpected yyjson tag in ValTypeToString");
 		}
+	}
+
+	//! Copies a string out of a document with the allocator, unless it is short enough to be inlined
+	static inline string_t CopyString(const char *data, idx_t len, yyjson_alc *alc) {
+		if (len <= string_t::INLINE_LENGTH) {
+			return string_t(data, UnsafeNumericCast<uint32_t>(len));
+		}
+		auto copy = static_cast<char *>(alc->malloc(alc->ctx, len));
+		memcpy(copy, data, len);
+		return string_t(copy, UnsafeNumericCast<uint32_t>(len));
 	}
 
 	static inline string_t ValTypeToStringT(yyjson_val *val) {
@@ -391,6 +402,7 @@ inline char *JSONCommon::WriteVal(yyjson_val *val, yyjson_alc *alc, idx_t &len) 
 	// yyjson_val_write_opts must not throw
 	auto ret = yyjson_val_write_opts(val, JSONCommon::WRITE_FLAG, alc, &len_size_t, nullptr);
 	len = len_size_t;
+	JSONAllocator::ShrinkWritten(alc, ret, len);
 	return ret;
 }
 template <>
@@ -399,6 +411,7 @@ inline char *JSONCommon::WriteVal(yyjson_mut_val *val, yyjson_alc *alc, idx_t &l
 	// yyjson_mut_val_write_opts must not throw
 	auto ret = yyjson_mut_val_write_opts(val, JSONCommon::WRITE_FLAG, alc, &len_size_t, nullptr);
 	len = len_size_t;
+	JSONAllocator::ShrinkWritten(alc, ret, len);
 	return ret;
 }
 
