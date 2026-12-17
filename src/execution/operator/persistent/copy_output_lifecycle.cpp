@@ -7,7 +7,8 @@
 
 namespace duckdb {
 
-CopyOutputLifecycle::CopyOutputLifecycle(ClientContext &context_p) : context(context_p) {
+CopyOutputLifecycle::CopyOutputLifecycle(ClientContext &context_p, bool require_file_acceptance_p)
+    : context(context_p), require_file_acceptance(require_file_acceptance_p) {
 }
 
 CopyOutputLifecycle::~CopyOutputLifecycle() {
@@ -31,13 +32,16 @@ void CopyOutputLifecycle::Cleanup() {
 	vector<string> directories_to_remove;
 	{
 		annotated_lock_guard<annotated_mutex> guard(lock);
-		if (successful) {
+		if (finalized && !require_file_acceptance) {
 			return;
 		}
 		for (auto &file : files) {
-			if (file.ownership == CopyOutputOwnership::REMOVE_ON_FAILURE) {
-				files_to_remove.push_back(std::move(file.path));
+			if (file.second == CopyOutputOwnership::REMOVE_ON_FAILURE) {
+				files_to_remove.push_back(file.first);
 			}
+		}
+		if (finalized && files_to_remove.empty()) {
+			return;
 		}
 		directories_to_remove = std::move(created_directories);
 	}
@@ -75,7 +79,27 @@ void CopyOutputLifecycle::Cleanup() {
 void CopyOutputLifecycle::RegisterFile(string path) {
 	auto ownership = GetOwnership(path);
 	annotated_lock_guard<annotated_mutex> guard(lock);
-	files.push_back({std::move(path), ownership});
+	files.emplace(std::move(path), ownership);
+}
+
+void CopyOutputLifecycle::MoveFile(const string &source, const string &target) {
+	auto &fs = FileSystem::GetFileSystem(context);
+	if (!require_file_acceptance || source == target) {
+		fs.MoveFile(source, target);
+		return;
+	}
+	auto ownership = GetOwnership(target);
+	annotated_lock_guard<annotated_mutex> guard(lock);
+	// Allocate the destination record before the rename. A failed rename leaves the source under cleanup.
+	auto &destination = files.emplace(target, CopyOutputOwnership::PRESERVE).first->second;
+	auto original = files.find(source);
+	fs.MoveFile(source, target);
+	if (original != files.end()) {
+		if (original->second == CopyOutputOwnership::REMOVE_ON_FAILURE) {
+			destination = ownership;
+		}
+		files.erase(original);
+	}
 }
 
 void CopyOutputLifecycle::RegisterCreatedDirectory(string path) {
@@ -85,7 +109,23 @@ void CopyOutputLifecycle::RegisterCreatedDirectory(string path) {
 
 void CopyOutputLifecycle::MarkSuccessful() noexcept {
 	annotated_lock_guard<annotated_mutex> guard(lock);
-	successful = true;
+	finalized = true;
+}
+
+void CopyOutputLifecycle::AcceptFiles(const vector<string> &paths) {
+	annotated_lock_guard<annotated_mutex> guard(lock);
+	if (!require_file_acceptance || !finalized) {
+		throw InternalException("COPY files can only be accepted after a managed write has finalized");
+	}
+	// Validate the whole batch before transferring any of its files.
+	for (auto &path : paths) {
+		if (files.find(path) == files.end()) {
+			throw InternalException("Cannot accept unregistered COPY output file \"%s\"", path);
+		}
+	}
+	for (auto &path : paths) {
+		files.at(path) = CopyOutputOwnership::PRESERVE;
+	}
 }
 
 } // namespace duckdb

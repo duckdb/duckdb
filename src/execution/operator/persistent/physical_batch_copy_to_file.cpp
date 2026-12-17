@@ -76,14 +76,14 @@ public:
 	static constexpr const idx_t MINIMUM_MEMORY_PER_COLUMN_PER_THREAD = 4ULL * 1024ULL * 1024ULL;
 
 public:
-	explicit FixedBatchCopyGlobalState(ClientContext &context_p, idx_t minimum_memory_per_thread)
-	    : output_lifecycle(context_p), memory_manager(context_p, minimum_memory_per_thread), rows_copied(0),
-	      scheduled_batch_index(0), flushed_batch_index(0), any_flushing(false),
-	      minimum_memory_per_thread(minimum_memory_per_thread) {
+	FixedBatchCopyGlobalState(ClientContext &context_p, idx_t minimum_memory_per_thread, bool require_file_acceptance)
+	    : output_lifecycle(make_shared_ptr<CopyOutputLifecycle>(context_p, require_file_acceptance)),
+	      memory_manager(context_p, minimum_memory_per_thread), rows_copied(0), scheduled_batch_index(0),
+	      flushed_batch_index(0), any_flushing(false), minimum_memory_per_thread(minimum_memory_per_thread) {
 	}
 
 	//! Destroy after global_state so its handle closes before cleanup.
-	CopyOutputLifecycle output_lifecycle;
+	shared_ptr<CopyOutputLifecycle> output_lifecycle;
 	BatchMemoryManager memory_manager;
 	annotated_mutex lock;
 	//! Serializes batch assembly without holding the state lock while copying or preparing.
@@ -141,7 +141,7 @@ public:
 			auto &fs = FileSystem::GetFileSystem(context);
 			path = op.filename_pattern.CreateFilename(fs, op.file_path, op.file_extension, file_count);
 		}
-		output_lifecycle.RegisterFile(path);
+		output_lifecycle->RegisterFile(path);
 		auto new_global_state = op.function.copy_to_initialize_global(context, *op.bind_data, path);
 		if (op.function.initialize_operator) {
 			op.function.initialize_operator(*new_global_state, op);
@@ -287,7 +287,7 @@ SinkFinalizeType PhysicalBatchCopyToFile::FinalFlush(ClientContext &context, Glo
 	if (function.copy_to_finalize && gstate.global_state) {
 		function.copy_to_finalize(context, *bind_data, *gstate.global_state);
 		if (use_tmp_file) {
-			PhysicalCopyToFile::MoveTmpFile(context, file_path);
+			gstate.output_lifecycle->MoveFile(file_path, PhysicalCopyToFile::GetNonTmpFile(context, file_path));
 		}
 	}
 	if (gstate.first_file_state) {
@@ -298,7 +298,7 @@ SinkFinalizeType PhysicalBatchCopyToFile::FinalFlush(ClientContext &context, Glo
 		}
 		gstate.first_file_state.reset();
 	}
-	gstate.output_lifecycle.MarkSuccessful();
+	gstate.output_lifecycle->MarkSuccessful();
 	return SinkFinalizeType::READY;
 }
 
@@ -616,10 +616,10 @@ unique_ptr<GlobalSinkState> PhysicalBatchCopyToFile::GetGlobalSinkState(ClientCo
 	// request memory based on the minimum amount of memory per column
 	auto minimum_memory_per_thread =
 	    FixedBatchCopyGlobalState::MINIMUM_MEMORY_PER_COLUMN_PER_THREAD * children[0].get().GetTypes().size();
-	auto result = make_uniq<FixedBatchCopyGlobalState>(context, minimum_memory_per_thread);
+	auto result = make_uniq<FixedBatchCopyGlobalState>(context, minimum_memory_per_thread, require_file_acceptance);
 	if (Rotate()) {
 		D_ASSERT(!use_tmp_file);
-		PhysicalCopyToFile::PrepareOutputDirectory(context, file_path, overwrite_mode, result->output_lifecycle);
+		PhysicalCopyToFile::PrepareOutputDirectory(context, file_path, overwrite_mode, *result->output_lifecycle);
 	}
 	if (write_empty_file) {
 		// if we are writing the file also if it is empty - initialize now
@@ -631,6 +631,10 @@ unique_ptr<GlobalSinkState> PhysicalBatchCopyToFile::GetGlobalSinkState(ClientCo
 //===--------------------------------------------------------------------===//
 // Source
 //===--------------------------------------------------------------------===//
+shared_ptr<CopyOutputLifecycle> PhysicalBatchCopyToFile::GetOutputLifecycle() const {
+	return sink_state->Cast<FixedBatchCopyGlobalState>().output_lifecycle;
+}
+
 class BatchCopyGlobalSourceState : public GlobalSourceState {
 public:
 	idx_t offset = 0;

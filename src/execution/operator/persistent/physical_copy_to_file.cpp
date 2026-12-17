@@ -515,7 +515,7 @@ public:
 	const PhysicalCopyToFile &op;
 	ClientContext &context;
 	//! Destroy after file states so their handles close before cleanup.
-	CopyOutputLifecycle output_lifecycle;
+	shared_ptr<CopyOutputLifecycle> output_lifecycle;
 
 	//! Lock guarding the global state
 	mutable annotated_mutex lock;
@@ -4525,7 +4525,9 @@ void PartitionedCopy::FinalizeFileStates(vector<FileStateHandle> files_to_finali
 // Copy Global State
 //===--------------------------------------------------------------------===//
 CopyToFileGlobalState::CopyToFileGlobalState(const PhysicalCopyToFile &op_p, ClientContext &context_p)
-    : op(op_p), context(context_p), output_lifecycle(context_p), initialized(false), prepare_global_state(nullptr),
+    : op(op_p), context(context_p),
+      output_lifecycle(make_shared_ptr<CopyOutputLifecycle>(context_p, op_p.require_file_acceptance)),
+      initialized(false), prepare_global_state(nullptr),
       create_file_state_fun([&](FileStateHandle &file_state) DUCKDB_EXCLUDES(lock) { RequestFileState(file_state); }),
       lifecycle_executor(context_p), output_files(op_p), rows_copied(0), last_file_offset(0) {
 }
@@ -4573,7 +4575,7 @@ void PhysicalCopyToFile::PrepareOutputDirectory(ClientContext &context, const st
 }
 
 void CopyToFileGlobalState::PrepareOutputDirectory() {
-	PhysicalCopyToFile::PrepareOutputDirectory(context, op.file_path, op.overwrite_mode, output_lifecycle);
+	PhysicalCopyToFile::PrepareOutputDirectory(context, op.file_path, op.overwrite_mode, *output_lifecycle);
 }
 
 void CopyToFileGlobalState::ScheduleOutputDirectorySetup() {
@@ -4600,7 +4602,7 @@ void CopyToFileGlobalState::EnsureOutputDirectoryReady() {
 void CopyToFileGlobalState::EnsureDirectory(const string &dir_path) {
 	auto &fs = FileSystem::GetFileSystem(context);
 	if (directory_manager.EnsureDirectory(fs, dir_path)) {
-		output_lifecycle.RegisterCreatedDirectory(dir_path);
+		output_lifecycle->RegisterCreatedDirectory(dir_path);
 	}
 }
 
@@ -4621,7 +4623,7 @@ void CopyToFileGlobalState::RegisterPendingFileStatePathLocked(PendingFileState 
 }
 
 unique_ptr<GlobalFileState> CopyToFileGlobalState::InitializeFileState(PendingFileState pending_file_state) {
-	output_lifecycle.RegisterFile(pending_file_state.output_path);
+	output_lifecycle->RegisterFile(pending_file_state.output_path);
 	auto data = op.function.copy_to_initialize_global(context, *op.bind_data, pending_file_state.output_path);
 	if (pending_file_state.written_file_info && pending_file_state.written_file_info->file_stats) {
 		op.function.copy_to_get_written_statistics(context, *op.bind_data, *data,
@@ -4848,7 +4850,7 @@ void CopyToFileGlobalState::WaitForLifecycleTasks() {
 }
 
 void CopyToFileGlobalState::MarkSuccessful() noexcept {
-	output_lifecycle.MarkSuccessful();
+	output_lifecycle->MarkSuccessful();
 }
 
 //===--------------------------------------------------------------------===//
@@ -4978,6 +4980,10 @@ void PhysicalCopyToFile::ReturnNoFileStatistics(DataChunk &chunk) {
 
 bool PhysicalCopyToFile::Rotate() const {
 	return file_size_bytes.IsValid() || batches_per_file.IsValid();
+}
+
+shared_ptr<CopyOutputLifecycle> PhysicalCopyToFile::GetOutputLifecycle() const {
+	return sink_state->Cast<CopyToFileGlobalState>().output_lifecycle;
 }
 
 static bool PhysicalCopyRotateNow(const PhysicalCopyToFile &op, GlobalFileState &global_state)
@@ -5184,7 +5190,7 @@ SinkFinalizeType PhysicalCopyToFile::Finalize(Pipeline &pipeline, Event &event, 
 		D_ASSERT(!partition_output);
 		D_ASSERT(!file_size_bytes.IsValid());
 		D_ASSERT(!Rotate());
-		MoveTmpFile(context, file_path);
+		gstate.output_lifecycle->MoveFile(file_path, GetNonTmpFile(context, file_path));
 	}
 	gstate.MarkSuccessful();
 

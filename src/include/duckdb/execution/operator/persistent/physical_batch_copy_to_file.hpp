@@ -17,6 +17,7 @@
 
 namespace duckdb {
 struct FixedRawBatchData;
+class CopyOutputLifecycle;
 
 class PhysicalBatchCopyToFile : public PhysicalOperator {
 public:
@@ -38,6 +39,8 @@ public:
 	vector<Identifier> query_names;
 	vector<LogicalType> query_types;
 	bool write_empty_file;
+	//! Keep finalized files under core cleanup until the consumer records and accepts them.
+	bool require_file_acceptance = false;
 
 	//! Fine-grained control over writes
 	optional_idx batch_size;
@@ -53,6 +56,9 @@ public:
 	bool Rotate() const {
 		return file_size_bytes.IsValid() || batches_per_file.IsValid();
 	}
+
+	//! The current sink execution's file records. A consumer can retain these across writer destruction.
+	shared_ptr<CopyOutputLifecycle> GetOutputLifecycle() const;
 
 public:
 	// Source interface

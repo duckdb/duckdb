@@ -62,6 +62,9 @@ public:
 
 	bool Rotate() const;
 
+	//! The current sink execution's file records. A consumer can retain these across writer destruction.
+	shared_ptr<CopyOutputLifecycle> GetOutputLifecycle() const;
+
 	void PrepareAndFlushBatch(ClientContext &context, GlobalSinkState &gstate_p, FileStateHandle &file_state,
 	                          const std::function<void(FileStateHandle &)> &create_file_state_fun,
 	                          unique_ptr<ColumnDataCollection> batch) const;
@@ -150,6 +153,8 @@ public:
 	vector<LogicalType> query_types;
 	//! Whether to write an empty file if there was no data
 	bool write_empty_file;
+	//! Keep finalized files under core cleanup until the consumer records and accepts them.
+	bool require_file_acceptance = false;
 
 	//! Partitioning-related
 	vector<idx_t> partition_columns;
