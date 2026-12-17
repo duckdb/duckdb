@@ -53,7 +53,7 @@ SELECT s, l FROM t WHERE id = 3001
 ----
 a_long_string_value_3001	[3001]
 
-# a transaction appends to t, then fails on another table
+# a transaction appends to t and fails on another table (both insert orders)
 statement ok
 CREATE TABLE u (id INTEGER PRIMARY KEY)
 
@@ -77,10 +77,30 @@ COMMIT
 statement ok
 INSERT INTO t SELECT i, 'a_long_string_value_' || i, [i] FROM range(3500, 3600) r(i)
 
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO u VALUES (2)
+
+statement ok con1
+INSERT INTO t SELECT i, 'reverted_long_string_value_' || i, [i] FROM range(3600, 3700) r(i)
+
+statement ok con2
+INSERT INTO u VALUES (2)
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*(Duplicate key|PRIMARY KEY or UNIQUE constraint violation).*
+
+statement ok
+INSERT INTO t SELECT i, 'a_long_string_value_' || i, [i] FROM range(3600, 3700) r(i)
+
 query III
 SELECT count(*), sum(id), count(*) FILTER (WHERE s LIKE 'reverted%') FROM t
 ----
-3600	6478200	0
+3700	6843150	0
 
 statement ok
 CHECKPOINT
@@ -90,9 +110,10 @@ restart
 query III
 SELECT count(*), sum(id), count(*) FILTER (WHERE s LIKE 'reverted%') FROM t
 ----
-3600	6478200	0
+3700	6843150	0
 
 query II
-SELECT s, l FROM t WHERE id = 3550
+SELECT s, l FROM t WHERE id IN (3550, 3650) ORDER BY id
 ----
 a_long_string_value_3550	[3550]
+a_long_string_value_3650	[3650]
