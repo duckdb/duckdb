@@ -1,9 +1,11 @@
 #include "duckdb/common/types/selection_vector.hpp"
+#include "duckdb/common/types/validity_mask.hpp"
 
 #include "duckdb/common/printer.hpp"
 #include "duckdb/common/to_string.hpp"
 #include "duckdb/common/algorithm.hpp"
 #include "duckdb/common/autovec.hpp"
+#include "duckdb/common/bit_utils.hpp"
 
 namespace duckdb {
 
@@ -122,6 +124,35 @@ idx_t SelectFromBooleanInternal(T matches, idx_t count, sel_t *true_result, sel_
 	return PartitionFromBooleanLoop(matches, count, true_result, false_result, offset);
 }
 } // namespace
+
+void SelectionVector::AppendFromMask(idx_t &result_count, idx_t offset, uint64_t mask, idx_t count) {
+	D_ASSERT(count <= ValidityMask::BITS_PER_VALUE);
+	D_ASSERT(result_count <= Capacity());
+	const auto valid_bits = ValidityMask::EntryWithValidBits(count);
+	mask &= valid_bits;
+	if (!mask) {
+		return;
+	}
+	if (mask == valid_bits) {
+		for (idx_t i = 0; i < count; ++i) {
+			set_index(result_count++, offset + i);
+		}
+		return;
+	}
+	if (count == ValidityMask::BITS_PER_VALUE && Capacity() - result_count >= count) {
+		for (idx_t i = 0; i < ValidityMask::BITS_PER_VALUE; i += 8) {
+			const auto byte = static_cast<uint8_t>(mask);
+			WriteBooleanSelection(data() + result_count, UnsafeNumericCast<sel_t>(offset + i), byte);
+			result_count += BOOLEAN_SELECTION_TABLE.counts[byte];
+			mask >>= 8;
+		}
+		return;
+	}
+	while (mask) {
+		set_index(result_count++, offset + CountZeros<uint64_t>::Trailing(mask));
+		mask &= mask - 1;
+	}
+}
 
 idx_t SelectionVector::SelectFromBoolean(const bool *matches, optional_ptr<const SelectionVector> match_sel,
                                          idx_t count, optional<array_ptr<sel_t>> true_sel,
