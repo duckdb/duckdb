@@ -1560,14 +1560,28 @@ TEST_CASE("V2 virtual file system: secret lookups through the context of the dat
 	std::atomic<bool> stop {false};
 	std::atomic<int> lookups {0};
 	std::atomic<int> broken {0};
+	// The reader thread must not use Catch macros, which are not thread-safe.
+	auto value_text = [](duckdb_v2_value_handle value, std::string &out) {
+		idx_t len = 0;
+		if (duckdb_v2_value_to_string(value, nullptr, 0, &len, nullptr) != DUCKDB_V2_ERROR_NONE) {
+			return false;
+		}
+		std::string buf(len + 1, '\0');
+		if (duckdb_v2_value_to_string(value, &buf[0], buf.size(), &len, nullptr) != DUCKDB_V2_ERROR_NONE) {
+			return false;
+		}
+		out.assign(buf.data(), len);
+		return true;
+	};
 	auto check = [&](DUCKDB_V2_ERROR code, duckdb_v2_secret_handle &secret) {
 		if (code != DUCKDB_V2_ERROR_NONE) {
 			broken++;
 		} else if (secret) {
 			duckdb_v2_value_handle value = nullptr;
+			std::string text;
 			auto key = std::string_view("bearer_token");
 			if (duckdb_v2_secret_get_value(secret, key.data(), key.size(), &value, nullptr) != DUCKDB_V2_ERROR_NONE ||
-			    !value || Render(value) != token) {
+			    !value || !value_text(value, text) || text != token) {
 				broken++;
 			}
 			duckdb_v2_value_destroy(&value);
