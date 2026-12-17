@@ -98,14 +98,6 @@ static idx_t GetMaxBlockSizeInternal(const SOURCE &source, const string &path) {
 	return Settings::Get<ExternalFileCacheLocalMaxBlockSizeSetting>(source);
 }
 
-template <class SOURCE>
-static idx_t GetMinBlockSizeInternal(const SOURCE &source, const string &path) {
-	if (!FileSystem::IsRemoteFile(path)) {
-		return 1;
-	}
-	return Settings::Get<ExternalFileCacheRemoteMinBlockSizeSetting>(source);
-}
-
 idx_t ExternalFileCache::GetCacheMaxBlockSize(const string &path) const {
 	return GetMaxBlockSizeInternal(buffer_manager.GetDatabase(), path);
 }
@@ -114,12 +106,11 @@ idx_t ExternalFileCache::GetCacheMaxBlockSize(const Context &context, const stri
 	return GetMaxBlockSizeInternal(context, path);
 }
 
-idx_t ExternalFileCache::GetCacheMinBlockSize(const string &path) const {
-	return GetMinBlockSizeInternal(buffer_manager.GetDatabase(), path);
-}
-
 idx_t ExternalFileCache::GetCacheMinBlockSize(const Context &context, const string &path) {
-	return GetMinBlockSizeInternal(context, path);
+	if (!FileSystem::IsRemoteFile(path)) {
+		return 1;
+	}
+	return Settings::Get<ExternalFileCacheRemoteMinBlockSizeSetting>(context);
 }
 
 bool ExternalFileCache::ShouldCacheFile(const string &path) const {

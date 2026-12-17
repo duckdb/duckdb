@@ -65,9 +65,8 @@ public:
 	DUCKDB_API idx_t GetCacheMaxBlockSize(const string &path) const;
 	//! Same, but uses the value set for the session of the given context (if any).
 	DUCKDB_API static idx_t GetCacheMaxBlockSize(const Context &context, const string &path);
-	//! Get the block size that reads of a given file path are rounded out to.
-	DUCKDB_API idx_t GetCacheMinBlockSize(const string &path) const;
-	//! Same, but uses the value set for the session of the given context (if any).
+	//! Get the block size that reads of a given file path are rounded out to, using the value set for the session of
+	//! the given context (if any).
 	DUCKDB_API static idx_t GetCacheMinBlockSize(const Context &context, const string &path);
 	//! Whether reads of the given file should go through the cache (remote files only, unless forced).
 	DUCKDB_API bool ShouldCacheFile(const string &path) const;

@@ -53,10 +53,18 @@ select max(nr_bytes) > 4096, max(nr_bytes) <= 16384 from duckdb_external_file_ca
 true	true
 
 # blocks cached with another block size are reused when reading with the session block size
+statement ok
+create table cached_b as select location, nr_bytes from duckdb_external_file_cache() where path like '%session_block_size_b.parquet';
+
 query I con1
 select count(distinct h) from '{TEST_DIR}/session_block_size_b.parquet';
 ----
 100000
+
+query I
+select count(*) from (select location, nr_bytes from duckdb_external_file_cache() where path like '%session_block_size_b.parquet' except select * from cached_b);
+----
+0
 
 statement ok con1
 reset session external_file_cache_local_max_block_size;
