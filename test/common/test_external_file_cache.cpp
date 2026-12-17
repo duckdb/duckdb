@@ -2303,6 +2303,45 @@ TEST_CASE("A spilled cache block can still make room after its file could not be
 	auto lock = required_block->GetMemory().GetLock();
 	REQUIRE_NOTHROW(required_block->GetMemory().Unload(lock));
 }
+
+TEST_CASE("A cache block whose spill raised an error does not keep later writes waiting", "[external_file_cache]") {
+	if (geteuid() == 0) {
+		// permissions do not stop the write
+		return;
+	}
+	auto directory = TestCreatePath("efc_failed_spill");
+	TestDeleteDirectory(directory);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE(!con.Query("SET temp_directory='" + directory + "'")->HasError());
+	REQUIRE(!con.Query("SET external_file_cache_spill=true")->HasError());
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const idx_t size = 1024 * 1024;
+	auto first_block = manager.Allocate(MemoryTag::IN_MEMORY_TABLE, size, false).GetBlockHandle();
+	auto second_block = manager.Allocate(MemoryTag::IN_MEMORY_TABLE, size, false).GetBlockHandle();
+	auto cache_block =
+	    ExternalFileCache::AllocateCacheBuffer(manager, CACHING_TEST_REMOTE_PREFIX + "failed", size).GetBlockHandle();
+	{
+		auto lock = first_block->GetMemory().GetLock();
+		first_block->GetMemory().Unload(lock);
+	}
+
+	// the file of the cache block cannot be created: its spill raises an error
+	REQUIRE(chmod(directory.c_str(), 0555) == 0);
+	bool cache_unloaded;
+	{
+		auto lock = cache_block->GetMemory().GetLock();
+		cache_unloaded = TryUnload(*cache_block, lock);
+	}
+	REQUIRE(chmod(directory.c_str(), 0755) == 0);
+	REQUIRE(!cache_unloaded);
+
+	// A write that finds no room and nothing to drop waits for the cache spills that are under way. The failed
+	// one is not among them any more, so this write fails instead of waiting forever.
+	manager.SetSwapLimit(optional_idx(manager.GetUsedSwap()));
+	auto lock = second_block->GetMemory().GetLock();
+	REQUIRE(!TryUnload(*second_block, lock));
+}
 #endif
 
 } // namespace duckdb
