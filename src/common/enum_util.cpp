@@ -1741,24 +1741,6 @@ template ConflictManagerMode EnumUtil::FromString<ConflictManagerMode>(const cha
 
 namespace {
 template <>
-struct EnumStringInfo<ConnectedInputLanguage> {
-	static constexpr const char *NAME = "ConnectedInputLanguage";
-	static constexpr uint32_t COUNT = 2;
-	static const StringUtil::EnumStringLiteral *Values() {
-	static constexpr StringUtil::EnumStringLiteral values[] {
-		{ static_cast<uint32_t>(ConnectedInputLanguage::DEFAULT), "DEFAULT" },
-		{ static_cast<uint32_t>(ConnectedInputLanguage::NATURAL_TEXT), "NATURAL_TEXT" }
-	};
-	return values;
-	}
-};
-}
-
-template const char *EnumUtil::ToChars<ConnectedInputLanguage>(ConnectedInputLanguage value);
-template ConnectedInputLanguage EnumUtil::FromString<ConnectedInputLanguage>(const char *value);
-
-namespace {
-template <>
 struct EnumStringInfo<ConnectionType> {
 	static constexpr const char *NAME = "ConnectionType";
 	static constexpr uint32_t COUNT = 2;

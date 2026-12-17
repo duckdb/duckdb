@@ -49,6 +49,15 @@ build_loadable_extension_directory(
   loadable_dialect_extension_demo.cpp)
 
 build_loadable_extension_directory(
+  agent_demo
+  "CPP"
+  test/extension
+  "default-version"
+  ""
+  ${PARAMETERS}
+  agent_demo_extension.cpp)
+
+build_loadable_extension_directory(
   explicit_extension_schema
   "CPP"
   test/extension

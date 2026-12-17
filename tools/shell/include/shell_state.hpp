@@ -80,8 +80,8 @@ enum class PrintOutput { STDOUT, STDERR };
 
 enum class InputMode { STANDARD, FILE, DUCKDB_RC };
 
-//! How the shell handles input lines, one row per input language of the CONNECT-ed catalog
-//! (duckdb::ConnectedInputLanguage). The active row comes from ShellState::GetLineRules().
+//! How the shell handles input lines, one row per input framing of the open connection's grammar
+//! (duckdb::Tokenizer::TakesInputWhole). The active row comes from ShellState::GetLineRules().
 struct ShellLineRules {
 	//! Enter submits the input whole: no ';' required and no statement-completeness check
 	bool enter_submits;
@@ -474,7 +474,7 @@ public:
 	int ProcessInput(InputMode mode);
 	bool GetBailOnError(InputMode mode);
 	static bool SQLIsComplete(const char *zSql);
-	//! The line rules for the input language of the CONNECT-ed catalog; see the table in GetLineRules
+	//! The line rules for the input framing of the open connection's grammar; see the table in GetLineRules
 	static const ShellLineRules &GetLineRules();
 	static bool IsSpace(char c);
 	static bool IsDigit(char c);

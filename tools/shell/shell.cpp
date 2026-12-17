@@ -60,7 +60,8 @@
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/parser/statement/explain_statement.hpp"
 #include "duckdb/parser/statement/multi_statement.hpp"
-#include "duckdb/catalog/catalog.hpp"
+#include "duckdb/parser/peg/compiled_grammar.hpp"
+#include "duckdb/parser/peg/tokenizer/tokenizer.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
@@ -3002,30 +3003,34 @@ bool ShellState::SQLIsComplete(const char *zSql) {
 }
 
 const ShellLineRules &ShellState::GetLineRules() {
-	// The line-rules table: how the shell handles typed input, per input language of the CONNECT-ed
-	// catalog (ClientContext::GetConnectedInputLanguage).
+	// The line-rules table: how the shell handles typed input, keyed on the grammar of the open
+	// connection (while CONNECT-ed, the grammar the catalog installed; see CompiledGrammar::Get).
 	//
-	// DEFAULT keeps today's behaviour in full. Under NATURAL_TEXT what is typed is not SQL, so each
-	// line is one message: Enter submits it whole (no ';' needed, no completeness check), '#...' is
-	// text rather than a comment, and SQL highlighting, tab completion and auto-formatting are off.
-	// '.command' still runs a shell meta-command - the escape hatch that keeps .exit and friends
-	// reachable - and '..text' sends a literal '.text'. A blank line is not sent in any language,
-	// and Ctrl-D still disconnects.
+	// A terminator-framed grammar (SQL) keeps today's behaviour in full. Under a grammar whose
+	// tokenizer takes each submission whole (Tokenizer::TakesInputWhole, natural text) what is typed
+	// is not SQL, so each line is one message: Enter submits it whole (no ';' needed, no completeness
+	// check), '#...' is text rather than a comment, and SQL highlighting, tab completion and
+	// auto-formatting are off. '.command' still runs a shell meta-command - the escape hatch that
+	// keeps .exit and friends reachable - and '..text' sends a literal '.text'. A blank line is not
+	// sent in any language, and Ctrl-D still disconnects.
 	//
 	//                                                enter   hash is  sql cmts  dot-dot  sql        sql       sql
 	//                                                submits comment  blank     escapes  highlight  complete  format
 	static constexpr ShellLineRules default_rules = {false, true, true, false, true, true, true};
-	static constexpr ShellLineRules natural_text_rules = {true, false, false, true, false, false, false};
+	static constexpr ShellLineRules whole_input_rules = {true, false, false, true, false, false, false};
 	auto &state = ShellState::Get();
 	if (!state.conn || !state.conn->context) {
 		return default_rules;
 	}
-	switch (state.conn->context->GetConnectedInputLanguage()) {
-	case duckdb::ConnectedInputLanguage::NATURAL_TEXT:
-		return natural_text_rules;
-	default:
-		return default_rules;
+	try {
+		auto grammar = duckdb::CompiledGrammar::Get(*state.conn->context);
+		if (grammar && grammar->GetTokenizer().TakesInputWhole()) {
+			return whole_input_rules;
+		}
+	} catch (...) {
+		// a broken grammar selection shows up on execution - input handling stays SQL
 	}
+	return default_rules;
 }
 
 void ShellState::ShellAddHistory(const char *history) {
