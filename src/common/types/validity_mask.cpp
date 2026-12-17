@@ -151,6 +151,12 @@ static validity_t ReadValidityEntry(const validity_t *source, idx_t source_idx, 
 	return result;
 }
 
+bool ValidityMask::CanCopyWordsFrom(const ValidityMask &other) const {
+	// A logically all-valid mask can still retain an allocation that a borrowed source references.
+	return other.CannotHaveNull() || (CannotHaveNull() && !validity_data) ||
+	       (validity_data && other.validity_data && validity_data.get() != other.validity_data.get());
+}
+
 void ValidityMask::CopySel(const ValidityMask &other, const SelectionVector &sel, idx_t source_offset,
                            idx_t target_offset, idx_t copy_count) {
 	if (!other.IsMaskSet() && !IsMaskSet()) {
@@ -163,10 +169,7 @@ void ValidityMask::CopySel(const ValidityMask &other, const SelectionVector &sel
 			SliceInPlace(other, target_offset, source_offset, copy_count);
 			return;
 		}
-		// A logically all-valid mask can still retain an allocation that a borrowed source references.
-		if (copy_count >= BITS_PER_VALUE &&
-		    (other.CannotHaveNull() || (CannotHaveNull() && !validity_data) ||
-		     (validity_data && other.validity_data && validity_data.get() != other.validity_data.get()))) {
+		if (copy_count >= BITS_PER_VALUE && CanCopyWordsFrom(other)) {
 			D_ASSERT(target_offset <= capacity && copy_count <= capacity - target_offset);
 			D_ASSERT(other.CannotHaveNull() ||
 			         (source_offset <= other.capacity && copy_count <= other.capacity - source_offset));

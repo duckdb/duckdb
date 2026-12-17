@@ -437,6 +437,7 @@ public:
 	}
 	DUCKDB_API void Resize(idx_t new_size);
 	DUCKDB_API idx_t Capacity() const;
+	//! Copy a contiguous range. The caller must ensure the destination cannot overwrite unread source bits.
 	DUCKDB_API void SliceInPlace(const ValidityMask &other, idx_t target_offset, idx_t source_offset, idx_t count);
 	DUCKDB_API void Slice(const ValidityMask &other, idx_t source_offset, idx_t count);
 	DUCKDB_API void CopySel(const ValidityMask &other, const SelectionVector &sel, idx_t source_offset,
@@ -451,6 +452,9 @@ public:
 
 	void Write(WriteStream &writer, idx_t count);
 	void Read(ReadStream &reader, idx_t count);
+
+private:
+	bool CanCopyWordsFrom(const ValidityMask &other) const;
 };
 
 //===--------------------------------------------------------------------===//
