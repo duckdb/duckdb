@@ -12,7 +12,9 @@ FROM 'data/parquet-testing/shredded_variant/case-088.parquet';
 ----
 1	[comedy, drama]
 
-# case-038: a shredded object whose field groups only contain 'value' (the opposite omission, no 'typed_value')
+# case-038: a shredded object whose field groups only contain 'value' (the opposite omission, no 'typed_value').
+# The object's own 'value' is NULL here while field 'b' carries binary data, so the conversion must
+# recurse into the fields even when the parent node has no binary value of its own
 
 query II
 FROM 'data/parquet-testing/shredded_variant/case-038.parquet';

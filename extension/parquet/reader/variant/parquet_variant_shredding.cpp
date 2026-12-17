@@ -325,22 +325,14 @@ struct ShreddedLeftoverSource {
 	}
 
 	void EmitNode(const ShreddedGroupView &view, ShredNodeWriter &writer, idx_t index, VariantBuilder &builder) {
-		bool value_present = false;
-		string_t value_blob;
-		if (view.value) {
-			auto value_entry = (*view.value)[index];
-			if (value_entry.IsValid()) {
-				value_present = true;
-				value_blob = value_entry.GetValueUnsafe();
-			}
-		}
+		auto blob = view.GetBinaryValue(index);
 		bool typed_valid = view.has_typed_value && TypedValid(view, index);
 
 		if (typed_valid) {
 			if (view.kind == ParquetGroupKind::OBJECT) {
 				//! A partially-shredded object: the 'value' blob holds the leftover (overlay) fields
-				if (value_present) {
-					EmitLeftover(value_blob, writer, index, builder);
+				if (blob) {
+					EmitLeftover(*blob, writer, index, builder);
 				}
 				//! Descend only into fields whose subtree carries a leftover somewhere in the chunk; a
 				//! fully-shredded field contributes nothing and its untyped_value_index keeps its default
@@ -359,9 +351,9 @@ struct ShreddedLeftoverSource {
 				}
 			}
 			//! LEAF (incl. picked-off): fully shredded, no leftover
-		} else if (value_present) {
+		} else if (blob) {
 			//! Not shredded - the whole value is a leftover (do not recurse: the subtree lives in this value)
-			EmitLeftover(value_blob, writer, index, builder);
+			EmitLeftover(*blob, writer, index, builder);
 		}
 		//! else: missing / VARIANT_NULL - leave untyped_value_index at its default
 	}
