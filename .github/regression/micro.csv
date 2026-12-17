@@ -84,3 +84,4 @@ benchmark/micro/variant/variant_extract_typed_field_partially_shredded.benchmark
 benchmark/micro/map/set_variable_map_constant.benchmark
 benchmark/micro/lambdas/list_transform_substring_capture.benchmark
 benchmark/micro/lambdas/list_transform_subscript_capture.benchmark
+benchmark/micro/storage/metadata_reuse_checkpoint.benchmark
