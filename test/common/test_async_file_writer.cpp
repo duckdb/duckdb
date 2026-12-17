@@ -39,7 +39,7 @@ namespace duckdb {
 class ManagedAsyncWriteQueueTest {
 public:
 	static bool TryAdopt(ManagedAsyncWriteQueue &queue, AsyncWriteRequest &request, ErrorData &error,
-	                     optional_idx allocation_size = optional_idx()) {
+	                     idx_t allocation_size) {
 		return queue.TryAdoptAccountedWrite(request, error, allocation_size) ==
 		       ManagedAsyncWriteQueue::AccountedWriteAdoption::ACCEPTED;
 	}
@@ -782,20 +782,24 @@ public:
 
 class SequentialAsyncWriteStreamTarget : public ManagedAsyncWriteStreamTarget {
 public:
-	SequentialAsyncWriteStreamTarget(BlockingAsyncWriteTarget &target_p, bool local_file_p)
-	    : target(target_p), local_file(local_file_p) {
+	SequentialAsyncWriteStreamTarget(BlockingAsyncWriteTarget &target_p, bool local_file_p,
+	                                 FileWriteMode mode_p = FileWriteMode::SEQUENTIAL)
+	    : target(target_p), local_file(local_file_p), mode(mode_p) {
 	}
 
 	FileWriteMode GetWriteMode() override {
-		return FileWriteMode::SEQUENTIAL;
+		return mode;
 	}
 
 	bool IsLocalFile() override {
 		return local_file;
 	}
 
-	void Write(data_ptr_t, idx_t, idx_t) override {
-		throw InternalException("Unexpected positional write to sequential test target");
+	void Write(data_ptr_t buffer, idx_t size, idx_t write_offset) override {
+		if (mode == FileWriteMode::SEQUENTIAL) {
+			throw InternalException("Unexpected positional write to sequential test target");
+		}
+		target.Write(buffer, size, write_offset);
 	}
 
 	void Write(data_ptr_t buffer, idx_t size) override {
@@ -806,6 +810,7 @@ public:
 private:
 	BlockingAsyncWriteTarget &target;
 	const bool local_file;
+	const FileWriteMode mode;
 	idx_t offset = 0;
 };
 
@@ -1361,6 +1366,31 @@ TEST_CASE("ManagedAsyncWriteQueue releases pending and active allocation capacit
 	REQUIRE(pending_failed);
 	REQUIRE(active_size == 3);
 	REQUIRE(pending_size == 2);
+}
+
+TEST_CASE("Grouped async writes account for the buffers retained by the request", "[async_write_queue]") {
+	auto mode = GENERATE(FileWriteMode::SEQUENTIAL, FileWriteMode::CONCURRENT_SEQUENTIAL);
+	DuckDB db(nullptr);
+	auto con = CreateConnectionWithAsyncThreads(db);
+	BlockingAsyncWriteTarget target;
+	SequentialAsyncWriteStreamTarget stream_target(target, true, mode);
+	ManagedAsyncWriteStreamQueue queue(con->context->GetContext(), stream_target);
+	REQUIRE(queue.IsAsync());
+	auto defer = ManagedAsyncWriteStreamQueue::ScheduleMode::DEFER;
+	queue.RegisterWrite(make_uniq<AllocatedAsyncWriteBuffer>(*con->context, "abc", 64), 0, defer);
+	queue.RegisterWrite(make_uniq<AllocatedAsyncWriteBuffer>(*con->context, "de", 128), 3, defer);
+	auto before = ManagedAsyncWriteQueueTest::RetainedBytes(queue);
+	queue.SchedulePendingWrites(ManagedAsyncWriteStreamQueue::SchedulePolicy::FORCE);
+	auto entered = target.WaitForEnteredWrites(1);
+	auto retained = ManagedAsyncWriteQueueTest::RetainedBytes(queue);
+	target.ReleaseWrites();
+	queue.Close();
+
+	REQUIRE(entered);
+	REQUIRE(before == 64 + 128);
+	REQUIRE(retained == (mode == FileWriteMode::SEQUENTIAL ? 64 + 128 + 5 : 5));
+	REQUIRE(target.write_sizes == vector<idx_t> {5});
+	REQUIRE(ManagedAsyncWriteQueueTest::RetainedBytes(queue) == 0);
 }
 
 TEST_CASE("ManagedAsyncWriteStreamQueue abort permits an in-flight completion refill", "[async_write_queue]") {

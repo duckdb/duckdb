@@ -265,12 +265,12 @@ private:
 	//! Try to adopt one positional request whose bytes are already tracked as external pending bytes.
 	//! The request is consumed if and only if ACCEPTED is returned.
 	AccountedWriteAdoption TryAdoptAccountedWrite(AsyncWriteRequest &request, ErrorData &error,
-	                                              optional_idx accounted_allocation_size = optional_idx());
+	                                              idx_t accounted_allocation_size);
 	//! Track bytes held by a wrapper before they become positional requests.
 	void AddExternalPendingBytes(idx_t bytes, idx_t allocation_size, bool update_memory = true);
 	//! Stop tracking wrapper-held bytes that will never become positional requests.
 	void DiscardExternalPendingBytes(idx_t bytes, idx_t allocation_size) noexcept;
-	//! Add one request to the managed queue. Caller may mark bytes already tracked as external.
+	//! Add one request to the managed queue.
 	void RegisterWriteInternal(AsyncWriteRequest request, ScheduleMode schedule_mode);
 	//! Schedule drain requests from already registered pending writes.
 	void SchedulePendingWritesInternal(SchedulePolicy policy = SchedulePolicy::THRESHOLD);

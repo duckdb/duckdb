@@ -562,7 +562,7 @@ void ManagedAsyncWriteQueue::RegisterWrite(AsyncWriteRequest request, ScheduleMo
 
 ManagedAsyncWriteQueue::AccountedWriteAdoption
 ManagedAsyncWriteQueue::TryAdoptAccountedWrite(AsyncWriteRequest &request, ErrorData &error,
-                                               optional_idx accounted_allocation_size) {
+                                               idx_t accounted_allocation_size) {
 	try {
 		if (!write_queue->IsAsync()) {
 			throw InternalException("Accounted async writes require an asynchronous write queue");
@@ -571,17 +571,15 @@ ManagedAsyncWriteQueue::TryAdoptAccountedWrite(AsyncWriteRequest &request, Error
 
 		auto request_size = request.Size();
 		auto allocation_size = request.AllocationSize();
-		auto previous_allocation_size =
-		    accounted_allocation_size.IsValid() ? accounted_allocation_size.GetIndex() : allocation_size;
 		lock_guard<mutex> guard(lock);
 		VerifyOpen();
-		if (external_pending_bytes < request_size || external_retained_bytes < previous_allocation_size) {
+		if (external_pending_bytes < request_size || external_retained_bytes < accounted_allocation_size) {
 			throw InternalException("Accounted async write exceeds externally tracked bytes");
 		}
 		pending_writes.emplace_back(std::move(request), request_size);
 		external_pending_bytes -= request_size;
-		external_retained_bytes -= previous_allocation_size;
-		retained_bytes -= previous_allocation_size;
+		external_retained_bytes -= accounted_allocation_size;
+		retained_bytes -= accounted_allocation_size;
 		retained_bytes += allocation_size;
 		pending_bytes += request_size;
 		return AccountedWriteAdoption::ACCEPTED;
