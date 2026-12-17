@@ -510,10 +510,9 @@ static void ConvertShreddedStatsItem(BaseStatistics &result, BaseStatistics &inp
 	if (value_stats) {
 		ConvertUnshreddedStats(untyped_value_index_stats, value_stats);
 	} else {
-		//! An absent 'value' column holds no overlay, the same as an all-NULL one
-		auto no_overlay = BaseStatistics::CreateEmpty(LogicalType::BLOB);
-		no_overlay.Set(StatsInfo::CAN_HAVE_NULL_VALUES);
-		ConvertUnshreddedStats(untyped_value_index_stats, no_overlay);
+		//! An absent 'value' column proves there is no overlay -> all untyped_value_index entries are NULL
+		untyped_value_index_stats.Set(StatsInfo::CAN_HAVE_NULL_VALUES);
+		untyped_value_index_stats.Set(StatsInfo::CANNOT_HAVE_VALID_VALUES);
 	}
 	ConvertShreddedStats(typed_value_result, typed_value_input);
 }
