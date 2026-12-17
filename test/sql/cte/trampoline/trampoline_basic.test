@@ -192,3 +192,20 @@ query II
 EXECUTE p(1);
 ----
 0	13
+
+# a macro of the same WITH clause is callable in the branches and the seed
+query I
+WITH RECURSIVE MACRO f(x) AS x + 1, t(b, n) USING TRAMPOLINE (b) AS (
+	(SELECT 1, f(-1))
+	BRANCH 1: (SELECT CASE WHEN n < 3 THEN 1 ELSE 0 END, f(n) FROM t)
+) SELECT n FROM t;
+----
+4
+
+query I
+WITH RECURSIVE MACRO tm(k) AS TABLE (SELECT k + 10 AS v), t(b, n) USING TRAMPOLINE (b) AS (
+	(SELECT 1, 0)
+	BRANCH 1: (SELECT 0, v FROM t, tm(t.n + 1))
+) SELECT n FROM t;
+----
+11
