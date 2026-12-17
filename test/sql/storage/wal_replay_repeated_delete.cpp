@@ -3,8 +3,8 @@
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/common/local_file_system.hpp"
 #include "duckdb/common/string_util.hpp"
-#include "duckdb/main/settings/checkpoint_on_shutdown.hpp"
-#include "duckdb/main/settings/debug_abort_on_wal_failure.hpp"
+#include "duckdb/main/settings/storage.hpp"
+#include "duckdb/main/settings/debug.hpp"
 #include "test_helpers.hpp"
 
 using namespace duckdb;

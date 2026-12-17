@@ -17,8 +17,8 @@
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/main/client_config.hpp"
 #include "duckdb/main/config.hpp"
-#include "duckdb/main/settings/late_materialization_max_rows.hpp"
-#include "duckdb/main/settings/preserve_insertion_order.hpp"
+#include "duckdb/main/settings/optimizer.hpp"
+#include "duckdb/main/settings/execution.hpp"
 
 namespace duckdb {
 

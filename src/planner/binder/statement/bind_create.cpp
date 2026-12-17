@@ -53,8 +53,7 @@
 #include "duckdb/common/extension_type_info.hpp"
 #include "duckdb/common/type_visitor.hpp"
 #include "duckdb/function/table_macro_function.hpp"
-#include "duckdb/main/settings/enable_macro_dependencies.hpp"
-#include "duckdb/main/settings/enable_view_dependencies.hpp"
+#include "duckdb/main/settings/catalog.hpp"
 #include "duckdb/parser/expression/type_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 

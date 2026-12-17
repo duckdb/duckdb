@@ -15,7 +15,7 @@
 #include "duckdb/execution/expression_executor_state.hpp"
 #include "duckdb/function/scalar_function.hpp"
 #include "duckdb/main/database.hpp"
-#include "duckdb/main/settings/debug_force_mbedtls_unsafe.hpp"
+#include "duckdb/main/settings/debug.hpp"
 
 namespace duckdb {
 namespace crypto_hash_scalar {

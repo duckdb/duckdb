@@ -1,7 +1,7 @@
 #include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/function/cast/cast_statistics.hpp"
 
-#include "duckdb/main/settings/old_implicit_casting.hpp"
+#include "duckdb/main/settings/sql.hpp"
 
 #include "duckdb/common/pair.hpp"
 #include "duckdb/common/types/type_map.hpp"

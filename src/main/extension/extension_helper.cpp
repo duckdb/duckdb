@@ -16,12 +16,7 @@
 #include "duckdb/main/extension.hpp"
 #include "duckdb/main/extension_install_info.hpp"
 #include "duckdb/main/extension_repository_manager.hpp"
-#include "duckdb/main/settings/allow_community_extensions.hpp"
-#include "duckdb/main/settings/allow_extensions_metadata_mismatch.hpp"
-#include "duckdb/main/settings/autoinstall_extension_repository.hpp"
-#include "duckdb/main/settings/autoinstall_known_extensions.hpp"
-#include "duckdb/main/settings/autoload_known_extensions.hpp"
-#include "duckdb/main/settings/custom_extension_repository.hpp"
+#include "duckdb/main/settings/extensions.hpp"
 
 namespace duckdb {
 

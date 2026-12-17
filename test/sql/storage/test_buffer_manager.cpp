@@ -1,5 +1,5 @@
-#include "duckdb/main/settings/default_block_size.hpp"
-#include "duckdb/main/settings/threads.hpp"
+#include "duckdb/main/settings/storage.hpp"
+#include "duckdb/main/settings/execution.hpp"
 
 #include "catch.hpp"
 #include "duckdb/common/file_system.hpp"

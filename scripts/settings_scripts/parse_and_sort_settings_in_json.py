@@ -53,6 +53,7 @@ def add_all_settings_to_global_list():
         'is_debug',
         'is_deprecated',
         'index',
+        'section',
     ]
 
     print(f"Parsing and sorting the settings data in {JSON_PATH}")
@@ -82,6 +83,7 @@ def add_all_settings_to_global_list():
             is_debug=entry.get('is_debug', False),
             is_deprecated=entry.get('is_deprecated', False),
             index=entry.get('index'),
+            section=entry.get('section'),
         )
         SettingsList.append(setting)
 
