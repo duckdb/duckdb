@@ -272,7 +272,8 @@ static unique_ptr<FunctionData> TestVectorTypesBind(ClientContext &context, Tabl
 			name += to_string(i + 1);
 		}
 		auto &input_val = input.inputs[i];
-		if (TypeVisitor::Contains(input_val.type(), LogicalTypeId::VARIANT)) {
+		if (TypeVisitor::Contains(input_val.type(), LogicalTypeId::VARIANT) ||
+		    TypeVisitor::Contains(input_val.type(), LogicalTypeId::UNION)) {
 			throw NotImplementedException("Unimplemented type for test_vector_types");
 		}
 
