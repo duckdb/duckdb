@@ -3153,7 +3153,6 @@ private:
 /// included, at the cost of one owned value per row. Unstable API.
 class VariantNode {
 	friend class VariantReader;
-	friend class VariantWriter;
 
 public:
 	/// The value's type: SQLNULL for a VARIANT null, STRUCT for an OBJECT, LIST for an ARRAY, else the stored type.
@@ -3203,6 +3202,8 @@ class VariantReader {
 public:
 	/// @throws InvalidInputException Unless the vector is a VARIANT vector.
 	explicit VariantReader(const Vector &vector);
+	/// Deleted: the reader would outlive a temporary vector.
+	VariantReader(const Vector &&) = delete;
 
 	/// The number of rows.
 	auto GetSize() const -> idx_t;
@@ -3219,8 +3220,10 @@ private:
 /// `WriteNull` or one root value: an append, or `BeginObject` / `BeginArray` followed by the children, each OBJECT
 /// child preceded by `AppendKey`. Nested values are assembled as a `Value` and cast to VARIANT when complete. Rows are
 /// written as they complete; a writer destroyed before `Finish` keeps them and sets the rows it did not write to NULL.
-/// Every appended value and every completed OBJECT or ARRAY costs one cast to VARIANT, so writing nested values is far
-/// slower than casting them in SQL. Unstable API.
+/// The declared counts of `BeginObject` / `BeginArray` close each container, and are not checked otherwise: a wrong
+/// count silently moves values into the next container or row. A failed cast of a completed OBJECT or ARRAY discards
+/// the open row and fails the writer: every later call throws. Every appended value and every completed OBJECT or
+/// ARRAY costs one cast to VARIANT, so writing nested values is far slower than casting them in SQL. Unstable API.
 class VariantWriter {
 public:
 	/// @throws InvalidInputException Unless the vector is a VARIANT vector and `offset` <= its size.

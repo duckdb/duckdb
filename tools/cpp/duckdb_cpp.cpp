@@ -3018,12 +3018,20 @@ struct VariantWriter::State {
 	idx_t count;
 	idx_t written = 0;
 	bool finished = false;
+	bool failed = false;
 	std::deque<Frame> stack;
 
-	auto CheckWritable() const -> void {
+	auto CheckUsable() const -> void {
 		if (finished) {
 			throw InvalidInputException("the VARIANT writer is already finished");
 		}
+		if (failed) {
+			throw InvalidInputException("the VARIANT writer failed to close an OBJECT or ARRAY and cannot continue");
+		}
+	}
+
+	auto CheckWritable() const -> void {
+		CheckUsable();
 		if (stack.empty() && written >= count) {
 			throw InvalidInputException("the VARIANT writer already wrote all of its " + std::to_string(count) +
 			                            " rows");
@@ -3053,7 +3061,14 @@ struct VariantWriter::State {
 			if (frame.Size() < frame.count) {
 				return;
 			}
-			value = Close(frame);
+			try {
+				value = Close(frame);
+			} catch (...) {
+				//! the row cannot be completed: a later value must not fill the container that failed to close
+				stack.clear();
+				failed = true;
+				throw;
+			}
 			stack.pop_back();
 		}
 		vector.SetValue(offset + written, value);
@@ -3174,9 +3189,7 @@ auto VariantWriter::BeginObject(idx_t child_count) -> void {
 }
 
 auto VariantWriter::AppendKey(std::string_view key) -> void {
-	if (state->finished) {
-		throw InvalidInputException("the VARIANT writer is already finished");
-	}
+	state->CheckUsable();
 	if (state->stack.empty() || !state->stack.back().is_object) {
 		throw InvalidInputException("AppendKey is only valid inside an OBJECT");
 	}
@@ -3197,9 +3210,7 @@ auto VariantWriter::BeginArray(idx_t element_count) -> void {
 }
 
 auto VariantWriter::Finish() -> void {
-	if (state->finished) {
-		throw InvalidInputException("the VARIANT writer is already finished");
-	}
+	state->CheckUsable();
 	if (!state->stack.empty()) {
 		throw InvalidInputException("VariantWriter::Finish: the last row is incomplete");
 	}

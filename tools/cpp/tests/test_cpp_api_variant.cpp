@@ -329,6 +329,88 @@ TEST_CASE("Stable C++API: VARIANT reader and writer handle an OBJECT whose only 
 	REQUIRE(!node->FindChild("x"));
 }
 
+TEST_CASE("Stable C++API: VARIANT reader and writer keep the elements of a mixed-type ARRAY", "[cpp_api]") {
+	auto db = Instance(":memory:");
+	auto conn = db.Connect();
+	RegisterFunctions(conn);
+
+	// [1, {"": 3}], [[{"a": 1}, {"A": 2}], 9] and {"a": [{"": 6}, "x"]}
+	const std::string values = "(VALUES (1, [1::VARIANT, variant_empty_key(3)]::VARIANT), "
+	                           "(2, [[{'a': 1}::VARIANT, {'A': 2}::VARIANT]::VARIANT, 9::VARIANT]::VARIANT), "
+	                           "(3, {'a': [variant_empty_key(6), 'x'::VARIANT]}::VARIANT)) t(i, v)";
+	auto described = CollectText(conn.Execute("SELECT variant_describe(v) FROM " + values + " ORDER BY i"));
+	REQUIRE(described == std::vector<std::string> {"[1, {: 3}]", "[[{a: 1}, {A: 2}], 9]", "{a: [{: 6}, 'x']}"});
+	auto copies = CollectText(conn.Execute("SELECT variant_describe(variant_copy(v)) FROM " + values + " ORDER BY i"));
+	REQUIRE(copies == described);
+	auto same = CollectText(conn.Execute("SELECT variant_copy(v) = v FROM " + values + " ORDER BY i"));
+	REQUIRE(same == std::vector<std::string> {"true", "true", "true"});
+	auto copied = CollectText(
+	    conn.Execute("SELECT variant_extract(variant_extract(variant_extract(variant_copy(v), 1), 2), 'A')::VARCHAR "
+	                 "FROM " +
+	                 values + " WHERE i = 2"));
+	REQUIRE(copied == std::vector<std::string> {"2"});
+
+	auto result = conn.Execute("SELECT [1::VARIANT, variant_empty_key(3)]::VARIANT");
+	auto chunk = result.FetchChunk();
+	auto vec = chunk.GetVector(0);
+	auto node = VariantReader(vec).Read(0);
+	REQUIRE(node);
+	REQUIRE(node->GetTypeId() == LogicalTypeId::LIST);
+	auto object = node->GetChild(1);
+	REQUIRE(object.GetTypeId() == LogicalTypeId::STRUCT);
+	REQUIRE(object.GetChildCount() == 1);
+	REQUIRE(object.GetChildKey(0).empty());
+	auto child = object.FindChild("");
+	REQUIRE(child);
+	REQUIRE(child->GetInt64() == 3);
+}
+
+// VARIANT[] -> VARIANT, rejecting every value
+void RejectExec(ScalarFunction::ExecInput &) {
+	throw InvalidInputException("rejected");
+}
+
+TEST_CASE("Stable C++API: VARIANT writer fails when an ARRAY does not close", "[cpp_api]") {
+	auto db = Instance(":memory:");
+	auto conn = db.Connect();
+	auto &factory = conn.GetFactory();
+	const auto variant_type = factory.ParseType("VARIANT");
+	const auto list_type = factory.ParseType("VARIANT[]");
+
+	auto make_function = [&]() {
+		auto function = ScalarFunction::Create(factory);
+		function.SetName("reject_variant_list");
+		function.WithSignature([&](FunctionSignature &sig) {
+			sig.AddParameter("value", list_type);
+			sig.SetReturnType(variant_type);
+		});
+		function.SetExecCallback(RejectExec);
+		return function;
+	};
+	auto reject = make_function();
+	auto try_reject = make_function();
+	auto cast = CastFunction::Create(factory);
+	cast.SetSourceType(list_type).SetTargetType(variant_type);
+	cast.SetFunction(reject).SetTryFunction(try_reject);
+	conn.Register(cast);
+
+	std::vector<LogicalType> types;
+	types.push_back(factory.ParseType("VARIANT"));
+	DataChunk chunk(factory, types);
+	auto variant = chunk.GetVector(0);
+	{
+		VariantWriter writer(factory, variant, 1);
+		writer.BeginArray(1);
+		REQUIRE_THROWS_WITH(writer.AppendInt64(10), Catch::Contains("rejected"));
+		// the row that failed cannot be completed by a later value
+		REQUIRE_THROWS_WITH(writer.AppendInt64(20), Catch::Contains("cannot continue"));
+		REQUIRE_THROWS_WITH(writer.WriteNull(), Catch::Contains("cannot continue"));
+		REQUIRE_THROWS_WITH(writer.Finish(), Catch::Contains("cannot continue"));
+	}
+	REQUIRE(variant.GetSize() == 1);
+	REQUIRE(!VariantReader(variant).Read(0));
+}
+
 TEST_CASE("Stable C++API: VARIANT writer builds nested values", "[cpp_api]") {
 	auto db = Instance(":memory:");
 	auto conn = db.Connect();

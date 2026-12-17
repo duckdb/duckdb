@@ -1,0 +1,40 @@
+# name: test/sql/types/variant/variant_mixed_array_elements.test
+# description: the elements of an ARRAY whose elements have different types keep their stored shape
+# group: [variant]
+
+require json
+
+# TODO: "Force storage" will use default storage version, but variant requires v1.5.0, so skip for now
+require no_force_storage
+
+# an OBJECT whose only key is empty stays an OBJECT
+query IIII
+SELECT CAST(v AS VARCHAR), CAST(v AS JSON), variant_typeof(variant_extract(v, 2)),
+       CAST(variant_extract(variant_extract(v, 2), '') AS VARCHAR)
+FROM (SELECT '[1, {"": 2}]'::JSON::VARIANT AS v);
+----
+[1, {''=2}]	[1,{"":2}]	OBJECT()	2
+
+query II
+SELECT CAST(v AS VARCHAR), CAST(v AS JSON)
+FROM (SELECT '{"a": [{"": 1}, "x"]}'::JSON::VARIANT AS v);
+----
+{'a': [{''=1}, x]}	{"a":[{"":1},"x"]}
+
+# keys that differ only in case are kept in the stored value
+query II
+SELECT CAST(v AS JSON), CAST(variant_extract(variant_extract(variant_extract(v, 1), 2), 'A') AS VARCHAR)
+FROM (SELECT '[[{"a": 1}, {"A": 2}], 9]'::JSON::VARIANT AS v);
+----
+[[{"a":1},{"A":2}],9]	2
+
+# a typed LIST renames the fields to those of its first element, nested or not
+query II
+SELECT CAST('[{"a": 1}, {"A": 2}]'::JSON::VARIANT AS VARCHAR), CAST('[[{"a": 1}, {"A": 2}], 9]'::JSON::VARIANT AS VARCHAR);
+----
+[{'a': 1}, {'a': 2}]	[[{'a': 1}, {'a': 2}], 9]
+
+query I
+SELECT CAST('[1, null, "x", {"k": [1, 2.5]}, [true]]'::JSON::VARIANT AS VARCHAR);
+----
+[1, NULL, x, {'k': [1, 2.5]}, [true]]
