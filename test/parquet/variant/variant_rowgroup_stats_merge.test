@@ -39,7 +39,7 @@ SELECT DISTINCT variant_typeof(v.a) FROM read_parquet('{TEST_DIR}/rg_stats_merge
 ----
 INT64
 
-# The VARIANT_NULL row groups first: the merge order must not matter
+# The VARIANT_NULL row groups first, since the merge order must not matter
 statement ok
 COPY (SELECT * FROM src ORDER BY id DESC) TO '{TEST_DIR}/rg_stats_merge_rev.parquet' (SHREDDING {'v': 'STRUCT(a VARCHAR)'}, ROW_GROUP_SIZE 2048);
 
@@ -48,7 +48,19 @@ SELECT count(v.a), count(*) FILTER (WHERE v.a::VARCHAR = '42') FROM read_parquet
 ----
 7782	410
 
-# Overlay only VARIANT_NULL in every row group: the field is still fully shredded and reads correctly
+# The same merge across files, one row group each, when every file is opened at bind
+statement ok
+COPY (SELECT * FROM src WHERE id < 2048) TO '{TEST_DIR}/rg_stats_merge_real1.parquet' (SHREDDING {'v': 'STRUCT(a VARCHAR)'}, ROW_GROUP_SIZE 2048);
+
+statement ok
+COPY (SELECT * FROM src WHERE id >= 4096 AND id < 6144) TO '{TEST_DIR}/rg_stats_merge_null1.parquet' (SHREDDING {'v': 'STRUCT(a VARCHAR)'}, ROW_GROUP_SIZE 2048);
+
+query I
+SELECT count(*) FROM read_parquet(['{TEST_DIR}/rg_stats_merge_null1.parquet', '{TEST_DIR}/rg_stats_merge_real1.parquet'], union_by_name=true) WHERE v.a::VARCHAR = '42';
+----
+205
+
+# Only VARIANT_NULL in the overlay of every row group, so the field stays fully shredded and reads correctly
 statement ok
 COPY (SELECT * FROM src WHERE id >= 4096) TO '{TEST_DIR}/rg_stats_merge_null.parquet' (SHREDDING {'v': 'STRUCT(a VARCHAR)'}, ROW_GROUP_SIZE 2048);
 

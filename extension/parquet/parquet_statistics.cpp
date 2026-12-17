@@ -482,7 +482,7 @@ static void ConvertUnshreddedStats(BaseStatistics &result, optional_ptr<BaseStat
 		result.SetHasNoNull();
 		return;
 	}
-	//! else: there are real overlay values -> set the value Unknown
+	//! There are real overlay values -> set the stats to unknown, so this node is not fully shredded
 	result.Copy(BaseStatistics::CreateUnknown(LogicalType::UINTEGER));
 }
 
