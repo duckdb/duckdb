@@ -21,6 +21,7 @@ string ThreadLines::Print() const {
 void ThreadLines::Verify() const {
 	bool initialized = false;
 	idx_t last_end_pos = 0;
+	bool last_allow_gap = false;
 	for (auto &line_info : thread_lines) {
 		if (!initialized) {
 			// First run, we just set the initialized to true
@@ -28,10 +29,12 @@ void ThreadLines::Verify() const {
 		} else {
 			if (line_info.second.start_pos == line_info.second.end_pos) {
 				last_end_pos = std::max(last_end_pos, line_info.second.end_pos);
+				last_allow_gap = last_allow_gap || line_info.second.allow_gap;
 				continue;
 			}
-			if (last_end_pos + error_margin < line_info.second.start_pos ||
-			    line_info.second.start_pos + error_margin < last_end_pos) {
+			const bool gap_allowed = last_allow_gap && last_end_pos <= line_info.second.start_pos;
+			if (!gap_allowed && (last_end_pos + error_margin < line_info.second.start_pos ||
+			                     line_info.second.start_pos + error_margin < last_end_pos)) {
 				std::ostringstream error;
 				error << "The Parallel CSV Reader currently does not support a full read on this file." << '\n';
 				error << "To correctly parse this file, please run with the single threaded error (i.e., parallel = "
@@ -41,6 +44,7 @@ void ThreadLines::Verify() const {
 			}
 		}
 		last_end_pos = line_info.second.end_pos;
+		last_allow_gap = line_info.second.allow_gap;
 	}
 }
 

@@ -200,6 +200,11 @@ void StringValueResult::SetComment(StringValueResult &result, idx_t buffer_pos) 
 	if (!result.comment) {
 		result.position_before_comment = buffer_pos;
 		result.comment = true;
+		const auto before_comment = result.states.states[0];
+		result.comment_after_value =
+		    result.cur_col_id > 0 ||
+		    (before_comment != CSVState::NOT_SET && before_comment != CSVState::RECORD_SEPARATOR &&
+		     before_comment != CSVState::CARRIAGE_RETURN && before_comment != CSVState::EMPTY_SPACE);
 	}
 }
 
@@ -225,6 +230,7 @@ bool StringValueResult::UnsetComment(StringValueResult &result, idx_t buffer_pos
 		result.first_line_is_comment = true;
 	}
 	result.comment = false;
+	result.comment_after_value = false;
 	// The next line starts behind the line break that ended the comment
 	result.SetLastPositionAfterNewline(buffer_pos);
 	LinePosition current_line_start = {result.iterator.pos.buffer_idx, result.iterator.pos.buffer_pos,
@@ -2073,7 +2079,10 @@ void StringValueScanner::FinishBoundaryScan(const bool moved_p) {
 		if (result.cur_col_id > 0) {
 			return true;
 		}
-		return !states.IsNotSet() && !states.IsCurrentNewRow() && !states.IsInvalid() && !states.IsComment();
+		if (states.IsComment()) {
+			return result.comment_after_value;
+		}
+		return !states.IsNotSet() && !states.IsCurrentNewRow() && !states.IsInvalid();
 	};
 	bool moved = moved_p;
 	bool oversized_row = false;
@@ -2086,19 +2095,29 @@ void StringValueScanner::FinishBoundaryScan(const bool moved_p) {
 			// the last buffer has no next buffer to wait for
 			TryMoveToNextBuffer();
 		}
-		if (!cur_buffer_handle || cur_buffer_handle->is_last_buffer || result.current_errors.HasError() ||
-		    !row_pending() || iterator.pos.buffer_pos < cur_buffer_handle->actual_size) {
+		const bool split_crlf = states.IsCarriageReturn() &&
+		                        state_machine->dialect_options.state_machine_options.new_line ==
+		                            NewLineIdentifier::CARRY_ON;
+		if (!cur_buffer_handle || cur_buffer_handle->is_last_buffer || (!row_pending() && !split_crlf) ||
+		    iterator.pos.buffer_pos < cur_buffer_handle->actual_size) {
 			break;
 		}
 		if (result.current_line_position.end.buffer_idx != iterator.pos.buffer_idx) {
 			// the row started in an earlier buffer, so it spans a full buffer
-			const idx_t buffer_pos = MinValue<idx_t>(iterator.pos.buffer_pos, cur_buffer_handle->actual_size);
-			LinePosition current_pos = {iterator.pos.buffer_idx, buffer_pos, result.buffer_size};
-			idx_t line_size = current_pos - result.current_line_position.end;
-			result.current_line_position.begin = result.current_line_position.end;
-			result.current_line_position.end = current_pos;
-			result.current_errors.Insert(MAXIMUM_LINE_SIZE, 1, result.chunk_col_id, result.last_position, line_size);
-			oversized_row = true;
+			if (!result.current_errors.HasErrorType(MAXIMUM_LINE_SIZE)) {
+				const idx_t buffer_pos = MinValue<idx_t>(iterator.pos.buffer_pos, cur_buffer_handle->actual_size);
+				LinePosition current_pos = {iterator.pos.buffer_idx, buffer_pos, result.buffer_size};
+				idx_t line_size = current_pos - result.current_line_position.end;
+				result.current_line_position.begin = result.current_line_position.end;
+				result.current_line_position.end = current_pos;
+				result.current_errors.Insert(MAXIMUM_LINE_SIZE, 1, result.chunk_col_id, result.last_position,
+				                              line_size);
+				oversized_row = true;
+				stopped_for_oversized_row = true;
+			}
+			break;
+		}
+		if (result.current_errors.HasError()) {
 			break;
 		}
 		const auto move_result = TryMoveToNextBuffer();
@@ -2165,7 +2184,7 @@ void StringValueScanner::ProcessRemainingBuffers() {
 }
 
 ValidatorLine StringValueScanner::GetValidationLine() {
-	return {start_pos, result.iterator.GetGlobalCurrentPos()};
+	return {start_pos, result.iterator.GetGlobalCurrentPos(), stopped_for_oversized_row};
 }
 
 } // namespace duckdb
