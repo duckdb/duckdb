@@ -28,7 +28,7 @@ data_ptr_t Allocator::DefaultAllocate(PrivateAllocatorData *private_data, idx_t 
 }
 
 data_ptr_t Allocator::DefaultAllocateAligned(idx_t size, idx_t alignment) {
-	return data_ptr_cast(::operator new(NumericCast<size_t>(size), std::align_val_t(alignment)));
+	return data_ptr_cast(::operator new(NumericCast<size_t>(size), std::align_val_t(alignment), std::nothrow));
 }
 
 void Allocator::DefaultFreeAligned(data_ptr_t pointer, idx_t alignment) {

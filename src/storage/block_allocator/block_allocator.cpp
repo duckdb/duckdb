@@ -768,7 +768,7 @@ public:
 		}
 		if (sector_aligned) {
 			if (allocator.UsesDefaultAllocator()) {
-				return Allocator::DefaultAllocateAligned(size, Storage::SECTOR_SIZE);
+				return allocator.AllocateAlignedData(size, Storage::SECTOR_SIZE);
 			}
 			// Custom allocators have no alignment parameter. Keep the original pointer for release.
 			if (size > NumericLimits<idx_t>::Maximum() - ALIGNMENT_PADDING) {
@@ -796,7 +796,7 @@ public:
 	}
 	idx_t FreeAligned(data_ptr_t pointer, idx_t size) {
 		if (allocator.UsesDefaultAllocator()) {
-			Allocator::DefaultFreeAligned(pointer, Storage::SECTOR_SIZE);
+			allocator.FreeAlignedData(pointer, size, Storage::SECTOR_SIZE);
 			return size;
 		}
 		auto base = Load<data_ptr_t>(pointer - sizeof(data_ptr_t));

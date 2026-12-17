@@ -122,14 +122,15 @@ Allocator::Allocator(allocate_function_ptr_t allocate_function_p, free_function_
 Allocator::~Allocator() {
 }
 
-data_ptr_t Allocator::AllocateData(idx_t size) {
+template <class ALLOCATE>
+data_ptr_t Allocator::AllocateDataInternal(idx_t size, ALLOCATE allocate) {
 	D_ASSERT(size > 0);
 	if (size >= MAXIMUM_ALLOC_SIZE) {
 		D_ASSERT(false);
 		throw InternalException("Requested allocation size of %llu is out of range - maximum allocation size is %llu",
 		                        size, MAXIMUM_ALLOC_SIZE);
 	}
-	auto result = allocate_function(private_data.get(), size);
+	auto result = allocate();
 	if (!result) {
 		throw OutOfMemoryException("Failed to allocate block of %llu bytes (bad allocation)", size);
 	}
@@ -141,7 +142,8 @@ data_ptr_t Allocator::AllocateData(idx_t size) {
 	return result;
 }
 
-void Allocator::FreeData(data_ptr_t pointer, idx_t size) {
+template <class FREE>
+void Allocator::FreeDataInternal(data_ptr_t pointer, idx_t size, FREE release) {
 	if (!pointer) {
 		return;
 	}
@@ -151,7 +153,26 @@ void Allocator::FreeData(data_ptr_t pointer, idx_t size) {
 		private_data->debug_info->FreeData(pointer, size);
 	}
 #endif
-	free_function(private_data.get(), pointer, size);
+	release();
+}
+
+data_ptr_t Allocator::AllocateData(idx_t size) {
+	return AllocateDataInternal(size, [&] { return allocate_function(private_data.get(), size); });
+}
+
+void Allocator::FreeData(data_ptr_t pointer, idx_t size) {
+	FreeDataInternal(pointer, size, [&] { free_function(private_data.get(), pointer, size); });
+}
+
+data_ptr_t Allocator::AllocateAlignedData(idx_t size, idx_t alignment) {
+	D_ASSERT(UsesDefaultAllocator());
+	D_ASSERT(alignment && IsPowerOfTwo(alignment));
+	return AllocateDataInternal(size, [&] { return DefaultAllocateAligned(size, alignment); });
+}
+
+void Allocator::FreeAlignedData(data_ptr_t pointer, idx_t size, idx_t alignment) {
+	D_ASSERT(UsesDefaultAllocator());
+	FreeDataInternal(pointer, size, [&] { DefaultFreeAligned(pointer, alignment); });
 }
 
 data_ptr_t Allocator::ReallocateData(data_ptr_t pointer, idx_t old_size, idx_t size) {

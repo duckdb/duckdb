@@ -4,7 +4,6 @@
 
 #include <thread>
 #include <cstdint>
-#include <new>
 
 #if defined(DUCKDB_ENABLE_JEMALLOC)
 #if !defined(WIN32) && INTPTR_MAX == INT64_MAX
@@ -64,11 +63,7 @@ data_ptr_t Allocator::DefaultAllocate(PrivateAllocatorData *private_data, idx_t 
 }
 
 data_ptr_t Allocator::DefaultAllocateAligned(idx_t size, idx_t alignment) {
-	auto result = duckdb_je_mallocx(size, MALLOCX_ALIGN(alignment));
-	if (!result) {
-		throw std::bad_alloc();
-	}
-	return data_ptr_cast(result);
+	return data_ptr_cast(duckdb_je_mallocx(size, MALLOCX_ALIGN(alignment)));
 }
 
 void Allocator::DefaultFreeAligned(data_ptr_t pointer, idx_t) {
