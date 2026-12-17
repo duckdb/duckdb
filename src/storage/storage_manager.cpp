@@ -1498,10 +1498,7 @@ void SingleFileStorageManager::CreateCheckpoint(Context &context, CheckpointOpti
 		checkpoint_context = checkpoint_connection->context.get();
 	}
 	// Bind before the checkpoint starts: a failure after that invalidates the database.
-	if (should_checkpoint &&
-	    !duck_tm.BindIndexesWithCheckpointExemption(
-	        [&]() { return BindIndexesForCheckpoint(checkpoint_context, client_context != nullptr); },
-	        checkpoint_context)) {
+	if (should_checkpoint && !BindIndexesForCheckpoint(checkpoint_context, client_context != nullptr)) {
 		should_checkpoint = false;
 	}
 

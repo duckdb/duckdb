@@ -48,7 +48,6 @@ namespace duckdb {
 ActiveCheckpointWrapper::ActiveCheckpointWrapper(optional_ptr<ClientContext> checkpoint_context_p,
                                                  AttachedDatabase &db_p, DuckTransactionManager &transaction_manager_p)
     : db(db_p), transaction_manager(transaction_manager_p), checkpoint_context(checkpoint_context_p) {
-	(void)db;
 }
 
 ActiveCheckpointWrapper::~ActiveCheckpointWrapper() {
@@ -56,17 +55,13 @@ ActiveCheckpointWrapper::~ActiveCheckpointWrapper() {
 	if (active) {
 		transaction_manager.ResetActiveCheckpoint(false);
 	}
-	if (checkpoint_context && checkpoint_context->transaction.HasActiveTransaction()) {
-		try {
-			checkpoint_context->transaction.Rollback(nullptr);
-		} catch (...) {
-			checkpoint_context->transaction.ClearTransaction();
-		}
-		checkpoint_transaction = nullptr;
-	} else if (checkpoint_transaction) {
+	if (checkpoint_transaction) {
+		// only a checkpoint started by a connection has a checkpoint transaction
 		D_ASSERT(checkpoint_context);
 		transaction_manager.RollbackTransaction(*checkpoint_context, *checkpoint_transaction);
 		checkpoint_transaction = nullptr;
+	}
+	if (checkpoint_context) {
 		checkpoint_context->transaction.ClearTransaction();
 	}
 }
@@ -74,7 +69,10 @@ ActiveCheckpointWrapper::~ActiveCheckpointWrapper() {
 void ActiveCheckpointWrapper::Begin(CheckpointOptions &options) {
 	if (checkpoint_context) {
 		// the start time of the checkpoint transaction defines the visibility for checkpointing
-		auto &transaction = transaction_manager.BeginCheckpointTransaction(*checkpoint_context);
+		checkpoint_context->transaction.BeginTransaction();
+		checkpoint_context->transaction.SetReadOnly();
+		auto &transaction = DuckTransaction::Get(*checkpoint_context, db);
+		transaction.SetIsCheckpointTransaction();
 		checkpoint_transaction = &transaction;
 		// the checkpoint sees every commit before it started
 		D_ASSERT(transaction.view.visibility_bound == VisibilityBound::Before(transaction.start_time));

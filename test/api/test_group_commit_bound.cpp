@@ -3,6 +3,8 @@
 #include "duckdb/common/local_file_system.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/virtual_file_system.hpp"
+#include "duckdb/main/database_manager.hpp"
+#include "duckdb/main/external_resources_manager.hpp"
 #include "duckdb/planner/extension_callback.hpp"
 
 #include <atomic>
@@ -492,36 +494,52 @@ TEST_CASE("A commit that skips the WAL is not visible before its checkpoint comp
 		REQUIRE_FAIL(verify.Query("SELECT count(*) FROM r1_victim"));
 	}
 
-	// 3c) External-resource teardown queued by rolling back an ATTACH during a WAL-skipping checkpoint drains cleanly
-	// after the stall completes
+	// 3c) External-resource teardown that writes to the checkpointed database drains cleanly after locks release,
+	// and multiple queued ordinary waiters respond promptly to Interrupt()
 	{
 		Connection setup(*gated.db);
 		REQUIRE_NO_FAIL(setup.Query("SET checkpoint_threshold='1KB'"));
 		REQUIRE_NO_FAIL(setup.Query("SET auto_checkpoint_skip_wal_threshold=1024"));
 		REQUIRE_NO_FAIL(setup.Query("PRAGMA disable_checkpoint_on_shutdown"));
+		REQUIRE_NO_FAIL(setup.Query("CREATE SEQUENCE main_teardown_seq"));
+		REQUIRE_NO_FAIL(setup.Query("CREATE MACRO skip_wal_checkpoint_bound.main.probe_destroy(h) AS TABLE SELECT "
+		                            "nextval('skip_wal_checkpoint_bound.main.main_teardown_seq') AS status"));
 		REQUIRE_NO_FAIL(setup.Query("ATTACH ':memory:' AS aux_db"));
-		REQUIRE_NO_FAIL(setup.Query("CREATE SEQUENCE aux_db.teardown_probe_seq"));
 		REQUIRE_NO_FAIL(setup.Query("CREATE MACRO aux_db.probe_create(p) AS TABLE SELECT MAP {'id': 'r1'} AS handle"));
 		REQUIRE_NO_FAIL(setup.Query("CREATE MACRO aux_db.probe_status(h) AS TABLE SELECT 'ready' AS state, MAP {'uri': "
 		                            "':memory:', 'attached_db_type': 'duckdb'} AS result"));
-		REQUIRE_NO_FAIL(setup.Query(
-		    "CREATE MACRO aux_db.probe_destroy(h) AS TABLE SELECT nextval('aux_db.teardown_probe_seq') AS status"));
 
 		Connection attach_tx(*gated.db);
 		REQUIRE_NO_FAIL(attach_tx.Query("USE aux_db"));
 		REQUIRE_NO_FAIL(
 		    attach_tx.Query("CALL register_external_resource_type('probe@local', kind := 'catalog', create_function := "
-		                    "'probe_create', status_function := 'probe_status', destroy_function := 'probe_destroy')"));
+		                    "'probe_create', status_function := 'probe_status', destroy_function := "
+		                    "'skip_wal_checkpoint_bound.main.probe_destroy')"));
 		REQUIRE_NO_FAIL(attach_tx.Query("BEGIN"));
 		REQUIRE_NO_FAIL(attach_tx.Query("ATTACH TO NEW TEMPORARY EXTERNAL RESOURCE 'probe@local' AS probe_db"));
 
 		gated.StartWriter("INSERT INTO t SELECT range + 300000 FROM range(" + to_string(ROW_COUNT) + ")");
 
-		// Rolling back while awaiting_checkpoint_commit is true defers DrainPendingTeardowns to the checkpointing
-		// thread so ROLLBACK does not block on StartTransaction.
+		// Two ordinary waiters parked on the checkpoint stall can both be interrupted before checkpoint release
+		Connection waiter1(*gated.db);
+		Connection waiter2(*gated.db);
+		unique_ptr<QueryResult> w1_res;
+		unique_ptr<QueryResult> w2_res;
+		std::thread w1([&]() { w1_res = waiter1.Query("SELECT count(*) FROM t"); });
+		std::thread w2([&]() { w2_res = waiter2.Query("SELECT count(*) FROM t"); });
+		std::this_thread::sleep_for(std::chrono::milliseconds(100));
+		waiter1.Interrupt();
+		waiter2.Interrupt();
+		w1.join();
+		w2.join();
+		REQUIRE_FAIL(w1_res);
+		REQUIRE_FAIL(w2_res);
+
+		// Rolling back while awaiting_checkpoint_commit is true defers the writing teardown until the committing
+		// thread releases both checkpoint_lock and commit_lock.
 		REQUIRE_NO_FAIL(attach_tx.Query("ROLLBACK"));
 		REQUIRE(gated.FinishWriter());
-		REQUIRE(ScalarValue(setup, "SELECT currval('aux_db.teardown_probe_seq')") == 1);
+		REQUIRE(ScalarValue(setup, "SELECT currval('main_teardown_seq')") == 1);
 		REQUIRE_NO_FAIL(attach_tx.Query("USE skip_wal_checkpoint_bound"));
 		REQUIRE_NO_FAIL(setup.Query("DETACH aux_db"));
 	}
@@ -577,6 +595,10 @@ TEST_CASE("Internal checkpoint connection callbacks and setup failures do not de
 				return;
 			}
 			if (fail_open.exchange(false)) {
+				if (instance) {
+					DatabaseManager::Get(*instance).AddPendingTeardown(make_uniq<ResourceDeleter>(
+					    *instance, "fail_open_teardown", Value::INTEGER(1), "probe", "probe"));
+				}
 				throw IOException("injected failure opening the checkpoint connection");
 			}
 			if (query_on_callbacks && query_con) {
@@ -594,6 +616,7 @@ TEST_CASE("Internal checkpoint connection callbacks and setup failures do not de
 				}
 			}
 		}
+		DatabaseInstance *instance = nullptr;
 		std::atomic<bool> fail_open {false};
 		std::atomic<bool> query_on_callbacks {false};
 		Connection *query_con = nullptr;
@@ -620,10 +643,17 @@ TEST_CASE("Internal checkpoint connection callbacks and setup failures do not de
 		REQUIRE_NO_FAIL(con.Query("SET checkpoint_threshold='1KB'"));
 		REQUIRE_NO_FAIL(con.Query("SET auto_checkpoint_skip_wal_threshold=1024"));
 
-		// 1) Failure opening internal checkpoint connection rolls back before publication without exposing rows
+		// 1) Failure opening internal checkpoint connection happens before AppendLocalStorage so a teardown's
+		// committed WAL entry is not truncated on unwind
+		REQUIRE_NO_FAIL(con.Query("CREATE SEQUENCE survive_seq"));
+		REQUIRE_NO_FAIL(
+		    con.Query("CREATE MACRO fail_open_teardown(h) AS TABLE SELECT nextval('survive_seq') AS status"));
+		REQUIRE_NO_FAIL(con.Query("CHECKPOINT"));
+		callback->instance = db.instance.get();
 		callback->fail_open = true;
 		REQUIRE_FAIL(con.Query("INSERT INTO t SELECT 1 FROM range(5000)"));
 		REQUIRE(ScalarValue(cb_con, "SELECT count(*) FROM t") == 1);
+		REQUIRE(ScalarValue(cb_con, "SELECT currval('survive_seq')") == 1);
 
 		// 2) Internal connection callbacks querying the database during open & close finish without self-blocking
 		callback->query_on_callbacks = true;
@@ -637,6 +667,7 @@ TEST_CASE("Internal checkpoint connection callbacks and setup failures do not de
 		DuckDB reopened(path);
 		Connection verify(reopened);
 		REQUIRE(ScalarValue(verify, "SELECT count(*) FROM t") == 5001);
+		REQUIRE(ScalarValue(verify, "SELECT nextval('survive_seq')") == 2);
 	}
 	DeleteDatabase(path);
 }
