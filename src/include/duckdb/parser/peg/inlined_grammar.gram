@@ -2293,7 +2293,10 @@ SimpleSelect <- SelectFrom WhereClause? GroupByClause? HavingClause? WindowClaus
 SelectFrom <- SelectFromClause / FromSelectClause
 SelectFromClause <- SelectClause FromClause?
 FromSelectClause <- FromClause SelectClause?
-WithStatement <- ColIdOrString ColumnAliases? UsingKey? 'AS' Materialized? CTEBody
+WithStatement <- WithMacroStatement / WithCTEStatement
+WithMacroStatement <- MacroOrFunction ColIdOrString MacroDefinition WithMacroOverload*
+WithMacroOverload <- ',' MacroDefinition
+WithCTEStatement <- ColIdOrString ColumnAliases? UsingKey? 'AS' Materialized? CTEBody
 CTEBody <- CTESelectBody / CTEDMLBody
 CTESelectBody <- Parens(SelectStatementInternal)
 CTEDMLBody <- Parens(Statement)
@@ -2521,7 +2524,9 @@ GlobalScope <- 'GLOBAL'
 SetAssignment <- VariableAssign VariableList
 
 VariableAssign <- '=' / 'TO'
-VariableList <- List(Expression)
+VariableList <- List(VariableValue)
+VariableValue <- Expression / VariableOn
+VariableOn <- 'ON'
 
 TransactionStatement <- BeginTransaction / RollbackTransaction / CommitTransaction / JoinTransaction
 

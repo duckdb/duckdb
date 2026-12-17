@@ -40,6 +40,7 @@
 #include "duckdb/storage/table/index_entry.hpp"
 #include "duckdb/storage/table/persistent_table_data.hpp"
 #include "duckdb/storage/table/row_group.hpp"
+#include "duckdb/storage/table/row_version_manager.hpp"
 #include "duckdb/storage/table/scan_state.hpp"
 #include "duckdb/storage/table/update_state.hpp"
 #include "duckdb/storage/table_storage_info.hpp"
@@ -122,6 +123,24 @@ DataTable::DataTable(ClientContext &context, DataTable &parent, ColumnDefinition
 
 	// this table replaces the previous table, hence the parent is no longer the root DataTable
 	parent.version = DataTableVersion::ALTERED;
+}
+
+void DataTable::VerifyDefaultMaterialization(ClientContext &context) const {
+	const auto end = GetNextRowId();
+	if (!end) {
+		return;
+	}
+	// Appends are serialized in commit order, so checking the last vector is sufficient.
+	auto group = row_groups->GetRowGroups()->GetSegment(end - 1)->ReferenceNode();
+	auto versions = group->GetVersionInfoIfLoaded();
+	const auto last_row = group->count - 1;
+	const auto vector_count = last_row % STANDARD_VECTOR_SIZE + 1;
+	ScanOptions options(DuckTransaction::Get(context, db));
+	options.delete_type = DeletedScanType::INCLUDE_ALL_DELETED;
+	if (versions && versions->GetRowCount(options, last_row / STANDARD_VECTOR_SIZE, vector_count) != vector_count) {
+		throw TransactionException("Transaction conflict: concurrent insert into table %s during ADD COLUMN",
+		                           GetTableName());
+	}
 }
 
 DataTable::DataTable(ClientContext &context, DataTable &parent, idx_t removed_column)
@@ -299,12 +318,6 @@ void DataTable::InitializeScan(ClientContext &context, DuckTransaction &transact
 	state.Initialize(column_ids, context, table_filters);
 	row_groups->InitializeScan(context, state.table_state, column_ids, table_filters);
 	local_storage.InitializeScan(context, *this, state.local_state, table_filters);
-}
-
-void DataTable::InitializeScanWithOffset(DuckTransaction &transaction, TableScanState &state,
-                                         const vector<StorageIndex> &column_ids, idx_t start_row, idx_t end_row) {
-	state.Initialize(column_ids);
-	row_groups->InitializeScanWithOffset(db.GetContext(), state.table_state, column_ids, start_row, end_row);
 }
 
 idx_t DataTable::GetRowGroupSize() const {
@@ -734,10 +747,9 @@ void DataTable::Fetch(DuckTransaction &transaction, DataChunk &result, const vec
 	}
 
 	// Mixed: some rows are committed, some are local.
-	// row_groups->Fetch skips local and invisible rows, packing surviving committed rows at 0..fetched_committed-1.
+	// row_groups->Fetch skips local and invisible rows, packing surviving committed rows at 0..result.size()-1.
 	row_groups->Fetch(transaction, result, column_ids, row_identifiers, fetch_count, state);
-	const idx_t fetched_committed = result.size();
-	D_ASSERT(fetched_committed <= committed_count);
+	D_ASSERT(result.size() <= committed_count);
 
 	// Fetch local rows into a separate chunk.
 	auto &allocator = Allocator::Get(db);
@@ -747,20 +759,13 @@ void DataTable::Fetch(DuckTransaction &transaction, DataChunk &result, const vec
 	local_row_ids.Flatten();
 	ColumnFetchState local_fetch_state(state.context);
 	local_storage.FetchChunk(*this, local_row_ids, local_count, column_ids, local_chunk, local_fetch_state);
-	const idx_t fetched_local = local_chunk.size();
-	D_ASSERT(fetched_local <= local_count);
+	D_ASSERT(local_chunk.size() <= local_count);
 
 	// Append surviving local rows after surviving committed rows in the result.
-	if (fetched_local > 0) {
-		for (idx_t col = 0; col < result.ColumnCount(); col++) {
-			VectorOperations::Copy(local_chunk.data[col], result.data[col], fetched_local, 0, fetched_committed);
-		}
-	}
-	const idx_t fetched_total = fetched_committed + fetched_local;
-	result.SetChildCardinality(fetched_total);
+	result.Append(local_chunk);
 
 	// Restore the input order only when every row was fetched
-	if (fetched_total == fetch_count) {
+	if (result.size() == fetch_count) {
 		// Current layout: [committed rows in relative order | local rows in relative order].
 		SelectionVector inv_perm(fetch_count);
 		for (idx_t i = 0; i < committed_count; i++) {
@@ -769,9 +774,7 @@ void DataTable::Fetch(DuckTransaction &transaction, DataChunk &result, const vec
 		for (idx_t j = 0; j < local_count; j++) {
 			inv_perm.set_index(local_sel.get_index(j), committed_count + j);
 		}
-		for (idx_t col = 0; col < result.ColumnCount(); col++) {
-			result.data[col].Slice(inv_perm, fetch_count);
-		}
+		result.Slice(inv_perm, fetch_count);
 	}
 	RowGroup::VerifyScannedValues(result);
 }
@@ -819,7 +822,7 @@ static void VerifyGeneratedExpressionSuccess(ClientContext &context, TableCatalo
 static void VerifyCheckConstraint(ClientContext &context, TableCatalogEntry &table, Expression &expr, DataChunk &chunk,
                                   CheckConstraint &check) {
 	ExpressionExecutor executor(context, expr);
-	Vector result(LogicalType::INTEGER);
+	Vector result(LogicalType::BOOLEAN);
 	try {
 		executor.ExecuteExpression(chunk, result);
 	} catch (std::exception &ex) {
@@ -831,8 +834,8 @@ static void VerifyCheckConstraint(ClientContext &context, TableCatalogEntry &tab
 		throw ConstraintException("CHECK constraint failed on table %s with expression %s (Unknown Error)", table.name,
 		                          check.ToString());
 	} // LCOV_EXCL_STOP
-	for (auto entry : result.Values<int32_t>()) {
-		if (entry.IsValid() && entry.GetValue() == 0) {
+	for (auto entry : result.Values<bool>()) {
+		if (entry.IsValid() && !entry.GetValue()) {
 			throw ConstraintException("CHECK constraint failed on table %s with expression %s", table.name,
 			                          check.ToString());
 		}
@@ -1358,60 +1361,8 @@ void DataTable::FinalizeAppend(DuckTransaction &transaction, TableAppendState &s
 	row_groups->FinalizeAppend(transaction, state);
 }
 
-void DataTable::ScanTableSegment(DuckTransaction &transaction, idx_t row_start, idx_t count,
-                                 const std::function<void(DataChunk &chunk)> &function) {
-	if (count == 0) {
-		return;
-	}
-	idx_t end = row_start + count;
-
-	vector<StorageIndex> column_ids;
-	vector<LogicalType> types;
-	for (idx_t i = 0; i < this->column_definitions.size(); i++) {
-		auto &col = this->column_definitions[i];
-		column_ids.emplace_back(i);
-		types.push_back(col.Type());
-	}
-	DataChunk chunk;
-	chunk.Initialize(Allocator::Get(db), types);
-
-	CreateIndexScanState state;
-
-	InitializeScanWithOffset(transaction, state, column_ids, row_start, row_start + count);
-	auto row_start_aligned =
-	    state.table_state.GetRowGroup()->GetRowStart() + state.table_state.vector_index * STANDARD_VECTOR_SIZE;
-
-	idx_t current_row = row_start_aligned;
-	while (current_row < end) {
-		state.table_state.Scan(chunk, TableScanType::TABLE_SCAN_ALL_ROWS);
-		if (chunk.size() == 0) {
-			break;
-		}
-		idx_t end_row = current_row + chunk.size();
-		// start of chunk is current_row
-		// end of chunk is end_row
-		// figure out if we need to write the entire chunk or just part of it
-		idx_t chunk_start = MaxValue<idx_t>(current_row, row_start);
-		idx_t chunk_end = MinValue<idx_t>(end_row, end);
-		D_ASSERT(chunk_start < chunk_end);
-		idx_t chunk_count = chunk_end - chunk_start;
-		if (chunk_count != chunk.size()) {
-			D_ASSERT(chunk_count <= chunk.size());
-			// need to slice the chunk before insert
-			idx_t start_in_chunk;
-			if (current_row >= row_start) {
-				start_in_chunk = 0;
-			} else {
-				start_in_chunk = row_start - current_row;
-			}
-			SelectionVector sel(start_in_chunk, chunk_count);
-			chunk.Slice(sel, chunk_count);
-			chunk.Verify(GetAttached().GetDatabase());
-		}
-		function(chunk);
-		chunk.Reset();
-		current_row = end_row;
-	}
+void DataTable::ScanTableSegment(idx_t row_start, idx_t count, const std::function<void(DataChunk &chunk)> &function) {
+	row_groups->ScanRange(row_start, count, function);
 }
 
 void DataTable::MergeStorage(RowGroupCollection &data, optional_ptr<StorageCommitState> commit_state) {
@@ -1419,18 +1370,18 @@ void DataTable::MergeStorage(RowGroupCollection &data, optional_ptr<StorageCommi
 	row_groups->Verify();
 }
 
-void DataTable::WriteToLog(DuckTransaction &transaction, WriteAheadLog &log, idx_t row_start, idx_t count,
+void DataTable::WriteToLog(WriteAheadLog &log, idx_t row_start, idx_t count,
                            optional_ptr<StorageCommitState> commit_state) {
 	log.WriteSetTable(QualifiedName(info->GetSchemaPath(), info->GetTableName()));
 	if (!commit_state) {
-		ScanTableSegment(transaction, row_start, count, [&](DataChunk &chunk) { log.WriteInsert(chunk); });
+		ScanTableSegment(row_start, count, [&](DataChunk &chunk) { log.WriteInsert(chunk); });
 		return;
 	}
 
 	idx_t optimistic_count = 0;
 	auto entry = commit_state->GetRowGroupData(*this, row_start, optimistic_count);
 	if (!entry) {
-		ScanTableSegment(transaction, row_start, count, [&](DataChunk &chunk) { log.WriteInsert(chunk); });
+		ScanTableSegment(row_start, count, [&](DataChunk &chunk) { log.WriteInsert(chunk); });
 		return;
 	}
 
@@ -1450,7 +1401,7 @@ void DataTable::WriteToLog(DuckTransaction &transaction, WriteAheadLog &log, idx
 		return;
 	}
 
-	ScanTableSegment(transaction, row_start, count, [&](DataChunk &chunk) { log.WriteInsert(chunk); });
+	ScanTableSegment(row_start, count, [&](DataChunk &chunk) { log.WriteInsert(chunk); });
 }
 
 void DataTable::CommitAppend(transaction_t commit_id, idx_t row_start, idx_t count) {
@@ -1469,7 +1420,7 @@ void DataTable::RevertFailedAppend(TableAppendState &state) {
 	row_groups->RevertFailedAppend(state);
 }
 
-void DataTable::RevertAppend(DuckTransaction &transaction, idx_t start_row, idx_t count) {
+void DataTable::RevertAppend(idx_t start_row, idx_t count) {
 	lock_guard<mutex> lock(append_lock);
 
 	// revert any appends to indexes
@@ -1480,7 +1431,7 @@ void DataTable::RevertAppend(DuckTransaction &transaction, idx_t start_row, idx_
 		auto next_row_id = row_groups->GetNextRowId();
 		D_ASSERT(start_row <= next_row_id);
 		idx_t scan_count = MinValue<idx_t>(count, next_row_id - start_row);
-		ScanTableSegment(transaction, start_row, scan_count, [&](DataChunk &chunk) {
+		ScanTableSegment(start_row, scan_count, [&](DataChunk &chunk) {
 			auto row_id_writer = FlatVector::Writer<row_t>(row_identifiers, chunk.size());
 			for (idx_t i = 0; i < chunk.size(); i++) {
 				row_id_writer.WriteValue(NumericCast<row_t>(current_row_base + i));

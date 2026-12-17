@@ -159,6 +159,9 @@ struct VectorOperations {
 	//===--------------------------------------------------------------------===//
 	// Hash functions
 	//===--------------------------------------------------------------------===//
+	//! Hash of a NULL element in VectorOperations::Hash and CombineHash.
+	static constexpr hash_t NULL_HASH = 0xbf58476d1ce4e5b9;
+
 	// hashes = HASH(input)
 	// FIXME: this "count" needs to go
 	static void Hash(const Vector &input, Vector &hashes, idx_t count);

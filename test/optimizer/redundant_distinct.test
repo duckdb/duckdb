@@ -3,7 +3,7 @@
 # group: [optimizer]
 
 # A DISTINCT / GROUP BY without aggregate functions is planned as an aggregate that only has groups: the plan pins
-# count the `─ Aggregate ─` boxes.
+# count the `─ Aggregate [─┴]` boxes.
 # l / r: duplicate and NULL keys; pk: PRIMARY KEY (c repeats); cpk: composite PRIMARY KEY (a, b), a alone repeats;
 # un: UNIQUE NOT NULL; dblx: DOUBLE with NaN, 0.0 / -0.0, NULLs; rs: NOCASE strings; rv: binary strings
 statement ok
@@ -69,51 +69,51 @@ RESET disabled_optimizers;
 query II
 EXPLAIN SELECT DISTINCT k FROM (SELECT k, count(*) FROM r GROUP BY k);
 ----
-logical_opt	<REGEX>:(?s).*─ Aggregate ─.*
+logical_opt	<REGEX>:(?s).*─ Aggregate [─┴].*
 
 query II
 EXPLAIN SELECT DISTINCT k FROM (SELECT k, count(*) FROM r GROUP BY k);
 ----
-logical_opt	<!REGEX>:(?s).*─ Aggregate ─.*─ Aggregate ─.*
+logical_opt	<!REGEX>:(?s).*─ Aggregate [─┴].*─ Aggregate [─┴].*
 
 # UNIQUE NOT NULL, a composite PRIMARY KEY with all its columns; through a filter and a sample
 query II
 EXPLAIN SELECT DISTINCT k FROM un;
 ----
-logical_opt	<!REGEX>:(?s).*─ Aggregate ─.*
+logical_opt	<!REGEX>:(?s).*─ Aggregate [─┴].*
 
 query II
 EXPLAIN SELECT DISTINCT a, b FROM cpk;
 ----
-logical_opt	<!REGEX>:(?s).*─ Aggregate ─.*
+logical_opt	<!REGEX>:(?s).*─ Aggregate [─┴].*
 
 query II
 EXPLAIN SELECT DISTINCT k FROM pk WHERE c > 1;
 ----
-logical_opt	<!REGEX>:(?s).*─ Aggregate ─.*
+logical_opt	<!REGEX>:(?s).*─ Aggregate [─┴].*
 
 query II
 EXPLAIN SELECT DISTINCT k FROM pk USING SAMPLE 50 PERCENT (bernoulli, 1);
 ----
-logical_opt	<!REGEX>:(?s).*─ Aggregate ─.*
+logical_opt	<!REGEX>:(?s).*─ Aggregate [─┴].*
 
 # the preserved side of a SINGLE join (a scalar subquery that may not return several rows) keeps its key: only
 # the inner DISTINCT is left
 query II
 EXPLAIN SELECT DISTINCT k, (SELECT c FROM pk WHERE pk.k = d.k) FROM (SELECT DISTINCT k FROM r) d;
 ----
-logical_opt	<REGEX>:(?s).*Join Type: SINGLE.*─ Aggregate ─.*
+logical_opt	<REGEX>:(?s).*Join Type: SINGLE.*─ Aggregate [─┴].*
 
 query II
 EXPLAIN SELECT DISTINCT k, (SELECT c FROM pk WHERE pk.k = d.k) FROM (SELECT DISTINCT k FROM r) d;
 ----
-logical_opt	<!REGEX>:(?s).*─ Aggregate ─.*─ Aggregate ─.*
+logical_opt	<!REGEX>:(?s).*─ Aggregate [─┴].*─ Aggregate [─┴].*
 
 # the right side of an INNER join against a key-unique left side keeps its key
 query II
 EXPLAIN SELECT DISTINCT d.k FROM pk p JOIN (SELECT DISTINCT k FROM r) d ON p.k = d.k;
 ----
-logical_opt	<!REGEX>:(?s).*─ Aggregate ─.*─ Aggregate ─.*
+logical_opt	<!REGEX>:(?s).*─ Aggregate [─┴].*─ Aggregate [─┴].*
 
 # ---------------------------------------------------------------------------------------------------------------
 # 2. with the optimizer disabled the aggregates are back
@@ -125,15 +125,15 @@ SET disabled_optimizers = 'redundant_distinct';
 query II
 EXPLAIN SELECT DISTINCT k FROM un;
 ----
-logical_opt	<REGEX>:(?s).*─ Aggregate ─.*
+logical_opt	<REGEX>:(?s).*─ Aggregate [─┴].*
 
 query II
 EXPLAIN SELECT DISTINCT k FROM (SELECT k, count(*) FROM r GROUP BY k);
 ----
-logical_opt	<REGEX>:(?s).*─ Aggregate ─.*─ Aggregate ─.*
+logical_opt	<REGEX>:(?s).*─ Aggregate [─┴].*─ Aggregate [─┴].*
 
 # ---------------------------------------------------------------------------------------------------------------
-# 3. not removed. A removed duplicate elimination replaces one `─ Aggregate ─` box by a projection, so "the aggregate is
+# 3. not removed. A removed duplicate elimination replaces one `─ Aggregate [─┴]` box by a projection, so "the aggregate is
 #    still there" (one box where the query has one, two where it has two) fails if it is removed.
 # ---------------------------------------------------------------------------------------------------------------
 
@@ -146,71 +146,71 @@ RESET disabled_optimizers;
 query II
 EXPLAIN SELECT k, c FROM pk GROUP BY GROUPING SETS ((k), (k, c));
 ----
-logical_opt	<REGEX>:(?s).*─ Aggregate ─.*
+logical_opt	<REGEX>:(?s).*─ Aggregate [─┴].*
 
 query II
 EXPLAIN SELECT k, c FROM pk GROUP BY k, c;
 ----
-logical_opt	<!REGEX>:(?s).*─ Aggregate ─.*
+logical_opt	<!REGEX>:(?s).*─ Aggregate [─┴].*
 
 # a group that is an expression of the key is not a key (k // 2 collides); sibling: the key itself
 query II
 EXPLAIN SELECT k // 2 FROM pk GROUP BY k // 2;
 ----
-logical_opt	<REGEX>:(?s).*─ Aggregate ─.*
+logical_opt	<REGEX>:(?s).*─ Aggregate [─┴].*
 
 query II
 EXPLAIN SELECT k FROM pk GROUP BY k;
 ----
-logical_opt	<!REGEX>:(?s).*─ Aggregate ─.*
+logical_opt	<!REGEX>:(?s).*─ Aggregate [─┴].*
 
 # half of a composite key, a non-key column of a keyed table, a table function (siblings: section 1)
 query II
 EXPLAIN SELECT DISTINCT a FROM cpk;
 ----
-logical_opt	<REGEX>:(?s).*─ Aggregate ─.*
+logical_opt	<REGEX>:(?s).*─ Aggregate [─┴].*
 
 query II
 EXPLAIN SELECT DISTINCT c FROM pk;
 ----
-logical_opt	<REGEX>:(?s).*─ Aggregate ─.*
+logical_opt	<REGEX>:(?s).*─ Aggregate [─┴].*
 
 query II
 EXPLAIN SELECT DISTINCT i FROM range(5) t(i);
 ----
-logical_opt	<REGEX>:(?s).*─ Aggregate ─.*
+logical_opt	<REGEX>:(?s).*─ Aggregate [─┴].*
 
 # a GROUPING() function next to the single grouping set: no key, both aggregates stay
 query II
 EXPLAIN SELECT DISTINCT k FROM (SELECT k, GROUPING(k) AS g FROM r GROUP BY k);
 ----
-logical_opt	<REGEX>:(?s).*─ Aggregate ─.*─ Aggregate ─.*
+logical_opt	<REGEX>:(?s).*─ Aggregate [─┴].*─ Aggregate [─┴].*
 
 # a LEFT join against a side that is not key-unique duplicates the left keys ...
 query II
 EXPLAIN SELECT DISTINCT p.k FROM pk p LEFT JOIN r ON p.k = r.k;
 ----
-logical_opt	<REGEX>:(?s).*─ Aggregate ─.*
+logical_opt	<REGEX>:(?s).*─ Aggregate [─┴].*
 
 # ... the null-extended side of a LEFT join never keeps its keys (two unmatched pk rows give two NULLs); the INNER
 # sibling is in section 1 ...
 query II
 EXPLAIN SELECT DISTINCT d.k FROM pk p LEFT JOIN (SELECT DISTINCT k FROM r) d ON p.k = d.k;
 ----
-logical_opt	<REGEX>:(?s).*─ Aggregate ─.*Join Type: LEFT.*─ Aggregate ─.*
+logical_opt	<REGEX>:(?s).*─ Aggregate [─┴].*Join Type: LEFT.*─ Aggregate [─┴].*
 
 # ... nor does any side of a FULL join
 query II
 EXPLAIN SELECT DISTINCT p.k FROM pk p FULL JOIN (SELECT DISTINCT k FROM r) d ON p.k = d.k;
 ----
-logical_opt	<REGEX>:(?s).*─ Aggregate ─.*Join Type: FULL.*─ Aggregate ─.*
+logical_opt	<REGEX>:(?s).*─ Aggregate [─┴].*Join Type: FULL.*─ Aggregate [─┴].*
 
 # an INNER join keeps a side's keys only through plain-column equalities: an expression key, an inequality
 # (sensitive: pk 1 is below 2 and 5) ...
 query II
 EXPLAIN SELECT DISTINCT p.k FROM pk p JOIN (SELECT DISTINCT k FROM r) d ON p.k = d.k + 1;
 ----
-logical_opt	<REGEX>:(?s).*─ Aggregate ─.*Join Type: INNER.*─ Aggregate ─.*
+logical_opt	<REGEX>:(?s).*─ Aggregate [─┴].*Join Type: INNER.*─ Aggregate [─┴].*
 
 # (join_to_semi_join is switched off for this plan: d only filters p below the DISTINCT, so the join would become a
 # SEMI join)
@@ -220,7 +220,7 @@ SET disabled_optimizers = 'join_to_semi_join';
 query II
 EXPLAIN SELECT DISTINCT p.k FROM pk p JOIN (SELECT DISTINCT k FROM r) d ON p.k < d.k;
 ----
-logical_opt	<REGEX>:(?s).*─ Aggregate ─.*Join Type: INNER.*─ Aggregate ─.*
+logical_opt	<REGEX>:(?s).*─ Aggregate [─┴].*Join Type: INNER.*─ Aggregate [─┴].*
 
 statement ok
 RESET disabled_optimizers;
@@ -229,19 +229,19 @@ RESET disabled_optimizers;
 query II
 EXPLAIN SELECT DISTINCT p.k FROM pk p JOIN (SELECT DISTINCT k FROM r) d ON p.k = d.k;
 ----
-logical_opt	<!REGEX>:(?s).*─ Aggregate ─.*─ Aggregate ─.*
+logical_opt	<!REGEX>:(?s).*─ Aggregate [─┴].*─ Aggregate [─┴].*
 
 # an AsOf join proves nothing
 query II
 EXPLAIN SELECT DISTINCT p.k FROM pk p ASOF JOIN (SELECT DISTINCT k FROM r) d ON p.k >= d.k;
 ----
-logical_opt	<REGEX>:(?s).*─ Aggregate ─.*─ Asof Join ─.*─ Aggregate ─.*
+logical_opt	<REGEX>:(?s).*─ Aggregate [─┴].*─ Asof Join ─.*─ Aggregate [─┴].*
 
 # a cross product duplicates the keys
 query II
 EXPLAIN SELECT DISTINCT p.k FROM pk p, (SELECT 1 UNION ALL SELECT 2) x;
 ----
-logical_opt	<REGEX>:(?s).*─ Aggregate ─.*─ Cross Product ─.*
+logical_opt	<REGEX>:(?s).*─ Aggregate [─┴].*─ Cross Product ─.*
 
 # ---------------------------------------------------------------------------------------------------------------
 # 4. results ("sensitive": a removed aggregate would
@@ -548,34 +548,34 @@ SELECT count(*) FROM (SELECT DISTINCT x FROM (SELECT [k, c] AS x FROM r GROUP BY
 query II
 EXPLAIN SELECT DISTINCT k FROM r INTERSECT SELECT DISTINCT k FROM l;
 ----
-logical_opt	<!REGEX>:(?s).*─ Aggregate ─.*─ Aggregate ─.*─ Aggregate ─.*
+logical_opt	<!REGEX>:(?s).*─ Aggregate [─┴].*─ Aggregate [─┴].*─ Aggregate [─┴].*
 
 query II
 EXPLAIN SELECT DISTINCT k FROM r INTERSECT SELECT DISTINCT k FROM l;
 ----
-logical_opt	<REGEX>:(?s).*─ Comparison Join ─.*─ Aggregate ─.*─ Aggregate ─.*
+logical_opt	<REGEX>:(?s).*─ Comparison Join ─.*─ Aggregate [─┴].*─ Aggregate [─┴].*
 
 query II
 EXPLAIN SELECT DISTINCT k FROM r EXCEPT SELECT DISTINCT k FROM l;
 ----
-logical_opt	<!REGEX>:(?s).*─ Aggregate ─.*ANTI.*
+logical_opt	<!REGEX>:(?s).*─ Aggregate [─┴].*ANTI.*
 
 # the inputs are not distinct: the DISTINCT above the join stays
 query II
 EXPLAIN SELECT k FROM r INTERSECT SELECT k FROM l;
 ----
-logical_opt	<REGEX>:(?s).*─ Aggregate ─.*SEMI.*
+logical_opt	<REGEX>:(?s).*─ Aggregate [─┴].*SEMI.*
 
 query II
 EXPLAIN SELECT k FROM r EXCEPT SELECT k FROM l;
 ----
-logical_opt	<REGEX>:(?s).*─ Aggregate ─.*ANTI.*
+logical_opt	<REGEX>:(?s).*─ Aggregate [─┴].*ANTI.*
 
 # a UNION ALL of distinct inputs is not distinct
 query II
 EXPLAIN SELECT DISTINCT k FROM (SELECT DISTINCT k FROM r UNION ALL SELECT DISTINCT k FROM l);
 ----
-logical_opt	<REGEX>:(?s).*─ Aggregate ─.*─ Union ─.*
+logical_opt	<REGEX>:(?s).*─ Aggregate [─┴].*─ Union ─.*
 
 query I
 SELECT * FROM (SELECT DISTINCT k FROM r INTERSECT SELECT DISTINCT k FROM l) ORDER BY ALL;
@@ -631,17 +631,17 @@ CREATE SEQUENCE vs;
 query II
 EXPLAIN SELECT k, min(c) FROM (SELECT k, c FROM r GROUP BY k, c) GROUP BY k;
 ----
-logical_opt	<REGEX>:(?s).*─ Aggregate ─.*─ Aggregate ─.*
+logical_opt	<REGEX>:(?s).*─ Aggregate [─┴].*─ Aggregate [─┴].*
 
 query II
 EXPLAIN SELECT max(a + 1) FROM (SELECT DISTINCT a FROM vt);
 ----
-logical_opt	<REGEX>:(?s).*─ Aggregate ─.*─ Aggregate ─.*
+logical_opt	<REGEX>:(?s).*─ Aggregate [─┴].*─ Aggregate [─┴].*
 
 query II
 EXPLAIN SELECT max(nextval('vs')) FROM (SELECT DISTINCT a FROM vt);
 ----
-logical_opt	<REGEX>:(?s).*─ Aggregate ─.*─ Aggregate ─.*
+logical_opt	<REGEX>:(?s).*─ Aggregate [─┴].*─ Aggregate [─┴].*
 
 # two rows are left after the DISTINCT: the sequence advances twice, not ten times
 query I
@@ -673,7 +673,7 @@ INSERT INTO chain SELECT range FROM range(30);
 query II
 EXPLAIN SELECT DISTINCT t0.k FROM chain t0 JOIN chain t1 ON t0.k = t1.k JOIN chain t2 ON t1.k = t2.k JOIN chain t3 ON t2.k = t3.k JOIN chain t4 ON t3.k = t4.k JOIN chain t5 ON t4.k = t5.k JOIN chain t6 ON t5.k = t6.k JOIN chain t7 ON t6.k = t7.k JOIN chain t8 ON t7.k = t8.k JOIN chain t9 ON t8.k = t9.k JOIN chain t10 ON t9.k = t10.k JOIN chain t11 ON t10.k = t11.k JOIN chain t12 ON t11.k = t12.k JOIN chain t13 ON t12.k = t13.k JOIN chain t14 ON t13.k = t14.k JOIN chain t15 ON t14.k = t15.k JOIN chain t16 ON t15.k = t16.k JOIN chain t17 ON t16.k = t17.k JOIN chain t18 ON t17.k = t18.k JOIN chain t19 ON t18.k = t19.k JOIN chain t20 ON t19.k = t20.k JOIN chain t21 ON t20.k = t21.k JOIN chain t22 ON t21.k = t22.k JOIN chain t23 ON t22.k = t23.k JOIN chain t24 ON t23.k = t24.k JOIN chain t25 ON t24.k = t25.k JOIN chain t26 ON t25.k = t26.k JOIN chain t27 ON t26.k = t27.k JOIN chain t28 ON t27.k = t28.k JOIN chain t29 ON t28.k = t29.k JOIN chain t30 ON t29.k = t30.k;
 ----
-logical_opt	<!REGEX>:(?s).*─ Aggregate ─.*
+logical_opt	<!REGEX>:(?s).*─ Aggregate [─┴].*
 
 query II
 SELECT count(*), sum(k) FROM (SELECT DISTINCT t0.k FROM chain t0 JOIN chain t1 ON t0.k = t1.k JOIN chain t2 ON t1.k = t2.k JOIN chain t3 ON t2.k = t3.k JOIN chain t4 ON t3.k = t4.k JOIN chain t5 ON t4.k = t5.k JOIN chain t6 ON t5.k = t6.k JOIN chain t7 ON t6.k = t7.k JOIN chain t8 ON t7.k = t8.k JOIN chain t9 ON t8.k = t9.k JOIN chain t10 ON t9.k = t10.k JOIN chain t11 ON t10.k = t11.k JOIN chain t12 ON t11.k = t12.k JOIN chain t13 ON t12.k = t13.k JOIN chain t14 ON t13.k = t14.k JOIN chain t15 ON t14.k = t15.k JOIN chain t16 ON t15.k = t16.k JOIN chain t17 ON t16.k = t17.k JOIN chain t18 ON t17.k = t18.k JOIN chain t19 ON t18.k = t19.k JOIN chain t20 ON t19.k = t20.k JOIN chain t21 ON t20.k = t21.k JOIN chain t22 ON t21.k = t22.k JOIN chain t23 ON t22.k = t23.k JOIN chain t24 ON t23.k = t24.k JOIN chain t25 ON t24.k = t25.k JOIN chain t26 ON t25.k = t26.k JOIN chain t27 ON t26.k = t27.k JOIN chain t28 ON t27.k = t28.k JOIN chain t29 ON t28.k = t29.k JOIN chain t30 ON t29.k = t30.k);
@@ -693,13 +693,13 @@ INSERT INTO rd_nullable VALUES (NULL), (NULL), (1);
 query II
 EXPLAIN SELECT DISTINCT k FROM rd_nullable;
 ----
-logical_opt	<REGEX>:(?s).*─ Aggregate ─.*
+logical_opt	<REGEX>:(?s).*─ Aggregate [─┴].*
 
 # sensitive: the two NULL rows collapse to one, a removed aggregate would count 3
 query II
 EXPLAIN SELECT count(*) FROM (SELECT DISTINCT k FROM rd_nullable);
 ----
-logical_opt	<REGEX>:(?s).*─ Aggregate ─.*─ Aggregate ─.*
+logical_opt	<REGEX>:(?s).*─ Aggregate [─┴].*─ Aggregate [─┴].*
 
 query I
 SELECT count(*) FROM (SELECT DISTINCT k FROM rd_nullable);
