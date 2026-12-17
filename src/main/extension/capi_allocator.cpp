@@ -70,7 +70,7 @@ constexpr idx_t SLOT_SHARED = NumericLimits<idx_t>::Maximum();
 
 // Constant-initialized and trivially destructible, so reading it costs a single TLS lookup, and it stays readable while
 // thread-local destructors of other libraries free memory.
-thread_local idx_t thread_slot = SLOT_UNASSIGNED;
+thread_local idx_t thread_slot = SLOT_UNASSIGNED; // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
 
 struct ThreadSlotRelease {
 	~ThreadSlotRelease() {
@@ -201,11 +201,11 @@ struct ExtensionAllocatorData : ScopedAllocatorData {
 
 struct DatabaseAllocatorData : ScopedAllocatorData {
 	explicit DatabaseAllocatorData(DatabaseInstance &instance)
-	    : ScopedAllocatorData(false), db(instance.shared_from_this()), allocator(Allocator::Get(instance)),
+	    : ScopedAllocatorData(false), allocator(Allocator::Get(instance)),
 	      manager(BufferManager::GetBufferManager(instance)) {
 	}
 
-	shared_ptr<DatabaseInstance> db;
+	//! Borrowed, so that a handle in database-owned state such as function user data does not keep the database open.
 	Allocator &allocator;
 	BufferManager &manager;
 
@@ -310,6 +310,10 @@ struct PaddedAllocation {
 };
 
 #ifdef DUCKDB_ENABLE_JEMALLOC
+ScopedAllocatorData &GetData(Allocator &allocator) {
+	return allocator.GetPrivateData()->Cast<ScopedAllocatorData>();
+}
+
 //! Process-global blocks straight from jemalloc, which aligns them itself and frees them by size.
 struct JemallocAllocation {
 	static bool FitsLimit(idx_t size, idx_t alignment) {
@@ -407,10 +411,6 @@ private:
 	static constexpr idx_t LARGE_BLOCK_SIZE = 16384;
 };
 #endif
-
-ScopedAllocatorData &GetData(Allocator &allocator) {
-	return allocator.GetPrivateData()->Cast<ScopedAllocatorData>();
-}
 
 //! Raw functions for allocators without a jemalloc fast path. Their state is the Allocator.
 struct CheckedRawFunctions {

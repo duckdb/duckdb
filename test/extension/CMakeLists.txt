@@ -115,6 +115,21 @@ target_include_directories(cpp_api_demo_fail_loadable_extension
 target_link_libraries(cpp_api_demo_fail_loadable_extension
                       duckdb_cpp_api_loadable)
 
+# A V2 C API extension written against the C header, holding memory from an
+# extension allocator.
+build_loadable_extension_directory(
+  capi_v2_allocator_demo
+  "C_STRUCT_UNSTABLE"
+  test/extension
+  "default-version"
+  ""
+  ${PARAMETERS}
+  capi_v2_allocator_demo.cpp)
+target_compile_definitions(
+  capi_v2_allocator_demo_loadable_extension
+  PRIVATE DUCKDB_EXTENSION_NAME=capi_v2_allocator_demo
+          DUCKDB_EXTENSION_API_VERSION_UNSTABLE=${DUCKDB_NORMALIZED_VERSION})
+
 if(NOT WIN32 AND NOT SUN)
   build_loadable_extension_directory(
     loadable_extension_optimizer_demo

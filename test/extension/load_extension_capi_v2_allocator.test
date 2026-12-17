@@ -1,0 +1,48 @@
+# name: test/extension/load_extension_capi_v2_allocator.test
+# description: Memory of a V2 C API extension allocator is attributed to the extension, whatever alias it is loaded under
+# group: [extension]
+
+require notmingw
+
+require skip_reload
+
+require allow_unsigned_extensions
+
+statement ok
+LOAD '{BUILD_DIRECTORY}/test/extension/capi_v2_allocator_demo.duckdb_extension' AS foo
+
+query TI
+SELECT * FROM duckdb_extension_memory();
+----
+capi_v2_allocator_demo	1048576
+
+# The second load registers the shared allocator again, under the same original name
+statement ok
+LOAD '{BUILD_DIRECTORY}/test/extension/capi_v2_allocator_demo.duckdb_extension' AS bar
+
+query TI
+SELECT * FROM duckdb_extension_memory();
+----
+capi_v2_allocator_demo	1048576
+
+# Another database loads it under yet another alias
+load
+
+statement ok
+LOAD '{BUILD_DIRECTORY}/test/extension/capi_v2_allocator_demo.duckdb_extension' AS baz
+
+query TI
+SELECT * FROM duckdb_extension_memory();
+----
+capi_v2_allocator_demo	1048576
+
+# And without an alias
+load
+
+statement ok
+LOAD '{BUILD_DIRECTORY}/test/extension/capi_v2_allocator_demo.duckdb_extension'
+
+query TI
+SELECT * FROM duckdb_extension_memory();
+----
+capi_v2_allocator_demo	1048576

@@ -13,3 +13,16 @@ query I
 SELECT count(*) FROM duckdb_extension_memory();
 ----
 0
+
+# The counters are live, so two scans in one query are never shared
+statement ok
+SET explain_output='optimized_only';
+
+statement ok
+SET disabled_optimizers='set_operation_aggregate';
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT * FROM duckdb_extension_memory() INTERSECT ALL SELECT * FROM duckdb_extension_memory();
+----
+logical_opt	<!REGEX>:.*__common_subplan_.*

@@ -30,13 +30,16 @@ static unique_ptr<GlobalTableFunctionState> DuckDBExtensionMemoryInit(ClientCont
                                                                       TableFunctionInitInput &input) {
 	auto result = make_uniq<DuckDBExtensionMemoryData>();
 	auto &manager = ExtensionManager::Get(context);
+	// Allocators are attributed to the original extension name, so aliases of one extension share a single row.
+	unordered_set<string> seen;
 	for (auto &name : manager.GetExtensions()) {
 		auto info = manager.GetExtensionInfo(name);
-		if (info && info->is_loaded) {
-			auto usage = CApiAllocator::GetUsage(info->orig_ext_name);
-			if (usage.IsValid()) {
-				result->entries.push_back({name, usage.GetIndex()});
-			}
+		if (!info || !info->is_loaded || !seen.insert(info->orig_ext_name).second) {
+			continue;
+		}
+		auto usage = CApiAllocator::GetUsage(info->orig_ext_name);
+		if (usage.IsValid()) {
+			result->entries.push_back({info->orig_ext_name, usage.GetIndex()});
 		}
 	}
 	return std::move(result);
@@ -55,8 +58,11 @@ static void DuckDBExtensionMemoryFunction(ClientContext &context, TableFunctionI
 }
 
 void DuckDBExtensionMemoryFun::RegisterFunction(BuiltinFunctions &set) {
-	set.AddFunction(TableFunction("duckdb_extension_memory", {}, DuckDBExtensionMemoryFunction,
-	                              DuckDBExtensionMemoryBind, DuckDBExtensionMemoryInit));
+	TableFunction extension_memory_fun("duckdb_extension_memory", {}, DuckDBExtensionMemoryFunction,
+	                                   DuckDBExtensionMemoryBind, DuckDBExtensionMemoryInit);
+	// reads live allocator counters
+	extension_memory_fun.stability = FunctionStability::VOLATILE;
+	set.AddFunction(std::move(extension_memory_fun));
 }
 
 } // namespace duckdb
