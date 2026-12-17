@@ -51,11 +51,8 @@ SELECT a FROM t2;
 statement ok
 DELETE FROM t;
 
-# Keywords that are expressions are still read as expressions
-statement ok
-COPY t TO '{TEMP_DIR}/out.csv' (FORMAT csv, HEADER false);
-
-query I
-SELECT count(*) FROM read_csv('{TEMP_DIR}/out.csv', header = false, columns = {'line': 'VARCHAR'});
+# NULL is a keyword that is also an expression, so it stays the NULL literal rather than the word 'NULL'
+statement error
+COPY t TO '{TEMP_DIR}/out.csv' (FORMAT csv, NULLSTR NULL);
 ----
-0
+NULL is not supported as a valid option for COPY option "nullstr"
