@@ -875,8 +875,8 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_allocator_get_raw_functions(duckdb_v2_all
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
 /*!
  * Creates an allocator for process-global extension memory, e.g. a Rust global allocator. It remains usable after every
- * database has closed. Its backing bytes are counted per extension in `duckdb_extension_memory()`, shared across loads,
- * and do not count towards any database's memory limit.
+ * database has closed. Its backing bytes are counted per extension in `duckdb_extension_memory()`, shared across loads
+ * and listed under the extension's name rather than its alias, and do not count towards any database's memory limit.
  *
  * A statically linked extension may pass NULL before its entrypoint runs. The allocator is immediately usable, but its
  * bytes are not reported until `duckdb_v2_allocator_register_extension()` associates it with an extension.
@@ -899,8 +899,8 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_allocator_create_with_extension(duckdb_v2
 /*!
  * Attributes a process-global allocator to the loading extension, including allocations that are already live. This
  * does not replace the allocator or change how its memory is freed. Repeated registration with the same extension
- * succeeds, including from another database. Registering to a different extension or registering a database-scoped
- * allocator returns ERROR_INPUT_INVALID and leaves the allocator unchanged.
+ * succeeds, including from another database or under another alias. Registering to a different extension or registering
+ * a database-scoped allocator returns ERROR_INPUT_INVALID and leaves the allocator unchanged.
  *
  * history:
  * - unstable: v2.0.0
@@ -919,7 +919,10 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_allocator_register_extension(duckdb_v2_al
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
 /*!
  * Creates an allocator charged to the connection's database under the EXTENSION tag of `duckdb_memory()`. Allocations
- * respect that database's memory limit. The handle keeps the database alive, not the connection.
+ * respect that database's memory limit.
+ *
+ * The handle borrows the database, not the connection: destroy it before the database closes. It may live in state the
+ * database owns, such as function user data, which is destroyed while the database can still take its memory back.
  *
  * history:
  * - unstable: v2.0.0
@@ -938,8 +941,8 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_allocator_create_with_connection(duckdb_v
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
 /*!
  * Creates an allocator for the context's database with the same accounting and memory limit as
- * `duckdb_v2_allocator_create_with_connection()`. The handle keeps the database alive and remains usable after the
- * callback returns.
+ * `duckdb_v2_allocator_create_with_connection()`. The handle remains usable after the callback returns, and borrows the
+ * database like one created from a connection.
  *
  * history:
  * - unstable: v2.0.0
@@ -957,8 +960,8 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_allocator_create_with_context(duckdb_v2_c
 
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
 /*!
- * Releases the allocator handle and sets it to NULL. This does not free outstanding allocations or reset shared
- * accounting. Safe to call with NULL or an already-NULL handle.
+ * Releases the allocator handle and sets it to NULL. Every allocation made through the handle must be freed first. Safe
+ * to call with NULL or an already-NULL handle.
  *
  * history:
  * - unstable: v2.0.0
@@ -1033,10 +1036,12 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_allocator_alloc_zeroed(duckdb_v2_allocato
  * @param ptr The memory to release, or NULL.
  * @param size The size `ptr` was allocated with.
  * @param align The alignment `ptr` was allocated with.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
  * @return DUCKDB_V2_ERROR
  */
 DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_allocator_dealloc(duckdb_v2_allocator_handle allocator, void *ptr, idx_t size,
-                                                         idx_t align);
+                                                         idx_t align, duckdb_v2_error_info_handle *err);
 #endif
 
 #if DUCKDB_V2_API_ALLOW_UNSTABLE

@@ -26,8 +26,8 @@ callbacks:
 
   allocator_raw_dealloc:
     description: |
-      Releases memory obtained through the same `[[allocator_raw_functions]]` or the allocator they came from, with
-      the size and alignment it was allocated with. `ptr` must not be NULL. Never throws.
+      Releases memory obtained through the same `[[allocator_raw_functions]]` or the allocator they came from, with the
+      size and alignment it was allocated with. `ptr` must not be NULL. Never throws.
     return_type: void
     parameters:
       state:
@@ -98,10 +98,9 @@ structs:
 functions:
   allocator_get_raw_functions:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-19" ]
+      - ["unstable", "v2.0.0", "2026-11-19"]
     description: |
-      Retrieves the allocation functions behind an allocator, which allocate without argument checks or error
-      reporting.
+      Retrieves the allocation functions behind an allocator, which allocate without argument checks or error reporting.
 
       Returns ERROR_INPUT_INVALID if `allocator` or `out_functions` is NULL.
     role: method
@@ -119,7 +118,8 @@ functions:
         type: error_info
         indirection: 1
         kind: OUT
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   allocator_create_with_extension:
@@ -128,7 +128,8 @@ functions:
     description: |
       Creates an allocator for process-global extension memory, e.g. a Rust global allocator. It remains usable after
       every database has closed. Its backing bytes are counted per extension in `duckdb_extension_memory()`, shared
-      across loads, and do not count towards any database's memory limit.
+      across loads and listed under the extension's name rather than its alias, and do not count towards any database's
+      memory limit.
 
       A statically linked extension may pass NULL before its entrypoint runs. The allocator is immediately usable, but
       its bytes are not reported until `[[allocator_register_extension]]` associates it with an extension.
@@ -157,8 +158,8 @@ functions:
     description: |
       Attributes a process-global allocator to the loading extension, including allocations that are already live. This
       does not replace the allocator or change how its memory is freed. Repeated registration with the same extension
-      succeeds, including from another database. Registering to a different extension or registering a database-scoped
-      allocator returns ERROR_INPUT_INVALID and leaves the allocator unchanged.
+      succeeds, including from another database or under another alias. Registering to a different extension or
+      registering a database-scoped allocator returns ERROR_INPUT_INVALID and leaves the allocator unchanged.
     role: method
     belongs_to: allocator
     parameters:
@@ -181,7 +182,11 @@ functions:
       - ["unstable", "v2.0.0", "2026-11-18"]
     description: |
       Creates an allocator charged to the connection's database under the EXTENSION tag of `duckdb_memory()`.
-      Allocations respect that database's memory limit. The handle keeps the database alive, not the connection.
+      Allocations respect that database's memory limit.
+
+      The handle borrows the database, not the connection: destroy it before the database closes. It may live in state
+      the database owns, such as function user data, which is destroyed while the database can still take its memory
+      back.
     role: constructor
     belongs_to: allocator
     parameters:
@@ -206,8 +211,8 @@ functions:
       - ["unstable", "v2.0.0", "2026-11-18"]
     description: |
       Creates an allocator for the context's database with the same accounting and memory limit as
-      `[[allocator_create_with_connection]]`. The handle keeps the database alive and remains usable after the callback
-      returns.
+      `[[allocator_create_with_connection]]`. The handle remains usable after the callback returns, and borrows the
+      database like one created from a connection.
     role: constructor
     belongs_to: allocator
     parameters:
@@ -231,8 +236,8 @@ functions:
     lifecycle:
       - ["unstable", "v2.0.0", "2026-11-18"]
     description: |
-      Releases the allocator handle and sets it to NULL. This does not free outstanding allocations or reset shared
-      accounting. Safe to call with NULL or an already-NULL handle.
+      Releases the allocator handle and sets it to NULL. Every allocation made through the handle must be freed first.
+      Safe to call with NULL or an already-NULL handle.
     role: destructor
     belongs_to: allocator
     parameters:
@@ -337,6 +342,12 @@ functions:
       align:
         type: idx
         description: The alignment `ptr` was allocated with.
+      err:
+        type: error_info
+        indirection: 1
+        kind: OUT
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   allocator_realloc:

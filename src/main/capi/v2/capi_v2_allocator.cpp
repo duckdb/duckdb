@@ -20,7 +20,8 @@ duckdb_v2_allocator_handle Convert(unique_ptr<Allocator> allocator) {
 namespace {
 
 void RegisterExtensionAllocator(Allocator &allocator, duckdb_v2_extension_handle extension) {
-	auto &name = GetExtensionLoader(extension).GetRegisteredExtensionName();
+	// Keyed by the original name: the allocator outlives the load, and every alias of the extension shares it.
+	auto &name = GetExtensionLoader(extension).GetExtensionName();
 	CApiAllocator::Register(allocator, ExtensionHelper::GetExtensionName(name.GetIdentifierName()));
 }
 
@@ -124,8 +125,8 @@ DUCKDB_V2_ERROR duckdb_v2_allocator_alloc_zeroed(duckdb_v2_allocator_handle allo
 	return WithErrorHandler(err, [&]() { *out_ptr = Allocate(*Convert(allocator), size, align, true); });
 }
 
-DUCKDB_V2_ERROR duckdb_v2_allocator_dealloc(duckdb_v2_allocator_handle allocator, void *ptr, idx_t size, idx_t align) {
-	duckdb_v2_error_info_handle *err = nullptr;
+DUCKDB_V2_ERROR duckdb_v2_allocator_dealloc(duckdb_v2_allocator_handle allocator, void *ptr, idx_t size, idx_t align,
+                                            duckdb_v2_error_info_handle *err) {
 	DUCKDB_CHECK_ARG(allocator);
 	return WithErrorHandler(err, [&]() {
 		CheckAlignment(align);

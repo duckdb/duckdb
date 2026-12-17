@@ -2054,7 +2054,7 @@ typedef struct {
 	DUCKDB_V2_ERROR(*duckdb_v2_allocator_create_with_extension)
 	(duckdb_v2_extension_handle extension, duckdb_v2_allocator_handle *out_allocator, duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR(*duckdb_v2_allocator_dealloc)
-	(duckdb_v2_allocator_handle allocator, void *ptr, idx_t size, idx_t align);
+	(duckdb_v2_allocator_handle allocator, void *ptr, idx_t size, idx_t align, duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR (*duckdb_v2_allocator_destroy)(duckdb_v2_allocator_handle *allocator);
 	DUCKDB_V2_ERROR(*duckdb_v2_allocator_realloc)
 	(duckdb_v2_allocator_handle allocator, void *ptr, idx_t old_size, idx_t align, idx_t new_size, void **out_ptr,
