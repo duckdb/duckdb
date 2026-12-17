@@ -988,10 +988,17 @@ TEST_CASE("Arena pressure still exports when the reservation cannot grow enough"
 		auto &local = fixture.Local();
 		auto &global = fixture.Global();
 		auto &ht = *local.ht;
-		const Value payload(string(8 * 1024 * 1024 / STANDARD_VECTOR_SIZE, 'p'));
+		// Grow the arena by the same bytes at every vector size, in small chunks
+		const idx_t payload_width = MinValue<idx_t>(2048, MaxValue<idx_t>(131072 / STANDARD_VECTOR_SIZE, 64));
+		const Value payload(string(payload_width, 'p'));
 		fixture.SetPayload(payload);
-		ht.AddChunk(fixture.chunk, fixture.payload, fixture.filter);
-		CountArenaSize(global, local);
+		const idx_t pressure_rounds = 16 * 1024 * 1024 / (STANDARD_VECTOR_SIZE * payload_width) + 1;
+		idx_t rounds = 0;
+		for (; rounds < pressure_rounds && !global.StatePressureExceeded(local); rounds++) {
+			fixture.Keys(0, STANDARD_VECTOR_SIZE);
+			ht.AddChunk(fixture.chunk, fixture.payload, fixture.filter);
+			CountArenaSize(global, local);
+		}
 		REQUIRE(global.StatePressureExceeded(local));
 
 		fixture.SetPayload(Value(LogicalType::VARCHAR));
@@ -1002,7 +1009,13 @@ TEST_CASE("Arena pressure still exports when the reservation cannot grow enough"
 		REQUIRE_FALSE((local.contribution->exported_bytes == 0));
 		REQUIRE(ht.GetAggregateAllocator()->AllocationSize() == 0);
 		fixture.Combine(0);
-		REQUIRE(fixture.ScanGroupCount(payload) == STANDARD_VECTOR_SIZE);
+		// Each round appended the payload to every group
+		string aggregate;
+		for (idx_t i = 0; i < rounds; i++) {
+			aggregate += (i ? "," : "") + payload.ToString();
+		}
+		const Value expected(aggregate);
+		REQUIRE(fixture.ScanGroupCount(expected) == STANDARD_VECTOR_SIZE);
 	}
 }
 
@@ -1014,9 +1027,14 @@ TEST_CASE("Arenas stay resident while they fit the limit minus derived transient
 	auto &local = fixture.Local();
 	auto &global = fixture.Global();
 	auto &ht = *local.ht;
-	fixture.SetPayload(Value(string(8 * 1024 * 1024 / STANDARD_VECTOR_SIZE, 'p')));
-	ht.AddChunk(fixture.chunk, fixture.payload, fixture.filter);
-	CountArenaSize(global, local);
+	const idx_t payload_width = MinValue<idx_t>(2048, MaxValue<idx_t>(131072 / STANDARD_VECTOR_SIZE, 64));
+	fixture.SetPayload(Value(string(payload_width, 'p')));
+	const idx_t grow_rounds = 12 * 1024 * 1024 / (STANDARD_VECTOR_SIZE * payload_width) + 1;
+	for (idx_t i = 0; i < grow_rounds; i++) {
+		fixture.Keys(0, STANDARD_VECTOR_SIZE);
+		ht.AddChunk(fixture.chunk, fixture.payload, fixture.filter);
+		CountArenaSize(global, local);
+	}
 	REQUIRE(ht.GetAggregateAllocator()->AllocationSize() > global.memory_limit / 8);
 	REQUIRE_FALSE(global.StatePressureExceeded(local));
 }
@@ -1211,7 +1229,9 @@ TEST_CASE("A first export routes its batch to the sink-wide target width", "[rad
 	// Sink until the first export
 	fixture.SetPayload(Value(string(2048, 'p')));
 	idx_t offset = 0;
-	for (idx_t round = 0; round < 10000 && local.contribution->exported_bytes == 0; round++) {
+	// At most 1GB of payload, four times the limit, at every vector size
+	const idx_t max_rounds = 1024 * 1024 * 1024 / (STANDARD_VECTOR_SIZE * 2048) + 1;
+	for (idx_t round = 0; round < max_rounds && local.contribution->exported_bytes == 0; round++) {
 		fixture.Keys(offset, NumericLimits<idx_t>::Maximum());
 		fixture.Sink();
 		offset += STANDARD_VECTOR_SIZE;
