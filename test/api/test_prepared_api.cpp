@@ -6,6 +6,7 @@
 #include "duckdb/parser/sql_statement.hpp"
 #include "duckdb/catalog/catalog_search_path.hpp"
 #include "duckdb/main/client_data.hpp"
+#include "duckdb/main/query_profiler.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/parser/parsed_data/create_scalar_function_info.hpp"
 #include "duckdb/function/scalar_function.hpp"
@@ -943,6 +944,30 @@ TEST_CASE("An EXECUTE after a search path change binds the statement once", "[ap
 	auto &pushed = ClientData::Get(*con.context).prepared_statements[Identifier("q_pushed")];
 	REQUIRE(!pushed->physical_plan);
 	REQUIRE(pushed->value_map[Identifier("1")]->GetValue().IsNull());
+}
+
+TEST_CASE("An EXECUTE after a search path change prunes the scan by its values", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE SCHEMA s1"));
+	REQUIRE_NO_FAIL(con.Query("CREATE VIEW s1.t AS SELECT 1::BIGINT AS i"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE main.t AS SELECT range AS i FROM range(3 * 122880)"));
+	REQUIRE_NO_FAIL(con.Query("SET schema = 's1'"));
+	REQUIRE_NO_FAIL(con.Query("PREPARE q AS SELECT count(*) FROM t WHERE i = $1::BIGINT"));
+	REQUIRE_NO_FAIL(con.Query("SET schema = 'main'"));
+	REQUIRE_NO_FAIL(con.Query("SET enable_profiling = 'no_output'"));
+	auto result = con.Query("EXECUTE q(300000::BIGINT)");
+	REQUIRE(CHECK_COLUMN(result, 0, {1}));
+	REQUIRE(StringUtil::Contains(QueryProfiler::Get(*con.context).ToString(), "Row Groups Scanned: 1 / 3"));
+
+	// a filter without a column keeps its parameter, so the volatile predicate in front of it still runs
+	REQUIRE_NO_FAIL(con.Query("SET schema = 's1'"));
+	REQUIRE_NO_FAIL(
+	    con.Query("PREPARE q_volatile AS SELECT count(*) FROM t WHERE error('expected')::BOOLEAN AND $1::BOOLEAN"));
+	REQUIRE_NO_FAIL(con.Query("SET schema = 'main'"));
+	result = con.Query("EXECUTE q_volatile(false)");
+	REQUIRE(result->HasError());
+	REQUIRE(StringUtil::Contains(result->GetError(), "expected"));
 }
 
 static atomic<idx_t> needs_constant_binds {0};
