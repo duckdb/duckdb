@@ -79,8 +79,10 @@ namespace duckdb {
 // table function that reads data (a CSV reader), whose scan is dropped where nothing reads the aggregate. The
 // select list above the aggregate cannot be volatile. It can throw where the order of the UNION ALL is not observed,
 // as both plans evaluate it for the same rows, but not where the order of the branches is restored (see below), as a
-// LIMIT above the UNION ALL can then be pushed below it in the merged plan. Branches with aggregates that depend on
-// the order of their input (first, list) are kept as well.
+// LIMIT above the UNION ALL can then be pushed below it in the merged plan. For the same reason such branches are kept
+// where a volatile expression sits between the UNION ALL and a LIMIT with an OFFSET above it: the pushed LIMIT would
+// skip the rows of the OFFSET before the expression is evaluated for them (nextval would return another value).
+// Branches with aggregates that depend on the order of their input (first, list) are kept as well.
 //
 // The columns that are compared become group columns of the aggregate of the first branch, whose scan is restricted
 // to the constants of all branches. A grouped aggregate returns the rows of every branch then. If the branches
@@ -195,13 +197,28 @@ public:
 	explicit UnionAggregateMerge(Optimizer &optimizer_p) : optimizer(optimizer_p) {
 	}
 
-	//! order_discarded tells whether no operator above op reads the order of its rows (see RemoveRedundantOrder)
-	void Optimize(unique_ptr<LogicalOperator> &op, bool order_discarded) {
+	//! order_discarded tells whether no operator above op reads the order of its rows (see RemoveRedundantOrder).
+	//! offset_above tells whether the nearest LIMIT above op has an OFFSET, volatile_above whether an operator between
+	//! that LIMIT and op evaluates a volatile expression
+	void Optimize(unique_ptr<LogicalOperator> &op, bool order_discarded, bool offset_above, bool volatile_above) {
 		const auto children_discarded = RemoveRedundantOrder::ChildOrderDiscarded(*op, order_discarded);
+		auto children_offset = offset_above;
+		auto children_volatile = volatile_above;
+		if (op->type == LogicalOperatorType::LOGICAL_LIMIT) {
+			children_offset = op->Cast<LogicalLimit>().offset_val.Type() != LimitNodeType::UNSET;
+			children_volatile = false;
+		} else if (offset_above && !volatile_above) {
+			children_volatile = IsVolatile(*op);
+		}
 		for (auto &child : op->children) {
-			Optimize(child, children_discarded);
+			Optimize(child, children_discarded, children_offset, children_volatile);
 		}
 		if (op->type != LogicalOperatorType::LOGICAL_UNION || !op->Cast<LogicalSetOperation>().setop_all) {
+			return;
+		}
+		if (!order_discarded && volatile_above) {
+			// the sort that restores the order of the branches lets the LIMIT be pushed below the volatile expression,
+			// which then skips the rows of the OFFSET instead of being evaluated for them
 			return;
 		}
 		if (HasAggregateBranches(*op, order_discarded)) {
@@ -279,6 +296,14 @@ private:
 		for (auto &child : op.children) {
 			result = result || CanThrowOrIsVolatile(*child);
 		}
+		return result;
+	}
+
+	//! Whether an expression of the operator itself is volatile
+	static bool IsVolatile(const LogicalOperator &op) {
+		bool result = false;
+		LogicalOperatorVisitor::EnumerateExpressions(
+		    op, [&](const unique_ptr<Expression> *expr) { result = result || (*expr)->IsVolatile(); });
 		return result;
 	}
 
@@ -1748,7 +1773,7 @@ UnionAggregateMerger::UnionAggregateMerger(Optimizer &optimizer_p) : optimizer(o
 unique_ptr<LogicalOperator> UnionAggregateMerger::Optimize(unique_ptr<LogicalOperator> op) {
 	UnionAggregateMerge merge(optimizer);
 	// the order of the query result is observable
-	merge.Optimize(op, false);
+	merge.Optimize(op, false, false, false);
 	return op;
 }
 } // namespace duckdb

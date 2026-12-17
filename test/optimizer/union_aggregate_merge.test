@@ -21,6 +21,9 @@ statement ok
 CREATE SEQUENCE seq;
 
 statement ok
+CREATE TABLE offset_branches AS SELECT (i % 12 + 1)::INTEGER AS k, i::BIGINT AS v FROM range(3000) r(i);
+
+statement ok
 CREATE TABLE big AS SELECT (i * 7 % 12 + 1)::INTEGER AS month, (i % 5)::INTEGER AS store, i::BIGINT AS amount, (i // 100000)::INTEGER AS batch FROM range(1200000) r(i);
 
 statement ok
@@ -1076,5 +1079,15 @@ query I
 SELECT currval('seq');
 ----
 1000
+
+# a volatile expression above the UNION ALL, below a LIMIT with an OFFSET, is evaluated for the rows of the OFFSET too
+
+statement ok
+CREATE OR REPLACE SEQUENCE offset_seq;
+
+query II
+SELECT nextval('offset_seq') AS n, c FROM (SELECT sum(v) AS c FROM offset_branches WHERE k = 1 UNION ALL SELECT sum(v) FROM offset_branches WHERE k = 2 UNION ALL SELECT sum(v) FROM offset_branches WHERE k = 3) q LIMIT 1 OFFSET 1;
+----
+2	373750
 
 endloop

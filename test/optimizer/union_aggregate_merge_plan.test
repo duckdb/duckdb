@@ -310,6 +310,24 @@ EXPLAIN SELECT 'jan', sum(nextval('seq')) FROM sales WHERE month = 1 UNION ALL S
 ----
 physical_plan	<REGEX>:.*Union.*
 
+# a volatile expression above the UNION ALL, below a LIMIT with an OFFSET, keeps the branches: the sort that restores
+# their order would let the LIMIT be pushed below the expression, which then skips the rows of the OFFSET
+
+query II
+EXPLAIN SELECT nextval('seq') AS n, c FROM (SELECT sum(amount) AS c FROM sales WHERE month = 1 UNION ALL SELECT sum(amount) FROM sales WHERE month = 2 UNION ALL SELECT sum(amount) FROM sales WHERE month = 3) q LIMIT 1 OFFSET 1;
+----
+physical_plan	<REGEX>:.*Union.*
+
+query II
+EXPLAIN SELECT nextval('seq') AS n, c FROM (SELECT sum(amount) AS c FROM sales WHERE month = 1 UNION ALL SELECT sum(amount) FROM sales WHERE month = 2 UNION ALL SELECT sum(amount) FROM sales WHERE month = 3) q LIMIT 1;
+----
+physical_plan	<!REGEX>:.*Union.*
+
+query II
+EXPLAIN SELECT c + 1 AS n, c FROM (SELECT sum(amount) AS c FROM sales WHERE month = 1 UNION ALL SELECT sum(amount) FROM sales WHERE month = 2 UNION ALL SELECT sum(amount) FROM sales WHERE month = 3) q LIMIT 1 OFFSET 1;
+----
+physical_plan	<!REGEX>:.*Union.*
+
 query II
 EXPLAIN SELECT store, count(*) FROM sales WHERE month = 1 AND random() < 2 GROUP BY store UNION ALL SELECT store, count(*) FROM sales WHERE month = 2 AND random() < 2 GROUP BY store ORDER BY ALL;
 ----
@@ -1092,6 +1110,25 @@ query II
 EXPLAIN ANALYZE SELECT 'a' AS n, count(*), sum(v) FROM shared_keyed WHERE k = 1 AND s = 0 UNION ALL SELECT 'b', count(*), sum(v) FROM shared_keyed WHERE k = 2 AND s = 0 UNION ALL SELECT 'c', count(*), sum(v) FROM shared_keyed WHERE k = 3 AND s = 0;
 ----
 analyzed_plan	<REGEX>:.*Index Scan.*
+
+# the rows of a branch are estimated from the filters on the compared column alone: the shared filter is more
+# selective here (10 rows), but the key's rows (45) exceed the limit, so the scans read the table and the branches merge
+statement ok
+CREATE TABLE key_rows AS SELECT (hash(i) % 1200)::INTEGER AS k, (i % 6000)::INTEGER AS s, i::BIGINT AS v FROM range(60000) r(i);
+
+statement ok
+CREATE INDEX key_rows_k ON key_rows(k);
+
+statement ok
+SET index_scan_max_count = 20;
+
+statement ok
+SET index_scan_percentage = 0;
+
+query II
+EXPLAIN SELECT 'a' AS n, count(*), sum(v) FROM key_rows WHERE k = 1 AND s = 0 UNION ALL SELECT 'b', count(*), sum(v) FROM key_rows WHERE k = 2 AND s = 0 UNION ALL SELECT 'c', count(*), sum(v) FROM key_rows WHERE k = 3 AND s = 0;
+----
+physical_plan	<!REGEX>:.*Union.*
 
 statement ok
 RESET index_scan_max_count;
