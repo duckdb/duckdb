@@ -291,6 +291,36 @@ void RegisterProbeCopy(Connection &conn, const std::string &name, const std::str
 	conn.Register(function);
 }
 
+// ---------------------------------------------------------------------------
+// cpp_ordered: a plain reader producing the BIGINT column i as 0, 1, ... in a fixed order, from a cursor that up to
+// four threads share.
+// ---------------------------------------------------------------------------
+
+const idx_t ORDERED_ROWS = 400000;
+std::atomic<idx_t> ordered_position {0};
+
+void OrderedBind(TableFunction::BindInput &input) {
+	input.SetOrderPreservation(OrderPreservation::FIXED_ORDER);
+	input.AddResultColumn("i", input.GetContext().GetFactory().CreateType(LogicalTypeId::BIGINT));
+}
+
+void OrderedInitGlobal(TableFunction::InitGlobalInput &input) {
+	input.SetMaxThreads(4);
+}
+
+void OrderedExec(TableFunction::ExecInput &input) {
+	auto chunk = input.GetOutputChunk();
+	const auto count = chunk.GetCapacity();
+	const auto start = ordered_position.fetch_add(count);
+	const auto produced = start >= ORDERED_ROWS ? 0 : std::min<idx_t>(count, ORDERED_ROWS - start);
+	auto vector = chunk.GetVector(0);
+	vector.SetSize(produced);
+	auto *data = vector.GetDataMutable<int64_t>();
+	for (idx_t row = 0; row < produced; row++) {
+		data[row] = static_cast<int64_t>(start + row);
+	}
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -460,6 +490,107 @@ TEST_CASE("Stable C++API: copy function binds its reader as a SQL call does", "[
 	RegisterProbeCopy(conn, "cpp_probe_kwargs_copy", "cpp_probe_kwargs");
 	REQUIRE(copy("cpp_probe_kwargs_copy", ", foo 1") == 3);
 	REQUIRE(probe_args["foo"] == "INTEGER 1");
+}
+
+TEST_CASE("Stable C++API: copy function binds list options of both kinds of reader alike", "[cpp_api]") {
+	auto db = Instance(":memory:");
+	auto conn = db.Connect();
+	auto &factory = conn.GetFactory();
+	conn.Execute("CREATE TABLE target(i BIGINT)").Drain();
+	const auto path = duckdb::TestCreatePath("cpp_copy_from_options.txt");
+	std::ofstream(path) << "contents\n";
+
+	const auto add_options = [&](TableFunction &reader) {
+		reader.GetSignature()
+		    .AddParameter("items", factory.ParseType("BIGINT[]"),
+		                  Value::CreateNull(factory, factory.ParseType("BIGINT[]")), FunctionParameterKind::NAMED_ONLY)
+		    .AddParameter("flag", factory.CreateType(LogicalTypeId::ANY), Value::Create(factory, false),
+		                  FunctionParameterKind::NAMED_ONLY);
+	};
+	auto plain = MakeProbeReader(factory, "cpp_probe_options_plain", LogicalTypeId::VARCHAR);
+	add_options(plain);
+	conn.Register(plain);
+	RegisterProbeCopy(conn, "cpp_probe_options_plain_copy", "cpp_probe_options_plain");
+	auto single = MakeProbeReader(factory, "cpp_probe_options_single", LogicalTypeId::ANY);
+	add_options(single);
+	conn.Register(single);
+	auto multi = MultiFileFunction::Create(factory);
+	multi.SetName("cpp_probe_options_multi").SetSingleFileFunction("cpp_probe_options_single").SetReaderType("Probe");
+	conn.Register(multi);
+	RegisterProbeCopy(conn, "cpp_probe_options_multi_copy", "cpp_probe_options_multi");
+
+	for (auto format : {"cpp_probe_options_plain_copy", "cpp_probe_options_multi_copy"}) {
+		INFO(format);
+		const auto copy = [&](const std::string &options) {
+			return conn.Execute(CopyFromStatement("target", path, format, options)).Drain();
+		};
+		// A list option is a list of the type of its parameter, however many values it is given.
+		REQUIRE(copy(", items (1)") == 3);
+		REQUIRE(probe_args["items"] == "BIGINT[] [1]");
+		REQUIRE(copy(", items (1, 2)") == 3);
+		REQUIRE(probe_args["items"] == "BIGINT[] [1, 2]");
+		REQUIRE(copy(", items [3, 4]") == 3);
+		REQUIRE(probe_args["items"] == "BIGINT[] [3, 4]");
+		REQUIRE_THROWS_MATCHES(copy(", items ('x', 'y')"), Exception, HasErrorCode(DUCKDB_V2_ERROR_QUERY_BINDER));
+	}
+	// A bare option means true for a parameter of any type of a plain reader.
+	REQUIRE(conn.Execute(CopyFromStatement("target", path, "cpp_probe_options_plain_copy", ", flag")).Drain() == 3);
+	REQUIRE(probe_args["flag"] == "BOOLEAN true");
+}
+
+TEST_CASE("Stable C++API: copy function keeps the fixed order of a plain reader", "[cpp_api]") {
+	auto db = Instance(":memory:");
+	auto conn = db.Connect();
+	auto &factory = conn.GetFactory();
+	const auto path = duckdb::TestCreatePath("cpp_copy_from_ordered.txt");
+
+	auto reader = TableFunction::Create(factory);
+	reader.SetName("cpp_ordered");
+	reader.GetSignature().AddParameter("path", factory.CreateType(LogicalTypeId::VARCHAR));
+	reader.SetBindCallback(OrderedBind).SetInitGlobalCallback(OrderedInitGlobal).SetExecCallback(OrderedExec);
+	conn.Register(reader);
+	RegisterProbeCopy(conn, "cpp_ordered_copy", "cpp_ordered");
+
+	conn.Execute("SET threads = 4").Drain();
+	conn.Execute("SET preserve_insertion_order = false").Drain();
+	conn.Execute("CREATE TABLE ord_copy(i BIGINT)").Drain();
+	conn.Execute("CREATE TABLE ord_sql(i BIGINT)").Drain();
+	ordered_position = 0;
+	REQUIRE(conn.Execute(CopyFromStatement("ord_copy", path, "cpp_ordered_copy")).Drain() == ORDERED_ROWS);
+	ordered_position = 0;
+	REQUIRE(conn.Execute("INSERT INTO ord_sql SELECT * FROM cpp_ordered('" + path + "')").Drain() == ORDERED_ROWS);
+	// COPY FROM keeps the order of the rows as INSERT ... SELECT does.
+	for (auto table : {"ord_copy", "ord_sql"}) {
+		INFO(table);
+		REQUIRE(CollectBigints(conn.Execute(std::string("SELECT count(*) FROM ") + table + " WHERE i <> rowid")) ==
+		        std::vector<int64_t> {0});
+	}
+}
+
+TEST_CASE("Stable C++API: copy function reads through a plain reader with plan serialization verified", "[cpp_api]") {
+	auto db = Instance(":memory:");
+	auto conn = db.Connect();
+	auto &factory = conn.GetFactory();
+	conn.Execute("CREATE TABLE target(i BIGINT)").Drain();
+	const auto path = duckdb::TestCreatePath("cpp_copy_from_serialize.txt");
+
+	auto reader = MakeProbeReader(factory, "cpp_probe_serialize", LogicalTypeId::VARCHAR);
+	reader.GetSignature().AddParameter("n", factory.CreateType(LogicalTypeId::BIGINT),
+	                                   Value::Create(factory, int64_t(7)), FunctionParameterKind::NAMED_ONLY);
+	conn.Register(reader);
+	RegisterProbeCopy(conn, "cpp_probe_serialize_copy", "cpp_probe_serialize");
+
+	conn.Execute("SET debug_verify_serializer = true").Drain();
+	REQUIRE(conn.Execute(CopyFromStatement("target", path, "cpp_probe_serialize_copy", ", n 9")).Drain() == 3);
+	// The path and the options still reach the reader.
+	REQUIRE(probe_args["path"] == "VARCHAR " + path);
+	REQUIRE(probe_args["n"] == "BIGINT 9");
+	REQUIRE(CollectBigints(conn.Execute("SELECT sum(i)::BIGINT FROM target")) == std::vector<int64_t> {3});
+
+	// A table with more columns than the reader produces is refused.
+	conn.Execute("CREATE TABLE wide_target(i BIGINT, j BIGINT)").Drain();
+	REQUIRE_THROWS_MATCHES(conn.Execute(CopyFromStatement("wide_target", path, "cpp_probe_serialize_copy")).Drain(),
+	                       Exception, HasErrorCode(DUCKDB_V2_ERROR_QUERY_BINDER));
 }
 
 TEST_CASE("Stable C++API: copy function reads through the overload that takes a path", "[cpp_api]") {

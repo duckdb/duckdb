@@ -5303,7 +5303,9 @@ public:
 
 		/// The number of columns the caller expects this call to produce, 0 when it expects none: the columns of the
 		/// target table of a `COPY ... FROM` reading through the function, or the columns of the scan a
-		/// `MultiFileFunction` wrapping the function reads its files with. Unstable API.
+		/// `MultiFileFunction` wrapping the function reads its files with. Outside of `COPY ... FROM`, a
+		/// `MultiFileFunction` binds its first file without expected columns, as that file determines the columns
+		/// of the scan. Unstable API.
 		auto GetExpectedColumnCount() const -> idx_t;
 
 		/// The name of an expected column.
@@ -6432,13 +6434,13 @@ private:
 /// gathers the rows being written into batches and drives its callbacks in this order: bind (once, during planning),
 /// batch size (once, during planning, unless the statement sets `BATCH_SIZE`), init (once per output file), batch
 /// (once per batch, possibly on several threads at once), flush (once per prepared batch, never concurrently for the
-/// same file) and finalize (once per output file). The `COPY ... FROM` side reads like a table function whose columns
-/// are fixed by the target table: bind (once, during planning), init global (once per statement), init local (once
-/// per thread), exec (repeatedly, until it produces an empty batch), plus an optional progress hook.
+/// same file) and finalize (once per output file). The `COPY ... FROM` side has no callbacks of its own: it reads
+/// through a registered table function (see `SetCopyFromTableFunction`), whose columns are fixed by the target table.
 ///
-/// The callbacks receive their state through the input objects: `SetUserData` plants data readable from every
-/// callback of either side, and each side's bind callback may plant bind data readable from that side's later
-/// callbacks. A callback reports failure by throwing; the exception surfaces as the query's error.
+/// The `COPY ... TO` callbacks receive their state through the input objects: `SetUserData` plants data readable from
+/// each of them, and the bind callback may plant bind data readable from the later callbacks. The table function
+/// reading `COPY ... FROM` cannot read this user data. A callback reports failure by throwing; the exception surfaces
+/// as the query's error.
 class CopyFunction final : public detail::Handle<CopyFunction> {
 	friend detail::HandleFactory;
 	friend class Connection;
@@ -6513,7 +6515,9 @@ public:
 
 	/// Makes `COPY ... FROM` read through the table function of that name, registered before this function: the
 	/// statement calls it with the path as its argument and the options as its named parameters, and it has to produce
-	/// the columns of the target table, which its bind is told as the expected columns. Unstable API.
+	/// the columns of the target table, which its bind is told as the expected columns. An option of a list parameter
+	/// is a list even when it has one value, an option given several values is a list of them, and a bare option means
+	/// `true` (for a parameter of type ANY of a `MultiFileFunction`, the empty list). Unstable API.
 	auto SetCopyFromTableFunction(const std::string &name) & -> CopyFunction &;
 
 private:

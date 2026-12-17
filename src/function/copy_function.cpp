@@ -35,21 +35,44 @@ optional<pair<Identifier, LogicalType>> GetCopyNamedParameter(const FunctionSign
 	return make_pair(declared->name, declared->type);
 }
 
+static Value CastCopyOptionList(ClientContext &context, const Identifier &option, const Value &value,
+                                const LogicalType &type) {
+	if (value.type() == type) {
+		return value;
+	}
+	string error;
+	auto result = value.TryCastAs(context, type, &error);
+	if (!result) {
+		throw BinderException("COPY parameter %s expects a value of type %s: %s", option, type.ToString(), error);
+	}
+	return std::move(*result);
+}
+
 Value CopyOptionToParameterValue(ClientContext &context, const Identifier &option, const vector<Value> &values,
                                  const LogicalType &type) {
-	if (type.id() == LogicalTypeId::LIST || (type.id() == LogicalTypeId::ANY && values.size() != 1)) {
+	if (values.empty()) {
+		// a bare option is a shorthand for setting a flag - only boolean parameters can be given like that
+		if (type.id() == LogicalTypeId::ANY) {
+			// an option that takes any value is given the empty list, so that it can report what it expected itself
+			return ConvertVectorToValue(values);
+		}
+		if (type.id() != LogicalTypeId::BOOLEAN) {
+			throw BinderException("COPY parameter %s expects a single argument", option);
+		}
+		return Value::BOOLEAN(true);
+	}
+	if (type.id() == LogicalTypeId::LIST) {
+		// a list given as one value, e.g. [1, 2], is the list itself
+		auto list = values.size() == 1 && values[0].type().id() == LogicalTypeId::LIST ? values[0]
+		                                                                               : ConvertVectorToValue(values);
+		return CastCopyOptionList(context, option, list, type);
+	}
+	if (type.id() == LogicalTypeId::ANY && values.size() > 1) {
 		// an option that takes any value is given the list as-is, so that it can report what it expected itself
 		return ConvertVectorToValue(values);
 	}
 	if (values.size() > 1) {
 		throw BinderException("COPY parameter %s expects a single argument", option);
-	}
-	if (values.empty()) {
-		// a bare option is a shorthand for setting a flag - only boolean parameters can be given like that
-		if (type.id() != LogicalTypeId::BOOLEAN) {
-			throw BinderException("COPY parameter %s expects a single argument", option);
-		}
-		return Value::BOOLEAN(true);
 	}
 	if (type.id() == LogicalTypeId::ANY || values[0].type() == type) {
 		return values[0];
@@ -73,10 +96,16 @@ unique_ptr<FunctionData> CopyFromTableFunctionBind(ClientContext &context, CopyF
 	vector<pair<Identifier, unique_ptr<Expression>>> named_arguments;
 	for (auto &entry : input.info.options) {
 		auto &values = entry.second;
-		// a bare option means true, a parenthesized list of several values is a list of them
-		Value value = values.empty()       ? Value::BOOLEAN(true)
-		              : values.size() == 1 ? values[0]
-		                                   : ConvertVectorToValue(values);
+		auto declared = GetCopyNamedParameter(function.GetSignature(), entry.first);
+		Value value;
+		if (declared && !values.empty()) {
+			value = CopyOptionToParameterValue(context, entry.first, values, declared->second);
+		} else {
+			// a bare option means true - the binder matches the option to its parameter, or rejects it
+			value = values.empty()       ? Value::BOOLEAN(true)
+			        : values.size() == 1 ? values[0]
+			                             : ConvertVectorToValue(values);
+		}
 		named_arguments.emplace_back(entry.first, make_uniq<BoundConstantExpression>(std::move(value)));
 	}
 	TableFunctionSet functions(function.name);
@@ -114,6 +143,13 @@ unique_ptr<FunctionData> CopyFromTableFunctionBind(ClientContext &context, CopyF
 			                      expected_types[i].ToString());
 		}
 	}
+	// a deserialized plan binds the call again without the expected columns, so it cannot be verified
+	bound_function.verify_serialization = false;
+	auto call = make_uniq<CopyFromTableFunctionCall>();
+	call->function = std::move(bound_function);
+	call->parameters = std::move(inputs);
+	call->named_parameters = std::move(named_parameters);
+	input.call = std::move(call);
 	return bind_data;
 }
 
