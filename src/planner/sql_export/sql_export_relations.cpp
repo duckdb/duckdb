@@ -411,11 +411,6 @@ static LogicalPlanSQLExportResult ExportInputOrderedDistinct(LogicalAggregate &a
 	auto modifier = make_uniq<DistinctModifier>();
 	for (idx_t i = 0; i < expressions.size(); i++) {
 		ApplySemanticType(fields.GetValue()[i], expressions[i].get(), expression_context);
-		if (i < aggregate.groups.size()) {
-			if (auto issue = GroupKeyIssue(fields.GetValue()[i].type, path)) {
-				return LogicalPlanSQLExportResult::Failure({std::move(*issue)});
-			}
-		}
 		auto expression = context.ExportExpression(aggregate, expressions, i, expression_context, path);
 		if (expression.HasError()) {
 			return LogicalPlanSQLExportResult::Failure(expression);
