@@ -280,7 +280,6 @@ static auto CV2TableCombineSchema(ClientContext &context, TableFunctionCombineSc
 	}
 	const auto &combine_schema_info = input.info->Cast<CV2CombineSchemaCallbackInfo>();
 	const auto &first = input.bind_data[0].get().Cast<CV2TableFunctionData>();
-	const auto &info = *first.info;
 
 	CV2MultiFileCombineSchemaInfo args;
 	args.in_user_data = combine_schema_info.user_data ? combine_schema_info.user_data->GetData() : nullptr;
