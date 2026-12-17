@@ -352,23 +352,6 @@ static auto CV2TableBind(ClientContext &context, TableFunctionBindInput &input, 
 		                            input.table_function.GetName());
 	}
 
-	// Checked once the callback is done, so that the order the columns were declared in does not matter
-	for (auto &entry : args.out_virtual_columns) {
-		auto &virtual_name = entry.second.name;
-		for (auto &column_name : args.out_column_names) {
-			if (column_name == virtual_name) {
-				throw InvalidInputException("The virtual column \"%s\" of table function %s has the name of a result "
-				                            "column",
-				                            virtual_name.GetIdentifierName(), input.table_function.GetName());
-			}
-		}
-		if (info.scan.file_row_number && virtual_name == Identifier("file_row_number")) {
-			throw InvalidInputException("The virtual column \"%s\" of table function %s has the name of its "
-			                            "file_row_number column",
-			                            virtual_name.GetIdentifierName(), input.table_function.GetName());
-		}
-	}
-
 	// The binder hands each call site its own copy of the function, so this does not leak into other calls.
 	input.table_function.order_preservation_type = args.out_order_preservation;
 
@@ -772,19 +755,19 @@ static auto CV2TableGetPartitionInfo(ClientContext &context, TableFunctionPartit
 	return args.out_partition_info;
 }
 
-//! The virtual columns the function declared at registration, and the ones its bind callback declared. The former
-//! are also reported without bind data, e.g. for a multi-file scan whose files were bound to combine their schemas
-template <bool FILE_ROW_NUMBER, bool EMPTY>
+//! The virtual columns the bind callback declared, and the ones the function declared at registration
 static auto CV2TableGetVirtualColumns(ClientContext &, optional_ptr<FunctionData> bind_data_p) -> virtual_column_map_t {
 	virtual_column_map_t result;
-	if (bind_data_p) {
-		result = bind_data_p->Cast<CV2TableFunctionData>().virtual_columns;
+	if (!bind_data_p) {
+		return result;
 	}
-	if (FILE_ROW_NUMBER) {
+	const auto &bind_data = bind_data_p->Cast<CV2TableFunctionData>();
+	result = bind_data.virtual_columns;
+	if (bind_data.info->scan.file_row_number) {
 		result.insert(make_pair(MultiFileReader::COLUMN_IDENTIFIER_FILE_ROW_NUMBER,
 		                        TableColumn("file_row_number", LogicalType::BIGINT)));
 	}
-	if (EMPTY) {
+	if (bind_data.info->scan.empty_column) {
 		result.insert(make_pair(COLUMN_IDENTIFIER_EMPTY, TableColumn("", LogicalType::BOOLEAN)));
 	}
 	return result;
@@ -917,15 +900,7 @@ private:
 			function.filter_pushdown = true;
 		}
 		// Always wired: it serves the virtual columns a bind callback may declare, which are not known at registration
-		if (info.scan.file_row_number && info.scan.empty_column) {
-			function.get_virtual_columns = CV2TableGetVirtualColumns<true, true>;
-		} else if (info.scan.file_row_number) {
-			function.get_virtual_columns = CV2TableGetVirtualColumns<true, false>;
-		} else if (info.scan.empty_column) {
-			function.get_virtual_columns = CV2TableGetVirtualColumns<false, true>;
-		} else {
-			function.get_virtual_columns = CV2TableGetVirtualColumns<false, false>;
-		}
+		function.get_virtual_columns = CV2TableGetVirtualColumns;
 
 		// a function registered through the C API makes no stability promise unless one was declared
 		function.stability = stability;
@@ -1885,12 +1860,6 @@ DUCKDB_V2_ERROR duckdb_v2_table_function_bind_add_virtual_column(duckdb_v2_table
 			    "with duckdb_v2_table_function_add_virtual_column",
 			    identifier);
 		}
-		// the multi-file scan's file index and the row number have a meaning of their own to the engine
-		if (identifier <= duckdb::MultiFileReader::COLUMN_IDENTIFIER_FILE_INDEX ||
-		    identifier == duckdb::COLUMN_IDENTIFIER_ROW_NUMBER) {
-			throw duckdb::InvalidInputException("The identifier %llu of a virtual column is reserved by the engine",
-			                                    identifier);
-		}
 		if (!bind_info.in_projection_pushdown) {
 			throw duckdb::InvalidInputException("A virtual column needs projection pushdown: call "
 			                                    "duckdb_v2_table_function_set_projection_pushdown on the function");
@@ -1908,16 +1877,18 @@ DUCKDB_V2_ERROR duckdb_v2_table_function_bind_add_virtual_column(duckdb_v2_table
 			throw duckdb::InvalidInputException("A virtual column with identifier %llu was already declared",
 			                                    identifier);
 		}
-		for (auto &entry : bind_info.out_virtual_columns) {
-			if (entry.second.name == column_name) {
-				throw duckdb::InvalidInputException("A virtual column named \"%s\" was already declared",
-				                                    column_name.GetIdentifierName());
+		if (!column_name.empty()) {
+			for (auto &entry : bind_info.out_virtual_columns) {
+				if (entry.second.name == column_name) {
+					throw duckdb::InvalidInputException("A virtual column named \"%s\" was already declared",
+					                                    column_name.GetIdentifierName());
+				}
 			}
-		}
-		for (auto &declared : bind_info.out_column_names) {
-			if (declared == column_name) {
-				throw duckdb::InvalidInputException("The virtual column \"%s\" has the name of a result column",
-				                                    column_name.GetIdentifierName());
+			for (auto &declared : bind_info.out_column_names) {
+				if (declared == column_name) {
+					throw duckdb::InvalidInputException("The virtual column \"%s\" has the name of a result column",
+					                                    column_name.GetIdentifierName());
+				}
 			}
 		}
 		bind_info.out_virtual_columns.emplace(identifier, duckdb::TableColumn(std::move(column_name), column_type));

@@ -315,8 +315,6 @@ public:
 	optional_idx cardinality;
 	//! The virtual columns that are read, as a map of the index they are projected in to their virtual column id
 	unordered_map<column_t, column_t> virtual_columns;
-	//! The virtual columns the wrapped function declared for this file
-	virtual_column_map_t file_virtual_columns;
 	//! The key-value metadata the wrapped function reported for this file
 	InsertionOrderPreservingMap<Value> metadata;
 	//! The operator and file list of the scan this file is read for

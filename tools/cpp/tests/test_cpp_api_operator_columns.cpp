@@ -333,28 +333,11 @@ void BadVirtualBind(TableFunction::BindInput &input) {
 	    {VSQ_IDENTIFIER + 1, "i"}, // name of a result column
 	    {VSQ_IDENTIFIER + 1, ""},  // no name
 	    {5, "w"},                  // not in the virtual range
-	    // reserved for the file index of a multi-file scan and for the row number
-	    {TableFunction::VIRTUAL_COLUMN_START + 2, "w"},
-	    {UINT64_MAX - 2, "w"},
 	};
 	for (auto &entry : refused) {
 		REQUIRE_THROWS_MATCHES(input.AddVirtualColumn(entry.first, entry.second, bigint), Exception,
 		                       HasErrorCode(DUCKDB_V2_ERROR_INPUT_INVALID));
 	}
-}
-
-// Declares the virtual column before the result column of the same name
-void VirtualFirstBind(TableFunction::BindInput &input) {
-	auto &factory = input.GetContext().GetFactory();
-	input.AddVirtualColumn(VSQ_IDENTIFIER, "i", factory.ParseType("BIGINT"));
-	input.AddResultColumn("i", factory.ParseType("BIGINT"));
-}
-
-// Declares a virtual column with the name of the registered file_row_number column
-void FileRowNumberNameBind(TableFunction::BindInput &input) {
-	auto &factory = input.GetContext().GetFactory();
-	input.AddResultColumn("i", factory.ParseType("BIGINT"));
-	input.AddVirtualColumn(VSQ_IDENTIFIER, "file_row_number", factory.ParseType("BIGINT"));
 }
 
 struct OneRowGlobal {
@@ -406,30 +389,6 @@ TEST_CASE("Stable C++API: virtual columns declared at bind", "[cpp_api]") {
 		conn.Register(function);
 		REQUIRE(CollectRows(conn.Execute("SELECT * FROM cpp_virtual_scan()")) == Rows {{7}});
 		REQUIRE(CollectRows(conn.Execute("SELECT v, i FROM cpp_virtual_scan()")) == Rows {{7, 7}});
-	}
-	// A name clash is refused in either declaration order, also with the registered file_row_number column.
-	{
-		auto function = TableFunction::Create(conn.GetFactory());
-		function.SetName("cpp_virtual_first")
-		    .SetBindCallback(VirtualFirstBind)
-		    .SetInitGlobalCallback(OneRowInitGlobal)
-		    .SetExecCallback(OneRowExec)
-		    .SetProjectionPushdown(true);
-		conn.Register(function);
-		REQUIRE_THROWS_MATCHES(conn.Execute("SELECT * FROM cpp_virtual_first()").Drain(), Exception,
-		                       HasErrorCode(DUCKDB_V2_ERROR_INPUT_INVALID));
-	}
-	{
-		auto function = TableFunction::Create(conn.GetFactory());
-		function.SetName("cpp_virtual_file_row_number")
-		    .SetBindCallback(FileRowNumberNameBind)
-		    .SetInitGlobalCallback(OneRowInitGlobal)
-		    .SetExecCallback(OneRowExec)
-		    .SetProjectionPushdown(true)
-		    .AddVirtualColumn(TableFunction::VirtualColumn::FILE_ROW_NUMBER);
-		conn.Register(function);
-		REQUIRE_THROWS_MATCHES(conn.Execute("SELECT * FROM cpp_virtual_file_row_number()").Drain(), Exception,
-		                       HasErrorCode(DUCKDB_V2_ERROR_INPUT_INVALID));
 	}
 }
 

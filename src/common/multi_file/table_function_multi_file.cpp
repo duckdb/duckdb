@@ -124,11 +124,6 @@ void TableFunctionFileReader::BindFunction(ClientContext &context, const TableFu
 	names.clear();
 	types.clear();
 	bind_data = function.bind(context, bind_input, types, names);
-	// the virtual columns this file declared, which can differ from those of the file the scan took them from
-	file_virtual_columns.clear();
-	if (function.get_virtual_columns) {
-		file_virtual_columns = function.get_virtual_columns(context, bind_data.get());
-	}
 	// a function can describe what it bound in more detail than its names and types - e.g. with the field ids of its
 	// columns, and options that describe the file, which are exposed as the metadata of the reader of the file
 	optional<BindInfo> bind_info;
@@ -243,17 +238,6 @@ void TableFunctionFileReader::AddVirtualColumn(column_t virtual_column_id) {
 	// our caller has given this virtual column an index of its own, past the columns the function bound - the
 	// function is told which virtual column that index stands for when it is initialized
 	D_ASSERT(!columns.empty());
-	auto &column = columns.back();
-	auto entry = file_virtual_columns.find(virtual_column_id);
-	if (entry == file_virtual_columns.end()) {
-		throw BinderException("The virtual column \"%s\" is not available for file \"%s\"",
-		                      column.name.GetIdentifierName(), file.path);
-	}
-	if (entry->second.type != column.type) {
-		throw BinderException("The virtual column \"%s\" is %s for file \"%s\", but %s for the scan",
-		                      column.name.GetIdentifierName(), entry->second.type.ToString(), file.path,
-		                      column.type.ToString());
-	}
 	virtual_columns[columns.size() - 1] = virtual_column_id;
 }
 
@@ -608,16 +592,14 @@ void TableFunctionMultiFileWrapper::CombineSchemas(ClientContext &context,
 	}
 }
 
-static shared_ptr<FunctionData> GetFileBindData(const MultiFileBindData &bind_data);
-
 void TableFunctionMultiFileWrapper::GetVirtualColumns(ClientContext &context, MultiFileBindData &bind_data,
                                                       virtual_column_map_t &result) {
 	if (!function.get_virtual_columns) {
 		return;
 	}
 	// the virtual columns of the scan are those the wrapped function can produce for a file of it
-	auto file_bind_data = GetFileBindData(bind_data);
-	for (auto &entry : function.get_virtual_columns(context, file_bind_data.get())) {
+	auto &data = bind_data.bind_data->Cast<TableFunctionMultiFileData>();
+	for (auto &entry : function.get_virtual_columns(context, data.options.schema_bind_data.get())) {
 		result.insert(entry);
 	}
 }
