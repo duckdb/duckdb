@@ -1,4 +1,5 @@
 #include "duckdb/storage/statistics/distinct_statistics.hpp"
+#include "duckdb/storage/statistics/scan_statistics.hpp"
 #include "duckdb/common/no_destructor.hpp"
 
 #include "duckdb/common/random_engine.hpp"
@@ -99,6 +100,34 @@ static bool TryUpdateSampleValues(HyperLogLog &log, const Vector &input, const S
 		return false;
 	}
 	return true;
+}
+
+void ScanStatistics::Merge(unique_ptr<BaseStatistics> other, unique_ptr<DistinctStatistics> other_distinct) {
+	if (other->CanHaveNoNull()) {
+		if (!stats || !stats->CanHaveNoNull()) {
+			distinct = std::move(other_distinct);
+		} else if (distinct && other_distinct) {
+			distinct->Merge(*other_distinct);
+		} else {
+			// A partial sketch does not describe the whole scan.
+			distinct.reset();
+		}
+	}
+	if (stats) {
+		stats->Merge(*other);
+	} else {
+		stats = std::move(other);
+	}
+}
+
+unique_ptr<BaseStatistics> ScanStatistics::Finalize(optional_ptr<unique_ptr<DistinctStatistics>> output) {
+	if (distinct) {
+		stats->SetDistinctCount(distinct->GetCount());
+	}
+	if (output) {
+		*output = std::move(distinct);
+	}
+	return std::move(stats);
 }
 
 void DistinctStatistics::Merge(const DistinctStatistics &other) {

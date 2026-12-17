@@ -175,6 +175,18 @@ FROM (
 
 endloop
 
+# Pruning still leaves two files. The leading all-NULL file contributes no keys or bounds.
+query ITT
+SELECT s.approx_unique, s.min, s.max
+FROM (
+  SELECT stats(g) AS s
+  FROM read_duckdb(['{TEST_DIR}/read_duckdb_stats_nulls.db', '{TEST_DIR}/read_duckdb_stats.db',
+                    '{TEST_DIR}/read_duckdb_stats_disjoint.db'], union_by_name=true, filename=true)
+  WHERE filename <> '{TEST_DIR}/read_duckdb_stats_disjoint.db' LIMIT 1
+);
+----
+6	G0	G5
+
 # A case-insensitive union cannot reuse the binary column's scalar count or sketch.
 query II
 SELECT stats(g)['approx_unique']::UBIGINT, count(DISTINCT g) OVER ()

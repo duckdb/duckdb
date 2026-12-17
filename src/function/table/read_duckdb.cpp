@@ -12,6 +12,7 @@
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/tableref/table_function_ref.hpp"
 #include "duckdb/storage/data_table.hpp"
+#include "duckdb/transaction/meta_transaction.hpp"
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/parser/parsed_data/attach_info.hpp"
 #include "duckdb/execution/expression_executor.hpp"
@@ -73,6 +74,10 @@ public:
 struct DuckDBReadBindData : TableFunctionData {
 	unique_ptr<DuckDBFileReaderOptions> options;
 	optional_idx initial_file_cardinality;
+
+	//! Reuse only successful merges for this bind. Pruning replaces the file list.
+	weak_ptr<MultiFileList> statistics_files;
+	unordered_map<idx_t, unique_ptr<BaseStatistics>> column_statistics;
 
 	unique_ptr<FunctionData> Copy() const override {
 		auto result = make_uniq<DuckDBReadBindData>();
@@ -699,9 +704,35 @@ static bool DuckDBScanPushdownExpression(ClientContext &context, const LogicalGe
 	return get.GetExpressionColumn(expression).IsValid();
 }
 
+static unique_ptr<BaseStatistics> DuckDBScanStatistics(ClientContext &context, TableFunctionGetStatisticsInput &input) {
+	auto &data = input.bind_data->Cast<MultiFileBindData>();
+	auto &column = input.column_index;
+	auto get_stats = MultiFileFunction<DuckDBMultiFileInfo>::MultiFileScanStatsExtended;
+	if (data.union_readers.size() < 2 || column.IsVirtualColumn() || column.IsPushdownExtract() ||
+	    (context.transaction.HasActiveTransaction() && context.transaction.ActiveTransaction().IsShared())) {
+		return get_stats(context, input);
+	}
+
+	auto &bind = data.bind_data->Cast<DuckDBReadBindData>();
+	if (bind.statistics_files.lock() != data.file_list) {
+		bind.column_statistics.clear();
+		bind.statistics_files = data.file_list;
+	}
+	auto index = column.GetPrimaryIndex();
+	auto entry = bind.column_statistics.find(index);
+	if (entry != bind.column_statistics.end()) {
+		return entry->second->ToUnique();
+	}
+	auto stats = get_stats(context, input);
+	if (stats) {
+		bind.column_statistics.emplace(index, stats->ToUnique());
+	}
+	return stats;
+}
+
 TableFunction ReadDuckDBTableFunction::GetFunction() {
 	MultiFileFunction<DuckDBMultiFileInfo> read_duckdb("read_duckdb");
-	read_duckdb.statistics_extended = MultiFileFunction<DuckDBMultiFileInfo>::MultiFileScanStatsExtended;
+	read_duckdb.statistics_extended = DuckDBScanStatistics;
 	read_duckdb.get_row_id_columns = DuckDBGetRowIdColumns;
 	read_duckdb.pushdown_expression = DuckDBScanPushdownExpression;
 	read_duckdb.filter_pushdown = true;

@@ -1,6 +1,7 @@
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
 #include "duckdb/logging/log_manager.hpp"
 #include "duckdb/transaction/commit_state.hpp"
+#include "duckdb/storage/statistics/scan_statistics.hpp"
 
 #include "duckdb/common/enum_util.hpp"
 #include "duckdb/common/exception/transaction_exception.hpp"
@@ -273,31 +274,19 @@ DuckTableEntry::GetStatistics(ClientContext &context, const StorageIndex &column
 	}
 
 	// Merge copies of both sketches even when the caller only needs the count.
-	unique_ptr<DistinctStatistics> committed_distinct, local_distinct;
-	auto &sketch = distinct_statistics ? *distinct_statistics : committed_distinct;
-	auto stats = storage->GetStatistics(context, column_id, sketch);
-	if (!stats) {
+	ScanStatistics result;
+	result.stats = storage->GetStatistics(context, column_id, result.distinct);
+	if (!result.stats) {
 		return nullptr;
 	}
+	unique_ptr<DistinctStatistics> local_distinct;
 	auto local_stats = local_table_storage->GetCollection().CopyStats(column_id, local_distinct);
-	if (!local_stats) {
-		sketch.reset();
-		return stats;
+	if (local_stats) {
+		result.Merge(std::move(local_stats), std::move(local_distinct));
+	} else {
+		result.distinct.reset();
 	}
-	if (local_stats->CanHaveNoNull()) {
-		if (!stats->CanHaveNoNull()) {
-			sketch = std::move(local_distinct);
-		} else if (sketch && local_distinct) {
-			sketch->Merge(*local_distinct);
-		} else {
-			sketch.reset();
-		}
-	}
-	stats->Merge(*local_stats);
-	if (sketch) {
-		stats->SetDistinctCount(sketch->GetCount());
-	}
-	return stats;
+	return result.Finalize(distinct_statistics);
 }
 
 unique_ptr<BaseStatistics> DuckTableEntry::GetStatistics(ClientContext &context, column_t column_id) {

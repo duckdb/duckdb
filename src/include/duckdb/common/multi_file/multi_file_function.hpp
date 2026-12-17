@@ -16,7 +16,7 @@
 #include "duckdb/main/profiler/profiling_node.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/storage/block_allocator.hpp"
-#include "duckdb/storage/statistics/distinct_statistics.hpp"
+#include "duckdb/storage/statistics/scan_statistics.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/function/copy_function.hpp"
@@ -1316,7 +1316,7 @@ public:
 		};
 		unique_ptr<BaseStatistics> result;
 		if (multiple_files) {
-			unique_ptr<DistinctStatistics> distinct_statistics;
+			ScanStatistics merged;
 			for (auto &union_reader : bind_data.union_readers) {
 				auto rows = union_reader->TryGetCardinalityEstimate();
 				if (rows.IsValid() && rows.GetIndex() == 0) {
@@ -1328,26 +1328,9 @@ public:
 				if (!stats) {
 					return nullptr;
 				}
-				if (stats->CanHaveNoNull()) {
-					if (!result || !result->CanHaveNoNull()) {
-						distinct_statistics = std::move(file_distinct_statistics);
-					} else if (distinct_statistics && file_distinct_statistics) {
-						distinct_statistics->Merge(*file_distinct_statistics);
-					} else {
-						// A partial sketch does not describe the whole scan.
-						distinct_statistics.reset();
-					}
-				}
-				if (!result) {
-					result = std::move(stats);
-				} else {
-					result->Merge(*stats);
-				}
+				merged.Merge(std::move(stats), std::move(file_distinct_statistics));
 			}
-			if (distinct_statistics) {
-				D_ASSERT(result);
-				result->SetDistinctCount(distinct_statistics->GetCount());
-			}
+			result = merged.Finalize();
 		} else {
 			result = get_statistics(bind_data.initial_reader ? nullptr : file, nullptr);
 		}
