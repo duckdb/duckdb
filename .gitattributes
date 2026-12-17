@@ -6,4 +6,5 @@ data/csv/unterminated_quote_cast_error_eof.csv -text
 data/csv/block_scan_*.csv -text
 # the trailing comment fixtures are read at buffer sizes that place the boundary at exact byte offsets
 data/csv/comments/comment_only_lines.csv -text
+data/csv/comments/comment_only_line_before_header.csv -text
 data/csv/comments/trailing_comment_*.csv -text

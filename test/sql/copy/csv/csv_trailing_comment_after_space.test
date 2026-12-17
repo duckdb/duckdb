@@ -220,6 +220,62 @@ SELECT line, error_type FROM short_row_rejects_{buffer_size};
 
 endloop
 
+# a header that ends in a space and a comment is a header, not a comment-only line: the skip scanner and the column
+# count scanner classify the line as the value scanner does, so the first data row survives. A comment-only line
+# before the header, with spaces before the comment, is still skipped
+query III
+SELECT * FROM read_csv('{DATA_DIR}/csv/comments/trailing_comment_header.csv', comment='#');
+----
+1	x	2
+3	z	4
+
+query III
+SELECT * FROM read_csv('{DATA_DIR}/csv/comments/trailing_comment_header.csv', auto_detect=false, header=true, comment='#',
+    columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'});
+----
+1	x	2
+3	z	4
+
+query III
+SELECT * FROM read_csv('{DATA_DIR}/csv/comments/comment_only_line_before_header.csv', comment='#');
+----
+1	x	2
+
+query III
+SELECT * FROM read_csv('{DATA_DIR}/csv/comments/comment_only_line_before_header.csv', auto_detect=false, header=true,
+    comment='#', columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'});
+----
+1	x	2
+
+# the classification holds when the header, its comment or the spaces before the comment cross a buffer boundary
+loop buffer_size 10 31
+
+query III
+SELECT * FROM read_csv('{DATA_DIR}/csv/comments/trailing_comment_header.csv', comment='#', buffer_size={buffer_size});
+----
+1	x	2
+3	z	4
+
+query III
+SELECT * FROM read_csv('{DATA_DIR}/csv/comments/trailing_comment_header.csv', auto_detect=false, header=true, comment='#',
+    columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, buffer_size={buffer_size});
+----
+1	x	2
+3	z	4
+
+query III
+SELECT * FROM read_csv('{DATA_DIR}/csv/comments/comment_only_line_before_header.csv', comment='#', buffer_size={buffer_size});
+----
+1	x	2
+
+query III
+SELECT * FROM read_csv('{DATA_DIR}/csv/comments/comment_only_line_before_header.csv', auto_detect=false, header=true,
+    comment='#', columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, buffer_size={buffer_size});
+----
+1	x	2
+
+endloop
+
 # a quoted last value before a comment, crossing a buffer boundary: at buffer size 19 the comment starts in the next
 # buffer for the long value and in the previous buffer for the value at the end of the file. The value is decoded
 # exactly once, without its quotes and without the space before the comment
@@ -244,5 +300,18 @@ SELECT count(*) FROM read_csv('{DATA_DIR}/csv/comments/trailing_comment_quoted_l
     columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, auto_detect=false, buffer_size={buffer_size});
 ----
 2
+
+endloop
+
+# comment-only lines, with and without spaces before the comment, are skipped at every buffer size, also when the
+# spaces or the comment cross a boundary. The longest line is 29 bytes, the file 65
+loop buffer_size 29 70
+
+query III
+SELECT * FROM read_csv('{DATA_DIR}/csv/comments/comment_only_lines.csv', comment='#', delim=',', header=1,
+    columns={'a': 'BIGINT', 'b': 'VARCHAR', 'c': 'BIGINT'}, auto_detect=false, buffer_size={buffer_size});
+----
+1	x	2
+3	z	4
 
 endloop
