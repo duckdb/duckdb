@@ -4,8 +4,11 @@
 #include "duckdb/common/atomic.hpp"
 #include "duckdb/common/optional_idx.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
+#include "duckdb/execution/aggregate/radix_ht_sink_state.hpp"
 #include "duckdb/execution/aggregate_hashtable.hpp"
 #include "duckdb/execution/operator/aggregate/distinct_aggregate_data.hpp"
+#include "duckdb/execution/operator/scan/physical_table_scan.hpp"
+#include "duckdb/execution/operator/set/physical_union.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/parallel/base_pipeline_event.hpp"
 #include "duckdb/parallel/interrupt.hpp"
@@ -175,6 +178,41 @@ PhysicalHashAggregate::PhysicalHashAggregate(PhysicalPlan &physical_plan, Client
 //===--------------------------------------------------------------------===//
 // Sink
 //===--------------------------------------------------------------------===//
+static bool ParallelizeAcrossScans(const PhysicalHashAggregate &op, const RadixHTGlobalSinkState &state) {
+	if (state.number_of_threads <= 1 || !state.HasNativeAggregates() || op.children.empty()) {
+		return false;
+	}
+	const auto &input = op.children[0].get();
+	const auto &source = input.type == PhysicalOperatorType::PROJECTION ? input.children[0].get() : input;
+	if (source.type != PhysicalOperatorType::UNION || !source.Cast<PhysicalUnion>().allow_out_of_order ||
+	    source.children.size() < state.number_of_threads) {
+		return false;
+	}
+	for (const auto &aggregate : state.radix_ht.GetLayout().GetAggregates()) {
+		if (!aggregate.function.GetUpdateWithoutAllocationCallback()) {
+			return false;
+		}
+	}
+	// Only share the worker budget across repeated scans. Uneven branches need their own parallelism.
+	optional_ptr<const PhysicalTableScan> first;
+	for (auto &child : source.children) {
+		if (child.get().type != PhysicalOperatorType::TABLE_SCAN) {
+			return false;
+		}
+		const auto &scan = child.get().Cast<PhysicalTableScan>();
+		if (scan.table_filters || scan.dynamic_filters || !scan.function.get_bind_info || scan.parameters.size() != 1 ||
+		    scan.parameters[0].type().id() != LogicalTypeId::VARCHAR || scan.parameters[0].IsNull()) {
+			return false;
+		}
+		if (first && (scan.function != first->function || scan.parameters[0] != first->parameters[0] ||
+		              scan.column_ids != first->column_ids)) {
+			return false;
+		}
+		first = scan;
+	}
+	return true;
+}
+
 class HashAggregateGlobalSinkState : public GlobalSinkState {
 public:
 	HashAggregateGlobalSinkState(const PhysicalHashAggregate &op, ClientContext &context) : op(op) {
@@ -184,6 +222,10 @@ public:
 			grouping_states.emplace_back(grouping, context);
 		}
 		payload_types = op.grouped_aggregate_data.payload_types;
+		if (grouping_states.size() == 1 && !op.distinct_collection_info) {
+			parallelize_across_scans =
+			    ParallelizeAcrossScans(op, grouping_states[0].table_state->Cast<RadixHTGlobalSinkState>());
+		}
 	}
 
 	const PhysicalHashAggregate &op;
@@ -191,6 +233,12 @@ public:
 	vector<LogicalType> payload_types;
 	//! Whether or not the aggregate is finished
 	bool finished = false;
+	bool parallelize_across_scans = false;
+
+	idx_t MaxThreads(idx_t source_max_threads) override {
+		// Each scan task owns a separate arena, even while blocked on I/O.
+		return parallelize_across_scans ? 1 : source_max_threads;
+	}
 
 	bool SupportsReuse() const override {
 		return true;
