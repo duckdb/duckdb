@@ -1,0 +1,99 @@
+# name: test/sql/generated_columns/virtual/generated_join_inputs.test
+# description: Generated values belong to the input of an outer join
+# group: [virtual]
+
+statement ok
+CREATE TABLE r(x INTEGER, flag AS(x IS NULL), fixed AS(42));
+
+statement ok
+INSERT INTO r VALUES (NULL);
+
+# An all-NULL input row and an absent row have the same x.
+query IIII rowsort
+SELECT i, flag, fixed, x IS NULL FROM (VALUES (1),(2)) l(i) LEFT JOIN r ON i=1;
+----
+1	true	42	true
+2	NULL	NULL	true
+
+query II
+SELECT flag, count(*) FROM (VALUES (1),(2)) l(i) LEFT JOIN r ON i=1 GROUP BY flag ORDER BY flag NULLS LAST;
+----
+true	1
+NULL	1
+
+query III rowsort
+SELECT i, flag, fixed FROM r RIGHT JOIN (VALUES (1),(2)) l(i) ON i=1;
+----
+1	true	42
+2	NULL	NULL
+
+query III rowsort
+SELECT i, flag, fixed FROM (VALUES (1),(2)) l(i) FULL JOIN r ON false;
+----
+1	NULL	NULL
+2	NULL	NULL
+NULL	true	42
+
+query III rowsort
+SELECT i, flag, fixed FROM (VALUES (1),(2)) l(i) POSITIONAL JOIN r;
+----
+1	true	42
+2	NULL	NULL
+
+query III rowsort
+SELECT i, flag, fixed FROM (VALUES (1),(2)) l(i) ASOF LEFT JOIN (SELECT *, 2 AS k FROM r) s ON i>=k;
+----
+1	NULL	NULL
+2	true	42
+
+query III rowsort
+SELECT i, flag, fixed FROM (VALUES (1),(2)) l(i) LEFT JOIN LATERAL (SELECT * FROM r WHERE i=1) s ON true;
+----
+1	true	42
+2	NULL	NULL
+
+query II rowsort
+SELECT i, (SELECT flag FROM r WHERE i=1) FROM (VALUES (1),(2)) l(i);
+----
+1	true
+2	NULL
+
+# A constant-only projection still requires the source cardinality.
+query I
+SELECT fixed FROM r;
+----
+42
+
+statement ok
+CREATE TABLE indexed(i INT, g AS(i+1), j INT, h AS(j*2));
+
+statement ok
+INSERT INTO indexed VALUES (1,7);
+
+statement ok
+CREATE INDEX generated_key ON indexed(h);
+
+statement ok
+UPDATE indexed SET j=8;
+
+query IIII
+SELECT * FROM indexed WHERE h=16;
+----
+1	2	8	16
+
+statement ok
+CREATE TABLE unstable(i INT, g AS(random()));
+
+statement error
+CREATE INDEX unstable_key ON unstable(g);
+----
+side effects
+
+# Different aliases of the same table can have independent nullability.
+query III rowsort
+SELECT i, a.fa, b.fb FROM (VALUES (1),(2)) l(i)
+LEFT JOIN r AS a(xa,fa,ca) ON i=1
+LEFT JOIN r AS b(xb,fb,cb) ON i=2;
+----
+1	true	NULL
+2	NULL	true

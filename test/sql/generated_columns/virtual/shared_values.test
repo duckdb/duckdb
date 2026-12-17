@@ -1,0 +1,149 @@
+# name: test/sql/generated_columns/virtual/shared_values.test
+# description: Generated columns are shared source values, including across joins and dependencies
+# group: [virtual]
+
+statement ok
+CREATE SEQUENCE generated_values;
+
+statement ok
+CREATE TABLE r(i INT, v AS(nextval('generated_values')), twice AS(v+v), flag AS(i IS NULL));
+
+statement ok
+INSERT INTO r VALUES (1);
+
+query III
+SELECT v=v, twice=2*v, v=currval('generated_values') FROM r;
+----
+true	true	true
+
+query I
+SELECT v=currval('generated_values') FROM r WHERE v=currval('generated_values');
+----
+true
+
+# Multiplying a row must copy the generated value, not regenerate it.
+query II
+SELECT count(*), count(DISTINCT v) FROM r CROSS JOIN range(10);
+----
+10	1
+
+query III rowsort
+SELECT l.i, r.flag, r.v IS NULL FROM (VALUES (1),(2)) l(i) LEFT JOIN r USING(i);
+----
+1	false	false
+2	NULL	true
+
+# Distinct aliases are distinct evaluations, even for the same physical row.
+query I
+SELECT a.v<>b.v FROM r a CROSS JOIN r b;
+----
+true
+
+query I
+WITH c AS MATERIALIZED (SELECT v FROM r) SELECT a.v=b.v FROM c a CROSS JOIN c b;
+----
+true
+
+# Identical definitions of different columns have separate values.
+statement ok
+CREATE TABLE independent(i INT, a AS(nextval('generated_values')), b AS(nextval('generated_values')));
+
+statement ok
+INSERT INTO independent VALUES (1);
+
+query III
+SELECT a=a, b=b, a<>b FROM independent;
+----
+true	true	true
+
+# Unused columns, including unused macro arguments, are not evaluated on reads.
+statement ok
+CREATE MACRO keep_first(x, unused) AS x;
+
+statement ok
+CREATE TABLE unused(i INT, bad AS(CASE WHEN i=0 THEN error('unused generated') ELSE i END), kept AS(keep_first(i,bad)));
+
+statement ok
+INSERT INTO unused VALUES (1);
+
+statement ok
+UPDATE unused SET i=0;
+
+query II
+SELECT i, kept FROM unused;
+----
+0	0
+
+statement error
+SELECT bad FROM unused;
+----
+unused generated
+
+# A deterministic definition can be recovered from grouped inputs or an exact key.
+statement ok
+CREATE TABLE grouped(i INT, g AS(i+1), n AS(NULL));
+
+statement ok
+INSERT INTO grouped VALUES (1);
+
+query II
+SELECT g, count(*) FROM grouped GROUP BY i;
+----
+2	1
+
+query II
+SELECT g, count(*) FROM grouped GROUP BY i+1;
+----
+2	1
+
+statement error
+SELECT n, count(*) FROM grouped;
+----
+must appear in the GROUP BY clause
+
+query II rowsort
+SELECT g, count(*) FROM grouped GROUP BY GROUPING SETS ((i,g),(i));
+----
+2	1
+NULL	1
+
+query II
+SELECT i+1, count(*) FROM grouped GROUP BY i;
+----
+2	1
+
+# Empty inputs never evaluate generated expressions.
+statement ok
+CREATE TABLE empty_generated(i INT, bad AS(error('empty generated')));
+
+query I
+SELECT bad FROM empty_generated;
+----
+
+# Definitions execute for source rows, never for the artificial outer-join row.
+statement ok
+CREATE TABLE source(i INT, v VARCHAR, checked AS(CASE WHEN v IS NULL THEN error('unexpected null') ELSE v END), fixed AS(42));
+
+statement ok
+INSERT INTO source VALUES (1,'new');
+
+query III rowsort
+SELECT l.i, s.checked, s.fixed FROM (VALUES(1),(2)) l(i) LEFT JOIN source s USING(i);
+----
+1	new	42
+2	NULL	NULL
+
+# MERGE's internal outer join receives the same generated source outputs.
+statement ok
+CREATE TABLE target(i INT, v VARCHAR);
+
+statement ok
+INSERT INTO target VALUES (1,'old'), (2,'unmatched');
+
+statement ok
+MERGE INTO target t USING source s ON t.i=s.i WHEN MATCHED THEN UPDATE SET v=s.checked WHEN NOT MATCHED BY SOURCE THEN DELETE;
+
+query II
+SELECT * FROM target;
+----
+1	new

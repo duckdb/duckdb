@@ -282,16 +282,9 @@ BoundStatement Binder::Bind(BaseTableRef &ref) {
 			SetAlwaysRequireRebind();
 		}
 		// TODO: bundle the type and name vector in a struct (e.g PackedColumnMetadata)
-		vector<LogicalType> table_types;
-		vector<Identifier> table_names;
-
 		auto &columns = table.GetColumns();
-		table_types.reserve(columns.LogicalColumnCount());
-		table_names.reserve(columns.LogicalColumnCount());
-		for (auto &col : columns.Logical()) {
-			table_types.push_back(col.Type());
-			table_names.emplace_back(col.Name());
-		}
+		auto table_types = columns.GetColumnTypes();
+		auto table_names = columns.GetColumnIdentifiers();
 		auto return_types = table_types;
 		auto return_names = table_names;
 		// the ColumnList of a table already deduplicates its column names
@@ -316,7 +309,12 @@ BoundStatement Binder::Bind(BaseTableRef &ref) {
 		if (!table_entry) {
 			bind_context.AddBaseTable(table_index, ref.alias, table_names, table_types, col_ids, ref.Table());
 		} else {
-			bind_context.AddBaseTable(table_index, ref.alias, table_names, table_types, col_ids, *table_entry);
+			auto &binding =
+			    bind_context.AddBaseTable(table_index, ref.alias, table_names, table_types, col_ids, *table_entry);
+			if (table_entry->IsDuckTable() && table_entry->HasGeneratedColumns()) {
+				binding.provides_generated_columns = true;
+				global_binder_state->has_generated_columns = true;
+			}
 		}
 		BoundStatement result;
 		result.types = std::move(table_types);

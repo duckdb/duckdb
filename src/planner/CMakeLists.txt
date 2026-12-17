@@ -22,6 +22,7 @@ add_library_unity(
   table_binding.cpp
   expression_binder.cpp
   expression_nullability.cpp
+  generated_column_plan.cpp
   joinside.cpp
   logical_operator.cpp
   logical_operator_repeatability.cpp

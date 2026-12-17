@@ -217,6 +217,8 @@ private:
 struct GlobalBinderState {
 	//! The count of bound_tables
 	idx_t bound_tables = 0;
+	//! Whether a native scan may require a generated column projection.
+	bool has_generated_columns = false;
 	//! Statement properties
 	StatementProperties prop;
 	//! Binding mode
@@ -522,6 +524,8 @@ public:
 	Identifier GetExpressionName(const ParsedExpression &expr);
 
 private:
+	void FinalizeTableBindings(unique_ptr<LogicalOperator> &plan);
+
 	//! The parent binder (if any)
 	shared_ptr<Binder> parent;
 	//! What kind of node we are binding using this binder
