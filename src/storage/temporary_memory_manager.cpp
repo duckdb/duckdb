@@ -170,6 +170,7 @@ void TemporaryMemoryManager::SetReservation(TemporaryMemoryState &temporary_memo
 	this->reservation -= temporary_memory_state.GetReservation();
 	temporary_memory_state.reservation = new_reservation;
 	this->reservation += temporary_memory_state.GetReservation();
+	total_reservation_atomic = this->reservation;
 }
 
 //! Compute initial reservation for use in ComputeReservation

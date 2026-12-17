@@ -1045,6 +1045,23 @@ TEST_CASE("A lone sinker's reservation does not scale its arena by idle threads"
 	REQUIRE(fixture.ScanGroupCount() == STANDARD_VECTOR_SIZE);
 }
 
+TEST_CASE("The arena budget leaves room for other operators' reservations", "[radix_ht_sink]") {
+	RadixSinkFixture fixture("256MB", true);
+	auto &global = fixture.Global();
+	fixture.Keys(0, STANDARD_VECTOR_SIZE);
+	fixture.Sink();
+	const auto base_budget = global.ArenaBudget();
+	// Another operator reserves memory, as a join build side would
+	auto &manager = TemporaryMemoryManager::Get(fixture.con.context->GetContext());
+	auto other = manager.Register(fixture.con.context->GetContext());
+	other->SetRemainingSizeAndUpdateReservation(fixture.con.context->GetContext(), base_budget / 2);
+	REQUIRE(other->GetReservation() > 0);
+	REQUIRE(global.ArenaBudget() + other->GetReservation() <= base_budget);
+	other.reset();
+	fixture.Combine(0);
+	REQUIRE(fixture.ScanGroupCount() == STANDARD_VECTOR_SIZE);
+}
+
 TEST_CASE("Radix aggregation keeps states that fit with one more arena block", "[radix_ht_sink]") {
 	RadixSinkFixture fixture("1GB", true);
 	fixture.Keys(0, STANDARD_VECTOR_SIZE);

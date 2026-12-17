@@ -98,6 +98,10 @@ public:
 	static TemporaryMemoryManager &Get(Context &context);
 	//! Register a TemporaryMemoryState
 	unique_ptr<TemporaryMemoryState> Register(Context &context);
+	//! The sum of reservations of all active states, readable without the lock
+	idx_t TotalReservation() const {
+		return total_reservation_atomic.load();
+	}
 
 private:
 	//! Get the default minimum reservation
@@ -136,6 +140,8 @@ private:
 	reference_set_t<TemporaryMemoryState> active_states DUCKDB_GUARDED_BY(lock);
 	//! The sum of reservations of all active states
 	idx_t reservation DUCKDB_GUARDED_BY(lock);
+	//! Copy of reservation for readers outside the lock
+	atomic<idx_t> total_reservation_atomic {0};
 	//! The sum of the remaining size of all active states
 	idx_t remaining_size DUCKDB_GUARDED_BY(lock);
 };

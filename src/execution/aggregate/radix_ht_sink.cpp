@@ -290,7 +290,11 @@ idx_t RadixHTGlobalSinkState::ArenaBudget() const {
 	// Keep headroom for each thread's in-flight block, next arena block and export batch
 	const auto inflight = number_of_threads * block_alloc_size;
 	const auto staging = number_of_threads * (GetThreadLimit() / RadixHTConfig::AGGREGATE_STATE_SPILL_DIVISOR);
-	const auto headroom = inflight + total_arena_step.load() + staging;
+	// Leave out what other operators reserved, such as a join build side
+	const auto reserved = BufferManager::GetBufferManager(context).GetTemporaryMemoryManager().TotalReservation();
+	const auto own = temporary_memory_state->GetReservation();
+	const auto foreign = reserved - MinValue(reserved, own);
+	const auto headroom = foreign + inflight + total_arena_step.load() + staging;
 	return memory_limit - MinValue(memory_limit, headroom);
 }
 

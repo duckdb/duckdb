@@ -246,3 +246,15 @@ query II
 SELECT count(*), sum(len(x)) FROM (SELECT i % 30000 g, string_agg(i::VARCHAR, ',') x FROM range(15000000) t(i) GROUP BY g);
 ----
 30000	123858890
+
+# the budget leaves room for a join build side that is in memory before the sink starts
+statement ok
+SET threads=16;
+
+statement ok
+SET memory_limit='400MB';
+
+query II
+SELECT count(*), sum(length(s)) FROM (SELECT a.i % 50000 g, string_agg(b.pad, ',') s FROM range(8000000) a(i) JOIN (SELECT i, md5(i::VARCHAR) pad FROM range(3000000) r(i)) b ON a.i % 3000000 = b.i GROUP BY g);
+----
+50000	263950000
