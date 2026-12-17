@@ -1062,6 +1062,25 @@ TEST_CASE("The arena budget leaves room for other operators' reservations", "[ra
 	REQUIRE(fixture.ScanGroupCount() == STANDARD_VECTOR_SIZE);
 }
 
+TEST_CASE("Concurrent finalizes charge their retained-arena share against the grant", "[radix_ht_sink]") {
+	RadixSinkFixture fixture("256MB", true);
+	auto &global = fixture.Global();
+	fixture.SetPayload(Value(string(2048, 'p')));
+	for (idx_t i = 0; i < 4; i++) {
+		fixture.Keys(0, STANDARD_VECTOR_SIZE);
+		fixture.Sink();
+	}
+	fixture.Combine(0);
+	REQUIRE(global.retained_arena_size.load() > 0);
+	fixture.radix->Finalize(*fixture.con.context, *fixture.global);
+	const auto threads = fixture.radix->MaxThreads(*fixture.global);
+	const auto retained = global.retained_arena_size.load();
+	const auto reservation = global.temporary_memory_state->GetReservation();
+	const auto usable = reservation - MinValue(reservation, retained);
+	const auto staging = retained / global.partitions.size();
+	REQUIRE(threads <= MaxValue<idx_t>(usable / (global.max_partition_size + staging), 1));
+}
+
 TEST_CASE("Radix aggregation keeps states that fit with one more arena block", "[radix_ht_sink]") {
 	RadixSinkFixture fixture("1GB", true);
 	fixture.Keys(0, STANDARD_VECTOR_SIZE);

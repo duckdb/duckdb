@@ -258,3 +258,15 @@ query II
 SELECT count(*), sum(length(s)) FROM (SELECT a.i % 50000 g, string_agg(b.pad, ',') s FROM range(8000000) a(i) JOIN (SELECT i, md5(i::VARCHAR) pad FROM range(3000000) r(i)) b ON a.i % 3000000 = b.i GROUP BY g);
 ----
 50000	263950000
+
+# finalize tasks that copy resident states do not overcommit the grant
+statement ok
+SET threads=4;
+
+statement ok
+SET memory_limit='200MB';
+
+query II
+SELECT count(*), sum(hash(r)%1000003) FROM (SELECT i%20000 k, list(i ORDER BY i) r FROM range(10000000) t(i) GROUP BY k);
+----
+20000	9976363254
