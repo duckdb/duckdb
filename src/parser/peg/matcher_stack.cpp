@@ -1,4 +1,5 @@
 #include "duckdb/parser/peg/matcher_stack.hpp"
+#include "duckdb/common/bit_utils.hpp"
 #include "duckdb/common/no_destructor.hpp"
 #include "duckdb/parser/peg/matcher/list_matcher.hpp"
 #include "duckdb/parser/peg/matcher/choice_matcher.hpp"
@@ -121,6 +122,13 @@ public:
 
 public:
 	void InitializeListChain(bool allow_empty_prefix) {
+		// most lists start no chain
+		if (matcher.get().HasChainLink()) {
+			DescendListChain(allow_empty_prefix);
+		}
+	}
+
+	void DescendListChain(bool allow_empty_prefix) {
 		auto current = list_state.token_iterator.Current();
 		if (state.BuildParseResult() && (!current || current->type != TokenType::END_OF_INPUT_AUTOCOMPLETE)) {
 			while (true) {
@@ -229,13 +237,34 @@ public:
 			return child_index + 1 == matcher.get().matchers.size();
 		}
 		auto chain = matcher.get().GetPreparedChain();
-		if (chain && pending && pending->matcher.GetPreparedChain() == chain &&
-		    (chain->tail_first_set.literals.empty() || !chain->tail_first_set.MightMatch(list_state))) {
-			D_ASSERT(matcher.get().GetPreparedChainIndex() > pending->matcher.GetPreparedChainIndex());
-			matcher = pending->matcher;
-			pending = pending->parent;
-			list_state.added_suggestions.reset();
-			return true;
+		if (chain && pending && pending->matcher.GetPreparedChain() == chain) {
+			auto root_index = pending->matcher.GetPreparedChainIndex();
+			auto member_index = matcher.get().GetPreparedChainIndex();
+			D_ASSERT(member_index > root_index);
+			// the first member from the root on that collapses along with this list
+			auto collapse_index = member_index;
+			if (chain->has_tail_dispatch) {
+				uint64_t tail_members = 0;
+				if (current) {
+					auto literal_id =
+					    list_state.token_iterator.CurrentLiteralInfo(*chain->tail_first_set.table).LiteralId();
+					tail_members = chain->TailMembers(current->token_class, literal_id);
+				}
+				// the members from the root up to this list whose tail might match here
+				tail_members &= (~uint64_t(0) << root_index) & (~uint64_t(0) >> (63 - member_index));
+				collapse_index = tail_members ? 64 - CountZeros<uint64_t>::Leading(tail_members) : root_index;
+			} else if (chain->tail_first_set.IsEmpty() || !chain->tail_first_set.MightMatch(list_state)) {
+				collapse_index = root_index;
+			}
+			if (collapse_index < member_index) {
+				// the members between that one and this list collapse along with it
+				matcher = chain->lists[collapse_index];
+				if (collapse_index == root_index) {
+					pending = pending->parent;
+				}
+				list_state.added_suggestions.reset();
+				return true;
+			}
 		}
 		if (matcher.get().matchers.size() <= 1) {
 			return false;
