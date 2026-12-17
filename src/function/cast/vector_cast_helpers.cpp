@@ -325,12 +325,12 @@ bool VectorStringToList::SplitStringList(const string_t &input, string_t *child_
 	return SplitStringListInternal<SplitStringListOperation>(input, state);
 }
 
-bool VectorStringToList::SplitStringList(const string_t &input, vector<pair<idx_t, idx_t>> &ranges) {
+bool VectorStringToList::SplitStringListRanges(const string_t &input, vector<ListElementRange> &ranges) {
 	struct RangeCollector {
-		vector<pair<idx_t, idx_t>> &ranges;
+		vector<ListElementRange> &ranges;
 
 		void HandleValue(const char *, idx_t start, idx_t end) {
-			ranges.emplace_back(start, end);
+			ranges.push_back({start, end});
 		}
 	};
 

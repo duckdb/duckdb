@@ -24,7 +24,8 @@ CREATE TABLE src (id INTEGER, j JSON[]);
 statement ok
 INSERT INTO src VALUES
     (1, ['1'::JSON, NULL::JSON]),
-    (2, ['2'::JSON, NULL::JSON]);
+    (2, ['2'::JSON, NULL::JSON]),
+    (3, [NULL::JSON, to_json('comma, bracket] and quote"'::VARCHAR), NULL::JSON]);
 
 statement ok
 COPY src TO '{TEST_DIR}/json_list_null_roundtrip.csv' (FORMAT CSV, HEADER true);
@@ -35,13 +36,14 @@ CREATE TABLE dst (id INTEGER, j JSON[]);
 statement ok
 COPY dst FROM '{TEST_DIR}/json_list_null_roundtrip.csv' (FORMAT CSV, HEADER true);
 
-query ITI
-SELECT id, j[1]::VARCHAR, CAST(j[2] IS NULL AS INTEGER)
-FROM dst
+query II
+SELECT id, CAST((src.j IS NOT DISTINCT FROM dst.j) AS INTEGER)
+FROM src FULL OUTER JOIN dst USING (id)
 ORDER BY id;
 ----
-1	1	1
-2	2	1
+1	1
+2	1
+3	1
 
 # 4. SQL NULL with invalid JSON before or after it
 query II
@@ -49,6 +51,11 @@ SELECT CAST(TRY_CAST('[invalid, NULL]' AS JSON[]) IS NULL AS INTEGER),
        CAST(TRY_CAST('[NULL, invalid]' AS JSON[]) IS NULL AS INTEGER);
 ----
 1	1
+
+statement error
+SELECT CAST('[1, NULL, {"a":}]' AS JSON[]);
+----
+Malformed JSON at byte 15
 
 # 5. SQL NULL, JSON null, and the JSON string "NULL" with valid JSON
 query IITT

@@ -365,19 +365,19 @@ static bool CastVarcharToJSONList(Vector &source, Vector &result, idx_t count, C
 		    string normalized;
 		    vector<idx_t> sql_nulls;
 		    if (!doc) {
-			    vector<pair<idx_t, idx_t>> ranges;
-			    if (VectorStringToList::SplitStringList(input, ranges)) {
+			    vector<VectorStringToList::ListElementRange> ranges;
+			    if (VectorStringToList::SplitStringListRanges(input, ranges)) {
 				    normalized = input.GetString();
 				    for (idx_t i = 0; i < ranges.size(); i++) {
 					    const auto &range = ranges[i];
-					    if (range.second - range.first == 4 && normalized.compare(range.first, 4, "NULL") == 0) {
-						    normalized.replace(range.first, 4, "null");
+					    if (range.end - range.start == 4 && normalized.compare(range.start, 4, "NULL") == 0) {
+						    normalized.replace(range.start, 4, "null");
 						    sql_nulls.push_back(i);
 					    }
 				    }
 				    if (!sql_nulls.empty()) {
 					    doc = JSONCommon::ReadDocumentUnsafe(normalized.data(), normalized.size(),
-					                                         JSONCommon::READ_FLAG, alc);
+					                                         JSONCommon::READ_FLAG, alc, &error);
 				    }
 			    }
 		    }
