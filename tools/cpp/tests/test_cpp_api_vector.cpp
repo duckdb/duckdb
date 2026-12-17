@@ -633,6 +633,25 @@ TEST_CASE("Stable C++API: ValidityMask SetAllValid born-valid and reset", "[cpp_
 	}
 }
 
+TEST_CASE("Stable C++API: UTF-8 text is measured and walked by grapheme cluster", "[cpp_api][vector]") {
+	using namespace duckdb::cxx;
+
+	REQUIRE(UTF8RenderWidth("") == 0);
+	REQUIRE(UTF8RenderWidth("duck") == 4);
+	REQUIRE(UTF8RenderWidth("a🦆b") == 4);
+	REQUIRE_THROWS_MATCHES(UTF8RenderWidth("\xFF"), Exception, HasErrorCode(DUCKDB_V2_ERROR_INPUT_INVALID));
+
+	// "e" with a combining acute accent, then a duck
+	const std::string text = "e\xCC\x81🦆";
+	auto first = UTF8NextGraphemeCluster(text, 0);
+	REQUIRE(first.next_position == 3);
+	REQUIRE(first.width == 1);
+	auto second = UTF8NextGraphemeCluster(text, first.next_position);
+	REQUIRE(second.next_position == text.size());
+	REQUIRE(second.width == 2);
+	REQUIRE_THROWS_MATCHES(UTF8NextGraphemeCluster(text, text.size()), Exception,
+	                       HasErrorCode(DUCKDB_V2_ERROR_INPUT_INVALID));
+}
 TEST_CASE("Stable C++API: checked and unsafe UTF-8 string construction", "[cpp_api]") {
 	using namespace duckdb::cxx;
 	auto db = Instance(":memory:");

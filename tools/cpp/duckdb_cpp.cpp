@@ -2728,6 +2728,19 @@ void ValidateUTF8(std::string_view text) {
 	CheckedAPICall(duckdb_v2_validate_utf8, text_str.data(), text_str.size());
 }
 
+auto UTF8RenderWidth(std::string_view text) -> idx_t {
+	idx_t width = 0;
+	CheckedAPICall(duckdb_v2_utf8_render_width, text.data(), text.size(), &width);
+	return width;
+}
+
+auto UTF8NextGraphemeCluster(std::string_view text, idx_t position) -> GraphemeCluster {
+	GraphemeCluster cluster {0, 0};
+	CheckedAPICall(duckdb_v2_utf8_next_grapheme_cluster, text.data(), text.size(), position, &cluster.next_position,
+	               &cluster.width);
+	return cluster;
+}
+
 //----------------------------------------------------------------------------------------------------------------------
 // Data Chunk
 //----------------------------------------------------------------------------------------------------------------------

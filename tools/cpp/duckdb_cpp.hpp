@@ -2254,6 +2254,24 @@ struct blob_t {
 /// Validates a byte string, throwing InvalidInputException for malformed UTF-8.
 void ValidateUTF8(std::string_view text);
 
+/// The number of terminal columns a UTF-8 text takes when displayed, counted per grapheme cluster as DuckDB's own
+/// table rendering counts it: a wide character takes two and a combining mark none.
+/// @throws Exception With code `DUCKDB_V2_ERROR_INPUT_INVALID` for malformed UTF-8.
+auto UTF8RenderWidth(std::string_view text) -> idx_t;
+
+/// One grapheme cluster of a text: what a reader sees as one character.
+struct GraphemeCluster {
+	/// The byte position after the cluster: the size of the text for the last one.
+	idx_t next_position;
+	/// The width of the cluster in terminal columns.
+	idx_t width;
+};
+
+/// The grapheme cluster that starts at a byte position of a valid UTF-8 text, for walking a text when truncating or
+/// wrapping it to a width. `position` is 0 or the `next_position` of the cluster before. The text is not validated.
+/// @throws Exception With code `DUCKDB_V2_ERROR_INPUT_INVALID` when `position` is not inside the text.
+auto UTF8NextGraphemeCluster(std::string_view text, idx_t position) -> GraphemeCluster;
+
 /// VARCHAR: like `blob_t`, but naming a string of UTF-8 text rather than of arbitrary bytes.
 /// Constructing a `varchar_t` does not validate UTF-8; use `Arena::AddString` or `Vector::AssignString` for checked
 /// construction.

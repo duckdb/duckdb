@@ -10262,6 +10262,58 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_validate_utf8(const char *text, idx_t tex
                                                      duckdb_v2_error_info_handle *err);
 #endif
 
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Reports how many terminal columns a UTF-8 text takes when it is displayed.
+ *
+ * The width is counted per grapheme cluster, as the width of the cluster's first codepoint: a combining mark adds
+ * nothing and a wide character counts two. This is the measure DuckDB's own box renderer aligns columns with, so a
+ * client that lays out text itself agrees with it.
+ *
+ * Returns ERROR_INPUT_INVALID if text is NULL and text_length is nonzero, or if the input is not valid UTF-8.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param text The bytes to measure.
+ * @param text_length The length of `text` in bytes. `text` need not be null-terminated and may be NULL only when this
+ * is 0.
+ * @param out_width Receives the width in terminal columns.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via error_info_destroy.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_utf8_render_width(const char *text, idx_t text_length, idx_t *out_width,
+                                                         duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Finds the end of the grapheme cluster that starts at a byte position of a UTF-8 text, and its display width.
+ *
+ * A grapheme cluster is what a reader sees as one character; it can span several codepoints. A client that truncates or
+ * wraps text to a width walks it cluster by cluster with this function, cutting only at the positions it reports.
+ *
+ * The text must be valid UTF-8, as `duckdb_v2_validate_utf8()` checks and as every VARCHAR value is, and `position`
+ * must be the start of a cluster: 0, or a position this function reported. The function does not validate the text.
+ *
+ * Returns ERROR_INPUT_INVALID if text is NULL, or if position is not below text_length.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param text The text.
+ * @param text_length The length of `text` in bytes. `text` need not be null-terminated.
+ * @param position The byte position the cluster starts at.
+ * @param out_next_position Receives the byte position after the cluster, which is `text_length` for the last one.
+ * @param out_width Receives the width of the cluster in terminal columns, as `duckdb_v2_utf8_render_width()` counts it.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via error_info_destroy.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_utf8_next_grapheme_cluster(const char *text, idx_t text_length, idx_t position,
+                                                                  idx_t *out_next_position, idx_t *out_width,
+                                                                  duckdb_v2_error_info_handle *err);
+#endif
+
 /* --- Struct definitions for vector --- */
 
 struct duckdb_v2_vector_view {
