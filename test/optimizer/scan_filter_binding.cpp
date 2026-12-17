@@ -1153,15 +1153,17 @@ TEST_CASE("Unary scan predicates specialize arithmetic on the original input bou
 	auto &projection = planner.plan->Cast<LogicalProjection>();
 	auto root = std::move(projection.children[0]);
 	auto &get = root->Cast<LogicalGet>();
-	get.function.pushdown_expression =
-	    accepted ? [](ClientContext &, const LogicalGet &get, Expression &expression) {
-		    REQUIRE_FALSE(expression.CanThrow());
-		    return true;
-	    }
-	             : [](ClientContext &, const LogicalGet &get, Expression &expression) {
-		           REQUIRE_FALSE(expression.CanThrow());
-		           return false;
-	             };
+	if (accepted) {
+		get.function.pushdown_expression = [](ClientContext &, const LogicalGet &get, Expression &expression) {
+			REQUIRE_FALSE(expression.CanThrow());
+			return true;
+		};
+	} else {
+		get.function.pushdown_expression = [](ClientContext &, const LogicalGet &get, Expression &expression) {
+			REQUIRE_FALSE(expression.CanThrow());
+			return false;
+		};
+	}
 	vector<ProjectionIndex> columns {ProjectionIndex(0)};
 	auto predicate = ExpressionFilter::ToScanExpression(
 	    std::move(projection.expressions[0]), get, array_ptr<const ProjectionIndex>(columns.data(), columns.size()));

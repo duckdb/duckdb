@@ -1,0 +1,193 @@
+# name: test/sql/cast/struct_to_struct_union_field_null.test
+# description: STRUCT -> STRUCT cast: a UNION field of a NULL struct is NULL
+# group: [cast]
+
+statement ok
+CREATE TABLE t (id INTEGER, s VARCHAR);
+
+statement ok
+INSERT INTO t VALUES (1, 'x'), (2, NULL), (3, 'abc');
+
+# a NULL value cast to a UNION is a union with a NULL member
+query II
+SELECT CAST(NULL::VARCHAR AS UNION(a VARCHAR)) IS NULL, union_tag(CAST(NULL::INTEGER AS UNION(n INTEGER)))
+----
+false	n
+
+# the struct is NULL where the source struct is NULL
+query IT
+SELECT id, CAST(CASE WHEN s IS NULL THEN NULL ELSE {'u': s, 'i': 1} END AS STRUCT(u UNION(a VARCHAR), i BIGINT))
+FROM t ORDER BY id
+----
+1	{'u': x, 'i': 1}
+2	NULL
+3	{'u': abc, 'i': 1}
+
+# and so is its UNION field
+query IIIT
+SELECT id, x IS NULL, x.u IS NULL, union_tag(x.u)
+FROM (SELECT id, CAST(CASE WHEN s IS NULL THEN NULL ELSE {'u': s, 'i': 1} END AS STRUCT(u UNION(a VARCHAR), i BIGINT)) AS x
+      FROM t) ORDER BY id
+----
+1	false	false	a
+2	true	true	NULL
+3	false	false	a
+
+# unnamed structs, the UNION field last, several members
+query IIIT
+SELECT id, x IS NULL, x[2] IS NULL, union_tag(x[2])
+FROM (SELECT id, TRY_CAST(CASE WHEN s IS NULL THEN NULL ELSE (1, s) END AS TUPLE(BIGINT, UNION(n INTEGER, v VARCHAR))) AS x
+      FROM t) ORDER BY id
+----
+1	false	false	v
+2	true	true	NULL
+3	false	false	v
+
+# named to unnamed and unnamed to named
+query IIII
+SELECT id, x IS NULL, x[1] IS NULL, y.u IS NULL
+FROM (SELECT id, CAST(CASE WHEN s IS NULL THEN NULL ELSE {'u': s, 'i': 1} END AS TUPLE(UNION(a VARCHAR), BIGINT)) AS x,
+             CAST(CASE WHEN s IS NULL THEN NULL ELSE (s, 1) END AS STRUCT(u UNION(a VARCHAR), i BIGINT)) AS y
+      FROM t) ORDER BY id
+----
+1	false	false	false
+2	true	true	true
+3	false	false	false
+
+# a field that is not a string
+query IIIT
+SELECT id, x IS NULL, x.u IS NULL, union_tag(x.u)
+FROM (SELECT id, CAST(CASE WHEN s IS NULL THEN NULL ELSE {'u': length(s), 'i': 1} END AS STRUCT(u UNION(n BIGINT), i BIGINT)) AS x
+      FROM t) ORDER BY id
+----
+1	false	false	n
+2	true	true	NULL
+3	false	false	n
+
+# the UNION inside a nested struct
+query IIII
+SELECT id, x IS NULL, x.n IS NULL, x.n.u IS NULL
+FROM (SELECT id, CAST(CASE WHEN s IS NULL THEN NULL ELSE {'n': {'u': s}, 'i': 1} END AS STRUCT(n STRUCT(u UNION(a VARCHAR)), i BIGINT)) AS x
+      FROM t) ORDER BY id
+----
+1	false	false	false
+2	true	true	true
+3	false	false	false
+
+# a NULL nested struct in a struct that is not NULL
+query IIII
+SELECT id, x IS NULL, x.n IS NULL, x.n.u IS NULL
+FROM (SELECT id, CAST({'n': CASE WHEN s IS NULL THEN NULL ELSE {'u': s} END, 'i': 1} AS STRUCT(n STRUCT(u UNION(a VARCHAR)), i BIGINT)) AS x
+      FROM t) ORDER BY id
+----
+1	false	false	false
+2	false	true	true
+3	false	false	false
+
+# the struct as an element of a LIST and of an ARRAY, as a MAP value and as a field of another struct
+query IIIII
+SELECT id, l[1].u IS NULL, a[1].u IS NULL, m['k'].u IS NULL, f.o.u IS NULL
+FROM (SELECT id,
+             CAST([CASE WHEN s IS NULL THEN NULL ELSE {'u': s, 'i': 1} END] AS STRUCT(u UNION(a VARCHAR), i BIGINT)[]) AS l,
+             CAST(array_value(CASE WHEN s IS NULL THEN NULL ELSE {'u': s, 'i': 1} END) AS STRUCT(u UNION(a VARCHAR), i BIGINT)[1]) AS a,
+             CAST(MAP {'k': CASE WHEN s IS NULL THEN NULL ELSE {'u': s, 'i': 1} END} AS MAP(VARCHAR, STRUCT(u UNION(a VARCHAR), i BIGINT))) AS m,
+             CAST({'o': CASE WHEN s IS NULL THEN NULL ELSE {'u': s, 'i': 1} END} AS STRUCT(o STRUCT(u UNION(a VARCHAR), i BIGINT))) AS f
+      FROM t) ORDER BY id
+----
+1	false	false	false	false
+2	true	true	true	true
+3	false	false	false	false
+
+# a filter on the field
+query I
+SELECT count(*) FROM t
+WHERE (CAST(CASE WHEN s IS NULL THEN NULL ELSE {'u': s, 'i': 1} END AS STRUCT(u UNION(a VARCHAR), i BIGINT))).u IS NULL
+----
+1
+
+# implicit casts: CASE, COALESCE, a list of two struct types, UNION ALL
+query IIII
+SELECT id, c.u IS NULL, o.u IS NULL, l[2].u IS NULL
+FROM (SELECT id,
+             CASE WHEN s = 'zz' THEN NULL::STRUCT(u UNION(a VARCHAR), i BIGINT)
+                  ELSE CASE WHEN s IS NULL THEN NULL ELSE {'u': s, 'i': 1} END END AS c,
+             COALESCE(NULL::STRUCT(u UNION(a VARCHAR), i BIGINT), CASE WHEN s IS NULL THEN NULL ELSE {'u': s, 'i': 1} END) AS o,
+             [NULL::STRUCT(u UNION(a VARCHAR), i BIGINT), CASE WHEN s IS NULL THEN NULL ELSE {'u': s, 'i': 1} END] AS l
+      FROM t) ORDER BY id
+----
+1	false	false	false
+2	true	true	true
+3	false	false	false
+
+query III
+SELECT id, x IS NULL, x.u IS NULL
+FROM (SELECT 0 AS id, NULL::STRUCT(u UNION(a VARCHAR), i BIGINT) AS x
+      UNION ALL SELECT id, CASE WHEN s IS NULL THEN NULL ELSE {'u': s, 'i': 1} END FROM t) ORDER BY id
+----
+0	true	true
+1	false	false
+2	true	true
+3	false	false
+
+# stored in a table: INSERT and CREATE TABLE AS
+statement ok
+CREATE TABLE r (id INTEGER, x STRUCT(u UNION(a VARCHAR), i BIGINT));
+
+statement ok
+INSERT INTO r SELECT id, CASE WHEN s IS NULL THEN NULL ELSE {'u': s, 'i': 1} END FROM t;
+
+query III
+SELECT id, x IS NULL, x.u IS NULL FROM r ORDER BY id
+----
+1	false	false
+2	true	true
+3	false	false
+
+query II
+SELECT (SELECT count(*) FROM r WHERE x.u IS NULL), (SELECT count(*) FROM r WHERE x.u IS NOT NULL)
+----
+1	2
+
+statement ok
+CREATE TABLE c AS
+SELECT id, CAST(CASE WHEN s IS NULL THEN NULL ELSE {'n': {'u': s}, 'l': [s]} END AS STRUCT(n STRUCT(u UNION(a VARCHAR)), l UNION(a VARCHAR)[])) AS x
+FROM t;
+
+query IIII
+SELECT id, x.n IS NULL, x.n.u IS NULL, x.l IS NULL FROM c ORDER BY id
+----
+1	false	false	false
+2	true	true	true
+3	false	false	false
+
+# a field that fails on its own is NULL in a struct that is not, CAST keeps its error
+query IT
+SELECT id, TRY_CAST({'u': s, 'i': s} AS STRUCT(u UNION(a VARCHAR), i INTEGER)) FROM t ORDER BY id
+----
+1	{'u': x, 'i': NULL}
+2	{'u': NULL, 'i': NULL}
+3	{'u': abc, 'i': NULL}
+
+statement error
+SELECT CAST({'u': s, 'i': s} AS STRUCT(u UNION(a VARCHAR), i INTEGER)) FROM t
+----
+Could not convert string 'x' to INT32
+
+# a NULL field of a struct that is not NULL is still a union with a NULL member
+query IIIT
+SELECT id, x IS NULL, x.u IS NULL, union_tag(x.u)
+FROM (SELECT id, CAST({'u': s, 'i': 1} AS STRUCT(u UNION(a VARCHAR), i BIGINT)) AS x FROM t) ORDER BY id
+----
+1	false	false	a
+2	false	false	a
+3	false	false	a
+
+# fields of other types
+query IIIII
+SELECT id, x IS NULL, x.v IS NULL, x.l IS NULL, x.w IS NULL
+FROM (SELECT id, CAST(CASE WHEN s IS NULL THEN NULL ELSE {'v': s, 'l': [length(s)], 'w': s} END AS STRUCT(v BLOB, l INTEGER[], w VARIANT)) AS x
+      FROM t) ORDER BY id
+----
+1	false	false	false	false
+2	true	true	true	true
+3	false	false	false	false

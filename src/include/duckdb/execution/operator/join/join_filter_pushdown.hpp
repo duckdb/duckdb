@@ -127,7 +127,6 @@ struct PushdownFilterTarget {
 };
 
 struct JoinFilterPushdownUtil {
-	static bool PushdownJoinFilterExpression(const Expression &expr, JoinFilterPushdownColumn &filter);
 	static bool JoinTypeIsSupported(JoinType join_type);
 	//! Shared size guard for collecting probe-filter min/max and constructing the filter at finalization.
 	static bool CanBuildProbeFilter(idx_t build_count, idx_t probe_count) {
@@ -185,8 +184,7 @@ private:
 	                        JoinFilterGlobalState &gstate) const;
 	bool TryRegisterPrefixRangeFilter(const JoinFilterPushdownFilter &info, JoinHashTable &ht,
 	                                  const JoinFilterPushdownColumn &column, ProjectionIndex filter_col_idx,
-	                                  idx_t key_idx, const Value &min_val, const Value &max_val, idx_t max_bits,
-	                                  JoinFilterGlobalState &gstate) const;
+	                                  idx_t key_idx, JoinFilterGlobalState &gstate) const;
 
 	bool CanUseInFilter(const ClientContext &context, optional_ptr<JoinHashTable> ht, const ExpressionType &cmp) const;
 	bool CanUseBloomFilter(const JoinFilterPushdownFilter &info, const ClientContext &context,
