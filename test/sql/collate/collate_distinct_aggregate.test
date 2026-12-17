@@ -256,6 +256,13 @@ FROM (SELECT [s COLLATE NOCASE] AS l, {'s': s COLLATE NOCASE} AS r FROM (VALUES 
 ----
 [1]	[1]
 
+# Ordering by the whole ARRAY must follow the ARRAY-to-LIST cast used for element collation.
+query II
+SELECT arg_min(DISTINCT 1, a, 10 ORDER BY a::VARCHAR), arg_max(DISTINCT 1, a, 10 ORDER BY a::VARCHAR DESC)
+FROM (SELECT array_value(s COLLATE NOCASE) AS a FROM (VALUES ('a'), ('A'), ('b')) t(s));
+----
+[1, 1]	[1, 1]
+
 # The aggregate widens k to BIGINT but the sort expression uses the original INTEGER.
 query II
 SELECT arg_min(DISTINCT 1, val, k), arg_min(DISTINCT 1, val, k ORDER BY ascii(val) + k)

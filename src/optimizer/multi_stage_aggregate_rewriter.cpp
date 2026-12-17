@@ -143,6 +143,18 @@ static optional_ptr<Expression> GetCollationInput(ClientContext &context, const 
 	return input;
 }
 
+static bool CanFollowDistinctOrderCast(ClientContext &context, const BoundFunctionExpression &call) {
+	auto source = BoundCastExpression::SourceType(call);
+	auto &target = call.GetReturnType();
+	auto &casts = CastFunctionSet::Get(context);
+	// Collating an ARRAY uses list_transform, which first converts the array to a list.
+	if (source.id() == LogicalTypeId::ARRAY && target.id() == LogicalTypeId::LIST) {
+		return ArrayType::GetChildType(source) == ListType::GetChildType(target) &&
+		       !casts.CanOverrideDefaultCast(source, target);
+	}
+	return BoundCastExpression::CastIsInvertibleForEquality(casts, source, target);
+}
+
 static void BindDistinctOrderKeys(ClientContext &context, const BoundAggregateExpression &aggregate,
                                   DistinctAggregateSet &set) {
 	if (set.order_expressions.empty()) {
@@ -159,8 +171,7 @@ static void BindDistinctOrderKeys(ClientContext &context, const BoundAggregateEx
 		while (input->GetExpressionClass() == ExpressionClass::BOUND_FUNCTION) {
 			auto &call = input->Cast<BoundFunctionExpression>();
 			if (BoundCastExpression::IsCast(call)) {
-				if (!BoundCastExpression::CastIsInvertibleForEquality(
-				        CastFunctionSet::Get(context), BoundCastExpression::SourceType(call), call.GetReturnType())) {
+				if (!CanFollowDistinctOrderCast(context, call)) {
 					break;
 				}
 				input = call.GetChildren()[0].get();
