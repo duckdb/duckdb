@@ -30,6 +30,7 @@ public:
 class CardinalityEstimation {
 public:
 	CardinalityEstimation(JoinRelationSetManager &set_manager, const JoinPredicateModel &predicate_model,
+	                      optional_ptr<const shared_group_domains_t> shared_group_domains = nullptr,
 	                      CardinalityStage stage = {});
 	~CardinalityEstimation();
 
@@ -92,6 +93,7 @@ private:
 	//! Region-owned predicate identities and fixed placement for this evaluation.
 	JoinRelationSetManager &set_manager;
 	const JoinPredicateModel &predicate_model;
+	optional_ptr<const shared_group_domains_t> shared_group_domains;
 	const CardinalityStage stage;
 
 	//! Conditioned input statistics and ordered evidence used by enumeration and projection.

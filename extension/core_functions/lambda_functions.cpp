@@ -21,7 +21,8 @@ namespace duckdb {
 //! LambdaExecuteInfo holds information for executing the lambda expression on an input chunk and
 //! a resulting lambda chunk.
 struct LambdaExecuteInfo {
-	LambdaExecuteInfo(Context &context, const Expression &lambda_expr, const DataChunk &args, const bool has_index,
+	LambdaExecuteInfo(Context &context, const Expression &lambda_expr,
+	                  const vector<LambdaFunctions::ColumnInfo> &column_infos, const bool has_index,
 	                  const Vector &child_vector)
 	    : has_index(has_index) {
 		expr_executor = make_uniq<ExpressionExecutor>(context, lambda_expr);
@@ -32,12 +33,8 @@ struct LambdaExecuteInfo {
 			input_types.push_back(LogicalType::BIGINT);
 		}
 		input_types.push_back(child_vector.GetType());
-		for (idx_t i = 1; i < args.ColumnCount(); i++) {
-			if (args.data[i].GetType().id() == LogicalTypeId::LAMBDA) {
-				// placeholder slot for the lambda argument itself
-				continue;
-			}
-			input_types.push_back(args.data[i].GetType());
+		for (auto &column_info : column_infos) {
+			input_types.push_back(column_info.vector.get().GetType());
 		}
 
 		// get the result types
@@ -168,15 +165,20 @@ struct ListFilterFunctor {
 	}
 };
 
-vector<LambdaFunctions::ColumnInfo> LambdaFunctions::GetColumnInfo(DataChunk &args, const idx_t row_count) {
+vector<LambdaFunctions::ColumnInfo> LambdaFunctions::GetColumnInfo(DataChunk &args, const idx_t lambda_idx) {
 	vector<ColumnInfo> data;
-	// skip the input list and the lambda placeholder, then insert all remaining input vectors
+	// skip the input list, then insert the remaining arguments
 	for (idx_t i = 1; i < args.ColumnCount(); i++) {
-		if (args.data[i].GetType().id() == LogicalTypeId::LAMBDA) {
+		if (i == lambda_idx) {
 			continue;
 		}
 		data.emplace_back(args.data[i]);
 		args.data[i].ToUnifiedFormat(data.back().format);
+	}
+	// the slot of the lambda holds the captures
+	for (auto &capture : GetCaptures(args.data[lambda_idx])) {
+		data.emplace_back(capture);
+		capture.ToUnifiedFormat(data.back().format);
 	}
 	return data;
 }
@@ -293,7 +295,8 @@ static void ExecuteLambda(DataChunk &args, ExpressionState &state, Vector &resul
 	info.child_vector->ToUnifiedFormat(child_info.format);
 
 	// get the expression executor
-	LambdaExecuteInfo execute_info(state.GetContext(), *info.lambda_expr, args, info.has_index, *info.child_vector);
+	LambdaExecuteInfo execute_info(state.GetContext(), *info.lambda_expr, info.column_infos, info.has_index,
+	                               *info.child_vector);
 
 	// get list_filter specific info
 	ListFilterInfo list_filter_info;

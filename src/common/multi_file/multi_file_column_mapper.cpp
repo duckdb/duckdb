@@ -134,9 +134,8 @@ struct FieldIdMapper : public ColumnMapper {
 		auto binder = Binder::CreateBinder(context);
 		binder->SetCanContainNulls(true);
 		ConstantBinder constant_binder(*binder, context, "default value");
-		auto expr = default_val->Copy();
 		LogicalType target_type = column.type;
-		auto bound = constant_binder.Bind(expr, &target_type);
+		auto bound = constant_binder.Bind(*default_val, &target_type);
 		if (!bound->IsFoldable()) {
 			return bound;
 		}
@@ -1572,6 +1571,40 @@ MultiFileColumnMapper::CreateFilters(map<MultiFileGlobalIndex, reference<TableFi
 	return result;
 }
 
+void MultiFileColumnMapper::MapMultiColumnFilters(const ResultColumnMapping &mapping) {
+	vector<unique_ptr<TableFilter>> mapped_filters;
+	for (auto entry : global_filters->GetMultiColumnFilters()) {
+		auto &filter = entry->Cast<ExpressionFilter>();
+		if (ExpressionFilter::IsPruningOnlyExpression(*filter.expr)) {
+			continue;
+		}
+		vector<ProjectionIndex> columns;
+		for (auto index : filter.GetColumnIndexes()) {
+			auto it = mapping.global_to_local.find(MultiFileGlobalIndex(index));
+			if (it == mapping.global_to_local.end() ||
+			    it->second.filter_conversion != FilterConversionType::COPY_DIRECTLY) {
+				// The comparison needs this file's cast or default. Evaluate it on the mapped values.
+				reader_data.filter_after_mapping =
+				    ScanFilterExpression::Bind(*global_filters, global_column_ids.size()).expression;
+				return;
+			}
+			columns.push_back(it->second.mapping.index);
+		}
+		auto expr = filter.expr->Copy();
+		ExpressionFilter::CopyVerificationStats(*filter.expr, *expr);
+		mapped_filters.push_back(make_uniq<ExpressionFilter>(std::move(expr), std::move(columns)));
+	}
+	if (!mapped_filters.empty()) {
+		auto &local_filters = reader_data.reader->filters;
+		if (!local_filters) {
+			local_filters = make_uniq<TableFilterSet>();
+		}
+		for (auto &filter : mapped_filters) {
+			local_filters->PushFilter(std::move(filter));
+		}
+	}
+}
+
 ReaderInitializeType MultiFileColumnMapper::CreateMapping(MultiFileColumnMappingMode mapping_mode) {
 	// copy global columns and inject any different defaults
 	auto result = CreateColumnMapping(mapping_mode);
@@ -1584,6 +1617,9 @@ ReaderInitializeType MultiFileColumnMapper::CreateMapping(MultiFileColumnMapping
 	}
 
 	reader_data.reader->filters = CreateFilters(remaining_filters, result);
+	if (global_filters && global_filters->HasMultiColumnFilters()) {
+		MapMultiColumnFilters(result);
+	}
 
 	// for any remaining casts - push them as expressions
 	return ReaderInitializeType::INITIALIZED;

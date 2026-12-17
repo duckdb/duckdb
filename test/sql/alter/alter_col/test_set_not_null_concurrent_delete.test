@@ -1,0 +1,159 @@
+# name: test/sql/alter/alter_col/test_set_not_null_concurrent_delete.test
+# description: SET NOT NULL verifies the rows the altering transaction still reads after a concurrent delete
+# group: [alter_col]
+
+statement ok
+CREATE TABLE t(i INTEGER, j INTEGER);
+
+statement ok
+INSERT INTO t VALUES (NULL, 1), (NULL, 2), (3, 3);
+
+# con1 takes its snapshot, con2 then deletes the NULL rows and commits
+statement ok con1
+BEGIN TRANSACTION;
+
+query I con1
+SELECT count(*) FROM t;
+----
+3
+
+statement ok con2
+DELETE FROM t WHERE i IS NULL;
+
+# con1 still reads the NULL rows, so the column cannot become NOT NULL in this transaction
+statement error con1
+ALTER TABLE t ALTER COLUMN i SET NOT NULL;
+----
+NOT NULL constraint failed: t.i
+
+statement ok con1
+ROLLBACK;
+
+# a transaction that starts after the delete can set the constraint
+statement ok con1
+BEGIN TRANSACTION;
+
+statement ok con1
+ALTER TABLE t ALTER COLUMN i SET NOT NULL;
+
+statement ok con1
+COMMIT;
+
+statement error
+INSERT INTO t VALUES (NULL, 4);
+----
+NOT NULL constraint failed: t.i
+
+query II
+SELECT i, j FROM t ORDER BY j;
+----
+3	3
+
+# ADD PRIMARY KEY makes its key columns NOT NULL: same rule
+statement ok
+CREATE TABLE pk(i INTEGER, j INTEGER);
+
+statement ok
+INSERT INTO pk VALUES (NULL, 1), (NULL, 2), (3, 3);
+
+statement ok con1
+BEGIN TRANSACTION;
+
+query I con1
+SELECT count(*) FROM pk;
+----
+3
+
+statement ok con2
+DELETE FROM pk WHERE i IS NULL;
+
+statement error con1
+ALTER TABLE pk ADD PRIMARY KEY (i);
+----
+NOT NULL constraint failed: pk.i
+
+statement ok con1
+ROLLBACK;
+
+statement ok
+ALTER TABLE pk ADD PRIMARY KEY (i);
+
+# ALTER TYPE re-verifies NOT NULL on the converted column: same rule
+statement ok
+CREATE TABLE conv(i INTEGER NOT NULL, j INTEGER);
+
+statement ok
+INSERT INTO conv VALUES (1, 1), (2, 2), (3, 3);
+
+statement ok con1
+BEGIN TRANSACTION;
+
+query I con1
+SELECT count(*) FROM conv;
+----
+3
+
+statement ok con2
+DELETE FROM conv WHERE i < 3;
+
+statement error con1
+ALTER TABLE conv ALTER COLUMN i TYPE BIGINT USING (CASE WHEN i < 3 THEN NULL ELSE i END);
+----
+NOT NULL constraint failed: conv.i
+
+statement ok con1
+ROLLBACK;
+
+statement ok
+ALTER TABLE conv ALTER COLUMN i TYPE BIGINT USING (CASE WHEN i < 3 THEN NULL ELSE i END);
+
+query II
+SELECT i, j FROM conv ORDER BY j;
+----
+3	3
+
+# a concurrent delete of rows without NULL does not get in the way
+statement ok
+CREATE TABLE ok(i INTEGER, j INTEGER);
+
+statement ok
+INSERT INTO ok VALUES (1, 1), (2, 2), (3, 3);
+
+statement ok con1
+BEGIN TRANSACTION;
+
+query I con1
+SELECT count(*) FROM ok;
+----
+3
+
+statement ok con2
+DELETE FROM ok WHERE i < 3;
+
+statement ok con1
+ALTER TABLE ok ALTER COLUMN i SET NOT NULL;
+
+query II con1
+SELECT i, j FROM ok ORDER BY j;
+----
+1	1
+2	2
+3	3
+
+query I con1
+SELECT count(*) FROM (SELECT DISTINCT i FROM ok);
+----
+3
+
+statement ok con1
+COMMIT;
+
+query II
+SELECT i, j FROM ok ORDER BY j;
+----
+3	3
+
+statement error
+INSERT INTO ok VALUES (NULL, 4);
+----
+NOT NULL constraint failed: ok.i

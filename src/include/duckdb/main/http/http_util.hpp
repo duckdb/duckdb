@@ -21,7 +21,6 @@
 
 namespace duckdb {
 class DatabaseInstance;
-class ClientContext;
 class Logger;
 class HTTPUtil;
 class HTTPRetryBudget;
@@ -226,14 +225,16 @@ struct HTTPResponse {
 	string url;
 	string body;
 	HTTPRequestError request_error;
+	//! Set by core when the request's retry loop returns. Outer loops have their own stop reason.
+	HTTPRetryStopReason retry_stop_reason = HTTPRetryStopReason::NONE;
 	string reason;
 	HTTPHeaders headers;
-	bool success = true;
 
 public:
 	bool HasHeader(const string &key) const;
 	string GetHeaderValue(const string &key) const;
 
+	//! True for 2xx or 304 responses without a request error.
 	bool Success() const;
 
 	bool HasRequestError() const;
@@ -243,7 +244,16 @@ public:
 	bool ShouldRetry() const;
 };
 
-struct BaseRequest {
+enum class HTTPErrorPolicy : uint8_t {
+	//! Throw for any final failure.
+	THROW_ALL_ERRORS,
+	//! Return completed HTTP responses, throw for typed request errors.
+	THROW_REQUEST_ERRORS,
+	//! Return both HTTP failures and typed request errors.
+	RETURN_ERRORS
+};
+
+struct BaseRequest : public HTTPInterruptState {
 	BaseRequest(RequestType type, const string &url, const HTTPHeaders &headers, HTTPParams &params);
 	// Out-of-line so the symbol is emitted/exported for loadable (WASM side-module) extensions.
 	// Non-virtual on purpose: these types carry no vtable and are only destroyed as their concrete
@@ -256,17 +266,10 @@ struct BaseRequest {
 	string proto_host_port;
 	HTTPHeaders headers;
 	HTTPParams &params;
-	//! Whether to return failed request results instead of throwing. Exceptions from attempts still propagate.
-	bool try_request = false;
+	//! Final failure reporting after retries. Exceptions from execution always propagate.
+	HTTPErrorPolicy error_policy = HTTPErrorPolicy::THROW_ALL_ERRORS;
 	//! Borrowed operation-local budget; it must outlive all participating requests.
 	optional_ptr<HTTPRetryBudget> retry_budget;
-	//! Borrowed caller for this request only; it must outlive the request, including asynchronous I/O.
-	//! Callers must protect finalization and cleanup from interruption and expired deadlines.
-	optional_ptr<ClientContext> interrupt_context;
-	//! Request-local deadline in monotonic milliseconds (TimePoint::GetTickMs), independent of a query. Expiry
-	//! interrupts the request; a retry that cannot start before it ends the request as exhausted retries do.
-	optional_idx deadline;
-	DUCKDB_API void InterruptCheck() const;
 
 	//! Requests will optionally contain their timings
 	bool have_request_timing = false;
@@ -429,6 +432,8 @@ enum class HTTPTransportReusePolicy : uint8_t {
 };
 
 class HTTPUtil {
+	friend class HTTPTransportManager;
+
 public:
 	HTTPUtil();
 	virtual ~HTTPUtil() = default;
@@ -466,18 +471,14 @@ public:
 	//! Close a client — implementations may cache it for reuse
 	virtual void CloseClient(unique_ptr<HTTPClient> &&client);
 
-	//! Perform a checked request that throws when the provider returns no response.
+	//! Perform a checked request with retries for idempotent methods and retryable responses.
+	//! Exceptions and null provider responses are terminal.
 	unique_ptr<HTTPResponse> Request(BaseRequest &request);
 	unique_ptr<HTTPResponse> Request(BaseRequest &request, unique_ptr<HTTPClient> &client);
 
-	//! Advanced provider hook used by the checked Request wrappers.
+	//! Perform one attempt, retries belong to the checked Request wrappers.
 	virtual unique_ptr<HTTPResponse> SendRequest(BaseRequest &request, unique_ptr<HTTPClient> &client);
 	virtual void LogRequest(BaseRequest &request, optional_ptr<HTTPResponse> response);
-
-	//! Whether a returned response or request error should be retried. Exceptions from attempts are terminal.
-	//! Core knows only request errors and generic statuses (IsRetryableStatus), a provider adds what its service
-	//! says in the body (e.g. an S3 error document whose code is retryable behind a final-looking status).
-	DUCKDB_API virtual bool ShouldRetry(const BaseRequest &request, const HTTPResponse &response);
 	//! Runs before every attempt with the 1-based attempt number and the configured maximum, e.g. to tag headers.
 	DUCKDB_API virtual void PrepareAttempt(BaseRequest &request, idx_t attempt, idx_t max_attempts);
 	//! Retry quota shared by all requests of this provider against one host.
@@ -499,21 +500,20 @@ public:
 	static string CreateSignatureV4(EncryptionUtil &encryption_util, const SignatureV4Params &sig_params);
 
 private:
+	//! Execute without final error reporting so the manager can decide whether to retain the client.
+	unique_ptr<HTTPResponse> ExecuteRequest(BaseRequest &request, unique_ptr<HTTPClient> &client);
+	static unique_ptr<HTTPResponse> ExecuteRequestWithRetry(const std::function<unique_ptr<HTTPResponse>()> &on_request,
+	                                                        BaseRequest &request,
+	                                                        const std::function<void()> &retry_cb);
+	static void ApplyErrorPolicy(const BaseRequest &request, HTTPResponse &response);
+
 	unique_ptr<HTTPClient> InitializeClientWithPolicy(BaseRequest &request, HTTPClientCachePolicy cache_policy);
-	unique_ptr<HTTPResponse> SendRequestOnce(BaseRequest &request, HTTPClient &client,
-	                                         HTTPClientCachePolicy initial_cache_policy,
-	                                         HTTPClientCachePolicy &retry_cache_policy);
+	unique_ptr<HTTPResponse> SendRequestOnce(BaseRequest &request, HTTPClient &client);
 
 private:
 	//! Protects retry_quotas.
 	mutex retry_quota_lock;
 	//! Per-host retry quotas, created on first use; budgets keep theirs alive across an eviction.
 	unordered_map<string, shared_ptr<HTTPRetryQuota>> retry_quotas;
-
-public:
-	//! Exceptions and null responses from attempts are terminal, even with try_request.
-	static duckdb::unique_ptr<HTTPResponse>
-	RunRequestWithRetry(const std::function<unique_ptr<HTTPResponse>(void)> &on_request, BaseRequest &request,
-	                    const std::function<void(void)> &retry_cb);
 };
 } // namespace duckdb

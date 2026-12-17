@@ -23,6 +23,7 @@
 
 namespace duckdb {
 
+class CTEDefinitionScope;
 class ExpressionFilter;
 
 class Optimizer;
@@ -117,7 +118,8 @@ private:
 	void PropagateStatistics(LogicalComparisonJoin &op, unique_ptr<LogicalOperator> &node_ptr);
 	void PropagateStatistics(LogicalAnyJoin &op, unique_ptr<LogicalOperator> &node_ptr);
 	unique_ptr<NodeStatistics> PropagateStatistics(LogicalSetOperation &op, unique_ptr<LogicalOperator> &node_ptr);
-	unique_ptr<NodeStatistics> PropagateStatistics(LogicalAggregate &op, unique_ptr<LogicalOperator> &node_ptr);
+	unique_ptr<NodeStatistics> PropagateStatistics(LogicalAggregate &op, unique_ptr<LogicalOperator> &node_ptr,
+	                                               optional_idx &input_max_cardinality);
 	unique_ptr<NodeStatistics> PropagateStatistics(LogicalCrossProduct &op, unique_ptr<LogicalOperator> &node_ptr);
 	unique_ptr<NodeStatistics> PropagateStatistics(LogicalLimit &op, unique_ptr<LogicalOperator> &node_ptr);
 	unique_ptr<NodeStatistics> PropagateStatistics(LogicalOrder &op, unique_ptr<LogicalOperator> &node_ptr);
@@ -239,6 +241,8 @@ private:
 	};
 	//! The map of CTE index -> statistics of its definition
 	unordered_map<TableIndex, CTEStatistics> cte_stats_map;
+	//! Definitions visible to property inference while propagating a materialized CTE's consumer.
+	optional_ptr<const CTEDefinitionScope> cte_scope;
 	//! Whether any expression, filter or join condition was removed, leaving columns that may now be unused
 	bool removed_expressions = false;
 	//! Node stats for the current node

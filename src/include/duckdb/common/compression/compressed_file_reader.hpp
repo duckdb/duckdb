@@ -81,6 +81,9 @@ public:
 	//! the caller calls it again once it is woken. Without an interrupt state it waits instead
 	DUCKDB_API bool TryDecode(idx_t block_idx, data_ptr_t buffer, optional_ptr<const InterruptState> interrupt_state,
 	                          idx_t &size);
+	//! Fail the reader: every decode, including those that wait for other threads, throws the error. A caller that
+	//! claimed blocks it will not decode calls this, as decodes in order would wait for them forever
+	DUCKDB_API void Fail(ErrorData error);
 	//! The compressed bytes the decoded blocks were decoded from
 	DUCKDB_API idx_t GetProgress() const;
 	//! Allow the blocks to be decoded again, e.g. to scan the file again

@@ -41,6 +41,7 @@
 #include "duckdb/parser/tableref/bound_ref_wrapper.hpp"
 #include "duckdb/parser/expression/star_expression.hpp"
 #include "duckdb/parser/expression/lambda_expression.hpp"
+#include "duckdb/parser/expression/columnref_expression.hpp"
 
 namespace duckdb {
 
@@ -63,11 +64,38 @@ unique_ptr<ParsedExpression> ExpandDefaultExpression(const ColumnDefinition &col
 	}
 }
 
+static void ResolveSQLValueFunctions(Binder &binder, unique_ptr<ParsedExpression> &expr) {
+	if (expr->GetExpressionClass() == ExpressionClass::LAMBDA) {
+		// lambda parameters are bare names too, so leave them to the lambda binder
+		return;
+	}
+	if (expr->GetExpressionClass() == ExpressionClass::COLUMN_REF) {
+		auto &col_ref = expr->Cast<ColumnRefExpression>();
+		if (!col_ref.IsQualified()) {
+			auto value_function = binder.GetSQLValueFunction(col_ref.GetColumnName());
+			if (value_function) {
+				expr = std::move(value_function);
+			}
+		}
+		return;
+	}
+	ParsedExpressionIterator::EnumerateChildren(
+	    *expr, [&](unique_ptr<ParsedExpression> &child) { ResolveSQLValueFunctions(binder, child); });
+}
+
+//! Mark a copied DEFAULT value, so that it binds without the macros of WITH clauses
+static void MarkDefaultCatalogOwned(Binder &binder, unique_ptr<ParsedExpression> &expr) {
+	// a DEFAULT value cannot reference columns, so its bare names are value functions such as current_schema
+	ResolveSQLValueFunctions(binder, expr);
+	Binder::MarkCatalogOwned(*expr);
+}
+
 void Binder::TryReplaceDefaultExpression(unique_ptr<ParsedExpression> &expr, const ColumnDefinition &column) {
 	if (expr->GetExpressionType() != ExpressionType::VALUE_DEFAULT) {
 		return;
 	}
 	expr = ExpandDefaultExpression(column);
+	MarkDefaultCatalogOwned(*this, expr);
 }
 
 void Binder::ExpandDefaultInValuesList(InsertQueryNode &node, TableCatalogEntry &table,
@@ -554,6 +582,7 @@ unique_ptr<MergeIntoStatement> Binder::GenerateMergeInto(InsertQueryNode &node, 
 					// column is not specified - at the default value
 					if (column.HasDefaultValue()) {
 						expr = column.DefaultValue().Copy();
+						MarkDefaultCatalogOwned(*this, expr);
 					} else {
 						expr = ConstantExpression::FromValue(Value(column.Type()));
 					}

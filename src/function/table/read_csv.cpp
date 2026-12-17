@@ -104,8 +104,7 @@ void ReadCSVTableFunction::ReadCSVAddNamedParameters(TableFunction &table_functi
 		    .Add("comment", LogicalType::VARCHAR)
 		    .Add("encoding", LogicalType::VARCHAR)
 		    .Add("strict_mode", LogicalType::BOOLEAN)
-		    .Add("thousands", LogicalType::VARCHAR)
-		    .Add("files_to_sniff", LogicalType::BIGINT);
+		    .Add("thousands", LogicalType::VARCHAR);
 	});
 }
 
@@ -231,6 +230,7 @@ unique_ptr<TableRef> ReadCSVReplacement(ClientContext &context, ReplacementScanI
 		lower_name = lower_name.substr(0, lower_name.size() - 3);
 	} else if (StringUtil::EndsWith(lower_name, CompressionExtensionFromType(FileCompressionType::ZSTD))) {
 		if (!Catalog::TryAutoLoad(context, "parquet")) {
+			context.InterruptCheck();
 			throw MissingExtensionException("parquet extension is required for reading zst compressed file");
 		}
 		lower_name = lower_name.substr(0, lower_name.size() - 4);
@@ -257,8 +257,12 @@ void BuiltinFunctions::RegisterReadFunctions() {
 	ReadCSVTableFunction::RegisterFunction(*this);
 	AddFunction(MultiFileReader::CreateFunctionSet(ReadDuckDBTableFunction::GetFunction()));
 	auto &config = DBConfig::GetConfig(transaction.db);
-	config.replacement_scans.emplace_back(ReadCSVReplacement);
-	config.replacement_scans.emplace_back(ReadDuckDBTableFunction::ReplacementScan);
+	ReplacementScan read_csv_scan("read_csv", ReadCSVReplacement);
+	read_csv_scan.internal = true;
+	config.replacement_scans.push_back(std::move(read_csv_scan));
+	ReplacementScan read_duckdb_scan("read_duckdb", ReadDuckDBTableFunction::ReplacementScan);
+	read_duckdb_scan.internal = true;
+	config.replacement_scans.push_back(std::move(read_duckdb_scan));
 }
 
 } // namespace duckdb

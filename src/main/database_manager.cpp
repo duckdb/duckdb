@@ -3,6 +3,7 @@
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_search_path.hpp"
 #include "duckdb/main/attached_database.hpp"
+#include "duckdb/main/client_context.hpp"
 #include "duckdb/main/external_resources_manager.hpp"
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/main/query_profiler.hpp"
@@ -200,6 +201,7 @@ shared_ptr<AttachedDatabase> DatabaseManager::AttachDatabase(ClientContext &cont
 	}
 	if (!extension.empty()) {
 		if (!ExtensionHelper::TryAutoLoadExtension(context, extension)) {
+			context.InterruptCheck();
 			throw MissingExtensionException("Attaching path '%s' requires extension '%s' to be loaded", info.path,
 			                                extension);
 		}
@@ -262,11 +264,20 @@ optional_ptr<AttachedDatabase> DatabaseManager::FinalizeAttach(ClientContext &co
 	if (attached_db->GetCatalog().Supports(RemoteCapability::IS_REMOTE)) {
 		++remote_catalog_count;
 	}
-	auto &db_ref = meta_transaction.UseDatabase(attached_db);
-	auto &transaction = DuckTransaction::Get(context, *system);
-	auto &transaction_manager = DuckTransactionManager::Get(*system);
-	transaction_manager.PushAttach(transaction, db_ref);
-	return db_ref;
+	try {
+		auto &db_ref = meta_transaction.UseDatabase(attached_db);
+		auto &transaction = DuckTransaction::Get(context, *system);
+		auto &transaction_manager = DuckTransactionManager::Get(*system);
+		transaction_manager.PushAttach(transaction, db_ref);
+		context.CountWrite();
+		return db_ref;
+	} catch (...) {
+		// The attach is refused after the database was added to the list of databases, e.g. because the transaction
+		// already used the name for another database. The transaction has no record of it, so a rollback would not
+		// detach it. Take it out of the list again.
+		DetachInternal(name, attached_db.get());
+		throw;
+	}
 }
 
 void DatabaseManager::DetachDatabase(ClientContext &context, const Identifier &name, OnEntryNotFound if_not_found,
@@ -503,6 +514,7 @@ void DatabaseManager::GetDatabaseType(ClientContext &context, AttachInfo &info, 
 
 	// If we are loading a database type from an extension, then we need to check if that extension is loaded.
 	if (!Catalog::TryAutoLoad(context, extension_name)) {
+		context.InterruptCheck();
 		// FIXME: Here it might be preferable to use an AutoLoadOrThrow kind of function
 		// so that either there will be success or a message to throw, and load will be
 		// attempted only once respecting the auto-loading options

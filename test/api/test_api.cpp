@@ -729,22 +729,9 @@ TEST_CASE("Test parser tokenize of words the grammar matches literally", "[api]"
 }
 
 TEST_CASE("Test opening an invalid database file", "[api]") {
-	duckdb::unique_ptr<DuckDB> db;
-	bool success = false;
-	try {
-		db = make_uniq<DuckDB>("duckdb:data/parquet-testing/blob.parquet");
-		success = true;
-	} catch (std::exception &ex) {
-		REQUIRE(StringUtil::Contains(ex.what(), "DuckDB"));
-	}
-	REQUIRE(!success);
-	try {
-		db = make_uniq<DuckDB>("duckdb:data/parquet-testing/h2oai/h2oai_group_small.parquet");
-		success = true;
-	} catch (std::exception &ex) {
-		REQUIRE(StringUtil::Contains(ex.what(), "DuckDB"));
-	}
-	REQUIRE(!success);
+	REQUIRE_THROWS_WITH(DuckDB("duckdb:data/parquet-testing/blob.parquet"), Catch::Contains("DuckDB"));
+	REQUIRE_THROWS_WITH(DuckDB("duckdb:data/parquet-testing/h2oai/h2oai_group_small.parquet"),
+	                    Catch::Contains("DuckDB"));
 }
 
 TEST_CASE("Test opening a database with invalid metadata block index", "[api]") {
@@ -790,14 +777,7 @@ TEST_CASE("Test opening a database with invalid metadata block index", "[api]") 
 	REQUIRE(file.good());
 	file.close();
 
-	bool success = false;
-	try {
-		DuckDB db(path);
-		success = true;
-	} catch (std::exception &ex) {
-		REQUIRE(StringUtil::Contains(ex.what(), "Metadata block index"));
-	}
-	REQUIRE(!success);
+	REQUIRE_THROWS_WITH(make_uniq<DuckDB>(path), Catch::Contains("Metadata block index"));
 	TestDeleteFile(path);
 }
 
@@ -1174,6 +1154,25 @@ TEST_CASE("Test ClientInterruptState suppresses interrupts after irreversible op
 		context.ClearInterrupt();
 		REQUIRE_NO_FAIL(con.Query("DROP TABLE suppress_test"));
 	}
+
+	SECTION("Suppressed interrupts include the query deadline") {
+		auto internal = Connection::CreateInternal(context);
+		// a deadline in the past, as a query that ran out of time while committing would leave it
+		context.query_deadline = 1;
+		REQUIRE_THROWS(context.InterruptCheck());
+		REQUIRE_THROWS(internal.context->InterruptCheck());
+		context.SuppressInterrupts();
+		REQUIRE_NOTHROW(context.InterruptCheck());
+		REQUIRE_NOTHROW(internal.context->InterruptCheck());
+		context.ClearInterrupt();
+		REQUIRE_THROWS(context.InterruptCheck());
+		// an internal connection that committed ignores its base client's deadline, as it ignores its interrupt
+		internal.context->SuppressInterrupts();
+		REQUIRE_NOTHROW(internal.context->InterruptCheck());
+		internal.context->ClearInterrupt();
+		REQUIRE_THROWS(internal.context->InterruptCheck());
+		context.query_deadline.SetInvalid();
+	}
 }
 
 TEST_CASE("Test internal connections follow the interrupts of their base client", "[api]") {
@@ -1330,4 +1329,24 @@ TEST_CASE("Test a parser error while iterating statements in autocommit mode", "
 
 	auto result = con.Query("SELECT COUNT(*) FROM audit");
 	REQUIRE(CHECK_COLUMN(result, 0, {1}));
+}
+
+TEST_CASE("Test Fetch on empty and single-row retained results", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+
+	auto empty = con.Query("SELECT 1 AS a, 'x' AS b WHERE 1 = 0");
+	REQUIRE_NO_FAIL(*empty);
+	REQUIRE(empty->Fetch() == nullptr);
+	REQUIRE(empty->Fetch() == nullptr);
+
+	auto single = con.Query("SELECT 42 AS a, 'hello_world_12345' AS b");
+	REQUIRE_NO_FAIL(*single);
+	auto chunk = single->Fetch();
+	REQUIRE(chunk != nullptr);
+	REQUIRE(chunk->size() == 1);
+	REQUIRE(chunk->GetValue(0, 0) == Value::INTEGER(42));
+	REQUIRE(chunk->GetValue(1, 0) == Value("hello_world_12345"));
+	REQUIRE(single->Fetch() == nullptr);
+	REQUIRE(single->Fetch() == nullptr);
 }
