@@ -504,7 +504,11 @@ void RadixPartitionedHashTable::Combine(ExecutionContext &context, GlobalSinkSta
 	gstate.config.AdaptToData(ht);
 	lstate.combined_group_count = ht.Count();
 	lstate.DetachData();
-	if (gstate.spill_plan && ShouldExportStates(gstate, lstate, ht)) {
+	// The finalize copies the retained arenas while they are live, so keep this arena only if
+	// the retained ones, counted twice for that copy, leave room for it
+	const auto combine_arena = ht.GetAggregateAllocator()->AllocationSize();
+	const auto retention_fits = gstate.retained_arena_size.load() + combine_arena <= gstate.ArenaBudget();
+	if (gstate.spill_plan && combine_arena != 0 && (!retention_fits || ShouldExportStates(gstate, lstate, ht))) {
 		gstate.config.SetRadixBitsToExternal();
 		ExportLocalData(context.client, gstate, lstate);
 		ht.ReleaseAggregateAllocator();

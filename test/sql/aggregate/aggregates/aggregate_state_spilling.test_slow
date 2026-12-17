@@ -270,3 +270,24 @@ query II
 SELECT count(*), sum(hash(r)%1000003) FROM (SELECT i%20000 k, list(i ORDER BY i) r FROM range(10000000) t(i) GROUP BY k);
 ----
 20000	9976363254
+
+# sequential producers retain their arenas until the finalize, so a combine exports once they leave it no room
+statement ok
+SET threads=8;
+
+statement ok
+SET memory_limit='256MB';
+
+statement ok
+CREATE TEMP TABLE u AS SELECT i, (i % 20000) g, md5(i::VARCHAR) s FROM range(500000) t(i);
+
+query II
+SELECT count(*), sum(length(x)) FROM (SELECT g, string_agg(s, ',') x FROM (
+SELECT * FROM u UNION ALL SELECT * FROM u UNION ALL SELECT * FROM u UNION ALL SELECT * FROM u UNION ALL
+SELECT * FROM u UNION ALL SELECT * FROM u UNION ALL SELECT * FROM u UNION ALL SELECT * FROM u UNION ALL
+SELECT * FROM u UNION ALL SELECT * FROM u UNION ALL SELECT * FROM u UNION ALL SELECT * FROM u) GROUP BY g);
+----
+20000	197980000
+
+statement ok
+DROP TABLE u;
