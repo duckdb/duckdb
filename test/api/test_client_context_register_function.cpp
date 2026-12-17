@@ -134,7 +134,7 @@ TEST_CASE("Concurrent function registrations keep every overload", "[api][catalo
 			REQUIRE(OverloadCount(con, system_name(name)) == thread_count);
 		}
 
-		// the same overload through RegisterFunction: one registration succeeds and the others conflict
+		// The same overload through RegisterFunction. One registration succeeds and the others conflict.
 		auto name = "race_duplicate_" + to_string(round);
 		vector<string> errors;
 		auto succeeded = RegisterConcurrently(db, name, thread_count, true, register_context, errors);

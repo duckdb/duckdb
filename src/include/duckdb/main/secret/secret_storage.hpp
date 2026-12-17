@@ -110,7 +110,7 @@ private:
 	identifier_map_t<unique_ptr<SecretEntry>> secrets;
 };
 
-//! Base implementation for the secret storages shared by all connections. Their secrets are not transactional: a
+//! Base implementation for the secret storages shared by all connections. Their secrets are not transactional. A
 //! change is visible to all connections immediately and is not undone when the transaction that made it rolls back.
 class GlobalSecretStorage : public SecretStorage {
 public:
@@ -222,7 +222,7 @@ protected:
 //! That gives automatic, crash-robust cleanup (the secrets die with the ClientContext) and full isolation between
 //! connections. A context-less lookup (e.g. a system/background call) simply returns no match, so it never leaks
 //! across connections and never resolves where there is no connection to attribute the request to.
-//! Like the global storages, it is not transactional: a CREATE or DROP is not undone when its transaction rolls back.
+//! Like the global storages, it is not transactional. A CREATE or DROP is not undone when its transaction rolls back.
 class ConnectionSecretStorage : public SecretStorage {
 public:
 	explicit ConnectionSecretStorage(const string &name_p) : SecretStorage(name_p, CONNECTION_STORAGE_OFFSET) {

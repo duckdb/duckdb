@@ -14,7 +14,7 @@
 namespace duckdb {
 
 //! The system catalog holds the built-in and extension functions, types and views.
-//! Its schemas and their entries are not transactional: changes are visible to everyone right away.
+//! Its schemas and their entries are not transactional. Changes are visible to everyone right away.
 class SystemCatalog : public Catalog {
 public:
 	explicit SystemCatalog(AttachedDatabase &db);
@@ -28,7 +28,7 @@ public:
 	bool SupportsNestedSchemas() const override {
 		return true;
 	}
-	//! Entries of the system catalog are not transactional: lookups do not start a transaction in the system database
+	//! Entries of the system catalog are not transactional. Lookups do not start a transaction in the system database.
 	CatalogTransaction GetCatalogTransaction(ClientContext &context) override;
 	//! The version of the system database, which changes when databases are attached or detached
 	optional_idx GetCatalogVersion(ClientContext &context) override;

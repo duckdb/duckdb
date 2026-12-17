@@ -20,8 +20,8 @@ struct AlterInfo;
 class DefaultGenerator;
 
 //! A non-transactional set of catalog entries, used by the system catalog.
-//! Changes are visible to everyone as soon as they are made and cannot be rolled back. Entries that are replaced are
-//! kept alive until the set is destroyed, since readers can still hold references to them.
+//! Changes are visible to everyone as soon as they are made and cannot be rolled back. Entries that are replaced or
+//! dropped are kept alive until the set is destroyed, since readers can still hold references to them.
 class SystemCatalogSet {
 public:
 	explicit SystemCatalogSet(Catalog &catalog);
@@ -39,10 +39,15 @@ public:
 	                                              const std::function<unique_ptr<CatalogEntry>()> &make_entry,
 	                                              const std::function<unique_ptr<AlterInfo>()> &make_alter_info);
 	//! Store the entry that make_entry returns for the existing entry by the name (or nullptr), as one write.
-	//! Returns the stored entry, or nullptr if make_entry returned nullptr.
+	//! Returns the stored entry, or nullptr if make_entry returned nullptr. make_entry(nullptr) runs under the read
+	//! lock, so it must not look up entries of this set.
 	optional_ptr<CatalogEntry> CreateOrReplaceEntry(
 	    CatalogTransaction transaction, const Identifier &name,
 	    const std::function<unique_ptr<CatalogEntry>(optional_ptr<CatalogEntry> existing)> &make_entry);
+
+	//! Remove an entry, returns false if it does not exist. The drop takes effect right away and a rollback does not
+	//! undo it. The entry is retired, so running queries can keep using it.
+	bool DropEntry(const Identifier &name);
 
 	CatalogSet::EntryLookup GetEntryDetailed(CatalogTransaction transaction, const Identifier &name);
 	optional_ptr<CatalogEntry> GetEntry(CatalogTransaction transaction, const Identifier &name);
@@ -64,7 +69,7 @@ private:
 	void CreateDefaultEntries(CatalogTransaction transaction, unique_lock<mutex> &read_lock);
 	//! Insert an entry if no entry by its name exists, returns the entry in the set
 	CatalogEntry &InsertEntry(unique_ptr<CatalogEntry> entry);
-	//! Swap in a new version of an existing entry; the replaced version is retired
+	//! Swap in a new version of an existing entry. The replaced version is retired.
 	void SwapEntry(unique_ptr<CatalogEntry> entry);
 	//! Check that an entry can be added to the set
 	static void CheckNewEntry(CatalogEntry &entry);
@@ -78,7 +83,7 @@ private:
 	//! Protects the entries
 	mutex read_lock;
 	identifier_tree_t<unique_ptr<CatalogEntry>> entries;
-	//! Replaced entries, kept alive because readers can hold references to them
+	//! Replaced and dropped entries, kept alive because readers can hold references to them
 	vector<unique_ptr<CatalogEntry>> retired_entries;
 	//! The generator used to generate default internal entries
 	unique_ptr<DefaultGenerator> defaults;

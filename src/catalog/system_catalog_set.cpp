@@ -3,8 +3,6 @@
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/default/default_generator.hpp"
 #include "duckdb/common/exception.hpp"
-#include "duckdb/common/set.hpp"
-#include "duckdb/common/string_util.hpp"
 #include "duckdb/parser/parsed_data/alter_info.hpp"
 #include "duckdb/parser/parsed_data/alter_table_info.hpp"
 
@@ -61,6 +59,10 @@ bool SystemCatalogSet::CreateEntry(CatalogTransaction transaction, unique_ptr<Ca
 		return false;
 	}
 	if (CreateDefaultEntry(transaction, entry->name, read_guard)) {
+		return false;
+	}
+	if (entries.find(entry->name) != entries.end()) {
+		// A lookup created the default entry while CreateDefaultEntry had the lock released.
 		return false;
 	}
 	InsertEntry(std::move(entry));
@@ -125,25 +127,47 @@ SystemCatalogSet::CreateOrAlterEntry(CatalogTransaction transaction, const Ident
 optional_ptr<CatalogEntry> SystemCatalogSet::CreateOrReplaceEntry(
     CatalogTransaction transaction, const Identifier &name,
     const std::function<unique_ptr<CatalogEntry>(optional_ptr<CatalogEntry> existing)> &make_entry) {
-	// the write lock is held from the lookup to the store, so no other writer can change the entry in between
+	// The write lock is held from the lookup to the store, so no other writer can change the entry in between.
 	lock_guard<mutex> write_guard(write_lock);
 	auto existing = GetEntry(transaction, name);
+	if (!existing) {
+		lock_guard<mutex> read_guard(read_lock);
+		auto current = entries.find(name);
+		if (current == entries.end()) {
+			// Holding the lock keeps lookups from creating a default entry by this name before the store.
+			auto value = make_entry(nullptr);
+			if (!value) {
+				return nullptr;
+			}
+			CheckNewEntry(*value);
+			return InsertEntry(std::move(value));
+		}
+		// A lookup with a client context created the default entry since. The caller resolves the conflict with it.
+		existing = current->second.get();
+	}
 	auto value = make_entry(existing);
 	if (!value) {
 		return nullptr;
 	}
-	if (!existing) {
-		CheckNewEntry(*value);
-	} else if (value->name != existing->name) {
+	if (value->name != existing->name) {
 		throw InternalException("Attempting to replace entry %s by entry %s", existing->name, value->name);
 	}
 	auto &result = *value;
 	lock_guard<mutex> read_guard(read_lock);
-	if (existing) {
-		SwapEntry(std::move(value));
-		return result;
+	SwapEntry(std::move(value));
+	return result;
+}
+
+bool SystemCatalogSet::DropEntry(const Identifier &name) {
+	lock_guard<mutex> write_guard(write_lock);
+	lock_guard<mutex> read_guard(read_lock);
+	auto existing = entries.find(name);
+	if (existing == entries.end()) {
+		return false;
 	}
-	return InsertEntry(std::move(value));
+	retired_entries.push_back(std::move(existing->second));
+	entries.erase(existing);
+	return true;
 }
 
 optional_ptr<CatalogEntry> SystemCatalogSet::CreateDefaultEntry(CatalogTransaction transaction, const Identifier &name,
@@ -163,7 +187,7 @@ optional_ptr<CatalogEntry> SystemCatalogSet::CreateDefaultEntry(CatalogTransacti
 	if (!entry) {
 		return nullptr;
 	}
-	// another thread might have created the same default entry in the meantime: use whichever came first
+	// Another thread might have created the same default entry in the meantime. Use whichever came first.
 	return &InsertEntry(std::move(entry));
 }
 
@@ -209,26 +233,24 @@ optional_ptr<CatalogEntry> SystemCatalogSet::GetEntry(CatalogTransaction transac
 }
 
 SimilarCatalogEntry SystemCatalogSet::SimilarEntry(CatalogTransaction transaction, const Identifier &name) {
-	lock_guard<mutex> read_guard(read_lock);
-	// score default entries that have not been created yet without creating them
-	set<Identifier, IdentifierCompare> candidates;
-	for (auto &kv : entries) {
-		candidates.insert(kv.first);
-	}
-	if (defaults && !defaults->created_all_entries) {
-		for (auto &default_entry : defaults->GetDefaultEntries()) {
-			candidates.insert(default_entry);
+	// Copy the names under the lock and score them without it.
+	// Default entries that have not been created yet are scored without creating them.
+	vector<Identifier> candidates;
+	{
+		lock_guard<mutex> read_guard(read_lock);
+		candidates.reserve(entries.size());
+		for (auto &kv : entries) {
+			candidates.push_back(kv.first);
+		}
+		if (defaults && !defaults->created_all_entries) {
+			for (auto &default_entry : defaults->GetDefaultEntries()) {
+				if (entries.find(default_entry) == entries.end()) {
+					candidates.push_back(std::move(default_entry));
+				}
+			}
 		}
 	}
-	SimilarCatalogEntry result;
-	for (auto &candidate : candidates) {
-		auto entry_score = StringUtil::SimilarityRating(candidate.GetIdentifierName(), name.GetIdentifierName());
-		if (entry_score > result.score) {
-			result.score = entry_score;
-			result.name = Identifier(candidate.GetIdentifierName());
-		}
-	}
-	return result;
+	return SimilarCatalogEntry::MostSimilar(std::move(candidates), name);
 }
 
 void SystemCatalogSet::Scan(CatalogTransaction transaction, const std::function<void(CatalogEntry &)> &callback) {

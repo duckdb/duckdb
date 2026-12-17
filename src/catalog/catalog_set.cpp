@@ -610,21 +610,7 @@ SimilarCatalogEntry CatalogSet::SimilarEntry(CatalogTransaction transaction, con
 			}
 		}
 	}
-	if (candidates.empty()) {
-		return SimilarCatalogEntry();
-	}
-
-	// Break score ties in map order so results match having created the defaults.
-	SimilarCatalogEntry result;
-	auto &target = name.GetIdentifierName();
-	for (auto &candidate : candidates) {
-		auto entry_score = StringUtil::SimilarityRating(candidate.GetIdentifierName(), target);
-		if (entry_score > result.score || (entry_score == result.score && result.Found() && candidate < result.name)) {
-			result.score = entry_score;
-			result.name = std::move(candidate);
-		}
-	}
-	return result;
+	return SimilarCatalogEntry::MostSimilar(std::move(candidates), name);
 }
 
 optional_ptr<CatalogEntry> CatalogSet::CreateDefaultEntry(CatalogTransaction transaction, const Identifier &name,

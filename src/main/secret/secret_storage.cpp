@@ -570,7 +570,7 @@ constexpr const char *CONNECTION_SECRET_STATE_KEY = "connection_secret_storage";
 
 //! Per-connection secret container. Lives on the ClientContext's RegisteredStateManager, so it is destroyed exactly
 //! when the connection (its ClientContext) goes away - giving automatic, crash-robust cleanup with no cooperation.
-//! Like the global storages, the container is not transactional: a rollback does not undo its changes.
+//! Like the global storages, the container is not transactional. A rollback does not undo its changes.
 struct ConnectionSecretState : public ClientContextState {
 	mutex lock;
 	//! The secrets of this connection
