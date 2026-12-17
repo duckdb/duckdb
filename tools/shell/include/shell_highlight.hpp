@@ -122,14 +122,16 @@ struct ShellHighlight {
 	//! Terminal code for resetting the state
 	static string ResetTerminalCode();
 	//! Whether or not shell highlighting is enabled
-	static bool IsEnabled();
+	bool IsEnabled() const;
 	//! Enable or disable highlighting
-	static void SetHighlighting(bool enabled);
+	void SetHighlighting(bool enabled);
 
 	void ToggleMode(HighlightMode mode);
 
 	static HighlightElementType TryGetHighlightElement(const char *element_type, string &error_msg);
-	static const HighlightElement &GetHighlightElement(HighlightElementType type);
+	const HighlightElement &GetHighlightElement(HighlightElementType type);
+	//! The elements with their default colors, ending with an element without a name
+	static const HighlightElement *DefaultElements();
 
 public:
 	ShellState &state;

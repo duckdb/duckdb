@@ -45,41 +45,53 @@ unique_ptr<TableRef> ShellScanLastResult(ClientContext &context, ReplacementScan
 	if (table_name != "_") {
 		return nullptr;
 	}
-	auto &state = duckdb_shell::ShellState::Get();
-	state.last_result_referenced = true;
-	if (!state.last_result) {
+	auto state = duckdb_shell::ShellState::Find(context);
+	if (!state) {
+		return nullptr;
+	}
+	state->last_result_referenced = true;
+	if (!state->last_result) {
 		throw BinderException("Failed to query last result \"_\": no result available");
 	}
-	return make_uniq<ColumnDataRef>(state.last_result->Collection(), state.last_result->GetNames());
+	return make_uniq<ColumnDataRef>(state->last_result->Collection(), state->last_result->GetNames());
 }
 
 // Runs after the binder has finished. Releases the previous last_result early if it's
 // safe — i.e. the new query doesn't statically reference `_` (the replacement scan
 // would have fired)
 void ShellPostBind(PlannerExtensionInput &input, BoundStatement &statement) {
-	auto &state = duckdb_shell::ShellState::Get();
-	if (!state.conn || !RefersToSameObject(*state.conn->context, input.context)) {
+	auto state = duckdb_shell::ShellState::Find(input.context);
+	if (!state || !state->conn || !RefersToSameObject(*state->conn->context, input.context)) {
 		return;
 	}
-	if (state.last_result_referenced) {
+	if (state->last_result_referenced) {
 		return;
 	}
-	state.last_result.reset();
+	state->last_result.reset();
 }
 
 //===--------------------------------------------------------------------===//
 // shell_history table function
 //===--------------------------------------------------------------------===//
+//! The history as it was when the statement was bound: the line editor keeps it per thread, and the scan can run on
+//! another one
+struct ShellHistoryBindData : public FunctionData {
+	vector<string> entries;
+
+	unique_ptr<FunctionData> Copy() const override {
+		auto result = make_uniq<ShellHistoryBindData>();
+		result->entries = entries;
+		return std::move(result);
+	}
+	bool Equals(const FunctionData &other_p) const override {
+		return entries == other_p.Cast<ShellHistoryBindData>().entries;
+	}
+};
+
 struct ShellHistoryData : public GlobalTableFunctionState {
 	ShellHistoryData() : offset(0) {
-#ifdef HAVE_LINENOISE
-		count = History::GetLength();
-#else
-		count = 0;
-#endif
 	}
 
-	idx_t count;
 	idx_t offset;
 };
 
@@ -89,7 +101,12 @@ static unique_ptr<FunctionData> ShellHistoryBind(ClientContext &context, TableFu
 	return_types.emplace_back(LogicalType::BIGINT);
 	names.emplace_back("sql");
 	return_types.emplace_back(LogicalType::VARCHAR);
-	return nullptr;
+	auto result = make_uniq<ShellHistoryBindData>();
+	auto state = duckdb_shell::ShellState::Find(context);
+	if (state) {
+		result->entries = state->GetHistory();
+	}
+	return std::move(result);
 }
 
 static unique_ptr<GlobalTableFunctionState> ShellHistoryInit(ClientContext &context, TableFunctionInitInput &input) {
@@ -98,20 +115,14 @@ static unique_ptr<GlobalTableFunctionState> ShellHistoryInit(ClientContext &cont
 
 static void ShellHistoryFunction(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
 	auto &data = data_p.global_state->Cast<ShellHistoryData>();
-	idx_t chunk_count = MinValue<idx_t>(STANDARD_VECTOR_SIZE, data.count - data.offset);
+	auto &entries = data_p.bind_data->Cast<ShellHistoryBindData>().entries;
+	idx_t chunk_count = MinValue<idx_t>(STANDARD_VECTOR_SIZE, entries.size() - data.offset);
 	auto &id_vec = output.data[0];
 	auto &sql_vec = output.data[1];
 	for (idx_t i = 0; i < chunk_count; i++) {
 		idx_t history_index = data.offset + i;
-#ifdef HAVE_LINENOISE
-		string entry = History::GetEntry(history_index);
-		// multi-line history entries are stored with \r\n separators - normalize to \n
-		entry = StringUtil::Replace(entry, "\r\n", "\n");
-#else
-		string entry;
-#endif
 		id_vec.Append(Value::BIGINT(NumericCast<int64_t>(history_index + 1)));
-		sql_vec.Append(Value(std::move(entry)));
+		sql_vec.Append(Value(entries[history_index]));
 	}
 	data.offset += chunk_count;
 }

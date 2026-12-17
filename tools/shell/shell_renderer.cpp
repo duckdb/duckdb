@@ -432,7 +432,6 @@ bool RenderingQueryResult::TryConvertChunk() {
 }
 
 void ColumnRenderer::Analyze(RenderingQueryResult &result) {
-	auto &state = ShellState::Get();
 	for (auto &column_name : result.metadata.column_names) {
 		column_name = ConvertValue(column_name.c_str(), column_name.size());
 	}

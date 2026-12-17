@@ -38,7 +38,7 @@ private:
 //! Displays a status bar alongside the progress bar
 class ShellProgressBarDisplay : public duckdb::TerminalProgressBarDisplay {
 public:
-	ShellProgressBarDisplay();
+	explicit ShellProgressBarDisplay(ShellState &state);
 
 public:
 	void Finish() override;
@@ -47,6 +47,7 @@ protected:
 	void PrintProgressInternal(int32_t percentage, double estimated_remaining_seconds, bool is_finished) override;
 
 private:
+	ShellState &state;
 	optional_idx previous_terminal_width;
 };
 

@@ -1,6 +1,7 @@
 #include "history.hpp"
 #include "linenoise.hpp"
 #include "terminal.hpp"
+#include "linenoise_context.hpp"
 #include "utf8proc_wrapper.hpp"
 #include "shell_state.hpp"
 #include <sys/stat.h>
@@ -11,10 +12,14 @@
 
 namespace duckdb {
 #define LINENOISE_DEFAULT_HISTORY_MAX_LEN 1000
-static idx_t history_max_len = LINENOISE_DEFAULT_HISTORY_MAX_LEN;
-static idx_t history_len = 0;
-static char **history = nullptr;
-static char *history_file = nullptr;
+
+History::History(LinenoiseContext &ctx) : ctx(ctx), history_max_len(LINENOISE_DEFAULT_HISTORY_MAX_LEN) {
+}
+
+History::~History() {
+	Free();
+	free(history_file);
+}
 
 /* Free the history, but does not reset it. Only used when we have to
  * exit() to avoid memory leaks are reported by valgrind & co. */
@@ -24,6 +29,8 @@ void History::Free() {
 			free(history[j]);
 		}
 		free(history);
+		history = nullptr;
+		history_len = 0;
 	}
 }
 
@@ -86,7 +93,7 @@ int History::Add(const char *line, idx_t len) {
 
 	/* Add an heap allocated copy of the line in the history.
 	 * If we reached the max length, remove the older line. */
-	if (!Terminal::IsMultiline()) {
+	if (!ctx.terminal.IsMultiline()) {
 		// replace all newlines with spaces
 		linecopy = strdup(line);
 		if (!linecopy) {
@@ -362,7 +369,7 @@ int History::Load(const char *filename) {
 		}
 		// else we are parsing a SQL statement
 		result += buf;
-		if (duckdb_shell::ShellState::SQLIsComplete(result.c_str())) {
+		if (static_cast<duckdb_shell::ShellState *>(ctx.user_data)->SQLIsComplete(result.c_str())) {
 			// this line contains a full SQL statement - add it to the history
 			History::Add(result.c_str(), result.size());
 			result = std::string();
