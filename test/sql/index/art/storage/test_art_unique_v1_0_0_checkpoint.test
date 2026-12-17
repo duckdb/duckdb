@@ -10,17 +10,17 @@ ATTACH '{TEST_DIR}/unique_v1_0_0.db' AS db (STORAGE_VERSION 'v1.0.0');
 
 statement ok
 CREATE TABLE db.t (
-    pk VARCHAR PRIMARY KEY,
-    uk VARCHAR UNIQUE,
-    payload INT
+	pk VARCHAR PRIMARY KEY,
+	uk VARCHAR UNIQUE,
+	payload INT
 );
 
 statement ok
 INSERT INTO db.t
 SELECT
-    repeat('p', 64) || printf('%06d', i),
-    repeat('u', 64) || printf('%06d', i),
-    i
+	repeat('p', 64) || printf('%06d', i),
+	repeat('u', 64) || printf('%06d', i),
+	i
 FROM range(1, 1001) r(i);
 
 statement ok

@@ -19,7 +19,7 @@ enum class VerifyExistenceType : uint8_t { APPEND = 0, APPEND_FK = 1, DELETE_FK 
 enum class ARTConflictType : uint8_t { NO_CONFLICT = 0, CONSTRAINT = 1 };
 enum class ARTSerializationFormat : uint8_t { V1_0_0 = 0, CURRENT = 1 };
 
-enum class ARTSerializationContext : uint8_t { CHECKPOINT, WAL };
+enum class ARTSerializationContext { CHECKPOINT, WAL };
 
 //! Result of collecting row IDs; capacity exhaustion cannot be resumed.
 enum class ARTSearchResult : uint8_t { COMPLETED, CAPACITY_EXCEEDED };

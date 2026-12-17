@@ -49,3 +49,27 @@ SELECT v FROM d.t
 WHERE k = 'a key longer than fifteen bytes';
 ----
 2
+
+statement error
+INSERT INTO d.t VALUES ('a key longer than fifteen bytes', 3);
+----
+Constraint Error
+
+statement ok
+CHECKPOINT d;
+
+statement ok
+DETACH d;
+
+statement ok
+ATTACH '{TEST_DIR}/unique_wal.db' AS d;
+
+query I
+SELECT v FROM d.t WHERE k = 'a key longer than fifteen bytes';
+----
+2
+
+statement error
+INSERT INTO d.t VALUES ('a key longer than fifteen bytes', 3);
+----
+Constraint Error

@@ -1161,6 +1161,27 @@ IndexStorageInfo ART::PrepareSerialize(const ARTSerializationFormat target_forma
 	const bool can_skip_transformation = target_format == ARTSerializationFormat::V1_0_0 &&
 	                                     context == ARTSerializationContext::CHECKPOINT &&
 	                                     prefix_count == PrefixHandle::DEPRECATED_COUNT && IsUnique();
+	if (can_skip_transformation) {
+		// Checkpoint serialization cannot encounter commit-time gates: commits and checkpoints
+		// are coordinated by the commit lock, and subsequent commits use separate delta indexes.
+		// WAL serialization happens during commit and may encounter gates, so it must still
+		// perform this transformation.
+#ifdef DEBUG
+		if (root_ptr.HasMetadata()) {
+			auto child_handler = [](const NodePtr &child_ptr) -> OptionalNodePtr {
+				D_ASSERT(child_ptr.HasMetadata());
+				return child_ptr;
+			};
+
+			auto on_pop = [](NodePtr current_ptr) -> ARTScanNodeResult {
+				D_ASSERT(current_ptr.GetGateStatus() == GateStatus::GATE_NOT_SET);
+				return ARTScanNodeResult::SCAN_CHILDREN;
+			};
+
+			ARTConstScanPreorder(*this, root_ptr, child_handler, on_pop);
+		}
+#endif
+	}
 
 	if (target_format == ARTSerializationFormat::V1_0_0) {
 		if (!can_skip_transformation) {
