@@ -10,6 +10,8 @@
 
 #include "duckdb/common/common.hpp"
 #include "duckdb/common/mutex.hpp"
+#include "duckdb/common/optional_idx.hpp"
+#include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/common/shared_ptr.hpp"
 #include "duckdb/common/time_point.hpp"
 #include <functional>
@@ -17,6 +19,16 @@
 namespace duckdb {
 
 struct HTTPParams;
+class ClientContext;
+
+//! Borrowed for one operation, including any nested requests. Never stored on a pooled client.
+struct HTTPInterruptState {
+	//! Cleanup and transaction finalization must not inherit cancellation from a query.
+	optional_ptr<ClientContext> interrupt_context;
+	//! Independent absolute deadline in monotonic milliseconds (TimePoint::GetTickMs).
+	optional_idx deadline;
+	DUCKDB_API void InterruptCheck() const;
+};
 
 //! An attempt's decision; constructing one does not consume retry budget.
 //!
@@ -117,7 +129,9 @@ enum class HTTPRetryStopReason : uint8_t {
 	//! The host quota refused the requested retry.
 	HOST_QUOTA,
 	//! The requested correction exceeded MAX_CORRECTIONS.
-	CORRECTION_LIMIT
+	CORRECTION_LIMIT,
+	//! Another attempt cannot start before the operation deadline.
+	DEADLINE
 };
 
 //! A throttled retry charged to the quota of a host
@@ -155,7 +169,8 @@ public:
 	//! Run once, then consume budget and wait before each requested retry. Return this run's stop reason.
 	//! Nested runs share admission limits, not stop reasons. Callbacks must establish replay safety.
 	//! Exceptions propagate without further retries.
-	DUCKDB_API HTTPRetryStopReason Run(const std::function<HTTPRetryDecision()> &attempt);
+	DUCKDB_API HTTPRetryStopReason Run(const std::function<HTTPRetryDecision()> &attempt,
+	                                   const HTTPInterruptState &interrupt = {});
 	//! Retries admitted for HTTP 429 or 503 responses.
 	DUCKDB_API uint64_t ThrottledRetries() const;
 	//! Retries admitted across all participating requests.
@@ -197,9 +212,9 @@ public:
 private:
 	//! Core's hook runs after admission/backoff, outside the attempt's transport-error handling.
 	HTTPRetryStopReason Run(const std::function<HTTPRetryDecision()> &attempt,
-	                        const std::function<void()> &before_retry);
+	                        const std::function<void()> &before_retry, const HTTPInterruptState &interrupt);
 	//! Return NONE after admission and backoff, otherwise the reason admission was refused.
-	HTTPRetryStopReason ConsumeAndWait(const HTTPRetryDecision &decision);
+	HTTPRetryStopReason ConsumeAndWait(const HTTPRetryDecision &decision, const HTTPInterruptState &interrupt);
 	//! Admit a corrected re-send within MAX_CORRECTIONS.
 	bool AdmitCorrection();
 	uint64_t ThrottleExtraRetries() const;

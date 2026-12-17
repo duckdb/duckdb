@@ -1,4 +1,5 @@
 #include "catch.hpp"
+#include "test_exception_matcher.hpp"
 
 #include "test_config.hpp"
 #include "test_exception_matcher.hpp"
@@ -12,8 +13,13 @@
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/limits.hpp"
 #include "duckdb/common/local_file_system.hpp"
+#include "duckdb/common/numeric_utils.hpp"
+#include "duckdb/common/time_point.hpp"
 #include "duckdb/main/database_file_system.hpp"
 #include "duckdb/main/extension_helper.hpp"
+#include "duckdb/main/extension_manager.hpp"
+#include "duckdb/main/extension_repository_manager.hpp"
+#include "duckdb/main/client_context.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -577,7 +583,97 @@ static bool WaitForAdmissionWaiters(HTTPTransportManager &manager, idx_t count) 
 	return false;
 }
 
+TEST_CASE("HTTP request deadlines expire while waiting for transport capacity", "[http_transport_manager]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	bool with_context = false;
+	SECTION("without a caller context") {
+	}
+	SECTION("with a caller context") {
+		with_context = true;
+	}
+	auto provider = make_shared_ptr<MockHTTPUtil>(HTTPTransportReusePolicy::SHARED);
+	auto manager = HTTPTransportManagerTestHelper::Create(provider, 1);
+	auto holder_session = HTTPTransportManagerTestHelper::CreateSession(*manager);
+	auto waiting_session = HTTPTransportManagerTestHelper::CreateSession(*manager);
+	BlockMockRequests(*provider->state);
+	auto holder = std::async(std::launch::async, [&]() {
+		return RunManagedRequest(holder_session, holder_session.Parameters(), "https://example.com/");
+	});
+	auto holder_started = WaitForMockRequests(*provider->state, 1);
+	auto waiter = std::async(std::launch::async, [&]() {
+		GetRequestInfo request("https://example.com/", HTTPHeaders(), waiting_session.Parameters(), nullptr, nullptr);
+		request.deadline = NumericCast<idx_t>(TimePoint::GetTickMs() + 500);
+		if (with_context) {
+			request.interrupt_context = con.context.get();
+		}
+		return waiting_session.Request(request);
+	});
+	auto queued = WaitForAdmissionWaiters(*manager, 1);
+	auto completed = waiter.wait_for(std::chrono::seconds(2));
+	auto remaining_waiters = HTTPTransportManagerTestHelper::AdmissionWaiters(*manager);
+	AllowMockRequests(*provider->state, NumericLimits<idx_t>::Maximum());
+	CHECK(holder.get());
+	CHECK_THROWS_MATCHES(waiter.get(), std::exception,
+	                     ExceptionMatches(ExceptionType::INTERRUPT, Catch::Matchers::Contains("")));
+	CHECK(holder_started);
+	CHECK(queued);
+	CHECK(completed == std::future_status::ready);
+	CHECK(remaining_waiters == 0);
+	CHECK(provider->state->requests_started == 1);
+	CHECK(RunManagedRequest(waiting_session, waiting_session.Parameters(), "https://example.com/"));
+	CHECK(provider->state->requests_started == 2);
+}
+
 TEST_CASE("HTTP transport manager synchronous session API", "[http_transport_manager]") {
+	SECTION("cancelling a capacity waiter removes it without blocking the next caller") {
+		DuckDB db(nullptr);
+		Connection con(db);
+		auto provider = make_shared_ptr<MockHTTPUtil>(HTTPTransportReusePolicy::SHARED);
+		auto manager = HTTPTransportManagerTestHelper::Create(provider, 1);
+		auto holder_session = HTTPTransportManagerTestHelper::CreateSession(*manager);
+		auto waiting_session = HTTPTransportManagerTestHelper::CreateSession(*manager);
+		auto next_session = HTTPTransportManagerTestHelper::CreateSession(*manager);
+		BlockMockRequests(*provider->state);
+		auto holder = std::async(std::launch::async, [&]() {
+			return RunManagedRequest(holder_session, holder_session.Parameters(), "https://example.com/");
+		});
+		auto holder_started = WaitForMockRequests(*provider->state, 1);
+		auto waiter = std::async(std::launch::async, [&]() {
+			GetRequestInfo request("https://example.com/", HTTPHeaders(), waiting_session.Parameters(), nullptr,
+			                       nullptr);
+			request.interrupt_context = con.context.get();
+			return waiting_session.Request(request);
+		});
+		auto queued = WaitForAdmissionWaiters(*manager, 1);
+		auto next = std::async(std::launch::async, [&]() {
+			return RunManagedRequest(next_session, next_session.Parameters(), "https://example.com/");
+		});
+		auto next_queued = WaitForAdmissionWaiters(*manager, 2);
+		con.Interrupt();
+		// Release capacity without waiting for the interrupted waiter to leave.
+		AllowMockRequests(*provider->state, NumericLimits<idx_t>::Maximum());
+		auto completed = waiter.wait_for(std::chrono::seconds(2));
+		auto next_completed = next.wait_for(std::chrono::seconds(2));
+		if (next_completed != std::future_status::ready) {
+			HTTPTransportManagerTestHelper::Close(*manager);
+		}
+		CHECK(holder.get());
+		CHECK_THROWS_MATCHES(waiter.get(), std::exception,
+		                     ExceptionMatches(ExceptionType::INTERRUPT, Catch::Matchers::Contains("")));
+		CHECK(next.get());
+		CHECK(holder_started);
+		CHECK(queued);
+		CHECK(next_queued);
+		CHECK(next_completed == std::future_status::ready);
+		CHECK(completed == std::future_status::ready);
+		CHECK(provider->state->requests_started == 2);
+		CHECK(HTTPTransportManagerTestHelper::AdmissionWaiters(*manager) == 0);
+		CHECK(RunManagedRequest(waiting_session, waiting_session.Parameters(), "https://example.com/"));
+		CHECK(provider->state->requests_started == 3);
+		CHECK(provider->state->created == 1);
+	}
+
 	SECTION("resizing wakes waiters and retires excess clients") {
 		auto provider = make_shared_ptr<MockHTTPUtil>(HTTPTransportReusePolicy::SHARED);
 		auto manager = HTTPTransportManagerTestHelper::Create(provider, 1);
@@ -1299,7 +1395,79 @@ TEST_CASE("Core extension downloads use managed HTTP transports", "[http_transpo
 		CHECK(provider->state->live == 1);
 	}
 
+	SECTION("an interrupted httpfs auto-install preserves cancellation") {
+		if (db.instance->ExtensionIsLoaded("httpfs")) {
+			return;
+		}
+		auto provider = make_shared_ptr<MockHTTPUtil>(HTTPTransportReusePolicy::SHARED);
+		provider->state->retries = 1;
+		provider->state->response_mode = MockResponseMode::RETRYABLE_HTTP_ERROR;
+		provider->state->request_callback = [&]() {
+			connection.Interrupt();
+		};
+		db.instance->config.SetHTTPUtil(provider);
+		REQUIRE_NO_FAIL(connection.Query("SET autoinstall_extension_repository = 'http://mock.test'"));
+		REQUIRE_NO_FAIL(connection.Query("SET autoinstall_known_extensions = true"));
+		REQUIRE_NO_FAIL(connection.Query("SET autoload_known_extensions = true"));
+		SECTION("ATTACH checks for interruption after a failed autoload") {
+			auto result = connection.Query("ATTACH 'http://mock.test/remote.duckdb' AS remote_db (TYPE duckdb)");
+			REQUIRE(result->HasError());
+			CHECK(result->GetErrorType() == ExceptionType::INTERRUPT);
+		}
+		SECTION("HTTPS installation preserves cancellation while bootstrapping httpfs from HTTP") {
+			REQUIRE_NO_FAIL(connection.Query("SET custom_extension_repository = 'https://mock.test'"));
+			auto result = connection.Query("INSTALL httpfs");
+			REQUIRE(result->HasError());
+			CHECK(result->GetErrorType() == ExceptionType::INTERRUPT);
+		}
+		SECTION("throwing autoload passes the caller to the installer") {
+			REQUIRE_THROWS_MATCHES(ExtensionHelper::AutoLoadExtension(*connection.context, "httpfs"), std::exception,
+			                       ExceptionMatches(ExceptionType::INTERRUPT, Catch::Contains("")));
+		}
+		CHECK(provider->state->response_attempt == 1);
+	}
+
+	SECTION("interrupting the caller stops the download without another attempt") {
+		auto provider = make_shared_ptr<MockHTTPUtil>(HTTPTransportReusePolicy::SHARED);
+		provider->state->response_body = extension_body;
+		provider->state->retries = 1;
+		auto failure_mode = GENERATE(MockResponseMode::REQUEST_ERROR, MockResponseMode::RETRYABLE_HTTP_ERROR);
+		provider->state->response_sequence = {failure_mode, MockResponseMode::SUCCESS};
+		provider->state->request_callback = [&]() {
+			connection.Interrupt();
+		};
+		db.instance->config.SetHTTPUtil(provider);
+		ExtensionInstallOptions options;
+		options.force_install = true;
+		CHECK_THROWS_MATCHES(ExtensionHelper::InstallExtension(*connection.context, extension_url, options),
+		                     std::exception, ExceptionMatches(ExceptionType::INTERRUPT, Catch::Matchers::Contains("")));
+		CHECK(provider->state->response_attempt == 1);
+	}
+
 	TestDeleteDirectory(extension_directory);
+}
+
+TEST_CASE("Repository host reads stop when the caller is interrupted", "[http_transport_manager]") {
+	DuckDB db(nullptr);
+	Connection connection(db);
+	// Host reads require the remote file system extension to be loaded; the mock provider serves the request.
+	auto load = ExtensionManager::Get(*db.instance).BeginLoad(ExtensionLoadOptions("httpfs"));
+	if (load) {
+		ExtensionInstallInfo install_info;
+		load->FinishLoad(install_info);
+	}
+	auto provider = make_shared_ptr<MockHTTPUtil>(HTTPTransportReusePolicy::SHARED);
+	provider->state->retries = 1;
+	auto failure_mode = GENERATE(MockResponseMode::REQUEST_ERROR, MockResponseMode::RETRYABLE_HTTP_ERROR);
+	provider->state->response_sequence = {failure_mode, MockResponseMode::SUCCESS};
+	provider->state->request_callback = [&]() {
+		connection.Interrupt();
+	};
+	db.instance->config.SetHTTPUtil(provider);
+	CHECK_THROWS_MATCHES(
+	    ExtensionRepositoryManager::ResolveRepositoryFromHost(*db.instance, connection.context.get(), "mock.test"),
+	    std::exception, ExceptionMatches(ExceptionType::INTERRUPT, Catch::Matchers::Contains("")));
+	CHECK(provider->state->response_attempt == 1);
 }
 
 TEST_CASE("UPDATE EXTENSIONS does not send an etag to a moved repository", "[http_transport_manager]") {

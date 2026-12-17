@@ -5,9 +5,11 @@
 #include "duckdb/common/operator/cast_operators.hpp"
 #include "duckdb/common/random_engine.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/common/thread.hpp"
 #include "duckdb/common/types/timestamp.hpp"
 #include "duckdb/function/scalar/strftime_format.hpp"
 #include "duckdb/main/http/http_util.hpp"
+#include "duckdb/main/client_context.hpp"
 
 #include <cmath>
 #ifndef DUCKDB_NO_THREADS
@@ -16,6 +18,15 @@
 #endif
 
 namespace duckdb {
+
+void HTTPInterruptState::InterruptCheck() const {
+	if (deadline.IsValid() && NumericCast<idx_t>(TimePoint::GetTickMs()) >= deadline.GetIndex()) {
+		throw InterruptException("HTTP request deadline exceeded");
+	}
+	if (interrupt_context) {
+		interrupt_context->InterruptCheck();
+	}
+}
 
 HTTPRetryDecision HTTPRetryDecision::Finish() {
 	return HTTPRetryDecision(Type::FINISH);
@@ -251,12 +262,14 @@ bool HTTPRetryBudget::TryParseRetryAfterMs(const string &retry_after, uint64_t &
 	return true;
 }
 
-HTTPRetryStopReason HTTPRetryBudget::Run(const std::function<HTTPRetryDecision()> &attempt) {
-	return Run(attempt, {});
+HTTPRetryStopReason HTTPRetryBudget::Run(const std::function<HTTPRetryDecision()> &attempt,
+                                         const HTTPInterruptState &interrupt) {
+	return Run(attempt, {}, interrupt);
 }
 
 HTTPRetryStopReason HTTPRetryBudget::Run(const std::function<HTTPRetryDecision()> &attempt,
-                                         const std::function<void()> &before_retry) {
+                                         const std::function<void()> &before_retry,
+                                         const HTTPInterruptState &interrupt) {
 	if (!attempt) {
 		throw InternalException("HTTP retry loop requires an attempt callback");
 	}
@@ -276,6 +289,7 @@ HTTPRetryStopReason HTTPRetryBudget::Run(const std::function<HTTPRetryDecision()
 		uint64_t &depth;
 	} depth_guard(run_depth);
 	for (;;) {
+		interrupt.InterruptCheck();
 		auto decision = attempt();
 		switch (decision.type) {
 		case HTTPRetryDecision::Type::SUCCESS:
@@ -301,7 +315,7 @@ HTTPRetryStopReason HTTPRetryBudget::Run(const std::function<HTTPRetryDecision()
 			}
 			continue;
 		default: {
-			const auto stop_reason = ConsumeAndWait(decision);
+			const auto stop_reason = ConsumeAndWait(decision, interrupt);
 			if (stop_reason != HTTPRetryStopReason::NONE) {
 				return stop_reason;
 			}
@@ -325,8 +339,10 @@ bool HTTPRetryBudget::AdmitCorrection() {
 	return true;
 }
 
-HTTPRetryStopReason HTTPRetryBudget::ConsumeAndWait(const HTTPRetryDecision &decision) {
+HTTPRetryStopReason HTTPRetryBudget::ConsumeAndWait(const HTTPRetryDecision &decision,
+                                                    const HTTPInterruptState &interrupt) {
 	D_ASSERT(decision.type != HTTPRetryDecision::Type::FINISH);
+	interrupt.InterruptCheck();
 	const bool throttled = decision.type == HTTPRetryDecision::Type::THROTTLED;
 	const auto extra_retries = throttled ? ThrottleExtraRetries() : 0;
 	// Asking for a retry means the last attempt did not get the operation through, whatever a nested loop recorded.
@@ -336,6 +352,26 @@ HTTPRetryStopReason HTTPRetryBudget::ConsumeAndWait(const HTTPRetryDecision &dec
 		ForgetLastRetry();
 		return HTTPRetryStopReason::RETRY_LIMIT;
 	}
+#ifndef DUCKDB_NO_THREADS
+	uint64_t floor_ms = 0;
+	if (throttled && !decision.retry_after.empty()) {
+		TryParseRetryAfterMs(decision.retry_after, floor_ms);
+	}
+	// Throttled retries back off from at least http_retry_throttled_wait_ms.
+	const auto wait_ms = throttled ? MaxValue<uint64_t>(retry_wait_ms, retry_throttled_wait_ms) : retry_wait_ms;
+	RandomEngine random;
+	const auto sleep_ms =
+	    BackoffMs(wait_ms, retry_backoff, retries_used + 1, floor_ms, random.NextRandomInteger64(), throttled);
+	if (interrupt.deadline.IsValid()) {
+		const auto now = NumericCast<idx_t>(TimePoint::GetTickMs());
+		const auto deadline = interrupt.deadline.GetIndex();
+		if (deadline <= now || sleep_ms >= deadline - now) {
+			// The retry cannot be sent before the deadline: end with the last response, without charging quota.
+			ForgetLastRetry();
+			return HTTPRetryStopReason::DEADLINE;
+		}
+	}
+#endif
 	const auto cost = decision.type == HTTPRetryDecision::Type::TRANSIENT ? HTTPRetryQuota::TRANSIENT_RETRY_COST
 	                                                                      : HTTPRetryQuota::RETRY_COST;
 	auto charged = cost;
@@ -360,18 +396,15 @@ HTTPRetryStopReason HTTPRetryBudget::ConsumeAndWait(const HTTPRetryDecision &dec
 		throttled_retries++;
 	}
 #ifndef DUCKDB_NO_THREADS
-	uint64_t floor_ms = 0;
-	if (throttled && !decision.retry_after.empty()) {
-		TryParseRetryAfterMs(decision.retry_after, floor_ms);
-	}
-	// Throttled retries back off from at least http_retry_throttled_wait_ms.
-	const auto wait_ms = throttled ? MaxValue<uint64_t>(retry_wait_ms, retry_throttled_wait_ms) : retry_wait_ms;
-	RandomEngine random;
-	const auto sleep_ms =
-	    BackoffMs(wait_ms, retry_backoff, retries_used, floor_ms, random.NextRandomInteger64(), throttled);
 	if (sleep_ms > 0) {
-		std::this_thread::sleep_for(std::chrono::milliseconds(sleep_ms));
+		auto context = interrupt.interrupt_context;
+		if (!context) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(sleep_ms));
+		} else {
+			ThreadUtil::SleepMs(sleep_ms, context->GetContext());
+		}
 	}
+	interrupt.InterruptCheck();
 #endif
 	return HTTPRetryStopReason::NONE;
 }

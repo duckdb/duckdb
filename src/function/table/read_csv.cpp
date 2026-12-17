@@ -230,6 +230,7 @@ unique_ptr<TableRef> ReadCSVReplacement(ClientContext &context, ReplacementScanI
 		lower_name = lower_name.substr(0, lower_name.size() - 3);
 	} else if (StringUtil::EndsWith(lower_name, CompressionExtensionFromType(FileCompressionType::ZSTD))) {
 		if (!Catalog::TryAutoLoad(context, "parquet")) {
+			context.InterruptCheck();
 			throw MissingExtensionException("parquet extension is required for reading zst compressed file");
 		}
 		lower_name = lower_name.substr(0, lower_name.size() - 4);
