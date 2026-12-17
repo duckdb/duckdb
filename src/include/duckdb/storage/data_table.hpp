@@ -140,6 +140,9 @@ public:
 	//! Append a DataChunk to the transaction-local storage of the table.
 	void LocalAppend(LocalAppendState &state, DuckTableEntry &table_entry, ClientContext &context, DataChunk &chunk,
 	                 bool unsafe);
+	//! Append a buffered collection whose generated columns were validated by the sink.
+	void LocalAppendOptimisticCollection(LocalAppendState &state, DuckTableEntry &table, ClientContext &context,
+	                                     PhysicalIndex collection_index);
 	//! Finalizes a transaction-local append
 	void FinalizeLocalAppend(LocalAppendState &state);
 	//! Appends to the transaction-local storage of this table
@@ -337,6 +340,9 @@ public:
 	vector<PartitionStatistics> GetPartitionStats(ClientContext &context);
 
 private:
+	void VerifyStoredConstraints(ConstraintState &state, ClientContext &context, DataChunk &chunk,
+	                             optional_ptr<ConflictManager> manager);
+
 	optional_idx NextParallelScanInternal(ClientContext &context, ParallelTableScanState &state,
 	                                      TableScanState &scan_state, bool initialize_columns,
 	                                      optional_ptr<TableScanAssignment> assignment);

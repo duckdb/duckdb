@@ -1,0 +1,121 @@
+# name: test/sql/generated_columns/virtual/shared_values_returning.test
+# description: INSERT, UPDATE and DELETE RETURNING retain generated row values
+# group: [virtual]
+
+statement ok
+CREATE SEQUENCE returning_values;
+
+# Interleave generated and stored columns to exercise the output mapping.
+statement ok
+CREATE TABLE r(i INT, v AS(nextval('returning_values')), j INT, twice AS(v+v));
+
+query IIII
+INSERT INTO r VALUES (1,10) RETURNING i, v, v, twice;
+----
+1	1	1	2
+
+query I
+SELECT currval('returning_values');
+----
+1
+
+# The old value goes into i; RETURNING observes a distinct new-row value.
+query IIIII
+UPDATE r SET i=v RETURNING i, v, v, twice, j;
+----
+2	3	3	6	10
+
+# Even a no-op stored-column update gets a fresh new-row scope.
+query III
+UPDATE r SET i=i RETURNING v, v, twice;
+----
+4	4	8
+
+# DELETE reuses the value used to decide whether to delete the old row.
+query IIIII
+DELETE FROM r WHERE v=currval('returning_values') RETURNING i, v, v, twice, rowid;
+----
+2	5	5	10	0
+
+# A failed insert still validates generated expressions without RETURNING.
+statement ok
+CREATE TABLE validated(i INT, g AS(CASE WHEN i=0 THEN error('invalid generated') ELSE i END));
+
+statement error
+INSERT INTO validated VALUES (0);
+----
+Incorrect value for generated column
+
+# Deleting with RETURNING need not evaluate an unrequested generated column.
+statement ok
+INSERT INTO validated VALUES (1);
+
+statement ok
+UPDATE validated SET i=0;
+
+query I
+DELETE FROM validated RETURNING i;
+----
+0
+
+# Complex updates use delete+insert internally; validation values must survive.
+statement ok
+CREATE TABLE nested(i INTEGER[], v AS(nextval('returning_values')), twice AS(v+v));
+
+query III
+INSERT INTO nested VALUES ([1]) RETURNING v=v, twice=2*v, v=currval('returning_values');
+----
+true	true	true
+
+query III
+UPDATE nested SET i=[2] RETURNING v=v, twice=2*v, v=currval('returning_values');
+----
+true	true	true
+
+# The definition uses catalog functions. The caller's expression sees the local macro.
+statement ok
+CREATE TABLE scoped(i INTEGER, g AS (abs(i)), h AS (g + 1));
+
+query III
+WITH MACRO abs(x) AS 42 INSERT INTO scoped VALUES (-5) RETURNING g, h, abs(i);
+----
+5	6	42
+
+query III
+WITH MACRO abs(x) AS 42 UPDATE scoped SET i=-7 RETURNING g, h, abs(i);
+----
+7	8	42
+
+# Referencing rowid first must preserve the order of the requested generated columns.
+query IIIII
+DELETE FROM scoped RETURNING rowid IS NOT NULL, h, g, h + g, rowid IS NOT NULL;
+----
+true	8	7	15	true
+
+# Each batch must expose the current row values in the requested order, even after reinsertion.
+statement ok
+CREATE SEQUENCE batch_values;
+
+statement ok
+CREATE TABLE batches(i INTEGER, a AS (nextval('batch_values')), payload INTEGER[], b AS (a+a));
+
+query III
+WITH written AS (
+    INSERT INTO batches SELECT i, [i] FROM range(6000) t(i) RETURNING b, payload, a, i
+)
+SELECT count(*), count(DISTINCT a), bool_and(b=2*a AND payload=[i]) FROM written;
+----
+6000	6000	true
+
+query III
+WITH written AS (
+    UPDATE batches SET payload=[i+1] RETURNING b, a, i, payload
+)
+SELECT count(*), count(DISTINCT a), bool_and(b=2*a AND payload=[i+1]) FROM written;
+----
+6000	6000	true
+
+query I
+SELECT currval('batch_values');
+----
+12000

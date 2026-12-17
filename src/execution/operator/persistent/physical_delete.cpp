@@ -185,10 +185,10 @@ SinkResultType PhysicalDelete::Sink(ExecutionContext &context, DataChunk &chunk,
 		}
 	} else {
 		// Use columns from the input chunk - they were passed through from the scan
-		// return_columns maps storage_idx -> chunk_idx
+		// The stored prefix maps storage_idx -> chunk_idx
 		// For RETURNING: all columns have valid indices
 		// For index-only: only indexed columns have valid indices (sparse mapping)
-		for (idx_t i = 0; i < table.ColumnCount(); i++) {
+		for (idx_t i = 0; i < return_columns.size(); i++) {
 			if (return_columns[i] != DConstants::INVALID_INDEX) {
 				// Column was passed through from the scan
 				l_state.delete_chunk.data[i].Reference(chunk.data[return_columns[i]]);
@@ -198,8 +198,9 @@ SinkResultType PhysicalDelete::Sink(ExecutionContext &context, DataChunk &chunk,
 			}
 		}
 	}
-	// Add virtual columns (e.g., rowid) after table columns
-	for (idx_t i = table.ColumnCount(); i < l_state.delete_chunk.ColumnCount(); i++) {
+	// Virtual columns follow the stored and generated values.
+	auto row_columns = fetch_by_row_id ? table.ColumnCount() : return_columns.size();
+	for (idx_t i = row_columns; i < l_state.delete_chunk.ColumnCount(); i++) {
 		l_state.delete_chunk.data[i].Reference(fetch_by_row_id ? delete_row_ids : row_ids);
 	}
 

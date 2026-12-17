@@ -896,6 +896,13 @@
         "type": "bool",
         "default": "false",
         "property": "on_conflict_info.update_is_del_and_insert"
+      },
+      {
+        "id": 219,
+        "name": "returning_generated_columns",
+        "type": "vector<column_t>",
+        "serialize_property": "returning.GetGeneratedForSerialization(serializer)",
+        "deserialize_property": "returning.generated"
       }
     ],
     "constructor": [
@@ -933,6 +940,13 @@
         "id": 204,
         "name": "return_columns",
         "type": "vector<idx_t>"
+      },
+      {
+        "id": 205,
+        "name": "returning_generated_columns",
+        "type": "vector<column_t>",
+        "serialize_property": "returning.GetGeneratedForSerialization(serializer)",
+        "deserialize_property": "returning.generated"
       }
     ],
     "constructor": [
@@ -991,6 +1005,13 @@
         "id": 208,
         "name": "old_row_columns",
         "type": "vector<idx_t>"
+      },
+      {
+        "id": 209,
+        "name": "returning_generated_columns",
+        "type": "vector<column_t>",
+        "serialize_property": "returning.GetGeneratedForSerialization(serializer)",
+        "deserialize_property": "returning.generated"
       }
     ],
     "constructor": [
@@ -1043,6 +1064,13 @@
         "id": 207,
         "name": "delete_return_columns",
         "type": "vector<idx_t>"
+      },
+      {
+        "id": 208,
+        "name": "returning_generated_columns",
+        "type": "vector<column_t>",
+        "serialize_property": "returning.GetGeneratedForSerialization(serializer)",
+        "deserialize_property": "returning.generated"
       }
     ],
     "constructor": [

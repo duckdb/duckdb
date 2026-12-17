@@ -9,6 +9,7 @@
 #include "duckdb/common/types/column/column_data_collection.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/execution/generated_column_executor.hpp"
 #include "duckdb/execution/row_id_deduplicator.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/parallel/thread_context.hpp"
@@ -81,18 +82,16 @@ public:
 
 class UpdateLocalState : public LocalSinkState {
 public:
-	UpdateLocalState(ClientContext &context, DataTable &table, const vector<unique_ptr<Expression>> &expressions,
-	                 const vector<LogicalType> &table_types, const vector<unique_ptr<Expression>> &bound_defaults,
-	                 const vector<unique_ptr<BoundConstraint>> &bound_constraints, bool capture_old_rows)
-	    : table_types(table_types), bound_constraints(bound_constraints) {
+	UpdateLocalState(ClientContext &context, const PhysicalUpdate &op)
+	    : constraints(op.tableref, op.bound_constraints) {
 		// Only DEFAULT columns are computed into the update chunk, all other columns reference the input.
 		auto &allocator = Allocator::Get(context);
 		vector<LogicalType> update_types;
 		vector<bool> initialize;
-		update_types.reserve(expressions.size());
-		initialize.reserve(expressions.size());
+		update_types.reserve(op.expressions.size());
+		initialize.reserve(op.expressions.size());
 		bool has_default = false;
-		for (auto &expr : expressions) {
+		for (auto &expr : op.expressions) {
 			const bool is_default = expr->GetExpressionType() == ExpressionType::VALUE_DEFAULT;
 			update_types.push_back(expr->GetReturnType());
 			initialize.push_back(is_default);
@@ -100,28 +99,25 @@ public:
 		}
 		update_chunk.Initialize(allocator, update_types, initialize);
 		if (has_default) {
-			default_executor = make_uniq<ExpressionExecutor>(context, bound_defaults);
+			default_executor = make_uniq<ExpressionExecutor>(context, op.bound_defaults);
 		}
 
 		// The mock chunk only references other vectors.
-		mock_chunk.InitializeEmpty(table_types);
+		mock_chunk.InitializeEmpty(op.table.GetTypes());
 
-		// When capturing OLD rows, the return chunk holds the NEW image followed by the OLD image.
-		if (capture_old_rows) {
-			vector<LogicalType> combined_types(table_types);
-			combined_types.insert(combined_types.end(), table_types.begin(), table_types.end());
-			combined_chunk.InitializeEmpty(combined_types);
+		if (op.capture_old_rows || !op.returning_generated_columns.empty()) {
+			returning_chunk.InitializeEmpty(op.GetTypes());
 		}
 	}
 
-	vector<LogicalType> table_types;
+	ConstraintState constraints;
 	DataChunk update_chunk;
 	DataChunk mock_chunk;
-	DataChunk combined_chunk;
+	DataChunk returning_chunk;
+	unique_ptr<GeneratedColumnExecutor> returning_executor;
 	unique_ptr<ExpressionExecutor> default_executor;
 	unique_ptr<TableDeleteState> delete_state;
 	unique_ptr<TableUpdateState> update_state;
-	const vector<unique_ptr<BoundConstraint>> &bound_constraints;
 	//! The sort of the in-place updates this thread staged since its last flush
 	unique_ptr<GlobalSinkState> staged_sort_gstate;
 	unique_ptr<LocalSinkState> staged_sort_lstate;
@@ -134,38 +130,44 @@ public:
 
 	TableDeleteState &GetDeleteState(DataTable &table, TableCatalogEntry &tableref, ClientContext &context) {
 		if (!delete_state) {
-			delete_state = table.InitializeDelete(tableref, context, bound_constraints);
+			delete_state = table.InitializeDelete(tableref, context, constraints.bound_constraints);
 		}
 		return *delete_state;
 	}
 
 	TableUpdateState &GetUpdateState(DataTable &table, TableCatalogEntry &tableref, ClientContext &context) {
 		if (!update_state) {
-			update_state = table.InitializeUpdate(tableref, context, bound_constraints);
+			update_state = table.InitializeUpdate(tableref, context, constraints.bound_constraints);
 		}
 		return *update_state;
 	}
 };
 
-// Append one return-chunk row set: the NEW image (already arranged in table order) followed by the OLD image,
-// sourced from the captured OLD columns of the input chunk. old_row_columns[c] is the input-chunk index of the
-// c-th physical column's captured OLD value. When a selection vector is given (del+insert dedup), it is applied
-// to the OLD columns so their cardinality matches the NEW image.
-static void AppendReturnRows(ColumnDataCollection &collection, DataChunk &combined, DataChunk &new_image,
-                             DataChunk &input, idx_t new_col_count, const vector<idx_t> &old_row_columns, idx_t count,
-                             optional_ptr<const SelectionVector> sel) {
-	combined.Reset();
-	for (idx_t c = 0; c < new_col_count; c++) {
-		combined.data[c].Reference(new_image.data[c]);
-		auto &old_source = input.data[old_row_columns[c]];
+// Build the RETURNING row in operator order using references to this batch.
+static void AppendReturnRows(const PhysicalUpdate &op, UpdateGlobalState &global, UpdateLocalState &local,
+                             DataChunk &input, optional_ptr<const SelectionVector> sel = nullptr) {
+	auto &rows = local.returning_chunk;
+	if (rows.ColumnCount() == 0) {
+		global.return_collection.Append(local.mock_chunk);
+		return;
+	}
+	rows.Reference(local.mock_chunk);
+	if (!op.returning_generated_columns.empty()) {
+		auto &executor = op.update_is_del_and_insert ? local.constraints.generated_executor : local.returning_executor;
+		executor->ReferenceGeneratedColumns(rows, op.returning_generated_columns);
+	}
+	// The same selection must apply to the OLD values captured for statement triggers.
+	auto offset = rows.ColumnCount() - op.old_row_columns.size();
+	for (auto col : op.old_row_columns) {
+		auto &target = rows.data[offset++];
 		if (sel) {
-			combined.data[new_col_count + c].Slice(old_source, *sel, count);
+			target.Slice(input.data[col], *sel, local.mock_chunk.size());
 		} else {
-			combined.data[new_col_count + c].Reference(old_source);
+			target.Reference(input.data[col]);
 		}
 	}
-	combined.CheckCardinality(count);
-	collection.Append(combined);
+	rows.CheckCardinality(local.mock_chunk.size());
+	global.return_collection.Append(rows);
 }
 
 SinkResultType PhysicalUpdate::Sink(ExecutionContext &context, DataChunk &chunk, OperatorSinkInput &input) const {
@@ -208,14 +210,16 @@ SinkResultType PhysicalUpdate::Sink(ExecutionContext &context, DataChunk &chunk,
 		StageUpdates(context, g_state, l_state, update_chunk, row_ids, input.interrupt_state);
 
 		if (return_chunk) {
-			lock_guard<mutex> glock(g_state.lock);
-			if (capture_old_rows) {
-				// In-place update: every input row is affected, so no selection vector is needed.
-				AppendReturnRows(g_state.return_collection, l_state.combined_chunk, mock_chunk, chunk,
-				                 mock_chunk.ColumnCount(), old_row_columns, update_chunk.size(), nullptr);
-			} else {
-				g_state.return_collection.Append(mock_chunk);
+			auto &executor = l_state.returning_executor;
+			if (!returning_generated_columns.empty()) {
+				if (!executor) {
+					executor =
+					    make_uniq<GeneratedColumnExecutor>(context.client, tableref, returning_generated_columns);
+				}
+				executor->Execute(mock_chunk);
 			}
+			lock_guard<mutex> glock(g_state.lock);
+			AppendReturnRows(*this, g_state, l_state, chunk);
 		}
 		g_state.updated_count += chunk.size();
 		return SinkResultType::NEED_MORE_INPUT;
@@ -235,8 +239,7 @@ SinkResultType PhysicalUpdate::Sink(ExecutionContext &context, DataChunk &chunk,
 	Vector del_row_ids(Vector::Ref(row_ids));
 	if (update_count != update_chunk.size()) {
 		// like an in-place update, check every match, also those that are not written
-		ConstraintState constraint_state(tableref, bound_constraints);
-		table.VerifyUpdateConstraints(constraint_state, context.client, update_chunk, columns);
+		table.VerifyUpdateConstraints(l_state.constraints, context.client, update_chunk, columns);
 		update_chunk.Slice(sel, update_count);
 		del_row_ids.Slice(row_ids, sel, update_count);
 	}
@@ -254,17 +257,13 @@ SinkResultType PhysicalUpdate::Sink(ExecutionContext &context, DataChunk &chunk,
 	}
 	mock_chunk.CheckCardinality(update_count);
 
-	table.LocalAppend(tableref, context.client, mock_chunk, bound_constraints);
-	if (return_chunk) {
-		if (capture_old_rows) {
-			// Apply the dedup/del+insert selection vector to the OLD columns so they line up with the NEW image.
-			AppendReturnRows(g_state.return_collection, l_state.combined_chunk, mock_chunk, chunk,
-			                 mock_chunk.ColumnCount(), old_row_columns, update_count, &sel);
-		} else {
-			g_state.return_collection.Append(mock_chunk);
+	if (update_count > 0) {
+		table.VerifyAppendConstraints(l_state.constraints, context.client, mock_chunk, nullptr);
+		table.LocalAppend(tableref, context.client, mock_chunk, bound_constraints, true);
+		if (return_chunk) {
+			AppendReturnRows(*this, g_state, l_state, chunk, sel);
 		}
 	}
-
 	g_state.updated_count += chunk.size();
 	return SinkResultType::NEED_MORE_INPUT;
 }
@@ -274,8 +273,7 @@ unique_ptr<GlobalSinkState> PhysicalUpdate::GetGlobalSinkState(ClientContext &co
 }
 
 unique_ptr<LocalSinkState> PhysicalUpdate::GetLocalSinkState(ExecutionContext &context) const {
-	return make_uniq<UpdateLocalState>(context.client, table, expressions, table.GetTypes(), bound_defaults,
-	                                   bound_constraints, capture_old_rows);
+	return make_uniq<UpdateLocalState>(context.client, *this);
 }
 
 static bool RowIdsAreSorted(Vector &row_ids, idx_t count) {
