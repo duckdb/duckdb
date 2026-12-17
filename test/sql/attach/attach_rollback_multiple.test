@@ -58,3 +58,36 @@ SELECT comment FROM duckdb_databases() WHERE database_name = 'db1'
 ----
 NULL
 
+# a failed commit detaches the databases the transaction attached
+statement ok
+CREATE TABLE t(i INTEGER)
+
+statement ok
+BEGIN
+
+statement ok
+ATTACH ':memory:' AS db3
+
+statement ok
+INSERT INTO t VALUES (1)
+
+statement ok
+SET debug_force_commit_failure = true
+
+statement error
+COMMIT
+----
+Forced commit failure
+
+statement ok
+SET debug_force_commit_failure = false
+
+query I
+SELECT count(*) FROM duckdb_databases() WHERE database_name = 'db3'
+----
+0
+
+query I
+SELECT count(*) FROM t
+----
+0

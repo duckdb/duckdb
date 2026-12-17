@@ -3,6 +3,8 @@
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/main/external_resources_manager.hpp"
+#include "duckdb/logging/log_manager.hpp"
+#include "duckdb/logging/log_type.hpp"
 
 namespace duckdb {
 
@@ -36,9 +38,15 @@ void SystemTransactionManager::RemoveTransaction(Transaction &transaction) {
 	active_transactions.erase(transaction);
 }
 
-ErrorData SystemTransactionManager::CommitTransaction(ClientContext &, Transaction &transaction_p) {
+ErrorData SystemTransactionManager::CommitTransaction(ClientContext &context, Transaction &transaction_p) {
 	auto &transaction = transaction_p.Cast<SystemTransaction>();
-	if (!transaction.attached_databases.empty()) {
+	DUCKDB_LOG(context, TransactionLogType, db, "Commit");
+	bool attached;
+	{
+		lock_guard<mutex> guard(transaction.attach_lock);
+		attached = !transaction.attached_databases.empty();
+	}
+	if (attached) {
 		++last_committed_version;
 	}
 	RemoveTransaction(transaction);
@@ -47,12 +55,19 @@ ErrorData SystemTransactionManager::CommitTransaction(ClientContext &, Transacti
 
 void SystemTransactionManager::RollbackTransaction(ClientContext &, Transaction &transaction_p) {
 	auto &transaction = transaction_p.Cast<SystemTransaction>();
+	DUCKDB_LOG(db.GetDatabase(), TransactionLogType, db, "Rollback");
+	vector<reference<AttachedDatabase>> attached_databases;
+	{
+		lock_guard<mutex> guard(transaction.attach_lock);
+		attached_databases = std::move(transaction.attached_databases);
+		transaction.attached_databases.clear();
+	}
 	vector<unique_ptr<ResourceDeleter>> deleters;
-	for (idx_t i = transaction.attached_databases.size(); i > 0; i--) {
-		auto &db = transaction.attached_databases[i - 1].get();
-		auto &db_manager = DatabaseManager::Get(db.GetDatabase());
+	for (idx_t i = attached_databases.size(); i > 0; i--) {
+		auto &attached = attached_databases[i - 1].get();
+		auto &db_manager = DatabaseManager::Get(attached.GetDatabase());
 		// after this transaction detached it, another connection can have attached a database under the name
-		auto attached_db = db_manager.DetachInternal(db.GetName(), db);
+		auto attached_db = db_manager.DetachInternal(attached.GetName(), attached);
 		if (!attached_db) {
 			continue;
 		}
@@ -77,12 +92,13 @@ void SystemTransactionManager::Checkpoint(ClientContext &, bool) {
 
 void SystemTransactionManager::PushAttach(Transaction &transaction_p, AttachedDatabase &attached_db) {
 	auto &transaction = transaction_p.Cast<SystemTransaction>();
+	lock_guard<mutex> guard(transaction.attach_lock);
 	transaction.catalog_version = ++last_uncommitted_version;
 	transaction.attached_databases.push_back(attached_db);
 }
 
 idx_t SystemTransactionManager::GetCatalogVersion(Transaction &transaction) {
-	return transaction.Cast<SystemTransaction>().catalog_version;
+	return transaction.Cast<SystemTransaction>().catalog_version.load();
 }
 
 } // namespace duckdb

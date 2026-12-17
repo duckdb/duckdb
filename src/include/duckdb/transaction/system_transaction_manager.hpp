@@ -24,7 +24,9 @@ public:
 	SystemTransaction(TransactionManager &manager, Context &context, idx_t catalog_version);
 
 	//! The catalog version this transaction sees, or an uncommitted version once it attached a database
-	idx_t catalog_version;
+	atomic<idx_t> catalog_version;
+	//! Guards attached_databases: connections sharing the transaction can attach concurrently
+	mutex attach_lock;
 	//! The databases attached in this transaction, in attach order
 	vector<reference<AttachedDatabase>> attached_databases;
 };
