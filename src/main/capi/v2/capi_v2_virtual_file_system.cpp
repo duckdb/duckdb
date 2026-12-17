@@ -334,6 +334,9 @@ protected:
 			                            config.name, file.path);
 		}
 
+		if (reported) {
+			RequireNoPipe(reported->data, file.path, "open");
+		}
 		auto handle = make_uniq<CV2VirtualFile>(*this, file.path, flags, std::move(info.data));
 		handle->op_info = SystemInfo(nullptr);
 		handle->is_seekable = info.is_seekable;
@@ -822,10 +825,21 @@ private:
 				info.data.version_tag.clear();
 			}
 		}
+		RequireNoPipe(info.data, handle.path, cb.stat ? "file stat" : "open");
 		if (info.data.file_type != FileType::FILE_TYPE_FIFO) {
 			info.data.file_type = FileType::FILE_TYPE_REGULAR;
 		}
 		return std::move(info.data);
+	}
+
+	//! A file system that declared it has no pipes must not report one: `IsPipe` already answered no for its paths.
+	void RequireNoPipe(const FileMetadata &metadata, const string &path, const char *callback) const {
+		if (config.has_pipes || metadata.file_type != FileType::FILE_TYPE_FIFO) {
+			return;
+		}
+		throw InvalidInputException("The %s callback of file system \"%s\" reported \"%s\" as a pipe, but the file "
+		                            "system declared VFS_PROPERTY_HAS_PIPES false",
+		                            callback, config.name, path);
 	}
 
 	static bool HasType(const optional<FileMetadata> &metadata, FileType type) {
@@ -865,6 +879,7 @@ private:
 		if (!info.HasType()) {
 			info.data.file_type = FileType::FILE_TYPE_REGULAR;
 		}
+		RequireNoPipe(info.data, path_p, "stat");
 		return std::move(info.data);
 	}
 

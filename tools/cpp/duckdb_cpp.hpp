@@ -8004,7 +8004,8 @@ public:
 	/// Whether a path can be a pipe; true by default, and then the engine asks the stat callback on every open. A
 	/// file system without pipes, such as an object store where every stat is a request, sets false: no path is then
 	/// a pipe, and the engine does not ask. False is a promise for every path it claims: the stat callbacks then
-	/// must not report `FileType::PIPE`, so an overlay sets false only if no file system it wraps has pipes.
+	/// must not report `FileType::PIPE`, and the engine rejects one that does. An overlay sets false only if no file
+	/// system it wraps has pipes.
 	auto SetHasPipes(bool has_pipes) & -> VirtualFileSystem &;
 
 	auto SetClaimCallback(ClaimCallback callback) & -> VirtualFileSystem &;

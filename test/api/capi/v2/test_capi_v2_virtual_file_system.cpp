@@ -972,6 +972,29 @@ TEST_CASE("V2 virtual file system: a file system with pipes is asked whether a p
 	REQUIRE(mem.stat_path_calls > 0);
 }
 
+TEST_CASE("V2 virtual file system: a file system without pipes cannot report one", "[capi_v2][vfs]") {
+	MemFs mem;
+	EnvFixture fx;
+	mem.files["mem://data/a.csv"] = CSV_A;
+	mem.report_pipe = true;
+	MemFsOptions options;
+	options.has_pipes = false;
+	RegisterMemFs(fx.conn, mem, options);
+
+	// The file stat reports a pipe for a file system that said it has none.
+	auto text = VfsQueryError(fx.conn, "SELECT * FROM read_csv('mem://data/a.csv')");
+	REQUIRE(text.find("as a pipe, but the file system declared VFS_PROPERTY_HAS_PIPES false") != std::string::npos);
+	// So does the path stat, which an existence check without a glob reaches.
+	auto fs = VfsEngineFs(fx.conn);
+	duckdb_v2_file_metadata_handle metadata = nullptr;
+	bool exists = false;
+	duckdb_v2_error_info_handle err = nullptr;
+	auto path = std::string_view("mem://data/a.csv");
+	REQUIRE(duckdb_v2_file_system_stat(fs, path.data(), path.size(), &metadata, &exists, &err) != DUCKDB_V2_ERROR_NONE);
+	REQUIRE(ErrorTextOf(&err).find("The stat callback") != std::string::npos);
+	duckdb_v2_file_metadata_destroy(&metadata);
+}
+
 TEST_CASE("V2 virtual file system: an unknown property is rejected", "[capi_v2][vfs]") {
 	EnvFixture fx;
 	duckdb_v2_vfs_handle vfs = nullptr;
