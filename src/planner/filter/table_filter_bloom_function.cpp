@@ -546,6 +546,7 @@ struct BloomKeyCursor : BloomKeyRange {
 	}
 
 	bool Initialize(const BaseStatistics &stats, idx_t budget) {
+		// Tuple probes hash NULL keys too. Outer joins can retain those hashes on the build side.
 		has_null = stats.CanHaveNull();
 		if (!stats.CanHaveNoNull()) {
 			return has_null;

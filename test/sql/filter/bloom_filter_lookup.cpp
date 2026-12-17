@@ -115,8 +115,28 @@ TEST_CASE("Tuple Bloom pruning requires complete bounds and hashes keys in build
 	bitmap->InsertHashes(hashes);
 	bitmap->Seal(*con.context);
 	REQUIRE(prune() == FilterPropagateResult::NO_PRUNING_POSSIBLE);
-	first.Merge(BaseStatistics::FromConstant(Value::TINYINT(-1)));
+	// Preserve the numeric bounds so the mixed key must probe its NULL hash.
+	first.Copy(BaseStatistics::FromConstant(Value::TINYINT(-1)));
+	first.SetHasNull();
+	bitmap->Initialize(*con.context, 1);
+	bitmap->Seal(*con.context);
+	REQUIRE(prune() == FilterPropagateResult::FILTER_ALWAYS_FALSE);
+	bitmap->Initialize(*con.context, 1);
+	bitmap->InsertHashes(hashes);
+	bitmap->Seal(*con.context);
 	REQUIRE(prune() == FilterPropagateResult::NO_PRUNING_POSSIBLE);
+
+	// With a wider second key, the first cursor must advance from -1 to NULL.
+	second.Merge(BaseStatistics::FromConstant(Value::UBIGINT(last - 2)));
+	REQUIRE(prune() == FilterPropagateResult::NO_PRUNING_POSSIBLE);
+
+	bitmap->Initialize(*con.context, 1);
+	bitmap->Seal(*con.context);
+	second.Merge(BaseStatistics::FromConstant(Value::UBIGINT(last - 63)));
+	first.Merge(BaseStatistics::FromConstant(Value::TINYINT(-31)));
+	REQUIRE(prune() == FilterPropagateResult::FILTER_ALWAYS_FALSE); // (31 values + NULL) * 64
+	first.Merge(BaseStatistics::FromConstant(Value::TINYINT(-32)));
+	REQUIRE(prune() == FilterPropagateResult::NO_PRUNING_POSSIBLE); // (32 values + NULL) * 64
 }
 
 TEST_CASE("Bloom sector indexing preserves concurrent inserts, folding and mapped probes", "[filter][bloom_filter]") {

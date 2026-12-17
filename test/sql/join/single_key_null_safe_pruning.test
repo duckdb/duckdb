@@ -11,6 +11,8 @@ ATTACH '{TEST_DIR}/null_safe_pruning.db' AS g (ROW_GROUP_SIZE 2048);
 statement ok
 USE g;
 
+# Test the stored key directly. Compressed materialization can insert a narrowing TRY_CAST,
+# whose statistics allow NULL even in a row group where the stored key has no NULLs.
 statement ok
 SET disabled_optimizers='join_order,build_side_probe_side,compressed_materialization,statistics_propagation';
 
