@@ -3,7 +3,7 @@
 #include "duckdb/common/printer.hpp"
 #include "duckdb/common/to_string.hpp"
 #include "duckdb/common/algorithm.hpp"
-#include "duckdb/common/bswap.hpp"
+#include "duckdb/common/autovec.hpp"
 
 namespace duckdb {
 
@@ -48,14 +48,7 @@ struct SelectedBooleanValues {
 };
 
 uint8_t BooleanSelectionMask(const bool *matches) {
-	// Pack values without depending on bool's object representation.
-	uint8_t bytes[8];
-	for (idx_t i = 0; i < 8; i++) {
-		bytes[i] = matches[i];
-	}
-	// Pack eight 0/1 bytes into their corresponding bits.
-	const auto word = BSwapIfBE(Load<uint64_t>(bytes));
-	return static_cast<uint8_t>((word * UINT64_C(0x0102040810204080)) >> 56);
+	return AutoVec::PackBooleanByte(matches);
 }
 
 uint8_t BooleanSelectionMask(SelectedBooleanValues matches) {
@@ -81,12 +74,15 @@ void WriteBooleanSelection(sel_t *result, sel_t base, uint8_t mask) {
 template <class T, bool MATCH>
 idx_t SelectFromBooleanLoop(T matches, idx_t count, sel_t *result, idx_t offset) {
 	idx_t result_count = 0;
-	idx_t i = 0;
-	for (; i + 8 <= count; i += 8) {
-		const auto mask = BooleanSelectionMask(matches + i) ^ (MATCH ? 0 : 255);
+	auto write = [&](idx_t i, uint8_t mask) {
+		mask ^= MATCH ? 0 : 255;
 		const auto base = UnsafeNumericCast<sel_t>(offset + i);
 		WriteBooleanSelection(result + result_count, base, mask);
 		result_count += BOOLEAN_SELECTION_TABLE.counts[mask];
+	};
+	auto i = AutoVec::ForEachPackedBooleanMask(matches, count, write);
+	for (; i + 8 <= count; i += 8) {
+		write(i, BooleanSelectionMask(matches + i));
 	}
 	for (; i < count; i++) {
 		result[result_count] = UnsafeNumericCast<sel_t>(offset + i);

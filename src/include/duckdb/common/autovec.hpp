@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 #pragma once
 
+#include "duckdb/common/bswap.hpp"
 #include "duckdb/common/smaller_binary.hpp"
 #include "duckdb/common/typedefs.hpp"
 
@@ -39,6 +40,52 @@
 
 namespace duckdb {
 struct AutoVec {
+	static uint8_t PackBooleanByte(const bool *matches) {
+		// Pack values without depending on bool's object representation.
+		uint8_t bytes[8];
+		for (idx_t i = 0; i < 8; i++) {
+			bytes[i] = matches[i];
+		}
+		// Pack eight 0/1 bytes into their corresponding bits.
+		uint64_t word;
+		std::memcpy(&word, bytes, sizeof(word));
+		word = BSwapIfBE(word);
+		return static_cast<uint8_t>((word * UINT64_C(0x0102040810204080)) >> 56);
+	}
+
+	//! Four consecutive masks of eight booleans each, in input order.
+	static std::array<uint8_t, 4> PackBooleanMasks(const bool *matches) {
+		std::array<uint8_t, 4> masks;
+#if DUCKDB_AUTOVEC_X86 && defined(__AVX2__)
+		static_assert(sizeof(bool) == 1, "expected byte booleans");
+		using Bytes = char __attribute__((vector_size(32)));
+		Bytes bytes;
+		std::memcpy(&bytes, matches, sizeof(bytes));
+		const auto bits = static_cast<uint32_t>(__builtin_ia32_pmovmskb256(static_cast<Bytes>(bytes == 1)));
+		std::memcpy(masks.data(), &bits, sizeof(bits));
+#else
+		for (idx_t j = 0; j < masks.size(); ++j) {
+			masks[j] = PackBooleanByte(matches + 8 * j);
+		}
+#endif
+		return masks;
+	}
+
+	//! Visit one mask per eight booleans in complete 32-row blocks. Return the number of rows consumed.
+	template <class T, class OP>
+	static idx_t ForEachPackedBooleanMask(T matches, idx_t count, OP &&op) {
+		idx_t i = 0;
+		if constexpr (DUCKDB_AUTOVEC && std::is_same<T, const bool *>::value) {
+			for (; i + 32 <= count; i += 32) {
+				const auto masks = PackBooleanMasks(matches + i);
+				for (idx_t j = 0; j < masks.size(); ++j) {
+					op(i + 8 * j, masks[j]);
+				}
+			}
+		}
+		return i;
+	}
+
 	//! Inclusive prefix sum. The unsigned carry wraps at the width of the stored values.
 	template <class T>
 	static T PrefixSum(T *values, idx_t count, T carry) {
