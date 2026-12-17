@@ -876,14 +876,17 @@ TEST_CASE("Auto-vectorized functions evaluate densely over dictionary inputs sha
 	                   "FROM u WHERE price > 100 AND disc < 0.08");
 	REQUIRE(CHECK_COLUMN(result, 0, {true}));
 	REQUIRE(CHECK_COLUMN(result, 1, {true}));
-	// floating arithmetic, negation and abs proven by the statistics
+	// floating arithmetic, bitwise operators, comparisons, negation and abs proven by the statistics
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE tf AS SELECT i::DOUBLE AS d, ((i % 7) - 3)::DOUBLE AS e, i::INTEGER AS k, "
 	                          "((i % 5) - 2)::INTEGER AS m FROM range(20000) t(i)"));
 	result = con.Query("SELECT bool_and(vector_type(d * e) = 'DICTIONARY_VECTOR'), "
 	                   "bool_and(vector_type(-e) = 'DICTIONARY_VECTOR'), "
+	                   "bool_and(vector_type(k & m) = 'DICTIONARY_VECTOR'), "
+	                   "bool_and(vector_type(d < e) = 'DICTIONARY_VECTOR'), "
+	                   "bool_and(vector_type(k = m) = 'DICTIONARY_VECTOR'), "
 	                   "bool_and(vector_type(-m) = 'DICTIONARY_VECTOR'), "
 	                   "bool_and(vector_type(abs(m)) = 'DICTIONARY_VECTOR') FROM tf WHERE m <> 2");
-	for (idx_t col = 0; col < 4; col++) {
+	for (idx_t col = 0; col < 7; col++) {
 		REQUIRE(CHECK_COLUMN(result, col, {true}));
 	}
 	// RLE row groups with short runs scan as id'd dictionaries, the flat ones get the dense path: both are dictionaries

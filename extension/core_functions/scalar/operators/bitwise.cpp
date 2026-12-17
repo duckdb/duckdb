@@ -113,13 +113,14 @@ ScalarFunctionSet BitwiseAndFun::GetFunctions() {
 	ScalarFunctionSet functions;
 	for (auto &type : LogicalType::Integral()) {
 		ScalarFunction fun({}, type, GetScalarIntegerBinaryFunction<BitwiseANDOperator>(type));
+		fun.SetAutoVectorized(GetTypeIdSize(type.InternalType()) <= sizeof(int64_t));
 		fun.GetSignature().AddParameter("left", type).AddParameter("right", type);
 		functions.AddFunction(fun);
 	}
 	ScalarFunction bit_fun({}, LogicalType::BIT, BitwiseANDOperation);
 	bit_fun.GetSignature().AddParameter("left", LogicalType::BIT).AddParameter("right", LogicalType::BIT);
+	bit_fun.SetFallible();
 	functions.AddFunction(bit_fun);
-	functions.SetFallible();
 	return functions;
 }
 
@@ -152,13 +153,14 @@ ScalarFunctionSet BitwiseOrFun::GetFunctions() {
 	ScalarFunctionSet functions;
 	for (auto &type : LogicalType::Integral()) {
 		ScalarFunction fun({}, type, GetScalarIntegerBinaryFunction<BitwiseOROperator>(type));
+		fun.SetAutoVectorized(GetTypeIdSize(type.InternalType()) <= sizeof(int64_t));
 		fun.GetSignature().AddParameter("left", type).AddParameter("right", type);
 		functions.AddFunction(fun);
 	}
 	ScalarFunction bit_fun({}, LogicalType::BIT, BitwiseOROperation);
 	bit_fun.GetSignature().AddParameter("left", LogicalType::BIT).AddParameter("right", LogicalType::BIT);
+	bit_fun.SetFallible();
 	functions.AddFunction(bit_fun);
-	functions.SetFallible();
 	return functions;
 }
 
@@ -191,13 +193,14 @@ ScalarFunctionSet BitwiseXorFun::GetFunctions() {
 	ScalarFunctionSet functions;
 	for (auto &type : LogicalType::Integral()) {
 		ScalarFunction fun({}, type, GetScalarIntegerBinaryFunction<BitwiseXOROperator>(type));
+		fun.SetAutoVectorized(GetTypeIdSize(type.InternalType()) <= sizeof(int64_t));
 		fun.GetSignature().AddParameter("left", type).AddParameter("right", type);
 		functions.AddFunction(fun);
 	}
 	ScalarFunction bit_fun({}, LogicalType::BIT, BitwiseXOROperation);
 	bit_fun.GetSignature().AddParameter("left", LogicalType::BIT).AddParameter("right", LogicalType::BIT);
+	bit_fun.SetFallible();
 	functions.AddFunction(bit_fun);
-	functions.SetFallible();
 	return functions;
 }
 
@@ -229,13 +232,14 @@ ScalarFunctionSet BitwiseNotFun::GetFunctions() {
 	ScalarFunctionSet functions;
 	for (auto &type : LogicalType::Integral()) {
 		ScalarFunction fun({}, type, GetScalarIntegerUnaryFunction<BitwiseNotOperator>(type));
+		fun.SetAutoVectorized(GetTypeIdSize(type.InternalType()) <= sizeof(int64_t));
 		fun.GetSignature().AddParameter("input", type);
 		functions.AddFunction(fun);
 	}
 	ScalarFunction bit_fun({}, LogicalType::BIT, BitwiseNOTOperation);
 	bit_fun.GetSignature().AddParameter("input", LogicalType::BIT);
+	bit_fun.SetFallible();
 	functions.AddFunction(bit_fun);
-	functions.SetFallible();
 	return functions;
 }
 
@@ -351,13 +355,14 @@ ScalarFunctionSet RightShiftFun::GetFunctions() {
 	ScalarFunctionSet functions;
 	for (auto &type : LogicalType::Integral()) {
 		ScalarFunction fun({}, type, GetScalarIntegerBinaryFunction<BitwiseShiftRightOperator>(type));
+		fun.SetAutoVectorized(GetTypeIdSize(type.InternalType()) <= sizeof(int64_t));
 		fun.GetSignature().AddParameter("input", type).AddParameter("shift", type);
 		functions.AddFunction(fun);
 	}
 	ScalarFunction bit_fun({}, LogicalType::BIT, BitwiseShiftRightOperation);
 	bit_fun.GetSignature().AddParameter("input", LogicalType::BIT).AddParameter("shift", LogicalType::INTEGER);
+	bit_fun.SetFallible();
 	functions.AddFunction(bit_fun);
-	functions.SetFallible();
 	return functions;
 }
 

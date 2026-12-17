@@ -23,12 +23,14 @@ ExecuteFunctionState::ExecuteFunctionState(const Expression &expr, ExpressionExe
 	case ExpressionClass::BOUND_FUNCTION: {
 		auto &bound_function = expr.Cast<BoundFunctionExpression>();
 		dense_autovec_capable = bound_function.Function().GetAutoVectorized() && CpuBenefitsFromAutoVec();
+		dense_lane_width = GetTypeIdSize(expr.GetReturnType().InternalType());
 		auto &children = bound_function.GetChildren();
 		for (idx_t child_idx = 0; child_idx < children.size(); child_idx++) {
 			auto &child = *children[child_idx];
 			if (child.IsFoldable()) {
 				continue; // Constant
 			}
+			dense_lane_width = MaxValue(dense_lane_width, GetTypeIdSize(child.GetReturnType().InternalType()));
 			if (child.GetReturnType().InternalType() == PhysicalType::STRUCT) {
 				dictionary_input_indices.clear();
 				break; // FIXME
@@ -162,7 +164,7 @@ bool ExecuteFunctionState::TryExecuteDenseFunction(const BoundFunctionExpression
 	}
 	const auto dictionary_size = dictionary_size_opt.GetIndex();
 	if (dictionary_size > STANDARD_VECTOR_SIZE ||
-	    !DenseAutoVecPaysOff(args.size(), dictionary_size, GetTypeIdSize(result.GetType().InternalType()))) {
+	    !DenseAutoVecPaysOff(args.size(), dictionary_size, dense_lane_width)) {
 		return false;
 	}
 	auto &input_sel = DictionaryVector::SelVector(first_input);

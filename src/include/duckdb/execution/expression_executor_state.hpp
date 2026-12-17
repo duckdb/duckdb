@@ -95,6 +95,8 @@ private:
 	string current_input_dictionary_id;
 	//! The function's kernel auto-vectorizes, so it may be evaluated densely over a dictionary
 	bool dense_autovec_capable = false;
+	//! The widest lane of the inputs and the result: what a dense pass costs per row
+	idx_t dense_lane_width = 0;
 	//! Non-constant children; several are only usable when they share one selection (dense evaluation)
 	vector<idx_t> dictionary_input_indices;
 	//! Reused input chunk and result dictionary of the dense evaluation
