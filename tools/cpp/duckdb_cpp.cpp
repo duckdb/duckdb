@@ -2982,6 +2982,12 @@ auto QueryResult::GetStatementType() const -> StatementType {
 	return static_cast<StatementType>(type);
 }
 
+auto QueryResult::Materialize() -> ColumnDataCollection {
+	duckdb_v2_column_data_collection_handle collection = nullptr;
+	CheckedAPICall(duckdb_v2_result_materialize, handle(), &collection);
+	return detail::HandleFactory::Make<ColumnDataCollection>(collection);
+}
+
 // StepStatus mirrors DUCKDB_V2_RESULT_STEP_STATUS numerically; trip here if
 // either side is renumbered.
 static_assert(static_cast<uint8_t>(StepStatus::WAITING) == DUCKDB_V2_RESULT_STEP_STATUS_WAITING,

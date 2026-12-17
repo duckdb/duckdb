@@ -102,6 +102,9 @@ struct ResultWrapperV2 {
 	//! Runs to the end. Returns the changed-row count of a CHANGED_ROWS result, 0 otherwise.
 	template <class FORMAT>
 	idx_t Drain();
+	//! Runs to the end and returns the rows that were not read yet. A result that was not stepped is retained by the
+	//! engine as it executes; the remaining rows of one that was are collected chunk by chunk.
+	unique_ptr<ColumnDataCollection> Materialize();
 	//! Throws MetadataDeferredException unless the metadata is available.
 	void RequireMetadata();
 

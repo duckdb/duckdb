@@ -3619,6 +3619,12 @@ public:
 	/// @throws InterruptException When the query was canceled.
 	auto Drain() -> idx_t;
 
+	/// Runs the statement to its end and hands over its rows as a collection, independent of this result. Called
+	/// before any row was read, the engine keeps the rows as the query produces them; afterwards it collects the rows
+	/// that were not read yet. The result is at its end afterwards.
+	/// @throws Exception With code `DUCKDB_V2_ERROR_RUNTIME_INTERRUPT` when the query was interrupted.
+	auto Materialize() -> ColumnDataCollection;
+
 	/// Renders the result as the boxed table the CLI prints, consuming it. Whatever has not been read yet is
 	/// materialized in memory first.
 	/// @param max_rows How many rows to print before eliding the middle, 0 for the default.

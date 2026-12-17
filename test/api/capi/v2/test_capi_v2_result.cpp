@@ -2154,4 +2154,94 @@ TEST_CASE("V2: result_render_box limit renders an approximate footer when the re
 	}
 }
 
+TEST_CASE("V2: result_materialize hands over the rows of a result as a collection", "[capi_v2][query_result]") {
+	EnvFixture fx;
+	auto row_count = [](duckdb_v2_column_data_collection_handle collection) {
+		idx_t rows = 12345;
+		REQUIRE(duckdb_v2_column_data_collection_row_count(collection, &rows, nullptr) == DUCKDB_V2_ERROR_NONE);
+		return rows;
+	};
+
+	// not stepped: all rows
+	duckdb_v2_result_handle r = nullptr;
+	REQUIRE(Query(fx.conn, "SELECT range AS i, range::VARCHAR AS s FROM range(100000)", &r) == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_column_data_collection_handle collection = nullptr;
+	REQUIRE(duckdb_v2_result_materialize(r, &collection, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(collection != nullptr);
+	REQUIRE(row_count(collection) == 100000);
+	// the result is at its end, and its metadata is still there
+	duckdb_v2_data_chunk_handle chunk = nullptr;
+	REQUIRE(duckdb_v2_result_fetch_chunk(r, &chunk, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(chunk == nullptr);
+	auto result_type = DUCKDB_V2_RESULT_TYPE_NOTHING;
+	REQUIRE(duckdb_v2_result_get_result_type(r, &result_type, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(result_type == DUCKDB_V2_RESULT_TYPE_QUERY_RESULT);
+	// nothing is left: a second call gives an empty collection
+	duckdb_v2_column_data_collection_handle rest = nullptr;
+	REQUIRE(duckdb_v2_result_materialize(r, &rest, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(row_count(rest) == 0);
+	duckdb_v2_column_data_collection_destroy(&rest);
+	// the collection does not depend on the result
+	duckdb_v2_result_destroy(&r);
+	REQUIRE(row_count(collection) == 100000);
+	duckdb_v2_column_data_collection_destroy(&collection);
+
+	// stepped: the rows that were not read yet
+	REQUIRE(Query(fx.conn, "SELECT range AS i FROM range(100000)", &r) == DUCKDB_V2_ERROR_NONE);
+	auto first = StepChunk(r);
+	REQUIRE(first != nullptr);
+	idx_t first_size = 0;
+	REQUIRE(duckdb_v2_data_chunk_get_size(first, &first_size, nullptr) == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_data_chunk_destroy(&first);
+	REQUIRE(duckdb_v2_result_materialize(r, &collection, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(row_count(collection) == 100000 - first_size);
+	duckdb_v2_column_data_collection_destroy(&collection);
+	duckdb_v2_result_destroy(&r);
+
+	// a statement that writes is run to its end, and gives its count
+	REQUIRE(Query(fx.conn, "CREATE TABLE m(i BIGINT)", &r) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_result_materialize(r, &collection, nullptr) == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_column_data_collection_destroy(&collection);
+	duckdb_v2_result_destroy(&r);
+	REQUIRE(Query(fx.conn, "INSERT INTO m SELECT range FROM range(5000)", &r) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_result_materialize(r, &collection, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(row_count(collection) == 1);
+	duckdb_v2_column_data_collection_destroy(&collection);
+	duckdb_v2_result_destroy(&r);
+	REQUIRE(Query(fx.conn, "INSERT INTO m SELECT range FROM range(3000) RETURNING i", &r) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_result_materialize(r, &collection, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(row_count(collection) == 3000);
+	duckdb_v2_column_data_collection_destroy(&collection);
+	duckdb_v2_result_destroy(&r);
+	REQUIRE(Query(fx.conn, "SELECT count(*) FROM m", &r) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_result_materialize(r, &collection, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(row_count(collection) == 1);
+	duckdb_v2_column_data_collection_destroy(&collection);
+	duckdb_v2_result_destroy(&r);
+
+	// an error while executing is reported, and stays
+	REQUIRE(Query(fx.conn,
+	              "SELECT CASE WHEN range = 90000 THEN error('late failure') ELSE range END FROM range(100000)",
+	              &r) == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_error_info_handle error = nullptr;
+	// a stale value, to see that a failure clears it
+	collection = reinterpret_cast<duckdb_v2_column_data_collection_handle>(&fx);
+	REQUIRE(duckdb_v2_result_materialize(r, &collection, &error) != DUCKDB_V2_ERROR_NONE);
+	REQUIRE(collection == nullptr);
+	REQUIRE(error != nullptr);
+	duckdb_v2_error_info_destroy(&error);
+	REQUIRE(duckdb_v2_result_materialize(r, &collection, nullptr) != DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_result_fetch_chunk(r, &chunk, nullptr) != DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_result_destroy(&r);
+
+	// the connection is free again
+	REQUIRE(Query(fx.conn, "SELECT 42", &r) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_result_materialize(nullptr, &collection, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_result_materialize(r, nullptr, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_result_materialize(r, &collection, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(row_count(collection) == 1);
+	duckdb_v2_column_data_collection_destroy(&collection);
+	duckdb_v2_result_destroy(&r);
+}
+
 } // namespace test_capi_v2
