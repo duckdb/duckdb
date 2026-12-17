@@ -219,39 +219,35 @@ void WALWriteState::WriteUpdate(UpdateInfo &info) {
 	// switch to the current table, if necessary
 	SwitchTable(*info.table, UndoFlags::UPDATE_TUPLE);
 
-	// initialize the update chunk
-	vector<LogicalType> update_types;
-	if (type.id() == LogicalTypeId::VALIDITY) {
-		update_types.emplace_back(LogicalType::BOOLEAN);
+	// reuse or initialize a compact update chunk sized for this update
+	const LogicalType validity_type(LogicalType::BOOLEAN);
+	const auto &update_type = type.id() == LogicalTypeId::VALIDITY ? validity_type : type;
+	if (update_chunk && update_chunk->GetCapacity() >= info.N &&
+	    update_chunk->data[0].GetType().EqualsIncludingCollation(update_type)) {
+		update_chunk->Reset();
 	} else {
-		update_types.push_back(type);
+		if (!update_chunk) {
+			update_chunk = make_uniq<DataChunk>();
+		} else {
+			update_chunk->Destroy();
+		}
+		vector<LogicalType> update_types = {update_type, LogicalType::ROW_TYPE};
+		update_chunk->Initialize(Allocator::DefaultAllocator(), update_types, UpdateInfo::GetCompactCapacity(info.N));
 	}
-	update_types.emplace_back(LogicalType::ROW_TYPE);
 
-	update_chunk = make_uniq<DataChunk>();
-	update_chunk->Initialize(Allocator::DefaultAllocator(), update_types);
+	// fetch only this transaction's updated values densely into the chunk
+	segment.FetchCommitted(info, update_chunk->data[0]);
 
-	// fetch the updated values from the base segment
-	segment.FetchCommitted(info.vector_index, update_chunk->data[0]);
-
-	// write the row ids into the chunk
-	auto row_ids = FlatVector::GetDataMutable<row_t>(update_chunk->data[1]);
-	idx_t start = info.row_group_start + info.vector_index * STANDARD_VECTOR_SIZE;
-	auto tuples = info.GetTuples();
-	for (idx_t i = 0; i < info.N; i++) {
-		row_ids[tuples[i]] = UnsafeNumericCast<int64_t>(start + tuples[i]);
-	}
-	if (type.id() == LogicalTypeId::VALIDITY) {
-		// zero-initialize the booleans
-		// FIXME: this is only required because of NullValue<T> in Vector::Serialize...
-		auto booleans = FlatVector::GetDataMutable<bool>(update_chunk->data[0]);
+	// write the dense row ids into the chunk
+	{
+		auto tuples = info.GetTuples();
+		auto row_id_writer = FlatVector::Writer<row_t>(update_chunk->data[1], info.N);
+		idx_t start = info.row_group_start + info.vector_index * STANDARD_VECTOR_SIZE;
 		for (idx_t i = 0; i < info.N; i++) {
-			auto idx = tuples[i];
-			booleans[idx] = false;
+			row_id_writer.WriteValue(UnsafeNumericCast<row_t>(start + tuples[i]));
 		}
 	}
-	SelectionVector sel(tuples, info.N);
-	update_chunk->Slice(sel, info.N);
+	update_chunk->CheckCardinality(info.N);
 
 	// the column index path starts at the top-level column and ends at the updated column
 	vector<column_t> column_indexes;

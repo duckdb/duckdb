@@ -1,0 +1,83 @@
+# name: test/sql/transactions/concurrent_rollback_ddl_same_table.test
+# description: DML commits on a table while another transaction rolls back an ALTER or a DROP of that table
+# group: [transactions]
+
+statement ok
+CREATE TABLE t (id INTEGER, v INTEGER);
+
+statement ok
+INSERT INTO t SELECT i, 0 FROM range(10000) r(i);
+
+# thread 0 rolls back an ALTER of t while the other threads commit DML on t
+concurrentloop threadid 0 4
+
+loop i 0 100
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+statement ok
+ALTER TABLE t ADD COLUMN extra INTEGER
+
+onlyif threadid=0
+statement ok
+ROLLBACK
+
+onlyif threadid>=1
+statement maybe
+DELETE FROM t WHERE id = {threadid} * 1000 + {i}
+----
+<REGEX>:.*(another transaction has|by a different transaction).*
+
+onlyif threadid>=1
+statement maybe
+UPDATE t SET v = v + 1 WHERE id = {threadid} * 1000 + 500 + {i}
+----
+<REGEX>:.*(another transaction has|by a different transaction).*
+
+endloop
+
+endloop
+
+# the same with a DROP of t
+concurrentloop threadid 0 4
+
+loop i 0 100
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+statement ok
+DROP TABLE t
+
+onlyif threadid=0
+statement ok
+ROLLBACK
+
+onlyif threadid>=1
+statement maybe
+DELETE FROM t WHERE id = 5000 + {threadid} * 1000 + {i}
+----
+<REGEX>:.*(another transaction has|by a different transaction).*
+
+onlyif threadid>=1
+statement maybe
+UPDATE t SET v = v + 1 WHERE id = 5000 + {threadid} * 1000 + 500 + {i}
+----
+<REGEX>:.*(another transaction has|by a different transaction).*
+
+endloop
+
+endloop
+
+# the rolled-back DDL left t intact: its columns, no stray rows, every update applied at most once
+query IIII
+SELECT (SELECT count(*) FROM pragma_table_info('t')), count(*) >= 10000 - 600, count(DISTINCT id) = count(*),
+       count(*) FILTER (v NOT IN (0, 1) OR id NOT BETWEEN 0 AND 9999)
+FROM t
+----
+2	true	true	0

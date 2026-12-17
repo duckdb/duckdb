@@ -177,12 +177,12 @@ TEST_CASE("Prefix range filter prune handles all-NULL and missing statistics", "
 	filter->MergeBuildState(std::move(build_state));
 	REQUIRE(filter->IsInitialized());
 
-	auto make_expr = [](optional_ptr<PrefixRangeFilter> prf, bool filters_null_values) {
+	auto make_expr = [](optional_ptr<PrefixRangeFilter> prf, PrefixRangeFilterMode mode) {
 		vector<unique_ptr<Expression>> children;
 		children.push_back(make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 0ULL));
 		return make_uniq<BoundFunctionExpression>(
 		    BoundScalarFunction(PrefixRangeScalarFun::GetFunction(LogicalType::BIGINT)), std::move(children),
-		    make_uniq<PrefixRangeFunctionData>(prf, filters_null_values, "k", LogicalType::BIGINT, 0.0f, 0ULL));
+		    make_uniq<PrefixRangeFunctionData>(prf, mode, "k", LogicalType::BIGINT, 0.0f, 0ULL));
 	};
 
 	auto prune = [](BoundFunctionExpression &expr, optional_ptr<const BaseStatistics> stats) {
@@ -196,16 +196,25 @@ TEST_CASE("Prefix range filter prune handles all-NULL and missing statistics", "
 	all_null.SetHasNull();
 	auto unknown = BaseStatistics::CreateUnknown(LogicalType::BIGINT);
 
-	auto null_rejecting = make_expr(filter.get(), true);
+	auto null_rejecting = make_expr(filter.get(), PrefixRangeFilterMode::MATCHES);
 	REQUIRE(prune(*null_rejecting, &all_null) == FilterPropagateResult::FILTER_ALWAYS_FALSE);
 	REQUIRE(prune(*null_rejecting, &unknown) == FilterPropagateResult::NO_PRUNING_POSSIBLE);
 	REQUIRE(prune(*null_rejecting, nullptr) == FilterPropagateResult::NO_PRUNING_POSSIBLE);
 
-	auto null_keeping = make_expr(filter.get(), false);
+	auto null_keeping = make_expr(filter.get(), PrefixRangeFilterMode::MATCHES_OR_NULL);
 	REQUIRE(prune(*null_keeping, &all_null) == FilterPropagateResult::NO_PRUNING_POSSIBLE);
 
+	auto anti = make_expr(filter.get(), PrefixRangeFilterMode::EXACT_MISSES);
+	REQUIRE(prune(*anti, &all_null) == FilterPropagateResult::FILTER_ALWAYS_TRUE);
+	REQUIRE(prune(*anti, &unknown) == FilterPropagateResult::NO_PRUNING_POSSIBLE);
+	auto gap = BaseStatistics::CreateEmpty(LogicalType::BIGINT);
+	gap.SetHasNoNull();
+	NumericStats::SetMin(gap, Value::BIGINT(2));
+	NumericStats::SetMax(gap, Value::BIGINT(99));
+	REQUIRE(prune(*anti, &gap) == FilterPropagateResult::FILTER_ALWAYS_TRUE);
+
 	auto uninitialized = PrefixRangeFilter::CreatePrefixRangeFilter(LogicalType::BIGINT);
-	auto no_build = make_expr(uninitialized.get(), true);
+	auto no_build = make_expr(uninitialized.get(), PrefixRangeFilterMode::MATCHES);
 	REQUIRE(prune(*no_build, &all_null) == FilterPropagateResult::NO_PRUNING_POSSIBLE);
 }
 
@@ -428,18 +437,22 @@ TEST_CASE("Dense numeric prefix filters prune only contained non-NULL ranges", "
 	REQUIRE(filter->LookupRange(before, before) == FilterPropagateResult::FILTER_ALWAYS_FALSE);
 	REQUIRE(filter->LookupRange(after, after) == FilterPropagateResult::FILTER_ALWAYS_FALSE);
 
-	vector<unique_ptr<Expression>> children;
-	children.push_back(make_uniq<BoundReferenceExpression>(type, idx_t(0)));
-	auto expression = make_uniq<BoundFunctionExpression>(
-	    BoundScalarFunction(PrefixRangeScalarFun::GetFunction(type)), std::move(children),
-	    make_uniq<PrefixRangeFunctionData>(filter.get(), true, "k", type, 0.0f, idx_t(0)));
-	auto stats = BaseStatistics::CreateEmpty(type);
-	stats.SetHasNoNull();
-	NumericStats::SetMin(stats, min_value);
-	NumericStats::SetMax(stats, max_value);
-	vector<optional_ptr<const BaseStatistics>> child_stats {&stats};
-	FunctionStatisticsPruneInput input(*expression, expression->BindInfo().get(), child_stats);
-	REQUIRE(PrefixRangeScalarFun::FilterPrune(input) == contained);
-	stats.SetHasNull();
-	REQUIRE(PrefixRangeScalarFun::FilterPrune(input) == FilterPropagateResult::NO_PRUNING_POSSIBLE);
+	for (bool anti : {false, true}) {
+		vector<unique_ptr<Expression>> children;
+		children.push_back(make_uniq<BoundReferenceExpression>(type, idx_t(0)));
+		auto mode = anti ? PrefixRangeFilterMode::EXACT_MISSES : PrefixRangeFilterMode::MATCHES;
+		auto expression = make_uniq<BoundFunctionExpression>(
+		    BoundScalarFunction(PrefixRangeScalarFun::GetFunction(type)), std::move(children),
+		    make_uniq<PrefixRangeFunctionData>(filter.get(), mode, "k", type, 0.0f, idx_t(0)));
+		auto stats = BaseStatistics::CreateEmpty(type);
+		stats.SetHasNoNull();
+		NumericStats::SetMin(stats, min_value);
+		NumericStats::SetMax(stats, max_value);
+		vector<optional_ptr<const BaseStatistics>> child_stats {&stats};
+		FunctionStatisticsPruneInput input(*expression, expression->BindInfo().get(), child_stats);
+		const auto expected = anti && !missing_bucket ? FilterPropagateResult::FILTER_ALWAYS_FALSE : contained;
+		REQUIRE(PrefixRangeScalarFun::FilterPrune(input) == expected);
+		stats.SetHasNull();
+		REQUIRE(PrefixRangeScalarFun::FilterPrune(input) == FilterPropagateResult::NO_PRUNING_POSSIBLE);
+	}
 }
