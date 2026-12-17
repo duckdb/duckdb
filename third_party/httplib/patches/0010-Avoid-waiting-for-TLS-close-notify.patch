@@ -1,3 +1,12 @@
+From 1d0e5fa485f2684bc1966379c34d29db9c26ea04 Mon Sep 17 00:00:00 2001
+From: Jose Davila-Ciullo <jose.davilaciullo@tinuiti.com>
+Date: Thu, 17 Dec 2026 13:16:38 -0600
+Subject: [PATCH] Avoid waiting for TLS close_notify
+
+Backport yhirose/cpp-httplib 52f214bf2e02809eae6666ca400acc13f5232642.
+Send close_notify once so a timed-out request and idle keep-alive
+shutdown do not wait for another read timeout.
+
 diff --git a/third_party/httplib/httplib.hpp b/third_party/httplib/httplib.hpp
 index acac05c54bb..a29e2154e21 100644
 --- a/third_party/httplib/httplib.hpp

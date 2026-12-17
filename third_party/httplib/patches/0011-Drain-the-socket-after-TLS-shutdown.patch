@@ -1,0 +1,25 @@
+From 4e9c773726329ac2403b718c125ddb92ffe686cf Mon Sep 17 00:00:00 2001
+From: Jose Davila-Ciullo <jose.davilaciullo@tinuiti.com>
+Date: Thu, 17 Dec 2026 13:16:38 -0600
+Subject: [PATCH] Drain the socket after a successful TLS handshake
+
+Backport yhirose/cpp-httplib d7b0d4bedbc8ee2331391f1d63c99e246a571dc0.
+Use the bounded server drain after TLS teardown so unread input
+cannot reset the connection and truncate a response. Keep the
+immediate close on handshake failure.
+
+diff --git a/third_party/httplib/httplib.hpp b/third_party/httplib/httplib.hpp
+index a29e2154e21..06935e932e5 100644
+--- a/third_party/httplib/httplib.hpp
++++ b/third_party/httplib/httplib.hpp
+@@ -17060,4 +17060,8 @@ inline bool SSLServer::process_and_close_socket(socket_t sock) {
+     free_session(session);
+-    detail::shutdown_socket(sock);
+-    detail::close_socket(sock);
++    if (handshake_done) {
++      detail::drain_and_close_socket(sock);
++    } else {
++      detail::shutdown_socket(sock);
++      detail::close_socket(sock);
++    }
+   });
