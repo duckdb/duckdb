@@ -90,16 +90,13 @@ struct LambdaInvokeState final : public FunctionLocalState {
 		}
 		auto &bound_lambda_expr = bdata.lambda_expr->Cast<BoundLambdaExpression>();
 		const auto parameter_count = bound_lambda_expr.ParameterCount();
-		D_ASSERT(parameter_count < expr.GetChildren().size());
+		D_ASSERT(expr.GetChildren().size() == parameter_count + 1);
 
 		// children[0] is the lambda itself, the parameters follow it. The lambda body refers to its
 		// parameters in reverse order, so the input chunk lists them reversed, followed by the captures
 		vector<LogicalType> input_types;
 		for (idx_t i = 0; i < parameter_count; i++) {
 			input_types.push_back(expr.GetChildren()[parameter_count - i]->GetReturnType());
-		}
-		for (idx_t i = parameter_count + 1; i < expr.GetChildren().size(); i++) {
-			input_types.push_back(expr.GetChildren()[i]->GetReturnType());
 		}
 		for (auto &capture : expr.GetChildren()[0]->Cast<BoundLambdaExpression>().Captures()) {
 			input_types.push_back(capture->GetReturnType());
@@ -116,9 +113,6 @@ void LambdaInvokeFunction(DataChunk &args, ExpressionState &state, Vector &resul
 		lstate.input_chunk.data[i].Reference(args.data[lstate.parameter_count - i]);
 	}
 	idx_t input_idx = lstate.parameter_count;
-	for (idx_t i = lstate.parameter_count + 1; i < args.ColumnCount(); i++) {
-		lstate.input_chunk.data[input_idx++].Reference(args.data[i]);
-	}
 	for (auto &capture : LambdaFunctions::GetCaptures(args.data[0])) {
 		lstate.input_chunk.data[input_idx++].Reference(capture);
 	}
