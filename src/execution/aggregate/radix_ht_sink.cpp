@@ -299,8 +299,9 @@ static void UpdateTotalArenaSize(RadixHTGlobalSinkState &gstate, RadixHTLocalSin
 }
 
 idx_t RadixHTGlobalSinkState::ArenaBudget() const {
-	// Keep headroom for the sinks' rows or one in-flight block per thread, the next arena blocks and the export batches
-	const auto inflight = MaxValue(number_of_threads * block_alloc_size, total_row_size.load());
+	// Keep headroom for the sinks' rows, the next arena blocks, the export batches and one in-flight block per thread,
+	// which sibling operators keep pinning while the rows grow
+	const auto inflight = number_of_threads * block_alloc_size + total_row_size.load();
 	const auto staging = number_of_threads * (GetThreadLimit() / RadixHTConfig::AGGREGATE_STATE_SPILL_DIVISOR);
 	// Leave out what other operators declared, such as a join build side or a sibling sink.
 	// Declared sizes are database-wide, so they cap against the database limit.

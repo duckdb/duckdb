@@ -1140,6 +1140,13 @@ TEST_CASE("The arena budget leaves room for the sinks' own rows", "[radix_ht_sin
 	global.total_row_size += base_budget / 2;
 	REQUIRE(global.ArenaBudget() < base_budget);
 	global.total_row_size -= base_budget / 2;
+	// Rows far below the per-thread blocks still shrink the budget
+	const auto saved_rows = global.total_row_size.load();
+	global.total_row_size = 1024;
+	const auto small_rows_budget = global.ArenaBudget();
+	global.total_row_size = 2048;
+	REQUIRE(small_rows_budget == global.ArenaBudget() + 1024);
+	global.total_row_size = saved_rows;
 	fixture.Combine(0);
 	REQUIRE(fixture.ScanGroupCount() == STANDARD_VECTOR_SIZE);
 }
