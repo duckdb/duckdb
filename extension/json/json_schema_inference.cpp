@@ -263,9 +263,8 @@ void JSONStructureNode::RefineCandidateTypesObject(yyjson_val *vals[], const idx
 						found_key_ptrs[child_idx] = key_ptr;
 						found_key_lens[child_idx] = key_len;
 					}
-				} else if (case_insensitive_keys &&
-				           (key_len != found_key_lens[child_idx] ||
-				            memcmp(key_ptr, found_key_ptrs[child_idx], key_len) != 0)) {
+				} else if (case_insensitive_keys && (key_len != found_key_lens[child_idx] ||
+				                                     memcmp(key_ptr, found_key_ptrs[child_idx], key_len) != 0)) {
 					// MAP scans read every case-variant key while STRUCT reads only the first occurrence
 					if (extra_map_vals.empty()) {
 						extra_map_vals.resize(child_count);
@@ -384,9 +383,9 @@ static void UpdateTimestampOffsetState(TimestampOffsetState &timestamp_offset_st
 		if (has_offset && !TimestampStringHasUtcOffset(strings[i])) {
 			continue; // date special such as epoch, not a real offset
 		}
-		timestamp_offset_state = MergeTimestampOffsetState(
-		    timestamp_offset_state,
-		    has_offset ? TimestampOffsetState::WITH_OFFSET : TimestampOffsetState::WITHOUT_OFFSET);
+		timestamp_offset_state =
+		    MergeTimestampOffsetState(timestamp_offset_state, has_offset ? TimestampOffsetState::WITH_OFFSET
+		                                                                 : TimestampOffsetState::WITHOUT_OFFSET);
 		if (timestamp_offset_state == TimestampOffsetState::MIXED) {
 			return;
 		}
@@ -844,8 +843,7 @@ static void MergeNodeVal(JSONStructureNode &merged, const JSONStructureDescripti
 		                            ? child_desc.map_variant_candidates->timestamp_offset_state
 		                            : child_desc.timestamp_offset_state;
 		MergeCandidateState(merged_desc.candidate_types, merged_desc.candidate_formats,
-		                    merged_desc.timestamp_offset_state, src_types, src_formats, src_offset,
-		                    merged.initialized);
+		                    merged_desc.timestamp_offset_state, src_types, src_formats, src_offset, merged.initialized);
 		merged.initialized = true;
 		return;
 	}
