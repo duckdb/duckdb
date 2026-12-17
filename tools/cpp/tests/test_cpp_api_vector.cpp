@@ -639,6 +639,7 @@ TEST_CASE("Stable C++API: UTF-8 text is measured and walked by grapheme cluster"
 	REQUIRE(UTF8RenderWidth("") == 0);
 	REQUIRE(UTF8RenderWidth("duck") == 4);
 	REQUIRE(UTF8RenderWidth("a🦆b") == 4);
+	REQUIRE(UTF8RenderWidth("a🦆b", true) == 4);
 	REQUIRE_THROWS_MATCHES(UTF8RenderWidth("\xFF"), Exception, HasErrorCode(DUCKDB_V2_ERROR_INPUT_INVALID));
 
 	// "e" with a combining acute accent, then a duck

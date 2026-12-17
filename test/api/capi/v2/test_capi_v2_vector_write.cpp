@@ -24,7 +24,12 @@ namespace test_capi_v2 {
 TEST_CASE("V2: UTF-8 display width counts terminal columns per grapheme cluster", "[capi_v2][vector_write]") {
 	auto width = [](std::string_view text) {
 		idx_t result = 1000;
-		REQUIRE(duckdb_v2_utf8_render_width(text.data(), text.size(), &result, nullptr) == DUCKDB_V2_ERROR_NONE);
+		REQUIRE(duckdb_v2_utf8_render_width(text.data(), text.size(), false, &result, nullptr) == DUCKDB_V2_ERROR_NONE);
+		// text that is known to be valid measures the same without the check
+		idx_t unchecked = 2000;
+		REQUIRE(duckdb_v2_utf8_render_width(text.data(), text.size(), true, &unchecked, nullptr) ==
+		        DUCKDB_V2_ERROR_NONE);
+		REQUIRE(unchecked == result);
 		return result;
 	};
 	REQUIRE(width({nullptr, 0}) == 0);
@@ -39,11 +44,12 @@ TEST_CASE("V2: UTF-8 display width counts terminal columns per grapheme cluster"
 
 	duckdb_v2_error_info_handle error = nullptr;
 	idx_t result = 0;
-	REQUIRE(duckdb_v2_utf8_render_width("\xFF", 1, &result, &error) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_utf8_render_width("\xFF", 1, false, &result, &error) == DUCKDB_V2_ERROR_INPUT_INVALID);
 	REQUIRE(error != nullptr);
 	duckdb_v2_error_info_destroy(&error);
-	REQUIRE(duckdb_v2_utf8_render_width(nullptr, 1, &result, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
-	REQUIRE(duckdb_v2_utf8_render_width("a", 1, nullptr, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_utf8_render_width(nullptr, 1, false, &result, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_utf8_render_width(nullptr, 1, true, &result, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_utf8_render_width("a", 1, false, nullptr, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
 }
 
 TEST_CASE("V2: UTF-8 text is walked one grapheme cluster at a time", "[capi_v2][vector_write]") {
@@ -67,7 +73,7 @@ TEST_CASE("V2: UTF-8 text is walked one grapheme cluster at a time", "[capi_v2][
 
 	// the widths of the clusters add up to the width of the text
 	idx_t whole = 0;
-	REQUIRE(duckdb_v2_utf8_render_width(text.data(), text.size(), &whole, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_utf8_render_width(text.data(), text.size(), false, &whole, nullptr) == DUCKDB_V2_ERROR_NONE);
 	REQUIRE(whole == total_width);
 
 	idx_t next = 0;

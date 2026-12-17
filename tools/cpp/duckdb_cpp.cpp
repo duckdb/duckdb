@@ -2728,9 +2728,9 @@ void ValidateUTF8(std::string_view text) {
 	CheckedAPICall(duckdb_v2_validate_utf8, text_str.data(), text_str.size());
 }
 
-auto UTF8RenderWidth(std::string_view text) -> idx_t {
+auto UTF8RenderWidth(std::string_view text, bool is_valid_utf8) -> idx_t {
 	idx_t width = 0;
-	CheckedAPICall(duckdb_v2_utf8_render_width, text.data(), text.size(), &width);
+	CheckedAPICall(duckdb_v2_utf8_render_width, text.data(), text.size(), is_valid_utf8, &width);
 	return width;
 }
 

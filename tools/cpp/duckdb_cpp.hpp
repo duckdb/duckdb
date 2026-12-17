@@ -2256,8 +2256,9 @@ void ValidateUTF8(std::string_view text);
 
 /// The number of terminal columns a UTF-8 text takes when displayed, counted per grapheme cluster as DuckDB's own
 /// table rendering counts it: a wide character takes two and a combining mark none.
-/// @throws Exception With code `DUCKDB_V2_ERROR_INPUT_INVALID` for malformed UTF-8.
-auto UTF8RenderWidth(std::string_view text) -> idx_t;
+/// @param is_valid_utf8 Pass true for text already known to be valid UTF-8, such as a VARCHAR value, to skip the check.
+/// @throws Exception With code `DUCKDB_V2_ERROR_INPUT_INVALID` for malformed UTF-8, unless is_valid_utf8 is true.
+auto UTF8RenderWidth(std::string_view text, bool is_valid_utf8 = false) -> idx_t;
 
 /// One grapheme cluster of a text: what a reader sees as one character.
 struct GraphemeCluster {

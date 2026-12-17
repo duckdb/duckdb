@@ -2335,7 +2335,7 @@ typedef struct {
 	(const char *text, idx_t text_length, idx_t position, idx_t *out_next_position, idx_t *out_width,
 	 duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR(*duckdb_v2_utf8_render_width)
-	(const char *text, idx_t text_length, idx_t *out_width, duckdb_v2_error_info_handle *err);
+	(const char *text, idx_t text_length, bool is_valid_utf8, idx_t *out_width, duckdb_v2_error_info_handle *err);
 #endif
 	// capigen:end appended
 } duckdb_ext_api_v2;

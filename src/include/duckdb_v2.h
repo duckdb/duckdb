@@ -10270,7 +10270,14 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_validate_utf8(const char *text, idx_t tex
  * nothing and a wide character counts two. This is the measure DuckDB's own box renderer aligns columns with, so a
  * client that lays out text itself agrees with it.
  *
- * Returns ERROR_INPUT_INVALID if text is NULL and text_length is nonzero, or if the input is not valid UTF-8.
+ * The text is checked to be valid UTF-8 first, unless the caller states that this is already known. A renderer measures
+ * every value it shows, and the check then costs about as much as the measuring: a caller that measures text it
+ * validated before, with `duckdb_v2_validate_utf8()`, or that reads it from a VARCHAR value, which is always valid,
+ * passes is_valid_utf8 as true and skips it. What the function reports for text that is passed as valid and is not is
+ * unspecified.
+ *
+ * Returns ERROR_INPUT_INVALID if text is NULL and text_length is nonzero, or if is_valid_utf8 is false and the input is
+ * not valid UTF-8.
  *
  * history:
  * - unstable: v2.1.0
@@ -10278,12 +10285,13 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_validate_utf8(const char *text, idx_t tex
  * @param text The bytes to measure.
  * @param text_length The length of `text` in bytes. `text` need not be null-terminated and may be NULL only when this
  * is 0.
+ * @param is_valid_utf8 Whether the caller already knows the text to be valid UTF-8. False makes the function check it.
  * @param out_width Receives the width in terminal columns.
  * @param err Optional. On failure, receives an opaque info handle the caller must destroy via error_info_destroy.
  * @return DUCKDB_V2_ERROR
  */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_utf8_render_width(const char *text, idx_t text_length, idx_t *out_width,
-                                                         duckdb_v2_error_info_handle *err);
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_utf8_render_width(const char *text, idx_t text_length, bool is_valid_utf8,
+                                                         idx_t *out_width, duckdb_v2_error_info_handle *err);
 #endif
 
 #if DUCKDB_V2_API_ALLOW_UNSTABLE

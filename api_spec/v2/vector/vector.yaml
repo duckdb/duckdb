@@ -976,7 +976,14 @@ functions:
       nothing and a wide character counts two. This is the measure DuckDB's own box renderer aligns columns with, so a
       client that lays out text itself agrees with it.
 
-      Returns ERROR_INPUT_INVALID if text is NULL and text_length is nonzero, or if the input is not valid UTF-8.
+      The text is checked to be valid UTF-8 first, unless the caller states that this is already known. A renderer
+      measures every value it shows, and the check then costs about as much as the measuring: a caller that measures
+      text it validated before, with `[[validate_utf8]]`, or that reads it from a VARCHAR value, which is always valid,
+      passes is_valid_utf8 as true and skips it. What the function reports for text that is passed as valid and is not
+      is unspecified.
+
+      Returns ERROR_INPUT_INVALID if text is NULL and text_length is nonzero, or if is_valid_utf8 is false and the input
+      is not valid UTF-8.
     parameters:
       text:
         type: char
@@ -988,6 +995,9 @@ functions:
         type: idx
         description: The length of `text` in bytes. `text` need not be null-terminated and may be NULL only when this is
           0.
+      is_valid_utf8:
+        type: bool
+        description: Whether the caller already knows the text to be valid UTF-8. False makes the function check it.
       out_width:
         type: idx
         indirection: 1

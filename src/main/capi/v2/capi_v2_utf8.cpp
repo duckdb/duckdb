@@ -45,12 +45,12 @@ DUCKDB_V2_ERROR duckdb_v2_validate_utf8(const char *text, idx_t text_length, duc
 	});
 }
 
-DUCKDB_V2_ERROR duckdb_v2_utf8_render_width(const char *text, idx_t text_length, idx_t *out_width,
+DUCKDB_V2_ERROR duckdb_v2_utf8_render_width(const char *text, idx_t text_length, bool is_valid_utf8, idx_t *out_width,
                                             duckdb_v2_error_info_handle *err) {
 	DUCKDB_CHECK_ARG(out_width);
 	return WithErrorHandler(err, [&]() {
 		auto bytes = Convert(text, text_length);
-		if (!duckdb::Utf8Proc::IsValid(bytes.data(), bytes.size())) {
+		if (!is_valid_utf8 && !duckdb::Utf8Proc::IsValid(bytes.data(), bytes.size())) {
 			throw duckdb::InvalidInputException("Input is not valid UTF-8");
 		}
 		idx_t width = 0;
