@@ -85,6 +85,8 @@ public:
 	atomic<idx_t> total_arena_size {0};
 	//! Next arena block size of all sinking threads
 	atomic<idx_t> total_arena_step {0};
+	//! Row and pointer table bytes of all sinking threads
+	atomic<idx_t> total_row_size {0};
 	//! Config for partitioning
 	RadixHTConfig config;
 
@@ -151,6 +153,8 @@ public:
 	idx_t counted_arena_size = 0;
 	//! This thread's next arena block size counted in total_arena_step
 	idx_t counted_arena_step = 0;
+	//! This thread's row and pointer table bytes counted in total_row_size
+	idx_t counted_row_size = 0;
 
 	//! Local partitioning and hash table adaptivity.
 	RadixHTConfig::LocalState partitioning;

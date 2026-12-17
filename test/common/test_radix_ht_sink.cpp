@@ -1081,6 +1081,19 @@ TEST_CASE("Concurrent finalizes charge their retained-arena share against the gr
 	REQUIRE(threads <= MaxValue<idx_t>(usable / (global.max_partition_size + staging), 1));
 }
 
+TEST_CASE("The arena budget leaves room for the sinks' own rows", "[radix_ht_sink]") {
+	RadixSinkFixture fixture("256MB", true);
+	auto &global = fixture.Global();
+	fixture.Keys(0, STANDARD_VECTOR_SIZE);
+	fixture.Sink();
+	const auto base_budget = global.ArenaBudget();
+	global.total_row_size += base_budget / 2;
+	REQUIRE(global.ArenaBudget() < base_budget);
+	global.total_row_size -= base_budget / 2;
+	fixture.Combine(0);
+	REQUIRE(fixture.ScanGroupCount() == STANDARD_VECTOR_SIZE);
+}
+
 TEST_CASE("Radix aggregation keeps states that fit with one more arena block", "[radix_ht_sink]") {
 	RadixSinkFixture fixture("1GB", true);
 	fixture.Keys(0, STANDARD_VECTOR_SIZE);

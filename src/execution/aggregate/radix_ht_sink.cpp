@@ -130,6 +130,7 @@ void RadixHTLocalSinkState::ResetForReuse(const RadixPartitionedHashTable &radix
 	size_after_abandon = 0;
 	counted_arena_size = 0;
 	counted_arena_step = 0;
+	counted_row_size = 0;
 	adaptivity.Reset();
 	if (contribution) {
 		contribution->Clear();
@@ -168,6 +169,7 @@ void RadixPartitionedHashTable::ResetGlobalSinkState(ClientContext &context, Glo
 	gstate.exported_radix_bits = 0;
 	gstate.total_arena_size = 0;
 	gstate.total_arena_step = 0;
+	gstate.total_row_size = 0;
 	gstate.partitions.clear();
 	gstate.finalize_done = 0;
 	gstate.scan_pin_properties = TupleDataPinProperties::DESTROY_AFTER_DONE;
@@ -278,6 +280,10 @@ static idx_t ArenaDemand(const RadixHTLocalSinkState &lstate) {
 // Add the change in this thread's arena size to the sink-wide total
 static void UpdateTotalArenaSize(RadixHTGlobalSinkState &gstate, RadixHTLocalSinkState &lstate) {
 	const auto arena_size = lstate.ht->GetAggregateAllocator()->AllocationSize();
+	const auto total_size = lstate.GetSizeInBytes();
+	const auto row_size = total_size - MinValue(total_size, arena_size);
+	gstate.total_row_size += row_size - lstate.counted_row_size;
+	lstate.counted_row_size = row_size;
 	const auto arena_step = MinValue<idx_t>(MaxValue<idx_t>(arena_size, gstate.block_alloc_size),
 	                                        ArenaAllocator::ARENA_ALLOCATOR_MAX_CAPACITY);
 	gstate.total_arena_size += arena_size - lstate.counted_arena_size;
@@ -287,8 +293,8 @@ static void UpdateTotalArenaSize(RadixHTGlobalSinkState &gstate, RadixHTLocalSin
 }
 
 idx_t RadixHTGlobalSinkState::ArenaBudget() const {
-	// Keep headroom for each thread's in-flight block, next arena block and export batch
-	const auto inflight = number_of_threads * block_alloc_size;
+	// Keep headroom for the sinks' rows or one in-flight block per thread, the next arena blocks and the export batches
+	const auto inflight = MaxValue(number_of_threads * block_alloc_size, total_row_size.load());
 	const auto staging = number_of_threads * (GetThreadLimit() / RadixHTConfig::AGGREGATE_STATE_SPILL_DIVISOR);
 	// Leave out what other operators reserved, such as a join build side
 	const auto reserved = BufferManager::GetBufferManager(context).GetTemporaryMemoryManager().TotalReservation();
