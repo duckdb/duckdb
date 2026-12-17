@@ -80,7 +80,7 @@ namespace duckdb {
 // select list above the aggregate cannot be volatile. It can throw where the order of the UNION ALL is not observed,
 // as both plans evaluate it for the same rows, but not where the order of the branches is restored (see below), as a
 // LIMIT above the UNION ALL can then be pushed below it in the merged plan. For the same reason such branches are kept
-// where a volatile expression sits between the UNION ALL and a LIMIT with an OFFSET above it: the pushed LIMIT would
+// where a volatile expression sits between the UNION ALL and a LIMIT with an OFFSET above it. The pushed LIMIT would
 // skip the rows of the OFFSET before the expression is evaluated for them (nextval would return another value).
 // Branches with aggregates that depend on the order of their input (first, list) are kept as well.
 //

@@ -248,7 +248,7 @@ private:
 	const PlanSignature &Intern(PlanSignature signature);
 
 private:
-	//! Own canonical signatures for this discovery pass; parent signatures borrow their children.
+	//! Own canonical signatures for this discovery pass. Parent signatures borrow their children.
 	unordered_map<reference<const PlanSignature>, arena_ptr<PlanSignature>, PlanSignatureHash, PlanSignatureEquality>
 	    signatures;
 };

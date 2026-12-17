@@ -75,7 +75,7 @@ bool RemoveRedundantOrder::ChildOrderDiscarded(const LogicalOperator &op, bool o
 
 void RemoveRedundantOrder::Optimize(unique_ptr<LogicalOperator> &op, bool order_discarded) {
 	if (op->type == LogicalOperatorType::LOGICAL_ORDER_BY && order_discarded && !op->HasProjectionMap()) {
-		// nothing above reads the order: drop the sort and look at its input in the same context
+		// nothing above reads the order, so drop the sort and look at its input in the same context
 		auto child = std::move(op->children[0]);
 		op = std::move(child);
 		Optimize(op, true);

@@ -613,7 +613,7 @@ bool IndexScan::TryCandidates(const IndexScanTableInput &input, DataTableInfo &i
 		}
 	}
 
-	// a read does not need an index whose stored keys do not match: it is left unbound and the scan does without it
+	// a read does not need an index whose stored keys do not match, so it is left unbound and the scan does without it
 	auto &indexes = info.GetIndexes();
 	auto &index_types = DBConfig::GetConfig(input.context).GetIndexTypes();
 	if (indexes.HasUnbound()) {
@@ -636,7 +636,7 @@ bool IndexScan::TryCandidates(const IndexScanTableInput &input, DataTableInfo &i
 		if (!index_type || !HasScanCallbacks(*index_type)) {
 			continue;
 		}
-		// writers are excluded while the handle is held; other scans are not
+		// writers are excluded while the handle is held, but other scans are not
 		IndexScanCandidate candidate(*index_type, entry->GetReadHandle<BoundIndex>());
 		auto &index = *candidate.handle;
 		if (!index.SupportsDeltaIndexes() && !entry->RemovalsVisibleTo(input.visibility_bound)) {
