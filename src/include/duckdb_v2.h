@@ -1262,6 +1262,12 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_column_data_collection_chunk_count(
  * destroyed. The output chunk's column count and types must equal the collection's exactly; a mismatch is rejected with
  * INVALID_INPUT, as is a chunk number that is not below `duckdb_v2_column_data_collection_chunk_count()`.
  *
+ * Fetching only reads, and it keeps no state: it uses no scan state and no append state, and leaves the ones that exist
+ * as they are. A scan that is under way continues where it was, and an append state stays usable. Like a scan, it must
+ * not run while another thread appends to or resets the collection. Appending can add rows to the last chunk and add
+ * chunks, so read `duckdb_v2_column_data_collection_chunk_count()` again after an append; reset and clear discard all
+ * chunks.
+ *
  * history:
  * - unstable: v2.1.0
  *
