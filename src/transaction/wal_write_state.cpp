@@ -284,7 +284,7 @@ void WALWriteState::CommitEntry(UndoFlags type, data_ptr_t data) {
 		// append:
 		auto info = reinterpret_cast<AppendInfo *>(data);
 		if (!info->table->GetStorage().IsTemporary()) {
-			info->table->GetStorage().WriteToLog(transaction, log, info->start_row, info->count, commit_state.get());
+			info->table->GetStorage().WriteToLog(log, info->start_row, info->count, commit_state.get());
 		}
 		break;
 	}
