@@ -243,6 +243,10 @@ public:
 		first_set.SetSingleToken();
 	}
 
+	bool RejectsStringLiterals() const override {
+		return !SupportsStringLiteral();
+	}
+
 private:
 	bool MatchReservedIdentifier(MatchState &state) const {
 		auto token = state.token_iterator.Current();
