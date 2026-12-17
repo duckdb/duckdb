@@ -31,7 +31,10 @@ SimpleSelect <- SelectFrom WhereClause? GroupByClause? HavingClause? WindowClaus
 SelectFrom <- SelectFromClause / FromSelectClause
 SelectFromClause <- SelectClause FromClause?
 FromSelectClause <- FromClause SelectClause?
-WithStatement <- ColIdOrString ColumnAliases? UsingKey? UsingTrampoline? ('EMIT' 'DISTINCT')? 'AS' Materialized? CTEBody
+WithStatement <- WithMacroStatement / WithCTEStatement
+WithMacroStatement <- MacroOrFunction ColIdOrString MacroDefinition WithMacroOverload*
+WithMacroOverload <- ',' MacroDefinition
+WithCTEStatement <- ColIdOrString ColumnAliases? UsingKey? UsingTrampoline? ('EMIT' 'DISTINCT')? 'AS' Materialized? CTEBody
 CTEBody <- CTETrampolineBody / CTESelectBody / CTEDMLBody
 CTESelectBody <- Parens(SelectStatementInternal)
 CTEDMLBody <- Parens(Statement)

@@ -79,6 +79,22 @@ public:
 	DUCKDB_API void RegisterCollation(CollationCallback callback);
 	DUCKDB_API bool PushCollation(ClientContext &context, unique_ptr<Expression> &source, const LogicalType &sql_type,
 	                              CollationType type) const;
+	//! The expression that PushCollation with the given type turned into "collated", or nullptr
+	DUCKDB_API optional_ptr<const Expression> GetCollationSource(ClientContext &context, const Expression &collated,
+	                                                             const LogicalType &sql_type) const;
+	//! The type with the collation that PushCollation applies to each of its VARCHAR fields
+	DUCKDB_API static LogicalType GetCollatedType(ClientContext &context, const LogicalType &sql_type,
+	                                              CollationType type);
+	//! The type a key has after PushCollation, with the collations that it applied to its VARCHAR fields
+	DUCKDB_API static LogicalType AddCollations(const LogicalType &pushed_type, const LogicalType &collated_type);
+	//! Whether a VARCHAR field of the type has a collation
+	DUCKDB_API static bool HasCollation(const LogicalType &type);
+	//! The lower case collation, or empty for a binary collation
+	DUCKDB_API static string GetCanonicalCollation(const string &collation);
+	//! The type with no collation on the VARCHAR fields that PushCollation collates
+	DUCKDB_API static LogicalType RemoveCollations(const LogicalType &type);
+	//! The type with lower case collations and no collation where the collation is binary
+	DUCKDB_API static LogicalType NormalizeCollations(const LogicalType &type);
 
 private:
 	vector<CollationCallback> collations;

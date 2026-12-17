@@ -12,6 +12,37 @@ struct ListMatchChain {
 	MatcherFirstSet tail_first_set;
 	MatcherFirstSet prefix_first_set;
 	bool has_optional_prefix = false;
+	static constexpr idx_t MAX_DISPATCH_MEMBERS = 64;
+	static constexpr idx_t CLASS_COUNT = 64;
+	struct TailSlot {
+		uint64_t members = 0;
+		//! zero marks an empty slot
+		uint16_t literal_id = 0;
+	};
+	//! Per token class and per literal, the members with a tail element whose FIRST set contains the token; unset
+	//! for a chain of more than MAX_DISPATCH_MEMBERS lists
+	bool has_tail_dispatch = false;
+	uint64_t tail_classes[CLASS_COUNT] = {};
+	vector<TailSlot> tail_slots;
+	idx_t tail_slot_mask = 0;
+
+	//! The members whose tail might match at a token of this class and literal
+	uint64_t TailMembers(uint8_t token_class, uint16_t literal_id) const {
+		auto members = tail_classes[token_class % CLASS_COUNT];
+		if (literal_id && !tail_slots.empty()) {
+			for (idx_t index = literal_id & tail_slot_mask;; index = (index + 1) & tail_slot_mask) {
+				auto &slot = tail_slots[index];
+				if (slot.literal_id == literal_id) {
+					members |= slot.members;
+					break;
+				}
+				if (!slot.literal_id) {
+					break;
+				}
+			}
+		}
+		return members;
+	}
 };
 
 class ListMatcher : public Matcher {
@@ -42,6 +73,11 @@ public:
 
 	idx_t GetChainChildIndex() const {
 		return chain_child_index.GetIndex();
+	}
+
+	//! Whether a frame of this list can descend into a chain child or a prepared chain
+	bool HasChainLink() const {
+		return chain_child_index.IsValid() || prepared_chain;
 	}
 
 	optional_ptr<const ChoiceMatcher> GetFirstChoice() const {

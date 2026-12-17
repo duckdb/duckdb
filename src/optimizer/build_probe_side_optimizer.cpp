@@ -112,12 +112,12 @@ static inline idx_t ComputeOverlappingBindings(const vector<ColumnBinding> &hays
 }
 
 static idx_t MaxDynamicFilterTargetCardinality(LogicalOperator &op, const Expression &expr) {
-	JoinFilterPushdownColumn column;
-	if (!JoinFilterPushdownUtil::PushdownJoinFilterExpression(expr, column)) {
+	JoinFilterPushdownBinding column;
+	if (!column.Pushdown(expr)) {
 		return 0;
 	}
 
-	vector<JoinFilterPushdownColumn> columns;
+	vector<JoinFilterPushdownBinding> columns;
 	columns.push_back(std::move(column));
 	vector<PushdownFilterTarget> targets;
 	JoinFilterPushdownOptimizer::GetPushdownFilterTargets(op, columns, targets, EqualityPropagation::ENABLED);

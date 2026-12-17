@@ -63,6 +63,18 @@ static void PushSelectStatementInternalRemainder(GeneratedTransformProcess &proc
 	process.PushChild({list_pr.GetChild(1)}, 1);
 }
 
+//! SELECT * FROM (inner)
+static unique_ptr<SelectStatement> WrapInSubquery(unique_ptr<SelectStatement> inner) {
+	auto subquery = make_uniq<SubqueryRef>(std::move(inner));
+	subquery->lateral = SubqueryLateralType::IMPLICIT;
+	auto node = make_uniq<SelectNode>();
+	node->select_list.push_back(make_uniq<StarExpression>());
+	node->from_table = std::move(subquery);
+	auto result = make_uniq<SelectStatement>();
+	result->node = std::move(node);
+	return result;
+}
+
 void PEGTransformerFactory::InitializeSelectStatementInternalTrampoline(PEGTransformer &transformer,
                                                                         GeneratedTransformProcess &process) {
 	auto &list_pr = process.parse_result.Cast<ListParseResult>();
@@ -82,7 +94,7 @@ PEGTransformerFactory::FinalizeSelectStatementInternalTrampoline(PEGTransformer 
                                                                  GeneratedTransformProcess &process) {
 	if (process.manual_state == 0) {
 		auto &cte_map = process.GetResult<CommonTableExpressionMap>(0);
-		if (!cte_map.map.empty()) {
+		if (!cte_map.Empty()) {
 			transformer.stored_cte_map.push_back(cte_map);
 		}
 		process.manual_state = 1;
@@ -92,14 +104,18 @@ PEGTransformerFactory::FinalizeSelectStatementInternalTrampoline(PEGTransformer 
 
 	CommonTableExpressionMap cte_map;
 	if (process.child_results[0]) {
-		if (!process.GetResult<CommonTableExpressionMap>(0).map.empty()) {
+		if (!process.GetResult<CommonTableExpressionMap>(0).Empty()) {
 			// the CTEs are visible while transforming the select statement and its result modifiers
 			transformer.stored_cte_map.pop_back();
 		}
 		cte_map = process.TakeResult<CommonTableExpressionMap>(0);
 	}
 	auto select_statement = process.TakeResult<unique_ptr<SelectStatement>>(1);
-	if (!cte_map.map.empty()) {
+	if (!cte_map.Empty()) {
+		if (!select_statement->node->cte_map.Empty()) {
+			// a parenthesized query with its own WITH clause is a nested scope
+			select_statement = WrapInSubquery(std::move(select_statement));
+		}
 		select_statement->node->cte_map = std::move(cte_map);
 	}
 	if (process.child_results[2]) {
@@ -112,8 +128,8 @@ PEGTransformerFactory::FinalizeSelectStatementInternalTrampoline(PEGTransformer 
 		auto &select_node = select_statement->node->Cast<SelectNode>();
 		if (select_node.from_table->type == TableReferenceType::SHOW_REF) {
 			auto &show_ref = select_node.from_table->Cast<ShowRef>();
-			if (!select_statement->node->cte_map.map.empty()) {
-				throw ParserException("%s with CTE not allowed - wrap the statement in a subquery instead",
+			if (!select_statement->node->cte_map.Empty()) {
+				throw ParserException("%s with a WITH clause not allowed - wrap the statement in a subquery instead",
 				                      EnumUtil::ToString(show_ref.show_type));
 			}
 			if (!select_statement->node->modifiers.empty()) {
@@ -140,7 +156,7 @@ unique_ptr<SelectStatement> PEGTransformerFactory::TransformSelectSetOpChain(
 		auto right_select = std::move(tail.second);
 		if (chain_node) {
 			// modifiers and CTEs are attached by SelectStatementInternal, after the chain has been built
-			D_ASSERT(select->node->modifiers.empty() && select->node->cte_map.map.empty());
+			D_ASSERT(select->node->modifiers.empty() && select->node->cte_map.Empty());
 			auto &existing = select->node->Cast<SetOperationNode>();
 			if (existing.setop_type == setop_result->setop_type && existing.setop_all == setop_result->setop_all &&
 			    (existing.setop_type == SetOperationType::UNION ||
@@ -1073,30 +1089,40 @@ PEGTransformerFactory::FinalizeWithClauseTrampoline(PEGTransformer &transformer,
 	auto &result = process.GetResult<CommonTableExpressionMap>(entry_count);
 
 	auto entry_idx = process.manual_state;
-	auto with_entry = process.TakeResult<pair<Identifier, unique_ptr<CommonTableExpressionInfo>>>(entry_idx);
-	auto &entry_node = with_entry.second->query_node;
-	if (entry_node && entry_node->type == QueryNodeType::TRAMPOLINE_CTE_NODE) {
-		if (!is_recursive) {
-			throw ParserException("USING TRAMPOLINE requires WITH RECURSIVE");
+	auto with_entry = process.TakeResult<WithEntry>(entry_idx);
+	if (with_entry.macro) {
+		for (auto &existing : result.macros) {
+			if (existing.name == with_entry.macro->name &&
+			    existing.IsTableMacro() == with_entry.macro->IsTableMacro()) {
+				throw ParserException("Duplicate macro name %s", with_entry.macro->name);
+			}
 		}
-		auto &trampoline_node = entry_node->Cast<TrampolineCTENode>();
-		trampoline_node.ctename = with_entry.first;
-		trampoline_node.aliases = with_entry.second->aliases;
-	} else if (is_recursive) {
-		auto &query_node = with_entry.second->query_node;
-		if (!query_node) {
-			throw ParserException("Recursive CTEs with DML statements are not supported");
+		result.macros.push_back(std::move(*with_entry.macro));
+	} else {
+		auto &entry_node = with_entry.cte->query_node;
+		if (entry_node && entry_node->type == QueryNodeType::TRAMPOLINE_CTE_NODE) {
+			if (!is_recursive) {
+				throw ParserException("USING TRAMPOLINE requires WITH RECURSIVE");
+			}
+			auto &trampoline_node = entry_node->Cast<TrampolineCTENode>();
+			trampoline_node.ctename = with_entry.name;
+			trampoline_node.aliases = with_entry.cte->aliases;
+		} else if (is_recursive) {
+			auto &query_node = with_entry.cte->query_node;
+			if (!query_node) {
+				throw ParserException("Recursive CTEs with DML statements are not supported");
+			}
+			ValidateRecursiveCTEQueryNode(*query_node);
+			query_node = ToRecursiveCTE(std::move(query_node), with_entry.name, with_entry.cte->aliases,
+			                            with_entry.cte->key_targets);
 		}
-		ValidateRecursiveCTEQueryNode(*query_node);
-		query_node = ToRecursiveCTE(std::move(query_node), with_entry.first, with_entry.second->aliases,
-		                            with_entry.second->key_targets);
+		auto &cte_name = with_entry.name;
+		auto it = result.map.find(cte_name);
+		if (it != result.map.end()) {
+			throw ParserException("Duplicate CTE name %s", cte_name);
+		}
+		result.map.insert(with_entry.name, std::move(with_entry.cte));
 	}
-	auto &cte_name = with_entry.first;
-	auto it = result.map.find(cte_name);
-	if (it != result.map.end()) {
-		throw ParserException("Duplicate CTE name %s", cte_name);
-	}
-	result.map.insert(with_entry.first, std::move(with_entry.second));
 
 	if (entry_idx + 1 < entry_count) {
 		process.manual_state = entry_idx + 1;
@@ -1108,13 +1134,39 @@ PEGTransformerFactory::FinalizeWithClauseTrampoline(PEGTransformer &transformer,
 	return transformer.MakeResult<CommonTableExpressionMap>(process.TakeResult<CommonTableExpressionMap>(entry_count));
 }
 
-pair<Identifier, unique_ptr<CommonTableExpressionInfo>> PEGTransformerFactory::TransformWithStatement(
+WithEntry PEGTransformerFactory::TransformWithMacroStatement(PEGTransformer &transformer, const bool &macro_or_function,
+                                                             const Identifier &col_id_or_string,
+                                                             unique_ptr<MacroFunction> macro_definition,
+                                                             optional<vector<unique_ptr<MacroFunction>>> overloads) {
+	VerifyNonEmptyName(col_id_or_string, "macro");
+	vector<unique_ptr<MacroFunction>> functions;
+	functions.push_back(std::move(macro_definition));
+	if (overloads) {
+		for (auto &overload : *overloads) {
+			if (overload->type != functions[0]->type) {
+				throw ParserException("Cannot mix table and scalar macro function definitions");
+			}
+			functions.push_back(std::move(overload));
+		}
+	}
+	WithEntry result;
+	result.name = col_id_or_string;
+	result.macro = make_uniq<CommonTableExpressionMacro>(col_id_or_string, std::move(functions));
+	return result;
+}
+
+unique_ptr<MacroFunction>
+PEGTransformerFactory::TransformWithMacroOverload(PEGTransformer &transformer,
+                                                  unique_ptr<MacroFunction> macro_definition) {
+	return macro_definition;
+}
+
+WithEntry PEGTransformerFactory::TransformWithCTEStatement(
     PEGTransformer &transformer, const Identifier &col_id_or_string, const optional<vector<string>> &column_aliases,
     optional<vector<unique_ptr<ParsedExpression>>> using_key, const optional<Identifier> &using_trampoline,
     bool emit_distinct, const optional<bool> &materialized, unique_ptr<TableRef> cte_body) {
 	VerifyNonEmptyName(col_id_or_string, "CTE");
 	auto result = make_uniq<CommonTableExpressionInfo>();
-	auto cte_name = col_id_or_string;
 	if (column_aliases) {
 		result->aliases = StringsToIdentifiers(*column_aliases);
 	}
@@ -1152,7 +1204,10 @@ pair<Identifier, unique_ptr<CommonTableExpressionInfo>> PEGTransformerFactory::T
 	D_ASSERT(cte_body->type == TableReferenceType::SUBQUERY);
 	auto subquery_ref = unique_ptr_cast<TableRef, SubqueryRef>(std::move(cte_body));
 	result->query_node = std::move(subquery_ref->subquery->node);
-	return make_pair(cte_name, std::move(result));
+	WithEntry entry;
+	entry.name = col_id_or_string;
+	entry.cte = std::move(result);
+	return entry;
 }
 
 unique_ptr<TableRef>

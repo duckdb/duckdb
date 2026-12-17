@@ -2,6 +2,7 @@
 #include "test_helpers.hpp"
 #include "duckdb/catalog/duck_catalog.hpp"
 #include "duckdb/main/config.hpp"
+#include "duckdb/optimizer/column_origin.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/parsed_data/attach_info.hpp"
 #include "duckdb/parser/query_node/select_node.hpp"
@@ -645,4 +646,19 @@ TEST_CASE("The binder pushes down remote statements", "[api]") {
 	check({"SELECT * FROM s.tbl AT (TIMESTAMP => s.main.cutoff())",
 	       {"SELECT * FROM tbl AT (TIMESTAMP => main.cutoff())"},
 	       false});
+}
+
+TEST_CASE("Time travel scans cannot prove that a column has the current table's complete key domain",
+          "[api][optimizer]") {
+	DBConfig config;
+	StorageExtension::Register(config, "test_time_travel", make_shared_ptr<TimeTravelTestStorageExtension>());
+	DuckDB db(nullptr, &config);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("ATTACH 'tt' AS tt (TYPE test_time_travel)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE tt.keys AS SELECT i AS k FROM range(4) t(i)"));
+
+	auto current = TestExtractPlan(con, "SELECT k FROM tt.keys");
+	auto historical = TestExtractPlan(con, "SELECT k FROM tt.keys AT (VERSION => 1)");
+	REQUIRE(ColumnOriginHelper::GetTableColumnOrigin(*current, 0));
+	REQUIRE_FALSE(ColumnOriginHelper::GetTableColumnOrigin(*historical, 0));
 }
