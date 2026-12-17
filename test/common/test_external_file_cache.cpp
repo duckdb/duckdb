@@ -22,6 +22,10 @@
 #include <condition_variable>
 #include <future>
 #include <thread>
+#ifndef _WIN32
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 namespace duckdb {
 
@@ -1883,5 +1887,539 @@ TEST_CASE("Request sizing can make every read cover exactly the requested bytes"
 	REQUIRE(ReadFull(*handle, 100, BLOCK_SIZE + 10) == content.substr(BLOCK_SIZE + 10, 100));
 	REQUIRE(recording_fs->TakeReads() == vector<FileRange> {{BLOCK_SIZE + 10, 100}});
 }
+
+//===----------------------------------------------------------------------===//
+// external_file_cache_spill with a full temporary directory
+//===----------------------------------------------------------------------===//
+
+namespace {
+
+constexpr idx_t SPILL_FILE_SIZE = 4ULL * 1024 * 1024;
+constexpr idx_t SPILL_FILE_COUNT = 8;
+constexpr idx_t SPILL_TEMP_LIMIT = 16ULL * 1024 * 1024;
+
+//! A database that spills the cache blocks of remote files, with less memory and temporary space than the files need
+struct SpillingCacheInstance {
+	explicit SpillingCacheInstance(const string &name, idx_t temp_limit)
+	    : db(nullptr), con(db), bound_fs(fs, db.instance->GetContext()), cfs(bound_fs, *db.instance) {
+		const auto temp_directory = TestCreatePath(name);
+		TestDeleteDirectory(temp_directory);
+		Run("SET temp_directory='" + temp_directory + "'");
+		Run("SET threads=1");
+		Run("SET memory_limit='16MB'");
+		Run(StringUtil::Format("SET max_temp_directory_size='%llu B'", temp_limit));
+		Run("SET external_file_cache_spill=true");
+		for (idx_t file_idx = 0; file_idx < SPILL_FILE_COUNT; file_idx++) {
+			contents.push_back(string(SPILL_FILE_SIZE, static_cast<char>('a' + file_idx)));
+			files.push_back(make_uniq<EFCTestFileGuard>(name + "_" + to_string(file_idx) + ".bin", contents.back()));
+		}
+	}
+
+	void Run(const string &query) {
+		REQUIRE(!con.Query(query)->HasError());
+	}
+
+	string Read(idx_t file_idx) {
+		auto handle = cfs.OpenFile(db.instance->GetContext(),
+		                           MakeTestOpenFileInfo(CACHING_TEST_REMOTE_PREFIX + files[file_idx]->GetPath()),
+		                           FileFlags::FILE_FLAGS_READ);
+		return ReadFull(*handle, SPILL_FILE_SIZE);
+	}
+
+	//! Reads every file, which evicts the blocks of the files read before
+	void ReadAll() {
+		for (idx_t file_idx = 0; file_idx < SPILL_FILE_COUNT; file_idx++) {
+			REQUIRE(Read(file_idx) == contents[file_idx]);
+		}
+	}
+
+	idx_t SpilledBlockCount() {
+		idx_t result = 0;
+		for (auto &info : db.instance->GetExternalFileCache().GetCachedFileInformation()) {
+			result += info.spilled;
+		}
+		return result;
+	}
+
+	idx_t UsedTemporarySpace() {
+		return BufferManager::GetBufferManager(*db.instance).GetUsedSwap();
+	}
+
+	DuckDB db;
+	Connection con;
+	EFCTrackingFileSystem fs;
+	BoundFileSystem bound_fs;
+	CachingFileSystem cfs;
+	vector<string> contents;
+	vector<unique_ptr<EFCTestFileGuard>> files;
+};
+
+} // namespace
+
+TEST_CASE("Spilled cache blocks are dropped when the temporary directory is full", "[external_file_cache]") {
+	SpillingCacheInstance instance("efc_spill_full", SPILL_TEMP_LIMIT);
+	// the files need twice the memory limit, and more temporary space than there is
+	instance.ReadAll();
+	REQUIRE(instance.SpilledBlockCount() > 0);
+	REQUIRE(instance.UsedTemporarySpace() > SPILL_TEMP_LIMIT / 2);
+	REQUIRE(instance.UsedTemporarySpace() <= SPILL_TEMP_LIMIT);
+	instance.fs.TakeReads();
+
+	// the blocks that were spilled first made room for the later ones, and are read from the file again
+	REQUIRE(instance.Read(0) == instance.contents[0]);
+	REQUIRE(instance.fs.TakeReads().size() == 2);
+	// reading everything again keeps working
+	instance.ReadAll();
+	REQUIRE(instance.UsedTemporarySpace() <= SPILL_TEMP_LIMIT);
+}
+
+TEST_CASE("Cache blocks are dropped instead of spilled without room in the temporary directory",
+          "[external_file_cache]") {
+	SpillingCacheInstance instance("efc_spill_no_room", 0);
+	instance.ReadAll();
+	instance.ReadAll();
+	REQUIRE(instance.SpilledBlockCount() == 0);
+	REQUIRE(instance.UsedTemporarySpace() == 0);
+}
+
+TEST_CASE("Spilled cache blocks make room for data that has to be in the temporary directory",
+          "[external_file_cache]") {
+	SpillingCacheInstance instance("efc_spill_yield", SPILL_TEMP_LIMIT);
+	instance.ReadAll();
+	REQUIRE(instance.UsedTemporarySpace() > SPILL_TEMP_LIMIT / 2);
+
+	// a table that does not fit in memory needs room that the spilled cache blocks occupy
+	instance.Run("CREATE TABLE big AS SELECT i, hash(i) AS h FROM range(1500000) t(i)");
+	auto result = instance.con.Query("SELECT count(*), sum(i)::BIGINT FROM big");
+	REQUIRE(CHECK_COLUMN(result, 0, {1500000}));
+	REQUIRE(CHECK_COLUMN(result, 1, {Value::BIGINT(1124999250000)}));
+	REQUIRE(instance.UsedTemporarySpace() <= SPILL_TEMP_LIMIT);
+
+	// the cached files are still readable, from the cache or from the file
+	instance.ReadAll();
+
+	// data that has to be in the temporary directory still fails when it does not fit there by itself
+	auto failed = instance.con.Query("CREATE TABLE bigger AS SELECT i, hash(i) AS h FROM range(15000000) t(i)");
+	REQUIRE(failed->HasError());
+	REQUIRE(StringUtil::Contains(failed->GetError(), "failed to offload data block"));
+}
+
+TEST_CASE("Spilled cache blocks make room while files are read and data is spilled at the same time",
+          "[external_file_cache]") {
+	// The table shares the memory with the readers, so nearly all of its 19 MB can end up in the temporary
+	// directory: that has to fit by itself. The 32 MB of cached files still fill what the table leaves.
+	const idx_t temp_limit = 2 * SPILL_TEMP_LIMIT;
+	SpillingCacheInstance instance("efc_spill_concurrent", temp_limit);
+	instance.Run("SET threads=4");
+	atomic<bool> done(false);
+	atomic<idx_t> wrong_reads(0);
+	atomic<idx_t> failed_reads(0);
+	vector<std::thread> readers;
+	for (idx_t reader_idx = 0; reader_idx < 2; reader_idx++) {
+		readers.emplace_back([&, reader_idx]() {
+			for (idx_t i = reader_idx; !done; i++) {
+				const auto file_idx = i % SPILL_FILE_COUNT;
+				try {
+					wrong_reads += instance.Read(file_idx) != instance.contents[file_idx];
+				} catch (...) {
+					failed_reads++;
+				}
+			}
+		});
+	}
+	// tables that do not fit in memory, while the cache keeps filling the temporary directory
+	string error;
+	bool table_spilled = false;
+	for (idx_t round = 0; round < 3 && error.empty(); round++) {
+		instance.con.Query("DROP TABLE IF EXISTS big");
+		auto created = instance.con.Query("CREATE TABLE big AS SELECT i, hash(i) AS h FROM range(1200000) t(i)");
+		auto spilled =
+		    instance.con.Query("SELECT temporary_storage_bytes > 0 FROM duckdb_memory() WHERE tag = 'IN_MEMORY_TABLE'");
+		table_spilled = table_spilled || CHECK_COLUMN(spilled, 0, {true});
+		auto result = instance.con.Query("SELECT count(*), sum(i)::BIGINT FROM big");
+		if (created->HasError()) {
+			error = created->GetError();
+		} else if (result->HasError()) {
+			error = result->GetError();
+		} else if (!CHECK_COLUMN(result, 1, {Value::BIGINT(719999400000)})) {
+			error = "wrong result";
+		}
+	}
+	done = true;
+	for (auto &reader : readers) {
+		reader.join();
+	}
+	REQUIRE(error == string());
+	REQUIRE(table_spilled);
+	REQUIRE(wrong_reads == 0);
+	REQUIRE(failed_reads == 0);
+	REQUIRE(instance.UsedTemporarySpace() <= temp_limit);
+}
+
+TEST_CASE("A spilled cache block can still make room after a failed read-back", "[external_file_cache]") {
+	auto directory = TestCreatePath("efc_failed_read_back");
+	TestDeleteDirectory(directory);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE(!con.Query("SET temp_directory='" + directory + "'")->HasError());
+	REQUIRE(!con.Query("SET external_file_cache_spill=true")->HasError());
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const idx_t size = 1024 * 1024;
+	auto cache_block = ExternalFileCache::AllocateCacheBuffer(manager, CACHING_TEST_REMOTE_PREFIX + "read_back", size)
+	                       .GetBlockHandle();
+	auto required_block = manager.Allocate(MemoryTag::IN_MEMORY_TABLE, size, false).GetBlockHandle();
+	{
+		auto lock = cache_block->GetMemory().GetLock();
+		cache_block->GetMemory().Unload(lock);
+	}
+	// the temporary directory only has room for one of the two blocks
+	manager.SetSwapLimit(optional_idx(manager.GetUsedSwap()));
+
+	// reading the spilled cache block back fails once
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto path = manager.GetTemporaryFiles()[0].path;
+	fs.MoveFile(path, path + ".saved");
+	REQUIRE_THROWS(manager.Pin(cache_block));
+	fs.MoveFile(path + ".saved", path);
+
+	// the block that has to be spilled takes the room of the cache block
+	auto lock = required_block->GetMemory().GetLock();
+	REQUIRE_NOTHROW(required_block->GetMemory().Unload(lock));
+}
+
+namespace {
+
+constexpr idx_t SMALL_SPILL_BLOCK_SIZE = 2ULL * 1024 * 1024;
+
+//! 16 MB of memory and room for two spilled cache blocks of 2 MiB in the temporary directory, not three
+struct SmallSpillDatabase {
+	SmallSpillDatabase() : db(nullptr), con(db), manager(BufferManager::GetBufferManager(*db.instance)) {
+		auto directory = TestCreatePath("efc_small_spill");
+		TestDeleteDirectory(directory);
+		Run("SET temp_directory='" + directory + "'");
+		Run("SET threads=1");
+		Run("SET memory_limit='16MB'");
+		Run("SET max_temp_directory_size='5MB'");
+		Run("SET external_file_cache_spill=true");
+	}
+
+	void Run(const string &query) {
+		REQUIRE(!con.Query(query)->HasError());
+	}
+
+	shared_ptr<BlockHandle> AllocateCacheBlock() {
+		return ExternalFileCache::AllocateCacheBuffer(manager, CACHING_TEST_REMOTE_PREFIX + "small",
+		                                              SMALL_SPILL_BLOCK_SIZE)
+		    .GetBlockHandle();
+	}
+
+	//! Unloads every unpinned block
+	void EvictAll() {
+		Run("SET memory_limit='1MB'");
+		Run("SET memory_limit='16MB'");
+	}
+
+	DuckDB db;
+	Connection con;
+	BufferManager &manager;
+};
+
+//! Unloads a block, returns false if that fails
+bool TryUnload(BlockHandle &block, BlockLock &lock) {
+	try {
+		block.GetMemory().Unload(lock);
+	} catch (std::exception &) {
+		return false;
+	}
+	return true;
+}
+
+} // namespace
+
+TEST_CASE("The spilled cache block that gives way is the one spilled first", "[external_file_cache]") {
+	SmallSpillDatabase instance;
+	auto first = instance.AllocateCacheBlock();
+	auto second = instance.AllocateCacheBlock();
+	instance.EvictAll();
+	// the first block is read back and spilled again, after the second
+	instance.manager.Pin(first);
+	instance.EvictAll();
+	// a third block needs the room of one of them
+	auto third = instance.AllocateCacheBlock();
+	instance.EvictAll();
+	REQUIRE(first->GetMemory().CanReload());
+	REQUIRE(!second->GetMemory().CanReload());
+}
+
+TEST_CASE("Data larger than a block that has to be spilled drops a spilled cache block", "[external_file_cache]") {
+	SmallSpillDatabase instance;
+	auto first = instance.AllocateCacheBlock();
+	auto second = instance.AllocateCacheBlock();
+	instance.EvictAll();
+	auto required = instance.manager.Allocate(MemoryTag::HASH_TABLE, SMALL_SPILL_BLOCK_SIZE, false).GetBlockHandle();
+	instance.EvictAll();
+	REQUIRE(required->GetMemory().IsUnloaded());
+	REQUIRE(!first->GetMemory().CanReload());
+	REQUIRE(second->GetMemory().CanReload());
+	REQUIRE(instance.manager.GetUsedSwap() <= 5000000);
+}
+
+TEST_CASE("Data that cannot fit in the temporary directory does not drop spilled cache blocks",
+          "[external_file_cache]") {
+	SmallSpillDatabase instance;
+	auto first = instance.AllocateCacheBlock();
+	auto second = instance.AllocateCacheBlock();
+	instance.EvictAll();
+	// larger than the whole temporary directory
+	auto required =
+	    instance.manager.Allocate(MemoryTag::HASH_TABLE, 3 * SMALL_SPILL_BLOCK_SIZE, false).GetBlockHandle();
+	{
+		auto lock = required->GetMemory().GetLock();
+		REQUIRE_THROWS(required->GetMemory().Unload(lock));
+	}
+	REQUIRE(first->GetMemory().CanReload());
+	REQUIRE(second->GetMemory().CanReload());
+}
+
+TEST_CASE("A spilled cache block that is in use is skipped when room is made", "[external_file_cache]") {
+	SmallSpillDatabase instance;
+	auto first = instance.AllocateCacheBlock();
+	auto second = instance.AllocateCacheBlock();
+	instance.EvictAll();
+	auto required = instance.manager.Allocate(MemoryTag::HASH_TABLE, SMALL_SPILL_BLOCK_SIZE, false).GetBlockHandle();
+	auto other = instance.manager.Allocate(MemoryTag::HASH_TABLE, SMALL_SPILL_BLOCK_SIZE, false).GetBlockHandle();
+	// the block that was spilled first is locked by another thread, as it is while it is read back
+	std::promise<void> locked;
+	std::promise<void> release;
+	std::thread holder([&]() {
+		auto first_lock = first->GetMemory().GetLock();
+		locked.set_value();
+		release.get_future().wait();
+	});
+	locked.get_future().wait();
+	bool unloaded;
+	bool unloaded_other;
+	{
+		auto lock = required->GetMemory().GetLock();
+		unloaded = TryUnload(*required, lock);
+	}
+	const bool second_dropped = !second->GetMemory().CanReload();
+	const bool first_kept = first->GetMemory().CanReload();
+	// the only spilled cache block that is left is locked: the write waits for it instead of failing
+	atomic<bool> writer_done(false);
+	std::thread writer([&]() {
+		{
+			auto lock = other->GetMemory().GetLock();
+			unloaded_other = TryUnload(*other, lock);
+		}
+		writer_done = true;
+	});
+	// The writer holds the lock of its block from before the write until after it. Once it has that lock, give
+	// it the time to reach the lock of the cache block: the test also passes if it did not get there yet. A
+	// writer that did not wait at all is done, and fails the test below.
+	while (!writer_done && other->GetMemory().TryGetLock().owns_lock()) {
+		std::this_thread::yield();
+	}
+	std::this_thread::sleep_for(std::chrono::milliseconds(50));
+	release.set_value();
+	holder.join();
+	writer.join();
+	REQUIRE(unloaded);
+	REQUIRE(second_dropped);
+	REQUIRE(first_kept);
+	REQUIRE(unloaded_other);
+	REQUIRE(!first->GetMemory().CanReload());
+}
+
+TEST_CASE("A required write can use the room of a cache block that is read back meanwhile", "[external_file_cache]") {
+	auto directory = TestCreatePath("efc_read_back_meanwhile");
+	TestDeleteDirectory(directory);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE(!con.Query("SET temp_directory='" + directory + "'")->HasError());
+	REQUIRE(!con.Query("SET external_file_cache_spill=true")->HasError());
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	idx_t failed = 0;
+	for (idx_t i = 0; i < 1000; i++) {
+		manager.SetSwapLimit(optional_idx());
+		auto cache_block =
+		    ExternalFileCache::AllocateCacheBuffer(manager, CACHING_TEST_REMOTE_PREFIX + "meanwhile", 1024 * 1024)
+		        .GetBlockHandle();
+		{
+			auto lock = cache_block->GetMemory().GetLock();
+			cache_block->GetMemory().Unload(lock);
+		}
+		// the spilled cache block fills the temporary directory
+		manager.SetSwapLimit(optional_idx(manager.GetUsedSwap()));
+		// a block of the grouped temporary files is spilled while another thread reads the cache block back
+		auto required_block =
+		    manager.Allocate(MemoryTag::IN_MEMORY_TABLE, manager.GetBlockSize(), false).GetBlockHandle();
+		atomic<bool> start(false);
+		std::thread reader([&]() {
+			while (!start) {
+			}
+			manager.Pin(cache_block);
+		});
+		{
+			auto lock = required_block->GetMemory().GetLock();
+			start = true;
+			failed += !TryUnload(*required_block, lock);
+		}
+		reader.join();
+	}
+	REQUIRE(failed == 0);
+}
+
+namespace {
+
+//! Holds the removal of a '.block' temporary file for a moment, as a slow disk or a busy file system would
+class SlowRemovalFileSystem : public LocalFileSystem {
+public:
+	explicit SlowRemovalFileSystem(string root_p) : root(std::move(root_p)) {
+	}
+	bool CanHandleFile(const string &fpath) override {
+		return StringUtil::StartsWith(fpath, root);
+	}
+	bool IsManuallySet() override {
+		return true;
+	}
+	string GetName() const override {
+		return "SlowRemovalFileSystem";
+	}
+	void RemoveFile(Context &context, const string &filename) override {
+		if (StringUtil::EndsWith(filename, ".block")) {
+			removing = true;
+			std::this_thread::sleep_for(std::chrono::milliseconds(100));
+		}
+		LocalFileSystem::RemoveFile(context, filename);
+	}
+
+	string root;
+	atomic<bool> removing {false};
+};
+
+} // namespace
+
+TEST_CASE("A required write can use the room of a spilled cache block that is being destroyed",
+          "[external_file_cache]") {
+	auto directory = TestCreatePath("efc_destroyed_meanwhile");
+	TestDeleteDirectory(directory);
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto slow_fs = make_uniq<SlowRemovalFileSystem>(directory);
+	auto &removal = slow_fs->removing;
+	VirtualFileSystem::Get(*db.instance).RegisterSubSystem(std::move(slow_fs));
+	REQUIRE(!con.Query("SET temp_directory='" + directory + "'")->HasError());
+	REQUIRE(!con.Query("SET external_file_cache_spill=true")->HasError());
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto cache_block =
+	    ExternalFileCache::AllocateCacheBuffer(manager, CACHING_TEST_REMOTE_PREFIX + "destroyed", 1024 * 1024)
+	        .GetBlockHandle();
+	{
+		auto lock = cache_block->GetMemory().GetLock();
+		cache_block->GetMemory().Unload(lock);
+	}
+	// the spilled cache block fills the temporary directory
+	manager.SetSwapLimit(optional_idx(manager.GetUsedSwap()));
+	auto required_block = manager.Allocate(MemoryTag::IN_MEMORY_TABLE, manager.GetBlockSize(), false).GetBlockHandle();
+	// the last owner of the cache block lets go of it, which removes its temporary file
+	atomic<bool> destroyed(false);
+	std::thread owner([&]() {
+		cache_block.reset();
+		destroyed = true;
+	});
+	// if the file is never seen being removed, the write below fails the test
+	while (!removal && !destroyed) {
+		std::this_thread::yield();
+	}
+	const bool removal_seen = removal;
+	bool unloaded;
+	{
+		auto lock = required_block->GetMemory().GetLock();
+		unloaded = TryUnload(*required_block, lock);
+	}
+	owner.join();
+	REQUIRE(removal_seen);
+	REQUIRE(unloaded);
+}
+
+#ifndef _WIN32
+TEST_CASE("A spilled cache block can still make room after its file could not be removed", "[external_file_cache]") {
+	if (geteuid() == 0) {
+		// permissions do not stop the removal
+		return;
+	}
+	auto directory = TestCreatePath("efc_failed_removal");
+	TestDeleteDirectory(directory);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE(!con.Query("SET temp_directory='" + directory + "'")->HasError());
+	REQUIRE(!con.Query("SET external_file_cache_spill=true")->HasError());
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const idx_t size = 1024 * 1024;
+	auto cache_block =
+	    ExternalFileCache::AllocateCacheBuffer(manager, CACHING_TEST_REMOTE_PREFIX + "removal", size).GetBlockHandle();
+	auto required_block = manager.Allocate(MemoryTag::IN_MEMORY_TABLE, size, false).GetBlockHandle();
+	{
+		auto lock = cache_block->GetMemory().GetLock();
+		cache_block->GetMemory().Unload(lock);
+	}
+	// the temporary directory only has room for one of the two blocks
+	manager.SetSwapLimit(optional_idx(manager.GetUsedSwap()));
+
+	// removing the file of the cache block fails once
+	REQUIRE(chmod(directory.c_str(), 0555) == 0);
+	bool unloaded;
+	{
+		auto lock = required_block->GetMemory().GetLock();
+		unloaded = TryUnload(*required_block, lock);
+	}
+	REQUIRE(chmod(directory.c_str(), 0755) == 0);
+	REQUIRE(!unloaded);
+
+	// the block that has to be spilled takes the room of the cache block
+	auto lock = required_block->GetMemory().GetLock();
+	REQUIRE_NOTHROW(required_block->GetMemory().Unload(lock));
+}
+
+TEST_CASE("A cache block whose spill raised an error does not keep later writes waiting", "[external_file_cache]") {
+	if (geteuid() == 0) {
+		// permissions do not stop the write
+		return;
+	}
+	auto directory = TestCreatePath("efc_failed_spill");
+	TestDeleteDirectory(directory);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE(!con.Query("SET temp_directory='" + directory + "'")->HasError());
+	REQUIRE(!con.Query("SET external_file_cache_spill=true")->HasError());
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const idx_t size = 1024 * 1024;
+	auto first_block = manager.Allocate(MemoryTag::IN_MEMORY_TABLE, size, false).GetBlockHandle();
+	auto second_block = manager.Allocate(MemoryTag::IN_MEMORY_TABLE, size, false).GetBlockHandle();
+	auto cache_block =
+	    ExternalFileCache::AllocateCacheBuffer(manager, CACHING_TEST_REMOTE_PREFIX + "failed", size).GetBlockHandle();
+	{
+		auto lock = first_block->GetMemory().GetLock();
+		first_block->GetMemory().Unload(lock);
+	}
+
+	// the file of the cache block cannot be created: its spill raises an error
+	REQUIRE(chmod(directory.c_str(), 0555) == 0);
+	bool cache_unloaded;
+	{
+		auto lock = cache_block->GetMemory().GetLock();
+		cache_unloaded = TryUnload(*cache_block, lock);
+	}
+	REQUIRE(chmod(directory.c_str(), 0755) == 0);
+	REQUIRE(!cache_unloaded);
+
+	// A write that finds no room and nothing to drop waits for the cache spills that are under way. The failed
+	// one is not among them any more, so this write fails instead of waiting forever.
+	manager.SetSwapLimit(optional_idx(manager.GetUsedSwap()));
+	auto lock = second_block->GetMemory().GetLock();
+	REQUIRE(!TryUnload(*second_block, lock));
+}
+#endif
 
 } // namespace duckdb
