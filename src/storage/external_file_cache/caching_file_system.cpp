@@ -497,13 +497,16 @@ optional<FileBufferHandleGroup> CachingFileHandle::ReadInternal(const idx_t nr_b
 		}
 		idx_t fetch_location = location;
 		idx_t fetch_end = location + nr_bytes;
-		if (file_size <= max_block_size) {
-			// fetch a file that fits in one block whole, so later reads of it hit the cache
+		// Extending a read past the requested bytes is a guess that they will be needed, so it is bounded by the
+		// speculative read size.
+		const idx_t speculative_read_size = external_file_cache.GetCacheSpeculativeReadSize(context, file.path);
+		if (file_size <= speculative_read_size) {
+			// fetch a small file whole, so later reads of it hit the cache
 			fetch_location = 0;
 			fetch_end = file_size;
 		} else if (request_sizing == RequestSizing::BY_CACHE) {
-			fetch_location = location - location % max_block_size;
-			fetch_end = AlignValue(fetch_end, max_block_size);
+			fetch_location = location - location % speculative_read_size;
+			fetch_end = AlignValue(fetch_end, speculative_read_size);
 		} else {
 			fetch_location = location - location % min_block_size;
 			fetch_end = AlignValue(fetch_end, min_block_size);

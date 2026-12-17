@@ -48,7 +48,8 @@
         "test/sql/storage/external_file_cache/external_file_cache_parquet.test_slow",
         "test/sql/storage/external_file_cache/external_file_cache_block_size.test",
         "test/sql/storage/external_file_cache/external_file_cache_metadata_memory.test",
-        "test/sql/storage/external_file_cache/external_file_cache_logging.test"
+        "test/sql/storage/external_file_cache/external_file_cache_logging.test",
+        "test/sql/storage/external_file_cache/external_file_cache_session_speculative_read_size.test"
       ]
     },
     {

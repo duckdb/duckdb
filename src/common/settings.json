@@ -1051,6 +1051,19 @@
         ]
     },
     {
+        "name": "external_file_cache_local_speculative_read_size",
+        "description": "How far reads of local files may be extended beyond the requested bytes on the chance the extra bytes are needed: files up to this size are fetched whole on their first read, and reads of readers that do not size their own requests are rounded out to aligned blocks of this size. Capped at external_file_cache_local_max_block_size.",
+        "type": "UBIGINT",
+        "default_scope": "global",
+        "default_value": "16384",
+        "custom_implementation": [
+            "set"
+        ],
+        "on_callbacks": [
+            "set"
+        ]
+    },
+    {
         "name": "external_file_cache_remote_max_block_size",
         "description": "Maximum size in bytes of an external file cache block for remote files (e.g. HTTP/S3). Larger reads are split into blocks of this size, which are fetched in parallel.",
         "type": "UBIGINT",
@@ -1069,6 +1082,19 @@
         "type": "UBIGINT",
         "scope": "global",
         "default_value": "4096",
+        "custom_implementation": [
+            "set"
+        ],
+        "on_callbacks": [
+            "set"
+        ]
+    },
+    {
+        "name": "external_file_cache_remote_speculative_read_size",
+        "description": "How far reads of remote files may be extended beyond the requested bytes on the chance the extra bytes are needed: files up to this size are fetched whole on their first read, and reads of readers that do not size their own requests are rounded out to aligned blocks of this size. Capped at external_file_cache_remote_max_block_size.",
+        "type": "UBIGINT",
+        "default_scope": "global",
+        "default_value": "2097152",
         "custom_implementation": [
             "set"
         ],
