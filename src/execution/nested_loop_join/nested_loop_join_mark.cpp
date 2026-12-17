@@ -1,6 +1,7 @@
 #include "duckdb/common/operator/comparison_operators.hpp"
 #include "duckdb/common/vector/constant_vector.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
+#include "duckdb/common/types/interval.hpp"
 #include "duckdb/common/types/vector.hpp"
 #include "duckdb/common/uhugeint.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
@@ -142,6 +143,8 @@ static void MarkJoinSwitch(const Vector &left, const Vector &right, idx_t lcount
 		return TemplatedMarkJoin<float, OP>(left, right, lcount, rcount, found_match);
 	case PhysicalType::DOUBLE:
 		return TemplatedMarkJoin<double, OP>(left, right, lcount, rcount, found_match);
+	case PhysicalType::INTERVAL:
+		return TemplatedMarkJoin<interval_t, OP>(left, right, lcount, rcount, found_match);
 	case PhysicalType::VARCHAR:
 		return TemplatedMarkJoin<string_t, OP>(left, right, lcount, rcount, found_match);
 	default:
@@ -196,6 +199,11 @@ void NestedLoopJoinMark::Perform(DataChunk &left, ColumnDataCollection &right, b
 		MarkJoinComparisonSwitch(left.data[0], scan_chunk.data[0], left.size(), scan_chunk.size(), found_match,
 		                         conditions[0].GetComparisonType(), found_unknown);
 	}
+}
+
+void NestedLoopJoinMark::Perform(const Vector &left, const Vector &right, idx_t left_count, idx_t right_count,
+                                 bool found_match[], ExpressionType comparison) {
+	MarkJoinComparisonSwitch(left, right, left_count, right_count, found_match, comparison, nullptr);
 }
 
 } // namespace duckdb

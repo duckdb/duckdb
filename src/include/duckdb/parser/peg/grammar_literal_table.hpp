@@ -26,8 +26,20 @@ public:
 		return cache_id;
 	}
 
+	//! Calls fun(info) for every literal in the table
+	template <class FUN>
+	void ForEachLiteral(FUN &&fun) const {
+		for (auto &entry : literals) {
+			fun(entry.second);
+		}
+	}
+
 	LiteralInfo Lookup(const string &text) const {
 		return Lookup(text.data(), text.size());
+	}
+	//! The length of the longest literal: no longer text is one
+	idx_t MaxLiteralLength() const {
+		return max_literal_length;
 	}
 	//! Case-insensitive lookup of a text that need not be a string of its own
 	LiteralInfo Lookup(const char *data, idx_t size) const {

@@ -1,5 +1,7 @@
 #include "duckdb/storage/table/validity_column_data.hpp"
 #include "duckdb/storage/table/column_checkpoint_state.hpp"
+#include "duckdb/storage/table/scan_state.hpp"
+#include "duckdb/common/vector/dictionary_vector.hpp"
 
 namespace duckdb {
 
@@ -13,24 +15,85 @@ ValidityColumnData::ValidityColumnData(BlockManager &block_manager, DataTableInf
     : ValidityColumnData(block_manager, info, column_index, parent.GetDataType(), parent) {
 }
 
+template <class SCAN>
+static void ScanValidityMask(ColumnSegment &segment, Vector &result, idx_t count, ScanVectorType scan_type,
+                             SCAN &&scan) {
+	if (count == 0) {
+		return;
+	}
+	if (scan_type == ScanVectorType::SCAN_ENTIRE_VECTOR) {
+		if (segment.GetCompressionFunction().type == CompressionType::COMPRESSION_CONSTANT) {
+			if (!segment.GetStats().CanHaveNull()) {
+				return;
+			}
+			if (result.GetType().InternalType() == PhysicalType::STRUCT ||
+			    result.GetVectorType() == VectorType::CONSTANT_VECTOR) {
+				ConstantVector::SetNull(result, count_t(count));
+				return;
+			}
+		}
+		if (result.GetVectorType() == VectorType::DICTIONARY_VECTOR) {
+			validity_t entries[ValidityMask::STANDARD_ENTRY_COUNT] = {};
+			ValidityMask mask(entries, STANDARD_VECTOR_SIZE);
+			if (count > STANDARD_VECTOR_SIZE) {
+				mask.Initialize(count);
+			}
+			mask.SetAllValid(count);
+			scan(mask);
+			DictionaryVector::ApplyValidity(result, mask);
+			return;
+		}
+		result.Flatten();
+	}
+	scan(FlatVector::ValidityMutable(result));
+}
+
+void ValidityColumnData::ScanValidity(ColumnSegment &segment, ColumnScanState &state, idx_t scan_count,
+                                      Vector &result) {
+	ScanValidityMask(segment, result, scan_count, ScanVectorType::SCAN_ENTIRE_VECTOR, [&](ValidityMask &mask) {
+		segment.GetCompressionFunction().scan_validity(segment, state, scan_count, mask, 0,
+		                                               ScanVectorType::SCAN_ENTIRE_VECTOR);
+	});
+}
+
+void ValidityColumnData::ScanPartialValidity(ColumnSegment &segment, ColumnScanState &state, idx_t scan_count,
+                                             Vector &result, idx_t result_offset) {
+	segment.GetCompressionFunction().scan_validity(segment, state, scan_count, FlatVector::ValidityMutable(result),
+	                                               result_offset, ScanVectorType::SCAN_FLAT_VECTOR);
+}
+
+void ValidityColumnData::SelectValidity(ColumnSegment &segment, ColumnScanState &state, idx_t vector_count,
+                                        Vector &result, const SelectionVector &sel, idx_t sel_count,
+                                        idx_t result_offset, ScanVectorType scan_type) {
+	ScanValidityMask(segment, result, sel_count, scan_type, [&](ValidityMask &mask) {
+		segment.GetCompressionFunction().select_validity(segment, state, vector_count, mask, sel, sel_count,
+		                                                 result_offset);
+	});
+}
+
 void ValidityColumnData::UpdateWithBase(TransactionData transaction, DuckTableEntry &table_entry, idx_t column_index,
                                         Vector &update_vector, row_t *row_ids, idx_t update_count, ColumnData &base,
                                         idx_t row_group_start) {
+	if (UpdateInternal(transaction, table_entry, column_index, update_vector, row_ids, update_count, nullptr,
+	                   row_group_start)) {
+		return;
+	}
 	D_ASSERT(update_count > 0);
 	if (row_ids[0] < UnsafeNumericCast<row_t>(row_group_start)) {
 		throw InternalException("ValidityColumnData::UpdateWithBase - row id out of range");
 	}
-	const idx_t row_offset = UnsafeNumericCast<idx_t>(row_ids[0]) - row_group_start;
 	Vector base_vector(base.type, update_count);
-	auto &segment = data.GetSegment(row_offset)->GetNode();
-	if (segment.GetCompressionFunction().type == CompressionType::COMPRESSION_EMPTY) {
-		// The validity is actually covered by the data, so we read it to get the validity for UpdateInternal.
+	auto compression = GetCompressionFunction();
+	const bool all_empty = compression && compression->type == CompressionType::COMPRESSION_EMPTY;
+	if (!compression || all_empty) {
+		// Empty validity segments are covered by the data, so we read it to get their validity for UpdateInternal.
 		base.FetchBaseRows(row_ids, update_count, base_vector, row_group_start);
-	} else {
+	}
+	if (!all_empty) {
 		FetchBaseRows(row_ids, update_count, base_vector, row_group_start);
 	}
 
-	UpdateInternal(transaction, table_entry, column_index, update_vector, row_ids, update_count, base_vector,
+	UpdateInternal(transaction, table_entry, column_index, update_vector, row_ids, update_count, &base_vector,
 	               row_group_start);
 }
 

@@ -47,9 +47,9 @@ ViewCatalogEntry::ViewCatalogEntry(Catalog &catalog, SchemaCatalogEntry &schema,
 	Initialize(info);
 }
 
-//! Whether the column types of a view can be stored in its database. A view with a wide DECIMAL result in a database
-//! written before wide decimals is stored without types, like a view that was never bound, so that older engines read
-//! it and bind it by their rules.
+//! Whether the column types of a view can be stored in its database. A view with a wide DECIMAL result (or a STRUCT
+//! with only empty member names) in a database written before those is stored without types, like a view that was
+//! never bound, so that older engines read it and bind it by their rules.
 static bool CanStoreViewTypes(const Catalog &catalog, const vector<LogicalType> &types) {
 	auto &db = catalog.GetAttached();
 	if (!db.HasStorageManager()) {
@@ -58,6 +58,10 @@ static bool CanStoreViewTypes(const Catalog &catalog, const vector<LogicalType> 
 	auto &storage_manager = db.GetStorageManager();
 	for (auto &type : types) {
 		if (!storage_manager.GetUnsupportedDecimalWidthReason(type).empty()) {
+			return false;
+		}
+		if (storage_manager.GetStorageVersion() < StorageManager::EMPTY_MEMBER_NAMES_VERSION_ADDED &&
+		    StorageManager::ContainsAllEmptyNamesStruct(type)) {
 			return false;
 		}
 	}

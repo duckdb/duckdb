@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/common/constants.hpp"
+#include "duckdb/common/buffer_ptr.hpp"
 #include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/common/identifier.hpp"
 #include "duckdb/common/vector.hpp"
@@ -33,8 +34,6 @@ struct string_t; // NOLINT: mimic std casing
 
 template <class T>
 using child_list_t = vector<std::pair<Identifier, T>>;
-template <class T>
-using buffer_ptr = shared_ptr<T>;
 
 template <class... Args>
 struct VectorStructType;
@@ -44,11 +43,6 @@ struct VectorListType;
 
 //! Marker type selecting the VARIANT specialization of VectorIterator (see variant_iterator.hpp)
 struct VectorVariantType;
-
-template <class T, typename... ARGS>
-buffer_ptr<T> make_buffer(ARGS &&...args) { // NOLINT: mimic std casing
-	return make_shared_ptr<T>(std::forward<ARGS>(args)...);
-}
 
 struct list_entry_t { // NOLINT: mimic std casing
 	list_entry_t() = default;
@@ -303,6 +297,8 @@ private:
 	PhysicalType physical_type = PhysicalType::INVALID;
 	//! Immortal infos (e.g. the one behind LogicalType::INTEGER) are shared without ref-counting and never freed.
 	bool immortal = false;
+	//! The hash of what Equals compares - set when a LogicalType adopts the info
+	hash_t hash = 0;
 
 public:
 	string alias;
@@ -320,7 +316,7 @@ public:
 			return;
 		}
 		auto previous = ref_count.fetch_add(1, std::memory_order_relaxed);
-		D_ASSERT(previous < std::numeric_limits<uint32_t>::max());
+		D_ASSERT(previous < (std::numeric_limits<uint32_t>::max)());
 		(void)previous;
 	}
 	inline void Release() const {
@@ -337,6 +333,10 @@ public:
 	}
 
 	bool Equals(const LogicalTypeInfo &other) const;
+	//! A hash of what Equals compares: equal infos of the same type id hash the same
+	inline hash_t Hash() const {
+		return hash;
+	}
 
 	virtual void Serialize(Serializer &serializer) const;
 	static unique_ptr<LogicalTypeInfo> Deserialize(Deserializer &source);
@@ -359,6 +359,11 @@ public:
 
 protected:
 	virtual bool EqualsInternal(const LogicalTypeInfo *other_p) const;
+	//! A hash of what EqualsInternal compares
+	virtual hash_t HashInternal() const;
+
+private:
+	hash_t ComputeHash() const;
 };
 
 struct LogicalType {

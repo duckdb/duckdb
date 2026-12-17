@@ -10,7 +10,6 @@
 #include "duckdb/common/serializer/memory_stream.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "test_helpers.hpp"
-#include "tpch_extension.hpp"
 
 #include <fstream>
 
@@ -50,7 +49,7 @@ TEST_CASE("Generate serialized plans file", "[.][serialization]") {
 	DuckDB db;
 	Connection con(db);
 	load_db(con);
-	BufferedFileWriter target(db.GetFileSystem(), file_location);
+	BufferedFileWriter target(db.GetFileSystem(), con.context->GetContext(), file_location);
 	std::ifstream queries(get_full_file_name("queries.sql"));
 	string query;
 	while (std::getline(queries, query)) {
@@ -98,7 +97,8 @@ static std::vector<string> read_case_statements(const string &sql_file) {
 // the extension). The generated files capture the plan format of the build that generated them, so committing them
 // guards against future backwards compatibility breaks - note that regenerating an existing file defeats that purpose.
 // Cases named optimized_* are serialized after optimization, which covers state that only the optimizer adds to a
-// plan (e.g. table filters pushed into scans).
+// plan (e.g. table filters pushed into scans). Cases named latest_* are written in the newest plan format instead
+// of the default one.
 TEST_CASE("Generate specific serialized plans", "[.][serialization]") {
 	auto cases = std::getenv("GEN_PLAN_CASES");
 	if (cases == nullptr) {
@@ -129,8 +129,12 @@ TEST_CASE("Generate specific serialized plans", "[.][serialization]") {
 			plan = optimizer.Optimize(std::move(plan));
 		}
 
-		BufferedFileWriter target(fs, fs.JoinPath(dir_location, name + ".bin"));
-		BinarySerializer serializer(target);
+		SerializationOptions options;
+		if (StringUtil::StartsWith(name, "latest_")) {
+			options.storage_compatibility = StorageCompatibility::Latest();
+		}
+		BufferedFileWriter target(fs, con.context->GetContext(), fs.JoinPath(dir_location, name + ".bin"));
+		BinarySerializer serializer(target, options);
 		serializer.Begin();
 		plan->Serialize(serializer);
 		serializer.End();
@@ -225,13 +229,15 @@ TEST_CASE("Test specific serialized plans", "[.][serialization]") {
 			fprintf(stderr, "-----------------------------------\n");
 			fprintf(stderr, "Deserialized result does not match!\n");
 			fprintf(stderr, "-----------------------------------\n");
+			fprintf(stderr, "Case: %s\n", bin_file.c_str());
 			fprintf(stderr, "Query: %s\n", target_stmt.c_str());
 			fprintf(stderr, "-------------Deserialized----------\n");
 			deserialized_results->Print();
 			fprintf(stderr, "---------------Expected------------\n");
 			expected_results->Print();
 			fprintf(stderr, "-----------------------------------\n");
-			FAIL("Deserialized result does not match");
+			// keep going, so that one mismatching case does not hide the cases after it
+			FAIL_CHECK("Deserialized result does not match for " + bin_file);
 		}
 
 		// the plan must also survive a round trip through the *current* serialization format - the values are not

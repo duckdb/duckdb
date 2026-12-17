@@ -130,6 +130,30 @@ static bool Contains(const SelectionVector &sel, idx_t count, idx_t value) {
 
 } // namespace
 
+TEST_CASE("Bitmap selection appends within the output capacity", "[selection]") {
+	constexpr sel_t sentinel = NumericLimits<sel_t>::Maximum();
+	for (idx_t rows : {0, 1, 7, 8, 63, 64}) {
+		for (const auto mask : {uint64_t(0), ~uint64_t(0), UINT64_C(0xa24b8f1098517612)}) {
+			duckdb::vector<sel_t> expected {11};
+			for (idx_t i = 0; i < rows; ++i) {
+				if ((mask >> i) & 1) {
+					expected.push_back(UnsafeNumericCast<sel_t>(97 + i));
+				}
+			}
+			for (const auto capacity : {idx_t(expected.size()), rows + 1}) {
+				duckdb::vector<sel_t> output(capacity + 1, sentinel);
+				SelectionVector selection(output.data(), capacity);
+				output[0] = 11;
+				idx_t appended = 1;
+				selection.AppendFromMask(appended, 97, mask, rows);
+				REQUIRE(appended == expected.size());
+				REQUIRE(std::equal(expected.begin(), expected.end(), output.begin()));
+				REQUIRE(output.back() == sentinel);
+			}
+		}
+	}
+}
+
 TEST_CASE("Boolean selection compacts bounded stable output", "[selection][scalar_executor]") {
 	constexpr sel_t SENTINEL = NumericLimits<sel_t>::Maximum();
 	for (idx_t count : {0, 1, 7, 8, 9, 63, 64, 65, 127, 129}) {
@@ -178,22 +202,23 @@ TEST_CASE("Boolean selection compacts bounded stable output", "[selection][scala
 	REQUIRE(SelectionVector::SelectFromBoolean(nullptr, nullptr, 0, {}) == 0);
 #ifndef DUCKDB_CRASH_ON_ASSERT
 	bool matches[8] {};
-	REQUIRE_THROWS_AS(SelectionVector::SelectFromBoolean(matches, nullptr, 8, {}), InternalException);
+	REQUIRE_THROWS_WITH(SelectionVector::SelectFromBoolean(matches, nullptr, 8, {}),
+	                    Catch::Contains("requires at least one output selection"));
 	// Even an empty selection needs scratch space for every input row.
 	sel_t output[8], false_output[8];
 	std::fill(output, output + 8, SENTINEL);
 	std::fill(false_output, false_output + 8, SENTINEL);
 	for (idx_t capacity : {0, 7}) {
-		REQUIRE_THROWS_AS(SelectionVector::SelectFromBoolean(matches, nullptr, 8, array_ptr<sel_t>(output, capacity)),
-		                  InternalException);
-		REQUIRE_THROWS_AS(
+		REQUIRE_THROWS_WITH(SelectionVector::SelectFromBoolean(matches, nullptr, 8, array_ptr<sel_t>(output, capacity)),
+		                    Catch::Contains("Attempted to construct a sub-array"));
+		REQUIRE_THROWS_WITH(
 		    SelectionVector::SelectFromBoolean(matches, nullptr, 8, {}, array_ptr<sel_t>(false_output, capacity)),
-		    InternalException);
+		    Catch::Contains("Attempted to construct a sub-array"));
 		for (bool short_true : {false, true}) {
-			REQUIRE_THROWS_AS(SelectionVector::SelectFromBoolean(
-			                      matches, nullptr, 8, array_ptr<sel_t>(output, short_true ? capacity : 8),
-			                      array_ptr<sel_t>(false_output, short_true ? 8 : capacity)),
-			                  InternalException);
+			REQUIRE_THROWS_WITH(SelectionVector::SelectFromBoolean(
+			                        matches, nullptr, 8, array_ptr<sel_t>(output, short_true ? capacity : 8),
+			                        array_ptr<sel_t>(false_output, short_true ? 8 : capacity)),
+			                    Catch::Contains("Attempted to construct a sub-array"));
 		}
 		for (idx_t i = 0; i < 8; i++) {
 			REQUIRE(output[i] == SENTINEL);
@@ -269,20 +294,21 @@ TEST_CASE("Boolean selection reads mapped matches and emits logical positions", 
 	SelectionVector short_selection(7);
 	std::fill(output, output + 257, canary);
 	std::fill(false_output, false_output + 257, canary);
-	REQUIRE_THROWS_AS(SelectionVector::SelectFromBoolean(matches, &short_selection, 8, array_ptr<sel_t>(output, 257)),
-	                  InternalException);
-	REQUIRE_THROWS_AS(
+	REQUIRE_THROWS_WITH(SelectionVector::SelectFromBoolean(matches, &short_selection, 8, array_ptr<sel_t>(output, 257)),
+	                    Catch::Contains("Attempted to construct a sub-array"));
+	REQUIRE_THROWS_WITH(
 	    SelectionVector::SelectFromBoolean(matches, &short_selection, 8, {}, array_ptr<sel_t>(false_output, 257)),
-	    InternalException);
-	REQUIRE_THROWS_AS(SelectionVector::SelectFromBoolean(matches, &short_selection, 8, array_ptr<sel_t>(output, 257),
-	                                                     array_ptr<sel_t>(false_output, 257)),
-	                  InternalException);
+	    Catch::Contains("Attempted to construct a sub-array"));
+	REQUIRE_THROWS_WITH(SelectionVector::SelectFromBoolean(matches, &short_selection, 8, array_ptr<sel_t>(output, 257),
+	                                                       array_ptr<sel_t>(false_output, 257)),
+	                    Catch::Contains("Attempted to construct a sub-array"));
 	SelectionVector valid_selection = SelectionVector::Incremental(8);
-	REQUIRE_THROWS_AS(SelectionVector::SelectFromBoolean(matches, &valid_selection, 8, array_ptr<sel_t>(output, 7), {}),
-	                  InternalException);
-	REQUIRE_THROWS_AS(SelectionVector::SelectFromBoolean(matches, &valid_selection, 8, array_ptr<sel_t>(output, 257),
-	                                                     array_ptr<sel_t>(false_output, 7)),
-	                  InternalException);
+	REQUIRE_THROWS_WITH(
+	    SelectionVector::SelectFromBoolean(matches, &valid_selection, 8, array_ptr<sel_t>(output, 7), {}),
+	    Catch::Contains("Attempted to construct a sub-array"));
+	REQUIRE_THROWS_WITH(SelectionVector::SelectFromBoolean(matches, &valid_selection, 8, array_ptr<sel_t>(output, 257),
+	                                                       array_ptr<sel_t>(false_output, 7)),
+	                    Catch::Contains("Attempted to construct a sub-array"));
 	for (idx_t i = 0; i < 257; i++) {
 		REQUIRE(output[i] == canary);
 		REQUIRE(false_output[i] == canary);

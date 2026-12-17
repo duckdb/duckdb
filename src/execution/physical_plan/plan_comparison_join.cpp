@@ -179,8 +179,8 @@ PhysicalOperator &PhysicalPlanGenerator::PlanComparisonJoin(LogicalComparisonJoi
 	D_ASSERT(op.children.size() == 2);
 	idx_t lhs_cardinality = op.children[0]->EstimateCardinality(context);
 	idx_t rhs_cardinality = op.children[1]->EstimateCardinality(context);
-	auto &left = CreatePlan(*op.children[0]);
-	auto &right = CreatePlan(*op.children[1]);
+	auto &left = CreatePlanRecursive(*op.children[0]);
+	auto &right = CreatePlanRecursive(*op.children[1]);
 	left.estimated_cardinality = lhs_cardinality;
 	right.estimated_cardinality = rhs_cardinality;
 	auto left_state = FindDirectRecursiveStateScan(left, recursive_cte_planning);
@@ -220,7 +220,8 @@ PhysicalOperator &PhysicalPlanGenerator::PlanComparisonJoin(LogicalComparisonJoi
 	idx_t has_range = 0;
 	bool has_equality = op.HasEquality(has_range);
 	bool can_merge = has_range > 0;
-	bool can_iejoin = has_range >= 2 && recursive_cte_tables.empty();
+	// the recursive member of a recursive CTE is executed repeatedly, which the IE join does not support
+	bool can_iejoin = has_range >= 2 && planning_recursive_cte_depth == 0;
 	switch (op.join_type) {
 	case JoinType::SEMI:
 	case JoinType::ANTI:
@@ -312,7 +313,7 @@ static bool IsPruningMap(const vector<ProjectionIndex> &projection_map, idx_t in
 }
 
 PhysicalPlanGenerator::PrunedJoinProjection
-PhysicalPlanGenerator::ExtractPrunedJoinProjection(LogicalComparisonJoin &op, const PhysicalOperator &left,
+PhysicalPlanGenerator::ExtractPrunedJoinProjection(LogicalJoin &op, const PhysicalOperator &left,
                                                    const PhysicalOperator &right, bool expand_left, bool expand_right) {
 	PrunedJoinProjection info;
 	const auto left_width = left.GetTypes().size();
@@ -375,7 +376,7 @@ PhysicalPlanGenerator::ExtractPrunedJoinProjection(LogicalComparisonJoin &op, co
 	return info;
 }
 
-PhysicalOperator &PhysicalPlanGenerator::RestorePrunedJoinProjection(LogicalComparisonJoin &op, PhysicalOperator &join,
+PhysicalOperator &PhysicalPlanGenerator::RestorePrunedJoinProjection(LogicalJoin &op, PhysicalOperator &join,
                                                                      PrunedJoinProjection info) {
 	if (!info.active) {
 		return join;

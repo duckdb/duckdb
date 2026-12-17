@@ -1,25 +1,39 @@
 #include "duckdb/common/vector_operations/vector_operations.hpp"
+#include "duckdb/common/bit_utils.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/logging/logger.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
+#include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/execution/adaptive_filter.hpp"
+#include "duckdb/planner/filter/table_filter_functions.hpp"
 
 #include <random>
 
 namespace duckdb {
 
 struct ConjunctionState : public ExpressionState {
-	ConjunctionState(const Expression &expr, ExpressionExecutorState &root) : ExpressionState(expr, root) {
+	ConjunctionState(const Expression &expr, ExpressionExecutorState &root, bool can_share_bloom_hashes_p)
+	    : ExpressionState(expr, root), can_share_bloom_hashes(can_share_bloom_hashes_p) {
 		adaptive_filter = make_uniq<AdaptiveFilter>(expr);
 		adaptive_filter->SetLogger(GetContext().GetLoggerPtr());
 	}
+	const bool can_share_bloom_hashes;
 	unique_ptr<AdaptiveFilter> adaptive_filter;
+	SelectionVector true_selection;
+	SelectionVector false_selection;
+
+	SelectionVector &GetSelection(SelectionVector &selection, idx_t count) {
+		if (selection.Capacity() < count) {
+			selection.Initialize(NextPowerOfTwo(count));
+		}
+		return selection;
+	}
 };
 
 unique_ptr<ExpressionState> ExpressionExecutor::InitializeState(const BoundConjunctionExpression &expr,
                                                                 ExpressionExecutorState &root) {
-	auto result = make_uniq<ConjunctionState>(expr, root);
+	auto result = make_uniq<ConjunctionState>(expr, root, BloomFilterScalarFun::CanShareProbeHashes(expr));
 	for (auto &child : expr.GetChildren()) {
 		result->AddChild(*child);
 	}
@@ -56,15 +70,19 @@ void ExpressionExecutor::Execute(const BoundConjunctionExpression &expr, Express
 	}
 }
 
+static void EnsureSortedSelection(SelectionVector &selection, idx_t count) {
+	for (idx_t i = 1; i < count; i++) {
+		if (selection.get_index(i - 1) > selection.get_index(i)) {
+			selection.Sort(count);
+			return;
+		}
+	}
+}
+
 //! Merges the first "source_count" entries of "source" into the sorted first "target_count" entries of "target"
 static void MergeSortedSelection(SelectionVector &target, idx_t target_count, SelectionVector &source,
                                  idx_t source_count) {
-	for (idx_t i = 1; i < source_count; i++) {
-		if (source.get_index(i - 1) > source.get_index(i)) {
-			source.Sort(source_count);
-			break;
-		}
-	}
+	EnsureSortedSelection(source, source_count);
 	// merge from the back so the merge can be done in-place
 	idx_t target_idx = target_count;
 	idx_t source_idx = source_count;
@@ -91,12 +109,12 @@ idx_t ExpressionExecutor::Select(const BoundConjunctionExpression &expr, Express
 		idx_t current_count = count;
 		idx_t false_count = 0;
 
-		unique_ptr<SelectionVector> temp_true, temp_false;
+		optional_ptr<SelectionVector> temp_true, temp_false;
 		if (false_sel) {
-			temp_false = make_uniq<SelectionVector>(STANDARD_VECTOR_SIZE);
+			temp_false = state.GetSelection(state.false_selection, count);
 		}
 		if (!true_sel) {
-			temp_true = make_uniq<SelectionVector>(STANDARD_VECTOR_SIZE);
+			temp_true = state.GetSelection(state.true_selection, count);
 			true_sel = temp_true.get();
 		}
 		for (idx_t i = 0; i < expr.GetChildren().size(); i++) {
@@ -128,16 +146,36 @@ idx_t ExpressionExecutor::Select(const BoundConjunctionExpression &expr, Express
 		auto filter_state = state.adaptive_filter->BeginFilter();
 		const auto &permutation = state.adaptive_filter->GetPermutation();
 
+		if (state.can_share_bloom_hashes && true_sel && (sel || count == chunk->size())) {
+			auto &first = state.child_states[permutation[0]]->Cast<ExecuteFunctionState>();
+			auto &second = state.child_states[permutation[1]]->Cast<ExecuteFunctionState>();
+			auto &keys = first.intermediate_chunk;
+			keys.Reset();
+			const auto &children = first.expr.Cast<BoundFunctionExpression>().GetChildren();
+			for (idx_t i = 0; i < children.size(); i++) {
+				Execute(*children[i], first.child_states[i].get(), sel, count, keys.data[i]);
+			}
+			keys.CheckCardinality(count);
+			auto matches = BloomFilterScalarFun::TrySelectDisjunction(keys, first, second, sel, *true_sel, false_sel);
+			if (matches.IsValid()) {
+				if (sel) {
+					EnsureSortedSelection(*true_sel, matches.GetIndex());
+				}
+				state.adaptive_filter->EndFilter(filter_state);
+				return matches.GetIndex();
+			}
+		}
+
 		const SelectionVector *current_sel = sel;
 		idx_t current_count = count;
 		idx_t result_count = 0;
 
-		unique_ptr<SelectionVector> temp_true, temp_false;
+		optional_ptr<SelectionVector> temp_true, temp_false;
 		if (true_sel) {
-			temp_true = make_uniq<SelectionVector>(STANDARD_VECTOR_SIZE);
+			temp_true = state.GetSelection(state.true_selection, count);
 		}
 		if (!false_sel) {
-			temp_false = make_uniq<SelectionVector>(STANDARD_VECTOR_SIZE);
+			temp_false = state.GetSelection(state.false_selection, count);
 			false_sel = temp_false.get();
 		}
 		for (idx_t i = 0; i < expr.GetChildren().size(); i++) {

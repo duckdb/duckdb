@@ -1,3 +1,4 @@
+#include "duckdb/main/database.hpp"
 #include "duckdb/storage/metadata/metadata_manager.hpp"
 
 #include "duckdb/common/serializer/read_stream.hpp"
@@ -9,13 +10,18 @@
 
 namespace duckdb {
 
-MetadataBlock::MetadataBlock() : block_id(INVALID_BLOCK), dirty(false) {
+DatabaseInstance &MetadataManager::GetDatabase() {
+	return buffer_manager.GetDatabase();
 }
 
-MetadataBlock::MetadataBlock(MetadataBlock &&other) noexcept : dirty(false) {
+MetadataBlock::MetadataBlock() : block_id(INVALID_BLOCK), pending_reuse(0), dirty(false) {
+}
+
+MetadataBlock::MetadataBlock(MetadataBlock &&other) noexcept : pending_reuse(0), dirty(false) {
 	std::swap(block, other.block);
 	std::swap(block_id, other.block_id);
 	std::swap(free_blocks, other.free_blocks);
+	std::swap(pending_reuse, other.pending_reuse);
 	auto dirty_val = dirty.load();
 	dirty = other.dirty.load();
 	other.dirty = dirty_val;
@@ -25,6 +31,7 @@ MetadataBlock &MetadataBlock::operator=(MetadataBlock &&other) noexcept {
 	std::swap(block, other.block);
 	std::swap(block_id, other.block_id);
 	std::swap(free_blocks, other.free_blocks);
+	std::swap(pending_reuse, other.pending_reuse);
 	auto dirty_val = dirty.load();
 	dirty = other.dirty.load();
 	other.dirty = dirty_val;
@@ -52,24 +59,23 @@ MetadataManager::~MetadataManager() {
 }
 
 MetadataHandle MetadataManager::AllocateHandle() {
-	// check if there is any free space left in an existing block
+	// check if there is any free space left in a transient block
 	// if not allocate a new block
+	// never reuse a disk-backed block - the on-disk header can still reference it
 	MetadataPointer pointer;
 	unique_lock<mutex> guard(block_lock);
 	block_id_t free_block = INVALID_BLOCK;
 	for (auto &kv : blocks) {
 		auto &block = kv.second;
 		D_ASSERT(kv.first == block.block_id);
-		if (!block.free_blocks.empty()) {
+		if (!block.free_blocks.empty() && block.block->BlockId() >= MAXIMUM_BLOCK) {
 			free_block = kv.first;
 			break;
 		}
 	}
-	guard.unlock();
-	if (free_block == INVALID_BLOCK || free_block > PeekNextBlockId()) {
+	if (free_block == INVALID_BLOCK) {
+		guard.unlock();
 		free_block = AllocateNewBlock(guard);
-	} else {
-		guard.lock();
 	}
 	D_ASSERT(guard.owns_lock());
 	D_ASSERT(free_block != INVALID_BLOCK);
@@ -77,14 +83,9 @@ MetadataHandle MetadataManager::AllocateHandle() {
 	// select the first free metadata block we can find
 	pointer.block_index = UnsafeNumericCast<idx_t>(free_block);
 	auto &block = blocks[free_block];
+	D_ASSERT(block.block->BlockId() >= MAXIMUM_BLOCK);
 	// the block is now dirty
 	block.dirty = true;
-	if (block.block->BlockId() < MAXIMUM_BLOCK) {
-		// this block is a disk-backed block, yet we are planning to write to it
-		// we need to convert it into a transient block before we can write to it
-		ConvertToTransient(guard, block);
-		D_ASSERT(block.block->BlockId() >= MAXIMUM_BLOCK);
-	}
 	D_ASSERT(!block.free_blocks.empty());
 	pointer.index = block.free_blocks.back();
 	// mark the block as used
@@ -96,72 +97,39 @@ MetadataHandle MetadataManager::AllocateHandle() {
 }
 
 MetadataHandle MetadataManager::Pin(const MetadataPointer &pointer) {
-	return Pin(QueryContext(), pointer);
+	return Pin(GetDatabase().GetContext(), pointer);
 }
 
-MetadataHandle MetadataManager::Pin(const QueryContext &context, const MetadataPointer &pointer) {
+MetadataHandle MetadataManager::Pin(Context &context, const MetadataPointer &pointer) {
 	D_ASSERT(pointer.index < METADATA_BLOCK_COUNT);
-	while (true) {
-		shared_ptr<BlockHandle> block_handle;
-		{
-			lock_guard<mutex> guard(block_lock);
-			auto entry = blocks.find(UnsafeNumericCast<int64_t>(pointer.block_index));
-			if (entry == blocks.end()) {
-				throw InternalException("Trying to pin block %llu - but the block did not exist", pointer.block_index);
-			}
-			auto &block = entry->second;
-#ifdef DEBUG
-			for (auto &free_block : block.free_blocks) {
-				if (free_block == pointer.index) {
-					throw InternalException("Pinning block %d.%d but it is marked as a free block", block.block_id,
-					                        free_block);
-				}
-			}
-#endif
-			block_handle = block.block;
-		}
-
-		auto buffer_handle = buffer_manager.Pin(block_handle);
-		if (!buffer_handle.IsValid()) {
-			// the handle was replaced by ConvertToTransient while we were pinning it and can no
-			// longer be loaded from disk - retry with the current handle
-			continue;
-		}
-		MetadataHandle handle;
-		handle.pointer.block_index = pointer.block_index;
-		handle.pointer.index = pointer.index;
-		handle.handle = std::move(buffer_handle);
-		return handle;
-	}
-}
-
-void MetadataManager::ConvertToTransient(unique_lock<mutex> &block_lock, MetadataBlock &metadata_block) {
-	D_ASSERT(block_lock.owns_lock());
-	auto old_block = metadata_block.block;
-	block_lock.unlock();
-	// pin the old block
-	auto old_buffer = buffer_manager.Pin(old_block);
-
-	// allocate a new transient block to replace it
-	auto new_buffer = buffer_manager.Allocate(MemoryTag::METADATA, &block_manager, false);
-	auto new_block = new_buffer.GetBlockHandle();
-
-	// copy the data to the transient block
-	memcpy(new_buffer.GetDataMutable(), old_buffer.Ptr(), block_manager.GetBlockSize());
-
-	// the disk block now belongs to the transient block and is rewritten in place by a later
-	// checkpoint - the old handle must not reload it from disk after its buffer is evicted
+	shared_ptr<BlockHandle> block_handle;
 	{
-		auto old_block_lock = old_block->GetMemory().GetLock();
-		old_block->GetMemory().SetDestroyBufferUpon(DestroyBufferUpon::EVICTION);
+		lock_guard<mutex> guard(block_lock);
+		auto entry = blocks.find(UnsafeNumericCast<int64_t>(pointer.block_index));
+		if (entry == blocks.end()) {
+			throw InternalException("Trying to pin block %llu - but the block did not exist", pointer.block_index);
+		}
+		auto &block = entry->second;
+#ifdef DEBUG
+		for (auto &free_block : block.free_blocks) {
+			if (free_block == pointer.index) {
+				throw InternalException("Pinning block %d.%d but it is marked as a free block", block.block_id,
+				                        free_block);
+			}
+		}
+#endif
+		block_handle = block.block;
 	}
 
-	// unregister the old block
-	block_manager.UnregisterBlock(metadata_block.block_id);
-
-	block_lock.lock();
-	metadata_block.block = std::move(new_block);
-	metadata_block.dirty = true;
+	auto buffer_handle = buffer_manager.Pin(block_handle);
+	if (!buffer_handle.IsValid()) {
+		throw InternalException("Failed to pin metadata block %llu", pointer.block_index);
+	}
+	MetadataHandle handle;
+	handle.pointer.block_index = pointer.block_index;
+	handle.pointer.index = pointer.index;
+	handle.handle = std::move(buffer_handle);
+	return handle;
 }
 
 block_id_t MetadataManager::AllocateNewBlock(unique_lock<mutex> &block_lock) {
@@ -289,7 +257,7 @@ idx_t MetadataManager::BlockCount() {
 	return blocks.size();
 }
 
-void MetadataManager::Flush(QueryContext context) {
+void MetadataManager::Flush(Context &context) {
 	// Write the blocks of the metadata manager to disk.
 	const idx_t total_metadata_size = GetMetadataBlockSize() * METADATA_BLOCK_COUNT;
 
@@ -307,27 +275,26 @@ void MetadataManager::Flush(QueryContext context) {
 		// zero-initialize the few leftover bytes
 		memset(handle.GetDataMutable() + total_metadata_size, 0, block_manager.GetBlockSize() - total_metadata_size);
 		D_ASSERT(kv.first == block.block_id);
-		if (block_handle->BlockId() >= MAXIMUM_BLOCK) {
-			// Convert the temporary block to a persistent block.
-			// we cannot use ConvertToPersistent as another thread might still be reading the block
-			// so we use the safe version of ConvertToPersistent
-			auto new_block = block_manager.ConvertToPersistent(context, kv.first, std::move(block_handle),
-			                                                   std::move(handle), ConvertToPersistentMode::THREAD_SAFE);
-
-			guard.lock();
-			block.block = std::move(new_block);
-			guard.unlock();
-		} else {
-			// Already a persistent block, so we only need to write it.
-			D_ASSERT(block.block->BlockId() == block.block_id);
-			block_manager.Write(context, handle.GetFileBuffer(), block.block_id);
+		if (block_handle->BlockId() < MAXIMUM_BLOCK) {
+			// never write to a block the on-disk header can still reference
+			throw InternalException("Dirty metadata blocks must be transient");
 		}
+		// Convert the temporary block to a persistent block.
+		// we cannot use ConvertToPersistent as another thread might still be reading the block
+		// so we use the safe version of ConvertToPersistent
+		auto new_block = block_manager.ConvertToPersistent(context, kv.first, std::move(block_handle),
+		                                                   std::move(handle), ConvertToPersistentMode::THREAD_SAFE);
+
+		guard.lock();
+		block.block = std::move(new_block);
+		guard.unlock();
 		// the block is no longer dirty
 		block.dirty = false;
 	}
 }
 
 void MetadataManager::Write(WriteStream &sink) {
+	lock_guard<mutex> guard(block_lock);
 	sink.Write<uint64_t>(blocks.size());
 	for (auto &kv : blocks) {
 		kv.second.Write(sink);
@@ -356,7 +323,8 @@ void MetadataManager::Read(ReadStream &source) {
 
 void MetadataBlock::Write(WriteStream &sink) {
 	sink.Write<block_id_t>(block_id);
-	sink.Write<idx_t>(FreeBlocksToInteger());
+	// the blocks that wait for older transactions are free on disk
+	sink.Write<idx_t>(FreeBlocksToInteger() | pending_reuse);
 }
 
 idx_t MetadataManager::GetMetadataBlockSize() const {
@@ -401,8 +369,9 @@ void MetadataBlock::FreeBlocksFromInteger(idx_t free_list) {
 	free_blocks = BlocksFromInteger(free_list);
 }
 
-void MetadataManager::MarkBlocksAsModified() {
+unordered_map<block_id_t, idx_t> MetadataManager::MarkBlocksAsModified(bool has_readers) {
 	unique_lock<mutex> guard(block_lock);
+	unordered_map<block_id_t, idx_t> freed_blocks;
 	// for any blocks that were modified in the last checkpoint - set them to free blocks currently
 	for (auto &kv : modified_blocks) {
 		auto block_id = kv.first;
@@ -410,6 +379,12 @@ void MetadataManager::MarkBlocksAsModified() {
 		auto entry = blocks.find(block_id);
 		D_ASSERT(entry != blocks.end());
 		auto &block = entry->second;
+		if (has_readers && modified_list != 0) {
+			// free on disk only: reused once those transactions have ended
+			block.pending_reuse |= modified_list;
+			freed_blocks[block_id] = modified_list;
+			continue;
+		}
 		idx_t current_free_blocks = block.FreeBlocksToInteger();
 		// merge the current set of free blocks with the modified blocks
 		idx_t new_free_blocks = current_free_blocks | modified_list;
@@ -430,9 +405,23 @@ void MetadataManager::MarkBlocksAsModified() {
 
 	for (auto &kv : blocks) {
 		auto &block = kv.second;
-		idx_t free_list = block.FreeBlocksToInteger();
+		idx_t free_list = block.FreeBlocksToInteger() | block.pending_reuse;
 		idx_t occupied_list = ~free_list;
 		modified_blocks[block.block_id] = occupied_list;
+	}
+	return freed_blocks;
+}
+
+void MetadataManager::ReuseFreedBlocks(const unordered_map<block_id_t, idx_t> &freed_blocks) {
+	lock_guard<mutex> guard(block_lock);
+	for (auto &freed : freed_blocks) {
+		auto entry = blocks.find(freed.first);
+		if (entry == blocks.end()) {
+			throw InternalException("ReuseFreedBlocks - Block id %llu not found in blocks", freed.first);
+		}
+		auto &block = entry->second;
+		block.FreeBlocksFromInteger(block.FreeBlocksToInteger() | freed.second);
+		block.pending_reuse &= ~freed.second;
 	}
 }
 
@@ -534,10 +523,6 @@ vector<shared_ptr<BlockHandle>> MetadataManager::GetBlocks() const {
 		result.push_back(entry.second.block);
 	}
 	return result;
-}
-
-block_id_t MetadataManager::PeekNextBlockId() const {
-	return block_manager.PeekFreeBlockId();
 }
 
 block_id_t MetadataManager::GetNextBlockId() const {

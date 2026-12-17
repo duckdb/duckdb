@@ -50,7 +50,7 @@ class SchemaScanFilters;
 
 class AttachedDatabase;
 class ClientContext;
-class QueryContext;
+class Context;
 class Transaction;
 
 class AggregateFunctionCatalogEntry;
@@ -89,9 +89,9 @@ class SQLStatement;
 //!  - IS_REMOTE: this catalog represents data hosted on a remote server. Drives generic
 //!    accommodations (e.g. CheckAmbiguousCatalogOrSchema skips schema lookups, database_manager
 //!    counts attached remote catalogs).
-//!  - EXECUTE_QUERY_NODE: `RemoteExecute(QueryNode)` is implemented; the RemotePushdownOptimizer
+//!  - EXECUTE_QUERY_NODE: `RemoteExecute(QueryNode)` is implemented; the RemoteBindAnalyzer
 //!    may push down structured queries to this catalog.
-//!  - EXECUTE_STATEMENT: `RemoteExecute(SQLStatement)` is implemented; the RemotePushdownOptimizer
+//!  - EXECUTE_STATEMENT: `RemoteExecute(SQLStatement)` is implemented; the RemoteBindAnalyzer
 //!    may push down non-query statements (DDL) to this catalog.
 //!  - CONNECT: `RemoteExecute(string)` is implemented; the CONNECT chokepoint may route raw SQL
 //!    to this catalog.
@@ -300,9 +300,11 @@ public:
 	          OnEntryNotFound if_not_found);
 	//! Scans all the schemas in the system one-by-one, invoking the callback for each entry
 	DUCKDB_API virtual void ScanSchemas(ClientContext &context, std::function<void(SchemaCatalogEntry &)> callback) = 0;
-	//! The schemas a system catalog scan (duckdb_tables, duckdb_views) visits in this catalog, given the filters
-	//! pushed down on the schema identity columns. Lists every schema and keeps those the filters accept. A catalog
-	//! may override this to avoid the listing; it must return every schema the filters accept and may return more.
+	//! The schemas a system catalog scan (such as duckdb_tables) visits in this catalog, given the filters pushed down
+	//! on the schema identity columns. Lists every schema and keeps those the filters accept. A catalog may override
+	//! this to avoid the listing; it must return every schema the filters accept and may return more. A schema_name
+	//! filter is evaluated on the schema's own name, so with nested schemas it accepts every schema with that leaf
+	//! name at any depth.
 	DUCKDB_API virtual vector<reference<SchemaCatalogEntry>> GetSchemasForScan(ClientContext &context,
 	                                                                           const SchemaScanFilters &filters);
 

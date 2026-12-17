@@ -110,24 +110,14 @@ struct ValueConverter {
 		}
 	}
 
+	//! An ARRAY whose elements have different types is a LIST of VARIANT values, copied from the stored values
 	static Value VisitArray(const UnifiedVariantVectorData &variant, idx_t row, const VariantNestedData &nested_data,
-	                        idx_t depth) {
-		auto array_items = VariantVisitor<ValueConverter>::VisitArrayItems(variant, row, nested_data, depth);
-		if (array_items.empty()) {
-			return Value::LIST(LogicalType::VARIANT(), std::move(array_items));
-		}
-		auto &child_type = array_items[0].type();
-		for (idx_t i = 1; i < array_items.size(); i++) {
-			if (child_type != array_items[i].type()) {
-				return Value::LIST(LogicalType::VARIANT(), std::move(array_items));
-			}
-		}
-		return Value::LIST(child_type, std::move(array_items));
-	}
+	                        idx_t depth);
 
 	static Value VisitObject(const UnifiedVariantVectorData &variant, idx_t row, const VariantNestedData &nested_data,
 	                         idx_t depth) {
-		auto object_children = VariantVisitor<ValueConverter>::VisitObjectItems(variant, row, nested_data, depth);
+		auto object_children = VariantVisitor<ValueConverter>::VisitObjectItems(variant, row, nested_data, depth,
+		                                                                        VariantIterationOrder::LEXICOGRAPHIC);
 		if (object_children.size() == 1 && object_children[0].first.empty()) {
 			// an empty key can't be a STRUCT member name (it would become a TUPLE) - use a MAP instead
 			auto &child = object_children[0].second;
@@ -136,8 +126,8 @@ struct ValueConverter {
 		return Value::STRUCT(std::move(object_children));
 	}
 
-	static Value VisitDefault(VariantLogicalType type_id, const_data_ptr_t) {
-		throw InternalException("VariantLogicalType(%s) not handled", EnumUtil::ToString(type_id));
+	static Value VisitDefault(const LogicalType &type, const_data_ptr_t) {
+		throw InternalException("VariantLogicalType(%s) not handled", type.ToString());
 	}
 };
 

@@ -106,10 +106,6 @@ struct CSVReaderOptions {
 	//! Result size of sniffing phases
 	static constexpr idx_t sniff_size = 2048;
 
-	//! In case this is a glob or list of multiple files, how many shall be used to sniff.
-	//! -1 means all
-	int64_t files_to_sniff = 10;
-
 	//! Number of sample chunks used in auto-detection
 	idx_t sample_size_chunks = 20480 / sniff_size;
 	//! Consider all columns to be of type varchar
@@ -152,31 +148,25 @@ struct CSVReaderOptions {
 	//! If this reader is a multifile reader
 	bool multi_file_reader = false;
 
-	void SetCompression(const string &compression);
+	void SetCompression(Context &context, const string &compression);
 
 	bool GetHeader() const;
 	void SetHeader(bool has_header);
 
-	string GetEscape() const;
 	void SetEscape(const string &escape);
 
 	idx_t GetSkipRows() const;
 	void SetSkipRows(int64_t rows);
 
 	void SetQuote(const string &quote);
-	string GetQuote() const;
 	void SetComment(const string &comment);
-	string GetComment() const;
 	void SetDelimiter(const string &delimiter);
-	string GetDelimiter() const;
 
 	//! If we can safely ignore errors (i.e., they are being ignored and not being stored in a rejects table)
 	bool IgnoreErrors() const;
 
-	string GetNewline() const;
 	void SetNewline(const string &input);
 
-	bool GetRFC4180() const;
 	void SetRFC4180(bool rfc4180);
 
 	CSVOption<char> GetSingleByteDelimiter() const;
@@ -193,7 +183,6 @@ struct CSVReaderOptions {
 	                   const vector<Identifier> &expected_names);
 	void SetWriteOption(Context &context, const Identifier &loption, const Value &value);
 	void SetDateFormat(LogicalTypeId type, const string &format, bool read_format);
-	void ToNamedParameters(named_parameter_map_t &out) const;
 	void FromNamedParameters(const named_argument_map_t &in, ClientContext &context, MultiFileOptions &file_options);
 	void ParseOption(ClientContext &context, const Identifier &key, const Value &val);
 	//! Verify options are not conflicting

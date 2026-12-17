@@ -41,6 +41,8 @@ unique_ptr<BaseStatistics> StatisticsPropagator::PropagateExpressionStatistics(
 
 void StatisticsPropagator::ReplaceWithEmptyResult(unique_ptr<LogicalOperator> &node) {
 	node = make_uniq<LogicalEmptyResult>(std::move(node));
+	// A parent may retain this replacement as an already propagated child.
+	node->ResolveOperatorTypesFromChildren();
 }
 
 unique_ptr<NodeStatistics> StatisticsPropagator::PropagateChildren(LogicalOperator &node,
@@ -75,10 +77,12 @@ void StatisticsPropagator::RelaxJoinConditionVerificationStats(Expression &expr)
 unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalOperator &node,
                                                                      unique_ptr<LogicalOperator> &node_ptr) {
 	propagation_path.emplace_back(node_ptr);
+	optional_ptr<LogicalOperator> original_node(node);
 	unique_ptr<NodeStatistics> result;
+	optional_idx input_max_cardinality;
 	switch (node.type) {
 	case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY:
-		result = PropagateStatistics(node.Cast<LogicalAggregate>(), node_ptr);
+		result = PropagateStatistics(node.Cast<LogicalAggregate>(), node_ptr, input_max_cardinality);
 		break;
 	case LogicalOperatorType::LOGICAL_COPY_TO_FILE:
 		result = PropagateStatistics(node.Cast<LogicalCopyToFile>(), node_ptr);
@@ -135,11 +139,14 @@ unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalOper
 		result = PropagateChildren(node, node_ptr);
 	}
 
-	if (mode == StatisticsPropagationMode::FULL &&
+	// Children have been propagated; only this operator's output types need refreshing.
+	node_ptr->ResolveOperatorTypesFromChildren();
+	// A child that replaced this operator (e.g., below a removed LIMIT) went through Compress in its own call
+	if (original_node == node_ptr && mode == StatisticsPropagationMode::FULL &&
 	    !optimizer.OptimizerDisabled(OptimizerType::COMPRESSED_MATERIALIZATION)) {
 		// compress data based on statistics for materializing operators
 		CompressedMaterialization compressed_materialization(optimizer, *root, propagation_path, statistics_map);
-		compressed_materialization.Compress(node_ptr);
+		compressed_materialization.Compress(node_ptr, input_max_cardinality);
 	}
 
 	propagation_path.pop_back();
@@ -147,7 +154,12 @@ unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalOper
 }
 
 unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(unique_ptr<LogicalOperator> &node_ptr) {
-	return PropagateStatistics(*node_ptr, node_ptr);
+	auto result = PropagateStatistics(*node_ptr, node_ptr);
+	if (propagation_path.empty() && Settings::Get<DebugVerifyColumnBindingsSetting>(context)) {
+		// Check our bottom-up invariant before the ordinary plan verifier can repair stale types.
+		node_ptr->VerifyOperatorTypes();
+	}
+	return result;
 }
 
 unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalCopyToFile &op,

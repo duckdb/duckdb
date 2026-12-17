@@ -16,6 +16,7 @@
 #include "duckdb/common/multi_file/multi_file_list.hpp"
 #include "duckdb/common/windows_undefs.hpp"
 #include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/execution/scan_filter_executor.hpp"
 #include "duckdb/common/table_column.hpp"
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/parallel/scan_read_ahead.hpp"
@@ -150,6 +151,8 @@ struct MultiFileReaderData {
 	MultiFileConstantMap constant_map;
 	//! The set of expressions that should be evaluated to obtain the final result
 	vector<unique_ptr<Expression>> expressions;
+	//! Predicates that need the values produced by FinalizeChunk for this file.
+	unique_ptr<Expression> filter_after_mapping;
 	//! Extra columns required by FinalizeChunk for this file, appended after any global extra columns
 	//! Is only allowed to be populated when MultiFileReaderGlobalState::supports_local_extra_columns is set
 	vector<LogicalType> extra_columns;
@@ -163,6 +166,8 @@ struct MultiFileReaderData {
 	//! (only set when file_state is UNOPENED) the file to be opened
 	OpenFileInfo file_to_be_opened;
 };
+
+enum class MultiFileScheduling { UNINITIALIZED, DIRECT, ORDERED, AFFINITY };
 
 struct MultiFileGlobalState : public GlobalTableFunctionState {
 	explicit MultiFileGlobalState(MultiFileList &file_list_p);
@@ -190,7 +195,7 @@ struct MultiFileGlobalState : public GlobalTableFunctionState {
 	//! Number of files that were actually opened by the scan
 	atomic<idx_t> files_opened = 0;
 	//! Index of the lowest file we know we have completely read
-	mutable idx_t completed_file_index = 0;
+	mutable atomic<idx_t> completed_file_index {0};
 	//! The current set of readers
 	vector<unique_ptr<MultiFileReaderData>> readers;
 
@@ -205,6 +210,8 @@ struct MultiFileGlobalState : public GlobalTableFunctionState {
 	unique_ptr<GlobalTableFunctionState> global_state;
 
 	unique_ptr<ScanReadAhead> read_ahead;
+	//! Scheduling is fixed by the first local initialization, when pipeline ordering is known.
+	MultiFileScheduling scheduling = MultiFileScheduling::UNINITIALIZED;
 	ScanStatePool<LocalTableFunctionState> state_pool;
 
 	optional_ptr<const PhysicalOperator> op;
@@ -241,7 +248,20 @@ enum class MultiFileClaimResult : uint8_t {
 };
 
 //! A single, independently schedulable unit of scan work (e.g. one Parquet row group of one file)
-struct MultiFileScanJobState {
+struct MultiFileScanJob : public ScanReadAheadJob {
+	//! Conservative reader/decode-state estimate, separate from the scheduled I/O bytes.
+	static constexpr idx_t ESTIMATED_MEMORY = 16ULL * 1024 * 1024;
+
+	~MultiFileScanJob() override {
+		SettleIO();
+	}
+	optional_idx ResolveAffinity() override {
+		return reader->GetScanAffinity(*scan_state);
+	}
+	idx_t GetMemoryUsage() const override {
+		return ESTIMATED_MEMORY;
+	}
+
 	//! The reader producing this job
 	shared_ptr<BaseFileReader> reader;
 	//! Per-file data for the reader
@@ -252,6 +272,16 @@ struct MultiFileScanJobState {
 	unique_ptr<LocalTableFunctionState> scan_state;
 };
 
+//! The logical columns a projected scan must convert before evaluating its row predicate.
+struct MultiFileFilterProjection {
+	DUCKDB_API MultiFileFilterProjection(ClientContext &context, const MultiFileReaderData &reader_data,
+	                                     const MultiFileGlobalState &gstate, ExpressionExecutor &mapping_executor);
+
+	DataChunk chunk;
+	unique_ptr<Expression> filter;
+	vector<column_t> output_columns;
+};
+
 struct MultiFileLocalState : public LocalTableFunctionState {
 public:
 	explicit MultiFileLocalState(ClientContext &context) : executor(context) {
@@ -259,7 +289,7 @@ public:
 
 public:
 	//! The job currently being scanned by this thread
-	unique_ptr<ScanReadAheadJobWrapper<MultiFileScanJobState>> job;
+	unique_ptr<MultiFileScanJob> job;
 	//! Job's state
 	MultiFileJobState job_state = MultiFileJobState::NONE;
 	//! The chunk written to by the reader, handed to FinalizeChunk to transform to the global schema
@@ -270,6 +300,8 @@ public:
 	idx_t scan_chunk_file_index = DConstants::INVALID_INDEX;
 	//! The executor to transform scan_chunk into the final result with FinalizeChunk
 	ExpressionExecutor executor;
+	unique_ptr<MultiFileFilterProjection> filter_projection;
+	unique_ptr<ScanFilterExecutor> filter_after_mapping;
 	//! Number of rows scanned by this thread (for profiling)
 	idx_t rows_scanned = 0;
 	//! FinalizeScan may have no job, here's a special batch index for it

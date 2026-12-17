@@ -1,0 +1,66 @@
+# name: test/optimizer/domain_lineage_plan.test
+# description: Composite recovery uses shared key ancestry without crossing a filtering producer
+# group: [optimizer]
+
+statement ok
+CREATE TABLE lineage_facts AS SELECT i%4 k, i%4 other FROM range(4) t(i);
+
+statement ok
+CREATE TABLE lineage_keys AS SELECT i k FROM range(4) t(i);
+
+query II
+EXPLAIN (FORMAT JSON)
+WITH source AS MATERIALIZED (SELECT * FROM lineage_keys),
+p AS MATERIALIZED (SELECT k a, k b FROM source),
+q AS MATERIALIZED (SELECT a, a c FROM p)
+SELECT d.a, r.n
+FROM q d LEFT JOIN (
+    SELECT keys.a, keys.c, coalesce(agg.n, 0) n
+    FROM (SELECT a, c FROM q GROUP BY a, c) keys LEFT JOIN (
+        SELECT f.k, f.other, count(*) n FROM lineage_facts f
+        SEMI JOIN p ON f.k=p.a AND f.other=p.b GROUP BY f.k, f.other
+    ) agg ON keys.a IS NOT DISTINCT FROM agg.k AND keys.c IS NOT DISTINCT FROM agg.other
+) r ON d.a IS NOT DISTINCT FROM r.a AND d.c IS NOT DISTINCT FROM r.c
+ORDER BY ALL;
+----
+physical_plan	<!REGEX>:[\s\S]*"Join Type": "(RIGHT_)?SEMI"[\s\S]*
+
+query II
+EXPLAIN (FORMAT JSON)
+WITH source AS MATERIALIZED (SELECT * FROM lineage_keys),
+p AS MATERIALIZED (SELECT k a, k b FROM source WHERE k<2),
+q AS MATERIALIZED (SELECT k a, k c FROM source)
+SELECT d.a, r.n
+FROM q d LEFT JOIN (
+    SELECT keys.a, keys.c, coalesce(agg.n, 0) n
+    FROM (SELECT a, c FROM q GROUP BY a, c) keys LEFT JOIN (
+        SELECT f.k, f.other, count(*) n FROM lineage_facts f
+        SEMI JOIN p ON f.k=p.a AND f.other=p.b GROUP BY f.k, f.other
+    ) agg ON keys.a IS NOT DISTINCT FROM agg.k AND keys.c IS NOT DISTINCT FROM agg.other
+) r ON d.a IS NOT DISTINCT FROM r.a AND d.c IS NOT DISTINCT FROM r.c
+ORDER BY ALL;
+----
+physical_plan	<REGEX>:[\s\S]*"Join Type": "(RIGHT_)?SEMI"[\s\S]*
+
+statement ok
+SET disabled_optimizers='duplicate_eliminated_domain';
+
+query II
+EXPLAIN (FORMAT JSON)
+WITH source AS MATERIALIZED (SELECT * FROM lineage_keys),
+p AS MATERIALIZED (SELECT k a, k b FROM source),
+q AS MATERIALIZED (SELECT a, a c FROM p)
+SELECT d.a, r.n
+FROM q d LEFT JOIN (
+    SELECT keys.a, keys.c, coalesce(agg.n, 0) n
+    FROM (SELECT a, c FROM q GROUP BY a, c) keys LEFT JOIN (
+        SELECT f.k, f.other, count(*) n FROM lineage_facts f
+        SEMI JOIN p ON f.k=p.a AND f.other=p.b GROUP BY f.k, f.other
+    ) agg ON keys.a IS NOT DISTINCT FROM agg.k AND keys.c IS NOT DISTINCT FROM agg.other
+) r ON d.a IS NOT DISTINCT FROM r.a AND d.c IS NOT DISTINCT FROM r.c
+ORDER BY ALL;
+----
+physical_plan	<REGEX>:[\s\S]*"Join Type": "(RIGHT_)?SEMI"[\s\S]*
+
+statement ok
+RESET disabled_optimizers;

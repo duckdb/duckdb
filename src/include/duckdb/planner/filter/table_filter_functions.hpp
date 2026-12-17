@@ -25,6 +25,8 @@ class BaseStatistics;
 class Expression;
 class PrefixRangeFilter;
 struct DynamicFilterData;
+struct ExecuteFunctionState;
+class BoundConjunctionExpression;
 
 struct SelectivityOptionalFilterState final : public TableFilterState {
 	enum class FilterStatus { ACTIVE, PAUSED_DUE_TO_HIGH_SELECTIVITY };
@@ -68,6 +70,8 @@ void GetThresholdAndVectorsToCheck(SelectivityOptionalFilterType type, float &se
 
 unique_ptr<Expression> CreateOptionalFilterExpression(unique_ptr<Expression> child_expr,
                                                       const LogicalType &target_type);
+//! Substitute an optional predicate's argument-local references with its actual input expressions.
+unique_ptr<Expression> ExpandOptionalFilterExpression(const BoundFunctionExpression &expression);
 unique_ptr<Expression> CreateSelectivityOptionalFilterExpression(unique_ptr<Expression> child_expr,
                                                                  const LogicalType &target_type,
                                                                  float selectivity_threshold, idx_t n_vectors_to_check);
@@ -93,10 +97,29 @@ struct TableFilterFunctions {
 //! describes a complete key set, so only a sealed filter may be looked up or handed to a scan.
 class BloomFilter {
 public:
+	class ReadView {
+	public:
+		ReadView(const uint64_t *buffer, uint64_t bitmask) : buffer(buffer), bitmask(bitmask) {
+		}
+
+		bool LookupOne(hash_t hash) const;
+		idx_t LookupHashes(const Vector &hashes, SelectionVector &result, idx_t count) const;
+		idx_t LookupHashes(const Vector &hashes, const SelectionVector &sel, SelectionVector &result,
+		                   idx_t count) const;
+
+		//! Select rows matching either bitmap and count matches of the first arm for its adaptive policy.
+		idx_t LookupDisjunction(const ReadView &other, const Vector &hashes, SelectionVector &matches, idx_t count,
+		                        idx_t &first_hits) const;
+
+	private:
+		bool ShouldPrefetch(idx_t count) const;
+		const uint64_t *buffer;
+		uint64_t bitmask;
+	};
+
 	//! Deferred buffers must be cleared through InitializeRange before inserting any keys.
 	enum class Initialization { IMMEDIATE, DEFERRED };
 
-	BloomFilter() = default;
 	//! Cap the bitmap size without reducing its desired bits per key.
 	void Initialize(ClientContext &context_p, idx_t number_of_rows,
 	                idx_t max_bitmap_bytes = NumericLimits<idx_t>::Maximum(),
@@ -120,12 +143,30 @@ public:
 	//! spare capacity, and marks the filter complete.
 	void Seal(ClientContext &context);
 
+	idx_t GetBitmapSize() const {
+		return num_sectors * sizeof(uint64_t);
+	}
+	idx_t GetAllocationSize() const {
+		return buf_.GetSize();
+	}
+	idx_t GetMemoryBudget() const {
+		return memory_budget;
+	}
+	//! Completed buffers may be replaced only before publication.
+	void CopyBuffer(ClientContext &context, HugeAllocation &buffer) const;
+	void ReplaceBuffer(HugeAllocation buffer);
+	void InstallReadCopy(HugeAllocation buffer);
+	ReadView GetReadView(idx_t buffer_index = 0) const;
+
 	//! Allocation and geometry are configured; only a sealed filter is ready for lookup.
 	bool IsInitialized() const {
 		return initialized;
 	}
 	bool IsSealed() const {
 		return sealed;
+	}
+	bool CanPublish() const {
+		return sealed && useful;
 	}
 	//! Whether the sealed filter still rejects enough for pushing it into a scan to pay off
 	bool IsUseful() const {
@@ -142,19 +183,18 @@ public:
 	}
 
 	static idx_t GetNumberOfSectors(idx_t number_of_rows);
+	static idx_t GetRequiredAllocationSize(idx_t number_of_rows, idx_t max_bitmap_bytes);
 
 private:
-	//! Halves the filter until only new_num_sectors sectors remain. Bit-exact with a filter that was built at
-	//! the smaller size from the start, because the sector index is the low bits of the hash and the bits set
-	//! within a sector are taken from the high bits.
+	//! Combine sectors whose indices differ only in bits discarded by the new sector mask.
+	//! The bit positions within each sector stay the same.
 	void Fold(idx_t new_num_sectors);
 	//! Fraction of bits that are set, over the sectors currently in use
 	double Density() const;
 
 private:
 	idx_t num_sectors;
-	//! Sector capacity of buf_, so an unpublished filter can be reused across recursive iterations
-	idx_t allocated_sectors = 0;
+	idx_t memory_budget = 0;
 	uint64_t bitmask; // num_sectors - 1 -> used to get the sector offset
 
 	bool initialized = false;
@@ -164,16 +204,27 @@ private:
 	Initialization initialization = Initialization::IMMEDIATE;
 	HugeAllocation buf_;
 	uint64_t *bf;
+	HugeAllocation read_copy;
 };
+
+//! Captured by the producer; a missing group selects the primary buffer.
+struct BloomFilterReadLocality {
+	idx_t shard_count = 1;
+	optional_idx replica_group;
+};
+
+BloomFilter::ReadView GetBloomFilterReadView(const BloomFilter &filter, const BloomFilterReadLocality &locality);
 
 //! FunctionData for bloom filter internal function
 struct BloomFilterFunctionData : public FunctionData {
 	BloomFilterFunctionData(shared_ptr<const BloomFilter> filter_p, bool filters_null_values_p,
 	                        const string &key_column_name_p, const LogicalType &key_type_p,
-	                        float selectivity_threshold_p, idx_t n_vectors_to_check_p);
+	                        float selectivity_threshold_p, idx_t n_vectors_to_check_p,
+	                        BloomFilterReadLocality locality_p = {});
 
 	//! Published filters are shared and immutable: the hash table may drop its own reference at any time
 	shared_ptr<const BloomFilter> filter;
+	BloomFilterReadLocality locality;
 	bool filters_null_values;
 	string key_column_name;
 	LogicalType key_type;
@@ -223,12 +274,24 @@ public:
 		D_ASSERT(IsInitialized());
 		published = true;
 	}
+	//! Read a completed perfect-hash membership bitmap without copying its words.
+	static unique_ptr<PrefixRangeFilter> FromMembershipBitmap(const Value &min, idx_t domain_size,
+	                                                          shared_ptr<const HugeAllocation> words);
 	static bool SupportedType(const LogicalType &type);
 	static unique_ptr<PrefixRangeFilter> CreatePrefixRangeFilter(const LogicalType &key_type);
+	//! Allocation required for a numeric bitmap with one bit per key; zero if its word indices would overflow.
+	static idx_t ExactBitmapSize(uhugeint_t span);
 	static bool TryComputeSpan(const Value &lower_bound, const Value &upper_bound, uhugeint_t &result);
 
 private:
 	bool published = false;
+};
+
+enum class PrefixRangeFilterMode {
+	MATCHES,
+	MATCHES_OR_NULL,
+	//! An anti scan keeps misses, including NULL. Each value in the range must have its own bit.
+	EXACT_MISSES
 };
 
 //! FunctionData for prefix range internal function
@@ -237,8 +300,12 @@ struct PrefixRangeFunctionData : public FunctionData {
 	                        const string &key_column_name_p, const LogicalType &key_type_p,
 	                        float selectivity_threshold_p, idx_t n_vectors_to_check_p);
 
-	optional_ptr<PrefixRangeFilter> filter;
-	bool filters_null_values;
+	PrefixRangeFunctionData(optional_ptr<PrefixRangeFilter> filter_p, PrefixRangeFilterMode mode_p,
+	                        const string &key_column_name_p, const LogicalType &key_type_p,
+	                        float selectivity_threshold_p, idx_t n_vectors_to_check_p);
+
+	optional_ptr<const PrefixRangeFilter> filter;
+	PrefixRangeFilterMode mode;
 	string key_column_name;
 	LogicalType key_type;
 	float selectivity_threshold;
@@ -306,9 +373,18 @@ struct SelectivityOptionalFilterFunctionData : public FunctionData {
 struct BloomFilterScalarFun : public TableFilterBloomFilterFun {
 	using TableFilterBloomFilterFun::GetFunction;
 	static constexpr const char *NAME = TableFilterBloomFilterFun::Name;
+	static ScalarFunction GetFunction(const vector<LogicalType> &input_types);
 	static ScalarFunction GetFunction(const LogicalType &input_type);
 	static FilterPropagateResult FilterPrune(const FunctionStatisticsPruneInput &input);
 	static string ToString(const string &column_name, const string &key_column_name);
+
+private:
+	friend class ExpressionExecutor;
+	//! Eligible OR arms probe the same ordered tuple of column references.
+	static bool CanShareProbeHashes(const BoundConjunctionExpression &expr);
+	static optional_idx TrySelectDisjunction(const DataChunk &keys, ExecuteFunctionState &first,
+	                                         ExecuteFunctionState &second, optional_ptr<const SelectionVector> sel,
+	                                         SelectionVector &true_sel, optional_ptr<SelectionVector> false_sel);
 };
 
 //! Factory for prefix range internal function
@@ -317,7 +393,7 @@ struct PrefixRangeScalarFun : public TableFilterPrefixRangeFun {
 	static constexpr const char *NAME = TableFilterPrefixRangeFun::Name;
 	static ScalarFunction GetFunction(const LogicalType &input_type);
 	static FilterPropagateResult FilterPrune(const FunctionStatisticsPruneInput &input);
-	static string ToString(const string &column_name, const string &key_column_name);
+	static string ToString(const string &column_name, const string &key_column_name, PrefixRangeFilterMode mode);
 };
 
 //! Factory for dynamic filter internal function
@@ -334,6 +410,7 @@ struct OptionalFilterScalarFun : public TableFilterOptionalFun {
 	using TableFilterOptionalFun::GetFunction;
 	static constexpr const char *NAME = TableFilterOptionalFun::Name;
 	static ScalarFunction GetFunction(const LogicalType &input_type);
+	static ScalarFunction GetFunction(vector<LogicalType> input_types);
 	static FilterPropagateResult FilterPrune(const FunctionStatisticsPruneInput &input);
 	static string ToString(const string &child_filter_string);
 };
