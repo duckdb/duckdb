@@ -603,7 +603,6 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 			D_ASSERT(held_commit_lock.owns_lock());
 			// unlock the transaction lock while we are writing to the WAL
 			t_lock.unlock();
-			preopened_checkpoint_connection.reset();
 			error = transaction.WriteToWAL(context, db, commit_state);
 			wal_written = true;
 			t_lock.lock();

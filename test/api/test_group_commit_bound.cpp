@@ -577,8 +577,24 @@ TEST_CASE("A commit that skips the WAL is not visible before its checkpoint comp
 		Connection waiter2(*gated.db);
 		unique_ptr<QueryResult> w1_res;
 		unique_ptr<QueryResult> w2_res;
-		std::thread w1([&]() { w1_res = waiter1.Query("SELECT count(*) FROM t"); });
-		std::thread w2([&]() { w2_res = waiter2.Query("SELECT count(*) FROM t"); });
+		mutex waiter_done_lock;
+		std::condition_variable waiter_done_cv;
+		idx_t waiters_finished = 0;
+		auto notify_waiter_done = [&]() {
+			{
+				lock_guard<mutex> guard(waiter_done_lock);
+				++waiters_finished;
+			}
+			waiter_done_cv.notify_all();
+		};
+		std::thread w1([&]() {
+			w1_res = waiter1.Query("SELECT count(*) FROM t");
+			notify_waiter_done();
+		});
+		std::thread w2([&]() {
+			w2_res = waiter2.Query("SELECT count(*) FROM t");
+			notify_waiter_done();
+		});
 		struct MultiWaiterJoinGuard {
 			GatedCheckpointDatabase &gated_db;
 			std::thread &t1;
@@ -600,6 +616,10 @@ TEST_CASE("A commit that skips the WAL is not visible before its checkpoint comp
 		REQUIRE(main_tm.WaitForCheckpointStallWaiters(2));
 		waiter1.Interrupt();
 		waiter2.Interrupt();
+		{
+			unique_lock<mutex> guard(waiter_done_lock);
+			REQUIRE(waiter_done_cv.wait_for(guard, std::chrono::seconds(15), [&]() { return waiters_finished == 2; }));
+		}
 		w1.join();
 		w2.join();
 		REQUIRE_FAIL(w1_res);
@@ -658,6 +678,42 @@ TEST_CASE("A commit that skips the WAL is not visible before its checkpoint comp
 		Connection reopened_verify(*gated.db);
 		REQUIRE(ScalarValue(reopened_verify, "SELECT count(*) FROM t") == committed_before);
 	}
+
+	// 5) Failed WAL-skipping checkpoint on an attached database scopes invalidation to that database and recovers on
+	// DETACH + ATTACH
+	auto attached_path = TestCreatePath("skip_wal_attached_fail.db");
+	DeleteDatabase(attached_path);
+	{
+		auto fs = make_uniq<GatedCheckpointWriteFileSystem>("skip_wal_attached_fail.db");
+		auto *att_gate = fs.get();
+		DBConfig config;
+		config.file_system = make_uniq<VirtualFileSystem>(std::move(fs));
+		DuckDB host_db(nullptr, &config);
+		Connection host_con(host_db);
+		REQUIRE_NO_FAIL(host_con.Query("ATTACH '" + attached_path + "' AS att_db"));
+		REQUIRE_NO_FAIL(host_con.Query("CREATE TABLE att_db.t(i INTEGER)"));
+		REQUIRE_NO_FAIL(host_con.Query("INSERT INTO att_db.t VALUES (7)"));
+		REQUIRE_NO_FAIL(host_con.Query("CHECKPOINT att_db"));
+		REQUIRE_NO_FAIL(host_con.Query("SET checkpoint_threshold='1KB'"));
+		REQUIRE_NO_FAIL(host_con.Query("SET auto_checkpoint_skip_wal_threshold=1024"));
+
+		att_gate->Arm(true);
+		std::atomic<bool> att_writer_failed {false};
+		std::thread att_writer([&]() {
+			Connection wcon(host_db);
+			att_writer_failed = wcon.Query("INSERT INTO att_db.t SELECT range FROM range(5000)")->HasError();
+		});
+		REQUIRE(att_gate->WaitUntilParked());
+		att_gate->Release();
+		att_writer.join();
+		REQUIRE(att_writer_failed.load());
+		REQUIRE_FAIL(host_con.Query("SELECT count(*) FROM att_db.t"));
+		REQUIRE_NO_FAIL(host_con.Query("DETACH att_db"));
+		REQUIRE_NO_FAIL(host_con.Query("ATTACH '" + attached_path + "' AS att_db"));
+		REQUIRE(ScalarValue(host_con, "SELECT count(*) FROM att_db.t") == 1);
+		REQUIRE_NO_FAIL(host_con.Query("DETACH att_db"));
+	}
+	DeleteDatabase(attached_path);
 }
 
 TEST_CASE("Internal checkpoint connection callbacks and setup failures do not deadlock or expose lost rows",
@@ -683,7 +739,14 @@ TEST_CASE("Internal checkpoint connection callbacks and setup failures do not de
 			}
 		}
 		void OnConnectionUnregistered(ClientContext &context) override {
-			if (context.GetConnectionType() == ConnectionType::INTERNAL && query_on_callbacks && query_con) {
+			if (context.GetConnectionType() != ConnectionType::INTERNAL) {
+				return;
+			}
+			if (write_on_close.exchange(false)) {
+				Connection write_con(*context.db);
+				write_close_ok = !write_con.Query("INSERT INTO close_log VALUES (1)")->HasError();
+			}
+			if (query_on_callbacks && query_con) {
 				auto res = query_con->Query("SELECT count(*) FROM t");
 				if (!res->HasError()) {
 					unregistered_count = res->Collection().GetValue(0, 0).GetValue<idx_t>();
@@ -693,6 +756,8 @@ TEST_CASE("Internal checkpoint connection callbacks and setup failures do not de
 		DatabaseInstance *instance = nullptr;
 		std::atomic<bool> fail_open {false};
 		std::atomic<bool> query_on_callbacks {false};
+		std::atomic<bool> write_on_close {false};
+		std::atomic<bool> write_close_ok {false};
 		Connection *query_con = nullptr;
 		std::atomic<idx_t> opened_count {0};
 		std::atomic<idx_t> unregistered_count {0};
@@ -718,7 +783,7 @@ TEST_CASE("Internal checkpoint connection callbacks and setup failures do not de
 		REQUIRE_NO_FAIL(con.Query("SET auto_checkpoint_skip_wal_threshold=1024"));
 
 		// 1) Failure opening internal checkpoint connection happens before AppendLocalStorage so a teardown's
-		// committed WAL entry is not truncated on unwind; close immediately without a checkpoint and verify WAL replay
+		// committed WAL entry is not truncated on unwind. Close immediately without a checkpoint and verify WAL replay.
 		REQUIRE_NO_FAIL(con.Query("CREATE SEQUENCE survive_seq"));
 		REQUIRE_NO_FAIL(
 		    con.Query("CREATE MACRO fail_open_teardown(h) AS TABLE SELECT nextval('survive_seq') AS status"));
@@ -751,6 +816,19 @@ TEST_CASE("Internal checkpoint connection callbacks and setup failures do not de
 		callback->query_on_callbacks = false;
 		REQUIRE(callback->opened_count.load() == 1);
 		REQUIRE(callback->unregistered_count.load() == 5001);
+
+		// 3) WAL fallback on a large UPDATE while another reader is open destroys the pre-opened connection after
+		// releasing commit and checkpoint locks so a writing close callback finishes without self-blocking.
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE close_log(i INTEGER)"));
+		REQUIRE_NO_FAIL(con.Query("CHECKPOINT"));
+		Connection held_reader(reopened);
+		REQUIRE_NO_FAIL(held_reader.Query("BEGIN"));
+		REQUIRE(ScalarValue(held_reader, "SELECT count(*) FROM t") == 5001);
+		callback->write_on_close = true;
+		REQUIRE_NO_FAIL(con.Query("UPDATE t SET i = i + 1"));
+		REQUIRE(callback->write_close_ok.load());
+		REQUIRE_NO_FAIL(held_reader.Query("COMMIT"));
+		REQUIRE(ScalarValue(con, "SELECT count(*) FROM close_log") == 1);
 	}
 
 	{
