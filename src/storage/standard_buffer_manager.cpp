@@ -556,18 +556,86 @@ void StandardBufferManager::WriteTemporaryBuffer(Context &context, MemoryTag tag
 }
 
 bool StandardBufferManager::TryWriteTemporaryBuffer(Context &context, BlockMemory &memory) {
-	if (!HasTemporaryDirectory() ||
-	    !WriteTemporaryBufferInternal(context, memory.GetMemoryTag(), memory.BlockId(), *memory.GetBuffer(), false)) {
+	if (!HasTemporaryDirectory()) {
 		return false;
 	}
-	lock_guard<mutex> guard(droppable_blocks_lock);
-	auto entry = droppable_block_sequence.find(memory.BlockId());
-	if (entry != droppable_block_sequence.end()) {
-		droppable_blocks.erase(entry->second);
+	{
+		lock_guard<mutex> guard(droppable_blocks_lock);
+		if (waiting_required_writes > 0) {
+			// data that has to be written is waiting for room: do not take any
+			return false;
+		}
+		temporary_space_changes_in_flight++;
 	}
-	droppable_block_sequence[memory.BlockId()] = next_spill_sequence;
-	droppable_blocks[next_spill_sequence++] = memory.shared_from_this();
+	bool written = false;
+	try {
+		written =
+		    WriteTemporaryBufferInternal(context, memory.GetMemoryTag(), memory.BlockId(), *memory.GetBuffer(), false);
+	} catch (...) {
+		FinishDroppableWrite(memory, false);
+		throw;
+	}
+	FinishDroppableWrite(memory, written);
+	return written;
+}
+
+void StandardBufferManager::FinishDroppableWrite(BlockMemory &memory, bool written) {
+	{
+		lock_guard<mutex> guard(droppable_blocks_lock);
+		if (written) {
+			auto entry = droppable_block_sequence.find(memory.BlockId());
+			if (entry != droppable_block_sequence.end()) {
+				droppable_blocks.erase(entry->second);
+			}
+			droppable_block_sequence[memory.BlockId()] = next_spill_sequence;
+			droppable_blocks[next_spill_sequence++] = memory.shared_from_this();
+		}
+		temporary_space_changes_in_flight--;
+		temporary_space_generation++;
+	}
+	temporary_space_changed.notify_all();
+}
+
+void StandardBufferManager::FinishTemporarySpaceChange(bool changed) {
+	{
+		lock_guard<mutex> guard(droppable_blocks_lock);
+		temporary_space_changes_in_flight--;
+		if (changed) {
+			temporary_space_generation++;
+		}
+	}
+	temporary_space_changed.notify_all();
+}
+
+bool StandardBufferManager::MakeTemporarySpace(idx_t write_size, bool required, idx_t &generation) {
+	const auto max_swap_space = temporary_directory.handle->GetTempFile().GetMaxSwapSpace();
+	if (max_swap_space.IsValid() && write_size > max_swap_space.GetIndex()) {
+		// does not fit whatever is dropped
+		return false;
+	}
+	if (DropTemporaryFile()) {
+		return true;
+	}
+	if (!required) {
+		return false;
+	}
+	// Nothing can be dropped right now. Other threads can have made room since this write was tried, or be about
+	// to: they are dropping a temporary file, or writing a block that can be dropped once it is written.
+	unique_lock<mutex> guard(droppable_blocks_lock);
+	waiting_required_writes++;
+	temporary_space_changed.wait(
+	    guard, [&]() { return temporary_space_generation != generation || temporary_space_changes_in_flight == 0; });
+	waiting_required_writes--;
+	if (temporary_space_generation == generation) {
+		return false;
+	}
+	generation = temporary_space_generation;
 	return true;
+}
+
+idx_t StandardBufferManager::GetTemporarySpaceGeneration() {
+	lock_guard<mutex> guard(droppable_blocks_lock);
+	return temporary_space_generation;
 }
 
 void StandardBufferManager::UnregisterDroppableBlock(BlockMemory &memory) {
@@ -583,11 +651,7 @@ void StandardBufferManager::UnregisterDroppableBlock(BlockMemory &memory) {
 	droppable_block_sequence.erase(entry);
 }
 
-bool StandardBufferManager::DropTemporaryFile(idx_t write_size) {
-	const auto max_swap_space = temporary_directory.handle->GetTempFile().GetMaxSwapSpace();
-	if (max_swap_space.IsValid() && write_size > max_swap_space.GetIndex()) {
-		return false;
-	}
+bool StandardBufferManager::DropTemporaryFile() {
 	idx_t next_sequence = 0;
 	while (true) {
 		shared_ptr<BlockMemory> memory;
@@ -599,21 +663,36 @@ bool StandardBufferManager::DropTemporaryFile(idx_t write_size) {
 			}
 			next_sequence = entry->first + 1;
 			memory = entry->second.lock();
+			// writers that find nothing to drop wait for the outcome of this attempt
+			temporary_space_changes_in_flight++;
 		}
-		if (!memory) {
-			// the block is being destroyed, which removes its temporary file
-			continue;
+		bool dropped = false;
+		try {
+			dropped = TryDropTemporaryFile(memory);
+		} catch (std::exception &) {
+			// the file could not be removed: the block keeps it
 		}
-		// the caller holds the lock of the block it is unloading: never wait for the lock of another block
-		auto lock = memory->TryGetLock();
-		if (!lock.owns_lock() || !memory->IsUnloaded() || !memory->CanDropTemporaryFile()) {
-			continue;
+		FinishTemporarySpaceChange(dropped);
+		if (dropped) {
+			return true;
 		}
-		DeleteTemporaryFile(*memory);
-		// the block can no longer be reloaded: its owner has to obtain the data again
-		memory->SetDestroyBufferUpon(DestroyBufferUpon::EVICTION);
-		return true;
 	}
+}
+
+bool StandardBufferManager::TryDropTemporaryFile(const shared_ptr<BlockMemory> &memory) {
+	if (!memory) {
+		// the block is being destroyed, which removes its temporary file
+		return false;
+	}
+	// the caller holds the lock of the block it is unloading: never wait for the lock of another block
+	auto lock = memory->TryGetLock();
+	if (!lock.owns_lock() || !memory->IsUnloaded() || !memory->CanDropTemporaryFile()) {
+		return false;
+	}
+	DeleteTemporaryFile(*memory);
+	// the block can no longer be reloaded: its owner has to obtain the data again
+	memory->SetDestroyBufferUpon(DestroyBufferUpon::EVICTION);
+	return true;
 }
 
 bool StandardBufferManager::WriteTemporaryBufferInternal(Context &context, MemoryTag tag, block_id_t block_id,
@@ -626,12 +705,13 @@ bool StandardBufferManager::WriteTemporaryBufferInternal(Context &context, Memor
 	if (buffer.AllocSize() == GetBlockAllocSize()) {
 		idx_t eviction_size;
 		while (true) {
+			auto generation = GetTemporarySpaceGeneration();
 			try {
 				eviction_size = temp_file.WriteTemporaryBuffer(context, block_id, buffer);
 				break;
 			} catch (const OutOfMemoryException &) {
 				// The temporary directory is full: retry after a spilled block gave up its temporary file.
-				if (DropTemporaryFile(buffer.AllocSize())) {
+				if (MakeTemporarySpace(buffer.AllocSize(), required, generation)) {
 					continue;
 				}
 				if (!required) {
@@ -659,9 +739,10 @@ bool StandardBufferManager::WriteTemporaryBufferInternal(Context &context, Memor
 
 	// Reserve the space before creating the file.
 	const auto size_on_disk = buffer.AllocSize() + header_size;
+	auto generation = GetTemporarySpaceGeneration();
 	while (!temp_file.TryIncreaseSizeOnDisk(size_on_disk)) {
 		// The temporary directory is full: retry after a spilled block gave up its temporary file.
-		if (DropTemporaryFile(size_on_disk)) {
+		if (MakeTemporarySpace(size_on_disk, required, generation)) {
 			continue;
 		}
 		if (!required) {
@@ -790,28 +871,23 @@ unique_ptr<FileBuffer> StandardBufferManager::ReadTemporaryBuffer(Context &conte
 }
 
 void StandardBufferManager::DeleteTemporaryFile(BlockMemory &memory) {
-	UnregisterDroppableBlock(memory);
 	// Without spill storage, there are no temporary buffers to delete.
-	if (!memory.IsUnloaded() || GetUsedSwap() == 0) {
+	bool has_temporary_file = memory.IsUnloaded() && GetUsedSwap() != 0 && !temporary_directory.path.empty();
+	if (has_temporary_file) {
+		lock_guard<mutex> guard(temporary_directory.lock);
+		has_temporary_file = temporary_directory.handle != nullptr;
+	}
+	if (!has_temporary_file) {
+		UnregisterDroppableBlock(memory);
 		return;
 	}
 	auto id = memory.BlockId();
-	if (temporary_directory.path.empty()) {
-		// no temporary directory specified: nothing to delete
-		return;
-	}
-	{
-		lock_guard<mutex> guard(temporary_directory.lock);
-		if (!temporary_directory.handle) {
-			// temporary directory was not initialized yet: nothing to delete
-			return;
-		}
-	}
 
 	// check if we should delete the file from the shared pool of files, or from the general file system
 	if (temporary_directory.handle->GetTempFile().HasTemporaryBuffer(id)) {
 		idx_t eviction_size = temporary_directory.handle->GetTempFile().DeleteTemporaryBuffer(id);
 		evicted_data_per_tag[uint8_t(memory.GetMemoryTag())] -= eviction_size;
+		UnregisterDroppableBlock(memory);
 		return;
 	}
 
@@ -820,10 +896,12 @@ void StandardBufferManager::DeleteTemporaryFile(BlockMemory &memory) {
 	auto path = GetTemporaryPath(id);
 	auto metadata = fs.GetStatsIfExists(path);
 	if (metadata) {
-		evicted_data_per_tag[uint8_t(memory.GetMemoryTag())] -= memory.GetMemoryUsage();
+		// The block keeps its temporary file, and its place among the blocks that can drop theirs, if this fails.
 		fs.RemoveFile(path);
+		evicted_data_per_tag[uint8_t(memory.GetMemoryTag())] -= memory.GetMemoryUsage();
 		temporary_directory.handle->GetTempFile().DecreaseSizeOnDisk(NumericCast<idx_t>(metadata->file_size));
 	}
+	UnregisterDroppableBlock(memory);
 }
 
 bool StandardBufferManager::HasTemporaryDirectory() const {

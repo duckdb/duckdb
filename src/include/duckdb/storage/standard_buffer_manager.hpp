@@ -11,6 +11,7 @@
 #include "duckdb/common/allocator.hpp"
 #include "duckdb/common/atomic.hpp"
 #include "duckdb/common/checked_integer.hpp"
+#include "duckdb/common/condition_variable.hpp"
 #include "duckdb/common/map.hpp"
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/common/unordered_map.hpp"
@@ -161,8 +162,20 @@ protected:
 	bool WriteTemporaryBufferInternal(Context &context, MemoryTag tag, block_id_t block_id, FileBuffer &buffer,
 	                                  bool required);
 	//! Drop the temporary file of the spilled block that can drop it and was spilled first. Returns false if no
-	//! such block is left, or a write of this size does not fit in the temporary directory whatever is dropped.
-	bool DropTemporaryFile(idx_t write_size);
+	//! such block is left.
+	bool DropTemporaryFile();
+	//! Make room for a write that did not fit in the temporary directory. Returns false if the write cannot fit:
+	//! it is larger than the limit, or nothing is left to drop. A required write waits for other threads that are
+	//! dropping a temporary file, or writing a block that can be dropped, before it concludes that. 'generation' is
+	//! GetTemporarySpaceGeneration() from before the write.
+	bool MakeTemporarySpace(idx_t write_size, bool required, idx_t &generation);
+	idx_t GetTemporarySpaceGeneration();
+	//! Register a block that can drop its temporary file after it was written, or not
+	void FinishDroppableWrite(BlockMemory &memory, bool written);
+	//! Drop the temporary file of a block unless the block is in use, loaded or its file cannot be removed
+	bool TryDropTemporaryFile(const shared_ptr<BlockMemory> &memory);
+	//! A thread counted in temporary_space_changes_in_flight is done
+	void FinishTemporarySpaceChange(bool changed);
 	//! Forget a block that no longer has a temporary file to drop
 	void UnregisterDroppableBlock(BlockMemory &memory);
 
@@ -223,7 +236,15 @@ protected:
 	//! The position of a block in droppable_blocks
 	unordered_map<block_id_t, idx_t> droppable_block_sequence;
 	idx_t next_spill_sequence = 0;
+	//! Threads that are about to change what a required write can use: they write a block that can drop its
+	//! temporary file and is not in droppable_blocks yet, or they are dropping a temporary file
+	idx_t temporary_space_changes_in_flight = 0;
+	//! Required writes that wait for those threads; no write of a block that can be dropped starts meanwhile
+	idx_t waiting_required_writes = 0;
+	//! Incremented whenever a temporary file was dropped or a write that can be dropped finished
+	idx_t temporary_space_generation = 0;
 	mutex droppable_blocks_lock;
+	condition_variable temporary_space_changed;
 	//! Temporary evicted memory data per tag
 	atomic<CheckedInteger<idx_t, InternalException>> evicted_data_per_tag[MEMORY_TAG_COUNT];
 };
