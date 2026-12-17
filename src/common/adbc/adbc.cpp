@@ -2434,7 +2434,17 @@ static AdbcStatusCode Ingest(duckdb_v2_connection_handle connection, duckdb::Duc
 	OwnedImporter importer;
 	OwnedSchema table_schema;
 
-	input->get_schema(input, &arrow_schema.schema);
+	auto set_stream_error = [&](const char *what, int stream_code) {
+		const char *stream_message = input->get_last_error ? input->get_last_error(input) : nullptr;
+		SetError(error, std::string("Failed to get ") + what + " from the input stream: (" +
+		                    std::to_string(stream_code) + ") " + strerror(stream_code) + ": " +
+		                    (stream_message ? stream_message : "(unknown error)"));
+	};
+	auto schema_code = input->get_schema(input, &arrow_schema.schema);
+	if (schema_code != 0) {
+		set_stream_error("schema", schema_code);
+		return ADBC_STATUS_INVALID_ARGUMENT;
+	}
 	// Every array becomes a single chunk
 	auto code = CreateImporter(*conn_wrapper, &arrow_schema.schema, 0, &importer.importer, api_error);
 	if (code == DUCKDB_V2_ERROR_NONE) {
@@ -2528,8 +2538,8 @@ static AdbcStatusCode Ingest(duckdb_v2_connection_handle connection, duckdb::Duc
 	// Initialize rows_affected counter if requested
 	int64_t affected = 0;
 
-	input->get_next(input, &arrow_array.array);
-	while (arrow_array.array.release) {
+	auto next_code = input->get_next(input, &arrow_array.array);
+	while (next_code == 0 && arrow_array.array.release) {
 		code = duckdb_v2_arrow_importer_append(importer.importer, &arrow_array.array, true, true, api_error.Out());
 		if (code != DUCKDB_V2_ERROR_NONE) {
 			SetError(error, api_error.Message());
@@ -2557,7 +2567,11 @@ static AdbcStatusCode Ingest(duckdb_v2_connection_handle connection, duckdb::Duc
 			}
 		}
 		arrow_array.Reset();
-		input->get_next(input, &arrow_array.array);
+		next_code = input->get_next(input, &arrow_array.array);
+	}
+	if (next_code != 0) {
+		set_stream_error("next batch", next_code);
+		return ADBC_STATUS_IO;
 	}
 	// The rows that are still collected are written here, so a failure must fail the ingestion
 	code = writer.Flush(api_error);
