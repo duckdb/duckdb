@@ -445,6 +445,22 @@ DUCKDB_V2_ERROR duckdb_v2_logical_type_get_name(duckdb_v2_logical_type_handle ty
 	});
 }
 
+DUCKDB_V2_ERROR duckdb_v2_logical_type_get_alias(duckdb_v2_logical_type_handle type, const char **out_alias,
+                                                 idx_t *out_alias_length, duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(type);
+	DUCKDB_CHECK_ARG(out_alias);
+	DUCKDB_CHECK_ARG(out_alias_length);
+	return WithErrorHandler(err, [&]() {
+		*out_alias = nullptr;
+		*out_alias_length = 0;
+		auto lt = Convert(type);
+		auto &info = lt->GetTypeInfo();
+		if (!info.alias.empty()) {
+			SetStringOut(out_alias, out_alias_length, info.alias);
+		}
+	});
+}
+
 DUCKDB_V2_ERROR duckdb_v2_logical_type_to_text(duckdb_v2_logical_type_handle type, char *out_text, idx_t out_capacity,
                                                idx_t *out_length, duckdb_v2_error_info_handle *err) {
 	DUCKDB_CHECK_ARG(type);

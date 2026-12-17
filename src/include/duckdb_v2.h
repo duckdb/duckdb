@@ -13180,6 +13180,30 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_logical_type_get_name(duckdb_v2_logical_t
 
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
 /*!
+ * Borrows the alias of the logical type, or reports that it has none.
+ *
+ * An alias is the name an extension or a user gave the type, such as "JSON" over VARCHAR or the name of a type created
+ * through factory_create_type_with_alias. A type without one yields the empty view: `*out_alias` is NULL and
+ * `*out_alias_length` is 0. logical_type_get_name cannot tell the two apart, since it falls back to the canonical name
+ * of the type id. The view is valid until the logical type is destroyed.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param type The logical type.
+ * @param out_alias Receives a borrowed pointer to the alias, or NULL when the type has none.
+ * @param out_alias_length Receives the length of `*out_alias` in bytes, 0 when the type has no alias. `*out_alias` is
+ * not guaranteed to be null-terminated.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via error_info_destroy.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_logical_type_get_alias(duckdb_v2_logical_type_handle type,
+                                                              const char **out_alias, idx_t *out_alias_length,
+                                                              duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
  * Renders a logical type as SQL text.
  *
  * An aliased type renders as its alias, and create_type_from_text resolves that spelling only when the name is

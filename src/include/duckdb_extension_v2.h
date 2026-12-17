@@ -2352,6 +2352,9 @@ typedef struct {
 	DUCKDB_V2_ERROR(*duckdb_v2_index_type_add_strategy)
 	(duckdb_v2_index_type_handle type, DUCKDB_V2_INDEX_STRATEGY_KIND kind, idx_t strategy_id,
 	 duckdb_v2_index_strategy_handle *out_strategy, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_logical_type_get_alias)
+	(duckdb_v2_logical_type_handle type, const char **out_alias, idx_t *out_alias_length,
+	 duckdb_v2_error_info_handle *err);
 #endif
 	// capigen:end appended
 } duckdb_ext_api_v2;
@@ -5340,6 +5343,9 @@ typedef struct {
 #endif
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
 #define duckdb_v2_index_type_add_strategy duckdb_ext_api.duckdb_v2_index_type_add_strategy
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_logical_type_get_alias duckdb_ext_api.duckdb_v2_logical_type_get_alias
 #endif
 // capigen:end appended
 #endif // DUCKDB_BUILD_STATIC_EXTENSION

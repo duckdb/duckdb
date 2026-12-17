@@ -328,6 +328,51 @@ TEST_CASE("V2: logical_type get_name is the canonical id name when no alias is s
 	duckdb_v2_logical_type_destroy(&t);
 }
 
+TEST_CASE("V2: logical_type get_alias tells an aliased type from a plain one", "[capi_v2][logical_type][name]") {
+	EnvFixture fx;
+	auto base = MakeType(fx.factory, DUCKDB_V2_LOGICAL_TYPE_ID_INTEGER);
+
+	// no alias: the empty view, where get_name gives the name of the id
+	const char *alias = "untouched";
+	idx_t alias_length = 99;
+	REQUIRE(duckdb_v2_logical_type_get_alias(base, &alias, &alias_length, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(alias == nullptr);
+	REQUIRE(alias_length == 0);
+
+	// an alias that spells the name of the id is still an alias
+	duckdb_v2_logical_type_handle same_name = nullptr;
+	std::string_view integer_name = "INTEGER";
+	REQUIRE(duckdb_v2_factory_create_type_with_alias(fx.factory, base, integer_name.data(), integer_name.size(),
+	                                                 &same_name, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_logical_type_get_alias(same_name, &alias, &alias_length, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(alias != nullptr);
+	REQUIRE(std::string_view(alias, alias_length) == "INTEGER");
+	duckdb_v2_logical_type_destroy(&same_name);
+
+	duckdb_v2_logical_type_handle aliased = nullptr;
+	std::string_view alias_name = "my_int";
+	REQUIRE(duckdb_v2_factory_create_type_with_alias(fx.factory, base, alias_name.data(), alias_name.size(), &aliased,
+	                                                 nullptr) == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_logical_type_destroy(&base);
+	REQUIRE(duckdb_v2_logical_type_get_alias(aliased, &alias, &alias_length, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(std::string_view(alias, alias_length) == "my_int");
+
+	// a copy keeps the alias
+	duckdb_v2_logical_type_handle copy = nullptr;
+	REQUIRE(duckdb_v2_logical_type_copy(aliased, &copy, nullptr) == DUCKDB_V2_ERROR_NONE);
+	const char *copy_alias = nullptr;
+	idx_t copy_alias_length = 0;
+	REQUIRE(duckdb_v2_logical_type_get_alias(copy, &copy_alias, &copy_alias_length, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(std::string_view(copy_alias, copy_alias_length) == "my_int");
+	duckdb_v2_logical_type_destroy(&copy);
+
+	REQUIRE(duckdb_v2_logical_type_get_alias(nullptr, &alias, &alias_length, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_logical_type_get_alias(aliased, nullptr, &alias_length, nullptr) ==
+	        DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_logical_type_get_alias(aliased, &alias, nullptr, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	duckdb_v2_logical_type_destroy(&aliased);
+}
+
 TEST_CASE("V2: logical_type get_name prefers the alias when set", "[capi_v2][logical_type][name]") {
 	EnvFixture fx;
 	auto base = MakeType(fx.factory, DUCKDB_V2_LOGICAL_TYPE_ID_INTEGER);

@@ -487,6 +487,42 @@ functions:
           error_info_destroy.
     return_type: ERROR
 
+  logical_type_get_alias:
+    lifecycle:
+      - ["unstable", "v2.1.0", "2026-12-17"]
+    description: |
+      Borrows the alias of the logical type, or reports that it has none.
+
+      An alias is the name an extension or a user gave the type, such as "JSON" over VARCHAR or the name of a type
+      created through factory_create_type_with_alias. A type without one yields the empty view: `*out_alias` is NULL and
+      `*out_alias_length` is 0. logical_type_get_name cannot tell the two apart, since it falls back to the canonical
+      name of the type id. The view is valid until the logical type is destroyed.
+    role: getter
+    belongs_to: logical_type
+    parameters:
+      type:
+        type: logical_type
+        description: The logical type.
+      out_alias:
+        type: char
+        indirection: 2
+        const: true
+        kind: OUT_BORROW
+        description: Receives a borrowed pointer to the alias, or NULL when the type has none.
+      out_alias_length:
+        type: idx
+        indirection: 1
+        kind: OUT
+        description: Receives the length of `*out_alias` in bytes, 0 when the type has no alias. `*out_alias` is not
+          guaranteed to be null-terminated.
+      err:
+        type: error_info
+        indirection: 1
+        kind: OUT
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          error_info_destroy.
+    return_type: ERROR
+
   logical_type_to_text:
     lifecycle:
       - ["unstable", "v2.0.0", "2026-08-04"]

@@ -89,6 +89,8 @@ TEST_CASE("Stable C++API: GetTypeId reports the kind, parameters and alias aside
 	auto aliased = factory.ParseType("INTEGER").WithAlias(factory, "MY_INT");
 	REQUIRE(aliased.GetName() == "MY_INT");
 	REQUIRE(aliased.GetTypeId() == LogicalTypeId::INTEGER);
+	REQUIRE(aliased.GetAlias() == "MY_INT");
+	REQUIRE(factory.ParseType("INTEGER").GetAlias().empty());
 }
 TEST_CASE("Stable C++API: CreateType named + positional params and the GetParam dual", "[cpp_api][types_values]") {
 	using namespace duckdb::cxx;

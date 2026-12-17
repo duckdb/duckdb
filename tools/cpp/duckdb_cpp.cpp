@@ -1662,6 +1662,13 @@ auto LogicalType::GetName() const -> std::string_view {
 	return FromStr(name, name_length);
 }
 
+auto LogicalType::GetAlias() const -> std::string_view {
+	const char *alias = nullptr;
+	idx_t alias_length = 0;
+	CheckedAPICall(duckdb_v2_logical_type_get_alias, handle(), &alias, &alias_length);
+	return alias ? std::string_view(alias, alias_length) : std::string_view();
+}
+
 auto LogicalType::WithAlias(Factory &factory, std::string_view alias) const -> LogicalType {
 	duckdb_v2_logical_type_handle new_type = nullptr;
 	auto alias_name_str = ToStr(alias);

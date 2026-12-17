@@ -1870,6 +1870,10 @@ public:
 	/// @return A view borrowed from this type, valid until it is destroyed.
 	auto GetName() const -> std::string_view;
 
+	/// The type's alias, empty when it has none. Unlike `GetName`, this tells an aliased type from a plain one.
+	/// @return A view borrowed from this type, valid until it is destroyed.
+	auto GetAlias() const -> std::string_view;
+
 	/// Whether both types are the same type, parameters and alias included.
 	bool operator==(const LogicalType &other) const;
 
