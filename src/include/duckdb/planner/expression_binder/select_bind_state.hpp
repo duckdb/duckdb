@@ -33,7 +33,8 @@ struct SelectBindState {
 	//! Whether any group is an expression other than a plain column reference
 	bool has_compound_groups = false;
 	unordered_map<ProjectionIndex, ProjectionIndex> collated_groups;
-	unordered_set<idx_t> used_group_aliases;
+	//! The select list entries that a GROUP BY term has taken over (select list index -> group index)
+	unordered_map<idx_t, ProjectionIndex> used_group_aliases;
 
 public:
 	void RegisterCaseGroup(const ParsedExpression &parsed, const Expression &bound, ProjectionIndex index);

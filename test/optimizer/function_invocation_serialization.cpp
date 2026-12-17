@@ -250,7 +250,7 @@ TEST_CASE("Compressed materialization functions retain their identity across cop
 	DuckDB db(nullptr);
 	Connection connection(db);
 	REQUIRE_NO_FAIL(connection.Query("SET threads=1; CREATE TABLE compression_input AS "
-	                                 "SELECT i::BIGINT i, i::VARCHAR s FROM range(100) r(i)"));
+	                                 "SELECT (i % 100)::BIGINT i, (i % 100)::VARCHAR s FROM range(3000) r(i)"));
 	connection.BeginTransaction();
 	vector<bool> seen(4, false);
 	for (const auto &sql :
@@ -854,7 +854,7 @@ TEST_CASE("A copied plan keeps a statistics-proven decimal kernel exact", "[seri
 
 TEST_CASE("Auto-vectorized functions evaluate densely over dictionary inputs sharing a selection",
           "[optimizer][dense_path]") {
-	if (!CpuBenefitsFromAutoVec() || STANDARD_VECTOR_SIZE != 2048) {
+	if (!DUCKDB_AUTOVEC || STANDARD_VECTOR_SIZE != 2048) {
 		return;
 	}
 	DuckDB db(nullptr);

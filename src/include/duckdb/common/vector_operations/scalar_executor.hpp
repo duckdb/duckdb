@@ -137,8 +137,8 @@ private:
 
 	template <bool PRESERVE_RESULT_VALIDITY, uint64_t CONSTANT_MASK, class RESULT_TYPE, class ADAPTER, class... ARGS,
 	          size_t... Is>
-	DUCKDB_AUTOVEC_TARGET static void ExecuteFlat(const std::array<VectorRef, sizeof...(ARGS)> &inputs, Vector &result,
-	                                              idx_t count, ADAPTER &adapter, std::index_sequence<Is...> indices) {
+	static void ExecuteFlat(const std::array<VectorRef, sizeof...(ARGS)> &inputs, Vector &result, idx_t count,
+	                        ADAPTER &adapter, std::index_sequence<Is...> indices) {
 		result.SetVectorType(VectorType::FLAT_VECTOR);
 		if (result.size() != count) {
 			FlatVector::SetSize(result, count);
@@ -412,7 +412,7 @@ private:
 			return;
 		}
 		if constexpr (POLICY::SPECIALIZE_FLAT && N <= 3) {
-			if (profile.all_flat_or_constant && CpuCanRunAutoVecKernels()) {
+			if (profile.all_flat_or_constant) {
 				if (profile.any_constant_null) {
 					result.SetVectorType(VectorType::CONSTANT_VECTOR);
 					if (result.size() != count) {
