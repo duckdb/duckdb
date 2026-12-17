@@ -227,6 +227,11 @@ public:
 	virtual PersistentColumnData Serialize();
 	void InitializeColumn(PersistentColumnData &column_data);
 	virtual void InitializeColumn(PersistentColumnData &column_data, BaseStatistics &target_stats);
+	static PersistentColumnData ReadPersistentColumn(BlockManager &block_manager, DataTableInfo &info,
+	                                                 ReadStream &source, const LogicalType &type);
+	//! Zonemap stats for a flat column. Null when nested children have to be loaded with the segments.
+	static unique_ptr<BaseStatistics> StatisticsFromPersistent(const PersistentColumnData &column_data,
+	                                                           const LogicalType &type);
 	static shared_ptr<ColumnData> Deserialize(BlockManager &block_manager, DataTableInfo &info, idx_t column_index,
 	                                          ReadStream &source, const LogicalType &type);
 

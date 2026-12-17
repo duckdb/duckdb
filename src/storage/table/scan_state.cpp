@@ -93,10 +93,37 @@ idx_t TableScanState::RowsScanned() const {
 	return table_state.rows_scanned + local_state.rows_scanned;
 }
 
+ScanFilter::ScanFilter(ProjectionIndex index, const vector<StorageIndex> &column_ids, TableFilter &filter_p)
+    : scan_column_index(index), table_column_index(column_ids[index]), filter(filter_p), always_true(false) {
+}
+
 ScanFilter::ScanFilter(ClientContext &context, ProjectionIndex index, const vector<StorageIndex> &column_ids,
-                       TableFilter &filter)
-    : scan_column_index(index), table_column_index(column_ids[index]), filter(filter), always_true(false) {
+                       TableFilter &filter_p)
+    : scan_column_index(index), table_column_index(column_ids[index]), filter(filter_p), always_true(false) {
 	filter_state = TableFilterState::Initialize(context, filter);
+}
+
+void ScanFilterInfo::InitializeZonemap(TableFilterSet &filters, const vector<StorageIndex> &column_ids_p) {
+	D_ASSERT(filters.HasFilters() || filters.HasMultiColumnFilters());
+	TableScanInput input(column_ids_p, &filters);
+	ReleaseInputs();
+	row_context = nullptr;
+	row_selection.Initialize(nullptr);
+	prepared_filters = std::move(input.prepared_filters);
+	adaptive_filter.reset();
+	filter_list.clear();
+	column_has_filter.clear();
+	base_column_has_filter.clear();
+	always_true_filters = 0;
+	filter_list.reserve(filters.ColumnFilterCount());
+	for (auto &entry : filters.ColumnFilters()) {
+		filter_list.emplace_back(entry.GetIndex(), column_ids_p, entry.Filter());
+	}
+	column_has_filter.reserve(column_ids_p.size());
+	for (auto col_idx : ProjectionIndex::GetIndexes(column_ids_p.size())) {
+		column_has_filter.push_back(filters.HasFilter(col_idx));
+	}
+	base_column_has_filter = column_has_filter;
 }
 
 static unique_ptr<Expression> PreparePruningExpression(const Expression &expression) {
