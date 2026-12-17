@@ -1094,6 +1094,26 @@ TEST_CASE("The arena budget leaves room for the sinks' own rows", "[radix_ht_sin
 	REQUIRE(fixture.ScanGroupCount() == STANDARD_VECTOR_SIZE);
 }
 
+TEST_CASE("Finished producers release their budget charges", "[radix_ht_sink]") {
+	RadixSinkFixture fixture("64MiB", true, LogicalType::VARCHAR, 1);
+	auto &global = fixture.Global();
+	fixture.Keys(0, 1);
+	const auto base_budget = global.ArenaBudget();
+	for (idx_t i = 0; i < 40; i++) {
+		auto n = fixture.locals.size();
+		fixture.locals.push_back(fixture.radix->GetLocalSinkState(fixture.context));
+		fixture.Sink(n);
+		fixture.Combine(n);
+		fixture.locals[n].reset();
+	}
+	// Finished producers leave the budget to the ones still running
+	REQUIRE(global.ArenaBudget() + base_budget / 8 >= base_budget);
+	fixture.Sink();
+	REQUIRE(fixture.Local().contribution->exported_bytes == 0);
+	fixture.Combine(0);
+	REQUIRE(fixture.ScanGroupCount() == 1);
+}
+
 TEST_CASE("Radix aggregation keeps states that fit with one more arena block", "[radix_ht_sink]") {
 	RadixSinkFixture fixture("1GB", true);
 	fixture.Keys(0, STANDARD_VECTOR_SIZE);

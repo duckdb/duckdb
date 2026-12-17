@@ -170,6 +170,7 @@ void RadixPartitionedHashTable::ResetGlobalSinkState(ClientContext &context, Glo
 	gstate.total_arena_size = 0;
 	gstate.total_arena_step = 0;
 	gstate.total_row_size = 0;
+	gstate.live_sinkers = 0;
 	gstate.partitions.clear();
 	gstate.finalize_done = 0;
 	gstate.scan_pin_properties = TupleDataPinProperties::DESTROY_AFTER_DONE;
@@ -385,7 +386,7 @@ static void UpdateSinkReservation(ClientContext &context, RadixHTGlobalSinkState
 	const auto retained = gstate.retained_arena_size.load();
 	const auto minimum_reservation =
 	    (gstate.minimum_reservation + gstate.number_of_threads * gstate.block_alloc_size) / 8 * 10 + retained;
-	const auto sinkers = MaxValue<idx_t>(gstate.active_threads.load(), 1);
+	const auto sinkers = MaxValue<idx_t>(gstate.live_sinkers.load(), 1);
 	const auto thread_arenas = ht.GetAggregateAllocator()->AllocationSize() * sinkers;
 	const auto total_arenas = gstate.total_arena_size.load();
 	const auto sinking_arenas = total_arenas - MinValue(total_arenas, retained);
@@ -436,6 +437,7 @@ void RadixPartitionedHashTable::Sink(ExecutionContext &context, DataChunk &chunk
 	}
 	if (!lstate.registered) {
 		gstate.active_threads++;
+		gstate.live_sinkers++;
 		lstate.registered = true;
 	}
 
@@ -507,6 +509,17 @@ void RadixPartitionedHashTable::Combine(ExecutionContext &context, GlobalSinkSta
 		ExportLocalData(context.client, gstate, lstate);
 		ht.ReleaseAggregateAllocator();
 		UpdateTotalArenaSize(gstate, lstate);
+	}
+	// This thread is done sinking, so its sizes leave the sink-wide totals
+	gstate.total_row_size -= MinValue(gstate.total_row_size.load(), lstate.counted_row_size);
+	gstate.total_arena_step -= MinValue(gstate.total_arena_step.load(), lstate.counted_arena_step);
+	gstate.total_arena_size -= MinValue(gstate.total_arena_size.load(), lstate.counted_arena_size);
+	lstate.counted_row_size = 0;
+	lstate.counted_arena_step = 0;
+	lstate.counted_arena_size = 0;
+	if (lstate.registered) {
+		gstate.live_sinkers--;
+		lstate.registered = false;
 	}
 	const annotated_lock_guard<annotated_mutex> guard {gstate.lock};
 	D_ASSERT(!gstate.finalized);
