@@ -81,52 +81,47 @@ static bool TemplatedFloatToDecimalCast(Vector &source, Vector &result, idx_t co
                                         uint8_t width, uint8_t scale) {
 	const double multiplier = NumericHelper::DOUBLE_POWERS_OF_TEN[scale];
 	const double limit = NumericHelper::DOUBLE_POWERS_OF_TEN[width];
+	// |value| < 10^width <= the maximum of DST for every width stored in DST, so no successful row holds the minimum
+	const DST failed_marker = NumericLimits<DST>::Minimum();
 	bool all_in_range = true;
 	UnaryExecutor::Execute<SRC, DST>(
 	    source, result, count,
-	    [multiplier, limit, &all_in_range](SRC input) {
-		    const double rounded = RoundToNearestAwayFromZero(static_cast<double>(input) * multiplier);
-		    // false for NaN, as in DoubleToDecimalCast
-		    const bool in_range = (rounded > -limit) & (rounded < limit);
+	    [multiplier, limit, failed_marker, &all_in_range](SRC input) {
+		    double rounded;
+		    const bool in_range = ScaleAndRoundToDecimal(static_cast<double>(input), multiplier, limit, rounded);
 		    all_in_range &= in_range;
-		    return FloatToDecimalConvert<DST>::Operation(in_range ? rounded : 0.0);
+		    const DST converted = FloatToDecimalConvert<DST>::Operation(in_range ? rounded : 0.0);
+		    return in_range ? converted : failed_marker;
 	    },
 	    FunctionErrors::CAN_THROW_RUNTIME_ERROR);
 	if (DUCKDB_LIKELY(all_in_range)) {
 		return true;
 	}
-	if (source.GetVectorType() == VectorType::FLAT_VECTOR && result.GetVectorType() == VectorType::FLAT_VECTOR) {
-		// cast the failed rows again, in row order, for the same errors and NULLs
-		auto input_data = FlatVector::GetData<SRC>(source);
-		auto result_writer = FlatVector::ScatterWriter<DST>(result);
-		auto &result_validity = FlatVector::ValidityMutable(result);
-		// the result mask may share the input's buffer
-		const ValidityMask processed = result_validity;
-		if (processed.CanHaveNull()) {
-			result_validity.Copy(processed, count);
-		}
-		VectorDecimalCastData data(result, parameters, width, scale);
-		for (idx_t i = 0; i < count; i++) {
-			if (!processed.RowIsValid(i)) {
-				continue;
-			}
-			const SRC input = input_data[i];
-			const double scaled = static_cast<double>(input) * multiplier;
-			// rounding moves a value by at most 0.5; NaN fails this check
-			if (std::fabs(scaled) < limit - 1.0) {
-				continue;
-			}
-			const double rounded = RoundToNearestAwayFromZero(scaled);
-			if ((rounded > -limit) & (rounded < limit)) {
-				continue;
-			}
-			result_writer[i] = VectorDecimalCastOperator<TryCastToDecimal>::template Operation<SRC, DST>(
-			    input, result_validity, i, data);
-		}
-		return data.vector_cast_data.all_converted;
+	if (result.GetVectorType() != VectorType::FLAT_VECTOR) {
+		// a constant input gives a constant result: cast it again
+		return VectorCastHelpers::TemplatedDecimalCast<SRC, DST, TryCastToDecimal>(source, result, count, parameters,
+		                                                                           width, scale);
 	}
-	return VectorCastHelpers::TemplatedDecimalCast<SRC, DST, TryCastToDecimal>(source, result, count, parameters, width,
-	                                                                           scale);
+	// cast the failed rows again, in row order, for the same errors and NULLs
+	auto input_values = source.Values<SRC>();
+	auto result_writer = FlatVector::ScatterWriter<DST>(result);
+	// a raw pointer: reading the result through Values<DST>() was 6-11% slower with rare failures
+	auto result_data = FlatVector::GetData<DST>(result);
+	auto &result_validity = FlatVector::ValidityMutable(result);
+	// the result mask may share the input's buffer
+	const ValidityMask processed = result_validity;
+	if (processed.CanHaveNull()) {
+		result_validity.Copy(processed, count);
+	}
+	VectorDecimalCastData data(result, parameters, width, scale);
+	for (idx_t i = 0; i < count; i++) {
+		if (!processed.RowIsValid(i) || result_data[i] != failed_marker) {
+			continue;
+		}
+		result_writer[i] = VectorDecimalCastOperator<TryCastToDecimal>::template Operation<SRC, DST>(
+		    input_values[i].GetValue(), result_validity, i, data);
+	}
+	return data.vector_cast_data.all_converted;
 }
 
 template <class SRC>

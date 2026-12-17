@@ -1711,6 +1711,115 @@ SELECT TRY_CAST(x AS DECIMAL(38,0)), count(*) FROM test_vector_types(NULL::FLOAT
 ----
 NULL	11
 
+# dictionary input (after a filter) mixing converted values, NULLs and failures
+query II
+SELECT md5(string_agg(concat_ws('|', i, x, TRY_CAST(x AS DECIMAL(4,1))), ',' ORDER BY i)), count(TRY_CAST(x AS DECIMAL(4,1))) FROM mixed WHERE i % 3 <> 0
+----
+423b2cc135cd009ac5e0817e627fa3f0	227
+
+query II
+SELECT md5(string_agg(concat_ws('|', i, x, TRY_CAST(x AS DECIMAL(18,3))), ',' ORDER BY i)), count(TRY_CAST(x AS DECIMAL(18,3))) FROM mixed WHERE i % 3 <> 0
+----
+9ffffbbbf48fffa8b0fcbfc90b91b906	2256
+
+query II
+SELECT md5(string_agg(concat_ws('|', i, x, TRY_CAST(x AS DECIMAL(38,10))), ',' ORDER BY i)), count(TRY_CAST(x AS DECIMAL(38,10))) FROM mixed WHERE i % 3 <> 0
+----
+18cef01afa92c3ff519fd47c86d3cb3a	2256
+
+statement ok
+CREATE TABLE mixed_float AS SELECT i, x::FLOAT AS x FROM mixed
+
+query II
+SELECT md5(string_agg(concat_ws('|', i, x, TRY_CAST(x AS DECIMAL(4,1))), ',' ORDER BY i)), count(TRY_CAST(x AS DECIMAL(4,1))) FROM mixed_float WHERE i % 3 <> 0
+----
+423b2cc135cd009ac5e0817e627fa3f0	227
+
+query II
+SELECT md5(string_agg(concat_ws('|', i, x, TRY_CAST(x AS DECIMAL(9,2))), ',' ORDER BY i)), count(TRY_CAST(x AS DECIMAL(9,2))) FROM mixed_float WHERE i % 3 <> 0
+----
+5f06a0ec7f67951a9581ea02c4d545ad	2256
+
+query II
+SELECT md5(string_agg(concat_ws('|', i, x, TRY_CAST(x AS DECIMAL(38,10))), ',' ORDER BY i)), count(TRY_CAST(x AS DECIMAL(38,10))) FROM mixed_float WHERE i % 3 <> 0
+----
+18cef01afa92c3ff519fd47c86d3cb3a	2256
+
+# zeros, signed zeros and values rounding to zero next to NULLs and failures, through dictionary vectors
+statement ok
+CREATE TABLE zeros AS SELECT i, CASE i % 9 WHEN 0 THEN 0.0 WHEN 1 THEN '-0.0'::DOUBLE WHEN 2 THEN 0.004 WHEN 3 THEN -0.004 WHEN 4 THEN NULL WHEN 5 THEN 'nan'::DOUBLE WHEN 6 THEN 1e30 WHEN 7 THEN -0.005 ELSE (i * 0.37) % 99 END::DOUBLE AS x FROM range(5000) r(i)
+
+statement ok
+CREATE TABLE zeros_float AS SELECT i, x::FLOAT AS x FROM zeros
+
+query II
+SELECT count(*) FILTER (WHERE signbit(x)), count(*) FILTER (WHERE x = 0) FROM zeros WHERE i % 9 = 1
+----
+556	556
+
+query II
+SELECT count(*) FILTER (WHERE signbit(x)), count(*) FILTER (WHERE x = 0) FROM zeros_float WHERE i % 9 = 1
+----
+556	556
+
+query III
+SELECT md5(string_agg(concat_ws('|', i, x, TRY_CAST(x AS DECIMAL(4,2))), ',' ORDER BY i)), count(TRY_CAST(x AS DECIMAL(4,2))), count(*) FILTER (WHERE TRY_CAST(x AS DECIMAL(4,2)) = 0) FROM zeros WHERE i % 4 <> 1
+----
+9ab0be42b15ca83a837b50ac77fd3518	2500	1668
+
+query III
+SELECT md5(string_agg(concat_ws('|', i, x, TRY_CAST(x AS DECIMAL(18,2))), ',' ORDER BY i)), count(TRY_CAST(x AS DECIMAL(18,2))), count(*) FILTER (WHERE TRY_CAST(x AS DECIMAL(18,2)) = 0) FROM zeros WHERE i % 4 <> 1
+----
+9ab0be42b15ca83a837b50ac77fd3518	2500	1668
+
+query III
+SELECT md5(string_agg(concat_ws('|', i, x, TRY_CAST(x AS DECIMAL(38,2))), ',' ORDER BY i)), count(TRY_CAST(x AS DECIMAL(38,2))), count(*) FILTER (WHERE TRY_CAST(x AS DECIMAL(38,2)) = 0) FROM zeros WHERE i % 4 <> 1
+----
+7c4c326b743628fa72a7a844c76d4820	2917	1668
+
+query III
+SELECT md5(string_agg(concat_ws('|', i, x, TRY_CAST(x AS DECIMAL(4,2))), ',' ORDER BY i)), count(TRY_CAST(x AS DECIMAL(4,2))), count(*) FILTER (WHERE TRY_CAST(x AS DECIMAL(4,2)) = 0) FROM zeros_float WHERE i % 4 <> 1
+----
+112189f5ae7de4052f08a35f5c3be2c6	2500	2084
+
+query II
+SELECT TRY_CAST(x AS DECIMAL(4,2))::VARCHAR, count(*) FROM zeros WHERE i % 4 <> 1 AND i % 9 IN (0, 1, 2, 3, 7) GROUP BY ALL ORDER BY ALL
+----
+-0.01	416
+0.00	1668
+
+query II
+SELECT TRY_CAST(x AS DECIMAL(4,2))::VARCHAR, count(*) FROM zeros_float WHERE i % 4 <> 1 AND i % 9 IN (0, 1, 2, 3, 7) GROUP BY ALL ORDER BY ALL
+----
+0.00	2084
+
+# the first failing row of a dictionary vector reports the error
+statement ok
+CREATE TABLE two_failures AS SELECT i, CASE WHEN i = 1001 THEN 1e20 WHEN i = 1502 THEN 'nan'::DOUBLE ELSE i * 0.5 END AS x FROM range(5000) r(i)
+
+statement ok
+CREATE TABLE two_failures_float AS SELECT i, x::FLOAT AS x FROM two_failures
+
+statement error
+SELECT CAST(x AS DECIMAL(9,2)) FROM two_failures WHERE i % 3 <> 0
+----
+Could not cast value 100000000000000000000.000000 to DECIMAL(9,2)
+
+statement error
+SELECT CAST(x AS DECIMAL(18,2)) FROM two_failures WHERE i % 3 <> 0
+----
+Could not cast value 100000000000000000000.000000 to DECIMAL(18,2)
+
+statement error
+SELECT CAST(x AS DECIMAL(38,2)) FROM two_failures WHERE i % 3 <> 0
+----
+Could not cast value nan to DECIMAL(38,2)
+
+statement error
+SELECT CAST(x AS DECIMAL(9,2)) FROM two_failures_float WHERE i % 3 <> 0
+----
+Could not cast value 100000002004087734272.000000 to DECIMAL(9,2)
+
 query III
 SELECT TRY_CAST(1.5::DOUBLE AS DECIMAL(4,0)), TRY_CAST(-2.5::DOUBLE AS DECIMAL(4,0)), TRY_CAST('nan'::DOUBLE AS DECIMAL(4,0))
 ----

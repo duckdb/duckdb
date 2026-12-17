@@ -2938,10 +2938,9 @@ bool TryCastToDecimal::Operation(uhugeint_t input, hugeint_t &result, CastParame
 //===--------------------------------------------------------------------===//
 template <class SRC, class DST>
 bool DoubleToDecimalCast(SRC input, DST &result, CastParameters &parameters, uint32_t width, uint32_t scale) {
-	double value = input * NumericHelper::DOUBLE_POWERS_OF_TEN[scale];
-	double roundedValue = RoundToNearestAwayFromZero(value);
-	if (roundedValue <= -NumericHelper::DOUBLE_POWERS_OF_TEN[width] ||
-	    roundedValue >= NumericHelper::DOUBLE_POWERS_OF_TEN[width] || !Value::IsFinite(roundedValue)) {
+	double roundedValue;
+	if (!ScaleAndRoundToDecimal(static_cast<double>(input), NumericHelper::DOUBLE_POWERS_OF_TEN[scale],
+	                            NumericHelper::DOUBLE_POWERS_OF_TEN[width], roundedValue)) {
 		string error = StringUtil::Format("Could not cast value %f to DECIMAL(%d,%d)", input, width, scale);
 		HandleCastError::AssignError(error, parameters);
 		return false;
