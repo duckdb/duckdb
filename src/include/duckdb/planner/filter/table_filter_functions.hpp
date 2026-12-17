@@ -179,9 +179,8 @@ public:
 	static idx_t GetRequiredAllocationSize(idx_t number_of_rows, idx_t max_bitmap_bytes);
 
 private:
-	//! Halves the filter until only new_num_sectors sectors remain. Bit-exact with a filter that was built at
-	//! the smaller size from the start, because the sector index is the low bits of the hash and the bits set
-	//! within a sector are taken from the high bits.
+	//! Combine sectors whose indices differ only in bits discarded by the new sector mask.
+	//! The bit positions within each sector stay the same.
 	void Fold(idx_t new_num_sectors);
 	//! Fraction of bits that are set, over the sectors currently in use
 	double Density() const;
