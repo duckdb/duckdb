@@ -322,3 +322,47 @@ query II
 WITH RECURSIVE t(k, p, i) USING KEY (k) AS (SELECT i, repeat('x', 128) || i::VARCHAR, 0 FROM range(500000) s(i) UNION ALL SELECT k, p, i + 1 FROM t WHERE i < 3) SELECT count(*), sum(length(x)) FROM (SELECT k % 2000 g, string_agg(p, ',') x FROM t GROUP BY g);
 ----
 2000	67386890
+
+# two queries that run out of memory before the arena budget
+statement ok
+SET threads=8;
+
+statement ok
+SET memory_limit='100MB';
+
+query II
+SELECT count(*), sum(length(a)) FROM (SELECT (i % 1000000) * 1000003 AS g, string_agg('str_' || v, ',') AS a FROM (SELECT i, i // 1000000 + i AS v FROM range(20000000) t(i)) GROUP BY g);
+----
+1000000	247888899
+
+statement ok
+SET memory_limit='300MB';
+
+query II
+SELECT count(*), sum(length(m)) FROM (SELECT g, min(v) AS m FROM (SELECT CASE WHEN i % 2 = 0 THEN -1 ELSE i % 20000 END AS g, repeat('x', 12500) || ((i * 7919) % 100001)::VARCHAR AS v FROM range(1000000) t(i)) GROUP BY g);
+----
+10001	125061900
+
+# a UNION recursion declares its dedup table, so it shrinks the aggregate's budget
+statement ok
+SET threads=4;
+
+statement ok
+SET memory_limit='250MB';
+
+query II
+WITH RECURSIVE t(k, p, i) AS (SELECT i, repeat('x', 128) || i::VARCHAR, 0 FROM range(200000) s(i) UNION SELECT k, p, i + 1 FROM t WHERE i < 3) SELECT count(*), sum(length(x)) FROM (SELECT k % 2000 g, string_agg(p, ',') x FROM t GROUP BY g);
+----
+2000	107553560
+
+# a thread that exported a giant group keeps exporting it, so the finalize holds partials
+statement ok
+SET threads=1;
+
+statement ok
+SET memory_limit='256MB';
+
+query II
+SELECT count(*), sum(length(s)) FROM (SELECT g, string_agg(md5(i::VARCHAR), ',') s FROM (SELECT (i % 1)::VARCHAR g, i FROM range(1300000) t(i)) GROUP BY g);
+----
+1	42899999

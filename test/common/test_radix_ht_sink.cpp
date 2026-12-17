@@ -1039,6 +1039,69 @@ TEST_CASE("Arenas stay resident while they fit the limit minus derived transient
 	REQUIRE_FALSE(global.StatePressureExceeded(local));
 }
 
+TEST_CASE("Small states batch up again after a forced export", "[radix_ht_sink]") {
+	RadixSinkFixture fixture("256MB", true);
+	auto &global = fixture.Global();
+	auto &local = fixture.Local();
+	fixture.SetPayload(Value(string(24, 'p')));
+	idx_t offset = 0;
+	const auto bump = global.ArenaBudget();
+	global.total_arena_size += bump;
+	for (idx_t round = 0; round < 256 && local.contribution->exported_bytes == 0; round++) {
+		fixture.Keys(offset, NumericLimits<idx_t>::Maximum());
+		fixture.Sink();
+		offset += STANDARD_VECTOR_SIZE;
+	}
+	global.total_arena_size -= bump;
+	REQUIRE(local.contribution->exported_bytes > 0);
+	// Abandons clear the table count, so tiny states must accumulate again instead of exporting at every chunk
+	idx_t previous = local.contribution->exported_bytes;
+	idx_t later_exports = 0;
+	for (idx_t round = 0; round < 512 * 1024 / STANDARD_VECTOR_SIZE; round++) {
+		fixture.Keys(offset, NumericLimits<idx_t>::Maximum());
+		fixture.Sink();
+		offset += STANDARD_VECTOR_SIZE;
+		later_exports += local.contribution->exported_bytes != previous;
+		previous = local.contribution->exported_bytes;
+	}
+	REQUIRE(later_exports == 0);
+	fixture.Combine(0);
+	REQUIRE(fixture.ScanGroupCount() > 0);
+}
+
+TEST_CASE("A worker without arena bytes keeps its table under another worker's state pressure", "[radix_ht_sink]") {
+	RadixSinkFixture fixture("1GB", true, LogicalType::VARCHAR, 4);
+	auto &global = fixture.Global();
+	auto &context = fixture.con.context->GetContext();
+	fixture.Keys(0, 1);
+	fixture.SetPayload(Value(string((16ULL << 20) / STANDARD_VECTOR_SIZE, 'p')));
+	fixture.Sink(0);
+	fixture.SetPayload(Value(LogicalType::VARCHAR));
+	fixture.Sink(1);
+	global.temporary_memory_state->SetRemainingSizeAndUpdateReservation(context, 32ULL << 20);
+	auto other = TemporaryMemoryManager::Get(context).Register(context);
+	other->SetRemainingSize(global.memory_limit);
+	// Worker 1 has no arena to export, so the arena pressure of worker 0 must not abandon its rows
+	fixture.Sink(1);
+	REQUIRE(fixture.Local(1).ht->Count() == 1);
+	other.reset();
+}
+
+TEST_CASE("A combine-time export is written at the sink's radix width", "[radix_ht_sink]") {
+	RadixSinkFixture fixture("256MB", true, LogicalType::VARCHAR, 1);
+	REQUIRE_NO_FAIL(fixture.con.Query("SET debug_force_external=true"));
+	fixture.global.reset();
+	fixture.global = fixture.radix->GetGlobalSinkState(*fixture.con.context);
+	auto &global = fixture.Global();
+	global.temporary_memory_state->SetMinimumReservation(64ULL << 20);
+	global.temporary_memory_state->SetRemainingSizeAndUpdateReservation(fixture.con.context->GetContext(), 64ULL << 20);
+	fixture.Keys(0, 1);
+	fixture.SetPayload(Value(string(32, 'p')));
+	fixture.Sink();
+	fixture.Combine(0);
+	REQUIRE(global.contributions.front()->MaximumRadixBits() == global.config.GetRadixBits());
+}
+
 TEST_CASE("Arena growth alone does not abandon a spill-plan sink", "[radix_ht_sink]") {
 	RadixSinkFixture fixture("256MB", true);
 	auto &local = fixture.Local();

@@ -255,7 +255,7 @@ static void ExportLocalData(ClientContext &context, RadixHTGlobalSinkState &gsta
 	// Pick the exported width from the bytes this export adds, so the batch is not repartitioned later
 	const auto estimated = data.exported_bytes + arena_size + data.NativeSizeInBytes();
 	auto bits = gstate.exported_radix_bits.load();
-	auto target = bits;
+	auto target = MaxValue<idx_t>(bits, gstate.config.GetRadixBits());
 	while (target < RadixHTConfig::MAXIMUM_FINAL_SINK_RADIX_BITS && (estimated >> target) > partition_budget) {
 		target = MinValue(target + RadixHTConfig::REPARTITION_RADIX_BITS, RadixHTConfig::MAXIMUM_FINAL_SINK_RADIX_BITS);
 	}
@@ -344,7 +344,15 @@ static bool ShouldExportStates(RadixHTGlobalSinkState &gstate, RadixHTLocalSinkS
 		// every current state is inline, and exporting would only cost
 		return false;
 	}
-	// Only the shared budget triggers an export. A per-thread rule would re-export recurring states at every boundary.
+	// A thread whose single states outgrow an export batch keeps exporting them, so a giant group's finalize holds
+	// partials instead of a resident remainder beside its own copy. Abandons clear the table count, so count the live
+	// states as the materialized plus the native ones.
+	const auto states =
+	    MaxValue<idx_t>(ht.GetMaterializedCount() + (lstate.contribution ? lstate.contribution->NativeCount() : 0), 1);
+	if (lstate.contribution && lstate.contribution->exported_bytes != 0 &&
+	    arena_size / states >= gstate.GetThreadLimit() / RadixHTConfig::AGGREGATE_STATE_SPILL_DIVISOR) {
+		return true;
+	}
 	return gstate.force_external || gstate.StatePressureExceeded(lstate);
 }
 
@@ -363,7 +371,9 @@ static bool MemoryPressure(RadixHTGlobalSinkState &gstate, RadixHTLocalSinkState
                            idx_t total_size) {
 	const auto thread_limit = gstate.GetThreadLimit();
 	if (gstate.spill_plan) {
-		return gstate.SpillableSize(lstate) > thread_limit || gstate.StatePressureExceeded(lstate);
+		// Only a thread with arena bytes can export, others only abandon rows
+		const auto has_arena = ht.GetAggregateAllocator()->AllocationSize() != 0;
+		return gstate.SpillableSize(lstate) > thread_limit || (has_arena && gstate.StatePressureExceeded(lstate));
 	}
 	if (total_size <= thread_limit) {
 		return false;

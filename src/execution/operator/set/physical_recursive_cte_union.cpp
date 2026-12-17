@@ -394,9 +394,16 @@ SourceResultType RecursiveCTEUnionState::GetData(ExecutionContext &context, Data
 			AdvanceIterationBuffers();
 			ResetCurrentOutputTableForReuse();
 			RebindRecursiveScans();
+			// The dedup table holds every distinct row, so it is most of a UNION recursion's memory
 			idx_t table_bytes = CurrentInputTable().SizeInBytes();
 			if (op.recurring_table) {
 				table_bytes += op.recurring_table->SizeInBytes();
+			}
+			if (ht) {
+				table_bytes += ht->GetSizeInBytes();
+			}
+			for (auto &partition : distinct_partitions) {
+				table_bytes += partition->ht.GetSizeInBytes();
 			}
 			UpdateTableReservation(table_bytes);
 
