@@ -16,6 +16,7 @@
 namespace duckdb {
 class Optimizer;
 class LogicalCTERef;
+class LogicalFilter;
 class LogicalRecursiveCTE;
 class LogicalAggregate;
 class FilterTargetCacheState;
@@ -81,6 +82,7 @@ private:
 	class CTEFilterCollector;
 	void GenerateCTEFilters(LogicalOperator &op);
 	void GenerateJoinFilters(LogicalComparisonJoin &join);
+	void GenerateLeftJoinAlternatives(LogicalFilter &filter);
 	static bool CanGenerateJoinFilters(const LogicalComparisonJoin &join);
 	static void GetCTEFilterTargets(LogicalOperator &op, const vector<JoinFilterPushdownBinding> &columns,
 	                                reference_map_t<LogicalCTERef, vector<JoinFilterPushdownColumn>> &targets);

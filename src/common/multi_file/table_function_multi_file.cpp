@@ -117,6 +117,10 @@ void TableFunctionFileReader::BindFunction(ClientContext &context, const TableFu
 		file_input.expected_bind_data = options.schema_bind_data.get();
 	}
 	bind_input.multi_file_input = file_input;
+	if (!options.expected_names.empty()) {
+		bind_input.expected_names = &options.expected_names;
+		bind_input.expected_types = &options.expected_types;
+	}
 	names.clear();
 	types.clear();
 	bind_data = function.bind(context, bind_input, types, names);
@@ -489,21 +493,7 @@ unique_ptr<BaseFileReaderOptions> TableFunctionMultiFileWrapper::InitializeOptio
 }
 
 optional<pair<Identifier, LogicalType>> TableFunctionMultiFileWrapper::GetDeclaredOption(const Identifier &key) const {
-	auto &signature = function.GetSignature();
-	auto index = signature.GetParameterIndexByName(key);
-	if (index.IsValid()) {
-		auto &param = signature.GetParameter(index.GetIndex());
-		if (param.GetKind() != FunctionParameterKind::KEYWORD_ONLY) {
-			return {};
-		}
-		return make_pair(param.GetName(), param.GetType());
-	}
-	auto option_schema = signature.GetTypedKwargs();
-	auto option = option_schema ? option_schema->Find(key) : nullptr;
-	if (!option) {
-		return {};
-	}
-	return make_pair(option->name, option->type);
+	return GetCopyNamedParameter(function.GetSignature(), key);
 }
 
 bool TableFunctionMultiFileWrapper::ParseNamedParameter(const Identifier &key, const Value &val,
@@ -531,25 +521,7 @@ bool TableFunctionMultiFileWrapper::ParseCopyOption(ClientContext &context, cons
 	if (!declared_option) {
 		return false;
 	}
-	auto &type = declared_option->second;
-	Value val;
-	if (type.id() == LogicalTypeId::LIST || (type.id() == LogicalTypeId::ANY && values.size() != 1)) {
-		// COPY passes the elements of a list-valued option as separate values - an option that takes any value is
-		// given the list as-is, so that it can report what it expected itself
-		val = ConvertVectorToValue(values);
-	} else if (values.size() > 1) {
-		throw BinderException("COPY parameter %s expects a single argument", key);
-	} else if (values.empty()) {
-		// a bare option is a shorthand for setting a flag - only boolean parameters can be given like that
-		if (type.id() != LogicalTypeId::BOOLEAN) {
-			throw BinderException("COPY parameter %s expects a single argument", key);
-		}
-		val = Value::BOOLEAN(true);
-	} else if (type.id() == LogicalTypeId::ANY || values[0].type() == type) {
-		val = values[0];
-	} else {
-		val = values[0].CastAs(context, type);
-	}
+	auto val = CopyOptionToParameterValue(context, key, values, declared_option->second);
 	return ParseNamedParameter(key, val, options_p.Cast<TableFunctionFileReaderOptions>());
 }
 
@@ -885,6 +857,11 @@ static unique_ptr<FunctionData> TableFunctionMultiFileBind(ClientContext &contex
 	auto &info = input.table_function.function_info->Cast<TableFunctionMultiFileInfo>();
 	return TableFunctionMultiFileWrapper::MultiFileBindWith(context, input, return_types, names, info.function,
 	                                                        info.settings);
+}
+
+bool TableFunctionMultiFileWrapper::IsMultiFileFunction(const TableFunction &function) {
+	// the info is only set by CreateFunction, together with this bind
+	return function.bind == TableFunctionMultiFileBind && function.function_info;
 }
 
 unique_ptr<FunctionData> TableFunctionMultiFileWrapper::MultiFileBindCopy(ClientContext &context,
