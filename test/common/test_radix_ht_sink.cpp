@@ -1472,6 +1472,23 @@ TEST_CASE("Spilling tolerates memory pressure while shrinking retained pointer a
 	}
 }
 
+TEST_CASE("Compact aggregate sinks defer partition growth until producers finish", "[radix_ht_sink]") {
+	RadixSinkFixture fixture("128MB", false, LogicalType::VARCHAR, 1);
+	fixture.Keys(0, STANDARD_VECTOR_SIZE);
+	fixture.Sink();
+	auto &global = fixture.Global();
+	auto &config = global.config;
+	const auto bits = config.GetRadixBits();
+	REQUIRE_FALSE(fixture.Local().ht->GetAdaptivityState().HLLEnabled());
+	config.SetRadixBitsToExternal(RadixHTSinkMode::COMPACT_EXTERNAL);
+	config.SetRadixBitsToExternal();
+	REQUIRE(config.GetRadixBits() == bits);
+	fixture.Sink();
+	fixture.Combine(0);
+	REQUIRE(fixture.ScanGroupCount() == STANDARD_VECTOR_SIZE);
+	REQUIRE(global.partitions.size() == RadixPartitioning::NumberOfPartitions(bits));
+}
+
 TEST_CASE("A compact aggregate sink retries a failed pointer table shrink", "[radix_ht_sink]") {
 	DBConfig config;
 	auto &failure = AggregateAllocationFailure::Install(config);

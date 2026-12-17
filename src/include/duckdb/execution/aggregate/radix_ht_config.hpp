@@ -49,6 +49,7 @@ public:
 
 	//! Current and maximum sink partition widths.
 	idx_t GetRadixBits() const;
+	idx_t FinalizeRadixBits(idx_t bits) const;
 	idx_t GetMaximumSinkRadixBits() const;
 
 private:

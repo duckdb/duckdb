@@ -65,6 +65,7 @@ void RadixHTContribution::Clear() {
 	for (auto &partitions : raw) {
 		partitions.clear();
 	}
+	in_combined_hll = false;
 	exported_bytes = 0;
 	indexed_groups = 0;
 	if (error.HasError()) {

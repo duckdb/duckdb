@@ -44,6 +44,8 @@ public:
 	array<ExportedPartitions, RadixPartitioning::MAX_RADIX_BITS + 1> exported;
 	array<RawPartitions, RadixPartitioning::MAX_RADIX_BITS + 1> raw;
 
+	//! Whether the global distinct sketch includes these rows.
+	bool in_combined_hll = false;
 	//! Bytes exported by this local contribution.
 	idx_t exported_bytes = 0;
 

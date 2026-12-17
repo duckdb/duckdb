@@ -273,7 +273,9 @@ bool RadixHTLocalSinkState::NeedsSpillPreparation(idx_t capacity) const {
 }
 
 void RadixHTLocalSinkState::PrepareForSpill(RadixHTGlobalSinkState &gstate) {
-	ht->EnableHLL(false);
+	if (gstate.sink_mode != RadixHTSinkMode::COMPACT_EXTERNAL || gstate.spill_plan) {
+		ht->EnableHLL(false);
+	}
 	ht->Abandon();
 	const auto capacity = gstate.GetSinkCapacity();
 	if (NeedsSpillPreparation(capacity)) {
@@ -813,7 +815,10 @@ static void SinkNativeChunk(RadixHTGlobalSinkState &gstate, RadixHTLocalSinkStat
 	if (!lstate.ht) {
 		lstate.local_sink_capacity = gstate.GetSinkCapacity();
 		lstate.ht = gstate.radix_ht.CreateHT(gstate.context, lstate.local_sink_capacity, gstate.config.GetRadixBits());
-		if (gstate.number_of_threads > RadixHTConfig::GROW_STRATEGY_THREAD_THRESHOLD) {
+		const auto parked = gstate.live_memory && gstate.live_memory->tables > gstate.number_of_threads;
+		const auto compact = gstate.sink_mode == RadixHTSinkMode::COMPACT_EXTERNAL;
+		if (gstate.number_of_threads > RadixHTConfig::GROW_STRATEGY_THREAD_THRESHOLD ||
+		    (!gstate.spill_plan && (parked || compact))) {
 			lstate.ht->EnableHLL(true);
 		}
 	}
@@ -894,8 +899,8 @@ void RadixPartitionedHashTable::Combine(ExecutionContext &context, GlobalSinkSta
 	}
 	const annotated_lock_guard<annotated_mutex> guard {gstate.lock};
 	D_ASSERT(!gstate.finalized);
-	gstate.combined_hll_complete =
-	    gstate.combined_hll_complete && ht.GetAdaptivityState().MergeHLLInto(gstate.combined_hll);
+	lstate.contribution->in_combined_hll = ht.GetAdaptivityState().MergeHLLInto(gstate.combined_hll);
+	gstate.combined_hll_complete = gstate.combined_hll_complete && lstate.contribution->in_combined_hll;
 	gstate.contributions.push_back(std::move(lstate.contribution));
 	gstate.retained_arena_size += ht.GetAggregateAllocator()->AllocationSize();
 	lstate.ReleaseLiveMemory();
@@ -915,6 +920,7 @@ void RadixPartitionedHashTable::Finalize(ClientContext &context, GlobalSinkState
 	for (auto &input : gstate.contributions) {
 		bits = MaxValue(bits, input->MaximumRadixBits());
 	}
+	bits = gstate.config.FinalizeRadixBits(bits);
 	const auto single_ht =
 	    !gstate.IsExternal() && gstate.contributions.size() == 1 && gstate.contributions.front()->CanScanDirectly();
 	if (single_ht) {

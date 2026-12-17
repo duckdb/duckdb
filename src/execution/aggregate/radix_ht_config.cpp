@@ -130,6 +130,67 @@ void RadixHTConfig::SetRadixBitsToExternal(RadixHTSinkMode mode) {
 	SetRadixBitsInternal(ExternalRadixBits(true), mode);
 }
 
+// Producers that started before contention may have no sketch. Read only their stored hashes.
+static void ObserveHashes(ClientContext &context, TupleDataCollection &rows, HyperLogLogP<8> &hll) {
+	TupleDataScanState state;
+	rows.InitializeScan(state, {rows.GetLayout().ColumnCount() - 1}, TupleDataPinProperties::UNPIN_AFTER_DONE);
+	DataChunk chunk;
+	rows.InitializeScanChunk(state, chunk);
+	while (rows.Scan(state, chunk)) {
+		context.FastInterruptCheck();
+		hll.Update(chunk.data[0]);
+	}
+}
+
+idx_t RadixHTConfig::FinalizeRadixBits(idx_t bits) const {
+	if (sink.sink_mode != RadixHTSinkMode::COMPACT_EXTERNAL || sink.spill_plan) {
+		return bits;
+	}
+	const auto limit = MaxValue(bits, ExternalRadixBits(true));
+	if (bits == limit || sink.raw_writer_size || sink.retained_arena_size.load()) {
+		return limit;
+	}
+
+	// Size one final hash table. The source limits concurrency to the available reservation.
+	HyperLogLogP<8> hll;
+	{
+		const annotated_lock_guard<annotated_mutex> guard {sink.lock};
+		hll.Merge(sink.combined_hll);
+	}
+	idx_t rows = 0;
+	idx_t bytes = 0;
+	for (const auto &input : sink.contributions) {
+		for (const auto &partitions : input->native) {
+			for (const auto &partition : partitions) {
+				for (const auto &data : partition) {
+					auto &source = data->Rows();
+					rows += source.Count();
+					bytes += source.SizeInBytes();
+					if (!input->in_combined_hll) {
+						ObserveHashes(sink.context, source, hll);
+					}
+				}
+			}
+		}
+	}
+	if (!rows) {
+		return bits;
+	}
+	const auto budget = UsableMemory(MinValue(sink.memory_limit, sink.temporary_memory_state->GetReservation()));
+	const auto estimate =
+	    MinValue(rows, LossyNumericCast<idx_t>(FINALIZE_DISTINCT_HEADROOM * static_cast<double>(hll.Count())));
+	const auto row_size = bytes / rows + (bytes % rows != 0);
+	while (bits < limit) {
+		const auto count = (estimate + RadixPartitioning::NumberOfPartitions(bits) - 1) >> bits;
+		const auto pointers = GroupedAggregateHashTable::GetCapacityForCount(count) * sizeof(ht_entry_t);
+		if (pointers <= budget && count <= (budget - pointers) / row_size) {
+			break;
+		}
+		bits++;
+	}
+	return bits;
+}
+
 idx_t RadixHTConfig::GetRadixBits() const {
 	return sink_radix_bits;
 }
@@ -149,7 +210,11 @@ void RadixHTConfig::SetRadixBitsInternal(const idx_t radix_bits_p, RadixHTSinkMo
 		return;
 	}
 
-	const auto radix_bits = MaxValue(radix_bits_p, sink_radix_bits.load());
+	// Defer widening until parked producers have released their append buffers.
+	const auto compact =
+	    requested_mode == RadixHTSinkMode::COMPACT_EXTERNAL || sink.sink_mode == RadixHTSinkMode::COMPACT_EXTERNAL;
+	const auto current = sink_radix_bits.load();
+	const auto radix_bits = compact && !sink.spill_plan ? current : MaxValue(radix_bits_p, current);
 	if (external) {
 		const auto partition_multiplier =
 		    RadixPartitioning::NumberOfPartitions(radix_bits) / RadixPartitioning::NumberOfPartitions(sink_radix_bits);
