@@ -100,6 +100,8 @@ void ColumnDataCheckpointer::ScanSegments(const std::function<void(Vector &)> &c
 	auto &col_data = checkpoint_states[0].get().original_column;
 	// scan as of the checkpoint's bound, on behalf of no transaction
 	TransactionData transaction(MAX_TRANSACTION_ID, checkpoint_info.GetVisibilityBound());
+	TableScanOptions scan_options;
+	scan_options.scan_transaction = &transaction;
 	const idx_t row_count = col_data.count;
 	// every checkpointed column (the data and, for a standard column, its validity) scans its own segments
 	vector<ColumnScanState> scan_states;
@@ -107,6 +109,7 @@ void ColumnDataCheckpointer::ScanSegments(const std::function<void(Vector &)> &c
 	for (auto &checkpoint_state : checkpoint_states) {
 		scan_states.emplace_back(nullptr, col_data.GetDatabase().GetContext());
 		checkpoint_state.get().InitializeSegmentScan(scan_states.back());
+		scan_states.back().scan_options = &scan_options;
 		if (row_count > 0 && !scan_states.back().current) {
 			throw InternalException("ColumnDataCheckpointer::ScanSegments - %s has rows but no segments",
 			                        DescribeColumn(checkpoint_state.get().original_column));
@@ -122,7 +125,7 @@ void ColumnDataCheckpointer::ScanSegments(const std::function<void(Vector &)> &c
 			count = MinValue<idx_t>(segment_end - row, STANDARD_VECTOR_SIZE);
 			for (idx_t i = 0; i < checkpoint_states.size(); i++) {
 				auto &checkpoint_state = checkpoint_states[i].get();
-				auto scanned = checkpoint_state.ScanSegmentRange(transaction, scan_states[i], scan_vector, count);
+				auto scanned = checkpoint_state.ScanSegmentRange(scan_states[i], scan_vector, count);
 				if (scanned != count) {
 					throw InternalException(
 					    "ColumnDataCheckpointer::ScanSegments - scanned %llu rows instead of %llu at row %llu of %s",
