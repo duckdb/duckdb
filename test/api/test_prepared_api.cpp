@@ -1073,13 +1073,15 @@ TEST_CASE("An EXECUTE after a search path change keeps the statement it cannot p
 	optimized_prepares = 0;
 	REQUIRE_NO_FAIL(con.Query("EXECUTE q_schema('!')"));
 	REQUIRE(optimized_prepares == 1);
-	// an internal error is not hidden by binding with the values
+#ifndef DUCKDB_CRASH_ON_ASSERT
+	// an internal error is not hidden by binding with the values, InternalException aborts in crash-on-assert builds
 	REQUIRE_NO_FAIL(con.Query("CREATE MACRO s1.needs_constant_internal(x) AS 's1-' || x"));
 	REQUIRE_NO_FAIL(con.Query("SET schema = 's1'"));
 	REQUIRE_NO_FAIL(con.Query("PREPARE q_internal AS SELECT needs_constant_internal($1::VARCHAR)"));
 	REQUIRE_NO_FAIL(con.Query("SET schema = 'main'"));
 	result = con.Query("EXECUTE q_internal('a')");
 	REQUIRE(StringUtil::Contains(result->GetError(), "needs_constant_internal requires a constant"));
+#endif
 	// an error that invalidates the database is not hidden
 	REQUIRE_NO_FAIL(con.Query("CREATE MACRO s1.needs_constant_fatal(x) AS 's1-' || x"));
 	REQUIRE_NO_FAIL(con.Query("SET schema = 's1'"));
