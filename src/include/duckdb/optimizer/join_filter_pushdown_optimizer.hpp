@@ -83,6 +83,11 @@ public:
 	static bool IsFiltering(const unique_ptr<LogicalOperator> &op,
 	                        GroupingTraversal grouping = GroupingTraversal::DESCEND);
 	static bool CanGenerateJoinFilters(const LogicalComparisonJoin &join);
+	//! The scan that receives an OR of composite Bloom filters from the two LEFT joins below the filter
+	//! (GenerateLeftJoinAlternatives), or nullptr when the filter does not generate the alternatives
+	static optional_ptr<LogicalOperator>
+	GetLeftJoinAlternativeTarget(Optimizer &optimizer, LogicalFilter &filter,
+	                             reference_map_t<LogicalRecursiveCTE, vector<bool>> &invariant_columns);
 
 private:
 	class CTEFilterCollector;

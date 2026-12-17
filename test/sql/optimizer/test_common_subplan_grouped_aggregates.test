@@ -691,6 +691,21 @@ ORDER BY ALL;
 4	158	390.00
 NULL	6	0.00
 
+# Two LEFT joins below a filter that needs one of them to match.
+query II
+SELECT count(*), sum(v) FROM (
+  SELECT x.total AS v FROM (SELECT k, g, sum(a) total FROM grouped_input GROUP BY k, g) x
+  LEFT JOIN (VALUES (1, 0), (2, 1)) d1(k, g) ON x.k = d1.k AND x.g = d1.g
+  LEFT JOIN (VALUES (3, 2), (4, 0)) d2(k, g) ON x.k = d2.k AND x.g = d2.g
+  WHERE d1.k IS NOT NULL OR d2.k IS NOT NULL
+  UNION ALL
+  SELECT y.largest FROM (SELECT k, g, max(b) largest FROM grouped_input GROUP BY k, g) y
+  LEFT JOIN (VALUES (0, 1), (1, 2)) d3(k, g) ON y.k = d3.k AND y.g = d3.g
+  LEFT JOIN (VALUES (2, 0), (3, 1)) d4(k, g) ON y.k = d4.k AND y.g = d4.g
+  WHERE d3.k IS NOT NULL OR d4.k IS NOT NULL);
+----
+8	1130.00
+
 endloop
 
 statement ok

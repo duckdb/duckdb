@@ -724,3 +724,36 @@ SELECT count(*), sum(total) FROM (
   LEFT JOIN grouped_plan_dim d ON y.k = d.k AND d.region = 0);
 ----
 logical_opt	<REGEX>:.*"CTE".*"AGGREGATE".*CTE_SCAN.*CTE_SCAN.*__common_subplan_.*
+
+# Two LEFT joins below a filter that needs one of them to match push an OR of their composite Bloom filters into
+# the scan of the aggregate: such aggregates stay apart as well.
+statement ok
+CREATE TABLE grouped_plan_dim2 AS SELECT k + 1 AS k, region FROM grouped_plan_dim;
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT x.total AS v FROM (SELECT k, g, sum(a) total FROM grouped_plan GROUP BY k, g) x
+  LEFT JOIN grouped_plan_dim d1 ON x.k = d1.k AND x.g = d1.region
+  LEFT JOIN grouped_plan_dim d2 ON x.k = d2.k AND x.g = d2.region + 1
+WHERE d1.region IS NOT NULL OR d2.region IS NOT NULL
+UNION ALL
+SELECT y.largest FROM (SELECT k, g, max(b) largest FROM grouped_plan GROUP BY k, g) y
+  LEFT JOIN grouped_plan_dim2 d3 ON y.k = d3.k AND y.g = d3.region
+  LEFT JOIN grouped_plan_dim2 d4 ON y.k = d4.k AND y.g = d4.region + 1
+WHERE d3.region IS NOT NULL OR d4.region IS NOT NULL;
+----
+logical_opt	<REGEX>:.*"AGGREGATE".*"AGGREGATE".*
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT x.total AS v FROM (SELECT k, g, sum(a) total FROM grouped_plan GROUP BY k, g) x
+  LEFT JOIN grouped_plan_dim d1 ON x.k = d1.k AND x.g = d1.region
+  LEFT JOIN grouped_plan_dim d2 ON x.k = d2.k AND x.g = d2.region + 1
+WHERE d1.region IS NOT NULL OR d2.region IS NOT NULL
+UNION ALL
+SELECT y.largest FROM (SELECT k, g, max(b) largest FROM grouped_plan GROUP BY k, g) y
+  LEFT JOIN grouped_plan_dim2 d3 ON y.k = d3.k AND y.g = d3.region
+  LEFT JOIN grouped_plan_dim2 d4 ON y.k = d4.k AND y.g = d4.region + 1
+WHERE d3.region IS NOT NULL OR d4.region IS NOT NULL;
+----
+logical_opt	<!REGEX>:.*__common_subplan.*

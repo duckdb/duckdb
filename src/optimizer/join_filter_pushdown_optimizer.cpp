@@ -1558,15 +1558,33 @@ static void AttachLeftJoinFilter(LogicalComparisonJoin &join, LogicalGet &scan,
 	join.filter_pushdown = std::move(pushdown);
 }
 
-void JoinFilterPushdownOptimizer::GenerateLeftJoinAlternatives(LogicalFilter &filter) {
+//! The scan below two LEFT joins that receives an OR of their composite Bloom filters, with one arm per join
+struct LeftJoinAlternative {
+	LeftJoinAlternative(LogicalComparisonJoin &lower, LogicalComparisonJoin &upper, LogicalGet &scan,
+	                    JoinFilterPushdownFilter::Composite lower_filter,
+	                    JoinFilterPushdownFilter::Composite upper_filter)
+	    : lower(lower), upper(upper), scan(scan), lower_filter(std::move(lower_filter)),
+	      upper_filter(std::move(upper_filter)) {
+	}
+
+	LogicalComparisonJoin &lower;
+	LogicalComparisonJoin &upper;
+	LogicalGet &scan;
+	JoinFilterPushdownFilter::Composite lower_filter;
+	JoinFilterPushdownFilter::Composite upper_filter;
+};
+
+static unique_ptr<LeftJoinAlternative>
+FindLeftJoinAlternative(Optimizer &optimizer, LogicalFilter &filter,
+                        reference_map_t<LogicalRecursiveCTE, vector<bool>> &invariant_columns) {
 	vector<reference<LogicalProjection>> projections;
 	auto upper = GetLeftJoin(*filter.children[0], projections);
 	if (!upper) {
-		return;
+		return nullptr;
 	}
 	auto lower = GetLeftJoin(*upper->children[0], projections);
 	if (!lower) {
-		return;
+		return nullptr;
 	}
 	// If both joins miss, all right-side bindings are NULL. At least one build must match for the row to survive.
 	unordered_set<TableIndex> nullable;
@@ -1575,16 +1593,16 @@ void JoinFilterPushdownOptimizer::GenerateLeftJoinAlternatives(LogicalFilter &fi
 	bool requires_match = false;
 	for (auto &expr : filter.expressions) {
 		if (expr->IsVolatile() || expr->CanThrow() || ExpressionBarrier::Contains(*expr)) {
-			return;
+			return nullptr;
 		}
 		requires_match = requires_match || FilterRequiresLeftJoinMatch(optimizer, *expr, nullable, projections);
 	}
 	if (!requires_match) {
-		return;
+		return nullptr;
 	}
 	auto first = FilterTargetFinder::PrepareProbeTargets(*lower, invariant_columns);
 	if (first.scans.empty()) {
-		return;
+		return nullptr;
 	}
 	auto second = FilterTargetFinder::PrepareProbeTargets(*upper, invariant_columns);
 	reference_map_t<LogicalOperator, reference<FilterTarget>> upper_targets;
@@ -1619,14 +1637,33 @@ void JoinFilterPushdownOptimizer::GenerateLeftJoinAlternatives(LogicalFilter &fi
 			auto rebound = ExpressionFilter::ToScanExpression(std::move(logical), scan, {inputs.data(), inputs.size()});
 			rhs->predicate = make_uniq<ExpressionFilter>(std::move(rebound), inputs);
 		}
-		if (!scan.dynamic_filters) {
-			scan.dynamic_filters = make_shared_ptr<DynamicTableFilterSet>();
-		}
-		auto arms = scan.dynamic_filters->AddDisjunction(inputs, 2);
-		AttachLeftJoinFilter(*lower, scan, std::move(*lhs), std::move(arms[0]));
-		AttachLeftJoinFilter(*upper, scan, std::move(*rhs), std::move(arms[1]));
+		return make_uniq<LeftJoinAlternative>(*lower, *upper, scan, std::move(*lhs), std::move(*rhs));
+	}
+	return nullptr;
+}
+
+optional_ptr<LogicalOperator> JoinFilterPushdownOptimizer::GetLeftJoinAlternativeTarget(
+    Optimizer &optimizer, LogicalFilter &filter,
+    reference_map_t<LogicalRecursiveCTE, vector<bool>> &invariant_columns) {
+	auto alternative = FindLeftJoinAlternative(optimizer, filter, invariant_columns);
+	if (!alternative) {
+		return nullptr;
+	}
+	return &alternative->scan;
+}
+
+void JoinFilterPushdownOptimizer::GenerateLeftJoinAlternatives(LogicalFilter &filter) {
+	auto alternative = FindLeftJoinAlternative(optimizer, filter, invariant_columns);
+	if (!alternative) {
 		return;
 	}
+	auto &scan = alternative->scan;
+	if (!scan.dynamic_filters) {
+		scan.dynamic_filters = make_shared_ptr<DynamicTableFilterSet>();
+	}
+	auto arms = scan.dynamic_filters->AddDisjunction(alternative->lower_filter.predicate->GetColumnIndexes(), 2);
+	AttachLeftJoinFilter(alternative->lower, scan, std::move(alternative->lower_filter), std::move(arms[0]));
+	AttachLeftJoinFilter(alternative->upper, scan, std::move(alternative->upper_filter), std::move(arms[1]));
 }
 
 void JoinFilterPushdownOptimizer::VisitOperator(LogicalOperator &op) {

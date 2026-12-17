@@ -1104,7 +1104,8 @@ public:
 	}
 
 	//! Grouped aggregates that would be shared although a join filters their scan with keys from outside the siblings
-	reference_set_t<const LogicalOperator> FindProbedAggregates(unique_ptr<LogicalOperator> &root) {
+	reference_set_t<const LogicalOperator> FindProbedAggregates(Optimizer &optimizer,
+	                                                            unique_ptr<LogicalOperator> &root) {
 		reference_map_t<const PlanSignature, idx_t> occurrences;
 		for (auto &entry : operator_infos) {
 			if (entry.second.signature) {
@@ -1113,7 +1114,7 @@ public:
 		}
 		reference_set_t<const PlanSignature> probed;
 		reference_map_t<LogicalRecursiveCTE, vector<bool>> invariant_columns;
-		CollectProbedAggregates(root, occurrences, probed, invariant_columns);
+		CollectProbedAggregates(optimizer, root, occurrences, probed, invariant_columns);
 		// Every aggregate of a probed signature is matched as a whole, so that equal ones still match
 		reference_set_t<const LogicalOperator> result;
 		for (auto &entry : operator_infos) {
@@ -1297,12 +1298,45 @@ private:
 		return found;
 	}
 
-	void CollectProbedAggregates(unique_ptr<LogicalOperator> &op,
+	//! The signature of an aggregate that would be shared: one that occurs more than once and can be expanded
+	optional_ptr<const PlanSignature> SharedSignature(unique_ptr<LogicalOperator> &aggregate,
+	                                                  const reference_map_t<const PlanSignature, idx_t> &occurrences) {
+		auto info = operator_infos.find(aggregate);
+		if (info == operator_infos.end() || !info->second.signature) {
+			return nullptr;
+		}
+		auto count = occurrences.find(*info->second.signature);
+		if (count == occurrences.end() || count->second < 2 || !CanExpandExpressionOutputs(*aggregate)) {
+			return nullptr;
+		}
+		return info->second.signature;
+	}
+
+	void CollectProbedAggregates(Optimizer &optimizer, unique_ptr<LogicalOperator> &op,
 	                             const reference_map_t<const PlanSignature, idx_t> &occurrences,
 	                             reference_set_t<const PlanSignature> &probed,
 	                             reference_map_t<LogicalRecursiveCTE, vector<bool>> &invariant_columns) {
 		for (auto &child : op->children) {
-			CollectProbedAggregates(child, occurrences, probed, invariant_columns);
+			CollectProbedAggregates(optimizer, child, occurrences, probed, invariant_columns);
+		}
+		if (op->type == LogicalOperatorType::LOGICAL_FILTER) {
+			// Two LEFT joins below the filter push an OR of their Bloom filters into the scan of an aggregate
+			auto target = JoinFilterPushdownOptimizer::GetLeftJoinAlternativeTarget(
+			    optimizer, op->Cast<LogicalFilter>(), invariant_columns);
+			if (!target) {
+				return;
+			}
+			reference_set_t<const LogicalOperator> scans;
+			scans.insert(*target);
+			vector<reference<unique_ptr<LogicalOperator>>> aggregates;
+			CollectAggregatesOverScans(op->children[0], scans, aggregates);
+			for (auto &aggregate : aggregates) {
+				auto signature = SharedSignature(aggregate, occurrences);
+				if (signature) {
+					probed.insert(*signature);
+				}
+			}
+			return;
 		}
 		if (op->type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
 			return;
@@ -1344,20 +1378,16 @@ private:
 			}
 			auto key = FindGroupKey(join.children[1], condition.GetRHS(), KeyPath::UNFILTERED);
 			for (auto &aggregate : aggregates) {
-				auto info = operator_infos.find(aggregate);
-				if (info == operator_infos.end() || !info->second.signature) {
-					continue;
-				}
-				auto count = occurrences.find(*info->second.signature);
-				if (count == occurrences.end() || count->second < 2 || !CanExpandExpressionOutputs(*aggregate.get())) {
+				auto signature = SharedSignature(aggregate, occurrences);
+				if (!signature) {
 					continue;
 				}
 				// The keys are the same group of a sibling with the same input and groups, leaving nothing to filter
-				if (key.signature && RefersToSameObject(*key.signature, *info->second.signature) &&
+				if (key.signature && RefersToSameObject(*key.signature, *signature) &&
 				    GroupReachesTarget(*aggregate.get(), key.group_index, targets, invariant_columns)) {
 					continue;
 				}
-				probed.insert(*info->second.signature);
+				probed.insert(*signature);
 			}
 		}
 	}
@@ -2676,7 +2706,7 @@ unique_ptr<LogicalOperator> CommonSubplanOptimizer::Optimize(unique_ptr<LogicalO
 	auto finder = make_uniq<CommonSubplanFinder>(optimizer.context);
 	finder->FindCommonSubplans(op);
 	// Join filters do not reach the scan of a shared aggregate, so probed aggregates are matched only as a whole
-	auto probed_aggregates = finder->FindProbedAggregates(op);
+	auto probed_aggregates = finder->FindProbedAggregates(optimizer, op);
 	if (!probed_aggregates.empty()) {
 		finder = make_uniq<CommonSubplanFinder>(optimizer.context, std::move(probed_aggregates));
 		finder->FindCommonSubplans(op);
