@@ -4,7 +4,6 @@
 // custom type with a cast function, and a log sink, which the listing attributes to the name it was loaded under.
 
 #include "duckdb_cpp_extension.hpp"
-#include "duckdb/common/virtual_file_system.hpp"
 
 #include <memory>
 #include <string>
