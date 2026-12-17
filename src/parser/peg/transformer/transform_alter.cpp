@@ -200,11 +200,7 @@ PEGTransformerFactory::TransformSetSequenceOption(PEGTransformer &transformer,
 			auto ownership =
 			    make_uniq<ChangeOwnershipInfo>(CatalogType::SEQUENCE_ENTRY, "", "", "", schema,
 			                                   owned_by->qualified_name.Name(), OnEntryNotFound::THROW_EXCEPTION);
-			// whatever qualifies the schema: its parent schemas, and the catalog if there is one (see the binder)
-			auto &owner_path = owned_by->qualified_name.Path();
-			if (owner_path.size() > 2) {
-				ownership->owner_parent_schemas.assign(owner_path.begin(), owner_path.end() - 2);
-			}
+			ownership->owner = owned_by->qualified_name;
 			owned_info = std::move(ownership);
 		}
 	}

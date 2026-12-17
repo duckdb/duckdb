@@ -439,8 +439,11 @@
       },
       {
         "id": 303,
-        "name": "owner_parent_schemas",
-        "type": "vector<Identifier>"
+        "name": "owner",
+        "type": "QualifiedName",
+        "version": "v2.0.0",
+        "serialize_condition": "owner.Path().size() > 2",
+        "deserialize_default": "QualifiedName()"
       }
     ]
   },

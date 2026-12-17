@@ -139,11 +139,11 @@ BoundStatement Binder::Bind(AlterStatement &stmt) {
 
 	if (stmt.info->type == AlterType::CHANGE_OWNERSHIP) {
 		auto &info = stmt.info->Cast<ChangeOwnershipInfo>();
-		if (!info.owner_parent_schemas.empty()) {
-			// the owner can be qualified with its catalog, which is not one of its schemas
-			auto owner = ResolveCatalog(context, QualifiedName(info.OwnerSchemaPath(), info.owner_name), false);
-			auto &path = owner.Path();
-			info.owner_parent_schemas.assign(path.begin() + 1, path.end() - 2);
+		if (info.owner.Path().size() > 2) {
+			// the first qualifier can be a catalog: the owner is looked up in the catalog of the altered entry,
+			// so only its schema path and name are kept
+			info.owner = ResolveCatalog(context, info.owner, false);
+			info.owner.StripCatalog();
 		}
 	}
 

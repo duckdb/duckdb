@@ -33,8 +33,8 @@ struct ChangeOwnershipInfo : public AlterInfo {
 
 	Identifier owner_schema;
 	Identifier owner_name;
-	//! The schemas that owner_schema is nested in, outermost first
-	vector<Identifier> owner_parent_schemas;
+	//! The name of the owner as written, and its schema path and name once bound
+	QualifiedName owner;
 
 public:
 	//! The (possibly nested) schema of the owner
