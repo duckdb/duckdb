@@ -229,13 +229,15 @@ TEST_CASE("Test specific serialized plans", "[.][serialization]") {
 			fprintf(stderr, "-----------------------------------\n");
 			fprintf(stderr, "Deserialized result does not match!\n");
 			fprintf(stderr, "-----------------------------------\n");
+			fprintf(stderr, "Case: %s\n", bin_file.c_str());
 			fprintf(stderr, "Query: %s\n", target_stmt.c_str());
 			fprintf(stderr, "-------------Deserialized----------\n");
 			deserialized_results->Print();
 			fprintf(stderr, "---------------Expected------------\n");
 			expected_results->Print();
 			fprintf(stderr, "-----------------------------------\n");
-			FAIL("Deserialized result does not match");
+			// keep going, so that one mismatching case does not hide the cases after it
+			FAIL_CHECK("Deserialized result does not match for " + bin_file);
 		}
 
 		// the plan must also survive a round trip through the *current* serialization format - the values are not
