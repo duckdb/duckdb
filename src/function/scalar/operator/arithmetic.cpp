@@ -659,6 +659,7 @@ ScalarFunction AddFunction::GetFunction(const LogicalType &left_type, const Logi
 			                        GetScalarBinaryFunction<AddOperator>(left_type.InternalType()));
 			function.SetArgProperties({inc, inc});
 			function.SetStatisticsCallback(PropagateFloatingStats<AddPropagateStatistics, AddOperator>);
+			function.SetAutoVectorized(true);
 			return function;
 		} else {
 			ScalarFunction function("+", {left_type, right_type}, left_type,
@@ -951,15 +952,17 @@ static void DecimalNegateResolveTypes(ResolveScalarFunctionTypesInput &input) {
 	if (decimal_type.InternalType() == PhysicalType::VARCHAR) {
 		// the bignum_t tier negates the BIGNUM blob
 		bound_function.SetFunctionCallback(BignumNegate);
-	} else if (width <= Decimal::MAX_WIDTH_INT16) {
-		bound_function.SetFunctionCallback(
-		    ScalarFunction::GetScalarUnaryFunction<NegateOperator>(LogicalTypeId::SMALLINT));
-	} else if (width <= Decimal::MAX_WIDTH_INT32) {
-		bound_function.SetFunctionCallback(
-		    ScalarFunction::GetScalarUnaryFunction<NegateOperator>(LogicalTypeId::INTEGER));
 	} else if (width <= Decimal::MAX_WIDTH_INT64) {
-		bound_function.SetFunctionCallback(
-		    ScalarFunction::GetScalarUnaryFunction<NegateOperator>(LogicalTypeId::BIGINT));
+		// the stored range of the decimal excludes the integer minimum, so the negation cannot overflow
+		auto id = LogicalTypeId::BIGINT;
+		if (width <= Decimal::MAX_WIDTH_INT16) {
+			id = LogicalTypeId::SMALLINT;
+		} else if (width <= Decimal::MAX_WIDTH_INT32) {
+			id = LogicalTypeId::INTEGER;
+		}
+		bound_function.SetFunctionCallback(ScalarFunction::GetScalarUnaryFunction<NegateNoCheckOperator>(id));
+		bound_function.SetErrorMode(FunctionErrors::CANNOT_ERROR);
+		bound_function.SetAutoVectorized(true);
 	} else {
 		D_ASSERT(width <= Decimal::MAX_WIDTH_INT128);
 		bound_function.SetFunctionCallback(
@@ -1005,6 +1008,26 @@ static void IntegerNegateResolveTypes(ResolveScalarFunctionTypesInput &input) {
 	bound_function.SetFunctionCallback(ScalarFunction::GetScalarUnaryFunction<NegateOperator>(promoted_type));
 }
 
+//! A negation the statistics prove in range runs the unchecked kernel
+static unique_ptr<BaseStatistics> PropagateNegateStats(ClientContext &context, FunctionStatisticsInput &input) {
+	auto &lstats = input.child_stats[0];
+	auto &expr = input.expr;
+	const auto &type = expr.GetReturnType();
+	if (!NumericStats::HasMinMax(lstats) || !IsAutoVectorizedWidth(type.InternalType()) ||
+	    NumericStats::Min(lstats) == Value::MinimumValue(type)) {
+		return nullptr;
+	}
+	auto &function = expr.FunctionMutable();
+	function.SetFunctionCallback(ScalarFunction::GetScalarUnaryFunction<NegateNoCheckOperator>(type));
+	function.SetErrorMode(FunctionErrors::CANNOT_ERROR);
+	function.SetAutoVectorized(true);
+	auto stats = NumericStats::CreateEmpty(type);
+	NumericStats::SetMin(stats, Value::Numeric(type, -NumericStats::Max(lstats).GetValue<int64_t>()));
+	NumericStats::SetMax(stats, Value::Numeric(type, -NumericStats::Min(lstats).GetValue<int64_t>()));
+	stats.CopyValidity(lstats);
+	return stats.ToUnique();
+}
+
 ScalarFunction SubtractFunction::GetFunction(const LogicalType &type) {
 	if (type.id() == LogicalTypeId::INTERVAL) {
 		ScalarFunction func("-", {type}, type, ScalarFunction::UnaryFunction<interval_t, interval_t, NegateOperator>);
@@ -1024,7 +1047,12 @@ ScalarFunction SubtractFunction::GetFunction(const LogicalType &type) {
 		D_ASSERT(type.IsNumeric());
 		ScalarFunction func("-", {type}, type, ScalarFunction::GetScalarUnaryFunction<NegateOperator>(type));
 		func.SetResolveTypesCallback(IntegerNegateResolveTypes);
-		func.SetFallible();
+		if (type.IsFloating()) {
+			func.SetAutoVectorized(true);
+		} else {
+			func.SetFallible();
+			func.SetStatisticsCallback(type.IsSigned() ? PropagateNegateStats : nullptr);
+		}
 		func.SetUnaryArgProperties(ArgProperties().StrictlyDecreasing());
 		return func;
 	}
@@ -1056,6 +1084,7 @@ ScalarFunction SubtractFunction::GetFunction(const LogicalType &left_type, const
 			                        GetScalarBinaryFunction<SubtractOperator>(left_type.InternalType()));
 			function.SetArgProperties({ArgProperties().StrictlyIncreasing(), ArgProperties().StrictlyDecreasing()});
 			function.SetStatisticsCallback(PropagateFloatingStats<SubtractPropagateStatistics, SubtractOperator>);
+			function.SetAutoVectorized(true);
 			return function;
 		} else {
 			ScalarFunction function("-", {left_type, right_type}, left_type,
@@ -1375,9 +1404,10 @@ ScalarFunctionSet OperatorMultiplyFun::GetFunctions() {
 			    {type, type}, type, GetScalarIntegerFunction<MultiplyOperatorOverflowCheck>(type.InternalType()),
 			    nullptr, PropagateNumericStats<TryMultiplyOperator, MultiplyPropagateStatistics, MultiplyOperator>));
 		} else if (type.IsFloating()) {
-			multiply.AddFunction(ScalarFunction({type, type}, type,
-			                                    GetScalarBinaryFunction<MultiplyOperator>(type.InternalType()), nullptr,
-			                                    PropagateFloatingStats<MultiplyPropagateStatistics, MultiplyOperator>));
+			ScalarFunction function({type, type}, type, GetScalarBinaryFunction<MultiplyOperator>(type.InternalType()),
+			                        nullptr, PropagateFloatingStats<MultiplyPropagateStatistics, MultiplyOperator>);
+			function.SetAutoVectorized(true);
+			multiply.AddFunction(function);
 		} else {
 			multiply.AddFunction(
 			    ScalarFunction({type, type}, type, GetScalarBinaryFunction<MultiplyOperator>(type.InternalType())));

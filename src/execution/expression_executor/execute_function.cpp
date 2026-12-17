@@ -180,6 +180,9 @@ bool ExecuteFunctionState::TryExecuteDenseFunction(const BoundFunctionExpression
 	if (!dense_output_dictionary || dense_output_dictionary->data.size() != dictionary_size) {
 		dense_output_dictionary = DictionaryVector::CreateReusableDictionary(result.GetType(), dictionary_size);
 		dense_output_dictionary->id.clear(); // the contents change per chunk: no stable dictionary id
+	} else {
+		// the validity may share an input's mask from the previous call, and a unary kernel keeps what it finds
+		FlatVector::ValidityMutable(dense_output_dictionary->data).Reset(dictionary_size);
 	}
 	if (dictionary_input_chunk.data.empty()) {
 		dictionary_input_chunk.InitializeEmpty(args.GetTypes()); // reused across chunks

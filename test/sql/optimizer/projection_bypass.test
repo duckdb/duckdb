@@ -96,3 +96,41 @@ query III
 SELECT count(*), sum(p * q), sum(p + q) FROM dense_dec WHERE q < 10
 ----
 4096	2007168.0000	2011264.00
+
+# the other total kernels: floating + - * - abs, and - abs proven by the type or the statistics
+statement ok
+CREATE TABLE tf AS SELECT i::DOUBLE AS d, ((i % 7) - 3)::DOUBLE / 2 AS e, i::INTEGER AS k, ((i % 5) - 2)::INTEGER AS m FROM range(20000) t(i);
+
+query IIIIIIII
+SELECT sum(d + e), sum(d - e), sum(d * e), sum(-e), sum(abs(e)), sum(floor(e)), sum(ceil(e)), sum(round(e)) FROM tf WHERE k > 100;
+----
+199984951.5	199984948.5	10099.5	-1.5	17056.5	-5684.0	5687.0	2.0
+
+query II
+SELECT sum(-k), sum(abs(m)) FROM tf WHERE k > 100;
+----
+-199984950	23878
+
+query II
+SELECT sum(-p), sum(abs(p - q)) FROM dense_dec WHERE q < 10;
+----
+-2007168.00	2003081.00
+
+# the statistics prove -x and abs(x) in range for the selected rows; the filtered-out rows hold the integer minimum
+statement ok
+CREATE TABLE tmin AS SELECT (CASE WHEN i % 2 = 0 THEN (i % 100) - 50 ELSE -2147483648 END)::INTEGER AS x FROM range(8192) r(i);
+
+query IIII
+SELECT count(*), max(-x), max(abs(x)), min(-x) FROM tmin WHERE x > -100;
+----
+4096	50	50	-48
+
+# a NULL the filter removes is computed densely into the reused result dictionary; the next vector has none
+statement ok
+CREATE TABLE tn AS SELECT (CASE WHEN i = 5 THEN NULL ELSE (i % 5) - 2 END)::INTEGER AS m FROM range(4096) t(i);
+
+query III
+SELECT count(*), count(-m), count(abs(m)) FROM tn WHERE m <> 2;
+----
+3276	3276	3276
+

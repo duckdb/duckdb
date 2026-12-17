@@ -23,11 +23,7 @@ struct AddOperator {
 	template <class TA, class TB, class TR>
 	static inline TR Operation(TA left, TB right) {
 		// integers wrap on overflow: the dense evaluation also computes the rows a filter discarded
-		if constexpr (std::is_integral<TR>::value) {
-			using UNSIGNED = typename std::make_unsigned<TR>::type;
-			return static_cast<TR>(static_cast<UNSIGNED>(left) + static_cast<UNSIGNED>(right));
-		}
-		return left + right;
+		return static_cast<TR>(wrapping_t<TR>(left) + wrapping_t<TR>(right));
 	}
 	//! BIGNUM-backed values allocate their result in the heap
 	DUCKDB_API static bignum_t Operation(bignum_t left, bignum_t right, StringHeap &heap, BignumArithmeticState &state);

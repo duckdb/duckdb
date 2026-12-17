@@ -215,8 +215,10 @@ static unique_ptr<BaseStatistics> PropagateAbsStats(ClientContext &context, Func
 			break;
 		}
 		}
-		expr.FunctionMutable().SetFunctionCallback(
-		    ScalarFunction::GetScalarUnaryFunction<AbsOperator>(expr.GetReturnType()));
+		auto &function = expr.FunctionMutable();
+		function.SetFunctionCallback(ScalarFunction::GetScalarUnaryFunction<AbsOperator>(expr.GetReturnType()));
+		function.SetErrorMode(FunctionErrors::CANNOT_ERROR);
+		function.SetAutoVectorized(GetTypeIdSize(expr.GetReturnType().InternalType()) <= sizeof(int64_t));
 	}
 	auto stats = NumericStats::CreateEmpty(expr.GetReturnType());
 	NumericStats::SetMin(stats, new_min);
@@ -259,6 +261,8 @@ static void DecimalUnaryOpResolveTypes(ResolveScalarFunctionTypesInput &input) {
 		bound_function.SetFunctionCallback(ScalarFunction::GetScalarUnaryFunction<OP>(LogicalTypeId::HUGEINT));
 		break;
 	}
+	// the stored range of the decimal excludes the integer minimum
+	bound_function.SetAutoVectorized(GetTypeIdSize(decimal_type.InternalType()) <= sizeof(int64_t));
 	bound_function.GetArguments()[0] = decimal_type;
 	bound_function.SetReturnType(decimal_type);
 }
@@ -289,6 +293,7 @@ ScalarFunctionSet AbsOperatorFun::GetFunctions() {
 			auto function = NameXArgument(
 			    ScalarFunction({}, type, ScalarFunction::GetScalarUnaryFunction<AbsOperator>(type)), type);
 			function.SetStatisticsCallback(PropagateAbsStats);
+			function.SetAutoVectorized(true);
 			abs.AddFunction(function);
 			break;
 		}

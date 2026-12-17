@@ -12,6 +12,7 @@
 #include "duckdb/common/types/interval.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/limits.hpp"
+#include "duckdb/common/numeric_utils.hpp"
 #include <cmath>
 
 namespace duckdb {
@@ -19,7 +20,8 @@ namespace duckdb {
 struct AbsOperator {
 	template <class TA, class TR>
 	static inline TR Operation(TA input) {
-		return input < 0 ? -input : input;
+		// the integer minimum wraps: a kernel proven in range may still compute it for a filtered-out row
+		return input < 0 ? static_cast<TR>(-wrapping_t<TR>(input)) : input;
 	}
 };
 
