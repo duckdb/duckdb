@@ -59,9 +59,6 @@ INSERT INTO keys VALUES (NULL);
 statement ok
 CALL truncate_duckdb_logs();
 
-statement ok
-CALL enable_logging('PhysicalOperator');
-
 query I
 SELECT count(*) FROM keys SEMI JOIN b USING (k);
 ----
@@ -71,6 +68,16 @@ query II
 SELECT count(*), count(*) FILTER (WHERE k IS NULL) FROM keys ANTI JOIN b USING (k);
 ----
 8193	1
+
+# Inspect the optimized plans. A serialized plan omits the optional join filter.
+statement ok
+CALL enable_logging('PhysicalOperator');
+
+statement ok
+EXPLAIN ANALYZE SELECT count(*) FROM keys SEMI JOIN b USING (k);
+
+statement ok
+EXPLAIN ANALYZE SELECT count(*) FROM keys ANTI JOIN b USING (k);
 
 statement ok
 CALL disable_logging();

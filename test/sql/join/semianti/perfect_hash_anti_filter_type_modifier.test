@@ -33,10 +33,10 @@ INSERT INTO p SELECT (i%2048)::INTEGER FROM range(32768) t(i);
 statement ok
 INSERT INTO p VALUES (NULL);
 
-query III
-SELECT count(*), count(*) FILTER (WHERE k IS NULL), max(bounded_max(k)) FROM p ANTI JOIN b USING (k);
+query IIT
+SELECT count(*), count(*) FILTER (WHERE k IS NULL), typeof(k) FROM p ANTI JOIN b USING (k) GROUP BY typeof(k);
 ----
-16385	1	5000
+16385	1	BOUNDED(5000)
 
 query II
 EXPLAIN (ANALYZE, FORMAT JSON) SELECT count(*) FROM p ANTI JOIN b USING (k);
