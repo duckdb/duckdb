@@ -1588,7 +1588,7 @@ void MultiFileColumnMapper::MapMultiColumnFilters(const ResultColumnMapping &map
 				    ScanFilterExpression::Bind(*global_filters, global_column_ids.size()).expression;
 				return;
 			}
-			columns.emplace_back(it->second.mapping.index);
+			columns.push_back(it->second.mapping.index);
 		}
 		auto expr = filter.expr->Copy();
 		ExpressionFilter::CopyVerificationStats(*filter.expr, *expr);

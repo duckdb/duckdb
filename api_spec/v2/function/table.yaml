@@ -685,96 +685,6 @@ functions:
           `[[error_info_destroy]]`.
     return_type: ERROR
 
-  table_function_bind_get_expected_column_count:
-    lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-10"]
-    description: |
-      Returns the number of columns of the schema the scan expects this call to produce, or 0 when the schema is not
-      known upfront.
-
-      A multi-file function registered with `[[connection_register_multi_file_function]]` or
-      `[[extension_register_multi_file_function]]` binds the single-file function it wraps once for every file it reads.
-      Once the schema of the scan was determined (e.g. by sampling several files, see
-      `[[table_function_set_combine_schema_callback]]`) it tells the bind of the remaining files the schema, so that
-      they can read their file using it instead of determining a schema of their own. A call that is not part of a
-      multi-file scan, or whose scan does not know its schema yet, has no expected schema. Valid indices for
-      `[[table_function_bind_get_expected_column_type]]` and `[[table_function_bind_get_expected_column_name]]` are \[0,
-      count).
-    parameters:
-      info:
-        type: table_function_bind_info
-        description: The bind info handle.
-      count:
-        type: idx
-        indirection: 1
-        kind: OUT
-        description: Receives the number of expected columns, 0 when there is no expected schema.
-      err:
-        type: error_info
-        indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via
-          `[[error_info_destroy]]`.
-    return_type: ERROR
-
-  table_function_bind_get_expected_column_type:
-    lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-10"]
-    description: |
-      Retrieves the type of the expected column at the given index.
-
-      Fails if the index is out of bounds. The returned type is owned by the caller and must be destroyed via
-      `[[logical_type_destroy]]`.
-    parameters:
-      info:
-        type: table_function_bind_info
-        description: The bind info handle.
-      index:
-        type: idx
-        description: The index of the expected column to get the type of.
-      type:
-        type: logical_type
-        indirection: 1
-        kind: OUT
-        description: Receives the column type. Owned by the caller; destroy via `[[logical_type_destroy]]`.
-      err:
-        type: error_info
-        indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via
-          `[[error_info_destroy]]`.
-    return_type: ERROR
-
-  table_function_bind_get_expected_column_name:
-    lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-10"]
-    description: |
-      Retrieves the name of the expected column at the given index.
-
-      Fails if the index is out of bounds. The name is borrowed and valid only for the duration of the callback.
-    parameters:
-      info:
-        type: table_function_bind_info
-        description: The bind info handle.
-      index:
-        type: idx
-        description: The index of the expected column to get the name of.
-      name:
-        type: char
-        indirection: 2
-        const: true
-        kind: OUT_BORROW
-        description: Receives a borrowed pointer to the column name. Valid only for the duration of the callback.
-      name_length:
-        type: idx
-        indirection: 1
-        kind: OUT
-        description: Receives the length of `*name` in bytes. `*name` is not guaranteed to be null-terminated.
-      err:
-        type: error_info
-        indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via
-          `[[error_info_destroy]]`.
-    return_type: ERROR
-
   table_function_bind_get_expected_bind_data:
     lifecycle:
       - ["unstable", "v2.0.0", "2026-11-10"]
@@ -1239,6 +1149,95 @@ functions:
       index:
         type: idx
         description: The index of the input column.
+      name:
+        type: char
+        indirection: 2
+        const: true
+        kind: OUT_BORROW
+        description: Receives a borrowed pointer to the column name. Valid only for the duration of the callback.
+      name_length:
+        type: idx
+        indirection: 1
+        kind: OUT
+        description: Receives the length of `*name` in bytes. `*name` is not guaranteed to be null-terminated.
+      err:
+        type: error_info
+        indirection: 1
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
+    return_type: ERROR
+
+  table_function_bind_get_expected_column_count:
+    lifecycle:
+      - ["unstable", "v2.1.0", "2026-12-17"]
+    description: |
+      Returns the number of columns of the schema the caller expects this call to produce, or 0 when it expects none.
+
+      A `COPY ... FROM` that reads through the function (see `[[copy_from_set_table_function]]`) expects the columns of
+      the target table. A multi-file function registered with `[[connection_register_multi_file_function]]` or
+      `[[extension_register_multi_file_function]]` expects the columns of its scan from the single-file function it
+      wraps for every file it binds. A call that is neither has no expected schema. Valid indices for
+      `[[table_function_bind_get_expected_column_type]]` and `[[table_function_bind_get_expected_column_name]]` are \[0,
+      count).
+    parameters:
+      info:
+        type: table_function_bind_info
+        description: The bind info handle.
+      count:
+        type: idx
+        indirection: 1
+        kind: OUT
+        description: Receives the number of expected columns, 0 when there is no expected schema.
+      err:
+        type: error_info
+        indirection: 1
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
+    return_type: ERROR
+
+  table_function_bind_get_expected_column_type:
+    lifecycle:
+      - ["unstable", "v2.1.0", "2026-12-17"]
+    description: |
+      Retrieves the type of the expected column at the given index (see
+      `[[table_function_bind_get_expected_column_count]]`).
+
+      Fails if the index is out of bounds. The returned type is owned by the caller and must be destroyed via
+      `[[logical_type_destroy]]`.
+    parameters:
+      info:
+        type: table_function_bind_info
+        description: The bind info handle.
+      index:
+        type: idx
+        description: The index of the expected column to get the type of.
+      type:
+        type: logical_type
+        indirection: 1
+        kind: OUT
+        description: Receives the column type. Owned by the caller; destroy via `[[logical_type_destroy]]`.
+      err:
+        type: error_info
+        indirection: 1
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
+    return_type: ERROR
+
+  table_function_bind_get_expected_column_name:
+    lifecycle:
+      - ["unstable", "v2.1.0", "2026-12-17"]
+    description: |
+      Retrieves the name of the expected column at the given index (see
+      `[[table_function_bind_get_expected_column_count]]`).
+
+      Fails if the index is out of bounds. The name is borrowed and valid only for the duration of the callback.
+    parameters:
+      info:
+        type: table_function_bind_info
+        description: The bind info handle.
+      index:
+        type: idx
+        description: The index of the expected column to get the name of.
       name:
         type: char
         indirection: 2
