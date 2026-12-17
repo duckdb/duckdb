@@ -30,6 +30,7 @@
 #include "duckdb/planner/joinside.hpp"
 
 namespace duckdb {
+class ChunkHasher;
 
 class BufferManager;
 class BufferHandle;
@@ -656,14 +657,22 @@ private:
 
 	//! Bitmaps published to scans. The join hash covers all equality keys.
 	//! Individual column hashes support filters on those columns in multi-key joins.
+	struct TupleBloomFilter {
+		shared_ptr<BloomFilter> bitmap;
+		vector<idx_t> projected_keys;
+
+		optional_ptr<BloomFilter> ForStoredHash() const {
+			return projected_keys.empty() ? bitmap.get() : nullptr;
+		}
+	};
 	struct ScanBloomFilters {
-		shared_ptr<BloomFilter> join_hash;
+		TupleBloomFilter tuple;
 		vector<shared_ptr<BloomFilter>> columns;
 
 		template <class FUNC>
 		void ForEach(FUNC &&func) const {
-			if (join_hash) {
-				func(*join_hash);
+			if (tuple.bitmap) {
+				func(*tuple.bitmap);
 			}
 			for (auto &filter : columns) {
 				if (filter) {
@@ -689,8 +698,8 @@ private:
 	bool should_build_prefix_range_filter = false;
 	enum class ProbeFilterType { NONE, BF, PRF };
 	ProbeFilterType probe_filter_type = ProbeFilterType::NONE;
-	//! Uses the stored combined join hash, unlike the per-key filters published to scans.
-	unique_ptr<BloomFilter> probe_bloom_filter;
+	//! Uses the combined join hash and can share a full-key bitmap with the scan.
+	shared_ptr<BloomFilter> probe_bloom_filter;
 
 	//! Copying not allowed
 	JoinHashTable(const JoinHashTable &) = delete;
@@ -773,8 +782,8 @@ public:
 		return PointerTableCapacity(count) * sizeof(data_ptr_t);
 	}
 
-	//! Choose and configure a local probe filter before finalization. The caller excludes scan pushdown,
-	//! external joins and perfect-hash joins; the hash table owns filter construction and probe state.
+	//! Choose a local probe filter before finalizing an in-memory join. A disjunctive scan filter can pass rows
+	//! that miss this join, so the local Bloom can also use the scan arm's bitmap when it covers the full join key.
 	void InitializeProbeFilter(idx_t estimated_probe_count, const Value &min, const Value &max);
 
 	//! A single equality key has the same hash as the complete join key.
@@ -789,10 +798,11 @@ public:
 	void InitializeBloomFilters(const vector<idx_t> &key_idxs, idx_t build_estimate, idx_t memory_budget,
 	                            bool composite = false);
 	//! Admit a full-sized tuple bitmap without reducing any existing per-key filter.
-	bool TryInitializeCompositeBloomFilter(idx_t build_count, idx_t memory_budget, idx_t reserved_memory,
-	                                       BloomFilter::Initialization initialization);
-	const shared_ptr<BloomFilter> &GetJoinHashBloomFilter() const {
-		return scan_bloom_filters.join_hash;
+	shared_ptr<BloomFilter> TryInitializeCompositeBloomFilter(const vector<idx_t> &projected_keys, idx_t build_count,
+	                                                          idx_t memory_budget, idx_t reserved_memory,
+	                                                          BloomFilter::Initialization initialization);
+	shared_ptr<BloomFilter> GetJoinHashBloomFilter() const {
+		return scan_bloom_filters.tuple.ForStoredHash() ? scan_bloom_filters.tuple.bitmap : nullptr;
 	}
 	idx_t GetScanBloomAllocationSize() const;
 	//! Requests a finalize-built bloom filter for a key column (in-memory joins only)
@@ -886,6 +896,7 @@ private:
 		DataChunk keys;
 		Vector hashes;
 		ExpressionExecutor key_hash_executor;
+		unique_ptr<ChunkHasher> composite_hasher;
 	};
 	//! Gathers one key column of a chunk of materialized rows
 	void GatherKeyColumn(TupleDataChunkState &chunk_state, idx_t count, idx_t key_idx, Vector &result);
