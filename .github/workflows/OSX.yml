@@ -66,12 +66,16 @@ jobs:
       run: |
         src="$RUNNER_TEMP/sanitizer_startup.cpp"
         printf '#include <iostream>\nint main() { std::cout << "ok" << std::endl; }\n' > "$src"
-        # Returns 1 if the binary built with the given sanitizer flags does not exit within 60 seconds
+        # Returns 2 if the binary built with the given sanitizer flags does not exit within 60 seconds. A binary that
+        # does not build or exits with an error fails the step, so only a hang turns a sanitizer off.
         starts() {
           local name="$1"
           shift
           local bin="$RUNNER_TEMP/sanitizer_startup_$name"
-          clang++ -g "$@" "$src" -o "$bin"
+          if ! clang++ -g "$@" "$src" -o "$bin"; then
+            echo "::error::The $name startup check did not build"
+            exit 1
+          fi
           "$bin" &
           local pid=$!
           for _ in $(seq 60); do
@@ -82,15 +86,22 @@ jobs:
             sample "$pid" 5 -file "$bin.sample.txt" || true
             cat "$bin.sample.txt" || true
             kill -9 "$pid"
-            return 1
+            return 2
           fi
-          wait "$pid"
+          if ! wait "$pid"; then
+            echo "::error::The $name startup check exited with an error"
+            exit 1
+          fi
         }
-        if ! starts ubsan -fsanitize=undefined -fno-sanitize-recover=all; then
+        rc=0
+        starts ubsan -fsanitize=undefined -fno-sanitize-recover=all || rc=$?
+        if [ "$rc" -ne 0 ]; then
           echo "::error::A binary built with UBSan did not finish starting within 60 seconds"
           exit 1
         fi
-        if ! starts asan -fsanitize=address; then
+        rc=0
+        starts asan -fsanitize=address || rc=$?
+        if [ "$rc" -eq 2 ]; then
           image="macOS $(sw_vers -productVersion) ($(sw_vers -buildVersion))"
           echo "::warning::ASan hangs at startup on runner image $image, building without ASan"
           echo "EXTRA_CMAKE_VARIABLES=${EXTRA_CMAKE_VARIABLES:-} -DENABLE_SANITIZER=FALSE" >> "$GITHUB_ENV"
