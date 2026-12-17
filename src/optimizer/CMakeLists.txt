@@ -104,18 +104,17 @@ set(OPTIMIZER_ORDERING
 set_source_files_properties(${OPTIMIZER_ORDERING} PROPERTIES UNITY_GROUP
                                                              ordering)
 
-set(OPTIMIZER_WINDOWS
-    window_fusion.cpp
-    window_join_pushdown.cpp
-    window_self_join.cpp
-    row_number_rewriter.cpp
-    late_materialization.cpp
-    late_materialization_helper.cpp
-    partition_filter_statistics.cpp
-    partitioned_execution.cpp
-    row_group_pruner.cpp
-    statistics_propagator.cpp)
-set_source_files_properties(${OPTIMIZER_WINDOWS} PROPERTIES UNITY_GROUP windows)
+set(OPTIMIZER_WINDOW_REWRITES window_fusion.cpp window_join_pushdown.cpp
+                              window_self_join.cpp row_number_rewriter.cpp)
+set_source_files_properties(${OPTIMIZER_WINDOW_REWRITES}
+                            PROPERTIES UNITY_GROUP window_rewrites)
+
+set(OPTIMIZER_MATERIALIZATION_STATISTICS
+    late_materialization.cpp late_materialization_helper.cpp
+    partition_filter_statistics.cpp partitioned_execution.cpp
+    row_group_pruner.cpp statistics_propagator.cpp)
+set_source_files_properties(${OPTIMIZER_MATERIALIZATION_STATISTICS}
+                            PROPERTIES UNITY_GROUP materialization_statistics)
 
 set_source_files_properties(optimizer.cpp join_filter_pushdown_optimizer.cpp
                             PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
@@ -131,7 +130,8 @@ add_library_unity(
   ${OPTIMIZER_COLUMNS}
   ${OPTIMIZER_EXPRESSIONS}
   ${OPTIMIZER_ORDERING}
-  ${OPTIMIZER_WINDOWS}
+  ${OPTIMIZER_WINDOW_REWRITES}
+  ${OPTIMIZER_MATERIALIZATION_STATISTICS}
   optimizer.cpp
   join_filter_pushdown_optimizer.cpp)
 set(ALL_OBJECT_FILES
