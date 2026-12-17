@@ -195,6 +195,23 @@ void ColumnDataAllocator::AllocateData(idx_t size, uint32_t &block_id, uint32_t 
 	}
 }
 
+bool ColumnDataAllocator::TryExtendData(uint32_t block_id, uint32_t end, idx_t size) {
+	D_ASSERT(type == ColumnDataAllocatorType::BUFFER_MANAGER_ALLOCATOR || type == ColumnDataAllocatorType::HYBRID);
+	unique_lock<mutex> guard;
+	if (shared) {
+		guard = unique_lock<mutex>(lock);
+	}
+	if (blocks.empty() || block_id != blocks.size() - 1) {
+		return false;
+	}
+	auto &block = blocks.back();
+	if (block.size != end || block.capacity - block.size < size) {
+		return false;
+	}
+	block.size += NumericCast<uint32_t>(size);
+	return true;
+}
+
 void ColumnDataAllocator::Reset() {
 	for (auto &block : blocks) {
 		block.size = 0;
