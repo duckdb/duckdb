@@ -1005,7 +1005,7 @@ ARTSearchResult ART::ScanBatch(DataChunk &input, RowIdVectorOutput &row_ids) con
 	ArenaAllocator arena(Allocator::Get(db));
 	unsafe_vector<ARTKey> keys(input.size());
 	GenerateKeys<>(arena, input, keys);
-	IndexLock guard(*this);
+	IndexSharedLock guard(*this);
 	for (const auto &key : keys) {
 		D_ASSERT(!key.Empty());
 		if (SearchEqual(key, row_ids) == ARTSearchResult::CAPACITY_EXCEEDED) {
@@ -1029,7 +1029,7 @@ ARTSearchResult ART::ScanInternal(ARTScanData &scan_state, RowIdVectorOutput &ro
 		D_ASSERT(scan_state.values[0].type().InternalType() == types[0]);
 		row_ids.BeginScan(/*guarantees_unique_row_ids=*/true);
 		OwnedARTKey key(Allocator::Get(db), scan_state.values[0], storage_version);
-		IndexLock l(*this);
+		IndexSharedLock l(*this);
 		return SearchEqual(key.GetKey(), row_ids);
 	}
 	case ARTScanType::RANGE:
@@ -1053,7 +1053,7 @@ ARTSearchResult ART::ScanRange(ARTScanData &scan_state, RowIdVectorOutput &row_i
 
 	if (scan_state.values[1].IsNull()) {
 		// Single predicate.
-		IndexLock l(*this);
+		IndexSharedLock l(*this);
 		switch (scan_state.expressions[0]) {
 		case ExpressionType::COMPARE_GREATERTHANOREQUALTO:
 			return SearchGreater(key.GetKey(), true, row_ids);
@@ -1075,7 +1075,7 @@ ARTSearchResult ART::ScanRange(ARTScanData &scan_state, RowIdVectorOutput &row_i
 
 	bool left_equal = scan_state.expressions[0] == ExpressionType::COMPARE_GREATERTHANOREQUALTO;
 	bool right_equal = scan_state.expressions[1] == ExpressionType::COMPARE_LESSTHANOREQUALTO;
-	IndexLock l(*this);
+	IndexSharedLock l(*this);
 	return SearchCloseRange(key.GetKey(), upper_bound.GetKey(), left_equal, right_equal, row_ids);
 }
 
