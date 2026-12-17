@@ -1,5 +1,4 @@
 #include "catch.hpp"
-#include "duckdb/common/virtual_file_system.hpp"
 #include "duckdb_cpp.hpp"
 #include "duckdb_v2.h"
 #include "test_cpp_api.hpp"

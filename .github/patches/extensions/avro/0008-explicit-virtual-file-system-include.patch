@@ -1,0 +1,12 @@
+diff --git a/test/cpp/test_writer_cleanup.cpp b/test/cpp/test_writer_cleanup.cpp
+index 63f91b8..03be578 100644
+--- a/test/cpp/test_writer_cleanup.cpp
++++ b/test/cpp/test_writer_cleanup.cpp
+@@ -1,6 +1,7 @@
+ #include "duckdb.hpp"
+ #include "duckdb/common/exception.hpp"
+ #include "duckdb/common/file_system.hpp"
++#include "duckdb/common/virtual_file_system.hpp"
+ 
+ #include <avro.h>
+ #include <avro/allocation.h>
