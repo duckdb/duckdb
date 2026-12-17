@@ -84,6 +84,11 @@ struct DeferredColumnFilter {
 	idx_t key_idx;
 };
 
+struct AntiPruningTarget {
+	shared_ptr<DynamicTableFilterSet> dynamic_filters;
+	ProjectionIndex column_index;
+};
+
 struct DeferredCompositeBloomFilter {
 	shared_ptr<DynamicTableFilterSet> dynamic_filters;
 	unique_ptr<ExpressionFilter> filter;
@@ -95,6 +100,8 @@ struct JoinFilterGlobalState {
 	//! Global Min/Max aggregates for filter pushdown
 	unique_ptr<GlobalUngroupedAggregateState> global_aggregate_state;
 	vector<DeferredColumnFilter> deferred_column_filters;
+	//! Scans waiting for the completed integer key set.
+	vector<AntiPruningTarget> anti_pruning_targets;
 	//! Only the scan that supplies the complete probe key can use the join-hash bitmap.
 	optional<DeferredCompositeBloomFilter> deferred_composite_filter;
 };
@@ -181,9 +188,6 @@ private:
 	void DeferRuntimeFilter(DeferredRuntimeFilterType type, const JoinFilterPushdownFilter &info,
 	                        const JoinFilterPushdownColumn &column, ProjectionIndex filter_col_idx, idx_t key_idx,
 	                        JoinFilterGlobalState &gstate) const;
-	bool TryRegisterPrefixRangeFilter(const JoinFilterPushdownFilter &info, JoinHashTable &ht,
-	                                  const JoinFilterPushdownColumn &column, ProjectionIndex filter_col_idx,
-	                                  idx_t key_idx, JoinFilterGlobalState &gstate) const;
 
 	bool CanUseInFilter(const ClientContext &context, optional_ptr<JoinHashTable> ht, const ExpressionType &cmp) const;
 	bool CanUseBloomFilter(const JoinFilterPushdownFilter &info, const ClientContext &context,
