@@ -1,0 +1,12 @@
+diff --git a/src/storage/ducklake_transaction.cpp b/src/storage/ducklake_transaction.cpp
+index d80e957ac77..2597ecc6571 100644
+--- a/src/storage/ducklake_transaction.cpp
++++ b/src/storage/ducklake_transaction.cpp
+@@ -1,6 +1,7 @@
+ #include "storage/ducklake_transaction.hpp"
+ #include "storage/ducklake_inline_data.hpp"
+ #include "duckdb/catalog/catalog.hpp"
++#include "duckdb/catalog/catalog_search_path.hpp"
+ #include "duckdb/main/database.hpp"
+ #include "duckdb/common/file_system.hpp"
+ 
