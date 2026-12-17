@@ -310,8 +310,8 @@ idx_t RadixHTGlobalSinkState::ArenaBudget() const {
 	const auto own = temporary_memory_state->GetRemainingSize();
 	const auto foreign = declared - MinValue(declared, own);
 	const auto db_limit = buffer_manager.GetMaxMemory();
-	const auto db_available = db_limit - MinValue(db_limit, foreign);
 	const auto retained = retained_arena_size.load();
+	const auto db_available = db_limit - MinValue(db_limit, foreign + retained);
 	const auto own_limit = memory_limit - MinValue(memory_limit, retained);
 	// The manager already weighed the other declarations when it granted this sink's share, so they shrink the
 	// base only down to that share
@@ -381,15 +381,16 @@ static bool MemoryPressure(RadixHTGlobalSinkState &gstate, RadixHTLocalSinkState
 }
 
 static void UpdateSinkReservation(ClientContext &context, RadixHTGlobalSinkState &gstate, RadixHTLocalSinkState &lstate,
-                                  idx_t total_size) {
+                                  idx_t total_size, bool cover_retained = false) {
 	auto &ht = *lstate.ht;
 	// Include the headroom required by the arena's export threshold.
 	const auto required_size = gstate.spill_plan ? MaxValue(total_size, ArenaDemand(lstate)) : total_size;
-	if (required_size <= gstate.GetThreadLimit() || gstate.external) {
+	// A combine that retains its arena always updates, so the grant keeps covering the retained arenas
+	if (!cover_retained && (required_size <= gstate.GetThreadLimit() || gstate.external)) {
 		return;
 	}
 	const annotated_lock_guard<annotated_mutex> guard {gstate.lock};
-	if (required_size <= gstate.GetThreadLimit() || gstate.external) {
+	if (!cover_retained && (required_size <= gstate.GetThreadLimit() || gstate.external)) {
 		return;
 	}
 	auto &temporary_memory_state = *gstate.temporary_memory_state;
@@ -401,9 +402,9 @@ static void UpdateSinkReservation(ClientContext &context, RadixHTGlobalSinkState
 	    (gstate.minimum_reservation + gstate.number_of_threads * gstate.block_alloc_size) / 8 * 10 + retained;
 	const auto sinkers = MaxValue<idx_t>(gstate.live_sinkers.load(), 1);
 	const auto thread_arenas = ht.GetAggregateAllocator()->AllocationSize() * sinkers;
+	// The total holds live arenas only, since combines move theirs into retained
 	const auto total_arenas = gstate.total_arena_size.load();
-	const auto sinking_arenas = total_arenas - MinValue(total_arenas, retained);
-	temporary_memory_state.SetMinimumReservation(MaxValue(sinking_arenas, thread_arenas) + minimum_reservation);
+	temporary_memory_state.SetMinimumReservation(MaxValue(total_arenas, thread_arenas) + minimum_reservation);
 	// Grow from current demand, not the previous request, which might not have been granted.
 	const auto remaining_size =
 	    MaxValue<idx_t>(gstate.retained_arena_size.load() + 2 * gstate.number_of_threads * required_size,
@@ -520,7 +521,10 @@ void RadixPartitionedHashTable::Combine(ExecutionContext &context, GlobalSinkSta
 	// The finalize copies the retained arenas while they are live, so keep this arena only if
 	// the retained ones, counted twice for that copy, leave room for it
 	const auto combine_arena = ht.GetAggregateAllocator()->AllocationSize();
-	const auto retention_fits = gstate.retained_arena_size.load() + combine_arena <= gstate.ArenaBudget();
+	// Without temporary storage an export cannot leave memory
+	const auto can_export = BufferManager::GetBufferManager(context.client).HasTemporaryDirectory();
+	const auto retention_fits =
+	    !can_export || gstate.retained_arena_size.load() + combine_arena <= gstate.ArenaBudget();
 	if (gstate.spill_plan && combine_arena != 0 && (!retention_fits || ShouldExportStates(gstate, lstate, ht))) {
 		gstate.config.SetRadixBitsToExternal();
 		ExportLocalData(context.client, gstate, lstate);
@@ -538,12 +542,17 @@ void RadixPartitionedHashTable::Combine(ExecutionContext &context, GlobalSinkSta
 		gstate.live_sinkers--;
 		lstate.registered = false;
 	}
-	const annotated_lock_guard<annotated_mutex> guard {gstate.lock};
-	D_ASSERT(!gstate.finalized);
-	gstate.combined_hll_complete =
-	    gstate.combined_hll_complete && ht.GetAdaptivityState().MergeHLLInto(gstate.combined_hll);
-	gstate.contributions.push_back(std::move(lstate.contribution));
-	gstate.retained_arena_size += ht.GetAggregateAllocator()->AllocationSize();
+	{
+		const annotated_lock_guard<annotated_mutex> guard {gstate.lock};
+		D_ASSERT(!gstate.finalized);
+		gstate.combined_hll_complete =
+		    gstate.combined_hll_complete && ht.GetAdaptivityState().MergeHLLInto(gstate.combined_hll);
+		gstate.contributions.push_back(std::move(lstate.contribution));
+		gstate.retained_arena_size += ht.GetAggregateAllocator()->AllocationSize();
+	}
+	if (ht.GetAggregateAllocator()->AllocationSize() != 0) {
+		UpdateSinkReservation(context.client, gstate, lstate, lstate.GetSizeInBytes(), true);
+	}
 }
 
 void RadixPartitionedHashTable::Finalize(ClientContext &context, GlobalSinkState &gstate_p) const {
