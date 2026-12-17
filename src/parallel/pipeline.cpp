@@ -19,8 +19,8 @@
 #include "duckdb/parallel/pipeline_schedule.hpp"
 #include "duckdb/parallel/progress_verifier.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
-#include "duckdb/main/settings/debug_enable_caching_operators.hpp"
-#include "duckdb/main/settings/preserve_insertion_order.hpp"
+#include "duckdb/main/settings/debug.hpp"
+#include "duckdb/main/settings/execution.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 
 namespace duckdb {

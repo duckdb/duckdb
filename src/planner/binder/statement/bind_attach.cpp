@@ -5,7 +5,7 @@
 #include "duckdb/planner/operator/logical_attach.hpp"
 #include "duckdb/planner/expression_binder/table_function_binder.hpp"
 #include "duckdb/execution/expression_executor.hpp"
-#include "duckdb/main/settings/enable_external_access.hpp"
+#include "duckdb/main/settings/security.hpp"
 
 namespace duckdb {
 

@@ -11,8 +11,8 @@
 #include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/operator/logical_order.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
-#include "duckdb/main/settings/debug_verification_projection.hpp"
-#include "duckdb/main/settings/prefer_range_joins.hpp"
+#include "duckdb/main/settings/debug.hpp"
+#include "duckdb/main/settings/optimizer.hpp"
 #include "duckdb/planner/binder.hpp"
 
 namespace duckdb {

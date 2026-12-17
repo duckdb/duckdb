@@ -1,7 +1,7 @@
 #include "duckdb/optimizer/join_order/plan_enumerator.hpp"
 
-#include "duckdb/main/settings/approximate_join_order_threshold.hpp"
-#include "duckdb/main/settings/debug_force_no_cross_product.hpp"
+#include "duckdb/main/settings/optimizer.hpp"
+#include "duckdb/main/settings/debug.hpp"
 #include "duckdb/optimizer/join_order/dphyp_enumerator.hpp"
 #include "duckdb/optimizer/join_order/linearized_plan_enumerator.hpp"
 #include "duckdb/optimizer/join_order/query_graph_manager.hpp"

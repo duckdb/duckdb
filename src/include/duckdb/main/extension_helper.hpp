@@ -12,7 +12,7 @@
 #include "duckdb/main/extension_entries.hpp"
 #include "duckdb/main/extension_install_info.hpp"
 #include "duckdb/main/extension_load_options.hpp"
-#include "duckdb/main/settings/autoload_known_extensions.hpp"
+#include "duckdb/main/settings/extensions.hpp"
 
 #include <string>
 

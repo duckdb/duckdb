@@ -14,9 +14,7 @@
 #include "duckdb/planner/expression_binder.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
-#include "duckdb/main/settings/merge_join_threshold.hpp"
-#include "duckdb/main/settings/nested_loop_join_threshold.hpp"
-#include "duckdb/main/settings/prefer_range_joins.hpp"
+#include "duckdb/main/settings/optimizer.hpp"
 #include "duckdb/common/atomic.hpp"
 #include "duckdb/planner/joinside.hpp"
 

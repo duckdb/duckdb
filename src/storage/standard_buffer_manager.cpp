@@ -12,9 +12,9 @@
 #include "duckdb/storage/temporary_file_manager.hpp"
 #include "duckdb/storage/block_allocator.hpp"
 #include "duckdb/common/encryption_functions.hpp"
-#include "duckdb/main/settings/debug_initialize.hpp"
-#include "duckdb/main/settings/storage_block_prefetch.hpp"
-#include "duckdb/main/settings/temp_file_encryption.hpp"
+#include "duckdb/main/settings/debug.hpp"
+#include "duckdb/main/settings/storage.hpp"
+#include "duckdb/main/settings/memory.hpp"
 #include "duckdb/parallel/callback_async_task.hpp"
 #include "duckdb/storage/metadata/metadata_manager.hpp"
 
