@@ -35,15 +35,12 @@ static idx_t FinalTerminatorSize(const char *value_ptr, const idx_t size, const 
 	const auto &options = state_machine.state_machine_options;
 	const char quote = options.quote.GetValue();
 	const char escape = options.escape.GetValue();
-	if (quote == '\n' || quote == '\r' || escape == '\n' || escape == '\r') {
-		// a line break character that is the quote or the escape has that meaning inside quotes
-		return 0;
-	}
-	const auto after = [&](const char byte, const CSVState state) {
-		return state_machine.transition_array[static_cast<uint8_t>(byte)][static_cast<uint8_t>(state)];
+	// a line break character that is the quote or the escape has that meaning inside quotes
+	const auto line_break = [&](const idx_t pos, const char byte) {
+		return value_ptr[pos] == byte && byte != quote && byte != escape;
 	};
-	// a byte behind an odd run of escapes is escaped
-	const bool has_escape = escape != '\0' && escape != quote;
+	// a byte behind an odd run of escapes is escaped, but under quotes_only no escape acts on a line break
+	const bool has_escape = escape != '\0' && escape != quote && !options.EscapeQuotesOnly();
 	const auto escaped = [&](const idx_t pos) {
 		idx_t escapes = 0;
 		while (has_escape && escapes < pos && value_ptr[pos - 1 - escapes] == escape) {
@@ -51,27 +48,22 @@ static idx_t FinalTerminatorSize(const char *value_ptr, const idx_t size, const 
 		}
 		return escapes % 2 == 1;
 	};
-	const char last = size > 0 ? value_ptr[size - 1] : '\0';
-	const bool pair_ends_record = after('\r', CSVState::STANDARD) == CSVState::CARRIAGE_RETURN;
-	if (last == '\n' && size > 1 && value_ptr[size - 2] == '\r' && pair_ends_record && !escaped(size - 2)) {
+	if (size > 1 && line_break(size - 1, '\n') && line_break(size - 2, '\r') && options.PairEndsRecord() &&
+	    !escaped(size - 2)) {
 		return 2;
 	}
 	bool ends_record = false;
-	if (last == '\n') {
-		ends_record = after('\n', CSVState::STANDARD) == CSVState::RECORD_SEPARATOR;
-	} else if (last == '\r') {
-		// alone, a carriage return ends a record where new_line lists it
-		ends_record = pair_ends_record ? after('\r', CSVState::CARRIAGE_RETURN) == CSVState::CARRIAGE_RETURN
-		                               : after('\r', CSVState::STANDARD) == CSVState::RECORD_SEPARATOR;
+	if (size > 0 && line_break(size - 1, '\n')) {
+		ends_record = options.LineFeedEndsRecord();
+	} else if (size > 0 && line_break(size - 1, '\r')) {
+		ends_record = options.CarriageReturnEndsRecord();
 	}
 	return ends_record && !escaped(size - 1) ? 1 : 0;
 }
 
-//! The size of a quoted value the end of the file left open, a line break as its last byte is not part of it
+//! The size of a quoted value the end of the file left open, without the record terminator that ended the file
 static idx_t OpenQuotedValueSize(const char *value_ptr, const idx_t size, const CSVStateMachine &state_machine) {
-	const bool ends_in_line_break = size > 0 && (value_ptr[size - 1] == '\n' || value_ptr[size - 1] == '\r');
-	// the record terminator that ends the file can be a carriage return and line feed pair
-	return size - MaxValue<idx_t>(ends_in_line_break ? 1 : 0, FinalTerminatorSize(value_ptr, size, state_machine));
+	return size - FinalTerminatorSize(value_ptr, size, state_machine);
 }
 
 StringValueResult::StringValueResult(CSVStates &states, CSVStateMachine &state_machine,

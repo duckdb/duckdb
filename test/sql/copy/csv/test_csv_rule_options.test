@@ -1478,7 +1478,7 @@ SELECT replace(v, chr(13), '<CR>') FROM read_csv('{TEST_DIR}/rule_open_eof_crlf.
 x
 abc
 
-# an escaped carriage return before the final line feed stays in the value, one behind an escaped escape does not
+# an escaped carriage return stays with its line feed, which ends no record alone, a pair behind an escaped escape goes
 statement ok
 COPY (SELECT encode('x' || chr(13) || chr(10) || '"abc\' || chr(13) || chr(10))) TO '{TEST_DIR}/rule_open_eof_escaped_return.csv' (FORMAT BLOB);
 
@@ -1486,10 +1486,10 @@ statement ok
 COPY (SELECT encode('x' || chr(13) || chr(10) || '"abc\\' || chr(13) || chr(10))) TO '{TEST_DIR}/rule_open_eof_escaped_escape.csv' (FORMAT BLOB);
 
 query T
-SELECT replace(v, chr(13), '<CR>') FROM read_csv('{TEST_DIR}/rule_open_eof_escaped_return.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='\', new_line='\r\n', unterminated_quote='value');
+SELECT replace(replace(v, chr(13), '<CR>'), chr(10), '<LF>') FROM read_csv('{TEST_DIR}/rule_open_eof_escaped_return.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='\', new_line='\r\n', unterminated_quote='value');
 ----
 x
-abc<CR>
+abc<CR><LF>
 
 query T
 SELECT replace(v, chr(13), '<CR>') FROM read_csv('{TEST_DIR}/rule_open_eof_escaped_escape.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='\', new_line='\r\n', unterminated_quote='value');
@@ -1590,3 +1590,97 @@ SELECT replace(replace(ltrim(v, 'x'), chr(13), '<CR>'), chr(10), '<LF>') FROM re
 abc
 
 endloop
+
+# without the toggle a final line break that ends no record or is escaped stays as well
+foreach embedded_quotes none doubled
+
+query T
+SELECT replace(replace(v, chr(13), '<CR>'), chr(10), '<LF>') FROM read_csv('{TEST_DIR}/rule_open_eof_break_13.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='\', new_line='\n', embedded_quotes='{embedded_quotes}', unterminated_quote='value');
+----
+x
+abc<CR>
+
+query T
+SELECT replace(replace(v, chr(13), '<CR>'), chr(10), '<LF>') FROM read_csv('{TEST_DIR}/rule_open_eof_escaped_break.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='\', new_line=['\n', '\r', '\r\n'], embedded_quotes='{embedded_quotes}', unterminated_quote='value');
+----
+x
+abc<LF>
+
+endloop
+
+# under quotes_only an escape leaves the line break that ends the file as it is
+foreach embedded_quotes toggle doubled_toggle
+
+query T
+SELECT replace(replace(v, chr(13), '<CR>'), chr(10), '<LF>') FROM read_csv('{TEST_DIR}/rule_open_eof_escaped_break.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='\', escape_mode='quotes_only', new_line=['\n', '\r', '\r\n'], embedded_quotes='{embedded_quotes}', unterminated_quote='value');
+----
+x
+abc
+
+endloop
+
+foreach embedded_quotes none doubled toggle doubled_toggle
+
+query T
+SELECT replace(replace(v, chr(13), '<CR>'), chr(10), '<LF>') FROM read_csv('{TEST_DIR}/rule_open_eof_escaped_return.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='\', escape_mode='quotes_only', new_line=['\n', '\r', '\r\n'], embedded_quotes='{embedded_quotes}', unterminated_quote='value');
+----
+x
+abc
+
+endloop
+
+# a line feed that a carriage return as the escape does not escape ends the file, also as the comment character
+statement ok
+COPY (SELECT encode('"abc' || chr(10))) TO '{TEST_DIR}/rule_open_eof_one_row.csv' (FORMAT BLOB);
+
+foreach embedded_quotes toggle doubled_toggle
+
+query T
+SELECT replace(replace(v, chr(13), '<CR>'), chr(10), '<LF>') FROM read_csv('{TEST_DIR}/rule_open_eof_break_10.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape=E'\r', new_line='\n', embedded_quotes='{embedded_quotes}', unterminated_quote='value');
+----
+x
+abc
+
+query T
+SELECT replace(replace(v, chr(13), '<CR>'), chr(10), '<LF>') FROM read_csv('{TEST_DIR}/rule_open_eof_one_row.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='\', comment=E'\n', new_line='\n', embedded_quotes='{embedded_quotes}', unterminated_quote='value');
+----
+abc
+
+endloop
+
+# wherever the line break lies in the buffers
+loop i 1 7
+
+statement ok
+COPY (SELECT encode(repeat('x', {i}) || chr(10) || '"abc' || chr(13))) TO '{TEST_DIR}/rule_open_eof_return_{i}.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT encode(repeat('x', {i}) || chr(10) || '"ab\' || chr(10))) TO '{TEST_DIR}/rule_open_eof_escaped_{i}.csv' (FORMAT BLOB);
+
+foreach parallel true false
+
+query T
+SELECT replace(ltrim(v, 'x'), chr(13), '<CR>') FROM read_csv('{TEST_DIR}/rule_open_eof_return_{i}.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='\', new_line='\n', unterminated_quote='value', buffer_size=8, parallel={parallel});
+----
+(empty)
+abc<CR>
+
+query T
+SELECT replace(ltrim(v, 'x'), chr(10), '<LF>') FROM read_csv('{TEST_DIR}/rule_open_eof_escaped_{i}.csv', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='\', escape_mode='quotes_only', new_line='\n', embedded_quotes='toggle', unterminated_quote='value', buffer_size=8, parallel={parallel});
+----
+(empty)
+ab
+
+endloop
+
+endloop
+
+# and in a compressed file
+statement ok
+COPY (SELECT system.compression.gzip_compress(encode('x' || chr(10) || '"abc' || chr(13)))) TO '{TEST_DIR}/rule_open_eof_return.csv.gz' (FORMAT BLOB, COMPRESSION none);
+
+query T
+SELECT replace(v, chr(13), '<CR>') FROM read_csv('{TEST_DIR}/rule_open_eof_return.csv.gz', columns={'v': 'VARCHAR'}, header=false, auto_detect=false, quote='"', escape='\', new_line='\n', unterminated_quote='value');
+----
+x
+abc<CR>

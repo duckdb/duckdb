@@ -80,6 +80,27 @@ struct CSVStateMachineOptions {
 	bool UnterminatedAsValue() const {
 		return unterminated_quote.GetValue() == CSVUnterminatedQuote::VALUE;
 	}
+	//! Whether a line feed ends a record, from the terminator set when given and from the single new_line otherwise
+	bool LineFeedEndsRecord() const {
+		const auto terminators = new_line_terminators.GetValue();
+		if (terminators != 0) {
+			return (terminators & 1) != 0;
+		}
+		return new_line.GetValue() == NewLineIdentifier::SINGLE_N || new_line.GetValue() == NewLineIdentifier::NOT_SET;
+	}
+	//! Whether a carriage return of its own ends a record
+	bool CarriageReturnEndsRecord() const {
+		const auto terminators = new_line_terminators.GetValue();
+		if (terminators != 0) {
+			return (terminators & 2) != 0;
+		}
+		return new_line.GetValue() == NewLineIdentifier::SINGLE_R || new_line.GetValue() == NewLineIdentifier::NOT_SET;
+	}
+	//! Whether a carriage return and line feed pair ends a record
+	bool PairEndsRecord() const {
+		const auto terminators = new_line_terminators.GetValue();
+		return terminators != 0 ? (terminators & 4) != 0 : new_line.GetValue() == NewLineIdentifier::CARRY_ON;
+	}
 	//! The error of a quote and escape pair that the rules refuse, empty for a pair they accept
 	string QuoteEscapeError(const char quote_p, const char escape_p) const {
 		// 'anywhere' with the escape equal to the quote stays legal and works inside quotes only, the unstrict

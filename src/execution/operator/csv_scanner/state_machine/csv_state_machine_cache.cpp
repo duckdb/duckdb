@@ -150,17 +150,10 @@ static bool BlockScanEligible(const StateMachine &transition_array, const CSVSta
 }
 
 void CSVStateMachineCache::Insert(const CSVStateMachineOptions &state_machine_options) {
-	const auto new_line_id = state_machine_options.new_line.GetValue();
-	const idx_t new_line_terminators = state_machine_options.new_line_terminators.GetValue();
 	// which line breaks end a record, from the terminator set when given and from the single new_line otherwise
-	const bool accepts_n = new_line_terminators != 0 ? (new_line_terminators & 1) != 0
-	                                                 : new_line_id == NewLineIdentifier::SINGLE_N ||
-	                                                       new_line_id == NewLineIdentifier::NOT_SET;
-	const bool accepts_r = new_line_terminators != 0 ? (new_line_terminators & 2) != 0
-	                                                 : new_line_id == NewLineIdentifier::SINGLE_R ||
-	                                                       new_line_id == NewLineIdentifier::NOT_SET;
-	const bool accepts_rn =
-	    new_line_terminators != 0 ? (new_line_terminators & 4) != 0 : new_line_id == NewLineIdentifier::CARRY_ON;
+	const bool accepts_n = state_machine_options.LineFeedEndsRecord();
+	const bool accepts_r = state_machine_options.CarriageReturnEndsRecord();
+	const bool accepts_rn = state_machine_options.PairEndsRecord();
 	// the carriage return opens the pair state whenever \r\n ends a record, so its line feed never opens an empty line
 	const bool pair_cr = accepts_rn;
 	const bool allow_unescaped_quotes = state_machine_options.allow_unescaped_quotes.GetValue();
