@@ -20,6 +20,7 @@ struct ColumnDataCopyFunction;
 class ColumnDataAllocator;
 class ColumnDataCollection;
 class ColumnDataCollectionSegment;
+class ColumnDataSharedChildAccounting;
 class ColumnDataRowCollection;
 struct ColumnDataSelectionTarget;
 struct ColumnDataChildSelections;
@@ -86,6 +87,10 @@ public:
 	idx_t SizeInBytes() const;
 	//! The allocation size (in bytes) of this ColumnDataCollection - this property is cached
 	idx_t AllocationSize() const;
+	//! Let NULL-free large list children appended to this (buffer-managed) collection reference shared child storage,
+	//! so lists carried or grown across recursive CTE iterations are not copied per append. Must be called before
+	//! the first append. Other collections copy list children
+	void EnableSharedListChildren();
 	//! Sets the partition index of this ColumnDataCollection
 	void SetPartitionIndex(idx_t index);
 
@@ -109,7 +114,8 @@ public:
 	DUCKDB_API void InitializeScanChunk(DataChunk &chunk) const;
 	DUCKDB_API void InitializeScanChunk(Allocator &allocator, DataChunk &chunk) const;
 	//! Initializes a chunk with the correct types for a given scan state
-	DUCKDB_API void InitializeScanChunk(ColumnDataScanState &state, DataChunk &chunk) const;
+	DUCKDB_API void InitializeScanChunk(ColumnDataScanState &state, DataChunk &chunk,
+	                                    idx_t capacity = STANDARD_VECTOR_SIZE) const;
 	//! Initializes a Scan state for scanning all columns
 	DUCKDB_API void
 	InitializeScan(ColumnDataScanState &state,
@@ -128,6 +134,8 @@ public:
 	               ColumnDataScanProperties properties = ColumnDataScanProperties::ALLOW_ZERO_COPY) const;
 	//! Scans a DataChunk from the ColumnDataCollection
 	DUCKDB_API bool Scan(ColumnDataScanState &state, DataChunk &result) const;
+	//! Scans the next DataChunk from the ColumnDataCollection, allocating it with the exact stored chunk size
+	DUCKDB_API unique_ptr<DataChunk> Scan(ColumnDataScanState &state) const;
 	//! Scans a DataChunk from the ColumnDataCollection
 	DUCKDB_API bool Scan(ColumnDataParallelScanState &state, ColumnDataLocalScanState &lstate, DataChunk &result) const;
 
@@ -235,6 +243,10 @@ private:
 	idx_t count;
 	//! The data segments of the column data collection
 	vector<unique_ptr<ColumnDataCollectionSegment>> segments;
+	//! Accounts the shared child storage the segments reference once per collection (created with the first segment)
+	shared_ptr<ColumnDataSharedChildAccounting> shared_child_accounting;
+	//! Whether appended large list children reference shared child storage
+	bool share_list_children = false;
 	//! The set of copy functions
 	vector<ColumnDataCopyFunction> copy_functions;
 	//! When the column data collection is marked as finished - new tuples can no longer be appended to it

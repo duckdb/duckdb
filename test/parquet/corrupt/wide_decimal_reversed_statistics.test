@@ -1,0 +1,47 @@
+# name: test/parquet/corrupt/wide_decimal_reversed_statistics.test
+# description: Statistics of a wide decimal column whose minimum lies above the maximum are not used
+# group: [corrupt]
+
+require parquet
+
+# a DECIMAL(41,2) column with the values -5.55, -0.02, 0.00, 0.02, NULL, 720575940379276.80 and
+# 580284393415022003858966.48; the column chunk has min_value 580284393415022003858966.48 and max_value -5.55
+query II
+SELECT stats_min_value, stats_max_value
+FROM parquet_metadata('data/parquet-testing/corrupt/wide_decimal_reversed_statistics.parquet');
+----
+580284393415022003858966.48	-5.55
+
+query I
+SELECT x FROM 'data/parquet-testing/corrupt/wide_decimal_reversed_statistics.parquet' WHERE x > 0 ORDER BY x;
+----
+0.02
+720575940379276.80
+580284393415022003858966.48
+
+query I
+SELECT count(*) FROM 'data/parquet-testing/corrupt/wide_decimal_reversed_statistics.parquet' WHERE x <= 0;
+----
+3
+
+query I
+SELECT count(*) FROM 'data/parquet-testing/corrupt/wide_decimal_reversed_statistics.parquet' WHERE x = 0.02;
+----
+1
+
+query IIII
+SELECT round(x, 1), floor(x), ceil(x), -x
+FROM 'data/parquet-testing/corrupt/wide_decimal_reversed_statistics.parquet' ORDER BY x;
+----
+-5.6	-6	-5	5.55
+0.0	-1	0	0.02
+0.0	0	0	0.00
+0.0	0	1	-0.02
+720575940379276.8	720575940379276	720575940379277	-720575940379276.80
+580284393415022003858966.5	580284393415022003858966	580284393415022003858967	-580284393415022003858966.48
+NULL	NULL	NULL	NULL
+
+query I
+SELECT stats(x) FROM 'data/parquet-testing/corrupt/wide_decimal_reversed_statistics.parquet' LIMIT 1;
+----
+{'has_no_null': true, 'has_null': true}

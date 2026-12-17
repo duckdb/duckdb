@@ -1,13 +1,47 @@
+#include "duckdb/function/aggregate_function_input.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/function/aggregate_function.hpp"
+#include "duckdb/common/enums/optimizer_type.hpp"
 
 #include "duckdb/execution/operator/aggregate/aggregate_object.hpp"
 #include "duckdb/function/cast/cast_statistics.hpp"
 #include "duckdb/function/function_binder.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
+#include "duckdb/planner/collation_binding.hpp"
+#include "duckdb/planner/expression_binder.hpp"
 #include "duckdb/storage/statistics/base_statistics.hpp"
 
 namespace duckdb {
+
+AggregateStateLayout BoundAggregateFunction::GetStateType(optional_ptr<const FunctionData> bind_data) const {
+	D_ASSERT(callbacks.get_state_type);
+	AggregateLayoutInput input(*this, bind_data);
+	return callbacks.get_state_type(input);
+}
+
+idx_t BoundAggregateFunction::GetStateSize(optional_ptr<const FunctionData> bind_data) const {
+	D_ASSERT(callbacks.state_size);
+	AggregateStateInput input(*this, bind_data);
+	return callbacks.state_size(input);
+}
+
+AggregateFunctionCallbacks::AggregateFunctionCallbacks() : rewrite_optimizer_type(OptimizerType::INVALID) {
+}
+
+void AggregateFunctionCallbacks::SetRewriteCallback(aggregate_rewrite_t callback, AggregateRewritePolicy policy) {
+	SetRewriteCallback(callback, policy, OptimizerType::INVALID);
+}
+
+void AggregateFunctionCallbacks::SetRewriteCallback(aggregate_rewrite_t callback, AggregateRewritePolicy policy,
+                                                    OptimizerType optimizer_type, aggregate_rewrite_cost_t cost) {
+	D_ASSERT(callback);
+	D_ASSERT((policy == AggregateRewritePolicy::MANDATORY) == (optimizer_type == OptimizerType::INVALID));
+	D_ASSERT((policy == AggregateRewritePolicy::COST_BASED) == (cost != nullptr));
+	rewrite = callback;
+	rewrite_policy = policy;
+	rewrite_optimizer_type = optimizer_type;
+	rewrite_cost = cost;
+}
 
 AggregateFunctionUnbindInput::AggregateFunctionUnbindInput(const BoundAggregateExpression &expression_p,
                                                            vector<unique_ptr<ParsedExpression>> children_p)
@@ -85,6 +119,115 @@ void AggregateFinalizeInputData::InitializeLocalState() {
 	}
 }
 
+namespace {
+
+template <idx_t WIDTH, idx_t FLAG_COUNT>
+void StateLayoutFinalizeLoop(Vector &states, AggregateFinalizeInputData &finalize_input_data, Vector &result,
+                             idx_t count, idx_t offset) {
+	auto &read = *finalize_input_data.function.GetStateValueRead();
+	D_ASSERT(read.value_width == WIDTH && read.flag_count == FLAG_COUNT);
+	D_ASSERT(WIDTH == GetTypeIdSize(result.GetType().InternalType()));
+	if (states.GetVectorType() == VectorType::CONSTANT_VECTOR) {
+		result.SetVectorType(VectorType::CONSTANT_VECTOR);
+		FlatVector::SetSize(result, count);
+		auto state = *ConstantVector::GetData<data_ptr_t>(states);
+		if (!read.Read<WIDTH, FLAG_COUNT>(state, ConstantVector::GetData(result))) {
+			ConstantVector::SetNull(result, count_t(count));
+		}
+		return;
+	}
+	D_ASSERT(states.GetVectorType() == VectorType::FLAT_VECTOR);
+	result.SetVectorType(VectorType::FLAT_VECTOR);
+	auto sdata = FlatVector::GetData<data_ptr_t>(states);
+	auto rdata = FlatVector::GetDataMutable(result);
+	for (idx_t i = 0; i < count; i++) {
+		const auto result_idx = i + offset;
+		if (!read.Read<WIDTH, FLAG_COUNT>(sdata[i], rdata + result_idx * WIDTH)) {
+			FlatVector::SetNull(result, result_idx, true);
+		}
+	}
+}
+
+template <idx_t WIDTH>
+AggregateStateValueRead::finalize_t StateLayoutFinalizeLoopForFlags(idx_t flag_count) {
+	switch (flag_count) {
+	case 0:
+		return StateLayoutFinalizeLoop<WIDTH, 0>;
+	case 1:
+		return StateLayoutFinalizeLoop<WIDTH, 1>;
+	case 2:
+		return StateLayoutFinalizeLoop<WIDTH, 2>;
+	default:
+		return nullptr;
+	}
+}
+
+AggregateStateValueRead::finalize_t StateLayoutFinalizeLoopFor(idx_t width, idx_t flag_count) {
+	switch (width) {
+	case 1:
+		return StateLayoutFinalizeLoopForFlags<1>(flag_count);
+	case 2:
+		return StateLayoutFinalizeLoopForFlags<2>(flag_count);
+	case 4:
+		return StateLayoutFinalizeLoopForFlags<4>(flag_count);
+	case 8:
+		return StateLayoutFinalizeLoopForFlags<8>(flag_count);
+	case 16:
+		return StateLayoutFinalizeLoopForFlags<16>(flag_count);
+	default:
+		return nullptr;
+	}
+}
+
+} // namespace
+
+AggregateStateValueRead AggregateStateValueRead::FromField(const AggregateStateField &root, idx_t state_size) {
+	AggregateStateValueRead result;
+	// Optional wrappers share their parent's base, struct members are relative to the struct's base
+	idx_t base = 0;
+	reference<const AggregateStateField> field = root;
+	while (true) {
+		auto &current = field.get();
+		switch (current.kind) {
+		case AggregateFieldKind::OPTIONAL_VALUE:
+			if (result.flag_count == MAX_FLAGS || current.children.size() != 1) {
+				throw InternalException("AggregateStateValueRead: unsupported optional nesting");
+			}
+			result.flag_offsets[result.flag_count++] = base + current.field_offset;
+			field = current.children[0];
+			continue;
+		case AggregateFieldKind::STRUCT:
+			if (current.children.size() != 1) {
+				throw InternalException("AggregateStateValueRead: the state has more than one field");
+			}
+			base += current.field_offset;
+			field = current.children[0];
+			continue;
+		case AggregateFieldKind::PRIMITIVE:
+			result.value_offset = base + current.field_offset;
+			result.value_width = current.field_size;
+			result.finalize = StateLayoutFinalizeLoopFor(result.value_width, result.flag_count);
+			if (!result.finalize) {
+				throw InternalException("AggregateStateValueRead: unsupported value width %llu", result.value_width);
+			}
+			if (result.value_offset + result.value_width > state_size) {
+				throw InternalException("AggregateStateValueRead: the value at offset %llu exceeds the %llu-byte state",
+				                        result.value_offset, state_size);
+			}
+			for (idx_t flag_idx = 0; flag_idx < result.flag_count; flag_idx++) {
+				if (result.flag_offsets[flag_idx] >= state_size) {
+					throw InternalException(
+					    "AggregateStateValueRead: the flag at offset %llu exceeds the %llu-byte state",
+					    result.flag_offsets[flag_idx], state_size);
+				}
+			}
+			return result;
+		default:
+			throw InternalException("AggregateStateValueRead: the state holds no plain value");
+		}
+	}
+}
+
 bool AggregateFunctionProperties::operator==(const AggregateFunctionProperties &rhs) const {
 	return FunctionProperties::operator==(rhs) && order_dependent == rhs.order_dependent &&
 	       distinct_dependent == rhs.distinct_dependent && single_value_identity == rhs.single_value_identity &&
@@ -104,7 +247,8 @@ bool AggregateFunctionCallbacks::operator==(const AggregateFunctionCallbacks &rh
 	       serialize == rhs.serialize && deserialize == rhs.deserialize && direct_rewrite == rhs.direct_rewrite &&
 	       rewrite == rhs.rewrite && rewrite_policy == rhs.rewrite_policy &&
 	       rewrite_optimizer_type == rhs.rewrite_optimizer_type && rewrite_cost == rhs.rewrite_cost &&
-	       get_state_type == rhs.get_state_type && export_aggregate_state == rhs.export_aggregate_state &&
+	       get_state_type == rhs.get_state_type && state_value_read == rhs.state_value_read &&
+	       export_aggregate_state == rhs.export_aggregate_state &&
 	       import_aggregate_state == rhs.import_aggregate_state && init_window_state == rhs.init_window_state;
 }
 
@@ -195,6 +339,36 @@ BindAggregateFunctionInput::BindAggregateFunctionInput(ClientContext &context_p,
     : BindFunctionInput(context_p, bound_function_p, bound_function_p.GetDefinition()->GetSignature(), arguments_p,
                         binder_p, decimal_width_limit_p),
       bound_function(bound_function_p), arguments_collated(arguments_collated_p) {
+}
+
+bool BindAggregateFunctionInput::PushKeyCollation(unique_ptr<Expression> &key, idx_t argument_index) {
+	auto collated_type =
+	    CollationBinding::GetCollatedType(GetClientContext(), key->GetReturnType(), GetCollationType());
+	// a rebound key has its string collations applied, the comparators of other types still convert it
+	auto key_type = key->GetReturnType();
+	auto push_type = arguments_collated ? CollationBinding::RemoveCollations(key_type) : key_type;
+	if (!ExpressionBinder::PushCollation(GetClientContext(), key, push_type, GetCollationType())) {
+		return false;
+	}
+	if (arguments_collated) {
+		// the push rebuilt the key from the type without its string collations
+		key->SetReturnType(CollationBinding::AddCollations(key->GetReturnType(), key_type));
+	}
+	bound_function.SetKeyCollation(argument_index,
+	                               CollationBinding::AddCollations(key->GetReturnType(), collated_type));
+	return true;
+}
+
+void BindAggregateFunctionInput::RecordKeyCollation(const LogicalType &key_type, idx_t argument_index) {
+	bound_function.SetKeyCollation(argument_index,
+	                               CollationBinding::GetCollatedType(GetClientContext(), key_type, GetCollationType()));
+}
+
+void BoundAggregateFunction::SetKeyCollation(idx_t input_index, LogicalType collated_type) {
+	if (key_collations.size() <= input_index) {
+		key_collations.resize(input_index + 1);
+	}
+	key_collations[input_index] = std::move(collated_type);
 }
 
 } // namespace duckdb

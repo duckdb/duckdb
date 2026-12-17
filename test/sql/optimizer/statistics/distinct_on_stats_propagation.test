@@ -516,7 +516,7 @@ EXPLAIN SELECT count(*)
 FROM (SELECT first(x ORDER BY id) AS k FROM unique_list_values GROUP BY GROUPING SETS ((id), ())) l
 JOIN (SELECT first(x ORDER BY id) AS k FROM unique_list_values_right GROUP BY GROUPING SETS ((id), ())) r USING (k);
 ----
-logical_opt	<REGEX>:(?s).*Comparison Join[^~]*~8 rows.*
+logical_opt	<REGEX>:(?s).*Comparison Join[^~]*~9 rows.*
 
 query I
 SELECT count(*)
@@ -531,7 +531,7 @@ EXPLAIN SELECT count(*)
 FROM (SELECT min(x) AS k FROM unique_list_values GROUP BY GROUPING SETS ((id), (id))) l
 JOIN (SELECT min(x) AS k FROM unique_list_values_right GROUP BY GROUPING SETS ((id), (id))) r USING (k);
 ----
-logical_opt	<REGEX>:(?s).*Comparison Join[^~]*~8 rows.*
+logical_opt	<REGEX>:(?s).*Comparison Join[^~]*~16 rows.*
 
 query I
 SELECT count(*)

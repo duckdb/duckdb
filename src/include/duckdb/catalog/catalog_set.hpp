@@ -9,24 +9,23 @@
 #pragma once
 
 #include "duckdb/catalog/catalog_entry.hpp"
-#include "duckdb/catalog/default/default_generator.hpp"
 #include "duckdb/common/common.hpp"
 #include "duckdb/common/case_insensitive_map.hpp"
 #include "duckdb/common/pair.hpp"
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/common/mutex.hpp"
-#include "duckdb/parser/column_definition.hpp"
 #include "duckdb/transaction/transaction.hpp"
 #include "duckdb/catalog/catalog_transaction.hpp"
-#include "duckdb/catalog/similar_catalog_entry.hpp"
 #include <functional>
 #include <memory>
 
 namespace duckdb {
 struct AlterInfo;
 struct ChangeOwnershipInfo;
+struct SimilarCatalogEntry;
 
 class ClientContext;
+class DefaultGenerator;
 class LogicalDependencyList;
 
 class DuckCatalog;
@@ -60,7 +59,8 @@ public:
 	};
 
 public:
-	DUCKDB_API explicit CatalogSet(Catalog &catalog, unique_ptr<DefaultGenerator> defaults = nullptr);
+	DUCKDB_API explicit CatalogSet(Catalog &catalog);
+	DUCKDB_API CatalogSet(Catalog &catalog, unique_ptr<DefaultGenerator> defaults);
 	~CatalogSet();
 
 	//! Create an entry in the catalog set. Returns whether or not it was

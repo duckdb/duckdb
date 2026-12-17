@@ -8,11 +8,12 @@
 
 #pragma once
 
-#include "duckdb/common/bignum.hpp"
 #include "duckdb/common/types.hpp"
 #include "duckdb/storage/storage_info.hpp"
 
 namespace duckdb {
+
+struct bignum_t;
 
 template <class PHYSICAL_TYPE>
 struct DecimalWidth {};

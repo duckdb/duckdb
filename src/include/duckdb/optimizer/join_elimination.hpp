@@ -55,7 +55,7 @@ public:
 	// 3. the join cannot change how often an outer row occurs in a way that is visible. There are two separate proofs:
 	//    a) the operators above ignore duplicates (PipelineInfo::ignores_duplicates): the join only repeats outer rows
 	//    b) every outer row matches at most one inner row: the inner side is distinct on the columns its equality
-	//       conditions compare (Distinctness: a DISTINCT / GROUP BY, a PRIMARY KEY, also below filters and as the
+	//       conditions compare (RelationProperties: a DISTINCT / GROUP BY, a PRIMARY KEY, also below filters and as the
 	//       result of an aggregate that was split into aggregates over a materialized CTE). This holds whatever is
 	//       above the join. A SINGLE join is only removed by this proof: it raises an error on a second match.
 	unique_ptr<LogicalOperator> Optimize(unique_ptr<LogicalOperator> op);

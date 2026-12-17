@@ -70,11 +70,7 @@ void RetrieveMetrics(duckdb_profiling_info info, duckdb::map<string, double> &cu
 			REQUIRE(!value_str.empty());
 		} else {
 			double result = 0;
-			try {
-				result = std::stod(value_str);
-			} catch (std::invalid_argument &e) {
-				REQUIRE(false);
-			}
+			REQUIRE_NOTHROW(result = std::stod(value_str));
 
 			if (cumulative_counter.find(key_str) != cumulative_counter.end()) {
 				cumulative_counter[key_str] += result;

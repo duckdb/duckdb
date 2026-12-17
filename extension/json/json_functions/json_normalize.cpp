@@ -44,14 +44,16 @@ static void SortKeys(yyjson_mut_val *v) {
 				pairs.emplace_back(key, child_val);
 			}
 
-			// Sort by key string
-			std::sort(pairs.begin(), pairs.end(),
-			          [](const std::pair<yyjson_mut_val *, yyjson_mut_val *> &a,
-			             const std::pair<yyjson_mut_val *, yyjson_mut_val *> &b) {
-				          const auto a_key = string_t(unsafe_yyjson_get_str(a.first), unsafe_yyjson_get_len(a.first));
-				          const auto b_key = string_t(unsafe_yyjson_get_str(b.first), unsafe_yyjson_get_len(b.first));
-				          return a_key < b_key;
-			          });
+			// Preserve the encounter order of equal keys for first-match lookups.
+			std::stable_sort(pairs.begin(), pairs.end(),
+			                 [](const std::pair<yyjson_mut_val *, yyjson_mut_val *> &a,
+			                    const std::pair<yyjson_mut_val *, yyjson_mut_val *> &b) {
+				                 const auto a_key =
+				                     string_t(unsafe_yyjson_get_str(a.first), unsafe_yyjson_get_len(a.first));
+				                 const auto b_key =
+				                     string_t(unsafe_yyjson_get_str(b.first), unsafe_yyjson_get_len(b.first));
+				                 return a_key < b_key;
+			                 });
 
 			// Recursively sort nested values
 			for (auto &pair : pairs) {
@@ -107,7 +109,7 @@ static void NormalizeFunction(DataChunk &args, ExpressionState &state, Vector &r
 ScalarFunctionSet JSONFunctions::GetNormalizeFunction() {
 	ScalarFunctionSet set("json_normalize");
 
-	ScalarFunction func({}, LogicalType::VARCHAR, NormalizeFunction, nullptr, nullptr, JSONFunctionLocalState::Init);
+	ScalarFunction func({}, LogicalType::JSON(), NormalizeFunction, nullptr, nullptr, JSONFunctionLocalState::Init);
 
 	func.GetSignature().AddParameter("json", LogicalType::JSON());
 

@@ -8,7 +8,7 @@
 
 namespace duckdb {
 
-Value Binder::BindExternalResourceValue(unique_ptr<ParsedExpression> &expr) {
+Value Binder::BindExternalResourceValue(const ParsedExpression &expr) {
 	TableFunctionBinder binder(*this, context, "External resource", "External resource parameter");
 	auto bound = binder.Bind(expr);
 	return ExpressionExecutor::EvaluateScalar(context, *bound, true);
@@ -17,7 +17,7 @@ Value Binder::BindExternalResourceValue(unique_ptr<ParsedExpression> &expr) {
 void Binder::BindExternalResourceParams(case_insensitive_map_t<unique_ptr<ParsedExpression>> &parsed_params,
                                         unordered_map<string, Value> &params) {
 	for (auto &entry : parsed_params) {
-		params[entry.first] = BindExternalResourceValue(entry.second);
+		params[entry.first] = BindExternalResourceValue(*entry.second);
 	}
 }
 
@@ -34,7 +34,9 @@ BoundStatement Binder::Bind(ExternalResourceStatement &stmt) {
 
 	BoundExternalResource data;
 	data.operation = stmt.operation;
-	data.name = stmt.name.GetIdentifierName();
+	if (stmt.name.IsSet()) {
+		data.name = stmt.name.GetIdentifierName();
+	}
 
 	// A durable resource is registered under its name, so every verb needs one.
 	if (data.name.empty()) {
@@ -46,7 +48,7 @@ BoundStatement Binder::Bind(ExternalResourceStatement &stmt) {
 		data.type = stmt.type;
 		BindExternalResourceParams(stmt.options, data.params);
 		if (stmt.operation == ExternalResourceOperation::REGISTER) {
-			data.handle = BindExternalResourceValue(stmt.handle);
+			data.handle = BindExternalResourceValue(*stmt.handle);
 			if (data.handle.IsNull()) {
 				throw BinderException("REGISTER EXTERNAL RESOURCE: the handle must not be NULL");
 			}

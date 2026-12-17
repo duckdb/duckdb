@@ -58,8 +58,8 @@ public:
 unique_ptr<GlobalSinkState> PhysicalCreateIndex::GetGlobalSinkState(ClientContext &context) const {
 	auto gstate = make_uniq<CreateIndexGlobalSinkState>();
 
-	IndexBuildInitGlobalStateInput global_state_input {bind_data.get(),     context,    table, *info,
-	                                                   unbound_expressions, storage_ids};
+	IndexBuildInitGlobalStateInput global_state_input {
+	    bind_data.get(), context, table, *info, unbound_expressions, storage_ids, index_type.index_info.get()};
 	gstate->gstate = index_type.build_global_init(global_state_input);
 
 	return std::move(gstate);
@@ -75,8 +75,8 @@ public:
 unique_ptr<LocalSinkState> PhysicalCreateIndex::GetLocalSinkState(ExecutionContext &context) const {
 	auto lstate = make_uniq<CreateIndexLocalSinkState>();
 
-	IndexBuildInitLocalStateInput local_state_input {bind_data.get(), context.client,      table,
-	                                                 *info,           unbound_expressions, storage_ids};
+	IndexBuildInitLocalStateInput local_state_input {
+	    bind_data.get(), context.client, table, *info, unbound_expressions, storage_ids, index_type.index_info.get()};
 	lstate->lstate = index_type.build_local_init(local_state_input);
 
 	lstate->key_chunk.InitializeEmpty(indexed_column_types);
@@ -106,7 +106,8 @@ SinkResultType PhysicalCreateIndex::Sink(ExecutionContext &context, DataChunk &c
 	}
 
 	// Sink into the index
-	IndexBuildSinkInput sink_input {bind_data.get(), *gstate.gstate, *lstate.lstate, table, *info};
+	IndexBuildSinkInput sink_input {bind_data.get(), *gstate.gstate, *lstate.lstate,
+	                                table,           *info,          index_type.index_info.get()};
 	index_type.build_sink(sink_input, lstate.key_chunk, lstate.row_chunk);
 
 	return SinkResultType::NEED_MORE_INPUT;
@@ -116,7 +117,8 @@ SinkCombineResultType PhysicalCreateIndex::Combine(ExecutionContext &context, Op
 	auto &gstate = input.global_state.Cast<CreateIndexGlobalSinkState>();
 	auto &lstate = input.local_state.Cast<CreateIndexLocalSinkState>();
 
-	IndexBuildCombineInput combine_input {bind_data.get(), *gstate.gstate, *lstate.lstate, table, *info};
+	IndexBuildCombineInput combine_input {bind_data.get(), *gstate.gstate, *lstate.lstate,
+	                                      table,           *info,          index_type.index_info.get()};
 	index_type.build_combine(combine_input);
 
 	return SinkCombineResultType::FINISHED;
@@ -127,7 +129,7 @@ SinkFinalizeType PhysicalCreateIndex::Finalize(Pipeline &pipeline, Event &event,
 	auto &gstate = input.global_state.Cast<CreateIndexGlobalSinkState>();
 
 	// Finalize the index
-	IndexBuildFinalizeInput finalize_input {*gstate.gstate};
+	IndexBuildFinalizeInput finalize_input {*gstate.gstate, index_type.index_info.get()};
 	auto bound_index = index_type.build_finalize(finalize_input);
 
 	// Vacuum excess memory and verify.
@@ -146,9 +148,7 @@ SinkFinalizeType PhysicalCreateIndex::Finalize(Pipeline &pipeline, Event &event,
 	auto &schema = table.schema;
 	info->column_ids = storage_ids;
 
-	// Read local storage before ALTER moves it; CREATE UNIQUE INDEX also needs it for the delete index.
 	auto &local_storage = LocalStorage::Get(context, storage.db);
-	auto local_table_storage = local_storage.GetStorage(storage);
 
 	auto check_mode = ConstraintCheckMode::DEFAULT;
 	idx_t index_oid = DConstants::INVALID_INDEX;
@@ -182,6 +182,8 @@ SinkFinalizeType PhysicalCreateIndex::Finalize(Pipeline &pipeline, Event &event,
 		index_oid = DatabaseManager::Get(context).NextOid();
 		constraint_info.constraint->SetBackingIndexOid(index_oid);
 
+		// The new table takes the lock that all its versions share while it replaces this one, after the entry was
+		// rebound. Binding can run statements of connections that share the transaction, which need the lock.
 		auto &catalog = Catalog::GetCatalog(context, info->GetQualifiedName().Catalog());
 		catalog.Alter(context, *alter_table_info);
 	}
@@ -190,11 +192,11 @@ SinkFinalizeType PhysicalCreateIndex::Finalize(Pipeline &pipeline, Event &event,
 	auto &transaction = DuckTransaction::Get(context, storage.db);
 	// an ALTER publishes to the new table, which shares the index list
 	auto &target = alter_table_info ? table.Parent().Cast<DuckTableEntry>().GetStorage() : storage;
+	// Other connections that share the transaction see the index together with its transaction-local indexes, which
+	// hold the changes the transaction made to the table before. The storage is locked until they are complete.
+	auto new_index_state = local_storage.PrepareIndexesOfNewIndex(context, target, *bound_index);
 	auto index_entry = target.FinishIndexBuild(context, transaction, std::move(bound_index), index_oid, check_mode);
-	if (local_table_storage) {
-		// Existing transaction-local rows are verified when committing, so we only add a delete index.
-		index_entry->InitializeLocalDeleteIndex(local_table_storage->GetDeleteIndexes());
-	}
+	local_storage.InitializeIndexesOfNewIndex(context, target, *index_entry, new_index_state);
 
 	return SinkFinalizeType::READY;
 }

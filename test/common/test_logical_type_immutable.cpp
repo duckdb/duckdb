@@ -141,6 +141,14 @@ TEST_CASE("Test that type equality is symmetric", "[logical_type_immutable]") {
 	// collations do not affect equality
 	REQUIRE(LogicalType::VARCHAR_COLLATION("nocase") == LogicalType::VARCHAR);
 	REQUIRE(LogicalType(LogicalType::VARCHAR) == LogicalType::VARCHAR_COLLATION("nocase"));
+	// extension properties are part of the type, and a missing extension info has none
+	auto empty_info = int_list.WithExtensionInfo(make_uniq<ExtensionTypeInfo>());
+	auto info = make_uniq<ExtensionTypeInfo>();
+	info->properties.emplace("p", Value::INTEGER(1));
+	auto tagged = int_list.WithExtensionInfo(std::move(info));
+	REQUIRE(int_list == empty_info);
+	REQUIRE(tagged != int_list);
+	REQUIRE(empty_info != tagged);
 }
 
 static LogicalType RoundtripCachedDecimalType(const LogicalType &type) {
