@@ -1121,6 +1121,31 @@ static bool TransformValueIntoUnion(yyjson_val **vals, yyjson_alc *alc, Vector &
 	return success;
 }
 
+//! Only JSON nulls and empty arrays and objects can be represented by the NULL type, everything else is a value that
+//! the sample did not observe (e.g. a container that was empty in the sample, but not in the remaining data)
+static bool TransformToNull(yyjson_val *vals[], Vector &result, const idx_t count, JSONTransformOptions &options) {
+	FlatVector::ValidityMutable(result).SetAllInvalid(count);
+	if (!options.strict_cast) {
+		return true;
+	}
+	for (idx_t i = 0; i < count; i++) {
+		auto val = vals[i];
+		if (!val || unsafe_yyjson_is_null(val)) {
+			continue;
+		}
+		if ((unsafe_yyjson_is_arr(val) || unsafe_yyjson_is_obj(val)) && unsafe_yyjson_get_len(val) == 0) {
+			continue;
+		}
+		options.error_message = StringUtil::Format(
+		    "Cannot cast JSON value of type %s to type NULL, only nulls and empty arrays and objects can be cast to "
+		    "the NULL type",
+		    yyjson_get_type_desc(val));
+		options.object_index = i;
+		return false;
+	}
+	return true;
+}
+
 bool JSONTransform::Transform(yyjson_val *vals[], yyjson_alc *alc, Vector &result, const idx_t count,
                               JSONTransformOptions &options, optional_ptr<const ColumnIndex> column_index) {
 	auto result_type = result.GetType();
@@ -1136,8 +1161,7 @@ bool JSONTransform::Transform(yyjson_val *vals[], yyjson_alc *alc, Vector &resul
 
 	switch (result_type.id()) {
 	case LogicalTypeId::SQLNULL:
-		FlatVector::ValidityMutable(result).SetAllInvalid(count);
-		return true;
+		return TransformToNull(vals, result, count, options);
 	case LogicalTypeId::BOOLEAN:
 		return TransformNumerical<bool>(vals, result, count, options);
 	case LogicalTypeId::TINYINT:
