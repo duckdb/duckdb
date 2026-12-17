@@ -219,3 +219,30 @@ SELECT line, error_type FROM short_row_rejects_{buffer_size};
 2	MISSING COLUMNS
 
 endloop
+
+# a quoted last value before a comment, crossing a buffer boundary: at buffer size 19 the comment starts in the next
+# buffer for the long value and in the previous buffer for the value at the end of the file. The value is decoded
+# exactly once, without its quotes and without the space before the comment
+loop buffer_size 19 31
+
+query III
+SELECT a, b, length(b) FROM read_csv('{DATA_DIR}/csv/comments/trailing_comment_quoted_long.csv', comment='#', header=false,
+    columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, auto_detect=false, buffer_size={buffer_size});
+----
+0	1234567	7
+5	abcdefghijk	11
+
+query III
+SELECT a, b, length(b) FROM read_csv('{DATA_DIR}/csv/comments/trailing_comment_quoted_eof.csv', comment='#', header=false,
+    columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, auto_detect=false, buffer_size={buffer_size});
+----
+0	1234567	7
+5	abc	3
+
+query I
+SELECT count(*) FROM read_csv('{DATA_DIR}/csv/comments/trailing_comment_quoted_long.csv', comment='#', header=false,
+    columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, auto_detect=false, buffer_size={buffer_size});
+----
+2
+
+endloop

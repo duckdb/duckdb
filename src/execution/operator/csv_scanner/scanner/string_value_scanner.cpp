@@ -1482,9 +1482,13 @@ void StringValueScanner::ProcessOverBufferValue() {
 		result.last_position.buffer_pos--;
 	}
 	idx_t j = 0;
-	result.quoted = false;
-	// if the comment started in the previous buffer, UnsetComment adds the pending value itself
+	// if the comment started in the previous buffer, UnsetComment adds the pending value itself, reading it from that
+	// buffer. The quoted and escaped state the scan recorded there, with the quote position of that buffer, stays as
+	// it is. Otherwise the value is assembled here and the state is set anew with offsets into the assembled value
 	const bool comment_set_before = result.comment;
+	if (!comment_set_before) {
+		result.quoted = false;
+	}
 	for (idx_t i = result.last_position.buffer_pos; i < previous_buffer_handle->actual_size; i++) {
 		state_machine->Transition(states, previous_buffer[i]);
 		if (states.EmptyLine() || states.IsCurrentNewRow()) {
@@ -1495,14 +1499,16 @@ void StringValueScanner::ProcessOverBufferValue() {
 		} else if (!result.comment) {
 			over_buffer_string += previous_buffer[i];
 		}
-		if (states.IsQuoted()) {
-			result.SetQuoted(result, j);
-		}
-		if (states.IsUnquoted()) {
-			result.SetUnquoted(result);
-		}
-		if (states.IsEscaped() && result.state_machine.dialect_options.state_machine_options.escape != '\0') {
-			result.escaped = true;
+		if (!comment_set_before) {
+			if (states.IsQuoted()) {
+				result.SetQuoted(result, j);
+			}
+			if (states.IsUnquoted()) {
+				result.SetUnquoted(result);
+			}
+			if (states.IsEscaped() && result.state_machine.dialect_options.state_machine_options.escape != '\0') {
+				result.escaped = true;
+			}
 		}
 		if (states.IsComment()) {
 			result.SetComment(result, j);
@@ -1628,12 +1634,14 @@ void StringValueScanner::ProcessOverBufferValue() {
 			skip_value = true;
 		}
 	}
-	if (!skip_value) {
+	if (!skip_value && !comment_set_before) {
+		// the value is decoded here also when a comment starts in this buffer. The assembled value stops before the
+		// comment, and a quoted value keeps its quotes, escapes and comment characters as within one buffer
 		string_t value;
 		const auto &delimiter = result.state_machine.dialect_options.state_machine_options.delimiter.GetValue();
 		const idx_t extra_delimiter_bytes = states.IsDelimiter() && !delimiter.empty() ? delimiter.size() - 1 : 0;
 		bool removed_extra_delimiter_bytes = false;
-		if (result.quoted && !result.comment) {
+		if (result.quoted) {
 			idx_t length = over_buffer_string.size() - 1 - result.quoted_position;
 			while (length > 0 && result.ignore_empty_values &&
 			       over_buffer_string.c_str()[result.quoted_position + length] == ' ') {
