@@ -534,9 +534,34 @@ struct BloomKeyRange {
 		    WithMinimum([&](auto first) { return BoundedWidth(first, max.GetValueUnsafe<decltype(first)>(), budget); });
 		return width != 0;
 	}
+};
+
+struct BloomKeyCursor : BloomKeyRange {
+	bool has_null = false;
+	idx_t offset = 0;
+	hash_t hash;
+
+	idx_t Count() const {
+		return width + has_null;
+	}
+
+	bool Initialize(const BaseStatistics &stats, idx_t budget) {
+		// Tuple probes hash NULL keys too. Outer joins can retain those hashes on the build side.
+		has_null = stats.CanHaveNull();
+		if (!stats.CanHaveNoNull()) {
+			return has_null;
+		}
+		return BloomKeyRange::Initialize(stats, budget - has_null);
+	}
 
 	template <class VISITOR>
 	bool AnyHash(VISITOR matches) const {
+		if (has_null && matches(VectorOperations::NULL_HASH)) {
+			return true;
+		}
+		if (!width) {
+			return false;
+		}
 		return WithMinimum([&](auto value) {
 			if (matches(Hash(value))) {
 				return true;
@@ -554,13 +579,12 @@ struct BloomKeyRange {
 			return false;
 		});
 	}
-};
-
-struct BloomKeyCursor : BloomKeyRange {
-	idx_t offset = 0;
-	hash_t hash;
 
 	void UpdateHash() {
+		if (offset == width) {
+			hash = VectorOperations::NULL_HASH;
+			return;
+		}
 		// Visit the lower bound, the upper bound, then the interior in ascending order.
 		const auto value_offset = offset == 0 ? 0 : (offset == 1 ? width - 1 : offset - 1);
 		hash = WithMinimum(
@@ -568,7 +592,7 @@ struct BloomKeyCursor : BloomKeyRange {
 	}
 
 	bool Advance() {
-		if (++offset == width) {
+		if (++offset == Count()) {
 			offset = 0;
 		}
 		UpdateHash();
@@ -602,7 +626,7 @@ static bool TupleRangeMayMatch(const BloomFilter::ReadView &view, array_ptr<Bloo
 		}
 		idx_t i = 0;
 		for (; i < keys.size(); i++) {
-			if (i != widest && keys[i].width > 1 && keys[i].Advance()) {
+			if (i != widest && keys[i].Count() > 1 && keys[i].Advance()) {
 				break;
 			}
 		}
@@ -626,12 +650,12 @@ static FilterPropagateResult PruneCompositeBloom(const BloomFilter::ReadView &vi
 	idx_t widest = 0;
 	for (idx_t i = 0; i < keys.size(); i++) {
 		auto stats = input.ChildStats(i);
-		if (!stats || stats->CanHaveNull() || stats->GetType() != children[i]->GetReturnType() ||
-		    !stats->GetType().IsIntegral() || !keys[i].Initialize(*stats, remaining)) {
+		if (!stats || stats->GetType() != children[i]->GetReturnType() || !stats->GetType().IsIntegral() ||
+		    !keys[i].Initialize(*stats, remaining)) {
 			return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 		}
-		remaining /= keys[i].width;
-		if (keys[i].width >= keys[widest].width) {
+		remaining /= keys[i].Count();
+		if (keys[i].Count() >= keys[widest].Count()) {
 			widest = i;
 		}
 	}
@@ -675,8 +699,12 @@ FilterPropagateResult BloomFilterScalarFun::FilterPrune(const FunctionStatistics
 		return PruneCompositeBloom(view, input);
 	}
 	auto stats = input.ChildStats(0);
-	if (!data.filters_null_values || !stats || stats->GetType() != data.key_type) {
+	if (!stats || stats->GetType() != data.key_type) {
 		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
+	}
+	if (!stats->CanHaveNoNull()) {
+		return data.filters_null_values ? FilterPropagateResult::FILTER_ALWAYS_FALSE
+		                                : FilterPropagateResult::FILTER_ALWAYS_TRUE;
 	}
 	BloomKeyRange range;
 	if (!range.Initialize(*stats, DEFAULT_STANDARD_VECTOR_SIZE)) {
@@ -690,10 +718,13 @@ FilterPropagateResult BloomFilterScalarFun::FilterPrune(const FunctionStatistics
 		}
 		return count;
 	});
-	if (hits == 0) {
+	if (hits == 0 && (data.filters_null_values || !stats->CanHaveNull())) {
 		return FilterPropagateResult::FILTER_ALWAYS_FALSE;
 	}
-	return hits == range.width ? FilterPropagateResult::FILTER_ALWAYS_TRUE : FilterPropagateResult::NO_PRUNING_POSSIBLE;
+	if (hits == range.width && (!data.filters_null_values || !stats->CanHaveNull())) {
+		return FilterPropagateResult::FILTER_ALWAYS_TRUE;
+	}
+	return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 }
 
 ScalarFunction TableFilterBloomFilterFun::GetFunction() {

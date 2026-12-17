@@ -3341,6 +3341,25 @@ template HTTPClientCachePolicy EnumUtil::FromString<HTTPClientCachePolicy>(const
 
 namespace {
 template <>
+struct EnumStringInfo<HTTPErrorPolicy> {
+	static constexpr const char *NAME = "HTTPErrorPolicy";
+	static constexpr uint32_t COUNT = 3;
+	static const StringUtil::EnumStringLiteral *Values() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(HTTPErrorPolicy::THROW_ALL_ERRORS), "THROW_ALL_ERRORS" },
+		{ static_cast<uint32_t>(HTTPErrorPolicy::THROW_REQUEST_ERRORS), "THROW_REQUEST_ERRORS" },
+		{ static_cast<uint32_t>(HTTPErrorPolicy::RETURN_ERRORS), "RETURN_ERRORS" }
+	};
+	return values;
+	}
+};
+}
+
+template const char *EnumUtil::ToChars<HTTPErrorPolicy>(HTTPErrorPolicy value);
+template HTTPErrorPolicy EnumUtil::FromString<HTTPErrorPolicy>(const char *value);
+
+namespace {
+template <>
 struct EnumStringInfo<HTTPRequestErrorType> {
 	static constexpr const char *NAME = "HTTPRequestErrorType";
 	static constexpr uint32_t COUNT = 6;
@@ -3378,6 +3397,26 @@ struct EnumStringInfo<HTTPRetryOutcomeOwner> {
 
 template const char *EnumUtil::ToChars<HTTPRetryOutcomeOwner>(HTTPRetryOutcomeOwner value);
 template HTTPRetryOutcomeOwner EnumUtil::FromString<HTTPRetryOutcomeOwner>(const char *value);
+
+namespace {
+template <>
+struct EnumStringInfo<HTTPRetryStopReason> {
+	static constexpr const char *NAME = "HTTPRetryStopReason";
+	static constexpr uint32_t COUNT = 4;
+	static const StringUtil::EnumStringLiteral *Values() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(HTTPRetryStopReason::NONE), "NONE" },
+		{ static_cast<uint32_t>(HTTPRetryStopReason::RETRY_LIMIT), "RETRY_LIMIT" },
+		{ static_cast<uint32_t>(HTTPRetryStopReason::HOST_QUOTA), "HOST_QUOTA" },
+		{ static_cast<uint32_t>(HTTPRetryStopReason::CORRECTION_LIMIT), "CORRECTION_LIMIT" }
+	};
+	return values;
+	}
+};
+}
+
+template const char *EnumUtil::ToChars<HTTPRetryStopReason>(HTTPRetryStopReason value);
+template HTTPRetryStopReason EnumUtil::FromString<HTTPRetryStopReason>(const char *value);
 
 namespace {
 template <>
