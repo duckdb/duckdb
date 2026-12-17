@@ -310,3 +310,15 @@ SELECT count(*), sum(length(m)), count(*) FILTER (WHERE m IS DISTINCT FROM repea
 FROM (SELECT g, min(v) AS m FROM (SELECT i % 3662 AS g, repeat('x', 32768) || (i % 7)::VARCHAR AS v FROM range(29296) t(i)) GROUP BY g);
 ----
 3662	120000078	0
+
+# a keyed recursive CTE holds its key state through the query, so its declaration shrinks the aggregate's budget
+statement ok
+SET threads=4;
+
+statement ok
+SET memory_limit='250MB';
+
+query II
+WITH RECURSIVE t(k, p, i) USING KEY (k) AS (SELECT i, repeat('x', 128) || i::VARCHAR, 0 FROM range(500000) s(i) UNION ALL SELECT k, p, i + 1 FROM t WHERE i < 3) SELECT count(*), sum(length(x)) FROM (SELECT k % 2000 g, string_agg(p, ',') x FROM t GROUP BY g);
+----
+2000	67386890

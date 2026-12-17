@@ -1151,6 +1151,22 @@ TEST_CASE("The arena budget leaves room for the sinks' own rows", "[radix_ht_sin
 	REQUIRE(fixture.ScanGroupCount() == STANDARD_VECTOR_SIZE);
 }
 
+TEST_CASE("An idle reused worker's combine keeps the live sinker count", "[radix_ht_sink]") {
+	RadixSinkFixture fixture("128MiB", true, LogicalType::VARCHAR, 2);
+	fixture.Keys(0, 1);
+	fixture.Sink(1);
+	fixture.Combine(1);
+	REQUIRE(fixture.ScanGroupCount() == 1);
+	fixture.radix->ResetGlobalSinkState(*fixture.con.context, *fixture.global, 2);
+	fixture.radix->ResetLocalSinkState(fixture.context, *fixture.global, *fixture.locals[1]);
+	fixture.Sink(0);
+	// Worker 1 got no rows in this iteration, so its combine retires nothing
+	fixture.Combine(1);
+	REQUIRE(fixture.Global().live_sinkers.load() == 1);
+	fixture.Combine(0);
+	REQUIRE(fixture.ScanGroupCount() == 1);
+}
+
 TEST_CASE("Finished producers release their budget charges", "[radix_ht_sink]") {
 	RadixSinkFixture fixture("64MiB", true, LogicalType::VARCHAR, 1);
 	auto &global = fixture.Global();
