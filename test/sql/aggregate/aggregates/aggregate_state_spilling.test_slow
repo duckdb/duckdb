@@ -223,7 +223,8 @@ SELECT count(*), sum(hash(t)) FROM (SELECT max(repeat(md5(i::VARCHAR), 4), 4) t 
 ----
 300001	2769537880518079450520417
 
-# an ordered list over few recurring groups exports at a narrow limit instead of running out of memory in the finalize
+# an ordered aggregate over few recurring groups exports at a narrow limit instead of running out of memory in the finalize
+# (list ORDER BY is rewritten to list_sort, string_agg ORDER BY is not)
 statement ok
 SET threads=12;
 
@@ -235,6 +236,11 @@ SELECT count(*), sum(hash(r)%1000003) FROM (SELECT i%20000 k, list(i ORDER BY i)
 ----
 20000	9976363254
 
+query II
+SELECT count(*), sum(hash(r)) FROM (SELECT i%20000 k, string_agg(i::VARCHAR, ',' ORDER BY i DESC) r FROM range(4000000) t(i) GROUP BY k);
+----
+20000	183382131029823601263581
+
 # recurring string_agg states stay resident instead of abandoning for arena growth
 statement ok
 SET threads=4;
@@ -242,10 +248,10 @@ SET threads=4;
 statement ok
 SET memory_limit='200MB';
 
-query II
-SELECT count(*), sum(len(x)) FROM (SELECT i % 30000 g, string_agg(i::VARCHAR, ',') x FROM range(15000000) t(i) GROUP BY g);
+query III
+SELECT count(*), sum(len(x)), sum(len(x) * g) FROM (SELECT i % 30000 g, string_agg(i::VARCHAR, ',') x FROM range(15000000) t(i) GROUP BY g);
 ----
-30000	123858890
+30000	123858890	1858237565505
 
 # the budget leaves room for a join build side that is in memory before the sink starts
 statement ok
@@ -299,7 +305,8 @@ SET threads=8;
 statement ok
 SET memory_limit='300MB';
 
-query II
-SELECT count(*), sum(length(m)) FROM (SELECT g, min(v) AS m FROM (SELECT i % 3662 AS g, repeat('x', 32768) || (i % 7)::VARCHAR AS v FROM range(29296) t(i)) GROUP BY g);
+query III
+SELECT count(*), sum(length(m)), count(*) FILTER (WHERE m IS DISTINCT FROM repeat('x', 32768) || '0')
+FROM (SELECT g, min(v) AS m FROM (SELECT i % 3662 AS g, repeat('x', 32768) || (i % 7)::VARCHAR AS v FROM range(29296) t(i)) GROUP BY g);
 ----
-3662	120000078
+3662	120000078	0

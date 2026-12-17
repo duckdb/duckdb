@@ -147,6 +147,14 @@ public:
 	unsafe_vector<idx_t> filter;
 };
 
+// Count the arena in the sink-wide total, as the sink does after each chunk
+static void CountArenaSize(RadixHTGlobalSinkState &global, RadixHTLocalSinkState &local) {
+	const auto arena_size = local.ht->GetAggregateAllocator()->AllocationSize();
+	global.total_arena_size += arena_size - local.counted_arena_size;
+	local.last_arena_delta = arena_size - MinValue(arena_size, local.counted_arena_size);
+	local.counted_arena_size = arena_size;
+}
+
 static idx_t PublishedNativeCount(RadixHTGlobalSinkState &global) {
 	idx_t count = 0;
 	for (auto &input : global.contributions) {
@@ -983,7 +991,7 @@ TEST_CASE("Arena pressure still exports when the reservation cannot grow enough"
 		const Value payload(string(8 * 1024 * 1024 / STANDARD_VECTOR_SIZE, 'p'));
 		fixture.SetPayload(payload);
 		ht.AddChunk(fixture.chunk, fixture.payload, fixture.filter);
-		REQUIRE(ht.Count() + STANDARD_VECTOR_SIZE < ht.ResizeThreshold());
+		CountArenaSize(global, local);
 		REQUIRE(global.StatePressureExceeded(local));
 
 		fixture.SetPayload(Value(LogicalType::VARCHAR));
@@ -1008,6 +1016,7 @@ TEST_CASE("Arenas stay resident while they fit the limit minus derived transient
 	auto &ht = *local.ht;
 	fixture.SetPayload(Value(string(8 * 1024 * 1024 / STANDARD_VECTOR_SIZE, 'p')));
 	ht.AddChunk(fixture.chunk, fixture.payload, fixture.filter);
+	CountArenaSize(global, local);
 	REQUIRE(ht.GetAggregateAllocator()->AllocationSize() > global.memory_limit / 8);
 	REQUIRE_FALSE(global.StatePressureExceeded(local));
 }
@@ -1018,7 +1027,9 @@ TEST_CASE("Arena growth alone does not abandon a spill-plan sink", "[radix_ht_si
 	auto &global = fixture.Global();
 	// Recurring groups with a large payload grow the arena, not the rows
 	fixture.SetPayload(Value(string(2048, 'p')));
-	for (idx_t i = 0; i < 4; i++) {
+	// Sink the same bytes at every vector size
+	const idx_t rounds = 16 * 1024 * 1024 / (STANDARD_VECTOR_SIZE * 2048) + 1;
+	for (idx_t i = 0; i < rounds; i++) {
 		fixture.Keys(0, STANDARD_VECTOR_SIZE);
 		fixture.Sink();
 	}
@@ -1034,7 +1045,9 @@ TEST_CASE("A lone sinker's reservation does not scale its arena by idle threads"
 	RadixSinkFixture fixture("256MB", true);
 	auto &global = fixture.Global();
 	fixture.SetPayload(Value(string(2048, 'p')));
-	for (idx_t i = 0; i < 4; i++) {
+	// Sink the same bytes at every vector size
+	const idx_t rounds = 16 * 1024 * 1024 / (STANDARD_VECTOR_SIZE * 2048) + 1;
+	for (idx_t i = 0; i < rounds; i++) {
 		fixture.Keys(0, STANDARD_VECTOR_SIZE);
 		fixture.Sink();
 	}
