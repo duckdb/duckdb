@@ -18,13 +18,10 @@ class WriteAheadLog;
 
 class RollbackState {
 public:
-	explicit RollbackState(DuckTransaction &transaction);
+	RollbackState();
 
 public:
 	void RollbackEntry(UndoFlags type, data_ptr_t data);
-
-private:
-	DuckTransaction &transaction;
 };
 
 } // namespace duckdb

@@ -160,3 +160,33 @@ statement error
 SELECT s1.s2.tbl.i FROM s1.s2.tbl AS t;
 ----
 <REGEX>:.*not found.*
+
+# SELECT * over USING and NATURAL joins preserves the full nested schema path when innermost schema and table names match
+statement ok
+CREATE TABLE s1.s2.j(id INTEGER, a INTEGER);
+
+statement ok
+CREATE TABLE s4.s2.j(id INTEGER, b INTEGER);
+
+statement ok
+INSERT INTO s1.s2.j VALUES (1, 10), (2, 20);
+
+statement ok
+INSERT INTO s4.s2.j VALUES (1, 100), (3, 300);
+
+query III
+SELECT * FROM s1.s2.j JOIN s4.s2.j USING (id) ORDER BY id;
+----
+1	10	100
+
+query III
+SELECT * FROM s1.s2.j FULL OUTER JOIN s4.s2.j USING (id) ORDER BY id;
+----
+1	10	100
+2	20	NULL
+3	NULL	300
+
+query III
+SELECT * FROM s1.s2.j NATURAL JOIN s4.s2.j ORDER BY id;
+----
+1	10	100
