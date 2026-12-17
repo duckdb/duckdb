@@ -17,6 +17,7 @@
 #include "duckdb/function/builtin_function_lookup.hpp"
 #include "duckdb/function/function_binder.hpp"
 #include "duckdb/function/window/rows_functions.hpp"
+#include "duckdb/optimizer/topn_optimizer.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "duckdb/planner/expression/bound_case_expression.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
@@ -281,9 +282,47 @@ static PhysicalOperator &PlanSortedTopK(PhysicalPlanGenerator &planner, ClientCo
 //!	σ ranking IS NOT NULL
 //!	|
 //!	∏ right, ranking ── R
+// a single left row that the ranking does not reference only needs the top-k rows of the right side
+static bool IsSingleRowNearestJoin(LogicalNearestJoin &op) {
+	if (op.children[0]->type != LogicalOperatorType::LOGICAL_DUMMY_SCAN || op.join_type != JoinType::INNER ||
+	    op.HasKeys()) {
+		return false;
+	}
+	const auto left_count = op.children[0]->types.size();
+	bool references_left = false;
+	ExpressionIterator::VisitExpression<BoundReferenceExpression>(
+	    op.GetRanking(), [&](const BoundReferenceExpression &ref) { references_left |= ref.Index() < left_count; });
+	return !references_left && TopNHeap::CanOptimize(op.nearest_count, op.children[1]->estimated_cardinality);
+}
+
+// lets the scans of the target skip rows that cannot be among the top-k, if the ranking is a column of the target
+static shared_ptr<DynamicFilterData> PushNearestDynamicFilter(ClientContext &context, LogicalNearestJoin &op) {
+	auto &ranking = op.GetRanking();
+	auto &type = ranking.GetReturnType();
+	if (ranking.GetExpressionClass() != ExpressionClass::BOUND_REF) {
+		return nullptr;
+	}
+	if (!TypeIsNumeric(type.InternalType()) && type.id() != LogicalTypeId::VARCHAR) {
+		return nullptr;
+	}
+	auto sort_key = ranking.Copy();
+	ExpressionBinder::PushCollation(context, sort_key, type);
+	if (sort_key->GetExpressionClass() != ExpressionClass::BOUND_REF) {
+		// the sort order is not the order of the column
+		return nullptr;
+	}
+	const auto left_count = op.children[0]->types.size();
+	const auto bindings = op.children[1]->GetColumnBindings();
+	const auto &binding = bindings[ranking.Cast<BoundReferenceExpression>().Index() - left_count];
+	const auto comparison_type =
+	    op.order_type == OrderType::ASCENDING ? ExpressionType::COMPARE_LESSTHAN : ExpressionType::COMPARE_GREATERTHAN;
+	return TopN::PushDynamicFilterIntoScans(context, *op.children[1], binding, type, false, comparison_type);
+}
+
 static PhysicalOperator &PlanSingleRowNearestJoin(PhysicalPlanGenerator &planner, ClientContext &context,
                                                   LogicalNearestJoin &op, PhysicalOperator &left,
-                                                  PhysicalOperator &right) {
+                                                  PhysicalOperator &right,
+                                                  shared_ptr<DynamicFilterData> dynamic_filter) {
 	const auto left_types = left.GetTypes();
 	const auto right_types = right.GetTypes();
 	const auto left_count = left_types.size();
@@ -318,8 +357,8 @@ static PhysicalOperator &PlanSingleRowNearestJoin(PhysicalPlanGenerator &planner
 	ExpressionBinder::PushCollation(context, sort_key, ranking_type);
 	vector<BoundOrderByNode> orders;
 	orders.emplace_back(op.order_type, OrderByNullType::NULLS_LAST, std::move(sort_key));
-	auto &top_n = planner.Make<PhysicalTopN>(context, ranked_types, std::move(orders), op.nearest_count, 0ULL, nullptr,
-	                                         cardinality);
+	auto &top_n = planner.Make<PhysicalTopN>(context, ranked_types, std::move(orders), op.nearest_count, 0ULL,
+	                                         std::move(dynamic_filter), cardinality);
 	top_n.children.push_back(ranked);
 
 	auto product_types = left_types;
@@ -361,8 +400,15 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalNearestJoin &op) {
 	D_ASSERT(op.children.size() == 2);
 	D_ASSERT(op.join_type == JoinType::INNER || op.join_type == JoinType::LEFT);
 
+	// the dynamic filter has to be pushed into the target before it is planned
+	const auto single_row = IsSingleRowNearestJoin(op);
+	auto dynamic_filter = single_row ? PushNearestDynamicFilter(context, op) : nullptr;
+
 	auto &left = CreatePlanRecursive(*op.children[0]);
 	auto &right = CreatePlanRecursive(*op.children[1]);
+	if (single_row) {
+		return PlanSingleRowNearestJoin(*this, context, op, left, right, std::move(dynamic_filter));
+	}
 	// use the types of the planned children, planning can change them
 	const auto left_types = left.GetTypes();
 	const auto right_types = right.GetTypes();
@@ -380,12 +426,6 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalNearestJoin &op) {
 			    right_ranking_columns.insert(ref.Index() - left_count);
 		    }
 	    });
-	// a single left row that the ranking does not reference only needs the top-k rows of the right side
-	if (op.children[0]->type == LogicalOperatorType::LOGICAL_DUMMY_SCAN && left_ranking_columns.empty() &&
-	    op.join_type == JoinType::INNER && !op.HasKeys() &&
-	    TopNHeap::CanOptimize(op.nearest_count, right.estimated_cardinality)) {
-		return PlanSingleRowNearestJoin(*this, context, op, left, right);
-	}
 	auto left_side = PlanNearestJoinSide(*this, context, left, left_ranking_columns);
 	auto right_side = PlanNearestJoinSide(*this, context, right, right_ranking_columns);
 
