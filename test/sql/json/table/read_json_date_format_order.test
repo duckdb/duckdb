@@ -307,3 +307,44 @@ select d from read_json('{TEMP_DIR}/geojson_dates.geojson');
 ----
 2026-01-02
 2026-11-30
+
+# Unpadded and leading-space ISO timestamps remain TIMESTAMP and mix with zero-padded ISO timestamps
+statement ok
+copy (select '{"ts":"2023-1-2 10:00:00"}' union all select '{"ts":" 2023-01-03T10:00:00"}') to '{TEMP_DIR}/iso_unpadded.json' (format csv, quote '', header 0);
+
+query II
+select typeof(ts), ts from read_json('{TEMP_DIR}/iso_unpadded.json') order by ts;
+----
+TIMESTAMP	2023-01-02 10:00:00
+TIMESTAMP	2023-01-03 10:00:00
+
+statement ok
+copy (select '{"ts":"2023-01-01 10:00:00"}' union all select '{"ts":"2023-1-2 10:00:00"}' union all select '{"ts":" 2023-1-3T10:00:00"}') to '{TEMP_DIR}/iso_unpadded_sample1.json' (format csv, quote '', header 0);
+
+query II
+select typeof(ts), ts from read_json('{TEMP_DIR}/iso_unpadded_sample1.json', sample_size=1) order by ts;
+----
+TIMESTAMP	2023-01-01 10:00:00
+TIMESTAMP	2023-01-02 10:00:00
+TIMESTAMP	2023-01-03 10:00:00
+
+# Case-insensitive MAP inference samples every case variant so mixed date formats fall back to VARCHAR
+statement ok
+copy (select '{"m":{"D":"30-11-2026","d":"11-30-2026","x":"30-11-2026"}}') to '{TEMP_DIR}/map_case_variants.json' (format csv, quote '', header 0);
+
+query II
+select typeof(m), m from read_json('{TEMP_DIR}/map_case_variants.json', case_insensitive_keys=true, map_inference_threshold=2, ignore_errors=true);
+----
+MAP(VARCHAR, VARCHAR)	{D=30-11-2026, d=11-30-2026, x=30-11-2026}
+
+# Unsampled timezone offset on a naive TIMESTAMP column reports an error without advertising offsets
+statement ok
+copy (
+	select case when i <= 2048 then '2023-01-01 10:00:00' else '2023-01-01T10:00:00Z' end as ts
+	from range(1, 2050) t(i)
+) to '{TEMP_DIR}/iso_unsampled_offset.json' (format json);
+
+statement error
+select count(ts) from read_json('{TEMP_DIR}/iso_unsampled_offset.json', sample_size=2048);
+----
+without timezone offset

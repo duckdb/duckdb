@@ -110,10 +110,17 @@ public:
 	}
 
 	static bool IsSpecialTimestampValue(const string_t &value) {
-		return StringUtil::CIEquals(value.GetString(), "infinity") ||
-		       StringUtil::CIEquals(value.GetString(), "-infinity") ||
-		       StringUtil::CIEquals(value.GetString(), "+infinity") ||
-		       StringUtil::CIEquals(value.GetString(), "epoch");
+		auto data = value.GetData();
+		auto size = value.GetSize();
+		while (size > 0 && StringUtil::CharacterIsSpace(*data)) {
+			data++;
+			size--;
+		}
+		while (size > 0 && StringUtil::CharacterIsSpace(data[size - 1])) {
+			size--;
+		}
+		return StringUtil::CIEquals(data, size, "infinity", 8) || StringUtil::CIEquals(data, size, "-infinity", 9) ||
+		       StringUtil::CIEquals(data, size, "+infinity", 9) || StringUtil::CIEquals(data, size, "epoch", 5);
 	}
 
 	static bool IsIsoTimestampString(const string_t &value, bool &is_special) {
@@ -127,27 +134,54 @@ public:
 			is_special = true;
 			return true;
 		}
-		// Require YYYY-MM-DD followed by 'T' or ' ' so bare dates stay DATE and
-		// regional DD-MM-YYYY / YY-MM-DD strings stay on their StrpTimeFormat templates.
-		if (len < 12) {
+		// Accept optional leading spaces and YYYY-M[M]-D[D] followed by 'T' or ' ' so bare dates stay DATE
+		// and regional DD-MM-YYYY / YY-MM-DD strings stay on their StrpTimeFormat templates.
+		idx_t pos = 0;
+		while (pos < len && StringUtil::CharacterIsSpace(str[pos])) {
+			pos++;
+		}
+		if (pos + 4 > len) {
 			return false;
 		}
-		for (idx_t i = 0; i < 4; i++) {
-			if (!StringUtil::CharacterIsDigit(str[i])) {
+		for (idx_t i = 0; i < 4; i++, pos++) {
+			if (!StringUtil::CharacterIsDigit(str[pos])) {
 				return false;
 			}
 		}
-		if (str[4] != '-' || !StringUtil::CharacterIsDigit(str[5]) || !StringUtil::CharacterIsDigit(str[6]) ||
-		    str[7] != '-' || !StringUtil::CharacterIsDigit(str[8]) || !StringUtil::CharacterIsDigit(str[9])) {
+		if (pos >= len || str[pos] != '-') {
 			return false;
 		}
-		return str[10] == 'T' || str[10] == ' ';
+		pos++;
+		idx_t month_digits = 0;
+		while (pos < len && month_digits < 2 && StringUtil::CharacterIsDigit(str[pos])) {
+			pos++;
+			month_digits++;
+		}
+		if (month_digits == 0 || pos >= len || str[pos] != '-') {
+			return false;
+		}
+		pos++;
+		idx_t day_digits = 0;
+		while (pos < len && day_digits < 2 && StringUtil::CharacterIsDigit(str[pos])) {
+			pos++;
+			day_digits++;
+		}
+		if (day_digits == 0 || pos >= len) {
+			return false;
+		}
+		return str[pos] == 'T' || str[pos] == ' ';
+	}
+
+	static string IsoTimestampFormatError(const string_t &value) {
+		return StringUtil::Format("invalid timestamp field format: \"%s\", expected format without timezone offset is "
+		                          "(YYYY-MM-DD HH:MM[:SS[.US]])",
+		                          value.GetString());
 	}
 
 	static bool TryParseIsoTimestamp(const string_t &value, timestamp_t &result, string &error_message) {
 		bool is_special = false;
 		if (!IsIsoTimestampString(value, is_special)) {
-			error_message = Timestamp::FormatError(value);
+			error_message = IsoTimestampFormatError(value);
 			return false;
 		}
 		int32_t nanos = 0;
@@ -161,7 +195,7 @@ public:
 		if (res == TimestampCastResult::ERROR_RANGE) {
 			error_message = Timestamp::RangeError(value);
 		} else {
-			error_message = Timestamp::FormatError(value);
+			error_message = IsoTimestampFormatError(value);
 		}
 		return false;
 	}

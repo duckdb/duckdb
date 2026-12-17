@@ -41,7 +41,7 @@ void JSONScanData::InitializeFormats(bool auto_detect_p) {
 		                                                     "%d-%m-%y", "%Y-%m-%d", "%y-%m-%d"};
 		// ISO 8601 TIMESTAMP spellings share one unified default-cast candidate (ISO_FORMAT_INDEX)
 		static constexpr const char *const TIMESTAMP_FORMATS[] = {"%m-%d-%Y %I:%M:%S %p", "%m-%d-%y %I:%M:%S %p",
-		                                                          "%d-%m-%Y %H:%M:%S",    "%d-%m-%y %H:%M:%S",
+		                                                          "%d-%m-%Y %H:%M:%S", "%d-%m-%y %H:%M:%S",
 		                                                          "%y-%m-%d %H:%M:%S"};
 		struct FormatTemplate {
 			LogicalTypeId type;
