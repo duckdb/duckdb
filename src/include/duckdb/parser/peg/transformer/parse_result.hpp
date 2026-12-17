@@ -201,7 +201,7 @@ public:
 		}
 		for (idx_t i = children.size(); i-- > 0;) {
 			auto &child = children[i].get();
-			if (child.has_offset) {
+			if (child.GetLocation().IsValid()) {
 				EncloseChild(child);
 				return;
 			}
@@ -288,7 +288,7 @@ struct KeywordParseResult : ParseResult {
 	    : ParseResult(TYPE, offset, length), keyword(keyword_p) {
 	}
 	//! The result only references the text, so a temporary cannot be passed
-	KeywordParseResult(string &&keyword_p, optional_idx offset, optional_idx length = optional_idx()) = delete;
+	KeywordParseResult(const string &&keyword_p, optional_idx offset, optional_idx length = optional_idx()) = delete;
 
 	void ToStringInternal(std::stringstream &ss, std::unordered_set<const ParseResult *> &visited,
 	                      const std::string &indent, bool is_last) const override {
@@ -498,7 +498,7 @@ public:
 	    : ParseResult(TYPE, offset, length), number(number_p) {
 	}
 	//! The result only references the text, so a temporary cannot be passed
-	NumberParseResult(string &&number_p, optional_idx offset, optional_idx length = optional_idx()) = delete;
+	NumberParseResult(const string &&number_p, optional_idx offset, optional_idx length = optional_idx()) = delete;
 	const string &number;
 
 	void ToStringInternal(std::stringstream &ss, std::unordered_set<const ParseResult *> &visited,
@@ -654,7 +654,7 @@ public:
 	    : ParseResult(TYPE, offset, length), operator_token(operator_p) {
 	}
 	//! The result only references the text, so a temporary cannot be passed
-	OperatorParseResult(string &&operator_p, optional_idx offset, optional_idx length = optional_idx()) = delete;
+	OperatorParseResult(const string &&operator_p, optional_idx offset, optional_idx length = optional_idx()) = delete;
 	const string &operator_token;
 
 	void ToStringInternal(std::stringstream &ss, std::unordered_set<const ParseResult *> &visited,

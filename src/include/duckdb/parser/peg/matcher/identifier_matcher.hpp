@@ -32,7 +32,7 @@ public:
 		const char delimiter = text.front();
 		text.pop_back();
 		text.erase(0, 1);
-		// escaped delimiters are rare: only then rewrite the text
+		// escaped delimiters are rare, so only then rewrite the text
 		if (text.find(delimiter) == string::npos) {
 			return;
 		}
