@@ -38,3 +38,9 @@ query I
 SELECT CAST('[1, null, "x", {"k": [1, 2.5]}, [true]]'::JSON::VARIANT AS VARCHAR);
 ----
 [1, NULL, x, {'k': [1, 2.5]}, [true]]
+
+# a mixed array larger than one vector
+query I
+SELECT right(CAST(list_concat(list_transform(range(3000), lambda i: i::VARIANT), ['{"": 7}'::JSON::VARIANT])::VARIANT AS VARCHAR), 24);
+----
+997, 2998, 2999, {''=7}]

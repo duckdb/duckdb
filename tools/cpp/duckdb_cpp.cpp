@@ -3085,8 +3085,14 @@ struct VariantWriter::State {
 	auto Begin(bool is_object, idx_t child_count) -> void {
 		CheckWritable();
 		if (child_count == 0) {
-			Emit(is_object ? ToVariant(Value::CreateStruct(factory))
-			               : ToVariant(Value::CreateList(factory, variant_type)));
+			try {
+				Emit(is_object ? ToVariant(Value::CreateStruct(factory))
+				               : ToVariant(Value::CreateList(factory, variant_type)));
+			} catch (...) {
+				stack.clear();
+				failed = true;
+				throw;
+			}
 			return;
 		}
 		stack.push_back(Frame {is_object, child_count, {}, {}, std::nullopt, {}});

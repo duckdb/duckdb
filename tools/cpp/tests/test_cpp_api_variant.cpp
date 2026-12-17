@@ -409,6 +409,31 @@ TEST_CASE("Stable C++API: VARIANT writer fails when an ARRAY does not close", "[
 	}
 	REQUIRE(variant.GetSize() == 1);
 	REQUIRE(!VariantReader(variant).Read(0));
+
+	// an empty ARRAY is cast when it begins
+	{
+		VariantWriter writer(factory, variant, 1);
+		REQUIRE_THROWS_WITH(writer.BeginArray(0), Catch::Contains("rejected"));
+		REQUIRE_THROWS_WITH(writer.AppendInt64(20), Catch::Contains("cannot continue"));
+		REQUIRE_THROWS_WITH(writer.Finish(), Catch::Contains("cannot continue"));
+	}
+	REQUIRE(variant.GetSize() == 1);
+	REQUIRE(!VariantReader(variant).Read(0));
+
+	// inside an open OBJECT, the failed empty ARRAY discards the whole row
+	{
+		VariantWriter writer(factory, variant, 1);
+		writer.BeginObject(2);
+		writer.AppendKey("a");
+		writer.BeginObject(0);
+		writer.AppendKey("b");
+		REQUIRE_THROWS_WITH(writer.BeginArray(0), Catch::Contains("rejected"));
+		REQUIRE_THROWS_WITH(writer.AppendKey("c"), Catch::Contains("cannot continue"));
+		REQUIRE_THROWS_WITH(writer.AppendInt64(20), Catch::Contains("cannot continue"));
+		REQUIRE_THROWS_WITH(writer.Finish(), Catch::Contains("cannot continue"));
+	}
+	REQUIRE(variant.GetSize() == 1);
+	REQUIRE(!VariantReader(variant).Read(0));
 }
 
 TEST_CASE("Stable C++API: VARIANT writer builds nested values", "[cpp_api]") {
