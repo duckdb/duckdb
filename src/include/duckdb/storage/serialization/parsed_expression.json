@@ -259,6 +259,12 @@
         "type": "Literal",
         "version": "v2.0.0",
         "deserialize_default": "Literal()"
+      },
+      {
+        "name": "provisional_type",
+        "type": "bool",
+        "hash_skip": true,
+        "serialize_skip": true
       }
     ],
     "constructor_method": "ConstantExpression::DeserializeConstant"

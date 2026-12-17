@@ -26,14 +26,12 @@ LogicalType ExpressionBinder::ResolveNotType(vector<unique_ptr<Expression>> &chi
 }
 
 LogicalType ExpressionBinder::ResolveCoalesceType(ExpressionType operator_type, const ParsedExpression &op,
-                                                  const vector<const_reference<ParsedExpression>> &parsed_children,
                                                   vector<unique_ptr<Expression>> &children) {
 	if (children.empty()) {
 		throw InternalException("IN requires at least a single child node");
 	}
 	auto max_type = ResolveCommonType(
-	    op, operator_type, children.size(), [&](idx_t i) -> auto & { return children[i]; },
-	    [&](idx_t i) -> auto & { return parsed_children[i].get(); });
+	    op, operator_type, children.size(), [&](idx_t i) -> auto & { return children[i]; });
 	const bool is_in_operator =
 	    operator_type == ExpressionType::COMPARE_IN || operator_type == ExpressionType::COMPARE_NOT_IN;
 	// cast all children to the same type
@@ -48,7 +46,6 @@ LogicalType ExpressionBinder::ResolveCoalesceType(ExpressionType operator_type, 
 }
 
 LogicalType ExpressionBinder::ResolveOperatorType(ExpressionType operator_type, const ParsedExpression &op,
-                                                  const vector<const_reference<ParsedExpression>> &parsed_children,
                                                   vector<unique_ptr<Expression>> &children) {
 	switch (operator_type) {
 	case ExpressionType::OPERATOR_IS_NULL:
@@ -60,11 +57,11 @@ LogicalType ExpressionBinder::ResolveOperatorType(ExpressionType operator_type, 
 		return LogicalType::BOOLEAN;
 	case ExpressionType::COMPARE_IN:
 	case ExpressionType::COMPARE_NOT_IN:
-		ResolveCoalesceType(operator_type, op, parsed_children, children);
+		ResolveCoalesceType(operator_type, op, children);
 		// (NOT) IN always returns a boolean
 		return LogicalType::BOOLEAN;
 	case ExpressionType::OPERATOR_COALESCE: {
-		return ResolveCoalesceType(operator_type, op, parsed_children, children);
+		return ResolveCoalesceType(operator_type, op, children);
 	}
 	case ExpressionType::OPERATOR_TRY: {
 		return children[0]->GetReturnType();
@@ -335,8 +332,12 @@ BindResult ExpressionBinder::BindOperator(const ParsedExpression &op, Expression
 		return BindOperatorAsFunction(op, Identifier(function_name), std::move(children));
 	}
 
+	const bool provisional =
+	    (operator_type == ExpressionType::OPERATOR_COALESCE || operator_type == ExpressionType::OPERATOR_TRY) &&
+	    HasProvisionalResult(
+	        children.size(), [&](idx_t i) -> auto & { return *children[i]; });
 	// now resolve the types
-	LogicalType result_type = ResolveOperatorType(operator_type, op, parsed_children, children);
+	LogicalType result_type = ResolveOperatorType(operator_type, op, children);
 	if (operator_type == ExpressionType::OPERATOR_COALESCE) {
 		if (children.empty()) {
 			throw BinderException("COALESCE needs at least one child");
@@ -347,6 +348,7 @@ BindResult ExpressionBinder::BindOperator(const ParsedExpression &op, Expression
 	}
 
 	auto result = make_uniq<BoundOperatorExpression>(operator_type, std::move(result_type), std::move(children));
+	result->SetProvisionalType(provisional);
 	return BindResult(std::move(result));
 }
 

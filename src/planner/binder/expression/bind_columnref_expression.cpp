@@ -80,6 +80,12 @@ unique_ptr<ParsedExpression> ExpressionBinder::QualifyColumnName(const ColumnRef
 BindResult ExpressionBinder::BindExpression(const ColumnRefExpression &col_ref_p, idx_t depth, bool root_expression) {
 	if (binder.GetBindingMode() == BindingMode::EXTRACT_NAMES ||
 	    binder.GetBindingMode() == BindingMode::EXTRACT_QUALIFIED_NAMES) {
+		auto bind_column = [&](BindContext &scope) {
+			auto column = scope.GetDiscoveryColumn(col_ref_p);
+			auto result = make_uniq<BoundConstantExpression>(Value(std::move(column.type)));
+			result->SetProvisionalType(column.provisional);
+			return BindResult(std::move(result));
+		};
 		// A row trigger binds its body in a child scope. Local aliases still shadow the row.
 		auto &names = col_ref_p.ColumnNames();
 		if (names.size() == 2 && (names[0] == "new" || names[0] == "old")) {
@@ -87,14 +93,14 @@ BindResult ExpressionBinder::BindExpression(const ColumnRefExpression &col_ref_p
 				auto &scope = ScopeAt(depth_idx).GetBinder().bind_context;
 				ErrorData error;
 				if (scope.GetBinding(names[0], error)) {
-					auto type = scope.GetDiscoveryColumn(col_ref_p).type;
-					return BindResult(make_uniq<BoundConstantExpression>(Value(std::move(type))));
+					return bind_column(scope);
 				}
 			}
 		}
-		auto type = !lambda_bindings || col_ref_p.IsQualified() ? binder.bind_context.GetDiscoveryColumn(col_ref_p).type
-		                                                        : LogicalType::SQLNULL;
-		return BindResult(make_uniq<BoundConstantExpression>(Value(std::move(type))));
+		if (lambda_bindings && !col_ref_p.IsQualified()) {
+			return BindResult(make_uniq<BoundConstantExpression>(Value()));
+		}
+		return bind_column(binder.bind_context);
 	}
 
 	ErrorData error;

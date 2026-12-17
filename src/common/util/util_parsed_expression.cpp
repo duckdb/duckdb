@@ -640,6 +640,9 @@ bool ConstantExpression::Equals(const ParsedExpression &other) const {
 	if (literal != other_p.literal) {
 		return false;
 	}
+	if (provisional_type != other_p.provisional_type) {
+		return false;
+	}
 	return true;
 }
 
@@ -652,6 +655,7 @@ hash_t ConstantExpression::Hash() const {
 unique_ptr<ParsedExpression> ConstantExpression::Copy() const {
 	auto copy = duckdb::unique_ptr<ConstantExpression>(new ConstantExpression());
 	copy->literal = literal;
+	copy->provisional_type = provisional_type;
 	copy->CopyBase(*this);
 	return std::move(copy);
 }

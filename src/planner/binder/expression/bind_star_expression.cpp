@@ -787,6 +787,7 @@ bool Binder::ExpandStarExpression(unique_ptr<ParsedExpression> expr,
 			if (new_list.empty() && has_unknown_column_count) {
 				// A column beyond the alias list may match the regex.
 				new_list.push_back(ConstantExpression::Null());
+				new_list.back()->SetProvisionalType(true);
 				star_list = std::move(new_list);
 				expansion_info.unknown_column_name_positions = {0};
 				expansion_info.fixed_column_ranges = {};

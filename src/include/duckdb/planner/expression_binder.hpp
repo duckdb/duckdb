@@ -343,14 +343,11 @@ protected:
 
 	unique_ptr<ParsedExpression> GetSQLValueFunction(const Identifier &column_name);
 
-	template <class GET_BOUND, class GET_PARSED>
-	LogicalType ResolveCommonType(const ParsedExpression &expr, ExpressionType op, idx_t count, GET_BOUND get_bound,
-	                              GET_PARSED get_parsed);
+	template <class GET_BOUND>
+	LogicalType ResolveCommonType(const ParsedExpression &expr, ExpressionType op, idx_t count, GET_BOUND get_bound);
 	LogicalType ResolveOperatorType(ExpressionType operator_type, const ParsedExpression &op,
-	                                const vector<const_reference<ParsedExpression>> &parsed_children,
 	                                vector<unique_ptr<Expression>> &children);
 	LogicalType ResolveCoalesceType(ExpressionType operator_type, const ParsedExpression &op,
-	                                const vector<const_reference<ParsedExpression>> &parsed_children,
 	                                vector<unique_ptr<Expression>> &children);
 	LogicalType ResolveNotType(vector<unique_ptr<Expression>> &children);
 

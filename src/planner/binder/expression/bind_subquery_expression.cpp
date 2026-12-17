@@ -131,7 +131,7 @@ BindResult ExpressionBinder::BindExpression(const SubqueryExpression &expr, idx_
 			const bool unknown_right_type =
 			    bound_node.types.size() == 1 && bound_node.types[0].id() == LogicalTypeId::SQLNULL;
 			const bool provisional = bound_node.types.size() == 1 && !TypeIsTuple(left_type) &&
-			                         (binder.bind_context.HasProvisionalType(*expr.GetChild()) ||
+			                         (bound_child->HasProvisionalType() ||
 			                          bound_node.fixed_column_ranges.GetColumn(bound_node.types, 0).provisional);
 			// A single untyped column could still produce a tuple.
 			if (provisional || bound_node.has_unknown_column_count ||
@@ -240,6 +240,9 @@ BindResult ExpressionBinder::BindExpression(const SubqueryExpression &expr, idx_
 				result->GetChildrenMutable().push_back(std::move(child));
 			}
 		}
+	}
+	if (expr.GetSubqueryType() == SubqueryType::SCALAR && !bound_node.fixed_column_ranges.columns.empty()) {
+		result->SetProvisionalType(bound_node.fixed_column_ranges.columns[0].provisional);
 	}
 	result->GetBinderMutable() = std::move(subquery_binder);
 	result->SubqueryMutable() = std::move(bound_node);

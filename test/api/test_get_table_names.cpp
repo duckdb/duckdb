@@ -1938,3 +1938,67 @@ TEST_CASE("GetTableNames preserves scalar arity after excluding placeholder name
 		CHECK_THAT(result->GetError(), Catch::Contains(error));
 	}
 }
+
+TEST_CASE("GetTableNames tracks provisional types through expression binding", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE w(c INTEGER, k INTEGER, j INTEGER); CREATE TABLE dep(v VARCHAR); "
+	                          "CREATE MACRO id_value(x) AS x; CREATE MACRO fixed_value(x) AS 1; "
+	                          "CREATE MACRO typed_value(x) RETURNS INTEGER AS x"));
+	const string source = " FROM (SELECT c FROM m UNION ALL SELECT c FROM w) u";
+	const unordered_set<string> expected {"dep", "m", "w"};
+	vector<string> queries;
+	for (auto expr : {"id_value(c)", "nullif(c, c)", "first(c)", "any_value(c)", "arg_max(c, 1)", "max(c) OVER ()",
+	                  "lag(c) OVER ()", "lead(c, 1, NULL) OVER ()", "TRY(c)"}) {
+		queries.push_back("SELECT coalesce(" + string(expr) + ", (SELECT v FROM dep))" + source);
+	}
+	queries.push_back("SELECT coalesce((SELECT c" + source + " LIMIT 1), (SELECT v FROM dep))");
+	queries.push_back("SELECT first(TRY_CAST(c AS INTEGER)), coalesce(first(c), (SELECT v FROM dep))" + source);
+	queries.push_back("SELECT CASE c WHEN < (SELECT v FROM dep) THEN 1 WHEN > (SELECT v FROM dep) THEN 2 END" + source);
+	queries.push_back("SELECT CASE (SELECT v FROM dep) WHEN < c THEN 1 WHEN > c THEN 2 END" + source);
+	queries.push_back("SELECT coalesce(v, (SELECT v FROM dep)) FROM (SELECT * EXCLUDE (c, j) FROM "
+	                  "(SELECT * FROM m UNION ALL SELECT * FROM w) u UNION ALL SELECT 1::INTEGER) q(v)");
+	for (bool qualified : {false, true}) {
+		for (auto &sql : queries) {
+			CAPTURE(sql);
+			CHECK(con.GetTableNames(sql, qualified) == expected);
+		}
+		for (auto expr : {"fixed_value(c)", "typed_value(c)", "count(c)", "arg_max(1, c)", "id_value(c::INTEGER)",
+		                  "first(c::INTEGER)"}) {
+			CAPTURE(expr);
+			CHECK_THROWS_WITH(
+			    con.GetTableNames("SELECT coalesce(" + string(expr) + ", (SELECT v FROM dep))" + source, qualified),
+			    Catch::Contains("Cannot mix values"));
+		}
+	}
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE m(c VARCHAR, k VARCHAR, j VARCHAR)"));
+	for (auto &sql : queries) {
+		CAPTURE(sql);
+		REQUIRE_NO_FAIL(con.Query(sql));
+	}
+}
+
+TEST_CASE("GetTableNames distinguishes discovery placeholders from fixed columns and literals", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE dep(v VARCHAR)"));
+	const string order = "SELECT * FROM missing AS m(a, b) ORDER BY COLUMNS('^c$')";
+	const string distinct = "SELECT DISTINCT ON (COLUMNS('^c$')) * FROM missing AS m(a, b)";
+	const string outer = "SELECT coalesce(s.b, (SELECT v FROM dep)) FROM ";
+	const string suffix = outer + "(SELECT *, 1 AS b FROM missing) s";
+	const unordered_set<string> names {"dep", "missing"};
+	for (bool qualified : {false, true}) {
+		const unordered_set<string> aliased {qualified ? "missing AS m(a, b)" : "missing"};
+		CHECK(con.GetTableNames(order, qualified) == aliased);
+		CHECK(con.GetTableNames(distinct, qualified) == aliased);
+		CHECK(con.GetTableNames(suffix, qualified) == names);
+		CHECK_THROWS_WITH(con.GetTableNames(outer + "(SELECT 1 AS b, * FROM missing) s", qualified),
+		                  Catch::Contains("Cannot mix values"));
+		CHECK_THROWS_WITH(con.GetTableNames("SELECT * FROM missing ORDER BY NULL", qualified),
+		                  Catch::Contains("non-integer literal"));
+	}
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE missing(x VARCHAR, b VARCHAR, c VARCHAR)"));
+	REQUIRE_NO_FAIL(con.Query(order));
+	REQUIRE_NO_FAIL(con.Query(distinct));
+	REQUIRE_NO_FAIL(con.Query(suffix));
+}

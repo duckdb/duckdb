@@ -49,6 +49,7 @@ BindResult ExpressionBinder::BindExpression(const CaseExpression &expr, idx_t de
 				if (!operand) {
 					return BindResult(std::move(error));
 				}
+				BindContext::DeferProvisionalType(operand);
 				// A subquery can sample or choose an unordered row even without a volatile scalar call.
 				share_operand = operand->IsVolatile() || operand->HasSubquery();
 			}
@@ -57,6 +58,7 @@ BindResult ExpressionBinder::BindExpression(const CaseExpression &expr, idx_t de
 			if (!rhs) {
 				return BindResult(std::move(error));
 			}
+			BindContext::DeferProvisionalType(rhs);
 			unique_ptr<Expression> lhs;
 			if (share_operand) {
 				lhs = make_uniq<BoundCaseOperandExpression>(operand->GetReturnType());
@@ -82,21 +84,15 @@ BindResult ExpressionBinder::BindExpression(const CaseExpression &expr, idx_t de
 	if (error.HasError()) {
 		return BindResult(std::move(error));
 	}
-	auto return_type = ResolveCommonType(
-	    expr, expr.GetExpressionType(),
-	    checks.size() + 1, [&](idx_t i) -> auto & { return i == 0 ? else_expr : checks[i - 1].second; },
-	    [&](idx_t i) -> const ParsedExpression & {
-		    if (i == 0) {
-			    return expr.Else();
-		    }
-		    auto index = i - 1;
-		    return index < expr.SimpleChecks().size()
-		               ? *expr.SimpleChecks()[index].then_expr
-		               : *expr.CaseChecks()[index - expr.SimpleChecks().size()].then_expr;
-	    });
+	auto get_result = [&](idx_t i) -> auto & {
+		return i == 0 ? else_expr : checks[i - 1].second;
+	};
+	auto return_type = ResolveCommonType(expr, expr.GetExpressionType(), checks.size() + 1, get_result);
 
 	// bind all the individual components of the CASE statement
 	auto result = make_uniq<BoundCaseExpression>(return_type);
+	result->SetProvisionalType(HasProvisionalResult(
+	    checks.size() + 1, [&](idx_t i) -> auto & { return *get_result(i); }));
 	result->CaseChecksMutable().reserve(checks.size());
 	for (auto &check : checks) {
 		BoundCaseCheck result_check;

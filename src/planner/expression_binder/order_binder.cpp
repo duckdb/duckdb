@@ -61,7 +61,7 @@ optional_idx OrderBinder::TryGetProjectionReference(const ParsedExpression &expr
 			// this is disabled by default (matching Postgres) - but we can control this with a setting
 			auto order_by_non_integer_literal =
 			    Settings::Get<OrderByNonIntegerLiteralSetting>(binders[0].get().context);
-			if (!order_by_non_integer_literal) {
+			if (!order_by_non_integer_literal && !expr.HasProvisionalType()) {
 				throw BinderException(expr,
 				                      "%s non-integer literal has no effect.\n* SET "
 				                      "order_by_non_integer_literal=true to allow this behavior.",

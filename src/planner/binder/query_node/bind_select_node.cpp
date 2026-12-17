@@ -915,8 +915,8 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 		if (is_original_column) {
 			record_bound_columns(i, 1);
 			if (extract_names) {
-				bound_fixed_column_ranges.columns.emplace_back(
-				    result_type, bind_context.HasProvisionalType(*statement.select_list[i]));
+				bound_fixed_column_ranges.columns.emplace_back(result_type,
+				                                               result.select_list.back()->HasProvisionalType());
 			}
 			if (std::binary_search(unknown_column_name_positions.begin(), unknown_column_name_positions.end(), i)) {
 				bound_unknown_column_names.push_back(new_names.size());

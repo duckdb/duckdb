@@ -27,6 +27,13 @@ public:
 	virtual ~BaseExpression() {
 	}
 
+	bool HasProvisionalType() const {
+		return provisional_type;
+	}
+	void SetProvisionalType(bool provisional) {
+		provisional_type = provisional;
+	}
+
 	//! Returns the class of the expression
 	ExpressionClass GetExpressionClass() const {
 		return expression_class;
@@ -89,6 +96,9 @@ protected:
 
 	//! The expression class of the node
 	ExpressionClass expression_class;
+
+	//! Only set during table-name discovery, when the input schema is incomplete.
+	bool provisional_type = false;
 
 	//! The alias of the expression (unset if the expression has no alias)
 	Identifier alias;

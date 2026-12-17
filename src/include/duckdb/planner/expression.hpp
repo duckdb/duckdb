@@ -86,6 +86,7 @@ protected:
 	void CopyProperties(const Expression &other) {
 		type = other.type;
 		expression_class = other.expression_class;
+		provisional_type = other.provisional_type;
 		alias = other.alias;
 		SetReturnType(other.return_type);
 		query_location = other.query_location;

@@ -43,6 +43,8 @@ public:
 protected:
 	BindResult BindExpression(const ParsedExpression &expr, idx_t depth, bool root_expression = false) override;
 
+	static bool ForwardsProvisionalType(const CatalogEntry &entry, const vector<unique_ptr<Expression>> &children);
+
 	BindResult BindAggregate(const FunctionExpression &expr, AggregateFunctionCatalogEntry &function,
 	                         idx_t depth) override;
 
