@@ -313,6 +313,10 @@ idx_t RadixHTGlobalSinkState::ArenaBudget() const {
 }
 
 bool RadixHTGlobalSinkState::StatePressureExceeded(const RadixHTLocalSinkState &lstate) const {
+	// Without temporary storage an export cannot leave memory
+	if (!BufferManager::GetBufferManager(context).HasTemporaryDirectory()) {
+		return false;
+	}
 	// Export once all arenas plus this thread's next chunk no longer fit the budget
 	const auto total = total_arena_size.load();
 	return total + ArenaDemand(lstate) - lstate.counted_arena_size > ArenaBudget();

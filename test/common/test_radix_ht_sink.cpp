@@ -1114,6 +1114,24 @@ TEST_CASE("Finished producers release their budget charges", "[radix_ht_sink]") 
 	REQUIRE(fixture.ScanGroupCount() == 1);
 }
 
+TEST_CASE("Arena pressure keeps states resident without temporary storage", "[radix_ht_sink]") {
+	RadixSinkFixture fixture("64MB", true);
+	REQUIRE_NO_FAIL(fixture.con.Query("SET temp_directory=''"));
+	auto &local = fixture.Local();
+	auto &global = fixture.Global();
+	fixture.SetPayload(Value(string(1024, 'p')));
+	fixture.Keys(0, STANDARD_VECTOR_SIZE);
+	fixture.Sink();
+	// Pressure never trips while no export can leave memory
+	const auto bump = global.ArenaBudget();
+	global.total_arena_size += bump;
+	REQUIRE_FALSE(global.StatePressureExceeded(local));
+	global.total_arena_size -= bump;
+	REQUIRE(local.contribution->exported_bytes == 0);
+	fixture.Combine(0);
+	REQUIRE(fixture.ScanGroupCount() == STANDARD_VECTOR_SIZE);
+}
+
 TEST_CASE("Radix aggregation keeps states that fit with one more arena block", "[radix_ht_sink]") {
 	RadixSinkFixture fixture("1GB", true);
 	fixture.Keys(0, STANDARD_VECTOR_SIZE);
