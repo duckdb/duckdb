@@ -82,7 +82,7 @@ class TestSettingGeneration(unittest.TestCase):
 
     def test_invalid_section_is_rejected(self):
         with self.assertRaisesRegex(ValueError, 'Unknown setting section'):
-            generate_header_contents([make_setting('bad_section', 0, 'htttp')])
+            generate_header_contents([make_setting('bad_section', 0, 'unknown_section')])
 
     def test_enum_forward_declaration_preserves_underlying_type(self):
         setting = make_setting('window', 0)
