@@ -257,7 +257,17 @@ void SystemSchemaEntry::DropEntry(ClientContext &context, DropInfo &info) {
 	if (!existing_entry) {
 		throw InternalException("Failed to drop entry %s - entry could not be found", name);
 	}
-	throw CatalogException("Cannot drop entry %s because it is an internal system entry", existing_entry->name);
+	if (!info.allow_drop_internal) {
+		throw CatalogException("Cannot drop entry %s because it is an internal system entry", existing_entry->name);
+	}
+	if (existing_entry->type != info.type) {
+		throw CatalogException("Existing object %s is of type %s, trying to drop type %s", name,
+		                       CatalogTypeToString(existing_entry->type), CatalogTypeToString(info.type));
+	}
+	// Running queries keep the retired entry alive. The drop is immediate and a rollback does not undo it.
+	if (!set->DropEntry(name)) {
+		throw InternalException("Failed to drop entry %s - entry could not be found", name);
+	}
 }
 
 optional_ptr<CatalogEntry> SystemSchemaEntry::LookupEntry(CatalogTransaction transaction,

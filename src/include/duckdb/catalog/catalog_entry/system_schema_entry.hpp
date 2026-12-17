@@ -13,7 +13,7 @@
 
 namespace duckdb {
 
-//! A schema of the system catalog: holds built-in and extension functions, types and views, non-transactionally
+//! A schema of the system catalog. It holds built-in and extension functions, types and views, non-transactionally.
 class SystemSchemaEntry : public SchemaCatalogEntry {
 public:
 	SystemSchemaEntry(Catalog &catalog, CreateSchemaInfo &info,
@@ -35,8 +35,8 @@ public:
 	optional_ptr<CatalogEntry> CreateCoordinateSystem(CatalogTransaction transaction,
 	                                                  CreateCoordinateSystemInfo &info) override;
 	optional_ptr<CatalogEntry> CreateType(CatalogTransaction transaction, CreateTypeInfo &info) override;
-	//! Create the function, or add its overloads to the scalar function by its name; an overload that exists already
-	//! makes it a conflict that info.on_conflict resolves
+	//! Create the function, or add its overloads to the scalar function by its name. An overload that exists already
+	//! makes it a conflict that info.on_conflict resolves.
 	optional_ptr<CatalogEntry> CreateOrMergeFunction(CatalogTransaction transaction, CreateFunctionInfo &info);
 	//! Create a nested schema inside this schema
 	optional_ptr<CatalogEntry> CreateSchema(CatalogTransaction transaction, CreateSchemaInfo &info);
@@ -46,6 +46,7 @@ public:
 	void Scan(CatalogTransaction transaction, CatalogType type,
 	          const std::function<void(CatalogEntry &)> &callback) override;
 	void Scan(CatalogType type, const std::function<void(CatalogEntry &)> &callback) override;
+	//! Refused unless info.allow_drop_internal is set. Such a drop is immediate and a rollback does not undo it.
 	void DropEntry(ClientContext &context, DropInfo &info) override;
 	optional_ptr<CatalogEntry> LookupEntry(CatalogTransaction transaction, const EntryLookupInfo &lookup_info) override;
 	CatalogSet::EntryLookup LookupEntryDetailed(CatalogTransaction transaction,

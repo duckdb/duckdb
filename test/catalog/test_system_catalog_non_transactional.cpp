@@ -1,7 +1,14 @@
 #include "catch.hpp"
 #include "duckdb.hpp"
+#include "duckdb/catalog/catalog.hpp"
+#include "duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp"
+#include "duckdb/catalog/catalog_entry/system_schema_entry.hpp"
+#include "duckdb/catalog/default/default_generator.hpp"
+#include "duckdb/common/string_util.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/parser/parsed_data/create_scalar_function_info.hpp"
+#include "duckdb/parser/parsed_data/create_schema_info.hpp"
+#include "duckdb/parser/parsed_data/drop_info.hpp"
 #include "test_helpers.hpp"
 
 using namespace duckdb;
@@ -40,8 +47,172 @@ TEST_CASE("Test that the system catalog is not transactional", "[catalog]") {
 	REQUIRE(CHECK_COLUMN(result, 0, {42}));
 	REQUIRE_NO_FAIL(con1.Query("COMMIT"));
 
-	// entries of the system catalog cannot be dropped
+	// entries of the system catalog cannot be dropped with SQL
 	REQUIRE_FAIL(con1.Query("DROP FUNCTION system.main.system_catalog_forty_two"));
 	result = con1.Query("SELECT system_catalog_forty_two()");
 	REQUIRE(CHECK_COLUMN(result, 0, {42}));
+}
+
+namespace {
+
+void ReturnDefaultString(DataChunk &args, ExpressionState &state, Vector &result) {
+	result.Reference(Value("default"), count_t(args.size()));
+}
+
+void ReturnRegisteredString(DataChunk &args, ExpressionState &state, Vector &result) {
+	result.Reference(Value("registered"), count_t(args.size()));
+}
+
+CreateScalarFunctionInfo RaceFunctionInfo(duckdb::vector<LogicalType> arguments, scalar_function_t function) {
+	CreateScalarFunctionInfo info(ScalarFunction("race_f", std::move(arguments), LogicalType::VARCHAR, function));
+	info.SetSchema(Identifier("probe"));
+	info.internal = true;
+	return info;
+}
+
+//! Like the built-in generators, it creates its entry only with a client context. Asked without one, it first runs a
+//! query that creates the entry, as another connection could do at that moment.
+class ConcurrentLookupGenerator : public DefaultGenerator {
+public:
+	ConcurrentLookupGenerator(Catalog &catalog, SchemaCatalogEntry &schema, Connection &con)
+	    : DefaultGenerator(catalog), schema(schema), con(con) {
+	}
+
+	unique_ptr<CatalogEntry> CreateDefaultEntry(CatalogTransaction transaction, const Identifier &entry_name) override {
+		if (entry_name.GetIdentifierName() != "race_f") {
+			return nullptr;
+		}
+		if (!transaction.context) {
+			if (!looked_up) {
+				looked_up = true;
+				auto result = con.Query("SELECT system.probe.race_f()");
+				lookup_result = result->HasError() ? result->GetError() : result->FetchRaw()->GetValue(0, 0).ToString();
+			}
+			return nullptr;
+		}
+		auto info = RaceFunctionInfo({}, ReturnDefaultString);
+		return make_uniq<ScalarFunctionCatalogEntry>(catalog, schema, info);
+	}
+
+	duckdb::vector<Identifier> GetDefaultEntries() override {
+		return {Identifier("race_f")};
+	}
+
+	SchemaCatalogEntry &schema;
+	Connection &con;
+	bool looked_up = false;
+	string lookup_result;
+};
+
+void ReturnFirstArgument(DataChunk &args, ExpressionState &state, Vector &result) {
+	result.Reference(args.data[0]);
+}
+
+//! Drops a function the way clients such as the Python package unregister their functions
+void DropSystemFunction(Connection &con, const string &name, bool allow_drop_internal) {
+	con.context->RunFunctionInTransaction([&]() {
+		DropInfo info;
+		info.type = CatalogType::SCALAR_FUNCTION_ENTRY;
+		info.SetName(Identifier(name));
+		info.allow_drop_internal = allow_drop_internal;
+		info.cascade = false;
+		info.if_not_found = OnEntryNotFound::THROW_EXCEPTION;
+		Catalog::GetSystemCatalog(*con.context).DropEntry(*con.context, info);
+	});
+}
+
+} // namespace
+
+TEST_CASE("A registration resolves its conflict with a default entry that a lookup creates meanwhile", "[catalog]") {
+	for (auto on_conflict : {OnCreateConflict::ERROR_ON_CONFLICT, OnCreateConflict::REPLACE_ON_CONFLICT,
+	                         OnCreateConflict::IGNORE_ON_CONFLICT, OnCreateConflict::ALTER_ON_CONFLICT}) {
+		DuckDB db(nullptr);
+		Connection con(db);
+		auto &catalog = Catalog::GetSystemCatalog(*db.instance);
+		auto system_transaction = CatalogTransaction::GetSystemTransaction(*db.instance);
+		CreateSchemaInfo schema_info;
+		schema_info.SetQualifiedName(QualifiedName({Identifier("probe")}, Identifier()));
+		schema_info.internal = true;
+		catalog.CreateSchema(system_transaction, schema_info);
+		auto &schema = catalog.GetSchema(system_transaction, Identifier("probe"));
+		auto generator = make_uniq<ConcurrentLookupGenerator>(catalog, schema, con);
+		auto &generator_ref = *generator;
+		schema.Cast<SystemSchemaEntry>().SetDefaultGenerator(CatalogType::SCALAR_FUNCTION_ENTRY, std::move(generator));
+
+		// a registration without a client context, as ExtensionLoader makes them
+		duckdb::vector<LogicalType> arguments;
+		if (on_conflict == OnCreateConflict::ALTER_ON_CONFLICT) {
+			arguments.push_back(LogicalType::VARCHAR);
+		}
+		auto info = RaceFunctionInfo(arguments, ReturnRegisteredString);
+		info.on_conflict = on_conflict;
+		optional_ptr<CatalogEntry> entry;
+		string error;
+		try {
+			entry = catalog.CreateFunction(system_transaction, info);
+		} catch (std::exception &ex) {
+			error = ErrorData(ex).Message();
+		}
+		REQUIRE(generator_ref.looked_up);
+		REQUIRE(generator_ref.lookup_result == "default");
+
+		auto result = con.Query("SELECT system.probe.race_f()");
+		switch (on_conflict) {
+		case OnCreateConflict::ERROR_ON_CONFLICT:
+			REQUIRE(StringUtil::Contains(error, "already exists"));
+			REQUIRE(CHECK_COLUMN(result, 0, {"default"}));
+			break;
+		case OnCreateConflict::REPLACE_ON_CONFLICT:
+			REQUIRE(error.empty());
+			REQUIRE(entry);
+			REQUIRE(CHECK_COLUMN(result, 0, {"registered"}));
+			break;
+		case OnCreateConflict::IGNORE_ON_CONFLICT:
+			REQUIRE(error.empty());
+			REQUIRE(!entry);
+			REQUIRE(CHECK_COLUMN(result, 0, {"default"}));
+			break;
+		default:
+			// the new overload is added to the default entry
+			REQUIRE(error.empty());
+			REQUIRE(CHECK_COLUMN(result, 0, {"default"}));
+			result = con.Query("SELECT system.probe.race_f('x')");
+			REQUIRE(CHECK_COLUMN(result, 0, {"registered"}));
+			break;
+		}
+	}
+}
+
+TEST_CASE("Registered functions can be dropped with allow_drop_internal", "[catalog]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	Connection con2(db);
+	CreateScalarFunctionInfo info(ScalarFunction("udf_to_drop", duckdb::vector<LogicalType> {LogicalType::VARCHAR},
+	                                             LogicalType::VARCHAR, ReturnFirstArgument));
+	con.context->RegisterFunction(info);
+	auto result = con.Query("SELECT udf_to_drop('test')");
+	REQUIRE(CHECK_COLUMN(result, 0, {"test"}));
+
+	// without allow_drop_internal the drop is refused
+	REQUIRE_THROWS(DropSystemFunction(con, "udf_to_drop", false));
+	result = con.Query("SELECT udf_to_drop('test')");
+	REQUIRE(CHECK_COLUMN(result, 0, {"test"}));
+
+	// the drop is immediate, visible to other connections and not undone by a rollback
+	REQUIRE_NO_FAIL(con2.Query("BEGIN TRANSACTION"));
+	REQUIRE_NO_FAIL(con2.Query("SELECT udf_to_drop('test')"));
+	REQUIRE_NO_FAIL(con.Query("BEGIN TRANSACTION"));
+	DropSystemFunction(con, "udf_to_drop", true);
+	REQUIRE_NO_FAIL(con.Query("ROLLBACK"));
+	REQUIRE_FAIL(con.Query("SELECT udf_to_drop('test')"));
+	REQUIRE_FAIL(con2.Query("SELECT udf_to_drop('test')"));
+	REQUIRE_NO_FAIL(con2.Query("ROLLBACK"));
+	REQUIRE_THROWS(DropSystemFunction(con, "udf_to_drop", true));
+
+	// the name can be registered again
+	CreateScalarFunctionInfo new_info(ScalarFunction("udf_to_drop", duckdb::vector<LogicalType> {LogicalType::VARCHAR},
+	                                                 LogicalType::VARCHAR, ReturnFirstArgument));
+	con.context->RegisterFunction(new_info);
+	result = con.Query("SELECT udf_to_drop('again')");
+	REQUIRE(CHECK_COLUMN(result, 0, {"again"}));
 }
