@@ -363,11 +363,13 @@ static void UpdateSinkReservation(ClientContext &context, RadixHTGlobalSinkState
 	}
 	auto &temporary_memory_state = *gstate.temporary_memory_state;
 	// Account for tuple metadata and the headroom deducted by GetThreadLimit.
-	// Cover the live arenas, and at least this thread's arena for every thread. Retained arenas are in retained.
+	// Cover the live arenas, and at least this thread's arena for every sinking thread. Retained arenas are in
+	// retained.
 	const auto retained = gstate.retained_arena_size.load();
 	const auto minimum_reservation =
 	    (gstate.minimum_reservation + gstate.number_of_threads * gstate.block_alloc_size) / 8 * 10 + retained;
-	const auto thread_arenas = ht.GetAggregateAllocator()->AllocationSize() * gstate.number_of_threads;
+	const auto sinkers = MaxValue<idx_t>(gstate.active_threads.load(), 1);
+	const auto thread_arenas = ht.GetAggregateAllocator()->AllocationSize() * sinkers;
 	const auto total_arenas = gstate.total_arena_size.load();
 	const auto sinking_arenas = total_arenas - MinValue(total_arenas, retained);
 	temporary_memory_state.SetMinimumReservation(MaxValue(sinking_arenas, thread_arenas) + minimum_reservation);

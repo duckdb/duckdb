@@ -1029,6 +1029,22 @@ TEST_CASE("Arena growth alone does not abandon a spill-plan sink", "[radix_ht_si
 	REQUIRE(fixture.ScanGroupCount() == STANDARD_VECTOR_SIZE);
 }
 
+TEST_CASE("A lone sinker's reservation does not scale its arena by idle threads", "[radix_ht_sink]") {
+	RadixSinkFixture fixture("256MB", true);
+	auto &global = fixture.Global();
+	fixture.SetPayload(Value(string(4096, 'p')));
+	for (idx_t i = 0; i < 4; i++) {
+		fixture.Keys(0, STANDARD_VECTOR_SIZE);
+		fixture.Sink();
+	}
+	const auto arena_size = fixture.Local().ht->GetAggregateAllocator()->AllocationSize();
+	REQUIRE(arena_size > 0);
+	REQUIRE(global.active_threads.load() == 1);
+	REQUIRE(global.temporary_memory_state->GetReservation() < global.number_of_threads * arena_size);
+	fixture.Combine(0);
+	REQUIRE(fixture.ScanGroupCount() == STANDARD_VECTOR_SIZE);
+}
+
 TEST_CASE("Radix aggregation keeps states that fit with one more arena block", "[radix_ht_sink]") {
 	RadixSinkFixture fixture("1GB", true);
 	fixture.Keys(0, STANDARD_VECTOR_SIZE);
