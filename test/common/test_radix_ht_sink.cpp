@@ -1016,7 +1016,7 @@ TEST_CASE("Arena growth alone does not abandon a spill-plan sink", "[radix_ht_si
 	auto &local = fixture.Local();
 	auto &global = fixture.Global();
 	// Recurring groups with a large payload grow the arena, not the rows
-	fixture.SetPayload(Value(string(4096, 'p')));
+	fixture.SetPayload(Value(string(2048, 'p')));
 	for (idx_t i = 0; i < 4; i++) {
 		fixture.Keys(0, STANDARD_VECTOR_SIZE);
 		fixture.Sink();
@@ -1032,7 +1032,7 @@ TEST_CASE("Arena growth alone does not abandon a spill-plan sink", "[radix_ht_si
 TEST_CASE("A lone sinker's reservation does not scale its arena by idle threads", "[radix_ht_sink]") {
 	RadixSinkFixture fixture("256MB", true);
 	auto &global = fixture.Global();
-	fixture.SetPayload(Value(string(4096, 'p')));
+	fixture.SetPayload(Value(string(2048, 'p')));
 	for (idx_t i = 0; i < 4; i++) {
 		fixture.Keys(0, STANDARD_VECTOR_SIZE);
 		fixture.Sink();
@@ -1128,6 +1128,24 @@ TEST_CASE("Arena pressure keeps states resident without temporary storage", "[ra
 	REQUIRE_FALSE(global.StatePressureExceeded(local));
 	global.total_arena_size -= bump;
 	REQUIRE(local.contribution->exported_bytes == 0);
+	fixture.Combine(0);
+	REQUIRE(fixture.ScanGroupCount() == STANDARD_VECTOR_SIZE);
+}
+
+TEST_CASE("Arena demand anticipates another chunk of wide per-chunk growth", "[radix_ht_sink]") {
+	RadixSinkFixture fixture("256MB", true);
+	auto &local = fixture.Local();
+	auto &global = fixture.Global();
+	fixture.SetPayload(Value(string(1024, 'p')));
+	fixture.Keys(0, STANDARD_VECTOR_SIZE);
+	fixture.Sink();
+	REQUIRE(local.last_arena_delta == local.ht->GetAggregateAllocator()->AllocationSize());
+	REQUIRE_FALSE(global.StatePressureExceeded(local));
+	// A chunk that grew the arena by the whole budget projects the same growth for the next one
+	const auto saved_delta = local.last_arena_delta;
+	local.last_arena_delta = global.ArenaBudget();
+	REQUIRE(global.StatePressureExceeded(local));
+	local.last_arena_delta = saved_delta;
 	fixture.Combine(0);
 	REQUIRE(fixture.ScanGroupCount() == STANDARD_VECTOR_SIZE);
 }

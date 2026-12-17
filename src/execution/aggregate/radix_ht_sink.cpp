@@ -131,6 +131,7 @@ void RadixHTLocalSinkState::ResetForReuse(const RadixPartitionedHashTable &radix
 	counted_arena_size = 0;
 	counted_arena_step = 0;
 	counted_row_size = 0;
+	last_arena_delta = 0;
 	adaptivity.Reset();
 	if (contribution) {
 		contribution->Clear();
@@ -275,7 +276,9 @@ static idx_t ArenaDemand(const RadixHTLocalSinkState &lstate) {
 		// Combine moved the rows out, no more chunks follow
 		return arena_size;
 	}
-	return arena_size + MinValue(arena_size, ArenaAllocator::ARENA_ALLOCATOR_MAX_CAPACITY);
+	// Wide states can grow the arena by more than one block per chunk, so also project the last chunk's growth
+	const auto step = MinValue(arena_size, ArenaAllocator::ARENA_ALLOCATOR_MAX_CAPACITY);
+	return arena_size + MaxValue(step, lstate.last_arena_delta);
 }
 
 // Add the change in this thread's arena size to the sink-wide total
@@ -285,8 +288,10 @@ static void UpdateTotalArenaSize(RadixHTGlobalSinkState &gstate, RadixHTLocalSin
 	const auto row_size = total_size - MinValue(total_size, arena_size);
 	gstate.total_row_size += row_size - lstate.counted_row_size;
 	lstate.counted_row_size = row_size;
-	const auto arena_step = MinValue<idx_t>(MaxValue<idx_t>(arena_size, gstate.block_alloc_size),
-	                                        ArenaAllocator::ARENA_ALLOCATOR_MAX_CAPACITY);
+	lstate.last_arena_delta = arena_size - MinValue(arena_size, lstate.counted_arena_size);
+	const auto arena_step = MaxValue(MinValue<idx_t>(MaxValue<idx_t>(arena_size, gstate.block_alloc_size),
+	                                                 ArenaAllocator::ARENA_ALLOCATOR_MAX_CAPACITY),
+	                                 lstate.last_arena_delta);
 	gstate.total_arena_size += arena_size - lstate.counted_arena_size;
 	gstate.total_arena_step += arena_step - lstate.counted_arena_step;
 	lstate.counted_arena_size = arena_size;

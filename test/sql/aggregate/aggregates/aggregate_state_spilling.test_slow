@@ -291,3 +291,15 @@ SELECT * FROM u UNION ALL SELECT * FROM u UNION ALL SELECT * FROM u UNION ALL SE
 
 statement ok
 DROP TABLE u;
+
+# one chunk of very wide states can outgrow a whole arena doubling step, so the demand projects the observed growth
+statement ok
+SET threads=8;
+
+statement ok
+SET memory_limit='300MB';
+
+query II
+SELECT count(*), sum(length(m)) FROM (SELECT g, min(v) AS m FROM (SELECT i % 3662 AS g, repeat('x', 32768) || (i % 7)::VARCHAR AS v FROM range(29296) t(i)) GROUP BY g);
+----
+3662	120000078

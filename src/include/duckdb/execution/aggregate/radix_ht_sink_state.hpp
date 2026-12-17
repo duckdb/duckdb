@@ -157,6 +157,8 @@ public:
 	idx_t counted_arena_step = 0;
 	//! This thread's row and pointer table bytes counted in total_row_size
 	idx_t counted_row_size = 0;
+	//! Arena growth of this thread's last chunk
+	idx_t last_arena_delta = 0;
 
 	//! Local partitioning and hash table adaptivity.
 	RadixHTConfig::LocalState partitioning;
