@@ -18,6 +18,8 @@
 #include "duckdb/execution/aggregate/radix_ht_adaptivity.hpp"
 #include "duckdb/execution/aggregate/radix_ht_sink_state.hpp"
 #include "duckdb/parallel/thread_context.hpp"
+#include "duckdb/parser/parser.hpp"
+#include "duckdb/planner/planner.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
 #include "test_exception_matcher.hpp"
@@ -42,21 +44,33 @@ public:
 		groups.push_back(make_uniq<BoundReferenceExpression>(group_type, 0));
 		vector<unique_ptr<Expression>> aggregates;
 		if (aggregate) {
-			auto plan = TestExtractPlan(con, "SELECT i::VARCHAR k, " + aggregate_expression +
-			                                     " FROM range(10) t(i) GROUP BY k");
-			optional_ptr<LogicalOperator> aggr = plan.get();
-			while (aggr->type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
-				aggr = aggr->children[0].get();
-			}
-			aggregates.push_back(aggr->expressions[0]->Copy());
+			// Bind before optimization so aggregate rewrites cannot split the layout across operators.
+			con.context->RunFunctionInTransaction([&]() {
+				Parser parser(*con.context);
+				parser.ParseQuery("SELECT i::VARCHAR k, " + aggregate_expression + " FROM range(10) t(i) GROUP BY k");
+				Planner planner(*con.context);
+				planner.CreatePlan(std::move(parser.statements[0]));
+				optional_ptr<LogicalOperator> aggr = planner.plan.get();
+				while (aggr->type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+					aggr = aggr->children[0].get();
+				}
+				for (auto &expr : aggr->expressions) {
+					filter.push_back(aggregates.size());
+					aggregates.push_back(expr->Copy());
+				}
+			});
 			if (configure_aggregate) {
-				configure_aggregate(aggregates.back()->Cast<BoundAggregateExpression>());
+				configure_aggregate(aggregates.front()->Cast<BoundAggregateExpression>());
 			}
-			filter.push_back(0);
-			payload.Initialize(Allocator::Get(*con.context), {LogicalType::VARCHAR});
-			SetPayload(Value(LogicalType::VARCHAR));
 		}
 		op.InitializeGroupby(std::move(groups), std::move(aggregates), {});
+		if (!op.payload_types.empty()) {
+			payload.Initialize(Allocator::Get(*con.context), op.payload_types);
+			for (auto &column : payload.data) {
+				column.Reference(Value(column.GetType()), count_t(STANDARD_VECTOR_SIZE));
+			}
+			payload.CheckCardinality(STANDARD_VECTOR_SIZE);
+		}
 		grouping_set.insert(ProjectionIndex(0));
 		radix = make_uniq<RadixPartitionedHashTable>(grouping_set, op, TupleDataValidityType::CAN_HAVE_NULL_VALUES);
 		global = radix->GetGlobalSinkState(*con.context);
@@ -104,7 +118,8 @@ public:
 		radix->Combine(context, *global, *locals[index]);
 	}
 
-	idx_t ScanGroupCount(optional_ptr<const Value> expected_aggregate = nullptr) {
+	idx_t ScanGroupCount(optional_ptr<const Value> expected_aggregate = nullptr,
+	                     optional_ptr<const Value> expected_second = nullptr) {
 		radix->Finalize(*con.context, *global);
 		radix->MaxThreads(*global);
 		auto source = radix->GetGlobalSourceState(*con.context);
@@ -122,6 +137,9 @@ public:
 			if (expected_aggregate) {
 				for (idx_t row = 0; row < output.size(); row++) {
 					REQUIRE(output.GetValue(1, row) == *expected_aggregate);
+					if (expected_second) {
+						REQUIRE(output.GetValue(2, row) == *expected_second);
+					}
 				}
 			}
 			count += output.size();
@@ -1612,6 +1630,58 @@ TEST_CASE("Parked aggregate arenas can refuse an otherwise profitable local resi
 		}
 		REQUIRE(fixture.ScanGroupCount() == groups);
 	}
+}
+
+TEST_CASE("Shared pressure preserves long first values alongside native mode states", "[radix_ht_sink]") {
+	RadixSinkFixture fixture("512MB", true, LogicalType::VARCHAR, 1, "first(i::VARCHAR), mode(i)");
+	auto &global = fixture.Global();
+	REQUIRE(fixture.op.bindings.size() == 2);
+	REQUIRE(fixture.op.bindings[1]->Function().HasStateDestructorCallback());
+	REQUIRE_FALSE(global.spill_plan);
+
+	// Even small vectors need enough arena space to cover the input writer.
+	const auto width = MaxValue<idx_t>(512, 4 * global.block_alloc_size / STANDARD_VECTOR_SIZE);
+	const Value text(string(width, 'a'));
+	const auto winner = Value::BIGINT(11);
+	fixture.Keys(0, STANDARD_VECTOR_SIZE);
+	fixture.SetPayload(text);
+	fixture.payload.data[1].Reference(Value::BIGINT(7), count_t(STANDARD_VECTOR_SIZE));
+	fixture.locals.push_back(fixture.radix->GetLocalSinkState(fixture.context));
+	fixture.Sink(0);
+	fixture.Sink(1);
+
+	auto &live = *global.live_memory;
+	auto &local = fixture.Local();
+	REQUIRE(live.tables.load() > global.number_of_threads);
+	const auto arena = local.ht->GetAggregateAllocator()->AllocationSize();
+	REQUIRE(live.arena_bytes.load() >= arena);
+	REQUIRE(arena > 0);
+	REQUIRE(global.SpillableSize(local) + arena == local.GetSizeInBytes());
+
+	// Leave room for a deferred writer but not the next arena block.
+	auto &context = fixture.con.context->GetContext();
+	auto competitor = TemporaryMemoryManager::Get(context).Register(context);
+	competitor->SetMinimumReservation(global.memory_limit);
+	competitor->SetRemainingSizeAndUpdateReservation(context, global.memory_limit);
+	const auto grant = live.GetDemand() + arena;
+	auto &memory = *global.temporary_memory_state;
+	memory.SetMinimumReservation(grant);
+	memory.SetRemainingSizeAndUpdateReservation(context, grant);
+	// Repeated keys must keep the first string but change the most frequent integer.
+	fixture.SetPayload(Value(string(128, 'b')));
+	fixture.payload.data[1].Reference(winner, count_t(STANDARD_VECTOR_SIZE));
+	REQUIRE(local.CheckSharedPressure(global, 0, fixture.payload) == RadixHTSharedPressure::DENY_GROWTH);
+	for (idx_t i = 0; i < 3; i++) {
+		fixture.Sink();
+		REQUIRE(local.ht);
+		REQUIRE(local.GetMaterializedCount() == STANDARD_VECTOR_SIZE);
+		REQUIRE(local.ht->GetAggregateAllocator()->AllocationSize() == arena);
+	}
+	REQUIRE(live.deferred_bytes.load() > 0);
+	competitor.reset();
+	fixture.Combine(0);
+	fixture.Combine(1);
+	REQUIRE(fixture.ScanGroupCount(text, winner) == STANDARD_VECTOR_SIZE);
 }
 
 TEST_CASE("Spillable aggregates use the full grant for required input", "[radix_ht_sink]") {
