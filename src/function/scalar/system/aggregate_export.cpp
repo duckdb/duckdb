@@ -1114,7 +1114,7 @@ unique_ptr<FunctionData> BindToAggregateState(INPUT &input) {
 		try {
 			recorded = VariantValue::GetValue(entry.second);
 		} catch (const InvalidInputException &) {
-			// nested deeper than a VARIANT is decoded: the constant is cast, with the result or the error of that cast
+			// a VARIANT nested too deep to be decoded is cast, with the result or the error of that cast
 			continue;
 		}
 		// a NULL and a value of the type of the signature have nothing to keep either
