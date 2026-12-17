@@ -342,11 +342,13 @@ LogicalPlanSQLExportResult LogicalSetOperation::ToSQL(LogicalPlanSQLExportContex
 	return LogicalPlanSQLExportResult::Success({std::move(query), std::move(fields.GetValue())});
 }
 
-//! The VARCHAR fields of the type that are registered under a name with a collation
+//! The VARCHAR fields of the type that are registered under a name with a collation the binder has a function for.
+//! The binary collation, under each of its names, has none.
 static idx_t CountNamedCollations(const LogicalType &type) {
 	idx_t count = 0;
 	TypeVisitor::Contains(type, [&](const LogicalType &child) {
-		if (child.id() == LogicalTypeId::VARCHAR && child.HasAlias() && !StringType::GetCollation(child).empty()) {
+		if (child.id() == LogicalTypeId::VARCHAR && child.HasAlias() &&
+		    !CollationBinding::GetCanonicalCollation(StringType::GetCollation(child)).empty()) {
 			count++;
 		}
 		return false;

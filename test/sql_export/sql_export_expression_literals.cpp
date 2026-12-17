@@ -446,6 +446,18 @@ TEST_CASE("The typed NULL of a named nested type binds to the name", "[sql_expor
 	REQUIRE_NO_FAIL(connection.Query("CREATE TEMP TABLE keyed(k INTEGER, m MAP(INTEGER, ci_text))"));
 	REQUIRE_NO_FAIL(connection.Query("INSERT INTO keyed SELECT k, MAP {k: t} FROM named"));
 	RequireStatementRoundTrip(connection, "SELECT k, (SELECT m) FROM keyed ORDER BY k", "{1=a}");
+	// The binary collation has no function, so the binder collates nothing over a VARCHAR registered with it and a
+	// statement groups by one: with GROUP BY, with a DISTINCT ON that keeps the input order, and with the duplicate
+	// elimination of a correlated subquery. Each text binds.
+	RegisterNamedType(db, "bin_text", LogicalType::VARCHAR_COLLATION("binary"));
+	REQUIRE_NO_FAIL(connection.Query("CREATE TEMP TABLE bin_named(k INTEGER, b bin_text, l bin_text[])"));
+	REQUIRE_NO_FAIL(connection.Query("INSERT INTO bin_named SELECT k, s, [s] FROM named"));
+	RequireStatementRoundTrip(connection, "SELECT count(*), b FROM bin_named GROUP BY b ORDER BY b", "A");
+	RequireStatementRoundTrip(connection, "SELECT * FROM (SELECT DISTINCT ON (b) k, b FROM bin_named) ORDER BY k", "a");
+	RequireStatementRoundTrip(connection, "SELECT * FROM (SELECT DISTINCT ON (l) k, l FROM bin_named) ORDER BY k",
+	                          "[a]");
+	RequireStatementRoundTrip(connection, "SELECT k, (SELECT b) FROM bin_named ORDER BY k", "a");
+	RequireStatementRoundTrip(connection, "SELECT k, (SELECT [b]) FROM bin_named ORDER BY k", "[a]");
 
 	// A constant of the named VARCHAR is the cast to its name, without COLLATE. A CASE or a coalesce restates its
 	// result over a witness that holds the typed NULL of the name, a list or a struct holds the constant itself.
