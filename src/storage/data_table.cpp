@@ -728,10 +728,9 @@ void DataTable::Fetch(DuckTransaction &transaction, DataChunk &result, const vec
 	}
 
 	// Mixed: some rows are committed, some are local.
-	// row_groups->Fetch skips local and invisible rows, packing surviving committed rows at 0..fetched_committed-1.
+	// row_groups->Fetch skips local and invisible rows, packing surviving committed rows at 0..result.size()-1.
 	row_groups->Fetch(transaction, result, column_ids, row_identifiers, fetch_count, state);
-	const idx_t fetched_committed = result.size();
-	D_ASSERT(fetched_committed <= committed_count);
+	D_ASSERT(result.size() <= committed_count);
 
 	// Fetch local rows into a separate chunk.
 	auto &allocator = Allocator::Get(db);
@@ -741,20 +740,13 @@ void DataTable::Fetch(DuckTransaction &transaction, DataChunk &result, const vec
 	local_row_ids.Flatten();
 	ColumnFetchState local_fetch_state(state.context);
 	local_storage.FetchChunk(*this, local_row_ids, local_count, column_ids, local_chunk, local_fetch_state);
-	const idx_t fetched_local = local_chunk.size();
-	D_ASSERT(fetched_local <= local_count);
+	D_ASSERT(local_chunk.size() <= local_count);
 
 	// Append surviving local rows after surviving committed rows in the result.
-	if (fetched_local > 0) {
-		for (idx_t col = 0; col < result.ColumnCount(); col++) {
-			VectorOperations::Copy(local_chunk.data[col], result.data[col], fetched_local, 0, fetched_committed);
-		}
-	}
-	const idx_t fetched_total = fetched_committed + fetched_local;
-	result.SetChildCardinality(fetched_total);
+	result.Append(local_chunk);
 
 	// Restore the input order only when every row was fetched
-	if (fetched_total == fetch_count) {
+	if (result.size() == fetch_count) {
 		// Current layout: [committed rows in relative order | local rows in relative order].
 		SelectionVector inv_perm(fetch_count);
 		for (idx_t i = 0; i < committed_count; i++) {
@@ -763,9 +755,7 @@ void DataTable::Fetch(DuckTransaction &transaction, DataChunk &result, const vec
 		for (idx_t j = 0; j < local_count; j++) {
 			inv_perm.set_index(local_sel.get_index(j), committed_count + j);
 		}
-		for (idx_t col = 0; col < result.ColumnCount(); col++) {
-			result.data[col].Slice(inv_perm, fetch_count);
-		}
+		result.Slice(inv_perm, fetch_count);
 	}
 	RowGroup::VerifyScannedValues(result);
 }
@@ -813,7 +803,7 @@ static void VerifyGeneratedExpressionSuccess(ClientContext &context, TableCatalo
 static void VerifyCheckConstraint(ClientContext &context, TableCatalogEntry &table, Expression &expr, DataChunk &chunk,
                                   CheckConstraint &check) {
 	ExpressionExecutor executor(context, expr);
-	Vector result(LogicalType::INTEGER);
+	Vector result(LogicalType::BOOLEAN);
 	try {
 		executor.ExecuteExpression(chunk, result);
 	} catch (std::exception &ex) {
@@ -825,8 +815,8 @@ static void VerifyCheckConstraint(ClientContext &context, TableCatalogEntry &tab
 		throw ConstraintException("CHECK constraint failed on table %s with expression %s (Unknown Error)", table.name,
 		                          check.ToString());
 	} // LCOV_EXCL_STOP
-	for (auto entry : result.Values<int32_t>()) {
-		if (entry.IsValid() && entry.GetValue() == 0) {
+	for (auto entry : result.Values<bool>()) {
+		if (entry.IsValid() && !entry.GetValue()) {
 			throw ConstraintException("CHECK constraint failed on table %s with expression %s", table.name,
 			                          check.ToString());
 		}

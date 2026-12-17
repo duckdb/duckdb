@@ -554,24 +554,18 @@ struct PayloadOrNull {
 
 template <class T>
 struct MinMaxFixedPayloadOrNull {
-	static_assert(std::is_trivially_copyable<T>::value, "MinMaxFixedPayloadOrNull requires a trivially copyable type");
+	static_assert(std::is_trivially_copyable_v<T>, "MinMaxFixedPayloadOrNull requires a trivially copyable type");
 	using TYPE = PayloadOrNull<T>;
 	using EXTRA_STATE = bool;
 
 	static TYPE Create(const UnifiedVectorFormat &format, const idx_t idx) {
-		D_ASSERT(TypeIsConstantSize(format.physical_type) && GetTypeIdSize(format.physical_type) == sizeof(T));
-		TYPE result;
-		memcpy(&result.value, format.data + idx * sizeof(T), sizeof(T));
-		result.is_valid = format.validity.RowIsValid(idx);
-		return result;
+		return TYPE {MinMaxFixedPayload<T>::Create(format, idx), format.validity.RowIsValid(idx)};
 	}
 
 	static void Assign(Vector &vector, const idx_t idx, const TYPE &value, const bool nulls_last) {
-		D_ASSERT(TypeIsConstantSize(vector.GetType().InternalType()) &&
-		         GetTypeIdSize(vector.GetType().InternalType()) == sizeof(T));
 		FlatVector::ValidityMutable(vector).Set(idx, value.is_valid);
 		if (value.is_valid) {
-			memcpy(FlatVector::GetDataMutable(vector) + idx * sizeof(T), &value.value, sizeof(T));
+			MinMaxFixedPayload<T>::Assign(vector, idx, value.value, nulls_last);
 		}
 	}
 

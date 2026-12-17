@@ -7,6 +7,7 @@
 #include "duckdb/storage/statistics/stats_writer.hpp"
 
 #include <algorithm>
+#include <type_traits>
 
 namespace duckdb {
 
@@ -497,15 +498,76 @@ void UpdateSegment::ReleaseStringHeapIfUnused(const StorageLockKey &, UpdateInfo
 //===--------------------------------------------------------------------===//
 // Fetch Committed
 //===--------------------------------------------------------------------===//
-static void FetchCommittedValidity(UpdateInfo &info, Vector &result) {
-	auto &result_mask = FlatVector::ValidityMutable(result);
-	MergeValidityInfo(info, result_mask);
+template <class T, class WRITE>
+static void FetchCommittedTuples(UpdateInfo &root, UpdateInfo &info, WRITE &&write) {
+	auto count = info.N;
+	D_ASSERT(count > 0 && count <= root.N);
+	auto root_data = root.GetData<T>();
+	auto root_tuples = root.GetTuples();
+	auto tuples = info.GetTuples();
+	if (count == root.N) {
+		for (idx_t i = 0; i < count; i++) {
+			D_ASSERT(tuples[i] == root_tuples[i]);
+			write(root_data[i]);
+		}
+		return;
+	}
+	if (root.N == STANDARD_VECTOR_SIZE) {
+		for (idx_t i = 0; i < count; i++) {
+			D_ASSERT(tuples[i] < STANDARD_VECTOR_SIZE);
+			write(root_data[tuples[i]]);
+		}
+		return;
+	}
+	idx_t root_idx = 0;
+	for (idx_t i = 0; i < count; i++) {
+		auto tuple_idx = tuples[i];
+		while (root_idx < root.N && root_tuples[root_idx] < tuple_idx) {
+			root_idx++;
+		}
+		D_ASSERT(root_idx < root.N && root_tuples[root_idx] == tuple_idx);
+		write(root_data[root_idx]);
+		root_idx++;
+	}
+}
+
+static void FetchCommittedValidity(UpdateInfo &root, UpdateInfo &info, Vector &result) {
+	// Zero-initialize the boolean payload, validity carries the actual bits.
+	auto writer = FlatVector::Writer<bool>(result, info.N);
+	FetchCommittedTuples<bool>(root, info, [&](bool valid) {
+		if (valid) {
+			writer.WriteValue(false);
+		} else {
+			writer.WriteNull(false);
+		}
+	});
 }
 
 template <class T>
-static void TemplatedFetchCommitted(UpdateInfo &info, Vector &result) {
-	auto result_data = FlatVector::GetDataMutable<T>(result);
-	MergeUpdateInfo<T>(info, result_data);
+static void TemplatedFetchCommitted(UpdateInfo &root, UpdateInfo &info, Vector &result) {
+	auto count = info.N;
+	if (count == root.N) {
+#ifdef DEBUG
+		auto root_tuples = root.GetTuples();
+		auto tuples = info.GetTuples();
+		for (idx_t i = 0; i < count; i++) {
+			D_ASSERT(tuples[i] == root_tuples[i]);
+		}
+#endif
+		result.CheckCapacity(count);
+		auto result_data = FlatVector::GetDataMutable<T>(result);
+		memcpy(result_data, root.GetData<T>(), sizeof(T) * count);
+		FlatVector::SetSize(result, count);
+		return;
+	}
+	auto writer = FlatVector::Writer<T>(result, count);
+	FetchCommittedTuples<T>(root, info, [&](const T &value) {
+		if constexpr (std::is_same_v<T, string_t>) {
+			writer.WriteStringRef(value);
+		} else {
+			writer.WriteValue(value);
+		}
+	});
 }
 
 static UpdateSegment::fetch_committed_function_t GetFetchCommittedFunction(PhysicalType type) {
@@ -546,17 +608,18 @@ static UpdateSegment::fetch_committed_function_t GetFetchCommittedFunction(Physi
 	}
 }
 
-void UpdateSegment::FetchCommitted(idx_t vector_index, Vector &result) {
+void UpdateSegment::FetchCommitted(UpdateInfo &info, Vector &result) {
+	D_ASSERT(info.segment == this);
+	D_ASSERT(info.N > 0);
 	auto lock_handle = lock.GetSharedLock();
-	auto node = GetUpdateNode(lock_handle, vector_index);
+	auto node = GetUpdateNode(lock_handle, info.vector_index);
 	if (!node.IsSet()) {
-		return;
+		throw InternalException("UpdateSegment::FetchCommitted called for vector with no updates");
 	}
-	// FIXME: normalify if this is not the case... need to pass in count?
 	D_ASSERT(result.GetVectorType() == VectorType::FLAT_VECTOR);
 	auto pin = node.Pin();
-	fetch_committed_function(UpdateInfo::Get(pin), result);
-	AddStringHeapReference(lock_handle, vector_index, result);
+	fetch_committed_function(UpdateInfo::Get(pin), info, result);
+	AddStringHeapReference(lock_handle, info.vector_index, result);
 }
 
 //===--------------------------------------------------------------------===//
@@ -1640,10 +1703,21 @@ void UpdateSegment::ReallocateRootInfoIfNeeded(UpdateInfo &current_info, idx_t u
 	root->info[vector_index] = new_handle.GetBufferPointer();
 }
 
-void UpdateSegment::Update(TransactionData transaction, DuckTableEntry &table_entry, idx_t column_index,
-                           Vector &update_p, row_t *ids, idx_t count, const Vector &base_data, idx_t row_group_start) {
+bool UpdateSegment::Update(TransactionData transaction, DuckTableEntry &table_entry, idx_t column_index,
+                           Vector &update_p, row_t *ids, idx_t count, optional_ptr<const Vector> base_data,
+                           idx_t row_group_start) {
 	// obtain an exclusive lock
 	auto write_lock = lock.GetExclusiveLock();
+
+	D_ASSERT(count > 0);
+	if (ids[0] < UnsafeNumericCast<row_t>(row_group_start)) {
+		throw InternalException("UpdateSegment::Update - row id out of range");
+	}
+	const idx_t vector_index = (UnsafeNumericCast<idx_t>(ids[0]) - row_group_start) / STANDARD_VECTOR_SIZE;
+	const bool has_update_node = GetUpdateNode(write_lock, vector_index).IsSet();
+	if (!base_data && !has_update_node) {
+		return false;
+	}
 
 	UnifiedVectorFormat update_format;
 	update_p.ToUnifiedFormat(update_format);
@@ -1656,7 +1730,7 @@ void UpdateSegment::Update(TransactionData transaction, DuckTableEntry &table_en
 	count = statistics_update_function(this, update_stats, update_format, count, sel);
 	if (count == 0) {
 		MergeStatistics(update_stats);
-		return;
+		return true;
 	}
 
 	// subsequent algorithms used by the update require row ids to be (1) sorted, and (2) unique
@@ -1666,27 +1740,26 @@ void UpdateSegment::Update(TransactionData transaction, DuckTableEntry &table_en
 	count = SortSelectionVector(sel, count, ids);
 	D_ASSERT(count > 0);
 
-	// get the vector index based on the first id
-	// we assert that all updates must be part of the same vector
-	auto first_id = ids[sel.get_index(0)];
-	idx_t vector_index = (UnsafeNumericCast<idx_t>(first_id) - row_group_start) / STANDARD_VECTOR_SIZE;
-	idx_t vector_offset = row_group_start + vector_index * STANDARD_VECTOR_SIZE;
+	// all updates in a batch belong to the same vector
+	D_ASSERT(ids[sel.get_index(0)] >= UnsafeNumericCast<row_t>(row_group_start));
+	D_ASSERT((UnsafeNumericCast<idx_t>(ids[sel.get_index(0)]) - row_group_start) / STANDARD_VECTOR_SIZE ==
+	         vector_index);
+	const idx_t vector_offset = row_group_start + vector_index * STANDARD_VECTOR_SIZE;
 
-	if (!root || vector_index >= root->info.size() || !root->info[vector_index].IsSet()) {
+	if (!has_update_node) {
 		// get a list of effective updates - i.e. updates that actually change rows
 		// if updates have the same value as the base row we can skip them
 		// we only do that if we have no updates for this vector
 		// we could do it otherwise - but that would require merging updates in order to find the current values
-		D_ASSERT(base_data.GetVectorType() == VectorType::FLAT_VECTOR);
-		count = get_effective_updates(update_format, count, sel, base_data);
+		D_ASSERT(base_data);
+		D_ASSERT(base_data->GetVectorType() == VectorType::FLAT_VECTOR);
+		count = get_effective_updates(update_format, count, sel, *base_data);
 		if (count == 0) {
 			MergeStatistics(update_stats);
-			return;
+			return true;
 		}
 	}
 	InitializeUpdateInfo(vector_index);
-
-	D_ASSERT(idx_t(first_id) >= row_group_start);
 
 	if (!root->info[vector_index].IsSet()) {
 		// there are no updates for this vector yet: create the root update info
@@ -1829,6 +1902,7 @@ void UpdateSegment::Update(TransactionData transaction, DuckTableEntry &table_en
 	merge_update_function(root_info, update_format, ids, count, sel, vector_offset);
 	root_info.Verify();
 	MergeStatistics(update_stats);
+	return true;
 }
 
 void UpdateSegment::MergeStatistics(const SegmentStatistics &update_stats) {

@@ -744,47 +744,64 @@ void StorageManager::CheckViewEmptyMemberNamesAreSupported(const CreateViewInfo 
 	}
 }
 
-void StorageManager::CheckLimitByIsSupported(const CreateInfo &info) const {
-	// the entries of the database itself are created while it loads
-	if (info.temporary || !load_complete || GetStorageVersion() >= LIMIT_BY_VERSION_ADDED) {
-		return;
-	}
-	const std::function<void(QueryNode &)> check_node = [&](QueryNode &node) {
-		for (auto &modifier : node.modifiers) {
-			if (modifier->type == ResultModifierType::LIMIT_BY_MODIFIER) {
-				throw InvalidInputException(
-				    GetUnsupportedPriorToVersionReason("LIMIT BY clauses in stored queries", LIMIT_BY_VERSION_ADDED));
-			}
-		}
-	};
+//! Calls the callback for every query node of the query that the view, macro or trigger to create stores
+static void EnumerateStoredQueryNodes(const CreateInfo &info, const std::function<void(QueryNode &)> &callback) {
 	switch (info.type) {
 	case CatalogType::VIEW_ENTRY: {
 		auto &view = info.Cast<CreateViewInfo>();
 		if (view.query) {
-			ParsedExpressionIterator::EnumerateQueryNodes(*view.query->node, check_node);
+			ParsedExpressionIterator::EnumerateQueryNodes(*view.query->node, callback);
 		}
 		break;
 	}
 	case CatalogType::MACRO_ENTRY:
 		for (auto &macro : info.Cast<CreateMacroInfo>().macros) {
-			ParsedExpressionIterator::EnumerateQueryNodes(*macro->Cast<ScalarMacroFunction>().expression, check_node);
+			ParsedExpressionIterator::EnumerateQueryNodes(*macro->Cast<ScalarMacroFunction>().expression, callback);
 		}
 		break;
 	case CatalogType::TABLE_MACRO_ENTRY:
 		for (auto &macro : info.Cast<CreateMacroInfo>().macros) {
-			ParsedExpressionIterator::EnumerateQueryNodes(*macro->Cast<TableMacroFunction>().query_node, check_node);
+			ParsedExpressionIterator::EnumerateQueryNodes(*macro->Cast<TableMacroFunction>().query_node, callback);
 		}
 		break;
 	case CatalogType::TRIGGER_ENTRY: {
 		auto &trigger = info.Cast<CreateTriggerInfo>();
 		if (trigger.trigger_action) {
-			ParsedExpressionIterator::EnumerateQueryNodes(*trigger.trigger_action, check_node);
+			ParsedExpressionIterator::EnumerateQueryNodes(*trigger.trigger_action, callback);
 		}
 		break;
 	}
 	default:
 		break;
 	}
+}
+
+void StorageManager::CheckLimitByIsSupported(const CreateInfo &info) const {
+	// the entries of the database itself are created while it loads
+	if (info.temporary || !load_complete || GetStorageVersion() >= LIMIT_BY_VERSION_ADDED) {
+		return;
+	}
+	EnumerateStoredQueryNodes(info, [&](QueryNode &node) {
+		for (auto &modifier : node.modifiers) {
+			if (modifier->type == ResultModifierType::LIMIT_BY_MODIFIER) {
+				throw InvalidInputException(
+				    GetUnsupportedPriorToVersionReason("LIMIT BY clauses in stored queries", LIMIT_BY_VERSION_ADDED));
+			}
+		}
+	});
+}
+
+void StorageManager::CheckScopedMacrosAreSupported(const CreateInfo &info) const {
+	// the entries of the database itself are created while it loads, and an in-memory database stores nothing
+	if (info.temporary || !load_complete || InMemory() || GetStorageVersion() >= SCOPED_MACROS_VERSION_ADDED) {
+		return;
+	}
+	EnumerateStoredQueryNodes(info, [&](QueryNode &node) {
+		if (!node.cte_map.macros.empty()) {
+			throw InvalidInputException(
+			    GetUnsupportedPriorToVersionReason("Macros in WITH clauses", SCOPED_MACROS_VERSION_ADDED));
+		}
+	});
 }
 
 bool StorageManager::HasWAL() const {
@@ -1248,9 +1265,7 @@ idx_t SingleFileStorageCommitState::FlushCommit(transaction_t commit_id, bool sy
 	if (wal.GetTotalWritten() > initial_written) {
 		auto abort_mode = Settings::Get<DebugCheckpointAbortSetting>(storage.GetDatabase());
 		if (abort_mode == CheckpointAbort::DEBUG_ABORT_BEFORE_WAL_FLUSH) {
-			auto &writer = wal.Initialize();
-			writer.Sync();
-			storage.SetWALSize(writer.GetFileSize());
+			wal.Sync();
 			storage.GetAttached().Invalidate("of a simulated crash", "Simulated crash before WAL_FLUSH write");
 			// Prevent `RevertCommit` from truncating the WAL so the torn records are kept for crash recovery
 			state = WALCommitState::FLUSHED;
