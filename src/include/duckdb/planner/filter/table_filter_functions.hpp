@@ -158,6 +158,9 @@ public:
 	bool IsSealed() const {
 		return sealed;
 	}
+	bool CanPublish() const {
+		return sealed && useful;
+	}
 	//! Whether the sealed filter still rejects enough for pushing it into a scan to pay off
 	bool IsUseful() const {
 		D_ASSERT(sealed);
@@ -173,6 +176,7 @@ public:
 	}
 
 	static idx_t GetNumberOfSectors(idx_t number_of_rows);
+	static idx_t GetRequiredAllocationSize(idx_t number_of_rows, idx_t max_bitmap_bytes);
 
 private:
 	//! Halves the filter until only new_num_sectors sectors remain. Bit-exact with a filter that was built at
@@ -274,14 +278,25 @@ private:
 	bool published = false;
 };
 
+enum class PrefixRangeFilterMode {
+	MATCHES,
+	MATCHES_OR_NULL,
+	//! An anti scan keeps misses, including NULL. Each value in the range must have its own bit.
+	EXACT_MISSES
+};
+
 //! FunctionData for prefix range internal function
 struct PrefixRangeFunctionData : public FunctionData {
 	PrefixRangeFunctionData(optional_ptr<PrefixRangeFilter> filter_p, bool filters_null_values_p,
 	                        const string &key_column_name_p, const LogicalType &key_type_p,
 	                        float selectivity_threshold_p, idx_t n_vectors_to_check_p);
 
+	PrefixRangeFunctionData(optional_ptr<PrefixRangeFilter> filter_p, PrefixRangeFilterMode mode_p,
+	                        const string &key_column_name_p, const LogicalType &key_type_p,
+	                        float selectivity_threshold_p, idx_t n_vectors_to_check_p);
+
 	optional_ptr<PrefixRangeFilter> filter;
-	bool filters_null_values;
+	PrefixRangeFilterMode mode;
 	string key_column_name;
 	LogicalType key_type;
 	float selectivity_threshold;
@@ -349,6 +364,7 @@ struct SelectivityOptionalFilterFunctionData : public FunctionData {
 struct BloomFilterScalarFun : public TableFilterBloomFilterFun {
 	using TableFilterBloomFilterFun::GetFunction;
 	static constexpr const char *NAME = TableFilterBloomFilterFun::Name;
+	static ScalarFunction GetFunction(const vector<LogicalType> &input_types);
 	static ScalarFunction GetFunction(const LogicalType &input_type);
 	static FilterPropagateResult FilterPrune(const FunctionStatisticsPruneInput &input);
 	static string ToString(const string &column_name, const string &key_column_name);
@@ -360,7 +376,7 @@ struct PrefixRangeScalarFun : public TableFilterPrefixRangeFun {
 	static constexpr const char *NAME = TableFilterPrefixRangeFun::Name;
 	static ScalarFunction GetFunction(const LogicalType &input_type);
 	static FilterPropagateResult FilterPrune(const FunctionStatisticsPruneInput &input);
-	static string ToString(const string &column_name, const string &key_column_name);
+	static string ToString(const string &column_name, const string &key_column_name, PrefixRangeFilterMode mode);
 };
 
 //! Factory for dynamic filter internal function

@@ -512,7 +512,7 @@ public:
 
 		hash_table = op.InitializeHashTable(context, gstate.hash_table->GetRadixBits());
 		// All threads share these filters; insertion uses atomic updates.
-		hash_table->SetBloomFilters(gstate.hash_table->GetBloomFilters());
+		hash_table->ShareBuildBloomFilters(*gstate.hash_table);
 		// sink_collection exists only after the layout is published on the first build chunk, so
 		// InitializeAppendState runs lazily inside Sink.
 		keep_hash_table = gstate.keep_local_hash_tables;
@@ -560,7 +560,7 @@ public:
 		}
 		append_state_initialised = false;
 		// The global state resets before any local one, so these filters belong to the new iteration.
-		hash_table->SetBloomFilters(gstate.hash_table->GetBloomFilters());
+		hash_table->ShareBuildBloomFilters(*gstate.hash_table);
 		keep_hash_table = gstate.keep_local_hash_tables;
 		gstate.active_local_states++;
 		if (gstate.global_filter_state) {
@@ -1289,7 +1289,8 @@ void HashJoinGlobalSinkState::InitializeProbeSpill() {
 //! scheduled. Every input is accumulated during Sink, so it does not matter which partitions are materialized.
 static void FinalizeExternalRuntimeFilters(ClientContext &context, const PhysicalHashJoin &op,
                                            HashJoinGlobalSinkState &sink) {
-	if (!sink.global_filter_state) {
+	// External finalize materializes only some partitions. The anti scan uses the complete in-memory build.
+	if (!sink.global_filter_state || op.join_type == JoinType::ANTI) {
 		return;
 	}
 	auto &ht = *sink.hash_table;
@@ -1497,20 +1498,24 @@ SinkFinalizeType PhysicalHashJoin::Finalize(Pipeline &pipeline, Event &event, Cl
 
 	const auto use_perfect_hash = ht.TryInitializePerfectHashTable();
 
-	Value min;
-	Value max;
+	const auto estimated_probe_count = children[0].get().estimated_cardinality;
+	const bool use_probe_filter =
+	    !use_perfect_hash && (join_type == JoinType::ANTI || !filter_pushdown || filter_pushdown->probe_info.empty());
 	if (sink.global_filter_state && ht.Count() > 0) {
 		auto filter_min_max = filter_pushdown->FinalizeMinMax(*sink.global_filter_state);
-		min = filter_min_max->data[0].GetValue(0);
-		max = filter_min_max->data[1].GetValue(0);
 		if (!use_perfect_hash) {
-			ht.TryInitializeExactProbeFilter(children[0].get().estimated_cardinality, min, max);
+			const auto min = filter_min_max->data[0].GetValue(0);
+			const auto max = filter_min_max->data[1].GetValue(0);
+			ht.TryInitializeExactProbeFilter(estimated_probe_count, min, max);
+			if (use_probe_filter) {
+				// An anti scan can reuse the bitmap chosen for the join probe.
+				ht.InitializeProbeFilter(estimated_probe_count, min, max);
+			}
 		}
 		filter_pushdown->FinalizeFilters(context, *this, std::move(filter_min_max), &ht, !use_perfect_hash, true,
 		                                 sink.global_filter_state.get());
-	}
-	if (!use_perfect_hash && (!filter_pushdown || filter_pushdown->probe_info.empty())) {
-		ht.InitializeProbeFilter(children[0].get().estimated_cardinality, min, max);
+	} else if (use_probe_filter) {
+		ht.InitializeProbeFilter(estimated_probe_count, Value(), Value());
 	}
 	if (ht.ShouldBuildPrefixRangeFilter()) {
 		// Finalize merges the build lanes into one retained bitmap per filtered key.
@@ -1670,6 +1675,12 @@ OperatorResultType PhysicalHashJoin::ExecuteInternal(ExecutionContext &context, 
 
 	if (sink.external && !state.initialized) {
 		// some initialization for external hash join
+		if (state.spill_chunk.ColumnCount() == 0) {
+			// a reused state (recursive CTE) can have been created while the join was in-memory.
+			// Every Finalize decides again whether the join is external
+			state.spill_chunk.Initialize(BufferAllocator::Get(context.client), sink.probe_types,
+			                             vector<bool>(sink.probe_types.size(), false));
+		}
 		if (!sink.probe_spill) {
 			sink.InitializeProbeSpill();
 		}

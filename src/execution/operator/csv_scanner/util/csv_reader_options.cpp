@@ -115,14 +115,7 @@ void CSVReaderOptions::SetHeader(bool input) {
 }
 
 void CSVReaderOptions::SetCompression(Context &context, const string &compression_p) {
-	auto client_context = context.TryGetClientContext();
-	if (!FileCompressionType::IsBuiltIn(compression_p) && client_context &&
-	    FileCompressionFunction::Exists(*client_context, compression_p)) {
-		// a codec defined by functions in the compression schema
-		this->compression = FileCompressionType(StringUtil::Lower(compression_p));
-		return;
-	}
-	this->compression = VirtualFileSystem::Get(context.GetDatabase()).ParseCompression(compression_p);
+	this->compression = FileCompressionFunction::ParseCompression(context.TryGetClientContext(), compression_p);
 }
 
 void CSVReaderOptions::SetEscape(const string &input) {
@@ -473,6 +466,10 @@ string FormatOptionLine(const string &name, const CSVOption<T> &option) {
 }
 
 bool CSVReaderOptions::WasTypeManuallySet(idx_t i) const {
+	if (columns_set) {
+		// every column was given with its type, whether or not the sniffer ran
+		return true;
+	}
 	if (i >= was_type_manually_set.size()) {
 		return false;
 	}
@@ -627,8 +624,14 @@ string CSVReaderOptions::GetUserDefinedParameters() const {
 
 void CSVReaderOptions::FromNamedParameters(const named_argument_map_t &in, ClientContext &context,
                                            MultiFileOptions &file_options) {
+	MultiFileReader::VerifySampleFilesOptions(in);
 	for (auto &kv : in) {
 		if (MultiFileReader().ParseOption(kv.first, kv.second, file_options, context)) {
+			if (kv.first == "maximum_sample_files" || kv.first == "files_to_sniff") {
+				// kept in the user arguments, so that the generated read_csv call samples the same files
+				user_defined_parameters[Identifier(StringUtil::Lower(kv.first.GetIdentifierName()))] =
+				    kv.second.ToSQLString();
+			}
 			continue;
 		}
 		ParseOption(context, kv.first, kv.second);
@@ -811,12 +814,6 @@ void CSVReaderOptions::ParseOption(ClientContext &context, const Identifier &key
 		}
 	} else if (key == "all_varchar") {
 		all_varchar = GetBooleanValue(key, val);
-	} else if (key == "files_to_sniff") {
-		files_to_sniff = ParseInteger(val, key);
-		if (files_to_sniff < 1 && files_to_sniff != -1) {
-			throw BinderException(
-			    "Unsupported parameter for files_to_sniff: value must be -1 for all files or higher than one.");
-		}
 	} else if (key == "normalize_names") {
 		normalize_names = GetBooleanValue(key, val);
 	} else {

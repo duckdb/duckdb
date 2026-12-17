@@ -437,7 +437,13 @@ static idx_t ExecuteExpressionFilterSelection(SelectionVector &sel, Vector &vect
 		return 0;
 	}
 	D_ASSERT(state.executor);
-	SelectionVector result_sel(approved_tuple_count);
+	SelectionVector large_selection;
+	auto &result_sel = scan_count > STANDARD_VECTOR_SIZE ? large_selection : state.result_selection;
+	// A previous result may still be referenced by a sliced vector.
+	if (result_sel.Capacity() < approved_tuple_count ||
+	    result_sel.sel_data().use_count(std::memory_order_acquire) != 1) {
+		result_sel.Initialize(approved_tuple_count);
+	}
 	if (scan_count > STANDARD_VECTOR_SIZE) {
 		// scan count is > vector size - split up the vector into multiple chunks
 		idx_t offset = 0;

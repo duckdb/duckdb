@@ -803,8 +803,13 @@ bool ReadThroughputEstimator::TryEstimate(NetworkThroughputEstimate &result) con
 }
 
 bool CachingFileHandle::TryGetNetworkThroughput(NetworkThroughputEstimate &result) {
-	// Remote files measure throughput in their own file system; local files fit it from this handle's own reads.
-	if (GetFileHandle()->TryGetNetworkThroughput(result)) {
+	// An estimate alone should never open a file whose reads can be served from the cache.
+	shared_ptr<FileHandle> handle;
+	{
+		const annotated_shared_lock<annotated_shared_mutex> guard(file_handle_mutex);
+		handle = file_handle;
+	}
+	if (handle && handle->TryGetNetworkThroughput(result)) {
 		return true;
 	}
 	return throughput_estimator.TryEstimate(result);

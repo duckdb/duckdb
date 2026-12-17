@@ -416,6 +416,7 @@ The statements that parsed are attached to the error for tools and agents:
 | `suggestion_verified` | `parse`: each suggested statement was parsed before it was shown |
 | `suggestion_suppressed` | why a repair was found but not suggested (`the statement has another error`, `the suggestion does not parse`, `the statement has more than one repair`, `the repair may not be what was meant`) |
 | `recovery_rule` | the name of the recovery rule that gave the hint |
+| `inactive_grammar_extensions` | JSON array of the names of the grammar extensions that are loaded but not active and accept the failing statement as it is written (see "A grammar extension that is not active"); the other keys are what they are without it |
 
 A query text can hold several statements. A hint is computed from the failing statement only: the statements behind
 it change neither the hint nor what it costs, and the limit on the size of a statement that gets a hint counts its
@@ -570,6 +571,63 @@ tried parses the statement again, so the work is bounded:
 
 A statement of two hundred nested queries or brackets gets its hint like any other
 (`test/api/test_grammar_extension.cpp`, "The error of a deeply nested statement is found at any depth").
+
+### A grammar extension that is not active
+
+A statement can fail because it is written in the syntax of a grammar extension that is loaded but not active in
+the connection. The failing statement is matched against the grammar of the connection with one more grammar
+extension, for each registered grammar extension that the grammar was not composed with: the grammar that
+`CALL add_grammar_extension` would give. An extension that accepts the statement as it is written is named behind
+the hint, together with how it is activated.
+
+```
+syntax error at or near "|>"
+The grammar extension "pipe_query_syntax" accepts this statement as it is written, but it is not active. To activate it, run CALL add_grammar_extension('pipe_query_syntax') in this connection, or add it to the database-wide setting default_grammar_extensions
+```
+
+The extension is another reading of the statement and does not replace the hint: the hint, the location of the
+error and the suggested statements are the ones the statement gets without the extension. An extension can accept
+much (the grammar of the CLI takes any expression as a statement), and it would otherwise hide the repair of every
+misspelled statement that it happens to accept:
+
+```
+syntax error at or near "VACUM"
+Did you mean "VACUUM"?
+The grammar extension "shell" accepts this statement as it is written, but it is not active. To activate it, ...
+```
+
+- The statement is only matched, by the parser itself (`ParserOptions::match_only`): the matchers of the extension
+  are given the text of the statement, and the memory of the match counts against the memory limit of the
+  database. What an extension that is not active transforms a statement with does not run, so an extension is also
+  named for a statement that it matches and then rejects: with the extension active, the error is the one of the
+  extension.
+- The extension tokenizes the statement itself, since it has keywords and operators of its own. Like everything
+  else about a hint it is given the failing statement and nothing of what follows it in the query text, so a
+  statement of an extension that contains semicolons is not recognized. It is given the statement with its
+  semicolon, which a rule of an extension may take, unless another statement follows: there the semicolon ends the
+  statement and a rule that takes it does not parse, with the extension active or not. Whether another statement
+  follows is the one thing a syntax error looks at behind the failing statement.
+- The grammars come from the parser cache of the database (`ParserCache::GetCandidateMatcher`), under the names of
+  their grammar extensions in order, like the grammars that connections use: activating the extension takes the
+  grammar over instead of composing it again. They are kept apart from the grammars that connections use, so a
+  syntax error never evicts one of those, and at most `MAX_CACHED_CANDIDATE_MATCHERS` of them are kept, for all
+  selections together. Every extension is still tried: a grammar over the limit is composed for the syntax error and
+  released behind it. A grammar takes the place of the least recently used one of another selection and never of
+  one of its own selection, so the ones of a selection that are kept are not composed again. An extension that does
+  not compose with the grammar of the connection is passed over, and that it does not compose is remembered as
+  well. Registering a grammar extension starts them over.
+- One parse of the statement per extension that is not active, and none for a statement that is too large to get a
+  hint.
+- An extension that is not active never turns the syntax error into another error: if composing or matching its
+  grammar throws, whatever it throws, the extension is passed over.
+- The line names the ways that work in the connection. `CALL add_grammar_extension` is named unless a locked
+  configuration refuses it (`DBConfig::TryCheckLock`, the check of the function itself). The setting
+  `default_grammar_extensions` is named only for a connection that follows it: one with a selection of its own
+  (every connection of the CLI) is not changed by it. When the configuration is locked and leaves neither, the line
+  says so.
+- A statement that needs two extensions that are not active is not recognized, and neither is anything under a
+  dialect, which grammar extensions do not apply to, or while CONNECT-ed, where the statement that activates an
+  extension goes to the connected database.
 
 ### What recovery rules cannot do
 
@@ -805,6 +863,9 @@ default; a connection enables them with:
 ```sql
 SET active_grammar_extensions = ['pipe_query_syntax'];
 ```
+
+A statement that fails to parse and that a registered grammar extension would accept gets a syntax error that names
+the extension (see "A grammar extension that is not active").
 
 Transforms for added rules are written against the raw parse-result types described above, since the generators only
 run over the in-tree grammar. See `test/extension/loadable_grammar_extension_demo.cpp` for a complete example that adds

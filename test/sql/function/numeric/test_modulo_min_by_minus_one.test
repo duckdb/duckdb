@@ -24,3 +24,61 @@ query II
 SELECT 7 % (-1), (-7) % 3;
 ----
 0	-1
+
+# the mod function returns the same remainders
+query IIIII
+SELECT mod((-128)::TINYINT, (-1)::TINYINT), mod((-32768)::SMALLINT, (-1)::SMALLINT),
+       mod((-2147483648)::INTEGER, (-1)::INTEGER), mod((-9223372036854775808)::BIGINT, (-1)::BIGINT),
+       mod((-170141183460469231731687303715884105728)::HUGEINT, (-1)::HUGEINT);
+----
+0	0	0	0	0
+
+# column inputs with NULLs
+statement ok
+CREATE TABLE integers(i INTEGER, j INTEGER);
+
+statement ok
+INSERT INTO integers VALUES (-2147483648, -1), (-2147483648, 3), (7, -1), (NULL, -1);
+
+query II
+SELECT i % j, mod(i, j) FROM integers;
+----
+0	0
+-2	-2
+0	0
+NULL	NULL
+
+statement error
+SELECT i // j FROM integers;
+----
+<REGEX>:Out of Range Error.*Overflow in division.*
+
+query II
+SELECT h % -1, h % 7 FROM (VALUES ((-170141183460469231731687303715884105728)::HUGEINT), (NULL)) t(h);
+----
+0	-2
+NULL	NULL
+
+# division by zero returns NULL instead of an error
+statement ok
+SET error_on_division_by_zero = false;
+
+query III
+SELECT i % j, i % 0, mod(i, j) FROM integers;
+----
+0	NULL	0
+-2	NULL	-2
+0	NULL	0
+NULL	NULL	NULL
+
+statement error
+SELECT (-170141183460469231731687303715884105728)::HUGEINT // (-1)::HUGEINT;
+----
+<REGEX>:Out of Range Error.*Overflow in division.*
+
+query IIII
+SELECT h % -1, mod(h, -1), h % 0, mod(h, 0)
+FROM (VALUES ((-170141183460469231731687303715884105728)::HUGEINT), (NULL)) t(h);
+----
+0	0	NULL	NULL
+NULL	NULL	NULL	NULL

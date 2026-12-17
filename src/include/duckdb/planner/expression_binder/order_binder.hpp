@@ -36,14 +36,18 @@ public:
 	}
 
 	unique_ptr<Expression> CreateExtraReference(unique_ptr<ParsedExpression> expr);
+	//! The index of the projection that an expression refers to by alias or is equal to, if there is one
+	optional_idx TryGetProjection(const ParsedExpression &expr);
 
 	//! Sets the query component, for error messages
 	void SetQueryComponent(string component = string());
 
 private:
-	unique_ptr<Expression> CreateProjectionReference(ParsedExpression &expr, const idx_t index);
-	unique_ptr<Expression> BindConstant(ParsedExpression &expr);
-	optional_idx TryGetProjectionReference(ParsedExpression &expr) const;
+	unique_ptr<Expression> CreateProjectionReference(const ParsedExpression &expr, const idx_t index);
+	unique_ptr<Expression> BindConstant(const ParsedExpression &expr);
+	optional_idx TryGetProjectionReference(const ParsedExpression &expr) const;
+	//! Qualifies the column names of an expression and looks it up among the projected expressions
+	optional_idx FindProjection(unique_ptr<ParsedExpression> &expr);
 
 private:
 	vector<reference<Binder>> binders;
