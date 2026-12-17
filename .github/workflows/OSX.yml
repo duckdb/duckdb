@@ -58,29 +58,43 @@ jobs:
         sw_vers
         xcodebuild -version
 
-    # The build runs a sanitized binary; fail fast with a stack sample if one hangs at startup
+    # The build runs sanitized binaries. Some runner images deadlock the ASan runtime at startup:
+    # build without ASan there, and fail fast with a stack sample if UBSan hangs as well.
     - name: Check sanitizer startup
       timeout-minutes: 5
       shell: bash
       run: |
         src="$RUNNER_TEMP/sanitizer_startup.cpp"
-        bin="$RUNNER_TEMP/sanitizer_startup"
         printf '#include <iostream>\nint main() { std::cout << "ok" << std::endl; }\n' > "$src"
-        clang++ -g -fsanitize=address -fsanitize=undefined -fno-sanitize-recover=all "$src" -o "$bin"
-        "$bin" &
-        pid=$!
-        for _ in $(seq 60); do
-          kill -0 "$pid" 2>/dev/null || break
-          sleep 1
-        done
-        if kill -0 "$pid" 2>/dev/null; then
-          echo "::error::A sanitized binary did not finish starting within 60 seconds"
-          sample "$pid" 5 -file "$RUNNER_TEMP/sanitizer_startup_sample.txt" || true
-          cat "$RUNNER_TEMP/sanitizer_startup_sample.txt" || true
-          kill -9 "$pid"
+        # Returns 1 if the binary built with the given sanitizer flags does not exit within 60 seconds
+        starts() {
+          local name="$1"
+          shift
+          local bin="$RUNNER_TEMP/sanitizer_startup_$name"
+          clang++ -g "$@" "$src" -o "$bin"
+          "$bin" &
+          local pid=$!
+          for _ in $(seq 60); do
+            kill -0 "$pid" 2>/dev/null || break
+            sleep 1
+          done
+          if kill -0 "$pid" 2>/dev/null; then
+            sample "$pid" 5 -file "$bin.sample.txt" || true
+            cat "$bin.sample.txt" || true
+            kill -9 "$pid"
+            return 1
+          fi
+          wait "$pid"
+        }
+        if ! starts ubsan -fsanitize=undefined -fno-sanitize-recover=all; then
+          echo "::error::A binary built with UBSan did not finish starting within 60 seconds"
           exit 1
         fi
-        wait "$pid"
+        if ! starts asan -fsanitize=address; then
+          image="macOS $(sw_vers -productVersion) ($(sw_vers -buildVersion))"
+          echo "::warning::ASan hangs at startup on runner image $image, building without ASan"
+          echo "EXTRA_CMAKE_VARIABLES=${EXTRA_CMAKE_VARIABLES:-} -DENABLE_SANITIZER=FALSE" >> "$GITHUB_ENV"
+        fi
 
     - name: Build
       timeout-minutes: 60
