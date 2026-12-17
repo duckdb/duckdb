@@ -104,11 +104,16 @@ EXPLAIN (FORMAT JSON) SELECT brand, class, sum(qty) FROM item RIGHT JOIN sales U
 logical_opt	<REGEX>:.*EXPORT_STATE.*Join Type.*
 
 # every aggregate function with one argument that the cascade exports
-# note: product() is excluded because it cannot be safely repeated (overflow to inf combined with 0 produces NaN)
 query II
 EXPLAIN (FORMAT JSON) SELECT brand, class, sum(qty), count(*), count(qty), avg(qty), min(qty), max(s), any_value(qty * 0), bool_and(qty > 5), bool_or(qty > 990), bit_and(qty), bit_or(qty), bit_xor(qty), approx_count_distinct(qty) FROM sales JOIN item USING (item_key) GROUP BY ROLLUP (brand, class)
 ----
 logical_opt	<REGEX>:.*EXPORT_STATE.*Join Type.*
+
+# product() is not pushed below the join: a partial product can overflow to inf and meet a 0 above the join
+query II
+EXPLAIN (FORMAT JSON) SELECT brand, class, sum(qty), product(CASE WHEN qty > 500 THEN 1 ELSE -1 END) FROM sales JOIN item USING (item_key) GROUP BY ROLLUP (brand, class)
+----
+logical_opt	<!REGEX>:.*EXPORT_STATE.*Join Type.*
 
 query II
 EXPLAIN (FORMAT JSON) SELECT brand, class, sum(qty::BIGINT), sum(qty::DECIMAL(18,2)), avg(qty::DECIMAL(18,2)), min(s), max(qty::DOUBLE / 4), sum(qty::DOUBLE / 4) FROM sales JOIN item USING (item_key) GROUP BY ROLLUP (brand, class)

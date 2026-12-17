@@ -41,6 +41,7 @@
         "test/optimizer/partial_aggregate_precomputation.test",
         "test/optimizer/partial_aggregate_pushdown.test",
         "test/optimizer/partial_aggregate_pushdown_exported_state.test",
+        "test/optimizer/partial_aggregate_pushdown_product.test",
         "test/optimizer/partial_aggregate_selective_join_plan.test",
         "test/optimizer/partial_aggregate_uncertain_domain_plan.test",
         "test/optimizer/partial_aggregate_pushdown_serialized_plan.test",
