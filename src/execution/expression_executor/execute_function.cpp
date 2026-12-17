@@ -188,12 +188,11 @@ bool ExecuteFunctionState::TryExecuteDenseFunction(const DataChunk &args, Expres
 		return false;
 	}
 
-	// The typed callbacks can also run outside a bound expression.
-	optional_ptr<ExecuteFunctionState> function_state = dynamic_cast<ExecuteFunctionState *>(&state);
-	if (!function_state) {
+	// The typed callbacks can also run outside a bound expression, whose state is the one with the dictionary.
+	if (state.expr.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
 		return false;
 	}
-	auto &dictionary = function_state->dense_output_dictionary;
+	auto &dictionary = state.Cast<ExecuteFunctionState>().dense_output_dictionary;
 	if (!dictionary || dictionary->data.GetType() != result.GetType() || dictionary->data.size() != dictionary_size ||
 	    dictionary.use_count(std::memory_order_acquire) != 1 ||
 	    dictionary->data.GetBufferRef().use_count(std::memory_order_acquire) != 1) {
