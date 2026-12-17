@@ -1356,19 +1356,66 @@ void JoinHashTable::TryInitializeExactProbeFilter(idx_t estimated_probe_count, c
 	probe_filter_type = ProbeFilterType::PRF;
 }
 
-optional_ptr<PrefixRangeFilter> JoinHashTable::GetScanPrefixRangeFilter(idx_t key_idx) {
-	if (join_type == JoinType::ANTI && (key_idx != 0 || membership_lookup != MembershipLookup::EXACT_BITMAP)) {
-		return nullptr;
+bool JoinHashTable::TryGetDenseKeyRange(Value &lower, Value &upper) const {
+	if (!perfect_hash_table || !perfect_hash_table->TryGetDenseKeyRange(Count(), lower, upper)) {
+		return false;
 	}
-	return GetPrefixRangeFilter(key_idx);
+	// The directory stores native integers. Preserve the scan key's SQL type in the predicate.
+	const auto &type = conditions[0].GetLHS().GetReturnType();
+	lower = lower.WithType(type);
+	upper = upper.WithType(type);
+	return true;
 }
 
-void JoinHashTable::MarkPrefixRangeFilterPublished(idx_t key_idx) {
-	GetPrefixRangeFilter(key_idx)->MarkPublished();
-	// An anti scan keeps misses. The join can still use the bitmap to skip hash probes for those rows.
-	if (join_type != JoinType::ANTI && key_idx == 0 && probe_filter_type == ProbeFilterType::PRF) {
+bool JoinHashTable::CanShareMembershipBitmap(idx_t key_idx) const {
+	return key_idx == 0 && GetProbeResultType() == PerfectHashJoinTable::Type::BITMAP &&
+	       PrefixRangeFilter::SupportedType(conditions[0].GetLHS().GetReturnType());
+}
+
+bool JoinHashTable::PrepareScanPrefixRangeFilter(idx_t key_idx, const Value &min, const Value &max,
+                                                 const uhugeint_t &span, idx_t max_bits) {
+	D_ASSERT(join_type != JoinType::ANTI);
+	if (GetPrefixRangeFilter(key_idx)) {
+		return true;
+	}
+	if (span > max_bits) {
+		return false;
+	}
+	if (!CanShareMembershipBitmap(key_idx)) {
+		InitializePrefixRangeFilter(key_idx, min, max, max_bits);
+	}
+	return true;
+}
+
+optional_ptr<PrefixRangeFilter> JoinHashTable::PublishScanPrefixRangeFilter(idx_t key_idx) {
+	if (join_type == JoinType::ANTI && (key_idx != 0 || !HasExactKeyFilter())) {
+		return nullptr;
+	}
+	auto filter = GetPrefixRangeFilter(key_idx);
+	if (!filter) {
+		if (!CanShareMembershipBitmap(key_idx)) {
+			return nullptr;
+		}
+		// The scan can outlive the join's lookup table.
+		prefix_range_filters.resize(1);
+		prefix_range_filters[0] = perfect_hash_table->CreateMembershipFilter();
+		filter = prefix_range_filters[0].get();
+	}
+	if (!filter->IsInitialized()) {
+		return nullptr;
+	}
+	filter->MarkPublished();
+	return filter;
+}
+
+void JoinHashTable::MarkFinalized() {
+	// A positive scan already tests this filter. An ANTI scan keeps misses, so the join
+	// can still use the bitmap to skip hash probes for rows the scan returns.
+	if (join_type != JoinType::ANTI && probe_filter_type == ProbeFilterType::PRF &&
+	    GetPrefixRangeFilter(0)->IsPublished()) {
 		probe_filter_type = ProbeFilterType::NONE;
 	}
+	finalized = true;
 }
 
 void JoinHashTable::InitializePrefixRangeFilter(idx_t key_idx, const Value &min, const Value &max, idx_t max_bits) {

@@ -1259,7 +1259,7 @@ private:
 
 void HashJoinGlobalSinkState::ScheduleFinalize(Pipeline &pipeline, Event &event) {
 	if (hash_table->Count() == 0) {
-		hash_table->finalized = true;
+		hash_table->MarkFinalized();
 		return;
 	}
 	hash_table->AllocatePointerTable(!external && !FinalizeSingleThreaded(*this));
@@ -1931,7 +1931,7 @@ bool HashJoinGlobalSourceState::TryPrepareNextStage(HashJoinGlobalSinkState &sin
 	case HashJoinSourceStage::BUILD:
 		if (build_chunk_done == build_chunk_count) {
 			sink.hash_table->GetDataCollection().VerifyEverythingPinned();
-			sink.hash_table->finalized = true;
+			sink.hash_table->MarkFinalized();
 			PrepareProbe(sink);
 			return true;
 		}
