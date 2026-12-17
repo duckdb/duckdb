@@ -301,14 +301,14 @@ auto RenderCaughtError(DUCKDB_V2_ERROR &code, string &text, optional<string> &ra
 			auto message = ex.what();
 			text = message ? message : "An unknown error occurred.";
 			if (message && message[0] == '{') {
-				// A DuckDB exception whose type info comes from another loaded image misses the typed catch above;
-				// its JSON message still carries the exception type.
+				// A DuckDB exception thrown in another loaded image can miss the typed catch above.
+				// Its JSON message still carries the exception type.
 				try {
 					RenderErrorData(ErrorData(ex), code, text, raw_message);
 				} catch (const std::bad_alloc &) {
 					throw;
 				} catch (...) {
-					// Not a DuckDB error message: keep it as the plain text
+					// The message is not a JSON object, so keep it as plain text
 					code = DUCKDB_V2_ERROR_API;
 					text = message;
 					raw_message.reset();
