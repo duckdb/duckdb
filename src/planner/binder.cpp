@@ -2,6 +2,10 @@
 
 #include "duckdb/catalog/catalog_entry/aggregate_function_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
+#include "duckdb/catalog/catalog_entry/macro_catalog_entry.hpp"
+#include "duckdb/function/scalar_macro_function.hpp"
+#include "duckdb/function/table_macro_function.hpp"
+#include "duckdb/parser/parsed_data/create_macro_info.hpp"
 #include "duckdb/catalog/catalog_entry/view_catalog_entry.hpp"
 #include "duckdb/common/enums/cte_materialize.hpp"
 #include "duckdb/parser/common_table_expression_info.hpp"
@@ -642,6 +646,7 @@ BoundStatement Binder::BindReturning(vector<unique_ptr<ParsedExpression>> return
 	auto names = vector<Identifier>::WithCapacity(table.GetColumns().LogicalColumnCount());
 
 	auto binder = Binder::CreateBinder(context);
+	binder->InheritScopedMacros(*this);
 
 	auto bound_columns = vector<ColumnIndex>::WithCapacity(table.GetColumns().PhysicalColumnCount());
 	idx_t column_count = 0;
@@ -687,14 +692,134 @@ BoundStatement Binder::BindReturning(vector<unique_ptr<ParsedExpression>> return
 optional_ptr<CatalogEntry> Binder::GetCatalogEntry(const Identifier &catalog, const Identifier &schema,
                                                    const EntryLookupInfo &lookup_info,
                                                    OnEntryNotFound on_entry_not_found) {
-	return entry_retriever.GetEntry(
+	return GetCatalogEntry(
 	    EntryLookupInfo(lookup_info, QualifiedName(catalog, schema, lookup_info.GetEntryIdentifier())),
 	    on_entry_not_found);
 }
 
 optional_ptr<CatalogEntry> Binder::GetCatalogEntry(const EntryLookupInfo &lookup_info,
                                                    OnEntryNotFound on_entry_not_found) {
+	auto scoped_macro = FindScopedMacro(lookup_info);
+	if (scoped_macro) {
+		return scoped_macro;
+	}
 	return entry_retriever.GetEntry(lookup_info, on_entry_not_found);
+}
+
+optional_ptr<CatalogEntry> Binder::FindScopedMacro(const EntryLookupInfo &lookup_info) {
+	auto lookup_type = lookup_info.GetCatalogType();
+	if (lookup_type != CatalogType::SCALAR_FUNCTION_ENTRY && lookup_type != CatalogType::AGGREGATE_FUNCTION_ENTRY &&
+	    lookup_type != CatalogType::TABLE_FUNCTION_ENTRY) {
+		return nullptr;
+	}
+	if (!IsInvalidCatalog(lookup_info.GetCatalog()) || !IsInvalidSchema(lookup_info.GetSchema())) {
+		// scoped macros cannot be qualified
+		return nullptr;
+	}
+	// a scalar macro shadows the scalar and aggregate functions of its name, like a catalog macro
+	auto macro_type =
+	    lookup_type == CatalogType::TABLE_FUNCTION_ENTRY ? CatalogType::TABLE_MACRO_ENTRY : CatalogType::MACRO_ENTRY;
+	optional_ptr<Binder> current = this;
+	while (current) {
+		if (current->catalog_owned_binding_depth > 0) {
+			// SQL owned by the catalog sees none of the macros visible where it is inlined
+			break;
+		}
+		// the innermost definition wins
+		for (auto it = current->scoped_macros.rbegin(); it != current->scoped_macros.rend(); ++it) {
+			auto &macro = **it;
+			if (macro.type == macro_type && macro.name == lookup_info.GetEntryIdentifier()) {
+				return macro;
+			}
+		}
+		if (current->binder_type == BinderType::VIEW_BINDER || current->hide_enclosing_scoped_macros) {
+			// the body of a view cannot see the macros of the query that references it
+			break;
+		}
+		current = current->parent ? current->parent.get() : current->scoped_macro_scope;
+	}
+	return nullptr;
+}
+
+bool Binder::HasVisibleScopedMacros() {
+	optional_ptr<Binder> current = this;
+	while (current) {
+		if (current->catalog_owned_binding_depth > 0) {
+			return false;
+		}
+		if (!current->scoped_macros.empty()) {
+			return true;
+		}
+		if (current->binder_type == BinderType::VIEW_BINDER || current->hide_enclosing_scoped_macros) {
+			return false;
+		}
+		current = current->parent ? current->parent.get() : current->scoped_macro_scope;
+	}
+	return false;
+}
+
+void Binder::InheritScopedMacros(Binder &scope) {
+	D_ASSERT(!parent);
+	scoped_macro_scope = &scope;
+}
+
+void Binder::HideEnclosingScopedMacros() {
+	hide_enclosing_scoped_macros = true;
+}
+
+void Binder::MarkCatalogOwned(ParsedExpression &expr) {
+	// a work list instead of recursion, the expression tree is user data
+	vector<reference<ParsedExpression>> work;
+	work.emplace_back(expr);
+	while (!work.empty()) {
+		auto &current = work.back().get();
+		work.pop_back();
+		if (current.GetExpressionClass() == ExpressionClass::FUNCTION) {
+			current.Cast<FunctionExpression>().SetCatalogOwned();
+		}
+		ParsedExpressionIterator::EnumerateChildren(current,
+		                                            [&](ParsedExpression &child) { work.emplace_back(child); });
+	}
+}
+
+void Binder::BeginCatalogOwnedBinding() {
+	catalog_owned_binding_depth++;
+}
+
+void Binder::EndCatalogOwnedBinding() {
+	D_ASSERT(catalog_owned_binding_depth > 0);
+	catalog_owned_binding_depth--;
+}
+
+void Binder::AddScopedMacros(const CommonTableExpressionMap &cte_map) {
+	if (cte_map.macros.empty()) {
+		return;
+	}
+	auto &catalog = Catalog::GetSystemCatalog(context);
+	auto &schema = catalog.GetSchema(context, DEFAULT_SCHEMA);
+	for (auto &cte_macro : cte_map.macros) {
+		auto is_table_macro = cte_macro.IsTableMacro();
+		auto info =
+		    make_uniq<CreateMacroInfo>(is_table_macro ? CatalogType::TABLE_MACRO_ENTRY : CatalogType::MACRO_ENTRY);
+		info->SetQualifiedName(QualifiedName(cte_macro.name));
+		vector<vector<LogicalType>> signatures;
+		for (auto &original : cte_macro.functions) {
+			auto function = original->Copy();
+			identifier_map_t<Value> default_values;
+			BindMacroDefinition(*function, info->type, default_values);
+			auto signature = function->types;
+			for (auto &existing : signatures) {
+				if (existing == signature) {
+					throw BinderException(
+					    "Ambiguity in macro overloads - macro %s() has multiple definitions with the same parameters",
+					    cte_macro.name);
+				}
+			}
+			signatures.push_back(std::move(signature));
+			info->macros.push_back(std::move(function));
+		}
+		scoped_macros.push_back(MacroCatalogEntry::Create(catalog, schema, *info));
+	}
 }
 
 //! Create a binder whose catalog search path is anchored to the table's catalog+schema

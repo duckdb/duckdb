@@ -491,14 +491,20 @@ void ColumnData::FetchUpdateRow(TransactionData transaction, row_t row_id, Vecto
 	updates_ref->FetchRows(transaction, &offset, *FlatVector::IncrementalSelectionVector(), 1, result, result_idx);
 }
 
-void ColumnData::UpdateInternal(TransactionData transaction, DuckTableEntry &table_entry,
+bool ColumnData::UpdateInternal(TransactionData transaction, DuckTableEntry &table_entry,
                                 const vector<column_t> &column_path, Vector &update_vector, row_t *row_ids,
-                                idx_t update_count, const Vector &base_vector, idx_t row_group_start) {
+                                idx_t update_count, optional_ptr<const Vector> base_vector, idx_t row_group_start) {
+	if (!base_vector && !updates->may_exist.load(std::memory_order_acquire)) {
+		return false;
+	}
 	optional_ptr<UpdateSegment> segment;
 	{
 		// the segment lives as long as the shared object, so the update can run without this lock
 		lock_guard<mutex> guard(updates->lock);
 		if (!updates->segment) {
+			if (!base_vector) {
+				return false;
+			}
 			// publish before construction so readers synchronize through the lock
 			updates->may_exist.store(true, std::memory_order_release);
 			updates->segment = make_uniq<UpdateSegment>(*this, column_path);
@@ -510,11 +516,14 @@ void ColumnData::UpdateInternal(TransactionData transaction, DuckTableEntry &tab
 			GetStorageManager().MarkInexactStatistics();
 		}
 	}
-	segment->Update(transaction, table_entry, column_path[0], update_vector, row_ids, update_count, base_vector,
-	                row_group_start);
+	if (!segment->Update(transaction, table_entry, column_path[0], update_vector, row_ids, update_count, base_vector,
+	                     row_group_start)) {
+		return false;
+	}
 	if (segment->HasUpdates()) {
 		stats_inexact = true;
 	}
+	return true;
 }
 
 idx_t ColumnData::ScanVector(TransactionData transaction, idx_t vector_index, ColumnScanState &state, Vector &result,
@@ -1031,10 +1040,14 @@ void ColumnData::FetchBaseRows(const row_t *row_ids, idx_t count, Vector &result
 
 void ColumnData::Update(TransactionData transaction, DuckTableEntry &table_entry, const vector<column_t> &column_path,
                         Vector &update_vector, row_t *row_ids, idx_t update_count, idx_t row_group_start) {
+	if (UpdateInternal(transaction, table_entry, column_path, update_vector, row_ids, update_count, nullptr,
+	                   row_group_start)) {
+		return;
+	}
 	Vector base_vector(type, update_count);
 	FetchBaseRows(row_ids, update_count, base_vector, row_group_start);
 
-	UpdateInternal(transaction, table_entry, column_path, update_vector, row_ids, update_count, base_vector,
+	UpdateInternal(transaction, table_entry, column_path, update_vector, row_ids, update_count, &base_vector,
 	               row_group_start);
 }
 

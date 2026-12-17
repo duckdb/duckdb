@@ -156,7 +156,6 @@ void JSONScan::AddReadJSONParameters(TableFunction &table_function) {
 		    .Add("timestamp_format", LogicalType::VARCHAR)
 		    .Add("records", LogicalType::ANY)
 		    .Add("array", LogicalType::BOOLEAN)
-		    .Add("maximum_sample_files", LogicalType::BIGINT)
 		    .Add("case_insensitive_keys", LogicalType::BOOLEAN);
 	});
 }
@@ -342,20 +341,6 @@ bool JSONScan::ParseOption(ClientContext &context, const Identifier &key, const 
 			options.record_type = JSONRecordType::VALUES;
 		} else {
 			throw BinderException("read_json requires \"records\" to be one of ['auto', 'true', 'false'].");
-		}
-		return true;
-	}
-	if (key == "maximum_sample_files") {
-		auto arg = BigIntValue::Get(value);
-		if (arg == -1) {
-			options.maximum_sample_files = NumericLimits<idx_t>::Maximum();
-		} else if (arg > 0) {
-			options.maximum_sample_files = arg;
-		} else {
-			// LCOV_EXCL_START
-			throw BinderException("read_json \"maximum_sample_files\" parameter must be positive, or -1 to remove "
-			                      "the limit on the number of files used to sample \"sample_size\" rows.");
-			// LCOV_EXCL_STOP
 		}
 		return true;
 	}
