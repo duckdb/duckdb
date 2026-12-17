@@ -49,6 +49,17 @@ SELECT count(*) - (SELECT c FROM block_count_before) <= 25 + 15 FROM pragma_meta
 ----
 true
 
+# the old reader still sees its snapshot: t0 without the new inserts, and a table it never read
+query I con1
+SELECT count(*) FROM t0;
+----
+1
+
+query II con1
+SELECT sum(a), sum(b) FROM t999;
+----
+1	2
+
 statement ok con1
 COMMIT;
 
