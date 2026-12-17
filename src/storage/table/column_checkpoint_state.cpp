@@ -35,9 +35,8 @@ void ColumnCheckpointState::InitializeSegmentScan(ColumnScanState &state) {
 	original_column_mutable.InitializeSegmentScan(state);
 }
 
-idx_t ColumnCheckpointState::ScanSegmentRange(TransactionData transaction, ColumnScanState &state, Vector &result,
-                                              idx_t scan_count) {
-	return original_column_mutable.ScanSegmentRange(transaction, state, result, scan_count);
+idx_t ColumnCheckpointState::ScanSegmentRange(ColumnScanState &state, Vector &result, idx_t scan_count) {
+	return original_column_mutable.ScanSegmentRange(state, result, scan_count);
 }
 
 ColumnData &ColumnCheckpointState::GetResultColumn() {

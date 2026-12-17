@@ -247,23 +247,15 @@ void ColumnData::InitializeScan(ColumnScanState &state) {
 	InitializeSegmentScan(state);
 }
 
-idx_t ColumnData::ScanSegmentRange(TransactionData transaction, ColumnScanState &state, Vector &result,
-                                   idx_t scan_count) {
+idx_t ColumnData::ScanSegmentRange(ColumnScanState &state, Vector &result, idx_t scan_count) {
 	const idx_t start_row = state.offset_in_column;
 	if (state.initialized && start_row < count &&
 	    start_row == state.current->GetRowStart() + state.current->GetNode().count) {
 		// the caller is done with the chunk that finished this segment: unpin it before the next one is pinned
 		ColumnData::InitializeScanWithOffset(state, start_row);
 	}
-	const idx_t scanned = ScanVector(state, result, scan_count, ScanVectorType::SCAN_FLAT_VECTOR);
-	if (scanned == 0) {
-		return scanned;
-	}
-	auto updates_ref = GetUpdates();
-	if (updates_ref) {
-		updates_ref->FetchRange(transaction, start_row, scanned, result);
-	}
-	return scanned;
+	// the overrides of ScanCount also scan the validity and the children, which the checkpoint scans separately
+	return ColumnData::ScanCount(state, result, scan_count);
 }
 
 void ColumnData::InitializeSegmentScan(ColumnScanState &state) {

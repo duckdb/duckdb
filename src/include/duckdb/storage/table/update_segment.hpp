@@ -115,8 +115,8 @@ public:
 	typedef void (*rollback_update_function_t)(UpdateInfo &root, UpdateInfo &rollback_info);
 	typedef void (*fetch_update_function_t)(const SnapshotView &view, UpdateInfo &info, Vector &result);
 	typedef void (*fetch_committed_function_t)(UpdateInfo &root, UpdateInfo &info, Vector &result);
-	typedef void (*fetch_range_function_t)(optional_ptr<const SnapshotView> view, UpdateInfo &info, idx_t start,
-	                                       idx_t end, idx_t result_offset, Vector &result);
+	typedef void (*fetch_range_function_t)(const SnapshotView &view, UpdateInfo &info, idx_t start, idx_t end,
+	                                       idx_t result_offset, Vector &result);
 	typedef void (*fetch_rows_function_t)(const SnapshotView &view, UpdateInfo &info, const idx_t *offsets,
 	                                      const SelectionVector &sel, idx_t fetch_offset, idx_t count,
 	                                      idx_t vector_offset, Vector &result, idx_t result_offset);
@@ -140,8 +140,6 @@ private:
 	store_base_values_function_t store_base_values_function;
 
 private:
-	void FetchRangeInternal(optional_ptr<const SnapshotView> view, idx_t start_row, idx_t count, Vector &result,
-	                        idx_t result_offset);
 	UndoBufferPointer GetUpdateNode(StorageLockKey &lock, idx_t vector_idx) const;
 	bool IsUnused(StorageLockKey &lock, VisibilityBound base_bound) const;
 	void InitializeUpdateInfo(idx_t vector_idx);
