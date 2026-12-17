@@ -1,4 +1,5 @@
 #include "catch.hpp"
+#include "duckdb/common/types/selection_vector.hpp"
 #include "duckdb/common/types/validity_mask.hpp"
 
 #include <random>
@@ -117,4 +118,57 @@ TEST_CASE("ValidityArray packs boolean lanes in order and clears tail padding", 
 	all_valid.Pack(packed, 19);
 	REQUIRE(packed.Capacity() == 19);
 	REQUIRE(packed.CannotHaveNull());
+}
+
+TEST_CASE("Unaligned identity CopySel preserves a lazy destination and surrounding rows", "[validity]") {
+	ValidityMask source(192), target(192);
+	source.SetInvalid(0);
+	SelectionVector identity;
+	target.CopySel(source, identity, 5, 17, 133);
+	REQUIRE(target.CannotHaveNull());
+
+	source.SetInvalid(137);
+	target.CopySel(source, identity, 5, 17, 133);
+	REQUIRE_FALSE(target.RowIsValid(149));
+	REQUIRE(target.CountValid(192) == 191);
+
+	target.SetInvalid(16);
+	target.SetInvalid(150);
+	target.CopySel(source, identity, 5, 17, 133);
+	for (idx_t i = 0; i < target.Capacity(); ++i) {
+		REQUIRE(target.RowIsValid(i) == (i != 16 && i != 149 && i != 150));
+	}
+}
+
+TEST_CASE("Unaligned identity CopySel retains row order for shared bitmap storage", "[validity]") {
+	constexpr idx_t size = 192;
+	std::mt19937_64 rng(54);
+	for (bool borrowed : {false, true}) {
+		auto source = MakeMask(size, rng);
+		ValidityMask target = borrowed ? ValidityMask(source.GetData(), size) : source;
+		ValidityMask expected(source, size);
+		for (idx_t i = 0; i < 129; ++i) {
+			expected.Set(17 + i, expected.RowIsValid(5 + i));
+		}
+		SelectionVector identity;
+		target.CopySel(source, identity, 5, 17, 129);
+		for (idx_t i = 0; i < size; ++i) {
+			REQUIRE(target.RowIsValid(i) == expected.RowIsValid(i));
+		}
+	}
+}
+
+TEST_CASE("Unaligned identity CopySel can read a borrowed view of a cached bitmap", "[validity]") {
+	constexpr idx_t size = 130;
+	if (ValidityMask::ValidityMaskSize(size) > ValidityMask::STANDARD_MASK_SIZE) {
+		return;
+	}
+	ValidityMask target(size);
+	target.SetInvalid(1);
+	ValidityMask source(target.GetData(), size);
+	target.ResetForCache(size);
+	SelectionVector identity;
+	target.CopySel(source, identity, 1, 66, 64);
+	REQUIRE_FALSE(target.RowIsValid(66));
+	REQUIRE(target.CountValid(size) == size - 1);
 }

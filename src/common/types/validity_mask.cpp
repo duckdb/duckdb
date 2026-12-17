@@ -139,24 +139,6 @@ void ValidityMask::CopyRange(const ValidityMask &other, idx_t count) {
 	CopySel(other, *FlatVector::IncrementalSelectionVector(), 0, 0, count);
 }
 
-void ValidityMask::CopySel(const ValidityMask &other, const SelectionVector &sel, idx_t source_offset,
-                           idx_t target_offset, idx_t copy_count) {
-	if (!other.IsMaskSet() && !IsMaskSet()) {
-		// no need to copy anything if neither has any null values
-		return;
-	}
-
-	if (!sel.IsSet() && IsAligned(source_offset) && IsAligned(target_offset)) {
-		// common case where we are shifting into an aligned mask using a flat vector
-		SliceInPlace(other, target_offset, source_offset, copy_count);
-		return;
-	}
-	for (idx_t i = 0; i < copy_count; i++) {
-		auto source_idx = sel.get_index(source_offset + i);
-		Set(target_offset + i, other.RowIsValid(source_idx));
-	}
-}
-
 //! Returns the validity of rows [source_idx, source_idx + rows) in the lowest bits, with 0 < rows <= BITS_PER_VALUE
 static validity_t ReadValidityEntry(const validity_t *source, idx_t source_idx, idx_t rows) {
 	D_ASSERT(rows > 0 && rows <= ValidityMask::BITS_PER_VALUE);
@@ -167,6 +149,50 @@ static validity_t ReadValidityEntry(const validity_t *source, idx_t source_idx, 
 		result |= entry[1] << (ValidityMask::BITS_PER_VALUE - shift);
 	}
 	return result;
+}
+
+void ValidityMask::CopySel(const ValidityMask &other, const SelectionVector &sel, idx_t source_offset,
+                           idx_t target_offset, idx_t copy_count) {
+	if (!other.IsMaskSet() && !IsMaskSet()) {
+		// no need to copy anything if neither has any null values
+		return;
+	}
+
+	if (!sel.IsSet()) {
+		if (IsAligned(source_offset) && IsAligned(target_offset)) {
+			SliceInPlace(other, target_offset, source_offset, copy_count);
+			return;
+		}
+		// A logically all-valid mask can still retain an allocation that a borrowed source references.
+		if (copy_count >= BITS_PER_VALUE &&
+		    (other.CannotHaveNull() || (CannotHaveNull() && !validity_data) ||
+		     (validity_data && other.validity_data && validity_data.get() != other.validity_data.get()))) {
+			D_ASSERT(target_offset <= capacity && copy_count <= capacity - target_offset);
+			D_ASSERT(other.CannotHaveNull() ||
+			         (source_offset <= other.capacity && copy_count <= other.capacity - source_offset));
+			if (CannotHaveNull()) {
+				// Skip the all-valid prefix before allocating a destination bitmap.
+				idx_t skipped = 0;
+				while (skipped < copy_count) {
+					const auto rows = MinValue(copy_count - skipped, BITS_PER_VALUE);
+					const auto bits = ReadValidityEntry(other.GetData(), source_offset + skipped, rows);
+					if (~bits & EntryWithValidBits(rows)) {
+						break;
+					}
+					skipped += rows;
+				}
+				source_offset += skipped;
+				target_offset += skipped;
+				copy_count -= skipped;
+			}
+			SliceInPlace(other, target_offset, source_offset, copy_count);
+			return;
+		}
+	}
+	for (idx_t i = 0; i < copy_count; i++) {
+		auto source_idx = sel.get_index(source_offset + i);
+		Set(target_offset + i, other.RowIsValid(source_idx));
+	}
 }
 
 void ValidityMask::SliceInPlace(const ValidityMask &other, idx_t target_offset, idx_t source_offset, idx_t count) {
