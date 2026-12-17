@@ -554,3 +554,14 @@ TEST_CASE("Stable C++API: RenderBox limit yields an approximate '? rows' footer"
 	auto exact = conn.Execute("SELECT i FROM range(21) t(i)").RenderBox();
 	REQUIRE_FALSE(Contains(exact, "? rows"));
 }
+TEST_CASE("Stable C++API: QueryResult::Materialize hands over the rows as a collection", "[cpp_api][query_result]") {
+	using namespace duckdb::cxx;
+
+	auto db = Instance(":memory:");
+	auto conn = db.Connect();
+	auto result = conn.Execute("SELECT range AS i FROM range(50000)");
+	auto collection = result.Materialize();
+	REQUIRE(collection.GetRowCount() == 50000);
+	// the result is at its end
+	REQUIRE(result.Materialize().GetRowCount() == 0);
+}

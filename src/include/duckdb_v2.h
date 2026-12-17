@@ -18988,6 +18988,40 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_result_drain(duckdb_v2_result_handle resu
 
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
 /*!
+ * Runs the result to completion and hands over its rows as a column data collection.
+ *
+ * For a caller that wants all rows of a result at hand: to show the first and the last of them, to count them, or to
+ * read them more than once. Called before the result is stepped, the engine keeps the rows as the query produces them,
+ * on the threads that produce them, with no copy in between. That is the difference to fetching the chunks of the
+ * stream and appending them with column_data_collection_append, where each chunk passes through the buffer of the
+ * stream and a single thread collects them.
+ *
+ * Blocks until the statement has ended, so every side effect is applied. The collection holds the rows that were not
+ * read yet, in the order result_fetch_chunk gives them: all of them for a result that was not stepped, and the
+ * remaining ones otherwise, which are then collected chunk by chunk. A CHANGED_ROWS result gives its single Count row.
+ * Afterwards the result is at its end: result_fetch_chunk reports end-of-stream and the metadata getters keep working.
+ *
+ * `*out_collection` is owned by the caller and independent of the result: destroy it with
+ * column_data_collection_destroy, before the instance. Its columns are those of the result's schema.
+ *
+ * Cancellation surfaces as ERROR_RUNTIME_INTERRUPT; errors are sticky, and on failure `*out_collection` is set to
+ * nullptr. A result in the Arrow format is rejected with ERROR_INPUT_INVALID.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param result The result to materialize.
+ * @param out_collection Receives an owned collection of the rows.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via error_info_destroy.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_result_materialize(duckdb_v2_result_handle result,
+                                                          duckdb_v2_column_data_collection_handle *out_collection,
+                                                          duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
  * Returns the shape of the result: query, changed rows, or nothing.
  *
  * QUERY_RESULT for statements that produce rows (SELECT, RETURNING, EXPLAIN), CHANGED_ROWS for an INSERT, UPDATE, or

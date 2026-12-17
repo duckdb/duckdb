@@ -254,6 +254,48 @@ DUCKDB_V2_RESULT_STEP_STATUS ResultWrapperV2::StepInternal(unique_ptr<typename F
 	return DUCKDB_V2_RESULT_STEP_STATUS_WAITING;
 }
 
+unique_ptr<ColumnDataCollection> ResultWrapperV2::Materialize() {
+	if (format && !format->Is<ChunkFormat>()) {
+		throw InvalidInputException("duckdb_v2_result_materialize: the result is not in the chunk format");
+	}
+	if (state == State::PENDING) {
+		// No row was handed out, so the engine can still keep the rows where the query produces them
+		unique_ptr<ColumnDataCollection> collection;
+		bool failed = false;
+		ErrorData failure;
+		try {
+			handle->Complete();
+			if (handle->HasError()) {
+				failed = true;
+				failure = handle->GetErrorObject();
+			} else {
+				CaptureMetadata();
+				collection = handle->TakeCollection<ChunkFormat>();
+			}
+		} catch (std::exception &ex) {
+			failed = true;
+			failure = ErrorData(ex);
+		}
+		if (failed) {
+			// throws, unless the caller cancelled
+			HandleExecutionError(std::move(failure));
+			throw InterruptException();
+		}
+		handle.reset();
+		state = State::FINISHED;
+		return collection;
+	}
+	// Rows were read already, or the result ended: collect what is left. Throws for a result that failed or was
+	// cancelled.
+	auto first = FetchBlocking<ChunkFormat>();
+	RequireMetadata();
+	auto collection = make_uniq<ColumnDataCollection>(BufferManager::GetBufferManager(*context), types);
+	for (auto chunk = std::move(first); chunk; chunk = FetchBlocking<ChunkFormat>()) {
+		collection->Append(*chunk);
+	}
+	return collection;
+}
+
 void ResultWrapperV2::Wait() {
 	// Unlike ExecuteTask, the engine's WaitForTask performs no
 	// executability check and dereferences the context's active query
@@ -466,6 +508,15 @@ DUCKDB_V2_ERROR duckdb_v2_result_drain(duckdb_v2_result_handle result, idx_t *ou
 	DUCKDB_CHECK_ARG(result);
 	DUCKDB_CHECK_ARG(out_rows_changed);
 	return WithErrorHandler(err, [&]() { *out_rows_changed = Convert(result)->Drain<duckdb::ChunkFormat>(); });
+}
+
+DUCKDB_V2_ERROR duckdb_v2_result_materialize(duckdb_v2_result_handle result,
+                                             duckdb_v2_column_data_collection_handle *out_collection,
+                                             duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(out_collection);
+	*out_collection = nullptr;
+	DUCKDB_CHECK_ARG(result);
+	return WithErrorHandler(err, [&]() { *out_collection = Convert(Convert(result)->Materialize().release()); });
 }
 
 DUCKDB_V2_ERROR duckdb_v2_result_render_box(duckdb_v2_result_handle *result, idx_t max_rows, idx_t max_width,
