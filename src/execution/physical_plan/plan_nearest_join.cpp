@@ -99,8 +99,9 @@ static PhysicalOperator &ScanNearestJoinSide(PhysicalPlanGenerator &planner, Nea
 	return scan;
 }
 
-//! Scans the columns of a side that the pairs need: [row number, ranking columns]
-static PhysicalOperator &ScanNearestJoinRankingColumns(PhysicalPlanGenerator &planner, NearestJoinSide &side) {
+//! Scans the columns of a side that the pairs need: [row number, ranking columns, keys]
+static PhysicalOperator &ScanNearestJoinRankingColumns(PhysicalPlanGenerator &planner, NearestJoinSide &side,
+                                                       vector<unique_ptr<Expression>> keys) {
 	auto &scan = ScanNearestJoinSide(planner, side);
 	auto &input_types = scan.GetTypes();
 	vector<LogicalType> types;
@@ -110,6 +111,10 @@ static PhysicalOperator &ScanNearestJoinRankingColumns(PhysicalPlanGenerator &pl
 	for (auto column : side.ranking_columns) {
 		types.push_back(input_types[column]);
 		select_list.push_back(make_uniq<BoundReferenceExpression>(input_types[column], column));
+	}
+	for (auto &key : keys) {
+		types.push_back(key->GetReturnType());
+		select_list.push_back(std::move(key));
 	}
 	auto &result =
 	    planner.Make<PhysicalProjection>(std::move(types), std::move(select_list), scan.estimated_cardinality);
@@ -282,7 +287,7 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalNearestJoin &op) {
 	//		         |
 	//		         ∏ left row number, right row number, ranking
 	//		         |
-	//		         × ── ranking columns of L, ranking columns of R
+	//		         × ── ranking columns of L, ranking columns of R (joined on the keys, if any)
 	D_ASSERT(op.children.size() == 2);
 	D_ASSERT(op.join_type == JoinType::INNER || op.join_type == JoinType::LEFT);
 
@@ -308,10 +313,22 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalNearestJoin &op) {
 	auto left_side = PlanNearestJoinSide(*this, context, left, left_ranking_columns);
 	auto right_side = PlanNearestJoinSide(*this, context, right, right_ranking_columns);
 
-	// pair the rows, the cross product keeps the smaller side
+	// the keys of a side refer to the columns of that side
+	vector<unique_ptr<Expression>> left_keys;
+	vector<unique_ptr<Expression>> right_keys;
+	for (idx_t i = 0; i < op.KeyCount(); i++) {
+		left_keys.push_back(op.GetLeftKey(i).Copy());
+		right_keys.push_back(ExpressionIterator::PreorderReplace<BoundReferenceExpression>(
+		    op.GetRightKey(i).Copy(),
+		    [&](const BoundReferenceExpression &ref) { return ref.WithIndex(ref.Index() - left_count); }));
+	}
+	const auto left_key_offset = 1 + left_side.ranking_columns.size();
+	const auto right_key_offset = 1 + right_side.ranking_columns.size();
+
+	// pair the rows that agree on the keys, the smaller side is kept
 	const bool build_left = left.estimated_cardinality < right.estimated_cardinality;
-	auto &left_pairs = ScanNearestJoinRankingColumns(*this, left_side);
-	auto &right_pairs = ScanNearestJoinRankingColumns(*this, right_side);
+	auto &left_pairs = ScanNearestJoinRankingColumns(*this, left_side, std::move(left_keys));
+	auto &right_pairs = ScanNearestJoinRankingColumns(*this, right_side, std::move(right_keys));
 	auto &probe = build_left ? right_pairs : left_pairs;
 	auto &build = build_left ? left_pairs : right_pairs;
 	auto product_types = probe.GetTypes();
@@ -319,7 +336,23 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalNearestJoin &op) {
 	product_types.insert(product_types.end(), build.GetTypes().begin(), build.GetTypes().end());
 	const auto left_offset = build_left ? build_offset : 0;
 	const auto right_offset = build_left ? 0 : build_offset;
-	auto &product = Make<PhysicalCrossProduct>(product_types, probe, build, cardinality);
+	optional_ptr<PhysicalOperator> product;
+	if (op.HasKeys()) {
+		const auto probe_key_offset = build_left ? right_key_offset : left_key_offset;
+		const auto build_key_offset = build_left ? left_key_offset : right_key_offset;
+		LogicalComparisonJoin join_op(JoinType::INNER);
+		join_op.types = product_types;
+		vector<JoinCondition> conditions;
+		for (idx_t i = 0; i < op.KeyCount(); i++) {
+			auto &key_type = probe.GetTypes()[probe_key_offset + i];
+			conditions.emplace_back(make_uniq<BoundReferenceExpression>(key_type, probe_key_offset + i),
+			                        make_uniq<BoundReferenceExpression>(key_type, build_key_offset + i),
+			                        ExpressionType::COMPARE_NOT_DISTINCT_FROM);
+		}
+		product = Make<PhysicalHashJoin>(join_op, probe, build, std::move(conditions), JoinType::INNER, cardinality);
+	} else {
+		product = Make<PhysicalCrossProduct>(product_types, probe, build, cardinality);
+	}
 
 	// rank the pairs, the ranking refers to [left, right]
 	auto ranking = ExpressionIterator::PreorderReplace<BoundReferenceExpression>(
@@ -335,7 +368,7 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalNearestJoin &op) {
 	pair_list.push_back(CreateRowNumberReference(right_offset));
 	pair_list.push_back(std::move(ranking));
 	reference<PhysicalOperator> pairs = Make<PhysicalProjection>(pair_types, std::move(pair_list), cardinality);
-	pairs.get().children.push_back(product);
+	pairs.get().children.push_back(*product);
 
 	// right rows with a NULL ranking only match if include_null_rankings is set
 	if (!op.include_null_rankings) {

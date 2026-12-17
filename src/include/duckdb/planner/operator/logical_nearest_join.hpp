@@ -47,6 +47,15 @@ public:
 	//! The ranking expression, stored in expressions[0], referencing columns of both children
 	const Expression &GetRanking() const;
 	unique_ptr<Expression> &GetRankingMutable();
+	//! A left row is only ranked against the right rows that are not distinct from it in every key. The keys follow
+	//! the ranking in expressions, as pairs of an expression on the left child and one on the right child.
+	idx_t KeyCount() const;
+	bool HasKeys() const {
+		return KeyCount() > 0;
+	}
+	const Expression &GetLeftKey(idx_t index) const;
+	const Expression &GetRightKey(idx_t index) const;
+	void AddKey(unique_ptr<Expression> left, unique_ptr<Expression> right);
 
 	//! If the ranking is a function call with exactly one argument referencing the left child, one argument
 	//! referencing the right child and only constant other arguments, returns it and the indexes of those arguments

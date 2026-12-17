@@ -18,13 +18,9 @@
 #include "duckdb/planner/query_node/bound_select_node.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
-#include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
-#include "duckdb/planner/operator/logical_filter.hpp"
-#include "duckdb/planner/operator/logical_limit.hpp"
+#include "duckdb/planner/operator/logical_dummy_scan.hpp"
 #include "duckdb/planner/operator/logical_nearest_join.hpp"
-#include "duckdb/planner/operator/logical_order.hpp"
-#include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 
 namespace duckdb {
@@ -149,17 +145,6 @@ BoundStatement Binder::BindJoin(Binder &parent_binder, TableRef &ref) {
 	return result;
 }
 
-//! The name under which the target of a NEAREST BY join remains visible to the outer query
-static Identifier GetNearestTargetAlias(const TableRef &target) {
-	if (!target.alias.empty()) {
-		return target.alias;
-	}
-	if (target.type == TableReferenceType::BASE_TABLE) {
-		return target.Cast<BaseTableRef>().Table();
-	}
-	return Identifier();
-}
-
 BoundStatement Binder::BindNearestJoin(JoinRef &ref) {
 	auto join = make_uniq<BoundJoinRef>(JoinRefType::REGULAR);
 	join->type = ref.type;
@@ -198,11 +183,22 @@ BoundStatement Binder::BindNearestJoin(JoinRef &ref) {
 	BoundStatement result;
 	result.types = join->left.types;
 	result.names = join->left.names;
+	result.types.insert(result.types.end(), join->right.types.begin(), join->right.types.end());
+	result.names.insert(result.names.end(), join->right.names.begin(), join->right.names.end());
+	if (ref.type == JoinType::LEFT) {
+		for (auto &binding : right_binder.bind_context.GetBindingsList()) {
+			binding->SetNullExtended(*join->right.plan);
+		}
+	}
+	bind_context.AddContext(std::move(left_binder.bind_context));
+	bind_context.AddContext(std::move(right_binder.bind_context));
+
 	// A LogicalNearestJoin ranks the pairs of two independent inputs, and evaluates the ranking once per pair.
 	// A ranking that does not reference the left side only has to rank the target once.
-	const bool plan_operator = join->lateral && !correlated_target && !references_parent && !ranking->HasSubquery() &&
-	                           !ranking->IsVolatile() && LogicalNearestJoin::SupportsTarget(*join->right.plan);
-	if (plan_operator) {
+	const bool independent_inputs = join->lateral && !correlated_target && !references_parent &&
+	                                !ranking->HasSubquery() && !ranking->IsVolatile() &&
+	                                LogicalNearestJoin::SupportsTarget(*join->right.plan);
+	if (independent_inputs) {
 		ExpressionIterator::VisitExpressionMutable<BoundColumnRefExpression>(
 		    ranking, [&](BoundColumnRefExpression &col, unique_ptr<Expression> &expr) {
 			    if (col.Depth() == 1) {
@@ -214,86 +210,19 @@ BoundStatement Binder::BindNearestJoin(JoinRef &ref) {
 		                                                  ref.nearest_order_type, ref.nearest_approx);
 		nearest_join->children.push_back(std::move(join->left.plan));
 		nearest_join->children.push_back(std::move(join->right.plan));
-		if (ref.type == JoinType::LEFT) {
-			for (auto &binding : right_binder.bind_context.GetBindingsList()) {
-				binding->SetNullExtended(*nearest_join->children[1]);
-			}
-		}
-		bind_context.AddContext(std::move(left_binder.bind_context));
-		bind_context.AddContext(std::move(right_binder.bind_context));
-		result.types.insert(result.types.end(), join->right.types.begin(), join->right.types.end());
-		result.names.insert(result.names.end(), join->right.names.begin(), join->right.names.end());
 		result.plan = std::move(nearest_join);
 		return result;
 	}
 
-	// Otherwise join the left side with the top-k rows of the target, like the lateral join
-	//   <left> JOIN (SELECT * FROM <target> WHERE <ranking> IS NOT NULL
-	//                ORDER BY <ranking> LIMIT <k>) <target_alias> ON TRUE
-	StarExpression star;
-	vector<unique_ptr<ParsedExpression>> target_columns;
-	right_binder.bind_context.GenerateAllColumnExpressions(star, target_columns);
-	vector<Identifier> target_names;
-	vector<LogicalType> target_types;
-	vector<unique_ptr<Expression>> select_list;
-	ExpressionBinder target_binder(right_binder, context);
-	for (auto &column : target_columns) {
-		auto bound_column = target_binder.Bind(*column);
-		target_names.push_back(column->GetName());
-		target_types.push_back(bound_column->GetReturnType());
-		select_list.push_back(std::move(bound_column));
-	}
-	const auto ranking_type = ranking->GetReturnType();
-	const auto projection_index = GenerateTableIndex();
-	const ColumnBinding ranking_binding(projection_index, ProjectionIndex(select_list.size()));
+	// Otherwise the target is ranked for every left row, by a lateral join with the nearest rows of a single row
+	//   <left> JOIN LATERAL (<one row> NEAREST <target>) ON TRUE
 	PlanSubqueries(ranking, join->right.plan);
-	select_list.push_back(std::move(ranking));
-	unique_ptr<LogicalOperator> target = make_uniq<LogicalProjection>(projection_index, std::move(select_list));
-	target->AddChild(std::move(join->right.plan));
-
-	auto is_not_null = make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_IS_NOT_NULL, LogicalType::BOOLEAN);
-	is_not_null->GetChildrenMutable().push_back(make_uniq<BoundColumnRefExpression>(ranking_type, ranking_binding));
-	auto filter = make_uniq<LogicalFilter>(std::move(is_not_null));
-	filter->AddChild(std::move(target));
-
-	unique_ptr<Expression> sort_key = make_uniq<BoundColumnRefExpression>(ranking_type, ranking_binding);
-	ExpressionBinder::PushCollation(context, sort_key, ranking_type);
-	vector<BoundOrderByNode> orders;
-	orders.emplace_back(ref.nearest_order_type, OrderByNullType::NULLS_LAST, std::move(sort_key));
-	auto order = make_uniq<LogicalOrder>(std::move(orders));
-	order->AddChild(std::move(filter));
-	auto limit = make_uniq<LogicalLimit>(BoundLimitNode::ConstantValue(NumericCast<int64_t>(ref.nearest_count)),
-	                                     BoundLimitNode());
-	limit->AddChild(std::move(order));
-
-	const auto target_index = GenerateTableIndex();
-	vector<unique_ptr<Expression>> output_list;
-	for (idx_t i = 0; i < target_types.size(); i++) {
-		output_list.push_back(
-		    make_uniq<BoundColumnRefExpression>(target_types[i], ColumnBinding(projection_index, ProjectionIndex(i))));
-	}
-	join->right.plan = make_uniq<LogicalProjection>(target_index, std::move(output_list));
-	join->right.plan->AddChild(std::move(limit));
+	auto nearest_join = make_uniq<LogicalNearestJoin>(JoinType::INNER, std::move(ranking), ref.nearest_count,
+	                                                  ref.nearest_order_type, ref.nearest_approx);
+	nearest_join->children.push_back(make_uniq<LogicalDummyScan>(GenerateTableIndex()));
+	nearest_join->children.push_back(std::move(join->right.plan));
+	join->right.plan = std::move(nearest_join);
 	join->condition = make_uniq<BoundConstantExpression>(Value::BOOLEAN(true));
-
-	auto target_alias = GetNearestTargetAlias(*ref.right);
-	if (target_alias.empty()) {
-		auto index = unnamed_subquery_index++;
-		target_alias = "unnamed_subquery";
-		if (index > 1) {
-			target_alias = Identifier(target_alias + to_string(index));
-		}
-	}
-	bind_context.AddContext(std::move(left_binder.bind_context));
-	target_names = BindContext::AliasColumnNames(target_alias, target_names, vector<Identifier>());
-	bind_context.AddGenericBinding(target_index, target_alias, target_names, target_types);
-	if (ref.type == JoinType::LEFT) {
-		for (auto &binding : bind_context.GetBindingsList()) {
-			if (binding->GetIndex() == target_index) {
-				binding->SetNullExtended(*join->right.plan);
-			}
-		}
-	}
 	// correlations with the parent binder, the lateral binder adds a level to those of the right side
 	for (const auto &col : left_binder.correlated_columns) {
 		if (col.depth >= 1) {
@@ -306,8 +235,6 @@ BoundStatement Binder::BindNearestJoin(JoinRef &ref) {
 			AddCorrelatedColumn(col);
 		}
 	}
-	result.types.insert(result.types.end(), target_types.begin(), target_types.end());
-	result.names.insert(result.names.end(), target_names.begin(), target_names.end());
 	result.plan = CreatePlan(*join);
 	return result;
 }

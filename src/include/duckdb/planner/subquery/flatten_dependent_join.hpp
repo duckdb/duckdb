@@ -132,6 +132,7 @@ private:
 	                                     vector<ColumnBinding> state);
 	UnnestingState PushDownJoin(unique_ptr<LogicalOperator> &plan, bool propagate_null_values,
 	                            vector<ColumnBinding> state);
+	UnnestingState PushDownNearestJoin(unique_ptr<LogicalOperator> &plan, vector<ColumnBinding> state);
 	UnnestingState PushDownLimit(unique_ptr<LogicalOperator> &plan, bool propagate_null_values,
 	                             vector<ColumnBinding> state);
 	UnnestingState PushDownWindow(unique_ptr<LogicalOperator> &plan, bool propagate_null_values,

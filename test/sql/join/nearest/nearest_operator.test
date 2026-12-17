@@ -38,11 +38,11 @@ EXPLAIN SELECT q.id, t.y FROM lnums q INNER JOIN rnums t NEAREST 2 BY DISTANCE a
 ----
 logical_opt	<REGEX>:.*Filter.*Nearest Join.*
 
-# A target that references the left side is planned as a lateral join instead
+# A target that references the left side is ranked per left row
 query II
 EXPLAIN SELECT q.id, t.y FROM lnums q JOIN LATERAL (SELECT * FROM rnums WHERE y > q.x) t NEAREST 1 BY DISTANCE abs(q.x - t.y);
 ----
-logical_opt	<!REGEX>:.*Nearest Join.*
+logical_opt	<REGEX>:.*Nearest Join.*Keys:.*IS NOT DISTINCT FROM.*
 
 # The order of the target is not used
 query II

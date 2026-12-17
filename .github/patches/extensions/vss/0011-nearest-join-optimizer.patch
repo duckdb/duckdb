@@ -1091,8 +1091,8 @@ index ab50b8d..e71b035 100644
 -		auto origin = resolve(db);
 -		if (origin.kind == ArgMinOrigin::Kind::UNKNOWN) {
 +		auto &join = plan->Cast<LogicalNearestJoin>();
-+		// the index join emits nothing for left rows without a match, and only ranks by ascending distance
-+		if (join.join_type != JoinType::INNER || join.include_null_rankings ||
++		// the index join ranks the whole table by ascending distance, and emits nothing for unmatched left rows
++		if (join.join_type != JoinType::INNER || join.include_null_rankings || join.HasKeys() ||
 +		    join.order_type != OrderType::ASCENDING) {
  			return false;
  		}

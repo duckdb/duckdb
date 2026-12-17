@@ -2,7 +2,7 @@
 # description: The inputs of a NEAREST BY join are bound once, so a table function argument is evaluated once
 # group: [nearest]
 
-# a ranking with a subquery is not planned as a LogicalNearestJoin
+# a ranking with a subquery ranks the target for every left row
 statement ok
 CREATE SEQUENCE bind_seq;
 

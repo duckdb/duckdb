@@ -49,13 +49,33 @@ void LogicalNearestJoin::ResolveTypes() {
 }
 
 const Expression &LogicalNearestJoin::GetRanking() const {
-	D_ASSERT(expressions.size() == 1);
+	D_ASSERT(expressions.size() % 2 == 1);
 	return *expressions[0];
 }
 
 unique_ptr<Expression> &LogicalNearestJoin::GetRankingMutable() {
-	D_ASSERT(expressions.size() == 1);
+	D_ASSERT(expressions.size() % 2 == 1);
 	return expressions[0];
+}
+
+idx_t LogicalNearestJoin::KeyCount() const {
+	D_ASSERT(expressions.size() % 2 == 1);
+	return expressions.size() / 2;
+}
+
+const Expression &LogicalNearestJoin::GetLeftKey(idx_t index) const {
+	D_ASSERT(index < KeyCount());
+	return *expressions[1 + 2 * index];
+}
+
+const Expression &LogicalNearestJoin::GetRightKey(idx_t index) const {
+	D_ASSERT(index < KeyCount());
+	return *expressions[2 + 2 * index];
+}
+
+void LogicalNearestJoin::AddKey(unique_ptr<Expression> left, unique_ptr<Expression> right) {
+	expressions.push_back(std::move(left));
+	expressions.push_back(std::move(right));
 }
 
 InsertionOrderPreservingMap<string> LogicalNearestJoin::ParamsToString() const {
@@ -63,6 +83,14 @@ InsertionOrderPreservingMap<string> LogicalNearestJoin::ParamsToString() const {
 	result["Join Type"] = EnumUtil::ToString(join_type);
 	result["Ranking"] = StringUtil::Format(
 	    "%s %s", order_type == OrderType::DESCENDING ? "BY SIMILARITY" : "BY DISTANCE", GetRanking().ToString());
+	if (HasKeys()) {
+		vector<string> keys;
+		for (idx_t i = 0; i < KeyCount(); i++) {
+			keys.push_back(
+			    StringUtil::Format("%s IS NOT DISTINCT FROM %s", GetLeftKey(i).ToString(), GetRightKey(i).ToString()));
+		}
+		result["Keys"] = StringUtil::Join(keys, "\n");
+	}
 	result["Count"] = to_string(nearest_count);
 	result["Mode"] = approx ? "APPROX" : "EXACT";
 	if (include_null_rankings) {

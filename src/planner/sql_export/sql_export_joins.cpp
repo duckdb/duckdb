@@ -3,6 +3,7 @@
 #include "duckdb/planner/sql_export/logical_plan_sql_exporter_internal.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression/comparison_expression.hpp"
+#include "duckdb/parser/expression/conjunction_expression.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/query_node/select_node.hpp"
 #include "duckdb/parser/tableref/joinref.hpp"
@@ -163,12 +164,12 @@ static LogicalPlanSQLExportResult ExportJoin(LogicalOperator &op, LogicalPlanSQL
 			left_plain = nullptr;
 		}
 	}
-	// NEAREST BY joins that include NULL rankings or output the ranking are exported as a lateral join against the
-	// top-k rows of the target
+	// NEAREST BY joins that include NULL rankings, output the ranking or have keys are exported as a lateral join
+	// against the top-k rows of the target
 	optional_ptr<LogicalNearestJoin> lateral_nearest;
 	if (op.type == LogicalOperatorType::LOGICAL_NEAREST_JOIN) {
 		auto &nearest = op.Cast<LogicalNearestJoin>();
-		if (nearest.include_null_rankings || nearest.OutputsRanking()) {
+		if (nearest.include_null_rankings || nearest.OutputsRanking() || nearest.HasKeys()) {
 			lateral_nearest = nearest;
 		}
 	}
@@ -199,6 +200,7 @@ static LogicalPlanSQLExportResult ExportJoin(LogicalOperator &op, LogicalPlanSQL
 	auto join = make_uniq<JoinRef>();
 	optional_ptr<LogicalJoin> logical_join;
 	unique_ptr<ParsedExpression> lateral_ranking;
+	unique_ptr<ParsedExpression> lateral_filter;
 	if (op.type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT) {
 		join->ref_type = JoinRefType::CROSS;
 	} else if (op.type == LogicalOperatorType::LOGICAL_POSITIONAL_JOIN) {
@@ -216,7 +218,34 @@ static LogicalPlanSQLExportResult ExportJoin(LogicalOperator &op, LogicalPlanSQL
 			if (ranking.HasError()) {
 				return LogicalPlanSQLExportResult::Failure(ranking);
 			}
+			for (idx_t key_idx = 0; key_idx < nearest.KeyCount(); key_idx++) {
+				auto left_key = context.ExportExpression(op, expressions, 1 + 2 * key_idx, expression_context, path);
+				if (left_key.HasError()) {
+					return LogicalPlanSQLExportResult::Failure(left_key);
+				}
+				auto right_key = context.ExportExpression(op, expressions, 2 + 2 * key_idx, expression_context, path);
+				if (right_key.HasError()) {
+					return LogicalPlanSQLExportResult::Failure(right_key);
+				}
+				unique_ptr<ParsedExpression> key =
+				    make_uniq<ComparisonExpression>(ExpressionType::COMPARE_NOT_DISTINCT_FROM,
+				                                    std::move(left_key.GetValue()), std::move(right_key.GetValue()));
+				if (lateral_filter) {
+					key = make_uniq<ConjunctionExpression>(ExpressionType::CONJUNCTION_AND, std::move(lateral_filter),
+					                                       std::move(key));
+				}
+				lateral_filter = std::move(key);
+			}
 			if (export_as_lateral) {
+				if (!nearest.include_null_rankings) {
+					unique_ptr<ParsedExpression> not_null =
+					    make_uniq<OperatorExpression>(ExpressionType::OPERATOR_IS_NOT_NULL, ranking.GetValue()->Copy());
+					if (lateral_filter) {
+						not_null = make_uniq<ConjunctionExpression>(ExpressionType::CONJUNCTION_AND,
+						                                            std::move(lateral_filter), std::move(not_null));
+					}
+					lateral_filter = std::move(not_null);
+				}
 				lateral_ranking = std::move(ranking.GetValue());
 				join->condition = ConstantExpression::FromValue(Value::BOOLEAN(true));
 			} else {
@@ -263,8 +292,8 @@ static LogicalPlanSQLExportResult ExportJoin(LogicalOperator &op, LogicalPlanSQL
 	join->right = right_plain ? std::move(right.GetValue().relation.query->Cast<SelectNode>().from_table)
 	                          : LogicalPlanSQLExportHelpers::CreateSubquery(std::move(right.GetValue()));
 	if (export_as_lateral) {
-		// (SELECT *[, <ranking>] FROM <target> AS rN [WHERE <ranking> IS NOT NULL] ORDER BY <ranking> NULLS LAST
-		//  LIMIT <k>) AS rN keeps all column names intact
+		// (SELECT *[, <ranking>] FROM <target> AS rN [WHERE <keys> AND <ranking> IS NOT NULL]
+		//  ORDER BY <ranking> NULLS LAST LIMIT <k>) AS rN keeps all column names intact
 		auto &nearest = *lateral_nearest;
 		D_ASSERT(join->right->alias == target_alias);
 		auto top_k = make_uniq<SelectNode>();
@@ -274,10 +303,7 @@ static LogicalPlanSQLExportResult ExportJoin(LogicalOperator &op, LogicalPlanSQL
 			ranking_column->SetAlias(RANKING_COLUMN);
 			top_k->select_list.push_back(std::move(ranking_column));
 		}
-		if (!nearest.include_null_rankings) {
-			top_k->where_clause =
-			    make_uniq<OperatorExpression>(ExpressionType::OPERATOR_IS_NOT_NULL, lateral_ranking->Copy());
-		}
+		top_k->where_clause = std::move(lateral_filter);
 		top_k->from_table = std::move(join->right);
 		auto order = make_uniq<OrderModifier>();
 		order->orders.emplace_back(nearest.order_type, OrderByNullType::NULLS_LAST, std::move(lateral_ranking));

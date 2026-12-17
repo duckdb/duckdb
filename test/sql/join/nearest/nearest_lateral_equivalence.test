@@ -316,7 +316,7 @@ DESCRIBE SELECT dl.x, dr.y FROM dl JOIN dr NEAREST 1 BY DISTANCE dr.y;
 x	INTEGER	NO	PRI	7	NULL
 y	INTEGER	NO	NULL	9	NULL
 
-# joins that are not planned as a LogicalNearestJoin: volatile and correlated rankings, correlated targets
+# joins that rank the target for every left row: volatile and correlated rankings, correlated targets
 query IIT
 SELECT lp.id, t.tag, t.y
 FROM lp LEFT JOIN rp t NEAREST 1 BY DISTANCE abs(lp.x - t.y) + (random() * 0)::INT

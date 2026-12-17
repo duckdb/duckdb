@@ -68,3 +68,21 @@ SELECT q.id, t.y FROM lnums q JOIN (SELECT r1.y FROM rnums r1, rnums r2 WHERE r1
 ----
 1	11
 2	19
+
+# Targets that reference the left side are exported with their keys
+query II
+SELECT q.id, t.y FROM lnums q JOIN LATERAL (SELECT * FROM rnums WHERE y > q.x) t NEAREST 2 BY DISTANCE abs(q.x - t.y)
+  ORDER BY ALL;
+----
+1	11
+1	19
+2	25
+2	100
+
+query II
+SELECT q.id, t.y FROM lnums q LEFT JOIN LATERAL (SELECT * FROM rnums WHERE y > q.x) t
+  NEAREST 1 BY SIMILARITY abs(q.x - t.y) ORDER BY ALL;
+----
+1	100
+2	100
+3	NULL

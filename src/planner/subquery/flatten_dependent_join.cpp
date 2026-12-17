@@ -1301,6 +1301,28 @@ FlattenDependentJoins::UnnestingState FlattenDependentJoins::PushDownJoin(unique
 	return left_state;
 }
 
+FlattenDependentJoins::UnnestingState FlattenDependentJoins::PushDownNearestJoin(unique_ptr<LogicalOperator> &plan,
+                                                                                 vector<ColumnBinding> state) {
+	// A nearest join selects the matches of a left row from its entire right input, so the left input always
+	// carries the domain. If the right input varies per domain, the selection is partitioned per domain.
+	if (!RequiresDomain(*plan->children[1])) {
+		return PushDownSingleCorrelatedChild(plan, false, std::move(state), true);
+	}
+	auto left_state = PushDownChild(plan, false, std::move(state), false, 0);
+	auto right_state = PushDownChild(plan, false, left_state.bindings, false, 1);
+	auto &join = plan->Cast<LogicalNearestJoin>();
+	auto key_count = perform_delim ? correlated_columns.size() : 1;
+	for (idx_t i = 0; i < key_count; i++) {
+		auto key_index = GetDelimKeyIndex(i);
+		auto &col = correlated_columns[key_index];
+		join.AddKey(make_uniq<BoundColumnRefExpression>(col.name, col.type, left_state.bindings[key_index]),
+		            make_uniq<BoundColumnRefExpression>(col.name, col.type, right_state.bindings[key_index]));
+	}
+	RewriteCorrelatedBindings(*plan, left_state.bindings);
+	left_state.replacement_graph.Merge(right_state.replacement_graph);
+	return left_state;
+}
+
 FlattenDependentJoins::UnnestingState FlattenDependentJoins::PushDownLimit(unique_ptr<LogicalOperator> &plan,
                                                                            bool propagate_null_values,
                                                                            vector<ColumnBinding> state) {
@@ -1655,11 +1677,7 @@ FlattenDependentJoins::PushDownCorrelatedNodeInternal(unique_ptr<LogicalOperator
 		return PushDownJoin(plan, false, std::move(state));
 	}
 	case LogicalOperatorType::LOGICAL_NEAREST_JOIN: {
-		// every left row is ranked against the whole target, so only the left side can carry the domain
-		if (RequiresDomain(*plan->children[1])) {
-			throw InternalException("NEAREST_JOIN target that requires the domain");
-		}
-		return PushDownSingleCorrelatedChild(plan, false, std::move(state), true);
+		return PushDownNearestJoin(plan, std::move(state));
 	}
 	case LogicalOperatorType::LOGICAL_LIMIT: {
 		return PushDownLimit(plan, propagate_null_values, std::move(state));
