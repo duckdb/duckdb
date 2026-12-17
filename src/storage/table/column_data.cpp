@@ -171,13 +171,14 @@ void ColumnData::CheckpointUpdates(ColumnData &target, VisibilityBound visibilit
 	// older transactions still read values from the segment, so the target's statistics must cover them
 	target.stats_inexact = true;
 	GetStorageManager().MarkInexactStatistics();
+	// these statistics cover the same rows, so merging them must not add up their totals
 	// a validity column takes only the null flags of its parent's statistics
-	target_stats.Merge(old_stats);
+	target_stats.Merge(old_stats, StatsMergeType::EXPAND_BOUNDS);
 	// the zonemaps also check the segment's statistics, so make those cover the values this column had
-	segment->MergeStatistics(old_stats);
+	segment->MergeStatistics(old_stats, StatsMergeType::EXPAND_BOUNDS);
 	auto update_stats = segment->GetStatistics();
 	if (update_stats) {
-		target_stats.Merge(*update_stats);
+		target_stats.Merge(*update_stats, StatsMergeType::EXPAND_BOUNDS);
 	}
 }
 

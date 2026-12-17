@@ -1405,9 +1405,9 @@ unique_ptr<BaseStatistics> UpdateSegment::GetStatistics() {
 	return stats.statistics.ToUnique();
 }
 
-void UpdateSegment::MergeStatistics(const BaseStatistics &other) {
+void UpdateSegment::MergeStatistics(const BaseStatistics &other, StatsMergeType merge_type) {
 	lock_guard<mutex> stats_guard(stats_lock);
-	stats.statistics.Merge(other);
+	stats.statistics.Merge(other, merge_type);
 }
 
 void UpdateValidityStatistics(UpdateSegment *segment, SegmentStatistics &stats, UnifiedVectorFormat &update,

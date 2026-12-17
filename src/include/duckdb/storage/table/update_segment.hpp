@@ -85,7 +85,7 @@ public:
 
 	unique_ptr<BaseStatistics> GetStatistics();
 	//! Widens the statistics by those of an update, or of the column this segment was handed over from
-	void MergeStatistics(const BaseStatistics &other);
+	void MergeStatistics(const BaseStatistics &other, StatsMergeType merge_type = StatsMergeType::MERGE_STATS);
 
 private:
 	//! The type of the column
