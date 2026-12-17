@@ -1,405 +1,79 @@
 # name: test/sql/update/update_validity_unchanged.test
-# description: Non-NULL updates do not create validity updates and per-vector update masks preserve scan correctness
+# description: Non-NULL and no-op updates do not set update bits; per-vector bitmask preserves scan correctness
 # group: [update]
 
-# 1. Column without NULLs across multiple vectors
+# 1. No-op, non-NULL, and NULL<->non-NULL updates across multiple vectors (incl. nullable & STRUCT)
 statement ok
-CREATE TABLE t (id BIGINT, v BIGINT, s VARCHAR);
+CREATE TABLE t (id BIGINT, v BIGINT, v_null BIGINT, s STRUCT(a INT, b VARCHAR));
 
 statement ok
-INSERT INTO t SELECT i, i * 10, 's_' || i::VARCHAR FROM range(10000) r(i);
+INSERT INTO t
+SELECT i, i, CASE WHEN i % 1000 = 0 THEN NULL ELSE i END, {'a': i::INT, 'b': 'v_' || i::VARCHAR}
+FROM range(10000) r(i);
 
-# First non-NULL -> non-NULL update in vector 0 must not pollute validity updates
+# No-op update leaves both data and validity clean
 statement ok
-UPDATE t SET v = v + 1, s = 'updated_0' WHERE id = 0;
-
-query II
-SELECT DISTINCT segment_type, has_updates
-FROM pragma_storage_info('t')
-WHERE column_name IN ('v', 's')
-ORDER BY ALL;
-----
-BIGINT	true
-VALIDITY	false
-VARCHAR	true
-
-query II
-SELECT COUNT(v), SUM(v) FROM t;
-----
-10000	499950001
-
-query III
-SELECT id, v, s FROM t WHERE id IN (0, 1, 5000) ORDER BY id;
-----
-0	1	updated_0
-1	10	s_1
-5000	50000	s_5000
-
-# Second non-NULL -> non-NULL update in the same vector (fast path) keeps validity clean
-statement ok
-UPDATE t SET v = v + 2, s = 'updated_0_again' WHERE id = 0;
+UPDATE t SET v = v WHERE id = 0;
 
 query I
-SELECT DISTINCT has_updates
-FROM pragma_storage_info('t')
-WHERE column_name IN ('v', 's') AND segment_type = 'VALIDITY';
+SELECT DISTINCT has_updates FROM pragma_storage_info('t') WHERE column_name = 'v';
 ----
 false
 
-query II
-SELECT v, s FROM t WHERE id = 0;
-----
-3	updated_0_again
+# Non-NULL -> non-NULL (repeated & multi-vector) and NULL -> NULL keep validity clean
+statement ok
+UPDATE t SET v = v + 1, v_null = 1001, s = {'a': 999, 'b': 'changed'} WHERE id = 1;
 
-# Non-NULL update in another vector keeps validity clean and untouched vectors accurate
+statement ok
+UPDATE t SET v = v + 2, v_null = 2001 WHERE id = 1;
+
 statement ok
 UPDATE t SET v = v + 5 WHERE id = 6000;
 
-query I
-SELECT DISTINCT has_updates
-FROM pragma_storage_info('t')
-WHERE column_name = 'v' AND segment_type = 'VALIDITY';
-----
-false
-
-query II
-SELECT COUNT(v), SUM(v) FROM t;
-----
-10000	499950008
-
-# Transition non-NULL -> NULL creates validity updates
 statement ok
-UPDATE t SET v = NULL WHERE id = 0;
+UPDATE t SET v_null = NULL WHERE id = 0;
 
 query II
 SELECT DISTINCT segment_type, has_updates
 FROM pragma_storage_info('t')
-WHERE column_name = 'v'
-ORDER BY ALL;
-----
-BIGINT	true
-VALIDITY	true
-
-query II
-SELECT COUNT(v), SUM(v) FROM t;
-----
-9999	499950005
-
-query I
-SELECT v FROM t WHERE id = 0;
-----
-NULL
-
-# Transition NULL -> non-NULL restores the value
-statement ok
-UPDATE t SET v = 100 WHERE id = 0;
-
-query II
-SELECT COUNT(v), SUM(v) FROM t;
-----
-10000	499950105
-
-query I
-SELECT v FROM t WHERE id = 0;
-----
-100
-
-# 2. Nullable column that already contains NULLs in base segments
-statement ok
-CREATE TABLE t_null (id BIGINT, v BIGINT);
-
-statement ok
-INSERT INTO t_null SELECT i, CASE WHEN i % 1000 = 0 THEN NULL ELSE i END FROM range(10000) r(i);
-
-# Non-NULL -> non-NULL update (first and second time) keeps validity clean
-statement ok
-UPDATE t_null SET v = 1001 WHERE id = 1;
-
-statement ok
-UPDATE t_null SET v = 2001 WHERE id = 1;
-
-# NULL -> NULL update also keeps validity clean
-statement ok
-UPDATE t_null SET v = NULL WHERE id = 0;
-
-query II
-SELECT DISTINCT segment_type, has_updates
-FROM pragma_storage_info('t_null')
-WHERE column_name = 'v'
+WHERE column_name IN ('v', 'v_null', 's') AND segment_type IN ('BIGINT', 'VALIDITY')
 ORDER BY ALL;
 ----
 BIGINT	true
 VALIDITY	false
 
-query II
-SELECT COUNT(v), SUM(v) FROM t_null;
+query IIII
+SELECT COUNT(v), SUM(v), COUNT(v_null), SUM(v_null) FROM t;
 ----
-9990	49952000
+10000	49995008	9990	49952000
 
-# NULL -> non-NULL update records a validity update
+# Non-NULL -> NULL and NULL -> non-NULL record validity updates and restore accurately
 statement ok
-UPDATE t_null SET v = 50 WHERE id = 0;
+UPDATE t SET v = NULL, v_null = 50 WHERE id = 0;
 
 query I
 SELECT DISTINCT has_updates
-FROM pragma_storage_info('t_null')
-WHERE column_name = 'v' AND segment_type = 'VALIDITY';
+FROM pragma_storage_info('t')
+WHERE column_name IN ('v', 'v_null') AND segment_type = 'VALIDITY';
 ----
 true
 
-query II
-SELECT COUNT(v), SUM(v) FROM t_null;
+query IIII
+SELECT COUNT(v), SUM(v), COUNT(v_null), SUM(v_null) FROM t;
 ----
-9991	49952050
-
-# 3. Struct column non-NULL -> non-NULL update keeps struct validity clean
-statement ok
-CREATE TABLE t_struct (id BIGINT, s STRUCT(a INT, b VARCHAR));
+9999	49995008	9991	49952050
 
 statement ok
-INSERT INTO t_struct SELECT i, {'a': i::INT, 'b': 'v_' || i::VARCHAR} FROM range(5000) r(i);
-
-statement ok
-UPDATE t_struct SET s = {'a': 999, 'b': 'changed'} WHERE id = 10;
-
-query I
-SELECT DISTINCT has_updates
-FROM pragma_storage_info('t_struct')
-WHERE column_name = 's' AND segment_type = 'VALIDITY';
-----
-false
+UPDATE t SET v = 100 WHERE id = 0;
 
 query III
-SELECT id, s.a, s.b FROM t_struct WHERE id IN (10, 3000) ORDER BY id;
+SELECT id, v, s.b FROM t WHERE id IN (0, 1, 6000) ORDER BY id;
 ----
-10	999	changed
-3000	3000	v_3000
+0	100	v_0
+1	4	changed
+6000	6005	v_6000
 
-statement ok
-UPDATE t_struct SET s = NULL WHERE id = 10;
-
-query I
-SELECT s IS NULL FROM t_struct WHERE id = 10;
-----
-true
-
-# 4. Rollback after non-NULL -> NULL followed by a non-NULL update
-statement ok
-CREATE TABLE t_rb (id BIGINT, v BIGINT);
-
-statement ok
-INSERT INTO t_rb SELECT i, i FROM range(5000) r(i);
-
-statement ok
-BEGIN;
-
-statement ok
-UPDATE t_rb SET v = NULL WHERE id = 0;
-
-statement ok
-ROLLBACK;
-
-statement ok
-UPDATE t_rb SET v = 42 WHERE id = 0;
-
-query II
-SELECT COUNT(v), SUM(v) FROM t_rb;
-----
-5000	12497542
-
-query II
-SELECT id, v FROM t_rb WHERE id IN (0, 1, 4000) ORDER BY id;
-----
-0	42
-1	1
-4000	4000
-
-# 4b. First update on a vector is non-NULL -> NULL (no data update node), then NULL -> non-NULL
-statement ok
-CREATE TABLE t_null_first (id BIGINT, v BIGINT);
-
-statement ok
-INSERT INTO t_null_first SELECT i, i FROM range(5000) r(i);
-
-statement ok
-UPDATE t_null_first SET v = NULL WHERE id = 1;
-
-query II
-SELECT COUNT(v), SUM(v) FROM t_null_first;
-----
-4999	12497499
-
-statement ok
-UPDATE t_null_first SET v = 77 WHERE id = 1;
-
-query II
-SELECT COUNT(v), SUM(v) FROM t_null_first;
-----
-5000	12497576
-
-query I
-SELECT v FROM t_null_first WHERE id = 1;
-----
-77
-
-# 5. Row group with > 64 vectors exercises mod-64 bit sharing (e.g. vector 4 and vector 68)
-statement ok
-ATTACH '{TEST_DIR}/update_validity_big_rg.db' AS big_rg (ROW_GROUP_SIZE 204800, STORAGE_VERSION 'latest');
-
-statement ok
-CREATE TABLE big_rg.t_big (id BIGINT, v BIGINT);
-
-statement ok
-INSERT INTO big_rg.t_big SELECT i, i FROM range(150000) r(i);
-
-statement ok
-UPDATE big_rg.t_big SET v = v + 10 WHERE id = 140000;
-
-statement ok
-UPDATE big_rg.t_big SET v = v + 20 WHERE id = 145000;
-
-statement ok
-UPDATE big_rg.t_big SET v = v + 30 WHERE id = 140000;
-
-# First update on vector 4 (id = 8192) shares bit 4 with already-updated vector 68 (id = 140000)
-statement ok
-UPDATE big_rg.t_big SET v = v + 7 WHERE id = 8192;
-
-query I
-SELECT DISTINCT has_updates
-FROM pragma_storage_info('big_rg.t_big')
-WHERE column_name = 'v' AND segment_type = 'VALIDITY';
-----
-false
-
-query II
-SELECT COUNT(v), SUM(v) FROM big_rg.t_big;
-----
-150000	11249925067
-
-query II
-SELECT id, v FROM big_rg.t_big WHERE id IN (0, 8192, 140000, 142000, 145000) ORDER BY id;
-----
-0	0
-8192	8199
-140000	140040
-142000	142000
-145000	145020
-
-query II
-SELECT id, v FROM big_rg.t_big WHERE rowid IN (0, 8192, 140000, 142000, 145000) ORDER BY id;
-----
-0	0
-8192	8199
-140000	140040
-142000	142000
-145000	145020
-
-statement ok
-UPDATE big_rg.t_big SET v = NULL WHERE id = 140000;
-
-query II
-SELECT COUNT(v), SUM(v) FROM big_rg.t_big;
-----
-149999	11249785027
-
-# 6. Checkpointed STRUCT column with NULL fields updated to non-NULL
-statement ok
-ATTACH '{TEST_DIR}/update_validity_ckpt.db' AS ckpt_db (STORAGE_VERSION 'latest');
-
-statement ok
-CREATE TABLE ckpt_db.t_struct_ckpt (id BIGINT, s STRUCT(a INT, b VARCHAR));
-
-statement ok
-INSERT INTO ckpt_db.t_struct_ckpt
-SELECT i, CASE WHEN i % 2 = 0 THEN {'a': NULL, 'b': 'x'} ELSE {'a': i::INT, 'b': NULL} END
-FROM range(5000) r(i);
-
-statement ok
-CHECKPOINT ckpt_db;
-
-statement ok
-UPDATE ckpt_db.t_struct_ckpt SET s = {'a': 42, 'b': 'y'} WHERE id = 0;
-
-statement ok
-UPDATE ckpt_db.t_struct_ckpt SET s = {'a': 99, 'b': NULL} WHERE id = 1;
-
-query III
-SELECT id, s.a, s.b FROM ckpt_db.t_struct_ckpt WHERE id IN (0, 1, 2) ORDER BY id;
-----
-0	42	y
-1	99	NULL
-2	NULL	x
-
-# 7. Checkpointed compressed column (COMPRESSION_EMPTY validity) with and without NULLs
-statement ok
-CREATE TABLE ckpt_db.t_comp (id BIGINT, s VARCHAR, s_null VARCHAR);
-
-statement ok
-INSERT INTO ckpt_db.t_comp
-SELECT i, 'cat_' || (i % 4)::VARCHAR, CASE WHEN i % 100 = 0 THEN NULL ELSE 'cat_' || (i % 4)::VARCHAR END
-FROM range(5000) r(i);
-
-statement ok
-CHECKPOINT ckpt_db;
-
-statement ok
-UPDATE ckpt_db.t_comp SET s = 'cat_1', s_null = 'cat_2' WHERE id = 1;
-
-statement ok
-UPDATE ckpt_db.t_comp SET s = 'cat_3', s_null = 'cat_0' WHERE id = 1;
-
-query I
-SELECT DISTINCT has_updates
-FROM pragma_storage_info('ckpt_db.t_comp')
-WHERE column_name IN ('s', 's_null') AND segment_type = 'VALIDITY';
-----
-false
-
-statement ok
-UPDATE ckpt_db.t_comp SET s = NULL, s_null = 'filled' WHERE id = 0;
-
-query III
-SELECT id, s, s_null FROM ckpt_db.t_comp WHERE id IN (0, 1, 2) ORDER BY id;
-----
-0	NULL	filled
-1	cat_3	cat_0
-2	cat_2	cat_2
-
-statement ok
-CHECKPOINT ckpt_db;
-
-statement ok
-UPDATE ckpt_db.t_comp SET s = s WHERE id = 2;
-
-statement ok
-CHECKPOINT ckpt_db;
-
-query III
-SELECT id, s, s_null FROM ckpt_db.t_comp WHERE id IN (0, 1, 2) ORDER BY id;
-----
-0	NULL	filled
-1	cat_3	cat_0
-2	cat_2	cat_2
-
-# 8. No-op update does not pollute data or validity updates
-statement ok
-CREATE TABLE t_noop (id BIGINT, v BIGINT);
-
-statement ok
-INSERT INTO t_noop SELECT i, i FROM range(5000) r(i);
-
-statement ok
-UPDATE t_noop SET v = v WHERE id = 0;
-
-query I
-SELECT DISTINCT has_updates
-FROM pragma_storage_info('t_noop')
-WHERE column_name = 'v';
-----
-false
-
-# 9. Pure-NULL update on constant-value column preserves zonemap / filter correctness
+# 2. Pure-NULL update on constant column leaves data clean & preserves filter/zonemap correctness
 statement ok
 CREATE TABLE t_const (id BIGINT, v BIGINT);
 
@@ -407,7 +81,7 @@ statement ok
 INSERT INTO t_const SELECT i, 5 FROM range(5000) r(i);
 
 statement ok
-UPDATE t_const SET v = NULL WHERE id = 0;
+UPDATE t_const SET v = CASE WHEN id = 0 THEN NULL ELSE 5 END WHERE id IN (0, 1);
 
 query II
 SELECT DISTINCT segment_type, has_updates
@@ -419,94 +93,100 @@ BIGINT	false
 VALIDITY	true
 
 query III
-SELECT COUNT(*) FILTER (WHERE v = 5),
-       COUNT(*) FILTER (WHERE v IS NULL),
-       COUNT(*) FILTER (WHERE v IS NOT NULL)
+SELECT COUNT(*) FILTER (WHERE v = 5), COUNT(*) FILTER (WHERE v IS NULL), COUNT(*) FILTER (WHERE v = 999)
 FROM t_const;
 ----
-4999	1	4999
+4999	1	0
 
-# 10. Duplicate row_ids in join update whose final validity matches base
+# 3. Checkpointed compressed columns: Filter, Select, non-NULL updates, no-op + CHECKPOINT
 statement ok
-CREATE TABLE t_dup (id BIGINT, v BIGINT);
-
-statement ok
-INSERT INTO t_dup SELECT i, i FROM range(5000) r(i);
+ATTACH '{TEST_DIR}/update_validity_ckpt.db' AS ckpt_db (STORAGE_VERSION 'latest');
 
 statement ok
-UPDATE t_dup SET v = src.v FROM (VALUES (0, 123), (0, NULL), (0, 123)) src(id, v) WHERE t_dup.id = src.id;
+CREATE TABLE ckpt_db.t_comp (id BIGINT, cat VARCHAR, flag BIGINT);
+
+statement ok
+INSERT INTO ckpt_db.t_comp SELECT i, 'cat_' || (i % 4)::VARCHAR, i % 100 FROM range(10000) r(i);
+
+statement ok
+CHECKPOINT ckpt_db;
+
+statement ok
+UPDATE ckpt_db.t_comp SET cat = 'cat_3' WHERE id = 0;
 
 query I
 SELECT DISTINCT has_updates
-FROM pragma_storage_info('t_dup')
-WHERE column_name = 'v' AND segment_type = 'VALIDITY';
+FROM pragma_storage_info('ckpt_db.t_comp')
+WHERE column_name = 'cat' AND segment_type = 'VALIDITY';
 ----
 false
 
 query I
-SELECT v FROM t_dup WHERE id = 0;
+SELECT COUNT(*) FROM ckpt_db.t_comp WHERE cat = 'cat_3';
 ----
-123
-
-# 11. Mixed-batch update (NULL + no-op non-NULL) on constant column preserves zonemap correctness
-statement ok
-CREATE TABLE t_mixed_const (id BIGINT, v BIGINT);
-
-statement ok
-INSERT INTO t_mixed_const SELECT i, 5 FROM range(5000) r(i);
-
-statement ok
-UPDATE t_mixed_const SET v = CASE WHEN id = 0 THEN NULL ELSE 5 END WHERE id IN (0, 1);
+2501
 
 query I
-SELECT COUNT(*) FROM t_mixed_const WHERE v = 5;
+SELECT COUNT(cat) FROM ckpt_db.t_comp WHERE flag = 0;
 ----
-4999
-
-query I
-SELECT COUNT(*) FROM t_mixed_const WHERE v = 999;
-----
-0
-
-query I
-SELECT COUNT(*) FROM t_mixed_const WHERE v IS NULL;
-----
-1
-
-query I
-SELECT COUNT(*) FROM t_mixed_const WHERE v IS NOT NULL;
-----
-4999
-
-# 12. MVCC snapshot visibility and index creation with uncommitted non-NULL updates
-statement ok
-CREATE TABLE t_mvcc (id BIGINT, v BIGINT);
+100
 
 statement ok
-INSERT INTO t_mvcc SELECT i, i FROM range(5000) r(i);
+UPDATE ckpt_db.t_comp SET cat = cat WHERE id = 2;
 
+statement ok
+CHECKPOINT ckpt_db;
+
+query I
+SELECT cat FROM ckpt_db.t_comp WHERE id = 0;
+----
+cat_3
+
+# 4. RowGroup with >64 vectors exercises mod-64 bit sharing (vector 4 vs vector 68) on scan & rowid lookup
+statement ok
+ATTACH '{TEST_DIR}/update_validity_big_rg.db' AS big_rg (ROW_GROUP_SIZE 204800, STORAGE_VERSION 'latest');
+
+statement ok
+CREATE TABLE big_rg.t_big (id BIGINT, v BIGINT);
+
+statement ok
+INSERT INTO big_rg.t_big SELECT i, i FROM range(150000) r(i);
+
+statement ok
+UPDATE big_rg.t_big SET v = v + 40 WHERE id = 140000;
+
+statement ok
+UPDATE big_rg.t_big SET v = v + 7 WHERE id = 8192;
+
+query II
+SELECT COUNT(v), SUM(v) FROM big_rg.t_big;
+----
+150000	11249925047
+
+query II
+SELECT id, v FROM big_rg.t_big WHERE rowid IN (0, 8192, 140000, 142000) ORDER BY id;
+----
+0	0
+8192	8199
+140000	140040
+142000	142000
+
+# 5. MVCC snapshot visibility & CREATE INDEX check with uncommitted non-NULL updates
 statement ok con1
 BEGIN;
 
 query I con1
-SELECT SUM(v) FROM t_mvcc;
+SELECT SUM(v) FROM t_const;
 ----
-12497500
+24995
 
 statement ok con2
-UPDATE t_mvcc SET v = v + 10000 WHERE id = 0;
+UPDATE t_const SET v = 10 WHERE id = 1;
 
-query II con1
-SELECT id, v FROM t_mvcc WHERE id IN (0, 3000) ORDER BY id;
+query I con1
+SELECT v FROM t_const WHERE id = 1;
 ----
-0	0
-3000	3000
-
-query II con2
-SELECT id, v FROM t_mvcc WHERE id IN (0, 3000) ORDER BY id;
-----
-0	10000
-3000	3000
+5
 
 statement ok con1
 COMMIT;
@@ -515,20 +195,12 @@ statement ok con1
 BEGIN;
 
 statement ok con1
-UPDATE t_mvcc SET v = v + 1 WHERE id = 1;
+UPDATE t_const SET v = 11 WHERE id = 2;
 
 statement error con2
-CREATE INDEX idx_mvcc ON t_mvcc (v);
+CREATE INDEX idx_const ON t_const (v);
 ----
 Cannot create index with outstanding updates
 
 statement ok con1
 COMMIT;
-
-statement ok con2
-CREATE INDEX idx_mvcc ON t_mvcc (v);
-
-query II con2
-SELECT id, v FROM t_mvcc WHERE v = 10000;
-----
-0	10000

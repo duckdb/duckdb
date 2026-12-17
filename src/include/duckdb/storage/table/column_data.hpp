@@ -138,7 +138,6 @@ public:
 
 	//! Whether or not the column has any updates
 	bool HasUpdates() const;
-	//! Conservative per-vector update check (exact up to 64 vectors; higher indices share bits mod 64)
 	bool MayHaveUpdates(idx_t vector_index) const;
 	bool HasChanges(idx_t start_row, idx_t end_row) const;
 	//! Whether or not the column has changes at this level
@@ -302,8 +301,7 @@ private:
 	mutable mutex update_lock;
 	//! Created only by UpdateInternal; never reset during this column's lifetime.
 	unique_ptr<UpdateSegment> updates;
-	//! Per-vector update bitmask indexed mod 64 (exact for default 60-vector row groups).
-	//! A zero bit permits skipping update_lock. Published under update_lock after the vector's update node is created.
+	//! Per-vector update bitmask (indexed mod 64); a zero bit permits skipping update_lock.
 	atomic<uint64_t> updated_vectors {0};
 
 protected:
