@@ -297,6 +297,7 @@ static LogicalPlanSQLExportResult ExportJoin(LogicalOperator &op, LogicalPlanSQL
 			lateral_ranking->SetAlias(RANKING_COLUMN);
 			ranked->select_list.push_back(std::move(lateral_ranking));
 			ranked->where_clause = std::move(lateral_filter);
+			lateral_filter = nullptr;
 			ranked->from_table = std::move(join->right);
 			auto ranked_statement = make_uniq<SelectStatement>();
 			ranked_statement->node = std::move(ranked);
