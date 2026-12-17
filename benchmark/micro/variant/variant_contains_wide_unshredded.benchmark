@@ -1,0 +1,21 @@
+# name: benchmark/micro/variant/variant_contains_wide_unshredded.benchmark
+# description: variant_contains with a single-key needle over a wide unshredded VARIANT object column
+# group: [variant]
+
+name variant_contains_wide_unshredded
+group variant
+storage persistent v2.0.0
+require json
+
+cache variant_wide_unshredded.duckdb
+
+load
+SET variant_minimum_shredding_size = -1;
+CREATE TABLE tbl AS SELECT ('{' || array_to_string(list_transform(range(64), lambda k: '"k' || k || '": ' || (i + k)), ', ') || '}')::JSON::VARIANT AS v FROM range(1000000) t(i);
+CHECKPOINT;
+
+run
+SELECT count_if(variant_contains(v, '{"k50": 100}'::JSON::VARIANT)) FROM tbl;
+
+result I
+1

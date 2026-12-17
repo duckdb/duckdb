@@ -98,10 +98,11 @@ public:
 
 	static NewLineIdentifier DetectNewLineDelimiter(CSVBufferManager &buffer_manager);
 
-	//! If a string_t value can be cast to a type
+	//! If a string_t value can be cast to a type. Type sniffing keeps strict_boolean on so that values like `y` or
+	//! `on` don't make a column BOOLEAN, but user-provided BOOLEAN columns accept all values the non-strict cast does.
 	static bool CanYouCastIt(ClientContext &context, const string_t value, const LogicalType &type,
 	                         const DialectOptions &dialect_options, const bool is_null, const char decimal_separator,
-	                         const char thousands_separator);
+	                         const char thousands_separator, const bool strict_boolean = true);
 	static bool CanYouCastBignum(const char *value_ptr, idx_t value_size);
 
 	idx_t LinesSniffed() const;

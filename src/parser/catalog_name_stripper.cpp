@@ -41,6 +41,30 @@ static void StripCatalogFromName(QualifiedName &name, const Identifier &catalog_
 	}
 }
 
+static void StripUnboundType(LogicalType &type, const Identifier &catalog_name) {
+	if (type.id() != LogicalTypeId::UNBOUND) {
+		return;
+	}
+	auto type_expr = UnboundType::GetTypeExpression(type)->Copy();
+	CatalogNameStripper::Strip(*type_expr, catalog_name);
+	type = LogicalType::UNBOUND(std::move(type_expr));
+}
+
+void CatalogNameStripper::StripMacroFunction(MacroFunction &macro, const Identifier &catalog_name) {
+	for (auto &type : macro.types) {
+		StripUnboundType(type, catalog_name);
+	}
+	StripUnboundType(macro.return_type, catalog_name);
+	for (auto &default_param : macro.default_parameters) {
+		Strip(*default_param.second, catalog_name);
+	}
+	if (macro.type == MacroType::SCALAR_MACRO) {
+		Strip(*macro.Cast<ScalarMacroFunction>().expression, catalog_name);
+	} else if (macro.type == MacroType::TABLE_MACRO) {
+		Strip(*macro.Cast<TableMacroFunction>().query_node, catalog_name);
+	}
+}
+
 void CatalogNameStripper::Strip(QualifiedName &name, const Identifier &catalog_name) {
 	StripCatalogFromName(name, catalog_name);
 }
@@ -133,6 +157,11 @@ void CatalogNameStripper::Strip(QueryNode &node, const Identifier &catalog_name)
 			    // the name of the target table is what ToString() serializes - also for an INSERT nested in a CTE
 			    StripCatalogFromName(child.Cast<InsertQueryNode>().qualified_name, catalog_name);
 		    }
+		    for (auto &macro : child.cte_map.macros) {
+			    for (auto &function : macro.functions) {
+				    StripMacroFunction(*function, catalog_name);
+			    }
+		    }
 	    });
 }
 
@@ -185,14 +214,7 @@ void CatalogNameStripper::Strip(CreateInfo &info, const Identifier &catalog_name
 	case CatalogType::TABLE_MACRO_ENTRY: {
 		auto &macro_info = info.Cast<CreateMacroInfo>();
 		for (auto &macro : macro_info.macros) {
-			for (auto &default_param : macro->default_parameters) {
-				Strip(*default_param.second, catalog_name);
-			}
-			if (macro->type == MacroType::SCALAR_MACRO) {
-				Strip(*macro->Cast<ScalarMacroFunction>().expression, catalog_name);
-			} else if (macro->type == MacroType::TABLE_MACRO) {
-				Strip(*macro->Cast<TableMacroFunction>().query_node, catalog_name);
-			}
+			StripMacroFunction(*macro, catalog_name);
 		}
 		break;
 	}
