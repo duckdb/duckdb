@@ -132,16 +132,16 @@ idx_t StandardBufferManager::GetOperatorMemoryLimit() const {
 	return GetBufferPool().GetOperatorMemoryLimit();
 }
 
-template <typename... ARGS>
 TempBufferPoolReservation StandardBufferManager::EvictBlocksOrThrow(Context &context, MemoryTag tag, idx_t memory_delta,
                                                                     unique_ptr<FileBuffer> *buffer,
-                                                                    const ARGS &...args) {
+                                                                    const char *error_prefix) {
 	auto r = buffer_pool.EvictBlocks(context, tag, memory_delta, buffer_pool.maximum_memory, buffer);
 	if (!r.success) {
 		string extra_text = StringUtil::Format(" (%s/%s used)", StringUtil::BytesToHumanReadableString(GetUsedMemory()),
 		                                       StringUtil::BytesToHumanReadableString(GetMaxMemory()));
 		extra_text += InMemoryWarning();
-		throw OutOfMemoryException(args..., extra_text);
+		throw OutOfMemoryException("%s of size %s%s", error_prefix,
+		                           StringUtil::BytesToHumanReadableString(memory_delta), extra_text);
 	}
 	return std::move(r.reservation);
 }
@@ -162,8 +162,7 @@ shared_ptr<BlockHandle> StandardBufferManager::RegisterTransientMemory(const idx
 
 shared_ptr<BlockHandle> StandardBufferManager::RegisterSmallMemory(MemoryTag tag, const idx_t size) {
 	D_ASSERT(size < GetBlockSize());
-	auto reservation = EvictBlocksOrThrow(db.GetContext(), tag, size, nullptr, "could not allocate block of size %s%s",
-	                                      StringUtil::BytesToHumanReadableString(size));
+	auto reservation = EvictBlocksOrThrow(db.GetContext(), tag, size, nullptr, "could not allocate block");
 
 	auto buffer = ConstructManagedBuffer(size, DEFAULT_BLOCK_HEADER_STORAGE_SIZE, nullptr, FileBufferType::TINY_BUFFER);
 
@@ -183,8 +182,7 @@ shared_ptr<BlockHandle> StandardBufferManager::RegisterMemory(MemoryTag tag, idx
 
 	// Evict blocks until there is enough memory to store the buffer.
 	unique_ptr<FileBuffer> reusable_buffer;
-	auto res = EvictBlocksOrThrow(context, tag, alloc_size, &reusable_buffer, "could not allocate block of size %s%s",
-	                              StringUtil::BytesToHumanReadableString(alloc_size));
+	auto res = EvictBlocksOrThrow(context, tag, alloc_size, &reusable_buffer, "could not allocate block");
 
 	// Create a new buffer and a block to hold the buffer.
 	const auto file_buffer_type =
@@ -403,9 +401,8 @@ BufferHandle StandardBufferManager::Pin(Context &context, shared_ptr<BlockHandle
 
 	// evict blocks until we have space for the current block
 	unique_ptr<FileBuffer> reusable_buffer;
-	auto reservation =
-	    EvictBlocksOrThrow(context, block_memory.GetMemoryTag(), required_memory, &reusable_buffer,
-	                       "failed to pin block of size %s%s", StringUtil::BytesToHumanReadableString(required_memory));
+	auto reservation = EvictBlocksOrThrow(context, block_memory.GetMemoryTag(), required_memory, &reusable_buffer,
+	                                      "failed to pin block");
 
 	// lock the handle again and repeat the check (in case anybody loaded in the meantime)
 	auto lock = block_memory.GetLock();
@@ -807,8 +804,7 @@ void StandardBufferManager::ReserveMemory(idx_t size) {
 		return;
 	}
 	auto reservation =
-	    EvictBlocksOrThrow(db.GetContext(), MemoryTag::EXTENSION, size, nullptr,
-	                       "failed to reserve memory data of size %s%s", StringUtil::BytesToHumanReadableString(size));
+	    EvictBlocksOrThrow(db.GetContext(), MemoryTag::EXTENSION, size, nullptr, "failed to reserve memory data");
 	reservation.size = 0;
 }
 
@@ -824,8 +820,7 @@ void StandardBufferManager::FreeReservedMemory(idx_t size) {
 //===--------------------------------------------------------------------===//
 TempBufferPoolReservation BufferAllocatorData::Reserve(idx_t size) {
 	return manager.EvictBlocksOrThrow(manager.GetDatabase().GetContext(), MemoryTag::ALLOCATOR, size, nullptr,
-	                                  "failed to allocate data of size %s%s",
-	                                  StringUtil::BytesToHumanReadableString(size));
+	                                  "failed to allocate data");
 }
 
 void BufferAllocatorData::Release(idx_t size) {
@@ -851,12 +846,16 @@ data_ptr_t BufferAllocatorData::Reallocate(data_ptr_t pointer, idx_t old_size, i
 	if (old_size == size) {
 		return pointer;
 	}
+	// Keep logical growth charged while BlockAllocator decides whether optional rounding fits. This does not
+	// impose admission on the required bytes, and failure releases only this provisional growth.
+	TempBufferPoolReservation growth(MemoryTag::ALLOCATOR, manager.GetBufferPool(),
+	                                 size > old_size ? size - old_size : 0);
 	auto result = BlockAllocator::Get(manager.db).ReallocateData(pointer, old_size, size);
-	// Reallocation only adjusts accounting, and backing failure must leave the old reservation intact.
-	BufferPoolReservation reservation(MemoryTag::ALLOCATOR, manager.GetBufferPool());
-	reservation.size = old_size;
-	reservation.Resize(size);
-	reservation.size = 0;
+	if (size < old_size) {
+		// Release logical shrinkage only after the allocator has accounted any newly retained padding.
+		Release(old_size - size);
+	}
+	growth.size = 0;
 	return result;
 }
 
@@ -875,23 +874,24 @@ HugeAllocation BufferAllocator::AllocateHuge(idx_t size) {
 	D_ASSERT(size > 0);
 	auto &data = GetPrivateData()->Cast<BufferAllocatorData>();
 	auto reservation = data.Reserve(size);
-	optional_idx home;
-	auto pointer = BlockAllocator::Get(data.manager.GetDatabase()).AllocateHugeData(size, home);
+	auto pointer = BlockAllocator::Get(data.manager.GetDatabase()).AllocateHugeData(size);
 	reservation.size = 0;
-	return HugeAllocation(*this, pointer, size, home);
+	return HugeAllocation(*this, pointer, size);
 }
 
-void BufferAllocator::FreeHuge(data_ptr_t pointer, idx_t size, optional_idx home) {
-	auto &data = GetPrivateData()->Cast<BufferAllocatorData>();
-	data.Release(size);
-	BlockAllocator::Get(data.manager.GetDatabase()).FreeHugeData(pointer, size, home);
+optional_idx HugeAllocation::GetAllocationShard() const {
+	if (!pointer) {
+		return optional_idx();
+	}
+	const auto &data = allocator.get_mutable()->GetPrivateData()->Cast<BufferAllocatorData>();
+	return BlockAllocator::Get(data.manager.GetDatabase()).GetAllocationShard(pointer, allocated_size);
 }
 
 HugeAllocation::HugeAllocation() : allocator(nullptr), pointer(nullptr), allocated_size(0) {
 }
 
-HugeAllocation::HugeAllocation(BufferAllocator &allocator, data_ptr_t pointer, idx_t allocated_size, optional_idx home)
-    : allocator(allocator), pointer(pointer), allocated_size(allocated_size), allocation_shard(home) {
+HugeAllocation::HugeAllocation(BufferAllocator &allocator, data_ptr_t pointer, idx_t allocated_size)
+    : allocator(allocator), pointer(pointer), allocated_size(allocated_size) {
 	D_ASSERT(pointer);
 }
 
@@ -903,14 +903,12 @@ HugeAllocation::HugeAllocation(HugeAllocation &&other) noexcept
     : allocator(other.allocator), pointer(nullptr), allocated_size(0) {
 	std::swap(pointer, other.pointer);
 	std::swap(allocated_size, other.allocated_size);
-	std::swap(allocation_shard, other.allocation_shard);
 }
 
 HugeAllocation &HugeAllocation::operator=(HugeAllocation &&other) noexcept {
 	std::swap(allocator, other.allocator);
 	std::swap(pointer, other.pointer);
 	std::swap(allocated_size, other.allocated_size);
-	std::swap(allocation_shard, other.allocation_shard);
 	return *this;
 }
 
@@ -919,10 +917,9 @@ void HugeAllocation::Reset() {
 		return;
 	}
 	D_ASSERT(allocator);
-	allocator->FreeHuge(pointer, allocated_size, allocation_shard);
+	allocator->GetPrivateData()->Cast<BufferAllocatorData>().Free(pointer, allocated_size);
 	pointer = nullptr;
 	allocated_size = 0;
-	allocation_shard = optional_idx();
 }
 
 BufferAllocator &BufferAllocator::Get(ClientContext &context) {

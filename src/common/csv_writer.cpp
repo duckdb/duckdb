@@ -72,10 +72,15 @@ CSVWriter::CSVWriter(WriteStream &stream, vector<Identifier> name_list, bool sha
 }
 
 CSVWriter::CSVWriter(const CSVReaderOptions &options_p, AsyncFileWriter &file_writer_p, bool shared)
+    : CSVWriter(options_p, file_writer_p, file_writer_p, shared) {
+}
+
+CSVWriter::CSVWriter(const CSVReaderOptions &options_p, AsyncFileWriter &file_writer_p, WriteStream &stream,
+                     bool shared)
     : options(options_p), writer_options(options.dialect_options.state_machine_options.delimiter.GetValue(),
                                          options.dialect_options.state_machine_options.quote.GetValue(),
                                          options.write_newline, GetWriteCommentChar(options)),
-      async_file_writer(file_writer_p), write_stream(file_writer_p), should_initialize(true), shared(shared) {
+      async_file_writer(file_writer_p), write_stream(stream), should_initialize(true), shared(shared) {
 	if (!shared) {
 		global_write_state = make_uniq<CSVWriterState>();
 	}
@@ -89,7 +94,7 @@ CSVWriter::CSVWriter(const CSVReaderOptions &options_p, FileSystem &fs, const st
                                          options.write_newline, GetWriteCommentChar(options)),
       file_writer(make_uniq<BufferedFileWriter>(fs, context, file_path,
                                                 FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW |
-                                                    FileLockType::WRITE_LOCK | std::move(compression))),
+                                                    FileLockType::WRITE_LOCK | compression)),
       write_stream(*file_writer), should_initialize(true), shared(shared) {
 	if (!shared) {
 		global_write_state = make_uniq<CSVWriterState>();

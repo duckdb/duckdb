@@ -6,6 +6,7 @@
 #include "duckdb/common/pair.hpp"
 #include "duckdb/common/types/type_map.hpp"
 #include "duckdb/function/cast_rules.hpp"
+#include "duckdb/function/scalar/generic_common.hpp"
 #include "duckdb/planner/collation_binding.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/context.hpp"
@@ -67,6 +68,7 @@ BoundCastInfo BindCastInput::GetCastFunction(const LogicalType &source, const Lo
 	input.query_location = query_location;
 	auto result = function_set.GetCastFunction(source, target, input);
 	stability = LeastStable(stability, result.GetStability());
+	fallible = fallible || result.IsFallible();
 	return result;
 }
 
@@ -74,9 +76,7 @@ BindCastFunction::BindCastFunction(bind_cast_function_t function_p, unique_ptr<B
     : function(function_p), info(std::move(info_p)) {
 }
 
-CastFunctionSet::CastFunctionSet()
-    : default_bind_function(DefaultCasts::GetDefaultCastFunction), combine_rules(DefaultCombineTypesRules()),
-      map_info(nullptr) {
+CastFunctionSet::CastFunctionSet() : default_bind_function(DefaultCasts::GetDefaultCastFunction), map_info(nullptr) {
 }
 
 CastFunctionSet::CastFunctionSet(DBConfig &config_p) : CastFunctionSet() {
@@ -109,8 +109,19 @@ CollationBinding &CollationBinding::Get(DatabaseInstance &db) {
 
 BoundCastInfo CastFunctionSet::GetCastFunction(const LogicalType &source, const LogicalType &target,
                                                GetCastFunctionInput &get_input) {
-	if (source == target) {
-		BoundCastInfo result(DefaultCasts::NopCast);
+	// a state is only meaningful to the aggregate that produced it
+	LogicalType combined_state;
+	const bool both_states = source.IsAggregateState() && target.IsAggregateState();
+	if (both_states && !ExportAggregateFunction::TryCombineStateTypes(source, target, combined_state)) {
+		throw TypeMismatchException(get_input.query_location, source, target,
+		                            ExportAggregateFunction::HaveSameSignature(source, target)
+		                                ? "Cannot cast an aggregate state to a state of the same aggregate that "
+		                                  "was created with different collations"
+		                                : "Cannot cast an aggregate state to the state of a different aggregate");
+	}
+	if (source == target || both_states) {
+		// states that combine differ only in collations, which do not change the values they hold
+		BoundCastInfo result(source == target ? DefaultCasts::NopCast : DefaultCasts::ReinterpretCast);
 		result.SetStatisticsCallback(CastStatistics::Propagate);
 		return result;
 	}
@@ -124,6 +135,10 @@ BoundCastInfo CastFunctionSet::GetCastFunction(const LogicalType &source, const 
 		input.query_location = get_input.query_location;
 		auto result = bind_function.function(input, source, target);
 		result.SetStability(LeastStable(result.GetStability(), input.stability));
+		// a cast from VARIANT selects the cast of each value when it runs, which can be a registered one
+		if (input.fallible || (source.id() == LogicalTypeId::VARIANT && !registered_bind_functions.empty())) {
+			result.SetFallible();
+		}
 		return result;
 	};
 
@@ -155,9 +170,15 @@ struct MapCastNode {
 	MapCastNode(bind_cast_function_t func, int64_t implicit_cast_cost)
 	    : cast_info(nullptr), bind_function(func), implicit_cast_cost(implicit_cast_cost) {
 	}
+	MapCastNode(bind_cast_function_t func, shared_ptr<BindCastInfo> bind_info, int64_t implicit_cast_cost)
+	    : cast_info(nullptr), bind_function(func), bind_info(std::move(bind_info)),
+	      implicit_cast_cost(implicit_cast_cost) {
+	}
 
 	BoundCastInfo cast_info;
 	bind_cast_function_t bind_function;
+	//! Per-cast info, visible as input.info while bind_function runs
+	shared_ptr<BindCastInfo> bind_info;
 	int64_t implicit_cast_cost;
 };
 
@@ -342,7 +363,20 @@ static BoundCastInfo MapCastFunction(BindCastInput &input, const LogicalType &so
 	auto entry = map_info.GetEntry(source, target);
 	if (entry) {
 		if (entry->bind_function) {
-			return entry->bind_function(input, source, target);
+			if (!entry->bind_info) {
+				return entry->bind_function(input, source, target);
+			}
+			// the outer info is restored afterwards, also when the bind function throws
+			auto outer_info = input.info;
+			input.info = entry->bind_info.get();
+			try {
+				auto result = entry->bind_function(input, source, target);
+				input.info = outer_info;
+				return result;
+			} catch (...) {
+				input.info = outer_info;
+				throw;
+			}
 		}
 		return entry->cast_info.Copy();
 	}
@@ -359,6 +393,12 @@ void CastFunctionSet::RegisterCastFunction(const LogicalType &source, const Logi
 	RegisterCastFunction(source, target, MapCastNode(bind_function, implicit_cast_cost));
 }
 
+void CastFunctionSet::RegisterCastFunction(const LogicalType &source, const LogicalType &target,
+                                           bind_cast_function_t bind_function, shared_ptr<BindCastInfo> bind_info,
+                                           int64_t implicit_cast_cost) {
+	RegisterCastFunction(source, target, MapCastNode(bind_function, std::move(bind_info), implicit_cast_cost));
+}
+
 void CastFunctionSet::RegisterCastFunction(const LogicalType &source, const LogicalType &target, MapCastNode node) {
 	if (!map_info) {
 		// create the cast map and the cast map function
@@ -370,10 +410,10 @@ void CastFunctionSet::RegisterCastFunction(const LogicalType &source, const Logi
 }
 
 void CastFunctionSet::RegisterCombineTypesRule(CombineTypesRule rule) {
-	combine_rules.insert(combine_rules.begin(), rule); // newest extension first, ahead of built-ins
+	combine_rules.insert(combine_rules.begin(), rule); // newest extension first
 }
 
-bool CastFunctionSet::TryCombineTypes(const vector<CombineTypesRule> &rules, LogicalTypeResolver &resolver,
+bool CastFunctionSet::TryCombineTypes(array_ptr<const CombineTypesRule> rules, LogicalTypeResolver &resolver,
                                       const LogicalType &left, const LogicalType &right, LogicalType &result,
                                       bool &success) {
 	// first matching rule wins
@@ -388,7 +428,13 @@ bool CastFunctionSet::TryCombineTypes(const vector<CombineTypesRule> &rules, Log
 
 bool CastFunctionSet::TryCombineTypes(LogicalTypeResolver &resolver, const LogicalType &left, const LogicalType &right,
                                       LogicalType &result, bool &success) {
-	return TryCombineTypes(combine_rules, resolver, left, right, result, success);
+	if (!combine_rules.empty()) {
+		array_ptr<const CombineTypesRule> registered(combine_rules.data(), combine_rules.size());
+		if (TryCombineTypes(registered, resolver, left, right, result, success)) {
+			return true;
+		}
+	}
+	return TryCombineTypes(DefaultCombineTypesRules(), resolver, left, right, result, success);
 }
 
 } // namespace duckdb

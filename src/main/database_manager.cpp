@@ -3,6 +3,7 @@
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_search_path.hpp"
 #include "duckdb/main/attached_database.hpp"
+#include "duckdb/main/client_context.hpp"
 #include "duckdb/main/external_resources_manager.hpp"
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/main/query_profiler.hpp"
@@ -262,11 +263,20 @@ optional_ptr<AttachedDatabase> DatabaseManager::FinalizeAttach(ClientContext &co
 	if (attached_db->GetCatalog().Supports(RemoteCapability::IS_REMOTE)) {
 		++remote_catalog_count;
 	}
-	auto &db_ref = meta_transaction.UseDatabase(attached_db);
-	auto &transaction = DuckTransaction::Get(context, *system);
-	auto &transaction_manager = DuckTransactionManager::Get(*system);
-	transaction_manager.PushAttach(transaction, db_ref);
-	return db_ref;
+	try {
+		auto &db_ref = meta_transaction.UseDatabase(attached_db);
+		auto &transaction = DuckTransaction::Get(context, *system);
+		auto &transaction_manager = DuckTransactionManager::Get(*system);
+		transaction_manager.PushAttach(transaction, db_ref);
+		context.CountWrite();
+		return db_ref;
+	} catch (...) {
+		// The attach is refused after the database was added to the list of databases, e.g. because the transaction
+		// already used the name for another database. The transaction has no record of it, so a rollback would not
+		// detach it. Take it out of the list again.
+		DetachInternal(name, attached_db.get());
+		throw;
+	}
 }
 
 void DatabaseManager::DetachDatabase(ClientContext &context, const Identifier &name, OnEntryNotFound if_not_found,
@@ -358,6 +368,9 @@ void DatabaseManager::Alter(ClientContext &context, AlterInfo &info) {
 
 void DatabaseManager::RenameDatabase(ClientContext &context, const Identifier &old_name, const Identifier &new_name,
                                      OnEntryNotFound if_not_found) {
+	if (new_name.empty()) {
+		throw BinderException("Empty database name not supported");
+	}
 	if (AttachedDatabase::NameIsReserved(new_name)) {
 		throw BinderException("Database name %s cannot be used because it is a reserved name", new_name);
 	}

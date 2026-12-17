@@ -180,3 +180,51 @@ WITH c AS MATERIALIZED (
 SELECT bit_length(bitstring_agg(a_key)), bit_count(bitstring_agg(a_key)) FROM c;
 ----
 1	1
+
+# Ordinary equality can discard NULL groups that the existing null-safe restriction retains.
+statement ok
+CREATE TABLE nullable_fact AS
+SELECT CASE WHEN i < 9000 THEN NULL ELSE (i % 1000)::INTEGER END k, i v FROM range(10000) t(i);
+
+statement ok
+CREATE VIEW nullable_input AS SELECT (k + 1000) % 1000 k, v FROM nullable_fact;
+
+statement ok
+CREATE TABLE nullable_repeats AS SELECT k FROM nullable_fact;
+
+statement ok
+CREATE VIEW nullable_keys AS
+SELECT d.k FROM (VALUES (1), (NULL)) d(k)
+LEFT JOIN nullable_repeats n ON d.k IS NOT DISTINCT FROM n.k;
+
+statement ok
+CREATE VIEW nullable_groups AS
+SELECT f.k, sum(v) s FROM nullable_input f
+SEMI JOIN nullable_keys old ON f.k IS NOT DISTINCT FROM old.k GROUP BY f.k;
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT d.k, a.s FROM (VALUES (1), (NULL)) d(k) LEFT JOIN nullable_groups a USING(k);
+----
+physical_plan	<REGEX>:[\s\S]*nullable_repeats[\s\S]*
+
+query II rowsort
+SELECT d.k, a.s FROM (VALUES (1), (NULL)) d(k) LEFT JOIN nullable_groups a USING(k);
+----
+1	9001
+NULL	NULL
+
+# With matching comparisons, replacement avoids retaining the redundant restriction.
+query II
+EXPLAIN (FORMAT JSON)
+SELECT d.k, a.s FROM (VALUES (1), (NULL)) d(k)
+LEFT JOIN nullable_groups a ON d.k IS NOT DISTINCT FROM a.k;
+----
+physical_plan	<!REGEX>:[\s\S]*nullable_repeats[\s\S]*
+
+query II rowsort
+SELECT d.k, a.s FROM (VALUES (1), (NULL)) d(k)
+LEFT JOIN nullable_groups a ON d.k IS NOT DISTINCT FROM a.k;
+----
+1	9001
+NULL	40495500

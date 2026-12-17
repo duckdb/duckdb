@@ -1,0 +1,187 @@
+# name: test/sql/tpch/dbgen_target_tables.test
+# description: Where dbgen creates its tables, the order it loads them in, and the steps it generates
+# group: [tpch]
+
+require tpch
+
+# a step past the last child generates nothing
+statement ok
+CALL dbgen(sf=0.001, children=1, step=1, suffix='_past_step')
+
+query I
+SELECT count(*) FROM orders_past_step
+----
+0
+
+statement ok
+CALL dbgen(sf=0.001, children=2, step=2, suffix='_past_step2')
+
+query I
+SELECT count(*) FROM orders_past_step2
+----
+0
+
+# existing tables with foreign keys load referenced tables first
+statement ok
+SET threads=4
+
+statement ok
+CALL dbgen(sf=0, suffix='_fk')
+
+statement ok
+ALTER TABLE customer_fk ADD PRIMARY KEY (c_custkey)
+
+statement ok
+DROP TABLE orders_fk
+
+statement ok
+CREATE TABLE orders_fk (
+	o_orderkey BIGINT NOT NULL,
+	o_custkey BIGINT NOT NULL REFERENCES customer_fk(c_custkey),
+	o_orderstatus VARCHAR NOT NULL,
+	o_totalprice DECIMAL(15,2) NOT NULL,
+	o_orderdate DATE NOT NULL,
+	o_orderpriority VARCHAR NOT NULL,
+	o_clerk VARCHAR NOT NULL,
+	o_shippriority INTEGER NOT NULL,
+	o_comment VARCHAR NOT NULL
+)
+
+statement ok
+CALL dbgen(sf=0.001, suffix='_fk')
+
+query II
+SELECT (SELECT count(*) FROM orders_fk), (SELECT count(*) FROM customer_fk)
+----
+1500	150
+
+# a key in the other direction loads the referenced table first too
+statement ok
+CREATE TABLE nation_rev (n_nationkey INTEGER PRIMARY KEY, n_name VARCHAR, n_regionkey INTEGER, n_comment VARCHAR)
+
+statement ok
+CREATE TABLE region_rev (r_regionkey INTEGER REFERENCES nation_rev(n_nationkey), r_name VARCHAR, r_comment VARCHAR)
+
+statement ok
+CALL dbgen(sf=0.001, suffix='_rev')
+
+query II
+SELECT (SELECT count(*) FROM region_rev), (SELECT count(*) FROM nation_rev)
+----
+5	25
+
+statement ok
+RESET threads
+
+# the default is the current schema itself, not a schema its name parses to
+statement ok
+ATTACH ':memory:' AS dbgen_target
+
+statement ok
+CREATE SCHEMA dbgen_target.a
+
+statement ok
+CREATE SCHEMA dbgen_target.a.b
+
+statement ok
+CREATE SCHEMA dbgen_target."a.b"
+
+statement ok
+USE dbgen_target."a.b"
+
+statement ok
+CALL dbgen(sf=0.001)
+
+query I
+SELECT count(*) FROM dbgen_target."a.b".region
+----
+5
+
+statement error
+SELECT count(*) FROM dbgen_target.a.b.region
+----
+<REGEX>:.*Catalog Error.*region.*does not exist.*
+
+statement ok
+USE dbgen_target.a.b
+
+statement ok
+CALL dbgen(sf=0.001, suffix='_nested')
+
+query I
+SELECT count(*) FROM dbgen_target.a.b.region_nested
+----
+5
+
+statement error
+SELECT count(*) FROM dbgen_target."a.b".region_nested
+----
+<REGEX>:.*Catalog Error.*region_nested.*does not exist.*
+
+# the default database is the one the engine resolved, whatever the case of its name
+statement ok
+ATTACH ':memory:' AS "Db1"
+
+statement ok
+CREATE SCHEMA "Db1".s
+
+statement ok
+USE db1.s
+
+statement ok
+CALL dbgen(sf=0)
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'Db1' AND schema_name = 's' AND table_name = 'region'
+----
+1
+
+# a first component naming the default database is its catalog, even if a schema of that name exists
+statement ok
+ATTACH ':memory:' AS dbm
+
+statement ok
+CREATE SCHEMA dbm.s
+
+statement ok
+CREATE SCHEMA dbm.dbm
+
+statement ok
+CREATE SCHEMA dbm.dbm.s
+
+statement ok
+USE dbm.s
+
+statement ok
+CALL dbgen(sf=0)
+
+query I
+SELECT count(*) FROM dbm.s.region
+----
+0
+
+statement error
+SELECT count(*) FROM dbm.dbm.s.region
+----
+<REGEX>:.*Catalog Error.*region.*does not exist.*
+
+# a nested schema of a hidden catalog
+statement ok
+ATTACH ':memory:' AS hidden_db (HIDDEN true)
+
+statement ok
+CREATE SCHEMA hidden_db.a
+
+statement ok
+CREATE SCHEMA hidden_db.a.b
+
+statement ok
+USE hidden_db.a.b
+
+statement ok
+CALL dbgen(sf=0)
+
+query I
+SELECT count(*) FROM hidden_db.a.b.region
+----
+0

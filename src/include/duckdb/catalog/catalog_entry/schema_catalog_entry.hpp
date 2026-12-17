@@ -14,6 +14,7 @@
 
 namespace duckdb {
 class ClientContext;
+struct SimilarCatalogEntry;
 
 class StandardEntry;
 class TableCatalogEntry;

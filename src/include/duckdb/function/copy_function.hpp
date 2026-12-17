@@ -97,13 +97,38 @@ struct CopyFunctionBindInput {
 	string file_extension;
 };
 
+//! A table function call that a COPY FROM reads through: the bound function, with the arguments it was bound with
+struct CopyFromTableFunctionCall {
+	BoundTableFunction function;
+	vector<Value> parameters;
+	named_argument_map_t named_parameters;
+};
+
 struct CopyFromFunctionBindInput {
 	explicit CopyFromFunctionBindInput(const CopyInfo &info_p, TableFunction &tf_p) : info(info_p), tf(tf_p) {
 	}
 
 	const CopyInfo &info;
 	TableFunction &tf;
+	//! (Optional) Set by a copy_from_bind that binds a call of its own: the scan runs that call rather than tf
+	unique_ptr<CopyFromTableFunctionCall> call;
 };
+
+//! Binds the table function of a COPY FROM as a call: the path is its first argument, and the options of the statement
+//! are its named parameters. The columns of the target table are passed to the bind as its expected columns, and the
+//! function has to bind exactly those. Sets the call of the input
+DUCKDB_API unique_ptr<FunctionData> CopyFromTableFunctionBind(ClientContext &context, CopyFromFunctionBindInput &input,
+                                                              vector<Identifier> &expected_names,
+                                                              vector<LogicalType> &expected_types);
+
+//! The named parameter of a signature that a COPY option refers to: its name and type, if it declares one
+optional<pair<Identifier, LogicalType>> GetCopyNamedParameter(const FunctionSignature &signature,
+                                                              const Identifier &option);
+
+//! The value a named parameter of the given type receives for a COPY option. COPY passes the elements of a list-valued
+//! option as separate values, and a bare option (e.g. "auto_detect") means "true"
+Value CopyOptionToParameterValue(ClientContext &context, const Identifier &option, const vector<Value> &values,
+                                 const LogicalType &type);
 
 struct CopyToSelectInput {
 	ClientContext &context;

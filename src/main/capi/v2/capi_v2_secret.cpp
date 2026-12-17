@@ -38,7 +38,9 @@ public:
 		result->type = input.type;
 		result->provider = input.provider;
 		result->name = input.name;
-		result->storage = input.storage_type.GetIdentifierName();
+		if (input.storage_type.IsSet()) {
+			result->storage = input.storage_type.GetIdentifierName();
+		}
 		result->persist_type = input.persist_type;
 		return result;
 	}

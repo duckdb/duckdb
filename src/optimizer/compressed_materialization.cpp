@@ -1,11 +1,10 @@
 #include "duckdb/optimizer/compressed_materialization.hpp"
 
 #include "duckdb/common/exception/conversion_exception.hpp"
-#include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/common/operator/subtract.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/function/scalar/compressed_materialization_utils.hpp"
 #include "duckdb/function/scalar/nested_functions.hpp"
-#include "duckdb/function/scalar/operators.hpp"
 #include "duckdb/function/scalar/variant_functions.hpp"
 #include "duckdb/function/builtin_function_lookup.hpp"
 #include "duckdb/optimizer/column_binding_replacer.hpp"
@@ -27,7 +26,8 @@ namespace duckdb {
 // Utility
 //===--------------------------------------------------------------------===//
 CMChildInfo::CMChildInfo(LogicalOperator &op, const column_binding_set_t &referenced_bindings)
-    : bindings_before(op.GetColumnBindings()), types(op.types), can_compress(bindings_before.size(), true) {
+    : bindings_before(op.GetColumnBindings()), types(op.types), can_compress(bindings_before.size(), true),
+      skip_integral_cast(bindings_before.size(), false) {
 	for (const auto &binding : referenced_bindings) {
 		for (idx_t binding_idx = 0; binding_idx < bindings_before.size(); binding_idx++) {
 			if (binding == bindings_before[binding_idx]) {
@@ -78,11 +78,10 @@ struct CMHelper {
 	static void AddCompressProjectionStats(statistics_map_t &statistics_map, const vector<ColumnBinding> &bindings,
 	                                       vector<unique_ptr<CompressExpression>> &compress_exprs);
 
-	static Value GetIntegralRangeValue(ClientContext &context, const LogicalType &type, const BaseStatistics &stats);
+	static Value GetIntegralRangeValue(const LogicalType &type, const BaseStatistics &stats);
 	static LogicalType GetIntegralOffsetType(uint64_t range);
-	static bool GetIntegralOffsetCompressInfo(ClientContext &context, const LogicalType &type,
-	                                          const BaseStatistics &stats, LogicalType &offset_type, Value &min,
-	                                          Value &range_value);
+	static bool GetIntegralOffsetCompressInfo(const LogicalType &type, const BaseStatistics &stats,
+	                                          LogicalType &offset_type, Value &min, Value &range_value);
 	static LogicalType GetSameWidthIntegralType(const LogicalType &type, bool use_signed);
 	static bool ValuePreservingCastFits(ClientContext &context, const Value &value, const LogicalType &source_type,
 	                                    const LogicalType &target_type);
@@ -187,24 +186,22 @@ void CMHelper::AddCompressProjectionStats(statistics_map_t &statistics_map, cons
 	}
 }
 
-Value CMHelper::GetIntegralRangeValue(ClientContext &context, const LogicalType &type, const BaseStatistics &stats) {
+Value CMHelper::GetIntegralRangeValue(const LogicalType &type, const BaseStatistics &stats) {
 	auto min = NumericStats::Min(stats);
 	auto max = NumericStats::Max(stats);
 	if (max < min) {
 		return Value::UHUGEINT(NumericLimits<uhugeint_t>::Maximum());
 	}
 
-	vector<unique_ptr<Expression>> arguments;
-	arguments.emplace_back(make_uniq<BoundConstantExpression>(max));
-	arguments.emplace_back(make_uniq<BoundConstantExpression>(min));
-
-	auto sub = SubtractFunction::GetFunction(type, type).Bind(context, std::move(arguments));
-
-	Value result;
-	if (ExpressionExecutor::TryEvaluateScalar(context, *sub, result)) {
-		return result;
+	// Subtract in 128 bits: the range of a signed type can exceed its own maximum
+	if (type.id() == LogicalTypeId::UHUGEINT) {
+		return Value::UHUGEINT(max.GetValue<uhugeint_t>() - min.GetValue<uhugeint_t>());
 	}
-	// Couldn't evaluate: Return max uhugeint as range so GetIntegralCompress will return nullptr
+	hugeint_t range;
+	if (TrySubtractOperator::Operation(max.GetValue<hugeint_t>(), min.GetValue<hugeint_t>(), range)) {
+		return Value::HUGEINT(range);
+	}
+	// Range does not fit: Return max uhugeint as range so GetIntegralCompress will return nullptr
 	return Value::UHUGEINT(NumericLimits<uhugeint_t>::Maximum());
 }
 
@@ -222,9 +219,8 @@ LogicalType CMHelper::GetIntegralOffsetType(const uint64_t range) {
 	return LogicalType::UBIGINT;
 }
 
-bool CMHelper::GetIntegralOffsetCompressInfo(ClientContext &context, const LogicalType &type,
-                                             const BaseStatistics &stats, LogicalType &offset_type, Value &min,
-                                             Value &range_value) {
+bool CMHelper::GetIntegralOffsetCompressInfo(const LogicalType &type, const BaseStatistics &stats,
+                                             LogicalType &offset_type, Value &min, Value &range_value) {
 	if (!stats.CanHaveNoNull()) {
 		// All NULL
 		offset_type = LogicalType::UTINYINT;
@@ -237,7 +233,7 @@ bool CMHelper::GetIntegralOffsetCompressInfo(ClientContext &context, const Logic
 	}
 
 	// Get range and cast to UBIGINT (might fail for HUGEINT, in which case we just return)
-	range_value = GetIntegralRangeValue(context, type, stats);
+	range_value = GetIntegralRangeValue(type, stats);
 	auto range_ubigint = range_value.DefaultTryCastAs(LogicalType::UBIGINT);
 	if (!range_ubigint) {
 		return false;
@@ -265,6 +261,14 @@ LogicalType CMHelper::GetSameWidthIntegralType(const LogicalType &type, const bo
 
 bool CMHelper::ValuePreservingCastFits(ClientContext &context, const Value &value, const LogicalType &source_type,
                                        const LogicalType &target_type) {
+	if (value.type().IsIntegral() && source_type.IsIntegral() && target_type.IsIntegral() && !source_type.HasAlias() &&
+	    !target_type.HasAlias()) {
+		auto &cast_functions = CastFunctionSet::Get(context);
+		if (!cast_functions.CanOverrideDefaultCast(source_type, target_type) &&
+		    !cast_functions.CanOverrideDefaultCast(target_type, source_type)) {
+			return value.FitsInIntegralType(target_type);
+		}
+	}
 	optional<Value> roundtrip_value;
 	try {
 		auto cast_value = value.TryCastAs(context, target_type, nullptr, true);
@@ -440,23 +444,14 @@ void CompressedMaterialization::UpdateBindingInfo(CompressedMaterializationInfo 
 	}
 }
 
-void CompressedMaterialization::Compress(unique_ptr<LogicalOperator> &op) {
+void CompressedMaterialization::Compress(unique_ptr<LogicalOperator> &op, optional_idx input_max_cardinality) {
 	if (TopN::CanOptimize(*op)) { // Let's not mess with the TopN optimizer
 		return;
 	}
 
 	switch (op->type) {
 	case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY:
-	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
-	case LogicalOperatorType::LOGICAL_ORDER_BY:
-		break;
-	default:
-		return;
-	}
-
-	switch (op->type) {
-	case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY:
-		CompressAggregate(op);
+		CompressAggregate(op, input_max_cardinality);
 		break;
 	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
 		CompressComparisonJoin(op);
@@ -498,7 +493,8 @@ bool CompressedMaterialization::TryCompressChild(CompressedMaterializationInfo &
 		const auto child_binding = child_info.bindings_before[child_i];
 		const auto &child_type = child_info.types[child_i];
 		const auto &can_compress = child_info.can_compress[child_i];
-		auto compress_expr = GetCompressExpression(child_binding, child_type, can_compress);
+		const auto &skip_integral_cast = child_info.skip_integral_cast[child_i];
+		auto compress_expr = GetCompressExpression(child_binding, child_type, can_compress, skip_integral_cast);
 		if (!compress_expr) {
 			auto it = statistics_map.find(child_binding);
 			auto colref_stats = it != statistics_map.end() ? it->second->ToUnique() : nullptr;
@@ -664,18 +660,20 @@ void CompressedMaterialization::CreateDecompressProjection(unique_ptr<LogicalOpe
 
 unique_ptr<CompressExpression> CompressedMaterialization::GetCompressExpression(const ColumnBinding &binding,
                                                                                 const LogicalType &type,
-                                                                                const bool &can_compress) {
+                                                                                const bool &can_compress,
+                                                                                bool skip_integral_cast) {
 	auto it = statistics_map.find(binding);
 	if (can_compress && it != statistics_map.end() && it->second) {
 		auto input = make_uniq<BoundColumnRefExpression>(type, binding);
 		const auto &stats = *it->second;
-		return GetCompressExpression(std::move(input), stats);
+		return GetCompressExpression(std::move(input), stats, skip_integral_cast);
 	}
 	return nullptr;
 }
 
 unique_ptr<CompressExpression> CompressedMaterialization::GetCompressExpression(unique_ptr<Expression> input,
-                                                                                const BaseStatistics &stats) {
+                                                                                const BaseStatistics &stats,
+                                                                                bool skip_integral_cast) {
 	const auto &type = input->GetReturnType();
 	if (type.IsAggregateState()) {
 		return nullptr;
@@ -691,7 +689,7 @@ unique_ptr<CompressExpression> CompressedMaterialization::GetCompressExpression(
 		return nullptr;
 	} // LCOV_EXCL_STOP
 	if (type.IsIntegral()) {
-		return GetIntegralCompress(std::move(input), stats);
+		return GetIntegralCompress(std::move(input), stats, skip_integral_cast);
 	}
 	switch (type.id()) {
 	case LogicalTypeId::VARCHAR:
@@ -706,7 +704,8 @@ unique_ptr<CompressExpression> CompressedMaterialization::GetCompressExpression(
 }
 
 unique_ptr<CompressExpression> CompressedMaterialization::GetIntegralCompress(unique_ptr<Expression> input,
-                                                                              const BaseStatistics &stats) {
+                                                                              const BaseStatistics &stats,
+                                                                              bool skip_integral_cast) {
 	const auto &type = input->GetReturnType();
 	if (GetTypeIdSize(type.InternalType()) == 1) {
 		return nullptr;
@@ -715,7 +714,7 @@ unique_ptr<CompressExpression> CompressedMaterialization::GetIntegralCompress(un
 	LogicalType cast_type;
 	Value range_value;
 	Value min;
-	if (!CMHelper::GetIntegralOffsetCompressInfo(context, type, stats, cast_type, min, range_value)) {
+	if (!CMHelper::GetIntegralOffsetCompressInfo(type, stats, cast_type, min, range_value)) {
 		// We don't have enough stats to do anything
 		return nullptr;
 	}
@@ -730,6 +729,10 @@ unique_ptr<CompressExpression> CompressedMaterialization::GetIntegralCompress(un
 	if (value_preserving_cast_type.IsValid()) {
 		auto result = CMHelper::CreateIntegralCastCompress(context, input, value_preserving_cast_type, stats);
 		if (result) {
+			if (skip_integral_cast && GetTypeIdSize(type.InternalType()) <= 8 && stats.CanHaveNoNull() &&
+			    NumericStats::HasMinMax(stats)) {
+				return nullptr;
+			}
 			return result;
 		}
 	}
@@ -945,8 +948,7 @@ unique_ptr<CompressExpression> CompressedMaterialization::GetVariantCompress(uni
 		LogicalType offset_type;
 		Value range_value;
 		Value min;
-		if (CMHelper::GetIntegralOffsetCompressInfo(context, shredded_type, *typed_stats, offset_type, min,
-		                                            range_value) &&
+		if (CMHelper::GetIntegralOffsetCompressInfo(shredded_type, *typed_stats, offset_type, min, range_value) &&
 		    GetTypeIdSize(offset_type.InternalType()) < GetTypeIdSize(shredded_type.InternalType())) {
 			// We always use the offset compress function (not a value-preserving cast) so that decompression
 			// can unambiguously derive how to restore the shredded type from the statistics alone

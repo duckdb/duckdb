@@ -30,7 +30,7 @@ string SetOperationNode::ToString() const {
 		}
 		result += " (" + children[i]->ToString() + ")";
 	}
-	return result + ResultModifiersToString();
+	return ResultModifiersToString(result);
 }
 
 bool SetOperationNode::Equals(const QueryNode *other_p) const {

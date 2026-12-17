@@ -13,6 +13,7 @@
 #include "duckdb/common/named_parameter_map.hpp"
 #include "duckdb/function/function.hpp"
 #include "duckdb/function/table_function.hpp"
+#include "duckdb/function/scalar_function.hpp"
 #include "duckdb/parser/parsed_data/create_function_info.hpp"
 #include "duckdb/storage/statistics/base_statistics.hpp"
 
@@ -60,6 +61,18 @@ public:
 	vector<CV2FunctionExample> examples;
 	vector<string> categories;
 };
+
+//! Runs the init callback of a stable API scalar function, if it has one
+unique_ptr<FunctionLocalState> CV2ScalarInitState(const BoundScalarFunction &function,
+                                                  optional_ptr<const FunctionData> bind_data,
+                                                  optional_ptr<ClientContext> context);
+//! Runs the exec callback of a stable API scalar function, reporting its error through `err` instead of throwing
+void CV2ScalarInvoke(const BoundScalarFunction &function, optional_ptr<const FunctionData> bind_data,
+                     optional_ptr<FunctionLocalState> local_state, optional_ptr<ClientContext> context,
+                     DataChunk &input, Vector &result, CV2ErrorInfo &err);
+
+//! Builds the scalar function a cast is registered from, validating that it can convert between two types.
+ScalarFunction BuildScalarFunctionForCast(duckdb_v2_scalar_function_handle function, DatabaseInstance &target);
 
 inline auto Convert(duckdb_v2_function_docs_handle docs) -> CV2FunctionDocs * {
 	return reinterpret_cast<CV2FunctionDocs *>(docs);
@@ -185,6 +198,24 @@ inline auto Convert(CV2FunctionBindInfo *info) -> duckdb_v2_function_bind_info_h
 	return reinterpret_cast<duckdb_v2_function_bind_info_handle>(info);
 }
 
+auto CV2ConvertOrderPreservation(DUCKDB_V2_ORDER_PRESERVATION value) -> OrderPreservationType;
+
+//! What a scan of a catalog table is bound with, in place of what the bind callback of a table function reports
+struct CV2TableScanBindResult {
+	shared_ptr<CV2UserData> bind_data;
+	idx_t cardinality = 0;
+	bool cardinality_is_exact = false;
+	bool cardinality_set = false;
+	OrderPreservationType order_preservation = OrderPreservationType::INSERTION_ORDER;
+};
+
+//! Builds the function tables of `target` are scanned with: `function` without its bind callback, which the table
+//! stands in for. Named `default_name` unless `function` has a name.
+auto CV2BuildTableScanFunction(duckdb_v2_table_function_handle function, DatabaseInstance &target,
+                               const Identifier &default_name) -> TableFunction;
+//! Binds a scan of `table` with a function built by CV2BuildTableScanFunction
+auto CV2BindTableScan(TableFunction &function, TableCatalogEntry &table, CV2TableScanBindResult result)
+    -> unique_ptr<FunctionData>;
 //----------------------------------------------------------------------------------------------------------------------
 // Operators
 //----------------------------------------------------------------------------------------------------------------------

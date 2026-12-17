@@ -1,0 +1,55 @@
+# name: test/sql/variant/variant_comparator_empty_key.test
+# description: An empty object key is not read as the end of the object by variant_comparator
+# group: [variant]
+
+require json
+
+load {TEST_DIR}/variant_comparator_empty_key.db readwrite v2.1.0
+
+query I
+SELECT '[{}, 1, {"": 2}]'::JSON::VARIANT = '[{"": 1, "\u000f": 2}]'::JSON::VARIANT
+----
+false
+
+query I
+SELECT variant_comparator('{}'::JSON::VARIANT) = variant_comparator('{"": null}'::JSON::VARIANT)
+----
+false
+
+query I
+SELECT variant_comparator('{"": 1}'::JSON::VARIANT) = variant_comparator({'': 1}::VARIANT)
+----
+true
+
+# objects sort entry by entry, and an object that is a prefix of another sorts first
+query I
+SELECT v FROM (VALUES ('{"a": 1, "b": 2}'), ('{}'), ('{"": 1}'), ('{"a": 1}'), ('{"": 1, "a": 1}'), ('{"b": 0}'), ('{"": 0}')) t(v)
+ORDER BY v::JSON::VARIANT
+----
+{}
+{"": 0}
+{"": 1}
+{"": 1, "a": 1}
+{"a": 1}
+{"a": 1, "b": 2}
+{"b": 0}
+
+# both values are accepted by a primary key
+statement ok
+CREATE TABLE empty_keys(v VARIANT PRIMARY KEY)
+
+statement ok
+INSERT INTO empty_keys VALUES ('[{}, 1, {"": 2}]'::JSON::VARIANT)
+
+statement ok
+INSERT INTO empty_keys VALUES ('[{"": 1, "\u000f": 2}]'::JSON::VARIANT)
+
+statement error
+INSERT INTO empty_keys VALUES ('[{"": 1, "\u000f": 2}]'::JSON::VARIANT)
+----
+<REGEX>:Constraint Error:.*Duplicate key.*
+
+query I
+SELECT count(*) FROM empty_keys
+----
+2

@@ -424,7 +424,7 @@ JOIN biased_edges e ON s.k = e.k;
 ----
 16
 
-# Computed CTE keys remain ineligible even when each group contains one row.
+# Computed CTE keys retain the bound on their derived domain.
 statement ok
 CREATE TABLE ids_left AS SELECT i::INT AS id FROM range(8) t(i);
 
@@ -440,7 +440,7 @@ WITH lhs AS MATERIALIZED (SELECT id, id % 2 AS k FROM ids_left),
      rhs AS MATERIALIZED (SELECT id % 2 AS k FROM ids_right)
 SELECT count(*) FROM (SELECT min(k) AS k FROM lhs GROUP BY id) s JOIN rhs r ON s.k = r.k;
 ----
-logical_opt	<REGEX>:(?s).*"Join Type": "INNER",\s*"Conditions": "\(k = k\)",\s*"Estimated Cardinality": "8".*
+logical_opt	<REGEX>:(?s).*"Join Type": "INNER",\s*"Conditions": "\(k = k\)",\s*"Estimated Cardinality": "16".*
 
 query I
 WITH lhs AS MATERIALIZED (SELECT id, id % 2 AS k FROM ids_left),
@@ -516,7 +516,7 @@ EXPLAIN SELECT count(*)
 FROM (SELECT first(x ORDER BY id) AS k FROM unique_list_values GROUP BY GROUPING SETS ((id), ())) l
 JOIN (SELECT first(x ORDER BY id) AS k FROM unique_list_values_right GROUP BY GROUPING SETS ((id), ())) r USING (k);
 ----
-logical_opt	<REGEX>:(?s).*Comparison Join[^~]*~8 rows.*
+logical_opt	<REGEX>:(?s).*Comparison Join[^~]*~9 rows.*
 
 query I
 SELECT count(*)
@@ -531,7 +531,7 @@ EXPLAIN SELECT count(*)
 FROM (SELECT min(x) AS k FROM unique_list_values GROUP BY GROUPING SETS ((id), (id))) l
 JOIN (SELECT min(x) AS k FROM unique_list_values_right GROUP BY GROUPING SETS ((id), (id))) r USING (k);
 ----
-logical_opt	<REGEX>:(?s).*Comparison Join[^~]*~8 rows.*
+logical_opt	<REGEX>:(?s).*Comparison Join[^~]*~16 rows.*
 
 query I
 SELECT count(*)

@@ -34,7 +34,7 @@ public:
 	}
 
 	bool HasName() const {
-		return !name.empty();
+		return name.IsSet();
 	}
 
 	unique_ptr<ParsedExpression> &GetExpressionMutable() {
@@ -49,7 +49,7 @@ public:
 	}
 
 	bool Equals(const FunctionArgument &other) const {
-		if (name != other.name) {
+		if (name.IsSet() != other.name.IsSet() || name != other.name) {
 			return false;
 		}
 		if (expression && other.expression) {
@@ -61,7 +61,7 @@ public:
 	hash_t Hash() const;
 
 	string ToString() const {
-		if (name.empty()) {
+		if (!name.IsSet()) {
 			return expression->ToString();
 		}
 		return StringUtil::Format("%s := %s", SQLIdentifier(name), expression->ToString());
@@ -147,6 +147,13 @@ public:
 	bool &ExportStateMutable() {
 		return export_state;
 	}
+	//! Whether the call is part of SQL owned by the catalog (e.g. a DEFAULT value), which does not see WITH macros
+	bool IsCatalogOwned() const {
+		return catalog_owned;
+	}
+	void SetCatalogOwned() {
+		catalog_owned = true;
+	}
 
 	string ToString() const override;
 
@@ -161,7 +168,7 @@ public:
 	void Verify() const override;
 
 	//! Returns a pointer to the lambda expression, if the function has a lambda expression as a child, else nullptr.
-	optional_ptr<ParsedExpression> IsLambdaFunction();
+	optional_ptr<const ParsedExpression> IsLambdaFunction() const;
 
 	bool IsLegacyFunctionCall() const {
 		return is_legacy_function_call;
@@ -193,6 +200,8 @@ private:
 	//! Whether this function is a legacy function call, which means it was parsed from a function call that does not
 	//! use the new function argument syntax. This is used to determine how to handle named arguments during binding.
 	bool is_legacy_function_call = false;
+	//! Set by the binder for a call it inlines from the catalog, it is not serialized
+	bool catalog_owned = false;
 
 private:
 	FunctionExpression();

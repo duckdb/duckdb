@@ -1,5 +1,6 @@
 #include "duckdb/execution/index/art/art_merger.hpp"
 
+#include "duckdb/common/array.hpp"
 #include "duckdb/common/swap.hpp"
 #include "duckdb/execution/index/art/base_leaf.hpp"
 #include "duckdb/execution/index/art/node256_leaf.hpp"
@@ -133,21 +134,6 @@ ARTConflictType ARTMerger::MergeNodeAndInlined(NodePtr &left_ptr, NodeEntry &ent
 	                           DeleteIndexInfo(), IndexAppendMode::DEFAULT);
 }
 
-array_ptr<uint8_t> ARTMerger::GetBytes(NodePtr &leaf_ptr) {
-	const auto type = leaf_ptr.GetType();
-	ConstNodeHandle handle(art, leaf_ptr);
-	switch (type) {
-	case NType::NODE_7_LEAF:
-		return handle.Get<Node7Leaf>().GetBytes(arena);
-	case NType::NODE_15_LEAF:
-		return handle.Get<Node15Leaf>().GetBytes(arena);
-	case NType::NODE_256_LEAF:
-		return handle.Get<Node256Leaf>().GetBytes(arena);
-	default:
-		throw InternalException("invalid node type for ARTMerger::GetBytes: %s", EnumUtil::ToString(type));
-	}
-}
-
 void ARTMerger::MergeLeaves(NodePtr &left_ptr, NodeEntry &entry) {
 	D_ASSERT(left_ptr.IsNestedLeaf());
 	D_ASSERT(entry.right_ptr.IsNestedLeaf());
@@ -161,11 +147,12 @@ void ARTMerger::MergeLeaves(NodePtr &left_ptr, NodeEntry &entry) {
 
 	// Get the bytes of the right node.
 	// Then, copy them into left.
-	auto bytes = GetBytes(entry.right_ptr);
+	array<uint8_t, Node256Leaf::CAPACITY> bytes;
+	auto byte_count = entry.right_ptr.GetBytes(art, array_ptr<uint8_t>(bytes.data(), bytes.size()));
 
 	// FIXME: Obtain a reference to left once and
 	// FIXME: handle the different node type combinations.
-	for (idx_t i = 0; i < bytes.size(); i++) {
+	for (idx_t i = 0; i < byte_count; i++) {
 		NodePtr::InsertChild(art, left_ptr, bytes[i]);
 	}
 	NodePtr::FreeNode(art, entry.right_ptr);
@@ -343,18 +330,23 @@ void ARTMerger::MergePrefixes(NodePtr &left_ptr, NodeEntry &entry) {
 		return;
 	}
 
-	// max_count indexes the byte after the exhausted prefix in a child node.
+	// Ensure that left_ptr is the exhausted prefix.
 	if (r_count == max_count) {
-		// We exhausted the right prefix.
-		// Ensure that we continue merging into left.
 		swap(left_ptr, entry.right_ptr);
-		auto r_child_ptr_handle = NodePtrHandle::PrefixChild(art, NodeHandle(art, left_ptr));
-		MergeNodeAndPrefix(r_child_ptr_handle.Get(), entry.right_ptr, entry.status, entry.depth + max_count, max_count);
+	}
+
+	auto l_child_ptr_handle = NodePtrHandle::PrefixChild(art, NodeHandle(art, left_ptr));
+	if (l_child_ptr_handle.Get().GetType() == NType::PREFIX) {
+		// The exhausted prefix continues with another prefix node: strip the matched bytes from right_ptr
+		// and continue merging the two prefix chains.
+		D_ASSERT(l_child_ptr_handle.Get().GetGateStatus() == GateStatus::GATE_NOT_SET);
+		D_ASSERT(max_count > 0);
+		PrefixHandle::Reduce(art, entry.right_ptr, UnsafeNumericCast<idx_t>(max_count - 1));
+		Emplace(l_child_ptr_handle.Get(), left_ptr, 0, entry.right_ptr, entry.status, entry.depth + max_count);
 		return;
 	}
 
-	// We exhausted the left prefix.
-	auto l_child_ptr_handle = NodePtrHandle::PrefixChild(art, NodeHandle(art, left_ptr));
+	// max_count indexes the byte after the exhausted prefix in a child node.
 	MergeNodeAndPrefix(l_child_ptr_handle.Get(), entry.right_ptr, entry.status, entry.depth + max_count, max_count);
 }
 

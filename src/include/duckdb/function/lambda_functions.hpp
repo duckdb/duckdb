@@ -8,7 +8,9 @@
 
 #pragma once
 
+#include "duckdb/common/cow_ptr.hpp"
 #include "duckdb/common/vector/list_vector.hpp"
+#include "duckdb/common/vector/struct_vector.hpp"
 #include "duckdb/function/function.hpp"
 #include "duckdb/execution/expression_executor_state.hpp"
 #include "duckdb/execution/expression_executor.hpp"
@@ -35,22 +37,22 @@ public:
 
 	//! Return type of the scalar function
 	LogicalType return_type;
-	//! Lambda expression that the expression executor executes
-	unique_ptr<Expression> lambda_expr;
+	//! Execution body, shared by copies of the bind data and copied on write
+	cow_ptr<Expression> lambda_expr;
 	//! True, if the last parameter in a lambda parameter list represents the index of the current list element
 	bool has_index;
 	bool has_initial;
 
 public:
 	unique_ptr<FunctionData> Copy() const override {
-		auto lambda_expr_copy = lambda_expr ? lambda_expr->Copy() : nullptr;
-		return make_uniq<ListLambdaBindData>(return_type, std::move(lambda_expr_copy), has_index, has_initial);
+		return make_uniq<ListLambdaBindData>(*this);
 	}
 
 	bool Equals(const FunctionData &other_p) const override {
 		auto &other = other_p.Cast<ListLambdaBindData>();
-		return Expression::Equals(lambda_expr, other.lambda_expr) && return_type == other.return_type &&
-		       has_index == other.has_index && has_initial == other.has_initial;
+		return (lambda_expr.shares_with(other.lambda_expr) ||
+		        (lambda_expr && other.lambda_expr && lambda_expr->Equals(*other.lambda_expr))) &&
+		       return_type == other.return_type && has_index == other.has_index && has_initial == other.has_initial;
 	}
 
 	//! Serializes a lambda function's bind data
@@ -78,6 +80,19 @@ public:
 
 class LambdaFunctions {
 public:
+	//! The argument index of the lambda in the list functions that take one
+	static constexpr idx_t LIST_LAMBDA_INDEX = 1;
+
+	//! Returns the captures of a lambda: the entries of the TUPLE that its argument slot holds
+	static vector<Vector> &GetCaptures(Vector &lambda_slot) {
+		D_ASSERT(lambda_slot.GetType().id() == LogicalTypeId::TUPLE);
+		if (lambda_slot.GetVectorType() != VectorType::FLAT_VECTOR &&
+		    lambda_slot.GetVectorType() != VectorType::CONSTANT_VECTOR) {
+			lambda_slot.Flatten();
+		}
+		return StructVector::GetEntries(lambda_slot);
+	}
+
 	//! Returns the list child type
 	static LogicalType DetermineListChildType(const LogicalType &child_type);
 
@@ -144,7 +159,7 @@ public:
 			child_vector = &ListVector::GetChildMutable(list_column);
 
 			// get the lambda column data for all other input vectors
-			column_infos = LambdaFunctions::GetColumnInfo(args, row_count);
+			column_infos = LambdaFunctions::GetColumnInfo(args, LIST_LAMBDA_INDEX);
 		};
 
 		const list_entry_t *list_entries;
@@ -153,7 +168,7 @@ public:
 		Vector &result;
 		optional_ptr<ValidityMask> result_validity;
 		vector<ColumnInfo> column_infos;
-		optional_ptr<Expression> lambda_expr;
+		optional_ptr<const Expression> lambda_expr;
 
 		const idx_t row_count;
 		bool has_index;
@@ -162,7 +177,9 @@ public:
 		const bool is_all_constant;
 	};
 
-	static vector<ColumnInfo> GetColumnInfo(DataChunk &args, const idx_t row_count);
+	//! Returns the columns that the lambda expression reads besides its parameters: the arguments that follow the
+	//! list, and then the captures
+	static vector<ColumnInfo> GetColumnInfo(DataChunk &args, const idx_t lambda_idx);
 	static vector<reference<ColumnInfo>> GetMutableColumnInfo(vector<ColumnInfo> &data);
 };
 

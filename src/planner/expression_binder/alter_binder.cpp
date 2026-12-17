@@ -13,14 +13,13 @@ AlterBinder::AlterBinder(Binder &binder, ClientContext &context, TableCatalogEnt
 	this->target_type = std::move(target_type);
 }
 
-BindResult AlterBinder::BindLambdaReference(LambdaRefExpression &expr, idx_t depth) {
+BindResult AlterBinder::BindLambdaReference(const LambdaRefExpression &expr, idx_t depth) {
 	D_ASSERT(lambda_bindings && expr.LambdaIndex() < lambda_bindings->size());
 	auto &lambda_ref = expr.Cast<LambdaRefExpression>();
 	return (*lambda_bindings)[expr.LambdaIndex()].Bind(lambda_ref, depth);
 }
 
-BindResult AlterBinder::BindExpression(unique_ptr<ParsedExpression> &expr_ptr, idx_t depth, bool root_expression) {
-	auto &expr = *expr_ptr;
+BindResult AlterBinder::BindExpression(const ParsedExpression &expr, idx_t depth, bool root_expression) {
 	switch (expr.GetExpressionClass()) {
 	case ExpressionClass::WINDOW:
 		return BindResult(BinderException::Unsupported(expr, "window functions are not allowed in alter statement"));
@@ -29,7 +28,7 @@ BindResult AlterBinder::BindExpression(unique_ptr<ParsedExpression> &expr_ptr, i
 	case ExpressionClass::COLUMN_REF:
 		return BindColumnReference(expr.Cast<ColumnRefExpression>(), depth);
 	default:
-		return ExpressionBinder::BindExpression(expr_ptr, depth);
+		return ExpressionBinder::BindExpression(expr, depth);
 	}
 }
 
@@ -37,17 +36,23 @@ string AlterBinder::UnsupportedAggregateMessage() {
 	return "aggregate functions are not allowed in alter statement";
 }
 
-BindResult AlterBinder::BindColumnReference(ColumnRefExpression &col_ref, idx_t depth) {
-	if (!col_ref.IsQualified()) {
-		// Try binding as a lambda parameter.
-		auto lambda_ref = LambdaRefExpression::FindMatchingBinding(lambda_bindings, col_ref.GetColumnName());
-		if (lambda_ref) {
-			return BindLambdaReference(lambda_ref->Cast<LambdaRefExpression>(), depth);
-		}
+BindResult AlterBinder::BindColumnReference(const ColumnRefExpression &col_ref, idx_t depth) {
+	if (col_ref.IsQualified()) {
+		// the first name (after the table name) is bound on its own, the remaining names are struct fields:
+		// a field of a lambda parameter is not a captured column
+		return BindQualifiedColumnName(col_ref, table.name);
 	}
 
-	if (col_ref.ColumnNames().size() > 1) {
-		return BindQualifiedColumnName(col_ref, table.name);
+	// Try binding as a lambda parameter.
+	auto lambda_ref = LambdaRefExpression::FindMatchingBinding(lambda_bindings, col_ref.GetColumnName());
+	if (lambda_ref) {
+		return BindLambdaReference(lambda_ref->Cast<LambdaRefExpression>(), depth);
+	}
+
+	if (lambda_bindings && !lambda_bindings->empty()) {
+		// FIXME: the columns are bound as references into the scanned chunk, which a lambda cannot capture
+		throw NotImplementedException(
+		    "Lambda functions that capture a column of the table are currently not supported in alter statement");
 	}
 
 	auto col_name = col_ref.ColumnNames()[0];
