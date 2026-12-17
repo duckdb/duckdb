@@ -3,6 +3,8 @@
 #include "duckdb/common/local_file_system.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/virtual_file_system.hpp"
+#include "duckdb/logging/log_manager.hpp"
+#include "duckdb/logging/log_sink.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/main/external_resources_manager.hpp"
@@ -703,6 +705,16 @@ TEST_CASE("A commit that skips the WAL is not visible before its checkpoint comp
 			Connection wcon(host_db);
 			att_writer_failed = wcon.Query("INSERT INTO att_db.t SELECT range FROM range(5000)")->HasError();
 		});
+		struct AttachedWriterJoinGuard {
+			GatedCheckpointWriteFileSystem *gate;
+			std::thread &thread;
+			~AttachedWriterJoinGuard() {
+				if (thread.joinable()) {
+					gate->Release();
+					thread.join();
+				}
+			}
+		} att_writer_guard {att_gate, att_writer};
 		REQUIRE(att_gate->WaitUntilParked());
 		att_gate->Release();
 		att_writer.join();
@@ -838,4 +850,65 @@ TEST_CASE("Internal checkpoint connection callbacks and setup failures do not de
 		REQUIRE(ScalarValue(verify, "SELECT nextval('survive_seq')") == 3);
 	}
 	DeleteDatabase(path);
+
+	// 4) Throwing log sink on the Commit log entry of a WAL-skipping commit invalidates the database instead of
+	// exposing uncheckpointed rows that vanish on reopen.
+	class ThrowOnCommitLogSink : public LogSink {
+	public:
+		void WriteLogEntry(timestamp_t, LogLevel, const string &log_type, const string &log_message,
+		                   const RegisteredLoggingContext &) override {
+			if (log_type == "Transaction" && StringUtil::Contains(log_message, "skip_wal_commit_log_fail") &&
+			    StringUtil::Contains(log_message, "Commit") && armed.exchange(false)) {
+				throw IOException("injected log sink failure on commit");
+			}
+		}
+		void WriteLogEntries(DataChunk &, const RegisteredLoggingContext &) override {
+		}
+		void Flush(LoggingTargetTable) override {
+		}
+		void FlushAll() override {
+		}
+		bool IsEnabled(LoggingTargetTable table) override {
+			return table == LoggingTargetTable::ALL_LOGS;
+		}
+		const string GetSinkName() override {
+			return "throw_on_commit_log_sink";
+		}
+		std::atomic<bool> armed {false};
+	};
+
+	auto log_path = TestCreatePath("skip_wal_commit_log_fail.db");
+	DeleteDatabase(log_path);
+	{
+		DuckDB log_db(log_path);
+		shared_ptr<LogSink> sink_ptr = make_shared_ptr<ThrowOnCommitLogSink>();
+		auto *throw_sink = static_cast<ThrowOnCommitLogSink *>(sink_ptr.get());
+		REQUIRE(log_db.instance->GetLogManager().RegisterLogSink("throw_on_commit_log_sink", sink_ptr));
+
+		Connection con1(log_db);
+		Connection con2(log_db);
+		Connection con3(log_db);
+		REQUIRE_NO_FAIL(con1.Query("PRAGMA disable_checkpoint_on_shutdown"));
+		REQUIRE_NO_FAIL(con1.Query("CREATE TABLE t(i INTEGER)"));
+		REQUIRE_NO_FAIL(con1.Query("INSERT INTO t VALUES (-1)"));
+		REQUIRE_NO_FAIL(con1.Query("CHECKPOINT"));
+		REQUIRE_NO_FAIL(con1.Query("SET checkpoint_threshold='1KB'"));
+		REQUIRE_NO_FAIL(con1.Query("SET auto_checkpoint_skip_wal_threshold=1024"));
+		REQUIRE_NO_FAIL(con1.Query("SET enable_logging=true"));
+		REQUIRE_NO_FAIL(con1.Query("SET logging_sink='throw_on_commit_log_sink'"));
+		REQUIRE_NO_FAIL(con1.Query("SET logging_level='debug'"));
+
+		throw_sink->armed = true;
+		REQUIRE_FAIL(con2.Query("INSERT INTO t SELECT range FROM range(5000)"));
+		// Database was invalidated when checkpoint_durability_guard unwound, so con3 cannot read or append atop lost
+		// rows.
+		REQUIRE_FAIL(con3.Query("SELECT count(*) FROM t"));
+		REQUIRE_FAIL(con2.Query("INSERT INTO t VALUES (99)"));
+	}
+	{
+		DuckDB reopened(log_path);
+		Connection verify(reopened);
+		REQUIRE(ScalarValue(verify, "SELECT count(*) FROM t") == 1);
+	}
+	DeleteDatabase(log_path);
 }

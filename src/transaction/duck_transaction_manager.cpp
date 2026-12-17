@@ -683,7 +683,6 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 		}
 		t_lock.lock();
 	} else {
-		DUCKDB_LOG(context, TransactionLogType, db, "Commit", info.commit_id);
 		last_commit = info.commit_id;
 		if (wal_written && info.wal_sync_offset > 0) {
 			// published but not yet durable: the transaction stays active until the sync below. An offset
@@ -696,7 +695,7 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 				transaction.catalog_version_before_commit = last_committed_version;
 			}
 		} else if (skip_wal_write_due_to_checkpoint && should_write_to_wal) {
-			// published without a WAL write so stall new transactions until the checkpoint completes
+			// Arm before writing the Commit log entry so a throwing log sink unwinds through invalidation.
 			checkpoint_durability_guard.Arm(
 			    preopened_checkpoint_connection ? preopened_checkpoint_connection->context.get() : nullptr);
 			awaiting_checkpoint = true;
@@ -706,6 +705,14 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 		if (transaction.catalog_version >= TRANSACTION_ID_START) {
 			transaction.catalog_version = ++last_committed_version;
 		}
+		// Remove from active_transactions before DUCKDB_LOG so a throwing log sink does not leave a
+		// destroyed DuckTransaction pointer dangling in active_transactions.
+		if (!commit_wal) {
+			bool early_store =
+			    undo_properties.has_updates || info.has_index_deletes || undo_properties.has_catalog_changes;
+			QueueCleanup(RemoveTransaction(transaction, early_store));
+		}
+		DUCKDB_LOG(context, TransactionLogType, db, "Commit", info.commit_id);
 	}
 	OnCommitCheckpointDecision(checkpoint_decision, transaction);
 
@@ -720,9 +727,9 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 	bool store_transaction = undo_properties.has_updates || info.has_index_deletes ||
 	                         undo_properties.has_catalog_changes || error.HasError();
 
-	if (!commit_wal) {
-		// Remove the transaction from the list of active transactions and gather cleanup information.
-		// A commit that needs a WAL sync stays active until the sync below has completed.
+	if (error.HasError() && !commit_wal) {
+		// Remove failed transactions from active_transactions. Successful non-WAL-sync commits were
+		// already removed above before DUCKDB_LOG.
 		QueueCleanup(RemoveTransaction(transaction, store_transaction));
 	}
 
