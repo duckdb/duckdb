@@ -98,8 +98,8 @@ static ExceptionMatcher<Catch::Matchers::StdString::ContainsMatcher> InternalErr
 #endif
 
 TEST_CASE("Value::MAP accepts key and value types borrowed from the keys and values", "[value]") {
-	vector<Value> keys {Value::DECIMAL(int16_t(10), 4, 1), Value::DECIMAL(int16_t(20), 4, 1)};
-	vector<Value> values {Value::DECIMAL(int16_t(30), 4, 2), Value::DECIMAL(int16_t(40), 4, 2)};
+	duckdb::vector<Value> keys {Value::DECIMAL(int16_t(10), 4, 1), Value::DECIMAL(int16_t(20), 4, 1)};
+	duckdb::vector<Value> values {Value::DECIMAL(int16_t(30), 4, 2), Value::DECIMAL(int16_t(40), 4, 2)};
 	auto &key_type = keys[0].type();
 	auto &value_type = values[0].type();
 	auto map = Value::MAP(key_type, value_type, std::move(keys), std::move(values));
