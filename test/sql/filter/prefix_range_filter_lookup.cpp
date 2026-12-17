@@ -220,7 +220,8 @@ TEST_CASE("Prefix range filter prune handles all-NULL and missing statistics", "
 	REQUIRE(prune(*null_rejecting, nullptr) == FilterPropagateResult::NO_PRUNING_POSSIBLE);
 
 	auto null_keeping = make_expr(filter.get(), PrefixRangeFilterMode::MATCHES_OR_NULL);
-	REQUIRE(prune(*null_keeping, &all_null) == FilterPropagateResult::NO_PRUNING_POSSIBLE);
+	REQUIRE(prune(*null_keeping, &all_null) == FilterPropagateResult::FILTER_ALWAYS_TRUE);
+	REQUIRE(prune(*null_keeping, &unknown) == FilterPropagateResult::NO_PRUNING_POSSIBLE);
 
 	auto anti = make_expr(filter.get(), PrefixRangeFilterMode::EXACT_MISSES);
 	REQUIRE(prune(*anti, &all_null) == FilterPropagateResult::FILTER_ALWAYS_TRUE);
@@ -230,6 +231,10 @@ TEST_CASE("Prefix range filter prune handles all-NULL and missing statistics", "
 	NumericStats::SetMin(gap, Value::BIGINT(2));
 	NumericStats::SetMax(gap, Value::BIGINT(99));
 	REQUIRE(prune(*anti, &gap) == FilterPropagateResult::FILTER_ALWAYS_TRUE);
+	gap.SetHasNull();
+	REQUIRE(prune(*anti, &gap) == FilterPropagateResult::FILTER_ALWAYS_TRUE);
+	REQUIRE(prune(*null_keeping, &gap) == FilterPropagateResult::NO_PRUNING_POSSIBLE);
+	REQUIRE(prune(*null_rejecting, &gap) == FilterPropagateResult::FILTER_ALWAYS_FALSE);
 
 	auto uninitialized = PrefixRangeFilter::CreatePrefixRangeFilter(LogicalType::BIGINT);
 	auto no_build = make_expr(uninitialized.get(), PrefixRangeFilterMode::MATCHES);

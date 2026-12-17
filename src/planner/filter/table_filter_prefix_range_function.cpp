@@ -877,18 +877,17 @@ FilterPropagateResult PrefixRangeScalarFun::FilterPrune(const FunctionStatistics
 	if (!data.filter || !data.filter->IsInitialized()) {
 		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 	}
-	if (data.mode == PrefixRangeFilterMode::MATCHES_OR_NULL) {
-		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
-	}
 	auto column_stats = input.ChildStats(0);
-	if (!column_stats) {
+	if (!column_stats || column_stats->GetType() != data.key_type) {
 		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 	}
 	auto &stats = *column_stats;
-	const bool keep_misses = data.mode == PrefixRangeFilterMode::EXACT_MISSES;
+	const auto null_result = data.mode == PrefixRangeFilterMode::MATCHES ? FilterPropagateResult::FILTER_ALWAYS_FALSE
+	                                                                     : FilterPropagateResult::FILTER_ALWAYS_TRUE;
 	if (!stats.CanHaveNoNull()) {
-		return keep_misses ? FilterPropagateResult::FILTER_ALWAYS_TRUE : FilterPropagateResult::FILTER_ALWAYS_FALSE;
+		return null_result;
 	}
+	FilterPropagateResult range_result;
 	switch (stats.GetStatsType()) {
 	case StatisticsType::NUMERIC_STATS: {
 		if (!NumericStats::HasMinMax(stats)) {
@@ -899,17 +898,8 @@ FilterPropagateResult PrefixRangeScalarFun::FilterPrune(const FunctionStatistics
 		if (min > max) {
 			return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 		}
-		const auto result = data.filter->LookupRange(min, max);
-		if (result == FilterPropagateResult::FILTER_ALWAYS_TRUE) {
-			if (stats.CanHaveNull()) {
-				return FilterPropagateResult::NO_PRUNING_POSSIBLE;
-			}
-			return keep_misses ? FilterPropagateResult::FILTER_ALWAYS_FALSE : result;
-		}
-		if (keep_misses && result == FilterPropagateResult::FILTER_ALWAYS_FALSE) {
-			return FilterPropagateResult::FILTER_ALWAYS_TRUE;
-		}
-		return result;
+		range_result = data.filter->LookupRange(min, max);
+		break;
 	}
 	case StatisticsType::STRING_STATS: {
 		if (!StringStats::HasMinMax(stats)) {
@@ -917,12 +907,24 @@ FilterPropagateResult PrefixRangeScalarFun::FilterPrune(const FunctionStatistics
 		}
 		// String stats may contain raw parquet bytes that are not valid UTF-8. Reconstruct them as BLOBs so the
 		// prefix-range comparable logic can inspect the raw bytes without value-construction validation.
-		return data.filter->LookupRange(Value::BLOB_RAW(StringStats::Min(stats)),
-		                                Value::BLOB_RAW(StringStats::Max(stats)));
+		range_result = data.filter->LookupRange(Value::BLOB_RAW(StringStats::Min(stats)),
+		                                        Value::BLOB_RAW(StringStats::Max(stats)));
+		break;
 	}
 	default:
 		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 	}
+	if (data.mode == PrefixRangeFilterMode::EXACT_MISSES) {
+		if (range_result == FilterPropagateResult::FILTER_ALWAYS_TRUE) {
+			range_result = FilterPropagateResult::FILTER_ALWAYS_FALSE;
+		} else if (range_result == FilterPropagateResult::FILTER_ALWAYS_FALSE) {
+			range_result = FilterPropagateResult::FILTER_ALWAYS_TRUE;
+		}
+	}
+	if (stats.CanHaveNull() && range_result != null_result) {
+		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
+	}
+	return range_result;
 }
 
 ScalarFunction TableFilterPrefixRangeFun::GetFunction() {
