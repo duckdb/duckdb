@@ -1,0 +1,24 @@
+# name: test/sql/window/test_fill_wide_decimal.test
+# description: Test fill() interpolation over wide DECIMAL ordering keys whose unscaled values exceed DBL_MAX
+# group: [window]
+
+statement ok
+PRAGMA enable_verification
+
+query I
+SELECT fill(v) OVER (ORDER BY k) AS f
+FROM (VALUES ('1'::DECIMAL(310,309), 1), ('2'::DECIMAL(310,309), NULL), ('3'::DECIMAL(310,309), 3)) t(k, v)
+ORDER BY k;
+----
+1
+2
+3
+
+query I
+SELECT fill(v) OVER (ORDER BY k) AS f
+FROM (VALUES ('1'::DECIMAL(310,309), '1'::DECIMAL(39,0)), ('2'::DECIMAL(310,309), NULL), ('3'::DECIMAL(310,309), '3'::DECIMAL(39,0))) t(k, v)
+ORDER BY k;
+----
+1
+2
+3

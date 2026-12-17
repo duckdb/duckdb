@@ -1392,18 +1392,26 @@ double LossyFillCast(uhugeint_t val) {
 	return d;
 }
 
-//! The bignum_t tier of decimals interpolates on the unscaled value, like the fixed-size tiers
+//! The bignum_t tier of decimals interpolates on the scaled value so wide scales do not overflow DOUBLE
+template <typename T>
+static double LossyFillOrderCast(WindowCursor &cursor, idx_t row_idx) {
+	return LossyFillCast<double>(cursor.GetCell<T>(0, row_idx));
+}
+
 template <>
-double LossyFillCast(bignum_t val) {
-	return DecimalHelper<bignum_t>::ToDouble(val, 0);
+double LossyFillOrderCast<bignum_t>(WindowCursor &cursor, idx_t row_idx) {
+	const auto val = cursor.GetCell<bignum_t>(0, row_idx);
+	const auto &order_type = cursor.chunk.data[0].GetType();
+	const auto scale = order_type.id() == LogicalTypeId::DECIMAL ? DecimalType::GetScale(order_type) : 0;
+	return DecimalHelper<bignum_t>::ToDouble(val, scale);
 }
 
 template <typename T>
 static double FillSlopeFunc(WindowCursor &cursor, idx_t row_idx, idx_t prev_valid, idx_t next_valid) {
 	//	Cast everything to doubles immediately so we can interpolate backwards (x < x0)
-	const auto x = LossyFillCast<double>(cursor.GetCell<T>(0, row_idx));
-	const auto x0 = LossyFillCast<double>(cursor.GetCell<T>(0, prev_valid));
-	const auto x1 = LossyFillCast<double>(cursor.GetCell<T>(0, next_valid));
+	const auto x = LossyFillOrderCast<T>(cursor, row_idx);
+	const auto x0 = LossyFillOrderCast<T>(cursor, prev_valid);
+	const auto x1 = LossyFillOrderCast<T>(cursor, next_valid);
 
 	auto den = (x1 - x0);
 	if (den == 0) {
