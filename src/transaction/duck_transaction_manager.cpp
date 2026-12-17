@@ -515,13 +515,38 @@ void DuckTransactionManager::CleanupTransactions() {
 	ReuseFreedBlocks(lowest_start);
 }
 
+//! Whether a commit can skip the WAL for an automatic checkpoint, checked before the commit takes any lock
+static bool MaySkipWALForCheckpoint(AttachedDatabase &db, ClientContext &context, DuckTransaction &transaction) {
+	if (db.IsSystem() || db.IsTemporary() || !db.HasStorageManager() || transaction.IsReadOnly() ||
+	    !transaction.ChangesMade() || !transaction.ShouldWriteToWAL(db)) {
+		return false;
+	}
+	auto &storage_manager = db.GetStorageManager();
+	if (!storage_manager.IsLoaded() || storage_manager.HasBufferedIndexReplays() ||
+	    Settings::Get<DebugSkipCheckpointOnCommitSetting>(db.GetDatabase())) {
+		return false;
+	}
+	auto undo_properties = transaction.GetUndoProperties();
+	return undo_properties.estimated_size >= Settings::Get<AutoCheckpointSkipWalThresholdSetting>(context) &&
+	       transaction.AutomaticCheckpoint(db, undo_properties);
+}
+
 ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Transaction &transaction_p) {
 	// The commit is no work of the query that issued it, so its task executors stay off that query's driver
 	Executor::TaskScope no_query_task(nullptr);
 	auto &transaction = transaction_p.Cast<DuckTransaction>();
 	// flush the transaction-local blocks of bulk appends before taking any commit locks (see PreFlushOptimisticBlocks)
 	ErrorData error = transaction.PreFlushOptimisticBlocks(context, db);
+	// A commit that may skip the WAL opens the checkpoint's internal connection before taking any lock, so that its
+	// connection callbacks can run statements on this database without self-blocking.
 	unique_ptr<Connection> preopened_checkpoint_connection;
+	if (!error.HasError() && context.GetContext().IsClient() && MaySkipWALForCheckpoint(db, context, transaction)) {
+		try {
+			preopened_checkpoint_connection = make_uniq<Connection>(Connection::CreateInternal(db.GetDatabase()));
+		} catch (std::exception &ex) {
+			error = ErrorData(ex);
+		}
+	}
 	unique_lock<mutex> t_lock(transaction_lock);
 	if (!db.IsSystem() && !db.IsTemporary()) {
 		if (transaction.ChangesMade()) {
@@ -556,6 +581,10 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 		    !db.GetStorageManager().HasBufferedIndexReplays()) {
 			skip_wal_write_due_to_checkpoint = true;
 		}
+		if (skip_wal_write_due_to_checkpoint && context.GetContext().IsClient() && !preopened_checkpoint_connection) {
+			// No internal connection was opened before the locks were taken, so write the WAL.
+			skip_wal_write_due_to_checkpoint = false;
+		}
 	}
 	bool has_changes = !error.HasError() && transaction.ChangesMade() && db.HasStorageManager();
 	bool should_write_to_wal = has_changes && transaction.ShouldWriteToWAL(db);
@@ -568,18 +597,6 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 		held_commit_lock = db.GetStorageManager().GetCommitLock();
 		// a commit that failed while we waited for the commit lock may have invalidated the database
 		error = db.InvalidationError("commit");
-
-		// Open the checkpoint's internal connection before AppendLocalStorage and before publishing a WAL-skipping
-		// commit so OnConnectionOpened callbacks do not self-block and connection failures never leave commit_state
-		// active
-		if (!error.HasError() && skip_wal_write_due_to_checkpoint && should_write_to_wal &&
-		    context.GetContext().IsClient()) {
-			try {
-				preopened_checkpoint_connection = make_uniq<Connection>(Connection::CreateInternal(db.GetDatabase()));
-			} catch (std::exception &ex) {
-				error = ErrorData(ex);
-			}
-		}
 
 		if (!error.HasError()) {
 			error = transaction.AppendLocalStorage(context, db, commit_state);
@@ -695,7 +712,7 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 				transaction.catalog_version_before_commit = last_committed_version;
 			}
 		} else if (skip_wal_write_due_to_checkpoint && should_write_to_wal) {
-			// Arm before writing the Commit log entry so a throwing log sink unwinds through invalidation.
+			// Published without a WAL write so stall new transactions until the checkpoint completes.
 			checkpoint_durability_guard.Arm(
 			    preopened_checkpoint_connection ? preopened_checkpoint_connection->context.get() : nullptr);
 			awaiting_checkpoint = true;
@@ -705,14 +722,11 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 		if (transaction.catalog_version >= TRANSACTION_ID_START) {
 			transaction.catalog_version = ++last_committed_version;
 		}
-		// Remove from active_transactions before DUCKDB_LOG so a throwing log sink does not leave a
-		// destroyed DuckTransaction pointer dangling in active_transactions.
-		if (!commit_wal) {
-			bool early_store =
-			    undo_properties.has_updates || info.has_index_deletes || undo_properties.has_catalog_changes;
-			QueueCleanup(RemoveTransaction(transaction, early_store));
+		// The commit is published, so a failing log sink must not fail it.
+		try {
+			DUCKDB_LOG(context, TransactionLogType, db, "Commit", info.commit_id);
+		} catch (...) { // NOLINT
 		}
-		DUCKDB_LOG(context, TransactionLogType, db, "Commit", info.commit_id);
 	}
 	OnCommitCheckpointDecision(checkpoint_decision, transaction);
 
@@ -727,9 +741,9 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 	bool store_transaction = undo_properties.has_updates || info.has_index_deletes ||
 	                         undo_properties.has_catalog_changes || error.HasError();
 
-	if (error.HasError() && !commit_wal) {
-		// Remove failed transactions from active_transactions. Successful non-WAL-sync commits were
-		// already removed above before DUCKDB_LOG.
+	if (!commit_wal) {
+		// Remove the transaction from the list of active transactions and gather cleanup information.
+		// A commit that needs a WAL sync stays active until the sync below has completed.
 		QueueCleanup(RemoveTransaction(transaction, store_transaction));
 	}
 

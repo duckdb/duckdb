@@ -743,6 +743,9 @@ TEST_CASE("Internal checkpoint connection callbacks and setup failures do not de
 				}
 				throw IOException("injected failure opening the checkpoint connection");
 			}
+			if (write_on_open.exchange(false) && query_con) {
+				write_open_ok = !query_con->Query("INSERT INTO close_log VALUES (10)")->HasError();
+			}
 			if (query_on_callbacks && query_con) {
 				auto res = query_con->Query("SELECT count(*) FROM t");
 				if (!res->HasError()) {
@@ -768,6 +771,8 @@ TEST_CASE("Internal checkpoint connection callbacks and setup failures do not de
 		DatabaseInstance *instance = nullptr;
 		std::atomic<bool> fail_open {false};
 		std::atomic<bool> query_on_callbacks {false};
+		std::atomic<bool> write_on_open {false};
+		std::atomic<bool> write_open_ok {false};
 		std::atomic<bool> write_on_close {false};
 		std::atomic<bool> write_close_ok {false};
 		Connection *query_con = nullptr;
@@ -829,30 +834,40 @@ TEST_CASE("Internal checkpoint connection callbacks and setup failures do not de
 		REQUIRE(callback->opened_count.load() == 1);
 		REQUIRE(callback->unregistered_count.load() == 5001);
 
-		// 3) WAL fallback on a large UPDATE while another reader is open destroys the pre-opened connection after
-		// releasing commit and checkpoint locks so a writing close callback finishes without self-blocking.
+		// 3) Both OnConnectionOpened and OnConnectionUnregistered run outside transaction/checkpoint/commit locks so
+		// writing callbacks finish without self-blocking on both WAL fallback and WAL-skipping commits.
 		REQUIRE_NO_FAIL(con.Query("CREATE TABLE close_log(i INTEGER)"));
 		REQUIRE_NO_FAIL(con.Query("CHECKPOINT"));
 		Connection held_reader(reopened);
 		REQUIRE_NO_FAIL(held_reader.Query("BEGIN"));
 		REQUIRE(ScalarValue(held_reader, "SELECT count(*) FROM t") == 5001);
+		callback->write_on_open = true;
 		callback->write_on_close = true;
 		REQUIRE_NO_FAIL(con.Query("UPDATE t SET i = i + 1"));
+		REQUIRE(callback->write_open_ok.load());
 		REQUIRE(callback->write_close_ok.load());
 		REQUIRE_NO_FAIL(held_reader.Query("COMMIT"));
-		REQUIRE(ScalarValue(con, "SELECT count(*) FROM close_log") == 1);
+		REQUIRE(ScalarValue(con, "SELECT count(*) FROM close_log") == 2);
+
+		REQUIRE_NO_FAIL(con.Query("CHECKPOINT"));
+		callback->write_on_open = true;
+		callback->write_open_ok = false;
+		REQUIRE_NO_FAIL(con.Query("INSERT INTO t SELECT 1 FROM range(5000)"));
+		REQUIRE(callback->write_open_ok.load());
+		REQUIRE(ScalarValue(con, "SELECT count(*) FROM close_log") == 3);
 	}
 
 	{
 		DuckDB reopened(path);
 		Connection verify(reopened);
-		REQUIRE(ScalarValue(verify, "SELECT count(*) FROM t") == 5001);
+		REQUIRE(ScalarValue(verify, "SELECT count(*) FROM t") == 10001);
+		REQUIRE(ScalarValue(verify, "SELECT count(*) FROM close_log") == 3);
 		REQUIRE(ScalarValue(verify, "SELECT nextval('survive_seq')") == 3);
 	}
 	DeleteDatabase(path);
 
-	// 4) Throwing log sink on the Commit log entry of a WAL-skipping commit invalidates the database instead of
-	// exposing uncheckpointed rows that vanish on reopen.
+	// 4) Throwing log sink on the Commit log entry after publication is ignored so neither a WAL-skipping commit
+	// (which proceeds to checkpoint) nor a group-committed WAL transaction (which proceeds to sync) fails or hangs.
 	class ThrowOnCommitLogSink : public LogSink {
 	public:
 		void WriteLogEntry(timestamp_t, LogLevel, const string &log_type, const string &log_message,
@@ -898,17 +913,24 @@ TEST_CASE("Internal checkpoint connection callbacks and setup failures do not de
 		REQUIRE_NO_FAIL(con1.Query("SET logging_sink='throw_on_commit_log_sink'"));
 		REQUIRE_NO_FAIL(con1.Query("SET logging_level='debug'"));
 
+		// 4a) WAL-skipping commit ignores the log sink throw, checkpoints normally, and survives reopen.
 		throw_sink->armed = true;
-		REQUIRE_FAIL(con2.Query("INSERT INTO t SELECT range FROM range(5000)"));
-		// Database was invalidated when checkpoint_durability_guard unwound, so con3 cannot read or append atop lost
-		// rows.
-		REQUIRE_FAIL(con3.Query("SELECT count(*) FROM t"));
-		REQUIRE_FAIL(con2.Query("INSERT INTO t VALUES (99)"));
+		REQUIRE_NO_FAIL(con2.Query("INSERT INTO t SELECT range FROM range(5000)"));
+		REQUIRE(ScalarValue(con3, "SELECT count(*) FROM t") == 5001);
+
+		// 4b) Group-committed WAL write with an open reader also ignores the log sink throw and never hangs CHECKPOINT.
+		REQUIRE_NO_FAIL(con1.Query("SET checkpoint_threshold='1TB'"));
+		REQUIRE_NO_FAIL(con3.Query("BEGIN"));
+		REQUIRE(ScalarValue(con3, "SELECT count(*) FROM t") == 5001);
+		throw_sink->armed = true;
+		REQUIRE_NO_FAIL(con2.Query("INSERT INTO t VALUES (99)"));
+		REQUIRE_NO_FAIL(con3.Query("COMMIT"));
+		REQUIRE_NO_FAIL(con1.Query("CHECKPOINT"));
 	}
 	{
 		DuckDB reopened(log_path);
 		Connection verify(reopened);
-		REQUIRE(ScalarValue(verify, "SELECT count(*) FROM t") == 1);
+		REQUIRE(ScalarValue(verify, "SELECT count(*) FROM t") == 5002);
 	}
 	DeleteDatabase(log_path);
 }
