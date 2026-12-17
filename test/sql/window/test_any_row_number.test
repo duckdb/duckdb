@@ -50,6 +50,16 @@ FROM (SELECT i, any_row_number() OVER () AS rn FROM tbl WHERE o < 500);
 ----
 250000	250000	62498125000
 
+# The parallel stream keeps the insertion order
+statement ok
+CREATE OR REPLACE TABLE captured AS SELECT i, any_row_number() OVER () AS rn FROM tbl;
+
+query III
+SELECT count(*), count(DISTINCT rn), count(*) FILTER (WHERE i <> position - 1)
+FROM (SELECT *, row_number() OVER () AS position FROM captured);
+----
+500000	500000	0
+
 # Multiple sources are numbered together
 query II
 SELECT count(*), count(DISTINCT rn)
