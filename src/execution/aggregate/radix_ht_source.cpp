@@ -25,8 +25,9 @@ idx_t RadixPartitionedHashTable::MaxThreads(GlobalSinkState &sink_p) const {
 	                    sink.partitions.size());
 	// Lower the thread count until the partitions fit the granted reservation
 	const auto retained = sink.retained_arena_size.load();
-	// Each finalize copies its share of the retained arenas, so it is part of the request and the fit
-	const auto finalize_staging = sink.spill_plan ? retained / sink.partitions.size() : 0;
+	// A finalize that still combines copies its share of the retained arenas, so it is part of the request and the fit
+	const auto any_combining = sink.finalize_done.load() < sink.partitions.size();
+	const auto finalize_staging = any_combining ? sink.RetainedArenaShare() : 0;
 	idx_t partitions_fit = 1;
 	for (idx_t threads = max_threads;; threads--) {
 		sink.temporary_memory_state->SetRemainingSizeAndUpdateReservation(

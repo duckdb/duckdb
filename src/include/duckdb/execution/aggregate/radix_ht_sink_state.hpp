@@ -89,6 +89,15 @@ public:
 	atomic<idx_t> total_row_size {0};
 	//! Threads that are sinking and have not combined yet
 	atomic<idx_t> live_sinkers {0};
+
+	//! The share of the retained arenas each finalize copies
+	idx_t RetainedArenaShare() const {
+		if (!spill_plan || partitions.empty()) {
+			return 0;
+		}
+		return retained_arena_size.load() / partitions.size();
+	}
+
 	//! Config for partitioning
 	RadixHTConfig config;
 

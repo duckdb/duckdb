@@ -596,8 +596,8 @@ void RadixPartitionedHashTable::Finalize(ClientContext &context, GlobalSinkState
 		auto size =
 		    native_size + GroupedAggregateHashTable::GetCapacityForCount(partition->Count()) * sizeof(ht_entry_t);
 		// The combine copies this partition's share of the resident arenas, plus one more arena block
-		if (gstate.spill_plan && gstate.retained_arena_size.load() != 0 && !single_ht) {
-			const auto share = gstate.retained_arena_size.load() / gstate.partitions.size();
+		if (!single_ht) {
+			const auto share = gstate.RetainedArenaShare();
 			size += share + MinValue<idx_t>(share, ArenaAllocator::ARENA_ALLOCATOR_MAX_CAPACITY);
 		}
 		for (auto &exported : partition->exported_data) {

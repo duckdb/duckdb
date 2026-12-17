@@ -1091,7 +1091,8 @@ TEST_CASE("Concurrent finalizes charge their retained-arena share against the gr
 	const auto retained = global.retained_arena_size.load();
 	const auto reservation = global.temporary_memory_state->GetReservation();
 	const auto usable = reservation - MinValue(reservation, retained);
-	const auto staging = retained / global.partitions.size();
+	const auto any_combining = global.finalize_done.load() < global.partitions.size();
+	const auto staging = any_combining ? global.RetainedArenaShare() : idx_t(0);
 	REQUIRE(threads <= MaxValue<idx_t>(usable / (global.max_partition_size + staging), 1));
 }
 
