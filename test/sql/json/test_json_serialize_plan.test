@@ -138,3 +138,34 @@ query I
 EXECUTE plan_renamed
 ----
 false
+
+# A constant whose value is bytes and no text: a DECIMAL too wide for an integer (what an optimized sum of decimals
+# times a decimal is cast to) and a BIGNUM. The bytes are written as a blob's text.
+statement ok
+CREATE TABLE wide_decimals AS SELECT i::DECIMAL(15,2) AS x FROM range(10) r(i);
+
+query II
+SELECT plan ->> 'error', plan::VARCHAR LIKE '%"bytes_as_text":true%'
+FROM (SELECT json_serialize_plan('SELECT sum(x) * 100.00 FROM wide_decimals', optimize := true) AS plan);
+----
+false	true
+
+query II
+SELECT plan ->> 'error', plan::VARCHAR LIKE '%"bytes_as_text":true%'
+FROM (SELECT json_serialize_plan('SELECT 123456789012345678901234567890123456789012345::BIGNUM') AS plan);
+----
+false	true
+
+# and such a plan is the same after a round trip
+statement ok
+SET debug_verify_serializer=true;
+
+query I
+SELECT sum(x) * 100.00 FROM wide_decimals;
+----
+4500.0000
+
+query I
+SELECT 123456789012345678901234567890123456789012345::BIGNUM + 1;
+----
+123456789012345678901234567890123456789012346

@@ -43,6 +43,13 @@
 
 namespace duckdb {
 
+//! Whether a value of the type holds bytes that are no text in its string: a BIGNUM, and a DECIMAL too wide for an
+//! integer, whose unscaled value is one
+static bool StoresBytesAsString(const LogicalType &type) {
+	return type.InternalType() == PhysicalType::VARCHAR &&
+	       (type.id() == LogicalTypeId::BIGNUM || type.id() == LogicalTypeId::DECIMAL);
+}
+
 //===--------------------------------------------------------------------===//
 // Extra Value Info
 //===--------------------------------------------------------------------===//
@@ -2451,6 +2458,11 @@ void Value::SerializeInternal(Serializer &serializer, bool serialize_type) const
 				serializer.WriteProperty(102, "value", text);
 				serializer.WriteProperty(103, "geometry_format", GeometryStorageType::WKB);
 			}
+		} else if (StoresBytesAsString(type_) && serializer.ShouldSerialize(StorageVersion::V2_1_0)) {
+			// The bytes are a number's and no text: written as a blob's text, which a text format can hold, and
+			// marked so that the reader turns them back.
+			serializer.WriteProperty(102, "value", Blob::ToString(StringValue::Get(*this)));
+			serializer.WriteProperty(104, "bytes_as_text", true);
 		} else {
 			serializer.WriteProperty(102, "value", StringValue::Get(*this));
 		}
@@ -2716,7 +2728,9 @@ Value Value::Deserialize(Deserializer &deserializer) {
 			}
 		} else {
 			auto str = deserializer.ReadProperty<string>(102, "value");
-			new_value.value_info_ = make_shared_ptr<StringValueInfo>(std::move(str));
+			auto bytes_as_text = deserializer.ReadPropertyWithExplicitDefault<bool>(104, "bytes_as_text", false);
+			new_value.value_info_ =
+			    make_shared_ptr<StringValueInfo>(bytes_as_text ? Blob::ToBlob(str) : std::move(str));
 		}
 	} break;
 	case PhysicalType::LIST: {
