@@ -1094,6 +1094,23 @@ TEST_CASE("The arena budget leaves room for other operators' reservations", "[ra
 	REQUIRE(fixture.ScanGroupCount() == STANDARD_VECTOR_SIZE);
 }
 
+TEST_CASE("A foreign declaration cannot starve the budget below the granted share", "[radix_ht_sink]") {
+	RadixSinkFixture fixture("256MB", true);
+	auto &global = fixture.Global();
+	fixture.Keys(0, STANDARD_VECTOR_SIZE);
+	fixture.Sink();
+	REQUIRE(global.total_row_size.load() > 0);
+	// Another operator declares the whole limit, as an external join build side does
+	auto &manager = TemporaryMemoryManager::Get(fixture.con.context->GetContext());
+	auto other = manager.Register(fixture.con.context->GetContext());
+	auto &buffer_manager = BufferManager::GetBufferManager(*fixture.con.context);
+	other->SetRemainingSizeAndUpdateReservation(fixture.con.context->GetContext(), buffer_manager.GetMaxMemory());
+	REQUIRE(global.ArenaBudget() > 0);
+	other.reset();
+	fixture.Combine(0);
+	REQUIRE(fixture.ScanGroupCount() == STANDARD_VECTOR_SIZE);
+}
+
 TEST_CASE("Concurrent finalizes charge their retained-arena share against the grant", "[radix_ht_sink]") {
 	RadixSinkFixture fixture("256MB", true);
 	auto &global = fixture.Global();

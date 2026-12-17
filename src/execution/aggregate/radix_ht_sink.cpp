@@ -312,7 +312,10 @@ idx_t RadixHTGlobalSinkState::ArenaBudget() const {
 	const auto db_available = db_limit - MinValue(db_limit, foreign);
 	const auto retained = retained_arena_size.load();
 	const auto own_limit = memory_limit - MinValue(memory_limit, retained);
-	const auto base = MinValue(own_limit, db_available);
+	// The manager already weighed the other declarations when it granted this sink's share, so they shrink the
+	// base only down to that share
+	const auto granted = number_of_threads * GetThreadLimit();
+	const auto base = MinValue(own_limit, MaxValue(db_available, granted));
 	const auto headroom = inflight + total_arena_step.load() + staging;
 	return base - MinValue(base, headroom);
 }
