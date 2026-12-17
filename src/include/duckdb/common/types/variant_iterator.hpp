@@ -164,7 +164,7 @@ public:
 	}
 	//! Whether the value at logical position 'index' of this layer is not NULL
 	bool IsValid(idx_t index) const {
-		return !can_have_null || unified.validity.RowIsValidUnsafe(unified.sel->get_index(index));
+		return unified.validity.CannotHaveNull() || unified.validity.RowIsValidUnsafe(unified.sel->get_index(index));
 	}
 	//! The vector of this layer
 	const Vector &GetVector() const {
@@ -183,8 +183,6 @@ public:
 	bool has_fixed_type_id = false;
 	//! How a value of this layer is resolved
 	ShreddedLayerKind kind = ShreddedLayerKind::VALUE;
-	//! Whether this layer has a validity mask
-	bool can_have_null = true;
 	//! The size of the physical payload of this layer
 	idx_t type_size = 0;
 	//! STRUCT: the field names

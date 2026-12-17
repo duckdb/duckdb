@@ -140,7 +140,6 @@ void ShreddedVariantIterator::Build(const Vector &vec, bool is_wrapper) {
 	type_size = GetTypeIdSize(unified.physical_type);
 	type_id = ResolveShreddedTypeId(logical_type, has_fixed_type_id);
 	kind = ShreddedLayerKind::VALUE;
-	can_have_null = unified.validity.CanHaveNull();
 
 	children.clear();
 	sorted_fields.clear();
@@ -324,7 +323,7 @@ optional_ptr<const Vector> VariantIterator::GetTypedPathColumn(const VariantType
 	    (!typed_value.has_fixed_type_id && typed_value.logical_type.id() != LogicalTypeId::BOOLEAN)) {
 		return nullptr;
 	}
-	if (!typed_value.can_have_null && !path.typed_rows.IsMaskSet()) {
+	if (typed_value.unified.validity.CannotHaveNull() && !path.typed_rows.IsMaskSet()) {
 		return typed_value.GetVector();
 	}
 	const bool has_untyped = target.kind == ShreddedLayerKind::TYPED_WITH_UNTYPED;

@@ -1294,7 +1294,8 @@ static bool TryCastShreddedPrimitive(Vector &variant_vec, Vector &shredded_vec, 
                                      optional_ptr<ClientContext> client) {
 	auto &source = shredded_vec.GetType();
 	auto &target = result.GetType();
-	if (source.IsNested() || !ShreddedVector::IsFullyShredded(variant_vec) || target.HasAlias() ||
+	//! A VARIANT value has no alias, so a cast registered for the alias of the typed column doesn't apply to it
+	if (source.IsNested() || !ShreddedVector::IsFullyShredded(variant_vec) || source.HasAlias() || target.HasAlias() ||
 	    target.id() == LogicalTypeId::VARCHAR || IsSpatialType(source) || IsSpatialType(target) ||
 	    !VariantUtils::ShreddedCastMatchesVariantCast(source, target)) {
 		return false;
