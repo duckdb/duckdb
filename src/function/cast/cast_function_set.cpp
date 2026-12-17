@@ -6,6 +6,7 @@
 #include "duckdb/common/pair.hpp"
 #include "duckdb/common/types/type_map.hpp"
 #include "duckdb/function/cast_rules.hpp"
+#include "duckdb/function/scalar/generic_common.hpp"
 #include "duckdb/planner/collation_binding.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/context.hpp"
@@ -75,17 +76,7 @@ BindCastFunction::BindCastFunction(bind_cast_function_t function_p, unique_ptr<B
     : function(function_p), info(std::move(info_p)) {
 }
 
-static vector<CombineTypesRule> CopyDefaultCombineTypesRules() {
-	vector<CombineTypesRule> rules;
-	for (auto &rule : DefaultCombineTypesRules()) {
-		rules.push_back(rule);
-	}
-	return rules;
-}
-
-CastFunctionSet::CastFunctionSet()
-    : default_bind_function(DefaultCasts::GetDefaultCastFunction), combine_rules(CopyDefaultCombineTypesRules()),
-      map_info(nullptr) {
+CastFunctionSet::CastFunctionSet() : default_bind_function(DefaultCasts::GetDefaultCastFunction), map_info(nullptr) {
 }
 
 CastFunctionSet::CastFunctionSet(DBConfig &config_p) : CastFunctionSet() {
@@ -119,12 +110,18 @@ CollationBinding &CollationBinding::Get(DatabaseInstance &db) {
 BoundCastInfo CastFunctionSet::GetCastFunction(const LogicalType &source, const LogicalType &target,
                                                GetCastFunctionInput &get_input) {
 	// a state is only meaningful to the aggregate that produced it
-	if (source.IsAggregateState() && target.IsAggregateState() && !source.EqualsIncludingCollation(target)) {
+	LogicalType combined_state;
+	const bool both_states = source.IsAggregateState() && target.IsAggregateState();
+	if (both_states && !ExportAggregateFunction::TryCombineStateTypes(source, target, combined_state)) {
 		throw TypeMismatchException(get_input.query_location, source, target,
-		                            "Cannot cast an aggregate state to the state of a different aggregate");
+		                            ExportAggregateFunction::HaveSameSignature(source, target)
+		                                ? "Cannot cast an aggregate state to a state of the same aggregate that "
+		                                  "was created with different collations"
+		                                : "Cannot cast an aggregate state to the state of a different aggregate");
 	}
-	if (source == target) {
-		BoundCastInfo result(DefaultCasts::NopCast);
+	if (source == target || both_states) {
+		// states that combine differ only in collations, which do not change the values they hold
+		BoundCastInfo result(source == target ? DefaultCasts::NopCast : DefaultCasts::ReinterpretCast);
 		result.SetStatisticsCallback(CastStatistics::Propagate);
 		return result;
 	}
@@ -413,7 +410,7 @@ void CastFunctionSet::RegisterCastFunction(const LogicalType &source, const Logi
 }
 
 void CastFunctionSet::RegisterCombineTypesRule(CombineTypesRule rule) {
-	combine_rules.insert(combine_rules.begin(), rule); // newest extension first, ahead of built-ins
+	combine_rules.insert(combine_rules.begin(), rule); // newest extension first
 }
 
 bool CastFunctionSet::TryCombineTypes(array_ptr<const CombineTypesRule> rules, LogicalTypeResolver &resolver,
@@ -431,8 +428,13 @@ bool CastFunctionSet::TryCombineTypes(array_ptr<const CombineTypesRule> rules, L
 
 bool CastFunctionSet::TryCombineTypes(LogicalTypeResolver &resolver, const LogicalType &left, const LogicalType &right,
                                       LogicalType &result, bool &success) {
-	return TryCombineTypes(array_ptr<const CombineTypesRule>(combine_rules.data(), combine_rules.size()), resolver,
-	                       left, right, result, success);
+	if (!combine_rules.empty()) {
+		array_ptr<const CombineTypesRule> registered(combine_rules.data(), combine_rules.size());
+		if (TryCombineTypes(registered, resolver, left, right, result, success)) {
+			return true;
+		}
+	}
+	return TryCombineTypes(DefaultCombineTypesRules(), resolver, left, right, result, success);
 }
 
 } // namespace duckdb

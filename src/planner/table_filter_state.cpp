@@ -16,6 +16,7 @@
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/filter/table_filter_functions.hpp"
+#include "duckdb/planner/filter/table_filter_function_helpers.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/storage/table/column_segment.hpp"
 #include "duckdb/common/shared_ptr_ipp.hpp"
@@ -130,6 +131,24 @@ void TableFilterCache::Filter(const SelectionVector &values, SelectionVector &se
 	FilterInternal(values, sel, count);
 }
 
+void TableFilterCache::FilterDictionary(const buffer_ptr<DictionaryEntry> &dictionary,
+                                        const SelectionVector &value_indices, idx_t input_row_count, Vector &result,
+                                        SelectionVector &sel, idx_t &selected_count) {
+	D_ASSERT(selected_count <= input_row_count);
+	D_ASSERT(result.GetType() == dictionary->data.GetType());
+	Filter(value_indices, sel, selected_count);
+	if (selected_count == 0) {
+		return;
+	}
+	if (single_matching_value_index.IsValid()) {
+		auto &values = dictionary->data;
+		ConstantVector::Reference(result, count_t(input_row_count), values, single_matching_value_index.GetIndex(),
+		                          values.size());
+	} else {
+		result.Dictionary(dictionary, value_indices, input_row_count);
+	}
+}
+
 void TableFilterCache::FilterConstant(idx_t value_index, idx_t &count) {
 	if (identity && !identity->valid) {
 		throw InternalException("Filter cache outlived its filter state");
@@ -158,6 +177,13 @@ unique_ptr<TableFilterCache> TableFilterState::CreateCache(Vector &values, idx_t
 		auto selected_count = count;
 		ColumnSegment::FilterSelection(selected, values, *this, count, selected_count);
 		result = make_uniq<BooleanFilterCache>(selected, selected_count, count);
+		// Both storage readers supply flat dictionary entries. A NULL match has no value payload to propagate.
+		if (selected_count == 1 && values.GetVectorType() == VectorType::FLAT_VECTOR) {
+			auto index = selected.get_index(0);
+			if (!FlatVector::IsNull(values, index)) {
+				result->single_matching_value_index = index;
+			}
+		}
 	} else {
 		result = state.fast_executor->CreateCache(values, count);
 	}
@@ -943,7 +969,7 @@ private:
 class PrefixRangeFilterExecutor final : public ExpressionFilterExecutor {
 public:
 	PrefixRangeFilterExecutor(const PrefixRangeFunctionData &data, bool inside_selectivity_optional)
-	    : filter(data.filter), filters_null_values(data.filters_null_values) {
+	    : filter(data.filter), mode(data.mode) {
 		if (!inside_selectivity_optional && data.n_vectors_to_check != 0) {
 			stats = make_uniq<SelectivityOptionalFilterState::SelectivityStats>(data.n_vectors_to_check,
 			                                                                    data.selectivity_threshold);
@@ -971,20 +997,25 @@ public:
 			return approved_tuple_count;
 		}
 
-		PrepareCapacity(approved_tuple_count);
-		if (sel.IsSet() && sel.data() == local_sel.data()) {
-			local_sel.Initialize(current_capacity);
-		}
+		auto &local_sel = matches.Prepare(approved_tuple_count);
 		const auto has_selection = sel.IsSet();
 		const auto result_count = has_selection ? filter->LookupKeys(vector, sel, local_sel, approved_tuple_count)
 		                                        : filter->LookupKeys(vector, local_sel, approved_tuple_count);
 		idx_t final_count;
-		if (!filters_null_values && result_count != approved_tuple_count) {
-			final_count = AddNullsToSelection(sel, vector, result_count, approved_tuple_count);
+		if (mode == PrefixRangeFilterMode::EXACT_MISSES) {
+			final_count = approved_tuple_count - result_count;
+			if (final_count > 0 && final_count < approved_tuple_count) {
+				auto &result_sel = results.Prepare(final_count);
+				TranslateSelection(approved_tuple_count, has_selection ? &sel : nullptr, local_sel, result_count,
+				                   nullptr, &result_sel);
+				sel.Initialize(result_sel);
+			}
+		} else if (mode == PrefixRangeFilterMode::MATCHES_OR_NULL && result_count != approved_tuple_count) {
+			final_count = AddNullsToSelection(sel, vector, local_sel, result_count, approved_tuple_count);
 		} else {
 			final_count = result_count;
 			if (result_count != approved_tuple_count && has_selection) {
-				TranslateSelection(sel, result_count);
+				MapMatches(sel, local_sel, result_count);
 			} else if (result_count != approved_tuple_count) {
 				sel.Initialize(local_sel);
 			}
@@ -997,18 +1028,40 @@ public:
 	}
 
 private:
-	idx_t AddNullsToSelection(SelectionVector &sel, Vector &vector, idx_t filter_count, idx_t approved_tuple_count) {
+	struct SelectionBuffer {
+		SelectionVector &Prepare(idx_t count) {
+			count = MaxValue<idx_t>(count, STANDARD_VECTOR_SIZE);
+			// A returned dictionary may still reference the last selection.
+			if (output.Capacity() < count) {
+				output.Initialize(count);
+			} else if (output.sel_data().use_count(std::memory_order_acquire) > 1) {
+				if (spare.Capacity() < count || spare.sel_data().use_count(std::memory_order_acquire) > 1) {
+					spare.Initialize(count);
+				}
+				std::swap(output, spare);
+			}
+			return output;
+		}
+
+	private:
+		SelectionVector output;
+		SelectionVector spare;
+	};
+
+	idx_t AddNullsToSelection(SelectionVector &sel, Vector &vector, const SelectionVector &local_sel,
+	                          idx_t filter_count, idx_t approved_tuple_count) {
 		UnifiedVectorFormat input_data;
 		vector.ToUnifiedFormat(input_data);
 		if (input_data.validity.CannotHaveNull()) {
 			if (sel.IsSet()) {
-				TranslateSelection(sel, filter_count);
+				MapMatches(sel, local_sel, filter_count);
 			} else if (filter_count != approved_tuple_count) {
 				sel.Initialize(local_sel);
 			}
 			return filter_count;
 		}
 
+		auto &result_sel = results.Prepare(approved_tuple_count);
 		idx_t result_count = 0;
 		idx_t filter_idx = 0;
 		for (idx_t i = 0; i < approved_tuple_count; i++) {
@@ -1024,27 +1077,18 @@ private:
 		return result_count;
 	}
 
-	void PrepareCapacity(idx_t count) {
-		if (current_capacity >= count) {
-			return;
-		}
-		local_sel.Initialize(count);
-		result_sel.Initialize(count);
-		current_capacity = count;
-	}
-
-	void TranslateSelection(SelectionVector &sel, idx_t result_count) {
+	void MapMatches(SelectionVector &sel, const SelectionVector &local_sel, idx_t result_count) {
+		auto &result_sel = results.Prepare(result_count);
 		for (idx_t i = 0; i < result_count; i++) {
 			result_sel.set_index(i, sel.get_index(local_sel.get_index(i)));
 		}
 		sel.Initialize(result_sel);
 	}
 
-	optional_ptr<PrefixRangeFilter> filter;
-	bool filters_null_values;
-	SelectionVector local_sel;
-	SelectionVector result_sel;
-	idx_t current_capacity = 0;
+	optional_ptr<const PrefixRangeFilter> filter;
+	PrefixRangeFilterMode mode;
+	SelectionBuffer matches;
+	SelectionBuffer results;
 	unique_ptr<SelectivityOptionalFilterState::SelectivityStats> stats;
 };
 

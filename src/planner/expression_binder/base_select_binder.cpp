@@ -32,9 +32,17 @@ unique_ptr<Expression> BaseSelectBinder::TryBindCasePredicate(const ParsedExpres
 	return BindGroup(predicate, depth, index).expression;
 }
 
+unique_ptr<Expression> BaseSelectBinder::BindGroupReference(const ParsedExpression &expr, ProjectionIndex group_index,
+                                                            optional_ptr<LogicalType> result_type) {
+	root_group = group_index;
+	auto result = Bind(expr, result_type, true);
+	root_group = ProjectionIndex();
+	return result;
+}
+
 BindResult BaseSelectBinder::BindExpression(const ParsedExpression &expr, idx_t depth, bool root_expression) {
 	// check if the expression binds to one of the groups
-	auto group_index = TryBindGroup(expr);
+	auto group_index = root_expression && root_group.IsValid() ? root_group : TryBindGroup(expr);
 	if (group_index.IsValid()) {
 		return BindGroup(expr, depth, group_index);
 	}
@@ -193,7 +201,6 @@ BindResult BaseSelectBinder::BindGroup(const ParsedExpression &expr, idx_t depth
 		auto collated_group_expression = make_uniq<BoundColumnRefExpression>(
 		    Identifier(expr.GetName()), group->GetReturnType(), ColumnBinding(node.group_index, group_index), depth);
 
-		auto sql_null = make_uniq<BoundConstantExpression>(Value(return_type));
 		auto when_expr = make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_IS_NULL, LogicalType::BOOLEAN,
 		                                                    std::move(collated_group_expression));
 		auto then_expr = make_uniq<BoundConstantExpression>(Value(return_type));

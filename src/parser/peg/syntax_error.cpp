@@ -6,7 +6,13 @@
 #include "duckdb/parser/peg/compiled_grammar.hpp"
 #include "duckdb/parser/peg/matcher.hpp"
 #include "duckdb/parser/token_iterator.hpp"
+#include "duckdb/main/client_config.hpp"
+#include "duckdb/main/client_context.hpp"
+#include "duckdb/main/config.hpp"
 #include "duckdb/main/context.hpp"
+#include "duckdb/main/extension_callback_manager.hpp"
+#include "duckdb/main/settings.hpp"
+#include "duckdb/parser/grammar_extension.hpp"
 #include "duckdb/parser/peg/tokenizer/parser_tokenizer.hpp"
 #include "duckdb/parser/peg/transformer/peg_transformer.hpp"
 #include "duckdb/common/exception.hpp"
@@ -2587,6 +2593,22 @@ void StatementTextRange(const TokenIterator &tokens, idx_t &begin, idx_t &end) {
 	}
 }
 
+//! The text of the statement that a rule can take: with its terminator, unless another statement follows. There the
+//! terminator ends the statement, and a rule that takes it does not parse.
+string StatementTextToMatch(const TokenIterator &tokens, bool statement_follows) {
+	auto source = tokens.Source();
+	D_ASSERT(source);
+	idx_t begin, end;
+	StatementTextRange(tokens, begin, end);
+	const idx_t statement_end = StatementEnd(tokens);
+	if (!statement_follows && statement_end < tokens.Size() &&
+	    tokens.GetToken(statement_end).type == TokenType::TERMINATOR) {
+		auto &terminator = tokens.GetToken(statement_end);
+		end = MaxValue<idx_t>(MinValue<idx_t>(terminator.offset + terminator.length, source->size()), end);
+	}
+	return source->substr(begin, end - begin);
+}
+
 //! A statement with edits applied
 struct EditedText {
 	//! The text of the statement; empty if the edits cannot be applied
@@ -3001,6 +3023,120 @@ string ToJSONArray(const vector<string> &values) {
 	return result + "]";
 }
 
+//===--------------------------------------------------------------------===//
+// Grammar extensions that are loaded but not active
+//===--------------------------------------------------------------------===//
+//! The grammar extensions that are registered, are not part of the grammar the statement failed with, and accept the
+//! statement as it is written: it matches the grammar of the connection with that one extension added, which is the
+//! grammar CALL add_grammar_extension gives. The statement is only matched (ParserOptions::match_only): what an
+//! extension that is not active transforms a statement with does not run. Each extension costs one parse of the
+//! statement and a grammar to compile, unless the parser cache of the database has it.
+vector<string> AcceptingGrammarExtensions(const TokenIterator &tokens, bool statement_follows,
+                                          const CompiledGrammar &grammar, const ParserOptions &options) {
+	vector<string> accepting;
+	auto source = tokens.Source();
+	auto client = Context::TryGetClientContext(options.context);
+	if (!options.extensions || !client || !source || !grammar.SupportsGrammarExtensions()) {
+		return accepting;
+	}
+	if (client->IsConnected()) {
+		// the statements go to the connected database, CALL add_grammar_extension as well
+		return accepting;
+	}
+	auto &active = grammar.GrammarExtensionNames();
+	vector<string> inactive;
+	for (auto &entry : options.extensions->GrammarExtensions()) {
+		auto &name = entry.second->Name();
+		bool is_active = false;
+		for (auto &active_name : active) {
+			is_active = is_active || StringUtil::CIEquals(active_name, name);
+		}
+		if (!is_active) {
+			inactive.push_back(name);
+		}
+	}
+	if (inactive.empty()) {
+		return accepting;
+	}
+	std::sort(inactive.begin(), inactive.end());
+	// An extension has keywords and operators of its own: its grammar tokenizes the statement itself. It is given
+	// what a rule of it can take once it is active (see StatementTextToMatch).
+	auto text = StatementTextToMatch(tokens, statement_follows);
+	auto probe_options = options;
+	probe_options.match_only = true;
+	for (auto &name : inactive) {
+		// An extension that is not active must not turn the syntax error into another error: whatever it throws
+		// while its grammar is composed or matched, it is passed over
+		try {
+			// nullptr: the extension does not compose with the grammar of the connection
+			auto candidate = CompiledGrammar::CreateCandidate(*client, active, name);
+			if (!candidate) {
+				continue;
+			}
+			ParserTokenizerBehavior behavior(text);
+			candidate->GetTokenizer().TokenizeInput(behavior);
+			TokenIterator input(behavior);
+			optional_idx failure_index;
+			auto statement =
+			    PEGTransformerFactory::TransformTopLevelStatement(input, probe_options, *candidate, failure_index);
+			if (statement && input.AtEnd()) {
+				accepting.push_back(name);
+			}
+		} catch (std::exception &) { // NOLINT
+			continue;
+		}
+	}
+	return accepting;
+}
+
+//! How the connection can activate a grammar extension that is not active
+struct GrammarExtensionActivation {
+	//! With CALL add_grammar_extension
+	bool in_connection = false;
+	//! With the setting default_grammar_extensions
+	bool in_database_default = false;
+};
+
+GrammarExtensionActivation GetGrammarExtensionActivation(ClientContext &client) {
+	GrammarExtensionActivation result;
+	auto &config = DBConfig::GetConfig(client);
+	// the check of add_grammar_extension
+	result.in_connection = config.TryCheckLock(ActiveGrammarExtensionsSetting::Name);
+	// the default only applies to a connection without a selection of its own
+	result.in_database_default = !ClientConfig::GetConfig(client).active_grammar_extensions.atomic_load() &&
+	                             config.TryCheckLock(DefaultGrammarExtensionsSetting::Name);
+	return result;
+}
+
+//! The hint for a statement that grammar extensions accept which are not active: it names them and the ways one can
+//! be activated in the connection. Under a locked configuration there may be none.
+string InactiveGrammarExtensionHint(const vector<string> &extensions, GrammarExtensionActivation activation) {
+	D_ASSERT(!extensions.empty());
+	const bool single = extensions.size() == 1;
+	string list;
+	for (idx_t i = 0; i < extensions.size(); i++) {
+		list += (i == 0 ? "" : i + 1 == extensions.size() ? " and " : ", ") + ("\"" + extensions[i] + "\"");
+	}
+	auto result =
+	    (single ? "The grammar extension " + list + " accepts" : "The grammar extensions " + list + " accept") +
+	    " this statement as it is written, but " + (single ? "it is" : "they are") + " not active";
+	if (!activation.in_connection && !activation.in_database_default) {
+		return result + ", and the configuration is locked: a grammar extension has to be activated before the "
+		                "configuration is locked";
+	}
+	result += single ? ". To activate it, " : ". To activate one, ";
+	if (activation.in_connection && single) {
+		result += "run CALL add_grammar_extension(" + SQLString::ToString(extensions[0]) + ") in this connection";
+	} else if (activation.in_connection) {
+		result += "run CALL add_grammar_extension with its name in this connection";
+	}
+	if (activation.in_database_default) {
+		result += string(activation.in_connection ? ", or " : "") +
+		          "add it to the database-wide setting default_grammar_extensions";
+	}
+	return result;
+}
+
 struct SyntaxErrorMessage {
 	string message;
 	QueryLocation location;
@@ -3037,9 +3173,10 @@ SyntaxErrorMessage BuildMessage(const TokenIterator &tokens, idx_t error_index, 
 	return result;
 }
 
-//! The error of the statement `tokens` hold, which the matcher rejected at `error_index`
-ParserException StatementSyntaxError(const TokenIterator &tokens, idx_t error_index, const CompiledGrammar &grammar,
-                                     const ParserOptions &options) {
+//! The error of the statement `tokens` hold, which the matcher rejected at `error_index`. `statement_follows`:
+//! another statement follows it in the query text.
+ParserException StatementSyntaxError(const TokenIterator &tokens, idx_t error_index, bool statement_follows,
+                                     const CompiledGrammar &grammar, const ParserOptions &options) {
 	// Hints re-parse the statement several times - they are skipped for a huge statement. Reaching the limit means no
 	// hint, which is always safe.
 	static constexpr idx_t MAX_HINT_TOKENS = 5000;
@@ -3072,9 +3209,23 @@ ParserException StatementSyntaxError(const TokenIterator &tokens, idx_t error_in
 		}
 	}
 	auto error = BuildMessage(tokens, error_index, hint);
+	// A grammar extension that accepts the statement as it is written is another reading of it. It is named behind the
+	// hint and changes nothing of it: an extension that accepts much (any expression) would otherwise hide the repair
+	// of every statement it happens to accept.
+	vector<string> grammar_extensions;
+	if (compute_hints) {
+		grammar_extensions = AcceptingGrammarExtensions(tokens, statement_follows, grammar, options);
+	}
+	if (!grammar_extensions.empty()) {
+		auto &client = *Context::TryGetClientContext(options.context);
+		error.message += "\n" + InactiveGrammarExtensionHint(grammar_extensions, GetGrammarExtensionActivation(client));
+	}
 	auto extra_info = Exception::InitializeExtraInfo("SYNTAX_ERROR", error.location);
 	if (!hint.recovery_rule.empty()) {
 		extra_info[SyntaxErrorInfo::RECOVERY_RULE] = hint.recovery_rule;
+	}
+	if (!grammar_extensions.empty()) {
+		extra_info[SyntaxErrorInfo::INACTIVE_GRAMMAR_EXTENSIONS] = ToJSONArray(grammar_extensions);
 	}
 	// what the hint proposes, as statements that parsed, and the text they replace: for tools and agents to apply
 	if (!hint.suggested_statements.empty()) {
@@ -3131,20 +3282,25 @@ ParserException PEGSyntaxError::Create(const TokenIterator &tokens, idx_t statem
                                        const CompiledGrammar &grammar, const ParserOptions &options) {
 	// The hint is about the statement that failed and nothing else: its tokens are cut out here, and everything else
 	// in this file sees only them. What follows the statement in the query text cannot change the hint, what is
-	// suggested, or what it costs to find.
+	// suggested, or what it costs to find. One thing about it is passed on, for the grammar extensions that are
+	// named behind the hint: whether it is another statement.
 	auto statement = CutOutStatement(tokens, statement_start);
 	const idx_t statement_end = MinValue<idx_t>(StatementEnd(tokens, statement_start), tokens.Size() - 1);
+	const bool statement_follows = statement_end + 1 < tokens.Size() &&
+	                               tokens.GetToken(statement_end).type == TokenType::TERMINATOR &&
+	                               tokens.GetToken(statement_end + 1).type != TokenType::TERMINATOR &&
+	                               !IsEndOfInput(tokens.GetToken(statement_end + 1));
 	idx_t error_index = MaxValue<idx_t>(failure_index, statement_start) - statement_start;
 	error_index = MinValue<idx_t>(error_index, statement_end - statement_start);
 	auto source = tokens.Source();
 	if (!source) {
 		TokenIterator statement_tokens(statement);
-		return StatementSyntaxError(statement_tokens, error_index, grammar, options);
+		return StatementSyntaxError(statement_tokens, error_index, statement_follows, grammar, options);
 	}
 	TokenizerBehavior statement_source(*source);
 	statement_source.tokens = std::move(statement);
 	TokenIterator statement_tokens(statement_source);
-	return StatementSyntaxError(statement_tokens, error_index, grammar, options);
+	return StatementSyntaxError(statement_tokens, error_index, statement_follows, grammar, options);
 }
 
 } // namespace duckdb

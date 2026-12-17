@@ -38,6 +38,35 @@ SELECT ['a, b'::UNION(s VARCHAR, i INT), 'c'::UNION(s VARCHAR, i INT)]::UNION(s 
 ----
 ['a, b', c]
 
+# TUPLE children are quoted like STRUCT children
+query III
+SELECT ROW('a, b')::VARCHAR, ROW('a, b'::UNION(s VARCHAR, i INT))::VARCHAR, ROW('a, b'::VARIANT)::VARCHAR
+----
+('a, b',)	('a, b',)	('a, b',)
+
+query I
+SELECT ROW('x'', ''y'::UNION(s VARCHAR, i INT))::VARCHAR
+----
+('x\', \'y',)
+
+query I
+SELECT ROW('a, b'::UNION(s VARCHAR, i INT), 'c'::UNION(s VARCHAR, i INT))::VARCHAR::TUPLE(UNION(s VARCHAR, i INT), UNION(s VARCHAR, i INT))
+       = ROW('a, b'::UNION(s VARCHAR, i INT), 'c'::UNION(s VARCHAR, i INT))
+----
+true
+
+# values that are not strings, and nested values, are written as before
+query II
+SELECT ROW(1::UNION(s VARCHAR, i INT), 'x'::UNION(s VARCHAR, i INT), NULL)::VARCHAR,
+       ROW([1, 2]::UNION(l INT[], s VARCHAR))::VARCHAR
+----
+(1, x, NULL)	([1, 2],)
+
+query I
+SELECT ROW({'a': 1}::VARIANT, [1, 2]::VARIANT, 'q'::VARIANT, NULL::VARIANT, 'NULL'::VARIANT)::VARCHAR
+----
+({'a': 1}, [1, 2], q, NULL, 'NULL')
+
 # a UNION or VARIANT that is not nested is not quoted
 query II
 SELECT 'a, b'::UNION(s VARCHAR, i INT)::VARCHAR, 'a, b'::VARIANT::VARCHAR
