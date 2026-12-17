@@ -4,7 +4,7 @@ from .config import Setting, SettingsList, JSON_PATH
 
 def assign_setting_indexes(data):
     """Persist indexes without renumbering other tags when settings are added."""
-    used = set()
+    used = {}
     for entry in data:
         if 'index' not in entry:
             continue
@@ -14,8 +14,11 @@ def assign_setting_indexes(data):
         if type(index) is not int or index < 0:
             raise ValueError(f"Invalid setting index for {entry['name']}: {index}")
         if index in used:
-            raise ValueError(f"Duplicate setting index {index}; remove the new setting's index and regenerate")
-        used.add(index)
+            raise ValueError(
+                f"Duplicate setting index {index} for {used[index]} and {entry['name']}; "
+                "remove the new setting's index and regenerate"
+            )
+        used[index] = entry['name']
     next_index = max(used, default=-1) + 1
     for entry in data:
         if 'index' not in entry and (entry.get('default_value') is not None or entry.get('default_function', False)):
