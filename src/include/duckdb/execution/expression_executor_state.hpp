@@ -75,9 +75,11 @@ public:
 	//! Evaluate the function over a storage dictionary once and cache the result per dictionary id
 	bool TryExecuteDictionaryExpression(const BoundFunctionExpression &expr, DataChunk &args, ExpressionState &state,
 	                                    Vector &result);
-	//! Evaluate the function over the dictionary itself when all inputs share one selection (auto-vectorized kernels)
-	bool TryExecuteDenseFunction(const BoundFunctionExpression &expr, DataChunk &args, ExpressionState &state,
-	                             Vector &result);
+	//! Run a value-only kernel over all entries when the inputs share a dense dictionary selection.
+	//! The kernel must be defined and may not fail for any input value, including filtered-out rows.
+	using dense_kernel_t = void (*)(const Vector &, optional_ptr<const Vector>, Vector &, idx_t);
+	DUCKDB_API static bool TryExecuteDenseFunction(const DataChunk &args, ExpressionState &state, Vector &result,
+	                                               dense_kernel_t kernel);
 
 	void ResetDictionaryStates() override;
 
@@ -85,7 +87,7 @@ public:
 	unique_ptr<FunctionLocalState> local_state;
 	//! Execution error of the state initialization, thrown on execution so that a surrounding TRY can handle it
 	ErrorData init_error;
-	//! Argument buffers shared with the input and resized for a call (all constant, or dense): get their size back
+	//! Argument buffers shared with the input and resized for the single-row constant call.
 	vector<buffer_ptr<VectorBuffer>> constant_argument_buffers;
 
 private:
@@ -93,14 +95,9 @@ private:
 	buffer_ptr<DictionaryEntry> output_dictionary;
 	//! ID of the input dictionary Vector
 	string current_input_dictionary_id;
-	//! The function's kernel auto-vectorizes, so it may be evaluated densely over a dictionary
-	bool dense_autovec_capable = false;
-	//! The widest lane of the inputs and the result: what a dense pass costs per row
-	idx_t dense_lane_width = 0;
-	//! Non-constant children; several are only usable when they share one selection (dense evaluation)
-	vector<idx_t> dictionary_input_indices;
-	//! Reused input chunk and result dictionary of the dense evaluation
-	DataChunk dictionary_input_chunk;
+	//! Sole non-constant child for the storage dictionary cache.
+	optional_idx input_col_idx;
+	//! Reused result dictionary of the dense evaluation
 	buffer_ptr<DictionaryEntry> dense_output_dictionary;
 };
 

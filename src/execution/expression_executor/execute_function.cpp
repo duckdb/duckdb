@@ -5,6 +5,8 @@
 #include "duckdb/main/config.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 
+#include <array>
+
 namespace duckdb {
 
 ExecuteFunctionState::ExecuteFunctionState(const Expression &expr, ExpressionExecutorState &root)
@@ -18,27 +20,24 @@ ExecuteFunctionState::ExecuteFunctionState(const Expression &expr, ExpressionExe
 		return; // FIXME: get this working for STRUCT
 	}
 
-	// Collect the non-constant children, marking the expression as eligible for dictionary optimization
+	// Track the sole non-constant child for the storage dictionary cache.
 	switch (expr.GetExpressionClass()) {
 	case ExpressionClass::BOUND_FUNCTION: {
 		auto &bound_function = expr.Cast<BoundFunctionExpression>();
-		dense_autovec_capable = bound_function.Function().GetAutoVectorized() && CpuBenefitsFromAutoVec();
-		dense_lane_width = GetTypeIdSize(expr.GetReturnType().InternalType());
 		auto &children = bound_function.GetChildren();
 		for (idx_t child_idx = 0; child_idx < children.size(); child_idx++) {
 			auto &child = *children[child_idx];
 			if (child.IsFoldable()) {
 				continue; // Constant
 			}
-			dense_lane_width = MaxValue(dense_lane_width, GetTypeIdSize(child.GetReturnType().InternalType()));
+			if (input_col_idx.IsValid()) {
+				input_col_idx.SetInvalid();
+				break;
+			}
 			if (child.GetReturnType().InternalType() == PhysicalType::STRUCT) {
-				dictionary_input_indices.clear();
 				break; // FIXME
 			}
-			dictionary_input_indices.push_back(child_idx);
-		}
-		if (dictionary_input_indices.size() > 1 && !dense_autovec_capable) {
-			dictionary_input_indices.clear(); // only the dense path can evaluate several dictionaries
+			input_col_idx = child_idx;
 		}
 		break;
 	}
@@ -55,12 +54,12 @@ bool ExecuteFunctionState::TryExecuteDictionaryExpression(const BoundFunctionExp
 	static constexpr idx_t MAX_DICTIONARY_SIZE_THRESHOLD = 20000;
 	static constexpr double CHUNK_FILL_RATIO_THRESHOLD = 0.5;
 
-	if (dictionary_input_indices.size() != 1) {
+	if (!input_col_idx.IsValid()) {
 		return false; // This expression is not eligible for dictionary optimization
 	}
 
 	// Figure out if we can do the optimization
-	const auto &unary_input = args.data[dictionary_input_indices[0]];
+	const auto &unary_input = args.data[input_col_idx.GetIndex()];
 	if (unary_input.GetVectorType() != VectorType::DICTIONARY_VECTOR) {
 		return false; // Not a dictionary
 	}
@@ -79,7 +78,7 @@ bool ExecuteFunctionState::TryExecuteDictionaryExpression(const BoundFunctionExp
 	if (!output_dictionary || current_input_dictionary_id != input_dictionary_id) {
 		// We haven't seen this dictionary before
 		for (idx_t col_idx = 0; col_idx < args.ColumnCount(); col_idx++) {
-			if (col_idx == dictionary_input_indices[0]) {
+			if (col_idx == input_col_idx.GetIndex()) {
 				continue;
 			}
 			if (args.data[col_idx].GetVectorType() != VectorType::CONSTANT_VECTOR) {
@@ -107,7 +106,7 @@ bool ExecuteFunctionState::TryExecuteDictionaryExpression(const BoundFunctionExp
 		DataChunk input_chunk;
 		input_chunk.InitializeEmpty(args.GetTypes());
 		for (idx_t col_idx = 0; col_idx < args.ColumnCount(); col_idx++) {
-			if (col_idx != dictionary_input_indices[0]) {
+			if (col_idx != input_col_idx.GetIndex()) {
 				input_chunk.data[col_idx].Reference(args.data[col_idx]);
 			}
 		}
@@ -118,7 +117,7 @@ bool ExecuteFunctionState::TryExecuteDictionaryExpression(const BoundFunctionExp
 
 			// Offset the input dictionary
 			Vector offset_input(DictionaryVector::Child(unary_input), offset, offset + count);
-			input_chunk.data[dictionary_input_indices[0]].Reference(offset_input);
+			input_chunk.data[input_col_idx.GetIndex()].Reference(offset_input);
 			input_chunk.SetChildCardinality(count);
 
 			// Execute, storing the result in an intermediate vector, and copying it to the output dictionary
@@ -147,60 +146,63 @@ static void RestoreArgumentBufferSizes(vector<buffer_ptr<VectorBuffer>> &buffers
 	buffers.clear();
 }
 
-//! Evaluate the function once per dictionary entry when every non-constant input indexes the same dictionary.
-//! An auto-vectorized kernel computes the whole (small) dictionary for less than the per-row work it replaces.
-bool ExecuteFunctionState::TryExecuteDenseFunction(const BoundFunctionExpression &expr, DataChunk &args,
-                                                   ExpressionState &state, Vector &result) {
-	if (!dense_autovec_capable || dictionary_input_indices.empty()) {
+bool ExecuteFunctionState::TryExecuteDenseFunction(const DataChunk &args, ExpressionState &state, Vector &result,
+                                                   dense_kernel_t kernel) {
+	const auto column_count = args.ColumnCount();
+	if (!CpuBenefitsFromAutoVec() || column_count == 0 || column_count > 2) {
 		return false;
 	}
-	const auto &first_input = args.data[dictionary_input_indices[0]];
-	if (first_input.GetVectorType() != VectorType::DICTIONARY_VECTOR) {
-		return false;
-	}
-	const auto dictionary_size_opt = DictionaryVector::DictionarySize(first_input);
-	if (!dictionary_size_opt.IsValid()) {
-		return false;
-	}
-	const auto dictionary_size = dictionary_size_opt.GetIndex();
-	if (dictionary_size > STANDARD_VECTOR_SIZE ||
-	    !DenseAutoVecPaysOff(args.size(), dictionary_size, dense_lane_width)) {
-		return false;
-	}
-	auto &input_sel = DictionaryVector::SelVector(first_input);
-	for (idx_t i = 1; i < dictionary_input_indices.size(); i++) { // every input must index the same dictionary
-		const auto &input = args.data[dictionary_input_indices[i]];
+	idx_t lane_width = GetTypeIdSize(result.GetType().InternalType());
+	idx_t dictionary_size = 0;
+	optional_ptr<const SelectionVector> input_sel;
+	std::array<optional_ptr<const Vector>, 2> dense_inputs;
+	for (idx_t col = 0; col < column_count; col++) {
+		const auto &input = args.data[col];
+		if (input.GetVectorType() == VectorType::CONSTANT_VECTOR) {
+			if (ConstantVector::IsNull(input)) {
+				return false;
+			}
+			dense_inputs[col] = input;
+			continue;
+		}
 		if (input.GetVectorType() != VectorType::DICTIONARY_VECTOR) {
 			return false;
 		}
 		const auto size = DictionaryVector::DictionarySize(input);
-		if (!size.IsValid() || size.GetIndex() != dictionary_size ||
-		    !SelectionVector::SameSelection(input_sel, DictionaryVector::SelVector(input))) {
+		const auto &child = DictionaryVector::Child(input);
+		if (!size.IsValid() || child.GetVectorType() != VectorType::FLAT_VECTOR || child.size() != size.GetIndex()) {
 			return false;
 		}
+		dense_inputs[col] = child;
+		const auto &selection = DictionaryVector::SelVector(input);
+		if (!input_sel) {
+			input_sel = selection;
+			dictionary_size = size.GetIndex();
+		} else if (size.GetIndex() != dictionary_size || !SelectionVector::SameSelection(*input_sel, selection)) {
+			return false;
+		}
+		lane_width = MaxValue(lane_width, GetTypeIdSize(input.GetType().InternalType()));
 	}
-	if (!dense_output_dictionary || dense_output_dictionary->data.size() != dictionary_size) {
-		dense_output_dictionary = DictionaryVector::CreateReusableDictionary(result.GetType(), dictionary_size);
-		dense_output_dictionary->id.clear(); // the contents change per chunk: no stable dictionary id
-	} else {
-		// the validity may share an input's mask from the previous call, and a unary kernel keeps what it finds
-		FlatVector::ValidityMutable(dense_output_dictionary->data).Reset(dictionary_size);
+	if (!input_sel || dictionary_size > STANDARD_VECTOR_SIZE ||
+	    !DenseAutoVecPaysOff(args.size(), dictionary_size, lane_width)) {
+		return false;
 	}
-	if (dictionary_input_chunk.data.empty()) {
-		dictionary_input_chunk.InitializeEmpty(args.GetTypes()); // reused across chunks
+
+	// The typed callbacks can also run outside a bound expression.
+	optional_ptr<ExecuteFunctionState> function_state = dynamic_cast<ExecuteFunctionState *>(&state);
+	if (!function_state) {
+		return false;
 	}
-	for (idx_t i = 0; i < args.ColumnCount(); i++) {
-		dictionary_input_chunk.data[i].Reference(args.data[i]); // constants stay as-is
-		constant_argument_buffers.push_back(args.data[i].GetBufferRef());
+	auto &dictionary = function_state->dense_output_dictionary;
+	if (!dictionary || dictionary->data.GetType() != result.GetType() || dictionary->data.size() != dictionary_size ||
+	    dictionary.use_count(std::memory_order_acquire) != 1 ||
+	    dictionary->data.GetBufferRef().use_count(std::memory_order_acquire) != 1) {
+		// Reinterpreted results can keep the child buffer under a different dictionary entry.
+		dictionary = make_buffer<DictionaryEntry>(Vector(result.GetType(), dictionary_size));
 	}
-	for (auto idx : dictionary_input_indices) {
-		dictionary_input_chunk.data[idx].Reference(DictionaryVector::Child(args.data[idx]));
-	}
-	dictionary_input_chunk.SetChildCardinality(dictionary_size);
-	expr.Function().Execute(dictionary_input_chunk, state, dense_output_dictionary->data);
-	// the constant arguments share their buffers with args: give them their size back
-	RestoreArgumentBufferSizes(constant_argument_buffers, args.size());
-	result.Dictionary(dense_output_dictionary, input_sel, args.size());
+	FlatVector::ValidityMutable(dictionary->data).Reset(dictionary_size);
+	kernel(*dense_inputs[0], dense_inputs[1], dictionary->data, dictionary_size);
+	result.Dictionary(dictionary, *input_sel, args.size());
 	return true;
 }
 
@@ -343,10 +345,8 @@ void ExpressionExecutor::Execute(const BoundFunctionExpression &expr, Expression
 	}
 	arguments.Verify(context.GetDatabase());
 
-	auto dictionary_executed =
-	    expr.Function().HasFunctionCallback() && !all_constant &&
-	    (execute_function_state.TryExecuteDictionaryExpression(expr, arguments, *state, result) ||
-	     execute_function_state.TryExecuteDenseFunction(expr, arguments, *state, result));
+	auto dictionary_executed = expr.Function().HasFunctionCallback() && !all_constant &&
+	                           execute_function_state.TryExecuteDictionaryExpression(expr, arguments, *state, result);
 	if (!dictionary_executed) {
 		if (expr.Function().HasFunctionCallback()) {
 			expr.Function().Execute(arguments, *state, result);

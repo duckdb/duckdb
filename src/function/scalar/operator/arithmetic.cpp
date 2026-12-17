@@ -370,8 +370,6 @@ unique_ptr<BaseStatistics> PropagateNumericStats(ClientContext &context, Functio
 			func.SetFunctionCallback(GetScalarIntegerFunction<BASEOP>(return_type));
 		}
 		func.SetErrorMode(FunctionErrors::CANNOT_ERROR);
-		// a discarded row may divide by zero, the other operations wrap
-		func.SetAutoVectorized(!std::is_same<BASEOP, DivideOperator>::value && IsAutoVectorizedWidth(return_type));
 	}
 	auto result = BaseStatistics::CreateEmpty(expr.GetReturnType());
 	if (bignum_tier) {
@@ -518,7 +516,6 @@ void DecimalAddSubtractResolveTypes(ResolveScalarFunctionTypesInput &input) {
 		// the result type holds every result of the operation, so it cannot overflow
 		bound_function.SetFunctionCallback(GetScalarDecimalFunction<OP>(result_type.InternalType()));
 		bound_function.SetErrorMode(FunctionErrors::CANNOT_ERROR);
-		bound_function.SetAutoVectorized(IsAutoVectorizedWidth(result_type.InternalType()));
 	}
 	if (IS_SUBTRACT) {
 		bound_function.SetStatisticsCallback(
@@ -548,7 +545,6 @@ unique_ptr<FunctionData> DeserializeDecimalArithmetic(Deserializer &deserializer
 	} else {
 		bound_function.SetFunctionCallback(GetScalarDecimalFunction<OP>(return_type.InternalType()));
 		bound_function.SetErrorMode(FunctionErrors::CANNOT_ERROR);
-		bound_function.SetAutoVectorized(IsAutoVectorizedWidth(return_type.InternalType()));
 	}
 	bound_function.SetStatisticsCallback(nullptr); // TODO we likely dont want to do stats prop again
 	bound_function.SetReturnType(return_type);
@@ -659,7 +655,6 @@ ScalarFunction AddFunction::GetFunction(const LogicalType &left_type, const Logi
 			                        GetScalarBinaryFunction<AddOperator>(left_type.InternalType()));
 			function.SetArgProperties({inc, inc});
 			function.SetStatisticsCallback(PropagateFloatingStats<AddPropagateStatistics, AddOperator>);
-			function.SetAutoVectorized(true);
 			return function;
 		} else {
 			ScalarFunction function("+", {left_type, right_type}, left_type,
@@ -962,7 +957,6 @@ static void DecimalNegateResolveTypes(ResolveScalarFunctionTypesInput &input) {
 		}
 		bound_function.SetFunctionCallback(ScalarFunction::GetScalarUnaryFunction<NegateNoCheckOperator>(id));
 		bound_function.SetErrorMode(FunctionErrors::CANNOT_ERROR);
-		bound_function.SetAutoVectorized(true);
 	} else {
 		D_ASSERT(width <= Decimal::MAX_WIDTH_INT128);
 		bound_function.SetFunctionCallback(
@@ -1020,7 +1014,6 @@ static unique_ptr<BaseStatistics> PropagateNegateStats(ClientContext &context, F
 	auto &function = expr.FunctionMutable();
 	function.SetFunctionCallback(ScalarFunction::GetScalarUnaryFunction<NegateNoCheckOperator>(type));
 	function.SetErrorMode(FunctionErrors::CANNOT_ERROR);
-	function.SetAutoVectorized(true);
 	auto stats = NumericStats::CreateEmpty(type);
 	NumericStats::SetMin(stats, Value::Numeric(type, -NumericStats::Max(lstats).GetValue<int64_t>()));
 	NumericStats::SetMax(stats, Value::Numeric(type, -NumericStats::Min(lstats).GetValue<int64_t>()));
@@ -1048,7 +1041,7 @@ ScalarFunction SubtractFunction::GetFunction(const LogicalType &type) {
 		ScalarFunction func("-", {type}, type, ScalarFunction::GetScalarUnaryFunction<NegateOperator>(type));
 		func.SetResolveTypesCallback(IntegerNegateResolveTypes);
 		if (type.IsFloating()) {
-			func.SetAutoVectorized(true);
+			func.SetFunctionCallback(ScalarFunction::GetScalarUnaryFunction<NegateNoCheckOperator>(type));
 		} else {
 			func.SetFallible();
 			func.SetStatisticsCallback(type.IsSigned() ? PropagateNegateStats : nullptr);
@@ -1084,7 +1077,6 @@ ScalarFunction SubtractFunction::GetFunction(const LogicalType &left_type, const
 			                        GetScalarBinaryFunction<SubtractOperator>(left_type.InternalType()));
 			function.SetArgProperties({ArgProperties().StrictlyIncreasing(), ArgProperties().StrictlyDecreasing()});
 			function.SetStatisticsCallback(PropagateFloatingStats<SubtractPropagateStatistics, SubtractOperator>);
-			function.SetAutoVectorized(true);
 			return function;
 		} else {
 			ScalarFunction function("-", {left_type, right_type}, left_type,
@@ -1373,7 +1365,6 @@ void DecimalMultiplyResolveTypes(ResolveScalarFunctionTypesInput &input) {
 		// the result type holds every product of the input types, so the operation cannot overflow
 		bound_function.SetFunctionCallback(GetScalarDecimalFunction<MultiplyOperator>(result_type.InternalType()));
 		bound_function.SetErrorMode(FunctionErrors::CANNOT_ERROR);
-		bound_function.SetAutoVectorized(IsAutoVectorizedWidth(result_type.InternalType()));
 	}
 	bound_function.SetStatisticsCallback(
 	    PropagateNumericStats<TryDecimalMultiply, MultiplyPropagateStatistics, MultiplyOperator>);
@@ -1406,7 +1397,6 @@ ScalarFunctionSet OperatorMultiplyFun::GetFunctions() {
 		} else if (type.IsFloating()) {
 			ScalarFunction function({type, type}, type, GetScalarBinaryFunction<MultiplyOperator>(type.InternalType()),
 			                        nullptr, PropagateFloatingStats<MultiplyPropagateStatistics, MultiplyOperator>);
-			function.SetAutoVectorized(true);
 			multiply.AddFunction(function);
 		} else {
 			multiply.AddFunction(

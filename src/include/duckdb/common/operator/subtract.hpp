@@ -25,6 +25,8 @@ struct interval_t;
 struct date_t;
 
 struct SubtractOperator {
+	static constexpr bool SUPPORTS_DENSE_DICTIONARY = true;
+
 	template <class TA, class TB, class TR>
 	static inline TR Operation(TA left, TB right) {
 		// integers wrap on overflow: the dense evaluation also computes the rows a filter discarded

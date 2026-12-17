@@ -90,6 +90,8 @@ static scalar_function_t GetScalarIntegerBinaryFunction(const LogicalType &type)
 namespace {
 
 struct BitwiseANDOperator {
+	static constexpr bool SUPPORTS_DENSE_DICTIONARY = true;
+
 	template <class TA, class TB, class TR>
 	static inline TR Operation(TA left, TB right) {
 		return left & right;
@@ -113,7 +115,6 @@ ScalarFunctionSet BitwiseAndFun::GetFunctions() {
 	ScalarFunctionSet functions;
 	for (auto &type : LogicalType::Integral()) {
 		ScalarFunction fun({}, type, GetScalarIntegerBinaryFunction<BitwiseANDOperator>(type));
-		fun.SetAutoVectorized(GetTypeIdSize(type.InternalType()) <= sizeof(int64_t));
 		fun.GetSignature().AddParameter("left", type).AddParameter("right", type);
 		functions.AddFunction(fun);
 	}
@@ -130,6 +131,8 @@ ScalarFunctionSet BitwiseAndFun::GetFunctions() {
 namespace {
 
 struct BitwiseOROperator {
+	static constexpr bool SUPPORTS_DENSE_DICTIONARY = true;
+
 	template <class TA, class TB, class TR>
 	static inline TR Operation(TA left, TB right) {
 		return left | right;
@@ -153,7 +156,6 @@ ScalarFunctionSet BitwiseOrFun::GetFunctions() {
 	ScalarFunctionSet functions;
 	for (auto &type : LogicalType::Integral()) {
 		ScalarFunction fun({}, type, GetScalarIntegerBinaryFunction<BitwiseOROperator>(type));
-		fun.SetAutoVectorized(GetTypeIdSize(type.InternalType()) <= sizeof(int64_t));
 		fun.GetSignature().AddParameter("left", type).AddParameter("right", type);
 		functions.AddFunction(fun);
 	}
@@ -170,6 +172,8 @@ ScalarFunctionSet BitwiseOrFun::GetFunctions() {
 namespace {
 
 struct BitwiseXOROperator {
+	static constexpr bool SUPPORTS_DENSE_DICTIONARY = true;
+
 	template <class TA, class TB, class TR>
 	static inline TR Operation(TA left, TB right) {
 		return left ^ right;
@@ -193,7 +197,6 @@ ScalarFunctionSet BitwiseXorFun::GetFunctions() {
 	ScalarFunctionSet functions;
 	for (auto &type : LogicalType::Integral()) {
 		ScalarFunction fun({}, type, GetScalarIntegerBinaryFunction<BitwiseXOROperator>(type));
-		fun.SetAutoVectorized(GetTypeIdSize(type.InternalType()) <= sizeof(int64_t));
 		fun.GetSignature().AddParameter("left", type).AddParameter("right", type);
 		functions.AddFunction(fun);
 	}
@@ -210,6 +213,8 @@ ScalarFunctionSet BitwiseXorFun::GetFunctions() {
 namespace {
 
 struct BitwiseNotOperator {
+	static constexpr bool SUPPORTS_DENSE_DICTIONARY = true;
+
 	template <class TA, class TR>
 	static inline TR Operation(TA input) {
 		return ~input;
@@ -232,7 +237,6 @@ ScalarFunctionSet BitwiseNotFun::GetFunctions() {
 	ScalarFunctionSet functions;
 	for (auto &type : LogicalType::Integral()) {
 		ScalarFunction fun({}, type, GetScalarIntegerUnaryFunction<BitwiseNotOperator>(type));
-		fun.SetAutoVectorized(GetTypeIdSize(type.InternalType()) <= sizeof(int64_t));
 		fun.GetSignature().AddParameter("input", type);
 		functions.AddFunction(fun);
 	}
@@ -326,6 +330,8 @@ bool RightShiftInRange(T shift) {
 }
 
 struct BitwiseShiftRightOperator {
+	static constexpr bool SUPPORTS_DENSE_DICTIONARY = true;
+
 	template <class TA, class TB, class TR>
 	static inline TR Operation(TA input, TB shift) {
 		return RightShiftInRange(shift) ? input >> shift : 0;
@@ -355,7 +361,6 @@ ScalarFunctionSet RightShiftFun::GetFunctions() {
 	ScalarFunctionSet functions;
 	for (auto &type : LogicalType::Integral()) {
 		ScalarFunction fun({}, type, GetScalarIntegerBinaryFunction<BitwiseShiftRightOperator>(type));
-		fun.SetAutoVectorized(GetTypeIdSize(type.InternalType()) <= sizeof(int64_t));
 		fun.GetSignature().AddParameter("input", type).AddParameter("shift", type);
 		functions.AddFunction(fun);
 	}

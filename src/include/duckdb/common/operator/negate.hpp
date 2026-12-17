@@ -27,6 +27,8 @@ struct NegateOperator {
 
 //! Negation the type or the statistics prove in range: the integer minimum wraps instead of erroring
 struct NegateNoCheckOperator {
+	static constexpr bool SUPPORTS_DENSE_DICTIONARY = true;
+
 	template <class TA, class TR>
 	static inline TR Operation(TA input) {
 		return static_cast<TR>(-wrapping_t<TR>(input));

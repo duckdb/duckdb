@@ -27,6 +27,9 @@
 #include "duckdb/function/scalar/compressed_materialization_utils.hpp"
 #include "duckdb/planner/logical_operator_visitor.hpp"
 #include "duckdb/common/autovec.hpp"
+#include "duckdb/common/vector/flat_vector.hpp"
+#include "duckdb/function/function_binder.hpp"
+#include "duckdb/planner/expression/bound_reference_expression.hpp"
 
 #include "duckdb/optimizer/remove_unused_columns.hpp"
 #include "duckdb/planner/binder.hpp"
@@ -883,10 +886,11 @@ TEST_CASE("Auto-vectorized functions evaluate densely over dictionary inputs sha
 	                   "bool_and(vector_type(-e) = 'DICTIONARY_VECTOR'), "
 	                   "bool_and(vector_type(k & m) = 'DICTIONARY_VECTOR'), "
 	                   "bool_and(vector_type(d < e) = 'DICTIONARY_VECTOR'), "
+	                   "bool_and(vector_type(d < 100::DOUBLE) = 'DICTIONARY_VECTOR'), "
 	                   "bool_and(vector_type(k = m) = 'DICTIONARY_VECTOR'), "
 	                   "bool_and(vector_type(-m) = 'DICTIONARY_VECTOR'), "
 	                   "bool_and(vector_type(abs(m)) = 'DICTIONARY_VECTOR') FROM tf WHERE m <> 2");
-	for (idx_t col = 0; col < 7; col++) {
+	for (idx_t col = 0; col < 8; col++) {
 		REQUIRE(CHECK_COLUMN(result, col, {true}));
 	}
 	// RLE row groups with short runs scan as id'd dictionaries, the flat ones get the dense path: both are dictionaries
@@ -901,4 +905,62 @@ TEST_CASE("Auto-vectorized functions evaluate densely over dictionary inputs sha
 	                        "ORDER BY ALL");
 	REQUIRE(CHECK_COLUMN(result, 0, {"DICTIONARY_VECTOR", "DICTIONARY_VECTOR"}));
 	REQUIRE(CHECK_COLUMN(result, 2, {107520, 107520}));
+}
+
+TEST_CASE("Dense dictionary results retain their values across executions", "[optimizer][dense_path]") {
+	if (!CpuBenefitsFromAutoVec() || STANDARD_VECTOR_SIZE < 8) {
+		return;
+	}
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	const auto type = LogicalType::DECIMAL(15, 2);
+	vector<unique_ptr<Expression>> children;
+	children.push_back(make_uniq<BoundReferenceExpression>(type, 0));
+	children.push_back(make_uniq<BoundReferenceExpression>(type, 1));
+	ErrorData error;
+	auto plus = FunctionBinder(*con.context)
+	                .BindScalarFunction(Identifier::DefaultSchema(), "+", std::move(children), error, true);
+	REQUIRE(plus);
+	ExpressionExecutor executor(*con.context, *plus);
+
+	SelectionVector selection(STANDARD_VECTOR_SIZE);
+	idx_t selected = 0;
+	for (idx_t row = 1; row < STANDARD_VECTOR_SIZE; row++) {
+		selection.set_index(selected++, row);
+	}
+	Vector first(plus->GetReturnType());
+	Vector second(plus->GetReturnType());
+	auto execute = [&](int64_t value, bool has_null, Vector &result) {
+		DataChunk input;
+		input.Initialize(*con.context, {type, type});
+		for (auto &column : input.data) {
+			auto writer = FlatVector::Writer<int64_t>(column, STANDARD_VECTOR_SIZE);
+			for (idx_t row = 0; row < STANDARD_VECTOR_SIZE; row++) {
+				if (has_null && row == 2) {
+					writer.WriteNull();
+				} else {
+					writer.WriteValue(value);
+				}
+			}
+		}
+		input.SetChildCardinality(STANDARD_VECTOR_SIZE);
+		input.Slice(selection, selected);
+		executor.ExecuteExpression(input, result);
+		REQUIRE(result.GetVectorType() == VectorType::DICTIONARY_VECTOR);
+	};
+	execute(100, true, first);
+	execute(200, false, second);
+	REQUIRE(second.GetValue(0).ToString() == "4.00");
+	REQUIRE(second.GetValue(1).ToString() == "4.00");
+	REQUIRE(first.GetValue(0).ToString() == "2.00");
+	REQUIRE(first.GetValue(1).IsNull());
+
+	Vector reinterpreted(LogicalType::BIGINT);
+	reinterpreted.Reinterpret(second);
+	second.SetBuffer(nullptr);
+	Vector third(plus->GetReturnType());
+	execute(300, false, third);
+	REQUIRE(third.GetValue(0).ToString() == "6.00");
+	REQUIRE(reinterpreted.GetValue(0).GetValue<int64_t>() == 400);
 }

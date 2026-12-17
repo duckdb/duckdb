@@ -18,6 +18,8 @@
 namespace duckdb {
 
 struct AbsOperator {
+	static constexpr bool SUPPORTS_DENSE_DICTIONARY = true;
+
 	template <class TA, class TR>
 	static inline TR Operation(TA input) {
 		// the integer minimum wraps: a kernel proven in range may still compute it for a filtered-out row

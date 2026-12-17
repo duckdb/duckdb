@@ -2,7 +2,6 @@
 #include "duckdb/common/type_visitor.hpp"
 #include "duckdb/common/enums/expression_type.hpp"
 #include "duckdb/common/smaller_binary.hpp"
-#include "duckdb/common/serializer/deserializer.hpp"
 #include "duckdb/function/scalar/comparison_functions.hpp"
 #include "duckdb/function/scalar_function.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
@@ -20,11 +19,7 @@ bool BoundComparisonExpression::EqualityPreservesValueRepresentation(const Logic
 }
 
 template <ExpressionType TYPE>
-void ComparisonFunction(DataChunk &args, ExpressionState &state, Vector &result) {
-	(void)state;
-	const auto &left = args.data[0];
-	const auto &right = args.data[1];
-
+static void ComparisonKernel(const Vector &left, const Vector &right, Vector &result) {
 	if constexpr (TYPE == ExpressionType::COMPARE_EQUAL) {
 		VectorOperations::Equals(left, right, result);
 	} else if constexpr (TYPE == ExpressionType::COMPARE_NOTEQUAL) {
@@ -44,6 +39,38 @@ void ComparisonFunction(DataChunk &args, ExpressionState &state, Vector &result)
 	} else {
 		throw InternalException("Unknown comparison type!");
 	}
+}
+
+template <ExpressionType TYPE>
+static void DenseComparisonKernel(const Vector &left, optional_ptr<const Vector> right, Vector &result, idx_t count) {
+	// The comparison vector operations infer the count from their inputs.
+	if (left.size() != count) {
+		Vector constant(left, 0, count);
+		ComparisonKernel<TYPE>(constant, *right, result);
+	} else if (right->size() != count) {
+		Vector constant(*right, 0, count);
+		ComparisonKernel<TYPE>(left, constant, result);
+	} else {
+		ComparisonKernel<TYPE>(left, *right, result);
+	}
+}
+
+template <ExpressionType TYPE>
+void ComparisonFunction(DataChunk &args, ExpressionState &state, Vector &result) {
+	auto &left = args.data[0];
+	auto &right = args.data[1];
+	if constexpr (DUCKDB_AUTOVEC && TYPE != ExpressionType::COMPARE_DISTINCT_FROM &&
+	              TYPE != ExpressionType::COMPARE_NOT_DISTINCT_FROM) {
+		if (left.GetVectorType() == VectorType::DICTIONARY_VECTOR ||
+		    right.GetVectorType() == VectorType::DICTIONARY_VECTOR) {
+			const auto physical = left.GetType().InternalType();
+			if (TypeIsNumeric(physical) && GetTypeIdSize(physical) <= sizeof(int64_t) &&
+			    ExecuteFunctionState::TryExecuteDenseFunction(args, state, result, DenseComparisonKernel<TYPE>)) {
+				return;
+			}
+		}
+	}
+	ComparisonKernel<TYPE>(left, right, result);
 }
 
 #if !DUCKDB_SMALLER_BINARY(comparison_select)
@@ -83,13 +110,6 @@ ExpressionType ComparisonGetExpressionType(FunctionToStringInput &input) {
 	return TYPE;
 }
 
-//! Comparing fixed-width numeric lanes is a branch-free loop that cannot error, so it may run densely
-static bool IsAutoVectorizedComparison(ExpressionType type, const LogicalType &operand_type) {
-	const auto physical = operand_type.InternalType();
-	return type != ExpressionType::COMPARE_DISTINCT_FROM && type != ExpressionType::COMPARE_NOT_DISTINCT_FROM &&
-	       TypeIsNumeric(physical) && GetTypeIdSize(physical) <= sizeof(int64_t);
-}
-
 //! Cast the arguments of a comparison to a common type - both for comparison operators and for "="(a, b)
 template <ExpressionType TYPE>
 static unique_ptr<FunctionData> ComparisonBind(BindScalarFunctionInput &input) {
@@ -108,7 +128,6 @@ static unique_ptr<FunctionData> ComparisonBind(BindScalarFunctionInput &input) {
 		                                              input_type.id() == LogicalTypeId::ENUM);
 		ExpressionBinder::PushCollation(context, argument, input_type);
 	}
-	input.GetBoundFunction().SetAutoVectorized(IsAutoVectorizedComparison(TYPE, input_type));
 	return nullptr;
 }
 
@@ -117,10 +136,7 @@ static void ComparisonSerialize(Serializer &serializer, const optional_ptr<const
                                 const BoundScalarFunction &function) {
 }
 
-template <ExpressionType TYPE>
 static unique_ptr<FunctionData> ComparisonDeserialize(Deserializer &deserializer, BoundScalarFunction &function) {
-	auto &children = deserializer.Get<const const_expression_list_t &>();
-	function.SetAutoVectorized(IsAutoVectorizedComparison(TYPE, children[0].get().GetReturnType()));
 	return nullptr;
 }
 
@@ -131,7 +147,7 @@ static ScalarFunction GetComparisonFunctionInternal(const string &name) {
 	comparison_fun.GetSignature().AddParameter("left", LogicalType::ANY).AddParameter("right", LogicalType::ANY);
 	comparison_fun.SetGetExpressionTypeCallback(ComparisonGetExpressionType<TYPE>);
 	comparison_fun.SetSerializeCallback(ComparisonSerialize);
-	comparison_fun.SetDeserializeCallback(ComparisonDeserialize<TYPE>);
+	comparison_fun.SetDeserializeCallback(ComparisonDeserialize);
 	if constexpr (TYPE == ExpressionType::COMPARE_DISTINCT_FROM || TYPE == ExpressionType::COMPARE_NOT_DISTINCT_FROM) {
 		comparison_fun.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
 	}
@@ -214,9 +230,8 @@ unique_ptr<Expression> BoundComparisonExpression::Create(ExpressionType type, un
 	children.push_back(std::move(left));
 	children.push_back(std::move(right));
 
-	BoundScalarFunction function(GetComparisonFunction(type));
-	function.SetAutoVectorized(IsAutoVectorizedComparison(type, children[0]->GetReturnType()));
-	return make_uniq<BoundFunctionExpression>(std::move(function), std::move(children), nullptr, true);
+	return make_uniq<BoundFunctionExpression>(BoundScalarFunction(GetComparisonFunction(type)), std::move(children),
+	                                          nullptr, true);
 }
 
 unique_ptr<Expression> BoundComparisonExpression::Bind(ClientContext &context, ExpressionType type,
@@ -277,8 +292,6 @@ void BoundComparisonExpression::SetType(BoundFunctionExpression &comparison_expr
 	comparison_expr.SetExpressionTypeUnsafe(new_type);
 	comparison_expr.FunctionMutable() = BoundScalarFunction(GetComparisonFunction(new_type));
 	comparison_expr.FunctionMutable().GetArguments() = std::move(arguments);
-	comparison_expr.FunctionMutable().SetAutoVectorized(
-	    IsAutoVectorizedComparison(new_type, comparison_expr.GetChildren()[0]->GetReturnType()));
 	comparison_expr.BindInfoMutable().reset();
 	comparison_expr.IsOperatorMutable() = true;
 }
