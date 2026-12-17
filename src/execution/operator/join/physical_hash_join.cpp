@@ -1259,7 +1259,7 @@ private:
 
 void HashJoinGlobalSinkState::ScheduleFinalize(Pipeline &pipeline, Event &event) {
 	if (hash_table->Count() == 0) {
-		hash_table->finalized = true;
+		hash_table->MarkFinalized();
 		return;
 	}
 	hash_table->AllocatePointerTable(!external && !FinalizeSingleThreaded(*this));
@@ -1289,7 +1289,8 @@ void HashJoinGlobalSinkState::InitializeProbeSpill() {
 //! scheduled. Every input is accumulated during Sink, so it does not matter which partitions are materialized.
 static void FinalizeExternalRuntimeFilters(ClientContext &context, const PhysicalHashJoin &op,
                                            HashJoinGlobalSinkState &sink) {
-	if (!sink.global_filter_state) {
+	// External finalize materializes only some partitions. The anti scan uses the complete in-memory build.
+	if (!sink.global_filter_state || op.join_type == JoinType::ANTI) {
 		return;
 	}
 	auto &ht = *sink.hash_table;
@@ -1298,7 +1299,7 @@ static void FinalizeExternalRuntimeFilters(ClientContext &context, const Physica
 	}
 	auto filter_min_max = op.filter_pushdown->FinalizeMinMax(*sink.global_filter_state);
 	// prefix-range filters are built from the materialized hash table, which only ever holds one round
-	op.filter_pushdown->FinalizeFilters(context, op, std::move(filter_min_max), &ht, true, false,
+	op.filter_pushdown->FinalizeFilters(context, op, std::move(filter_min_max), &ht, JoinFilterBuildMode::EXTERNAL,
 	                                    sink.global_filter_state.get());
 }
 
@@ -1497,20 +1498,31 @@ SinkFinalizeType PhysicalHashJoin::Finalize(Pipeline &pipeline, Event &event, Cl
 
 	const auto use_perfect_hash = ht.TryInitializePerfectHashTable();
 
-	Value min;
-	Value max;
+	const auto estimated_probe_count = children[0].get().estimated_cardinality;
+	const bool use_probe_filter =
+	    !use_perfect_hash && (join_type == JoinType::ANTI || !filter_pushdown || filter_pushdown->probe_info.empty());
 	if (sink.global_filter_state && ht.Count() > 0) {
 		auto filter_min_max = filter_pushdown->FinalizeMinMax(*sink.global_filter_state);
-		min = filter_min_max->data[0].GetValue(0);
-		max = filter_min_max->data[1].GetValue(0);
-		if (!use_perfect_hash) {
-			ht.TryInitializeExactProbeFilter(children[0].get().estimated_cardinality, min, max);
+		if (filter_min_max && !use_perfect_hash) {
+			const auto min = filter_min_max->data[0].GetValue(0);
+			const auto max = filter_min_max->data[1].GetValue(0);
+			ht.TryInitializeExactProbeFilter(estimated_probe_count, min, max);
+			if (use_probe_filter) {
+				// An anti scan can reuse the bitmap chosen for the join probe.
+				ht.InitializeProbeFilter(estimated_probe_count, min, max);
+			}
 		}
-		filter_pushdown->FinalizeFilters(context, *this, std::move(filter_min_max), &ht, !use_perfect_hash, true,
+		const auto tuple_only = !filter_min_max;
+		filter_pushdown->FinalizeFilters(context, *this, std::move(filter_min_max), &ht,
+		                                 use_perfect_hash ? JoinFilterBuildMode::PERFECT_HASH
+		                                                  : JoinFilterBuildMode::IN_MEMORY,
 		                                 sink.global_filter_state.get());
-	}
-	if (!use_perfect_hash && (!filter_pushdown || filter_pushdown->probe_info.empty())) {
-		ht.InitializeProbeFilter(children[0].get().estimated_cardinality, min, max);
+		if (tuple_only && !use_perfect_hash) {
+			// Rows admitted by the other arm can still miss this join. Reuse the scan's tuple bitmap when possible.
+			ht.InitializeProbeFilter(estimated_probe_count, Value(), Value());
+		}
+	} else if (use_probe_filter) {
+		ht.InitializeProbeFilter(estimated_probe_count, Value(), Value());
 	}
 	if (ht.ShouldBuildPrefixRangeFilter()) {
 		// Finalize merges the build lanes into one retained bitmap per filtered key.
@@ -1926,7 +1938,7 @@ bool HashJoinGlobalSourceState::TryPrepareNextStage(HashJoinGlobalSinkState &sin
 	case HashJoinSourceStage::BUILD:
 		if (build_chunk_done == build_chunk_count) {
 			sink.hash_table->GetDataCollection().VerifyEverythingPinned();
-			sink.hash_table->finalized = true;
+			sink.hash_table->MarkFinalized();
 			PrepareProbe(sink);
 			return true;
 		}

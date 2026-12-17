@@ -129,11 +129,25 @@
       ]
     },
     {
+      "reason": "Stores definitions that need a newer storage version than this config's v1.4.0 (WITH clause macros, RETURNS types, triggers)",
+      "paths": [
+        "test/sql/catalog/function/macro_returns_type.test",
+        "test/sql/cte/cte_macro.test",
+        "test/sql/cte/cte_macro_isolation.test"
+      ]
+    },
+    {
       "reason": "Creates VARIANT columns, which this config's v1.4.0 storage version does not support",
       "paths": [
         "test/optimizer/filter_pushdown/existing_scan_filters.test",
         "test/sql/unnest/unnest_constant_reference_types.test",
         "test/sql/copy/parquet/writer/parquet_write_content_defined_pages_repack.test"
+      ]
+    },
+    {
+      "reason": "Requires in-memory storage: this config attaches a persistent database, whose blocks are evicted instead of running out of memory",
+      "paths": [
+        "test/sql/storage/checkpoint/in_memory_checkpoint_out_of_memory.test"
       ]
     }
   ]
