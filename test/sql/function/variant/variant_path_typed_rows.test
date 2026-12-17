@@ -49,6 +49,25 @@ CREATE TABLE t_typed AS SELECT i AS id, CASE i % 5
 	ELSE {'h': i::INTEGER, 'obj': {'x': i::INTEGER, 'y': 'c'}, 'extra': i}::VARIANT
 END AS v FROM range(5000) t(i);
 
+# BOOLEAN leaves, and untyped values in only some vectors
+
+statement ok
+SET force_variant_shredding = 'STRUCT(b BOOLEAN, h INTEGER)';
+
+statement ok
+CREATE TABLE t_bool AS SELECT i AS id, CASE i % 4
+	WHEN 0 THEN {'b': true}::VARIANT
+	WHEN 1 THEN {'b': false}::VARIANT
+	WHEN 2 THEN {'b': NULL}::VARIANT
+	ELSE {'h': i::INTEGER}::VARIANT
+END AS v FROM range(5000) t(i);
+
+statement ok
+CREATE TABLE t_mixed AS SELECT i AS id, CASE
+	WHEN i >= 4096 AND i % 7 = 0 THEN {'b': 'not a boolean', 'h': 'not an integer'}::VARIANT
+	ELSE {'b': i % 2 = 0, 'h': i::INTEGER}::VARIANT
+END AS v FROM range(6000) t(i);
+
 statement ok
 CHECKPOINT;
 
@@ -71,6 +90,12 @@ CREATE TABLE u_no_obj AS SELECT * FROM t_no_obj;
 
 statement ok
 CREATE TABLE u_typed AS SELECT * FROM t_typed;
+
+statement ok
+CREATE TABLE u_bool AS SELECT * FROM t_bool;
+
+statement ok
+CREATE TABLE u_mixed AS SELECT * FROM t_mixed;
 
 statement ok
 CHECKPOINT;
@@ -185,6 +210,55 @@ SELECT count(*) FROM (
 0
 
 endloop
+
+query III
+SELECT id, variant_value(v, 'b'), variant_exists(v, 'b') FROM t_bool WHERE id < 4 ORDER BY id
+----
+0	true	true
+1	false	true
+2	NULL	true
+3	NULL	false
+
+query I
+SELECT count(*) FROM t_mixed WHERE variant_value(v, 'h')::VARCHAR = 'not an integer'
+----
+272
+
+foreach suffix _bool _mixed
+
+query I
+SELECT count(*) FROM (
+	SELECT id, TRY_CAST(variant_value(v, 'b') AS BOOLEAN), TRY_CAST(variant_value(v, 'b') AS INTEGER),
+		variant_value(v, 'b')::VARCHAR, variant_exists(v, 'b'), variant_type(v, 'b'), variant_extract(v, 'b')::VARCHAR,
+		TRY_CAST(variant_value(v, 'h') AS BIGINT), variant_value(v, 'h')::VARCHAR, variant_exists(v, 'h'),
+		TRY_CAST(variant_extract(v, 'h') AS INTEGER)
+	FROM t{suffix}
+	EXCEPT
+	SELECT id, TRY_CAST(variant_value(v, 'b') AS BOOLEAN), TRY_CAST(variant_value(v, 'b') AS INTEGER),
+		variant_value(v, 'b')::VARCHAR, variant_exists(v, 'b'), variant_type(v, 'b'), variant_extract(v, 'b')::VARCHAR,
+		TRY_CAST(variant_value(v, 'h') AS BIGINT), variant_value(v, 'h')::VARCHAR, variant_exists(v, 'h'),
+		TRY_CAST(variant_extract(v, 'h') AS INTEGER)
+	FROM u{suffix}
+)
+----
+0
+
+endloop
+
+# a VARIANT value has no CRS, so it casts to any CRS
+
+statement ok
+CREATE TEMPORARY TABLE geom (g GEOMETRY('OGC:CRS83'));
+
+statement ok
+INSERT INTO geom VALUES ('POINT(0 1)');
+
+query III
+SELECT g::VARIANT::GEOMETRY('OGC:CRS84'), TRY_CAST(g::VARIANT AS GEOMETRY('OGC:CRS84')),
+	variant_value({'p': g}::VARIANT, 'p')::GEOMETRY('OGC:CRS84')
+FROM geom
+----
+POINT (0 1)	POINT (0 1)	POINT (0 1)
 
 # a path of two keys is pushed into the scan, which extracts it from the shredded vector of a partially shredded row group
 

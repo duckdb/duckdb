@@ -1284,13 +1284,19 @@ static bool CastVariant(FromVariantConversionData &conversion_data, Vector &resu
 	}
 }
 
+//! A VARIANT value has no CRS, so a GEOMETRY or GEOGRAPHY column can't be cast in place of it
+static bool IsSpatialType(const LogicalType &type) {
+	return type.id() == LogicalTypeId::GEOMETRY || type.id() == LogicalTypeId::GEOGRAPHY;
+}
+
 //! Casts a fully shredded primitive typed column with a regular vector cast, if that casts like the VARIANT does
 static bool TryCastShreddedPrimitive(Vector &variant_vec, Vector &shredded_vec, Vector &result, idx_t count,
                                      optional_ptr<ClientContext> client) {
+	auto &source = shredded_vec.GetType();
 	auto &target = result.GetType();
-	if (shredded_vec.GetType().IsNested() || !ShreddedVector::IsFullyShredded(variant_vec) || target.HasAlias() ||
-	    target.id() == LogicalTypeId::VARCHAR ||
-	    !VariantUtils::ShreddedCastMatchesVariantCast(shredded_vec.GetType(), target)) {
+	if (source.IsNested() || !ShreddedVector::IsFullyShredded(variant_vec) || target.HasAlias() ||
+	    target.id() == LogicalTypeId::VARCHAR || IsSpatialType(source) || IsSpatialType(target) ||
+	    !VariantUtils::ShreddedCastMatchesVariantCast(source, target)) {
 		return false;
 	}
 	//! A failed cast falls back to the VARIANT cast, which reports the error

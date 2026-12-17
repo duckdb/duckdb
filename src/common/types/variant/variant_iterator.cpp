@@ -57,6 +57,18 @@ VariantNestedData DecodeNestedData(const string_t &blob, uint32_t byte_offset) {
 	return result;
 }
 
+//! Reads the untyped_value_index of a wrapper at 'index': 0 is a missing value, and n is the 1-based index of a value
+//! in the unshredded component. Returns false if it is NULL, which is a VARIANT null.
+bool TryGetUntypedValueIndex(const ShreddedVariantIterator &wrapper, idx_t index, uint32_t &result) {
+	auto &untyped = wrapper.GetChild(UNTYPED_VALUE_INDEX).unified;
+	const auto untyped_idx = untyped.sel->get_index(index);
+	if (!untyped.validity.RowIsValid(untyped_idx)) {
+		return false;
+	}
+	result = untyped.GetData<uint32_t>()[untyped_idx];
+	return true;
+}
+
 //! Clears the rows of 'rows' (sized 'count') in which a shredded layer is NULL
 void CombineShreddedValidity(ValidityMask &rows, const ShreddedVariantIterator &layer, idx_t count) {
 	auto &format = layer.unified;
@@ -292,15 +304,14 @@ VariantNode VariantIterator::GetTypedPathValue(const VariantTypedPath &path, idx
 
 bool VariantIterator::IsTypedPathMissing(const VariantTypedPath &path, idx_t row) const {
 	D_ASSERT(path.IsTypedRow(row));
-	//! Mirrors ResolveShredded: only a NULL typed_value with an untyped_value_index of 0 is missing
+	//! Only a NULL typed_value with an untyped_value_index of 0 is missing, see ResolveShredded
 	auto &target = *path.target;
 	if (target.kind == ShreddedLayerKind::VALUE || target.kind == ShreddedLayerKind::TYPED ||
 	    target.GetChild(TYPED_VALUE_INDEX).IsValid(row)) {
 		return false;
 	}
-	auto &untyped = target.GetChild(UNTYPED_VALUE_INDEX).unified;
-	const auto untyped_idx = untyped.sel->get_index(row);
-	return untyped.validity.RowIsValid(untyped_idx) && untyped.GetData<uint32_t>()[untyped_idx] == 0;
+	uint32_t untyped_value_index;
+	return TryGetUntypedValueIndex(target, row, untyped_value_index) && untyped_value_index == 0;
 }
 
 optional_ptr<const Vector> VariantIterator::GetTypedPathColumn(const VariantTypedPath &path, idx_t count) const {
@@ -333,13 +344,10 @@ optional_ptr<const Vector> VariantIterator::GetTypedPathColumn(const VariantType
 			}
 			continue;
 		}
-		if (has_untyped) {
-			//! A value that is not missing or a VARIANT null is in the unshredded component
-			auto &untyped = target.GetChild(UNTYPED_VALUE_INDEX).unified;
-			const auto untyped_idx = untyped.sel->get_index(row);
-			if (untyped.validity.RowIsValid(untyped_idx) && untyped.GetData<uint32_t>()[untyped_idx] != 0) {
-				return nullptr;
-			}
+		//! A value that is not missing or a VARIANT null is in the unshredded component
+		uint32_t untyped_value_index;
+		if (has_untyped && TryGetUntypedValueIndex(target, row, untyped_value_index) && untyped_value_index != 0) {
+			return nullptr;
 		}
 	}
 	return typed_value.GetVector();
@@ -405,11 +413,9 @@ VariantNode VariantNode::ResolveShredded(const VariantIterator &state, const Shr
 			return MakeShredded(state, typed_value, index, row, 0);
 		}
 		//! OBJECT: read the overlay - either NULL (fully shredded) or a 1-based index to the leftover object
-		auto &untyped = node.GetChild(UNTYPED_VALUE_INDEX);
-		auto untyped_sel = untyped.unified.sel->get_index(index);
-		uint32_t overlay = 0;
-		if (untyped.unified.validity.RowIsValid(untyped_sel)) {
-			overlay = untyped.unified.GetData<uint32_t>()[untyped_sel];
+		uint32_t overlay;
+		if (!TryGetUntypedValueIndex(node, index, overlay)) {
+			overlay = 0;
 		}
 		return MakeShredded(state, typed_value, index, row, overlay);
 	}
@@ -419,13 +425,11 @@ VariantNode VariantNode::ResolveShredded(const VariantIterator &state, const Shr
 		//! No unshredded value -> VARIANT_NULL
 		return MakeNull(state);
 	}
-	auto &untyped = node.GetChild(UNTYPED_VALUE_INDEX);
-	auto untyped_sel = untyped.unified.sel->get_index(index);
-	if (!untyped.unified.validity.RowIsValid(untyped_sel)) {
+	uint32_t overlay_value_index;
+	if (!TryGetUntypedValueIndex(node, index, overlay_value_index)) {
 		//! NULL untyped value -> VARIANT_NULL
 		return MakeNull(state);
 	}
-	auto overlay_value_index = untyped.unified.GetData<uint32_t>()[untyped_sel];
 	if (overlay_value_index == 0) {
 		//! 0 is reserved to indicate a missing value
 		return MakeMissing(state);
