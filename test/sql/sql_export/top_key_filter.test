@@ -1,0 +1,36 @@
+# name: test/sql/sql_export/top_key_filter.test
+# description: SQL export of a grouped aggregate under a Top-N on its keys, which has a top-key filter below it
+# group: [sql_export]
+
+statement ok
+CREATE TABLE t AS SELECT (i * 7) % 20 AS k, i AS v FROM range(500) r(i);
+
+# the filter is in the plan
+query II
+EXPLAIN SELECT k, count(*) c, sum(v) s FROM t GROUP BY k ORDER BY k LIMIT 3
+----
+physical_plan	<REGEX>:.*Top Key Filter.*
+
+# SQL has no spelling for the filter: the exported query is the aggregate under its Top-N
+query II
+EXPLAIN (SQL) SELECT k, count(*) c, sum(v) s FROM t GROUP BY k ORDER BY k LIMIT 3
+----
+sql	<REGEX>:.*GROUP BY.*ORDER BY.*LIMIT.*
+
+# the query answers through its export
+statement ok
+SET debug_verify_statement='explain_sql_strict';
+
+query III
+SELECT k, count(*) c, sum(v) s FROM t GROUP BY k ORDER BY k LIMIT 3
+----
+0	25	6000
+1	25	6075
+2	25	6150
+
+# an offset counts towards the keys the filter keeps
+query III
+SELECT k, count(*) c, sum(v) s FROM t GROUP BY k ORDER BY k DESC LIMIT 2 OFFSET 1
+----
+18	25	6350
+17	25	6275

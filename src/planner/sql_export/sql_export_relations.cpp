@@ -3,6 +3,7 @@
 #include "duckdb/planner/operator/logical_window.hpp"
 #include "duckdb/planner/operator/logical_distinct.hpp"
 #include "duckdb/planner/operator/logical_top_n.hpp"
+#include "duckdb/planner/operator/logical_top_key_filter.hpp"
 #include "duckdb/planner/operator/logical_order.hpp"
 #include "duckdb/planner/sql_export/logical_plan_sql_exporter_internal.hpp"
 #include "duckdb/function/scalar/compressed_materialization_utils.hpp"
@@ -575,6 +576,15 @@ LogicalPlanSQLExportResult LogicalTopN::ToSQL(LogicalPlanSQLExportContext &conte
 	modifier->offset = ConstantExpression::FromValue(Value::BIGINT(NumericCast<int64_t>(original_offset)));
 	result.GetValue().query->modifiers.push_back(std::move(modifier));
 	return result;
+}
+
+LogicalPlanSQLExportResult LogicalTopKeyFilter::ToSQL(LogicalPlanSQLExportContext &context,
+                                                      const LogicalPlanVerificationPath &path) {
+	// The operator may pass any row, and the rows it removes are of groups the Top-N above the aggregate discards
+	// (logical_top_key_filter.hpp). SQL has no spelling for it, and the query without it has the same result: the
+	// optimizer that reads the exported query places the operator again where it applies.
+	D_ASSERT(children.size() == 1);
+	return context.Export(*children[0], LogicalPlanSQLExportHelpers::PlanChildPath(path, 0));
 }
 
 LogicalPlanSQLExportResult LogicalWindow::ToSQL(LogicalPlanSQLExportContext &context,
