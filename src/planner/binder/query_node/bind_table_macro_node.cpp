@@ -45,9 +45,7 @@ unique_ptr<QueryNode> Binder::BindTableMacro(FunctionExpression &function, Table
 	vector<identifier_set_t> lambda_params;
 
 	auto node = macro_def.Cast<TableMacroFunction>().query_node->Copy();
-	ParsedExpressionIterator::EnumerateQueryNodeChildren(*node, [&](unique_ptr<ParsedExpression> &child) {
-		eb.ReplaceMacroParameters(qualifier, child, lambda_params);
-	});
+	eb.ReplaceMacroParameters(qualifier, *node, lambda_params);
 
 	return node;
 }

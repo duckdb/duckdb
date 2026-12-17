@@ -56,15 +56,24 @@ IndexStorageInfo GetIndexInfo(const IndexConstraintType type, const bool v1_0_0_
 	return index_info;
 }
 
-//! Throws when an expression an ALTER stores (in the catalog and the WAL) holds an empty member name that the storage
-//! version of the database cannot store; a replayed ALTER was checked when it was issued
-static void CheckAlterExpressionIsSupported(const AlterInfo &info, const ParsedExpression &expression,
-                                            ClientContext &context, DuckTableEntry &entry) {
+//! Check expressions written to the WAL. A replayed ALTER was checked when it was issued.
+static void CheckAlterExpressionCanBeReplayed(const AlterInfo &info, const ParsedExpression &expression,
+                                              ClientContext &context, DuckTableEntry &entry) {
 	if (info.bind_mode == AlterBindMode::SKIP_BINDING) {
 		return;
 	}
 	entry.ParentCatalog().GetAttached().GetStorageManager().CheckExpressionEmptyMemberNamesAreSupported(expression);
 	LegacyNamedLambda::Check(context, entry, expression);
+}
+
+//! Expressions stored in the catalog must also use supported DECIMAL widths.
+static void CheckAlterExpressionIsSupported(const AlterInfo &info, const ParsedExpression &expression,
+                                            ClientContext &context, DuckTableEntry &entry) {
+	if (info.bind_mode == AlterBindMode::SKIP_BINDING) {
+		return;
+	}
+	CheckAlterExpressionCanBeReplayed(info, expression, context, entry);
+	entry.ParentCatalog().GetAttached().GetStorageManager().CheckExpressionDecimalsAreSupported(expression);
 }
 
 //! Throws when a field ALTER changes a STRUCT with an empty member name below the storage version that can replay it
@@ -920,6 +929,7 @@ unique_ptr<CatalogEntry> DuckTableEntry::RemoveColumn(ClientContext &context, Re
 	auto adjusted_indices = column_dependencies.RemoveColumn(removed_index, columns.LogicalColumnCount());
 
 	auto binder = Binder::CreateBinder(context);
+	binder->SetSearchPath(catalog, schema.GetSchemaPath());
 	auto bound_constraints = binder->BindConstraints(constraints, name, columns);
 
 	UpdateConstraintsOnColumnDrop(removed_index, adjusted_indices, info, *create_info, bound_constraints,
@@ -1242,11 +1252,13 @@ unique_ptr<CatalogEntry> DuckTableEntry::ChangeColumnType(ClientContext &context
 	create_info->tags = tags;
 
 	// Bind the USING expression. Only a user's USING expression is checked: ADD/REMOVE/RENAME_FIELD build an
-	// internal remap expression that is not stored.
+	// internal remap expression that is not stored. The USING expression is replayed from the WAL but not stored in
+	// the catalog, so it may cast to a type the catalog of this storage version cannot hold.
 	if (alter_table_type == AlterTableType::ALTER_COLUMN_TYPE) {
-		CheckAlterExpressionIsSupported(info, *info.expression, context, *this);
+		CheckAlterExpressionCanBeReplayed(info, *info.expression, context, *this);
 	}
 	auto binder = Binder::CreateBinder(context);
+	binder->SetSearchPath(catalog, schema.GetSchemaPath());
 	vector<LogicalIndex> bound_columns;
 	AlterBinder expr_binder(*binder, context, *this, bound_columns, info.target_type);
 	auto bound_expression = expr_binder.Bind(*info.expression);
@@ -1600,6 +1612,7 @@ optional_ptr<CatalogEntry> DuckTableEntry::CreateTrigger(CatalogTransaction tran
 	if (catalog.GetAttached().HasStorageManager()) {
 		// a catalog API caller does not go through the CREATE binder
 		catalog.GetAttached().GetStorageManager().CheckLimitByIsSupported(info);
+		catalog.GetAttached().GetStorageManager().CheckScopedMacrosAreSupported(info);
 	}
 	auto trigger = make_uniq<TriggerCatalogEntry>(catalog, schema, info);
 	auto entry_name = trigger->name;

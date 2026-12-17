@@ -8,6 +8,7 @@
 #include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/common/unique_ptr.hpp"
 #include "duckdb/function/scalar_macro_function.hpp"
+#include "duckdb/function/table_macro_function.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/parser/expression/conjunction_expression.hpp"
@@ -69,9 +70,7 @@ void ExpressionBinder::ReplaceMacroParameters(ColumnQualifier &qualifier, unique
 	}
 	case ExpressionClass::SUBQUERY: {
 		auto &sq = (expr->Cast<SubqueryExpression>()).Subquery();
-		ParsedExpressionIterator::EnumerateQueryNodeChildren(*sq->node, [&](unique_ptr<ParsedExpression> &child) {
-			ReplaceMacroParameters(qualifier, child, lambda_params);
-		});
+		ReplaceMacroParameters(qualifier, *sq->node, lambda_params);
 		break;
 	}
 	default:
@@ -80,6 +79,35 @@ void ExpressionBinder::ReplaceMacroParameters(ColumnQualifier &qualifier, unique
 
 	ParsedExpressionIterator::EnumerateChildren(
 	    *expr, [&](unique_ptr<ParsedExpression> &child) { ReplaceMacroParameters(qualifier, child, lambda_params); });
+}
+
+void ExpressionBinder::ReplaceMacroParameters(ColumnQualifier &qualifier, QueryNode &node,
+                                              vector<identifier_set_t> &lambda_params) {
+	ParsedExpressionIterator::EnumerateQueryNodeChildren(
+	    node, [&](unique_ptr<ParsedExpression> &child) { ReplaceMacroParameters(qualifier, child, lambda_params); },
+	    [](TableRef &) {},
+	    [&](QueryNode &child) {
+		    for (auto &macro : child.cte_map.macros) {
+			    for (auto &function : macro.functions) {
+				    // the parameters of the macro shadow the parameters being replaced, like lambda parameters
+				    lambda_params.emplace_back();
+				    for (auto &param : function->parameters) {
+					    lambda_params.back().insert(param->Cast<ColumnRefExpression>().GetColumnName());
+				    }
+				    for (auto &default_param : function->default_parameters) {
+					    lambda_params.back().insert(default_param.first);
+				    }
+				    if (function->type == MacroType::SCALAR_MACRO) {
+					    ReplaceMacroParameters(qualifier, function->Cast<ScalarMacroFunction>().expression,
+					                           lambda_params);
+				    } else {
+					    ReplaceMacroParameters(qualifier, *function->Cast<TableMacroFunction>().query_node,
+					                           lambda_params);
+				    }
+				    lambda_params.pop_back();
+			    }
+		    }
+	    });
 }
 
 // Find aggregate expression children
@@ -173,6 +201,8 @@ MacroFunction &ExpressionBinder::UnfoldMacroExpression(const FunctionExpression 
 	{
 		macro_binding = new_macro_binding.get();
 		auto dummy_binder = Binder::CreateBinder(context);
+		// a method call in the body may name a WITH clause macro
+		dummy_binder->InheritScopedMacros(binder);
 		dummy_binder->macro_binding = new_macro_binding.get();
 		ExpressionBinder::QualifyColumnNames(*dummy_binder, macro_body);
 		vector<identifier_set_t> lambda_params;
@@ -198,6 +228,10 @@ BindResult ExpressionBinder::BindMacro(const FunctionExpression &function, Scala
 	// unfold the macro expression
 	unique_ptr<ParsedExpression> expr;
 	auto &member = UnfoldMacroExpression(function, macro_func, window, depth, expr);
+	if (function.IsCatalogOwned()) {
+		// the body of a macro called from catalog-owned SQL is catalog-owned too
+		Binder::MarkCatalogOwned(*expr);
+	}
 
 	// bind the unfolded macro
 	auto result = BindExpression(*expr, depth);

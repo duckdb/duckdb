@@ -318,7 +318,32 @@ BindResult ExpressionBinder::BindHasErrorFunction(const FunctionExpression &func
 	return BindOperator(function, ExpressionType::OPERATOR_HAS_ERROR, children, depth);
 }
 
+namespace {
+
+//! Hides the WITH clause macros from a binder while it binds a call that is owned by the catalog
+struct CatalogOwnedBindingGuard {
+	explicit CatalogOwnedBindingGuard(Binder &binder_p, bool active_p) : binder(binder_p), active(active_p) {
+		if (active) {
+			binder.BeginCatalogOwnedBinding();
+		}
+	}
+	~CatalogOwnedBindingGuard() {
+		if (active) {
+			binder.EndCatalogOwnedBinding();
+		}
+	}
+	CatalogOwnedBindingGuard(const CatalogOwnedBindingGuard &) = delete;
+	CatalogOwnedBindingGuard &operator=(const CatalogOwnedBindingGuard &) = delete;
+
+	Binder &binder;
+	bool active;
+};
+
+} // namespace
+
 BindResult ExpressionBinder::BindExpression(const FunctionExpression &function_p, idx_t depth) {
+	// the call, its arguments and the macro it may expand to are bound without the WITH clause macros
+	CatalogOwnedBindingGuard catalog_owned_guard(binder, function_p.IsCatalogOwned());
 	// the call is bound in the form it resolves to, e.g. the dot-call "x.lower()" as "lower(x)"
 	unique_ptr<FunctionExpression> qualified;
 	auto &func = BindFunction(function_p, qualified);

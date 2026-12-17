@@ -437,8 +437,8 @@ string StorageManager::GetUnsupportedDecimalWidthReason(const LogicalType &type,
 	return WideDecimalUnsupportedReason(db, storage_version, subject);
 }
 
-void StorageManager::CheckDecimalWidthIsSupported(const LogicalType &type) const {
-	auto reason = GetUnsupportedDecimalWidthReason(type);
+void StorageManager::CheckDecimalWidthIsSupported(const LogicalType &type, const string &subject) const {
+	auto reason = GetUnsupportedDecimalWidthReason(type, subject);
 	if (!reason.empty()) {
 		throw InvalidInputException(reason);
 	}
@@ -457,7 +457,8 @@ void StorageManager::CheckExpressionDecimalsAreSupported(const ParsedExpression 
 		work.pop_back();
 		switch (expr.GetExpressionClass()) {
 		case ExpressionClass::CAST:
-			CheckDecimalWidthIsSupported(UnboundType::TryDefaultBind(expr.Cast<CastExpression>().TargetType()));
+			CheckDecimalWidthIsSupported(UnboundType::TryDefaultBind(expr.Cast<CastExpression>().TargetType()),
+			                             "casts");
 			break;
 		case ExpressionClass::SUBQUERY:
 			CheckQueryDecimalsAreSupported(*expr.Cast<SubqueryExpression>().Subquery()->node);
@@ -743,47 +744,64 @@ void StorageManager::CheckViewEmptyMemberNamesAreSupported(const CreateViewInfo 
 	}
 }
 
-void StorageManager::CheckLimitByIsSupported(const CreateInfo &info) const {
-	// the entries of the database itself are created while it loads
-	if (info.temporary || !load_complete || GetStorageVersion() >= LIMIT_BY_VERSION_ADDED) {
-		return;
-	}
-	const std::function<void(QueryNode &)> check_node = [&](QueryNode &node) {
-		for (auto &modifier : node.modifiers) {
-			if (modifier->type == ResultModifierType::LIMIT_BY_MODIFIER) {
-				throw InvalidInputException(
-				    GetUnsupportedPriorToVersionReason("LIMIT BY clauses in stored queries", LIMIT_BY_VERSION_ADDED));
-			}
-		}
-	};
+//! Calls the callback for every query node of the query that the view, macro or trigger to create stores
+static void EnumerateStoredQueryNodes(const CreateInfo &info, const std::function<void(QueryNode &)> &callback) {
 	switch (info.type) {
 	case CatalogType::VIEW_ENTRY: {
 		auto &view = info.Cast<CreateViewInfo>();
 		if (view.query) {
-			ParsedExpressionIterator::EnumerateQueryNodes(*view.query->node, check_node);
+			ParsedExpressionIterator::EnumerateQueryNodes(*view.query->node, callback);
 		}
 		break;
 	}
 	case CatalogType::MACRO_ENTRY:
 		for (auto &macro : info.Cast<CreateMacroInfo>().macros) {
-			ParsedExpressionIterator::EnumerateQueryNodes(*macro->Cast<ScalarMacroFunction>().expression, check_node);
+			ParsedExpressionIterator::EnumerateQueryNodes(*macro->Cast<ScalarMacroFunction>().expression, callback);
 		}
 		break;
 	case CatalogType::TABLE_MACRO_ENTRY:
 		for (auto &macro : info.Cast<CreateMacroInfo>().macros) {
-			ParsedExpressionIterator::EnumerateQueryNodes(*macro->Cast<TableMacroFunction>().query_node, check_node);
+			ParsedExpressionIterator::EnumerateQueryNodes(*macro->Cast<TableMacroFunction>().query_node, callback);
 		}
 		break;
 	case CatalogType::TRIGGER_ENTRY: {
 		auto &trigger = info.Cast<CreateTriggerInfo>();
 		if (trigger.trigger_action) {
-			ParsedExpressionIterator::EnumerateQueryNodes(*trigger.trigger_action, check_node);
+			ParsedExpressionIterator::EnumerateQueryNodes(*trigger.trigger_action, callback);
 		}
 		break;
 	}
 	default:
 		break;
 	}
+}
+
+void StorageManager::CheckLimitByIsSupported(const CreateInfo &info) const {
+	// the entries of the database itself are created while it loads
+	if (info.temporary || !load_complete || GetStorageVersion() >= LIMIT_BY_VERSION_ADDED) {
+		return;
+	}
+	EnumerateStoredQueryNodes(info, [&](QueryNode &node) {
+		for (auto &modifier : node.modifiers) {
+			if (modifier->type == ResultModifierType::LIMIT_BY_MODIFIER) {
+				throw InvalidInputException(
+				    GetUnsupportedPriorToVersionReason("LIMIT BY clauses in stored queries", LIMIT_BY_VERSION_ADDED));
+			}
+		}
+	});
+}
+
+void StorageManager::CheckScopedMacrosAreSupported(const CreateInfo &info) const {
+	// the entries of the database itself are created while it loads, and an in-memory database stores nothing
+	if (info.temporary || !load_complete || InMemory() || GetStorageVersion() >= SCOPED_MACROS_VERSION_ADDED) {
+		return;
+	}
+	EnumerateStoredQueryNodes(info, [&](QueryNode &node) {
+		if (!node.cte_map.macros.empty()) {
+			throw InvalidInputException(
+			    GetUnsupportedPriorToVersionReason("Macros in WITH clauses", SCOPED_MACROS_VERSION_ADDED));
+		}
+	});
 }
 
 bool StorageManager::HasWAL() const {
@@ -864,7 +882,10 @@ void StorageManager::WALFinishCheckpoint(unique_lock<mutex> &) {
 		// in this case we can just remove the main WAL and re-instantiate it to empty
 		fs.TryRemoveFile(wal_path);
 		ResetWALEntriesCount();
-		wal = make_uniq<WriteAheadLog>(*this, wal_path);
+		// commits that do not write to the WAL (NO_WAL_WRITES) add their estimated size instead, so keep the size of
+		// the commits that happened while the checkpoint was running, as they are not part of this checkpoint
+		auto concurrent_commit_size = GetWALSize();
+		wal = make_uniq<WriteAheadLog>(*this, wal_path, concurrent_commit_size);
 		return;
 	}
 
@@ -1240,24 +1261,23 @@ idx_t SingleFileStorageCommitState::FlushCommit(transaction_t commit_id, bool sy
 		return 0;
 	}
 
-	// Move the blocks in this COMMIT into the WAL and mark them as "in use".
-	auto abort_mode = Settings::Get<DebugCheckpointAbortSetting>(storage.GetDatabase());
-	if (wal.Initialized() && abort_mode == CheckpointAbort::DEBUG_ABORT_BEFORE_WAL_FLUSH) {
-		auto &writer = wal.Initialize();
-		writer.Sync();
-		storage.SetWALSize(writer.GetFileSize());
-		storage.GetAttached().Invalidate("of a simulated crash", "Simulated crash before WAL_FLUSH write");
-		// Prevent `RevertCommit` from truncating the WAL so the torn records are kept for crash recovery
-		state = WALCommitState::FLUSHED;
-		throw FatalException("Simulated crash before WAL_FLUSH write");
-	}
-
 	idx_t wal_sync_offset = 0;
-	if (sync_now) {
-		wal.Flush();
-	} else {
-		// only the marker is written here: the sync happens once the locks are released
-		wal_sync_offset = wal.FlushMarker();
+	if (wal.GetTotalWritten() > initial_written) {
+		auto abort_mode = Settings::Get<DebugCheckpointAbortSetting>(storage.GetDatabase());
+		if (abort_mode == CheckpointAbort::DEBUG_ABORT_BEFORE_WAL_FLUSH) {
+			wal.Sync();
+			storage.GetAttached().Invalidate("of a simulated crash", "Simulated crash before WAL_FLUSH write");
+			// Prevent `RevertCommit` from truncating the WAL so the torn records are kept for crash recovery
+			state = WALCommitState::FLUSHED;
+			throw FatalException("Simulated crash before WAL_FLUSH write");
+		}
+
+		if (sync_now) {
+			wal.Flush();
+		} else {
+			// only the marker is written here: the sync happens once the locks are released
+			wal_sync_offset = wal.FlushMarker();
+		}
 	}
 	state = WALCommitState::FLUSHED;
 	// checkpoints whose bound is past the commit include the blocks of its optimistically written row groups
@@ -1444,7 +1464,7 @@ void SingleFileStorageManager::CreateCheckpoint(Context &context, CheckpointOpti
 	}
 	// A checkpoint is no work of the query that triggered it, so its task executors stay off that query's driver
 	Executor::TaskScope no_query_task(nullptr);
-	unique_ptr<StorageLockKey> vacuum_lock;
+	StorageLockKey vacuum_lock;
 	if (options.type != CheckpointType::CONCURRENT_CHECKPOINT) {
 		auto &transaction_manager = GetAttached().GetTransactionManager().Cast<DuckTransactionManager>();
 		vacuum_lock = transaction_manager.TryGetVacuumLock();

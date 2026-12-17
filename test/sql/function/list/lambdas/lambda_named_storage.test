@@ -126,6 +126,22 @@ CREATE VIEW v20.reordered AS
 Named lambda calls with a different legacy argument mapping
 
 statement ok
+CREATE TABLE v20.t(i INTEGER[]);
+
+statement ok
+INSERT INTO v20.t VALUES ([1, 2]);
+
+statement error
+ALTER TABLE v20.t ALTER COLUMN i TYPE INTEGER[] USING
+    list_reduce(initial_value := [10, 20], "lambda" := lambda a, b: list_append(a, b), list := i);
+----
+Named lambda calls with a different legacy argument mapping
+
+statement ok
+ALTER TABLE v20.t ALTER COLUMN i TYPE INTEGER[] USING
+    list_reduce(list := i, "lambda" := lambda a, b: list_append(a, b), initial_value := [10, 20]);
+
+statement ok
 CREATE VIEW v20.compatible AS
     SELECT list_reduce(list := [1, 2], "lambda" := lambda a, b: list_append(a, b), initial_value := [10, 20]) AS r;
 
@@ -134,6 +150,11 @@ DETACH v20;
 
 statement ok
 ATTACH '{TEST_DIR}/named_lambda_v20.db' AS v20;
+
+query T
+SELECT i FROM v20.t;
+----
+[10, 20, 1, 2]
 
 query T
 SELECT r FROM v20.compatible;
