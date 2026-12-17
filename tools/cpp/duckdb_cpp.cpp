@@ -8665,6 +8665,15 @@ auto VirtualFileSystem::Info::TryGetContext() -> Context * {
 	return context ? &*context : nullptr;
 }
 
+auto VirtualFileSystem::Info::GetDatabaseContext() -> Context & {
+	if (!database_context) {
+		duckdb_v2_context_handle handle = nullptr;
+		CheckedAPICall(duckdb_v2_vfs_info_get_database_context, static_cast<duckdb_v2_vfs_info_handle>(info), &handle);
+		database_context.emplace(detail::HandleFactory::Make<Context>(handle));
+	}
+	return *database_context;
+}
+
 auto VirtualFileSystem::OpenInput::GetPath() const -> std::string_view {
 	return path;
 }

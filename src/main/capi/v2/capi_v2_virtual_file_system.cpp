@@ -131,6 +131,8 @@ public:
 		}
 		return Convert(context_handle.get());
 	}
+
+	auto DatabaseContextHandle() -> duckdb_v2_context_handle;
 };
 
 // The per-operation handle of every callback but open. Nothing in it yet, so one shared instance serves them all.
@@ -700,9 +702,20 @@ protected:
 public:
 	CV2VirtualFileSystemConfig config;
 
+	//! A connection of the database's own, built the first time a callback asks for a context without a client.
+	auto DatabaseContextHandle() -> duckdb_v2_context_handle {
+		lock_guard<mutex> guard(database_context_lock);
+		if (!database_connection) {
+			database_connection = make_uniq<CV2Connection>(Connection::CreateInternal(db));
+		}
+		return Convert(&database_connection->context_handle);
+	}
+
 private:
 	DatabaseInstance &db;
 	mutex delegate_lock;
+	mutex database_context_lock;
+	unique_ptr<CV2Connection> database_connection;
 	unique_ptr<CV2FileSystem> delegate;
 
 	template <class FN>
@@ -909,6 +922,10 @@ void CV2VirtualFile::Close() {
 	closed = true;
 	DUCKDB_LOG_FILE_SYSTEM_CLOSE((*this));
 	file_system.Cast<CV2VirtualFileSystem>().CloseFile(*this);
+}
+
+auto CV2VirtualFileSystemInfo::DatabaseContextHandle() -> duckdb_v2_context_handle {
+	return owner->DatabaseContextHandle();
 }
 
 // The builder. Holds the configuration until registration copies it into a fresh engine-side file system.
@@ -1247,6 +1264,15 @@ DUCKDB_V2_ERROR duckdb_v2_vfs_info_get_file_system(duckdb_v2_vfs_info_handle inf
 	DUCKDB_CHECK_ARG(file_system);
 	*file_system = nullptr;
 	return WithErrorHandler(err, [&]() { *file_system = Convert(&Convert(info)->owner->Delegate()); });
+}
+
+DUCKDB_V2_ERROR duckdb_v2_vfs_info_get_database_context(duckdb_v2_vfs_info_handle info,
+                                                        duckdb_v2_context_handle *context,
+                                                        duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(info);
+	DUCKDB_CHECK_ARG(context);
+	*context = nullptr;
+	return WithErrorHandler(err, [&]() { *context = Convert(info)->DatabaseContextHandle(); });
 }
 
 DUCKDB_V2_ERROR duckdb_v2_vfs_info_try_get_context(duckdb_v2_vfs_info_handle info, duckdb_v2_context_handle *context,

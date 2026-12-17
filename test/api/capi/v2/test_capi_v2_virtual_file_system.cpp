@@ -69,6 +69,12 @@ struct MemFs {
 	bool report_pipe = false;
 	// Whether the open looks up a secret through its context, as a file system taking credentials from one would.
 	bool open_looks_up_secret = false;
+	// Whether the open also looks one up through the context of the database, which no client owns.
+	bool open_looks_up_database_secret = false;
+	// How many opens did, and the context they got: the same one every time.
+	int database_secret_lookups = 0;
+	duckdb_v2_context_handle database_context = nullptr;
+	bool database_context_stable = true;
 
 	// Latched by the callbacks.
 	std::string last_open_path;
@@ -160,6 +166,24 @@ void MemOpen(duckdb_v2_vfs_info_handle info, duckdb_v2_vfs_file_open_info_handle
 			duckdb_v2_secret_destroy(&secret);
 			looked_up_secret = true;
 		}
+	}
+	if (fs.open_looks_up_database_secret) {
+		duckdb_v2_context_handle database_context = nullptr;
+		if (duckdb_v2_vfs_info_get_database_context(info, &database_context, err) != DUCKDB_V2_ERROR_NONE) {
+			return;
+		}
+		duckdb_v2_secret_handle secret = nullptr;
+		auto name = std::string_view("absent");
+		if (duckdb_v2_context_get_secret_by_name(database_context, name.data(), name.size(), &secret, err) !=
+		    DUCKDB_V2_ERROR_NONE) {
+			return;
+		}
+		duckdb_v2_secret_destroy(&secret);
+		std::lock_guard<std::mutex> guard(fs.lock);
+		fs.database_secret_lookups++;
+		fs.database_context_stable =
+		    fs.database_context_stable && (!fs.database_context || fs.database_context == database_context);
+		fs.database_context = database_context;
 	}
 	// Opens run on several threads at once, and every one latches what it saw.
 	std::lock_guard<std::mutex> guard(fs.lock);
@@ -1204,6 +1228,33 @@ TEST_CASE("V2 virtual file system: an open through a connection's file system ca
 	rows = VfsQueryStrings(fx.conn, "SELECT count(*) FROM read_csv('mem://ctx.csv')");
 	REQUIRE(rows == std::vector<std::string> {"2"});
 	REQUIRE(mem.secret_lookups > lookups);
+}
+
+TEST_CASE("V2 virtual file system: the open of an attached database can look up secrets", "[capi_v2][vfs]") {
+	MemFs mem;
+	EnvFixture fx;
+	mem.open_looks_up_secret = true;
+	RegisterMemFs(fx.conn, mem);
+	ExecSQL(fx.conn, "ATTACH 'mem://secret.duckdb' AS d");
+	ExecSQL(fx.conn, "CREATE TABLE d.t AS SELECT 42 AS i");
+	ExecSQL(fx.conn, "DETACH d");
+	// The open of the database file received the context of the client attaching it.
+	REQUIRE(mem.secret_lookups >= 1);
+}
+
+TEST_CASE("V2 virtual file system: a context of the database is available without a client", "[capi_v2][vfs]") {
+	MemFs mem;
+	EnvFixture fx;
+	mem.files["mem://db.csv"] = CSV_A;
+	mem.open_looks_up_database_secret = true;
+	RegisterMemFs(fx.conn, mem);
+	ExecSQL(fx.conn, "ATTACH 'mem://db.duckdb' AS d");
+	ExecSQL(fx.conn, "CREATE TABLE d.t AS SELECT 42 AS i");
+	ExecSQL(fx.conn, "DETACH d");
+	auto rows = VfsQueryStrings(fx.conn, "SELECT count(*) FROM read_csv('mem://db.csv')");
+	REQUIRE(rows == std::vector<std::string> {"2"});
+	REQUIRE(mem.database_secret_lookups >= 2);
+	REQUIRE(mem.database_context_stable);
 }
 
 TEST_CASE("V2 virtual file system: the profiler's output open can look up secrets", "[capi_v2][vfs]") {

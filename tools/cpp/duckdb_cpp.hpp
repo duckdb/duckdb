@@ -8077,11 +8077,17 @@ public:
 		/// Borrowed, valid only for the callback duration.
 		auto TryGetContext() -> Context *;
 
+		/// A context of the database itself, for an operation no client performs, when `TryGetContext` is null: its
+		/// global settings and secrets. A call through it runs in a transaction of its own and belongs to no query.
+		/// Borrowed, valid for as long as the registered file system.
+		auto GetDatabaseContext() -> Context &;
+
 	protected:
 		explicit Info(void *info);
 
 		void *info;
 		std::optional<Context> context;
+		std::optional<Context> database_context;
 
 	private:
 		void *GetUserDataInternal() const;

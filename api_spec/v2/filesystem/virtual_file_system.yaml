@@ -231,8 +231,8 @@ callbacks:
 
       It receives what `[[file_system_open]]` takes: the path, the flags as a complete list, and the metadata
       accompanying the open. The context of the query opening the file is read from `info`. A file the engine shares
-      between clients, such as an attached database or its WAL, outlives the query that opens it, so its open has no
-      context: `[[vfs_info_try_get_context]]` returns null, and a callback that delegates uses
+      between clients, such as an attached database or its WAL, outlives the query that opens it: its open receives the
+      context of the client that opens it, which must not be kept past the open, and a callback that delegates uses
       `[[vfs_info_get_file_system]]`. On success the callback attaches per-file state via `[[vfs_file_open_set_data]]`,
       which every other file callback then receives, and reports any property of the file via
       `[[vfs_file_open_set_property]]`. What the open learned about the file it reports through `out_metadata`. For a
@@ -1431,6 +1431,34 @@ functions:
         indirection: 1
         kind: OUT
         description: Receives the borrowed file system.
+      err:
+        type: error_info
+        indirection: 1
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
+    return_type: ERROR
+
+  vfs_info_get_database_context:
+    lifecycle:
+      - ["unstable", "v2.1.0", "2026-12-17"]
+    description: |
+      Borrows a context of the database itself, for an operation that no client performs.
+
+      It is how a backend reaches the settings and secrets of the database when `[[vfs_info_try_get_context]]` reports
+      none, such as in the callbacks that run while a database file is closed or checkpointed. The settings it reads are
+      the global ones, so it does not see a `SET` of a client. A call through it runs in a transaction of its own and
+      belongs to no query, so it must not be used to look at what a query changed. It is borrowed, valid for as long as
+      the registered file system is, and must not be destroyed. A call through it takes a lock of its own: a file system
+      must not hold a lock across such a call.
+    parameters:
+      info:
+        type: vfs_info
+        description: The shared info handle.
+      context:
+        type: context
+        indirection: 1
+        kind: OUT
+        description: Receives the borrowed context of the database.
       err:
         type: error_info
         indirection: 1

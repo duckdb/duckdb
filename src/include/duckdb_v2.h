@@ -18585,8 +18585,8 @@ typedef void (*duckdb_v2_vfs_claim_callback_fn)(duckdb_v2_vfs_info_handle info, 
  *
  * It receives what `duckdb_v2_file_system_open()` takes: the path, the flags as a complete list, and the metadata
  * accompanying the open. The context of the query opening the file is read from `info`. A file the engine shares
- * between clients, such as an attached database or its WAL, outlives the query that opens it, so its open has no
- * context: `duckdb_v2_vfs_info_try_get_context()` returns null, and a callback that delegates uses
+ * between clients, such as an attached database or its WAL, outlives the query that opens it: its open receives the
+ * context of the client that opens it, which must not be kept past the open, and a callback that delegates uses
  * `duckdb_v2_vfs_info_get_file_system()`. On success the callback attaches per-file state via
  * `duckdb_v2_vfs_file_open_set_data()`, which every other file callback then receives, and reports any property of the
  * file via `duckdb_v2_vfs_file_open_set_property()`. What the open learned about the file it reports through
@@ -19348,6 +19348,31 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vfs_info_get_user_data(duckdb_v2_vfs_info
 DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vfs_info_get_file_system(duckdb_v2_vfs_info_handle info,
                                                                 duckdb_v2_file_system_handle *file_system,
                                                                 duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Borrows a context of the database itself, for an operation that no client performs.
+ *
+ * It is how a backend reaches the settings and secrets of the database when `duckdb_v2_vfs_info_try_get_context()`
+ * reports none, such as in the callbacks that run while a database file is closed or checkpointed. The settings it
+ * reads are the global ones, so it does not see a `SET` of a client. A call through it runs in a transaction of its own
+ * and belongs to no query, so it must not be used to look at what a query changed. It is borrowed, valid for as long as
+ * the registered file system is, and must not be destroyed. A call through it takes a lock of its own: a file system
+ * must not hold a lock across such a call.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param info The shared info handle.
+ * @param context Receives the borrowed context of the database.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vfs_info_get_database_context(duckdb_v2_vfs_info_handle info,
+                                                                     duckdb_v2_context_handle *context,
+                                                                     duckdb_v2_error_info_handle *err);
 #endif
 
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
