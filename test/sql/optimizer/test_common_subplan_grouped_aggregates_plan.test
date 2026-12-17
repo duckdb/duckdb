@@ -730,6 +730,10 @@ logical_opt	<REGEX>:.*"CTE".*"AGGREGATE".*CTE_SCAN.*CTE_SCAN.*__common_subplan_.
 statement ok
 CREATE TABLE grouped_plan_dim2 AS SELECT k + 1 AS k, region FROM grouped_plan_dim;
 
+# Verification projections between the filter and the joins keep the Bloom filters from being generated at all.
+statement ok
+SET SESSION debug_verification_projection=false;
+
 query II
 EXPLAIN (FORMAT JSON)
 SELECT x.total AS v FROM (SELECT k, g, sum(a) total FROM grouped_plan GROUP BY k, g) x
@@ -757,3 +761,6 @@ SELECT y.largest FROM (SELECT k, g, max(b) largest FROM grouped_plan GROUP BY k,
 WHERE d3.region IS NOT NULL OR d4.region IS NOT NULL;
 ----
 logical_opt	<!REGEX>:.*__common_subplan.*
+
+statement ok
+RESET SESSION debug_verification_projection;
