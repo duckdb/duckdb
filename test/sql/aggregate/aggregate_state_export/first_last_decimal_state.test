@@ -1,0 +1,302 @@
+# name: test/sql/aggregate/aggregate_state_export/first_last_decimal_state.test
+# description: first, last and any_value over exported states whose value is a DECIMAL
+# group: [aggregate_state_export]
+
+statement ok
+CREATE TEMP TABLE w AS SELECT (range + 1)::DECIMAL(9, 2) AS d, range::INTEGER AS i FROM range(3);
+
+statement ok
+CREATE TEMP TABLE states AS
+SELECT i, max(i) EXPORT_STATE AS int_state, max(d) EXPORT_STATE AS dec_state, min(d) EXPORT_STATE AS min_state
+FROM w GROUP BY i;
+
+# the state of max over a DECIMAL is that DECIMAL under the state alias
+query III
+SELECT finalize(first(dec_state ORDER BY i)), finalize(last(dec_state ORDER BY i)), finalize(any_value(dec_state ORDER BY i))
+FROM states;
+----
+1.00	3.00	1.00
+
+query II
+SELECT finalize(first(dec_state ORDER BY i DESC)), finalize(last(dec_state ORDER BY i DESC)) FROM states;
+----
+3.00	1.00
+
+query I
+SELECT finalize(arbitrary(dec_state)) FROM states WHERE i = 1;
+----
+2.00
+
+query II
+SELECT finalize(first(min_state ORDER BY i DESC)), finalize(any_value(min_state ORDER BY i)) FROM states WHERE i > 0;
+----
+3.00	2.00
+
+# no ORDER BY and no GROUP BY
+query III
+SELECT finalize(first(st)), finalize(last(st)), finalize(any_value(st)) FROM (SELECT max(d) EXPORT_STATE AS st FROM w);
+----
+3.00	3.00	3.00
+
+# every physical type of a DECIMAL
+foreach type DECIMAL(4,1) DECIMAL(9,2) DECIMAL(18,4) DECIMAL(38,4) DECIMAL(50,4)
+
+query IIII
+SELECT finalize(first(st))::DOUBLE, finalize(last(st))::DOUBLE, finalize(any_value(st))::DOUBLE,
+       typeof(finalize(first(st))) = '{type}'
+FROM (SELECT max(range::{type}) EXPORT_STATE AS st FROM range(4));
+----
+3.0	3.0	3.0	true
+
+query II
+SELECT finalize(first(st ORDER BY k))::DOUBLE, finalize(last(st ORDER BY k))::DOUBLE
+FROM (SELECT range % 2 AS k, min(range::{type}) EXPORT_STATE AS st FROM range(4) GROUP BY k);
+----
+0.0	1.0
+
+# without ORDER BY the export is the state of first, last and any_value themselves
+query III
+SELECT finalize(finalize(first(st) EXPORT_STATE))::DOUBLE, finalize(finalize(last(st) EXPORT_STATE))::DOUBLE,
+       finalize(finalize(any_value(st) EXPORT_STATE))::DOUBLE
+FROM (SELECT max(range::{type}) EXPORT_STATE AS st FROM range(4));
+----
+3.0	3.0	3.0
+
+endloop
+
+# with groups
+query IIII
+SELECT i % 2 AS g, finalize(first(dec_state ORDER BY i)), finalize(last(dec_state ORDER BY i)),
+       finalize(any_value(dec_state ORDER BY i))
+FROM states GROUP BY g ORDER BY g;
+----
+0	1.00	3.00	1.00
+1	2.00	2.00	2.00
+
+query I
+SELECT finalize(first(dec_state ORDER BY i) FILTER (WHERE i > 0)) FROM states;
+----
+2.00
+
+# a NULL state is a value for first and is skipped by any_value
+query II
+SELECT finalize(first(st ORDER BY k)), finalize(any_value(st ORDER BY k))
+FROM (
+    SELECT 0 AS k, max(d) EXPORT_STATE AS st FROM w WHERE false
+    UNION ALL
+    SELECT 1, max(d) EXPORT_STATE FROM w
+);
+----
+NULL	3.00
+
+# last takes a trailing NULL state and arbitrary, an alias of first, a leading one
+query II
+SELECT finalize(last(st ORDER BY k DESC)), finalize(arbitrary(st ORDER BY k))
+FROM (
+    SELECT 0 AS k, max(d) EXPORT_STATE AS st FROM w WHERE false
+    UNION ALL
+    SELECT 1, max(d) EXPORT_STATE FROM w
+);
+----
+NULL	NULL
+
+query I
+SELECT finalize(first(st)) FROM (SELECT max(d) EXPORT_STATE AS st FROM w WHERE false);
+----
+NULL
+
+# no input rows at all
+query III
+SELECT finalize(first(dec_state)), finalize(last(dec_state)), finalize(any_value(dec_state)) FROM states WHERE false;
+----
+NULL	NULL	NULL
+
+query III
+SELECT first(d), last(d), any_value(d) FROM w WHERE false;
+----
+NULL	NULL	NULL
+
+# the result is the state, which can be exported, combined and finalized again
+query I
+SELECT typeof(first(dec_state ORDER BY i)) FROM states;
+----
+AGGREGATE_STATE
+
+query I
+SELECT finalize(finalize(first(dec_state ORDER BY i) EXPORT_STATE)) FROM states;
+----
+1.00
+
+query I
+SELECT finalize(combine_aggr(f)) FROM (SELECT i % 2 AS g, first(dec_state ORDER BY i) AS f FROM states GROUP BY g);
+----
+2.00
+
+query I
+SELECT finalize(list_aggregate(list(dec_state ORDER BY i), 'first')) FROM states;
+----
+1.00
+
+query I
+SELECT finalize(first(st)) FROM (SELECT to_aggregate_state(7.25::DECIMAL(9, 2), 'max', ['DECIMAL(9,2)']) AS st);
+----
+7.25
+
+# states inside a list and a struct
+query II
+SELECT finalize(first(u.st)), finalize(last(struct_extract(x, 's')))
+FROM (SELECT [max(d) EXPORT_STATE] AS l, {'s': min(d) EXPORT_STATE} AS x FROM w), unnest(l) u(st);
+----
+3.00	1.00
+
+# in a window any_value and arbitrary stay aggregates, first becomes first_value
+query III
+SELECT i, finalize(any_value(dec_state) OVER (ORDER BY i)), finalize(first(dec_state) OVER (ORDER BY i))
+FROM states ORDER BY i;
+----
+0	1.00	1.00
+1	1.00	1.00
+2	1.00	1.00
+
+query II
+SELECT i, finalize(arbitrary(dec_state) OVER (ORDER BY i ROWS BETWEEN 1 PRECEDING AND CURRENT ROW))
+FROM states ORDER BY i;
+----
+0	1.00
+1	1.00
+2	2.00
+
+query II
+SELECT k, finalize(any_value(st) OVER (ORDER BY k ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING))
+FROM (
+    SELECT 0 AS k, max(d) EXPORT_STATE AS st FROM w WHERE false
+    UNION ALL
+    SELECT 1, max(d) EXPORT_STATE FROM w
+) ORDER BY k;
+----
+0	3.00
+1	3.00
+
+# the planner binds first itself for a scalar subquery
+# stored in a table since the SQL export verification does not rebind the single row check over a state
+statement ok
+CREATE TEMP TABLE picked AS SELECT (SELECT dec_state FROM states WHERE i = 1) AS st;
+
+query I
+SELECT finalize(st) FROM picked;
+----
+2.00
+
+# DISTINCT ON takes the other columns of a group through first
+query II
+SELECT g, finalize(dec_state)
+FROM (SELECT DISTINCT ON (i % 2) i % 2 AS g, dec_state FROM states ORDER BY i % 2, i DESC) ORDER BY g;
+----
+0	3.00
+1	2.00
+
+# a recursive CTE with a key takes the other columns through last
+query II
+WITH RECURSIVE r(k, st) USING KEY (k) AS (
+    SELECT i, dec_state FROM states
+    UNION
+    SELECT k, st FROM r WHERE false
+)
+SELECT k, finalize(st) FROM r ORDER BY k;
+----
+0	1.00
+1	2.00
+2	3.00
+
+# an ASOF join over few rows takes the probe columns through first
+query III
+SELECT s.i, finalize(s.dec_state), w.d FROM states s ASOF JOIN w ON s.i > w.i ORDER BY s.i;
+----
+1	2.00	1.00
+2	3.00	2.00
+
+# a volatile correlated subquery is not deduplicated and takes the outer columns through first
+query II
+SELECT i, (SELECT finalize(s.dec_state) + 0 * count(*) * random() FROM w WHERE w.i <= s.i) FROM states s ORDER BY i;
+----
+0	1.0
+1	2.0
+2	3.0
+
+# the aggregates that took such a state before
+
+query III
+SELECT finalize(arg_min(dec_state, i)), finalize(min(dec_state)), finalize(max(dec_state)) FROM states;
+----
+1.00	1.00	3.00
+
+# a state is no number
+statement error
+SELECT sum(dec_state) FROM states;
+----
+<REGEX>:Binder Error.*No function matches the given name and argument types 'sum\(AGGREGATE_STATE\)'.*
+
+# a plain DECIMAL and the state of another type take the overloads they took before
+query IIII
+SELECT first(d ORDER BY i), last(d ORDER BY i), any_value(d ORDER BY i), typeof(first(d)) FROM w;
+----
+1.00	3.00	1.00	DECIMAL(9,2)
+
+query II
+SELECT finalize(first(int_state ORDER BY i)), finalize(last(int_state ORDER BY i)) FROM states;
+----
+0	2
+
+# the plain DECIMAL overload of every physical type, with a NULL that any_value skips
+foreach type DECIMAL(4,1) DECIMAL(9,2) DECIMAL(18,4) DECIMAL(38,4) DECIMAL(50,4)
+
+query IIII
+SELECT first(d ORDER BY i)::DOUBLE, last(d ORDER BY i)::DOUBLE, any_value(d ORDER BY i)::DOUBLE, typeof(first(d)) = '{type}'
+FROM (SELECT CASE WHEN range = 0 THEN NULL ELSE range::{type} END AS d, range AS i FROM range(4));
+----
+NULL	3.0	1.0	true
+
+endloop
+
+# a wide DECIMAL keeps its exact value, plain and as a state
+query III
+SELECT first(d ORDER BY i), last(d ORDER BY i), any_value(d ORDER BY i)
+FROM (VALUES (1, 1234567890123456789012345678901234567890123456.7891::DECIMAL(50,4)), (2, NULL),
+             (3, -9876543210987654321098765432109876543210987654.3219::DECIMAL(50,4))) t(i, d);
+----
+1234567890123456789012345678901234567890123456.7891	-9876543210987654321098765432109876543210987654.3219	1234567890123456789012345678901234567890123456.7891
+
+query III
+SELECT finalize(first(st ORDER BY i)), finalize(last(st ORDER BY i)), finalize(any_value(st ORDER BY i))
+FROM (
+    SELECT i, max(d) EXPORT_STATE AS st
+    FROM (VALUES (1, 1234567890123456789012345678901234567890123456.7891::DECIMAL(50,4)), (2, NULL),
+                 (3, -9876543210987654321098765432109876543210987654.3219::DECIMAL(50,4))) t(i, d)
+    GROUP BY i
+);
+----
+1234567890123456789012345678901234567890123456.7891	-9876543210987654321098765432109876543210987654.3219	1234567890123456789012345678901234567890123456.7891
+
+# without ORDER BY, which rewrites to an arg_min or arg_max variant, the implementation itself keeps the wide value
+query IIII
+SELECT first(d), last(d), any_value(d), arbitrary(d)
+FROM (SELECT 1234567890123456789012345678901234567890123456.7891::DECIMAL(50,4) AS d FROM range(3));
+----
+1234567890123456789012345678901234567890123456.7891	1234567890123456789012345678901234567890123456.7891	1234567890123456789012345678901234567890123456.7891	1234567890123456789012345678901234567890123456.7891
+
+query III
+SELECT finalize(first(st)), finalize(last(st)), finalize(any_value(st))
+FROM (
+    SELECT i, max(d) EXPORT_STATE AS st
+    FROM (SELECT range AS i, 1234567890123456789012345678901234567890123456.7891::DECIMAL(50,4) AS d FROM range(3))
+    GROUP BY i
+);
+----
+1234567890123456789012345678901234567890123456.7891	1234567890123456789012345678901234567890123456.7891	1234567890123456789012345678901234567890123456.7891
+
+# kept last since an internal error inside a PIVOT statement invalidates the database
+query III
+SELECT finalize("0"), finalize("1"), finalize("2")
+FROM (PIVOT (SELECT i, dec_state FROM states) ON i USING first(dec_state));
+----
+1.00	2.00	3.00

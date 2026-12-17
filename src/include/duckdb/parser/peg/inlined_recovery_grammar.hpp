@@ -117,13 +117,12 @@ static constexpr const char *INLINED_RECOVERY_ELEMENTS[] = {
     "NumberLiteral", "')'", "('*' ('FROM' / ',') / Identifier ('.' / '(' / 'AS' / '+' / '-' / '*' / '/' / '||'))",
     "'LIMIT'", "NumberLiteral", "','", "NumberLiteral", "'MINUS'", "DistinctOrAll?",
     "('(' 'VALUES' '(' / '(' 'SELECT' / 'SELECT' / 'VALUES' '(')", "'DISTINCT'", "'ON'", "Identifier", "'SET'",
-    "Identifier", "('ON' / 'OFF')", "RecoveryEnd", "'SET'", "Identifier", "'.'", "('PRAGMA' / 'SET')", "Identifier",
-    "('=' / 'TO')", "'ON'", "'USE'", "('DATABASE' / 'SCHEMA' / 'CATALOG')", "Identifier", "'EXECUTE'", "Identifier",
-    "'USING'", "'PREPARE'", "Identifier", "'FROM'", "'CALL'", "Identifier", "RecoveryEnd",
-    "('BEGIN' / 'COMMIT' / 'ROLLBACK')", "'TRAN'", "'EXPLAIN'", "'PLAN'", "'FOR'", "'EXPLAIN'", "'QUERY'", "'PLAN'",
-    "'EXPLAIN'", "'FORMAT'", "'='", "Identifier", "'ANALYZE'", "'TABLE'",
-    "('IN' / 'EXISTS' / 'FROM' / 'JOIN' / ',' / RecoveryComparison ('ANY' / 'ALL' / 'SOME')?)", "'SELECT'", "'COPY'",
-    "'SELECT'",
+    "Identifier", "('ON' / 'OFF')", "RecoveryEnd", "'SET'", "Identifier", "'.'", "'USE'",
+    "('DATABASE' / 'SCHEMA' / 'CATALOG')", "Identifier", "'EXECUTE'", "Identifier", "'USING'", "'PREPARE'",
+    "Identifier", "'FROM'", "'CALL'", "Identifier", "RecoveryEnd", "('BEGIN' / 'COMMIT' / 'ROLLBACK')", "'TRAN'",
+    "'EXPLAIN'", "'PLAN'", "'FOR'", "'EXPLAIN'", "'QUERY'", "'PLAN'", "'EXPLAIN'", "'FORMAT'", "'='", "Identifier",
+    "'ANALYZE'", "'TABLE'", "('IN' / 'EXISTS' / 'FROM' / 'JOIN' / ',' / RecoveryComparison ('ANY' / 'ALL' / 'SOME')?)",
+    "'SELECT'", "'COPY'", "'SELECT'",
 };
 
 //! The literals that rules cannot match without and that they start with
@@ -171,11 +170,11 @@ static constexpr const char *INLINED_RECOVERY_LITERALS[] = {
     "RIGHT", "FULL", "INNER", "LEFT", "RIGHT", "FULL", "JOIN", "USING", "JOIN", "FROM", ",", "CROSS", "JOIN", "FROM",
     ",", "FROM", ",", "POSITIONAL", "JOIN", "FROM", ",", "SELECT", "TOP", "WITH", "TIES", "SELECT", "SELECT", "TOP",
     "PERCENT", "SELECT", "SELECT", "TOP", "SELECT", "SELECT", "TOP", "(", ")", "SELECT", "LIMIT", ",", "LIMIT", "MINUS",
-    "MINUS", "DISTINCT", "ON", "DISTINCT", "SET", "ON", "OFF", "SET", ".", "PRAGMA", "SET", "=", "TO", "ON", "PRAGMA",
-    "SET", "USE", "DATABASE", "SCHEMA", "CATALOG", "EXECUTE", "USING", "EXECUTE", "PREPARE", "FROM", "PREPARE", "CALL",
-    "CALL", "BEGIN", "COMMIT", "ROLLBACK", "TRAN", "BEGIN", "COMMIT", "ROLLBACK", "EXPLAIN", "PLAN", "FOR", "EXPLAIN",
-    "EXPLAIN", "QUERY", "PLAN", "EXPLAIN", "EXPLAIN", "FORMAT", "=", "EXPLAIN", "ANALYZE", "TABLE", "SELECT", "IN",
-    "EXISTS", "FROM", "JOIN", ",", "=", "<>", "!=", "<", ">", "<=", ">=", "COPY", "SELECT", "COPY",
+    "MINUS", "DISTINCT", "ON", "DISTINCT", "SET", "ON", "OFF", "SET", ".", "USE", "DATABASE", "SCHEMA", "CATALOG",
+    "EXECUTE", "USING", "EXECUTE", "PREPARE", "FROM", "PREPARE", "CALL", "CALL", "BEGIN", "COMMIT", "ROLLBACK", "TRAN",
+    "BEGIN", "COMMIT", "ROLLBACK", "EXPLAIN", "PLAN", "FOR", "EXPLAIN", "EXPLAIN", "QUERY", "PLAN", "EXPLAIN",
+    "EXPLAIN", "FORMAT", "=", "EXPLAIN", "ANALYZE", "TABLE", "SELECT", "IN", "EXISTS", "FROM", "JOIN", ",", "=", "<>",
+    "!=", "<", ">", "<=", ">=", "COPY", "SELECT", "COPY",
 };
 
 //! The groups of literals that rules cannot match without, as ranges of INLINED_RECOVERY_LITERALS
@@ -209,10 +208,9 @@ static constexpr RecoveryRuleRange INLINED_RECOVERY_LITERAL_GROUPS[] = {
     {539, 1}, {543, 3}, {546, 1}, {550, 1}, {551, 1}, {552, 1}, {554, 1}, {555, 1}, {556, 1}, {558, 3}, {561, 1},
     {565, 1}, {566, 1}, {568, 2}, {570, 1}, {571, 1}, {574, 2}, {576, 1}, {577, 1}, {580, 1}, {581, 1}, {582, 1},
     {583, 1}, {585, 1}, {586, 1}, {587, 1}, {589, 1}, {590, 1}, {592, 1}, {593, 1}, {594, 1}, {595, 1}, {597, 1},
-    {598, 1}, {600, 1}, {602, 1}, {603, 1}, {605, 1}, {606, 2}, {608, 1}, {609, 1}, {610, 2}, {612, 2}, {614, 1},
-    {617, 1}, {618, 3}, {621, 1}, {622, 1}, {624, 1}, {625, 1}, {627, 1}, {629, 3}, {632, 1}, {636, 1}, {637, 1},
-    {638, 1}, {640, 1}, {641, 1}, {642, 1}, {644, 1}, {645, 1}, {646, 1}, {648, 1}, {649, 1}, {650, 1}, {663, 1},
-    {664, 1},
+    {598, 1}, {600, 1}, {602, 1}, {603, 1}, {605, 1}, {606, 2}, {608, 1}, {609, 1}, {610, 1}, {611, 3}, {614, 1},
+    {615, 1}, {617, 1}, {618, 1}, {620, 1}, {622, 3}, {625, 1}, {629, 1}, {630, 1}, {631, 1}, {633, 1}, {634, 1},
+    {635, 1}, {637, 1}, {638, 1}, {639, 1}, {641, 1}, {642, 1}, {643, 1}, {656, 1}, {657, 1},
 };
 
 //! The pieces of the messages and replacements
@@ -349,10 +347,8 @@ static constexpr RecoveryTextPiece INLINED_RECOVERY_TEXT_PIECES[] = {
     {"EXCEPT", 0},
     {"the expressions of DISTINCT ON go in parentheses and are followed by the select list: SELECT DISTINCT ON (expression, ...) select_list", 0},
     {"a setting is given a value with = or TO: SET name = value; duckdb_settings() lists the settings", 0},
-    {"the names of settings have no dots; duckdb_settings() lists the settings", 0},
-    {"ON is a keyword and not a value: a setting is switched on with true and off with false", 0},
-    {"USE takes the name directly", 0}, {"USE ", 3},
-    {"the arguments of a prepared statement go in parentheses: EXECUTE name(value, ...)", 0},
+    {"the names of settings have no dots; duckdb_settings() lists the settings", 0}, {"USE takes the name directly", 0},
+    {"USE ", 3}, {"the arguments of a prepared statement go in parentheses: EXECUTE name(value, ...)", 0},
     {"PREPARE takes AS: PREPARE name AS statement", 0}, {"CALL needs parentheses", 0}, {"", 2}, {"()", 0},
     {"TRANSACTION is written in full: ", 1}, {" TRANSACTION, or just ", 1},
     {"EXPLAIN is followed by the statement, without PLAN FOR", 0},
@@ -368,7 +364,7 @@ static constexpr RecoveryReplacementData INLINED_RECOVERY_REPLACEMENTS[] = {
     {true, {57, 3}}, {true, {61, 2}}, {false, {67, 1}}, {false, {71, 2}}, {false, {79, 1}}, {true, {87, 1}},
     {false, {103, 1}}, {false, {105, 1}}, {false, {107, 1}}, {true, {117, 1}}, {false, {119, 1}}, {false, {124, 1}},
     {true, {128, 2}}, {false, {136, 1}}, {false, {144, 1}}, {false, {146, 1}}, {false, {148, 1}}, {false, {151, 1}},
-    {false, {165, 2}}, {true, {174, 2}}, {false, {177, 1}}, {true, {183, 1}}, {false, {187, 2}},
+    {false, {165, 2}}, {true, {174, 2}}, {false, {177, 1}}, {true, {182, 1}}, {false, {186, 2}},
 };
 
 //! The recovery rules, in order of declaration
@@ -508,18 +504,17 @@ static constexpr RecoveryRuleData INLINED_RECOVERY_RULES[] = {
     {"DistinctOnWithoutParentheses", false, false, true, 2, 3, {596, 3}, {330, 2}, {604, 1}, {178, 1}, {27, 0}},
     {"SetOnOff", false, true, true, 2, 4, {599, 4}, {332, 2}, {608, 0}, {179, 1}, {27, 0}},
     {"SetDottedName", false, true, true, 2, 3, {603, 3}, {334, 2}, {610, 0}, {180, 1}, {27, 0}},
-    {"SettingValueOn", false, false, true, 3, 4, {606, 4}, {336, 3}, {615, 2}, {181, 1}, {27, 0}},
-    {"UseObjectKind", false, true, true, 1, 3, {610, 3}, {339, 2}, {621, 0}, {182, 1}, {27, 1}},
-    {"ExecuteUsing", false, false, true, 2, 3, {613, 3}, {341, 2}, {623, 1}, {184, 1}, {28, 0}},
-    {"PrepareFrom", false, false, true, 2, 3, {616, 3}, {343, 2}, {626, 1}, {185, 1}, {28, 0}},
-    {"CallWithoutParentheses", false, false, true, 1, 2, {619, 3}, {345, 1}, {628, 1}, {186, 1}, {28, 1}},
-    {"TransactionAbbreviation", false, false, true, 1, 2, {622, 2}, {346, 2}, {633, 3}, {189, 2}, {29, 0}},
-    {"ExplainPlanFor", false, false, true, 1, 3, {624, 3}, {348, 3}, {639, 1}, {191, 1}, {29, 0}},
-    {"ExplainQueryPlan", false, false, true, 1, 3, {627, 3}, {351, 3}, {643, 1}, {192, 1}, {29, 0}},
-    {"ExplainFormatEquals", false, false, true, 1, 4, {630, 4}, {354, 3}, {647, 1}, {193, 1}, {29, 0}},
-    {"AnalyzeTable", false, true, true, 1, 2, {634, 2}, {357, 2}, {650, 0}, {194, 1}, {29, 0}},
-    {"SubqueryWithoutParentheses", false, false, false, 1, 2, {636, 2}, {359, 1}, {651, 12}, {195, 1}, {29, 0}},
-    {"CopyQueryWithoutParentheses", false, false, true, 1, 2, {638, 2}, {360, 2}, {665, 1}, {196, 1}, {29, 0}},
+    {"UseObjectKind", false, true, true, 1, 3, {606, 3}, {336, 2}, {614, 0}, {181, 1}, {27, 1}},
+    {"ExecuteUsing", false, false, true, 2, 3, {609, 3}, {338, 2}, {616, 1}, {183, 1}, {28, 0}},
+    {"PrepareFrom", false, false, true, 2, 3, {612, 3}, {340, 2}, {619, 1}, {184, 1}, {28, 0}},
+    {"CallWithoutParentheses", false, false, true, 1, 2, {615, 3}, {342, 1}, {621, 1}, {185, 1}, {28, 1}},
+    {"TransactionAbbreviation", false, false, true, 1, 2, {618, 2}, {343, 2}, {626, 3}, {188, 2}, {29, 0}},
+    {"ExplainPlanFor", false, false, true, 1, 3, {620, 3}, {345, 3}, {632, 1}, {190, 1}, {29, 0}},
+    {"ExplainQueryPlan", false, false, true, 1, 3, {623, 3}, {348, 3}, {636, 1}, {191, 1}, {29, 0}},
+    {"ExplainFormatEquals", false, false, true, 1, 4, {626, 4}, {351, 3}, {640, 1}, {192, 1}, {29, 0}},
+    {"AnalyzeTable", false, true, true, 1, 2, {630, 2}, {354, 2}, {643, 0}, {193, 1}, {29, 0}},
+    {"SubqueryWithoutParentheses", false, false, false, 1, 2, {632, 2}, {356, 1}, {644, 12}, {194, 1}, {29, 0}},
+    {"CopyQueryWithoutParentheses", false, false, true, 1, 2, {634, 2}, {357, 2}, {658, 1}, {195, 1}, {29, 0}},
 };
 
 //! The helper rules, in order of declaration: name and PEG expression
@@ -548,9 +543,9 @@ static constexpr const char *INLINED_RECOVERY_PATTERN_LITERALS[] = {
     "RENAME", "INSERT", "IN", "UPDATE", "SET", "INNER", "LEFT", "RIGHT", "FULL", "CROSS", "TOP", "CAST", "TRY_CAST",
     "EXTRACT", "POSITION", "SUBSTRING", "{", "=>", "}", "ARRAY", "IS", "NONE", "NIL", "UNDEFINED", "LIKE", "ILIKE",
     "HAVING", "QUALIFY", "OR", "LAMBDA", ".", ":=", "<>", "!=", "<", ">", "<=", ">=", "UNSIGNED", "LIST", "STRUCT",
-    "MAP", "!", "DSC", "NEAREST", "OUTER", "POSITIONAL", "TIES", "PERCENT", "+", "-", "/", "||", "MINUS", "OFF",
-    "PRAGMA", "USE", "CATALOG", "EXECUTE", "PREPARE", "CALL", "BEGIN", "COMMIT", "ROLLBACK", "TRAN", "PLAN", "QUERY",
-    "ANALYZE", "ANY", "SOME",
+    "MAP", "!", "DSC", "NEAREST", "OUTER", "POSITIONAL", "TIES", "PERCENT", "+", "-", "/", "||", "MINUS", "OFF", "USE",
+    "CATALOG", "EXECUTE", "PREPARE", "CALL", "BEGIN", "COMMIT", "ROLLBACK", "TRAN", "PLAN", "QUERY", "ANALYZE", "ANY",
+    "SOME",
 };
 
 // clang-format on
