@@ -296,12 +296,19 @@ idx_t RadixHTGlobalSinkState::ArenaBudget() const {
 	// Keep headroom for the sinks' rows or one in-flight block per thread, the next arena blocks and the export batches
 	const auto inflight = MaxValue(number_of_threads * block_alloc_size, total_row_size.load());
 	const auto staging = number_of_threads * (GetThreadLimit() / RadixHTConfig::AGGREGATE_STATE_SPILL_DIVISOR);
-	// Leave out what other operators reserved, such as a join build side
-	const auto reserved = BufferManager::GetBufferManager(context).GetTemporaryMemoryManager().TotalReservation();
-	const auto own = temporary_memory_state->GetReservation();
-	const auto foreign = reserved - MinValue(reserved, own);
-	const auto headroom = foreign + inflight + total_arena_step.load() + staging;
-	return memory_limit - MinValue(memory_limit, headroom);
+	// Leave out what other operators declared, such as a join build side or a sibling sink.
+	// Declared sizes are database-wide, so they cap against the database limit.
+	auto &buffer_manager = BufferManager::GetBufferManager(context);
+	const auto declared = buffer_manager.GetTemporaryMemoryManager().TotalRemainingSize();
+	const auto own = temporary_memory_state->GetRemainingSize();
+	const auto foreign = declared - MinValue(declared, own);
+	const auto db_limit = buffer_manager.GetMaxMemory();
+	const auto db_available = db_limit - MinValue(db_limit, foreign);
+	const auto retained = retained_arena_size.load();
+	const auto own_limit = memory_limit - MinValue(memory_limit, retained);
+	const auto base = MinValue(own_limit, db_available);
+	const auto headroom = inflight + total_arena_step.load() + staging;
+	return base - MinValue(base, headroom);
 }
 
 bool RadixHTGlobalSinkState::StatePressureExceeded(const RadixHTLocalSinkState &lstate) const {

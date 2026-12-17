@@ -163,6 +163,7 @@ void TemporaryMemoryManager::SetRemainingSize(TemporaryMemoryState &temporary_me
 	this->remaining_size -= temporary_memory_state.GetRemainingSize();
 	temporary_memory_state.remaining_size = new_remaining_size;
 	this->remaining_size += temporary_memory_state.GetRemainingSize();
+	total_remaining_atomic = this->remaining_size;
 }
 
 void TemporaryMemoryManager::SetReservation(TemporaryMemoryState &temporary_memory_state, idx_t new_reservation) {
@@ -170,7 +171,6 @@ void TemporaryMemoryManager::SetReservation(TemporaryMemoryState &temporary_memo
 	this->reservation -= temporary_memory_state.GetReservation();
 	temporary_memory_state.reservation = new_reservation;
 	this->reservation += temporary_memory_state.GetReservation();
-	total_reservation_atomic = this->reservation;
 }
 
 //! Compute initial reservation for use in ComputeReservation
