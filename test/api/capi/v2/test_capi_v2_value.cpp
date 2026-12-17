@@ -1541,11 +1541,24 @@ TEST_CASE("V2: MAP casts keys and values to their resolved or declared types", "
 
 TEST_CASE("V2: casts that need ICU work with both factory kinds", "[capi_v2][value][composite]") {
 	EnvFixture fx;
+	ExecSQL(fx.conn, "SET TimeZone = 'America/Los_Angeles'");
 	duckdb_v2_factory_handle instance_factory = nullptr;
 	REQUIRE(duckdb_v2_instance_get_factory(fx.instance, &instance_factory, nullptr) == DUCKDB_V2_ERROR_NONE);
 	auto tstz_type = MakeType(fx.factory, DUCKDB_V2_LOGICAL_TYPE_ID_TIMESTAMP_TZ);
 	auto varchar_type = MakeType(fx.factory, DUCKDB_V2_LOGICAL_TYPE_ID_VARCHAR);
-	for (auto factory : {fx.factory, instance_factory}) {
+	struct Case {
+		duckdb_v2_factory_handle factory;
+		//! TIMESTAMPTZ 2024-01-01 12:00:00+00 cast to VARCHAR
+		const char *as_text;
+		//! VARCHAR '2024-01-01 12:00:00' (no offset) cast to TIMESTAMPTZ, rendered in UTC
+		const char *from_local_text;
+	};
+	// The connection's factory casts through ICU in the connection's time zone; the instance factory has no client,
+	// so it uses the built-in casts, which work in UTC.
+	const Case cases[] = {{fx.factory, "2024-01-01 04:00:00-08", "2024-01-01 20:00:00+00"},
+	                      {instance_factory, "2024-01-01 12:00:00+00", "2024-01-01 12:00:00+00"}};
+	for (auto &c : cases) {
+		auto factory = c.factory;
 		auto text = V2Varchar(factory, "2024-01-01 12:00:00+00");
 		duckdb_v2_value_handle ts = nullptr;
 		duckdb_v2_error_info_handle err = nullptr;
@@ -1556,24 +1569,49 @@ TEST_CASE("V2: casts that need ICU work with both factory kinds", "[capi_v2][val
 		duckdb_v2_value_handle back = nullptr;
 		REQUIRE(duckdb_v2_value_cast(factory, ts, varchar_type, &back, &err) == DUCKDB_V2_ERROR_NONE);
 		REQUIRE(V2TypeOf(back) == "VARCHAR");
+		REQUIRE(Render(back) == c.as_text);
 		duckdb_v2_value_destroy(&back);
 
 		duckdb_v2_value_handle list = nullptr;
 		REQUIRE(duckdb_v2_value_create_list(factory, varchar_type, &ts, 1, &list, &err) == DUCKDB_V2_ERROR_NONE);
 		REQUIRE(V2TypeOf(list) == "VARCHAR[]");
+		REQUIRE(V2ChildText(list, 0) == c.as_text);
 		duckdb_v2_value_destroy(&list);
 
 		duckdb_v2_value_handle array = nullptr;
 		REQUIRE(duckdb_v2_value_create_array(factory, varchar_type, &ts, 1, &array, &err) == DUCKDB_V2_ERROR_NONE);
 		REQUIRE(V2TypeOf(array) == "VARCHAR[1]");
+		REQUIRE(V2ChildText(array, 0) == c.as_text);
 		duckdb_v2_value_destroy(&array);
 
 		duckdb_v2_value_handle map = nullptr;
-		REQUIRE(duckdb_v2_value_create_map(factory, varchar_type, nullptr, &ts, &text, 1, &map, &err) ==
+		REQUIRE(duckdb_v2_value_create_map(factory, varchar_type, varchar_type, &ts, &ts, 1, &map, &err) ==
 		        DUCKDB_V2_ERROR_NONE);
 		REQUIRE(V2TypeOf(map) == "MAP(VARCHAR, VARCHAR)");
+		REQUIRE(V2ChildText(map, 0) == c.as_text);
+		REQUIRE(V2ChildText(map, 1) == c.as_text);
 		duckdb_v2_value_destroy(&map);
 
+		// The other direction: text without an offset is read in the factory's time zone.
+		auto local_text = V2Varchar(factory, "2024-01-01 12:00:00");
+		REQUIRE(duckdb_v2_value_create_list(factory, tstz_type, &local_text, 1, &list, &err) == DUCKDB_V2_ERROR_NONE);
+		REQUIRE(V2TypeOf(list) == "TIMESTAMP WITH TIME ZONE[]");
+		REQUIRE(V2ChildText(list, 0) == c.from_local_text);
+		duckdb_v2_value_destroy(&list);
+
+		REQUIRE(duckdb_v2_value_create_array(factory, tstz_type, &local_text, 1, &array, &err) == DUCKDB_V2_ERROR_NONE);
+		REQUIRE(V2TypeOf(array) == "TIMESTAMP WITH TIME ZONE[1]");
+		REQUIRE(V2ChildText(array, 0) == c.from_local_text);
+		duckdb_v2_value_destroy(&array);
+
+		REQUIRE(duckdb_v2_value_create_map(factory, tstz_type, tstz_type, &local_text, &local_text, 1, &map, &err) ==
+		        DUCKDB_V2_ERROR_NONE);
+		REQUIRE(V2TypeOf(map) == "MAP(TIMESTAMP WITH TIME ZONE, TIMESTAMP WITH TIME ZONE)");
+		REQUIRE(V2ChildText(map, 0) == c.from_local_text);
+		REQUIRE(V2ChildText(map, 1) == c.from_local_text);
+		duckdb_v2_value_destroy(&map);
+
+		duckdb_v2_value_destroy(&local_text);
 		duckdb_v2_value_destroy(&ts);
 		duckdb_v2_value_destroy(&text);
 	}
