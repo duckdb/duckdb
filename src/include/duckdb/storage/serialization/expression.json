@@ -250,9 +250,9 @@
       },
       {
         "id": 202,
-        "name": "captures",
+        "name": "deprecated_captures",
         "type": "vector<Expression*>",
-        "version": "v2.1.0"
+        "status": "deleted"
       },
       {
         "id": 203,
@@ -263,6 +263,12 @@
         "id": 204,
         "name": "parameter_names",
         "type": "vector<Identifier>"
+      },
+      {
+        "id": 205,
+        "name": "captures",
+        "type": "vector<Expression*>",
+        "version": "v2.1.0"
       }
     ],
     "constructor": ["type", "return_type", "lambda_expr", "parameter_count"]
