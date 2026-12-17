@@ -203,6 +203,18 @@ TEST_CASE("Lambda binding follows registered scalar function signatures", "[api]
 		              "FROM (VALUES ('{\"a\":9}'::JSON)) t(x)"));
 		REQUIRE_NO_FAIL(
 		    con.Query("CREATE TABLE saved.checked (i INTEGER, x JSON CHECK (json_or_lambda(i, x -> 'a') = 1))"));
+		auto source = TestCreatePath("lambda_source.csv");
+		REQUIRE_NO_FAIL(con.Query("COPY (SELECT [4] AS xs, '{}'::JSON AS x) TO '" + source + "'"));
+		REQUIRE_NO_FAIL(con.Query("CREATE VIEW saved.missing_source AS SELECT json_or_lambda(xs, x -> 'a') AS r "
+		                          "FROM read_csv('" +
+		                          source + "', columns={'xs':'INTEGER[]','x':'JSON'})"));
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE saved.items(j INTEGER, x JSON)"));
+		REQUIRE_NO_FAIL(con.Query("INSERT INTO saved.items VALUES (1, '{}')"));
+		REQUIRE_NO_FAIL(con.Query("CREATE VIEW saved.qualified AS SELECT json_or_lambda(items.j, x -> 'a') AS r "
+		                          "FROM saved.items GROUP BY json_or_lambda(j, x -> 'a')"));
+		REQUIRE_NO_FAIL(
+		    con.Query("CREATE VIEW saved.joined AS SELECT json_or_lambda(t.j, x -> 'a') AS r "
+		              "FROM saved.items t CROSS JOIN (SELECT 42 AS k) u GROUP BY json_or_lambda(j, x -> 'a')"));
 		REQUIRE_NO_FAIL(con.Query("CREATE VIEW saved.grouped AS SELECT json_or_lambda(i, x -> 'a') AS r "
 		                          "FROM (VALUES (1, '{\"a\":9}'::JSON)) t(i, x) GROUP BY json_or_lambda(i, x -> 'a') "
 		                          "HAVING json_or_lambda(i, x -> 'a') = 1 ORDER BY json_or_lambda(i, x -> 'a')"));
@@ -216,6 +228,12 @@ TEST_CASE("Lambda binding follows registered scalar function signatures", "[api]
 		           list_transform([1], lambda i: json_or_lambda(i, x -> 'a')) AS nested
 		    FROM (VALUES ([1, 2, 3], '{"a":9}'::JSON), ([1], '{"a":8}'::JSON)) t(i, x)
 		    ORDER BY json_or_lambda(i, x -> 'a') LIMIT 1)"));
+		REQUIRE_NO_FAIL(con.Query(R"(CREATE VIEW saved.shadowed AS
+		    SELECT list_transform([1], lambda i: struct_pack(
+		        b := json_or_lambda(t.i, x -> 'a'), a := json_or_lambda(i, x -> 'a'))) AS r
+		    FROM (VALUES ([1, 2, 3], '{"a":9}'::JSON), ([1], '{"a":8}'::JSON)) t(i, x)
+		    ORDER BY list_transform([1], lambda i: struct_pack(
+		        b := json_or_lambda(t.i, x -> 'a'), a := json_or_lambda(i, x -> 'a'))) LIMIT 1)"));
 		REQUIRE_NO_FAIL(con.Query(R"(CREATE VIEW saved.repeated AS
 		    SELECT list_transform([1], lambda i: json_or_lambda(i, x -> 'a')) AS r
 		    FROM (VALUES ('{"a":9}'::JSON)) t(x)
@@ -229,13 +247,42 @@ TEST_CASE("Lambda binding follows registered scalar function signatures", "[api]
 		              "SELECT json_or_lambda(i, x -> 'a')::VARCHAR FROM (VALUES ([4], '{\"a\":9}'::JSON)) t(i, x)"));
 		REQUIRE_NO_FAIL(con.Query("CREATE VIEW saved.unused AS WITH u AS (SELECT json_or_lambda(i, x -> 'a') "
 		                          "FROM (VALUES (1, '{\"a\":9}'::JSON)) t(i, x)) SELECT 42 AS r"));
-		REQUIRE_NO_FAIL(
-		    con.Query("CREATE TABLE saved.defaults (r VARCHAR DEFAULT json_or_lambda(range(3), x -> 'a')::VARCHAR)"));
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE saved.defaults (r VARCHAR DEFAULT json_or_lambda(CASE WHEN true THEN "
+		                          "range(3) END, x -> 'a')::VARCHAR)"));
 		REQUIRE_NO_FAIL(con.Query("CREATE INDEX mixed_idx ON saved.checked ((json_or_lambda(i, x -> 'a')))"));
 		REQUIRE_NO_FAIL(con.Query("CREATE MACRO saved.unknown_arrow(xs) AS json_or_lambda(xs, x -> 'a')"));
 		REQUIRE_NO_FAIL(con.Query("DETACH saved"));
 		REQUIRE_NO_FAIL(con.Query("ATTACH '" + path + "' AS saved"));
 		REQUIRE_NO_FAIL(con.Query("RESET lambda_syntax"));
+		auto rendered_check = con.Query("SELECT contains(expression, '->')::INT "
+		                                "FROM duckdb_constraints() WHERE table_name = 'checked_list'");
+		REQUIRE_NO_FAIL(*rendered_check);
+		CHECK(CHECK_COLUMN(rendered_check, 0, {0}));
+		auto rendered_default = con.Query("SELECT contains(column_default, '->')::INT FROM duckdb_columns() "
+		                                  "WHERE table_name = 'defaults'");
+		REQUIRE_NO_FAIL(*rendered_default);
+		CHECK(CHECK_COLUMN(rendered_default, 0, {0}));
+		auto pragma_default =
+		    con.Query("SELECT contains(dflt_value, '->')::INT FROM pragma_table_info('saved.defaults')");
+		REQUIRE_NO_FAIL(*pragma_default);
+		CHECK(CHECK_COLUMN(pragma_default, 0, {0}));
+		TestDeleteFile(source);
+		con.BeginTransaction();
+		auto listing =
+		    con.Query("SELECT contains(sql, '->')::INT FROM duckdb_views() WHERE view_name = 'missing_source'");
+		REQUIRE_NO_FAIL(*listing);
+		CHECK(CHECK_COLUMN(listing, 0, {1}));
+		REQUIRE_NO_FAIL(con.Query("SELECT sql FROM sqlite_master WHERE name = 'missing_source'"));
+		REQUIRE_NO_FAIL(con.Query("SELECT 42"));
+		con.Commit();
+		REQUIRE_NO_FAIL(con.Query("DROP VIEW saved.missing_source"));
+		auto check_shadowed = [&](const string &view) {
+			auto result = con.Query("SELECT len(r[1].b), r[1].a FROM " + view);
+			REQUIRE_NO_FAIL(*result);
+			CHECK(CHECK_COLUMN(result, 0, {1}));
+			CHECK(CHECK_COLUMN(result, 1, {1}));
+		};
+		check_shadowed("saved.shadowed");
 		auto check_sorted = [&](const string &view) {
 			auto sorted = con.Query("SELECT r::VARCHAR, nested::VARCHAR FROM " + view);
 			REQUIRE_NO_FAIL(*sorted);
@@ -278,6 +325,10 @@ TEST_CASE("Lambda binding follows registered scalar function signatures", "[api]
 		TestDeleteFile(path);
 		REQUIRE_NO_FAIL(con.Query("IMPORT DATABASE '" + export_path + "'"));
 		check_sorted("sorted");
+		check_shadowed("shadowed");
+		auto qualified = con.Query("SELECT r FROM qualified UNION ALL SELECT r FROM joined");
+		REQUIRE_NO_FAIL(*qualified);
+		CHECK(CHECK_COLUMN(qualified, 0, {1, 1}));
 		auto repeated = con.Query("SELECT r::VARCHAR FROM repeated");
 		REQUIRE_NO_FAIL(*repeated);
 		CHECK(CHECK_COLUMN(repeated, 0, {"[1]"}));

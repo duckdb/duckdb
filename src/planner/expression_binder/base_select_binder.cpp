@@ -117,6 +117,7 @@ ProjectionIndex BaseSelectBinder::TryBindGroup(const ParsedExpression &expr) {
 	auto &group_map = node.bind_state.group_map;
 	auto entry = group_map.find(expr);
 	if (entry != group_map.end()) {
+		binder.MatchStoredArrows(expr, entry->first.get());
 		return entry->second;
 	}
 #ifdef DEBUG

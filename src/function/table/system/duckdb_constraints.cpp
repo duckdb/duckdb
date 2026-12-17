@@ -305,7 +305,7 @@ void DuckDBConstraintsFunction(ClientContext &context, TableFunctionInput &data_
 			Value expression_text;
 			if (constraint->type == ConstraintType::CHECK) {
 				auto &check = constraint->Cast<CheckConstraint>();
-				auto sql = LegacyNamedLambda::ExpressionToSQL(context, table, *check.expression);
+				auto sql = LegacyNamedLambda::CheckToSQL(context, table, check);
 				constraint_text.Append(Value("CHECK(" + sql + ")"));
 				expression_text = Value(std::move(sql));
 			} else {

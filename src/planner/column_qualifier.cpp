@@ -249,7 +249,7 @@ void ColumnQualifier::QualifyColumnNames(unique_ptr<ParsedExpression> &expr, vec
 		auto &function = expr->Cast<FunctionExpression>();
 		optional_ptr<CatalogEntry> function_entry;
 		if (!ExpressionBinder::IsUnnestFunction(function.FunctionName())) {
-			function_entry = QualifyFunction(function);
+			function_entry = QualifyFunction(function, lambda_params);
 		}
 		if (function.IsLambdaFunction()) {
 			auto scope = GetLambdaArgumentScope(function, function_entry);
@@ -314,15 +314,18 @@ optional_ptr<CatalogEntry> ColumnQualifier::QualifyFunction(const FunctionExpres
 	return resolved.entry;
 }
 
-optional_ptr<CatalogEntry> ColumnQualifier::QualifyFunction(FunctionExpression &function) {
-	auto resolved = ResolveFunction(function, ColumnBindType::EXPAND_GENERATED_COLUMNS);
+optional_ptr<CatalogEntry> ColumnQualifier::QualifyFunction(FunctionExpression &function,
+                                                            const vector<identifier_set_t> &lambda_params) {
+	auto resolved = ResolveFunction(function, ColumnBindType::EXPAND_GENERATED_COLUMNS,
+	                                OnAmbiguousQualifier::THROW_EXCEPTION, lambda_params);
 	ApplyFunctionResolution(function, resolved);
 	return resolved.entry;
 }
 
 FunctionResolution ColumnQualifier::ResolveFunction(const FunctionExpression &function,
                                                     ColumnBindType receiver_bind_type,
-                                                    OnAmbiguousQualifier on_ambiguous) {
+                                                    OnAmbiguousQualifier on_ambiguous,
+                                                    optional_ptr<const vector<identifier_set_t>> shadowed) {
 	D_ASSERT(!ExpressionBinder::IsUnnestFunction(function.FunctionName()));
 	// lookup the function in the catalog
 	QueryErrorContext error_context(function.GetQueryLocation());
@@ -369,6 +372,10 @@ FunctionResolution ColumnQualifier::ResolveFunction(const FunctionExpression &fu
 	unique_ptr<ColumnRefExpression> colref;
 	if (name.Catalog().empty()) {
 		colref = make_uniq<ColumnRefExpression>(name.Schema());
+		// A nested macro parameter shadows the outer binding only when this is a dot call.
+		if (shadowed && LambdaExpression::IsLambdaParameter(*shadowed, name.Schema())) {
+			return {func, QualifiedName(name.Name()), std::move(colref)};
+		}
 	} else {
 		colref = make_uniq<ColumnRefExpression>(name.Schema(), name.Catalog());
 	}
@@ -396,11 +403,12 @@ LambdaArgumentScope ColumnQualifier::GetLambdaArgumentScope(const FunctionExpres
 }
 
 LambdaArgumentScope ColumnQualifier::ResolveLambdaArgumentScope(FunctionExpression &function,
-                                                                ColumnBindType receiver_bind_type) {
+                                                                optional_ptr<const vector<identifier_set_t>> shadowed) {
 	if (ExpressionBinder::IsUnnestFunction(function.FunctionName())) {
 		return {optional_idx(), true};
 	}
-	auto resolution = ResolveFunction(function, receiver_bind_type);
+	auto resolution = ResolveFunction(function, ColumnBindType::EXPAND_GENERATED_COLUMNS,
+	                                  OnAmbiguousQualifier::THROW_EXCEPTION, shadowed);
 	if (resolution.entry && resolution.entry->type == CatalogType::SCALAR_FUNCTION_ENTRY && resolution.receiver) {
 		resolution.Apply(function);
 	}

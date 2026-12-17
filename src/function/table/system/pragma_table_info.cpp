@@ -45,7 +45,7 @@ static Value DefaultValue(ClientContext &context, TableCatalogEntry &table, cons
 	if (!def.HasDefaultValue()) {
 		return Value();
 	}
-	return Value(LegacyNamedLambda::ExpressionToSQL(context, table, def.DefaultValue()));
+	return Value(LegacyNamedLambda::DefaultToSQL(context, table, def));
 }
 
 struct PragmaTableInfoHelper {

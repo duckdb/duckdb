@@ -212,8 +212,13 @@ private:
 	idx_t delim_index;
 };
 
+using StoredArrowBinding = shared_ptr<optional<bool>>;
+using StoredArrowMatches = vector<pair<StoredArrowBinding, StoredArrowBinding>>;
+
 //! GlobalBinderState is state shared over the ENTIRE query, including subqueries, views, etc
 struct GlobalBinderState {
+	//! Repeated expressions skipped while binding a stored view for SQL rendering.
+	optional_ptr<StoredArrowMatches> stored_arrow_matches;
 	//! The count of bound_tables
 	idx_t bound_tables = 0;
 	//! Statement properties
@@ -334,7 +339,9 @@ public:
 	static void BindView(ClientContext &context, const SelectStatement &stmt, const Identifier &catalog_name,
 	                     const vector<Identifier> &schema_path, optional_ptr<LogicalDependencyList> dependencies,
 	                     const vector<Identifier> &aliases, vector<LogicalType> &result_types,
-	                     vector<Identifier> &result_names, optional_ptr<const StorageManager> stored_in = nullptr);
+	                     vector<Identifier> &result_names, optional_ptr<const StorageManager> stored_in = nullptr,
+	                     optional_ptr<StoredArrowMatches> matches = nullptr);
+	void MatchStoredArrows(const ParsedExpression &reference, const ParsedExpression &source);
 
 	void SearchSchema(CreateInfo &info);
 	//! Resolve the leading component of a (possibly qualified) name into a catalog: if it names an attached database it

@@ -14,6 +14,9 @@ namespace duckdb {
 class Catalog;
 class CatalogEntry;
 class ClientContext;
+class CheckConstraint;
+class ColumnDefinition;
+class TableCatalogEntry;
 struct CreateInfo;
 class FunctionExpression;
 class MacroFunction;
@@ -27,6 +30,8 @@ struct ForwardedLambdaBinding {
 
 struct LegacyNamedLambda {
 	static string ExpressionToSQL(ClientContext &context, CatalogEntry &entry, const ParsedExpression &expression);
+	static string CheckToSQL(ClientContext &context, TableCatalogEntry &table, const CheckConstraint &check);
+	static string DefaultToSQL(ClientContext &context, TableCatalogEntry &table, const ColumnDefinition &column);
 	static void Check(ClientContext &context, Catalog &catalog, CreateInfo &info);
 	static void Check(ClientContext &context, CatalogEntry &entry, const ParsedExpression &expression);
 	static void RewriteForSQL(ClientContext &context, CatalogEntry &entry, CreateInfo &info, bool for_export = false);

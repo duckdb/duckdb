@@ -65,16 +65,17 @@ public:
 	optional_ptr<CatalogEntry> QualifyFunction(const FunctionExpression &function,
 	                                           unique_ptr<FunctionExpression> &qualified);
 	//! Look up the function a call refers to, rewriting the call in place into the form it resolves to
-	optional_ptr<CatalogEntry> QualifyFunction(FunctionExpression &function);
+	optional_ptr<CatalogEntry> QualifyFunction(FunctionExpression &function,
+	                                           const vector<identifier_set_t> &lambda_params);
 	FunctionResolution ResolveFunction(const FunctionExpression &function, ColumnBindType receiver_bind_type,
-	                                   OnAmbiguousQualifier on_ambiguous = OnAmbiguousQualifier::THROW_EXCEPTION);
+	                                   OnAmbiguousQualifier on_ambiguous = OnAmbiguousQualifier::THROW_EXCEPTION,
+	                                   optional_ptr<const vector<identifier_set_t>> shadowed = nullptr);
 
 	//! Classify lambda arguments of an already resolved call, including its receiver.
 	LambdaArgumentScope GetLambdaArgumentScope(const FunctionExpression &function, optional_ptr<CatalogEntry> entry);
 	//! Resolve a call for an expression walk and insert its receiver if it resolves to a scalar function.
-	LambdaArgumentScope
-	ResolveLambdaArgumentScope(FunctionExpression &function,
-	                           ColumnBindType receiver_bind_type = ColumnBindType::EXPAND_GENERATED_COLUMNS);
+	LambdaArgumentScope ResolveLambdaArgumentScope(FunctionExpression &function,
+	                                               optional_ptr<const vector<identifier_set_t>> shadowed = nullptr);
 	void VisitFunctionChildren(FunctionExpression &function, LambdaArgumentScope scope,
 	                           vector<identifier_set_t> &lambda_params,
 	                           const std::function<void(unique_ptr<ParsedExpression> &)> &visit);

@@ -139,3 +139,15 @@ SELECT (SELECT 1 WHERE max(xs.drop_receiver()) = 5)
 FROM test, (VALUES ([0])) t(xs);
 ----
 Binder Error: WHERE clause cannot contain aggregates!
+
+# A forwarded arrow also shadows a macro parameter used as a dot-call receiver.
+statement ok
+CREATE MACRO apply_list(v, f) AS list_transform(v, f);
+
+statement ok
+CREATE MACRO transform_lists(xs) AS apply_list([[1, 2]], xs -> xs.list_transform(lambda x: x + 1));
+
+query I
+SELECT transform_lists([10, 20]);
+----
+[[2, 3]]

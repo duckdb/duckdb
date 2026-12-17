@@ -156,7 +156,7 @@ public:
 		if (column.Generated()) {
 			return GenerationExpression(col);
 		} else if (column.HasDefaultValue()) {
-			return Value(LegacyNamedLambda::ExpressionToSQL(context, entry, column.DefaultValue()));
+			return Value(LegacyNamedLambda::DefaultToSQL(context, entry, column));
 		}
 		return Value();
 	}

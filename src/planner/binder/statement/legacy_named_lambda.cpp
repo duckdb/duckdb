@@ -18,8 +18,6 @@
 #include "duckdb/parser/parsed_data/create_trigger_info.hpp"
 #include "duckdb/parser/parsed_data/create_view_info.hpp"
 #include "duckdb/parser/parsed_expression_iterator.hpp"
-#include "duckdb/parser/expression_map.hpp"
-#include "duckdb/parser/query_node/select_node.hpp"
 #include "duckdb/planner/expression_binder/index_binder.hpp"
 #include "duckdb/planner/column_qualifier.hpp"
 #include "duckdb/planner/expression_binder.hpp"
@@ -333,10 +331,12 @@ public:
 		current_default = nullptr;
 	}
 
-	void VisitCheck(CheckConstraint &check) {
+	void VisitCheck(CheckConstraint &check, optional_ptr<TableCatalogEntry> table = nullptr) {
+		current_table = table;
 		current_check = check;
 		VisitExpression(*check.expression);
 		current_check = nullptr;
+		current_table = nullptr;
 	}
 
 	void VisitMacro(MacroFunction &definition) {
@@ -404,41 +404,6 @@ private:
 		                                 [&](unique_ptr<ParsedExpression> &child) { VisitExpression(*child); });
 	}
 
-	using ArrowBinding = shared_ptr<optional<bool>>;
-	struct CallBindings {
-		explicit CallBindings(const SelectNode &select) : select(select) {
-		}
-
-		struct ArgumentBinding {
-			ArrowBinding selected;
-			unique_ptr<CallBindings> nested;
-		};
-
-		vector<ArgumentBinding> &Slots(FunctionExpression &call) {
-			// A reference to the sole FROM alias can be written with or without the qualifier.
-			if (!select.from_table || select.from_table->alias.empty() ||
-			    select.from_table->type == TableReferenceType::JOIN) {
-				return slots[call];
-			}
-			auto copy = call.Copy();
-			for (auto &arg : copy->Cast<FunctionExpression>().GetArgumentsMutable()) {
-				if (arg.GetExpression().GetExpressionClass() != ExpressionClass::COLUMN_REF) {
-					continue;
-				}
-				auto &names = arg.GetExpressionMutable()->Cast<ColumnRefExpression>().ColumnNamesMutable();
-				if (names.size() == 2 && names[0] == select.from_table->alias) {
-					names.erase(names.begin());
-				}
-			}
-			keys.push_back(std::move(copy));
-			return slots[*keys.back()];
-		}
-
-		const SelectNode &select;
-		vector<unique_ptr<ParsedExpression>> keys;
-		parsed_expression_map_t<vector<ArgumentBinding>> slots;
-	};
-
 	using ArrowVisitor = std::function<void(FunctionExpression &, idx_t)>;
 
 	static void VisitArrows(ParsedExpression &expr, const ArrowVisitor &visit) {
@@ -465,7 +430,7 @@ private:
 
 	void PreserveUnusedCTEs(QueryNode &node) {
 		for (auto &cte : node.cte_map.map) {
-			vector<ArrowBinding> pending;
+			vector<StoredArrowBinding> pending;
 			bool bound = false;
 			if (!cte.second->query_node) {
 				continue;
@@ -487,96 +452,40 @@ private:
 		}
 	}
 
-	void ShareBindings(ParsedExpression &expr, CallBindings &calls) {
-		if (expr.GetExpressionClass() == ExpressionClass::FUNCTION) {
-			auto &call = expr.Cast<FunctionExpression>();
-			auto &args = call.GetArgumentsMutable();
-			for (idx_t i = 0; i < args.size(); i++) {
-				auto &child = *args[i].GetExpressionMutable();
-				if (child.GetExpressionClass() != ExpressionClass::LAMBDA) {
-					continue;
-				}
-				auto &slots = calls.Slots(call);
-				slots.resize(args.size());
-				auto &slot = slots[i];
-				if (child.Cast<LambdaExpression>().GetLambdaSyntaxType() == LambdaSyntaxType::SINGLE_ARROW_STORAGE) {
-					auto &selected = bindings.at(args[i]);
-					if (selected->has_value()) {
-						slot.selected = selected;
-					} else if (slot.selected) {
-						selected = slot.selected;
-					}
-				}
-				// A repeated lambda body can share readings only under the same enclosing call and argument.
-				if (!slot.nested) {
-					slot.nested = make_uniq<CallBindings>(calls.select);
-				}
-				ShareBindings(child, *slot.nested);
-			}
-		}
-		ParsedExpressionIterator::EnumerateChildren(expr, [&](ParsedExpression &child) {
-			if (expr.GetExpressionClass() != ExpressionClass::FUNCTION ||
-			    child.GetExpressionClass() != ExpressionClass::LAMBDA) {
-				ShareBindings(child, calls);
-			}
-		});
-	}
-
-	void ShareBindings(QueryNode &node) {
-		if (node.type != QueryNodeType::SELECT_NODE) {
-			return;
-		}
-		// A group can supply the projection, which in turn can supply ORDER BY.
-		// Equal calls in different SELECTs can have different column types.
-		auto &select = node.Cast<SelectNode>();
-		CallBindings calls(select);
-		auto share = [&](ParsedExpression &expr) {
-			ShareBindings(expr, calls);
-		};
-		for (auto &expr : select.groups.group_expressions) {
-			share(*expr);
-		}
-		for (auto &expr : select.select_list) {
-			share(*expr);
-		}
-		if (select.having) {
-			share(*select.having);
-		}
-		if (select.qualify) {
-			share(*select.qualify);
-		}
-		ParsedExpressionIterator::EnumerateQueryNodeModifiers(
-		    node, [&](unique_ptr<ParsedExpression> &expr) { share(*expr); });
-	}
-
 	void BindArrows() {
 		auto track = [&](FunctionExpression &call, idx_t index) {
 			auto &arg = call.GetArgumentsMutable()[index];
 			bindings[arg] = arg.TrackStoredLambda();
 		};
-		if (info->type == CatalogType::VIEW_ENTRY) {
+		if (info && info->type == CatalogType::VIEW_ENTRY) {
 			auto &view = info->Cast<CreateViewInfo>();
 			VisitArrows(*view.query->node, track);
 			vector<LogicalType> types;
 			vector<Identifier> names;
-			Binder::BindView(context, *view.query, catalog.GetName(), schema_path, nullptr, view.aliases, types, names);
-			if (std::all_of(bindings.begin(), bindings.end(),
-			                [](const auto &entry) { return entry.second->has_value(); })) {
-				return;
+			StoredArrowMatches matches;
+			Binder::BindView(context, *view.query, catalog.GetName(), schema_path, nullptr, view.aliases, types, names,
+			                 nullptr, matches);
+			// ORDER BY can reference a projection that in turn references a group. Resolve sources first.
+			for (auto it = matches.rbegin(); it != matches.rend(); ++it) {
+				if (!it->first->has_value()) {
+					*it->first = *it->second;
+				}
 			}
-			ParsedExpressionIterator::EnumerateQueryNodes(*view.query->node, [&](QueryNode &node) {
-				ShareBindings(node);
-				PreserveUnusedCTEs(node);
-			});
+			ParsedExpressionIterator::EnumerateQueryNodes(*view.query->node,
+			                                              [&](QueryNode &node) { PreserveUnusedCTEs(node); });
 		} else if (current_check) {
-			auto &table = info->Cast<CreateTableInfo>();
 			VisitArrows(*current_check->expression, track);
-			binder->BindConstraint(*current_check, table.GetTableName(), table.columns);
+			if (current_table) {
+				binder->BindConstraint(*current_check, current_table->name, current_table->GetColumns());
+			} else {
+				auto &table = info->Cast<CreateTableInfo>();
+				binder->BindConstraint(*current_check, table.GetTableName(), table.columns);
+			}
 		} else if (current_default) {
 			VisitArrows(current_default->DefaultValueMutable(), track);
 			vector<unique_ptr<Expression>> defaults;
 			binder->BindDefaultValue(*current_default, defaults, catalog.GetName().GetIdentifierName(), schema_path);
-		} else if (info->type == CatalogType::INDEX_ENTRY) {
+		} else if (info && info->type == CatalogType::INDEX_ENTRY) {
 			auto &index = info->Cast<CreateIndexInfo>();
 			auto &table = Catalog::GetEntry<TableCatalogEntry>(context, index.GetQualifiedName().WithName(index.table));
 			auto &columns = table.GetColumns();
@@ -597,15 +506,18 @@ private:
 	}
 
 	bool BindStoredArrow(FunctionArgument &argument) {
-		if (!info || argument.GetExpression().Cast<LambdaExpression>().GetLambdaSyntaxType() !=
-		                 LambdaSyntaxType::SINGLE_ARROW_STORAGE) {
+		if ((!info && !current_check && !current_default) ||
+		    argument.GetExpression().Cast<LambdaExpression>().GetLambdaSyntaxType() !=
+		        LambdaSyntaxType::SINGLE_ARROW_STORAGE) {
 			return false;
 		}
 		if (!bindings.count(argument)) {
 			try {
 				BindArrows();
 			} catch (const std::exception &ex) {
-				if (for_export || Exception::InvalidatesTransaction(ErrorData(ex).Type())) {
+				const auto type = ErrorData(ex).Type();
+				if (for_export || (Exception::InvalidatesTransaction(type) && type != ExceptionType::IO &&
+				                   type != ExceptionType::INVALID_INPUT)) {
 					throw;
 				}
 				// Discard partial binding results for invalidated views.
@@ -714,9 +626,10 @@ private:
 	vector<Identifier> schema_path;
 	optional_ptr<CreateInfo> info;
 	bool for_export;
-	reference_map_t<FunctionArgument, ArrowBinding> bindings;
+	reference_map_t<FunctionArgument, StoredArrowBinding> bindings;
 	optional_ptr<ColumnDefinition> current_default;
 	optional_ptr<CheckConstraint> current_check;
+	optional_ptr<TableCatalogEntry> current_table;
 	optional_ptr<const MacroFunction> macro;
 	shared_ptr<Binder> binder;
 	unique_ptr<ColumnQualifier> qualifier;
@@ -725,6 +638,54 @@ private:
 };
 
 } // namespace
+
+void Binder::MatchStoredArrows(const ParsedExpression &reference, const ParsedExpression &source) {
+	auto matches = global_binder_state->stored_arrow_matches;
+	if (!matches) {
+		return;
+	}
+	// These expressions matched after qualification. Pair their tracked arguments by occurrence.
+	auto collect = [](const ParsedExpression &expr, vector<StoredArrowBinding> &result, auto &self) -> void {
+		if (expr.GetExpressionClass() == ExpressionClass::FUNCTION) {
+			for (auto &arg : expr.Cast<FunctionExpression>().GetArguments()) {
+				if (arg.stored_lambda) {
+					result.push_back(arg.stored_lambda);
+				}
+			}
+		}
+		ParsedExpressionIterator::EnumerateChildren(expr,
+		                                            [&](const ParsedExpression &child) { self(child, result, self); });
+	};
+	vector<StoredArrowBinding> references, sources;
+	collect(reference, references, collect);
+	collect(source, sources, collect);
+	if (references.size() == sources.size()) {
+		for (idx_t i = 0; i < references.size(); i++) {
+			matches->emplace_back(references[i], sources[i]);
+		}
+	}
+}
+
+string LegacyNamedLambda::CheckToSQL(ClientContext &context, TableCatalogEntry &table, const CheckConstraint &check) {
+	if (table.internal) {
+		return check.expression->ToString();
+	}
+	CheckConstraint copy(check.expression->Copy());
+	StoredLambdaSQLRewrite rewrite(context, table.ParentCatalog(), table.ParentSchema().GetSchemaPath());
+	rewrite.VisitCheck(copy, table);
+	return copy.expression->ToString();
+}
+
+string LegacyNamedLambda::DefaultToSQL(ClientContext &context, TableCatalogEntry &table,
+                                       const ColumnDefinition &column) {
+	if (table.internal) {
+		return column.DefaultValue().ToString();
+	}
+	auto copy = column.Copy();
+	StoredLambdaSQLRewrite rewrite(context, table.ParentCatalog(), table.ParentSchema().GetSchemaPath());
+	rewrite.VisitDefault(copy);
+	return copy.DefaultValue().ToString();
+}
 
 string LegacyNamedLambda::ExpressionToSQL(ClientContext &context, CatalogEntry &entry,
                                           const ParsedExpression &expression) {

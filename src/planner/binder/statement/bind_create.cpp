@@ -360,8 +360,10 @@ void Binder::SetCatalogLookupCallback(catalog_entry_callback_t callback) {
 void Binder::BindView(ClientContext &context, const SelectStatement &stmt, const Identifier &catalog_name,
                       const vector<Identifier> &schema_path, optional_ptr<LogicalDependencyList> dependencies,
                       const vector<Identifier> &aliases, vector<LogicalType> &result_types,
-                      vector<Identifier> &result_names, optional_ptr<const StorageManager> stored_in) {
+                      vector<Identifier> &result_names, optional_ptr<const StorageManager> stored_in,
+                      optional_ptr<StoredArrowMatches> matches) {
 	auto view_binder = Binder::CreateBinder(context);
+	view_binder->global_binder_state->stored_arrow_matches = matches;
 	auto &catalog = Catalog::GetCatalog(context, catalog_name);
 
 	if (dependencies) {
