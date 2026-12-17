@@ -136,7 +136,7 @@ idx_t DictFSSTAnalyzeState::StoredLength(idx_t length) const {
 
 idx_t DictFSSTAnalyzeState::SegmentCharge(idx_t required_space) const {
 	// a segment above the limit is written to a block of its own whose remainder is lost, a smaller one is packed
-	// with other segments, see PartialBlockManager::RetainOrFlush
+	// with other segments, see PartialBlockManager::RetainPartialBlock
 	if (required_space > info.GetCompactionFlushLimit()) {
 		return info.GetBlockSize();
 	}
