@@ -375,6 +375,17 @@ void ShreddedGroupView::Build(Vector &group) {
 	}
 }
 
+optional_ptr<const string_t> ShreddedGroupView::GetBinaryValue(idx_t row) const {
+	if (!value) {
+		return nullptr;
+	}
+	auto entry = (*value)[row];
+	if (!entry.IsValid()) {
+		return nullptr;
+	}
+	return &entry.GetValue();
+}
+
 //===--------------------------------------------------------------------===//
 // ParquetVariantIterator
 //===--------------------------------------------------------------------===//
@@ -420,20 +431,15 @@ ParquetVariantNode ParquetVariantIterator::ResolveGroup(const ShreddedGroupView 
 				//! (Partially) shredded object - the binary 'value', if present, holds the leftover fields
 				const_data_ptr_t overlay = nullptr;
 				const_data_ptr_t overlay_end = nullptr;
-				if (view.value) {
-					auto value_entry = (*view.value)[index];
-					if (value_entry.IsValid()) {
-						auto &overlay_blob = value_entry.GetValueUnsafe();
-						auto overlay_data = const_data_ptr_cast(overlay_blob.GetData());
-						overlay_end = overlay_data + overlay_blob.GetSize();
-						CheckBinaryRead(overlay_data, 1, overlay_end);
-						if (VariantValueMetadata::FromHeaderByte(overlay_data[0]).basic_type !=
-						    VariantBasicType::OBJECT) {
-							throw InvalidInputException(
-							    "Partially shredded objects have to encode Object Variants in the 'value'");
-						}
-						overlay = overlay_data;
+				if (auto blob = view.GetBinaryValue(index)) {
+					auto overlay_data = const_data_ptr_cast(blob->GetData());
+					overlay_end = overlay_data + blob->GetSize();
+					CheckBinaryRead(overlay_data, 1, overlay_end);
+					if (VariantValueMetadata::FromHeaderByte(overlay_data[0]).basic_type != VariantBasicType::OBJECT) {
+						throw InvalidInputException(
+						    "Partially shredded objects have to encode Object Variants in the 'value'");
 					}
+					overlay = overlay_data;
 				}
 				return ParquetVariantNode::MakeShredded(*this, view, index, overlay, overlay_end);
 			}
@@ -443,20 +449,16 @@ ParquetVariantNode ParquetVariantIterator::ResolveGroup(const ShreddedGroupView 
 	}
 
 	//! No (valid) shredded value - fall back to the binary 'value'
-	if (view.value) {
-		auto value_entry = (*view.value)[index];
-		if (value_entry.IsValid()) {
-			auto &value_blob = value_entry.GetValueUnsafe();
-			auto data = const_data_ptr_cast(value_blob.GetData());
-			auto end = data + value_blob.GetSize();
-			CheckBinaryRead(data, 1, end);
-			if (view.has_typed_value && view.kind == ParquetGroupKind::OBJECT &&
-			    VariantValueMetadata::FromHeaderByte(data[0]).basic_type == VariantBasicType::OBJECT) {
-				throw InvalidInputException(
-				    "When 'typed_value' for a shredded Object is NULL, 'value' can not contain an Object value");
-			}
-			return ParquetVariantNode::MakeBinary(*this, data, end);
+	if (auto blob = view.GetBinaryValue(index)) {
+		auto data = const_data_ptr_cast(blob->GetData());
+		auto end = data + blob->GetSize();
+		CheckBinaryRead(data, 1, end);
+		if (view.has_typed_value && view.kind == ParquetGroupKind::OBJECT &&
+		    VariantValueMetadata::FromHeaderByte(data[0]).basic_type == VariantBasicType::OBJECT) {
+			throw InvalidInputException(
+			    "When 'typed_value' for a shredded Object is NULL, 'value' can not contain an Object value");
 		}
+		return ParquetVariantNode::MakeBinary(*this, data, end);
 	}
 	return ParquetVariantNode::MakeMissing();
 }

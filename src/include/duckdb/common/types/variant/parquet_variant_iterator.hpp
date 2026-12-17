@@ -54,6 +54,9 @@ struct ShreddedGroupView {
 
 	//! Build the view recursively from a group Vector
 	DUCKDB_API void Build(Vector &group);
+
+	//! The binary 'value' at 'row' - nullptr when the column is omitted or the entry is NULL
+	DUCKDB_API optional_ptr<const string_t> GetBinaryValue(idx_t row) const;
 };
 
 class ParquetVariantIterator;
