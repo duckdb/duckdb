@@ -1131,7 +1131,7 @@ private:
 		sel.Initialize(result_sel);
 	}
 
-	optional_ptr<PrefixRangeFilter> filter;
+	optional_ptr<const PrefixRangeFilter> filter;
 	PrefixRangeFilterMode mode;
 	SelectionBuffer matches;
 	SelectionBuffer results;

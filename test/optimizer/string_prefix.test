@@ -65,11 +65,16 @@ SELECT (left(s, NULL) = 'abc') FROM (VALUES ('abc')) t(s);
 ----
 NULL
 
-# left rejects substring lengths above the supported range, so don't rewrite those
-statement error
+# a count above the supported character range covers any string and compares the entire string
+query I
 SELECT * FROM (VALUES ('a')) t(s) WHERE left(s, 4294967296) = 'a';
 ----
-Out of Range Error: Substring length outside of supported range
+a
+
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM t WHERE left(s, 4294967296) = '09999000';
+----
+analyzed_plan	<REGEX>:.*s = '09999000'.*Row Groups Scanned: 1 / 82.*
 
 # ---- substring ----
 

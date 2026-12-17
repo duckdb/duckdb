@@ -170,10 +170,7 @@ idx_t ChunkVectorInfo::TemplatedGetSelVector(const SnapshotView &view, optional_
 					}
 					continue;
 				}
-				// deleted rows are often scattered, so a branch per row mispredicts
-				for (idx_t i = base; i < entry_end; i++) {
-					sel_vector->AppendIf(count, i, !ValidityMask::RowIsValid(entry, i - base));
-				}
+				sel_vector->AppendFromMask(count, base, ~entry, entry_end - base);
 			}
 			return count;
 		}
