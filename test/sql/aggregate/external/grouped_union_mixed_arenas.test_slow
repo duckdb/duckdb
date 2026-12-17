@@ -191,3 +191,17 @@ SELECT count(*), sum(length(fs)), sum(bit_count(b)) FROM (
 ) groups;
 ----
 analyzed_plan	<REGEX>:(?s).*"type": "HASH_GROUP_BY".*"total_bytes_spilled": 0.*
+
+# One more worker than scans should not multiply the number of resident aggregate tables.
+statement ok
+SET threads=4;
+
+query II
+EXPLAIN ANALYZE (FORMAT JSON)
+SELECT count(*), sum(length(fs)), sum(bit_count(b)) FROM (
+    SELECT k, first(s) AS fs, bitstring_agg((k % 4096)::INTEGER, 0, 4095) AS b
+    FROM (SELECT * FROM file_rows UNION ALL SELECT * FROM file_rows UNION ALL SELECT * FROM file_rows) t
+    GROUP BY k
+) groups;
+----
+analyzed_plan	<REGEX>:(?s).*"type": "HASH_GROUP_BY".*"total_bytes_spilled": 0.*

@@ -21,6 +21,9 @@ public:
 	void Schedule() override;
 	bool AutoFinishWithoutTasks() const override;
 	void FinishEvent() override;
+
+	//! Independent scan pipelines released by the same initialization event.
+	idx_t scan_count = 1;
 };
 
 } // namespace duckdb

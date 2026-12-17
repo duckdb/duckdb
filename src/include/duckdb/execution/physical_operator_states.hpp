@@ -113,6 +113,11 @@ public:
 		return reinterpret_cast<const TARGET &>(*this);
 	}
 
+	//! Called before starting a surplus scan task when independent pipelines share this sink.
+	virtual bool CanStartAdditionalScan() {
+		return true;
+	}
+
 	virtual idx_t MaxThreads(idx_t source_max_threads) {
 		return source_max_threads;
 	}

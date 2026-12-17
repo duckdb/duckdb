@@ -379,6 +379,20 @@ void Pipeline::Schedule(shared_ptr<Event> &event) {
 	}
 }
 
+class AdditionalScanTask : public PipelineTask {
+public:
+	using PipelineTask::PipelineTask;
+
+	TaskExecutionResult ExecuteTask(TaskExecutionMode mode) override {
+		// A resumed task owns local state and must always run to completion.
+		if (!pipeline_executor && !pipeline.GetSink()->sink_state->CanStartAdditionalScan()) {
+			event->FinishTask();
+			return TaskExecutionResult::TASK_FINISHED;
+		}
+		return PipelineTask::ExecuteTask(mode);
+	}
+};
+
 bool Pipeline::LaunchScanTasks(shared_ptr<Event> &event, idx_t max_threads) {
 	// split the scan up into parts and schedule the parts
 	if (max_threads <= 1) {
@@ -386,10 +400,17 @@ bool Pipeline::LaunchScanTasks(shared_ptr<Event> &event, idx_t max_threads) {
 		return false;
 	}
 
-	// launch a task for every thread
+	// Give each independent scan a share of the workers and let the sink admit extra tasks at execution time.
+	const auto scans = event->Cast<PipelineEvent>().scan_count;
+	const auto workers = TaskScheduler::GetScheduler(executor.context).NumberOfThreads();
+	const auto initial_tasks = scans > 1 ? MaxValue<idx_t>(1, workers / scans) : max_threads;
 	vector<shared_ptr<Task>> tasks;
 	for (idx_t i = 0; i < max_threads; i++) {
-		tasks.push_back(make_uniq<PipelineTask>(*this, event));
+		if (i < initial_tasks) {
+			tasks.push_back(make_uniq<PipelineTask>(*this, event));
+		} else {
+			tasks.push_back(make_uniq<AdditionalScanTask>(*this, event));
+		}
 	}
 	event->SetTasks(std::move(tasks));
 	return true;
