@@ -2210,6 +2210,12 @@ TEST_CASE("A spilled cache block that is in use is skipped when room is made", "
 		auto lock = other->GetMemory().GetLock();
 		unloaded_other = TryUnload(*other, lock);
 	});
+	// The writer holds the lock of its block from before the write until after it. Once it has that lock, give
+	// it the time to reach the lock of the cache block: the test also passes if it did not get there yet.
+	while (other->GetMemory().TryGetLock().owns_lock()) {
+		std::this_thread::yield();
+	}
+	std::this_thread::sleep_for(std::chrono::milliseconds(50));
 	release.set_value();
 	holder.join();
 	writer.join();
@@ -2218,6 +2224,45 @@ TEST_CASE("A spilled cache block that is in use is skipped when room is made", "
 	REQUIRE(first_kept);
 	REQUIRE(unloaded_other);
 	REQUIRE(!first->GetMemory().CanReload());
+}
+
+TEST_CASE("A required write can use the room of a cache block that is read back meanwhile", "[external_file_cache]") {
+	auto directory = TestCreatePath("efc_read_back_meanwhile");
+	TestDeleteDirectory(directory);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE(!con.Query("SET temp_directory='" + directory + "'")->HasError());
+	REQUIRE(!con.Query("SET external_file_cache_spill=true")->HasError());
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	idx_t failed = 0;
+	for (idx_t i = 0; i < 1000; i++) {
+		manager.SetSwapLimit(optional_idx());
+		auto cache_block =
+		    ExternalFileCache::AllocateCacheBuffer(manager, CACHING_TEST_REMOTE_PREFIX + "meanwhile", 1024 * 1024)
+		        .GetBlockHandle();
+		{
+			auto lock = cache_block->GetMemory().GetLock();
+			cache_block->GetMemory().Unload(lock);
+		}
+		// the spilled cache block fills the temporary directory
+		manager.SetSwapLimit(optional_idx(manager.GetUsedSwap()));
+		// a block of the grouped temporary files is spilled while another thread reads the cache block back
+		auto required_block =
+		    manager.Allocate(MemoryTag::IN_MEMORY_TABLE, manager.GetBlockSize(), false).GetBlockHandle();
+		atomic<bool> start(false);
+		std::thread reader([&]() {
+			while (!start) {
+			}
+			manager.Pin(cache_block);
+		});
+		{
+			auto lock = required_block->GetMemory().GetLock();
+			start = true;
+			failed += !TryUnload(*required_block, lock);
+		}
+		reader.join();
+	}
+	REQUIRE(failed == 0);
 }
 
 #ifndef _WIN32
