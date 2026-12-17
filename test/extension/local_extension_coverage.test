@@ -96,6 +96,34 @@ SELECT contains(loaded_extensions(), 'loadable_extension_demo_double')
 ----
 true
 
+statement ok
+SET extension_directories = [replace('{TEST_DIR}/relative_install', '{WORKING_DIRECTORY}', '.')]
+
+statement ok
+INSTALL '{BUILD_DIRECTORY}/test/extension/explicit_extension_schema.duckdb_extension'
+
+# A later directory that cannot be parsed is not reached, because the second one has the extension.
+statement ok
+SET extension_directories = [replace('{TEST_DIR}/relative_missing', '{WORKING_DIRECTORY}', '.'), replace('{TEST_DIR}/relative_install', '{WORKING_DIRECTORY}', '.'), 'file://server/share']
+
+statement ok
+LOAD explicit_extension_schema
+
+# duckdb_extensions() prepares every directory, so it only gets the valid ones.
+statement ok
+SET extension_directories = [replace('{TEST_DIR}/relative_missing', '{WORKING_DIRECTORY}', '.'), replace('{TEST_DIR}/relative_install', '{WORKING_DIRECTORY}', '.')]
+
+query I
+SELECT loaded FROM duckdb_extensions() WHERE extension_name = 'explicit_extension_schema'
+----
+true
+
+# The error names the absolute path of the first directory.
+statement error
+LOAD loadable_extension_demo_missing
+----
+<REGEX>:.*Extension "(/|[A-Za-z]:).*relative_missing.*" not found.*
+
 # Test extensions are unsigned. Rejecting one exercises the complete buffer-signature path without installing it.
 statement ok
 SET extension_directory = '{TEST_DIR}/signature_check'
