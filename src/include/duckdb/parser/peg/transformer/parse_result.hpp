@@ -8,9 +8,9 @@
 #include "duckdb/common/string.hpp"
 #include "duckdb/common/types/blob.hpp"
 #include "duckdb/common/types/string_type.hpp"
-#include "duckdb/parser/expression/cast_expression.hpp"
-#include "duckdb/parser/expression/constant_expression.hpp"
-#include "duckdb/parser/parsed_expression.hpp"
+#include "duckdb/common/query_location.hpp"
+#include "duckdb/common/string_util.hpp"
+#include "duckdb/common/exception/parser_exception.hpp"
 #include "duckdb/parser/peg/special_string_utils.hpp"
 #include "duckdb/parser/peg/token_type.hpp"
 #include "duckdb/common/windows_undefs.hpp"
@@ -63,6 +63,7 @@ inline string TokenTypeToString(TokenType type) {
 }
 
 class PEGTransformer; // Forward declaration
+class ParsedExpression;
 struct CompiledGrammarRule;
 class Matcher;
 
@@ -595,21 +596,8 @@ public:
 		return escaped_result;
 	}
 
-	virtual unique_ptr<ParsedExpression> ToExpression() {
-		switch (string_type) {
-		case SpecialStringCharacter::STANDARD:
-		case SpecialStringCharacter::ESCAPE_STRING:
-			return ConstantExpression::String(result);
-		case SpecialStringCharacter::NATIONAL_STRING:
-			return make_uniq<CastExpression>(LogicalType::VARCHAR, ConstantExpression::String(result));
-		case SpecialStringCharacter::HEXADECIMAL_STRING:
-			// result contains raw hex digits (e.g. "FF" for X'FF')
-			return ConstantExpression::Hex(result);
-		case SpecialStringCharacter::BIT_STRING:
-			return ConstantExpression::Bit(result);
-		}
-		return ConstantExpression::String(result);
-	}
+	//! The literal as an expression. Defined with the transformer: the matcher does not build expressions
+	DUCKDB_API unique_ptr<ParsedExpression> ToExpression();
 
 	string result;
 
