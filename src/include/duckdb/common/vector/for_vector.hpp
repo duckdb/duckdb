@@ -12,8 +12,8 @@
 
 namespace duckdb {
 
-//! A FOR vector is a flat vector whose first rows are stored at a narrower unsigned width than the logical type, with
-//! a known maximum. Flatten() widens the payload in place, so code that does not know FOR stays correct; widening
+//! A FOR vector is a flat vector whose first rows are stored at an unsigned width no wider than the logical type,
+//! with a known maximum. Flatten() widens the payload in place, so code that does not know FOR stays correct; widening
 //! sets a cooldown that keeps the producer from narrowing that column for a while.
 struct ForVector {
 	static constexpr uint16_t COOLDOWN = 64;

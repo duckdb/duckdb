@@ -97,6 +97,31 @@ void StandardVectorBuffer::VerifyInternal(const LogicalType &type, const Selecti
 			throw InternalException("Count %d out of range for capacity %d", count, Capacity());
 		}
 	}
+	if (vector_type == VectorType::FOR_VECTOR) {
+		// every referenced row is stored, at a width no wider than the logical one, and within the maximum
+		const auto stored_size = GetTypeIdSize(for_payload.stored_type);
+		if (stored_size == 0 || stored_size > type_size || for_payload.count > Capacity()) {
+			throw InternalException("FOR payload stores %d rows at %d bytes in a %d-byte vector of capacity %d",
+			                        for_payload.count, stored_size, type_size, Capacity());
+		}
+		for (idx_t i = 0; i < count; i++) {
+			const auto row = sel.IsSet() ? sel.get_index(i) : i;
+			if (row >= for_payload.count) {
+				throw InternalException("FOR vector row %d is beyond its %d stored rows", row, for_payload.count);
+			}
+			if (!validity.RowIsValid(row)) {
+				continue;
+			}
+			const auto stored = data_ptr + row * stored_size;
+			const uint64_t value = stored_size == 1   ? Load<uint8_t>(stored)
+			                       : stored_size == 2 ? Load<uint16_t>(stored)
+			                       : stored_size == 4 ? Load<uint32_t>(stored)
+			                                          : Load<uint64_t>(stored);
+			if (value > for_payload.max) {
+				throw InternalException("FOR vector row %d holds %d above its maximum %d", row, value, for_payload.max);
+			}
+		}
+	}
 	if (type.id() == LogicalTypeId::VARCHAR) {
 		// verify the strings themselves - this catches entries a producer left uninitialized
 		// only for actual VARCHAR: BLOB/BIT/VARINT/aggregate states share the physical type but are not UTF8

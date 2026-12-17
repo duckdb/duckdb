@@ -13,9 +13,10 @@
 
 namespace duckdb {
 
-//! State of a FOR vector: the first count rows of a flat buffer are stored at a narrower unsigned width
+//! State of a FOR vector: the first count rows of a flat buffer are stored at an unsigned width no wider than the
+//! logical one. The fields hold only while the vector is FOR.
 struct ForPayload {
-	//! Width the rows are stored at; INVALID while the vector is not FOR
+	//! Width the rows are stored at
 	PhysicalType stored_type = PhysicalType::INVALID;
 	//! Upper bound of every stored value
 	uint64_t max = 0;
