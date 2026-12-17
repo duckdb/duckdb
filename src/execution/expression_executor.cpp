@@ -208,8 +208,17 @@ bool ExpressionExecutor::TryEvaluateScalar(Context &context, const Expression &e
 	}
 }
 
+//! Whether the vector has the type of the expression. A lambda has no value of its own: its vector holds the
+//! captures as a TUPLE instead
+static bool ResultTypeMatches(const Expression &expr, const Vector &result) {
+	if (expr.GetReturnType().id() == LogicalTypeId::LAMBDA) {
+		return result.GetType().id() == LogicalTypeId::TUPLE;
+	}
+	return result.GetType().id() == expr.GetReturnType().id();
+}
+
 void ExpressionExecutor::Verify(const Expression &expr, Vector &vector, idx_t count) {
-	D_ASSERT(expr.GetReturnType().id() == vector.GetType().id());
+	D_ASSERT(ResultTypeMatches(expr, vector));
 	vector.Verify();
 	if (expr.GetVerificationStats()) {
 		expr.GetVerificationStats()->Verify(vector, count);
@@ -218,12 +227,11 @@ void ExpressionExecutor::Verify(const Expression &expr, Vector &vector, idx_t co
 		Vector::DebugTransformToDictionary(vector);
 	}
 	if (debug_vector_verification == DebugVectorVerification::VARIANT_VECTOR) {
-		// LAMBDA is not a value - its slot only holds a placeholder, so there is nothing to round-trip;
 		// VARIANT holds decimals of at most 38 digits
 		if (TypeVisitor::Contains(vector.GetType(), [](const LogicalType &type) {
 			    if (type.IsJSONType() || type.id() == LogicalTypeId::VARIANT || type.id() == LogicalTypeId::UNION ||
 			        type.id() == LogicalTypeId::ENUM || type.id() == LogicalTypeId::TYPE ||
-			        type.id() == LogicalTypeId::TUPLE || type.id() == LogicalTypeId::LAMBDA) {
+			        type.id() == LogicalTypeId::TUPLE) {
 				    return true;
 			    }
 			    if (type.id() == LogicalTypeId::DECIMAL && DecimalType::GetWidth(type) > Decimal::MAX_WIDTH_INT128) {
@@ -313,7 +321,7 @@ void ExpressionExecutor::Execute(const Expression &expr, ExpressionState *state,
 	if (count == 0) {
 		return;
 	}
-	if (result.GetType().id() != expr.GetReturnType().id()) {
+	if (!ResultTypeMatches(expr, result)) {
 		throw InternalException(
 		    "ExpressionExecutor::Execute called with a result vector of type %s that does not match expression type %s",
 		    result.GetType(), expr.GetReturnType());

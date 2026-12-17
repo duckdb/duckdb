@@ -403,10 +403,9 @@ jobs:
        - name: Dependencies
          shell: bash
          run: |
-           python scripts/ci/retry.py -- choco install \
-             ccache \
-             make \
-             --no-progress
+           python scripts/ci/retry.py -- choco install make --no-progress
+           python scripts/ci/retry.py -- choco install ccache --no-progress ||
+             echo "ccache install failed, building without it"
 
        - uses: ./.github/actions/ccache-action
 
@@ -431,8 +430,12 @@ jobs:
            make --version
            where ninja
            ninja --version
-           where ccache
-           ccache --version
+           # ccache is optional, without it the build runs uncached
+           if where ccache; then
+             ccache --version
+           else
+             echo "ccache not found, building without it"
+           fi
            where g++
            g++ --version
            echo %PATH%

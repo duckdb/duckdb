@@ -731,6 +731,11 @@ static LogicalTypeComparisonResult RequiresCast(const LogicalType &source_type, 
 	if (source_type == target_type) {
 		return LogicalTypeComparisonResult::IDENTICAL_TYPE;
 	}
+	// the children decide only for plain nested types and targets with ANY, not for types with extension info
+	if ((source_type.HasExtensionInfo() || target_type.HasExtensionInfo()) &&
+	    !TypeVisitor::Contains(target_type, LogicalTypeId::ANY)) {
+		return LogicalTypeComparisonResult::DIFFERENT_TYPES;
+	}
 	if (source_type.id() == LogicalTypeId::LIST && target_type.id() == LogicalTypeId::LIST) {
 		return RequiresCast(ListType::GetChildType(source_type), ListType::GetChildType(target_type));
 	}
@@ -748,6 +753,9 @@ static LogicalTypeComparisonResult RequiresCast(const LogicalType &source_type, 
 //! type that still contains ANY - ANY has no physical representation, so building such a vector throws. This happens
 //! e.g. when an ARRAY argument fills a LIST(ANY) parameter (the file list of the multi-file readers).
 static LogicalType ResolveAnyInParameterType(const LogicalType &target, const LogicalType &source) {
+	if (!TypeVisitor::Contains(target, LogicalTypeId::ANY)) {
+		return target;
+	}
 	if (target.id() == LogicalTypeId::ANY) {
 		return source;
 	}
@@ -1037,7 +1045,7 @@ void FunctionBinder::CastToFunctionArguments(const Identifier &function_name, ve
 			throw ParameterNotResolvedException();
 		}
 		target_type.Verify();
-		// don't cast lambda children, their slot only ever holds a placeholder
+		// don't cast lambda children, their slot holds the captures of the lambda
 		if (children[i]->GetReturnType().id() == LogicalTypeId::LAMBDA) {
 			continue;
 		}

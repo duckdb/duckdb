@@ -568,9 +568,8 @@ TableFunction ReadCSVTableFunction::GetMultiFileFunction(Identifier name) {
 	TableFunctionMultiFileSettings settings;
 	settings.glob_input = FileGlobInput(FileGlobOptions::FALLBACK_GLOB, "csv");
 	settings.reader_type = "CSV";
-	// like read_csv, the schema is determined by combining the schemas of up to "files_to_sniff" files
-	settings.maximum_sample_files = 10;
-	settings.sample_files_parameter = "files_to_sniff";
+	// the schema is determined by combining the schemas of up to "maximum_sample_files" files
+	settings.maximum_sample_files = 32;
 	// the schemas of the sampled files are reconciled with one another - every file must have every column
 	settings.sampled_schema_is_union = false;
 	settings.combine_schema = ReadSingleCSVFileCombineSchema;
@@ -582,7 +581,12 @@ TableFunction ReadCSVTableFunction::GetMultiFileFunction(Identifier name) {
 	// the scanner converts to the types the scan asks for while parsing, rather than casting its output
 	settings.supports_cast_map = true;
 	settings.reports_bytes_scanned = true;
-	return TableFunctionMultiFileWrapper::CreateFunction(GetSingleFileFunction(), std::move(name), std::move(settings));
+	auto result =
+	    TableFunctionMultiFileWrapper::CreateFunction(GetSingleFileFunction(), std::move(name), std::move(settings));
+	// deprecated alias of "maximum_sample_files", only accepted by the CSV reader
+	result.GetSignature().ExtendTypedKwargs(
+	    [](TypedKwargs &options) { options.Add("files_to_sniff", LogicalType::BIGINT); });
+	return result;
 }
 
 } // namespace duckdb
