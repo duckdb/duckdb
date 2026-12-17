@@ -990,7 +990,8 @@ TEST_CASE("V2 virtual file system: a file system without pipes cannot report one
 
 	// The file stat reports a pipe for a file system that said it has none.
 	auto text = VfsQueryError(fx.conn, "SELECT * FROM read_csv('mem://data/a.csv')");
-	REQUIRE(text.find("as a pipe, but the file system declared VFS_PROPERTY_HAS_PIPES false") != std::string::npos);
+	REQUIRE(text.find("The file stat callback reported") != std::string::npos);
+	REQUIRE(text.find("declared VFS_PROPERTY_HAS_PIPES false") != std::string::npos);
 	// So does the path stat, which an existence check without a glob reaches.
 	auto fs = VfsEngineFs(fx.conn);
 	duckdb_v2_file_metadata_handle metadata = nullptr;
@@ -1020,8 +1021,14 @@ TEST_CASE("V2 virtual file system: a file system without pipes cannot open or li
 	mem.open_reports_pipe = false;
 	mem.glob_reports_pipe = true;
 	text = VfsQueryError(fx.conn, "SELECT * FROM read_csv('mem://data/a.csv')");
-	REQUIRE(text.find("The list or glob callback") != std::string::npos);
+	REQUIRE(text.find("The glob callback") != std::string::npos);
 	REQUIRE(text.find("VFS_PROPERTY_HAS_PIPES false") != std::string::npos);
+
+	// What a caller gives the open is what the engine knows when the open reports nothing.
+	mem.glob_reports_pipe = false;
+	mem.open_reports_metadata = false;
+	text = VfsQueryError(fx.conn, "SELECT * FROM read_csv([{'filename': 'mem://data/a.csv', 'type': 'pipe'}])");
+	REQUIRE(text.find("The metadata given to the open") != std::string::npos);
 }
 
 TEST_CASE("V2 virtual file system: an unknown property is rejected", "[capi_v2][vfs]") {

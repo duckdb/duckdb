@@ -309,8 +309,6 @@ protected:
 		auto flag_list = FlagList(flags);
 		// What a listing knew about the file and the caller's hints, for the callback to read.
 		auto metadata = CV2FileMetadata::FromOptions(file);
-		// The type in what the open is given comes from the entry of a listing or glob of this file system.
-		RequireNoPipe(metadata.data, file.path, "list or glob");
 		unique_ptr<CV2FileMetadata> reported;
 
 		auto err = VfsTryInvokeCallback([&](duckdb_v2_error_info_handle err) {
@@ -337,7 +335,10 @@ protected:
 		}
 
 		if (reported) {
-			RequireNoPipe(reported->data, file.path, "open");
+			RequireNoPipe(reported->data, file.path, "The open callback");
+		} else if (!cb.stat) {
+			// Then what the open was given is what the engine knows about the file.
+			RequireNoPipe(metadata.data, file.path, "The metadata given to the open");
 		}
 		auto handle = make_uniq<CV2VirtualFile>(*this, file.path, flags, std::move(info.data));
 		handle->op_info = SystemInfo(nullptr);
@@ -669,7 +670,7 @@ protected:
 			return false;
 		}
 		for (auto &entry : listing.entries) {
-			auto info = ToOpenFileInfo(entry);
+			auto info = ToOpenFileInfo(entry, "The list callback");
 			callback(info);
 		}
 		return true;
@@ -694,7 +695,7 @@ protected:
 			});
 			if (listing) {
 				for (auto &entry : listing->entries) {
-					result.push_back(ToOpenFileInfo(entry));
+					result.push_back(ToOpenFileInfo(entry, "The glob callback"));
 				}
 			}
 		} else if (!cb.stat_path || IsOpenable(StatPath(context, path))) {
@@ -729,7 +730,8 @@ private:
 		return info;
 	}
 
-	static OpenFileInfo ToOpenFileInfo(const CV2FileListing::Entry &entry) {
+	OpenFileInfo ToOpenFileInfo(const CV2FileListing::Entry &entry, const char *source) const {
+		RequireNoPipe(entry.metadata->data, entry.path, source);
 		OpenFileInfo info(entry.path);
 		info.extended_info = make_shared_ptr<ExtendedOpenFileInfo>();
 		entry.metadata->FillOptions(*info.extended_info);
@@ -827,7 +829,10 @@ private:
 				info.data.version_tag.clear();
 			}
 		}
-		RequireNoPipe(info.data, handle.path, cb.stat ? "file stat" : "open");
+		if (cb.stat) {
+			// Without it, the open checked what the handle holds.
+			RequireNoPipe(info.data, handle.path, "The file stat callback");
+		}
 		if (info.data.file_type != FileType::FILE_TYPE_FIFO) {
 			info.data.file_type = FileType::FILE_TYPE_REGULAR;
 		}
@@ -835,13 +840,13 @@ private:
 	}
 
 	//! A file system that declared it has no pipes must not report one: `IsPipe` already answered no for its paths.
-	void RequireNoPipe(const FileMetadata &metadata, const string &path, const char *callback) const {
+	void RequireNoPipe(const FileMetadata &metadata, const string &path, const char *source) const {
 		if (config.has_pipes || metadata.file_type != FileType::FILE_TYPE_FIFO) {
 			return;
 		}
-		throw InvalidInputException("The %s callback of file system \"%s\" reported \"%s\" as a pipe, but the file "
-		                            "system declared VFS_PROPERTY_HAS_PIPES false",
-		                            callback, config.name, path);
+		throw InvalidInputException("%s reported \"%s\" as a pipe, but file system \"%s\" declared "
+		                            "VFS_PROPERTY_HAS_PIPES false",
+		                            source, path, config.name);
 	}
 
 	static bool HasType(const optional<FileMetadata> &metadata, FileType type) {
@@ -881,7 +886,7 @@ private:
 		if (!info.HasType()) {
 			info.data.file_type = FileType::FILE_TYPE_REGULAR;
 		}
-		RequireNoPipe(info.data, path_p, "stat");
+		RequireNoPipe(info.data, path_p, "The stat callback");
 		return std::move(info.data);
 	}
 
