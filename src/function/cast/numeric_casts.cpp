@@ -81,17 +81,18 @@ static bool TemplatedFloatToDecimalCast(Vector &source, Vector &result, idx_t co
                                         uint8_t width, uint8_t scale) {
 	const double multiplier = NumericHelper::DOUBLE_POWERS_OF_TEN[scale];
 	const double limit = NumericHelper::DOUBLE_POWERS_OF_TEN[width];
-	// |value| < 10^width <= the maximum of DST for every width stored in DST, so no successful row holds the minimum
+	// |value| < 10^width <= the maximum of DST for every width stored in DST, so no successful row holds the minimum,
+	// which marks the failed rows
 	const DST failed_marker = NumericLimits<DST>::Minimum();
 	bool all_in_range = true;
 	UnaryExecutor::Execute<SRC, DST>(
 	    source, result, count,
-	    [multiplier, limit, failed_marker, &all_in_range](SRC input) {
+	    [multiplier, limit, &all_in_range](SRC input) {
 		    double rounded;
 		    const bool in_range = ScaleAndRoundToDecimal(static_cast<double>(input), multiplier, limit, rounded);
 		    all_in_range &= in_range;
 		    const DST converted = FloatToDecimalConvert<DST>::Operation(in_range ? rounded : 0.0);
-		    return in_range ? converted : failed_marker;
+		    return in_range ? converted : NumericLimits<DST>::Minimum();
 	    },
 	    FunctionErrors::CAN_THROW_RUNTIME_ERROR);
 	if (DUCKDB_LIKELY(all_in_range)) {
