@@ -150,12 +150,15 @@ public:
 						return;
 					}
 					const idx_t to_read = MinValue(block->size, file_size - offset);
-					auto buf =
-					    ExternalFileCache::AllocateCacheBuffer(buffer_manager, caching_file_handle.GetPath(), to_read);
 					// what this or another process stored in the cache directory is read from there
+					const auto directory = caching_file_handle.GetDirectoryTarget(to_read, offset);
+					auto buf = ExternalFileCache::AllocateCacheBuffer(buffer_manager, caching_file_handle.GetPath(),
+					                                                  to_read, directory.target.IsValid());
 					bool from_file = true;
-					if (!caching_file_handle.ReadThroughDirectory(context, buf.GetDataMutable(), to_read, offset,
-					                                              from_file)) {
+					if (directory.target.IsValid()) {
+						caching_file_handle.ReadThroughDirectory(context, directory, buf.GetDataMutable(), to_read,
+						                                         offset, from_file);
+					} else {
 						caching_file_handle.ReadAndRecord(context, buf.GetDataMutable(), to_read, offset);
 					}
 					LogCacheEvent(context, caching_file_handle,
@@ -489,9 +492,10 @@ optional<FileBufferHandleGroup> CachingFileHandle::ReadInternal(const idx_t nr_b
 		return FileBufferHandleGroup();
 	}
 
-	auto acquire_blocks = [&](CachedFile &file, idx_t file_size) {
+	auto acquire_blocks = [&](CachedFile &file, const CacheValidationInfo &cached, idx_t file_size) {
 		const idx_t max_block_size = external_file_cache.GetCacheMaxBlockSize(file.path);
-		const idx_t min_block_size = MinValue(external_file_cache.GetCacheMinBlockSize(file.path), max_block_size);
+		const idx_t min_block_size =
+		    MinValue(external_file_cache.GetCacheMinBlockSize(file.path, cached), max_block_size);
 		auto request_sizing = flags.GetRequestSizing();
 		switch (Settings::Get<ExternalFileCacheRequestSizingSetting>(db)) {
 		case ExternalFileCacheRequestSizing::GRID:
@@ -547,7 +551,7 @@ optional<FileBufferHandleGroup> CachingFileHandle::ReadInternal(const idx_t nr_b
 		if (location >= file_size || nr_bytes > file_size - location) {
 			return nullopt;
 		}
-		blocks = acquire_blocks(*current_cached_file, file_size);
+		blocks = acquire_blocks(*current_cached_file, current_cached_file->validation_info, file_size);
 	} else if (!ReadsAreCached()) {
 		auto buf = AllocateUncachedReadBuffer(external_file_cache.GetBufferManager(), nr_bytes);
 		ReadUncached(buf.GetDataMutable(), nr_bytes, location);
@@ -562,7 +566,12 @@ optional<FileBufferHandleGroup> CachingFileHandle::ReadInternal(const idx_t nr_b
 		}
 		LogCacheEvent(context, *this, ExternalFileCacheLogType::READ_EVENT, MinValue(nr_bytes, file_size - location),
 		              location);
-		blocks = acquire_blocks(*current_cached_file, file_size);
+		CacheValidationInfo cached;
+		{
+			annotated_shared_lock<annotated_shared_mutex> meta_guard(current_cached_file->meta_lock);
+			cached = current_cached_file->validation_info;
+		}
+		blocks = acquire_blocks(*current_cached_file, cached, file_size);
 	}
 	const idx_t num_blocks = blocks.size();
 	if (mode == ReadMode::RESIDENT_ONLY && num_blocks == 0) {
@@ -839,34 +848,62 @@ bool CachingFileHandle::IsCached(idx_t location, idx_t nr_bytes) {
 	return ExternalFileCache::IsRangeAvailable(*current_cached_file, location, nr_bytes);
 }
 
-bool CachingFileHandle::ReadThroughDirectory(Context &context, data_ptr_t buffer, idx_t nr_bytes, idx_t location,
-                                             bool &from_file) {
+namespace {
+
+bool SameVersion(const CacheValidationInfo &left, const CacheValidationInfo &right) {
+	return left.version_tag == right.version_tag && left.last_modified == right.last_modified &&
+	       left.file_size == right.file_size;
+}
+
+} // namespace
+
+bool CachingFileHandle::ReadsCachedVersion(const CacheValidationInfo &cached) {
+	annotated_shared_lock<annotated_shared_mutex> guard(file_handle_mutex);
+	return file_handle && SameVersion(validation_info, cached);
+}
+
+CachingFileHandle::DirectoryRead CachingFileHandle::GetDirectoryTarget(idx_t nr_bytes, idx_t location) {
+	DirectoryRead result;
 	if (!IsRemoteFile()) {
-		return false;
+		return result;
 	}
-	// the version that this handle reads: without validation, the one that is cached in memory
+	// The blocks of a cached file in memory are of one version: the one in its validation info. Bytes from the
+	// directory are of that version, so they may only be used by a handle that reads that version. A handle that
+	// validates has opened the file and reads the version it saw; one that does not reads the cached version.
 	const bool validating = Validate();
-	CacheValidationInfo info;
-	if (!validating) {
-		auto current_cached_file = EnsureCachedFileCurrent();
+	if (validating) {
+		GetFileHandle();
+	}
+	auto current_cached_file = EnsureCachedFileCurrent();
+	{
 		annotated_shared_lock<annotated_shared_mutex> guard(current_cached_file->meta_lock);
-		info = current_cached_file->validation_info;
-	} else {
-		auto file_handle = GetFileHandle();
-		annotated_shared_lock<annotated_shared_mutex> guard(file_handle_mutex);
-		info = validation_info;
+		result.info = current_cached_file->validation_info;
 	}
-	// cache blocks that were created while the directory was not set need not consist of directory blocks
-	const idx_t block_size = external_file_cache.GetDirectoryBlockSize(path.path);
-	if (location % block_size != 0 || (nr_bytes % block_size != 0 && location + nr_bytes != info.file_size) ||
-	    external_file_cache.GetDirectoryBlockPath(path.path, info, 0).empty()) {
-		return false;
+	if (validating && !ReadsCachedVersion(result.info)) {
+		return result;
 	}
+	auto target = external_file_cache.GetDirectoryTarget(path.path, result.info);
+	// cache blocks that were created while the directory was not used need not consist of directory blocks
+	if (!target.IsValid() || location % target.block_size != 0 ||
+	    (nr_bytes % target.block_size != 0 && location + nr_bytes != result.info.file_size)) {
+		return result;
+	}
+	result.target = std::move(target);
+	return result;
+}
+
+void CachingFileHandle::ReadThroughDirectory(Context &context, const DirectoryRead &directory, data_ptr_t buffer,
+                                             idx_t nr_bytes, idx_t location, bool &from_file) {
+	auto &target = directory.target;
+	auto &info = directory.info;
+	const idx_t block_size = target.block_size;
 	const idx_t block_count = (nr_bytes + block_size - 1) / block_size;
+	auto block_path = [&](idx_t block_idx) {
+		return external_file_cache.GetDirectoryBlockPath(target, path.path, info, location / block_size + block_idx);
+	};
 	auto try_read = [&](idx_t block_idx) {
-		const auto block_path =
-		    external_file_cache.GetDirectoryBlockPath(path.path, info, location / block_size + block_idx);
-		return external_file_cache.TryReadDirectoryBlock(context, block_path, buffer + block_idx * block_size,
+		return external_file_cache.TryReadDirectoryBlock(context, block_path(block_idx),
+		                                                 buffer + block_idx * block_size,
 		                                                 MinValue(block_size, nr_bytes - block_idx * block_size));
 	};
 	// the blocks at the start and at the end of the range that are in the directory
@@ -876,7 +913,7 @@ bool CachingFileHandle::ReadThroughDirectory(Context &context, data_ptr_t buffer
 	}
 	from_file = first_missing < block_count;
 	if (!from_file) {
-		return true;
+		return;
 	}
 	idx_t end_missing = block_count;
 	while (end_missing > first_missing + 1 && try_read(end_missing - 1)) {
@@ -886,25 +923,15 @@ bool CachingFileHandle::ReadThroughDirectory(Context &context, data_ptr_t buffer
 	const idx_t file_offset = first_missing * block_size;
 	const idx_t file_bytes = MinValue(end_missing * block_size, nr_bytes) - file_offset;
 	ReadAndRecord(context, buffer + file_offset, file_bytes, location + file_offset);
-	if (IsCacheReuseProhibited()) {
-		return true;
-	}
-	if (!validating) {
-		// A block is only stored under the version that the file had when this handle opened it for the read.
-		// Without validation that can be another version than the one cached in memory: the file changed.
-		annotated_shared_lock<annotated_shared_mutex> guard(file_handle_mutex);
-		if (!file_handle || validation_info.version_tag != info.version_tag ||
-		    validation_info.last_modified != info.last_modified || validation_info.file_size != info.file_size) {
-			return true;
-		}
+	// A block is only stored under the version that the file had when this handle opened it for the read. For a
+	// handle that does not validate, that can be another version than the cached one: the file changed.
+	if (IsCacheReuseProhibited() || !ReadsCachedVersion(info)) {
+		return;
 	}
 	for (idx_t block_idx = first_missing; block_idx < end_missing; block_idx++) {
-		const auto block_path =
-		    external_file_cache.GetDirectoryBlockPath(path.path, info, location / block_size + block_idx);
-		external_file_cache.WriteDirectoryBlock(context, block_path, buffer + block_idx * block_size,
+		external_file_cache.WriteDirectoryBlock(context, target, block_path(block_idx), buffer + block_idx * block_size,
 		                                        MinValue(block_size, nr_bytes - block_idx * block_size));
 	}
-	return true;
 }
 
 idx_t CachingFileHandle::GetMaxMemory() const {

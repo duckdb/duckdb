@@ -59,6 +59,16 @@ struct CacheValidationInfo {
 	idx_t file_size = 0;
 };
 
+//! Where blocks of one version of a remote file are stored in 'external_file_cache_directory'
+struct CacheDirectoryTarget {
+	bool IsValid() const {
+		return !directory.empty();
+	}
+
+	string directory;
+	idx_t block_size = 0;
+};
+
 class ExternalFileCache {
 public:
 	//! Get the maximum cache block size for a given file path.
@@ -138,21 +148,24 @@ public:
 	//! temporary directory when they are evicted, instead of being dropped and re-fetched from the
 	//! source. Local files can be re-read at the same cost as a spilled block, so they are always
 	//! dropped, as are blocks below the block allocation size, which would each need their own file.
-	static BufferHandle AllocateCacheBuffer(BufferManager &buffer_manager, const string &path, idx_t nr_bytes);
+	//! With stored_in_directory, the block is in 'external_file_cache_directory' and is not spilled.
+	static BufferHandle AllocateCacheBuffer(BufferManager &buffer_manager, const string &path, idx_t nr_bytes,
+	                                        bool stored_in_directory = false);
 
-	//! Whether blocks of this file can be stored in 'external_file_cache_directory', as far as that depends on the
-	//! settings: reads are rounded out to directory blocks, and blocks are not spilled, only if this holds
-	static bool UsesCacheDirectory(DatabaseInstance &db, const string &path);
-	//! The size of the blocks in which a remote file is stored in 'external_file_cache_directory'. Reads of the
-	//! file are rounded out to these blocks, so that any read finds the bytes an earlier read stored.
-	idx_t GetDirectoryBlockSize(const string &path) const;
-	//! The file that holds the block with the given index of the given version of a remote file in
-	//! 'external_file_cache_directory'. Empty if the setting is not set or the file has no version to key the block by.
-	string GetDirectoryBlockPath(const string &path, const CacheValidationInfo &info, idx_t block_index) const;
+	//! Get the block size that reads of this version of a file are rounded out to: the blocks of
+	//! 'external_file_cache_directory' if they can be stored there, so that any read finds what an earlier one stored
+	idx_t GetCacheMinBlockSize(const string &path, const CacheValidationInfo &info) const;
+	//! Where, and in blocks of which size, this version of a file is stored in 'external_file_cache_directory'.
+	//! Not valid if it cannot be stored there. This decides rounding, spilling, reading and storing alike.
+	CacheDirectoryTarget GetDirectoryTarget(const string &path, const CacheValidationInfo &info) const;
+	//! The file that holds the block with the given index. Empty if there is none.
+	string GetDirectoryBlockPath(const CacheDirectoryTarget &target, const string &path,
+	                             const CacheValidationInfo &info, idx_t block_index) const;
 	//! Read a block from the cache directory. Returns false if it is absent, incomplete or damaged.
 	bool TryReadDirectoryBlock(Context &context, const string &block_path, data_ptr_t buffer, idx_t nr_bytes);
 	//! Publish a block to the cache directory for other readers. Never throws: the directory is only an accelerator.
-	void WriteDirectoryBlock(Context &context, const string &block_path, data_ptr_t buffer, idx_t nr_bytes);
+	void WriteDirectoryBlock(Context &context, const CacheDirectoryTarget &target, const string &block_path,
+	                         data_ptr_t buffer, idx_t nr_bytes);
 
 	DUCKDB_API static bool IsValid(bool validate, const string &cached_version_tag, timestamp_t cached_last_modified,
 	                               const string &current_version_tag, timestamp_t current_last_modified);
@@ -171,8 +184,8 @@ private:
 	void EraseCachedFileKey(const string &path);
 	//! Delete the ObjectCache entries for the given cached file paths.
 	void DeleteObjectCacheEntries(const vector<string> &paths);
-	//! Remove the oldest files of the cache directory until it fits its budget; requires directory_eviction_lock
-	void EvictDirectoryBlocks(const string &directory);
+	//! Remove the oldest files of the cache directory until it fits its budget, and set the write allowance
+	void EvictDirectoryBlocks(const string &directory) DUCKDB_REQUIRES(directory_eviction_lock);
 
 	//! The BufferManager used to cache files
 	BufferManager &buffer_manager;
@@ -186,12 +199,12 @@ private:
 	//! Lock for accessing cached_file_keys.
 	mutable annotated_mutex lock;
 	//! Bytes this instance may still write to the cache directory before it checks the directory size again
-	int64_t directory_write_allowance;
+	int64_t directory_write_allowance DUCKDB_GUARDED_BY(directory_eviction_lock);
 	//! The directory and the temporary directory size limit that the allowance was computed for
-	string directory_checked;
-	idx_t directory_checked_limit = 0;
+	string directory_checked DUCKDB_GUARDED_BY(directory_eviction_lock);
+	idx_t directory_checked_limit DUCKDB_GUARDED_BY(directory_eviction_lock) = 0;
 	//! Protects the allowance, and is held while checking the size of the cache directory
-	mutex directory_eviction_lock;
+	annotated_mutex directory_eviction_lock;
 };
 
 } // namespace duckdb
