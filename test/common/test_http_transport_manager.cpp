@@ -1414,6 +1414,12 @@ TEST_CASE("Core extension downloads use managed HTTP transports", "[http_transpo
 			REQUIRE(result->HasError());
 			CHECK(result->GetErrorType() == ExceptionType::INTERRUPT);
 		}
+		SECTION("HTTPS installation preserves cancellation while bootstrapping httpfs from HTTP") {
+			REQUIRE_NO_FAIL(connection.Query("SET custom_extension_repository = 'https://mock.test'"));
+			auto result = connection.Query("INSTALL httpfs");
+			REQUIRE(result->HasError());
+			CHECK(result->GetErrorType() == ExceptionType::INTERRUPT);
+		}
 		SECTION("throwing autoload passes the caller to the installer") {
 			REQUIRE_THROWS_MATCHES(ExtensionHelper::AutoLoadExtension(*connection.context, "httpfs"), std::exception,
 			                       ExceptionMatches(ExceptionType::INTERRUPT, Catch::Contains("")));

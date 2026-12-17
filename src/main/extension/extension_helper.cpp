@@ -16,6 +16,7 @@
 #include "duckdb/main/extension.hpp"
 #include "duckdb/main/extension_install_info.hpp"
 #include "duckdb/main/extension_repository_manager.hpp"
+#include "duckdb/main/http/http_util.hpp"
 #include "duckdb/main/settings.hpp"
 
 namespace duckdb {
@@ -472,7 +473,9 @@ static void AutoLoadExtensionInternal(DatabaseInstance &db, optional_ptr<ClientC
 			auto autoinstall_repo = ExtensionHelper::GetAutoinstallRepository(db);
 			ExtensionInstallOptions options;
 			options.repository = autoinstall_repo;
-			if (context) {
+			// Core HTTP can use the caller directly. Filesystem installs must keep the local filesystem
+			// here so an HTTPS autoinstall of httpfs cannot recursively autoload itself.
+			if (context && HTTPUtil::IsHTTPProtocol(autoinstall_repo.path)) {
 				ExtensionHelper::InstallExtension(*context, extension_name, options);
 			} else {
 				ExtensionHelper::InstallExtension(db, fs, extension_name, options);
