@@ -192,13 +192,15 @@ protected:
 	//! count is lowered and the writes that wait for it are woken up, also when an exception passes through
 	class TemporarySpaceChange {
 	public:
-		explicit TemporarySpaceChange(StandardBufferManager &manager);
+		//! 'counted' is false if the thread was not counted, in which case this does nothing
+		explicit TemporarySpaceChange(StandardBufferManager &manager, bool counted = true);
 		~TemporarySpaceChange();
 		//! Whether to advance temporary_space_generation
 		bool changed = false;
 
 	private:
 		StandardBufferManager &manager;
+		const bool counted;
 	};
 	//! Forget a block that no longer has a temporary file to drop
 	void UnregisterDroppableBlock(BlockMemory &memory);

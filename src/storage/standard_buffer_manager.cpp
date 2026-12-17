@@ -579,7 +579,8 @@ bool StandardBufferManager::TryWriteTemporaryBuffer(Context &context, BlockMemor
 	return written;
 }
 
-StandardBufferManager::TemporarySpaceChange::TemporarySpaceChange(StandardBufferManager &manager) : manager(manager) {
+StandardBufferManager::TemporarySpaceChange::TemporarySpaceChange(StandardBufferManager &manager, bool counted)
+    : manager(manager), counted(counted) {
 }
 
 StandardBufferManager::RequiredTemporaryWrite::RequiredTemporaryWrite(StandardBufferManager &manager)
@@ -604,6 +605,9 @@ StandardBufferManager::RequiredTemporaryWrite::~RequiredTemporaryWrite() {
 }
 
 StandardBufferManager::TemporarySpaceChange::~TemporarySpaceChange() {
+	if (!counted) {
+		return;
+	}
 	{
 		lock_guard<mutex> guard(manager.droppable_blocks_lock);
 		manager.temporary_space_changes_in_flight--;
@@ -920,6 +924,15 @@ unique_ptr<FileBuffer> StandardBufferManager::ReadTemporaryBuffer(Context &conte
 }
 
 void StandardBufferManager::DeleteTemporaryFile(BlockMemory &memory) {
+	// A block that can drop its temporary file releases room here, also when it is destroyed: then its entry among
+	// those blocks has expired and nobody can drop it. Writes that find no room wait until this is done.
+	const bool releases_room = memory.CanDropTemporaryFile();
+	if (releases_room) {
+		lock_guard<mutex> guard(droppable_blocks_lock);
+		temporary_space_changes_in_flight++;
+	}
+	// the generation advances when the block is unregistered
+	TemporarySpaceChange change(*this, releases_room);
 	// Without spill storage, there are no temporary buffers to delete.
 	bool has_temporary_file = memory.IsUnloaded() && GetUsedSwap() != 0 && !temporary_directory.path.empty();
 	if (has_temporary_file) {

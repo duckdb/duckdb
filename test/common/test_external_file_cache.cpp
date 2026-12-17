@@ -2206,13 +2206,18 @@ TEST_CASE("A spilled cache block that is in use is skipped when room is made", "
 	const bool second_dropped = !second->GetMemory().CanReload();
 	const bool first_kept = first->GetMemory().CanReload();
 	// the only spilled cache block that is left is locked: the write waits for it instead of failing
+	atomic<bool> writer_done(false);
 	std::thread writer([&]() {
-		auto lock = other->GetMemory().GetLock();
-		unloaded_other = TryUnload(*other, lock);
+		{
+			auto lock = other->GetMemory().GetLock();
+			unloaded_other = TryUnload(*other, lock);
+		}
+		writer_done = true;
 	});
 	// The writer holds the lock of its block from before the write until after it. Once it has that lock, give
-	// it the time to reach the lock of the cache block: the test also passes if it did not get there yet.
-	while (other->GetMemory().TryGetLock().owns_lock()) {
+	// it the time to reach the lock of the cache block: the test also passes if it did not get there yet. A
+	// writer that did not wait at all is done, and fails the test below.
+	while (!writer_done && other->GetMemory().TryGetLock().owns_lock()) {
 		std::this_thread::yield();
 	}
 	std::this_thread::sleep_for(std::chrono::milliseconds(50));
@@ -2263,6 +2268,79 @@ TEST_CASE("A required write can use the room of a cache block that is read back 
 		reader.join();
 	}
 	REQUIRE(failed == 0);
+}
+
+namespace {
+
+//! Holds the removal of a '.block' temporary file for a moment, as a slow disk or a busy file system would
+class SlowRemovalFileSystem : public LocalFileSystem {
+public:
+	explicit SlowRemovalFileSystem(string root_p) : root(std::move(root_p)) {
+	}
+	bool CanHandleFile(const string &fpath) override {
+		return StringUtil::StartsWith(fpath, root);
+	}
+	bool IsManuallySet() override {
+		return true;
+	}
+	string GetName() const override {
+		return "SlowRemovalFileSystem";
+	}
+	void RemoveFile(Context &context, const string &filename) override {
+		if (StringUtil::EndsWith(filename, ".block")) {
+			removing = true;
+			std::this_thread::sleep_for(std::chrono::milliseconds(100));
+		}
+		LocalFileSystem::RemoveFile(context, filename);
+	}
+
+	string root;
+	atomic<bool> removing {false};
+};
+
+} // namespace
+
+TEST_CASE("A required write can use the room of a spilled cache block that is being destroyed",
+          "[external_file_cache]") {
+	auto directory = TestCreatePath("efc_destroyed_meanwhile");
+	TestDeleteDirectory(directory);
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto slow_fs = make_uniq<SlowRemovalFileSystem>(directory);
+	auto &removal = slow_fs->removing;
+	VirtualFileSystem::Get(*db.instance).RegisterSubSystem(std::move(slow_fs));
+	REQUIRE(!con.Query("SET temp_directory='" + directory + "'")->HasError());
+	REQUIRE(!con.Query("SET external_file_cache_spill=true")->HasError());
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto cache_block =
+	    ExternalFileCache::AllocateCacheBuffer(manager, CACHING_TEST_REMOTE_PREFIX + "destroyed", 1024 * 1024)
+	        .GetBlockHandle();
+	{
+		auto lock = cache_block->GetMemory().GetLock();
+		cache_block->GetMemory().Unload(lock);
+	}
+	// the spilled cache block fills the temporary directory
+	manager.SetSwapLimit(optional_idx(manager.GetUsedSwap()));
+	auto required_block = manager.Allocate(MemoryTag::IN_MEMORY_TABLE, manager.GetBlockSize(), false).GetBlockHandle();
+	// the last owner of the cache block lets go of it, which removes its temporary file
+	atomic<bool> destroyed(false);
+	std::thread owner([&]() {
+		cache_block.reset();
+		destroyed = true;
+	});
+	// if the file is never seen being removed, the write below fails the test
+	while (!removal && !destroyed) {
+		std::this_thread::yield();
+	}
+	const bool removal_seen = removal;
+	bool unloaded;
+	{
+		auto lock = required_block->GetMemory().GetLock();
+		unloaded = TryUnload(*required_block, lock);
+	}
+	owner.join();
+	REQUIRE(removal_seen);
+	REQUIRE(unloaded);
 }
 
 #ifndef _WIN32
