@@ -11,6 +11,7 @@
 #include "duckdb/main/config.hpp"
 #include "writer/parquet_cdc_gear_tables.hpp"
 #include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/common/error_data.hpp"
 #include "duckdb/common/serializer/deserializer.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
 #include "duckdb/common/string_util.hpp"
@@ -159,7 +160,9 @@ ParquetCdcConfig ParquetCdcConfig::Parse(const Value &value, idx_t max_page_size
 				try {
 					norm_level = children[i].DefaultCastAs(LogicalType::INTEGER).GetValue<int32_t>();
 				} catch (std::exception &ex) {
-					throw BinderException("content_defined_chunking: invalid 'norm_level': %s", ex.what());
+					// ex.what() carries the serialized JSON form; the raw message is what the option user should see
+					throw BinderException("content_defined_chunking: invalid 'norm_level': %s",
+					                      ErrorData(ex).RawMessage());
 				}
 			} else {
 				throw BinderException("content_defined_chunking: unknown field '%s', the fields are "

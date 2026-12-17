@@ -282,7 +282,9 @@ public:
 		return options.data_page_size_limit;
 	}
 	bool ContentDefinedChunking() const {
-		return options.cdc_config.enabled;
+		// the option alone is not enough: a file whose columns are all ineligible cuts nothing, and should
+		// keep the ordinary fast paths instead of deferring every preparation to the flushing thread
+		return cdc && cdc->HasCutColumns();
 	}
 	bool EnableBloomFilters() const {
 		return options.enable_bloom_filters;

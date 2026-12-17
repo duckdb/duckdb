@@ -57,6 +57,12 @@ public:
 	//! which columns get their pages cut by content, and one chunker per such column
 	ParquetCdc(const ParquetCdcConfig &config, const vector<unique_ptr<ColumnWriter>> &column_writers);
 
+	//! Whether any column of the file gets its pages cut by content: files whose columns are all
+	//! ineligible keep their ordinary fast path entirely
+	bool HasCutColumns() const {
+		return !chunkers.empty();
+	}
+
 	//! Rolls the chunkers over a row group in file order, writing nothing. COPY guarantees that order;
 	//! see PhysicalBatchCopyToFile.
 	unique_ptr<ParquetCdcBoundaries> Scan(ColumnDataCollection &buffer, ClientContext &context);
