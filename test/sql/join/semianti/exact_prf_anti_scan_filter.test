@@ -33,7 +33,18 @@ EXECUTE anti_count;
 ----
 10240	2048
 
-# The row count of the filtered probe scan is checked in exact_prf_anti_scan_filter_plan.test
+# This plan check needs a direct probe scan. Verification can insert a projection above it.
+statement ok
+SET SESSION debug_verification_projection = false;
+
+# The scan's row count depends on the vector size and is checked in exact_prf_anti_scan_filter_plan.test
+query II
+EXPLAIN (ANALYZE, FORMAT JSON) SELECT count(*) FROM probe p ANTI JOIN build b USING (k);
+----
+analyzed_plan	<REGEX>:(?s).*"Table": "[^\n]*[.]probe"[^}]*"Dynamic Filters": [^}]*NOT IN PRF.*
+
+statement ok
+RESET SESSION debug_verification_projection;
 
 # Rebuild the bitmap for the next execution. The keys that used to fall in holes now match.
 statement ok
