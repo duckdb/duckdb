@@ -69,6 +69,13 @@ bool TryGetUntypedValueIndex(const ShreddedVariantIterator &wrapper, idx_t index
 	return true;
 }
 
+//! A VariantNode stores its row and its index into a shredded layer in 32 bits
+void CheckIndexWidth(const Vector &vec) {
+	if (vec.size() > NumericLimits<uint32_t>::Maximum()) {
+		throw NotImplementedException("Reading a VARIANT vector with more than 2^32 - 1 values is not supported");
+	}
+}
+
 //! Clears the rows of 'rows' (sized 'count') in which a shredded layer is NULL
 void CombineShreddedValidity(ValidityMask &rows, const ShreddedVariantIterator &layer, idx_t count) {
 	auto &format = layer.unified;
@@ -114,6 +121,7 @@ VariantIterator::VariantIterator(const Vector &variant)
     : unshredded(variant.GetVectorType() == VectorType::SHREDDED_VECTOR ? ShreddedVector::GetUnshreddedVector(variant)
                                                                         : variant) {
 	if (variant.GetVectorType() != VectorType::SHREDDED_VECTOR) {
+		CheckIndexWidth(variant);
 		return;
 	}
 	is_shredded = true;
@@ -134,6 +142,7 @@ VariantIterator::VariantIterator(const Vector &unshredded_vec, const Vector &shr
 // ShreddedVariantIterator
 //===--------------------------------------------------------------------===//
 void ShreddedVariantIterator::Build(const Vector &vec, bool is_wrapper) {
+	CheckIndexWidth(vec);
 	source = vec;
 	vec.ToUnifiedFormat(unified);
 	logical_type = vec.GetType();
@@ -382,9 +391,9 @@ VariantNode VariantNode::MakeShredded(const VariantIterator &state, const Shredd
 	VariantNode result;
 	result.state = &state;
 	result.kind = Kind::SHREDDED;
-	result.row = row;
+	result.row = UnsafeNumericCast<uint32_t>(row);
 	result.shredded_format = content;
-	result.shredded_index = index;
+	result.shredded_index = UnsafeNumericCast<uint32_t>(index);
 	result.overlay_value_index = overlay_value_index;
 	return result;
 }
@@ -559,8 +568,8 @@ VariantArrayIterator::VariantArrayIterator(const VariantNode &array)
 	auto &content = *array.shredded_format;
 	auto list_data = content.unified.GetData<list_entry_t>();
 	auto &entry = list_data[content.unified.sel->get_index(array.shredded_index)];
-	base = entry.offset;
-	length = entry.length;
+	base = UnsafeNumericCast<uint32_t>(entry.offset);
+	length = UnsafeNumericCast<uint32_t>(entry.length);
 	element_node = content.GetChild(0);
 }
 
@@ -586,23 +595,24 @@ LogicalTypeId VariantArrayIterator::GetTypeId(idx_t i) const {
 // VariantObjectIterator
 //===--------------------------------------------------------------------===//
 VariantObjectIterator::VariantObjectIterator(const VariantNode &object, VariantIterationOrder order)
-    : state(*object.state), row(object.row), order(order), shredded(object.kind == VariantNode::Kind::SHREDDED) {
+    : state(*object.state), row(object.row), order(order) {
 	auto &unshredded = state.get().unshredded;
+	const bool shredded = object.kind == VariantNode::Kind::SHREDDED;
 	if (!shredded) {
 		auto nested = DecodeNestedData(unshredded.GetBlob(row), unshredded.GetByteOffset(row, object.value_index));
-		base = nested.children_idx;
+		untyped_base = nested.children_idx;
 		raw_count = nested.child_count;
 	} else {
 		//! Shredded object: the typed struct fields, followed by the leftover (overlay) object's fields
 		content = object.shredded_format;
 		shredded_index = object.shredded_index;
 		content->BuildFields();
-		typed_field_count = content->ChildCount();
+		typed_field_count = UnsafeNumericCast<uint32_t>(content->ChildCount());
 		raw_count = typed_field_count;
 		if (object.overlay_value_index != 0) {
 			auto overlay_value_index = object.overlay_value_index - 1;
 			auto nested = DecodeNestedData(unshredded.GetBlob(row), unshredded.GetByteOffset(row, overlay_value_index));
-			overlay_base = nested.children_idx;
+			untyped_base = nested.children_idx;
 			raw_count += nested.child_count;
 		}
 	}
@@ -627,7 +637,7 @@ VariantObjectIterator::VariantObjectIterator(const VariantNode &object, VariantI
 		}
 		untyped_from = ordered_entries.size();
 	}
-	for (idx_t raw_pos = shredded ? typed_field_count : 0; raw_pos < raw_count; raw_pos++) {
+	for (idx_t raw_pos = typed_field_count; raw_pos < raw_count; raw_pos++) {
 		ordered_entries.push_back(RawEntry(raw_pos));
 	}
 	const auto untyped = ordered_entries.begin() + NumericCast<int64_t>(untyped_from);
