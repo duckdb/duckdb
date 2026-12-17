@@ -303,6 +303,7 @@ AggregateFunction CountStarFun::GetFunction() {
 	fun.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
 	fun.SetOrderDependent(AggregateOrderDependent::NOT_ORDER_DEPENDENT);
 	fun.SetWindowBatchCallback(CountStarFunction::Window<int64_t>);
+	fun.SetUpdateWithoutAllocationCallback([](const_data_ptr_t) { return true; });
 	return fun;
 }
 

@@ -46,6 +46,20 @@ SELECT count(*), sum(length(fs)), sum(bit_count(b)) FROM (
 
 endloop
 
+# Completed scans still own their long strings when new local tables start.
+statement ok
+SET threads=2;
+SET memory_limit='512MB';
+SET max_temp_directory_size='4096MB';
+
+query III
+SELECT count(*), sum(length(fs)), sum(bit_count(b)) FROM (
+    SELECT k, first(repeat(s, 4)) AS fs, bitstring_agg((k % 4096)::INTEGER, 0, 4095) AS b
+    FROM scan_rows GROUP BY k
+) groups;
+----
+50000	25600000	50000
+
 # Unset bitstrings must not force the other lookup hits into the temporary directory.
 statement ok
 SET threads=2;
@@ -188,6 +202,25 @@ EXPLAIN ANALYZE (FORMAT JSON)
 SELECT count(*), sum(length(fs)), sum(bit_count(b)) FROM (
     SELECT k, first(s) AS fs, bitstring_agg((k % 4096)::INTEGER, 0, 4095) AS b
     FROM scan_rows GROUP BY k
+) groups;
+----
+analyzed_plan	<REGEX>:(?s).*"type": "HASH_GROUP_BY".*"total_bytes_spilled": 0.*
+
+# Adding fixed-size aggregates should keep repeated hits in memory.
+query II
+EXPLAIN ANALYZE (FORMAT JSON)
+SELECT count(*), sum(length(fs)), sum(bit_count(b)), sum(n), sum(total) FROM (
+    SELECT k, first(s) AS fs, bitstring_agg((k % 4096)::INTEGER, 0, 4095) AS b, count(*) AS n, sum(k) AS total
+    FROM scan_rows GROUP BY k
+) groups;
+----
+analyzed_plan	<REGEX>:(?s).*"type": "HASH_GROUP_BY".*"total_bytes_spilled": 0.*
+
+# Quantile states can grow on a hit and cannot use the in-place update shortcut.
+query II
+EXPLAIN ANALYZE (FORMAT JSON)
+SELECT count(*), sum(length(fs)), sum(q) FROM (
+    SELECT k, first(s) AS fs, quantile_disc(k, 0.5) AS q FROM scan_rows GROUP BY k
 ) groups;
 ----
 analyzed_plan	<REGEX>:(?s).*"type": "HASH_GROUP_BY".*"total_bytes_spilled": 0.*

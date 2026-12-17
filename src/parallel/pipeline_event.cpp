@@ -3,6 +3,32 @@
 
 namespace duckdb {
 
+bool ScanGroup::TryStart(const InterruptState &interrupt) {
+	lock_guard<mutex> guard(lock);
+	if (active < workers) {
+		active++;
+		return true;
+	}
+	waiting.push_back(interrupt);
+	return false;
+}
+
+void ScanGroup::Finish() {
+	InterruptState next;
+	{
+		lock_guard<mutex> guard(lock);
+		D_ASSERT(active);
+		if (waiting.empty()) {
+			active--;
+			return;
+		}
+		// Transfer the slot directly to the oldest waiter.
+		next = waiting.front();
+		waiting.pop_front();
+	}
+	next.Callback();
+}
+
 PipelineEvent::PipelineEvent(shared_ptr<Pipeline> pipeline_p) : BasePipelineEvent(std::move(pipeline_p)) {
 }
 

@@ -193,9 +193,6 @@ public:
 	//! Whether or not the aggregate is finished
 	bool finished = false;
 
-	//! Each completed table can make room for at most one helper. Protected by the table state lock.
-	idx_t additional_scans = 0;
-
 	bool CanStartAdditionalScan() override {
 		if (grouping_states.size() != 1 || op.distinct_collection_info) {
 			return true;
@@ -204,25 +201,15 @@ public:
 		if (!state.live_memory || !state.HasNativeAggregates() || state.iteration_reused) {
 			return true;
 		}
-		// Sharing an arena helps when repeated hits can update resident states without allocating.
-		for (const auto &aggregate : state.radix_ht.GetLayout().GetAggregates()) {
-			if (!aggregate.function.GetUpdateWithoutAllocationCallback()) {
-				return true;
-			}
-		}
+		// Extra producers duplicate native aggregate states even when hits cannot update in place.
 		const annotated_lock_guard<annotated_mutex> guard {state.lock};
-		if (additional_scans >= state.contributions.size() || state.IsExternal() ||
-		    state.live_memory->deferred_bytes.load()) {
+		if (state.IsExternal() || state.live_memory->deferred_bytes.load()) {
 			return false;
 		}
 		// Use completed arenas as a conservative estimate of the cost of another local table.
 		const auto limit = state.GetThreadLimit();
 		const auto retained = state.retained_arena_size.load();
-		if (retained > limit || state.live_memory->GetDemand() / state.number_of_threads > limit - retained) {
-			return false;
-		}
-		additional_scans++;
-		return true;
+		return retained <= limit && state.live_memory->GetDemand() / state.number_of_threads <= limit - retained;
 	}
 
 	bool SupportsReuse() const override {
@@ -261,7 +248,6 @@ public:
 			table.ResetGlobalSinkState(context, table_state, scheduled_workers);
 		});
 		finished = false;
-		additional_scans = 0;
 		GlobalSinkState::Reset(context);
 	}
 

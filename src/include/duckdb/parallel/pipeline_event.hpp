@@ -9,8 +9,27 @@
 #pragma once
 
 #include "duckdb/parallel/base_pipeline_event.hpp"
+#include "duckdb/common/deque.hpp"
 
 namespace duckdb {
+
+//! Independent scans sharing a sink may keep local state while blocked on I/O.
+class ScanGroup {
+public:
+	ScanGroup(idx_t workers_p, idx_t scan_count_p) : workers(workers_p), scan_count(scan_count_p) {
+	}
+
+	bool TryStart(const InterruptState &interrupt);
+	void Finish();
+
+	const idx_t workers;
+	const idx_t scan_count;
+
+private:
+	mutex lock;
+	idx_t active = 0;
+	deque<InterruptState> waiting;
+};
 
 //! A PipelineEvent is responsible for scheduling a pipeline
 class PipelineEvent : public BasePipelineEvent {
@@ -23,7 +42,7 @@ public:
 	void FinishEvent() override;
 
 	//! Independent scan pipelines released by the same initialization event.
-	idx_t scan_count = 1;
+	shared_ptr<ScanGroup> scan_group;
 };
 
 } // namespace duckdb

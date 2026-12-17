@@ -182,6 +182,10 @@ RadixHTSharedPressure RadixHTLocalSinkState::CheckSharedPressure(const RadixHTGl
 		return RadixHTSharedPressure::NONE;
 	}
 
+	// Completed scans release their worker but their arenas survive until finalization.
+	const auto shared_pressure = [&]() {
+		return live_memory->tables > gstate.number_of_threads || gstate.retained_arena_size.load() != 0;
+	};
 	auto &memory = *gstate.temporary_memory_state;
 	idx_t input_writer_size = 0;
 	const auto protected_bytes = [&]() {
@@ -211,12 +215,12 @@ RadixHTSharedPressure RadixHTLocalSinkState::CheckSharedPressure(const RadixHTGl
 		return RadixHTConfig::UsableMemory(available_reservation());
 	};
 	UpdatePublishedBytes(live_memory->spillable_bytes, live_spillable_bytes, live_spillable_bytes + additional_bytes);
-	if (live_memory->tables <= gstate.number_of_threads || live_memory->GetDemand() <= usable_reservation()) {
+	if (!shared_pressure() || live_memory->GetDemand() <= usable_reservation()) {
 		return RadixHTSharedPressure::NONE;
 	}
 	const annotated_lock_guard<annotated_mutex> guard {gstate.lock};
 	const auto demand = live_memory->GetDemand();
-	if (live_memory->tables <= gstate.number_of_threads || demand <= usable_reservation()) {
+	if (!shared_pressure() || demand <= usable_reservation()) {
 		return RadixHTSharedPressure::NONE;
 	}
 
@@ -232,7 +236,7 @@ RadixHTSharedPressure RadixHTLocalSinkState::CheckSharedPressure(const RadixHTGl
 	const auto available_for_input = payload && (gstate.spill_plan || live_memory->arena_bytes.load());
 	const auto usable = available_for_input ? available_reservation() : usable_reservation();
 	const auto current_demand = live_memory->GetDemand();
-	if (live_memory->tables <= gstate.number_of_threads || current_demand <= usable) {
+	if (!shared_pressure() || current_demand <= usable) {
 		return RadixHTSharedPressure::NONE;
 	}
 	// Deferral can buffer repeated payloads even when their aggregate states fit in memory.

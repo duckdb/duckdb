@@ -1502,6 +1502,8 @@ TEST_CASE("A compact aggregate sink retries a failed pointer table shrink", "[ra
 	const auto target = global.GetSinkCapacity();
 	REQUIRE(old_capacity > target);
 
+	// Forced eviction may allocate during unpinning. Only inject failures into the resize.
+	local.ht->Abandon();
 	failure.FailAfter(*fixture.con.context, target * sizeof(ht_entry_t), 0);
 	local.PrepareForSpill(global);
 	failure.Disable();
@@ -2329,6 +2331,28 @@ TEST_CASE("Aggregate state export checks for interrupts", "[radix_ht_sink]") {
 	context.Interrupt();
 	REQUIRE_THROWS_MATCHES(exporter.Export(data.front().data->Rows(), exported), std::exception,
 	                       ExceptionMatches(ExceptionType::INTERRUPT, Catch::Contains("Interrupted")));
+}
+
+TEST_CASE("Lookup updates count and bigint sums without growing the aggregate arena", "[radix_ht_sink]") {
+	for (const auto expression : {"count(*), sum(i)", "count(*), sum_no_overflow(i)"}) {
+		RadixSinkFixture fixture("64MB", true, LogicalType::VARCHAR, 1, expression);
+		fixture.Keys(0, STANDARD_VECTOR_SIZE);
+		fixture.SetPayload(Value(LogicalType::BIGINT));
+		fixture.Sink();
+
+		auto &ht = *fixture.Local().ht;
+		AggregateHTLookupState lookup;
+		SelectionVector found(STANDARD_VECTOR_SIZE);
+		const auto count = ht.LookupGroups(fixture.chunk, lookup, found);
+		REQUIRE(count == STANDARD_VECTOR_SIZE);
+		REQUIRE(ht.SelectUpdatableGroups(lookup, found, count, fixture.filter) == count);
+		const auto arena_size = ht.GetAggregateAllocator()->AllocationSize();
+		fixture.SetPayload(Value::BIGINT(7));
+		ht.UpdateExistingGroups(lookup, found, count, fixture.payload, fixture.filter);
+		REQUIRE(ht.GetAggregateAllocator()->AllocationSize() == arena_size);
+		fixture.Combine(0);
+		REQUIRE(fixture.ScanGroupCount(Value::BIGINT(2), Value::HUGEINT(7)) == STANDARD_VECTOR_SIZE);
+	}
 }
 
 } // namespace duckdb

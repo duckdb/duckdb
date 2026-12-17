@@ -161,9 +161,7 @@ void Pipeline::GetDetailedProgress(PipelineProgress &progress) {
 }
 
 void Pipeline::ScheduleSequentialTask(shared_ptr<Event> &event) {
-	vector<shared_ptr<Task>> tasks;
-	tasks.push_back(make_uniq<PipelineTask>(*this, event));
-	event->SetTasks(std::move(tasks));
+	LaunchScanTasks(event, 1);
 }
 
 bool Pipeline::TryGetMaxThreads(idx_t &max_threads) {
@@ -223,7 +221,8 @@ bool Pipeline::ScheduleParallel(shared_ptr<Event> &event) {
 		}
 	}
 
-	return LaunchScanTasks(event, max_threads);
+	LaunchScanTasks(event, MaxValue<idx_t>(1, max_threads));
+	return true;
 }
 
 idx_t Pipeline::GetMaxThreads() {
@@ -379,41 +378,50 @@ void Pipeline::Schedule(shared_ptr<Event> &event) {
 	}
 }
 
-class AdditionalScanTask : public PipelineTask {
+class SharedScanTask : public PipelineTask {
 public:
-	using PipelineTask::PipelineTask;
+	SharedScanTask(Pipeline &pipeline_p, const shared_ptr<Event> &event_p, bool additional_p)
+	    : PipelineTask(pipeline_p, event_p), additional(additional_p) {
+	}
 
 	TaskExecutionResult ExecuteTask(TaskExecutionMode mode) override {
-		// A resumed task owns local state and must always run to completion.
-		if (!pipeline_executor && !pipeline.GetSink()->sink_state->CanStartAdditionalScan()) {
+		auto &group = *event->Cast<PipelineEvent>().scan_group;
+		if (!requested) {
+			requested = true;
+			if (!group.TryStart(InterruptState(shared_from_this()))) {
+				return TaskExecutionResult::TASK_BLOCKED;
+			}
+		}
+		if (additional && !pipeline_executor && !pipeline.GetSink()->sink_state->CanStartAdditionalScan()) {
+			group.Finish();
 			event->FinishTask();
 			return TaskExecutionResult::TASK_FINISHED;
 		}
-		return PipelineTask::ExecuteTask(mode);
+		const auto result = PipelineTask::ExecuteTask(mode);
+		if (result == TaskExecutionResult::TASK_FINISHED) {
+			group.Finish();
+		}
+		return result;
 	}
+
+private:
+	const bool additional;
+	bool requested = false;
 };
 
-bool Pipeline::LaunchScanTasks(shared_ptr<Event> &event, idx_t max_threads) {
-	// split the scan up into parts and schedule the parts
-	if (max_threads <= 1) {
-		// too small to parallelize
-		return false;
-	}
-
-	// Give each independent scan a share of the workers and let the sink admit extra tasks at execution time.
-	const auto scans = event->Cast<PipelineEvent>().scan_count;
-	const auto workers = TaskScheduler::GetScheduler(executor.context).NumberOfThreads();
-	const auto initial_tasks = scans > 1 ? MaxValue<idx_t>(1, workers / scans) : max_threads;
+void Pipeline::LaunchScanTasks(shared_ptr<Event> &event, idx_t max_threads) {
+	// Always keep a scan's initial share eligible. The sink can decline extra tasks under pressure.
+	const auto &group = event->Cast<PipelineEvent>().scan_group;
+	const auto initial_tasks = group ? MaxValue<idx_t>(1, group->workers / group->scan_count) : max_threads;
 	vector<shared_ptr<Task>> tasks;
 	for (idx_t i = 0; i < max_threads; i++) {
-		if (i < initial_tasks) {
+		if (!group) {
 			tasks.push_back(make_uniq<PipelineTask>(*this, event));
 		} else {
-			tasks.push_back(make_uniq<AdditionalScanTask>(*this, event));
+			tasks.push_back(make_uniq<SharedScanTask>(*this, event, i >= initial_tasks));
 		}
 	}
 	event->SetTasks(std::move(tasks));
-	return true;
 }
 
 void Pipeline::ResetSink() {
