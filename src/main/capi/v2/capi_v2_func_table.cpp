@@ -915,6 +915,20 @@ auto CopyTableFunctions(optional_ptr<CatalogEntry> entry) -> unique_ptr<TableFun
 	return make_uniq<TableFunctionSet>(entry->Cast<TableFunctionCatalogEntry>().functions);
 }
 
+auto TakesOnlyAPath(const TableFunction &function) -> bool {
+	// an in-out function transforms an input rather than reading a file
+	if (!function.function || function.in_out_function || !function.bind) {
+		return false;
+	}
+	auto &signature = function.GetSignature();
+	if (signature.GetRequiredParameterCount() != 1 || signature.GetPositionalParameterCount() < 1 ||
+	    !signature.GetParameter(0).AcceptsPosition()) {
+		return false;
+	}
+	auto &type = signature.GetParameter(0).GetType();
+	return type == LogicalType::VARCHAR || type.id() == LogicalTypeId::ANY;
+}
+
 class CV2MultiFileFunction {
 public:
 	explicit CV2MultiFileFunction(DatabaseInstance &db) : db(db) {
@@ -954,16 +968,7 @@ private:
 			                            single_file_function);
 		}
 		for (auto &function : overloads->functions) {
-			if (!function->function) {
-				// an in-out function transforms an input rather than reading a file
-				continue;
-			}
-			auto &signature = function->GetSignature();
-			if (signature.GetRequiredParameterCount() != 1 || !signature.GetParameter(0).AcceptsPosition()) {
-				continue;
-			}
-			auto &type = signature.GetParameter(0).GetType();
-			if (type == LogicalType::VARCHAR || type.id() == LogicalTypeId::ANY) {
+			if (TakesOnlyAPath(*function)) {
 				return *function;
 			}
 		}

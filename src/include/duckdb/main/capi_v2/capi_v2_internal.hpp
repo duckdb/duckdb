@@ -345,6 +345,10 @@ inline void CheckRegistrationTarget(const DatabaseInstance &created_for, const D
 //! there is no entry
 auto CopyTableFunctions(optional_ptr<CatalogEntry> entry) -> unique_ptr<TableFunctionSet>;
 
+//! Whether a table function reads the file it is given: it scans, and takes the path, of type VARCHAR or ANY, as its
+//! only required argument
+auto TakesOnlyAPath(const TableFunction &function) -> bool;
+
 //! A file system handle: the file system plus the query its reads and writes are attributed to, if any.
 class CV2FileSystem {
 public:

@@ -595,13 +595,7 @@ private:
 			}
 		}
 		for (auto &function : overloads.functions) {
-			auto &signature = function->GetSignature();
-			if (signature.GetPositionalParameterCount() < 1 || !signature.GetParameter(0).AcceptsPosition() ||
-			    signature.GetRequiredParameterCount() != 1 || function->in_out_function || !function->bind) {
-				continue;
-			}
-			auto &type = signature.GetParameter(0).GetType();
-			if (type == LogicalType::VARCHAR || type.id() == LogicalTypeId::ANY) {
+			if (TakesOnlyAPath(*function)) {
 				return *function;
 			}
 		}
