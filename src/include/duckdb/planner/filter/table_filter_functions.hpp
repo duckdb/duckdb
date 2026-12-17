@@ -268,6 +268,9 @@ public:
 		D_ASSERT(IsInitialized());
 		published = true;
 	}
+	//! Read a completed perfect-hash membership bitmap without copying its words.
+	static unique_ptr<PrefixRangeFilter> FromMembershipBitmap(const Value &min, idx_t domain_size,
+	                                                          shared_ptr<const HugeAllocation> words);
 	static bool SupportedType(const LogicalType &type);
 	static unique_ptr<PrefixRangeFilter> CreatePrefixRangeFilter(const LogicalType &key_type);
 	//! Allocation required for a numeric bitmap with one bit per key; zero if its word indices would overflow.
@@ -295,7 +298,7 @@ struct PrefixRangeFunctionData : public FunctionData {
 	                        const string &key_column_name_p, const LogicalType &key_type_p,
 	                        float selectivity_threshold_p, idx_t n_vectors_to_check_p);
 
-	optional_ptr<PrefixRangeFilter> filter;
+	optional_ptr<const PrefixRangeFilter> filter;
 	PrefixRangeFilterMode mode;
 	string key_column_name;
 	LogicalType key_type;

@@ -426,9 +426,19 @@ idx_t ColumnData::ScanCount(ColumnScanState &state, Vector &result, idx_t scan_c
 	if (scan_count == 0) {
 		return 0;
 	}
-	// ScanCount can only be used if there are no updates
-	D_ASSERT(!HasUpdates());
-	return ScanVector(state, result, scan_count, ScanVectorType::SCAN_FLAT_VECTOR, result_offset);
+	const idx_t start_row = state.offset_in_column;
+	auto scanned = ScanVector(state, result, scan_count, ScanVectorType::SCAN_FLAT_VECTOR, result_offset);
+	if (state.scan_options && state.scan_options->scan_transaction) {
+		auto updates_ref = scanned > 0 ? GetUpdates() : nullptr;
+		if (updates_ref) {
+			D_ASSERT(start_row + scanned <= count);
+			updates_ref->FetchRange(*state.scan_options->scan_transaction, start_row, scanned, result, result_offset);
+		}
+	} else {
+		// ScanCount can only be used if there are no updates
+		D_ASSERT(!HasUpdates());
+	}
+	return scanned;
 }
 
 void ColumnData::Filter(TransactionData transaction, idx_t vector_index, ColumnScanState &state, Vector &result,
