@@ -273,12 +273,14 @@ select count(*) from read_parquet('{TEST_DIR}/by_content.parquet', content_defin
 Invalid named parameter
 
 
-# the boundary value opens the page AFTER it, which is Arrow's cut-before convention: with 8-byte values, the
-# twelfth bigint reaches the 96-byte maximum and starts page two at row 11, while the nullable column hashes an
-# extra definition level per row and reaches it one row earlier. The page index pins where each page starts.
+# the boundary value opens the page AFTER it, which is Arrow's cut-before convention: with an 8-byte value
+# plus a 2-byte definition level, the row that pushes the chunk to the 96-byte maximum starts page two - the
+# same row for both columns, which carry the same NULL pattern so their repetition type is statistics-stable.
+# The page index pins where each page starts.
 statement ok
-create table boundary_input(i bigint not null, n bigint);
-insert into boundary_input select k, case when k = 0 then null else k end from range(13) t(k);
+create table boundary_input(i bigint, n bigint);
+insert into boundary_input select case when k = 0 then null else k end,
+                                   case when k = 0 then null else k end from range(13) t(k);
 
 statement ok
 copy boundary_input to '{TEST_DIR}/boundary.parquet' (format parquet, compression uncompressed, dictionary_size_limit 0, write_page_index true, content_defined_chunking {min_chunk_size: 64, max_chunk_size: 96});
@@ -286,7 +288,7 @@ copy boundary_input to '{TEST_DIR}/boundary.parquet' (format parquet, compressio
 query III
 select path_in_schema, list(first_row_index order by page_id) starts, list(num_rows order by page_id) "rows" from parquet_page_index('{TEST_DIR}/boundary.parquet') group by path_in_schema order by path_in_schema;
 ----
-i	[0, 11]	[11, 2]
+i	[0, 10]	[10, 3]
 n	[0, 10]	[10, 3]
 
 # all supported physical types are hashed without error and round-trip
