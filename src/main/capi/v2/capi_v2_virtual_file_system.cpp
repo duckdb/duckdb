@@ -83,9 +83,9 @@ public:
 	}
 
 	void WithContext(const std::function<void(ClientContext &)> &fn) override {
-		auto &transaction = context.transaction;
+		auto &transaction = client->transaction;
 		if (transaction.HasActiveTransaction() || !transaction.IsAutoCommit()) {
-			fn(context);
+			fn(*client);
 			return;
 		}
 		if (transaction.IsEnding()) {
@@ -95,7 +95,7 @@ public:
 		}
 		transaction.BeginTransaction();
 		try {
-			fn(context);
+			fn(*client);
 		} catch (std::exception &ex) {
 			ErrorData error(ex);
 			transaction.Rollback(error);
@@ -105,8 +105,8 @@ public:
 	}
 };
 
-// What every callback receives about the operation it serves: the context when there is one, and the way back to
-// the file system.
+// What every callback receives about the operation it serves: the context of its client, or of the database when no
+// client performs it, and the way back to the file system.
 class CV2VirtualFileSystemInfo {
 public:
 	optional_ptr<Context> context;
@@ -119,7 +119,7 @@ public:
 	auto ContextHandle() -> duckdb_v2_context_handle {
 		auto client = context ? context->TryGetClientContext() : nullptr;
 		if (!client) {
-			return nullptr;
+			return InstanceContextHandle();
 		}
 		if (!context_handle) {
 			// Only a caller outside the client's queries may take the client's lock: the engine already holds it.
@@ -132,7 +132,7 @@ public:
 		return Convert(context_handle.get());
 	}
 
-	auto DatabaseContextHandle() -> duckdb_v2_context_handle;
+	auto InstanceContextHandle() -> duckdb_v2_context_handle;
 };
 
 // The per-operation handle of every callback but open. Nothing in it yet, so one shared instance serves them all.
@@ -702,21 +702,21 @@ protected:
 public:
 	CV2VirtualFileSystemConfig config;
 
-	//! A connection of the database's own, built the first time a callback asks for a context without a client.
-	auto DatabaseContextHandle() -> duckdb_v2_context_handle {
-		lock_guard<mutex> guard(database_context_lock);
-		if (!database_connection) {
-			database_connection = make_uniq<CV2Connection>(Connection::CreateInternal(db));
+	//! The context of the database, for an operation no client performs: one for the life of this file system, built
+	//! the first time a callback asks for it.
+	CV2Context &InstanceContext() {
+		lock_guard<mutex> guard(delegate_lock);
+		if (!instance_context) {
+			instance_context = make_uniq<CV2InstanceContext>(db);
 		}
-		return Convert(&database_connection->context_handle);
+		return *instance_context;
 	}
 
 private:
 	DatabaseInstance &db;
 	mutex delegate_lock;
-	mutex database_context_lock;
-	unique_ptr<CV2Connection> database_connection;
 	unique_ptr<CV2FileSystem> delegate;
+	unique_ptr<CV2InstanceContext> instance_context;
 
 	template <class FN>
 	void RequireCallback(FN callback, const char *what) const {
@@ -924,8 +924,8 @@ void CV2VirtualFile::Close() {
 	file_system.Cast<CV2VirtualFileSystem>().CloseFile(*this);
 }
 
-auto CV2VirtualFileSystemInfo::DatabaseContextHandle() -> duckdb_v2_context_handle {
-	return owner->DatabaseContextHandle();
+auto CV2VirtualFileSystemInfo::InstanceContextHandle() -> duckdb_v2_context_handle {
+	return Convert(&owner->InstanceContext());
 }
 
 // The builder. Holds the configuration until registration copies it into a fresh engine-side file system.
@@ -1264,15 +1264,6 @@ DUCKDB_V2_ERROR duckdb_v2_vfs_info_get_file_system(duckdb_v2_vfs_info_handle inf
 	DUCKDB_CHECK_ARG(file_system);
 	*file_system = nullptr;
 	return WithErrorHandler(err, [&]() { *file_system = Convert(&Convert(info)->owner->Delegate()); });
-}
-
-DUCKDB_V2_ERROR duckdb_v2_vfs_info_get_database_context(duckdb_v2_vfs_info_handle info,
-                                                        duckdb_v2_context_handle *context,
-                                                        duckdb_v2_error_info_handle *err) {
-	DUCKDB_CHECK_ARG(info);
-	DUCKDB_CHECK_ARG(context);
-	*context = nullptr;
-	return WithErrorHandler(err, [&]() { *context = Convert(info)->DatabaseContextHandle(); });
 }
 
 DUCKDB_V2_ERROR duckdb_v2_vfs_info_try_get_context(duckdb_v2_vfs_info_handle info, duckdb_v2_context_handle *context,

@@ -104,6 +104,9 @@ functions:
       using that context for every conversion and must not outlive it. Within one connection the context is the same
       throughout, so an importer created in a bind callback is usable from the matching exec callback. `*out_importer`
       is set to NULL on failure.
+
+      A context of the database instance (`CONTEXT_SCOPE_INSTANCE`, see `[[context_get_scope]]`) has no transaction to
+      resolve the types in: the call fails with `ERROR_INPUT_INVALID`.
     role: constructor
     belongs_to: arrow_importer
     parameters:
@@ -286,6 +289,9 @@ functions:
       `types` and `names` are parallel arrays of `count` entries, borrowed and copied; they may be NULL only when
       `count` is 0. Resolving reads the catalog, so `context` must have an active transaction. `*out_exporter` is set to
       NULL on failure.
+
+      A context of the database instance (`CONTEXT_SCOPE_INSTANCE`, see `[[context_get_scope]]`) has no transaction to
+      resolve the types in: the call fails with `ERROR_INPUT_INVALID`.
     role: constructor
     belongs_to: arrow_exporter
     parameters:

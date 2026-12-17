@@ -383,6 +383,9 @@ functions:
       passes the predicate, none does, or nothing can be told. A table function uses it to skip a row group (or a file)
       whose statistics, built with `[[stats_create]]`, make a pushed-down filter it did not take over false for every
       row. Every column reference of the predicate stands for the column described by `stats`.
+
+      Through a context of the database instance (`CONTEXT_SCOPE_INSTANCE`) the statistics are derived with the built-in
+      functions and default settings.
     parameters:
       context:
         type: context

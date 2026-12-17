@@ -197,6 +197,9 @@ functions:
       Borrows the file system of a context.
 
       The returned handle is borrowed: it is valid only for as long as the context is, and must not be destroyed.
+
+      For a context of the database instance (`CONTEXT_SCOPE_INSTANCE`) it is the file system of the database, without a
+      client.
     parameters:
       context:
         type: context

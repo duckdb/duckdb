@@ -113,8 +113,9 @@ handles:
     description: |
       A borrowed opaque handle to what every file system operation has in common, passed first to every callback,
       followed by the handle of the operation itself. It provides access to the file system's user data, to the engine's
-      file system for delegation, and to the context of the query performing the operation when there is one. Anything a
-      file callback needs about its file -- the path, the flags -- the "open" callback stashes in the per-file state.
+      file system for delegation, and to the context of the operation: that of the client performing it, or else that of
+      the database. Anything a file callback needs about its file -- the path, the flags -- the "open" callback stashes
+      in the per-file state.
 
   vfs_claim_info:
     description: |
@@ -1438,39 +1439,11 @@ functions:
           `[[error_info_destroy]]`.
     return_type: ERROR
 
-  vfs_info_get_database_context:
-    lifecycle:
-      - ["unstable", "v2.1.0", "2026-12-17"]
-    description: |
-      Borrows a context of the database itself, for an operation that no client performs.
-
-      It is how a backend reaches the settings and secrets of the database when `[[vfs_info_try_get_context]]` reports
-      none, such as in the callbacks that run while a database file is closed or checkpointed. The settings it reads are
-      the global ones, so it does not see a `SET` of a client. A call through it runs in a transaction of its own and
-      belongs to no query, so it must not be used to look at what a query changed. It is borrowed, valid for as long as
-      the registered file system is, and must not be destroyed. A call through it takes a lock of its own: a file system
-      must not hold a lock across such a call.
-    parameters:
-      info:
-        type: vfs_info
-        description: The shared info handle.
-      context:
-        type: context
-        indirection: 1
-        kind: OUT
-        description: Receives the borrowed context of the database.
-      err:
-        type: error_info
-        indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via
-          `[[error_info_destroy]]`.
-    return_type: ERROR
-
   vfs_info_try_get_context:
     lifecycle:
       - ["unstable", "v2.1.0", "2026-09-16"]
     description: |
-      Retrieves the context of the query performing the operation, if there is one.
+      Retrieves the context of the operation: that of the client performing it, or else that of the database.
 
       The context is how a backend reaches the settings and secrets of the client performing the operation. An operation
       the engine performs for a query receives the query's context, also one as the query ends, such as writing its
@@ -1481,15 +1454,17 @@ functions:
       file system is for use outside the connection's queries: a callback of a query on the connection uses the file
       system of the context it receives instead. The open of a file the engine shares between clients, such as an
       attached database or its WAL, receives the context of the client that opens it. The file outlives that client, so
-      the context, and anything borrowed from it, must not be kept past the open. An operation that no client performs,
-      such as one through `[[vfs_info_get_file_system]]`, has none.
+      the context, and anything borrowed from it, must not be kept past the open.
+
+      An operation that no client performs receives the context of the database, of scope `CONTEXT_SCOPE_INSTANCE` (see
+      `[[context_get_scope]]`): one through `[[vfs_info_get_file_system]]`, a claim, and every file callback, since the
+      engine does not yet pass a client to individual file operations. It reads the global settings and the committed
+      secrets, has no transaction, and is valid for as long as the registered file system is.
 
       A call through the connection's context takes the connection's lock, which a query on the connection holds while
       it calls into the file system. A file system must therefore not hold a lock of its own across a call through the
       context: the call would wait for the query, and the query for that lock. Make the call first, as the secret lookup
       of an open, and take the lock afterwards.
-
-      Always null in the file callbacks: the engine does not yet pass a context to individual file operations.
     parameters:
       info:
         type: vfs_info
@@ -1498,8 +1473,7 @@ functions:
         type: context
         indirection: 1
         kind: OUT
-        description: Receives the borrowed context, or null if no client performs the operation, it opens a file shared
-          between clients, or it is a file callback.
+        description: Receives the borrowed context, that of the database if no client performs the operation.
       err:
         type: error_info
         indirection: 1

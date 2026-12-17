@@ -9,7 +9,7 @@ namespace capiv2 {
 
 DUCKDB_V2_SETTING_SCOPE CV2InstanceConfig::ReadValue(std::string_view name, Value &result) {
 	// Legacy options are read through a client context; a fresh one has no SESSION settings to shadow GLOBAL.
-	auto connection = Connection::CreateInternal(*instance.GetDatabase().instance);
+	auto connection = Connection::CreateInternal(db);
 	CV2OptionSource(*connection.context).ReadValue(name, result);
 	return DUCKDB_V2_SETTING_SCOPE_GLOBAL;
 }
@@ -18,20 +18,20 @@ void CV2InstanceConfig::Write(const Identifier &name, const Value &value, DUCKDB
 	if (scope == DUCKDB_V2_SETTING_SCOPE_SESSION) {
 		throw InvalidInputException("an instance has no SESSION scope: write the option through a connection");
 	}
-	auto connection = Connection::CreateInternal(*instance.GetDatabase().instance);
+	auto connection = Connection::CreateInternal(db);
 	PhysicalSet::SetVariable(*connection.context, name, SetScope::GLOBAL, value);
 }
 
 unique_ptr<CV2Option> CV2InstanceConfig::GetOption(std::string_view name) {
-	return CV2Option::FromName(CV2OptionSource(*instance.GetDatabase().instance), name);
+	return CV2Option::FromName(CV2OptionSource(db), name);
 }
 
 unique_ptr<CV2Option> CV2InstanceConfig::GetOptionByIndex(idx_t index) {
-	return CV2Option::FromIndex(CV2OptionSource(*instance.GetDatabase().instance), index);
+	return CV2Option::FromIndex(CV2OptionSource(db), index);
 }
 
 idx_t CV2InstanceConfig::GetOptionCount() {
-	return CV2Option::Count(CV2OptionSource(*instance.GetDatabase().instance));
+	return CV2Option::Count(CV2OptionSource(db));
 }
 
 //----------------------------------------------------------------------------------------------------------------------
@@ -76,7 +76,7 @@ DUCKDB_V2_ERROR duckdb_v2_connection_get_config(duckdb_v2_connection_handle conn
 	DUCKDB_CHECK_ARG(conn);
 	DUCKDB_CHECK_ARG(out_config);
 	*out_config = nullptr;
-	return WithErrorHandler(err, [&]() { *out_config = Convert(&Convert(conn)->context_handle.config_handle); });
+	return WithErrorHandler(err, [&]() { *out_config = Convert(Convert(conn)->context_handle.config_handle.get()); });
 }
 
 DUCKDB_V2_ERROR duckdb_v2_context_get_config(duckdb_v2_context_handle ctx, duckdb_v2_config_handle *out_config,
@@ -84,7 +84,7 @@ DUCKDB_V2_ERROR duckdb_v2_context_get_config(duckdb_v2_context_handle ctx, duckd
 	DUCKDB_CHECK_ARG(ctx);
 	DUCKDB_CHECK_ARG(out_config);
 	*out_config = nullptr;
-	return WithErrorHandler(err, [&]() { *out_config = Convert(&Convert(ctx)->config_handle); });
+	return WithErrorHandler(err, [&]() { *out_config = Convert(Convert(ctx)->config_handle.get()); });
 }
 
 DUCKDB_V2_ERROR duckdb_v2_config_get_option_value(duckdb_v2_config_handle config, const char *name, idx_t name_length,

@@ -41,6 +41,9 @@ functions:
       recorded at all is up to the database's log configuration: if logging is off, or level is below the configured
       threshold, or log_type is not among the enabled types, the call succeeds and writes nothing. An empty log_type
       selects the default type. Read entries back with `SELECT * FROM duckdb_logs`.
+
+      Through a context of the database instance (`CONTEXT_SCOPE_INSTANCE`) the entry is attributed to the database, not
+      to a connection.
     role: method
     belongs_to: context
     parameters:

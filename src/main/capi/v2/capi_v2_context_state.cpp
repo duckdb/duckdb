@@ -199,8 +199,8 @@ DUCKDB_V2_ERROR duckdb_v2_context_get_or_create_state(duckdb_v2_context_handle c
 		*data = nullptr;
 	}
 	return WithErrorHandler(err, [&]() {
-		GetOrCreateState(Convert(context)->context, *Convert(context), duckdb::string(key, key_length), init,
-		                 init_user_data, data);
+		GetOrCreateState(Convert(context)->GetClient("A context state"), *Convert(context),
+		                 duckdb::string(key, key_length), init, init_user_data, data);
 	});
 }
 
@@ -227,8 +227,9 @@ DUCKDB_V2_ERROR duckdb_v2_context_get_state(duckdb_v2_context_handle context, co
 	DUCKDB_CHECK_ARG(context);
 	DUCKDB_CHECK_STR_ARG(key, key_length);
 	DUCKDB_CHECK_ARG(found);
-	return WithErrorHandler(
-	    err, [&]() { GetState(Convert(context)->context, duckdb::string(key, key_length), found, data); });
+	return WithErrorHandler(err, [&]() {
+		GetState(Convert(context)->GetClient("A context state"), duckdb::string(key, key_length), found, data);
+	});
 }
 
 DUCKDB_V2_ERROR duckdb_v2_connection_get_state(duckdb_v2_connection_handle conn, const char *key, idx_t key_length,
@@ -244,7 +245,8 @@ DUCKDB_V2_ERROR duckdb_v2_context_remove_state(duckdb_v2_context_handle context,
                                                duckdb_v2_error_info_handle *err) {
 	DUCKDB_CHECK_ARG(context);
 	DUCKDB_CHECK_STR_ARG(key, key_length);
-	return WithErrorHandler(err, [&]() { RemoveState(Convert(context)->context, duckdb::string(key, key_length)); });
+	return WithErrorHandler(
+	    err, [&]() { RemoveState(Convert(context)->GetClient("A context state"), duckdb::string(key, key_length)); });
 }
 
 DUCKDB_V2_ERROR duckdb_v2_connection_remove_state(duckdb_v2_connection_handle conn, const char *key, idx_t key_length,

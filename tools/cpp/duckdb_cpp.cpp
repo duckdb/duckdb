@@ -1387,6 +1387,16 @@ auto Context::InterruptCheck() const -> void {
 	CheckedAPICall(duckdb_v2_context_interrupt_check, handle());
 }
 
+static_assert(static_cast<int>(ContextScope::INSTANCE) == DUCKDB_V2_CONTEXT_SCOPE_INSTANCE &&
+                  static_cast<int>(ContextScope::CONNECTION) == DUCKDB_V2_CONTEXT_SCOPE_CONNECTION,
+              "ContextScope must mirror DUCKDB_V2_CONTEXT_SCOPE");
+
+auto Context::GetScope() const -> ContextScope {
+	DUCKDB_V2_CONTEXT_SCOPE scope = DUCKDB_V2_CONTEXT_SCOPE_CONNECTION;
+	CheckedAPICall(duckdb_v2_context_get_scope, handle(), &scope);
+	return static_cast<ContextScope>(scope);
+}
+
 //----------------------------------------------------------------------------------------------------------------------
 // Extension
 //----------------------------------------------------------------------------------------------------------------------
@@ -8663,15 +8673,6 @@ VirtualFileSystem::Info::Info(void *info) : info(info) {
 
 auto VirtualFileSystem::Info::TryGetContext() -> Context * {
 	return context ? &*context : nullptr;
-}
-
-auto VirtualFileSystem::Info::GetDatabaseContext() -> Context & {
-	if (!database_context) {
-		duckdb_v2_context_handle handle = nullptr;
-		CheckedAPICall(duckdb_v2_vfs_info_get_database_context, static_cast<duckdb_v2_vfs_info_handle>(info), &handle);
-		database_context.emplace(detail::HandleFactory::Make<Context>(handle));
-	}
-	return *database_context;
 }
 
 auto VirtualFileSystem::OpenInput::GetPath() const -> std::string_view {

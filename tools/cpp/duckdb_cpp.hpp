@@ -712,7 +712,16 @@ private:
 	const void *type_tag = nullptr;
 };
 
+/// What a context belongs to, and so what a call through it reaches.
+enum class ContextScope : uint8_t {
+	/// The database instance: its global settings and committed secrets, without a catalog or a transaction.
+	INSTANCE = 0,
+	/// A connection: its settings, catalog and transaction.
+	CONNECTION = 1,
+};
+
 /// A borrowed handle to a client context: the one a callback is handed, valid only for the duration of that callback.
+/// A file system operation no client performs receives a context of the database instance instead (see `GetScope`).
 class Context final : public detail::Handle<Context> {
 	friend detail::HandleFactory;
 
@@ -750,6 +759,11 @@ public:
 	/// Throws `InterruptException` when the query of this context was interrupted, e.g. canceled or past the
 	/// `max_execution_time` setting. A callback that runs long without returning calls it now and then. Cheap.
 	auto InterruptCheck() const -> void;
+
+	/// Whether this is the context of a connection, or of the database instance. A context of the instance reads the
+	/// global settings and committed secrets, and has no catalog or transaction: `ConnectInTransaction`,
+	/// `CreateSecret` and the states throw on it.
+	auto GetScope() const -> ContextScope;
 
 	/// Writes a message to DuckDB's log, readable through `SELECT * FROM duckdb_logs`.
 	/// Whether the entry is recorded is up to the database's log configuration; a message it filters out is dropped
@@ -8068,26 +8082,21 @@ public:
 		/// with a context available should prefer `Context::GetFileSystem`. Borrowed.
 		auto GetFileSystem() const -> FileSystem;
 
-		/// The context of the client performing the operation, or null if there is none. A query's operations,
-		/// also those as it ends, receive the query's context, and an operation through a connection's file system
-		/// receives the connection's. Opening a file shared between clients, such as a database being attached,
-		/// receives the context of the client opening it, which must not be kept past the open. An operation no client
-		/// performs has none, and so do the file operations, which the engine does not yet pass a context to. A call
-		/// through a connection's context takes its lock, so hold no lock of the file system's own across one.
-		/// Borrowed, valid only for the callback duration.
+		/// The context of the operation. A query's operations, also those as it ends, receive the query's context,
+		/// and an operation through a connection's file system receives the connection's. Opening a file shared
+		/// between clients, such as a database being attached, receives the context of the client opening it, which
+		/// must not be kept past the open. An operation no client performs, and every file operation, which the
+		/// engine does not yet pass a client to, receives the context of the database (`ContextScope::INSTANCE`):
+		/// its global settings and committed secrets, without a transaction. A call through a connection's context
+		/// takes its lock, so hold no lock of the file system's own across one. Borrowed, valid only for the callback
+		/// duration.
 		auto TryGetContext() -> Context *;
-
-		/// A context of the database itself, for an operation no client performs, when `TryGetContext` is null: its
-		/// global settings and secrets. A call through it runs in a transaction of its own and belongs to no query.
-		/// Borrowed, valid for as long as the registered file system.
-		auto GetDatabaseContext() -> Context &;
 
 	protected:
 		explicit Info(void *info);
 
 		void *info;
 		std::optional<Context> context;
-		std::optional<Context> database_context;
 
 	private:
 		void *GetUserDataInternal() const;

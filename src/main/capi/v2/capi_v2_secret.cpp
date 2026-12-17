@@ -532,6 +532,20 @@ DUCKDB_V2_ERROR duckdb_v2_secret_is_key_redacted(duckdb_v2_secret_handle secret,
 
 namespace {
 
+//! Runs `fn` on the secrets a context sees: those of its client's transaction, or for a context of the database those
+//! committed, in a system transaction.
+template <class FN>
+void WithSecrets(CV2Context &ctx, FN fn) {
+	if (!ctx.client) {
+		auto &manager = duckdb::SecretManager::Get(ctx.GetDatabase());
+		fn(manager, ctx.context.GetSystemCatalogTransaction());
+		return;
+	}
+	ctx.WithContext([&](duckdb::ClientContext &context) {
+		fn(duckdb::SecretManager::Get(context), duckdb::CatalogTransaction::GetSystemCatalogTransaction(context));
+	});
+}
+
 DUCKDB_V2_ERROR LookupSecret(CV2Context &ctx, const char *path, idx_t path_length, const char *type, idx_t type_length,
                              duckdb_v2_secret_handle *secret, int64_t *score, duckdb_v2_error_info_handle *err) {
 	DUCKDB_CHECK_STR_ARG(path, path_length);
@@ -541,9 +555,8 @@ DUCKDB_V2_ERROR LookupSecret(CV2Context &ctx, const char *path, idx_t path_lengt
 	return WithErrorHandler(err, [&]() {
 		auto path_string = duckdb::string(Convert(path, path_length));
 		auto type_string = duckdb::string(ConvertIdentifierName(type, type_length));
-		ctx.WithContext([&](duckdb::ClientContext &context) {
-			auto transaction = duckdb::CatalogTransaction::GetSystemCatalogTransaction(context);
-			auto match = duckdb::SecretManager::Get(context).LookupSecret(transaction, path_string, type_string);
+		WithSecrets(ctx, [&](duckdb::SecretManager &manager, duckdb::CatalogTransaction transaction) {
+			auto match = manager.LookupSecret(transaction, path_string, type_string);
 			if (match.HasMatch()) {
 				*secret = Convert(CV2Secret::FromEntry(*match.secret_entry).release());
 				if (score) {
@@ -561,9 +574,8 @@ DUCKDB_V2_ERROR GetSecretByName(CV2Context &ctx, const char *name, idx_t name_le
 	*secret = nullptr;
 	return WithErrorHandler(err, [&]() {
 		auto name_string = duckdb::string(ConvertIdentifierName(name, name_length));
-		ctx.WithContext([&](duckdb::ClientContext &context) {
-			auto transaction = duckdb::CatalogTransaction::GetSystemCatalogTransaction(context);
-			auto entry = duckdb::SecretManager::Get(context).GetSecretByName(transaction, name_string);
+		WithSecrets(ctx, [&](duckdb::SecretManager &manager, duckdb::CatalogTransaction transaction) {
+			auto entry = manager.GetSecretByName(transaction, name_string);
 			if (entry) {
 				*secret = Convert(CV2Secret::FromEntry(*entry).release());
 			}
@@ -609,6 +621,7 @@ DUCKDB_V2_ERROR CreateSecret(CV2Context &ctx, duckdb_v2_secret_handle secret, DU
 		}
 		input.storage_type = storage;
 		input.persist_type = persist_type;
+		ctx.GetClient("Creating a secret");
 		ctx.WithContext([&](duckdb::ClientContext &context) {
 			duckdb::SecretManager::ThrowIfSecretCreationDisabled(*context.db, input.type, input.provider);
 			auto &manager = duckdb::SecretManager::Get(context);
