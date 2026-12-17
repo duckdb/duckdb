@@ -86,7 +86,7 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownInnerJoin(unique_ptr<Logical
 	}
 
 	// then push down cross product
-	auto result = PushdownCrossProduct(std::move(cross_product));
+	auto result = PushdownCrossProduct(std::move(cross_product), true);
 
 	// Carry the projection maps over when the join is re-created.
 	switch (result->type) {

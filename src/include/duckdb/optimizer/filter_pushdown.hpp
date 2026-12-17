@@ -95,7 +95,7 @@ private:
 	//! Restrict the seed of a recursive UNION ALL on a column preserved by each step.
 	unique_ptr<LogicalOperator> PushdownRecursiveCTE(unique_ptr<LogicalOperator> op);
 	//! Push down a LogicalCrossProduct op
-	unique_ptr<LogicalOperator> PushdownCrossProduct(unique_ptr<LogicalOperator> op);
+	unique_ptr<LogicalOperator> PushdownCrossProduct(unique_ptr<LogicalOperator> op, bool from_inner_join = false);
 	//! Push down a join operator
 	unique_ptr<LogicalOperator> PushdownJoin(unique_ptr<LogicalOperator> op);
 	//! Push down a LogicalProjection op

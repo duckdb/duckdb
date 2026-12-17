@@ -90,7 +90,7 @@ WHERE substring(zip, 1, 5) IN ('10000', '30000', '40000', '50000', '60000', '700
 ----
 2
 
-# The early statistics pass is selected by relation dependencies, not by a comparison expression shape.
+# Removing the impossible NULL branch exposes the IN predicate for a semi join.
 query II
 EXPLAIN SELECT count(*)
 FROM filter_context_address address
