@@ -80,6 +80,8 @@ public:
 	}
 	//! Returns the pre-opened internal connection context for a WAL-skipping commit's checkpoint, if any
 	optional_ptr<ClientContext> GetPreopenedCheckpointContext();
+	//! Waits until at least min_waiters transactions are parked on the WAL-skipping checkpoint stall (or timeout)
+	DUCKDB_API bool WaitForCheckpointStallWaiters(idx_t min_waiters, idx_t timeout_ms = 60000);
 
 	//! Obtains a shared lock to the checkpoint lock
 	StorageLockKey SharedCheckpointLock();
@@ -187,8 +189,8 @@ private:
 	VisibilityBound durable_bound;
 	//! Internal checkpoint connection opened before publishing a WAL-skipping commit and closed after the stall ends
 	optional_ptr<ClientContext> preopened_checkpoint_context;
-	//! True once the pre-opened checkpoint connection has entered StartTransaction for the checkpoint read
-	bool preopened_checkpoint_tx_begun = false;
+	//! Number of transactions currently parked on durability_cv waiting for a WAL-skipping checkpoint
+	idx_t checkpoint_stall_waiters = 0;
 	//! True while a published WAL-skipping commit's automatic checkpoint has not yet completed
 	bool awaiting_checkpoint_commit = false;
 	//! Signalled (under transaction_lock) when no active transaction awaits its WAL sync or WAL-skipping checkpoint

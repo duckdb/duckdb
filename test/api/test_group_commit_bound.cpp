@@ -3,9 +3,11 @@
 #include "duckdb/common/local_file_system.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/virtual_file_system.hpp"
+#include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/main/external_resources_manager.hpp"
 #include "duckdb/planner/extension_callback.hpp"
+#include "duckdb/transaction/duck_transaction_manager.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -364,7 +366,9 @@ TEST_CASE("A commit that skips the WAL is not visible before its checkpoint comp
 			}
 		} join_guard {gated, mid_thread};
 
-		std::this_thread::sleep_for(std::chrono::milliseconds(50));
+		auto &db_mgr = DatabaseManager::Get(*gated.db->instance);
+		auto &main_tm = DuckTransactionManager::Get(*db_mgr.GetDatabase(db_mgr.GetDefaultDatabase()));
+		REQUIRE(main_tm.WaitForCheckpointStallWaiters(1));
 		REQUIRE(!mid_began.load());
 
 		REQUIRE(gated.FinishWriter());
@@ -446,7 +450,8 @@ TEST_CASE("A commit that skips the WAL is not visible before its checkpoint comp
 		REQUIRE_NO_FAIL(compress_con.Query("DROP TABLE bp_merge_test"));
 	}
 
-	// 3a) Non-key UPDATE and DROP TABLE skip the WAL cleanly and persist across reopen
+	// 3a) Non-key UPDATE and DROP TABLE skip the WAL cleanly, stall new readers until checkpoint completion, and
+	// persist
 	{
 		Connection setup(*gated.db);
 		REQUIRE_NO_FAIL(setup.Query("CREATE TABLE upd_tbl(id INTEGER PRIMARY KEY, val INTEGER)"));
@@ -454,8 +459,40 @@ TEST_CASE("A commit that skips the WAL is not visible before its checkpoint comp
 		REQUIRE_NO_FAIL(setup.Query("CHECKPOINT"));
 		REQUIRE_NO_FAIL(setup.Query("SET checkpoint_threshold='1KB'"));
 		REQUIRE_NO_FAIL(setup.Query("SET auto_checkpoint_skip_wal_threshold=1024"));
-		REQUIRE_NO_FAIL(setup.Query("UPDATE upd_tbl SET val = val + 15"));
-		REQUIRE_NO_FAIL(setup.Query("DROP TABLE ctas_tbl"));
+		auto &db_mgr = DatabaseManager::Get(*gated.db->instance);
+		auto &main_tm = DuckTransactionManager::Get(*db_mgr.GetDatabase(db_mgr.GetDefaultDatabase()));
+
+		gated.StartWriter("UPDATE upd_tbl SET val = val + 15");
+		Connection upd_reader(*gated.db);
+		unique_ptr<QueryResult> upd_res;
+		std::thread upd_waiter([&]() { upd_res = upd_reader.Query("SELECT min(val) FROM upd_tbl"); });
+		struct UpdJoinGuard {
+			GatedCheckpointDatabase &gated_db;
+			std::thread &worker;
+			~UpdJoinGuard() {
+				if (worker.joinable()) {
+					gated_db.FinishWriter();
+					worker.join();
+				}
+			}
+		} upd_guard {gated, upd_waiter};
+		REQUIRE(main_tm.WaitForCheckpointStallWaiters(1));
+		REQUIRE(gated.FinishWriter());
+		upd_waiter.join();
+		REQUIRE(upd_res);
+		REQUIRE_NO_FAIL(*upd_res);
+		REQUIRE(upd_res->Collection().GetValue(0, 0).GetValue<int32_t>() == 25);
+
+		gated.StartWriter(
+		    "BEGIN; DROP TABLE ctas_tbl; INSERT INTO upd_tbl SELECT range + 10000, 25 FROM range(5000); COMMIT;");
+		Connection drop_reader(*gated.db);
+		unique_ptr<QueryResult> drop_res;
+		std::thread drop_waiter([&]() { drop_res = drop_reader.Query("SELECT count(*) FROM ctas_tbl"); });
+		UpdJoinGuard drop_guard {gated, drop_waiter};
+		REQUIRE(main_tm.WaitForCheckpointStallWaiters(1));
+		REQUIRE(gated.FinishWriter());
+		drop_waiter.join();
+		REQUIRE_FAIL(drop_res);
 	}
 	gated.Reopen();
 	{
@@ -520,6 +557,21 @@ TEST_CASE("A commit that skips the WAL is not visible before its checkpoint comp
 
 		gated.StartWriter("INSERT INTO t SELECT range + 300000 FROM range(" + to_string(ROW_COUNT) + ")");
 
+		class QueryOnInternalClose : public ExtensionCallback {
+		public:
+			void OnConnectionUnregistered(ClientContext &context) override {
+				if (context.GetConnectionType() == ConnectionType::INTERNAL && armed.exchange(false)) {
+					Connection con(*context.db);
+					auto res = con.Query("SELECT count(*) FROM t");
+					close_query_ok = !res->HasError();
+				}
+			}
+			std::atomic<bool> armed {false};
+			std::atomic<bool> close_query_ok {false};
+		};
+		auto on_close_cb = make_shared_ptr<QueryOnInternalClose>();
+		ExtensionCallback::Register(DBConfig::GetConfig(*gated.db->instance), on_close_cb);
+
 		// Two ordinary waiters parked on the checkpoint stall can both be interrupted before checkpoint release
 		Connection waiter1(*gated.db);
 		Connection waiter2(*gated.db);
@@ -527,7 +579,25 @@ TEST_CASE("A commit that skips the WAL is not visible before its checkpoint comp
 		unique_ptr<QueryResult> w2_res;
 		std::thread w1([&]() { w1_res = waiter1.Query("SELECT count(*) FROM t"); });
 		std::thread w2([&]() { w2_res = waiter2.Query("SELECT count(*) FROM t"); });
-		std::this_thread::sleep_for(std::chrono::milliseconds(100));
+		struct MultiWaiterJoinGuard {
+			GatedCheckpointDatabase &gated_db;
+			std::thread &t1;
+			std::thread &t2;
+			~MultiWaiterJoinGuard() {
+				if (t1.joinable() || t2.joinable()) {
+					gated_db.FinishWriter();
+					if (t1.joinable()) {
+						t1.join();
+					}
+					if (t2.joinable()) {
+						t2.join();
+					}
+				}
+			}
+		} multi_waiter_guard {gated, w1, w2};
+		auto &db_mgr = DatabaseManager::Get(*gated.db->instance);
+		auto &main_tm = DuckTransactionManager::Get(*db_mgr.GetDatabase(db_mgr.GetDefaultDatabase()));
+		REQUIRE(main_tm.WaitForCheckpointStallWaiters(2));
 		waiter1.Interrupt();
 		waiter2.Interrupt();
 		w1.join();
@@ -536,9 +606,11 @@ TEST_CASE("A commit that skips the WAL is not visible before its checkpoint comp
 		REQUIRE_FAIL(w2_res);
 
 		// Rolling back while awaiting_checkpoint_commit is true defers the writing teardown until the committing
-		// thread releases both checkpoint_lock and commit_lock.
+		// thread releases both checkpoint_lock and commit_lock, even if OnConnectionUnregistered runs a query on close.
 		REQUIRE_NO_FAIL(attach_tx.Query("ROLLBACK"));
+		on_close_cb->armed = true;
 		REQUIRE(gated.FinishWriter());
+		REQUIRE(on_close_cb->close_query_ok.load());
 		REQUIRE(ScalarValue(setup, "SELECT currval('main_teardown_seq')") == 1);
 		REQUIRE_NO_FAIL(attach_tx.Query("USE skip_wal_checkpoint_bound"));
 		REQUIRE_NO_FAIL(setup.Query("DETACH aux_db"));
@@ -570,7 +642,9 @@ TEST_CASE("A commit that skips the WAL is not visible before its checkpoint comp
 			}
 		} waiter_guard {gated, waiter_thread};
 
-		std::this_thread::sleep_for(std::chrono::milliseconds(150));
+		auto &db_mgr = DatabaseManager::Get(*gated.db->instance);
+		auto &main_tm = DuckTransactionManager::Get(*db_mgr.GetDatabase(db_mgr.GetDefaultDatabase()));
+		REQUIRE(main_tm.WaitForCheckpointStallWaiters(1));
 		REQUIRE(!gated.FinishWriter());
 		waiter_thread.join();
 		REQUIRE(waiter_result);
@@ -644,7 +718,7 @@ TEST_CASE("Internal checkpoint connection callbacks and setup failures do not de
 		REQUIRE_NO_FAIL(con.Query("SET auto_checkpoint_skip_wal_threshold=1024"));
 
 		// 1) Failure opening internal checkpoint connection happens before AppendLocalStorage so a teardown's
-		// committed WAL entry is not truncated on unwind
+		// committed WAL entry is not truncated on unwind; close immediately without a checkpoint and verify WAL replay
 		REQUIRE_NO_FAIL(con.Query("CREATE SEQUENCE survive_seq"));
 		REQUIRE_NO_FAIL(
 		    con.Query("CREATE MACRO fail_open_teardown(h) AS TABLE SELECT nextval('survive_seq') AS status"));
@@ -654,8 +728,24 @@ TEST_CASE("Internal checkpoint connection callbacks and setup failures do not de
 		REQUIRE_FAIL(con.Query("INSERT INTO t SELECT 1 FROM range(5000)"));
 		REQUIRE(ScalarValue(cb_con, "SELECT count(*) FROM t") == 1);
 		REQUIRE(ScalarValue(cb_con, "SELECT currval('survive_seq')") == 1);
+	}
+
+	{
+		auto callback = make_shared_ptr<CheckpointCallbackProbe>();
+		DBConfig config;
+		ExtensionCallback::Register(config, callback);
+		DuckDB reopened(path, &config);
+		Connection con(reopened);
+		Connection cb_con(reopened);
+		callback->query_con = &cb_con;
+
+		REQUIRE_NO_FAIL(con.Query("PRAGMA disable_checkpoint_on_shutdown"));
+		REQUIRE(ScalarValue(con, "SELECT count(*) FROM t") == 1);
+		REQUIRE(ScalarValue(con, "SELECT nextval('survive_seq')") == 2);
 
 		// 2) Internal connection callbacks querying the database during open & close finish without self-blocking
+		REQUIRE_NO_FAIL(con.Query("SET checkpoint_threshold='1KB'"));
+		REQUIRE_NO_FAIL(con.Query("SET auto_checkpoint_skip_wal_threshold=1024"));
 		callback->query_on_callbacks = true;
 		REQUIRE_NO_FAIL(con.Query("INSERT INTO t SELECT 1 FROM range(5000)"));
 		callback->query_on_callbacks = false;
@@ -667,7 +757,7 @@ TEST_CASE("Internal checkpoint connection callbacks and setup failures do not de
 		DuckDB reopened(path);
 		Connection verify(reopened);
 		REQUIRE(ScalarValue(verify, "SELECT count(*) FROM t") == 5001);
-		REQUIRE(ScalarValue(verify, "SELECT nextval('survive_seq')") == 2);
+		REQUIRE(ScalarValue(verify, "SELECT nextval('survive_seq')") == 3);
 	}
 	DeleteDatabase(path);
 }

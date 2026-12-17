@@ -40,6 +40,8 @@ public:
 	virtual ~StorageExtension() {
 	}
 
+	//! Checkpoint lifecycle hooks run on the checkpointing thread; during a WAL-skipping commit they must not wait
+	//! for new transactions to start on the same database.
 	virtual void OnCheckpointStart(AttachedDatabase &db, CheckpointOptions checkpoint_options) {
 	}
 

@@ -55,14 +55,15 @@ ActiveCheckpointWrapper::~ActiveCheckpointWrapper() {
 	if (active) {
 		transaction_manager.ResetActiveCheckpoint(false);
 	}
-	if (checkpoint_transaction) {
-		// only a checkpoint started by a connection has a checkpoint transaction
-		D_ASSERT(checkpoint_context);
-		transaction_manager.RollbackTransaction(*checkpoint_context, *checkpoint_transaction);
-		checkpoint_transaction = nullptr;
-	}
-	if (checkpoint_context) {
-		checkpoint_context->transaction.ClearTransaction();
+	checkpoint_transaction = nullptr;
+	if (checkpoint_context && checkpoint_context->transaction.HasActiveTransaction()) {
+		if (transaction_manager.GetPreopenedCheckpointContext() != checkpoint_context) {
+			try {
+				checkpoint_context->transaction.Rollback(nullptr);
+			} catch (...) {
+				checkpoint_context->transaction.ClearTransaction();
+			}
+		}
 	}
 }
 

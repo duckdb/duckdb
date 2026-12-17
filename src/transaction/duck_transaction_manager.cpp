@@ -83,13 +83,30 @@ DuckTransactionManager &DuckTransactionManager::Get(AttachedDatabase &db) {
 }
 
 Transaction &DuckTransactionManager::StartTransaction(Context &context, MetaTransaction &meta_transaction) {
+	bool is_checkpoint_ctx = false;
+	auto is_stalled_for_caller = [&]() {
+		is_checkpoint_ctx = preopened_checkpoint_context && &context == &preopened_checkpoint_context->GetContext();
+		return !is_checkpoint_ctx && awaiting_checkpoint_commit;
+	};
 	auto wait_for_checkpoint_stall = [&](unique_lock<mutex> &t_lock) {
-		bool is_checkpoint_ctx =
-		    preopened_checkpoint_context && &context == &preopened_checkpoint_context->GetContext();
-		while (!is_checkpoint_ctx && awaiting_checkpoint_commit) {
-			context.InterruptCheck();
-			durability_cv.wait_for(t_lock, std::chrono::milliseconds(50),
-			                       [&]() { return !awaiting_checkpoint_commit || context.IsInterrupted(); });
+		if (is_stalled_for_caller()) {
+			struct StallWaiterScope {
+				idx_t &count;
+				std::condition_variable &cv;
+				StallWaiterScope(idx_t &count_p, std::condition_variable &cv_p) noexcept : count(count_p), cv(cv_p) {
+					++count;
+					cv.notify_all();
+				}
+				~StallWaiterScope() noexcept {
+					--count;
+					cv.notify_all();
+				}
+			} waiter_scope(checkpoint_stall_waiters, durability_cv);
+			while (is_stalled_for_caller()) {
+				context.InterruptCheck();
+				durability_cv.wait_for(t_lock, std::chrono::milliseconds(50),
+				                       [&]() { return !is_stalled_for_caller() || context.IsInterrupted(); });
+			}
 		}
 		if (!is_checkpoint_ctx) {
 			context.InterruptCheck();
@@ -99,18 +116,26 @@ Transaction &DuckTransactionManager::StartTransaction(Context &context, MetaTran
 			invalidation_error.Throw();
 		}
 	};
-	// Wait before acquiring start_transaction_lock so queued ordinary waiters remain responsive to Interrupt()
+	// Wait before holding start_transaction_lock (releasing and retrying if a stall starts while acquiring it)
+	// so queued ordinary starters never block uninterruptibly behind start_transaction_lock.
 	unique_lock<mutex> lock(transaction_lock);
-	wait_for_checkpoint_stall(lock);
-	if (preopened_checkpoint_context && &context == &preopened_checkpoint_context->GetContext()) {
-		preopened_checkpoint_tx_begun = true;
-	}
 	unique_lock<mutex> start_lock(start_transaction_lock, std::defer_lock);
-	if (!meta_transaction.IsReadOnly()) {
+	while (true) {
+		wait_for_checkpoint_stall(lock);
+		if (meta_transaction.IsReadOnly()) {
+			break;
+		}
 		lock.unlock();
 		start_lock.lock();
 		lock.lock();
-		wait_for_checkpoint_stall(lock);
+		if (!is_stalled_for_caller()) {
+			auto invalidation_error = db.InvalidationError("start transaction");
+			if (invalidation_error.HasError()) {
+				invalidation_error.Throw();
+			}
+			break;
+		}
+		start_lock.unlock();
 	}
 	if (current_start_timestamp >= TRANSACTION_ID_START) { // LCOV_EXCL_START
 		throw InternalException("Cannot start more transactions, ran out of "
@@ -149,9 +174,15 @@ optional_ptr<ClientContext> DuckTransactionManager::GetPreopenedCheckpointContex
 	return preopened_checkpoint_context;
 }
 
+bool DuckTransactionManager::WaitForCheckpointStallWaiters(idx_t min_waiters, idx_t timeout_ms) {
+	unique_lock<mutex> lock(transaction_lock);
+	return durability_cv.wait_for(lock, std::chrono::milliseconds(timeout_ms), [&]() {
+		return checkpoint_stall_waiters >= min_waiters || !awaiting_checkpoint_commit;
+	}) && checkpoint_stall_waiters >= min_waiters;
+}
+
 void DuckTransactionManager::BeginAwaitingCheckpoint(optional_ptr<ClientContext> preopened_ctx) noexcept {
 	preopened_checkpoint_context = preopened_ctx;
-	preopened_checkpoint_tx_begun = false;
 	if (!awaiting_checkpoint_commit) {
 		DatabaseManager::Get(db.GetDatabase()).IncrementActiveCheckpointStalls();
 		awaiting_checkpoint_commit = true;
@@ -164,7 +195,6 @@ void DuckTransactionManager::ClearAwaitingCheckpointLocked() noexcept {
 		DatabaseManager::Get(db.GetDatabase()).DecrementActiveCheckpointStalls();
 	}
 	preopened_checkpoint_context = nullptr;
-	preopened_checkpoint_tx_begun = false;
 }
 
 void DuckTransactionManager::FinishAwaitingCheckpoint(bool checkpoint_succeeded, const string &failure_reason) {
@@ -785,30 +815,22 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 			} else {
 				error.Merge(ErrorData(ex));
 			}
-			if (preopened_checkpoint_connection && preopened_checkpoint_connection->context) {
-				bool tx_begun = false;
-				{
-					lock_guard<mutex> guard(transaction_lock);
-					tx_begun = preopened_checkpoint_tx_begun;
-				}
-				if (tx_begun) {
-					auto &pre_ctx = *preopened_checkpoint_connection->context;
-					MetaTransaction rollback_notify_tx(db.GetDatabase(), nullptr, timestamp_t(0), 0);
-					for (auto const &state : pre_ctx.GetContext().GetRegisteredState().States()) {
-						try {
-							state->TransactionRollback(rollback_notify_tx, pre_ctx, &error);
-						} catch (...) {
-						}
-					}
+		}
+		checkpoint_durability_guard.Finish(checkpoint_succeeded, error.HasError() ? error.RawMessage() : string());
+		if (!checkpoint_succeeded && preopened_checkpoint_connection && preopened_checkpoint_connection->context) {
+			auto &pre_tx = preopened_checkpoint_connection->context->transaction;
+			if (pre_tx.HasActiveTransaction()) {
+				try {
+					pre_tx.Rollback(error.HasError() ? optional_ptr<ErrorData>(&error) : nullptr);
+				} catch (...) {
 				}
 			}
 		}
-		checkpoint_durability_guard.Finish(checkpoint_succeeded, error.HasError() ? error.RawMessage() : string());
-		preopened_checkpoint_connection.reset();
 		lock.Reset();
 		if (held_commit_lock.owns_lock()) {
 			held_commit_lock.unlock();
 		}
+		preopened_checkpoint_connection.reset();
 		if (awaiting_checkpoint && !db_manager.HasActiveCheckpointStall()) {
 			db_manager.DrainPendingTeardowns();
 		}
