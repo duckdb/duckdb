@@ -2006,7 +2006,10 @@ TEST_CASE("Spilled cache blocks make room for data that has to be in the tempora
 
 TEST_CASE("Spilled cache blocks make room while files are read and data is spilled at the same time",
           "[external_file_cache]") {
-	SpillingCacheInstance instance("efc_spill_concurrent", SPILL_TEMP_LIMIT);
+	// The table shares the memory with the readers, so nearly all of its 19 MB can end up in the temporary
+	// directory: that has to fit by itself. The 32 MB of cached files still fill what the table leaves.
+	const idx_t temp_limit = 2 * SPILL_TEMP_LIMIT;
+	SpillingCacheInstance instance("efc_spill_concurrent", temp_limit);
 	instance.Run("SET threads=4");
 	atomic<bool> done(false);
 	atomic<idx_t> wrong_reads(0);
@@ -2050,7 +2053,7 @@ TEST_CASE("Spilled cache blocks make room while files are read and data is spill
 	REQUIRE(table_spilled);
 	REQUIRE(wrong_reads == 0);
 	REQUIRE(failed_reads == 0);
-	REQUIRE(instance.UsedTemporarySpace() <= SPILL_TEMP_LIMIT);
+	REQUIRE(instance.UsedTemporarySpace() <= temp_limit);
 }
 
 TEST_CASE("A spilled cache block can still make room after a failed read-back", "[external_file_cache]") {
@@ -2201,19 +2204,19 @@ TEST_CASE("A spilled cache block that is in use is skipped when room is made", "
 		unloaded = TryUnload(*required, lock);
 	}
 	const bool second_dropped = !second->GetMemory().CanReload();
-	{
-		// no room is made while every spilled cache block that is left is locked
+	const bool first_kept = first->GetMemory().CanReload();
+	// the only spilled cache block that is left is locked: the write waits for it instead of failing
+	std::thread writer([&]() {
 		auto lock = other->GetMemory().GetLock();
 		unloaded_other = TryUnload(*other, lock);
-	}
+	});
 	release.set_value();
 	holder.join();
+	writer.join();
 	REQUIRE(unloaded);
 	REQUIRE(second_dropped);
-	REQUIRE(!unloaded_other);
-	REQUIRE(first->GetMemory().CanReload());
-	auto lock = other->GetMemory().GetLock();
-	REQUIRE_NOTHROW(other->GetMemory().Unload(lock));
+	REQUIRE(first_kept);
+	REQUIRE(unloaded_other);
 	REQUIRE(!first->GetMemory().CanReload());
 }
 

@@ -161,19 +161,21 @@ protected:
 	//! temporary file make room. If that is not enough, a required write throws and any other write returns false.
 	bool WriteTemporaryBufferInternal(Context &context, MemoryTag tag, block_id_t block_id, FileBuffer &buffer,
 	                                  bool required);
-	//! Drop the temporary file of the spilled block that can drop it and was spilled first. Returns false if no
-	//! such block is left.
-	bool DropTemporaryFile();
+	//! Drop the temporary file of the spilled block that can drop it and was spilled first. Blocks that are locked
+	//! are skipped, or waited for with 'wait_for_blocks': then this also returns true when a block that was waited
+	//! for released its temporary file by itself. Returns false if no room was made.
+	bool DropTemporaryFile(bool wait_for_blocks);
 	//! Make room for a write that did not fit in the temporary directory. Returns false if the write cannot fit:
 	//! it is larger than the limit, or nothing is left to drop. A required write waits for other threads that are
-	//! dropping a temporary file, or writing a block that can be dropped, before it concludes that. 'generation' is
-	//! GetTemporarySpaceGeneration() from before the write.
+	//! dropping a temporary file, writing a block that can be dropped or holding the lock of one, before it
+	//! concludes that. 'generation' is GetTemporarySpaceGeneration() from before the write.
 	bool MakeTemporarySpace(idx_t write_size, bool required, idx_t &generation);
 	idx_t GetTemporarySpaceGeneration();
 	//! Register a block that can drop its temporary file after it was written, or not
 	void FinishDroppableWrite(BlockMemory &memory, bool written);
-	//! Drop the temporary file of a block unless the block is in use, loaded or its file cannot be removed
-	bool TryDropTemporaryFile(const shared_ptr<BlockMemory> &memory);
+	//! Drop the temporary file of a block unless the block is locked, loaded or its file cannot be removed.
+	//! 'released' is set when the block was waited for and no longer has a temporary file to drop.
+	bool TryDropTemporaryFile(const shared_ptr<BlockMemory> &memory, bool wait_for_block, bool &released);
 	//! A thread counted in temporary_space_changes_in_flight is done
 	void FinishTemporarySpaceChange(bool changed);
 	//! Forget a block that no longer has a temporary file to drop

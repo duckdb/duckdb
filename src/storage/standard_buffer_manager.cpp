@@ -613,7 +613,7 @@ bool StandardBufferManager::MakeTemporarySpace(idx_t write_size, bool required, 
 		// does not fit whatever is dropped
 		return false;
 	}
-	if (DropTemporaryFile()) {
+	if (DropTemporaryFile(false)) {
 		return true;
 	}
 	if (!required) {
@@ -626,11 +626,14 @@ bool StandardBufferManager::MakeTemporarySpace(idx_t write_size, bool required, 
 	temporary_space_changed.wait(
 	    guard, [&]() { return temporary_space_generation != generation || temporary_space_changes_in_flight == 0; });
 	waiting_required_writes--;
-	if (temporary_space_generation == generation) {
-		return false;
+	if (temporary_space_generation != generation) {
+		generation = temporary_space_generation;
+		return true;
 	}
-	generation = temporary_space_generation;
-	return true;
+	guard.unlock();
+	// What is left is locked, for example by a reader that is loading the block, which releases its temporary
+	// file as well. Wait for those blocks before the write fails.
+	return DropTemporaryFile(true);
 }
 
 idx_t StandardBufferManager::GetTemporarySpaceGeneration() {
@@ -651,7 +654,7 @@ void StandardBufferManager::UnregisterDroppableBlock(BlockMemory &memory) {
 	droppable_block_sequence.erase(entry);
 }
 
-bool StandardBufferManager::DropTemporaryFile() {
+bool StandardBufferManager::DropTemporaryFile(bool wait_for_blocks) {
 	idx_t next_sequence = 0;
 	while (true) {
 		shared_ptr<BlockMemory> memory;
@@ -667,26 +670,35 @@ bool StandardBufferManager::DropTemporaryFile() {
 			temporary_space_changes_in_flight++;
 		}
 		bool dropped = false;
+		bool released = false;
 		try {
-			dropped = TryDropTemporaryFile(memory);
+			dropped = TryDropTemporaryFile(memory, wait_for_blocks, released);
 		} catch (std::exception &) {
 			// the file could not be removed: the block keeps it
 		}
 		FinishTemporarySpaceChange(dropped);
-		if (dropped) {
+		if (dropped || released) {
 			return true;
 		}
 	}
 }
 
-bool StandardBufferManager::TryDropTemporaryFile(const shared_ptr<BlockMemory> &memory) {
+bool StandardBufferManager::TryDropTemporaryFile(const shared_ptr<BlockMemory> &memory, bool wait_for_block,
+                                                 bool &released) {
 	if (!memory) {
 		// the block is being destroyed, which removes its temporary file
 		return false;
 	}
-	// the caller holds the lock of the block it is unloading: never wait for the lock of another block
-	auto lock = memory->TryGetLock();
-	if (!lock.owns_lock() || !memory->IsUnloaded() || !memory->CanDropTemporaryFile()) {
+	// The caller holds the lock of the block it is unloading, which is never a block that can drop its temporary
+	// file. Whoever holds the lock of such a block while it is unloaded does not wait for another block: it reads
+	// the block back, drops its temporary file or only looks at its state. So waiting for it cannot deadlock.
+	auto lock = wait_for_block ? memory->GetLock() : memory->TryGetLock();
+	if (!lock.owns_lock()) {
+		return false;
+	}
+	if (!memory->IsUnloaded() || !memory->CanDropTemporaryFile()) {
+		// it was read back or dropped in the meantime, which released its temporary file
+		released = wait_for_block;
 		return false;
 	}
 	DeleteTemporaryFile(*memory);
