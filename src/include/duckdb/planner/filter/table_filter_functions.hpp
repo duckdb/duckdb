@@ -8,7 +8,6 @@
 
 #pragma once
 
-#include "duckdb/function/scalar_function_input.hpp"
 #include "duckdb/common/common.hpp"
 #include "duckdb/common/limits.hpp"
 #include "duckdb/common/mutex.hpp"

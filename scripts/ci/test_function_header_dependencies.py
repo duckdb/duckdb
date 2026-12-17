@@ -326,6 +326,8 @@ class TestFunctionHeaderDependencies(unittest.TestCase):
             'duckdb/logging/log_sink.hpp',
             'duckdb/optimizer/statistics_propagator.hpp',
             'duckdb/function/file_compression_function.hpp',
+            'duckdb.hpp',
+            'duckdb/main/extension/extension_loader.hpp',
         ]
         for header in headers:
             with self.subTest(header=header):

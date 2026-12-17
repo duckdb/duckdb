@@ -48,6 +48,11 @@ included transitively through the extension loader.
 | `UnaryExecutor`, `BinaryExecutor` | `duckdb/common/vector_operations/unary_executor.hpp`, `binary_executor.hpp` |
 | `Hugeint` | `duckdb/common/types/hugeint.hpp` |
 | `BinderException` | `duckdb/common/exception/binder_exception.hpp` |
+| `StringVector` | `duckdb/common/vector/string_vector.hpp` |
+| `VectorOperations` | `duckdb/common/vector_operations/vector_operations.hpp` |
+| `Expression` | `duckdb/planner/expression.hpp` |
+| `ExecutionContext` | `duckdb/execution/execution_context.hpp` |
+| `BaseStatistics`, `NumericStats` | `duckdb/storage/statistics/base_statistics.hpp` |
 
 For example, a table-function bind callback that reads `input.inputs` needs:
 

@@ -8,7 +8,6 @@
 
 #pragma once
 
-#include "duckdb/function/scalar_function_input.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/optional.hpp"
 #include "duckdb/common/stack_checker.hpp"
