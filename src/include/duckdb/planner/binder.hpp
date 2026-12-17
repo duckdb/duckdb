@@ -54,6 +54,9 @@ class OrderBinder;
 class TableCatalogEntry;
 class ViewCatalogEntry;
 class TableMacroCatalogEntry;
+class MacroCatalogEntry;
+class MacroFunction;
+class CommonTableExpressionMap;
 class UpdateSetInfo;
 class LogicalProjection;
 class LogicalGet;
@@ -235,6 +238,8 @@ struct GlobalBinderState {
 	//! table order, under which the captured OLD image is exposed via SQL aliases. Only populated for capture
 	//! requests presented through a CTE; a consumer that reads the OLD image directly leaves it absent.
 	reference_map_t<QueryNode, vector<Identifier>> trigger_old_capture_cte_names;
+	//! Query nodes owned by the catalog (e.g. trigger bodies) that do not see the macros of the enclosing WITH clauses
+	reference_set_t<QueryNode> scoped_macro_barriers;
 	//! Set during CREATE TRIGGER body validation to detect self-recursive writes
 	optional_ptr<TableCatalogEntry> trigger_creation_table;
 	//! Name of the trigger being created (for error messages)
@@ -374,6 +379,8 @@ public:
 	                                           const EntryLookupInfo &lookup_info, OnEntryNotFound on_entry_not_found);
 	//! Look up an entry using the qualification carried in the lookup info (which can be a nested schema path)
 	optional_ptr<CatalogEntry> GetCatalogEntry(const EntryLookupInfo &lookup_info, OnEntryNotFound on_entry_not_found);
+	//! Find a macro defined in an enclosing WITH clause that matches the (unqualified) lookup
+	optional_ptr<CatalogEntry> FindScopedMacro(const EntryLookupInfo &lookup_info);
 
 	//! Find all candidate common table expression by name; returns empty vector if none exists
 	optional_ptr<CTEBinding> GetCTEBinding(const BindingAlias &name);
@@ -381,6 +388,23 @@ public:
 	//! Add the view to the set of currently bound views - used for detecting recursive view definitions
 	void AddBoundView(ViewCatalogEntry &view);
 	void AddBoundTableMacro(CatalogEntry &table_macro);
+
+	//! Register the macros defined in a WITH clause for this binder and the binders created below it
+	void AddScopedMacros(const CommonTableExpressionMap &cte_map);
+	//! Whether any WITH clause macro is visible from this binder
+	bool HasVisibleScopedMacros();
+	//! Let a binder without a parent see the macros visible to the given binder
+	void InheritScopedMacros(Binder &scope);
+	//! Hide the macros of enclosing WITH clauses from this binder, e.g. when it binds SQL owned by the catalog
+	void HideEnclosingScopedMacros();
+	//! Mark the calls of an expression inlined from the catalog, so that they and the macros they expand to do not see
+	//! the macros of WITH clauses
+	static void MarkCatalogOwned(ParsedExpression &expr);
+	//! Hide all WITH clause macros from this binder while it binds a call marked as owned by the catalog
+	void BeginCatalogOwnedBinding();
+	void EndCatalogOwnedBinding();
+	//! Validate a macro definition and fold its default values, shared by CREATE MACRO and WITH clause macros
+	void BindMacroDefinition(MacroFunction &function, CatalogType macro_type, identifier_map_t<Value> &default_values);
 
 	void BeginSubqueryBind(Binder &parent, ExpressionBinder &binder);
 	//! The innermost enclosing scope
@@ -519,6 +543,14 @@ private:
 	reference_set_t<ViewCatalogEntry> bound_views;
 	//! The table macros that are being expanded by this binder
 	reference_set_t<CatalogEntry> bound_table_macros;
+	//! Macros defined in the WITH clause this binder binds (WITH MACRO f(x) AS ...)
+	vector<unique_ptr<MacroCatalogEntry>> scoped_macros;
+	//! The binder whose visible scoped macros a binder without a parent sees
+	optional_ptr<Binder> scoped_macro_scope;
+	//! Whether the macros of the WITH clauses enclosing this binder are hidden from it
+	bool hide_enclosing_scoped_macros = false;
+	//! How many calls owned by the catalog this binder is binding, no WITH clause macro is visible while non-zero
+	idx_t catalog_owned_binding_depth = 0;
 	//! Used to retrieve CatalogEntry's
 	CatalogEntryRetriever entry_retriever;
 	//! Whether the next statement bound by this binder uses remote binding

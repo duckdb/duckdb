@@ -286,10 +286,10 @@ TEST_CASE("RowIdVectorOutput reclaims duplicates at capacity", "[art]") {
 
 TEST_CASE("RowIdVectorOutput keeps deduplication for a second scan", "[art]") {
 	RowIdVectorOutput output(3);
-	output.SetMayHaveDuplicates(false);
+	output.BeginScan(/*guarantees_unique_row_ids=*/true);
 	REQUIRE(output.TryAdd(2));
 	REQUIRE(output.TryAdd(0));
-	output.SetMayHaveDuplicates(false);
+	output.BeginScan(/*guarantees_unique_row_ids=*/true);
 	REQUIRE(output.TryAdd(2));
 	REQUIRE(output.TryAdd(1));
 	auto rows = output.Rows();

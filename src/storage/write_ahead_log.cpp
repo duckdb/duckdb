@@ -50,7 +50,7 @@ StorageManager &WriteAheadLog::GetStorageManager() {
 	return storage_manager;
 }
 
-BufferedFileWriter &WriteAheadLog::Initialize() {
+WriteStream &WriteAheadLog::Initialize() {
 	if (Initialized()) {
 		return *writer;
 	}
@@ -80,6 +80,13 @@ idx_t WriteAheadLog::GetTotalWritten() const {
 		return 0;
 	}
 	return writer->GetTotalWritten();
+}
+
+idx_t WriteAheadLog::GetFileSize() const {
+	if (!Initialized()) {
+		return storage_manager.GetWALSize();
+	}
+	return GetCurrentFileSize();
 }
 
 void WriteAheadLog::Truncate(idx_t size) {
@@ -162,8 +169,6 @@ public:
 		stream->Write<uint64_t>(checksum);
 		// write data to the underlying stream
 		stream->WriteData(data, size);
-		// rewind the buffer
-		Rewind();
 	}
 
 	void FlushEncrypted() {
@@ -217,9 +222,6 @@ public:
 			D_ASSERT(!tag.IsAllZeros());
 			stream->WriteData(tag.data(), tag.size());
 		}
-
-		// rewind the buffer
-		Rewind();
 	}
 
 	WriteAheadLog &GetWAL() {
@@ -233,13 +235,6 @@ private:
 
 	idx_t GetSize() const {
 		return overflow_stream ? overflow_stream->GetPosition() : inline_size;
-	}
-
-	void Rewind() {
-		inline_size = 0;
-		if (overflow_stream) {
-			overflow_stream->Rewind();
-		}
 	}
 
 private:
@@ -675,6 +670,14 @@ void WriteAheadLog::SyncUpTo(idx_t offset) {
 			error.Throw();
 		}
 	}
+}
+
+void WriteAheadLog::Sync() {
+	if (!writer) {
+		return;
+	}
+	writer->Sync();
+	storage_manager.SetWALSize(GetCurrentFileSize());
 }
 
 void WriteAheadLog::IncrementWALEntriesCount() {
