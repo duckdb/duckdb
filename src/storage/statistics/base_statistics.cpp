@@ -634,6 +634,17 @@ void BaseStatistics::Verify(const Vector &vector, idx_t count) const {
 	Verify(vector, *sel, count, false);
 }
 
+//! Sets the (empty) child statistics of a constant list or array from its elements
+static void SetElementStats(BaseStatistics &child_stats, const vector<Value> &elements) {
+	// numeric bounds are accumulated without building statistics for each element
+	if (child_stats.GetStatsType() == StatisticsType::NUMERIC_STATS) {
+		return NumericStats::FromConstants(child_stats, elements);
+	}
+	for (auto &element : elements) {
+		child_stats.Merge(BaseStatistics::FromConstant(element));
+	}
+}
+
 BaseStatistics BaseStatistics::FromConstantType(const Value &input) {
 	switch (GetStatsType(input.type())) {
 	case StatisticsType::NUMERIC_STATS: {
@@ -659,9 +670,7 @@ BaseStatistics BaseStatistics::FromConstantType(const Value &input) {
 		if (!input.IsNull()) {
 			auto &list_children = ListValue::GetChildren(input);
 			ListStats::SetLengthBounds(result, list_children.size(), list_children.size());
-			for (auto &child_element : list_children) {
-				child_stats.Merge(FromConstant(child_element));
-			}
+			SetElementStats(child_stats, list_children);
 		}
 		return result;
 	}
@@ -684,10 +693,7 @@ BaseStatistics BaseStatistics::FromConstantType(const Value &input) {
 		auto result = ArrayStats::CreateEmpty(input.type());
 		auto &child_stats = ArrayStats::GetChildStats(result);
 		if (!input.IsNull()) {
-			auto &list_children = ArrayValue::GetChildren(input);
-			for (auto &child_element : list_children) {
-				child_stats.Merge(FromConstant(child_element));
-			}
+			SetElementStats(child_stats, ArrayValue::GetChildren(input));
 		}
 		return result;
 	}

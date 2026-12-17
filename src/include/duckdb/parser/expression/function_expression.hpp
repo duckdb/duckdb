@@ -147,6 +147,13 @@ public:
 	bool &ExportStateMutable() {
 		return export_state;
 	}
+	//! Whether the call is part of SQL owned by the catalog (e.g. a DEFAULT value), which does not see WITH macros
+	bool IsCatalogOwned() const {
+		return catalog_owned;
+	}
+	void SetCatalogOwned() {
+		catalog_owned = true;
+	}
 
 	string ToString() const override;
 
@@ -202,6 +209,8 @@ private:
 	bool is_legacy_function_call = false;
 	//! Set during name extraction when an unpacked wildcard has unknown width.
 	bool has_unknown_argument_count = false;
+	//! Set by the binder for a call it inlines from the catalog, it is not serialized
+	bool catalog_owned = false;
 
 private:
 	FunctionExpression();

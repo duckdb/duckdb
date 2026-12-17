@@ -1,5 +1,6 @@
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
 #include "duckdb/common/static_string_table.hpp"
+#include "duckdb/logging/logger.hpp"
 #include "duckdb/function/partition_stats.hpp"
 #include "duckdb/storage/statistics/numeric_stats.hpp"
 #include "duckdb/storage/statistics/struct_stats.hpp"
@@ -509,6 +510,15 @@ void MultiFileOptions::ValidateBoundSchema() const {
 
 bool MultiFileReader::ParseCopyOption(Context &context, const Identifier &key, const vector<Value> &values,
                                       MultiFileOptions &options) {
+	if (key == "maximum_sample_files") {
+		// COPY reads its files with the schema of the target table, so the value is only validated
+		if (values.size() != 1) {
+			throw BinderException("COPY parameter %s expects a single argument", key);
+		}
+		MultiFileOptions sample_options;
+		sample_options.SetMaximumSampleFiles(context, key, values[0]);
+		return true;
+	}
 	if (key != "file_row_number") {
 		return false;
 	}
@@ -534,6 +544,7 @@ bool MultiFileReader::IsOption(const Identifier &key) {
 	                                                     "allow_empty",
 	                                                     "column_statistics",
 	                                                     "maximum_sample_files",
+	                                                     "files_to_sniff",
 	                                                     "maximum_files_for_stats",
 	                                                     "hive_types_autocast",
 	                                                     "hive_type_autocast",
@@ -543,6 +554,12 @@ bool MultiFileReader::IsOption(const Identifier &key) {
 	                                                     "schema",
 	                                                     "file_row_number"};
 	return StaticStringSet(OPTION_NAMES).Contains(key);
+}
+
+void MultiFileReader::VerifySampleFilesOptions(const named_argument_map_t &named_parameters) {
+	if (named_parameters.contains("maximum_sample_files") && named_parameters.contains("files_to_sniff")) {
+		throw BinderException("Cannot set both 'maximum_sample_files' and its deprecated alias 'files_to_sniff'");
+	}
 }
 
 bool MultiFileReader::ParseOption(const Identifier &key, const Value &val, MultiFileOptions &options,
@@ -584,7 +601,11 @@ bool MultiFileReader::ParseOption(const Identifier &key, const Value &val, Multi
 		options.allow_empty = BooleanValue::Get(val);
 	} else if (key == "column_statistics") {
 		options.SetColumnStatistics(context.GetContext(), key, val);
-	} else if (key == "maximum_sample_files") {
+	} else if (key == "maximum_sample_files" || key == "files_to_sniff") {
+		if (key == "files_to_sniff") {
+			DUCKDB_LOG_WARNING(context.GetContext(),
+			                   "The 'files_to_sniff' option is deprecated, use 'maximum_sample_files' instead.");
+		}
 		options.SetMaximumSampleFiles(context.GetContext(), key, val);
 	} else if (key == "maximum_files_for_stats") {
 		if (val.IsNull()) {

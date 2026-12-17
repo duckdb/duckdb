@@ -133,10 +133,7 @@ BindResult ExpressionBinder::BindWindowMacro(const WindowExpression &window, Sca
 void ExpressionBinder::VerifyWindowFunction(const WindowExpression &window, optional_ptr<CatalogEntry> entry) {
 	if (!entry ||
 	    (entry->type != CatalogType::AGGREGATE_FUNCTION_ENTRY && entry->type != CatalogType::WINDOW_FUNCTION_ENTRY)) {
-		Catalog::GetEntry<AggregateFunctionCatalogEntry>(context,
-		                                                 QualifiedName(window.GetQualifiedName().Catalog(),
-		                                                               window.GetQualifiedName().Schema(),
-		                                                               window.FunctionName()),
+		Catalog::GetEntry<AggregateFunctionCatalogEntry>(context, window.GetQualifiedName(),
 		                                                 QueryErrorContext(window.GetQueryLocation()));
 	}
 }
@@ -189,6 +186,8 @@ BindResult BaseSelectBinder::BindWindowExpression(const WindowExpression &window
 	// bind inside the children of the window function
 	// we set the inside_window flag to true to prevent binding nested window functions
 	inside_window = true;
+	// like an aggregate, a window function can not read the parameters of the lambdas around it
+	InaccessibleLambdaBindings inaccessible_lambdas(*this, true);
 	// window arguments are evaluated by the window operator, where a transported error flag has no
 	// consumer; nested subqueries in them bind as plain subqueries
 	const auto save_transport_try_errors = transport_try_errors;
@@ -198,7 +197,10 @@ BindResult BaseSelectBinder::BindWindowExpression(const WindowExpression &window
 	if (presence) {
 		D_ASSERT(window.GetArguments().size() == 1);
 		const auto &star = window.GetArguments()[0].GetExpression().Cast<StarExpression>();
-		bound_columns.push_back({Identifier(star.ToString()), star.GetQueryLocation()});
+		if (presence->Cast<BoundColumnRefExpression>().Binding().table_index != node.aggregate_index) {
+			// a column of the FROM clause, which a grouped node has to group by
+			bound_columns.push_back({Identifier(star.ToString()), star.GetQueryLocation()});
+		}
 		bound_args.push_back(std::move(presence));
 	} else {
 		for (auto &child : window.GetArguments()) {
