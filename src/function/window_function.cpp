@@ -1,3 +1,4 @@
+#include "duckdb/function/window_function_input.hpp"
 #include "duckdb/function/window_function.hpp"
 #include "duckdb/function/function_binder.hpp"
 #include "duckdb/planner/expression/bound_window_expression.hpp"
@@ -16,6 +17,14 @@ unique_ptr<LocalSinkState> BoundWindowFunction::GetLocalState(ExecutionContext &
                                                               const GlobalSinkState &gstate) const {
 	D_ASSERT(HasLocalCallback());
 	return GetLocalCallback()(context, gstate);
+}
+
+unique_ptr<WindowExecutorStreamingGlobalState>
+BoundWindowFunction::GetStreamingGlobalState(ClientContext &client, const BoundWindowExpression &wexpr) const {
+	if (!HasStreamingGlobalCallback()) {
+		return nullptr;
+	}
+	return GetStreamingGlobalCallback()(client, wexpr);
 }
 
 unique_ptr<WindowExecutorStreamingState>

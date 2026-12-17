@@ -104,6 +104,8 @@ class ExtensionLinkageTest(unittest.TestCase):
         force_assert=None,
         force_debug=False,
         thread_sanitizer=False,
+        cmake_args=(),
+        atomic_probes=None,
     ):
         if force_assert is None:
             force_assert = sanitized
@@ -151,6 +153,7 @@ class ExtensionLinkageTest(unittest.TestCase):
                     f"-DENABLE_THREAD_SANITIZER={int(thread_sanitizer)}",
                     "-DENABLE_UBSAN=OFF",
                     *extra_flags,
+                    *cmake_args,
                 ],
                 capture_output=True,
                 text=True,
@@ -163,6 +166,17 @@ class ExtensionLinkageTest(unittest.TestCase):
                 target["name"]: json.loads((reply / target["jsonFile"]).read_text())
                 for target in model["configurations"][0]["targets"]
             }
+            # the results of the libatomic probes in test/CMakeLists.txt, which only run on Linux
+            cache = (build / "CMakeCache.txt").read_text().splitlines()
+
+            def probe_result(variable):
+                value = next((line.split("=", 1)[1] for line in cache if line.startswith(f"{variable}:")), None)
+                return None if value is None else value not in ("", "0")
+
+            atomic_without_libatomic = probe_result("DUCKDB_TESTS_ATOMIC_WITHOUT_LIBATOMIC")
+            atomic_with_libatomic = probe_result("DUCKDB_TESTS_ATOMIC_WITH_LIBATOMIC")
+            if atomic_probes is not None:
+                self.assertEqual((atomic_without_libatomic, atomic_with_libatomic), atomic_probes)
 
             if wasm_source_build:
                 for name in ("test_extension", "test_loadable_extension"):
@@ -186,8 +200,8 @@ class ExtensionLinkageTest(unittest.TestCase):
                 )
 
             tpcds_libraries = libraries("tpcds_loadable_extension")
-            self.assertIn("tpcds_extension", tpcds_libraries)
-            self.assertEqual("duckdb_static" in tpcds_libraries, static_build, tpcds_libraries)
+            self.assertIn("duckdb_cpp_api_loadable", tpcds_libraries)
+            self.assertNotIn("duckdb_static", tpcds_libraries, tpcds_libraries)
             test_libraries = libraries("test_loadable_extension")
             self.assertEqual("duckdb_static" in test_libraries, static_build, test_libraries)
             for extension in ("core_functions_extension", "tpcds_extension"):
@@ -204,6 +218,10 @@ class ExtensionLinkageTest(unittest.TestCase):
                 elif name == "duckdb_tests_loadable_extension":
                     for library in ("duckdb_static", "core_functions_extension", "parquet_extension"):
                         self.assertNotIn(library, linked, f"{name}: {linked}")
+                    # libatomic is linked exactly when std::atomic<T>::is_lock_free() needs it and links with it
+                    if atomic_without_libatomic is not None:
+                        needs_libatomic = not atomic_without_libatomic and bool(atomic_with_libatomic)
+                        self.assertEqual("-latomic" in linked.split(), needs_libatomic, f"{name}: {linked}")
             target_names = {target["id"]: name for name, target in targets.items()}
 
             def dependencies(name):
@@ -234,13 +252,16 @@ class ExtensionLinkageTest(unittest.TestCase):
                 )
                 for name in ("shell", "test_loadable_extension"):
                     linked = libraries(name).replace("\\", "/")
-                    self.assertLess(linked.index(test_prebuilt_archive), linked.index("test_helpers"), linked)
+                    # the prebuilt archive resolves its symbols from the first test_helpers archive behind it
+                    prebuilt_position = linked.index(test_prebuilt_archive)
+                    self.assertIn("test_helpers", linked[prebuilt_position:], linked)
+                    helpers_position = linked.index("test_helpers", prebuilt_position)
                     if (
                         name == "shell"
                         or (name == "test_loadable_extension" and static_build)
                         or sys.platform == "win32"
                     ):
-                        self.assertLess(linked.index("test_helpers"), linked.rindex("duckdb_static"), linked)
+                        self.assertLess(helpers_position, linked.rindex("duckdb_static"), linked)
             if sanitized and not thread_sanitizer and (force_assert or force_debug or build_type == "Debug"):
                 for name in ("test_extension", "shell"):
                     compile_flags = " ".join(
@@ -293,6 +314,30 @@ class ExtensionLinkageTest(unittest.TestCase):
     @unittest.skipIf(sys.platform == "win32", "Windows uses a static shell")
     def test_thread_sanitizer_keeps_static_shell(self):
         self.check_linkage(False, sanitized=True, thread_sanitizer=True)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "the libatomic probes only run on Linux")
+    def test_unrelated_probe_failure_does_not_link_libatomic(self):
+        self.check_linkage(
+            False,
+            cmake_args=["-DCMAKE_REQUIRED_LINK_OPTIONS=-Wl,--no-such-linker-option"],
+            atomic_probes=(False, False),
+        )
+
+    @unittest.skipUnless(
+        sys.platform.startswith("linux") and shutil.which("gcc") and shutil.which("g++"),
+        "requires GCC on Linux",
+    )
+    def test_atomic_libcalls_link_libatomic(self):
+        # -fno-inline-atomics turns every atomic operation into a libatomic call, so only the second probe links
+        self.check_linkage(
+            False,
+            cmake_args=[
+                "-DCMAKE_C_COMPILER=gcc",
+                "-DCMAKE_CXX_COMPILER=g++",
+                "-DCMAKE_REQUIRED_FLAGS=-fno-inline-atomics",
+            ],
+            atomic_probes=(False, True),
+        )
 
 
 if __name__ == "__main__":

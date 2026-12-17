@@ -135,6 +135,12 @@ DUCKDB_V2_RESULT_STEP_STATUS ResultWrapperV2::HandleExecutionError(ErrorData err
 
 template <class FORMAT>
 DUCKDB_V2_RESULT_STEP_STATUS ResultWrapperV2::Step(unique_ptr<typename FORMAT::T> &out_unit) {
+	return StepInternal<FORMAT>(out_unit, false);
+}
+
+template <class FORMAT>
+DUCKDB_V2_RESULT_STEP_STATUS ResultWrapperV2::StepInternal(unique_ptr<typename FORMAT::T> &out_unit,
+                                                           bool continue_after_transition) {
 	D_ASSERT((format ? format->Is<FORMAT>() : std::is_same<FORMAT, ChunkFormat>::value));
 	out_unit.reset();
 	switch (state) {
@@ -164,8 +170,8 @@ DUCKDB_V2_RESULT_STEP_STATUS ResultWrapperV2::Step(unique_ptr<typename FORMAT::T
 		case QueryResultState::READY:
 		case QueryResultState::FINISHED: {
 			// Transition to the streaming phase. Reporting WAITING after the
-			// transition keeps the contract simple: one unit of work per
-			// step; the next step hits the stream.
+			// transition keeps the non-blocking Step contract simple (one unit
+			// of work per step), while blocking callers fall straight through.
 			try {
 				if (!stream_when_ready) {
 					handle->Complete();
@@ -180,7 +186,10 @@ DUCKDB_V2_RESULT_STEP_STATUS ResultWrapperV2::Step(unique_ptr<typename FORMAT::T
 				return HandleExecutionError(ErrorData(ex));
 			}
 			state = State::STREAMING;
-			return DUCKDB_V2_RESULT_STEP_STATUS_WAITING;
+			if (!continue_after_transition) {
+				return DUCKDB_V2_RESULT_STEP_STATUS_WAITING;
+			}
+			return StepInternal<FORMAT>(out_unit, true);
 		}
 		}
 		D_ASSERT(false); // unmapped QueryResultState variant
@@ -300,7 +309,7 @@ template <class FORMAT>
 unique_ptr<typename FORMAT::T> ResultWrapperV2::FetchBlocking() {
 	while (true) {
 		unique_ptr<typename FORMAT::T> unit;
-		switch (Step<FORMAT>(unit)) {
+		switch (StepInternal<FORMAT>(unit, true)) {
 		case DUCKDB_V2_RESULT_STEP_STATUS_CHUNK:
 			return unit;
 		case DUCKDB_V2_RESULT_STEP_STATUS_FINISHED:

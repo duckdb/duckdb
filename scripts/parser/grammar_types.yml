@@ -279,6 +279,7 @@ MacroFunction:
   by_value: true
   rules:
     - MacroDefinition
+    - WithMacroOverload
     - MacroDefinitionBody
     - TableMacroDefinition
     - ScalarMacroDefinition
@@ -521,6 +522,8 @@ Expression:
     - ZoneIntervalWithPrecision
     - ZoneLocal
     - ZoneDefault
+    - VariableValue
+    - VariableOn
     - ZoneStringLiteral
     - ZoneIdentifier
     - DefArg
@@ -1805,7 +1808,13 @@ overrides:
     by_value: true
   # select.gram
   WithStatement:
-    type: "pair<Identifier, unique_ptr<CommonTableExpressionInfo>>"
+    type: "WithEntry"
+    by_value: true
+  WithMacroStatement:
+    type: "WithEntry"
+    by_value: true
+  WithCTEStatement:
+    type: "WithEntry"
     by_value: true
   JoinType:
     type: "JoinType"
@@ -1964,7 +1973,8 @@ expression_depth_nesting_rules:
   - Type
   - NestedType
   - SubqueryReference
-  - WithStatement
+  - WithMacroStatement
+  - WithCTEStatement
   - CustomPrefixExpression
 
 expression_depth_chain_rules:
@@ -2055,6 +2065,8 @@ rule_labels:
     - PrefixedCustomExpression
     - BaseExpression
     - SingleExpression
+    # the value of a setting: an expression, or ON
+    - VariableValue
   a type:
     - Type
 
