@@ -101,12 +101,13 @@ void BloomFilter::Fold(idx_t new_num_sectors) {
 	D_ASSERT(!sealed);
 	D_ASSERT(IsPowerOfTwo(new_num_sectors));
 	D_ASSERT(new_num_sectors <= num_sectors);
-	const uint64_t new_bitmask = new_num_sectors - 1;
-	for (idx_t i = new_num_sectors; i < num_sectors; i++) {
-		bf[i & new_bitmask] |= bf[i];
+	for (idx_t block = new_num_sectors; block < num_sectors; block += new_num_sectors) {
+		for (idx_t sector = 0; sector < new_num_sectors; ++sector) {
+			bf[sector] |= bf[block + sector];
+		}
 	}
 	num_sectors = new_num_sectors;
-	bitmask = new_bitmask;
+	bitmask = new_num_sectors - 1;
 }
 
 double BloomFilter::Density() const {
