@@ -68,6 +68,9 @@ struct MemFs {
 	bool close_fails = false;
 	// Whether both stat callbacks report every file as a pipe.
 	bool report_pipe = false;
+	// Whether the open reports every file as a pipe, and whether the glob lists every file as one.
+	bool open_reports_pipe = false;
+	bool glob_reports_pipe = false;
 	// Whether the open looks up a secret through its context, as a file system taking credentials from one would.
 	bool open_looks_up_secret = false;
 
@@ -245,6 +248,9 @@ void MemOpen(duckdb_v2_vfs_info_handle info, duckdb_v2_vfs_file_open_info_handle
 		duckdb_v2_file_metadata_create(out_metadata, err);
 		duckdb_v2_file_metadata_copy(*out_metadata, listed, err);
 		duckdb_v2_file_metadata_set_size(*out_metadata, fs.files[path].size(), err);
+		if (fs.open_reports_pipe) {
+			duckdb_v2_file_metadata_set_type(*out_metadata, DUCKDB_V2_FILE_TYPE_PIPE, err);
+		}
 	}
 	fs.opens++;
 }
@@ -463,7 +469,8 @@ void MemGlob(duckdb_v2_vfs_info_handle info, duckdb_v2_vfs_glob_info_handle, con
 		duckdb_v2_file_metadata_set_size(metadata, entry.second.size(), err);
 		auto entry_first_str = std::string_view(entry.first);
 		duckdb_v2_file_listing_add_entry(*list, entry_first_str.data(), entry_first_str.size(),
-		                                 DUCKDB_V2_FILE_TYPE_REGULAR, ViewOf(metadata), err);
+		                                 fs.glob_reports_pipe ? DUCKDB_V2_FILE_TYPE_PIPE : DUCKDB_V2_FILE_TYPE_REGULAR,
+		                                 ViewOf(metadata), err);
 		duckdb_v2_file_metadata_destroy(&metadata);
 	}
 }
@@ -993,6 +1000,28 @@ TEST_CASE("V2 virtual file system: a file system without pipes cannot report one
 	REQUIRE(duckdb_v2_file_system_stat(fs, path.data(), path.size(), &metadata, &exists, &err) != DUCKDB_V2_ERROR_NONE);
 	REQUIRE(ErrorTextOf(&err).find("The stat callback") != std::string::npos);
 	duckdb_v2_file_metadata_destroy(&metadata);
+}
+
+TEST_CASE("V2 virtual file system: a file system without pipes cannot open or list one", "[capi_v2][vfs]") {
+	MemFs mem;
+	EnvFixture fx;
+	mem.files["mem://data/a.csv"] = CSV_A;
+	MemFsOptions options;
+	options.has_pipes = false;
+	// Without a file stat, what the open reports, or else what the listing said, is what the engine knows.
+	options.file_stat = false;
+	RegisterMemFs(fx.conn, mem, options);
+
+	mem.open_reports_pipe = true;
+	auto text = VfsQueryError(fx.conn, "SELECT * FROM read_csv('mem://data/a.csv')");
+	REQUIRE(text.find("The open callback") != std::string::npos);
+	REQUIRE(text.find("VFS_PROPERTY_HAS_PIPES false") != std::string::npos);
+
+	mem.open_reports_pipe = false;
+	mem.glob_reports_pipe = true;
+	text = VfsQueryError(fx.conn, "SELECT * FROM read_csv('mem://data/a.csv')");
+	REQUIRE(text.find("The list or glob callback") != std::string::npos);
+	REQUIRE(text.find("VFS_PROPERTY_HAS_PIPES false") != std::string::npos);
 }
 
 TEST_CASE("V2 virtual file system: an unknown property is rejected", "[capi_v2][vfs]") {

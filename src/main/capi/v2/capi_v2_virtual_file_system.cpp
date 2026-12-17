@@ -309,6 +309,8 @@ protected:
 		auto flag_list = FlagList(flags);
 		// What a listing knew about the file and the caller's hints, for the callback to read.
 		auto metadata = CV2FileMetadata::FromOptions(file);
+		// The type in what the open is given comes from the entry of a listing or glob of this file system.
+		RequireNoPipe(metadata.data, file.path, "list or glob");
 		unique_ptr<CV2FileMetadata> reported;
 
 		auto err = VfsTryInvokeCallback([&](duckdb_v2_error_info_handle err) {
