@@ -86,11 +86,8 @@ public:
 	OrderPreservationType out_order_preservation = OrderPreservationType::INSERTION_ORDER;
 	//! Whether the bind must run again at every execution of a prepared statement
 	bool out_require_rebind = false;
-	//! Whether the function supports projection pushdown, which virtual columns need
-	bool in_projection_pushdown = false;
 	//! The bind data that determined the expected schema, if it came from this function
 	void *in_expected_bind_data = nullptr;
-	virtual_column_map_t out_virtual_columns;
 };
 
 static auto Convert(duckdb_v2_table_function_bind_info_handle info) -> CV2TableBindInfo * {
@@ -140,8 +137,9 @@ public:
 	duckdb_v2_table_function_get_bind_info_callback_fn get_bind_info_cb = nullptr;
 	duckdb_v2_table_function_to_string_callback_fn to_string_cb = nullptr;
 	duckdb_v2_table_function_partitioning_callback_fn partitioning_cb = nullptr;
-	duckdb_v2_table_function_combine_schema_callback_fn combine_schema_cb = nullptr;
 	shared_ptr<CV2UserData> user_data = nullptr;
+	//! Whether the function can produce the file_row_number virtual column
+	bool file_row_number = false;
 	//! How the scan runs, as decided at plan time
 	CV2ScanOptions scan;
 	//! The data source the function scans with. The bind data of a call refers to it, which the function outlives.
@@ -239,7 +237,7 @@ static auto CV2TableToString(TableFunctionToStringInput &input) -> InsertionOrde
 }
 
 //! What the "combine schema" callback combines the schemas of several bound files with
-class CV2TableCombineSchemaInfo {
+class CV2MultiFileCombineSchemaInfo {
 public:
 	void *in_user_data = nullptr;
 	optional_ptr<const vector<reference<const FunctionData>>> in_bind_data;
@@ -254,26 +252,38 @@ public:
 	shared_ptr<CV2UserData> out_bind_data;
 };
 
-static auto Convert(duckdb_v2_table_function_combine_schema_info_handle info) -> CV2TableCombineSchemaInfo * {
-	return reinterpret_cast<CV2TableCombineSchemaInfo *>(info);
+static auto Convert(duckdb_v2_multi_file_function_combine_schema_info_handle info) -> CV2MultiFileCombineSchemaInfo * {
+	return reinterpret_cast<CV2MultiFileCombineSchemaInfo *>(info);
 }
-static auto Convert(CV2TableCombineSchemaInfo *info) -> duckdb_v2_table_function_combine_schema_info_handle {
-	return reinterpret_cast<duckdb_v2_table_function_combine_schema_info_handle>(info);
+static auto Convert(CV2MultiFileCombineSchemaInfo *info) -> duckdb_v2_multi_file_function_combine_schema_info_handle {
+	return reinterpret_cast<duckdb_v2_multi_file_function_combine_schema_info_handle>(info);
 }
 
-//! Combines the schemas of the files a multi-file function sampled, with the callback of the function they were bound
-//! by
+//! The callback a multi-file function combines the schemas of its files with, which its scan gives back to it
+class CV2CombineSchemaCallbackInfo : public TableFunctionInfo {
+public:
+	CV2CombineSchemaCallbackInfo(duckdb_v2_multi_file_function_combine_schema_callback_fn callback_p,
+	                             shared_ptr<CV2UserData> user_data_p)
+	    : callback(callback_p), user_data(std::move(user_data_p)) {
+	}
+
+	duckdb_v2_multi_file_function_combine_schema_callback_fn callback;
+	shared_ptr<CV2UserData> user_data;
+};
+
+//! Combines the schemas of the files a multi-file function sampled, with the callback of the function
 static auto CV2TableCombineSchema(ClientContext &context, TableFunctionCombineSchemaInput &input,
                                   vector<LogicalType> &return_types, vector<Identifier> &names)
     -> unique_ptr<FunctionData> {
-	if (input.bind_data.empty()) {
+	if (input.bind_data.empty() || !input.info) {
 		return nullptr;
 	}
+	const auto &combine_schema_info = input.info->Cast<CV2CombineSchemaCallbackInfo>();
 	const auto &first = input.bind_data[0].get().Cast<CV2TableFunctionData>();
 	const auto &info = *first.info;
 
-	CV2TableCombineSchemaInfo args;
-	args.in_user_data = info.user_data ? info.user_data->GetData() : nullptr;
+	CV2MultiFileCombineSchemaInfo args;
+	args.in_user_data = combine_schema_info.user_data ? combine_schema_info.user_data->GetData() : nullptr;
 	args.in_bind_data = &input.bind_data;
 	args.in_union_by_name = input.union_by_name;
 	args.in_types = &return_types;
@@ -282,7 +292,7 @@ static auto CV2TableCombineSchema(ClientContext &context, TableFunctionCombineSc
 	CV2ErrorInfo err = {};
 	auto err_ptr = Convert(&err);
 	CV2CallbackContext callback_context(context);
-	info.combine_schema_cb(Convert(&args), Convert(&callback_context), &err_ptr);
+	combine_schema_info.callback(Convert(&args), Convert(&callback_context), &err_ptr);
 	if (err.HasError()) {
 		err.ThrowAsException();
 	}
@@ -317,7 +327,6 @@ static auto CV2TableBind(ClientContext &context, TableFunctionBindInput &input, 
 	args.in_input_names = &input.input_table_names;
 	args.in_expected_types = input.expected_types.get();
 	args.in_expected_names = input.expected_names.get();
-	args.in_projection_pushdown = info.scan.projection_pushdown;
 	auto &file_input = TableFunctionFileBindInput::Get(input);
 	if (file_input.HasExpectedSchema() && file_input.expected_bind_data) {
 		auto &expected = file_input.expected_bind_data->Cast<CV2TableFunctionData>();
@@ -358,7 +367,6 @@ static auto CV2TableBind(ClientContext &context, TableFunctionBindInput &input, 
 	result->require_rebind = args.out_require_rebind;
 	result->column_types = args.out_column_types;
 	result->column_names = args.out_column_names;
-	result->virtual_columns = std::move(args.out_virtual_columns);
 	return_types = std::move(args.out_column_types);
 	names = std::move(args.out_column_names);
 	return std::move(result);
@@ -375,8 +383,6 @@ public:
 
 	CV2UserData handle;
 	idx_t max_threads = GlobalTableFunctionState::MAX_THREADS;
-	//! The column behind each vector of the output chunk
-	vector<column_t> scan_columns;
 };
 
 class CV2OperatorLocalState final : public LocalTableFunctionState {
@@ -407,7 +413,6 @@ static auto CV2OperatorInitGlobal(ClientContext &context, TableFunctionInitInput
 	const auto &op = CV2OperatorOf(bind_data);
 
 	auto result = make_uniq<CV2OperatorGlobalState>();
-	result->scan_columns = CV2ScanColumns(bind_data, input);
 	if (!bind_data.streaming_input) {
 		// every thread of the scan would be handed the same arguments
 		result->max_threads = 1;
@@ -419,7 +424,6 @@ static auto CV2OperatorInitGlobal(ClientContext &context, TableFunctionInitInput
 	CV2OperatorInitGlobalInfo args = {};
 	args.in_user_data = op.GetUserData();
 	args.in_bind_data = bind_data.handle ? bind_data.handle->GetData() : nullptr;
-	args.in_scan_columns = &result->scan_columns;
 
 	CV2ErrorInfo err = {};
 	auto err_ptr = Convert(&err);
@@ -455,9 +459,7 @@ static auto CV2OperatorInitLocal(ExecutionContext &context, TableFunctionInitInp
 	args.in_user_data = op.GetUserData();
 	args.in_bind_data = bind_data.handle ? bind_data.handle->GetData() : nullptr;
 	if (global_state) {
-		auto &op_global_state = global_state->Cast<CV2OperatorGlobalState>();
-		args.in_global_state = op_global_state.handle.GetData();
-		args.in_scan_columns = &op_global_state.scan_columns;
+		args.in_global_state = global_state->Cast<CV2OperatorGlobalState>().handle.GetData();
 	}
 
 	CV2ErrorInfo err = {};
@@ -492,8 +494,8 @@ static auto CV2OperatorTarget(ClientContext &context, const CV2TableFunctionData
 }
 
 //! Takes the row count of what the operator wrote from its first vector, as the exec callback does
-static auto CV2OperatorSetCardinality(const CV2TableFunctionData &bind_data, DataChunk &target, DataChunk &output,
-                                      optional_ptr<const vector<column_t>> scan_columns) -> void {
+static auto CV2OperatorSetCardinality(const CV2TableFunctionData &bind_data, DataChunk &target, DataChunk &output)
+    -> void {
 	auto row_count = target.data[0].size();
 	if (row_count > target.GetCapacity()) {
 		throw InvalidInputException("The operator of table function %s produced %llu rows, more than the %llu rows "
@@ -503,9 +505,6 @@ static auto CV2OperatorSetCardinality(const CV2TableFunctionData &bind_data, Dat
 	if (output.ColumnCount() == 0) {
 		output.SetCardinalityUnsafe(row_count);
 		return;
-	}
-	if (scan_columns) {
-		CV2SetEmptyColumns(output, *scan_columns, row_count);
 	}
 	output.SetChildCardinality(row_count);
 }
@@ -520,9 +519,7 @@ static auto CV2OperatorCallExecute(ExecutionContext &context, TableFunctionInput
 	args.in_user_data = op.GetUserData();
 	args.in_bind_data = bind_data.handle ? bind_data.handle->GetData() : nullptr;
 	if (data.global_state) {
-		auto &global_state = data.global_state->Cast<CV2OperatorGlobalState>();
-		args.in_global_state = global_state.handle.GetData();
-		args.in_scan_columns = &global_state.scan_columns;
+		args.in_global_state = data.global_state->Cast<CV2OperatorGlobalState>().handle.GetData();
 	}
 	args.in_local_state = local_state.handle.GetData();
 	auto &target = CV2OperatorTarget(context.client, bind_data, local_state, output);
@@ -537,7 +534,7 @@ static auto CV2OperatorCallExecute(ExecutionContext &context, TableFunctionInput
 	if (err.HasError()) {
 		err.ThrowAsException();
 	}
-	CV2OperatorSetCardinality(bind_data, target, output, args.in_scan_columns);
+	CV2OperatorSetCardinality(bind_data, target, output);
 	return args.out_result;
 }
 
@@ -587,9 +584,7 @@ static auto CV2OperatorFinalize(ExecutionContext &context, TableFunctionInput &d
 	args.in_user_data = op.GetUserData();
 	args.in_bind_data = bind_data.handle ? bind_data.handle->GetData() : nullptr;
 	if (data.global_state) {
-		auto &global_state = data.global_state->Cast<CV2OperatorGlobalState>();
-		args.in_global_state = global_state.handle.GetData();
-		args.in_scan_columns = &global_state.scan_columns;
+		args.in_global_state = data.global_state->Cast<CV2OperatorGlobalState>().handle.GetData();
 	}
 	args.in_local_state = local_state.handle.GetData();
 	auto &target = CV2OperatorTarget(context.client, bind_data, local_state, output);
@@ -603,7 +598,7 @@ static auto CV2OperatorFinalize(ExecutionContext &context, TableFunctionInput &d
 	if (err.HasError()) {
 		err.ThrowAsException();
 	}
-	CV2OperatorSetCardinality(bind_data, target, output, args.in_scan_columns);
+	CV2OperatorSetCardinality(bind_data, target, output);
 	return args.out_have_more_output ? OperatorFinalizeResultType::HAVE_MORE_OUTPUT
 	                                 : OperatorFinalizeResultType::FINISHED;
 }
@@ -708,7 +703,7 @@ static auto CV2TableFilterPushdown(ClientContext &context, LogicalGet &get,
 	args.in_bind_data = bind_data.handle ? bind_data.handle->GetData() : nullptr;
 	args.in_filters = &filters;
 	for (auto &column : get.GetColumnIds()) {
-		args.in_column_ids.push_back(CV2ScanColumnIndex(column.GetPrimaryIndex(), nullptr, info.scan.file_row_number));
+		args.in_column_ids.push_back(CV2ScanColumnIndex(column.GetPrimaryIndex(), nullptr));
 	}
 	args.out_handled.resize(filters.size(), false);
 
@@ -755,19 +750,15 @@ static auto CV2TableGetPartitionInfo(ClientContext &context, TableFunctionPartit
 	return args.out_partition_info;
 }
 
-//! The virtual columns the bind callback declared, and the ones the function declared at registration
-static auto CV2TableGetVirtualColumns(ClientContext &, optional_ptr<FunctionData> bind_data_p) -> virtual_column_map_t {
+//! Registered only for functions that declared virtual columns, which is all there is to know
+template <bool FILE_ROW_NUMBER, bool EMPTY>
+static auto CV2TableGetVirtualColumns(ClientContext &, optional_ptr<FunctionData>) -> virtual_column_map_t {
 	virtual_column_map_t result;
-	if (!bind_data_p) {
-		return result;
-	}
-	const auto &bind_data = bind_data_p->Cast<CV2TableFunctionData>();
-	result = bind_data.virtual_columns;
-	if (bind_data.info->scan.file_row_number) {
+	if (FILE_ROW_NUMBER) {
 		result.insert(make_pair(MultiFileReader::COLUMN_IDENTIFIER_FILE_ROW_NUMBER,
 		                        TableColumn("file_row_number", LogicalType::BIGINT)));
 	}
-	if (bind_data.info->scan.empty_column) {
+	if (EMPTY) {
 		result.insert(make_pair(COLUMN_IDENTIFIER_EMPTY, TableColumn("", LogicalType::BOOLEAN)));
 	}
 	return result;
@@ -840,7 +831,7 @@ private:
 		}
 		// Virtual columns are told apart from the declared columns by their place among the columns the scan was asked
 		// for
-		if ((info.scan.file_row_number || info.scan.empty_column) && !info.scan.projection_pushdown) {
+		if ((info.file_row_number || info.scan.empty_column) && !info.scan.projection_pushdown) {
 			throw InvalidInputException(
 			    "A table function that produces a virtual column requires projection pushdown.");
 		}
@@ -899,8 +890,13 @@ private:
 			// The engine applies the filters to what the function produces, so they only need to reach the scan
 			function.filter_pushdown = true;
 		}
-		// Always wired: it serves the virtual columns a bind callback may declare, which are not known at registration
-		function.get_virtual_columns = CV2TableGetVirtualColumns;
+		if (info.file_row_number && info.scan.empty_column) {
+			function.get_virtual_columns = CV2TableGetVirtualColumns<true, true>;
+		} else if (info.file_row_number) {
+			function.get_virtual_columns = CV2TableGetVirtualColumns<true, false>;
+		} else if (info.scan.empty_column) {
+			function.get_virtual_columns = CV2TableGetVirtualColumns<false, true>;
+		}
 
 		// a function registered through the C API makes no stability promise unless one was declared
 		function.stability = stability;
@@ -935,7 +931,8 @@ private:
 		reject(info.source.partition_data_cb, "a partition data callback");
 		reject(info.partitioning_cb, "a partitioning callback");
 		reject(info.source.claim_batch_cb, "a claim batch callback");
-		reject(info.scan.file_row_number, "the file_row_number virtual column");
+		reject(info.scan.projection_pushdown, "projection pushdown");
+		reject(info.file_row_number || info.scan.empty_column, "virtual columns");
 		if (!info.op->execute_cb) {
 			throw InvalidInputException("Execute callback must be set for the operator of the function.");
 		}
@@ -1060,9 +1057,10 @@ public:
 			if (single_file_info.source.claim_batch_cb) {
 				settings.claim_batch = CV2DataSourceClaimBatch;
 			}
-			if (single_file_info.combine_schema_cb) {
-				settings.combine_schema = CV2TableCombineSchema;
-			}
+		}
+		if (combine_schema_cb && single_file.function == CV2DataSourceExec && single_file.function_info) {
+			settings.combine_schema = CV2TableCombineSchema;
+			settings.combine_schema_info = make_shared_ptr<CV2CombineSchemaCallbackInfo>(combine_schema_cb, user_data);
 		}
 		auto function = TableFunctionMultiFileWrapper::CreateFunctionSet(std::move(single_file), name, settings);
 		return function;
@@ -1091,6 +1089,9 @@ public:
 	DatabaseInstance &db;
 	Identifier name;
 	Identifier single_file_function;
+	shared_ptr<CV2UserData> user_data = nullptr;
+	//! The callback that combines the schemas of the files of a scan, if set
+	duckdb_v2_multi_file_function_combine_schema_callback_fn combine_schema_cb = nullptr;
 	//! The single-file function when it was handed over rather than named
 	unique_ptr<CV2TableFunction> single_file_table;
 	string reader_type;
@@ -1202,7 +1203,7 @@ DUCKDB_V2_ERROR duckdb_v2_table_function_add_virtual_column(duckdb_v2_table_func
 	return WithErrorHandler(err, [&]() {
 		switch (column) {
 		case DUCKDB_V2_TABLE_VIRTUAL_COLUMN_FILE_ROW_NUMBER:
-			Convert(function)->info.scan.file_row_number = true;
+			Convert(function)->info.file_row_number = true;
 			break;
 		case DUCKDB_V2_TABLE_VIRTUAL_COLUMN_EMPTY:
 			Convert(function)->info.scan.empty_column = true;
@@ -1765,6 +1766,15 @@ duckdb_v2_multi_file_function_set_single_file_table_function(duckdb_v2_multi_fil
 	});
 }
 
+DUCKDB_V2_ERROR duckdb_v2_multi_file_function_set_user_data(duckdb_v2_multi_file_function_handle function,
+                                                            duckdb_v2_opaque *data, duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(function);
+	DUCKDB_CHECK_ARG(data);
+	return WithErrorHandler(err, [&]() {
+		Convert(function)->user_data = duckdb::make_shared_ptr<CV2UserData>(data->ptr, data->destroy, data->equals);
+	});
+}
+
 DUCKDB_V2_ERROR duckdb_v2_multi_file_function_set_reader_type(duckdb_v2_multi_file_function_handle function,
                                                               const char *reader_type, idx_t reader_type_length,
                                                               duckdb_v2_error_info_handle *err) {
@@ -1840,61 +1850,6 @@ DUCKDB_V2_ERROR duckdb_v2_multi_file_function_destroy(duckdb_v2_multi_file_funct
 	});
 }
 
-DUCKDB_V2_ERROR duckdb_v2_table_function_bind_add_virtual_column(duckdb_v2_table_function_bind_info_handle info,
-                                                                 idx_t identifier, const char *name, idx_t name_length,
-                                                                 duckdb_v2_logical_type_handle type,
-                                                                 duckdb_v2_error_info_handle *err) {
-	DUCKDB_CHECK_ARG(info);
-	DUCKDB_CHECK_STR_ARG(name, name_length);
-	DUCKDB_CHECK_ARG(type);
-	return WithErrorHandler(err, [&]() {
-		auto &bind_info = *Convert(info);
-		if (!duckdb::IsVirtualColumn(identifier)) {
-			throw duckdb::InvalidInputException("The identifier %llu of a virtual column must be at least %llu",
-			                                    identifier, duckdb::VIRTUAL_COLUMN_START);
-		}
-		if (identifier == duckdb::COLUMN_IDENTIFIER_EMPTY ||
-		    identifier < duckdb::VIRTUAL_COLUMN_START + DUCKDB_V2_TABLE_VIRTUAL_COLUMN_EMPTY + 1) {
-			throw duckdb::InvalidInputException(
-			    "The identifier %llu of a virtual column is reserved: declare the empty and file_row_number columns "
-			    "with duckdb_v2_table_function_add_virtual_column",
-			    identifier);
-		}
-		if (!bind_info.in_projection_pushdown) {
-			throw duckdb::InvalidInputException("A virtual column needs projection pushdown: call "
-			                                    "duckdb_v2_table_function_set_projection_pushdown on the function");
-		}
-		auto column_type_ref = Convert(type);
-		const auto &column_type = *column_type_ref;
-		if (!column_type.IsComplete()) {
-			throw duckdb::InvalidInputException("Virtual column type must be a fully defined concrete type");
-		}
-		duckdb::Identifier column_name(ConvertIdentifierName(name, name_length));
-		if (column_name.empty()) {
-			throw duckdb::InvalidInputException("The name of a virtual column cannot be empty");
-		}
-		if (bind_info.out_virtual_columns.find(identifier) != bind_info.out_virtual_columns.end()) {
-			throw duckdb::InvalidInputException("A virtual column with identifier %llu was already declared",
-			                                    identifier);
-		}
-		if (!column_name.empty()) {
-			for (auto &entry : bind_info.out_virtual_columns) {
-				if (entry.second.name == column_name) {
-					throw duckdb::InvalidInputException("A virtual column named \"%s\" was already declared",
-					                                    column_name.GetIdentifierName());
-				}
-			}
-			for (auto &declared : bind_info.out_column_names) {
-				if (declared == column_name) {
-					throw duckdb::InvalidInputException("The virtual column \"%s\" has the name of a result column",
-					                                    column_name.GetIdentifierName());
-				}
-			}
-		}
-		bind_info.out_virtual_columns.emplace(identifier, duckdb::TableColumn(std::move(column_name), column_type));
-	});
-}
-
 //----------------------------------------------------------------------------------------------------------------------
 // Expected schema of a bind
 //----------------------------------------------------------------------------------------------------------------------
@@ -1912,39 +1867,40 @@ duckdb_v2_table_function_bind_get_expected_bind_data(duckdb_v2_table_function_bi
 //----------------------------------------------------------------------------------------------------------------------
 
 DUCKDB_V2_ERROR
-duckdb_v2_table_function_set_combine_schema_callback(duckdb_v2_table_function_handle function,
-                                                     duckdb_v2_table_function_combine_schema_callback_fn callback,
-                                                     duckdb_v2_error_info_handle *err) {
+duckdb_v2_multi_file_function_set_combine_schema_callback(
+    duckdb_v2_multi_file_function_handle function, duckdb_v2_multi_file_function_combine_schema_callback_fn callback,
+    duckdb_v2_error_info_handle *err) {
 	DUCKDB_CHECK_ARG(function);
-	return WithErrorHandler(err, [&]() { Convert(function)->info.combine_schema_cb = callback; });
+	return WithErrorHandler(err, [&]() { Convert(function)->combine_schema_cb = callback; });
 }
 
 DUCKDB_V2_ERROR
-duckdb_v2_table_function_combine_schema_get_user_data(duckdb_v2_table_function_combine_schema_info_handle info,
-                                                      void **data, duckdb_v2_error_info_handle *err) {
+duckdb_v2_multi_file_function_combine_schema_get_user_data(
+    duckdb_v2_multi_file_function_combine_schema_info_handle info, void **data, duckdb_v2_error_info_handle *err) {
 	DUCKDB_CHECK_ARG(info);
 	DUCKDB_CHECK_ARG(data);
 	return WithErrorHandler(err, [&]() { *data = Convert(info)->in_user_data; });
 }
 
 DUCKDB_V2_ERROR
-duckdb_v2_table_function_combine_schema_get_file_count(duckdb_v2_table_function_combine_schema_info_handle info,
-                                                       idx_t *count, duckdb_v2_error_info_handle *err) {
+duckdb_v2_multi_file_function_combine_schema_get_file_count(
+    duckdb_v2_multi_file_function_combine_schema_info_handle info, idx_t *count, duckdb_v2_error_info_handle *err) {
 	DUCKDB_CHECK_ARG(info);
 	DUCKDB_CHECK_ARG(count);
 	return WithErrorHandler(err, [&]() { *count = Convert(info)->in_bind_data->size(); });
 }
 
 DUCKDB_V2_ERROR
-duckdb_v2_table_function_combine_schema_get_bind_data(duckdb_v2_table_function_combine_schema_info_handle info,
-                                                      idx_t index, void **data, duckdb_v2_error_info_handle *err) {
+duckdb_v2_multi_file_function_combine_schema_get_bind_data(
+    duckdb_v2_multi_file_function_combine_schema_info_handle info, idx_t index, void **data,
+    duckdb_v2_error_info_handle *err) {
 	DUCKDB_CHECK_ARG(info);
 	DUCKDB_CHECK_ARG(data);
 	return WithErrorHandler(err, [&]() {
 		auto &files = *Convert(info)->in_bind_data;
 		if (index >= files.size()) {
 			throw duckdb::InvalidInputException(
-			    "Index out of bounds in duckdb_v2_table_function_combine_schema_get_bind_data");
+			    "Index out of bounds in duckdb_v2_multi_file_function_combine_schema_get_bind_data");
 		}
 		auto &handle = files[index].get().Cast<CV2TableFunctionData>().handle;
 		*data = handle ? handle->GetData() : nullptr;
@@ -1952,24 +1908,25 @@ duckdb_v2_table_function_combine_schema_get_bind_data(duckdb_v2_table_function_c
 }
 
 DUCKDB_V2_ERROR
-duckdb_v2_table_function_combine_schema_get_union_by_name(duckdb_v2_table_function_combine_schema_info_handle info,
-                                                          bool *union_by_name, duckdb_v2_error_info_handle *err) {
+duckdb_v2_multi_file_function_combine_schema_get_union_by_name(
+    duckdb_v2_multi_file_function_combine_schema_info_handle info, bool *union_by_name,
+    duckdb_v2_error_info_handle *err) {
 	DUCKDB_CHECK_ARG(info);
 	DUCKDB_CHECK_ARG(union_by_name);
 	return WithErrorHandler(err, [&]() { *union_by_name = Convert(info)->in_union_by_name; });
 }
 
 DUCKDB_V2_ERROR
-duckdb_v2_table_function_combine_schema_get_combined_column_count(
-    duckdb_v2_table_function_combine_schema_info_handle info, idx_t *count, duckdb_v2_error_info_handle *err) {
+duckdb_v2_multi_file_function_combine_schema_get_combined_column_count(
+    duckdb_v2_multi_file_function_combine_schema_info_handle info, idx_t *count, duckdb_v2_error_info_handle *err) {
 	DUCKDB_CHECK_ARG(info);
 	DUCKDB_CHECK_ARG(count);
 	return WithErrorHandler(err, [&]() { *count = Convert(info)->in_types->size(); });
 }
 
 DUCKDB_V2_ERROR
-duckdb_v2_table_function_combine_schema_get_combined_column_type(
-    duckdb_v2_table_function_combine_schema_info_handle info, idx_t index, duckdb_v2_logical_type_handle *type,
+duckdb_v2_multi_file_function_combine_schema_get_combined_column_type(
+    duckdb_v2_multi_file_function_combine_schema_info_handle info, idx_t index, duckdb_v2_logical_type_handle *type,
     duckdb_v2_error_info_handle *err) {
 	DUCKDB_CHECK_ARG(info);
 	DUCKDB_CHECK_ARG(type);
@@ -1978,15 +1935,15 @@ duckdb_v2_table_function_combine_schema_get_combined_column_type(
 		auto &types = *Convert(info)->in_types;
 		if (index >= types.size()) {
 			throw duckdb::InvalidInputException(
-			    "Index out of bounds in duckdb_v2_table_function_combine_schema_get_combined_column_type");
+			    "Index out of bounds in duckdb_v2_multi_file_function_combine_schema_get_combined_column_type");
 		}
 		*type = Convert(types[index]);
 	});
 }
 
 DUCKDB_V2_ERROR
-duckdb_v2_table_function_combine_schema_get_combined_column_name(
-    duckdb_v2_table_function_combine_schema_info_handle info, idx_t index, const char **name, idx_t *name_length,
+duckdb_v2_multi_file_function_combine_schema_get_combined_column_name(
+    duckdb_v2_multi_file_function_combine_schema_info_handle info, idx_t index, const char **name, idx_t *name_length,
     duckdb_v2_error_info_handle *err) {
 	DUCKDB_CHECK_ARG(info);
 	DUCKDB_CHECK_ARG(name);
@@ -1995,17 +1952,16 @@ duckdb_v2_table_function_combine_schema_get_combined_column_name(
 		auto &names = *Convert(info)->in_names;
 		if (index >= names.size()) {
 			throw duckdb::InvalidInputException(
-			    "Index out of bounds in duckdb_v2_table_function_combine_schema_get_combined_column_name");
+			    "Index out of bounds in duckdb_v2_multi_file_function_combine_schema_get_combined_column_name");
 		}
 		SetStringOut(name, name_length, names[index]);
 	});
 }
 
 DUCKDB_V2_ERROR
-duckdb_v2_table_function_combine_schema_add_result_column(duckdb_v2_table_function_combine_schema_info_handle info,
-                                                          const char *name, idx_t name_length,
-                                                          duckdb_v2_logical_type_handle type,
-                                                          duckdb_v2_error_info_handle *err) {
+duckdb_v2_multi_file_function_combine_schema_add_result_column(
+    duckdb_v2_multi_file_function_combine_schema_info_handle info, const char *name, idx_t name_length,
+    duckdb_v2_logical_type_handle type, duckdb_v2_error_info_handle *err) {
 	DUCKDB_CHECK_ARG(info);
 	DUCKDB_CHECK_STR_ARG(name, name_length);
 	DUCKDB_CHECK_ARG(type);
@@ -2022,8 +1978,9 @@ duckdb_v2_table_function_combine_schema_add_result_column(duckdb_v2_table_functi
 }
 
 DUCKDB_V2_ERROR
-duckdb_v2_table_function_combine_schema_set_bind_data(duckdb_v2_table_function_combine_schema_info_handle info,
-                                                      duckdb_v2_opaque *data, duckdb_v2_error_info_handle *err) {
+duckdb_v2_multi_file_function_combine_schema_set_bind_data(
+    duckdb_v2_multi_file_function_combine_schema_info_handle info, duckdb_v2_opaque *data,
+    duckdb_v2_error_info_handle *err) {
 	DUCKDB_CHECK_ARG(info);
 	DUCKDB_CHECK_ARG(data);
 	return WithErrorHandler(err, [&]() {

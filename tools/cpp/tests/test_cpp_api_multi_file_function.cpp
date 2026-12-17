@@ -119,7 +119,7 @@ void KvExec(TableFunction::ExecInput &input) {
 }
 
 // Combines the columns of the sampled files, sorted by name
-void KvCombine(TableFunction::CombineSchemaInput &input) {
+void KvCombine(MultiFileFunction::CombineSchemaInput &input) {
 	combine_calls++;
 	combine_files = input.GetFileCount();
 	combine_union_by_name = input.GetUnionByName();
@@ -177,10 +177,10 @@ void RegisterKv(Connection &conn, bool combine, bool register_single = true) {
 	    .SetInitGlobalCallback(KvInitGlobal)
 	    .SetExecCallback(KvExec)
 	    .SetProjectionPushdown(true);
-	if (combine) {
-		single.SetCombineSchemaCallback(KvCombine);
-	}
 	auto multi = MultiFileFunction::Create(factory);
+	if (combine) {
+		multi.SetCombineSchemaCallback(KvCombine);
+	}
 	if (register_single) {
 		conn.Register(single);
 		multi.SetSingleFileFunction("cpp_kv_single");

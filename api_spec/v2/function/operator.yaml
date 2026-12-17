@@ -357,61 +357,6 @@ functions:
           `[[error_info_destroy]]`.
     return_type: ERROR
 
-  operator_init_global_get_column_count:
-    lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-27"]
-    description: |
-      Returns the number of columns the operator produces.
-
-      With projection pushdown (see `[[table_function_set_projection_pushdown]]`) this is the number of columns the
-      query uses, which is the number of vectors in the output chunks of the execute and finalize callbacks; without it,
-      it is the number of columns declared in bind. Valid indices for `[[operator_init_global_get_column_index]]` are
-      `0` up to (but excluding) this count.
-    parameters:
-      info:
-        type: operator_init_global_info
-        description: The init global info handle.
-      count:
-        type: idx
-        indirection: 1
-        kind: OUT
-        description: Receives the number of columns the operator produces.
-      err:
-        type: error_info
-        indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via
-          `[[error_info_destroy]]`.
-    return_type: ERROR
-
-  operator_init_global_get_column_index:
-    lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-27"]
-    description: |
-      Returns which column the operator's column at the given index stands for.
-
-      The result indexes the columns declared with `[[table_function_bind_add_result_column]]`, in declaration order, or
-      is the identifier of a virtual column (see `[[table_function_bind_add_virtual_column]]`): the operator fills the
-      output chunk's vector at `index` with that column's data. Without projection pushdown the mapping is the identity.
-      Fails if the index is out of bounds.
-    parameters:
-      info:
-        type: operator_init_global_info
-        description: The init global info handle.
-      index:
-        type: idx
-        description: The index of the column in the operator's output.
-      column_index:
-        type: idx
-        indirection: 1
-        kind: OUT
-        description: Receives the index of the declared column, or the identifier of the virtual column.
-      err:
-        type: error_info
-        indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via
-          `[[error_info_destroy]]`.
-    return_type: ERROR
-
   operator_init_global_set_max_threads:
     lifecycle:
       - ["unstable", "v2.1.0", "2026-11-25"]
@@ -493,61 +438,6 @@ functions:
         indirection: 2
         kind: OUT
         description: Receives the global state pointer, or null if none was set.
-      err:
-        type: error_info
-        indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via
-          `[[error_info_destroy]]`.
-    return_type: ERROR
-
-  operator_init_local_get_column_count:
-    lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-27"]
-    description: |
-      Returns the number of columns the operator produces.
-
-      With projection pushdown (see `[[table_function_set_projection_pushdown]]`) this is the number of columns the
-      query uses, which is the number of vectors in the output chunks of the execute and finalize callbacks; without it,
-      it is the number of columns declared in bind. Valid indices for `[[operator_init_local_get_column_index]]` are `0`
-      up to (but excluding) this count.
-    parameters:
-      info:
-        type: operator_init_local_info
-        description: The init local info handle.
-      count:
-        type: idx
-        indirection: 1
-        kind: OUT
-        description: Receives the number of columns the operator produces.
-      err:
-        type: error_info
-        indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via
-          `[[error_info_destroy]]`.
-    return_type: ERROR
-
-  operator_init_local_get_column_index:
-    lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-27"]
-    description: |
-      Returns which column the operator's column at the given index stands for.
-
-      The result indexes the columns declared with `[[table_function_bind_add_result_column]]`, in declaration order, or
-      is the identifier of a virtual column (see `[[table_function_bind_add_virtual_column]]`): the operator fills the
-      output chunk's vector at `index` with that column's data. Without projection pushdown the mapping is the identity.
-      Fails if the index is out of bounds.
-    parameters:
-      info:
-        type: operator_init_local_info
-        description: The init local info handle.
-      index:
-        type: idx
-        description: The index of the column in the operator's output.
-      column_index:
-        type: idx
-        indirection: 1
-        kind: OUT
-        description: Receives the index of the declared column, or the identifier of the virtual column.
       err:
         type: error_info
         indirection: 1
@@ -720,61 +610,6 @@ functions:
           `[[error_info_destroy]]`.
     return_type: ERROR
 
-  operator_execute_get_column_count:
-    lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-27"]
-    description: |
-      Returns the number of columns the operator produces.
-
-      With projection pushdown (see `[[table_function_set_projection_pushdown]]`) this is the number of columns the
-      query uses, which is the number of vectors in the output chunks of the execute and finalize callbacks; without it,
-      it is the number of columns declared in bind. Valid indices for `[[operator_execute_get_column_index]]` are `0` up
-      to (but excluding) this count.
-    parameters:
-      info:
-        type: operator_execute_info
-        description: The execute info handle.
-      count:
-        type: idx
-        indirection: 1
-        kind: OUT
-        description: Receives the number of columns the operator produces.
-      err:
-        type: error_info
-        indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via
-          `[[error_info_destroy]]`.
-    return_type: ERROR
-
-  operator_execute_get_column_index:
-    lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-27"]
-    description: |
-      Returns which column the operator's column at the given index stands for.
-
-      The result indexes the columns declared with `[[table_function_bind_add_result_column]]`, in declaration order, or
-      is the identifier of a virtual column (see `[[table_function_bind_add_virtual_column]]`): the operator fills the
-      output chunk's vector at `index` with that column's data. Without projection pushdown the mapping is the identity.
-      Fails if the index is out of bounds.
-    parameters:
-      info:
-        type: operator_execute_info
-        description: The execute info handle.
-      index:
-        type: idx
-        description: The index of the column in the operator's output.
-      column_index:
-        type: idx
-        indirection: 1
-        kind: OUT
-        description: Receives the index of the declared column, or the identifier of the virtual column.
-      err:
-        type: error_info
-        indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via
-          `[[error_info_destroy]]`.
-    return_type: ERROR
-
   operator_execute_set_result:
     lifecycle:
       - ["unstable", "v2.1.0", "2026-11-25"]
@@ -895,61 +730,6 @@ functions:
         indirection: 1
         kind: OUT
         description: Receives the borrowed output chunk to write into.
-      err:
-        type: error_info
-        indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via
-          `[[error_info_destroy]]`.
-    return_type: ERROR
-
-  operator_finalize_get_column_count:
-    lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-27"]
-    description: |
-      Returns the number of columns the operator produces.
-
-      With projection pushdown (see `[[table_function_set_projection_pushdown]]`) this is the number of columns the
-      query uses, which is the number of vectors in the output chunks of the execute and finalize callbacks; without it,
-      it is the number of columns declared in bind. Valid indices for `[[operator_finalize_get_column_index]]` are `0`
-      up to (but excluding) this count.
-    parameters:
-      info:
-        type: operator_finalize_info
-        description: The finalize info handle.
-      count:
-        type: idx
-        indirection: 1
-        kind: OUT
-        description: Receives the number of columns the operator produces.
-      err:
-        type: error_info
-        indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via
-          `[[error_info_destroy]]`.
-    return_type: ERROR
-
-  operator_finalize_get_column_index:
-    lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-27"]
-    description: |
-      Returns which column the operator's column at the given index stands for.
-
-      The result indexes the columns declared with `[[table_function_bind_add_result_column]]`, in declaration order, or
-      is the identifier of a virtual column (see `[[table_function_bind_add_virtual_column]]`): the operator fills the
-      output chunk's vector at `index` with that column's data. Without projection pushdown the mapping is the identity.
-      Fails if the index is out of bounds.
-    parameters:
-      info:
-        type: operator_finalize_info
-        description: The finalize info handle.
-      index:
-        type: idx
-        description: The index of the column in the operator's output.
-      column_index:
-        type: idx
-        indirection: 1
-        kind: OUT
-        description: Receives the index of the declared column, or the identifier of the virtual column.
       err:
         type: error_info
         indirection: 1

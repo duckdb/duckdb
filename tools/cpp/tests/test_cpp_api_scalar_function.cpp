@@ -126,13 +126,9 @@ void AnyReturnResolveTypes(ScalarFunction::ResolveTypesInput &input) {
 	input.SetReturnType(input.GetContext().GetFactory().ParseType("INTEGER"));
 }
 
-// Casts the VARCHAR argument to INTEGER instead, and returns BIGINT instead of the declared INTEGER
-void CastArgResolveTypes(ScalarFunction::ResolveTypesInput &input) {
-	auto &factory = input.GetContext().GetFactory();
-	REQUIRE_THROWS_MATCHES(input.SetArgType(1, factory.ParseType("INTEGER")), Exception,
-	                       HasErrorCode(DUCKDB_V2_ERROR_INPUT_INVALID));
-	input.SetArgType(0, factory.ParseType("INTEGER"));
-	input.SetReturnType(factory.ParseType("BIGINT"));
+// Returns BIGINT instead of the declared INTEGER
+void WidenResolveTypes(ScalarFunction::ResolveTypesInput &input) {
+	input.SetReturnType(input.GetContext().GetFactory().ParseType("BIGINT"));
 }
 
 // out[i] = a[i] * 3, reading an INTEGER and writing a BIGINT
@@ -301,14 +297,14 @@ TEST_CASE("Stable C++API: scalar function resolve types resolves an ANY return t
 	REQUIRE(CollectInts(std::move(result)) == std::vector<int32_t> {42});
 }
 
-TEST_CASE("Stable C++API: scalar function resolve types overrides argument and return types", "[cpp_api]") {
+TEST_CASE("Stable C++API: scalar function resolve types overrides the return type", "[cpp_api]") {
 	auto db = Instance(":memory:");
 	auto conn = db.Connect();
 	auto &factory = conn.GetFactory();
 
 	auto function = ScalarFunction::Create(conn.GetFactory());
-	function.SetName("cpp_cast_arg").SetResolveTypesCallback(CastArgResolveTypes).SetExecCallback(TripleToBigintExec);
-	function.GetSignature().AddParameter("a", factory.ParseType("VARCHAR")).SetReturnType(factory.ParseType("INTEGER"));
+	function.SetName("cpp_widen").SetResolveTypesCallback(WidenResolveTypes).SetExecCallback(TripleToBigintExec);
+	function.GetSignature().AddParameter("a", factory.ParseType("INTEGER")).SetReturnType(factory.ParseType("INTEGER"));
 	conn.Register(function);
 
 	// the catalog reports the declared types, the call the resolved ones
@@ -318,12 +314,9 @@ TEST_CASE("Stable C++API: scalar function resolve types overrides argument and r
 		REQUIRE(chunk);
 		return chunk.GetVector(0).GetValue(0).ToText();
 	};
-	REQUIRE(first_value("SELECT return_type FROM duckdb_functions() WHERE function_name = 'cpp_cast_arg'") ==
-	        "INTEGER");
-	REQUIRE(conn.Execute("SELECT cpp_cast_arg('14')").GetSchema().GetFieldType(0).ToText() == "BIGINT");
-	REQUIRE(first_value("SELECT cpp_cast_arg('14')") == "42");
-	// the argument is cast to the resolved type
-	REQUIRE_THROWS(conn.Execute("SELECT cpp_cast_arg('x')").Drain());
+	REQUIRE(first_value("SELECT return_type FROM duckdb_functions() WHERE function_name = 'cpp_widen'") == "INTEGER");
+	REQUIRE(conn.Execute("SELECT cpp_widen(14)").GetSchema().GetFieldType(0).ToText() == "BIGINT");
+	REQUIRE(first_value("SELECT cpp_widen(14)") == "42");
 }
 
 TEST_CASE("Stable C++API: scalar function bind reads argument types and constants", "[cpp_api]") {

@@ -1210,7 +1210,8 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_column_data_collection_scan(
 /*!
  * An owned opaque handle that decompresses one stream at a time, created with `duckdb_v2_file_decompressor_create()`.
  * It keeps the state of the decoder, so one handle is used by one thread, and a thread that decompresses several
- * independent parts creates a handle of its own. Must be destroyed before the context it was created in.
+ * independent parts creates a handle of its own. Holds on to the context it was created in: destroy it before that
+ * context ends (a context borrowed in a callback ends when the callback returns).
  */
 typedef struct _duckdb_v2_file_decompressor {
 	void *internal_ptr;
@@ -1219,8 +1220,8 @@ typedef struct _duckdb_v2_file_decompressor {
 /*!
  * An owned opaque handle that finds the frames of a compressed stream, created with
  * `duckdb_v2_file_frame_scanner_create()`. A frame is a part of the stream that is decompressed without the data before
- * it, such as a member of a gzip file written in blocks or a Zstandard frame. Must be destroyed before the context it
- * was created in.
+ * it, such as a member of a gzip file written in blocks or a Zstandard frame. Holds on to the context it was created
+ * in: destroy it before that context ends (a context borrowed in a callback ends when the callback returns).
  */
 typedef struct _duckdb_v2_file_frame_scanner {
 	void *internal_ptr;
@@ -1228,7 +1229,8 @@ typedef struct _duckdb_v2_file_frame_scanner {
 
 /*!
  * An owned opaque handle that compresses data, created with `duckdb_v2_file_compressor_create()`. One handle is used by
- * one thread. Must be destroyed before the context it was created in.
+ * one thread. Holds on to the context it was created in: destroy it before that context ends (a context borrowed in a
+ * callback ends when the callback returns).
  */
 typedef struct _duckdb_v2_file_compressor {
 	void *internal_ptr;
@@ -1249,7 +1251,7 @@ typedef struct _duckdb_v2_file_compressor {
  * (`none`, or `auto` with an extension no codec claims) the call succeeds and `decompressor` is NULL.
  *
  * history:
- * - unstable: v2.0.0
+ * - unstable: v2.1.0
  *
  * @param context The context whose codecs to use.
  * @param compression The name of the compression. Borrowed and copied.
@@ -1274,8 +1276,11 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_decompressor_create(duckdb_v2_contex
  * Starts a new stream: the next `duckdb_v2_file_decompressor_decode()` call decompresses from its beginning, forgetting
  * what the decompressor had before.
  *
+ * Required before the first decode, and again after a stream finished (see `duckdb_v2_file_decompressor_is_finished()`)
+ * or failed: decoding without it fails.
+ *
  * history:
- * - unstable: v2.0.0
+ * - unstable: v2.1.0
  *
  * @param decompressor The decompressor.
  * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
@@ -1291,13 +1296,15 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_decompressor_start_stream(duckdb_v2_
  * Decompresses the next piece of the stream.
  *
  * Reads a prefix of `[in, in + in_size)` and writes at most `out_capacity` decompressed bytes, so a call that fills the
- * output has consumed only part of the input: call again with the rest. A call may consume less than it was given and
- * write nothing while the decoder waits for more input. With `is_last` the input ends the stream: the decompressor then
- * verifies that the stream is complete, and fails if it is not (a truncated file).
+ * output has consumed only part of the input: call again with the rest. A single call also writes only a bounded amount
+ * (some hundreds of KiB) however large `out_capacity` is, so the caller repeats the call, with the input it has not
+ * consumed, until `duckdb_v2_file_decompressor_is_finished()` reports the stream finished. A call may consume less than
+ * it was given and write nothing while the decoder waits for more input. With `is_last` the input ends the stream: the
+ * decompressor then verifies that the stream is complete, and fails if it is not (a truncated file).
  * `duckdb_v2_file_decompressor_is_finished()` reports whether it was.
  *
  * history:
- * - unstable: v2.0.0
+ * - unstable: v2.1.0
  *
  * @param decompressor The decompressor.
  * @param in The compressed bytes. Borrowed for the call.
@@ -1322,7 +1329,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_decompressor_decode(duckdb_v2_file_d
  * Returns whether the stream is finished: its last piece was decoded, was complete, and all output was written.
  *
  * history:
- * - unstable: v2.0.0
+ * - unstable: v2.1.0
  *
  * @param decompressor The decompressor.
  * @param finished Receives whether the stream is finished.
@@ -1342,7 +1349,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_decompressor_is_finished(duckdb_v2_f
  * double-destruction.
  *
  * history:
- * - unstable: v2.0.0
+ * - unstable: v2.1.0
  *
  * @param decompressor The decompressor to destroy.
  * @return DUCKDB_V2_ERROR
@@ -1359,7 +1366,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_decompressor_destroy(duckdb_v2_file_
  * is then decompressed as one stream.
  *
  * history:
- * - unstable: v2.0.0
+ * - unstable: v2.1.0
  *
  * @param context The context whose codecs to use.
  * @param compression The name of the compression. Borrowed and copied.
@@ -1388,7 +1395,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_frame_scanner_create(duckdb_v2_conte
  * a later piece is reported by the call that reaches its end.
  *
  * history:
- * - unstable: v2.0.0
+ * - unstable: v2.1.0
  *
  * @param scanner The scanner.
  * @param data The next compressed bytes. Borrowed for the call.
@@ -1409,7 +1416,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_frame_scanner_scan(duckdb_v2_file_fr
  * Returns the number of frames the last `duckdb_v2_file_frame_scanner_scan()` call found.
  *
  * history:
- * - unstable: v2.0.0
+ * - unstable: v2.1.0
  *
  * @param scanner The scanner.
  * @param count Receives the number of frames.
@@ -1427,7 +1434,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_frame_scanner_get_frame_count(duckdb
  * Returns a frame the last `duckdb_v2_file_frame_scanner_scan()` call found.
  *
  * history:
- * - unstable: v2.0.0
+ * - unstable: v2.1.0
  *
  * @param scanner The scanner.
  * @param index The index of the frame, below the frame count.
@@ -1453,7 +1460,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_frame_scanner_get_frame(duckdb_v2_fi
  * double-destruction.
  *
  * history:
- * - unstable: v2.0.0
+ * - unstable: v2.1.0
  *
  * @param scanner The scanner to destroy.
  * @return DUCKDB_V2_ERROR
@@ -1469,7 +1476,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_frame_scanner_destroy(duckdb_v2_file
  * compressed the call succeeds and `compressor` is NULL. A codec that cannot compress fails.
  *
  * history:
- * - unstable: v2.0.0
+ * - unstable: v2.1.0
  *
  * @param context The context whose codecs to use.
  * @param compression The name of the compression. Borrowed and copied.
@@ -1494,10 +1501,12 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_compressor_create(duckdb_v2_context_
  * Compresses `data` as a stream of its own.
  *
  * The compressed streams of a codec can be concatenated: a file written as any number of them is one compressed file.
- * Compressing larger pieces compresses better. The result is read with `duckdb_v2_file_compressor_get_output()`.
+ * Data larger than the frame size of the codec is compressed as several frames, each of which a reader can decompress
+ * without the others, so that it can decompress them in parallel; smaller pieces are a frame each. The result is read
+ * with `duckdb_v2_file_compressor_get_output()`.
  *
  * history:
- * - unstable: v2.0.0
+ * - unstable: v2.1.0
  *
  * @param compressor The compressor.
  * @param data The bytes to compress. Borrowed for the call.
@@ -1516,7 +1525,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_compressor_compress(duckdb_v2_file_c
  * Returns the result of the last `duckdb_v2_file_compressor_compress()` call.
  *
  * history:
- * - unstable: v2.0.0
+ * - unstable: v2.1.0
  *
  * @param compressor The compressor.
  * @param data Receives the compressed bytes. Borrowed, valid until the next compress call or until the compressor is
@@ -1539,7 +1548,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_compressor_get_output(duckdb_v2_file
  * double-destruction.
  *
  * history:
- * - unstable: v2.0.0
+ * - unstable: v2.1.0
  *
  * @param compressor The compressor to destroy.
  * @return DUCKDB_V2_ERROR
@@ -7261,7 +7270,7 @@ typedef struct _duckdb_v2_memory_reservation {
  * allocating, so a query over the limit fails before the memory is used.
  *
  * history:
- * - unstable: v2.0.0
+ * - unstable: v2.1.0
  *
  * @param context The context whose database to reserve in.
  * @param size The number of bytes to reserve. May be 0.
@@ -7284,7 +7293,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_context_reserve_memory(duckdb_v2_context_
  * the reservation as it was. Shrinking releases the difference and cannot fail.
  *
  * history:
- * - unstable: v2.0.0
+ * - unstable: v2.1.0
  *
  * @param reservation The reservation to resize.
  * @param size The new number of bytes the reservation holds in all.
@@ -7301,7 +7310,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_memory_reservation_resize(duckdb_v2_memor
  * Returns the number of bytes the reservation holds.
  *
  * history:
- * - unstable: v2.0.0
+ * - unstable: v2.1.0
  *
  * @param reservation The reservation to query.
  * @param size Receives the number of bytes.
@@ -7321,7 +7330,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_memory_reservation_get_size(duckdb_v2_mem
  * double-destruction.
  *
  * history:
- * - unstable: v2.0.0
+ * - unstable: v2.1.0
  *
  * @param reservation The reservation to destroy.
  * @return DUCKDB_V2_ERROR
@@ -7877,52 +7886,6 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_operator_init_global_set_global_state(
 
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
 /*!
- * Returns the number of columns the operator produces.
- *
- * With projection pushdown (see `duckdb_v2_table_function_set_projection_pushdown()`) this is the number of columns the
- * query uses, which is the number of vectors in the output chunks of the execute and finalize callbacks; without it, it
- * is the number of columns declared in bind. Valid indices for `duckdb_v2_operator_init_global_get_column_index()` are
- * `0` up to (but excluding) this count.
- *
- * history:
- * - unstable: v2.0.0
- *
- * @param info The init global info handle.
- * @param count Receives the number of columns the operator produces.
- * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
- * `duckdb_v2_error_info_destroy()`.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_operator_init_global_get_column_count(
-    duckdb_v2_operator_init_global_info_handle info, idx_t *count, duckdb_v2_error_info_handle *err);
-#endif
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
- * Returns which column the operator's column at the given index stands for.
- *
- * The result indexes the columns declared with `duckdb_v2_table_function_bind_add_result_column()`, in declaration
- * order, or is the identifier of a virtual column (see `duckdb_v2_table_function_bind_add_virtual_column()`): the
- * operator fills the output chunk's vector at `index` with that column's data. Without projection pushdown the mapping
- * is the identity. Fails if the index is out of bounds.
- *
- * history:
- * - unstable: v2.0.0
- *
- * @param info The init global info handle.
- * @param index The index of the column in the operator's output.
- * @param column_index Receives the index of the declared column, or the identifier of the virtual column.
- * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
- * `duckdb_v2_error_info_destroy()`.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR
-duckdb_v2_operator_init_global_get_column_index(duckdb_v2_operator_init_global_info_handle info, idx_t index,
-                                                idx_t *column_index, duckdb_v2_error_info_handle *err);
-#endif
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
  * Sets how many threads may run the operator in parallel.
  *
  * By default the operator runs on as many threads as the operators feeding it. This sets an upper bound, e.g. 1 for an
@@ -7991,51 +7954,6 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_operator_init_local_get_bind_data(duckdb_
  */
 DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_operator_init_local_get_global_state(
     duckdb_v2_operator_init_local_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-#endif
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
- * Returns the number of columns the operator produces.
- *
- * With projection pushdown (see `duckdb_v2_table_function_set_projection_pushdown()`) this is the number of columns the
- * query uses, which is the number of vectors in the output chunks of the execute and finalize callbacks; without it, it
- * is the number of columns declared in bind. Valid indices for `duckdb_v2_operator_init_local_get_column_index()` are
- * `0` up to (but excluding) this count.
- *
- * history:
- * - unstable: v2.0.0
- *
- * @param info The init local info handle.
- * @param count Receives the number of columns the operator produces.
- * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
- * `duckdb_v2_error_info_destroy()`.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_operator_init_local_get_column_count(
-    duckdb_v2_operator_init_local_info_handle info, idx_t *count, duckdb_v2_error_info_handle *err);
-#endif
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
- * Returns which column the operator's column at the given index stands for.
- *
- * The result indexes the columns declared with `duckdb_v2_table_function_bind_add_result_column()`, in declaration
- * order, or is the identifier of a virtual column (see `duckdb_v2_table_function_bind_add_virtual_column()`): the
- * operator fills the output chunk's vector at `index` with that column's data. Without projection pushdown the mapping
- * is the identity. Fails if the index is out of bounds.
- *
- * history:
- * - unstable: v2.0.0
- *
- * @param info The init local info handle.
- * @param index The index of the column in the operator's output.
- * @param column_index Receives the index of the declared column, or the identifier of the virtual column.
- * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
- * `duckdb_v2_error_info_destroy()`.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_operator_init_local_get_column_index(
-    duckdb_v2_operator_init_local_info_handle info, idx_t index, idx_t *column_index, duckdb_v2_error_info_handle *err);
 #endif
 
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
@@ -8180,53 +8098,6 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_operator_execute_get_output_chunk(duckdb_
 
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
 /*!
- * Returns the number of columns the operator produces.
- *
- * With projection pushdown (see `duckdb_v2_table_function_set_projection_pushdown()`) this is the number of columns the
- * query uses, which is the number of vectors in the output chunks of the execute and finalize callbacks; without it, it
- * is the number of columns declared in bind. Valid indices for `duckdb_v2_operator_execute_get_column_index()` are `0`
- * up to (but excluding) this count.
- *
- * history:
- * - unstable: v2.0.0
- *
- * @param info The execute info handle.
- * @param count Receives the number of columns the operator produces.
- * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
- * `duckdb_v2_error_info_destroy()`.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_operator_execute_get_column_count(duckdb_v2_operator_execute_info_handle info,
-                                                                         idx_t *count,
-                                                                         duckdb_v2_error_info_handle *err);
-#endif
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
- * Returns which column the operator's column at the given index stands for.
- *
- * The result indexes the columns declared with `duckdb_v2_table_function_bind_add_result_column()`, in declaration
- * order, or is the identifier of a virtual column (see `duckdb_v2_table_function_bind_add_virtual_column()`): the
- * operator fills the output chunk's vector at `index` with that column's data. Without projection pushdown the mapping
- * is the identity. Fails if the index is out of bounds.
- *
- * history:
- * - unstable: v2.0.0
- *
- * @param info The execute info handle.
- * @param index The index of the column in the operator's output.
- * @param column_index Receives the index of the declared column, or the identifier of the virtual column.
- * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
- * `duckdb_v2_error_info_destroy()`.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_operator_execute_get_column_index(duckdb_v2_operator_execute_info_handle info,
-                                                                         idx_t index, idx_t *column_index,
-                                                                         duckdb_v2_error_info_handle *err);
-#endif
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
  * Reports whether the execute callback is done with the input chunk. Defaults to `OPERATOR_RESULT_NEED_MORE_INPUT`; see
  * `DUCKDB_V2_OPERATOR_RESULT` for what each result makes the engine do next.
  *
@@ -8330,53 +8201,6 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_operator_finalize_get_local_state(duckdb_
  */
 DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_operator_finalize_get_output_chunk(duckdb_v2_operator_finalize_info_handle info,
                                                                           duckdb_v2_data_chunk_handle *chunk,
-                                                                          duckdb_v2_error_info_handle *err);
-#endif
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
- * Returns the number of columns the operator produces.
- *
- * With projection pushdown (see `duckdb_v2_table_function_set_projection_pushdown()`) this is the number of columns the
- * query uses, which is the number of vectors in the output chunks of the execute and finalize callbacks; without it, it
- * is the number of columns declared in bind. Valid indices for `duckdb_v2_operator_finalize_get_column_index()` are `0`
- * up to (but excluding) this count.
- *
- * history:
- * - unstable: v2.0.0
- *
- * @param info The finalize info handle.
- * @param count Receives the number of columns the operator produces.
- * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
- * `duckdb_v2_error_info_destroy()`.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_operator_finalize_get_column_count(duckdb_v2_operator_finalize_info_handle info,
-                                                                          idx_t *count,
-                                                                          duckdb_v2_error_info_handle *err);
-#endif
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
- * Returns which column the operator's column at the given index stands for.
- *
- * The result indexes the columns declared with `duckdb_v2_table_function_bind_add_result_column()`, in declaration
- * order, or is the identifier of a virtual column (see `duckdb_v2_table_function_bind_add_virtual_column()`): the
- * operator fills the output chunk's vector at `index` with that column's data. Without projection pushdown the mapping
- * is the identity. Fails if the index is out of bounds.
- *
- * history:
- * - unstable: v2.0.0
- *
- * @param info The finalize info handle.
- * @param index The index of the column in the operator's output.
- * @param column_index Receives the index of the declared column, or the identifier of the virtual column.
- * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
- * `duckdb_v2_error_info_destroy()`.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_operator_finalize_get_column_index(duckdb_v2_operator_finalize_info_handle info,
-                                                                          idx_t index, idx_t *column_index,
                                                                           duckdb_v2_error_info_handle *err);
 #endif
 
@@ -15266,29 +15090,6 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_macro_function_set_body(duckdb_v2_macro_f
 
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
 /*!
- * Completes the current overload of the macro function and starts a new one.
- *
- * A macro can have several overloads, told apart by the number and the types of their parameters, like `CREATE MACRO
- * m(x) AS x, (x DATE) AS ...`: a call runs the overload whose parameters match its arguments best. The signature (see
- * `duckdb_v2_macro_function_get_signature()`) and body (see `duckdb_v2_macro_function_set_body()`) set so far become
- * one overload, checked like at registration, and the function starts over with an empty signature and no body for the
- * next one. Registration registers every completed overload and the current one. The name, the type and the docs are
- * shared by all overloads.
- *
- * history:
- * - unstable: v2.0.0
- *
- * @param function The macro function to add an overload to.
- * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
- * `duckdb_v2_error_info_destroy()`.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_macro_function_add_overload(duckdb_v2_macro_function_handle function,
-                                                                   duckdb_v2_error_info_handle *err);
-#endif
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
  * Returns the macro function's signature so its parameters can be declared.
  *
  * Add parameters with `duckdb_v2_function_signature_add_parameter()`. A macro's parameters can always be passed by
@@ -16559,31 +16360,6 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_scalar_function_set_stats_callback(
  */
 DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_scalar_function_resolve_types_set_return_type(
     duckdb_v2_scalar_function_resolve_types_info_handle info, duckdb_v2_logical_type_handle return_type,
-    duckdb_v2_error_info_handle *err);
-#endif
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
- * Sets the type the argument at the given index of the call site being bound is cast to.
- *
- * Overrides the parameter type declared in the signature for this call: the argument is cast to `type` instead, and the
- * bind and exec callbacks see it with that type. This lets one overload take differently typed arguments, e.g. a path
- * parameter declared as VARCHAR that is also accepted as a BIGINT array index when the argument is an integer (see
- * `duckdb_v2_function_bind_get_arg_type()` for the type the argument has before the cast). Fails if the index is out of
- * bounds or the type is not a fully defined concrete type. The type is borrowed and copied.
- *
- * history:
- * - unstable: v2.0.0
- *
- * @param info The resolve types info handle.
- * @param index The index of the argument.
- * @param type The type to cast the argument to. Borrowed for the call only.
- * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
- * `duckdb_v2_error_info_destroy()`.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_scalar_function_resolve_types_set_arg_type(
-    duckdb_v2_scalar_function_resolve_types_info_handle info, idx_t index, duckdb_v2_logical_type_handle type,
     duckdb_v2_error_info_handle *err);
 #endif
 
@@ -21067,14 +20843,14 @@ typedef struct _duckdb_v2_table_function_to_string_info {
 } * duckdb_v2_table_function_to_string_info_handle;
 
 /*!
- * A borrowed opaque handle to the arguments supplied to a table function when a multi-file function asks it to combine
- * the schemas of several files it was bound for. The "combine schema" callback receives this handle and can use it to
- * read the bind data of each file and the columns they combine to by name, and to declare the combined columns and the
- * bind data every file of the scan is bound with.
+ * A borrowed opaque handle to the arguments supplied to the "combine schema" callback of a multi-file function when it
+ * combines the schemas of several files it bound. The callback receives this handle and can use it to read the bind
+ * data of each file and the columns they combine to by name, and to declare the combined columns and the bind data
+ * every file of the scan is bound with.
  */
-typedef struct _duckdb_v2_table_function_combine_schema_info {
+typedef struct _duckdb_v2_multi_file_function_combine_schema_info {
 	void *internal_ptr;
-} * duckdb_v2_table_function_combine_schema_info_handle;
+} * duckdb_v2_multi_file_function_combine_schema_info_handle;
 
 /*!
  * An owned opaque handle to a multi-file table function being built. A multi-file function wraps an already registered
@@ -21090,16 +20866,6 @@ typedef struct _duckdb_v2_multi_file_function {
 } * duckdb_v2_multi_file_function_handle;
 
 /* --- Constants for table --- */
-
-/*!
- * The first identifier of a virtual column, 2^63. The identifiers a function gives its virtual columns with
- * `duckdb_v2_table_function_bind_add_virtual_column()` are at least this, and so is every column index the scan's
- * column index functions report for a virtual column.
- */
-#define DUCKDB_V2_VIRTUAL_COLUMN_START 0x8000000000000000ULL
-
-//! The identifier of a row id column, a virtual column with a meaning of its own to the engine.
-#define DUCKDB_V2_COLUMN_IDENTIFIER_ROW_ID 0xFFFFFFFFFFFFFFFFULL
 
 /* --- Function pointer typedefs for table --- */
 
@@ -21120,8 +20886,8 @@ typedef void (*duckdb_v2_table_function_get_bind_info_callback_fn)(
     duckdb_v2_table_function_get_bind_info_info_handle info, duckdb_v2_context_handle context,
     duckdb_v2_error_info_handle *err);
 
-typedef void (*duckdb_v2_table_function_combine_schema_callback_fn)(
-    duckdb_v2_table_function_combine_schema_info_handle info, duckdb_v2_context_handle context,
+typedef void (*duckdb_v2_multi_file_function_combine_schema_callback_fn)(
+    duckdb_v2_multi_file_function_combine_schema_info_handle info, duckdb_v2_context_handle context,
     duckdb_v2_error_info_handle *err);
 
 typedef void (*duckdb_v2_table_function_stats_callback_fn)(duckdb_v2_table_function_stats_info_handle info,
@@ -21308,10 +21074,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_table_function_set_bind_callback(
  * callback's output chunk holds one vector per requested column rather than one per column declared in bind, and the
  * global init, local init and exec callbacks can look up which declared column each vector stands for via e.g.
  * `duckdb_v2_data_source_exec_get_column_index()`. Without it the output chunk always holds every declared column, and
- * the engine drops the unused ones itself. The same holds for the output chunk of the operator of a table in-out
- * function (see `duckdb_v2_table_function_set_operator()` and `duckdb_v2_operator_execute_get_column_index()`). Virtual
- * columns (see `duckdb_v2_table_function_bind_add_virtual_column()`) need projection pushdown, since it is what lets
- * the query ask for them.
+ * the engine drops the unused ones itself.
  *
  * history:
  * - unstable: v2.0.0
@@ -21469,56 +21232,17 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_table_function_bind_add_result_column(
 
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
 /*!
- * Declares a virtual column of this call of the function, identified by the given identifier.
- *
- * A virtual column is not one of the columns the function returns (see
- * `duckdb_v2_table_function_bind_add_result_column()`): it is not part of `SELECT *`, and the query asks for it by
- * name. The function only produces it when it is asked for, as a vector of the output chunk like any other column the
- * function produces (the output chunk of the exec callback of its data source, or of the execute and finalize callbacks
- * of its operator). That requires projection pushdown (see `duckdb_v2_table_function_set_projection_pushdown()`), which
- * is what lets the engine ask for it; declaring a virtual column fails otherwise. The function recognizes the column by
- * its identifier: the column count and column index functions of the data source (e.g.
- * `duckdb_v2_data_source_exec_get_column_index()`) and of the operator (e.g.
- * `duckdb_v2_operator_execute_get_column_index()`) return it for the vectors that stand for the column.
- *
- * The identifier must be above `DUCKDB_V2_VIRTUAL_COLUMN_START` plus the values of `DUCKDB_V2_TABLE_VIRTUAL_COLUMN`,
- * and unique among the virtual columns of the call. `DUCKDB_V2_COLUMN_IDENTIFIER_ROW_ID` has a meaning of its own to
- * the engine: it is the identifier of the row id of a row, conventionally declared with the name `rowid`. Any other
- * identifier is the function's to give a meaning to, e.g. `DUCKDB_V2_VIRTUAL_COLUMN_START + 16`. The empty column and
- * `file_row_number` are declared with `duckdb_v2_table_function_add_virtual_column()` instead. The name must not be
- * empty, and the type must be a fully defined concrete type. The name and type are borrowed and copied.
- *
- * history:
- * - unstable: v2.0.0
- *
- * @param info The bind info handle.
- * @param identifier The identifier of the virtual column, at least `DUCKDB_V2_VIRTUAL_COLUMN_START`.
- * @param name The name of the column. Borrowed and copied.
- * @param name_length The length of `name` in bytes. `name` must be valid UTF-8, need not be null-terminated, and may be
- * NULL only when this is 0.
- * @param type The type of the column. Borrowed and copied.
- * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
- * `duckdb_v2_error_info_destroy()`.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_table_function_bind_add_virtual_column(
-    duckdb_v2_table_function_bind_info_handle info, idx_t identifier, const char *name, idx_t name_length,
-    duckdb_v2_logical_type_handle type, duckdb_v2_error_info_handle *err);
-#endif
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
  * Retrieves the bind data that determined the expected schema, when it came from this same function: either the bind
- * data a combine schema callback returned (see `duckdb_v2_table_function_combine_schema_set_bind_data()`), or the bind
- * data of the first file of the scan. The bind can then read its file exactly the way the schema was determined, rather
- * than deriving that from the names and types of the expected columns alone.
+ * data a combine schema callback returned (see `duckdb_v2_multi_file_function_combine_schema_set_bind_data()`), or the
+ * bind data of the first file of the scan. The bind can then read its file exactly the way the schema was determined,
+ * rather than deriving that from the names and types of the expected columns alone.
  *
  * Null when there is no expected schema, or when the schema did not come from a bind of this function (e.g. it is the
  * schema of the table a `COPY` loads into). The data is borrowed: it is shared with the other binds of the scan and
  * stays valid for the duration of the callback. A bind that needs it for longer must copy it.
  *
  * history:
- * - unstable: v2.0.0
+ * - unstable: v2.1.0
  *
  * @param info The bind info handle.
  * @param data Receives the bind data pointer, or null if there is none.
@@ -21582,7 +21306,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_table_function_bind_set_order_preservatio
  * execution. Call it when the bind reads state that can change between executions, e.g. the schema of a file.
  *
  * history:
- * - unstable: v2.0.0
+ * - unstable: v2.1.0
  *
  * @param info The bind info handle.
  * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
@@ -22352,14 +22076,9 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_table_function_to_string_set(duckdb_v2_ta
  * `duckdb_v2_operator_destroy()`; it may be handed to several functions. Calling this again replaces the operator.
  *
  * Registration rejects a function with an operator that also has a data source, or a callback that is part of scanning:
- * init global, init local, metrics, filter pushdown, partition data, partitioning and claim batch callbacks, and the
- * `file_row_number` virtual column. The operator itself carries the init and finalize callbacks. A progress callback is
- * allowed: it receives the operator's global state. Projection pushdown (see
- * `duckdb_v2_table_function_set_projection_pushdown()`), the empty column (see
- * `duckdb_v2_table_function_add_virtual_column()`) and the virtual columns a bind callback declares (see
- * `duckdb_v2_table_function_bind_add_virtual_column()`) apply to the operator's output chunk as they do to a data
- * source's: the operator looks up which column each of its vectors stands for with e.g.
- * `duckdb_v2_operator_execute_get_column_index()`. For `TABLE_OPERATOR_INPUT_TABLE`, the signature must not declare
+ * init global, init local, metrics, filter pushdown, partition data, partitioning and claim batch callbacks, projection
+ * pushdown and virtual columns. The operator itself carries the init and finalize callbacks. A progress callback is
+ * allowed: it receives the operator's global state. For `TABLE_OPERATOR_INPUT_TABLE`, the signature must not declare
  * positional parameters, since the table is the only positional argument; registration adds it. It may declare named
  * parameters, which are constant arguments of the call as usual. Such a function cannot be overloaded, and its operator
  * cannot have a finalize callback when it is called with a table that is correlated with an outer query. For
@@ -22379,224 +22098,6 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_table_function_set_operator(duckdb_v2_tab
                                                                    duckdb_v2_operator_handle op,
                                                                    DUCKDB_V2_TABLE_OPERATOR_INPUT input,
                                                                    duckdb_v2_error_info_handle *err);
-#endif
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
- * Sets the optional "combine schema" callback of the table function.
- *
- * A multi-file function registered with `duckdb_v2_connection_register_multi_file_function()` or
- * `duckdb_v2_extension_register_multi_file_function()` binds the function it wraps for each of the first files of a
- * scan (the `maximum_sample_files` option of the call sets how many) and combines the columns they bound to by name,
- * taking the highest type of every column. It invokes the callback with the bind data of those files when it needs more
- * than that - e.g. to determine the schema of the scan as if all sampled files had been one - and the callback can
- * declare the combined columns and the bind data every file of the scan is bound with from then on. Without a callback
- * the columns of the files are combined by name only, and every file is bound on its own.
- *
- * history:
- * - unstable: v2.0.0
- *
- * @param function The function to set the callback of.
- * @param callback The "combine schema" callback to set.
- * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
- * `duckdb_v2_error_info_destroy()`.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_table_function_set_combine_schema_callback(
-    duckdb_v2_table_function_handle function, duckdb_v2_table_function_combine_schema_callback_fn callback,
-    duckdb_v2_error_info_handle *err);
-#endif
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
- * Retrieves the user data set via `duckdb_v2_table_function_set_user_data()`.
- *
- * history:
- * - unstable: v2.0.0
- *
- * @param info The combine schema info handle.
- * @param data Receives the user data pointer, or null if none was set.
- * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
- * `duckdb_v2_error_info_destroy()`.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_table_function_combine_schema_get_user_data(
-    duckdb_v2_table_function_combine_schema_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-#endif
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
- * Returns the number of files whose schemas are combined.
- *
- * Valid indices for `duckdb_v2_table_function_combine_schema_get_bind_data()` are \[0, count). The files are in the
- * order of the scan.
- *
- * history:
- * - unstable: v2.0.0
- *
- * @param info The combine schema info handle.
- * @param count Receives the number of files.
- * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
- * `duckdb_v2_error_info_destroy()`.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_table_function_combine_schema_get_file_count(
-    duckdb_v2_table_function_combine_schema_info_handle info, idx_t *count, duckdb_v2_error_info_handle *err);
-#endif
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
- * Retrieves the bind data the function's bind callback set when it bound the file at the given index.
- *
- * Fails if the index is out of bounds. The data is borrowed and valid only for the duration of the callback.
- *
- * history:
- * - unstable: v2.0.0
- *
- * @param info The combine schema info handle.
- * @param index The index of the file.
- * @param data Receives the bind data pointer, or null if the bind callback set none.
- * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
- * `duckdb_v2_error_info_destroy()`.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR
-duckdb_v2_table_function_combine_schema_get_bind_data(duckdb_v2_table_function_combine_schema_info_handle info,
-                                                      idx_t index, void **data, duckdb_v2_error_info_handle *err);
-#endif
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
- * Reports whether the schemas are combined because the scan unifies the columns of its files by name (`union_by_name`):
- * the files are then expected to have different columns. Otherwise the files are expected to have the same columns, and
- * their schemas are combined to determine the schema of the scan more accurately.
- *
- * history:
- * - unstable: v2.0.0
- *
- * @param info The combine schema info handle.
- * @param union_by_name Receives whether the columns are unified by name.
- * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
- * `duckdb_v2_error_info_destroy()`.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_table_function_combine_schema_get_union_by_name(
-    duckdb_v2_table_function_combine_schema_info_handle info, bool *union_by_name, duckdb_v2_error_info_handle *err);
-#endif
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
- * Returns the number of columns the schemas of the files combine to by name, which the callback keeps unless it
- * declares columns of its own with `duckdb_v2_table_function_combine_schema_add_result_column()`.
- *
- * Valid indices for `duckdb_v2_table_function_combine_schema_get_combined_column_type()` and
- * `duckdb_v2_table_function_combine_schema_get_combined_column_name()` are \[0, count).
- *
- * history:
- * - unstable: v2.0.0
- *
- * @param info The combine schema info handle.
- * @param count Receives the number of combined columns.
- * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
- * `duckdb_v2_error_info_destroy()`.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_table_function_combine_schema_get_combined_column_count(
-    duckdb_v2_table_function_combine_schema_info_handle info, idx_t *count, duckdb_v2_error_info_handle *err);
-#endif
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
- * Retrieves the type of the combined column at the given index.
- *
- * Fails if the index is out of bounds. The returned type is owned by the caller and must be destroyed via
- * `duckdb_v2_logical_type_destroy()`.
- *
- * history:
- * - unstable: v2.0.0
- *
- * @param info The combine schema info handle.
- * @param index The index of the combined column to get the type of.
- * @param type Receives the column type. Owned by the caller; destroy via `duckdb_v2_logical_type_destroy()`.
- * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
- * `duckdb_v2_error_info_destroy()`.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_table_function_combine_schema_get_combined_column_type(
-    duckdb_v2_table_function_combine_schema_info_handle info, idx_t index, duckdb_v2_logical_type_handle *type,
-    duckdb_v2_error_info_handle *err);
-#endif
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
- * Retrieves the name of the combined column at the given index.
- *
- * Fails if the index is out of bounds. The name is borrowed and valid only for the duration of the callback.
- *
- * history:
- * - unstable: v2.0.0
- *
- * @param info The combine schema info handle.
- * @param index The index of the combined column to get the name of.
- * @param name Receives a borrowed pointer to the column name. Valid only for the duration of the callback.
- * @param name_length Receives the length of `*name` in bytes. `*name` is not guaranteed to be null-terminated.
- * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
- * `duckdb_v2_error_info_destroy()`.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_table_function_combine_schema_get_combined_column_name(
-    duckdb_v2_table_function_combine_schema_info_handle info, idx_t index, const char **name, idx_t *name_length,
-    duckdb_v2_error_info_handle *err);
-#endif
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
- * Declares one of the columns the files combine to, replacing the columns combined by name.
- *
- * Call this once per column, in order. The first call discards the columns combined by name: a callback that declares
- * none keeps them. The type must be a fully defined concrete type; ANY is rejected. The name and type are borrowed and
- * copied.
- *
- * history:
- * - unstable: v2.0.0
- *
- * @param info The combine schema info handle.
- * @param name The name of the column. Borrowed and copied.
- * @param name_length The length of `name` in bytes. `name` must be valid UTF-8, need not be null-terminated, and may be
- * NULL only when this is 0.
- * @param type The type of the column. Borrowed and copied.
- * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
- * `duckdb_v2_error_info_destroy()`.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_table_function_combine_schema_add_result_column(
-    duckdb_v2_table_function_combine_schema_info_handle info, const char *name, idx_t name_length,
-    duckdb_v2_logical_type_handle type, duckdb_v2_error_info_handle *err);
-#endif
-
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-/*!
- * Sets the bind data describing the combined schema.
- *
- * The multi-file function binds every file of the scan with it: the bind callback finds the combined columns as its
- * expected schema (see `duckdb_v2_table_function_bind_get_expected_column_count()`) and this data as the expected bind
- * data (see `duckdb_v2_table_function_bind_get_expected_bind_data()`), and reads its file accordingly instead of
- * determining a schema of its own. The files that were bound to combine their schemas are bound again. Without bind
- * data, every file is bound on its own and its columns are reconciled with the combined schema by name. The opaque
- * handle bundles the pointer with an optional destructor and an optional equality callback, as for
- * `duckdb_v2_function_bind_set_bind_data()`.
- *
- * history:
- * - unstable: v2.0.0
- *
- * @param info The combine schema info handle.
- * @param data Opaque handle bundling the bind data pointer plus optional destructor and equality callbacks.
- * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
- * `duckdb_v2_error_info_destroy()`.
- * @return DUCKDB_V2_ERROR
- */
-DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_table_function_combine_schema_set_bind_data(
-    duckdb_v2_table_function_combine_schema_info_handle info, duckdb_v2_opaque *data, duckdb_v2_error_info_handle *err);
 #endif
 
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
@@ -22695,7 +22196,7 @@ duckdb_v2_multi_file_function_set_single_file_function(duckdb_v2_multi_file_func
  * owns `table_function` and must destroy it. Replaces a single-file function set by name, and the other way around.
  *
  * history:
- * - unstable: v2.0.0
+ * - unstable: v2.1.0
  *
  * @param function The function to set the single-file function of.
  * @param table_function The table function that reads a single file. Borrowed; its configuration is copied.
@@ -22706,6 +22207,28 @@ duckdb_v2_multi_file_function_set_single_file_function(duckdb_v2_multi_file_func
 DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_multi_file_function_set_single_file_table_function(
     duckdb_v2_multi_file_function_handle function, duckdb_v2_table_function_handle table_function,
     duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Sets arbitrary user data on the multi-file function.
+ *
+ * Associates an opaque pointer with the function, retrievable from its callbacks via
+ * `duckdb_v2_multi_file_function_combine_schema_get_user_data()`. The opaque handle bundles the pointer with an
+ * optional destructor, invoked when the data is no longer needed.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param function The multi-file function to set the user data of.
+ * @param data Opaque handle bundling the user data pointer plus an optional destructor.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_multi_file_function_set_user_data(duckdb_v2_multi_file_function_handle function,
+                                                                         duckdb_v2_opaque *data,
+                                                                         duckdb_v2_error_info_handle *err);
 #endif
 
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
@@ -22806,6 +22329,226 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_connection_register_multi_file_function(
  */
 DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_extension_register_multi_file_function(
     duckdb_v2_extension_handle extension, duckdb_v2_multi_file_function_handle function,
+    duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Sets the optional "combine schema" callback of the multi-file function.
+ *
+ * A multi-file function registered with `duckdb_v2_connection_register_multi_file_function()` or
+ * `duckdb_v2_extension_register_multi_file_function()` binds the function it wraps for each of the first files of a
+ * scan (the `maximum_sample_files` option of the call sets how many) and combines the columns they bound to by name,
+ * taking the highest type of every column. It invokes the callback with the bind data of those files when it needs more
+ * than that - e.g. to determine the schema of the scan as if all sampled files had been one - and the callback can
+ * declare the combined columns and the bind data every file of the scan is bound with from then on. Without a callback
+ * the columns of the files are combined by name only, and every file is bound on its own.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param function The multi-file function to set the callback of.
+ * @param callback The "combine schema" callback to set.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_multi_file_function_set_combine_schema_callback(
+    duckdb_v2_multi_file_function_handle function, duckdb_v2_multi_file_function_combine_schema_callback_fn callback,
+    duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Retrieves the user data set via `duckdb_v2_multi_file_function_set_user_data()`.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param info The combine schema info handle.
+ * @param data Receives the user data pointer, or null if none was set.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_multi_file_function_combine_schema_get_user_data(
+    duckdb_v2_multi_file_function_combine_schema_info_handle info, void **data, duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Returns the number of files whose schemas are combined.
+ *
+ * Valid indices for `duckdb_v2_multi_file_function_combine_schema_get_bind_data()` are \[0, count). The files are in
+ * the order of the scan.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param info The combine schema info handle.
+ * @param count Receives the number of files.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_multi_file_function_combine_schema_get_file_count(
+    duckdb_v2_multi_file_function_combine_schema_info_handle info, idx_t *count, duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Retrieves the bind data the function's bind callback set when it bound the file at the given index.
+ *
+ * Fails if the index is out of bounds. The data is borrowed and valid only for the duration of the callback.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param info The combine schema info handle.
+ * @param index The index of the file.
+ * @param data Receives the bind data pointer, or null if the bind callback set none.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_multi_file_function_combine_schema_get_bind_data(
+    duckdb_v2_multi_file_function_combine_schema_info_handle info, idx_t index, void **data,
+    duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Reports whether the schemas are combined because the scan unifies the columns of its files by name (`union_by_name`):
+ * the files are then expected to have different columns. Otherwise the files are expected to have the same columns, and
+ * their schemas are combined to determine the schema of the scan more accurately.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param info The combine schema info handle.
+ * @param union_by_name Receives whether the columns are unified by name.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_multi_file_function_combine_schema_get_union_by_name(
+    duckdb_v2_multi_file_function_combine_schema_info_handle info, bool *union_by_name,
+    duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Returns the number of columns the schemas of the files combine to by name, which the callback keeps unless it
+ * declares columns of its own with `duckdb_v2_multi_file_function_combine_schema_add_result_column()`.
+ *
+ * Valid indices for `duckdb_v2_multi_file_function_combine_schema_get_combined_column_type()` and
+ * `duckdb_v2_multi_file_function_combine_schema_get_combined_column_name()` are \[0, count).
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param info The combine schema info handle.
+ * @param count Receives the number of combined columns.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_multi_file_function_combine_schema_get_combined_column_count(
+    duckdb_v2_multi_file_function_combine_schema_info_handle info, idx_t *count, duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Retrieves the type of the combined column at the given index.
+ *
+ * Fails if the index is out of bounds. The returned type is owned by the caller and must be destroyed via
+ * `duckdb_v2_logical_type_destroy()`.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param info The combine schema info handle.
+ * @param index The index of the combined column to get the type of.
+ * @param type Receives the column type. Owned by the caller; destroy via `duckdb_v2_logical_type_destroy()`.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_multi_file_function_combine_schema_get_combined_column_type(
+    duckdb_v2_multi_file_function_combine_schema_info_handle info, idx_t index, duckdb_v2_logical_type_handle *type,
+    duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Retrieves the name of the combined column at the given index.
+ *
+ * Fails if the index is out of bounds. The name is borrowed and valid only for the duration of the callback.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param info The combine schema info handle.
+ * @param index The index of the combined column to get the name of.
+ * @param name Receives a borrowed pointer to the column name. Valid only for the duration of the callback.
+ * @param name_length Receives the length of `*name` in bytes. `*name` is not guaranteed to be null-terminated.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_multi_file_function_combine_schema_get_combined_column_name(
+    duckdb_v2_multi_file_function_combine_schema_info_handle info, idx_t index, const char **name, idx_t *name_length,
+    duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Declares one of the columns the files combine to, replacing the columns combined by name.
+ *
+ * Call this once per column, in order. The first call discards the columns combined by name: a callback that declares
+ * none keeps them. The type must be a fully defined concrete type; ANY is rejected. The name and type are borrowed and
+ * copied.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param info The combine schema info handle.
+ * @param name The name of the column. Borrowed and copied.
+ * @param name_length The length of `name` in bytes. `name` must be valid UTF-8, need not be null-terminated, and may be
+ * NULL only when this is 0.
+ * @param type The type of the column. Borrowed and copied.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_multi_file_function_combine_schema_add_result_column(
+    duckdb_v2_multi_file_function_combine_schema_info_handle info, const char *name, idx_t name_length,
+    duckdb_v2_logical_type_handle type, duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Sets the bind data describing the combined schema.
+ *
+ * The multi-file function binds every file of the scan with it: the bind callback finds the combined columns as its
+ * expected schema (see `duckdb_v2_table_function_bind_get_expected_column_count()`) and this data as the expected bind
+ * data (see `duckdb_v2_table_function_bind_get_expected_bind_data()`), and reads its file accordingly instead of
+ * determining a schema of its own. The files that were bound to combine their schemas are bound again. Without bind
+ * data, every file is bound on its own and its columns are reconciled with the combined schema by name. The opaque
+ * handle bundles the pointer with an optional destructor and an optional equality callback, as for
+ * `duckdb_v2_function_bind_set_bind_data()`.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param info The combine schema info handle.
+ * @param data Opaque handle bundling the bind data pointer plus optional destructor and equality callbacks.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_multi_file_function_combine_schema_set_bind_data(
+    duckdb_v2_multi_file_function_combine_schema_info_handle info, duckdb_v2_opaque *data,
     duckdb_v2_error_info_handle *err);
 #endif
 

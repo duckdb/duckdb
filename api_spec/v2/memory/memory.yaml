@@ -15,7 +15,7 @@ handles:
 functions:
   context_reserve_memory:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-16"]
+      - ["unstable", "v2.1.0", "2026-11-16"]
     description: |
       Reserves memory in the buffer manager of the database of the context.
 
@@ -46,7 +46,7 @@ functions:
 
   memory_reservation_resize:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-16"]
+      - ["unstable", "v2.1.0", "2026-11-16"]
     description: |
       Grows or shrinks the reservation to `size` bytes.
 
@@ -70,7 +70,7 @@ functions:
 
   memory_reservation_get_size:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-16"]
+      - ["unstable", "v2.1.0", "2026-11-16"]
     description: Returns the number of bytes the reservation holds.
     role: getter
     belongs_to: memory_reservation
@@ -92,7 +92,7 @@ functions:
 
   memory_reservation_destroy:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-16"]
+      - ["unstable", "v2.1.0", "2026-11-16"]
     description: |
       Destroys the reservation, releasing the bytes it holds.
 

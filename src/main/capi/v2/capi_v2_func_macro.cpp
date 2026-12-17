@@ -15,62 +15,27 @@ public:
 	CV2MacroFunction(DatabaseInstance &db, MacroType type) : db(db), type(type) {
 	}
 
-	//! Validates the configuration and builds the macro to register on `target`, with every overload.
+	//! Validates the configuration and builds the macro to register on `target`.
 	unique_ptr<CreateMacroInfo> Build(DatabaseInstance &target) {
 		CheckRegistrationTarget(db, target, "macro function");
 		if (name.empty()) {
 			throw InvalidInputException("Function name cannot be empty.");
 		}
-		auto catalog_type = type == MacroType::TABLE_MACRO ? CatalogType::TABLE_MACRO_ENTRY : CatalogType::MACRO_ENTRY;
-		auto info = make_uniq<CreateMacroInfo>(catalog_type);
-		for (auto &overload : overloads) {
-			AddMacro(overload.first, overload.second, *info);
-		}
-		AddMacro(signature, body, *info);
-		// a call could not choose between two overloads with the same parameter types
-		for (idx_t i = 0; i < info->macros.size(); i++) {
-			for (idx_t j = 0; j < i; j++) {
-				if (info->macros[i]->types == info->macros[j]->types) {
-					throw InvalidInputException(
-					    "The macro function \"%s\" has several overloads with the same parameter types.",
-					    name.GetIdentifierName());
-				}
-			}
-		}
-		info->SetQualifiedName(QualifiedName(Identifier::InvalidCatalog(), Identifier::DefaultSchema(), name));
-		info->internal = true;
-		return info;
-	}
-
-	//! Completes the current overload and starts a new one, without parameters and body
-	void AddOverload() {
-		CheckOverload(signature, body);
-		overloads.emplace_back(std::move(signature), std::move(body));
-		signature = FunctionSignature();
-		body.clear();
-	}
-
-private:
-	void CheckOverload(FunctionSignature &overload_signature, const string &overload_body) const {
-		if (overload_body.empty()) {
+		if (body.empty()) {
 			throw InvalidInputException("A body must be set for the macro function.");
 		}
-		if (overload_signature.GetReturnType().id() != LogicalTypeId::INVALID) {
+		if (signature.GetReturnType().id() != LogicalTypeId::INVALID) {
 			throw InvalidInputException(
 			    "A macro function signature cannot set a return type: the result follows from the body.");
 		}
-		if (overload_signature.GetTypedKwargs()) {
+		if (signature.GetTypedKwargs()) {
 			throw InvalidInputException("A macro function cannot have variadic parameters.");
 		}
-		overload_signature.Verify();
-	}
+		signature.Verify();
 
-	//! Adds the overload with the signature and body to the macro
-	void AddMacro(FunctionSignature &overload_signature, const string &overload_body, CreateMacroInfo &info) const {
-		CheckOverload(overload_signature, overload_body);
-		auto macro = ParseBody(overload_body);
-		for (idx_t i = 0; i < overload_signature.GetParameterCount(); i++) {
-			auto &parameter = overload_signature.GetParameter(i);
+		auto macro = ParseBody();
+		for (idx_t i = 0; i < signature.GetParameterCount(); i++) {
+			auto &parameter = signature.GetParameter(i);
 			switch (parameter.GetKind()) {
 			case FunctionParameterKind::STANDARD:
 				break;
@@ -100,9 +65,15 @@ private:
 			macro->parameters.push_back(make_uniq<ColumnRefExpression>(parameter_name));
 			macro->types.push_back(std::move(parameter_type));
 		}
+
+		auto catalog_type = type == MacroType::TABLE_MACRO ? CatalogType::TABLE_MACRO_ENTRY : CatalogType::MACRO_ENTRY;
 		auto parameter_types = macro->types;
-		info.macros.push_back(std::move(macro));
-		docs.AddTo(std::move(parameter_types), info);
+		auto info = make_uniq<CreateMacroInfo>(catalog_type);
+		info->macros.push_back(std::move(macro));
+		info->SetQualifiedName(QualifiedName(Identifier::InvalidCatalog(), Identifier::DefaultSchema(), name));
+		info->internal = true;
+		docs.AddTo(std::move(parameter_types), *info);
+		return info;
 	}
 
 public:
@@ -113,11 +84,9 @@ public:
 	string body;
 	FunctionSignature signature;
 	CV2FunctionDocs docs;
-	//! The overloads completed with AddOverload, as their signature and body
-	vector<pair<FunctionSignature, string>> overloads;
 
 private:
-	unique_ptr<MacroFunction> ParseBody(const string &body) const {
+	unique_ptr<MacroFunction> ParseBody() const {
 		auto parser = Parser::GetBuiltinParser();
 		if (type == MacroType::SCALAR_MACRO) {
 			auto expressions = parser.ParseExpressionList(body);
@@ -186,12 +155,6 @@ DUCKDB_V2_ERROR duckdb_v2_macro_function_set_body(duckdb_v2_macro_function_handl
 	DUCKDB_CHECK_ARG(function);
 	DUCKDB_CHECK_STR_ARG(body, body_length);
 	return WithErrorHandler(err, [&]() { Convert(function)->body = duckdb::string(Convert(body, body_length)); });
-}
-
-DUCKDB_V2_ERROR duckdb_v2_macro_function_add_overload(duckdb_v2_macro_function_handle function,
-                                                      duckdb_v2_error_info_handle *err) {
-	DUCKDB_CHECK_ARG(function);
-	return WithErrorHandler(err, [&]() { Convert(function)->AddOverload(); });
 }
 
 DUCKDB_V2_ERROR duckdb_v2_macro_function_get_signature(duckdb_v2_macro_function_handle function,

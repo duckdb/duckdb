@@ -143,6 +143,16 @@ TEST_CASE("Stable C++API: reserve memory", "[cpp_api]") {
 		REQUIRE(ExtensionUsage(conn) == 0);
 	}
 
+	// sizes at and just below the largest accountable one must not wrap the counters and defeat the limit
+	for (auto bytes : {"9223372036854775807", "9223372036854775806", "9223372036854775000"}) {
+		REQUIRE_THROWS_MATCHES(conn.Execute(std::string("SELECT * FROM cpp_reserve(") + bytes + ")").Drain(), Exception,
+		                       HasErrorCode(DUCKDB_V2_ERROR_RESOURCE_OUT_OF_MEMORY));
+		REQUIRE(ExtensionUsage(conn) == 0);
+	}
+	// the limit still holds afterwards
+	REQUIRE_THROWS_MATCHES(conn.Execute("SELECT * FROM cpp_reserve(1000000000)").Drain(), Exception,
+	                       HasErrorCode(DUCKDB_V2_ERROR_RESOURCE_OUT_OF_MEMORY));
+
 	// a zero reservation is fine
 	conn.Execute("SELECT * FROM cpp_reserve(0)").Drain();
 	probe_connection = nullptr;

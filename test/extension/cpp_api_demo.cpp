@@ -212,21 +212,25 @@ DUCKDB_CPP_EXTENSION_ENTRYPOINT(Extension &extension, Context &context) {
 	RegisterRefusedMacro(extension, context, "cpp_demo_not_a_query", true,
 	                     [&](MacroFunction &macro) { macro.SetBody("CREATE TABLE t (i INTEGER)"); });
 	RegisterRefusedMacro(extension, context, "cpp_demo_no_body", false, [&](MacroFunction &) {});
-	RegisterRefusedMacro(extension, context, "cpp_demo_scale", false,
-	                     [&](MacroFunction &macro) { macro.SetBody("1"); });
-	RegisterRefusedMacro(extension, context, "cpp_demo_duplicate_overload", false, [&](MacroFunction &macro) {
-		macro.SetBody("x").GetSignature().AddParameter("x", factory.ParseType("DATE"));
-		macro.AddOverload().SetBody("y").GetSignature().AddParameter("y", factory.ParseType("DATE"));
+	RegisterRefusedMacro(extension, context, "cpp_demo_scale", false, [&](MacroFunction &macro) {
+		macro.SetBody("1").GetSignature().AddParameter("x", factory.ParseType("INTEGER"));
+		macro.GetSignature().AddParameter("shift", factory.CreateType(LogicalTypeId::ANY));
+		macro.GetSignature().AddParameter("factor", factory.ParseType("INTEGER"), Value::Create(factory, int32_t {2}));
 	});
-
 	// An overload per parameter type: a call runs the one its argument matches best.
 	auto kind = MacroFunction::CreateScalar(factory);
 	kind.SetName("cpp_demo_kind")
 	    .SetBody("'other'")
 	    .GetSignature()
 	    .AddParameter("x", factory.CreateType(LogicalTypeId::ANY));
-	kind.AddOverload().SetBody("'date'").GetSignature().AddParameter("x", factory.ParseType("DATE"));
 	extension.Register(kind);
+	auto date_kind = MacroFunction::CreateScalar(factory);
+	date_kind.SetName("cpp_demo_kind").SetBody("'date'").GetSignature().AddParameter("x", factory.ParseType("DATE"));
+	extension.Register(date_kind);
+	// ... but not two with the same parameter types
+	RegisterRefusedMacro(extension, context, "cpp_demo_kind", false, [&](MacroFunction &macro) {
+		macro.SetBody("'again'").GetSignature().AddParameter("y", factory.ParseType("DATE"));
+	});
 
 	RegisterCelsius(extension, factory);
 

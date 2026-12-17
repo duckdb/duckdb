@@ -177,12 +177,12 @@ void KvExecCb(duckdb_v2_data_source_exec_info_handle info, duckdb_v2_context_han
 }
 
 // Combines the columns of the sampled files in the order of the files
-void KvCombineCb(duckdb_v2_table_function_combine_schema_info_handle info, duckdb_v2_context_handle context,
+void KvCombineCb(duckdb_v2_multi_file_function_combine_schema_info_handle info, duckdb_v2_context_handle context,
                  duckdb_v2_error_info_handle *err) {
 	idx_t file_count = 0;
 	idx_t by_name_columns = 0;
-	if (duckdb_v2_table_function_combine_schema_get_file_count(info, &file_count, err) != DUCKDB_V2_ERROR_NONE ||
-	    duckdb_v2_table_function_combine_schema_get_combined_column_count(info, &by_name_columns, err) !=
+	if (duckdb_v2_multi_file_function_combine_schema_get_file_count(info, &file_count, err) != DUCKDB_V2_ERROR_NONE ||
+	    duckdb_v2_multi_file_function_combine_schema_get_combined_column_count(info, &by_name_columns, err) !=
 	        DUCKDB_V2_ERROR_NONE) {
 		return;
 	}
@@ -192,19 +192,19 @@ void KvCombineCb(duckdb_v2_table_function_combine_schema_info_handle info, duckd
 
 	// an index past the last file or combined column is refused
 	void *oob_data = nullptr;
-	if (duckdb_v2_table_function_combine_schema_get_bind_data(info, file_count, &oob_data, nullptr) !=
+	if (duckdb_v2_multi_file_function_combine_schema_get_bind_data(info, file_count, &oob_data, nullptr) !=
 	    DUCKDB_V2_ERROR_NONE) {
 		oob_rc_count++;
 	}
 	const char *oob_name = nullptr;
 	idx_t oob_name_length = 0;
-	if (duckdb_v2_table_function_combine_schema_get_combined_column_name(
+	if (duckdb_v2_multi_file_function_combine_schema_get_combined_column_name(
 	        info, by_name_columns, &oob_name, &oob_name_length, nullptr) != DUCKDB_V2_ERROR_NONE) {
 		oob_rc_count++;
 	}
 	duckdb_v2_logical_type_handle oob_type = nullptr;
-	if (duckdb_v2_table_function_combine_schema_get_combined_column_type(info, by_name_columns, &oob_type, nullptr) !=
-	    DUCKDB_V2_ERROR_NONE) {
+	if (duckdb_v2_multi_file_function_combine_schema_get_combined_column_type(info, by_name_columns, &oob_type,
+	                                                                          nullptr) != DUCKDB_V2_ERROR_NONE) {
 		oob_rc_count++;
 	}
 
@@ -220,7 +220,8 @@ void KvCombineCb(duckdb_v2_table_function_combine_schema_info_handle info, duckd
 	}
 	for (idx_t i = 0; i < file_count; i++) {
 		void *file_data = nullptr;
-		if (duckdb_v2_table_function_combine_schema_get_bind_data(info, i, &file_data, err) != DUCKDB_V2_ERROR_NONE) {
+		if (duckdb_v2_multi_file_function_combine_schema_get_bind_data(info, i, &file_data, err) !=
+		    DUCKDB_V2_ERROR_NONE) {
 			break;
 		}
 		auto &stem = static_cast<KvBind *>(file_data)->stem;
@@ -228,13 +229,13 @@ void KvCombineCb(duckdb_v2_table_function_combine_schema_info_handle info, duckd
 			continue;
 		}
 		combined->columns.push_back(stem);
-		if (duckdb_v2_table_function_combine_schema_add_result_column(info, stem.data(), stem.size(), bigint, err) !=
-		    DUCKDB_V2_ERROR_NONE) {
+		if (duckdb_v2_multi_file_function_combine_schema_add_result_column(info, stem.data(), stem.size(), bigint,
+		                                                                   err) != DUCKDB_V2_ERROR_NONE) {
 			break;
 		}
 	}
 	duckdb_v2_logical_type_destroy(&bigint);
-	duckdb_v2_table_function_combine_schema_set_bind_data(info, &bind_data, err);
+	duckdb_v2_multi_file_function_combine_schema_set_bind_data(info, &bind_data, err);
 }
 
 class KvFiles {
@@ -306,10 +307,6 @@ void RegisterKv(EnvFixture &fx, bool combine) {
 	duckdb_v2_data_source_destroy(&source);
 	// a multi-file function needs the columns a query uses, and its virtual columns, to be told apart
 	REQUIRE(duckdb_v2_table_function_set_projection_pushdown(single, true, nullptr) == DUCKDB_V2_ERROR_NONE);
-	if (combine) {
-		REQUIRE(duckdb_v2_table_function_set_combine_schema_callback(single, KvCombineCb, nullptr) ==
-		        DUCKDB_V2_ERROR_NONE);
-	}
 	REQUIRE(duckdb_v2_connection_register_table_function(fx.conn, single, nullptr) == DUCKDB_V2_ERROR_NONE);
 	duckdb_v2_table_function_destroy(&single);
 	duckdb_v2_logical_type_destroy(&varchar);
@@ -317,6 +314,10 @@ void RegisterKv(EnvFixture &fx, bool combine) {
 	duckdb_v2_multi_file_function_handle multi = nullptr;
 	REQUIRE(duckdb_v2_multi_file_function_create(fx.factory, &multi, nullptr) == DUCKDB_V2_ERROR_NONE);
 	REQUIRE(duckdb_v2_multi_file_function_set_name(multi, "c_kv", 4, nullptr) == DUCKDB_V2_ERROR_NONE);
+	if (combine) {
+		REQUIRE(duckdb_v2_multi_file_function_set_combine_schema_callback(multi, KvCombineCb, nullptr) ==
+		        DUCKDB_V2_ERROR_NONE);
+	}
 	REQUIRE(duckdb_v2_multi_file_function_set_single_file_function(multi, single_name.data(), single_name.size(),
 	                                                               nullptr) == DUCKDB_V2_ERROR_NONE);
 	REQUIRE(duckdb_v2_multi_file_function_set_file_extension(multi, "kv", 2, nullptr) == DUCKDB_V2_ERROR_NONE);
@@ -362,25 +363,30 @@ TEST_CASE("V2 multi-file: the combine schema callback declares the schema of the
 
 TEST_CASE("V2 multi-file: combine schema argument validation", "[capi_v2][multi_file_function]") {
 	EnvFixture fx;
-	duckdb_v2_table_function_handle function = nullptr;
-	REQUIRE(duckdb_v2_table_function_create(fx.factory, &function, nullptr) == DUCKDB_V2_ERROR_NONE);
-	REQUIRE(duckdb_v2_table_function_set_combine_schema_callback(nullptr, KvCombineCb, nullptr) !=
+	duckdb_v2_multi_file_function_handle function = nullptr;
+	REQUIRE(duckdb_v2_multi_file_function_create(fx.factory, &function, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_multi_file_function_set_combine_schema_callback(nullptr, KvCombineCb, nullptr) !=
 	        DUCKDB_V2_ERROR_NONE);
-	REQUIRE(duckdb_v2_table_function_set_combine_schema_callback(function, KvCombineCb, nullptr) ==
+	REQUIRE(duckdb_v2_multi_file_function_set_combine_schema_callback(function, KvCombineCb, nullptr) ==
 	        DUCKDB_V2_ERROR_NONE);
 	// clearing the callback is allowed
-	REQUIRE(duckdb_v2_table_function_set_combine_schema_callback(function, nullptr, nullptr) == DUCKDB_V2_ERROR_NONE);
-	duckdb_v2_table_function_destroy(&function);
+	REQUIRE(duckdb_v2_multi_file_function_set_combine_schema_callback(function, nullptr, nullptr) ==
+	        DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_multi_file_function_destroy(&function);
 
 	// null handles and out pointers of the accessors
 	idx_t count = 0;
 	void *data = nullptr;
 	REQUIRE(duckdb_v2_table_function_bind_get_expected_column_count(nullptr, &count, nullptr) != DUCKDB_V2_ERROR_NONE);
 	REQUIRE(duckdb_v2_table_function_bind_get_expected_bind_data(nullptr, &data, nullptr) != DUCKDB_V2_ERROR_NONE);
-	REQUIRE(duckdb_v2_table_function_combine_schema_get_file_count(nullptr, &count, nullptr) != DUCKDB_V2_ERROR_NONE);
-	REQUIRE(duckdb_v2_table_function_combine_schema_get_user_data(nullptr, &data, nullptr) != DUCKDB_V2_ERROR_NONE);
-	REQUIRE(duckdb_v2_table_function_combine_schema_get_bind_data(nullptr, 0, &data, nullptr) != DUCKDB_V2_ERROR_NONE);
-	REQUIRE(duckdb_v2_table_function_combine_schema_set_bind_data(nullptr, nullptr, nullptr) != DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_multi_file_function_combine_schema_get_file_count(nullptr, &count, nullptr) !=
+	        DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_multi_file_function_combine_schema_get_user_data(nullptr, &data, nullptr) !=
+	        DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_multi_file_function_combine_schema_get_bind_data(nullptr, 0, &data, nullptr) !=
+	        DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_multi_file_function_combine_schema_set_bind_data(nullptr, nullptr, nullptr) !=
+	        DUCKDB_V2_ERROR_NONE);
 }
 
 } // namespace mf_schema

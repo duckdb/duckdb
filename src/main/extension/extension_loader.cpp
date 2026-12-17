@@ -10,6 +10,7 @@
 #include "duckdb/parser/parsed_data/create_table_function_info.hpp"
 #include "duckdb/parser/parsed_data/create_window_function_info.hpp"
 #include "duckdb/parser/parsed_data/create_macro_info.hpp"
+#include "duckdb/catalog/catalog_entry/macro_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp"
 #include "duckdb/main/extension_install_info.hpp"
@@ -276,6 +277,36 @@ void ExtensionLoader::RegisterFunction(CreateMacroInfo &info) {
 	}
 	auto &system_catalog = Catalog::GetSystemCatalog(db);
 	auto data = CatalogTransaction::GetSystemTransaction(db);
+	auto &schema = system_catalog.GetSchema(data, info.GetQualifiedName().Schema());
+	auto existing = schema.GetEntry(data, info.type, info.GetQualifiedName().Name());
+	if (existing) {
+		// a macro of this name is registered already: the macros of this one become its overloads
+		auto &existing_macro = existing->Cast<MacroCatalogEntry>();
+		auto merged_info = existing_macro.GetInfo();
+		auto &merged = merged_info->Cast<CreateMacroInfo>();
+		for (auto &macro : info.macros) {
+			// the signature of the overload: its parameters without defaults, an untyped one as ANY
+			vector<LogicalType> signature;
+			for (idx_t i = 0; i < macro->parameters.size(); i++) {
+				const auto untyped = i >= macro->types.size() || macro->types[i].id() == LogicalTypeId::UNKNOWN;
+				signature.push_back(untyped ? LogicalType(LogicalTypeId::ANY) : macro->types[i]);
+			}
+			for (auto &registered : merged.macros) {
+				if (registered->MatchesSignature(signature)) {
+					throw CatalogException("Macro \"%s\" already has an overload with the same parameter types",
+					                       info.GetQualifiedName().Name().GetIdentifierName());
+				}
+			}
+			merged.macros.push_back(std::move(macro));
+		}
+		merged.descriptions = existing_macro.descriptions;
+		merged.descriptions.insert(merged.descriptions.end(), info.descriptions.begin(), info.descriptions.end());
+		merged.extension_name = info.extension_name;
+		merged.internal = true;
+		merged.on_conflict = OnCreateConflict::REPLACE_ON_CONFLICT;
+		system_catalog.CreateFunction(data, merged);
+		return;
+	}
 	system_catalog.CreateFunction(data, info);
 }
 

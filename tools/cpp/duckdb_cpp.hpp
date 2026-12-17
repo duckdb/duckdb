@@ -4471,11 +4471,6 @@ public:
 		/// @param type The concrete return type of this bound call.
 		auto SetReturnType(const LogicalType &type) -> void;
 
-		/// Sets the type the argument at `index` is cast to for this bound call, instead of the declared parameter
-		/// type: e.g. to take an integral argument of a VARCHAR parameter as a BIGINT. Unstable API.
-		/// @throws InvalidInputException When the index is out of bounds or the type is not concrete.
-		auto SetArgType(idx_t index, const LogicalType &type) -> void;
-
 	private:
 		ResolveTypesInput(void *args, void *result, void *context) : FunctionBindInput(args, context), result(result) {
 		}
@@ -5308,7 +5303,6 @@ public:
 	class PartitioningInput;
 	class ClaimBatchInput;
 	class GetBindInfoInput;
-	class CombineSchemaInput;
 	class StatsInput;
 	class MetricsInput;
 	class ToStringInput;
@@ -5357,13 +5351,6 @@ public:
 	/// for the same bind data: only report what the bind already determined. Optional; unstable API.
 	using GetBindInfoCallback = void (*)(GetBindInfoInput &input);
 	/// Called when a `MultiFileFunction` wrapping the function has bound several files to sample the schema of a scan:
-	/// combines the schemas of the files into one. The callback reads the bind data of each file and can declare the
-	/// combined columns, and the bind data every file of the scan is then bound with: its bind callback finds the
-	/// combined columns and that bind data as its expected schema (`BindInput::GetExpectedColumnCount`,
-	/// `BindInput::TryGetExpectedBindData`) and reads its file accordingly instead of determining a schema of its own.
-	/// Optional; without it the columns of the files are combined by name and every file is bound on its own. Unstable
-	/// API.
-	using CombineSchemaCallback = void (*)(CombineSchemaInput &input);
 	/// Called while the query is optimized, once per declared column the query reads, to narrow that column's
 	/// statistics. Optional; without it the engine knows nothing about the columns. Unstable API.
 	using StatsCallback = void (*)(StatsInput &input);
@@ -5389,12 +5376,9 @@ public:
 		EMPTY = 1,
 	};
 
-	/// The first column index that stands for a virtual column rather than a declared one, 2^63. The index the inputs'
-	/// `GetColumnIndex` reports for a virtual column is this plus its value in `VirtualColumn`, or the identifier a
-	/// bind callback declared it with (`BindInput::AddVirtualColumn`).
+	/// The first column index that stands for a virtual column rather than a declared one. The index the inputs'
+	/// `GetColumnIndex` reports for a virtual column is this plus its value in `VirtualColumn`.
 	static constexpr idx_t VIRTUAL_COLUMN_START = static_cast<idx_t>(1) << 63;
-	/// The identifier of a row id column, a virtual column with a meaning of its own to the engine. Unstable API.
-	static constexpr idx_t COLUMN_IDENTIFIER_ROW_ID = 0xFFFFFFFFFFFFFFFFULL;
 
 	/// Whether a column index reported by `GetColumnIndex` stands for a virtual column.
 	static auto IsVirtualColumn(idx_t column_index) -> bool {
@@ -5469,17 +5453,13 @@ public:
 	auto SetClaimBatchCallback(ClaimBatchCallback callback) & -> TableFunction &;
 	/// Lets the function describe what a bound call reads: see `GetBindInfoCallback`. Unstable API.
 	auto SetGetBindInfoCallback(GetBindInfoCallback callback) & -> TableFunction &;
-	/// Lets the function combine the schemas of the files a `MultiFileFunction` wrapping it sampled: see
-	/// `CombineSchemaCallback`. Unstable API.
-	auto SetCombineSchemaCallback(CombineSchemaCallback callback) & -> TableFunction &;
 	/// Lets the function narrow the statistics of the columns it produces: see `StatsCallback`. Unstable API.
 	auto SetStatsCallback(StatsCallback callback) & -> TableFunction &;
 
 	/// Declares whether the function supports projection pushdown. Defaults to false. With it, the engine asks for
 	/// only the columns a query uses: the exec callback's output chunk holds one vector per requested column, and
 	/// the init and exec inputs' `GetColumnIndex` says which declared column each vector stands for. Without it the
-	/// output chunk always holds every declared column, and the engine drops the unused ones itself. The same holds
-	/// for the output chunks of an operator (`SetOperator`).
+	/// output chunk always holds every declared column, and the engine drops the unused ones itself.
 	auto SetProjectionPushdown(bool enable) & -> TableFunction &;
 
 	/// Declares that the function can produce a virtual column, which a query asks for by name. It then takes up a
@@ -5508,10 +5488,9 @@ public:
 	/// inputs' `GetBindData`. The operator's callbacks are copied as they are at this call, and its user data is
 	/// shared (see `Operator`), so `op` may be changed, destroyed, or handed to another function afterwards. Calling
 	/// this again replaces the operator. Registration rejects the callbacks that are part of scanning (init, exec,
-	/// metrics, filter pushdown, partition data, partitioning and claim batch callbacks, and the `file_row_number`
-	/// virtual column); the operator carries its own init and finalize callbacks. A progress callback still applies,
-	/// and reads the operator's global state. Projection pushdown, the empty column and the virtual columns of
-	/// `BindInput::AddVirtualColumn` apply to the operator's output chunks: see the inputs' `GetColumnIndex`.
+	/// metrics, filter pushdown, partition data, partitioning and claim batch callbacks, projection pushdown and
+	/// virtual columns); the operator carries its own init and finalize callbacks. A progress callback still applies,
+	/// and reads the operator's global state.
 	/// With `OperatorInput::TABLE` the signature must not declare positional parameters, the table is the only one.
 	/// Unstable API.
 	/// @param op The operator producing the function's rows.
@@ -5536,7 +5515,6 @@ private:
 	PartitioningCallback partitioning_callback = nullptr;
 	ClaimBatchCallback claim_batch_callback = nullptr;
 	GetBindInfoCallback get_bind_info_callback = nullptr;
-	CombineSchemaCallback combine_schema_callback = nullptr;
 	StatsCallback stats_callback = nullptr;
 	MetricsCallback metrics_callback = nullptr;
 	ToStringCallback to_string_callback = nullptr;
@@ -5579,28 +5557,12 @@ public:
 		/// @throws InvalidInputException When the index is out of bounds.
 		auto GetInputColumnName(idx_t index) const -> std::string;
 
-		/// Declares a virtual column of this call of the function. A virtual column is not one of the columns the
-		/// function returns: it is not part of `SELECT *`, and the query asks for it by name. The function only
-		/// produces it when it is asked for, as a vector of the output chunk like any other column the scan produces,
-		/// and finds it by its identifier: the `GetColumnIndex` of the init and exec inputs, and of the operator
-		/// inputs, returns the identifier for the vectors that stand for the column. Requires projection pushdown
-		/// (`TableFunction::SetProjectionPushdown`). Unstable API.
-		/// @param identifier The identifier of the column, above `VIRTUAL_COLUMN_START` plus the values of
-		/// `VirtualColumn` and unique among the virtual columns of the call. `COLUMN_IDENTIFIER_ROW_ID` has a meaning
-		/// of its own to the engine. The empty column and `file_row_number` are declared with
-		/// `TableFunction::AddVirtualColumn`.
-		/// @param name The column's name. Must not be empty.
-		/// @param type The column's type. Must be a fully defined concrete type.
-		/// @throws InvalidInputException When projection pushdown is not enabled, the identifier is reserved or
-		/// below `VIRTUAL_COLUMN_START` or already declared, or the name is empty or already taken.
-		auto AddVirtualColumn(idx_t identifier, const std::string &name, const LogicalType &type) -> void;
-
 		/// The number of columns the caller expects this call to produce, 0 when it expects none: the columns of the
 		/// target table of a `COPY ... FROM` reading through the function, or the columns of the scan a
 		/// `MultiFileFunction` wrapping the function reads its files with. Outside of `COPY ... FROM`, a
 		/// `MultiFileFunction` binds its first file without expected columns, as that file determines the columns
-		/// of the scan; once the schema of the scan was determined (see `CombineSchemaCallback`), the remaining files
-		/// should be read using it instead of determining one of their own. Unstable API.
+		/// of the scan; once the schema of the scan was determined (see `MultiFileFunction::CombineSchemaCallback`),
+		/// the remaining files should be read using it instead of determining one of their own. Unstable API.
 		auto GetExpectedColumnCount() const -> idx_t;
 
 		/// The name of an expected column.
@@ -5629,9 +5591,9 @@ public:
 		auto RequireRebind() -> void;
 
 		/// The bind data that determined the expected schema, when it is of this function: the bind data set by a
-		/// `CombineSchemaInput::SetBindData` of this function, or the bind data of the first file of the scan.
-		/// Shared with the other binds of the scan: copy what is needed beyond the callback. Null when there is no
-		/// expected schema, or when it did not come from a bind of this function (e.g. `COPY`'s target table).
+		/// `MultiFileFunction::CombineSchemaInput::SetBindData` of this function, or the bind data of the first file of
+		/// the scan. Shared with the other binds of the scan: copy what is needed beyond the callback. Null when there
+		/// is no expected schema, or when it did not come from a bind of this function (e.g. `COPY`'s target table).
 		template <class T>
 		auto TryGetExpectedBindData() const -> const T * {
 			return static_cast<const T *>(GetExpectedBindDataInternal());
@@ -6258,76 +6220,6 @@ public:
 		void *GetUserDataInternal() const;
 	};
 
-	/// What the combine schema callback works with. Borrowed, valid only for the callback duration. Unstable API.
-	class CombineSchemaInput {
-		friend detail::HandleFactory;
-
-	public:
-		/// The user data set via `TableFunction::SetUserData`.
-		/// @throws InvalidInputException When none was set.
-		template <class T>
-		auto GetUserData() const -> T & {
-			return *static_cast<T *>(GetUserDataInternal());
-		}
-
-		/// The number of files whose schemas are combined, in the order of the scan.
-		auto GetFileCount() const -> idx_t;
-
-		/// The bind data set via `BindInput::SetBindData` when the file at `index` was bound.
-		/// @throws InvalidInputException When the index is out of bounds or the bind callback set no bind data.
-		template <class T>
-		auto GetBindData(idx_t index) const -> const T & {
-			return *static_cast<const T *>(GetBindDataInternal(index));
-		}
-
-		/// Whether the schemas are combined because the scan unifies the columns of its files by name
-		/// (`union_by_name`): the files are then expected to have different columns. Otherwise they are expected to
-		/// have the same columns, and are combined to determine the schema of the scan more accurately.
-		auto GetUnionByName() const -> bool;
-
-		/// The number of columns the schemas of the files combine to by name. The callback keeps these unless it
-		/// declares columns of its own with `AddResultColumn`.
-		auto GetCombinedColumnCount() const -> idx_t;
-
-		/// The name of a column the files combine to by name.
-		/// @throws InvalidInputException When the index is out of bounds.
-		auto GetCombinedColumnName(idx_t index) const -> std::string;
-
-		/// The type of a column the files combine to by name.
-		/// @throws InvalidInputException When the index is out of bounds.
-		auto GetCombinedColumnType(idx_t index) const -> LogicalType;
-
-		/// Declares one of the columns the files combine to; call it once per column, in order. The first call
-		/// discards the columns combined by name.
-		/// @param type Must be a fully defined concrete type; ANY is rejected.
-		auto AddResultColumn(const std::string &name, const LogicalType &type) -> void;
-
-		/// Constructs the bind data describing the combined schema. Every file of the scan is bound with it as the
-		/// expected bind data (`BindInput::TryGetExpectedBindData`), the files that were bound to combine their
-		/// schemas included. Without it, every file is bound on its own and reconciled with the combined schema by
-		/// name. The engine compares bind data by `operator==` when `T` has one, by identity otherwise.
-		template <class T, class... ARGS>
-		void SetBindData(ARGS &&...args) {
-			auto ptr = new T(std::forward<ARGS>(args)...);
-			SetBindDataInternal(ptr, detail::SelectEquals<T>(), detail::TypedDelete<T>);
-		}
-
-		/// The context of the query the files are bound for. Borrowed, valid only for the callback duration.
-		auto GetContext() -> Context &;
-
-	private:
-		CombineSchemaInput(void *args, void *context)
-		    : args(args), context(detail::HandleFactory::Make<Context>(context)) {
-		}
-
-		void *args;
-		Context context;
-
-		void *GetBindDataInternal(idx_t index) const;
-		void *GetUserDataInternal() const;
-		void SetBindDataInternal(void *data, bool (*equals)(void *a, void *b), void (*destructor)(void *));
-	};
-
 	/// What the stats callback works with. Borrowed, valid only for the callback duration.
 	///
 	/// The column statistics start out unknown, with every kind of value possible, and describe every value the scan
@@ -6519,14 +6411,6 @@ public:
 		/// @param max_threads The maximum thread count. Must be at least 1.
 		auto SetMaxThreads(idx_t max_threads) -> void;
 
-		/// How many columns the operator produces: with projection pushdown the columns the query uses, which is the
-		/// number of vectors in the output chunks; without it, the columns declared in bind.
-		auto GetColumnCount() const -> idx_t;
-		/// Which declared column (in `AddResultColumn` order) the operator's column at `index` stands for, or the
-		/// identifier of a virtual column. The identity without projection pushdown.
-		/// @throws InvalidInputException When the index is out of bounds.
-		auto GetColumnIndex(idx_t index) const -> idx_t;
-
 		/// The execution context. Borrowed, valid only for the callback duration.
 		auto GetContext() -> Context &;
 
@@ -6575,12 +6459,6 @@ public:
 		auto GetUserData() const -> T & {
 			return *static_cast<T *>(GetUserDataInternal());
 		}
-
-		/// How many columns the operator produces; see `InitGlobalInput::GetColumnCount`.
-		auto GetColumnCount() const -> idx_t;
-		/// Which column the operator's column at `index` stands for; see `InitGlobalInput::GetColumnIndex`.
-		/// @throws InvalidInputException When the index is out of bounds.
-		auto GetColumnIndex(idx_t index) const -> idx_t;
 
 		/// The execution context. Borrowed, valid only for the callback duration.
 		auto GetContext() -> Context &;
@@ -6642,12 +6520,6 @@ public:
 		/// @return A borrowed chunk, valid only for the callback duration.
 		auto GetOutputChunk() const -> DataChunk;
 
-		/// How many columns the operator produces; see `InitGlobalInput::GetColumnCount`.
-		auto GetColumnCount() const -> idx_t;
-		/// Which column the operator's column at `index` stands for; see `InitGlobalInput::GetColumnIndex`.
-		/// @throws InvalidInputException When the index is out of bounds.
-		auto GetColumnIndex(idx_t index) const -> idx_t;
-
 		/// Reports whether the operator is done with the input chunk. Defaults to `Result::NEED_MORE_INPUT`.
 		auto SetResult(Result result) -> void;
 
@@ -6704,12 +6576,6 @@ public:
 		/// @return A borrowed chunk, valid only for the callback duration.
 		auto GetOutputChunk() const -> DataChunk;
 
-		/// How many columns the operator produces; see `InitGlobalInput::GetColumnCount`.
-		auto GetColumnCount() const -> idx_t;
-		/// Which column the operator's column at `index` stands for; see `InitGlobalInput::GetColumnIndex`.
-		/// @throws InvalidInputException When the index is out of bounds.
-		auto GetColumnIndex(idx_t index) const -> idx_t;
-
 		/// Reports whether the callback has more output after this call. Defaults to false: the operator is done on
 		/// this thread. With true, the engine calls the finalize callback again, with an empty output chunk, once it
 		/// consumed the output.
@@ -6758,6 +6624,16 @@ class MultiFileFunction final : public detail::Handle<MultiFileFunction> {
 	friend class Extension;
 
 public:
+	class CombineSchemaInput;
+
+	/// Called once per scan with the schemas of the files it sampled; combines the schemas of the files into one. The
+	/// callback reads the bind data of each file and can declare the combined columns, and the bind data every file of
+	/// the scan is then bound with: its bind callback finds the combined columns and that bind data as its expected
+	/// schema (`TableFunction::BindInput::GetExpectedColumnCount`, `TableFunction::BindInput::TryGetExpectedBindData`)
+	/// and reads its file accordingly instead of determining a schema of its own. Optional; without it the columns of
+	/// the files are combined by name and every file is bound on its own. Unstable API.
+	using CombineSchemaCallback = void (*)(CombineSchemaInput &input);
+
 	MultiFileFunction(MultiFileFunction &&) noexcept = default;
 	MultiFileFunction &operator=(MultiFileFunction &&) noexcept = default;
 
@@ -6782,6 +6658,71 @@ public:
 	/// Sets the extension of the files the function reads, without a leading dot, e.g. "avro". A path naming a
 	/// directory then reads the files with that extension inside it.
 	auto SetFileExtension(const std::string &extension) & -> MultiFileFunction &;
+
+	/// Lets the function combine the schemas of the files it samples: see `CombineSchemaCallback`. Unstable API.
+	auto SetCombineSchemaCallback(CombineSchemaCallback callback) & -> MultiFileFunction &;
+
+	/// What the combine schema callback works with. Borrowed, valid only for the callback duration. Unstable API.
+	class CombineSchemaInput {
+		friend detail::HandleFactory;
+
+	public:
+		/// The number of files whose schemas are combined, in the order of the scan.
+		auto GetFileCount() const -> idx_t;
+
+		/// The bind data set via `TableFunction::BindInput::SetBindData` when the file at `index` was bound.
+		/// @throws InvalidInputException When the index is out of bounds or the bind callback set no bind data.
+		template <class T>
+		auto GetBindData(idx_t index) const -> const T & {
+			return *static_cast<const T *>(GetBindDataInternal(index));
+		}
+
+		/// Whether the schemas are combined because the scan unifies the columns of its files by name
+		/// (`union_by_name`): the files are then expected to have different columns. Otherwise they are expected to
+		/// have the same columns, and are combined to determine the schema of the scan more accurately.
+		auto GetUnionByName() const -> bool;
+
+		/// The number of columns the schemas of the files combine to by name. The callback keeps these unless it
+		/// declares columns of its own with `AddResultColumn`.
+		auto GetCombinedColumnCount() const -> idx_t;
+
+		/// The name of a column the files combine to by name.
+		/// @throws InvalidInputException When the index is out of bounds.
+		auto GetCombinedColumnName(idx_t index) const -> std::string;
+
+		/// The type of a column the files combine to by name.
+		/// @throws InvalidInputException When the index is out of bounds.
+		auto GetCombinedColumnType(idx_t index) const -> LogicalType;
+
+		/// Declares one of the columns the files combine to; call it once per column, in order. The first call
+		/// discards the columns combined by name.
+		/// @param type Must be a fully defined concrete type; ANY is rejected.
+		auto AddResultColumn(const std::string &name, const LogicalType &type) -> void;
+
+		/// Constructs the bind data describing the combined schema. Every file of the scan is bound with it as the
+		/// expected bind data (`TableFunction::BindInput::TryGetExpectedBindData`), the files that were bound to
+		/// combine their schemas included. Without it, every file is bound on its own and reconciled with the combined
+		/// schema by name. The engine compares bind data by `operator==` when `T` has one, by identity otherwise.
+		template <class T, class... ARGS>
+		void SetBindData(ARGS &&...args) {
+			auto ptr = new T(std::forward<ARGS>(args)...);
+			SetBindDataInternal(ptr, detail::SelectEquals<T>(), detail::TypedDelete<T>);
+		}
+
+		/// The context of the query the files are bound for. Borrowed, valid only for the callback duration.
+		auto GetContext() -> Context &;
+
+	private:
+		CombineSchemaInput(void *args, void *context)
+		    : args(args), context(detail::HandleFactory::Make<Context>(context)) {
+		}
+
+		void *args;
+		Context context;
+
+		void *GetBindDataInternal(idx_t index) const;
+		void SetBindDataInternal(void *data, bool (*equals)(void *a, void *b), void (*destructor)(void *));
+	};
 
 private:
 	explicit MultiFileFunction(void *impl);
@@ -7613,12 +7554,6 @@ public:
 		configure(sig);
 		return *this;
 	}
-
-	/// Completes the current overload (its signature and body) and starts a new, empty one: a macro can have several
-	/// overloads, told apart by the number and types of their parameters. Registration registers all of them.
-	/// Unstable API.
-	/// @throws InvalidInputException When the current overload has no body or an invalid signature.
-	auto AddOverload() & -> MacroFunction &;
 
 private:
 	explicit MacroFunction(void *impl);

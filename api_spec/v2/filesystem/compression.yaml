@@ -12,23 +12,26 @@ handles:
     description: |
       An owned opaque handle that decompresses one stream at a time, created with `[[file_decompressor_create]]`. It
       keeps the state of the decoder, so one handle is used by one thread, and a thread that decompresses several
-      independent parts creates a handle of its own. Must be destroyed before the context it was created in.
+      independent parts creates a handle of its own. Holds on to the context it was created in: destroy it before that
+      context ends (a context borrowed in a callback ends when the callback returns).
 
   file_frame_scanner:
     description: |
       An owned opaque handle that finds the frames of a compressed stream, created with `[[file_frame_scanner_create]]`.
       A frame is a part of the stream that is decompressed without the data before it, such as a member of a gzip file
-      written in blocks or a Zstandard frame. Must be destroyed before the context it was created in.
+      written in blocks or a Zstandard frame. Holds on to the context it was created in: destroy it before that context
+      ends (a context borrowed in a callback ends when the callback returns).
 
   file_compressor:
     description: |
       An owned opaque handle that compresses data, created with `[[file_compressor_create]]`. One handle is used by one
-      thread. Must be destroyed before the context it was created in.
+      thread. Holds on to the context it was created in: destroy it before that context ends (a context borrowed in a
+      callback ends when the callback returns).
 
 functions:
   file_decompressor_create:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-12-09"]
+      - ["unstable", "v2.1.0", "2026-12-09"]
     description: |
       Creates a decompressor for the compression of a file.
 
@@ -72,10 +75,13 @@ functions:
 
   file_decompressor_start_stream:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-12-09"]
+      - ["unstable", "v2.1.0", "2026-12-09"]
     description: |
       Starts a new stream: the next `[[file_decompressor_decode]]` call decompresses from its beginning, forgetting what
       the decompressor had before.
+
+      Required before the first decode, and again after a stream finished (see `[[file_decompressor_is_finished]]`) or
+      failed: decoding without it fails.
     role: method
     belongs_to: file_decompressor
     parameters:
@@ -91,14 +97,16 @@ functions:
 
   file_decompressor_decode:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-12-09"]
+      - ["unstable", "v2.1.0", "2026-12-09"]
     description: |
       Decompresses the next piece of the stream.
 
       Reads a prefix of `[in, in + in_size)` and writes at most `out_capacity` decompressed bytes, so a call that fills
-      the output has consumed only part of the input: call again with the rest. A call may consume less than it was
-      given and write nothing while the decoder waits for more input. With `is_last` the input ends the stream: the
-      decompressor then verifies that the stream is complete, and fails if it is not (a truncated file).
+      the output has consumed only part of the input: call again with the rest. A single call also writes only a bounded
+      amount (some hundreds of KiB) however large `out_capacity` is, so the caller repeats the call, with the input it
+      has not consumed, until `[[file_decompressor_is_finished]]` reports the stream finished. A call may consume less
+      than it was given and write nothing while the decoder waits for more input. With `is_last` the input ends the
+      stream: the decompressor then verifies that the stream is complete, and fails if it is not (a truncated file).
       `[[file_decompressor_is_finished]]` reports whether it was.
     role: method
     belongs_to: file_decompressor
@@ -143,7 +151,7 @@ functions:
 
   file_decompressor_is_finished:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-12-09"]
+      - ["unstable", "v2.1.0", "2026-12-09"]
     description: |
       Returns whether the stream is finished: its last piece was decoded, was complete, and all output was written.
     role: getter
@@ -166,7 +174,7 @@ functions:
 
   file_decompressor_destroy:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-12-09"]
+      - ["unstable", "v2.1.0", "2026-12-09"]
     description: |
       Destroys the decompressor.
 
@@ -181,7 +189,7 @@ functions:
 
   file_frame_scanner_create:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-12-09"]
+      - ["unstable", "v2.1.0", "2026-12-09"]
     description: |
       Creates a frame scanner for the compression of a file.
 
@@ -225,7 +233,7 @@ functions:
 
   file_frame_scanner_scan:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-12-09"]
+      - ["unstable", "v2.1.0", "2026-12-09"]
     description: |
       Scans the next piece of the compressed stream, in order, for frames.
 
@@ -261,7 +269,7 @@ functions:
 
   file_frame_scanner_get_frame_count:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-12-09"]
+      - ["unstable", "v2.1.0", "2026-12-09"]
     description: Returns the number of frames the last `[[file_frame_scanner_scan]]` call found.
     role: getter
     belongs_to: file_frame_scanner
@@ -283,7 +291,7 @@ functions:
 
   file_frame_scanner_get_frame:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-12-09"]
+      - ["unstable", "v2.1.0", "2026-12-09"]
     description: Returns a frame the last `[[file_frame_scanner_scan]]` call found.
     role: getter
     belongs_to: file_frame_scanner
@@ -318,7 +326,7 @@ functions:
 
   file_frame_scanner_destroy:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-12-09"]
+      - ["unstable", "v2.1.0", "2026-12-09"]
     description: |
       Destroys the scanner.
 
@@ -333,7 +341,7 @@ functions:
 
   file_compressor_create:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-12-09"]
+      - ["unstable", "v2.1.0", "2026-12-09"]
     description: |
       Creates a compressor for the compression of a file to write.
 
@@ -376,12 +384,14 @@ functions:
 
   file_compressor_compress:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-12-09"]
+      - ["unstable", "v2.1.0", "2026-12-09"]
     description: |
       Compresses `data` as a stream of its own.
 
       The compressed streams of a codec can be concatenated: a file written as any number of them is one compressed
-      file. Compressing larger pieces compresses better. The result is read with `[[file_compressor_get_output]]`.
+      file. Data larger than the frame size of the codec is compressed as several frames, each of which a reader can
+      decompress without the others, so that it can decompress them in parallel; smaller pieces are a frame each. The
+      result is read with `[[file_compressor_get_output]]`.
     role: method
     belongs_to: file_compressor
     parameters:
@@ -405,7 +415,7 @@ functions:
 
   file_compressor_get_output:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-12-09"]
+      - ["unstable", "v2.1.0", "2026-12-09"]
     description: Returns the result of the last `[[file_compressor_compress]]` call.
     role: getter
     belongs_to: file_compressor
@@ -434,7 +444,7 @@ functions:
 
   file_compressor_destroy:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-12-09"]
+      - ["unstable", "v2.1.0", "2026-12-09"]
     description: |
       Destroys the compressor.
 

@@ -758,26 +758,6 @@ duckdb_v2_scalar_function_resolve_types_set_return_type(duckdb_v2_scalar_functio
 	});
 }
 
-DUCKDB_V2_ERROR
-duckdb_v2_scalar_function_resolve_types_set_arg_type(duckdb_v2_scalar_function_resolve_types_info_handle info,
-                                                     idx_t index, duckdb_v2_logical_type_handle type,
-                                                     duckdb_v2_error_info_handle *err) {
-	DUCKDB_CHECK_ARG(info);
-	DUCKDB_CHECK_ARG(type);
-	return WithErrorHandler(err, [&]() {
-		auto &arguments = Convert(info)->bound_function.GetArguments();
-		if (index >= arguments.size()) {
-			throw duckdb::InvalidInputException(
-			    "Index out of bounds in duckdb_v2_scalar_function_resolve_types_set_arg_type");
-		}
-		auto arg_type = Convert(type);
-		if (!arg_type->IsComplete()) {
-			throw duckdb::InvalidInputException("Argument type must be a fully defined concrete type");
-		}
-		arguments[index] = *arg_type;
-	});
-}
-
 DUCKDB_V2_ERROR duckdb_v2_scalar_function_bind_set_bind_data(duckdb_v2_scalar_function_bind_info_handle info,
                                                              duckdb_v2_opaque *data, duckdb_v2_error_info_handle *err) {
 	DUCKDB_CHECK_ARG(info);
