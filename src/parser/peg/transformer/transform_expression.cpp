@@ -1,3 +1,4 @@
+#include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/common/enums/date_part_specifier.hpp"
 #include "duckdb/parser/expression/star_expression.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
@@ -22,6 +23,22 @@
 #include "duckdb/common/string_util.hpp"
 
 namespace duckdb {
+
+unique_ptr<ParsedExpression> StringLiteralParseResult::ToExpression() {
+	switch (string_type) {
+	case SpecialStringCharacter::STANDARD:
+	case SpecialStringCharacter::ESCAPE_STRING:
+		return ConstantExpression::String(result);
+	case SpecialStringCharacter::NATIONAL_STRING:
+		return make_uniq<CastExpression>(LogicalType::VARCHAR, ConstantExpression::String(result));
+	case SpecialStringCharacter::HEXADECIMAL_STRING:
+		// result contains raw hex digits (e.g. "FF" for X'FF')
+		return ConstantExpression::Hex(result);
+	case SpecialStringCharacter::BIT_STRING:
+		return ConstantExpression::Bit(result);
+	}
+	return ConstantExpression::String(result);
+}
 
 //! Only an unqualified star (e.g. COUNT(*)) refers to the rows themselves - a qualified star (e.g. COUNT(tbl.*))
 //! refers to the columns of that relation and is expanded by the binder

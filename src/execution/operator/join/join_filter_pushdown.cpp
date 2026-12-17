@@ -71,38 +71,51 @@ static bool IsEqualityComparison(ExpressionType cmp) {
 	return cmp == ExpressionType::COMPARE_EQUAL || cmp == ExpressionType::COMPARE_NOT_DISTINCT_FROM;
 }
 
+static bool BloomFilterFitsCardinalities(const JoinFilterPushdownInfo &pushdown, const JoinHashTable &ht,
+                                         idx_t build_count, idx_t probe_count, bool tuple_only) {
+	const auto build_size = static_cast<double>(build_count);
+	const auto probe_size = static_cast<double>(probe_count);
+	if (build_size > JoinFilterPushdownConfig::BUILD_TO_PROBE_RATIO_THRESHOLD * probe_size) {
+		return false;
+	}
+	if (!pushdown.build_side_has_filter &&
+	    build_size > JoinFilterPushdownConfig::NON_FILTERING_RATIO_THRESHOLD * probe_size &&
+	    build_count > JoinFilterPushdownConfig::NON_FILTERING_BUILD_SIDE_THRESHOLD) {
+		return false;
+	}
+	// A tuple-only target can reject most rows even when each individual key is common.
+	if (!tuple_only && !ht.HasSingleEqualityKey() &&
+	    build_size > JoinFilterPushdownConfig::MULTI_KEY_RATIO_THRESHOLD * probe_size) {
+		return false;
+	}
+	return true;
+}
+
 //! Whether to accumulate bloom filters during Sink. Only an external join needs that: its finalize only ever
 //! materializes some partitions, so a filter built there would be incomplete, while every row passes through
 //! Sink. An in-memory join builds its filters during finalize instead, where the actual build count and the
 //! competing filter choices are known. The estimate-based checks mirror CanUseBloomFilter, which decides
 //! publication once the actual build count is known. Bloom hits cannot reject an ordinary anti probe.
-static bool ShouldBuildBloomFilterInSink(ClientContext &context, const PhysicalComparisonJoin &op) {
+static bool ShouldBuildBloomFilterInSink(ClientContext &context, const PhysicalComparisonJoin &op,
+                                         const JoinHashTable &ht) {
 	if (op.join_type == JoinType::ANTI || !op.filter_pushdown || op.filter_pushdown->probe_info.empty()) {
 		return false;
 	}
-	idx_t equality_count = 0;
-	for (auto &cond : op.conditions) {
-		if (IsEqualityComparison(cond.GetComparisonType())) {
-			equality_count++;
-		}
-	}
-	if (equality_count == 0) {
+	// A disjunction arm has a single tuple-only target. Sink sees the stored join hash for every partition,
+	// but projected key hashes are only built during in-memory finalize.
+	const auto &targets = op.filter_pushdown->probe_info;
+	const bool tuple_only = targets.size() == 1 && targets[0].IsTupleOnly();
+	const auto &composite = targets[0].composite_filter;
+	if (tuple_only && composite && !composite->UsesJoinHash()) {
 		return false;
 	}
-	const auto build_estimate = static_cast<double>(op.children[1].get().estimated_cardinality);
-	const auto probe_estimate = static_cast<double>(op.children[0].get().estimated_cardinality);
-	if (build_estimate > JoinFilterPushdownConfig::BUILD_TO_PROBE_RATIO_THRESHOLD * probe_estimate) {
-		return false;
+	const auto build_estimate = op.children[1].get().estimated_cardinality;
+	auto probe_estimate = op.children[0].get().estimated_cardinality;
+	if (tuple_only && op.filter_pushdown->build_side_has_filter) {
+		probe_estimate = MaxValue(probe_estimate, targets[0].estimated_scan_cardinality);
 	}
-	if (equality_count > 1 && build_estimate > JoinFilterPushdownConfig::MULTI_KEY_RATIO_THRESHOLD * probe_estimate) {
-		return false;
-	}
-	if (!op.filter_pushdown->build_side_has_filter &&
-	    build_estimate > JoinFilterPushdownConfig::NON_FILTERING_RATIO_THRESHOLD * probe_estimate &&
-	    build_estimate > JoinFilterPushdownConfig::NON_FILTERING_BUILD_SIDE_THRESHOLD) {
-		return false;
-	}
-	return JoinIsLikelyExternal(context, op);
+	return BloomFilterFitsCardinalities(*op.filter_pushdown, ht, build_estimate, probe_estimate, tuple_only) &&
+	       JoinIsLikelyExternal(context, op);
 }
 
 JoinFilterGlobalState::~JoinFilterGlobalState() {
@@ -119,14 +132,18 @@ unique_ptr<JoinFilterGlobalState> JoinFilterPushdownInfo::GetGlobalState(ClientC
 		info.dynamic_filters->ClearFilters(op);
 	}
 	auto result = make_uniq<JoinFilterGlobalState>();
-	result->global_aggregate_state =
-	    make_uniq<GlobalUngroupedAggregateState>(BufferAllocator::Get(context), min_max_aggregates);
+	if (!min_max_aggregates.empty()) {
+		result->global_aggregate_state =
+		    make_uniq<GlobalUngroupedAggregateState>(BufferAllocator::Get(context), min_max_aggregates);
+	}
 	return result;
 }
 
 unique_ptr<JoinFilterLocalState> JoinFilterPushdownInfo::GetLocalState(JoinFilterGlobalState &gstate) const {
 	auto result = make_uniq<JoinFilterLocalState>();
-	result->local_aggregate_state = make_uniq<LocalUngroupedAggregateState>(*gstate.global_aggregate_state);
+	if (gstate.global_aggregate_state) {
+		result->local_aggregate_state = make_uniq<LocalUngroupedAggregateState>(*gstate.global_aggregate_state);
+	}
 	return result;
 }
 
@@ -136,7 +153,7 @@ void JoinFilterPushdownInfo::InitializeBloomFilters(ClientContext &context, cons
 	if (recycled_filter && recycled_filter->IsPublished()) {
 		recycled_filter.reset();
 	}
-	if (!ShouldBuildBloomFilterInSink(context, op)) {
+	if (!ShouldBuildBloomFilterInSink(context, op, ht)) {
 		ht.ClearBuildBloomFilters();
 		// an in-memory join builds its filter during finalize, which can still reuse the allocation;
 		// an iteration without a filter must not clear a slot that finalize has not consumed yet
@@ -152,7 +169,7 @@ void JoinFilterPushdownInfo::InitializeBloomFilters(ClientContext &context, cons
 		vector<bool> seen(op.conditions.size(), false);
 		bool composite = false;
 		for (auto &info : op.filter_pushdown->probe_info) {
-			composite |= bool(info.composite_filter);
+			composite |= info.composite_filter && info.composite_filter->UsesJoinHash();
 			for (auto &column : info.columns) {
 				const auto key_idx = op.filter_pushdown->join_condition[column.join_filter_idx];
 				if (IsEqualityComparison(op.conditions[key_idx].GetComparisonType()) &&
@@ -180,7 +197,9 @@ void JoinFilterPushdownInfo::Sink(DataChunk &chunk, JoinFilterLocalState &lstate
 }
 
 void JoinFilterPushdownInfo::Combine(JoinFilterGlobalState &gstate, JoinFilterLocalState &lstate) const {
-	gstate.global_aggregate_state->Combine(*lstate.local_aggregate_state);
+	if (gstate.global_aggregate_state) {
+		gstate.global_aggregate_state->Combine(*lstate.local_aggregate_state);
+	}
 }
 
 static idx_t InFilterMaxBuildScanCount(idx_t dynamic_or_filter_threshold) {
@@ -217,23 +236,7 @@ bool JoinFilterPushdownInfo::CanUseBloomFilter(const JoinFilterPushdownFilter &i
 	if (build_side_has_filter) {
 		probe_cardinality = MaxValue(info.estimated_scan_cardinality, probe_cardinality);
 	}
-	const double build_to_probe_ratio = static_cast<double>(build_count) / static_cast<double>(probe_cardinality);
-	if (build_to_probe_ratio > JoinFilterPushdownConfig::BUILD_TO_PROBE_RATIO_THRESHOLD) {
-		return false;
-	}
-
-	// if we have a build side without a filter, only build the bloom filter if the ratio/size is small enough
-	if (!build_side_has_filter && build_to_probe_ratio > JoinFilterPushdownConfig::NON_FILTERING_RATIO_THRESHOLD &&
-	    build_count > JoinFilterPushdownConfig::NON_FILTERING_BUILD_SIDE_THRESHOLD) {
-		return false;
-	}
-
-	// per-key filters only pay off when the build side is much smaller than the probe side
-	if (!ht->HasSingleEqualityKey() && build_to_probe_ratio > JoinFilterPushdownConfig::MULTI_KEY_RATIO_THRESHOLD) {
-		return false;
-	}
-
-	return true;
+	return BloomFilterFitsCardinalities(*this, *ht, build_count, probe_cardinality, info.IsTupleOnly());
 }
 
 struct RuntimeFilterInput {
@@ -269,6 +272,9 @@ void JoinFilterPushdownInfo::DeferRuntimeFilter(DeferredRuntimeFilterType type, 
 }
 
 unique_ptr<DataChunk> JoinFilterPushdownInfo::FinalizeMinMax(JoinFilterGlobalState &gstate) const {
+	if (!gstate.global_aggregate_state) {
+		return nullptr;
+	}
 	// finalize the min/max aggregates
 	vector<LogicalType> min_max_types;
 	for (auto &aggr_expr : min_max_aggregates) {
@@ -394,7 +400,7 @@ static void PublishDeferredRuntimeFilters(ClientContext &context, const Physical
 	if (!target) {
 		return;
 	}
-	const auto &bloom = ht.GetJoinHashBloomFilter();
+	const auto &bloom = target->bitmap;
 	if (TryPublishBloomFilter(bloom)) {
 		auto &function = target->filter->expr->Cast<BoundFunctionExpression>();
 		D_ASSERT(function.Function().GetName() == BloomFilterScalarFun::NAME && function.GetChildren().size() >= 2);
@@ -682,11 +688,10 @@ struct JoinFilterPushdownInfo::FilterFinalizer {
 	const JoinFilterPushdownInfo &pushdown;
 	ClientContext &context;
 	const PhysicalComparisonJoin &op;
-	DataChunk &final_min_max;
+	optional_ptr<DataChunk> final_min_max;
 	optional_ptr<JoinHashTable> ht;
 	optional_ptr<JoinFilterGlobalState> gstate;
-	bool allow_bloom_filters;
-	bool allow_prefix_range_filters;
+	JoinFilterBuildMode mode;
 
 public:
 	vector<JoinFilterPushdownCandidate> PrepareCandidates() const;
@@ -701,6 +706,7 @@ vector<JoinFilterPushdownCandidate> JoinFilterPushdownInfo::FilterFinalizer::Pre
 	vector<JoinFilterPushdownCandidate> candidates;
 	// Prepare each destination once before dividing the budget among distinct keys.
 	for (auto &info : pushdown.probe_info) {
+		D_ASSERT(final_min_max || info.IsTupleOnly());
 		for (auto &pushdown_column : info.columns) {
 			auto filter_idx = pushdown_column.join_filter_idx;
 			D_ASSERT(filter_idx != DConstants::INVALID_INDEX);
@@ -710,8 +716,8 @@ vector<JoinFilterPushdownCandidate> JoinFilterPushdownInfo::FilterFinalizer::Pre
 			auto min_idx = filter_idx * 2;
 			auto max_idx = min_idx + 1;
 
-			auto min_val_before_cast = final_min_max.data[min_idx].GetValue(0);
-			auto max_val_before_cast = final_min_max.data[max_idx].GetValue(0);
+			auto min_val_before_cast = final_min_max->data[min_idx].GetValue(0);
+			auto max_val_before_cast = final_min_max->data[max_idx].GetValue(0);
 
 			auto min_val = min_val_before_cast;
 			auto max_val = max_val_before_cast;
@@ -742,8 +748,7 @@ vector<JoinFilterPushdownCandidate> JoinFilterPushdownInfo::FilterFinalizer::Pre
 			auto runtime_filter_input_type =
 			    RuntimeFilterCastUtil::GetRuntimeFilterInputType(pushdown_column, condition_type);
 			const bool can_emit_runtime_filter =
-			    ht && gstate && (allow_bloom_filters || allow_prefix_range_filters) &&
-			    pushdown_column.mode == JoinFilterPushdownMode::RECONSTRUCT_EXPRESSION &&
+			    ht && gstate && pushdown_column.mode == JoinFilterPushdownMode::RECONSTRUCT_EXPRESSION &&
 			    runtime_filter_input_type == ht->conditions[key_idx].GetLHS().GetReturnType() &&
 			    !Value::NotDistinctFrom(min_val, max_val) && pushdown.CanUseBloomFilter(info, context, op, cmp, ht);
 			candidates.push_back({info, pushdown_column, std::move(min_val), std::move(max_val),
@@ -833,11 +838,11 @@ void JoinFilterPushdownInfo::FilterFinalizer::FinalizeCandidate(const JoinFilter
 		return;
 	}
 
-	auto min_val_before_cast = final_min_max.data[filter_idx * 2].GetValue(0);
-	auto max_val_before_cast = final_min_max.data[filter_idx * 2 + 1].GetValue(0);
+	auto min_val_before_cast = final_min_max->data[filter_idx * 2].GetValue(0);
+	auto max_val_before_cast = final_min_max->data[filter_idx * 2 + 1].GetValue(0);
 	uhugeint_t span;
 	const auto can_compute_span = PrefixRangeFilter::TryComputeSpan(min_val_before_cast, max_val_before_cast, span);
-	const auto can_emit_prf = allow_prefix_range_filters && can_emit_runtime_filters &&
+	const auto can_emit_prf = mode != JoinFilterBuildMode::EXTERNAL && can_emit_runtime_filters &&
 	                          PrefixRangeFilter::SupportedType(ht->conditions[key_idx].GetLHS().GetReturnType()) &&
 	                          can_compute_span;
 
@@ -857,8 +862,9 @@ void JoinFilterPushdownInfo::FilterFinalizer::FinalizeCandidate(const JoinFilter
 			registered_prf = true;
 		}
 	}
-	const auto can_use_bloom = !registered_prf && allow_bloom_filters && can_emit_runtime_filters &&
-	                           (ht->HasPublishableBloomFilter(key_idx) || allow_prefix_range_filters);
+	const auto can_use_bloom = !registered_prf && mode != JoinFilterBuildMode::PERFECT_HASH &&
+	                           can_emit_runtime_filters &&
+	                           (ht->HasPublishableBloomFilter(key_idx) || mode != JoinFilterBuildMode::EXTERNAL);
 	bool pushed_in_filter = false;
 	if (pushdown.CanUseInFilter(context, ht, cmp)) {
 		// String prefixes can leave false positives that a small IN filter removes.
@@ -883,7 +889,7 @@ void JoinFilterPushdownInfo::FilterFinalizer::FinalizeCandidate(const JoinFilter
 			// A complete filter was accumulated during Sink (external joins build it there).
 			pushdown.DeferRuntimeFilter(DeferredRuntimeFilterType::BLOOM_FILTER, info, pushdown_column, filter_col_idx,
 			                            key_idx, *gstate);
-		} else if (allow_prefix_range_filters) {
+		} else if (mode != JoinFilterBuildMode::EXTERNAL) {
 			// Build during finalize only when it materializes the whole build side; external finalize does not.
 			ht->SetBuildBloomFilter(key_idx);
 			pushdown.DeferRuntimeFilter(DeferredRuntimeFilterType::BLOOM_FILTER, info, pushdown_column, filter_col_idx,
@@ -892,16 +898,34 @@ void JoinFilterPushdownInfo::FilterFinalizer::FinalizeCandidate(const JoinFilter
 	}
 }
 
-void JoinFilterPushdownInfo::FilterFinalizer::FinalizeCompositeFilter() {
-	// An external join can only publish a bitmap accumulated over all partitions during Sink.
-	const auto &filter = ht->GetJoinHashBloomFilter();
-	if (!allow_prefix_range_filters && (!filter || !filter->CanPublish())) {
-		return;
+bool JoinFilterPushdownFilter::Composite::MatchesBuild(const JoinHashTable &ht) const {
+	const auto &inputs = predicate->expr->Cast<BoundFunctionExpression>().GetChildren();
+	if (inputs.size() != (UsesJoinHash() ? ht.equality_types.size() : projected_keys.size())) {
+		return false;
 	}
+	for (idx_t i = 0; i < inputs.size(); i++) {
+		const idx_t key = UsesJoinHash() ? i : projected_keys[i];
+		if (key >= ht.equality_types.size() || ht.equality_predicate_columns[key] != key ||
+		    inputs[i]->GetReturnType() != ht.equality_types[key]) {
+			return false;
+		}
+	}
+	return true;
+}
+
+void JoinFilterPushdownInfo::FilterFinalizer::FinalizeCompositeFilter() {
 	for (auto &info : pushdown.probe_info) {
-		if (!info.composite_filter ||
+		if (!info.composite_filter || !info.composite_filter->MatchesBuild(*ht) ||
 		    !pushdown.CanUseBloomFilter(info, context, op, ExpressionType::COMPARE_EQUAL, ht)) {
 			continue;
+		}
+		const auto &tuple = *info.composite_filter;
+		if (mode == JoinFilterBuildMode::EXTERNAL) {
+			// A single external partition cannot build a scan filter. Only reuse a complete bitmap from Sink.
+			auto stored = ht->GetJoinHashBloomFilter();
+			if (!tuple.UsesJoinHash() || !stored || !stored->CanPublish()) {
+				continue;
+			}
 		}
 		const auto budget = GetMemoryBudget(context);
 		// Reserve room for prefix-range build lanes before finalize knows how many it will run.
@@ -909,10 +933,11 @@ void JoinFilterPushdownInfo::FilterFinalizer::FinalizeCompositeFilter() {
 		    ht->ShouldBuildPrefixRangeFilter()
 		        ? MaxValue(ht->GetPrefixRangeBuildStateSize(), MinValue(budget, MAX_PREFIX_RANGE_BUILD_MEMORY))
 		        : 0;
-		if (ht->TryInitializeCompositeBloomFilter(MaxValue<idx_t>(ht->Count(), 1), budget, reserved,
-		                                          BloomFilter::Initialization::DEFERRED)) {
+		auto bitmap = ht->TryInitializeCompositeBloomFilter(tuple.projected_keys, MaxValue<idx_t>(ht->Count(), 1),
+		                                                    budget, reserved, BloomFilter::Initialization::DEFERRED);
+		if (bitmap) {
 			gstate->deferred_composite_filter =
-			    DeferredCompositeBloomFilter {info.dynamic_filters, info.composite_filter->Copy()};
+			    DeferredCompositeBloomFilter {std::move(bitmap), info.dynamic_filters, tuple.predicate->Copy()};
 		}
 		return;
 	}
@@ -920,18 +945,16 @@ void JoinFilterPushdownInfo::FilterFinalizer::FinalizeCompositeFilter() {
 
 unique_ptr<DataChunk> JoinFilterPushdownInfo::FinalizeFilters(ClientContext &context, const PhysicalComparisonJoin &op,
                                                               unique_ptr<DataChunk> final_min_max,
-                                                              optional_ptr<JoinHashTable> ht, bool allow_bloom_filters,
-                                                              bool allow_prefix_range_filters,
+                                                              optional_ptr<JoinHashTable> ht, JoinFilterBuildMode mode,
                                                               optional_ptr<JoinFilterGlobalState> gstate) const {
 	if (probe_info.empty()) {
 		return final_min_max;
 	}
 
-	FilterFinalizer finalizer {
-	    *this, context, op, *final_min_max, ht, gstate, allow_bloom_filters, allow_prefix_range_filters};
+	FilterFinalizer finalizer {*this, context, op, final_min_max.get(), ht, gstate, mode};
 	if (op.join_type == JoinType::ANTI) {
 		// A build key proves a match only when this equality is the whole join condition.
-		if (ht && gstate && allow_prefix_range_filters && !op.predicate && op.conditions.size() == 1 &&
+		if (ht && gstate && mode != JoinFilterBuildMode::EXTERNAL && !op.predicate && op.conditions.size() == 1 &&
 		    op.conditions[0].GetComparisonType() == ExpressionType::COMPARE_EQUAL) {
 			for (auto &candidate : finalizer.PrepareCandidates()) {
 				finalizer.FinalizeAntiCandidate(candidate);
@@ -944,7 +967,7 @@ unique_ptr<DataChunk> JoinFilterPushdownInfo::FinalizeFilters(ClientContext &con
 	for (auto &candidate : candidates) {
 		finalizer.FinalizeCandidate(candidate, prefix_range_bit_budget);
 	}
-	if (allow_bloom_filters && ht && !ht->HasSingleEqualityKey() && gstate) {
+	if (mode != JoinFilterBuildMode::PERFECT_HASH && ht && !ht->HasSingleEqualityKey() && gstate) {
 		finalizer.FinalizeCompositeFilter();
 	}
 	return final_min_max;
@@ -954,7 +977,7 @@ unique_ptr<DataChunk> JoinFilterPushdownInfo::Finalize(ClientContext &context, J
                                                        const PhysicalComparisonJoin &op,
                                                        optional_ptr<JoinHashTable> ht) const {
 	auto final_min_max = FinalizeMinMax(gstate);
-	return FinalizeFilters(context, op, std::move(final_min_max), ht, true, true, &gstate);
+	return FinalizeFilters(context, op, std::move(final_min_max), ht, JoinFilterBuildMode::IN_MEMORY, &gstate);
 }
 
 enum class HashJoinFilterCopyPhase { PRIMARY, REPLICA };

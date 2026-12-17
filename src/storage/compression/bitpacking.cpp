@@ -656,47 +656,9 @@ template <class T, class T_U = typename MakeUnsigned<T>::type>
 static T DeltaDecode(unsafe_array_ptr<T> values, T previous_value) {
 	D_ASSERT(!values.empty());
 
-#if DUCKDB_AUTOVEC_X86
-	// 4-lane prefix sum: one add+splat per 4 values instead of per value (1.6x on x86; a loss on NEON)
-	if constexpr (sizeof(T) == 4) {
-		auto lanes = reinterpret_cast<uint32_t *>(values.data());
-		const auto size = values.size();
-		UInt32x4 run = UInt32x4 {} + static_cast<uint32_t>(previous_value);
-		idx_t k = 0;
-		for (; k + 4 <= size; k += 4) {
-			UInt32x4 v;
-			memcpy(&v, lanes + k, 16);
-			v = PrefixSum(v) + run;
-			memcpy(lanes + k, &v, 16);
-			run = UInt32x4 {} + v[3];
-		}
-		uint32_t prev = run[0];
-		for (; k < size; k++) {
-			prev = lanes[k] += prev;
-		}
-		return static_cast<T>(prev);
-	}
-#endif
-
 	// Use unsigned arithmetic to avoid signed overflow on corrupt data.
-	auto udata = reinterpret_cast<T_U *>(values.data());
-	T_U carry = static_cast<T_U>(previous_value);
-
-	auto count = values.size();
-	const size_t UnrollQty = 4;
-	const size_t sz0 = (count / UnrollQty) * UnrollQty;
-	size_t i = 0;
-	for (; i < sz0; i += UnrollQty) {
-		carry = udata[i] += carry;
-		carry = udata[i + 1] += carry;
-		carry = udata[i + 2] += carry;
-		carry = udata[i + 3] += carry;
-	}
-	for (; i < count; ++i) {
-		carry = udata[i] += carry;
-	}
-
-	return values[count - 1];
+	return static_cast<T>(
+	    AutoVec::PrefixSum(reinterpret_cast<T_U *>(values.data()), values.size(), static_cast<T_U>(previous_value)));
 }
 
 template <class T, class T_S = typename MakeSigned<T>::type>
