@@ -409,7 +409,12 @@ private:
 		explicit CallBindings(const SelectNode &select) : select(select) {
 		}
 
-		vector<ArrowBinding> &Slots(FunctionExpression &call) {
+		struct ArgumentBinding {
+			ArrowBinding selected;
+			unique_ptr<CallBindings> nested;
+		};
+
+		vector<ArgumentBinding> &Slots(FunctionExpression &call) {
 			// A reference to the sole FROM alias can be written with or without the qualifier.
 			if (!select.from_table || select.from_table->alias.empty() ||
 			    select.from_table->type == TableReferenceType::JOIN) {
@@ -431,12 +436,12 @@ private:
 
 		const SelectNode &select;
 		vector<unique_ptr<ParsedExpression>> keys;
-		parsed_expression_map_t<vector<ArrowBinding>> slots;
+		parsed_expression_map_t<vector<ArgumentBinding>> slots;
 	};
 
 	using ArrowVisitor = std::function<void(FunctionExpression &, idx_t)>;
 
-	static void VisitArrows(ParsedExpression &expr, const ArrowVisitor &visit, bool descend = true) {
+	static void VisitArrows(ParsedExpression &expr, const ArrowVisitor &visit) {
 		if (expr.GetExpressionClass() == ExpressionClass::FUNCTION) {
 			auto &function = expr.Cast<FunctionExpression>();
 			auto &args = function.GetArguments();
@@ -447,11 +452,10 @@ private:
 					visit(function, i);
 				}
 			}
-		} else if (descend && expr.GetExpressionClass() == ExpressionClass::SUBQUERY) {
+		} else if (expr.GetExpressionClass() == ExpressionClass::SUBQUERY) {
 			VisitArrows(*expr.Cast<SubqueryExpression>().Subquery()->node, visit);
 		}
-		ParsedExpressionIterator::EnumerateChildren(
-		    expr, [&](ParsedExpression &child) { VisitArrows(child, visit, descend); });
+		ParsedExpressionIterator::EnumerateChildren(expr, [&](ParsedExpression &child) { VisitArrows(child, visit); });
 	}
 
 	static void VisitArrows(QueryNode &query, const ArrowVisitor &visit) {
@@ -483,6 +487,41 @@ private:
 		}
 	}
 
+	void ShareBindings(ParsedExpression &expr, CallBindings &calls) {
+		if (expr.GetExpressionClass() == ExpressionClass::FUNCTION) {
+			auto &call = expr.Cast<FunctionExpression>();
+			auto &args = call.GetArgumentsMutable();
+			for (idx_t i = 0; i < args.size(); i++) {
+				auto &child = *args[i].GetExpressionMutable();
+				if (child.GetExpressionClass() != ExpressionClass::LAMBDA) {
+					continue;
+				}
+				auto &slots = calls.Slots(call);
+				slots.resize(args.size());
+				auto &slot = slots[i];
+				if (child.Cast<LambdaExpression>().GetLambdaSyntaxType() == LambdaSyntaxType::SINGLE_ARROW_STORAGE) {
+					auto &selected = bindings.at(args[i]);
+					if (selected->has_value()) {
+						slot.selected = selected;
+					} else if (slot.selected) {
+						selected = slot.selected;
+					}
+				}
+				// A repeated lambda body can share readings only under the same enclosing call and argument.
+				if (!slot.nested) {
+					slot.nested = make_uniq<CallBindings>(calls.select);
+				}
+				ShareBindings(child, *slot.nested);
+			}
+		}
+		ParsedExpressionIterator::EnumerateChildren(expr, [&](ParsedExpression &child) {
+			if (expr.GetExpressionClass() != ExpressionClass::FUNCTION ||
+			    child.GetExpressionClass() != ExpressionClass::LAMBDA) {
+				ShareBindings(child, calls);
+			}
+		});
+	}
+
 	void ShareBindings(QueryNode &node) {
 		if (node.type != QueryNodeType::SELECT_NODE) {
 			return;
@@ -492,19 +531,7 @@ private:
 		auto &select = node.Cast<SelectNode>();
 		CallBindings calls(select);
 		auto share = [&](ParsedExpression &expr) {
-			VisitArrows(
-			    expr,
-			    [&](FunctionExpression &call, idx_t index) {
-				    auto &slots = calls.Slots(call);
-				    slots.resize(call.GetArguments().size());
-				    auto &selected = bindings.at(call.GetArgumentsMutable()[index]);
-				    if (selected->has_value()) {
-					    slots[index] = selected;
-				    } else if (slots[index]) {
-					    selected = slots[index];
-				    }
-			    },
-			    /*descend=*/false);
+			ShareBindings(expr, calls);
 		};
 		for (auto &expr : select.groups.group_expressions) {
 			share(*expr);

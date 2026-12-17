@@ -210,6 +210,16 @@ TEST_CASE("Lambda binding follows registered scalar function signatures", "[api]
 		    con.Query("CREATE VIEW saved.group_list AS SELECT json_or_lambda(i, x -> 'a')::VARCHAR AS r "
 		              "FROM (VALUES ([4], '{\"a\":9}'::JSON)) t(i, x) GROUP BY json_or_lambda(t.i, x -> 'a') "
 		              "HAVING json_or_lambda(i, x -> 'a')::VARCHAR = '[a]' ORDER BY json_or_lambda(i, x -> 'a')"));
+		// The outer list and the inner integer share a name, but select different overloads.
+		REQUIRE_NO_FAIL(con.Query(R"(CREATE VIEW saved.sorted AS
+		    SELECT json_or_lambda(i, x -> 'a') AS r,
+		           list_transform([1], lambda i: json_or_lambda(i, x -> 'a')) AS nested
+		    FROM (VALUES ([1, 2, 3], '{"a":9}'::JSON), ([1], '{"a":8}'::JSON)) t(i, x)
+		    ORDER BY json_or_lambda(i, x -> 'a') LIMIT 1)"));
+		REQUIRE_NO_FAIL(con.Query(R"(CREATE VIEW saved.repeated AS
+		    SELECT list_transform([1], lambda i: json_or_lambda(i, x -> 'a')) AS r
+		    FROM (VALUES ('{"a":9}'::JSON)) t(x)
+		    ORDER BY list_transform([1], lambda i: json_or_lambda(i, x -> 'a')))"));
 		REQUIRE_NO_FAIL(con.Query("CREATE TABLE saved.src(xs INTEGER[], x JSON)"));
 		REQUIRE_NO_FAIL(
 		    con.Query("CREATE VIEW saved.invalidated AS SELECT json_or_lambda(xs, x -> 'a') AS r FROM saved.src"));
@@ -226,6 +236,13 @@ TEST_CASE("Lambda binding follows registered scalar function signatures", "[api]
 		REQUIRE_NO_FAIL(con.Query("DETACH saved"));
 		REQUIRE_NO_FAIL(con.Query("ATTACH '" + path + "' AS saved"));
 		REQUIRE_NO_FAIL(con.Query("RESET lambda_syntax"));
+		auto check_sorted = [&](const string &view) {
+			auto sorted = con.Query("SELECT r::VARCHAR, nested::VARCHAR FROM " + view);
+			REQUIRE_NO_FAIL(*sorted);
+			CHECK(CHECK_COLUMN(sorted, 0, {"[a]"}));
+			CHECK(CHECK_COLUMN(sorted, 1, {"[1]"}));
+		};
+		check_sorted("saved.sorted");
 		auto reopened = con.Query("SELECT r::VARCHAR FROM saved.v UNION ALL SELECT r FROM saved.list_view");
 		REQUIRE_NO_FAIL(*reopened);
 		REQUIRE(CHECK_COLUMN(reopened, 0, {"[a]", "[a]"}));
@@ -260,6 +277,10 @@ TEST_CASE("Lambda binding follows registered scalar function signatures", "[api]
 		REQUIRE_NO_FAIL(con.Query("DETACH saved"));
 		TestDeleteFile(path);
 		REQUIRE_NO_FAIL(con.Query("IMPORT DATABASE '" + export_path + "'"));
+		check_sorted("sorted");
+		auto repeated = con.Query("SELECT r::VARCHAR FROM repeated");
+		REQUIRE_NO_FAIL(*repeated);
+		CHECK(CHECK_COLUMN(repeated, 0, {"[1]"}));
 		auto group_list = con.Query("SELECT r FROM group_list");
 		REQUIRE_NO_FAIL(*group_list);
 		CHECK(CHECK_COLUMN(group_list, 0, {"[a]"}));
@@ -407,8 +428,33 @@ TEST_CASE("A matching ordinary overload preserves legacy lambda argument order",
 	auto same = con.Query("SELECT saved.same_order([1, 2], lambda a, b: list_append(a, b), [10, 20])::VARCHAR");
 	REQUIRE_NO_FAIL(*same);
 	CHECK(CHECK_COLUMN(same, 0, {"[10, 20, 1, 2]"}));
+
+	// A forwarded argument can select either overload. Plain SQL cannot preserve both mappings.
+	auto export_path = TestCreatePath("forward_overload_export");
+	REQUIRE_NO_FAIL(con.Query("USE saved"));
+	auto rejected = con.Query("EXPORT DATABASE '" + export_path + "'");
+	REQUIRE_FAIL(rejected);
+	CHECK(StringUtil::Contains(rejected->GetError(), "a forwarded argument can change function binding"));
+	TestDeleteDirectory(export_path);
+
+	// The remaining macros have an unambiguous SQL representation.
+	REQUIRE_NO_FAIL(con.Query("USE memory"));
+	REQUIRE_NO_FAIL(con.Query("DETACH saved"));
+	REQUIRE_NO_FAIL(con.Query("ATTACH '" + path + "' AS saved"));
+	REQUIRE_NO_FAIL(con.Query("USE saved"));
+	REQUIRE_NO_FAIL(con.Query("DROP MACRO fwd"));
+	REQUIRE_NO_FAIL(con.Query("DROP MACRO TABLE tfwd"));
+	REQUIRE_NO_FAIL(con.Query("EXPORT DATABASE '" + export_path + "'"));
+	REQUIRE_NO_FAIL(con.Query("USE memory"));
 	REQUIRE_NO_FAIL(con.Query("DETACH saved"));
 	TestDeleteFile(path);
+	REQUIRE_NO_FAIL(con.Query("IMPORT DATABASE '" + export_path + "'"));
+	TestDeleteDirectory(export_path);
+	auto imported =
+	    con.Query("SELECT typed(11, 22, 33), same_order([1, 2], lambda a, b: list_append(a, b), [10, 20])::VARCHAR");
+	REQUIRE_NO_FAIL(*imported);
+	CHECK(CHECK_COLUMN(imported, 0, {11}));
+	CHECK(CHECK_COLUMN(imported, 1, {"[10, 20, 1, 2]"}));
 
 	// Pre-v2 storage also binds ordinary arguments positionally on reopen.
 	REQUIRE_NO_FAIL(con.Query("ATTACH '" + path + "' AS old (STORAGE_VERSION 'v1.5.0')"));
