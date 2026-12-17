@@ -192,11 +192,9 @@ bool ExecuteFunctionState::TryExecuteDenseFunction(const DataChunk &args, Expres
 	if (state.expr.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
 		return false;
 	}
+	// the result buffer of this expression: valid until its next call, like every executor result
 	auto &dictionary = state.Cast<ExecuteFunctionState>().dense_output_dictionary;
-	if (!dictionary || dictionary->data.GetType() != result.GetType() || dictionary->data.size() != dictionary_size ||
-	    dictionary.use_count(std::memory_order_acquire) != 1 ||
-	    dictionary->data.GetBufferRef().use_count(std::memory_order_acquire) != 1) {
-		// Reinterpreted results can keep the child buffer under a different dictionary entry.
+	if (!dictionary || dictionary->data.size() != dictionary_size) {
 		dictionary = make_buffer<DictionaryEntry>(Vector(result.GetType(), dictionary_size));
 	}
 	FlatVector::ValidityMutable(dictionary->data).Reset(dictionary_size);
