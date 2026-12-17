@@ -53,7 +53,37 @@ jobs:
 
     - uses: ./.github/actions/cleanup_runner
 
+    - name: Show macOS environment
+      run: |
+        sw_vers
+        xcodebuild -version
+
+    # The build runs a sanitized binary; fail fast with a stack sample if one hangs at startup
+    - name: Check sanitizer startup
+      timeout-minutes: 5
+      shell: bash
+      run: |
+        src="$RUNNER_TEMP/sanitizer_startup.cpp"
+        bin="$RUNNER_TEMP/sanitizer_startup"
+        printf '#include <iostream>\nint main() { std::cout << "ok" << std::endl; }\n' > "$src"
+        clang++ -g -fsanitize=address -fsanitize=undefined -fno-sanitize-recover=all "$src" -o "$bin"
+        "$bin" &
+        pid=$!
+        for _ in $(seq 60); do
+          kill -0 "$pid" 2>/dev/null || break
+          sleep 1
+        done
+        if kill -0 "$pid" 2>/dev/null; then
+          echo "::error::A sanitized binary did not finish starting within 60 seconds"
+          sample "$pid" 5 -file "$RUNNER_TEMP/sanitizer_startup_sample.txt" || true
+          cat "$RUNNER_TEMP/sanitizer_startup_sample.txt" || true
+          kill -9 "$pid"
+          exit 1
+        fi
+        wait "$pid"
+
     - name: Build
+      timeout-minutes: 60
       run: python3 scripts/ci/retry.py -- make
 
     - name: Set DUCKDB_INSTALL_LIB for ADBC tests
