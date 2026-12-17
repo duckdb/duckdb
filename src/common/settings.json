@@ -1038,6 +1038,16 @@
         ]
     },
     {
+        "name": "external_file_cache_directory",
+        "on_callbacks": [
+            "set"
+        ],
+        "description": "Directory in which external file cache blocks of remote files are also stored as files, so that other DuckDB processes on the same machine and later runs read them from there instead of fetching them again. The directory should be writable only by the user that runs DuckDB. Block files in it may be removed at any time, and DuckDB only counts and removes block files. Reads of remote files are rounded out to blocks of up to 1 MiB while it is set. Replaces external_file_cache_spill when set.",
+        "type": "VARCHAR",
+        "scope": "global",
+        "default_value": ""
+    },
+    {
         "name": "external_file_cache_local_max_block_size",
         "description": "Maximum size in bytes of an external file cache block for local (non-remote) files. Larger reads are split into blocks of this size, which are fetched in parallel.",
         "type": "UBIGINT",

@@ -1,0 +1,47 @@
+# name: test/sql/storage/external_file_cache/external_file_cache_directory.test
+# description: The cache directory holds blocks of remote files only, and is not used unless it is set
+# group: [external_file_cache]
+
+require parquet
+
+# the settings and the cache in memory do not survive a restart of the database
+require skip_reload
+
+query I
+SELECT current_setting('external_file_cache_directory');
+----
+(empty)
+
+statement ok
+SET cache_local_files=true;
+
+statement ok
+COPY (SELECT range i FROM range(100000)) TO '{TEST_DIR}/efc_directory.parquet';
+
+statement ok
+SET external_file_cache_directory='{TEST_DIR}/efc_directory';
+
+query I
+SELECT sum(i) FROM '{TEST_DIR}/efc_directory.parquet';
+----
+4999950000
+
+# the file is cached in memory
+query I
+SELECT count(*) > 0 FROM duckdb_external_file_cache();
+----
+true
+
+# local files are not copied to the cache directory
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/efc_directory/*');
+----
+0
+
+statement ok
+RESET external_file_cache_directory;
+
+query I
+SELECT sum(i) FROM '{TEST_DIR}/efc_directory.parquet';
+----
+4999950000
