@@ -154,7 +154,7 @@ static void BindDistinctOrderKeys(ClientContext &context, const BoundAggregateEx
 		auto &child = *aggregate.GetChildren()[i];
 		arguments.emplace_back(child);
 		has_collation |= !Expression::Equals(child, *set.keys[i]);
-		// The binder may already have wrapped the argument in one or more collation functions.
+		// Follow binder-applied comparison functions and casts that preserve equality distinctions.
 		auto input = optional_ptr<Expression>(child);
 		while (input->GetExpressionClass() == ExpressionClass::BOUND_FUNCTION) {
 			auto &call = input->Cast<BoundFunctionExpression>();
