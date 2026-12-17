@@ -1008,6 +1008,9 @@ TEST_CASE("Arena pressure still exports when the reservation cannot grow enough"
 		REQUIRE(local.spilling);
 		REQUIRE_FALSE((local.contribution->exported_bytes == 0));
 		REQUIRE(ht.GetAggregateAllocator()->AllocationSize() == 0);
+		// The released arena leaves the sink-wide total right away
+		REQUIRE(local.counted_arena_size == 0);
+		REQUIRE(global.total_arena_size.load() == 0);
 		fixture.Combine(0);
 		// Each round appended the payload to every group
 		string aggregate;
@@ -1152,6 +1155,31 @@ TEST_CASE("The arena budget leaves room for other operators' reservations", "[ra
 	other->SetRemainingSizeAndUpdateReservation(fixture.con.context->GetContext(), base_budget / 2);
 	REQUIRE(other->GetReservation() > 0);
 	REQUIRE(global.ArenaBudget() + other->GetReservation() <= base_budget);
+	// Retained arenas also leave the database share that the declarations already shrank
+	const auto foreign_budget = global.ArenaBudget();
+	const auto retained = base_budget / 8;
+	global.retained_arena_size += retained;
+	REQUIRE(global.ArenaBudget() < foreign_budget);
+	global.retained_arena_size -= retained;
+	other.reset();
+	fixture.Combine(0);
+	REQUIRE(fixture.ScanGroupCount() == STANDARD_VECTOR_SIZE);
+}
+
+TEST_CASE("Declarations that fit the database leave an operator-limited budget unchanged", "[radix_ht_sink]") {
+	RadixSinkFixture fixture("1GB", true);
+	REQUIRE_NO_FAIL(fixture.con.Query("SET operator_memory_limit='256MB'"));
+	fixture.global.reset();
+	fixture.global = fixture.radix->GetGlobalSinkState(*fixture.con.context);
+	auto &global = fixture.Global();
+	fixture.Keys(0, STANDARD_VECTOR_SIZE);
+	fixture.Sink();
+	const auto base_budget = global.ArenaBudget();
+	// Another operator declares a whole operator limit, which still fits the database beside this sink
+	auto &context = fixture.con.context->GetContext();
+	auto other = TemporaryMemoryManager::Get(context).Register(context);
+	other->SetRemainingSize(global.memory_limit);
+	REQUIRE(global.ArenaBudget() == base_budget);
 	other.reset();
 	fixture.Combine(0);
 	REQUIRE(fixture.ScanGroupCount() == STANDARD_VECTOR_SIZE);
@@ -1192,6 +1220,15 @@ TEST_CASE("Concurrent finalizes charge their retained-arena share against the gr
 	const auto any_combining = global.finalize_done.load() < global.partitions.size();
 	const auto staging = any_combining ? global.RetainedArenaShare() : idx_t(0);
 	REQUIRE(threads <= MaxValue<idx_t>(usable / (global.max_partition_size + staging), 1));
+	// Partitions as large as the limit fit one at a time, so only one partition's need stays declared
+	REQUIRE(global.partitions.size() > 1);
+	global.max_partition_size = global.memory_limit;
+	REQUIRE(fixture.radix->MaxThreads(*fixture.global) == 1);
+	REQUIRE(global.temporary_memory_state->GetRemainingSize() == retained + global.max_partition_size + staging);
+	// Once every partition is finalized, nothing copies the retained arenas any more
+	global.finalize_done = global.partitions.size();
+	REQUIRE(fixture.radix->MaxThreads(*fixture.global) == 1);
+	REQUIRE(global.temporary_memory_state->GetRemainingSize() == retained + global.max_partition_size);
 }
 
 TEST_CASE("The arena budget leaves room for the sinks' own rows", "[radix_ht_sink]") {
@@ -1210,6 +1247,23 @@ TEST_CASE("The arena budget leaves room for the sinks' own rows", "[radix_ht_sin
 	global.total_row_size = 2048;
 	REQUIRE(small_rows_budget == global.ArenaBudget() + 1024);
 	global.total_row_size = saved_rows;
+	fixture.Combine(0);
+	REQUIRE(fixture.ScanGroupCount() == STANDARD_VECTOR_SIZE);
+}
+
+TEST_CASE("The arena budget leaves room for an export batch per thread", "[radix_ht_sink]") {
+	RadixSinkFixture fixture("1GB", true);
+	auto &global = fixture.Global();
+	auto &client = fixture.con.context->GetContext();
+	fixture.Keys(0, STANDARD_VECTOR_SIZE);
+	fixture.Sink();
+	auto &memory_state = *global.temporary_memory_state;
+	memory_state.SetRemainingSizeAndUpdateReservation(client, 128ULL << 20);
+	const auto small_grant_budget = global.ArenaBudget();
+	memory_state.SetRemainingSizeAndUpdateReservation(client, 512ULL << 20);
+	// A larger grant raises the thread limit, so each thread may stage a larger export batch
+	REQUIRE(global.GetThreadLimit() > (128ULL << 20) / global.number_of_threads);
+	REQUIRE(global.ArenaBudget() < small_grant_budget);
 	fixture.Combine(0);
 	REQUIRE(fixture.ScanGroupCount() == STANDARD_VECTOR_SIZE);
 }
@@ -1250,6 +1304,75 @@ TEST_CASE("Finished producers release their budget charges", "[radix_ht_sink]") 
 	REQUIRE(fixture.ScanGroupCount() == 1);
 }
 
+TEST_CASE("A combine exports its arena once the retained arenas leave no room for it", "[radix_ht_sink]") {
+	RadixSinkFixture fixture("256MB", true);
+	auto &global = fixture.Global();
+	auto &local = fixture.Local();
+	fixture.SetPayload(Value(string(2048, 'p')));
+	const idx_t rounds = 4 * 1024 * 1024 / (STANDARD_VECTOR_SIZE * 2048) + 1;
+	for (idx_t i = 0; i < rounds; i++) {
+		fixture.Keys(0, STANDARD_VECTOR_SIZE);
+		fixture.Sink();
+	}
+	REQUIRE(local.contribution->exported_bytes == 0);
+	const auto arena = local.ht->GetAggregateAllocator()->AllocationSize();
+	REQUIRE(global.ArenaBudget() > 4 * arena);
+	// Earlier producers retained arenas, so this arena fits beside the live arenas but not beside the retained ones
+	const auto retained = global.ArenaBudget() - 2 * arena;
+	global.retained_arena_size += retained;
+	REQUIRE(global.total_arena_size.load() <= global.ArenaBudget());
+	REQUIRE(retained + arena > global.ArenaBudget());
+	fixture.Combine(0);
+	global.retained_arena_size -= retained;
+	REQUIRE(global.contributions.back()->exported_bytes > 0);
+	REQUIRE(fixture.ScanGroupCount() == STANDARD_VECTOR_SIZE);
+}
+
+TEST_CASE("A retaining combine reserves the live arenas beside the retained ones", "[radix_ht_sink]") {
+	RadixSinkFixture fixture("1GB", true, LogicalType::VARCHAR, 3);
+	auto &global = fixture.Global();
+	fixture.SetPayload(Value(string(2048, 'p')));
+	const idx_t rounds = 16 * 1024 * 1024 / (STANDARD_VECTOR_SIZE * 2048) + 1;
+	for (idx_t i = 0; i < 3 * rounds; i++) {
+		fixture.Keys(0, STANDARD_VECTOR_SIZE);
+		fixture.Sink(0);
+	}
+	for (idx_t i = 0; i < rounds; i++) {
+		fixture.Keys(0, STANDARD_VECTOR_SIZE);
+		fixture.Sink(1);
+	}
+	fixture.Combine(1);
+	REQUIRE(global.retained_arena_size.load() > 0);
+	REQUIRE(global.total_arena_size.load() > 2 * global.retained_arena_size.load());
+	// Worker 0 still sinks, so the minimum covers its live arena, the retained one and the sink's own floor
+	REQUIRE(global.temporary_memory_state->GetMinimumReservation() >=
+	        global.total_arena_size.load() + global.retained_arena_size.load() + global.minimum_reservation.load());
+	fixture.Combine(0);
+	REQUIRE(fixture.ScanGroupCount() == STANDARD_VECTOR_SIZE);
+}
+
+TEST_CASE("A reset sink counts its sizes from zero again", "[radix_ht_sink]") {
+	RadixSinkFixture fixture("256MB", true, LogicalType::VARCHAR, 2);
+	auto &global = fixture.Global();
+	fixture.SetPayload(Value(string(2048, 'p')));
+	fixture.Keys(0, STANDARD_VECTOR_SIZE);
+	fixture.Sink(0);
+	REQUIRE(global.total_arena_size.load() > 0);
+	// The iteration ends before this worker combines, then the sink is reset for the next one
+	fixture.radix->ResetGlobalSinkState(*fixture.con.context, *fixture.global, 2);
+	fixture.radix->ResetLocalSinkState(fixture.context, *fixture.global, *fixture.locals[0]);
+	REQUIRE(global.total_arena_size.load() == 0);
+	REQUIRE(global.total_arena_step.load() == 0);
+	REQUIRE(global.total_row_size.load() == 0);
+	REQUIRE(global.live_sinkers.load() == 0);
+	fixture.Sink(0);
+	auto &local = fixture.Local(0);
+	REQUIRE(global.total_arena_size.load() == local.counted_arena_size);
+	REQUIRE(global.total_row_size.load() == local.counted_row_size);
+	fixture.Combine(0);
+	REQUIRE(fixture.ScanGroupCount() == STANDARD_VECTOR_SIZE);
+}
+
 TEST_CASE("Arena pressure keeps states resident without temporary storage", "[radix_ht_sink]") {
 	RadixSinkFixture fixture("64MB", true);
 	REQUIRE_NO_FAIL(fixture.con.Query("SET temp_directory=''"));
@@ -1264,7 +1387,11 @@ TEST_CASE("Arena pressure keeps states resident without temporary storage", "[ra
 	REQUIRE_FALSE(global.StatePressureExceeded(local));
 	global.total_arena_size -= bump;
 	REQUIRE(local.contribution->exported_bytes == 0);
+	// Neither does the combine, even when the retained arenas leave it no room
+	global.retained_arena_size += bump;
 	fixture.Combine(0);
+	global.retained_arena_size -= bump;
+	REQUIRE(global.contributions.back()->exported_bytes == 0);
 	REQUIRE(fixture.ScanGroupCount() == STANDARD_VECTOR_SIZE);
 }
 
@@ -1282,6 +1409,20 @@ TEST_CASE("Arena demand anticipates another chunk of wide per-chunk growth", "[r
 	local.last_arena_delta = global.ArenaBudget();
 	REQUIRE(global.StatePressureExceeded(local));
 	local.last_arena_delta = saved_delta;
+	fixture.Combine(0);
+	REQUIRE(fixture.ScanGroupCount() == STANDARD_VECTOR_SIZE);
+}
+
+TEST_CASE("The counted next step covers a chunk that grew the arena by more than one block", "[radix_ht_sink]") {
+	RadixSinkFixture fixture("1GB", true);
+	auto &local = fixture.Local();
+	auto &global = fixture.Global();
+	fixture.SetPayload(Value(string(2 * ArenaAllocator::ARENA_ALLOCATOR_MAX_CAPACITY / STANDARD_VECTOR_SIZE, 'p')));
+	fixture.Keys(0, STANDARD_VECTOR_SIZE);
+	fixture.Sink();
+	REQUIRE(local.contribution->exported_bytes == 0);
+	REQUIRE(local.last_arena_delta > ArenaAllocator::ARENA_ALLOCATOR_MAX_CAPACITY);
+	REQUIRE(global.total_arena_step.load() >= local.last_arena_delta);
 	fixture.Combine(0);
 	REQUIRE(fixture.ScanGroupCount() == STANDARD_VECTOR_SIZE);
 }
