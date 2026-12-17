@@ -708,6 +708,29 @@ optional_ptr<CatalogEntry> CatalogSet::GetEntry(ClientContext &context, const Id
 	return GetEntry(catalog.GetCatalogTransaction(context), name);
 }
 
+bool CatalogSet::GetEntry(CatalogTransaction transaction, const Identifier &name,
+                          const std::function<void(CatalogEntry &)> &callback) {
+	for (idx_t attempt = 0; attempt < 2; attempt++) {
+		{
+			lock_guard<mutex> lock(catalog_lock);
+			auto entry_value = map.GetEntry(name);
+			if (entry_value) {
+				auto &current = GetEntryForTransaction(transaction, *entry_value);
+				if (current.deleted) {
+					return false;
+				}
+				callback(current);
+				return true;
+			}
+		}
+		// not in the map: create the default entry with this name (if any), which can unlock the catalog set
+		if (attempt == 0 && !GetEntry(transaction, name)) {
+			return false;
+		}
+	}
+	return false;
+}
+
 void CatalogSet::UpdateTimestamp(CatalogEntry &entry, transaction_t timestamp) {
 	entry.timestamp = timestamp;
 }

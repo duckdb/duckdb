@@ -232,13 +232,14 @@ callbacks:
 
       It receives what `[[file_system_open]]` takes: the path, the flags as a complete list, and the metadata
       accompanying the open. The context of the query opening the file is read from `info`. A file the engine shares
-      between clients, such as an attached database or its WAL, outlives the query that opens it: its open receives the
-      context of the client that opens it, which must not be kept past the open, and a callback that delegates uses
-      `[[vfs_info_get_file_system]]`. On success the callback attaches per-file state via `[[vfs_file_open_set_data]]`,
-      which every other file callback then receives, and reports any property of the file via
-      `[[vfs_file_open_set_property]]`. What the open learned about the file it reports through `out_metadata`. For a
-      file opened with `FILE_FLAG_APPEND` the engine learns where the end is from the size in that metadata, or from the
-      file "stat" callback.
+      between clients, such as an attached database, outlives the query that opens it: its open receives the context of
+      the client that opens it, which must not be kept past the open, and a callback that delegates uses
+      `[[vfs_info_get_file_system]]`. The WAL of an attached database is opened by no client, at its first write or as
+      it is replayed, so its open receives the context of the database. On success the callback attaches per-file state
+      via `[[vfs_file_open_set_data]]`, which every other file callback then receives, and reports any property of the
+      file via `[[vfs_file_open_set_property]]`. What the open learned about the file it reports through `out_metadata`.
+      For a file opened with `FILE_FLAG_APPEND` the engine learns where the end is from the size in that metadata, or
+      from the file "stat" callback.
 
       A failed open reports the reason through `err`. State attached before the failure is destroyed. Report a missing
       file as `ERROR_IO_FILE_NOT_FOUND`, which lets the engine give a precise error message, and lets callers that asked
@@ -1453,13 +1454,13 @@ functions:
       context: a call through it joins the connection's transaction, or runs in one of its own when there is none. That
       file system is for use outside the connection's queries: a callback of a query on the connection uses the file
       system of the context it receives instead. The open of a file the engine shares between clients, such as an
-      attached database or its WAL, receives the context of the client that opens it. The file outlives that client, so
-      the context, and anything borrowed from it, must not be kept past the open.
+      attached database, receives the context of the client that opens it. The file outlives that client, so the
+      context, and anything borrowed from it, must not be kept past the open.
 
       An operation that no client performs receives the context of the database, of scope `CONTEXT_SCOPE_INSTANCE` (see
-      `[[context_get_scope]]`): one through `[[vfs_info_get_file_system]]`, a claim, and every file callback, since the
-      engine does not yet pass a client to individual file operations. It reads the global settings and the committed
-      secrets, has no transaction, and is valid for as long as the registered file system is.
+      `[[context_get_scope]]`): one through `[[vfs_info_get_file_system]]`, a claim, the open of a WAL, and every file
+      callback, since the engine does not yet pass a client to individual file operations. It reads the global settings
+      and the committed secrets, has no transaction, and is valid for as long as the registered file system is.
 
       A call through the connection's context takes the connection's lock, which a query on the connection holds while
       it calls into the file system. A file system must therefore not hold a lock of its own across a call through the

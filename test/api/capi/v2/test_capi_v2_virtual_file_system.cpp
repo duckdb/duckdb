@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <functional>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <set>
 #include <string>
@@ -73,6 +74,9 @@ struct MemFs {
 	std::string open_secret_name = "absent";
 	// Whether the close and sync callbacks try what the context of the database instance they receive offers.
 	bool probe_instance_context = false;
+	// Whether a read keeps the context of the database instance it receives, which outlives the read.
+	bool keep_instance_context = false;
+	std::atomic<duckdb_v2_context_handle> instance_context {nullptr};
 
 	// Latched by the callbacks.
 	std::string last_open_path;
@@ -92,11 +96,20 @@ struct MemFs {
 		std::atomic<int> refused_client_calls {0};
 		std::atomic<int> secrets_found {0};
 		std::atomic<int> connection_secrets_found {0};
+		// Set while the database shuts down, to tell the probes of its closing checkpoint from earlier ones.
+		std::atomic<bool> shutting_down {false};
+		std::atomic<int> shutdown_probes {0};
+		std::atomic<int> shutdown_failed_calls {0};
+		std::atomic<int> shutdown_secrets_found {0};
 		std::mutex lock;
 		std::string setting;
+		std::string shutdown_setting;
+		std::string last_error;
 	} instance_probe;
-	// Every path an open for writing was given a context for.
+	// Every path an open for writing was given the context of a connection for.
 	std::set<std::string> written_with_context;
+	// Every path an open for writing was given the context of the database instance for.
+	std::set<std::string> written_with_instance_context;
 	std::string last_open_value;
 	std::map<std::string, idx_t> listed_sizes; // path -> size a listing reported at open
 
@@ -176,7 +189,11 @@ void NoStateInit(duckdb_v2_context_handle, void *, duckdb_v2_context_state_handl
 // Tries what a context of the database instance offers, latching what worked into the file system.
 void ProbeInstanceContext(MemFs &fs, duckdb_v2_vfs_info_handle info) {
 	auto &probe = fs.instance_probe;
+	bool shutting_down = probe.shutting_down;
 	probe.probes++;
+	if (shutting_down) {
+		probe.shutdown_probes++;
+	}
 	duckdb_v2_error_info_handle err = nullptr;
 	duckdb_v2_context_handle context = nullptr;
 	if (duckdb_v2_vfs_info_try_get_context(info, &context, &err) != DUCKDB_V2_ERROR_NONE ||
@@ -205,16 +222,28 @@ void ProbeInstanceContext(MemFs &fs, duckdb_v2_vfs_info_handle info) {
 		idx_t length = 0;
 		if (duckdb_v2_value_to_string(value, text, sizeof(text), &length, nullptr) == DUCKDB_V2_ERROR_NONE) {
 			std::lock_guard<std::mutex> guard(probe.lock);
-			probe.setting = std::string(text, length);
+			(shutting_down ? probe.shutdown_setting : probe.setting) = std::string(text, length);
 		}
 	}
 	duckdb_v2_value_destroy(&value);
-	duckdb_v2_error_info_destroy(&err);
 	if (!ok) {
 		probe.failed_calls++;
+		if (shutting_down) {
+			probe.shutdown_failed_calls++;
+		}
+		const char *text = nullptr;
+		idx_t length = 0;
+		if (err && duckdb_v2_error_info_get_text(err, &text, &length) == DUCKDB_V2_ERROR_NONE) {
+			std::lock_guard<std::mutex> guard(probe.lock);
+			probe.last_error = std::string(text, length);
+		}
 	}
+	duckdb_v2_error_info_destroy(&err);
 	if (HasSecret(context, "vfs_temporary")) {
 		probe.secrets_found++;
+		if (shutting_down) {
+			probe.shutdown_secrets_found++;
+		}
 	}
 	if (HasSecret(context, "vfs_connection")) {
 		probe.connection_secrets_found++;
@@ -341,6 +370,11 @@ void MemOpen(duckdb_v2_vfs_info_handle info, duckdb_v2_vfs_file_open_info_handle
 	if (context && (write || append)) {
 		fs.written_with_context.insert(path);
 	}
+	duckdb_v2_context_handle any_context = nullptr;
+	duckdb_v2_vfs_info_try_get_context(info, &any_context, err);
+	if (ScopeOf(any_context) == DUCKDB_V2_CONTEXT_SCOPE_INSTANCE && (write || append)) {
+		fs.written_with_instance_context.insert(path);
+	}
 	fs.last_open_value = value ? Render(value) : "";
 	if (listed_size_known) {
 		fs.listed_sizes[path] = listed_size;
@@ -409,6 +443,9 @@ void MemReadAt(duckdb_v2_vfs_info_handle info, duckdb_v2_vfs_file_read_at_info_h
 	if (user_data != &fs || ScopeOf(context) != DUCKDB_V2_CONTEXT_SCOPE_INSTANCE) {
 		VfsFail(err, DUCKDB_V2_ERROR_IO_GENERAL, "mem: unexpected info in a file callback");
 		return;
+	}
+	if (fs.keep_instance_context) {
+		fs.instance_context = context;
 	}
 	std::lock_guard<std::mutex> guard(fs.lock);
 	if (location != handle.read_end) {
@@ -1296,9 +1333,12 @@ TEST_CASE("V2 virtual file system: a file shared between clients is opened with 
 	REQUIRE(rows == std::vector<std::string> {"1010"});
 	ExecSQL(fx.conn, "DETACH d");
 
-	// The database and its WAL outlive the client that opened them, but their opens saw the client that opened them.
+	// The database outlives the client that opened it, but its open saw that client.
 	REQUIRE(mem.files.count("mem://shared.duckdb") == 1);
 	REQUIRE(mem.written_with_context.count("mem://shared.duckdb") == 1);
+	// No client opens the WAL: it is opened at its first write, with the context of the database instance.
+	REQUIRE(mem.written_with_instance_context.count("mem://shared.duckdb.wal") == 1);
+	REQUIRE(mem.written_with_context.count("mem://shared.duckdb.wal") == 0);
 	// A file a query writes is opened with the query's context.
 	ExecSQL(fx.conn, "COPY (SELECT 1 AS i) TO 'mem://out/c.csv'");
 	REQUIRE(mem.written_with_context.count("mem://out/c.csv") == 1);
@@ -1359,22 +1399,23 @@ TEST_CASE("V2 virtual file system: the open of an attached database sees the sec
 
 TEST_CASE("V2 virtual file system: a file callback receives the context of the database instance", "[capi_v2][vfs]") {
 	MemFs mem;
-	EnvFixture fx;
+	auto fx = std::unique_ptr<EnvFixture>(new EnvFixture());
+	auto conn = fx->conn;
 	mem.probe_instance_context = true;
-	RegisterMemFs(fx.conn, mem);
-	ExecSQL(fx.conn, "SET GLOBAL default_null_order = 'nulls_first'");
-	ExecSQL(fx.conn, "SET SESSION default_null_order = 'nulls_last'");
-	ExecSQL(fx.conn, "SET enable_logging = true");
-	ExecSQL(fx.conn, "CREATE TEMPORARY SECRET vfs_temporary (TYPE http, SCOPE 'mem://')");
-	ExecSQL(fx.conn, "CREATE SECRET vfs_connection IN connection (TYPE http, SCOPE 'mem://')");
+	RegisterMemFs(conn, mem);
+	ExecSQL(conn, "SET GLOBAL default_null_order = 'nulls_first'");
+	ExecSQL(conn, "SET SESSION default_null_order = 'nulls_last'");
+	ExecSQL(conn, "SET enable_logging = true");
+	ExecSQL(conn, "CREATE TEMPORARY SECRET vfs_temporary (TYPE http, SCOPE 'mem://')");
+	ExecSQL(conn, "CREATE SECRET vfs_connection IN connection (TYPE http, SCOPE 'mem://')");
 	// The database file is synced on a checkpoint and closed on DETACH, with no client performing either.
-	ExecSQL(fx.conn, "ATTACH 'mem://instance.duckdb' AS d");
-	ExecSQL(fx.conn, "CREATE TABLE d.t AS SELECT 42 AS i");
-	ExecSQL(fx.conn, "CHECKPOINT d");
-	ExecSQL(fx.conn, "DETACH d");
-	mem.probe_instance_context = false;
+	ExecSQL(conn, "ATTACH 'mem://instance.duckdb' AS d");
+	ExecSQL(conn, "CREATE TABLE d.t AS SELECT 42 AS i");
+	ExecSQL(conn, "CHECKPOINT d");
+	ExecSQL(conn, "DETACH d");
 
 	auto &probe = mem.instance_probe;
+	INFO(probe.last_error);
 	REQUIRE(probe.probes >= 2);
 	REQUIRE(probe.not_instance == 0);
 	REQUIRE(probe.failed_calls == 0);
@@ -1386,18 +1427,181 @@ TEST_CASE("V2 virtual file system: a file callback receives the context of the d
 	duckdb_v2_value_handle global_value = nullptr;
 	DUCKDB_V2_SETTING_SCOPE scope = DUCKDB_V2_SETTING_SCOPE_DEFAULT;
 	auto setting = std::string_view("default_null_order");
-	REQUIRE(duckdb_v2_config_get_option_value(fx.instance_config, setting.data(), setting.size(), &global_value, &scope,
-	                                          nullptr) == DUCKDB_V2_ERROR_NONE);
-	REQUIRE(probe.setting == Render(global_value));
+	REQUIRE(duckdb_v2_config_get_option_value(fx->instance_config, setting.data(), setting.size(), &global_value,
+	                                          &scope, nullptr) == DUCKDB_V2_ERROR_NONE);
+	auto global_setting = Render(global_value);
 	duckdb_v2_value_destroy(&global_value);
-	auto session = VfsQueryStrings(fx.conn, "SELECT current_setting('default_null_order')");
+	REQUIRE(probe.setting == global_setting);
+	auto session = VfsQueryStrings(conn, "SELECT current_setting('default_null_order')");
 	REQUIRE(session.size() == 1);
 	REQUIRE(probe.setting != session[0]);
 	// What it logged is attributed to no connection.
-	auto logged = VfsQueryStrings(fx.conn, "SELECT count(*) > 0 FROM duckdb_logs WHERE message = 'mem instance probe' "
-	                                       "AND scope = 'DATABASE'");
+	auto logged = VfsQueryStrings(conn, "SELECT count(*) > 0 FROM duckdb_logs WHERE message = 'mem instance probe' "
+	                                    "AND scope = 'DATABASE'");
 	REQUIRE(logged == std::vector<std::string> {"true"});
-	ExecSQL(fx.conn, "SET enable_logging = false");
+	ExecSQL(conn, "SET enable_logging = false");
+
+	// A database still attached as the instance shuts down is synced and closed by its closing checkpoint.
+	ExecSQL(conn, "ATTACH 'mem://shutdown.duckdb' AS s");
+	ExecSQL(conn, "CREATE TABLE s.t AS SELECT range AS i FROM range(1000)");
+	probe.shutting_down = true;
+	fx.reset();
+	INFO(probe.last_error);
+	REQUIRE(probe.shutdown_probes >= 1);
+	REQUIRE(probe.shutdown_failed_calls == 0);
+	REQUIRE(probe.shutdown_secrets_found == probe.shutdown_probes);
+	REQUIRE(probe.shutdown_setting == global_setting);
+	REQUIRE(probe.not_instance == 0);
+	REQUIRE(probe.refused_client_calls == probe.probes);
+}
+
+namespace {
+
+// The first scope of a secret, or "missing" for none.
+std::string FirstScopeOf(duckdb_v2_secret_handle secret) {
+	if (!secret) {
+		return "missing";
+	}
+	const char *scope = nullptr;
+	idx_t scope_length = 0;
+	if (duckdb_v2_secret_get_scope(secret, 0, &scope, &scope_length, nullptr) != DUCKDB_V2_ERROR_NONE) {
+		return "no scope";
+	}
+	return std::string(scope, scope_length);
+}
+
+// The first scope of the secret the context finds by name.
+std::string ScopeByName(duckdb_v2_context_handle context, std::string_view name) {
+	duckdb_v2_secret_handle secret = nullptr;
+	if (duckdb_v2_context_get_secret_by_name(context, name.data(), name.size(), &secret, nullptr) !=
+	    DUCKDB_V2_ERROR_NONE) {
+		return "error";
+	}
+	auto result = FirstScopeOf(secret);
+	duckdb_v2_secret_destroy(&secret);
+	return result;
+}
+
+// The first scope of the http secret the context finds for a path.
+std::string ScopeByPath(duckdb_v2_context_handle context, std::string_view path) {
+	duckdb_v2_secret_handle secret = nullptr;
+	auto type = std::string_view("http");
+	if (duckdb_v2_context_lookup_secret(context, path.data(), path.size(), type.data(), type.size(), &secret, nullptr,
+	                                    nullptr) != DUCKDB_V2_ERROR_NONE) {
+		return "error";
+	}
+	auto result = FirstScopeOf(secret);
+	duckdb_v2_secret_destroy(&secret);
+	return result;
+}
+
+// Registers the file system and returns the context of the database instance a read received.
+duckdb_v2_context_handle KeptInstanceContext(duckdb_v2_connection_handle conn, MemFs &mem) {
+	mem.keep_instance_context = true;
+	mem.files["mem://kept.csv"] = CSV_A;
+	RegisterMemFs(conn, mem);
+	VfsQueryStrings(conn, "SELECT count(*) FROM read_csv('mem://kept.csv')");
+	return mem.instance_context;
+}
+
+} // namespace
+
+TEST_CASE("V2 virtual file system: the context of the database instance sees the latest committed secrets",
+          "[capi_v2][vfs]") {
+	MemFs mem;
+	EnvFixture fx;
+	auto context = KeptInstanceContext(fx.conn, mem);
+	REQUIRE(context);
+	ExecSQL(fx.conn, "CREATE TEMPORARY SECRET s4 (TYPE http, SCOPE 'mem://p4a')");
+	// Another connection holds a transaction open, which keeps the versions it sees.
+	duckdb_v2_connection_handle reader = nullptr;
+	REQUIRE(duckdb_v2_connection_create(fx.instance, &reader, nullptr) == DUCKDB_V2_ERROR_NONE);
+	ExecSQL(reader, "BEGIN TRANSACTION");
+	REQUIRE(VfsQueryStrings(reader, "SELECT count(*) > 0 FROM duckdb_secrets()") == std::vector<std::string> {"true"});
+	REQUIRE(ScopeByName(context, "s4") == "mem://p4a");
+
+	ExecSQL(fx.conn, "CREATE OR REPLACE TEMPORARY SECRET s4 (TYPE http, SCOPE 'mem://p4b')");
+	REQUIRE(ScopeByName(context, "s4") == "mem://p4b");
+	REQUIRE(ScopeByPath(context, "mem://p4b/f") == "mem://p4b");
+	REQUIRE(ScopeByPath(context, "mem://p4a/f") == "missing");
+	ExecSQL(fx.conn, "CREATE TEMPORARY SECRET s4new (TYPE http, SCOPE 'mem://p4c')");
+	REQUIRE(ScopeByName(context, "s4new") == "mem://p4c");
+	REQUIRE(ScopeByPath(context, "mem://p4c/f") == "mem://p4c");
+	ExecSQL(fx.conn, "DROP TEMPORARY SECRET s4");
+	REQUIRE(ScopeByName(context, "s4") == "missing");
+	REQUIRE(ScopeByPath(context, "mem://p4b/f") == "missing");
+	// The open transaction still sees the secret as it was when it began.
+	REQUIRE(VfsQueryStrings(reader, "SELECT scope[1] FROM duckdb_secrets() WHERE name = 's4'") ==
+	        std::vector<std::string> {"mem://p4a"});
+
+	// A secret created in a transaction is seen once it commits.
+	ExecSQL(fx.conn, "BEGIN TRANSACTION");
+	ExecSQL(fx.conn, "CREATE TEMPORARY SECRET s4tx (TYPE http, SCOPE 'mem://p4d')");
+	REQUIRE(ScopeByName(context, "s4tx") == "missing");
+	REQUIRE(ScopeByPath(context, "mem://p4d/f") == "missing");
+	ExecSQL(fx.conn, "COMMIT");
+	REQUIRE(ScopeByName(context, "s4tx") == "mem://p4d");
+	REQUIRE(ScopeByPath(context, "mem://p4d/f") == "mem://p4d");
+
+	ExecSQL(reader, "COMMIT");
+	duckdb_v2_connection_destroy(&reader);
+}
+
+TEST_CASE("V2 virtual file system: secret lookups through the context of the database instance race commits",
+          "[capi_v2][vfs]") {
+	MemFs mem;
+	EnvFixture fx;
+	auto context = KeptInstanceContext(fx.conn, mem);
+	REQUIRE(context);
+	auto token = std::string(10000, 't');
+	auto create = "CREATE OR REPLACE TEMPORARY SECRET s5 (TYPE http, SCOPE 'mem://p5', BEARER_TOKEN '" + token + "')";
+
+	// A found secret is a complete copy: its token is intact.
+	std::atomic<bool> stop {false};
+	std::atomic<int> lookups {0};
+	std::atomic<int> broken {0};
+	auto check = [&](DUCKDB_V2_ERROR code, duckdb_v2_secret_handle &secret) {
+		if (code != DUCKDB_V2_ERROR_NONE) {
+			broken++;
+		} else if (secret) {
+			duckdb_v2_value_handle value = nullptr;
+			auto key = std::string_view("bearer_token");
+			if (duckdb_v2_secret_get_value(secret, key.data(), key.size(), &value, nullptr) != DUCKDB_V2_ERROR_NONE ||
+			    !value || Render(value) != token) {
+				broken++;
+			}
+			duckdb_v2_value_destroy(&value);
+		}
+		duckdb_v2_secret_destroy(&secret);
+	};
+	std::thread reader([&]() {
+		auto name = std::string_view("s5");
+		auto path = std::string_view("mem://p5/f");
+		auto type = std::string_view("http");
+		while (!stop) {
+			duckdb_v2_secret_handle secret = nullptr;
+			check(duckdb_v2_context_get_secret_by_name(context, name.data(), name.size(), &secret, nullptr), secret);
+			check(duckdb_v2_context_lookup_secret(context, path.data(), path.size(), type.data(), type.size(), &secret,
+			                                      nullptr, nullptr),
+			      secret);
+			lookups++;
+		}
+	});
+	for (int i = 0; i < 4000; i++) {
+		if (i % 4 == 3) {
+			ExecSQL(fx.conn, "DROP TEMPORARY SECRET IF EXISTS s5");
+		}
+		ExecSQL(fx.conn, create);
+	}
+	// Let the reader look up the final secret too.
+	auto seen = lookups.load();
+	while (lookups < seen + 2) {
+		std::this_thread::yield();
+	}
+	stop = true;
+	reader.join();
+	REQUIRE(broken == 0);
+	REQUIRE(ScopeByName(context, "s5") == "mem://p5");
 }
 
 TEST_CASE("V2 virtual file system: the profiler's output open can look up secrets", "[capi_v2][vfs]") {

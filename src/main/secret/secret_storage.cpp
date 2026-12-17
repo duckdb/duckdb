@@ -213,14 +213,12 @@ SecretMatch CatalogSetSecretStorage::LookupSecret(const string &path, const stri
 
 unique_ptr<SecretEntry> CatalogSetSecretStorage::GetSecretByName(const string &name,
                                                                  optional_ptr<CatalogTransaction> transaction) {
-	auto res = secrets->GetEntry(GetTransactionOrDefault(transaction), Identifier(name));
-
-	if (res) {
-		auto &cast_entry = res->Cast<SecretCatalogEntry>();
-		return make_uniq<SecretEntry>(*cast_entry.secret);
-	}
-
-	return nullptr;
+	// copy while the catalog set is locked: a reader without a client transaction does not keep the entry alive
+	unique_ptr<SecretEntry> result;
+	secrets->GetEntry(GetTransactionOrDefault(transaction), Identifier(name), [&](CatalogEntry &entry) {
+		result = make_uniq<SecretEntry>(*entry.Cast<SecretCatalogEntry>().secret);
+	});
+	return result;
 }
 
 void PersistentSecretFiles::Set(const Identifier &secret_name, const string &path) {

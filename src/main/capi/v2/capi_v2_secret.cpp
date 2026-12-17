@@ -532,8 +532,8 @@ DUCKDB_V2_ERROR duckdb_v2_secret_is_key_redacted(duckdb_v2_secret_handle secret,
 
 namespace {
 
-//! Runs `fn` on the secrets a context sees: those of its client's transaction, or for a context of the database those
-//! committed, in a system transaction.
+//! Runs `fn` on the secrets a context sees: those of its client's transaction, or for a context of the database the
+//! latest committed ones.
 template <class FN>
 void WithSecrets(CV2Context &ctx, FN fn) {
 	if (!ctx.client) {
