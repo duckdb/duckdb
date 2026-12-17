@@ -88,8 +88,6 @@ public:
 	block_id_t GetFreeBlockId() override;
 	//! Return the next free block id
 	block_id_t GetFreeBlockIdForCheckpoint() override;
-	//! Check the next free block id - but do not assign or allocate it
-	block_id_t PeekFreeBlockId() override;
 	//! Returns whether or not a specified block is the root block
 	bool IsRootBlock(MetaBlockPointer root) override;
 	//! Mark a block as included in a checkpoint
