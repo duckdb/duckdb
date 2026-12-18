@@ -1,0 +1,13 @@
+diff --git a/src/statement_generator.cpp b/src/statement_generator.cpp
+index 90e4319..f4f2f65 100644
+--- a/src/statement_generator.cpp
++++ b/src/statement_generator.cpp
+@@ -224,7 +224,7 @@ unique_ptr<DetachInfo> StatementGenerator::GenerateDetachInfo() {
+ std::string StatementGenerator::GetRandomAttachedDataBase() {
+ 	auto state = GetDatabaseState(context);
+ 	auto &st_name = *state->attached_databases[RandomValue(state->attached_databases.size())];
+-	auto name = st_name.name;
++	auto name = st_name.GetName();
+ 	return name.GetIdentifierName();
+ }
+ 
