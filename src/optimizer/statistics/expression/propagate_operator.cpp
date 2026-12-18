@@ -22,10 +22,14 @@ static bool ContainsThrowingVariantCast(const Expression &expr) {
 	return result;
 }
 
+//! Whether a child can be dropped from the plan based on its NULL statistics
+static bool CanDropChild(const Expression &child) {
+	return !child.IsVolatile() && !ContainsThrowingVariantCast(child);
+}
+
 //! Folding a NULL check removes its child from the plan
 static bool CanFoldNullCheck(const BoundOperatorExpression &expr) {
-	auto &child = *expr.GetChildren()[0];
-	return !child.IsVolatile() && !ContainsThrowingVariantCast(child);
+	return CanDropChild(*expr.GetChildren()[0]);
 }
 
 unique_ptr<BaseStatistics> StatisticsPropagator::PropagateExpression(BoundOperatorExpression &expr,
@@ -64,8 +68,8 @@ unique_ptr<BaseStatistics> StatisticsPropagator::PropagateExpression(BoundOperat
 			D_ASSERT(child_stats[i]);
 			if (!child_stats[i]->CanHaveNoNull()) {
 				// this child is always NULL, we can remove it from the coalesce
-				// UNLESS there is only one node remaining, or evaluating it has side effects
-				if (expr.GetChildren().size() > 1 && !expr.GetChildren()[i]->IsVolatile()) {
+				// UNLESS there is only one node remaining, or evaluating it has side effects or can throw
+				if (expr.GetChildren().size() > 1 && CanDropChild(*expr.GetChildren()[i])) {
 					expr.GetChildrenMutable().erase_at(i);
 					child_stats.erase_at(i);
 					i--;

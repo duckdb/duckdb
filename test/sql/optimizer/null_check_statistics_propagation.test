@@ -43,6 +43,28 @@ SELECT i::VARIANT IS NOT NULL FROM t;
 ----
 true
 
+# Neither does a COALESCE drop an always-NULL child that holds such a cast
+query II
+EXPLAIN SELECT coalesce(CASE WHEN s::VARIANT IS NULL THEN NULL::INT END, 7) FROM t;
+----
+physical_plan	<REGEX>:.*COALESCE.*
+
+query II
+EXPLAIN SELECT coalesce(invoke(lambda x: NULL::INT, s::VARIANT), 7) FROM t;
+----
+physical_plan	<REGEX>:.*COALESCE.*
+
+query I
+SELECT coalesce(invoke(lambda x: NULL::INT, s::VARIANT), 7) FROM t;
+----
+7
+
+# An always-NULL child without one is dropped
+query II
+EXPLAIN SELECT coalesce(CASE WHEN i::VARIANT IS NULL THEN NULL::INT END, 7) FROM t;
+----
+physical_plan	<REGEX>:.*Projections: 7.*
+
 # Other children are still folded
 query II
 EXPLAIN SELECT s IS NOT NULL FROM t;
