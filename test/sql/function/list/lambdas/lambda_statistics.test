@@ -194,3 +194,57 @@ query I
 SELECT nextval('seq');
 ----
 12
+
+# neither does a comparison that the statistics decide drop an operand with side effects
+query I
+SELECT list_transform([1, 2, 3], lambda x: (CASE WHEN nextval('seq') > 0 THEN 1 ELSE 2 END) > 0);
+----
+[true, true, true]
+
+query I
+SELECT nextval('seq');
+----
+16
+
+query I
+SELECT list_transform([1, 2, 3], lambda x: (CASE WHEN nextval('seq') > 0 THEN 1 ELSE 2 END) BETWEEN 0 AND 5);
+----
+[true, true, true]
+
+query I
+SELECT nextval('seq');
+----
+20
+
+query I
+SELECT (CASE WHEN nextval('seq') > 0 THEN 1 ELSE 2 END) > 0 FROM range(3);
+----
+true
+true
+true
+
+query I
+SELECT nextval('seq');
+----
+24
+
+# an invoke with side effects has no statistics that let an aggregate skip it
+query I
+SELECT count(invoke(lambda x: 1, nextval('seq'))) FROM range(3);
+----
+3
+
+query I
+SELECT nextval('seq');
+----
+28
+
+query I
+SELECT count(*) FILTER (WHERE invoke(lambda x: 1, nextval('seq')) > 0) FROM range(3);
+----
+3
+
+query I
+SELECT nextval('seq');
+----
+32

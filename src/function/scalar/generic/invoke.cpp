@@ -159,7 +159,12 @@ unique_ptr<BaseStatistics> LambdaInvokeStats(ClientContext &context, FunctionSta
 		arg_stats.push_back(input.child_stats[i].ToUnique());
 	}
 	auto capture_stats = LambdaFunctions::GetCaptureStats(input.child_stats[0]);
-	return input.TryPropagateLambdaStats(context, 0, std::move(arg_stats), std::move(capture_stats));
+	auto body_stats = input.TryPropagateLambdaStats(context, 0, std::move(arg_stats), std::move(capture_stats));
+	if (input.expr.IsVolatile()) {
+		// statistics can let the optimizer skip the call, which must not remove its side effects
+		return nullptr;
+	}
+	return body_stats;
 }
 
 LogicalType LambdaInvokeBindParameters(ClientContext &context, const vector<LogicalType> &function_child_types,
