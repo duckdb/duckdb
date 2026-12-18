@@ -52,6 +52,8 @@ public:
 	//===--------------------------------------------------------------------===//
 	SourceResultType MaterializeSortedRun(ExecutionContext &context, OperatorSourceInput &input) const;
 	unique_ptr<SortedRun> GetSortedRun(GlobalSourceState &global_state);
+	//! Materialize all runs single-threaded into one external SortedRun (for multi-level intermediate merges).
+	unique_ptr<SortedRun> MaterializeSingleSortedRun(ClientContext &context);
 
 private:
 	template <SortKeyType SORT_KEY_TYPE>
