@@ -696,25 +696,17 @@ struct UpdateRangeValidityResult {
 	idx_t result_offset;
 };
 
-static void FetchRangeValidity(optional_ptr<const SnapshotView> view, UpdateInfo &info, idx_t start, idx_t end,
-                               idx_t result_offset, Vector &result) {
+static void FetchRangeValidity(const SnapshotView &view, UpdateInfo &info, idx_t start, idx_t end, idx_t result_offset,
+                               Vector &result) {
 	UpdateRangeValidityResult validity_result(result, start, end, result_offset);
-	if (!view) {
-		validity_result.Apply(info);
-	} else {
-		FetchUpdatesInternal<bool>(*view, info, validity_result);
-	}
+	FetchUpdatesInternal<bool>(view, info, validity_result);
 }
 
 template <class T>
-static void TemplatedFetchRange(optional_ptr<const SnapshotView> view, UpdateInfo &info, idx_t start, idx_t end,
-                                idx_t result_offset, Vector &result) {
+static void TemplatedFetchRange(const SnapshotView &view, UpdateInfo &info, idx_t start, idx_t end, idx_t result_offset,
+                                Vector &result) {
 	UpdateRangeDataResult<T> data_result(result, start, end, result_offset);
-	if (!view) {
-		data_result.Apply(info);
-	} else {
-		FetchUpdatesInternal<T>(*view, info, data_result);
-	}
+	FetchUpdatesInternal<T>(view, info, data_result);
 }
 
 static UpdateSegment::fetch_range_function_t GetFetchRangeFunction(PhysicalType type) {
@@ -755,8 +747,8 @@ static UpdateSegment::fetch_range_function_t GetFetchRangeFunction(PhysicalType 
 	}
 }
 
-void UpdateSegment::FetchRangeInternal(optional_ptr<const SnapshotView> view, idx_t start_row, idx_t count,
-                                       Vector &result, idx_t result_offset) {
+void UpdateSegment::FetchRange(TransactionData transaction, idx_t start_row, idx_t count, Vector &result,
+                               idx_t result_offset) {
 	D_ASSERT(count > 0);
 	D_ASSERT(start_row <= column_data.count);
 	D_ASSERT(start_row + count <= column_data.count);
@@ -790,18 +782,9 @@ void UpdateSegment::FetchRangeInternal(optional_ptr<const SnapshotView> view, id
 		}
 		idx_t vector_result_offset =
 		    result_offset + ((vector_idx * STANDARD_VECTOR_SIZE) + start_in_vector) - start_row;
-		fetch_range_function(view, info, start_in_vector, end_in_vector, vector_result_offset, result);
+		fetch_range_function(transaction.view, info, start_in_vector, end_in_vector, vector_result_offset, result);
 		AddStringHeapReference(lock_handle, vector_idx, result);
 	}
-}
-
-void UpdateSegment::FetchCommittedRange(idx_t start_row, idx_t count, Vector &result) {
-	FetchRangeInternal(nullptr, start_row, count, result, 0);
-}
-
-void UpdateSegment::FetchRange(TransactionData transaction, idx_t start_row, idx_t count, Vector &result,
-                               idx_t result_offset) {
-	FetchRangeInternal(&transaction.view, start_row, count, result, result_offset);
 }
 
 //===--------------------------------------------------------------------===//
