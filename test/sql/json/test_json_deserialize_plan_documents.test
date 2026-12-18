@@ -1,0 +1,181 @@
+# name: test/sql/json/test_json_deserialize_plan_documents.test
+# description: json_deserialize_plan returns SQL with the rows of the serialized query and refuses malformed documents
+# group: [json]
+
+require json
+
+statement ok
+CREATE TABLE t AS SELECT i AS a, i % 7 AS g, (i * 3)::DOUBLE AS v FROM range(1000) r(i);
+
+statement ok
+CREATE TABLE u AS SELECT i AS g, 'n' || i AS name FROM range(7) r(i);
+
+# the exported SQL returns the rows of the serialized query
+statement ok
+SET VARIABLE exported = (SELECT json_deserialize_plan(json_serialize_plan('SELECT g, count(*) FROM t WHERE a > 10 GROUP BY g', optimize := true, resolve_bindings := false)).sql);
+
+query II
+SELECT * FROM query(getvariable('exported')) EXCEPT ALL SELECT g, count(*) FROM t WHERE a > 10 GROUP BY g;
+----
+
+query II
+SELECT g, count(*) FROM t WHERE a > 10 GROUP BY g EXCEPT ALL SELECT * FROM query(getvariable('exported'));
+----
+
+# unoptimized plan
+statement ok
+SET VARIABLE exported = (SELECT json_deserialize_plan(json_serialize_plan('SELECT g, sum(v) FROM t GROUP BY g', resolve_bindings := false)).sql);
+
+query II
+SELECT * FROM query(getvariable('exported')) EXCEPT ALL SELECT g, sum(v) FROM t GROUP BY g;
+----
+
+query II
+SELECT g, sum(v) FROM t GROUP BY g EXCEPT ALL SELECT * FROM query(getvariable('exported'));
+----
+
+# join, Top-N
+statement ok
+SET VARIABLE exported = (SELECT json_deserialize_plan(json_serialize_plan('SELECT u.name, sum(v) s FROM t JOIN u USING (g) WHERE a > 10 GROUP BY ALL ORDER BY s DESC LIMIT 3', optimize := true, resolve_bindings := false)).sql);
+
+query TR
+SELECT * FROM query(getvariable('exported')) EXCEPT ALL (SELECT u.name, sum(v) s FROM t JOIN u USING (g) WHERE a > 10 GROUP BY ALL ORDER BY s DESC LIMIT 3);
+----
+
+query TR
+(SELECT u.name, sum(v) s FROM t JOIN u USING (g) WHERE a > 10 GROUP BY ALL ORDER BY s DESC LIMIT 3) EXCEPT ALL SELECT * FROM query(getvariable('exported'));
+----
+
+# an edit of the document shows in the rows
+statement ok
+SET VARIABLE exported = (SELECT json_deserialize_plan(replace(json_serialize_plan('SELECT g FROM t WHERE a > 10', optimize := true, resolve_bindings := false)::VARCHAR, '"value":10', '"value":990')::JSON).sql);
+
+query I
+SELECT count(*) FROM query(getvariable('exported'));
+----
+9
+
+query I
+SELECT json_deserialize_plan(NULL::JSON) IS NULL;
+----
+true
+
+# a column of documents with NULLs in between
+statement ok
+CREATE TABLE docs AS SELECT i, CASE WHEN i % 3 = 0 THEN NULL ELSE json_serialize_plan('SELECT g FROM t WHERE a > ' || (i % 5), resolve_bindings := false) END AS plan FROM range(3000) r(i);
+
+query IIII
+SELECT count(*), count(plan), count(json_deserialize_plan(plan)), count(DISTINCT json_deserialize_plan(plan).sql) FROM docs;
+----
+3000	2000	2000	5
+
+query I
+SELECT count(*) FROM docs WHERE (plan IS NULL) <> (json_deserialize_plan(plan) IS NULL);
+----
+0
+
+# the fields describe one query
+statement error
+SELECT json_deserialize_plan(json_serialize_plan('SELECT 1; SELECT 2', resolve_bindings := false));
+----
+Parser Error: Error parsing json: expected one plan, found 2
+
+# resolved bindings are positions in the child's output and have no SQL form
+statement error
+SELECT json_deserialize_plan(json_serialize_plan('SELECT g, count(*) FROM t GROUP BY g', optimize := true));
+----
+Invalid Input Error: json_deserialize_plan: the plan holds resolved column references, which have no SQL form. Serialize it with resolve_bindings := false
+
+statement error
+SELECT json_deserialize_plan(json_serialize_plan('SELECT a FROM t'));
+----
+Serialize it with resolve_bindings := false
+
+# TRY catches what the exporter refuses
+query I
+SELECT TRY(json_deserialize_plan(json_serialize_plan('SELECT a FROM t'))) IS NULL;
+----
+true
+
+# the default keeps the resolved form
+query I
+SELECT json_serialize_plan('SELECT g FROM t', optimize := true) = json_serialize_plan('SELECT g FROM t', optimize := true, resolve_bindings := true);
+----
+true
+
+# the error of a failed serialization is thrown again
+statement error
+SELECT json_deserialize_plan(json_serialize_plan('SELECT * FROM does_not_exist'));
+----
+Parser Error: Error parsing json: catalog: Table with name does_not_exist does not exist!
+
+# TRY does not catch an error in the envelope of the document
+statement error
+SELECT TRY(json_deserialize_plan(json_serialize_plan('SELECT * FROM does_not_exist')));
+----
+Parser Error: Error parsing json: catalog
+
+# the stored error has to be text
+statement error
+SELECT json_deserialize_plan('{"error":true,"error_type":1,"error_message":"m"}');
+----
+Parser Error: Error parsing json, expected error property to contain 'error_type' and 'error_message'
+
+statement error
+SELECT json_deserialize_plan('{"error":true,"error_type":"t"}');
+----
+Parser Error: Error parsing json, expected error property to contain 'error_type' and 'error_message'
+
+statement error
+SELECT json_deserialize_plan('{"error":false,"plans":[]}');
+----
+Parser Error: Error parsing json: expected one plan, found 0
+
+statement error
+SELECT json_deserialize_plan('{"error":false}');
+----
+Parser Error: Error parsing json: no plans array
+
+statement error
+SELECT json_deserialize_plan('[1]');
+----
+Parser Error: Error parsing json: no plans array
+
+# a plan is an object
+statement error
+SELECT json_deserialize_plan('{"error":false,"plans":[0]}');
+----
+Parser Error: Error parsing json: the plan is not an object
+
+statement ok
+CREATE TABLE null_plan AS SELECT '{"plans":[null]}'::JSON AS plan;
+
+statement error
+SELECT TRY(json_deserialize_plan(plan)) FROM null_plan;
+----
+Parser Error: Error parsing json: the plan is not an object
+
+# the error leaves the database usable
+query I
+SELECT 42;
+----
+42
+
+statement error
+SELECT json_deserialize_plan('{"error":false,"plans":[{"type":"LOGICAL_GET"}]}');
+----
+table_index
+
+# the ordinality column of a scan lies within the columns of the table function
+statement error
+WITH scan AS (
+	SELECT json_extract(json_serialize_plan('SELECT * FROM duckdb_tables()', resolve_bindings := false), '$.plans[0].children[0]') AS plan
+)
+SELECT json_deserialize_plan(json_object('error', false, 'plans', json_array(json_merge_patch(plan, '{"ordinality_idx":1000000}'::JSON)))) FROM scan;
+----
+ordinality column at position 1000000
+
+statement error
+SELECT json_serialize_plan('SELECT 1', resolve_bindings := 1);
+----
+cannot be implicitly cast to BOOLEAN
