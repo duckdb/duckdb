@@ -130,6 +130,8 @@ private:
 
 	//! Return statistics from a constant value
 	unique_ptr<BaseStatistics> StatisticsFromValue(const Value &input);
+	//! Whether the type supports min/max statistics propagation through filters and joins
+	static bool SupportsFilterMinMax(const LogicalType &type);
 	//! The min/max of numeric statistics: the fixed-size types and the bignum_t tier of decimals
 	static bool HasNumericMinMax(const BaseStatistics &stats);
 	static Value NumericMin(const BaseStatistics &stats);
