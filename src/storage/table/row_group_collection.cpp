@@ -2,6 +2,7 @@
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/transaction/commit_state.hpp"
 
+#include "duckdb/common/array_ptr.hpp"
 #include "duckdb/common/serializer/binary_deserializer.hpp"
 #include "duckdb/common/thread.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
@@ -639,16 +640,19 @@ void RowGroupCollection::Fetch(TransactionData transaction, DataChunk &result, c
 		}
 		const idx_t run_count = pos - run_start;
 
-		// 3. bulk visibility check for the whole run.
-		idx_t visible_count = 0;
-		const_reference<SelectionVector> sel_for_fetch(*FlatVector::IncrementalSelectionVector());
-		if (state.fetch_type == FetchType::FORCE_FETCH) {
-			visible_count = run_count;
-		} else {
-			visible_count = current_row_group.Fetch(transaction, offsets, run_count, filter_sel);
+		// 3. Check visibility before looking up segments that a failed append may have truncated.
+		auto visible_count = state.fetch_type == FetchType::FORCE_FETCH
+		                         ? run_count
+		                         : current_row_group.Fetch(transaction, offsets, run_count, filter_sel);
+		if (state.pruning_filters && visible_count > 0) {
 			if (visible_count != run_count) {
-				sel_for_fetch = filter_sel;
+				// The visibility selection preserves input order, so compaction is safe in place.
+				for (idx_t i = 0; i < visible_count; i++) {
+					offsets[i] = offsets[filter_sel.get_index(i)];
+				}
 			}
+			visible_count =
+			    current_row_group.PruneFetchOffsets(state, row_start, array_ptr<idx_t>(offsets, visible_count));
 		}
 
 		if (visible_count == 0) {
@@ -656,9 +660,11 @@ void RowGroupCollection::Fetch(TransactionData transaction, DataChunk &result, c
 		}
 
 		// 4. bulk per-column fetch
+		const auto &sel = state.pruning_filters || visible_count == run_count
+		                      ? *FlatVector::IncrementalSelectionVector()
+		                      : filter_sel;
 		state.row_group = row_group;
-		current_row_group.FetchRows(transaction, state, column_ids, offsets, sel_for_fetch.get(), visible_count, result,
-		                            count);
+		current_row_group.FetchRows(transaction, state, column_ids, offsets, sel, visible_count, result, count);
 		count += visible_count;
 	}
 	result.SetChildCardinality(count);

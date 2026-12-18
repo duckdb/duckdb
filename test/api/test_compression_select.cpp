@@ -29,6 +29,59 @@
 
 using namespace duckdb;
 
+TEST_CASE("Fetch offset pruning requires the scan and stored logical types to match", "[storage][index]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE numbers AS SELECT i FROM range(10) t(i)"));
+	con.BeginTransaction();
+	auto &table =
+	    Catalog::GetEntry<TableCatalogEntry>(*con.context, QualifiedName(INVALID_CATALOG, DEFAULT_SCHEMA, "numbers"));
+	auto &column = table.GetStorage().GetRowGroupCollection()->GetRowGroup(0)->GetRawColumnData(0);
+	auto remaining = [&](const Value &cutoff) {
+		vector<StorageIndex> columns {StorageIndex(0)};
+		columns[0].SetType(cutoff.type());
+		auto filter = ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_GREATERTHAN, cutoff);
+		ScanFilter scan_filter(*con.context, ProjectionIndex(0), columns, *filter);
+		idx_t offset = 0;
+		auto kept = column.PruneFetchOffsets(con.context.get(), scan_filter, array_ptr<idx_t>(&offset, 1));
+		return kept.size();
+	};
+	REQUIRE(remaining(Value::BIGINT(100)) == 0);
+	REQUIRE(remaining(Value::DECIMAL(int64_t(10000), 18, 2)) == 1);
+	con.Commit();
+}
+
+TEST_CASE("ART fetch pruning skips rows truncated by a reverted append", "[storage][index]") {
+	DuckDB db(nullptr);
+	Connection con(db), reader(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t AS SELECT i % 10 AS k, i % 2 * 100 AS ts FROM range(1000) r(i)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE INDEX t_k ON t(k)"));
+
+	reader.BeginTransaction();
+	REQUIRE_NO_FAIL(reader.Query("SELECT count(*) FROM t"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO t SELECT * FROM t"));
+
+	// RevertAppend truncates the columns before lowering the row group count.
+	con.BeginTransaction();
+	auto &table =
+	    Catalog::GetEntry<TableCatalogEntry>(*con.context, QualifiedName(INVALID_CATALOG, DEFAULT_SCHEMA, "t"));
+	auto row_group = table.GetStorage().GetRowGroupCollection()->GetRowGroup(0);
+	for (idx_t c = 0; c < row_group->GetColumnCount(); c++) {
+		row_group->GetRawColumnData(c).RevertAppend(1000);
+	}
+	con.Commit();
+
+	// The reader's snapshot excludes the appended rows even though the index still references them.
+	const string query = "SELECT count(*) FROM t WHERE k = 1 AND ts > 50";
+	auto result = reader.Query(query);
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(CHECK_COLUMN(result, 0, {100}));
+	auto plan = reader.Query("EXPLAIN ANALYZE " + query);
+	REQUIRE_NO_FAIL(*plan);
+	REQUIRE_THAT(plan->Collection().GetValue(1, 0).ToString(), Catch::Contains("Index Scan"));
+	reader.Commit();
+}
+
 TEST_CASE("Sparse DICT_FSST filtering retains strings from an already decoded dictionary",
           "[storage][compression][dict_fsst]") {
 	if (STANDARD_VECTOR_SIZE < 128) {
