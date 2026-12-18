@@ -33,6 +33,16 @@ def test_enter_submits_line_whole(shell):
     result.check_stdout("agent received: status")
 
 
+def test_each_line_is_its_own_message(shell):
+    # two plain lines are two separate messages; without per-line submission the EOF flush
+    # would join them into one
+    test = agent_shell(shell)
+    result = test.run_raw(test.get_statements() + f"\n{CONNECT}\nhello\nworld\n")
+    result.check_stdout("agent received: hello")
+    result.check_stdout("agent received: world")
+    assert result.stdout.count("agent received:") == 2
+
+
 def test_quotes_are_characters(shell):
     test = agent_shell(shell)
     result = test.run_raw(test.get_statements() + f"\n{CONNECT}\nwhat's the time?\n")
