@@ -926,6 +926,39 @@ TEST_CASE("Map value construction (happy path)", "[capi]") {
 	duckdb_destroy_logical_type(&key_type);
 }
 
+TEST_CASE("Map value construction casts keys and values", "[capi]") {
+	auto key_type = duckdb_create_logical_type(DUCKDB_TYPE_BIGINT);
+	auto value_type = duckdb_create_logical_type(DUCKDB_TYPE_DOUBLE);
+	auto map_type = duckdb_create_map_type(key_type, value_type);
+
+	duckdb_value key_vals[] {duckdb_create_int32(1), duckdb_create_int64(2)};
+	duckdb_value value_vals[] {duckdb_create_int32(3), duckdb_create_double(4.5)};
+	auto map_value = duckdb_create_map_value(map_type, key_vals, value_vals, 2);
+	REQUIRE(map_value);
+	REQUIRE(duckdb_get_map_size(map_value) == 2);
+	auto map_text = duckdb_get_varchar(map_value);
+	REQUIRE(duckdb::string(map_text) == "{1=3.0, 2=4.5}");
+	duckdb_free(map_text);
+	auto key_val = duckdb_get_map_key(map_value, 0);
+	auto key_val_type = duckdb_get_value_type(key_val);
+	REQUIRE(duckdb_get_type_id(key_val_type) == DUCKDB_TYPE_BIGINT);
+	duckdb_destroy_value(&key_val);
+	duckdb_destroy_value(&map_value);
+
+	// keys that are equal once cast are duplicates
+	duckdb_value dup_keys[] {duckdb_create_int32(1), duckdb_create_int64(1)};
+	REQUIRE(duckdb_create_map_value(map_type, dup_keys, value_vals, 2) == nullptr);
+
+	for (idx_t i = 0; i < 2; i++) {
+		duckdb_destroy_value(&key_vals[i]);
+		duckdb_destroy_value(&value_vals[i]);
+		duckdb_destroy_value(&dup_keys[i]);
+	}
+	duckdb_destroy_logical_type(&map_type);
+	duckdb_destroy_logical_type(&value_type);
+	duckdb_destroy_logical_type(&key_type);
+}
+
 TEST_CASE("Map value construction (null map type)", "[capi]") {
 	duckdb::vector<duckdb_value> key_vals;
 	duckdb::vector<duckdb_value> value_vals;
@@ -1186,4 +1219,38 @@ TEST_CASE("C API struct with empty member names cannot bypass the storage versio
 	duckdb_destroy_value(&child_value);
 	duckdb_destroy_logical_type(&struct_type);
 	duckdb_destroy_logical_type(&child_type);
+}
+
+TEST_CASE("test_vector_types keeps the alias of a registered LIST or MAP type nested in a LIST or MAP", "[capi]") {
+	CAPITester tester;
+	REQUIRE(tester.OpenDatabase(nullptr));
+
+	auto integer = duckdb_create_logical_type(DUCKDB_TYPE_INTEGER);
+	auto list = duckdb_create_list_type(integer);
+	duckdb_logical_type_set_alias(list, "my_list");
+	REQUIRE(duckdb_register_logical_type(tester.connection, list, nullptr) == DuckDBSuccess);
+
+	auto result = tester.Query("SELECT count(*) FROM test_vector_types(NULL::my_list[])");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->Fetch<int64_t>(0, 0) == 11);
+	result = tester.Query("SELECT count(*) FROM test_vector_types(NULL::MAP(INTEGER, my_list))");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->Fetch<int64_t>(0, 0) == 8);
+
+	auto varchar = duckdb_create_logical_type(DUCKDB_TYPE_VARCHAR);
+	auto map = duckdb_create_map_type(integer, varchar);
+	duckdb_logical_type_set_alias(map, "my_map");
+	REQUIRE(duckdb_register_logical_type(tester.connection, map, nullptr) == DuckDBSuccess);
+	result = tester.Query("SELECT count(*) FROM test_vector_types(NULL::MAP(INTEGER, my_map))");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->Fetch<int64_t>(0, 0) == 8);
+	// the database stays usable
+	result = tester.Query("SELECT 42");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->Fetch<int32_t>(0, 0) == 42);
+
+	duckdb_destroy_logical_type(&map);
+	duckdb_destroy_logical_type(&varchar);
+	duckdb_destroy_logical_type(&list);
+	duckdb_destroy_logical_type(&integer);
 }

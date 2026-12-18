@@ -21,7 +21,46 @@ Value ConvertVectorToValue(vector<Value> set) {
 	if (set.empty()) {
 		return Value::LIST(LogicalType::BOOLEAN, std::move(set));
 	}
-	return Value::LIST(std::move(set));
+	// options can mix types, e.g. ('NA', 0) or (0, 2.0). Use the first value's type if every value casts to it.
+	auto &first_type = set[0].type();
+	if (first_type.id() != LogicalTypeId::SQLNULL) {
+		vector<Value> cast_set;
+		cast_set.reserve(set.size());
+		for (auto &val : set) {
+			auto cast_val = val.DefaultTryCastAs(first_type);
+			if (!cast_val) {
+				break;
+			}
+			cast_set.push_back(std::move(*cast_val));
+		}
+		if (cast_set.size() == set.size()) {
+			return Value::LIST(first_type, std::move(cast_set));
+		}
+	}
+	// otherwise use their common type, or VARCHAR if there is none
+	auto list_type = set[0].type();
+	for (idx_t i = 1; i < set.size(); i++) {
+		auto &type = set[i].type();
+		if (type == list_type || type.id() == LogicalTypeId::SQLNULL) {
+			continue;
+		}
+		if (list_type.id() == LogicalTypeId::SQLNULL) {
+			list_type = type;
+			continue;
+		}
+		LogicalType max_type;
+		if (!LogicalType::DefaultTryGetMaxLogicalTypeUnchecked(list_type, type, max_type)) {
+			list_type = LogicalType::VARCHAR;
+			break;
+		}
+		list_type = std::move(max_type);
+	}
+	for (auto &val : set) {
+		if (val.type() != list_type) {
+			val = val.DefaultCastAs(list_type);
+		}
+	}
+	return Value::LIST(list_type, std::move(set));
 }
 
 idx_t ParseBytesArg(Context &context, const Identifier &name, const Value &arg) {
