@@ -1,0 +1,107 @@
+# name: test/sql/copy/csv/copy_csv_return_stats.test
+# description: RETURN_STATS for COPY ... (FORMAT csv) reports the row count and byte size of every written file
+# group: [csv]
+
+statement ok
+SET threads=8;
+
+statement ok
+CREATE TABLE src AS SELECT i, i % 7 AS k, concat('"value", ', i) AS s, CASE WHEN i % 5 = 0 THEN NULL ELSE i * 1.5 END AS d FROM range(200000) t(i);
+
+# single file with a header
+statement ok
+CREATE TABLE stats_single AS WITH w AS (COPY src TO '{TEST_DIR}/csv_stats_single.csv' (FORMAT csv, RETURN_STATS)) FROM w;
+
+query IIII
+SELECT count(*), sum(count), (SELECT size FROM read_blob('{TEST_DIR}/csv_stats_single.csv')) = sum(file_size_bytes), (SELECT count(*) FROM read_csv('{TEST_DIR}/csv_stats_single.csv')) = sum(count) FROM stats_single;
+----
+1	200000	true	true
+
+# CSV has no footer and no column statistics
+query II
+SELECT footer_size_bytes IS NULL, cardinality(column_statistics) FROM stats_single;
+----
+true	0
+
+# without a header
+statement ok
+CREATE TABLE stats_noheader AS WITH w AS (COPY src TO '{TEST_DIR}/csv_stats_noheader.csv' (FORMAT csv, HEADER false, RETURN_STATS)) FROM w;
+
+query III
+SELECT sum(count), (SELECT size FROM read_blob('{TEST_DIR}/csv_stats_noheader.csv')) = sum(file_size_bytes), (SELECT count(*) FROM read_csv('{TEST_DIR}/csv_stats_noheader.csv', header = false)) = sum(count) FROM stats_noheader;
+----
+200000	true	true
+
+# compressed output reports the compressed size on disk
+statement ok
+CREATE TABLE stats_gzip AS WITH w AS (COPY src TO '{TEST_DIR}/csv_stats_gzip.csv.gz' (FORMAT csv, COMPRESSION gzip, RETURN_STATS)) FROM w;
+
+query IIII
+SELECT sum(count), (SELECT size FROM read_blob('{TEST_DIR}/csv_stats_gzip.csv.gz')) = sum(file_size_bytes), sum(file_size_bytes) < (SELECT sum(file_size_bytes) FROM stats_single), (SELECT count(*) FROM read_csv('{TEST_DIR}/csv_stats_gzip.csv.gz')) = sum(count) FROM stats_gzip;
+----
+200000	true	true	true
+
+# an empty result writes only the header
+statement ok
+CREATE TABLE stats_empty AS WITH w AS (COPY (FROM src LIMIT 0) TO '{TEST_DIR}/csv_stats_empty.csv' (FORMAT csv, RETURN_STATS)) FROM w;
+
+query III
+SELECT count, file_size_bytes, (SELECT size FROM read_blob('{TEST_DIR}/csv_stats_empty.csv')) = file_size_bytes FROM stats_empty;
+----
+0	8	true
+
+# in every multi-file mode, each file's row count and size must match what is on disk
+foreach preserve true false
+
+statement ok
+SET preserve_insertion_order={preserve};
+
+# rotation by size, ordered source
+statement ok
+CREATE OR REPLACE TABLE stats_multi AS WITH w AS (COPY (FROM src ORDER BY i) TO '{TEST_DIR}/csv_stats_rot_{preserve}' (FORMAT csv, FILE_SIZE_BYTES '500kB', RETURN_STATS)) FROM w;
+
+query IIII
+SELECT count(*) > 1, sum(s.count), count(*) FILTER (s.file_size_bytes = b.size) = count(*), count(*) FILTER (s.count = coalesce(r.c, 0)) = count(*)
+FROM stats_multi s
+JOIN read_blob('{TEST_DIR}/csv_stats_rot_{preserve}/*.csv') b ON parse_filename(b.filename) = parse_filename(s.filename)
+LEFT JOIN (SELECT parse_filename(filename) f, count(*) c FROM read_csv('{TEST_DIR}/csv_stats_rot_{preserve}/*.csv', filename = true) GROUP BY ALL) r ON r.f = parse_filename(s.filename);
+----
+true	200000	true	true
+
+# one file per thread
+statement ok
+CREATE OR REPLACE TABLE stats_multi AS WITH w AS (COPY src TO '{TEST_DIR}/csv_stats_pto_{preserve}' (FORMAT csv, PER_THREAD_OUTPUT, RETURN_STATS)) FROM w;
+
+query IIII
+SELECT count(*) >= 1, sum(s.count), count(*) FILTER (s.file_size_bytes = b.size) = count(*), count(*) FILTER (s.count = coalesce(r.c, 0)) = count(*)
+FROM stats_multi s
+JOIN read_blob('{TEST_DIR}/csv_stats_pto_{preserve}/*.csv') b ON parse_filename(b.filename) = parse_filename(s.filename)
+LEFT JOIN (SELECT parse_filename(filename) f, count(*) c FROM read_csv('{TEST_DIR}/csv_stats_pto_{preserve}/*.csv', filename = true) GROUP BY ALL) r ON r.f = parse_filename(s.filename);
+----
+true	200000	true	true
+
+# hive partitioning
+statement ok
+CREATE OR REPLACE TABLE stats_multi AS WITH w AS (COPY src TO '{TEST_DIR}/csv_stats_part_{preserve}' (FORMAT csv, PARTITION_BY (k), RETURN_STATS)) FROM w;
+
+query IIII
+SELECT count(*), sum(s.count), count(*) FILTER (s.file_size_bytes = b.size) = count(*), count(*) FILTER (s.count = coalesce(r.c, 0)) = count(*)
+FROM stats_multi s
+JOIN read_blob('{TEST_DIR}/csv_stats_part_{preserve}/*/*.csv') b ON b.filename = s.filename
+LEFT JOIN (SELECT filename f, count(*) c FROM read_csv('{TEST_DIR}/csv_stats_part_{preserve}/*/*.csv', filename = true, hive_partitioning = false) GROUP BY ALL) r ON r.f = s.filename;
+----
+7	200000	true	true
+
+# partitions, each rotated by size
+statement ok
+CREATE OR REPLACE TABLE stats_multi AS WITH w AS (COPY src TO '{TEST_DIR}/csv_stats_partrot_{preserve}' (FORMAT csv, PARTITION_BY (k), FILE_SIZE_BYTES '200kB', RETURN_STATS)) FROM w;
+
+query IIII
+SELECT count(*) > 7, sum(s.count), count(*) FILTER (s.file_size_bytes = b.size) = count(*), count(*) FILTER (s.count = coalesce(r.c, 0)) = count(*)
+FROM stats_multi s
+JOIN read_blob('{TEST_DIR}/csv_stats_partrot_{preserve}/*/*.csv') b ON b.filename = s.filename
+LEFT JOIN (SELECT filename f, count(*) c FROM read_csv('{TEST_DIR}/csv_stats_partrot_{preserve}/*/*.csv', filename = true, hive_partitioning = false) GROUP BY ALL) r ON r.f = s.filename;
+----
+true	200000	true	true
+
+endloop
