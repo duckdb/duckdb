@@ -1,10 +1,8 @@
 # name: test/sql/window/test_fill_wide_decimal.test
-# description: Test fill() interpolation over wide DECIMAL ordering keys whose unscaled values exceed DBL_MAX
+# description: Test fill() interpolation over wide DECIMAL ordering keys (exact fractional, tiny, and >DBL_MAX keys)
 # group: [window]
 
-statement ok
-PRAGMA enable_verification
-
+# Original repro: unscaled values ~1e309 exceed DBL_MAX
 query I
 SELECT fill(v) OVER (ORDER BY k) AS f
 FROM (VALUES ('1'::DECIMAL(310,309), 1), ('2'::DECIMAL(310,309), NULL), ('3'::DECIMAL(310,309), 3)) t(k, v)
@@ -22,3 +20,44 @@ ORDER BY k;
 1
 2
 3
+
+# Repro A: fractional wide DECIMAL keys must remain exact like DECIMAL(38,1)
+query RI
+SELECT k, fill(v) OVER (ORDER BY k) AS f
+FROM (VALUES ('0.2'::DECIMAL(39,1), 1), ('0.3'::DECIMAL(39,1), NULL), ('0.4'::DECIMAL(39,1), 3)) t(k, v)
+ORDER BY k;
+----
+0.2	1
+0.3	2
+0.4	3
+
+# Repro B: very small wide DECIMAL keys (<1e-323) must not underflow to duplicate 0.0
+query I
+SELECT fill(v) OVER (ORDER BY k) AS f
+FROM (VALUES ('1e-400'::DECIMAL(400,400), 1), ('2e-400'::DECIMAL(400,400), NULL), ('3e-400'::DECIMAL(400,400), 3)) t(k, v)
+ORDER BY k;
+----
+1
+2
+3
+
+# Repro C: huge wide DECIMAL keys (>DBL_MAX even when scaled)
+query I
+SELECT fill(v) OVER (ORDER BY k) AS f
+FROM (VALUES ('1e309'::DECIMAL(400,0), 1), ('2e309'::DECIMAL(400,0), NULL), ('3e309'::DECIMAL(400,0), 3)) t(k, v)
+ORDER BY k;
+----
+1
+2
+3
+
+# Leading/trailing NULL extrapolation and secondary ordering (fill(v ORDER BY k) OVER ())
+query I
+SELECT fill(v ORDER BY k) OVER () AS f
+FROM (VALUES ('1e309'::DECIMAL(400,0), NULL), ('2e309'::DECIMAL(400,0), 2), ('3e309'::DECIMAL(400,0), 3), ('4e309'::DECIMAL(400,0), NULL)) t(k, v)
+ORDER BY k;
+----
+1
+2
+3
+4

@@ -1392,26 +1392,12 @@ double LossyFillCast(uhugeint_t val) {
 	return d;
 }
 
-//! The bignum_t tier of decimals interpolates on the scaled value so wide scales do not overflow DOUBLE
-template <typename T>
-static double LossyFillOrderCast(WindowCursor &cursor, idx_t row_idx) {
-	return LossyFillCast<double>(cursor.GetCell<T>(0, row_idx));
-}
-
-template <>
-double LossyFillOrderCast<bignum_t>(WindowCursor &cursor, idx_t row_idx) {
-	const auto val = cursor.GetCell<bignum_t>(0, row_idx);
-	const auto &order_type = cursor.chunk.data[0].GetType();
-	const auto scale = order_type.id() == LogicalTypeId::DECIMAL ? DecimalType::GetScale(order_type) : 0;
-	return DecimalHelper<bignum_t>::ToDouble(val, scale);
-}
-
 template <typename T>
 static double FillSlopeFunc(WindowCursor &cursor, idx_t row_idx, idx_t prev_valid, idx_t next_valid) {
 	//	Cast everything to doubles immediately so we can interpolate backwards (x < x0)
-	const auto x = LossyFillOrderCast<T>(cursor, row_idx);
-	const auto x0 = LossyFillOrderCast<T>(cursor, prev_valid);
-	const auto x1 = LossyFillOrderCast<T>(cursor, next_valid);
+	const auto x = LossyFillCast<double>(cursor.GetCell<T>(0, row_idx));
+	const auto x0 = LossyFillCast<double>(cursor.GetCell<T>(0, prev_valid));
+	const auto x1 = LossyFillCast<double>(cursor.GetCell<T>(0, next_valid));
 
 	auto den = (x1 - x0);
 	if (den == 0) {
@@ -1423,6 +1409,43 @@ static double FillSlopeFunc(WindowCursor &cursor, idx_t row_idx, idx_t prev_vali
 		const auto scale = MaxValue(std::abs(x0), std::abs(x1));
 		num = x / scale - x0 / scale;
 		den = x1 / scale - x0 / scale;
+	}
+	return num / den;
+}
+
+//! The bignum_t tier of decimals computes exact unscaled differences and only applies a shared
+//! power-of-ten shift when either difference exceeds DOUBLE's finite range.
+template <>
+double FillSlopeFunc<bignum_t>(WindowCursor &cursor, idx_t row_idx, idx_t prev_valid, idx_t next_valid) {
+	StringHeap heap;
+	const auto x = cursor.GetCell<bignum_t>(0, row_idx);
+	const auto x0 = cursor.GetCell<bignum_t>(0, prev_valid);
+	const auto x1 = cursor.GetCell<bignum_t>(0, next_valid);
+
+	const BignumIntermediate start(x0);
+	const bignum_t neg_x0 {start.Negate(heap)};
+	const BignumIntermediate negated(neg_x0);
+
+	const bignum_t den_bn {BignumIntermediate::Add(heap, BignumIntermediate(x1), negated)};
+	if (DecimalHelper<bignum_t>::IsZero(den_bn)) {
+		// Duplicate X values, so pick the first.
+		return 0;
+	}
+	const bignum_t num_bn {BignumIntermediate::Add(heap, BignumIntermediate(x), negated)};
+	if (DecimalHelper<bignum_t>::IsZero(num_bn)) {
+		return 0;
+	}
+
+	auto den = DecimalHelper<bignum_t>::ToDouble(den_bn, 0);
+	auto num = DecimalHelper<bignum_t>::ToDouble(num_bn, 0);
+	if (!std::isfinite(den) || !std::isfinite(num)) {
+		// Each base-256 payload byte contributes at most log10(256) < 2.41 decimal digits (3-byte header)
+		const idx_t max_bytes = MaxValue<idx_t>(num_bn.data.GetSize(), den_bn.data.GetSize());
+		const idx_t payload_bytes = max_bytes > 3 ? max_bytes - 3 : 0;
+		const idx_t approx_digits = (payload_bytes * 241) / 100 + 1;
+		const uint16_t shift = approx_digits > 290 ? NumericCast<uint16_t>(approx_digits - 290) : 0;
+		num = DecimalHelper<bignum_t>::ToDouble(num_bn, shift);
+		den = DecimalHelper<bignum_t>::ToDouble(den_bn, shift);
 	}
 	return num / den;
 }
@@ -1518,6 +1541,9 @@ typedef void (*fill_interpolate_t)(Vector &result, idx_t i, WindowCursor &cursor
 
 template <typename T>
 static void FillInterpolateFunc(Vector &result, idx_t i, WindowCursor &cursor, idx_t lo, idx_t hi, double slope) {
+	if (!std::isfinite(slope)) {
+		return;
+	}
 	const auto y0 = cursor.GetCell<T>(0, lo);
 	const auto y1 = cursor.GetCell<T>(0, hi);
 	auto data = FlatVector::GetDataMutable<T>(result);
