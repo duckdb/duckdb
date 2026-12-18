@@ -1446,10 +1446,15 @@ static bool CanExtractScanFilterInputs(const Expression &expression, array_ptr<c
 
 void RemoveUnusedColumns::RegisterScanFilterColumns(LogicalGet &get, vector<ScanFilterExpression> &filter_expressions,
                                                     vector<unique_ptr<Expression>> &retained_columns) {
-	const bool preserve_filter_order = !get.CanReorderFilters();
+	const bool can_reorder_filters = get.CanReorderFilters();
+	const bool single_filter = get.table_filters.GetFilters().size() == 1;
 	get.table_filters.VisitFilters([&](const TableFilter &filter, array_ptr<const ProjectionIndex> columns) {
 		auto &expr_filter = ExpressionFilter::GetExpressionFilter(filter, "RemoveUnusedColumns::VisitGet");
-		if (!preserve_filter_order && get.function.pushdown_expression &&
+		// Rebinding one unary predicate preserves evaluation order unless it is split into conjuncts.
+		const bool can_rebind_filter =
+		    can_reorder_filters || (single_filter && columns.size() == 1 &&
+		                            expr_filter.expr->GetExpressionType() != ExpressionType::CONJUNCTION_AND);
+		if (can_rebind_filter && get.function.pushdown_expression &&
 		    !ExpressionFilter::IsPruningOnlyExpression(*expr_filter.expr) &&
 		    CanExtractScanFilterInputs(*expr_filter.expr, columns)) {
 			filter_expressions.emplace_back(expr_filter, expr_filter.ToExpression(get, columns));
