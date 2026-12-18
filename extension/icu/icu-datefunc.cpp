@@ -49,26 +49,36 @@ void ICUDateFunc::Bind(cxx::ScalarFunction::BindInput &input) {
 	input.SetBindData<BindData>(input.GetContext());
 }
 
-//! Whether -infinity lies between the bounds of the statistics of a timestamp
-static bool HoldsNegativeInfinity(const cxx::Stats &stats) {
-	auto value = stats.GetValue();
-	auto type = value.GetLogicalType();
-	std::optional<cxx::Value> min;
-	std::optional<cxx::Value> max;
-	for (idx_t i = 0; i < value.GetChildCount(); i++) {
-		auto name = type.GetStructChildName(i);
-		if (name == "min") {
-			min = value.GetChild(i);
-		} else if (name == "max") {
-			max = value.GetChild(i);
+std::optional<cxx::Value> ICUDateFunc::GetStatsField(const cxx::Value &stats, std::string_view name) {
+	auto type = stats.GetLogicalType();
+	std::optional<cxx::Value> field;
+	for (idx_t i = 0; i < stats.GetChildCount() && !field; i++) {
+		if (type.GetStructChildName(i) == name) {
+			field = stats.GetChild(i);
 		}
 	}
-	if (!min || !max || min->IsNull() || max->IsNull()) {
+	if (field && field->IsNull()) {
+		field.reset();
+	}
+	return field;
+}
+
+bool ICUDateFunc::TryGetTimestampBounds(const cxx::Stats &stats, int64_t &lo, int64_t &hi) {
+	auto value = stats.GetValue();
+	auto min = GetStatsField(value, "min");
+	auto max = GetStatsField(value, "max");
+	if (!min || !max) {
 		return false;
 	}
-	int64_t lo;
-	int64_t hi;
 	switch (min->GetLogicalType().GetTypeId()) {
+	case cxx::LogicalTypeId::TIMESTAMP:
+		lo = min->Get<timestamp_t>().micros;
+		hi = max->Get<timestamp_t>().micros;
+		break;
+	case cxx::LogicalTypeId::TIMESTAMP_NS:
+		lo = min->Get<timestamp_ns_t>().nanos;
+		hi = max->Get<timestamp_ns_t>().nanos;
+		break;
 	case cxx::LogicalTypeId::TIMESTAMP_TZ:
 		lo = min->Get<timestamp_tz_t>().micros;
 		hi = max->Get<timestamp_tz_t>().micros;
@@ -80,13 +90,19 @@ static bool HoldsNegativeInfinity(const cxx::Stats &stats) {
 	default:
 		return false;
 	}
+	return true;
+}
+
+bool ICUDateFunc::HoldsNegativeInfinity(int64_t lo, int64_t hi) {
 	return lo < hi && lo <= TIMESTAMP_NINFINITY && TIMESTAMP_NINFINITY <= hi;
 }
 
 void ICUDateFunc::PropagateFiniteMonotoneBounds(cxx::ScalarFunction::StatsInput &input) {
 	// -infinity gives NULL, and it can lie between the bounds of an argument
 	for (idx_t i = 0; i < input.GetArgCount(); i++) {
-		if (HoldsNegativeInfinity(input.GetArgStats(i))) {
+		int64_t lo;
+		int64_t hi;
+		if (TryGetTimestampBounds(input.GetArgStats(i), lo, hi) && HoldsNegativeInfinity(lo, hi)) {
 			return;
 		}
 	}
