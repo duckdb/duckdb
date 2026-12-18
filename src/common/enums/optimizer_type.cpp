@@ -74,6 +74,7 @@ static const DefaultOptimizerType internal_optimizer_types[] = {
     {"group_by_top_key", OptimizerType::GROUP_BY_TOP_KEY},
     {"constant_propagation", OptimizerType::CONSTANT_PROPAGATION},
     {"nearest_join_ranking", OptimizerType::NEAREST_JOIN_RANKING},
+    {"nearest_join_top_n", OptimizerType::NEAREST_JOIN_TOP_N},
     {nullptr, OptimizerType::INVALID}};
 
 string OptimizerTypeToString(OptimizerType type) {

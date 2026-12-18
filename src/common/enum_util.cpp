@@ -4927,7 +4927,7 @@ namespace {
 template <>
 struct EnumStringInfo<OptimizerType> {
 	static constexpr const char *NAME = "OptimizerType";
-	static constexpr uint32_t COUNT = 62;
+	static constexpr uint32_t COUNT = 63;
 	static const StringUtil::EnumStringLiteral *Values() {
 	static constexpr StringUtil::EnumStringLiteral values[] {
 		{ static_cast<uint32_t>(OptimizerType::INVALID), "INVALID" },
@@ -4991,7 +4991,8 @@ struct EnumStringInfo<OptimizerType> {
 		{ static_cast<uint32_t>(OptimizerType::MARK_JOIN_SIMPLIFIER), "MARK_JOIN_SIMPLIFIER" },
 		{ static_cast<uint32_t>(OptimizerType::GROUP_BY_TOP_KEY), "GROUP_BY_TOP_KEY" },
 		{ static_cast<uint32_t>(OptimizerType::CONSTANT_PROPAGATION), "CONSTANT_PROPAGATION" },
-		{ static_cast<uint32_t>(OptimizerType::NEAREST_JOIN_RANKING), "NEAREST_JOIN_RANKING" }
+		{ static_cast<uint32_t>(OptimizerType::NEAREST_JOIN_RANKING), "NEAREST_JOIN_RANKING" },
+		{ static_cast<uint32_t>(OptimizerType::NEAREST_JOIN_TOP_N), "NEAREST_JOIN_TOP_N" }
 	};
 	return values;
 	}

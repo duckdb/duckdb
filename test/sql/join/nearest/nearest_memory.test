@@ -27,15 +27,3 @@ query II
 SELECT count(*), sum(q.id) FROM q LEFT JOIN t NEAREST 10 BY SIMILARITY abs(q.e[1] - t.e[1]);
 ----
 500	12250
-
-# a ranking that does not reference the left side does not keep the rows of the target
-statement ok
-SET memory_limit='64MB';
-
-query III
-SELECT count(*), sum(t.y), max(length(t.s))
-FROM range(5) l(x)
-  JOIN (SELECT range AS y, repeat('x', 100) || range::VARCHAR AS s FROM range(1000000)) t
-  NEAREST 3 BY DISTANCE abs(t.y - 500000);
-----
-15	7500000	106

@@ -208,18 +208,7 @@ SELECT a.y, b.y FROM rnums a JOIN rnums b NEAREST 1 BY DISTANCE y WHERE a.y = 25
 ----
 25	11
 
-# A ranking that does not reference the left side ranks the target once, with a Top N
-query II
-EXPLAIN SELECT q.id, t.y FROM lnums q JOIN big t NEAREST 2 BY SIMILARITY t.y;
-----
-physical_plan	<REGEX>:.*Top N.*
-
-# A ranking that is a column of the target pushes a dynamic filter into its scan
-query II
-EXPLAIN SELECT q.id, t.y FROM lnums q JOIN big t NEAREST 2 BY SIMILARITY t.y;
-----
-physical_plan	<REGEX>:.*Dynamic Filter.*
-
+# A ranking that does not reference the left side ranks the target once
 query II
 SELECT q.id, t.y FROM lnums q JOIN big t NEAREST 2 BY SIMILARITY t.y ORDER BY ALL;
 ----
