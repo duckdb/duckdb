@@ -305,6 +305,8 @@ struct GlobalWriteCSVData : public GlobalFunctionData {
 			compressed_writer->Finish();
 		}
 		file_writer->Close();
+		lock_guard<mutex> guard(local_state_lock);
+		local_states.clear();
 	}
 
 private:

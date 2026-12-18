@@ -8,6 +8,7 @@ set(TEST_COMMON_MEMORY
     test_buffer_pool_reservation.cpp
     test_jemalloc_tcache.cpp
     test_temporary_memory_manager.cpp
+    test_batch_memory_manager.cpp
     test_tuple_data_allocation.cpp)
 set_source_files_properties(${TEST_COMMON_MEMORY} PROPERTIES UNITY_GROUP memory)
 
