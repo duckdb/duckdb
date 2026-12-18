@@ -1521,8 +1521,13 @@ SinkFinalizeType PhysicalHashJoin::Finalize(Pipeline &pipeline, Event &event, Cl
 			// Rows admitted by the other arm can still miss this join. Reuse the scan's tuple bitmap when possible.
 			ht.InitializeProbeFilter(estimated_probe_count, Value(), Value());
 		}
-	} else if (use_probe_filter) {
-		ht.InitializeProbeFilter(estimated_probe_count, Value(), Value());
+	} else {
+		if (sink.global_filter_state) {
+			filter_pushdown->FinalizeEmpty(*this);
+		}
+		if (use_probe_filter) {
+			ht.InitializeProbeFilter(estimated_probe_count, Value(), Value());
+		}
 	}
 	if (ht.ShouldBuildPrefixRangeFilter()) {
 		// Finalize merges the build lanes into one retained bitmap per filtered key.
