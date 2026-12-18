@@ -105,6 +105,7 @@ static yyjson_mut_val *SerializeJsonSelect(SelectStatement &select, yyjson_mut_d
 	JsonSerializer serializer(doc, info.skip_if_null, info.skip_if_empty, info.skip_if_default, options);
 	QuantifiedListJson context;
 	if (target.GetStorageVersionCompatibility() == StorageVersion::V2_0_0) {
+		QuantifiedListJson::Prepare(*select.node);
 		serializer.GetSerializationData().SetCustom(context);
 	}
 	select.Serialize(serializer);

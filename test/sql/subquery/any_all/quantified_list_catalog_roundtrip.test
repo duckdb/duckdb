@@ -81,6 +81,14 @@ SELECT * FROM (
 ) q
 
 statement ok
+CREATE VIEW quantifier_db.star_replace AS
+SELECT * REPLACE (i = ANY([5]) AS i) FROM source
+
+statement ok
+CREATE MACRO quantifier_db.qualified_replace() AS TABLE
+SELECT src.* REPLACE (i = ANY(NULL::INT[]) AS i) FROM quantifier_db.source AS src
+
+statement ok
 CHECKPOINT quantifier_db
 
 statement ok
@@ -88,6 +96,16 @@ DETACH quantifier_db
 
 statement ok
 ATTACH '{TEST_DIR}/quantified_list_catalog.db' AS quantifier_db
+
+query TI
+SELECT i, j FROM quantifier_db.star_replace
+----
+true	6
+
+query TI
+SELECT i, j FROM quantifier_db.qualified_replace()
+----
+NULL	6
 
 query T
 SELECT "(greatest(src.i, src.j) = ANY(SELECT unnest(CAST(NULL AS INTEGER[]))))"

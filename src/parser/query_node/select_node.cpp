@@ -12,6 +12,8 @@
 #include "duckdb/common/serializer/serializer.hpp"
 #include "duckdb/parser/tableref/subqueryref.hpp"
 
+#include <algorithm>
+
 namespace duckdb {
 
 SelectNode::SelectNode()
@@ -129,8 +131,9 @@ static bool ContainsColumnReference(const ParsedExpression &expr) {
 }
 
 Identifier SelectNode::ProjectionAlias(const ParsedExpression &expr) {
-	// COLUMNS derives its output names when the binder expands the projection.
-	if (expr.HasAlias() || !ContainsListQuantifier(expr) || ContainsInScope(expr, StarExpression::IsColumns)) {
+	// The binder names each expanded column separately.
+	if (expr.HasAlias() || StarExpression::IsStar(expr) || !ContainsListQuantifier(expr) ||
+	    ContainsInScope(expr, StarExpression::IsColumns)) {
 		return expr.GetAlias();
 	}
 	// Older versions derived the column name from the complete expression containing SELECT unnest(...).
@@ -154,47 +157,51 @@ static bool UsesExpandedExpressionName(const ParsedExpression &expr) {
 	return false;
 }
 
-static void LowerGroupedViewNames(SelectNode &select) {
+static void LowerExpandedNames(SelectNode &select, bool mark_list_syntax) {
+	bool lowered = false;
+	for (auto &expr : select.select_list) {
+		if (!expr->HasAlias() && ContainsInScope(*expr, UsesExpandedExpressionName) && ContainsListQuantifier(*expr)) {
+			LowerQuantifiersForName(expr, mark_list_syntax);
+			lowered = true;
+		}
+	}
+	const auto &groups = select.groups.group_expressions;
+	auto quantified = [](const unique_ptr<ParsedExpression> &group) {
+		return ContainsListQuantifier(*group);
+	};
+	if (!lowered || std::none_of(groups.begin(), groups.end(), quantified)) {
+		return;
+	}
+
 	// A repeated group key must have the same form everywhere it binds after COLUMNS expansion.
 	for (auto &expr : select.groups.group_expressions) {
-		LowerQuantifiersForName(expr);
+		LowerQuantifiersForName(expr, mark_list_syntax);
 	}
 	for (auto &expr : select.select_list) {
-		LowerQuantifiersForName(expr);
+		LowerQuantifiersForName(expr, mark_list_syntax);
 	}
 	if (select.having) {
-		LowerQuantifiersForName(select.having);
+		LowerQuantifiersForName(select.having, mark_list_syntax);
 	}
 	if (select.qualify) {
-		LowerQuantifiersForName(select.qualify);
+		LowerQuantifiersForName(select.qualify, mark_list_syntax);
 	}
 	ParsedExpressionIterator::EnumerateQueryNodeModifiers(
-	    select, [](unique_ptr<ParsedExpression> &expr) { LowerQuantifiersForName(expr); });
+	    select,
+	    [mark_list_syntax](unique_ptr<ParsedExpression> &expr) { LowerQuantifiersForName(expr, mark_list_syntax); });
 }
 
 void SelectNode::LowerViewNames(QueryNode &query, bool output_names_used) {
 	ParsedExpressionIterator::EnumerateNamedSelects(
-	    query,
-	    [](SelectNode &select, idx_t) {
-		    bool lowered = false;
-		    for (auto &expr : select.select_list) {
-			    if (!expr->HasAlias() && ContainsInScope(*expr, UsesExpandedExpressionName) &&
-			        ContainsListQuantifier(*expr)) {
-				    LowerQuantifiersForName(expr);
-				    lowered = true;
-			    }
-		    }
-		    if (!lowered) {
-			    return;
-		    }
-		    for (auto &group : select.groups.group_expressions) {
-			    if (ContainsListQuantifier(*group)) {
-				    LowerGroupedViewNames(select);
-				    break;
-			    }
-		    }
-	    },
-	    output_names_used);
+	    query, [](SelectNode &select, idx_t) { LowerExpandedNames(select, false); }, output_names_used);
+}
+
+void QuantifiedListJson::Prepare(QueryNode &query) {
+	ParsedExpressionIterator::EnumerateQueryNodes(query, [](QueryNode &node) {
+		if (node.type == QueryNodeType::SELECT_NODE) {
+			LowerExpandedNames(node.Cast<SelectNode>(), true);
+		}
+	});
 }
 
 static bool ReferencesMacroParameter(const ParsedExpression &expr, const identifier_set_t &parameters,
@@ -286,7 +293,6 @@ SelectNode::SelectListForSerialization(Serializer &serializer) const {
 	if (serializer.GetOptions().storage_compatibility.CanPersistListQuantifier()) {
 		return select_list;
 	}
-	const bool legacy_json = QuantifiedListJson::Enabled(serializer.GetSerializationData());
 	unique_ptr<vector<unique_ptr<ParsedExpression>>> copy;
 	for (idx_t i = 0; i < select_list.size(); i++) {
 		auto &expr = *select_list[i];
@@ -294,9 +300,7 @@ SelectNode::SelectListForSerialization(Serializer &serializer) const {
 			continue;
 		}
 		auto alias = ProjectionAlias(expr);
-		const bool legacy_name = legacy_json && !alias.IsSet() && ContainsInScope(expr, UsesExpandedExpressionName) &&
-		                         ContainsListQuantifier(expr);
-		if (!alias.IsSet() && !legacy_name) {
+		if (!alias.IsSet()) {
 			continue;
 		}
 		if (!copy) {
@@ -305,11 +309,7 @@ SelectNode::SelectListForSerialization(Serializer &serializer) const {
 				copy->push_back(item->Copy());
 			}
 		}
-		if (legacy_name) {
-			LowerQuantifiersForName((*copy)[i], true);
-		} else {
-			(*copy)[i]->SetAlias(std::move(alias));
-		}
+		(*copy)[i]->SetAlias(std::move(alias));
 	}
 	if (!copy) {
 		return select_list;

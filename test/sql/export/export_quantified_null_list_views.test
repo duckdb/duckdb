@@ -51,6 +51,10 @@ CREATE VIEW quantified_coalesce_dependent AS
 SELECT "(x = ANY(SELECT unnest(COALESCE((SELECT list_value(1))))))" AS answer FROM quantified_coalesce
 
 statement ok
+CREATE VIEW star_quantifier AS
+SELECT * REPLACE (5 = ANY(NULL::INT[]) AS a) FROM (VALUES (1, 7)) t(a, b)
+
+statement ok
 EXPORT DATABASE '{TEST_DIR}/quantified_list_export'
 
 statement ok
@@ -76,6 +80,9 @@ DROP VIEW quantified_coalesce_dependent
 
 statement ok
 DROP VIEW quantified_coalesce
+
+statement ok
+DROP VIEW star_quantifier
 
 statement ok
 IMPORT DATABASE '{TEST_DIR}/quantified_list_export'
@@ -104,3 +111,8 @@ query T
 SELECT answer FROM quantified_coalesce_dependent
 ----
 true
+
+query TI
+SELECT a, b FROM star_quantifier
+----
+NULL	7

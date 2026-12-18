@@ -164,6 +164,17 @@ SELECT i, j FROM json_execute_serialized_sql(json_serialize_sql(
 ----
 true	false
 
+# The expanded projection and every reference to the group key must round-trip together.
+query TT
+SELECT * FROM json_execute_serialized_sql(json_serialize_sql(
+    'SELECT greatest(*COLUMNS(*)) = ANY(NULL::INT[]), greatest(i, j) = ANY(NULL::INT[]) AS repeated
+     FROM (VALUES (5, 6)) t(i, j)
+     GROUP BY greatest(i, j) = ANY(NULL::INT[])
+     HAVING (greatest(i, j) = ANY(NULL::INT[])) IS NULL
+     ORDER BY greatest(i, j) = ANY(NULL::INT[])'))
+----
+NULL	NULL
+
 statement ok
 SET VARIABLE unpacked_quantifier = json_serialize_sql(
     'SELECT greatest(*COLUMNS(*)) = ANY([5]) FROM (VALUES (5, 6)) t(i, j)')

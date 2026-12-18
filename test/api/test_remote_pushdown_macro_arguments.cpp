@@ -102,4 +102,8 @@ TEST_CASE("Remote constant folding preserves quantified comparisons", "[api]") {
 
 	result = con.Query(R"SQL(SELECT "(NULL = ANY(SELECT unnest(list_value(1))))" FROM (SELECT NULL = ANY([1])))SQL");
 	REQUIRE(CHECK_COLUMN(result, 0, {Value()}));
+
+	result = con.Query("SELECT a, b FROM (SELECT * REPLACE (1 = ANY(NULL::INT[]) AS a) FROM (VALUES (1, 7)) t(a, b))");
+	REQUIRE(CHECK_COLUMN(result, 0, {Value()}));
+	REQUIRE(CHECK_COLUMN(result, 1, {7}));
 }
