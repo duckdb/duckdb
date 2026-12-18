@@ -301,6 +301,14 @@ SELECT count(*) FROM read_csv('{DATA_DIR}/csv/comments/trailing_comment_quoted_l
 ----
 2
 
+# an escaped quote and the comment character inside the quoted value survive the boundary
+query III
+SELECT a, b, length(b) FROM read_csv('{DATA_DIR}/csv/comments/trailing_comment_quoted_escaped.csv', comment='#', header=false,
+    columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, auto_detect=false, buffer_size={buffer_size});
+----
+0	1234567	7
+5	a"#b	4
+
 endloop
 
 # comment-only lines, with and without spaces before the comment, are skipped at every buffer size, also when the
