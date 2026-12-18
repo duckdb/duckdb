@@ -6,9 +6,8 @@ namespace duckdb {
 
 //! RFC 7396 merge patch; a missing or non-object orig is treated as an empty object
 static inline yyjson_mut_val *MergePatch(yyjson_mut_doc *doc, yyjson_mut_val *orig, yyjson_mut_val *patch) {
-	if ((yyjson_mut_get_tag(orig) != (YYJSON_TYPE_OBJ | YYJSON_SUBTYPE_NONE)) ||
-	    (yyjson_mut_get_tag(patch) != (YYJSON_TYPE_OBJ | YYJSON_SUBTYPE_NONE))) {
-		// If either is not an object, we just return the second argument
+	if (yyjson_mut_get_tag(patch) != (YYJSON_TYPE_OBJ | YYJSON_SUBTYPE_NONE)) {
+		// If patch is not an object, we just return it
 		return patch;
 	}
 
