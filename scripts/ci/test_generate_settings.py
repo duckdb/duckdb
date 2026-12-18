@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from settings_scripts.parse_and_sort_settings_in_json import assign_setting_indexes
 from settings_scripts.update_settings_header_file import generate_header_contents, write_generated_headers
-from settings_scripts import config
+from settings_scripts import config, update_settings_header_file
 
 
 def make_setting(name, index, section="http"):
@@ -163,14 +163,11 @@ class TestSettingGeneration(unittest.TestCase):
                 patch.object(config, 'DUCKDB_DIR', root),
                 patch.object(config, 'GeneratedFiles', {}),
                 patch.object(config, 'GeneratedFileDeletions', set()),
+                patch.object(update_settings_header_file, 'DUCKDB_SETTINGS_HEADER_FILE', umbrella),
+                patch.object(update_settings_header_file, 'DUCKDB_SETTINGS_TAG_DIR', tag_dir),
+                patch.object(update_settings_header_file, 'SettingsList', [make_setting('new', 1, 'storage')]),
             ):
-                write_generated_headers(
-                    umbrella,
-                    tag_dir,
-                    [make_setting('new', 1, 'storage')],
-                    config.write_content_to_file,
-                    config.queue_file_deletion,
-                )
+                update_settings_header_file.generate()
                 with patch.object(config.subprocess, 'run', side_effect=subprocess.CalledProcessError(1, 'formatter')):
                     with self.assertRaises(subprocess.CalledProcessError):
                         config.make_format()
