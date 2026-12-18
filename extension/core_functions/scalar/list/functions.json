@@ -36,6 +36,15 @@
         "aliases": ["array_unique"]
     },
     {
+        "name": "list_shuffle",
+        "parameters": "list",
+        "description": "Returns the elements of the `list` in a random order.",
+        "example": "list_shuffle([1, 2, 3])",
+        "categories": ["list"],
+        "type": "scalar_function",
+        "aliases": ["array_shuffle"]
+    },
+    {
         "name": "list_value",
         "parameters": "value,...",
         "description": "Creates a LIST containing the argument values.",
