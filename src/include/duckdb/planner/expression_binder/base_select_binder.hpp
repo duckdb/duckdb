@@ -67,7 +67,7 @@ protected:
 	unique_ptr<Expression> BindGroupedRowPresence(LogicalOperator &input);
 
 	ProjectionIndex TryBindGroup(const ParsedExpression &expr);
-	unique_ptr<Expression> TryBindGroupKey(const Expression &part, const ColumnRefExpression &colref, idx_t depth);
+	ProjectionIndex FindGroupKey(const Expression &part) const;
 	unique_ptr<Expression> TryBindGeneratedGroup(const ColumnRefExpression &colref, idx_t depth);
 	ProjectionIndex FindGroup(const ParsedExpression &expr);
 	bool MatchesGroup(const ParsedExpression &expr) override;
