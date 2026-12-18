@@ -85,6 +85,13 @@ def test_dot_command_still_runs(shell):
     result.check_stdout("agent received: status")
 
 
+def test_leading_whitespace_is_preserved(shell):
+    # an indented message keeps its indentation end to end
+    test = agent_shell(shell)
+    result = test.run_raw(test.get_statements() + f"\n{CONNECT}\n    indented line\n")
+    result.check_stdout("agent received:     indented line")
+
+
 def test_blank_line_is_not_sent(shell):
     test = agent_shell(shell)
     result = test.run_raw(test.get_statements() + f"\n{CONNECT}\n\n\nstatus\n")

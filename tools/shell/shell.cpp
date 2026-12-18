@@ -3233,8 +3233,11 @@ int ShellState::ProcessInput(InputMode mode) {
 		}
 		nSqlPrior = nSql;
 		if (nSql == 0) {
-			int i;
-			for (i = 0; zInput[i] && IsSpace(zInput[i]); i++) {
+			int i = 0;
+			if (!rules.enter_submits) {
+				// SQL drops leading whitespace; input taken whole is the message verbatim
+				for (; zInput[i] && IsSpace(zInput[i]); i++) {
+				}
 			}
 			assert(nAlloc > 0 && zSql);
 			memcpy(zSql, zInput + i, nLine + 1 - i);
