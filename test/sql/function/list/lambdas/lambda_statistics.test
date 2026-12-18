@@ -64,6 +64,12 @@ SELECT list_transform(['óúü', 'xyz']::VARCHAR[2], lambda x: x[2] || substring
 ----
 [úúü, yyz]
 
+# invoke reads its arguments and its captures with the statistics of each
+query II
+SELECT invoke(lambda s, t, i: s[i] || t[i] || substring(a2, i, 1) || u1[i], a1, u1, 2), invoke(lambda s: list_transform([1, 3], lambda i: s[i] || a1[i]), u1) FROM caps;
+----
+béeé	[áa, íc]
+
 # a filter above a union is copied into both branches, where the copies of one lambda meet the statistics of each branch
 query I
 SELECT s FROM (SELECT a1 AS s FROM caps UNION ALL SELECT u1 FROM caps) WHERE list_transform([1, 3], lambda i: s[i] || substring(s, i, 1)) IN (['aa', 'cc'], ['áá', 'íí']) ORDER BY s;

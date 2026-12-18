@@ -4,7 +4,9 @@
 #include "duckdb/function/scalar_function.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
 #include "duckdb/common/serializer/deserializer.hpp"
+#include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_lambda_expression.hpp"
+#include "duckdb/storage/statistics/base_statistics.hpp"
 
 namespace duckdb {
 
@@ -144,6 +146,26 @@ unique_ptr<FunctionData> LambdaInvokeBind(BindScalarFunctionInput &input) {
 	return make_uniq<LambdaInvokeData>(std::move(lambda_copy));
 }
 
+//! The statistics of an invoke are those of the body of its lambda
+unique_ptr<BaseStatistics> LambdaInvokeStats(ClientContext &context, FunctionStatisticsInput &input) {
+	auto &children = input.expr.GetChildren();
+	// the lambda body refers to its parameters in reverse order
+	vector<unique_ptr<BaseStatistics>> arg_stats;
+	for (idx_t i = children.size() - 1; i > 0; i--) {
+		arg_stats.push_back(input.child_stats[i].ToUnique());
+	}
+	auto capture_stats = LambdaFunctions::GetCaptureStats(input.child_stats[0]);
+	auto result = input.TryPropagateLambdaStats(context, 0, std::move(arg_stats), std::move(capture_stats));
+	if (!input.propagator || !input.bind_data || children[0]->GetExpressionClass() != ExpressionClass::BOUND_LAMBDA) {
+		return result;
+	}
+	// the lambda that is executed is a copy of the lambda argument, whose body the propagation can rewrite
+	auto lambda_copy = children[0]->Copy();
+	lambda_copy->Cast<BoundLambdaExpression>().CapturesMutable().clear();
+	input.bind_data.write().Cast<LambdaInvokeData>().lambda_expr = std::move(lambda_copy);
+	return result;
+}
+
 LogicalType LambdaInvokeBindParameters(ClientContext &context, const vector<LogicalType> &function_child_types,
                                        const idx_t parameter_idx, optional_ptr<BindLambdaContext> bind_lambda_context) {
 	// The first parameter is always the lambda
@@ -165,6 +187,7 @@ ScalarFunction InvokeFun::GetFunction() {
 	fun.GetSignature().AddArgs("args", LogicalType::ANY);
 	fun.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
 	fun.SetBindLambdaCallback(LambdaInvokeBindParameters);
+	fun.SetStatisticsCallback(LambdaInvokeStats);
 	fun.SetInitStateCallback(LambdaInvokeState::Init);
 	fun.SetSerializeCallback(LambdaInvokeData::Serialize);
 	fun.SetDeserializeCallback(LambdaInvokeData::Deserialize);
