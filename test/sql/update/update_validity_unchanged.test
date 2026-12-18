@@ -120,12 +120,14 @@ CHECKPOINT ckpt_db;
 statement ok
 UPDATE ckpt_db.t_comp SET cat = 'cat_3' WHERE id = 0;
 
-query I
-SELECT DISTINCT has_updates
+query II
+SELECT DISTINCT segment_type, has_updates
 FROM pragma_storage_info('ckpt_db.t_comp')
-WHERE column_name = 'cat' AND segment_type = 'VALIDITY';
+WHERE column_name = 'cat'
+ORDER BY ALL;
 ----
-false
+VALIDITY	false
+VARCHAR	true
 
 query I
 SELECT COUNT(*) FROM ckpt_db.t_comp WHERE cat = 'cat_3';
@@ -133,9 +135,9 @@ SELECT COUNT(*) FROM ckpt_db.t_comp WHERE cat = 'cat_3';
 2501
 
 query I
-SELECT COUNT(cat) FROM ckpt_db.t_comp WHERE flag = 0;
+SELECT COUNT(*) FILTER (WHERE cat = 'cat_3') FROM ckpt_db.t_comp WHERE flag = 0;
 ----
-100
+1
 
 statement ok
 UPDATE ckpt_db.t_comp SET cat = cat WHERE id = 2;
@@ -163,6 +165,15 @@ UPDATE big_rg.t_big SET v = v + 40 WHERE id = 140000;
 
 statement ok
 UPDATE big_rg.t_big SET v = v + 7 WHERE id = 8192;
+
+query II
+SELECT DISTINCT segment_type, has_updates
+FROM pragma_storage_info('big_rg.t_big')
+WHERE column_name = 'v'
+ORDER BY ALL;
+----
+BIGINT	true
+VALIDITY	false
 
 query II
 SELECT COUNT(v), SUM(v) FROM big_rg.t_big;
