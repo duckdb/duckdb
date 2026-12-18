@@ -882,6 +882,10 @@ void LocalStorage::Commit(Context &context, optional_ptr<StorageCommitState> com
 	// after this, the local storage is no longer required and can be cleared
 	auto table_storage = table_manager.MoveEntries();
 	for (auto &entry : table_storage) {
+		// release transaction-local append indexes before flushing into the global indexes
+		entry.second->GetAppendIndexes().Clear();
+	}
+	for (auto &entry : table_storage) {
 		auto storage = entry.second.get();
 		D_ASSERT(RefersToSameObject(entry.first, storage->table_ref));
 		Flush(context, storage->table_ref, *storage, commit_state);
@@ -930,29 +934,28 @@ void LocalStorage::DropTable(DataTable &table) {
 }
 
 void LocalStorage::MoveStorage(ClientContext &context, DataTable &old_dt, DataTable &new_dt) {
-	LocalStorageAlterLocks locks;
-	auto storage = BeginAlter(old_dt, locks);
+	auto locks = BeginAlter(old_dt);
 	shared_ptr<LocalTableStorage> new_storage;
-	if (storage) {
-		new_storage = make_shared_ptr<LocalTableStorage>(context, new_dt, *storage);
+	if (locks.storage) {
+		new_storage = make_shared_ptr<LocalTableStorage>(context, new_dt, *locks.storage);
 	}
 	FinishAlter(old_dt, new_dt, std::move(new_storage));
 }
 
-shared_ptr<LocalTableStorage> LocalStorage::BeginAlter(DataTable &old_dt, LocalStorageAlterLocks &locks) {
-	auto storage = table_manager.GetStorageForAlter(old_dt);
-	if (!storage) {
+LocalStorage::LocalStorageAlterLocks LocalStorage::BeginAlter(DataTable &old_dt) {
+	LocalStorageAlterLocks locks;
+	locks.storage = table_manager.GetStorageForAlter(old_dt);
+	if (!locks.storage) {
 		// the table has no transaction-local rows and its old version is rejected from now on
-		return nullptr;
+		return locks;
 	}
 	// statements of other connections that share the transaction can be using the storage
-	locks.storage = storage;
-	locks.append_key = storage->append_lock.TryGetExclusiveLock();
-	locks.flush_key = storage->flush_lock.TryGetExclusiveLock();
+	locks.append_key = locks.storage->append_lock.TryGetExclusiveLock();
+	locks.flush_key = locks.storage->flush_lock.TryGetExclusiveLock();
 	if (!locks.append_key || !locks.flush_key) {
 		throw TransactionException("Cannot alter a table that is used by another connection of the shared transaction");
 	}
-	return storage;
+	return locks;
 }
 
 void LocalStorage::FinishAlter(DataTable &old_dt, DataTable &new_dt, shared_ptr<LocalTableStorage> new_storage) {
@@ -962,22 +965,20 @@ void LocalStorage::FinishAlter(DataTable &old_dt, DataTable &new_dt, shared_ptr<
 
 void LocalStorage::AddColumn(ClientContext &context, DataTable &old_dt, DataTable &new_dt, ColumnDefinition &new_column,
                              ExpressionExecutor &default_executor) {
-	LocalStorageAlterLocks locks;
-	auto storage = BeginAlter(old_dt, locks);
+	auto locks = BeginAlter(old_dt);
 	shared_ptr<LocalTableStorage> new_storage;
-	if (storage) {
-		new_storage = make_shared_ptr<LocalTableStorage>(context, new_dt, *storage, new_column, default_executor);
+	if (locks.storage) {
+		new_storage = make_shared_ptr<LocalTableStorage>(context, new_dt, *locks.storage, new_column, default_executor);
 	}
 	FinishAlter(old_dt, new_dt, std::move(new_storage));
 }
 
 void LocalStorage::DropColumn(ClientContext &context, DataTable &old_dt, DataTable &new_dt,
                               const idx_t drop_column_index) {
-	LocalStorageAlterLocks locks;
-	auto storage = BeginAlter(old_dt, locks);
+	auto locks = BeginAlter(old_dt);
 	shared_ptr<LocalTableStorage> new_storage;
-	if (storage) {
-		new_storage = make_shared_ptr<LocalTableStorage>(context, new_dt, *storage, drop_column_index);
+	if (locks.storage) {
+		new_storage = make_shared_ptr<LocalTableStorage>(context, new_dt, *locks.storage, drop_column_index);
 	}
 	FinishAlter(old_dt, new_dt, std::move(new_storage));
 }
@@ -985,11 +986,10 @@ void LocalStorage::DropColumn(ClientContext &context, DataTable &old_dt, DataTab
 void LocalStorage::ChangeType(ClientContext &context, DataTable &old_dt, DataTable &new_dt, idx_t changed_idx,
                               const LogicalType &target_type, const vector<StorageIndex> &bound_columns,
                               ExpressionExecutor &cast_executor) {
-	LocalStorageAlterLocks locks;
-	auto storage = BeginAlter(old_dt, locks);
+	auto locks = BeginAlter(old_dt);
 	shared_ptr<LocalTableStorage> new_storage;
-	if (storage) {
-		new_storage = make_shared_ptr<LocalTableStorage>(context, new_dt, *storage, changed_idx, target_type,
+	if (locks.storage) {
+		new_storage = make_shared_ptr<LocalTableStorage>(context, new_dt, *locks.storage, changed_idx, target_type,
 		                                                 bound_columns, cast_executor, transaction);
 	}
 	FinishAlter(old_dt, new_dt, std::move(new_storage));

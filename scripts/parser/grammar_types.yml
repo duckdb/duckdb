@@ -522,6 +522,8 @@ Expression:
     - ZoneIntervalWithPrecision
     - ZoneLocal
     - ZoneDefault
+    - VariableValue
+    - VariableOn
     - ZoneStringLiteral
     - ZoneIdentifier
     - DefArg
@@ -1008,6 +1010,7 @@ GenericCopyOptionValue:
     - GenericCopyOptionValue
     - GenericCopyOptionOrderList
     - GenericCopyOptionExpression
+    - GenericCopyOptionKeyword
 
 MacroParameter:
   type: "MacroParameter"
@@ -2063,6 +2066,8 @@ rule_labels:
     - PrefixedCustomExpression
     - BaseExpression
     - SingleExpression
+    # the value of a setting: an expression, or ON
+    - VariableValue
   a type:
     - Type
 
