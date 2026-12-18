@@ -1,0 +1,27 @@
+# name: test/sql/function/timestamp/test_timestamp_s_ms_date_part.test
+# description: Test time-part functions on TIMESTAMP_S and TIMESTAMP_MS outside the TIMESTAMP_NS range (1677..2262)
+# group: [timestamp]
+
+query IIII
+SELECT
+    hour(TIMESTAMP_MS '1500-01-01 10:20:30.456'),
+    minute(TIMESTAMP_MS '1500-01-01 10:20:30.456'),
+    second(TIMESTAMP_MS '1500-01-01 10:20:30.456'),
+    millisecond(TIMESTAMP_MS '1500-01-01 10:20:30.456');
+----
+10	20	30	30456
+
+query III
+SELECT
+    hour(TIMESTAMP_S '1500-01-01 10:20:30'),
+    minute(TIMESTAMP_S '2500-06-15 23:45:59'),
+    second(TIMESTAMP_S '2500-06-15 23:45:59');
+----
+10	45	59
+
+query II
+SELECT
+    date_part('hour', TIMESTAMP_MS '2500-06-15 08:15:00'),
+    extract('minute' FROM TIMESTAMP_S '1500-01-01 10:20:30');
+----
+8	20
