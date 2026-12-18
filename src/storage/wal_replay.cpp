@@ -536,7 +536,6 @@ unique_ptr<WriteAheadLog> WriteAheadLogReplayer::ReplayLog(unique_ptr<FileHandle
 	// if there is a checkpoint flag, we might have already flushed the contents of the WAL to disk
 	ReplayState checkpoint_state(database, *con.context, replay_state);
 	idx_t last_wal_flush_end = 0;
-	idx_t checkpoint_truncate_offset = 0;
 	idx_t last_wal_flush_row_group_blocks = 0;
 	bool unreadable_committed_entry = false;
 	try {
@@ -559,11 +558,13 @@ unique_ptr<WriteAheadLog> WriteAheadLogReplayer::ReplayLog(unique_ptr<FileHandle
 			}
 			if (checkpoint_state.checkpoint_position.IsValid() && !checkpoint_state.checkpoint_end_position.IsValid()) {
 				checkpoint_state.checkpoint_end_position = reader.CurrentOffset();
-				checkpoint_truncate_offset = last_wal_flush_end;
 			}
 			if (is_wal_flush) {
-				last_wal_flush_end = reader.CurrentOffset();
-				last_wal_flush_row_group_blocks = checkpoint_state.row_group_blocks.size();
+				// Exclude the flush that terminates a checkpoint marker.
+				if (!checkpoint_state.checkpoint_end_position.IsValid()) {
+					last_wal_flush_end = reader.CurrentOffset();
+					last_wal_flush_row_group_blocks = checkpoint_state.row_group_blocks.size();
+				}
 				// check if the file is exhausted
 				if (reader.Finished()) {
 					// we finished reading the file: break
@@ -677,11 +678,11 @@ unique_ptr<WriteAheadLog> WriteAheadLogReplayer::ReplayLog(unique_ptr<FileHandle
 		// the preceding commit boundary, which is zero if the WAL only contained its header before the marker.
 		reader.handle.reset();
 		auto truncate_handle = fs.OpenFile(wal_path, FileFlags::FILE_FLAGS_WRITE);
-		fs.Truncate(*truncate_handle, NumericCast<int64_t>(checkpoint_truncate_offset));
+		fs.Truncate(*truncate_handle, NumericCast<int64_t>(last_wal_flush_end));
 		truncate_handle->Sync();
 		truncate_handle.reset();
 
-		if (checkpoint_truncate_offset == 0) {
+		if (last_wal_flush_end == 0) {
 			return make_uniq<WriteAheadLog>(storage_manager, wal_path);
 		}
 		auto main_handle = fs.OpenFile(wal_path, FileFlags::FILE_FLAGS_READ);
@@ -696,9 +697,12 @@ unique_ptr<WriteAheadLog> WriteAheadLogReplayer::ReplayLog(unique_ptr<FileHandle
 		block_manager.MarkBlockAsUsed(block_id);
 	}
 
-	// If there are no committed transactions in the WAL, rollback and truncate.
+	// If there are no committed transactions in the WAL, replay any remaining checkpoint WAL or truncate.
 	if (last_wal_flush_end == 0) {
 		con.Rollback();
+		if (checkpoint_handle) {
+			return ReplayLog(std::move(checkpoint_handle), WALReplayState::CHECKPOINT_WAL);
+		}
 		return make_uniq<WriteAheadLog>(storage_manager, wal_path, idx_t(0),
 		                                WALInitState::UNINITIALIZED_REQUIRES_TRUNCATE);
 	}
@@ -732,7 +736,7 @@ unique_ptr<WriteAheadLog> WriteAheadLogReplayer::ReplayLog(unique_ptr<FileHandle
 				// check if the file is exhausted or all committed entries were replayed
 				if (wal_reader.Finished() || wal_reader.CurrentOffset() >= last_wal_flush_end) {
 					// we finished reading the file: break
-					all_succeeded = wal_reader.Finished();
+					all_succeeded = true;
 					break;
 				}
 				con.BeginTransaction();
@@ -757,7 +761,8 @@ unique_ptr<WriteAheadLog> WriteAheadLogReplayer::ReplayLog(unique_ptr<FileHandle
 		// replay the checkpoint WAL and return
 		return ReplayLog(std::move(checkpoint_handle), WALReplayState::CHECKPOINT_WAL);
 	}
-	auto init_state = all_succeeded ? WALInitState::UNINITIALIZED : WALInitState::UNINITIALIZED_REQUIRES_TRUNCATE;
+	auto init_state = all_succeeded && wal_reader.Finished() ? WALInitState::UNINITIALIZED
+	                                                         : WALInitState::UNINITIALIZED_REQUIRES_TRUNCATE;
 	return make_uniq<WriteAheadLog>(storage_manager, wal_path, successful_offset, init_state);
 }
 

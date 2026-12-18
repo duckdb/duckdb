@@ -114,3 +114,14 @@ statement error
 SELECT right_grapheme('a', 9223372036854775808);
 ----
 <REGEX>:^Binder Error: No function matches.*
+
+# right at the same boundary values left clamps at
+query TTTT
+SELECT right('hello', 4294967295), right('hello', 4294967296), right('hello', 9223372036854775807), right('hello', -9223372036854775808)
+----
+hello	hello	hello	(empty)
+
+query TT
+SELECT right_grapheme('🦆🤦S̈', 4294967296), right('hello', -4294967296)
+----
+🦆🤦S̈	(empty)

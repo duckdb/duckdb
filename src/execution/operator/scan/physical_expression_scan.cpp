@@ -58,7 +58,6 @@ OperatorResultType PhysicalExpressionScan::Execute(ExecutionContext &context, Da
 
 	for (; chunk.size() + input.size() <= capacity && state.expression_index < expressions.size();
 	     state.expression_index++) {
-		state.temp_chunk.Reset();
 		EvaluateExpression(context.client, state.expression_index, &input, chunk, state.temp_chunk);
 	}
 	if (state.expression_index < expressions.size()) {
@@ -72,6 +71,7 @@ OperatorResultType PhysicalExpressionScan::Execute(ExecutionContext &context, Da
 void PhysicalExpressionScan::EvaluateExpression(ClientContext &context, idx_t expression_idx,
                                                 optional_ptr<DataChunk> child_chunk, DataChunk &result,
                                                 DataChunk &temp_chunk) const {
+	temp_chunk.Reset();
 	ExpressionExecutor executor(context, expressions[expression_idx]);
 	if (child_chunk) {
 		child_chunk->Verify(context.db);

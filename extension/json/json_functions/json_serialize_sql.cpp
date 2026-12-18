@@ -83,6 +83,16 @@ static unique_ptr<FunctionData> JsonSerializeBind(BindScalarFunctionInput &input
 	return make_uniq<JsonSerializeBindData>(skip_if_null, skip_if_empty, skip_if_default, format);
 }
 
+static bool HasScopedMacros(QueryNode &node) {
+	bool result = false;
+	ParsedExpressionIterator::EnumerateQueryNodes(node, [&](QueryNode &child) {
+		if (!child.cte_map.macros.empty()) {
+			result = true;
+		}
+	});
+	return result;
+}
+
 static void JsonSerializeFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	auto &local_state = JSONFunctionLocalState::ResetAndGet(state);
 	auto alc = local_state.json_allocator->GetYYAlc();
@@ -117,7 +127,10 @@ static void JsonSerializeFunction(DataChunk &args, ExpressionState &state, Vecto
 				    !options->storage_compatibility.Compare(StorageVersion::V2_1_0)) {
 					// v2.0 readers ignore the additive LATERAL field but need the searched CASE representation.
 					LegacyCase::Normalize(*select.node);
-					options->storage_compatibility.storage_version = StorageVersion::V2_1_0;
+					// they would also ignore the macros of a WITH clause, which changes the query, so it is rejected
+					if (!HasScopedMacros(*select.node)) {
+						options->storage_compatibility.storage_version = StorageVersion::V2_1_0;
+					}
 				}
 				auto json = JsonSerializer::Serialize(select, doc, info.skip_if_null, info.skip_if_empty,
 				                                      info.skip_if_default, *options);

@@ -18,7 +18,9 @@ static unique_ptr<Expression> AddCastExpressionInternal(unique_ptr<Expression> e
 		return expr;
 	}
 	auto &expr_type = expr->GetReturnType();
-	if (target_type.id() == LogicalTypeId::LIST && expr_type.id() == LogicalTypeId::LIST) {
+	// the cast is a no-op for lists of the same child type, unless one of them has extension info
+	if (target_type.id() == LogicalTypeId::LIST && expr_type.id() == LogicalTypeId::LIST &&
+	    !target_type.HasExtensionInfo() && !expr_type.HasExtensionInfo()) {
 		auto &target_list = ListType::GetChildType(target_type);
 		auto &expr_list = ListType::GetChildType(expr_type);
 		if (target_list.id() == LogicalTypeId::ANY || expr_list == target_list) {

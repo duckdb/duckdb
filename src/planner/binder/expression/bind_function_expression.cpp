@@ -291,7 +291,32 @@ BindResult ExpressionBinder::BindHasErrorFunction(const FunctionExpression &func
 	return BindOperator(function, ExpressionType::OPERATOR_HAS_ERROR, children, depth);
 }
 
+namespace {
+
+//! Hides the WITH clause macros from a binder while it binds a call that is owned by the catalog
+struct CatalogOwnedBindingGuard {
+	explicit CatalogOwnedBindingGuard(Binder &binder_p, bool active_p) : binder(binder_p), active(active_p) {
+		if (active) {
+			binder.BeginCatalogOwnedBinding();
+		}
+	}
+	~CatalogOwnedBindingGuard() {
+		if (active) {
+			binder.EndCatalogOwnedBinding();
+		}
+	}
+	CatalogOwnedBindingGuard(const CatalogOwnedBindingGuard &) = delete;
+	CatalogOwnedBindingGuard &operator=(const CatalogOwnedBindingGuard &) = delete;
+
+	Binder &binder;
+	bool active;
+};
+
+} // namespace
+
 BindResult ExpressionBinder::BindExpression(const FunctionExpression &function_p, idx_t depth) {
+	// the call, its arguments and the macro it may expand to are bound without the WITH clause macros
+	CatalogOwnedBindingGuard catalog_owned_guard(binder, function_p.IsCatalogOwned());
 	// the call is bound in the form it resolves to, e.g. the dot-call "x.lower()" as "lower(x)"
 	unique_ptr<FunctionExpression> qualified;
 	auto &func = BindFunction(function_p, qualified);
@@ -554,7 +579,8 @@ BindResult ExpressionBinder::BindLambdaFunction(const FunctionExpression &functi
 	// extract the children and types
 	auto children = std::move(bound_children);
 
-	// capture the (lambda) columns
+	// capture the (lambda) columns: they stay on the lambda expression, so that the children of the function
+	// are the arguments that it was called with
 	auto &bound_lambda_expr = children[lambda_expr_idx]->Cast<BoundLambdaExpression>();
 	CaptureLambdaColumns(bound_lambda_expr, bound_lambda_expr.LambdaExprMutable(), capture_bind_lambda,
 	                     override_bind_lambda_context, capture_child_types);
@@ -566,40 +592,6 @@ BindResult ExpressionBinder::BindLambdaFunction(const FunctionExpression &functi
 		error.AddQueryLocation(function);
 		error.Throw();
 	}
-
-	auto &bound_function_expr = result->Cast<BoundFunctionExpression>();
-
-	// the lambda expression stays in the children, so that the argument positions do not shift.
-	// it has no runtime value - the expression executor fills its slot with a constant placeholder
-	auto &bound_lambda = bound_function_expr.GetChildrenMutable()[lambda_expr_idx]->Cast<BoundLambdaExpression>();
-
-	// push back (in reverse order) any nested lambda parameters so that we can later use them in the lambda
-	// expression (rhs). This happens after we bound the lambda expression of this depth. So it is relevant for
-	// correctly binding lambdas one level 'out'. Therefore, the current parameter count does not matter here.
-	if (lambda_bindings) {
-		idx_t offset = 0;
-
-		for (idx_t i = lambda_bindings->size(); i > 0; i--) {
-			auto &binding = (*lambda_bindings)[i - 1];
-			auto &column_names = binding.GetColumnNames();
-			auto &column_types = binding.GetColumnTypes();
-			D_ASSERT(column_names.size() == column_types.size());
-
-			for (idx_t column_idx = column_names.size(); column_idx > 0; column_idx--) {
-				auto bound_lambda_param = make_uniq<BoundReferenceExpression>(column_names[column_idx - 1],
-				                                                              column_types[column_idx - 1], offset);
-				offset++;
-				bound_function_expr.GetChildrenMutable().push_back(std::move(bound_lambda_param));
-			}
-		}
-	}
-
-	// push back the captures into the children vector
-	for (auto &capture : bound_lambda.CapturesMutable()) {
-		bound_function_expr.GetChildrenMutable().push_back(std::move(capture));
-	}
-	// the lambda stays in the children, so it must not hold on to the moved-from capture slots
-	bound_lambda.CapturesMutable().clear();
 
 	return BindResult(std::move(result));
 }

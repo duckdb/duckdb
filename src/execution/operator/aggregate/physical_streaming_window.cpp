@@ -1,5 +1,6 @@
 #include "duckdb/execution/operator/aggregate/physical_streaming_window.hpp"
 
+#include "duckdb/common/vector/dictionary_vector.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/execution/aggregate_hashtable.hpp"
 #include "duckdb/execution/expression_executor.hpp"
@@ -287,32 +288,31 @@ void StreamingWindowState::AggregateState::Execute(ExecutionContext &context, Da
 		}
 	}
 
-	// Iterate through them using a single SV
+	// Update the state and finalize it one row at a time using a single SV.
+	// An argument keeps its last slice if that slice referenced the SV and no update replaced it.
 	sel_t s = 0;
 	SelectionVector sel(&s, 1);
 	auto &arg_cursor = aggr_state.arg_cursor;
 	arg_cursor.Reset();
-	// This doesn't work for STRUCTs and ARRAYs because
-	// slicing them does not keep a reference to the SV
-	vector<column_t> structs;
-	for (column_t col_idx = 0; col_idx < arg_chunk.ColumnCount(); ++col_idx) {
-		const auto &col_vec = arg_cursor.data[col_idx];
-		const auto internal_type = col_vec.GetType().InternalType();
-		if (internal_type == PhysicalType::STRUCT || internal_type == PhysicalType::ARRAY) {
-			structs.emplace_back(col_idx);
-		} else {
-			arg_cursor.data[col_idx].Slice(arg_chunk.data[col_idx], sel, 1);
-		}
-	}
-
-	// Update the state and finalize it one row at a time.
+	const auto column_count = arg_chunk.ColumnCount();
+	const auto args = arg_cursor.data.data();
+	const Vector *sources = arg_chunk.data.data();
+	// Per argument, its last slice if that slice references the SV
+	unsafe_vector<buffer_ptr<VectorBuffer>> row_slices(column_count);
 	AggregateFinalizeInputData aggr_input_data(*wexpr.AggregateFunction(), wexpr.BindInfo().get(),
 	                                           aggr_state.arena_allocator);
 	for (idx_t i = 0; i < count; ++i) {
 		sel.set_index(0, i);
 		if (filter_mask.RowIsValid(i) && distinct_mask.RowIsValid(i)) {
-			for (const auto struct_idx : structs) {
-				arg_cursor.data[struct_idx].Slice(arg_chunk.data[struct_idx], sel, 1);
+			for (column_t col_idx = 0; col_idx < column_count; ++col_idx) {
+				auto &arg = args[col_idx];
+				auto &row_slice = row_slices[col_idx];
+				if (!row_slice || arg.GetBufferRef() != row_slice) {
+					arg.Slice(sources[col_idx], sel, 1);
+					const auto references_row = arg.GetVectorType() == VectorType::DICTIONARY_VECTOR &&
+					                            DictionaryVector::SelVector(arg).data() == &s;
+					row_slice = references_row ? arg.GetBufferRef() : nullptr;
+				}
 			}
 			aggregate.GetStateUpdateCallback()(arg_cursor.data.data(), aggr_input_data, arg_cursor.ColumnCount(),
 			                                   statev, 1);

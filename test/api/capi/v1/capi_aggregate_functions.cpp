@@ -236,6 +236,13 @@ TEST_CASE("Test Aggregate Functions C API", "[capi]") {
 		result = tester.Query("SELECT my_weighted_sum(i, 2 ORDER BY i DESC) FROM range(3000) t(i)");
 		REQUIRE_NO_FAIL(*result);
 		REQUIRE(result->Fetch<int64_t>(0, 0) == 8997000);
+
+		// a streaming window aggregate updates the state one row at a time
+		result = tester.Query("SELECT my_weighted_sum(i, i) OVER (ROWS UNBOUNDED PRECEDING) FROM range(1, 4) t(i)");
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->Fetch<int64_t>(0, 0) == 1);
+		REQUIRE(result->Fetch<int64_t>(0, 1) == 5);
+		REQUIRE(result->Fetch<int64_t>(0, 2) == 14);
 	}
 }
 
