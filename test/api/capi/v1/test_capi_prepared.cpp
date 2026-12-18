@@ -1049,3 +1049,72 @@ TEST_CASE("Preparing an extracted dynamic PIVOT in the C API", "[capi][expanding
 	REQUIRE(statement_type == DUCKDB_STATEMENT_TYPE_MULTI);
 	RequirePivotRows(*result);
 }
+
+TEST_CASE("duckdb_result_statement_type preserves prepared statement type", "[capi]") {
+	CAPITester tester;
+	REQUIRE(tester.OpenDatabase(nullptr));
+	REQUIRE_NO_FAIL(tester.Query("CREATE TABLE t (i INTEGER)"));
+
+	struct Case {
+		const char *sql;
+		duckdb_statement_type expected_type;
+	};
+	Case cases[] = {
+	    {"SELECT 42", DUCKDB_STATEMENT_TYPE_SELECT},
+	    {"INSERT INTO t VALUES (1)", DUCKDB_STATEMENT_TYPE_INSERT},
+	    {"UPDATE t SET i = 2", DUCKDB_STATEMENT_TYPE_UPDATE},
+	    {"DELETE FROM t", DUCKDB_STATEMENT_TYPE_DELETE},
+	};
+
+	auto check_pending = [](CAPIPending &pending, duckdb_statement_type expected_type) {
+		Deadline deadline;
+		duckdb_pending_state state;
+		while (!duckdb_pending_execution_is_finished(state = pending.ExecuteTask())) {
+			REQUIRE(!deadline.Passed());
+		}
+		REQUIRE(state == DUCKDB_PENDING_RESULT_READY);
+		auto via_pending = pending.Execute();
+		REQUIRE(!via_pending->HasError());
+		REQUIRE(duckdb_result_statement_type(via_pending->InternalResult()) == expected_type);
+	};
+
+	for (auto &tc : cases) {
+		CAPIPrepared prepared;
+		REQUIRE(prepared.Prepare(tester, tc.sql));
+		REQUIRE(duckdb_prepared_statement_type(prepared.prepared) == tc.expected_type);
+
+		{
+			auto executed = tester.QueryPrepared(prepared.prepared);
+			REQUIRE(!executed->HasError());
+			REQUIRE(duckdb_result_statement_type(executed->InternalResult()) == tc.expected_type);
+		}
+
+		{
+			duckdb_result streamed_res;
+			auto stream_ok = duckdb_execute_prepared_streaming(prepared.prepared, &streamed_res) == DuckDBSuccess;
+			CAPIResult streamed(streamed_res, stream_ok);
+			REQUIRE(!streamed.HasError());
+			REQUIRE(duckdb_result_statement_type(streamed.InternalResult()) == tc.expected_type);
+		}
+
+		{
+			CAPIPending pending;
+			REQUIRE(pending.Pending(prepared));
+			check_pending(pending, tc.expected_type);
+		}
+
+		{
+			CAPIPending pending_stream;
+			REQUIRE(pending_stream.PendingStreaming(prepared));
+			check_pending(pending_stream, tc.expected_type);
+		}
+	}
+
+	CAPIPrepared param_stmt;
+	REQUIRE(param_stmt.Prepare(tester, "SELECT CAST($1 AS INTEGER)"));
+	REQUIRE(duckdb_prepared_statement_type(param_stmt.prepared) == DUCKDB_STATEMENT_TYPE_SELECT);
+	REQUIRE(duckdb_bind_int32(param_stmt.prepared, 1, 7) == DuckDBSuccess);
+	auto param_res = tester.QueryPrepared(param_stmt.prepared);
+	REQUIRE(!param_res->HasError());
+	REQUIRE(duckdb_result_statement_type(param_res->InternalResult()) == DUCKDB_STATEMENT_TYPE_SELECT);
+}
