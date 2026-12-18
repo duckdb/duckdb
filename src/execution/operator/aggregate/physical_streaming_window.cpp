@@ -11,18 +11,36 @@
 
 namespace duckdb {
 
-PhysicalStreamingWindow::PhysicalStreamingWindow(PhysicalPlan &physical_plan, vector<LogicalType> types,
-                                                 vector<unique_ptr<Expression>> select_list,
+PhysicalStreamingWindow::PhysicalStreamingWindow(PhysicalPlan &physical_plan, ClientContext &context,
+                                                 vector<LogicalType> types, vector<unique_ptr<Expression>> select_list,
                                                  idx_t estimated_cardinality, optional_idx partition_limit)
     : PhysicalOperator(physical_plan, PhysicalOperatorType::STREAMING_WINDOW, std::move(types), estimated_cardinality),
       select_list(std::move(select_list)), partition_limit(partition_limit) {
+	// A partition limit has to count the rows in a single state
+	parallel = !partition_limit.IsValid();
+	for (auto &expr : this->select_list) {
+		auto &wexpr = expr->Cast<BoundWindowExpression>();
+		// Aggregates keep a running state
+		auto streaming = WindowStreaming::SERIAL;
+		int64_t delta = 0;
+		if (wexpr.WindowFunction()) {
+			streaming = wexpr.WindowFunction()->CanStream(context, wexpr, delta);
+		}
+		parallel = parallel && streaming == WindowStreaming::PARALLEL;
+		// A negative offset looks ahead
+		buffering = buffering || delta < 0;
+	}
+	// Held back rows have to stay in order
+	parallel = parallel && !buffering;
 }
 
 class StreamingWindowGlobalState : public GlobalOperatorState {
 public:
-	explicit StreamingWindowGlobalState(ClientContext &client);
+	StreamingWindowGlobalState(ClientContext &client, const PhysicalStreamingWindow &op);
 
-	//! The single local state
+	//! The function states that all threads share
+	vector<unique_ptr<WindowExecutorStreamingGlobalState>> function_states;
+	//! The single local state of a serial stream
 	unique_ptr<OperatorState> local_state;
 };
 
@@ -118,7 +136,8 @@ public:
 	~StreamingWindowState() override {
 	}
 
-	void Initialize(ClientContext &client, DataChunk &input, const vector<unique_ptr<Expression>> &expressions) {
+	void Initialize(ClientContext &client, DataChunk &input, const vector<unique_ptr<Expression>> &expressions,
+	                StreamingWindowGlobalState &gstate) {
 		states.resize(expressions.size());
 
 		for (idx_t expr_idx = 0; expr_idx < expressions.size(); expr_idx++) {
@@ -128,7 +147,8 @@ public:
 			if (expr.GetExpressionType() == ExpressionType::WINDOW_AGGREGATE) {
 				fstate = make_uniq<AggregateState>(client, wexpr, allocator);
 			} else if (wexpr.WindowFunction() && wexpr.WindowFunction()->HasStreamingStateCallback()) {
-				fstate = wexpr.WindowFunction()->GetStreamingState(client, input, wexpr);
+				fstate = wexpr.WindowFunction()->GetStreamingState(client, input, wexpr,
+				                                                   gstate.function_states[expr_idx].get());
 			} else {
 				throw NotImplementedException("GetStreamingState for %s",
 				                              ExpressionTypeToString(expr.GetExpressionType()));
@@ -187,8 +207,18 @@ public:
 	idx_t emitted_count = 0;
 };
 
-StreamingWindowGlobalState::StreamingWindowGlobalState(ClientContext &client) {
-	local_state = make_uniq<StreamingWindowState>(client);
+StreamingWindowGlobalState::StreamingWindowGlobalState(ClientContext &client, const PhysicalStreamingWindow &op) {
+	for (auto &expr : op.select_list) {
+		auto &wexpr = expr->Cast<BoundWindowExpression>();
+		unique_ptr<WindowExecutorStreamingGlobalState> function_state;
+		if (wexpr.WindowFunction()) {
+			function_state = wexpr.WindowFunction()->GetStreamingGlobalState(client, wexpr);
+		}
+		function_states.emplace_back(std::move(function_state));
+	}
+	if (!op.parallel) {
+		local_state = make_uniq<StreamingWindowState>(client);
+	}
 }
 
 bool PhysicalStreamingWindow::IsStreamingFunction(ClientContext &client, BoundWindowExpression &wexpr) {
@@ -208,7 +238,7 @@ bool PhysicalStreamingWindow::IsStreamingFunction(ClientContext &client, BoundWi
 		       wexpr.WindowEnd() == WindowBoundary::CURRENT_ROW_ROWS;
 	} else if (wexpr.WindowFunction() && wexpr.WindowFunction()->HasCanStreamCallback()) {
 		int64_t delta = 0;
-		return wexpr.WindowFunction()->CanStream(client, wexpr, delta) &&
+		return wexpr.WindowFunction()->CanStream(client, wexpr, delta) != WindowStreaming::NONE &&
 		       UnsafeNumericCast<idx_t>(std::abs(delta)) < StreamingWindowState::MAX_BUFFER;
 	} else {
 		return false;
@@ -216,7 +246,21 @@ bool PhysicalStreamingWindow::IsStreamingFunction(ClientContext &client, BoundWi
 }
 
 unique_ptr<GlobalOperatorState> PhysicalStreamingWindow::GetGlobalOperatorState(ClientContext &client) const {
-	return make_uniq<StreamingWindowGlobalState>(client);
+	return make_uniq<StreamingWindowGlobalState>(client, *this);
+}
+
+unique_ptr<OperatorState> PhysicalStreamingWindow::GetOperatorState(ExecutionContext &context) const {
+	if (parallel) {
+		return make_uniq<StreamingWindowState>(context.client);
+	}
+	return PhysicalOperator::GetOperatorState(context);
+}
+
+StreamingWindowState &PhysicalStreamingWindow::GetState(GlobalOperatorState &gstate, OperatorState &lstate) const {
+	if (parallel) {
+		return lstate.Cast<StreamingWindowState>();
+	}
+	return gstate.Cast<StreamingWindowGlobalState>().local_state->Cast<StreamingWindowState>();
 }
 
 void StreamingWindowState::AggregateState::Execute(ExecutionContext &context, DataChunk &input, Vector &result) {
@@ -329,10 +373,7 @@ PipelineSourceConsumption PhysicalStreamingWindow::GetSourceConsumption() const 
 }
 
 void PhysicalStreamingWindow::ExecuteFunctions(ExecutionContext &context, DataChunk &output, DataChunk &delayed,
-                                               GlobalOperatorState &gstate_p) const {
-	auto &gstate = gstate_p.Cast<StreamingWindowGlobalState>();
-	auto &state = gstate.local_state->Cast<StreamingWindowState>();
-
+                                               StreamingWindowState &state) const {
 	// Compute window functions
 	const column_t input_width = children[0].get().GetTypes().size();
 	for (column_t expr_idx = 0; expr_idx < select_list.size(); expr_idx++) {
@@ -353,10 +394,7 @@ void PhysicalStreamingWindow::ExecuteFunctions(ExecutionContext &context, DataCh
 }
 
 void PhysicalStreamingWindow::ExecuteInput(ExecutionContext &context, DataChunk &delayed, DataChunk &input,
-                                           DataChunk &output, GlobalOperatorState &gstate_p) const {
-	auto &gstate = gstate_p.Cast<StreamingWindowGlobalState>();
-	auto &state = gstate.local_state->Cast<StreamingWindowState>();
-
+                                           DataChunk &output, StreamingWindowState &state) const {
 	idx_t count = input.size();
 
 	//	Handle LEAD
@@ -375,13 +413,11 @@ void PhysicalStreamingWindow::ExecuteInput(ExecutionContext &context, DataChunk 
 		output.SetChildCardinality(count);
 	}
 
-	ExecuteFunctions(context, output, state.delayed, gstate_p);
+	ExecuteFunctions(context, output, state.delayed, state);
 }
 
 void PhysicalStreamingWindow::ExecuteShifted(ExecutionContext &context, DataChunk &delayed, DataChunk &input,
-                                             DataChunk &output, GlobalOperatorState &gstate_p) const {
-	auto &gstate = gstate_p.Cast<StreamingWindowGlobalState>();
-	auto &state = gstate.local_state->Cast<StreamingWindowState>();
+                                             DataChunk &output, StreamingWindowState &state) const {
 	auto &shifted = state.shifted;
 
 	idx_t out = output.size();
@@ -408,11 +444,11 @@ void PhysicalStreamingWindow::ExecuteShifted(ExecutionContext &context, DataChun
 		delayed.SetChildCardinality(new_delayed_count);
 	}
 
-	ExecuteFunctions(context, output, delayed, gstate_p);
+	ExecuteFunctions(context, output, delayed, state);
 }
 
 void PhysicalStreamingWindow::ExecuteDelayed(ExecutionContext &context, DataChunk &delayed, DataChunk &input,
-                                             DataChunk &output, GlobalOperatorState &gstate_p) const {
+                                             DataChunk &output, StreamingWindowState &state) const {
 	idx_t count = delayed.size();
 	// Put payload columns in place
 	for (idx_t col_idx = 0; col_idx < delayed.data.size(); col_idx++) {
@@ -423,22 +459,22 @@ void PhysicalStreamingWindow::ExecuteDelayed(ExecutionContext &context, DataChun
 		output.SetChildCardinality(count);
 	}
 
-	ExecuteFunctions(context, output, input, gstate_p);
+	ExecuteFunctions(context, output, input, state);
 }
 
 OperatorResultType PhysicalStreamingWindow::Execute(ExecutionContext &context, DataChunk &input, DataChunk &output,
-                                                    GlobalOperatorState &gstate_p, OperatorState &) const {
-	auto &gstate = gstate_p.Cast<StreamingWindowGlobalState>();
-	auto &state = gstate.local_state->Cast<StreamingWindowState>();
+                                                    GlobalOperatorState &gstate_p, OperatorState &lstate) const {
+	auto &state = GetState(gstate_p, lstate);
 	if (!state.initialized) {
-		state.Initialize(context.client, input, select_list);
+		state.Initialize(context.client, input, select_list, gstate_p.Cast<StreamingWindowGlobalState>());
 	}
+	D_ASSERT(buffering == (state.lead_count > 0));
 
 	auto &delayed = state.delayed;
 	if (!state.lead_count) {
 		// Without LEAD nothing is ever delayed (the delayed buffer is not even initialized), so emit the input
 		// directly.
-		ExecuteInput(context, delayed, input, output, gstate_p);
+		ExecuteInput(context, delayed, input, output, state);
 		return state.Limit(output, partition_limit, OperatorResultType::NEED_MORE_INPUT);
 	}
 	// We can Reset delayed now that no one can be referencing it (the previous output has been consumed).
@@ -458,12 +494,12 @@ OperatorResultType PhysicalStreamingWindow::Execute(ExecutionContext &context, D
 		// If we can't consume all of the delayed values,
 		// we need to split them instead of referencing them all
 		output.SetChildCardinality(input.size());
-		ExecuteShifted(context, delayed, input, output, gstate_p);
+		ExecuteShifted(context, delayed, input, output, state);
 		// We delayed the unused input so ask for more
 		return state.Limit(output, partition_limit, OperatorResultType::NEED_MORE_INPUT);
 	} else if (delayed.size()) {
 		//	We have enough delayed rows so flush them
-		ExecuteDelayed(context, delayed, input, output, gstate_p);
+		ExecuteDelayed(context, delayed, input, output, state);
 		// delayed has been flushed into the output by reference. Defer resetting it until the next call (when the
 		// output has been consumed), since resizing its buffers now would corrupt the referencing output chunk.
 		state.flushed_delayed = true;
@@ -471,15 +507,15 @@ OperatorResultType PhysicalStreamingWindow::Execute(ExecutionContext &context, D
 		return state.Limit(output, partition_limit, OperatorResultType::HAVE_MORE_OUTPUT);
 	} else {
 		//	No delayed rows, so emit what we can and delay the rest.
-		ExecuteInput(context, delayed, input, output, gstate_p);
+		ExecuteInput(context, delayed, input, output, state);
 		return state.Limit(output, partition_limit, OperatorResultType::NEED_MORE_INPUT);
 	}
 }
 
 OperatorFinalizeResultType PhysicalStreamingWindow::FinalExecute(ExecutionContext &context, DataChunk &output,
-                                                                 GlobalOperatorState &gstate_p, OperatorState &) const {
-	auto &gstate = gstate_p.Cast<StreamingWindowGlobalState>();
-	auto &state = gstate.local_state->Cast<StreamingWindowState>();
+                                                                 GlobalOperatorState &gstate_p,
+                                                                 OperatorState &lstate) const {
+	auto &state = GetState(gstate_p, lstate);
 
 	if (state.initialized && state.lead_count) {
 		auto &delayed = state.delayed;
@@ -490,10 +526,10 @@ OperatorFinalizeResultType PhysicalStreamingWindow::FinalExecute(ExecutionContex
 		if (delayed.size() > STANDARD_VECTOR_SIZE) {
 			//	More than one output buffer was delayed, so shift in what we can
 			output.SetChildCardinality(STANDARD_VECTOR_SIZE);
-			ExecuteShifted(context, delayed, input, output, gstate_p);
+			ExecuteShifted(context, delayed, input, output, state);
 			return state.Limit(output, partition_limit, OperatorFinalizeResultType::HAVE_MORE_OUTPUT);
 		}
-		ExecuteDelayed(context, delayed, input, output, gstate_p);
+		ExecuteDelayed(context, delayed, input, output, state);
 	}
 
 	return OperatorFinalizeResultType::FINISHED;
@@ -511,6 +547,9 @@ InsertionOrderPreservingMap<string> PhysicalStreamingWindow::ParamsToString() co
 	result["Projections"] = projections;
 	if (partition_limit.IsValid()) {
 		result["Limit"] = to_string(partition_limit.GetIndex());
+	}
+	if (parallel) {
+		result["Parallel"] = "true";
 	}
 
 	SetEstimatedCardinality(result, estimated_cardinality);

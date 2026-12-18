@@ -293,6 +293,12 @@ void PreventInlining::VisitExpression(unique_ptr<Expression> *expression) {
 			return;
 		}
 	}
+	if (expr->GetExpressionClass() == ExpressionClass::BOUND_WINDOW &&
+	    expr->Cast<BoundWindowExpression>().FunctionIsVolatile()) {
+		// every copy of the window would compute different values
+		prevent_inlining = true;
+		return;
+	}
 	VisitExpressionChildren(**expression);
 }
 

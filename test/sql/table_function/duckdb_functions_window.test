@@ -7,6 +7,7 @@ from duckdb_functions()
 where function_type = 'window' 
 order by all;
 ----
+any_row_number	[]	[]	window
 cume_dist	[]	[]	window
 dense_rank	[]	[]	window
 fill	[expr]	[ANY]	window

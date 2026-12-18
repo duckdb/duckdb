@@ -13,6 +13,10 @@
 
 namespace duckdb {
 
+//! The state of a streaming function that is shared by all threads
+class WindowExecutorStreamingGlobalState : public GlobalSourceState {};
+
+//! The thread-local state of a streaming function
 class WindowExecutorStreamingState : public LocalSourceState {
 public:
 	//! The constant offset

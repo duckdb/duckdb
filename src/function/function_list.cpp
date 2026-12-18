@@ -133,6 +133,7 @@ static const StaticFunctionDefinition function[] = {
 	DUCKDB_SCALAR_FUNCTION(TableFilterSelectivityOptionalFun),
 	DUCKDB_SCALAR_FUNCTION(TryRethrowFun),
 	DUCKDB_SCALAR_FUNCTION_SET_ALIAS(AddFun),
+	DUCKDB_WINDOW_FUNCTION(AnyRowNumberFun),
 	DUCKDB_AGGREGATE_FUNCTION_SET(AnyValueFun),
 	DUCKDB_AGGREGATE_FUNCTION_SET_ALIAS(ArbitraryFun),
 	DUCKDB_SCALAR_FUNCTION_ALIAS(ArrayCatFun),

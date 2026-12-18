@@ -8,6 +8,7 @@
 #include "duckdb/function/aggregate/distributive_functions.hpp"
 #include "duckdb/function/aggregate/distributive_function_utils.hpp"
 #include "duckdb/function/function_binder.hpp"
+#include "duckdb/function/window/rows_functions.hpp"
 #include "duckdb/main/settings.hpp"
 #include "duckdb/optimizer/column_binding_replacer.hpp"
 #include "duckdb/planner/binder.hpp"
@@ -430,6 +431,21 @@ FlattenDependentJoins::DecorrelateSubtreeInternal(unique_ptr<LogicalOperator> &p
 	return result;
 }
 
+// Tags every row with a unique key, which unlike a row number needs no particular order
+static unique_ptr<LogicalWindow> CreateRowKeyWindow(Binder &binder, unique_ptr<LogicalOperator> child,
+                                                    TableIndex table_index) {
+	auto window = make_uniq<LogicalWindow>(table_index, optional_idx());
+
+	auto row_key = GetBuiltinWindowFunction(binder.context, AnyRowNumberFun::Name, {})->Bind(binder.context);
+	row_key->WindowStartMutable() = WindowBoundary::UNBOUNDED_PRECEDING;
+	row_key->WindowEndMutable() = WindowBoundary::CURRENT_ROW_ROWS;
+	row_key->SetAlias("delim_index");
+
+	window->expressions.push_back(std::move(row_key));
+	window->AddChild(std::move(child));
+	return window;
+}
+
 FlattenDependentJoins::UnnestingState FlattenDependentJoins::PrepareDependentJoinLeft(unique_ptr<LogicalOperator> &plan,
                                                                                       bool propagate_null_values,
                                                                                       vector<ColumnBinding> state) {
@@ -463,11 +479,10 @@ FlattenDependentJoins::UnnestingState FlattenDependentJoins::PrepareDependentJoi
 	}
 
 	if (!op.perform_delim) {
-		// if we are not performing a delim join, we push a row_number() OVER() window operator on the LHS
-		// and perform all duplicate elimination on that row number instead
+		// if we are not performing a delim join, we push an any_row_number() OVER() window operator on the LHS
+		// and perform all duplicate elimination on that row key instead
 		const auto &op_col = op.correlated_columns[op.correlated_columns.GetDelimIndex()];
-		op.children[0] =
-		    LogicalWindow::CreateRowNumberWindow(binder, std::move(op.children[0]), op_col.binding.table_index);
+		op.children[0] = CreateRowKeyWindow(binder, std::move(op.children[0]), op_col.binding.table_index);
 	}
 	return result;
 }

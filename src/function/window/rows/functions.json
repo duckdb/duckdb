@@ -9,6 +9,15 @@
         "type": "window_function"
     },
     {
+        "name": "any_row_number",
+        "parameters": "",
+        "description": "A unique number for each row in a window partition, in no particular order",
+        "example": "ANY_ROW_NUMBER() OVER ()",
+        "categories": "",
+
+        "type": "window_function"
+    },
+    {
         "name": "ntile",
         "parameters": "num_buckets",
         "description": "The row bucket in a window partition for a given bucket count",

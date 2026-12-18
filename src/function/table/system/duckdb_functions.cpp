@@ -270,11 +270,12 @@ struct WindowFunctionExtractor {
 	}
 
 	static Value IsVolatile(WindowFunctionCatalogEntry &entry, idx_t offset) {
-		return Value::BOOLEAN(false);
+		return Value::BOOLEAN(entry.functions.GetFunctionByOffset(offset)->GetStability() ==
+		                      FunctionStability::VOLATILE);
 	}
 
 	static Value ResultType(WindowFunctionCatalogEntry &entry, idx_t offset) {
-		return FunctionStabilityToValue(FunctionStability::CONSISTENT);
+		return FunctionStabilityToValue(entry.functions.GetFunctionByOffset(offset)->GetStability());
 	}
 };
 

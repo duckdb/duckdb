@@ -125,7 +125,7 @@ static void RewriteTriggersToDependent(Binder &binder, LogicalOperator &op) {
 		auto dep_join = make_uniq<LogicalDependentJoin>(JoinType::INNER);
 		dep_join->correlated_columns = std::move(trig.correlated_columns);
 		// Trigger bodies have side effects and must fire once per row. Dedup on a synthetic per-row
-		// row_number() key instead of the NEW columns (mirrors PerformDuplicateElimination's
+		// any_row_number() key instead of the NEW columns (mirrors PerformDuplicateElimination's
 		// perform_delim=false path). otherwise rows with identical NEW values would underfire.
 		auto binding = ColumnBinding(binder.GenerateTableIndex(), ProjectionIndex(0));
 		CorrelatedColumnInfo info(binding, LogicalType::BIGINT, "delim_index", 0);

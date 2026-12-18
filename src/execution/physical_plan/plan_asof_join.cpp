@@ -68,7 +68,7 @@ optional_ptr<PhysicalOperator> PhysicalPlanGenerator::PlanAsOfLoopJoin(LogicalCo
 	//		 |
 	//       ⨝ swapped
 	//     /   \ 
-	//    B     W pk:row_number
+	//    B     W pk:any_row_number
 	//          |
 	//          P
 
@@ -252,20 +252,21 @@ optional_ptr<PhysicalOperator> PhysicalPlanGenerator::PlanAsOfLoopJoin(LogicalCo
 	}
 
 	// Add a synthetic primary integer key to the probe relation using streaming windowing.
+	// The key only has to be unique, so the probe side can be numbered in parallel.
 	vector<unique_ptr<Expression>> window_select;
 
-	auto pk = GetBuiltinWindowFunction(context, RowNumberFun::Name, {})->Bind(context);
+	auto pk = GetBuiltinWindowFunction(context, AnyRowNumberFun::Name, {})->Bind(context);
 	D_ASSERT(pk->GetReturnType() == pk_type);
 
 	pk->WindowStartMutable() = WindowBoundary::UNBOUNDED_PRECEDING;
 	pk->WindowEndMutable() = WindowBoundary::CURRENT_ROW_ROWS;
-	pk->SetAlias("row_number");
+	pk->SetAlias("any_row_number");
 	window_select.emplace_back(std::move(pk));
 
 	auto window_types = probe.GetTypes();
 	window_types.emplace_back(pk_type);
 
-	auto &window = Make<PhysicalStreamingWindow>(window_types, std::move(window_select), join_cardinality);
+	auto &window = Make<PhysicalStreamingWindow>(context, window_types, std::move(window_select), join_cardinality);
 	window.children.emplace_back(probe);
 
 	auto &join = Make<PhysicalNestedLoopJoin>(context, join_op, build, window, std::move(join_op.conditions),

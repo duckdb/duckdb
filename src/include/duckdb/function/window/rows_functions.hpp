@@ -25,6 +25,16 @@ struct RowNumberFun {
 	static WindowFunction GetFunction();
 };
 
+struct AnyRowNumberFun {
+	static constexpr const char *Name = "any_row_number";
+	static constexpr const char *Parameters = "";
+	static constexpr const char *Description = "A unique number for each row in a window partition, in no particular order";
+	static constexpr const char *Example = "ANY_ROW_NUMBER() OVER ()";
+	static constexpr const char *Categories = "";
+
+	static WindowFunction GetFunction();
+};
+
 struct NtileFun {
 	static constexpr const char *Name = "ntile";
 	static constexpr const char *Parameters = "num_buckets";
