@@ -1961,10 +1961,30 @@ TEST_CASE("GetTableNames tracks provisional types through expression binding", "
 	const string source = " FROM (SELECT c FROM m UNION ALL SELECT c FROM w) u";
 	const unordered_set<string> expected {"dep", "m", "w"};
 	vector<string> queries;
-	for (auto expr : {"id_value(c)", "nullif(c, c)", "first(c)", "any_value(c)", "mode(c)", "quantile_disc(c, 0.5)",
-	                  "arg_max(c, 1)", "max(c) OVER ()", "lag(c) OVER ()", "lead(c, 1, NULL) OVER ()", "TRY(c)"}) {
+	for (auto expr : {"id_value(c)",
+	                  "nullif(c, c)",
+	                  "first(c)",
+	                  "any_value(c)",
+	                  "mode(c)",
+	                  "quantile_disc(c, 0.5)",
+	                  "arg_max(c, 1)",
+	                  "argmax(c, 1)",
+	                  "argmin(c, 1)",
+	                  "min_by(c, 1)",
+	                  "max_by(c, 1)",
+	                  "arg_min_nulls_last(c, 1)",
+	                  "arg_max_nulls_last(c, 1)",
+	                  "median(c)",
+	                  "median(c) OVER ()",
+	                  "argmax(c, 1) OVER ()",
+	                  "max(c) OVER ()",
+	                  "lag(c) OVER ()",
+	                  "lead(c, 1, NULL) OVER ()",
+	                  "TRY(c)"}) {
 		queries.push_back("SELECT coalesce(" + string(expr) + ", (SELECT v FROM dep))" + source);
 	}
+	queries.push_back("SELECT 1" + source + " GROUP BY ALL HAVING coalesce(c, (SELECT v FROM dep)) IS NOT NULL");
+	queries.push_back("SELECT coalesce(histogram(c), (SELECT histogram(v) FROM dep))" + source);
 	queries.push_back("SELECT coalesce(c, (SELECT v FROM dep))" + source + " GROUP BY c");
 	queries.push_back("SELECT coalesce(c, (SELECT v FROM dep))" + source + " GROUP BY ROLLUP(c)");
 	for (auto expr : {"list(c)", "array_agg(c) OVER ()", "max(c, 2)", "list(c) OVER ()"}) {
@@ -1986,7 +2006,7 @@ TEST_CASE("GetTableNames tracks provisional types through expression binding", "
 		                                    qualified),
 		                  Catch::Contains("Cannot mix values"));
 		for (auto expr : {"fixed_value(c)", "typed_value(c)", "count(c)", "count(c) OVER ()", "arg_max(1, c)",
-		                  "id_value(c::INTEGER)", "first(c::INTEGER)"}) {
+		                  "argmax(1, c)", "median(c::INTEGER)", "id_value(c::INTEGER)", "first(c::INTEGER)"}) {
 			CAPTURE(expr);
 			CHECK_THROWS_WITH(
 			    con.GetTableNames("SELECT coalesce(" + string(expr) + ", (SELECT v FROM dep))" + source, qualified),

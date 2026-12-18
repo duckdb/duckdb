@@ -128,19 +128,23 @@ bool BaseSelectBinder::ForwardsProvisionalType(const CatalogEntry &entry, const 
 	if (children.empty() || !children[0]->HasProvisionalType() || !entry.internal) {
 		return false;
 	}
+	// A bound result can depend on the value without having its type (e.g. median or histogram).
+	if (!declared_type.IsComplete()) {
+		return true;
+	}
 	const auto &value_type = children[0]->GetReturnType();
 	if (result_type != value_type &&
 	    !(result_type.id() == LogicalTypeId::LIST && ListType::GetChildType(result_type) == value_type)) {
 		return false;
 	}
-	// A fixed result such as count(BIGINT) can coincide with its input type.
-	if (!declared_type.IsComplete()) {
-		return true;
+	// Concrete arg_min/max overloads forward their value. Fixed results such as count can match by chance.
+	if (entry.type != CatalogType::AGGREGATE_FUNCTION_ENTRY) {
+		return false;
 	}
-	// arg_min and arg_max also register concrete overloads for common value types.
-	const auto &name = entry.name;
+	const auto &function = entry.Cast<AggregateFunctionCatalogEntry>();
+	const auto &name = function.alias_of.empty() ? function.name : function.alias_of;
 	return name == "arg_min" || name == "arg_max" || name == "arg_min_null" || name == "arg_max_null" ||
-	       name == "min_by" || name == "max_by";
+	       name == "arg_min_nulls_last" || name == "arg_max_nulls_last";
 }
 
 BindResult BaseSelectBinder::BindAggregate(const FunctionExpression &aggr, AggregateFunctionCatalogEntry &func,
