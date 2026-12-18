@@ -598,7 +598,8 @@ bool FilterTargetFinder::CanSkipSubtreeInternal(LogicalOperator &op) {
 	if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
 		return skippable_ctes.count(op.Cast<LogicalCTERef>().cte_index) != 0;
 	}
-	if (op.type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE || op.HasLocalSideEffects() || !CanTraverse(op)) {
+	if (op.type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE || op.type == LogicalOperatorType::LOGICAL_TRAMPOLINE ||
+	    op.HasLocalSideEffects() || !CanTraverse(op)) {
 		return false;
 	}
 	for (auto &child : op.children) {
@@ -1619,8 +1620,8 @@ void JoinFilterPushdownOptimizer::GenerateLeftJoinAlternatives(LogicalFilter &fi
 }
 
 void JoinFilterPushdownOptimizer::VisitOperator(LogicalOperator &op) {
-	if (op.type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE) {
-		// Runtime filters disable build-side reuse across recursive iterations.
+	if (op.type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE || op.type == LogicalOperatorType::LOGICAL_TRAMPOLINE) {
+		// Runtime filters disable build-side reuse across recursive iterations and trampoline waves.
 		VisitOperator(*op.children[0]);
 		return;
 	}

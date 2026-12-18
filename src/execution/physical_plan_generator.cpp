@@ -49,7 +49,8 @@ private:
 	LogicalSubtreeProperties Collect(const LogicalOperator &op) {
 		LogicalSubtreeProperties result;
 		result.has_side_effects = op.HasLocalSideEffects();
-		result.has_recursive_cte = op.type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE;
+		result.has_recursive_cte =
+		    op.type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE || op.type == LogicalOperatorType::LOGICAL_TRAMPOLINE;
 		for (auto &child : op.children) {
 			if (!child) {
 				continue;
@@ -257,6 +258,8 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlanInternal(LogicalOperator &op)
 		return CreatePlan(op.Cast<LogicalExternalResource>());
 	case LogicalOperatorType::LOGICAL_RECURSIVE_CTE:
 		return CreatePlan(op.Cast<LogicalRecursiveCTE>());
+	case LogicalOperatorType::LOGICAL_TRAMPOLINE:
+		return CreatePlan(op.Cast<LogicalTrampoline>());
 	case LogicalOperatorType::LOGICAL_MATERIALIZED_CTE:
 		return CreatePlan(op.Cast<LogicalMaterializedCTE>());
 	case LogicalOperatorType::LOGICAL_CTE_REF:

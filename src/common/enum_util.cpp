@@ -238,6 +238,7 @@
 #include "duckdb/parser/statement/insert_statement.hpp"
 #include "duckdb/parser/tableref/match_recognize_ref.hpp"
 #include "duckdb/parser/tableref/showref.hpp"
+#include "duckdb/parser/trampoline_branch_options.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/bound_result_modifier.hpp"
 #include "duckdb/planner/filter/table_filter_functions.hpp"
@@ -4105,7 +4106,7 @@ namespace {
 template <>
 struct EnumStringInfo<LogicalOperatorType> {
 	static constexpr const char *NAME = "LogicalOperatorType";
-	static constexpr uint32_t COUNT = 68;
+	static constexpr uint32_t COUNT = 69;
 	static const StringUtil::EnumStringLiteral *Values() {
 	static constexpr StringUtil::EnumStringLiteral values[] {
 		{ static_cast<uint32_t>(LogicalOperatorType::LOGICAL_INVALID), "LOGICAL_INVALID" },
@@ -4144,6 +4145,7 @@ struct EnumStringInfo<LogicalOperatorType> {
 		{ static_cast<uint32_t>(LogicalOperatorType::LOGICAL_INTERSECT), "LOGICAL_INTERSECT" },
 		{ static_cast<uint32_t>(LogicalOperatorType::LOGICAL_RECURSIVE_CTE), "LOGICAL_RECURSIVE_CTE" },
 		{ static_cast<uint32_t>(LogicalOperatorType::LOGICAL_MATERIALIZED_CTE), "LOGICAL_MATERIALIZED_CTE" },
+		{ static_cast<uint32_t>(LogicalOperatorType::LOGICAL_TRAMPOLINE), "LOGICAL_TRAMPOLINE" },
 		{ static_cast<uint32_t>(LogicalOperatorType::LOGICAL_INSERT), "LOGICAL_INSERT" },
 		{ static_cast<uint32_t>(LogicalOperatorType::LOGICAL_DELETE), "LOGICAL_DELETE" },
 		{ static_cast<uint32_t>(LogicalOperatorType::LOGICAL_UPDATE), "LOGICAL_UPDATE" },
@@ -5321,7 +5323,7 @@ namespace {
 template <>
 struct EnumStringInfo<PhysicalOperatorType> {
 	static constexpr const char *NAME = "PhysicalOperatorType";
-	static constexpr uint32_t COUNT = 90;
+	static constexpr uint32_t COUNT = 92;
 	static const StringUtil::EnumStringLiteral *Values() {
 	static constexpr StringUtil::EnumStringLiteral values[] {
 		{ static_cast<uint32_t>(PhysicalOperatorType::INVALID), "INVALID" },
@@ -5413,7 +5415,9 @@ struct EnumStringInfo<PhysicalOperatorType> {
 		{ static_cast<uint32_t>(PhysicalOperatorType::CREATE_SECRET), "CREATE_SECRET" },
 		{ static_cast<uint32_t>(PhysicalOperatorType::RECURSIVE_KEY_JOIN), "RECURSIVE_KEY_JOIN" },
 		{ static_cast<uint32_t>(PhysicalOperatorType::SECURE_VIEW), "SECURE_VIEW" },
-		{ static_cast<uint32_t>(PhysicalOperatorType::MERGE_ACTION_SOURCE), "MERGE_ACTION_SOURCE" }
+		{ static_cast<uint32_t>(PhysicalOperatorType::MERGE_ACTION_SOURCE), "MERGE_ACTION_SOURCE" },
+		{ static_cast<uint32_t>(PhysicalOperatorType::TRAMPOLINE), "TRAMPOLINE" },
+		{ static_cast<uint32_t>(PhysicalOperatorType::TRAMPOLINE_FRONTIER_SCAN), "TRAMPOLINE_FRONTIER_SCAN" }
 	};
 	return values;
 	}
@@ -5849,7 +5853,7 @@ namespace {
 template <>
 struct EnumStringInfo<QueryNodeType> {
 	static constexpr const char *NAME = "QueryNodeType";
-	static constexpr uint32_t COUNT = 11;
+	static constexpr uint32_t COUNT = 12;
 	static const StringUtil::EnumStringLiteral *Values() {
 	static constexpr StringUtil::EnumStringLiteral values[] {
 		{ static_cast<uint32_t>(QueryNodeType::SELECT_NODE), "SELECT_NODE" },
@@ -5862,7 +5866,8 @@ struct EnumStringInfo<QueryNodeType> {
 		{ static_cast<uint32_t>(QueryNodeType::DELETE_QUERY_NODE), "DELETE_QUERY_NODE" },
 		{ static_cast<uint32_t>(QueryNodeType::INSERT_QUERY_NODE), "INSERT_QUERY_NODE" },
 		{ static_cast<uint32_t>(QueryNodeType::MERGE_QUERY_NODE), "MERGE_QUERY_NODE" },
-		{ static_cast<uint32_t>(QueryNodeType::COPY_QUERY_NODE), "COPY_QUERY_NODE" }
+		{ static_cast<uint32_t>(QueryNodeType::COPY_QUERY_NODE), "COPY_QUERY_NODE" },
+		{ static_cast<uint32_t>(QueryNodeType::TRAMPOLINE_CTE_NODE), "TRAMPOLINE_CTE_NODE" }
 	};
 	return values;
 	}
@@ -7594,6 +7599,25 @@ struct EnumStringInfo<TopNBoundaryTies> {
 
 template const char *EnumUtil::ToChars<TopNBoundaryTies>(TopNBoundaryTies value);
 template TopNBoundaryTies EnumUtil::FromString<TopNBoundaryTies>(const char *value);
+
+namespace {
+template <>
+struct EnumStringInfo<TrampolineBranchInputMode> {
+	static constexpr const char *NAME = "TrampolineBranchInputMode";
+	static constexpr uint32_t COUNT = 3;
+	static const StringUtil::EnumStringLiteral *Values() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(TrampolineBranchInputMode::DEFAULT), "DEFAULT" },
+		{ static_cast<uint32_t>(TrampolineBranchInputMode::DISTINCT), "DISTINCT" },
+		{ static_cast<uint32_t>(TrampolineBranchInputMode::MERGE), "MERGE" }
+	};
+	return values;
+	}
+};
+}
+
+template const char *EnumUtil::ToChars<TrampolineBranchInputMode>(TrampolineBranchInputMode value);
+template TrampolineBranchInputMode EnumUtil::FromString<TrampolineBranchInputMode>(const char *value);
 
 namespace {
 template <>

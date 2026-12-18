@@ -450,6 +450,7 @@ Expression:
     - NumberedParameter
     - ColLabelParameter
     - PositionalExpression
+    - TrampolineBranchLabel
     - LiteralExpression
     - ParensExpression
     - ListExpression
@@ -640,6 +641,8 @@ TableRef:
     - CTEBody
     - CTESelectBody
     - CTEDMLBody
+    - CTETrampolineBody
+    - TrampolineCTEBody
     - TableMatchRecognizeClause
     - MatchRecognizeBody
 
@@ -1144,6 +1147,10 @@ String:
     - AtUnit
     - VersionAtUnit
     - TimestampAtUnit
+    - TrampolineBranchModifier
+    - TrampolineDistinctModifier
+    - TrampolineMergeModifier
+    - TrampolineTeeModifier
     - TrimDirection
     - TrimBoth
     - TrimLeading
@@ -1808,6 +1815,9 @@ overrides:
     type: "TrimArguments"
     by_value: true
   # select.gram
+  TrampolineBranchClause:
+    type: "TrampolineBranch"
+    by_value: true
   WithStatement:
     type: "WithEntry"
     by_value: true
@@ -1846,6 +1856,7 @@ IdentifierType:
     - FromSourceName
     - BareName
     - UsingColumnName
+    - UsingTrampoline
     - ColLabelOrString
     - ColLabelIdentifier
     - StringLiteralIdentifier

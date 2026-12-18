@@ -34,11 +34,20 @@ FromSelectClause <- FromClause SelectClause?
 WithStatement <- WithMacroStatement / WithCTEStatement
 WithMacroStatement <- MacroOrFunction ColIdOrString MacroDefinition WithMacroOverload*
 WithMacroOverload <- ',' MacroDefinition
-WithCTEStatement <- ColIdOrString ColumnAliases? UsingKey? 'AS' Materialized? CTEBody
-CTEBody <- CTESelectBody / CTEDMLBody
+WithCTEStatement <- ColIdOrString ColumnAliases? UsingKey? UsingTrampoline? ('EMIT' 'DISTINCT')? 'AS' Materialized? CTEBody
+CTEBody <- CTETrampolineBody / CTESelectBody / CTEDMLBody
 CTESelectBody <- Parens(SelectStatementInternal)
 CTEDMLBody <- Parens(Statement)
+CTETrampolineBody <- Parens(TrampolineCTEBody)
+TrampolineCTEBody <- SelectParens TrampolineBranchClause+
+TrampolineBranchClause <- 'BRANCH' TrampolineBranchLabel TrampolineBranchModifier* ':' SelectParens
+TrampolineBranchLabel <- NumberLiteral
+TrampolineBranchModifier <- TrampolineDistinctModifier / TrampolineMergeModifier / TrampolineTeeModifier
+TrampolineDistinctModifier <- 'DISTINCT'
+TrampolineMergeModifier <- 'MERGE'
+TrampolineTeeModifier <- 'TEE'
 UsingKey <- 'USING' 'KEY' Parens(TargetList)
+UsingTrampoline <- 'USING' 'TRAMPOLINE' Parens(ColId)
 Materialized <- 'NOT'? 'MATERIALIZED'
 WithClause <- 'WITH' Recursive? List(WithStatement)
 Recursive <- 'RECURSIVE'

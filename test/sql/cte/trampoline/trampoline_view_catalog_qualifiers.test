@@ -1,0 +1,722 @@
+# name: test/sql/cte/trampoline/trampoline_view_catalog_qualifiers.test
+# description: A view stored in its own catalog binds catalog-qualified frontier.<name> and recurring.<name> tables like the direct query
+# group: [trampoline]
+
+statement ok
+ATTACH ':memory:' AS db1;
+
+statement ok
+CREATE SCHEMA db1.frontier;
+
+statement ok
+CREATE TABLE db1.frontier.t AS SELECT 99 AS n;
+
+# a catalog-qualified read in a branch names the table, not the frontier
+query I
+WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(VALUES (1, 7))
+	BRANCH 1: (SELECT 0, n FROM db1.frontier.t)
+) SELECT n FROM t;
+----
+99
+
+statement ok
+CREATE VIEW db1.v AS
+WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(VALUES (1, 7))
+	BRANCH 1: (SELECT 0, n FROM db1.frontier.t)
+) SELECT n FROM t;
+
+query I
+SELECT * FROM db1.v;
+----
+99
+
+# in the seed, the same read is a table read, not a frontier read in the seed
+statement ok
+CREATE VIEW db1.vs AS
+WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(SELECT 1, n FROM db1.frontier.t)
+	BRANCH 1: (SELECT 0, n FROM t)
+) SELECT n FROM t;
+
+query I
+SELECT * FROM db1.vs;
+----
+99
+
+# the two-part frontier.<name> in a stored view still reads the frontier
+statement ok
+CREATE VIEW db1.vf AS
+WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(VALUES (1, 7))
+	BRANCH 1: (SELECT 0, max(n) FROM frontier.t)
+) SELECT n FROM t;
+
+query I
+SELECT * FROM db1.vf;
+----
+7
+
+# USING KEY: db1.recurring.<name> is a catalog lookup, in a view as in the direct query
+statement ok
+CREATE SCHEMA db1.recurring;
+
+statement ok
+CREATE TABLE db1.recurring.t AS SELECT 1 AS k, 1000 AS v;
+
+query II
+WITH RECURSIVE t(k, v) USING KEY (k) AS (
+	SELECT 1, 1
+	UNION
+	(SELECT k, v + 1 FROM t WHERE v < 3 AND v NOT IN (SELECT v FROM db1.recurring.t))
+) SELECT * FROM t;
+----
+1	3
+
+statement ok
+CREATE VIEW db1.vk AS
+WITH RECURSIVE t(k, v) USING KEY (k) AS (
+	SELECT 1, 1
+	UNION
+	(SELECT k, v + 1 FROM t WHERE v < 3 AND v NOT IN (SELECT v FROM db1.recurring.t))
+) SELECT * FROM t;
+
+query II
+SELECT * FROM db1.vk;
+----
+1	3
+
+# the two-part recurring.<name> in a stored view still reads the recurring table
+statement ok
+CREATE VIEW db1.vr AS
+WITH RECURSIVE t(k, v) USING KEY (k) AS (
+	SELECT 1, 1
+	UNION
+	(SELECT k, v + 1 FROM t WHERE v < 3 AND v NOT IN (SELECT v FROM recurring.t))
+) SELECT * FROM t;
+
+query II
+SELECT * FROM db1.vr;
+----
+1	1
+
+# every recursive CTE binds recurring.<name> in its recursive member, not only USING KEY
+statement ok
+ATTACH ':memory:' AS db4;
+
+statement ok
+CREATE SCHEMA db4.recurring;
+
+statement ok
+CREATE TABLE db4.recurring.t AS SELECT 2 AS n;
+
+query I
+WITH RECURSIVE t(n) AS (
+	SELECT 1
+	UNION
+	SELECT n + 1 FROM t WHERE n < 3 AND n NOT IN (SELECT n FROM db4.recurring.t)
+)
+SELECT n FROM t ORDER BY n;
+----
+1
+2
+
+statement ok
+CREATE VIEW db4.v AS
+WITH RECURSIVE t(n) AS (
+	SELECT 1
+	UNION
+	SELECT n + 1 FROM t WHERE n < 3 AND n NOT IN (SELECT n FROM db4.recurring.t)
+)
+SELECT n FROM t;
+
+query I
+SELECT n FROM db4.v ORDER BY n;
+----
+1
+2
+
+query I
+SELECT sql LIKE '%FROM db4.recurring.t%' FROM duckdb_views() WHERE database_name = 'db4' AND view_name = 'v';
+----
+true
+
+# reading recurring.t would replay the recurring table and never terminate
+statement ok
+SET max_execution_time = 120000;
+
+statement ok
+CREATE VIEW db4.v_join AS
+WITH RECURSIVE t(n) AS (
+	SELECT 1
+	UNION ALL
+	SELECT t.n + 1 FROM t JOIN db4.recurring.t r ON true WHERE t.n < 3
+)
+SELECT n FROM t;
+
+query I
+SELECT n FROM db4.v_join ORDER BY n;
+----
+1
+2
+3
+
+statement ok
+RESET max_execution_time;
+
+# the anchor of a recursive CTE does not bind recurring.<name>, so its catalog qualifier is stripped
+statement ok
+CREATE VIEW db4.v_anchor AS
+WITH RECURSIVE t(n) AS (
+	SELECT n FROM db4.recurring.t
+	UNION
+	SELECT n + 1 FROM t WHERE n < 3
+)
+SELECT n FROM t;
+
+query I
+SELECT n FROM db4.v_anchor ORDER BY n;
+----
+2
+3
+
+query I
+SELECT sql FROM duckdb_views() WHERE database_name = 'db4' AND view_name = 'v_anchor';
+----
+CREATE VIEW v_anchor AS WITH RECURSIVE t (n) AS ((SELECT n FROM recurring.t) UNION (SELECT (n + 1) FROM t WHERE (n < 3))) SELECT n FROM t;
+
+# qualifier names are scoped like the binder: outside the defining CTE, in an enclosing or sibling
+# query, the catalog is stripped
+statement ok
+CREATE VIEW db4.v_sibling AS
+SELECT r.n, sub.k FROM db4.recurring.t AS r, (
+	WITH RECURSIVE t(k) USING KEY (k) AS (SELECT 1 UNION SELECT k + 1 FROM t WHERE k < 2)
+	SELECT max(k) AS k FROM t
+) AS sub;
+
+query II
+SELECT * FROM db4.v_sibling;
+----
+2	2
+
+query I
+SELECT sql FROM duckdb_views() WHERE database_name = 'db4' AND view_name = 'v_sibling';
+----
+CREATE VIEW v_sibling AS SELECT r.n, sub.k FROM recurring.t AS r , (WITH RECURSIVE t (k) USING KEY (k)  AS ((SELECT 1) UNION (SELECT (k + 1) FROM t WHERE (k < 2))) SELECT max(k) AS k FROM t) AS sub;
+
+statement ok
+CREATE VIEW db4.v_sibling_cte AS
+WITH RECURSIVE a AS (SELECT n FROM db4.recurring.t), t(k) AS (SELECT 1 UNION ALL SELECT k + 1 FROM t WHERE k < 2)
+SELECT a.n, max(k) FROM a, t GROUP BY a.n;
+
+query II
+SELECT * FROM db4.v_sibling_cte;
+----
+2	2
+
+query I
+SELECT sql FROM duckdb_views() WHERE database_name = 'db4' AND view_name = 'v_sibling_cte';
+----
+CREATE VIEW v_sibling_cte AS WITH RECURSIVE a AS (SELECT n FROM recurring.t), t (k) AS ((SELECT 1) UNION ALL (SELECT (k + 1) FROM t WHERE (k < 2))) SELECT a.n, max(k) FROM a , t GROUP BY a.n;
+
+statement ok
+CREATE SCHEMA db4.frontier;
+
+statement ok
+CREATE TABLE db4.frontier.t AS SELECT 5 AS n;
+
+statement ok
+CREATE VIEW db4.v_tramp_scope AS
+SELECT (SELECT n FROM db4.frontier.t) AS outer_n, (
+	WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT 1, 7)
+		BRANCH 1: (SELECT 0, n + (SELECT max(n) FROM db4.frontier.t) FROM t)
+	) SELECT max(n) FROM t
+) AS tramp_n;
+
+query II
+SELECT * FROM db4.v_tramp_scope;
+----
+5	12
+
+query I
+SELECT sql FROM duckdb_views() WHERE database_name = 'db4' AND view_name = 'v_tramp_scope';
+----
+CREATE VIEW v_tramp_scope AS SELECT (SELECT n FROM frontier.t) AS outer_n, (WITH RECURSIVE t (b, n) USING TRAMPOLINE (b) AS ((SELECT 1, 7) BRANCH 1: (SELECT 0, (n + (SELECT max(n) FROM db4.frontier.t)) FROM t)) SELECT max(n) FROM t) AS tramp_n;
+
+# a nested trampoline's branch still sees the enclosing trampoline's frontier.<name>
+statement ok
+CREATE VIEW db4.v_nested AS
+WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(VALUES (1, 7))
+	BRANCH 1: (
+		WITH RECURSIVE u(c, m) USING TRAMPOLINE (c) AS (
+			(SELECT 1, n FROM t)
+			BRANCH 1: (SELECT 0, m + (SELECT max(n) FROM db4.frontier.t) FROM u)
+		) SELECT 0, m FROM u)
+) SELECT n FROM t;
+
+query I
+SELECT * FROM db4.v_nested;
+----
+12
+
+# COPY FROM DATABASE: a qualifier outside every CTE scope is stripped, so the copy reads its own table
+statement ok
+ATTACH ':memory:' AS src;
+
+statement ok
+CREATE SCHEMA src.recurring;
+
+statement ok
+CREATE TABLE src.recurring.t AS SELECT 99 AS n;
+
+statement ok
+CREATE VIEW src.v AS
+SELECT r.n FROM src.recurring.t AS r, (
+	WITH RECURSIVE t(k) USING KEY (k) AS (SELECT 1 UNION SELECT k + 1 FROM t WHERE k < 2)
+	SELECT max(k) FROM t
+) AS sub;
+
+statement ok
+ATTACH ':memory:' AS dst;
+
+statement ok
+COPY FROM DATABASE src TO dst;
+
+statement ok
+UPDATE dst.recurring.t SET n = 42;
+
+query I
+SELECT n FROM dst.v;
+----
+42
+
+# only an exactly two-part name binds to a CTE qualifier: ns.frontier.t and ns.recurring.t are deeper
+# qualification, so their catalog is stripped and a copy reads its own tables
+statement ok
+CREATE SCHEMA src.ns;
+
+statement ok
+CREATE SCHEMA src.ns.frontier;
+
+statement ok
+CREATE TABLE src.ns.frontier.t AS SELECT 5 AS n;
+
+statement ok
+CREATE SCHEMA src.ns.recurring;
+
+statement ok
+CREATE TABLE src.ns.recurring.t AS SELECT 5 AS n;
+
+statement ok
+CREATE VIEW src.v_deep_frontier AS
+WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(SELECT 1, 0)
+	BRANCH 1: (SELECT 0, n FROM src.ns.frontier.t)
+)
+SELECT n FROM t;
+
+statement ok
+CREATE VIEW src.v_deep_recurring AS
+WITH RECURSIVE t(n) AS (
+	SELECT 1
+	UNION ALL
+	SELECT n + 1 FROM t WHERE n < (SELECT max(n) FROM src.ns.recurring.t)
+)
+SELECT max(n) FROM t;
+
+# a three-part name in a branch still keeps its catalog: stripped, it would read the frontier
+statement ok
+CREATE SCHEMA src.frontier;
+
+statement ok
+CREATE TABLE src.frontier.t AS SELECT 99 AS n;
+
+statement ok
+CREATE VIEW src.v_branch AS
+WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(SELECT 1, 7)
+	BRANCH 1: (SELECT 0, n + (SELECT max(n) FROM src.frontier.t) FROM t)
+)
+SELECT n FROM t;
+
+query II
+SELECT view_name, sql FROM duckdb_views() WHERE database_name = 'src' AND view_name IN ('v_deep_frontier', 'v_deep_recurring', 'v_branch') ORDER BY view_name;
+----
+v_branch	CREATE VIEW v_branch AS WITH RECURSIVE t (b, n) USING TRAMPOLINE (b) AS ((SELECT 1, 7) BRANCH 1: (SELECT 0, (n + (SELECT max(n) FROM src.frontier.t)) FROM t)) SELECT n FROM t;
+v_deep_frontier	CREATE VIEW v_deep_frontier AS WITH RECURSIVE t (b, n) USING TRAMPOLINE (b) AS ((SELECT 1, 0) BRANCH 1: (SELECT 0, n FROM ns.frontier.t)) SELECT n FROM t;
+v_deep_recurring	CREATE VIEW v_deep_recurring AS WITH RECURSIVE t (n) AS ((SELECT 1) UNION ALL (SELECT (n + 1) FROM t WHERE (n < (SELECT max(n) FROM ns.recurring.t)))) SELECT max(n) FROM t;
+
+statement ok
+ATTACH ':memory:' AS dst_deep;
+
+statement ok
+COPY FROM DATABASE src TO dst_deep;
+
+statement ok
+UPDATE dst_deep.ns.frontier.t SET n = 42;
+
+statement ok
+UPDATE dst_deep.ns.recurring.t SET n = 3;
+
+statement ok
+UPDATE dst_deep.frontier.t SET n = 42;
+
+query I
+SELECT n FROM dst_deep.v_deep_frontier;
+----
+42
+
+query I
+SELECT * FROM dst_deep.v_deep_recurring;
+----
+3
+
+# the kept catalog makes the copy read the source database
+query I
+SELECT n FROM dst_deep.v_branch;
+----
+106
+
+# a WITH macro body binds where the macro is called, so its references see the qualifiers of every call site
+statement ok
+ATTACH ':memory:' AS dbm;
+
+statement ok
+CREATE SCHEMA dbm.frontier;
+
+statement ok
+CREATE TABLE dbm.frontier.t AS SELECT 99 AS n;
+
+statement ok
+CREATE SCHEMA dbm.recurring;
+
+statement ok
+CREATE TABLE dbm.recurring.t AS SELECT 100 AS v;
+
+# a table macro called in a branch
+query I
+WITH RECURSIVE
+	MACRO m() AS TABLE (SELECT n FROM dbm.frontier.t),
+	t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT 1, 7)
+		BRANCH 1: (SELECT 0, n FROM m())
+	)
+SELECT n FROM t;
+----
+99
+
+statement ok
+CREATE VIEW dbm.v_branch AS
+WITH RECURSIVE
+	MACRO m() AS TABLE (SELECT n FROM dbm.frontier.t),
+	t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT 1, 7)
+		BRANCH 1: (SELECT 0, n FROM m())
+	)
+SELECT n FROM t;
+
+query I
+SELECT * FROM dbm.v_branch;
+----
+99
+
+# called in the seed, where the frontier guard would reject frontier.t
+query I
+WITH RECURSIVE
+	MACRO m() AS TABLE (SELECT n FROM dbm.frontier.t),
+	t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT 1, n FROM m())
+		BRANCH 1: (SELECT 0, n FROM t)
+	)
+SELECT n FROM t;
+----
+99
+
+statement ok
+CREATE VIEW dbm.v_seed AS
+WITH RECURSIVE
+	MACRO m() AS TABLE (SELECT n FROM dbm.frontier.t),
+	t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT 1, n FROM m())
+		BRANCH 1: (SELECT 0, n FROM t)
+	)
+SELECT n FROM t;
+
+query I
+SELECT * FROM dbm.v_seed;
+----
+99
+
+# called in the recursive member of a USING KEY CTE
+query II
+WITH RECURSIVE
+	MACRO m() AS TABLE (SELECT max(v) AS x FROM dbm.recurring.t),
+	t(k, v) USING KEY (k) AS (
+		SELECT 1, 0
+		UNION
+		SELECT k + 1, x FROM t, m() WHERE k < 2
+	)
+SELECT k, v FROM t ORDER BY k;
+----
+1	0
+2	100
+
+statement ok
+CREATE VIEW dbm.v_key AS
+WITH RECURSIVE
+	MACRO m() AS TABLE (SELECT max(v) AS x FROM dbm.recurring.t),
+	t(k, v) USING KEY (k) AS (
+		SELECT 1, 0
+		UNION
+		SELECT k + 1, x FROM t, m() WHERE k < 2
+	)
+SELECT k, v FROM t ORDER BY k;
+
+query II
+SELECT * FROM dbm.v_key;
+----
+1	0
+2	100
+
+# a scalar macro
+query I
+WITH RECURSIVE
+	MACRO s() AS (SELECT max(n) FROM dbm.frontier.t),
+	t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT 1, 7)
+		BRANCH 1: (SELECT 0, s() FROM t)
+	)
+SELECT n FROM t;
+----
+99
+
+statement ok
+CREATE VIEW dbm.v_scalar AS
+WITH RECURSIVE
+	MACRO s() AS (SELECT max(n) FROM dbm.frontier.t),
+	t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT 1, 7)
+		BRANCH 1: (SELECT 0, s() FROM t)
+	)
+SELECT n FROM t;
+
+query I
+SELECT * FROM dbm.v_scalar;
+----
+99
+
+# a macro called through another macro
+query I
+WITH RECURSIVE
+	MACRO inner_m() AS TABLE (SELECT n FROM dbm.frontier.t),
+	MACRO outer_m() AS TABLE (SELECT n FROM inner_m()),
+	t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT 1, 7)
+		BRANCH 1: (SELECT 0, n FROM outer_m())
+	)
+SELECT n FROM t;
+----
+99
+
+statement ok
+CREATE VIEW dbm.v_transitive AS
+WITH RECURSIVE
+	MACRO inner_m() AS TABLE (SELECT n FROM dbm.frontier.t),
+	MACRO outer_m() AS TABLE (SELECT n FROM inner_m()),
+	t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT 1, 7)
+		BRANCH 1: (SELECT 0, n FROM outer_m())
+	)
+SELECT n FROM t;
+
+query I
+SELECT * FROM dbm.v_transitive;
+----
+99
+
+# a macro defined inside the branch
+query I
+WITH RECURSIVE
+	t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT 1, 7)
+		BRANCH 1: (WITH MACRO m() AS TABLE (SELECT n FROM dbm.frontier.t) SELECT 0, n FROM m())
+	)
+SELECT n FROM t;
+----
+99
+
+statement ok
+CREATE VIEW dbm.v_inbranch AS
+WITH RECURSIVE
+	t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT 1, 7)
+		BRANCH 1: (WITH MACRO m() AS TABLE (SELECT n FROM dbm.frontier.t) SELECT 0, n FROM m())
+	)
+SELECT n FROM t;
+
+query I
+SELECT * FROM dbm.v_inbranch;
+----
+99
+
+# a macro called only outside every qualifier scope is stripped as without the trampoline
+statement ok
+CREATE VIEW dbm.v_outside AS
+WITH RECURSIVE
+	MACRO m() AS TABLE (SELECT n FROM dbm.frontier.t),
+	t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT 1, 7)
+		BRANCH 1: (SELECT 0, n FROM t)
+	)
+(SELECT n FROM t) UNION ALL (SELECT n FROM m());
+
+query I
+SELECT n FROM dbm.v_outside ORDER BY n;
+----
+7
+99
+
+query I
+SELECT sql FROM duckdb_views() WHERE database_name = 'dbm' AND view_name = 'v_outside';
+----
+CREATE VIEW v_outside AS WITH RECURSIVE MACRO m() AS TABLE (SELECT n FROM frontier.t), t (b, n) USING TRAMPOLINE (b) AS ((SELECT 1, 7) BRANCH 1: (SELECT 0, n FROM t)) (SELECT n FROM t) UNION ALL (SELECT n FROM m());
+
+query I
+SELECT sql FROM duckdb_views() WHERE database_name = 'dbm' AND view_name = 'v_branch';
+----
+CREATE VIEW v_branch AS WITH RECURSIVE MACRO m() AS TABLE (SELECT n FROM dbm.frontier.t), t (b, n) USING TRAMPOLINE (b) AS ((SELECT 1, 7) BRANCH 1: (SELECT 0, n FROM m())) SELECT n FROM t;
+
+# a persistent view survives DETACH and re-ATTACH
+require skip_reload
+
+statement ok
+ATTACH '{TEST_DIR}/trampoline_view_catalog_qualifiers.db' AS db2 (STORAGE_VERSION 'v2.1.0');
+
+statement ok
+CREATE SCHEMA db2.frontier;
+
+statement ok
+CREATE TABLE db2.frontier.t AS SELECT 42 AS n;
+
+statement ok
+CREATE VIEW db2.v AS
+WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(VALUES (1, 7))
+	BRANCH 1: (SELECT 0, n FROM db2.frontier.t)
+) SELECT n FROM t;
+
+statement ok
+DETACH db2;
+
+statement ok
+ATTACH '{TEST_DIR}/trampoline_view_catalog_qualifiers.db' AS db2;
+
+query I
+SELECT * FROM db2.v;
+----
+42
+
+# a view without a trampoline keeps no catalog: frontier is an ordinary schema there, so the view
+# reads its own database under any alias
+statement ok
+ATTACH '{TEST_DIR}/trampoline_view_catalog_plain.db' AS db3;
+
+statement ok
+CREATE SCHEMA db3.frontier;
+
+statement ok
+CREATE TABLE db3.frontier.t AS SELECT 42 AS n;
+
+statement ok
+CREATE VIEW db3.v AS SELECT n FROM db3.frontier.t;
+
+query I
+SELECT sql FROM duckdb_views() WHERE database_name = 'db3' AND view_name = 'v';
+----
+CREATE VIEW v AS SELECT n FROM frontier.t;
+
+statement ok
+DETACH db3;
+
+statement ok
+ATTACH ':memory:' AS db3;
+
+statement ok
+CREATE SCHEMA db3.frontier;
+
+statement ok
+CREATE TABLE db3.frontier.t AS SELECT 7 AS n;
+
+statement ok
+ATTACH '{TEST_DIR}/trampoline_view_catalog_plain.db' AS prod;
+
+query I
+SELECT * FROM prod.v;
+----
+42
+
+# in a database attached as frontier, the two-part frontier.t of a branch is the frontier, not a
+# catalog qualifier to strip
+statement ok
+ATTACH ':memory:' AS frontier;
+
+statement ok
+CREATE VIEW frontier.v AS
+WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(VALUES (1, 7), (2, 99))
+	BRANCH 1: (SELECT 0, max(n) FROM frontier.t)
+	BRANCH 2: (SELECT 0, n FROM t)
+)
+SELECT n FROM t;
+
+query I
+SELECT n FROM frontier.v ORDER BY n;
+----
+99
+99
+
+query I
+WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(VALUES (1, 7), (2, 99))
+	BRANCH 1: (SELECT 0, max(n) FROM frontier.t)
+	BRANCH 2: (SELECT 0, n FROM t)
+)
+SELECT n FROM t ORDER BY n;
+----
+99
+99
+
+# a WITH macro called in a branch of a view in a database attached as frontier: its two-part frontier.t is the
+# frontier there, as in the direct query
+query I
+WITH RECURSIVE
+	MACRO m() AS TABLE (SELECT count(*)::INT AS c FROM frontier.t),
+	t(b, n) USING TRAMPOLINE (b) AS (
+		(VALUES (1, 10), (2, 20))
+		BRANCH 1: (SELECT 0, c FROM t, m())
+		BRANCH 2: (SELECT 0, n FROM t)
+	)
+SELECT n FROM t ORDER BY n;
+----
+2
+20
+
+statement ok
+CREATE VIEW frontier.v_macro AS
+WITH RECURSIVE
+	MACRO m() AS TABLE (SELECT count(*)::INT AS c FROM frontier.t),
+	t(b, n) USING TRAMPOLINE (b) AS (
+		(VALUES (1, 10), (2, 20))
+		BRANCH 1: (SELECT 0, c FROM t, m())
+		BRANCH 2: (SELECT 0, n FROM t)
+	)
+SELECT n FROM t;
+
+query I
+SELECT n FROM frontier.v_macro ORDER BY n;
+----
+2
+20
