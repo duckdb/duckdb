@@ -253,20 +253,23 @@ void SystemSchemaEntry::Scan(CatalogType type, const std::function<void(CatalogE
 void SystemSchemaEntry::DropEntry(ClientContext &context, DropInfo &info) {
 	auto &name = info.GetQualifiedName().Name();
 	auto set = TryGetCatalogSet(info.type);
-	auto existing_entry = set ? set->GetEntry(GetCatalogTransaction(context), name) : nullptr;
-	if (!existing_entry) {
+	if (!set) {
 		throw InternalException("Failed to drop entry %s - entry could not be found", name);
 	}
-	if (!info.allow_drop_internal) {
-		throw CatalogException("Cannot drop entry %s because it is an internal system entry", existing_entry->name);
-	}
-	if (existing_entry->type != info.type) {
-		throw CatalogException("Existing object %s is of type %s, trying to drop type %s", name,
-		                       CatalogTypeToString(existing_entry->type), CatalogTypeToString(info.type));
-	}
+	// Validate and remove under one lock, so a concurrent change cannot slip in between.
 	// Running queries keep the retired entry alive. The drop is immediate and a rollback does not undo it.
-	if (!set->DropEntry(name)) {
-		throw InternalException("Failed to drop entry %s - entry could not be found", name);
+	auto dropped = set->DropEntry(name, [&](CatalogEntry &existing_entry) {
+		if (!info.allow_drop_internal) {
+			throw CatalogException("Cannot drop entry %s because it is an internal system entry", existing_entry.name);
+		}
+		if (existing_entry.type != info.type) {
+			throw CatalogException("Existing object %s is of type %s, trying to drop type %s", name,
+			                       CatalogTypeToString(existing_entry.type), CatalogTypeToString(info.type));
+		}
+	});
+	if (!dropped && info.if_not_found == OnEntryNotFound::THROW_EXCEPTION) {
+		// another drop removed the entry after the lookup
+		throw CatalogException::MissingEntry(info.type, name, string());
 	}
 }
 

@@ -3,13 +3,18 @@
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/system_schema_entry.hpp"
+#include "duckdb/catalog/default/default_functions.hpp"
 #include "duckdb/catalog/default/default_generator.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/parser/parsed_data/create_macro_info.hpp"
 #include "duckdb/parser/parsed_data/create_scalar_function_info.hpp"
 #include "duckdb/parser/parsed_data/create_schema_info.hpp"
 #include "duckdb/parser/parsed_data/drop_info.hpp"
 #include "test_helpers.hpp"
+
+#include <atomic>
+#include <thread>
 
 using namespace duckdb;
 
@@ -109,14 +114,16 @@ void ReturnFirstArgument(DataChunk &args, ExpressionState &state, Vector &result
 }
 
 //! Drops a function the way clients such as the Python package unregister their functions
-void DropSystemFunction(Connection &con, const string &name, bool allow_drop_internal) {
+void DropSystemFunction(Connection &con, const string &name, bool allow_drop_internal,
+                        CatalogType type = CatalogType::SCALAR_FUNCTION_ENTRY,
+                        OnEntryNotFound if_not_found = OnEntryNotFound::THROW_EXCEPTION) {
 	con.context->RunFunctionInTransaction([&]() {
 		DropInfo info;
-		info.type = CatalogType::SCALAR_FUNCTION_ENTRY;
+		info.type = type;
 		info.SetName(Identifier(name));
 		info.allow_drop_internal = allow_drop_internal;
 		info.cascade = false;
-		info.if_not_found = OnEntryNotFound::THROW_EXCEPTION;
+		info.if_not_found = if_not_found;
 		Catalog::GetSystemCatalog(*con.context).DropEntry(*con.context, info);
 	});
 }
@@ -215,4 +222,75 @@ TEST_CASE("Registered functions can be dropped with allow_drop_internal", "[cata
 	con.context->RegisterFunction(new_info);
 	result = con.Query("SELECT udf_to_drop('again')");
 	REQUIRE(CHECK_COLUMN(result, 0, {"again"}));
+}
+
+TEST_CASE("Concurrent drops of a registered function do not remove a replacement macro", "[catalog]") {
+	static constexpr idx_t DROP_THREADS = 4;
+	static constexpr idx_t ROUNDS = 50;
+	DuckDB db(nullptr);
+	Connection con(db);
+	duckdb::vector<unique_ptr<Connection>> connections;
+	for (idx_t i = 0; i < DROP_THREADS + 1; i++) {
+		connections.push_back(make_uniq<Connection>(db));
+	}
+	std::atomic<idx_t> unexpected_errors {0};
+	idx_t macros_removed = 0;
+	for (idx_t round = 0; round < ROUNDS; round++) {
+		RegisterFortyTwo(con, "concurrent_drop");
+		std::atomic<bool> go {false};
+		std::atomic<idx_t> ready {0};
+		duckdb::vector<std::thread> threads;
+		// several connections drop the scalar function, half of them with RETURN_NULL
+		for (idx_t t = 0; t < DROP_THREADS; t++) {
+			threads.emplace_back([&, t]() {
+				auto if_not_found = t % 2 == 0 ? OnEntryNotFound::RETURN_NULL : OnEntryNotFound::THROW_EXCEPTION;
+				ready++;
+				while (!go) {
+				}
+				try {
+					DropSystemFunction(*connections[t], "concurrent_drop", true, CatalogType::SCALAR_FUNCTION_ENTRY,
+					                   if_not_found);
+				} catch (std::exception &ex) {
+					if (ErrorData(ex).Type() != ExceptionType::CATALOG) {
+						unexpected_errors++;
+					}
+				}
+			});
+		}
+		// one connection registers a macro by the same name as soon as the name is free
+		threads.emplace_back([&]() {
+			auto &context = *connections[DROP_THREADS]->context;
+			ready++;
+			while (!go) {
+			}
+			for (bool created = false; !created;) {
+				auto macro =
+				    DefaultFunctionGenerator::CreateInternalMacroInfo({DEFAULT_SCHEMA, "concurrent_drop", "() AS 7"});
+				try {
+					context.RunFunctionInTransaction(
+					    [&]() { Catalog::GetSystemCatalog(context).CreateFunction(context, *macro); });
+					created = true;
+				} catch (std::exception &) {
+				}
+			}
+		});
+		while (ready < DROP_THREADS + 1) {
+		}
+		go = true;
+		for (auto &thread : threads) {
+			thread.join();
+		}
+		// no drop of the scalar function may remove the macro
+		auto result = con.Query("SELECT concurrent_drop()");
+		if (result->HasError() || result->Collection().GetValue(0, 0) != Value::INTEGER(7)) {
+			macros_removed++;
+		}
+		DropSystemFunction(con, "concurrent_drop", true, CatalogType::MACRO_ENTRY, OnEntryNotFound::RETURN_NULL);
+	}
+	REQUIRE(unexpected_errors == 0);
+	REQUIRE(macros_removed == 0);
+
+	// a drop of an entry that is gone honors if_not_found
+	DropSystemFunction(con, "concurrent_drop", true, CatalogType::SCALAR_FUNCTION_ENTRY, OnEntryNotFound::RETURN_NULL);
+	REQUIRE_THROWS_WITH(DropSystemFunction(con, "concurrent_drop", true), Catch::Contains("does not exist"));
 }

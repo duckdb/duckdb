@@ -158,13 +158,14 @@ optional_ptr<CatalogEntry> SystemCatalogSet::CreateOrReplaceEntry(
 	return result;
 }
 
-bool SystemCatalogSet::DropEntry(const Identifier &name) {
+bool SystemCatalogSet::DropEntry(const Identifier &name, const std::function<void(CatalogEntry &)> &validate) {
 	lock_guard<mutex> write_guard(write_lock);
 	lock_guard<mutex> read_guard(read_lock);
 	auto existing = entries.find(name);
 	if (existing == entries.end()) {
 		return false;
 	}
+	validate(*existing->second);
 	retired_entries.push_back(std::move(existing->second));
 	entries.erase(existing);
 	return true;

@@ -46,8 +46,9 @@ public:
 	    const std::function<unique_ptr<CatalogEntry>(optional_ptr<CatalogEntry> existing)> &make_entry);
 
 	//! Remove an entry, returns false if it does not exist. The drop takes effect right away and a rollback does not
-	//! undo it. The entry is retired, so running queries can keep using it.
-	bool DropEntry(const Identifier &name);
+	//! undo it. The entry is retired, so running queries can keep using it. validate runs under the lock before the
+	//! removal and can throw to refuse the drop. It must not look up entries of this set.
+	bool DropEntry(const Identifier &name, const std::function<void(CatalogEntry &)> &validate);
 
 	CatalogSet::EntryLookup GetEntryDetailed(CatalogTransaction transaction, const Identifier &name);
 	optional_ptr<CatalogEntry> GetEntry(CatalogTransaction transaction, const Identifier &name);
