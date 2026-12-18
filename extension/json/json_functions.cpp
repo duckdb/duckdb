@@ -364,7 +364,7 @@ static bool CastVarcharToJSONList(Vector &source, Vector &result, idx_t count, C
 		    auto doc = JSONCommon::ReadDocumentUnsafe(input, JSONCommon::READ_FLAG, alc, &error);
 		    string normalized;
 		    vector<idx_t> sql_nulls;
-		    if (!doc) {
+		    if (!doc && error.pos + 4 <= input.GetSize() && memcmp(input.GetData() + error.pos, "NULL", 4) == 0) {
 			    vector<VectorStringToList::ListElementRange> ranges;
 			    if (VectorStringToList::SplitStringListRanges(input, ranges)) {
 				    normalized = input.GetString();
@@ -419,8 +419,8 @@ static bool CastVarcharToJSONList(Vector &source, Vector &result, idx_t count, C
 		    yyjson_arr_foreach(doc->root, arr_idx, max, val) {
 			    const auto child_idx = current_size + arr_idx;
 			    const bool is_sql_null = next_sql_null < sql_nulls.size() && sql_nulls[next_sql_null] == arr_idx;
-			    FlatVector::SetNull(child, child_idx, is_sql_null);
 			    if (is_sql_null) {
+				    FlatVector::SetNull(child, child_idx, true);
 				    next_sql_null++;
 			    } else {
 				    result_jsons[child_idx] = JSONCommon::WriteVal(val, alc);
