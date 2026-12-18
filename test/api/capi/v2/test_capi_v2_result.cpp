@@ -1773,11 +1773,12 @@ TEST_CASE("V2: interrupt during an expanded group cancels and rolls back", "[cap
 	QueryResult r;
 	REQUIRE(Query(fx.conn, "ALTER TABLE t ADD COLUMN c DOUBLE DEFAULT random()", &r, nullptr) == DUCKDB_V2_ERROR_NONE);
 
-	// Drive part of the group, then interrupt.
-	for (int i = 0; i < 20; i++) {
+	// Start the group with a single step, then interrupt: more steps let a fast runner finish it first.
+	{
 		duckdb_v2_data_chunk_handle chunk = nullptr;
 		DUCKDB_V2_RESULT_STEP_STATUS status = DUCKDB_V2_RESULT_STEP_STATUS_WAITING;
 		REQUIRE(duckdb_v2_result_step(r, &chunk, &status, nullptr) == DUCKDB_V2_ERROR_NONE);
+		REQUIRE(status != DUCKDB_V2_RESULT_STEP_STATUS_FINISHED);
 		if (chunk) {
 			duckdb_v2_data_chunk_destroy(&chunk);
 		}
