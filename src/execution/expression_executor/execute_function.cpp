@@ -1,8 +1,11 @@
+#include "duckdb/common/autovec.hpp"
 #include "duckdb/common/enums/debug_verification_mode.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
+
+#include <array>
 
 namespace duckdb {
 
@@ -17,7 +20,7 @@ ExecuteFunctionState::ExecuteFunctionState(const Expression &expr, ExpressionExe
 		return; // FIXME: get this working for STRUCT
 	}
 
-	// Set input_col_idx accordingly, marking the expression as eligible for dictionary optimization
+	// Track the sole non-constant child for the storage dictionary cache.
 	switch (expr.GetExpressionClass()) {
 	case ExpressionClass::BOUND_FUNCTION: {
 		auto &bound_function = expr.Cast<BoundFunctionExpression>();
@@ -28,7 +31,7 @@ ExecuteFunctionState::ExecuteFunctionState(const Expression &expr, ExpressionExe
 				continue; // Constant
 			}
 			if (input_col_idx.IsValid()) {
-				input_col_idx.SetInvalid(); // Found more than 1 non-constant
+				input_col_idx.SetInvalid();
 				break;
 			}
 			if (child.GetReturnType().InternalType() == PhysicalType::STRUCT) {
@@ -133,6 +136,76 @@ bool ExecuteFunctionState::TryExecuteDictionaryExpression(const BoundFunctionExp
 	return true;
 }
 
+//! Give saved argument buffers, shared with the input, their size back after a call that resized them
+static void RestoreArgumentBufferSizes(vector<buffer_ptr<VectorBuffer>> &buffers, idx_t count) {
+	for (auto &buffer : buffers) {
+		if (buffer) {
+			buffer->SetVectorSize(count);
+		}
+	}
+	buffers.clear();
+}
+
+bool ExecuteFunctionState::TryExecuteDenseFunction(const DataChunk &args, ExpressionState &state, Vector &result,
+                                                   dense_kernel_t kernel) {
+	const auto column_count = args.ColumnCount();
+	if (!DUCKDB_AUTOVEC || column_count == 0 || column_count > 2) {
+		return false;
+	}
+	idx_t lane_width = GetTypeIdSize(result.GetType().InternalType());
+	idx_t dictionary_size = 0;
+	optional_ptr<const SelectionVector> input_sel;
+	std::array<optional_ptr<const Vector>, 2> dense_inputs;
+	for (idx_t col = 0; col < column_count; col++) {
+		const auto &input = args.data[col];
+		if (input.GetVectorType() == VectorType::CONSTANT_VECTOR) {
+			if (ConstantVector::IsNull(input)) {
+				return false;
+			}
+			dense_inputs[col] = input;
+			continue;
+		}
+		if (input.GetVectorType() != VectorType::DICTIONARY_VECTOR) {
+			return false;
+		}
+		const auto size = DictionaryVector::DictionarySize(input);
+		const auto &child = DictionaryVector::Child(input);
+		if (!size.IsValid() || child.GetVectorType() != VectorType::FLAT_VECTOR || child.size() != size.GetIndex()) {
+			return false;
+		}
+		dense_inputs[col] = child;
+		const auto &selection = DictionaryVector::SelVector(input);
+		if (!input_sel) {
+			input_sel = selection;
+			dictionary_size = size.GetIndex();
+		} else if (size.GetIndex() != dictionary_size || !SelectionVector::SameSelection(*input_sel, selection)) {
+			return false;
+		}
+		lane_width = MaxValue(lane_width, GetTypeIdSize(input.GetType().InternalType()));
+	}
+	if (!input_sel || dictionary_size > STANDARD_VECTOR_SIZE ||
+	    !DenseAutoVecPaysOff(args.size(), dictionary_size, lane_width)) {
+		return false;
+	}
+
+	// The typed callbacks can also run outside a bound expression, whose state is the one with the dictionary.
+	if (state.expr.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
+		return false;
+	}
+	// the result buffer of this expression: valid until its next call, like every executor result
+	auto &dictionary = state.Cast<ExecuteFunctionState>().dense_output_dictionary;
+	// a caller that feeds the previous result back makes it an input: it may not be overwritten in place
+	const bool aliased = dictionary && ((dense_inputs[0] && &dense_inputs[0]->Buffer() == &dictionary->data.Buffer()) ||
+	                                    (dense_inputs[1] && &dense_inputs[1]->Buffer() == &dictionary->data.Buffer()));
+	if (!dictionary || dictionary->data.size() != dictionary_size || aliased) {
+		dictionary = make_buffer<DictionaryEntry>(Vector(result.GetType(), dictionary_size));
+	}
+	FlatVector::ValidityMutable(dictionary->data).Reset(dictionary_size);
+	kernel(*dense_inputs[0], dense_inputs[1], dictionary->data, dictionary_size);
+	result.Dictionary(dictionary, *input_sel, args.size());
+	return true;
+}
+
 void ExecuteFunctionState::ResetDictionaryStates() {
 	// Clear the cached dictionary information
 	current_input_dictionary_id.clear();
@@ -221,12 +294,7 @@ static void RestoreConstantArgumentCardinality(DataChunk &arguments, vector<buff
 	}
 	arguments.SetChildCardinality(count);
 	// the function can have replaced an argument's buffer (e.g. by flattening it)
-	for (auto &buffer : buffers) {
-		if (buffer) {
-			buffer->SetVectorSize(count);
-		}
-	}
-	buffers.clear();
+	RestoreArgumentBufferSizes(buffers, count);
 }
 
 static void ExecuteConstantSelectFunction(const BoundFunctionExpression &expr, DataChunk &args, ExpressionState &state,

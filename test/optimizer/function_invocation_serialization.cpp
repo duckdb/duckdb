@@ -26,6 +26,10 @@
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/function/scalar/compressed_materialization_utils.hpp"
 #include "duckdb/planner/logical_operator_visitor.hpp"
+#include "duckdb/common/autovec.hpp"
+#include "duckdb/common/vector/flat_vector.hpp"
+#include "duckdb/function/function_binder.hpp"
+#include "duckdb/planner/expression/bound_reference_expression.hpp"
 
 #include "duckdb/optimizer/remove_unused_columns.hpp"
 #include "duckdb/planner/binder.hpp"
@@ -809,4 +813,96 @@ TEST_CASE("Plans stay readable when an aggregate or window function changes its 
 	}
 	reader.Rollback();
 	writer.Rollback();
+}
+
+TEST_CASE("A copied plan keeps a statistics-proven decimal kernel exact", "[serialization][function_invocation]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE decimal_dense AS SELECT (CASE WHEN i % 2 = 0 THEN 1 ELSE "
+	                          "999999999999999999 END)::DECIMAL(18,0) AS x FROM range(8192) r(i)"));
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT max(x * x) FROM decimal_dense WHERE x < 10");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	Optimizer optimizer(*planner.binder, *con.context);
+	auto copy = optimizer.Optimize(std::move(planner.plan))->Copy(*con.context);
+	copy->ResolveOperatorTypes();
+	con.Commit();
+	// the filter's statistics removed the overflow check of x * x; the copy keeps the kernel and the result exact
+	bool found = false;
+	std::function<void(LogicalOperator &)> visit = [&](LogicalOperator &op) {
+		LogicalOperatorVisitor::EnumerateExpressions(op, [&](unique_ptr<Expression> *expr) {
+			ExpressionIterator::EnumerateExpression(*expr, [&](Expression &child) {
+				if (child.GetExpressionClass() == ExpressionClass::BOUND_FUNCTION &&
+				    child.Cast<BoundFunctionExpression>().Function().GetName() == "*") {
+					found = true;
+				}
+			});
+		});
+		for (auto &child : op.children) {
+			visit(*child);
+		}
+	};
+	visit(*copy);
+	REQUIRE(found);
+	REQUIRE_NO_FAIL(con.Query("PRAGMA disable_optimizer"));
+	auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(copy)));
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(CHECK_COLUMN(result, 0, {1}));
+}
+
+TEST_CASE("Auto-vectorized functions evaluate densely over dictionary inputs sharing a selection",
+          "[optimizer][dense_path]") {
+	if (!DUCKDB_AUTOVEC || STANDARD_VECTOR_SIZE != 2048) {
+		return;
+	}
+	DuckDB db(nullptr);
+	Connection con(db);
+	// a dense result is a dictionary over the filter's selection; sparse selections take the per-row path
+	REQUIRE_NO_FAIL(
+	    con.Query("CREATE TABLE dd AS SELECT (i % 1000 + 0.5)::DECIMAL(15,2) AS p, ((i * 3) % 1000)::DECIMAL(15,2) "
+	              "AS q, (i % 90 + 0.5)::DECIMAL(3,1) AS s, ((i % 10) / 10.0)::DECIMAL(2,1) AS d FROM range(20000) "
+	              "tbl(i)"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO dd VALUES (NULL, NULL, NULL, NULL)"));
+	auto result = con.Query("SELECT bool_and(vector_type(p + q) = 'DICTIONARY_VECTOR' AND vector_type(s - s) = "
+	                        "'DICTIONARY_VECTOR' AND vector_type(d * d) = 'DICTIONARY_VECTOR') FROM dd WHERE p > 100");
+	REQUIRE(CHECK_COLUMN(result, 0, {true}));
+	result = con.Query("SELECT bool_and(vector_type(p + q) = 'FLAT_VECTOR') FROM dd WHERE p < 100");
+	REQUIRE(CHECK_COLUMN(result, 0, {true}));
+	// 1 - disc is type-proven, the product statistics-proven: both run densely
+	REQUIRE_NO_FAIL(
+	    con.Query("CREATE TABLE u AS SELECT ((i % 10) / 100.0)::DECIMAL(15,4) AS disc, (i * 100)::DECIMAL(15,2) "
+	              "AS price FROM range(20000) tbl(i)"));
+	result = con.Query("SELECT bool_and(vector_type(1 - disc) = 'DICTIONARY_VECTOR'), "
+	                   "bool_and(vector_type(price * (1 - disc)) = 'DICTIONARY_VECTOR') "
+	                   "FROM u WHERE price > 100 AND disc < 0.08");
+	REQUIRE(CHECK_COLUMN(result, 0, {true}));
+	REQUIRE(CHECK_COLUMN(result, 1, {true}));
+	// floating arithmetic, bitwise operators, comparisons, negation and abs proven by the statistics
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE tf AS SELECT i::DOUBLE AS d, ((i % 7) - 3)::DOUBLE AS e, i::INTEGER AS k, "
+	                          "((i % 5) - 2)::INTEGER AS m FROM range(20000) t(i)"));
+	result = con.Query("SELECT bool_and(vector_type(d * e) = 'DICTIONARY_VECTOR'), "
+	                   "bool_and(vector_type(-e) = 'DICTIONARY_VECTOR'), "
+	                   "bool_and(vector_type(k & m) = 'DICTIONARY_VECTOR'), "
+	                   "bool_and(vector_type(d < e) = 'DICTIONARY_VECTOR'), "
+	                   "bool_and(vector_type(d < 100::DOUBLE) = 'DICTIONARY_VECTOR'), "
+	                   "bool_and(vector_type(k = m) = 'DICTIONARY_VECTOR'), "
+	                   "bool_and(vector_type(-m) = 'DICTIONARY_VECTOR'), "
+	                   "bool_and(vector_type(abs(m)) = 'DICTIONARY_VECTOR') FROM tf WHERE m <> 2");
+	for (idx_t col = 0; col < 8; col++) {
+		REQUIRE(CHECK_COLUMN(result, col, {true}));
+	}
+	// RLE row groups with short runs scan as id'd dictionaries, the flat ones get the dense path: both are dictionaries
+	auto path = TestCreatePath("dense_path.db");
+	DuckDB file_db(path);
+	Connection file_con(file_db);
+	REQUIRE_NO_FAIL(file_con.Query("CREATE TABLE mixed(i INTEGER, k DECIMAL(15,2) USING COMPRESSION RLE)"));
+	REQUIRE_NO_FAIL(file_con.Query("INSERT INTO mixed SELECT i, CASE WHEN i < 122880 THEN (i // 512) % 8 ELSE i % 1000 "
+	                               "END FROM range(245760) t(i)"));
+	REQUIRE_NO_FAIL(file_con.Query("CHECKPOINT"));
+	result = file_con.Query("SELECT vector_type(k + 1), i >= 122880, count(*) FROM mixed WHERE i % 8 <> 0 GROUP BY ALL "
+	                        "ORDER BY ALL");
+	REQUIRE(CHECK_COLUMN(result, 0, {"DICTIONARY_VECTOR", "DICTIONARY_VECTOR"}));
+	REQUIRE(CHECK_COLUMN(result, 2, {107520, 107520}));
 }
