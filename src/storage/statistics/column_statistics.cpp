@@ -20,8 +20,13 @@ shared_ptr<ColumnStatistics> ColumnStatistics::CreateEmptyStats(const LogicalTyp
 
 void ColumnStatistics::Merge(ColumnStatistics &other) {
 	stats.Merge(other.stats);
-	if (distinct_stats && other.distinct_stats) {
+	if (!distinct_stats) {
+		return;
+	}
+	if (other.distinct_stats) {
 		distinct_stats->Merge(*other.distinct_stats);
+	} else if (other.stats.CanHaveNoNull()) {
+		SetDistinct(nullptr);
 	}
 }
 
@@ -41,6 +46,9 @@ DistinctStatistics &ColumnStatistics::DistinctStats() {
 }
 
 void ColumnStatistics::SetDistinct(unique_ptr<DistinctStatistics> distinct) {
+	if (!distinct) {
+		stats.SetDistinctCount(0);
+	}
 	this->distinct_stats = std::move(distinct);
 }
 

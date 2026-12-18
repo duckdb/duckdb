@@ -223,8 +223,7 @@ static optional<RelationStats> ExtractAggregationStatsInternal(LogicalAggregate 
 				callback_child_stats.push_back(derived_stats->Copy());
 			} else {
 				auto unknown_stats = BaseStatistics::CreateUnknown(aggr_child->GetReturnType());
-				if (child_column && (child_column->total_domain.source == DistinctCountSource::HLL ||
-				                     child_column->total_domain.source == DistinctCountSource::EXACT)) {
+				if (child_column && child_column->total_domain.IsObserved()) {
 					// the input domain bounds the distinct list elements
 					unknown_stats.SetDistinctCount(child_column->total_domain.distinct_count.GetIndex());
 				}

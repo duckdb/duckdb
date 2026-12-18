@@ -1515,13 +1515,13 @@ TEST_CASE("V2 stats: owned statistics narrow, merge and assign", "[capi_v2][stat
 	REQUIRE(duckdb_v2_stats_set_value(stats, bounds_variant, nullptr) == DUCKDB_V2_ERROR_NONE);
 	REQUIRE(StatsText(stats) == "{'min': 5, 'max': 10, 'has_null': false, 'has_no_null': true, 'approx_unique': 6}");
 
-	// Merge in a wider part of the column: the bounds widen to [1, 20], and NULLs can occur again.
+	// Merge a wider part of the column and discard the estimate that only covers the first part.
 	auto other = IntStats(fx.factory, 1, 20, nullptr);
 	REQUIRE(duckdb_v2_stats_set_can_have_null(other, true, nullptr) == DUCKDB_V2_ERROR_NONE);
 	REQUIRE(duckdb_v2_stats_merge(stats, other, nullptr) == DUCKDB_V2_ERROR_NONE);
 	REQUIRE(duckdb_v2_stats_can_have_null(stats, &can_have_null, nullptr) == DUCKDB_V2_ERROR_NONE);
 	REQUIRE(can_have_null);
-	REQUIRE(StatsText(stats) == "{'min': 1, 'max': 20, 'has_null': true, 'has_no_null': true, 'approx_unique': 6}");
+	REQUIRE(StatsText(stats) == "{'min': 1, 'max': 20, 'has_null': true, 'has_no_null': true}");
 
 	// Assigning replaces everything: the NULL-free [1, 20] of "other" is taken over, after narrowing it.
 	REQUIRE(duckdb_v2_stats_set_can_have_null(other, false, nullptr) == DUCKDB_V2_ERROR_NONE);

@@ -134,3 +134,35 @@ SELECT count(*) FROM (
 0
 
 endloop
+
+# Pending rows can repeat a key, add a key or contribute only NULLs.
+statement ok
+CREATE TABLE items AS SELECT 'K1' AS a, 'K1' AS b, 'K1' AS c;
+
+statement ok
+BEGIN;
+INSERT INTO items VALUES ('K1', 'K2', NULL);
+
+query IIITT
+SELECT (stats(a)).approx_unique, (stats(b)).approx_unique, (stats(c)).approx_unique,
+       (stats(b)).min, (stats(b)).max FROM items LIMIT 1;
+----
+1	2	1	K1	K2
+
+statement ok
+ROLLBACK;
+
+query IT
+SELECT (stats(b)).approx_unique, (stats(b)).max FROM items LIMIT 1;
+----
+1	K1
+
+statement ok
+BEGIN;
+INSERT INTO items VALUES ('K1', 'K2', NULL);
+COMMIT;
+
+query III
+SELECT (stats(a)).approx_unique, (stats(b)).approx_unique, (stats(c)).approx_unique FROM items LIMIT 1;
+----
+1	2	1

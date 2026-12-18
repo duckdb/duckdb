@@ -415,6 +415,7 @@ void CommitState::CommitEntry(UndoFlags type, data_ptr_t data, CommitInfo &commi
 		// update:
 		auto info = reinterpret_cast<UpdateInfo *>(data);
 		VerifyTableNotModified(*info->table, transaction.GetTransactionId());
+		transaction.CountDistinctReplacements(*info);
 		info->version_number = commit_id;
 		break;
 	}

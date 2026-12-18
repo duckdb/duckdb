@@ -1,4 +1,5 @@
 #include "duckdb/transaction/local_storage.hpp"
+#include "duckdb/storage/table/update_state.hpp"
 #include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/transaction/commit_state.hpp"
@@ -772,15 +773,21 @@ idx_t LocalStorage::Delete(Context &context, DataTable &table, DuckTableEntry &t
 }
 
 void LocalStorage::Update(Context &context, DataTable &table, DuckTableEntry &table_entry, Vector &row_ids,
-                          const vector<PhysicalIndex> &column_ids, DataChunk &updates) {
+                          const vector<PhysicalIndex> &column_ids, DataChunk &updates,
+                          optional_ptr<LocalDistinctUpdates> local_updates) {
 	D_ASSERT(updates.size() >= 1);
 	// an ALTER of another connection that replaced the table and its storage after the version check fails the lookup
 	auto storage = table_manager.GetStorage(table);
 	D_ASSERT(storage);
 	auto flush_key = storage->LockShared();
 	CountWrite(context);
+	if (local_updates) {
+		// ALTER can replace the storage before finalization. Keep the collection with the original column indexes.
+		local_updates->initialize.Call([&] { local_updates->collection = storage->GetPrimaryCollection().collection; });
+	}
 	auto ids = FlatVector::GetDataMutable<row_t>(row_ids);
-	storage->GetCollection().Update(TransactionData::Unversioned(), table_entry, ids, column_ids, updates);
+	storage->GetCollection().Update(TransactionData::Unversioned(), table_entry, ids, column_ids, updates,
+	                                local_updates ? &local_updates->columns : nullptr);
 }
 
 void LocalStorage::Flush(Context &context, DataTable &table, LocalTableStorage &storage,

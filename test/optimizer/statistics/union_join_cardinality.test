@@ -64,6 +64,7 @@ EXPLAIN SELECT * FROM (FROM low_keys UNION ALL FROM touching_keys) u JOIN facts 
 physical_plan	<REGEX>:(?s).*HASH_JOIN[^~]*~20,000 rows.*
 
 # The transaction-local insert extends low_keys into the high_keys range.
+# The overlapping ranges use the larger distinct estimate (1,001) for the 2,001 rows.
 statement ok
 BEGIN;
 
@@ -73,7 +74,7 @@ INSERT INTO low_keys VALUES (1500);
 query II
 EXPLAIN SELECT * FROM (FROM low_keys UNION ALL FROM high_keys) u JOIN facts USING (k);
 ----
-physical_plan	<REGEX>:(?s).*HASH_JOIN[^~]*~20,010 rows.*
+physical_plan	<REGEX>:(?s).*HASH_JOIN[^~]*~19,990 rows.*
 
 statement ok
 ROLLBACK;

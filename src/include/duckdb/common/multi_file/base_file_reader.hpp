@@ -14,6 +14,7 @@
 #include "duckdb/common/column_index.hpp"
 #include "duckdb/planner/table_filter_set.hpp"
 #include "duckdb/common/optional_idx.hpp"
+#include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/common/multi_file/multi_file_data.hpp"
 #include "duckdb/planner/expression.hpp"
 #include "duckdb/common/open_file_info.hpp"
@@ -21,6 +22,7 @@
 namespace duckdb {
 
 class BaseStatistics;
+class DistinctStatistics;
 class BaseUnionData;
 class AsyncResult;
 class DataChunk;
@@ -193,6 +195,9 @@ public:
 		return optional_idx();
 	}
 	virtual unique_ptr<BaseStatistics> GetStatistics(ClientContext &context, const Identifier &name);
+	virtual unique_ptr<BaseStatistics>
+	GetStatisticsWithDistinct(ClientContext &context, const Identifier &name,
+	                          optional_ptr<unique_ptr<DistinctStatistics>> distinct_statistics);
 	DUCKDB_API virtual unique_ptr<BaseStatistics> GetVirtualColumnStatistics(ClientContext &context,
 	                                                                         column_t virtual_column_id);
 

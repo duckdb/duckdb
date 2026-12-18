@@ -1,0 +1,216 @@
+# name: test/sql/storage/read_duckdb/read_duckdb_updated_statistics.test
+# description: read_duckdb includes committed updates in distinct sketches
+# group: [read_duckdb]
+
+statement ok
+ATTACH '{TEST_DIR}/read_duckdb_updated_stats.db' AS updated;
+CREATE TABLE updated.items AS
+SELECT i, 'G' || (i // 2000) AS g, 'U' || (i // 6000) AS unchanged
+FROM range(12000) r(i);
+
+query I
+SELECT stats(g)['approx_unique']::UBIGINT FROM updated.items LIMIT 1;
+----
+6
+
+statement ok
+BEGIN;
+UPDATE updated.items SET g = 'rolled back' WHERE i = 0;
+ROLLBACK;
+
+query I
+SELECT stats(g)['approx_unique']::UBIGINT FROM updated.items LIMIT 1;
+----
+6
+
+statement ok
+UPDATE updated.items SET g = g WHERE i = 0;
+
+query I
+SELECT stats(g)['approx_unique']::UBIGINT FROM updated.items LIMIT 1;
+----
+6
+
+statement ok
+SET debug_force_commit_failure = true;
+
+statement error
+UPDATE updated.items SET g = 'failed commit' WHERE i = 0;
+----
+Forced commit failure
+
+statement ok
+SET debug_force_commit_failure = false;
+
+query I
+SELECT stats(g)['approx_unique']::UBIGINT FROM updated.items LIMIT 1;
+----
+6
+
+statement ok
+UPDATE updated.items SET g = 'one new key' WHERE i = 0;
+
+query II
+SELECT stats(g)['approx_unique'] IS NOT NULL, count(DISTINCT g) OVER () FROM updated.items LIMIT 1;
+----
+true	7
+
+statement ok
+UPDATE updated.items SET g = 'K' || i;
+
+query II
+SELECT stats(g)['approx_unique']::UBIGINT > 7, stats(unchanged)['approx_unique']::UBIGINT
+FROM updated.items LIMIT 1;
+----
+true	2
+
+statement ok
+CHECKPOINT updated;
+DETACH updated;
+
+query II
+SELECT stats(g)['approx_unique']::UBIGINT > 7, count(DISTINCT g) OVER ()
+FROM read_duckdb('{TEST_DIR}/read_duckdb_updated_stats.db') LIMIT 1;
+----
+true	12000
+
+statement ok
+ATTACH '{TEST_DIR}/read_duckdb_updated_stats.db' AS updated;
+INSERT INTO updated.items VALUES (12000, 'K12000', 'U1');
+DETACH updated;
+
+statement ok
+ATTACH '{TEST_DIR}/read_duckdb_updated_stats_other.db' AS other;
+CREATE TABLE other.items AS SELECT 'Other' AS g FROM range(12000);
+DETACH other;
+
+query II
+SELECT stats(g)['approx_unique']::UBIGINT > 7, count(DISTINCT g) OVER ()
+FROM read_duckdb(['{TEST_DIR}/read_duckdb_updated_stats.db', '{TEST_DIR}/read_duckdb_updated_stats_other.db'],
+                 union_by_name=true) LIMIT 1;
+----
+true	12002
+
+statement ok
+CREATE TABLE local_rows (i BIGINT, g VARCHAR);
+BEGIN;
+INSERT INTO local_rows SELECT i, 'G' || (i // 2000) FROM range(12000) r(i);
+UPDATE local_rows SET g = 'local update' WHERE i = 0;
+COMMIT;
+
+query II
+SELECT stats(g)['approx_unique'] IS NOT NULL, count(DISTINCT g) OVER () FROM local_rows LIMIT 1;
+----
+true	7
+
+# Replay an update over a previously checkpointed sketch.
+statement ok
+SET checkpoint_on_detach = 'DISABLED';
+SET checkpoint_threshold = '1TB';
+ATTACH '{TEST_DIR}/read_duckdb_updated_stats_wal.db' AS updated;
+CREATE TABLE updated.items AS SELECT i, 'G' || (i // 2000) AS g FROM range(12000) r(i);
+CHECKPOINT updated;
+UPDATE updated.items SET g = 'K' || i;
+DETACH updated;
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/read_duckdb_updated_stats_wal.db.wal');
+----
+1
+
+query II
+SELECT stats(g)['approx_unique']::UBIGINT > 6, count(DISTINCT g) OVER ()
+FROM read_duckdb('{TEST_DIR}/read_duckdb_updated_stats_wal.db') LIMIT 1;
+----
+true	12000
+
+# Sparse updates sample more of each input vector than a bulk insert does.
+statement ok
+SET threads=1;
+CREATE TABLE sparse AS SELECT 'old' AS g, 'old' AS h, 'K' || i AS k FROM range(20480) r(i);
+
+query I nosort original_keys
+SELECT (stats(k)).approx_unique FROM sparse LIMIT 1;
+----
+
+statement ok
+BEGIN;
+UPDATE sparse SET g = 'new_' || rowid, h = 'new_' || rowid WHERE rowid % 5 = 0;
+UPDATE sparse SET h = 'new_' || rowid WHERE rowid % 5 = 0;
+COMMIT;
+UPDATE sparse SET k = k;
+
+query I nosort original_keys
+SELECT (stats(k)).approx_unique FROM sparse LIMIT 1;
+----
+
+# Allow a factor of two for the estimate of the 4096 new keys and one old key.
+query III
+SELECT (stats(g)).approx_unique BETWEEN 2048 AND 8194,
+       (stats(g)).approx_unique = (stats(h)).approx_unique, count(DISTINCT g) OVER ()
+FROM sparse LIMIT 1;
+----
+true	true	4097
+
+query I nosort sparse_keys
+SELECT (stats(h)).approx_unique FROM sparse LIMIT 1;
+----
+
+statement ok
+UPDATE sparse SET g = 'new_' || rowid WHERE rowid % 5 = 0;
+
+query I nosort sparse_keys
+SELECT (stats(g)).approx_unique FROM sparse LIMIT 1;
+----
+
+# Updates to locally appended rows need the same sample accounting.
+statement ok
+CREATE TABLE pending (i BIGINT, g VARCHAR);
+BEGIN;
+INSERT INTO pending SELECT i, 'old' FROM range(1000000) r(i);
+UPDATE pending SET g = 'new_' || i WHERE i % 5 = 0;
+
+# Check the local sketch before a persistent commit can resample the rows on append.
+query I
+SELECT (stats(g)).approx_unique BETWEEN 100000 AND 400002 FROM pending LIMIT 1;
+----
+true
+
+statement ok
+COMMIT;
+
+query I
+SELECT count(DISTINCT g) FROM pending;
+----
+200001
+
+# ALTER shares the column statistics and can reuse the first update's undo entries.
+statement ok
+CREATE TABLE altered AS SELECT i, 'old' AS g FROM range(2048) r(i);
+BEGIN;
+UPDATE altered SET g = 'intermediate';
+ALTER TABLE altered ADD COLUMN extra INTEGER;
+UPDATE altered SET g = 'K' || i;
+COMMIT;
+
+query I
+SELECT (stats(g)).approx_unique > 1024 FROM altered LIMIT 1;
+----
+true
+
+# Later batches still change sampling coverage after the sketch registers stabilize.
+statement ok
+CREATE TABLE many_batches AS SELECT 'old' AS g, 'old' AS h FROM range(1000000);
+-- Persist the sketches of optimistically written row groups before a WAL-only restart.
+CHECKPOINT;
+BEGIN;
+UPDATE many_batches SET g = 'new_' || rowid, h = 'new_' || rowid WHERE rowid % 5 = 0;
+UPDATE many_batches SET h = 'new_' || rowid WHERE rowid % 5 = 0;
+COMMIT;
+
+query II
+SELECT (stats(g)).approx_unique BETWEEN 100000 AND 400002,
+       (stats(g)).approx_unique = (stats(h)).approx_unique
+FROM many_batches LIMIT 1;
+----
+true	true

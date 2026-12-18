@@ -302,7 +302,7 @@ EXPLAIN (FORMAT JSON) SELECT a.k,bigs.k,count(*) FROM a JOIN bigs ON a.k=bigs.k 
 ----
 physical_plan	<REGEX>:(?s).*"Groups": [^}]*"Estimated Cardinality": "15".*
 
-# Collated comparisons do not establish value identity.
+# A collated native join can use an approximate domain without making its keys aliases.
 query I
 SELECT count(*) FROM (SELECT l.k,r.k,count(*) FROM strings l JOIN strings r ON l.k=r.k GROUP BY l.k,r.k);
 ----
@@ -311,4 +311,18 @@ SELECT count(*) FROM (SELECT l.k,r.k,count(*) FROM strings l JOIN strings r ON l
 query II
 EXPLAIN (FORMAT JSON) SELECT l.k,r.k,count(*) FROM strings l JOIN strings r ON l.k=r.k GROUP BY l.k,r.k;
 ----
-physical_plan	<REGEX>:(?s).*"Groups": [^}]*"Estimated Cardinality": "8192".*
+physical_plan	<REGEX>:(?s).*"Groups": \[\s*"#0",\s*"#1"\s*\][^}]*"Estimated Cardinality": "8192".*
+
+# An implicit collation also preserves the native join estimate.
+statement ok
+CREATE TABLE plain_strings AS SELECT k::VARCHAR AS k FROM b;
+ANALYZE plain_strings;
+SET default_collation = 'nocase';
+
+query II
+EXPLAIN (FORMAT JSON) SELECT count(*) FROM plain_strings l JOIN plain_strings r ON l.k = r.k;
+----
+physical_plan	<REGEX>:(?s).*"Conditions": "k = k",\s*"Estimated Cardinality": "16384".*
+
+statement ok
+RESET default_collation;

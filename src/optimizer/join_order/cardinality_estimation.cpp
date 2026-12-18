@@ -31,6 +31,8 @@ private:
 
 private:
 	optional<DistinctCount> estimate;
+	//! Keep the row-count fallback separate until all source bounds are known.
+	optional<DistinctCount> bounded_estimate;
 	//! Combined domains affect the whole equality class without becoming observed evidence.
 	optional<CardinalityValue> combined_distinct_count;
 	//! Row-count fallbacks apply only to predicates involving their relation.
@@ -47,8 +49,10 @@ DomainEstimate::DomainEstimate() {
 DistinctCount DomainEstimate::GetDistinctCount(const JoinPredicate &predicate, ColumnBinding binding) const {
 	auto result = GetSourceDistinctCount(predicate, binding);
 	auto comparison = predicate.GetComparisonType();
-	if (combined_distinct_count &&
-	    (comparison == ExpressionType::COMPARE_EQUAL || comparison == ExpressionType::COMPARE_NOT_DISTINCT_FROM)) {
+	if (comparison != ExpressionType::COMPARE_EQUAL && comparison != ExpressionType::COMPARE_NOT_DISTINCT_FROM) {
+		return result;
+	}
+	if (combined_distinct_count) {
 		return {MaxValue(result.distinct_count, *combined_distinct_count), DistinctCountSource::COMBINED};
 	}
 	return result;
@@ -59,6 +63,9 @@ DistinctCount DomainEstimate::GetSourceDistinctCount(const JoinPredicate &predic
 	auto entry = local_fallbacks.find(binding);
 	if (entry != local_fallbacks.end()) {
 		domain = domain ? RelationStatisticsHelper::SelectTotalDomain({*domain, entry->second}) : entry->second;
+	}
+	if (bounded_estimate) {
+		domain = domain ? RelationStatisticsHelper::SelectTotalDomain({*domain, *bounded_estimate}) : bounded_estimate;
 	}
 	if (!domain) {
 		return {CardinalityValue(static_cast<double>(NumericLimits<idx_t>::Maximum())),
@@ -137,7 +144,9 @@ void DomainEstimate::Update(ColumnBinding binding, const DistinctCount &distinct
 	if (column_sources && distinct_count.source == DistinctCountSource::MIN_MAX) {
 		min_max_candidates.push_back(MinValue(distinct_count.distinct_count, column_sources->direct.scan_cardinality));
 	}
-	estimate = estimate ? RelationStatisticsHelper::SelectTotalDomain({*estimate, distinct_count}) : distinct_count;
+	auto &source_estimate = distinct_count.source == DistinctCountSource::UPPER_BOUND ? bounded_estimate : estimate;
+	source_estimate = source_estimate ? RelationStatisticsHelper::SelectTotalDomain({*source_estimate, distinct_count})
+	                                  : distinct_count;
 }
 
 struct RelationsSetToStats {

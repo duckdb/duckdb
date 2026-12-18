@@ -75,6 +75,8 @@ public:
 public:
 	DUCKDB_API static CollationBinding &Get(ClientContext &context);
 	DUCKDB_API static CollationBinding &Get(DatabaseInstance &db);
+	DUCKDB_API static bool IsBinaryVarcharCollation(ClientContext &context, const LogicalType &sql_type,
+	                                                CollationType type = CollationType::ALL_COLLATIONS);
 
 	DUCKDB_API void RegisterCollation(CollationCallback callback);
 	DUCKDB_API bool PushCollation(ClientContext &context, unique_ptr<Expression> &source, const LogicalType &sql_type,

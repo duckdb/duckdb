@@ -2216,13 +2216,15 @@ namespace {
 template <>
 struct EnumStringInfo<DistinctCountSource> {
 	static constexpr const char *NAME = "DistinctCountSource";
-	static constexpr uint32_t COUNT = 5;
+	static constexpr uint32_t COUNT = 7;
 	static const StringUtil::EnumStringLiteral *Values() {
 	static constexpr StringUtil::EnumStringLiteral values[] {
 		{ static_cast<uint32_t>(DistinctCountSource::CARDINALITY), "CARDINALITY" },
 		{ static_cast<uint32_t>(DistinctCountSource::MIN_MAX), "MIN_MAX" },
 		{ static_cast<uint32_t>(DistinctCountSource::HLL), "HLL" },
 		{ static_cast<uint32_t>(DistinctCountSource::EXACT), "EXACT" },
+		{ static_cast<uint32_t>(DistinctCountSource::SCAN_EXACT), "SCAN_EXACT" },
+		{ static_cast<uint32_t>(DistinctCountSource::UPPER_BOUND), "UPPER_BOUND" },
 		{ static_cast<uint32_t>(DistinctCountSource::COMBINED), "COMBINED" }
 	};
 	return values;
@@ -2232,6 +2234,25 @@ struct EnumStringInfo<DistinctCountSource> {
 
 template const char *EnumUtil::ToChars<DistinctCountSource>(DistinctCountSource value);
 template DistinctCountSource EnumUtil::FromString<DistinctCountSource>(const char *value);
+
+namespace {
+template <>
+struct EnumStringInfo<DistinctCountType> {
+	static constexpr const char *NAME = "DistinctCountType";
+	static constexpr uint32_t COUNT = 3;
+	static const StringUtil::EnumStringLiteral *Values() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(DistinctCountType::ESTIMATE), "ESTIMATE" },
+		{ static_cast<uint32_t>(DistinctCountType::EXACT), "EXACT" },
+		{ static_cast<uint32_t>(DistinctCountType::UPPER_BOUND), "UPPER_BOUND" }
+	};
+	return values;
+	}
+};
+}
+
+template const char *EnumUtil::ToChars<DistinctCountType>(DistinctCountType value);
+template DistinctCountType EnumUtil::FromString<DistinctCountType>(const char *value);
 
 namespace {
 template <>
