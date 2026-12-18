@@ -82,7 +82,10 @@ struct MemFs {
 	std::function<void(duckdb_v2_context_handle)> on_probe_stat;
 	// Set while the database is destroyed: the list callback then counts the contexts it is handed.
 	std::atomic<bool> tearing_down {false};
+	// Whether the close callback counts them too, while set.
+	bool teardown_counts_closes = false;
 	std::atomic<int> teardown_lists {0};
+	std::atomic<int> teardown_closes {0};
 	std::atomic<int> teardown_contexts {0};
 	std::atomic<int> teardown_context_errors {0};
 
@@ -441,9 +444,23 @@ void MemOpen(duckdb_v2_vfs_info_handle info, duckdb_v2_vfs_file_open_info_handle
 	fs.opens++;
 }
 
+// Counts the context a callback run while the database is destroyed is handed.
+void CountTeardownContext(MemFs &fs, duckdb_v2_vfs_info_handle info) {
+	duckdb_v2_context_handle context = nullptr;
+	if (duckdb_v2_vfs_info_try_get_context(info, &context, nullptr) != DUCKDB_V2_ERROR_NONE) {
+		fs.teardown_context_errors++;
+	} else if (context) {
+		fs.teardown_contexts++;
+	}
+}
+
 void MemClose(duckdb_v2_vfs_info_handle info, duckdb_v2_vfs_file_close_info_handle, void *file,
               duckdb_v2_error_info_handle *err) {
 	auto &fs = VfsOf(file);
+	if (fs.tearing_down && fs.teardown_counts_closes) {
+		fs.teardown_closes++;
+		CountTeardownContext(fs, info);
+	}
 	if (fs.probe_instance_context) {
 		ProbeInstanceContext(fs, info);
 	}
@@ -579,12 +596,7 @@ void MemList(duckdb_v2_vfs_info_handle info, duckdb_v2_vfs_list_info_handle, con
 	auto &fs = VfsOf(info, err);
 	if (fs.tearing_down) {
 		fs.teardown_lists++;
-		duckdb_v2_context_handle context = nullptr;
-		if (duckdb_v2_vfs_info_try_get_context(info, &context, nullptr) != DUCKDB_V2_ERROR_NONE) {
-			fs.teardown_context_errors++;
-		} else if (context) {
-			fs.teardown_contexts++;
-		}
+		CountTeardownContext(fs, info);
 	}
 	auto prefix = std::string(path_view, path_view_length);
 	if (prefix.back() != '/') {
@@ -1793,6 +1805,56 @@ TEST_CASE("V2 virtual file system: the final cleanup of a temporary directory re
 	REQUIRE(mem.teardown_contexts == 0);
 }
 
+namespace {
+
+// A file kept open by the user data of a scalar function, so it is closed as the system catalog is freed.
+void DestroyHeldFile(void *data) {
+	auto file = static_cast<duckdb_v2_file_handle *>(data);
+	duckdb_v2_file_destroy(file);
+	delete file;
+}
+
+void HoldsFileExec(duckdb_v2_scalar_function_exec_info_handle, duckdb_v2_context_handle,
+                   duckdb_v2_error_info_handle *) {
+}
+
+} // namespace
+
+TEST_CASE("V2 virtual file system: a file closed as the system catalog is freed receives no context",
+          "[capi_v2][vfs]") {
+	MemFs mem;
+	mem.files["mem://held.bin"] = "held";
+	mem.teardown_counts_closes = true;
+	auto fx = std::unique_ptr<EnvFixture>(new EnvFixture());
+	RegisterMemFs(fx->conn, mem);
+	duckdb_v2_file_system_handle fs = nullptr;
+	REQUIRE(duckdb_v2_instance_get_file_system(fx->instance, &fs, nullptr) == DUCKDB_V2_ERROR_NONE);
+	auto held = new duckdb_v2_file_handle(VfsOpen(fs, "mem://held.bin", {DUCKDB_V2_FILE_FLAG_READ}));
+
+	duckdb_v2_scalar_function_handle function = nullptr;
+	REQUIRE(duckdb_v2_scalar_function_create(fx->factory, &function, nullptr) == DUCKDB_V2_ERROR_NONE);
+	auto name = std::string_view("holds_file");
+	REQUIRE(duckdb_v2_scalar_function_set_name(function, name.data(), name.size(), nullptr) == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_function_signature_handle sig = nullptr;
+	REQUIRE(duckdb_v2_scalar_function_get_signature(function, &sig, nullptr) == DUCKDB_V2_ERROR_NONE);
+	auto integer = MakeType(fx->factory, DUCKDB_V2_LOGICAL_TYPE_ID_INTEGER);
+	REQUIRE(duckdb_v2_function_signature_set_return_type(sig, integer, nullptr) == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_logical_type_destroy(&integer);
+	REQUIRE(duckdb_v2_scalar_function_set_exec_callback(function, HoldsFileExec, nullptr) == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_opaque user_data {held, DestroyHeldFile, nullptr};
+	REQUIRE(duckdb_v2_scalar_function_set_user_data(function, &user_data, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_connection_register_scalar_function(fx->conn, function, nullptr) == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_scalar_function_destroy(&function);
+	REQUIRE(mem.closes == 0);
+
+	// The system catalog is freed after the database's services are released.
+	mem.tearing_down = true;
+	fx.reset();
+	REQUIRE(mem.teardown_closes == 1);
+	REQUIRE(mem.teardown_context_errors == 0);
+	REQUIRE(mem.teardown_contexts == 0);
+}
+
 TEST_CASE("V2 virtual file system: the profiler's output open can look up secrets", "[capi_v2][vfs]") {
 	MemFs mem;
 	EnvFixture fx;
@@ -2531,6 +2593,10 @@ struct Overlay {
 	std::atomic<int> opens_holding_client {0};
 	//! Of those, the files still open.
 	std::atomic<int> open_files_holding_client {0};
+	//! Whether a read-only open requests the external file cache underneath.
+	bool request_cache = false;
+	//! Opens that requested it.
+	std::atomic<int> cached_opens {0};
 };
 
 constexpr const char *OVERLAY_SCHEME = "cached+";
@@ -2583,11 +2649,19 @@ void OverlayOpen(duckdb_v2_vfs_info_handle info, duckdb_v2_vfs_file_open_info_ha
                  duckdb_v2_error_info_handle *err) {
 	auto &overlay = OverlayOf(info, err);
 	// Forward the request as received: same flags, same metadata, path with the overlay's prefix stripped.
+	std::vector<DUCKDB_V2_FILE_FLAG> forwarded(flags, flags + flag_count);
+	auto writes = std::any_of(forwarded.begin(), forwarded.end(), [](DUCKDB_V2_FILE_FLAG flag) {
+		return flag == DUCKDB_V2_FILE_FLAG_WRITE || flag == DUCKDB_V2_FILE_FLAG_APPEND;
+	});
+	if (overlay.request_cache && !writes) {
+		forwarded.push_back(DUCKDB_V2_FILE_FLAG_EXTERNAL_FILE_CACHE);
+		overlay.cached_opens++;
+	}
 	duckdb_v2_file_handle file = nullptr;
 	auto underneath_path = Underneath(path, path_length);
 	auto underneath_path_str = std::string_view(underneath_path);
-	if (duckdb_v2_file_system_open(DelegateFs(info, err), underneath_path_str.data(), underneath_path_str.size(), flags,
-	                               flag_count, metadata, &file, err) != DUCKDB_V2_ERROR_NONE) {
+	if (duckdb_v2_file_system_open(DelegateFs(info, err), underneath_path_str.data(), underneath_path_str.size(),
+	                               forwarded.data(), forwarded.size(), metadata, &file, err) != DUCKDB_V2_ERROR_NONE) {
 		return;
 	}
 	auto holds_client = duckdb::capiv2::Convert(file)->query.IsClient();
@@ -2940,35 +3014,44 @@ TEST_CASE("V2 virtual file system: an overlay delegates to the file system under
 
 TEST_CASE("V2 virtual file system: an overlay's file of an attached database outlives the connection attaching it",
           "[capi_v2][vfs]") {
-	Overlay overlay;
-	EnvFixture fx;
-	RegisterOverlay(fx.conn, overlay);
-	auto path = duckdb::TestCreatePath("v2_vfs_overlay_shared.duckdb");
-	ExecSQL(fx.conn, "ATTACH '" + path + "' AS seed");
-	ExecSQL(fx.conn, "CREATE TABLE seed.t AS SELECT range AS id, hash(range) AS payload FROM range(100000)");
-	ExecSQL(fx.conn, "DETACH seed");
+	// Also when the file underneath is read through the external file cache.
+	for (bool request_cache : {false, true}) {
+		Overlay overlay;
+		overlay.request_cache = request_cache;
+		EnvFixture fx;
+		RegisterOverlay(fx.conn, overlay);
+		auto suffix = std::string(request_cache ? "_cached" : "");
+		auto path = duckdb::TestCreatePath("v2_vfs_overlay_shared" + suffix + ".duckdb");
+		ExecSQL(fx.conn, "ATTACH '" + path + "' AS seed");
+		ExecSQL(fx.conn, "CREATE TABLE seed.t AS SELECT range AS id, hash(range) AS payload FROM range(100000)");
+		ExecSQL(fx.conn, "DETACH seed");
 
-	// The overlay delegates the open through the context of the connection attaching the database.
-	duckdb_v2_connection_handle attaching = nullptr;
-	REQUIRE(duckdb_v2_connection_create(fx.instance, &attaching, nullptr) == DUCKDB_V2_ERROR_NONE);
-	ExecSQL(attaching, "ATTACH '" + std::string(OVERLAY_SCHEME) + path + "' AS shared (READ_ONLY)");
-	duckdb_v2_connection_destroy(&attaching);
-	REQUIRE(overlay.opens > 0);
-	// The file it keeps open underneath holds the database's context, not that of the connection.
-	REQUIRE(overlay.open_files_holding_client == 0);
+		// The overlay delegates the open through the context of the connection attaching the database.
+		duckdb_v2_connection_handle attaching = nullptr;
+		REQUIRE(duckdb_v2_connection_create(fx.instance, &attaching, nullptr) == DUCKDB_V2_ERROR_NONE);
+		ExecSQL(attaching, "ATTACH '" + std::string(OVERLAY_SCHEME) + path + "' AS shared (READ_ONLY)");
+		duckdb_v2_connection_destroy(&attaching);
+		REQUIRE(overlay.opens > 0);
+		REQUIRE((overlay.cached_opens > 0) == request_cache);
+		// The file it keeps open underneath holds the database's context, not that of the connection.
+		REQUIRE(overlay.open_files_holding_client == 0);
 
-	ExecSQL(fx.conn, "PRAGMA enable_profiling = 'no_output'");
-	auto rows = VfsQueryStrings(fx.conn, "SELECT count(*) FROM shared.t WHERE payload = hash(id)");
-	REQUIRE(rows == std::vector<std::string> {"100000"});
-	REQUIRE(overlay.reads > 0);
-	ExecSQL(fx.conn, "DETACH shared");
+		// Reads after the connection is gone reach the profiler and the logger of the reading query.
+		ExecSQL(fx.conn, "PRAGMA enable_profiling = 'no_output'");
+		ExecSQL(fx.conn, "SET enable_logging = true");
+		auto rows = VfsQueryStrings(fx.conn, "SELECT count(*) FROM shared.t WHERE payload = hash(id)");
+		REQUIRE(rows == std::vector<std::string> {"100000"});
+		REQUIRE(overlay.reads > 0);
+		ExecSQL(fx.conn, "SET enable_logging = false");
+		ExecSQL(fx.conn, "DETACH shared");
 
-	// A file a query opens through the overlay holds the query's context.
-	auto csv = duckdb::TestCreatePath("v2_vfs_overlay_query.csv");
-	ExecSQL(fx.conn, "COPY (SELECT 1 AS i) TO '" + csv + "'");
-	rows = VfsQueryStrings(fx.conn, "SELECT count(*) FROM read_csv('" + std::string(OVERLAY_SCHEME) + csv + "')");
-	REQUIRE(rows == std::vector<std::string> {"1"});
-	REQUIRE(overlay.opens_holding_client > 0);
+		// A file a query opens through the overlay holds the query's context.
+		auto csv = duckdb::TestCreatePath("v2_vfs_overlay_query" + suffix + ".csv");
+		ExecSQL(fx.conn, "COPY (SELECT 1 AS i) TO '" + csv + "'");
+		rows = VfsQueryStrings(fx.conn, "SELECT count(*) FROM read_csv('" + std::string(OVERLAY_SCHEME) + csv + "')");
+		REQUIRE(rows == std::vector<std::string> {"1"});
+		REQUIRE(overlay.opens_holding_client > 0);
+	}
 }
 
 TEST_CASE("V2 virtual file system: an overlay forwards a local listing with its version tags", "[capi_v2][vfs]") {

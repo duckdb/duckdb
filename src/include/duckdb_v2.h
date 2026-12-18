@@ -3637,7 +3637,9 @@ typedef struct _duckdb_v2_file_system {
 /*!
  * An owned opaque handle to an open file, produced by `duckdb_v2_file_system_open()` and destroyed with
  * `duckdb_v2_file_destroy()`. Read, write, seek and sync through the `file_*` functions. Only usable while the file
- * system it was opened through is still valid.
+ * system it was opened through is still valid. A file opened through the context that the open of a file shared between
+ * clients receives is bound to the database instead, and stays usable while the database is (see
+ * `duckdb_v2_context_get_file_system()`).
  */
 typedef struct _duckdb_v2_file {
 	void *internal_ptr;
@@ -3717,8 +3719,10 @@ typedef void (*duckdb_v2_file_system_path_glob_callback_fn)(const char *path, id
  *
  * For the context that the open of a file shared between clients receives, such as an attached database (see
  * `duckdb_v2_vfs_info_try_get_context()`), a file opened through it is bound to the database rather than to the client,
- * so it can outlive the client. Its secrets and settings are still those of the client. The file system itself is still
- * valid only during the open.
+ * so it can outlive the client. The open reaches the secrets and settings of the client, but a file read through the
+ * external file cache (`FILE_FLAG_EXTERNAL_FILE_CACHE`) is opened with those of the database, since the cache may
+ * reopen it later. The file system itself is still valid only during the open, while the file stays usable until it is
+ * destroyed.
  *
  * history:
  * - unstable: v2.0.0
@@ -18675,13 +18679,14 @@ typedef void (*duckdb_v2_vfs_claim_callback_fn)(duckdb_v2_vfs_info_handle info, 
  * It receives what `duckdb_v2_file_system_open()` takes: the path, the flags as a complete list, and the metadata
  * accompanying the open. The context of the query opening the file is read from `info`. A file the engine shares
  * between clients, such as an attached database, outlives the query that opens it. Its open receives the context of the
- * client that opens it, and a callback that delegates uses `duckdb_v2_vfs_info_get_file_system()`. The WAL of an
- * attached database is opened by no client, at its first write or as it is replayed, so its open receives the context
- * of the database. On success the callback attaches per-file state via `duckdb_v2_vfs_file_open_set_data()`, which
- * every other file callback then receives, and reports any property of the file via
- * `duckdb_v2_vfs_file_open_set_property()`. What the open learned about the file it reports through `out_metadata`. For
- * a file opened with `FILE_FLAG_APPEND` the engine learns where the end is from the size in that metadata, or from the
- * file "stat" callback.
+ * client that opens it. A callback that delegates opens the underlying file through the file system of that context
+ * (`duckdb_v2_context_get_file_system()`), which binds that file to the database, so it may stay open after the client
+ * is gone. The WAL of an attached database is opened by no client, at its first write or as it is replayed, so its open
+ * receives the context of the database. On success the callback attaches per-file state via
+ * `duckdb_v2_vfs_file_open_set_data()`, which every other file callback then receives, and reports any property of the
+ * file via `duckdb_v2_vfs_file_open_set_property()`. What the open learned about the file it reports through
+ * `out_metadata`. For a file opened with `FILE_FLAG_APPEND` the engine learns where the end is from the size in that
+ * metadata, or from the file "stat" callback.
  *
  * A failed open reports the reason through `err`. State attached before the failure is destroyed. Report a missing file
  * as `ERROR_IO_FILE_NOT_FOUND`, which lets the engine give a precise error message, and lets callers that asked for it

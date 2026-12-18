@@ -116,7 +116,8 @@ handles:
     description: |
       An owned opaque handle to an open file, produced by `[[file_system_open]]` and destroyed with `[[file_destroy]]`.
       Read, write, seek and sync through the `file_*` functions. Only usable while the file system it was opened through
-      is still valid.
+      is still valid. A file opened through the context that the open of a file shared between clients receives is bound
+      to the database instead, and stays usable while the database is (see `[[context_get_file_system]]`).
 
   file_metadata:
     description: |
@@ -205,8 +206,10 @@ functions:
 
       For the context that the open of a file shared between clients receives, such as an attached database (see
       `[[vfs_info_try_get_context]]`), a file opened through it is bound to the database rather than to the client, so
-      it can outlive the client. Its secrets and settings are still those of the client. The file system itself is still
-      valid only during the open.
+      it can outlive the client. The open reaches the secrets and settings of the client, but a file read through the
+      external file cache (`FILE_FLAG_EXTERNAL_FILE_CACHE`) is opened with those of the database, since the cache may
+      reopen it later. The file system itself is still valid only during the open, while the file stays usable until it
+      is destroyed.
     parameters:
       context:
         type: context

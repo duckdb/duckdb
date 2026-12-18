@@ -740,7 +740,9 @@ public:
 		return config;
 	}
 
-	/// The file system this context reads and writes through. Borrowed, and valid only while the context is.
+	/// The file system this context reads and writes through. Borrowed, and valid only while the context is. A file it
+	/// opens during the open of a file shared between clients is bound to the database, so the file may outlive the
+	/// context.
 	auto GetFileSystem() const -> FileSystem;
 
 	/// The factory values, types and data chunks are created through in this context.
@@ -7759,8 +7761,9 @@ private:
 	}
 };
 
-/// An open file, obtained from `FileSystem::OpenFile`. Closes on destruction.
-/// Only usable while the `FileSystem` it came from is still valid.
+/// An open file, obtained from `FileSystem::OpenFile`. Closes on destruction. Only usable while the `FileSystem` it
+/// came from is still valid. A file opened through the context of a shared open (see
+/// `VirtualFileSystem::Info::TryGetContext`) is bound to the database instead, and stays usable while the database is.
 class FileHandle final : public detail::Handle<FileHandle> {
 	friend detail::HandleFactory;
 
@@ -8083,15 +8086,17 @@ public:
 		/// with a context available should prefer `Context::GetFileSystem`. Borrowed.
 		auto GetFileSystem() const -> FileSystem;
 
-		/// The context of the operation. A query's operations, also those as it ends, receive the query's context,
-		/// and an operation through a connection's file system receives the connection's. Opening a file shared
-		/// between clients, such as a database being attached, receives the context of the client opening it. A file
-		/// opened through its file system is bound to the database, so it may stay open past the open. An operation
-		/// no client performs, and every file operation, which the engine does not yet pass a client to, receives the
-		/// context of the database (`ContextScope::INSTANCE`): its global settings and committed secrets, without a
-		/// transaction. Returns null once a database being destroyed has freed its services, as for the final cleanup
-		/// of its temporary directory. A call through a connection's context takes its lock, so hold no lock of the
-		/// file system's own across one. Borrowed, valid only during this callback, so never keep it across callbacks.
+		/// The context of the operation. A query's operations, also those as it ends, receive the query's context, and
+		/// an operation through a connection's file system receives the connection's. Opening a file shared between
+		/// clients, such as a database being attached, receives the context of the client opening it. A callback that
+		/// delegates opens the underlying file through the file system of that context. That file is bound to the
+		/// database, so it may stay open after the client is gone. A file read through the external file cache is
+		/// opened with the database's secrets and settings instead. An operation no client performs, and every file
+		/// operation, which the engine does not yet pass a client to, receives the context of the database
+		/// (`ContextScope::INSTANCE`): its global settings and committed secrets, without a transaction. Returns null
+		/// once a database being destroyed has freed its services, as for the final cleanup of its temporary directory.
+		/// A call through a connection's context takes its lock, so hold no lock of the file system's own across one.
+		/// Borrowed, valid only during this callback, so never keep it across callbacks.
 		auto TryGetContext() -> Context *;
 
 	protected:

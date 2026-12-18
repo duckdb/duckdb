@@ -233,13 +233,14 @@ callbacks:
       It receives what `[[file_system_open]]` takes: the path, the flags as a complete list, and the metadata
       accompanying the open. The context of the query opening the file is read from `info`. A file the engine shares
       between clients, such as an attached database, outlives the query that opens it. Its open receives the context of
-      the client that opens it, and a callback that delegates uses `[[vfs_info_get_file_system]]`. The WAL of an
-      attached database is opened by no client, at its first write or as it is replayed, so its open receives the
-      context of the database. On success the callback attaches per-file state via `[[vfs_file_open_set_data]]`, which
-      every other file callback then receives, and reports any property of the file via
-      `[[vfs_file_open_set_property]]`. What the open learned about the file it reports through `out_metadata`. For a
-      file opened with `FILE_FLAG_APPEND` the engine learns where the end is from the size in that metadata, or from the
-      file "stat" callback.
+      the client that opens it. A callback that delegates opens the underlying file through the file system of that
+      context (`[[context_get_file_system]]`), which binds that file to the database, so it may stay open after the
+      client is gone. The WAL of an attached database is opened by no client, at its first write or as it is replayed,
+      so its open receives the context of the database. On success the callback attaches per-file state via
+      `[[vfs_file_open_set_data]]`, which every other file callback then receives, and reports any property of the file
+      via `[[vfs_file_open_set_property]]`. What the open learned about the file it reports through `out_metadata`. For
+      a file opened with `FILE_FLAG_APPEND` the engine learns where the end is from the size in that metadata, or from
+      the file "stat" callback.
 
       A failed open reports the reason through `err`. State attached before the failure is destroyed. Report a missing
       file as `ERROR_IO_FILE_NOT_FOUND`, which lets the engine give a precise error message, and lets callers that asked

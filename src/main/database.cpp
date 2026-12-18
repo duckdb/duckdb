@@ -107,7 +107,11 @@ DatabaseInstance::~DatabaseInstance() {
 	if (db_manager) {
 		db_manager->ResetDatabases();
 	}
+	// The system catalog is freed next, and its destroy callbacks must not reach the services.
 	releasing_services = true;
+	if (db_manager) {
+		db_manager->CloseSystemDatabase();
+	}
 	// an instance whose initialization failed may not have every member yet, and a destructor cannot throw
 	if (config.http_transport_manager) {
 		config.http_transport_manager->Close();
