@@ -92,6 +92,16 @@ def test_blank_line_is_not_sent(shell):
     assert "agent received: \n" not in result.stdout
 
 
+def test_disconnect_prefixed_message_is_text(shell):
+    # only a bare DISCONNECT disconnects: with trailing words the line is routed like any other
+    test = agent_shell(shell)
+    result = test.run_raw(
+        test.get_statements() + f"\n{CONNECT}\ndisconnect the printer\nDISCONNECT\nSELECT 'local' || 'sql';\n"
+    )
+    result.check_stdout("agent received: disconnect the printer")
+    result.check_stdout("localsql")
+
+
 def test_disconnect_restores_sql_rules(shell):
     test = agent_shell(shell)
     result = test.run_raw(test.get_statements() + f"\n{CONNECT}\nDISCONNECT\nSELECT 'local' || 'sql';\n")

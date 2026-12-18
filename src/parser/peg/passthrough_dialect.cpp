@@ -28,6 +28,38 @@ arena_ptr<TransformProcess> StartPassthroughTransform(PEGTransformer &transforme
 	return transformer.MakeProcess<PassthroughTransformProcess>(transformer);
 }
 
+//! Zero-width: succeeds only when the statement's tokens are exhausted, consuming and yielding nothing
+class EndOfPassthroughInputMatcher final : public AtomicMatcher {
+public:
+	EndOfPassthroughInputMatcher() : AtomicMatcher(MatcherType::CUSTOM) {
+	}
+
+	MatcherResult MatchAtomic(MatchState &state) const override {
+		auto current = state.token_iterator.Current();
+		if (!current || current->type == TokenType::TERMINATOR || current->type == TokenType::END_OF_INPUT ||
+		    current->type == TokenType::END_OF_INPUT_AUTOCOMPLETE) {
+			return MatcherResult::Success();
+		}
+		return MatcherResult::Failure();
+	}
+
+	void InitializeFirstSet(MatcherFirstSet &first_set, const GrammarLiteralTable &) const override {
+		// consumes no token: FIRST is empty and the matcher is nullable
+		first_set.one = MatcherTokenSet();
+		first_set.second = MatcherTokenSet();
+		first_set.nullable = true;
+	}
+
+	SuggestionType AddSuggestionInternal(MatchState &state) const override {
+		// there is nothing left to suggest
+		return SuggestionType::OPTIONAL;
+	}
+
+	string ToString() const override {
+		return "EndOfInput";
+	}
+};
+
 } // namespace
 
 void PassthroughDialect::ApplyGrammarChanges(GrammarChangesInput &input) {
@@ -38,6 +70,18 @@ void PassthroughDialect::ApplyGrammarChanges(GrammarChangesInput &input) {
 		return make_uniq<PassthroughTokenMatcher>();
 	});
 	grammar.AddRule("PassthroughStatement <- PassthroughToken+", StartPassthroughTransform);
+	// DISCONNECT is only interpreted when it is the whole statement: followed by anything else
+	// ("disconnect the printer") it is passthrough input like any other word
+	grammar.AddRule("EndOfPassthroughInput <- Identifier");
+	grammar.AddTerminalRuleOverride("EndOfPassthroughInput", [](const PEGKeywordHelper &) -> unique_ptr<Matcher> {
+		return make_uniq<EndOfPassthroughInputMatcher>();
+	});
+	auto disconnect_rule = grammar.GetRule("DisconnectStatement");
+	if (!disconnect_rule) {
+		throw InternalException("The passthrough dialect requires a DisconnectStatement rule");
+	}
+	grammar.ReplaceRule("DisconnectStatement <- 'DISCONNECT' EndOfPassthroughInput",
+	                    disconnect_rule->transform_process);
 	// keep Statement's dispatch transform - it forwards to whichever alternative matched
 	auto statement_rule = grammar.GetRule("Statement");
 	if (!statement_rule) {
