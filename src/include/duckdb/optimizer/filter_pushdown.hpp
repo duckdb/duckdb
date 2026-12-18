@@ -30,6 +30,12 @@ public:
 	//! The single later pushdown opportunity, after consumer filters and bindings have settled.
 	static unique_ptr<LogicalOperator> RewriteAndRestrictCTEs(Optimizer &optimizer, unique_ptr<LogicalOperator> op);
 
+	//! Only a traversal from the root knows that there is no streaming consumer above it.
+	unique_ptr<LogicalOperator> RewriteRoot(unique_ptr<LogicalOperator> op) {
+		preserve_input = false;
+		return Rewrite(std::move(op));
+	}
+
 	//! Perform ordinary filter pushdown
 	unique_ptr<LogicalOperator> Rewrite(unique_ptr<LogicalOperator> op);
 	//! Return a reference to the client context (from the optimizer)
@@ -75,8 +81,8 @@ private:
 	FilterCombiner combiner;
 	ProjectionMode projection_mode;
 	//! A barrier or streaming limit can observe which pairs reach the original predicate.
-	bool preserve_input = false;
-	void InferJoinFilters(LogicalOperator &op, const vector<unique_ptr<Expression>> &predicates);
+	bool preserve_input = true;
+	void InferCandidateFilters(LogicalOperator &op, const vector<unique_ptr<Expression>> &predicates);
 	//! Owned by the named later entrypoint; child workers inherit it automatically.
 	optional_ptr<CTEFilterState> cte_state;
 

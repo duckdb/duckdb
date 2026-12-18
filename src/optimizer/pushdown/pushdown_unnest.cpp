@@ -9,11 +9,12 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownUnnest(unique_ptr<LogicalOpe
 	D_ASSERT(op->type == LogicalOperatorType::LOGICAL_UNNEST);
 	auto &unnest = op->Cast<LogicalUnnest>();
 	auto child_pushdown = CreateChildPushdown();
-	vector<unique_ptr<Expression>> remain_expressions;
+	// UNNEST can remove or multiply rows even for predicates on the input columns alone.
+	auto remain_expressions = ExtractProtectedFilters(ExpressionBarrier::Required);
+	InferCandidateFilters(*op, remain_expressions);
 	for (auto &filter : filters) {
 		auto &f = *filter;
-		// UNNEST can remove or multiply rows even for predicates on the input columns alone.
-		if (f.bindings.count(unnest.unnest_index) || ExpressionBarrier::Required(*f.filter)) {
+		if (f.bindings.count(unnest.unnest_index)) {
 			remain_expressions.push_back(std::move(f.filter));
 		} else {
 			// add the filter to the child pushdown

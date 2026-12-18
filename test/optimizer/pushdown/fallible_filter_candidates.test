@@ -1,0 +1,95 @@
+# name: test/optimizer/pushdown/fallible_filter_candidates.test
+# description: Infer safe join and UNNEST candidates while retaining strict residuals
+# group: [pushdown]
+
+statement ok
+SET threads=1;
+CREATE TABLE a AS SELECT i::INTEGER AS x, i::VARCHAR AS s FROM range(2000) t(i);
+CREATE TABLE b AS SELECT i::INTEGER AS y FROM range(2000) t(i);
+
+query I
+SELECT count(*) FROM a, b WHERE a.s::INTEGER >= b.y AND a.s::INTEGER <= b.y + 2;
+----
+5997
+
+query I
+SELECT count(*) FROM a, b WHERE a.x = b.y AND a.s::INTEGER IN (5, 7);
+----
+2
+
+query I
+SELECT count(*) FROM a JOIN b ON a.x = b.y WHERE a.x * 2 BETWEEN 10 AND 14;
+----
+3
+
+statement ok
+CREATE TABLE ev(s VARCHAR, items INTEGER[]);
+INSERT INTO ev VALUES ('bad', []), ('5', [1, 2]), ('7', [3]), (NULL, [4]);
+
+query I
+SELECT count(*) FROM ev, UNNEST(items) u(item) WHERE s::INTEGER = 5;
+----
+2
+
+# A candidate cannot prune the input to a volatile sibling.
+statement ok
+CREATE SEQUENCE visits;
+
+query II
+EXPLAIN (FORMAT JSON) SELECT count(*) FROM ev, UNNEST(items) u(item) WHERE nextval('visits') > 0 AND s::INTEGER = 5;
+----
+physical_plan	<!REGEX>:(?s).*TRY_CAST.*
+
+statement ok
+INSERT INTO ev VALUES ('bad', [5]);
+
+statement error
+SELECT count(*) FROM ev, UNNEST(items) u(item) WHERE s::INTEGER = 5;
+----
+Could not convert string 'bad'
+
+statement ok
+SET debug_disable_optimizer=false;
+SET disabled_optimizers='';
+
+query II
+EXPLAIN (FORMAT JSON) SELECT count(*) FROM a, b WHERE a.s::INTEGER >= b.y AND a.s::INTEGER <= b.y + 2;
+----
+physical_plan	<REGEX>:(?s).*FILTER.*(IE_JOIN|PIECEWISE_MERGE_JOIN).*TRY_CAST.*
+
+# A throwing projection unrelated to the candidate key may stay in place.
+query II
+EXPLAIN (FORMAT JSON) SELECT sum(q.v) FROM b, (SELECT s, s::INTEGER AS v FROM a) q WHERE b.y=q.s::INTEGER;
+----
+physical_plan	<REGEX>:(?s).*HASH_JOIN.*TRY_CAST.*
+
+# A full window needs all rows before producing the first count.
+query II
+EXPLAIN (FORMAT JSON) SELECT count(*) OVER (), b.y FROM a, b WHERE b.y=a.s::INTEGER LIMIT 1;
+----
+physical_plan	<REGEX>:(?s).*HASH_JOIN.*TRY_CAST.*
+
+query II
+EXPLAIN (FORMAT JSON) SELECT count(*) FROM ev, UNNEST(items) u(item) WHERE s::INTEGER = 5;
+----
+physical_plan	<REGEX>:(?s).*FILTER.*UNNEST.*"Filters": ".*TRY_CAST.*
+
+query II
+EXPLAIN (FORMAT JSON) SELECT count(*) FROM a, b WHERE a.x=b.y AND s::INTEGER = 5;
+----
+physical_plan	<REGEX>:(?s).*HASH_JOIN.*"Filters": ".*TRY_CAST.*
+
+query II
+EXPLAIN (FORMAT JSON) SELECT count(*) FROM a, b WHERE a.x=b.y AND s::INTEGER IN (5, 7);
+----
+physical_plan	<REGEX>:(?s).*HASH_JOIN.*"Filters": ".*TRY_CAST.*
+
+query II
+EXPLAIN (FORMAT JSON) SELECT count(*) FROM a, b WHERE a.x=b.y AND (s::INTEGER = 5 OR s::INTEGER = 7);
+----
+physical_plan	<REGEX>:(?s).*HASH_JOIN.*"Filters": ".*TRY_CAST.*
+
+query II
+EXPLAIN (FORMAT JSON) SELECT count(*) FROM a, b WHERE a.x=b.y AND TRY(s::INTEGER) = 5;
+----
+physical_plan	<REGEX>:(?s).*HASH_JOIN.*"Filters": ".*TRY_CAST.*

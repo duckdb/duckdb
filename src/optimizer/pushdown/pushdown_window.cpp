@@ -1,3 +1,4 @@
+#include "duckdb/common/algorithm.hpp"
 #include "duckdb/optimizer/filter_pushdown.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/function/window_function.hpp"
@@ -173,9 +174,25 @@ bool FilterPushdown::OnlyRanksWithoutArguments(const LogicalWindow &window) {
 	return true;
 }
 
+// A full-frame aggregate over the entire input needs every row before a LIMIT can stop it.
+static bool RequiresFullWindowInput(const unique_ptr<Expression> &expr) {
+	if (expr->GetExpressionType() != ExpressionType::WINDOW_AGGREGATE) {
+		return false;
+	}
+	auto &window = expr->Cast<BoundWindowExpression>();
+	return window.Partitions().empty() && window.OrderBy().empty() &&
+	       window.WindowStart() == WindowBoundary::UNBOUNDED_PRECEDING &&
+	       (window.WindowEnd() == WindowBoundary::CURRENT_ROW_RANGE ||
+	        window.WindowEnd() == WindowBoundary::UNBOUNDED_FOLLOWING);
+}
+
 unique_ptr<LogicalOperator> FilterPushdown::PushdownWindow(unique_ptr<LogicalOperator> op) {
 	D_ASSERT(op->type == LogicalOperatorType::LOGICAL_WINDOW);
 	auto &window = op->Cast<LogicalWindow>();
+	if (preserve_input && !window.expressions.empty() &&
+	    std::all_of(window.expressions.begin(), window.expressions.end(), RequiresFullWindowInput)) {
+		preserve_input = false;
+	}
 	auto pushdown = CreateChildPushdown();
 
 	// 1. Loop through the expressions, find the window expressions and investigate the partitions

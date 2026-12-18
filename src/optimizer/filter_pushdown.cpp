@@ -131,10 +131,7 @@ unique_ptr<LogicalOperator> FilterPushdown::RewriteJoin(unique_ptr<LogicalOperat
 		return FinishPushdown(std::move(op));
 	}
 	auto remaining = ExtractProtectedFilters(ExpressionBarrier::Required);
-	if (!remaining.empty() && !preserve_input && !cte_state &&
-	    !optimizer.OptimizerDisabled(OptimizerType::JOIN_ORDER)) {
-		InferJoinFilters(*op, remaining);
-	}
+	InferCandidateFilters(*op, remaining);
 	auto result = op->type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT ? PushdownCrossProduct(std::move(op))
 	                                                                     : PushdownJoin(std::move(op));
 	return AddLogicalFilter(std::move(result), std::move(remaining));

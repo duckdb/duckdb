@@ -1,17 +1,22 @@
 #include "duckdb/common/algorithm.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/optimizer/filter_pushdown.hpp"
+#include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/optimizer/relation_properties.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
+#include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/planner/expression/expression_barrier.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/logical_operator_visitor.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_empty_result.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
+#include "duckdb/planner/operator/logical_projection.hpp"
+#include "duckdb/planner/operator/logical_unnest.hpp"
 
 namespace duckdb {
 
@@ -44,6 +49,9 @@ static unique_ptr<Expression> TryOperand(ClientContext &context, const Expressio
 	if (!expr.CanThrow()) {
 		return expr.Copy();
 	}
+	if (expr.GetExpressionType() == ExpressionType::OPERATOR_TRY) {
+		return TryOperand(context, *expr.Cast<BoundOperatorExpression>().GetChildren()[0]);
+	}
 	if (BoundCastExpression::IsCast(expr)) {
 		auto &cast = expr.Cast<BoundFunctionExpression>();
 		if (BoundCastExpression::HasValidBindData(cast) &&
@@ -58,47 +66,63 @@ static unique_ptr<Expression> TryOperand(ClientContext &context, const Expressio
 	if (!CanUseTry(expr)) {
 		return nullptr;
 	}
-	if (expr.GetExpressionType() == ExpressionType::OPERATOR_TRY) {
-		return expr.Copy();
-	}
 	return make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_TRY, expr.GetReturnType(), expr.Copy());
 }
 
-static unique_ptr<Expression> InferComparison(ClientContext &context, const Expression &expr, bool cross_product) {
-	if (!BoundComparisonExpression::IsComparison(expr) || !expr.CanThrow() ||
-	    expr.GetExpressionType() == ExpressionType::COMPARE_DISTINCT_FROM ||
-	    expr.GetExpressionType() == ExpressionType::COMPARE_NOT_DISTINCT_FROM) {
+// Replace only operands of predicates for which NULL cannot turn a true result into false.
+static bool MakeCandidate(ClientContext &context, Expression &expr) {
+	if (!expr.CanThrow()) {
+		return true;
+	}
+	auto type = expr.GetExpressionType();
+	const bool conjunction = type == ExpressionType::CONJUNCTION_OR || type == ExpressionType::CONJUNCTION_AND;
+	if (!conjunction && type != ExpressionType::COMPARE_IN && type != ExpressionType::COMPARE_BETWEEN &&
+	    (!BoundComparisonExpression::IsComparison(expr) || type == ExpressionType::COMPARE_DISTINCT_FROM ||
+	     type == ExpressionType::COMPARE_NOT_DISTINCT_FROM)) {
+		return false;
+	}
+	bool valid = true;
+	ExpressionIterator::EnumerateChildren(expr, [&](unique_ptr<Expression> &child) {
+		if (!valid || !child->CanThrow()) {
+			return;
+		}
+		if (conjunction) {
+			valid = MakeCandidate(context, *child);
+		} else if (auto operand = TryOperand(context, *child)) {
+			child = std::move(operand);
+		} else {
+			valid = false;
+		}
+	});
+	return valid;
+}
+
+static unique_ptr<Expression> InferCandidate(ClientContext &context, const Expression &expr,
+                                             const LogicalOperator &op) {
+	unordered_set<TableIndex> bindings;
+	LogicalJoin::GetExpressionBindings(expr, bindings);
+	if (bindings.empty() ||
+	    (op.type == LogicalOperatorType::LOGICAL_UNNEST && bindings.count(op.Cast<LogicalUnnest>().unnest_index))) {
 		return nullptr;
 	}
-	auto &comparison = expr.Cast<BoundFunctionExpression>();
-	auto &left = BoundComparisonExpression::Left(comparison);
-	auto &right = BoundComparisonExpression::Right(comparison);
-	unordered_set<TableIndex> lhs, rhs;
-	LogicalJoin::GetExpressionBindings(left, lhs);
-	LogicalJoin::GetExpressionBindings(right, rhs);
-	if (lhs.empty() && rhs.empty()) {
-		return nullptr;
-	}
-	if (!lhs.empty() && !rhs.empty()) {
-		if (!cross_product || expr.GetExpressionType() != ExpressionType::COMPARE_EQUAL) {
+	if (bindings.size() > 1) {
+		if (op.type != LogicalOperatorType::LOGICAL_CROSS_PRODUCT || !BoundComparisonExpression::IsComparison(expr) ||
+		    expr.GetExpressionType() == ExpressionType::COMPARE_NOTEQUAL) {
 			return nullptr;
 		}
-		for (auto binding : lhs) {
-			if (rhs.count(binding)) {
-				return nullptr;
-			}
+		auto &comparison = expr.Cast<BoundFunctionExpression>();
+		unordered_set<TableIndex> lhs, rhs;
+		LogicalJoin::GetExpressionBindings(BoundComparisonExpression::Left(comparison), lhs);
+		LogicalJoin::GetExpressionBindings(BoundComparisonExpression::Right(comparison), rhs);
+		if (lhs.size() + rhs.size() != bindings.size() || lhs.empty() || rhs.empty()) {
+			return nullptr;
 		}
-	} else if (cross_product || lhs.size() + rhs.size() != 1) {
+	}
+	auto test = expr.Copy();
+	if (!MakeCandidate(context, *test)) {
 		return nullptr;
 	}
-	auto safe_left = TryOperand(context, left);
-	auto safe_right = TryOperand(context, right);
-	if (!safe_left || !safe_right) {
-		return nullptr;
-	}
-	auto test =
-	    BoundComparisonExpression::Create(expr.GetExpressionType(), std::move(safe_left), std::move(safe_right));
-	if (cross_product) {
+	if (bindings.size() > 1) {
 		return test;
 	}
 	// Only discard definite nonmatches. A failed evaluation still reaches the original predicate.
@@ -106,22 +130,39 @@ static unique_ptr<Expression> InferComparison(ClientContext &context, const Expr
 	                                          make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)));
 }
 
-static bool HasObservableInput(const LogicalOperator &op) {
+static bool HasObservableInput(const LogicalOperator &op,
+                               optional_ptr<const vector<unique_ptr<Expression>>> predicates = nullptr) {
 	if (op.HasLocalSideEffects() || (op.type == LogicalOperatorType::LOGICAL_GET &&
 	                                 op.Cast<LogicalGet>().function.stability == FunctionStability::VOLATILE)) {
 		return true;
 	}
 	bool observable = false;
+	const bool projection = predicates && op.type == LogicalOperatorType::LOGICAL_PROJECTION;
 	LogicalOperatorVisitor::EnumerateExpressions(op, [&](const unique_ptr<Expression> *expr) {
-		observable |= ExpressionBarrier::Required(**expr) || ExpressionBarrier::Contains(**expr);
+		observable |= (*expr)->IsVolatile() || (*expr)->HasSubquery() || ExpressionBarrier::Contains(**expr) ||
+		              (!projection && (*expr)->CanThrow());
 	});
+	if (projection) {
+		// TRY_CAST cannot contain errors from an inlined projection. Unrelated outputs are safe.
+		auto &proj = op.Cast<LogicalProjection>();
+		for (auto &predicate : *predicates) {
+			ExpressionIterator::VisitExpression<BoundColumnRefExpression>(
+			    *predicate, [&](const BoundColumnRefExpression &ref) {
+				    if (ref.Binding().table_index == proj.table_index && proj.GetExpression(ref.Binding()).CanThrow()) {
+					    observable = true;
+				    }
+			    });
+		}
+	}
 	return observable || std::any_of(op.children.begin(), op.children.end(),
 	                                 [](const auto &child) { return HasObservableInput(*child); });
 }
 
-void FilterPushdown::InferJoinFilters(LogicalOperator &op, const vector<unique_ptr<Expression>> &predicates) {
+void FilterPushdown::InferCandidateFilters(LogicalOperator &op, const vector<unique_ptr<Expression>> &predicates) {
 	const bool cross_product = op.type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT;
-	if (!cross_product && op.type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+	if (predicates.empty() || preserve_input || cte_state || optimizer.OptimizerDisabled(OptimizerType::JOIN_ORDER) ||
+	    (!cross_product && op.type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
+	     op.type != LogicalOperatorType::LOGICAL_UNNEST)) {
 		return;
 	}
 	for (auto &expr : predicates) {
@@ -129,10 +170,16 @@ void FilterPushdown::InferJoinFilters(LogicalOperator &op, const vector<unique_p
 			return;
 		}
 	}
-	if (HasObservableInput(op)) {
+	if (cross_product) {
+		for (auto &child : op.children) {
+			if (HasObservableInput(*child, predicates)) {
+				return;
+			}
+		}
+	} else if (HasObservableInput(op)) {
 		return;
 	}
-	if (!cross_product) {
+	if (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
 		auto &join = op.Cast<LogicalComparisonJoin>();
 		if (join.join_type == JoinType::SINGLE) {
 			RelationProperties properties(DistinctnessPropagation::UNARY_OPERATORS);
@@ -142,7 +189,7 @@ void FilterPushdown::InferJoinFilters(LogicalOperator &op, const vector<unique_p
 		}
 	}
 	for (auto &predicate : predicates) {
-		auto candidate = InferComparison(GetContext(), *predicate, cross_product);
+		auto candidate = InferCandidate(GetContext(), *predicate, op);
 		if (candidate) {
 			auto filter = make_uniq<Filter>(std::move(candidate));
 			filter->ExtractBindings();

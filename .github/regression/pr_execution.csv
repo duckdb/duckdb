@@ -4,3 +4,6 @@ benchmark/micro/string/lpad.benchmark
 benchmark/micro/update/upsert_select_cast_key.benchmark
 benchmark/micro/functions/nested_macros.benchmark
 benchmark/micro/optimizer/topn_window_elimination.benchmark
+benchmark/micro/join/comma_cast_key_and_filter.benchmark
+benchmark/micro/join/fallible_arithmetic_filter.benchmark
+benchmark/micro/join/fallible_parquet_cast_filter.benchmark

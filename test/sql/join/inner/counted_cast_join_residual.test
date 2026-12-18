@@ -117,3 +117,16 @@ EXPLAIN (FORMAT JSON) SELECT sum(o.cust_id) FROM orders o, customers c, selected
 WHERE o.cust_id=c.id::BIGINT AND o.cust_id=t.k AND c.age::INTEGER > 30 LIMIT 1;
 ----
 physical_plan	<REGEX>:(?s).*"name": "HASH_JOIN".*"name": "HASH_JOIN".*TRY_CAST.*
+
+# Statistics propagation can revisit the inner cross product without seeing the LIMIT above it.
+statement ok
+SET disabled_optimizers='column_lifetime';
+CREATE TABLE probe_keys AS SELECT (i % 3)::BIGINT AS k FROM range(65536) t(i);
+INSERT INTO streaming_values VALUES ('2', '5');
+
+query II
+SELECT q.k, t.k
+FROM (SELECT n.k FROM probe_keys n, streaming_values s WHERE n.k=s.v::BIGINT AND s.age::INTEGER > 0) q
+JOIN selected_keys t ON q.k=t.k LIMIT 1;
+----
+0	0
