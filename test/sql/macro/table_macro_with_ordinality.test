@@ -75,3 +75,31 @@ statement error
 SELECT * FROM (VALUES (1), (2)) AS outer_table(i), LATERAL correlated_macro(outer_table.i) WITH ORDINALITY;
 ----
 <REGEX>:Binder Error:.*WITH ORDINALITY is not supported for correlated table macros.*
+
+statement ok
+CREATE MACRO desc_range(n) AS TABLE SELECT range AS x FROM range(n) ORDER BY range DESC;
+
+query III
+SELECT count(*), max(ordinality), count(*) FILTER (WHERE x + ordinality <> 3000) FROM desc_range(3000) WITH ORDINALITY;
+----
+3000	3000	0
+
+query II
+SELECT x, ordinality FROM desc_range(3000) WITH ORDINALITY WHERE x IN (0, 2999) ORDER BY x;
+----
+0	3000
+2999	1
+
+statement ok
+CREATE MACRO local_correlation() AS TABLE SELECT i, (SELECT i + 10) AS x FROM range(2) AS r(i) ORDER BY i;
+
+query III
+SELECT * FROM local_correlation() WITH ORDINALITY;
+----
+0	10	1
+1	11	2
+
+query IT
+SELECT t.ordinality1, typeof(t.ordinality1) FROM collision_suffix(7) WITH ORDINALITY AS t;
+----
+1	BIGINT
