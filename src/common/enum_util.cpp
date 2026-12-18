@@ -655,11 +655,12 @@ namespace {
 template <>
 struct EnumStringInfo<AlterMacroType> {
 	static constexpr const char *NAME = "AlterMacroType";
-	static constexpr uint32_t COUNT = 2;
+	static constexpr uint32_t COUNT = 3;
 	static const StringUtil::EnumStringLiteral *Values() {
 	static constexpr StringUtil::EnumStringLiteral values[] {
 		{ static_cast<uint32_t>(AlterMacroType::INVALID), "INVALID" },
-		{ static_cast<uint32_t>(AlterMacroType::REMOVE_OVERLOAD), "REMOVE_OVERLOAD" }
+		{ static_cast<uint32_t>(AlterMacroType::REMOVE_OVERLOAD), "REMOVE_OVERLOAD" },
+		{ static_cast<uint32_t>(AlterMacroType::ADD_OVERLOAD), "ADD_OVERLOAD" }
 	};
 	return values;
 	}
@@ -4373,12 +4374,13 @@ namespace {
 template <>
 struct EnumStringInfo<MacroType> {
 	static constexpr const char *NAME = "MacroType";
-	static constexpr uint32_t COUNT = 3;
+	static constexpr uint32_t COUNT = 4;
 	static const StringUtil::EnumStringLiteral *Values() {
 	static constexpr StringUtil::EnumStringLiteral values[] {
 		{ static_cast<uint32_t>(MacroType::VOID_MACRO), "VOID_MACRO" },
 		{ static_cast<uint32_t>(MacroType::TABLE_MACRO), "TABLE_MACRO" },
-		{ static_cast<uint32_t>(MacroType::SCALAR_MACRO), "SCALAR_MACRO" }
+		{ static_cast<uint32_t>(MacroType::SCALAR_MACRO), "SCALAR_MACRO" },
+		{ static_cast<uint32_t>(MacroType::LANGUAGE_MACRO), "LANGUAGE_MACRO" }
 	};
 	return values;
 	}

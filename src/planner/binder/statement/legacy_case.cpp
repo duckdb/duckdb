@@ -74,6 +74,10 @@ void LegacyCase::Normalize(Catalog &catalog, CreateInfo &info) {
 	case CatalogType::MACRO_ENTRY:
 	case CatalogType::TABLE_MACRO_ENTRY:
 		for (auto &macro : info.Cast<CreateMacroInfo>().macros) {
+			if (macro->type == MacroType::LANGUAGE_MACRO) {
+				// the source is stored as text, there is no expression to rewrite
+				continue;
+			}
 			if (info.type == CatalogType::MACRO_ENTRY) {
 				RewriteSimpleCases(*macro->Cast<ScalarMacroFunction>().expression);
 			} else {

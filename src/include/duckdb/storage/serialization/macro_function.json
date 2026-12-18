@@ -71,5 +71,64 @@
         "type": "QueryNode*"
       }
     ]
+  },
+  {
+    "class": "LanguageMacroFunction",
+    "base": "MacroFunction",
+    "enum": "LANGUAGE_MACRO",
+    "includes": [
+      "duckdb/function/language_macro_function.hpp"
+    ],
+    "members": [
+      {
+        "id": 200,
+        "name": "language",
+        "type": "string"
+      },
+      {
+        "id": 201,
+        "name": "source",
+        "type": "string"
+      },
+      {
+        "id": 202,
+        "name": "descriptions",
+        "type": "vector<FunctionDescription>"
+      }
+    ]
+  },
+  {
+    "class": "FunctionDescription",
+    "includes": [
+      "duckdb/parser/parsed_data/create_function_info.hpp"
+    ],
+    "members": [
+      {
+        "id": 100,
+        "name": "parameter_types",
+        "type": "vector<LogicalType>"
+      },
+      {
+        "id": 101,
+        "name": "parameter_names",
+        "type": "vector<string>"
+      },
+      {
+        "id": 102,
+        "name": "description",
+        "type": "string"
+      },
+      {
+        "id": 103,
+        "name": "examples",
+        "type": "vector<string>"
+      },
+      {
+        "id": 104,
+        "name": "categories",
+        "type": "vector<string>"
+      }
+    ],
+    "pointer_type": "none"
   }
 ]
