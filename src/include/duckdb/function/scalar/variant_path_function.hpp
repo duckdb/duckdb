@@ -58,14 +58,47 @@ struct VariantPathFunction {
 		ExecuteUnary<RESULT_TYPE>(variant_vec, info.paths[0], result, count, write_fn);
 	}
 
+	//! The path of a call with a single VARCHAR or BIGINT path, or nullptr
+	static optional_ptr<const vector<VariantPathComponent>> GetSinglePath(const DataChunk &input,
+	                                                                      const ExpressionState &state) {
+		if (input.ColumnCount() != 2 || input.data[1].GetType().id() == LogicalTypeId::LIST) {
+			return nullptr;
+		}
+		auto &info = state.expr.Cast<BoundFunctionExpression>().BindInfo()->Cast<VariantPathBindData>();
+		return info.paths[0];
+	}
+
 	//! Executes a single path and writes RESULT_TYPE per input row.
 	template <class RESULT_TYPE, class WRITE_FUNCTION>
 	static void ExecuteUnary(const Vector &input, const vector<VariantPathComponent> &path, Vector &result,
 	                         const idx_t count, const WRITE_FUNCTION &write_fn) {
 		const VectorIterator<VectorVariantType> variants(input);
-		//! The typed rows read the value straight from the typed layer, the others resolve the path from the root
 		const auto typed_path = variants.ResolveTypedPath(path, count);
+		ExecuteUnary<RESULT_TYPE>(variants, typed_path, path, result, count, write_fn, TypedNodeWriter(write_fn));
+	}
 
+	//! Executes a single path that results in a VARIANT, by referencing the typed column of the path if it holds every
+	//! value (see VariantIterator::GetTypedPathColumn). 'write_fn' must write a NULL for a missing value, a VARIANT
+	//! null and a NULL input, and a primitive value as it is.
+	template <class WRITE_FUNCTION>
+	static void ExecuteUnaryVariant(const Vector &input, const vector<VariantPathComponent> &path, Vector &result,
+	                                const idx_t count, const WRITE_FUNCTION &write_fn) {
+		const VectorIterator<VectorVariantType> variants(input);
+		const auto typed_path = variants.ResolveTypedPath(path, count);
+		const auto typed_column = variants.GetTypedPathColumn(typed_path, count);
+		if (typed_column) {
+			VariantUtils::ShredPrimitive(*typed_column, result, count);
+			return;
+		}
+		ExecuteUnary<VectorVariantType>(variants, typed_path, path, result, count, write_fn, TypedNodeWriter(write_fn));
+	}
+
+	//! Executes a single path. The rows whose value is in the typed layer of the path are written with
+	//! typed_fn(variants, typed_path, row, writer), the others with write_fn.
+	template <class RESULT_TYPE, class WRITE_FUNCTION, class TYPED_FUNCTION>
+	static void ExecuteUnary(const VectorIterator<VectorVariantType> &variants, const VariantTypedPath &typed_path,
+	                         const vector<VariantPathComponent> &path, Vector &result, const idx_t count,
+	                         const WRITE_FUNCTION &write_fn, const TYPED_FUNCTION &typed_fn) {
 		vector<TypedFieldLookup> lookups(path.size());
 
 		result.Initialize(VectorDataInitialization::UNINITIALIZED, count);
@@ -73,7 +106,7 @@ struct VariantPathFunction {
 
 		for (idx_t row_idx = 0; row_idx < count; row_idx++) {
 			if (typed_path.IsTypedRow(row_idx)) {
-				write_fn(PresentValue(variants.GetTypedPathValue(typed_path, row_idx)), row_writer);
+				typed_fn(variants, typed_path, row_idx, row_writer);
 				continue;
 			}
 			const auto root = variants[row_idx];
@@ -127,6 +160,19 @@ private:
 		}
 		return value;
 	}
+
+	//! Writes a typed row by resolving its value into a VariantNode
+	template <class WRITE_FUNCTION>
+	struct TypedNodeWriter {
+		explicit TypedNodeWriter(const WRITE_FUNCTION &write_fn) : write_fn(write_fn) {
+		}
+		template <class WRITER>
+		void operator()(const VectorIterator<VectorVariantType> &variants, const VariantTypedPath &typed_path,
+		                idx_t row_idx, WRITER &row_writer) const {
+			write_fn(PresentValue(variants.GetTypedPathValue(typed_path, row_idx)), row_writer);
+		}
+		const WRITE_FUNCTION &write_fn;
+	};
 
 	//! Where a key is among the typed fields of a shredded object. The typed fields are the same for every row of a
 	//! vector, so they are only searched again when they change.

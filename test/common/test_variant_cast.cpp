@@ -3,6 +3,7 @@
 #include "duckdb/common/vector/string_vector.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
+#include "duckdb/function/scalar/variant_utils.hpp"
 
 using namespace duckdb;
 
@@ -26,6 +27,20 @@ bool VariantCustomVariantCast(Vector &source, Vector &result, idx_t count, CastP
 	Vector custom(LogicalType::VARCHAR, count);
 	VariantCustomVarcharCast(source, custom, count, parameters);
 	VectorOperations::DefaultCast(custom, result, count);
+	return true;
+}
+
+//! Casts each value to 7
+bool VariantCustomBigintCast(Vector &source, Vector &result, idx_t count, CastParameters &) {
+	auto writer = FlatVector::Writer<int64_t>(result, count);
+	auto validity = source.Validity();
+	for (idx_t i = 0; i < count; i++) {
+		if (validity.IsValid(i)) {
+			writer.WriteValue(7);
+		} else {
+			writer.WriteNull();
+		}
+	}
 	return true;
 }
 
@@ -179,5 +194,39 @@ TEST_CASE("VARIANT[] and VARIANT[N] casts respect registered casts", "[variant][
 		              Value());
 		test_override(LogicalType::LIST(LogicalType::INTEGER), target, BoundCastInfo(DefaultCasts::TryVectorNullCast),
 		              Value());
+	}
+}
+
+TEST_CASE("Casts of a shredded VARIANT ignore casts registered for the alias of its typed column",
+          "[variant][variant_cast]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto alias = LogicalType(LogicalType::INTEGER).WithAlias("custom_integer");
+	CastFunctionSet::Get(*con.context)
+	    .RegisterCastFunction(alias, LogicalType::BIGINT, BoundCastInfo(VariantCustomBigintCast));
+
+	const idx_t count = 3;
+	Vector typed(alias, count);
+	{
+		auto writer = FlatVector::Writer<int32_t>(typed, count);
+		for (idx_t i = 0; i < count; i++) {
+			writer.WriteValue(NumericCast<int32_t>(i + 1));
+		}
+	}
+	Vector shredded(LogicalType::VARIANT(), count);
+	VariantUtils::ShredPrimitive(typed, shredded, count);
+	REQUIRE(shredded.GetVectorType() == VectorType::SHREDDED_VECTOR);
+	Vector unshredded(LogicalType::VARIANT(), count);
+	unshredded.Reference(shredded);
+	unshredded.Flatten();
+	REQUIRE(unshredded.GetVectorType() != VectorType::SHREDDED_VECTOR);
+
+	//! A VARIANT value has no alias, so both cast from plain INTEGER
+	for (auto input : {&shredded, &unshredded}) {
+		Vector result(LogicalType::BIGINT, count);
+		VectorOperations::Cast(*con.context, *input, result, count);
+		for (idx_t i = 0; i < count; i++) {
+			REQUIRE(result.GetValue(i) == Value::BIGINT(NumericCast<int64_t>(i + 1)));
+		}
 	}
 }
