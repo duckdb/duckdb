@@ -1392,10 +1392,18 @@ double LossyFillCast(uhugeint_t val) {
 	return d;
 }
 
-//! The bignum_t tier of decimals interpolates on the unscaled value, like the fixed-size tiers
-template <>
-double LossyFillCast(bignum_t val) {
-	return DecimalHelper<bignum_t>::ToDouble(val, 0);
+// Keep enough leading bytes for a double and account for the omitted bytes in the ratio.
+static double FillSignificand(const bignum_t &value, int32_t &exponent) {
+	const BignumIntermediate number(value);
+	const auto start = number.GetStartDataPos();
+	const auto count = MinValue<idx_t>(number.size - start, sizeof(uint64_t));
+	uint64_t leading = 0;
+	for (idx_t i = 0; i < count; i++) {
+		leading = (leading << 8) | number.GetAbsoluteByte(NumericCast<int64_t>(start + i));
+	}
+	exponent = NumericCast<int32_t>(8 * (number.size - start - count));
+	const auto magnitude = LossyNumericCast<double>(leading);
+	return number.is_negative ? -magnitude : magnitude;
 }
 
 struct FillSlope {
@@ -1403,6 +1411,24 @@ struct FillSlope {
 	hugeint_t numerator = 0;
 	hugeint_t denominator = 0;
 };
+
+static FillSlope FillSlopeBignum(WindowCursor &cursor, idx_t row_idx, idx_t prev_valid, idx_t next_valid) {
+	// Subtract before converting so nearby keys remain distinct even with a large common offset.
+	// A cursor seek can release the previous key's backing page.
+	StringHeap heap;
+	const bignum_t x0 {heap.AddBlob(cursor.GetCell<bignum_t>(0, prev_valid).data)};
+	const BignumIntermediate origin(x0);
+	const auto x1 = cursor.GetCell<bignum_t>(0, next_valid);
+	const bignum_t den {BignumIntermediate::Add(heap, BignumIntermediate(x1), origin, true)};
+	if (DecimalHelper<bignum_t>::IsZero(den)) {
+		return {0};
+	}
+	const auto x = cursor.GetCell<bignum_t>(0, row_idx);
+	const bignum_t num {BignumIntermediate::Add(heap, BignumIntermediate(x), origin, true)};
+	int32_t num_exp, den_exp;
+	const auto ratio = FillSignificand(num, num_exp) / FillSignificand(den, den_exp);
+	return {std::ldexp(ratio, num_exp - den_exp)};
+}
 
 template <typename T>
 static FillSlope FillSlopeFunc(WindowCursor &cursor, idx_t row_idx, idx_t prev_valid, idx_t next_valid) {
@@ -1466,7 +1492,7 @@ static fill_slope_t GetFillSlopeFunction(const LogicalType &type) {
 	case PhysicalType::DOUBLE:
 		return FillSlopeFunc<double>;
 	case PhysicalType::VARCHAR:
-		return FillSlopeFunc<bignum_t>;
+		return FillSlopeBignum;
 	default:
 		throw InternalException("Unsupported FILL slope type.");
 	}
