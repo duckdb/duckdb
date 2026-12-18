@@ -149,8 +149,6 @@ public:
 	vector<LogicalType> query_types;
 	//! Whether to write an empty file if there was no data
 	bool write_empty_file;
-	//! Keep finalized files under core cleanup until the consumer records and accepts them.
-	bool require_file_acceptance = false;
 
 	//! Partitioning-related
 	vector<idx_t> partition_columns;

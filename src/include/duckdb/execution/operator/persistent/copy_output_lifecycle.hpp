@@ -17,7 +17,6 @@
 namespace duckdb {
 
 class ClientContext;
-enum class CopyFunctionReturnType : uint8_t;
 
 enum class CopyOutputOwnership : uint8_t {
 	//! The path is protected or the consumer has accepted it.
@@ -26,11 +25,12 @@ enum class CopyOutputOwnership : uint8_t {
 	REMOVE_ON_FAILURE
 };
 
-//! Shared by the writer and its consumer's execution state. The last owner cleans any pending output.
-//! The ClientContext must outlive both owners.
+//! The statement owns newly created files until it succeeds or a consumer accepts them for rollback.
 class CopyOutputLifecycle {
+	friend struct QueryCopyOutputs;
+
 public:
-	explicit CopyOutputLifecycle(ClientContext &context, bool require_file_acceptance = false);
+	explicit CopyOutputLifecycle(ClientContext &context);
 	~CopyOutputLifecycle();
 
 public:
@@ -44,21 +44,22 @@ public:
 	void AcceptFiles(const vector<string> &paths) DUCKDB_EXCLUDES(lock);
 
 private:
+	void FinishStatement(bool publish_finalized) noexcept DUCKDB_EXCLUDES(lock);
 	CopyOutputOwnership GetOwnership(const string &path) const DUCKDB_EXCLUDES(lock);
-	void Cleanup() DUCKDB_EXCLUDES(lock);
+	void Cleanup(bool publish_finalized) DUCKDB_EXCLUDES(lock);
 
 private:
 	ClientContext &context;
 	annotated_mutex lock;
 	unordered_map<string, CopyOutputOwnership> files DUCKDB_GUARDED_BY(lock);
 	vector<string> created_directories DUCKDB_GUARDED_BY(lock);
-	const bool require_file_acceptance;
-	bool finalized DUCKDB_GUARDED_BY(lock) = false;
+	enum class State : uint8_t { WRITING, FINALIZED, PUBLISHED, ABORTED };
+	State state DUCKDB_GUARDED_BY(lock) = State::WRITING;
 };
 
 class CopyToFileSinkState : public GlobalSinkState {
 public:
-	CopyToFileSinkState(ClientContext &context, CopyFunctionReturnType return_type, bool require_file_acceptance);
+	CopyToFileSinkState(ClientContext &context, const PhysicalOperator &writer);
 
 	//! Released after the derived writer state drains file tasks and closes its handles.
 	shared_ptr<CopyOutputLifecycle> output_lifecycle;

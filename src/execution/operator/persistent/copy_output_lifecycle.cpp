@@ -2,19 +2,14 @@
 
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/execution/physical_operator.hpp"
-#include "duckdb/function/copy_function.hpp"
 #include "duckdb/main/client_context.hpp"
 
 #include <algorithm>
 
 namespace duckdb {
 
-CopyToFileSinkState::CopyToFileSinkState(ClientContext &context, CopyFunctionReturnType return_type,
-                                         bool require_file_acceptance) {
-	if (require_file_acceptance && GetCopyFunctionBaseReturnType(return_type) == CopyFunctionReturnType::CHANGED_ROWS) {
-		throw InvalidInputException("Managed COPY requires RETURN_FILES or RETURN_STATS");
-	}
-	output_lifecycle = make_shared_ptr<CopyOutputLifecycle>(context, require_file_acceptance);
+CopyToFileSinkState::CopyToFileSinkState(ClientContext &context, const PhysicalOperator &writer)
+    : output_lifecycle(context.RegisterCopyOutput(writer)) {
 }
 
 shared_ptr<CopyOutputLifecycle> CopyOutputLifecycle::Get(const PhysicalOperator &writer) {
@@ -24,13 +19,16 @@ shared_ptr<CopyOutputLifecycle> CopyOutputLifecycle::Get(const PhysicalOperator 
 	return writer.sink_state->Cast<CopyToFileSinkState>().output_lifecycle;
 }
 
-CopyOutputLifecycle::CopyOutputLifecycle(ClientContext &context_p, bool require_file_acceptance_p)
-    : context(context_p), require_file_acceptance(require_file_acceptance_p) {
+CopyOutputLifecycle::CopyOutputLifecycle(ClientContext &context_p) : context(context_p) {
 }
 
 CopyOutputLifecycle::~CopyOutputLifecycle() {
+	FinishStatement(false);
+}
+
+void CopyOutputLifecycle::FinishStatement(bool publish_finalized) noexcept {
 	try {
-		Cleanup();
+		Cleanup(publish_finalized);
 	} catch (...) { // NOLINT
 	}
 }
@@ -44,21 +42,23 @@ CopyOutputOwnership CopyOutputLifecycle::GetOwnership(const string &path) const 
 	return CopyOutputOwnership::REMOVE_ON_FAILURE;
 }
 
-void CopyOutputLifecycle::Cleanup() {
+void CopyOutputLifecycle::Cleanup(bool publish_finalized) {
 	vector<string> files_to_remove;
 	vector<string> directories_to_remove;
 	{
 		annotated_lock_guard<annotated_mutex> guard(lock);
-		if (finalized && !require_file_acceptance) {
+		if (state == State::PUBLISHED || state == State::ABORTED) {
 			return;
 		}
+		if (publish_finalized && state == State::FINALIZED) {
+			state = State::PUBLISHED;
+			return;
+		}
+		state = State::ABORTED;
 		for (auto &file : files) {
 			if (file.second == CopyOutputOwnership::REMOVE_ON_FAILURE) {
 				files_to_remove.push_back(file.first);
 			}
-		}
-		if (finalized && files_to_remove.empty()) {
-			return;
 		}
 		directories_to_remove = std::move(created_directories);
 	}
@@ -101,7 +101,7 @@ void CopyOutputLifecycle::RegisterFile(string path) {
 
 void CopyOutputLifecycle::MoveFile(const string &source, const string &target) {
 	auto &fs = FileSystem::GetFileSystem(context);
-	if (!require_file_acceptance || source == target) {
+	if (source == target) {
 		fs.MoveFile(source, target);
 		return;
 	}
@@ -124,13 +124,14 @@ void CopyOutputLifecycle::RegisterCreatedDirectory(string path) {
 
 void CopyOutputLifecycle::MarkFinalized() noexcept {
 	annotated_lock_guard<annotated_mutex> guard(lock);
-	finalized = true;
+	D_ASSERT(state == State::WRITING);
+	state = State::FINALIZED;
 }
 
 void CopyOutputLifecycle::AcceptFiles(const vector<string> &paths) {
 	annotated_lock_guard<annotated_mutex> guard(lock);
-	if (!require_file_acceptance || !finalized) {
-		throw InternalException("COPY files can only be accepted after a managed write has finalized");
+	if (state != State::FINALIZED && state != State::PUBLISHED) {
+		throw InvalidInputException("COPY files can only be accepted after the write has finalized");
 	}
 	// Validate the whole batch before transferring any of its files.
 	for (auto &path : paths) {

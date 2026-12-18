@@ -78,9 +78,9 @@ public:
 public:
 	FixedBatchCopyGlobalState(ClientContext &context_p, idx_t minimum_memory_per_thread,
 	                          const PhysicalBatchCopyToFile &op)
-	    : CopyToFileSinkState(context_p, op.return_type, op.require_file_acceptance),
-	      memory_manager(context_p, minimum_memory_per_thread), rows_copied(0), scheduled_batch_index(0),
-	      flushed_batch_index(0), any_flushing(false), minimum_memory_per_thread(minimum_memory_per_thread) {
+	    : CopyToFileSinkState(context_p, op), memory_manager(context_p, minimum_memory_per_thread), rows_copied(0),
+	      scheduled_batch_index(0), flushed_batch_index(0), any_flushing(false),
+	      minimum_memory_per_thread(minimum_memory_per_thread) {
 	}
 
 	BatchMemoryManager memory_manager;

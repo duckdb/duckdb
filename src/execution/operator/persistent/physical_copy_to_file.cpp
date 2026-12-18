@@ -4523,8 +4523,8 @@ void PartitionedCopy::FinalizeFileStates(vector<FileStateHandle> files_to_finali
 // Copy Global State
 //===--------------------------------------------------------------------===//
 CopyToFileGlobalState::CopyToFileGlobalState(const PhysicalCopyToFile &op_p, ClientContext &context_p)
-    : CopyToFileSinkState(context_p, op_p.return_type, op_p.require_file_acceptance), op(op_p), context(context_p),
-      initialized(false), prepare_global_state(nullptr),
+    : CopyToFileSinkState(context_p, op_p), op(op_p), context(context_p), initialized(false),
+      prepare_global_state(nullptr),
       create_file_state_fun([&](FileStateHandle &file_state) DUCKDB_EXCLUDES(lock) { RequestFileState(file_state); }),
       lifecycle_executor(context_p), output_files(op_p), rows_copied(0), last_file_offset(0) {
 }

@@ -38,8 +38,6 @@ public:
 	vector<Identifier> query_names;
 	vector<LogicalType> query_types;
 	bool write_empty_file;
-	//! Keep finalized files under core cleanup until the consumer records and accepts them.
-	bool require_file_acceptance = false;
 
 	//! Fine-grained control over writes
 	optional_idx batch_size;
