@@ -143,11 +143,18 @@
         "test/sql/copy/parquet/page_index/page_index_expression_filter.test",
         "test/parquet/utf8_validation_page_index.test",
         "test/sql/copy/parquet/parquet_virtual_file_row_group_number.test",
+        "test/sql/filter/test_tuple_comparison_pushdown.test",
         "test/sql/copy/parquet/parquet_nan_setting.test",
         "test/sql/storage/prefetch/async_native_scan_read_ahead_pruning.test",
         "test/sql/optimizer/test_rowid_vector_pruning.test",
         "test/sql/optimizer/test_rowid_vector_pruning_prefetch.test",
         "test/sql/storage/read_duckdb/read_duckdb_schema_filter_pushdown.test"
+      ]
+    },
+    {
+      "reason": "A false field only skips the scalar subquery when the optimizer removes the unused subplan.",
+      "paths": [
+        "test/sql/optimizer/expression/test_row_comparison_subquery.test"
       ]
     },
     {
