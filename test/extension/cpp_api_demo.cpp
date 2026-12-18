@@ -236,6 +236,19 @@ DUCKDB_CPP_EXTENSION_ENTRYPOINT(Extension &extension, Context &context) {
 	RegisterRefusedMacro(extension, context, "sum", false, [&](MacroFunction &macro) { macro.SetBody("42"); });
 	RegisterRefusedMacro(extension, context, "range", true,
 	                     [&](MacroFunction &macro) { macro.SetBody("SELECT 42 AS i"); });
+	// A built-in macro gains overloads too, also before a query used it
+	const auto any = factory.CreateType(LogicalTypeId::ANY);
+	auto append_two = MacroFunction::CreateScalar(factory);
+	append_two.SetName("list_append").SetBody("list_concat(l, [e, f])");
+	append_two.GetSignature().AddParameter("l", any).AddParameter("e", any).AddParameter("f", any);
+	extension.Register(append_two);
+	RegisterRefusedMacro(extension, context, "list_append", false, [&](MacroFunction &macro) {
+		macro.SetBody("l").GetSignature().AddParameter("l", any).AddParameter("e", any);
+	});
+	RegisterRefusedMacro(extension, context, "histogram_values", true, [&](MacroFunction &macro) {
+		macro.SetBody("SELECT 42 AS i").GetSignature().AddParameter("source", any).AddParameter("col_name", any);
+		macro.GetSignature().AddParameter("bin_count", any).AddParameter("technique", any);
+	});
 
 	RegisterCelsius(extension, factory);
 

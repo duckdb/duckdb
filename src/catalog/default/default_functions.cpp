@@ -274,9 +274,8 @@ bool DefaultFunctionGenerator::IsDefaultMacro(const Identifier &schema, const Id
 	return false;
 }
 
-static unique_ptr<CreateFunctionInfo> GetDefaultFunction(const Identifier &input_schema, const Identifier &input_name) {
-	auto &schema = input_schema;
-	auto &name = input_name;
+unique_ptr<CreateMacroInfo> DefaultFunctionGenerator::GetDefaultMacroInfo(const Identifier &schema,
+                                                                          const Identifier &name) {
 	for (idx_t index = 0; internal_macros[index].name != nullptr; index++) {
 		if (DefaultFunctionMatches(internal_macros[index], schema, name)) {
 			auto info = DefaultFunctionGenerator::CreateInternalMacroInfo(internal_macros[index]);
@@ -285,7 +284,7 @@ static unique_ptr<CreateFunctionInfo> GetDefaultFunction(const Identifier &input
 			for (auto &macro : info->macros) {
 				DefaultMacroQualifier::Qualify(*macro, schema);
 			}
-			return std::move(info);
+			return info;
 		}
 	}
 	return nullptr;
@@ -297,9 +296,9 @@ DefaultFunctionGenerator::DefaultFunctionGenerator(Catalog &catalog, SchemaCatal
 
 unique_ptr<CatalogEntry> DefaultFunctionGenerator::CreateDefaultEntry(ClientContext &context,
                                                                       const Identifier &entry_name) {
-	auto info = GetDefaultFunction(schema.name, entry_name);
+	auto info = GetDefaultMacroInfo(schema.name, entry_name);
 	if (info) {
-		return make_uniq_base<CatalogEntry, ScalarMacroCatalogEntry>(catalog, schema, info->Cast<CreateMacroInfo>());
+		return make_uniq_base<CatalogEntry, ScalarMacroCatalogEntry>(catalog, schema, *info);
 	}
 	return nullptr;
 }

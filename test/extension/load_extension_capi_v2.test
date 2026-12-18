@@ -56,6 +56,26 @@ SELECT abs(-1), sum(i), count(*) FROM range(3) t(i);
 ----
 1	3	3
 
+# A built-in macro that no query used before the load keeps its overloads next to the new one
+query I
+SELECT message FROM duckdb_logs WHERE type = 'CppApiDemo' AND regexp_matches(message, '^(list_append|histogram_values) ') ORDER BY message;
+----
+histogram_values refused: Catalog Error: Macro "histogram_values" already has an overload with the same parameter types
+list_append refused: Catalog Error: Macro "list_append" already has an overload with the same parameter types
+
+query II
+SELECT list_append([1], 2), list_append([1], 2, 3);
+----
+[1, 2]	[1, 2, 3]
+
+statement ok
+CREATE TABLE histogram_input AS SELECT i FROM range(10) t(i);
+
+query I
+SELECT sum(count) FROM histogram_values(histogram_input, i);
+----
+10
+
 query III
 SELECT cpp_demo_scale(1, 2), cpp_demo_scale(1, 2, 10), cpp_demo_scale(x := 1, shift := 0.5);
 ----

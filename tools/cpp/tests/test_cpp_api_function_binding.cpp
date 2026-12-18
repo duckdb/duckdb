@@ -171,7 +171,18 @@ struct RepeatState {
 	int64_t emitted = 0;
 };
 
+struct RepeatBindProbe {
+	idx_t arg_count = 0;
+	std::string arg_type;
+	bool arg_constant = false;
+};
+RepeatBindProbe repeat_bind_probe;
+
 void RepeatBind(TableFunction::BindInput &input) {
+	// an input row has a type when the function is bound, but no value
+	repeat_bind_probe.arg_count = input.GetArgCount();
+	repeat_bind_probe.arg_type = input.GetArgType(0).ToText();
+	repeat_bind_probe.arg_constant = input.TryGetConstantArgument(0).has_value();
 	input.AddResultColumn("value", input.GetContext().GetFactory().ParseType("BIGINT"));
 }
 
@@ -335,9 +346,22 @@ TEST_CASE("Stable C++API: a table in-out function on an operator, with progress"
 
 	// constant arguments
 	REQUIRE(CollectBigints(conn.Execute("SELECT * FROM repeat_each(3)")) == std::vector<int64_t> {3, 3, 3});
+	REQUIRE(repeat_bind_probe.arg_count == 1);
+	REQUIRE(repeat_bind_probe.arg_type == "BIGINT");
+	REQUIRE(repeat_bind_probe.arg_constant);
 	// lateral arguments, one input row per row of the table
+	repeat_bind_probe = RepeatBindProbe {};
 	REQUIRE(CollectBigints(conn.Execute("SELECT value FROM range(1, 4) t(i), repeat_each(i) ORDER BY ALL")) ==
 	        std::vector<int64_t> {1, 2, 2, 3, 3, 3});
+	REQUIRE(repeat_bind_probe.arg_count == 1);
+	REQUIRE(repeat_bind_probe.arg_type == "BIGINT");
+	REQUIRE_FALSE(repeat_bind_probe.arg_constant);
+	// the input row of a narrower column has the type of the parameter
+	repeat_bind_probe = RepeatBindProbe {};
+	REQUIRE(CollectBigints(conn.Execute("SELECT value FROM (VALUES (2::INTEGER)) t(i), repeat_each(i)")) ==
+	        std::vector<int64_t> {2, 2});
+	REQUIRE(repeat_bind_probe.arg_type == "BIGINT");
+	REQUIRE_FALSE(repeat_bind_probe.arg_constant);
 	// more rows than fit an output chunk
 	REQUIRE(CollectBigints(conn.Execute("SELECT count(*) FROM repeat_each(5000)")) == std::vector<int64_t> {5000});
 }

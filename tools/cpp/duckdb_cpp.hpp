@@ -1863,7 +1863,7 @@ public:
 	/// @throws InvalidInputException When the name or the body is missing, the body does not parse, the signature has
 	/// a parameter that is not a standard one or declares a return type, a function of the same name that is not a
 	/// macro of the same kind exists, or an overload has the parameter types of an overload registered already. The
-	/// overloads of a macro of the same kind and name registered already are kept.
+	/// overloads of a macro of the same kind and name that exists already, a built-in one included, are kept.
 	auto Register(MacroFunction &macro_function) -> void;
 	/// Registers the option on the database, visible to every connection. Not transactional: it takes effect at once,
 	/// also inside an explicit transaction, and a rollback does not undo it. The option object remains valid; user
@@ -6627,12 +6627,15 @@ class MultiFileFunction final : public detail::Handle<MultiFileFunction> {
 public:
 	class CombineSchemaInput;
 
-	/// Called once per scan with the schemas of the files it sampled; combines the schemas of the files into one. The
-	/// callback reads the bind data of each file and can declare the combined columns, and the bind data every file of
-	/// the scan is then bound with: its bind callback finds the combined columns and that bind data as its expected
-	/// schema (`TableFunction::BindInput::GetExpectedColumnCount`, `TableFunction::BindInput::TryGetExpectedBindData`)
-	/// and reads its file accordingly instead of determining a schema of its own. Optional; without it the columns of
-	/// the files are combined by name and every file is bound on its own. Unstable API.
+	/// Called with the schemas of the files a scan sampled, to combine them into one. A scan samples several files only
+	/// with `union_by_name`, which binds every file, or when `maximum_sample_files` is above 1 and the scan reads more
+	/// than one file, which binds that many of the first files. The callback reads the bind data of each sampled file
+	/// and can declare the combined columns and the bind data every file of the scan is then bound with. The bind
+	/// callback of each file finds them as its expected schema (`TableFunction::BindInput::GetExpectedColumnCount`,
+	/// `TableFunction::BindInput::TryGetExpectedBindData`) and reads its file accordingly instead of determining a
+	/// schema of its own. Without a callback, or when it sets no bind data, the columns of the sampled files are
+	/// combined by name and every file is bound on its own. A scan that samples a single file, as by default, does not
+	/// call it. The other files are read with the columns and the bind data of the first file. Optional. Unstable API.
 	using CombineSchemaCallback = void (*)(CombineSchemaInput &input);
 
 	MultiFileFunction(MultiFileFunction &&) noexcept = default;

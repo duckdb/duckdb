@@ -1946,12 +1946,17 @@ functions:
       Sets the optional "combine schema" callback of the multi-file function.
 
       A multi-file function registered with `[[connection_register_multi_file_function]]` or
-      `[[extension_register_multi_file_function]]` binds the function it wraps for each of the first files of a scan
-      (the `maximum_sample_files` option of the call sets how many) and combines the columns they bound to by name,
-      taking the highest type of every column. It invokes the callback with the bind data of those files when it needs
-      more than that - e.g. to determine the schema of the scan as if all sampled files had been one - and the callback
-      can declare the combined columns and the bind data every file of the scan is bound with from then on. Without a
-      callback the columns of the files are combined by name only, and every file is bound on its own.
+      `[[extension_register_multi_file_function]]` samples several files of a scan only with the `union_by_name` option,
+      which binds the function it wraps for every file, or when the `maximum_sample_files` option is above 1 and the
+      scan reads more than one file, which binds it for that many of the first files. It then combines the columns the
+      sampled files bound to by name, taking the highest type of every column, and invokes the callback with the bind
+      data of those files. The callback can declare the combined columns and the bind data every file of the scan is
+      bound with from then on, e.g. to determine the schema of the scan as if all sampled files had been one. Without a
+      callback, or when it sets no bind data, every file is bound on its own and its columns are reconciled with the
+      combined columns by name.
+
+      Otherwise, as by default, the callback is not invoked. Only the first file is bound, and every other file of the
+      scan is read with the columns and the bind data of the first file, with or without a callback.
 
       Registration fails when a callback is set and the single-file function is not a C API table function with a data
       source.

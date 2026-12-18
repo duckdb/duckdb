@@ -11,6 +11,8 @@
 #include "duckdb/parser/parsed_data/create_window_function_info.hpp"
 #include "duckdb/parser/parsed_data/create_macro_info.hpp"
 #include "duckdb/catalog/catalog_entry/macro_catalog_entry.hpp"
+#include "duckdb/catalog/default/default_functions.hpp"
+#include "duckdb/catalog/default/default_table_functions.hpp"
 #include "duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp"
 #include "duckdb/main/extension_install_info.hpp"
@@ -269,6 +271,17 @@ void ExtensionLoader::RegisterFunction(CopyFunction function) {
 	system_catalog.CreateCopyFunction(data, info);
 }
 
+//! The built-in macro a lookup without a client context does not create yet, or nullptr when there is none
+static unique_ptr<CreateInfo> GetBuiltInMacroInfo(CatalogType type, const Identifier &schema, const Identifier &name) {
+	if (type == CatalogType::MACRO_ENTRY && DefaultFunctionGenerator::IsDefaultMacro(schema, name)) {
+		return DefaultFunctionGenerator::GetDefaultMacroInfo(schema, name);
+	}
+	if (type == CatalogType::TABLE_MACRO_ENTRY) {
+		return DefaultTableFunctionGenerator::GetDefaultTableMacroInfo(schema, name);
+	}
+	return nullptr;
+}
+
 void ExtensionLoader::RegisterFunction(CreateMacroInfo &info) {
 	info.extension_name = GetRegisteredExtensionName();
 	if (info.GetQualifiedName().Schema() == DEFAULT_SCHEMA) {
@@ -278,11 +291,19 @@ void ExtensionLoader::RegisterFunction(CreateMacroInfo &info) {
 	auto &system_catalog = Catalog::GetSystemCatalog(db);
 	auto data = CatalogTransaction::GetSystemTransaction(db);
 	auto &schema = system_catalog.GetSchema(data, info.GetQualifiedName().Schema());
-	auto existing = schema.GetEntry(data, info.type, info.GetQualifiedName().Name());
+	auto &name = info.GetQualifiedName().Name();
+	auto existing = schema.GetEntry(data, info.type, name);
+	unique_ptr<CreateInfo> merged_info;
+	vector<FunctionDescription> descriptions;
 	if (existing && existing->type == info.type) {
-		// a macro of this name is registered already: the macros of this one become its overloads
 		auto &existing_macro = existing->Cast<MacroCatalogEntry>();
-		auto merged_info = existing_macro.GetInfo();
+		merged_info = existing_macro.GetInfo();
+		descriptions = existing_macro.descriptions;
+	} else if (!existing) {
+		merged_info = GetBuiltInMacroInfo(info.type, schema.name, name);
+	}
+	if (merged_info) {
+		// a macro of this name exists already. The macros of this one become its overloads
 		auto &merged = merged_info->Cast<CreateMacroInfo>();
 		for (auto &macro : info.macros) {
 			// the signature of the overload: its parameters without defaults, an untyped one as ANY
@@ -294,12 +315,12 @@ void ExtensionLoader::RegisterFunction(CreateMacroInfo &info) {
 			for (auto &registered : merged.macros) {
 				if (registered->MatchesSignature(signature)) {
 					throw CatalogException("Macro \"%s\" already has an overload with the same parameter types",
-					                       info.GetQualifiedName().Name().GetIdentifierName());
+					                       name.GetIdentifierName());
 				}
 			}
 			merged.macros.push_back(std::move(macro));
 		}
-		merged.descriptions = existing_macro.descriptions;
+		merged.descriptions = std::move(descriptions);
 		merged.descriptions.insert(merged.descriptions.end(), info.descriptions.begin(), info.descriptions.end());
 		merged.extension_name = info.extension_name;
 		merged.internal = true;
