@@ -37,6 +37,40 @@
 
 namespace duckdb {
 
+//! The update segment of a column, shared with the columns a checkpoint rewrites it into
+struct ColumnUpdates {
+	mutex lock;
+	unique_ptr<UpdateSegment> segment;
+	//! Set before the segment is created and never cleared, so readers that see false skip the lock
+	atomic<bool> may_exist {false};
+	//! The columns that share the segment
+	idx_t holders = 1;
+	//! The column a checkpoint last wrote the segment's values into, or null once that column is gone
+	optional_ptr<ColumnData> newest_column;
+	//! The bound as of which the newest column's base data was written
+	VisibilityBound newest_base_bound;
+
+	//! Called by a column that goes away: clears the segment once the newest column holds it alone
+	void Release(ColumnData &column) {
+		lock_guard<mutex> guard(lock);
+		D_ASSERT(holders > 0);
+		holders--;
+		if (newest_column.get() == &column) {
+			// older columns still read their versions from the segment after the newest column goes away
+			newest_column = nullptr;
+			return;
+		}
+		if (holders != 1 || !newest_column || !segment) {
+			return;
+		}
+		try {
+			segment->ClearIfUnused(newest_base_bound);
+		} catch (...) {
+			// if pinning the root entries fails under memory pressure, the next checkpoint clears the segment
+		}
+	}
+};
+
 bool ColumnData::IsDirectNullCheckFilter(const TableFilter &filter) {
 	auto &expr = ExpressionFilter::GetExpressionFilter(filter, "ColumnData::IsDirectNullCheckFilter").expr;
 	if (expr->GetExpressionClass() != ExpressionClass::BOUND_OPERATOR) {
@@ -72,21 +106,7 @@ ColumnData::ColumnData(BlockManager &block_manager, DataTableInfo &info, idx_t c
 }
 
 ColumnData::~ColumnData() {
-	unique_lock<mutex> guard(updates->lock);
-	if (updates->newest_column.get() == this) {
-		// older columns still read their versions from the segment after the newest column goes away
-		updates->newest_column = nullptr;
-		return;
-	}
-	if (updates.use_count() != 2 || !updates->newest_column || !updates->segment) {
-		return;
-	}
-	try {
-		// the newest column now holds the segment alone
-		updates->segment->ClearIfUnused(updates->newest_column->base_bound);
-	} catch (...) {
-		// if pinning the root entries fails under memory pressure, the next checkpoint clears the segment
-	}
+	updates->Release(*this);
 }
 
 void ColumnData::SetDataType(ColumnDataType data_type_p) {
@@ -144,8 +164,9 @@ void ColumnData::CheckpointUpdates(ColumnData &target, VisibilityBound visibilit
 	unique_lock<mutex> guard(updates->lock);
 	if (&target != this) {
 		// nobody but the checkpoint can reach the target yet
-		D_ASSERT(!target.updates->segment && target.updates.use_count() == 1);
+		D_ASSERT(!target.updates->segment && target.updates->holders == 1);
 		target.updates = updates;
+		updates->holders++;
 	}
 	// the target has every value as of the bound, so the segment can be cleared once the target holds it alone
 	if (visibility_bound != VisibilityBound::IncludingUncommitted()) {
@@ -153,13 +174,14 @@ void ColumnData::CheckpointUpdates(ColumnData &target, VisibilityBound visibilit
 		target.base_bound = visibility_bound;
 	}
 	updates->newest_column = &target;
+	updates->newest_base_bound = target.base_bound;
 	auto &segment = updates->segment;
 	if (!segment) {
 		return;
 	}
 	if (segment->CanBeCleared(visibility_bound)) {
 		// after a rewrite the old column still holds the segment and clears it when it goes away
-		if (&target == this && updates.use_count() == 1) {
+		if (&target == this && updates->holders == 1) {
 			segment->ClearIfUnused(visibility_bound);
 		}
 		if (segment->HasUpdates()) {
@@ -223,7 +245,7 @@ void ColumnData::CheckpointReuse() {
 	if (update_segment) {
 		unique_lock<mutex> guard(updates->lock);
 		// while an older column shares the segment, that column clears it when it goes away
-		bool sole_holder = updates.use_count() == 1;
+		bool sole_holder = updates->holders == 1;
 		guard.unlock();
 		if (sole_holder) {
 			update_segment->ClearIfUnused(base_bound);
