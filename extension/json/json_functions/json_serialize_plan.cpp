@@ -9,6 +9,9 @@
 #include "duckdb/planner/logical_plan_sql_exporter.hpp"
 #include "duckdb/planner/logical_plan_verifier.hpp"
 #include "duckdb/planner/bound_parameter_map.hpp"
+#include "duckdb/planner/expression/bound_reference_expression.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
+#include "duckdb/planner/logical_operator_visitor.hpp"
 #include "duckdb/planner/planner.hpp"
 #include "json_common.hpp"
 #include "json_deserializer.hpp"
@@ -159,8 +162,7 @@ static void JsonSerializePlanFunction(DataChunk &args, ExpressionState &state, V
 				LogicalPlanVerifier::Verify(context, *plan);
 				plan->ResolveOperatorTypes();
 				if (info.resolve_bindings) {
-					// physical planning form: column references become positions in the child's output.
-					// Without it the plan keeps its table and column indexes and stays a logical plan.
+					// resolve column references to positions in the child's output, as physical planning does
 					ColumnBindingResolver resolver;
 					resolver.VisitOperator(*plan);
 				}
@@ -257,6 +259,19 @@ static LogicalType DeserializePlanReturnType() {
 	    {{"sql", LogicalType::VARCHAR}, {"fields", LogicalType::LIST(DeserializePlanFieldType())}});
 }
 
+//! Whether the ColumnBindingResolver ran on the plan
+static bool HasResolvedBindings(const LogicalOperator &op) {
+	bool resolved = false;
+	LogicalOperatorVisitor::EnumerateExpressions(op, [&](const unique_ptr<Expression> *expr) {
+		ExpressionIterator::VisitExpression<BoundReferenceExpression>(
+		    **expr, [&](const BoundReferenceExpression &) { resolved = true; });
+	});
+	for (auto &child : op.children) {
+		resolved = resolved || HasResolvedBindings(*child);
+	}
+	return resolved;
+}
+
 static Value DeserializePlanToSQL(ClientContext &context, string_t input, yyjson_alc *alc) {
 	auto doc = yyjson_doc_ptr(JSONCommon::ReadDocument(input, JSONCommon::READ_FLAG, alc));
 	if (!doc) {
@@ -283,9 +298,12 @@ static Value DeserializePlanToSQL(ClientContext &context, string_t input, yyjson
 	if (!plan) {
 		throw ParserException("Error parsing json: no plan found in json");
 	}
-	// the exporter verifies the plan, a document with resolved bindings is refused there
 	auto exported = LogicalPlanSQLExporter::Export(context, *plan);
 	if (exported.HasError()) {
+		if (HasResolvedBindings(*plan)) {
+			throw InvalidInputException("json_deserialize_plan: the plan holds resolved column references, which "
+			                            "have no SQL form. Serialize it with resolve_bindings := false");
+		}
 		throw InvalidInputException("json_deserialize_plan: %s", exported.GetIssues()[0].message);
 	}
 	auto &relation = exported.GetValue();
