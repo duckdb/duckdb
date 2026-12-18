@@ -1,6 +1,7 @@
 #include "duckdb/main/client_context.hpp"
 
 #include "duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp"
+#include "duckdb/catalog/catalog_entry/system_schema_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_search_path.hpp"
 #include "duckdb/common/chrono.hpp"
@@ -1234,21 +1235,10 @@ void ClientContext::DisableProfiling() {
 
 void ClientContext::RegisterFunction(CreateFunctionInfo &info) {
 	RunFunctionInTransaction([&]() {
-		// look the function up where it is created: in the system catalog, under its whole schema path
-		auto schema_path = info.GetQualifiedName().SchemaPath();
-		auto existing_function = Catalog::GetEntry<ScalarFunctionCatalogEntry>(
-		    *this, QualifiedName::FromCatalogSchema(Identifier::SystemCatalog(), schema_path, info.GetFunctionName()),
-		    OnEntryNotFound::RETURN_NULL);
-		if (existing_function) {
-			auto &new_info = info.Cast<CreateScalarFunctionInfo>();
-			if (new_info.functions.MergeFunctionSet(existing_function->functions)) {
-				// function info was updated from catalog entry, rewrite is needed
-				info.on_conflict = OnCreateConflict::REPLACE_ON_CONFLICT;
-			}
-		}
-		// create function
 		auto &catalog = Catalog::GetSystemCatalog(*this);
-		catalog.CreateFunction(*this, info);
+		auto transaction = catalog.GetCatalogTransaction(*this);
+		auto &schema = catalog.GetEntrySchema(transaction, info.GetQualifiedName());
+		schema.Cast<SystemSchemaEntry>().CreateOrMergeFunction(transaction, info);
 	});
 }
 

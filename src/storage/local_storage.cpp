@@ -833,8 +833,7 @@ void LocalStorage::Flush(Context &context, DataTable &table, LocalTableStorage &
 			}
 		}
 		if (!error.HasError()) {
-			if (!table.db.IsSystem() && !table.db.IsTemporary() &&
-			    Settings::Get<DebugForceFlushAppendFailureSetting>(table.db.GetDatabase())) {
+			if (!table.db.IsTemporary() && Settings::Get<DebugForceFlushAppendFailureSetting>(table.db.GetDatabase())) {
 				throw IOException("Forced flush append failure (debug_force_flush_append_failure)");
 			}
 			// table_entry is set through the append path (InitializeAppend/Append/LocalMerge/Alter)

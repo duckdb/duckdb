@@ -12,8 +12,6 @@
 #include "duckdb/storage/table/update_segment.hpp"
 #include "duckdb/storage/table/row_version_manager.hpp"
 #include "duckdb/main/attached_database.hpp"
-#include "duckdb/main/external_resources_manager.hpp"
-#include "duckdb/main/database_manager.hpp"
 
 namespace duckdb {
 
@@ -46,24 +44,6 @@ void RollbackState::RollbackEntry(UndoFlags type, data_ptr_t data) {
 	case UndoFlags::UPDATE_TUPLE: {
 		auto info = reinterpret_cast<UpdateInfo *>(data);
 		info->segment->RollbackUpdate(*info);
-		break;
-	}
-	case UndoFlags::ATTACHED_DATABASE: {
-		auto db = Load<AttachedDatabase *>(data);
-		auto &db_manager = DatabaseManager::Get(db->GetDatabase());
-		// after this transaction detached it, another connection can have attached a database under the name
-		auto attached_db = db_manager.DetachInternal(db->name, db);
-		if (attached_db) {
-			// Teardown runs SQL, which may fail and cannot run inside rollback. Extracting the deleter is
-			// a field move and safe here. The DatabaseManager drains the queue once rollback completes.
-			auto deleter = attached_db->ExtractDeleter();
-			if (deleter) {
-				db_manager.AddPendingTeardown(std::move(deleter));
-			}
-			// the last release closes it, which may be the MetaTransaction finalizing later
-			attached_db->MarkDetached(DatabaseCloseAction::SKIP_CHECKPOINT);
-			AttachedDatabase::InvokeCloseIfLastReference(attached_db, DatabaseCloseAction::SKIP_CHECKPOINT);
-		}
 		break;
 	}
 	case UndoFlags::SEQUENCE_VALUE:

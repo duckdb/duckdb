@@ -77,8 +77,8 @@ static vector<Value> DuckDBDatabasesRow(AttachedDatabase &attached) {
 	row.push_back(Value::BIGINT(NumericCast<int64_t>(attached.oid)));
 	// path, VARCHAR
 	row.push_back(std::move(db_path));
-	// comment, VARCHAR
-	row.push_back(Value(attached.comment));
+	// comment, VARCHAR: databases cannot have comments
+	row.push_back(Value(LogicalType::VARCHAR));
 	// tags, MAP
 	row.push_back(Value::MAP(attached.tags));
 	// internal, BOOLEAN

@@ -93,13 +93,6 @@ void DuckTransaction::PushCatalogEntry(CatalogEntry &entry, data_ptr_t extra_dat
 	}
 }
 
-void DuckTransaction::PushAttach(AttachedDatabase &db) {
-	auto undo_entry = undo_buffer.CreateEntry(UndoFlags::ATTACHED_DATABASE, sizeof(AttachedDatabase *));
-	auto ptr = undo_entry.GetDataMutable();
-	// store the pointer to the database
-	Store<CatalogEntry *>(&db, ptr);
-}
-
 void DuckTransaction::PushWrite(UndoFlags type, DuckTableEntry &table_entry, RowVersionManager &info, idx_t vector_idx,
                                 idx_t base_row, const WrittenRows &written) {
 	auto alloc_size = DeleteInfo::GetAllocationSize(written.count, written.is_consecutive, written.previous_id_count);
@@ -199,9 +192,6 @@ bool DuckTransaction::ShouldWriteToWAL(AttachedDatabase &db) {
 	if (!ChangesMade()) {
 		return false;
 	}
-	if (db.IsSystem()) {
-		return false;
-	}
 	auto &storage_manager = db.GetStorageManager();
 	if (db.GetRecoveryMode() == RecoveryMode::NO_WAL_WRITES && !storage_manager.HasBufferedIndexReplays()) {
 		// WAL writes are explicitly disabled
@@ -294,7 +284,7 @@ ErrorData DuckTransaction::Commit(AttachedDatabase &db, CommitInfo &commit_info,
 		// no need to flush anything if we made no changes
 		return ErrorData();
 	}
-	D_ASSERT(db.IsSystem() || db.IsTemporary() || !IsReadOnly());
+	D_ASSERT(db.IsTemporary() || !IsReadOnly());
 
 	UndoBuffer::IteratorState iterator_state;
 	optional_ptr<BlockManager> block_manager;
@@ -307,7 +297,7 @@ ErrorData DuckTransaction::Commit(AttachedDatabase &db, CommitInfo &commit_info,
 	ErrorData error_data;
 	try {
 		undo_buffer.Commit(iterator_state, commit_info);
-		if (!db.IsSystem() && !db.IsTemporary() && Settings::Get<DebugForceCommitFailureSetting>(db.GetDatabase())) {
+		if (!db.IsTemporary() && Settings::Get<DebugForceCommitFailureSetting>(db.GetDatabase())) {
 			throw InvalidInputException("Forced commit failure (debug_force_commit_failure)");
 		}
 		if (commit_state) {
@@ -328,8 +318,7 @@ ErrorData DuckTransaction::Commit(AttachedDatabase &db, CommitInfo &commit_info,
 
 	try {
 		undo_buffer.RevertCommit(iterator_state, GetTransactionId());
-		if (!db.IsSystem() && !db.IsTemporary() &&
-		    Settings::Get<DebugForceCommitRevertFailureSetting>(db.GetDatabase())) {
+		if (!db.IsTemporary() && Settings::Get<DebugForceCommitRevertFailureSetting>(db.GetDatabase())) {
 			throw IOException("Forced RevertCommit failure (debug_force_commit_revert_failure)");
 		}
 		if (commit_state) {

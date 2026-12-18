@@ -123,9 +123,23 @@ ErrorData MetaTransaction::Commit(ClientContext &context) {
 #ifdef DEBUG
 	reference_set_t<AttachedDatabase> committed_tx;
 #endif
-	// commit transactions in reverse order
+	// commit in reverse start order, with the system database last so that a failed commit also undoes its attaches
+	vector<reference<AttachedDatabase>> commit_order;
+	commit_order.reserve(all_transactions.size());
+	optional_ptr<AttachedDatabase> system_db;
 	for (idx_t i = all_transactions.size(); i > 0; i--) {
 		auto &db = all_transactions[i - 1].get();
+		if (db.IsSystem()) {
+			system_db = &db;
+		} else {
+			commit_order.push_back(db);
+		}
+	}
+	if (system_db) {
+		commit_order.push_back(*system_db);
+	}
+	for (auto &db_ref : commit_order) {
+		auto &db = db_ref.get();
 		auto entry = transactions.find(db);
 		if (entry == transactions.end()) {
 			throw InternalException("Could not find transaction corresponding to database in MetaTransaction");
@@ -269,7 +283,7 @@ optional_ptr<AttachedDatabase> MetaTransaction::GetReferencedDatabase(const Iden
 shared_ptr<AttachedDatabase> MetaTransaction::GetReferencedDatabaseOwning(const Identifier &name) {
 	lock_guard<mutex> guard(referenced_database_lock);
 	for (auto &entry : referenced_databases) {
-		if (entry.first.get().name == name) {
+		if (entry.first.get().GetName() == name) {
 			return entry.second;
 		}
 	}

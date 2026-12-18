@@ -222,8 +222,6 @@ ConnectionManager &ConnectionManager::Get(ClientContext &context) {
 shared_ptr<AttachedDatabase> DatabaseInstance::CreateAttachedDatabase(ClientContext &context, AttachInfo &info,
                                                                       AttachOptions &options) {
 	shared_ptr<AttachedDatabase> attached_database;
-	auto &catalog = Catalog::GetSystemCatalog(*this);
-
 	if (!options.db_type.empty()) {
 		// Find the storage extension for this database file.
 		auto extension_name = ExtensionHelper::ApplyExtensionAlias(options.db_type);
@@ -234,17 +232,17 @@ shared_ptr<AttachedDatabase> DatabaseInstance::CreateAttachedDatabase(ClientCont
 
 		if (storage_extension->attach != nullptr && storage_extension->create_transaction_manager != nullptr) {
 			// Use the storage extension to create the initial database.
-			attached_database = make_shared_ptr<AttachedDatabase>(*this, catalog, *storage_extension, context,
-			                                                      info.name, info, options);
+			attached_database =
+			    make_shared_ptr<AttachedDatabase>(*this, *storage_extension, context, info.name, info, options);
 			return attached_database;
 		}
 
-		attached_database = make_shared_ptr<AttachedDatabase>(*this, catalog, info.name, info.path, options);
+		attached_database = make_shared_ptr<AttachedDatabase>(*this, info.name, info.path, options);
 		return attached_database;
 	}
 
 	// An empty db_type defaults to a duckdb database file.
-	attached_database = make_shared_ptr<AttachedDatabase>(*this, catalog, info.name, info.path, options);
+	attached_database = make_shared_ptr<AttachedDatabase>(*this, info.name, info.path, options);
 	return attached_database;
 }
 
