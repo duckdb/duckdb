@@ -467,6 +467,73 @@ void NumericStats::SetMax(BaseStatistics &stats, const Value &new_max) {
 	SetNumericValueInternal(new_max, stats.GetType(), data.max, data.has_max);
 }
 
+template <class T>
+static void FromConstantsTemplated(BaseStatistics &stats, const vector<Value> &constants) {
+	T min {};
+	T max {};
+	bool has_valid = false;
+	for (auto &constant : constants) {
+		if (constant.IsNull()) {
+			stats.SetHasNullFast();
+			continue;
+		}
+		const auto value = constant.GetValueUnsafe<T>();
+		if (!has_valid) {
+			min = value;
+			max = value;
+			has_valid = true;
+		} else {
+			NumericStats::UpdateValue(value, min, max);
+		}
+	}
+	if (has_valid) {
+		stats.SetHasNoNullFast();
+	}
+	if (stats.CanHaveNull()) {
+		// a NULL constant leaves the bounds unknown, as merging its statistics does
+		NumericStats::SetMin(stats, Value());
+		NumericStats::SetMax(stats, Value());
+	} else if (has_valid) {
+		NumericStats::SetMin(stats, min);
+		NumericStats::SetMax(stats, max);
+	}
+}
+
+void NumericStats::FromConstants(BaseStatistics &stats, const vector<Value> &constants) {
+	switch (stats.GetType().InternalType()) {
+	case PhysicalType::BOOL:
+		return FromConstantsTemplated<bool>(stats, constants);
+	case PhysicalType::INT8:
+		return FromConstantsTemplated<int8_t>(stats, constants);
+	case PhysicalType::INT16:
+		return FromConstantsTemplated<int16_t>(stats, constants);
+	case PhysicalType::INT32:
+		return FromConstantsTemplated<int32_t>(stats, constants);
+	case PhysicalType::INT64:
+		return FromConstantsTemplated<int64_t>(stats, constants);
+	case PhysicalType::UINT8:
+		return FromConstantsTemplated<uint8_t>(stats, constants);
+	case PhysicalType::UINT16:
+		return FromConstantsTemplated<uint16_t>(stats, constants);
+	case PhysicalType::UINT32:
+		return FromConstantsTemplated<uint32_t>(stats, constants);
+	case PhysicalType::UINT64:
+		return FromConstantsTemplated<uint64_t>(stats, constants);
+	case PhysicalType::INT128:
+		return FromConstantsTemplated<hugeint_t>(stats, constants);
+	case PhysicalType::UINT128:
+		return FromConstantsTemplated<uhugeint_t>(stats, constants);
+	case PhysicalType::FLOAT:
+		return FromConstantsTemplated<float>(stats, constants);
+	case PhysicalType::DOUBLE:
+		return FromConstantsTemplated<double>(stats, constants);
+	case PhysicalType::INTERVAL:
+		return FromConstantsTemplated<interval_t>(stats, constants);
+	default:
+		throw InternalException("Unsupported type for NumericStats::FromConstants");
+	}
+}
+
 Value NumericValueUnionToValueInternal(const LogicalType &type, const NumericValueUnion &val) {
 	switch (type.InternalType()) {
 	case PhysicalType::BOOL:
@@ -506,9 +573,47 @@ Value NumericValueUnionToValue(const LogicalType &type, const NumericValueUnion 
 	return NumericValueUnionToValueInternal(type, val).WithType(type);
 }
 
+template <class T>
+static bool MinIsAtMostMax(const BaseStatistics &stats) {
+	return LessThanEquals::Operation(NumericStats::GetMinUnsafe<T>(stats), NumericStats::GetMaxUnsafe<T>(stats));
+}
+
 bool NumericStats::HasMinMax(const BaseStatistics &stats) {
-	return NumericStats::HasMin(stats) && NumericStats::HasMax(stats) &&
-	       NumericStats::Min(stats) <= NumericStats::Max(stats);
+	if (!NumericStats::HasMin(stats) || !NumericStats::HasMax(stats)) {
+		return false;
+	}
+	switch (stats.GetType().InternalType()) {
+	case PhysicalType::BOOL:
+		return MinIsAtMostMax<bool>(stats);
+	case PhysicalType::INT8:
+		return MinIsAtMostMax<int8_t>(stats);
+	case PhysicalType::INT16:
+		return MinIsAtMostMax<int16_t>(stats);
+	case PhysicalType::INT32:
+		return MinIsAtMostMax<int32_t>(stats);
+	case PhysicalType::INT64:
+		return MinIsAtMostMax<int64_t>(stats);
+	case PhysicalType::UINT8:
+		return MinIsAtMostMax<uint8_t>(stats);
+	case PhysicalType::UINT16:
+		return MinIsAtMostMax<uint16_t>(stats);
+	case PhysicalType::UINT32:
+		return MinIsAtMostMax<uint32_t>(stats);
+	case PhysicalType::UINT64:
+		return MinIsAtMostMax<uint64_t>(stats);
+	case PhysicalType::INT128:
+		return MinIsAtMostMax<hugeint_t>(stats);
+	case PhysicalType::UINT128:
+		return MinIsAtMostMax<uhugeint_t>(stats);
+	case PhysicalType::FLOAT:
+		return MinIsAtMostMax<float>(stats);
+	case PhysicalType::DOUBLE:
+		return MinIsAtMostMax<double>(stats);
+	case PhysicalType::INTERVAL:
+		return MinIsAtMostMax<interval_t>(stats);
+	default:
+		throw InternalException("Unsupported type for NumericStats::HasMinMax");
+	}
 }
 
 bool NumericStats::HasMin(const BaseStatistics &stats) {

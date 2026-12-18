@@ -169,9 +169,9 @@ public:
 	//! Whether or not the index supports delta indexes, used by checkpoints and online index builds
 	virtual bool SupportsDeltaIndexes() const;
 
-	//! Returns the in-memory usage of the index. The index lock must be held
+	//! Returns an estimate of the allocated in-memory bytes of the index. The index lock must be held
 	virtual idx_t GetInMemorySize(IndexLock &state) const DUCKDB_REQUIRES(state) = 0;
-	//! Returns the in-memory usage of the index
+	//! Returns an estimate of the allocated in-memory bytes of the index
 	idx_t GetInMemorySize() const DUCKDB_EXCLUDES(lock);
 
 	//! Returns the string representation of an index, or only traverses and verifies the index.
@@ -200,6 +200,8 @@ public:
 	//! Serializes index memory to the WAL, the caller must have exclusive access to the index.
 	virtual IndexStorageInfo SerializeToWAL(StorageVersion storage_version);
 
+	//! Initialize a DataChunk for ExecuteExpressions, allocating buffers only for computed expressions
+	void InitializeExpressionChunk(DataChunk &result, idx_t capacity) const;
 	//! Execute the index expressions on an input chunk
 	void ExecuteExpressions(DataChunk &input, DataChunk &result) const;
 	static string AppendRowError(DataChunk &input, idx_t index);
@@ -237,6 +239,10 @@ protected:
 private:
 	//! Expression executor to execute the index expressions
 	mutable ExpressionExecutor executor;
+	//! Whether each bound expression needs an allocated output vector (non-BOUND_REF)
+	vector<bool> initialize_expr_chunk;
+	//! Whether any bound expression is computed (non-BOUND_REF)
+	bool has_computed_expressions = false;
 
 	//! Bind the unbound expressions of the index
 	unique_ptr<Expression> BindExpression(unique_ptr<Expression> expr);

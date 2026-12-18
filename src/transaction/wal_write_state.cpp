@@ -4,10 +4,12 @@
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/scalar_macro_catalog_entry.hpp"
+#include "duckdb/catalog/catalog_entry/sequence_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/trigger_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/type_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/view_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_set.hpp"
+#include "duckdb/catalog/catalog_transaction.hpp"
 #include "duckdb/catalog/duck_catalog.hpp"
 #include "duckdb/common/serializer/binary_deserializer.hpp"
 #include "duckdb/common/serializer/memory_stream.hpp"
@@ -22,6 +24,7 @@
 #include "duckdb/storage/write_ahead_log.hpp"
 #include "duckdb/transaction/append_info.hpp"
 #include "duckdb/transaction/delete_info.hpp"
+#include "duckdb/transaction/duck_transaction.hpp"
 #include "duckdb/transaction/update_info.hpp"
 
 namespace duckdb {
@@ -72,7 +75,6 @@ void WALWriteState::WriteCatalogEntry(CatalogEntry &entry, data_ptr_t dataptr) {
 			MemoryStream source(extra_data, extra_data_size);
 			BinaryDeserializer deserializer(source);
 			deserializer.Begin();
-			auto column_name = deserializer.ReadProperty<string>(100, "column_name");
 			auto parse_info = deserializer.ReadProperty<unique_ptr<ParseInfo>>(101, "alter_info");
 			deserializer.End();
 
@@ -217,39 +219,35 @@ void WALWriteState::WriteUpdate(UpdateInfo &info) {
 
 	SwitchTable(*info.table, UndoFlags::UPDATE_TUPLE);
 
-	// initialize the update chunk
-	vector<LogicalType> update_types;
-	if (column_data.type.id() == LogicalTypeId::VALIDITY) {
-		update_types.emplace_back(LogicalType::BOOLEAN);
+	// reuse or initialize a compact update chunk sized for this update
+	const LogicalType validity_type(LogicalType::BOOLEAN);
+	const auto &update_type = column_data.type.id() == LogicalTypeId::VALIDITY ? validity_type : column_data.type;
+	if (update_chunk && update_chunk->GetCapacity() >= info.N &&
+	    update_chunk->data[0].GetType().EqualsIncludingCollation(update_type)) {
+		update_chunk->Reset();
 	} else {
-		update_types.push_back(column_data.type);
+		if (!update_chunk) {
+			update_chunk = make_uniq<DataChunk>();
+		} else {
+			update_chunk->Destroy();
+		}
+		vector<LogicalType> update_types = {update_type, LogicalType::ROW_TYPE};
+		update_chunk->Initialize(Allocator::DefaultAllocator(), update_types, UpdateInfo::GetCompactCapacity(info.N));
 	}
-	update_types.emplace_back(LogicalType::ROW_TYPE);
 
-	update_chunk = make_uniq<DataChunk>();
-	update_chunk->Initialize(Allocator::DefaultAllocator(), update_types);
+	// fetch only this transaction's updated values densely into the chunk
+	info.segment->FetchCommitted(info, update_chunk->data[0]);
 
-	// fetch the updated values from the base segment
-	info.segment->FetchCommitted(info.vector_index, update_chunk->data[0]);
-
-	// write the row ids into the chunk
-	auto row_ids = FlatVector::GetDataMutable<row_t>(update_chunk->data[1]);
-	idx_t start = info.row_group_start + info.vector_index * STANDARD_VECTOR_SIZE;
-	auto tuples = info.GetTuples();
-	for (idx_t i = 0; i < info.N; i++) {
-		row_ids[tuples[i]] = UnsafeNumericCast<int64_t>(start + tuples[i]);
-	}
-	if (column_data.type.id() == LogicalTypeId::VALIDITY) {
-		// zero-initialize the booleans
-		// FIXME: this is only required because of NullValue<T> in Vector::Serialize...
-		auto booleans = FlatVector::GetDataMutable<bool>(update_chunk->data[0]);
+	// write the dense row ids into the chunk
+	{
+		auto tuples = info.GetTuples();
+		auto row_id_writer = FlatVector::Writer<row_t>(update_chunk->data[1], info.N);
+		idx_t start = info.row_group_start + info.vector_index * STANDARD_VECTOR_SIZE;
 		for (idx_t i = 0; i < info.N; i++) {
-			auto idx = tuples[i];
-			booleans[idx] = false;
+			row_id_writer.WriteValue(UnsafeNumericCast<row_t>(start + tuples[i]));
 		}
 	}
-	SelectionVector sel(tuples, info.N);
-	update_chunk->Slice(sel, info.N);
+	update_chunk->CheckCardinality(info.N);
 
 	// construct the column index path
 	vector<column_t> column_indexes;
@@ -262,6 +260,16 @@ void WALWriteState::WriteUpdate(UpdateInfo &info) {
 	std::reverse(column_indexes.begin(), column_indexes.end());
 
 	log.WriteUpdate(*update_chunk, column_indexes);
+}
+
+//! Whether the sequence was dropped by a committed transaction or by this one, so the WAL holds its DROP and
+//! replaying a value of it would fail or apply to a new sequence of the same name
+static bool SequenceIsDropped(const DuckTransaction &transaction, SequenceCatalogEntry &sequence) {
+	D_ASSERT(sequence.set);
+	CatalogTransaction commit_txn(sequence.catalog.GetDatabase(), transaction.GetTransactionId(),
+	                              VisibilityBound::AllCommitted());
+	auto current = sequence.set->GetEntry(commit_txn, sequence.name);
+	return !current || current->oid != sequence.oid;
 }
 
 void WALWriteState::CommitEntry(UndoFlags type, data_ptr_t data) {
@@ -278,7 +286,7 @@ void WALWriteState::CommitEntry(UndoFlags type, data_ptr_t data) {
 		// append:
 		auto info = reinterpret_cast<AppendInfo *>(data);
 		if (!info->table->GetStorage().IsTemporary()) {
-			info->table->GetStorage().WriteToLog(transaction, log, info->start_row, info->count, commit_state.get());
+			info->table->GetStorage().WriteToLog(log, info->start_row, info->count, commit_state.get());
 		}
 		break;
 	}
@@ -304,7 +312,9 @@ void WALWriteState::CommitEntry(UndoFlags type, data_ptr_t data) {
 		break;
 	case UndoFlags::SEQUENCE_VALUE: {
 		auto info = reinterpret_cast<SequenceValue *>(data);
-		log.WriteSequenceValue(*info);
+		if (!SequenceIsDropped(transaction, *info->entry)) {
+			log.WriteSequenceValue(*info);
+		}
 		break;
 	}
 	default:

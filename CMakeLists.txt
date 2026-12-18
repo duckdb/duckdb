@@ -659,10 +659,6 @@ option(DEBUG_STACKTRACE
        FALSE)
 option(DEBUG_MOVE "Debug setting: Ensure std::move is being used" FALSE)
 option(
-  VERIFY_VECTOR
-  "Debug setting: verify vectors (options: dictionary_expression, dictionary_operator, constant_operator, sequence_operator, nested_shuffle, variant_vector)"
-  "none")
-option(
   CLANG_TIDY
   "Enable build for clang-tidy, this disables all source files excluding the core database. This does not produce a working build."
   FALSE)
@@ -869,10 +865,6 @@ endif()
 
 if(HASH_ZERO)
   set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -DDUCKDB_HASH_ZERO")
-endif()
-
-if(LATEST_STORAGE)
-  set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -DDUCKDB_LATEST_STORAGE")
 endif()
 
 if(DEBUG_ALLOCATION)
@@ -1156,7 +1148,6 @@ if(NOT EXTENSION_CONFIG_BUILD)
   include_directories(third_party/fsst)
   include_directories(third_party/fmt/include)
   include_directories(third_party/hyperloglog)
-  include_directories(third_party/fastpforlib)
   include_directories(third_party/skiplist)
   include_directories(third_party/ska_sort)
   include_directories(third_party/fast_float)
@@ -1391,7 +1382,6 @@ if(PREBUILT_BINARY)
 
   foreach(
     DUCKDB_PREBUILT_THIRD_PARTY
-    fastpforlib
     fmt
     fsst
     hyperloglog
@@ -1420,7 +1410,6 @@ if(NOT EXTENSION_CONFIG_BUILD)
   if(PREBUILT_BINARY)
     message(STATUS "Prebuilt DuckDB helper libraries are built on demand")
   else()
-    add_third_party(fastpforlib)
     add_third_party(fmt)
     add_third_party(fsst)
     add_third_party(hyperloglog)

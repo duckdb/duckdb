@@ -1,5 +1,6 @@
 #include "duckdb/function/table/range.hpp"
 #include "duckdb/common/algorithm.hpp"
+#include "duckdb/storage/statistics/node_statistics.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression/bound_unnest_expression.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
@@ -8,19 +9,21 @@
 namespace duckdb {
 
 struct UnnestBindData : public FunctionData {
-	explicit UnnestBindData(LogicalType input_type_p) : input_type(std::move(input_type_p)) {
+	UnnestBindData(LogicalType input_type_p, optional_idx cardinality_p)
+	    : input_type(std::move(input_type_p)), cardinality(cardinality_p) {
 	}
 
 	LogicalType input_type;
+	optional_idx cardinality;
 
 public:
 	unique_ptr<FunctionData> Copy() const override {
-		return make_uniq<UnnestBindData>(input_type);
+		return make_uniq<UnnestBindData>(input_type, cardinality);
 	}
 
 	bool Equals(const FunctionData &other_p) const override {
 		auto &other = other_p.Cast<UnnestBindData>();
-		return input_type == other.input_type;
+		return input_type == other.input_type && cardinality == other.cardinality;
 	}
 };
 
@@ -55,7 +58,29 @@ static unique_ptr<FunctionData> UnnestBind(ClientContext &context, TableFunction
 		return_types.push_back(ArrayType::GetChildType(input_type));
 	}
 	names.push_back("unnest");
-	return make_uniq<UnnestBindData>(input_type);
+	optional_idx cardinality;
+	if (input.inputs.size() == 1) {
+		auto &value = input.inputs[0];
+		if (value.IsNull()) {
+			cardinality = 0;
+		} else if (input_type.id() == LogicalTypeId::ARRAY) {
+			cardinality = ArrayType::GetSize(input_type);
+		} else {
+			cardinality = ListValue::GetChildren(value).size();
+		}
+	}
+	return make_uniq<UnnestBindData>(input_type, cardinality);
+}
+
+static unique_ptr<NodeStatistics> UnnestCardinality(ClientContext &, const FunctionData *data) {
+	if (!data) {
+		return nullptr;
+	}
+	auto cardinality = data->Cast<UnnestBindData>().cardinality;
+	if (!cardinality.IsValid()) {
+		return nullptr;
+	}
+	return make_uniq<NodeStatistics>(cardinality.GetIndex(), cardinality.GetIndex());
 }
 
 static unique_ptr<LocalTableFunctionState> UnnestLocalInit(ExecutionContext &context, TableFunctionInitInput &input,
@@ -92,6 +117,7 @@ static OperatorResultType UnnestFunction(ExecutionContext &context, TableFunctio
 void UnnestTableFunction::RegisterFunction(BuiltinFunctions &set) {
 	TableFunction unnest_function("unnest", FunctionSignature().AddPositionalOnly("list", LogicalType::ANY), nullptr,
 	                              UnnestBind, UnnestInit, UnnestLocalInit);
+	unnest_function.cardinality = UnnestCardinality;
 	unnest_function.in_out_function = UnnestFunction;
 	unnest_function.return_type = TableFunctionReturnType::SET_RETURNING_FUNCTION;
 	set.AddFunction(unnest_function);

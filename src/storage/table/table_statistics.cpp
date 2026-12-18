@@ -16,8 +16,6 @@ void TableStatistics::Initialize(const vector<LogicalType> &types, PersistentTab
 	column_stats = std::move(data.table_stats.column_stats);
 	if (data.table_stats.table_sample) {
 		table_sample = std::move(data.table_stats.table_sample);
-	} else {
-		table_sample = make_uniq<ReservoirSample>(static_cast<idx_t>(FIXED_SAMPLE_SIZE));
 	}
 	if (column_stats.size() != types.size()) { // LCOV_EXCL_START
 		throw DataCorruptionException(
@@ -37,10 +35,9 @@ void TableStatistics::InitializeEmpty(const TableStatistics &other) {
 		D_ASSERT(other.table_sample->type == SampleType::RESERVOIR_SAMPLE);
 		auto &res = other.table_sample->Cast<ReservoirSample>();
 		table_sample = res.Copy();
-	} else {
-		table_sample = make_uniq<ReservoirSample>(static_cast<idx_t>(FIXED_SAMPLE_SIZE));
 	}
 
+	column_stats.reserve(other.column_stats.size());
 	for (auto &stats : other.column_stats) {
 		auto new_column_stats = ColumnStatistics::CreateEmptyStats(stats->Statistics().GetType());
 		if (stats->HasDistinctStats()) {
@@ -60,7 +57,7 @@ void TableStatistics::InitializeEmpty(const vector<LogicalType> &types) {
 	D_ASSERT(!table_sample);
 
 	stats_lock = make_shared_ptr<mutex>();
-	table_sample = make_uniq<ReservoirSample>(static_cast<idx_t>(FIXED_SAMPLE_SIZE));
+	column_stats.reserve(types.size());
 	for (auto &type : types) {
 		column_stats.push_back(ColumnStatistics::CreateEmptyStats(type));
 	}
@@ -201,14 +198,14 @@ unique_ptr<BaseStatistics> TableStatistics::CopyStats(const StorageIndex &index)
 
 	auto column_index = index.GetPrimaryIndex();
 	auto &stats = *column_stats[column_index];
-	auto result = stats.Statistics().Copy();
-	if (stats.HasDistinctStats()) {
-		result.SetDistinctCount(stats.DistinctStats().GetCount());
-	}
 	if (index.IsPushdownExtract()) {
-		return result.PushdownExtract(index.GetChildIndexes()[0]);
+		return stats.Statistics().PushdownExtract(index.GetChildIndexes()[0]);
 	}
-	return result.ToUnique();
+	auto result = stats.Statistics().ToUnique();
+	if (stats.HasDistinctStats()) {
+		result->SetDistinctCount(stats.DistinctStats().GetCount());
+	}
+	return result;
 }
 
 void TableStatistics::CopyStats(TableStatistics &other) {
@@ -262,14 +259,9 @@ void TableStatistics::Deserialize(Deserializer &deserializer, ColumnList &column
 	if (table_sample) {
 		D_ASSERT(table_sample->type == SampleType::RESERVOIR_SAMPLE);
 #ifdef DEBUG
-		if (table_sample) {
-			auto &reservoir_sample = table_sample->Cast<ReservoirSample>();
-			reservoir_sample.Verify();
-		}
+		auto &reservoir_sample = table_sample->Cast<ReservoirSample>();
+		reservoir_sample.Verify();
 #endif
-	} else {
-		table_sample = make_uniq<ReservoirSample>(static_cast<idx_t>(FIXED_SAMPLE_SIZE));
-		table_sample->Destroy();
 	}
 }
 

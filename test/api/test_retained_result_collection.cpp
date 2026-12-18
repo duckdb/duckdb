@@ -52,6 +52,7 @@ ResultFormatContext MakeFormatContext(ClientProperties client_properties, Result
 vector<int64_t> DrainBigints(ChunkRetainedCollection &collection) {
 	vector<int64_t> result;
 	while (auto chunk = collection.FetchRaw()) {
+		REQUIRE(chunk->GetCapacity() == chunk->size());
 		for (idx_t i = 0; i < chunk->size(); i++) {
 			result.push_back(chunk->GetValue(0, i).GetValue<int64_t>());
 		}
@@ -308,6 +309,16 @@ TEST_CASE("ChunkRetainedCollection materializes rows for every memory type and o
 	auto taken = global.Take();
 	REQUIRE(taken);
 	REQUIRE(taken->Count() == expected.size());
+}
+
+TEST_CASE("ChunkRetainedCollection::FetchRaw skips empty initialized chunks", "[api]") {
+	auto data =
+	    make_uniq<ColumnDataCollection>(Allocator::DefaultAllocator(), vector<LogicalType> {LogicalType::BIGINT});
+	ColumnDataAppendState append;
+	data->InitializeAppend(append);
+	ChunkRetainedCollection retained(std::move(data));
+	REQUIRE(retained.Count() == 0);
+	REQUIRE(retained.FetchRaw() == nullptr);
 }
 
 #endif

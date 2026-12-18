@@ -104,11 +104,19 @@ static optional_idx UnsignedRangeCount(const BaseStatistics &stats) {
 	return optional_idx(span + 1);
 }
 
+static bool SupportsNumericStatsDistinctCount(PhysicalType type) {
+	return type == PhysicalType::BOOL || (TypeIsIntegral(type) && GetTypeIdSize(type) <= sizeof(uint64_t));
+}
+
 optional_idx RelationStatisticsHelper::NumericStatsDistinctCount(const BaseStatistics &stats) {
 	if (stats.GetStatsType() != StatisticsType::NUMERIC_STATS || !NumericStats::HasMinMax(stats)) {
 		return optional_idx();
 	}
-	switch (stats.GetType().InternalType()) {
+	auto physical_type = stats.GetType().InternalType();
+	if (!SupportsNumericStatsDistinctCount(physical_type)) {
+		return optional_idx();
+	}
+	switch (physical_type) {
 	case PhysicalType::BOOL:
 		return optional_idx(
 		    NumericStats::Min(stats).GetValueUnsafe<bool>() == NumericStats::Max(stats).GetValueUnsafe<bool>() ? 1 : 2);
@@ -271,6 +279,9 @@ static bool IsMultiColumnExpression(const Expression &expression) {
 //! Number of values a key computed from base columns (e.g. ts::DATE, year(ts)) can take, from its derived range
 static optional_idx DeriveExpressionDomain(const Expression &expression, const RelationColumnStatsLookup &child_columns,
                                            ClientContext &context) {
+	if (!SupportsNumericStatsDistinctCount(expression.GetReturnType().InternalType())) {
+		return optional_idx();
+	}
 	if (expression.IsVolatile()) {
 		return optional_idx();
 	}
@@ -337,9 +348,39 @@ bool RelationStatisticsHelper::ExpressionTypesResolved(const Expression &expr) {
 shared_ptr<BaseStatistics> RelationStatisticsHelper::DeriveListStats(Expression &expr,
                                                                      const RelationColumnStatsLookup &columns,
                                                                      ClientContext &context) {
+	// Keep cardinality-based plan changes away from list expressions with observable evaluation.
+	if (expr.IsVolatile()) {
+		return nullptr;
+	}
 	if (expr.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
 		auto column = columns.Find(expr.Cast<BoundColumnRefExpression>().Binding());
 		return column ? column->list_stats : nullptr;
+	}
+	if (expr.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT &&
+	    expr.GetReturnType().id() == LogicalTypeId::LIST) {
+		auto &value = expr.Cast<BoundConstantExpression>().GetValue();
+		auto stats = ListStats::CreateUnknown(expr.GetReturnType());
+		if (value.IsNull()) {
+			stats.Set(StatsInfo::CANNOT_HAVE_VALID_VALUES);
+		} else {
+			const auto width = ListValue::GetChildren(value).size();
+			ListStats::SetLengthBounds(stats, width, width);
+			stats.Set(StatsInfo::CANNOT_HAVE_NULL_VALUES);
+		}
+		return make_shared_ptr<BaseStatistics>(std::move(stats));
+	}
+	if (expr.GetReturnType().id() == LogicalTypeId::LIST && BoundCastExpression::IsCast(expr)) {
+		auto &child = BoundCastExpression::Child(expr.Cast<BoundFunctionExpression>());
+		if (child.GetReturnType().id() == LogicalTypeId::ARRAY) {
+			optional_ptr<const BaseStatistics> source_stats;
+			if (child.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
+				auto column = columns.Find(child.Cast<BoundColumnRefExpression>().Binding());
+				if (column) {
+					source_stats = column->base_stats.get();
+				}
+			}
+			return shared_ptr<BaseStatistics>(DeriveArrayToListStats(expr, source_stats, context).release());
+		}
 	}
 	// callbacks run outside the statistics propagator (expr_ptr is null): keep to LIST-returning functions,
 	// e.g. list_sort forwards its input statistics unchanged
@@ -555,6 +596,55 @@ optional_idx RelationStatisticsHelper::AddCardinalityBounds(optional_idx left, o
 	return optional_idx(result);
 }
 
+unique_ptr<BaseStatistics>
+RelationStatisticsHelper::DeriveArrayToListStats(Expression &expr, optional_ptr<const BaseStatistics> source_stats,
+                                                 ClientContext &context) {
+	if (expr.GetReturnType().id() != LogicalTypeId::LIST || !BoundCastExpression::IsCast(expr)) {
+		return nullptr;
+	}
+	auto &child = BoundCastExpression::Child(expr.Cast<BoundFunctionExpression>());
+	auto &type = child.GetReturnType();
+	if (type.id() != LogicalTypeId::ARRAY || ArrayType::IsAnySize(type)) {
+		return nullptr;
+	}
+	auto input = source_stats ? source_stats->Copy() : BaseStatistics::CreateUnknown(type);
+	if (!source_stats && child.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
+		auto &value = child.Cast<BoundConstantExpression>().GetValue();
+		input.Set(value.IsNull() ? StatsInfo::CANNOT_HAVE_VALID_VALUES : StatsInfo::CANNOT_HAVE_NULL_VALUES);
+	}
+	// A statistics callback may update bind data, so run it on a scratch expression.
+	auto scratch = expr.Copy();
+	return BoundCastExpression::PropagateStatistics(scratch->Cast<BoundFunctionExpression>(), input, context);
+}
+
+UnnestWidth RelationStatisticsHelper::GetUnnestWidth(const LogicalType &type,
+                                                     optional_ptr<const BaseStatistics> stats) {
+	if (type.id() == LogicalTypeId::SQLNULL || (stats && !stats->CanHaveNoNull())) {
+		return {0, optional_idx(0)};
+	}
+	const bool non_null = stats && !stats->CanHaveNull();
+	if (type.id() == LogicalTypeId::ARRAY && !ArrayType::IsAnySize(type)) {
+		const auto length = ArrayType::GetSize(type);
+		return {non_null ? length : 0, optional_idx(length)};
+	}
+	if (stats && stats->GetStatsType() == StatisticsType::LIST_STATS) {
+		const auto minimum = ListStats::MinListLength(*stats);
+		return {non_null && minimum.IsValid() ? minimum.GetIndex() : 0, ListStats::MaxListLength(*stats)};
+	}
+	return {0, {}};
+}
+
+optional_idx UnnestWidth::Exact() const {
+	return maximum == optional_idx(minimum) ? maximum : optional_idx();
+}
+
+void UnnestWidth::ZipWith(const UnnestWidth &other) {
+	minimum = MaxValue(minimum, other.minimum);
+	maximum = maximum.IsValid() && other.maximum.IsValid()
+	              ? optional_idx(MaxValue(maximum.GetIndex(), other.maximum.GetIndex()))
+	              : optional_idx();
+}
+
 optional_idx RelationStatisticsHelper::MultiplyCardinalityBounds(optional_idx left, optional_idx right) {
 	if ((left.IsValid() && left.GetIndex() == 0) || (right.IsValid() && right.GetIndex() == 0)) {
 		return optional_idx(0);
@@ -651,56 +741,6 @@ SemiAntiJoinCardinalityEstimate RelationStatisticsHelper::EstimateSemiAntiJoinCa
 	return {preserved_cardinality * selectivity, true};
 }
 
-optional<TupleDomainRestrictionEstimate>
-RelationStatisticsHelper::EstimateTupleDomainRestriction(LogicalComparisonJoin &restriction, const RelationStats &input,
-                                                         const RelationStats &keys, RelationStatsExtractor &extractor) {
-	D_ASSERT(restriction.join_type == JoinType::SEMI && restriction.conditions.size() > 1);
-	if (input.cardinality == 0 || keys.cardinality == 0) {
-		return TupleDomainRestrictionEstimate {0, 0};
-	}
-	if (!(input.row_retention > 0 && input.row_retention <= 1 && keys.row_retention > 0 && keys.row_retention <= 1)) {
-		return {};
-	}
-	vector<idx_t> input_columns;
-	vector<idx_t> key_columns;
-	vector<DistinctCount> total_domains;
-	CardinalityValue marginal_fraction(1);
-	for (auto &condition : restriction.conditions) {
-		D_ASSERT(condition.IsComparison());
-		auto input_index = input.FindColumn(condition.GetLHS().Cast<BoundColumnRefExpression>().Binding());
-		auto key_index = keys.FindColumn(condition.GetRHS().Cast<BoundColumnRefExpression>().Binding());
-		if (!input_index.IsValid() || !key_index.IsValid()) {
-			return {};
-		}
-		auto &input_column = input.columns[input_index.GetIndex()];
-		auto &key_column = keys.columns[key_index.GetIndex()];
-		auto total = SelectTotalDomain({input_column.total_domain, key_column.total_domain});
-		if (!total || !total->CanEstimateCoverage() || total->distinct_count == 0) {
-			return {};
-		}
-		auto supported = key_column.GetSupportedSemiAntiDomainSize();
-		if (supported) {
-			marginal_fraction = MinValue(marginal_fraction, *supported / total->distinct_count);
-		}
-		input_columns.push_back(input_index.GetIndex());
-		key_columns.push_back(key_index.GetIndex());
-		total_domains.push_back(*total);
-	}
-	auto input_groups = EstimateGroupCardinality(*restriction.children[0], input, std::move(input_columns), extractor);
-	auto key_groups = EstimateGroupCardinality(*restriction.children[1], keys, std::move(key_columns), extractor);
-	// The total tuple domain predates filters; only current tuple counts are capped by current rows.
-	auto source_rows = MaxValue(input.cardinality / input.row_retention, keys.cardinality / keys.row_retention);
-	auto total_groups = EstimateDistinctCardinality(total_domains, source_rows);
-	if (total_groups == 0) {
-		return {};
-	}
-	auto fraction = MinValue(marginal_fraction, key_groups / total_groups);
-	auto rows = input.cardinality * fraction;
-	// Full marginal domains need not cover every tuple, e.g. a diagonal against a Cartesian input.
-	auto groups = MinValue(rows, MinValue(input_groups, key_groups));
-	return TupleDomainRestrictionEstimate {rows.GetDouble(), groups.GetDouble()};
-}
-
 optional<RelationStats> RelationStatisticsHelper::ExtractWindowStats(LogicalWindow &window,
                                                                      const RelationStats &child_stats) {
 	RelationStats result;
@@ -715,6 +755,9 @@ optional<RelationStats> RelationStatisticsHelper::ExtractWindowStats(LogicalWind
 		if (child_column) {
 			result.columns.emplace_back(binding, child_column->total_domain, child_column->current_domain,
 			                            child_column->name, child_column->semi_anti_join_domain_evidence);
+			if (child_column->base_stats && child_column->base_stats->GetStatsType() == StatisticsType::LIST_STATS) {
+				result.columns.back().base_stats = child_column->base_stats;
+			}
 			result.columns.back().list_stats = child_column->list_stats;
 		} else if (binding.table_index == window.window_index) {
 			result.columns.emplace_back(binding, DistinctCount(result.cardinality, DistinctCountSource::CARDINALITY),

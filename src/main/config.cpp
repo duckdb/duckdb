@@ -145,6 +145,7 @@ static const ConfigurationOption internal_options[] = {
     DUCKDB_SETTING_CALLBACK(DebugOrderVerificationSetting),
     DUCKDB_SETTING_CALLBACK(DebugPhysicalTableScanExecutionStrategySetting),
     DUCKDB_SETTING(DebugSkipCheckpointOnCommitSetting),
+    DUCKDB_SETTING(DebugVariantKeyEncodingVersionSetting),
     DUCKDB_SETTING_CALLBACK(DebugVerificationModeSetting),
     DUCKDB_SETTING(DebugVerificationProjectionSetting),
     DUCKDB_SETTING(DebugVerifyAggregateStateExportSetting),
@@ -469,6 +470,18 @@ void DBConfig::SetOption(optional_ptr<DatabaseInstance> db, const ConfigurationO
 	option.set_global(db.get(), *this, input);
 }
 
+//! Erases the user options that match the predicate
+template <class PREDICATE>
+static void EraseUserOptions(identifier_map_t<Value> &user_options, PREDICATE &&is_reset) {
+	for (auto entry = user_options.begin(); entry != user_options.end();) {
+		if (is_reset(entry->first)) {
+			entry = user_options.erase(entry);
+		} else {
+			++entry;
+		}
+	}
+}
+
 void DBConfig::ResetOption(optional_ptr<DatabaseInstance> db, const ConfigurationOption &option) {
 	if (option.IsGeneric()) {
 		// generic option
@@ -479,14 +492,21 @@ void DBConfig::ResetOption(optional_ptr<DatabaseInstance> db, const Configuratio
 			option.set_callback(info, reset_value);
 		}
 		user_settings.ClearSetting(option.setting_idx.GetIndex());
-		return;
+	} else {
+		if (!option.reset_global) {
+			throw InternalException("Could not reset option \"%s\" as a global option", option.name);
+		}
+		std::lock_guard<std::recursive_mutex> guard(config_lock);
+		D_ASSERT(option.set_global);
+		option.reset_global(db.get(), *this);
 	}
-	if (!option.reset_global) {
-		throw InternalException("Could not reset option \"%s\" as a global option", option.name);
+	if (is_user_config) {
+		// forget the option under all its names, including aliases
+		EraseUserOptions(options.user_options, [&](const Identifier &name) {
+			auto user_option = GetOptionByName(name);
+			return user_option && StringUtil::Equals(user_option->name, option.name);
+		});
 	}
-	std::lock_guard<std::recursive_mutex> guard(config_lock);
-	D_ASSERT(option.set_global);
-	option.reset_global(db.get(), *this);
 }
 
 Value ConfigurationOption::GetDefaultValue(const DBConfig &config) const {
@@ -512,6 +532,14 @@ void DBConfig::SetOption(const Identifier &name, Value value) {
 
 void DBConfig::ResetOption(const ExtensionOption &extension_option) {
 	user_settings.ClearSetting(extension_option.setting_index.GetIndex());
+	if (is_user_config) {
+		EraseUserOptions(options.user_options, [&](const Identifier &name) {
+			// a name that is also a built-in option was recorded for the built-in option
+			ExtensionOption user_option;
+			return !GetOptionByName(name) && TryGetExtensionOption(name, user_option) &&
+			       user_option.setting_index == extension_option.setting_index;
+		});
+	}
 }
 
 void DBConfig::ResetGenericOption(idx_t setting_index) {
@@ -727,15 +755,15 @@ void DBConfig::SetDefaultTempDirectory() {
 	}
 }
 
-void DBConfig::CheckLock(const Identifier &name) {
+bool DBConfig::TryCheckLock(const Identifier &name) {
 	if (!Settings::Get<LockConfigurationSetting>(*this)) {
 		// not locked
-		return;
+		return true;
 	}
 	identifier_set_t allowed_settings {"schema", "search_path"};
 	if (allowed_settings.find(name) != allowed_settings.end()) {
 		// we are always allowed to change these settings
-		return;
+		return true;
 	}
 	auto allowed_configs = GetAllowedConfigs();
 	if (!allowed_configs.empty()) {
@@ -743,11 +771,17 @@ void DBConfig::CheckLock(const Identifier &name) {
 		auto canonical_name = option ? Identifier(option->name) : name;
 		if (allowed_configs.find(canonical_name) != allowed_configs.end()) {
 			// settings that are allowed through allowed_configs
-			return;
+			return true;
 		}
 	}
 	// not allowed!
-	throw InvalidInputException("Cannot change configuration option %s - the configuration has been locked", name);
+	return false;
+}
+
+void DBConfig::CheckLock(const Identifier &name) {
+	if (!TryCheckLock(name)) {
+		throw InvalidInputException("Cannot change configuration option %s - the configuration has been locked", name);
+	}
 }
 
 idx_t DBConfig::GetSystemMaxThreads() {

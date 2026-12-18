@@ -59,6 +59,7 @@ class TProtocol;
 
 namespace duckdb {
 class ParquetReader;
+class ParquetPageDecompressor;
 struct TableFilterState;
 class Allocator;
 class RleBpDecoder;
@@ -112,7 +113,8 @@ public:
 public:
 	static unique_ptr<ColumnReader> CreateReader(const ParquetReader &reader, const ParquetColumnSchema &schema);
 	virtual void InitializeRead(idx_t row_group_index, idx_t row_group_num_rows,
-	                            const duckdb_parquet::ColumnChunkList &columns, TProtocol &protocol_p);
+	                            const duckdb_parquet::ColumnChunkList &columns, TProtocol &protocol_p,
+	                            ParquetPageDecompressor &decompressor_p);
 	virtual idx_t Read(ColumnReaderInput &input, Vector &result);
 	virtual void Select(ColumnReaderInput &input, Vector &result, const SelectionVector &sel,
 	                    idx_t approved_tuple_count);
@@ -347,6 +349,9 @@ private:
 protected:
 	Allocator &GetAllocator();
 	BufferManager &GetBufferManager();
+	ColumnEncoding GetEncoding() const {
+		return encoding;
+	}
 	// readers that use the default Read() need to implement those
 	virtual void PlainSkip(ByteBuffer &plain_data, uint8_t *defines, idx_t num_values);
 	virtual void Plain(ByteBuffer &plain_data, uint8_t *defines, idx_t num_values, idx_t result_offset, Vector &result);
@@ -413,13 +418,12 @@ private:
 	uint32_t GetPageBodySize(const PageHeader &page_hdr) const;
 	//! The number of bytes the page body occupies in the file, including any encryption framing
 	uint32_t GetOnDiskPageSize(const PageHeader &page_hdr) const;
-	void DecompressInternal(CompressionCodec::type codec, const_data_ptr_t src, idx_t src_size, data_ptr_t dst,
-	                        idx_t dst_size);
 	const ColumnChunk *chunk = nullptr;
 	//! The composite reader this reader is a child of (struct/list/variant/expression). Null for top-level readers.
 	optional_ptr<ColumnReader> parent;
 
 	TProtocol *protocol;
+	optional_ptr<ParquetPageDecompressor> decompressor;
 	idx_t page_rows_available;
 	idx_t group_rows_available;
 	idx_t chunk_read_offset;

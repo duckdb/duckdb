@@ -7,56 +7,9 @@
 #include "duckdb/planner/column_binding_map.hpp"
 #include "duckdb/planner/expression/list.hpp"
 #include "duckdb/planner/operator/list.hpp"
+#include "duckdb/storage/statistics/list_stats.hpp"
 
 namespace duckdb {
-
-CardinalityValue RelationStatisticsHelper::EstimateGroupCardinality(LogicalOperator &input,
-                                                                    const RelationStats &input_stats,
-                                                                    vector<idx_t> groups,
-                                                                    RelationStatsExtractor &extractor) {
-	vector<DistinctCount> counts;
-	for (auto index : groups) {
-		auto count = input_stats.columns[index].current_domain;
-		if (count.distinct_count.IsZero()) {
-			count.distinct_count = CardinalityValue(1);
-		}
-		counts.push_back(count);
-	}
-	auto estimate = EstimateDistinctCardinality(counts, input_stats.cardinality);
-	auto union_groups = extractor.EstimateUnionGroups(input, std::move(groups));
-	if (union_groups) {
-		// Per-arm domain products avoid inventing cross-arm combinations of grouping keys.
-		estimate = MinValue(estimate, *union_groups);
-	}
-	return estimate;
-}
-
-static void DeduplicateGroupingAliases(LogicalOperator &input, const RelationStats &input_stats, vector<idx_t> &groups,
-                                       RelationProperties &properties) {
-	if (groups.size() < 2) {
-		return;
-	}
-	auto aliases = properties.GetColumnAliases(input, groups);
-	vector<bool> redundant(groups.size(), false);
-	auto domain = [&](idx_t index) {
-		auto count = input_stats.columns[index].current_domain.distinct_count;
-		return count.IsZero() ? CardinalityValue(1) : count;
-	};
-	for (auto &alias : aliases) {
-		auto &representative = groups[alias.representative];
-		if (domain(representative) > domain(groups[alias.alias])) {
-			representative = groups[alias.alias];
-		}
-		redundant[alias.alias] = true;
-	}
-	idx_t count = 0;
-	for (idx_t i = 0; i < groups.size(); i++) {
-		if (!redundant[i]) {
-			groups[count++] = groups[i];
-		}
-	}
-	groups.resize(count);
-}
 
 static optional_ptr<const RelationColumnStats> GetSelectedValueStats(const Expression &expression,
                                                                      const RelationColumnStatsLookup &child_columns) {
@@ -163,7 +116,6 @@ static optional<RelationStats> ExtractAggregationStatsInternal(LogicalAggregate 
 		for (auto &group : aggregate.groups) {
 			groups.push_back(positions.at(group->Cast<BoundColumnRefExpression>().Binding()));
 		}
-		DeduplicateGroupingAliases(*aggregate.children[0], child_stats, groups, properties);
 		result.cardinality = RelationStatisticsHelper::EstimateGroupCardinality(*aggregate.children[0], child_stats,
 		                                                                        std::move(groups), extractor);
 	} else {
@@ -184,6 +136,7 @@ static optional<RelationStats> ExtractAggregationStatsInternal(LogicalAggregate 
 		DistinctCount distinct_count(result.cardinality, DistinctCountSource::CARDINALITY);
 		auto current_domain = distinct_count;
 		SemiAntiJoinDomainEvidence semi_anti_join_domain_evidence;
+		optional_ptr<const BaseStatistics> list_stats;
 		if (group.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
 			auto child_column = child_columns.Find(group.Cast<BoundColumnRefExpression>().Binding());
 			if (!child_column) {
@@ -193,6 +146,10 @@ static optional<RelationStats> ExtractAggregationStatsInternal(LogicalAggregate 
 			current_domain = child_column->current_domain;
 			if (preserves_group_evidence) {
 				semi_anti_join_domain_evidence = child_column->semi_anti_join_domain_evidence;
+				if (group.GetReturnType().id() == LogicalTypeId::LIST) {
+					list_stats =
+					    child_column->list_stats ? child_column->list_stats.get() : child_column->base_stats.get();
+				}
 			}
 		}
 		if (aggregate.groups.size() == 1 && preserves_group_evidence) {
@@ -201,6 +158,19 @@ static optional<RelationStats> ExtractAggregationStatsInternal(LogicalAggregate 
 		// a name would render the group as SQL, which can cost more than running the query
 		result.columns.emplace_back(bindings[result.columns.size()], distinct_count, current_domain, Identifier(),
 		                            semi_anti_join_domain_evidence);
+		if (list_stats && list_stats->GetStatsType() == StatisticsType::LIST_STATS) {
+			auto stats = ListStats::CreateUnknown(group.GetReturnType());
+			// Deduplication can change the total list length.
+			ListStats::SetLengthBounds(stats, ListStats::MinListLength(*list_stats),
+			                           ListStats::MaxListLength(*list_stats));
+			if (!list_stats->CanHaveNull()) {
+				stats.Set(StatsInfo::CANNOT_HAVE_NULL_VALUES);
+			}
+			if (!list_stats->CanHaveNoNull()) {
+				stats.Set(StatsInfo::CANNOT_HAVE_VALID_VALUES);
+			}
+			result.columns.back().list_stats = make_shared_ptr<BaseStatistics>(std::move(stats));
+		}
 	}
 	for (auto &expression : aggregate.expressions) {
 		DistinctCount total_domain(result.cardinality, DistinctCountSource::CARDINALITY);

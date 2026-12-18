@@ -124,7 +124,8 @@ enum class RequestType : uint8_t {
 	HEAD_REQUEST,
 	DELETE_REQUEST,
 	POST_REQUEST,
-	OPTIONS_REQUEST
+	OPTIONS_REQUEST,
+	PATCH_REQUEST
 };
 
 enum class HTTPClientCachePolicy : uint8_t { DEFAULT, BYPASS_CACHE };
@@ -224,14 +225,16 @@ struct HTTPResponse {
 	string url;
 	string body;
 	HTTPRequestError request_error;
+	//! Set by core when the request's retry loop returns. Outer loops have their own stop reason.
+	HTTPRetryStopReason retry_stop_reason = HTTPRetryStopReason::NONE;
 	string reason;
 	HTTPHeaders headers;
-	bool success = true;
 
 public:
 	bool HasHeader(const string &key) const;
 	string GetHeaderValue(const string &key) const;
 
+	//! True for 2xx or 304 responses without a request error.
 	bool Success() const;
 
 	bool HasRequestError() const;
@@ -239,6 +242,15 @@ public:
 	string GetError() const;
 
 	bool ShouldRetry() const;
+};
+
+enum class HTTPErrorPolicy : uint8_t {
+	//! Throw for any final failure.
+	THROW_ALL_ERRORS,
+	//! Return completed HTTP responses, throw for typed request errors.
+	THROW_REQUEST_ERRORS,
+	//! Return both HTTP failures and typed request errors.
+	RETURN_ERRORS
 };
 
 struct BaseRequest {
@@ -254,8 +266,8 @@ struct BaseRequest {
 	string proto_host_port;
 	HTTPHeaders headers;
 	HTTPParams &params;
-	//! Whether to return failed request results instead of throwing. Exceptions from attempts still propagate.
-	bool try_request = false;
+	//! Final failure reporting after retries. Exceptions from execution always propagate.
+	HTTPErrorPolicy error_policy = HTTPErrorPolicy::THROW_ALL_ERRORS;
 	//! Borrowed operation-local budget; it must outlive all participating requests.
 	optional_ptr<HTTPRetryBudget> retry_budget;
 
@@ -266,7 +278,7 @@ struct BaseRequest {
 	// Monotonic clock start and end timestamp
 	TimePoint request_monotonic_start;
 	TimePoint request_monotonic_end;
-	//! Request body size in bytes (the Content-Length we send). Only set for PUT/POST.
+	//! Request body size in bytes (the Content-Length we send). Only set for PUT/POST/PATCH.
 	idx_t request_body_length = 0;
 
 	//! Optional per-request network measurements, populated by clients that measure them.
@@ -357,6 +369,20 @@ struct PostRequestInfo : public BaseRequest {
 	bool send_post_as_get_request = false;
 };
 
+struct PatchRequestInfo : public BaseRequest {
+	PatchRequestInfo(const string &path, const HTTPHeaders &headers, HTTPParams &params, const_data_ptr_t buffer_in,
+	                 idx_t buffer_in_len, const string &content_type)
+	    : BaseRequest(RequestType::PATCH_REQUEST, path, headers, params), buffer_in(buffer_in),
+	      buffer_in_len(buffer_in_len), content_type(content_type) {
+		request_body_length = buffer_in_len;
+	}
+	DUCKDB_API ~PatchRequestInfo();
+
+	const_data_ptr_t buffer_in;
+	idx_t buffer_in_len;
+	string content_type;
+};
+
 class HTTPClient {
 public:
 	HTTPClient() = default;
@@ -377,6 +403,8 @@ public:
 	virtual unique_ptr<HTTPResponse> Delete(DeleteRequestInfo &info) = 0;
 	virtual unique_ptr<HTTPResponse> Post(PostRequestInfo &info) = 0;
 	virtual unique_ptr<HTTPResponse> Options(OptionsRequestInfo &info) = 0;
+	//! Defaults to NotImplemented so providers that predate PATCH keep compiling.
+	DUCKDB_API virtual unique_ptr<HTTPResponse> Patch(PatchRequestInfo &info);
 	//! Remove request-local credentials, headers, callbacks and borrowed state before pooling.
 	//! Throw if cleanup cannot make the client reusable; the manager will destroy it.
 	virtual void Cleanup() {};
@@ -404,6 +432,8 @@ enum class HTTPTransportReusePolicy : uint8_t {
 };
 
 class HTTPUtil {
+	friend class HTTPTransportManager;
+
 public:
 	HTTPUtil();
 	virtual ~HTTPUtil() = default;
@@ -441,18 +471,14 @@ public:
 	//! Close a client — implementations may cache it for reuse
 	virtual void CloseClient(unique_ptr<HTTPClient> &&client);
 
-	//! Perform a checked request that throws when the provider returns no response.
+	//! Perform a checked request with retries for idempotent methods and retryable responses.
+	//! Exceptions and null provider responses are terminal.
 	unique_ptr<HTTPResponse> Request(BaseRequest &request);
 	unique_ptr<HTTPResponse> Request(BaseRequest &request, unique_ptr<HTTPClient> &client);
 
-	//! Advanced provider hook used by the checked Request wrappers.
+	//! Perform one attempt, retries belong to the checked Request wrappers.
 	virtual unique_ptr<HTTPResponse> SendRequest(BaseRequest &request, unique_ptr<HTTPClient> &client);
 	virtual void LogRequest(BaseRequest &request, optional_ptr<HTTPResponse> response);
-
-	//! Whether a returned response or request error should be retried. Exceptions from attempts are terminal.
-	//! Core knows only request errors and generic statuses (IsRetryableStatus), a provider adds what its service
-	//! says in the body (e.g. an S3 error document whose code is retryable behind a final-looking status).
-	DUCKDB_API virtual bool ShouldRetry(const BaseRequest &request, const HTTPResponse &response);
 	//! Runs before every attempt with the 1-based attempt number and the configured maximum, e.g. to tag headers.
 	DUCKDB_API virtual void PrepareAttempt(BaseRequest &request, idx_t attempt, idx_t max_attempts);
 	//! Retry quota shared by all requests of this provider against one host.
@@ -462,7 +488,7 @@ public:
 	//! Hosts remembered for retry quotas; past this the host unused for longest makes room.
 	static constexpr idx_t MAX_RETRY_QUOTAS = 1024;
 
-	//! Whether replaying this request is safe. POST is the only method we cannot assume is idempotent.
+	//! Whether replaying this request is safe. POST and PATCH are the methods we cannot assume are idempotent.
 	DUCKDB_API static bool IsIdempotent(RequestType type);
 
 	static void ParseHTTPProxyHost(string &proxy_value, string &hostname_out, idx_t &port_out, idx_t default_port = 80);
@@ -474,21 +500,20 @@ public:
 	static string CreateSignatureV4(EncryptionUtil &encryption_util, const SignatureV4Params &sig_params);
 
 private:
+	//! Execute without final error reporting so the manager can decide whether to retain the client.
+	unique_ptr<HTTPResponse> ExecuteRequest(BaseRequest &request, unique_ptr<HTTPClient> &client);
+	static unique_ptr<HTTPResponse> ExecuteRequestWithRetry(const std::function<unique_ptr<HTTPResponse>()> &on_request,
+	                                                        BaseRequest &request,
+	                                                        const std::function<void()> &retry_cb);
+	static void ApplyErrorPolicy(const BaseRequest &request, HTTPResponse &response);
+
 	unique_ptr<HTTPClient> InitializeClientWithPolicy(BaseRequest &request, HTTPClientCachePolicy cache_policy);
-	unique_ptr<HTTPResponse> SendRequestOnce(BaseRequest &request, HTTPClient &client,
-	                                         HTTPClientCachePolicy initial_cache_policy,
-	                                         HTTPClientCachePolicy &retry_cache_policy);
+	unique_ptr<HTTPResponse> SendRequestOnce(BaseRequest &request, HTTPClient &client);
 
 private:
 	//! Protects retry_quotas.
 	mutex retry_quota_lock;
 	//! Per-host retry quotas, created on first use; budgets keep theirs alive across an eviction.
 	unordered_map<string, shared_ptr<HTTPRetryQuota>> retry_quotas;
-
-public:
-	//! Exceptions and null responses from attempts are terminal, even with try_request.
-	static duckdb::unique_ptr<HTTPResponse>
-	RunRequestWithRetry(const std::function<unique_ptr<HTTPResponse>(void)> &on_request, BaseRequest &request,
-	                    const std::function<void(void)> &retry_cb);
 };
 } // namespace duckdb
