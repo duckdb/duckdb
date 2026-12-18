@@ -384,8 +384,10 @@ functions:
       whose statistics, built with `[[stats_create]]`, make a pushed-down filter it did not take over false for every
       row. Every column reference of the predicate stands for the column described by `stats`.
 
-      Through a context of the database instance (`CONTEXT_SCOPE_INSTANCE`) the statistics are derived with the built-in
-      functions and default settings.
+      Through a context of the database instance (`CONTEXT_SCOPE_INSTANCE`) the statistics of a function call are known
+      only for a cast and for `struct_extract`. Comparisons, conjunctions, IS NULL and IN over the column or a cast of
+      it are checked as through a connection. A part of the predicate that calls any other function, such as `abs`,
+      cannot be decided, so the check prunes less.
     parameters:
       context:
         type: context

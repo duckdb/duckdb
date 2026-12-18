@@ -27,6 +27,8 @@ struct CatalogTransaction {
 	optional_ptr<ClientContext> context;
 	optional_ptr<Transaction> transaction;
 	SnapshotView view;
+	//! Whether the bound is the catalog's latest commit, read while the catalog set is locked
+	bool read_latest_commit = false;
 
 	transaction_t GetTransactionId() const {
 		return view.transaction_id;

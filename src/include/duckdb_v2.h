@@ -13727,8 +13727,10 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_expression_cast_get_mode(duckdb_v2_expres
  * statistics, built with `duckdb_v2_stats_create()`, make a pushed-down filter it did not take over false for every
  * row. Every column reference of the predicate stands for the column described by `stats`.
  *
- * Through a context of the database instance (`CONTEXT_SCOPE_INSTANCE`) the statistics are derived with the built-in
- * functions and default settings.
+ * Through a context of the database instance (`CONTEXT_SCOPE_INSTANCE`) the statistics of a function call are known
+ * only for a cast and for `struct_extract`. Comparisons, conjunctions, IS NULL and IN over the column or a cast of it
+ * are checked as through a connection. A part of the predicate that calls any other function, such as `abs`, cannot be
+ * decided, so the check prunes less.
  *
  * history:
  * - unstable: v2.1.0
@@ -19450,7 +19452,10 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vfs_info_get_file_system(duckdb_v2_vfs_in
  * An operation that no client performs receives the context of the database, of scope `CONTEXT_SCOPE_INSTANCE` (see
  * `duckdb_v2_context_get_scope()`): one through `duckdb_v2_vfs_info_get_file_system()`, a claim, the open of a WAL, and
  * every file callback, since the engine does not yet pass a client to individual file operations. It reads the global
- * settings and the committed secrets, has no transaction, and is valid for as long as the registered file system is.
+ * settings and the committed secrets, and has no transaction. It stays valid until a database being destroyed has
+ * closed its attached databases. The database then frees its catalog, logger and caches before it cleans up its
+ * temporary directory. From that point an operation receives no context, so `context` is set to NULL, and a context
+ * kept from earlier must not be used.
  *
  * A call through the connection's context takes the connection's lock, which a query on the connection holds while it
  * calls into the file system. A file system must therefore not hold a lock of its own across a call through the
@@ -19461,7 +19466,8 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vfs_info_get_file_system(duckdb_v2_vfs_in
  * - unstable: v2.1.0
  *
  * @param info The shared info handle.
- * @param context Receives the borrowed context, that of the database if no client performs the operation.
+ * @param context Receives the borrowed context, that of the database if no client performs the operation, or NULL once
+ * a database being destroyed frees its services.
  * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
  * `duckdb_v2_error_info_destroy()`.
  * @return DUCKDB_V2_ERROR

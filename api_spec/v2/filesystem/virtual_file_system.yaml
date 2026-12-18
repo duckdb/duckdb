@@ -1460,7 +1460,10 @@ functions:
       An operation that no client performs receives the context of the database, of scope `CONTEXT_SCOPE_INSTANCE` (see
       `[[context_get_scope]]`): one through `[[vfs_info_get_file_system]]`, a claim, the open of a WAL, and every file
       callback, since the engine does not yet pass a client to individual file operations. It reads the global settings
-      and the committed secrets, has no transaction, and is valid for as long as the registered file system is.
+      and the committed secrets, and has no transaction. It stays valid until a database being destroyed has closed its
+      attached databases. The database then frees its catalog, logger and caches before it cleans up its temporary
+      directory. From that point an operation receives no context, so `context` is set to NULL, and a context kept from
+      earlier must not be used.
 
       A call through the connection's context takes the connection's lock, which a query on the connection holds while
       it calls into the file system. A file system must therefore not hold a lock of its own across a call through the
@@ -1474,7 +1477,8 @@ functions:
         type: context
         indirection: 1
         kind: OUT
-        description: Receives the borrowed context, that of the database if no client performs the operation.
+        description: Receives the borrowed context, that of the database if no client performs the operation, or NULL
+          once a database being destroyed frees its services.
       err:
         type: error_info
         indirection: 1

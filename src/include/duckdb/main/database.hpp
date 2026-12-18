@@ -100,6 +100,9 @@ public:
 
 	//! The database-wide services (settings, logging, metrics, file system) - owned by the database
 	DUCKDB_API Context &GetContext();
+	//! Whether the database is being destroyed and its attached databases have closed. From then on its catalog,
+	//! logger and caches are freed, so only the file systems remain usable.
+	DUCKDB_API bool IsReleasingServices() const;
 
 	DUCKDB_API shared_ptr<EncryptionUtil> GetEncryptionUtil(bool read_only = false);
 	shared_ptr<EncryptionUtil> GetMbedTLSUtil(bool force_mbedtls) const;
@@ -133,6 +136,7 @@ private:
 	unique_ptr<ConnectionManager> connection_manager;
 	unique_ptr<ExtensionManager> extension_manager;
 	ValidChecker db_validity;
+	atomic<bool> releasing_services {false};
 	//! Declared before the file systems: their contexts reference it
 	unique_ptr<Context> services;
 	unique_ptr<DatabaseFileSystem> db_file_system;

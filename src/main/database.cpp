@@ -98,11 +98,16 @@ ParserCache &DatabaseInstance::GetParserCache() {
 	return *parser_cache;
 }
 
+bool DatabaseInstance::IsReleasingServices() const {
+	return releasing_services;
+}
+
 DatabaseInstance::~DatabaseInstance() {
 	// destroy all attached databases
 	if (db_manager) {
 		db_manager->ResetDatabases();
 	}
+	releasing_services = true;
 	// an instance whose initialization failed may not have every member yet, and a destructor cannot throw
 	if (config.http_transport_manager) {
 		config.http_transport_manager->Close();

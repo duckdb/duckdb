@@ -703,13 +703,16 @@ public:
 	CV2VirtualFileSystemConfig config;
 
 	//! The context of the database, for an operation no client performs: one for the life of this file system, built
-	//! the first time a callback asks for it.
-	CV2Context &InstanceContext() {
+	//! the first time a callback asks for it. None once the database frees the services it reaches.
+	optional_ptr<CV2Context> InstanceContext() {
+		if (db.IsReleasingServices()) {
+			return nullptr;
+		}
 		lock_guard<mutex> guard(delegate_lock);
 		if (!instance_context) {
 			instance_context = make_uniq<CV2InstanceContext>(db);
 		}
-		return *instance_context;
+		return instance_context.get();
 	}
 
 private:
@@ -925,7 +928,7 @@ void CV2VirtualFile::Close() {
 }
 
 auto CV2VirtualFileSystemInfo::InstanceContextHandle() -> duckdb_v2_context_handle {
-	return Convert(&owner->InstanceContext());
+	return Convert(owner->InstanceContext().get());
 }
 
 // The builder. Holds the configuration until registration copies it into a fresh engine-side file system.

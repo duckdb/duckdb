@@ -41,7 +41,9 @@ CatalogTransaction CatalogTransaction::GetSystemTransaction(DatabaseInstance &db
 
 CatalogTransaction CatalogTransaction::GetLatestCommitRead(DatabaseInstance &db) {
 	// no transaction has this id, so only committed versions are visible
-	return CatalogTransaction(db, MAX_TRANSACTION_ID, VisibilityBound::AllCommitted());
+	CatalogTransaction result(db, MAX_TRANSACTION_ID, VisibilityBound::AllCommitted());
+	result.read_latest_commit = true;
+	return result;
 }
 
 } // namespace duckdb

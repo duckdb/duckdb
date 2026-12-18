@@ -77,6 +77,11 @@ struct MemFs {
 	// Whether a read keeps the context of the database instance it receives, which outlives the read.
 	bool keep_instance_context = false;
 	std::atomic<duckdb_v2_context_handle> instance_context {nullptr};
+	// Set while the database is destroyed: the list callback then counts the contexts it is handed.
+	std::atomic<bool> tearing_down {false};
+	std::atomic<int> teardown_lists {0};
+	std::atomic<int> teardown_contexts {0};
+	std::atomic<int> teardown_context_errors {0};
 
 	// Latched by the callbacks.
 	std::string last_open_path;
@@ -101,6 +106,8 @@ struct MemFs {
 		std::atomic<int> shutdown_probes {0};
 		std::atomic<int> shutdown_failed_calls {0};
 		std::atomic<int> shutdown_secrets_found {0};
+		// Shutdown probes whose search_path read and option write both failed for want of a connection.
+		std::atomic<int> shutdown_connection_refusals {0};
 		std::mutex lock;
 		std::string setting;
 		std::string shutdown_setting;
@@ -270,8 +277,31 @@ void ProbeInstanceContext(MemFs &fs, duckdb_v2_vfs_info_handle info) {
 	    FailsWith(duckdb_v2_context_create_secret(context, secret, DUCKDB_V2_SECRET_ON_CONFLICT_ERROR, nullptr, &err),
 	              err, DUCKDB_V2_ERROR_INPUT_INVALID);
 	duckdb_v2_secret_destroy(&secret);
-	if (refused == 5) {
+	ArrowSchema schema {};
+	duckdb_v2_arrow_importer_handle importer = nullptr;
+	refused += FailsWith(duckdb_v2_arrow_importer_create(context, &schema, 0, &importer, &err), err,
+	                     DUCKDB_V2_ERROR_INPUT_INVALID);
+	duckdb_v2_arrow_exporter_handle exporter = nullptr;
+	refused += FailsWith(duckdb_v2_arrow_exporter_create(context, nullptr, nullptr, nullptr, 0, 0, &exporter, &err),
+	                     err, DUCKDB_V2_ERROR_INPUT_INVALID);
+	if (refused == 7) {
 		probe.refused_client_calls++;
+	}
+	if (shutting_down) {
+		// No connection can be created while the database shuts down.
+		auto search_path = std::string_view("search_path");
+		int connection_refusals = FailsWith(
+		    duckdb_v2_config_get_option_value(config, search_path.data(), search_path.size(), &value, &scope, &err),
+		    err, DUCKDB_V2_ERROR_RESOURCE_CONNECTION);
+		duckdb_v2_value_destroy(&value);
+		auto order = std::string_view("nulls_first");
+		connection_refusals +=
+		    FailsWith(duckdb_v2_config_set_option_text(config, setting.data(), setting.size(), order.data(),
+		                                               order.size(), DUCKDB_V2_SETTING_SCOPE_GLOBAL, &err),
+		              err, DUCKDB_V2_ERROR_RESOURCE_CONNECTION);
+		if (connection_refusals == 2) {
+			probe.shutdown_connection_refusals++;
+		}
 	}
 }
 
@@ -541,6 +571,15 @@ void MemStatPath(duckdb_v2_vfs_info_handle info, duckdb_v2_vfs_stat_info_handle,
 void MemList(duckdb_v2_vfs_info_handle info, duckdb_v2_vfs_list_info_handle, const char *path_view,
              idx_t path_view_length, duckdb_v2_file_listing_handle *list, duckdb_v2_error_info_handle *err) {
 	auto &fs = VfsOf(info, err);
+	if (fs.tearing_down) {
+		fs.teardown_lists++;
+		duckdb_v2_context_handle context = nullptr;
+		if (duckdb_v2_vfs_info_try_get_context(info, &context, nullptr) != DUCKDB_V2_ERROR_NONE) {
+			fs.teardown_context_errors++;
+		} else if (context) {
+			fs.teardown_contexts++;
+		}
+	}
 	auto prefix = std::string(path_view, path_view_length);
 	if (prefix.back() != '/') {
 		prefix += '/';
@@ -1451,6 +1490,7 @@ TEST_CASE("V2 virtual file system: a file callback receives the context of the d
 	REQUIRE(probe.shutdown_failed_calls == 0);
 	REQUIRE(probe.shutdown_secrets_found == probe.shutdown_probes);
 	REQUIRE(probe.shutdown_setting == global_setting);
+	REQUIRE(probe.shutdown_connection_refusals == probe.shutdown_probes);
 	REQUIRE(probe.not_instance == 0);
 	REQUIRE(probe.refused_client_calls == probe.probes);
 }
@@ -1616,6 +1656,82 @@ TEST_CASE("V2 virtual file system: secret lookups through the context of the dat
 	reader.join();
 	REQUIRE(broken == 0);
 	REQUIRE(ScopeByName(context, "s5") == "mem://p5");
+}
+
+TEST_CASE("V2 virtual file system: a lookup through the context of the database instance finds a replaced secret",
+          "[capi_v2][vfs]") {
+	MemFs mem;
+	EnvFixture fx;
+	auto context = KeptInstanceContext(fx.conn, mem);
+	REQUIRE(context);
+	ExecSQL(fx.conn, "CREATE TEMPORARY SECRET s6 (TYPE http, SCOPE 'mem://p6', BEARER_TOKEN 'tok')");
+
+	// The secret always exists: each replacement drops and creates it in one commit.
+	std::atomic<bool> stop {false};
+	std::atomic<int> lookups {0};
+	std::atomic<int> misses {0};
+	std::atomic<int> errors {0};
+	// The reader threads must not use Catch macros, which are not thread-safe.
+	auto count = [&](DUCKDB_V2_ERROR code, duckdb_v2_secret_handle &secret) {
+		if (code != DUCKDB_V2_ERROR_NONE) {
+			errors++;
+		} else if (!secret) {
+			misses++;
+		}
+		duckdb_v2_secret_destroy(&secret);
+	};
+	auto read = [&]() {
+		auto name = std::string_view("s6");
+		auto path = std::string_view("mem://p6/f");
+		auto type = std::string_view("http");
+		while (!stop) {
+			duckdb_v2_secret_handle secret = nullptr;
+			count(duckdb_v2_context_get_secret_by_name(context, name.data(), name.size(), &secret, nullptr), secret);
+			count(duckdb_v2_context_lookup_secret(context, path.data(), path.size(), type.data(), type.size(), &secret,
+			                                      nullptr, nullptr),
+			      secret);
+			lookups++;
+		}
+	};
+	std::thread first(read);
+	std::thread second(read);
+	for (int i = 0; i < 2000; i++) {
+		ExecSQL(fx.conn, "CREATE OR REPLACE TEMPORARY SECRET s6 (TYPE http, SCOPE 'mem://p6', BEARER_TOKEN 'tok" +
+		                     std::to_string(i) + "')");
+	}
+	stop = true;
+	first.join();
+	second.join();
+	REQUIRE(lookups > 0);
+	REQUIRE(errors == 0);
+	REQUIRE(misses == 0);
+}
+
+TEST_CASE("V2 virtual file system: the final cleanup of a temporary directory receives no context", "[capi_v2][vfs]") {
+	MemFs mem;
+	auto fx = std::unique_ptr<EnvFixture>(new EnvFixture());
+	auto conn = fx->conn;
+	RegisterMemFs(conn, mem);
+	ExecSQL(conn, "SET threads = 1");
+	ExecSQL(conn, "SET memory_limit = '16MB'");
+	ExecSQL(conn, "SET temp_directory = 'mem://teardown_tmp'");
+	ExecSQL(conn, "CREATE TEMPORARY SECRET teardown_secret (TYPE http, SCOPE 'mem://teardown')");
+	ExecSQL(conn, "CREATE TABLE spill AS SELECT range::BIGINT AS id FROM range(4000000)");
+	bool spilled = false;
+	{
+		std::lock_guard<std::mutex> guard(mem.lock);
+		for (auto &entry : mem.files) {
+			spilled = spilled || entry.first.rfind("mem://teardown_tmp/", 0) == 0;
+		}
+	}
+	REQUIRE(spilled);
+
+	// The database lists its temporary directory once its catalog, logger and caches are freed.
+	mem.tearing_down = true;
+	fx.reset();
+	REQUIRE(mem.teardown_lists >= 1);
+	REQUIRE(mem.teardown_context_errors == 0);
+	REQUIRE(mem.teardown_contexts == 0);
 }
 
 TEST_CASE("V2 virtual file system: the profiler's output open can look up secrets", "[capi_v2][vfs]") {
