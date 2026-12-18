@@ -31,7 +31,13 @@ public:
 	BlockPointer Store(BlockPackable &packable, BufferHandle &&source, uint32_t byte_size);
 	//! Borrow the source pin and copy its bytes into the packing buffer.
 	BlockPointer Store(BlockPackable &packable, const BufferHandle &source, uint32_t byte_size);
-	//! Flush the block to disk and zero-initialize any tail free space.
+	//! Persist the block to disk and zero-initialize any tail free space without touching packables.
+	void Persist(Context &context, PartialBlockType type);
+	//! Finalize all packables with the persisted or in-memory block handle.
+	void Finalize();
+	//! Discard the block without finalizing packables, freeing any block ID allocated during Persist().
+	void Discard();
+	//! Flush the block to disk, zero-initialize any tail free space, and finalize packables.
 	void Flush(Context &context, PartialBlockType type);
 	//! Merge packables before either block has a persistent block ID.
 	void Merge(PartialBlock &other);
@@ -53,6 +59,8 @@ private:
 	block_id_t block_id;
 	//! Next allocation offset, and also the current allocation size.
 	uint32_t offset = 0;
+	//! Whether Persist() allocated block_id on demand (refcounts deferred until Finalize()).
+	bool allocated_block_on_persist = false;
 };
 
 PartialBlock::PartialBlock(BlockManager &block_manager, block_id_t block_id)
@@ -172,37 +180,68 @@ BlockPointer PartialBlock::FinishStore(BlockPackable &packable, BufferHandle des
 	return block_ptr;
 }
 
-void PartialBlock::Flush(Context &context, PartialBlockType type) {
+void PartialBlock::Persist(Context &context, PartialBlockType type) {
+	if (!block_handle) {
+		throw InternalException("Flush called on partial block that was already flushed");
+	}
+	if (type == PartialBlockType::IN_MEMORY_CHECKPOINT) {
+		return;
+	}
+
+	auto buffer_handle = block_manager.buffer_manager.Pin(block_handle);
+	auto free_space = AvailableSpace();
+	if (free_space > 0) {
+		// zero any tail bytes to prevent leaking buffer data to disk
+		memset(buffer_handle.GetDataMutable() + block_manager.GetBlockSize() - free_space, 0, free_space);
+	}
+
+	bool fetch_new_block = block_id == INVALID_BLOCK;
+	if (fetch_new_block) {
+		block_id = block_manager.GetFreeBlockId();
+		allocated_block_on_persist = true;
+	}
+	try {
+		block_handle =
+		    block_manager.ConvertToPersistent(context, block_id, std::move(block_handle), std::move(buffer_handle));
+	} catch (...) {
+		if (fetch_new_block) {
+			auto freed_block_id = block_id;
+			block_id = INVALID_BLOCK;
+			allocated_block_on_persist = false;
+			block_manager.MarkBlockAsModified(freed_block_id);
+		}
+		throw;
+	}
+}
+
+void PartialBlock::Finalize() {
 	if (!block_handle) {
 		throw InternalException("Flush called on partial block that was already flushed");
 	}
 
-	if (type != PartialBlockType::IN_MEMORY_CHECKPOINT) {
-		auto buffer_handle = block_manager.buffer_manager.Pin(block_handle);
-		auto free_space = AvailableSpace();
-		if (free_space > 0) {
-			// zero any tail bytes to prevent leaking buffer data to disk
-			memset(buffer_handle.GetDataMutable() + block_manager.GetBlockSize() - free_space, 0, free_space);
+	if (allocated_block_on_persist) {
+		for (idx_t i = 1; i < UseCount(); i++) {
+			block_manager.IncreaseBlockReferenceCount(block_id);
 		}
-
-		bool fetch_new_block = block_id == INVALID_BLOCK;
-		if (fetch_new_block) {
-			block_id = block_manager.GetFreeBlockId();
-		}
-		block_handle =
-		    block_manager.ConvertToPersistent(context, block_id, std::move(block_handle), std::move(buffer_handle));
-
-		if (fetch_new_block) {
-			for (idx_t i = 1; i < UseCount(); i++) {
-				block_manager.IncreaseBlockReferenceCount(block_id);
-			}
-		}
+		allocated_block_on_persist = false;
 	}
 
-	for (auto &[packable, offset] : packables) {
-		packable.get().Finalize(block_handle, offset);
+	for (auto &[packable, packable_offset] : packables) {
+		packable.get().Finalize(block_handle, packable_offset);
 	}
+}
 
+void PartialBlock::Discard() {
+	auto freed_block_id = allocated_block_on_persist ? block_id : INVALID_BLOCK;
+	Clear();
+	if (freed_block_id != INVALID_BLOCK) {
+		block_manager.MarkBlockAsModified(freed_block_id);
+	}
+}
+
+void PartialBlock::Flush(Context &context, PartialBlockType type) {
+	Persist(context, type);
+	Finalize();
 	Clear();
 }
 
@@ -236,6 +275,7 @@ void PartialBlock::Merge(PartialBlock &other) {
 void PartialBlock::Clear() {
 	block_handle.reset();
 	packables.clear();
+	allocated_block_on_persist = false;
 }
 
 //===--------------------------------------------------------------------===//
@@ -296,6 +336,7 @@ void PartialBlockManager::Merge(Context &context, PartialBlockManager &other) {
 
 void PartialBlockManager::ClearBlocks() {
 	unique_lock<mutex> lock(partial_block_lock);
+	clear_generation++;
 	partially_filled_blocks.clear();
 }
 
@@ -363,23 +404,51 @@ optional<BlockPointer> PartialBlockManager::WriteInternal(Context &context, Bloc
 	D_ASSERT(byte_size <= block_manager.GetBlockSize());
 
 	BlockPointer block_ptr;
-	unique_ptr<PartialBlock> block_to_flush;
 	if (byte_size > max_partial_block_size || max_use_count <= 1) {
 		// Non-reusable allocations never touch partially_filled_blocks, so skip partial_block_lock.
-		block_to_flush = CreatePartialBlock();
+		auto block_to_flush = CreatePartialBlock();
 		block_ptr = block_to_flush->Store(packable, std::forward<SOURCE>(source), byte_size);
-	} else {
-		lock_guard<mutex> lock(partial_block_lock);
-		auto block = TakePartialBlock(byte_size);
-		if (!block) {
-			block = CreatePartialBlock();
-		}
-		block_ptr = block->Store(packable, std::forward<SOURCE>(source), byte_size);
-		block_to_flush = RetainPartialBlock(std::move(block));
-	}
-
-	if (block_to_flush) {
 		block_to_flush->Flush(context, partial_block_type);
+	} else {
+		unique_ptr<PartialBlock> block_to_flush;
+		uint64_t flush_generation = 0;
+		{
+			lock_guard<mutex> lock(partial_block_lock);
+			auto block = TakePartialBlock(byte_size);
+			if (!block) {
+				block = CreatePartialBlock();
+			}
+			block_ptr = block->Store(packable, std::forward<SOURCE>(source), byte_size);
+			block_to_flush = RetainPartialBlock(std::move(block));
+			if (block_to_flush) {
+				if (partial_block_type == PartialBlockType::IN_MEMORY_CHECKPOINT) {
+					block_to_flush->Finalize();
+				} else {
+					flush_generation = clear_generation;
+				}
+			}
+		}
+
+		if (block_to_flush) {
+			if (partial_block_type == PartialBlockType::IN_MEMORY_CHECKPOINT) {
+				block_to_flush->Clear();
+			} else {
+				block_to_flush->Persist(context, partial_block_type);
+				bool finalized = false;
+				{
+					lock_guard<mutex> lock(partial_block_lock);
+					if (clear_generation == flush_generation) {
+						block_to_flush->Finalize();
+						finalized = true;
+					}
+				}
+				if (finalized) {
+					block_to_flush->Clear();
+				} else {
+					block_to_flush->Discard();
+				}
+			}
+		}
 	}
 
 	if (partial_block_type == PartialBlockType::FULL_CHECKPOINT) {

@@ -46,6 +46,7 @@ public:
 public:
 	//! Discard pending blocks without writing or finalizing; already flushed blocks are unaffected.
 	//! May run concurrently with Write, but not with FlushPartialBlocks or Merge.
+	//! In-flight packed flushes skip finalization if ClearBlocks runs before they finalize.
 	void ClearBlocks();
 
 	//! Absorb other's pending blocks, leaving it empty on success; may flush and finalize packables.
@@ -94,6 +95,8 @@ private:
 	BlockManager &block_manager;
 	PartialBlockType partial_block_type;
 	mutex partial_block_lock;
+	//! Monotonic generation incremented under partial_block_lock by ClearBlocks().
+	uint64_t clear_generation = 0;
 	//! Owns nonempty, unflushed blocks keyed by AvailableSpace(); equal keys are allowed.
 	//! Remove a block before changing its used size so the key stays consistent.
 	multimap<idx_t, unique_ptr<PartialBlock>> partially_filled_blocks;
