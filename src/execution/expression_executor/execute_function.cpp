@@ -194,7 +194,10 @@ bool ExecuteFunctionState::TryExecuteDenseFunction(const DataChunk &args, Expres
 	}
 	// the result buffer of this expression: valid until its next call, like every executor result
 	auto &dictionary = state.Cast<ExecuteFunctionState>().dense_output_dictionary;
-	if (!dictionary || dictionary->data.size() != dictionary_size) {
+	// a caller that feeds the previous result back makes it an input: it may not be overwritten in place
+	const bool aliased = dictionary && ((dense_inputs[0] && &dense_inputs[0]->Buffer() == &dictionary->data.Buffer()) ||
+	                                    (dense_inputs[1] && &dense_inputs[1]->Buffer() == &dictionary->data.Buffer()));
+	if (!dictionary || dictionary->data.size() != dictionary_size || aliased) {
 		dictionary = make_buffer<DictionaryEntry>(Vector(result.GetType(), dictionary_size));
 	}
 	FlatVector::ValidityMutable(dictionary->data).Reset(dictionary_size);
