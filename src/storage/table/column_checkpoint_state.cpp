@@ -4,7 +4,6 @@
 #include "duckdb/storage/table/column_segment.hpp"
 #include "duckdb/storage/partial_block_manager.hpp"
 #include "duckdb/storage/table/row_group.hpp"
-#include "duckdb/transaction/transaction_data.hpp"
 
 namespace duckdb {
 
