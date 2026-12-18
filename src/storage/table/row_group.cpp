@@ -43,6 +43,12 @@
 
 namespace duckdb {
 
+//! A column that checkpoints reused unloaded, which the row groups sharing it load once
+struct SharedColumnLoad {
+	mutex lock;
+	shared_ptr<ColumnData> column;
+};
+
 RowGroup::RowGroup(RowGroupCollection &collection_p, idx_t count)
     : SegmentBase<RowGroup>(count), collection(collection_p), version_info(make_shared_ptr<RowGroupVersionInfo>()),
       allocation_size(0), row_id_is_loaded(false), row_number_is_loaded(false), has_changes(false) {
@@ -208,12 +214,16 @@ void RowGroup::LoadColumn(storage_t c) const {
 		D_ASSERT(is_loaded[c]);
 		return;
 	}
-	if (rewritten_into) {
-		// share the column with the rewritten row group, so that an update through either reaches both
-		rewritten_into->LoadColumn(c);
-		columns[c] = rewritten_into->columns[c];
-		is_loaded[c] = true;
-		return;
+	auto shared_load = c < shared_loads.size() ? shared_loads[c] : nullptr;
+	unique_lock<mutex> load_guard;
+	if (shared_load) {
+		// the row groups sharing the column load it once, so that an update through either reaches both
+		load_guard = unique_lock<mutex>(shared_load->lock);
+		if (shared_load->column) {
+			columns[c] = shared_load->column;
+			is_loaded[c] = true;
+			return;
+		}
 	}
 	// load the column
 	if (column_pointers.size() != columns.size()) {
@@ -229,6 +239,9 @@ void RowGroup::LoadColumn(storage_t c) const {
 		throw DataCorruptionException("Corrupted database - loaded column with index %llu, count %llu did "
 		                              "not match count of row group %llu",
 		                              c, this->columns[c]->count.load(), this->count.load());
+	}
+	if (shared_load) {
+		shared_load->column = columns[c];
 	}
 }
 
@@ -2021,14 +2034,21 @@ RowGroupWriteData RowGroup::WriteToDisk(RowGroupWriter &writer) {
 
 	vector<bool> unloaded_columns(GetColumnCount(), false);
 	if (partial_reuse && is_loaded) {
-		// the columns not loaded yet are reused unloaded, and from now on this row group loads them through the new one
+		// the columns not loaded yet are reused unloaded, and the new row group shares their load with this one
 		lock_guard<mutex> l(row_group_lock);
 		for (idx_t column_idx = 0; column_idx < GetColumnCount(); column_idx++) {
 			if (!is_loaded[column_idx]) {
 				unloaded_columns[column_idx] = true;
 				result_row_group->column_pointers[column_idx] = column_pointers[column_idx];
 				result_row_group->is_loaded[column_idx] = false;
-				rewritten_into = result_row_group;
+				if (shared_loads.empty()) {
+					shared_loads.resize(GetColumnCount());
+				}
+				if (!shared_loads[column_idx]) {
+					shared_loads[column_idx] = make_shared_ptr<SharedColumnLoad>();
+				}
+				result_row_group->shared_loads.resize(GetColumnCount());
+				result_row_group->shared_loads[column_idx] = shared_loads[column_idx];
 			}
 		}
 	}

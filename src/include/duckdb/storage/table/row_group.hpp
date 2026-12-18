@@ -52,6 +52,7 @@ class TableFilterSet;
 struct ColumnFetchState;
 struct PrefetchState;
 struct RowGroupAppendState;
+struct SharedColumnLoad;
 struct SuballocationBlock;
 class MetadataManager;
 class RowVersionManager;
@@ -368,8 +369,8 @@ private:
 	vector<MetaBlockPointer> column_pointers;
 	//! Whether or not each column is loaded (mutable because `const` can lazy load)
 	mutable unique_ptr<atomic<bool>[]> is_loaded;
-	//! The row group a checkpoint rewrote this one into, through which the columns it left unloaded are loaded
-	shared_ptr<RowGroup> rewritten_into;
+	//! The loads of the columns checkpoints reused unloaded, which this row group shares with its rewrites
+	vector<shared_ptr<SharedColumnLoad>> shared_loads;
 	bool has_metadata_blocks = false;
 	vector<idx_t> extra_metadata_blocks;
 	bool has_per_column_metadata_blocks = false;
