@@ -1,13 +1,17 @@
 #include "catch.hpp"
 #include "vector_buffer_lifetime.hpp"
 #include "duckdb/common/allocator.hpp"
+#include "duckdb/common/types/data_chunk.hpp"
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/common/types/vector_cache.hpp"
+#include "duckdb/common/vector/array_vector.hpp"
 #include "duckdb/common/vector/constant_vector.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
-#include "duckdb/common/vector/array_vector.hpp"
 #include "duckdb/common/vector/list_vector.hpp"
+#include "duckdb/common/vector/string_vector.hpp"
 #include "duckdb/common/vector/struct_vector.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
 
 #include <atomic>
 #include <thread>
@@ -202,6 +206,38 @@ TEST_CASE("Constant slices keep a single physical validity entry", "[vector_buff
 			REQUIRE(sliced.GetValue(count - 1) == value);
 		}
 	}
+}
+
+TEST_CASE("Borrowed strings from a slice survive a chunk reset", "[vector_buffer][buffer_ptr]") {
+	DataChunk source;
+	source.Initialize(Allocator::DefaultAllocator(), {LogicalType::VARCHAR}, 2);
+	auto &strings = source.data[0];
+	const Value expected("a sliced string longer than the inline representation");
+	SECTION("flat range slice") {
+		strings.Append(Value("skipped"));
+		strings.Append(expected);
+	}
+	SECTION("constant range slice") {
+		strings.Append(expected);
+		strings.SetVectorType(VectorType::CONSTANT_VECTOR);
+		FlatVector::SetSize(strings, 2);
+	}
+
+	auto heap_destroyed = ObserveVectorBufferDestruction(strings);
+	{
+		Vector borrowed(LogicalType::VARCHAR);
+		{
+			Vector slice(strings, 1, 2);
+			auto values = slice.Values<string_t>();
+			auto writer = FlatVector::Writer<string_t>(borrowed, 1);
+			writer.WriteStringRef(values[0].GetValue());
+			StringVector::AddHeapReference(borrowed, slice);
+		}
+		source.Reset();
+		REQUIRE_FALSE(*heap_destroyed);
+		REQUIRE(borrowed.GetValue(0) == expected);
+	}
+	REQUIRE(*heap_destroyed);
 }
 
 TEST_CASE("Buffer slices retain their payload after the source is destroyed", "[vector_buffer][buffer_ptr]") {
