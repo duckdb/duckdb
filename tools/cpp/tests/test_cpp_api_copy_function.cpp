@@ -269,7 +269,9 @@ void ProbeExec(TableFunction::ExecInput &input) {
 	auto &state = input.GetGlobalState<ProbeState>();
 	auto chunk = input.GetOutputChunk();
 	const idx_t total = 3;
-	const auto count = std::min<idx_t>(chunk.GetCapacity(), total - state.position);
+	// at most two rows per call, so resuming at a later position runs at every vector size
+	const idx_t max_rows_per_call = 2;
+	const auto count = std::min<idx_t>(std::min<idx_t>(chunk.GetCapacity(), max_rows_per_call), total - state.position);
 	auto vector = chunk.GetVector(0);
 	vector.SetSize(count);
 	auto *data = vector.GetDataMutable<int64_t>();
