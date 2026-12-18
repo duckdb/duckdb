@@ -295,6 +295,7 @@ void PartialBlockManager::Merge(Context &context, PartialBlockManager &other) {
 }
 
 void PartialBlockManager::ClearBlocks() {
+	unique_lock<mutex> lock(partial_block_lock);
 	partially_filled_blocks.clear();
 }
 

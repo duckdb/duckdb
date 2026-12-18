@@ -45,6 +45,7 @@ public:
 
 public:
 	//! Discard pending blocks without writing or finalizing; already flushed blocks are unaffected.
+	//! May run concurrently with Write, but not with FlushPartialBlocks or Merge.
 	void ClearBlocks();
 
 	//! Absorb other's pending blocks, leaving it empty on success; may flush and finalize packables.
