@@ -52,6 +52,7 @@ class TableFilterSet;
 struct ColumnFetchState;
 struct PrefetchState;
 struct RowGroupAppendState;
+struct SharedColumnLoad;
 struct SuballocationBlock;
 class MetadataManager;
 class RowVersionManager;
@@ -195,6 +196,7 @@ public:
 
 	void InitializeEmpty(const vector<LogicalType> &types, ColumnDataType data_type);
 	bool HasChanges(VisibilityBound bound) const;
+	bool HasInexactStatistics() const;
 
 	//! Initialize a scan over this row_group
 	bool InitializeScan(CollectionScanState &state, SegmentNode<RowGroup> &node);
@@ -287,6 +289,8 @@ public:
 	void MergeIntoStatistics(TableStatistics &other);
 	unique_ptr<BaseStatistics> GetStatistics(idx_t column_idx) const;
 	unique_ptr<BaseStatistics> GetStatistics(const StorageIndex &column_idx) const;
+	//! Also returns whether the statistics include those of the update segment, which may list values no row holds
+	unique_ptr<BaseStatistics> GetStatistics(const StorageIndex &column_idx, bool &includes_updates) const;
 
 	void GetColumnSegmentInfo(Context &context, idx_t row_group_index, vector<ColumnSegmentInfo> &result,
 	                          const ColumnSegmentInfoScanOptions &options = ColumnSegmentInfoScanOptions {});
@@ -365,6 +369,8 @@ private:
 	vector<MetaBlockPointer> column_pointers;
 	//! Whether or not each column is loaded (mutable because `const` can lazy load)
 	mutable unique_ptr<atomic<bool>[]> is_loaded;
+	//! The loads of the columns checkpoints reused unloaded, which this row group shares with its rewrites
+	vector<shared_ptr<SharedColumnLoad>> shared_loads;
 	bool has_metadata_blocks = false;
 	vector<idx_t> extra_metadata_blocks;
 	bool has_per_column_metadata_blocks = false;

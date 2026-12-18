@@ -1,0 +1,100 @@
+# name: test/sql/storage/concurrent_checkpoint_update_unloaded_column.test
+# description: An update of a column that a concurrent checkpoint left unloaded reaches the rewritten row group
+# group: [storage]
+
+load {TEST_DIR}/concurrent_checkpoint_update_unloaded_column.db
+
+# the test runner checkpoints at every commit otherwise
+statement ok
+SET checkpoint_threshold='1TB'
+
+statement ok
+CREATE TABLE t (a INTEGER, b INTEGER);
+
+statement ok
+INSERT INTO t SELECT i, i FROM range(10000) t(i);
+
+statement ok
+CHECKPOINT
+
+# after the restart, column a is not loaded
+restart
+
+statement ok
+SET checkpoint_threshold='1TB'
+
+statement ok
+UPDATE t SET b = b + 1 WHERE rowid = 2
+
+statement ok
+SET debug_checkpoint_scan_sleep_ms=2000
+
+concurrentloop threadid 0 2
+
+onlyif threadid=1
+statement ok
+BEGIN TRANSACTION
+
+onlyif threadid=1
+statement ok
+UPDATE t SET b = b + 1 WHERE rowid = 1
+
+sleep 500 millisecond
+
+onlyif threadid=0
+statement ok
+CHECKPOINT
+
+sleep 1000 millisecond
+
+# the checkpoint has rewritten the row group, but not installed it: the update loads a through the old one
+onlyif threadid=1
+statement ok
+UPDATE t SET a = -1 WHERE rowid = 7
+
+sleep 2000 millisecond
+
+onlyif threadid=1
+query I
+SELECT a FROM t WHERE rowid = 7
+----
+-1
+
+onlyif threadid=1
+statement ok
+COMMIT
+
+endloop
+
+statement ok
+SET debug_checkpoint_scan_sleep_ms=0
+
+# -1 is outside the values the checkpoint saw, so the statistics must cover it
+query I
+SELECT count(*) FROM t WHERE a = -1
+----
+1
+
+query III
+SELECT rowid, a, b FROM t WHERE rowid IN (1, 2, 7) ORDER BY rowid
+----
+1	1	2
+2	2	3
+7	-1	7
+
+statement ok
+CHECKPOINT
+
+restart
+
+query I
+SELECT count(*) FROM t WHERE a = -1
+----
+1
+
+query III
+SELECT rowid, a, b FROM t WHERE rowid IN (1, 2, 7) ORDER BY rowid
+----
+1	1	2
+2	2	3
+7	-1	7

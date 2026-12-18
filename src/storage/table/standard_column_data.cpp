@@ -169,11 +169,14 @@ void StandardColumnData::RevertAppend(row_t new_count) {
 	validity->RevertAppend(new_count);
 }
 
-void StandardColumnData::Update(TransactionData transaction, DuckTableEntry &table_entry, idx_t column_index,
-                                Vector &update_vector, row_t *row_ids, idx_t update_count, idx_t row_group_start) {
-	if (UpdateInternal(transaction, table_entry, column_index, update_vector, row_ids, update_count, nullptr,
+void StandardColumnData::Update(TransactionData transaction, DuckTableEntry &table_entry,
+                                const vector<column_t> &column_path, Vector &update_vector, row_t *row_ids,
+                                idx_t update_count, idx_t row_group_start) {
+	auto validity_path = column_path;
+	validity_path.push_back(validity->column_index);
+	if (UpdateInternal(transaction, table_entry, column_path, update_vector, row_ids, update_count, nullptr,
 	                   row_group_start)) {
-		validity->UpdateWithBase(transaction, table_entry, column_index, update_vector, row_ids, update_count, *this,
+		validity->UpdateWithBase(transaction, table_entry, validity_path, update_vector, row_ids, update_count, *this,
 		                         row_group_start);
 		return;
 	}
@@ -181,10 +184,10 @@ void StandardColumnData::Update(TransactionData transaction, DuckTableEntry &tab
 	FetchBaseRows(row_ids, update_count, base_vector, row_group_start);
 	validity->FetchBaseRows(row_ids, update_count, base_vector, row_group_start);
 
-	UpdateInternal(transaction, table_entry, column_index, update_vector, row_ids, update_count, &base_vector,
+	UpdateInternal(transaction, table_entry, column_path, update_vector, row_ids, update_count, &base_vector,
 	               row_group_start);
-	validity->UpdateInternal(transaction, table_entry, column_index, update_vector, row_ids, update_count, &base_vector,
-	                         row_group_start);
+	validity->UpdateInternal(transaction, table_entry, validity_path, update_vector, row_ids, update_count,
+	                         &base_vector, row_group_start);
 }
 
 void StandardColumnData::UpdateColumn(TransactionData transaction, DuckTableEntry &table_entry,
@@ -192,13 +195,13 @@ void StandardColumnData::UpdateColumn(TransactionData transaction, DuckTableEntr
                                       idx_t update_count, idx_t depth, idx_t row_group_start) {
 	if (depth >= column_path.size()) {
 		// update this column
-		ColumnData::Update(transaction, table_entry, column_path[0], update_vector, row_ids, update_count,
+		ColumnData::Update(transaction, table_entry, column_path, update_vector, row_ids, update_count,
 		                   row_group_start);
 	} else {
 		// update the child column (i.e. the validity column)
 		validity->UpdateColumn(transaction, table_entry, column_path, update_vector, row_ids, update_count, depth + 1,
 		                       row_group_start);
-		validity->UpdateWithBase(transaction, table_entry, column_path[0], update_vector, row_ids, update_count, *this,
+		validity->UpdateWithBase(transaction, table_entry, column_path, update_vector, row_ids, update_count, *this,
 		                         row_group_start);
 	}
 }
@@ -321,20 +324,12 @@ unique_ptr<ColumnCheckpointState> StandardColumnData::Checkpoint(const RowGroup 
 
 	ColumnDataCheckpointer checkpointer(checkpoint_states, GetStorageManager(), row_group, checkpoint_info);
 	checkpointer.Checkpoint();
-	checkpointer.FinalizeCheckpoint();
+	checkpointer.FinalizeCheckpoint(stats);
 
 	// merge validity stats into base stats
 	base_state->global_stats->Merge(*validity_state.global_stats);
 
 	return base_state;
-}
-
-void StandardColumnData::CheckpointScan(ColumnSegment &segment, ColumnScanState &state, idx_t count,
-                                        Vector &scan_vector) const {
-	ColumnData::CheckpointScan(segment, state, count, scan_vector);
-
-	idx_t offset_in_row_group = state.offset_in_column;
-	validity->ScanCommittedRange(0, offset_in_row_group, count, scan_vector);
 }
 
 bool StandardColumnData::IsPersistent() {
@@ -343,6 +338,15 @@ bool StandardColumnData::IsPersistent() {
 
 bool StandardColumnData::HasAnyChanges() const {
 	return ColumnData::HasAnyChanges() || validity->HasAnyChanges();
+}
+
+bool StandardColumnData::HasInexactStatistics() const {
+	return ColumnData::HasInexactStatistics() || validity->HasInexactStatistics();
+}
+
+void StandardColumnData::CheckpointReuse() {
+	ColumnData::CheckpointReuse();
+	validity->CheckpointReuse();
 }
 
 bool StandardColumnData::HasAnyUpdates() const {

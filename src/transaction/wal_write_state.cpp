@@ -214,14 +214,16 @@ void WALWriteState::WriteDelete(DeleteInfo &info) {
 }
 
 void WALWriteState::WriteUpdate(UpdateInfo &info) {
-	// switch to the current table, if necessary
-	auto &column_data = info.segment->column_data;
+	// the segment describes the updated column, which a checkpoint may have replaced since
+	auto &segment = *info.segment;
+	auto &type = segment.GetType();
 
+	// switch to the current table, if necessary
 	SwitchTable(*info.table, UndoFlags::UPDATE_TUPLE);
 
 	// reuse or initialize a compact update chunk sized for this update
 	const LogicalType validity_type(LogicalType::BOOLEAN);
-	const auto &update_type = column_data.type.id() == LogicalTypeId::VALIDITY ? validity_type : column_data.type;
+	const auto &update_type = type.id() == LogicalTypeId::VALIDITY ? validity_type : type;
 	if (update_chunk && update_chunk->GetCapacity() >= info.N &&
 	    update_chunk->data[0].GetType().EqualsIncludingCollation(update_type)) {
 		update_chunk->Reset();
@@ -236,7 +238,7 @@ void WALWriteState::WriteUpdate(UpdateInfo &info) {
 	}
 
 	// fetch only this transaction's updated values densely into the chunk
-	info.segment->FetchCommitted(info, update_chunk->data[0]);
+	segment.FetchCommitted(info, update_chunk->data[0]);
 
 	// write the dense row ids into the chunk
 	{
@@ -249,15 +251,11 @@ void WALWriteState::WriteUpdate(UpdateInfo &info) {
 	}
 	update_chunk->CheckCardinality(info.N);
 
-	// construct the column index path
+	// the column index path starts at the top-level column and ends at the updated column
 	vector<column_t> column_indexes;
-	reference<const ColumnData> current_column_data = column_data;
-	while (current_column_data.get().HasParent()) {
-		column_indexes.push_back(current_column_data.get().column_index);
-		current_column_data = current_column_data.get().Parent();
-	}
 	column_indexes.push_back(info.column_index);
-	std::reverse(column_indexes.begin(), column_indexes.end());
+	auto &nested_column_path = segment.GetNestedColumnPath();
+	column_indexes.insert(column_indexes.end(), nested_column_path.begin(), nested_column_path.end());
 
 	log.WriteUpdate(*update_chunk, column_indexes);
 }
@@ -302,7 +300,7 @@ void WALWriteState::CommitEntry(UndoFlags type, data_ptr_t data) {
 		// update:
 		auto info = reinterpret_cast<UpdateInfo *>(data);
 		// update infos without updates were replaced by a larger update info
-		if (info->N > 0 && !info->segment->column_data.GetTableInfo().IsTemporary()) {
+		if (info->N > 0 && !info->table->GetStorage().IsTemporary()) {
 			WriteUpdate(*info);
 		}
 		break;

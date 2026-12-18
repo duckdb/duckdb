@@ -1,0 +1,66 @@
+# name: test/sql/storage/concurrent_checkpoint_nested_null_statistics.test
+# description: The null statistics of nested columns cover the values an older snapshot reads after a checkpoint
+# group: [storage]
+
+load {TEST_DIR}/concurrent_checkpoint_nested_null_statistics.db
+
+# the test runner checkpoints at every commit otherwise
+statement ok
+SET checkpoint_threshold='1TB'
+
+statement ok
+CREATE TABLE t AS SELECT {'a': 1} AS s;
+
+statement ok
+CREATE TABLE u AS SELECT NULL::STRUCT(a INTEGER) AS s;
+
+statement ok
+CREATE TABLE nested AS SELECT {'x': {'a': 1}} AS s;
+
+statement ok
+CREATE TABLE lists AS SELECT [1] AS l, [1, 2]::INTEGER[2] AS arr;
+
+statement ok
+CHECKPOINT
+
+statement ok con1
+BEGIN TRANSACTION
+
+query IIIIII con1
+SELECT (SELECT count(*) FROM t WHERE s IS NOT NULL), (SELECT count(*) FROM u WHERE s IS NULL),
+       (SELECT count(*) FROM nested WHERE s.x IS NOT NULL), (SELECT count(*) FROM nested WHERE s.x.a IS NOT NULL),
+       (SELECT count(*) FROM lists WHERE l IS NOT NULL), (SELECT count(*) FROM lists WHERE arr IS NOT NULL)
+----
+1	1	1	1	1	1
+
+statement ok con2
+UPDATE t SET s = NULL
+
+statement ok con2
+UPDATE u SET s = {'a': 1}
+
+statement ok con2
+UPDATE nested SET s = {'x': NULL}
+
+statement ok con2
+UPDATE lists SET l = NULL, arr = NULL
+
+statement ok con2
+CHECKPOINT
+
+query IIIIII con1
+SELECT (SELECT count(*) FROM t WHERE s IS NOT NULL), (SELECT count(*) FROM u WHERE s IS NULL),
+       (SELECT count(*) FROM nested WHERE s.x IS NOT NULL), (SELECT count(*) FROM nested WHERE s.x.a IS NOT NULL),
+       (SELECT count(*) FROM lists WHERE l IS NOT NULL), (SELECT count(*) FROM lists WHERE arr IS NOT NULL)
+----
+1	1	1	1	1	1
+
+statement ok con1
+COMMIT
+
+query IIIIII
+SELECT (SELECT count(*) FROM t WHERE s IS NOT NULL), (SELECT count(*) FROM u WHERE s IS NULL),
+       (SELECT count(*) FROM nested WHERE s.x IS NOT NULL), (SELECT count(*) FROM nested WHERE s.x.a IS NOT NULL),
+       (SELECT count(*) FROM lists WHERE l IS NOT NULL), (SELECT count(*) FROM lists WHERE arr IS NOT NULL)
+----
+0	0	0	0	0	0

@@ -1,0 +1,61 @@
+# name: test/sql/storage/wal/wal_nested_struct_update.test
+# description: A WAL replay applies the updates of a struct nested in a struct to the columns they were made to
+# group: [wal]
+
+load {TEST_DIR}/wal_nested_struct_update.db
+
+statement ok
+SET checkpoint_threshold='1TB'
+
+statement ok
+PRAGMA disable_checkpoint_on_shutdown
+
+statement ok
+CREATE TABLE t (id INTEGER, n STRUCT(x INTEGER, b STRUCT(a INTEGER, c VARCHAR)));
+
+statement ok
+INSERT INTO t SELECT i, {'x': i, 'b': {'a': i, 'c': 'c' || i}} FROM range(3000) r(i);
+
+statement ok
+CHECKPOINT
+
+statement ok
+UPDATE t SET n = {'x': n.x + 1, 'b': {'a': n.b.a + 10, 'c': n.b.c || 'u'}} WHERE id % 3 = 0
+
+# NULLs at each level: the inner struct, the outer struct, and the children of both
+statement ok
+UPDATE t SET n = {'x': n.x, 'b': NULL} WHERE id % 7 = 1
+
+statement ok
+UPDATE t SET n = NULL WHERE id % 11 = 2
+
+statement ok
+UPDATE t SET n = {'x': NULL, 'b': {'a': NULL, 'c': n.b.c}} WHERE id % 13 = 4
+
+query IIIIIII
+SELECT COUNT(*) FILTER (n IS NULL), COUNT(*) FILTER (n.x IS NULL), COUNT(*) FILTER (n.b IS NULL),
+       COUNT(*) FILTER (n.b.a IS NULL), SUM(n.x), SUM(n.b.a), md5(string_agg(n::VARCHAR, ',' ORDER BY id))
+FROM t
+----
+252	483	612	843	3776960	3245582	1e16ee1d7c4caff313995617fe99e960
+
+restart
+
+query IIIIIII
+SELECT COUNT(*) FILTER (n IS NULL), COUNT(*) FILTER (n.x IS NULL), COUNT(*) FILTER (n.b IS NULL),
+       COUNT(*) FILTER (n.b.a IS NULL), SUM(n.x), SUM(n.b.a), md5(string_agg(n::VARCHAR, ',' ORDER BY id))
+FROM t
+----
+252	483	612	843	3776960	3245582	1e16ee1d7c4caff313995617fe99e960
+
+statement ok
+CHECKPOINT
+
+restart
+
+query IIIIIII
+SELECT COUNT(*) FILTER (n IS NULL), COUNT(*) FILTER (n.x IS NULL), COUNT(*) FILTER (n.b IS NULL),
+       COUNT(*) FILTER (n.b.a IS NULL), SUM(n.x), SUM(n.b.a), md5(string_agg(n::VARCHAR, ',' ORDER BY id))
+FROM t
+----
+252	483	612	843	3776960	3245582	1e16ee1d7c4caff313995617fe99e960

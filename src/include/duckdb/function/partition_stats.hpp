@@ -31,8 +31,8 @@ struct PartitionRowGroup {
 	//! Covers every row a transaction can see, including rows with pending writes
 	virtual unique_ptr<BaseStatistics> GetColumnStatistics(const StorageIndex &storage_index) = 0;
 	virtual bool MinMaxIsExact(const StorageIndex &storage_index) = 0;
-	//! Whether this row group has data that has not been durably checkpointed/flushed yet.
-	//! A write that widens the statistics makes this true before it widens them.
+	//! Whether this row group has data that has not been durably checkpointed/flushed yet, or widened statistics.
+	//! A write makes this true before it widens the statistics, and it stays true once widened ones were read.
 	virtual bool HasPendingWrites() = 0;
 };
 

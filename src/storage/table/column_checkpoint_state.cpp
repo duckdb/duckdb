@@ -21,6 +21,11 @@ ColumnCheckpointState::~ColumnCheckpointState() {
 	}
 }
 
+void ColumnCheckpointState::CheckpointUpdates(VisibilityBound visibility_bound, const BaseStatistics &old_stats) {
+	auto &target = result_column ? *result_column : original_column_mutable;
+	original_column_mutable.CheckpointUpdates(target, visibility_bound, *global_stats, old_stats);
+}
+
 unique_ptr<BaseStatistics> ColumnCheckpointState::GetStatistics() {
 	D_ASSERT(global_stats);
 	return std::move(global_stats);
@@ -28,6 +33,14 @@ unique_ptr<BaseStatistics> ColumnCheckpointState::GetStatistics() {
 
 shared_ptr<ColumnData> ColumnCheckpointState::CreateEmptyColumnData() {
 	throw InternalException("CreateEmptyColumnData not implemented for this column checkpoint state");
+}
+
+void ColumnCheckpointState::InitializeSegmentScan(ColumnScanState &state) {
+	original_column_mutable.InitializeSegmentScan(state);
+}
+
+idx_t ColumnCheckpointState::ScanSegmentRange(ColumnScanState &state, Vector &result, idx_t scan_count) {
+	return original_column_mutable.ScanSegmentRange(state, result, scan_count);
 }
 
 ColumnData &ColumnCheckpointState::GetResultColumn() {

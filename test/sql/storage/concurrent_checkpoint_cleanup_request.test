@@ -1,0 +1,119 @@
+# name: test/sql/storage/concurrent_checkpoint_cleanup_request.test
+# description: A checkpoint that leaves update segments behind makes the next one run, also when the WAL is empty
+# group: [storage]
+
+load {TEST_DIR}/concurrent_checkpoint_cleanup_request.db
+
+statement ok
+SET checkpoint_threshold='1TB'
+
+# ---------------------------------------------------------------------------------------------------------------------
+# a reused column keeps the segment of a transaction that rolls back after the checkpoint
+# ---------------------------------------------------------------------------------------------------------------------
+statement ok
+CREATE TABLE test (i INTEGER, s VARCHAR);
+
+statement ok
+INSERT INTO test SELECT i, 'str' || i FROM range(50000) t(i);
+
+statement ok
+CHECKPOINT
+
+# a committed update of s makes the next checkpoint rewrite s
+statement ok con2
+UPDATE test SET s = 'pre2' WHERE i = 49998
+
+statement ok con1
+BEGIN
+
+statement ok con1
+UPDATE test SET i = i + 1000 WHERE i >= 20000 AND i < 30000
+
+# i only has the open update of con1: the checkpoint reuses it
+statement ok con2
+CHECKPOINT
+
+statement ok con1
+ROLLBACK
+
+query I con2
+SELECT wal_size FROM pragma_database_size()
+----
+0 bytes
+
+statement ok con2
+CHECKPOINT
+
+query I con2
+SELECT COUNT(*) FROM pragma_storage_info('test') WHERE has_updates
+----
+0
+
+query II
+SELECT SUM(i), COUNT(*) FILTER (WHERE s = 'pre2') FROM test
+----
+1249975000	1
+
+# ---------------------------------------------------------------------------------------------------------------------
+# a second checkpoint reuses a rewritten column while an older reader still needs its segment
+# ---------------------------------------------------------------------------------------------------------------------
+statement ok
+CREATE TABLE t AS SELECT i FROM range(10000) r(i);
+
+statement ok
+CHECKPOINT
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT sum(i) FROM t
+----
+49995000
+
+statement ok con2
+UPDATE t SET i = i + 1
+
+statement ok con2
+CHECKPOINT
+
+query I con2
+SELECT count(*) > 0 FROM pragma_storage_info('t') WHERE has_updates
+----
+true
+
+statement ok con2
+CHECKPOINT
+
+query I con1
+SELECT sum(i) FROM t
+----
+49995000
+
+statement ok con1
+COMMIT
+
+query I con2
+SELECT wal_size FROM pragma_database_size()
+----
+0 bytes
+
+statement ok con2
+CHECKPOINT
+
+query I con2
+SELECT count(*) FROM pragma_storage_info('t') WHERE has_updates
+----
+0
+
+query II
+SELECT sum(i), min(i) FROM t
+----
+50005000	1
+
+restart
+
+query II
+SELECT sum(i), min(i) FROM t
+----
+50005000	1

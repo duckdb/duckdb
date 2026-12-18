@@ -104,7 +104,10 @@ SELECT count(*) FROM db.pk;
 ----
 4002
 
-# 3. Backpedal from WAL-skipping to WAL write when another transaction blocks checkpointing an UPDATE
+# 3. Backpedal from WAL-skipping to WAL write when another transaction blocks checkpointing a DROP
+statement ok
+CREATE TABLE db.dropped(v INTEGER);
+
 statement ok con1
 BEGIN;
 
@@ -121,6 +124,9 @@ INSERT INTO db.pk SELECT i, repeat('c', 50) || i FROM range(6000, 10000) t(i);
 
 statement ok con2
 UPDATE db.other SET v = v + 1;
+
+statement ok con2
+DROP TABLE db.dropped;
 
 statement ok con2
 COMMIT;

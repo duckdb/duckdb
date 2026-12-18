@@ -1,0 +1,87 @@
+# name: test/sql/storage/concurrent_checkpoint_update_unloaded_column_twice.test
+# description: A scan that outlives two checkpoints loads a column they left unloaded after an update loaded it
+# group: [storage]
+
+load {TEST_DIR}/concurrent_checkpoint_update_unloaded_column_twice.db
+
+statement ok
+CREATE TABLE t AS SELECT i AS a, i AS b, i AS c FROM range(300000) t(i);
+
+statement ok
+CHECKPOINT
+
+# after the restart, no column is loaded
+restart
+
+statement ok
+SET checkpoint_threshold='1TB'
+
+# the scan reads the row groups in order
+statement ok
+SET threads=1
+
+concurrentloop threadid 0 2
+
+# a scan that sleeps for two seconds in the first row group, and reaches the others after both checkpoints
+onlyif threadid=0
+query IIII
+SELECT count(CASE WHEN a < 4 THEN sleep_ms(500) END), count(*), sum(c) FILTER (WHERE a <> 200002),
+       bool_and(c IN (a, -1)) FROM t
+----
+0	300000	44999649998	true
+
+onlyif threadid=1
+statement ok
+SELECT sleep_ms(500)
+
+# both checkpoints rewrite column b of the second row group and leave c unloaded
+onlyif threadid=1
+statement ok
+UPDATE t SET b = b + 1 WHERE a = 200000
+
+onlyif threadid=1
+statement ok
+CHECKPOINT
+
+onlyif threadid=1
+statement ok
+UPDATE t SET b = b + 1 WHERE a = 200001
+
+onlyif threadid=1
+statement ok
+CHECKPOINT
+
+# this update loads c through the newest row group, before the scan loads it through the oldest
+onlyif threadid=1
+statement ok
+UPDATE t SET c = -1 WHERE a = 200002
+
+endloop
+
+query III
+SELECT a, b, c FROM t WHERE a BETWEEN 200000 AND 200002 ORDER BY a
+----
+200000	200001	200000
+200001	200002	200001
+200002	200002	-1
+
+statement ok
+UPDATE t SET c = -2 WHERE a = 200003
+
+statement ok
+CHECKPOINT
+
+restart
+
+query III
+SELECT a, b, c FROM t WHERE a BETWEEN 200000 AND 200003 ORDER BY a
+----
+200000	200001	200000
+200001	200002	200001
+200002	200002	-1
+200003	200003	-2
+
+query II
+SELECT count(*), sum(c) FROM t
+----
+300000	44999449992
