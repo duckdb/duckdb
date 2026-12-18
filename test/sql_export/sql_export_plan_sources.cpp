@@ -14,6 +14,9 @@
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/optimizer/remove_unused_columns.hpp"
 #include "duckdb/parser/parsed_data/create_scalar_function_info.hpp"
+#include "duckdb/parser/parsed_data/create_type_info.hpp"
+#include "duckdb/catalog/catalog.hpp"
+#include "duckdb/catalog/catalog_transaction.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/parser/statement/logical_plan_statement.hpp"
 #include "duckdb/parser/statement/select_statement.hpp"
@@ -1441,6 +1444,123 @@ TEST_CASE("Source replacement columns are read under the collations of their sub
 		auto plan = BindResolvedReplacementPlan(connection, "SELECT l FROM collated");
 		auto relation = ReplacementRelation(connection, *plan, "SELECT [k] FROM bare");
 		relation.fields[0].type = LogicalType::LIST(LogicalType::INTEGER);
+		vector<LogicalPlanSQLExportReplacement> replacements;
+		replacements.push_back({*plan, std::move(relation)});
+		RequirePlanExportIssue(LogicalPlanSQLExporter::ExportWithSources(*connection.context, *plan, replacements),
+		                       LogicalPlanVerificationIssueCode::INTERNAL_INVARIANT);
+	}
+	connection.Rollback();
+}
+
+// SQL cannot supply a replacement relation, and no SQL expression is of a VARCHAR that has a registered name and
+// not the collation the name is registered with. A scalar function with such a return type gives the relation one.
+TEST_CASE("Source replacement columns of a named VARCHAR are read under the collation of their subtree",
+          "[sql_export][logical_plan_sql_export][source_collations]") {
+	DuckDB db(nullptr);
+	Connection connection(db);
+	CreateTypeInfo info("ci_text", LogicalType::VARCHAR_COLLATION("nocase").WithAlias("ci_text"));
+	info.temporary = true;
+	info.internal = true;
+	Catalog::GetSystemCatalog(*db.instance).CreateType(CatalogTransaction::GetSystemTransaction(*db.instance), info);
+	// plain_ci_text returns its argument as a VARCHAR of the name that states no collation
+	ExtensionLoader loader(*db.instance, "named_source_collations");
+	loader.RegisterFunction(CreateScalarFunctionInfo(ScalarFunction(
+	    "plain_ci_text", {LogicalType::VARCHAR}, LogicalType(LogicalTypeId::VARCHAR).WithAlias("ci_text"),
+	    [](DataChunk &args, ExpressionState &, Vector &result) { result.Reinterpret(args.data[0]); })));
+	REQUIRE_NO_FAIL(connection.Query("CREATE TEMP TABLE named(k INTEGER, s VARCHAR, t ci_text, l ci_text[], "
+	                                 "a ci_text[1], r STRUCT(a ci_text), m MAP(INTEGER, ci_text), "
+	                                 "u UNION(item ci_text))"));
+	REQUIRE_NO_FAIL(
+	    connection.Query("INSERT INTO named SELECT k, s, s, [s], CAST([s] AS VARCHAR[1]), {'a': s}, map([k], [s]), "
+	                     "union_value(item := s) FROM (VALUES (1, 'a'), (2, 'A'), (3, NULL)) AS v(k, s)"));
+	const string columns = "SELECT t, l, a, r, m, u, k FROM named";
+	// the name at the top level and inside a list, an array, a struct, a map and a union
+	const string plain_columns =
+	    "SELECT plain_ci_text(s) AS t, [plain_ci_text(s)] AS l, array_value(plain_ci_text(s)) AS a, "
+	    "{'a': plain_ci_text(s)} AS r, map([k], [plain_ci_text(s)]) AS m, union_value(item := plain_ci_text(s)) AS u, "
+	    "k FROM named";
+	connection.BeginTransaction();
+
+	auto relation_of = [&](LogicalOperator &plan, const string &sql) {
+		auto relation = ReplacementRelation(connection, plan, sql);
+		auto prepared = connection.Prepare(sql);
+		REQUIRE(!prepared->HasError());
+		for (idx_t i = 0; i < relation.fields.size(); i++) {
+			relation.fields[i].type = prepared->GetTypes()[i];
+		}
+		return relation;
+	};
+
+	SECTION("a relation that states the name without its collation") {
+		auto plan = BindResolvedReplacementPlan(connection, columns);
+		auto relation = relation_of(*plan, plain_columns);
+		for (idx_t i = 0; i < relation.fields.size(); i++) {
+			REQUIRE(relation.fields[i].type == plan->types[i]);
+			REQUIRE(relation.fields[i].type.EqualsIncludingCollation(plan->types[i]) == (i == 6));
+		}
+		vector<LogicalPlanSQLExportReplacement> replacements;
+		replacements.push_back({*plan, std::move(relation)});
+		auto exported = LogicalPlanSQLExporter::ExportWithSources(*connection.context, *plan, replacements);
+		REQUIRE(exported.IsSuccess());
+		auto sql = exported.GetValue().query->ToString();
+		INFO(sql);
+		// COLLATE does not bind over the name: the VARCHAR is restated over the typed NULL of the name as well
+		REQUIRE(!StringUtil::Contains(sql, "COLLATE"));
+		REQUIRE(StringUtil::Contains(sql, "cast_to_type(r0.c0, "));
+		auto result = connection.Query(sql);
+		REQUIRE_NO_FAIL(*result);
+		for (idx_t i = 0; i < plan->types.size(); i++) {
+			CAPTURE(i);
+			REQUIRE(exported.GetValue().fields[i].type.EqualsIncludingCollation(plan->types[i]));
+			// the text returns the type its field states, which a column read as it is did not
+			REQUIRE(result->GetTypes()[i].EqualsIncludingCollation(exported.GetValue().fields[i].type));
+			REQUIRE(result->ColumnName(i) == "c" + to_string(i));
+		}
+		RequireReplacementResult(connection, *plan, replacements, columns);
+	}
+	SECTION("each position alone") {
+		for (auto column : {"t", "l", "a", "r", "m", "u"}) {
+			CAPTURE(column);
+			auto query = StringUtil::Format("SELECT %s, k FROM named", column);
+			auto plan = BindResolvedReplacementPlan(connection, query);
+			auto relation =
+			    relation_of(*plan, StringUtil::Format("SELECT %s, k FROM (%s) AS plain", column, plain_columns));
+			REQUIRE(!relation.fields[0].type.EqualsIncludingCollation(plan->types[0]));
+			vector<LogicalPlanSQLExportReplacement> replacements;
+			replacements.push_back({*plan, std::move(relation)});
+			auto exported = LogicalPlanSQLExporter::ExportWithSources(*connection.context, *plan, replacements);
+			REQUIRE(exported.IsSuccess());
+			auto result = connection.Query(exported.GetValue().query->ToString());
+			REQUIRE_NO_FAIL(*result);
+			REQUIRE(result->GetTypes()[0].EqualsIncludingCollation(plan->types[0]));
+			RequireReplacementResult(connection, *plan, replacements, query);
+		}
+	}
+	SECTION("a relation of the subtree's types is read as it is") {
+		auto plan = BindResolvedReplacementPlan(connection, columns);
+		vector<LogicalPlanSQLExportReplacement> replacements;
+		replacements.push_back({*plan, relation_of(*plan, columns)});
+		auto exported = LogicalPlanSQLExporter::ExportWithSources(*connection.context, *plan, replacements);
+		REQUIRE(exported.IsSuccess());
+		auto sql = exported.GetValue().query->ToString();
+		INFO(sql);
+		REQUIRE(!StringUtil::Contains(sql, "COLLATE"));
+		REQUIRE(!StringUtil::Contains(sql, "cast_to_type"));
+		RequireReplacementResult(connection, *plan, replacements, columns);
+	}
+	SECTION("a collation the subtree does not hold") {
+		// the typed NULL of the name states the collation of the name, so it is no witness of a type without one
+		auto plan = BindResolvedReplacementPlan(connection, "SELECT plain_ci_text(s) AS t, k FROM named");
+		vector<LogicalPlanSQLExportReplacement> replacements;
+		replacements.push_back({*plan, relation_of(*plan, "SELECT t, k FROM named")});
+		auto exported = LogicalPlanSQLExporter::ExportWithSources(*connection.context, *plan, replacements);
+		RequirePlanExportIssue(exported, LogicalPlanVerificationIssueCode::UNSUPPORTED_EXPORT_FEATURE);
+		REQUIRE(exported.GetIssues()[0].message == "Clearing an input collation requires a SQL representation");
+	}
+	SECTION("another name is still refused") {
+		auto plan = BindResolvedReplacementPlan(connection, "SELECT t, k FROM named");
+		auto relation = relation_of(*plan, "SELECT s, k FROM named");
+		REQUIRE(relation.fields[0].type != plan->types[0]);
 		vector<LogicalPlanSQLExportReplacement> replacements;
 		replacements.push_back({*plan, std::move(relation)});
 		RequirePlanExportIssue(LogicalPlanSQLExporter::ExportWithSources(*connection.context, *plan, replacements),

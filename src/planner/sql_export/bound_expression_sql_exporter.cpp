@@ -311,6 +311,11 @@ BoundExpressionSQLExportState::ExportColumnRef(const BoundColumnRefExpression &e
 			return BoundExpressionSQLExportResult::Failure({BoundExpressionSQLExportState::UnsupportedFeature(
 			    path, "column_collation_reset", "Clearing an input collation requires a SQL representation")});
 		}
+		if (expression.GetReturnType().HasAlias()) {
+			// COLLATE does not bind over a VARCHAR registered under a name. The typed NULL of the name states its
+			// collation, and the binder elides a plain cast between two types that differ in their collations alone.
+			return CastToConstructedType(expression.GetReturnType(), std::move(result.GetValue()), path);
+		}
 		return BoundExpressionSQLExportState::PreserveCollation(expression.GetReturnType(), std::move(result), path);
 	}
 	return result;
