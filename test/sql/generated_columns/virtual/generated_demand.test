@@ -29,6 +29,38 @@ SELECT CASE WHEN i=1 THEN g END FROM live;
 ----
 invalid real row
 
+# TRY handles errors in its argument. A generated input is computed before that expression.
+statement ok
+CREATE TABLE narrow(x INTEGER, g AS (CAST(x AS TINYINT)));
+
+statement ok
+INSERT INTO narrow VALUES (1);
+
+statement error
+UPDATE narrow SET x=500 RETURNING TRY(g);
+----
+out of range
+
+query I
+SELECT x FROM narrow;
+----
+1
+
+query I
+UPDATE narrow SET x=500 RETURNING TRY(CAST(x AS TINYINT));
+----
+NULL
+
+statement error
+SELECT TRY(g) FROM narrow;
+----
+out of range
+
+query I
+SELECT TRY(CAST(x AS TINYINT)) FROM narrow;
+----
+NULL
+
 statement ok
 CREATE SEQUENCE counter;
 
