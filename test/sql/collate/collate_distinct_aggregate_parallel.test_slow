@@ -1,0 +1,22 @@
+# name: test/sql/collate/collate_distinct_aggregate_parallel.test_slow
+# description: Parallel DISTINCT keeps each collated representative with its own sort key
+# group: [collate]
+
+statement ok
+SET threads = 4;
+
+statement ok
+CREATE TABLE parallel_values AS
+SELECT range % 127 AS g,
+       (CASE range % 4 WHEN 0 THEN 'a' WHEN 1 THEN 'A' WHEN 2 THEN 'Z' ELSE NULL END) COLLATE NOCASE AS s
+FROM range(1000000) ORDER BY hash(range);
+
+# 'A' sorts before 'Z' and 'a' after it, regardless of which thread supplies the representative.
+query II
+SELECT count(*) FILTER (WHERE keys IN ([65, 90, NULL], [90, 97, NULL])), count(*)
+FROM (
+    SELECT list_transform(list(DISTINCT s ORDER BY ascii(s) NULLS LAST), lambda x: ascii(x)) AS keys
+    FROM parallel_values GROUP BY g
+);
+----
+127	127

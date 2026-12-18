@@ -166,7 +166,8 @@
       "reason": "Value-returning DISTINCT collation handling requires the multi-stage aggregate rewrite.",
       "paths": [
         "test/sql/collate/collate_distinct_aggregate.test",
-        "test/sql/collate/collate_distinct_aggregate_icu.test"
+        "test/sql/collate/collate_distinct_aggregate_icu.test",
+        "test/sql/collate/collate_distinct_aggregate_parallel.test_slow"
       ]
     },
     {

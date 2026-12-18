@@ -69,6 +69,27 @@ ORDER BY g;
 1	1	1,1
 2	x	x
 
+# A collated VARCHAR cast can lose distinctions preserved by the original sort key.
+statement ok
+SET default_collation = 'nocase';
+
+query TT
+SELECT (SELECT string_agg(DISTINCT u ORDER BY u) FROM tu WHERE g = 1),
+       (SELECT string_agg(DISTINCT v ORDER BY v) FROM tv WHERE g = 1);
+----
+1,1	1,1
+
+# Shared branches can use a representative and a pre-cast key in either order.
+query TT
+SELECT string_agg(DISTINCT u ORDER BY ascii(u::VARCHAR), u),
+       string_agg(DISTINCT u ORDER BY u DESC, ascii(u::VARCHAR))
+FROM tu;
+----
+1,1,2,x	2,1,x,1
+
+statement ok
+RESET default_collation;
+
 # ORDER BY keys derived from the argument
 statement ok
 CREATE TABLE ts(g INT, s VARCHAR);
