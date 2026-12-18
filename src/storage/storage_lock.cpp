@@ -25,7 +25,7 @@ void StorageLockKey::Reset() DUCKDB_NO_THREAD_SAFETY_ANALYSIS {
 StorageLock::~StorageLock() {
 #ifdef DEBUG
 	annotated_lock_guard<annotated_mutex> guard(state_lock);
-	D_ASSERT(read_count == 0);
+	D_ASSERT(state.load(std::memory_order_relaxed) == 0);
 	D_ASSERT(!writer_active);
 	D_ASSERT(waiters == 0);
 	D_ASSERT(writer_tickets == writers_done);
@@ -35,9 +35,10 @@ StorageLock::~StorageLock() {
 void StorageLock::lock() {
 	annotated_unique_lock<annotated_mutex> guard(state_lock);
 	writer_tickets++;
-	if (writer_active || read_count != 0) {
+	auto prev = state.fetch_or(WRITER_BIT, std::memory_order_acquire);
+	if (writer_active || (prev & READER_MASK) != 0) {
 		waiters++;
-		while (writer_active || read_count != 0) {
+		while (writer_active || (state.load(std::memory_order_acquire) & READER_MASK) != 0) {
 			state_cv.wait(guard);
 		}
 		waiters--;
@@ -47,7 +48,12 @@ void StorageLock::lock() {
 
 bool StorageLock::try_lock() {
 	annotated_lock_guard<annotated_mutex> guard(state_lock);
-	if (writer_active || read_count != 0) {
+	auto expected = state.load(std::memory_order_relaxed);
+	if (writer_active || (expected & READER_MASK) != 0) {
+		return false;
+	}
+	if (!state.compare_exchange_strong(expected, expected | WRITER_BIT, std::memory_order_acquire,
+	                                   std::memory_order_relaxed)) {
 		return false;
 	}
 	writer_tickets++;
@@ -60,8 +66,12 @@ void StorageLock::unlock() {
 	{
 		annotated_lock_guard<annotated_mutex> guard(state_lock);
 		D_ASSERT(writer_active);
+		D_ASSERT((state.load(std::memory_order_relaxed) & WRITER_BIT) != 0);
 		writer_active = false;
 		writers_done++;
+		if (writers_done == writer_tickets) {
+			state.fetch_and(~WRITER_BIT, std::memory_order_release);
+		}
 		notify = waiters > 0;
 	}
 	if (notify) {
@@ -69,7 +79,24 @@ void StorageLock::unlock() {
 	}
 }
 
+bool StorageLock::TryLockSharedFast() {
+	auto current = state.load(std::memory_order_relaxed);
+	while ((current & WRITER_BIT) == 0) {
+		if (state.compare_exchange_weak(current, current + READER_UNIT, std::memory_order_acquire,
+		                                std::memory_order_relaxed)) {
+			return true;
+		}
+	}
+	return false;
+}
+
 void StorageLock::lock_shared() {
+	if (!TryLockSharedFast()) {
+		LockSharedSlow();
+	}
+}
+
+void StorageLock::LockSharedSlow() {
 	annotated_unique_lock<annotated_mutex> guard(state_lock);
 	// wait for the writers registered before us (they drain and run first), but not for later ones
 	auto target = writer_tickets;
@@ -80,25 +107,33 @@ void StorageLock::lock_shared() {
 		}
 		waiters--;
 	}
-	read_count++;
+	state.fetch_add(READER_UNIT, std::memory_order_acquire);
 }
 
 bool StorageLock::try_lock_shared() {
-	annotated_lock_guard<annotated_mutex> guard(state_lock);
-	if (writer_active || writers_done != writer_tickets) {
-		return false;
-	}
-	read_count++;
-	return true;
+	return TryLockSharedFast();
 }
 
 void StorageLock::unlock_shared() {
+	auto current = state.load(std::memory_order_relaxed);
+	// fast path unless we are the last reader draining for a writer (decrement under state_lock before notifying)
+	while (current != (READER_UNIT | WRITER_BIT)) {
+		D_ASSERT((current & READER_MASK) != 0);
+		if (state.compare_exchange_weak(current, current - READER_UNIT, std::memory_order_release,
+		                                std::memory_order_relaxed)) {
+			return;
+		}
+	}
+	UnlockSharedSlow();
+}
+
+void StorageLock::UnlockSharedSlow() {
 	bool notify = false;
 	{
 		annotated_lock_guard<annotated_mutex> guard(state_lock);
-		D_ASSERT(read_count > 0);
-		read_count--;
-		notify = read_count == 0 && !writer_active && writer_tickets != writers_done && waiters > 0;
+		auto prev = state.fetch_sub(READER_UNIT, std::memory_order_release);
+		D_ASSERT((prev & READER_MASK) != 0);
+		notify = (prev - READER_UNIT) == WRITER_BIT && !writer_active && waiters > 0;
 	}
 	if (notify) {
 		// last reader left - wake a waiting writer
@@ -129,12 +164,16 @@ StorageLockKey StorageLock::TryUpgradeCheckpointLock(StorageLockKey &lock) {
 	}
 	D_ASSERT(lock.lock.get() == this);
 	annotated_lock_guard<annotated_mutex> guard(state_lock);
-	if (writer_active || read_count != 1) {
-		// other shared locks (or a writer) are active: failed to upgrade
-		D_ASSERT(read_count != 0);
+	auto expected = state.load(std::memory_order_relaxed);
+	D_ASSERT((expected & READER_MASK) != 0);
+	if (writer_active || (expected & READER_MASK) != READER_UNIT) {
 		return StorageLockKey();
 	}
-	// we are the only reader: grant the exclusive lock alongside the held shared lock (read_count stays 1)
+	if (!state.compare_exchange_strong(expected, expected | WRITER_BIT, std::memory_order_acquire,
+	                                   std::memory_order_relaxed)) {
+		return StorageLockKey();
+	}
+	// we are the only reader: grant the exclusive lock alongside the held shared lock (reader count stays 1)
 	writer_tickets++;
 	writer_active = true;
 	return StorageLockKey(*this, StorageLockType::EXCLUSIVE);
