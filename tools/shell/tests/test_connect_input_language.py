@@ -51,6 +51,21 @@ def test_hash_is_text(shell):
     result.check_stdout("agent received: #hashtag")
 
 
+def test_bang_is_text(shell):
+    # a line starting with '!' is routed to the agent instead of running in the system shell
+    test = agent_shell(shell)
+    result = test.run_raw(test.get_statements() + f"\n{CONNECT}\n!echo ran locally\n")
+    result.check_stdout("agent received: !echo ran locally")
+    assert "\nran locally" not in result.stdout
+
+
+def test_bang_runs_system_command_after_disconnect(shell):
+    test = agent_shell(shell)
+    result = test.run_raw(test.get_statements() + f"\n{CONNECT}\nDISCONNECT\n!echo ran locally\n")
+    result.check_stdout("ran locally")
+    assert "agent received" not in result.stdout
+
+
 def test_sql_comment_line_is_text(shell):
     test = agent_shell(shell)
     result = test.run_raw(test.get_statements() + f"\n{CONNECT}\n-- not a comment\n")

@@ -3009,15 +3009,16 @@ const ShellLineRules &ShellState::GetLineRules() {
 	// A terminator-framed grammar (SQL) keeps today's behaviour in full. Under a grammar whose
 	// tokenizer takes each submission whole (Tokenizer::TakesInputWhole, natural text) what is typed
 	// is not SQL, so each line is one message: Enter submits it whole (no ';' needed, no completeness
-	// check), '#...' is text rather than a comment, and SQL highlighting, tab completion and
-	// auto-formatting are off. '.command' still runs a shell meta-command - the escape hatch that
-	// keeps .exit and friends reachable - and '..text' sends a literal '.text'. A blank line is not
-	// sent in any language, and Ctrl-D still disconnects.
+	// check), '#...' is text rather than a comment, '!...' is text rather than a system command
+	// ('.shell' stays the way to run one), and SQL highlighting, tab completion and auto-formatting
+	// are off. '.command' still runs a shell meta-command - the escape hatch that keeps .exit and
+	// friends reachable - and '..text' sends a literal '.text'. A blank line is not sent in any
+	// language, and Ctrl-D still disconnects.
 	//
-	//                                                enter   hash is  sql cmts  dot-dot  sql        sql       sql
-	//                                                submits comment  blank     escapes  highlight  complete  format
-	static constexpr ShellLineRules default_rules = {false, true, true, false, true, true, true};
-	static constexpr ShellLineRules whole_input_rules = {true, false, false, true, false, false, false};
+	//                                       enter   hash is  sql cmts  dot-dot  bang is  sql        sql       sql
+	//                                       submits comment  blank     escapes  system   highlight  complete  format
+	static constexpr ShellLineRules default_rules = {false, true, true, false, true, true, true, true};
+	static constexpr ShellLineRules whole_input_rules = {true, false, false, true, false, false, false, false};
 	auto &state = ShellState::Get();
 	if (!state.conn || !state.conn->context) {
 		return default_rules;
@@ -3208,7 +3209,7 @@ int ShellState::ProcessInput(InputMode mode) {
 			}
 			continue;
 		}
-		if (zLine[0] == '!' && nSql == 0) {
+		if (zLine[0] == '!' && nSql == 0 && rules.bang_is_system) {
 			// "!CMD ARGS..." runs CMD in the system shell
 			if (ShellHasFlag(ShellFlags::SHFLG_Echo)) {
 				printf("%s\n", zLine);

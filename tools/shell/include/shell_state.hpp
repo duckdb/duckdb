@@ -93,6 +93,9 @@ struct ShellLineRules {
 	//! a line starting with '..' submits the text with one leading '.' stripped, so text that starts
 	//! with a '.' can be sent (a line with a single leading '.' always runs a shell meta-command)
 	bool dot_dot_escapes;
+	//! a line starting with '!' runs the rest of the line in the system shell instead of being input
+	//! (when off, the '.shell' meta-command remains the way to run a system command)
+	bool bang_is_system;
 	//! SQL syntax highlighting of the prompt input
 	bool sql_highlighting;
 	//! SQL tab completion of the prompt input
