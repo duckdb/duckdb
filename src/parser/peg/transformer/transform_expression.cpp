@@ -1,3 +1,4 @@
+#include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/common/enums/date_part_specifier.hpp"
 #include "duckdb/parser/expression/star_expression.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
@@ -22,6 +23,22 @@
 #include "duckdb/common/string_util.hpp"
 
 namespace duckdb {
+
+unique_ptr<ParsedExpression> StringLiteralParseResult::ToExpression() {
+	switch (string_type) {
+	case SpecialStringCharacter::STANDARD:
+	case SpecialStringCharacter::ESCAPE_STRING:
+		return ConstantExpression::String(result);
+	case SpecialStringCharacter::NATIONAL_STRING:
+		return make_uniq<CastExpression>(LogicalType::VARCHAR, ConstantExpression::String(result));
+	case SpecialStringCharacter::HEXADECIMAL_STRING:
+		// result contains raw hex digits (e.g. "FF" for X'FF')
+		return ConstantExpression::Hex(result);
+	case SpecialStringCharacter::BIT_STRING:
+		return ConstantExpression::Bit(result);
+	}
+	return ConstantExpression::String(result);
+}
 
 //! Only an unqualified star (e.g. COUNT(*)) refers to the rows themselves - a qualified star (e.g. COUNT(tbl.*))
 //! refers to the columns of that relation and is expanded by the binder
@@ -501,6 +518,66 @@ void PEGTransformerFactory::RemoveOrderQualificationRecursive(unique_ptr<ParsedE
 	    });
 }
 
+// whether a sort key or a DISTINCT ON / LIMIT BY target is a position other than the first column
+static bool IsPositionAfterFirstColumn(const ParsedExpression &expr) {
+	switch (expr.GetExpressionClass()) {
+	case ExpressionClass::COLLATE:
+		return IsPositionAfterFirstColumn(expr.Cast<CollateExpression>().Child());
+	case ExpressionClass::POSITIONAL_REFERENCE:
+		return expr.Cast<PositionalReferenceExpression>().Index() != 1;
+	case ExpressionClass::CONSTANT: {
+		int64_t position;
+		return expr.Cast<ConstantExpression>().GetLiteral().TryGetInt64(position) && position != 1;
+	}
+	default:
+		return false;
+	}
+}
+
+// a position in an ARRAY subquery is a column of the subquery, not a sort key that is pushed into its select list
+static void CheckArraySubqueryPositions(const SelectNode &select) {
+	auto &column = *select.select_list[0];
+	bool has_star = false;
+	ParsedExpressionIterator::VisitExpression<StarExpression>(column, [&](const StarExpression &) { has_star = true; });
+	if (has_star) {
+		// the number of columns is only known after binding
+		return;
+	}
+	if (column.GetExpressionClass() == ExpressionClass::FUNCTION) {
+		auto &function_name = column.Cast<FunctionExpression>().FunctionName();
+		if (function_name == "unnest" || function_name == "unlist") {
+			// an UNNEST of a struct expands to several columns
+			return;
+		}
+	}
+	auto check_position = [](const ParsedExpression &expr) {
+		if (IsPositionAfterFirstColumn(expr)) {
+			throw BinderException(expr, "ORDER term out of range - should be between 1 and 1");
+		}
+	};
+	for (auto &modifier : select.modifiers) {
+		switch (modifier->type) {
+		case ResultModifierType::ORDER_MODIFIER:
+			for (auto &order : modifier->Cast<OrderModifier>().orders) {
+				check_position(*order.expression);
+			}
+			break;
+		case ResultModifierType::DISTINCT_MODIFIER:
+			for (auto &target : modifier->Cast<DistinctModifier>().distinct_on_targets) {
+				check_position(*target);
+			}
+			break;
+		case ResultModifierType::LIMIT_BY_MODIFIER:
+			for (auto &target : modifier->Cast<LimitByModifier>().targets) {
+				check_position(*target);
+			}
+			break;
+		default:
+			break;
+		}
+	}
+}
+
 unique_ptr<ParsedExpression>
 PEGTransformerFactory::TransformArrayParensSelect(PEGTransformer &transformer,
                                                   unique_ptr<SelectStatement> select_statement_internal) {
@@ -519,6 +596,7 @@ PEGTransformerFactory::TransformArrayParensSelect(PEGTransformer &transformer,
 			throw BinderException(*subquery_expr, "Subquery returns %zu columns - expected 1",
 			                      sub_select->select_list.size());
 		}
+		CheckArraySubqueryPositions(*sub_select);
 		array_agg_child = make_uniq<PositionalReferenceExpression>(1ULL);
 	} else {
 		// subquery is not a SELECT but a UNION or CTE

@@ -14,7 +14,7 @@
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/main/secret/secret_manager.hpp"
-#include "duckdb/optimizer/remote_pushdown_optimizer.hpp"
+#include "duckdb/parser/catalog_name_stripper.hpp"
 #include "duckdb/parser/constraints/foreign_key_constraint.hpp"
 #include "duckdb/parser/constraints/list.hpp"
 #include "duckdb/parser/constraints/unique_constraint.hpp"
@@ -385,7 +385,7 @@ void Binder::BindCreateViewInfo(Catalog &catalog, CreateViewInfo &base) {
 	// the view keeps working when the database is attached under a different alias
 	auto &view_catalog = base.GetQualifiedName().Catalog();
 	if (base.query && !view_catalog.empty()) {
-		RemotePushdownOptimizer::StripCatalogName(*base.query, view_catalog);
+		CatalogNameStripper::Strip(*base.query, view_catalog);
 	}
 	if (base.binding_mode == CreateViewBindingMode::SKIP_BINDING) {
 		return;
@@ -445,6 +445,88 @@ void Binder::CheckMacroStorageVersion(Catalog &catalog, const CreateMacroInfo &i
 	}
 }
 
+void Binder::BindMacroDefinition(MacroFunction &function, CatalogType macro_type,
+                                 identifier_map_t<Value> &default_values) {
+	if (macro_type == CatalogType::MACRO_ENTRY) {
+		auto &scalar_function = function.Cast<ScalarMacroFunction>();
+		if (scalar_function.expression->HasParameter()) {
+			throw BinderException("Parameter expressions within macro's are not supported!");
+		}
+	} else {
+		D_ASSERT(macro_type == CatalogType::TABLE_MACRO_ENTRY);
+		auto &table_function = function.Cast<TableMacroFunction>();
+		ParsedExpressionIterator::EnumerateQueryNodeChildren(
+		    *table_function.query_node, [](unique_ptr<ParsedExpression> &child) {
+			    if (child->HasParameter()) {
+				    throw BinderException("Parameter expressions within macro's are not supported!");
+			    }
+		    });
+	}
+
+	// Constant-fold all default parameter expressions
+	identifier_set_t integer_literal_defaults;
+	for (auto &it : function.default_parameters) {
+		auto &param_name = it.first;
+		auto &param_expr = it.second;
+
+		if (param_expr->GetExpressionType() == ExpressionType::VALUE_CONSTANT) {
+			auto value = param_expr->Cast<ConstantExpression>().GetLiteral().ToValue();
+			if (value.type().IsIntegral() && !value.IsNull()) {
+				integer_literal_defaults.insert(param_name);
+			}
+			default_values[param_name] = std::move(value);
+			continue;
+		}
+
+		ConstantBinder binder(*this, context, StringUtil::Format("Default value for parameter %s", param_name));
+		auto bound_default = binder.Bind(*param_expr);
+		if (!bound_default->IsFoldable()) {
+			auto msg = StringUtil::Format("Default value '%s' for parameter %s is not a constant expression.",
+			                              param_expr->ToString(), param_name);
+			throw BinderException(msg);
+		}
+
+		auto default_val = ExpressionExecutor::EvaluateScalar(context, *bound_default);
+
+		// Save this back as a constant expression
+		auto const_expr = ConstantExpression::FromValue(default_val);
+		const_expr->SetAlias(param_name);
+		it.second = std::move(const_expr);
+		default_values[param_name] = std::move(default_val);
+	}
+
+	// Resolve a user type in the declared return type
+	if (function.return_type.id() == LogicalTypeId::UNBOUND) {
+		BindLogicalType(function.return_type);
+	}
+
+	// Resolve any user type arguments
+	for (idx_t param_idx = 0; param_idx < function.types.size(); param_idx++) {
+		auto &type = function.types[param_idx];
+		if (type.id() == LogicalTypeId::UNKNOWN) {
+			continue;
+		}
+		if (type.id() == LogicalTypeId::UNBOUND) {
+			BindLogicalType(type);
+		}
+		const auto &param_name = function.parameters[param_idx]->Cast<ColumnRefExpression>().GetColumnName();
+		auto it = default_values.find(param_name);
+		if (it != default_values.end()) {
+			auto &value = it->second;
+			auto val_type = value.type();
+			if (integer_literal_defaults.find(param_name) != integer_literal_defaults.end()) {
+				val_type = LogicalType::INTEGER_LITERAL(value);
+			}
+			if (CastFunctionSet::ImplicitCastCost(context, val_type, type) < 0) {
+				auto msg = StringUtil::Format("Default value '%s' for parameter %s cannot be implicitly cast to '%s'.",
+				                              function.default_parameters[param_name]->ToString(), param_name,
+				                              type.ToString());
+				throw BinderException(msg + " Please add an explicit type cast.");
+			}
+		}
+	}
+}
+
 SchemaCatalogEntry &Binder::BindCreateFunctionInfo(CreateInfo &info) {
 	//! Set to identify exact matches in macro overloads
 	struct VectorOfLogicalTypeHash {
@@ -492,6 +574,10 @@ SchemaCatalogEntry &Binder::BindCreateFunctionInfo(CreateInfo &info) {
 	vector_of_logical_type_set_t type_overloads;
 	auto &base = info.Cast<CreateMacroInfo>();
 	CheckMacroStorageVersion(catalog, base);
+	if (attached.HasStorageManager()) {
+		attached.GetStorageManager().CheckLimitByIsSupported(base);
+		attached.GetStorageManager().CheckScopedMacrosAreSupported(base);
+	}
 	LegacyCase::Normalize(catalog, base);
 	for (auto &function : base.macros) {
 		if (!store_types) {
@@ -504,86 +590,8 @@ SchemaCatalogEntry &Binder::BindCreateFunctionInfo(CreateInfo &info) {
 			}
 		}
 
-		if (info.type == CatalogType::MACRO_ENTRY) {
-			auto &scalar_function = function->Cast<ScalarMacroFunction>();
-			if (scalar_function.expression->HasParameter()) {
-				throw BinderException("Parameter expressions within macro's are not supported!");
-			}
-		} else {
-			D_ASSERT(info.type == CatalogType::TABLE_MACRO_ENTRY);
-			auto &table_function = function->Cast<TableMacroFunction>();
-			ParsedExpressionIterator::EnumerateQueryNodeChildren(
-			    *table_function.query_node, [](unique_ptr<ParsedExpression> &child) {
-				    if (child->HasParameter()) {
-					    throw BinderException("Parameter expressions within macro's are not supported!");
-				    }
-			    });
-		}
-
-		// Constant-fold all default parameter expressions
 		identifier_map_t<Value> default_values;
-		identifier_set_t integer_literal_defaults;
-		for (auto &it : function->default_parameters) {
-			auto &param_name = it.first;
-			auto &param_expr = it.second;
-
-			if (param_expr->GetExpressionType() == ExpressionType::VALUE_CONSTANT) {
-				auto value = param_expr->Cast<ConstantExpression>().GetLiteral().ToValue();
-				if (value.type().IsIntegral() && !value.IsNull()) {
-					integer_literal_defaults.insert(param_name);
-				}
-				default_values[param_name] = std::move(value);
-				continue;
-			}
-
-			ConstantBinder binder(*this, context, StringUtil::Format("Default value for parameter %s", param_name));
-			auto default_expr = param_expr->Copy();
-			auto bound_default = binder.Bind(default_expr);
-			if (!bound_default->IsFoldable()) {
-				auto msg = StringUtil::Format("Default value '%s' for parameter %s is not a constant expression.",
-				                              param_expr->ToString(), param_name);
-				throw BinderException(msg);
-			}
-
-			auto default_val = ExpressionExecutor::EvaluateScalar(context, *bound_default);
-
-			// Save this back as a constant expression
-			auto const_expr = ConstantExpression::FromValue(default_val);
-			const_expr->SetAlias(param_name);
-			it.second = std::move(const_expr);
-			default_values[param_name] = std::move(default_val);
-		}
-
-		// Resolve a user type in the declared return type
-		if (function->return_type.id() == LogicalTypeId::UNBOUND) {
-			BindLogicalType(function->return_type);
-		}
-
-		// Resolve any user type arguments
-		for (idx_t param_idx = 0; param_idx < function->types.size(); param_idx++) {
-			auto &type = function->types[param_idx];
-			if (type.id() == LogicalTypeId::UNKNOWN) {
-				continue;
-			}
-			if (type.id() == LogicalTypeId::UNBOUND) {
-				BindLogicalType(type);
-			}
-			const auto &param_name = function->parameters[param_idx]->Cast<ColumnRefExpression>().GetColumnName();
-			auto it = default_values.find(param_name);
-			if (it != default_values.end()) {
-				auto &value = it->second;
-				auto val_type = value.type();
-				if (integer_literal_defaults.find(param_name) != integer_literal_defaults.end()) {
-					val_type = LogicalType::INTEGER_LITERAL(value);
-				}
-				if (CastFunctionSet::ImplicitCastCost(context, val_type, type) < 0) {
-					auto msg = StringUtil::Format(
-					    "Default value '%s' for parameter %s cannot be implicitly cast to '%s'.",
-					    function->default_parameters[param_name]->ToString(), param_name, type.ToString());
-					throw BinderException(msg + " Please add an explicit type cast.");
-				}
-			}
-		}
+		BindMacroDefinition(*function, info.type, default_values);
 
 		if (!info.temporary && attached.HasStorageManager()) {
 			// the parameter, default and return types are written to the catalog, and the stored expressions may cast
@@ -662,7 +670,7 @@ SchemaCatalogEntry &Binder::BindCreateFunctionInfo(CreateInfo &info) {
 			auto expression = function->Cast<ScalarMacroFunction>().expression->Copy();
 			ExpressionBinder::QualifyColumnNames(*this, expression);
 			try {
-				auto bind_result = binder.Bind(expression, 0, false);
+				auto bind_result = binder.Bind(*expression, 0, false);
 				if (bind_result.HasError()) {
 					error = std::move(bind_result.error);
 					error.Throw();
@@ -701,8 +709,7 @@ SchemaCatalogEntry &Binder::BindCreateFunctionInfo(CreateInfo &info) {
 
 LogicalType Binder::BindLogicalType(const ParsedExpression &type_expr) {
 	ConstantBinder binder(*this, context, "Type binding");
-	auto copy = type_expr.Copy();
-	auto expr = binder.Bind(copy);
+	auto expr = binder.Bind(type_expr);
 
 	if (!expr->IsFoldable()) {
 		throw BinderException(type_expr, "Type expression is not constant");
@@ -792,6 +799,8 @@ SchemaCatalogEntry &Binder::BindCreateTriggerInfo(CreateTriggerInfo &create_trig
 		}
 		if (!create_trigger_info.temporary && !attached.IsTemporary() && create_trigger_info.trigger_action) {
 			storage_manager.CheckQueryEmptyMemberNamesAreSupported(*create_trigger_info.trigger_action);
+			storage_manager.CheckLimitByIsSupported(create_trigger_info);
+			storage_manager.CheckScopedMacrosAreSupported(create_trigger_info);
 			stored_in = storage_manager;
 		}
 	}
@@ -1004,6 +1013,8 @@ BoundStatement Binder::Bind(CreateStatement &stmt) {
 			if (!attached.IsTemporary() && attached.HasStorageManager()) {
 				attached.GetStorageManager().CheckQueryDecimalsAreSupported(*base.query->node);
 				attached.GetStorageManager().CheckViewEmptyMemberNamesAreSupported(base, deferred);
+				attached.GetStorageManager().CheckLimitByIsSupported(base);
+				attached.GetStorageManager().CheckScopedMacrosAreSupported(base);
 			}
 		}
 		BindCreateViewInfo(schema.ParentCatalog(), base);
@@ -1157,7 +1168,7 @@ BoundStatement Binder::Bind(CreateStatement &stmt) {
 		vector<string> scope_strings;
 
 		if (info.provider) {
-			auto bound_provider = default_binder.Bind(info.provider);
+			auto bound_provider = default_binder.Bind(*info.provider);
 			if (bound_provider->HasParameter()) {
 				throw InvalidInputException("Create Secret expressions can not have parameters!");
 			}
@@ -1165,14 +1176,14 @@ BoundStatement Binder::Bind(CreateStatement &stmt) {
 			    StringUtil::Lower(ExpressionExecutor::EvaluateScalar(context, *bound_provider, true).ToString());
 		}
 		if (info.type) {
-			auto bound_type = default_binder.Bind(info.type);
+			auto bound_type = default_binder.Bind(*info.type);
 			if (bound_type->HasParameter()) {
 				throw InvalidInputException("Create Secret expressions can not have parameters!");
 			}
 			type_string = StringUtil::Lower(ExpressionExecutor::EvaluateScalar(context, *bound_type, true).ToString());
 		}
 		if (info.scope) {
-			auto bound_scope = default_binder.Bind(info.scope);
+			auto bound_scope = default_binder.Bind(*info.scope);
 			if (bound_scope->HasParameter()) {
 				throw InvalidInputException("Create Secret expressions can not have parameters!");
 			}
@@ -1203,7 +1214,7 @@ BoundStatement Binder::Bind(CreateStatement &stmt) {
 		// Execute all options expressions
 		case_insensitive_map_t<Value> bound_options;
 		for (auto &option : info.options) {
-			auto bound_value = default_binder.Bind(option.second);
+			auto bound_value = default_binder.Bind(*option.second);
 			if (bound_value->HasParameter()) {
 				throw InvalidInputException("Create Secret expressions can not have parameters!");
 			}

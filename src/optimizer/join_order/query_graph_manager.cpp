@@ -1,6 +1,6 @@
 #include "duckdb/optimizer/join_order/query_graph_manager.hpp"
 #include "duckdb/optimizer/join_order/join_order_optimizer.hpp"
-#include "duckdb/optimizer/join_order/cardinality_estimator.hpp"
+#include "duckdb/optimizer/join_order/cardinality_estimation.hpp"
 #include "duckdb/optimizer/relation_statistics/relation_statistics_extractor.hpp"
 
 #include "duckdb/common/assert.hpp"
@@ -13,6 +13,7 @@
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/logical_operator.hpp"
@@ -199,6 +200,7 @@ bool QueryGraphManager::Build(JoinOrderOptimizer &optimizer, LogicalOperator &op
 		return false;
 	}
 	PreparePredicateModel(op);
+	relation_manager.PrepareSharedGroupDomains(predicate_model, nullptr);
 	if (!can_reorder) {
 		// Keep the complete model available for statistics without enumerating a different join order.
 		return false;
@@ -241,6 +243,7 @@ bool QueryGraphManager::BuildForEstimation(RelationStatsExtractor &extractor, Lo
 		}
 	}
 	PreparePredicateModel(op);
+	relation_manager.PrepareSharedGroupDomains(predicate_model, extractor);
 	return true;
 }
 
@@ -367,6 +370,190 @@ static bool RelationSetsEqual(const JoinRelationSet &left, const JoinRelationSet
 	return JoinRelationSet::IsSubset(left, right) && JoinRelationSet::IsSubset(right, left);
 }
 
+static bool IsStrictIntegralFunction(const Expression &expr) {
+	if (expr.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION || !expr.GetReturnType().IsIntegral()) {
+		return false;
+	}
+	auto &function = expr.Cast<BoundFunctionExpression>();
+	auto &args = function.GetChildren();
+	return args.size() == 2 && args[0]->GetReturnType().IsIntegral() && args[1]->GetReturnType().IsIntegral() &&
+	       IsStrict(function.Function().GetArgProperties(0).monotonicity) &&
+	       IsStrict(function.Function().GetArgProperties(1).monotonicity) && !function.IsVolatile();
+}
+
+static ColumnBinding GetSequenceInput(const Expression &expr) {
+	if (IsStrictIntegralFunction(expr)) {
+		auto &args = expr.Cast<BoundFunctionExpression>().GetChildren();
+		for (idx_t i = 0; i < 2; i++) {
+			if (args[i]->GetExpressionClass() == ExpressionClass::BOUND_CONSTANT &&
+			    !args[i]->Cast<BoundConstantExpression>().GetValue().IsNull()) {
+				return GetSequenceInput(*args[1 - i]);
+			}
+		}
+	}
+	if (BoundCastExpression::IsCast(expr)) {
+		// Even a narrowing integer cast preserves distinctness on success. TRY_CAST can introduce NULLs.
+		auto &cast = expr.Cast<BoundFunctionExpression>();
+		if (!BoundCastExpression::IsTryCast(cast) && expr.GetReturnType().IsIntegral() &&
+		    BoundCastExpression::SourceType(cast).IsIntegral()) {
+			return GetSequenceInput(BoundCastExpression::Child(cast));
+		}
+	}
+	return JoinOrderUtil::GetEquivalenceBinding(expr);
+}
+
+// Row removal and strictly monotone projections preserve distinctness of a sequence.
+static bool IsSequenceColumn(const LogicalOperator &root, ColumnBinding source) {
+	reference<const LogicalOperator> current = root;
+	while (true) {
+		auto &op = current.get();
+		switch (op.type) {
+		case LogicalOperatorType::LOGICAL_GET: {
+			auto &get = op.Cast<LogicalGet>();
+			auto key = get.function.unique_column;
+			if (!key.IsValid() || !get.children.empty() || get.table_index != source.table_index ||
+			    source.column_index.GetIndex() >= get.GetColumnIds().size()) {
+				return false;
+			}
+			auto &column = get.GetColumnIndex(source);
+			return column.HasPrimaryIndex() && !column.HasChildren() && !column.IsVirtualColumn() &&
+			       column.GetPrimaryIndex() == key.GetIndex();
+		}
+		case LogicalOperatorType::LOGICAL_LIMIT:
+		case LogicalOperatorType::LOGICAL_FILTER:
+		case LogicalOperatorType::LOGICAL_ORDER_BY:
+			break;
+		case LogicalOperatorType::LOGICAL_PROJECTION: {
+			auto &projection = op.Cast<LogicalProjection>();
+			if (projection.table_index != source.table_index) {
+				return false;
+			}
+			source = GetSequenceInput(*projection.expressions[source.column_index.GetIndex()]);
+			if (!source.table_index.IsValid()) {
+				return false;
+			}
+			break;
+		}
+		default:
+			return false;
+		}
+		current = *op.children[0];
+	}
+}
+
+enum class AddendEvidence : uint8_t { NONE, UNIQUE, MIN_MAX, OBSERVED };
+
+static AddendEvidence GetAddendEvidence(const RelationManager &manager, ColumnBinding binding) {
+	auto &relation = manager.GetRelation(JoinOrderUtil::GetBindingRelation(binding));
+	auto index = binding.column_index.GetIndex();
+	auto &column = relation.stats.columns[index];
+	if (column.total_domain.CanEstimateCoverage()) {
+		return column.total_domain.IsObserved() ? AddendEvidence::OBSERVED : AddendEvidence::MIN_MAX;
+	}
+	// A composite key does not establish uniqueness of an individual addend.
+	for (auto &key : relation.stats.unique_keys) {
+		if (key.size() == 1 && key[0] == index) {
+			return AddendEvidence::UNIQUE;
+		}
+	}
+	return IsSequenceColumn(relation.op, column.binding) ? AddendEvidence::UNIQUE : AddendEvidence::NONE;
+}
+
+static idx_t CountObservedSources(const JoinColumnSources &sources) {
+	idx_t count = sources.direct.domain.IsObserved() ? 1 : 0;
+	for (auto &source : sources.equivalents) {
+		if (source.domain.IsObserved()) {
+			count++;
+		}
+	}
+	return count;
+}
+
+static bool PreferLeftAddendSource(const RelationManager &manager, ColumnBinding comparison, ColumnBinding left,
+                                   ColumnBinding right, AddendEvidence evidence, CardinalityValue domain) {
+	auto &sources = manager.GetColumnSources();
+	auto lhs = sources.find(left);
+	auto rhs = sources.find(right);
+	const bool stable_order = left.table_index != right.table_index ? left.table_index < right.table_index
+	                                                                : left.column_index < right.column_index;
+	if (lhs == sources.end() || rhs == sources.end()) {
+		return lhs == rhs ? stable_order : lhs != sources.end();
+	}
+	auto &left_source = lhs->second.direct;
+	auto &right_source = rhs->second.direct;
+	if (evidence == AddendEvidence::MIN_MAX) {
+		auto &stats = manager.GetRelation(JoinOrderUtil::GetBindingRelation(comparison)).stats;
+		auto index = comparison.column_index.GetIndex();
+		auto other = sources.find(comparison);
+		if (other != sources.end() && index < stats.columns.size() && stats.columns[index].total_domain.IsObserved()) {
+			auto &observed = stats.columns[index].total_domain;
+			auto left_domain = CardinalityEstimation::EstimateMinMaxJoin(domain, lhs->second, observed, other->second);
+			auto right_domain = CardinalityEstimation::EstimateMinMaxJoin(domain, rhs->second, observed, other->second);
+			if (left_domain != right_domain) {
+				return left_domain > right_domain;
+			}
+		}
+	}
+	// Only a single observed source can support a wider min/max domain.
+	auto left_count = CountObservedSources(lhs->second);
+	auto right_count = CountObservedSources(rhs->second);
+	if (left_count != right_count) {
+		return left_count < right_count;
+	}
+	if (left_source.source_cardinality != right_source.source_cardinality) {
+		return left_source.source_cardinality > right_source.source_cardinality;
+	}
+	return stable_order;
+}
+
+static void BindAdditiveDomain(const RelationManager &manager, const Expression &expr, ColumnBinding comparison,
+                               ColumnBinding &binding) {
+	if (BoundCastExpression::IsCast(expr)) {
+		auto &cast = expr.Cast<BoundFunctionExpression>();
+		if (!BoundCastExpression::IsTryCast(cast) && expr.GetReturnType().IsIntegral() &&
+		    BoundCastExpression::CastIsInvertible(BoundCastExpression::SourceType(cast), expr.GetReturnType())) {
+			BindAdditiveDomain(manager, BoundCastExpression::Child(cast), comparison, binding);
+		}
+		return;
+	}
+	if (!IsStrictIntegralFunction(expr)) {
+		return;
+	}
+	auto &args = expr.Cast<BoundFunctionExpression>().GetChildren();
+	ColumnBinding inputs[2];
+	CardinalityValue domains[2] = {0, 0};
+	for (idx_t i = 0; i < 2; i++) {
+		auto source = JoinOrderUtil::GetEquivalenceBinding(*args[i]);
+		if (!source.table_index.IsValid() || !manager.TryNormalizeBinding(source, inputs[i])) {
+			return;
+		}
+		auto &stats = manager.GetRelation(JoinOrderUtil::GetBindingRelation(inputs[i])).stats;
+		auto index = inputs[i].column_index.GetIndex();
+		if (index >= stats.columns.size()) {
+			return;
+		}
+		domains[i] = stats.columns[index].total_domain.distinct_count;
+	}
+	// Holding one addend fixed preserves every distinct value of the other.
+	// Pick a stable costing endpoint without introducing an equality between the keys.
+	if (domains[0] == domains[1]) {
+		// Prefer a supported domain, then the scan-backed estimate over a local fallback.
+		auto left = GetAddendEvidence(manager, inputs[0]);
+		auto right = GetAddendEvidence(manager, inputs[1]);
+		if (left != right) {
+			binding = left > right ? inputs[0] : inputs[1];
+		} else {
+			auto prefer_left = PreferLeftAddendSource(manager, comparison, inputs[0], inputs[1], left, domains[0]);
+			binding = prefer_left ? inputs[0] : inputs[1];
+		}
+		return;
+	}
+	if (domains[0] < domains[1]) {
+		std::swap(inputs[0], inputs[1]);
+	}
+	binding = GetAddendEvidence(manager, inputs[0]) != AddendEvidence::NONE ? inputs[0] : inputs[1];
+}
+
 void QueryGraphManager::BindFilterEndpoints() {
 	for (auto &filter_info : filters_and_bindings) {
 		if (filter_info->must_remain_filter) {
@@ -401,6 +588,18 @@ void QueryGraphManager::BindFilterEndpoints() {
 				if (!RelationSetsEqual(filter_info->set.get(), condition_set)) {
 					filter_info->SetLeftSet(nullptr);
 					filter_info->SetRightSet(nullptr);
+				} else if (filter_info->join_type == JoinType::INNER && condition_set.count == 3 &&
+				           (filter->GetExpressionType() == ExpressionType::COMPARE_EQUAL ||
+				            filter->GetExpressionType() == ExpressionType::COMPARE_NOT_DISTINCT_FROM)) {
+					if (left_bindings.size() == 2 &&
+					    JoinOrderUtil::GetEquivalenceBinding(right).table_index.IsValid()) {
+						BindAdditiveDomain(relation_manager, left, filter_info->right_binding,
+						                   filter_info->left_binding);
+					} else if (right_bindings.size() == 2 &&
+					           JoinOrderUtil::GetEquivalenceBinding(left).table_index.IsValid()) {
+						BindAdditiveDomain(relation_manager, right, filter_info->left_binding,
+						                   filter_info->right_binding);
+					}
 				}
 			}
 		} else if (filter->GetExpressionClass() == ExpressionClass::BOUND_CONJUNCTION) {

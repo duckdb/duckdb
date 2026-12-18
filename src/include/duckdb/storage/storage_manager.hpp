@@ -22,6 +22,7 @@ class ActiveCheckpointWrapper;
 class ParsedExpression;
 class Binder;
 class QueryNode;
+struct CreateInfo;
 struct CreateViewInfo;
 class BlockManager;
 class Catalog;
@@ -155,8 +156,9 @@ public:
 	//! Why a type written to the catalog holds a DECIMAL wider than this storage version stores, empty when it does
 	//! not; the subject names what is stored (columns, index keys)
 	string GetUnsupportedDecimalWidthReason(const LogicalType &type, const string &subject = "columns") const;
-	//! Throws when a type written to the catalog holds a DECIMAL wider than this storage version stores
-	void CheckDecimalWidthIsSupported(const LogicalType &type) const;
+	//! Throws when a type written to the catalog holds a DECIMAL wider than this storage version stores. The subject
+	//! names what is stored (columns, casts).
+	void CheckDecimalWidthIsSupported(const LogicalType &type, const string &subject = "columns") const;
 	//! Throws when a stored expression casts to a DECIMAL wider than this storage version stores: below v2.0.0 a CAST
 	//! serializes its target as a LogicalType, which the engines of that version read as a fixed-size decimal
 	void CheckExpressionDecimalsAreSupported(const ParsedExpression &expression) const;
@@ -182,8 +184,17 @@ public:
 	//! Throws when the stored definition the binder bound extracts a STRUCT or UNION member by an empty name, which
 	//! older engines reject when binding it
 	void CheckBoundEmptyMemberNamesAreSupported(const Binder &binder) const;
+	//! The storage version from which macros defined in WITH clauses can be stored
+	static constexpr StorageVersion SCOPED_MACROS_VERSION_ADDED = StorageVersion::V2_1_0;
+	//! Throws when the view, macro or trigger to create stores a query with a WITH clause macro this version cannot
+	//! store
+	void CheckScopedMacrosAreSupported(const CreateInfo &info) const;
 	//! Throws the error for an empty name in a stored expression this version cannot store
 	void ThrowEmptyMemberNamesNotSupported() const;
+	//! The storage version from which a stored query can hold a LIMIT BY, which older engines cannot deserialize
+	static constexpr StorageVersion LIMIT_BY_VERSION_ADDED = StorageVersion::V2_1_0;
+	//! Throws when the view, macro or trigger to create stores a query with a LIMIT BY this version cannot store
+	void CheckLimitByIsSupported(const CreateInfo &info) const;
 	bool CompressionIsEnabled() const {
 		return storage_options.compress_in_memory == CompressInMemory::COMPRESS;
 	}

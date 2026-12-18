@@ -54,7 +54,12 @@ struct LambdaInvokeData final : public LambdaFunctionData {
 	}
 
 	unique_ptr<Expression> RecoverLambdaChild() const override {
-		return lambda_expr ? lambda_expr->Copy() : nullptr;
+		if (!lambda_expr) {
+			return nullptr;
+		}
+		auto result = lambda_expr->Copy();
+		result->Cast<BoundLambdaExpression>().CapturesMutable().clear();
+		return result;
 	}
 
 	optional_ptr<const Expression> GetLambdaExpression() const override {
@@ -85,17 +90,16 @@ struct LambdaInvokeState final : public FunctionLocalState {
 		}
 		auto &bound_lambda_expr = bdata.lambda_expr->Cast<BoundLambdaExpression>();
 		const auto parameter_count = bound_lambda_expr.ParameterCount();
-		D_ASSERT(parameter_count < expr.GetChildren().size());
+		D_ASSERT(expr.GetChildren().size() == parameter_count + 1);
 
-		// children[0] is the lambda placeholder itself, the parameters follow it. The lambda body refers
-		// to its parameters in reverse order, so the input chunk lists them reversed
+		// children[0] is the lambda itself, the parameters follow it. The lambda body refers to its
+		// parameters in reverse order, so the input chunk lists them reversed, followed by the captures
 		vector<LogicalType> input_types;
-		input_types.reserve(expr.GetChildren().size() - 1);
 		for (idx_t i = 0; i < parameter_count; i++) {
 			input_types.push_back(expr.GetChildren()[parameter_count - i]->GetReturnType());
 		}
-		for (idx_t i = parameter_count + 1; i < expr.GetChildren().size(); i++) {
-			input_types.push_back(expr.GetChildren()[i]->GetReturnType());
+		for (auto &capture : expr.GetChildren()[0]->Cast<BoundLambdaExpression>().Captures()) {
+			input_types.push_back(capture->GetReturnType());
 		}
 
 		auto executor = make_uniq<ExpressionExecutor>(state.GetContext(), *bound_lambda_expr.LambdaExpr());
@@ -108,8 +112,9 @@ void LambdaInvokeFunction(DataChunk &args, ExpressionState &state, Vector &resul
 	for (idx_t i = 0; i < lstate.parameter_count; i++) {
 		lstate.input_chunk.data[i].Reference(args.data[lstate.parameter_count - i]);
 	}
-	for (idx_t i = lstate.parameter_count + 1; i < args.ColumnCount(); i++) {
-		lstate.input_chunk.data[i - 1].Reference(args.data[i]);
+	idx_t input_idx = lstate.parameter_count;
+	for (auto &capture : LambdaFunctions::GetCaptures(args.data[0])) {
+		lstate.input_chunk.data[input_idx++].Reference(capture);
 	}
 	lstate.input_chunk.SetChildCardinality(args.size());
 	lstate.executor->ExecuteExpression(lstate.input_chunk, result);
@@ -133,7 +138,10 @@ unique_ptr<FunctionData> LambdaInvokeBind(BindScalarFunctionInput &input) {
 	bound_function.SetReturnType(bound_lambda_expr.LambdaExpr()->GetReturnType());
 	PropagateLambdaProperties(bound_function, *bound_lambda_expr.LambdaExpr());
 
-	return make_uniq<LambdaInvokeData>(bound_lambda_expr.Copy());
+	// the captures stay with the lambda in the children, the bind data only holds the body
+	auto lambda_copy = bound_lambda_expr.Copy();
+	lambda_copy->Cast<BoundLambdaExpression>().CapturesMutable().clear();
+	return make_uniq<LambdaInvokeData>(std::move(lambda_copy));
 }
 
 LogicalType LambdaInvokeBindParameters(ClientContext &context, const vector<LogicalType> &function_child_types,
