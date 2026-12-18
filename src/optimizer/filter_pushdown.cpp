@@ -21,7 +21,7 @@ FilterPushdown::FilterPushdown(Optimizer &optimizer, ProjectionMode projection_m
 FilterPushdown::FilterPushdown(const FilterPushdown &parent, ProjectionMode projection_mode)
     : FilterPushdown(parent.optimizer, projection_mode) {
 	cte_state = parent.cte_state;
-	preserve_input = parent.preserve_input;
+	input_mode = parent.input_mode;
 }
 
 FilterPushdown FilterPushdown::CreateChildPushdown() const {
@@ -48,7 +48,8 @@ bool FilterPushdown::BarrierCanPassThrough(LogicalOperatorType type) {
 vector<unique_ptr<Expression>> FilterPushdown::ExtractProtectedFilters(bool (*additional)(const Expression &)) {
 	vector<unique_ptr<Expression>> result;
 	for (idx_t i = 0; i < filters.size(); i++) {
-		if (!filters[i]->has_barrier && (!additional || !additional(*filters[i]->filter))) {
+		if (!filters[i]->has_barrier &&
+		    (!additional || filters[i]->error_contained || !additional(*filters[i]->filter))) {
 			continue;
 		}
 		result.push_back(std::move(filters[i]->filter));
@@ -60,18 +61,27 @@ vector<unique_ptr<Expression>> FilterPushdown::ExtractProtectedFilters(bool (*ad
 
 unique_ptr<LogicalOperator> FilterPushdown::Rewrite(unique_ptr<LogicalOperator> op) {
 	D_ASSERT(!combiner.HasFilters());
+	// Only a plain projection may separate a streaming LIMIT from its filter.
+	if (input_mode == InputMode::LIMITED && op->type != LogicalOperatorType::LOGICAL_FILTER &&
+	    op->type != LogicalOperatorType::LOGICAL_CROSS_PRODUCT &&
+	    (op->type != LogicalOperatorType::LOGICAL_PROJECTION ||
+	     std::any_of(op->expressions.begin(), op->expressions.end(), [](const auto &expr) {
+		     return ExpressionBarrier::Required(*expr) || ExpressionBarrier::Contains(*expr);
+	     }))) {
+		input_mode = InputMode::PRESERVE;
+	}
 	if (!BarrierCanPassThrough(op->type)) {
 		// this operator can remove rows - barred expressions must be evaluated on top of it instead of below it
 		auto barrier_expressions = ExtractProtectedFilters();
 		if (!barrier_expressions.empty()) {
-			preserve_input = true;
+			input_mode = InputMode::PRESERVE;
 			auto result = Rewrite(std::move(op));
 			return AddLogicalFilter(std::move(result), std::move(barrier_expressions));
 		}
 	}
 	switch (op->type) {
 	case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY:
-		preserve_input = false;
+		input_mode = InputMode::UNRESTRICTED;
 		return PushdownAggregate(std::move(op));
 	case LogicalOperatorType::LOGICAL_FILTER:
 		return PushdownFilter(std::move(op));
@@ -88,7 +98,7 @@ unique_ptr<LogicalOperator> FilterPushdown::Rewrite(unique_ptr<LogicalOperator> 
 	case LogicalOperatorType::LOGICAL_UNION:
 		return PushdownSetOperation(std::move(op));
 	case LogicalOperatorType::LOGICAL_ORDER_BY:
-		preserve_input = false;
+		input_mode = InputMode::UNRESTRICTED;
 		// we can just push directly through these operations without any rewriting
 		RewriteChild(*op, 0);
 		return op;
@@ -99,7 +109,7 @@ unique_ptr<LogicalOperator> FilterPushdown::Rewrite(unique_ptr<LogicalOperator> 
 	case LogicalOperatorType::LOGICAL_GET:
 		return PushdownGet(std::move(op));
 	case LogicalOperatorType::LOGICAL_LIMIT:
-		preserve_input = true;
+		input_mode = InputMode::LIMITED;
 		return PushdownLimit(std::move(op));
 	case LogicalOperatorType::LOGICAL_WINDOW:
 		return PushdownWindow(std::move(op));

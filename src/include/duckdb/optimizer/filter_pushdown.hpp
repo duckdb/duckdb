@@ -32,7 +32,7 @@ public:
 
 	//! Only a traversal from the root knows that there is no streaming consumer above it.
 	unique_ptr<LogicalOperator> RewriteRoot(unique_ptr<LogicalOperator> op) {
-		preserve_input = false;
+		input_mode = InputMode::UNRESTRICTED;
 		return Rewrite(std::move(op));
 	}
 
@@ -63,6 +63,8 @@ public:
 		unique_ptr<Expression> filter;
 		//! Whether the filter contains a barrier - see ExpressionBarrier
 		bool has_barrier = false;
+		//! Only inferred candidates whose throwing operands are protected by TRY.
+		bool error_contained = false;
 
 		Filter() {
 		}
@@ -85,7 +87,8 @@ private:
 	FilterCombiner combiner;
 	ProjectionMode projection_mode;
 	//! A barrier or streaming limit can observe which pairs reach the original predicate.
-	bool preserve_input = true;
+	enum class InputMode : uint8_t { PRESERVE, LIMITED, UNRESTRICTED };
+	InputMode input_mode = InputMode::PRESERVE;
 	void InferCandidateFilters(LogicalOperator &op, const vector<unique_ptr<Expression>> &predicates);
 	//! Owned by the named later entrypoint; child workers inherit it automatically.
 	optional_ptr<CTEFilterState> cte_state;

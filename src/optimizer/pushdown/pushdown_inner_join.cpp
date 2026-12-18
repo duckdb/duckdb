@@ -19,6 +19,14 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownInnerJoin(unique_ptr<Logical
 		op = PushFiltersIntoDelimJoin(std::move(op));
 		return FinishPushdown(std::move(op));
 	}
+	// Keep inferred TRY filters out of the combiner so their safety proof survives the next join.
+	vector<unique_ptr<Filter>> candidates;
+	for (idx_t i = 0; i < filters.size(); i++) {
+		if (filters[i]->error_contained) {
+			candidates.push_back(std::move(filters[i]));
+			filters.erase_at(i--);
+		}
+	}
 	// inner join: gather all the conditions of the inner join and add to the filter list
 	if (op->type == LogicalOperatorType::LOGICAL_ANY_JOIN) {
 		auto &any_join = join.Cast<LogicalAnyJoin>();
@@ -41,6 +49,9 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownInnerJoin(unique_ptr<Logical
 		}
 	}
 	GenerateFilters();
+	for (auto &candidate : candidates) {
+		filters.push_back(std::move(candidate));
+	}
 
 	auto left_bindings_before = op->children[0]->GetColumnBindings();
 	auto right_bindings_before = op->children[1]->GetColumnBindings();

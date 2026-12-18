@@ -418,6 +418,21 @@ StatisticsPropagator::PropagateWholeScanPredicate(LogicalGet &get, const Express
 		    return nullptr;
 	    });
 	if (changed) {
+		// A successful TRY rewrite alone does not rule out NULL inputs to the comparison.
+		if (folded->GetExpressionType() == ExpressionType::OPERATOR_COALESCE && !folded->CanThrow()) {
+			auto &first = folded->Cast<BoundOperatorExpression>().GetChildrenMutable()[0];
+			if (BoundComparisonExpression::IsComparison(*first)) {
+				auto &comparison = first->Cast<BoundFunctionExpression>();
+				auto left = BoundComparisonExpression::Left(comparison).Copy();
+				auto right = BoundComparisonExpression::Right(comparison).Copy();
+				auto left_stats = PropagateExpression(left);
+				auto right_stats = PropagateExpression(right);
+				if (left_stats && right_stats && !left_stats->CanHaveNull() && !right_stats->CanHaveNull()) {
+					auto replacement = std::move(first);
+					folded = std::move(replacement);
+				}
+			}
+		}
 		propagated.specialization = TryRewriteScanFilter(context, get, filter, columns, std::move(folded), true);
 		propagated.can_skip_evaluation = propagated.specialization && IsRemovable(*propagated.specialization->expr);
 	}

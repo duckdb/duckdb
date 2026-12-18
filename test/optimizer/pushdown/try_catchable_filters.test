@@ -45,6 +45,23 @@ EXPLAIN (FORMAT JSON) SELECT count(*) FROM dates JOIN keys USING(k) WHERE strpti
 ----
 physical_plan	<REGEX>:(?s).*FILTER.*HASH_JOIN.*"Filters": ".*TRY.*
 
+# An inferred TRY can pass the second join. The original expression must still reject a bad match.
+statement ok
+CREATE TABLE more_keys AS SELECT i::INTEGER AS k FROM range(1, 10) t(i);
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT count(*) FROM dates JOIN keys USING(k) JOIN more_keys USING(k)
+WHERE strptime(d, '%Y-%m-%d') > TIMESTAMP '2020-01-27';
+----
+physical_plan	<REGEX>:(?s).*"Filters": [^}]*TRY\(strptime.*
+
+statement error
+SELECT count(*) FROM dates JOIN keys USING(k) JOIN more_keys USING(k)
+WHERE strptime(d, '%Y-%m-%d') > TIMESTAMP '2020-01-27';
+----
+Could not parse string
+
 require json
 
 statement ok

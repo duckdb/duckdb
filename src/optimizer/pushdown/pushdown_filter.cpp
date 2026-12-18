@@ -56,12 +56,22 @@ static unique_ptr<Expression> TryOperand(ClientContext &context, const Expressio
 	if (BoundCastExpression::IsCast(expr)) {
 		auto &cast = expr.Cast<BoundFunctionExpression>();
 		if (BoundCastExpression::HasValidBindData(cast) &&
-		    !BoundCastExpression::CastCanThrow(BoundCastExpression::SourceType(cast), cast.GetReturnType(), true) &&
-		    !BoundCastExpression::Child(cast).CanThrow() &&
 		    !CastFunctionSet::Get(context).CanOverrideDefaultCast(BoundCastExpression::SourceType(cast),
 		                                                          cast.GetReturnType())) {
-			return BoundCastExpression::Create(BoundCastExpression::Child(cast).Copy(), cast.GetReturnType(),
-			                                   BoundCastExpression::GetBoundCast(cast).Copy(), true);
+			auto &child = BoundCastExpression::Child(cast);
+			if (!child.CanThrow() &&
+			    !BoundCastExpression::CastCanThrow(child.GetReturnType(), cast.GetReturnType(), true)) {
+				return BoundCastExpression::Create(child.Copy(), cast.GetReturnType(),
+				                                   BoundCastExpression::GetBoundCast(cast).Copy(), true);
+			}
+			// Preserve the intermediate type and its range check under a widening cast.
+			if (BoundCastExpression::IsCast(child) &&
+			    !BoundCastExpression::CastCanThrow(child.GetReturnType(), cast.GetReturnType(), false)) {
+				if (auto inner = TryOperand(context, child, single_input)) {
+					return BoundCastExpression::Create(std::move(inner), cast.GetReturnType(),
+					                                   BoundCastExpression::GetBoundCast(cast).Copy());
+				}
+			}
 		}
 	}
 	// Only single-input candidates retain failed evaluations for the strict residual.
@@ -153,10 +163,12 @@ static bool HasObservableInput(const LogicalOperator &op,
 		return true;
 	}
 	bool observable = false;
+	// A cross-product key cannot inline a filter predicate into either operand.
+	const bool input_filter = predicates && op.type == LogicalOperatorType::LOGICAL_FILTER;
 	const bool projection = predicates && op.type == LogicalOperatorType::LOGICAL_PROJECTION;
 	LogicalOperatorVisitor::EnumerateExpressions(op, [&](const unique_ptr<Expression> *expr) {
 		observable |= (*expr)->IsVolatile() || (*expr)->HasSubquery() || ExpressionBarrier::Contains(**expr) ||
-		              (!projection && (*expr)->CanThrow());
+		              (!projection && !input_filter && (*expr)->CanThrow());
 	});
 	if (projection) {
 		// TRY_CAST cannot contain errors from an inlined projection. Unrelated outputs are safe.
@@ -170,8 +182,11 @@ static bool HasObservableInput(const LogicalOperator &op,
 			    });
 		}
 	}
-	return observable || std::any_of(op.children.begin(), op.children.end(),
-	                                 [](const auto &child) { return HasObservableInput(*child); });
+	return observable || std::any_of(op.children.begin(), op.children.end(), [&](const auto &child) {
+		       // Only the top projection has the bindings referenced by the pending predicates.
+		       return HasObservableInput(*child,
+		                                 child->type == LogicalOperatorType::LOGICAL_FILTER ? predicates : nullptr);
+	       });
 }
 
 static bool IsCastNullTest(const Expression &expr) {
@@ -186,7 +201,8 @@ static bool IsCastNullTest(const Expression &expr) {
 
 void FilterPushdown::InferCandidateFilters(LogicalOperator &op, const vector<unique_ptr<Expression>> &predicates) {
 	const bool cross_product = op.type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT;
-	if (predicates.empty() || preserve_input || cte_state || optimizer.OptimizerDisabled(OptimizerType::JOIN_ORDER) ||
+	if (predicates.empty() || input_mode == InputMode::PRESERVE || cte_state ||
+	    optimizer.OptimizerDisabled(OptimizerType::JOIN_ORDER) ||
 	    (!cross_product && op.type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
 	     op.type != LogicalOperatorType::LOGICAL_UNNEST)) {
 		return;
@@ -196,9 +212,14 @@ void FilterPushdown::InferCandidateFilters(LogicalOperator &op, const vector<uni
 			return;
 		}
 	}
+	const bool limited = input_mode == InputMode::LIMITED;
+	if (limited && (!cross_product || predicates.size() != 1 ||
+	                predicates[0]->GetExpressionType() != ExpressionType::COMPARE_EQUAL)) {
+		return;
+	}
 	if (cross_product) {
 		for (auto &child : op.children) {
-			if (HasObservableInput(*child, predicates)) {
+			if (HasObservableInput(*child, limited ? nullptr : &predicates)) {
 				return;
 			}
 		}
@@ -227,6 +248,10 @@ void FilterPushdown::InferCandidateFilters(LogicalOperator &op, const vector<uni
 		if (candidate) {
 			auto filter = make_uniq<Filter>(std::move(candidate));
 			filter->ExtractBindings();
+			if (limited && (filter->bindings.size() < 2 || filter->filter->CanThrow())) {
+				return;
+			}
+			filter->error_contained = filter->bindings.size() == 1 && filter->filter->CanThrow();
 			filters.push_back(std::move(filter));
 		}
 	}
@@ -262,17 +287,7 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownFilter(unique_ptr<LogicalOpe
 		}
 	}
 	if (filter.HasProjectionMap()) {
-		if (!filter.expressions.empty()) {
-			return FinishPushdown(std::move(op));
-		}
-		vector<unique_ptr<Expression>> remain_expressions;
-		for (idx_t i = 0; i < filters.size(); i++) {
-			if (!filters[i]->filter->CanThrow() && !filters[i]->filter->IsVolatile()) {
-				continue;
-			}
-			remain_expressions.push_back(std::move(filters[i]->filter));
-			filters.erase_at(i--);
-		}
+		auto remain_expressions = ExtractProtectedFilters(ExpressionBarrier::Required);
 		// Preserve the output layout and the evaluation boundary of unsafe predicates.
 		RewriteChild(*op, 0);
 		return AddLogicalFilter(std::move(op), std::move(remain_expressions));
@@ -280,6 +295,26 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownFilter(unique_ptr<LogicalOpe
 	if (HasConstantBehindVolatile(filter.expressions)) {
 		// the constant may empty the result only after the volatile predicate in front of it was evaluated
 		return FinishPushdown(std::move(op));
+	}
+	// The combiner emits residuals before equalities. Keep the volatile suffix after its original prefix.
+	if (filter.children[0]->type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT && filter.expressions.size() > 1) {
+		auto first = std::find_if(filter.expressions.begin(), filter.expressions.end(),
+		                          [](const auto &expr) { return expr->IsVolatile(); });
+		if (first != filter.expressions.end() &&
+		    std::any_of(filter.expressions.begin(), filter.expressions.end(),
+		                [](const auto &expr) { return !expr->IsVolatile() && expr->CanThrow(); })) {
+			if (input_mode == InputMode::LIMITED &&
+			    std::any_of(first, filter.expressions.end(), [](const auto &expr) { return expr->CanThrow(); })) {
+				input_mode = InputMode::PRESERVE;
+			}
+			vector<unique_ptr<Expression>> prefix;
+			for (auto it = filter.expressions.begin(); it != first; ++it) {
+				prefix.push_back(std::move(*it));
+			}
+			filter.expressions.erase(filter.expressions.begin(), first);
+			filter.children[0] = AddLogicalFilter(std::move(filter.children[0]), std::move(prefix));
+			return FinishPushdown(std::move(op));
+		}
 	}
 	// filter: gather the filters and remove the filter from the set of operations
 	for (auto &expression : filter.expressions) {

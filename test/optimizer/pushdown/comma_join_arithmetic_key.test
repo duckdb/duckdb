@@ -83,14 +83,18 @@ physical_plan	<REGEX>:(?s).*"name": "(STREAMING_)?LIMIT".*"name": "CROSS_PRODUCT
 statement ok
 CREATE SEQUENCE arithmetic_calls;
 
-# Candidate pruning must preserve the input to the volatile residual.
-query II
-EXPLAIN (FORMAT JSON)
+# The volatile residual runs once per matching rank pair.
+query I
 WITH ranked AS MATERIALIZED (SELECT rank() OVER (ORDER BY i) AS rn FROM ranks)
 SELECT count(*) FROM ranked a, ranked b
 WHERE a.rn = b.rn + 1 AND nextval('arithmetic_calls') > 0;
 ----
-physical_plan	<REGEX>:(?s).*"name": "CROSS_PRODUCT".*nextval.*
+19
+
+query I
+SELECT currval('arithmetic_calls');
+----
+19
 
 statement ok
 SET disabled_optimizers='join_filter_pushdown';

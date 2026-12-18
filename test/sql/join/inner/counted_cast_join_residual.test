@@ -68,7 +68,7 @@ SELECT count(*) FROM (SELECT 1 FROM orders o, customers c WHERE o.cust_id = c.id
 ----
 physical_plan	<REGEX>:(?s).*CROSS_PRODUCT.*
 
-# A volatile residual must see the original population of pairs.
+# A volatile residual sees only pairs that satisfy the preceding equality.
 statement ok
 CREATE SEQUENCE calls;
 
@@ -77,7 +77,7 @@ EXPLAIN (FORMAT JSON)
 SELECT count(*) FROM orders o, customers c
 WHERE o.cust_id = c.id::BIGINT AND c.age::INTEGER + o.cust_id + nextval('calls') > 30;
 ----
-physical_plan	<REGEX>:(?s).*CROSS_PRODUCT.*
+physical_plan	<REGEX>:(?s).*HASH_JOIN.*TRY_CAST.*
 
 # Predicate pushdown can split a barred expression into a separate filter.
 query II
