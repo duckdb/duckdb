@@ -1056,6 +1056,29 @@ TEST_CASE("V2 virtual file system: a file system without pipes cannot open or li
 	duckdb_v2_file_listing_destroy(&listing);
 }
 
+TEST_CASE("V2 virtual file system: an append rejected for a pipe is abandoned", "[capi_v2][vfs]") {
+	MemFs mem;
+	EnvFixture fx;
+	mem.files["mem://out/w.csv"] = "x";
+	MemFsOptions options;
+	options.has_pipes = false;
+	options.abort_callback = true;
+	RegisterMemFs(fx.conn, mem, options);
+
+	// The open finds a regular file; the file stat, which an append asks for the end, reports a pipe.
+	mem.report_pipe = true;
+	auto fs = VfsEngineFs(fx.conn);
+	duckdb_v2_file_handle handle = nullptr;
+	duckdb_v2_error_info_handle err = nullptr;
+	REQUIRE(VfsTryOpen(fs, "mem://out/w.csv", {DUCKDB_V2_FILE_FLAG_WRITE, DUCKDB_V2_FILE_FLAG_APPEND}, &handle, &err) !=
+	        DUCKDB_V2_ERROR_NONE);
+	REQUIRE(ErrorTextOf(&err).find("The file stat callback") != std::string::npos);
+	REQUIRE(handle == nullptr);
+	REQUIRE(mem.opens == 1);
+	REQUIRE(mem.aborts == 1);
+	REQUIRE(mem.closes == 0);
+}
+
 TEST_CASE("V2 virtual file system: read_json through a file system without pipes stats no path", "[capi_v2][vfs]") {
 	MemFs mem;
 	EnvFixture fx;

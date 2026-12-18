@@ -343,27 +343,27 @@ protected:
 				// Then what the open was given is what the engine knows about the file.
 				RequireNoPipe(metadata.data, file.path, "The metadata given to the open");
 			}
+			handle->is_seekable = info.is_seekable;
+			handle->is_on_disk = info.is_on_disk;
+			if (!cb.stat) {
+				handle->metadata = reported ? std::move(reported->data) : std::move(metadata.data);
+			}
+			if (flags.OpenForAppending()) {
+				handle->end = NumericCast<idx_t>(GetFileSize(*handle));
+				handle->position = handle->end;
+			}
 		} catch (...) {
 			// The file is open, so it is closed, or for a write abandoned, as any other failed open is.
 			auto error = std::current_exception();
 			try {
-				if (flags.OpenForWriting()) {
+				if (flags.OpenForWriting() || flags.OpenForAppending()) {
 					AbortFileWrite(*handle);
 				} else {
 					handle->Close();
 				}
-			} catch (...) { // NOLINT: the rejection is the error to report
+			} catch (...) { // NOLINT: the error of the open is the one to report
 			}
 			std::rethrow_exception(error);
-		}
-		handle->is_seekable = info.is_seekable;
-		handle->is_on_disk = info.is_on_disk;
-		if (!cb.stat) {
-			handle->metadata = reported ? std::move(reported->data) : std::move(metadata.data);
-		}
-		if (flags.OpenForAppending()) {
-			handle->end = NumericCast<idx_t>(GetFileSize(*handle));
-			handle->position = handle->end;
 		}
 		handle->TryAddLogger(context);
 		DUCKDB_LOG_FILE_SYSTEM_OPEN((*handle));
