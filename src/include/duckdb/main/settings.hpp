@@ -582,7 +582,7 @@ struct AutoCheckpointSkipWalThresholdSetting {
 	static constexpr const char *Name = "auto_checkpoint_skip_wal_threshold";
 	static constexpr const char *Description =
 	    "The estimated WAL write size at which point we will skip writing to the WAL and only checkpoint. Skipping "
-	    "writing to the WAL means concurrent commits are blocked while the checkpoint is happening.";
+	    "writing to the WAL means new transactions and concurrent commits wait while the checkpoint is happening.";
 	static constexpr const char *InputType = "UBIGINT";
 	static constexpr bool IsDebug = false;
 	static constexpr bool IsDeprecated = false;
