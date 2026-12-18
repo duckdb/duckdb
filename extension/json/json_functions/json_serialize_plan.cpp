@@ -31,14 +31,13 @@ struct JsonSerializePlanBindData : public FunctionData {
 	JsonSerializePlanBindData(bool skip_if_null_p, bool skip_if_empty_p, bool skip_if_default_p, bool format_p,
 	                          bool optimize_p, bool resolve_bindings_p)
 	    : skip_if_null(skip_if_null_p), skip_if_empty(skip_if_empty_p), skip_if_default(skip_if_default_p),
-	      format(format_p), optimize(optimize_p),
-	      resolve_bindings(resolve_bindings_p) {
+	      format(format_p), optimize(optimize_p), resolve_bindings(resolve_bindings_p) {
 	}
 
 public:
 	unique_ptr<FunctionData> Copy() const override {
 		return make_uniq<JsonSerializePlanBindData>(skip_if_null, skip_if_empty, skip_if_default, format, optimize,
-		                                           resolve_bindings);
+		                                            resolve_bindings);
 	}
 	bool Equals(const FunctionData &other_p) const override {
 		return true;
@@ -101,7 +100,7 @@ static unique_ptr<FunctionData> JsonSerializePlanBind(BindScalarFunctionInput &i
 		}
 	}
 	return make_uniq<JsonSerializePlanBindData>(skip_if_null, skip_if_empty, skip_if_default, format, optimize,
-		                                           resolve_bindings);
+	                                            resolve_bindings);
 }
 
 static bool OperatorSupportsSerialization(LogicalOperator &op, string &operator_name) {
