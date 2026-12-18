@@ -204,8 +204,8 @@ functions:
       client.
 
       For the context that the open of a file shared between clients receives, such as an attached database (see
-      `[[vfs_info_try_get_context]]`), a file opened through it is bound to the database rather than to the client, so it
-      can outlive the client. Its secrets and settings are still those of the client. The file system itself is still
+      `[[vfs_info_try_get_context]]`), a file opened through it is bound to the database rather than to the client, so
+      it can outlive the client. Its secrets and settings are still those of the client. The file system itself is still
       valid only during the open.
     parameters:
       context:

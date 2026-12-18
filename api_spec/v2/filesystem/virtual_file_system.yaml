@@ -1454,9 +1454,9 @@ functions:
       context: a call through it joins the connection's transaction, or runs in one of its own when there is none. That
       file system is for use outside the connection's queries: a callback of a query on the connection uses the file
       system of the context it receives instead. The open of a file the engine shares between clients, such as an
-      attached database, receives the context of the client that opens it. A file opened through the file system of
-      that context (`[[context_get_file_system]]`) is shared as well. It is bound to the database, not to the client, so
-      it may stay open for as long as the shared file does.
+      attached database, receives the context of the client that opens it. A file opened through the file system of that
+      context (`[[context_get_file_system]]`) is shared as well. It is bound to the database, not to the client, so it
+      may stay open for as long as the shared file does.
 
       An operation that no client performs receives the context of the database, of scope `CONTEXT_SCOPE_INSTANCE` (see
       `[[context_get_scope]]`): one through `[[vfs_info_get_file_system]]`, a claim, the open of a WAL, and every file
