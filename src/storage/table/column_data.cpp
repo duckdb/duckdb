@@ -149,7 +149,7 @@ idx_t ColumnData::ScanSegmentRange(ColumnScanState &state, Vector &result, idx_t
 	const idx_t start_row = state.offset_in_column;
 	if (state.initialized && start_row < count &&
 	    start_row == state.current->GetRowStart() + state.current->GetNode().count) {
-		// the caller is done with the chunk that finished this segment: unpin it before the next one is pinned
+		// the caller is done with the finished segment, so unpin it before pinning the next one
 		ColumnData::InitializeScanWithOffset(state, start_row);
 	}
 	// the overrides of ScanCount also scan the validity and the children, which the checkpoint scans separately
