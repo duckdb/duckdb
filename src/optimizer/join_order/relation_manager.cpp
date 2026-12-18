@@ -736,10 +736,20 @@ bool RelationManager::ExtractJoinRelation(JoinOrderOptimizer &optimizer, Pending
 	auto parent = relation.parent;
 	optional_ptr<LogicalOperator> op = &input_op;
 	vector<reference<LogicalOperator>> unary_filters;
+	struct UnaryProjectionMap {
+		reference<LogicalOperator> op;
+		vector<ColumnBinding> child_bindings;
+	};
+	vector<UnaryProjectionMap> unary_projection_maps;
 	auto has_throwing_predicate = relation.has_throwing_predicate;
 	// pass through single child operators (but never past a non-reorderable op such as a DML node, which
 	// must be preserved as its own relation rather than skipped over and dropped during reconstruction)
 	while (op->children.size() == 1 && !OperatorNeedsRelation(op->type) && !OperatorIsNonReorderable(*op)) {
+		auto projection_map = LogicalOperatorVisitor::GetProjectionMap(*op, 0);
+		if (projection_map && !projection_map->empty()) {
+			// The child optimizer can change the positional input layout of this skipped operator.
+			unary_projection_maps.push_back({*op, op->children[0]->GetColumnBindings()});
+		}
 		if (op->type == LogicalOperatorType::LOGICAL_FILTER) {
 			// Bind positions before optimizing children can change their output layout.
 			// Read-only extraction binds its copies in ExtractEdges instead.
@@ -791,6 +801,15 @@ bool RelationManager::ExtractJoinRelation(JoinOrderOptimizer &optimizer, Pending
 			auto child_optimizer = optimizer.CreateChildOptimizer();
 			OptimizeChild(child_optimizer, *op, child_index, &stats);
 			children_stats.push_back(std::move(stats));
+		}
+		// Remap from the innermost skipped operator outward.
+		for (auto projection_map = unary_projection_maps.rbegin(); projection_map != unary_projection_maps.rend();
+		     projection_map++) {
+			auto &unary_op = projection_map->op.get();
+			auto map = LogicalOperatorVisitor::GetProjectionMap(unary_op, 0);
+			D_ASSERT(map);
+			LogicalOperatorVisitor::RemapProjectionMap(*map, projection_map->child_bindings,
+			                                           unary_op.children[0]->GetColumnBindings());
 		}
 
 		auto combined_stats = CombineNonReorderableStats(*op, children_stats, context);

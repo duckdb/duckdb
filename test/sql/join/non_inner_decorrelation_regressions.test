@@ -325,6 +325,29 @@ ORDER BY o.b;
 1	1	1
 2	NULL	1
 
+# Reordering a non-inner join child must preserve an ancestor filter's projection map.
+statement ok
+CREATE TABLE join_order_projection_map_30520(c0 INTEGER);
+
+statement ok
+INSERT INTO join_order_projection_map_30520 VALUES (1), (2);
+
+query I
+WITH cte AS (SELECT c0 FROM join_order_projection_map_30520)
+SELECT a.c0
+FROM cte AS a
+RIGHT JOIN cte AS b ON EXISTS (SELECT 1)
+INNER JOIN join_order_projection_map_30520 AS t0
+	ON t0.c0 <= b.c0 AND a.c0 IS NOT DISTINCT FROM b.c0
+ORDER BY ALL;
+----
+1
+2
+2
+
+statement ok
+DROP TABLE join_order_projection_map_30520;
+
 # The syntactic right input is not visible from the syntactic left input,
 # even when RIGHT JOIN normalization swaps their planning roles.
 statement error
