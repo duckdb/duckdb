@@ -38,7 +38,18 @@ struct CovarOperation {
 		const double meany = std::isfinite(dy) ? (state.meany + dy / n) : (state.meany + (y / n - state.meany / n));
 
 		//  Schubert and Gertz SSDBM 2018 (4.3)
-		const double C = state.co_moment + dx * (y - meany);
+		const double dy_new = y - meany;
+		double co_moment_increment;
+		if (std::isfinite(dx) && std::isfinite(dy_new)) {
+			co_moment_increment = dx * dy_new;
+		} else if (std::isfinite(x) && std::isfinite(state.meanx) && std::isfinite(y) && std::isfinite(meany)) {
+			const double half_dx = 0.5 * x - 0.5 * state.meanx;
+			const double half_dy = 0.5 * y - 0.5 * meany;
+			co_moment_increment = (4.0 * half_dx) * half_dy;
+		} else {
+			co_moment_increment = dx * dy_new;
+		}
+		const double C = state.co_moment + co_moment_increment;
 
 		state.meanx = meanx;
 		state.meany = meany;
@@ -57,14 +68,30 @@ struct CovarOperation {
 			const auto target_count = static_cast<double>(target.count);
 			const auto source_count = static_cast<double>(source.count);
 			const auto total_count = static_cast<double>(count);
-			const auto meanx = (source_count * source.meanx + target_count * target.meanx) / total_count;
-			const auto meany = (source_count * source.meany + target_count * target.meany) / total_count;
 
 			//  Schubert and Gertz SSDBM 2018, equation 21
-			const auto deltax = target.meanx - source.meanx;
-			const auto deltay = target.meany - source.meany;
-			target.co_moment =
-			    source.co_moment + target.co_moment + deltax * deltay * source_count * target_count / total_count;
+			const auto deltax = source.meanx - target.meanx;
+			const auto deltay = source.meany - target.meany;
+			const auto meanx =
+			    std::isfinite(deltax)
+			        ? std::fma(source_count / total_count, deltax, target.meanx)
+			        : ((target_count / total_count) * target.meanx + (source_count / total_count) * source.meanx);
+			const auto meany =
+			    std::isfinite(deltay)
+			        ? std::fma(source_count / total_count, deltay, target.meany)
+			        : ((target_count / total_count) * target.meany + (source_count / total_count) * source.meany);
+			double combine_increment;
+			if (std::isfinite(deltax) && std::isfinite(deltay)) {
+				combine_increment = deltax * deltay * source_count * target_count / total_count;
+			} else if (std::isfinite(source.meanx) && std::isfinite(target.meanx) && std::isfinite(source.meany) &&
+			           std::isfinite(target.meany)) {
+				const double half_dx = 0.5 * source.meanx - 0.5 * target.meanx;
+				const double half_dy = 0.5 * source.meany - 0.5 * target.meany;
+				combine_increment = (4.0 * half_dx * half_dy) * (source_count * target_count / total_count);
+			} else {
+				combine_increment = deltax * deltay * source_count * target_count / total_count;
+			}
+			target.co_moment = source.co_moment + target.co_moment + combine_increment;
 			target.meanx = meanx;
 			target.meany = meany;
 			target.count = count;

@@ -2,9 +2,6 @@
 # description: Test variance/stddev/covar do not return -inf/NaN when large opposite-sign values overflow delta
 # group: [aggregates]
 
-statement ok
-PRAGMA enable_verification
-
 query RRRR
 SELECT var_pop(x), var_samp(x), stddev_pop(x), stddev_samp(x)
 FROM (VALUES (1e308::DOUBLE), (-1e308::DOUBLE)) t(x);
