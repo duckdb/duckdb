@@ -265,12 +265,16 @@ static LogicalType DeserializePlanReturnType() {
 //! Whether the ColumnBindingResolver ran on the plan
 static bool HasResolvedBindings(const LogicalOperator &op) {
 	bool resolved = false;
+	// an edited document can hold null expressions and children
 	LogicalOperatorVisitor::EnumerateExpressions(op, [&](const unique_ptr<Expression> *expr) {
+		if (!*expr) {
+			return;
+		}
 		ExpressionIterator::VisitExpression<BoundReferenceExpression>(
 		    **expr, [&](const BoundReferenceExpression &) { resolved = true; });
 	});
 	for (auto &child : op.children) {
-		resolved = resolved || HasResolvedBindings(*child);
+		resolved = resolved || (child && HasResolvedBindings(*child));
 	}
 	return resolved;
 }

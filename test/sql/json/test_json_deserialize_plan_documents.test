@@ -161,6 +161,17 @@ SELECT 42;
 ----
 42
 
+# null expressions and children are refused by the exporter
+statement error
+SELECT json_deserialize_plan(json_object('error', false, 'plans', json_array(json_merge_patch(json_extract(json_serialize_plan('SELECT a + 1 FROM t', resolve_bindings := false), '$.plans[0]'), '{"expressions":[null]}'::JSON))));
+----
+Invalid Input Error: json_deserialize_plan: Logical operator expression 0 is null
+
+statement error
+SELECT json_deserialize_plan(json_object('error', false, 'plans', json_array(json_merge_patch(json_extract(json_serialize_plan('SELECT a + 1 FROM t', resolve_bindings := false), '$.plans[0]'), '{"children":[null]}'::JSON))));
+----
+Invalid Input Error: json_deserialize_plan: Logical operator child 0 is null
+
 statement error
 SELECT json_deserialize_plan('{"error":false,"plans":[{"type":"LOGICAL_GET"}]}');
 ----
