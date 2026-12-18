@@ -5,6 +5,7 @@
 #include "duckdb/parser/query_node/merge_query_node.hpp"
 #include "duckdb/parser/query_node/copy_query_node.hpp"
 #include "duckdb/planner/binder.hpp"
+#include "duckdb/planner/trigger_transition.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
 #include "duckdb/parser/query_node/list.hpp"
 #include "duckdb/parser/statement/select_statement.hpp"
@@ -21,6 +22,7 @@ struct BoundCTEData {
 	TableIndex setop_index;
 	shared_ptr<Binder> child_binder;
 	shared_ptr<CTEBindState> cte_bind_state;
+	optional_ptr<TriggerTransition> transition;
 };
 
 static bool IsDMLQueryNode(QueryNodeType t) {
@@ -184,6 +186,14 @@ BoundCTEData Binder::PrepareCTE(const Identifier &ctename, CommonTableExpression
 
 	result.child_binder = Binder::CreateBinder(context, this);
 
+	result.transition = TriggerTransition::PrepareCTE(*global_binder_state, *statement.query_node, result.setop_index);
+	if (result.transition) {
+		// Publish the transition schema now. FinishCTE binds the DML once all readers are known.
+		result.child_binder->bind_context.AddCTEBinding(result.setop_index, BindingAlias(ctename),
+		                                                result.transition->names, result.transition->types);
+		return result;
+	}
+
 	// Add bindings of left side to temporary CTE bindings context
 	// as we are binding a CTE currently, we take precedence over the existing binding.
 	// This implements the CTE shadowing behavior.
@@ -193,6 +203,9 @@ BoundCTEData Binder::PrepareCTE(const Identifier &ctename, CommonTableExpression
 }
 
 BoundStatement Binder::FinishCTE(BoundCTEData &bound_cte, BoundStatement child) {
+	if (bound_cte.transition) {
+		bound_cte.transition->BindColumns(*child.plan);
+	}
 	if (!bound_cte.cte_bind_state->IsBound()) {
 		auto node_type = bound_cte.cte_bind_state->cte_def.type;
 		bool has_side_effects = IsSideEffectingQueryNode(node_type);

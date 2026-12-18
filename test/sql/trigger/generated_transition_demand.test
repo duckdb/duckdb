@@ -1,0 +1,167 @@
+# name: test/sql/trigger/generated_transition_demand.test
+# description: Statement triggers request generated columns only for the row images they read
+# group: [trigger]
+
+require noforcestorage
+
+statement ok
+CREATE TABLE t(x INT, g AS (CAST(x AS TINYINT)), h AS (g + 1));
+
+statement ok
+INSERT INTO t VALUES (1);
+
+statement ok
+CREATE TABLE audit(v INT);
+
+statement ok
+CREATE TRIGGER log_update AFTER UPDATE ON t FOR EACH STATEMENT INSERT INTO audit VALUES (7);
+
+# An unrelated trigger must not introduce a read of g.
+statement ok
+UPDATE t SET x = 500;
+
+query I
+SELECT * FROM audit;
+----
+7
+
+query I
+UPDATE t SET x = 501 RETURNING x;
+----
+501
+
+statement ok
+CREATE TRIGGER log_x AFTER UPDATE ON t REFERENCING OLD TABLE AS o NEW TABLE AS n
+FOR EACH STATEMENT INSERT INTO audit SELECT n.x - o.x FROM n CROSS JOIN o;
+
+statement ok
+CREATE TRIGGER log_count AFTER UPDATE ON t REFERENCING NEW TABLE AS n
+FOR EACH STATEMENT INSERT INTO audit SELECT count(*) FROM n;
+
+# Both images contain an out-of-range value, but only stored inputs are used.
+query I
+UPDATE t SET x = 505 RETURNING x;
+----
+505
+
+query I
+SELECT * FROM audit ORDER BY v;
+----
+1
+4
+7
+7
+7
+
+statement ok
+UPDATE t SET x = 2;
+
+statement ok
+CREATE TRIGGER log_old AFTER UPDATE ON t REFERENCING OLD TABLE AS o
+FOR EACH STATEMENT INSERT INTO audit SELECT h FROM o;
+
+# Reading OLD.h does not request NEW.h.
+statement ok
+UPDATE t SET x = 500;
+
+query I
+SELECT count(*) FROM audit WHERE v = 3;
+----
+1
+
+statement error
+UPDATE t SET x = 1;
+----
+out of range
+
+query I
+SELECT x FROM t;
+----
+500
+
+statement ok
+DROP TRIGGER log_old ON t;
+
+statement ok
+UPDATE t SET x = 2;
+
+# An explicit RETURNING request must still evaluate the generated value.
+statement error
+UPDATE t SET x = 500 RETURNING g;
+----
+out of range
+
+statement ok
+CREATE TRIGGER log_new AFTER UPDATE ON t REFERENCING NEW TABLE AS n
+FOR EACH STATEMENT INSERT INTO audit SELECT h FROM n;
+
+statement error
+UPDATE t SET x = 500 RETURNING x;
+----
+out of range
+
+query I
+SELECT x FROM t;
+----
+2
+
+# Unrequested volatile definitions should not run on either side of UPDATE, or on DELETE.
+statement ok
+CREATE SEQUENCE s;
+
+statement ok
+CREATE TABLE r(i INT, v AS (nextval('s')));
+
+statement ok
+INSERT INTO r VALUES (10);
+
+statement ok
+CREATE TRIGGER ru AFTER UPDATE ON r REFERENCING OLD TABLE AS o NEW TABLE AS n
+FOR EACH STATEMENT INSERT INTO audit SELECT * FROM (SELECT i FROM o UNION ALL SELECT i FROM n);
+
+statement ok
+CREATE TRIGGER rd AFTER DELETE ON r REFERENCING OLD TABLE AS o
+FOR EACH STATEMENT INSERT INTO audit SELECT i FROM o;
+
+query I
+UPDATE r SET i = 11 RETURNING i;
+----
+11
+
+query I
+DELETE FROM r RETURNING i;
+----
+11
+
+query I
+SELECT currval('s');
+----
+1
+
+# A nested statement trigger must keep the original transition alias.
+statement ok
+CREATE TABLE sink(i INT);
+
+statement ok
+CREATE TABLE mirror(i INT);
+
+statement ok
+CREATE TRIGGER copy_sink AFTER INSERT ON sink REFERENCING NEW TABLE AS n
+FOR EACH STATEMENT INSERT INTO mirror SELECT i FROM n;
+
+statement ok
+CREATE TRIGGER copy_generated AFTER UPDATE ON t REFERENCING NEW TABLE AS n
+FOR EACH STATEMENT INSERT INTO sink SELECT g FROM n;
+
+statement ok
+DROP TRIGGER log_new ON t;
+
+query I
+UPDATE t SET x = 5 RETURNING 1;
+----
+1
+
+query I
+SELECT * FROM mirror;
+----
+5
