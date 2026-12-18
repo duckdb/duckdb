@@ -14,8 +14,9 @@ statement ok
 CREATE TABLE fact AS SELECT (i // 134)::INTEGER AS k, (i % 97)::INTEGER AS v FROM range(402000) r(i)
 
 # every query runs with the rule disabled and enabled: the rewritten plan must reproduce the rows of the unmodified plan
+# and also without compressed materialization, which hands the filter a flat key on a build with assertions
 
-foreach disabled 'group_by_top_key' ''
+foreach disabled 'group_by_top_key,compressed_materialization' 'compressed_materialization' 'group_by_top_key' ''
 
 statement ok
 SET disabled_optimizers = {disabled};
