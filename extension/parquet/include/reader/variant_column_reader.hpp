@@ -33,11 +33,14 @@ public:
 	vector<unique_ptr<ColumnReader>> child_readers;
 
 public:
+	void ShareBatch(VariantColumnReader &other);
 	ColumnReader &GetChildReader(idx_t child_idx);
 
 	void InitializeRead(idx_t row_group_idx_p, idx_t row_group_num_rows, const duckdb_parquet::ColumnChunkList &columns,
 	                    TProtocol &protocol_p, ParquetPageDecompressor &decompressor_p) override;
 
+	void Select(ColumnReaderInput &input, Vector &result, const SelectionVector &sel,
+	            idx_t approved_tuple_count) override;
 	idx_t Read(ColumnReaderInput &input, Vector &result) override;
 
 	unique_ptr<BaseStatistics> Stats(idx_t row_group_idx_p, const duckdb_parquet::ColumnChunkList &columns) override;
@@ -50,6 +53,18 @@ public:
 	void RegisterPrefetch(ThriftFileTransport &transport, bool allow_merge) override;
 	void InitializePageIndex(const ParquetRowGroupPageIndex &page_index) override;
 	static bool TypedValueLayoutToType(const LogicalType &typed_value, LogicalType &logical_type);
+
+private:
+	bool HasMatchingBatch(idx_t count) const;
+
+	struct Batch {
+		idx_t group = DConstants::INVALID_INDEX;
+		idx_t offset = 0;
+		Vector values {LogicalType::VARIANT(), 0};
+	};
+	shared_ptr<Batch> batch;
+	idx_t group = 0;
+	idx_t offset = 0;
 
 protected:
 	idx_t metadata_reader_idx;

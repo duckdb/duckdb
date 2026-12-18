@@ -161,7 +161,19 @@ bool VariantColumnData::PushdownShreddedFieldExtract(const StorageIndex &variant
 	return true;
 }
 
+struct VariantScanBatch {
+	idx_t vector_index = DConstants::INVALID_INDEX;
+	idx_t target_count = 0;
+	Vector values {LogicalType::VARIANT(), 0};
+};
+
+struct VariantExtractState : SegmentScanState {
+	optional_ptr<SegmentNode<RowGroup>> row_group;
+	shared_ptr<VariantScanBatch> batch;
+};
+
 void VariantColumnData::CreateScanStates(ColumnScanState &state) {
+	state.scan_state.reset();
 	//! Re-initialize the scan state, since VARIANT can have a different shape for every RowGroup
 	state.child_states.clear();
 
@@ -187,6 +199,31 @@ void VariantColumnData::CreateScanStates(ColumnScanState &state) {
 		}
 		state.child_states[2].Initialize(state.context, shredded_column->type, state.scan_options);
 	}
+	if (HasParent() || !state.parent || !state.storage_index.IsPushdownExtract()) {
+		return;
+	}
+	// Only fallback extracts of the same top-level column share a batch in this row group.
+	auto extract = make_uniq<VariantExtractState>();
+	extract->row_group = state.parent->GetRowGroup();
+	for (auto &other : state.parent->column_scans) {
+		if (&other == &state) {
+			break;
+		}
+		if (!other.scan_state || !other.storage_index.IsPushdownExtract() ||
+		    other.storage_index.GetPrimaryIndex() != state.storage_index.GetPrimaryIndex()) {
+			continue;
+		}
+		auto &previous = other.scan_state->Cast<VariantExtractState>();
+		if (previous.row_group != extract->row_group) {
+			continue;
+		}
+		if (!previous.batch) {
+			previous.batch = make_shared_ptr<VariantScanBatch>();
+		}
+		extract->batch = previous.batch;
+		break;
+	}
+	state.scan_state = std::move(extract);
 }
 
 idx_t VariantColumnData::GetMaxEntry() {
@@ -240,10 +277,10 @@ Vector VariantColumnData::CreateUnshreddingIntermediate(idx_t count) const {
 	return intermediate;
 }
 
-idx_t VariantColumnData::ScanWithCallback(
-    ColumnScanState &state, Vector &result, idx_t target_count,
-    const std::function<idx_t(ColumnData &column, ColumnScanState &child_state, Vector &target_vector, idx_t count)>
-        &callback) const {
+idx_t VariantColumnData::ScanWithCallback(ColumnScanState &state, Vector &result, idx_t target_count,
+                                          const std::function<idx_t(ColumnData &column, ColumnScanState &child_state,
+                                                                    Vector &target_vector, idx_t count)> &callback,
+                                          optional_idx vector_index) {
 	if (state.storage_index.IsPushdownExtract()) {
 		if (IsShredded() && state.child_states[2].storage_index.IsPushdownExtract()) {
 			//! Then we can do the unshredding on the extracted data, rather than falling back to unshredding+extracting
@@ -263,23 +300,39 @@ idx_t VariantColumnData::ScanWithCallback(
 			return res;
 		}
 		//! Fall back to unshredding
-		Vector intermediate(LogicalType::VARIANT(), target_count);
 		idx_t scan_count;
-		if (IsShredded()) {
-			auto unshredding_intermediate = CreateUnshreddingIntermediate(target_count);
-			auto &child_vectors = StructVector::GetEntries(unshredding_intermediate);
-
-			callback(*sub_columns[0], state.child_states[1], child_vectors[0], target_count);
-			callback(*sub_columns[1], state.child_states[2], child_vectors[1], target_count);
-			scan_count = callback(*validity, state.child_states[0], unshredding_intermediate, target_count);
-
-			FlatVector::SetSize(unshredding_intermediate, count_t(scan_count));
-			intermediate.Shred(unshredding_intermediate, scan_count);
-		} else {
-			scan_count = callback(*validity, state.child_states[0], intermediate, target_count);
-			callback(*sub_columns[0], state.child_states[1], intermediate, target_count);
+		optional_ptr<VariantScanBatch> batch;
+		if (vector_index.IsValid() && state.scan_state) {
+			batch = state.scan_state->Cast<VariantExtractState>().batch.get();
 		}
+		const bool cache_hit =
+		    batch && batch->vector_index == vector_index.GetIndex() && batch->target_count == target_count;
+		auto intermediate = cache_hit ? Vector::Ref(batch->values) : Vector(LogicalType::VARIANT(), target_count);
+		if (cache_hit) {
+			scan_count = intermediate.size();
+			Skip(state, scan_count);
+		} else {
+			if (IsShredded()) {
+				auto unshredding_intermediate = CreateUnshreddingIntermediate(target_count);
+				auto &child_vectors = StructVector::GetEntries(unshredding_intermediate);
 
+				callback(*sub_columns[0], state.child_states[1], child_vectors[0], target_count);
+				callback(*sub_columns[1], state.child_states[2], child_vectors[1], target_count);
+				scan_count = callback(*validity, state.child_states[0], unshredding_intermediate, target_count);
+
+				FlatVector::SetSize(unshredding_intermediate, count_t(scan_count));
+				intermediate.Shred(unshredding_intermediate, scan_count);
+			} else {
+				scan_count = callback(*validity, state.child_states[0], intermediate, target_count);
+				callback(*sub_columns[0], state.child_states[1], intermediate, target_count);
+			}
+
+			if (batch) {
+				batch->vector_index = vector_index.GetIndex();
+				batch->target_count = target_count;
+				batch->values.Reference(intermediate);
+			}
+		}
 		Vector extract_intermediate(LogicalType::VARIANT(), target_count);
 		vector<VariantPathComponent> components;
 		reference<const StorageIndex> path_iter(state.storage_index.GetChildIndex(0));
@@ -331,10 +384,12 @@ idx_t VariantColumnData::ScanWithCallback(
 
 idx_t VariantColumnData::Scan(TransactionData transaction, idx_t vector_index, ColumnScanState &state, Vector &result,
                               idx_t target_count) {
-	return ScanWithCallback(state, result, target_count,
-	                        [&](ColumnData &col, ColumnScanState &child_state, Vector &target_vector, idx_t count) {
-		                        return col.Scan(transaction, vector_index, child_state, target_vector, count);
-	                        });
+	return ScanWithCallback(
+	    state, result, target_count,
+	    [&](ColumnData &col, ColumnScanState &child_state, Vector &target_vector, idx_t count) {
+		    return col.Scan(transaction, vector_index, child_state, target_vector, count);
+	    },
+	    vector_index);
 }
 
 idx_t VariantColumnData::ScanCount(ColumnScanState &state, Vector &result, idx_t count, idx_t result_offset) {
