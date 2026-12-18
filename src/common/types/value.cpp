@@ -43,10 +43,11 @@
 
 namespace duckdb {
 
-//! Whether a value of this type keeps raw bytes in its string instead of text: a BIGNUM or a wide DECIMAL
+//! Whether a value of this type keeps raw bytes in its string instead of text: a BIGNUM, a BIT or a wide DECIMAL
 static bool StoresBytesAsString(const LogicalType &type) {
 	return type.InternalType() == PhysicalType::VARCHAR &&
-	       (type.id() == LogicalTypeId::BIGNUM || type.id() == LogicalTypeId::DECIMAL);
+	       (type.id() == LogicalTypeId::BIGNUM || type.id() == LogicalTypeId::DECIMAL ||
+	        type.id() == LogicalTypeId::BIT);
 }
 
 //===--------------------------------------------------------------------===//
