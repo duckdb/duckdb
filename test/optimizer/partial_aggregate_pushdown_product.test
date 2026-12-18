@@ -1,0 +1,62 @@
+# name: test/optimizer/partial_aggregate_pushdown_product.test
+# description: Issue #30222 - product() is not pushed below a join, where overflow to inf combined with 0 gives NaN
+# group: [optimizer]
+
+statement ok
+CREATE TABLE dl AS
+SELECT (i % 150)::INTEGER AS k, (i % 150 % 4)::INTEGER AS g
+FROM range(6000) t(i)
+WHERE i % 150 <> 75;
+
+statement ok
+CREATE TABLE dv AS
+SELECT (i % 150)::INTEGER AS k, (i % 150 % 7)::BIGINT AS n
+FROM range(6000) t(i);
+
+# the same join and grouping takes the double-eager rewrite for sum
+query II
+EXPLAIN
+SELECT g, sum(n) FROM dl JOIN dv USING (k) GROUP BY g
+----
+physical_plan	<REGEX>:.*combine_aggr.*
+
+# but not for product
+query II
+EXPLAIN
+SELECT g, product(n) FROM dl JOIN dv USING (k) GROUP BY g
+----
+physical_plan	<!REGEX>:.*combine_aggr.*
+
+# product() result should be 0.0 (not NaN) when partial states contain 0
+query IR
+SELECT g, product(n) FROM dl JOIN dv USING (k) GROUP BY g ORDER BY g;
+----
+0	0.0
+1	0.0
+2	0.0
+3	0.0
+
+# one more group column takes the one-sided rewrite; each nonzero key's own product (2^1100) overflows
+statement ok
+CREATE TABLE f AS SELECT (i % 14)::INTEGER AS k, (CASE WHEN i % 7 = 0 THEN 0 ELSE 2 END)::DOUBLE AS n FROM range(15400) t(i);
+
+statement ok
+CREATE TABLE d AS SELECT k::INTEGER AS k, (k % 2)::INTEGER AS g, h::INTEGER AS h FROM range(14) t1(k), range(2) t2(h);
+
+query II
+EXPLAIN SELECT g, h, sum(n) FROM f JOIN d USING (k) GROUP BY g, h
+----
+physical_plan	<REGEX>:.*combine_aggr.*
+
+query II
+EXPLAIN SELECT g, h, product(n) FROM f JOIN d USING (k) GROUP BY g, h
+----
+physical_plan	<!REGEX>:.*combine_aggr.*
+
+query IIR
+SELECT g, h, product(n) FROM f JOIN d USING (k) GROUP BY g, h ORDER BY ALL
+----
+0	0	0.0
+0	1	0.0
+1	0	0.0
+1	1	0.0
