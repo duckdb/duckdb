@@ -380,6 +380,215 @@ SELECT n FROM dst_deep.v_branch;
 ----
 106
 
+# a WITH macro body binds where the macro is called, so its references see the qualifiers of every call site
+statement ok
+ATTACH ':memory:' AS dbm;
+
+statement ok
+CREATE SCHEMA dbm.frontier;
+
+statement ok
+CREATE TABLE dbm.frontier.t AS SELECT 99 AS n;
+
+statement ok
+CREATE SCHEMA dbm.recurring;
+
+statement ok
+CREATE TABLE dbm.recurring.t AS SELECT 100 AS v;
+
+# a table macro called in a branch
+query I
+WITH RECURSIVE
+	MACRO m() AS TABLE (SELECT n FROM dbm.frontier.t),
+	t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT 1, 7)
+		BRANCH 1: (SELECT 0, n FROM m())
+	)
+SELECT n FROM t;
+----
+99
+
+statement ok
+CREATE VIEW dbm.v_branch AS
+WITH RECURSIVE
+	MACRO m() AS TABLE (SELECT n FROM dbm.frontier.t),
+	t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT 1, 7)
+		BRANCH 1: (SELECT 0, n FROM m())
+	)
+SELECT n FROM t;
+
+query I
+SELECT * FROM dbm.v_branch;
+----
+99
+
+# called in the seed, where the frontier guard would reject frontier.t
+query I
+WITH RECURSIVE
+	MACRO m() AS TABLE (SELECT n FROM dbm.frontier.t),
+	t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT 1, n FROM m())
+		BRANCH 1: (SELECT 0, n FROM t)
+	)
+SELECT n FROM t;
+----
+99
+
+statement ok
+CREATE VIEW dbm.v_seed AS
+WITH RECURSIVE
+	MACRO m() AS TABLE (SELECT n FROM dbm.frontier.t),
+	t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT 1, n FROM m())
+		BRANCH 1: (SELECT 0, n FROM t)
+	)
+SELECT n FROM t;
+
+query I
+SELECT * FROM dbm.v_seed;
+----
+99
+
+# called in the recursive member of a USING KEY CTE
+query II
+WITH RECURSIVE
+	MACRO m() AS TABLE (SELECT max(v) AS x FROM dbm.recurring.t),
+	t(k, v) USING KEY (k) AS (
+		SELECT 1, 0
+		UNION
+		SELECT k + 1, x FROM t, m() WHERE k < 2
+	)
+SELECT k, v FROM t ORDER BY k;
+----
+1	0
+2	100
+
+statement ok
+CREATE VIEW dbm.v_key AS
+WITH RECURSIVE
+	MACRO m() AS TABLE (SELECT max(v) AS x FROM dbm.recurring.t),
+	t(k, v) USING KEY (k) AS (
+		SELECT 1, 0
+		UNION
+		SELECT k + 1, x FROM t, m() WHERE k < 2
+	)
+SELECT k, v FROM t ORDER BY k;
+
+query II
+SELECT * FROM dbm.v_key;
+----
+1	0
+2	100
+
+# a scalar macro
+query I
+WITH RECURSIVE
+	MACRO s() AS (SELECT max(n) FROM dbm.frontier.t),
+	t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT 1, 7)
+		BRANCH 1: (SELECT 0, s() FROM t)
+	)
+SELECT n FROM t;
+----
+99
+
+statement ok
+CREATE VIEW dbm.v_scalar AS
+WITH RECURSIVE
+	MACRO s() AS (SELECT max(n) FROM dbm.frontier.t),
+	t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT 1, 7)
+		BRANCH 1: (SELECT 0, s() FROM t)
+	)
+SELECT n FROM t;
+
+query I
+SELECT * FROM dbm.v_scalar;
+----
+99
+
+# a macro called through another macro
+query I
+WITH RECURSIVE
+	MACRO inner_m() AS TABLE (SELECT n FROM dbm.frontier.t),
+	MACRO outer_m() AS TABLE (SELECT n FROM inner_m()),
+	t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT 1, 7)
+		BRANCH 1: (SELECT 0, n FROM outer_m())
+	)
+SELECT n FROM t;
+----
+99
+
+statement ok
+CREATE VIEW dbm.v_transitive AS
+WITH RECURSIVE
+	MACRO inner_m() AS TABLE (SELECT n FROM dbm.frontier.t),
+	MACRO outer_m() AS TABLE (SELECT n FROM inner_m()),
+	t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT 1, 7)
+		BRANCH 1: (SELECT 0, n FROM outer_m())
+	)
+SELECT n FROM t;
+
+query I
+SELECT * FROM dbm.v_transitive;
+----
+99
+
+# a macro defined inside the branch
+query I
+WITH RECURSIVE
+	t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT 1, 7)
+		BRANCH 1: (WITH MACRO m() AS TABLE (SELECT n FROM dbm.frontier.t) SELECT 0, n FROM m())
+	)
+SELECT n FROM t;
+----
+99
+
+statement ok
+CREATE VIEW dbm.v_inbranch AS
+WITH RECURSIVE
+	t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT 1, 7)
+		BRANCH 1: (WITH MACRO m() AS TABLE (SELECT n FROM dbm.frontier.t) SELECT 0, n FROM m())
+	)
+SELECT n FROM t;
+
+query I
+SELECT * FROM dbm.v_inbranch;
+----
+99
+
+# a macro called only outside every qualifier scope is stripped as without the trampoline
+statement ok
+CREATE VIEW dbm.v_outside AS
+WITH RECURSIVE
+	MACRO m() AS TABLE (SELECT n FROM dbm.frontier.t),
+	t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT 1, 7)
+		BRANCH 1: (SELECT 0, n FROM t)
+	)
+(SELECT n FROM t) UNION ALL (SELECT n FROM m());
+
+query I
+SELECT n FROM dbm.v_outside ORDER BY n;
+----
+7
+99
+
+query I
+SELECT sql FROM duckdb_views() WHERE database_name = 'dbm' AND view_name = 'v_outside';
+----
+CREATE VIEW v_outside AS WITH RECURSIVE MACRO m() AS TABLE (SELECT n FROM frontier.t), t (b, n) USING TRAMPOLINE (b) AS ((SELECT 1, 7) BRANCH 1: (SELECT 0, n FROM t)) (SELECT n FROM t) UNION ALL (SELECT n FROM m());
+
+query I
+SELECT sql FROM duckdb_views() WHERE database_name = 'dbm' AND view_name = 'v_branch';
+----
+CREATE VIEW v_branch AS WITH RECURSIVE MACRO m() AS TABLE (SELECT n FROM dbm.frontier.t), t (b, n) USING TRAMPOLINE (b) AS ((SELECT 1, 7) BRANCH 1: (SELECT 0, n FROM m())) SELECT n FROM t;
+
 # a persistent view survives DETACH and re-ATTACH
 require skip_reload
 
@@ -479,3 +688,35 @@ SELECT n FROM t ORDER BY n;
 ----
 99
 99
+
+# a WITH macro called in a branch of a view in a database attached as frontier: its two-part frontier.t is the
+# frontier there, as in the direct query
+query I
+WITH RECURSIVE
+	MACRO m() AS TABLE (SELECT count(*)::INT AS c FROM frontier.t),
+	t(b, n) USING TRAMPOLINE (b) AS (
+		(VALUES (1, 10), (2, 20))
+		BRANCH 1: (SELECT 0, c FROM t, m())
+		BRANCH 2: (SELECT 0, n FROM t)
+	)
+SELECT n FROM t ORDER BY n;
+----
+2
+20
+
+statement ok
+CREATE VIEW frontier.v_macro AS
+WITH RECURSIVE
+	MACRO m() AS TABLE (SELECT count(*)::INT AS c FROM frontier.t),
+	t(b, n) USING TRAMPOLINE (b) AS (
+		(VALUES (1, 10), (2, 20))
+		BRANCH 1: (SELECT 0, c FROM t, m())
+		BRANCH 2: (SELECT 0, n FROM t)
+	)
+SELECT n FROM t;
+
+query I
+SELECT n FROM frontier.v_macro ORDER BY n;
+----
+2
+20
