@@ -156,3 +156,41 @@ statement error
 SELECT list_transform(l, lambda x: CAST('bad' AS INTEGER) > 0 AND x > 0) FROM lists;
 ----
 Could not convert string 'bad' to INT32
+
+# an expression with side effects that is always NULL stays in a coalesce: every evaluation advances the sequence
+statement ok
+CREATE SEQUENCE seq;
+
+query I
+SELECT coalesce(invoke(lambda x: NULL::BIGINT, nextval('seq')), 7) FROM range(3);
+----
+7
+7
+7
+
+query I
+SELECT nextval('seq');
+----
+4
+
+query I
+SELECT list_transform([1, 2, 3], lambda x: coalesce(CASE WHEN nextval('seq') > 0 THEN NULL::BIGINT END, x));
+----
+[1, 2, 3]
+
+query I
+SELECT nextval('seq');
+----
+8
+
+query I
+SELECT coalesce(CASE WHEN nextval('seq') > 0 THEN NULL::BIGINT END, i) FROM range(3) t(i);
+----
+0
+1
+2
+
+query I
+SELECT nextval('seq');
+----
+12

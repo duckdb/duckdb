@@ -64,8 +64,8 @@ unique_ptr<BaseStatistics> StatisticsPropagator::PropagateExpression(BoundOperat
 			D_ASSERT(child_stats[i]);
 			if (!child_stats[i]->CanHaveNoNull()) {
 				// this child is always NULL, we can remove it from the coalesce
-				// UNLESS there is only one node remaining
-				if (expr.GetChildren().size() > 1) {
+				// UNLESS there is only one node remaining, or evaluating it has side effects
+				if (expr.GetChildren().size() > 1 && !expr.GetChildren()[i]->IsVolatile()) {
 					expr.GetChildrenMutable().erase_at(i);
 					child_stats.erase_at(i);
 					i--;
