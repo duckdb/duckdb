@@ -195,3 +195,24 @@ FROM read_duckdb(['{TEST_DIR}/read_duckdb_stats_nocase.db', '{TEST_DIR}/read_duc
 LIMIT 1;
 ----
 NULL	1
+
+# A partial vector samples only its prefix. The middle file has bounds but no sampled values.
+require exact_vector_size 2048
+
+statement ok
+ATTACH '{TEST_DIR}/read_duckdb_stats_unsampled.db' AS unsampled;
+CREATE TABLE unsampled.items AS
+SELECT CASE WHEN i < 300 THEN NULL WHEN i % 2 = 0 THEN 'A' ELSE 'Z' END AS g FROM range(1000) r(i);
+DETACH unsampled;
+
+# Neither the earlier nor the later sketch can describe the whole scan.
+query ITT
+SELECT s.approx_unique, s.min, s.max
+FROM (
+  SELECT stats(g) AS s
+  FROM read_duckdb(['{TEST_DIR}/read_duckdb_stats.db', '{TEST_DIR}/read_duckdb_stats_unsampled.db',
+                    '{TEST_DIR}/read_duckdb_stats_disjoint.db'], union_by_name=true)
+  LIMIT 1
+);
+----
+NULL	A	Z

@@ -3,6 +3,7 @@
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
 #include "duckdb/logging/log_manager.hpp"
+#include "duckdb/common/mutex.hpp"
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
 #include "duckdb/common/multi_file/multi_file_function.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
@@ -75,16 +76,35 @@ struct DuckDBReadBindData : TableFunctionData {
 	unique_ptr<DuckDBFileReaderOptions> options;
 	optional_idx initial_file_cardinality;
 
-	//! Reuse only successful merges for this bind. Pruning replaces the file list.
-	weak_ptr<MultiFileList> statistics_files;
-	unordered_map<idx_t, unique_ptr<BaseStatistics>> column_statistics;
-
 	unique_ptr<FunctionData> Copy() const override {
 		auto result = make_uniq<DuckDBReadBindData>();
 		result->options = make_uniq<DuckDBFileReaderOptions>(*options);
 		result->initial_file_cardinality = initial_file_cardinality;
 		return std::move(result);
 	}
+
+	unique_ptr<BaseStatistics> GetCachedStatistics(const shared_ptr<MultiFileList> &files, idx_t column) const {
+		annotated_lock_guard<annotated_mutex> guard(statistics_lock);
+		if (statistics_files.lock() != files) {
+			column_statistics.clear();
+			statistics_files = files;
+		}
+		auto entry = column_statistics.find(column);
+		return entry == column_statistics.end() ? nullptr : entry->second->ToUnique();
+	}
+
+	void CacheStatistics(const shared_ptr<MultiFileList> &files, idx_t column, const BaseStatistics &stats) const {
+		annotated_lock_guard<annotated_mutex> guard(statistics_lock);
+		// Pruning may have replaced the file list while the statistics were being merged.
+		if (statistics_files.lock() == files) {
+			column_statistics.emplace(column, stats.ToUnique());
+		}
+	}
+
+private:
+	mutable annotated_mutex statistics_lock;
+	mutable weak_ptr<MultiFileList> statistics_files DUCKDB_GUARDED_BY(statistics_lock);
+	mutable unordered_map<idx_t, unique_ptr<BaseStatistics>> column_statistics DUCKDB_GUARDED_BY(statistics_lock);
 };
 
 struct AttachedDatabaseWrapper {
@@ -713,19 +733,15 @@ static unique_ptr<BaseStatistics> DuckDBScanStatistics(ClientContext &context, T
 		return get_stats(context, input);
 	}
 
-	auto &bind = data.bind_data->Cast<DuckDBReadBindData>();
-	if (bind.statistics_files.lock() != data.file_list) {
-		bind.column_statistics.clear();
-		bind.statistics_files = data.file_list;
-	}
+	const auto &bind = data.bind_data->Cast<DuckDBReadBindData>();
 	auto index = column.GetPrimaryIndex();
-	auto entry = bind.column_statistics.find(index);
-	if (entry != bind.column_statistics.end()) {
-		return entry->second->ToUnique();
+	auto cached = bind.GetCachedStatistics(data.file_list, index);
+	if (cached) {
+		return cached;
 	}
 	auto stats = get_stats(context, input);
 	if (stats) {
-		bind.column_statistics.emplace(index, stats->ToUnique());
+		bind.CacheStatistics(data.file_list, index, *stats);
 	}
 	return stats;
 }
