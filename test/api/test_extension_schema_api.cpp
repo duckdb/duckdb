@@ -537,6 +537,7 @@ TEST_CASE("Test concurrent extension loads adding overloads to one macro", "[api
 		loading = false;
 		reader.join();
 		INFO("iteration " << iteration << (used_before ? ", built-in used before" : ""));
+		INFO("errors: " << StringUtil::Join(errors, "; "));
 		REQUIRE(errors.empty());
 
 		auto result = con.Query("SELECT list_append([1], 2), list_append([1], 2, 3), list_append([1], 2, 3, 4), "

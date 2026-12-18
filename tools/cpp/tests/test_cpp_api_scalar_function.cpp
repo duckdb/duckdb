@@ -1161,8 +1161,9 @@ void WideDecimalResolveTypes(ScalarFunction::ResolveTypesInput &input) {
 
 void AllNullExec(ScalarFunction::ExecInput &input) {
 	auto result = input.GetResult();
+	auto validity = result.GetValidityMutable();
 	for (idx_t i = 0; i < input.GetRowCount(); i++) {
-		result.SetNull(i);
+		validity.SetInvalid(i);
 	}
 }
 

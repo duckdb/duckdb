@@ -103,7 +103,8 @@ unique_ptr<CatalogEntry> MacroCatalogEntry::AddOverloads(AddMacroOverloadsInfo &
 		}
 		for (auto &registered : new_info.macros) {
 			if (registered->MatchesSignature(signature)) {
-				throw CatalogException("Macro \"%s\" already has an overload with the same parameter types", name);
+				throw CatalogException("Macro \"%s\" already has an overload with the same parameter types",
+				                       name.GetIdentifierName());
 			}
 		}
 		new_info.macros.push_back(macro->Copy());
