@@ -644,6 +644,10 @@ struct DecimalCastData {
 	bool round_set;
 	//! If the result should be rounded
 	bool should_round;
+	//! Whether a decimal digit was dropped because the store type could not hold it
+	bool dropped_set;
+	//! If that first dropped decimal digit rounds up (>= 5)
+	bool dropped_rounds_up;
 	//! Only set when ALLOW_EXPONENT is enabled
 	uint32_t excessive_decimals;
 	ExponentType exponent_type;
@@ -668,8 +672,8 @@ struct DecimalCastOperation {
 			// leading zero's don't count towards the digit count
 			return true;
 		}
-		if (state.digit_count == state.width - state.scale) {
-			// width of decimal type is exceeded!
+		if (state.digit_count == DecimalWidth<typename T::StoreType>::max) {
+			// the store type cannot hold more digits
 			return false;
 		}
 		state.digit_count++;
@@ -723,43 +727,32 @@ struct DecimalCastOperation {
 			D_ASSERT(exponent >= 0);
 		} else if (exponent < 0) {
 			state.exponent_type = ExponentType::NEGATIVE;
+			// the exponent moves the digits behind the decimal point
+			const auto decimal_count = uint64_t(state.decimal_count) + uint64_t(-int64_t(exponent));
+			state.decimal_count =
+			    UnsafeNumericCast<uint32_t>(MinValue<uint64_t>(decimal_count, NumericLimits<uint32_t>::Maximum()));
+			return Finalize<T, NEGATIVE>(state);
 		}
 		if (!Finalize<T, NEGATIVE>(state)) {
 			return false;
 		}
-		if (exponent < 0) {
-			bool round_up = false;
-			for (idx_t i = 0; i < idx_t(-int64_t(exponent)); i++) {
-				auto mod = state.result % 10;
-				round_up = NEGATIVE ? mod <= -5 : mod >= 5;
-				state.result /= 10;
-				if (state.result == 0 && mod == 0) {
-					break;
-				}
-			}
-			if (round_up) {
-				RoundUpResult<T, NEGATIVE>(state);
-			}
-			return true;
-		} else {
-			// positive exponent: append 0's
-			if (state.result != 0) {
-				for (idx_t i = 0; i < idx_t(exponent); i++) {
-					if (NEGATIVE) {
-						if (state.result < DecimalCastLimits<typename T::StoreType>::MinimumDiv10) {
-							return false;
-						}
-					} else {
-						if (state.result > DecimalCastLimits<typename T::StoreType>::MaximumDiv10) {
-							return false;
-						}
+		// positive exponent: append 0's
+		if (state.result != 0) {
+			for (idx_t i = 0; i < idx_t(exponent); i++) {
+				if (NEGATIVE) {
+					if (state.result < DecimalCastLimits<typename T::StoreType>::MinimumDiv10) {
+						return false;
 					}
-					state.result *= 10;
+				} else {
+					if (state.result > DecimalCastLimits<typename T::StoreType>::MaximumDiv10) {
+						return false;
+					}
 				}
+				state.result *= 10;
 			}
-			// decimals moved before the decimal point by the exponent do not count towards the digit count
-			return WithinLimit<T, NEGATIVE>(state);
 		}
+		// decimals moved before the decimal point by the exponent do not count towards the digit count
+		return WithinLimit<T, NEGATIVE>(state);
 	}
 
 	template <class T, bool NEGATIVE, bool ALLOW_EXPONENT>
@@ -784,6 +777,11 @@ struct DecimalCastOperation {
 		//! But we don't want to overflow, so we prevent overflowing the result with this check
 		if (NEGATIVE ? state.result <= DecimalCastLimits<typename T::StoreType>::MinimumDiv10
 		             : state.result >= DecimalCastLimits<typename T::StoreType>::MaximumDiv10) {
+			if (!state.dropped_set) {
+				// an exponent can make the first dropped digit the rounding digit
+				state.dropped_set = true;
+				state.dropped_rounds_up = digit >= 5;
+			}
 			return true;
 		}
 		state.decimal_count++;
@@ -800,12 +798,17 @@ struct DecimalCastOperation {
 		D_ASSERT(state.excessive_decimals);
 		bool round_up = false;
 		for (idx_t i = 0; i < state.excessive_decimals; i++) {
+			if (state.result == 0) {
+				// the remaining digits are all 0
+				round_up = false;
+				break;
+			}
 			auto mod = state.result % 10;
 			round_up = NEGATIVE ? mod <= -5 : mod >= 5;
 			state.result /= static_cast<typename T::StoreType>(10.0);
 		}
 		//! Only round up when exponents are involved
-		if (state.exponent_type == ExponentType::POSITIVE && round_up) {
+		if (state.exponent_type != ExponentType::NONE && round_up) {
 			RoundUpResult<T, NEGATIVE>(state);
 		}
 		D_ASSERT(state.decimal_count > state.scale);
@@ -816,20 +819,32 @@ struct DecimalCastOperation {
 	template <class T, bool NEGATIVE>
 	static bool Finalize(T &state) {
 		if (state.exponent_type != ExponentType::POSITIVE && state.decimal_count > state.scale) {
-			//! Did not encounter an exponent, but ALLOW_EXPONENT was on
+			//! No positive exponent consumed the decimals beyond the scale
 			state.excessive_decimals = state.decimal_count - state.scale;
 		}
-		if (state.excessive_decimals && !TruncateExcessiveDecimals<T, NEGATIVE>(state)) {
-			return false;
+		if (state.excessive_decimals) {
+			if (!TruncateExcessiveDecimals<T, NEGATIVE>(state)) {
+				return false;
+			}
+		} else if (state.exponent_type != ExponentType::NONE && state.dropped_rounds_up) {
+			// the first dropped digit decides the rounding
+			RoundUpResult<T, NEGATIVE>(state);
 		}
 		if (state.exponent_type == ExponentType::NONE && state.round_set && state.should_round) {
 			RoundUpResult<T, NEGATIVE>(state);
 		}
 		//  if we have not gotten exactly "scale" decimals, we need to multiply the result
 		//  e.g. if we have a string "1.0" that is cast to a DECIMAL(9,3), the value needs to be 1000
-		//  but we have only gotten the value "10" so far, so we multiply by 1000
-		for (uint32_t i = state.decimal_count; i < state.scale; i++) {
-			state.result *= 10;
+		//  but we have only gotten the value "10" so far, so we multiply by 100
+		if (state.decimal_count < state.scale) {
+			// result * 10^missing is within the width only if |result| < 10^(width - missing)
+			using POWERS = typename DecimalCastTraits<typename T::StoreType>::POWERS_OF_TEN_CLASS;
+			const auto missing = state.scale - state.decimal_count;
+			const auto limit = POWERS::POWERS_OF_TEN[state.width - missing];
+			if (NEGATIVE ? state.result <= -limit : state.result >= limit) {
+				return false;
+			}
+			state.result *= static_cast<typename T::StoreType>(POWERS::POWERS_OF_TEN[missing]);
 		}
 		return WithinLimit<T, NEGATIVE>(state);
 	}
@@ -863,6 +878,8 @@ bool TryDecimalStringCast(const char *string_ptr, idx_t string_size, T &result, 
 	state.exponent_type = ExponentType::NONE;
 	state.round_set = false;
 	state.should_round = false;
+	state.dropped_set = false;
+	state.dropped_rounds_up = false;
 	state.limit = UnsafeNumericCast<T>(DecimalCastTraits<T>::POWERS_OF_TEN_CLASS::POWERS_OF_TEN[width]);
 	if (!TryIntegerCast<DecimalCastData<T>, true, true, DecimalCastOperation, false, decimal_separator>(
 	        string_ptr, string_size, state, false)) {
@@ -888,6 +905,8 @@ bool TryDecimalStringCast(const char *string_ptr, idx_t string_size, T &result, 
 	state.exponent_type = ExponentType::NONE;
 	state.round_set = false;
 	state.should_round = false;
+	state.dropped_set = false;
+	state.dropped_rounds_up = false;
 	state.limit = UnsafeNumericCast<T>(DecimalCastTraits<T>::POWERS_OF_TEN_CLASS::POWERS_OF_TEN[width]);
 	if (!TryIntegerCast<DecimalCastData<T>, true, true, DecimalCastOperation, false, decimal_separator>(
 	        string_ptr, string_size, state, false)) {

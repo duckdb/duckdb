@@ -320,3 +320,141 @@ query I
 SELECT TRY_CAST('0.000000000123e13' AS DECIMAL(4,2))
 ----
 NULL
+
+# a negative exponent moves the mantissa digits behind the decimal point, so they do not count towards the width
+query IIII
+SELECT '1e-09'::DECIMAL(9,9), '1e-10'::DECIMAL(10,10), '1e-2'::DECIMAL(5,5), '-5E-38'::DECIMAL(38,38)
+----
+0.000000001	0.0000000001	0.01000	-0.00000000000000000000000000000000000005
+
+query IIII
+SELECT '-5E-9'::DECIMAL(9,9), '-5E-10'::DECIMAL(10,10), '-5E-18'::DECIMAL(18,18), '-5E-19'::DECIMAL(19,19)
+----
+-0.000000005	-0.0000000005	-0.000000000000000005	-0.0000000000000000005
+
+query IIII
+SELECT '9999e-4'::DECIMAL(4,4), '12.5e-3'::DECIMAL(4,4), '1e-8'::DECIMAL(9,9), '123.45e-1'::DECIMAL(4,2)
+----
+0.9999	0.0125	0.000000010	12.35
+
+query III
+SELECT TRY_CAST('1e-09' AS DECIMAL(9,9)), TRY_CAST('1e-1' AS DECIMAL(1,1)), TRY_CAST('-1e-1' AS DECIMAL(1,1))
+----
+0.000000001	0.1	-0.1
+
+# digits shifted past the scale are rounded once, half away from zero
+query IIII
+SELECT '15e-10'::DECIMAL(9,9), '1.5e-9'::DECIMAL(9,9), '-15e-10'::DECIMAL(9,9), '14e-10'::DECIMAL(9,9)
+----
+0.000000002	0.000000002	-0.000000002	0.000000001
+
+query II
+SELECT TRY_CAST('99999e-5' AS DECIMAL(4,4)), TRY_CAST('-99999e-5' AS DECIMAL(4,4))
+----
+NULL	NULL
+
+# values that do not fit stay errors, with or without an exponent
+statement error
+SELECT '10e-1'::DECIMAL(9,9)
+----
+<REGEX>:Conversion Error.*Could not convert string.*
+
+statement error
+SELECT '1e0'::DECIMAL(9,9)
+----
+<REGEX>:Conversion Error.*Could not convert string.*
+
+statement error
+SELECT '12345e-4'::DECIMAL(4,4)
+----
+<REGEX>:Conversion Error.*Could not convert string.*
+
+statement error
+SELECT '-10E-1'::DECIMAL(38,38)
+----
+<REGEX>:Conversion Error.*Could not convert string.*
+
+statement error
+SELECT '1'::DECIMAL(9,9)
+----
+<REGEX>:Conversion Error.*Could not convert string.*
+
+statement error
+SELECT '1.5'::DECIMAL(1,1)
+----
+<REGEX>:Conversion Error.*Could not convert string.*
+
+statement error
+SELECT '3000'::DECIMAL(4,4)
+----
+<REGEX>:Conversion Error.*Could not convert string.*
+
+statement error
+SELECT '12345'::DECIMAL(4,0)
+----
+<REGEX>:Conversion Error.*Could not convert string.*
+
+statement error
+SELECT '-12345678901234567890'::DECIMAL(38,38)
+----
+<REGEX>:Conversion Error.*Could not convert string.*
+
+query IIII
+SELECT '123.45e-1'::DECIMAL(4,2), '123.44e-1'::DECIMAL(4,2), '-123.45e-1'::DECIMAL(4,2), '1234.5e-4'::DECIMAL(4,4)
+----
+12.35	12.34	-12.35	0.1235
+
+query IIIII
+SELECT '15e-1'::DECIMAL(2,0), '-25e-1'::DECIMAL(1,0), '-0e-5'::DECIMAL(9,9), '1.25e-0'::DECIMAL(2,1), '1e-32768'::DECIMAL(9,9)
+----
+2	-3	0.000000000	1.3	0.000000000
+
+query I
+SELECT '99999999999999999999999999999999999999e-38'::DECIMAL(38,38)
+----
+0.99999999999999999999999999999999999999
+
+# a decimal digit the store type cannot hold still rounds when the exponent makes it the first digit past the scale
+query IIII
+SELECT '3276.5e-4'::DECIMAL(4,4), '-3276.5e-4'::DECIMAL(4,4), '3276.4e-4'::DECIMAL(4,4), '214748364.5e-9'::DECIMAL(9,9)
+----
+0.3277	-0.3277	0.3276	0.214748365
+
+# rounding uses the first dropped digit, or the last truncated digit
+query IIII
+SELECT '3276.49e-4'::DECIMAL(4,4), '-3276.51e-4'::DECIMAL(4,4), '3274.99e-5'::DECIMAL(4,4), '327.649e1'::DECIMAL(4,0)
+----
+0.3276	-0.3277	0.0327	3276
+
+query II
+SELECT '922337203685477580.5e-18'::DECIMAL(18,18), '17014118346046923173168730371588410572.5e-38'::DECIMAL(38,38)
+----
+0.922337203685477581	0.17014118346046923173168730371588410573
+
+query I
+SELECT TRY_CAST('9999.5e-4' AS DECIMAL(4,4))
+----
+NULL
+
+# digits beyond what the store type holds are an error, also when rounding would reach its limit
+query IIIIII
+SELECT TRY_CAST('32768' AS DECIMAL(4,0)), TRY_CAST('-32769' AS DECIMAL(4,0)), TRY_CAST('32767.5' AS DECIMAL(4,0)), TRY_CAST('2147483648' AS DECIMAL(9,0)), TRY_CAST('2147483647.5' AS DECIMAL(9,0)), TRY_CAST('2147483648' AS DECIMAL(9,1))
+----
+NULL	NULL	NULL	NULL	NULL	NULL
+
+query IIIIII
+SELECT TRY_CAST('9223372036854775808' AS DECIMAL(18,0)), TRY_CAST('170141183460469231731687303715884105728' AS DECIMAL(38,0)), TRY_CAST('32768e-4' AS DECIMAL(4,4)), TRY_CAST('32767.5e-4' AS DECIMAL(4,4)), TRY_CAST('-32768.5e-4' AS DECIMAL(4,4)), TRY_CAST('2147483647.5e-9' AS DECIMAL(9,9))
+----
+NULL	NULL	NULL	NULL	NULL	NULL
+
+# a positive exponent also rounds on the first dropped digit
+query IIII
+SELECT '3276.5'::DECIMAL(4,0), '327.65e1'::DECIMAL(4,0), TRY_CAST('9999.5' AS DECIMAL(4,0)), TRY_CAST('999.95e1' AS DECIMAL(4,0))
+----
+3277	3277	NULL	NULL
+
+# a mantissa with more integer digits than the store type holds is an error, even if the value fits
+query IIII
+SELECT TRY_CAST('12345e-5' AS DECIMAL(4,4)), TRY_CAST('12345e-5' AS DECIMAL(5,5)), TRY_CAST('12345.6789e-5' AS DECIMAL(4,4)), TRY_CAST('12345.6789e-5' AS DECIMAL(9,9))
+----
+NULL	0.12345	NULL	0.123456789

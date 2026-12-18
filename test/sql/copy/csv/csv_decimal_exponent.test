@@ -1,0 +1,23 @@
+# name: test/sql/copy/csv/csv_decimal_exponent.test
+# description: Read decimals in exponent form from CSV
+# group: [csv]
+
+statement ok
+COPY (SELECT * FROM (VALUES ('3276.5e-4'), ('1e-4'), ('-3276.5e-4')) t(v)) TO '{TEMP_DIR}/decimal_exponent.csv' (HEADER false, QUOTE '');
+
+query I
+SELECT c FROM read_csv('{TEMP_DIR}/decimal_exponent.csv', columns = {c: 'DECIMAL(4,4)'}, header = false);
+----
+0.3277
+0.0001
+-0.3277
+
+statement ok
+COPY (SELECT * FROM (VALUES ('3276,5e-4'), ('1e-4'), ('-3276,5e-4')) t(v)) TO '{TEMP_DIR}/decimal_exponent_comma.csv' (HEADER false, QUOTE '');
+
+query I
+SELECT c FROM read_csv('{TEMP_DIR}/decimal_exponent_comma.csv', columns = {c: 'DECIMAL(4,4)'}, header = false, delim = ';', decimal_separator = ',');
+----
+0.3277
+0.0001
+-0.3277
