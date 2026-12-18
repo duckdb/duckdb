@@ -110,6 +110,13 @@ struct CastParameters {
 	bool nullify_parent = false;
 
 public:
+	//! Whether the next cast error still needs its message: it is thrown, or recorded as the first error of a
+	//! TRY_CAST. Later errors of a TRY_CAST are discarded (see HandleCastError::AssignError), so their message
+	//! need not be built
+	bool NeedsErrorMessage() const {
+		return !error_message || error_message->empty();
+	}
+
 	//! Executes the child cast with the given index (see BoundCastInfo::AddChildCast)
 	DUCKDB_API bool CastChild(idx_t child_idx, Vector &source, Vector &result, idx_t count,
 	                          bool nullify_parent = false);

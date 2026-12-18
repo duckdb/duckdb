@@ -93,7 +93,7 @@ functions:
 
   connection_get_profiling_information:
     lifecycle:
-      - ["unstable", "v2.0.0", "2026-11-24"]
+      - ["unstable", "v2.1.0", "2026-11-24"]
     description: |
       Renders the profile of the last query the connection profiled.
 

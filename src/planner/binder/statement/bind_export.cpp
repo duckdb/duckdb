@@ -114,7 +114,7 @@ void ScanForeignKeyTable(catalog_entry_vector_t &ordered, catalog_entry_vector_t
 			remaining.push_back(table_entry);
 		}
 	}
-	unordered = remaining;
+	unordered = std::move(remaining);
 }
 
 void ReorderTableEntries(catalog_entry_vector_t &tables) {
@@ -142,7 +142,7 @@ void ReorderTableEntries(catalog_entry_vector_t &tables) {
 			                      names);
 		}
 	}
-	tables = ordered;
+	tables = std::move(ordered);
 }
 
 void Binder::VerifyExportedTables(ClientContext &context, const catalog_entry_vector_t &entries) {
@@ -245,7 +245,8 @@ BoundStatement Binder::Bind(ExportStatement &stmt) {
 	}
 
 	// gather a list of all the tables
-	string catalog = stmt.database;
+	// without a database name we export the default database, not every database on the search path
+	string catalog = Catalog::GetCatalog(context, Identifier(stmt.database)).GetName().GetIdentifierName();
 	catalog_entry_vector_t tables;
 	auto schemas = Catalog::GetSchemas(context, catalog);
 	for (auto &schema : schemas) {
@@ -302,7 +303,7 @@ BoundStatement Binder::Bind(ExportStatement &stmt) {
 			auto name = CreateFileName(id_suffix, table, copy_function.function.extension);
 			auto directory = stmt.info->file_path;
 			auto full_path = fs.JoinPath(directory, name);
-			info->file_path = full_path;
+			info->file_path = std::move(full_path);
 			auto insert_result = table_name_index.insert(info->file_path);
 			if (insert_result.second) {
 				// this name was not yet taken: take it
@@ -333,8 +334,7 @@ BoundStatement Binder::Bind(ExportStatement &stmt) {
 
 		exported_data.file_path = info->file_path;
 
-		ExportedTableInfo table_info(table, std::move(exported_data), not_null_columns);
-		exported_tables->data.push_back(table_info);
+		exported_tables->data.emplace_back(table, std::move(exported_data), std::move(not_null_columns));
 		id++;
 
 		// generate the copy statement and bind it

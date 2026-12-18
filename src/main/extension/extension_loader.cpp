@@ -398,6 +398,11 @@ void ExtensionLoader::RegisterStorageExtension(const string &name, shared_ptr<St
 	                                                      GetRegisteredExtensionName().GetIdentifierName());
 }
 
+void ExtensionLoader::RegisterReplacementScan(ReplacementScan scan) {
+	scan.extension_name = GetRegisteredExtensionName().GetIdentifierName();
+	DBConfig::GetConfig(db).replacement_scans.push_back(std::move(scan));
+}
+
 void ExtensionLoader::RegisterCastFunction(const LogicalType &source, const LogicalType &target,
                                            bind_cast_function_t bind_function, int64_t implicit_cast_cost) {
 	auto &config = DBConfig::GetConfig(db);

@@ -16,6 +16,11 @@
 #include <cmath>
 #include <cstdlib>
 
+// <langinfo.h>, pulled in by libc++ locale support, defines ERA as a macro.
+#ifdef ERA
+#undef ERA
+#endif
+
 namespace duckdb_icu {
 
 using duckdb::cxx::date_t;

@@ -251,6 +251,9 @@ public:
 
 	static string GetExtensionName(const string &extension);
 	static bool IsFullPath(const string &extension);
+	//! Whether the name is a former extension that is now part of the core library, so installing or loading it from
+	//! the repository (a name or url, empty for the default) is a no-op
+	static bool IsBuiltInExtension(const string &extension, const string &repository = string());
 
 	//! Lookup a name + type in an ExtensionFunctionEntry list
 	template <size_t N>
@@ -340,6 +343,9 @@ private:
 	static void LoadExternalExtensionInternal(DatabaseInstance &db, FileSystem &fs, const string &extension,
 	                                          const string &repository_name, bool core_only, ExtensionActiveLoad &info,
 	                                          optional_ptr<ClientContext> context);
+	//! Loads a new copy of the extension. Returns false if extension source was not checked in the load process
+	static bool LoadCheckedCopy(DatabaseInstance &db, FileSystem &fs, const ExtensionLoadOptions &options,
+	                            optional_ptr<ClientContext> context);
 
 private:
 	static ExtensionLoadResult LoadExtensionInternal(DuckDB &db, const std::string &extension, bool initial_load);

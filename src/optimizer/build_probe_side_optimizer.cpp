@@ -57,9 +57,6 @@ static void GetRowidBindings(LogicalOperator &op, vector<ColumnBinding> &binding
 BuildProbeSideOptimizer::BuildProbeSideOptimizer(ClientContext &context, LogicalOperator &op)
     : context(context),
       statistics(context, [this](TableIndex index) { return cte_scope ? cte_scope->Find(index) : nullptr; }) {
-	vector<ColumnBinding> updating_columns, current_op_bindings;
-	auto bindings = op.GetColumnBindings();
-	vector<ColumnBinding> row_id_bindings;
 	// If any column bindings are a row_id, there is a good chance the statement is an insert/delete/update statement.
 	// As an initialization step, we travers the plan and find which bindings are row_id bindings.
 	// When we eventually do our build side probe side optimizations, if we get to a join where the left and right
@@ -115,12 +112,12 @@ static inline idx_t ComputeOverlappingBindings(const vector<ColumnBinding> &hays
 }
 
 static idx_t MaxDynamicFilterTargetCardinality(LogicalOperator &op, const Expression &expr) {
-	JoinFilterPushdownColumn column;
-	if (!JoinFilterPushdownUtil::PushdownJoinFilterExpression(expr, column)) {
+	JoinFilterPushdownBinding column;
+	if (!column.Pushdown(expr)) {
 		return 0;
 	}
 
-	vector<JoinFilterPushdownColumn> columns;
+	vector<JoinFilterPushdownBinding> columns;
 	columns.push_back(std::move(column));
 	vector<PushdownFilterTarget> targets;
 	JoinFilterPushdownOptimizer::GetPushdownFilterTargets(op, columns, targets, EqualityPropagation::ENABLED);

@@ -60,6 +60,39 @@ SELECT count(*) FROM (SELECT unnest(nl) AS x FROM lists) WHERE x IS NULL;
 ----
 1000
 
+# a NULL element leaves the bounds of a constant list unknown
+query II
+EXPLAIN SELECT x FROM (SELECT unnest([1, NULL, 3]) AS x) WHERE x > 3;
+----
+physical_plan	<!REGEX>:.*EMPTY_RESULT.*
+
+query I
+SELECT x FROM (SELECT unnest([1, NULL, 3]) AS x) WHERE x >= 3;
+----
+3
+
+query I
+SELECT count(*) FROM (SELECT unnest([1, NULL, 3]) AS x) WHERE x IS NULL;
+----
+1
+
+query I
+SELECT count(*) FROM (SELECT unnest([NULL::INT, 7]) AS x) WHERE x IS NOT NULL;
+----
+1
+
+# NaN orders above the finite elements
+query I
+SELECT count(*) FROM (SELECT unnest([1.0::DOUBLE, 'nan'::DOUBLE, 0.5]) AS x) WHERE x > 2;
+----
+1
+
+# a list of only NULL elements has no valid elements
+query II
+EXPLAIN SELECT x FROM (SELECT unnest([NULL::INT, NULL]) AS x) WHERE x IS NOT NULL;
+----
+physical_plan	<REGEX>:.*EMPTY_RESULT.*
+
 # several unnests in one operator pad the shorter lists with NULL
 query II
 SELECT unnest([1, 2, 3]) a, unnest([7]) b;
@@ -81,6 +114,12 @@ SELECT count(*) FROM (SELECT unnest(l) a, unnest([7]) b FROM lists) WHERE b IS N
 # recursive unnest composes the element statistics level by level
 query II
 EXPLAIN SELECT x FROM (SELECT unnest([[1, 2], [3]], recursive := true) AS x) WHERE x > 5000;
+----
+physical_plan	<REGEX>:.*EMPTY_RESULT.*
+
+# an empty inner list adds no bounds
+query II
+EXPLAIN SELECT x FROM (SELECT unnest([[]::INT[], [7, 8]], recursive := true) AS x) WHERE x < 5;
 ----
 physical_plan	<REGEX>:.*EMPTY_RESULT.*
 

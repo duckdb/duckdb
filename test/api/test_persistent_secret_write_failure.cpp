@@ -327,16 +327,10 @@ TEST_CASE("A failed replacement through the system transaction keeps the replace
 	auto register_secret = [&](const string &name, const string &token) {
 		auto secret = make_uniq<KeyValueSecret>(vector<string> {"http://"}, "http", "config", Identifier(name));
 		secret->secret_map["bearer_token"] = Value(token);
-		string error;
-		try {
-			secret_manager.RegisterSecret(transaction, std::move(secret), OnCreateConflict::REPLACE_ON_CONFLICT,
-			                              SecretPersistType::PERSISTENT);
-		} catch (std::exception &ex) {
-			error = ex.what();
-		}
-		return error;
+		secret_manager.RegisterSecret(transaction, std::move(secret), OnCreateConflict::REPLACE_ON_CONFLICT,
+		                              SecretPersistType::PERSISTENT);
 	};
-	REQUIRE(register_secret("s1", "abc").empty());
+	REQUIRE_NOTHROW(register_secret("s1", "abc"));
 	REQUIRE(SecretFiles(secret_dir) == vector<string> {"s1.duckdb_secret"});
 	auto check_replaced_secret_kept = [&]() {
 		auto result =
@@ -359,19 +353,17 @@ TEST_CASE("A failed replacement through the system transaction keeps the replace
 
 	// the replacement's write fails, so the replaced secret stays in the catalog and in its file
 	fs.fail_secret_sync = true;
-	auto error = register_secret("s1", "xyz");
+	REQUIRE_THROWS_WITH(register_secret("s1", "xyz"), Catch::Contains("Could not fsync"));
 	fs.fail_secret_sync = false;
 	fs.on_secret_sync = nullptr;
-	REQUIRE(StringUtil::Contains(error, "Could not fsync"));
 	REQUIRE(secret_during_write);
 	REQUIRE(CHECK_COLUMN(secret_during_write, 0, {true}));
 	check_replaced_secret_kept();
 
 	// a rename that fails changes nothing either, as the catalog changes only after the file is in place
 	fs.fail_secret_move = true;
-	error = register_secret("s1", "xyz");
+	REQUIRE_THROWS_WITH(register_secret("s1", "xyz"), Catch::Contains("Could not rename"));
 	fs.fail_secret_move = false;
-	REQUIRE(StringUtil::Contains(error, "Could not rename"));
 	check_replaced_secret_kept();
 
 	// a drop that arrives during the store waits for it, so it cannot leave the new entry without its file
@@ -397,12 +389,11 @@ TEST_CASE("A failed replacement through the system transaction keeps the replace
 		std::this_thread::sleep_for(std::chrono::milliseconds(500));
 		drop_finished_during_store = drop_finished;
 	};
-	error = register_secret("s1", "xyz");
+	CHECK_NOTHROW(register_secret("s1", "xyz"));
 	fs.on_secret_moved = nullptr;
 	if (drop_thread.joinable()) {
 		drop_thread.join();
 	}
-	REQUIRE(error == "");
 	REQUIRE(drop_error == "");
 	REQUIRE(!drop_finished_during_store);
 	auto result = con.Query("SELECT count(*) FROM duckdb_secrets()");
