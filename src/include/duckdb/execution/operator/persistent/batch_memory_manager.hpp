@@ -29,8 +29,11 @@ private:
 	ClientContext &context;
 	//! The minimum memory per thread, which is also the smallest first request
 	idx_t initial_memory_request;
+	//! Guards the reservation. Only the temporary memory manager's lock is taken while holding it, so it can be
+	//! acquired under the pipeline's sink lock and under the blocked-task lock without forming a cycle
+	annotated_mutex reservation_lock;
 	//! Temporary memory state
-	unique_ptr<TemporaryMemoryState> memory_state;
+	unique_ptr<TemporaryMemoryState> memory_state DUCKDB_GUARDED_BY(reservation_lock);
 	//! Total memory usage of unflushed rows
 	atomic<idx_t> unflushed_memory_usage;
 	//! Minimum batch size
@@ -38,10 +41,7 @@ private:
 	//! The available memory for unflushed rows
 	atomic<idx_t> available_memory;
 	//! Whether or not we can request additional memory
-	bool can_increase_memory;
-	//! Guards the reservation. Only the temporary memory manager's lock is taken while holding it, so it can be
-	//! acquired under the pipeline's sink lock and under the blocked-task lock without forming a cycle
-	annotated_mutex reservation_lock;
+	bool can_increase_memory DUCKDB_GUARDED_BY(reservation_lock);
 
 private:
 	void SetMemorySize(idx_t size) DUCKDB_REQUIRES(reservation_lock) {
