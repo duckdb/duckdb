@@ -244,6 +244,39 @@ TEST_CASE("Table filter selection preserves both partitions with mapped input", 
 	}
 }
 
+TEST_CASE("NULL selection preserves overlapping output views", "[expression_executor]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	constexpr idx_t count = 128;
+	DataChunk input;
+	input.Initialize(Allocator::DefaultAllocator(), {LogicalType::INTEGER}, count);
+	auto writer = FlatVector::Writer<int32_t>(input.data[0], count);
+	for (idx_t i = 0; i < count; ++i) {
+		if (i < 15 || i == count - 1) {
+			writer.WriteValue(0);
+		} else {
+			writer.WriteNull();
+		}
+	}
+	input.CheckCardinality(count);
+
+	// Both views have scratch space. Their selected prefixes are adjacent.
+	sel_t output[count + 16] {};
+	SelectionVector valid(output, count), nulls(output + 16, count);
+	BoundOperatorExpression expr(ExpressionType::OPERATOR_IS_NOT_NULL, LogicalType::BOOLEAN,
+	                             make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0));
+	ExpressionExecutor executor(*con.context, expr);
+
+	REQUIRE(executor.SelectExpression(input, &valid, &nulls, nullptr, count) == 16);
+	for (idx_t i = 0; i < 15; ++i) {
+		REQUIRE(valid.get_index(i) == i);
+	}
+	REQUIRE(valid.get_index(15) == count - 1);
+	for (idx_t i = 0; i < count - 16; ++i) {
+		REQUIRE(nulls.get_index(i) == 15 + i);
+	}
+}
+
 TEST_CASE("Simple CASE keeps duplicate input occurrences distinct", "[expression_executor]") {
 	DuckDB db(nullptr);
 	Connection con(db);

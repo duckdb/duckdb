@@ -254,7 +254,8 @@ void ExpressionExecutor::Execute(const BoundFunctionExpression &expr, Expression
 	auto default_null_handling = expr.Function().GetNullHandling() == FunctionNullHandling::DEFAULT_NULL_HANDLING;
 	if (!state->types.empty()) {
 		for (idx_t i = 0; i < expr.GetChildren().size(); i++) {
-			D_ASSERT(state->types[i] == expr.GetChildren()[i]->GetReturnType());
+			D_ASSERT(state->types[i] == expr.GetChildren()[i]->GetReturnType() ||
+			         expr.GetChildren()[i]->GetReturnType().id() == LogicalTypeId::LAMBDA);
 			Execute(*expr.GetChildren()[i], state->child_states[i].get(), sel, count, arguments.data[i]);
 			if (arguments.data[i].GetVectorType() != VectorType::CONSTANT_VECTOR) {
 				all_constant = false;
@@ -313,7 +314,8 @@ idx_t ExpressionExecutor::Select(const BoundFunctionExpression &expr, Expression
 	}
 	auto default_null_handling = expr.Function().GetNullHandling() == FunctionNullHandling::DEFAULT_NULL_HANDLING;
 	for (idx_t i = 0; i < expr.GetChildren().size(); i++) {
-		D_ASSERT(state->types[i] == expr.GetChildren()[i]->GetReturnType());
+		D_ASSERT(state->types[i] == expr.GetChildren()[i]->GetReturnType() ||
+		         expr.GetChildren()[i]->GetReturnType().id() == LogicalTypeId::LAMBDA);
 		Execute(*expr.GetChildren()[i], state->child_states[i].get(), sel, count, arguments.data[i]);
 		if (arguments.data[i].GetVectorType() != VectorType::CONSTANT_VECTOR) {
 			all_constant = false;
@@ -346,7 +348,7 @@ idx_t ExpressionExecutor::Select(const BoundFunctionExpression &expr, Expression
 		return SelectBooleanResult(result, sel, count, true_sel, false_sel);
 	}
 	if (expr.Function().HasFunctionCallback()) {
-		Vector result(LogicalType::BOOLEAN);
+		Vector result(LogicalType::BOOLEAN, nullptr);
 		auto dictionary_executed =
 		    execute_function_state.TryExecuteDictionaryExpression(expr, arguments, *state, result);
 		if (dictionary_executed) {

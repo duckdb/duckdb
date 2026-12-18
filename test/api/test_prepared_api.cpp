@@ -765,3 +765,42 @@ TEST_CASE("Planner extension hooks run for EXECUTE", "[api]") {
 	REQUIRE(execute_pre_binds == 1);
 	REQUIRE(post_binds == 2);
 }
+
+TEST_CASE("Test PhysicalExpressionScan chunk sizing with VALUES", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+
+	SECTION("Re-executed prepared 1-row VALUES with long list") {
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE fl (id INTEGER, l BIGINT[])"));
+		auto prepared = con.Prepare("INSERT INTO fl VALUES ($1, range($2))");
+		REQUIRE(!prepared->HasError());
+		REQUIRE_NO_FAIL(prepared->Execute(1, int64_t(5000)));
+		REQUIRE_NO_FAIL(prepared->Execute(2, int64_t(5001)));
+
+		auto result = con.Query("SELECT id, len(l), l[len(l)] FROM fl ORDER BY id");
+		REQUIRE(CHECK_COLUMN(result, 0, {1, 2}));
+		REQUIRE(CHECK_COLUMN(result, 1, {5000, 5001}));
+		REQUIRE(CHECK_COLUMN(result, 2, {4999, 5000}));
+	}
+}
+
+TEST_CASE("Test PhysicalExpressionScan non-foldable VALUES at 2048 and 2049 rows", "[api][.]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+
+	for (idx_t row_count : {idx_t(2048), idx_t(2049)}) {
+		string sql = "SELECT COUNT(*), SUM(v) FROM (VALUES ";
+		for (idx_t i = 0; i < row_count; i++) {
+			if (i > 0) {
+				sql += ", ";
+			}
+			sql += "(" + std::to_string(i) + " + CAST(random() * 0 AS BIGINT))";
+		}
+		sql += ") AS t(v)";
+
+		auto result = con.Query(sql);
+		int64_t expected_sum = static_cast<int64_t>(row_count * (row_count - 1) / 2);
+		REQUIRE(CHECK_COLUMN(result, 0, {Value::BIGINT(static_cast<int64_t>(row_count))}));
+		REQUIRE(CHECK_COLUMN(result, 1, {Value::HUGEINT(expected_sum)}));
+	}
+}

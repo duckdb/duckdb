@@ -65,9 +65,6 @@ private:
 private:
 	ClientContext &context;
 
-	//! manages the query graph, relations, and edges between relations
-	QueryGraphManager query_graph_manager;
-
 	//! The set of filters extracted from the query graph
 	vector<unique_ptr<Expression>> filters;
 	//! The set of filter infos created from the extracted filters

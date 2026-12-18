@@ -59,9 +59,9 @@ public:
 	optional_ptr<CTEBinding> GetCTEBinding(const BindingAlias &ctename);
 	//! Binds a column expression to the base table. Returns the bound expression
 	//! or throws an exception if the column could not be bound.
-	BindResult BindColumn(ColumnRefExpression &colref, idx_t depth);
-	string BindColumn(PositionalReferenceExpression &ref, Identifier &table_name, Identifier &column_name);
-	unique_ptr<ColumnRefExpression> PositionToColumn(PositionalReferenceExpression &ref);
+	BindResult BindColumn(const ColumnRefExpression &colref, idx_t depth);
+	string BindColumn(const PositionalReferenceExpression &ref, Identifier &table_name, Identifier &column_name);
+	unique_ptr<ColumnRefExpression> PositionToColumn(const PositionalReferenceExpression &ref);
 
 	unique_ptr<ParsedExpression> ExpandGeneratedColumn(TableBinding &table_binding, const Identifier &column_name);
 
@@ -77,6 +77,9 @@ public:
 	                      ColumnBindType bind_type = ColumnBindType::EXPAND_GENERATED_COLUMNS);
 	unique_ptr<ParsedExpression>
 	CreateColumnReference(const BindingAlias &table_alias, const Identifier &column_name,
+	                      ColumnBindType bind_type = ColumnBindType::EXPAND_GENERATED_COLUMNS);
+	unique_ptr<ParsedExpression>
+	CreateColumnReference(Binding &binding, const Identifier &column_name,
 	                      ColumnBindType bind_type = ColumnBindType::EXPAND_GENERATED_COLUMNS);
 
 	//! Generate column expressions for all columns that are present in the
@@ -174,6 +177,10 @@ public:
 
 private:
 	void AddBinding(unique_ptr<Binding> binding);
+	unique_ptr<ParsedExpression> CreateColumnReferenceInternal(const BindingAlias &table_alias,
+	                                                           optional_ptr<Binding> binding,
+	                                                           const Identifier &column_name, ColumnBindType bind_type);
+	ErrorData TableNotFoundError(const BindingAlias &alias) const;
 	static string AmbiguityException(const BindingAlias &alias, const vector<reference<Binding>> &bindings);
 
 private:

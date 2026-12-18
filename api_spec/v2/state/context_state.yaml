@@ -117,7 +117,8 @@ callbacks:
     description: |
       Called when a transaction ends on the connection: after it committed, or after it was rolled back, either
       explicitly or because its statement failed. A transaction whose commit fails is reported as rolled back. No
-      transaction is active any longer.
+      transaction is active any longer, and none can begin until the callbacks return: a call through the context of a
+      virtual file system callback reached from here, such as a secret lookup, fails with `ERROR_DATABASE_TRANSACTION`.
 
       The callback cannot fail: the transaction has already ended, and its fate does not depend on the callback.
     parameters:

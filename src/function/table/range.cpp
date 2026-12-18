@@ -126,22 +126,22 @@ static unique_ptr<LocalTableFunctionState> RangeFunctionLocalInit(ExecutionConte
 
 template <bool GENERATE_SERIES>
 static void GenerateRangeParameters(DataChunk &input, idx_t row_id, RangeFunctionLocalState &result) {
-	input.Flatten();
-	for (idx_t c = 0; c < input.ColumnCount(); c++) {
-		if (FlatVector::IsNull(input.data[c], row_id)) {
-			result.start = GENERATE_SERIES ? 1 : 0;
-			result.end = 0;
-			result.increment = 1;
-			result.row_count = 0;
-			return;
-		}
-	}
 	int64_t values[3];
 	for (idx_t c = 0; c < input.ColumnCount(); c++) {
 		if (c >= 3) {
 			throw InternalException("Unsupported parameter count for range function");
 		}
-		values[c] = FlatVector::GetValue<int64_t>(input.data[c], row_id);
+		auto column_values = input.data[c].Values<int64_t>();
+		auto entry = column_values[row_id];
+		if (!entry.IsValid()) {
+			result.start = GENERATE_SERIES ? 1 : 0;
+			result.end = 0;
+			result.increment = 1;
+			result.row_count = 0;
+			result.empty_range = true;
+			return;
+		}
+		values[c] = entry.GetValue();
 	}
 	GetParameters(values, input.ColumnCount(), result.start, result.end, result.increment);
 	if (result.increment == 0) {
@@ -509,6 +509,7 @@ void RangeTableFunction::RegisterFunction(BuiltinFunctions &set) {
 	range_function.table_scan_progress = RangeFunctionProgress;
 	range_function.in_out_function = RangeFunction<false>;
 	range_function.cardinality = RangeCardinality;
+	range_function.unique_column = 0;
 	range_function.parallelism = TableFunctionParallelism::FORCE_SINGLE_THREADED;
 	range_function.return_type = TableFunctionReturnType::SET_RETURNING_FUNCTION;
 
