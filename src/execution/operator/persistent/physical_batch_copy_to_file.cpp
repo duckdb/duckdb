@@ -70,20 +70,19 @@ struct FixedPreparedBatchData {
 	CopyFunctionBatchAnalyzer batch_analyzer;
 };
 
-class FixedBatchCopyGlobalState : public GlobalSinkState {
+class FixedBatchCopyGlobalState : public CopyToFileSinkState {
 public:
 	// heuristic - we need at least 4MB of cache space per column per thread we launch
 	static constexpr const idx_t MINIMUM_MEMORY_PER_COLUMN_PER_THREAD = 4ULL * 1024ULL * 1024ULL;
 
 public:
-	FixedBatchCopyGlobalState(ClientContext &context_p, idx_t minimum_memory_per_thread, bool require_file_acceptance)
-	    : output_lifecycle(make_shared_ptr<CopyOutputLifecycle>(context_p, require_file_acceptance)),
+	FixedBatchCopyGlobalState(ClientContext &context_p, idx_t minimum_memory_per_thread,
+	                          const PhysicalBatchCopyToFile &op)
+	    : CopyToFileSinkState(context_p, op.return_type, op.require_file_acceptance),
 	      memory_manager(context_p, minimum_memory_per_thread), rows_copied(0), scheduled_batch_index(0),
 	      flushed_batch_index(0), any_flushing(false), minimum_memory_per_thread(minimum_memory_per_thread) {
 	}
 
-	//! Destroy after global_state so its handle closes before cleanup.
-	shared_ptr<CopyOutputLifecycle> output_lifecycle;
 	BatchMemoryManager memory_manager;
 	annotated_mutex lock;
 	//! Serializes batch assembly without holding the state lock while copying or preparing.
@@ -298,7 +297,7 @@ SinkFinalizeType PhysicalBatchCopyToFile::FinalFlush(ClientContext &context, Glo
 		}
 		gstate.first_file_state.reset();
 	}
-	gstate.output_lifecycle->MarkSuccessful();
+	gstate.output_lifecycle->MarkFinalized();
 	return SinkFinalizeType::READY;
 }
 
@@ -616,7 +615,7 @@ unique_ptr<GlobalSinkState> PhysicalBatchCopyToFile::GetGlobalSinkState(ClientCo
 	// request memory based on the minimum amount of memory per column
 	auto minimum_memory_per_thread =
 	    FixedBatchCopyGlobalState::MINIMUM_MEMORY_PER_COLUMN_PER_THREAD * children[0].get().GetTypes().size();
-	auto result = make_uniq<FixedBatchCopyGlobalState>(context, minimum_memory_per_thread, require_file_acceptance);
+	auto result = make_uniq<FixedBatchCopyGlobalState>(context, minimum_memory_per_thread, *this);
 	if (Rotate()) {
 		D_ASSERT(!use_tmp_file);
 		PhysicalCopyToFile::PrepareOutputDirectory(context, file_path, overwrite_mode, *result->output_lifecycle);
@@ -631,10 +630,6 @@ unique_ptr<GlobalSinkState> PhysicalBatchCopyToFile::GetGlobalSinkState(ClientCo
 //===--------------------------------------------------------------------===//
 // Source
 //===--------------------------------------------------------------------===//
-shared_ptr<CopyOutputLifecycle> PhysicalBatchCopyToFile::GetOutputLifecycle() const {
-	return sink_state->Cast<FixedBatchCopyGlobalState>().output_lifecycle;
-}
-
 class BatchCopyGlobalSourceState : public GlobalSourceState {
 public:
 	idx_t offset = 0;

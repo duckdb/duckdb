@@ -6,6 +6,7 @@
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/parser/statement/select_statement.hpp"
 #include "duckdb/planner/logical_plan_sql_exporter.hpp"
+#include "duckdb/planner/operator/logical_copy_to_file.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/planner.hpp"
 #include "logical_plan_sql_export_test_helpers.hpp"
@@ -38,6 +39,22 @@ static optional_ptr<LogicalGet> FindRangeGet(LogicalOperator &op) {
 		}
 	}
 	return nullptr;
+}
+
+TEST_CASE("Managed COPY retains file acceptance when copied and rejects standalone SQL export", "[sql_export][copy]") {
+	DuckDB db(nullptr);
+	Connection connection(db);
+	connection.BeginTransaction();
+	auto plan = OptimizeStatementPlan(connection, "COPY (SELECT 42 AS i) TO 'managed.csv' (RETURN_FILES)");
+	plan->Cast<LogicalCopyToFile>().require_file_acceptance = true;
+	auto copy = plan->Copy(*connection.context);
+	REQUIRE(copy->Cast<LogicalCopyToFile>().require_file_acceptance);
+	copy->ResolveOperatorTypes();
+	auto exported = LogicalPlanSQLExporter::Export(*connection.context, *copy);
+	REQUIRE(exported.HasError());
+	REQUIRE(exported.GetIssues().front().code == LogicalPlanVerificationIssueCode::UNSUPPORTED_EXPORT_FEATURE);
+	REQUIRE_THAT(exported.GetIssues().front().message, Catch::Contains("file acceptance"));
+	connection.Rollback();
 }
 
 static LogicalPlanSQLExportRelation StatementReplacement(Connection &connection, LogicalOperator &op,

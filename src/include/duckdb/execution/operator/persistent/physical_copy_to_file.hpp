@@ -48,7 +48,6 @@ public:
 
 public:
 	static string GetTrimmedPath(ClientContext &context, const string &file_path);
-	static void MoveTmpFile(ClientContext &context, const string &tmp_file_path);
 	static string GetNonTmpFile(ClientContext &context, const string &tmp_file_path);
 	//! Creates or checks the directory a COPY writes several files into
 	static void PrepareOutputDirectory(ClientContext &context, const string &directory,
@@ -61,9 +60,6 @@ public:
 	                              const vector<LogicalType> &query_types);
 
 	bool Rotate() const;
-
-	//! The current sink execution's file records. A consumer can retain these across writer destruction.
-	shared_ptr<CopyOutputLifecycle> GetOutputLifecycle() const;
 
 	void PrepareAndFlushBatch(ClientContext &context, GlobalSinkState &gstate_p, FileStateHandle &file_state,
 	                          const std::function<void(FileStateHandle &)> &create_file_state_fun,

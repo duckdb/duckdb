@@ -48,6 +48,8 @@ public:
 	optional_idx file_size_bytes;
 	bool rotate;
 	CopyFunctionReturnType return_type;
+	//! The consuming operator will record and explicitly accept the files returned by COPY.
+	bool require_file_acceptance = false;
 
 	bool partition_output;
 	bool write_partition_columns;

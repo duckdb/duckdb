@@ -14,9 +14,11 @@
 #include "duckdb/main/extension/extension_loader.hpp"
 #include "duckdb/main/extension_manager.hpp"
 #include "duckdb/main/prepared_statement_data.hpp"
+#include "duckdb/optimizer/optimizer_extension.hpp"
 #include "duckdb/parallel/event.hpp"
 #include "duckdb/parallel/pipeline.hpp"
 #include "duckdb/parallel/thread_context.hpp"
+#include "duckdb/planner/operator/logical_copy_to_file.hpp"
 #include "test_helpers.hpp"
 
 #include <chrono>
@@ -315,12 +317,10 @@ optional_ptr<PhysicalOperator> FindCopyWriter(PhysicalOperator &op) {
 	return nullptr;
 }
 
-template <class WRITER>
 class CopyOutputConsumer : public PhysicalResultSink {
 public:
-	CopyOutputConsumer(PreparedStatementData &data, WRITER &writer, CopyConsumerState &state)
+	CopyOutputConsumer(PreparedStatementData &data, PhysicalOperator &writer, CopyConsumerState &state)
 	    : PhysicalResultSink(*data.physical_plan, data, ResultOrdering::SOURCE_ORDERED), writer(writer), state(state) {
-		writer.require_file_acceptance = true;
 	}
 
 	SinkResultType Sink(ExecutionContext &, DataChunk &chunk, OperatorSinkInput &) const override {
@@ -333,27 +333,43 @@ public:
 		}
 		state.recorded.insert(state.recorded.end(), paths.begin(), paths.end());
 		if (state.defer_acceptance) {
-			state.pending = writer.GetOutputLifecycle();
+			state.pending = CopyOutputLifecycle::Get(writer);
 		} else {
-			writer.GetOutputLifecycle()->AcceptFiles(paths);
+			CopyOutputLifecycle::Get(writer)->AcceptFiles(paths);
 		}
 		return SinkResultType::NEED_MORE_INPUT;
 	}
 
 private:
-	WRITER &writer;
+	PhysicalOperator &writer;
 	CopyConsumerState &state;
 };
 
-template <class WRITER>
-unique_ptr<QueryResult> RunManagedCopy(Connection &connection, const string &sql, CopyConsumerState &state) {
+void RequireFileAcceptance(LogicalOperator &op) {
+	if (op.type == LogicalOperatorType::LOGICAL_COPY_TO_FILE) {
+		op.Cast<LogicalCopyToFile>().require_file_acceptance = true;
+	}
+	for (auto &child : op.children) {
+		RequireFileAcceptance(*child);
+	}
+}
+
+unique_ptr<QueryResult> RunManagedCopy(Connection &connection, const string &sql, CopyConsumerState &state,
+                                       PhysicalOperatorType expected_writer) {
+	OptimizerExtension extension;
+	extension.optimize_function = [](OptimizerExtensionInput &input, unique_ptr<LogicalOperator> &plan) {
+		if (ClientConfig::GetConfig(input.context).get_result_collector) {
+			RequireFileAcceptance(*plan);
+		}
+	};
+	OptimizerExtension::Register(DBConfig::GetConfig(*connection.context), std::move(extension));
 	auto &config = ClientConfig::GetConfig(*connection.context);
 	config.get_result_collector = [&](ClientContext &, PreparedStatementData &data) {
 		auto writer = FindCopyWriter(data.physical_plan->Root());
-		if (!writer || writer->type != WRITER::TYPE) {
+		if (!writer || writer->type != expected_writer) {
 			throw InternalException("Expected managed COPY writer in physical plan");
 		}
-		return make_uniq<CopyOutputConsumer<WRITER>>(data, writer->Cast<WRITER>(), state);
+		return make_uniq<CopyOutputConsumer>(data, *writer, state);
 	};
 	auto result = connection.Query(sql);
 	config.get_result_collector = nullptr;
@@ -675,7 +691,7 @@ TEST_CASE("A failed COPY to remote storage keeps its outputs", "[api][copy]") {
 	SECTION("Managed consumer failure") {
 		CopyConsumerState state;
 		state.fail_on_batch = 0;
-		result = RunManagedCopy<PhysicalCopyToFile>(connection, sql, state);
+		result = RunManagedCopy(connection, sql, state, PhysicalCopyToFile::TYPE);
 		REQUIRE(state.batches_received == 1);
 		REQUIRE(info->finalized_paths.size() == 4);
 	}
@@ -732,7 +748,7 @@ TEST_CASE("COPY output lifecycle removes owned files after failure", "[api][copy
 		lifecycle.RegisterFile(successful_path);
 		auto handle = fs.OpenFile(successful_path, FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
 		handle->Close();
-		lifecycle.MarkSuccessful();
+		lifecycle.MarkFinalized();
 	}
 	REQUIRE(fs.FileExists(successful_path));
 	fs.RemoveFile(successful_path);
@@ -855,6 +871,7 @@ TEST_CASE("COPY removes rotated outputs after a later finalization failure", "[a
 }
 
 TEST_CASE("COPY cleans a finalized temporary file when its move fails", "[api][copy]") {
+	const bool managed = GENERATE(false, true);
 	for (auto batch_mode : {false, true}) {
 		DuckDB db(nullptr);
 		Connection connection(db);
@@ -873,10 +890,14 @@ TEST_CASE("COPY cleans a finalized temporary file when its move fails", "[api][c
 		RemoveDirectoryIfPresent(fs, target);
 		fs.CreateDirectory(target);
 		auto source = batch_mode ? "copy_lifecycle_batch_input" : "(SELECT i FROM range(4096) t(i))";
-		auto result = connection.Query(StringUtil::Format(
-		    "COPY %s TO '%s' (FORMAT %s, USE_TMP_FILE true, PRESERVE_ORDER false)", source, target, name));
+		auto sql = StringUtil::Format("COPY %s TO '%s' (FORMAT %s, USE_TMP_FILE true, PRESERVE_ORDER false%s)", source,
+		                              target, name, managed ? ", RETURN_STATS" : "");
+		CopyConsumerState state;
+		auto writer = batch_mode ? PhysicalBatchCopyToFile::TYPE : PhysicalCopyToFile::TYPE;
+		auto result = managed ? RunManagedCopy(connection, sql, state, writer) : connection.Query(sql);
 		REQUIRE_FAIL(result);
 		result.reset();
+		REQUIRE(info->finalized_paths == vector<string> {temporary});
 		REQUIRE(!fs.FileExists(temporary));
 		REQUIRE(fs.DirectoryExists(target));
 		fs.RemoveDirectory(target);
@@ -936,8 +957,8 @@ TEST_CASE("Managed COPY cleans finalized files when a sibling pipeline fails bef
 	                              "(SELECT error('sibling failure after ' || max(filename)) FROM written) IS NULL",
 	                              output, options);
 	CopyConsumerState state;
-	auto result = batch ? RunManagedCopy<PhysicalBatchCopyToFile>(connection, sql, state)
-	                    : RunManagedCopy<PhysicalCopyToFile>(connection, sql, state);
+	auto result =
+	    RunManagedCopy(connection, sql, state, batch ? PhysicalBatchCopyToFile::TYPE : PhysicalCopyToFile::TYPE);
 	REQUIRE_FAIL(result);
 	REQUIRE_THAT(result->GetError(), Catch::Contains("sibling failure after " + output));
 	REQUIRE(state.batches_received == 0);
@@ -963,10 +984,10 @@ TEST_CASE("A consumer can accept a published temporary file after the COPY write
 	}
 	CopyConsumerState state;
 	state.defer_acceptance = true;
-	auto result = RunManagedCopy<PhysicalBatchCopyToFile>(
-	    connection,
-	    "COPY copy_input TO '" + output + "' (FORMAT PARQUET, RETURN_STATS, USE_TMP_FILE true, PRESERVE_ORDER true)",
-	    state);
+	auto result = RunManagedCopy(connection,
+	                             "COPY copy_input TO '" + output +
+	                                 "' (FORMAT PARQUET, RETURN_STATS, USE_TMP_FILE true, PRESERVE_ORDER true)",
+	                             state, PhysicalBatchCopyToFile::TYPE);
 	REQUIRE_NO_FAIL(*result);
 	result.reset();
 	REQUIRE(state.recorded == vector<string> {output});
@@ -987,6 +1008,65 @@ TEST_CASE("A consumer can accept a published temporary file after the COPY write
 		REQUIRE(CHECK_COLUMN(*connection.Query("FROM read_parquet(?)", Value(output)), 0, {42}));
 		fs.RemoveFile(output);
 	}
+}
+
+TEST_CASE("Managed COPY tracks the final name when it reuses a leftover temporary file", "[api][copy]") {
+	const bool batch = GENERATE(false, true);
+	const bool accept = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection connection(db);
+	REQUIRE_NO_FAIL(connection.Query("SET threads=4"));
+	REQUIRE_NO_FAIL(connection.Query("CREATE TABLE copy_input AS SELECT 42 AS i"));
+	auto &fs = FileSystem::GetFileSystem(*connection.context);
+	auto output = TestCreatePath("leftover.parquet");
+	auto temporary = TestCreatePath("tmp_leftover.parquet");
+	fs.TryRemoveFile(output);
+	REQUIRE_NO_FAIL(
+	    connection.Query("COPY (SELECT 11 AS i) TO '" + temporary + "' (FORMAT parquet, USE_TMP_FILE false)"));
+
+	CopyConsumerState state;
+	if (!accept) {
+		state.fail_on_batch = 0;
+	}
+	auto sql = StringUtil::Format("WITH written AS (COPY copy_input TO '%s' (FORMAT parquet, USE_TMP_FILE true, "
+	                              "RETURN_FILES, PRESERVE_ORDER %s)) SELECT unnest(files) FROM written",
+	                              output, batch ? "true" : "false");
+	auto result =
+	    RunManagedCopy(connection, sql, state, batch ? PhysicalBatchCopyToFile::TYPE : PhysicalCopyToFile::TYPE);
+	if (accept) {
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(state.recorded == vector<string> {output});
+		REQUIRE(CHECK_COLUMN(*connection.Query("FROM read_parquet(?)", Value(output)), 0, {42}));
+		fs.RemoveFile(output);
+	} else {
+		REQUIRE_FAIL(result);
+		REQUIRE_THAT(result->GetError(), Catch::Contains("Injected COPY consumer failure"));
+		REQUIRE(!fs.FileExists(output));
+	}
+	REQUIRE(!fs.FileExists(temporary));
+}
+
+TEST_CASE("Managed COPY requires a result containing paths before writing", "[api][copy]") {
+	const bool batch = GENERATE(false, true);
+	const bool return_column_types = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection connection(db);
+	REQUIRE_NO_FAIL(connection.Query("SET threads=4"));
+	REQUIRE_NO_FAIL(connection.Query("CREATE TABLE copy_input AS SELECT 42 AS i"));
+	auto info = make_shared_ptr<LifecycleCopyInfo>();
+	RegisterLifecycleCopyFunction(db, "managed_count", info, batch);
+	auto &fs = FileSystem::GetFileSystem(*connection.context);
+	auto output = TestCreatePath("managed_count.test");
+	fs.TryRemoveFile(output);
+	auto sql = StringUtil::Format("COPY copy_input TO '%s' (FORMAT managed_count, RETURN_COLUMN_TYPES %s)", output,
+	                              return_column_types ? "true" : "false");
+	CopyConsumerState state;
+	auto result =
+	    RunManagedCopy(connection, sql, state, batch ? PhysicalBatchCopyToFile::TYPE : PhysicalCopyToFile::TYPE);
+	REQUIRE_FAIL(result);
+	REQUIRE_THAT(result->GetError(), Catch::Contains("Managed COPY requires RETURN_FILES or RETURN_STATS"));
+	REQUIRE(info->initialized_paths.empty());
+	REQUIRE(!fs.FileExists(output));
 }
 
 TEST_CASE("Managed COPY transfers statistics files one batch at a time", "[api][copy][.]") {
@@ -1010,7 +1090,7 @@ TEST_CASE("Managed COPY transfers statistics files one batch at a time", "[api][
 	auto sql = StringUtil::Format("COPY (SELECT i AS p, i AS v FROM range(%d) t(i)) TO '%s' "
 	                              "(FORMAT parquet, PARTITION_BY (p), OVERWRITE_OR_IGNORE, RETURN_STATS)",
 	                              file_count, output);
-	auto result = RunManagedCopy<PhysicalCopyToFile>(connection, sql, state);
+	auto result = RunManagedCopy(connection, sql, state, PhysicalCopyToFile::TYPE);
 	if (fail) {
 		REQUIRE_FAIL(result);
 		REQUIRE_THAT(result->GetError(), Catch::Contains("Injected COPY consumer failure"));

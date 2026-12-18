@@ -1,11 +1,28 @@
 #include "duckdb/execution/operator/persistent/copy_output_lifecycle.hpp"
 
 #include "duckdb/common/file_system.hpp"
+#include "duckdb/execution/physical_operator.hpp"
+#include "duckdb/function/copy_function.hpp"
 #include "duckdb/main/client_context.hpp"
 
 #include <algorithm>
 
 namespace duckdb {
+
+CopyToFileSinkState::CopyToFileSinkState(ClientContext &context, CopyFunctionReturnType return_type,
+                                         bool require_file_acceptance) {
+	if (require_file_acceptance && GetCopyFunctionBaseReturnType(return_type) == CopyFunctionReturnType::CHANGED_ROWS) {
+		throw InvalidInputException("Managed COPY requires RETURN_FILES or RETURN_STATS");
+	}
+	output_lifecycle = make_shared_ptr<CopyOutputLifecycle>(context, require_file_acceptance);
+}
+
+shared_ptr<CopyOutputLifecycle> CopyOutputLifecycle::Get(const PhysicalOperator &writer) {
+	if (writer.type != PhysicalOperatorType::COPY_TO_FILE && writer.type != PhysicalOperatorType::BATCH_COPY_TO_FILE) {
+		throw InternalException("Expected a COPY TO file writer");
+	}
+	return writer.sink_state->Cast<CopyToFileSinkState>().output_lifecycle;
+}
 
 CopyOutputLifecycle::CopyOutputLifecycle(ClientContext &context_p, bool require_file_acceptance_p)
     : context(context_p), require_file_acceptance(require_file_acceptance_p) {
@@ -95,9 +112,7 @@ void CopyOutputLifecycle::MoveFile(const string &source, const string &target) {
 	auto original = files.find(source);
 	fs.MoveFile(source, target);
 	if (original != files.end()) {
-		if (original->second == CopyOutputOwnership::REMOVE_ON_FAILURE) {
-			destination = ownership;
-		}
+		destination = ownership;
 		files.erase(original);
 	}
 }
@@ -107,7 +122,7 @@ void CopyOutputLifecycle::RegisterCreatedDirectory(string path) {
 	created_directories.push_back(std::move(path));
 }
 
-void CopyOutputLifecycle::MarkSuccessful() noexcept {
+void CopyOutputLifecycle::MarkFinalized() noexcept {
 	annotated_lock_guard<annotated_mutex> guard(lock);
 	finalized = true;
 }
@@ -120,7 +135,7 @@ void CopyOutputLifecycle::AcceptFiles(const vector<string> &paths) {
 	// Validate the whole batch before transferring any of its files.
 	for (auto &path : paths) {
 		if (files.find(path) == files.end()) {
-			throw InternalException("Cannot accept unregistered COPY output file \"%s\"", path);
+			throw InvalidInputException("Cannot accept unregistered COPY output file \"%s\"", path);
 		}
 	}
 	for (auto &path : paths) {

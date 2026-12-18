@@ -58,6 +58,10 @@ LogicalPlanSQLExportResult SQLExportStatementHelpers::ExportCopyToNode(LogicalCo
                                                                        LogicalPlanSQLExportContext &context,
                                                                        const LogicalPlanVerificationPath &path) {
 	D_ASSERT(op.copy_info);
+	if (op.require_file_acceptance) {
+		return LogicalPlanSQLExportResult::Failure({UnsupportedStatement(
+		    path, "copy_file_acceptance", "SQL cannot express a COPY consumer's file acceptance")});
+	}
 	if (op.copy_info->is_from || op.children.size() != 1) {
 		return LogicalPlanSQLExportResult::Failure(
 		    {UnsupportedStatement(path, "copy_shape", "COPY without a source query cannot be exported")});

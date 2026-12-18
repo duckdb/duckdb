@@ -466,7 +466,7 @@ void CopyFileLifecycleExecutor::Schedule(shared_ptr<CopyFileLifecycleJob> job, C
 //===--------------------------------------------------------------------===//
 class PartitionedCopy;
 
-class CopyToFileGlobalState : public GlobalSinkState {
+class CopyToFileGlobalState : public CopyToFileSinkState {
 public:
 	CopyToFileGlobalState(const PhysicalCopyToFile &op_p, ClientContext &context_p);
 	~CopyToFileGlobalState() override;
@@ -501,7 +501,7 @@ public:
 	FileStateHandle TryFinalizeOwnedFileStateLocked() DUCKDB_REQUIRES(lock);
 	void TryFinalizeOwnedFileState() DUCKDB_EXCLUDES(lock);
 	void WaitForLifecycleTasks() DUCKDB_EXCLUDES(lock);
-	void MarkSuccessful() noexcept;
+	void MarkFinalized() noexcept;
 
 private:
 	void PrepareOutputDirectory() DUCKDB_EXCLUDES(lock);
@@ -514,8 +514,6 @@ private:
 public:
 	const PhysicalCopyToFile &op;
 	ClientContext &context;
-	//! Destroy after file states so their handles close before cleanup.
-	shared_ptr<CopyOutputLifecycle> output_lifecycle;
 
 	//! Lock guarding the global state
 	mutable annotated_mutex lock;
@@ -4035,7 +4033,7 @@ public:
 			partitioned_copy.FinalizeActiveWrites();
 			partitioned_copy.copy_gstate.TryFinalizeOwnedFileState();
 			partitioned_copy.copy_gstate.WaitForLifecycleTasks();
-			partitioned_copy.copy_gstate.MarkSuccessful();
+			partitioned_copy.copy_gstate.MarkFinalized();
 		}
 	}
 
@@ -4065,7 +4063,7 @@ void PartitionedCopy::Finalize(Pipeline &pipeline, Event &event, InterruptState 
 		FinalizeActiveWrites();
 		copy_gstate.TryFinalizeOwnedFileState();
 		copy_gstate.WaitForLifecycleTasks();
-		copy_gstate.MarkSuccessful();
+		copy_gstate.MarkFinalized();
 	}
 }
 
@@ -4525,8 +4523,7 @@ void PartitionedCopy::FinalizeFileStates(vector<FileStateHandle> files_to_finali
 // Copy Global State
 //===--------------------------------------------------------------------===//
 CopyToFileGlobalState::CopyToFileGlobalState(const PhysicalCopyToFile &op_p, ClientContext &context_p)
-    : op(op_p), context(context_p),
-      output_lifecycle(make_shared_ptr<CopyOutputLifecycle>(context_p, op_p.require_file_acceptance)),
+    : CopyToFileSinkState(context_p, op_p.return_type, op_p.require_file_acceptance), op(op_p), context(context_p),
       initialized(false), prepare_global_state(nullptr),
       create_file_state_fun([&](FileStateHandle &file_state) DUCKDB_EXCLUDES(lock) { RequestFileState(file_state); }),
       lifecycle_executor(context_p), output_files(op_p), rows_copied(0), last_file_offset(0) {
@@ -4849,8 +4846,8 @@ void CopyToFileGlobalState::WaitForLifecycleTasks() {
 	lifecycle_executor.WaitAll(CopyFileLifecycleWaitMode::DRAIN);
 }
 
-void CopyToFileGlobalState::MarkSuccessful() noexcept {
-	output_lifecycle->MarkSuccessful();
+void CopyToFileGlobalState::MarkFinalized() noexcept {
+	output_lifecycle->MarkFinalized();
 }
 
 //===--------------------------------------------------------------------===//
@@ -4897,12 +4894,6 @@ string PhysicalCopyToFile::GetTrimmedPath(ClientContext &context, const string &
 	string trimmed_path = file_path;
 	StringUtil::RTrim(trimmed_path, fs.PathSeparator(trimmed_path));
 	return trimmed_path;
-}
-
-void PhysicalCopyToFile::MoveTmpFile(ClientContext &context, const string &tmp_file_path) {
-	auto &fs = FileSystem::GetFileSystem(context);
-	auto file_path = GetNonTmpFile(context, tmp_file_path);
-	fs.MoveFile(tmp_file_path, file_path);
 }
 
 string PhysicalCopyToFile::GetNonTmpFile(ClientContext &context, const string &tmp_file_path) {
@@ -4980,10 +4971,6 @@ void PhysicalCopyToFile::ReturnNoFileStatistics(DataChunk &chunk) {
 
 bool PhysicalCopyToFile::Rotate() const {
 	return file_size_bytes.IsValid() || batches_per_file.IsValid();
-}
-
-shared_ptr<CopyOutputLifecycle> PhysicalCopyToFile::GetOutputLifecycle() const {
-	return sink_state->Cast<CopyToFileGlobalState>().output_lifecycle;
 }
 
 static bool PhysicalCopyRotateNow(const PhysicalCopyToFile &op, GlobalFileState &global_state)
@@ -5192,7 +5179,7 @@ SinkFinalizeType PhysicalCopyToFile::Finalize(Pipeline &pipeline, Event &event, 
 		D_ASSERT(!Rotate());
 		gstate.output_lifecycle->MoveFile(file_path, GetNonTmpFile(context, file_path));
 	}
-	gstate.MarkSuccessful();
+	gstate.MarkFinalized();
 
 	return SinkFinalizeType::READY;
 }
