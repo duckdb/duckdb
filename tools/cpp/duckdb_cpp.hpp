@@ -722,8 +722,7 @@ enum class ContextScope : uint8_t {
 
 /// A borrowed handle to a client context: the one a callback is handed, valid only for the duration of that callback.
 /// A file system operation no client performs receives a context of the database instance instead (see `GetScope`).
-/// Once a database being destroyed has freed its services, an operation receives no context at all, and a context
-/// kept from earlier must not be used.
+/// A context must not be kept across callbacks. A callback that needs one uses the context it receives.
 class Context final : public detail::Handle<Context> {
 	friend detail::HandleFactory;
 
@@ -8086,14 +8085,13 @@ public:
 
 		/// The context of the operation. A query's operations, also those as it ends, receive the query's context,
 		/// and an operation through a connection's file system receives the connection's. Opening a file shared
-		/// between clients, such as a database being attached, receives the context of the client opening it, which
-		/// must not be kept past the open. A file opened through its file system then holds the database's context,
-		/// so it may be kept. An operation no client performs, and every file operation, which the engine does not
-		/// yet pass a client to, receives the context of the database (`ContextScope::INSTANCE`): its global settings
-		/// and committed secrets, without a transaction. Returns null once a database being destroyed has freed its
-		/// services, as for the final cleanup of its temporary directory, and a context kept from earlier must not be
-		/// used then. A call through a connection's context takes its lock, so hold no lock of the file system's own
-		/// across one. Borrowed, valid only for the callback duration.
+		/// between clients, such as a database being attached, receives the context of the client opening it. A file
+		/// opened through its file system is bound to the database, so it may stay open past the open. An operation
+		/// no client performs, and every file operation, which the engine does not yet pass a client to, receives the
+		/// context of the database (`ContextScope::INSTANCE`): its global settings and committed secrets, without a
+		/// transaction. Returns null once a database being destroyed has freed its services, as for the final cleanup
+		/// of its temporary directory. A call through a connection's context takes its lock, so hold no lock of the
+		/// file system's own across one. Borrowed, valid only during this callback, so never keep it across callbacks.
 		auto TryGetContext() -> Context *;
 
 	protected:

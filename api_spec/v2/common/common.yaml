@@ -125,6 +125,7 @@ handles:
 
       A file system operation that no client performs receives a context of the database instance instead, of scope
       `CONTEXT_SCOPE_INSTANCE` (`[[context_get_scope]]`), which reaches what the instance does and has no transaction.
+      It too is valid only during the callback that received it, and must not be kept across callbacks.
   factory:
     description: |
       A borrowed handle to the scope values, types, data chunks and column data collections are created in. Taken from

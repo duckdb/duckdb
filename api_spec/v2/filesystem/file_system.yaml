@@ -196,14 +196,17 @@ functions:
     description: |
       Borrows the file system of a context.
 
-      The returned handle is borrowed: it is valid only for as long as the context is, and must not be destroyed.
+      The returned handle is borrowed: it is valid only for as long as the context is, and must not be destroyed. A
+      context is valid only during the callback that received it, so the file system must not be kept across callbacks
+      either.
 
       For a context of the database instance (`CONTEXT_SCOPE_INSTANCE`) it is the file system of the database, without a
       client.
 
       For the context that the open of a file shared between clients receives, such as an attached database (see
-      `[[vfs_info_try_get_context]]`), a file opened through it holds the context of the database rather than that of
-      the client, so it can outlive the client. Its secrets and settings are still those of the client.
+      `[[vfs_info_try_get_context]]`), a file opened through it is bound to the database rather than to the client, so it
+      can outlive the client. Its secrets and settings are still those of the client. The file system itself is still
+      valid only during the open.
     parameters:
       context:
         type: context

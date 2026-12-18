@@ -114,8 +114,8 @@ handles:
       A borrowed opaque handle to what every file system operation has in common, passed first to every callback,
       followed by the handle of the operation itself. It provides access to the file system's user data, to the engine's
       file system for delegation, and to the context of the operation: that of the client performing it, or else that of
-      the database. Anything a file callback needs about its file -- the path, the flags -- the "open" callback stashes
-      in the per-file state.
+      the database. The context is valid only during the callback that received it. Anything a file callback needs about
+      its file -- the path, the flags -- the "open" callback stashes in the per-file state.
 
   vfs_claim_info:
     description: |
@@ -232,14 +232,14 @@ callbacks:
 
       It receives what `[[file_system_open]]` takes: the path, the flags as a complete list, and the metadata
       accompanying the open. The context of the query opening the file is read from `info`. A file the engine shares
-      between clients, such as an attached database, outlives the query that opens it: its open receives the context of
-      the client that opens it, which must not be kept past the open, and a callback that delegates uses
-      `[[vfs_info_get_file_system]]`. The WAL of an attached database is opened by no client, at its first write or as
-      it is replayed, so its open receives the context of the database. On success the callback attaches per-file state
-      via `[[vfs_file_open_set_data]]`, which every other file callback then receives, and reports any property of the
-      file via `[[vfs_file_open_set_property]]`. What the open learned about the file it reports through `out_metadata`.
-      For a file opened with `FILE_FLAG_APPEND` the engine learns where the end is from the size in that metadata, or
-      from the file "stat" callback.
+      between clients, such as an attached database, outlives the query that opens it. Its open receives the context of
+      the client that opens it, and a callback that delegates uses `[[vfs_info_get_file_system]]`. The WAL of an
+      attached database is opened by no client, at its first write or as it is replayed, so its open receives the
+      context of the database. On success the callback attaches per-file state via `[[vfs_file_open_set_data]]`, which
+      every other file callback then receives, and reports any property of the file via
+      `[[vfs_file_open_set_property]]`. What the open learned about the file it reports through `out_metadata`. For a
+      file opened with `FILE_FLAG_APPEND` the engine learns where the end is from the size in that metadata, or from the
+      file "stat" callback.
 
       A failed open reports the reason through `err`. State attached before the failure is destroyed. Report a missing
       file as `ERROR_IO_FILE_NOT_FOUND`, which lets the engine give a precise error message, and lets callers that asked
@@ -1454,18 +1454,19 @@ functions:
       context: a call through it joins the connection's transaction, or runs in one of its own when there is none. That
       file system is for use outside the connection's queries: a callback of a query on the connection uses the file
       system of the context it receives instead. The open of a file the engine shares between clients, such as an
-      attached database, receives the context of the client that opens it. The file outlives that client, so the
-      context, and anything borrowed from it, must not be kept past the open. A file opened through the file system of
-      that context (`[[context_get_file_system]]`) is shared as well: it holds the context of the database, not that of
-      the client, so the callback may keep it for as long as the shared file stays open.
+      attached database, receives the context of the client that opens it. A file opened through the file system of
+      that context (`[[context_get_file_system]]`) is shared as well. It is bound to the database, not to the client, so
+      it may stay open for as long as the shared file does.
 
       An operation that no client performs receives the context of the database, of scope `CONTEXT_SCOPE_INSTANCE` (see
       `[[context_get_scope]]`): one through `[[vfs_info_get_file_system]]`, a claim, the open of a WAL, and every file
       callback, since the engine does not yet pass a client to individual file operations. It reads the global settings
-      and the committed secrets, and has no transaction. It stays valid until a database being destroyed has closed its
-      attached databases. The database then frees its catalog, logger and caches before it cleans up its temporary
-      directory. From that point an operation receives no context, so `context` is set to NULL, and a context kept from
-      earlier must not be used.
+      and the committed secrets, and has no transaction. A database being destroyed frees its catalog, logger and caches
+      after it has closed its attached databases, and before it cleans up its temporary directory. An operation from
+      that point has no context, so `context` is set to NULL.
+
+      A context is valid only during the callback that received it. It must not be kept across callbacks, and neither
+      must anything borrowed from it. A callback that needs a context retrieves the one it receives.
 
       A call through the connection's context takes the connection's lock, which a query on the connection holds while
       it calls into the file system. A file system must therefore not hold a lock of its own across a call through the

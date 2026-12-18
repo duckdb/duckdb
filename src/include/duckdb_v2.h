@@ -348,7 +348,7 @@ typedef struct _duckdb_v2_arena {
  *
  * A file system operation that no client performs receives a context of the database instance instead, of scope
  * `CONTEXT_SCOPE_INSTANCE` (`duckdb_v2_context_get_scope()`), which reaches what the instance does and has no
- * transaction.
+ * transaction. It too is valid only during the callback that received it, and must not be kept across callbacks.
  */
 typedef struct _duckdb_v2_context {
 	void *internal_ptr;
@@ -3709,14 +3709,16 @@ typedef void (*duckdb_v2_file_system_path_glob_callback_fn)(const char *path, id
 /*!
  * Borrows the file system of a context.
  *
- * The returned handle is borrowed: it is valid only for as long as the context is, and must not be destroyed.
+ * The returned handle is borrowed: it is valid only for as long as the context is, and must not be destroyed. A context
+ * is valid only during the callback that received it, so the file system must not be kept across callbacks either.
  *
  * For a context of the database instance (`CONTEXT_SCOPE_INSTANCE`) it is the file system of the database, without a
  * client.
  *
  * For the context that the open of a file shared between clients receives, such as an attached database (see
- * `duckdb_v2_vfs_info_try_get_context()`), a file opened through it holds the context of the database rather than that
- * of the client, so it can outlive the client. Its secrets and settings are still those of the client.
+ * `duckdb_v2_vfs_info_try_get_context()`), a file opened through it is bound to the database rather than to the client,
+ * so it can outlive the client. Its secrets and settings are still those of the client. The file system itself is still
+ * valid only during the open.
  *
  * history:
  * - unstable: v2.0.0
@@ -18558,8 +18560,8 @@ typedef struct _duckdb_v2_vfs {
  * A borrowed opaque handle to what every file system operation has in common, passed first to every callback, followed
  * by the handle of the operation itself. It provides access to the file system's user data, to the engine's file system
  * for delegation, and to the context of the operation: that of the client performing it, or else that of the database.
- * Anything a file callback needs about its file -- the path, the flags -- the "open" callback stashes in the per-file
- * state.
+ * The context is valid only during the callback that received it. Anything a file callback needs about its file -- the
+ * path, the flags -- the "open" callback stashes in the per-file state.
  */
 typedef struct _duckdb_v2_vfs_info {
 	void *internal_ptr;
@@ -18672,14 +18674,14 @@ typedef void (*duckdb_v2_vfs_claim_callback_fn)(duckdb_v2_vfs_info_handle info, 
  *
  * It receives what `duckdb_v2_file_system_open()` takes: the path, the flags as a complete list, and the metadata
  * accompanying the open. The context of the query opening the file is read from `info`. A file the engine shares
- * between clients, such as an attached database, outlives the query that opens it: its open receives the context of the
- * client that opens it, which must not be kept past the open, and a callback that delegates uses
- * `duckdb_v2_vfs_info_get_file_system()`. The WAL of an attached database is opened by no client, at its first write or
- * as it is replayed, so its open receives the context of the database. On success the callback attaches per-file state
- * via `duckdb_v2_vfs_file_open_set_data()`, which every other file callback then receives, and reports any property of
- * the file via `duckdb_v2_vfs_file_open_set_property()`. What the open learned about the file it reports through
- * `out_metadata`. For a file opened with `FILE_FLAG_APPEND` the engine learns where the end is from the size in that
- * metadata, or from the file "stat" callback.
+ * between clients, such as an attached database, outlives the query that opens it. Its open receives the context of the
+ * client that opens it, and a callback that delegates uses `duckdb_v2_vfs_info_get_file_system()`. The WAL of an
+ * attached database is opened by no client, at its first write or as it is replayed, so its open receives the context
+ * of the database. On success the callback attaches per-file state via `duckdb_v2_vfs_file_open_set_data()`, which
+ * every other file callback then receives, and reports any property of the file via
+ * `duckdb_v2_vfs_file_open_set_property()`. What the open learned about the file it reports through `out_metadata`. For
+ * a file opened with `FILE_FLAG_APPEND` the engine learns where the end is from the size in that metadata, or from the
+ * file "stat" callback.
  *
  * A failed open reports the reason through `err`. State attached before the failure is destroyed. Report a missing file
  * as `ERROR_IO_FILE_NOT_FOUND`, which lets the engine give a precise error message, and lets callers that asked for it
@@ -19450,18 +19452,19 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vfs_info_get_file_system(duckdb_v2_vfs_in
  * context: a call through it joins the connection's transaction, or runs in one of its own when there is none. That
  * file system is for use outside the connection's queries: a callback of a query on the connection uses the file system
  * of the context it receives instead. The open of a file the engine shares between clients, such as an attached
- * database, receives the context of the client that opens it. The file outlives that client, so the context, and
- * anything borrowed from it, must not be kept past the open. A file opened through the file system of that context
- * (`duckdb_v2_context_get_file_system()`) is shared as well: it holds the context of the database, not that of the
- * client, so the callback may keep it for as long as the shared file stays open.
+ * database, receives the context of the client that opens it. A file opened through the file system of that context
+ * (`duckdb_v2_context_get_file_system()`) is shared as well. It is bound to the database, not to the client, so it may
+ * stay open for as long as the shared file does.
  *
  * An operation that no client performs receives the context of the database, of scope `CONTEXT_SCOPE_INSTANCE` (see
  * `duckdb_v2_context_get_scope()`): one through `duckdb_v2_vfs_info_get_file_system()`, a claim, the open of a WAL, and
  * every file callback, since the engine does not yet pass a client to individual file operations. It reads the global
- * settings and the committed secrets, and has no transaction. It stays valid until a database being destroyed has
- * closed its attached databases. The database then frees its catalog, logger and caches before it cleans up its
- * temporary directory. From that point an operation receives no context, so `context` is set to NULL, and a context
- * kept from earlier must not be used.
+ * settings and the committed secrets, and has no transaction. A database being destroyed frees its catalog, logger and
+ * caches after it has closed its attached databases, and before it cleans up its temporary directory. An operation from
+ * that point has no context, so `context` is set to NULL.
+ *
+ * A context is valid only during the callback that received it. It must not be kept across callbacks, and neither must
+ * anything borrowed from it. A callback that needs a context retrieves the one it receives.
  *
  * A call through the connection's context takes the connection's lock, which a query on the connection holds while it
  * calls into the file system. A file system must therefore not hold a lock of its own across a call through the

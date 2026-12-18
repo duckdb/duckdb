@@ -922,14 +922,21 @@ struct MinMaxObserved {
 	idx_t pushdown_checks = 0;
 	DUCKDB_V2_FILTER_PROPAGATE_RESULT check_result = DUCKDB_V2_FILTER_PROPAGATE_RESULT_NO_PRUNING_POSSIBLE;
 	DUCKDB_V2_ERROR merge_rc = DUCKDB_V2_ERROR_NONE;
-	// The same check through the context of the database instance, when g_instance_context is set.
+	// The same check through the context of the database instance, when g_instance_file_system is set.
 	idx_t instance_checks = 0;
+	idx_t non_instance_contexts = 0;
 	DUCKDB_V2_FILTER_PROPAGATE_RESULT instance_check_result = DUCKDB_V2_FILTER_PROPAGATE_RESULT_NO_PRUNING_POSSIBLE;
 };
 
 MinMaxObserved g_mm;
-// A context of the database instance the pushdown callback also checks the predicate through.
-duckdb_v2_context_handle g_instance_context = nullptr;
+// The file system of an instance, through which the pushdown callback has a claim callback check the predicate too.
+duckdb_v2_file_system_handle g_instance_file_system = nullptr;
+// What that claim callback checks, set while the pushdown callback waits for it.
+struct InstanceCheck {
+	duckdb_v2_expression_handle filter;
+	duckdb_v2_stats_handle stats;
+};
+InstanceCheck *g_instance_check = nullptr;
 
 struct MinMaxGlobal {
 	idx_t produced = 0;
@@ -1125,13 +1132,14 @@ void MinMaxPushdownCb(duckdb_v2_table_function_filter_pushdown_info_handle info,
 			} else {
 				g_mm.check_error_rc = rc;
 			}
-			if (g_instance_context) {
-				auto instance_outcome = DUCKDB_V2_FILTER_PROPAGATE_RESULT_NO_PRUNING_POSSIBLE;
-				if (duckdb_v2_expression_check_statistics(g_instance_context, filter, stats, &instance_outcome,
-				                                          nullptr) == DUCKDB_V2_ERROR_NONE) {
-					g_mm.instance_checks++;
-					g_mm.instance_check_result = instance_outcome;
-				}
+			if (g_instance_file_system) {
+				// Resolving a path consults the claim callback, which receives the context of the database instance.
+				InstanceCheck check {filter, stats};
+				g_instance_check = &check;
+				auto path = std::string_view("unclaimed://x.csv");
+				bool exists = false;
+				duckdb_v2_file_system_path_exists(g_instance_file_system, path.data(), path.size(), &exists, nullptr);
+				g_instance_check = nullptr;
 			}
 			// Statistics of another type than the column are refused
 			auto double_stats = StatsOfText(factory, "DOUBLE", nullptr);
@@ -1301,13 +1309,28 @@ TEST_CASE("V2 stats: a predicate is checked against statistics", "[capi_v2][stat
 
 namespace {
 
-// A file system that claims no path, but keeps the context of the database instance its claim callback receives.
-void KeepInstanceContextClaim(duckdb_v2_vfs_info_handle info, duckdb_v2_vfs_claim_info_handle, const char *, idx_t,
-                              bool *claim, duckdb_v2_error_info_handle *err) {
+// A file system that claims no path, but checks the pending predicate through the context its claim callback receives.
+void CheckInInstanceContextClaim(duckdb_v2_vfs_info_handle info, duckdb_v2_vfs_claim_info_handle, const char *, idx_t,
+                                 bool *claim, duckdb_v2_error_info_handle *) {
 	*claim = false;
+	auto check = g_instance_check;
+	if (!check) {
+		return;
+	}
+	g_instance_check = nullptr;
 	duckdb_v2_context_handle context = nullptr;
-	if (duckdb_v2_vfs_info_try_get_context(info, &context, err) == DUCKDB_V2_ERROR_NONE) {
-		g_instance_context = context;
+	DUCKDB_V2_CONTEXT_SCOPE scope = DUCKDB_V2_CONTEXT_SCOPE_CONNECTION;
+	if (duckdb_v2_vfs_info_try_get_context(info, &context, nullptr) != DUCKDB_V2_ERROR_NONE || !context ||
+	    duckdb_v2_context_get_scope(context, &scope, nullptr) != DUCKDB_V2_ERROR_NONE ||
+	    scope != DUCKDB_V2_CONTEXT_SCOPE_INSTANCE) {
+		g_mm.non_instance_contexts++;
+		return;
+	}
+	auto outcome = DUCKDB_V2_FILTER_PROPAGATE_RESULT_NO_PRUNING_POSSIBLE;
+	if (duckdb_v2_expression_check_statistics(context, check->filter, check->stats, &outcome, nullptr) ==
+	    DUCKDB_V2_ERROR_NONE) {
+		g_mm.instance_checks++;
+		g_mm.instance_check_result = outcome;
 	}
 }
 
@@ -1321,12 +1344,12 @@ void NoReadAt(duckdb_v2_vfs_info_handle, duckdb_v2_vfs_file_read_at_info_handle,
 	*bytes_read = 0;
 }
 
-void RegisterInstanceContextKeeper(duckdb_v2_connection_handle conn) {
+void RegisterInstanceContextChecker(duckdb_v2_connection_handle conn) {
 	duckdb_v2_vfs_handle vfs = nullptr;
 	REQUIRE(duckdb_v2_vfs_create_with_connection(conn, &vfs, nullptr) == DUCKDB_V2_ERROR_NONE);
-	auto name = std::string_view("instance_context_keeper");
+	auto name = std::string_view("instance_context_checker");
 	REQUIRE(duckdb_v2_vfs_set_name(vfs, name.data(), name.size(), nullptr) == DUCKDB_V2_ERROR_NONE);
-	REQUIRE(duckdb_v2_vfs_set_claim_callback(vfs, KeepInstanceContextClaim, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_vfs_set_claim_callback(vfs, CheckInInstanceContextClaim, nullptr) == DUCKDB_V2_ERROR_NONE);
 	REQUIRE(duckdb_v2_vfs_set_file_open_callback(vfs, NoOpen, nullptr) == DUCKDB_V2_ERROR_NONE);
 	REQUIRE(duckdb_v2_vfs_set_file_read_at_callback(vfs, NoReadAt, nullptr) == DUCKDB_V2_ERROR_NONE);
 	REQUIRE(duckdb_v2_vfs_register(vfs, nullptr) == DUCKDB_V2_ERROR_NONE);
@@ -1338,14 +1361,8 @@ void RegisterInstanceContextKeeper(duckdb_v2_connection_handle conn) {
 TEST_CASE("V2 stats: through the context of the database instance only casts of a column have statistics",
           "[capi_v2][stats][statistics]") {
 	EnvFixture fx;
-	g_instance_context = nullptr;
-	RegisterInstanceContextKeeper(fx.conn);
-	// Resolving a path consults the claim callback.
-	(void)StatsQueryError(fx.conn, "SELECT * FROM read_csv('unclaimed://x.csv')");
-	REQUIRE(g_instance_context);
-	DUCKDB_V2_CONTEXT_SCOPE scope = DUCKDB_V2_CONTEXT_SCOPE_CONNECTION;
-	REQUIRE(duckdb_v2_context_get_scope(g_instance_context, &scope, nullptr) == DUCKDB_V2_ERROR_NONE);
-	REQUIRE(scope == DUCKDB_V2_CONTEXT_SCOPE_INSTANCE);
+	RegisterInstanceContextChecker(fx.conn);
+	REQUIRE(duckdb_v2_instance_get_file_system(fx.instance, &g_instance_file_system, nullptr) == DUCKDB_V2_ERROR_NONE);
 
 	static MinMaxMode mode {false};
 	RegisterMinMax(fx.conn, "mm_instance", &mode, false, true);
@@ -1355,6 +1372,7 @@ TEST_CASE("V2 stats: through the context of the database instance only casts of 
 		g_mm = MinMaxObserved {};
 		(void)StatsQueryI64(fx.conn, std::string("SELECT count(*) FROM mm_instance() WHERE ") + predicate);
 		REQUIRE(g_mm.pushdown_checks >= 1);
+		REQUIRE(g_mm.non_instance_contexts == 0);
 		REQUIRE(g_mm.instance_checks == g_mm.pushdown_checks);
 		REQUIRE(g_mm.check_result == DUCKDB_V2_FILTER_PROPAGATE_RESULT_ALWAYS_FALSE);
 		REQUIRE(g_mm.instance_check_result == DUCKDB_V2_FILTER_PROPAGATE_RESULT_ALWAYS_FALSE);
@@ -1365,11 +1383,12 @@ TEST_CASE("V2 stats: through the context of the database instance only casts of 
 		g_mm = MinMaxObserved {};
 		(void)StatsQueryI64(fx.conn, std::string("SELECT count(*) FROM mm_instance() WHERE ") + predicate);
 		REQUIRE(g_mm.pushdown_checks >= 1);
+		REQUIRE(g_mm.non_instance_contexts == 0);
 		REQUIRE(g_mm.instance_checks == g_mm.pushdown_checks);
 		REQUIRE(g_mm.check_result == DUCKDB_V2_FILTER_PROPAGATE_RESULT_ALWAYS_FALSE);
 		REQUIRE(g_mm.instance_check_result == DUCKDB_V2_FILTER_PROPAGATE_RESULT_NO_PRUNING_POSSIBLE);
 	}
-	g_instance_context = nullptr;
+	g_instance_file_system = nullptr;
 }
 
 // ---------------------------------------------------------------------------
