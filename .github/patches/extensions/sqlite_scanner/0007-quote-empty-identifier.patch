@@ -1,0 +1,63 @@
+diff --git a/src/sqlite_utils.cpp b/src/sqlite_utils.cpp
+index 6827800..d1560ee 100644
+--- a/src/sqlite_utils.cpp
++++ b/src/sqlite_utils.cpp
+@@ -166,7 +166,7 @@ string SQLiteUtils::WriteQuotedAndEscaped(const string &text, char quote) {
+ 
+ string SQLiteUtils::WriteOptionallyQuoted(const string &text, char quote, bool allow_caps) {
+ 	// SQLite has keywords that DuckDB does not, such as autoincrement
+-	if (!KeywordHelper::RequiresQuotes(text, allow_caps) &&
++	if (!text.empty() && !KeywordHelper::RequiresQuotes(text, allow_caps) &&
+ 	    !sqlite3_keyword_check(text.c_str(), UnsafeNumericCast<int>(text.size()))) {
+ 		return text;
+ 	}
+diff --git a/test/sql/storage/attach_empty_column_name.test b/test/sql/storage/attach_empty_column_name.test
+new file mode 100644
+index 0000000..a52cdb3
+--- /dev/null
++++ b/test/sql/storage/attach_empty_column_name.test
+@@ -0,0 +1,44 @@
++# name: test/sql/storage/attach_empty_column_name.test
++# description: A column with an empty name
++# group: [storage]
++
++require sqlite_scanner
++
++statement ok
++ATTACH '{TEST_DIR}/attach_empty_column_name.db' AS s (TYPE SQLITE)
++
++statement ok
++CREATE TABLE s.t("" INTEGER, a INTEGER)
++
++statement ok
++INSERT INTO s.t VALUES (1, 2)
++
++query II
++SELECT "", a FROM s.t
++----
++1	2
++
++statement ok
++UPDATE s.t SET "" = 3 WHERE a = 2
++
++statement ok
++ALTER TABLE s.t RENAME COLUMN "" TO b
++
++statement ok
++ALTER TABLE s.t RENAME COLUMN a TO ""
++
++statement ok
++ALTER TABLE s.t ADD COLUMN c INTEGER
++
++query III
++SELECT b, "", c FROM s.t
++----
++3	2	NULL
++
++statement ok
++CREATE TABLE s.u AS SELECT 4 AS "", 5 AS d
++
++query II
++SELECT "", d FROM s.u
++----
++4	5
