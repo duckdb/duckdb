@@ -265,32 +265,20 @@ static Value DeserializePlanToSQL(ClientContext &context, string_t input, yyjson
 	if (!doc) {
 		throw ParserException("Could not parse json");
 	}
-	auto root = doc->root;
-	auto err = yyjson_obj_get(root, "error");
-	if (err && yyjson_is_true(err)) {
-		auto err_type = yyjson_obj_get(root, "error_type");
-		auto err_msg = yyjson_obj_get(root, "error_message");
-		if (err_type && err_msg) {
-			throw ParserException("Error parsing json: %s: %s", yyjson_get_str(err_type), yyjson_get_str(err_msg));
-		}
-		throw ParserException(
-		    "Error parsing json, expected error property to contain 'error_type' and 'error_message'");
-	}
-	auto plans = yyjson_obj_get(root, "plans");
-	if (!plans || !yyjson_is_arr(plans)) {
-		throw ParserException("Error parsing json: no plans array");
-	}
+	auto plans = JSONFunctions::GetSerializedArray(*doc, "plans");
 	// the fields describe the columns of one query
 	if (yyjson_arr_size(plans) != 1) {
 		throw ParserException("Error parsing json: expected one plan, found %llu", idx_t(yyjson_arr_size(plans)));
 	}
+	auto plan_json = yyjson_arr_get_first(plans);
+	if (!yyjson_is_obj(plan_json)) {
+		throw ParserException("Error parsing json: the plan is not an object");
+	}
 
-	DeserializationPolicy policy;
-	policy.Disallow(LogicalTypeId::POINTER);
-	policy.Disallow(LiteralKind::POINTER);
+	auto policy = JSONFunctions::GetSerializedDocumentPolicy();
 
 	bound_parameter_map_t parameters;
-	JsonDeserializer deserializer(yyjson_arr_get_first(plans), doc);
+	JsonDeserializer deserializer(plan_json, doc);
 	deserializer.SetPolicy(policy);
 	deserializer.Set<ClientContext &>(context);
 	deserializer.Set<bound_parameter_map_t &>(parameters);

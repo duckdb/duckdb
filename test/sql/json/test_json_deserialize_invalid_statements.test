@@ -178,3 +178,19 @@ SELECT * FROM json_execute_serialized_sql('{"error":false,"statements":[{"node":
 ----
 NULL	2
 1	2
+
+# the stored error has to be text
+statement error
+SELECT json_deserialize_sql('{"error":true,"error_type":1,"error_message":"m"}');
+----
+Parser Error: Error parsing json, expected error property to contain 'error_type' and 'error_message'
+
+statement error
+SELECT * FROM json_execute_serialized_sql('{"error":true,"error_type":"t","error_message":null}');
+----
+Parser Error: Error parsing json, expected error property to contain 'error_type' and 'error_message'
+
+statement error
+SELECT json_deserialize_sql('{"error":true,"error_type":"parser","error_message":"m"}');
+----
+Parser Error: Error parsing json: parser: m
