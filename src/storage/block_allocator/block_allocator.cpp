@@ -3,6 +3,7 @@
 #include "duckdb/common/no_destructor.hpp"
 #include "duckdb/storage/block_allocator/sharded_allocator_queue.hpp"
 #include "duckdb/storage/buffer/buffer_pool.hpp"
+#include "duckdb/storage/storage_info.hpp"
 
 #include "duckdb/common/allocator.hpp"
 #include "duckdb/common/types/uuid.hpp"
@@ -336,7 +337,7 @@ public:
 		}
 	}
 
-	data_ptr_t Allocate() {
+	data_ptr_t TryAllocate() {
 		const auto shard = block_allocator->GetLocalPoolShard();
 		if (shard != preferred_shard && TryClear()) {
 			preferred_shard = shard;
@@ -381,8 +382,7 @@ public:
 			}
 		}
 
-		// We have also run out of global blocks, use fallback allocator
-		return block_allocator->AllocateFallbackData(block_allocator->block_size);
+		return nullptr;
 	}
 
 	void Free(const data_ptr_t pointer) {
@@ -612,6 +612,7 @@ static bool ThreadHasLocalState() {
 //===--------------------------------------------------------------------===//
 class AllocationCache {
 	using ReclaimMode = BlockAllocatorPool::ReclaimMode;
+	static constexpr idx_t ALIGNMENT_PADDING = Storage::SECTOR_SIZE - 1 + sizeof(data_ptr_t);
 	static constexpr idx_t MIN_SHIFT = 19;
 	static constexpr idx_t MAX_SHIFT = 32;
 	static constexpr idx_t MAX_LOCAL_SPARES = 16;
@@ -759,11 +760,24 @@ public:
 		UpdatePadding(-int64_t(padding));
 		return nullptr;
 	}
-	data_ptr_t Allocate(idx_t size, bool use_pools, optional_ptr<TaskScheduler> scheduler) {
+	data_ptr_t Allocate(idx_t size, bool use_pools, optional_ptr<TaskScheduler> scheduler, bool sector_aligned) {
 		if (use_pools) {
 			if (auto pointer = TryAllocatePool(size, scheduler)) {
 				return pointer;
 			}
+		}
+		if (sector_aligned) {
+			if (allocator.UsesDefaultAllocator()) {
+				return allocator.AllocateAlignedData(size, Storage::SECTOR_SIZE);
+			}
+			// Custom allocators have no alignment parameter. Keep the original pointer for release.
+			if (size > NumericLimits<idx_t>::Maximum() - ALIGNMENT_PADDING) {
+				throw OutOfMemoryException("File buffer size is too large for sector alignment");
+			}
+			auto base = allocator.AllocateData(size + ALIGNMENT_PADDING);
+			auto aligned = AlignPointer<Storage::SECTOR_SIZE>(base + sizeof(data_ptr_t));
+			Store<data_ptr_t>(base, aligned - sizeof(data_ptr_t));
+			return aligned;
 		}
 		if (SupportsSize(size)) {
 			if (auto pointer = TryAllocate(size)) {
@@ -779,6 +793,15 @@ public:
 	void Free(data_ptr_t pointer, idx_t size) {
 		D_ASSERT(!IsInPool(pointer, size));
 		allocator.FreeData(pointer, size);
+	}
+	idx_t FreeAligned(data_ptr_t pointer, idx_t size) {
+		if (allocator.UsesDefaultAllocator()) {
+			allocator.FreeAlignedData(pointer, size, Storage::SECTOR_SIZE);
+			return size;
+		}
+		auto base = Load<data_ptr_t>(pointer - sizeof(data_ptr_t));
+		allocator.FreeData(base, size + ALIGNMENT_PADDING);
+		return size + ALIGNMENT_PADDING;
 	}
 	data_ptr_t TryAllocate(idx_t size) {
 		D_ASSERT(SupportsSize(size));
@@ -1261,15 +1284,14 @@ data_ptr_t BlockAllocatorPool::GetPointer(const uint32_t block_id) const {
 	return pool_base + NumericCast<idx_t>(block_id) * block_size;
 }
 
-data_ptr_t BlockAllocator::AllocateData(const idx_t size) const {
-	if (size != block_size || !IsEnabled() || !pool->TryInitialize()) {
-		return AllocateFallbackData(size);
+data_ptr_t BlockAllocator::AllocateData(const idx_t size, bool sector_aligned) const {
+	if (size == block_size && IsEnabled() && pool->TryInitialize()) {
+		if (auto pointer = GetBlockAllocatorThreadLocalState(*this).TryAllocate()) {
+			return pointer;
+		}
 	}
-	return GetBlockAllocatorThreadLocalState(*this).Allocate();
-}
-
-data_ptr_t BlockAllocator::AllocateFallbackData(const idx_t size) const {
-	return RetryAfterReclaiming(*this, [&] { return allocation_cache->Allocate(size, IsEnabled(), scheduler); });
+	return RetryAfterReclaiming(
+	    *this, [&] { return allocation_cache->Allocate(size, IsEnabled(), scheduler, sector_aligned); });
 }
 
 idx_t BlockAllocator::GetCachedMemory() const {
@@ -1347,12 +1369,12 @@ void BlockAllocatorPool::UpdateCachedBlocks(const int64_t count, const idx_t slo
 	cached_blocks[slot].count.fetch_add(count, std::memory_order_relaxed);
 }
 
-void BlockAllocator::FreeData(const data_ptr_t pointer, const idx_t size) const {
+void BlockAllocator::FreeData(const data_ptr_t pointer, const idx_t size, bool sector_aligned) const {
 	if (!pointer) {
 		return;
 	}
 	if (!pool->IsInPool(pointer)) {
-		FreeFallbackData(pointer, size);
+		FreeFallbackData(pointer, size, sector_aligned);
 		return;
 	}
 	D_ASSERT(size == block_size);
@@ -1365,15 +1387,19 @@ void BlockAllocator::FreeData(const data_ptr_t pointer, const idx_t size) const 
 	GetBlockAllocatorThreadLocalState(*this).Free(pointer);
 }
 
-void BlockAllocator::FreeFallbackData(data_ptr_t pointer, idx_t size) const {
-	if (allocation_cache->TryFree(pointer, size)) {
+void BlockAllocator::FreeFallbackData(data_ptr_t pointer, idx_t size, bool sector_aligned) const {
+	if (sector_aligned && !allocation_cache->IsInPool(pointer, size)) {
+		size = allocation_cache->FreeAligned(pointer, size);
+	} else if (allocation_cache->TryFree(pointer, size)) {
 		return;
+	} else {
+		allocation_cache->Free(pointer, size);
 	}
-	allocation_cache->Free(pointer, size);
 	estimated_unflushed_memory.fetch_add(size, std::memory_order_relaxed);
 }
 
-data_ptr_t BlockAllocator::ReallocateData(const data_ptr_t pointer, const idx_t old_size, const idx_t new_size) const {
+data_ptr_t BlockAllocator::ReallocateData(const data_ptr_t pointer, const idx_t old_size, const idx_t new_size,
+                                          bool sector_aligned) const {
 	if (old_size == new_size) {
 		return pointer;
 	}
@@ -1384,7 +1410,7 @@ data_ptr_t BlockAllocator::ReallocateData(const data_ptr_t pointer, const idx_t 
 	}
 	data_ptr_t new_pointer = nullptr;
 	const bool new_fixed_pool = IsEnabled() && new_size == block_size && pool->TryInitialize();
-	if (!old_in_pool && !new_fixed_pool) {
+	if (!sector_aligned && !old_in_pool && !new_fixed_pool) {
 		if (IsEnabled()) {
 			new_pointer =
 			    RetryAfterReclaiming(*this, [&] { return allocation_cache->TryAllocatePool(new_size, scheduler); });
@@ -1394,12 +1420,12 @@ data_ptr_t BlockAllocator::ReallocateData(const data_ptr_t pointer, const idx_t 
 			                            [&] { return allocation_cache->Reallocate(pointer, old_size, new_size); });
 		}
 	} else {
-		new_pointer = AllocateData(new_size);
+		new_pointer = AllocateData(new_size, sector_aligned);
 	}
 
-	// Pool allocations must retain their matching allocation/release paths.
+	// Pool and aligned allocations must retain their matching allocation/release paths.
 	memcpy(new_pointer, pointer, MinValue(old_size, new_size));
-	FreeData(pointer, old_size);
+	FreeData(pointer, old_size, sector_aligned);
 	return new_pointer;
 }
 
