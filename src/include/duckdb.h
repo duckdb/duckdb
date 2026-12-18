@@ -3600,7 +3600,8 @@ DUCKDB_C_API duckdb_value duckdb_client_context_get_config_option(duckdb_client_
 
 #if DUCKDB_API_VERSION_AT_LEAST(1, 1, 0)
 /*!
- * Returns the root node of the profiling information. Returns nullptr, if profiling is not enabled.
+ * Returns the root node of the profiling information. Returns nullptr, if profiling is not enabled, or if the query has
+ * not finished yet.
  *
  * history:
  * - stable: v1.1.0
