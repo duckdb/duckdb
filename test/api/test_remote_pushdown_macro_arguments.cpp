@@ -107,3 +107,37 @@ TEST_CASE("Remote constant folding preserves quantified comparisons", "[api]") {
 	REQUIRE(CHECK_COLUMN(result, 0, {Value()}));
 	REQUIRE(CHECK_COLUMN(result, 1, {7}));
 }
+
+TEST_CASE("WITH clause macros are not constant-folded away with a remote catalog attached", "[api]") {
+	DBConfig config;
+	StorageExtension::Register(config, "test_remote_test", make_shared_ptr<TestRemoteStorageExtension>());
+	DuckDB db(nullptr, &config);
+	Connection con(db);
+
+	REQUIRE_NO_FAIL(con.Query("ATTACH 'test' AS s (TYPE test_remote_test)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE s.scoped_macro_tbl AS SELECT -1 AS i"));
+	REQUIRE_NO_FAIL(con.Query("CREATE MACRO catalog_wrapper(x) AS abs(x)"));
+
+	// a scoped macro shadows the built-in in a direct call
+	auto result = con.Query("WITH MACRO abs(x) AS 42 SELECT abs(-1)");
+	REQUIRE(CHECK_COLUMN(result, 0, {42}));
+	// and in the body of a catalog macro
+	result = con.Query("WITH MACRO abs(x) AS 42 SELECT catalog_wrapper(-1)");
+	REQUIRE(CHECK_COLUMN(result, 0, {42}));
+	// and in a subquery below the WITH clause
+	result = con.Query("WITH MACRO abs(x) AS 42 SELECT (SELECT abs(-1))");
+	REQUIRE(CHECK_COLUMN(result, 0, {42}));
+	// and over a table in the remote catalog
+	result = con.Query("WITH MACRO abs(x) AS 42 SELECT abs(i) FROM s.scoped_macro_tbl");
+	REQUIRE(CHECK_COLUMN(result, 0, {42}));
+	// a macro that is not a catalog function
+	result = con.Query("WITH MACRO plus_one(x) AS x + 1 SELECT plus_one(1)");
+	REQUIRE(CHECK_COLUMN(result, 0, {2}));
+
+	// without the WITH clause the built-in is used
+	result = con.Query("SELECT abs(-1), catalog_wrapper(-1)");
+	REQUIRE(CHECK_COLUMN(result, 0, {1}));
+	REQUIRE(CHECK_COLUMN(result, 1, {1}));
+
+	REQUIRE_NO_FAIL(con.Query("DROP TABLE s.scoped_macro_tbl"));
+}

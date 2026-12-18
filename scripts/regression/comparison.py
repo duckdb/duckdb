@@ -49,8 +49,10 @@ def confirmation_run_count(measurement: BenchmarkMeasurement) -> int:
     return max(MIN_CONFIRMATION_RUNS, min(MAX_CONFIRMATION_RUNS, estimated_runs))
 
 
-def sampling_batch_sizes(requested_runs: int) -> List[int]:
+def sampling_batch_sizes(requested_runs: int, batch_size: int = SAMPLE_BATCH_SIZE) -> List[int]:
     if requested_runs <= 0:
         raise ValueError("Requested benchmark runs must be greater than zero")
-    batch_count = math.ceil(requested_runs / SAMPLE_BATCH_SIZE)
-    return [SAMPLE_BATCH_SIZE] * batch_count
+    if batch_size <= 0:
+        raise ValueError("Benchmark batch size must be greater than zero")
+    batch_count = math.ceil(requested_runs / batch_size)
+    return [batch_size] * batch_count

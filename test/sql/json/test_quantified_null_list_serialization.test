@@ -133,9 +133,26 @@ SELECT match_i, match_j FROM query(json_deserialize_sql(json_serialize_sql(
 ----
 true	false
 
+# A scoped macro must survive inside a quantified comparison.
+statement ok
+SET storage_compatibility_version='v2.1.0'
+
+query T
+SELECT * FROM json_execute_serialized_sql(json_serialize_sql(
+    'WITH MACRO abs(x) AS 42 SELECT abs(-1) = ANY([42]) AS result'))
+----
+true
+
 # An explicitly requested older JSON format must be executable with its original expression types.
 statement ok
 SET storage_compatibility_version='v2.0.0'
+
+# v2.0 readers would silently use the built-in abs instead.
+query I
+SELECT json_serialize_sql('WITH MACRO abs(x) AS 42 SELECT abs(-1) = ANY([42]) AS result')::VARCHAR
+    LIKE '%Macros in WITH clauses are not supported%';
+----
+true
 
 statement ok
 ATTACH ':memory:' AS quantified_case

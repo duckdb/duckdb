@@ -1247,9 +1247,10 @@ OrderByCopyOption <- 'ORDER' 'BY' GenericCopyOptionValue?
 PartitionedByCopyOption <- ('PARTITION' / 'PARTITIONED') 'BY' GenericCopyOptionValue?
 GenericCopyOptionList <- Parens(List(GenericCopyOption))
 GenericCopyOption <- CopyOptionName GenericCopyOptionValue?
-GenericCopyOptionValue <- GenericCopyOptionOrderList / GenericCopyOptionExpression
+GenericCopyOptionValue <- GenericCopyOptionOrderList / GenericCopyOptionExpression / GenericCopyOptionKeyword
 GenericCopyOptionOrderList <- GenericCopyOptionParenthesizedExpressionList
 GenericCopyOptionExpression <- Expression
+GenericCopyOptionKeyword <- ColLabel
 GenericCopyOptionParenthesizedExpressionList <- Parens(OrderByExpressionList)
 
 CopyFromDatabase <- CopyFromDatabaseWithFlag / CopyFromDatabaseWithoutFlag
@@ -2294,7 +2295,10 @@ SimpleSelect <- SelectFrom WhereClause? GroupByClause? HavingClause? WindowClaus
 SelectFrom <- SelectFromClause / FromSelectClause
 SelectFromClause <- SelectClause FromClause?
 FromSelectClause <- FromClause SelectClause?
-WithStatement <- ColIdOrString ColumnAliases? UsingKey? 'AS' Materialized? CTEBody
+WithStatement <- WithMacroStatement / WithCTEStatement
+WithMacroStatement <- MacroOrFunction ColIdOrString MacroDefinition WithMacroOverload*
+WithMacroOverload <- ',' MacroDefinition
+WithCTEStatement <- ColIdOrString ColumnAliases? UsingKey? 'AS' Materialized? CTEBody
 CTEBody <- CTESelectBody / CTEDMLBody
 CTESelectBody <- Parens(SelectStatementInternal)
 CTEDMLBody <- Parens(Statement)
@@ -2522,7 +2526,9 @@ GlobalScope <- 'GLOBAL'
 SetAssignment <- VariableAssign VariableList
 
 VariableAssign <- '=' / 'TO'
-VariableList <- List(Expression)
+VariableList <- List(VariableValue)
+VariableValue <- Expression / VariableOn
+VariableOn <- 'ON'
 
 TransactionStatement <- BeginTransaction / RollbackTransaction / CommitTransaction / JoinTransaction
 

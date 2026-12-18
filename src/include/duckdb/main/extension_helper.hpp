@@ -343,6 +343,9 @@ private:
 	static void LoadExternalExtensionInternal(DatabaseInstance &db, FileSystem &fs, const string &extension,
 	                                          const string &repository_name, bool core_only, ExtensionActiveLoad &info,
 	                                          optional_ptr<ClientContext> context);
+	//! Loads a new copy of the extension. Returns false if extension source was not checked in the load process
+	static bool LoadCheckedCopy(DatabaseInstance &db, FileSystem &fs, const ExtensionLoadOptions &options,
+	                            optional_ptr<ClientContext> context);
 
 private:
 	static ExtensionLoadResult LoadExtensionInternal(DuckDB &db, const std::string &extension, bool initial_load);

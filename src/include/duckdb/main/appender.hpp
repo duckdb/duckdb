@@ -172,7 +172,7 @@ private:
 	//! All table default values, keyed by logical column index.
 	logical_index_map_t<Value> default_values;
 	//! Logical column IDs of all non-generated columns in table order.
-	vector<LogicalIndex> physical_column_ids;
+	vector<LogicalIndex> physical_to_logical;
 
 	//! If not empty, then this holds all logical column IDs of columns provided by the appender.
 	//! Any other columns default to NULL, or their default values.

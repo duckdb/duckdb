@@ -20,6 +20,16 @@ namespace duckdb {
 
 static constexpr const char *LIST_QUANTIFIER_DEFINITION = "list_quantifier_definition_v1";
 
+static bool HasScopedMacros(QueryNode &node) {
+	bool result = false;
+	ParsedExpressionIterator::EnumerateQueryNodes(node, [&](QueryNode &child) {
+		if (!child.cte_map.macros.empty()) {
+			result = true;
+		}
+	});
+	return result;
+}
+
 static SerializationOptions JsonSqlOptions(SelectStatement &select, const StorageCompatibility &compatibility) {
 	SerializationOptions options;
 	options.storage_compatibility = compatibility;
@@ -27,7 +37,10 @@ static SerializationOptions JsonSqlOptions(SelectStatement &select, const Storag
 	    !options.storage_compatibility.Compare(StorageVersion::V2_1_0)) {
 		// v2.0 readers ignore the additive LATERAL field but need the searched CASE representation.
 		LegacyCase::Normalize(*select.node);
-		options.storage_compatibility.storage_version = StorageVersion::V2_1_0;
+		// Keep the v2.0 rejection for WITH macros that older readers would silently ignore.
+		if (!HasScopedMacros(*select.node)) {
+			options.storage_compatibility.storage_version = StorageVersion::V2_1_0;
+		}
 	}
 	return options;
 }

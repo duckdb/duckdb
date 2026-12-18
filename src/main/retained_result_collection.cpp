@@ -100,17 +100,17 @@ unique_ptr<DataChunk> ChunkRetainedCollection::FetchRaw() {
 	if (scan_exhausted) {
 		return nullptr;
 	}
-	auto result = make_uniq<DataChunk>();
-	collection->InitializeScanChunk(*result);
 	if (!scan_initialized) {
 		// Disallow zero copy so the chunk is independently usable even after the collection is destroyed
 		collection->InitializeScan(scan_state, ColumnDataScanProperties::DISALLOW_ZERO_COPY);
 		scan_initialized = true;
 	}
-	collection->Scan(scan_state, *result);
-	if (result->size() == 0) {
+	auto result = collection->Scan(scan_state);
+	while (result && result->size() == 0) {
+		result = collection->Scan(scan_state);
+	}
+	if (!result) {
 		scan_exhausted = true;
-		return nullptr;
 	}
 	return result;
 }
