@@ -74,12 +74,14 @@ struct UndoBufferAllocator {
 	UndoBufferAllocator(BufferManager &buffer_manager, bool hold_head_pin);
 
 	UndoBufferReference Allocate(idx_t alloc_len);
+	//! Allocate while holding `lock`; `previous_head_pin` must be destroyed after releasing `lock`
+	UndoBufferReference AllocateLocked(idx_t alloc_len, BufferHandle &previous_head_pin) DUCKDB_REQUIRES(lock);
 	//! Unpins the head block, so that it can be evicted again
 	void ReleaseHeadPin() {
 		head_pin.Destroy();
 	}
 
-	mutex lock;
+	annotated_mutex lock;
 	BufferManager &buffer_manager;
 	unique_ptr<UndoBufferEntry> head;
 	optional_ptr<UndoBufferEntry> tail;
