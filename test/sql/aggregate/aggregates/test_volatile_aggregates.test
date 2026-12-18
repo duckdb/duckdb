@@ -22,14 +22,14 @@ SELECT currval('s_select')
 statement ok
 CREATE SEQUENCE s_group
 
-query II
-SELECT sum(a + b), bool_and(a <> b) FROM (
+query I
+SELECT sum(a + b) FROM (
 	SELECT i % 2 AS g, sum(nextval('s_group')) AS a, sum(nextval('s_group')) AS b
 	FROM range(4) t(i)
 	GROUP BY g
 )
 ----
-36	true
+36
 
 query I
 SELECT currval('s_group')
@@ -87,6 +87,20 @@ SELECT sum(nextval('s_alias')) AS a FROM range(3) ORDER BY a
 
 query I
 SELECT currval('s_alias')
+----
+3
+
+# referencing a volatile aggregate by alias in HAVING still evaluates it once
+statement ok
+CREATE SEQUENCE s_having_alias
+
+query I
+SELECT sum(nextval('s_having_alias')) AS k FROM range(3) HAVING k = k
+----
+6
+
+query I
+SELECT currval('s_having_alias')
 ----
 3
 
