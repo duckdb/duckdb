@@ -938,7 +938,7 @@ vector<CheckedSequence> SequenceCheckAnalysis::CreateSequenceChecks() {
 				continue;
 			}
 			// the element has to start with a token of its FIRST set
-			MatcherTokenSet required = element_first;
+			MatcherTokenSet required(static_cast<const MatcherTokenSet &>(element_first));
 			required.class_mask = required_classes;
 			MatcherTokenSet alphabet;
 			alphabet.class_mask = prefix.class_mask;
