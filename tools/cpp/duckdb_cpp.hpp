@@ -6635,9 +6635,10 @@ public:
 	/// bound with. The bind callback of each file finds them as its expected schema
 	/// (`TableFunction::BindInput::GetExpectedColumnCount`, `TableFunction::BindInput::TryGetExpectedBindData`) and
 	/// reads its file accordingly instead of determining a schema of its own. Without a callback, or when it sets no
-	/// bind data, the columns of the sampled files are combined by name and every file is bound on its own. A scan
-	/// without `union_by_name` that samples a single file, as by default, does not call it. The other files are read
-	/// with the columns and the bind data of the first file. Optional. Unstable API.
+	/// bind data, every file is bound on its own and its columns are reconciled by name with the combined columns,
+	/// which are the columns the callback declared if it declared any. A scan without `union_by_name` that samples a
+	/// single file, as by default, does not call it. The other files are read with the columns and the bind data of
+	/// the first file. Optional. Unstable API.
 	using CombineSchemaCallback = void (*)(CombineSchemaInput &input);
 
 	MultiFileFunction(MultiFileFunction &&) noexcept = default;

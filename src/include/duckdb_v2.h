@@ -20858,13 +20858,15 @@ typedef struct _duckdb_v2_multi_file_function_combine_schema_info {
 } * duckdb_v2_multi_file_function_combine_schema_info_handle;
 
 /*!
- * An owned opaque handle to a multi-file table function being built. A multi-file function wraps an already registered
- * table function that reads a single file, and adds everything that is needed to read many files at once on top of it:
- * globbing, lists of files, hive partitioning, the `filename` column, `union_by_name` and the like. Created with
- * `duckdb_v2_multi_file_function_create()`, configured with the setter functions (e.g.
- * `duckdb_v2_multi_file_function_set_name()`, `duckdb_v2_multi_file_function_set_single_file_function()`), made
- * available with `duckdb_v2_connection_register_multi_file_function()` or
- * `duckdb_v2_extension_register_multi_file_function()`, and destroyed with `duckdb_v2_multi_file_function_destroy()`.
+ * An owned opaque handle to a multi-file table function being built. A multi-file function wraps a table function that
+ * reads a single file, either one registered by name (see `duckdb_v2_multi_file_function_set_single_file_function()`)
+ * or one handed over directly (see `duckdb_v2_multi_file_function_set_single_file_table_function()`), and adds
+ * everything that is needed to read many files at once on top of it: globbing, lists of files, hive partitioning, the
+ * `filename` column, `union_by_name` and the like. Created with `duckdb_v2_multi_file_function_create()`, configured
+ * with the setter functions (e.g. `duckdb_v2_multi_file_function_set_name()`,
+ * `duckdb_v2_multi_file_function_set_single_file_function()`), made available with
+ * `duckdb_v2_connection_register_multi_file_function()` or `duckdb_v2_extension_register_multi_file_function()`, and
+ * destroyed with `duckdb_v2_multi_file_function_destroy()`.
  */
 typedef struct _duckdb_v2_multi_file_function {
 	void *internal_ptr;
@@ -22291,11 +22293,13 @@ duckdb_v2_multi_file_function_set_file_extension(duckdb_v2_multi_file_function_h
  * transaction: inside an explicit transaction, it is invisible to other connections until the transaction commits, and
  * a rollback undoes it. It can then be called with the path of a single file, a glob pattern, or a list of either, and
  * accepts the options every multi-file function accepts (e.g. `filename`, `hive_partitioning`, `union_by_name`) next to
- * the named parameters of the single-file function. Registration requires a name and a single-file function, and fails
- * when no table function by that name is registered or it does not take the path of the file to read as its only
- * positional parameter (see `duckdb_v2_multi_file_function_set_single_file_function()`). The multi-file function must
- * have been created through a factory of the same database. The caller still owns the handle after registration and
- * must destroy it with `duckdb_v2_multi_file_function_destroy()`, which does not affect the registered function.
+ * the named parameters of the single-file function. Registration requires a name and a single-file function, set by
+ * name with `duckdb_v2_multi_file_function_set_single_file_function()` or directly with
+ * `duckdb_v2_multi_file_function_set_single_file_table_function()`. It fails when a single-file function set by name is
+ * not registered, or when the single-file function does not take the path of the file to read as its only positional
+ * parameter. The multi-file function must have been created through a factory of the same database. The caller still
+ * owns the handle after registration and must destroy it with `duckdb_v2_multi_file_function_destroy()`, which does not
+ * affect the registered function.
  *
  * history:
  * - unstable: v2.0.0
@@ -22318,10 +22322,12 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_connection_register_multi_file_function(
  * extension's load callback. It can then be called with the path of a single file, a glob pattern, or a list of either,
  * and accepts the options every multi-file function accepts (e.g. `filename`, `hive_partitioning`, `union_by_name`)
  * next to the named parameters of the single-file function. Registration requires a name and a single-file function,
- * and fails when no table function by that name is registered or it does not take the path of the file to read as its
- * only positional parameter (see `duckdb_v2_multi_file_function_set_single_file_function()`). The multi-file function
- * must have been created through a factory of the same database. The caller still owns the handle after registration
- * and must destroy it with `duckdb_v2_multi_file_function_destroy()`, which does not affect the registered function.
+ * set by name with `duckdb_v2_multi_file_function_set_single_file_function()` or directly with
+ * `duckdb_v2_multi_file_function_set_single_file_table_function()`. It fails when a single-file function set by name is
+ * not registered, or when the single-file function does not take the path of the file to read as its only positional
+ * parameter. The multi-file function must have been created through a factory of the same database. The caller still
+ * owns the handle after registration and must destroy it with `duckdb_v2_multi_file_function_destroy()`, which does not
+ * affect the registered function.
  *
  * history:
  * - unstable: v2.0.0

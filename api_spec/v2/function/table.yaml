@@ -122,11 +122,13 @@ handles:
 
   multi_file_function:
     description: |
-      An owned opaque handle to a multi-file table function being built. A multi-file function wraps an already
-      registered table function that reads a single file, and adds everything that is needed to read many files at once
-      on top of it: globbing, lists of files, hive partitioning, the `filename` column, `union_by_name` and the like.
-      Created with `[[multi_file_function_create]]`, configured with the setter functions (e.g.
-      `[[multi_file_function_set_name]]`, `[[multi_file_function_set_single_file_function]]`), made available with
+      An owned opaque handle to a multi-file table function being built. A multi-file function wraps a table function
+      that reads a single file, either one registered by name (see `[[multi_file_function_set_single_file_function]]`)
+      or one handed over directly (see `[[multi_file_function_set_single_file_table_function]]`), and adds everything
+      that is needed to read many files at once on top of it: globbing, lists of files, hive partitioning, the
+      `filename` column, `union_by_name` and the like. Created with `[[multi_file_function_create]]`, configured with
+      the setter functions (e.g. `[[multi_file_function_set_name]]`,
+      `[[multi_file_function_set_single_file_function]]`), made available with
       `[[connection_register_multi_file_function]]` or `[[extension_register_multi_file_function]]`, and destroyed with
       `[[multi_file_function_destroy]]`.
 
@@ -1889,11 +1891,12 @@ functions:
       and a rollback undoes it. It can then be called with the path of a single file, a glob pattern, or a list of
       either, and accepts the options every multi-file function accepts (e.g. `filename`, `hive_partitioning`,
       `union_by_name`) next to the named parameters of the single-file function. Registration requires a name and a
-      single-file function, and fails when no table function by that name is registered or it does not take the path of
-      the file to read as its only positional parameter (see `[[multi_file_function_set_single_file_function]]`). The
-      multi-file function must have been created through a factory of the same database. The caller still owns the
-      handle after registration and must destroy it with `[[multi_file_function_destroy]]`, which does not affect the
-      registered function.
+      single-file function, set by name with `[[multi_file_function_set_single_file_function]]` or directly with
+      `[[multi_file_function_set_single_file_table_function]]`. It fails when a single-file function set by name is not
+      registered, or when the single-file function does not take the path of the file to read as its only positional
+      parameter. The multi-file function must have been created through a factory of the same database. The caller still
+      owns the handle after registration and must destroy it with `[[multi_file_function_destroy]]`, which does not
+      affect the registered function.
     role: method
     belongs_to: connection
     parameters:
@@ -1919,11 +1922,12 @@ functions:
       extension's load callback. It can then be called with the path of a single file, a glob pattern, or a list of
       either, and accepts the options every multi-file function accepts (e.g. `filename`, `hive_partitioning`,
       `union_by_name`) next to the named parameters of the single-file function. Registration requires a name and a
-      single-file function, and fails when no table function by that name is registered or it does not take the path of
-      the file to read as its only positional parameter (see `[[multi_file_function_set_single_file_function]]`). The
-      multi-file function must have been created through a factory of the same database. The caller still owns the
-      handle after registration and must destroy it with `[[multi_file_function_destroy]]`, which does not affect the
-      registered function.
+      single-file function, set by name with `[[multi_file_function_set_single_file_function]]` or directly with
+      `[[multi_file_function_set_single_file_table_function]]`. It fails when a single-file function set by name is not
+      registered, or when the single-file function does not take the path of the file to read as its only positional
+      parameter. The multi-file function must have been created through a factory of the same database. The caller still
+      owns the handle after registration and must destroy it with `[[multi_file_function_destroy]]`, which does not
+      affect the registered function.
     role: method
     belongs_to: extension
     parameters:
