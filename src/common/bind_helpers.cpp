@@ -21,7 +21,23 @@ Value ConvertVectorToValue(vector<Value> set) {
 	if (set.empty()) {
 		return Value::LIST(LogicalType::BOOLEAN, std::move(set));
 	}
-	// options can mix types, e.g. ('NA', 0): use their common type, or VARCHAR if there is none
+	// options can mix types, e.g. ('NA', 0) or (0, 2.0). Use the first value's type if every value casts to it.
+	auto &first_type = set[0].type();
+	if (first_type.id() != LogicalTypeId::SQLNULL) {
+		vector<Value> cast_set;
+		cast_set.reserve(set.size());
+		for (auto &val : set) {
+			auto cast_val = val.DefaultTryCastAs(first_type);
+			if (!cast_val) {
+				break;
+			}
+			cast_set.push_back(std::move(*cast_val));
+		}
+		if (cast_set.size() == set.size()) {
+			return Value::LIST(first_type, std::move(cast_set));
+		}
+	}
+	// otherwise use their common type, or VARCHAR if there is none
 	auto list_type = set[0].type();
 	for (idx_t i = 1; i < set.size(); i++) {
 		auto &type = set[i].type();

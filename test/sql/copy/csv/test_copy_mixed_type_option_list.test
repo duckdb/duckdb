@@ -54,3 +54,13 @@ SELECT * FROM read_csv('{TEST_DIR}/mixed_force_quote2.csv', columns={'line': 'VA
 ----
 "a","2"
 "x","y"
+
+# a number-first list mixing integer and decimal spellings names the integer columns
+statement ok
+COPY (SELECT 'x' AS "0", 'y' AS "2", 'z' AS v) TO '{TEST_DIR}/mixed_force_quote3.csv' (FORMAT csv, FORCE_QUOTE (0, 2.0));
+
+query I
+SELECT * FROM read_csv('{TEST_DIR}/mixed_force_quote3.csv', columns={'line': 'VARCHAR'}, header=false, quote='', delim='|');
+----
+"0","2",v
+"x","y",z
