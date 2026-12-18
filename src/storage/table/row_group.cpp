@@ -6,7 +6,6 @@
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/type_visitor.hpp"
 #include "duckdb/common/numeric_utils.hpp"
-#include "duckdb/common/optional.hpp"
 #include "duckdb/common/serializer/binary_serializer.hpp"
 #include "duckdb/common/serializer/deserializer.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
@@ -1196,7 +1195,7 @@ private:
 			auto &result_vector = result.data[scan_idx];
 			if (count == 0 || needs_scan_lock) {
 				// A filter can run another query. Release the scan lock before evaluating it.
-				ReadColumn(scan_idx, true);
+				ReadFilterInput(scan_idx, true);
 				if (count) {
 					FlatVector::SetSize(result_vector, count_t(max_count));
 					ColumnSegment::FilterSelection(physical_rows, result_vector, table_filter_state, max_count, count);
@@ -1227,7 +1226,7 @@ private:
 					result.data[i].Slice(physical_rows, count);
 				}
 			} else {
-				ReadColumn(i);
+				ReadFilterInput(i);
 			}
 		}
 		if (!gathered_count.IsValid()) {
@@ -1241,8 +1240,19 @@ private:
 		}
 	}
 
+	void ReadFilterInput(idx_t i, bool filter_column = false) {
+		annotated_shared_lock guard(group.GetScanLock(), std::defer_lock);
+		if (needs_scan_lock) {
+			guard.lock();
+			max_count = MinValue(max_count, state.RemainingAssignmentRows());
+		}
+		ReadColumn(i, filter_column);
+	}
+
 	void FetchRemainingColumns() {
 		const auto &column_ids = state.GetColumnIds();
+		// No predicates run between the remaining column reads, so they can share the scan lock.
+		annotated_shared_lock guard(group.GetScanLock(), std::defer_lock);
 		idx_t next_input = 0;
 		for (idx_t i = 0; i < column_ids.size(); i++) {
 			const bool read_for_predicate =
@@ -1260,17 +1270,16 @@ private:
 					}
 				}
 			} else {
-				ReadColumn(i);
+				if (needs_scan_lock && !guard.owns_lock()) {
+					guard.lock();
+					max_count = MinValue(max_count, state.RemainingAssignmentRows());
+				}
+				ReadColumn(i, false);
 			}
 		}
 	}
 
-	void ReadColumn(idx_t i, bool filter_column = false) {
-		annotated_shared_lock guard(group.GetScanLock(), std::defer_lock);
-		if (needs_scan_lock) {
-			guard.lock();
-			max_count = MinValue(max_count, state.RemainingAssignmentRows());
-		}
+	void ReadColumn(idx_t i, bool filter_column) {
 		auto &column = group.GetColumn(state.GetColumnIds()[i]);
 		auto &scan = state.column_scans[i];
 		if (count == 0) {
@@ -1312,48 +1321,45 @@ void RowGroup::ProcessPreparedScan(ScanOptions options, CollectionScanState &sta
 		}
 	}
 	auto &columns = projection ? projection->scratch : result;
-	const auto &column_ids = state.GetColumnIds();
 	auto &filter_info = state.GetFilterInfo();
-	auto &transaction = options.transaction;
 	auto &prepared = state.prepared_vector;
 	D_ASSERT(prepared.prepare_state != VectorPrepareState::NONE);
-	idx_t max_count = prepared.max_count;
+	const auto max_count = prepared.max_count;
 	idx_t count = prepared.visible_count;
-	bool has_sample_selection = prepared.has_sample_selection;
-	idx_t sample_count = prepared.sample_count;
-	auto &sample_sel = prepared.sample_sel;
-
-	// A full vector visible under MVCC cannot overlap a pending append.
-	optional<annotated_shared_lock<annotated_shared_mutex>> scan_guard;
-	if (options.insert_type == InsertedScanType::ALL_ROWS || count < STANDARD_VECTOR_SIZE) {
-		scan_guard.emplace(GetScanLock());
-		if (max_count > state.RemainingAssignmentRows()) {
-			prepared.Reset();
-			return;
-		}
-	}
-	state.rows_scanned += count;
-
 	const bool filter_before_fetch = state.CanFilterBeforeFetch(options.update_type);
 	D_ASSERT(!filter_before_fetch || filter_info.HasMultiColumnRowFilters());
-	if (count == max_count && !filter_info.HasActiveSingleColumnFilters() && !filter_before_fetch) {
-		// Every row is visible and the projected columns can be scanned in full.
-		for (idx_t i = 0; i < column_ids.size(); i++) {
-			const auto &column = column_ids[i];
-			auto &col_data = GetColumn(column);
-			SetUpdateScanType(state.column_scans[i], options.update_type);
-			// pass max_count explicitly, concurrent inserts can grow the column past the count captured at scan init
-			col_data.Scan(transaction, state.vector_index, state.column_scans[i], columns.data[i], max_count);
-			if (has_sample_selection) {
-				columns.data[i].Slice(sample_sel, sample_count);
+	const bool needs_filtered_scan =
+	    count != max_count || filter_info.HasActiveSingleColumnFilters() || filter_before_fetch;
+	{
+		// A full vector visible under MVCC cannot overlap a pending append.
+		annotated_shared_lock guard(GetScanLock(), std::defer_lock);
+		if (options.insert_type == InsertedScanType::ALL_ROWS || count < STANDARD_VECTOR_SIZE) {
+			guard.lock();
+			if (max_count > state.RemainingAssignmentRows()) {
+				prepared.Reset();
+				return;
 			}
 		}
-		if (has_sample_selection) {
-			count = sample_count;
+		state.rows_scanned += count;
+
+		if (!needs_filtered_scan) {
+			const auto &column_ids = state.GetColumnIds();
+			for (idx_t i = 0; i < column_ids.size(); i++) {
+				auto &column = GetColumn(column_ids[i]);
+				auto &scan = state.column_scans[i];
+				SetUpdateScanType(scan, options.update_type);
+				// Concurrent inserts can grow the column past the count captured at scan init.
+				column.Scan(options.transaction, state.vector_index, scan, columns.data[i], max_count);
+				if (prepared.has_sample_selection) {
+					columns.data[i].Slice(prepared.sample_sel, prepared.sample_count);
+				}
+			}
+			if (prepared.has_sample_selection) {
+				count = prepared.sample_count;
+			}
 		}
-		scan_guard.reset();
-	} else {
-		scan_guard.reset();
+	}
+	if (needs_filtered_scan) {
 		FilteredScan scan(*this, state, columns, options, projection.get());
 		if (!scan.HasVisibleRows()) {
 			NextVector(state);

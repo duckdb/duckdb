@@ -124,7 +124,7 @@ void ArrayColumnData::Select(TransactionData transaction, idx_t vector_index, Co
 		consecutive_ranges++;
 	}
 
-	auto target_count = GetVectorCount(vector_index);
+	auto target_count = GetVectorCount(vector_index, state);
 
 	// experimentally, we want to allow around one consecutive range every ~2 array size
 	// for array size = 10, we allow 5 consecutive ranges

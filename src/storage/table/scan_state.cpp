@@ -465,8 +465,7 @@ bool CollectionScanState::Scan(DuckTransaction &transaction, DataChunk &result) 
 }
 
 static idx_t ScanEnd(const CollectionScanState &state) {
-	// The old tree retains the rollback boundary even if the row group has since grown again.
-	return state.row_groups ? MinValue(state.max_row, state.row_groups->reverted_end.load()) : state.max_row;
+	return state.row_groups ? state.row_groups->GetScanEnd(state.max_row) : state.max_row;
 }
 
 bool CollectionScanState::Scan(ScanOptions options, DataChunk &result, optional_ptr<SegmentLock> l) {

@@ -406,10 +406,6 @@ optional_idx RowGroupCollection::NextParallelScan(ClientContext &context, Parall
 	}
 }
 
-static idx_t ParallelScanEnd(const ParallelCollectionScanState &state, const SegmentNode<RowGroup> &node) {
-	return MinValue(node.GetRowEnd(), MinValue(state.max_row, state.row_groups->reverted_end.load()));
-}
-
 optional_idx RowGroupCollection::NextParallelScanAtomic(ClientContext &context, ParallelCollectionScanState &state,
                                                         CollectionScanState &scan_state, bool initialize_columns) {
 	D_ASSERT(!state.reorderer && !state.partitions_to_scan);
@@ -423,7 +419,7 @@ optional_idx RowGroupCollection::NextParallelScanAtomic(ClientContext &context, 
 		}
 		auto &node = state.claim_nodes[index].get();
 		const auto start = node.GetRowStart();
-		const auto end = ParallelScanEnd(state, node);
+		const auto end = state.row_groups->GetScanEnd(MinValue(state.max_row, node.GetRowEnd()));
 		const auto count = end > start ? end - start : 0;
 		scan_state.batch_index = node.GetIndex() + 1;
 		if (count &&
@@ -466,7 +462,7 @@ optional_idx RowGroupCollection::NextParallelScanLocked(ClientContext &context, 
 			vector_index = state.vector_index;
 			const auto assignment_start = row_group->GetRowStart() + vector_index * STANDARD_VECTOR_SIZE;
 			const auto vector_end = assignment_start + STANDARD_VECTOR_SIZE;
-			max_row = ParallelScanEnd(state, *row_group);
+			max_row = state.row_groups->GetScanEnd(MinValue(state.max_row, row_group->GetRowEnd()));
 			if (ClientConfig::GetConfig(context).verify_parallelism && vector_end < max_row) {
 				max_row = vector_end;
 				state.vector_index++;
@@ -883,7 +879,7 @@ void RowGroupCollection::RevertAppendInternal(idx_t new_end_idx) {
 	}
 	D_ASSERT(new_end_idx >= row_groups->GetBaseRowId());
 	auto reverted_row_groups = make_shared_ptr<RowGroupSegmentTree>(*this, row_groups->GetBaseRowId());
-	row_groups->reverted_end = new_end_idx;
+	row_groups->SetRevertedEnd(new_end_idx);
 	auto rlock = reverted_row_groups->Lock();
 	idx_t new_total_rows = 0;
 	for (auto &entry : row_groups->SegmentNodes(l)) {

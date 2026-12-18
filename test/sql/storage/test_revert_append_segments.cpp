@@ -176,6 +176,47 @@ TEST_CASE("A reader that starts after an append keeps reverted segments alive", 
 	CHECK(segment.expired());
 }
 
+TEST_CASE("A filtered scan stops at the reverted append when a LIST column grows again", "[storage]") {
+	DuckDB db(nullptr);
+	Connection writer(db), reader(db);
+	REQUIRE_NO_FAIL(writer.Query(
+	    "CREATE TABLE t AS SELECT i, i * 10 AS n, []::BIGINT[] AS l, [i, i]::BIGINT[2] AS a FROM range(2) r(i)"));
+	auto &storage = StartAppend(reader, writer, "INSERT INTO t VALUES (2, 20, [1, 2], [2, 2])");
+	auto &tx = DuckTransaction::Get(*reader.context, storage.GetAttached());
+
+	// Only the pending append has any list elements when the reader initializes its child scan.
+	TableScanState scan;
+	TableFilterSet filters;
+	filters.PushFilter(ProjectionIndex(0),
+	                   ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_EQUAL, Value::BIGINT(1)));
+	storage.InitializeScan(
+	    *reader.context, tx, scan,
+	    {StorageIndex(0), StorageIndex(1), StorageIndex(2), StorageIndex(3), StorageIndex(COLUMN_IDENTIFIER_ROW_ID)},
+	    filters);
+	FailCommit(writer, true);
+	REQUIRE_NO_FAIL(writer.Query("INSERT INTO t VALUES (2, 20, [9], [9, 9])"));
+
+	DataChunk result;
+	auto scan_types = storage.GetTypes();
+	scan_types.emplace_back(LogicalType::BIGINT);
+	result.Initialize(Allocator::DefaultAllocator(), scan_types);
+	storage.Scan(tx, result, scan);
+	REQUIRE(result.size() == 1);
+	CHECK(result.GetValue(0, 0) == Value::BIGINT(1));
+	CHECK(result.GetValue(1, 0) == Value::BIGINT(10));
+	CHECK(result.GetValue(2, 0) == Value::LIST(LogicalType::BIGINT, {}));
+	CHECK(result.GetValue(3, 0) == Value::ARRAY(LogicalType::BIGINT, {Value::BIGINT(1), Value::BIGINT(1)}));
+	CHECK(result.GetValue(4, 0) == Value::BIGINT(1));
+	// Slicing the result can hide an extra read of the replacement row.
+	auto &list_scan = scan.table_state.column_scans[2];
+	CHECK(list_scan.offset_in_column == 2);
+	CHECK(list_scan.child_states[1].offset_in_column == 0);
+	CHECK(scan.table_state.column_scans[1].offset_in_column == 2);
+	CHECK(scan.table_state.column_scans[3].child_states[1].offset_in_column == 4);
+	CHECK(scan.table_state.column_scans[4].offset_in_column == 2);
+	reader.Commit();
+}
+
 TEST_CASE("ALTER TABLE keeps the scan lock of shared columns", "[storage]") {
 	const string alter = GENERATE("ADD COLUMN k INTEGER", "DROP COLUMN j", "ALTER j TYPE BIGINT");
 	DuckDB db(nullptr);

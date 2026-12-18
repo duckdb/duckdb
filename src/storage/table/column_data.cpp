@@ -413,8 +413,7 @@ idx_t ColumnData::ScanVector(TransactionData transaction, idx_t vector_index, Co
 }
 
 idx_t ColumnData::Scan(TransactionData transaction, idx_t vector_index, ColumnScanState &state, Vector &result) {
-	auto target_count = GetVectorCount(vector_index);
-	return Scan(transaction, vector_index, state, result, target_count);
+	return Scan(transaction, vector_index, state, result, GetVectorCount(vector_index, state));
 }
 
 idx_t ColumnData::Scan(TransactionData transaction, idx_t vector_index, ColumnScanState &state, Vector &result,
@@ -422,9 +421,11 @@ idx_t ColumnData::Scan(TransactionData transaction, idx_t vector_index, ColumnSc
 	return ScanVector(transaction, vector_index, state, result, scan_count, state.update_scan_type);
 }
 
-idx_t ColumnData::GetVectorCount(idx_t vector_index) const {
-	idx_t current_row = vector_index * STANDARD_VECTOR_SIZE;
-	return MinValue<idx_t>(STANDARD_VECTOR_SIZE, count - current_row);
+idx_t ColumnData::GetVectorCount(idx_t vector_index, ColumnScanState &state) const {
+	const idx_t current_row = vector_index * STANDARD_VECTOR_SIZE;
+	auto count = MinValue<idx_t>(STANDARD_VECTOR_SIZE, this->count - current_row);
+	// Optimized scans must stop at their assignment even if an append reused reverted row IDs.
+	return state.parent ? MinValue(count, state.parent->RemainingAssignmentRows()) : count;
 }
 
 void ColumnData::ScanCommittedRange(idx_t row_group_start, idx_t offset_in_row_group, idx_t s_count, Vector &result) {
