@@ -580,9 +580,7 @@ LogicalPlanSQLExportResult LogicalTopN::ToSQL(LogicalPlanSQLExportContext &conte
 
 LogicalPlanSQLExportResult LogicalTopKeyFilter::ToSQL(LogicalPlanSQLExportContext &context,
                                                       const LogicalPlanVerificationPath &path) {
-	// The operator may pass any row, and the rows it removes are of groups the Top-N above the aggregate discards
-	// (logical_top_key_filter.hpp). SQL has no spelling for it, and the query without it has the same result: the
-	// optimizer that reads the exported query places the operator again where it applies.
+	// The filter only removes rows of groups the Top-N discards, so exporting its child gives the same result
 	D_ASSERT(children.size() == 1);
 	return context.Export(*children[0], LogicalPlanSQLExportHelpers::PlanChildPath(path, 0));
 }
