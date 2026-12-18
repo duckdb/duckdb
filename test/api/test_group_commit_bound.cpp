@@ -79,11 +79,11 @@ struct GatedDatabase {
 		});
 		REQUIRE(gate->WaitUntilParked());
 	}
-	unique_ptr<MaterializedQueryResult> QueryWhileParked(Connection &con, const string &query) {
+	unique_ptr<QueryResult> QueryWhileParked(Connection &con, const string &query) {
 		mutex done_lock;
 		std::condition_variable done_cv;
 		bool done = false;
-		unique_ptr<MaterializedQueryResult> result;
+		unique_ptr<QueryResult> result;
 		std::thread runner([&]() {
 			result = con.Query(query);
 			{
